@@ -460,9 +460,12 @@ fn unwatched_node(node_id : Int) -> Unit {
     if (meta_flags(n.meta) & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
       nd_add_flags(ndata, node_id, flag_unwatch_after_update)
     } else {
+      // (followed by nothing: a reader coming meanwhile stops the let go, keeping the links its read made; a dispose of
+      // one still followed cuts it off all the same)
+      let stop_if_watched = unpack_lo(n.subs_pair) < 0
       if nd_deps(ndata, node_id) >= 0 {
         nd_set_flags(ndata, node_id, flag_mutable | flag_dirty)
-        dispose_all_deps_in_reverse(node_id)
+        dispose_deps_in_reverse(node_id, stop_if_watched)
       }
       release_node_slot(node_id, gen)
     }
@@ -1025,26 +1028,27 @@ pub fn memo_by[K, V](
   same_out : (V, V) -> Bool,
   loc~ : String = "",
 ) -> Computed[V] {
+  // (a run nested in this one (its input, its same or its compute reading it again, or a reader coming meanwhile)
+  // supersedes it: this one then neither takes its last value nor sets the key, which stays that of the value kept)
   let last_in : Array[K] = []
+  let gen = [0]
   computed_by(
     fn(last : Option[V]) -> V {
+      gen[0] += 1
+      let my_gen = gen[0]
       let k = input()
-      match last {
-        Some(v) => {
-          if last_in.length() > 0 && same_in(last_in[0], k) {
-            v
-          } else {
-            last_in.clear()
-            last_in.push(k)
-            untracked(fn() -> V { compute(k) })
-          }
-        }
-        None => {
-          last_in.clear()
-          last_in.push(k)
-          untracked(fn() -> V { compute(k) })
+      if gen[0] == my_gen {
+        match last {
+          Some(v) => if last_in.length() > 0 && same_in(last_in[0], k) { return v }
+          None => ()
         }
       }
+      let out = untracked(fn() -> V { compute(k) })
+      if gen[0] == my_gen {
+        last_in.clear()
+        last_in.push(k)
+      }
+      out
     },
     same=same_out,
     loc=loc,
@@ -1954,8 +1958,71 @@ fn computed_missing_value_halt(made_at : String) -> Unit {
 
 pub fn Computed::get[T](self : Computed[T]) -> T {
   let state = self.state
+  // (`1`: read detached, from `get_detached`; `2`: a detached read reading through a node a reader took meanwhile,
+  // straight to that node; taken once)
+  let mode = g.detached_mode
+  if mode != 0 {
+    g.detached_mode = 0
+  }
   let has_sub = has_live_active_sub()
-  if !has_sub {
+  if mode == 1 || (!has_sub && mode == 0 && computed_get_detours(state.node_id)) {
+    if state.node_id == detached_running {
+      // (read again from its own detached getter: what it held, as a read mid-update gets)
+      match state.value {
+        Some(v) => return v
+        None => {
+          computed_cyclic_detached_halt(state.made_at)
+          halt::saying("unreachable", loc="signals.pion")
+        }
+      }
+    }
+    let depth = computed_detached_begin(state.node_id)
+    let enter = state.ctx_enter
+    let leave = if physical_equal(enter, ctx_no_enter) { reactive_context_noop_leave } else { enter() }
+    let read = match state.untracked_read {
+      Some(r) => r()
+      None => None
+    }
+    if read is None && state.node_id >= 0 && computed_detached_free(state.node_id) {
+      // (a node made meanwhile that nothing follows, as by a `reading` in untracked_read: let go)
+      unwatched_node(state.node_id)
+    }
+    let value = match (read, state.value) {
+      (Some(v), _) => v
+      // (a reader came to follow it as its node was let go or its context entered: read through that node, before what
+      // the read made, that reader too maybe, is stopped; never routed here again)
+      (None, _) if state.node_id >= 0 => {
+        g.detached_mode = 2
+        let v = self.get()
+        g.detached_mode = 0
+        v
+      }
+      // (a computed reading nothing, let go clean: its value stands till invalidated)
+      (None, Some(v)) if state.cached_clean => v
+      (None, held) => {
+        state.node_id = detached_running
+        let v = (state.getter)(held)
+        // (handed what it last held, as an update is, and kept: a getter that remembers its last input, as memo's does,
+        // stays in step with the value it is handed next; unless a reader came to follow it meanwhile, as a write the
+        // getter made flushed, even one let go again since, whose update holds what it worked out after)
+        if state.node_id == detached_running {
+          state.node_id = -1
+          state.value = Some(v)
+        }
+        v
+      }
+    }
+    if !physical_equal(leave, reactive_context_noop_leave) {
+      leave()
+    }
+    // (a node made meanwhile that nothing follows, by whatever way it was read: let go while the read's owner stands)
+    if state.node_id >= 0 && computed_detached_free(state.node_id) {
+      unwatched_node(state.node_id)
+    }
+    computed_detached_end(depth)
+    return value
+  }
+  if !has_sub && mode == 0 {
     match state.untracked_read {
       Some(read) => {
         let r = if physical_equal(state.ctx_enter, ctx_no_enter) {
@@ -1976,7 +2043,7 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
       }
       None => ()
     }
-  } else {
+  } else if has_sub {
     match state.read_dependency {
       Some(dep) => { let _ = dep.get() }
       None => ()
@@ -2327,6 +2394,12 @@ fn effect_scope_oper(e : Int) -> Unit {
 }
 
 fn dispose_all_deps_in_reverse(sub : Int) -> Unit {
+  dispose_deps_in_reverse(sub, false)
+}
+
+/// Unlink what `sub` reads, last first. With `stop_if_watched`, stop as soon as `sub` is followed again: a reader that
+/// came to follow it as what it read let go of it (`on_unwatched`) has worked it out, its links now what it reads.
+fn dispose_deps_in_reverse(sub : Int, stop_if_watched : Bool) -> Unit {
   let ldata = g.link_data
   let ndata = g.node_data
   if sub < 0 || !nd_alive(ndata, sub) {
@@ -2336,6 +2409,9 @@ fn dispose_all_deps_in_reverse(sub : Int) -> Unit {
   while true {
     let n = ndata[sub]
     if !meta_is_alive(n.meta) || unpack_lo(n.gen_watch) != gen {
+      break
+    }
+    if stop_if_watched && unpack_lo(n.subs_pair) >= 0 {
       break
     }
     let tail = unpack_hi(n.deps_pair)
@@ -2550,6 +2626,90 @@ pub fn Computed::untracked[T](self : Computed[T]) -> T {
   v
 }
 
+/// Whether a computed of node `node_id` (`-1`: none), read with no reader, is followed by nothing and not being worked
+/// out (nor read for, `Computed::reading`): what `Computed::get_detached` works out with no node.
+fn computed_detached_free(node_id : Int) -> Bool {
+  if node_id < 0 {
+    return true
+  }
+  let ndata = g.node_data
+  nd_subs(ndata, node_id) < 0 && (nd_flags(ndata, node_id) & flag_recursed_check) == 0 && !computed_extra_reading(node_id)
+}
+
+/// Whether `Computed::get` with no reader is to be read detached: under a detached read (a getter it works out reading
+/// another computed), what nothing follows is worked out with no node too, so nothing down the chain is followed.
+fn computed_get_detours(node_id : Int) -> Bool {
+  g.detached_subs.length() > 0 && computed_detached_free(node_id)
+}
+
+// (the owner of what a getter worked out detached makes by `effect`, `effect_scope` or a watch: a scope made on first
+// demand, stopped as the read ends, so nothing it made hangs on the reader's owner or lives on after the read)
+let detached_owner_maker : Option[(Int) -> Option[ReactiveNode]] = Some(fn(_arg : Int) -> Option[ReactiveNode] {
+  Some(scope_new())
+})
+
+/// Enter what a computed is worked out in, with no node of its own: an owner of its own made only if asked for (no
+/// outer owner, lazy or not, reached) with lexical owners blocked as in a getter, untracked (nothing followed, no
+/// untracked read reported) and as worked out (`after_computing` put off). Its node, left from an earlier read and
+/// followed by nothing, is let go first, under that owner: kept, its links to what it read before would stand as clean,
+/// unaware of what this read reads. Gives the owner frame for `computed_detached_end`.
+fn computed_detached_begin(node_id : Int) -> Int {
+  let depth = push_lazy_owner_opt(detached_owner_maker, -1)
+  g.lexical_owner_blocked = true
+  g.detached_subs.push(start_untracked())
+  g.computing += 1
+  if node_id >= 0 {
+    unwatched_node(node_id)
+  }
+  depth
+}
+
+fn computed_detached_end(depth : Int) -> Unit {
+  // (stopped while still the owner: what a cleanup makes as it stops lands on a fresh one, stopped in turn)
+  while g.owner >= 0 {
+    let made = ReactiveNode::{ id: g.owner, gen: g.owner_gen }
+    g.owner = -1
+    g.owner_gen = 0
+    g.owner_maker = detached_owner_maker
+    scope_stop(made)
+  }
+  g.computing -= 1
+  match g.detached_subs.pop() {
+    Some(prev) => end_untracked(prev)
+    None => halt::saying("mismatched computed_detached_begin/end", loc="signals.pion")
+  }
+  pop_owner(depth)
+  computed_afters_due()
+}
+
+// (`ComputedState::node_id` while its getter runs detached: no node, as `-1`, but under way)
+let detached_running : Int = -2
+
+fn computed_cyclic_detached_halt(made_at : String) -> Unit {
+  halt::saying("Computed::get_detached: cyclic read before initial value: " + made_at, loc="signals.pion")
+}
+
+/// Read this computed without making anything follow what it reads where nothing reads it. With a live reader
+/// (an effect, a watch's read, a computed being worked out) it is `get`. With none: being worked out, or followed by
+/// other readers (`watched`), it is `untracked` (its cached value, brought up to date if stale); followed by nothing,
+/// it is worked out on its own (its `untracked_read` first, if any) with no node made and nothing linked, and so is
+/// every computed its getter reads that nothing follows, so what it reads is followed by no one after the read. `get`
+/// and `untracked` there would leave it following what it reads till it is read again or let go. Each such read works
+/// it out again; the value is kept as `peek` shows. What its getter makes (`effect`, `effect_scope`) is stopped as the
+/// read ends. Read again from its own detached getter, it gives what it last held (as a read of it mid-update does),
+/// and halts if it holds nothing yet.
+pub fn Computed::get_detached[T](self : Computed[T]) -> T {
+  if has_live_active_sub() {
+    return self.get()
+  } else if !computed_detached_free(self.state.node_id) {
+    return self.untracked()
+  }
+  // (worked out in `get`, told by `detached_mode`: `get` never calls this, so a computed only ever read by `get` has
+  // no copy of it made)
+  g.detached_mode = 1
+  self.get()
+}
+
 /// Flip a `Signal[Bool]` from its current untracked value (`s.set(!s.untracked(), loc~)`).
 pub fn Signal::toggle(self : Signal[Bool], loc~ : String = "") -> Unit {
   self.set(!self.untracked(), loc=loc)
@@ -2598,6 +2758,13 @@ pub fn Computed::invalidate[T](self : Computed[T]) -> Unit {
 }
 
 pub fn Computed::reading[T, U](self : Computed[T], f : () -> U) -> U {
+  if self.state.node_id == detached_running {
+    // (worked out detached, with no node and nothing followed: `f` reads as its getter does)
+    let was_blocked = owner_block()
+    let v = untracked(f)
+    owner_unblock(was_blocked)
+    return v
+  }
   let node_id = ensure_computed_slot(self.state)
   g.computed_extra_reads.push(node_id)
   let prev = g.active_sub
@@ -2615,6 +2782,10 @@ pub fn Computed::reading[T, U](self : Computed[T], f : () -> U) -> U {
 }
 
 pub fn Computed::lend[T, U](self : Computed[T], to : Computed[U]) -> Unit {
+  // (worked out detached, with no node: nothing to lend to)
+  if to.state.node_id == detached_running {
+    return
+  }
   let from_id = self.state.node_id
   if from_id < 0 {
     return

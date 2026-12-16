@@ -565,6 +565,12 @@ struct GraphState {
   mut draining : Bool
   mut computing : Int
   computed_afters : Array[Option[() -> Unit]]
+  // (one per `Computed::get_detached` working a value out with no node, innermost last: the reader it was read under,
+  // given back as it ends; while any is under way, a computed read with no reader is read detached too)
+  detached_subs : Array[Int]
+  // (how the next `Computed::get` reads: `0` as usual, `1` detached (`Computed::get_detached`), `2` through its node with
+  // no untracked_read (a detached read through a node a reader took meanwhile))
+  mut detached_mode : Int
   // (how deep what after_computing put off is held: a computed brought up to date whose same is still to be asked or
   // whose readers are still to be told, by Computed::get or check_dirty)
   mut afters_held : Int
@@ -644,6 +650,8 @@ let g : GraphState = GraphState::{
   draining: false,
   computing: 0,
   computed_afters: [],
+  detached_subs: [],
+  detached_mode: 0,
   afters_held: 0,
   draining_afters: false,
   held_at: 0,
