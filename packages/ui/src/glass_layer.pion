@@ -133,13 +133,33 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
   if count < 2 || self.ninst <= n0 {
     return
   }
-  // 1. Filter out slots whose subtree is strictly contained inside another slot of the same layer.
+  // A list can move and clip its instances after their slots were recorded.
+  // Resolve only the candidate surfaces, in window space, before clustering.
   let active : Array[GlassSlot] = []
+  let a = self.inst
   for i in 0..<count {
     let si = slots[i]
     if si.sub_start < n0 || si.sub_end > self.ninst || si.glass_idx < si.sub_start || si.glass_idx >= si.sub_end {
       continue
     }
+    let b = si.glass_idx * inst_size
+    if a[b + 5] != 6.0f || a[b + 15] <= 0.001f {
+      continue
+    }
+    let x = a[b].to_double()
+    let y = a[b + 1].to_double()
+    let right = x + a[b + 2].to_double()
+    let bottom = y + a[b + 3].to_double()
+    // Match the rectangular clip used when recording the slot. A zero-area
+    // clip is empty. The default clip extends to 1e9 on both axes.
+    let l = a[b + 16].to_double()
+    let t = a[b + 17].to_double()
+    let r = a[b + 18].to_double()
+    let d = a[b + 19].to_double()
+    if dmax(x, l) >= dmin(right, r) || dmax(y, t) >= dmin(bottom, d) {
+      continue
+    }
+    // Nested ranges still belong to their outer surface during permutation.
     let mut nested = false
     for j in 0..<count {
       if i == j {
@@ -154,7 +174,12 @@ fn Ctx::merge_liquid_layers(self : Ctx, n0 : Int, slots : Array[GlassSlot]) -> U
       }
     }
     if !nested {
-      active.push(si)
+      if x == si.x0 && y == si.y0 && right == si.x1 && bottom == si.y1 &&
+      l == si.cx0 && t == si.cy0 && r == si.cx1 && d == si.cy1 {
+        active.push(si)
+      } else {
+        active.push(GlassSlot::{ ..si, x0: x, y0: y, x1: right, y1: bottom, cx0: l, cy0: t, cx1: r, cy1: d })
+      }
     }
   }
   let m = active.length()

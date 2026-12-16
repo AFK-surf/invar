@@ -358,3 +358,69 @@ test "View::content_lens emits zero kind == 8 instances at rest and wraps childr
   debug_assert((lenses[0].4 - 14.0).abs() < 0.01, "refraction == 14.0")
   t.dispose()
 }
+
+test "liquid layers use the same window position across list anchors" {
+  for list in [false, true] {
+    for offset in [0.0, 310.0, 1024.0, 1334.0] {
+      let sc = if list { view::Scroll::list() } else { view::Scroll::new() }
+      let glass = paint::Glass::liquid(blur=2.5, merge=14.0, layer=1, break_gap=24.0)
+      let t = Tester::tree(fn(root : view::View) {
+        root.fill()
+        scroll_box(root, fn(body : view::View) {
+          body.box(fn(space) { space.height(80.0 + offset) })
+          body.box(fn(button) { button.width(78.0).height(32.0).radius(16.0).glass(Some(glass)) })
+          body.box(fn(space) { space.height(1600.0) })
+        }, scroll=sc)
+        root.box(fn(panel) {
+          panel.over(true).offset((30.0, 96.0)).width(20.0).height(24.0).radius(10.0).glass(Some(glass))
+        })
+      }, w=360.0, h=270.0)
+      t.frame()
+      sc.put(offset)
+      t.frame(ms=16.0)
+      let pair = t.drawn_glass()
+      debug_assert(pair.length() == 2 && (pair[0].1 - 80.0).abs() < 0.01 && pair[1].1 == 96.0, "both surfaces stay at the same window positions")
+      debug_assert(pair[0].5 == pair[1].5, "list=\{list} offset=\{offset} must merge the button with its overlay")
+      t.dispose()
+    }
+  }
+}
+
+test "liquid layers use final horizontal bounds and rectangular clips" {
+  // The two glass instances in the permutation fixture span x=120..140 and 160..180.
+  for mode in ["near", "away", "partial", "hidden", "empty", "apart", "kind", "opacity", "nested", "invalid", "round"] {
+    let c = u92_frame()
+    let b = 12 * inst_size
+    let other = 16 * inst_size
+    let a = u92_slot(1, 12, 13, 12, 15, if mode == "near" { 310.0 } else { 120.0 })
+    let z = u92_slot(2, 16, 17, 16, 19, 160.0)
+    match mode {
+      "away" => c.inst[b] = 10.0f
+      "partial" => c.inst[b + 16] = 130.0f
+      "hidden" => c.inst[b + 16] = 140.0f
+      "empty" => {
+        for k in 16..<20 { c.inst[b + k] = 0.0f }
+      }
+      "apart" => {
+        c.inst[b + 18] = 145.0f
+        c.inst[other + 16] = 155.0f
+      }
+      "kind" => c.inst[b + 5] = 2.0f
+      "opacity" => c.inst[b + 15] = 0.0f
+      "nested" => a.sub_end = 19
+      "invalid" => a.glass_idx = 29
+      "round" => {
+        c.inst[b + 24] = 2.0f
+        c.inst[b + 60] = 120.0f
+        c.inst[b + 61] = 5.0f
+        c.inst[b + 62] = 140.0f
+        c.inst[b + 63] = 25.0f
+        c.inst[other + 16] = 155.0f
+      }
+      _ => ()
+    }
+    c.merge_liquid_layers(0, [a, z])
+    let merged = c.inst[16 * inst_size + 23] > 0.0f && c.inst[15 * inst_size + 23] > 0.0f
+    debug_assert(merged == (mode == "near" || mode == "partial" || mode == "round"), "final surface bounds: \{mode}")
+  }
+}
