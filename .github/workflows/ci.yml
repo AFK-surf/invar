@@ -2289,7 +2289,7 @@ jobs:
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
           rm -f "$CI_JSON_DIR/release_cas.ready"
-          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/pure_cas.ready" "$CI_JSON_DIR/ws_test_pure.ready" "$CI_JSON_DIR/audit.ready" "$CI_JSON_DIR/audit.ready.tmp" "$CI_JSON_DIR/audit.json" "$CI_JSON_DIR/audit.json.tmp" "$CI_JSON_DIR/ws_check.ready" "$CI_JSON_DIR/ws_check.ready.tmp" "$CI_JSON_DIR/ws_check.json" "$CI_JSON_DIR/ws_check.json.tmp" "$CI_JSON_DIR/ws_test.json" "$CI_JSON_DIR/ws_test_pure.json" "$CI_JSON_DIR/ws_test_ui.json" "$CI_JSON_DIR/ws_test_film.json" "$CI_JSON_DIR/ws_test_stage1_other.json" "$CI_JSON_DIR/ws_test_rest.json" "$RUNNER_TEMP/ci-bg.pids"
+          rm -f "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/pure_cas.ready" "$CI_JSON_DIR/ws_test_pure.ready" "$CI_JSON_DIR/audit.ready" "$CI_JSON_DIR/audit.ready.tmp" "$CI_JSON_DIR/audit.json" "$CI_JSON_DIR/audit.json.tmp" "$CI_JSON_DIR/ws_check.ready" "$CI_JSON_DIR/ws_check.ready.tmp" "$CI_JSON_DIR/ws_check.json" "$CI_JSON_DIR/ws_check.json.tmp" "$CI_JSON_DIR/ws_test.json" "$CI_JSON_DIR/ws_test_pure.json" "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_rest.json" "$RUNNER_TEMP/ci-bg.pids"
           track_pid() { printf '%s\n' "$1" >> "$RUNNER_TEMP/ci-bg.pids"; }
           # CPU seconds a sub-task's waited-for children used (bash `times`, second line), for the timing report: `times`
           # runs in this shell, never in a $(...) child, whose counts start at zero.
@@ -2301,6 +2301,8 @@ jobs:
           }
           progress "start pipelined checks (linux-x86_64, cas_exact=${CAS_EXACT_HIT:-false})"
 
+          # Single-worker native builds do not coordinate CAS misses across processes.
+          # Even a full restore from a different tree needs the shared Stage 1 warmup.
           if [ "${CAS_EXACT_HIT:-}" = "true" ]; then
             touch "$CI_JSON_DIR/native_cas.ready" "$CI_JSON_DIR/pure_cas.ready"
             progress "exact CAS hit; released native_cas.ready & pure_cas.ready at T=0"
@@ -2406,23 +2408,17 @@ jobs:
               SECONDS=0; trap 'rc=$?; cpu_s; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test (${SECONDS}s, rc=$rc)"' EXIT
               # Every testable workspace package across disjoint slices (scripts/ci-linux-pkgs.py):
               #   Stage 0 (--pure):   started at T=0 alongside apt (zero apt/external-library deps);
-              #   Stage 1 (--stage1): ui, host, lg, film, lg_pages (prebuilt with --no-run --jobs 2 right after apt
-              #                       ready to complete CAS closure for cli-e2e and mt-stress without blocking on
-              #                       pure test execution, then run across 3 balanced 1-worker lanes: ui, film,
-              #                       and stage1-other [host, lg, lg_pages]);
-              #   Stage 2 (--rest):   remaining apt-dependent suites (examples/*, lg_shots, damage/parity).
-              # --verify-json then requires every testable package exactly once across all five slices.
+              #   Stage 1: one shared build graph and three workers for ui, film, host, lg and lg_pages;
+              #   Stage 2: one worker for the remaining apt-dependent suites and damage/parity.
+              # --verify-json requires every testable package exactly once across all three slices.
               STAGE1_OUT="$(python3 scripts/ci-linux-pkgs.py --stage1)"
-              STAGE1_OTHER_OUT="$(python3 scripts/ci-linux-pkgs.py --stage1-other)"
               REST_OUT="$(python3 scripts/ci-linux-pkgs.py --rest)"
               STAGE1_EXCL="$(python3 scripts/ci-linux-pkgs.py --exclude-for-stage1)"
-              STAGE1_OTHER_EXCL="$(python3 scripts/ci-linux-pkgs.py --exclude-for-stage1-other)"
               REST_EXCL="$(python3 scripts/ci-linux-pkgs.py --exclude-for-rest)"
-              STAGE1_ARGS=(); STAGE1_OTHER_ARGS=(); REST_ARGS=()
+              STAGE1_ARGS=(); REST_ARGS=()
               while IFS= read -r pkg; do [ -n "$pkg" ] && STAGE1_ARGS+=(--exclude "$pkg"); done <<< "$STAGE1_EXCL"
-              while IFS= read -r pkg; do [ -n "$pkg" ] && STAGE1_OTHER_ARGS+=(--exclude "$pkg"); done <<< "$STAGE1_OTHER_EXCL"
               while IFS= read -r pkg; do [ -n "$pkg" ] && REST_ARGS+=(--exclude "$pkg"); done <<< "$REST_EXCL"
-              [ -n "$STAGE1_OUT" ] && [ -n "$STAGE1_OTHER_OUT" ] && [ -n "$REST_OUT" ] && [ "${#STAGE1_ARGS[@]}" -gt 0 ] && [ "${#STAGE1_OTHER_ARGS[@]}" -gt 0 ] && [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty Linux ws-test stage" >&2; exit 1; }
+              [ -n "$STAGE1_OUT" ] && [ -n "$REST_OUT" ] && [ "${#STAGE1_ARGS[@]}" -gt 0 ] && [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty Linux ws-test stage" >&2; exit 1; }
               if [ "${CAS_EXACT_HIT:-}" != "true" ]; then
                 # Start Stage 1 --no-run immediately after apt ready (with --jobs 2 so pure's serial test
                 # tail keeps running in parallel), then release native_cas.ready without waiting for tests.
@@ -2440,35 +2436,22 @@ jobs:
                 progress "done ws-test-stage1-build ($(( SECONDS - BUILD_T0 ))s); released native_cas.ready"
               fi
 
-              # Exact hits released native_cas.ready at T=0. Fan out Stage 1 + rest across 4 balanced 1-worker lanes.
+              # Pion dispatches batches across packages, so workers finishing a short
+              # suite can take more ui batches without rebuilding the same dependencies.
               RC=0
               (
-                UI_T0=$SECONDS
-                python3 scripts/invar test --jobs 1 --pkg ui --json > "$CI_JSON_DIR/ws_test_ui.json" 2> "${{ runner.temp }}/ci-logs/ws-test-ui.err"
-                echo "ws-test-ui $(( SECONDS - UI_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+                STAGE1_T0=$SECONDS
+                python3 scripts/invar test --jobs 3 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
+                echo "ws-test-stage1 $(( SECONDS - STAGE1_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
               ) &
-              UI_PID=$!
-              (
-                FILM_T0=$SECONDS
-                python3 scripts/invar test --jobs 1 --pkg film --json > "$CI_JSON_DIR/ws_test_film.json" 2> "${{ runner.temp }}/ci-logs/ws-test-film.err"
-                echo "ws-test-film $(( SECONDS - FILM_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-              ) &
-              FILM_PID=$!
-              (
-                S1_OTHER_T0=$SECONDS
-                python3 scripts/invar test --jobs 1 "${STAGE1_OTHER_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1_other.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1_other.err"
-                echo "ws-test-stage1-other $(( SECONDS - S1_OTHER_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-              ) &
-              S1_OTHER_PID=$!
+              STAGE1_PID=$!
               (
                 STAGE2_T0=$SECONDS
                 python3 scripts/invar test --jobs 1 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err"
                 echo "ws-test-rest $(( SECONDS - STAGE2_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
               ) &
               REST_PID=$!
-              wait "$UI_PID" || RC=$?
-              wait "$FILM_PID" || RC=$?
-              wait "$S1_OTHER_PID" || RC=$?
+              wait "$STAGE1_PID" || RC=$?
               wait "$REST_PID" || RC=$?
               exit "$RC"
             ) &
@@ -2496,6 +2479,7 @@ jobs:
               INVAR_CLI_TEST_WS_CHECK_JSON="$CI_JSON_DIR/ws_check.json" \
               INVAR_CLI_WAIT_WS_CHECK_FILE="$CI_JSON_DIR/ws_check.ready" \
               INVAR_CLI_TEST_SKIP_WS_TEST_JSON=1 \
+              INVAR_PION_BUILD_JOBS=1 \
               INVAR_CLI_TEST_SKIP_JSX_TEST=1 \
               INVAR_CLI_WAIT_PURE_CAS_FILE="$CI_JSON_DIR/pure_cas.ready" \
               INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/native_cas.ready" \
@@ -2510,13 +2494,13 @@ jobs:
           if [ -n "$PID_WS_TEST" ]; then
             wait "$PID_WS_TEST" || { echo "::error::Workspace unit tests failed"; FAIL=1; WS_TEST_OK=0; }
             if [ "$WS_TEST_OK" -eq 1 ]; then
-              { python3 scripts/ci-linux-pkgs.py --verify-json "$CI_JSON_DIR/ws_test_pure.json" "$CI_JSON_DIR/ws_test_ui.json" "$CI_JSON_DIR/ws_test_film.json" "$CI_JSON_DIR/ws_test_stage1_other.json" "$CI_JSON_DIR/ws_test_rest.json" --merge-out "$CI_JSON_DIR/ws_test.json" \
+              { python3 scripts/ci-linux-pkgs.py --verify-json "$CI_JSON_DIR/ws_test_pure.json" "$CI_JSON_DIR/ws_test_stage1.json" "$CI_JSON_DIR/ws_test_rest.json" --merge-out "$CI_JSON_DIR/ws_test.json" \
                   && bash scripts/test-invar-cli.sh --only-ws-test-json "$CI_JSON_DIR/ws_test.json"; } > "${{ runner.temp }}/ci-logs/ws-test-json.log" 2>&1 \
                 || { echo "::error::Workspace test JSON validation failed"; FAIL=1; }
             fi
           fi
           # Print the workspace test logs now, before waiting on the rest, so a later timeout cannot hide them.
-          for st in pure ui film stage1_other rest; do
+          for st in pure stage1 rest; do
             echo "=== Workspace unit tests ($st) ==="
             if [ -s "$CI_JSON_DIR/ws_test_$st.json" ]; then
               cat "$CI_JSON_DIR/ws_test_$st.json"
