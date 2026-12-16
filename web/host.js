@@ -58,7 +58,7 @@
       under: null, underN: 0, picked: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0,
     }));
   }
-  let canvas, gl, vs, vsAd, prog, progs = new Array(PROGRAM_COUNT).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, quadBuf, instTex, instTexRows = 0, blCompTex, glBound = null, atlasTex, standTex, ta, pw;
+  let canvas, gl, vs, vsAd, prog, progs = new Array(PROGRAM_COUNT).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, urBlur, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, quadBuf, instTex, instTexRows = 0, blCompTex, glBound = null, atlasTex, standTex, ta, pw;
   // the glyphs' atlas's pages, every window's texture of it as many (H.atlasPages), and how far each is filled
   let atlasPagesN = 1, atlasUsed = [[0, 0]], atlasLayersMost = 256;
   let extParallel = null, pvs = null, progsAll = false;
@@ -871,7 +871,8 @@ ${makeVSBody('', '')}`;
     if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);
     // turned (scene.pion 32-35): drawn turned about its point; fragment recovers exact p/cp from gl_FragCoord
     vec2 at = pos;
-    vec4 vrot = vec4(0.0);
+    // Without rotation, carry the rounded pixel origin in the unused pivot. The stage boundary prevents FMA.
+    vec4 vrot = vec4(0.0, 0.0, a_rect.xy * u_scale);
     float pw = 1.0;
     vec2 pq = vec2(0.0);
     if (kind == 17) {
@@ -1621,6 +1622,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   vec4 v_ors;
   uniform float u_scale;
   uniform float u_top;
+  uniform bool u_blur_layer;
   uniform vec2 u_origin;
   // the glyphs' atlas: an array of pages ${ATLAS} square (a glyph on page p is p pages down: H.atlasPages)
   uniform highp sampler2DArray u_atlas;
@@ -2006,6 +2008,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   #endif
   // what it shows at p, as if uncut
   void shade(vec2 p, float fade_r, float cover) {
+    bool axis_aligned = dot(v_rot.xy, v_rot.xy) == 0.0;
+    vec2 screen_px = vec2(gl_FragCoord.x, u_top - gl_FragCoord.y) + u_origin * u_scale;
+    vec2 local_px = screen_px - v_rot.zw, size_px = v_rect.zw * u_scale;
     int kind = (MB_SINGLE_LIQUID != 0) ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
     #if ONE_KIND < 0 || ONE_KIND == 9
     // a native view's hole: covered as a box's own edge (mb_sd_box: its smooth or circular corners), erased by that
@@ -2058,7 +2063,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       vec2 off = abs(v_rect.zw * u_scale - v_c2.zw);
       vec2 r0 = v_rect.xy * u_scale, r0i = floor(r0 + 0.5);
       bool exact = v_p.x == 0.0 && max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05;
-      vec2 tex = exact ? floor(p * u_scale - r0i) + 0.5 : (p - v_rect.xy) / v_rect.zw * v_c2.zw;
+      bool local_glyph = u_blur_layer && axis_aligned && (kind == 1 || kind == 3);
+      vec2 tex = exact ? floor((local_glyph ? screen_px : p * u_scale) - r0i) + 0.5
+          : (local_glyph ? local_px / size_px : (p - v_rect.xy) / v_rect.zw) * v_c2.zw;
       float layer = max(floor(v_c2.y / ${ATLAS}.0), 0.0);
       vec2 at = vec2(v_c2.x, v_c2.y - layer * ${ATLAS}.0);
       vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5) / ${ATLAS}.0;
@@ -2066,7 +2073,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // Only true kind-1 glyphs support horizontal text gradients; kind-11 icons sharing ONE_KIND=1 may carry a
       // non-zero offset in v_p.w and must not be mistaken for gradient text.
       if (kind == 1 && int(v_p.y + 0.5) == 1 && v_p.w > 0.5) {
-        float gt = clamp((p.x - v_rect.x) / max(v_rect.z, 1e-6), 0.0, 1.0);
+        float gt = clamp(local_glyph ? local_px.x / max(size_px.x, 1e-6) : (p.x - v_rect.x) / max(v_rect.z, 1e-6), 0.0, 1.0);
         vec4 c0 = vec4(col.rgb * col.a, col.a);
         vec4 c1 = vec4(v_rr.rgb * v_rr.a, v_rr.a);
         o = mix(c0, c1, gt) * t.a;
@@ -3212,8 +3219,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     // worked out as near the curve as its cover, its edge or its blur reaches
     float band = 1.0 + 2.0 / u_scale + (kind == 2 ? max(v_p.w, 0.5) : max(v_p.z, 0.0));
     // (its corner by p: v_rr, each its own)
-    float rad = mb_corner_of(p - c, v_rr);
-    float d = mb_sd_box(p - c, hs, rad, band);
+    vec2 local_q = axis_aligned && (kind == 4 || (u_blur_layer && (kind == 0 || kind == 2)))
+        ? local_px / u_scale - hs : p - c;
+    float rad = mb_corner_of(local_q, v_rr);
+    float d = mb_sd_box(local_q, hs, rad, band);
     #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5
     bool tail_05 = (kind == 0 || kind == 5) && v_pad.w < -0.5 && v_pad.w > -2.5 && v_pad.y == 0.0 && v_pad.z == 0.0;
     vec4 s_rr0 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);
@@ -3225,15 +3234,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     #endif
     #if ONE_KIND < 0 || ONE_KIND == 4
     if (kind == 4) {
-      vec2 uv = v_c2.xy + clamp((p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw;
-      vec2 dudx = dFdx(p) / max(v_rect.zw, 1e-6) * v_c2.zw;
-      vec2 dudy = dFdy(p) / max(v_rect.zw, 1e-6) * v_c2.zw;
+      vec2 uv = v_c2.xy + clamp(axis_aligned ? local_px / size_px : (p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw;
+      vec2 dudx = (axis_aligned ? dFdx(vec2(gl_FragCoord.x, u_top - gl_FragCoord.y)) / max(size_px, 1e-6) : dFdx(p) / max(v_rect.zw, 1e-6)) * v_c2.zw;
+      vec2 dudy = (axis_aligned ? dFdy(vec2(gl_FragCoord.x, u_top - gl_FragCoord.y)) / max(size_px, 1e-6) : dFdy(p) / max(v_rect.zw, 1e-6)) * v_c2.zw;
       vec4 pic = mb_sample_pic(clamp(uv, 0.0, 1.0), dudx, dudy);
       float edge = clamp(0.5 - d * u_scale, 0.0, 1.0);
       if (v_pad.z > 0.5) {
         // Only picture edges inside the frame cut it; the frame's clip covers shared edges once.
         vec2 size = v_rect.zw / v_c2.zw, lo = v_rect.xy - v_c2.xy * size, hi = lo + size;
         vec2 a = lo - p, b = p - hi;
+        if (axis_aligned) { a = -v_c2.xy * size - local_px / u_scale; b = local_px / u_scale - (1.0 - v_c2.xy) * size; }
         if (v_c2.x >= 0.0) a.x = -1e9; if (v_c2.y >= 0.0) a.y = -1e9;
         if (v_c2.x + v_c2.z <= 1.0) b.x = -1e9; if (v_c2.y + v_c2.w <= 1.0) b.y = -1e9;
         vec2 q = max(a, b);
@@ -3286,7 +3296,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the
       // box's cover less the hole's, so an edge the hole shares with the box leaves nothing)
       if (v_c2.x < -0.5) {
-        vec2 q = p - c - v_c2.yz;
+        vec2 q = local_q - v_c2.yz;
         vec2 hh = max(hs - vec2(v_c2.w), vec2(0.0));
         float r0 = mb_corner_of(q, v_rr); float hr_abs = max(abs(r0) - v_c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;
         float inb = clamp(0.5 - d * u_scale, 0.0, 1.0);
@@ -3296,10 +3306,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         return;
       }
       // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)
-      float a = mb_shadow(p - c, hs, rad, max(v_p.w, 0.25));
+      float a = mb_shadow(local_q, hs, rad, max(v_p.w, 0.25));
       // glass's: only outside its box (c2.y above it)
       if (v_c2.x > 0.5) {
-        vec2 q = p - c + vec2(0.0, v_c2.y);
+        vec2 q = local_q + vec2(0.0, v_c2.y);
         float db = mb_sd_box(q, hs, mb_corner_of(q, v_rr), band);
         a *= clamp(0.5 + db * u_scale, 0.0, 1.0);
       }
@@ -3476,18 +3486,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const FS_RECT = `#version 300 es
   precision highp float;
   precision highp int;
+  flat in vec4 v_rot;
   flat in vec4 v_rect;
   flat in vec4 v_color;
   flat in vec4 v_clip;
   uniform float u_scale;
   uniform float u_top;
+  uniform bool u_blur_layer;
   uniform vec2 u_origin;
   out vec4 o;
   void main() {
     vec2 p = vec2(gl_FragCoord.x, u_top - gl_FragCoord.y) / u_scale;
     if (p.x < v_clip.x || p.y < v_clip.y || p.x > v_clip.z || p.y > v_clip.w) discard;
     vec2 hs = v_rect.zw * 0.5;
-    vec2 q = abs(p - (v_rect.xy + hs)) - hs;
+    vec2 q = abs(u_blur_layer ? (vec2(gl_FragCoord.x, u_top - gl_FragCoord.y) - v_rot.zw) / u_scale - hs : p - (v_rect.xy + hs)) - hs;
     float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
     o = (vec4(v_color.rgb, 1.0) * v_color.a) * clamp(0.5 - d * u_scale, 0.0, 1.0);
   }`;
@@ -4254,7 +4266,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const p = finishLink(pend);
     if (!p) return null;
     const u = {};
-    for (const n of ['u_vp', 'u_origin', 'u_scale', 'u_top', 'u_atlas', 'u_img', 'u_img_mips', 'u_bd', 'u_map', 'u_uvc', 'u_gb', 'u_shape', 'u_rad', 'u_n', 'u_through', 'u_glight', 'u_ad', 'u_ad_box', 'u_ad_n', 'u_ad_cur', 'u_veil']) {
+    for (const n of ['u_vp', 'u_origin', 'u_scale', 'u_top', 'u_blur_layer', 'u_atlas', 'u_img', 'u_img_mips', 'u_bd', 'u_map', 'u_uvc', 'u_gb', 'u_shape', 'u_rad', 'u_n', 'u_through', 'u_glight', 'u_ad', 'u_ad_box', 'u_ad_n', 'u_ad_cur', 'u_veil']) {
       u[n] = gl.getUniformLocation(p, n);
     }
     useGl(p);
@@ -4336,6 +4348,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     urVp = gl.getUniformLocation(p, 'u_vp');
     urScale = gl.getUniformLocation(p, 'u_scale');
     urTop = gl.getUniformLocation(p, 'u_top');
+    urBlur = gl.getUniformLocation(p, 'u_blur_layer');
     return true;
   }
   function ensureAdProg() {
@@ -5131,6 +5144,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     while (m > 1 && c < 16) { m >>= 1; c++; }
     return c;
   }
+  function drawingBlurLayer() {
+    return target != null && (blFb.includes(target) || (blPy && target === blPy[0].fb)) ? 1 : 0;
+  }
   function useProg(idx) {
     const k = getProg(idx);
     if (!k) return;
@@ -5157,6 +5173,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (u.u_vp) gl.uniform2f(u.u_vp, lensVpW > 0 ? lensVpW : rw / rs, lensVpH > 0 ? lensVpH : rh / rs);
     if (u.u_origin) gl.uniform2f(u.u_origin, lensOx, lensOy);
     if (u.u_scale) gl.uniform1f(u.u_scale, rs);
+    if (u.u_blur_layer) gl.uniform1i(u.u_blur_layer, drawingBlurLayer());
     if (u.u_top) gl.uniform1f(u.u_top, lensPh > 0 ? lensPh : rh);
     if (u.u_map) gl.uniform4fv(u.u_map, gmap);
     if (u.u_uvc) gl.uniform4fv(u.u_uvc, guvc);
@@ -5237,7 +5254,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     ufVpW = -1;
     ufVpH = -1;
     progRect = null;
-    urVp = urScale = urTop = null;
+    urVp = urScale = urTop = urBlur = null;
     adProg = null;
     adPeakProg = null;
     pvs = null;
@@ -10376,11 +10393,17 @@ void main() {
         const bi = start * INST;
         const sigma = Math.abs(f32[bi + 7]);
         const passthrough = (sigma <= 0 && f32[bi + 6] > 0.5);
-        const margin = sigma > 0 ? Math.ceil(3 * sigma) + 2 : 0;
-        const px0 = Math.max(0, Math.floor((f32[bi] - margin) * sc));
-        const py0 = Math.max(0, Math.floor((f32[bi + 1] - margin) * sc));
-        const px1 = Math.min(tw, Math.ceil((f32[bi] + f32[bi + 2] + margin) * sc));
-        const py1 = Math.min(th, Math.ceil((f32[bi + 1] + f32[bi + 3] + margin) * sc));
+        const sf = Math.fround(sc);
+        const margin = sigma > 0 ? Math.fround(Math.ceil(Math.fround(3 * sigma)) + 2) : 0;
+        const mp = Math.fround(margin * sf);
+        // Round the origin and padded extent separately, as in the native hosts.
+        const x = Math.fround(f32[bi] * sf), y = Math.fround(f32[bi + 1] * sf);
+        const wm = Math.fround(Math.fround(f32[bi + 2] + margin) * sf);
+        const hm = Math.fround(Math.fround(f32[bi + 3] + margin) * sf);
+        const px0 = Math.max(0, Math.floor(x - mp));
+        const py0 = Math.max(0, Math.floor(y - mp));
+        const px1 = Math.min(tw, Math.ceil(x + wm));
+        const py1 = Math.min(th, Math.ceil(y + hm));
         const bw = px1 - px0, bh = py1 - py0;
         const pb0 = th - (py0 + bh);
         if (bw <= 0 || bh <= 0 || (!passthrough && sigma <= 0)) {
@@ -10847,6 +10870,7 @@ void main() {
         gl.uniform2f(urVp, tw / sc, th / sc);
         gl.uniform1f(urScale, sc);
         gl.uniform1f(urTop, th);
+        gl.uniform1i(urBlur, drawingBlurLayer());
       } else {
         if (basic && own) pk = clipProgram(pk, SHORT_INDEX[pk], needed);
         useProg(own ? pk : MB_KINDS);
@@ -17294,7 +17318,7 @@ void main() {
   const rolesKept = new Map();
   function winSave(s) {
     Object.assign(s, {
-      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
+      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, urBlur, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
       extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmPlan, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
@@ -17305,7 +17329,7 @@ void main() {
   }
   function winLoad(s) {
     ({
-      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
+      canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, urBlur, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
       extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmPlan, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
@@ -17569,7 +17593,7 @@ void main() {
     clearPrewarmTimer(s.prewarmTimer, s.prewarmIsIdle);
     cancelShaderWaitSlot(s.shaderWaitRaf, s.win);
     Object.assign(s, {
-      gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
+      gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, urBlur: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
       glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmPlan: null, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       progGen: 0, progNow: null, vao: null, quadBuf: null, instTex: null, instTexRows: 0, blCompTex: null, glBound: null, maxTex2d: 2048, atlasTex: null, standTex: null,
@@ -17697,7 +17721,7 @@ void main() {
       canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
       glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmPlan: null, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
-      ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, quadBuf: null, instTex: null, instTexRows: 0, blCompTex: null, glBound: null, maxTex2d: 2048, atlasTex: null, standTex: null, ta: cta, pw: cpw,
+      ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, urBlur: null, progGen: 0, progNow: null, vao: null, quadBuf: null, instTex: null, instTexRows: 0, blCompTex: null, glBound: null, maxTex2d: 2048, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, lensLv: null, lensW: 0, lensH: 0, lensOx: 0, lensOy: 0, lensVpW: 0, lensVpH: 0, lensPh: 0, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, blPyCache: null, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,

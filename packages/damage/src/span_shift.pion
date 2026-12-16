@@ -21,10 +21,10 @@ fn span_can_pair(a : FixedArray[Float], k : Int, exact : Bool, dirty_tids : Arra
   if kind == f13 { return true }
   if !(kind >= f0 && kind < f4_5 && a[o + 32] == f0) { return false }
   let tf = a[o + 20]
-  // A scaled texture can sample a different texel fraction after a whole-pixel
-  // shift at scales such as 3. Keep the old exclusions on that path.
+  // Picture sampling uses the rounded pixel origin. Check the actual displacement
+  // in span_loose_fits, after voting, even for ordinary image textures.
   if tf < f_stream_tex_base && a[o + 21] == f0 && a[o + 22] == f0 { return true }
-  exact && tf == tf && !inst_tex_dirty(a, k, dirty_tids, has_dirty_tids) &&
+  (exact || kind == f4) && tf == tf && !inst_tex_dirty(a, k, dirty_tids, has_dirty_tids) &&
   (kind == f4 || (a[o + 21] == f0 && a[o + 22] == f0))
 }
 
@@ -206,6 +206,18 @@ fn span_round(a : FixedArray[Float], o : Int, at : Int) -> Double {
   round
 }
 
+// Match the flat vertex output, then compare in Double so a small residual
+// cannot disappear when adding a much larger displacement in Float.
+fn span_px_shift_exact(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb : Int, dx_px : Double, dy_px : Double, scale : Double) -> Bool {
+  let a = ka * inst_size
+  let b = kb * inst_size
+  let s = scale.to_float()
+  let x = (prev[a] * s).to_double()
+  let y = (prev[a + 1] * s).to_double()
+  x - x == 0.0 && y - y == 0.0 &&
+  x + dx_px == (inst[b] * s).to_double() && y + dy_px == (inst[b + 1] * s).to_double()
+}
+
 /// Whether loose unit `kb` of `inst`, alike to unit `ka` of the kept frame `prev` (span_alike), moved `dx`, `dy` points
 /// (`dx_px`, `dy_px` of the window's pixels), is carried by a pixel shift of `clean` as a row's instances are
 /// (shift_fits): its place moved to the pixel; each edge of its square cut, and each of its rounded shapes whole, either
@@ -230,6 +242,7 @@ fn span_loose_fits(
   keep.reset()
   let oa = ka * inst_size
   let ob = kb * inst_size
+  if inst[ob + 5] == f4 && !span_px_shift_exact(prev, ka, inst, kb, dx_px, dy_px, scale) { return false }
   // (where it is: moved with it along each way it moves, the same along one it does not)
   if span_edge_moved(prev, oa, inst, ob, 0, dx, dx_px, scale, exact, false) != (if dx == 0.0 { 0 } else { 1 }) ||
   span_edge_moved(prev, oa, inst, ob, 1, dy, dy_px, scale, exact, false) != (if dy == 0.0 { 0 } else { 1 }) {

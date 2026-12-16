@@ -361,7 +361,8 @@ static const char *VS =
     "  // turned (scene.pion 32-35): drawn turned about its point, everything of how in its own place (v_pos), its clip\n"
     "  // there too or (35: one from outside what turned) where it is drawn (v_cpos)\n"
     "  vec2 at = pos;\n"
-    "  vec4 vrot = vec4(0.0);\n"
+    "  // Without rotation, carry the rounded pixel origin in the unused pivot. The stage boundary prevents FMA.\n"
+    "  vec4 vrot = vec4(0.0, 0.0, a_rect.xy * u_scale);\n"
     "  float pw = 1.0;\n"
     "  vec2 pq = vec2(0.0);\n"
     "  if (kind == 17) {\n"
@@ -515,7 +516,7 @@ static const char *FS =
     "uniform float u_top;\n"
     "uniform vec2 u_origin;\n"
     "// where the pixels drawn into sit in the surface's (0 but for glass composed off it: the lookahead chain)\n"
-    "uniform vec2 u_fc;\n"
+    "uniform vec3 u_fc; // xy: framebuffer offset, z: blur layer\n"
     "// the glyphs' atlases: arrays of square pages (atlas_pages.h)\n"
     "uniform highp sampler2DArray u_atlas;\n"
     "uniform highp sampler2DArray u_catlas;\n"
@@ -863,6 +864,9 @@ static const char *FS =
     "#endif\n"
     "// what it shows at p, as if uncut\n"
     "void shade(vec2 p, float fade_r, float cover) {\n"
+    "  bool axis_aligned = dot(v_rot.xy, v_rot.xy) == 0.0;\n"
+    "  vec2 screen_px = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y)) + u_origin * u_scale;\n"
+    "  vec2 local_px = screen_px - v_rot.zw, size_px = v_rect.zw * u_scale;\n"
     "  int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));\n"
     "  // where a native view shows: its picture (NativeViews.Picture), the part of it c2 says, cut to its corners\n"
     "#if MB_HAS(9)\n"
@@ -923,13 +927,15 @@ static const char *FS =
     "    vec2 off = abs(v_rect.zw * u_scale - v_c2.zw);\n"
     "    vec2 r0 = v_rect.xy * u_scale, r0i = floor(r0 + 0.5);\n"
     "    bool exact = v_p.x == 0.0 && max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05;\n"
-    "    vec2 tex = exact ? floor(p * u_scale - r0i) + 0.5 : (p - v_rect.xy) / v_rect.zw * v_c2.zw;\n"
+    "    bool local_glyph = u_fc.z > 0.0 && axis_aligned && (kind == 1 || kind == 3);\n"
+    "    vec2 tex = exact ? floor((local_glyph ? screen_px : p * u_scale) - r0i) + 0.5\n"
+    "        : (local_glyph ? local_px / size_px : (p - v_rect.xy) / v_rect.zw) * v_c2.zw;\n"
     "    vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5);\n"
     "    vec4 t = colour ? textureLod(u_catlas, vec3(uv / side, layer), 0.0)\n"
     "                    : vec4(textureLod(u_atlas, vec3(uv / side, layer), 0.0).r);\n"
     "    // (kind 7/11: its ink worked out once an instance, by the vertex shader: MB_VS_ADAPTIVE)\n"
     "    if (kind == 1 && v_p.w > 0.5) {\n"
-    "      float gt = clamp((p.x - v_rect.x) / max(v_rect.z, 1e-6), 0.0, 1.0);\n"
+    "      float gt = clamp(local_glyph ? local_px.x / max(size_px.x, 1e-6) : (p.x - v_rect.x) / max(v_rect.z, 1e-6), 0.0, 1.0);\n"
     "      vec4 c0 = vec4(col.rgb * col.a, col.a);\n"
     "      vec4 c1 = vec4(v_rr.rgb * v_rr.a, v_rr.a);\n"
     "      o = mix(c0, c1, gt) * t.a;\n"
@@ -1978,8 +1984,10 @@ static const char *FS =
     "  // worked out as near the curve as its cover, its edge or its blur reaches\n"
     "  float band = 1.0 + 2.0 / u_scale + (kind == 2 ? max(v_p.w, 0.5) : max(v_p.z, 0.0));\n"
     "  // (its corner by p: v_rr, each its own)\n"
-    "  float rad = mb_corner_of(p - c, v_rr);\n"
-    "  float d = mb_sd_box(p - c, hs, rad, band);\n"
+    "  vec2 local_q = axis_aligned && (kind == 4 || (u_fc.z > 0.0 && (kind == 0 || kind == 2)))\n"
+    "      ? local_px / u_scale - hs : p - c;\n"
+    "  float rad = mb_corner_of(local_q, v_rr);\n"
+    "  float d = mb_sd_box(local_q, hs, rad, band);\n"
     "  bool tail_05 = (kind == 0 || kind == 5) && v_pad.w < -0.5 && v_pad.w > -2.5 && v_pad.y == 0.0 && v_pad.z == 0.0;\n"
     "  vec4 s_rr0 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);\n"
     "  if (tail_05) {\n"
@@ -1989,15 +1997,16 @@ static const char *FS =
     "  }\n"
     "#if MB_HAS(4)\n"
     "  if (kind == 4) {\n"
-    "    vec2 uv = v_c2.xy + clamp((p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw;\n"
-    "    vec2 dudx = dFdx(p) / max(v_rect.zw, 1e-6) * v_c2.zw;\n"
-    "    vec2 dudy = dFdy(p) / max(v_rect.zw, 1e-6) * v_c2.zw;\n"
+    "    vec2 uv = v_c2.xy + clamp(axis_aligned ? local_px / size_px : (p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw;\n"
+    "    vec2 dudx = (axis_aligned ? dFdx(vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y))) / max(size_px, 1e-6) : dFdx(p) / max(v_rect.zw, 1e-6)) * v_c2.zw;\n"
+    "    vec2 dudy = (axis_aligned ? dFdy(vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y))) / max(size_px, 1e-6) : dFdy(p) / max(v_rect.zw, 1e-6)) * v_c2.zw;\n"
     "    vec4 pic = mb_sample_pic(clamp(uv, 0.0, 1.0), dudx, dudy);\n"
     "    float edge = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
     "    if (v_pad.z > 0.5) {\n"
     "      // Only picture edges inside the frame cut it; the frame's clip covers shared edges once.\n"
     "      vec2 size = v_rect.zw / v_c2.zw, lo = v_rect.xy - v_c2.xy * size, hi = lo + size;\n"
     "      vec2 a = lo - p, b = p - hi;\n"
+    "      if (axis_aligned) { a = -v_c2.xy * size - local_px / u_scale; b = local_px / u_scale - (1.0 - v_c2.xy) * size; }\n"
     "      if (v_c2.x >= 0.0) a.x = -1e9; if (v_c2.y >= 0.0) a.y = -1e9;\n"
     "      if (v_c2.x + v_c2.z <= 1.0) b.x = -1e9; if (v_c2.y + v_c2.w <= 1.0) b.y = -1e9;\n"
     "      vec2 q = max(a, b);\n"
@@ -2050,7 +2059,7 @@ static const char *FS =
     "    // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the\n"
     "    // box's cover less the hole's, so an edge the hole shares with the box leaves nothing)\n"
     "    if (v_c2.x < -0.5) {\n"
-    "      vec2 q = p - c - v_c2.yz;\n"
+    "      vec2 q = local_q - v_c2.yz;\n"
     "      vec2 hh = max(hs - vec2(v_c2.w), vec2(0.0));\n"
     "      float r0 = mb_corner_of(q, v_rr); float hr_abs = max(abs(r0) - v_c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;\n"
     "      float inb = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
@@ -2060,10 +2069,10 @@ static const char *FS =
     "      return;\n"
     "    }\n"
     "    // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)\n"
-    "    float a = mb_shadow(p - c, hs, rad, max(v_p.w, 0.25));\n"
+    "    float a = mb_shadow(local_q, hs, rad, max(v_p.w, 0.25));\n"
     "    // glass's: only outside its box (c2.y above it)\n"
     "    if (v_c2.x > 0.5) {\n"
-    "      vec2 q = p - c + vec2(0.0, v_c2.y);\n"
+    "      vec2 q = local_q + vec2(0.0, v_c2.y);\n"
     "      float db = mb_sd_box(q, hs, mb_corner_of(q, v_rr), band);\n"
     "      a *= clamp(0.5 + db * u_scale, 0.0, 1.0);\n"
     "    }\n"
@@ -2232,6 +2241,7 @@ static const char *FS_RECT =
     "#version 300 es\n"
     "precision highp float;\n"
     "precision highp int;\n"
+    "flat in vec4 v_rot;\n"
     "flat in vec4 v_rect;\n"
     "flat in vec4 v_color;\n"
     "flat in vec4 v_clip;\n"
@@ -2239,13 +2249,13 @@ static const char *FS_RECT =
     "uniform float u_top;\n"
     "uniform vec2 u_origin;\n"
     "// (as the main programs': 0 but for a rect drawn off the surface by a lookahead chain)\n"
-    "uniform vec2 u_fc;\n"
+    "uniform vec3 u_fc; // xy: framebuffer offset, z: blur layer\n"
     "out vec4 o;\n"
     "void main() {\n"
     "  vec2 p = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y)) / u_scale;\n"
     "  if (p.x < v_clip.x || p.y < v_clip.y || p.x > v_clip.z || p.y > v_clip.w) discard;\n"
     "  vec2 hs = v_rect.zw * 0.5;\n"
-    "  vec2 q = abs(p - (v_rect.xy + hs)) - hs;\n"
+    "  vec2 q = abs(u_fc.z > 0.0 ? (vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y)) - v_rot.zw) / u_scale - hs : p - (v_rect.xy + hs)) - hs;\n"
     "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
     "  float a = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
     "  o = (vec4(v_color.rgb, 1.0) * v_color.a) * a;\n"
@@ -5241,6 +5251,7 @@ static const gl_chain_draw *blur_chain;
 // (runs of instances other than glass drawn into lv[0] by chains, more of a capture bound so drawn, and instances drawn
 // there in strips: chat_scroll_profile, plain_chain)
 static int lookahead_chain_runs, lookahead_chain_more, lookahead_chain_bands;
+static float drawing_blur_layer(void);
 static int use_prog(int group);
 static void draw_run(int32_t first, int32_t n);
 static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_flat_compile);
@@ -5332,7 +5343,7 @@ static void chain_draw_part(const Grab *m, const gl_chain_draw *c, int sx0, int 
       glUniform2f(ur_vp, (float)cur_w, (float)cur_h);
       glUniform1f(ur_scale, (float)cur_scale);
       glUniform1f(ur_top, (float)(vy0 + vhp));
-      glUniform2f(ur_fc, cur_fcx, cur_fcy);
+      glUniform3f(ur_fc, cur_fcx, cur_fcy, drawing_blur_layer());
     } else {
       if (!use_prog(prog_group_of(kind, a[23], a[11]))) continue;
     }
@@ -9237,6 +9248,11 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
 
 // The program of `group` (MB_PROG_*: prog_group_of) used, made on first use, its uniforms set if they changed since it
 // was last.
+static float drawing_blur_layer(void) {
+  if (target_fb) for (int i = 0; i < MB_BLUR_LAYERS; i++) if (bl_lv[i].fb == target_fb) return 1.0f;
+  return 0.0f;
+}
+
 static int use_prog(int group) {
   int g = group >= 0 && group < MB_PROGS ? group : MB_PROG_UI;
   kprog *k = &progs[g];
@@ -9275,7 +9291,7 @@ static int use_prog(int group) {
   if (k->origin >= 0) glUniform2f(k->origin, cur_ox, cur_oy);
   if (k->scale >= 0) glUniform1f(k->scale, (float)cur_scale);
   if (k->top >= 0) glUniform1f(k->top, cur_lens_ph > 0 ? (float)cur_lens_ph : (float)(vy0 + vhp));
-  if (k->fc >= 0) glUniform2f(k->fc, cur_fcx, cur_fcy);
+  if (k->fc >= 0) glUniform3f(k->fc, cur_fcx, cur_fcy, drawing_blur_layer());
   if (k->map >= 0) glUniform4fv(k->map, 1, gmap);
   if (k->uvc >= 0) glUniform4fv(k->uvc, 1, guvc);
   if (k->gb >= 0) glUniform4fv(k->gb, 1, ggb);
@@ -12245,8 +12261,11 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         int passthrough = (sigma <= 0.0f && a[6] > 0.5f);
         float margin = sigma > 0.0f ? ceilf(3.0f * sigma) + 2.0f : 0.0f;
         int top = vy0 + vhp;
-        int px0 = (int)floorf((a[0] - margin) * sc), px1 = (int)ceilf((a[0] + a[2] + margin) * sc);
-        int pb0 = top - (int)ceilf((a[1] + a[3] + margin) * sc), pb1 = top - (int)floorf((a[1] - margin) * sc);
+        float x0 = a[0] * sc, y0 = a[1] * sc, mp = margin * sc;
+        float wm = (a[2] + margin) * sc, hm = (a[3] + margin) * sc;
+        int px0 = (int)floor((double)x0 - mp), px1 = (int)ceil((double)x0 + wm);
+        int py0 = (int)floor((double)y0 - mp), py1 = (int)ceil((double)y0 + hm);
+        int pb0 = top - py1, pb1 = top - py0;
         if (px0 < 0) px0 = 0;
         if (px1 > fb_w) px1 = fb_w;
         if (pb0 < vy0) pb0 = vy0;
@@ -12259,6 +12278,9 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         if (visible && ensure_blur_layer(bdepth, fb_w, fb_h)) {
           L.active = 1;
           target_fb = bl_lv[bdepth].fb;
+          // A push binds its framebuffer directly. Refresh u_fc.z even when
+          // the first child uses the same program as the previous screen run.
+          prog_gen++;
           cut_on = 1;
           cut[0] = px0; cut[1] = pb0; cut[2] = bw; cut[3] = bh;
           gl_bind_fb(GL_FRAMEBUFFER, target_fb);
@@ -12804,7 +12826,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
               glUniform2f(ur_vp, (float)cur_w, (float)cur_h);
               glUniform1f(ur_scale, (float)cur_scale);
               glUniform1f(ur_top, (float)(vy0 + vhp));
-              glUniform2f(ur_fc, cur_fcx, cur_fcy);
+              glUniform3f(ur_fc, cur_fcx, cur_fcy, drawing_blur_layer());
             }
           } else if (!use_prog(grp)) {
             goto restore_donor;

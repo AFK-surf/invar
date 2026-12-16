@@ -593,7 +593,7 @@ static const char *shader_src =
     "#endif\n"
     "// (inv_atlas: 1 over a page's side, atlas_side; a glyph on page p is p * atlas_side down past its place in it)\n"
     "// (text_tuning: 1 with Windows text tuning on, mb_render_set_win_text_tuning; 0 off)\n"
-    "cbuffer U : register(b0) { float2 vp; float scale; float inv_atlas; float2 origin; float atlas_side; float text_tuning; };\n"
+    "cbuffer U : register(b0) { float2 vp; float scale; float inv_atlas; float2 origin; float atlas_side; float text_tuning; float blur_layer; };\n"
     "// glass (packages/ui/src/glass.pion): where a point is in the blurred copy under it (uv = p * gmap.xy + gmap.zw, kept in guvc),\n"
     "// a liquid group's bounds, shapes, corners (x of each), how many\n"
     "cbuffer G : register(b1) { float4 gmap; float4 guvc; float4 ggb; float4 gshape[8]; float4 grad[8]; float4 gmisc; float4 gad_box[16]; float4 gad_meta; };\n"
@@ -890,7 +890,8 @@ static const char *shader_src =
     "  // turned (scene.pion 32-35): drawn turned about its point, everything of how in its own place (o.p), its clip\n"
     "  // there too or (35: one from outside what turned) where it is drawn (o.cp)\n"
     "  float2 at = pos;\n"
-    "  float4 vrot = float4(0.0, 0.0, 0.0, 0.0);\n"
+    "  // Without rotation, carry the rounded pixel origin in the unused pivot. The stage boundary prevents FMA.\n"
+    "  float4 vrot = float4(0.0, 0.0, I.rect.xy * scale);\n"
     "  float pw = 1.0;\n"
     "  float2 pq = float2(0.0, 0.0);\n"
     "  if (kind == 17) {\n"
@@ -1351,6 +1352,9 @@ static const char *shader_src =
     "}\n"
     "float4 fmain0(VOut I) {\n"
     "  float2 at_p = I.pos.xy / scale + origin;\n"
+    "  bool axis_aligned = dot(I.rot.xy, I.rot.xy) == 0.0;\n"
+    "  float2 screen_px = I.pos.xy + origin * scale;\n"
+    "  float2 local_px = screen_px - I.rot.zw, size_px = I.rect.zw * scale;\n"
     "  float2 p = at_p, cp = at_p;\n"
     "  float rl = dot(I.rot.xy, I.rot.xy);\n"
     "  if (rl > 0.5) {\n"
@@ -1448,7 +1452,9 @@ static const char *shader_src =
     "    // and the next not at all, where floor's step fell)\n"
     "    float2 r0 = I.rect.xy * scale, r0i = floor(r0 + 0.5);\n"
     "    bool exact = (kind == 1 || kind == 11) && max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05 && I.prm.x == 0.0;\n"
-    "    float2 tex = exact ? floor(p * scale - r0i) + 0.5 : (p - I.rect.xy) / I.rect.zw * I.c2.zw;\n"
+    "    bool local_glyph = blur_layer > 0.0 && axis_aligned && (kind == 1 || kind == 3);\n"
+    "    float2 tex = exact ? floor((local_glyph ? screen_px : p * scale) - r0i) + 0.5\n"
+    "        : (local_glyph ? local_px / size_px : (p - I.rect.xy) / I.rect.zw) * I.c2.zw;\n"
     "    // (its page, and where it is on it)\n"
     "    float layer = max(floor(I.c2.y * inv_atlas), 0.0);\n"
     "    float2 at = float2(I.c2.x, I.c2.y - layer * atlas_side);\n"
@@ -1470,7 +1476,7 @@ static const char *shader_src =
     "    if (kind == 1) {\n"
     "      float4 gc = col;\n"
     "      if (I.prm.w > 0.5) {\n"
-    "        float gt = saturate((p.x - I.rect.x) / max(I.rect.z, 1e-6));\n"
+    "        float gt = saturate(local_glyph ? local_px.x / max(size_px.x, 1e-6) : (p.x - I.rect.x) / max(I.rect.z, 1e-6));\n"
     "        float4 c0 = float4(col.rgb * col.a, col.a);\n"
     "        float4 c1 = float4(I.rr.rgb * I.rr.a, I.rr.a);\n"
     "        float4 cm = lerp(c0, c1, gt);\n"
@@ -2515,8 +2521,10 @@ static const char *shader_src =
     "  // worked out as near the curve as its cover, its edge or its blur reaches\n"
     "  float band = 1.0 + 2.0 / scale + (kind == 2 ? max(I.prm.w, 0.5) : max(I.prm.z, 0.0));\n"
     "  // (its corner by p: rr, each its own)\n"
-    "  float rad = mb_corner_of(p - c, I.rr);\n"
-    "  float d = mb_sd_box(p - c, hs, rad, band);\n"
+    "  float2 local_q = axis_aligned && (kind == 4 || (blur_layer > 0.0 && (kind == 0 || kind == 2)))\n"
+    "      ? local_px / scale - hs : p - c;\n"
+    "  float rad = mb_corner_of(local_q, I.rr);\n"
+    "  float d = mb_sd_box(local_q, hs, rad, band);\n"
     "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.w > -2.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
     "  float4 s_rr0 = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
     "  if (tail_05) {\n"
@@ -2525,15 +2533,16 @@ static const char *shader_src =
     "    d = notch_cut(d, p, I.rect, I.pd);\n"
     "  }\n"
     "  if (kind == 4) {\n"
-    "    float2 uv = I.c2.xy + saturate((p - I.rect.xy) / I.rect.zw) * I.c2.zw;\n"
-    "    float2 dudx = ddx(p) / max(I.rect.zw, 1e-6) * I.c2.zw;\n"
-    "    float2 dudy = ddy(p) / max(I.rect.zw, 1e-6) * I.c2.zw;\n"
+    "    float2 uv = I.c2.xy + saturate(axis_aligned ? local_px / size_px : (p - I.rect.xy) / I.rect.zw) * I.c2.zw;\n"
+    "    float2 dudx = (axis_aligned ? ddx(I.pos.xy) / max(size_px, 1e-6) : ddx(p) / max(I.rect.zw, 1e-6)) * I.c2.zw;\n"
+    "    float2 dudy = (axis_aligned ? ddy(I.pos.xy) / max(size_px, 1e-6) : ddy(p) / max(I.rect.zw, 1e-6)) * I.c2.zw;\n"
     "    float4 pic = mb_sample_pic(saturate(uv), dudx, dudy);\n"
     "    float edge = saturate(0.5 - d * scale);\n"
     "    if (I.pd.z > 0.5) {\n"
     "      // Only picture edges inside the frame cut it; the frame's clip covers shared edges once.\n"
     "      float2 size = I.rect.zw / I.c2.zw, lo = I.rect.xy - I.c2.xy * size, hi = lo + size;\n"
     "      float2 a = lo - p, b = p - hi;\n"
+    "      if (axis_aligned) { a = -I.c2.xy * size - local_px / scale; b = local_px / scale - (1.0 - I.c2.xy) * size; }\n"
     "      if (I.c2.x >= 0.0) a.x = -1e9; if (I.c2.y >= 0.0) a.y = -1e9;\n"
     "      if (I.c2.x + I.c2.z <= 1.0) b.x = -1e9; if (I.c2.y + I.c2.w <= 1.0) b.y = -1e9;\n"
     "      float2 q = max(a, b);\n"
@@ -2582,7 +2591,7 @@ static const char *shader_src =
     "    // by c2.yz, pulled in by c2.w, its corners less c2.w) inside the box, blurred by p.w (0: a sharp edge, the\n"
     "    // box's cover less the hole's, so an edge the hole shares with the box leaves nothing)\n"
     "    if (I.c2.x < -0.5) {\n"
-    "      float2 q = p - c - I.c2.yz;\n"
+    "      float2 q = local_q - I.c2.yz;\n"
     "      float2 hh = max(hs - float2(I.c2.w, I.c2.w), float2(0.0, 0.0));\n"
     "      float r0 = mb_corner_of(q, I.rr); float hr_abs = max(abs(r0) - I.c2.w, 0.0); float hr = r0 < 0.0 ? -hr_abs : hr_abs;\n"
     "      float inb = saturate(0.5 - d * scale);\n"
@@ -2591,10 +2600,10 @@ static const char *shader_src =
     "      return (float4(col.rgb, 1.0) * col.a * sa) * cover;\n"
     "    }\n"
     "    // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)\n"
-    "    float a = mb_shadow(p - c, hs, rad, max(I.prm.w, 0.25));\n"
+    "    float a = mb_shadow(local_q, hs, rad, max(I.prm.w, 0.25));\n"
     "    // glass's: only outside its box (c2.y above it)\n"
     "    if (I.c2.x > 0.5) {\n"
-    "      float2 q = p - c + float2(0.0, I.c2.y);\n"
+    "      float2 q = local_q + float2(0.0, I.c2.y);\n"
     "      float db = mb_sd_box(q, hs, mb_corner_of(q, I.rr), band);\n"
     "      a *= saturate(0.5 + db * scale);\n"
     "    }\n"
@@ -3028,7 +3037,7 @@ static const char *prog_src =
 
 // Separate HLSL source for the lossless axis-aligned rect fast path (kept outside shader_src so baked shader keys stay intact).
 static const char *rect_src =
-    "cbuffer U : register(b0) { float2 vp; float scale; float inv_atlas; float2 origin; float2 _pad2; };\n"
+    "cbuffer U : register(b0) { float2 vp; float scale; float inv_atlas; float2 origin; float2 _pad2; float blur_layer; };\n"
     "struct VOut { float4 pos : SV_Position; nointerpolation float4 rot : ROT;\n"
     "  nointerpolation float4 rect : INST0; nointerpolation float4 prm : INST1;\n"
     "  nointerpolation float4 color : INST2; nointerpolation float4 c2 : INST3;\n"
@@ -3041,7 +3050,7 @@ static const char *rect_src =
     "  float2 p = I.pos.xy / scale + origin;\n"
     "  if (p.x < I.clip.x || p.y < I.clip.y || p.x > I.clip.z || p.y > I.clip.w) discard;\n"
     "  float2 hs = I.rect.zw * 0.5;\n"
-    "  float2 q = abs(p - (I.rect.xy + hs)) - hs;\n"
+    "  float2 q = abs(blur_layer > 0.0 ? (I.pos.xy - I.rot.zw) / scale - hs : p - (I.rect.xy + hs)) - hs;\n"
     "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
     "  float a = clamp(0.5 - d * scale, 0.0, 1.0);\n"
     "  FOut o;\n"
@@ -5149,7 +5158,7 @@ static bool make_pipeline(void) {
     rcode->Release();
   }
 
-  D3D11_BUFFER_DESC ud = {32, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+  D3D11_BUFFER_DESC ud = {48, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
   HRESULT hr_ub = dev->CreateBuffer(&ud, NULL, &ubuf);
   D3D11_BUFFER_DESC pd = {32 + sizeof(MBContained), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
   HRESULT hr_pb = dev->CreateBuffer(&pd, NULL, &pbuf);
@@ -7267,9 +7276,9 @@ static void draw_capture_streams(const float *f, int first, int end, const Grab 
   main_state(lv[0].rt, pw, ph);
   const float sc = (float)vscale;
   D3D11_VIEWPORT vp = {0, 0, (float)m->w, (float)m->h, 0, 1};
-  struct { float vp[2], scale, inv_atlas, origin[2], padding[2]; } u = {
+  struct { float vp[2], scale, inv_atlas, origin[2], padding[2], blur_layer, pad[3]; } u = {
     {(float)m->w / sc, (float)m->h / sc}, sc, 1.0f / (float)atlas_side,
-    {(float)m->px0 / sc, (float)m->py0 / sc}, {(float)atlas_side, text_tuning}};
+    {(float)m->px0 / sc, (float)m->py0 / sc}, {(float)atlas_side, text_tuning}, 0.0f, {0}};
   ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
   D3D11_RECT slice = {0, 0, m->w, m->h};
   ctx->RSSetViewports(1, &vp);
@@ -8416,8 +8425,8 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
     }
     if (count <= 0 && (!overalloc_rtv || clear_win)) return;
   }
-  struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; } u = {
-    {(float)vw, (float)vh}, (float)vscale, 1.0f / (float)atlas_side, {0, 0}, {(float)atlas_side, text_tuning}};
+  struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; float blur_layer, pad[3]; } u = {
+    {(float)vw, (float)vh}, (float)vscale, 1.0f / (float)atlas_side, {0, 0}, {(float)atlas_side, text_tuning}, 0.0f, {0}};
   ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
   if (count <= 0) {
     // over-allocated opaque swap chain with empty instance list: fill [0..pw, 0..ph] with ground, leave margin transparent
@@ -8488,8 +8497,10 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         float sigma = fabsf(a[7]);
         int passthrough = (sigma <= 0.0f && a[6] > 0.5f);
         float margin = sigma > 0.0f ? ceilf(3.0f * sigma) + 2.0f : 0.0f;
-        int px0 = (int)floorf((a[0] - margin) * sc), py0 = (int)floorf((a[1] - margin) * sc);
-        int px1 = (int)ceilf((a[0] + a[2] + margin) * sc), py1 = (int)ceilf((a[1] + a[3] + margin) * sc);
+        float x0 = a[0] * sc, y0 = a[1] * sc, mp = margin * sc;
+        float wm = (a[2] + margin) * sc, hm = (a[3] + margin) * sc;
+        int px0 = (int)floor((double)x0 - mp), px1 = (int)ceil((double)x0 + wm);
+        int py0 = (int)floor((double)y0 - mp), py1 = (int)ceil((double)y0 + hm);
         if (px0 < 0) px0 = 0;
         if (py0 < 0) py0 = 0;
         if (px1 > pw) px1 = pw;
@@ -8501,6 +8512,8 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           L.active = 1;
           ctx->ClearRenderTargetView(bl_lv[bdepth].rt, zero);
           cur_rtv = bl_lv[bdepth].rt;
+          u.blur_layer = 1.0f;
+          ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
           cut_on = 1;
           cut = {px0, py0, px1, py1};
           main_state(cur_rtv, pw, ph);
@@ -8525,6 +8538,8 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           continue;
         }
         BlurLayer L = bstack[--bdepth];
+        u.blur_layer = L.prev_rtv != target ? 1.0f : 0.0f;
+        ctx->UpdateSubresource(ubuf, 0, NULL, &u, 0, 0);
         if (!L.active) {
           cur_rtv = L.prev_rtv;
           cut_on = L.prev_cut_on;
@@ -8813,8 +8828,8 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         D3D11_VIEWPORT lvp = {0, 0, (float)lpw, (float)lph, 0, 1};
         ctx->RSSetViewports(1, &lvp);
         ctx->RSSetState(raster);
-        struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; } lu = {
-          {(float)lpw / sc_f, (float)lph / sc_f}, sc_f, 1.0f / (float)atlas_side, {ox, oy}, {(float)atlas_side, text_tuning}};
+        struct { float vp[2]; float scale; float inv_atlas; float origin[2]; float pad2[2]; float blur_layer, pad[3]; } lu = {
+          {(float)lpw / sc_f, (float)lph / sc_f}, sc_f, 1.0f / (float)atlas_side, {ox, oy}, {(float)atlas_side, text_tuning}, 0.0f, {0}};
         ctx->UpdateSubresource(ubuf, 0, NULL, &lu, 0, 0);
         ctx->PSSetShaderResources(0, 1, &atlas_srv);
         ctx->VSSetShaderResources(2, 1, &stand_srv);

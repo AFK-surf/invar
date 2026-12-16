@@ -3924,7 +3924,7 @@ function buildHtmlPage(programs) {
 
         // Compare overlapping partial repaints against a forced cold full draw.
         // Changing the shadow first overwrites the one shared pyramid.
-        for (const scale of [1, 2]) {
+        for (const scale of [1, 2, 3]) {
           const prevMbRender = globalThis.__mbrender;
           const oldDpr = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
           const draw = hgl.drawArrays, scissor = hgl.scissor;
@@ -3936,6 +3936,73 @@ function buildHtmlPage(programs) {
             H.requestFrame();
             await new Promise(resolve => requestAnimationFrame(resolve));
             const w = hostCanvas.width, h = hostCanvas.height;
+            if (scale === 3) {
+              // An odd-sized transparent checker magnified across the 32pt precision boundary.
+              const src = new Float32Array(17 * INST);
+              for (let i = 0; i < 17; i++) {
+                setRect(src, i, 0, i * 2, 23, 1, 1, 1, 1, 1);
+              }
+              const ready = H.layerRender(61, 23, 33, 1, src, 17);
+              for (const blur of [false, true]) {
+                const frames = [];
+                const read = () => {
+                  hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+                  const pixels = new Uint32Array(w * h);
+                  hgl.readPixels(0, 0, w, h, hgl.RGBA, hgl.UNSIGNED_BYTE, new Uint8Array(pixels.buffer));
+                  return pixels;
+                };
+                const scene = dy => {
+                  const a = new Float32Array((blur ? 4 : 1) * INST);
+                  const y = (63 + dy) / scale;
+                  if (!blur) {
+                    setLayerImage(a, 0, 5, y, 54, 37, 61, 0, 0, 1, 1);
+                  } else {
+                    setRect(a, 0, 18, y, 28, 21, 0, 0, 0, 0);
+                    a[5] = 14; a[7] = 2;
+                    setRect(a, 1, 18, y, 28, 21, 1, 0, 0, 1);
+                    a.fill(6, INST + 36, INST + 40);
+                    setLayerImage(a, 2, 20, y + 2, 23, 17, 61, 0, 0, 1, 1);
+                    setRect(a, 3, 18, y, 28, 21, 1, 1, 1, 1);
+                    a[3 * INST + 5] = 15;
+                  }
+                  return a;
+                };
+                const present = a => H.present(a, a.length / INST, 0, 0, 0);
+                for (const dy of [-22, 22]) {
+                  const a = scene(0), b = scene(dy);
+                  H.renderDirty(0, 0, -1, -1);
+                  present(a);
+                  H.renderDirty(0, 0, 1, 1);
+                  present(a);
+                  const old = read();
+                  hgl.scissor(0, 0, w, h);
+                  H.renderScrollShift(0, 0, 64, 64, 0, dy);
+                  H.renderDirty(0, dy < 0 ? (h + dy) / scale : 0, 64, Math.abs(dy) / scale);
+                  present(b);
+                  const moved = read();
+                  const strip = Array.from(hgl.getParameter(hgl.SCISSOR_BOX));
+                  H.renderDirty(0, 0, -1, -1);
+                  present(b);
+                  const cold = read();
+                  let diff = 0, changed = 0, overlapDiff = 0;
+                  for (let i = 0; i < cold.length; i++) {
+                    if (moved[i] !== cold[i]) diff++;
+                    if (old[i] !== cold[i]) changed++;
+                    const j = i + dy * w; // readPixels starts at the bottom.
+                    if (j >= 0 && j < old.length && old[j] !== cold[i]) overlapDiff++;
+                  }
+                  frames.push({ dy, diff, changed, overlapDiff, strip });
+                }
+                const glErrors = drainHostErr();
+                const ok = !!ready && w === 192 && h === 192 && !glErrors.length &&
+                  frames.every(f => f.changed > 0 && !f.diff && !f.overlapDiff && f.strip[3] < h);
+                if (ok) hostPassed++;
+                hostChecks.push({ name: blur ? 'host:blur_shift_3x' : 'host:scaled_picture_shift_3x',
+                  ok, w, h, ready, frames, glErrors });
+              }
+              H.layerDestroy(61);
+              continue;
+            }
             // A settling box at the top must not widen the scrollbar on the bottom glass.
             {
               const scene = new Float64Array(4 * INST);
@@ -4058,7 +4125,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 22,
+      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 24,
       passed,
       total: programs.length,
       attribPassed,
@@ -4072,7 +4139,7 @@ function buildHtmlPage(programs) {
       hostTotal: hostChecks.length,
       version: gl.getParameter(gl.VERSION),
       shadingLanguageVersion: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
-      renderer: gl.getParameter(gl.RENDERER),
+      renderer: gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL || gl.RENDERER),
       results,
       drawChecks,
       vectors: vectorResults,
@@ -4229,7 +4296,7 @@ async function runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeo
   const args = [
     ...(isHeadlessShell ? [] : ['--headless=new']),
     '--use-gl=angle',
-    ...(process.platform === 'darwin'
+    ...(process.platform === 'darwin' && process.env.INVAR_SWIFTSHADER !== '1'
       ? ['--use-angle=metal']
       : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
     '--enable-webgl',
