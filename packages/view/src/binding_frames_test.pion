@@ -1,0 +1,149 @@
+import "signals"
+
+test "nested binding runs restore the outer apply and transition scopes" {
+  let outer_value = signals::signal(0)
+  let inner_value = signals::signal(0)
+  let leaf_value = signals::signal(0)
+  let leaf_node : signals::Ref[Option[View]] = signals::ref_new(None)
+  let inner_node : signals::Ref[Option[View]] = signals::ref_new(None)
+  let outer_node : signals::Ref[Option[View]] = signals::ref_new(None)
+  let visits = signals::ref_new(0)
+  let tree = Tree::new(fn(root) {
+    root.box(fn(v) {
+      leaf_node.v = Some(v)
+      v.bind(Prop::Alpha, By(fn() { leaf_value.get() }), Phase::Paint, fn(t, _, x) {
+        if x == 1 {
+          gd_check(t.binding_running == 3 && t.binding_answered && !t.bound_by_clock, "third apply flags")
+          gd_check(t.cause_at == 11.0 && transition_scopes == [41, 42, 43], "third cause and scopes")
+          visits.v += 1
+        }
+      })
+    })
+    root.box(fn(v) {
+      inner_node.v = Some(v)
+      v.bind(Prop::Alpha, By(fn() { inner_value.get() }), Phase::Paint, fn(t, _, x) {
+        if x == 1 {
+          let node = gd_view(leaf_node.v)
+          guard gd_bound(t, node.at, Prop::Alpha.ord()) is Some(leaf) else { abort("missing leaf binding") }
+          leaf_value.set(1)
+          leaf.told_at = 11.0
+          leaf.set_answered(true)
+          leaf.moved = [43]
+          (leaf.run)()
+          gd_check(t.binding_running == 2 && !t.bound_by_clock && !t.binding_answered, "inner apply flags")
+          gd_check(t.cause_at == 7.0 && transition_scopes == [41, 42], "inner cause and scopes")
+          visits.v += 1
+        }
+      })
+    })
+    root.box(fn(v) {
+      outer_node.v = Some(v)
+      v.bind(Prop::Alpha, By(fn() { outer_value.get() }), Phase::Paint, fn(t, _, x) {
+        if x == 1 {
+          let room = current_tree_room_ref.v
+          let node = gd_view(inner_node.v)
+          guard gd_bound(t, node.at, Prop::Alpha.ord()) is Some(inner) else { abort("missing inner binding") }
+          inner_value.set(1)
+          inner.moved = [42]
+          inner.told_at = 7.0
+          (inner.run)()
+          gd_check(physical_equal(room, current_tree_room_ref.v), "outer room restored")
+          gd_check(t.binding_running == 1 && t.bound_by_clock && t.binding_answered, "outer apply flags restored")
+          gd_check(t.cause_at == 3.0 && transition_scopes == [41], "outer cause and scopes restored")
+          visits.v += 1
+        }
+      })
+    })
+  })
+  let node = gd_view(outer_node.v)
+  guard gd_bound(tree, node.at, Prop::Alpha.ord()) is Some(outer) else { abort("missing outer binding") }
+  let room = current_tree_room_ref.v
+  let cause = tree.cause_at
+  outer_value.set(1)
+  outer.told_at = 3.0
+  outer.set_answered(true)
+  outer.set_by_clock(true)
+  outer.moved = [41]
+  (outer.run)()
+  gd_check(visits.v == 3 && physical_equal(room, current_tree_room_ref.v), "all apply callbacks returned")
+  gd_check(tree.cause_at == cause && tree.binding_running == 0 && !tree.binding_answered && !tree.bound_by_clock, "tree flags restored")
+  gd_check(transition_scopes.is_empty(), "all scopes popped")
+  tree.dispose()
+}
+
+test "clock read bars fall back to defaults and honor explicit zero" {
+  let logic = "logic_at ui/src/ui/clock_in_binding_wbtest.pion"
+  gd_check(clock_read_bar(logic) == 1, "built-in logic threshold")
+  gd_check(clock_read_bar("drawn_at ui/src/ui/nav_view.pion") == 1, "navigation threshold")
+  gd_check(clock_read_bar("drawn_at ui/src/ui/nav_flat_view.pion") == 1, "flat navigation threshold")
+  gd_check(clock_read_bar("other") == 0, "unregistered threshold")
+  clock_read_known([("logic_at", "ui/src/ui/clock_in_binding_wbtest.pion", 0)])
+  let zero = clock_read_bar(logic)
+  clock_read_bars.remove(logic)
+  gd_check(zero == 0 && clock_read_bar(logic) == 1, "zero overrides built-in")
+}
+
+test "scroll strokes keep their defaults and reject chords and modifiers" {
+  let codes = [16, 15, 6, 5, 8, 9]
+  let actions = [scroll_page_down, scroll_page_up, scroll_line_down, scroll_line_up, scroll_top, scroll_foot]
+  for i in 0..<codes.length() {
+    let s = Stroke::{ code: codes[i], mods: 0 }
+    gd_check(scroll_key_index([s]) == i && scroll_key_action(i) == actions[i], "default scroll action")
+    gd_check(scroll_key_index([s, s]) < 0 && scroll_key_index([Stroke::{code: s.code, mods: 1}]) < 0, "chords and modifiers")
+  }
+  gd_check(scroll_key_index([]) < 0 && scroll_key_index([Stroke::{code: 0, mods: 0}]) < 0, "unbound")
+}
+
+test "constant binding and a fast turn keep separate update paths" {
+  let r = signals::signal(0.0)
+  let held : signals::Ref[Option[View]] = signals::ref_new(None)
+  let once = signals::ref_new(0)
+  let tree = Tree::new(fn(root) {
+    root.box(fn(v) {
+      held.v = Some(v)
+      v.bind(Prop::Alpha, By(fn() { 1 }), Phase::Paint, fn(_, _, x) { once.v += x })
+      v.turn(By(fn() { r.get() }))
+    })
+  })
+  let v = gd_view(held.v)
+  gd_check(gd_bound(tree, v.at, Prop::Alpha.ord()) is None, "constant read keeps no watch")
+  tree.frame(100.0, 100.0, now=0.0)
+  tree.turn_fast_set(v.id(), true)
+  let before = tree.turns_only_said
+  r.set(0.5)
+  tree.frame(100.0, 100.0, now=16.0)
+  gd_check(once.v == 1 && tree.turns_only_said == before + 1, "constant stays put while turn advances")
+  tree.dispose()
+}
+
+test "contents each normalizes all transition options before rows mount" {
+  let stopped = faults_stop.v
+  faults_stop.v = false
+  let tree = Tree::new(fn(root) {
+    guard each_way_slot(root, "each", true, Some(true), Some(true), Some(50.0), Some(false), Some(true), Some(true), Some((20.0, fn(x) { x })), Some((30.0, fn(x) { x })), "contents") is Some(st) else { abort("no slot") }
+    gd_check(st.contents && st.at_once && !st.pop_leave && !st.uncut, "contents flags")
+    gd_check(st.leave == 0.0 && st.come_way is None && st.go_way is None, "contents ways")
+  })
+  faults_stop.v = stopped
+  gd_check(bc_faults("View::each at contents: contents=true said with leave").length() == 1, "incompatible way reported once")
+  tree.dispose()
+}
+
+test "a declined default scroll action resumes below its binding" {
+  let target : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+  let calls : Array[String] = []
+  let tree = Tree::new(fn(root) {
+    root.box(fn(v) {
+      target.v = Some(v.id())
+      v.on_action(scroll_foot, fn(event) {
+        calls.push(event.action)
+        event.keys[0] = Stroke::{code: 16, mods: 0}
+        false
+      })
+      v.on_action(scroll_page_down, fn(event) { calls.push(event.action); true }) |> ignore
+    })
+  })
+  gd_check(tree.stroke(9, 0, 1.0, from=target.v), "modified stroke handled")
+  gd_check(calls == [scroll_foot, scroll_page_down], "remaining bindings matched in order")
+  tree.dispose()
+}

@@ -35,7 +35,29 @@ import "signals"
 ///|
 /// The keys of a column's actions (ui's key codes: ↑ 5, ↓ 6, Home 8, End 9, Page Up 15, Page Down 16), none held, and
 /// not while a field has the focus (Tree::stroke's `Field`).
-// moved to 00_init_order.pion: scroll_bindings
+fn scroll_key_index(keys : Array[Stroke]) -> Int {
+  if keys.length() != 1 || keys[0].mods != 0 { return -1 }
+  match keys[0].code {
+    16 => 0
+    15 => 1
+    6 => 2
+    5 => 3
+    8 => 4
+    9 => 5
+    _ => -1
+  }
+}
+
+fn scroll_key_action(index : Int) -> String {
+  match index {
+    0 => scroll_page_down
+    1 => scroll_page_up
+    2 => scroll_line_down
+    3 => scroll_line_up
+    4 => scroll_top
+    _ => scroll_foot
+  }
+}
 
 ///|
 /// Whether node `at` (a column that scrolls) is the one a column's key goes to as it is matched: the focus in it, or

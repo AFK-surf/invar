@@ -59,8 +59,7 @@ let tree_buttons_auxs : signals::Ref[Array[TreeButtonsAux]] = signals::ref_new([
 
 let tree_buttons_last : signals::Ref[Option[TreeButtonsAux]] = signals::ref_new(Option::None)
 
-let clock_read_bars : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([(// the check's own case (clock_in_binding_wbtest), what it holds it says
-  "logic_at ui/src/ui/clock_in_binding_wbtest.pion", 1), ("drawn_at ui/src/ui/nav_view.pion", 1), ("drawn_at ui/src/ui/nav_flat_view.pion", 1)])
+let clock_read_bars : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 let clock_reads_said : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
@@ -140,7 +139,7 @@ let glide_most : Double = 2.0
 
 let fill_passes : signals::Ref[Int] = signals::ref_new(0)
 
-let pass_vias : FixedArray[String] = ["frame", "brought", "now", "settled", "pointer", "now for the pointer", "now for the pointer on the timeline", "now for a wheel", "now for what is asked", "now for a drag", "now for what the focus holds", "now for what shows across", "now as asked", "now for the hand through"]
+let pass_vias : ImmArray[String] = ["frame", "brought", "now", "settled", "pointer", "now for the pointer", "now for the pointer on the timeline", "now for a wheel", "now for what is asked", "now for a drag", "now for what the focus holds", "now for what shows across", "now as asked", "now for the hand through"]
 
 let est_row_acc : signals::Ref[Double] = signals::ref_new(0.0)
 
@@ -194,11 +193,6 @@ pub let scroll_top : String = "scroll.top"
 pub let scroll_foot : String = "scroll.foot"
 
 pub let scroll_key_line : Double = 40.0
-
-let scroll_bindings : Array[Binding] = {
-  let not_field = Not(KeyWhen::In("Field"))
-  [Binding::{ keys: [Stroke::{ code: 16, mods: 0 }], action: scroll_page_down, when: not_field }, Binding::{ keys: [Stroke::{ code: 15, mods: 0 }], action: scroll_page_up, when: not_field }, Binding::{ keys: [Stroke::{ code: 6, mods: 0 }], action: scroll_line_down, when: not_field }, Binding::{ keys: [Stroke::{ code: 5, mods: 0 }], action: scroll_line_up, when: not_field }, Binding::{ keys: [Stroke::{ code: 8, mods: 0 }], action: scroll_top, when: not_field }, Binding::{ keys: [Stroke::{ code: 9, mods: 0 }], action: scroll_foot, when: not_field }]
-}
 
 // wrap in Ref so inner Array and TreeMotionAux.flip_rows stay thread-local (callbacks capturing View/Tree never freeze Tree)
 let tree_motion_auxs : signals::Ref[Array[TreeMotionAux]] = signals::ref_new([])
