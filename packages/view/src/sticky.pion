@@ -18,7 +18,7 @@ pub fn View::sticky(self : View, into top : Live[Option[Double]], loc~ : String 
   let tree = self.tree
   let at = self.at
   let gen = self.gen
-  self.bind(loc=loc, .Sticky, top, .Place, fn(t) {
+  self.bind(loc=loc, .Sticky, top, .Place, fn(tree, at, t) {
     match t {
       Some(off) => {
         tree.stickies.set(at, (gen, off))

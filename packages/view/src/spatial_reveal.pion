@@ -65,7 +65,7 @@ pub fn View::spatial_reveal(self : View, into start_at : Live[Double], line_ms? 
       })
     })
   }
-  self.bind(loc=loc, .Reveals, told, .Paint, fn(t) {
+  self.bind(loc=loc, .Reveals, told, .Paint, fn(tree, at, t) {
     let (start, salt) = t
     if !(start >= 0.0) {
       tree.reveals.remove(at)

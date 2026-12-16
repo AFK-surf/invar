@@ -1,0 +1,41 @@
+import "paint"
+import "signals"
+
+test "binding setters preserve one-time reads, equal results, replacement and stop" {
+  let tick = signals::signal(0)
+  let held : Array[View] = []
+  let mark = paint::rect(0.0, 0.0, 3.0, 4.0, color=0x112233FFL)
+  let marks = [mark]
+  let empty : Array[paint::Rect] = []
+  let fixed = fn(v : View) {
+    v.words(fn() { "fixed" }).ink(fn() { 1L }).ground(fn() { 2L }).rects(fn() { empty })
+  }
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(v : View) {
+      held.push(v)
+      fixed(v)
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let v = held[0]
+  let n = t.nodes[v.at]
+  debug_assert(t.bindings_held() == 0 && n.words == "fixed" && n.look.ink == 1L && n.look.ground == 2L, "set once")
+  v.words(fn() { if tick.get() < 2 { "one" } else { "two" } })
+  v.ink(fn() { if tick.get() < 2 { 3L } else { 4L } })
+  v.ground(fn() { if tick.get() < 2 { 5L } else { 6L } })
+  v.rects(fn() { if tick.get() < 2 { empty } else { marks } })
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(t.bindings_held() == 4 && n.words == "one" && n.look.ink == 3L && n.look.ground == 5L, "four watches")
+  let same = t.work.same
+  tick.set(1)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(t.work.same == same + 4, "four equal results skipped")
+  tick.set(2)
+  t.frame(400.0, 300.0, now=48.0)
+  debug_assert(n.words == "two" && n.look.ink == 4L && n.look.ground == 6L && n.look.extra_part.rects == marks, "four updates")
+  fixed(v)
+  tick.set(0)
+  t.frame(400.0, 300.0, now=64.0)
+  debug_assert(t.bindings_held() == 0 && n.words == "fixed" && n.look.ink == 1L && n.look.ground == 2L && n.look.extra_part.rects.is_empty(), "stopped")
+  t.dispose()
+}

@@ -74,7 +74,7 @@ pub fn View::pad_all(self : View, p : Double, loc~ : String = "") -> View {
 pub fn View::pad_xy(self : View, x : Double, y : Double, loc~ : String = "") -> View {
   let mode = self.bind_is_begin(.Padding, loc)
   if mode != 0 {
-    self.apply_padding(x, y, x, y)
+    apply_padding(self.tree, self.at, x, y, x, y)
     self.bind_is_finish(.Padding, .Layout, mode)
   }
   self

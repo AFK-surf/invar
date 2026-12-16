@@ -191,12 +191,12 @@ fn View::words_face_followed(self : View, loc : String) -> Unit {
   if self.tree.words_faces.is_empty() {
     return
   }
-  self.bind(loc=loc, .WordsFace, Live::By(fn() { self.words_face_now().unwrap_or(0) }), .Both, fn(f) {
-    if self.tree.nodes[self.at].look.words_face() != f {
-      self.tree.nodes[self.at].set_look_words_face(self.tree, self.at, f)
-      self.words_told()
-      if self.tree.nodes[self.at].interact.motion.shorter.length() > 0 {
-        self.tree.give_way_applied(self.at)
+  self.bind(loc=loc, .WordsFace, Live::By(fn() { self.words_face_now().unwrap_or(0) }), .Both, fn(tree, at, f) {
+    if tree.nodes[at].look.words_face() != f {
+      tree.nodes[at].set_look_words_face(tree, at, f)
+      tree.nodes[at].words_told()
+      if tree.nodes[at].interact.motion.shorter.length() > 0 {
+        tree.give_way_applied(at)
       }
     }
   })

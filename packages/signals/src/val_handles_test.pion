@@ -1,0 +1,14 @@
+test "copied watch handles cannot stop a new occupant of their slot" {
+  let first = watch(fn() { () })
+  let copies = [first, Watch::none()]
+  debug_assert(copies[0].id_gen == first.id_gen && copies[1].is_none(), "packed watch and empty handle")
+  copies[1].stop()
+  debug_assert(!first.gone(), "empty handle leaves a live watch alone")
+  copies[0].stop()
+  debug_assert(first.gone() && copies[0].gone(), "stopping one copy invalidates both")
+  let next = watch(fn() { () })
+  debug_assert(first.gone() && first.node_id() == next.node_id() && first.node_gen() != next.node_gen(), "watch slot reused")
+  first.stop()
+  debug_assert(!next.gone(), "stale watch stop ignored")
+  next.stop()
+}

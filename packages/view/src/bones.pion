@@ -57,9 +57,9 @@ pub fn View::bones(self : View, into color : Live[Int64]) -> View {
 /// nothing in it drawn (a picture of someone with their initial on it, a chip, a button). Out of them, nothing.
 
 pub fn View::bone_whole(self : View, into whole : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .BoneWhole, whole, .Paint, fn(w) {
-    self.tree.nodes[self.at].set_bone_whole(w)
-    self.tree.bones_marked_below(self.at)
+  self.bind(loc=loc, .BoneWhole, whole, .Paint, fn(tree, at, w) {
+    tree.nodes[at].set_bone_whole(w)
+    tree.bones_marked_below(at)
   })
   self
 }

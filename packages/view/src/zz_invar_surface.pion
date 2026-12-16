@@ -24,15 +24,15 @@ pub fn View::gradient(self : View, into g : Live[Option[paint::LinearGradient]],
       tree.paint_map_clear(id.at, paint_map_gradient)
     }
   })
-  self.bind(loc=loc, .Gradient, g, .Paint, fn(v) {
+  self.bind(loc=loc, .Gradient, g, .Paint, fn(tree, at, v) {
     match v {
       Some(v) => {
         gradients.set(id, v)
-        tree.paint_map_set(id.at, paint_map_gradient)
+        tree.paint_map_set(at, paint_map_gradient)
       }
       Option::None => {
         gradients.remove(id)
-        tree.paint_map_clear(id.at, paint_map_gradient)
+        tree.paint_map_clear(at, paint_map_gradient)
       }
     }
   })
@@ -52,10 +52,10 @@ pub fn View::inset_shadows(self : View, into s : Live[Array[paint::InsetShadow]]
       tree.paint_map_clear(id.at, paint_map_inset_shadows)
     }
   })
-  self.bind(loc=loc, .InsetShadows, s, .Paint, fn(v) {
+  self.bind(loc=loc, .InsetShadows, s, .Paint, fn(tree, at, v) {
     if v.is_empty() {
       inset_shadow_sets.remove(id)
-      tree.paint_map_clear(id.at, paint_map_inset_shadows)
+      tree.paint_map_clear(at, paint_map_inset_shadows)
     } else {
       // (a copy of its own: what is kept beside the tree never shares the array it was given)
       let kept : Array[paint::InsetShadow] = []
@@ -63,7 +63,7 @@ pub fn View::inset_shadows(self : View, into s : Live[Array[paint::InsetShadow]]
         kept.push(one)
       }
       inset_shadow_sets.set(id, kept)
-      tree.paint_map_set(id.at, paint_map_inset_shadows)
+      tree.paint_map_set(at, paint_map_inset_shadows)
     }
   })
   self

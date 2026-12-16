@@ -9,7 +9,7 @@ fn we_check(cond : Bool, msg : String) -> Unit {
 
 test "watch events: Watch::none() is a watch of nothing, every method a no-op on it" {
   let w = Watch::none()
-  we_check(w.is_none() && physical_equal(w, Watch::none()), "none, shared")
+  we_check(w.is_none() && w.id_gen == Watch::none().id_gen, "same empty watch value")
   we_check(watch_live_id(w) == -1 && !watch_alive(w), "no slot read for it")
   let before_nodes = live_node_count()
   w.stop()

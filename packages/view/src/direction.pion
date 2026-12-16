@@ -193,16 +193,16 @@ fn View::dir_box_apply(self : View, rtl : Bool) -> Unit {
       match d.pad {
         Some(p) => {
           let (l, t, r, b) = logical_sides(p, rtl)
-          self.apply_padding(l, t, r, b)
+          apply_padding(self.tree, self.at, l, t, r, b)
         }
         Option::None => ()
       }
       match d.margin {
-        Some(m) => self.apply_margin(logical_sides(m, rtl))
+        Some(m) => apply_margin(self.tree, self.at, logical_sides(m, rtl))
         Option::None => ()
       }
       match d.over {
-        Some(e) => self.apply_over_at(logical_sides(e, rtl))
+        Some(e) => apply_over_at(self.tree, self.at, logical_sides(e, rtl))
         Option::None => ()
       }
     }
@@ -229,7 +229,7 @@ fn View::dir_box_follow(self : View) -> Unit {
   }
   self.bind(.BoxDir, Live::By(fn() {
     (self.dir_is_rtl(), if reads.0 { self.row_now() } else { false }, if reads.1 { self.in_row() } else { false })
-  }), .Layout, fn(v) { self.dir_box_apply(v.0) })
+  }), .Layout, fn(_tree, _at, v) { self.dir_box_apply(v.0) })
 }
 
 ///|
@@ -432,14 +432,14 @@ pub fn View::dir(self : View, into d : Live[Option[Direction]], loc~ : String = 
   if first {
     self.dir_catch_up()
   }
-  self.bind(loc=loc, .Dir, d, .Said, fn(v) {
+  self.bind(loc=loc, .Dir, d, .Said, fn(tree, _at, v) {
     if s.untracked() != v {
       s.set(v)
       // (what goes beside another placed again: its start is the other side, View::beside)
-      self.tree.besides_dir_told()
+      tree.besides_dir_told()
       // (a column's bar runs along its end: where a still pointer brings it out is worked out again, Tree::bar_near_at)
-      if !self.tree.bar_cols.is_empty() {
-        self.tree.bars_due = true
+      if !tree.bar_cols.is_empty() {
+        tree.bars_due = true
       }
     }
   })
@@ -546,16 +546,16 @@ fn View::dir_box_rtl(self : View) -> Bool {
 /// right, the right one right to left (View::dir), its end the other (CSS's `padding-inline-start` / `-end`). Its
 /// padding as View::padding says it, whose it is as said (View::sets_together): the last said of them stands.
 pub fn View::padding_logical(self : View, into p : Live[(Double, Double, Double, Double)], loc~ : String = "") -> View {
-  let apply = fn(v : (Double, Double, Double, Double)) {
+  let apply = fn(_tree : Tree, _at : Int, v : (Double, Double, Double, Double)) {
     self.dir_intent().pad = Some(v)
     let (l, t, r, b) = logical_sides(v, self.dir_box_rtl())
-    self.apply_padding(l, t, r, b)
+    apply_padding(self.tree, self.at, l, t, r, b)
   }
   match p {
     Live::Is(v) => {
       let mode = self.bind_is_begin(.Padding, loc)
       if mode != 0 {
-        apply(v)
+        apply(self.tree, self.at, v)
         self.bind_is_finish(.Padding, .Layout, mode)
       }
     }
@@ -571,9 +571,9 @@ pub fn View::padding_logical(self : View, into p : Live[(Double, Double, Double,
 /// Room outside it by its logical sides `(top, end, bottom, start)`, as View::padding_logical's (CSS's
 /// `margin-inline-start` / `-end`): its margin as View::margin says it.
 pub fn View::margin_logical(self : View, into m : Live[(Double, Double, Double, Double)], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Margin, m, .Layout, fn(v) {
+  self.bind(loc=loc, .Margin, m, .Layout, fn(tree, at, v) {
     self.dir_intent().margin = Some(v)
-    self.apply_margin(logical_sides(v, self.dir_box_rtl()))
+    apply_margin(tree, at, logical_sides(v, self.dir_box_rtl()))
   })
   if self.tree.dir_said_n > 0 {
     self.dir_box_follow()
@@ -585,9 +585,9 @@ pub fn View::margin_logical(self : View, into m : Live[(Double, Double, Double, 
 /// Laid over what holds it so far in from its logical sides `(top, end, bottom, start)` (None: as its size says), as
 /// View::padding_logical's (CSS's `inset-inline-start` / `-end`): as View::over_at says it.
 pub fn View::over_logical(self : View, into edges : Live[(Option[Double], Option[Double], Option[Double], Option[Double])], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Over, edges, .Layout, fn(v) {
+  self.bind(loc=loc, .Over, edges, .Layout, fn(tree, at, v) {
     self.dir_intent().over = Some(v)
-    self.apply_over_at(logical_sides(v, self.dir_box_rtl()))
+    apply_over_at(tree, at, logical_sides(v, self.dir_box_rtl()))
   })
   if self.tree.dir_said_n > 0 {
     self.dir_box_follow()
@@ -612,11 +612,11 @@ fn View::words_dir_follow(self : View) -> Unit {
   if n.prop_has(Prop::WordsDir.ord()) {
     return
   }
-  self.bind(.WordsDir, Live::By(fn() { self.dir_is_rtl() }), .Both, fn(rtl) {
-    let n = self.tree.nodes[self.at]
+  self.bind(.WordsDir, Live::By(fn() { self.dir_is_rtl() }), .Both, fn(tree, at, rtl) {
+    let n = tree.nodes[at]
     if n.look.words_rtl() != rtl {
-      n.set_look_words_rtl(self.tree, self.at, rtl)
-      self.words_told()
+      n.set_look_words_rtl(tree, at, rtl)
+      tree.nodes[at].words_told()
     }
   })
 }

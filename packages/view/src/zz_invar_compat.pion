@@ -608,8 +608,8 @@ pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
 
 /// Gaussian blur standard deviation in points applied to this node and its subtree.
 pub fn View::blur(self : View, into radius : Live[Double], loc~ : String = "") -> View {
-  self.bind(loc=loc, .Blur, radius, .Paint, fn(r) {
-    self.tree.nodes[self.at].set_look_blur(self.tree, self.at, if r > 0.0 { r } else { 0.0 })
+  self.bind(loc=loc, .Blur, radius, .Paint, fn(tree, at, r) {
+    tree.nodes[at].set_look_blur(tree, at, if r > 0.0 { r } else { 0.0 })
   })
   self
 }
@@ -620,9 +620,9 @@ pub fn View::blur(self : View, into radius : Live[Double], loc~ : String = "") -
 /// backdrop-sampling `View::glass` / `View::content_lens` or exceeding the 4-layer GPU nesting budget
 /// automatically fall back to multiplicative opacity so backdrop refraction/frosting and opacity stay intact.
 pub fn View::group_alpha(self : View, into alpha : Live[Double], loc~ : String = "") -> View {
-  self.bind(loc=loc, .GroupAlpha, alpha, .Paint, fn(a) {
+  self.bind(loc=loc, .GroupAlpha, alpha, .Paint, fn(tree, at, a) {
     let clamped = if a <= 0.0 { 0.0 } else if a >= 1.0 { 1.0 } else { a }
-    self.tree.nodes[self.at].set_look_group_alpha(self.tree, self.at, clamped)
+    tree.nodes[at].set_look_group_alpha(tree, at, clamped)
   })
   self
 }
@@ -2847,15 +2847,15 @@ pub fn View::clip_out(
       tree.paint_map_clear(id.at, paint_map_clip_out)
     }
   })
-  self.bind(loc=loc, .ClipOut, cutout, .Paint, fn(c) {
+  self.bind(loc=loc, .ClipOut, cutout, .Paint, fn(tree, at, c) {
     match c {
       Some(v) => {
         clip_outs.set(id, v)
-        tree.paint_map_set(id.at, paint_map_clip_out)
+        tree.paint_map_set(at, paint_map_clip_out)
       }
       Option::None => {
         clip_outs.remove(id)
-        tree.paint_map_clear(id.at, paint_map_clip_out)
+        tree.paint_map_clear(at, paint_map_clip_out)
       }
     }
   })

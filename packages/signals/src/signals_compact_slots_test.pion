@@ -379,7 +379,7 @@ test "compact slots: a node is 32 B inline and 2 closures, a link 32 B inline, n
   let h = Watch::{ id_gen: pack_i32_pair(3, 7) }
   cs_check(h.node_id() == 3 && h.node_gen() == 7 && !h.is_none(), "a Watch of 1: node and gen apart")
   let hn = Watch::{ id_gen: pack_i32_pair(-1, 7) }
-  cs_check(hn.is_none() && Watch::none().is_none() && physical_equal(Watch::none(), Watch::none()), "none shared")
+  cs_check(hn.is_none() && Watch::none().is_none() && Watch::none().id_gen == -1L, "empty watch sentinel")
   let s : SignalState[Int] = SignalState::{
     current: 1,
     pending: 1,

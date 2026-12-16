@@ -12,8 +12,8 @@ import "flex"
 /// on; off, at their starts as `lines_up(Is(Some(Start)))` puts them. As it changes: layout's.
 
 pub fn View::lines_up_baseline(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .LinesUp, on, .Layout, fn(on) {
-    self.tree.nodes[self.at].flex.set_style_align_items(if on { flex::Baseline } else { flex::FlexStart })
+  self.bind(loc=loc, .LinesUp, on, .Layout, fn(tree, at, on) {
+    tree.nodes[at].flex.set_style_align_items(if on { flex::Baseline } else { flex::FlexStart })
   })
   self
 }
@@ -26,8 +26,8 @@ pub fn View::lines_up_baseline(self : View, into on : Live[Bool], loc~ : String 
 /// As it changes: layout's.
 
 pub fn View::lines_up_first_line(self : View, into on : Live[Bool], loc~ : String = "") -> View {
-  self.bind(loc=loc, .LinesUp, on, .Layout, fn(on) {
-    self.tree.nodes[self.at].flex.set_style_align_items(if on { flex::FirstLineCenter } else { flex::Center })
+  self.bind(loc=loc, .LinesUp, on, .Layout, fn(tree, at, on) {
+    tree.nodes[at].flex.set_style_align_items(if on { flex::FirstLineCenter } else { flex::Center })
   })
   self
 }
