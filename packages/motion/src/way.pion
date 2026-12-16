@@ -44,15 +44,16 @@ pub fn Way::at(self : Way, t : Double) -> (Double, Double) {
   if self.dur <= 0.0 {
     (self.to, 0.0)
   } else if t >= self.end() {
-    // (at its end: where its spec has it once its length is out (Spec::value_at at a whole ms past it), which a way of
+    // (at its end: where its spec has it once its length is out (Spec::value_at at its length made whole ms), which a way of
     // its own (inertia) may make other than where it was sent; still)
     // use Spec::pos_at (Perf-85)
     (self.spec.pos_at(self.dur.ceil(), self.dur, self.from, self.to, self.v0), 0.0)
   } else if t <= self.start {
     (self.from, self.v0)
   } else {
-    // (its time from its start in whole ms, as an Anim's (Spec::value_at): told alike at the same moment, where each is
-    // at a moment the same, whatever fraction of a ms its cause came at)
+    // (its time from its start on the 1e-6 ms grid (ui::gone_ms), as an Anim's (Spec::value_at): told alike at the
+    // same moment, a moment summed one way or another read the same; a host moving a header by it works it out the
+    // same, to the bit: head_way.h)
     self.spec.value_at(t - self.start, self.dur, self.from, self.to, self.v0)
   }
 }
@@ -115,7 +116,7 @@ pub fn Way::target(self : Way) -> Double {
 }
 
 ///|
-/// When it is there (its time goes in whole ms, Spec::value_at: at the first whole ms its length is out).
+/// When it is there (its length made whole ms: at the first whole ms its length is out).
 pub fn Way::end(self : Way) -> Double {
   self.start + self.dur.ceil()
 }

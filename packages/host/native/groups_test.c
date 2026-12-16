@@ -12,9 +12,14 @@ static void *counted_calloc(size_t n, size_t size) {
   tables++;
   return calloc(n, size);
 }
+// (a realloc that fails where a test says: groups.h's mb_drive grows with realloc alone)
+static int realloc_fails;
+static void *failing_realloc(void *p, size_t size) { return realloc_fails ? NULL : realloc(p, size); }
 #define calloc counted_calloc
+#define realloc failing_realloc
 #include "groups.h"
 #undef calloc
+#undef realloc
 
 static int checks;
 #define CHECK(c)                                                  \
@@ -1052,6 +1057,112 @@ static void test_stationary_random(void) {
   forget();
 }
 
+// The frames a host draws alone (mb_drive_*): none without a frame and a path, only before their end, the app's last
+// frame with each header's numbers its paths move moved and nothing else, a kind 13 inside a header's room no header,
+// the app drawing again ending them.
+static void test_drive(void) {
+  mb_drive d;
+  // (all zeros: draws none)
+  memset(&d, 0, sizeof d);
+  CHECK(!mb_drive_due(&d, 0.0) && !mb_drive_due(&d, -5.0));
+  float frame[4 * N];
+  memset(frame, 0, sizeof frame);
+  // (a header of group 7 holding 3 places, the last two a kind 13 that is no header; then an instance)
+  frame[5] = MB_GROUP_HEAD;
+  frame[0] = 10.0f;
+  frame[1] = 20.0f;
+  frame[11] = 0.0f;
+  frame[12] = 7.0f;
+  frame[14] = 3.0f;
+  frame[N + 5] = MB_GROUP_HEAD;
+  frame[N + 12] = 7.0f;
+  frame[2 * N + 5] = MB_GROUP_HEAD;
+  frame[2 * N + 12] = 7.0f;
+  frame[3 * N + 0] = 5.0f;
+  // (a tween of 100 ms from 0 to 100 set out at 1000, linear: base 10, scale 2 across)
+  double way[MB_WAY_NUMBERS] = {0, 10.0, 2.0, 1, 100.0, 4, 0.0, 0.0, 100.0, 0.0, 1000.0, 100.0,
+                                -INFINITY, INFINITY, 1.0, 0.0};
+  mb_drive_start(&d, 2000.0);
+  CHECK(!mb_drive_due(&d, 1010.0));
+  mb_drive_presented(&d, frame, 4);
+  mb_drive_start(&d, 2000.0);
+  CHECK(!mb_drive_due(&d, 1010.0));
+  mb_drive_way(&d, 7, way, MB_WAY_NUMBERS);
+  way[2] = 3.0;
+  mb_drive_way(&d, 7, way, MB_WAY_NUMBERS);
+  CHECK(d.nways == 1);
+  way[2] = 2.0;
+  mb_drive_way(&d, 7, way, MB_WAY_NUMBERS);
+  mb_drive_way(&d, 7, way, MB_WAY_NUMBERS - 1);
+  CHECK(d.nways == 1);
+  mb_drive_start(&d, 1100.0);
+  CHECK(mb_drive_due(&d, 1050.0));
+  CHECK(!mb_drive_due(&d, 1100.0));
+  CHECK(!mb_drive_due(&d, 1100.0 - 1.0e-7));
+  float out[4 * N];
+  CHECK(mb_drive_frame(&d, out, 1050.0) == 4);
+  CHECK(out[0] == 110.0f);
+  CHECK(out[1] == 20.0f);
+  CHECK(memcmp(out + 2, frame + 2, sizeof(float) * (4 * N - 2)) == 0);
+  CHECK(mb_way_at(way, 900.0) == 10.0f && mb_way_at(way, 1200.0) == 210.0f);
+  mb_drive_presented(&d, frame, 4);
+  CHECK(!mb_drive_due(&d, 1050.0) && d.nways == 0);
+  mb_drive_free(&d);
+  CHECK(d.inst == NULL && !d.on && !mb_drive_due(&d, 0.0));
+  // (a number it does not move, NaN, said for none; no frame, none written)
+  double odd[MB_WAY_NUMBERS];
+  memcpy(odd, way, sizeof odd);
+  odd[0] = NAN;
+  mb_drive_way(&d, 7, odd, MB_WAY_NUMBERS);
+  odd[0] = 3.0;
+  mb_drive_way(&d, 7, odd, MB_WAY_NUMBERS);
+  odd[0] = -1.0;
+  mb_drive_way(&d, 7, odd, MB_WAY_NUMBERS);
+  CHECK(d.nways == 0);
+  CHECK(mb_drive_frame(&d, out, 0.0) == 0);
+  mb_drive_free(&d);
+  // (memory refused: the 9th path not kept, so none of the frames its own, the app drawing them all, never half the
+  // headers moved; the frame not kept, none either; told again with memory, its own again)
+  mb_drive_presented(&d, frame, 4);
+  for (int32_t id = 1; id <= 8; id++) mb_drive_way(&d, id, way, MB_WAY_NUMBERS);
+  CHECK(d.nways == 8 && d.ways_cap == 8);
+  realloc_fails = 1;
+  mb_drive_way(&d, 9, way, MB_WAY_NUMBERS);
+  realloc_fails = 0;
+  CHECK(d.nways == 8 && d.lost);
+  mb_drive_way(&d, 10, way, MB_WAY_NUMBERS);
+  mb_drive_start(&d, 1100.0);
+  CHECK(!mb_drive_due(&d, 1050.0));
+  mb_drive_presented(&d, frame, 4);
+  CHECK(!d.lost);
+  for (int32_t id = 1; id <= 9; id++) mb_drive_way(&d, id, way, MB_WAY_NUMBERS);
+  mb_drive_start(&d, 1100.0);
+  CHECK(d.nways == 9 && mb_drive_due(&d, 1050.0));
+  float big[64 * N];
+  memset(big, 0, sizeof big);
+  realloc_fails = 1;
+  mb_drive_presented(&d, big, 64);
+  realloc_fails = 0;
+  mb_drive_way(&d, 7, way, MB_WAY_NUMBERS);
+  mb_drive_start(&d, 1100.0);
+  CHECK(d.n == 0 && !mb_drive_due(&d, 1050.0));
+  mb_drive_free(&d);
+  // (exp, sin and cos where their reductions take every way, and a spring of each damping: as the sanitizers see them)
+  const double xs[] = {2.0e6, -2.0e6, 5.0e6, 8.0e6, 1.0e22, -720.0, -745.0, 709.8, 3.0, 1.0e-9, NAN, INFINITY, -INFINITY};
+  for (size_t i = 0; i < sizeof xs / sizeof xs[0]; i++) {
+    volatile double s = mb_dm_sin(xs[i]) + mb_dm_cos(xs[i]) + mb_dm_exp(xs[i]);
+    (void)s;
+  }
+  CHECK(mb_dm_exp(0.0) == 1.0 && mb_dm_sin(0.0) == 0.0 && mb_dm_cos(0.0) == 1.0);
+  for (int k = 0; k < 3; k++) {
+    double spring[MB_WAY_NUMBERS] = {0, 0.0, 1.0, 0, k == 0 ? 0.5 : k == 1 ? 1.0 : 2.0, 400.0, 0.0, 300.0, 0.0, -50.0,
+                                     0.0, 600.0, -INFINITY, INFINITY, 1.0, 0.0};
+    float at0 = mb_way_at(spring, 0.0), atend = mb_way_at(spring, 700.0);
+    CHECK(at0 == 300.0f && atend == 0.0f);
+    for (int i = 1; i < 72; i++) CHECK(isfinite(mb_way_at(spring, i * 8.333)));
+  }
+}
+
 int main(void) {
   test_cull();
   test_round();
@@ -1068,6 +1179,7 @@ int main(void) {
   test_scan_random();
   test_stationary();
   test_stationary_random();
+  test_drive();
   printf("groups_test: ok, %d checks\n", checks);
   return 0;
 }

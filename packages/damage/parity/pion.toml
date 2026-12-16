@@ -1,4 +1,5 @@
-# `damage::Groups` against the native hosts' groups.h: the same floats of the same frames (scripts/check-linux-host.sh).
+# `damage::Groups` against the native hosts' groups.h: the same floats of the same frames; and a header's path
+# (ui::head_way_at, dmath's exp/sin/cos) against head_way.h, the same bits (scripts/check-linux-host.sh, macOS CI).
 [package]
 name = "groups_parity"
 version = "0.1.0"
@@ -6,6 +7,9 @@ license = "MIT"
 
 [dependencies]
 damage = { path = ".." }
+dmath = { path = "../../dmath" }
+ui = { path = "../../ui" }
+view = { path = "../../view" }
 
 [link.linux]
 c_sources = ["native/groups_parity.c"]
