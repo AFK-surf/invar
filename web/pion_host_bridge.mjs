@@ -2764,7 +2764,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_view_info(id, outPtr) {
       const H = host();
       if (!H || !H.viewInfo) return -1;
-      return H.viewInfo(id | 0, f64View(outPtr, 8)) | 0;
+      return H.viewInfo(id | 0, f64View(outPtr, 10)) | 0;
     },
     mb_web_view_read_next(id, outPtr) {
       const H = host();

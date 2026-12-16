@@ -946,7 +946,13 @@ pub fn web_host() -> hostapi::Host {
   }
   h.view_close = fn(id : Int) -> Unit { mb_web_view_close(id) }
   h.view_control = fn(id : Int, op : Int, value : Double) -> Unit { mb_web_view_control(id, op, value) }
-  h.view_info = fn(id : Int, out : FixedArray[Double]) -> Int { mb_web_view_info(id, array_data_ptr(out)) }
+  h.view_info = fn(id : Int, out : FixedArray[Double]) -> Int {
+    // Check hostapi::view_info's ten slots before the raw pointer loses the array length.
+    if out.length() < 10 {
+      return -1
+    }
+    mb_web_view_info(id, array_data_ptr(out))
+  }
   h.view_read_next = fn(id : Int, out : FixedArray[Double]) -> Int { mb_web_view_read_next(id, array_data_ptr(out)) }
   h.view_read_answer = fn(id : Int, req : Int, data : Bytes, total : Double, more : Bool) -> Unit {
     mb_web_view_read_answer(id, req, bytes_data_ptr(data), data.length().to_int64(), total, if more { 1 } else { 0 })

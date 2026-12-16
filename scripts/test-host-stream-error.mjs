@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { attachHostBridge } from '../web/pion_host_bridge.mjs';
+import { createPionRuntime } from '../web/pion_wasm_rt_web.mjs';
 
 const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 const AVCC = [1, 0x64, 0x00, 0x2a];
@@ -76,8 +78,42 @@ function errorBrowser({ onConfigure, onDecode } = {}) {
     for (let e = host.streamNext(id); e; e = host.streamNext(id)) out.push(e);
     return out;
   };
-  return { host, decoders, drainEvents, getFrameRequests: () => frameRequests };
+  return { host, document, decoders, drainEvents, getFrameRequests: () => frameRequests };
 }
+
+test('video view info writes ten doubles in Wasm memory and clears buffered and ended on replay', () => {
+  const { host, document } = errorBrowser({});
+  const create = document.createElement;
+  const video = create('video');
+  document.createElement = tag => tag === 'video' ? video : create(tag);
+  Object.assign(video, {
+    duration: 12, currentTime: 12, videoWidth: 640, videoHeight: 360, ended: true, readyState: 4,
+    buffered: { length: 1, start: () => 0, end: () => 12 },
+  });
+  const id = host.viewOpen(1, 'video/mp4');
+  video.dispatch('loadedmetadata');
+  video.dispatch('loadeddata');
+
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  const { bridge } = attachHostBridge(createPionRuntime({ memory }));
+  const cells = new Float64Array(memory.buffer, 56, 12);
+  cells.fill(-77);
+  const previous = globalThis.__mbhost;
+  globalThis.__mbhost = host;
+  try {
+    assert.equal(bridge.mb_web_view_info(id, 64n), 1);
+    assert.deepEqual([...cells], [-77, 12000, 12000, 0, 640, 360, 0, 1, 0, 12000, 1, -77]);
+    Object.assign(video, { currentTime: 0, ended: false, readyState: 2, buffered: { length: 0 } });
+    assert.equal(bridge.mb_web_view_info(id, 64n), 1);
+    assert.deepEqual([...cells], [-77, 12000, 0, 1, 640, 360, 0, 1, 1, 0, 0, -77]);
+    cells.fill(-77);
+    assert.equal(bridge.mb_web_view_info(-1, 64n), -1);
+    assert.ok(cells.every(x => x === -77));
+  } finally {
+    if (previous === undefined) delete globalThis.__mbhost;
+    else globalThis.__mbhost = previous;
+  }
+});
 
 test('async configure() error does not loop and stops retrying after 3 consecutive 0-output failures until new config', async () => {
   let failConfigure = true;

@@ -33,6 +33,17 @@ test "web_host populates desktop hostapi::Host platform and slots" {
   debug_assert(h.clipboard_cancel_image is Some(_), "clipboard_cancel_image must be wired")
 }
 
+test "view_info rejects short buffers before passing a pointer to JavaScript" {
+  let h = web_host()
+  for n in 0..<10 {
+    let out = FixedArray::make(n, -77.0)
+    debug_assert((h.view_info)(1, out) == -1, "short view info rejected")
+    for i in 0..<n {
+      debug_assert(out[i] == -77.0, "short buffer left untouched")
+    }
+  }
+}
+
 test "clipboard_set_then: each write's done told once by web_clipboard_set_done, then let go" {
   let told : Array[(String, Bool)] = []
   let before = clip_sets_waiting()
