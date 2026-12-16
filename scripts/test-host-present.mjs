@@ -1066,3 +1066,73 @@ test('a clipped blur keeps the pyramid size sampled by later layers across 256 p
       [0, Math.fround(px / 1792), Math.fround(px / 1140), Math.fround(-px / 1792)]);
   }
 });
+
+test('partial redraw skips distant effects but keeps the progressive donor and popup', () => {
+  const { H, win, gl } = makeHost({ w: 800, h: 600, dpr: 1, instrument: source => source
+    .replace(/function capture\([^)]*\) {/, '$& window.captures.push(start);')
+    .replace(/function drawRun\([^)]*\) {/, '$& window.runs.push(first);')
+    .replace(/function postPass\([^)]*\) {/, '$& window.posts++;')
+    .replace('const d = donors.get(runDonor);', '$& if (d) window.served.push(runDonor);') });
+  win.navigator.webdriver = true;
+  const lens = inst(400, 360, 320, 80, 8);
+  lens[7] = 6; lens[12] = 1;
+  const open = inst(400, 200, 320, 80, 14);
+  open[7] = 6;
+  const remote = liquid(490, 500, 100, 36, -1);
+  remote[14] = 0;
+  const edge = inst(0, 0, 350, 50, 5, -2);
+  edge[6] = 1; edge[7] = 4; edge[11] = 0; edge[15] = 1; edge[22] = -1;
+  const popup = liquid(200, 10, 120, 36, -3);
+  const words = inst(20, 10, 16, 16, 7);
+  words[6] = 7; words[14] = words[15] = 16;
+  words[21] = 28; words[22] = 18; words[23] = -(8 * 4096 + 8);
+  const rows = [lens, inst(400, 360, 320, 80, 0), open, inst(400, 200, 320, 80, 0),
+    inst(400, 200, 320, 80, 15), remote, edge, popup, words];
+  function draw(rects) {
+    win.runs = []; win.captures = []; win.served = []; win.posts = 0;
+    gl.recording(true);
+    presentDamaged(H, { buf: Float64Array.from(rows.flatMap(r => Array.from(r))), n: rows.length }, rects);
+    return [win.captures, win.runs, win.posts, win.served];
+  }
+  const full = draw([[0, 0, 800, 600]]);
+  assert.deepEqual(full.slice(0, 2), [[5, 6, 7], [1, 0, 3, 5, 6, 7, 8]]);
+  assert.ok(full[2] > 0);
+  assert.deepEqual(draw([[20, 10, 300, 35]]), [[6, 7], [6, 7, 8], 0, [-2]]);
+});
+
+test('an off-cut blur grows the pyramid before the first visible blur samples it', () => {
+  const { H, gl } = makeHost({ w: 800, h: 600, dpr: 1 });
+  function layer(x, width) {
+    const open = inst(x, 50, width, 60, 14);
+    open[7] = 4;
+    return [open, inst(x, 50, width, 60, 0), inst(x, 50, width, 60, 15)];
+  }
+  const rows = [...layer(400, 320), ...layer(40, 57)];
+  presentDamaged(H, { buf: new Float64Array(0), n: 0 }, [[0, 0, 800, 600]]);
+  gl.recording(true);
+  presentDamaged(H, { buf: Float64Array.from(rows.flatMap(r => Array.from(r))), n: rows.length }, [[20, 20, 110, 110]]);
+  const composites = gl.ops.filter(([op, , , , , , data]) =>
+    op === 'texSubImage2D' && data.length === INST && data[5] === 4);
+  assert.equal(composites.length, 1);
+  assert.equal(composites[0][6][14], Math.fround((57 + 28) / 512));
+});
+
+test('merged glass uses the whole group for each cut and only measures distant captures once', () => {
+  const { H, win } = makeHost({ w: 800, h: 600, dpr: 1, instrument: source => source
+    .replace(/function grabOf\([^)]*\) {/, '$& window.grabs.push(start);')
+    .replace(/function drawRun\([^)]*\) {/, '$& window.runs.push(first);') });
+  win.navigator.webdriver = true;
+  const rows = [liquid(40, 20, 60, 30, -1), liquid(120, 20, 60, 30, -1), liquid(510, 450, 80, 30, -2)];
+  for (const row of rows) row[14] = 0;
+  rows[0][23] = rows[1][23] = 4;
+  const frame = { buf: Float64Array.from(rows.flatMap(r => Array.from(r))), n: rows.length };
+  function draw(rects) {
+    win.grabs = []; win.runs = [];
+    presentDamaged(H, frame, rects);
+    return win.runs;
+  }
+  assert.deepEqual(draw([[0, 0, 800, 600]]), [0, 2]);
+  assert.deepEqual(draw([[150, 30, 4, 4], [700, 200, 4, 4]]), [0]);
+  assert.equal(win.grabs.filter(start => start === 2).length, 1);
+  assert.deepEqual(draw([[150, 30, 4, 4], [530, 460, 4, 4]]), [0, 2]);
+});

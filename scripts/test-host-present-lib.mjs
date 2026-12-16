@@ -110,8 +110,9 @@ export function makeGl(source, shadow = false) {
 // own, as a context's globals (Math, among them) are each looked up through the context's object, many times slower
 // than a page's: for timing, one host at a time. `allocs`: an array the length of every Float32Array the host makes
 // by size is pushed to.
-export function makeHost({ hostPath = process.env.INVAR_HOST_JS || new URL('../web/host.js', import.meta.url), w = 1280, h = 800, dpr = 2, shared = false, shadow = false, allocs = null } = {}) {
-  const source = readFileSync(hostPath, 'utf8');
+export function makeHost({ hostPath = process.env.INVAR_HOST_JS || new URL('../web/host.js', import.meta.url), w = 1280, h = 800, dpr = 2, shared = false, shadow = false, allocs = null, instrument = null } = {}) {
+  let source = readFileSync(hostPath, 'utf8');
+  if (instrument) source = instrument(source);
   const main = makeGl(source, shadow);
   const element = () => ({
     style: {}, attributes: [], listeners: new Map(), setAttribute() {}, appendChild() {}, remove() {},

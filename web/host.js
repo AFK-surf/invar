@@ -6483,7 +6483,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return kind === 8 || kind === 14 || kind === 15;
   }
 
-  function closeGlassParts(parts, count, donorOf, key) {
+  function closeGlassParts(parts, count, donorOf, key, bounds = null) {
     if (!parts || !parts.length || count <= 0) return;
     const W = rtW(), Hh = rtH();
     const grabs = [], wasCut = cutOn;
@@ -6511,6 +6511,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       bound = tid;
       const m = grabOf(start, end, count, donorOf, true);
       if (m) {
+        if (bounds && !depth && (kind === 5 || kind === 6)) bounds.set(start, { end, m });
         const box = [Math.max(0, m.px0 - 1), Math.max(0, m.pb0 - 1),
           Math.min(W, m.px0 + m.w + 1), Math.min(Hh, m.pb0 + m.h + 1)];
         grabs.push({ start, end, box, probe: key && !depth && (kind === 5 || kind === 6), hit: false });
@@ -7107,6 +7108,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   const donorPinnedSlots = new Set();
   const damagePinnedSlots = new Set();
   const damageHits = new Map();
+  const damageBounds = new Map();
+  function outsideCut(m, pad) {
+    return m.px0 + m.w + pad <= cut[0] || m.px0 >= cut[0] + cut[2] + pad ||
+      m.pb0 + m.h + pad <= cut[1] || m.pb0 >= cut[1] + cut[3] + pad;
+  }
   let donorDelegatedCount = 0;
   let donorPlanReady = false;
   let lastCapturedSlotIdx = -1;
@@ -9745,9 +9751,10 @@ void main() {
     const parts = takeParts(!wholeNow && cvOk);
     damagePinnedSlots.clear();
     damageHits.clear();
+    damageBounds.clear();
     curW = canvas.width; curH = canvas.height; curScale = dpr;
     if (parts) closeGlassParts(parts, n, n > 0 ? donorOfBuf : null,
-      adaptiveDamage ? null : [curW, curH, dpr, r, g, b]);
+      adaptiveDamage ? null : [curW, curH, dpr, r, g, b], damageBounds);
     let shifted = false;
     if (doShift && cvOk && parts) {
       ensureCanvas2();
@@ -9781,6 +9788,7 @@ void main() {
     donorPlanReady = false;
     damagePinnedSlots.clear();
     damageHits.clear();
+    damageBounds.clear();
     adFinalizeFrame(!parts || (doShift && !shifted), adFrameSerial);
     glassIdleTick();
     cvOk = !missing;
@@ -9934,8 +9942,11 @@ void main() {
         while (e0 < n && (f32[e0 * INST + 20] | 0) === stid) e0++;
         if (stid !== scanBound) {
           scanBound = stid;
-          const gm = grabOf(s0, e0, n);
-          if (gm) {
+          // This sizing scan groups by texture alone and includes delegated ink.
+          // Only reuse closure bounds when both describe the same capture.
+          const cached = cutOn && !donorDelegatedCount && damageBounds.get(s0);
+          const gm = cached && cached.end === e0 ? cached.m : grabOf(s0, e0, n);
+          if (gm && (!cutOn || !outsideCut(gm, 0))) {
             if (gm.w > maxW) maxW = gm.w;
             if (gm.h > maxH) maxH = gm.h;
           }
@@ -10020,7 +10031,7 @@ void main() {
     // one draw per run of instances showing the same image (slot 20) of one kind (its program: useProg), or sharing
     // one capture of glass (negative); WebGL has no base instance, so u_base_inst says where the run starts
     // (and per run of holes, kind 9: blended destination-out, their cover taken out where a native view shows)
-    let bound = 0, shows = false, levelsSized = false;
+    let bound = 0, shows = false, levelsSized = false, firstGlass = -1;
     if (!start && clearA >= 1 && sc > 0) {
       const cw = tw / sc, ch = th / sc;
       while (start < pieces && isRedundantClearRect(start, cw, ch, r, g, b)) start++;
@@ -10057,13 +10068,23 @@ void main() {
           start++;
           continue;
         }
-        // A top-level opacity layer writes only its composite to this cut.
+        // A plain top-level layer writes only its margin-expanded composite.
         // Both rectangles are in bottom-left device pixels. Keep two pixels of slack.
-        if (part && passthrough && bstack.length === 0 &&
+        if (part && bstack.length === 0 &&
             (px1 + 2 <= cut[0] || px0 >= cut[0] + cut[2] + 2 ||
              pb0 + bh + 2 <= cut[1] || pb0 >= cut[1] + cut[3] + 2)) {
           const last = plainLayerEnd(start, n);
-          if (last >= 0) { start = last + 1; continue; }
+          if (last >= 0) {
+            // Later post passes normalize UVs by the largest allocation so far.
+            // Growing a pyramid also changes the framebuffer and texture binding.
+            if (!passthrough && (!blPy || bw > blPyW || bh > blPyH)) {
+              gl.activeTexture(gl.TEXTURE2);
+              ensureBlurPy(bw, bh);
+              mainState();
+            }
+            start = last + 1;
+            continue;
+          }
         }
         const depth = bstack.length;
         // At the GL origin the scissored pixels already line up with level zero.
@@ -10084,6 +10105,12 @@ void main() {
           gl.bindTexture(gl.TEXTURE_2D, standTex);
           start += 2;
           continue;
+        }
+        // If earlier captures were skipped, size in the original cut before
+        // a nested capture can replace it with the layer's scissor.
+        if (!levelsSized && firstGlass >= 0) {
+          sizeLevelsOnce(firstGlass, n);
+          levelsSized = true;
         }
         bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: true, direct });
         target = direct ? blPy[0].fb : blFb[depth];
@@ -10256,6 +10283,22 @@ void main() {
         const oy = Math.floor(by0Lim * scF) / scF;
         const pw = Math.min(Math.max(1, Math.ceil((bx1Lim - ox) * scF)), Math.max(rtW(), 2048));
         const ph = Math.min(Math.max(1, Math.ceil((by1Lim - oy) * scF)), Math.max(rtH(), 2048));
+        // Only the lens composite reaches the canvas. Preserve the allocation
+        // history used by later lenses even when its children need no passes.
+        if (cutPt && !bstack.length && !boxHits(cutBox || (cutBox = frameBoxes(frameIndex(n))), start, cutPt)) {
+          // Missing child images still invalidate the retained canvas.
+          for (let ci = start + 1; ci <= start + childN; ci++) {
+            const id = f32[ci * INST + 20] | 0;
+            if (id > 0 && id <= STREAM_TEX && !images.get(id)?.tex) drewMissing = true;
+          }
+          if (!lensLv || pw > lensW || ph > lensH) {
+            gl.activeTexture(gl.TEXTURE2);
+            ensureLensLevels(pw, ph);
+            mainState();
+          }
+          start += 1 + childN;
+          continue;
+        }
         ensureLensLevels(pw, ph);
         const prevBd = bdTex;
         // Pass 1: render children into lensLv[0]
@@ -10370,9 +10413,19 @@ void main() {
       if (tid < 0) {
         const newCapture = tid !== bound;
         glassDrawn = true;
+        if (firstGlass < 0) firstGlass = start;
+        // Reuse the whole capture, including merged shapes, margins and bare
+        // ink. Keep candidate donors for subsequent runs across separate cuts.
+        const cached = newCapture && part && !bstack.length && damageBounds.get(start);
+        if (cached && cached.end === end && !donorEligTids.has(tid) && outsideCut(cached.m, 2)) {
+          bound = tid;
+          shows = false;
+          start = end;
+          continue;
+        }
         if (!levelsSized) {
           levelsSized = true;
-          sizeLevelsOnce(start, n);
+          sizeLevelsOnce(firstGlass, n);
         }
         if (tid !== bound) {
           shows = capture(start, end, n, pieces, r, g, b, frameGlassClock, donorOf);
