@@ -481,7 +481,7 @@ pub fn liquid_collapsible_tabs_node(
                   })
                 }
               })
-              lg_inset_focus_ring(b, fn() { btn.focus_shown() })
+              lg_inset_focus_ring_btn(b, btn)
             },
           )
         },
@@ -522,7 +522,7 @@ pub fn liquid_collapsible_tabs_node(
                 })
               }
             }
-            lg_inset_focus_ring(b, fn() { btn.focus_shown() })
+            lg_inset_focus_ring_btn(b, btn)
           },
         )
       })

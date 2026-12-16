@@ -384,7 +384,7 @@ pub fn liquid_magnifier_node(
               let ly = row.to_double() * line_h + line_h * 0.5 - lens_above - lens_h * 0.5
               (lx, ly)
             }))
-            .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
+            .says(group_says(label))
             .gesture(
               2.0,
               press=fn(d : view::Drag) -> Unit {

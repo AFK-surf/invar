@@ -361,7 +361,7 @@ pub fn surface_card_node(
   fill_by? : () -> Int64,
   border_by? : () -> Int64,
   border_width~ : Double = hairline_w,
-  label~ : () -> String = fn() { "" },
+  label~ : () -> String = lg_no_words,
   title? : () -> String,
   header? : (view::View) -> Unit,
   trailing? : (view::View) -> Unit,
@@ -693,8 +693,8 @@ pub fn card_controls_node(
 pub fn surface_section_node(
   parent : view::View,
   body : (view::View) -> Unit,
-  header~ : () -> String = fn() { "" },
-  footer~ : () -> String = fn() { "" },
+  header~ : () -> String = lg_no_words,
+  footer~ : () -> String = lg_no_words,
   radius? : Double,
   pad? : Double,
   pad_y? : Double,
@@ -916,7 +916,7 @@ fn code_block_visual_runs(
 pub fn surface_code_block_node(
   parent : view::View,
   code : () -> String,
-  lang~ : () -> String = fn() { "" },
+  lang~ : () -> String = lg_no_words,
   runs? : () -> Array[text::Run],
   on_copy? : () -> Unit,
   show_copy~ : Bool = true,
@@ -1011,8 +1011,8 @@ pub fn surface_code_block_node(
           },
           loc=loc,
           fn(b : view::View, btn : headless::Button) -> Unit {
-            let hover_t = motion::hover_fade(b, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) })
-            let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
+            let hover_t = open_hover_fade(b, btn)
+            let press_t = press_fade(b, btn)
             b
             .row(view::Live::Is(true))
             .lines_up(view::Live::Is(Some(view::Along::Middle)))
@@ -1034,7 +1034,7 @@ pub fn surface_code_block_node(
                 let with_h = if h > 0.001 { alpha(s.row_hover, h) } else { clear }
                 if p > 0.001 { over(with_h, alpha(s.row_selected, p)) } else { with_h }
               }))
-              lg_focus_ring(pill, fn() { btn.focus_shown() })
+              lg_focus_ring_btn(pill, btn)
               let _ = pill.box(fn(w : view::View) -> Unit {
                 let _ = w
                 .words(

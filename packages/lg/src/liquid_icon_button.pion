@@ -395,8 +395,8 @@ pub fn liquid_icon_button_node(
   side? : Double,
   tint~ : Int64 = clear,
   surface~ : Int64 = clear,
-  active~ : () -> Bool = fn() { false },
-  disabled~ : () -> Bool = fn() { false },
+  active~ : () -> Bool = lg_false,
+  disabled~ : () -> Bool = lg_false,
   interactive~ : Bool = true,
   sharing~ : Bool = false,
   highlight? : InteractiveHighlight,
@@ -530,7 +530,7 @@ pub fn liquid_icon_button_node(
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
         .radius(view::Live::Is(r))
-        .ground(view::Live::By(fn() { ctrl_hover_ink(is_dark_in(hov)) }))
+        .ground(hover_ink_in(hov))
         .alpha(view::Live::By(fn() { clamp(hover_way.shown(hov), 0.0, 1.0) * ctrl_hover_alpha }))
       })
       pill.box(fn(c : view::View) -> Unit {
@@ -542,7 +542,7 @@ pub fn liquid_icon_button_node(
           if eff_tint(d) != clear { white } else { colors_for(d).content }
         })
       })
-      lg_focus_ring(pill, fn() { btn.focus_shown() })
+      lg_focus_ring_btn(pill, btn)
     })
   })
 }
@@ -559,8 +559,8 @@ pub fn LiquidGroupAction::new(
   label~ : () -> String,
   icon~ : (view::View, () -> Int64) -> Unit,
   press~ : () -> Unit,
-  active~ : () -> Bool = fn() { false },
-  disabled~ : () -> Bool = fn() { false },
+  active~ : () -> Bool = lg_false,
+  disabled~ : () -> Bool = lg_false,
 ) -> LiquidGroupAction {
   LiquidGroupAction::{ label, icon, press, active, disabled }
 }
@@ -702,7 +702,7 @@ pub fn liquid_button_group_node(
             .over(view::Live::Is(true))
             .points(view::Live::Is(false))
             .radius(view::Live::Is(r_inner))
-            .ground(view::Live::By(fn() { ctrl_hover_ink(is_dark_in(hov)) }))
+            .ground(hover_ink_in(hov))
             .alpha(view::Live::By(fn() { clamp(highlight_way.shown(hov), 0.0, 1.0) * ctrl_press_glow_alpha }))
           })
           let init_actions = signals::untracked(actions)
@@ -710,7 +710,7 @@ pub fn liquid_button_group_node(
             let a = init_actions[idx]
             (a.icon)(b, fn() { if item_active() { white } else { colors_in(b).content } })
           }
-          lg_inset_focus_ring(b, fn() { btn.focus_shown() }, stroke=ctrl_focus_w)
+          lg_inset_focus_ring_btn(b, btn, stroke=ctrl_focus_w)
         })
       },
       at_once=true,

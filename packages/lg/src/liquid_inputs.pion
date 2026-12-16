@@ -47,7 +47,7 @@ fn ctrl_clear_button(
         .over(view::Live::Is(true))
         .points(view::Live::Is(false))
         .radius(view::Live::Is(ctrl_clear_size / 2.0))
-        .ground(view::Live::By(fn() { ctrl_hover_ink(is_dark_in(hov)) }))
+        .ground(hover_ink_in(hov))
         .alpha(view::Live::By(fn() { clamp(hover_way.shown(hov), 0.0, 1.0) * ctrl_hover_alpha }))
       })
       b.box(fn(ic : view::View) -> Unit {
@@ -57,7 +57,7 @@ fn ctrl_clear_button(
         .shrink(view::Live::Is(0.0))
         .shapes(view::Live::By(fn() { ctrl_close_shapes(ctrl_clear_icon_size, ctrl_clear_ink(is_dark_in(ic))) }))
       })
-      lg_inset_focus_ring(b, fn() { btn.focus_shown() }, stroke=ctrl_focus_w)
+      lg_inset_focus_ring_btn(b, btn, stroke=ctrl_focus_w)
     },
   )
 }
@@ -68,12 +68,12 @@ pub fn liquid_text_field_node(
   placeholder~ : String = "",
   placeholder_by? : () -> String,
   height_by? : () -> Double,
-  label~ : () -> String = fn() { "" },
-  description~ : () -> String = fn() { "" },
-  error~ : () -> String = fn() { "" },
-  invalid~ : () -> Bool = fn() { false },
-  disabled~ : () -> Bool = fn() { false },
-  read_only~ : () -> Bool = fn() { false },
+  label~ : () -> String = lg_no_words,
+  description~ : () -> String = lg_no_words,
+  error~ : () -> String = lg_no_words,
+  invalid~ : () -> Bool = lg_false,
+  disabled~ : () -> Bool = lg_false,
+  read_only~ : () -> Bool = lg_false,
   secret~ : Bool = false,
   max_length? : Int,
   flat? : Bool,
@@ -290,7 +290,7 @@ pub fn liquid_search_bar_node(
   placeholder_by? : () -> String,
   height_by? : () -> Double,
   label~ : () -> String = fn() { "Search" },
-  disabled~ : () -> Bool = fn() { false },
+  disabled~ : () -> Bool = lg_false,
   submitted? : (String) -> Unit,
   edited? : (String) -> Unit,
   on_clear? : () -> Unit,

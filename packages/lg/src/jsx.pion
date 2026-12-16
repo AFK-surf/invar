@@ -18,7 +18,7 @@ pub fn Button(
   parent : view::View,
   into label~ : view::Live[String] = .Is(""),
   label_by? : () -> String,
-  on_press~ : () -> Unit = fn() -> Unit { () },
+  on_press~ : () -> Unit = lg_no_op,
   tint~ : Int64 = clear,
   surface~ : Int64 = clear,
   flat? : Bool,
@@ -91,7 +91,7 @@ pub fn IconButton(
   icon~ : (view::View, () -> Int64) -> Unit,
   into label~ : view::Live[String] = .Is(""),
   label_by? : () -> String,
-  on_press~ : () -> Unit = fn() -> Unit { () },
+  on_press~ : () -> Unit = lg_no_op,
   size~ : LiquidButtonSize = .Regular,
   tint~ : Int64 = clear,
   surface~ : Int64 = clear,
@@ -156,7 +156,7 @@ pub fn Chip(
   parent : view::View,
   into label~ : view::Live[String] = .Is(""),
   label_by? : () -> String,
-  on_press~ : () -> Unit = fn() -> Unit { () },
+  on_press~ : () -> Unit = lg_no_op,
   into selected~ : view::Live[Bool] = .Is(false),
   selected_by? : () -> Bool,
   tint~ : Int64 = clear,
@@ -187,7 +187,7 @@ pub fn Panel(
   floating~ : Bool = false,
   into label~ : view::Live[String] = .Is(""),
   label_by? : () -> String,
-  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  children~ : (view::View) -> Unit = lg_no_view,
   loc~ : String = "",
 ) -> view::View {
   liquid_panel_node(
@@ -226,7 +226,7 @@ pub fn Toolbar(
   height~ : Double = 38.0,
   pad_x~ : Double = ovl_toolbar_px,
   gap~ : Double = ovl_toolbar_gap,
-  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  children~ : (view::View) -> Unit = lg_no_view,
   loc~ : String = "",
 ) -> view::View {
   liquid_toolbar_node(
@@ -257,7 +257,7 @@ pub fn BarPillGroup(
   into label~ : view::Live[String] = .Is(""),
   label_by? : () -> String,
   extra_blur? : () -> Double,
-  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  children~ : (view::View) -> Unit = lg_no_view,
   loc~ : String = "",
 ) -> view::View {
   liquid_bar_pill_group_node(
@@ -629,7 +629,7 @@ pub fn Sheet(
   detents~ : Bool = false,
   expanded_by? : () -> Bool,
   on_expanded? : (Bool) -> Unit,
-  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  children~ : (view::View) -> Unit = lg_no_view,
   loc~ : String = "",
 ) -> view::View {
   let ttl = live_getter(title, title_by)
@@ -722,7 +722,7 @@ pub fn Drawer(
   side~ : DrawerSide = .Leading,
   width~ : Double = 320.0,
   footer? : (view::View) -> Unit,
-  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  children~ : (view::View) -> Unit = lg_no_view,
   loc~ : String = "",
 ) -> view::View {
   let ttl = live_getter(title, title_by)
@@ -831,7 +831,7 @@ pub fn Disclosure(
   open_by~ : () -> Bool,
   on_toggle~ : (Bool) -> Unit,
   glass~ : Bool = false,
-  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  children~ : (view::View) -> Unit = lg_no_view,
   loc~ : String = "",
 ) -> view::View {
   liquid_disclosure_node(
@@ -869,7 +869,7 @@ pub fn SurfaceCard(
   header? : (view::View) -> Unit,
   trailing? : (view::View) -> Unit,
   footer? : (view::View) -> Unit,
-  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  children~ : (view::View) -> Unit = lg_no_view,
   loc~ : String = "",
 ) -> view::View {
   let title_opt : Option[() -> String] = match title_by {
@@ -961,7 +961,7 @@ pub fn CardControls(
   row~ : Bool = false,
   gap~ : Double = 8.0,
   align~ : view::Along = view::Along::Middle,
-  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  children~ : (view::View) -> Unit = lg_no_view,
   loc~ : String = "",
 ) -> view::View {
   card_controls_node(parent, children, row=row, gap=gap, align=align, loc=loc)
@@ -977,7 +977,7 @@ pub fn SurfaceSection(
   pad_y? : Double,
   content_inset? : Double,
   gap~ : Double = 0.0,
-  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  children~ : (view::View) -> Unit = lg_no_view,
   loc~ : String = "",
 ) -> view::View {
   surface_section_node(
@@ -1049,7 +1049,7 @@ pub fn Icon(
 /// 30. Floating single-layer Liquid Glass back navigation island (`36×36` circle or `< Label` pill).
 pub fn BackButton(
   parent : view::View,
-  on_press~ : () -> Unit = fn() -> Unit { () },
+  on_press~ : () -> Unit = lg_no_op,
   into label~ : view::Live[String] = .Is(""),
   label_by? : () -> String,
   height~ : Double = 36.0,
@@ -1091,7 +1091,7 @@ pub fn PageShell(
   large_title~ : Bool = false,
   moves_window~ : Bool = false,
   scrollable~ : Bool = true,
-  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  children~ : (view::View) -> Unit = lg_no_view,
   loc~ : String = "",
 ) -> view::View {
   let (bi_static, bi_dyn) : (Option[Double], Option[() -> Double]) = match bottom_inset_by {
@@ -1164,7 +1164,7 @@ pub fn SplitShell(
 pub fn ComposerBar(
   parent : view::View,
   field~ : ui::Field,
-  on_send~ : () -> Unit = fn() -> Unit { () },
+  on_send~ : () -> Unit = lg_no_op,
   into placeholder~ : view::Live[String] = .Is("Message"),
   placeholder_by? : () -> String,
   into can_send? : view::Live[Bool],
@@ -1212,7 +1212,7 @@ pub fn Theme(
   parent : view::View,
   into dark? : view::Live[Bool],
   dark_by? : () -> Option[Bool],
-  children~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  children~ : (view::View) -> Unit = lg_no_view,
   loc~ : String = "",
 ) -> view::View {
   let (dark_static, dark_dyn) : (Option[Bool], Option[() -> Option[Bool]]) = match dark_by {

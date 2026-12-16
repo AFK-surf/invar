@@ -68,7 +68,7 @@ pub fn liquid_segmented_node(
   text_size? : () -> Double,
   kind~ : headless::GroupKind = headless::GroupKind::Tab,
   said~ : String = "Segmented Control",
-  shown~ : () -> Bool = fn() { true },
+  shown~ : () -> Bool = lg_true,
   in_node~ : Bool = false,
   render_item? : (view::View, Int, () -> Bool) -> Unit,
   flat? : Bool,

@@ -13,7 +13,7 @@ import "view"
 pub fn liquid_sheet_surface_decorate(
   g : view::View,
   radius? : Double,
-  active~ : () -> Bool = fn() { true },
+  active~ : () -> Bool = lg_true,
   solid? : () -> Int64,
   shadow? : () -> (Double, Double, Int64),
   solid_edge? : () -> (Double, Int64),
@@ -85,8 +85,8 @@ fn sheet_header_icon_btn(
     .radius(view::Live::By(fn() { if compact() { ovl_sheet_compact_btn_size / 2.0 } else { hit / 2.0 } }))
     .lines_up(view::Live::Is(Some(view::Along::Middle)))
     .lies_along(view::Live::Is(view::Lies::Middle))
-    let hover_t = motion::hover_fade(btn_v, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) })
-    let press_t = motion::hover_fade(btn_v, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
+    let hover_t = open_hover_fade(btn_v, btn)
+    let press_t = press_fade(btn_v, btn)
     let _ = btn_v.box(fn(pill : view::View) -> Unit {
       let pill_size = fn() -> Double { if compact() { ovl_sheet_compact_btn_size } else { ovl_close_btn_size } }
       pill
@@ -103,7 +103,7 @@ fn sheet_header_icon_btn(
         let with_h = if h_v > 0.001 { over(base, alpha(ovl_row_hover(d), h_v)) } else { base }
         if p_v > 0.001 { over(with_h, alpha(ovl_row_press(d), p_v)) } else { with_h }
       }))
-      lg_focus_ring(pill, fn() { btn.focus_shown() })
+      lg_focus_ring_btn(pill, btn)
       let _ = pill.box(fn(ic : view::View) -> Unit {
         let ic_size = fn() -> Double { if compact() { ovl_sheet_compact_icon_size } else { ovl_close_icon_size } }
         let _ = ic
@@ -130,14 +130,14 @@ pub fn liquid_sheet_node(
   on_close : () -> Unit,
   title : () -> String,
   body : (view::View) -> Unit,
-  subtitle~ : () -> String = fn() { "" },
+  subtitle~ : () -> String = lg_no_words,
   footer? : (view::View) -> Unit,
   on_back? : () -> Unit,
-  can_back~ : () -> Bool = fn() { true },
+  can_back~ : () -> Bool = lg_true,
   width~ : Double = ovl_sheet_w,
   max_height~ : Double = 560.0,
   detents~ : Bool = false,
-  expanded~ : () -> Bool = fn() { false },
+  expanded~ : () -> Bool = lg_false,
   on_expanded~ : (Bool) -> Unit = fn(_v : Bool) -> Unit { () },
   loc~ : String = "",
 ) -> view::View {
@@ -419,7 +419,7 @@ pub fn liquid_sheet_node(
             .alpha(view::Live::By(fn() { look().alpha }))
             .offset(view::Live::By(fn() { (0.0, look().dy + drag_y.shown(card)) }))
             .lends(surface_context_lent, SurfaceContext::Content)
-            lg_apply_glass_surface(card, fn() { lg_sheet_glass_at(is_dark_in(card), detent_val(card)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(card)) })
+            lg_apply_glass_surface(card, fn() { lg_sheet_glass_at(is_dark_in(card), detent_val(card)) }, shadow_by=overlay_shadow_by(card))
             // Interactive grabber + header drag handle delegated to `headless::drawer`
             card.box(
               loc=loc,
@@ -538,7 +538,7 @@ pub fn liquid_sheet_node(
                         .lines_up(view::Live::Is(Some(view::Along::Middle)))
                         .lies_along(view::Live::By(fn() { if is_compact() { view::Lies::Start } else { view::Lies::Middle } }))
                         .padding(view::Live::By(fn() { if is_compact() { (0.0, 6.0, 0.0, 0.0) } else { (0.0, 0.0, 0.0, 0.0) } }))
-                        lg_focus_ring(gb, fn() { btn.focus_shown() })
+                        lg_focus_ring_btn(gb, btn)
                         let _ = gb.box(fn(grab : view::View) -> Unit {
                           let _ = grab
                           .width(view::Live::By(fn() { Some(grab_w()) }))
@@ -632,8 +632,8 @@ pub fn liquid_action_sheet_node(
   open : () -> Bool,
   on_close : () -> Unit,
   items : () -> Array[LiquidActionSheetItem],
-  title~ : () -> String = fn() { "" },
-  message~ : () -> String = fn() { "" },
+  title~ : () -> String = lg_no_words,
+  message~ : () -> String = lg_no_words,
   cancel_label~ : () -> String = fn() { "Cancel" },
   width~ : Double = 380.0,
   loc~ : String = "",
@@ -713,7 +713,7 @@ pub fn liquid_action_sheet_node(
               .radius(view::Live::Is(ovl_action_radius))
               .lends(surface_context_lent, SurfaceContext::Content)
               lend_enclosed(card, fn() { ovl_action_radius }, ovl_action_pad)
-              lg_apply_glass_surface(card, fn() { lg_sheet_glass(is_dark_in(card)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(card)) })
+              lg_apply_glass_surface(card, fn() { lg_sheet_glass(is_dark_in(card)) }, shadow_by=overlay_shadow_by(card))
               let has_header = title() != "" || message() != ""
               if has_header {
                 let _ = card.box(fn(hdr : view::View) -> Unit {
@@ -803,7 +803,7 @@ pub fn liquid_action_sheet_node(
                             fn() { btn.pressed() },
                             disabled=fn() { btn.disabled() },
                           )
-                          lg_focus_ring(b, fn() { btn.focus_shown() })
+                          lg_focus_ring_btn(b, btn)
                           let _ = b.box(fn(w : view::View) -> Unit {
                             let _ = w
                             .words(view::Live::Is(lbl), look=words_at(ovl_type_heading, weight=weight_medium))
@@ -832,8 +832,8 @@ pub fn liquid_action_sheet_node(
                 .height(view::Live::Is(Some(ovl_action_item_h)))
                 .padding(view::Live::Is((ovl_action_hdr_px, 0.0, ovl_action_hdr_px, 0.0)))
                 .radius(view::Live::Is(ovl_action_radius))
-                lg_apply_glass_surface(cancel_v, fn() { lg_sheet_glass(is_dark_in(cancel_v)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(cancel_v)) })
-                lg_focus_ring(cancel_v, fn() { btn.focus_shown() })
+                lg_apply_glass_surface(cancel_v, fn() { lg_sheet_glass(is_dark_in(cancel_v)) }, shadow_by=overlay_shadow_by(cancel_v))
+                lg_focus_ring_btn(cancel_v, btn)
                 let _ = cancel_v.box(fn(w : view::View) -> Unit {
                   let _ = w
                   .words(view::Live::By(cancel_label), look=words_at(ovl_type_heading, weight=ovl_weight_semibold))

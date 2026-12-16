@@ -1,0 +1,22 @@
+// Named defaults for closure parameters. A default written as a lambda is a separate static closure at every call
+// site that leaves it out (in every package that calls); naming the function once lets all of them share one.
+
+fn lg_false() -> Bool {
+  false
+}
+
+fn lg_true() -> Bool {
+  true
+}
+
+fn lg_no_words() -> String {
+  ""
+}
+
+fn lg_no_op() -> Unit {
+  ()
+}
+
+fn lg_no_view(_v : view::View) -> Unit {
+  ()
+}

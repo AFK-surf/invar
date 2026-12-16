@@ -209,14 +209,14 @@ pub fn liquid_menu_node(
                 .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
                 .gap(view::Live::Is(ovl_menu_item_gap))
                 .radius(view::Live::Is(ovl_menu_item_h / 2.0))
-                .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
+                .alpha(menu_item_alpha(item))
                 ovl_attach_row_ground(
                   r,
-                  fn() { item.hovered() || (item.focused() && item.focus_shown()) },
-                  fn() { item.pressed() },
-                  disabled=fn() { item.disabled() },
+                  menu_item_hovered(item),
+                  menu_item_pressed(item),
+                  disabled=menu_item_disabled(item),
                 )
-                lg_focus_ring(r, fn() { item.focus_shown() })
+                menu_item_focus_ring(r, item)
                 r.show(has_lead, fn(col : view::View) -> Unit {
                   col
                   .width(view::Live::Is(Some(ovl_menu_check_w)))
@@ -263,14 +263,14 @@ pub fn liquid_menu_node(
                 .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
                 .gap(view::Live::Is(ovl_menu_item_gap))
                 .radius(view::Live::Is(ovl_menu_item_h / 2.0))
-                .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
+                .alpha(menu_item_alpha(item))
                 ovl_attach_row_ground(
                   r,
-                  fn() { item.hovered() || (item.focused() && item.focus_shown()) },
-                  fn() { item.pressed() },
-                  disabled=fn() { item.disabled() },
+                  menu_item_hovered(item),
+                  menu_item_pressed(item),
+                  disabled=menu_item_disabled(item),
                 )
-                lg_focus_ring(r, fn() { item.focus_shown() })
+                menu_item_focus_ring(r, item)
                 r.box(fn(col : view::View) -> Unit {
                   col
                   .width(view::Live::Is(Some(ovl_menu_check_w)))
@@ -435,7 +435,7 @@ pub fn liquid_menu_panel_node(
   parent : view::View,
   entries : () -> Array[LiquidMenuEntry],
   on_close : () -> Unit,
-  header~ : () -> String = fn() { "" },
+  header~ : () -> String = lg_no_words,
   menu_label~ : () -> String = fn() { "Menu" },
   min_width~ : Double = ovl_menu_min_w,
   max_width~ : Double = ovl_menu_max_w,
@@ -453,7 +453,7 @@ pub fn liquid_menu_panel_node(
       .padding(view::Live::Is((ovl_menu_pad, ovl_menu_pad, ovl_menu_pad, ovl_menu_pad)))
       .gap(view::Live::Is(ovl_menu_item_gap_y))
       .radius(view::Live::Is(ovl_menu_radius))
-      lg_apply_glass_surface(panel, fn() { lg_panel_glass(is_dark_in(panel)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(panel)) })
+      lg_apply_glass_surface(panel, fn() { lg_panel_glass(is_dark_in(panel)) }, shadow_by=overlay_shadow_by(panel))
       panel.show(
         fn() { header() != "" },
         fn(hdr : view::View) -> Unit {
@@ -503,7 +503,7 @@ pub fn liquid_menu_panel_node(
                 .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
                 .gap(view::Live::Is(ovl_menu_item_gap))
                 .radius(view::Live::Is(ovl_menu_item_h / 2.0))
-                .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
+                .alpha(menu_item_alpha(item))
                 ovl_attach_row_ground(
                   r,
                   fn() {
@@ -511,10 +511,10 @@ pub fn liquid_menu_panel_node(
                     (item.focused() && item.focus_shown()) ||
                     (!item.disabled() && highlighted() == row_sig.get().item_idx)
                   },
-                  fn() { item.pressed() },
-                  disabled=fn() { item.disabled() },
+                  menu_item_pressed(item),
+                  disabled=menu_item_disabled(item),
                 )
-                lg_focus_ring(r, fn() { item.focus_shown() })
+                menu_item_focus_ring(r, item)
                 r.show(
                   has_lead,
                   fn(col : view::View) -> Unit {
@@ -568,7 +568,7 @@ pub fn liquid_menu_panel_node(
                 .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
                 .gap(view::Live::Is(ovl_menu_item_gap))
                 .radius(view::Live::Is(ovl_menu_item_h / 2.0))
-                .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
+                .alpha(menu_item_alpha(item))
                 ovl_attach_row_ground(
                   r,
                   fn() {
@@ -576,10 +576,10 @@ pub fn liquid_menu_panel_node(
                     (item.focused() && item.focus_shown()) ||
                     (!item.disabled() && highlighted() == row_sig.get().item_idx)
                   },
-                  fn() { item.pressed() },
-                  disabled=fn() { item.disabled() },
+                  menu_item_pressed(item),
+                  disabled=menu_item_disabled(item),
                 )
-                lg_focus_ring(r, fn() { item.focus_shown() })
+                menu_item_focus_ring(r, item)
                 r.box(fn(col : view::View) -> Unit {
                   col
                   .width(view::Live::Is(Some(ovl_menu_check_w)))
@@ -641,7 +641,7 @@ pub fn liquid_menu_button_node(
   show_label~ : Bool = true,
   flat~ : Bool = false,
   ghost~ : Bool = false,
-  active~ : () -> Bool = fn() { false },
+  active~ : () -> Bool = lg_false,
   height~ : Double = button_h,
   pad_x~ : Double = 12.0,
   menu_label~ : () -> String = fn() { "Menu" },
@@ -754,8 +754,8 @@ pub fn liquid_menu_button_node(
       about=view::Pivot::At(0.5, 0.5),
     )
     if flat && ghost {
-      let hover_t = motion::hover_fade(t, fn() { !disc.disabled() && disc.hovered() })
-      let press_t = motion::hover_fade(t, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
+      let hover_t = disc_hover_fade(t, disc)
+      let press_t = disc_press_fade(t, disc)
       let _ = t.ground(view::Live::By(fn() {
         let d = is_dark_in(t)
         let et = eff_tint_in(t)
@@ -770,8 +770,8 @@ pub fn liquid_menu_button_node(
         }
       }))
     } else if flat {
-      let hover_t = motion::hover_fade(t, fn() { !disc.disabled() && disc.hovered() })
-      let press_t = motion::hover_fade(t, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
+      let hover_t = disc_hover_fade(t, disc)
+      let press_t = disc_press_fade(t, disc)
       let _ = t
       .ground(view::Live::By(fn() {
         let d = is_dark_in(t)
@@ -895,7 +895,7 @@ pub fn liquid_select_node(
   placeholder~ : String = "Select...",
   label~ : () -> String = fn() { "Select" },
   width~ : Double = 220.0,
-  disabled~ : () -> Bool = fn() { false },
+  disabled~ : () -> Bool = lg_false,
   flat? : Bool,
   loc~ : String = "",
 ) -> view::View {
@@ -1074,15 +1074,15 @@ pub fn liquid_select_node(
                   .padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, ovl_menu_item_py)))
                   .gap(view::Live::Is(ovl_menu_item_gap))
                   .radius(view::Live::Is(ovl_menu_item_h / 2.0))
-                  .alpha(view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } }))
+                  .alpha(menu_item_alpha(item))
                   ovl_attach_row_ground(
                     r,
-                    fn() { item.hovered() || (item.focused() && item.focus_shown()) },
-                    fn() { item.pressed() },
+                    menu_item_hovered(item),
+                    menu_item_pressed(item),
                     selected=fn() { item.checked() },
-                    disabled=fn() { item.disabled() },
+                    disabled=menu_item_disabled(item),
                   )
-                  lg_focus_ring(r, fn() { item.focus_shown() })
+                  menu_item_focus_ring(r, item)
                   r.box(fn(col : view::View) -> Unit {
                     col
                     .width(view::Live::Is(Some(ovl_menu_check_w)))

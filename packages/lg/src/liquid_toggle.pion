@@ -11,7 +11,7 @@ pub fn liquid_toggle_node(
   on : () -> Bool,
   turn : (Bool) -> Unit,
   label : () -> String,
-  disabled~ : () -> Bool = fn() { false },
+  disabled~ : () -> Bool = lg_false,
   width~ : Double = toggle_w,
   height~ : Double = toggle_h,
   track_color? : () -> Int64,

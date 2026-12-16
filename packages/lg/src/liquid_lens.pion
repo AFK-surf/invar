@@ -23,7 +23,7 @@ pub fn liquid_lens_overlay_node(
   shadow_y~ : Double = 0.0,
   jelly? : (view::View) -> (Double, Double),
   grow~ : Double = 0.0,
-  active~ : () -> Bool = fn() { false },
+  active~ : () -> Bool = lg_false,
   droplet_role~ : Int = 4,
   loc~ : String = "",
 ) -> Unit {

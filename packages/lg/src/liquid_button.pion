@@ -49,13 +49,13 @@ pub fn liquid_button_node(
   flat? : Bool,
   prominent~ : Bool = false,
   interactive~ : Bool = true,
-  disabled~ : () -> Bool = fn() { false },
+  disabled~ : () -> Bool = lg_false,
   light? : InteractiveHighlight,
   height? : Double,
   pad_x~ : Double = button_px,
   px? : Double,
   sharing~ : Bool = false,
-  active~ : () -> Bool = fn() { false },
+  active~ : () -> Bool = lg_false,
   ghost~ : Bool = false,
   neutral_active~ : Bool = false,
   secondary~ : Bool = false,
@@ -162,7 +162,7 @@ pub fn liquid_button_node(
       )
       if is_flat && ghost {
         let hover_t = motion::hover_fade(b, fn() { (btn.hovered() || btn.open()) && !btn.disabled() })
-        let press_t = motion::hover_fade(b, fn() { btn.pressed() && !btn.disabled() }, duration_ms=motion::pointer_tap_ms)
+        let press_t = live_press_fade(b, btn)
         let _ = pill.ground(view::Live::By(fn() {
           let d = is_dark_in(pill)
           let h = hover_t()
@@ -183,7 +183,7 @@ pub fn liquid_button_node(
         }))
       } else if is_flat {
         let hover_t = motion::hover_fade(b, fn() { (btn.hovered() || btn.open()) && !btn.disabled() })
-        let press_t = motion::hover_fade(b, fn() { btn.pressed() && !btn.disabled() }, duration_ms=motion::pointer_tap_ms)
+        let press_t = live_press_fade(b, btn)
         let _ = pill
         .ground(view::Live::By(fn() {
           let d = is_dark_in(pill)
@@ -257,7 +257,7 @@ pub fn liquid_button_node(
         }))
         .edge(view::Live::By(fn() { if pill.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(pill)) } else { (0.0, clear) } }))
       }
-      lg_focus_ring(pill, fn() { btn.focus_shown() })
+      lg_focus_ring_btn(pill, btn)
       if interactive {
         let _ = pill.box(fn(ov : view::View) -> Unit {
           let _ = ov
@@ -275,7 +275,7 @@ pub fn liquid_button_node(
         })
       }
       if !is_flat {
-        let hover = motion::hover_fade(b, fn() { !btn.disabled() && (btn.hovered() || btn.open()) })
+        let hover = live_hover_fade(b, btn)
         pill.box(fn(wash) {
           wash.over(true).points(false).radius(r)
           .ground(fn() { ctrl_hover_ink(is_dark_in(wash)) })
