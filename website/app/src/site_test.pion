@@ -785,6 +785,23 @@ test "a clip's corners blend with its card's own white alone, its poster gone on
   t.dispose()
 }
 
+test "fetched clip reads span empty chunks and leave the source intact" {
+  let chunks = ["abc".to_bytes(), Bytes::new(0), "defg".to_bytes()]
+  let f = Fetched::{ chunks, have: 7, total: -1.0, done: false, failed: false, waiting: [], next_read: 1 }
+  debug_assert(f.from(1, 1) == "b".to_bytes())
+  debug_assert(f.from(3, 2) == "de".to_bytes())
+  debug_assert(f.from(5, 9) == "fg".to_bytes())
+  debug_assert(f.from(7, 1).length() == 0 && f.from(8, 1).length() == 0)
+  debug_assert(f.from(0, 0).length() == 0 && f.from(0, -1).length() == 0)
+  // A negative offset extends the result at the tail with zeroes.
+  debug_assert(f.from(-1, 8) == "abcdefg\x00".to_bytes())
+  let part = f.from(2, 4)
+  debug_assert(part == "cdef".to_bytes())
+  part[0] = 0.to_byte()
+  debug_assert(f.from(2, 4) == "cdef".to_bytes())
+  debug_assert(chunks[0] == "abc".to_bytes() && chunks[1].length() == 0 && chunks[2] == "defg".to_bytes())
+}
+
 test "a clip rewinds once across stale end reports and retries a failed play" {
   let retry = signals::ref_new(0.0)
   debug_assert(clip_controls(true, 5000.0, false, 100.0, retry) == (true, true), "rewind and play")
