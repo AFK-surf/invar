@@ -17,9 +17,9 @@ import "text"
 // `pick`, `each`), whose nodes it makes, keeps and lets go. Acting is a callback run outside any tracking. Time is a
 // signal (Tree::drawn_at: what is drawn by the clock samples it), read where it is used.
 //
-// Each node owns what it is made with: its making runs in a scope of its own (a node's, owned by nothing else), so what
+// Each node owns what it is made with. Its own property watches live on the node. Its scope is made on demand so what
 // it makes there (its bindings, any effect, effect_cleanup or effect of its own, what it says to let go with it:
-// View::owns) is stopped as the node is let go, its cleanups run once; a binding set on it later is made in that scope
+// View::owns) is stopped as the node is let go, its cleanups run once. A binding installed under an explicit outer scope follows that scope
 // too. The scope of a node made by a structure's binding (what `show` shows) is its own, not that binding's: the
 // binding running again leaves it be.
 //
@@ -914,7 +914,7 @@ pub struct Bound {
   // low half: the index of its node (`at`, -1 for none); high half: the pass of the pointer it was last run on
   // (`pointer_pass`, -1 for none)
   priv mut at_pass : Int64
-  // bound_moves_hits | bound_may_draw | bound_queued | bound_marked | bound_live | bound_by_clock | bound_answered
+  // bound_moves_hits | bound_may_draw | bound_queued | bound_marked | bound_live | bound_by_clock | bound_answered | bound_unowned
   priv mut flags : Int
   priv mut told_at : Double
   priv mut answered_at : Double
@@ -924,6 +924,8 @@ pub struct Bound {
   priv mut run : () -> Unit
 }
 
+let no_watches : Array[signals::Watch] = []
+
 let bound_moves_hits : Int = 1
 let bound_may_draw : Int = 2
 let bound_queued : Int = 4
@@ -931,6 +933,15 @@ let bound_marked : Int = 8
 let bound_live : Int = 16
 let bound_by_clock : Int = 32
 let bound_answered : Int = 64
+let bound_unowned : Int = 128
+
+fn Bound::unowned(self : Bound) -> Bool {
+  self.flag(bound_unowned)
+}
+
+fn Bound::set_unowned(self : Bound, v : Bool) -> Unit {
+  self.set_flag(bound_unowned, v)
+}
 
 ///|
 /// A live binding of node `at` (-1 for none), queued for nothing yet, run by nothing yet (Tree::queued, View::bind).
@@ -4053,16 +4064,28 @@ fn Tree::bound_init(self : Tree, b : Bound) -> signals::Watch {
 ///|
 /// The watch of `b` made of the probe `pf` its first read was (`signals::probe_commit_watch`), as `bound_init` makes one
 /// before it reads: one non-generic closure told both its changes and its marks, made in the tree's room, counted.
-fn Tree::bound_commit_probe(self : Tree, b : Bound, pf : Int) -> signals::Watch {
+fn Tree::bound_commit_probe(self : Tree, at : Int, gen : Int, b : Bound, pf : Int) -> signals::Watch {
+  let idx = signals::current_lazy_owner_arg_if_matches_opt(self.owner_maker_opt)
+  let own = (idx >= 0 && idx < self.owning_depth && self.owning_at[idx] == at && self.owning_gen[idx] == gen) ||
+  (match self.nodes[at].owner() {
+    Some(o) => signals::current_owner_is(o)
+    Option::None => false
+  })
+  b.set_unowned(own)
   let room_at_make = current_tree_room_ref.v
   current_tree_room_ref.v = self.room_some()
-  let w = signals::probe_commit_watch(pf, fn(marked) {
+  let on_event = fn(marked : Bool) {
     if marked {
       self.bound_on_marked(b)
     } else {
       self.bound_on_changed(b)
     }
-  })
+  }
+  let w = if own {
+    signals::probe_commit_watch_unowned(pf, on_event)
+  } else {
+    signals::probe_commit_watch(pf, on_event)
+  }
   current_tree_room_ref.v = room_at_make
   b.watch = w
   self.bindings = self.bindings + 1
@@ -4070,18 +4093,20 @@ fn Tree::bound_commit_probe(self : Tree, b : Bound, pf : Int) -> signals::Watch 
 }
 
 ///|
-/// Non-generic stop closure for a `Bound` binding (shared by `Tree::queued[T]` and `View::bind[T]`).
+/// Only queued bindings need a standalone callback.
 fn Tree::bound_stop_fn(self : Tree, b : Bound) -> () -> Unit {
-  fn() {
-    if b.live() {
-      b.set_live(false)
-      b.run = bound_runs_not
-      let w = b.watch
-      if !w.is_none() {
-        b.watch = signals::Watch::none()
-        self.bindings = self.bindings - 1
-        w.stop()
-      }
+  fn() { self.bound_stop(b) }
+}
+
+fn Tree::bound_stop(self : Tree, b : Bound) -> Unit {
+  if b.live() {
+    b.set_live(false)
+    b.run = bound_runs_not
+    let w = b.watch
+    if !w.is_none() {
+      b.watch = signals::Watch::none()
+      self.bindings = self.bindings - 1
+      w.stop()
     }
   }
 }
@@ -5404,7 +5429,6 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
       // or what it sets) stops this one, never the other way round: its mark alone, nothing to stop kept yet)
       n.prop_mark_once(ord)
       prop_probe_push(n, ord)
-      let holds_before = glyphs_hold_seq.v
       let prev_room = current_tree_room_ref.v
       // (read in the tree's room, as a watch made in it reads: Tree::bound_init)
       current_tree_room_ref.v = tree.room_some()
@@ -5459,7 +5483,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         tree.work.bound_once = tree.work.bound_once + 1
         if prop is Prop::GlyphsBy && n.interact.motion.glyphs_fn is None {
           // (its glyphs drawn by nothing it said: as None said once, nothing held; what its set held done now)
-          n.prop_stop(ord)
+          n.prop_stop(self.tree, ord)
         }
         // (else still said bound by its mark, as what reads the node's properties asks (Node::prop_has), or what its
         // set held with it (View::glyphs_hold) kept in its place, done as that is let go)
@@ -5475,10 +5499,8 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
       }
       // (it read what can change: the watch its read was made into, following what it read, told if that changed as it
       // read; nothing more read for it now)
-      // Fused with `Tree::queued` using non-generic `bound_commit_probe`/`bound_stop_fn` to eliminate inner wrapper
-      // closures and indirect calls per property binding on mount, update, and teardown.
       let b : Bound = Bound::live_at(at, moves_hits, prop.may_draw())
-      let w = tree.bound_commit_probe(b, pf)
+      let w = tree.bound_commit_probe(at, gen, b, pf)
       let last : collections::Cell[T] = collections::cell(v)
       // Keep stack save/restore order in sync with `Tree::queued`.
       b.run = fn() {
@@ -5573,12 +5595,7 @@ fn View::bind[T : Eq](self : View, prop : Prop, live : Live[T], phase : Phase, a
         bound_pop_scopes(scopes)
         tree.change_ended()
       }
-      let stop = tree.bound_stop_fn(b)
-      // (what was held with it as it read (View::glyphs_hold) kept, done after it)
-      match n.prop_stop_of(ord) {
-        Some(held) => n.prop_set(ord, fn() { stop(); held() })
-        Option::None => n.prop_set(ord, stop)
-      }
+      n.prop_set_bound(ord, b)
       prop_probe_pop() |> ignore
       // (its first set, of what it read: as its run sets it, the value it read the first)
       let was = tree.cause_at
@@ -9281,7 +9298,7 @@ pub fn View::presses(self : View, into on : Live[Bool]) -> View {
     self.slot_said("View::presses", "")
     return self
   }
-  n.prop_stop(Prop::Presses.ord())
+  n.prop_stop(self.tree, Prop::Presses.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
     // counted (zz_invar_hit_hot.pion)
@@ -9321,7 +9338,7 @@ pub fn View::presses(self : View, into on : Live[Bool]) -> View {
 /// default so faded-out controls let clicks and hover pass through.
 pub fn View::takes_unseen(self : View, into on : Live[Bool]) -> View {
   guard self.live() is Some(n) else { return self }
-  n.prop_stop(Prop::TakesUnseen.ord())
+  n.prop_stop(self.tree, Prop::TakesUnseen.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
     if n.interact.input.bit(input_takes_unseen) == on {
@@ -9380,7 +9397,7 @@ pub fn View::over_all(self : View, into on : Live[Bool]) -> View {
   if self.no_box_refused("View::over_all") {
     return self
   }
-  n.prop_stop(Prop::OverAll.ord())
+  n.prop_stop(self.tree, Prop::OverAll.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
     n.set_over_all(on)
@@ -9572,7 +9589,7 @@ pub fn View::modal(self : View, into on : Live[Bool]) -> View {
   if self.no_box_refused("View::modal") {
     return self
   }
-  n.prop_stop(Prop::Modal.ord())
+  n.prop_stop(self.tree, Prop::Modal.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
     n.set_modal(on)
@@ -11489,7 +11506,7 @@ pub fn View::moves_window(self : View, into on : Live[Bool]) -> View {
   self.tree.wheel_block_bit_set(n, input_top_row, true)
   self.tree.inputs_own_said(self.at)
   self.tree.hits_bump()
-  n.prop_stop(Prop::MovesWindow.ord())
+  n.prop_stop(self.tree, Prop::MovesWindow.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
     n.set_moves_window(on)
@@ -12519,7 +12536,7 @@ fn View::bump_going(self : View) -> Unit {
 ///|
 /// The binding of its property `ord` (Prop::ord) stopped, where it has one: taken out first, then stopped.
 // maintain prop_mask_lo/prop_mask_hi for O(1) Node::prop_has
-fn Node::prop_stop(self : Node, ord : Int) -> Unit {
+fn Node::prop_stop(self : Node, tree : Tree, ord : Int) -> Unit {
   if !self.prop_has(ord) {
     return
   }
@@ -12527,24 +12544,34 @@ fn Node::prop_stop(self : Node, ord : Int) -> Unit {
   if prop_probe_ords.v.length() != 0 {
     prop_probe_note_stop(self, ord)
   }
-  // (its first binding kept in the life itself, prop0: taken out and the slot freed before it is stopped, so what the
-  // stop says of the node finds it gone)
+  // Either half may have been installed first, with prop0 freed in between.
+  let mut bound : Option[Bound] = Option::None
+  let mut stop = bound_once_stop
   if self.life.prop0_ord() == ord {
-    let s = self.life.take_prop0()
-    self.prop_mask_drop(ord)
-    s()
-    return
+    bound = self.life.take_prop0_bound()
+    stop = self.life.take_prop0()
   }
-  for i, p in self.life.props {
-    if p.0 == ord {
-      collections::arr_remove(self.props_mut(), i)
-      self.prop_mask_drop(ord)
-      (p.1)()
-      return
+  if bound is Option::None {
+    for i, p in self.life.extra.bounds {
+      if p.0 == ord {
+        bound = Some(p.1)
+        collections::arr_remove(self.life.extra.bounds, i)
+        break
+      }
     }
   }
-  // (one set once keeps its mark alone, nothing to stop: Node::prop_mark_once)
+  if physical_equal(stop, bound_once_stop) {
+    for i, p in self.life.props {
+      if p.0 == ord {
+        stop = p.1
+        collections::arr_remove(self.life.props, i)
+        break
+      }
+    }
+  }
   self.prop_mask_drop(ord)
+  if bound is Some(b) { tree.bound_stop(b) }
+  if !physical_equal(stop, bound_once_stop) { stop() }
 }
 
 ///|
@@ -12609,7 +12636,7 @@ fn Node::prop_mask_drop(self : Node, ord : Int) -> Unit {
 /// What stops the binding of its property `ord` (Prop::ord) where it has one (Node::prop_has): prop0's or one of
 /// `props`.
 fn Node::prop_stop_of(self : Node, ord : Int) -> Option[() -> Unit] {
-  if ord >= 0 && self.life.prop0_ord() == ord {
+  if ord >= 0 && self.life.prop0_ord() == ord && !physical_equal(self.life.prop0_stop, bound_once_stop) {
     return Some(self.life.prop0_stop)
   }
   for p in self.life.props {
@@ -12617,7 +12644,37 @@ fn Node::prop_stop_of(self : Node, ord : Int) -> Option[() -> Unit] {
       return Some(p.1)
     }
   }
+  if ord >= 0 && self.life.prop0_ord() == ord && self.life.prop0_bound is Option::None {
+    return Some(bound_once_stop)
+  }
   Option::None
+}
+
+fn Node::prop_is_live_bound(self : Node, ord : Int) -> Bool {
+  if !self.prop_has(ord) { return false }
+  if self.life.prop0_ord() == ord && self.life.prop0_bound is Some(_) { return true }
+  for p in self.life.extra.bounds {
+    if p.0 == ord { return true }
+  }
+  match self.prop_stop_of(ord) {
+    Some(stop) => !physical_equal(stop, bound_once_stop)
+    Option::None => false
+  }
+}
+
+fn Node::prop_set_bound(self : Node, ord : Int, b : Bound) -> Unit {
+  let life = self.life_mut()
+  if ord >= 0 && ord <= node_life_prop0_max && (life.prop0_ord() < 0 || life.prop0_ord() == ord) {
+    life.set_prop0_ord(ord)
+    life.prop0_bound = Some(b)
+  } else {
+    self.bounds_mut().push((ord, b))
+  }
+  if ord >= 0 && ord < 64 {
+    life.prop_mask_lo = life.prop_mask_lo | (1L << ord)
+  } else if ord >= 64 && ord < 128 {
+    life.prop_mask_hi = life.prop_mask_hi | (1L << (ord - 64))
+  }
 }
 
 ///|
@@ -12648,7 +12705,7 @@ fn View::prop_replace(self : View, n : Node, ord : Int) -> Bool {
   if n.prop_has(ord) {
     let stack = prop_replacing_now.v
     stack.push((self.tree.phys_id, self.at, self.gen, ord))
-    n.prop_stop(ord)
+    n.prop_stop(self.tree, ord)
     collections::arr_remove(stack, stack.length() - 1) |> ignore
   }
   n.is_live() && n.gen() == self.gen
@@ -12695,6 +12752,9 @@ fn Node::prop_has(self : Node, ord : Int) -> Bool {
   }
   if ord >= 0 && self.life.prop0_ord() == ord {
     return true
+  }
+  for p in self.life.extra.bounds {
+    if p.0 == ord { return true }
   }
   for p in self.life.props {
     if p.0 == ord {
@@ -13329,23 +13389,26 @@ fn Node::let_go_held(self : Node, t : Tree, at : Int) -> Unit {
 }
 
 ///|
-/// Detach both lists before running callbacks. The slot stays dead until all callbacks have returned.
-fn Node::let_go_life(self : Node) -> Unit {
+/// Detach the entire life before any stop can run user code. The caller runs drops after input cleanup.
+fn Node::let_go_props(self : Node, tree : Tree) -> NodeLife {
   let life = self.life
-  // (its own, or one shared saying only its properties bound (static_life_intern), nothing to stop or run: every life
-  // but no_node_life holds a meta not 0, node_life_static_meta)
   if life.meta != 0L {
     self.life = no_node_life
     if life.owned() {
-      // (its first binding taken out of the life before it is stopped: each stopped once)
+      if life.take_prop0_bound() is Some(b) { tree.bound_stop(b) }
+      for p in life.extra.bounds { tree.bound_stop(p.1) }
       if life.prop0_ord() >= 0 {
-        let s0 = life.take_prop0()
-        s0()
+        let stop = life.take_prop0()
+        if !physical_equal(stop, bound_once_stop) { stop() }
       }
       for p in life.props { (p.1)() }
-      life.drops_run()
+      if life.owner is Some(o) {
+        life.owner = Option::None
+        signals::scope_stop(o)
+      }
     }
   }
+  life
 }
 
 ///|
@@ -13502,20 +13565,14 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
       Option::None => ()
     }
   }
-  match n.owner() {
-    Some(o) => {
-      signals::scope_stop(o)
-      n.set_owner(Option::None)
-    }
-    Option::None => ()
-  }
+  let life = n.let_go_props(self)
   // (where it takes a finger let go of with it: what read it told at once, following what it read no more)
   if n.interact.input.extra_owned() { n.interact.input.extra.takes = Option::None }
   if (n.interact.input.extra.takes_units.length() > 0) || n.interact.input.extra.takes_ver is Some(_) {
     self.takes_off(n)
     if n.interact.input.extra_owned() { n.interact.input.extra.takes_ver = Option::None }
   }
-  n.let_go_life()
+  if life.owned() { life.drops_run() }
   n.set_leave_told(false)
   self.buttons_clear_at(at)
   // (a back gesture it held: let go of with it, nothing more told it)
@@ -13676,19 +13733,13 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
       Option::None => ()
     }
   }
-  match n.owner() {
-    Some(o) => {
-      signals::scope_stop(o)
-      n.set_owner(Option::None)
-    }
-    Option::None => ()
-  }
+  let life = n.let_go_props(self)
   if n.interact.input.extra_owned() { n.interact.input.extra.takes = Option::None }
   if (n.interact.input.extra.takes_units.length() > 0) || n.interact.input.extra.takes_ver is Some(_) {
     self.takes_off(n)
     if n.interact.input.extra_owned() { n.interact.input.extra.takes_ver = Option::None }
   }
-  n.let_go_life()
+  if life.owned() { life.drops_run() }
   match self.backing {
     Some((b, _)) if b.at == at && b.gen == gen => self.backing = Option::None
     _ => ()
@@ -14349,9 +14400,21 @@ fn Tree::rest_subtree_dfs(self : Tree, book : RestBook, at : Int, is_root : Bool
   let mut node_touched = has_hook || rest_bit_has(book.sig_bits, at)
   // 1. Pre-order freeze of reactive bindings on `at` (skipped for visible `covered` panes with `freeze_bindings=false`).
   if freeze_bindings {
-    match n.owner() {
-      Some(o) =>
-      match signals::rest_opt(o, drop_holds=drop_holds) {
+    let owner = n.owner()
+    let w0 = match n.life.prop0_bound {
+      Some(b) if b.unowned() => b.watch
+      _ => signals::Watch::none()
+    }
+    let mut more = no_watches
+    for p in n.life.extra.bounds {
+      let b = p.1
+      if b.unowned() && !b.watch.is_none() {
+        if more.is_empty() { more = [] }
+        more.push(b.watch)
+      }
+    }
+    if owner is Some(_) || !w0.is_none() || !more.is_empty() {
+      match signals::rest_owner_and_watches_opt(owner, w0, more, drop_holds=drop_holds) {
         Some(w) => {
           node_touched = true
           match collections::ordered_map_get_mapkey(book.signal_wakes, at) {
@@ -14364,7 +14427,6 @@ fn Tree::rest_subtree_dfs(self : Tree, book : RestBook, at : Int, is_root : Bool
         }
         Option::None => ()
       }
-      Option::None => ()
     }
   }
   if node_touched {
@@ -16662,7 +16724,7 @@ fn come_done(tree : Tree, v : View, m : Node) -> Unit {
   if !was_uncut {
     if m.interact.motion.is_owned() { m.interact.motion.come_said = Option::None }
   }
-  m.prop_stop(Comes.ord())
+  m.prop_stop(tree, Comes.ord())
   tree.layout_marked_at(v.at)
   tree.look_marked_at(v.at, words=true, state=true)
 }

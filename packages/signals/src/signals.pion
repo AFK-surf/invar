@@ -591,6 +591,21 @@ fn current_owner_id() -> Int {
   }
 }
 
+/// Inspect the active lazy owner without invoking its maker.
+pub fn current_lazy_owner_arg_if_matches_opt(maker : Option[(Int) -> Option[ReactiveNode]]) -> Int {
+  if g.owner < 0 && maker is Some(m) && g.owner_maker is Some(cur) && physical_equal(cur, m) {
+    return g.owner_arg
+  }
+  -1
+}
+
+/// Match only an already materialized, live owner.
+pub fn current_owner_is(owner : ReactiveNode) -> Bool {
+  let id = owner.id
+  id >= 0 && g.owner == id && g.owner_gen == owner.gen && id < nd_count() &&
+  nd_alive(g.node_data, id) && nd_gen(g.node_data, id) == owner.gen
+}
+
 fn current_owner() -> Option[ReactiveNode] {
   let id = current_owner_id()
   if id >= 0 { Some(node_handle(id)) } else { None }
@@ -3209,7 +3224,24 @@ pub fn rest_opt_with(owner : ReactiveNode, drop_holds : Bool) -> Option[() -> Un
   if owner.id < 0 || !nd_alive(ndata, owner.id) || nd_gen(ndata, owner.id) != owner.gen {
     return Option::None
   }
-  match rest_in_opt(owner.id, Option::None, drop_holds) {
+  rest_wake_opt(rest_in_opt(owner.id, Option::None, drop_holds))
+}
+
+/// Rest an optional scope and separately managed watches with one wake.
+pub fn rest_owner_and_watches_opt(owner : Option[ReactiveNode], w0 : Watch, more : Array[Watch], drop_holds~ : Bool = true) -> Option[() -> Unit] {
+  let mut acc : Option[Array[(Int, Int)]] = Option::None
+  if owner is Some(o) && o.id >= 0 && o.id < nd_count() && nd_alive(g.node_data, o.id) && nd_gen(g.node_data, o.id) == o.gen {
+    acc = rest_in_opt(o.id, acc, drop_holds)
+  }
+  acc = rest_watch_into_opt(w0, acc, drop_holds)
+  for w in more {
+    acc = rest_watch_into_opt(w, acc, drop_holds)
+  }
+  rest_wake_opt(acc)
+}
+
+fn rest_wake_opt(acc : Option[Array[(Int, Int)]]) -> Option[() -> Unit] {
+  match acc {
     Option::None => Option::None
     Some(rested) =>
     Some(fn() -> Unit {
@@ -3240,10 +3272,38 @@ pub fn rest_with(owner : ReactiveNode, drop_holds : Bool) -> () -> Unit {
   }
 }
 
+fn rest_watch_into_opt(w : Watch, rested : Option[Array[(Int, Int)]], drop_holds : Bool) -> Option[Array[(Int, Int)]] {
+  let wid = watch_live_id(w)
+  if wid < 0 { return rested }
+  rest_slot_into_opt(w.node_id(), wid, rested, drop_holds)
+}
+
+fn rest_slot_into_opt(d : Int, wid : Int, rested : Option[Array[(Int, Int)]], drop_holds : Bool) -> Option[Array[(Int, Int)]] {
+  let wdata = g.watches
+  let ndata = g.node_data
+  let mut acc = rested
+  if !wt_gone(wdata[wid]) {
+    if !wt_resting(wdata[wid]) {
+      if drop_holds && nd_holds(ndata, d) {
+        dispose_all_deps_in_reverse(d)
+        wt_set_stale(wdata[wid], true)
+      }
+      wt_set_resting(wdata[wid], true)
+      match acc {
+        Some(arr) => arr.push((wid, wt_gen(wdata[wid])))
+        Option::None => acc = Some([(wid, wt_gen(wdata[wid]))])
+      }
+    } else if drop_holds && nd_holds(ndata, d) && nd_deps(ndata, d) >= 0 {
+      dispose_all_deps_in_reverse(d)
+      wt_set_stale(wdata[wid], true)
+    }
+  }
+  acc
+}
+
 fn rest_in_opt(e : Int, rested : Option[Array[(Int, Int)]], drop_holds : Bool) -> Option[Array[(Int, Int)]] {
   let ldata = g.link_data
   let ndata = g.node_data
-  let wdata = g.watches
   let mut acc = rested
   let mut l = nd_deps(ndata, e)
   while l >= 0 {
@@ -3252,22 +3312,7 @@ fn rest_in_opt(e : Int, rested : Option[Array[(Int, Int)]], drop_holds : Bool) -
     let kind = nd_kind(ndata, d)
     if kind == kind_watch && nd_watch_id(ndata, d) >= 0 {
       let wid = nd_watch_id(ndata, d)
-      if !wt_gone(wdata[wid]) {
-        if !wt_resting(wdata[wid]) {
-          if drop_holds && nd_holds(ndata, d) {
-            dispose_all_deps_in_reverse(d)
-            wt_set_stale(wdata[wid], true)
-          }
-          wt_set_resting(wdata[wid], true)
-          match acc {
-            Some(arr) => arr.push((wid, wt_gen(wdata[wid])))
-            Option::None => acc = Some([(wid, wt_gen(wdata[wid]))])
-          }
-        } else if drop_holds && nd_holds(ndata, d) && nd_deps(ndata, d) >= 0 {
-          dispose_all_deps_in_reverse(d)
-          wt_set_stale(wdata[wid], true)
-        }
-      }
+      acc = rest_slot_into_opt(d, wid, acc, drop_holds)
     } else if kind == kind_scope {
       acc = rest_in_opt(d, acc, drop_holds)
     }

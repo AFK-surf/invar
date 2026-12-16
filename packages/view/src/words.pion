@@ -1756,7 +1756,7 @@ pub fn View::points(self : View, into on : Live[Bool]) -> View {
   if n.draw_flag(node_no_box) && self.no_box_refused("View::points") {
     return self
   }
-  n.prop_stop(Prop::Points.ord())
+  n.prop_stop(self.tree, Prop::Points.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
     if !n.interact.input.bit(input_points_said) {
@@ -1940,14 +1940,14 @@ pub fn View::glyphs_hold(self : View, stop : () -> Unit) -> View {
   }
   if n.prop_has(ord) {
     glyphs_hold_seq.v = glyphs_hold_seq.v + 1
-    // (its binding kept as prop0 or in props: Node::prop_stop_of)
+    // Chain only resource releases. The property slot stops its watch before these run.
     if n.prop_stop_of(ord) is Some(was) {
       n.prop_set(ord, fn() {
         was()
         stop()
       })
     } else {
-      // (said bound, with nothing to stop: one set once, its mark alone kept (Node::prop_mark_once))
+      // The first resource held alongside a watch or a static mark.
       n.prop_set(ord, stop)
     }
   } else if n.interact.motion.glyphs_fn is Some(_) {
@@ -1973,7 +1973,7 @@ pub fn View::glyphs_clear(self : View) -> View {
     n.motion_mut().glyphs_fn = Option::None
     n.set_look_glyphs_said(self.tree, self.at, n.look.extra_part.rare.glyphs_said + 1)
   }
-  n.prop_stop(Prop::GlyphsBy.ord())
+  n.prop_stop(self.tree, Prop::GlyphsBy.ord())
   if cleared && n.is_live() && n.gen() == self.gen {
     self.tree.look_marked_at(self.at)
   }

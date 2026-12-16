@@ -16,7 +16,7 @@ pub fn View::system_tip(self : View, into text : Live[Option[String]], loc~ : St
     Some(s) => s.said.set(Prop::SystemTip.ord(), (Prop::SystemTip, loc))
     Option::None => ()
   }
-  n.prop_stop(Prop::SystemTip.ord())
+  n.prop_stop(self.tree, Prop::SystemTip.ord())
   let set = fn(t : Option[String]) {
     guard self.live() is Some(n) else { return }
     let t = match t {

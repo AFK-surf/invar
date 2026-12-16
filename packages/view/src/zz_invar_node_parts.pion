@@ -2532,15 +2532,15 @@ struct NodeLife {
   // what it runs (come_off_none where none). Its key is less than every key in `drops` (a drop goes here only while
   // `drops` is empty), so run first they run in the order kept (NodeLife::drops_run)
   mut drop0_fn : () -> Unit
-  // the drops after its first: made only once a second is kept while the first is
-  mut drops : Array[(Int, () -> Unit)]
+  // Stored alongside any resource release callback for the same property.
+  mut prop0_bound : Option[Bound]
   // the bindings of its other properties: made only once a second property is bound at once
   mut props : Array[(Int, () -> Unit)]
   // O(1) bitmask mirror of the bound property ordinals (0..127, prop0's too) for Node::prop_has
   mut prop_mask_lo : Int64
   mut prop_mask_hi : Int64
   mut extra : NodeLifeExtra
-  // the scope it was made in (what its bindings and effects belong to: Tree::owner_maker_opt makes it as it is first
+  // the scope for its effects and other owned work (Tree::owner_maker_opt makes it as it is first
   // asked), None till then; stopped and cleared as it is let go (Tree::let_go_at)
   mut owner : Option[signals::ReactiveNode]
 }
@@ -2549,6 +2549,8 @@ struct NodeLife {
 /// What few nodes' lives hold, shared by every life that holds none of it (no_node_life_extra) till written
 /// (NodeLife::extra_mut).
 struct NodeLifeExtra {
+  mut drops : Array[(Int, () -> Unit)]
+  mut bounds : Array[(Int, Bound)]
   // keyed leavings/backs so on_leaving_while/on_back_while remove entries cleanly
   mut leavings : Array[(Int, () -> Unit)]
   mut backs : Array[(Int, () -> Unit)]
@@ -2563,11 +2565,15 @@ struct NodeLifeExtra {
   mut kids_removing : Option[KidsRemoval]
 }
 
+let no_life_bounds : Array[(Int, Bound)] = []
+
 let no_life_callbacks : Array[(Int, () -> Unit)] = []
 
 ///|
 fn NodeLifeExtra::new() -> NodeLifeExtra {
   NodeLifeExtra::{
+    drops: no_life_callbacks,
+    bounds: no_life_bounds,
     leavings: no_life_callbacks,
     backs: no_life_callbacks,
     back_said: 0,
@@ -2602,7 +2608,7 @@ let node_life_drop0_mask : Int64 = 0xFFFFFFFL
 let node_life_meta_new : Int64 = 1L
 
 // (a shared life saying only its properties bound, static_life_intern: not owned, no first property or drop, its next
-// drop key 1, so every life but no_node_life holds a meta not 0, read in one load as a node is let go: Node::let_go_life;
+// drop key 1, so every life but no_node_life holds a meta not 0, read in one load as a node is let go: Node::let_go_props;
 // a node that keeps a drop makes its own, NodeLife::masked, its keys counted on from 1)
 let node_life_static_meta : Int64 = 1L << 9
 
@@ -2612,7 +2618,7 @@ fn NodeLife::new() -> NodeLife {
     meta: node_life_meta_new,
     prop0_stop: bound_once_stop,
     drop0_fn: come_off_none,
-    drops: no_life_callbacks,
+    prop0_bound: Option::None,
     props: no_life_callbacks,
     prop_mask_lo: 0L,
     prop_mask_hi: 0L,
@@ -2629,7 +2635,7 @@ fn NodeLife::masked(meta : Int64, lo : Int64, hi : Int64) -> NodeLife {
     meta: meta | node_life_owned_bit,
     prop0_stop: bound_once_stop,
     drop0_fn: come_off_none,
-    drops: no_life_callbacks,
+    prop0_bound: Option::None,
     props: no_life_callbacks,
     prop_mask_lo: lo,
     prop_mask_hi: hi,
@@ -2726,7 +2732,7 @@ fn NodeLife::holds_static(self : NodeLife) -> Bool {
   self.meta == node_life_static_meta &&
   physical_equal(self.drop0_fn, come_off_none) &&
   physical_equal(self.prop0_stop, bound_once_stop) &&
-  physical_equal(self.drops, no_life_callbacks) &&
+  self.prop0_bound is Option::None &&
   physical_equal(self.props, no_life_callbacks) &&
   physical_equal(self.extra, no_node_life_extra) &&
   self.owner is Option::None &&
@@ -2918,8 +2924,22 @@ fn Node::life_extra_mut(self : Node) -> NodeLifeExtra {
   self.life_mut().extra_mut()
 }
 
+fn NodeLife::take_prop0_bound(self : NodeLife) -> Option[Bound] {
+  let b = self.prop0_bound
+  self.prop0_bound = Option::None
+  b
+}
+
+fn Node::bounds_mut(self : Node) -> Array[(Int, Bound)] {
+  let e = self.life_extra_mut()
+  if physical_equal(e.bounds, no_life_bounds) {
+    e.bounds = []
+  }
+  e.bounds
+}
+
 fn Node::drops_mut(self : Node) -> Array[(Int, () -> Unit)] {
-  let l = self.life_mut()
+  let l = self.life_extra_mut()
   if physical_equal(l.drops, no_life_callbacks) {
     let a : Array[(Int, () -> Unit)] = []
     l.drops = a
@@ -2934,7 +2954,7 @@ fn Node::drops_mut(self : Node) -> Array[(Int, () -> Unit)] {
 /// where that is free and none is kept after it (so they run in the order kept), else after the rest.
 fn Node::drop_push(self : Node, key : Int, f : () -> Unit) -> Unit {
   let l = self.life_mut()
-  if l.drop0_key() < 0 && l.drops.is_empty() {
+  if l.drop0_key() < 0 && l.extra.drops.is_empty() {
     l.set_drop0_key(key)
     l.drop0_fn = f
   } else {
@@ -2950,9 +2970,9 @@ fn NodeLife::drop_remove(self : NodeLife, key : Int) -> Bool {
     self.drop0_fn = come_off_none
     return true
   }
-  match collections::arr_search_by(self.drops, fn(d) { d.0 == key }) {
+  match collections::arr_search_by(self.extra.drops, fn(d) { d.0 == key }) {
     Some(i) => {
-      collections::arr_remove(self.drops, i) |> ignore
+      collections::arr_remove(self.extra.drops, i)
       true
     }
     None => false
@@ -2962,16 +2982,16 @@ fn NodeLife::drop_remove(self : NodeLife, key : Int) -> Bool {
 ///|
 /// How many drops it keeps (its first and the rest).
 fn NodeLife::drops_count(self : NodeLife) -> Int {
-  self.drops.length() + (if self.drop0_key() >= 0 { 1 } else { 0 })
+  self.extra.drops.length() + (if self.drop0_key() >= 0 { 1 } else { 0 })
 }
 
 ///|
-/// Its drops run in the order kept (its first, then the rest); the life is let go of by then (Node::let_go_life).
+/// Its drops run in the order kept (its first, then the rest); the life is let go of by then (Node::let_go_props).
 fn NodeLife::drops_run(self : NodeLife) -> Unit {
   if self.drop0_key() >= 0 {
     (self.drop0_fn)()
   }
-  for d in self.drops { (d.1)() }
+  for d in self.extra.drops { (d.1)() }
 }
 
 fn Node::leavings_mut(self : Node) -> Array[(Int, () -> Unit)] {
@@ -3160,7 +3180,7 @@ fn NodeLife::holds_defaults(self : NodeLife) -> Bool {
   (self.meta & node_life_owned_bit.lnot()) == 0L &&
   self.drop0_key() == -1 &&
   physical_equal(self.drop0_fn, come_off_none) &&
-  self.drops.length() == 0 &&
+  self.prop0_bound is Option::None &&
   self.drop_next() == 0 &&
   self.prop0_ord() == -1 &&
   physical_equal(self.prop0_stop, bound_once_stop) &&
@@ -3174,6 +3194,7 @@ fn NodeLife::holds_defaults(self : NodeLife) -> Bool {
 ///|
 /// Whether it holds only the defaults (what the shared one must always hold: never written).
 fn NodeLifeExtra::holds_defaults(self : NodeLifeExtra) -> Bool {
+  self.drops.is_empty() && self.bounds.is_empty() &&
   self.leavings.length() == 0 &&
   self.backs.length() == 0 &&
   self.back_said == 0 &&
@@ -3288,6 +3309,7 @@ fn shared_defaults_intact() -> Bool {
   let life = no_node_life
   let image = no_look_image
   no_kids.length() == 0 &&
+  no_life_bounds.is_empty() &&
   no_life_callbacks.length() == 0 &&
   no_shorter.length() == 0 &&
   no_overlay_slots.length() == 0 &&
@@ -3413,9 +3435,10 @@ fn shared_defaults_mended() -> String {
   if no_node_life.owned() ||
   !no_node_life.holds_defaults() ||
   !no_node_life_extra.holds_defaults() ||
-  no_life_callbacks.length() != 0 {
+  !no_life_bounds.is_empty() || no_life_callbacks.length() != 0 {
     // (its callback lists are one shared empty list, which a fresh part shares too: emptied first; its extra part one
     // shared too, put back before the life that reads it)
+    no_life_bounds.truncate(0)
     no_life_callbacks.truncate(0)
     no_node_life_extra.mend_from(NodeLifeExtra::new())
     no_node_life.mend_from(NodeLife::{ ..NodeLife::new(), meta: 0L })
@@ -5113,7 +5136,7 @@ fn NodeLife::mend_from(self : NodeLife, d : NodeLife) -> Unit {
   self.meta = d.meta
   self.prop0_stop = d.prop0_stop
   self.drop0_fn = d.drop0_fn
-  self.drops = d.drops
+  self.prop0_bound = d.prop0_bound
   self.props = d.props
   self.prop_mask_lo = d.prop_mask_lo
   self.prop_mask_hi = d.prop_mask_hi
@@ -5123,6 +5146,8 @@ fn NodeLife::mend_from(self : NodeLife, d : NodeLife) -> Unit {
 
 ///|
 fn NodeLifeExtra::mend_from(self : NodeLifeExtra, d : NodeLifeExtra) -> Unit {
+  self.drops = d.drops
+  self.bounds = d.bounds
   self.leavings = d.leavings
   self.backs = d.backs
   self.back_said = d.back_said
