@@ -196,6 +196,7 @@ test "perspective quad: node_looks_apply moves its corners as node_look_fold doe
   let saved = node_looks.copy()
   node_looks.clear()
   node_looks.push(NodeLookHead::{
+    is_nav_veil: false,
     at: 1,
     base_a: 1.0f,
     id: cid,

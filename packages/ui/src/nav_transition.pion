@@ -342,31 +342,27 @@ pub fn Nav::swap_state[P](self : Nav[P], serial : Int, now : () -> Double) -> (B
   }
 }
 
-///| The three possible overlays have fixed geometry. Only the active one has ink.
-///| Quantize after applying the cover, just as veil_of does.
-fn Nav::slide_veils[P](self : Nav[P], pv : view::View, k : Int, transition : NavTransition, sliding : () -> Bool) -> Unit {
-  for side in [0, 1, -1] {
-    pv.box(fn(v) {
-      if side == 0 {
-        v.over(true)
-      } else {
-        let edge = Some(0.0)
-        let free : Option[Double] = None
-        v.over(true, edges=if side == 1 { (edge, edge, free, edge) } else { (free, edge, edge, edge) }).width(1.0)
-      }
-      v.presses(false).ground(.By(fn() {
-        if !sliding() { return 0L }
-        let (top, _) = self.top_beside()
-        let role = if top.serial != k { 0 } else if (self.from_left)(top.page, top.under) { -1 } else { 1 }
-        if role == side { 0xFFL } else { 0L }
-      })).visual_look(alpha_only=true, fn(t) {
-        let max_alpha = if side == 0 { transition.under_dim } else { 0.08 }
-        let ink = nav_scrim_ink(max_alpha * (1.0 - dclamp(self.p_at(t), 0.0, 1.0)))
-        let next = if self.mode == 3 { look_by_input() } else if self.slide_clock_at(t) { -1.0 } else { 1.0e300 }
-        (ink.to_double() / 255.0, 0.0, 0.0, next)
-      })
-    })
+///| A sliding page's veil: the scrim over the page under, or the 1px edge of the page over
+///| it, as veil_of places them, drawn opaque. Its ink is the look's (slide_veil_look).
+fn Nav::slide_veil_of[P](self : Nav[P], serial : Int, transition : NavTransition, x : Double, y : Double, w : Double, h : Double) -> Option[(Double, Double, Double, Double, Int64)] {
+  let (top, beside) = self.top_beside()
+  if beside is Some(b) && b.serial == serial {
+    if transition.under_dim > 0.0 { Some((x, y, w, h, 0xFFL)) } else { None }
+  } else if transition.edge_shadow && top.serial == serial {
+    if (self.from_left)(top.page, top.under) { Some((x + w - 1.0, y, 1.0, h, 0xFFL)) } else { Some((x, y, 1.0, h, 0xFFL)) }
+  } else {
+    None
   }
+}
+
+///| How opaque slide_veil_of's veil is drawn at `t`, quantized as veil_of's ink, and when
+///| it next changes (-1 every frame; look_by_input while a finger holds it).
+fn Nav::slide_veil_look[P](self : Nav[P], serial : Int, transition : NavTransition, t : Double) -> (Double, Double, Double, Double) {
+  let (top, _) = self.top_beside()
+  let max_alpha = if top.serial == serial { 0.08 } else { transition.under_dim }
+  let ink = nav_scrim_ink(max_alpha * (1.0 - dclamp(self.p_at(t), 0.0, 1.0)))
+  let next = if self.mode == 3 { look_by_input() } else if self.slide_clock_at(t) { -1.0 } else { 1.0e300 }
+  (ink.to_double() / 255.0, 0.0, 0.0, next)
 }
 
 ///| The strip belongs to the window, outside the moving group. Restore it from the
@@ -389,4 +385,41 @@ fn nav_flat_strip(id : view::NodeId, now : Double, x0 : Double, x1 : Double) -> 
   if !nav_clips.is_empty() && nav_group_strip(id, now) is Some((l, r)) {
     (dmax(x0, l), dmin(x1, r))
   } else { (x0, x1) }
+}
+
+///| A sliding page's veil put back from ring `ri` at instance `k`: its look applied there
+///| each frame from now (node_looks_apply). Rings let go of before it is put are dropped.
+fn nav_veil_ring_put(nav_veil_rings : Array[(Int, view::NodeId, Double)], id : view::NodeId, ri : Int, k : Int, base_a : Float) -> Unit {
+  while nav_veil_rings.length() > 0 && nav_veil_rings[nav_veil_rings.length() - 1].0 > ri {
+    nav_veil_rings.pop() |> ignore
+  }
+  guard nav_veil_rings.length() > 0 && nav_veil_rings[nav_veil_rings.length() - 1] is (r, vid, s) && r == ri && vid == id else { return }
+  nav_veil_rings.pop() |> ignore
+  node_looks.push(NodeLookHead::{
+    is_nav_veil: true,
+    at: k,
+    base_a,
+    id,
+    s,
+    alpha_only: true,
+    pace_hz: 0.0,
+    anchor_valid: false,
+    anchor_x: 0.0,
+    anchor_y: 0.0,
+    anchor_px: 0.0,
+    anchor_py: 0.0,
+    anchor_quad: None,
+    applied_a: 1.0,
+    applied_x: 0.0,
+    applied_y: 0.0,
+  })
+}
+
+///| The look of a sliding page's veil at `t` (nav_veil_ring_put), none where it has none.
+fn nav_veil_look_at(id : view::NodeId, t : Double) -> Option[(Double, Double, Double, Double)] {
+  if nav_veil_looks.is_empty() { return None }
+  match nav_veil_looks.get(id) {
+    Some(look) => look(t)
+    None => None
+  }
 }

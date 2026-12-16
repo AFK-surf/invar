@@ -2296,6 +2296,8 @@ let nav_veils : ByNode[(Double, Double, Double, Double, Double) -> Option[(Doubl
 
 let nav_clips : ByNode[(Double, Double, Double) -> Option[(Double, Double, Bool)]] = ByNode::new()
 
+let nav_veil_looks : ByNode[(Double) -> Option[(Double, Double, Double, Double)]] = ByNode::new()
+
 let nav_clips_now : Array[(view::NodeId, Double, Double)] = []
 
 let nav_views : Array[(Int, (Ctx) -> Unit)] = []

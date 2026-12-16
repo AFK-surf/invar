@@ -16,14 +16,14 @@ test "clip_scope_parity: RingBuf slab growth (>4 nested rings), multi-ring rever
               n4.width(view::Live::Is(Some(140.0))).height(view::Live::Is(Some(100.0))).clips(view::Live::Is(true)).radius(view::Live::Is(4.0)).edge(view::Live::Is((1.0, 0x550000FFL))).bg(0xE0E0E0FFL)
               n4.box(fn(n5) {
                 n5
-                  .width(view::Live::Is(Some(100.0)))
-                  .height(view::Live::Is(Some(60.0)))
-                  .clips(view::Live::Is(true))
-                  .radius(view::Live::Is(8.0))
-                  .bg(0xD8D8D8FFL)
-                  .edge(view::Live::Is((1.0, 0x660000FFL)))
-                  .ring_gap_color(view::Live::Is(0x00FF00FFL))
-                  .ring(view::Live::Is((2.0, 2.0, 0x0000FFFFL)))
+                .width(view::Live::Is(Some(100.0)))
+                .height(view::Live::Is(Some(60.0)))
+                .clips(view::Live::Is(true))
+                .radius(view::Live::Is(8.0))
+                .bg(0xD8D8D8FFL)
+                .edge(view::Live::Is((1.0, 0x660000FFL)))
+                .ring_gap_color(view::Live::Is(0x00FF00FFL))
+                .ring(view::Live::Is((2.0, 2.0, 0x0000FFFFL)))
                 n5.box(fn(leaf) {
                   leaf.width(view::Live::Is(Some(40.0))).height(view::Live::Is(Some(20.0))).bg(0xAABBCCFFL) |> ignore
                 })
@@ -87,7 +87,7 @@ test "clip_scope_parity: RingBuf slab growth (>4 nested rings), multi-ring rever
   if c.ninst != 1 || buf.ids.length() != 1 {
     panic("view_ring_take_into count mismatch")
   }
-  c.view_ring_pop_put(buf)
+  c.view_ring_pop_put(buf, [])
   if c.ninst != 2 || !buf.ids.is_empty() {
     panic("view_ring_pop_put count mismatch")
   }

@@ -1,0 +1,36 @@
+// What a screen reader is told as pages slide by their own offsets (View::slides): each frame as a whole reading
+// finds it (ui::Tester holds every frame to it while something reads the widgets out).
+
+import "ui"
+import "view"
+
+test "nav: a push and a pop tell the screen reader where each sliding page is on every frame" {
+  ui::set_reduced_motion(Some(false))
+  ui::set_self_drive(Some(false))
+  let ctrl = NavController::new("home", "Home")
+  let t = ui::Tester::tree(fn(root : view::View) {
+    nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
+      page.ground(0xFFFFFFFFL) |> ignore
+      for i = 0; i < 6; i = i + 1 {
+        page.box(fn(row : view::View) { row.height(44.0).says(Some(view::said(.Button, label=entry.route + " row \{i}"))) |> ignore }) |> ignore
+      }
+    }) |> ignore
+  }, w=390.0, h=844.0)
+  t.set_a11y(true)
+  t.frames(10, ms=16.0) |> ignore
+  for push in [true, false, true] {
+    if push { ctrl.push("detail", "Detail") } else { debug_assert(ctrl.pop(), "pop") }
+    let mut frames = 0
+    let mut attempts = 0
+    while ctrl.mode() != NavMode::Idle && attempts < 200 {
+      attempts += 1
+      if t.frame_as_host() {
+        frames += 1
+        debug_assert(t.a11y_said() == t.ctx().a11y_lines(), "the host and whole reading agree at each presented frame")
+      }
+    }
+    debug_assert(ctrl.mode() == NavMode::Idle && frames > 2, "slid over frames: \{frames}")
+    t.frames(2, ms=16.0) |> ignore
+  }
+  t.dispose()
+}

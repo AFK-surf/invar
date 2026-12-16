@@ -24488,13 +24488,16 @@ pub fn Tree::glide_end_of(self : Tree, at : Int) -> Option[Double] {
 /// hand): where every column moving is moved so, the host draws their frames alone till `till` (@hostapi.self_drive).
 /// `alpha`: how opaque all it holds is drawn at the moment drawn, as one, by its group's header where the host moves
 /// headers by paths alone (@hostapi.ways_here; none else: say it where that holds), `alpha_path` that as a path (as
-/// `path` is `by`'s). A page of a stack sliding in and out, and what slides and fades with it (packages/nav).
+/// `path` is `by`'s). `woke`, followed with `sliding` while it holds: each change of it asks a frame of the looks alone
+/// (View::look_woke: a finger that moves it, which `by` reads unfollowed), in the same watch. A page of a stack sliding
+/// in and out, and what slides and fades with it (packages/nav).
 pub fn View::slides(
   self : View,
   by : (Double) -> Double,
   till : () -> Double,
   across? : Bool,
   sliding? : () -> Bool,
+  woke? : () -> Double,
   path? : () -> Option[HeadPath],
   alpha? : (Double) -> Double,
   alpha_path? : () -> Option[HeadPath],
@@ -24512,9 +24515,27 @@ pub fn View::slides(
     }
     self.tree.place_marked_at(self.at)
   }
-  match sliding {
-    Some(f) => self.reacts(f, put, at_start=true)
-    Option::None => put(true)
+  match (sliding, woke) {
+    (Some(f), Some(w)) => {
+      let was : signals::Ref[Option[Bool]] = signals::ref_new(None)
+      self.reacts(fn() {
+        let on = f()
+        (on, if on { w() } else { 0.0 })
+      }, fn(now) {
+        if was.v == Some(now.0) {
+          self.look_woke()
+        } else {
+          was.v = Some(now.0)
+          put(now.0)
+        }
+      }, at_start=true)
+    }
+    (Some(f), _) => self.reacts(f, put, at_start=true)
+    (Option::None, Some(w)) => {
+      put(true)
+      self.reacts(w, fn(_) { self.look_woke() }, at_start=false)
+    }
+    _ => put(true)
   }
   self.owns(fn() {
     if self.live() is Some(m) {

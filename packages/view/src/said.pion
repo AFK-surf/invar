@@ -816,6 +816,29 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
       }
     }
   }
+  // (what a node drawn off by an offset of its own holds, View::slides: read out again where that offset moved since
+  // the pass that saw it, as nothing marks a change of it by the clock; one no more drawn off let be)
+  if !self.said_helds.is_empty() {
+    for item in self.said_helds.to_array() {
+      let (at, was) = item
+      guard at >= 0 && at < self.nodes.length() else { continue }
+      let n = self.nodes[at]
+      if n.parent() >= 0 && self.nodes[n.parent()].scroll_held() == at {
+        continue
+      }
+      guard n.is_live() && n.gen() == was.gen && n.interact.motion.scroll_off is Some(_) else {
+        self.said_helds.remove(at)
+        continue
+      }
+      let (sx, sy) = self.scroll_off_now(n)
+      if was.rel.0 != sx || was.rel.1 != sy {
+        self.said_helds.set(at, SaidHeldSeen::{ ..was, rel: (sx, sy, 0.0, 0.0) })
+        if !whole {
+          self.said_marked(at, words=false, state=true)
+        }
+      }
+    }
+  }
   let seen = self.said_seen
   self.said_seen = self.said_revs
   self.said_revs = self.said_revs + 1
@@ -956,6 +979,10 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
         continue
       }
       let n = self.nodes[at]
+      // (one drawn off by an offset of its own: gone through above, before the walk)
+      if (n.parent() < 0 || self.nodes[n.parent()].scroll_held() != at) && n.gen() == gen && n.interact.motion.scroll_off is Some(_) {
+        continue
+      }
       if !shown(at, gen) || n.parent() < 0 || self.nodes[n.parent()].scroll_held() != at {
         self.said_helds.remove(at)
         continue
@@ -1257,6 +1284,12 @@ fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double,
       }
     }
     (nx, ny, ns, ny, ns, n.lh)
+  }
+  // (drawn off by an offset of its own, not as what a column scrolls (View::slides): where it is kept, to read what it
+  // holds out again where that moves)
+  if n.interact.motion.scroll_off is Some(_) && !(n.parent() >= 0 && self_cap_2.nodes[n.parent()].scroll_held() == at) {
+    let (sx, sy) = self_cap_2.scroll_off_now(n)
+    self_cap_2.said_helds.set(at, SaidHeldSeen::{ gen: n.gen(), parent: None, rel: (sx, sy, 0.0, 0.0), room: None })
   }
   let mut up = parent
   let mut all = all

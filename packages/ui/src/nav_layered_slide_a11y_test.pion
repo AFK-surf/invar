@@ -1,0 +1,80 @@
+import "view"
+import "signals"
+
+///| A sliding page moves by its own drawn offset, not by a column that scrolls it. Each
+///| frame the screen reader is told of must match a whole reading (Tester::hold_a11y_whole).
+fn layered_a11y_settle(t : Tester, nav : Nav[String], label : String) -> Unit {
+  let mut n = 0
+  for i = 0; i < 200 && nav.mode != 0; i = i + 1 {
+    if t.frame_as_host() { n += 1 }
+  }
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  debug_assert(nav.mode == 0 && n > 2, "\{label} did not settle in motion: \{n}")
+}
+
+test "layered slides tell the screen reader where both pages are on every frame" {
+  set_reduced_motion(Some(false))
+  for left in [false, true] {
+    let nav = Nav::new("root", from_left=fn(_, _) { left })
+    let t = Tester::tree(fn(root : view::View) {
+      nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, most=120.0, transition=NavTransition::layered(), keeps_made=true, made=fn(p) {
+        Some(("page", fn(m, _, _, _, _) {
+          for i = 0; i < 6; i = i + 1 {
+            m.box(fn(row) { row.height(44.0).says(Some(view::said(.Button, label=p + " row \{i}"))) |> ignore })
+          }
+        }))
+      })
+    }, w=390.0, h=844.0, platform=2)
+    t.set_frame_period(1000.0 / (if left { 120.0 } else { 60.0 }))
+    t.set_a11y(true)
+    t.frames(5, ms=16.0)
+    nav.push("detail")
+    layered_a11y_settle(t, nav, "push")
+    nav.pop()
+    layered_a11y_settle(t, nav, "pop")
+    nav.push("detail")
+    layered_a11y_settle(t, nav, "push again")
+    for cancel in [true, false] {
+      t.back_raw(0, 0.0, t.time())
+      t.frame_as_host() |> ignore
+      for x in [45.0, 126.0, 224.0] {
+        t.back_raw(1, x, t.time())
+        debug_assert(t.frame_as_host(), "a finger move asks for a frame")
+      }
+      t.back_raw(if cancel { 3 } else { 2 }, 224.0, t.time())
+      layered_a11y_settle(t, nav, if cancel { "cancel" } else { "commit" })
+      debug_assert(nav.root_shows() != cancel, "gesture outcome")
+    }
+    t.dispose()
+  }
+}
+
+test "a sliding tree root keeps its children's accessible bounds current" {
+  let sliding = signals::signal(false)
+  let offset = signals::ref_new(0.0)
+  let t = Tester::tree(fn(v : view::View) {
+    let root = v.tree.root()
+    debug_assert(root.id().at == 0, "exercise the tree root")
+    root.slides(fn(_) { offset.v }, fn() { -1.0 }, sliding=fn() { sliding.get() })
+    v.box(fn(row) { row.height(44.0).says(Some(view::said(.Button, label="child"))) })
+  }, w=390.0, h=844.0)
+  t.set_a11y(true)
+  let frame = fn() {
+    t.fake.wants = true
+    t.frame(ms=16.0)
+  }
+  frame()
+  let initial = t.a11y_said()
+  debug_assert(initial.contains("child"), "the host received the child")
+  sliding.set(true)
+  for x in [24.0, 48.0, 72.0] {
+    offset.v = x
+    frame()
+    debug_assert(t.a11y_said() != initial && t.a11y_said() == g().a11y_lines(), "the host follows the root")
+  }
+  sliding.set(false)
+  frame()
+  debug_assert(t.a11y_said() == initial, "ending the slide restores the child's bounds")
+  t.dispose()
+}
