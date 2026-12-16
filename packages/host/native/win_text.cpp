@@ -109,12 +109,13 @@ struct Target {
   ID2D1RenderTarget *fine_rt;
   ID2D1SolidColorBrush *fine_black;
   double fine_scale;
-  // a gray glyph's cover drawn by DirectWrite straight (draw_solo: one byte a pixel, `a8_cap` of them) and the alpha
-  // texture it is copied from (`tex_cap`), each as large as the largest asked so far
+  // DirectWrite writes the gray glyph straight into this canvas, one byte per pixel.
   uint8_t *a8;
   size_t a8_cap;
-  uint8_t *tex;
+#ifdef MB_WIN_TEXT_TEST
+  uint8_t *tex;  // former intermediate texture, for comparison only
   size_t tex_cap;
+#endif
 };
 static Target main_target;
 static double text_scale = 1;
@@ -214,7 +215,7 @@ struct RunMemo {
 // (tests alone, MB_WIN_TEXT_TEST: Direct2D's drawing alone, no glyph kept, nothing waited for: the way before, for its
 // timing beside this one; never so in the program)
 #ifdef MB_WIN_TEXT_TEST
-static bool text_legacy, test_scalar_grow;
+static bool text_legacy, test_scalar_grow, test_copy_texture, test_fail_texture;
 // (tests: the probe's drawing of a layout fails at this run, counted across every probe while it is set; 0 never)
 static int test_probe_fail_run, test_probe_runs;
 #else
@@ -2671,18 +2672,33 @@ static bool measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb, 
   UINT32 nl = 0;
   // (a measure DirectWrite could not give, or a drawing that failed part way: nothing measured, `cb` left not valid
   // and no glyph, so nothing is kept of it and it is measured again as it is next drawn)
-  if (FAILED(l->GetMetrics(&tm))) return false;
+  {
+    MB_TEXT_STAGE(metrics);
+    if (FAILED(l->GetMetrics(&tm))) return false;
+  }
   // (E_NOT_SUFFICIENT_BUFFER: lines past the first, its first given)
-  HRESULT hr = l->GetLineMetrics(&lm, 1, &nl);
-  if (FAILED(hr) && hr != E_NOT_SUFFICIENT_BUFFER) return false;
-  if (FAILED(l->SetMaxWidth(tm.widthIncludingTrailingWhitespace)) || FAILED(l->SetMaxHeight(tm.height))) return false;
+  {
+    MB_TEXT_STAGE(lines);
+    HRESULT hr = l->GetLineMetrics(&lm, 1, &nl);
+    if (FAILED(hr) && hr != E_NOT_SUFFICIENT_BUFFER) return false;
+  }
+  {
+    MB_TEXT_STAGE(set_max);
+    if (FAILED(l->SetMaxWidth(tm.widthIncludingTrailingWhitespace)) || FAILED(l->SetMaxHeight(tm.height))) return false;
+  }
   DWRITE_OVERHANG_METRICS om;
-  if (FAILED(l->GetOverhangMetrics(&om))) return false;
+  {
+    MB_TEXT_STAGE(overhang);
+    if (FAILED(l->GetOverhangMetrics(&om))) return false;
+  }
   bool check_weight = (weight > 400 && weight < 700);
   ColorProbe probe;
   probe.check_weight = check_weight;
   probe.want_solo = solo != NULL && !text_legacy;
-  if (FAILED(l->Draw(NULL, &probe, 0, 0)) || probe.failed) return false;
+  {
+    MB_TEXT_STAGE(probe_draw);
+    if (FAILED(l->Draw(NULL, &probe, 0, 0)) || probe.failed) return false;
+  }
   if (solo) probe.take_solo(solo);
   // the ink box in layout coordinates (y down, the baseline at lm.baseline);
   // color glyphs and blanks use the typographic box
@@ -2990,6 +3006,8 @@ static void target_scratch_free(Target *t) {
   t->a8 = t->tex = NULL;
   t->a8_cap = t->tex_cap = 0;
 }
+
+static bool copy_solo_cover(const SoloRun *, double, double, double, bool, uint8_t *, int, int, Target *, RECT *);
 #endif
 
 // Glyph `r` drawn by DirectWrite as Direct2D's software target draws it black on white with params_gray or
@@ -2999,7 +3017,16 @@ static void target_scratch_free(Target *t) {
 // the font says (params_gray_small's DEFAULT), else none (params_gray's DISABLED).
 static bool solo_cover(const SoloRun *r, double k, double ox, double oy, bool hinted, uint8_t *a8, int w, int h,
                        Target *t, RECT *cover) {
-  memset(a8, 0, (size_t)w * h);
+  if (w <= 0 || h <= 0 || (size_t)w * (size_t)h > UINT32_MAX) return false;
+#ifdef MB_WIN_TEXT_TEST
+  if (test_copy_texture) return copy_solo_cover(r, k, ox, oy, hinted, a8, w, h, t, cover);
+#else
+  (void)t;
+#endif
+  {
+    MB_TEXT_STAGE(clear_copy);
+    memset(a8, 0, (size_t)w * h);
+  }
   *cover = {0, 0, 0, 0};
   DWRITE_GLYPH_RUN run = {};
   run.fontFace = r->face;
@@ -3014,13 +3041,20 @@ static bool solo_cover(const SoloRun *r, double k, double ox, double oy, bool hi
   // (the baseline origin as Direct2D's DrawTextLayout gives it: the layout's origin plus the run's, in floats)
   FLOAT bx = (FLOAT)ox + r->bx, by = (FLOAT)oy + r->by;
   IDWriteGlyphRunAnalysis *ga = NULL;
-  if (FAILED(dw->CreateGlyphRunAnalysis(&run, &m, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, r->mode,
-                                        hinted ? DWRITE_GRID_FIT_MODE_DEFAULT : DWRITE_GRID_FIT_MODE_DISABLED,
-                                        DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, bx, by, &ga)) ||
-      !ga)
-    return false;
+  {
+    MB_TEXT_STAGE(analysis);
+    if (FAILED(dw->CreateGlyphRunAnalysis(&run, &m, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, r->mode,
+                                          hinted ? DWRITE_GRID_FIT_MODE_DEFAULT : DWRITE_GRID_FIT_MODE_DISABLED,
+                                          DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, bx, by, &ga)) ||
+        !ga)
+      return false;
+  }
   RECT b = {};
-  bool ok = SUCCEEDED(ga->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &b));
+  bool ok;
+  {
+    MB_TEXT_STAGE(texture_bounds);
+    ok = SUCCEEDED(ga->GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1, &b));
+  }
   if (ok && b.right > b.left && b.bottom > b.top) {
     int tw = b.right - b.left, th = b.bottom - b.top;
     size_t n = (size_t)tw * (size_t)th;
@@ -3029,18 +3063,26 @@ static bool solo_cover(const SoloRun *r, double k, double ox, double oy, bool hi
       ga->Release();
       return false;
     }
-    ok = scratch_room(&t->tex, &t->tex_cap, n) &&
-         SUCCEEDED(ga->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &b, t->tex, (UINT32)n));
-    if (ok) {
-      // (what falls outside the picture clipped, as Direct2D's clip does)
-      int x0 = b.left < 0 ? 0 : (int)b.left, y0 = b.top < 0 ? 0 : (int)b.top;
-      int x1 = b.right > w ? w : (int)b.right, y1 = b.bottom > h ? h : (int)b.bottom;
-      if (x1 > x0 && y1 > y0) {
-        for (int y = y0; y < y1; y++)
-          memcpy(a8 + (size_t)y * w + x0, t->tex + (size_t)(y - b.top) * tw + (x0 - b.left), (size_t)(x1 - x0));
-        *cover = {x0, y0, x1, y1};
+    // Request the canvas rectangle so DirectWrite writes at the downsampler's stride and clips
+    // the texture itself. Keep the intersection for the grow kernel.
+    RECT canvas = {0, 0, w, h};
+    {
+      MB_TEXT_STAGE(clear_copy);
+      if (!IntersectRect(cover, &canvas, &b)) {
+        *cover = {0, 0, 0, 0};
+        ga->Release();
+        return true;
       }
     }
+    {
+      MB_TEXT_STAGE(texture);
+      ok = SUCCEEDED(ga->CreateAlphaTexture(DWRITE_TEXTURE_ALIASED_1x1, &canvas, a8,
+                                            (UINT32)((size_t)w * (size_t)h)));
+#ifdef MB_WIN_TEXT_TEST
+      if (test_fail_texture) ok = false;
+#endif
+    }
+    if (!ok) *cover = {0, 0, 0, 0};
   }
   ga->Release();
   return ok;
@@ -3054,6 +3096,7 @@ static bool draw_fine_solo(const SoloRun *r, double sc, double x0, double y0, do
   if (!scratch_room(&t->a8, &t->a8_cap, (size_t)fw * fh) ||
       !solo_cover(r, sc * FINE, -x0 + dx, -y0, false, t->a8, fw, fh, t, &c))
     return false;
+  MB_TEXT_STAGE(downsample);
   if (grow <= 0.0)
     fine_downsample_nogrow_a8(t->a8, pw, ph, px);
   else
@@ -3068,6 +3111,7 @@ static bool draw_small_solo(const SoloRun *r, double sc, double x0, double y0, d
   if (!scratch_room(&t->a8, &t->a8_cap, (size_t)pw * ph) ||
       !solo_cover(r, sc, -x0 + dx, -y0, true, t->a8, pw, ph, t, &c))
     return false;
+  MB_TEXT_STAGE(downsample);
   size_t n = (size_t)pw * ph;
   for (size_t i = 0; i < n; i++) px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = px[i * 4 + 3] = t->a8[i];
   return true;
