@@ -226,6 +226,7 @@ static NSView *the_box;
 @property(nonatomic) BOOL hitDragActive;
 @property(nonatomic) BOOL wantsKeyNoActivate;
 @property(nonatomic) BOOL excludeFromCapture;
+@property(nonatomic) BOOL excludeFromOwnCapture;
 // a click outside it said as its blur (its spec's "dismissOnOutsideClick": 1 yes, 0 no, -1 not said: yes for a
 // non-activating panel), mac_outside_click: watched while it is shown (outsideArmed), the blur said once till it is
 // shown or focused again (blurSaid; the resign key AppKit may post after, as the app hides it, said no more)
@@ -3707,14 +3708,15 @@ void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t coun
 #import "mac_display_stream.h"
 
 // The windows of the app a display stream owned by window `owner` still sees (mac_stream_keep): each of its windows
-// AppKit has numbered but those kept out of capture (excludeFromCapture, or any other window whose sharing is none),
+// AppKit has numbered but those kept out of capture (either exclusion flag or a window whose sharing is none),
 // the owner's own (an overlay showing the stream never sees itself) and the run's own closed. Windows of the app's not
 // given here (one opened after) stay out of the stream until mac_streams_refilter gives them.
 static NSSet<NSNumber *> *mac_stream_kept_windows(int32_t owner) {
   NSMutableSet<NSNumber *> *kept = [NSMutableSet set];
   NSMutableSet<NSNumber *> *out = [NSMutableSet set];
   for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
-    if (slot.win && slot.win.windowNumber > 0 && (slot.excludeFromCapture || k.intValue == owner))
+    if (slot.win && slot.win.windowNumber > 0 &&
+        (slot.excludeFromCapture || slot.excludeFromOwnCapture || k.intValue == owner))
       [out addObject:@(slot.win.windowNumber)];
   });
   for (NSWindow *w in NSApp.windows) {
@@ -3813,7 +3815,7 @@ static int32_t mac_display_capture_screen(NSScreen *scr, int32_t layer_id, int32
   int32_t fallback_w = (int32_t)llround(scr.frame.size.width * scale);
   int32_t fallback_h = (int32_t)llround(scr.frame.size.height * scale);
 
-  // Snapshot per-display backing scales and explicit `excludeFromCapture` window numbers on main thread.
+  // Snapshot per-display backing scales and window numbers excluded from this app's captures on main thread.
   NSMutableDictionary<NSNumber *, NSNumber *> *screen_scales = [NSMutableDictionary new];
   for (NSScreen *s in NSScreen.screens) {
     NSNumber *sn = s.deviceDescription[@"NSScreenNumber"];
@@ -3826,7 +3828,7 @@ static int32_t mac_display_capture_screen(NSScreen *scr, int32_t layer_id, int32
   if (win_slots) {
     for (NSNumber *k in win_slots) {
       MBWinSlot *s = win_slots[k];
-      if (s && s.excludeFromCapture && s.win && s.win.windowNumber > 0) {
+      if (s && (s.excludeFromCapture || s.excludeFromOwnCapture) && s.win && s.win.windowNumber > 0) {
         [excluded_win_ids addObject:@((uint32_t)s.win.windowNumber)];
       }
     }
@@ -4673,6 +4675,7 @@ static int win_open(NSString *what) {
   BOOL no_activate = [spec[@"noActivate"] isEqual:@YES];
   BOOL ignores_mouse = [spec[@"ignoresMouseEvents"] isEqual:@YES];
   BOOL exclude_capture = [spec[@"excludeFromCapture"] isEqual:@YES];
+  BOOL exclude_own_capture = [spec[@"excludeFromOwnCapture"] isEqual:@YES];
   double corner_radius = spec_num(spec, @"cornerRadius");
   if (!(corner_radius > 0.0) || !isfinite(corner_radius)) corner_radius = 0.0;
   BOOL keep_warm = [spec[@"keepWarm"] isEqual:@YES];
@@ -4777,6 +4780,7 @@ static int win_open(NSString *what) {
   slot.noActivate = no_activate;
   slot.ignoresMouseEvents = ignores_mouse;
   slot.excludeFromCapture = exclude_capture;
+  slot.excludeFromOwnCapture = exclude_own_capture;
   id outside = spec[@"dismissOnOutsideClick"];
   slot.outsideDismiss = [outside isKindOfClass:NSNumber.class] ? ([outside boolValue] ? 1 : 0) : -1;
   slot.hiddenByApp = !want_visible;
