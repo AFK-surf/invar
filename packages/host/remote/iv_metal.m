@@ -21,6 +21,7 @@ static inline id checked_encoder(id encoder) {
 }
 
 #define MB_CORE_ENCODER(e) checked_encoder(e)
+#define MB_REMOTE_UPLOAD 1
 #define MB_CORE_TEXTURE(td) intermediate(td)
 #import "../native/apple_metal_core.h"
 
@@ -147,7 +148,7 @@ iv_result iv_gpu_destroy(iv_gpu *gpu) {
   }
   mpipe = rpipe_off = rpipe_rect = rpipe_rect_off = rpipe_ui = rpipe_ui_off = nil;
   hpipe = hopipe = fpipe = ppipe = ppipe_deep = cpipe = csub_bgra = csub_rgba = csub_deep = nil;
-  adpipe = adpeakpipe = veilpipe = nil;
+  csub_mask = adpipe = adpeakpipe = veilpipe = nil;
   atlas = catlas = stand_tex = stand_catlas = nil;
   kinds_made = nil;
   shader_lib = nil;
@@ -184,7 +185,7 @@ iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
   pass_error = IV_OK;
   prepare_pipelines();
   if (!mpipe || !hpipe || !hopipe || !fpipe || !ppipe || !ppipe_deep || !cpipe ||
-      !csub_bgra || !csub_rgba || !csub_deep || !adpipe || !adpeakpipe || !veilpipe ||
+      !csub_mask || !csub_bgra || !csub_rgba || !csub_deep || !adpipe || !adpeakpipe || !veilpipe ||
       !atlas || !stand_tex || !stand_catlas) {
     iv_gpu_destroy(service);
     return IV_UNSUPPORTED;
@@ -245,8 +246,15 @@ static int track(IVPending *p, id<MTLTexture> t) {
   return 1;
 }
 
+// Same-format views keep the parent texture's tracked dependencies across encoders.
+static id<MTLTexture> slice2d(id<MTLTexture> t, NSUInteger i) {
+  if (t.textureType == MTLTextureType2D) return t;
+  return [t newTextureViewWithPixelFormat:t.pixelFormat textureType:MTLTextureType2D
+                                  levels:NSMakeRange(0, 1) slices:NSMakeRange(i, 1)];
+}
+
 static iv_result patch(IVTextures *textures, const iv_update *u, size_t *total,
-                       IVPending *pending, id<MTLBlitCommandEncoder> blit) {
+                       IVPending *pending, id<MTLCommandBuffer> cb) {
   NSNumber *key = @(u->id);
   id<MTLTexture> t = textures[key];
   int color = u->id == IV_ATLAS_COLOR;
@@ -279,7 +287,7 @@ static iv_result patch(IVTextures *textures, const iv_update *u, size_t *total,
   if (!track(pending, t)) return IV_LIMIT;
   if (width != t.width || height != t.height || pages != t.arrayLength) {
     size_t bytes = (size_t)width * height * pages * bpp;
-    // A drop cannot refund storage still retained by an encoded blit.
+    // A drop cannot refund storage still retained by an encoded copy.
     size_t live = *total - cost(t);
     size_t room = MAX_BYTES - MAX(pending->bytes, live);
     if (bytes > room) return IV_LIMIT;
@@ -289,24 +297,30 @@ static iv_result patch(IVTextures *textures, const iv_update *u, size_t *total,
     if (glyph) td.textureType = MTLTextureType2DArray;
     td.arrayLength = pages;
     td.storageMode = MTLStorageModePrivate;
-    td.usage = MTLTextureUsageShaderRead;
+    td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
     id<MTLTexture> next = [dev newTextureWithDescriptor:td];
     if (!next) return IV_NO_SPACE;
     bytes = cost(next);
     if (bytes > room || !track(pending, next)) return IV_LIMIT;
     *total = live + bytes;
-    for (NSUInteger i = 0; i < t.arrayLength; ++i)
-      [blit copyFromTexture:t sourceSlice:i sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-                 sourceSize:MTLSizeMake(t.width, t.height, 1) toTexture:next destinationSlice:i
-           destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    for (NSUInteger i = 0; i < t.arrayLength; ++i) {
+      if (!copy_rect_render(cb, slice2d(t, i), 0, 0, (int)t.width, (int)t.height,
+                            slice2d(next, i), 0, 0, YES, NO)) return IV_NO_SPACE;
+    }
     textures[key] = t = next;
   }
-  id<MTLBuffer> upload = mb_new_buf_bytes(u->pixels, u->length, MTLResourceStorageModeShared);
-  if (!upload) return IV_NO_SPACE;
-  [blit copyFromBuffer:upload sourceOffset:0 sourceBytesPerRow:r.width * bpp sourceBytesPerImage:u->length
-            sourceSize:MTLSizeMake(r.width, r.height, 1) toTexture:t destinationSlice:page
-      destinationLevel:0 destinationOrigin:MTLOriginMake(r.x, r.y, 0)];
-  return IV_OK;
+  // Only the fresh staging texture is CPU-written. Earlier frames may still read the destination.
+  MTLTextureDescriptor *stage = [MTLTextureDescriptor
+      texture2DDescriptorWithPixelFormat:t.pixelFormat width:r.width height:r.height mipmapped:NO];
+  stage.storageMode = MTLStorageModeShared;
+  stage.usage = MTLTextureUsageShaderRead;
+  id<MTLTexture> src = intermediate(stage);
+  if (!src) return pass_error;
+  [src replaceRegion:MTLRegionMake2D(0, 0, r.width, r.height) mipmapLevel:0
+           withBytes:u->pixels bytesPerRow:r.width * bpp];
+  if (!copy_rect_render(cb, src, 0, 0, r.width, r.height, slice2d(t, page), r.x, r.y, NO, NO))
+    return IV_NO_SPACE;
+  return pass_error;
 }
 
 static int aliases(id<MTLTexture> a, id<MTLTexture> b) {
@@ -358,13 +372,14 @@ static iv_result render(IVSurface *s, IVSlot *slot, const iv_frame *f, id<MTLCom
   IVTextures *textures = full ? [IVTextures new] : s->textures;
   if (!full && (f->update_count || backdrop)) textures = [textures mutableCopy];
   if (f->update_count) {
-    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-    if (!blit) return IV_NO_SPACE;
+    pass_error = IV_OK;
     iv_result result = IV_OK;
     for (unsigned i = 0; i < f->update_count && result == IV_OK; ++i)
-      result = patch(textures, &f->updates[i], &bytes, &pending, blit);
-    [blit endEncoding];
-    if (result != IV_OK) return result;
+      result = patch(textures, &f->updates[i], &bytes, &pending, cb);
+    if (result != IV_OK) {
+      if (pass_error == IV_LIMIT) glass_free_shared();
+      return result;
+    }
   }
   if (backdrop) {
     if (textures[@(f->backdrop)] || f->backdrop > 0xffffff) return IV_INVALID;

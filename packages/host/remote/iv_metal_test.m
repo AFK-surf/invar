@@ -141,6 +141,12 @@ static void test_frames(id<MTLTexture> t) {
   assert(submit([injected commandBuffer], t, nil, &unused) == IV_INVALID);
   f.updates[1].rect.x = 0;
   draw("glyph-image", t);
+  ++f.serial;
+  p[2] = p[3] = 11;
+  draw("image-downsample", t);
+  p[2] = p[3] = 48;
+  ++f.serial;
+  draw("image-restore", t);
   memcpy(first, pixels, BYTES);
   uint8_t strip[16]; memset(strip, 255, sizeof(strip));
   assert(mb_atlas_upload(0, 0, 0, 16, 1, strip));
@@ -359,6 +365,10 @@ static void test_limits(void) {
       .width = W, .height = H, .logical_width = W, .logical_height = H, .scale = 1,
       .clear = {0, 0, 0, 1}};
   iv_gpu_lease lease = {0};
+  assert(submit((id)[IVNoEncoder new], target, nil, &lease) == IV_NEED_FULL);
+  assert(!lease.serial);
+  f.update_count = 1;
+  f.updates[0] = (iv_update){IV_ATLAS_MASK, IV_R8, {0, 0, 1, 1}, 1, glyph};
   assert(submit((id)[IVNoEncoder new], target, nil, &lease) == IV_NEED_FULL);
   assert(!lease.serial);
   f.update_count = 256;

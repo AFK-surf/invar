@@ -49,8 +49,8 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // The first image patch defines its extent. Drop before resizing. Each surface
 // has at most 512 resources. Service-wide limits by Metal allocatedSize:
 // 128 MiB live resources, 128 MiB pending (each resource counted once until
-// its last referencing lease retires, including blit sources), and 128 MiB
-// shared intermediates (including captures, blur and adaptive state). Borrowed
+// its last referencing lease retires, including copy sources), and 128 MiB
+// shared intermediates (including uploads, captures, blur and adaptive state). Borrowed
 // targets and backdrops are excluded. Never sample the target. Discard the buffer
 // on error. Commit in encode order before the next encode, or cancel by retiring
 // the unsubmitted buffer and replay both FULL flags on the next frame.

@@ -100,32 +100,60 @@ static void test_pending(iv_gpu *gpu) {
   puts("cross-slot read, last retirement, grow source and cancellation: ok");
 }
 
+static void test_slices(iv_gpu *gpu, int color) {
+  IVTextures *textures = [IVTextures new];
+  IVPending pending = {[IVUses hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality], 0};
+  size_t live = 0;
+  uint8_t data[2][12] = {{1, 7, 31, 63, 64, 77, 88, 99, 120, 160, 220, 255},
+                         {2, 4, 6, 8, 23, 24, 25, 26, 40, 50, 60, 70}};
+  unsigned stride = color ? 12 : 3;
+  iv_update u = {color ? IV_ATLAS_COLOR : IV_ATLAS_MASK, color ? IV_BGRA8_PREMUL : IV_R8,
+                 {7, 9, 3, 1}, stride, data[0]};
+  id<MTLCommandBuffer> cb = [gpu->queue commandBuffer];
+  assert(patch(textures, &u, &live, &pending, cb) == IV_OK);
+  u.rect.y += color ? MB_ATLAS_COLOR_SIDE : MB_ATLAS_SIDE;
+  u.pixels = data[1];
+  assert(patch(textures, &u, &live, &pending, cb) == IV_OK);
+  MTLTextureDescriptor *td = [MTLTextureDescriptor
+      texture2DDescriptorWithPixelFormat:textures[@(u.id)].pixelFormat width:3 height:2 mipmapped:NO];
+  td.storageMode = MTLStorageModeShared;
+  td.usage = MTLTextureUsageRenderTarget;
+  id<MTLTexture> result = [dev newTextureWithDescriptor:td];
+  for (int i = 0; i < 2; ++i)
+    assert(copy_rect_render(cb, slice2d(textures[@(u.id)], i), 7, 9, 3, 1, result, 0, i, NO, i == 0));
+  complete(cb);
+  uint8_t rows[24];
+  [result getBytes:rows bytesPerRow:stride fromRegion:MTLRegionMake2D(0, 0, 3, 2) mipmapLevel:0];
+  assert(!memcmp(rows, data[0], stride) && !memcmp(rows + stride, data[1], stride));
+}
+
 void iv_test_budget(iv_gpu *gpu) {
   @autoreleasepool {
+    test_slices(gpu, 0);
+    test_slices(gpu, 1);
+    puts("ordered mask and color patches across array growth: ok");
     test_pending(gpu);
     static uint8_t pixels[16 * 16384 * 4];
     iv_update u = {1, IV_BGRA8_PREMUL, {0, 0, 16, 16384}, sizeof(pixels), pixels};
     IVTextures *textures = [IVTextures new];
     id<MTLCommandBuffer> cb = [gpu->queue commandBuffer];
-    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
     size_t live = 0;
     IVPending pending = {[IVUses hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality], 0};
-    assert(patch(textures, &u, &live, &pending, blit) == IV_OK);
+    assert(patch(textures, &u, &live, &pending, cb) == IV_OK);
     size_t size = textures[@1].allocatedSize;
     assert(size && live == size && pending.bytes == size);
     u.id = 2;
     live = MAX_BYTES - size + 1;
-    assert(patch(textures, &u, &live, &pending, blit) == IV_LIMIT);
+    assert(patch(textures, &u, &live, &pending, cb) == IV_LIMIT);
     --live;
     pending.bytes = live + 1;
-    assert(patch(textures, &u, &live, &pending, blit) == IV_LIMIT);
+    assert(patch(textures, &u, &live, &pending, cb) == IV_LIMIT);
     --pending.bytes;
-    assert(patch(textures, &u, &live, &pending, blit) == IV_OK);
+    assert(patch(textures, &u, &live, &pending, cb) == IV_OK);
     assert(live == MAX_BYTES && pending.bytes == MAX_BYTES);
     u.format = IV_DROP;
-    assert(patch(textures, &u, &live, &pending, blit) == IV_OK);
+    assert(patch(textures, &u, &live, &pending, cb) == IV_OK);
     assert(live == MAX_BYTES - size && pending.bytes == MAX_BYTES);
-    [blit endEncoding];
     complete(cb);
     printf("logical=%zu allocated=%zu live/pending boundaries: ok\n", sizeof(pixels), size);
 
