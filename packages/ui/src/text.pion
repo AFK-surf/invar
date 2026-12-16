@@ -1,3 +1,4 @@
+import "flex"
 import "hostapi"
 import "collections"
 import "signals"
@@ -3459,7 +3460,7 @@ fn cold_probe_overflows(tl : TextLayout, tw : Double) -> Bool {
 }
 
 ///|
-fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false) -> Shaped {
+fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false, probe_width~ : Double = -1.0) -> Shaped {
   // (measured in what the host measures in now, followed: measured again as that changes)
   words_shaped_in.get()
   let style = shape_style(text, style, spacing, keep_tabular)
@@ -3483,7 +3484,17 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
       s.set_used(text_cache.frame)
       s
     }
-    Option::None => shape_made(text, size, weight, style, spacing, rtl, shapes, cjk_slot, cjk_scale_pct, cjk_weight_off, cjk_scale)
+    Option::None => {
+      // Only words_measured may request a probe. A warm full string
+      // takes the ordinary hit above, with no second lookup or scan.
+      if probe_width >= 0.0 && probe_width < 1.0e8 && text.length() > 48 && spacing >= 0.0 && size > 0.0 {
+        let (end, digit) = cold_probe_end(text, size, spacing, probe_width)
+        if end > 0 {
+          return shape(text.slice(0, end), size, weight, style=style, spacing=spacing, keep_tabular=digit)
+        }
+      }
+      shape_made(text, size, weight, style, spacing, rtl, shapes, cjk_slot, cjk_scale_pct, cjk_weight_off, cjk_scale)
+    }
   }
 }
 
@@ -5971,12 +5982,26 @@ val struct WordsMeasured {
 /// bit for bit, and their glyphs handed ahead as it hands them (laid_ahead_layout): where no layout of them is kept and
 /// they stand on one line from its start, left to right (x_one_line), with no layout made or kept (none in TextCache's
 /// lay0 columns: a list's rows measured and never drawn make none); else read off the one layout_words lays out.
-fn words_measured(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, spacing~ : Double, style~ : Int, max_lines~ : Int = 0) -> WordsMeasured {
+fn words_measured(text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance~ : Bool, line~ : Double, spacing~ : Double, style~ : Int, max_lines~ : Int = 0, capped~ : Bool = false) -> WordsMeasured {
   // Do not let the phase-less fallback queue the hidden suffix either.
   let prev = text_cache.defer_glyphs
   text_cache.defer_glyphs = prev || (!wrap && w >= 0.0 && w < 1.0e8)
-  let s = shape(text, size, weight, style=style, spacing=spacing)
+  let s = shape(text, size, weight, style=style, spacing=spacing, probe_width=if capped && !wrap { w } else { -1.0 })
   text_cache.defer_glyphs = prev
+  let m = measured_shape(s, s.text, size, weight, w, wrap, balance, line, spacing, style, max_lines)
+  if capped && s.text.length() < text.length() {
+    if m.w > w {
+      flex::note_measure_width_capped()
+    } else {
+      // The estimate alone cannot establish overflow on a condensed face.
+      return words_measured(text, size, weight, w, wrap, balance=balance, line=line, spacing=spacing, style=style, max_lines=max_lines)
+    }
+  }
+  m
+}
+
+///|
+fn measured_shape(s : Shaped, text : String, size : Double, weight : Int, w : Double, wrap : Bool, balance : Bool, line : Double, spacing : Double, style : Int, max_lines : Int) -> WordsMeasured {
   // (none of its advances below 0: a layout kept in one width serves a narrower one only where its words would fit it,
   // layout_text's, as they do here)
   if s.lay0_id() < 0 && s.one_line_w() >= 0.0 {

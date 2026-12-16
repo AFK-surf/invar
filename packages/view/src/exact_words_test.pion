@@ -28,3 +28,26 @@ test "only exact plain single-line measures expose the current leaf to the host"
   debug_assert(seen == [id.at,-1] && t.perf.exact_words.at == -1, "exact leaf scope")
   t.dispose()
 }
+
+test "capped width reaches only eligible single line words" {
+  for mode in 0..<3 {
+    let trees : Array[Tree] = []
+    let mut caps = 0
+    let t = Tree::new(fn(root) {
+      trees.push(root.tree)
+      root.as_row()
+      if mode != 2 { root.on_press(fn() { () }) }
+      root.box(fn(v) {
+        v.words("Long single line text", one_line=true).shrink(1.0).min_width(Some(0.0))
+        if mode == 1 { v.shorter(["short"]) }
+      })
+      ()
+    }, measure=fn(_, _, _, _) {
+      if trees[0].perf.capped_words { caps += 1 }
+      (500.0, 20.0)
+    })
+    t.frame(260.0, 80.0)
+    debug_assert((caps > 0) == (mode != 1) && !t.perf.capped_words, "shorter guard \{mode} \{caps}")
+    t.dispose()
+  }
+}

@@ -69,6 +69,8 @@ struct PerfAux {
   mut drawn_pivots : Int
   // the nodes marked seen by Tree::marked_up's seek of the said ancestor (node_kids_seek_seen), as layout_mark_list
   mut kids_seek_list : Array[Int]
+  // Scoped to an eligible AtMost measure, including nested host calls.
+  mut capped_words : Bool
   // Only set inside an exact-width plain single-line measure. The host drains
   // the per-tree list after placement, before handing glyphs to the renderer.
   mut exact_words : NodeId
@@ -187,6 +189,7 @@ fn perf_aux_new() -> PerfAux {
     alone_queued_epoch: [],
     drawn_pivots: 0,
     kids_seek_list: [],
+    capped_words: false,
     exact_words: NodeId::{ at: -1, gen: 0 },
     words_pending: collections::ordered_map_new(),
     measuring_at: -1,

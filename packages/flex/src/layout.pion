@@ -612,6 +612,21 @@ struct LayoutFrame {
   first_out : Double
   told_base : Double
   told_mid : Double
+  cap_w : Bool
+  capped_hit : Bool
+}
+
+///|
+/// A single-line measure may return a proven overflow width instead of
+/// its intrinsic width. Its height and first line must remain exact.
+pub fn measure_width_capped() -> Bool {
+  measure_cap_w.v
+}
+
+///|
+/// Mark an overflow-only answer so no enclosing measure memoizes it.
+pub fn note_measure_width_capped() -> Unit {
+  measure_capped_hit.v = true
 }
 
 // Once a long list has actually filled the small cache, estimate the remaining
@@ -681,6 +696,8 @@ fn start_layout() -> Option[LayoutFrame] {
       first_out: first_out.v,
       told_base: first_told_base.v,
       told_mid: first_told_mid.v,
+      cap_w: measure_cap_w.v,
+      capped_hit: measure_capped_hit.v,
     }
     first_asked.v = 0
     first_wanted.v = 0
@@ -688,6 +705,8 @@ fn start_layout() -> Option[LayoutFrame] {
     first_told_mid.v = undef
     Some(frame)
   }
+  measure_cap_w.v = false
+  measure_capped_hit.v = false
   if outer is None && !probe_active.v {
     pre_slab.active = true
   }
@@ -716,6 +735,11 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
     first_out.v = frame.first_out
     first_told_base.v = frame.told_base
     first_told_mid.v = frame.told_mid
+    measure_cap_w.v = frame.cap_w
+    measure_capped_hit.v = frame.capped_hit
+  } else {
+    measure_cap_w.v = false
+    measure_capped_hit.v = false
   }
 }
 
@@ -1131,7 +1155,17 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     }
   }
   counters[0] = counters[0] + 1
-  let w = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
+  let w = if measure_cap_w.v {
+    let prev_hit = measure_capped_hit.v
+    if prev_hit { measure_capped_hit.v = false }
+    let width = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
+    let hit = measure_capped_hit.v
+    if prev_hit { measure_capped_hit.v = true }
+    if hit && !perform { return width }
+    width
+  } else {
+    size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
+  }
   let h = out_h.v
   if perform {
     let meta = node.cache_meta
@@ -1908,7 +1942,10 @@ fn measured_size(node : Node, b : Box, w : Double, h : Double, aw : Double, ah :
   counters[2] = counters[2] + 1
   first_told_base.v = undef
   first_told_mid.v = undef
+  let suspend_cap = measure_cap_w.v && wm != .AtMost
+  if suspend_cap { measure_cap_w.v = false }
   let (mw, mh) = node.call_measure(if known(iw) { iw } else { 0.0 }, wm, if known(ih) { ih } else { 0.0 }, hm)
+  if suspend_cap { measure_cap_w.v = true }
   first_kept(node, b)
   let fw = if known(w) { w } else { clamp_size(mw + pbw, b.min_w, b.max_w) }
   let fh = if known(h) { h } else { clamp_size(mh + pbh, b.min_h, b.max_h) }
@@ -2284,7 +2321,33 @@ fn item_align(container : Style, s : Style) -> Align {
 }
 
 ///|
+// In a shrinking line a single unfrozen factor >= 1 takes the remaining
+// room independently of its basis. Negative margins could enlarge that room.
+// A wrapper forwarding an offer must have no other in-flow children.
+fn cap_candidate(flow : Array[Node], row : Bool, forwarding : Bool, cb_w : Double) -> Int {
+  let mut pick = -1
+  for j, c in flow {
+    let cs = c.style
+    if (cs.layout_flags & LFM_POSITION) == POS_ABSOLUTE { continue }
+    if (cs.layout_flags & LF_FITS) != 0L { return -1 }
+    let kinds = cs.dim_kinds
+    let dims = cs.extra_dims
+    if !physical_equal(dims, no_extra_dims) && !(edge_of(kind_at(kinds, DIM_MARGIN_LEFT), dims.margin_left_v, cb_w) >= 0.0 &&
+      edge_of(kind_at(kinds, DIM_MARGIN_RIGHT), dims.margin_right_v, cb_w) >= 0.0) {
+      return -1
+    }
+    if forwarding || cs.shrink != 0.0 {
+      if pick >= 0 || (row && !(cs.shrink >= 1.0)) { return -1 }
+      pick = j
+    }
+  }
+  pick
+}
+
+///|
 fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah : Double, perform : Bool) -> Double {
+  let inherited_cap = measure_cap_w.v
+  if inherited_cap { measure_cap_w.v = false }
   // (where its first line is, asked of this layout of it alone, none of those of what it holds: first_line_at)
   let asked = first_asked.v
   first_asked.v = 0
@@ -2510,6 +2573,15 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     let s_align_code = align_code(s_align)
     let gen_now = generation.v
     let reusing_now = reusing.v
+    let forwarding = inherited_cap && !perform && !known(w0) && known(avail_inner_w) &&
+    (node.cache_meta & CACHE_ROOM) == 0L
+    let row_cap_ok = (forwarding || (row && known(inner_main) && gap_main >= 0.0)) &&
+    (!row || (s.layout_flags & LFM_WRAP) == 0L) &&
+    (s.layout_flags & LFM_OVERFLOW) != OVERFLOW_SCROLL &&
+    (s.layout_flags & (LF_FITS | LF_ONE_OF)) == 0L
+    // Scan at most once, only if an auto basis actually needs a probe.
+    let mut candidate = -2
+    let mut cap_cross = false
     let mut count = 0
     for j, c in flow {
       let mut cs = c.style
@@ -2806,10 +2878,34 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           }
           basis = if row { cw } else { ch }
         } else {
+          // last_resort sees the resolved main sizes, never the original bases.
+          let cap = if row_cap_ok && ((forwarding && !row) || cs.shrink >= 1.0) && !known(declared) && no_come &&
+          first_wanted.v == 0 && alc != ALIGN_BASELINE && alc != ALIGN_FIRST_LINE_CENTER &&
+          !(cs.extra_dims.aspect > 0.0) && (c_kinds & STYLE_MIN_HELD) == 0L {
+            if candidate == -2 {
+              // A single child already has both margins resolved in cb.
+              candidate = if init_flow_len == 1 && cb_fresh {
+                if cb.mar_l >= 0.0 && cb.mar_r >= 0.0 && (cs.layout_flags & LF_FITS) == 0L { j } else { -1 }
+              } else {
+                cap_candidate(flow, row, forwarding, cb_w)
+              }
+            }
+            candidate == j
+          } else { false }
+          if cap {
+            cap_cross = !row
+            measure_cap_w.v = true
+          }
           let cw = if row {
             size_node(c, undef, kc, avail_m, avail_c, cb_w, cb_h, false)
           } else {
             size_node(c, kc, undef, avail_c, avail_m, cb_w, cb_h, false)
+          }
+          if cap {
+            measure_cap_w.v = false
+            // The definite row resolves an exact width. Only a wrapper
+            // forwarding the offer can itself return an inexact width.
+            if !forwarding && measure_capped_hit.v { measure_capped_hit.v = false }
           }
           let ch = out_h.v
           basis = if row { cw } else { ch }
@@ -3137,7 +3233,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         let cw = if row {
           size_node(flow[at[k]], main, kc, main, ac, cb_w, cb_h, false)
         } else {
-          size_node(flow[at[k]], kc, main, ac, main, cb_w, cb_h, false)
+          if cap_cross { measure_cap_w.v = true }
+          let width = size_node(flow[at[k]], kc, main, ac, main, cb_w, cb_h, false)
+          if cap_cross { measure_cap_w.v = false }
+          width
         }
         let ch = out_h.v
         first_wanted.v = item_prev
@@ -3738,6 +3837,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   }
   // (none of its nodes kept by this depth's flow once laid out: what holds them may let them go)
   pool.flow.clear()
+  if inherited_cap { measure_cap_w.v = true }
   depth.v = d
   first_wanted.v = wanted
   out_h.v = fh
