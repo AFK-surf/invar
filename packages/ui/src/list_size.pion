@@ -617,10 +617,6 @@ pub fn ListRows::new[T]() -> ListRows[T] {
 /// what was caught up on), there at once.
 pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], items : Array[T], version : (T) -> String, watched? : Bool, ms? : (String) -> Option[Double], from? : (String) -> Option[Double], comes? : (T) -> Bool, moves? : (T) -> Bool) -> (Array[T], Array[String]) {
   let watched = watched.unwrap_or(true)
-  let ms = match ms { Some(v) => v, None => fn(_) { Option::None } }
-  let from = match from { Some(v) => v, None => fn(_) { Option::None } }
-  let comes = match comes { Some(v) => v, None => fn(_) { true } }
-  let moves = match moves { Some(v) => v, None => fn(_) { false } }
 
   let now = c.moment()
   // (its list not shown the frame before, its page come back to, its pane slid to: shown as it is, nothing coming)
@@ -649,61 +645,46 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
   }
   self.last_keys = keys
   self.last_items = items
-  let here : collections::OrderedMap[String, Bool] = collections::OrderedMap::new_by(str_key_hash, str_key_eq)
-  if !same_keys {
-    for k in keys {
-      here.set(k, true)
-    }
-  }
+  // (what went is said by going_said as `going` was left by the last call: told only where either has rows)
+  let had_going = !self.going.is_empty()
   // (whether any of what the list and its rows read of it changed: told them as it did)
   let mut moved = false
   // the rows' way over: what went out of the list at its end, what made it forgotten
   // (a hair short of it, a sum of ms rounded off, is there)
   if self.causes.end >= 0.0 && now >= self.causes.end - 0.001 {
-    moved = moved || !self.going.is_empty() || !self.causes.by.is_empty()
+    moved = !self.going.is_empty() || !self.causes.by.is_empty()
     self.going.clear()
-    self.causes.by.clear()
-    self.causes.start = -1.0
-    self.causes.end = -1.0
-    self.causes.own.clear()
-    self.causes.by_room.clear()
-    self.causes.not_by_room.clear()
-    self.causes.opened.clear()
-    self.causes.stood.clear()
-    self.causes.carried.clear()
-    self.causes.anew.clear()
-    self.causes.leads.clear()
+    self.causes.expire()
   }
   // (whether a row sets out now: the rows' way sets out again from here)
   let mut began = false
+  // (each row's version kept as it is read, where the keys are those kept already: not read twice)
+  let mut was_kept = false
   if same && watched {
     ()
   } else if self.given && watched {
+    was_kept = same_keys
     for i, k in keys {
       let v = version(items[i])
       // (gone, its room still closing, and given again: where it went by, before it is said to come)
       let went_by = if self.going.contains(k) { self.causes.by.get(k) } else { None }
       match self.was.get(k) {
-        Option::None =>
-        if comes(items[i]) {
-          self.causes.by.set(k, (RowSize::Comes(from(k).unwrap_or(now)), ms(k).unwrap_or(row_size_ms)))
-          self.causes.own.remove(k)
-          began = true
-        }
-        // (changed as it comes: still coming, on to what it is now)
-        // (changed as it comes: still coming, on to what it is now)
-        Some(w) if w != v =>
-        match self.causes.by.get(k) {
-          Option::Some((Comes(_), _)) => ()
-          _ => {
-            self.causes.by.set(k, (RowSize::Changed(from(k).unwrap_or(now)), ms(k).unwrap_or(row_size_ms)))
-            // (its content going on the way itself for the cause before, not said for this one till it says so again:
-            // Ctx::row_way)
-            self.causes.own.remove(k)
+        Option::None => {
+          let comes_now = match comes {
+            Some(f) => f(items[i])
+            None => true
+          }
+          if comes_now {
+            self.causes.mark_coming(k, now, from, ms)
             began = true
           }
         }
+        // (changed as it comes: still coming, on to what it is now)
+        Some(w) if w != v => if self.causes.mark_changed(k, now, from, ms) { began = true }
         _ => ()
+      }
+      if was_kept {
+        self.was.set(k, v)
       }
       match self.going.get(k) {
         Some(g) => {
@@ -715,17 +696,8 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
           // back from where it is
           let copy = k + row_moved_mark
           let stood_after = if i > 0 { keys[i - 1] } else { "" }
-          if g.after != stood_after && !self.going.contains(copy) && self.causes.by.get(k) is Option::Some((Comes(_), _)) {
+          if g.after != stood_after && !self.going.contains(copy) && self.causes.reenter_going_copy(k, copy, went_by, g.at) {
             self.going.set(copy, g)
-            self.causes.by.set(copy, match went_by {
-              Option::Some((Goes(at), dur)) => (RowSize::Goes(at), dur)
-              _ => (RowSize::Goes(g.at), row_size_ms)
-            })
-            match self.causes.stood.get(k) {
-              Option::Some(h) => self.causes.carried.set(copy, h)
-              Option::None => ()
-            }
-            self.causes.anew.insert(k)
           }
           self.going.remove(k)
           moved = true
@@ -739,6 +711,10 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
     // Those that moved are the fewest whose order changed: all but the most rows kept in the order they had (one gone
     // down past others moved, not each it passed, which only kept their order among themselves)
     if !same_keys {
+      let here : collections::OrderedMap[String, Bool] = collections::OrderedMap::new_by(str_key_hash, str_key_eq)
+      for k in keys {
+        here.set(k, true)
+      }
       let ahead : collections::OrderedSet[String] = fresh_str_set()
       let before : collections::OrderedMap[String, Int] = collections::OrderedMap::new_by(str_key_hash, str_key_eq)
       for j, r in self.order {
@@ -756,29 +732,32 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
         }
       }
       let kept = in_order_most(was_at)
-      for n, i in at {
-        if !kept[n] && moves(items[i]) {
-          let k = keys[i]
-          ahead.insert(k)
-          self.causes.by.set(k, (RowSize::Comes(from(k).unwrap_or(now)), ms(k).unwrap_or(row_size_ms)))
-          began = true
+      match moves {
+        Some(moves) => {
+          for n, i in at {
+            if !kept[n] && moves(items[i]) {
+              let k = keys[i]
+              ahead.insert(k)
+              self.causes.mark_ahead(k, now, from, ms)
+              began = true
+            }
+          }
         }
+        None => ()
       }
       let mut prev = ""
       for r in self.order {
         let (k, item) = r
         if ahead.contains(k) {
           let copy = k + row_moved_mark
-          let at = from(k).unwrap_or(now)
+          let at = self.causes.mark_going(copy, k, now, from, ms)
           self.going.set(copy, GoingRow::{ item: item, at: at, after: prev })
-          self.causes.by.set(copy, (RowSize::Goes(at), ms(k).unwrap_or(row_size_ms)))
           prev = copy
           continue
         }
         if !here.contains(k) && !self.going.contains(k) {
-          let at = from(k).unwrap_or(now)
+          let at = self.causes.mark_going(k, k, now, from, ms)
           self.going.set(k, GoingRow::{ item: item, at: at, after: prev })
-          self.causes.by.set(k, (RowSize::Goes(at), ms(k).unwrap_or(row_size_ms)))
           began = true
         }
         if here.contains(k) || self.going.contains(k) {
@@ -791,90 +770,38 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
     self.causes.by.clear()
     moved = true
   }
-  // (coming or changing with another motion of its cause, told anew when and how long: words sent, timed once they
-  // know their way)
-  let retimed : Array[(String, RowSize, Double)] = []
-  for i in 0..<self.causes.by.slot_len() {
-    guard self.causes.by.slot_live(i) else { continue }
-    let k = self.causes.by.slot_key(i)
-    let cm = self.causes.by.slot_val(i)
-    let (cause, was) = cm
-    // (when, only while it has not set out: one on its way goes on as it goes)
-    let at = if cause.at() >= now { from(k).unwrap_or(cause.at()) } else { cause.at() }
-    let now_ms = ms(k).unwrap_or(was)
-    if cause is Goes(_) || (at == cause.at() && now_ms == was) {
-      continue
-    }
-    retimed.push((k, match cause { RowSize::Comes(_) => RowSize::Comes(at); _ => RowSize::Changed(at) }, now_ms))
-  }
-  for r in retimed {
-    self.causes.by.set(r.0, (r.1, r.2))
-    moved = true
-    // (the way setting out with it, later than said: a row whose content goes on it itself goes from then, row_way)
-    if r.1.at() > self.causes.start {
-      self.causes.start = r.1.at()
-    }
-  }
-  // (told sooner than said, the way not set out yet: from the latest of its causes now, as it would have been said so,
-  // not from the moment said first: words sent timed once their row is laid out, their row's coming earlier than the
-  // usual way's share had it)
-  if !retimed.is_empty() && self.causes.start > now {
-    let mut start = now
-    for i in 0..<self.causes.by.slot_len() {
-      guard self.causes.by.slot_live(i) else { continue }
-      let cm = self.causes.by.slot_val(i)
-      start = dmax(start, cm.0.at())
-    }
-    self.causes.start = start
-  }
   self.given = true
-  // the rows' way: from the last cause's moment to the latest end any was given
-  if began {
-    // (from the latest moment one sets out: now, or later where one's cause has it so: `from`)
-    let mut start = now
-    for i in 0..<self.causes.by.slot_len() {
-      guard self.causes.by.slot_live(i) else { continue }
-      let cm = self.causes.by.slot_val(i)
-      start = dmax(start, cm.0.at())
-    }
-    self.causes.start = start
+  if self.causes.retime_and_finish(now, began, from, ms) {
     moved = true
   }
-  let mut end = -1.0
-  for i in 0..<self.causes.by.slot_len() {
-    guard self.causes.by.slot_live(i) else { continue }
-    let cm = self.causes.by.slot_val(i)
-    end = dmax(end, cm.0.at() + cm.1)
-  }
-  if self.causes.by.is_empty() {
-    self.causes.start = -1.0
-    self.causes.own.clear()
-    self.causes.by_room.clear()
-    self.causes.not_by_room.clear()
-    self.causes.opened.clear()
-    self.causes.stood.clear()
-    self.causes.carried.clear()
-    self.causes.anew.clear()
-    self.causes.leads.clear()
-  }
-  self.causes.end = end
+  let end = self.causes.end
   // (built again at its end: what goes out of the list then)
   if !self.going.is_empty() && end > now {
     c.shows_until(end - 0.001)
   }
   if !same {
-    self.was.clear()
-    for i, k in keys {
-      self.was.set(k, version(items[i]))
+    if !was_kept {
+      self.was.clear()
+      for i, k in keys {
+        self.was.set(k, version(items[i]))
+      }
     }
-    self.order = collections::arr_mapi(keys, fn(i, k) { (k, items[i]) })
+    let order : Array[(String, T)] = Array::with_capacity(keys.length())
+    for i, k in keys {
+      order.push((k, items[i]))
+    }
+    self.order = order
   }
-  self.going_said.set(collections::ordered_map_keys_iter(self.going).collect())
   // (nothing going: the arrays as given, the same ones while they are, so what is worked out of them is kept)
   if self.going.is_empty() {
+    // (none said going the last time either: nothing to tell)
+    if had_going {
+      self.going_said.set([])
+    }
     self.causes.told(keys, moved)
     return (items, keys)
   }
+  self.going_said.set(self.going.keys())
   // the rows going among them, each after the row it came after (the first, before all)
   let all_keys = keys.copy()
   let all_items = items.copy()
@@ -929,6 +856,273 @@ pub fn ListRows::rows[T](self : ListRows[T], c : Ctx, keys : Array[String], item
 }
 
 ///|
+/// When row `k`'s change sets out (`from`, else `now`) and how long it takes (`ms`, else `or`), as ListRows::rows was
+/// told.
+fn row_time_of(f : Option[(String) -> Option[Double]], k : String, or : Double) -> Double {
+  match f {
+    Some(f) =>
+    match f(k) {
+      Some(t) => t
+      None => or
+    }
+    None => or
+  }
+}
+
+///|
+/// What is kept of the rows' way beside why each row goes, forgotten (nothing going on it now).
+fn RowCauses::clear_aux(self : RowCauses) -> Unit {
+  if !self.own.is_empty() {
+    self.own.clear()
+  }
+  if !self.by_room.is_empty() {
+    self.by_room.clear()
+  }
+  if !self.not_by_room.is_empty() {
+    self.not_by_room.clear()
+  }
+  if !self.opened.is_empty() {
+    self.opened.clear()
+  }
+  if !self.stood.is_empty() {
+    self.stood.clear()
+  }
+  if !self.carried.is_empty() {
+    self.carried.clear()
+  }
+  if !self.anew.is_empty() {
+    self.anew.clear()
+  }
+  if !self.leads.is_empty() {
+    self.leads.clear()
+  }
+}
+
+///|
+/// The rows' way over: why each row went another height, and all kept of it, forgotten.
+fn RowCauses::expire(self : RowCauses) -> Unit {
+  self.by.clear()
+  self.start = -1.0
+  self.end = -1.0
+  self.clear_aux()
+}
+
+///|
+/// Row `k` new to the list, coming now (`from`, `ms`: ListRows::rows).
+fn RowCauses::mark_coming(self : RowCauses, k : String, now : Double, from : Option[(String) -> Option[Double]], ms : Option[(String) -> Option[Double]]) -> Unit {
+  self.by.set(k, (RowSize::Comes(row_time_of(from, k, now)), row_time_of(ms, k, row_size_ms)))
+  self.own.remove(k)
+}
+
+///|
+/// Row `k` given another version: it changes from now, unless it is still coming (on to what it is now). Whether it
+/// set out.
+fn RowCauses::mark_changed(self : RowCauses, k : String, now : Double, from : Option[(String) -> Option[Double]], ms : Option[(String) -> Option[Double]]) -> Bool {
+  match self.by.get(k) {
+    Option::Some((Comes(_), _)) => false
+    _ => {
+      self.by.set(k, (RowSize::Changed(row_time_of(from, k, now)), row_time_of(ms, k, row_size_ms)))
+      // (its content going on the way itself for the cause before, not said for this one till it says so again:
+      // Ctx::row_way)
+      self.own.remove(k)
+      true
+    }
+  }
+}
+
+///|
+/// Row `k`, gone ahead of others, coming where it is now (ListRows::rows' `moves`).
+fn RowCauses::mark_ahead(self : RowCauses, k : String, now : Double, from : Option[(String) -> Option[Double]], ms : Option[(String) -> Option[Double]]) -> Unit {
+  self.by.set(k, (RowSize::Comes(row_time_of(from, k, now)), row_time_of(ms, k, row_size_ms)))
+}
+
+///|
+/// Row `key` (row `k` as given, or a copy of it left where it was) going from the list from when `k` is said to: that
+/// moment.
+fn RowCauses::mark_going(self : RowCauses, key : String, k : String, now : Double, from : Option[(String) -> Option[Double]], ms : Option[(String) -> Option[Double]]) -> Double {
+  let at = row_time_of(from, k, now)
+  self.by.set(key, (RowSize::Goes(at), row_time_of(ms, k, row_size_ms)))
+  at
+}
+
+///|
+/// Row `k`, gone and given again elsewhere than it stood, as it comes: a copy of it (`copy`) left going where it was,
+/// as it went (`went_by`, else at `at`), as tall as it stood, and it new where it is now. Whether it was so (only for a
+/// row said to come).
+fn RowCauses::reenter_going_copy(self : RowCauses, k : String, copy : String, went_by : Option[(RowSize, Double)], at : Double) -> Bool {
+  guard self.by.get(k) is Option::Some((Comes(_), _)) else { return false }
+  self.by.set(copy, match went_by {
+    Option::Some((Goes(at), dur)) => (RowSize::Goes(at), dur)
+    _ => (RowSize::Goes(at), row_size_ms)
+  })
+  match self.stood.get(k) {
+    Option::Some(h) => self.carried.set(copy, h)
+    Option::None => ()
+  }
+  self.anew.insert(k)
+  true
+}
+
+///|
+/// The rows' way as the rows were given now (`began`: one set out), the causes told anew when and how long (`from`,
+/// `ms`: ListRows::rows) timed again: from the last cause's moment to the latest end any was given. Whether any cause
+/// was timed again or the way set out.
+fn RowCauses::retime_and_finish(self : RowCauses, now : Double, began : Bool, from : Option[(String) -> Option[Double]], ms : Option[(String) -> Option[Double]]) -> Bool {
+  if self.by.is_empty() {
+    // (nothing going to another height: no way, nothing kept of one)
+    self.start = -1.0
+    self.clear_aux()
+    self.end = -1.0
+    return false
+  }
+  let mut moved = false
+  // (coming or changing with another motion of its cause, told anew when and how long: words sent, timed once they
+  // know their way)
+  let mut retimed : Option[Array[(String, RowSize, Double)]] = None
+  for i in 0..<self.by.slot_len() {
+    guard self.by.slot_live(i) else { continue }
+    let k = self.by.slot_key(i)
+    let cm = self.by.slot_val(i)
+    let (cause, was) = cm
+    // (when, only while it has not set out: one on its way goes on as it goes; `from` and `ms` read for every row,
+    // one going too, so that what reads the rows follows what they read)
+    let at = if cause.at() >= now { row_time_of(from, k, cause.at()) } else { cause.at() }
+    let now_ms = row_time_of(ms, k, was)
+    if cause is Goes(_) || (at == cause.at() && now_ms == was) {
+      continue
+    }
+    let r = (k, match cause { RowSize::Comes(_) => RowSize::Comes(at); _ => RowSize::Changed(at) }, now_ms)
+    match retimed {
+      Some(rs) => rs.push(r)
+      None => retimed = Some([r])
+    }
+  }
+  match retimed {
+    Some(rs) => {
+      for r in rs {
+        self.by.set(r.0, (r.1, r.2))
+        moved = true
+        // (the way setting out with it, later than said: a row whose content goes on it itself goes from then, row_way)
+        if r.1.at() > self.start {
+          self.start = r.1.at()
+        }
+      }
+      // (told sooner than said, the way not set out yet: from the latest of its causes now, as it would have been said
+      // so, not from the moment said first: words sent timed once their row is laid out, their row's coming earlier
+      // than the usual way's share had it)
+      if self.start > now {
+        let mut start = now
+        for i in 0..<self.by.slot_len() {
+          guard self.by.slot_live(i) else { continue }
+          let cm = self.by.slot_val(i)
+          start = dmax(start, cm.0.at())
+        }
+        self.start = start
+      }
+    }
+    None => ()
+  }
+  // the rows' way: from the last cause's moment to the latest end any was given
+  if began {
+    // (from the latest moment one sets out: now, or later where one's cause has it so: `from`)
+    let mut start = now
+    for i in 0..<self.by.slot_len() {
+      guard self.by.slot_live(i) else { continue }
+      let cm = self.by.slot_val(i)
+      start = dmax(start, cm.0.at())
+    }
+    self.start = start
+    moved = true
+  }
+  let mut end = -1.0
+  for i in 0..<self.by.slot_len() {
+    guard self.by.slot_live(i) else { continue }
+    let cm = self.by.slot_val(i)
+    end = dmax(end, cm.0.at() + cm.1)
+  }
+  self.end = end
+  moved
+}
+
+///|
+/// When row `key` came into the list as it was watched, while it opens its room (ListRows::came).
+fn RowCauses::came(self : RowCauses, key : String) -> Option[Double] {
+  self.read()
+  match self.by.get(key) {
+    Option::Some((Comes(at), _)) => Some(at)
+    _ => Option::None
+  }
+}
+
+///|
+/// Row `key`, built as node `i`, going from the list as its room closes (ListRows::leave).
+fn RowCauses::leave_row(self : RowCauses, c : Ctx, i : Int, key : String, lead : Double) -> Unit {
+  self.by_room.insert(key)
+  self.leads.set(key, lead)
+  c.nodes[i].room_held = true
+  c.draw_only(i)
+  let causes = self
+  // (its node where it is as it is painted: its row kept as its nodes is put back where its list lays it then)
+  let row = c.node_held(i)
+  c.look_by(i, fn() {
+    causes.read()
+    // (as it was laid out last on the list's way; none once that is over, laid out again or not)
+    match (causes.by.get(key), causes.opened.get(key), row.at()) {
+      (Some((Goes(_), _)), Some((shown, h)), Some(i)) if c.moment() < causes.end - 0.001 =>
+      c.row_look(i, shown, h)
+      _ => still_look
+    }
+  })
+}
+
+///|
+/// Row `key`, built as node `i`, coming into the list where it is as its room opens (ListRows::enter).
+fn RowCauses::enter_row(self : RowCauses, c : Ctx, i : Int, key : String, lead : Double, grown : Bool) -> Unit {
+  self.by_room.insert(key)
+  self.leads.set(key, lead)
+  c.nodes[i].room_held = true
+  if !grown {
+    return
+  }
+  let causes = self
+  // (its node where it is as it is painted: its row kept as its nodes is put back where its list lays it then)
+  let row = c.node_held(i)
+  c.look_by(i, fn() {
+    causes.read()
+    // (one going drawn as it goes, not as it came: ListRows::leave)
+    // (as it was laid out last on the list's way; none once that is over, laid out again or not)
+    match (causes.by.get(key), causes.opened.get(key), row.at()) {
+      (Some((Goes(_), _)), _, _) => still_look
+      (_, Some((shown, h)), Some(i)) if c.moment() < causes.end - 0.001 => c.row_look(i, shown, h)
+      _ => still_look
+    }
+  })
+}
+
+///|
+/// Whether a row come into the list still opens its room (ListRows::opening).
+fn RowCauses::opening(self : RowCauses, c : Ctx) -> Bool {
+  let now = c.moment()
+  // (by the end it was given: where another changed after it came, the rows' way it goes on is longer, the last of
+  // its opening, most of it in view by then)
+  let mut last = -1.0
+  for i in 0..<self.by.slot_len() {
+    guard self.by.slot_live(i) else { continue }
+    let cm = self.by.slot_val(i)
+    match cm {
+      (Comes(at), ms) if at + ms > now => last = dmax(last, at + ms)
+      _ => ()
+    }
+  }
+  if last > now {
+    c.shows_until(last)
+    true
+  } else {
+    false
+  }
+}
+
+///|
 /// What a row gone ahead of others leaves by where it was is keyed by: its key and this (ListRows::rows' `moves`).
 // moved to 00_init_order.pion: row_moved_mark
 
@@ -979,11 +1173,7 @@ pub fn ListRows::sized[T](self : ListRows[T]) -> RowCauses {
 ///|
 /// When row `key` came into the list as it was watched, while it opens its room (None: it did not, or it is open).
 pub fn ListRows::came[T](self : ListRows[T], key : String) -> Option[Double] {
-  self.causes.read()
-  match self.causes.by.get(key) {
-    Option::Some((Comes(at), _)) => Some(at)
-    _ => Option::None
-  }
+  self.causes.came(key)
 }
 
 ///|
@@ -993,7 +1183,10 @@ pub fn ListRows::went[T](self : ListRows[T], key : String) -> Option[Double] {
   if !self.going_said.has(key) {
     return Option::None
   }
-  collections::opt_map(self.going.get(key), fn(g) { g.at })
+  match self.going.get(key) {
+    Some(g) => Some(g.at)
+    None => Option::None
+  }
 }
 
 ///|
@@ -1016,28 +1209,8 @@ fn Ctx::row_look(self : Ctx, i : Int, shown : Double, h : Double) -> Look {
 /// (nothing in it tapped). A row coming (ListRows::enter) played back. By how far it is open as the list lays it out,
 /// read as it is painted, its row not built again for it. Nothing for a row not going.
 pub fn ListRows::leave[T](self : ListRows[T], c : Ctx, i : Int, key : String, lead? : Double) -> Unit {
-  let lead = lead.unwrap_or(0.0)
-
-  match self.went(key) {
-    Some(_) => {
-      self.causes.by_room.insert(key)
-      self.causes.leads.set(key, lead)
-      c.nodes[i].room_held = true
-      c.draw_only(i)
-      let causes = self.causes
-      // (its node where it is as it is painted: its row kept as its nodes is put back where its list lays it then)
-      let row = c.node_held(i)
-      c.look_by(i, fn() {
-        causes.read()
-        // (as it was laid out last on the list's way; none once that is over, laid out again or not)
-        match (causes.by.get(key), causes.opened.get(key), row.at()) {
-          (Some((Goes(_), _)), Some((shown, h)), Some(i)) if c.moment() < causes.end - 0.001 =>
-          c.row_look(i, shown, h)
-          _ => still_look
-        }
-      })
-    }
-    Option::None => ()
+  if self.went(key) is Some(_) {
+    self.causes.leave_row(c, i, key, lead.unwrap_or(0.0))
   }
 }
 
@@ -1050,51 +1223,13 @@ pub fn ListRows::leave[T](self : ListRows[T], c : Ctx, i : Int, key : String, le
 /// Nothing once it is open, nor for a row there already. Not `grown`: what it holds as it is (it comes in a way of its
 /// own: words a glyph at a time), only cut by its room.
 pub fn ListRows::enter[T](self : ListRows[T], c : Ctx, i : Int, key : String, lead? : Double, grown? : Bool) -> Unit {
-  let lead = lead.unwrap_or(0.0)
-  let grown = grown.unwrap_or(true)
-
-  self.causes.by_room.insert(key)
-  self.causes.leads.set(key, lead)
-  c.nodes[i].room_held = true
-  if !grown {
-    return
-  }
-  let causes = self.causes
-  // (its node where it is as it is painted: its row kept as its nodes is put back where its list lays it then)
-  let row = c.node_held(i)
-  c.look_by(i, fn() {
-    causes.read()
-    // (one going drawn as it goes, not as it came: ListRows::leave)
-    // (as it was laid out last on the list's way; none once that is over, laid out again or not)
-    match (causes.by.get(key), causes.opened.get(key), row.at()) {
-      (Some((Goes(_), _)), _, _) => still_look
-      (_, Some((shown, h)), Some(i)) if c.moment() < causes.end - 0.001 => c.row_look(i, shown, h)
-      _ => still_look
-    }
-  })
+  self.causes.enter_row(c, i, key, lead.unwrap_or(0.0), grown.unwrap_or(true))
 }
 
 ///|
 /// Whether a row come into the list still opens its room: built again as the last of them is open.
 pub fn ListRows::opening[T](self : ListRows[T], c : Ctx) -> Bool {
-  let now = c.moment()
-  // (by the end it was given: where another changed after it came, the rows' way it goes on is longer, the last of
-  // its opening, most of it in view by then)
-  let mut last = -1.0
-  for i in 0..<self.causes.by.slot_len() {
-    guard self.causes.by.slot_live(i) else { continue }
-    let cm = self.causes.by.slot_val(i)
-    match cm {
-      (Comes(at), ms) if at + ms > now => last = dmax(last, at + ms)
-      _ => ()
-    }
-  }
-  if last > now {
-    c.shows_until(last)
-    true
-  } else {
-    false
-  }
+  self.causes.opening(c)
 }
 
 ///|
