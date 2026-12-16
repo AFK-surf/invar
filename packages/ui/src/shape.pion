@@ -1152,10 +1152,15 @@ fn shape_sparse_regions(
 }
 
 ///|
+fn shape_phase_size(w : Double, h : Double) -> Bool {
+  w <= shape_subpixel_phase_max_px && h <= shape_subpixel_phase_max_px
+}
+
+///|
 /// Resolve a `ShapeContent` at screen-space origin `(ox, oy)` and scale `sc`, returning
 /// `(ox_px, oy_px, tiles, any_short)` where each tile is `(sx, sy, sw, sh, glyph)`.
 ///
-/// - Small icon/glyph-sized shapes (`raw_w <= 64px && raw_h <= 64px`), or shapes with
+/// - At rest, small icon/glyph-sized shapes (`raw_w <= 64px && raw_h <= 64px`), or shapes with
 ///   `snap_phase=true` (rich-text inline drawings / torn grounds adjacent to crisp text), use
 ///   1/4-device-pixel subpixel phase quantisation (`px_q, py_q in 0..3`) with integer device-pixel
 ///   origins `(ix, iy)` for exact 1:1 texel sharpness.
@@ -1199,7 +1204,7 @@ fn shape_resolve_tiles(
   let raw_w = (content.bx1 - content.bx0) * sc
   let raw_h = (content.by1 - content.by0) * sc
   let (ox_px, oy_px, px_q, py_q) = if snap_phase ||
-  (!phase_free && raw_w <= shape_subpixel_phase_max_px && raw_h <= shape_subpixel_phase_max_px) {
+  (!phase_free && shape_phase_size(raw_w, raw_h)) {
     let (ix, qx) = shape_quantize_phase(gx)
     let (iy, qy) = shape_quantize_phase(gy)
     (ix.to_double(), iy.to_double(), qx, qy)
@@ -2173,10 +2178,11 @@ fn Ctx::view_blit_shapes(
   self : Ctx,
   id : view::NodeId,
   base_at : Int,
-  shapes : Array[UnplacedShape],
+  made : ViewBlock,
   x : Double,
   y : Double,
   sc : Double,
+  fresh~ : Bool = false,
   post_s~ : Double = 1.0,
   post_x~ : Double = 0.0,
   post_y~ : Double = 0.0,
@@ -2195,10 +2201,28 @@ fn Ctx::view_blit_shapes(
   } else {
     Option::None
   }
+  // A clock anywhere in the window can tick. Only a block that moved
+  // (or just entered) needs a shared phase-zero mask. The reference paint
+  // replays the decision of the real paint without advancing its history.
+  let eligible = post_s == 1.0 && !shooting.v && !rec_whole.v && !dry_run_glyphs.v
+  let shapes_only = made.glyphs.is_empty()
+  let sliding = if !eligible {
+    false
+  } else if !shapes_only {
+    // view_glyph_phase_ok has already updated this block in glyph coordinates.
+    // Leave its history and any outstanding glyph budget wait untouched.
+    made.rephase_pending() && !made.rephase_waits() && (looks_ref_pass.v || view_slide_moving.v)
+  } else if looks_ref_pass.v {
+    made.rephase_pending() && made.want_ux() == x && made.want_uy() == y
+  } else {
+    view_slide_moving.v && (fresh || made.want_ux() != x || made.want_uy() != y ||
+      (made.rephase_pending() && made.want_at() == self.clock))
+  }
+  let mut deferred = false
   let base_inst = base_at / inst_size
   let mut shift = 0
   let mut any_short = false
-  for us in shapes {
+  for us in made.extra.shapes {
     let slot = base_inst + us.inst_idx + shift
     let b = slot * inst_size
     let content = us.content
@@ -2226,7 +2250,7 @@ fn Ctx::view_blit_shapes(
       Option::None
     }
     let shape_sc = if us.scale_mult > 0.0 { eff_sc * us.scale_mult } else { eff_sc }
-    let (ox_px, oy_px, tiles, short) = shape_resolve_tiles(content, x + us.ox, y + us.oy, shape_sc, clip=clip, snap_phase=us.snap_phase, phase_free=post_s != 1.0)
+    let (ox_px, oy_px, tiles, short) = shape_resolve_tiles(content, x + us.ox, y + us.oy, shape_sc, clip=clip, snap_phase=us.snap_phase, phase_free=post_s != 1.0 || (sliding && !us.snap_phase))
     if short {
       any_short = true
     }
@@ -2236,6 +2260,22 @@ fn Ctx::view_blit_shapes(
         self.inst[b + 39] = 0.0f
       }
       continue
+    }
+    // A fractional placement must go through view_blit again at rest.
+    // Keep the ViewBlock, but don't replay a resolved row or a looks-only
+    // frame over it. Whole-pixel placements already match their resting mask.
+    if sliding && !deferred && !us.snap_phase &&
+    (ox_px != ox_px.floor() || oy_px != oy_px.floor()) &&
+    shape_phase_size((content.bx1 - content.bx0) * shape_sc, (content.by1 - content.by0) * shape_sc) {
+      deferred = true
+      ride_spoil()
+      list_drawn_anew()
+      if paint_base.wake < 0.0 || self.clock < paint_base.wake {
+        paint_base.wake = self.clock
+      }
+      if !view_slide_clock.v {
+        view_slide_hand_owed.v = true
+      }
     }
     // First tile goes into the placeholder slot `b`.
     let (sx0, sy0, sw0, sh0, g0) = tiles[0]
@@ -2318,6 +2358,14 @@ fn Ctx::view_blit_shapes(
         self.shape_tile_spans.clear()
       }
       self.shape_tile_spans.push((slot, slot + tiles.length()))
+    }
+  }
+  if shapes_only && !looks_ref_pass.v && !shooting.v && !rec_whole.v && !dry_run_glyphs.v {
+    made.set_want_ux(x)
+    made.set_want_uy(y)
+    made.say(vb_rephase_pending, deferred)
+    if deferred {
+      made.set_want_at(self.clock)
     }
   }
   if track_ride {

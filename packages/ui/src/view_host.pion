@@ -5966,7 +5966,7 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     } else {
       (ux, uy)
     }
-    self.view_blit(cid, block, x, y, a, glyph_lx, glyph_ly, ground=ground_drawn, adaptive_ink=adaptive_ink, post_s=s, post_x=x, post_y=y, post_r=turn, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
+    self.view_blit(cid, block, x, y, a, glyph_lx, glyph_ly, fresh=!block_hit, ground=ground_drawn, adaptive_ink=adaptive_ink, post_s=s, post_x=x, post_y=y, post_r=turn, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
     if has_turn || turn != 0.0 {
       let (mx, my) = block.drawn_mid()
       drawn_mid_x = mx
@@ -9594,7 +9594,7 @@ fn clip_tier(ck : Int) -> Int {
 ///|
 /// A content's instances (`block`, where it is its own) into the frame, composed where the scene draws it: moved to
 /// (x, y), as opaque as `a` (each instance: as the old view fades what it paints), cut by the clip painted in now.
-fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y : Double, a : Double, lx : Double, ly : Double, ground~ : view::GroundShape = view::ground_as_laid, adaptive_ink~ : Bool = false, post_s~ : Double = 1.0, post_x~ : Double = 0.0, post_y~ : Double = 0.0, post_r~ : Double = 0.0, post_px~ : Double = 0.0, post_py~ : Double = 0.0, post_unclip~ : Bool = false) -> Unit {
+fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y : Double, a : Double, lx : Double, ly : Double, fresh~ : Bool = false, ground~ : view::GroundShape = view::ground_as_laid, adaptive_ink~ : Bool = false, post_s~ : Double = 1.0, post_x~ : Double = 0.0, post_y~ : Double = 0.0, post_r~ : Double = 0.0, post_px~ : Double = 0.0, post_py~ : Double = 0.0, post_unclip~ : Bool = false) -> Unit {
 
   let block = made.inst
   let n = (block.length() / inst_size)
@@ -10035,7 +10035,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
     }
     self.ninst = self.ninst + n
     if (mb & vb_has_shapes) != 0L {
-      self.view_blit_shapes(id, at, made.extra.shapes, x, y, self.scale, post_s=post_s, post_x=post_x, post_y=post_y, post_r=post_r, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
+      self.view_blit_shapes(id, at, made, x, y, self.scale, fresh=fresh, post_s=post_s, post_x=post_x, post_y=post_y, post_r=post_r, post_px=post_px, post_py=post_py, post_unclip=post_unclip)
     }
   } else { halt::saying("view_blit: no clip pushed", loc="view_host.pion:4019:23") }
 }
