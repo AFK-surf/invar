@@ -50,6 +50,10 @@ struct WordsOver {
   // to be said by the motion gate)
   mut layer_ga_pending : Array[WordsOverFirst]
   mut layer_ga_confirmed : Array[WordsOverFirst]
+  // (each node's own opacity bound to what changes (View::alpha) on the frame drawn last and the one before it, moved
+  // on with `layer_ga_now`: words_over_holder_fading)
+  mut own_a_now : collections::OrderedMap[view::NodeId, Double]
+  mut own_a_prev : collections::OrderedMap[view::NodeId, Double]
 }
 
 ///|
@@ -150,6 +154,8 @@ fn words_over_begin(loc : String, held : Bool, list_motion_allowed? : Bool) -> U
   words_over.layer_ga_time = 0.0 / 0.0
   words_over.layer_ga_pending = []
   words_over.layer_ga_confirmed = []
+  words_over.own_a_now.clear()
+  words_over.own_a_prev.clear()
   words_over.file = match utf16::find(loc, ":") {
     Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
@@ -394,6 +400,22 @@ fn Ctx::words_over_above(self : Ctx, under : InstBy, over : InstBy) -> Bool {
 }
 
 ///|
+/// Whether `over` is laid over `under`, not beside it in its flow: in a layer of the window's stack above the one
+/// `under` is in (Ctx::words_over_above), or held by what lies over what holds it (View::over: a menu, a popover, a
+/// card hung over a page) and not `under` (view's Tree::laid_over_apart). What fades as one over the words under there
+/// is a whole laid over them; a row coming in where another still is, in their flow, is words over words however its
+/// ground fades.
+fn Ctx::words_over_laid_over(self : Ctx, under : InstBy, over : InstBy) -> Bool {
+  if self.words_over_above(under, over) {
+    return true
+  }
+  match (view_app.v, self.words_over_tree_of(over)) {
+    (Some(tree), Some(top)) => tree.laid_over_apart(top, self.words_over_tree_of(under))
+    _ => false
+  }
+}
+
+///|
 /// The group opacity of each node whose `View::group_alpha` is bound to what changes (Tree::group_alpha_bound_each),
 /// whatever it is, 0 and 1 too, on the frame just drawn, what was the frame before kept as the last before it: whether
 /// a layer's group opacity moves from frame to frame (words_over_layer_fading), and what a group first drawn on the
@@ -417,12 +439,18 @@ fn words_over_record_layer_fade_frame(c : Ctx) -> Unit {
     let was = words_over.layer_ga_prev
     words_over.layer_ga_prev = words_over.layer_ga_now
     words_over.layer_ga_now = was
+    let own_was = words_over.own_a_prev
+    words_over.own_a_prev = words_over.own_a_now
+    words_over.own_a_now = own_was
   }
   words_over.layer_ga_now.clear()
+  words_over.own_a_now.clear()
   match view_app.v {
     Some(tree) => {
       let now = words_over.layer_ga_now
       tree.group_alpha_bound_each(fn(id, ga) { now.set(id, ga) })
+      let own = words_over.own_a_now
+      tree.alpha_bound_each(fn(id, a) { own.set(id, a) })
     }
     Option::None => ()
   }
@@ -481,9 +509,10 @@ fn words_over_settle_first_drawn(fid : Int) -> Unit {
 
 ///|
 /// Whether the group opacity of the node offscreen layer `l` is the layer of is going in or out on the frame just
-/// drawn: a `View::group_alpha` between its ends (not a blur's layer at a node's own opacity, its group whole), bound
-/// to what changes (not said once), and drawn at another opacity than on the frame before, as the renderers take it
-/// (a Float32's), its whole 0 or 1 there included. A fade begins at one of its ends, where it lies over no words seen
+/// drawn: a `View::group_alpha` between its ends, bound to what changes (not said once), and drawn at another opacity
+/// than on the frame before, as the renderers take it (a Float32's), its whole 0 or 1 there included; a blur's layer
+/// laid over at its node's own opacity (its group whole), that own opacity (`View::alpha`) so, a fade of it never first
+/// drawn. A fade begins at one of its ends, where it lies over no words seen
 /// through it, so the frame before it is always kept; a group first drawn between its ends has no frame to have moved
 /// from: what it is is told by the next frame drawn (`First`, words_over_settle_first_drawn), a group shown as a fade
 /// begins (`View::show` mounting it as its opacity is already on its way) moving on from it, one shown held still
@@ -492,7 +521,15 @@ fn words_over_layer_fading(layers : InstLayers, l : Int) -> WordsOverFade {
   guard view_app.v is Some(tree) else { return Still }
   guard inst_layer_owner(layers.push[l]) is Some(id) else { return Still }
   let ga = tree.group_alpha_of(id)
-  if !(ga > 0.0 && ga < 0.9999) || !tree.group_alpha_bound(id) {
+  if ga >= 0.9999 {
+    // (its group whole: a blur's layer laid over at the node's own opacity, going in or out where that is, bound and
+    // moved on)
+    return match (words_over.own_a_now.get(id), words_over.own_a_prev.get(id)) {
+      (Some(a), Some(was)) if a > 0.0 && a < 0.9999 && Float::from_double(a) != Float::from_double(was) => Moving
+      _ => Still
+    }
+  }
+  if !(ga > 0.0) || !tree.group_alpha_bound(id) {
     return Still
   }
   match words_over.layer_ga_prev.get(id) {
@@ -503,7 +540,8 @@ fn words_over_layer_fading(layers : InstLayers, l : Int) -> WordsOverFade {
 
 ///|
 /// Whether words `k_over` over words `k_under` at (`px`, `py`) are a whole layer fading over another, not words over
-/// words: `over` in a layer of the window's stack above `under`'s, and, in an offscreen layer `k_over` is drawn in,
+/// words: `over` laid over `under` (Ctx::words_over_laid_over: a layer of the window's stack above `under`'s, or held by
+/// what lies over what holds it, View::over, apart from `under`), and, in an offscreen layer `k_over` is drawn in,
 /// pushed after `k_under` and laid over it at an opacity between its ends, its node's `View::group_alpha` going in or
 /// out (words_over_layer_fading), a ground drawn in that layer before `k_over` that hides what is under it there
 /// (words_over_hides_least, what lies in layers nested in it composited as words_over_seen_through does, at their pops'
@@ -513,8 +551,9 @@ fn words_over_layer_fading(layers : InstLayers, l : Int) -> WordsOverFade {
 /// node and opacity: any of them moving on the next frame lays the words under as a whole); else `Still`,
 /// words over words. Asked of each meeting of two glyphs, by the motion gate alone (Ctx::words_over_details'
 /// `skip_opaque_layer_fade`): at rest the words are words over words still (Tester::words_over_now), and a ground the
-/// words lie over only in part, a fade of each node's own opacity, a group opacity held still or said once (`Live::Is`),
-/// or one within the same layer of the stack is none, on the frame itself.
+/// words lie over only in part, a group opacity held still or said once (`Live::Is`), or one in the flow of the words
+/// under (a row coming in where another still is) is none, on the frame itself; a fade of a node's own opacity is
+/// Ctx::words_over_holder_fading's.
 fn Ctx::words_over_opaque_layer_fade(
   self : Ctx,
   under : InstBy,
@@ -525,7 +564,7 @@ fn Ctx::words_over_opaque_layer_fade(
   py : Double,
   layers : InstLayers,
 ) -> WordsOverFade {
-  if k_under < 0 || k_over <= k_under || k_over >= layers.of.length() || !self.words_over_above(under, over) {
+  if k_under < 0 || k_over <= k_under || k_over >= layers.of.length() || !self.words_over_laid_over(under, over) {
     return Still
   }
   let mut l = layers.of[k_over]
@@ -547,6 +586,115 @@ fn Ctx::words_over_opaque_layer_fade(
     l = layers.up[l]
   }
   if first.is_empty() { Still } else { First(first) }
+}
+
+///|
+/// Whether words `k_over` over words `k_under` at (`px`, `py`) fade as one with a ground under them that hides the
+/// words under, by what holds them, not by which layer of the window they are in: laid over the words under
+/// (Ctx::words_over_laid_over), a node that holds the words over and not the words under, its opacity going in or out on the frame just drawn (its own `View::alpha`, or its
+/// `View::group_alpha` where it is drawn with no offscreen layer of its own, each instance's opacity taken by it), and,
+/// drawn after `k_under` and before `k_over`, what it holds hiding what is under it there at the opacity it has of its
+/// own (words_over_hides_least, each one's cover taken apart from that node's opacity). Its ground and its words then
+/// go in or out together, at one opacity, and the words under are seen through the whole as through a group's layer
+/// (words_over_opaque_layer_fade); words fading on their own, or a ground fading apart from them, are not so held.
+/// One held still while something else moves, or one in the flow of the words under (Ctx::words_over_laid_over), is no
+/// fade; one first drawn between its ends (shown as its fade begins, no frame before it kept) is found on that frame.
+fn Ctx::words_over_holder_fading(
+  self : Ctx,
+  under : InstBy,
+  over : InstBy,
+  k_under : Int,
+  k_over : Int,
+  px : Double,
+  py : Double,
+  layers : InstLayers,
+) -> Bool {
+  guard view_app.v is Some(tree) else { return false }
+  guard self.words_over_tree_of(over) is Some(top) else { return false }
+  if k_under < 0 || k_over <= k_under || !self.words_over_laid_over(under, over) {
+    return false
+  }
+  let low = self.words_over_tree_of(under)
+  let mut found = false
+  let ask = fn(id : view::NodeId, a : Double, was : Option[Double]) {
+    if found || !(a > 0.0 && a < 0.9999) {
+      return
+    }
+    guard was is Some(w) && Float::from_double(w) != Float::from_double(a) else { return }
+    if !tree.holds(id, top) {
+      return
+    }
+    match low {
+      Some(u) => if tree.holds(id, u) { return }
+      Option::None => ()
+    }
+    if words_over_holder_ground_hides(self.inst, tree, id, a, k_under, k_over, px, py) {
+      found = true
+    }
+  }
+  words_over.own_a_now.each(fn(id, a) { ask(id, a, words_over.own_a_prev.get(id)) })
+  if !found {
+    words_over.layer_ga_now.each(fn(id, ga) {
+      // (a group drawn in an offscreen layer of its own is the layer's: words_over_opaque_layer_fade)
+      for k in layers.push {
+        if inst_layer_owner(k) == Some(id) {
+          return
+        }
+      }
+      ask(id, ga, words_over.layer_ga_prev.get(id))
+    })
+  }
+  found
+}
+
+///|
+/// Whether what node `holder` holds, drawn after instance `k_under` and before `k_over`, hides what is under it at
+/// (`px`, `py`) at the opacity it has apart from `holder`'s (`a`, taken out of each one's cover): covers stacked as
+/// words_over_seen_through stacks them; what lies in an offscreen layer there is left out.
+fn words_over_holder_ground_hides(
+  a : FixedArray[Float],
+  tree : view::Tree,
+  holder : view::NodeId,
+  ha : Double,
+  k_under : Int,
+  k_over : Int,
+  px : Double,
+  py : Double,
+) -> Bool {
+  let through_least = 1.0 - words_over_hides_least
+  let mut through = 1.0
+  let mut depth = 0
+  let end = if k_over * inst_size <= a.length() { k_over } else { a.length() / inst_size }
+  for j in (k_under + 1)..<end {
+    let kind = a[j * inst_size + 5]
+    if kind == 14.0f {
+      depth += 1
+      continue
+    }
+    if kind == 15.0f {
+      depth = if depth > 0 { depth - 1 } else { 0 }
+      continue
+    }
+    if depth > 0 {
+      continue
+    }
+    let held = match inst_by(j) {
+      InstBy::Node(id) => tree.holds(holder, id)
+      _ => false
+    }
+    if !held {
+      continue
+    }
+    let cov = dmin(words_over_cover(a, j, px, py) / ha, 1.0)
+    if cov <= 0.0 {
+      continue
+    }
+    through = through * (1.0 - cov)
+    if through <= through_least {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -777,6 +925,9 @@ fn Ctx::words_over_details(
             Still
           }
           if fade is Moving {
+            continue
+          }
+          if skip_opaque_layer_fade && self.words_over_holder_fading(under, over, ks[p], ks[q], px, py, layers) {
             continue
           }
           let alpha_u = alphas[p] * inst_fade_at(a, ks[p] * inst_size, px, py)

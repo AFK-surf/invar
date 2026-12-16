@@ -1,0 +1,143 @@
+// Words over words while it moves passes what fades as one by its structure, whatever layer of the window it is in:
+// the words over and a ground under them that hides the words under held by one node whose opacity goes in or out
+// (its `View::group_alpha` or its own `View::alpha`), the words under not held by it. A panel hung over a page by
+// `View::over` (a menu) fading out as a whole shows no words alone over the page's on any frame. Words fading alone,
+// their ground gone first or fading apart from them, are words over words still.
+
+import "view"
+
+///|
+/// A panel whose own opacity goes `from` to `to` (View::alpha), holding a ground of `ground` and words, each a node of
+/// its own.
+fn wofh_own(from : Double, to : Double, ground : Int64) -> (view::View) -> Unit {
+  fn(v : view::View) {
+    v.alpha(wolf_way(v, from, to)) |> ignore
+    v.box(fn(card : view::View) {
+      card.width(300.0).height(40.0).ground(ground) |> ignore
+      card.box(fn(w : view::View) {
+        w.width(300.0).height(40.0).words("OverWords OverWords OverWords OverWords") |> ignore
+      }) |> ignore
+    }) |> ignore
+  }
+}
+
+///|
+fn wofh_moving_passes(r : WolfRun, what : String) -> Unit {
+  let said = r.said.unwrap_or("")
+  wolf_check(r.said is None, "\{what}: no words over words while it moves: \{said}")
+}
+
+///|
+test "words over fading holder: a panel hung by over in the page fading as a group passes" {
+  if test_at_a_rate() {
+    return
+  }
+  wolf_passes(wolf_run(false, wolf_layer(1.0, 0.0, 0xFFFFFFFFL)), "fading out in the page's layer")
+  wolf_passes(wolf_run(false, wolf_layer(0.0, 1.0, 0xFFFFFFFFL)), "fading in in the page's layer")
+  wolf_passes(wolf_run(false, wolf_layer(0.7, 0.15, 0xFFFFFFFFL)), "fading 0.7 to 0.15 in the page's layer")
+}
+
+///|
+test "words over fading holder: a panel hung by over fading by its own alpha passes, in the page or above it" {
+  if test_at_a_rate() {
+    return
+  }
+  wofh_moving_passes(wolf_run(false, wofh_own(1.0, 0.0, 0xFFFFFFFFL)), "own alpha out in the page's layer")
+  wofh_moving_passes(wolf_run(false, wofh_own(0.7, 0.15, 0xFFFFFFFFL)), "own alpha 0.7 to 0.15 in the page's layer")
+  wofh_moving_passes(wolf_run(true, wofh_own(0.7, 0.15, 0xFFFFFFFFL)), "own alpha 0.7 to 0.15 in a layer above")
+}
+
+///|
+test "words over fading holder: words fading alone, or their ground gone first, are words over words" {
+  if test_at_a_rate() {
+    return
+  }
+  // (the words alone fading, no ground of theirs over the words under)
+  wolf_fails(
+    wolf_run(false, fn(v : view::View) {
+      v.box(fn(w : view::View) {
+        w.alpha(wolf_way(w, 0.7, 0.15)).width(300.0).height(40.0).words("OverWords OverWords OverWords OverWords") |> ignore
+      }) |> ignore
+    }),
+    "words fading alone",
+  )
+  // (ground and words each fading by their own, the ground faster: gone first, the words over the words under)
+  wolf_fails(
+    wolf_run(false, fn(v : view::View) {
+      v.box(fn(card : view::View) {
+        card.over(true).width(300.0).height(40.0).ground(0xFFFFFFFFL).alpha(wolf_way(card, 0.6, 0.0)) |> ignore
+      }) |> ignore
+      v.box(fn(w : view::View) {
+        w.over(true).width(300.0).height(40.0).alpha(wolf_way(w, 0.9, 0.6)).words("OverWords OverWords OverWords OverWords") |> ignore
+      }) |> ignore
+    }),
+    "the ground fading apart from the words, faster",
+  )
+  // (the whole panel fading by a group, its ground seen through)
+  wolf_fails(wolf_run(false, wolf_layer(0.7, 0.15, 0xFFFFFF80L)), "a half ground in the page's layer")
+  wolf_fails(wolf_run(false, wofh_own(0.7, 0.15, 0xFFFFFF80L)), "own alpha on a half ground in the page's layer")
+}
+
+///|
+test "words over fading holder: a panel held still while pages move is words over words" {
+  if test_at_a_rate() {
+    return
+  }
+  wolf_fails(
+    wolf_run(false, fn(v : view::View) {
+      v.alpha_is(0.4) |> ignore
+      v.box(fn(card : view::View) {
+        card.width(300.0).height(40.0).ground(0xFFFFFFFFL) |> ignore
+        card.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+      }) |> ignore
+    }, nav=true),
+    "own alpha said once at 0.4 while pages are pushed",
+  )
+  let held = signals::signal(0.4)
+  wolf_fails(
+    wolf_run(false, fn(v : view::View) {
+      v.alpha(view::Live::By(fn() { held.get() })) |> ignore
+      v.box(fn(card : view::View) {
+        card.width(300.0).height(40.0).ground(0xFFFFFFFFL) |> ignore
+        card.box(fn(w : view::View) { w.width(300.0).height(40.0).words("OverWords OverWords") |> ignore }) |> ignore
+      }) |> ignore
+    }, nav=true),
+    "own alpha bound to a signal held at 0.4 while pages are pushed",
+  )
+}
+
+///|
+test "words over fading holder: a row with a ground coming in, in the flow of the words under, is words over words" {
+  if test_at_a_rate() {
+    return
+  }
+  // (a sibling in the page's flow drawn where the words under are, not hung over them: a row coming in where another
+  // still is, by a group or by its own opacity)
+  let row = fn(fade : (view::View) -> Unit) {
+    wolf_run(false, fn(_v : view::View) { () }, flow=fn(v : view::View) {
+      v.width(300.0).height(40.0).ground(0xFFFFFFFFL).offset((0.0, -40.0)) |> ignore
+      fade(v)
+      v.box(fn(w : view::View) {
+        w.width(300.0).height(40.0).words("OverWords OverWords OverWords OverWords") |> ignore
+      }) |> ignore
+    })
+  }
+  wolf_fails(row(fn(v) { v.group_alpha(wolf_way(v, 0.0, 1.0)) |> ignore }), "a group fading in, in the flow")
+  wolf_fails(row(fn(v) { v.alpha(wolf_way(v, 0.0, 1.0)) |> ignore }), "its own opacity fading in, in the flow")
+}
+
+///|
+test "words over fading holder: a group said once at half, its own opacity moving, is no blur's layer fading" {
+  if test_at_a_rate() {
+    return
+  }
+  wolf_fails(
+    wolf_run(false, fn(v : view::View) {
+      v.group_alpha_is(0.5).alpha(wolf_way(v, 0.9, 0.6)).ground(0xFFFFFFFFL) |> ignore
+      v.box(fn(w : view::View) {
+        w.width(300.0).height(40.0).words("OverWords OverWords OverWords OverWords") |> ignore
+      }) |> ignore
+    }),
+    "group_alpha_is(0.5) on a whole ground, its own alpha moving",
+  )
+}

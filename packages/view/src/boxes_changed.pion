@@ -253,6 +253,27 @@ pub fn Tree::lies_over(self : Tree, at : Int) -> Bool {
 }
 
 ///|
+/// Whether node `id` or one holding it lies over what holds it (Tree::lies_over: View::over) apart from `apart` (none
+/// such holding it): what is drawn over `apart` there is laid over it, not beside it in its flow.
+pub fn Tree::laid_over_apart(self : Tree, id : NodeId, apart : Option[NodeId]) -> Bool {
+  guard self.alive_id(id) else { return false }
+  let mut q = id.at
+  while q >= 0 {
+    if self.lies_over(q) {
+      let held = match apart {
+        Some(u) => self.holds(NodeId::{ at: q, gen: self.nodes[q].gen() }, u)
+        None => false
+      }
+      if !held {
+        return true
+      }
+    }
+    q = self.nodes[q].parent()
+  }
+  false
+}
+
+///|
 /// What boxes changed at once (Tree::boxes_changed_between) explain of a frame's steps (Tree::boxes_reach): for each
 /// box, the boxes holding it out to the column it is in (up to what scrolls round it, else the outermost but one; no
 /// further out than one laid over what holds it, View::over, which moves nothing beside it). Asked of a node

@@ -621,6 +621,22 @@ pub fn Tree::group_alpha_bound_each(self : Tree, f : (NodeId, Double) -> Unit) -
 }
 
 ///|
+/// Each live node whose own `View::alpha` is bound to what may change (as Tree::group_alpha_bound tells a group
+/// opacity's), with its own opacity now, whatever it is (0 and 1 too): what of a frame's opacities goes in or out.
+pub fn Tree::alpha_bound_each(self : Tree, f : (NodeId, Double) -> Unit) -> Unit {
+  let ord = Prop::Alpha.ord()
+  for at in 0..<self.nodes.length() {
+    let n = self.nodes[at]
+    if n.is_live() && n.prop_has(ord) {
+      match n.prop_stop_of(ord) {
+        Some(stop) if !physical_equal(stop, bound_once_stop) => f(NodeId::{ at: at, gen: n.gen() }, n.look.alpha)
+        _ => ()
+      }
+    }
+  }
+}
+
+///|
 /// Whether node `id`'s `View::group_alpha` is bound to what may change (a `Live::By` reading a signal or the clock):
 /// false where it was said once (`Live::Is`, or a closure that reads nothing that changes), or the node is gone.
 pub fn Tree::group_alpha_bound(self : Tree, id : NodeId) -> Bool {
