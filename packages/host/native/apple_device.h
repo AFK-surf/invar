@@ -1,7 +1,7 @@
 // The device beyond the window on macOS and iOS (packages/hostapi/src/device.pion): a key catcher's keys, the soft keyboard's
 // height, the clipboard read and written (pictures as PNG), the screen kept awake, haptics. Included by mac_app.m and
 // ios_app.m before their view's implementation (their mb_cb and the_view declared above it); everything here runs on
-// the main thread, MoonBit's.
+// the main thread, the app's.
 
 #include <TargetConditionals.h>
 #import <ImageIO/ImageIO.h>

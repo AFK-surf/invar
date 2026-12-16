@@ -26,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * cache (keeping/), then, once all there, copied into Downloads through MediaStore, nothing asked, as the app's
  * Android app's download() does; a picture into the gallery's
  * Pictures/<the app's name> the same way; or where the person chooses, the documents UI's ACTION_CREATE_DOCUMENT.
- * Copied off the main thread; MoonBit asks after each keep every frame (android_host.c).
+ * Copied off the main thread; the app asks after each keep every frame (android_host.c).
  */
 public final class Keeps {
     private Keeps() {}

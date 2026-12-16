@@ -26,9 +26,9 @@ import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
 /**
- * The surface the MoonBit app draws on. Everything MoonBit runs on the app's
- * own thread (the logic thread, one for the process: its frames there, and
- * input handed to it); the GL context is the GL thread's, which draws each
+ * The surface the app (Pion, in libinvar_android.so) draws on. The app's frames, input and what it is told
+ * run on its own thread (the logic thread, one for the process; a ui::Worker's
+ * work on threads of its own); the GL context is the GL thread's, which draws each
  * frame the app made and swaps it. A GPU slowed by its heat, or a display's
  * buffers all taken, holds only the GL thread in eglSwapBuffers: the app goes
  * on taking the touches and laying out the next frame meanwhile, and the GL
@@ -48,7 +48,7 @@ import javax.microedition.khronos.opengles.GL10;
  * the GL thread, as one did before (ONE).
  */
 public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
-    private static boolean started;  // MoonBit's main runs once per process
+    private static boolean started;  // the app's main runs once per process
     /**
      * Whose GL context the host's drawing (its programs, textures, atlas: android_host.c) was last set up in: a count,
      * each view's own set when it set it up. Two views (MainActivity's and an OverActivity's) each have a context of
@@ -69,13 +69,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     /**
      * The app made and drawn on the GL thread alone, as before there were two (a run to a declared moment: its frames
-     * on a clock of their own, each drawn as it is made; an offscreen render's, whose MoonBit main holds that thread while it
+     * on a clock of their own, each drawn as it is made; an offscreen render's, whose app's main holds that thread while it
      * draws): decided as the first view is made, once the activity has taken its hooks (MainActivity).
      */
     static boolean ONE;
     private static boolean decided;
 
-    /** The app's thread (null with ONE): MoonBit's frames, input and what it is told run here, one at a time. */
+    /** The app's thread (null with ONE): the app's frames, input and what it is told run here, one at a time. */
     private static android.os.HandlerThread logicThread;
     private static android.os.Handler logic;
     private static int logicTid;
@@ -286,7 +286,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         else queueEvent(r);
     }
 
-    /** {@code r} run on the app's thread (MoonBit's), after what is there now: the GL thread's with ONE. */
+    /** {@code r} run on the app's thread, after what is there now: the GL thread's with ONE. */
     static void onApp(Runnable r) {
         if (logic != null) {
             logic.post(r);
@@ -1683,7 +1683,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         wantFrame();
     }
 
-    /** Hands MoonBit the backs said before {@code before} (ns), in order (GL thread); whether any is left for later. */
+    /** Hands the app the backs said before {@code before} (ns), in order (the app's thread: the GL thread with ONE); whether any is left for later. */
     private boolean takeBacks(long before) {
         while (true) {
             double[] b;

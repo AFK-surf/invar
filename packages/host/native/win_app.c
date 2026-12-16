@@ -3364,7 +3364,7 @@ static void run_script_step(int step) {
 }
 
 // ---------------------------------------------------------------------------
-// The host API MoonBit calls
+// The host API the app calls
 
 static void roles_begin(void);
 static HMONITOR win_monitor_at_cursor(void);

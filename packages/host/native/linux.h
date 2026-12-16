@@ -1,4 +1,4 @@
-// Shared by the Linux host files (scripts/linux.sh): the callbacks into MoonBit, the GLES renderer in the window's
+// Shared by the Linux host files (scripts/linux.sh): the callbacks into the app, the GLES renderer in the window's
 // GtkGLArea (linux_render.c), the glyphs' atlases (linux_text.c) and the images (linux_image.c).
 #pragma once
 #include <stdint.h>

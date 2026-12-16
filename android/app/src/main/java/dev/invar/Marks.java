@@ -18,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Marks drawn onto an image at its own size, as a PNG (src/hostapi/marks.mbt), as the app's Android app's ImageMarks.kt
  * draws them (drawMarks, drawPins): strokes round-capped, a box with rounded corners, an arrow's two barbs, a line drawn
  * by hand smoothed through its midpoints, words edged in their halo, the numbered marks' pins. Off the main thread;
- * MoonBit asks after each every frame (android_host.c).
+ * The app asks after each every frame (android_host.c).
  */
 final class Marks {
     static final class Job {

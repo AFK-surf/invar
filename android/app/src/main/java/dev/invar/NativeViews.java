@@ -100,7 +100,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * WebView into its picture (TouchFrame.draw) as the WebView changes, not as it moves; a page taller than a picture can
  * be, a part of it at a time (Page).
  *
- * Called on the app's thread (MoonBit's: MBView's); views are made and moved on the main thread, what is of the GL
+ * Called on the app's thread (MBView's); views are made and moved on the main thread, what is of the GL
  * context (each picture's textures) done on the GL thread (MBView.toRender, Picture.latch).
  */
 @OptIn(markerClass = UnstableApi.class)

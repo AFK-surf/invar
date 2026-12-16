@@ -2332,7 +2332,7 @@ extern "C" int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t 
 
 // The glyphs' keys and what each is of forgotten (the faces changed, or more than KEYS_MOST of them: each a cluster of a
 // size, weight and style ever shaped, a run left open on changing text growing them without end), the generation moved
-// on. Only where MoonBit reads the generation (text.pion text_arrive, as a frame starts: what it shaped is dropped as it
+// on. Only where the app reads the generation (text.pion text_arrive, as a frame starts: what it shaped is dropped as it
 // sees it moved; faces.pion words_forgotten, what it shaped dropped just before), never where it may still draw by a key
 // made before (a face given in a frame); a key past the table draws nothing (mb_host_glyph). What the threads drawing
 // ahead hold is their own (Ahead: its text copied), let go of by ahead_forget.
@@ -2397,7 +2397,7 @@ extern "C" int32_t mb_host_atlas_generation(void) {
 // (one atlas: colour glyphs in it with the others)
 extern "C" int32_t mb_host_atlas_size(int32_t colour) { return colour ? 0 : mb_atlas_size; }
 
-// What was drawn before is drawn again: MoonBit drops its glyphs as the generation moves on.
+// What was drawn before is drawn again: the app drops its glyphs as the generation moves on.
 static void reset_atlas(void) {
   gen_moved();
 }
@@ -4232,7 +4232,7 @@ extern "C" int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
   return 1;
 }
 
-// Cover made by MoonBit (a halo: a byte a pixel, A8) put in the atlas, its top left at x, y (y down the pages, as a
+// Cover made by the app (a halo: a byte a pixel, A8) put in the atlas, its top left at x, y (y down the pages, as a
 // glyph's), as a glyph's mask is: each pixel's colour its cover (the atlas is RGBA here). 1 when put; 0, nothing put,
 // where it is outside the pages the atlas has, its bytes are short, there is no memory to expand it or the atlas
 // refused it (no atlas or device: made anew, or not yet), the app asking again (halo.pion).

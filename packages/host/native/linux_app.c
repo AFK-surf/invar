@@ -2194,7 +2194,7 @@ static void run_loop(void) {
 }
 
 // ---------------------------------------------------------------------------
-// The host API MoonBit calls
+// The host API the app calls
 
 // The window in place's parts (its GtkWindow made): an inset window's title bar of nothing, its canvas (the first's
 // GL context its, every window's: canvas_context), its input method and events (their data its number), its native

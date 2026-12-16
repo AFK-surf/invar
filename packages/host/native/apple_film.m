@@ -74,8 +74,8 @@ static void mbf_discard_open(void) {
 }
 
 // A film begun for `path`, `w` × `h` pixels (to even numbers, as H.264's 4:2:0 has them),
-// `fps` frames a second: 1, or 0 with what went wrong said. (mbf_open_path: the same for a host that is not MoonBit's,
-// the Wasm film's, tools/wasm-film/native_host.m)
+// `fps` frames a second: 1, or 0 with what went wrong said. (mbf_open_path: the same, the path an NSString; mbf_open, below, takes the app's
+// UTF-16 string and calls it)
 int32_t mbf_open_path(NSString *path, int32_t w, int32_t h, int32_t fps) {
   @autoreleasepool {
     NSURL *url = [NSURL fileURLWithPath:path];

@@ -1,8 +1,8 @@
 // Android host: the C side of android/ (dev.invar.*). Java owns the
 // Activity, the GLSurfaceView, input and the input method; this file owns the
-// GLES3 renderer and forwards between Java and the MoonBit callbacks. All
-// MoonBit code runs on the app's thread (MBView's logic thread: its frames,
-// its input, what it is told), the GL context is the GL thread's (what draws
+// GLES3 renderer and forwards between Java and the app's callbacks. The
+// app's frames, its input and what it is told run on the app's thread (MBView's
+// logic thread; a ui::Worker's work on threads of its own), the GL context is the GL thread's (what draws
 // and swaps): a frame is made on the one and handed to the other (the frame
 // waiting, below), what the app asks of the GL context put on the GL thread's
 // queue in its order among the frames (MBView.toRender), or done there while
@@ -1389,7 +1389,7 @@ int mb_render_snapshot(const char *path) { return target_fb ? gl_png(path, targe
 
 
 // ---------------------------------------------------------------------------
-// Java -> MoonBit
+// Java -> the app
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_start(JNIEnv *env, jclass c) {
   char *argv[] = {"invar", NULL};
@@ -1429,7 +1429,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_frame(JNIEnv *env, jclass c, jf
 }
 
 // A touch at its own time (MotionEvent.getEventTime, or a historical sample's: uptime ms, CLOCK_MONOTONIC as
-// mb_host_now), which MoonBit asks for while handling it (mb_host_event_time).
+// mb_host_now), which the app asks for while handling it (mb_host_event_time).
 static double event_time = -1;
 
 static void drive_take_back(void) {
@@ -1506,7 +1506,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_back(JNIEnv *env, jclass c, jint ki
 }
 
 // ---------------------------------------------------------------------------
-// The host API MoonBit calls
+// The host API the app calls
 
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer,
                  mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text) {
@@ -2021,7 +2021,7 @@ int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
 // (below) the pages the words' atlas has for what is put from now on
 int32_t mb_host_atlas_pages_now(int32_t colour);
 
-// Cover made by MoonBit (a halo: a byte a pixel, A8) put in the words' atlas, its top left at x, y (y down the pages,
+// Cover made by the app (a halo: a byte a pixel, A8) put in the words' atlas, its top left at x, y (y down the pages,
 // a page's side each, as a glyph's), uploaded with the frame's glyphs in order (MBText.atlasPut). 1 when put; 0,
 // nothing put, where it is outside the pages the atlas has or its bytes are short.
 int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t px) {
@@ -2287,8 +2287,8 @@ int32_t mb_host_reduce_motion(void) {
 // uploaded (Native.imageDone, below), 2 a native view ready (NativeViews.NView.tell: a page loaded and drawn, a
 // video's first frame shown, a sound that can play) or failed (state -1), or (a view, state 0: NView.askApp) waiting on
 // the app now, a player's read or a site's request: the host's work for it stops until the app answers. Told on the
-// GL thread, MoonBit's, between frames (each comes as a queued event, which GLSurfaceView runs before the next
-// onDrawFrame); ready or failed once per item, a ready one told again as a new context has it uploaded anew. Also
+// app's thread between frames (MBView.onApp; with MBView.ONE the GL thread's, a queued event GLSurfaceView runs before
+// the next onDrawFrame); ready or failed once per item, a ready one told again as a new context has it uploaded anew. Also
 // (Native.tell) what the pickers gave, the gallery read, marks drawn, a video's frame grabbed, an update's progress: the
 // kinds named as packages/ui/src/hostcall.pion's outside_* and Native.java's OUTSIDE_*.
 int32_t mb_host_set_outside(void (*f)(int32_t, int32_t, int32_t)) {

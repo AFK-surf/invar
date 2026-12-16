@@ -30,7 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Text with Android's own engine: grapheme clusters and their advances
  * (with kerning, from Paint.getTextRunAdvances), and each cluster rasterized
- * as it is asked for, put where MoonBit says (its atlas.mbt: what goes where,
+ * as it is asked for, put where the app says (hostapi's atlas.pion: what goes where,
  * and what makes room) in an atlas: the words' (their cover, a byte a texel)
  * or colour glyphs' (RGBA). Called on the app's thread
  * only (MBView's), but for the drawing ahead (ahead): the glyphs shaped and not drawn
@@ -589,7 +589,7 @@ final class MBText {
             p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
             p.setTypeface(typeface(style, weight));
             p.setTextSize(size);
-            // ligatures as the system draws them: shape() tells MoonBit which clusters a ligature covers; none for
+            // ligatures as the system draws them: shape() tells the app which clusters a ligature covers; none for
             // words with letter spacing (style & 8), each cluster spaced on its own; digits all one width where
             // style & 32 (style.mbt style_tabular); a CJK face's marks narrow among Latin letters where style & 64
             // (style_proportional); fractions set diagonally where style & 128 (hostapi style_diagonal_fractions)
@@ -622,7 +622,7 @@ final class MBText {
 
     /**
      * The glyphs' keys and what each is of forgotten (the faces changed, or more than KEYS_MOST of them: a run left
-     * open on changing text growing them without end), the generation moved on. Only where MoonBit reads the generation
+     * open on changing text growing them without end), the generation moved on. Only where the app reads the generation
      * (text.mbt text_arrive, as a frame starts: what it shaped is dropped as it sees it moved; faces.mbt
      * words_forgotten, what it shaped dropped just before), never where it may still draw by a key made before (a face
      * given in a frame); a key past the table draws nothing (glyph). What is asked ahead of the old entries is let go
@@ -1087,7 +1087,7 @@ final class MBText {
 
     /**
      * Glyph `fullKey` (its cluster's key and its phase: glyphSub) drawn (ahead, else here), its picture held for
-     * glyphPut: in `out` 0, 0 (where it goes is MoonBit's), its size in points (0: nothing to draw), where its top left
+     * glyphPut: in `out` 0, 0 (where it goes is the app's), its size in points (0: nothing to draw), where its top left
      * is from the pen, whether it is in colours of its own. The phases of it not drawn or asked yet asked of the thread
      * ahead, for where its words are moved to next (ui's view_rephase).
      */
@@ -1198,7 +1198,7 @@ final class MBText {
     }
 
     /**
-     * Cover made by MoonBit (a halo: {@code w} by {@code h}, a byte a pixel) put in the words' atlas at x, y (y down its
+     * Cover made by the app (a halo: {@code w} by {@code h}, a byte a pixel) put in the words' atlas at x, y (y down its
      * pages, as a glyph's place): uploaded with the frame's glyphs, in order with them (flush). Where it lies is checked
      * by android_host.c's mb_host_atlas_put.
      */

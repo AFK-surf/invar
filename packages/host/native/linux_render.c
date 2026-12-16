@@ -251,7 +251,7 @@ void mb_render_setup(void) {
   int prev_side0 = gl_atlas_side_for(0), prev_side1 = gl_atlas_side_for(1);
   gl_setup();
   ready = 1;
-  // what the atlases held is gone with the old context (MoonBit draws its glyphs again: linux_text.c's generation),
+  // what the atlases held is gone with the old context (the app draws its glyphs again: linux_text.c's generation),
   // their pages one again
   for (int i = 0; i < n_puts; i++) free(puts_[i].px);
   n_puts = 0;

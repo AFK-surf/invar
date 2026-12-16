@@ -1,6 +1,6 @@
 // Text on Linux: Pango shapes it into clusters with their advances (HarfBuzz, the fonts fontconfig finds: Han, kana and
 // CJK punctuation in the simplified Chinese faces first, the language being zh-cn; Noto Color Emoji's colour glyphs),
-// and cairo draws each cluster, as it is first asked for, into a picture the atlas takes (MoonBit says where: hostapi's
+// and cairo draws each cluster, as it is first asked for, into a picture the atlas takes (the app says where: hostapi's
 // atlas.pion). Unhinted, positions not rounded to pixels, plain coverage: as Core Text and DirectWrite draw them for the
 // other hosts. The words' face is the system's (GTK's gtk-font-name, told by linux_app.c), else fontconfig's
 // sans-serif.
@@ -1052,7 +1052,7 @@ int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int
 
 // The glyphs' keys and what each is of forgotten (the faces changed, or more than KEYS_MOST of them: each a cluster of a
 // size, weight and style ever shaped, a run left open on changing text growing them without end), the generation moved
-// on. Only where MoonBit reads the generation (text.pion text_arrive, as a frame starts: what it shaped is dropped as it
+// on. Only where the app reads the generation (text.pion text_arrive, as a frame starts: what it shaped is dropped as it
 // sees it moved; faces.pion words_forgotten, what it shaped dropped just before), never where it may still draw by a key
 // made before (a face given in a frame); a key past the table draws nothing (mb_host_glyph).
 #define KEYS_MOST 65536
@@ -1306,7 +1306,7 @@ int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out) {
 // (linux_render.c) the pages the words' atlas has for what is put from now on (its PAGES ops, in order)
 int32_t mb_host_atlas_pages_now(int32_t colour);
 
-// Cover made by MoonBit (a halo: a byte a pixel, A8) put in the words' atlas, its top left at x, y (y down the pages,
+// Cover made by the app (a halo: a byte a pixel, A8) put in the words' atlas, its top left at x, y (y down the pages,
 // a page's side each, as a glyph's), in order with the glyphs put before it. 1 when put; 0, nothing put, where it is
 // outside the pages the atlas has, its bytes are short, or there is no memory to queue it (worth asking again).
 int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t px) {
