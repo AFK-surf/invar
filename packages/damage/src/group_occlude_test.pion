@@ -303,4 +303,3 @@ test "group_occlude: window_take and window_put preserve occ_clipped across wind
     Some(_) => debug_assert(false, "window_put must restore occ_clipped so occlude_moved does not bypass strip-clip fallback")
   }
 }
-
