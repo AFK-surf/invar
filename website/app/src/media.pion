@@ -251,6 +251,22 @@ pub fn clip_reader(url : String) -> (Double, Int, (Bytes, Double, Bool) -> Unit)
   }
 }
 
+let clip_poll_ms : Double = 250.0
+
+// (seek updates position at once, but ended and playing follow in a later host report. Polls catching up in one
+// frame share its clock. Let a failed play be tried again even if no report ever clears ended.)
+fn clip_controls(ended : Bool, position : Double, playing : Bool, now : Double, retry_at : signals::Ref[Double]) -> (Bool, Bool) {
+  if !ended {
+    retry_at.v = 0.0
+    return (false, !playing)
+  }
+  if now < retry_at.v {
+    return (false, false)
+  }
+  retry_at.v = now + clip_poll_ms
+  (position > 0.0, true)
+}
+
 ///|
 /// A looping, silent clip `clip` filling `parent`'s width at `aspect`, its corners `radius`, on `ground` (its frame's
 /// own colour, so nothing else shows at the corners the player's hole cuts): its `poster()` shown till the player has
@@ -309,6 +325,7 @@ pub fn clip(
         // (polled only while it needs to be: till it is ready, and while it is seen; off the screen it is paused and
         // the polling stops, set going again as it comes back)
         let polling = signals::ref_new(true)
+        let retry_at = signals::ref_new(0.0)
         tick.v = fn() {
           if !live.alive() {
             polling.v = false
@@ -329,13 +346,15 @@ pub fn clip(
           }
           if ready.get() {
             if seen.get() {
-              if nv.ended() {
+              let (rewind, play) = clip_controls(nv.ended(), nv.position(), nv.playing(), ui::clock_now(), retry_at)
+              if rewind {
                 nv.seek(0.0)
-                nv.play()
-              } else if !nv.playing() {
+              }
+              if play {
                 nv.play()
               }
             } else {
+              retry_at.v = 0.0
               if nv.playing() {
                 nv.pause()
               }
@@ -343,7 +362,7 @@ pub fn clip(
               return
             }
           }
-          live.at_moment(live.cause_at() + 250.0, tick.v) |> ignore
+          live.at_moment(live.cause_at() + clip_poll_ms, tick.v) |> ignore
         }
         live.at_moment(live.cause_at() + 16.0, tick.v) |> ignore
         live.reacts(fn() { seen.get() }, fn(on : Bool) {

@@ -748,6 +748,19 @@ test "a clip's corners blend with its card's own white alone, its poster gone on
   t.dispose()
 }
 
+test "a clip rewinds once across stale end reports and retries a failed play" {
+  let retry = signals::ref_new(0.0)
+  debug_assert(clip_controls(true, 5000.0, false, 100.0, retry) == (true, true), "rewind and play")
+  for now in [101.0, 349.0] {
+    debug_assert(clip_controls(true, 0.0, false, now, retry) == (false, false), "still awaiting the host")
+  }
+  debug_assert(clip_controls(true, 0.0, false, 350.0, retry) == (false, true), "retry at zero despite ended")
+  debug_assert(clip_controls(false, 0.0, false, 366.0, retry) == (false, true), "resume immediately after a quick return while paused")
+  debug_assert(clip_controls(false, 30.0, true, 850.0, retry) == (false, false), "playing again")
+  debug_assert(clip_controls(true, 5000.0, false, 1100.0, retry) == (true, true), "next end")
+  debug_assert(clip_controls(true, 5000.0, false, 1350.0, retry) == (true, true), "a loop between polls")
+}
+
 // (where the drop's glass is drawn, its middle: the drawn glass its side across)
 fn drop_offset(t : ui::Tester, site : Site) -> (Double, Double) {
   let side = drop_side(site.root)
