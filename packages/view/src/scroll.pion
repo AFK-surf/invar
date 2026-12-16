@@ -23,7 +23,8 @@ import "signals"
 /// A fling under way: set out from `x0` at `v0` (points a ms, down the column) at `t0`, at rest at `end_x` at `end_t`;
 /// a page's list's its platform's way (none: a box kept to a height's). `aim`: how far its end was moved from where its
 /// way would have it rest (Scroll::settle_to), come by as it goes (fling_aim_at), none at its start (`spring`: let go
-/// of at rest, drawn to it as a spring is).
+/// of at rest, drawn to it as a spring is, how far through its time the spring goes (ω·T, fling_spring_k_for); 0 not
+/// so).
 struct Fling {
   x0 : Double
   v0 : Double
@@ -33,7 +34,7 @@ struct Fling {
   till : Double
   way : Option[ListWay]
   aim : Double
-  spring : Bool
+  spring : Double
   // (when its own way is at rest, where its end was moved later than that (the pull toward the moved end given time
   // of its own): its way held where it rests from then; 0 none so)
   way_end : Double
@@ -52,8 +53,8 @@ fn fling_aim_at(f : Fling, t : Double) -> (Double, Double) {
     return (f.aim, 0.0)
   }
   let u = dclamp((t - f.t0) / len, 0.0, 1.0)
-  if f.spring {
-    let k = fling_spring_k
+  if f.spring > 0.0 {
+    let k = f.spring
     let whole = 1.0 - (1.0 + k) * dmath::exp(-k)
     let g = (1.0 - (1.0 + k * u) * dmath::exp(-k * u)) / whole
     let dg = k * k * u * dmath::exp(-k * u) / whole
@@ -64,9 +65,28 @@ fn fling_aim_at(f : Fling, t : Double) -> (Double, Double) {
 }
 
 ///|
-/// How far through its time a spring drawing a column let go of at rest to its end goes (ω·T): its end made exact from
-/// there, what is left of its speed then about a twentieth of the most it reaches on its way (1 − (1 + 6)e⁻⁶ ≈ 98.3%).
-let fling_spring_k : Double = 6.0
+/// How far through its time (ω·T) a spring drawing a column let go of at rest `aim` points to its end over `len` ms
+/// goes: its end made exact from there (the spring's way over its whole), its speed left then, over a frame of the
+/// display's fastest (120 Hz) on the densest screen (3 pixels a point), under half a pixel: no step seen as it comes to
+/// rest. At least 6 (1 − (1 + 6)e⁻⁶ ≈ 98.3% of the way), more as it goes further in the time it has.
+fn fling_spring_k_for(aim : Double, len : Double) -> Double {
+  let frame = 1000.0 / 120.0
+  let most = 0.5 / (fling_spring_px * frame)
+  let mut k = 6.0
+  while k < 30.0 {
+    let whole = 1.0 - (1.0 + k) * dmath::exp(-k)
+    // (its speed at its end, points a ms: aim · k²e⁻ᵏ / (whole · len))
+    if aim.abs() * k * k * dmath::exp(-k) / (whole * dmax(len, 1.0)) <= most {
+      return k
+    }
+    k = k + 0.5
+  }
+  k
+}
+
+///|
+/// The densest screen's pixels a point, which fling_spring_k_for keeps the last step of a spring under half a pixel of.
+let fling_spring_px : Double = 3.0
 
 ///|
 /// Where fling `f` has it at `t` (before its end; its end moved where it was, Scroll::settle_to), not held within how
@@ -1145,7 +1165,7 @@ fn Scroll::flung(self : Scroll, v : View, t : Double) -> Unit {
     return
   }
   let end_t = t + t_end.ceil()
-  self.fling.set(Some(Fling::{ x0: x0, v0: v0, t0: t, end_t: end_t, end_x: end_x, till: bound, way: Option::None, aim: 0.0, spring: false, way_end: 0.0 }))
+  self.fling.set(Some(Fling::{ x0: x0, v0: v0, t0: t, end_t: end_t, end_x: end_x, till: bound, way: Option::None, aim: 0.0, spring: 0.0, way_end: 0.0 }))
   self.scrolled_at(t)
   // (what hosts the tree told it glides, which column it is and how to ask it when it ends now: Tree::on_glides)
   (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
@@ -1203,7 +1223,7 @@ fn Scroll::aimed(self : Scroll, v : View, t : Double) -> Unit {
         Some(w) => w.hit is Some(_)
         Option::None => false
       }) ||
-      (!f.spring && f.end_x == f.till)
+      (f.spring == 0.0 && f.end_x == f.till)
       if going_past || f.end_t <= t {
         return
       }
@@ -1238,7 +1258,7 @@ fn Scroll::aimed(self : Scroll, v : View, t : Double) -> Unit {
       }
       let len = fling_spring_ms(want - x0).ceil()
       self.fling.set(
-        Some(Fling::{ x0, v0: 0.0, t0: t, end_t: t + len, end_x: want, till: want, way: Option::None, aim: want - x0, spring: true, way_end: 0.0 }),
+        Some(Fling::{ x0, v0: 0.0, t0: t, end_t: t + len, end_x: want, till: want, way: Option::None, aim: want - x0, spring: fling_spring_k_for(want - x0, len), way_end: 0.0 }),
       )
       self.scrolled_at(t)
       self.list_settles(v, t)
