@@ -37,7 +37,14 @@ const[{createPionRuntime:R},{attachHostBridge:B}]=await Promise.all([import("./a
 // app as hostapi::env, never taken from the address
 const e0=H.env;H.env=n=>n.includes(":")?A[n]||"":e0(n);
 const rt=window.__pionRt=R({print:console.log,println:console.log,eprintln:console.error}),mb=()=>+(rt.getMemory()?.buffer.byteLength/1048576||0).toFixed(2);
-const hb=window.__hostBridge=B(rt,{onFirstFrame(d){H.faceAddAsync?.(3,"./assets/__MONO_FONT__",0);p.firstFrameMs=d;p.navToFirstFrameMs=ms(0);p.memoryMB=mb();window.__invarReady=true;removeEventListener("error",oe);removeEventListener("unhandledrejection",or);if(b){if(matchMedia("(prefers-reduced-motion:reduce)").matches)b.remove();else{b.classList.add("out");setTimeout(()=>b.remove(),240)}}},onFrame(){p.frameCount++;p.frameTimesMs=hb.frameTimes;p.memoryMB=mb()}});
+// Let the opening follow only time on the uncovered, visible page.
+function uncover(){
+  b?.remove();
+  const visible=()=>H.post("site:visible",JSON.stringify(document.visibilityState==="visible"));
+  document.addEventListener("visibilitychange",visible);
+  visible();
+}
+const hb=window.__hostBridge=B(rt,{onFirstFrame(d){H.faceAddAsync?.(3,"./assets/__MONO_FONT__",0);p.firstFrameMs=d;p.navToFirstFrameMs=ms(0);p.memoryMB=mb();window.__invarReady=true;removeEventListener("error",oe);removeEventListener("unhandledrejection",or);if(!b||matchMedia("(prefers-reduced-motion:reduce)").matches)uncover();else{b.classList.add("out");setTimeout(uncover,240)}},onFrame(){p.frameCount++;p.frameTimesMs=hb.frameTimes;p.memoryMB=mb()}});
 // Inter (preloaded, 41 KB) waited for at most 80 ms; the code face asked for
 // once the first frame is drawn, never in the way of the .wasm
 const fp=Promise.resolve(H.faceAddAsync?.(1,"./assets/__INTER_FONT__",0)).then(()=>fd=1,()=>fd=1);

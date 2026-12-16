@@ -59,36 +59,48 @@ pub fn hero(site : Site, parent : view::View) -> Unit {
     st.width_share(1.0).height(fn() { Some(hero_h(root)) }).clips(true).ground(ground)
     site.anchor("hero", st)
     lg::provide_dark_by(st, fn() { Some(true) })
-    let drop = motion::Eased::new(0.0)
-    let spread = motion::Eased::new(0.0)
-    // (straight to the end, both ways put there whatever they are doing, and not started again: motion reduced, a
-    // press, the page scrolled)
-    let settled = signals::ref_new(false)
+    // Only advance on visible draws. A late frame may cost a little of the
+    // opening, never both stages at once. All geometry reads share one sample.
+    let gather = motion::tween(460.0, ease=ui::Ease::Out, delay=120.0)
+    let spread = spread_spring.delayed(120.0 + 420.0)
+    let gather_ms = gather.duration(0.0, 1.0, 0.0)
+    let end = spread.duration(0.0, 1.0, 0.0)
+    // The clock can react to events before the frame takes visibility messages.
+    // Only a drawn sample can become the starting point of another step.
+    let drawn = signals::ref_new((0, 0.0, 0.0))
+    let pending = signals::ref_new(drawn.v)
+    let queued = signals::ref_new(false)
+    let sample = signals::signal((0.0, 0.0))
+    let done = signals::signal(false)
     let settle = fn() {
-      settled.v = true
-      drop.put(1.0)
-      spread.put(1.0)
+      done.set(true)
+      sample.set((1.0, 1.0))
     }
-    if signals::untracked(reduce) {
-      drop.put(1.0)
-      spread.put(1.0)
-    } else {
-      st.at_moment(st.cause_at() + 120.0, fn() {
-        if settled.v {
-          return
-        }
-        if reduce() {
-          settle()
-          return
-        }
-        // (a round lens gathers for 460 ms, then spreads into the tile on a spring, at rest by about 1.15 s)
-        drop.go(st, 1.0, 460.0, ease=ui::Ease::Out)
-        spread.go_by(st, 1.0, spread_spring.delayed(420.0))
-      }) |> ignore
-    }
-    st.reacts(fn() { reduce() }, fn(r : Bool) { if r { settle() } }, at_start=false)
-    let scrolled = fn() { site.scroll.drawn(root.tree) > 4.0 }
-    st.reacts(fn() { scrolled() }, fn(away : Bool) { if away { settle() } }, at_start=false)
+    st.reacts(reduce, fn(r : Bool) { if r { settle() } })
+    let opening = site.cfg.opening
+    let scroll = site.scroll
+    st.reacts(fn() { scroll.drawn(root.tree) > 4.0 }, fn(away : Bool) { if away { settle() } })
+    st.reacts(fn() {
+      let interval = if done.get() { 0 } else { opening() }
+      (interval, if interval > 0 { st.drawn_while(fn(_) { true }) } else { 0.0 })
+    }, fn(frame : (Int, Double)) {
+      if done.untracked() { return }
+      let (interval, at, elapsed) = drawn.v
+      let dt = if frame.0 == interval && frame.1 > at { frame.1 - at } else { 0.0 }
+      let ms = elapsed + (if dt > 50.0 { 50.0 } else { dt })
+      let (d, _) = gather.value_at(ms, gather_ms, 0.0, 1.0, 0.0)
+      let (s, _) = spread.value_at(ms, end, 0.0, 1.0, 0.0)
+      sample.set((d, s))
+      pending.v = (frame.0, frame.1, ms)
+      if !queued.v {
+        queued.v = true
+        ui::after_drawn_frame(fn() {
+          queued.v = false
+          drawn.v = pending.v
+          if drawn.v.2 >= end { settle() }
+        })
+      }
+    })
     // where the drop's middle is on the hero (0..1), for the light's band
     let drop_at = signals::signal((0.5, 0.38))
     let lean_to = field(site, st, drop_at)
@@ -183,7 +195,10 @@ pub fn hero(site : Site, parent : view::View) -> Unit {
             }
           }
         }) |> ignore
-        let shape = fn() { drop_shape(drop.shown(holder), spread.shown(holder), s()) }
+        let shape = fn() {
+          let (d, k) = sample.get()
+          drop_shape(d, k, s())
+        }
         // the mark, in the scene under the glass (glass-icon-reveal's way): the glass condenses over it, its flat
         // middle shows it as it is, its thick edge bends the light behind it
         holder.box(fn(under : view::View) {

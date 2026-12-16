@@ -11,6 +11,7 @@ import "view"
 fn cfg(zh~ : Bool = false, motion~ : Bool = false, staged~ : Bool = false, at~ : String = "") -> SiteConfig {
   SiteConfig::{
     zh,
+    opening: fn() { 1 },
     pion_url: "https://pion.run",
     studio_url: "./studio/",
     media: fn(name : String) -> String { "./assets/" + name },
@@ -651,6 +652,7 @@ test "anchors stay bounded as the parts come and go" {
 fn turned_cfg(moving : signals::Signal[Bool]) -> SiteConfig {
   SiteConfig::{
     zh: false,
+    opening: fn() { 1 },
     pion_url: "https://pion.run",
     studio_url: "./studio/",
     media: fn(name : String) -> String { "./assets/" + name },
@@ -768,4 +770,79 @@ test "the glass leans after the pointer a little, follows a hand, and goes back 
 test "the glass leans at most 24 points after the pointer" {
   debug_assert(follow(1000.0) == 24.0 && follow(-1000.0) == -24.0 && follow(160.0) == 10.0)
   debug_assert(drag_room(500.0) == 160.0 && drag_room(-20.0) == -20.0)
+}
+
+test "a delayed frame cannot consume the rest of the drop opening" {
+  let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
+  t.run_shown(180.0)
+  let a = side_of(site, "drop")
+  t.frame(ms=1300.0)
+  let b = side_of(site, "drop")
+  debug_assert(a > 0.0 && b > a && b < drop_side(site.root) * 0.56, "the drop jumped from \{a} to \{b}")
+  t.dispose()
+  let (control, other) = open_site(1440.0, 900.0, cfg(motion=true))
+  control.run_shown(180.0)
+  control.frame(ms=50.0)
+  debug_assert((side_of(other, "drop") - b).abs() < 0.001, "a long frame should advance exactly one capped step")
+  control.dispose()
+}
+
+test "the drop waits for the uncovered page and skips hidden time" {
+  let c = cfg(motion=true)
+  let (t, site) = open_site(1440.0, 900.0, SiteConfig::{ ..c, opening: opening_visibility() })
+  t.frame(ms=1800.0)
+  debug_assert(side_of(site, "drop") == 0.0, "the cover hid the opening")
+  t.post("site:other", "null")
+  t.post("site:visible", "true")
+  t.frame(ms=1500.0)
+  debug_assert(side_of(site, "drop") == 0.0, "the first visible frame was late")
+  for _i in 0..<12 {
+    t.post("site:visible", "true")
+    t.frame()
+  }
+  let bead = side_of(site, "drop")
+  debug_assert(bead > 0.0 && bead < 94.0, "duplicate starts stalled or skipped the bead")
+  t.post("site:visible", "false")
+  t.frame()
+  let held = side_of(site, "drop")
+  t.frame(ms=2300.0)
+  t.post("site:visible", "true")
+  t.frame()
+  debug_assert(side_of(site, "drop") == held, "hidden time advanced the drop")
+  t.post("site:other", "null")
+  t.post("site:visible", "false")
+  t.post("site:visible", "true")
+  t.frame(ms=1800.0)
+  debug_assert(side_of(site, "drop") == held, "batched visibility changes advanced the drop")
+  t.post("site:visible", "false")
+  t.advance(1800.0)
+  t.post("site:visible", "true")
+  t.frame()
+  debug_assert(side_of(site, "drop") == held, "the page was hidden between draws")
+  t.run_shown(1600.0)
+  t.post("site:visible", "true")
+  settle(t)
+  debug_assert(side_of(site, "drop") == 168.0 && !site.root.tree.clock_read(), "the settled drop kept the clock")
+  lg::assert_apple_ui(t, label="uncovered drop")
+  t.dispose()
+}
+
+test "a late uncover cannot restart a settled drop" {
+  for scroll in [false, true] {
+    let c = cfg(motion=true)
+    let reduce = signals::signal(false)
+    let (t, site) = open_site(1440.0, 900.0, SiteConfig::{ ..c, opening: opening_visibility(), reduce_motion: fn() { reduce.get() } })
+    if scroll {
+      t.wheel(720.0, 500.0, 120.0)
+    } else {
+      reduce.set(true)
+    }
+    settle(t)
+    debug_assert(side_of(site, "drop") == 168.0, "the opening was still waiting")
+    reduce.set(false)
+    t.post("site:visible", "true")
+    t.run_shown(250.0)
+    debug_assert(side_of(site, "drop") == 168.0, "the opening replayed")
+    t.dispose()
+  }
 }

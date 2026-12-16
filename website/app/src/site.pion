@@ -76,6 +76,8 @@ pub struct SiteConfig {
   pub studio_url : String
   pub media : (String) -> String
   pub reduce_motion : () -> Bool
+  // A new positive number each time the uncovered page becomes visible, zero while waiting.
+  pub opening : () -> Int
   // whether the parts under the hero are made a frame at a time after the first (the browser's start), or all at
   // once (tests)
   pub staged : Bool
