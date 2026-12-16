@@ -252,19 +252,28 @@ pub fn spring_duration(ratio : Double, stiffness : Double, d : Double, v : Doubl
     let t = dmath::ln(1.0 / c) / r
     return if t > 0.0 { (t * 1000.0).floor() } else { 0.0 }
   }
-  // the last time |x| is 1: stepped a millisecond at a time until it has
-  // settled far within it, then found between two steps
+  // Bracket the last threshold crossing on the millisecond grid, then bisect.
   let x_at = fn(t : Double) { spring_at(ratio, stiffness, p0, v0, t) }
-  let mut last = -1.0
-  let mut t = 0.0
-  while t < 60.0 {
-    let (x, vel) = x_at(t)
-    if x.abs() >= 1.0 {
-      last = t
-    } else if x.abs() < 0.01 && vel.abs() < 0.01 * w {
-      break
+  // For critical damping x = (p0 + b*t) exp(-w*t). With b >= 0 it stays
+  // positive and its derivative changes sign at most once, from + to -.
+  // Starting at or above one, it can only leave that range once.
+  let b = v0 + w * p0
+  let single_exit = ratio == 1.0 && p0 >= 1.0 && b >= 0.0 && (p0 + 60.0 * b).is_finite()
+  let last = if single_exit {
+    spring_critical_last(fn(t) { spring_at(1.0, stiffness, p0, v0, t).0 })
+  } else {
+    let mut last = -1.0
+    let mut t = 0.0
+    while t < 60.0 {
+      let (x, vel) = x_at(t)
+      if x.abs() >= 1.0 {
+        last = t
+      } else if x.abs() < 0.01 && vel.abs() < 0.01 * w {
+        break
+      }
+      t = t + 0.001
     }
-    t = t + 0.001
+    last
   }
   if last < 0.0 {
     return 0.0
@@ -281,6 +290,35 @@ pub fn spring_duration(ratio : Double, stiffness : Double, d : Double, v : Doubl
     }
   }
   (lo * 1000.0).floor()
+}
+
+///|
+fn spring_critical_last(position : (Double) -> Double) -> Double {
+  // Advance by the original additions, not multiplication: the exact
+  // accumulated millisecond grid feeds the final bisection and floor.
+  let mut t = 0.0
+  while true {
+    let mut next = t
+    for _ in 0..<32 {
+      next += 0.001
+    }
+    if next >= 60.0 || position(next) < 1.0 {
+      break
+    }
+    t = next
+  }
+  let mut last = t
+  while t < 60.0 {
+    let x = position(t)
+    if x >= 1.0 {
+      last = t
+    } else if x < 0.99 {
+      // Stop clear of the rounding margin near a tangential crossing.
+      break
+    }
+    t += 0.001
+  }
+  last
 }
 
 ///|

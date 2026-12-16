@@ -1,0 +1,62 @@
+import "signals"
+
+test "critical spring brackets the last sample without a millisecond-by-millisecond sweep" {
+  let calls = signals::ref_new(0)
+  let at = fn(t : Double) {
+    calls.v += 1
+    spring_at(1.0, 324.0, 100.0, -10.0, t)
+  }
+  let last = spring_critical_last(fn(t) { at(t).0 })
+  debug_assert(at(last).0 >= 1.0 && at(last + 0.001).0 < 1.0, "last sample")
+  debug_assert(calls.v < 60, "bounded sampling")
+}
+
+test "critical spring keeps the exact last grid sample before bisection" {
+  for w in [0.01, 1.0, 18.0, 40.0, 1000.0] {
+    for d in [1.0, 1.0000000000000002, 2.0, 100.0, 1000000.0] {
+      for v in [-w * d, -0.5 * w * d, 0.0, w * d] {
+        let at = fn(t : Double) { spring_at(1.0, w * w, d, v, t) }
+        let reference = grid_reference(at, w)
+        debug_assert(spring_critical_last(fn(t) { at(t).0 }) == reference, "grid changed")
+      }
+    }
+  }
+}
+
+fn grid_reference(x_at : (Double) -> (Double, Double), w : Double) -> Double {
+  let mut last = -1.0
+  let mut t = 0.0
+  while t < 60.0 {
+    let (x, vel) = x_at(t)
+    if x.abs() >= 1.0 {
+      last = t
+    } else if x.abs() < 0.01 && vel.abs() < 0.01 * w {
+      break
+    }
+    t = t + 0.001
+  }
+  last
+}
+
+test "spring duration retains the last crossing when momentum carries it past rest" {
+  for ratio in [1.0, 1.2] {
+    for d in [0.0, 0.5, 1.0, 10.0] {
+      for v in [-400.0, 400.0] {
+        let at = fn(t : Double) { spring_at(ratio, 324.0, d, v, t) }
+        let mut lo = grid_reference(at, 18.0)
+        let mut hi = lo + 0.001
+        for _ in 0..<40 {
+          let mid = (lo + hi) / 2.0
+          if at(mid).0.abs() >= 1.0 {
+            lo = mid
+          } else {
+            hi = mid
+          }
+        }
+        let expected = (lo * 1000.0).floor()
+        debug_assert(spring_duration(ratio, 324.0, d, v, 1.0) == expected, "last crossing")
+        debug_assert(spring_duration(ratio, 324.0, -d, -v, 1.0) == expected, "mirrored crossing")
+      }
+    }
+  }
+}
