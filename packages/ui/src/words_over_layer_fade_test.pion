@@ -1,11 +1,12 @@
 // Words over words while it moves passes a whole layer of the window's stack fading in or out over another as one: a
-// `View::group_alpha` going in or out, drawn above the words under, holding a ground that hides them inside it before
-// its own words (Ctx::words_over_opaque_layer_fade), each meeting of glyphs on its own. At rest the same frame is words
-// over words still; a ground seen through or under part of the words only, a fade of a node's own opacity (with a blur
-// or not), a group opacity held still while something else moves, a layer within the same layer of the stack, or a
-// ground drawn after the words over them are words over words while it moves too. A group first drawn between its
-// ends (shown as its fade begins) is told by the frame after: drawn there at another opacity it was fading, at the
-// same it was held still, and what was over the words under on its first frame is words over words.
+// `View::group_alpha` going in or out, drawn after the words under, holding a ground that hides them inside it before
+// its own words (Ctx::words_over_opaque_layer_fade), each meeting of glyphs on its own, whatever layer of the window's
+// stack it is in (words_over_fading_holder_test.pion: one hung by `View::over` in the page's). At rest the same frame
+// is words over words still; a ground seen through or under part of the words only, a group opacity held still while
+// something else moves, or a ground drawn after the words over them are words over words while it moves too. A group
+// first drawn between its ends (shown as its fade begins) is told by the frame after: drawn there at another opacity
+// it was fading, at the same it was held still, and what was over the words under on its first frame is words over
+// words.
 
 import "view"
 
@@ -42,7 +43,7 @@ struct WolfRun {
 /// or in the same one; beside them, where `nav`, a stack of pages pushed once the first frame is drawn. `frames` frames
 /// of 16 ms, each judged by the motion gate (Tester::hold_words_over_said) and at rest (Tester::words_over_now). Where
 /// `late`, what `top` builds is shown only as the pages are pushed (on the second frame), in the layer above; `each`
-/// told each frame's number before it is drawn.
+/// told each frame's number before it is drawn; `flow`, what is built in a box after the words under, in their flow.
 fn wolf_run(
   stacked : Bool,
   top : (view::View) -> Unit,
@@ -50,6 +51,7 @@ fn wolf_run(
   frames? : Int,
   late? : Bool,
   each? : (Int) -> Unit,
+  flow? : (view::View) -> Unit,
 ) -> WolfRun {
   let nav_on = nav.unwrap_or(false)
   let late = late.unwrap_or(false)
@@ -62,6 +64,10 @@ fn wolf_run(
         stage.box(fn(under : view::View) {
           under.width(300.0).height(40.0).words("UnderWords UnderWords UnderWords UnderWords") |> ignore
         }) |> ignore
+        match flow {
+          Some(f) => stage.box(fn(row : view::View) { f(row) }) |> ignore
+          Option::None => ()
+        }
         if !stacked {
           stage.box(fn(over : view::View) {
             over.over(true).width(300.0).height(40.0) |> ignore
@@ -194,16 +200,16 @@ test "words over layer fade: a ground under the start of the words only leaves t
 }
 
 ///|
-test "words over layer fade: a node's own opacity fading, with a blur's layer or none, is no group fading" {
+test "words over layer fade: a node's own opacity fading over its own ground, with a blur's layer or none, fades as one" {
   if test_at_a_rate() {
     return
   }
-  wolf_fails(
-    wolf_run(true, fn(v : view::View) {
-      v.alpha(wolf_way(v, 0.7, 0.15)).ground(0xFFFFFFFFL).words("OverWords OverWords OverWords OverWords") |> ignore
-    }),
-    "alpha alone",
-  )
+  // (its ground and its words at one opacity going in or out: words_over_holder_fading)
+  let alone = wolf_run(true, fn(v : view::View) {
+    v.alpha(wolf_way(v, 0.7, 0.15)).ground(0xFFFFFFFFL).words("OverWords OverWords OverWords OverWords") |> ignore
+  })
+  let said = alone.said.unwrap_or("")
+  wolf_check(alone.said is None, "alpha alone: \{said}")
   let blurred = wolf_run(true, fn(v : view::View) {
     v.blur(2.0).alpha(wolf_way(v, 0.6, 0.3)).ground(0xFFFFFFFFL) |> ignore
     v.box(fn(w : view::View) {
@@ -211,7 +217,8 @@ test "words over layer fade: a node's own opacity fading, with a blur's layer or
     }) |> ignore
   })
   wolf_check(blurred.layered >= 1, "a blur takes a GPU layer while it moves, got \{blurred.layered}")
-  wolf_fails(blurred, "a blur's layer at the node's own alpha")
+  let said = blurred.said.unwrap_or("")
+  wolf_check(blurred.said is None, "a blur's layer at the node's own alpha: \{said}")
 }
 
 ///|
@@ -255,14 +262,6 @@ test "words over layer fade: a group opacity held still while something else mov
     }, nav=true),
     "group_alpha bound to a signal held at 0.4 while pages are pushed",
   )
-}
-
-///|
-test "words over layer fade: a solid layer fading within the same layer of the stack is words over words" {
-  if test_at_a_rate() {
-    return
-  }
-  wolf_fails(wolf_run(false, wolf_layer(0.7, 0.15, 0xFFFFFFFFL)), "the same layer of the stack")
 }
 
 ///|
