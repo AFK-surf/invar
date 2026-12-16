@@ -1,5 +1,5 @@
 // Run-wide tester switches for frame rate, motion and corners, given when the tests are built:
-// `pionc test -D MBUI_TEST_FPS=120 packages/ui` (or `invar test ... -D ...`). Not read from the process environment:
+// `pionc test -D INVAR_TEST_FPS=120 packages/ui` (or `invar test ... -D ...`). Not read from the process environment:
 // what a test does then follows from its build alone, the same on every platform (a test reading the environment
 // would be one whose result can differ by machine). Only this package's cache keys carry the values, and only these
 // private lets read them, so a run with a define rebuilds `ui` and relinks what depends on it.
@@ -8,13 +8,38 @@ import "codec"
 import "halt"
 import "utf16"
 
-let test_fps_defined : Option[String] = build_define("MBUI_TEST_FPS")
+// Each switch also under its old name (`-D MBUI_TEST_FPS=120`), where its own is not given: what builds the tests may
+// still say that one. TODO(remove after 2026-12-24): the old names, once what builds the tests says the new ones.
+let test_fps_new : Option[String] = build_define("INVAR_TEST_FPS")
 
-let test_motion_defined : Option[String] = build_define("MBUI_TEST_MOTION")
+let test_fps_old : Option[String] = build_define("MBUI_TEST_FPS")
 
-let test_bars_defined : Option[String] = build_define("MBUI_TEST_BARS")
+let test_motion_new : Option[String] = build_define("INVAR_TEST_MOTION")
 
-let corners_look_defined : Option[String] = build_define("MBUI_CORNERS_LOOK")
+let test_motion_old : Option[String] = build_define("MBUI_TEST_MOTION")
+
+let test_bars_new : Option[String] = build_define("INVAR_TEST_BARS")
+
+let test_bars_old : Option[String] = build_define("MBUI_TEST_BARS")
+
+let corners_look_new : Option[String] = build_define("INVAR_CORNERS_LOOK")
+
+let corners_look_old : Option[String] = build_define("MBUI_CORNERS_LOOK")
+
+let test_fps_defined : Option[String] = define_or_old(test_fps_new, test_fps_old)
+
+let test_motion_defined : Option[String] = define_or_old(test_motion_new, test_motion_old)
+
+let test_bars_defined : Option[String] = define_or_old(test_bars_new, test_bars_old)
+
+let corners_look_defined : Option[String] = define_or_old(corners_look_new, corners_look_old)
+
+fn define_or_old(given : Option[String], old : Option[String]) -> Option[String] {
+  match given {
+    Some(_) => given
+    None => old
+  }
+}
 
 fn parse_fps_between(fps : String) -> Double {
   match codec::parse_json(fps) {
@@ -31,8 +56,8 @@ fn parse_fps_between(fps : String) -> Double {
 
 ///|
 /// How far apart the frames run_for draws on its way are (ms), or 0, none (run_for goes straight to its end, the
-/// default): MBUI_TEST_FPS (frames a second) that rate's, a run of the tests at a frame rate, which must come out the
-/// same (`-D MBUI_TEST_FPS=<n>`; scripts/fps_check.sh runs the rates).
+/// default): INVAR_TEST_FPS (frames a second) that rate's, a run of the tests at a frame rate, which must come out the
+/// same (`-D INVAR_TEST_FPS=<n>`; scripts/fps_check.sh runs the rates).
 fn test_frames_between() -> Double {
   let fps = test_fps_defined.unwrap_or("")
   parse_fps_between(fps)
@@ -58,7 +83,7 @@ fn judge_motion_mode(mode : String, loc : String) -> MotionJudged {
 
 ///|
 /// Whether a run at a frame rate judges how what moves goes frame to frame on its frames on run_for's way too
-/// (Tester::judges_motion), not only the results: MBUI_TEST_MOTION `judge` (a fault fails its test, as on the default
+/// (Tester::judges_motion), not only the results: INVAR_TEST_MOTION `judge` (a fault fails its test, as on the default
 /// run's frames) or `count` (each said, `MOTION …`, none failing). `count` counts only the Testers made in the files
 /// still counted (`motion_counted`) and judges the rest (callers must pass `loc="file:line:col"` explicitly; an
 /// omitted empty `loc` fails closed to `Judge`).
@@ -73,7 +98,7 @@ fn is_corners_looked_env(v : String) -> Bool {
 
 ///|
 /// Whether a Tester looks at each frame's corners worked out with what is kept (`tester_corners.pion`):
-/// `-D MBUI_CORNERS_LOOK=0` disables it; otherwise (the default) it is enabled.
+/// `-D INVAR_CORNERS_LOOK=0` disables it; otherwise (the default) it is enabled.
 fn test_corners_looked() -> Bool {
   is_corners_looked_env(corners_look_defined.unwrap_or(""))
 }
@@ -84,7 +109,7 @@ fn is_motion_run_env(motion : String, bars : String) -> Bool {
 
 ///|
 /// Whether this run reports each file's bars and what was found under them: one that counts or judges how what moves
-/// goes (`MBUI_TEST_MOTION` non-empty), or one at the default rate told to (`MBUI_TEST_BARS=1`).
+/// goes (`INVAR_TEST_MOTION` non-empty), or one at the default rate told to (`INVAR_TEST_BARS=1`).
 fn motion_runs() -> Bool {
   if motion_run_said.v < 0 {
     let motion = test_motion_defined.unwrap_or("")

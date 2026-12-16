@@ -718,7 +718,7 @@ fn sideways_up(c : Ctx, id : Int, vx : Double, vy : Double) -> Unit {
         st.told()
         c.moving(st.mover, st.as_moving(), what="a fling of a box scrolled inside a list")
       }
-      // in the motion log (MBUI_MOTION_LOG=1) as let go: where it is, how far it can go
+      // in the motion log (INVAR_MOTION_LOG=1) as let go: where it is, how far it can go
       if sideways_logging() {
         h_log("MOTION \{h_now().to_string()} scrolled/\{if st.vertical { "down" } else { "across" }} at=\{st.x.to_string()} max=\{st.max.to_string()}")
       }
@@ -767,7 +767,7 @@ fn sideways_wheel_moves(id : Int, dx : Double, dy : Double) -> Bool {
 ///|
 fn sideways_logging() -> Bool {
   if sideways_log.v < 0 {
-    sideways_log.v = (if hostapi::env("MBUI_MOTION_LOG") == "1" { 1 } else { 0 })
+    sideways_log.v = (if hostapi::env("INVAR_MOTION_LOG") == "1" { 1 } else { 0 })
   }
   sideways_log.v == 1
 }

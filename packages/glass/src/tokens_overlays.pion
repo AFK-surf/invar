@@ -140,7 +140,7 @@ pub fn liquid_capsule_glass(solid? : Int64) -> paint::Glass {
 ///|
 /// Progressive blur soft scroll-edge backdrop (iOS 26 `UIScrollEdgeEffect.soft`): progressive variable blur
 /// across the host node's `View::fades` band (`blur=8.5`, `progressive=true`),
-/// degrading to a solid `bg` alpha fade under `MBUI_GLASS=solid`.
+/// degrading to a solid `bg` alpha fade under `INVAR_GLASS=solid`.
 ///
 /// When `pure=true`, retained as a library-level zero-tint pure progressive blur API (`tint=clear`, `saturation=1.0`)
 /// for callers that want backdrop blur without any page-ground tint.
@@ -166,7 +166,7 @@ pub fn liquid_scroll_edge_glass(bg? : Int64, pure? : Bool) -> paint::Glass {
 }
 
 ///|
-/// 1pt hairline border used when `MBUI_GLASS=solid` degrades a floating glass overlay to opaque solid.
+/// 1pt hairline border used when `INVAR_GLASS=solid` degrades a floating glass overlay to opaque solid.
 pub fn liquid_overlay_solid_edge() -> (Double, Int64) {
   if is_dark() { (1.0, 0xFFFFFF24L) } else { (1.0, 0x00000018L) }
 }

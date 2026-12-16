@@ -816,6 +816,9 @@ PY
   # and the repository itself clean (0 errors, 0 warnings)
   python3 -B "$ROOT/scripts/test_audit_downstream.py"
   echo "OK: downstream app red lines E019-E022 + allowlist ratchet"
+  # 3h. INVAR_E025: the retired framework's name only where scripts/retired-name-allowlist.json says why
+  python3 -B "$ROOT/scripts/test_retired_name_audit.py"
+  echo "OK: retired-name guard E025 + its allowlist"
 ) > "$TMP/log_s1_3.txt" 2>&1 &
 PID_S1_3=$!
 
@@ -881,7 +884,7 @@ loader = importlib.machinery.SourceFileLoader('invar_cli_filter', sys.argv[1])
 spec = importlib.util.spec_from_loader('invar_cli_filter', loader)
 mod = importlib.util.module_from_spec(spec)
 loader.exec_module(mod)
-err = 'mbui: program rect made on the GL thread in 1.0 ms\\npion panic at film/src/y_test.pion:12: another package failed\\npion panic at lg_shots/src/x_test.pion:57: the sentinel failed\\nmbui: program ui made'
+err = 'invar: program rect made on the GL thread in 1.0 ms\\npion panic at film/src/y_test.pion:12: another package failed\\npion panic at lg_shots/src/x_test.pion:57: the sentinel failed\\ninvar: program ui made'
 got = mod._filter_stderr_for_pkg(err, os.path.join(mod.INVAR_ROOT, 'packages', 'lg_shots'), 'packages/lg_shots', pname='lg_shots')
 assert got == 'pion panic at lg_shots/src/x_test.pion:57: the sentinel failed', f'panic line not kept: {got!r}'
 print('OK: workspace test stderr keeps a package panic named by its manifest name')
@@ -993,13 +996,13 @@ fi
 printf -- '--only-pkg --jobs\n'
 EOF
   chmod +x "$TMP/fake_pionc.sh"
-  DEF_PKG_JSON="$(PIONC="$TMP/fake_pionc.sh" FAKE_PIONC_ARGS_FILE="$TMP/fake_pionc_pkg_args.txt" "$INVAR" test --pkg damage -D MBUI_TEST_MOTION=count -D MBUI_TEST_FPS=120 --json)"
+  DEF_PKG_JSON="$(PIONC="$TMP/fake_pionc.sh" FAKE_PIONC_ARGS_FILE="$TMP/fake_pionc_pkg_args.txt" "$INVAR" test --pkg damage -D INVAR_TEST_MOTION=count -D INVAR_TEST_FPS=120 --json)"
   assert_py "
 import json, sys
 d = json.loads(sys.argv[1])
 args = open(sys.argv[2]).read().strip()
 assert d['ok'] is True, f'fake pionc --pkg -D failed: {d}'
-assert '-D MBUI_TEST_MOTION=count' in args and '-D MBUI_TEST_FPS=120' in args, f'-D not forwarded in --pkg path: {args!r}'
+assert '-D INVAR_TEST_MOTION=count' in args and '-D INVAR_TEST_FPS=120' in args, f'-D not forwarded in --pkg path: {args!r}'
 print('OK: invar test --pkg forwards -D defines')
 " "$DEF_PKG_JSON" "$TMP/fake_pionc_pkg_args.txt"
   # --exclude keeps the one workspace call and names the left-out packages by manifest name (CI's two-stage ws-test).
@@ -1282,7 +1285,7 @@ with tempfile.TemporaryDirectory() as td:
     assert not os.path.exists(stale_tmp), 'stale >1h temp file must be pruned'
     assert os.path.isfile(fresh_tmp), 'fresh in-flight temp file must not be pruned'
     # _filter_stderr_for_pkg preserves an early panic buried behind >4 KB of GL shader noise & ui warnings
-    noise = '\n'.join([f'mbui: program ui_{i} made on the GL thread in 12.3 ms' for i in range(120)])
+    noise = '\n'.join([f'invar: program ui_{i} made on the GL thread in 12.3 ms' for i in range(120)])
     warn = 'warning: test ui::foo failed in shared batch after 4 prior test(s) but passed in isolation (+6ms)'
     fake_err = 'panic: droplet_ring_clip_film_test: decoded PNG failed\n' + noise + '\n' + warn
     filtered = mod._filter_stderr_for_pkg(fake_err, '/repo/packages/lg_shots', 'lg_shots', pname='lg_shots', fail_names=['film: droplet'])
@@ -2118,23 +2121,23 @@ with open(mock, "w") as f:
     f.write(r'''#!/usr/bin/env python3
 import os, struct, sys, zlib
 log = os.environ["MOCK_SHOT_LOG"]
-only = os.environ.get("MBUI_LG_ONLY", "")
+only = os.environ.get("INVAR_LG_ONLY", "")
 with open(log, "a") as f:
-    f.write("%s|%s|%s\n" % ("list" if os.environ.get("MBUI_LG_LIST") else "run", only, os.environ.get("MBUI_LG_SCALE", "")))
-if os.environ.get("MBUI_LG_LIST"):
+    f.write("%s|%s|%s\n" % ("list" if os.environ.get("INVAR_LG_LIST") else "run", only, os.environ.get("INVAR_LG_SCALE", "")))
+if os.environ.get("INVAR_LG_LIST"):
     print("shots presets: alpha, beta-film, gamma")
     sys.exit(0)
 if only == os.environ.get("MOCK_SHOT_FAIL"):
-    print("shots: %s/%s.png failed" % (os.environ["MBUI_LG_OUT"], only))
+    print("shots: %s/%s.png failed" % (os.environ["INVAR_LG_OUT"], only))
     sys.exit(1)
-scale = int(float(os.environ.get("MBUI_LG_SCALE") or "2"))
+scale = int(float(os.environ.get("INVAR_LG_SCALE") or "2"))
 def png(path, w, h):
     raw = b"".join(b"\x00" + b"\x00\x00\x00\xff" * w for _ in range(h))
     def chunk(t, d):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
     with open(path, "wb") as f:
         f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
-out = os.environ["MBUI_LG_OUT"]
+out = os.environ["INVAR_LG_OUT"]
 for mode in ("light", "dark"):
     png(os.path.join(out, "%s-%s.png" % (only, mode)), 4 * scale, 3 * scale)
 if only == "beta-film":

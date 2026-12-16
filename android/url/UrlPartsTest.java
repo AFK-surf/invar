@@ -95,27 +95,27 @@ public final class UrlPartsTest {
             expect("settings refused: " + bad, BrowserSettings.parse(bad), null);
         // a page's or a site's link left by: told only with a scheme, no control character, none of the page's own
         for (String fine : new String[] {"https://example.com/x?y#z", "HTTP://EXAMPLE.COM/", "mailto:a@example.com", "tel:+15550100",
-                "myapp://return?code=1", "https://page.mbui.invalid.evil.example/"})
-            expect("leave ok " + fine, UrlParts.leaveOk(fine, "https://page.mbui.invalid"), true);
+                "myapp://return?code=1", "https://page.demo.invalid.evil.example/"})
+            expect("leave ok " + fine, UrlParts.leaveOk(fine, "https://page.demo.invalid"), true);
         for (String refused : new String[] {null, "", "file:///etc/passwd", "FILE:///etc/passwd", "File:/x", "javascript:alert(1)",
                 "JavaScript:alert(1)", "data:text/html,x", "DATA:,x", "blob:https://example.com/1", "about:blank", "ABOUT:srcdoc",
                 "no scheme", "//example.com/", ":x", "1http://x/", "ht tp://x/", "https://exa\nmple.com/",
                 "https://example.com/\u0000", "https://example.com/\u007f", "https://example.com/\t",
-                "https://page.mbui.invalid", "https://page.mbui.invalid/", "HTTPS://PAGE.MBUI.INVALID/x?y", "https://page.mbui.invalid?q",
-                "https://page.mbui.invalid#f", "https://page.mbui.invalid:443/",
-                "http://page.mbui.invalid/", "https://user@page.mbui.invalid/", "https://u:p@page.mbui.invalid:8443/x",
-                "https://page.mbui.invalid./", "https://page.mbui.invalid\\path", "HTTPS://Page.Mbui.Invalid",
-                "http://PAGE.mbui.invalid.:80", "https:page.mbui.invalid", "https://ex%41mple.com/", "https://[::1/",
+                "https://page.demo.invalid", "https://page.demo.invalid/", "HTTPS://PAGE.DEMO.INVALID/x?y", "https://page.demo.invalid?q",
+                "https://page.demo.invalid#f", "https://page.demo.invalid:443/",
+                "http://page.demo.invalid/", "https://user@page.demo.invalid/", "https://u:p@page.demo.invalid:8443/x",
+                "https://page.demo.invalid./", "https://page.demo.invalid\\path", "HTTPS://Page.Demo.Invalid",
+                "http://PAGE.demo.invalid.:80", "https:page.demo.invalid", "https://ex%41mple.com/", "https://[::1/",
                 "\u212Aa:x", "h\u212A://x/"})
-            expect("leave refused " + refused, UrlParts.leaveOk(refused, "https://page.mbui.invalid"), false);
-        expect("leave own scheme", UrlParts.leaveOk("mbui-preview://svc/x", "mbui-preview:"), false);
-        expect("leave own scheme any case", UrlParts.leaveOk("MBUI-Preview://other/", "mbui-preview:"), false);
-        expect("leave another scheme", UrlParts.leaveOk("mbui-previewx://svc/", "mbui-preview:"), true);
-        expect("leave https beside a scheme", UrlParts.leaveOk("https://page.mbui.invalid/", "mbui-preview:"), true);
-        expect("leave ipv6", UrlParts.leaveOk("https://[::1]/", "https://page.mbui.invalid"), true);
-        expect("leave ipv4", UrlParts.leaveOk("https://10.0.0.1:8/", "https://page.mbui.invalid"), true);
-        expect("leave app scheme of its host", UrlParts.leaveOk("myapp://page.mbui.invalid/", "https://page.mbui.invalid"), true);
-        expect("leave no own", UrlParts.leaveOk("https://page.mbui.invalid/", null), true);
+            expect("leave refused " + refused, UrlParts.leaveOk(refused, "https://page.demo.invalid"), false);
+        expect("leave own scheme", UrlParts.leaveOk("demo-preview://svc/x", "demo-preview:"), false);
+        expect("leave own scheme any case", UrlParts.leaveOk("DEMO-Preview://other/", "demo-preview:"), false);
+        expect("leave another scheme", UrlParts.leaveOk("demo-previewx://svc/", "demo-preview:"), true);
+        expect("leave https beside a scheme", UrlParts.leaveOk("https://page.demo.invalid/", "demo-preview:"), true);
+        expect("leave ipv6", UrlParts.leaveOk("https://[::1]/", "https://page.demo.invalid"), true);
+        expect("leave ipv4", UrlParts.leaveOk("https://10.0.0.1:8/", "https://page.demo.invalid"), true);
+        expect("leave app scheme of its host", UrlParts.leaveOk("myapp://page.demo.invalid/", "https://page.demo.invalid"), true);
+        expect("leave no own", UrlParts.leaveOk("https://page.demo.invalid/", null), true);
         if (failures > 0) {
             System.err.println("UrlPartsTest: " + failures + " failed");
             System.exit(1);

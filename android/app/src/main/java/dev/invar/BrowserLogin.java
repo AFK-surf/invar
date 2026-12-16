@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * A sign-in in the browser that comes back to this app (mbui/hostapi {@code browser_login}, src/hostapi/browser_login.mbt),
+ * A sign-in in the browser that comes back to this app (packages/hostapi {@code browser_login}, src/hostapi/browser_login.mbt),
  * Android's twin of src/host/apple_browser_login.m, on the {@link Loopback} listener: the way command-line tools sign
  * in (OAuth's loopback redirect, RFC 8252 §7.3). Listen on 127.0.0.1 at a port the system picks, let the app make its
  * login page with http://127.0.0.1:&lt;port&gt;&lt;path&gt; as where to come back, open it in a Custom Tab (the browser's,

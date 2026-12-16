@@ -831,17 +831,17 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
 
 ///|
 /// How much of the window the frame presented last drew again (1 all of it, 0 none), for the probe (app.pion).
-// kept across runs: the probe's (MBUI_PROBE), set by each frame presented before it is read
+// kept across runs: the probe's (INVAR_PROBE), set by each frame presented before it is read
 // moved to 00_init_order.pion: presented_share
 
 ///|
 /// How long working out the part took, for the probe.
-// kept across runs: the probe's (MBUI_PROBE), set by each frame presented before it is read
+// kept across runs: the probe's (INVAR_PROBE), set by each frame presented before it is read
 // moved to 00_init_order.pion: presented_ms
 
 ///|
 fn h_reduce_transparency() -> Bool {
-  hostapi::reduce_transparency() || h_env("MBUI_GLASS") == "solid"
+  hostapi::reduce_transparency() || h_env("INVAR_GLASS") == "solid"
 }
 
 ///|
@@ -855,9 +855,9 @@ fn h_glass_solid() -> Bool {
 }
 
 ///|
-/// Whether the system asks for more contrast (MBUI_CONTRAST=more stands in for it in a picture or a film).
+/// Whether the system asks for more contrast (INVAR_CONTRAST=more stands in for it in a picture or a film).
 fn h_increase_contrast() -> Bool {
-  hostapi::increase_contrast() || h_env("MBUI_CONTRAST") == "more"
+  hostapi::increase_contrast() || h_env("INVAR_CONTRAST") == "more"
 }
 
 ///|

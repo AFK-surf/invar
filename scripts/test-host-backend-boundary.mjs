@@ -623,10 +623,10 @@ test('unified H.present routes H.refFrame readback, H.renderInfo, and H.drive(10
   assert.equal(H.drive(11), true);
 });
 
-test('?MBUI_WEB_BACKEND=webgl2 keeps synchronous setupGL and makes 0 navigator.gpu.requestAdapter calls', () => {
+test('?INVAR_WEB_BACKEND=webgl2 keeps synchronous setupGL and makes 0 navigator.gpu.requestAdapter calls', () => {
   let gpuProbeCalls = 0;
   const env = createHostEnv({
-    search: '?MBUI_WEB_BACKEND=webgl2',
+    search: '?INVAR_WEB_BACKEND=webgl2',
     navigatorExtra: {
       gpu: {
         requestAdapter() {
@@ -637,7 +637,7 @@ test('?MBUI_WEB_BACKEND=webgl2 keeps synchronous setupGL and makes 0 navigator.g
     },
   });
   const { H } = env;
-  assert.equal(H.env('MBUI_WEB_BACKEND'), 'webgl2');
+  assert.equal(H.env('INVAR_WEB_BACKEND'), 'webgl2');
   assert.equal(H.backendInfo().requested, 'webgl2');
   assert.equal(gpuProbeCalls, 0);
 
@@ -799,7 +799,7 @@ test('hb.enter() blocks WASM re-entry inside invar:fatal listener and after asyn
 
     // 2. After async WebGPU -> WebGL2 fallback failure (requestAdapter returns null, WebGL2 null)
     const env2 = createHostEnv({
-      search: '?MBUI_WEB_BACKEND=webgpu',
+      search: '?INVAR_WEB_BACKEND=webgpu',
       nullMainGl: true,
       navigatorExtra: { gpu: { requestAdapter: () => Promise.resolve(null) } },
     });

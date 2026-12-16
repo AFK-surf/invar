@@ -92,35 +92,35 @@ static void download_targets(void) {
 
 // What a page's or a site's host tells the app's `leave` (mb_url_leave_ok; Android's UrlParts.leaveOk the same).
 static void leave_rule(void) {
-  const char *page = "https://page.mbui.invalid";
+  const char *page = "https://page.demo.invalid";
   const char *fine[] = {"https://example.com/x?y#z", "HTTP://EXAMPLE.COM/", "mailto:a@example.com", "tel:+15550100",
-                        "myapp://return?code=1", "https://page.mbui.invalid.evil.example/"};
+                        "myapp://return?code=1", "https://page.demo.invalid.evil.example/"};
   for (size_t i = 0; i < sizeof fine / sizeof *fine; i++) CHECK(mb_url_leave_ok(fine[i], page));
   const char *refused[] = {"", "file:///etc/passwd", "FILE:///etc/passwd", "File:/x", "javascript:alert(1)",
                            "JavaScript:alert(1)", "data:text/html,x", "DATA:,x", "blob:https://example.com/1",
                            "about:blank", "ABOUT:srcdoc", "no scheme", "//example.com/", ":x", "1http://x/",
                            "ht tp://x/", "https://exa\nmple.com/", "https://example.com/\x7f",
-                           "https://example.com/\t", "https://example.com/\x01", "https://page.mbui.invalid",
-                           "https://page.mbui.invalid/", "HTTPS://PAGE.MBUI.INVALID/x?y", "https://page.mbui.invalid?q",
-                           "https://page.mbui.invalid#f", "https://page.mbui.invalid:443/",
+                           "https://example.com/\t", "https://example.com/\x01", "https://page.demo.invalid",
+                           "https://page.demo.invalid/", "HTTPS://PAGE.DEMO.INVALID/x?y", "https://page.demo.invalid?q",
+                           "https://page.demo.invalid#f", "https://page.demo.invalid:443/",
                            // (its host however written: http, a user, a final dot, a backslash, any case, a port)
-                           "http://page.mbui.invalid/", "https://user@page.mbui.invalid/",
-                           "https://u:p@page.mbui.invalid:8443/x", "https://page.mbui.invalid./",
-                           "https://page.mbui.invalid\\path", "HTTPS://Page.Mbui.Invalid", "http://PAGE.mbui.invalid.:80",
+                           "http://page.demo.invalid/", "https://user@page.demo.invalid/",
+                           "https://u:p@page.demo.invalid:8443/x", "https://page.demo.invalid./",
+                           "https://page.demo.invalid\\path", "HTTPS://Page.Demo.Invalid", "http://PAGE.demo.invalid.:80",
                            // (an http(s) address whose host cannot be read: fail-closed)
-                           "https:page.mbui.invalid", "https://ex%41mple.com/", "https://[::1/",
+                           "https:page.demo.invalid", "https://ex%41mple.com/", "https://[::1/",
                            // (no ASCII letter in its scheme: a Kelvin sign is none)
                            "\xe2\x84\xaa" "a:x", "h\xe2\x84\xaa" "://x/"};
   for (size_t i = 0; i < sizeof refused / sizeof *refused; i++) CHECK(!mb_url_leave_ok(refused[i], page));
   CHECK(!mb_url_leave_ok(NULL, NULL));
   // a site's own scheme: none of its addresses, any host, any case
-  CHECK(!mb_url_leave_ok("mbui-preview://svc/x", "mbui-preview:"));
-  CHECK(!mb_url_leave_ok("MBUI-Preview://other/", "mbui-preview:"));
-  CHECK(mb_url_leave_ok("mbui-previewx://svc/", "mbui-preview:"));
-  CHECK(mb_url_leave_ok("https://page.mbui.invalid/", "mbui-preview:"));
-  CHECK(mb_url_leave_ok("https://[::1]/", "https://page.mbui.invalid") && mb_url_leave_ok("https://10.0.0.1:8/", "https://page.mbui.invalid"));
-  CHECK(mb_url_leave_ok("myapp://page.mbui.invalid/", "https://page.mbui.invalid"));
-  CHECK(mb_url_leave_ok("https://page.mbui.invalid/", NULL) && mb_url_leave_ok("https://page.mbui.invalid/", ""));
+  CHECK(!mb_url_leave_ok("demo-preview://svc/x", "demo-preview:"));
+  CHECK(!mb_url_leave_ok("DEMO-Preview://other/", "demo-preview:"));
+  CHECK(mb_url_leave_ok("demo-previewx://svc/", "demo-preview:"));
+  CHECK(mb_url_leave_ok("https://page.demo.invalid/", "demo-preview:"));
+  CHECK(mb_url_leave_ok("https://[::1]/", "https://page.demo.invalid") && mb_url_leave_ok("https://10.0.0.1:8/", "https://page.demo.invalid"));
+  CHECK(mb_url_leave_ok("myapp://page.demo.invalid/", "https://page.demo.invalid"));
+  CHECK(mb_url_leave_ok("https://page.demo.invalid/", NULL) && mb_url_leave_ok("https://page.demo.invalid/", ""));
 }
 
 int main(void) {
@@ -739,7 +739,7 @@ int main(void) {
     // none asked for: the web view ready goes at once, once
     CHECK(mb_bridge_gate_arm(&g) == MB_GATE_GO && g.fired);
     CHECK(mb_bridge_gate_arm(&g) == MB_GATE_WAIT && mb_bridge_gate_done(&g, 1) == MB_GATE_WAIT);
-    // two asked for (mbuiHost, the preload), answered after the web view is ready: nothing till both are in
+    // two asked for (invarHost, the preload), answered after the web view is ready: nothing till both are in
     int queue[2] = {1, 1}, navigations = 0, failures = 0;
     mb_bridge_gate h = {0, 0, 0, 0};
     mb_bridge_gate_add(&h);
@@ -791,7 +791,7 @@ int main(void) {
     // (none pending, ready: a handler refused then still stops it)
     mb_bridge_gate h = {0, 0, 0, 0};
     CHECK(mb_bridge_gate_fail(&h) == MB_GATE_WAIT && mb_bridge_gate_arm(&h) == MB_GATE_FAIL);
-    // (mbuiHost's script answered, the preload asked for only then: no navigation between the two)
+    // (invarHost's script answered, the preload asked for only then: no navigation between the two)
     mb_bridge_gate k = {0, 0, 0, 0};
     mb_bridge_gate_add(&k);
     mb_bridge_gate_add(&k);

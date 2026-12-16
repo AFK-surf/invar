@@ -4,7 +4,7 @@ import "collections"
 import "utf16"
 import "view"
 
-// Scripted runs over the app's own screen (MBUI_DRIVE, or MBUI_DRIVE_B64 as base64): a script of steps, one a line,
+// Scripted runs over the app's own screen (INVAR_DRIVE, or INVAR_DRIVE_B64 as base64): a script of steps, one a line,
 // run frame by frame on any host, finding what to tap by its words on screen and waiting on what should come there,
 // for end-to-end runs against a live backend (scripts/e2e-local.sh, e2e/flows). Input goes the way the system sends
 // it where the host has that way (@hostapi.drive: on macOS the input method's calls and Cmd+V, on Android the view's
@@ -80,7 +80,7 @@ import "view"
 //   backswipe DX [MS] [right] [off]  the system's back gesture (Android's predictive back) from the left edge (right:
 //                               the right's), DX across over MS (300 by default), a step a frame, then gone through
 //                               (off: called off)
-//   shot NAME                   the window's picture, as the frame just drawn, as $MBUI_SHOT_DIR/NAME.png (where the host cannot,
+//   shot NAME                   the window's picture, as the frame just drawn, as $INVAR_SHOT_DIR/NAME.png (where the host cannot,
 //                               "SHOT NAME" is logged and the run waits 1.5 s for whoever takes it: adb's screencap)
 //   noticed TEXT                one of the app's notifications (the system's, @hostapi.notice_show) holds TEXT in its
 //                               title or words, within the timeout       nonotice TEXT   none does
@@ -106,7 +106,7 @@ import "view"
 //                               the step that acted ahead of the line is as good), each line an answer of its own.
 //                               What is counted is the core's answers as they come, whether the app reads them or
 //                               not: where the app's conversation with its core is kept (drive_heard, its
-//                               MBUI_CORE_TRACE), each answer heard there; else each wait on the core that ended
+//                               INVAR_CORE_TRACE), each answer heard there; else each wait on the core that ended
 //                               (one whose answer nobody reads is awaited by nothing, so not counted there)
 //   decoded SRC                 a picture whose source ends with SRC (e2e-photo.jpg; a PDF's page: "PDF") or
 //                               begins with it (a prefix: a gallery's content://media/) decoded, from its address or
@@ -127,7 +127,7 @@ import "view"
 //   typedone X                  the words the runner found doing X (`ok WORDS`: a code another device shows) typed, as
 //                               `type` types its own, once it has done X
 //   done X                      the run's runner (the app's run.sh: what `log do: X` asked of it) has done X: its
-//                               file X come in the directory the run names (MBUI_DONE_DIR, else $MBUI_SHOT_DIR/done),
+//                               file X come in the directory the run names (INVAR_DONE_DIR, else $INVAR_SHOT_DIR/done),
 //                               the host told of it by its system (src/host/done_watch.h: macOS, Android, Windows);
 //                               its words "ok" (or none): done; else what went wrong, and the run fails saying it.
 //                               Where the host watches no such directory (a Tester's, the web's, iOS's), it fails
@@ -211,7 +211,7 @@ pub fn Ctx::say(self : Ctx, what : String) -> Unit {
 }
 
 ///|
-/// Opts a hosted app into `MBUI_DRIVE` / `MBUI_DRIVE_B64` scripted runs.
+/// Opts a hosted app into `INVAR_DRIVE` / `INVAR_DRIVE_B64` scripted runs.
 /// Call before `ui::run` in test harnesses or binaries that support scripted driving;
 /// apps that never call `enable_drive()` or `Tester` let the linker dead-strip the
 /// drive script runner and UI craft audit suites.
@@ -223,10 +223,10 @@ pub fn enable_drive() -> Unit {
 ///|
 /// Reads the script from the environment, once, as the window opens.
 fn drive_init() -> Unit {
-  let script = hostapi::env_text("MBUI_DRIVE")
+  let script = hostapi::env_text("INVAR_DRIVE")
   if script != "" {
-    let dir = hostapi::env("MBUI_SHOT_DIR")
-    let done_dir = match hostapi::env("MBUI_DONE_DIR") {
+    let dir = hostapi::env("INVAR_SHOT_DIR")
+    let done_dir = match hostapi::env("INVAR_DONE_DIR") {
       "" => if dir == "" { "" } else { dir + "/done" }
       d => d
     }
@@ -249,7 +249,7 @@ pub enum StepMoment {
 // moved to 00_init_order.pion: steps_tracer
 
 ///|
-/// Each line of a scripted run's script (MBUI_DRIVE) given to `step` as written : as it
+/// Each line of a scripted run's script (INVAR_DRIVE) given to `step` as written : as it
 /// begins (Began), before anything of it is done, and, a line that acts, again as its input is handed over (Acted),
 /// in the frame its words are on screen: what a run keeps beside its other messages (its own clock added), for a
 /// replay to know when each step came and when its input did.
@@ -923,7 +923,7 @@ fn drive_end(code : Int) -> Unit {
   h_log(if code == 0 { "DRIVE PASS" } else { "DRIVE END \{code}" })
   driver.v = None
   drive_acting.v = false
-  if code == 0 && h_env("MBUI_DRIVE_KEEP_OPEN") == "1" {
+  if code == 0 && h_env("INVAR_DRIVE_KEEP_OPEN") == "1" {
     return
   }
   hostapi::exit(code)
@@ -1450,7 +1450,7 @@ fn drive_steps(c : Ctx) -> Unit {
       }
       "done" | "typedone" => {
         if !d.watching {
-          drive_fail(c, d, "the host watches no directory of the runner's (MBUI_DONE_DIR or MBUI_SHOT_DIR unset, or the host has " +
+          drive_fail(c, d, "the host watches no directory of the runner's (INVAR_DONE_DIR or INVAR_SHOT_DIR unset, or the host has " +
             "none: a Tester's, the web's, iOS's)")
           return
         }
@@ -2013,7 +2013,7 @@ fn drive_steps(c : Ctx) -> Unit {
 }
 
 ///|
-/// Runs `script` (as MBUI_DRIVE would) over the tester's view, a frame at each of the display's frames, until it ends
+/// Runs `script` (as INVAR_DRIVE would) over the tester's view, a frame at each of the display's frames, until it ends
 /// (or `max` frames), `each` told after each: what it logged.
 pub fn Tester::drive(self : Tester, script : String, max? : Int, each? : (Tester) -> Unit) -> Array[String] {
   let max = max.unwrap_or(3000)
@@ -2258,7 +2258,7 @@ fn first_words(c : Ctx, i : Int) -> String {
 }
 
 ///|
-/// Whether the app's conversation with its core is heard (drive_heard: it is kept, the app's MBUI_CORE_TRACE).
+/// Whether the app's conversation with its core is heard (drive_heard: it is kept, the app's INVAR_CORE_TRACE).
 // kept across runs: once heard, the conversation is kept for the whole process
 // moved to 00_init_order.pion: heard_on
 
@@ -2277,7 +2277,7 @@ fn first_words(c : Ctx, i : Int) -> String {
 /// A line of the app's conversation with its core as it is kept (src/core/trace.pion's `{"out":…}`, `{"in":…}`), told
 /// to a driven run where it is kept: a call going out, and the core's answer to it (`ok` or `error`) coming in, so
 /// `answered CALL` counts the core's answers as they come, whether the app reads them or not. Only where the
-/// conversation is kept already (the app's MBUI_CORE_TRACE, a scripted run's): nothing waits on it, nothing reads more.
+/// conversation is kept already (the app's INVAR_CORE_TRACE, a scripted run's): nothing waits on it, nothing reads more.
 pub fn drive_heard(line : String) -> Unit {
   heard_on.v = true
   let out = line.starts_with("{\"out\":")

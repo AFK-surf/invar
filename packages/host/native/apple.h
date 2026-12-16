@@ -100,7 +100,7 @@ int mb_render_snapshot(const char *path);
 // window `wid`'s last frame as a PNG, whichever window is being drawn now
 int mb_render_snap_win(int wid, const char *path);
 // bands above and under the app's view (points) filled with `ground` (0xRRGGBB) in what snapshots write: a phone's
-// system bars round a scripted run's window (mac_app.m MBUI_SAFE)
+// system bars round a scripted run's window (mac_app.m INVAR_SAFE)
 void mb_render_set_bands(double top, double bottom, uint32_t ground);
 // The glyphs' atlases, square, what goes where in them MoonBit's (hostapi's atlas.pion): the words' (a byte a texel, how
 // much of it the glyph covers: drawn in the text's colour; as many bytes as one RGBA atlas half as wide) and colour

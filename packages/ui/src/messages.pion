@@ -12,7 +12,7 @@ import "signals"
 // never on when the other thread answered. The first posted since a frame took the last asks for one frame; nothing
 // asks for frames to look for messages.
 //
-// Each one handed on is kept on the run's tape (MBUI_DRAW_LOG=1) as a MSG line, before the DRAWHASH line of the frame
+// Each one handed on is kept on the run's tape (INVAR_DRAW_LOG=1) as a MSG line, before the DRAWHASH line of the frame
 // that took it, and `Tester::replay_frames` posts it again there, for that frame to take:
 //
 //   MSG {"c":CHANNEL,"j":"JSON","b":"BASE64"}     ("b" only with bytes beside it)
@@ -94,7 +94,7 @@ pub fn on_messages_supersede(
 // moved to 00_init_order.pion: messages_handed
 
 ///|
-/// What a Tester keeps of its run, as a host's log keeps it with MBUI_DRAW_LOG=1 (Tester::start_tape): DRAWHASH,
+/// What a Tester keeps of its run, as a host's log keeps it with INVAR_DRAW_LOG=1 (Tester::start_tape): DRAWHASH,
 /// INPUT and MSG lines. None: nothing kept.
 // moved to 00_init_order.pion: tape
 
@@ -810,7 +810,7 @@ fn frame_ended_outside() -> Unit {
 }
 
 ///|
-/// Whether the run's tape is being kept: on a real host's log (MBUI_DRAW_LOG), or a Tester's (Tester::start_tape).
+/// Whether the run's tape is being kept: on a real host's log (INVAR_DRAW_LOG), or a Tester's (Tester::start_tape).
 fn taping() -> Bool {
   draw_logging() || tape.v is Some(_)
 }
@@ -2145,7 +2145,7 @@ pub fn Ctx::messages_taken(self : Ctx) -> Int {
 }
 
 ///|
-/// The run from now on kept as a host's log keeps it with MBUI_DRAW_LOG=1 (`tape`): each frame's DRAWHASH line, the
+/// The run from now on kept as a host's log keeps it with INVAR_DRAW_LOG=1 (`tape`): each frame's DRAWHASH line, the
 /// INPUT lines of what came between, the MSG lines of what each took. `replay_frames` gives it again.
 pub fn Tester::start_tape(self : Tester) -> Unit {
   ignore(self)

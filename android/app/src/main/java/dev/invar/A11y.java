@@ -112,7 +112,7 @@ final class A11y extends AccessibilityNodeProvider {
         this.view = view;
     }
 
-    /** Cached screen-reader state (TalkBack / Braille / MBUI_A11Y=1); excludes generic accessibility utilities. */
+    /** Cached screen-reader state (TalkBack / Braille / INVAR_A11Y=1); excludes generic accessibility utilities. */
     static boolean isScreenReaderOn() {
         return screenReaderOn;
     }
@@ -122,9 +122,9 @@ final class A11y extends AccessibilityNodeProvider {
         return screenReaderOn;
     }
 
-    /** Computes whether an actual screen reader (spoken or braille feedback, touch exploration, or MBUI_A11Y=1) is on. */
+    /** Computes whether an actual screen reader (spoken or braille feedback, touch exploration, or INVAR_A11Y=1) is on. */
     static boolean computeScreenReaderOn(Context ctx) {
-        if ("1".equals(android.system.Os.getenv("MBUI_A11Y"))) return true;
+        if ("1".equals(Env.get("INVAR_A11Y"))) return true;
         if (ctx == null) return false;
         AccessibilityManager am = (AccessibilityManager) ctx.getSystemService(Context.ACCESSIBILITY_SERVICE);
         if (am == null || !am.isEnabled()) return false;

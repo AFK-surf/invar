@@ -655,7 +655,7 @@ EOF
     done < <(python3 scripts/fetch-android-compile-jars.py --print-jars --out "$HOME/.cache/invar/android-compile-jars")
     if [ "$EXTRA_COUNT" -eq 0 ]; then
       for jar in \
-        "$HOME/.cache/mbui-apk/aar"/*/classes.jar \
+        "$HOME/.cache/invar-apk/aar"/*/classes.jar \
         "$HOME/.gradle/caches/modules-2/files-2.1/androidx.annotation/annotation-jvm"/*/*/*.jar; do
         if [ -f "$jar" ]; then
           CP="$CP:$jar"
@@ -910,7 +910,7 @@ fi
 fi
 
 echo "==> [5/5] Brand hygiene gate"
-BAD_PATTERN='still\.fail|stillfail|ui\.monoid|\bmonoid\b|youdid\.wtf|dev\.mbui|libmbui|\.agents/skills/'
+BAD_PATTERN='still\.fail|stillfail|ui\.monoid|\bmonoid\b|youdid\.wtf|\.agents/skills/'
 if grep -rnEi "$BAD_PATTERN" \
   android/ \
   packages/host/native/android_host.c \

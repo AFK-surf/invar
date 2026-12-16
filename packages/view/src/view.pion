@@ -18267,7 +18267,7 @@ fn Tree::once_at_late(self : Tree, when : Double, at : Double) -> (Double, Doubl
 
 ///|
 /// How many timers were moved to their advance's moment since last asked (Tree::once_at_late), and the most any was
-/// behind (ms); both let go of as told (MBUI_FLIGHT_TRACE).
+/// behind (ms); both let go of as told (INVAR_FLIGHT_TRACE).
 pub fn timers_late_take() -> (Int, Double) {
   let r = (timers_late.v, timers_late_most.v)
   timers_late.v = 0

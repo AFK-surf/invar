@@ -164,7 +164,7 @@ public final class UrlLaunchQueueTest {
         expect("async error count", asyncErrors.get(), 1);
         for (String tn : workerThreads) {
             expect("ran off caller thread", !tn.equals(callerThread), true);
-            expect("worker thread name", tn, "mbui-url-launch");
+            expect("worker thread name", tn, "invar-url-launch");
         }
 
         // 4. 5-arg enqueue forwards onCustomTabLaunched callback to Ops.launch.

@@ -24,6 +24,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "contained.h"
+#include "invar_env.h"
 #include "bands.h"
 // the groups of instances the host keeps, drawn out as gl_present takes a frame
 #include "groups.h"
@@ -2758,7 +2759,7 @@ static GLint vlu_bd, vlu_prev, vlu_map, vlu_uvc, vlu_box, vlu_ink, vlu_param;
 static int fast_rect_enabled(void) {
   static int enabled = -1;
   if (enabled < 0) {
-    const char *e = getenv("MBUI_FAST_RECT");
+    const char *e = invar_getenv("INVAR_FAST_RECT");
     enabled = (e && e[0] == '0' && e[1] == '\0') ? 0 : 1;
   }
   return enabled;
@@ -3036,7 +3037,7 @@ int mb_render_take_gpu_error(void);
 static size_t fcap;
 static int fb_w, fb_h;
 static double cur_w, cur_h, cur_scale;
-// what is drawn into: the surface (0), or mbui-render's offscreen framebuffer (mb_render_init_offscreen)
+// what is drawn into: the surface (0), or an offscreen render's framebuffer (mb_render_init_offscreen)
 static GLuint target_fb;
 // The surface's own framebuffer (0) found complete at fb_w x fb_h: checked once a surface (glCheckFramebufferStatus is
 // a round trip to the driver, a stall frame after frame as a list scrolls), again as a host tells of a surface made,
@@ -12882,7 +12883,7 @@ static void draw_into(GLuint fb, int part) {
 }
 
 // ---------------------------------------------------------------------------
-// Without the surface (mbui-render, src/render: a frame drawn as on the surface, read back as a PNG): a framebuffer of
+// Without the surface (an offscreen render: a frame drawn as on the surface, read back as a PNG): a framebuffer of
 // its own the size the surface would be, drawn into.
 
 static GLuint off_tex, off_fb;
@@ -12924,7 +12925,7 @@ static int gl_offscreen(double w, double h, double scale) {
     gl_bind_fb(GL_FRAMEBUFFER, off_fb);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, off_tex, 0);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-      LOG("mbui-render: no framebuffer (%dx%d)", pw, ph);
+      LOG("offscreen render: no framebuffer (%dx%d)", pw, ph);
       gl_bind_fb(GL_FRAMEBUFFER, 0);
       glDeleteFramebuffers(1, &off_fb);
       glDeleteTextures(1, &off_tex);
@@ -12943,7 +12944,7 @@ static int gl_offscreen(double w, double h, double scale) {
 }
 
 // The offscreen framebuffer as its frames left it (not the last frame drawn again: what drawing only the parts that
-// differ made of it, mbui-render's MBUI_DL_FROM), as a PNG.
+// differ made of it, an offscreen render's INVAR_DL_FROM), as a PNG.
 static int gl_png(const char *path, GLuint fb);
 
 int mb_render_snapshot_drawn(const char *path) { return offscreen && target_fb ? gl_png(path, target_fb) : 0; }

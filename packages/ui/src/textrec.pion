@@ -8,7 +8,7 @@ import "utf16"
 // instance, with no window, no GPU and no font system. So a screen's frames are compared as data (frames.pion) on any
 // machine for each host, and only the renderers themselves draw pixels.
 //
-//   MBUI_TEXT_RECORD=1   on a real host: each answer, once, on the log as TEXTREC {…}
+//   INVAR_TEXT_RECORD=1   on a real host: each answer, once, on the log as TEXTREC {…}
 //   Tester::new(text=)   a test's fake host answers from those lines; what they lack is said (text_missing)
 //
 // The lines: {"m":[size,weight,style],"r":[ascent,descent,line,han ascent,han descent,whole]}
@@ -31,7 +31,7 @@ struct TextTable {
 // moved to 00_init_order.pion: text_table
 
 ///|
-/// Recording (MBUI_TEXT_RECORD=1): -1 not asked yet, 0 no, 1 yes; what was said already.
+/// Recording (INVAR_TEXT_RECORD=1): -1 not asked yet, 0 no, 1 yes; what was said already.
 // moved to 00_init_order.pion: text_rec
 
 ///|
@@ -40,7 +40,7 @@ struct TextTable {
 ///|
 fn text_recording() -> Bool {
   if text_rec.v < 0 {
-    text_rec.v = (if hostapi::env("MBUI_TEXT_RECORD") == "1" { 1 } else { 0 })
+    text_rec.v = (if hostapi::env("INVAR_TEXT_RECORD") == "1" { 1 } else { 0 })
   }
   text_rec.v == 1
 }
@@ -134,7 +134,7 @@ fn json_args(j : Option[codec::Json]) -> Option[(String, String)] {
 }
 
 ///|
-/// The kept text in `lines` (MBUI_TEXT_RECORD's TEXTREC lines, or the bare JSON of each), for a Tester (its `text`).
+/// The kept text in `lines` (INVAR_TEXT_RECORD's TEXTREC lines, or the bare JSON of each), for a Tester (its `text`).
 fn text_table_of(lines : String) -> TextTable {
   let t : TextTable = TextTable::{
     metrics: collections::ordered_map_new(),

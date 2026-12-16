@@ -103,8 +103,8 @@ static void test_bad_build_and_health_commit(const char *tmp) {
   char *xdg_data = g_build_filename(tmp, "xdg_data", NULL);
   assert(g_mkdir_with_parents(xdg_data, 0700) == 0);
   assert(setenv("XDG_DATA_HOME", xdg_data, 1) == 0);
-  unsetenv("MBUI_WINDOW");
-  unsetenv("MBUI_WINDOW_OF");
+  unsetenv("INVAR_WINDOW");
+  unsetenv("INVAR_WINDOW_OF");
 
   // Fake installed slot executable + VERSION file so `mb_host_app_version()` resolves to 2042.
   char *slot_dir = g_build_filename(xdg_data, test_app_id, "releases", "2042", NULL);
@@ -136,7 +136,7 @@ static void test_bad_build_and_health_commit(const char *tmp) {
   write_text_file(helper_bin, helper_script);
   assert(chmod(helper_bin, 0755) == 0);
   g_free(helper_script);
-  unsetenv("MBUI_UPDATER_BIN");
+  unsetenv("INVAR_UPDATER_BIN");
   assert(setenv("TEST_UPDATER_NONCE", "nonce-xyz-99", 1) == 0);
 
   char *found = update_find_helper();
@@ -148,18 +148,18 @@ static void test_bad_build_and_health_commit(const char *tmp) {
   assert(update_health_sent == 0);
   assert(!g_file_test(helper_log, G_FILE_TEST_EXISTS));
 
-  // 2. Child windows and scripted runs (`MBUI_SCRIPT`) MUST NOT commit health even if app is ready.
+  // 2. Child windows and scripted runs (`INVAR_SCRIPT`) MUST NOT commit health even if app is ready.
   int wakes_before = wake_calls;
   mb_host_update_mark_ready();
   assert(wake_calls == wakes_before + 1);
-  assert(setenv("MBUI_WINDOW", "1", 1) == 0);
+  assert(setenv("INVAR_WINDOW", "1", 1) == 0);
   update_commit_health_once();
   assert(update_health_sent == 0);
-  unsetenv("MBUI_WINDOW");
-  assert(setenv("MBUI_SCRIPT", "shot", 1) == 0);
+  unsetenv("INVAR_WINDOW");
+  assert(setenv("INVAR_SCRIPT", "shot", 1) == 0);
   update_commit_health_once();
   assert(update_health_sent == 0);
-  unsetenv("MBUI_SCRIPT");
+  unsetenv("INVAR_SCRIPT");
 
   // 3. Main window after `mb_host_update_mark_ready()` MUST spawn `commit-health` once with exact args + inherited env.
   update_commit_health_once();
@@ -214,10 +214,10 @@ static void test_bad_build_and_health_commit(const char *tmp) {
   update_on_quit();
   assert(update_ready != NULL && g_file_test(staged, G_FILE_TEST_EXISTS));
   update_applying_now = 0;
-  assert(setenv("MBUI_WINDOW_OF", "parent", 1) == 0);
+  assert(setenv("INVAR_WINDOW_OF", "parent", 1) == 0);
   update_on_quit();
   assert(update_ready != NULL && g_file_test(staged, G_FILE_TEST_EXISTS));
-  unsetenv("MBUI_WINDOW_OF");
+  unsetenv("INVAR_WINDOW_OF");
   // Now clean quit runs SHA-256 check, catches mismatch, and clears `update_ready` + deletes tampered file.
   update_on_quit();
   assert(update_ready == NULL && update_ready_sha256 == NULL);

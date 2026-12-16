@@ -1,4 +1,5 @@
 #import "apple.h"
+#include "invar_env.h"
 #if TARGET_OS_IOS
 // (iOS draws a slide's frames alone, the app asleep: its drive kept here, below; ios_app.m's mb_host_ways_here)
 #define MB_DRIVE_HOST
@@ -213,7 +214,7 @@ void mb_render_set_clear(int wid, int on) {
 // there: the pictures' and streams' textures are looked up as the frame is made (frame_texs), the glyphs it puts in the
 // atlases are kept in order and put in by the queue before the frame that needs them (atlas_puts). A frame presented
 // with Core Animation's transaction (a window resized, shown first or turned; native views moved with it; the layer's
-// opacity changed) or checked (MBUI_PARTIAL_CHECK) is drawn on the main thread as before, once the queue has drawn what
+// opacity changed) or checked (INVAR_PARTIAL_CHECK) is drawn on the main thread as before, once the queue has drawn what
 // it holds (present_drain); so is all that reads back or lets go of what drawing holds.
 static dispatch_queue_t present_q;
 // Everything handed to present_q drawn, its state the caller's (the main thread's) till it hands more.
@@ -492,7 +493,7 @@ static void ps_settle_all(void);
 __attribute__((constructor)) static void prepare(void) {
   mb_ps_acc_init(&ps_acc);
   for (int i = 0; i < MB_WINS; i++) mb_ps_said_clear(&win_ps_said[i]);
-  present_q = dispatch_queue_create("mbui.present", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+  present_q = dispatch_queue_create("invar.present", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
                                                                                            QOS_CLASS_USER_INTERACTIVE, 0));
   ps_settle_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, present_q);
   dispatch_source_set_event_handler(ps_settle_timer, ^{
@@ -1293,14 +1294,14 @@ static void ensure_canvas(MBRenderWin *w, int tw, int th) {
   w->cv = mb_new_tex(td);
 }
 
-// MBUI_PARTIAL_CHECK=1 (a device's run, by hand: slow): each frame drawn in part compared with itself drawn whole,
+// INVAR_PARTIAL_CHECK=1 (a device's run, by hand: slow): each frame drawn in part compared with itself drawn whole,
 // a line on the log where they differ, once its commands (`cb`, committed) are done. Its frames are drawn on the main
 // thread (mb_render_present), the window's last frame then the one just drawn.
 static int partial_check = -1, partial_frames;
 
 static int partial_checking(void) {
   if (partial_check < 0) {
-    const char *v = getenv("MBUI_PARTIAL_CHECK");
+    const char *v = invar_getenv("INVAR_PARTIAL_CHECK");
     partial_check = v && v[0] == '1';
   }
   return partial_check;
@@ -1396,7 +1397,7 @@ static void check_part(id<MTLCommandBuffer> cb, int parts, MBRenderWin *win, MBF
   free(whole);
 }
 
-// MBUI_PROBE=1 (packages/ui/src/app.pion's probe): where a present's time goes, said every 240 of them: waiting for a buffer of
+// INVAR_PROBE=1 (packages/ui/src/app.pion's probe): where a present's time goes, said every 240 of them: waiting for a buffer of
 // the ring (the GPU three frames behind), the instances into it, waiting for a drawable (the display's), and the
 // drawing encoded and committed (ms, on average), on the queue that presents (present_q) or the main thread. On the
 // log, and into the performance record while it is kept (ios_app.m's mb_perf_note, any thread: none on a Mac, these
@@ -1426,7 +1427,7 @@ __attribute__((weak)) void mb_latency_presenting(id<CAMetalDrawable> d, int k, d
 
 static void present_probe(double ring, double upload_s, double drawable, double encode_s) {
   if (present_probing < 0) {
-    const char *v = getenv("MBUI_PROBE");
+    const char *v = invar_getenv("INVAR_PROBE");
     present_probing = v && v[0] == '1';
   }
   if (!present_probing && !mb_perf_on()) return;
@@ -1890,7 +1891,7 @@ static int drop_frame(MBRenderWin *w, int release_permit, int oom, int why) {
 
 // Frame `fr` drawn for window `w` and presented: on present_q, or on the main thread once the queue is drained (`tx`:
 // presented with the main thread's Core Animation transaction, once its commands are scheduled, as Core Animation
-// asks; `check`: MBUI_PARTIAL_CHECK's comparison after). Returns whether it had a drawable.
+// asks; `check`: INVAR_PARTIAL_CHECK's comparison after). Returns whether it had a drawable.
 // Upper bound (60s) for a single completed Metal GPU command buffer duration, matching
 // `win_render.cpp` (`MB_WIN_GPU_MS_MAX`) and `packages/ui/src/hostcall.pion` (`gpu_ms_valid`).
 static const double MB_APPLE_GPU_SEC_MAX = 60.0;
@@ -2579,7 +2580,7 @@ int mb_render_adaptive_step(int wid) {
   }
 }
 
-// MBUI_SAFE's bands (mac_app.m), in points, and their ground
+// INVAR_SAFE's bands (mac_app.m), in points, and their ground
 static double band_top, band_bottom;
 static uint32_t band_ground;
 
@@ -2703,7 +2704,7 @@ static uint8_t *read_last(int *pw, int *ph) {
   return read_of(last_inst, last_count, last_bg, 1, vw, vh, vscale, 0, pw, ph);
 }
 
-// A frame drawn offscreen and read back (a film's, mbui/src/film): `inst` as mb_render_present takes them, kept as
+// A frame drawn offscreen and read back (a film's, packages/film): `inst` as mb_render_present takes them, kept as
 // the last frame, and its pixels as read_of (updating adaptive state) gives them.
 uint8_t *mb_render_read(const float *inst, int32_t count, double r, double g, double b, int *pw, int *ph) {
   @autoreleasepool {
@@ -3081,7 +3082,7 @@ int mb_render_snap_win(int wid, const char *path) {
 static id<MTLTexture> off_target;
 
 // The offscreen target as its frames left it (not the last frame drawn again: what drawing only the parts that
-// differ made of it, mbui-render's MBUI_DL_FROM), as a PNG.
+// differ made of it, an offscreen render's INVAR_DL_FROM), as a PNG.
 int mb_render_snapshot_drawn(const char *path) {
   if (!off_target) return 0;
   int w, h;

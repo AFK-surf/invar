@@ -129,12 +129,12 @@ public final class Loopback {
                 } catch (IOException e) {
                     break;
                 }
-                Thread t = new Thread(() -> take(server, c), "mbui-loopback-" + server.port + "-request");
+                Thread t = new Thread(() -> take(server, c), "invar-loopback-" + server.port + "-request");
                 t.setDaemon(true);
                 t.start();
             }
             ended(server);
-        }, "mbui-loopback-" + server.port);
+        }, "invar-loopback-" + server.port);
         accept.setDaemon(true);
         accept.start();
         return server.id;

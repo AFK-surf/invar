@@ -232,24 +232,25 @@ if ($Suite -eq 'shaders') {
   New-Item -ItemType Directory -Force -Path "$root\$BuildDir\gen_cso", "$root\$BuildDir\empty_verify" | Out-Null
   $specs = @(
     @{ Name = 'pass1_warp_smoke'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass1'); Env = @{
-      MBUI_NO_WARM = '1'
+      INVAR_NO_WARM = '1'
       INVAR_IGNORE_BAKED = '1'
-      MBUI_SHADERS = "$root\$BuildDir\gen_cso"
+      INVAR_SHADERS = "$root\$BuildDir\gen_cso"
     }},
-    @{ Name = 'win_vbuf_test'; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ MBUI_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
+    @{ Name = 'win_vbuf_test'; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
     @{ Name = 'pass2_baked_atlas1024'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2'); Env = @{
-      MBUI_NO_WARM = '1'
+      INVAR_NO_WARM = '1'
       INVAR_IGNORE_BAKED = $null
       INVAR_REQUIRE_BAKED = '1'
-      MBUI_ATLAS_SIZE = '1024'
-      MBUI_SHADERS = "$root\$BuildDir\empty_verify"
+      INVAR_ATLAS_SIZE = '1024'
+      INVAR_SHADERS = "$root\$BuildDir\empty_verify"
     }},
     @{ Name = 'pass2_baked_default'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass2'); Env = @{
-      MBUI_NO_WARM = '1'
+      INVAR_NO_WARM = '1'
       INVAR_IGNORE_BAKED = $null
       INVAR_REQUIRE_BAKED = '1'
-      MBUI_ATLAS_SIZE = $null
-      MBUI_SHADERS = "$root\$BuildDir\empty_verify"
+      INVAR_ATLAS_SIZE = $null
+      MBUI_ATLAS_SIZE = $null  # (its old name too: the renderer still reads it where the new one is unset)
+      INVAR_SHADERS = "$root\$BuildDir\empty_verify"
     }}
   )
 } else {

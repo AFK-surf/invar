@@ -43,8 +43,8 @@ static HANDLE mb_keep_stage_open_w(const wchar_t *dir, unsigned long pid, int id
   if (!dir) return INVALID_HANDLE_VALUE;
   for (int attempt = 0; attempt < MB_KEEP_STAGE_TRIES; attempt++) {
     int n = attempt == 0
-                ? _snwprintf(out, cap, L"%lsmbui-keep-%lu-%d.part", dir, pid, id)
-                : _snwprintf(out, cap, L"%lsmbui-keep-%lu-%d-%d-%08lx.part", dir, pid, id, attempt,
+                ? _snwprintf(out, cap, L"%lsinvar-keep-%lu-%d.part", dir, pid, id)
+                : _snwprintf(out, cap, L"%lsinvar-keep-%lu-%d-%d-%08lx.part", dir, pid, id, attempt,
                              (unsigned long)mb_keep_stage_nonce());
     if (n < 0 || (size_t)n >= cap) break;
     HANDLE f = CreateFileW(out, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, NULL);
@@ -87,8 +87,8 @@ static FILE *mb_keep_stage_open(const char *dir, int pid, int id, char *out, siz
   out[0] = 0;
   if (!dir) return NULL;
   for (int attempt = 0; attempt < MB_KEEP_STAGE_TRIES; attempt++) {
-    int n = attempt == 0 ? snprintf(out, cap, "%s/.mbui-keep-%d-%d.part", dir, pid, id)
-                         : snprintf(out, cap, "%s/.mbui-keep-%d-%d-%d-%08x.part", dir, pid, id, attempt,
+    int n = attempt == 0 ? snprintf(out, cap, "%s/.invar-keep-%d-%d.part", dir, pid, id)
+                         : snprintf(out, cap, "%s/.invar-keep-%d-%d-%d-%08x.part", dir, pid, id, attempt,
                                     (unsigned)mb_keep_stage_nonce());
     if (n < 0 || (size_t)n >= cap) break;
     int fd = open(out, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);

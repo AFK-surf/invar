@@ -1,13 +1,13 @@
 import "halt"
 
 // The host's side, for every package that is not an app's main: the window, the text and pictures the system draws, what the
-// device does. Everything mbui and an app ask of their host goes through `Host`; which host answers is set as the
-// program starts: an app's main imports mbui/host, whose `init` gives the platform's (macOS, iOS, Android, Windows, a
+// device does. Everything Invar and an app ask of their host goes through `Host`; which host answers is set as the
+// program starts: an app's main imports packages/host, whose `init` gives the platform's (macOS, iOS, Android, Windows, a
 // browser); a test's Tester gives its fake (@ui's FakeHost). A test's program links no host's code (Objective-C, C++,
 // JNI): it builds and runs on any machine.
 //
 // A method answers as a host with nothing for it does (nothing done, 0, false, empty, None) unless the host says
-// otherwise: mbui/host's Native says every one (its native_host.pion), as a new method must there too.
+// otherwise: packages/host's Native says every one (its native_host.pion), as a new method must there too.
 //
 // The methods without docs here are what this package's own wrappers ask (pick.pion's pk_*, keep.pion's kp_*…).
 
@@ -369,9 +369,9 @@ pub struct Host {
 }
 
 ///|
-/// Found from a host's own shapes (MBUI_AUTOSPACE=off: none wanted; see words_spaced).
+/// Found from a host's own shapes (INVAR_AUTOSPACE=off: none wanted; see words_spaced).
 pub fn words_spaced_of(h : Host) -> Int {
-  if (h.env)("MBUI_AUTOSPACE") == "off" {
+  if (h.env)("INVAR_AUTOSPACE") == "off" {
     return words_spaced_none
   }
   // a Han character and a Latin letter shaped together a sixteenth of an em wider than each on its own (Core Text's:
@@ -434,7 +434,7 @@ pub fn Host::noop() -> Host {
     mods_held: fn() { 0 },
     non_mod_keys_held: fn() { 0 },
     non_mod_key_down_seq: fn() { 0 },
-    run: fn(_, _, _, _, _, _) { halt::saying("mbui: no host: an app's main imports mbui/host", loc="host.pion:373:33") },
+    run: fn(_, _, _, _, _, _) { halt::saying("invar: no host: an app's main imports packages/host", loc="host.pion:373:33") },
     embed_start: Option::None,
     embed_attach: Option::None,
     embed_attach_ex: Option::None,
@@ -1075,11 +1075,11 @@ pub fn Host::st_pointer_named(self : Host, id : Int, key : String, png : () -> B
 }
 
 ///|
-// set as the program starts (mbui/host's init), or by a Tester for its test
+// set as the program starts (packages/host's init), or by a Tester for its test
 // moved to 00_init_order.pion: current
 
 ///|
-/// Who answers from now on: the platform's (mbui/host's init, as the program starts), a Tester's fake.
+/// Who answers from now on: the platform's (packages/host's init, as the program starts), a Tester's fake.
 pub fn set_host(h : Host) -> Unit {
   current.v = h
   // (a new host tells its frames' classes apart only where it says so after: present.pion)
@@ -1092,14 +1092,14 @@ pub fn set_host(h : Host) -> Unit {
 }
 
 ///|
-/// Who answers now: the platform's in a program with mbui/host, asked before a Tester gives its fake (a film's,
+/// Who answers now: the platform's in a program with packages/host, asked before a Tester gives its fake (a film's,
 /// ui/src/film: its text and pictures the platform's, Tester::new's `live`).
 pub fn host() -> Host {
   current.v
 }
 
 ///|
-/// The desktop's window as the app wants it, said before `run`: its first size (`w` by `h`; MBUI_WIN=<w>x<h> still
+/// The desktop's window as the app wants it, said before `run`: its first size (`w` by `h`; INVAR_WIN=<w>x<h> still
 /// has the last word) and its least (`min_w` by `min_h`), and with `inset` no title bar of the system's: the app's own
 /// top row is it (macOS: the window's buttons in it, 16 in and centred on its first 44; the app drags the window by
 /// it, Ctx::window_drag). Nothing where there is no window to size (iOS, Android, a browser's page).
@@ -1310,7 +1310,7 @@ pub fn window_opens() -> Bool {
 
 ///|
 /// Another window of the app opened beside this one, for `what` (the app's words for what it shows there): another run
-/// of the same program, as the system starts it, with MBUI_WINDOW=`what` in its environment; it runs once, as many
+/// of the same program, as the system starts it, with INVAR_WINDOW=`what` in its environment; it runs once, as many
 /// times as asked (not handed to the one running, as the app started again is), and ends as its window closes or as
 /// this run ends, however it ends. Whether it was started (false where window_opens is not).
 pub fn window_open(what : String) -> Bool {
@@ -1327,7 +1327,7 @@ pub fn window_front(what : String) -> Bool {
 ///|
 /// Whether a window of the app's own opens in this run, beside its first (window_open_id), rather than as another run
 /// of the program (window_open): one app, one process, every window drawn by the same program and the same core. A
-/// host that has not that (a phone's, the web's), or a run that is itself a window of its own (MBUI_WINDOW), says
+/// host that has not that (a phone's, the web's), or a run that is itself a window of its own (INVAR_WINDOW), says
 /// false, and window_open is still its way.
 pub fn windows_in_process() -> Bool {
   (current.v.windows_in_process)()
@@ -1452,7 +1452,7 @@ pub fn tray_set_lines(top : String, bottom : String) -> Unit {
 }
 
 ///|
-/// What the app's own native code says of `name` (the app's, not mbui's: an app hands its host its own calls as it
+/// What the app's own native code says of `name` (the app's, not Invar's: an app hands its host its own calls as it
 /// starts, `mb_host_app_calls` in `src/host/app_calls.h`), as text the app reads (JSON by its own convention); "" where
 /// the app gave none or says nothing of it. Under a Tester: as it is set (Tester::set_app_said).
 pub fn app_said(name : String) -> String {
@@ -1823,7 +1823,7 @@ pub fn text_key(text : String, size : Double, weight : Int, style : Int) -> Int 
 }
 
 ///|
-/// words_spaced: the host's shaper spaces nothing, mbui does (ui's text.pion `words_spaced_in`).
+/// words_spaced: the host's shaper spaces nothing, Invar does (ui's text.pion `words_spaced_in`).
 // moved to 00_init_order.pion: words_spaced_here
 
 ///|
@@ -1831,7 +1831,7 @@ pub fn text_key(text : String, size : Double, weight : Int, style : Int) -> Int 
 // moved to 00_init_order.pion: words_spaced_by_host
 
 ///|
-/// words_spaced: nothing spaced, by the host or by mbui (MBUI_AUTOSPACE=off: a picture of words set as a shaper that
+/// words_spaced: nothing spaced, by the host or by Invar (INVAR_AUTOSPACE=off: a picture of words set as a shaper that
 /// spaces none sets them, Android's).
 // moved to 00_init_order.pion: words_spaced_none
 
@@ -1839,7 +1839,7 @@ pub fn text_key(text : String, size : Double, weight : Int, style : Int) -> Int 
 /// Who spaces Chinese and Japanese words (an eighth of an em between a Han character or kana and a Latin letter or a
 /// digit; a full-width mark set a half em closer before another): one of words_spaced_here, words_spaced_by_host,
 /// words_spaced_none. Asked once a run: a host found to space them by its own shapes, where a Latin letter after a Han
-/// character comes out wider than on its own; MBUI_AUTOSPACE=off for none (and for the Apple hosts =off or =mbui
+/// character comes out wider than on its own; INVAR_AUTOSPACE=off for none (and for the Apple hosts =off or =invar
 /// their shaper's own left out: apple_text.m's make_line).
 pub fn words_spaced() -> Int {
   current.v.words_spaced()
@@ -1891,7 +1891,7 @@ pub fn glyphs_ahead_able() -> Bool {
 ///|
 /// The picture of glyph `key` drawn by the `glyph` asked last, as `glyph_put` would put it in the atlas, its pixels into
 /// `out` (its width by its height at the host's scale, as `glyph` says them; RGBA premultiplied, rows from the top: a
-/// mask's colour as its cover): what words' halo is blurred from (mbui/ui's halo.pion). False where the host holds none
+/// mask's colour as its cover): what words' halo is blurred from (packages/ui's halo.pion). False where the host holds none
 /// or gives none back (no halo drawn then).
 pub fn glyph_picture(key : Int, out : FixedArray[Byte]) -> Bool {
   (current.v.glyph_picture)(key, out)
@@ -1901,7 +1901,7 @@ pub fn glyph_picture(key : Int, out : FixedArray[Byte]) -> Bool {
 /// Cover made by the caller (`w` by `h`, a byte a pixel (A8), rows from the top) put in the words' atlas with its top
 /// left at pixel `x`, `y` (`y` down its pages, a page's side each, as a glyph's place), as `glyph_put` puts a glyph's
 /// mask (there before the next frame is drawn, in order with the glyphs put before it): a halo blurred from glyphs
-/// (mbui/ui's halo.pion). False, nothing put, where the place is outside the pages the atlas has, `px` holds fewer
+/// (packages/ui's halo.pion). False, nothing put, where the place is outside the pages the atlas has, `px` holds fewer
 /// than `w * h` bytes, or the host has no memory to queue it for now (worth asking again); true once queued. Named
 /// apart from the RGBA `atlas_put` it was till 2026-12-11, so a caller still handing RGBA fails to build.
 pub fn atlas_put_cover(x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
@@ -1957,7 +1957,7 @@ pub fn face_set_ligatures(face : Int, on : Bool) -> Unit {
 }
 
 ///|
-/// Whether the host's own CJK/Latin autospace is enabled (e.g. Core Text on macOS/iOS; env MBUI_AUTOSPACE takes priority).
+/// Whether the host's own CJK/Latin autospace is enabled (e.g. Core Text on macOS/iOS; env INVAR_AUTOSPACE takes priority).
 pub fn set_host_autospace(on : Bool) -> Unit {
   (current.v.set_host_autospace)(on)
 }
@@ -2223,7 +2223,7 @@ pub fn clipboard_cancel_image(req_id : Int) -> Unit {
 /// (`Send`-clean). Dispatches to the registered lock-free native C / Web bridge log callback
 /// (`set_native_log` / `invar_hostapi_call_native_log`), or appends to the synchronized test log buffer
 /// when `set_test_log_capture(true)` is active under `Tester` / `FakeHost`.
-/// On Windows, lines logged before `ui::run()` (e.g. under `MBUI_SINGLE_INSTANCE=gui`) are buffered with
+/// On Windows, lines logged before `ui::run()` (e.g. under `INVAR_SINGLE_INSTANCE=gui`) are buffered with
 /// their original timestamps and flushed in order once the host log file starts.
 pub fn log(s : String) -> Unit {
   if c_call_native_log(str_data_ptr(s), s.length().to_int64()) != 0 {
@@ -2372,7 +2372,7 @@ pub fn increase_contrast() -> Bool {
 /// on the emergency software GLES3 fallback (INVAR_SW_FALLBACK=1), and for 15 s after a GL_OUT_OF_MEMORY. Windows: the
 /// device drawing in software, as a software adapter from the start (a machine with no GPU of its own or a virtual
 /// one: the Basic Render Driver, or WARP made because no GPU device could be), WARP fallen back to after the GPU failed
-/// (false again once a GPU is back), or the device lost and not made again yet; MBUI_GLASS=liquid keeps a software
+/// (false again once a GPU is back), or the device lost and not made again yet; INVAR_GLASS=liquid keeps a software
 /// adapter from the start out of it (WARP fallen back to after the GPU failed is said all the same). The web: never.
 /// Asked as each frame begins; the host asks a frame as it changes.
 pub fn thermal_throttled() -> Bool {
@@ -2415,7 +2415,7 @@ pub fn gpu_sample() -> (Double, Int, Int) {
 
 ///|
 /// The CPU's time the whole process has had since it started, every thread's (the app's and what runs beside it: a
-/// core's, the system's for it), in ms (-1: not known on this host): a probe's (MBUI_PROBE) share of a CPU.
+/// core's, the system's for it), in ms (-1: not known on this host): a probe's (INVAR_PROBE) share of a CPU.
 pub fn cpu_ms() -> Double {
   (current.v.cpu_ms)()
 }
@@ -2444,7 +2444,8 @@ pub fn display_hz() -> Double {
 
 ///|
 /// An environment variable ("" when unset; in a browser, the page's query
-/// parameter of that name).
+/// parameter of that name). A switch (INVAR_NAME) not said is read under its old name (env_old_name) by the host
+/// itself, where it can tell a name unset from one said empty (native: invar_env.h; web: H.env; a Tester's FakeHost).
 pub fn env(name : String) -> String {
   (current.v.env)(name)
 }
@@ -2703,7 +2704,7 @@ pub fn share(text : String, name : String, mime : String, data : Bytes) -> Bool 
 ///|
 /// What another app shared into this one since last asked (Android's ACTION_SEND of text or files, ACTION_SEND_MULTIPLE
 /// of files; iOS's share extension, what it kept taken as the app comes to the front: src/host/ios_share.m;
-/// MBUI_SHARE_FILES, paths split by |, on macOS and iOS for scripted runs), as JSON text
+/// INVAR_SHARE_FILES, paths split by |, on macOS and iOS for scripted runs), as JSON text
 /// `{"text","title","files","missing"}`, where each entry in `files` is `{"name","type","size","held"?}` (optional
 /// `held` > 0 on Android for files over 16 MiB staged for chunked `picked_read`/`picked_release` streaming) and
 /// optional `missing` lists filenames that were oversized or unreadable; "" when nothing was shared.
@@ -2727,8 +2728,8 @@ pub fn app_version() -> Int {
 
 ///|
 /// This build's version as people read it ("1.4.2"): the bundle's `CFBundleShortVersionString` (macOS, iOS), the
-/// package's `versionName` (Android), `MBUI_APP_VERSION` where the program says one, else its own file's
-/// `ProductVersion` (Windows), `MBUI_APP_VERSION` (Linux); "" where none is said (and on the Web). Beside
+/// package's `versionName` (Android), `INVAR_APP_VERSION` where the program says one, else its own file's
+/// `ProductVersion` (Windows), `INVAR_APP_VERSION` (Linux); "" where none is said (and on the Web). Beside
 /// `app_version`, the build's number that updates are ordered by.
 pub fn app_version_string() -> String {
   (current.v.app_version_string)()
@@ -2736,11 +2737,11 @@ pub fn app_version_string() -> String {
 
 ///|
 /// The folder this app keeps its own data in, as an absolute path, the one the host keeps its own in (its logs, its
-/// updates), never the program's own folder. Its path alone: it may not be there yet, and nothing here makes it. `MBUI_DATA_DIR`'s, else
+/// updates), never the program's own folder. Its path alone: it may not be there yet, and nothing here makes it. `INVAR_DATA_DIR`'s, else
 /// `%LOCALAPPDATA%\<app id>` (`invar-<program tag>` for a program that is no app) (Windows);
 /// `~/Library/Application Support/<bundle id>` (macOS; the process's name for a program with no bundle id) and the
-/// app's own Application Support (iOS); `$XDG_DATA_HOME/<MBUI_APP_ID>`, else `~/.local/share/<MBUI_APP_ID>` (Linux; ""
-/// for a program with no `MBUI_APP_ID`); the app's files folder (Android); "" where there is none (the Web). Making it,
+/// app's own Application Support (iOS); `$XDG_DATA_HOME/<INVAR_APP_ID>`, else `~/.local/share/<INVAR_APP_ID>` (Linux; ""
+/// for a program with no `INVAR_APP_ID`); the app's files folder (Android); "" where there is none (the Web). Making it,
 /// and reading and writing in it, is blocking IO: do it on a `ui::Worker`, where it is written to.
 pub fn data_root() -> String {
   (current.v.data_root)()
@@ -2978,7 +2979,7 @@ pub fn drawn_pixels_of(inst : FixedArray[Float], count : Int, r : Double, g : Do
 /// javascript:, file: nor one of its own; `gesture` whether a person set it off, as its host says it); `{"late":n}` a
 /// request with no head after `head_wait_ms` (view_tell 3; it waits on); `{"slow":n}` an answer more of which waits
 /// than `backlog` (the host takes no more of it, and fails its body once what waits is read: the app ends it). Of a page's or a site's, `{"said":text}`: what
-/// its page's scripts said to the app (`mbuiHost.post(text)`), in the order said.
+/// its page's scripts said to the app (`invarHost.post(text)`), in the order said.
 pub fn view_site_next(id : Int) -> String {
   (current.v.view_site_next)(id)
 }
@@ -3813,7 +3814,7 @@ pub fn set_auto_launch(enabled : Bool) -> Bool {
 /// Register a desktop global hotkey (`accel`, e.g. `"CmdOrCtrl+Shift+Space"` or a single-modifier
 /// double-tap token such as `"DoubleCmdOrCtrl"`, `"DoubleMeta"`, `"DoubleShift"`, `"DoubleControl"`,
 /// `"DoubleAlt"`) under `id`.
-/// Triggered hotkeys arrive as host posts on channel `"mbui.hotkey"` with `{"id":"<id>"}`.
+/// Triggered hotkeys arrive as host posts on channel `"invar.hotkey"` with `{"id":"<id>"}`.
 /// Call it on the app's thread (the one that calls `ui::run`) any time after `host::install()`, before the first
 /// window is made too (in `ui::run`'s first tree): a hotkey is the app's, not a window's. Windows returns `false` for a
 /// call from another thread once it can tell (the app's loop started, or the first hotkey set on another thread). Returns whether it is registered: `false` where

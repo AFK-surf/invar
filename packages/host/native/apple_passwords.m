@@ -11,6 +11,7 @@
 #include <dlfcn.h>
 #endif
 #import "apple.h"
+#include "invar_env.h"
 
 void mb_host_request_frame(void);
 
@@ -148,7 +149,7 @@ void mb_host_passwords_end(int32_t id) {
 // app entitled com.apple.developer.web-browser.public-key-credential do: without it there are none here. The OS asks
 // the person itself (Touch ID / Face ID, a phone, a key, a provider such as 1Password) in its own sheet over the app's
 // window, and makes the client data JSON itself of the challenge and the origin given: it comes back with the
-// signature. The framework is found as the app runs (an app of mbui's own may link none of it).
+// signature. The framework is found as the app runs (an app of Invar's own may link none of it).
 
 /// Whether this app may ask for any site's passkeys (its entitlement), once.
 static BOOL passkeys_entitled(void) {
@@ -156,7 +157,7 @@ static BOOL passkeys_entitled(void) {
   if (known >= 0) return known;
   known = 0;
 #if TARGET_OS_IPHONE
-  if ([[[NSBundle mainBundle] objectForInfoDictionaryKey:@"MBUIWebBrowserPasskeys"] isEqual:@YES]) {
+  if ([invar_info(NSBundle.mainBundle.infoDictionary, @"InvarWebBrowserPasskeys") isEqual:@YES]) {
     known = 1;
   } else {
     NSString *prov = [[NSBundle mainBundle] pathForResource:@"embedded" ofType:@"mobileprovision"];

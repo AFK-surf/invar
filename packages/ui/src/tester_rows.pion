@@ -165,8 +165,8 @@ fn Ctx::rows_check_end(self : Ctx) -> Bool {
         "part \{r.list}" + (if r.own { " (made once: own)" } else { "" })
       }
       holder = "\{what} (its node \{node}; its words: \{words.join(" | ")}; built at \{r.built_at.to_int()} ms)"
-      // (all of it, both ways, where the Tester's said log asks: MBUI_ROWS_PARTED=1)
-      if hostapi::env("MBUI_ROWS_PARTED") == "1" {
+      // (all of it, both ways, where the Tester's said log asks: INVAR_ROWS_PARTED=1)
+      if hostapi::env("INVAR_ROWS_PARTED") == "1" {
         for j in 0..<was.order.length() {
           let i = was.order[j]
           if i >= r.base && i < r.base + r.n {

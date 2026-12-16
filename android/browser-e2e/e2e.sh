@@ -72,7 +72,7 @@ phase() {
     end="$("$ADB" logcat -d -s E2E:I | grep -oE "phase $1 (done|FAILED.*)" | head -1 || true)"
     [ -n "$end" ] && break
   done
-  "$ADB" logcat -d -v time -s E2E:I mbui:I AndroidRuntime:E | grep -v '^---------'
+  "$ADB" logcat -d -v time -s E2E:I invar:I AndroidRuntime:E | grep -v '^---------'
   case "$end" in
     "phase $1 done") return 0 ;;
     "") echo "phase $1 FAILED: not done in 90 s"; return 1 ;;

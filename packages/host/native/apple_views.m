@@ -10,6 +10,7 @@
 // (lq); the loading requests are only touched there, the reads the app
 // answers only on the main thread.
 #import "apple.h"
+#include "invar_env.h"
 #import "apple_grab.h"
 #import "url_parts.h"
 #import "browser_bridge.h"
@@ -121,7 +122,7 @@ static BOOL pwrite_all(int fd, const uint8_t *buf, size_t len, off_t off) {
   _lock = OS_UNFAIR_LOCK_INIT;
   _fd = -1;
   _total = -1;
-  NSString *tmpl = [NSTemporaryDirectory() stringByAppendingPathComponent:@"mbui-vid-XXXXXX"];
+  NSString *tmpl = [NSTemporaryDirectory() stringByAppendingPathComponent:@"invar-vid-XXXXXX"];
   char *path = strdup(tmpl.fileSystemRepresentation);
   if (path) {
     int fd = mkstemp(path);
@@ -618,7 +619,7 @@ void mb_views_forget(int wid) {
 #endif
 @property(nonatomic) BOOL mediaAsk;
 @property(nonatomic) BOOL unbridged;
-// a browser's opt-in bridge (NativeView::browser's `said` / `preload`): its page given `mbuiHost` and the `mbui`
+// a browser's opt-in bridge (NativeView::browser's `said` / `preload`): its page given `invarHost` and the `invar`
 // handler (`browserBridge`), and scripts of the app's run in it (`browserBridged`: either asked); neither by default
 @property(nonatomic) BOOL browserBridge;
 @property(nonatomic) BOOL browserBridged;
@@ -1769,7 +1770,7 @@ static NSString *const kBrowserIconJS =
 
 static void eval_page_audio(MBNative *v, NSString *mode) {
   if (!v || !v.web || !v.audioTok.length) return;
-  NSString *js = [NSString stringWithFormat:@"window.__mbuiAudio&&window.__mbuiAudio('%@','%@')", mode, v.audioTok];
+  NSString *js = [NSString stringWithFormat:@"window.__invarAudio&&window.__invarAudio('%@','%@')", mode, v.audioTok];
   [v.web evaluateJavaScript:js completionHandler:nil];
 }
 
@@ -2056,7 +2057,7 @@ static MBNative *open_video(int32_t vid, NSString *mime) {
   v.taken = [NSMutableDictionary new];
   v.loads = [NSMutableArray new];
   v.fileCache = [MBFileCache new];
-  v.lq = dispatch_queue_create("mbui.view.loader", DISPATCH_QUEUE_SERIAL);
+  v.lq = dispatch_queue_create("invar.view.loader", DISPATCH_QUEUE_SERIAL);
   v.loader = [MBLoader new];
   v.loader.view = v;
   NSString *suffix = ext.length ? [@"." stringByAppendingString:ext] : @"";
@@ -2116,7 +2117,7 @@ static NSString *frame_origin(WKSecurityOrigin *o) {
   return @(mb_browser_origin(u.UTF8String, out, sizeof out));
 }
 
-// What a page's scripts say to the app (`mbuiHost.post(text)`, in the page and its frames): said as `{"said":…}`
+// What a page's scripts say to the app (`invarHost.post(text)`, in the page and its frames): said as `{"said":…}`
 // (a bridged browser's with the frame's origin and whether it is the main frame), and the page there for the scripts
 // that wait. (A handler the controller keeps, the view by a weak reference.)
 @interface MBPageSays : NSObject <WKScriptMessageHandler>
@@ -2153,14 +2154,15 @@ static NSString *frame_origin(WKSecurityOrigin *o) {
 
 // The page's way to the app, first in every frame of it.
 static NSString *const kHostScript =
-    @"window.mbuiHost={post:function(t){window.webkit.messageHandlers.mbui.postMessage(String(t))}};";
+    @"window.invarHost={post:function(t){window.webkit.messageHandlers.invar.postMessage(String(t))}};"
+     INVAR_HOST_OLD_NAME_JS;
 
 // A page's configuration, its scripts able to speak to the app.
 static WKWebViewConfiguration *page_config(MBNative *v) {
   WKWebViewConfiguration *c = [WKWebViewConfiguration new];
   MBPageSays *h = [MBPageSays new];
   h.view = v;
-  [c.userContentController addScriptMessageHandler:h name:@"mbui"];
+  [c.userContentController addScriptMessageHandler:h name:@"invar"];
   v.audioTok = new_audio_token();
   NSString *audioScript = [NSString stringWithFormat:@"%s('%@');", MB_WEB_AUDIO_HOOK_JS, v.audioTok];
   [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kHostScript
@@ -3400,15 +3402,16 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
   if (opts.bridge) {
     MBPageSays *h = [MBPageSays new];
     h.view = v;
-    [c.userContentController addScriptMessageHandler:h name:@"mbui"];
+    [c.userContentController addScriptMessageHandler:h name:@"invar"];
     [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kHostScript
                                                                   injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                                forMainFrameOnly:NO]];
   }
-  // (its preload after the host's script, before any of its page's own, in every frame: it may keep mbuiHost.post
-  // for itself and take window.mbuiHost away)
+  // (its preload after the host's script, before any of its page's own, in every frame: it may keep invarHost.post
+  // for itself and take window.invarHost away)
   if (preload.length) {
-    [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:preload
+    [c.userContentController addUserScript:[[WKUserScript alloc]
+                                                 initWithSource:[preload stringByAppendingString:@(INVAR_PRELOAD_TAIL_JS)]
                                                                   injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                                forMainFrameOnly:NO]];
   }
@@ -3721,7 +3724,7 @@ static void corner_point(CGMutablePathRef p, double x, double y) {
   else CGPathAddLineToPoint(p, NULL, x, y);
 }
 
-// One corner of mbui's (packages/paint/src/smooth.pion, src/host/corner.sl mb_sd_corner) on path p: |x|^n + |y|^n = R^n about its
+// One corner of Invar's (packages/paint/src/smooth.pion, src/host/corner.sl mb_sd_corner) on path p: |x|^n + |y|^n = R^n about its
 // centre (cx, cy), the quarter towards (sx, sy), from its end along x (`from_x`) or along y, as the hole's is drawn;
 // a capsule's end eased into its long edges (hx, hy the box's half sides): each point of the round corner moved in
 // across the edge as far as the ease says there, and on along the edge until the ease is done.
@@ -3766,7 +3769,7 @@ static void smooth_corner(CGMutablePathRef p, double r, double room, double hx, 
 }
 
 // A view's corners round (a native view's content, as the hole the app paints for it; a frost, as its glass), each its
-// own (top left, then round it), smooth as mbui's are (a circle's arc cut the page short of the hole along each corner,
+// own (top left, then round it), smooth as Invar's are (a circle's arc cut the page short of the hole along each corner,
 // its ground showing in between): a mask of that shape on its layer, laid along the layer's y as it runs (a Mac's view
 // not flipped: up).
 static void round_layer(PView *c, double r0, double r1, double r2, double r3) {
@@ -4031,7 +4034,7 @@ void mb_host_view_close(int32_t vid) {
     // (a browser's, a site's and a page's: its delegate let go of, nothing asked of it once closed)
     if (v.kind == 5 || v.kind == 3 || v.kind == 2) v.web.UIDelegate = nil;
     v.web.navigationDelegate = nil;
-    [v.web.configuration.userContentController removeScriptMessageHandlerForName:@"mbui"];
+    [v.web.configuration.userContentController removeScriptMessageHandlerForName:@"invar"];
     [v.web loadHTMLString:@"" baseURL:nil];
     for (MBSiteReq *q in v.reqs.allValues) q.gone = YES;
     [v.reqs removeAllObjects];
@@ -4257,7 +4260,7 @@ int32_t mb_host_view_read_next(int32_t vid, double *out) {
   return 0;
 }
 
-#if defined(MBUI_HOST_SELFTEST)
+#if defined(INVAR_HOST_SELFTEST)
 int32_t mb_host_video_test_seeking(int32_t vid) {
   MBNative *v = views[@(vid)];
   return v.seeking || v.chasing;
@@ -4957,7 +4960,7 @@ void mb_views_draw_under(CGContextRef ctx, double scale) {
 
 // ---------------------------------------------------------------------------
 // Files saved (host_native.pion's save_file): macOS into ~/Downloads, iOS into
-// the app's Documents (MBUI_DOWNLOADS_DIR instead, for tests); a name taken
+// the app's Documents (INVAR_DOWNLOADS_DIR instead, for tests); a name taken
 // gets " (2)", " (3)"… before its extension.
 
 // Marks drawn onto an image (marks.pion), as the Android host draws image marks: decoded by ImageIO,
@@ -5246,9 +5249,9 @@ static NSString *keep_into(NSString *dir, NSString *n, NSData *d) {
   return nil;
 }
 
-// where downloads go: MBUI_DOWNLOADS_DIR, else ~/Downloads (macOS) or the app's Documents (iOS)
+// where downloads go: INVAR_DOWNLOADS_DIR, else ~/Downloads (macOS) or the app's Documents (iOS)
 static NSString *keep_downloads(void) {
-  const char *over = getenv("MBUI_DOWNLOADS_DIR");
+  const char *over = invar_getenv("INVAR_DOWNLOADS_DIR");
   if (over && *over) return @(over);
 #if TARGET_OS_OSX
   NSSearchPathDirectory where = NSDownloadsDirectory;
@@ -5270,12 +5273,12 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {
 // directory as they come, then, finished, moved to their place. macOS:
 // Downloads, nothing asked, or a save panel over the window; iOS: the Files
 // sheet either way (UIDocumentPickerViewController exporting a copy).
-// MBUI_DOWNLOADS_DIR set (a scripted run), either way the file goes there and
+// INVAR_DOWNLOADS_DIR set (a scripted run), either way the file goes there and
 // nothing is asked. All on the main thread but the moves, which go to a queue
 // and come back.
 // Way 4 (@hostapi.pick_save_path) only asks where: no part file, nothing ever
 // made, opened or written at the path picked (macOS: NSSavePanel over the
-// window; MBUI_DOWNLOADS_DIR's folder and the name, at once; iOS: none, 0).
+// window; INVAR_DOWNLOADS_DIR's folder and the name, at once; iOS: none, 0).
 
 @interface MBKeep : NSObject
 @property(nonatomic) int32_t kid, way, state;  // state: 0 keeping, 1 kept, 2 called off, -1 failed
@@ -5392,7 +5395,7 @@ static UIViewController *keep_top(void) {
 // Way 4: where to save asked, the answer the path alone (k.out nil: append and finish refuse it). The panel's
 // answer coming after the keep was let go of (mb_host_keep_end) is told no one.
 static void keep_save_path(MBKeep *k) {
-  const char *over = getenv("MBUI_DOWNLOADS_DIR");
+  const char *over = invar_getenv("INVAR_DOWNLOADS_DIR");
   if (over && *over) {
     keep_answer(k, 1, [@(over) stringByAppendingPathComponent:k.name]);
     return;
@@ -5434,7 +5437,7 @@ int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t
   }
 #endif
   NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
-                                              [NSString stringWithFormat:@"mbui-keeping/%@", NSUUID.UUID.UUIDString]];
+                                              [NSString stringWithFormat:@"invar-keeping/%@", NSUUID.UUID.UUIDString]];
   NSFileManager *fm = NSFileManager.defaultManager;
   [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
   k.part = [dir stringByAppendingPathComponent:k.name];
@@ -5465,7 +5468,7 @@ void mb_host_keep_finish(int32_t kid) {
   if (!k || !k.out || k.state != 0) return;
   [k.out closeAndReturnError:nil];
   k.out = nil;
-  const char *over = getenv("MBUI_DOWNLOADS_DIR");
+  const char *over = invar_getenv("INVAR_DOWNLOADS_DIR");
   BOOL scripted = over && *over;
 #if TARGET_OS_OSX
   if (k.way != 2 || scripted) {

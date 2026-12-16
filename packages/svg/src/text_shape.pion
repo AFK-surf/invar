@@ -1,6 +1,6 @@
 import "shape"
 
-// Shaping a run of text into positioned glyphs, with mbui/shape (HarfBuzz's shaping as harfrust does it), as
+// Shaping a run of text into positioned glyphs, with packages/shape (HarfBuzz's shaping as harfrust does it), as
 // usvg's text layout shapes each bidi run.
 
 ///|

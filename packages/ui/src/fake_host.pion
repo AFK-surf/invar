@@ -588,7 +588,7 @@ fn fake_drop_drive(f : FakeHost, text : String) -> Bool {
       }),
     ))
   }
-  fake_post(f, "mbui.drop", codec::Json::object(m).stringify(), Option::None)
+  fake_post(f, "invar.drop", codec::Json::object(m).stringify(), Option::None)
   true
 }
 
@@ -783,13 +783,13 @@ fn FakeHost::kp_state(self : FakeHost, id : Int) -> Int {
 }
 
 ///|
-/// Where it was kept: where the system keeps downloads ("Download/" and its name; in MBUI_DOWNLOADS_DIR, as a
+/// Where it was kept: where the system keeps downloads ("Download/" and its name; in INVAR_DOWNLOADS_DIR, as a
 /// scripted run's host keeps there, its path).
 fn FakeHost::kp_where(self : FakeHost, id : Int) -> String {
   match collections::arr_get(self.keeps, id - 1) {
     Some(k) if k.save && k.answer is Some(hostapi::SavePathResult::Picked(p)) => p
     Some(k) =>
-    match self.env.get("MBUI_DOWNLOADS_DIR").unwrap_or("") {
+    match self.env_said("INVAR_DOWNLOADS_DIR") {
       "" => "Download/" + k.name
       dir => dir + "/" + k.name
     }
@@ -936,11 +936,11 @@ fn FakeHost::font_metrics(self : FakeHost, size : Double, weight : Int, style : 
 }
 
 ///|
-/// Who spaces Chinese and Japanese words: nobody where the run says MBUI_AUTOSPACE=off, else a live host's answer, else
+/// Who spaces Chinese and Japanese words: nobody where the run says INVAR_AUTOSPACE=off, else a live host's answer, else
 /// the fake's own (Tester::words_spaced_here).
 fn FakeHost::words_spaced(self : FakeHost) -> Int {
-  // (none, as the run's own MBUI_AUTOSPACE says: a film's, its live host not asked)
-  if self.env.get("MBUI_AUTOSPACE") == Some("off") {
+  // (none, as the run's own INVAR_AUTOSPACE says: a film's, its live host not asked)
+  if self.env_said("INVAR_AUTOSPACE") == "off" {
     return hostapi::words_spaced_none
   }
   match self.live {
@@ -2218,7 +2218,7 @@ struct FakeBrowser {
   media_answers : Array[(Int, Bool)]
   mut background : Int64
   user_agent_app : String
-  // (its page's way to the app given (`bridge`: `mbuiHost` and its handler) and its preload script ("" none), as its
+  // (its page's way to the app given (`bridge`: `invarHost` and its handler) and its preload script ("" none), as its
   // host was told them; either: scripts of the app's run in it)
   bridge : Bool
   preload : String
@@ -3598,7 +3598,19 @@ fn FakeHost::nv_bar(self : FakeHost, spec : String) -> Int {
 ///|
 /// Its environment (Tester::new's `env`, Tester::set_env).
 fn FakeHost::env(self : FakeHost, name : String) -> String {
-  self.env.get(name).unwrap_or("")
+  self.env_said(name)
+}
+
+///|
+/// Switch `name` as its environment says it, else under its old name where it says none (hostapi::env_old_name).
+fn FakeHost::env_said(self : FakeHost, name : String) -> String {
+  match self.env.get(name) {
+    Some(v) => v
+    None => {
+      let old = hostapi::env_old_name(name)
+      if old == "" { "" } else { self.env.get(old).unwrap_or("") }
+    }
+  }
 }
 
 ///|

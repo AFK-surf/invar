@@ -1,4 +1,4 @@
-// A list following its foot, motion reduced by the person's setting (or MBUI_REDUCE_MOTION=1): keys come at its foot
+// A list following its foot, motion reduced by the person's setting (or INVAR_REDUCE_MOTION=1): keys come at its foot
 // by data are there at once, so what it tells in sight (ListPlace::on_sight) has them whole and its foot whole as soon
 // as the frame that draws them is done, not left on the key before them.
 
@@ -92,11 +92,11 @@ test "list sight: motion reduced by the person's setting, keys come at its foot 
 }
 
 ///|
-test "list sight: motion reduced by MBUI_REDUCE_MOTION=1, keys come at its foot are whole at once" {
+test "list sight: motion reduced by INVAR_REDUCE_MOTION=1, keys come at its foot are whole at once" {
   let keys = signals::signal([0, 1, 2, 3])
   let place : view::ListPlace[Int] = view::ListPlace::new()
   place.on_sight(fn(_) { () })
-  let t = lsrm_list(keys, place, env=[("MBUI_REDUCE_MOTION", "1")])
+  let t = lsrm_list(keys, place, env=[("INVAR_REDUCE_MOTION", "1")])
   lsrm_run(t, fn(ks) { keys.set(ks) }, place, "env")
   t.dispose()
 }
@@ -123,7 +123,7 @@ test "list sight: motion reduced, keys come at the foot of a list whose keys mov
   let keys = signals::signal([0, 1, 2, 3])
   let place : view::ListPlace[Int] = view::ListPlace::new()
   place.on_sight(fn(_) { () })
-  let t = lsrm_list(keys, place, env=[("MBUI_REDUCE_MOTION", "1")], flips=true)
+  let t = lsrm_list(keys, place, env=[("INVAR_REDUCE_MOTION", "1")], flips=true)
   lsrm_run(t, fn(ks) { keys.set(ks) }, place, "flips")
   t.dispose()
 }

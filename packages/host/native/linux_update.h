@@ -1,5 +1,5 @@
 // Updates (@hostapi.app_version, update_fetch, update_apply, update_state) on Linux: the app keeping itself current, as the Mac's
-// does (mac_app.m's Updates), where it is installed as an app: an identity (MBUI_APP_ID) and its version in a VERSION
+// does (mac_app.m's Updates), where it is installed as an app: an identity (INVAR_APP_ID) and its version in a VERSION
 // file beside its program (0.1.<n>, which the Linux install script puts there with it). A newer build the core
 // found (`app.update`: the release's .tar.gz of the app's folder, the Linux release archive) downloaded into
 // the durable updater folder ($XDG_DATA_HOME/<id>/updater/updates), picking up where a cut connection left off (the bytes so far kept in
@@ -21,6 +21,7 @@
 #include <glib/gstdio.h>
 #include <sys/utsname.h>
 #include "linux_soup.h"
+#include "invar_env.h"
 #include "linux_spawn_env.h"
 #include "update_delta.h"
 #include "relaunch_argv.h"  // the app run again (relaunch)
@@ -44,8 +45,8 @@ void mb_host_update_mark_ready(void) {
 }
 
 static int update_is_child_window(void) {
-  const char *w = getenv("MBUI_WINDOW");
-  const char *wo = getenv("MBUI_WINDOW_OF");
+  const char *w = invar_getenv("INVAR_WINDOW");
+  const char *wo = invar_getenv("INVAR_WINDOW_OF");
   return (w && *w) || (wo && *wo);
 }
 
@@ -132,7 +133,7 @@ static char *update_find_helper_in_dir(const char *dir) {
 }
 
 static char *update_find_helper(void) {
-  const char *env_bin = getenv("MBUI_UPDATER_BIN");
+  const char *env_bin = invar_getenv("INVAR_UPDATER_BIN");
   if (env_bin && *env_bin && g_file_test(env_bin, G_FILE_TEST_IS_EXECUTABLE)) return g_strdup(env_bin);
   char *root = update_root_dir();
   char *h = update_find_helper_in_dir(root);
@@ -174,9 +175,9 @@ static gpointer update_commit_health_work(gpointer data) {
 
 // First-frame Boot Commit: confirms health ONLY after the app confirmed core readiness via
 // `mb_host_update_mark_ready()` and the first real frame rendered cleanly (or main-loop wake for `window_hidden`).
-// Zero helper spawns during scripted runs (`MBUI_SCRIPT`) or when `state.json` has no active matching trial.
+// Zero helper spawns during scripted runs (`INVAR_SCRIPT`) or when `state.json` has no active matching trial.
 static void update_commit_health_once(void) {
-  const char *sc = getenv("MBUI_SCRIPT");
+  const char *sc = invar_getenv("INVAR_SCRIPT");
   if (update_health_sent || !g_atomic_int_get(&update_app_ready) || update_is_child_window() || (sc && *sc)) return;
   int32_t cur = mb_host_app_version();
   if (cur <= 0) return;

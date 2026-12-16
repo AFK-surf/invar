@@ -560,9 +560,9 @@ jobs:
           dumpbin /headers build_win_embed\embed_guest.dll | findstr /I "entry point subsystem characteristics"
           cl.exe /nologo /O2 /Zi /W3 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS examples\embed_host\host_win.c /Fo:build_win_embed\ /Fe:build_win_embed\host_win.exe /link /STACK:16777216 user32.lib gdi32.lib
           if errorlevel 1 exit /b 1
-          set "MBUI_ALLOW_OPAQUE_CLEAR=1"
+          set "INVAR_ALLOW_OPAQUE_CLEAR=1"
           rem the glass drawn as it is on this WARP runner (a software adapter would draw it solid: host/DESKTOP.md)
-          set "MBUI_GLASS=liquid"
+          set "INVAR_GLASS=liquid"
           build_win_embed\host_win.exe build_win_embed\embed_guest.dll > build_win_embed\smoke.out 2> build_win_embed\smoke.err
           set "RC=%ERRORLEVEL%"
           type build_win_embed\smoke.out
@@ -577,7 +577,7 @@ jobs:
           findstr /C:"\"ok\":true" build_win_embed\smoke.out >nul || exit /b 1
           findstr /C:"\"cycles50\":true" build_win_embed\smoke.out >nul || exit /b 1
           findstr /C:"\"noWmQuit\":true" build_win_embed\smoke.out >nul || exit /b 1
-          findstr /C:"thermal_throttled=1" build_win_embed\smoke.err >nul && (echo glass drawn solid though MBUI_GLASS=liquid & exit /b 1)
+          findstr /C:"thermal_throttled=1" build_win_embed\smoke.err >nul && (echo glass drawn solid though INVAR_GLASS=liquid & exit /b 1)
           exit /b 0
 
       - name: Build real invar-updater.exe and run Windows apply-win E2E (commit + crash rollback)

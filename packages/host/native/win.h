@@ -353,7 +353,7 @@ const wchar_t *mb_win_app_id(void);
 const wchar_t *mb_win_app_name(void);
 // a name of the program's environment as the process's says it, else as the program's own (win_life.h): NULL none
 const wchar_t *mb_win_env(const wchar_t *name);
-// the folder the app's data is kept in (win_life.h data_root, data_root.h: "" none), MBUI_DATA_DIR's alone ("" where
+// the folder the app's data is kept in (win_life.h data_root, data_root.h: "" none), INVAR_DATA_DIR's alone ("" where
 // the program says none that can be used: asks nothing of the shell), and this program's tag (its path's: "" none)
 const wchar_t *mb_win_data_root(void);
 const wchar_t *mb_win_data_said(void);

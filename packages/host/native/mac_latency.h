@@ -4,7 +4,7 @@
 // server settles in a state that lasts a run and changes from run to run, so a run is one process and runs are
 // compared by their medians, two builds taken in turn (as MyGo's internal/inputlatency, whose way this is).
 //
-// The run's window is shown without the app made active (MBUI_LATENCY=1: mac_app.m mb_host_run), taking neither the
+// The run's window is shown without the app made active (INVAR_LATENCY=1: mac_app.m mb_host_run), taking neither the
 // keyboard nor the front from whoever works on the machine. Events come from a thread of their own at any time within
 // a refresh, onto the main queue as the window server's come onto the main thread, and go to the window as AppKit's do:
 //   type    a key down and up, through the window (sendEvent:, the text system, the field's insertText:), a key every
@@ -23,9 +23,10 @@
 // composite, the display). Of the frames: how long they waited for a drawable, how many more than 4 ms, what share
 // of the refreshes from the first frame shown to the last showed a new one, and of the frames presented, how many
 // never showed (another replaced them first). One line, "LATENCY …", then the process ends.
-// MBUI_LATENCY_EVENTS (300; refreshes for anim) are measured after MBUI_LATENCY_WARMUP (30) not.
+// INVAR_LATENCY_EVENTS (300; refreshes for anim) are measured after INVAR_LATENCY_WARMUP (30) not.
 
 #include <pthread.h>
+#include "invar_env.h"
 
 typedef struct {
   double arrived, handling, handled;
@@ -51,9 +52,9 @@ static char lat_mode[16];
 static double lat_x, lat_y;
 static int lat_running;
 
-// whether the run measures (MBUI_LATENCY=1): its window not made active
+// whether the run measures (INVAR_LATENCY=1): its window not made active
 static int latency_run(void) {
-  const char *v = getenv("MBUI_LATENCY");
+  const char *v = invar_getenv("INVAR_LATENCY");
   return v && v[0] == '1';
 }
 
@@ -103,8 +104,8 @@ void mb_latency_presenting(id<CAMetalDrawable> d, int k, double p0, double p1, d
   pthread_mutex_unlock(&lat_mu);
   [d addPresentedHandler:^(id<MTLDrawable> shown) {
     double at = shown.presentedTime, told = CACurrentMediaTime();
-    // (MBUI_LATENCY_SAY=1: the first frames' said as they are told, for a run whose frames never show)
-    if (k < 8 && getenv("MBUI_LATENCY_SAY"))
+    // (INVAR_LATENCY_SAY=1: the first frames' said as they are told, for a run whose frames never show)
+    if (k < 8 && invar_getenv("INVAR_LATENCY_SAY"))
       fprintf(stderr, "LATENCY frame %d presented at %.4f, told at %.4f, its present %.4f\n", k, at, CACurrentMediaTime(),
               now);
     pthread_mutex_lock(&lat_mu);
@@ -243,7 +244,7 @@ static void lat_report(double refresh) {
 }
 
 static int lat_env(const char *name, int dflt) {
-  const char *v = getenv(name);
+  const char *v = invar_getenv(name);
   return v && *v ? atoi(v) : dflt;
 }
 
@@ -261,11 +262,11 @@ static void lat_focus_for_type(void) {
 }
 
 static void lat_run(void) {
-  int events = lat_env("MBUI_LATENCY_EVENTS", 300), warmup = lat_env("MBUI_LATENCY_WARMUP", 30);
+  int events = lat_env("INVAR_LATENCY_EVENTS", 300), warmup = lat_env("INVAR_LATENCY_WARMUP", 30);
   __block double refresh = 60;
   lat_on_main(^{
     refresh = the_view.window.screen.maximumFramesPerSecond ?: 60;
-    if (getenv("MBUI_LATENCY_SAY"))
+    if (invar_getenv("INVAR_LATENCY_SAY"))
       fprintf(stderr, "LATENCY window %s, occlusion %lu, screen %s at %.0f Hz\n", NSStringFromRect(the_view.window.frame).UTF8String,
               (unsigned long)the_view.window.occlusionState, the_view.window.screen.localizedName.UTF8String, refresh);
     // (the keys are typed as they are, whatever input method the machine has on: no composing)

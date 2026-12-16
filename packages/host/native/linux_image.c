@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "linux.h"
+#include "invar_env.h"
 #include "linux_soup.h"
 #include "raw_premul.h"
 #include "cr_mips.h"
@@ -48,7 +49,7 @@ static void setup(void) {
   if (pool) return;
   // a few at a time, so a grid scrolled fast doesn't keep every core busy with pictures already off screen
   pool = g_thread_pool_new(work, NULL, 3, FALSE, NULL);
-  const char *b = getenv("MBUI_BENCH");
+  const char *b = invar_getenv("INVAR_BENCH");
   log_times = b && atoi(b) != 0;
 }
 

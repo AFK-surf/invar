@@ -32,7 +32,7 @@ static dispatch_queue_t listen_queue(void) {
   static dispatch_queue_t q;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    q = dispatch_queue_create("mbui.listen", DISPATCH_QUEUE_SERIAL);
+    q = dispatch_queue_create("invar.listen", DISPATCH_QUEUE_SERIAL);
   });
   return q;
 }

@@ -1,10 +1,11 @@
-// MoonBit C runtime shim + zero-copy Pion FFI bridges for mbui native multi-platform hosts
-// (macOS, iOS, Linux, Windows). Lets unmodified upstream libs/mbui/src/host/{apple_*.m,mac_app.m,ios_app.m,linux_*.c,
-// win_*.{c,cpp},*.h} link directly into Pion with zero MoonBit runtime dependency.
+// MoonBit C runtime shim + zero-copy Pion FFI bridges for Invar native multi-platform hosts
+// (macOS, iOS, Linux, Windows). Lets the hosts' native sources (packages/host/native: apple_*.m, mac_app.m, ios_app.m,
+// linux_*.c, win_*.{c,cpp}, *.h) link directly into Pion with zero MoonBit runtime dependency.
 #if defined(__linux__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "moonbit.h"
+#include "invar_env.h"
 #include "app_calls_api.h"
 #include "utf8_sanitize.h"
 #ifdef __APPLE__
@@ -1170,7 +1171,7 @@ void *pion_host_env(const char *name, int64_t len) {
     char key[256];
     memcpy(key, name, (size_t)len);
     key[len] = '\0';
-    const char *v = getenv(key);
+    const char *v = invar_getenv(key);  // (a switch also under its old name: invar_env.h)
     if (!v || !v[0]) return NULL;
     size_t vn = strlen(v);
     char *out = (char *)malloc(vn + 1);

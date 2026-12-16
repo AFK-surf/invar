@@ -119,7 +119,7 @@ static inline int mb_sp_present_take_ex(MBSpPresent *p, double out[6], double re
 // (the same, the misses by reason let go of)
 static inline int mb_sp_present_take(MBSpPresent *p, double out[6]) { return mb_sp_present_take_ex(p, out, NULL); }
 
-// The MBUI_PROBE log's own span (android_host.c's surface_part line), apart from present_sample's: the same notes,
+// The INVAR_PROBE log's own span (android_host.c's surface_part line), apart from present_sample's: the same notes,
 // said at the first hit since the counts were reset and then at most every 5 s, each line what its own span gained
 // and its kept frame (never a span said before, never counts from before a reset).
 typedef struct {

@@ -224,7 +224,7 @@ pub fn glass_light_angle() -> Double {
 
 ///|
 /// Glass as glass, or solid from now on (None: as the system says, which is
-/// what MBUI_GLASS=solid or the system's reduce transparency make solid).
+/// what INVAR_GLASS=solid or the system's reduce transparency make solid).
 pub fn set_glass_solid(solid : Option[Bool]) -> Unit {
   let f = match solid {
     Option::None => -1

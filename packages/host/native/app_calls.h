@@ -1,6 +1,6 @@
 // The app's own native calls (@hostapi.app_said, app_tell): what an app does natively that is its own and not a
 // platform's (a service of its own on this machine, a file only it keeps). The app hands them over as it starts, before
-// its first frame (a constructor of its stub, or its main's own call where the C has none: MSVC's), and mbui passes
+// its first frame (a constructor of its stub, or its main's own call where the C has none: MSVC's), and Invar passes
 // each call on as it is: `said` answers a name with text the app reads, `tell` asks it to do something. Before that,
 // and in an app that hands none, `said` is "" and `tell` does nothing. Included once by each platform's host.
 #ifndef MB_APP_CALLS_H

@@ -1531,7 +1531,7 @@ fn view_words_set(words : String, look : view::WordsLook, kept : Bool) -> String
 
 ///|
 /// Whether lightweight offscreen text shaping and subpixel glyph prewarming is enabled on the current host.
-/// Disabled during `MBUI_TEXT_RECORD=1` recording and on hosts without background glyph rasterization.
+/// Disabled during `INVAR_TEXT_RECORD=1` recording and on hosts without background glyph rasterization.
 pub fn words_ahead_able() -> Bool {
   !text_recording() && hostapi::glyphs_ahead_able()
 }

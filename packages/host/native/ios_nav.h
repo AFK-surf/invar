@@ -14,6 +14,7 @@
 // the system channel (`{"nav": id}`).
 
 #import "ios_nav_state.h"
+#include "invar_env.h"
 
 static NSCache<NSString *, UIImage *> *nav_img_cache(void) {
   static NSCache<NSString *, UIImage *> *cache;
@@ -1081,7 +1082,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   self.lastBarItems = items;
   self.lastBare = bare;
   self.lastBarTitle = title ?: @"";
-  if (getenv("INVAR_NAV_LOG")) {
+  if (invar_getenv("INVAR_NAV_LOG")) {
     NSMutableArray *ids = [NSMutableArray array];
     for (NSDictionary *d in items) {
       NSMutableArray *rows = [NSMutableArray array];
@@ -1762,7 +1763,7 @@ static void nav_title(UINavigationItem *item, NSString *title, UIColor *ink) {
   if (tabsChanged && !self.view.window) self.overflowLayoutKey = nil;
   if (mb_ios_nav_needs_overflow_probe(bare, self.view.window != nil, self.visibleRegularCap, places.count,
                                       tabsChanged, lkey, self.overflowLayoutKey)) {
-    if (getenv("INVAR_NAV_LOG")) {
+    if (invar_getenv("INVAR_NAV_LOG")) {
       say([NSString stringWithFormat:@"NAVLOG overflow probe tabsChanged=%d lkey=%@ prev=%@",
                                      tabsChanged ? 1 : 0, lkey, self.overflowLayoutKey ?: @"nil"]);
     }

@@ -238,9 +238,9 @@ public final class UpdatesQueueTest {
         boolean none = !ops.ioThreads.contains(me);
         boolean allWorker = true;
         synchronized (ops.ioThreads) {
-            for (String t : ops.ioThreads) if (!t.equals("mbui-update-io")) allWorker = false;
+            for (String t : ops.ioThreads) if (!t.equals("invar-update-io")) allWorker = false;
         }
-        check("blocked worker: calls return while the worker is stuck, every Ops call on mbui-update-io",
+        check("blocked worker: calls return while the worker is stuck, every Ops call on invar-update-io",
                 entered && drained && none && allWorker && afterCalls.equals("downloading/-1/A"),
                 "ms=" + ms + " threads=" + ops.ioThreads + " snap=" + afterCalls);
     }

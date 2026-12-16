@@ -233,9 +233,9 @@ fn drawn_hash() -> Int64 {
 }
 
 ///|
-/// MBUI_DRAW_LOG=1 on a real host: each frame's `frame_hash` on the log, the inputs between them with it (INPUT,
+/// INVAR_DRAW_LOG=1 on a real host: each frame's `frame_hash` on the log, the inputs between them with it (INPUT,
 /// inputrec.pion) (DRAWHASH frame time width height scale hash
-/// stable: 1 when the host asked for output the same on every run, MBUI_BENCH=-1),
+/// stable: 1 when the host asked for output the same on every run, INVAR_BENCH=-1),
 /// for a Tester over the host's kept text (textrec.pion) given the same frames (`replay_frames`) to be checked against:
 /// -1 not asked yet, 0 no, 1 yes.
 // moved to 00_init_order.pion: draw_log
@@ -249,8 +249,8 @@ fn log_drawn(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     draw_frames.v += 1
     let stable = if bench.mode < 0 { 1 } else { 0 }
     tape_line("DRAWHASH \{draw_frames.v} \{t.to_string()} \{w.to_string()} \{h.to_string()} \{scale.to_string()} \{drawn_hash()} \{stable}")
-    // MBUI_DRAW_DUMP=N: frame N drawn as text (drawn_text), a line each
-    if draw_logging() && hostapi::env("MBUI_DRAW_DUMP") == draw_frames.v.to_string() {
+    // INVAR_DRAW_DUMP=N: frame N drawn as text (drawn_text), a line each
+    if draw_logging() && hostapi::env("INVAR_DRAW_DUMP") == draw_frames.v.to_string() {
       for line in drawn_text().split("\n") {
         hostapi::log_render("DRAWDUMP " + line)
       }
@@ -323,7 +323,7 @@ fn run_first_frame(run : String) -> Option[Double] {
 }
 
 ///|
-/// A real host's frames as its log said them (MBUI_DRAW_LOG: DRAWHASH lines) drawn again, each at its time, the
+/// A real host's frames as its log said them (INVAR_DRAW_LOG: DRAWHASH lines) drawn again, each at its time, the
 /// window's size, scale and stability (Ctx::stable) as it had them: for each, its number, the host's hash and this
 /// one's (as text). A frame at the time this Tester drew its last is that one (Tester::new at the host's first frame:
 /// `time` 16 ms before it, and `run` this log, so that frame is drawn by the settings the run began with).

@@ -31,7 +31,7 @@ static dispatch_semaphore_t decode_slots;
 static void setup(void) {
   if (images) return;
   images = [NSMutableDictionary new];
-  decode_q = dispatch_queue_create("mbui.images", DISPATCH_QUEUE_CONCURRENT);
+  decode_q = dispatch_queue_create("invar.images", DISPATCH_QUEUE_CONCURRENT);
   decode_slots = dispatch_semaphore_create(3);
 }
 

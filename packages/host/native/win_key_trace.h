@@ -1,7 +1,7 @@
 #ifndef MB_WIN_KEY_TRACE_H
 #define MB_WIN_KEY_TRACE_H
 
-// Which keys MBUI_FG_TRACE may name in its log (win_app.c: a key at a window's procedure, a key handed to the app),
+// Which keys INVAR_FG_TRACE may name in its log (win_app.c: a key at a window's procedure, a key handed to the app),
 // shared with hotkey_and_single_instance_test.c. A short list of keys that type nothing, named; every other key,
 // whatever it is (a letter, a digit, the number pad, an input method's VK_PROCESSKEY, one this list never thought of),
 // only as "char", and no scan code ever: what the person types never reaches the log.

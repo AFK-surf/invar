@@ -111,7 +111,7 @@ static int count_pid_entries(const char *path, unsigned long pid) {
   return n;
 }
 
-// Way 4 (@hostapi.pick_save_path): only where to save. Scripted (MBUI_DOWNLOADS_DIR): the path at once, nothing made
+// Way 4 (@hostapi.pick_save_path): only where to save. Scripted (INVAR_DOWNLOADS_DIR): the path at once, nothing made
 // at it (a file there left as it was), no part file; append and finish refused. The dialog's answers: a local path
 // picked, dismissed (called off), a place with no local path (GVFS: failed, closed), any other error failed; an answer
 // after end told no one, end cancelling the dialog.
@@ -139,7 +139,7 @@ static void test_keep_save_path(void) {
   assert(dir != NULL);
   char *taken = g_strdup_printf("%s/taken.txt", dir);
   assert(g_file_set_contents(taken, "kept as it was", 14, NULL));
-  g_setenv("MBUI_DOWNLOADS_DIR", dir, TRUE);
+  g_setenv("INVAR_DOWNLOADS_DIR", dir, TRUE);
   moonbit_string_t empty = moonbit_make_string_raw(0);
 
   int32_t id = mb_host_keep_begin(mstr_from_utf8("re/port.txt"), empty, 4);
@@ -172,7 +172,7 @@ static void test_keep_save_path(void) {
   g_free(where);
   mb_host_keep_end(tid);
   assert(count_entries(dir) == 1);
-  g_unsetenv("MBUI_DOWNLOADS_DIR");
+  g_unsetenv("INVAR_DOWNLOADS_DIR");
 
   // the dialog's answers
   char *picked_p = g_strdup_printf("%s/renamed.txt", dir);
@@ -261,7 +261,7 @@ int main(void) {
   close(sfd);
 
   char *canned = g_strdup_printf("%s|%s|%s|%s|%s|%s", small_p, tab_p, sparse_p, sub_dir, noread_p, missing_p);
-  g_setenv("MBUI_PICK_FILES", canned, TRUE);
+  g_setenv("INVAR_PICK_FILES", canned, TRUE);
 
   // 1. by_path=true (Files=2 | 16 | 32 = 50 and Files=2 | 32 = 34): zero-copy metadata + path via pk_info, 0 bytes read.
   int32_t zc_kinds[2] = {2 + 16 + 32, 2 + 32};
@@ -476,7 +476,7 @@ int main(void) {
     assert(chmod(locked_dir, 0000) == 0);
     char *sub_trailing = g_strdup_printf("%s/", sub_dir);
     char *fcanned = g_strdup_printf("%s|%s|%s|%s", small_p, sub_trailing, locked_dir, missing_p);
-    g_setenv("MBUI_PICK_FILES", fcanned, TRUE);
+    g_setenv("INVAR_PICK_FILES", fcanned, TRUE);
 
     int32_t f_kinds[4] = {4, 4 + 16, 4 + 32, 4 + 16 + 32};
     for (int k = 0; k < 4; k++) {
@@ -509,7 +509,7 @@ int main(void) {
     g_free(fcanned);
   }
 
-  g_unsetenv("MBUI_PICK_FILES");
+  g_unsetenv("INVAR_PICK_FILES");
   chmod(noread_p, 0600);
   unlink(small_p);
   unlink(tab_p);

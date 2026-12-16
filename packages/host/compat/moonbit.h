@@ -1,5 +1,5 @@
 // Drop-in MoonBit C ABI compatibility shim for Pion native hosts.
-// Lets upstream libs/mbui/src/host/{apple_*.m,mac_app.m,*.h} compile and link with zero modifications.
+// Lets the hosts' native sources (packages/host/native: apple_*.m, mac_app.m, *.h) compile and link unchanged.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

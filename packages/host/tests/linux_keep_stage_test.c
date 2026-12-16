@@ -72,7 +72,7 @@ int main(void) {
   // 1. Nothing at the first name: the part file is made there, written, and only ours (0600).
   {
     FILE *f = mb_keep_stage_open(dir, pid, 1, path, sizeof path);
-    snprintf(first, sizeof first, "%s/.mbui-keep-%d-%d.part", dir, pid, 1);
+    snprintf(first, sizeof first, "%s/.invar-keep-%d-%d.part", dir, pid, 1);
     CHECK(f != NULL);
     CHECK(strcmp(path, first) == 0);
     if (f) {
@@ -87,7 +87,7 @@ int main(void) {
   // 2. A regular file already at the first name (an earlier run's part file): kept byte for byte, never removed; the
   //    new part file goes under another name in the same directory.
   {
-    snprintf(first, sizeof first, "%s/.mbui-keep-%d-%d.part", dir, pid, 2);
+    snprintf(first, sizeof first, "%s/.invar-keep-%d-%d.part", dir, pid, 2);
     put_file(first, "left by another");
     FILE *f = mb_keep_stage_open(dir, pid, 2, path, sizeof path);
     CHECK(f != NULL);
@@ -105,7 +105,7 @@ int main(void) {
   //    bytes), the link left as it was; the part file made elsewhere.
   {
     put_file(outside, "precious");
-    snprintf(first, sizeof first, "%s/.mbui-keep-%d-%d.part", dir, pid, 3);
+    snprintf(first, sizeof first, "%s/.invar-keep-%d-%d.part", dir, pid, 3);
     CHECK(symlink(outside, first) == 0);
     FILE *f = mb_keep_stage_open(dir, pid, 3, path, sizeof path);
     CHECK(f != NULL);
@@ -124,7 +124,7 @@ int main(void) {
   {
     char target[PATH_MAX];
     snprintf(target, sizeof target, "%s/would-be-made", base);
-    snprintf(first, sizeof first, "%s/.mbui-keep-%d-%d.part", dir, pid, 4);
+    snprintf(first, sizeof first, "%s/.invar-keep-%d-%d.part", dir, pid, 4);
     CHECK(symlink(target, first) == 0);
     FILE *f = mb_keep_stage_open(dir, pid, 4, path, sizeof path);
     CHECK(f != NULL);
@@ -137,7 +137,7 @@ int main(void) {
   // 5. Names taken as fast as they are tried (a path too short for any nonce name: only the first fits, and it is
   //    taken): no part file, no path, nothing touched.
   {
-    snprintf(first, sizeof first, "%s/.mbui-keep-%d-%d.part", dir, pid, 5);
+    snprintf(first, sizeof first, "%s/.invar-keep-%d-%d.part", dir, pid, 5);
     put_file(first, "taken");
     size_t cap = strlen(first) + 1;
     FILE *f = mb_keep_stage_open(dir, pid, 5, path, cap);
@@ -158,7 +158,7 @@ int main(void) {
 
   // 7. Two keeps with the same id meeting the same left-over file: each its own new name.
   {
-    snprintf(first, sizeof first, "%s/.mbui-keep-%d-%d.part", dir, pid, 7);
+    snprintf(first, sizeof first, "%s/.invar-keep-%d-%d.part", dir, pid, 7);
     put_file(first, "left");
     char a[PATH_MAX], b[PATH_MAX];
     FILE *fa = mb_keep_stage_open(dir, pid, 7, a, sizeof a);

@@ -28,6 +28,7 @@
 #include <errno.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include "linux.h"
+#include "invar_env.h"
 #include "linux_soup.h"
 #include "mini_json.h"  // the app's head of an answer
 #include "url_parts.h"  // a browser's zones (leave_zones)
@@ -512,7 +513,7 @@ typedef struct View {
   GPtrArray *scripts;
   char audio_tok[40];
   // a browser's opt-in bridge (NativeView::browser's `said` / `preload`): its preload script (malloc'd by
-  // browser_settings.h, NULL none) and the token its main frame's mbuiHost.post sends with each word (bridge_tok: none
+  // browser_settings.h, NULL none) and the token its main frame's invarHost.post sends with each word (bridge_tok: none
   // of its iframes have it, so that none of their words is told as its main frame's)
   char *preload;
   char bridge_tok[40];
@@ -668,7 +669,7 @@ static int win_is_visible(int wid) {
 
 static void eval_page_audio(View *v, const char *mode) {
   if (!v || !v->web || !v->audio_tok[0]) return;
-  char *js = g_strdup_printf("window.__mbuiAudio&&window.__mbuiAudio('%s','%s')", mode, v->audio_tok);
+  char *js = g_strdup_printf("window.__invarAudio&&window.__invarAudio('%s','%s')", mode, v->audio_tok);
   wk.webkit_web_view_evaluate_javascript(v->web, js, -1, NULL, NULL, NULL, NULL, NULL);
   g_free(js);
 }
@@ -850,8 +851,8 @@ static void run_scripts(View *v) {
   g_ptr_array_set_size(v->scripts, 0);
 }
 
-// the page's way to the app (mbuiHost.post): its own messages, nothing else of the app's. A bridged browser's (kind 5):
-// only what its main frame's mbuiHost.post sent (its token first: WebKitGTK 6.0's script messages say not which frame
+// the page's way to the app (invarHost.post): its own messages, nothing else of the app's. A bridged browser's (kind 5):
+// only what its main frame's invarHost.post sent (its token first: WebKitGTK 6.0's script messages say not which frame
 // sent them, and every frame of the page can reach the handler), told with `main_frame` true and origin "null":
 // WebKitGTK 6.0 gives a script message no frame nor security origin of the document that sent it, and the web view's
 // address (webkit_web_view_get_uri) is already the next page's from WEBKIT_LOAD_STARTED on (and a cross-site process
@@ -1509,10 +1510,10 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
 }
 
 // The folder this program's browsers keep their partitions in under `base` (the user's data or cache folder): its app's
-// own (MBUI_APP_ID, a name of one part), else one named by the hash of the program's own path (another program's
+// own (INVAR_APP_ID, a name of one part), else one named by the hash of the program's own path (another program's
 // never), then browser-partitions; NULL where neither can be had.
 static char *browser_kept_root(const char *base) {
-  const char *id = getenv("MBUI_APP_ID");
+  const char *id = invar_getenv("INVAR_APP_ID");
   if (id && *id && !strchr(id, '/') && id[0] != '.') return g_build_filename(base, id, "browser-partitions", NULL);
   char *exe = g_file_read_link("/proc/self/exe", NULL);
   if (!exe) return NULL;
@@ -2611,7 +2612,8 @@ static void make_web(View *v) {
   // (a browser's page, or an unbridged site's: nothing of the app's in it: no host script, no message handler, no audio hook)
   if (v->kind != 5 && !(v->kind == 3 && v->unbridged)) {
     void *host_script = wk.webkit_user_script_new(
-        "window.mbuiHost={post:function(t){window.webkit.messageHandlers.mbui.postMessage(String(t))}};", WK_TOP_FRAME,
+        "window.invarHost={post:function(t){window.webkit.messageHandlers.invar.postMessage(String(t))}};"
+        INVAR_HOST_OLD_NAME_JS, WK_TOP_FRAME,
         WK_AT_DOCUMENT_START, NULL, NULL);
     wk.webkit_user_content_manager_add_script(ucm, host_script);
     wk.webkit_user_script_unref(host_script);
@@ -2623,28 +2625,30 @@ static void make_web(View *v) {
     g_free(audio_js);
     wk.webkit_user_content_manager_add_script(ucm, audio_script);
     wk.webkit_user_script_unref(audio_script);
-    wk.webkit_user_content_manager_register_script_message_handler(ucm, "mbui", NULL);
-    g_signal_connect(ucm, "script-message-received::mbui", G_CALLBACK(on_said), GINT_TO_POINTER(v->vid));
+    wk.webkit_user_content_manager_register_script_message_handler(ucm, "invar", NULL);
+    g_signal_connect(ucm, "script-message-received::invar", G_CALLBACK(on_said), GINT_TO_POINTER(v->vid));
   }
-  // (a browser's bridge, only where the app asked for one: mbuiHost in its main frame alone, its post sending the
+  // (a browser's bridge, only where the app asked for one: invarHost in its main frame alone, its post sending the
   // view's token with each word (on_said); no audio hook. Its preload after it, in every frame, before any script of
   // its page's own.)
   if (v->kind == 5 && v->opts.bridge) {
     char *uuid = g_uuid_string_random();
     g_strlcpy(v->bridge_tok, uuid, sizeof v->bridge_tok);
     g_free(uuid);
-    char *js = g_strdup_printf("(function(h,k){window.mbuiHost={post:function(t){h.postMessage(k+String(t))}}})"
-                               "(window.webkit.messageHandlers.mbui,'%s');",
+    char *js = g_strdup_printf("(function(h,k){window.invarHost={post:function(t){h.postMessage(k+String(t))}}})"
+                               "(window.webkit.messageHandlers.invar,'%s');" INVAR_HOST_OLD_NAME_JS,
                                v->bridge_tok);
     void *host_script = wk.webkit_user_script_new(js, WK_TOP_FRAME, WK_AT_DOCUMENT_START, NULL, NULL);
     g_free(js);
     wk.webkit_user_content_manager_add_script(ucm, host_script);
     wk.webkit_user_script_unref(host_script);
-    wk.webkit_user_content_manager_register_script_message_handler(ucm, "mbui", NULL);
-    g_signal_connect(ucm, "script-message-received::mbui", G_CALLBACK(on_said), GINT_TO_POINTER(v->vid));
+    wk.webkit_user_content_manager_register_script_message_handler(ucm, "invar", NULL);
+    g_signal_connect(ucm, "script-message-received::invar", G_CALLBACK(on_said), GINT_TO_POINTER(v->vid));
   }
   if (v->kind == 5 && v->preload) {
-    void *pre = wk.webkit_user_script_new(v->preload, WK_ALL_FRAMES, WK_AT_DOCUMENT_START, NULL, NULL);
+    char *pre_js = g_strconcat(v->preload, INVAR_PRELOAD_TAIL_JS, NULL);
+    void *pre = wk.webkit_user_script_new(pre_js, WK_ALL_FRAMES, WK_AT_DOCUMENT_START, NULL, NULL);
+    g_free(pre_js);
     wk.webkit_user_content_manager_add_script(ucm, pre);
     wk.webkit_user_script_unref(pre);
   }

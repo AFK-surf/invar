@@ -20,6 +20,7 @@
 #include <spawn.h>
 #include <crt_externs.h>
 #include "relaunch_argv.h"  // the app run again (mac_relaunch)
+#include "invar_env.h"
 // (@hostapi.relaunch's facts, mac_relaunch: asked already; the app quitting (mb_host_exit, applicationWillTerminate:);
 // an update's helper, or the app put in place and reopened, running it again as this one quits)
 static BOOL relaunch_asked, mac_quitting, update_reopens;
@@ -50,7 +51,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #include "apple_app_info.h"  // data_root, preferred_languages, web_view_available, app_version_string
 #import "apple_spin.h"      // spinners turned by the compositor (@hostapi.spin_layers_*)
 
-// (Network's path monitor, below: the framework asked of the linker by this file, as an app of mbui's links what its
+// (Network's path monitor, below: the framework asked of the linker by this file, as an app of Invar's links what its
 // own moon.pkg names, which need not be Network)
 __asm__(".linker_option \"-framework\", \"Network\"");
 // (game controllers, mb_host_gamepads: GameController's, asked of the linker the same way)
@@ -143,11 +144,11 @@ static int bench_mode;
 static double setup_w, setup_h, setup_min_w, setup_min_h;
 static int setup_inset;
 static int setup_backdrop;
-// MBUI_SAFE=<top>,<bottom> (points), in a scripted run only: a phone's system bars round the app's view, as Android's
+// INVAR_SAFE=<top>,<bottom> (points), in a scripted run only: a phone's system bars round the app's view, as Android's
 // MainActivity and the iOS host lay the app inside them (its view that much smaller, the bands in the page's ground)
 static double safe_top, safe_bottom;
 static int ground_dark;
-// MBUI_GROUND=#<light>,#<dark> with it: the page's grounds as the app's Android manifest says them (dev.mbui.ground,
+// INVAR_GROUND=#<light>,#<dark> with it: the page's grounds as the app's Android manifest says them (dev.invar.ground,
 // the same value); else the hosts' own (F5F5F7, 1B1C1F)
 static uint32_t ground_light = 0xF5F5F7, ground_of_dark = 0x1B1C1F;
 static NSView *the_box;
@@ -991,7 +992,7 @@ static BOOL mb_default_display_active(NSWindow *w) {
 #define MB_HOST_DISPLAY_ACTIVE(w) mb_default_display_active(w)
 #endif
 
-// A scripted run in stable mode (MBUI_SCRIPT with MBUI_BENCH=-1: screenshots) is settled, not paced: its frames are
+// A scripted run in stable mode (INVAR_SCRIPT with INVAR_BENCH=-1: screenshots) is settled, not paced: its frames are
 // not the display's but drawn one after another as fast as they are made, on a clock of their own (1/60 s a frame,
 // from 0), and none moves the clock on while the app awaits the host (what the frame just built said: an image
 // decoding, a view loading — effect.mb's outside, told here by mb_host_awaiting; the host's events for them,
@@ -1066,7 +1067,7 @@ void mb_host_set_window_key(mb_window_key_fn f) { window_key = f; }
 static int32_t drop_pick(NSArray<NSURL *> *urls);
 
 // Files dragged in from outside (Finder) and let go on the window (packages/ui/src/drop.pion): where they are held, posted on
-// `mbui.drop` as they move ({"type":"over","x","y"}, {"type":"left"}), then let go, with where each is and the pick
+// `invar.drop` as they move ({"type":"over","x","y"}, {"type":"left"}), then let go, with where each is and the pick
 // their reading is, read once the app takes them as files ({"type":"drop","x","y","pick","paths":[{"path","dir",
 // "size"}]}: a field, or a chat as this station's files, takes them by their paths, unread). Words dragged in (another
 // app's text, a browser page's) are said only as they are let go, with what they say ({"type":"words","x","y","text"}):
@@ -1074,7 +1075,7 @@ static int32_t drop_pick(NSArray<NSURL *> *urls);
 // give them: what was let go into a field is typed on at once.
 static void drop_post(NSString *json) {
   NSData *d = [json dataUsingEncoding:NSUTF8StringEncoding];
-  mb_post("mbui.drop", (const char *)d.bytes, d.length, NULL, 0);
+  mb_post("invar.drop", (const char *)d.bytes, d.length, NULL, 0);
 }
 
 // Whether what is dragged has files (Finder's): else it is words, when it has any.
@@ -1285,7 +1286,7 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
     drop_post([NSString stringWithFormat:@"{\"type\":\"left\",\"wid\":%d}", self.wid]);
     return NO;
   }
-  mb_post("mbui.drop", (const char *)json.bytes, json.length, NULL, 0);
+  mb_post("invar.drop", (const char *)json.bytes, json.length, NULL, 0);
   // (the window it was let go on, not the first: after the drag has ended in the app it came from, else that one takes
   // the front back as it finishes)
   __weak NSWindow *on = self.window;
@@ -1565,8 +1566,8 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   [self requestFrame];
 }
 
-// MBUI_RECORD=<dir>: a recording, every frame on a clock of its own (60 a second, whatever the machine keeps up
-// with), each drawn into <dir>/f<n>.png from frame MBUI_RECORD_FROM on (0), MBUI_RECORD_FRAMES of them (600):
+// INVAR_RECORD=<dir>: a recording, every frame on a clock of its own (60 a second, whatever the machine keeps up
+// with), each drawn into <dir>/f<n>.png from frame INVAR_RECORD_FROM on (0), INVAR_RECORD_FRAMES of them (600):
 // motion as it is, frame by frame (scripts/record.sh makes the video).
 static const char *record_dir;
 static int record_n, record_from = 0, record_frames = 600;
@@ -2660,7 +2661,7 @@ static int shift_down(void) {
 @end
 
 // ---------------------------------------------------------------------------
-// Scripted runs (MBUI_SCRIPT=ime): drives the same NSTextInputClient calls an
+// Scripted runs (INVAR_SCRIPT=ime): drives the same NSTextInputClient calls an
 // input method makes, and saves snapshots, so it can run unattended.
 
 static void shot(const char *name) {
@@ -2756,7 +2757,7 @@ static void run_script_step(int step) {
     if (step == 341) exit(0);
     script_next();
   } else if (strcmp(script, "kit") == 0) {
-    // the demo's kit screen (MBUI_SCREEN=kit): the first page; scrolled, the next one pushed (the bar's button at its
+    // the demo's kit screen (INVAR_SCREEN=kit): the first page; scrolled, the next one pushed (the bar's button at its
     // right); swiped back from the left edge, held halfway; let go: the first page as it was left
     switch (step) {
       case 30: shot("kit-1-root"); break;
@@ -2773,31 +2774,31 @@ static void run_script_step(int step) {
     if (step > 81 && step <= 91) mb_cb.pointer(0, 1, 5 + (step - 81) * 20, 400, 0);
     script_next();
   } else if (strcmp(script, "shot") == 0) {
-    // a stable run: the frame at a declared moment on its own clock (MBUI_SHOT_MS, 1000 by default: the frames 1/60 s
+    // a stable run: the frame at a declared moment on its own clock (INVAR_SHOT_MS, 1000 by default: the frames 1/60 s
     // apart from 0, the clock still while the app awaits the host, above), as web/host.js's shot_at and Android's
-    // SHOT_AT; or at frame MBUI_SHOT_AT where a script says a frame. Never "once the app is at rest": that is settling by
+    // SHOT_AT; or at frame INVAR_SHOT_AT where a script says a frame. Never "once the app is at rest": that is settling by
     // another name (a moment is declared, or the page's own named event waited for by a drive). Not stable: at frame
-    // MBUI_SHOT_AT (30)
+    // INVAR_SHOT_AT (30)
     static int at;
     static double at_ms = -1;
-    if (!at) at = getenv("MBUI_SHOT_AT") ? atoi(getenv("MBUI_SHOT_AT")) : settle ? -1 : 30;
+    if (!at) at = invar_getenv("INVAR_SHOT_AT") ? atoi(invar_getenv("INVAR_SHOT_AT")) : settle ? -1 : 30;
     if (at_ms < 0) {
-      const char *ms = getenv("MBUI_SHOT_MS");
+      const char *ms = invar_getenv("INVAR_SHOT_MS");
       char *end = NULL;
       at_ms = ms ? strtod(ms, &end) : 1000;
       if (ms && (end == ms || *end || at_ms < 0)) {
-        fprintf(stderr, "SHOT FAIL: MBUI_SHOT_MS is a moment in ms on the run's clock, not \"%s\"\n", ms);
+        fprintf(stderr, "SHOT FAIL: INVAR_SHOT_MS is a moment in ms on the run's clock, not \"%s\"\n", ms);
         exit(3);
       }
     }
     if (settle) {
       if (at > 0 ? step >= at : settle_clock >= at_ms) {
         fprintf(stderr, "SHOT %d %g\n", step, settle_clock);
-        shot(getenv("MBUI_SHOT_NAME") ?: "main");
+        shot(invar_getenv("INVAR_SHOT_NAME") ?: "main");
         exit(0);
       }
     } else {
-      if (step == at) shot(getenv("MBUI_SHOT_NAME") ?: "main");
+      if (step == at) shot(invar_getenv("INVAR_SHOT_NAME") ?: "main");
       if (step == at + 1) exit(0);
     }
     script_next();
@@ -3027,12 +3028,12 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
   if (mac_minimize_to_tray(self)) return;
   [super miniaturize:sender];
 }
-// A scripted run's window keeps the size it was given (MBUI_WIN) on a screen shorter than it (a virtual machine's):
+// A scripted run's window keeps the size it was given (INVAR_WIN) on a screen shorter than it (a virtual machine's):
 // AppKit would shrink it to the screen, and the run's page would not be the one its test replays (a 390×844 phone's).
 // Borderless overlay windows also keep exact caller-specified coordinates (e.g. `screen_work_area()`).
 - (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
   if (self.styleMask == NSWindowStyleMaskBorderless) return r;
-  if (getenv("MBUI_WIN") && (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")))
+  if (invar_getenv("INVAR_WIN") && (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")))
     return r;
   return [super constrainFrameRect:r toScreen:s];
 }
@@ -3771,7 +3772,7 @@ static NSSet<NSNumber *> *mac_stream_kept_windows(int32_t owner) {
 
 int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
   if (wid < -1 || layer <= 0 || fps <= 0 || dim < 0) return 0;
-  if (looked_at_run() || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  if (looked_at_run() || invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 0;
   int32_t owner = wid < 0 ? win_active : wid;
   if (!win_slot_of(owner).win) return 0;
   if (!mb_host_layer_supported()) return 0;
@@ -3805,7 +3806,7 @@ static void mac_display_capture_post_result(int32_t req_id, int32_t layer_id, in
 
 static int32_t mac_display_capture_screen(NSScreen *scr, int32_t layer_id, int32_t max_dim) {
   if (!scr || layer_id <= 0 || max_dim < 0 || mac_stream_for_layer(layer_id)) return 0;
-  if (looked_at_run() || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  if (looked_at_run() || invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 0;
   if (!mb_host_layer_supported()) return 0;
   if (!CGPreflightScreenCaptureAccess()) return 0;
   NSNumber *scr_num = scr.deviceDescription[@"NSScreenNumber"];
@@ -4092,7 +4093,7 @@ int32_t mb_host_full_screen(void) {
 }
 
 // The window's buttons moved to `by` lower than centred on the app's top row's first 44 (@hostapi.window_buttons_down),
-// from where they are, over `ms` on a Move's way (mbui's Ease::Move: a critically damped spring's, move_k 7.4), each
+// from where they are, over `ms` on a Move's way (Invar's Ease::Move: a critically damped spring's, move_k 7.4), each
 // display frame their title bar laid out again as AppKit lays it out itself (full_screen_going's). At once where there
 // is no way to see them go: `ms` none, the window not on the screen or held out of sight as it opens. The window in
 // place's buttons, their move its own (MBWinSlot's buttons*).
@@ -4400,16 +4401,16 @@ static BOOL in_bundle(void) {
 #endif
 }
 
-// a window of the app's own (@hostapi.window_open): MBUI_WINDOW said by whoever started it
+// a window of the app's own (@hostapi.window_open): INVAR_WINDOW said by whoever started it
 static BOOL window_run(void) {
-  const char *w = getenv("MBUI_WINDOW");
+  const char *w = invar_getenv("INVAR_WINDOW");
   return w && *w;
 }
 
 // Another window of the app's (@hostapi.window_open): the program run again (the bundle's executable, or this
-// program's own path run bare), its environment this one's with MBUI_WINDOW=<what>. It is an app of its own beside
+// program's own path run bare), its environment this one's with INVAR_WINDOW=<what>. It is an app of its own beside
 // this one (its own tile in the Dock, the same bundle's), ending as its window closes (windowShouldClose) or as this
-// run ends (MBUI_WINDOW_OF, this run's pid: window_ends_with_opener).
+// run ends (INVAR_WINDOW_OF, this run's pid: window_ends_with_opener).
 static NSMutableDictionary<NSString *, NSTask *> *window_tasks;  // what each was started for, the last for each
 int32_t mb_host_window_opens(void) { return 1; }
 int32_t mb_host_window_open(moonbit_string_t what_s) {
@@ -4417,8 +4418,8 @@ int32_t mb_host_window_open(moonbit_string_t what_s) {
   NSString *exe = NSBundle.mainBundle.executablePath;
   if (!what.length || !exe) return 0;
   NSMutableDictionary *env = [NSProcessInfo.processInfo.environment mutableCopy];
-  env[@"MBUI_WINDOW"] = what;
-  env[@"MBUI_WINDOW_OF"] = @(getpid()).stringValue;
+  env[@"INVAR_WINDOW"] = what;
+  env[@"INVAR_WINDOW_OF"] = @(getpid()).stringValue;
   NSTask *t = [NSTask new];
   t.executableURL = [NSURL fileURLWithPath:exe];
   t.environment = env;
@@ -5039,13 +5040,13 @@ static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
 }
 
 // The windows of this run (host_native.pion's `windows`): 0 whether they open in it (yes, but in a window that is a
-// run of its own, MBUI_WINDOW, a run that measures input to the screen or one recorded frame by frame), 1 one opened, 2 one to the front, 3 one
+// run of its own, INVAR_WINDOW, a run that measures input to the screen or one recorded frame by frame), 1 one opened, 2 one to the front, 3 one
 // closed by the app, 4 the window in place now, 5 a window's title set to `what` (`wid` -1: the window in place's).
 // 2 with `wid` 0 brings the first back (put away or hidden: bring_back). 6 a frame of the window in place, 7 whether
 // its frame is hidden, 8 what window `wid` is now (8 | window_state_bits; 0: none such), 9 order front + panel keyboard
 // focus without activating the app.
 static BOOL mac_scripted_input(void) {
-  return getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64");
+  return invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64");
 }
 
 // A passive latency probe observes the same in-process windows as a normal run.
@@ -5176,9 +5177,9 @@ int32_t mb_host_window_front(moonbit_string_t what_s) {
 }
 
 // A window of the app's own ends with the run that opened it, however that ends (a window run by hand, with no
-// MBUI_WINDOW_OF, is its own). Its opener gone before this looked: at once.
+// INVAR_WINDOW_OF, is its own). Its opener gone before this looked: at once.
 static void window_ends_with_opener(void) {
-  const char *of = getenv("MBUI_WINDOW_OF");
+  const char *of = invar_getenv("INVAR_WINDOW_OF");
   pid_t pid = of ? atoi(of) : 0;
   if (pid <= 0) return;
   static dispatch_source_t watch;
@@ -6471,7 +6472,7 @@ static void mac_hotkey_post_id(const char *id_c) {
     NSString *ns_id = [NSString stringWithUTF8String:id_c];
     if (ns_id) {
       NSData *d = [NSJSONSerialization dataWithJSONObject:@{@"id" : ns_id} options:0 error:NULL];
-      if (d) mb_post("mbui.hotkey", (const char *)d.bytes, d.length, NULL, 0);
+      if (d) mb_post("invar.hotkey", (const char *)d.bytes, d.length, NULL, 0);
     }
   }
 }
@@ -7161,17 +7162,17 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // (input handed to the app as the window it came to: win_pointer and the rest)
   app_cb = (mb_callbacks){frame, pointer, wheel, key, text};
   mb_cb = (mb_callbacks){frame, win_pointer, win_wheel, win_key, win_text};
-  shot_path = getenv("MBUI_SHOT_DIR");
-  script = getenv("MBUI_SCRIPT");
+  shot_path = invar_getenv("INVAR_SHOT_DIR");
+  script = invar_getenv("INVAR_SCRIPT");
   mac_auto_launch_refresh_async();
   mac_dt_perm_refresh_async();
   settle = settled_run();
-  record_dir = getenv("MBUI_RECORD");
-  if (getenv("MBUI_RECORD_FROM")) record_from = atoi(getenv("MBUI_RECORD_FROM"));
-  if (getenv("MBUI_RECORD_FRAMES")) record_frames = atoi(getenv("MBUI_RECORD_FRAMES"));
-  // this machine's name (MBUI_MACHINE, @ui.env): what a station added from here is called (sfbase local_machine_name)
+  record_dir = invar_getenv("INVAR_RECORD");
+  if (invar_getenv("INVAR_RECORD_FROM")) record_from = atoi(invar_getenv("INVAR_RECORD_FROM"));
+  if (invar_getenv("INVAR_RECORD_FRAMES")) record_frames = atoi(invar_getenv("INVAR_RECORD_FRAMES"));
+  // this machine's name (INVAR_MACHINE, @ui.env): what a station added from here is called (sfbase local_machine_name)
   char machine[256];
-  if (!getenv("MBUI_MACHINE") && gethostname(machine, sizeof machine) == 0) setenv("MBUI_MACHINE", machine, 0);
+  if (!invar_getenv("INVAR_MACHINE") && gethostname(machine, sizeof machine) == 0) setenv("INVAR_MACHINE", machine, 0);
   @autoreleasepool {
     [NSApplication sharedApplication];
     mac_install_key_up_monitor();
@@ -7186,9 +7187,9 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                                       : NSApplicationActivationPolicyRegular];
     if (to_tray) tray_demoted = YES;
     host_run_started = YES;
-    looked_at_env_cached = (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64") ||
-                            getenv("MBUI_BENCH") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") ||
-                            getenv("MBUI_RECORD"))
+    looked_at_env_cached = (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64") ||
+                            invar_getenv("INVAR_BENCH") || invar_getenv("INVAR_SHOT_DIR") || invar_getenv("INVAR_WIN") ||
+                            invar_getenv("INVAR_RECORD"))
                                ? 1
                                : 0;
     looked_at_env_ready = YES;
@@ -7209,18 +7210,18 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       window_ends_with_opener();
     }
     notice_start();
-    // MBUI_WIN=<w>x<h>: the window's size (a phone's, for the narrow layouts)
+    // INVAR_WIN=<w>x<h>: the window's size (a phone's, for the narrow layouts)
     // (else the app's own, @hostapi.window_setup; else 900×720)
     double ww = setup_w > 0 ? setup_w : 900, wh = setup_h > 0 ? setup_h : 720;
-    const char *win = getenv("MBUI_WIN");
+    const char *win = invar_getenv("INVAR_WIN");
     if (win) sscanf(win, "%lfx%lf", &ww, &wh);
     NSRect r = NSMakeRect(120, 120, ww, wh);
     NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                               NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable;
     if (setup_inset) style |= NSWindowStyleMaskFullSizeContentView;
-    // MBUI_FRAME=none: the main window without the system's frame (no title bar, no buttons, no resize edges), the
+    // INVAR_FRAME=none: the main window without the system's frame (no title bar, no buttons, no resize edges), the
     // app's content the whole window; a kiosk's, or a benchmark's that reads the window's pixels.
-    const char *frame_kind = getenv("MBUI_FRAME");
+    const char *frame_kind = invar_getenv("INVAR_FRAME");
     if (frame_kind && strcmp(frame_kind, "none") == 0) style = NSWindowStyleMaskBorderless;
     // (its frame's answers before its slot is: buttons_inset_of)
     making_inset = setup_inset ? 1 : 0;
@@ -7234,11 +7235,11 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       w.titlebarAppearsTransparent = YES;
       w.titleVisibility = NSWindowTitleHidden;
     }
-    // MBUI_SAFE: the bars' bands, only where the run is a script's (a picture to put beside a phone's)
-    const char *safe = getenv("MBUI_SAFE");
-    if (safe && (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64") || getenv("MBUI_RECORD"))) {
+    // INVAR_SAFE: the bars' bands, only where the run is a script's (a picture to put beside a phone's)
+    const char *safe = invar_getenv("INVAR_SAFE");
+    if (safe && (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64") || invar_getenv("INVAR_RECORD"))) {
       sscanf(safe, "%lf,%lf", &safe_top, &safe_bottom);
-      const char *ground = getenv("MBUI_GROUND");
+      const char *ground = invar_getenv("INVAR_GROUND");
       unsigned int gl, gd;
       if (ground && sscanf(ground, "#%6x,#%6x", &gl, &gd) == 2) {
         ground_light = gl;
@@ -7262,7 +7263,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     // An app's bundle opens its window where it was last left, its size and place AppKit's to keep in the bundle's
     // defaults as it moves or is resized (its frame autosave). A run that stands for no one looking at it (scripted,
     // driven, recorded, settled, latency-measured, a bench's, one taking pictures or told its size: looked_at_run) or
-    // a window of its own (MBUI_WINDOW) keeps the size it is given. Set after the content is in, so the views follow
+    // a window of its own (INVAR_WINDOW) keeps the size it is given. Set after the content is in, so the views follow
     // the restored size.
     if (in_bundle() && !looked_at_run() && !window_run())
       [w setFrameAutosaveName:@"MainWindow"];
@@ -7827,16 +7828,16 @@ static void wake_rearm(void) {
 }
 
 // Whether this run stands for someone looking at it, wherever its window is (a CI runner's is never shown): a scripted,
-// driven, recorded, settled or latency-measured one (MBUI_LATENCY), a bench's (scripts/textdiff.sh's MBUI_BENCH), one
-// that takes pictures (MBUI_SHOT_DIR) or is given its window (MBUI_WIN). The app as people run it is none of these.
+// driven, recorded, settled or latency-measured one (INVAR_LATENCY), a bench's (scripts/textdiff.sh's INVAR_BENCH), one
+// that takes pictures (INVAR_SHOT_DIR) or is given its window (INVAR_WIN). The app as people run it is none of these.
 static int looked_at_run(void) {
-  // (MBUI_SCRIPT read as well as `script`, which is set only as the window runs: asked before, the same answer)
+  // (INVAR_SCRIPT read as well as `script`, which is set only as the window runs: asked before, the same answer)
   if (looked_at_env_ready) {
     return script || settle || record_dir || shot_path || looked_at_env_cached || latency_run();
   }
-  return script || settle || record_dir || shot_path || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") ||
-         getenv("MBUI_DRIVE_B64") || getenv("MBUI_BENCH") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") ||
-         getenv("MBUI_RECORD") || latency_run();
+  return script || settle || record_dir || shot_path || invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") ||
+         invar_getenv("INVAR_DRIVE_B64") || invar_getenv("INVAR_BENCH") || invar_getenv("INVAR_SHOT_DIR") || invar_getenv("INVAR_WIN") ||
+         invar_getenv("INVAR_RECORD") || latency_run();
 }
 
 // A frame for what moves on by the clock that needs only `hz` frames a second (@hostapi.frames_paced, said in the
@@ -7894,7 +7895,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
 
 // Spinners turned by the compositor (apple_spin.h): over the view of the window in place, on the main thread (else
 // none: the app draws them). Not in a run someone looks at the frames of (a script, a shot, a recording, a bench:
-// what it reads back is the renderer's alone), nor where MBUI_SPIN_LAYERS=0.
+// what it reads back is the renderer's alone), nor where INVAR_SPIN_LAYERS=0.
 static MBView *spin_view(void) {
   MBWinSlot *slot = win_slot_of(win_active);
   return slot ? slot.view : (win_active == 0 ? the_view : nil);
@@ -7903,7 +7904,7 @@ static MBView *spin_view(void) {
 int32_t mb_host_spin_layers_able(void) {
   static int off = -1;
   if (off < 0) {
-    const char *e = getenv("MBUI_SPIN_LAYERS");
+    const char *e = invar_getenv("INVAR_SPIN_LAYERS");
     off = e && e[0] == '0' ? 1 : 0;
   }
   if (off || looked_at_run() || ![NSThread isMainThread]) return 0;
@@ -8135,7 +8136,7 @@ void mb_host_close_tab(void) {}
 void mb_host_hold_words(moonbit_string_t channel, moonbit_string_t title, moonbit_string_t body) {}
 
 // A URL handed to the system (@hostapi.open_url): NSWorkspace, the browser or the app that takes it. A scripted run
-// (MBUI_SCRIPT, MBUI_DRIVE) only says it on the log (open-url: …), opening nothing on the machine it runs on. On macOS
+// (INVAR_SCRIPT, INVAR_DRIVE) only says it on the log (open-url: …), opening nothing on the machine it runs on. On macOS
 // 10.15+ it asks at once whether any app is registered for the URL (0 where none is: a scheme nothing takes, an app not
 // installed) and then has the system open it without waiting on the main thread for the app to launch: 1 says only
 // that it was handed on, and a launch that fails after that is said on the log alone (open-url failed: …).
@@ -8155,7 +8156,7 @@ static int32_t mac_open_url_ns(NSString *u) {
   fprintf(stdout, "open-url: %s\n", said);
   fflush(stdout);
   if (!url || !url.scheme) return 0;
-  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+  if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 1;
   if (!MB_MAC_URL_APP(url)) return 0;
   if (@available(macOS 10.15, *)) {
     MB_MAC_OPEN_URL_ASYNC(url, ^(NSRunningApplication *app, NSError *err) {
@@ -8417,7 +8418,7 @@ int32_t mb_host_permission_open_settings(int32_t kind) {
 
 int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
   if (kind < 0 || kind > 4) return 0;
-  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 0;
   switch (kind) {
     case 0:
     case 1:
@@ -8444,7 +8445,7 @@ int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
 int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
   if (kind < 0 || kind > 4) return 0;
   if (kind == 4 && !mac_automation_target_bundle(target)) return 0;
-  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+  if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 1;
   switch (kind) {
     case 0:
     case 1: {
@@ -8542,8 +8543,8 @@ int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
   }
 }
 
-// The ground under MBUI_SAFE's bands: the dark page's or the light one's (MBUI_GROUND, as the Android host takes them
-// from the manifest's dev.mbui.ground), as the hosts put under their system bars; in snapshots too.
+// The ground under INVAR_SAFE's bands: the dark page's or the light one's (INVAR_GROUND, as the Android host takes them
+// from the manifest's dev.invar.ground), as the hosts put under their system bars; in snapshots too.
 static void set_ground(void) {
   if (safe_top <= 0 && safe_bottom <= 0) return;
   if (win_slot_of(0).backdrop != 0) return;
@@ -8559,7 +8560,7 @@ static void set_ground(void) {
 static int settled_run(void) {
   static int known = -1;
   if (known < 0)
-    known = getenv("MBUI_SCRIPT") && !getenv("MBUI_RECORD") && getenv("MBUI_BENCH") && atoi(getenv("MBUI_BENCH")) < 0;
+    known = invar_getenv("INVAR_SCRIPT") && !invar_getenv("INVAR_RECORD") && invar_getenv("INVAR_BENCH") && atoi(invar_getenv("INVAR_BENCH")) < 0;
   return known;
 }
 
@@ -8595,7 +8596,7 @@ int32_t mb_host_reduce_motion(void) {
 }
 
 int32_t mb_host_bench_mode(void) {
-  const char *b = getenv("MBUI_BENCH");
+  const char *b = invar_getenv("INVAR_BENCH");
   bench_mode = b ? atoi(b) : 0;
   return bench_mode;
 }
@@ -8663,12 +8664,12 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
     }
     if (ascii) {
       key[len] = '\0';
-      const char *v = getenv(key);
+      const char *v = invar_getenv(key);
       if (!v || !v[0]) return moonbit_make_string_raw(0);
       return mb_string_from_ns([NSString stringWithUTF8String:v] ?: @"");
     }
   }
-  const char *v = getenv(mb_ns_from_string(name).UTF8String);
+  const char *v = invar_getenv(mb_ns_from_string(name).UTF8String);
   return mb_string_from_ns(v ? [NSString stringWithUTF8String:v] ?: @"" : @"");
 }
 
@@ -8786,7 +8787,7 @@ int32_t mb_host_keyboard(void) { return 1; }
 // field, focus, cancel) goes to the app on @hostapi.a11y_channel for its next frame.
 // The app tells its widgets once something asked the view for them (VoiceOver, Voice Control, Accessibility
 // Inspector); that first ask asks for a frame. As they change, the layout, the focus, a title or a value is said
-// changed. MBUI_A11Y_SELFCHECK=1 (host_contract.sh mac a11y): the view's elements walked as VoiceOver walks them once
+// changed. INVAR_A11Y_SELFCHECK=1 (host_contract.sh mac a11y): the view's elements walked as VoiceOver walks them once
 // told, each said ("A11Y node <role> <label>"), words put in the field named "A11YCHECK field" and the button named
 // "A11YCHECK press" pressed through them.
 
@@ -9414,7 +9415,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action, NSString *text) {
 }
 @end
 
-// MBUI_A11Y_SELFCHECK (see above): the elements as VoiceOver walks them, and the field and the button used through them
+// INVAR_A11Y_SELFCHECK (see above): the elements as VoiceOver walks them, and the field and the button used through them
 static void a11y_walk(NSArray *els, int depth, MBA11yElement **field, MBA11yElement **button) {
   for (MBA11yElement *e in els) {
     NSString *name = e.accessibilityLabel ?: ([e.accessibilityValue isKindOfClass:NSString.class] ? e.accessibilityValue : @"");
@@ -9441,7 +9442,7 @@ static void a11y_selfcheck(void) {
 int32_t mb_host_a11y_on(void) {
   static int a11y_selfcheck_env = -1;
   if (!a11y_asked) {
-    if (a11y_selfcheck_env < 0) a11y_selfcheck_env = getenv("MBUI_A11Y_SELFCHECK") ? 1 : 0;
+    if (a11y_selfcheck_env < 0) a11y_selfcheck_env = invar_getenv("INVAR_A11Y_SELFCHECK") ? 1 : 0;
     if (a11y_selfcheck_env) (void)a11y_children_of_view();
   }
   return a11y_asked ? 1 : 0;
@@ -9636,7 +9637,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   }
   if (a11y_asked && next_eff_focus != prev_eff_focus && next_eff_focus && a11y_element(next_eff_focus))
     NSAccessibilityPostNotification(a11y_element(next_eff_focus), NSAccessibilityFocusedUIElementChangedNotification);
-  if (getenv("MBUI_A11Y_SELFCHECK") && !a11y_selfcheck_done) dispatch_async(dispatch_get_main_queue(), ^{
+  if (invar_getenv("INVAR_A11Y_SELFCHECK") && !a11y_selfcheck_done) dispatch_async(dispatch_get_main_queue(), ^{
       a11y_selfcheck();
     });
 }
@@ -9694,7 +9695,7 @@ int32_t mb_host_system_dark(void) {
 
 // Sharing out (@hostapi.share): the system's sharing picker over the window, the words or the file (kept in a unique
 // folder in the temporary directory, including 0-byte files and dotfiles). Nothing comes in on macOS but, for scripted
-// runs, the files MBUI_SHARE_FILES names (paths split by |) once.
+// runs, the files INVAR_SHARE_FILES names (paths split by |) once.
 int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_string_t mime, moonbit_bytes_t data) {
   (void)mime;
   MBView *v = the_view;
@@ -9704,7 +9705,7 @@ int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_stri
   NSString *rawName = mb_ns_from_string(name);
   BOOL isFile = rawName.length > 0;
   if (isFile) {
-    NSString *baseDir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"mbui-shared"];
+    NSString *baseDir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"invar-shared"];
     NSString *p = mb_apple_stage_share_file(baseDir, rawName, data, n > 0 ? (size_t)n : 0);
     if (!p) return 0;
     item = [NSURL fileURLWithPath:p];
@@ -9719,7 +9720,7 @@ int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_stri
 static NSMutableArray<NSData *> *shared_files;
 moonbit_string_t mb_host_shared_in(void) {
   static int taken;
-  const char *given = getenv("MBUI_SHARE_FILES");
+  const char *given = invar_getenv("INVAR_SHARE_FILES");
   if (taken || !given || !*given) return moonbit_make_string_raw(0);
   taken = 1;
   shared_files = [NSMutableArray new];
@@ -9731,7 +9732,7 @@ moonbit_string_t mb_host_shared_in(void) {
     [files addObject:@{@"name" : p.lastPathComponent, @"type" : @"", @"size" : @(d.length)}];
   }
   if (!files.count) return moonbit_make_string_raw(0);
-  const char *words = getenv("MBUI_SHARE_TEXT");
+  const char *words = invar_getenv("INVAR_SHARE_TEXT");
   NSData *j = [NSJSONSerialization dataWithJSONObject:@{@"text" : words ? @(words) : @"", @"files" : files} options:0 error:nil];
   fprintf(stdout, "shared in: %lu files\n", (unsigned long)files.count);
   fflush(stdout);
@@ -9755,7 +9756,7 @@ void mb_host_install_package(moonbit_string_t name, moonbit_bytes_t data) {
 }
 
 // ---- Updates (@hostapi.app_version, update_fetch, update_apply, update_state) ----
-// Crash-safe macOS updates backed by the bundled native updater helper (Info.plist `MBUIUpdaterHelper`):
+// Crash-safe macOS updates backed by the bundled native updater helper (Info.plist `InvarUpdaterHelper`):
 // - Durable state, logs, downloads, and staging live under `~/Library/Application Support/<bundle_id>/updater/`
 //   (never in `Caches` or `NSItemReplacementDirectory` / `TemporaryItems`). If the installed bundle sits on a
 //   different volume, staging uses a durable hidden sibling directory on the target volume so APFS `RENAME_SWAP`
@@ -9798,8 +9799,8 @@ void mb_host_update_mark_ready(void) {
 }
 
 static BOOL update_is_child_window(void) {
-  const char *w = getenv("MBUI_WINDOW");
-  const char *wo = getenv("MBUI_WINDOW_OF");
+  const char *w = invar_getenv("INVAR_WINDOW");
+  const char *wo = invar_getenv("INVAR_WINDOW_OF");
   return (w && *w) || (wo && *wo);
 }
 
@@ -9849,7 +9850,7 @@ static NSString *update_state_dir(void) { return MB_MAC_UPDATER_STATE_DIR(); }
 
 #ifndef MB_MAC_UPDATER_HELPER
 static NSString *mac_default_updater_helper(void) {
-  NSString *rel = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MBUIUpdaterHelper"];
+  NSString *rel = invar_info(NSBundle.mainBundle.infoDictionary, @"InvarUpdaterHelper");
   if (![rel isKindOfClass:NSString.class] || !rel.length) rel = @"Contents/Helpers/mbui-updater";
   return [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:rel];
 }
@@ -9858,7 +9859,7 @@ static NSString *mac_default_updater_helper(void) {
 
 #ifndef MB_MAC_UPDATER_HELPER_CONFIGURED
 static BOOL mac_default_updater_helper_configured(void) {
-  NSString *rel = [NSBundle.mainBundle objectForInfoDictionaryKey:@"MBUIUpdaterHelper"];
+  NSString *rel = invar_info(NSBundle.mainBundle.infoDictionary, @"InvarUpdaterHelper");
   if ([rel isKindOfClass:NSString.class] && rel.length) return YES;
   NSString *def = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"Contents/Helpers/mbui-updater"];
   return [NSFileManager.defaultManager isExecutableFileAtPath:def];
@@ -10180,7 +10181,7 @@ static void update_gc_staged(NSString *keepStageDir, NSString *activeStagedPath)
 // Zero helper spawns on normal `idle`/`committed`/absent journal with no pending quit-time update.
 static BOOL update_startup_check(void) {
   int32_t cur = mb_host_app_version();
-  if (cur <= 0 || script || update_is_child_window() || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return NO;
+  if (cur <= 0 || script || update_is_child_window() || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return NO;
   NSString *stateDir = update_state_dir();
   NSFileManager *fm = NSFileManager.defaultManager;
   NSDictionary *j = update_read_journal();
@@ -11068,14 +11069,14 @@ moonbit_string_t mb_host_perf_where(void) { return moonbit_make_string_raw(0); }
 int32_t mb_host_perf_open(int32_t go) { (void)go; return 0; }
 
 // A file shown chosen in its folder in the Finder (@hostapi.reveal_file: 在访达中显示), or whether that can be done
-// here (go 0): it can. Only a file that is there; a scripted run (MBUI_SCRIPT, MBUI_DRIVE) says it on the log alone
+// here (go 0): it can. Only a file that is there; a scripted run (INVAR_SCRIPT, INVAR_DRIVE) says it on the log alone
 // (reveal-file: <path>), opening nothing on the machine it runs on. Any other run says how long its path is
 // (reveal-file: path=<n>, UTF-16 code units): a file's name is the person's.
 int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) {
   if (!go) return 1;
   NSString *path = mb_ns_from_string(s);
   if (path.length == 0 || ![NSFileManager.defaultManager fileExistsAtPath:path]) return 0;
-  BOOL scripted = getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64");
+  BOOL scripted = invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64");
   if (scripted) fprintf(stdout, "reveal-file: %s\n", path.UTF8String);
   else fprintf(stdout, "reveal-file: path=%lu\n", (unsigned long)path.length);
   fflush(stdout);
@@ -11306,7 +11307,7 @@ int32_t mb_host_notice_state(int32_t what) {
     NSURL *u = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.notifications"];
     fprintf(stdout, "open-url: %s\n", u.absoluteString.UTF8String);
     fflush(stdout);
-    if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+    if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 1;
     if (@available(macOS 10.15, *)) {
       MB_MAC_OPEN_URL_ASYNC(u, ^(NSRunningApplication *app, NSError *err) {
         (void)app;
@@ -11424,7 +11425,7 @@ int32_t mb_host_increase_contrast(void) {
   return cached_increase_contrast;
 }
 
-// The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: MBUI_PROBE's share of a CPU), in ms.
+// The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: INVAR_PROBE's share of a CPU), in ms.
 double mb_host_cpu_ms(void) {
   struct rusage u;
   if (getrusage(RUSAGE_SELF, &u) != 0) return -1;
@@ -11466,7 +11467,7 @@ double mb_host_mem_bytes(void) {
 }
 
 // ---- files picked (pick.pion): the open panel ----
-// MBUI_PICK_FILES="<path>|<path>…" answers every ask with those files at once, no panel (scripted runs: the screen is
+// INVAR_PICK_FILES="<path>|<path>…" answers every ask with those files at once, no panel (scripted runs: the screen is
 // often locked where they run).
 
 static NSMutableDictionary<NSNumber *, NSMutableDictionary *> *picks;
@@ -11532,7 +11533,7 @@ int32_t mb_host_pick_start(int32_t kind) {
   if (!picks) picks = [NSMutableDictionary new];
   int32_t pid = next_pick++;
   picks[@(pid)] = [@{@"state" : @0} mutableCopy];
-  const char *canned = getenv("MBUI_PICK_FILES");
+  const char *canned = invar_getenv("INVAR_PICK_FILES");
   if (canned && *canned) {
     NSMutableArray *urls = [NSMutableArray new];
     for (NSString *path in [@(canned) componentsSeparatedByString:@"|"])

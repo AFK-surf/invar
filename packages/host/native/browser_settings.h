@@ -36,8 +36,8 @@ static inline void mb_browser_settings_free(char *partition, char **zones, size_
 // told to the app, the link the pointer is over told, its downloads told (each cancelled all the same:
 // download_guard.h), site media capture permission prompts delegated to the app (`media_ask`), its background
 // (`has_bg`: given; `bg` 0xRRGGBBAA), and an optional application suffix appended to the WebView User-Agent
-// (`user_agent_app`, printable ASCII <= 256 bytes); whether its page may speak to the app (`bridge`: `window.mbuiHost`
-// and the `mbui` message handler, each message told with the origin its web view gives the frame) and whether a
+// (`user_agent_app`, printable ASCII <= 256 bytes); whether its page may speak to the app (`bridge`: `window.invarHost`
+// and the `invar` message handler, each message told with the origin its web view gives the frame) and whether a
 // preload script runs at each document's start (`preload`: the script itself is mb_browser_settings_ex's, kept apart
 // so that this struct holds nothing to free and is copied freely). Neither asked: nothing of the app's in its page.
 typedef struct {

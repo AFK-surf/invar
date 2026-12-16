@@ -20,6 +20,7 @@
 #include <string.h>
 #include <time.h>
 #include "wake_slots.h"  // each window's wake its own (@hostapi.wake_after)
+#include "invar_env.h"
 #include "win_render.h"
 #include "win_panel_backdrop.h"
 #include <dwmapi.h>
@@ -616,7 +617,7 @@ static double mb_now_ms(void) {
   QueryPerformanceCounter(&t);
   return qpc_ms(t.QuadPart);
 }
-#include "start_marks.h"  // MBUI_START_MARKS: a start's stages said (on mb_now_ms's clock)
+#include "start_marks.h"  // INVAR_START_MARKS: a start's stages said (on mb_now_ms's clock)
 
 // How much later than its time the frame before reached the screen (mb_host_frame_late, as the Apple hosts and
 // Android say it): a frame begun right after the one before (the frames running on: Present waits for the display's
@@ -746,7 +747,7 @@ static double presented_retry_at;
 static void presented_post(void);
 
 static double win_scale(HWND h) {
-  const char *s = getenv("MBUI_SCALE");
+  const char *s = invar_getenv("INVAR_SCALE");
   if (s && *s) {
     double v = atof(s);
     if (v > 0) return v;
@@ -828,7 +829,7 @@ static void win_sync_scale_for_input(HWND h) {
   }
 }
 
-// A frame drawn: a scripted run's steps (MBUI_SCRIPT) go by the first window's.
+// A frame drawn: a scripted run's steps (INVAR_SCRIPT) go by the first window's.
 static void frame_counted(void) {
   if (win_active != 0) return;
   frames_drawn++;
@@ -836,7 +837,7 @@ static void frame_counted(void) {
 }
 
 static int frame_waits_for_flight(void);
-// frames the app built, and frames held to what is in flight (not built), since the last MBUI_FLIGHT_TRACE line
+// frames the app built, and frames held to what is in flight (not built), since the last INVAR_FLIGHT_TRACE line
 static int flight_built, flight_held;
 static int flight_built_w[MB_WINS], flight_held_w[MB_WINS];
 // The run's first frame begun, the first window's: a native view opened before it (in the app's first tree) is made
@@ -1107,13 +1108,13 @@ static int frame_waits_for_flight(void) {
   return mb_win_flight_holds(mb_render_flight_full(win_active), 1, must, sizing_it, texture);
 }
 
-// MBUI_FLIGHT_TRACE=1: once a second, what the frames did (built, held to what is in flight, presented, Presents
+// INVAR_FLIGHT_TRACE=1: once a second, what the frames did (built, held to what is in flight, presented, Presents
 // refused, fences let go of at their limit, in flight now), for a run on a real machine.
 static void flight_trace_say(void) {
   static int on = -1;
   static double at;
   if (on < 0) {
-    const char *e = getenv("MBUI_FLIGHT_TRACE");
+    const char *e = invar_getenv("INVAR_FLIGHT_TRACE");
     on = e && *e && *e != '0';
     at = mb_now_ms();
   }
@@ -1650,11 +1651,11 @@ static void secret_off(int quitting);
 static double win_intent_at = -1.0;
 static volatile LONG win_nudge_busy;  // a SendInput of win_nudge not returned yet
 
-// MBUI_FG_TRACE=1: one stderr line per try (booleans only), for a probe on a real machine
+// INVAR_FG_TRACE=1: one stderr line per try (booleans only), for a probe on a real machine
 static int win_fg_trace(void) {
   static int t = -1;
   if (t < 0) {
-    const char *e = getenv("MBUI_FG_TRACE");
+    const char *e = invar_getenv("INVAR_FG_TRACE");
     t = e && *e && *e != '0';
   }
   return t;
@@ -1716,7 +1717,7 @@ static int win_take_foreground(HWND h) {
   int took = mb_win_fg_took(fg, focus);
   win_intent_at = mb_win_fg_intent_after(win_intent_at, nudged >= 0, took);
   if (win_fg_trace()) {
-    fprintf(stderr, "mbui-fg intent=%d plain=%c nudge=%c fg=%d focus=%d\n", recent,
+    fprintf(stderr, "invar-fg intent=%d plain=%c nudge=%c fg=%d focus=%d\n", recent,
             plain < 0 ? '-' : '0' + plain, nudged < 0 ? '-' : '0' + nudged, fg, focus);
     fflush(stderr);
   }
@@ -1813,11 +1814,11 @@ static void win_held_release_all(void) {
 
 static void win_emit_key(int32_t code, int32_t mods) {
   if (ws->cur_down_active && code != 0) win_held_record(ws->cur_down_vk, code);
-  // (MBUI_FG_TRACE: the key handed to the app, as which window's; named only from a short list of keys that type
+  // (INVAR_FG_TRACE: the key handed to the app, as which window's; named only from a short list of keys that type
   // nothing, win_key_trace.h: what the person types stays out of the log)
   if (win_fg_trace()) {
-    if (mb_win_trace_code_named(code)) fprintf(stderr, "mbui-fg key_to_app wid=%d code=%d\n", win_active, (int)code);
-    else fprintf(stderr, "mbui-fg key_to_app wid=%d code=char\n", win_active);
+    if (mb_win_trace_code_named(code)) fprintf(stderr, "invar-fg key_to_app wid=%d code=%d\n", win_active, (int)code);
+    else fprintf(stderr, "invar-fg key_to_app wid=%d code=char\n", win_active);
     fflush(stderr);
   }
   mb_cb.key(win_active, code, mods);
@@ -1939,12 +1940,12 @@ static void key_down(WPARAM vk) {
 // Return whether the window procedure should consume the message.
 static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
   if (!is_sys) {
-    // (MBUI_FG_TRACE: a key at this window's procedure, its virtual key only where it is on a short list of keys
+    // (INVAR_FG_TRACE: a key at this window's procedure, its virtual key only where it is on a short list of keys
     // that type nothing, win_key_trace.h; any other only as a key that came, no scan code ever: what the person
     // types, an input method's keys too, stays out of the log)
     if (win_fg_trace()) {
-      if (mb_win_trace_vk_named((unsigned)wp)) fprintf(stderr, "mbui-fg keydown wid=%d vk=%u\n", win_active, (unsigned)wp);
-      else fprintf(stderr, "mbui-fg keydown wid=%d vk=char\n", win_active);
+      if (mb_win_trace_vk_named((unsigned)wp)) fprintf(stderr, "invar-fg keydown wid=%d vk=%u\n", win_active, (unsigned)wp);
+      else fprintf(stderr, "invar-fg keydown wid=%d vk=char\n", win_active);
       fflush(stderr);
     }
     frame_before_key();
@@ -2956,7 +2957,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       mb_render_set_sizing(0);
       if (ws->resized_in_loop) {
         if (ws->resize_frames > 0) {
-          const wchar_t *trace_env = mb_win_env(L"MBUI_RESIZE_TRACE");
+          const wchar_t *trace_env = mb_win_env(L"INVAR_RESIZE_TRACE");
           int trace_on = trace_env && *trace_env && *trace_env != L'0';
           if (trace_on || logs_perf_on || ws->resize_max_frame_ms >= 20.0) {
             double dur = mb_now_ms() - ws->resize_start_ms;
@@ -3160,7 +3161,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case WM_GETMINMAXINFO: {
       MINMAXINFO *mm = (MINMAXINFO *)lp;
-      if (getenv("MBUI_WIN")) {
+      if (invar_getenv("INVAR_WIN")) {
         if (mm->ptMaxTrackSize.x < 4096) mm->ptMaxTrackSize.x = 4096;
         if (mm->ptMaxTrackSize.y < 4096) mm->ptMaxTrackSize.y = 4096;
       }
@@ -3268,7 +3269,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 // ---------------------------------------------------------------------------
-// Scripted runs (MBUI_SCRIPT=ime|shot): drive the same paths an input method
+// Scripted runs (INVAR_SCRIPT=ime|shot): drive the same paths an input method
 // takes and save snapshots, as the macOS host does.
 
 static void shot(const char *name) {
@@ -3280,8 +3281,8 @@ static void shot(const char *name) {
   char u[2048];
   WideCharToMultiByte(CP_UTF8, 0, p, -1, u, sizeof u, NULL, NULL);
   fprintf(stdout, "SHOT %s %s\n", u, ok ? "ok" : "failed");
-  // MBUI_SHOT_SCREEN=1: also what the screen shows (<name>-screen.png)
-  const char *sc = getenv("MBUI_SHOT_SCREEN");
+  // INVAR_SHOT_SCREEN=1: also what the screen shows (<name>-screen.png)
+  const char *sc = invar_getenv("INVAR_SHOT_SCREEN");
   if (sc && *sc == '1') {
     _snwprintf(p, 1024, L"%ls\\%hs-screen.png", shot_dir, name);
     p[1023] = 0;
@@ -3351,7 +3352,7 @@ static void run_script_step(int step) {
           snapped = 1;
         } else {
           if (late) fprintf(stdout, "shot: native views still busy after 30 s\n");
-          shot(getenv("MBUI_SHOT_NAME") ? getenv("MBUI_SHOT_NAME") : "main");
+          shot(invar_getenv("INVAR_SHOT_NAME") ? invar_getenv("INVAR_SHOT_NAME") : "main");
           done = step;
         }
       }
@@ -3374,10 +3375,10 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // (hotkeys set on another thread before this loop began: their window's messages pumped by none, so never fired)
   if (hk_hwnd && GetWindowThreadProcessId(hk_hwnd, NULL) != win_loop_tid)
     fprintf(stderr, "win: hotkeys were set on a thread other than the app's: they will not fire\n");
-  script = getenv("MBUI_SCRIPT");
-  shot_dir = _wgetenv(L"MBUI_SHOT_DIR");
+  script = invar_getenv("INVAR_SCRIPT");
+  shot_dir = invar_wgetenv(L"INVAR_SHOT_DIR");
   // (an app's console is attached in win_life.h life_begin; single-instance/identity/logs run there by
-  // default, or here when MBUI_SINGLE_INSTANCE=gui defers GUI lifecycle past CLI argument handling)
+  // default, or here when INVAR_SINGLE_INSTANCE=gui defers GUI lifecycle past CLI argument handling)
   life_ensure_started();
   if (update_startup_check()) return;
   roles_begin();
@@ -3405,10 +3406,10 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // the app gave it before it was made, mb_host_windows' 5)
   const WCHAR *t = first_title_said ? first_title_said : app_name(given);
   DWORD style = WS_OVERLAPPEDWINDOW;
-  // MBUI_WIN=<w>x<h>: the client area's size in points (a phone's, for the narrow layouts); else the app's own
+  // INVAR_WIN=<w>x<h>: the client area's size in points (a phone's, for the narrow layouts); else the app's own
   // (@hostapi.window_setup); 900 x 720 by default
   double ww = setup_w > 0 ? setup_w : 900, wh = setup_h > 0 ? setup_h : 720;
-  const char *win = getenv("MBUI_WIN");
+  const char *win = invar_getenv("INVAR_WIN");
   if (win) sscanf(win, "%lfx%lf", &ww, &wh);
   for (int k = 0; k < MB_WINS; k++) win_slots[k].last_begin = -1.0;
   win_slots[0].inset = setup_inset;
@@ -5339,7 +5340,7 @@ static int win_open(moonbit_string_t what) {
 }
 
 // The windows of this run (host_native.pion's `windows`): 0 whether they open in it (yes, but in a window that is a run
-// of its own, MBUI_WINDOW), 1 one opened, 2 one to the front, 3 one closed by the app, 4 the window in place now, 5 a
+// of its own, INVAR_WINDOW), 1 one opened, 2 one to the front, 3 one closed by the app, 4 the window in place now, 5 a
 // window's title set to `what` (`wid` -1: the window in place's). 2 with `wid` 0 brings the first back (put away or
 // hidden: bring_back).
 static HMONITOR win_monitor_at_cursor(void);
@@ -5768,7 +5769,7 @@ static DWORD WINAPI win_display_capture_thread(LPVOID param) {
 
 static int32_t win_display_capture_monitor(HMONITOR mon, int32_t layer_id, int32_t max_dim) {
   if (!mon || layer_id <= 0 || max_dim < 0) return 0;
-  if (looked_at_run() || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  if (looked_at_run() || invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 0;
   if (!hwnd || !mb_host_layer_supported()) return 0;
   MONITORINFO mi;
   memset(&mi, 0, sizeof mi);
@@ -5895,8 +5896,8 @@ double mb_app_scale_for(int wid) {
 static int looked_at_run(void) {
   static int cached = -1;
   if (cached >= 0) return cached;
-  cached = (script || shot_dir || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64") ||
-            getenv("MBUI_BENCH") || getenv("MBUI_SHOT_DIR") || getenv("MBUI_WIN") || getenv("MBUI_RECORD"))
+  cached = (script || shot_dir || invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64") ||
+            invar_getenv("INVAR_BENCH") || invar_getenv("INVAR_SHOT_DIR") || invar_getenv("INVAR_WIN") || invar_getenv("INVAR_RECORD"))
                ? 1
                : 0;
   return cached;
@@ -6053,7 +6054,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   }
   // (a held window's frame that lets it be uncloaked: whether the compositor took it, or it was occluded)
   if (must_present && presented && win_fg_trace()) {
-    fprintf(stderr, "mbui-fg reveal wid=%d composed=%d\n", orig_wid, mb_render_last_presented(orig_wid));
+    fprintf(stderr, "invar-fg reveal wid=%d composed=%d\n", orig_wid, mb_render_last_presented(orig_wid));
     fflush(stderr);
   }
 }
@@ -6415,7 +6416,7 @@ static int mb_win_has_url_protocol(const WCHAR *scheme) {
   return ok;
 }
 
-// Whether URL `w` is a deep link to a desktop app the program names in MBUI_URL_SCHEMES (its MBUI_ENV resource or the
+// Whether URL `w` is a deep link to a desktop app the program names in INVAR_URL_SCHEMES (its INVAR_ENV resource or the
 // environment: schemes split by ',', ';' or spaces, e.g. "myapp,myapp-staging"), registered here: <scheme>:… where
 // HKEY_CLASSES_ROOT has that scheme as a URL protocol. Only schemes the program names: many registered ones run what
 // they are given (ms-msdt:, search-ms:), so none is opened for being registered alone.
@@ -6430,7 +6431,7 @@ static int mb_win_app_link(const WCHAR *w) {
     int ok = alpha || (i > 0 && more);
     if (!ok) return 0;
   }
-  const wchar_t *said = mb_win_env(L"MBUI_URL_SCHEMES");
+  const wchar_t *said = mb_win_env(L"INVAR_URL_SCHEMES");
   if (!said || !*said) return 0;
   const wchar_t *p = said;
   while (*p) {
@@ -6477,7 +6478,7 @@ int32_t mb_host_open_url(moonbit_string_t s) {
       logs_line(LOGS_LOG, line, k > 0 ? (size_t)k : 0);
       free(u);
     }
-    if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) {
+    if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) {
       ok = 1;
     } else {
       ok = mb_win_launch_url(w);
@@ -6500,7 +6501,7 @@ int32_t mb_host_permission_open_settings(int32_t kind) {
   if (kind == 0) u = L"ms-settings:privacy-microphone";
   else if (kind == 1) u = L"ms-settings:privacy-webcam";
   else return 0;
-  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+  if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 1;
   return mb_win_launch_url(u);
 }
 
@@ -6540,7 +6541,7 @@ void mb_host_frame_awaiting(int32_t awaiting, moonbit_string_t what) {
 }
 
 int32_t mb_host_bench_mode(void) {
-  const char *b = getenv("MBUI_BENCH");
+  const char *b = invar_getenv("INVAR_BENCH");
   return b ? atoi(b) : 0;
 }
 
@@ -6662,7 +6663,7 @@ static char *win_utf8_dup(const WCHAR *w) {
   return out;
 }
 
-// The host's own data folder (win_life.h data_root: MBUI_DATA_DIR's, else <local app data>\<id>, or
+// The host's own data folder (win_life.h data_root: INVAR_DATA_DIR's, else <local app data>\<id>, or
 // invar-<this program's tag> for a program that is no app): its path alone, never made here (whoever writes in it makes
 // it, on a thread of its own).
 char *mb_host_data_root(void) { return win_utf8_dup(mb_win_data_root()); }
@@ -6702,7 +6703,7 @@ char *mb_host_preferred_languages(void) {
   return out;
 }
 
-// The version people read: MBUI_APP_VERSION where the program says one (its environment or its own MBUI_ENV, as
+// The version people read: INVAR_APP_VERSION where the program says one (its environment or its own INVAR_ENV, as
 // app_env reads any), else its own file's ProductVersion (its version resource's first language, as Explorer shows
 // it); "" where neither says one. (Not VS_FIXEDFILEINFO's numbers: an app's are 0.1.<build>.0, win_update.h.)
 // `n` characters at `w` (no 0 at their end needed), malloc'd UTF-8.
@@ -6715,7 +6716,7 @@ static char *win_utf8_dup_n(const WCHAR *w, size_t n) {
   return out;
 }
 char *mb_host_app_version_string(void) {
-  const WCHAR *said = app_env(L"MBUI_APP_VERSION");
+  const WCHAR *said = app_env(L"INVAR_APP_VERSION");
   if (said && *said) return win_utf8_dup(said);
   WCHAR self[MAX_PATH * 2];
   DWORD sn = GetModuleFileNameW(NULL, self, MAX_PATH * 2);
@@ -6842,7 +6843,7 @@ void mb_host_window_setup(double min_w, double min_h, double w, double h, int32_
 }
 
 static int win_supports_backdrop(void) {
-  const wchar_t *no = mb_win_env(L"MBUI_NO_DCOMP");
+  const wchar_t *no = mb_win_env(L"INVAR_NO_DCOMP");
   int dcomp_disabled = (no && *no && *no != L'0') ? 1 : 0;
   if (dcomp_disabled) return 0;
   typedef LONG(WINAPI * RtlGetVersionFn)(OSVERSIONINFOW *);
@@ -7408,7 +7409,7 @@ int32_t mb_host_thermal_throttled(void) {
   return on;
 }
 
-// The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: MBUI_PROBE's share of a CPU), in ms.
+// The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: INVAR_PROBE's share of a CPU), in ms.
 double mb_host_cpu_ms(void) {
   FILETIME made, ended, kernel, user;
   if (!GetProcessTimes(GetCurrentProcess(), &made, &ended, &kernel, &user)) return -1;
@@ -7467,7 +7468,7 @@ int32_t mb_host_pick_photo(moonbit_string_t src) { (void)src; return 0; }
 int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data);  // below, with keep.pion's
 
 // ---------------------------------------------------------------------------
-// Files kept (keep.pion) and saved (save_file): into the Downloads known folder (MBUI_DOWNLOADS_DIR instead, for
+// Files kept (keep.pion) and saved (save_file): into the Downloads known folder (INVAR_DOWNLOADS_DIR instead, for
 // scripted runs), either way (no save dialog yet); a name taken gets " (2)", " (3)"… before its extension. Written at
 // once, so each keep is answered as it starts.
 #include <shlobj.h>
@@ -7478,7 +7479,7 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data);  // belo
 // A file shown chosen in its folder in Explorer (@hostapi.reveal_file: Reveal in Explorer), or whether that can be
 // done here (go 0): it can. Synchronous existence check stays by contract so missing files return 0 immediately; the
 // Explorer/Shell COM work runs on the shared serial STA launch worker (with URL launches) so the UI thread never
-// blocks. Scripted runs (MBUI_SCRIPT, MBUI_DRIVE, MBUI_DRIVE_B64) log alone (its path, the line as it is); any other
+// blocks. Scripted runs (INVAR_SCRIPT, INVAR_DRIVE, INVAR_DRIVE_B64) log alone (its path, the line as it is); any other
 // logs how long its path is (reveal-file: path=<n>, UTF-16 code units), as the log is a file kept on the device
 // (win_logs.h) and a file's name is the person's.
 int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) {
@@ -7491,7 +7492,7 @@ int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) {
   for (int i = 0; i < n; i++) if (w[i] == L'/') w[i] = L'\\';
   int ok = 0;
   if (GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES) {
-    if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) {
+    if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) {
       mb_host_log(s);
       ok = 1;
     } else {
@@ -7507,9 +7508,9 @@ int32_t mb_host_reveal_file(moonbit_string_t s, int32_t go) {
   return ok;
 }
 
-// where downloads go: MBUI_DOWNLOADS_DIR, else the Downloads known folder; made if it is not there
+// where downloads go: INVAR_DOWNLOADS_DIR, else the Downloads known folder; made if it is not there
 static int keep_dir(wchar_t *dir) {
-  const wchar_t *over = _wgetenv(L"MBUI_DOWNLOADS_DIR");
+  const wchar_t *over = invar_wgetenv(L"INVAR_DOWNLOADS_DIR");
   if (over && *over) {
     lstrcpynW(dir, over, MAX_PATH);
   } else {
@@ -7611,11 +7612,11 @@ static void keep_save_sync(win_keep *k) {
 }
 
 // Way 4 (@hostapi.pick_save_path): only where to save, nothing made, opened or written at the path. Scripted
-// (MBUI_DOWNLOADS_DIR): that folder and the name, at once; else IFileSaveDialog on its own thread (win_files.h).
+// (INVAR_DOWNLOADS_DIR): that folder and the name, at once; else IFileSaveDialog on its own thread (win_files.h).
 static void keep_save_path(win_keep *k) {
   k->part = INVALID_HANDLE_VALUE;
   k->tmp[0] = 0;
-  const wchar_t *over = _wgetenv(L"MBUI_DOWNLOADS_DIR");
+  const wchar_t *over = invar_wgetenv(L"INVAR_DOWNLOADS_DIR");
   if (over && *over) {
     k->state = save_ask_scripted(over, k->name, k->where, MAX_PATH) ? 1 : -1;
     ws->want_frame = 1;

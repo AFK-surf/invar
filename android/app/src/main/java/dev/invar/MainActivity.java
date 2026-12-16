@@ -38,16 +38,16 @@ public class MainActivity extends Activity {
         // a phone upright only (Host.upright), but while the app turns it for a film
         Host.holdUpright(this);
         // `--es env K=V;K2=V2`: environment variables for the app's MoonBit (as a desktop run has them: the core
-        // demo's MBUI_AUTH_BEGIN, MBUI_CORE_DUMP…), set before it starts.
+        // demo's INVAR_AUTH_BEGIN, INVAR_CORE_DUMP…), set before it starts.
         // The test hooks (env, script, bench, shot_at) come in an intent any app on the device may send this exported
         // activity: taken on an emulator (made-up accounts; e2e/run.sh with E2E_APK), on a phone only by a debug build
         // the shell has opened them in (testHooks): a phone's app holds a real account, and another app's intent would
-        // drive it (a script typing and sending) or turn on what writes down what it shows (MBUI_DRAW_LOG,
-        // MBUI_TEXT_RECORD).
+        // drive it (a script typing and sending) or turn on what writes down what it shows (INVAR_DRAW_LOG,
+        // INVAR_TEXT_RECORD).
         boolean hooks = testHooks();
         Host.hooks = hooks;
         // The app's own defaults first (its manifest's <meta-data android:name="dev.invar.env" android:value="K=V;…">: a
-        // build's settings, as the app mbui's release says where its updates come from), the intent's over them.
+        // build's settings, as the app's release says where its updates come from), the intent's over them.
         String defaults = null;
         try {
             android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(
@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
             if (meta != null) {
                 defaults = meta.getString(META_ENV);
                 // what shows under the system bars, light and dark (<meta-data android:name="dev.invar.ground"
-                // android:value="#F5F3EF,#1B1C1F">: the app's page ground), else mbui's own
+                // android:value="#F5F3EF,#1B1C1F">: the app's page ground), else Invar's own
                 // the app lays itself out round the system bars (<meta-data android:name="dev.invar.edge"
                 // android:value="true">): its view under them, from the screen's top to its foot, `bars` said to it
                 edge = meta.getBoolean(META_EDGE, false);
@@ -89,16 +89,16 @@ public class MainActivity extends Activity {
         // WarmUp touches Streams.h264Here() (triggering Streams.<clinit>), so start it after intent env vars are applied.
         WarmUp.start();
         Host.openLogFile(this);
-        // MBUI_CLIPBOARD (MBUI_CLIPBOARD_REPEAT times): put on the clipboard as the app starts, for pasting in scripted
+        // INVAR_CLIPBOARD (INVAR_CLIPBOARD_REPEAT times): put on the clipboard as the app starts, for pasting in scripted
         // runs (adb can type but not copy)
-        String clip = System.getenv("MBUI_CLIPBOARD");
+        String clip = Env.get("INVAR_CLIPBOARD");
         if (clip != null && !clip.isEmpty()) {
             int times = 1;
-            try { times = Integer.parseInt(System.getenv("MBUI_CLIPBOARD_REPEAT")); } catch (Exception e) {}
+            try { times = Integer.parseInt(Env.get("INVAR_CLIPBOARD_REPEAT")); } catch (Exception e) {}
             StringBuilder b = new StringBuilder();
             for (int i = 0; i < Math.max(1, times); i++) b.append(clip);
             ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
-                    .setPrimaryClip(android.content.ClipData.newPlainText("mbui", b.toString()));
+                    .setPrimaryClip(android.content.ClipData.newPlainText("invar", b.toString()));
         }
         Host.script = hooks ? getIntent().getStringExtra("script") : null;
         // a run (scripted, driven, taped: the test hooks' intent) begins with no cookies in its sites
@@ -450,7 +450,7 @@ public class MainActivity extends Activity {
                 == android.content.pm.PackageManager.PERMISSION_GRANTED) {
             android.net.wifi.WifiManager wifi = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
             if (wifi != null) {
-                multicast = wifi.createMulticastLock("mbui-mdns");
+                multicast = wifi.createMulticastLock("invar-mdns");
                 multicast.setReferenceCounted(false);
             }
         }
@@ -892,25 +892,30 @@ public class MainActivity extends Activity {
 
     /**
      * Whether the test hooks of the intent are taken: any build on the emulator (its hardware ranchu, goldfish before
-     * it), unless it is told to be taken as a phone (`adb shell setprop debug.mbui.as_phone 1`, to try a phone's way
-     * there); on a phone a debug build the shell has opened them in (`adb shell setprop debug.mbui.hooks 1`). A debug
+     * it), unless it is told to be taken as a phone (`adb shell setprop debug.invar.as_phone 1`, to try a phone's way
+     * there); on a phone a debug build the shell has opened them in (`adb shell setprop debug.invar.hooks 1`). A debug
      * property is set by the shell alone, no app: another app on the phone opens no hook.
      */
     private boolean testHooks() {
         boolean emulator = Build.HARDWARE.equals("ranchu") || Build.HARDWARE.equals("goldfish");
-        if (emulator && !"1".equals(debugProperty("debug.mbui.as_phone"))) return true;
+        if (emulator && !"1".equals(debugProperty("debug.invar.as_phone"))) return true;
         boolean debug = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
-        boolean open = debug && "1".equals(debugProperty("debug.mbui.hooks"));
+        boolean open = debug && "1".equals(debugProperty("debug.invar.hooks"));
         if (!open && getIntent().getExtras() != null) {
             Bundle x = getIntent().getExtras();
             if (x.containsKey("env") || x.containsKey("script") || x.containsKey("bench") || x.containsKey("shot_at"))
-                Host.log("test hooks not taken: a phone's (debug.mbui.hooks 1 opens them in a debug build)");
+                Host.log("test hooks not taken: a phone's (debug.invar.hooks 1 opens them in a debug build)");
         }
         return open;
     }
 
     /** A system property (getprop's), or null. */
     private static String debugProperty(String name) {
+        String v = debugPropertyOne(name), old = Env.oldProp(name);
+        return (v == null || v.isEmpty()) && old != null ? debugPropertyOne(old) : v;
+    }
+
+    private static String debugPropertyOne(String name) {
         try {
             Process p = new ProcessBuilder("getprop", name).start();
             String v = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream())).readLine();

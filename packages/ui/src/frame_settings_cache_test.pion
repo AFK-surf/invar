@@ -1,4 +1,4 @@
-// The system settings a frame reads (reduce transparency, reduce motion, increase contrast, MBUI_GLASS) are asked of
+// The system settings a frame reads (reduce transparency, reduce motion, increase contrast, INVAR_GLASS) are asked of
 // the host at most once a frame, or once an encode_tree_scene, however many nodes read them; a change between frames,
 // and an override at any moment, is seen at once.
 
@@ -31,12 +31,12 @@ fn HostAsks::env_of(self : HostAsks, name : String) -> Int {
 }
 
 fn HostAsks::said(self : HostAsks) -> String {
-  "transparency \{self.transparency}, motion \{self.motion}, contrast \{self.contrast}, MBUI_GLASS \{self.env_of("MBUI_GLASS")}, MBUI_CONTRAST \{self.env_of("MBUI_CONTRAST")}, INVAR_APP_VISIBLE \{self.env_of("INVAR_APP_VISIBLE")}, env \{self.env}"
+  "transparency \{self.transparency}, motion \{self.motion}, contrast \{self.contrast}, INVAR_GLASS \{self.env_of("INVAR_GLASS")}, INVAR_CONTRAST \{self.env_of("INVAR_CONTRAST")}, INVAR_APP_VISIBLE \{self.env_of("INVAR_APP_VISIBLE")}, env \{self.env}"
 }
 
 fn HostAsks::most(self : HostAsks, n : Int, label : String) -> Unit {
   debug_assert(
-    self.transparency <= n && self.motion <= n && self.contrast <= n && self.env_of("MBUI_GLASS") <= n && self.env_of("MBUI_CONTRAST") <= n && self.env_of("INVAR_APP_VISIBLE") <= n && self.env == self.env_of("MBUI_GLASS") + self.env_of("MBUI_CONTRAST") + self.env_of("INVAR_APP_VISIBLE"),
+    self.transparency <= n && self.motion <= n && self.contrast <= n && self.env_of("INVAR_GLASS") <= n && self.env_of("INVAR_CONTRAST") <= n && self.env_of("INVAR_APP_VISIBLE") <= n && self.env == self.env_of("INVAR_GLASS") + self.env_of("INVAR_CONTRAST") + self.env_of("INVAR_APP_VISIBLE"),
     "\{label}: at most \{n} each, asked \{self.said()}",
   )
 }
@@ -248,22 +248,22 @@ test "frame_settings: a change between frames is drawn by the next frame" {
   t.dispose()
 }
 
-test "frame_settings: MBUI_GLASS changed between frames, or with the host, is drawn by the next frame" {
+test "frame_settings: INVAR_GLASS changed between frames, or with the host, is drawn by the next frame" {
   let tick = signals::signal(0)
   let t = settings_tester(tick)
   debug_assert(!drawn_solid(t), "glass at first")
-  t.fake.env.set("MBUI_GLASS", "solid")
+  t.fake.env.set("INVAR_GLASS", "solid")
   settings_frame(t)
-  debug_assert(drawn_solid(t), "MBUI_GLASS=solid")
-  t.fake.env.set("MBUI_GLASS", "")
+  debug_assert(drawn_solid(t), "INVAR_GLASS=solid")
+  t.fake.env.set("INVAR_GLASS", "")
   settings_frame(t)
-  debug_assert(!drawn_solid(t), "MBUI_GLASS unset")
+  debug_assert(!drawn_solid(t), "INVAR_GLASS unset")
   // (no read outside a frame between these: the frame itself asks the host in place)
   let h = hostapi::host()
   let env = h.env
-  h.env = fn(name : String) { if name == "MBUI_GLASS" { "solid" } else { env(name) } }
+  h.env = fn(name : String) { if name == "INVAR_GLASS" { "solid" } else { env(name) } }
   settings_frame(t)
-  debug_assert(drawn_solid(t), "another host's MBUI_GLASS")
+  debug_assert(drawn_solid(t), "another host's INVAR_GLASS")
   h.env = env
   settings_frame(t)
   debug_assert(!drawn_solid(t), "the first host's again")
@@ -312,19 +312,19 @@ test "frame_settings: outside a frame each read asks the host" {
   debug_assert(glass_solid(), "transparency on, no frame")
   t.fake.reduce_transparency = false
   debug_assert(!glass_solid(), "transparency off, no frame")
-  t.fake.env.set("MBUI_GLASS", "solid")
-  debug_assert(glass_solid(), "MBUI_GLASS=solid, no frame")
+  t.fake.env.set("INVAR_GLASS", "solid")
+  debug_assert(glass_solid(), "INVAR_GLASS=solid, no frame")
   settings_frame(t)
-  debug_assert(drawn_solid(t), "MBUI_GLASS=solid drawn")
-  t.fake.env.set("MBUI_GLASS", "")
-  debug_assert(!glass_solid(), "MBUI_GLASS unset, no frame")
+  debug_assert(drawn_solid(t), "INVAR_GLASS=solid drawn")
+  t.fake.env.set("INVAR_GLASS", "")
+  debug_assert(!glass_solid(), "INVAR_GLASS unset, no frame")
   settings_frame(t)
-  debug_assert(!drawn_solid(t), "MBUI_GLASS unset drawn")
+  debug_assert(!drawn_solid(t), "INVAR_GLASS unset drawn")
   t.fake.reduce_motion = true
   debug_assert(reduced_motion(), "motion reduced, no frame")
   t.fake.reduce_motion = false
   debug_assert(!reduced_motion(), "motion back, no frame")
-  t.fake.env.set("MBUI_GLASS", "solid")
+  t.fake.env.set("INVAR_GLASS", "solid")
   debug_assert(glass_solid(), "solid by the environment")
   t.dispose()
   // Another program's run takes nothing from the one before it.

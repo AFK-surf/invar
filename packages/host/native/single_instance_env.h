@@ -1,8 +1,8 @@
 // Shared single-instance environment flag predicates used by win_life.h and linux_life.h.
-// - MBUI_NO_SINGLE_INSTANCE: any non-empty value other than "0" / "false" / "no" / "off"
+// - INVAR_NO_SINGLE_INSTANCE: any non-empty value other than "0" / "false" / "no" / "off"
 //   (ASCII case-insensitive) disables single-instance mutex/D-Bus handover while preserving
-//   MBUI_APP_ID identity (tray, notifications, AppUserModelID / prgname, startup deep links).
-// - MBUI_SINGLE_INSTANCE=gui (ASCII case-insensitive): defers single-instance handover (and on
+//   INVAR_APP_ID identity (tray, notifications, AppUserModelID / prgname, startup deep links).
+// - INVAR_SINGLE_INSTANCE=gui (ASCII case-insensitive): defers single-instance handover (and on
 //   Windows, AppUserModelID + log file startup, while keeping console attachment in .CRT$XCU)
 //   from the pre-main constructor (.CRT$XCU / __attribute__((constructor))) to mb_host_run(), so
 //   CLI subcommands (--probe, --smoke-test, --help) exit cleanly without env overrides while GUI

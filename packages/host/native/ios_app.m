@@ -17,6 +17,7 @@
 #import <mach/mach.h>
 #import <os/log.h>
 #import "apple.h"
+#include "invar_env.h"
 #import "apple_share_pick.h"
 #import "url_parts.h"
 #import "ios_theme_pref.h"
@@ -41,13 +42,13 @@
 
 mb_callbacks mb_cb;
 
-// The app laid out round the system's bars (its Info.plist's MBUIEdge, as Android's manifest dev.mbui.edge): its view
+// The app laid out round the system's bars (its Info.plist's InvarEdge, as Android's manifest dev.invar.edge): its view
 // from the screen's top to its foot, under the status bar and the home indicator, the bars said to it (the system's
 // channel `bars`) and the soft keyboard over its foot told as Android's is (the view keeps its size; the frame ends where
 // the keyboard starts plus the foot's bar). Without it the view is inside the safe area and ends at the keyboard.
 static BOOL edge;
-// What shows under the bars and round the view, light and dark (its Info.plist's MBUIGround, "#RRGGBB,#RRGGBB" as
-// Android's dev.mbui.ground), else mbui's own.
+// What shows under the bars and round the view, light and dark (its Info.plist's InvarGround, "#RRGGBB,#RRGGBB" as
+// Android's dev.invar.ground), else Invar's own.
 static UIColor *ground_light, *ground_dark;
 
 static UIColor *color_hex(NSString *s) {
@@ -61,10 +62,11 @@ static UIColor *color_hex(NSString *s) {
 
 static void read_info(void) {
   NSDictionary *info = NSBundle.mainBundle.infoDictionary;
-  edge = [info[@"MBUIEdge"] boolValue];
+  edge = [invar_info(info, @"InvarEdge") boolValue];
   ground_light = [UIColor colorWithRed:0.961 green:0.961 blue:0.969 alpha:1];
   ground_dark = [UIColor colorWithRed:0x1B / 255.0 green:0x1C / 255.0 blue:0x1F / 255.0 alpha:1];
-  NSArray<NSString *> *g = [info[@"MBUIGround"] isKindOfClass:NSString.class] ? [info[@"MBUIGround"] componentsSeparatedByString:@","] : nil;
+  id ground = invar_info(info, @"InvarGround");
+  NSArray<NSString *> *g = [ground isKindOfClass:NSString.class] ? [ground componentsSeparatedByString:@","] : nil;
   if (g.count == 2 && color_hex(g[0]) && color_hex(g[1])) {
     ground_light = color_hex(g[0]);
     ground_dark = color_hex(g[1]);
@@ -1510,13 +1512,13 @@ double mb_host_mem_bytes(void);
 static NSString *thread_queue(thread_identifier_info_data_t *id) { return id->dispatch_qaddr ? @"gcd" : @"?"; }
 
 // The shell's threads' share of a CPU at the last ask, in percent: the threads its app names in its Info.plist
-// (MBUIShellThread: the host app's shell thread, tokio's, the network's), none where it names none.
+// (InvarShellThread: the host app's shell thread, tokio's, the network's), none where it names none.
 static double shell_share;
 static NSString *shell_thread(void) {
   static NSString *name;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
-    id v = NSBundle.mainBundle.infoDictionary[@"MBUIShellThread"];
+    id v = invar_info(NSBundle.mainBundle.infoDictionary, @"InvarShellThread");
     name = [v isKindOfClass:NSString.class] && [v length] ? v : nil;
   });
   return name;
@@ -1594,7 +1596,7 @@ static NSString *perf_dir(void) {
 
 static dispatch_queue_t perf_queue(void) {
   static dispatch_once_t once;
-  dispatch_once(&once, ^{ perf_q = dispatch_queue_create("mbui perf", DISPATCH_QUEUE_SERIAL); });
+  dispatch_once(&once, ^{ perf_q = dispatch_queue_create("invar perf", DISPATCH_QUEUE_SERIAL); });
   return perf_q;
 }
 
@@ -1838,7 +1840,7 @@ static void shell_watch(void) {
   if (shell_hot_ticks == 2)
     mb_perf_note([NSString stringWithFormat:@"shell stacks: shell=%.0f%% for 10s, binary %@", shell_share, binary_uuid()].UTF8String);
   static dispatch_queue_t q;
-  if (!q) q = dispatch_queue_create("mbui.shell-stacks", DISPATCH_QUEUE_SERIAL);
+  if (!q) q = dispatch_queue_create("invar.shell-stacks", DISPATCH_QUEUE_SERIAL);
   int first = (shell_hot_ticks - 2) * SHELL_SAMPLES;
   dispatch_async(q, ^{
     for (int k = 0; k < SHELL_SAMPLES; k++) shell_sample(first + k);
@@ -1858,7 +1860,7 @@ static NSString *battery_said(void) {
   return [NSString stringWithFormat:@"battery=%s/%.0f%%", state, d.batteryLevel < 0 ? -1.0 : d.batteryLevel * 100.0];
 }
 
-// Every 5 s while MBUI_PROBE=1 (on the log) or the record is kept (into it), frames or none (the app's probe says
+// Every 5 s while INVAR_PROBE=1 (on the log) or the record is kept (into it), frames or none (the app's probe says
 // its only as it draws: what the core does while nothing is drawn shows here).
 static NSTimer *heat_timer;
 static BOOL heat_probe;
@@ -2070,7 +2072,7 @@ moonbit_bytes_t mb_host_perf_read(void) {
 }
 
 // How warm the device is said to be (ProcessInfo's thermal state: 0 nominal, 1 fair, 2 serious, 3 critical), on the
-// log (and into the record) as it changes; with MBUI_PROBE=1 also the process's share of a CPU every 5 s (heat_tick).
+// log (and into the record) as it changes; with INVAR_PROBE=1 also the process's share of a CPU every 5 s (heat_tick).
 // The record started if it was on as the app last ran.
 static void watch_heat(void) {
   say([NSString stringWithFormat:@"ios: thermal state %ld", (long)NSProcessInfo.processInfo.thermalState]);
@@ -2093,7 +2095,7 @@ static void watch_heat(void) {
                                               usingBlock:^(NSNotification *n) {
                                                 if (perf_on_now) mb_perf_note([@"power: " stringByAppendingString:battery_said()].UTF8String);
                                               }];
-  const char *probe = getenv("MBUI_PROBE");
+  const char *probe = invar_getenv("INVAR_PROBE");
   heat_probe = probe && probe[0] == '1';
   if ([NSUserDefaults.standardUserDefaults boolForKey:perf_key])
     perf_begin(@"launch");
@@ -2158,11 +2160,11 @@ static uint64_t push_woke_at;
 @end
 
 // ---------------------------------------------------------------------------
-// Scripted runs (MBUI_SCRIPT=ime), as on macOS; snapshots go to MBUI_SHOT_DIR
+// Scripted runs (INVAR_SCRIPT=ime), as on macOS; snapshots go to INVAR_SHOT_DIR
 // or the app's tmp directory.
 
 static void shot(const char *name) {
-  const char *dir = getenv("MBUI_SHOT_DIR");
+  const char *dir = invar_getenv("INVAR_SHOT_DIR");
   NSString *d = dir ? @(dir) : NSTemporaryDirectory();
   NSString *p = [d stringByAppendingPathComponent:[NSString stringWithFormat:@"%s.png", name]];
   int ok = mb_render_snapshot(p.UTF8String);
@@ -2207,10 +2209,10 @@ static void run_script_step(int step) {
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer,
                  mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text) {
   mb_cb = (mb_callbacks){frame, pointer, wheel, key, text};
-  script = getenv("MBUI_SCRIPT");
+  script = invar_getenv("INVAR_SCRIPT");
   read_info();
   @autoreleasepool {
-    char *argv[] = {"mbui", NULL};
+    char *argv[] = {"invar", NULL};
     UIApplicationMain(1, argv, nil, NSStringFromClass([MBAppDelegate class]));
   }
 }
@@ -2380,13 +2382,13 @@ int64_t mb_ios_drive_frames(void) { return mb_render_drive_frames(); }
 
 // Spinners turned by the compositor (apple_spin.h): over the one view's layer, on the main thread (else none: the app
 // draws them). Not in a scripted or driven run, nor one taking shots (what it reads back is the renderer's alone), nor
-// where MBUI_SPIN_LAYERS=0.
+// where INVAR_SPIN_LAYERS=0.
 int32_t mb_host_spin_layers_able(void) {
   static int off = -1;
   if (off < 0) {
-    const char *e = getenv("MBUI_SPIN_LAYERS");
-    off = (e && e[0] == '0') || getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64") ||
-                  getenv("MBUI_SHOT_DIR") || getenv("MBUI_RECORD")
+    const char *e = invar_getenv("INVAR_SPIN_LAYERS");
+    off = (e && e[0] == '0') || invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64") ||
+                  invar_getenv("INVAR_SHOT_DIR") || invar_getenv("INVAR_RECORD")
               ? 1
               : 0;
   }
@@ -2912,7 +2914,7 @@ void mb_host_outside(int32_t kind, int32_t id, int32_t state) {
 }
 
 int32_t mb_host_bench_mode(void) {
-  const char *b = getenv("MBUI_BENCH");
+  const char *b = invar_getenv("INVAR_BENCH");
   return b ? atoi(b) : 0;
 }
 
@@ -2923,7 +2925,7 @@ int32_t mb_host_reduce_transparency(void) { return UIAccessibilityIsReduceTransp
 // The system's Increase Contrast (its darker system colours): lines and quiet words drawn stronger.
 int32_t mb_host_increase_contrast(void) { return UIAccessibilityDarkerSystemColorsEnabled() ? 1 : 0; }
 
-// The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: MBUI_PROBE's share of a CPU), in ms.
+// The CPU's time the whole process has had, every thread's (@hostapi.cpu_ms: INVAR_PROBE's share of a CPU), in ms.
 double mb_host_cpu_ms(void) {
   struct rusage u;
   if (getrusage(RUSAGE_SELF, &u) != 0) return -1;
@@ -3306,7 +3308,7 @@ int32_t mb_host_keyboard(void) {
 // its role and state, its label, value, hint and frame on the screen. What is asked of it (activate, a step up or down,
 // escape) goes to the app on @hostapi.a11y_channel. The app tells its widgets while VoiceOver or Switch Control runs; as
 // either comes on, a frame is asked for. As they change, VoiceOver is told the layout changed (and the screen, as a
-// modal one comes); a view made again that is told a part asks for all of it again. MBUI_A11Y_SELFCHECK=1: told as
+// modal one comes); a view made again that is told a part asks for all of it again. INVAR_A11Y_SELFCHECK=1: told as
 // though one read them, walked and pressed through as VoiceOver would (a11y_selfcheck).
 
 @interface MBA11yNode : NSObject
@@ -3568,7 +3570,7 @@ static void a11y_ask(MBA11yNode *n, NSString *action) {
 }
 @end
 
-// MBUI_A11Y_SELFCHECK=1 (host_contract.sh ios a11y): the view's elements walked as VoiceOver walks them once told, each
+// INVAR_A11Y_SELFCHECK=1 (host_contract.sh ios a11y): the view's elements walked as VoiceOver walks them once told, each
 // said ("A11Y node <role> <label>"), and the button named "A11YCHECK press" activated through its element
 static BOOL a11y_selfcheck_done;
 static void a11y_walk(NSArray *els, MBA11yElement **button) {
@@ -3605,7 +3607,7 @@ int32_t mb_host_a11y_on(void) {
                                                   }];
     }
   }
-  return UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning() || getenv("MBUI_A11Y_SELFCHECK") ? 1 : 0;
+  return UIAccessibilityIsVoiceOverRunning() || UIAccessibilityIsSwitchControlRunning() || invar_getenv("INVAR_A11Y_SELFCHECK") ? 1 : 0;
 }
 
 int32_t mb_host_screen_reader_on(void) {
@@ -3717,7 +3719,7 @@ void mb_host_a11y_tree(moonbit_string_t s) {
   }
   a11y_active_announced = cur_active;
   BOOL active_changed = cur_active > 0 && (cur_active != prev_active || a11y_focus != prev_focus);
-  if (getenv("MBUI_A11Y_SELFCHECK") && !a11y_selfcheck_done) dispatch_async(dispatch_get_main_queue(), ^{
+  if (invar_getenv("INVAR_A11Y_SELFCHECK") && !a11y_selfcheck_done) dispatch_async(dispatch_get_main_queue(), ^{
       a11y_selfcheck();
     });
   if (!UIAccessibilityIsVoiceOverRunning() && !UIAccessibilityIsSwitchControlRunning()) return;
@@ -3746,7 +3748,7 @@ int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_stri
   NSString *rawName = mb_ns_from_string(name);
   BOOL isFile = rawName.length > 0;
   if (isFile) {
-    NSString *baseDir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"mbui-shared"];
+    NSString *baseDir = [NSTemporaryDirectory() stringByAppendingPathComponent:@"invar-shared"];
     NSString *p = mb_apple_stage_share_file(baseDir, rawName, data, n > 0 ? (size_t)n : 0);
     if (!p) return 0;
     item = [NSURL fileURLWithPath:p];
@@ -3760,14 +3762,14 @@ int32_t mb_host_share(moonbit_string_t text, moonbit_string_t name, moonbit_stri
 }
 
 // What another app shared (@hostapi.shared_in): what the app's share extension kept for it (ios_share.m: the inbox in
-// the app group's container its Info.plist names, MBUIAppGroup; share-inbox/<when>/share.json and its files), the
+// the app group's container its Info.plist names, InvarAppGroup; share-inbox/<when>/share.json and its files), the
 // oldest first, looked for as the app starts and each time it comes to the front, taken whole and let go from the
-// inbox; MBUI_SHARE_FILES (paths split by |, MBUI_SHARE_TEXT its words) for scripted runs, as on macOS.
+// inbox; INVAR_SHARE_FILES (paths split by |, INVAR_SHARE_TEXT its words) for scripted runs, as on macOS.
 static NSMutableArray<NSData *> *shared_files;
 static BOOL share_look = YES;
 
 static NSURL *share_inbox(void) {
-  NSString *group = NSBundle.mainBundle.infoDictionary[@"MBUIAppGroup"];
+  NSString *group = invar_info(NSBundle.mainBundle.infoDictionary, @"InvarAppGroup");
   if (![group isKindOfClass:NSString.class] || !group.length) return nil;
   NSURL *box = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
   return [box URLByAppendingPathComponent:@"share-inbox" isDirectory:YES];
@@ -3780,7 +3782,7 @@ static moonbit_string_t shared_said(NSDictionary *said) {
 
 moonbit_string_t mb_host_shared_in(void) {
   static int env_taken;
-  const char *given = getenv("MBUI_SHARE_FILES");
+  const char *given = invar_getenv("INVAR_SHARE_FILES");
   if (!env_taken && given && *given) {
     env_taken = 1;
     shared_files = [NSMutableArray new];
@@ -3791,7 +3793,7 @@ moonbit_string_t mb_host_shared_in(void) {
       [shared_files addObject:d];
       [files addObject:@{@"name" : p.lastPathComponent, @"type" : @"", @"size" : @(d.length)}];
     }
-    const char *words = getenv("MBUI_SHARE_TEXT");
+    const char *words = invar_getenv("INVAR_SHARE_TEXT");
     if (files.count) {
       say([NSString stringWithFormat:@"shared in: %lu files", (unsigned long)files.count]);
       return shared_said(@{@"text" : words ? @(words) : @"", @"files" : files});
@@ -3906,8 +3908,8 @@ void mb_host_set_dark(int32_t dark) {
 // the front with that (the center's delegate, set as the app starts: a tap that launched it comes too); shown while the
 // app is in front as well (the app decides what to show). Each is also kept (one per tag) and said on the log: its tag
 // and how long its title and body are (NOTICE <tag>\ttitle=<n>\tbody=<n>, in UTF-16 code units), never its words,
-// which are the person's (say: the system's log, which keeps what it is told); a scripted or driven run (MBUI_SCRIPT,
-// MBUI_DRIVE, MBUI_DRIVE_B64) says them (NOTICE <tag>\t<title>\t<body>), as a scripted run taps one by its words
+// which are the person's (say: the system's log, which keeps what it is told); a scripted or driven run (INVAR_SCRIPT,
+// INVAR_DRIVE, INVAR_DRIVE_B64) says them (NOTICE <tag>\t<title>\t<body>), as a scripted run taps one by its words
 // (drive 6), which gives the app what it opens as a tap would. Pushes are APNs': the token asked for as the app starts
 // (an app signed without the aps-environment entitlement gets none, and has no pushes), given to the app as
 // `push_token`, `push_service` saying which of APNs' servers knows it ("apns", "apns-sandbox": a development build's).
@@ -4043,7 +4045,7 @@ void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit
   notice_drop(t);
   NSArray<NSString *> *n = @[ t, mb_ns_from_string(title), mb_ns_from_string(body), mb_ns_from_string(opens) ];
   [notices addObject:n];
-  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64"))
+  if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64"))
     say([NSString stringWithFormat:@"NOTICE %@\t%@\t%@", n[0], n[1], n[2]]);
   else
     say([NSString stringWithFormat:@"NOTICE %@\ttitle=%lu\tbody=%lu", n[0], (unsigned long)n[1].length,
@@ -4174,7 +4176,7 @@ int32_t mb_host_drive(int32_t kind, moonbit_string_t text) {
 }
 
 moonbit_string_t mb_host_env(moonbit_string_t name) {
-  const char *v = getenv(mb_ns_from_string(name).UTF8String);
+  const char *v = invar_getenv(mb_ns_from_string(name).UTF8String);
   return mb_string_from_ns(v ? [NSString stringWithUTF8String:v] ?: @"" : @"");
 }
 
@@ -4228,7 +4230,7 @@ void mb_host_set_hide_to_tray(int32_t enabled) { (void)enabled; }
 int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
   (void)target;
   if (kind != 0 && kind != 1) return 0;
-  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 0;
+  if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 0;
   AVMediaType media = (kind == 0) ? AVMediaTypeAudio : AVMediaTypeVideo;
   switch ([AVCaptureDevice authorizationStatusForMediaType:media]) {
     case AVAuthorizationStatusNotDetermined: return 1;
@@ -4240,7 +4242,7 @@ int32_t mb_host_permission_status(int32_t kind, moonbit_string_t target) {
 }
 int32_t mb_host_permission_open_settings(int32_t kind) {
   if (kind != 0 && kind != 1) return 0;
-  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+  if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 1;
   NSURL *url = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
   if (!url) return 0;
   [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
@@ -4249,7 +4251,7 @@ int32_t mb_host_permission_open_settings(int32_t kind) {
 int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
   (void)target;
   if (kind != 0 && kind != 1) return 0;
-  if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) return 1;
+  if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 1;
   AVMediaType media = (kind == 0) ? AVMediaTypeAudio : AVMediaTypeVideo;
   AVAuthorizationStatus st = [AVCaptureDevice authorizationStatusForMediaType:media];
   if (st == AVAuthorizationStatusAuthorized) return 1;
@@ -4337,7 +4339,7 @@ int32_t mb_host_gamepads(double *out) { (void)out; return 0; }
 // UIImagePickerController, as Android's TakePicturePreview; none on a device without one, the simulator's). Photos as
 // the other apps read them (JPEG where the library keeps HEIC, as Android's are). The files are read off the main
 // thread; a pick ends with them, or with none (cancelled, unreadable: state -1).
-// MBUI_PICK_FILES="<path>|<path>…" answers every ask with those files at once, no picker (scripted runs; the
+// INVAR_PICK_FILES="<path>|<path>…" answers every ask with those files at once, no picker (scripted runs; the
 // simulator's app reads the Mac's paths).
 
 @interface MBHeldFile : NSObject
@@ -4662,12 +4664,12 @@ int32_t mb_host_pick_start(int32_t kind) {
   kind &= 15;
   if (kind < 1 || kind > 3) return 0;
   // (no camera: the simulator's, an iPod's)
-  if (kind == 3 && !getenv("MBUI_PICK_FILES") && ![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera]) return 0;
+  if (kind == 3 && !invar_getenv("INVAR_PICK_FILES") && ![UIImagePickerController isSourceTypeAvailable:UIImagePickerControllerSourceTypeCamera]) return 0;
   if (!picks) picks = [NSMutableDictionary new];
   if (!pickers) pickers = [NSMutableDictionary new];
   int32_t pid = next_pick++;
   picks[@(pid)] = [@{@"state" : @0} mutableCopy];
-  const char *canned = getenv("MBUI_PICK_FILES");
+  const char *canned = invar_getenv("INVAR_PICK_FILES");
   if (canned && *canned) {
     NSMutableArray *urls = [NSMutableArray new];
     for (NSString *path in [@(canned) componentsSeparatedByString:@"|"])

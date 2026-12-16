@@ -1,6 +1,6 @@
 import "ui"
 
-// The motion presets the old controls (`mbui/kit`) were made with and the tree's looks (an app's library) go on with:
+// The motion presets the old controls (`packages/kit`) were made with and the tree's looks (an app's library) go on with:
 // how long a thing comes and goes, how a panel by its trigger, a tooltip, a dialog and its ground come, how a sheet
 // let go settles, and how a thing a finger moves follows it. Values and pure functions only; kit's names forward here.
 

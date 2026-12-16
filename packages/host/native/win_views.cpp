@@ -3,7 +3,7 @@
 // Each is hosted as visuals of the DirectComposition tree under the canvas's swap chain (win_render.cpp): the app
 // paints a hole (kind 9: transparent, unblended) where one shows and what it paints after the hole draws over it, as
 // apple_views.m and NativeViews.java have it. Where WebView2's runtime is not installed (or DirectComposition could
-// not be had), view_open answers 0 for kind 2/3 and the app says it cannot show it. MBUI_WEBVIEW2_DIR: a fixed-version
+// not be had), view_open answers 0 for kind 2/3 and the app says it cannot show it. INVAR_WEBVIEW2_DIR: a fixed-version
 // runtime's folder instead of the installed runtime (one that is not there: as on a machine without it).
 //
 // Kind 1, a video (or audio) player: native Microsoft Media Foundation (win_player.h: IMFMediaEngine in frame-server
@@ -49,6 +49,7 @@
 #include <string>
 #include <vector>
 #include "WebView2.h"
+#include "invar_env.h"
 #include "mini_json.h"  // a browser's settings (view_open kind 5)
 #include "url_parts.h"  // a browser's zones (leave_zones)
 #include "browser_settings.h"  // a browser's settings (view_open kind 5)
@@ -437,7 +438,7 @@ static std::wstring new_audio_token(void) {
 
 static void eval_page_audio(View *v, const wchar_t *mode) {
   if (!v || !v->web || v->audio_tok.empty()) return;
-  std::wstring js = L"window.__mbuiAudio&&window.__mbuiAudio('";
+  std::wstring js = L"window.__invarAudio&&window.__invarAudio('";
   js += mode;
   js += L"','";
   js += v->audio_tok;
@@ -551,7 +552,7 @@ static bool browser_addr_ok(const std::wstring &u) {
 }
 
 // A tag of this program's own (FNV-1a of its path, hex: win_life.h's, data_root.h mb_program_tag): its WebView2 data
-// folder (where MBUI_DATA_DIR says none), its browsers' profile and a program that is no app's data folder kept apart
+// folder (where INVAR_DATA_DIR says none), its browsers' profile and a program that is no app's data folder kept apart
 // from another app's of the same user.
 // Empty where the program's path cannot be had: a browser then opens none (make_web), never one in a profile shared
 // with another app's.
@@ -1290,7 +1291,7 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
 }
 
 // What a page's frame says once Chromium has drawn it (tell_drawn), a message of the host's own, not handed on.
-static const wchar_t *kDrawn = L"\x01mbui-drawn";
+static const wchar_t *kDrawn = L"\x01invar-drawn";
 
 // A page's readiness, once what it loaded is on the screen (as Android waits on WebView's visual state, Apple's hosts on
 // WebKit's presentation update): told at its load, the app took away what covers it before WebView2 had put a frame in
@@ -1303,7 +1304,7 @@ static void tell_drawn(View *v) {
     return;
   }
   v->web->ExecuteScript(L"requestAnimationFrame(function(){requestAnimationFrame(function(){"
-                        L"window.chrome.webview.postMessage('\\u0001mbui-drawn')})})",
+                        L"window.chrome.webview.postMessage('\\u0001invar-drawn')})})",
                         NULL);
 }
 
@@ -1472,7 +1473,7 @@ static void attach_frame_permission(View *v, ICoreWebView2Frame *frame) {
   }
 }
 
-// What a bridged browser's page (its main frame, `main`, or an iframe) said to the app (`mbuiHost.post(text)`): told as
+// What a bridged browser's page (its main frame, `main`, or an iframe) said to the app (`invarHost.post(text)`): told as
 // `{"said":…}` with whether it is the main frame and origin "null" always: WebView2 gives the document's address
 // (`Source`) alone, never its security origin (a sandboxed frame, or a document a Content-Security-Policy `sandbox`
 // gave an opaque origin, has one whatever its address), and nothing that comes before its first word can say which:
@@ -1591,7 +1592,7 @@ static void gate_script(View *v, const std::wstring &js, bool then_preload) {
                         View *v = find(vid);
                         if (!v) return S_OK;
                         bool ok = SUCCEEDED(r);
-                        if (ok && then_preload && !v->closed && v->web) gate_script(v, uri_wide(v->preload), false);
+                        if (ok && then_preload && !v->closed && v->web) gate_script(v, uri_wide(v->preload) + L"" INVAR_PRELOAD_TAIL_JS, false);
                         gate_act(v, mb_bridge_gate_done(&v->gate, ok));
                         return S_OK;
                       })
@@ -1599,7 +1600,7 @@ static void gate_script(View *v, const std::wstring &js, bool then_preload) {
   if (FAILED(hr)) gate_act(v, mb_bridge_gate_done(&v->gate, 0));
 }
 
-// Whether a browser asked for a bridge (NativeView::browser's `said`: its page's `mbuiHost` and web messages heard).
+// Whether a browser asked for a bridge (NativeView::browser's `said`: its page's `invarHost` and web messages heard).
 static bool browser_wants_bridge(const View *v) { return v && v->kind == 5 && v->opts.bridge; }
 
 static void configure_webview_core(View *v) {
@@ -1611,7 +1612,7 @@ static void configure_webview_core(View *v) {
     s->put_IsStatusBarEnabled(FALSE);
     s->put_IsZoomControlEnabled(FALSE);
     s->put_AreHostObjectsAllowed(FALSE);
-    // the page's way to the app (mbuiHost.post), its own messages, nothing else of the app's;
+    // the page's way to the app (invarHost.post), its own messages, nothing else of the app's;
     // a browser's or an unbridged site's page none
     s->put_IsWebMessageEnabled(want_bridge || browser_wants_bridge(v) ? TRUE : FALSE);
     if (v->kind == 5 && v->opts.user_agent_app[0]) {
@@ -1635,7 +1636,8 @@ static void configure_webview_core(View *v) {
   if (want_bridge) {
     v->audio_tok = new_audio_token();
     static const char kAudioHook[] = MB_WEB_AUDIO_HOOK_JS;
-    std::wstring init_js = L"window.mbuiHost={post:function(t){window.chrome.webview.postMessage(String(t))}};";
+    std::wstring init_js =
+        L"window.invarHost={post:function(t){window.chrome.webview.postMessage(String(t))}};" INVAR_HOST_OLD_NAME_JS;
     init_js.append(kAudioHook, kAudioHook + sizeof(kAudioHook) - 1);
     init_js += L"('";
     init_js += v->audio_tok;
@@ -1674,19 +1676,19 @@ static void configure_webview_core(View *v) {
             }).Get(),
         &tok);
   }
-  // (a browser's bridge, only where the app asked for one: `mbuiHost` (main frame and iframes, each heard by its own
+  // (a browser's bridge, only where the app asked for one: `invarHost` (main frame and iframes, each heard by its own
   // handler: attach_frame_said), then its preload, each a script of its own (asked for one after the other, the
-  // preload once mbuiHost's is in: it runs after mbuiHost is made, before any of its page's own, its own first
+  // preload once invarHost's is in: it runs after invarHost is made, before any of its page's own, its own first
   // statement its own, a "use strict" kept), in every document; no audio hook. Its first navigation waits till both
   // are in its web view and its handler is added (gate_script, mb_bridge_gate), none where any is refused.)
   if (v->kind == 5 && (v->opts.bridge || v->opts.preload)) {
     if (v->opts.bridge) mb_bridge_gate_add(&v->gate);
     if (v->opts.preload) mb_bridge_gate_add(&v->gate);
     if (v->opts.bridge)
-      gate_script(v, L"window.mbuiHost={post:function(t){window.chrome.webview.postMessage(String(t))}};",
+      gate_script(v, L"window.invarHost={post:function(t){window.chrome.webview.postMessage(String(t))}};" INVAR_HOST_OLD_NAME_JS,
                   v->opts.preload != 0);
     else
-      gate_script(v, uri_wide(v->preload), false);
+      gate_script(v, uri_wide(v->preload) + L"" INVAR_PRELOAD_TAIL_JS, false);
     if (v->opts.bridge) {
       HRESULT hr = v->web->add_WebMessageReceived(
           Callback<ICoreWebView2WebMessageReceivedEventHandler>(
@@ -2151,16 +2153,16 @@ static void make_web(View *v) {
   if (FAILED(hr)) v->creating = false, fail(v, "its web view could not be asked for", hr);
 }
 
-// MBUI_WEBVIEW2_DIR: a fixed-version runtime's folder to use instead of the installed one (NULL: the installed one)
+// INVAR_WEBVIEW2_DIR: a fixed-version runtime's folder to use instead of the installed one (NULL: the installed one)
 static const wchar_t *runtime_dir(void) {
-  const wchar_t *d = _wgetenv(L"MBUI_WEBVIEW2_DIR");
+  const wchar_t *d = invar_wgetenv(L"INVAR_WEBVIEW2_DIR");
   return d && *d ? d : NULL;
 }
 
 // ---- a partition kept on the device (NativeView::browser's `persistent`, a named partition's alone) ----
 // Its browsers' WebView2 environment of its own, in a user data folder of its own under the app's local data
 // (<the app's data folder>\browser-partitions\<its hash>: win_life.h data_root, %LOCALAPPDATA%\<the app's id, or
-// invar-<this program's tag>> unless MBUI_DATA_DIR says another; browser_settings.h's
+// invar-<this program's tag>> unless INVAR_DATA_DIR says another; browser_settings.h's
 // mb_browser_partition_hash: never the partition itself), checked to be the folder WebView2 uses (a policy or
 // WEBVIEW2_USER_DATA_FOLDER may make it another: then none, fail-closed), its profile not InPrivate and named by the
 // hash too. Dropped (browser_drop_partition): being deleted (kept_deleting, by its hash) from then till its folder is
@@ -2200,7 +2202,7 @@ static std::string kept_hex(const std::string &partition) {
 static std::wstring kept_root(void) {
   const wchar_t *said = mb_win_data_said();
   if (!said || !*said) {
-    // (as before MBUI_DATA_DIR: only where the folder named by the id is a single folder's)
+    // (as before INVAR_DATA_DIR: only where the folder named by the id is a single folder's)
     const wchar_t *aid = mb_win_app_id();
     std::wstring id = aid && *aid ? std::wstring(aid) : app_tag().empty() ? std::wstring() : L"invar-" + app_tag();
     if (id.empty() || id.find_first_of(L"\\/:") != std::wstring::npos || id[0] == L'.') return std::wstring();
@@ -2539,7 +2541,7 @@ static void make_kept_web(View *v) {
 
 static void make_env(void) {
   env_state = 1;
-  // (this app's own, data_root.h mb_webview2_dir: <MBUI_DATA_DIR>\webview2, else in the temporary folder, kept apart
+  // (this app's own, data_root.h mb_webview2_dir: <INVAR_DATA_DIR>\webview2, else in the temporary folder, kept apart
   // from another app's run by the same user by this program's tag, and emptied as the system empties that folder)
   const wchar_t *said = mb_win_data_said();
   wchar_t temp[MAX_PATH + 1] = L"";

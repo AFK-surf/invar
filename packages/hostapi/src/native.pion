@@ -1,6 +1,6 @@
 // An app's own calls of its host (@ui.native_call): what is the app's alone (a shared-debug tool reads Android's
 // Wireless debugging, opens its settings, starts its service), named by the app and answered by what the app's own
-// code put in the host for that name (Android: dev.mbui.Natives.put). The answer comes as an outside of kind 10
+// code put in the host for that name (Android: dev.invar.Natives.put). The answer comes as an outside of kind 10
 // (set_outside), at a frame's boundary: its JSON, or why not. A host with nothing for calls answers none (0): the app
 // is told it cannot.
 

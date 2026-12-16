@@ -3051,8 +3051,22 @@ fn startup_default_host() -> Host {
 /// This program's own environment variable `name` ("" when unset; always "" in a browser, where a page has none):
 /// for a tool or a test that reads its environment on purpose (where to write its pictures, say). An app reads its
 /// switches with `env` after `host::install()`, which also sees what the platform keeps beside the environment
-/// (Windows' MBUI_ENV resource, Android's debug.mbui.* properties).
+/// (Windows' INVAR_ENV resource, Android's debug.invar.* properties). A switch (INVAR_NAME) not set is read under its
+/// old name (env_old_name), by wake_bridge.c's invar_hostapi_env_get through invar_env.h: a name said empty wins.
 pub fn process_env(name : String) -> String {
+  process_env_one(name)
+}
+
+///|
+/// The name switch `name` (INVAR_NAME) had before, "" where `name` is no switch's: a switch not said under its name is
+/// read under that one, as what starts a program may still say it (the native hosts read so: invar_env.h; the web's
+/// H.env; a Tester's FakeHost). TODO(remove after 2026-12-24): the old names, once what starts the apps says the new ones.
+pub fn env_old_name(name : String) -> String {
+  if name.starts_with("INVAR_") { "MBUI_" + name.slice(6, name.length()) } else { "" }
+}
+
+///|
+fn process_env_one(name : String) -> String {
   let n = name.length()
   if n == 0 {
     return ""

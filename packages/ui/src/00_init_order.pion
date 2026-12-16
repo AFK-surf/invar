@@ -1922,7 +1922,7 @@ let keys_taken : collections::OrderedMap[Int, KeysTaken] = collections::ordered_
 let message_handlers : collections::OrderedMap[String, (String, Option[Bytes]) -> Unit] = collections::ordered_map_new()
 
 let init_drop : Unit = {
-  on_message("mbui.drop", fn(json, _) {
+  let said = fn(json : String, _ : Option[Bytes]) {
     let v = match codec::parse_json(json) { Ok(v) => v, Err(_) => codec::Json::null() }
     let num = fn(key : String) {
       match v {
@@ -2024,7 +2024,10 @@ let init_drop : Unit = {
         _ => files_held_at(Option::None)
       }
     })
-  })
+  }
+  on_message("invar.drop", said)
+  // (a host may still post them under their old channel: TODO(remove after 2026-12-24), once none does)
+  on_message("mbui.drop", said)
 }
 
 // invar-process-global: process-wide app/message/event/fiber state
@@ -3911,7 +3914,7 @@ let frame_stats_hooks : Array[(Int, (FrameStats) -> Unit)] = []
 // invar-process-global: process-wide shared runtime state
 let frame_stats_next_id : signals::Ref[Int] = signals::ref_new(1)
 
-// MBUI_FLIGHT_TRACE read (-1: not yet) and the last line's moment (app.pion timers_late_trace)
+// INVAR_FLIGHT_TRACE read (-1: not yet) and the last line's moment (app.pion timers_late_trace)
 // invar-process-global: process-wide shared runtime state
 let timers_trace_on : signals::Ref[Int] = signals::ref_new(-1)
 // invar-process-global: process-wide shared runtime state

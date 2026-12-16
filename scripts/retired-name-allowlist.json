@@ -1,0 +1,475 @@
+{
+  "about": "Where the retired framework's old name may stay in this repository, and why (invar audit INVAR_E025). Every other mention says what is true now.",
+  "entries": [
+    {
+      "file": "NOTICE",
+      "text": "*",
+      "why": "legal attribution: the preserved liquid-glass NOTICE and the MIT notice of the historical libs/mbui it was ported over"
+    },
+    {
+      "file": "THIRD_PARTY_NOTICES.md",
+      "text": "*",
+      "why": "legal attribution to the historical libs/mbui at the commit THIRD_PARTY_NOTICES.md cites"
+    },
+    {
+      "file": "packages/hostapi/src/invar_ext.pion",
+      "text": "if name.starts_with(\"INVAR_\") { \"MBUI_\" + name.slice(6, name.length()) } else { \"\" }",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (Pion hostapi::env / process_env)"
+    },
+    {
+      "file": "web/host.js",
+      "text": "if (v == null && String(n).startsWith('INVAR_')) return H.env('MBUI_' + String(n).slice(6));",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (web query parameters)"
+    },
+    {
+      "file": "packages/ui/src/tester_fps.pion",
+      "text": "// Each switch also under its old name (`-D MBUI_TEST_FPS=120`), where its own is not given: what builds the tests may",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (pionc test -D build defines)"
+    },
+    {
+      "file": "packages/ui/src/tester_fps.pion",
+      "text": "let test_fps_old : Option[String] = build_define(\"MBUI_TEST_FPS\")",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (pionc test -D build defines)"
+    },
+    {
+      "file": "packages/ui/src/tester_fps.pion",
+      "text": "let test_motion_old : Option[String] = build_define(\"MBUI_TEST_MOTION\")",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (pionc test -D build defines)"
+    },
+    {
+      "file": "packages/ui/src/tester_fps.pion",
+      "text": "let test_bars_old : Option[String] = build_define(\"MBUI_TEST_BARS\")",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (pionc test -D build defines)"
+    },
+    {
+      "file": "packages/ui/src/tester_fps.pion",
+      "text": "let corners_look_old : Option[String] = build_define(\"MBUI_CORNERS_LOOK\")",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (pionc test -D build defines)"
+    },
+    {
+      "file": "scripts/invar",
+      "text": "\"\"\"`env` for a shot program, its INVAR_LG_* switches also said under their old names (MBUI_LG_*): a package built",
+      "why": "invar shot also says INVAR_LG_* under the old names for shot packages pinned to an Invar before the rename; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "scripts/invar",
+      "text": "out[\"MBUI_LG_\" + k[len(\"INVAR_LG_\"):]] = v",
+      "why": "invar shot also says INVAR_LG_* under the old names for shot packages pinned to an Invar before the rename; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "scripts/invar",
+      "text": "elif k.startswith(\"MBUI_LG_\") and \"INVAR_LG_\" + k[len(\"MBUI_LG_\"):] not in env:",
+      "why": "invar shot also says INVAR_LG_* under the old names for shot packages pinned to an Invar before the rename; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "scripts/invar",
+      "text": "out[\"INVAR_LG_\" + k[len(\"MBUI_LG_\"):]] = v",
+      "why": "invar shot also says INVAR_LG_* under the old names for shot packages pinned to an Invar before the rename; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "scripts/invar",
+      "text": "env.pop(\"MBUI_LG_\" + name, None)",
+      "why": "invar shot also says INVAR_LG_* under the old names for shot packages pinned to an Invar before the rename; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "scripts/invar",
+      "text": "_STDERR_NOISE_RE = re.compile(r\"^(?:invar|mbui):\\s+program\\s+\\S+\\s+made on the GL thread\\b\")",
+      "why": "the stderr noise filter also matches the old 'mbui:' log prefix of programs built on an older Invar"
+    },
+    {
+      "file": "packages/host/native/apple_text.m",
+      "text": "// (=mbui: =invar's old word, TODO(remove after 2026-12-24) as invar_env.h's old names)",
+      "why": "INVAR_AUTOSPACE's old value 'mbui' still accepted beside 'invar'; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/host/native/apple_text.m",
+      "text": "else env_said = (strcmp(v, \"off\") == 0 || strcmp(v, \"invar\") == 0 || strcmp(v, \"mbui\") == 0) ? 1 : 0;",
+      "why": "INVAR_AUTOSPACE's old value 'mbui' still accepted beside 'invar'; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/ui/src/00_init_order.pion",
+      "text": "on_message(\"mbui.drop\", said)",
+      "why": "files let go: a host may still post on the old channel; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "web/pion_host_bridge.mjs",
+      "text": "// (`mbui.page.*`). TODO(remove after 2026-12-24): the old names, once no caller says them.",
+      "why": "old spelling of the page's app calls still accepted (invar.page.* is the current one); TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "web/pion_host_bridge.mjs",
+      "text": "return name.startsWith(\"mbui.page.\") ? \"invar.page.\" + name.slice(10) : name;",
+      "why": "old spelling of the page's app calls still accepted (invar.page.* is the current one); TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/host/tests/linux_launch_test.c",
+      "text": "if (strcmp(name, \"MBUI_SCRIPT\") == 0) return g_env.old_script;",
+      "why": "test of the old-name fallback (invar_env.h)"
+    },
+    {
+      "file": "packages/host/tests/linux_launch_test.c",
+      "text": "CHECK(invar_env_old_name(\"INVAR_SCRIPT\", old, sizeof old) && strcmp(old, \"MBUI_SCRIPT\") == 0);",
+      "why": "test of the old-name fallback (invar_env.h)"
+    },
+    {
+      "file": "packages/host/tests/linux_launch_test.c",
+      "text": "CHECK(invar_prop_old_name(\"debug.invar.probe\", old, sizeof old) && strcmp(old, \"debug.mbui.probe\") == 0);",
+      "why": "test of the old-name fallback (invar_env.h)"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/NativeViews.java",
+      "text": "* preview.NAME.invalid, a page's page.NAME.invalid; \"mbui\" till the app says it, before it opens one.",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/NativeViews.java",
+      "text": "static volatile String PAGE_HOST = \"page.mbui.invalid\";",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/NativeViews.java",
+      "text": "static volatile String HOST = \"preview.mbui.invalid\";",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
+    },
+    {
+      "file": "packages/host/native/apple_views.m",
+      "text": "// a site's own scheme, `<the app's site name>-preview` (@hostapi.set_site_name, \"mbui\" till it says): nothing else",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
+    },
+    {
+      "file": "packages/host/native/apple_views.m",
+      "text": "static NSString *kSiteScheme = @\"mbui-preview\";",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
+    },
+    {
+      "file": "packages/host/native/linux_views.c",
+      "text": "// a site's own scheme, `<the app's site name>-preview` (@hostapi.set_site_name, \"mbui\" till it says), and where its",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
+    },
+    {
+      "file": "packages/host/native/linux_views.c",
+      "text": "static const char *site_scheme = \"mbui-preview\", *site_root = \"mbui-preview://svc\";",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
+    },
+    {
+      "file": "packages/host/native/win_views.cpp",
+      "text": "// A site's own host (Android's Site.HOST) and a page's: of the app's site name (@hostapi.set_site_name, \"mbui\" till it",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
+    },
+    {
+      "file": "packages/host/native/win_views.cpp",
+      "text": "static std::wstring site_host = L\"https://preview.mbui.invalid\", page_host = L\"https://page.mbui.invalid\";",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
+    },
+    {
+      "file": "packages/host/native/url_parts.h",
+      "text": "// (NULL or \"\": none), the view's own pages: `own` a scheme with its colon (\"mbui-preview:\": any address of it, in any",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB (examples of it)"
+    },
+    {
+      "file": "packages/host/native/url_parts.h",
+      "text": "// case) or an http(s) origin (\"https://page.mbui.invalid\": any http or https address of its host, as mb_url_host has",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB (examples of it)"
+    },
+    {
+      "file": "packages/hostapi/src/host.pion",
+      "text": "/// The name the app's native views are served under, said once as it starts, before it opens one (`mbui` till then):",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
+    },
+    {
+      "file": "web/host.js",
+      "text": "const preview = (name) => `${H.siteName || 'mbui'}-preview-${name}`;",
+      "why": "default site name for apps that never call set_site_name: the web views' origin (page./preview.<name>.invalid, <name>-preview:) keys their stored cookies, localStorage and IndexedDB"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/NativeViews.java",
+      "text": "java.io.File dir = new java.io.File(cacheDir, \"mbui-views\");",
+      "why": "cache folder an earlier run's leftovers are swept from by name on the next start"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/NativeViews.java",
+      "text": "java.io.File[] left = new java.io.File(cacheDir, \"mbui-views\").listFiles();",
+      "why": "cache folder an earlier run's leftovers are swept from by name on the next start"
+    },
+    {
+      "file": "packages/host/native/data_root.h",
+      "text": "// it could be said, mbui-webview2-<tag> (mbui-webview2 with no tag) in the temporary folder `temp` (GetTempPathW's, its",
+      "why": "WebView2 profile folder (cookies, localStorage) kept across versions"
+    },
+    {
+      "file": "packages/host/native/data_root.h",
+      "text": "const wchar_t *name = said && *said ? L\"webview2\" : L\"mbui-webview2\";",
+      "why": "WebView2 profile folder (cookies, localStorage) kept across versions"
+    },
+    {
+      "file": "packages/host/DESKTOP.md",
+      "text": "- **Where a Windows app keeps its data (`INVAR_DATA_DIR`, Windows only).** The host keeps everything of an app's in one folder: its logs (`logs\\`), compiled shaders (`shaders\\`, unless `INVAR_SHADERS` names another folder, which still wins), updater state and downloaded updates (`updater\\`, `updates\\`), the notification icon (`notice-icon.png`), and its browsers' partitions kept on the device (`browser-partitions\\`, the accounts signed in to them). By default that folder is `%LOCALAPPDATA%\\<INVAR_APP_ID>`, and the WebView2 data of the app's own pages and sites (their `localStorage`, IndexedDB, cookies) is in the temporary folder (`%TEMP%\\mbui-webview2-<a hash of the program's path>`), which the system may empty and which starts over whenever the program's path changes. Set `INVAR_DATA_DIR` in the program's `INVAR_ENV` RCDATA resource (or its environment, which wins, as for `INVAR_APP_ID`) to keep all of it, those pages' WebView2 data too (`webview2\\`), in a folder of the app's choosing: an absolute path (`X:\\...` or `\\\\server\\share\\...`, `%NAMES%` read of the environment, e.g. `INVAR_DATA_DIR=%LOCALAPPDATA%\\Example-data`), at most 160 characters, the folder itself (nothing is added to it). Do set it where the installer puts the program in `%LOCALAPPDATA%\\<the app's id>` (as some per-user installers do): uninstalling it deletes that folder and everything the host kept in it. Each separator in it is made a backslash. One that cannot be used (not absolute; not plain: a `.` or `..`, a name ending in a dot or a space, a separator twice, a colon past the drive's, a `\\\\.\\` or `\\\\?\\` path; too long; a `%NAME%` the environment lacks; a folder that cannot be made) is said on the log, a sentence for each, and the default used; one inside the program's own folder, or the folder it was installed in where it runs from an updater's `releases\\<build>` slot, is used and said on the log. Nothing is moved: what was kept in the default folder stays there, unread. It is found before anything is written (as the program starts, from the same resource as `INVAR_APP_ID`), so the app's windows, a second launch and a launch from a notification all use the same folder. Give one folder to one app only: two programs sharing it share its logs, partitions and WebView2 data, and two of them run at once with different WebView2 runtimes (`INVAR_WEBVIEW2_DIR`) cannot both open its pages. Only Windows has it: there an installer may put the program itself where the host keeps its data; a Mac's `~/Library/Application Support` and Linux's XDG folders are not where programs are installed.",
+      "why": "WebView2 profile folder (cookies, localStorage) kept across versions"
+    },
+    {
+      "file": "packages/host/tests/hotkey_and_single_instance_test.c",
+      "text": "CHECK(wcscmp(out, L\"C:\\\\Users\\\\lin\\\\AppData\\\\Local\\\\Temp\\\\mbui-webview2-6380ef25\") == 0);",
+      "why": "test of the kept WebView2 profile folder name"
+    },
+    {
+      "file": "packages/host/tests/hotkey_and_single_instance_test.c",
+      "text": "CHECK(mb_webview2_dir(NULL, L\"C:\\\\T\\\\\", L\"\", out, 256) == 1 && wcscmp(out, L\"C:\\\\T\\\\mbui-webview2\") == 0);",
+      "why": "test of the kept WebView2 profile folder name"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/Gallery.java",
+      "text": "SharedPreferences prefs = a.getSharedPreferences(\"mbui\", Context.MODE_PRIVATE);",
+      "why": "SharedPreferences file kept on the device (whether the gallery permission was asked)"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/ThemePrefs.java",
+      "text": "static final String PREFS = \"invar\", LEGACY_PREFS = \"mbui\", KEY = \"theme_pref\";",
+      "why": "theme preference's legacy SharedPreferences file, read where the new one is unset"
+    },
+    {
+      "file": "android/theme/ThemePrefsTest.java",
+      "text": "if (!\"invar\".equals(ThemePrefs.PREFS) || !\"mbui\".equals(ThemePrefs.LEGACY_PREFS) || !\"theme_pref\".equals(ThemePrefs.KEY)) {",
+      "why": "test of the legacy theme preference file"
+    },
+    {
+      "file": "packages/host/native/ios_theme_pref.h",
+      "text": "// reads `invar.theme_pref` first, falling back to legacy `mbui.theme_pref` when unset so upgrades",
+      "why": "theme preference's legacy user-defaults key, read where the new one is unset"
+    },
+    {
+      "file": "packages/host/native/ios_theme_pref.h",
+      "text": "static NSString *const MB_THEME_PREF_LEGACY_KEY = @\"mbui.theme_pref\";",
+      "why": "theme preference's legacy user-defaults key, read where the new one is unset"
+    },
+    {
+      "file": "packages/host/native/ios_app.m",
+      "text": "// \"light\", \"dark\" or \"system\" in user defaults under `invar.theme_pref`, falling back to legacy `mbui.theme_pref`",
+      "why": "theme preference's legacy user-defaults key, read where the new one is unset"
+    },
+    {
+      "file": "packages/host/tests/ios_ime_test.m",
+      "text": "// 15. iOS cold-launch theme_pref selection mirrors Android ThemePrefs (invar.theme_pref -> legacy mbui.theme_pref).",
+      "why": "test of the legacy theme preference key"
+    },
+    {
+      "file": "packages/host/tests/ios_ime_test.m",
+      "text": "CHECK([MB_THEME_PREF_LEGACY_KEY isEqualToString:@\"mbui.theme_pref\"]);",
+      "why": "test of the legacy theme preference key"
+    },
+    {
+      "file": "packages/host/native/ios_app.m",
+      "text": "static NSString *const perf_key = @\"MBUIPerfRecord\";",
+      "why": "user-defaults key kept on the device (perf recording switch)"
+    },
+    {
+      "file": "packages/host/native/mac_app.m",
+      "text": "if (![rel isKindOfClass:NSString.class] || !rel.length) rel = @\"Contents/Helpers/mbui-updater\";",
+      "why": "default path of the updater helper inside app bundles already packed and shipped"
+    },
+    {
+      "file": "packages/host/native/mac_app.m",
+      "text": "NSString *def = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@\"Contents/Helpers/mbui-updater\"];",
+      "why": "default path of the updater helper inside app bundles already packed and shipped"
+    },
+    {
+      "file": "packages/host/native/win_life.h",
+      "text": "if (*app_id() && window_run()) _snwprintf(out, cap, L\"mbui %ls window\", app_id());",
+      "why": "window class by which a newly started run finds the running one, across versions"
+    },
+    {
+      "file": "packages/host/native/win_life.h",
+      "text": "else if (*app_id()) _snwprintf(out, cap, L\"mbui %ls\", app_id());",
+      "why": "window class by which a newly started run finds the running one, across versions"
+    },
+    {
+      "file": "packages/host/native/win_life.h",
+      "text": "_snwprintf(name, 300, L\"Local\\\\mbui %ls\", id);",
+      "why": "single-instance mutex names, shared across versions"
+    },
+    {
+      "file": "packages/host/native/win_life.h",
+      "text": "_snwprintf(up, 300, L\"Local\\\\mbui %ls window\", id);",
+      "why": "single-instance mutex names, shared across versions"
+    },
+    {
+      "file": "packages/host/native/win_life.h",
+      "text": "else lstrcpynW(out, L\"mbui\", (int)cap);",
+      "why": "window class / auto-launch registry value name of a program with no app id: kept in the registry and across versions"
+    },
+    {
+      "file": "packages/host/native/win_life.h",
+      "text": "lstrcpynW(out, L\"mbui\", (int)cap);",
+      "why": "window class / auto-launch registry value name of a program with no app id: kept in the registry and across versions"
+    },
+    {
+      "file": "packages/host/native/win_notify.cpp",
+      "text": "const wchar_t *const group = L\"mbui\";",
+      "why": "toast notification group: the notifications already shown in the Action Center are removed by it"
+    },
+    {
+      "file": "packages/host/native/win_a11y.cpp",
+      "text": "case UIA_FrameworkIdPropertyId: put_bstr(v, L\"mbui\"); break;",
+      "why": "UI Automation FrameworkId: what screen readers and UI test tools see"
+    },
+    {
+      "file": "packages/host/native/win_a11y.cpp",
+      "text": "if (p == UIA_FrameworkIdPropertyId) put_bstr(v, L\"mbui\");",
+      "why": "UI Automation FrameworkId: what screen readers and UI test tools see"
+    },
+    {
+      "file": "packages/host/native/linux_life.h",
+      "text": "char fallback[256] = \"mbui\";",
+      "why": "autostart .desktop file name of a program with no app id: kept in ~/.config/autostart"
+    },
+    {
+      "file": "packages/ui/src/drawlist.pion",
+      "text": "\"mbui-dl 10\\n\"",
+      "why": "draw-list dump format header that dump readers check"
+    },
+    {
+      "file": "packages/ui/src/drawlist.pion",
+      "text": "\"mbui-dl 9\\n\"",
+      "why": "draw-list dump format header that dump readers check"
+    },
+    {
+      "file": "packages/ui/src/drawlist.pion",
+      "text": "\"mbui-dl 8\\n\"",
+      "why": "draw-list dump format header that dump readers check"
+    },
+    {
+      "file": "packages/ui/src/drawlist.pion",
+      "text": "\"mbui-dl 7\\n\"",
+      "why": "draw-list dump format header that dump readers check"
+    },
+    {
+      "file": "packages/ui/src/drawlist.pion",
+      "text": "\"mbui-dl 6\\n\"",
+      "why": "draw-list dump format header that dump readers check"
+    },
+    {
+      "file": "packages/ui/src/drawlist.pion",
+      "text": "\"mbui-dl 5\\n\"",
+      "why": "draw-list dump format header that dump readers check"
+    },
+    {
+      "file": "packages/ui/src/drawlist.pion",
+      "text": "\"mbui-dl 4\\n\"",
+      "why": "draw-list dump format header that dump readers check"
+    },
+    {
+      "file": "packages/zip/src/zip_test.pion",
+      "text": "#|B2MhAoBq8KrI01nQgEpplBAyKWGSQgUgRmBUiVgEkAQtPN3P1D0fnL+pO/3JRzr+osLJDPrToLFKS0U6cx2i34qLOQwfnKwNp886rAWikYRCBS",
+      "why": "base64 test data (not the word)"
+    },
+    {
+      "file": "packages/zip/src/zz_invar_test.pion",
+      "text": "\"B2MhAoBq8KrI01nQgEpplBAyKWGSQgUgRmBUiVgEkAQtPN3P1D0fnL+pO/3JRzr+osLJDPrToLFKS0U6cx2i34qLOQwfnKwNp886rAWikYRCBS\" +",
+      "why": "base64 test data (not the word)"
+    },
+    {
+      "file": "packages/host/native/invar_env.h",
+      "text": "// it had before (MBUI_<NAME>, \"MBUI_ENV\", debug.mbui.<name>, MBUI<Name>): what starts a program, or packs an app,",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/host/native/invar_env.h",
+      "text": "#define INVAR_OLD_ENV_PREFIX \"MBUI_\"",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/host/native/invar_env.h",
+      "text": "#define INVAR_OLD_PROP_PREFIX \"debug.mbui.\"",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/host/native/invar_env.h",
+      "text": "// The old name of switch `name` (INVAR_<NAME>: MBUI_<NAME>) into `out`: 0 where `name` is no switch's or does not fit.",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/host/native/invar_env.h",
+      "text": "// The debug property of switch `name` (\"debug.invar.<name>\": \"debug.mbui.<name>\"), as invar_env_old_name.",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/host/native/invar_env.h",
+      "text": "// A page's way to the app is window.invarHost; its old name (mbuiHost) is one with it, read and set through it, so",
+      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/host/native/invar_env.h",
+      "text": "\"Object.defineProperty(window,'mbuiHost',{configurable:true,get:function(){return window.invarHost},\"              \\",
+      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/host/native/invar_env.h",
+      "text": "#define INVAR_PRELOAD_TAIL_JS \"\\n;if(!('mbuiHost' in window))delete window.invarHost;\"",
+      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/host/native/invar_env.h",
+      "text": "#define INVAR_OLD_ENV_RESOURCE L\"MBUI_ENV\"",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/host/native/invar_env.h",
+      "text": "// What Info.plist `info` says under key `key` (Invar<Name>), else under its old key (MBUI<Name>); nil where neither.",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "packages/host/native/invar_env.h",
+      "text": "return info[[@\"MBUI\" stringByAppendingString:[key substringFromIndex:5]]];",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/Env.java",
+      "text": "* under the name it had before (MBUI_NAME, debug.mbui.name): what starts the app may still say that one. Nothing",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/Env.java",
+      "text": "static final String PREFIX = \"INVAR_\", OLD_PREFIX = \"MBUI_\";",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/Env.java",
+      "text": "static final String PROP_PREFIX = \"debug.invar.\", OLD_PROP_PREFIX = \"debug.mbui.\";",
+      "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/Env.java",
+      "text": "static final String HOST_OLD_NAME = \"mbuiHost\";",
+      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/Env.java",
+      "text": "static final String HOST_OLD_NAME_JS = \"Object.defineProperty(window,'mbuiHost',{configurable:true,get:function(){return window.invarHost},\"",
+      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "android/app/src/main/java/dev/invar/Env.java",
+      "text": "static final String PRELOAD_TAIL_JS = \"\\n;if(!('mbuiHost' in window))delete window.invarHost;\";",
+      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "web/host.js",
+      "text": "\"Object.defineProperty(window,'mbuiHost',{configurable:true,get:function(){return window.invarHost},\" +",
+      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "web/host.js",
+      "text": "// (window.mbuiHost, its old name, one with it for a page still saying that: TODO(remove after 2026-12-24))",
+      "why": "the page's old name for window.invarHost (mbuiHost), kept one with it, and hidden with it where a preload hides it; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "scripts/ci-win-run.ps1",
+      "text": "MBUI_ATLAS_SIZE = $null  # (its old name too: the renderer still reads it where the new one is unset)",
+      "why": "the default-atlas pass clears the atlas switch under both names, the renderer still reading the old one where the new is unset; TODO(remove after 2026-12-24)"
+    },
+    {
+      "file": "scripts/invar",
+      "text": "_PREVIEW_SHOT_OLD_KEYS = frozenset(\"MBUI_\" + k[len(\"INVAR_\"):] for k in _PREVIEW_SHOT_KEYS)",
+      "why": "invar shot also clears the old names of film::preview's own switches (SHOT_NAME is read under it by the native hosts); TODO(remove after 2026-12-24)"
+    }
+  ]
+}

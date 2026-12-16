@@ -65,7 +65,7 @@ final class Marks {
                 if (b != null) b.recycle();
             }
             Native.tell(Native.OUTSIDE_MARKS, id, j.state);
-        }, "mbui-marks").start();
+        }, "invar-marks").start();
         return id;
     }
 

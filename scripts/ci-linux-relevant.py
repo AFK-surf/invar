@@ -107,6 +107,7 @@ GLES_RENDER = (
     "packages/host/native/atlas_pages.h",
     "packages/host/native/glass_damage.h",
     "packages/host/native/frame_snap_ids.h",
+    "packages/host/native/invar_env.h",
     "packages/host/compat/**",
     "scripts/check-linux-host.sh",
     "scripts/ci-install-linux-deps.sh",

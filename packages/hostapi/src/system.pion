@@ -2,7 +2,7 @@ import "codec"
 import "collections"
 
 
-// What the system says of the app between frames, posted on the channel `system_channel` (mbui's queue: post.h), for
+// What the system says of the app between frames, posted on the channel `system_channel` (Invar's queue: post.h), for
 // the app's handler (`@ui.on_message(@hostapi.system_channel, …)`, set before the first frame: what comes with no handler
 // is left), each a JSON object. Posted, it is on a run's tape as any message is (MSG lines: a Tester given the tape
 // hands it to the app again at its frame, packages/ui/src/messages.pion):
@@ -23,7 +23,7 @@ import "collections"
 //   view is laid out over another app and as they change. The soft keyboard up, the view ends where the keyboard
 //   starts plus `bottom`, so a sheet padded by `bottom` sits on the keyboard. In the app's own window the view is
 //   inside the bars and nothing is said, unless the app lays itself out round them (its manifest's
-//   `<meta-data android:name="dev.mbui.edge" android:value="true">`, as Android's apps edge to edge): then its view is
+//   `<meta-data android:name="dev.invar.edge" android:value="true">`, as Android's apps edge to edge): then its view is
 //   under them too, from the screen's top to its foot and from side to side, and `bars` says all four (`left` and
 //   `right`: a phone's cutout turned sideways, Android's navigation bar at a side; an iPhone Duo's outer screen has its
 //   status bar down its right side, iOS 27.1), the keyboard up as over another app.
@@ -65,12 +65,12 @@ import "collections"
 // - `{"pick_skipped": {"pick": id, "names": […]}}`: one or more selected or dropped files/directories were unreadable
 //   or exceeded the host's size limit and were omitted from pick `id`.
 //
-// Android's (dev.mbui.MainActivity), iOS's (ios_app.m: `shown`, `link`, `network`, `size_class`, `fold`, `bars`
-// where its Info.plist's MBUIEdge lays it out edge to edge, as Android's manifest's dev.mbui.edge) and macOS's (mac_app.m:
+// Android's (dev.invar.MainActivity), iOS's (ios_app.m: `shown`, `link`, `network`, `size_class`, `fold`, `bars`
+// where its Info.plist's InvarEdge lays it out edge to edge, as Android's manifest's dev.invar.edge) and macOS's (mac_app.m:
 // `shown` as its window comes back after it was closed and as the Mac wakes from sleep, `network`, `menu`, `link` of
 // the schemes its Info.plist names) and Windows's (win_life.h: `shown` as its window comes back from the notification
 // area's icon it was put away to and as the PC wakes from sleep, `network` as the default route goes another way,
-// `link` of its schemes, MBUI_SCHEMES, `menu` as an action of its icon's menu is chosen) and Linux's (linux_life.h: the
+// `link` of its schemes, INVAR_SCHEMES, `menu` as an action of its icon's menu is chosen) and Linux's (linux_life.h: the
 // same as Windows', its icon among the desktop's apps' icons, the computer's sleep logind's). While the app is
 // on screen, Android's also holds a Wi-Fi multicast lock when its manifest asks for CHANGE_WIFI_MULTICAST_STATE (Android
 // drops the multicast that reaches the phone unless an app holds one: an mDNS lookup would hear no answer on the LAN).

@@ -72,7 +72,7 @@ test "preview: strict environment validation rejects malformed inputs" {
     ("zero scale", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_SIZES", "240x160@0")]),
     ("duplicate size", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_SIZES", "240x160,240x160")]),
     ("bad global scale", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_SCALE", "-2")]),
-    ("bad legacy w", [("INVAR_SHOT_OUT", out_dir), ("MBUI_LG_W", "nan")]),
+    ("bad legacy w", [("INVAR_SHOT_OUT", out_dir), ("INVAR_LG_W", "nan")]),
     ("unknown theme", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_THEMES", "sepia")]),
     ("duplicate theme", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_THEMES", "light,light")]),
     ("negative frame", [("INVAR_SHOT_OUT", out_dir), ("INVAR_SHOT_DRIVE", "wait 100"), ("INVAR_SHOT_FRAMES", "-1")]),
@@ -577,19 +577,19 @@ test "preview: R3 P1-1 unnamed explicit Button+Activate does not panic under str
   debug_assert(is_supported(), "offscreen rendering must be supported")
   let dir = run_dir()
 
-  // P1-2 & P2-3: whitespace drive, MBUI_LG_LIST, MBUI_LG_ONLY fail fast without rendering PNGs
+  // P1-2 & P2-3: whitespace drive, INVAR_LG_LIST, INVAR_LG_ONLY fail fast without rendering PNGs
   let fast_fail_cases : Array[(String, Array[(String, String)])] = [
     ("whitespace drive", [("INVAR_SHOT_OUT", dir + "/ff_ws"), ("INVAR_SHOT_NAME", "ff"), ("INVAR_SHOT_DRIVE", "   ")]),
     ("whitespace drive_file", [("INVAR_SHOT_OUT", dir + "/ff_wsf"), ("INVAR_SHOT_NAME", "ff"), ("INVAR_SHOT_DRIVE_FILE", "   ")]),
-    ("MBUI_LG_LIST=1", [("INVAR_SHOT_OUT", dir + "/ff_list"), ("INVAR_SHOT_NAME", "ff"), ("MBUI_LG_LIST", "1")]),
-    ("MBUI_LG_ONLY=foo", [("INVAR_SHOT_OUT", dir + "/ff_only"), ("INVAR_SHOT_NAME", "ff"), ("MBUI_LG_ONLY", "foo")]),
+    ("INVAR_LG_LIST=1", [("INVAR_SHOT_OUT", dir + "/ff_list"), ("INVAR_SHOT_NAME", "ff"), ("INVAR_LG_LIST", "1")]),
+    ("INVAR_LG_ONLY=foo", [("INVAR_SHOT_OUT", dir + "/ff_only"), ("INVAR_SHOT_NAME", "ff"), ("INVAR_LG_ONLY", "foo")]),
   ]
   for c in fast_fail_cases {
     let rc = preview_with_env(preview_simple_canvas_app, preview_map_env(c.1))
     debug_assert(rc == 1, "expected fast-fail rc=1 for \{c.0}")
   }
-  debug_assert(read_file_bytes(dir + "/ff_list/ff_1280x800_light.png") is None, "MBUI_LG_LIST must not render PNG")
-  debug_assert(read_file_bytes(dir + "/ff_only/ff_1280x800_light.png") is None, "MBUI_LG_ONLY must not render PNG")
+  debug_assert(read_file_bytes(dir + "/ff_list/ff_1280x800_light.png") is None, "INVAR_LG_LIST must not render PNG")
+  debug_assert(read_file_bytes(dir + "/ff_only/ff_1280x800_light.png") is None, "INVAR_LG_ONLY must not render PNG")
 
   // P1-1: explicit unnamed Button + Activate must NOT panic during drive, contrast, or mixed-theme video
   let unnamed_sem_app = fn(root : view::View) -> Unit {

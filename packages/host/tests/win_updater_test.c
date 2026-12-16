@@ -50,16 +50,16 @@ static int test_quit_posts = 0;
 static const WCHAR *app_id(void) { return test_app_id; }
 static const WCHAR *app_name(const WCHAR *fallback) { return (fallback && *fallback) ? fallback : L"InvarTest"; }
 static const WCHAR *own_env_get(const WCHAR *key) {
-  if (wcscmp(key, L"MBUI_BUILD") == 0) return L"70000";
+  if (wcscmp(key, L"INVAR_BUILD") == 0) return L"70000";
   return NULL;
 }
 static const WCHAR *app_env(const WCHAR *key) {
-  if (wcscmp(key, L"MBUI_UPDATER_BIN") == 0) return test_updater_bin;
+  if (wcscmp(key, L"INVAR_UPDATER_BIN") == 0) return test_updater_bin;
   const WCHAR *v = _wgetenv(key);
   return v ? v : own_env_get(key);
 }
 static int window_run(void) { return test_is_child_window; }
-// the app's data folder as win_life.h's data_root finds it without MBUI_DATA_DIR (the test's id changes as it runs)
+// the app's data folder as win_life.h's data_root finds it without INVAR_DATA_DIR (the test's id changes as it runs)
 static const WCHAR *data_root(void) {
   static WCHAR root[MAX_PATH * 2];
   root[0] = 0;
@@ -307,11 +307,11 @@ int wmain(int argc, wchar_t **argv) {
   _snwprintf(test_app_id, 128, L"dev.invar.win_updater_test_%lu", (unsigned long)GetCurrentProcessId());
   test_app_id[127] = 0;
 
-  // 1. `mb_host_app_version()` prefers embedded `MBUI_BUILD` (70000 > 16-bit PE FILEVERSION limit 65535)
-  //    and MUST ignore an inherited process `MBUI_BUILD` env var (visible to both Win32 and UCRT `_wgetenv`).
-  assert(_wputenv_s(L"MBUI_BUILD", L"99999") == 0);
+  // 1. `mb_host_app_version()` prefers embedded `INVAR_BUILD` (70000 > 16-bit PE FILEVERSION limit 65535)
+  //    and MUST ignore an inherited process `INVAR_BUILD` env var (visible to both Win32 and UCRT `_wgetenv`).
+  assert(_wputenv_s(L"INVAR_BUILD", L"99999") == 0);
   assert(mb_host_app_version() == 70000);
-  assert(_wputenv_s(L"MBUI_BUILD", L"") == 0);
+  assert(_wputenv_s(L"INVAR_BUILD", L"") == 0);
 
   // 2. `update_build_from_filename()` handles BOTH x64 and arm64 Windows `.exe` and `.zip` release names.
   assert(update_build_from_filename(L"invar-app-0.1.70001-x64-win.exe") == 70001);
@@ -340,7 +340,7 @@ int wmain(int argc, wchar_t **argv) {
   assert(update_is_bad_build(70000) == 0);
   assert(update_is_bad_build(0) == 0);
 
-  // Point `MBUI_UPDATER_BIN` to ourselves so `update_commit_health_once()` spawns this exe with `commit-health`.
+  // Point `INVAR_UPDATER_BIN` to ourselves so `update_commit_health_once()` spawns this exe with `commit-health`.
   DWORD n = GetModuleFileNameW(NULL, test_updater_bin, MAX_PATH * 2);
   assert(n > 0 && n < MAX_PATH * 2);
   assert(SetEnvironmentVariableW(L"TEST_UPDATER_NONCE", L"win-nonce-42"));
@@ -350,7 +350,7 @@ int wmain(int argc, wchar_t **argv) {
   assert(InterlockedCompareExchange(&update_health_sent, 0, 0) == 0);
   assert(GetFileAttributesW(helper_log) == INVALID_FILE_ATTRIBUTES);
 
-  // Child window and scripted runs (`MBUI_SCRIPT`) MUST NOT commit health even after `mb_host_update_mark_ready()`.
+  // Child window and scripted runs (`INVAR_SCRIPT`) MUST NOT commit health even after `mb_host_update_mark_ready()`.
   hwnd = (HWND)(intptr_t)1;
   int wakes_before = test_wake_calls;
   mb_host_update_mark_ready();
@@ -360,10 +360,10 @@ int wmain(int argc, wchar_t **argv) {
   update_commit_health_once();
   assert(InterlockedCompareExchange(&update_health_sent, 0, 0) == 0);
   test_is_child_window = 0;
-  assert(_wputenv_s(L"MBUI_SCRIPT", L"shot") == 0);
+  assert(_wputenv_s(L"INVAR_SCRIPT", L"shot") == 0);
   update_commit_health_once();
   assert(InterlockedCompareExchange(&update_health_sent, 0, 0) == 0);
-  assert(_wputenv_s(L"MBUI_SCRIPT", L"") == 0);
+  assert(_wputenv_s(L"INVAR_SCRIPT", L"") == 0);
 
   // Main window commits health once with exact CLI args + inherited nonce env.
   update_commit_health_once();

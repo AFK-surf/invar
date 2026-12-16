@@ -1749,7 +1749,7 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
   // 2. `hostapi::rows_on_pixels()` must be true from frame 0, snapping fractional Scroll::list row
   //    heights to whole device pixels (`0.5pt` increments at `scale=2.0`).
   // 3. `inset=true` / `inset=false` must propagate to `hostapi::window_inset()`.
-  // 4. Setting `MBUI_AUTOSPACE=off` via `h.env` must still disable spacing cleanly.
+  // 4. Setting `INVAR_AUTOSPACE=off` via `h.env` must still disable spacing cleanly.
   let seen_spaced = ui::ref_new(-1)
   let seen_rows_px = ui::ref_new(false)
   let seen_inset_on = ui::ref_new(false)
@@ -1892,7 +1892,7 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
     )
   }
 
-  // Verify inset=false stays false and MBUI_AUTOSPACE=off override is respected.
+  // Verify inset=false stays false and INVAR_AUTOSPACE=off override is respected.
   let seen_autospace_off = ui::ref_new(-1)
   let p2 = film_test_tmp("invar_film_host_parity_2_\{process_id()}.png")
   let ok2 = picture(
@@ -1901,7 +1901,7 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
       let h = hostapi::host()
       let prev_env = h.env
       h.env = fn(name : String) -> String {
-        if name == "MBUI_AUTOSPACE" { "off" } else { prev_env(name) }
+        if name == "INVAR_AUTOSPACE" { "off" } else { prev_env(name) }
       }
       seen_autospace_off.v = hostapi::words_spaced()
       h.env = prev_env
@@ -1923,7 +1923,7 @@ test "film_picture_and_film_preserve_native_words_spaced_rows_on_pixels_and_inse
   film_check(!seen_inset_off.v, "film::picture(inset=false) must keep window_inset=false")
   film_check(
     seen_autospace_off.v == hostapi::words_spaced_none,
-    "MBUI_AUTOSPACE=off must still return words_spaced_none (got \{seen_autospace_off.v})",
+    "INVAR_AUTOSPACE=off must still return words_spaced_none (got \{seen_autospace_off.v})",
   )
 
   // Verify film::film shares the exact same native host parity.

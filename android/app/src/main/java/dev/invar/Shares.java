@@ -301,8 +301,8 @@ final class Shares {
             Host.log("share: " + body.length() + " characters to the system's share sheet");
         }
         Intent chooser = Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        // a scripted run (MBUI_DRIVE_B64) ends its script before the chooser covers the app (its frames stop then)
-        boolean scripted = android.system.Os.getenv("MBUI_DRIVE_B64") != null || android.system.Os.getenv("MBUI_DRIVE") != null;
+        // a scripted run (INVAR_DRIVE_B64) ends its script before the chooser covers the app (its frames stop then)
+        boolean scripted = Env.get("INVAR_DRIVE_B64") != null || Env.get("INVAR_DRIVE") != null;
         try {
             Host.main.postDelayed(() -> {
                 try {

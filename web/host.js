@@ -25,7 +25,11 @@
       envParams = search ? new URLSearchParams(search) : null;
     }
     const cur = envParams ? envParams.get(n) : null;
-    return cur ?? params.get(n) ?? '';
+    const v = cur ?? params.get(n);
+    // A switch (INVAR_NAME) not given is read under its old name: an address may still say that one (as the native
+    // hosts read: invar_env.h). TODO(remove after 2026-12-24): the old names, once the addresses say the new ones.
+    if (v == null && String(n).startsWith('INVAR_')) return H.env('MBUI_' + String(n).slice(6));
+    return v ?? '';
   };
   let cb = null;
   let modifiersSaid = 0;
@@ -78,7 +82,7 @@
   let resolveReady = null, readySettled = false;
   H.ready = new Promise((resolve) => { resolveReady = resolve; });
   function requestedBackend() {
-    const raw = String(H.env('MBUI_WEB_BACKEND') || '').trim().toLowerCase();
+    const raw = String(H.env('INVAR_WEB_BACKEND') || '').trim().toLowerCase();
     return raw || 'webgl2';
   }
   function isWgpuActive() {
@@ -421,15 +425,15 @@
   H.heldFile = (h) => { const f = heldFiles.get(h); heldFiles.delete(h); return f || null; };
   H.pickRelease = (h) => { heldFiles.delete(h); };
 
-  // ---- files let go on a window from outside (packages/ui/src/drop.pion's `mbui.drop`, hostapi::dropped_pick) ----
+  // ---- files let go on a window from outside (packages/ui/src/drop.pion's `invar.drop`, hostapi::dropped_pick) ----
   // H.dropFiles(dataTransfer): the files of a drop as a pick of its own, made at once, in the drop's event (so the
-  // `mbui.drop` naming it goes in the same turn, and what is under the drop is what takes it), its id (0: no file in
+  // `invar.drop` naming it goes in the same turn, and what is under the drop is what takes it), its id (0: no file in
   // it). Read only once the app first asks how it goes (H.pickState: dropped_pick, as a box takes them as files,
   // Ctx::on_files), as macOS's and Windows' hosts do: one nothing takes is let go (H.pickEnd: forget_dropped) with
   // nothing of it read. Folders are left out (the browser gives a folder's entry, not its files, and reading it fails);
   // a file empty of bytes is kept. At most DROP_MOST files of a drop; one over HOLD_OVER (or the app's own limit:
   // H.setDropInlineLimit), or once DROP_INLINE_MOST of a drop's bytes are read, held here as a pick's with hold
-  // (Picked.held, H.heldFile): the page's memory never asked for more than that by a drop. At most DROP_UNREAD drops wait unread (a page whose app never takes `mbui.drop`):
+  // (Picked.held, H.heldFile): the page's memory never asked for more than that by a drop. At most DROP_UNREAD drops wait unread (a page whose app never takes `invar.drop`):
   // the oldest let go as another comes, as win_files.h's pool does.
   const DROP_MOST = 50, DROP_INLINE_MOST = 256 * 1024 * 1024, DROP_UNREAD = 32;
   // H.setDropInlineLimit(bytes) (hostapi::set_drop_inline_limit): how big a dropped file is read whole, past which it is
@@ -671,7 +675,7 @@
     return o;
   };
 
-  // ---- messages from outside the frames (src/ui/messages.mbt; mbui's mb_post on the native hosts) ----
+  // ---- messages from outside the frames (src/ui/messages.mbt; Invar's mb_post on the native hosts) ----
   // H.post(channel, json, bytes?): kept, the app told from the event loop, between frames (outside(OUTSIDE_POSTED):
   // ui's messages_between, as the Mac's host tells it), which takes all that came in their order, what changes only
   // signals then, and asks for a frame only where something is left for one. Never taken as a frame begins: there the
@@ -4503,7 +4507,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (!seenAdPeak) { seenAdPeak = true; track(pendingAdPeak); }
       }
     };
-    const fusedOn = H.env('MBUI_BLUR_FUSED') !== '0' && !(coldDraws && winActive === 0);
+    const fusedOn = H.env('INVAR_BLUR_FUSED') !== '0' && !(coldDraws && winActive === 0);
     for (let i = 0; i < n; i++) {
       const o = i * INST;
       const kind = Math.round(f32[o + 5]);
@@ -6085,7 +6089,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // a second full-screen redraw on the next partial frame.
   let cv = null, cv2 = null, cvOk = false, target = null;
   let ufVpW = -1, ufVpH = -1;
-  // (mbui-render: each frame read back as it is drawn, H.renderPixels)
+  // (an offscreen render: each frame read back as it is drawn, H.renderPixels)
   let rendering = false;
   let dirty = [], dirtyWhole = false, dirtyTold = false, missing = false, drewMissing = false, cutOn = false;
   let shiftHas = false, shiftCx = 0, shiftCy = 0, shiftCw = 0, shiftCh = 0, shiftDxPx = 0, shiftDyPx = 0;
@@ -6610,7 +6614,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   function blurGlass(m) {
     const w = m.w, h = m.h, k = m.k, contained = m.contained;
-    const fusedOn = H.env('MBUI_BLUR_FUSED') !== '0' && !(coldDraws && winActive === 0);
+    const fusedOn = H.env('INVAR_BLUR_FUSED') !== '0' && !(coldDraws && winActive === 0);
     ensureLevels(w, h);
     gl.disable(gl.BLEND);
     // (the copy and the passes whole, not cut to the part: a blit is cut by the scissor too)
@@ -7711,8 +7715,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const toY1 = cutOn ? Hh - cut[1] : Hh;
     // Splitting a filled rounded rect into up to 11 scissored flat+SDF pieces still shades every pixel while multiplying
     // WebGL2 draw/program/scissor IPC calls; keep piece-splitting only for software renderers (coldDraws on main window;
-    // child windows stay on batched hardware draws) or explicit MBUI_STRIPS=pieces, while keeping shadow/border holes.
-    const pieceSplit = !!(coldDraws && winActive === 0) || H.env('MBUI_STRIPS') === 'pieces';
+    // child windows stay on batched hardware draws) or explicit INVAR_STRIPS=pieces, while keeping shadow/border holes.
+    const pieceSplit = !!(coldDraws && winActive === 0) || H.env('INVAR_STRIPS') === 'pieces';
     let s = start;
     for (let i = start; i < end; i++) {
       if (!mbBandKind(i)) continue;
@@ -9841,7 +9845,7 @@ void main() {
   // over a picture kept whole in cv, the size of the canvas, nothing in it drawn short (missing) and no adaptive
   // glass easing: then nothing of it is copied, uploaded or drawn, and the canvas is left alone (a canvas not drawn
   // into keeps showing the last frame drawn into it). Not where a picture is read back after it (a run to a declared
-  // moment, mbui-render, H.refFrame): those read the drawing buffer, which only a frame drawn fills.
+  // moment, an offscreen render, H.refFrame): those read the drawing buffer, which only a frame drawn fills.
   // A pointer moved over the canvas, changing nothing, uploaded the whole frame and its shapes' pieces each time.
   // Whether the frame being presented was told to draw nothing again over the picture kept whole in cv.
   function toldUnchanged() {
@@ -9920,8 +9924,8 @@ void main() {
   // it holds, else all of it, cleared to the ground.
   function drawFrame(n, r, g, b, part, clearA = 1, tw = canvas.width, th = canvas.height, sc = dpr) {
     const len = n * INST;
-    stripsOn = H.env('MBUI_STRIPS') !== '0';
-    fastRectOn = H.env('MBUI_FAST_RECT') !== '0';
+    stripsOn = H.env('INVAR_STRIPS') !== '0';
+    fastRectOn = H.env('INVAR_FAST_RECT') !== '0';
     drewMissing = false;
     cutOn = part;
     const origTarget = target;
@@ -10567,21 +10571,24 @@ void main() {
     return viewLayer;
   }
   const info = (v) => v.info || (v.info = [-1, 0, 0, 0, 0, 0, 0, 0]);
-  // first in a page's frame: mbuiHost.post to this window, and the scripts this window sends run
-  const PAGE_BRIDGE = '<script>window.mbuiHost={post:function(t){parent.postMessage({mbuiSaid:String(t)},"*")}};' +
-    'addEventListener("message",function(e){if(e.source===parent&&e.data&&typeof e.data.mbuiScript==="string")(0,eval)(e.data.mbuiScript)});</script>';
+  // first in a page's frame: invarHost.post to this window, and the scripts this window sends run
+  // (window.mbuiHost, its old name, one with it for a page still saying that: TODO(remove after 2026-12-24))
+  const PAGE_BRIDGE = '<script>window.invarHost={post:function(t){parent.postMessage({invarSaid:String(t)},"*")}};' +
+    "Object.defineProperty(window,'mbuiHost',{configurable:true,get:function(){return window.invarHost}," +
+    "set:function(v){window.invarHost=v}});" +
+    'addEventListener("message",function(e){if(e.source===parent&&e.data&&typeof e.data.invarScript==="string")(0,eval)(e.data.invarScript)});</script>';
   const runScripts = (v) => {
     if (!v.there || !v.el.contentWindow) return;
-    for (const js of v.scripts) v.el.contentWindow.postMessage({ mbuiScript: js }, '*');
+    for (const js of v.scripts) v.el.contentWindow.postMessage({ invarScript: js }, '*');
     v.scripts = [];
   };
   // what a page's frame says, from that frame only (no other window may speak for it); heard on the page and on each
   // window beside it, whose frames say it to their own (slotPage)
   const pageSaid = (e) => {
-    if (!e.data || typeof e.data.mbuiSaid !== 'string') return;
+    if (!e.data || typeof e.data.invarSaid !== 'string') return;
     for (const v of views.values()) {
       if (v.kind !== 2 || e.source !== v.el.contentWindow) continue;
-      v.said.push(JSON.stringify({ said: e.data.mbuiSaid }));
+      v.said.push(JSON.stringify({ said: e.data.invarSaid }));
       v.there = true;
       runScripts(v);
       H.requestFrame();
@@ -10597,7 +10604,7 @@ void main() {
   const toBase64 = (b) => { let s = ''; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode.apply(null, b.subarray(i, i + 8192)); return btoa(s); };
   const fromBase64 = (t) => Uint8Array.from(atob(t), (c) => c.charCodeAt(0));
   // What the frame's port says: a request of the site's page, one it gave up, its WebSockets. A socket is the app's as
-  // a page's own script would say it (mbuiHost.post); no request is `page`: the frame's service worker puts what a page
+  // a page's own script would say it (invarHost.post); no request is `page`: the frame's service worker puts what a page
   // needs first in it, the app has nothing to add. A request waits for its head as a browser's does (no `late`, no
   // `slow`: this host keeps nothing of an answer to read too slowly).
   const siteAsked = (v, m) => {
@@ -10857,7 +10864,7 @@ void main() {
       // loaded: what a screenshot shows of it is the page itself (in the page's own picture)
       el.addEventListener('load', () => { v.state = 1; v.info[6] = 1; ready(id, v, 1); v.there = true; runScripts(v); stood(id); });
       el.addEventListener('error', () => { v.state = -1; ready(id, v, -1); stood(id); });
-      // its way to the app (mbuiHost.post, as the other hosts' pages have it) and the app's scripts run in it: messages
+      // its way to the app (invarHost.post, as the other hosts' pages have it) and the app's scripts run in it: messages
       // between this window and the frame's own, each side taking only the other's
       v.said = [];
       v.scripts = [];
@@ -10936,7 +10943,7 @@ void main() {
       placeSitePresses();
     }
     // where it is now, in device pixels, as the page laid it out (scripts/host_contract.sh web views: against VIEWTOLD)
-    if (shown && H.log && H.env('MBUI_DRAW_LOG') === '1') {
+    if (shown && H.log && H.env('INVAR_DRAW_LOG') === '1') {
       const d = dpr || 1, r = v.el.getBoundingClientRect(), k = v.clip.getBoundingClientRect();
       const cv = canvas || (doc || document).querySelector('canvas');
       const o = cv ? cv.getBoundingClientRect() : { left: 0, top: 0 };
@@ -13810,7 +13817,7 @@ void main() {
   };
 
   // ---- the platform's own text drawing (textref_js.mbt, src/textdiff) ----
-  // A 2D canvas drawn with fillText at the places mbui draws the same words, and the window's own picture read back
+  // A 2D canvas drawn with fillText at the places Invar draws the same words, and the window's own picture read back
   // as it is drawn; both kept as PNG data URLs in window.__mbref for whoever drives the page (scripts/textdiff-web.mjs).
   window.__mbref = {};
   let refCanvas = null, refCtx = null, refFrameName = null;
@@ -14254,7 +14261,7 @@ void main() {
       }
     });
     on(win, 'blur', resetKeys);
-    // Files dragged in from outside (the system's file manager) over this window and let go on it, said on `mbui.drop`
+    // Files dragged in from outside (the system's file manager) over this window and let go on it, said on `invar.drop`
     // as the desktop hosts say them (packages/ui/src/drop.pion): {"type":"over","x","y","wid"} as they move (where, as
     // a pointer's is: pos), {"type":"left","wid"} as they leave it (dragenter / dragleave come for each element they
     // cross: counted, the last leave the one that says so; the window losing focus or a drop ends it too), and once
@@ -14268,7 +14275,7 @@ void main() {
       if (typeof ts.contains === 'function' && !Array.isArray(ts)) return ts.contains('Files');
       return Array.from(ts).includes('Files');
     };
-    const dropSay = (o) => { o.wid = wid; H.post('mbui.drop', JSON.stringify(o), null); };
+    const dropSay = (o) => { o.wid = wid; H.post('invar.drop', JSON.stringify(o), null); };
     const dragAt = (e) => {
       dragIn = true;
       const [x, y] = pos(e);
@@ -14279,11 +14286,11 @@ void main() {
       // (moves said before the app took the last one: only the latest kept)
       if (dragOver && posted.length > 0 && posted[posted.length - 1] === dragOver) {
         dragOver[1] = json;
-        dragOver[3] = postUtf8Len('mbui.drop') + postUtf8Len(json);
+        dragOver[3] = postUtf8Len('invar.drop') + postUtf8Len(json);
         return;
       }
       const n = posted.length;
-      H.post('mbui.drop', json, null);
+      H.post('invar.drop', json, null);
       dragOver = posted.length === n + 1 ? posted[n] : null;
     };
     const dragEnd = (say) => {
@@ -15821,7 +15828,7 @@ void main() {
     if (!gpu || typeof gpu.requestAdapter !== 'function') {
       return null;
     }
-    const rawTo = Number(H.env('MBUI_WEBGPU_TIMEOUT_MS'));
+    const rawTo = Number(H.env('INVAR_WEBGPU_TIMEOUT_MS'));
     const timeoutMs = Number.isFinite(rawTo) && rawTo > 0 ? rawTo : 3000;
     let resolveFn = null;
     const token = {
@@ -17404,7 +17411,7 @@ void main() {
     H.post('system', JSON.stringify({ bars: { top, bottom, left, right } }));
   }
   H.barsNow = barsNow;
-  // The page's history (@webpage.location, history_*: the app's calls `mbui.page.*`, host_js.mbt): where it is (its
+  // The page's history (@webpage.location, history_*: the app's calls `invar.page.*`, host_js.mbt): where it is (its
   // path, query and fragment), a place put on or in place of the one it is at, and back; a place the browser went to
   // itself (its back and forward, a person's swipe) said on @webpage.history_channel as `{"location": …}`.
   const where = () => location.pathname + location.search + location.hash;
@@ -17450,7 +17457,7 @@ void main() {
     barsNow();
   }
 
-  // ---- mbui-render (src/render, scripts/render_web.mjs): no frames, no input ----
+  // ---- offscreen render: no frames, no input ----
   // The canvas the size a window's would be, its text at the list's scale; a frame is drawn into it as any
   // (H.present) and read back at once (the drawing buffer is not kept past the task), top row first.
   H.renderInit = (w, h, scale) => {

@@ -1848,14 +1848,14 @@ test "native_host_app_info_and_capture_exclusion" {
   install()
   let plat = hostapi::platform()
   // the data folder: an absolute path, the same each time, never made here (macOS: Application Support's, a bare
-  // program's under its process's name); none on Linux for a program that is no app (no MBUI_APP_ID)
+  // program's under its process's name); none on Linux for a program that is no app (no INVAR_APP_ID)
   let root = hostapi::data_root()
   assert(root == hostapi::data_root(), "data_root is the same each time")
   if plat == 0 {
     assert(root.starts_with("/") && root.contains("/Application Support/"), "macOS data_root is Application Support's")
   } else {
     assert(root == "" || root.starts_with("/"), "Linux data_root is absolute or none")
-    if hostapi::process_env("MBUI_APP_ID") == "" {
+    if hostapi::process_env("INVAR_APP_ID") == "" {
       assert(root == "", "Linux data_root is none for a program that is no app")
     }
   }
@@ -1874,12 +1874,12 @@ test "native_host_app_info_and_capture_exclusion" {
   } else {
     let _ = hostapi::web_view_available()
   }
-  // a bare test program has no bundle version; MBUI_APP_VERSION said on Linux is handed on
+  // a bare test program has no bundle version; INVAR_APP_VERSION said on Linux is handed on
   let version = hostapi::app_version_string()
   if plat == 0 {
     assert(version == "", "a bare test program says no version")
   } else {
-    assert(version == hostapi::process_env("MBUI_APP_VERSION"), "Linux app_version_string is MBUI_APP_VERSION's")
+    assert(version == hostapi::process_env("INVAR_APP_VERSION"), "Linux app_version_string is INVAR_APP_VERSION's")
   }
   // no window here to keep out of capture (Linux: never)
   assert(!hostapi::window_set_exclude_from_capture(-1, true), "a negative wid is refused")

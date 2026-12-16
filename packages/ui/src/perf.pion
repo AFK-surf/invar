@@ -531,7 +531,7 @@ pub fn Tester::bench_whole(self : Tester, on : Bool) -> Unit {
 }
 
 ///|
-/// Whether each frame a host draws is said on its log (MBUI_PROBE_FRAMES=1; on a phone `adb shell setprop
+/// Whether each frame a host draws is said on its log (INVAR_PROBE_FRAMES=1; on a phone `adb shell setprop
 /// debug.ui.probe_frames 1`, the app started anew): -1 not asked yet.
 // kept across runs: asked once of the process
 // moved to 00_init_order.pion: perf_frames_on
@@ -544,7 +544,7 @@ pub fn Tester::bench_whole(self : Tester, on : Bool) -> Unit {
 /// what the app's scripts/appbench.sh reads of a phone.
 fn perf_log(c : Ctx, t : Double, tree : Double, work : Double, present : Double) -> Unit {
   if perf_frames_on.v < 0 {
-    perf_frames_on.v = (if hostapi::env("MBUI_PROBE_FRAMES") == "1" { 1 } else { 0 })
+    perf_frames_on.v = (if hostapi::env("INVAR_PROBE_FRAMES") == "1" { 1 } else { 0 })
   }
   if perf_frames_on.v == 0 {
     return

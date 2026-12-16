@@ -131,7 +131,7 @@ public final class Picks {
         ask.hold = (kind & 16) != 0;
         ask.holdAll = ask.hold && (kind & 32) != 0;
         asks.put(id, ask);
-        String given = Os.getenv("MBUI_PICK_FILES");
+        String given = Env.get("INVAR_PICK_FILES");
         if (given != null && !given.isEmpty()) {
             new Thread(() -> given(id, given.split("\\|")), "invar-pick").start();
         } else {

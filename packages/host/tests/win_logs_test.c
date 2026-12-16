@@ -352,8 +352,8 @@ static int run_child_case(const WCHAR *exe, const WCHAR *root_dir, const char *c
   case_dir[MAX_PATH * 2 - 1] = 0;
   CreateDirectoryW(case_dir, NULL);
 
-  SetEnvironmentVariableA("MBUI_WIN_LOGS_TEST_CASE", case_name);
-  SetEnvironmentVariableW(L"MBUI_WIN_LOGS_TEST_DIR", case_dir);
+  SetEnvironmentVariableA("INVAR_WIN_LOGS_TEST_CASE", case_name);
+  SetEnvironmentVariableW(L"INVAR_WIN_LOGS_TEST_DIR", case_dir);
 
   WCHAR cmd[MAX_PATH * 2 + 32];
   _snwprintf(cmd, MAX_PATH * 2 + 32, L"\"%ls\" win_logs_test", exe);
@@ -379,8 +379,8 @@ static int run_child_case(const WCHAR *exe, const WCHAR *root_dir, const char *c
   }
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
-  SetEnvironmentVariableA("MBUI_WIN_LOGS_TEST_CASE", NULL);
-  SetEnvironmentVariableW(L"MBUI_WIN_LOGS_TEST_DIR", NULL);
+  SetEnvironmentVariableA("INVAR_WIN_LOGS_TEST_CASE", NULL);
+  SetEnvironmentVariableW(L"INVAR_WIN_LOGS_TEST_DIR", NULL);
   if (code != 0) {
     fprintf(stderr, "FAIL win_logs_test: case %s exited with %lu\n", case_name, (unsigned long)code);
     return 1;
@@ -390,12 +390,12 @@ static int run_child_case(const WCHAR *exe, const WCHAR *root_dir, const char *c
 
 int main(void) {
   char case_name[64];
-  DWORD cn = GetEnvironmentVariableA("MBUI_WIN_LOGS_TEST_CASE", case_name, (DWORD)sizeof case_name);
+  DWORD cn = GetEnvironmentVariableA("INVAR_WIN_LOGS_TEST_CASE", case_name, (DWORD)sizeof case_name);
   if (cn > 0 && cn < sizeof case_name) {
     WCHAR dir[MAX_PATH * 2];
-    DWORD dn = GetEnvironmentVariableW(L"MBUI_WIN_LOGS_TEST_DIR", dir, MAX_PATH * 2);
+    DWORD dn = GetEnvironmentVariableW(L"INVAR_WIN_LOGS_TEST_DIR", dir, MAX_PATH * 2);
     if (dn == 0 || dn >= MAX_PATH * 2) {
-      fprintf(stderr, "FAIL win_logs_test: missing MBUI_WIN_LOGS_TEST_DIR\n");
+      fprintf(stderr, "FAIL win_logs_test: missing INVAR_WIN_LOGS_TEST_DIR\n");
       return 1;
     }
     if (strcmp(case_name, "1_order_redact") == 0) return case_pre_begin_order_and_redact(dir);

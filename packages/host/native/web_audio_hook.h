@@ -1,7 +1,7 @@
 #pragma once
 
 // Shared document-start JS hook injected into Apple (WKWebView), Windows (WebView2), and Linux (WebKitGTK) web views.
-// Installed as `(MB_WEB_AUDIO_HOOK_JS)("token");` with a per-view random token gating `window.__mbuiAudio` (while
+// Installed as `(MB_WEB_AUDIO_HOOK_JS)("token");` with a per-view random token gating `window.__invarAudio` (while
 // native page mute enforces hard silence at the browser engine level). Original WebAudio and HTMLMediaElement methods
 // stay in private closures, and per-AudioContext suspend/resume transitions are serialized on a promise chain so rapid
 // hide -> show -> hide sequences never leave a context running while hidden or stuck suspended on show.
@@ -90,6 +90,6 @@
   "allMedia(function(m){if(M.has(m)){M.delete(m);try{var r=(oPlay||m.play).call(m);"                                 \
   "if(r&&r.catch)r.catch(function(){});}catch(_){}}});}"                                                             \
   "if(fWinGet){var ifs=qsa('iframe');for(var i=0;i<ifs.length;i++){try{var cw=fWinGet.call(ifs[i]);"                 \
-  "if(cw&&cw.__mbuiAudio)cw.__mbuiAudio(mode,tok);}catch(_){}}}}"                                                    \
-  "Object.defineProperty(window,'__mbuiAudio',{value:apply,configurable:false,writable:false,enumerable:false});"    \
+  "if(cw&&cw.__invarAudio)cw.__invarAudio(mode,tok);}catch(_){}}}}"                                                    \
+  "Object.defineProperty(window,'__invarAudio',{value:apply,configurable:false,writable:false,enumerable:false});"    \
   "})"

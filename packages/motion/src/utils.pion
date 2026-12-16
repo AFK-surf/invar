@@ -4,7 +4,7 @@ import "ui"
 
 // Motion's numeric utilities (motion-utils: clamp, progress, wrap, velocityPerSecond, pipe, time conversion;
 // motion-dom: mixNumber, interpolate), for numbers. Ported from Motion (motion.dev): Copyright (c) 2024 Motion B.V.,
-// MIT licence. Motion's mixers of colours, strings and objects are not here: what mbui animates are numbers (a
+// MIT licence. Motion's mixers of colours, strings and objects are not here: what Invar animates are numbers (a
 // colour is animated by its channels).
 
 ///|

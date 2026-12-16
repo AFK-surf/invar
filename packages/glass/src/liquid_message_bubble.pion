@@ -6,7 +6,7 @@ import "view"
 // iOS 27 Liquid Glass iMessage-style message bubble recipe and interactive node component.
 // Uses single-layer `@paint.Glass::liquid` with integrated Apple C-hook SDF tail (`tail = 1` / `-1`),
 // symmetric 18pt Apple G² smooth corners matching `ChatKit.framework` (grouping via `tail` + 3pt spacing),
-// `InteractiveHighlight` touch-tracked GPU `spot` + elastic squeeze, and `MBUI_GLASS=solid` fallback;
+// `InteractiveHighlight` touch-tracked GPU `spot` + elastic squeeze, and `INVAR_GLASS=solid` fallback;
 // the neutral chat bubble (`neutral_bubble_glass`) is an opaque ground of the same shape, no glass.
 
 ///|
@@ -140,7 +140,7 @@ pub fn neutral_bubble_ground(dark~ : Bool, bg~ : Int64, surface~ : Int64) -> Int
 /// Creates a single-layer iOS 27 Liquid Glass message bubble node in `parent`.
 /// Supports integrated 1-piece Euclidean C-hook SDF tail, iMessage grouping corners (`BubbleGroup`),
 /// `InteractiveHighlight` touch-tracked GPU `spot` with gentle press squeeze,
-/// and `MBUI_GLASS=solid` degradation. Never nest inside another `Glass::liquid` surface.
+/// and `INVAR_GLASS=solid` degradation. Never nest inside another `Glass::liquid` surface.
 
 pub fn liquid_message_bubble_node(parent : view::View, body : (view::View) -> Unit, outgoing~ : Bool, tail? : Bool, group? : BubbleGroup, accent? : Int64, interactive? : Bool, label? : String, on_press? : () -> Unit, loc~ : String = "") -> view::View {
   let tail = tail.unwrap_or(true)

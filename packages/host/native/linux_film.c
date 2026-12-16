@@ -1,7 +1,7 @@
-// mbui's film on Linux (src/film), as src/host/apple_film.m is Apple's: a frame's instances drawn by the host's
+// Invar's film on Linux (src/film), as src/host/apple_film.m is Apple's: a frame's instances drawn by the host's
 // renderer offscreen (linux_render.c: OpenGL ES 3 on EGL's surfaceless platform, Mesa's llvmpipe where there is no
 // GPU), read back drawn whole (gles_render.h's mb_render_drawn_pixels, rows from the top) and written into an H.264
-// MP4 by ffmpeg (libx264, on PATH or MBUI_FFMPEG) as the frame it is to be; and what a program run from the command
+// MP4 by ffmpeg (libx264, on PATH or INVAR_FFMPEG) as the frame it is to be; and what a program run from the command
 // line needs besides: its arguments, a line said, a file read or written, GLib's main context turned for what the host
 // tells there.
 #include <epoxy/gl.h>
@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "linux.h"
+#include "invar_env.h"
 
 void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 int32_t mb_render_drawn_pixels(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t out);
@@ -126,7 +127,7 @@ int32_t mbf_open(moonbit_string_t path, int32_t w, int32_t h, int32_t fps) {
   g_free(dir);
   g_free(base);
   g_free(name);
-  const char *ffmpeg = getenv("MBUI_FFMPEG");
+  const char *ffmpeg = invar_getenv("INVAR_FFMPEG");
   char *exe = quoted(ffmpeg && *ffmpeg ? ffmpeg : "ffmpeg"), *out = quoted(film_temporary);
   // (the renderer's pixels as a screen's: BT.709, as players take a screen's recording, and as apple_film.m writes;
   // a key frame each second, no B-frames, about the bit rate Apple's writer is asked for)
@@ -331,7 +332,7 @@ void mbf_spin(double ms) {
 // The process's environment variable `name` ("" when unset).
 moonbit_string_t mbf_arg(moonbit_string_t name) {
   char *n = utf8_of(name);
-  const char *v = getenv(n);
+  const char *v = invar_getenv(n);
   g_free(n);
   return mb_of(v ? v : "");
 }

@@ -483,7 +483,7 @@ fn page_leave_ok(url : String) -> Bool {
 /// Linux the site's own documents. `media_gone` is told of the asks its host withdraws (a new page committed, its
 /// process gone), as a browser's. A `start` with a line break, carriage return or NUL in it opens none (`page_error`
 /// says why).
-/// `bridged` (default `true`): when `false`, the host opens the site without injecting `window.mbuiHost`, its native
+/// `bridged` (default `true`): when `false`, the host opens the site without injecting `window.invarHost`, its native
 /// message handler, or its audio hook in any frame, ignores `said`, and refuses `script` (for untrusted offline
 /// previews).
 pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, said? : (String) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, media_gone? : (Int) -> Unit, no_answer? : String, too_slow? : String, bridged? : Bool) -> NativeView {
@@ -636,12 +636,12 @@ fn site_start_ok(start : String) -> Bool {
 /// before any script of the page's own (Apple's `WKUserScript` at document start in all frames, WebView2's
 /// `AddScriptToExecuteOnDocumentCreated`, WebKitGTK's `WebKitUserScript` at document start in all frames, AndroidX
 /// WebKit's `addDocumentStartJavaScript` for every origin), a script of its own (its first statement its own: a
-/// `"use strict"` kept); where `said` is given it runs after `window.mbuiHost` is made, so that it may keep
-/// `mbuiHost.post` for itself and delete `window.mbuiHost` before the page's scripts run. It is read-only to the page
+/// `"use strict"` kept); where `said` is given it runs after `window.invarHost` is made, so that it may keep
+/// `invarHost.post` for itself and delete `window.invarHost` before the page's scripts run. It is read-only to the page
 /// (its source never reaches it as data) and must be at most 256 KiB of UTF-8 with no NUL in it
 /// (`browser_preload_ok`), else the view is refused (`page_error` says why). Windows asks for its first page only once
 /// its document-start scripts and its message handler are in (none, `page_error` says why, where one is refused).
-/// `said`, where given, gives its page `window.mbuiHost.post(text)`: each text told to `said(text, origin, main_frame)`
+/// `said`, where given, gives its page `window.invarHost.post(text)`: each text told to `said(text, origin, main_frame)`
 /// as a frame begins, with the origin of the frame that posted it and whether that frame is the main frame, both as
 /// the host's web view gives them, never as the page says them. An origin is `"https://example.com"` or
 /// `"https://example.com:8443"` (`scheme://host[:port]`, lower case, ports 80/443 left out), or `"null"`: an opaque
@@ -655,7 +655,7 @@ fn site_start_ok(start : String) -> Bool {
 ///   origin always `"null"`: WebView2 gives the posting document's address alone, never its security origin (a
 ///   sandboxed frame, or a document a `Content-Security-Policy` `sandbox` gave an opaque origin, has one whatever its
 ///   address).
-/// - Linux (WebKitGTK 6.0): its main frame alone (`main_frame` true; a token of its view's own in its `mbuiHost.post`,
+/// - Linux (WebKitGTK 6.0): its main frame alone (`main_frame` true; a token of its view's own in its `invarHost.post`,
 ///   so that no iframe's words are told as its main frame's: an iframe's dropped), its origin always `"null"`:
 ///   WebKitGTK 6.0's script messages say neither the frame nor the origin of the document that sent them.
 /// Any script in a frame of that origin can post as well (a frame's origin is the line of trust, not its scripts).
@@ -2373,7 +2373,7 @@ fn Ctx::sync_views(self : Ctx) -> Unit {
       v.told_shown = shown
       v.told_zoom = z
       v.told_wid = v.wid
-      // on a run's log (MBUI_DRAW_LOG): where it was told to go, in device pixels, for the host's own saying where it
+      // on a run's log (INVAR_DRAW_LOG): where it was told to go, in device pixels, for the host's own saying where it
       // put it (VIEWAT) to be compared with (scripts/host_contract.sh HOST views): its rect, its clip, its roundest
       // corner, then each corner (top left, then round it)
       if draw_logging() && shown {
@@ -2502,7 +2502,7 @@ fn Ctx::stack_views(self : Ctx, holes : collections::OrderedMap[Int, Int]) -> Un
   for entry in order {
     h_view_tell(entry.to_int(), 5, "")
   }
-  // on a run's log (MBUI_DRAW_LOG): the order told, for the host's own saying how it stacked them (VIEWSTACK) to be
+  // on a run's log (INVAR_DRAW_LOG): the order told, for the host's own saying how it stacked them (VIEWSTACK) to be
   // compared with (scripts/host_contract.sh HOST views)
   if draw_logging() {
     let log = StringBuilder()

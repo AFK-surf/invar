@@ -1,5 +1,5 @@
 // bake_win_shaders <dir of .cso> <out .h>: the Windows host's compiled shaders (win_render.cpp's kept bytecode, one
-// <key>.cso each, as a run with MBUI_SHADERS=<dir> leaves them) written as native/win_shaders_baked.h, so a program
+// <key>.cso each, as a run with INVAR_SHADERS=<dir> leaves them) written as native/win_shaders_baked.h, so a program
 // finds them in itself and compiles none as it starts (D3DCompile + D3DReflect of the glass shaders: ~4 s on a first
 // start). A key no longer made by the sources (a shader changed) is simply never asked for: what is not baked is
 // compiled and kept as before. Each shader is compressed with a deterministic, zero-dependency RFC 1951 raw-DEFLATE

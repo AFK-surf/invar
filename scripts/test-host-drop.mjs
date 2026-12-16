@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Files dragged in from outside and let go on the page (web/host.js setupInput's drag events and H.dropFiles), against
-// a minimal fake DOM: said on `mbui.drop` as the desktop hosts say them (packages/ui/src/drop.pion): `over` where on
+// a minimal fake DOM: said on `invar.drop` as the desktop hosts say them (packages/ui/src/drop.pion): `over` where on
 // the canvas they are, `left` only once the last of nested dragenter/dragleave goes (or the window blurs), and a
 // `drop` naming a pick made in the drop's own event; that pick read only as the app asks (H.pickState), folders left
 // out, a file empty of bytes kept, at most 50 files, one over 16 MiB (or the app's own limit: H.setDropInlineLimit)
@@ -241,13 +241,13 @@ H.setOutside((kind, id, state) => outside.push([kind, id, state]));
 const settle = async () => {
   for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
 };
-// what the page posted on `mbui.drop` since last asked, in order (as ui takes it: postTake, postNext, postJson)
+// what the page posted on `invar.drop` since last asked, in order (as ui takes it: postTake, postNext, postJson)
 const drops = () => {
   const out = [];
   const n = H.postTake();
   for (let i = 0; i < n; i++) {
     const ch = H.postNext();
-    if (ch === "mbui.drop") out.push(JSON.parse(H.postJson()));
+    if (ch === "invar.drop") out.push(JSON.parse(H.postJson()));
   }
   return out;
 };

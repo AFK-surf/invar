@@ -1,13 +1,13 @@
 // The folder a Windows program keeps the app's data in (win_life.h's data_root: its logs, its shaders, its updates and
 // updater state, its notification icon, its browsers' partitions kept on the device), worked out here without the
 // system so it is the same everywhere it is tested (hotkey_and_single_instance_test.c, on every host's CI):
-// - MBUI_DATA_DIR where the program says one (its environment or its own MBUI_ENV, %NAMES% in it already read of the
+// - INVAR_DATA_DIR where the program says one (its environment or its own INVAR_ENV, %NAMES% in it already read of the
 //   environment): that folder itself, nothing added to it; it must be absolute (a drive's, X:\..., or a share's,
 //   \\server\share\...) and at most MB_DATA_ROOT_MOST characters, for the folders made in it (the updates folder is kept
 //   in MAX_PATH, and WebView2 makes deep ones in a partition's);
 // - else, as before it could be said, <local app data>\<the app's id>, or <local app data>\invar-<this program's tag>
 //   for a program that is no app (its browsers' partitions alone are kept then); and the WebView2 data of its own pages
-//   in the temporary folder (mb_webview2_dir), which the system may empty: only MBUI_DATA_DIR keeps it in the app's.
+//   in the temporary folder (mb_webview2_dir), which the system may empty: only INVAR_DATA_DIR keeps it in the app's.
 // Windows alone: an installer there often puts the program itself in %LOCALAPPDATA%\<its id>, the folder the host's
 // data would be in, and uninstalling it deletes that folder with everything the host kept in it. A Mac's
 // ~/Library/Application Support and Linux's XDG folders are not where programs are installed.
@@ -21,7 +21,7 @@
 
 #define MB_DATA_ROOT_MOST 160
 
-// What became of MBUI_DATA_DIR: used, or why not (each said on the log in a sentence of its own: win_life.h
+// What became of INVAR_DATA_DIR: used, or why not (each said on the log in a sentence of its own: win_life.h
 // data_said_note).
 enum {
   MB_DATA_ROOT_USED = 0,
@@ -81,7 +81,7 @@ static inline int mb_data_root_plain(const wchar_t *p, size_t n) {
   return 1;
 }
 
-// MBUI_DATA_DIR's value `said` (its %NAMES% read already: `expanded` 0 where they could not all be) as the folder, in
+// INVAR_DATA_DIR's value `said` (its %NAMES% read already: `expanded` 0 where they could not all be) as the folder, in
 // `out` (`cap` characters): its trailing separators taken off, each separator a backslash (the shell's folder making,
 // SHCreateDirectoryExW, takes no other). MB_DATA_ROOT_USED, or why it cannot be.
 static inline int mb_data_root_said(const wchar_t *said, int expanded, wchar_t *out, size_t cap) {
@@ -127,10 +127,10 @@ static inline int mb_data_root_default(const wchar_t *local, const wchar_t *id, 
 }
 
 // The WebView2 user data folder of the app's own pages, its sites and its browsers kept for a run alone (win_views.cpp
-// make_env), in `out`: <said>\webview2 where MBUI_DATA_DIR says the app's data folder (`said`, "" none); else, as before
+// make_env), in `out`: <said>\webview2 where INVAR_DATA_DIR says the app's data folder (`said`, "" none); else, as before
 // it could be said, mbui-webview2-<tag> (mbui-webview2 with no tag) in the temporary folder `temp` (GetTempPathW's, its
 // separator at its end). The tag kept apart the folders of the programs of one person in the one temporary folder they
-// share; a folder MBUI_DATA_DIR says is the app's alone. 0 (out "") where it does not fit in `cap` characters.
+// share; a folder INVAR_DATA_DIR says is the app's alone. 0 (out "") where it does not fit in `cap` characters.
 static inline int mb_webview2_dir(const wchar_t *said, const wchar_t *temp, const wchar_t *tag, wchar_t *out,
                                   size_t cap) {
   if (!out || !cap) return 0;

@@ -156,7 +156,7 @@ static MBScrubFrames *scrub_decode(AVAsset *asset, AVAssetTrack *track, double f
   __weak MBNative *wv = self;
   static dispatch_queue_t q;
   static dispatch_once_t once;
-  dispatch_once(&once, ^{ q = dispatch_queue_create("mbui.scrub", DISPATCH_QUEUE_SERIAL); });
+  dispatch_once(&once, ^{ q = dispatch_queue_create("invar.scrub", DISPATCH_QUEUE_SERIAL); });
   double t0 = CACurrentMediaTime();
   dispatch_async(q, ^{
     BOOL (^stale)(void) = ^BOOL { MBNative *v = wv; return !v || v.scrubGen != gen; };

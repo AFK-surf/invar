@@ -95,9 +95,9 @@ public final class Keeps {
         if (k.way == 2) {
             Host.main.post(() -> choose(id, k));
         } else if (k.way == 3) {
-            new Thread(() -> photos(k), "mbui-keep").start();
+            new Thread(() -> photos(k), "invar-keep").start();
         } else {
-            new Thread(() -> downloads(k), "mbui-keep").start();
+            new Thread(() -> downloads(k), "invar-keep").start();
         }
     }
 
@@ -205,7 +205,7 @@ public final class Keeps {
                 Host.log("keep a file (name of " + k.name.length() + "): " + e.getClass().getSimpleName());
                 done(k, -1, "");
             }
-        }, "mbui-keep").start();
+        }, "invar-keep").start();
         return true;
     }
 

@@ -1,10 +1,11 @@
-// The stages of a run's start said on stdout, where MBUI_START_MARKS=1 (AGENTS.md 1.8: measure a start with marks):
+// The stages of a run's start said on stdout, where INVAR_START_MARKS=1 (AGENTS.md 1.8: measure a start with marks):
 // `START <ms> <stage>`, each on the host's clock (mb_now_ms, hostapi::now's), the first preceded by the process's own
 // start on that clock (`START <ms> process`). Said by the desktop hosts (win_app.c, linux_app.c): the first window made,
 // its renderer, the app's tree built (ui's, through hostapi::start_mark), shown, its first frame presented.
 #ifndef MB_START_MARKS_H
 #define MB_START_MARKS_H
 #include <stdio.h>
+#include "invar_env.h"
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
@@ -57,7 +58,7 @@ static double mb_start_process_age_ms(void) {
 static void mb_start_mark(const char *stage) {
   static int asked = -1;
   if (asked < 0) {
-    const char *e = getenv("MBUI_START_MARKS");
+    const char *e = invar_getenv("INVAR_START_MARKS");
     asked = e && *e && strcmp(e, "0") != 0;
     if (asked) {
       double age = mb_start_process_age_ms();

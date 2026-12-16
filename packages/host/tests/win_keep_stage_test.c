@@ -55,7 +55,7 @@ static int is_link(const wchar_t *path) {
 static int exists(const wchar_t *path) { return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES; }
 
 static void first_name(wchar_t *out, const wchar_t *dir, unsigned long pid, int id) {
-  _snwprintf(out, MAX_PATH, L"%lsmbui-keep-%lu-%d.part", dir, pid, id);
+  _snwprintf(out, MAX_PATH, L"%lsinvar-keep-%lu-%d.part", dir, pid, id);
   out[MAX_PATH - 1] = 0;
 }
 

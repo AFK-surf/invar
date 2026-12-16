@@ -1,6 +1,6 @@
 import "signals"
 ///|
-test "drive_hook: opt-in enable_drive wires hooks, Tester::drive runs to DRIVE PASS, and unset hook fails fast on MBUI_DRIVE" {
+test "drive_hook: opt-in enable_drive wires hooks, Tester::drive runs to DRIVE PASS, and unset hook fails fast on INVAR_DRIVE" {
   let prev_init = drive_init_hook.v
   let prev_frame = drive_frame_hook.v
   drive_init_hook.v = None
@@ -30,7 +30,7 @@ test "drive_hook: opt-in enable_drive wires hooks, Tester::drive runs to DRIVE P
     panic("expected drive_init_hook to stay None until enable_drive()")
   }
 
-  // 2. When MBUI_DRIVE is non-empty without enable_drive(), fail fast instead of silently hanging.
+  // 2. When INVAR_DRIVE is non-empty without enable_drive(), fail fast instead of silently hanging.
   t.fake.clear_logs()
   let exited : signals::Ref[Option[Int]] = signals::ref_new(None)
   drive_init_or_fail_with("exit", fn(code) { exited.v = Some(code) })
@@ -42,14 +42,14 @@ test "drive_hook: opt-in enable_drive wires hooks, Tester::drive runs to DRIVE P
     }
   }
   if !saw_fail_msg || exited.v != Some(1) {
-    panic("expected fail-fast log and exit(1) when MBUI_DRIVE is set without enable_drive()")
+    panic("expected fail-fast log and exit(1) when INVAR_DRIVE is set without enable_drive()")
   }
 
-  // 3. When MBUI_DRIVE is empty without enable_drive(), startup is a no-op.
+  // 3. When INVAR_DRIVE is empty without enable_drive(), startup is a no-op.
   exited.v = None
   drive_init_or_fail_with("", fn(code) { exited.v = Some(code) })
   if exited.v is Some(_) {
-    panic("expected no exit when MBUI_DRIVE is empty")
+    panic("expected no exit when INVAR_DRIVE is empty")
   }
 
   // 4. After enable_drive(), both hooks are wired and drive_init_or_fail_with delegates without failing.

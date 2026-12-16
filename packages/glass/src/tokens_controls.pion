@@ -66,7 +66,7 @@ pub fn ctrl_seg_embedded_track_ink() -> Int64 {
 // ---------------------------------------------------------------------------
 
 ///|
-/// Theme-adaptive hairline edge for `MBUI_GLASS=solid` fallback (0.5pt).
+/// Theme-adaptive hairline edge for `INVAR_GLASS=solid` fallback (0.5pt).
 pub fn liquid_solid_edge() -> (Double, Int64) {
   if is_dark() {
     (0.5, 0xFFFFFF26L)
@@ -93,7 +93,7 @@ pub fn liquid_pill_hover_ink(solid? : Bool) -> Int64 {
 ///|
 /// Theme-adaptive press overlay ink over translucent glass: luminous white highlight over real GPU liquid glass
 /// in both Light and Dark modes (matching Apple `.glassEffect(.interactive())` with zero grey veil), falling back
-/// to subtle dark contrast ink in Light mode when `MBUI_GLASS=solid` disables the GPU spot highlight.
+/// to subtle dark contrast ink in Light mode when `INVAR_GLASS=solid` disables the GPU spot highlight.
 pub fn liquid_press_ink(solid? : Bool) -> Int64 {
   let solid = solid.unwrap_or(false)
 

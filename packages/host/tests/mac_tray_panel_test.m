@@ -1832,15 +1832,15 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
   CHECK(mb_host_display_capture(0, 4000001, -1) == 0);
   CHECK(mb_host_display_capture(99, 4000001, 0) == 0);
   {
-    const char *prev_sc_raw = getenv("MBUI_SCRIPT");
+    const char *prev_sc_raw = getenv("INVAR_SCRIPT");
     char *prev_sc = prev_sc_raw ? strdup(prev_sc_raw) : NULL;
-    setenv("MBUI_SCRIPT", "1", 1);
+    setenv("INVAR_SCRIPT", "1", 1);
     CHECK(mb_host_display_capture(0, 4000001, 1280) == 0);
     if (prev_sc) {
-      setenv("MBUI_SCRIPT", prev_sc, 1);
+      setenv("INVAR_SCRIPT", prev_sc, 1);
       free(prev_sc);
     } else {
-      unsetenv("MBUI_SCRIPT");
+      unsetenv("INVAR_SCRIPT");
     }
   }
   // Reveal `owid` first so runtime `ignoresMouseEvents` toggle applies live to the shown window.
@@ -2168,15 +2168,15 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
     CHECK(isfinite(cfb[0]) && isfinite(cfb[1]) && cfb[2] >= cwa[2] - 0.5 && cfb[3] >= cwa[3] - 0.5);
     CHECK(mb_host_display_capture_at_cursor(0, 0) == 0);
     CHECK(mb_host_display_capture_at_cursor(4000001, -1) == 0);
-    const char *prev_sc_raw = getenv("MBUI_SCRIPT");
+    const char *prev_sc_raw = getenv("INVAR_SCRIPT");
     char *prev_sc = prev_sc_raw ? strdup(prev_sc_raw) : NULL;
-    setenv("MBUI_SCRIPT", "1", 1);
+    setenv("INVAR_SCRIPT", "1", 1);
     CHECK(mb_host_display_capture_at_cursor(4000001, 1280) == 0);
     if (prev_sc) {
-      setenv("MBUI_SCRIPT", prev_sc, 1);
+      setenv("INVAR_SCRIPT", prev_sc, 1);
       free(prev_sc);
     } else {
-      unsetenv("MBUI_SCRIPT");
+      unsetenv("INVAR_SCRIPT");
     }
 
     // Pure multi-monitor resolution across horizontal + stacked Cocoa displays (y_upper_inclusive=1).
@@ -2211,10 +2211,10 @@ static void test_desktop_overlay_primitives(MBView *v0, MBWinSlot *s0) {
 }
 
 static void test_double_tap_hotkeys(void) {
-  // 1. Save/restore MBUI_SCRIPT; scripted runs fail open without touching system CGEventTap or clobbering existing combos.
-  const char *prev_script_raw = getenv("MBUI_SCRIPT");
+  // 1. Save/restore INVAR_SCRIPT; scripted runs fail open without touching system CGEventTap or clobbering existing combos.
+  const char *prev_script_raw = getenv("INVAR_SCRIPT");
   char *prev_script = prev_script_raw ? strdup(prev_script_raw) : NULL;
-  setenv("MBUI_SCRIPT", "1", 1);
+  setenv("INVAR_SCRIPT", "1", 1);
   CHECK(mb_host_hotkey_set(mb_string_from_ns(@"qc"), mb_string_from_ns(@"DoubleMeta")) == 0);
   CHECK(mac_dt_tap == NULL);
   CHECK(mb_host_hotkey_set(mb_string_from_ns(@"qc"), mb_string_from_ns(@"DoubleUnknown")) == 0);
@@ -2238,14 +2238,14 @@ static void test_double_tap_hotkeys(void) {
     mb_host_hotkey_clear(mb_string_from_ns(@"qc"));
   }
   if (prev_script) {
-    setenv("MBUI_SCRIPT", prev_script, 1);
+    setenv("INVAR_SCRIPT", prev_script, 1);
     free(prev_script);
   } else {
-    unsetenv("MBUI_SCRIPT");
+    unsetenv("INVAR_SCRIPT");
   }
 
-  // 2. End-to-end dispatch through mac_dt_process_mods / mac_dt_cancel_all -> mbui.hotkey JSON posts.
-  (void)drain_posts_on(@"mbui.hotkey");
+  // 2. End-to-end dispatch through mac_dt_process_mods / mac_dt_cancel_all -> invar.hotkey JSON posts.
+  (void)drain_posts_on(@"invar.hotkey");
   int s0 = -1, s1 = -1;
   for (int i = 0; i < MB_HOTKEY_MAX; i++) {
     if (!mac_hotkeys[i].used) {
@@ -2271,7 +2271,7 @@ static void test_double_tap_hotkeys(void) {
   mac_dt_process_mods(0, 1060);
   mac_dt_process_mods(MB_DT_META, 1180);
   mac_dt_process_mods(0, 1240);
-  NSMutableArray<NSDictionary *> *hk = drain_posts_on(@"mbui.hotkey");
+  NSMutableArray<NSDictionary *> *hk = drain_posts_on(@"invar.hotkey");
   CHECK(hk.count == 1 && [hk[0][@"id"] isEqualToString:@"quick_chat"]);
 
   // Intervening cancel (key/click/scroll/secure-input) suppresses fire.
@@ -2280,13 +2280,13 @@ static void test_double_tap_hotkeys(void) {
   mac_dt_cancel_all();
   mac_dt_process_mods(MB_DT_SHIFT, 2150);
   mac_dt_process_mods(0, 2200);
-  hk = drain_posts_on(@"mbui.hotkey");
+  hk = drain_posts_on(@"invar.hotkey");
   CHECK(hk.count == 0);
 
   // Second tap right after completes fresh DoubleShift pair and fires "shift_action".
   mac_dt_process_mods(MB_DT_SHIFT, 2320);
   mac_dt_process_mods(0, 2380);
-  hk = drain_posts_on(@"mbui.hotkey");
+  hk = drain_posts_on(@"invar.hotkey");
   CHECK(hk.count == 1 && [hk[0][@"id"] isEqualToString:@"shift_action"]);
 
   // Replacing a double-tap slot with a Carbon chord clears the double-tap flag and preserves slot cleanliness.
@@ -2445,12 +2445,12 @@ static void test_desktop_dock_and_permissions(void) {
   if (savedAX) [ud setObject:savedAX forKey:@"invar.perm_asked.accessibility"];
   else [ud removeObjectForKey:@"invar.perm_asked.accessibility"];
 
-  // 3. Under MBUI_SCRIPT=1, permission_status deterministically returns 0 (Unsupported), while
+  // 3. Under INVAR_SCRIPT=1, permission_status deterministically returns 0 (Unsupported), while
   //    permission_open_settings and permission_request return 1 for 0..4 and 0 for invalid kinds/targets
   //    without launching System Settings or popping modal OS consent dialogs.
-  const char *saved_script_env = getenv("MBUI_SCRIPT");
+  const char *saved_script_env = getenv("INVAR_SCRIPT");
   char *saved_script_copy = saved_script_env ? strdup(saved_script_env) : NULL;
-  setenv("MBUI_SCRIPT", "1", 1);
+  setenv("INVAR_SCRIPT", "1", 1);
   for (int32_t k = 0; k <= 4; k++) {
     CHECK(mb_host_permission_status(k, empty) == 0);
     CHECK(mb_host_permission_open_settings(k) == 1);
@@ -2462,10 +2462,10 @@ static void test_desktop_dock_and_permissions(void) {
   CHECK(mb_host_permission_request(5, empty) == 0);
   CHECK(mb_host_permission_request(4, mb_string_from_ns(@"bad\nbundle")) == 0);
   if (saved_script_copy) {
-    setenv("MBUI_SCRIPT", saved_script_copy, 1);
+    setenv("INVAR_SCRIPT", saved_script_copy, 1);
     free(saved_script_copy);
   } else {
-    unsetenv("MBUI_SCRIPT");
+    unsetenv("INVAR_SCRIPT");
   }
 
   // 4. The Automation probes step 2 sent answer on the main queue (mac_auto_perm_refresh_async): every one of them
@@ -2578,14 +2578,14 @@ static void test_fallback_display_link(MBView *v0) {
     v0.linkAskedAt = 0;
     // (its window seen, whatever this runner makes of it: a run someone looks at; a window nobody sees wakes no link
     // for a frame asked, 8f)
-    setenv("MBUI_WIN", "1", 1);
+    setenv("INVAR_WIN", "1", 1);
     [v0 requestFrame];
     CHECK(viewDl.isPaused == NO);
     wait_until(^BOOL { return frames_drawn > framesBefore; }, MB_TEST_WAIT_MOST, "the view's frame drawn by its link",
                ^NSString * { return [NSString stringWithFormat:@"frames drawn %d", frames_drawn]; });
     CHECK(frames_drawn > framesBefore);
     CHECK(viewDl.isPaused == YES);
-    unsetenv("MBUI_WIN");
+    unsetenv("INVAR_WIN");
     [viewDl invalidate];
     v0.link = savedLink;
   }
@@ -2653,10 +2653,10 @@ static void test_mac_latency_type_and_looked_at(MBView *v0) {
   CHECK(v0.window.firstResponder == v0);
   CHECK(lat_ptr_count == 0);
 
-  // 3. `MBUI_LATENCY=1` alone counts as `looked_at_run()` so frames still present on a locked screen.
+  // 3. `INVAR_LATENCY=1` alone counts as `looked_at_run()` so frames still present on a locked screen.
   const char *env_keys[] = {
-      "MBUI_DRIVE", "MBUI_DRIVE_B64", "MBUI_BENCH", "MBUI_SHOT_DIR", "MBUI_WIN", "MBUI_RECORD", "MBUI_LATENCY",
-      "MBUI_SCRIPT",
+      "INVAR_DRIVE", "INVAR_DRIVE_B64", "INVAR_BENCH", "INVAR_SHOT_DIR", "INVAR_WIN", "INVAR_RECORD", "INVAR_LATENCY",
+      "INVAR_SCRIPT",
   };
   NSString *saved_env[8];
   for (int i = 0; i < 8; i++) {
@@ -2675,9 +2675,9 @@ static void test_mac_latency_type_and_looked_at(MBView *v0) {
   CHECK(sleep_holds_links() == YES);
   CHECK(active_window_hidden() == 1);
 
-  setenv("MBUI_LATENCY", "1", 1);
+  setenv("INVAR_LATENCY", "1", 1);
   CHECK(!latency_driven_run() && mb_host_windows(0, 0, NULL));
-  for (NSString *key in @[@"MBUI_SCRIPT", @"MBUI_DRIVE", @"MBUI_DRIVE_B64"]) {
+  for (NSString *key in @[@"INVAR_SCRIPT", @"INVAR_DRIVE", @"INVAR_DRIVE_B64"]) {
     setenv(key.UTF8String, "1", 1);
     CHECK(latency_driven_run() && !mb_host_windows(0, 0, NULL));
     CHECK(!mac_dt_has_permission() && !mac_dt_perm_inflight);
@@ -2808,7 +2808,7 @@ static void test_mac_app_info(void) {
 static void test_reveal_log_path(void) {
   NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"Tax return 2026 caf\u00e9.pdf"];
   [@"x" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
-  const char *keys[] = {"MBUI_SCRIPT", "MBUI_DRIVE", "MBUI_DRIVE_B64"};
+  const char *keys[] = {"INVAR_SCRIPT", "INVAR_DRIVE", "INVAR_DRIVE_B64"};
   NSString *saved_env[3];
   for (int i = 0; i < 3; i++) {
     const char *v = getenv(keys[i]);
@@ -2821,7 +2821,7 @@ static void test_reveal_log_path(void) {
   CHECK([said isEqualToString:want] && ![said containsString:@"Tax"] && reveals_asked == 1);
   if (![said isEqualToString:want]) fprintf(stderr, "  said: %s", said.UTF8String);
 
-  setenv("MBUI_DRIVE", "reveal", 1);
+  setenv("INVAR_DRIVE", "reveal", 1);
   reveals_asked = 0;
   said = reveal_said(path);
   want = [NSString stringWithFormat:@"reveal-file: %@\n", path];
@@ -2839,8 +2839,8 @@ static void test_reveal_log_path(void) {
 // and how long its title and body are (UTF-16 code units).
 static void test_notice_log_words(void) {
   const char *env_keys[] = {
-      "MBUI_DRIVE", "MBUI_DRIVE_B64", "MBUI_BENCH", "MBUI_SHOT_DIR", "MBUI_WIN", "MBUI_RECORD", "MBUI_LATENCY",
-      "MBUI_SCRIPT",
+      "INVAR_DRIVE", "INVAR_DRIVE_B64", "INVAR_BENCH", "INVAR_SHOT_DIR", "INVAR_WIN", "INVAR_RECORD", "INVAR_LATENCY",
+      "INVAR_SCRIPT",
   };
   NSString *saved_env[8];
   for (int i = 0; i < 8; i++) {
@@ -2865,13 +2865,13 @@ static void test_notice_log_words(void) {
   CHECK(![said containsString:@"Lunch"] && ![said containsString:@"river"]);
   if (![said isEqualToString:@"NOTICE chat-7\ttitle=14\tbody=42\n"]) fprintf(stderr, "  said: %s", said.UTF8String);
 
-  setenv("MBUI_DRIVE", "notice Lunch", 1);
+  setenv("INVAR_DRIVE", "notice Lunch", 1);
   CHECK(looked_at_run() != 0);
   said = notice_said(title, body);
   NSString *words = @"NOTICE chat-7\tLunch at noon?\tSam: the usual place, caf\u00e9 by the river \U0001F35C\n";
   CHECK([said isEqualToString:words]);
   if (![said isEqualToString:words]) fprintf(stderr, "  said: %s", said.UTF8String);
-  unsetenv("MBUI_DRIVE");
+  unsetenv("INVAR_DRIVE");
 
   for (int i = 0; i < 8; i++) {
     if (saved_env[i]) setenv(env_keys[i], saved_env[i].UTF8String, 1);
@@ -2916,7 +2916,7 @@ static void test_desktop_zero_copy_pick(void) {
   }
 
   NSString *canned = [@[ smallPath, tabPath, sparsePath, subDir, noReadPath, missingPath ] componentsJoinedByString:@"|"];
-  setenv("MBUI_PICK_FILES", canned.UTF8String, 1);
+  setenv("INVAR_PICK_FILES", canned.UTF8String, 1);
 
   // 1. by_path=true (Files=2 | 16 | 32 = 50, and Files=2 | 32 = 34): zero-copy metadata + path via
   //    mb_host_pick_info, 0 bytes read into RAM (even for 1.5 GiB sparse file!).
@@ -2985,7 +2985,7 @@ static void test_desktop_zero_copy_pick(void) {
   CHECK([@"nested-mac" writeToFile:nestedFile atomically:YES encoding:NSUTF8StringEncoding error:nil]);
   NSString *subDirTrailing = [subDir stringByAppendingString:@"/"];
   NSString *folderCanned = [@[ smallPath, subDirTrailing, missingPath ] componentsJoinedByString:@"|"];
-  setenv("MBUI_PICK_FILES", folderCanned.UTF8String, 1);
+  setenv("INVAR_PICK_FILES", folderCanned.UTF8String, 1);
   int32_t f_kinds[4] = { 4, 4 + 16, 4 + 32, 4 + 16 + 32 };
   for (int k = 0; k < 4; k++) {
     int32_t fpid = mb_host_pick_start(f_kinds[k]);
@@ -3005,7 +3005,7 @@ static void test_desktop_zero_copy_pick(void) {
     mb_host_pick_end(fpid);
   }
 
-  unsetenv("MBUI_PICK_FILES");
+  unsetenv("INVAR_PICK_FILES");
   chmod(noReadPath.fileSystemRepresentation, 0600);
   [[NSFileManager defaultManager] removeItemAtPath:base error:nil];
 }
@@ -5372,15 +5372,15 @@ static MockReentryView *g_reentry_v1;
 static MockReentryView *g_reentry_v2;
 
 static void reentry_win_closed(int wid) {
-  const char *prev = getenv("MBUI_WINDOW");
+  const char *prev = getenv("INVAR_WINDOW");
   char *saved = prev ? strdup(prev) : NULL;
-  setenv("MBUI_WINDOW", "1", 1);
+  setenv("INVAR_WINDOW", "1", 1);
   win_closed(wid);
   if (saved) {
-    setenv("MBUI_WINDOW", saved, 1);
+    setenv("INVAR_WINDOW", saved, 1);
     free(saved);
   } else {
-    unsetenv("MBUI_WINDOW");
+    unsetenv("INVAR_WINDOW");
   }
 }
 
@@ -5750,27 +5750,27 @@ static void test_mac_reentrant_win_slots_close(MBView *v0, MBWinSlot *s0) {
     mb_cb.frame = reentry_close_panel_frame;
   }
 
-  // Case 7: reentry_win_closed preserves pre-existing MBUI_WINDOW (both set and unset).
+  // Case 7: reentry_win_closed preserves pre-existing INVAR_WINDOW (both set and unset).
   {
-    const char *orig_env = getenv("MBUI_WINDOW");
+    const char *orig_env = getenv("INVAR_WINDOW");
     char *saved_env = orig_env ? strdup(orig_env) : NULL;
 
-    setenv("MBUI_WINDOW", "reentry-sentinel", 1);
+    setenv("INVAR_WINDOW", "reentry-sentinel", 1);
     win_slot_set(72, make_reentry_slot(72, r, NULL));
     reentry_win_closed(72);
-    const char *after_set = getenv("MBUI_WINDOW");
+    const char *after_set = getenv("INVAR_WINDOW");
     CHECK(after_set && strcmp(after_set, "reentry-sentinel") == 0);
 
-    unsetenv("MBUI_WINDOW");
+    unsetenv("INVAR_WINDOW");
     win_slot_set(73, make_reentry_slot(73, r, NULL));
     reentry_win_closed(73);
-    CHECK(getenv("MBUI_WINDOW") == NULL);
+    CHECK(getenv("INVAR_WINDOW") == NULL);
 
     if (saved_env) {
-      setenv("MBUI_WINDOW", saved_env, 1);
+      setenv("INVAR_WINDOW", saved_env, 1);
       free(saved_env);
     } else {
-      unsetenv("MBUI_WINDOW");
+      unsetenv("INVAR_WINDOW");
     }
   }
 
@@ -6150,12 +6150,12 @@ static void test_warm_reopen(void) {
   drain_main_queue_once();
   CHECK(!ns.view.held && ns.win.alphaValue == 1 && ns.win.visible && !ns.activateOnReveal);
 
-  setenv("MBUI_WINDOW", "1", 1);
+  setenv("INVAR_WINDOW", "1", 1);
   mb_host_windows(3, wid, mb_string_from_ns(@""));
   mb_host_windows(3, normal, mb_string_from_ns(@""));
   CHECK(wait_until(^BOOL { return !win_slot_of(wid) && !win_slot_of(normal); },
                    MB_TEST_WAIT_MOST, "reopened windows closed", nil));
-  unsetenv("MBUI_WINDOW");
+  unsetenv("INVAR_WINDOW");
 }
 
 // A rounded borderless floating panel ("cornerRadius") and one kept warm while hidden ("keepWarm"): its layers cut to
@@ -6271,7 +6271,7 @@ static void test_rounded_keep_warm_panel(void) {
   win_use(back);
 
   // (closed as a run of windows does, so the last of them closing does not end this bare run)
-  setenv("MBUI_WINDOW", "1", 1);
+  setenv("INVAR_WINDOW", "1", 1);
   NSArray *opened = @[ @(fw), @(nw), @(bw), @(pw), @(rw) ];
   for (NSNumber *k in opened) mb_host_windows(3, k.intValue, mb_string_from_ns(@""));
   CHECK(wait_until(^BOOL {
@@ -6280,7 +6280,7 @@ static void test_rounded_keep_warm_panel(void) {
           return YES;
         }, MB_TEST_WAIT_MOST, "rounded and kept-warm windows' slots gone as they close",
         ^NSString * { return slots_left(opened); }));
-  unsetenv("MBUI_WINDOW");
+  unsetenv("INVAR_WINDOW");
 }
 
 static void test_role_sizes(void) {
@@ -6546,35 +6546,35 @@ static void test_mac_host_settings_and_corner_caches(MBView *v0, MBWinSlot *s0) 
   {
     BOOL saved_ready = looked_at_env_ready;
     int saved_cached = looked_at_env_cached;
-    const char *orig_bench = getenv("MBUI_BENCH");
+    const char *orig_bench = getenv("INVAR_BENCH");
     char *saved_bench = orig_bench ? strdup(orig_bench) : NULL;
 
     looked_at_env_ready = NO;
     looked_at_env_cached = 0;
-    unsetenv("MBUI_BENCH");
+    unsetenv("INVAR_BENCH");
     CHECK(looked_at_run() == 0);
-    setenv("MBUI_BENCH", "1", 1);
+    setenv("INVAR_BENCH", "1", 1);
     CHECK(looked_at_run() != 0);
-    unsetenv("MBUI_BENCH");
+    unsetenv("INVAR_BENCH");
     CHECK(looked_at_run() == 0);
 
     // Once latched (as in mb_host_run), looked_at_run() serves looked_at_env_cached without re-scanning getenv().
     looked_at_env_cached = 0;
     looked_at_env_ready = YES;
-    setenv("MBUI_BENCH", "1", 1);
+    setenv("INVAR_BENCH", "1", 1);
     CHECK(looked_at_run() == 0);
     looked_at_env_cached = 1;
-    unsetenv("MBUI_BENCH");
+    unsetenv("INVAR_BENCH");
     CHECK(looked_at_run() != 0);
 
     // Restore original state so subsequent tests are unaffected.
     looked_at_env_ready = saved_ready;
     looked_at_env_cached = saved_cached;
     if (saved_bench) {
-      setenv("MBUI_BENCH", saved_bench, 1);
+      setenv("INVAR_BENCH", saved_bench, 1);
       free(saved_bench);
     } else {
-      unsetenv("MBUI_BENCH");
+      unsetenv("INVAR_BENCH");
     }
   }
 
@@ -7986,7 +7986,7 @@ static void test_mac_panel_outside_click(void) {
   mb_host_window_set_visible(a, 1);
   test_focus_panel(as);
   CHECK(mac_outside_global_monitor != nil);
-  setenv("MBUI_WINDOW", "1", 1);
+  setenv("INVAR_WINDOW", "1", 1);
   NSArray *opened = @[ @(a), @(bw), @(c), @(d) ];
   for (NSNumber *k in opened) mb_host_windows(3, k.intValue, mb_string_from_ns(@""));
   CHECK(wait_until(^BOOL {
@@ -7994,7 +7994,7 @@ static void test_mac_panel_outside_click(void) {
             if (win_slots[k] != nil) return NO;
           return YES;
         }, MB_TEST_WAIT_MOST, "outside-click panels' slots gone as they close", ^NSString * { return slots_left(opened); }));
-  unsetenv("MBUI_WINDOW");
+  unsetenv("INVAR_WINDOW");
   CHECK(mac_outside_global_monitor == nil && mac_outside_local_monitor == nil);
   drain_system_posts();
   mac_outside_click(out, nil, YES);
@@ -8066,7 +8066,7 @@ static void test_mac_stream_kept_windows(void) {
     NSNumber *mn = @(ms.win.windowNumber);
     now();
     CHECK(m > 0 && [seen containsObject:mn] && ![seen containsObject:xn]);
-    setenv("MBUI_WINDOW", "1", 1);
+    setenv("INVAR_WINDOW", "1", 1);
     mb_host_windows(3, own, mb_string_from_ns(@""));
     CHECK(wait_until(^BOOL { return win_slots[@(own)] == nil; }, MB_TEST_WAIT_MOST, "own-excluded window closed",
                      ^NSString * { return slots_left(@[ @(own) ]); }));
@@ -8127,7 +8127,7 @@ static void test_mac_stream_kept_windows(void) {
               if (win_slots[k] != nil) return NO;
             return YES;
           }, MB_TEST_WAIT_MOST, "stream windows' slots gone as they close", ^NSString * { return slots_left(opened); }));
-    unsetenv("MBUI_WINDOW");
+    unsetenv("INVAR_WINDOW");
   }
   mac_stream_keep = saved_keep;
   if (before == failed) printf("mac_tray_panel: display stream keeps the app's own windows but excluded and owner ok\n");
@@ -8438,9 +8438,9 @@ int main(int argc, char **argv) {
 
     // Clean up panel window cleanly (prevent bare-run win_closed exit(0) before our final CHECK summary).
     crash_stage = 5;
-    setenv("MBUI_WINDOW", "1", 1);
+    setenv("INVAR_WINDOW", "1", 1);
     [panelPtr close];
-    unsetenv("MBUI_WINDOW");
+    unsetenv("INVAR_WINDOW");
     CHECK(win_slots[@(wid)] == nil);
     CHECK(render_forget_calls == 1);
 

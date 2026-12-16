@@ -134,7 +134,7 @@ final class Device {
                 if (got != null && c != null) readClip(c, got, r);
                 r.state = 1;
                 Native.tell(Native.OUTSIDE_CLIP, id, 1);
-            }, "mbui-clip-read").start();
+            }, "invar-clip-read").start();
         });
         return id;
     }
@@ -309,7 +309,7 @@ final class Device {
             Host.main.post(() -> {
                 if (n == copies.get()) setClip(c, new ClipData(label, new String[] {"image/png"}, new ClipData.Item(uri)));
             });
-        }, "mbui-clip-keep").start();
+        }, "invar-clip-keep").start();
     }
 
     private static void setClip(Context c, ClipData clip) {

@@ -1,6 +1,6 @@
 // Comprehensive tests for the upgraded 34-component Liquid Glass library:
 // - Zero glass-on-glass invariant via `Tester::drawn_glass()`
-// - `MBUI_GLASS=solid` (`ui::set_glass_solid(Some(true))`) degradation in Light & Dark
+// - `INVAR_GLASS=solid` (`ui::set_glass_solid(Some(true))`) degradation in Light & Dark
 // - iOS 26/27 Collapsible Tabs, Search Morph, Liquid Merge, Liquid Morph overlays
 //   (Menu, Select, Popover, Tooltip, Sheet, ActionSheet), Controls, Inputs, Selection & Feedback.
 

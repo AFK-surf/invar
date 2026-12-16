@@ -6,7 +6,7 @@ import "utf16"
 // picture decodes (from its bytes or its source, at the size asked), how many pages a PDF has and how large each is,
 // how large a page drawn is. So a screen with pictures a Tester draws is the host's, to the instance, as its text is.
 //
-// The lines (TEXTREC, as the text's: MBUI_TEXT_RECORD=1):
+// The lines (TEXTREC, as the text's: INVAR_TEXT_RECORD=1):
 //   {"ib":[bytes,length,px],"r":[w,h,ow,oh]}       a picture handed over as bytes (their FNV-1a, hex), decoded at px
 //   {"is":[source,px],"r":[w,h,ow,oh]}             a picture by its source
 //   {"pn":[bytes,length],"r":pages}                a PDF's pages

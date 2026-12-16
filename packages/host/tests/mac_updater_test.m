@@ -3,7 +3,7 @@
 //     in-place recover without handoff)
 //   - quit-time deferred update (`pending-apply.json` without touching target; next launch `apply-mac --reopen 1 --accept-file`)
 //   - boot-ready gated first-frame `commit-health --bundle-path` (blocked until `mb_host_update_mark_ready()`,
-//     blocked on mismatched `targetPath`, blocked in child windows `MBUI_WINDOW=1`, fires once)
+//     blocked on mismatched `targetPath`, blocked in child windows `INVAR_WINDOW=1`, fires once)
 //   - quarantined `badBuilds` skipped before download: quietly on its own check (phase left as it was), said failed
 //     (quarantined) at a press
 //   - `NSWorkspaceWillPowerOffNotification` blocking apply/quit with 30s auto-clear after cancelled shutdown
@@ -331,8 +331,8 @@ int main(void) {
     update_applying_now = NO;
     update_app_ready = NO;
     update_health_sent = NO;
-    unsetenv("MBUI_WINDOW");
-    unsetenv("MBUI_WINDOW_OF");
+    unsetenv("INVAR_WINDOW");
+    unsetenv("INVAR_WINDOW_OF");
 
     NSString *journalPath = [stateDir stringByAppendingPathComponent:@"state.json"];
     NSString *targetPath = fake_updater_home.path;
@@ -419,7 +419,7 @@ int main(void) {
           [deferArgs[deferReopenIdx + 1] isEqualToString:@"1"]);
 
     // 3. First-frame commit-health: blocked until `mb_host_update_mark_ready()`, blocked on mismatched targetPath,
-    //    blocked in child windows (`MBUI_WINDOW`), and fires once when ready + matching target.
+    //    blocked in child windows (`INVAR_WINDOW`), and fires once when ready + matching target.
     [updater_spawn_calls removeAllObjects];
     NSString *wrongTargetJson =
         @"{\"phase\":\"trial\",\"currentBuild\":1199,\"trialBuild\":1200,\"trialPid\":0,\"targetPath\":\"/Elsewhere/Other.app\"}";
@@ -436,13 +436,13 @@ int main(void) {
     update_commit_health_once();
     CHECK(updater_spawn_calls.count == 0);
 
-    // Child window (`MBUI_WINDOW=1`) MUST NOT commit health!
+    // Child window (`INVAR_WINDOW=1`) MUST NOT commit health!
     CHECK([activeTrialJson writeToFile:journalPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
-    setenv("MBUI_WINDOW", "1", 1);
+    setenv("INVAR_WINDOW", "1", 1);
     update_health_sent = NO;
     update_commit_health_once();
     CHECK(!update_health_sent && updater_spawn_calls.count == 0);
-    unsetenv("MBUI_WINDOW");
+    unsetenv("INVAR_WINDOW");
 
     // Normal ready window at matching targetPath commits health once with `--bundle-path` (no `--allow-cold-commit`).
     update_health_sent = NO;

@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "listen_api.h"
+#include "invar_env.h"
 #include "win.h"
 
 #pragma comment(lib, "shell32.lib")
@@ -219,7 +220,7 @@ int32_t mb_host_browser_login_open(int32_t id, moonbit_string_t url) {
     if (ok) CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
     else fprintf(stderr, "browser login: BROWSER did not start (%lu)\n", GetLastError());
     free(cmd);
-  } else if (getenv("MBUI_SCRIPT") || getenv("MBUI_DRIVE") || getenv("MBUI_DRIVE_B64")) {
+  } else if (invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) {
     ok = 1;
   } else {
     // Synchronous ShellExecuteW preserves BrowserLogin::open's contract of returning false when launch fails.

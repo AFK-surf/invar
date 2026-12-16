@@ -337,7 +337,7 @@ pub let blur_band_h : Double = 128.0
 pub let blur_band_blur : Double = 8.0
 pub let blur_band_tint : Double = 0.56
 
-// Type (sp, mbui's points): the catalog's BasicText styles.
+// Type (sp, Invar's points): the catalog's BasicText styles.
 
 /// Words `size` high at `weight`, on one line unless `wrap` (at most `lines` of them where `lines` > 0).
 pub fn words_at(size : Double, weight~ : Int = 400, wrap~ : Bool = false, lines~ : Int = 0) -> view::WordsLook {

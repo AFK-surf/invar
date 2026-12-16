@@ -287,18 +287,18 @@ fn preview_parse_config(
   env : (String) -> String,
   default_name : String,
 ) -> (Option[PreviewConfig], String) {
-  let legacy_list = env("MBUI_LG_LIST").trim()
+  let legacy_list = env("INVAR_LG_LIST").trim()
   if legacy_list != "" && legacy_list != "0" {
     return (
       None,
-      "--list/--all is a preset flag for MBUI_LG_LIST packages and is not supported by film::preview",
+      "--list/--all is a preset flag for INVAR_LG_LIST packages and is not supported by film::preview",
     )
   }
-  let legacy_only = env("MBUI_LG_ONLY").trim()
+  let legacy_only = env("INVAR_LG_ONLY").trim()
   if legacy_only != "" {
     return (
       None,
-      "--only is a preset filter for MBUI_LG_ONLY packages and is not supported by film::preview",
+      "--only is a preset filter for INVAR_LG_ONLY packages and is not supported by film::preview",
     )
   }
 
@@ -306,7 +306,7 @@ fn preview_parse_config(
   let out_dir_raw = if out_raw != "" {
     out_raw
   } else {
-    let legacy_out = env("MBUI_LG_OUT").trim()
+    let legacy_out = env("INVAR_LG_OUT").trim()
     if legacy_out != "" { legacy_out } else { "shots_out" }
   }
   let out_dir = preview_strip_trailing_sep(out_dir_raw)
@@ -321,7 +321,7 @@ fn preview_parse_config(
   let scale_src = if scale_raw != "" {
     scale_raw
   } else {
-    env("MBUI_LG_SCALE").trim()
+    env("INVAR_LG_SCALE").trim()
   }
   let global_scale = if scale_src == "" {
     2.0
@@ -383,14 +383,14 @@ fn preview_parse_config(
       }
     }
   } else {
-    let legacy_w = env("MBUI_LG_W").trim()
-    let legacy_h = env("MBUI_LG_H").trim()
+    let legacy_w = env("INVAR_LG_W").trim()
+    let legacy_h = env("INVAR_LG_H").trim()
     let w = if legacy_w == "" {
       1280.0
     } else {
       match preview_parse_pos_double(legacy_w) {
         Some(v) => v
-        None => return (None, "invalid MBUI_LG_W \"\{legacy_w}\" (expected positive finite number)")
+        None => return (None, "invalid INVAR_LG_W \"\{legacy_w}\" (expected positive finite number)")
       }
     }
     let h = if legacy_h == "" {
@@ -398,7 +398,7 @@ fn preview_parse_config(
     } else {
       match preview_parse_pos_double(legacy_h) {
         Some(v) => v
-        None => return (None, "invalid MBUI_LG_H \"\{legacy_h}\" (expected positive finite number)")
+        None => return (None, "invalid INVAR_LG_H \"\{legacy_h}\" (expected positive finite number)")
       }
     }
     let pw = (w * global_scale).round().to_int()

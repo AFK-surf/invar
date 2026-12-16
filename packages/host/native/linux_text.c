@@ -14,6 +14,7 @@
 #include <cairo.h>
 #include <cairo-ft.h>
 #include "glyph_trim.h"
+#include "invar_env.h"
 #include <fontconfig/fontconfig.h>
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -327,7 +328,7 @@ int32_t mb_host_face_add_bytes(int32_t f, moonbit_bytes_t data, int32_t weight) 
   (void)weight;
   static int n;
   if (!n) atexit(font_files_remove);
-  char *dir = g_build_filename(g_get_user_runtime_dir(), "mbui-fonts", NULL);
+  char *dir = g_build_filename(g_get_user_runtime_dir(), "invar-fonts", NULL);
   g_mkdir_with_parents(dir, 0700);
   char name[64];
   snprintf(name, sizeof name, "%d-%d.font", (int)getpid(), n++);
@@ -1320,13 +1321,13 @@ int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_by
 
 // ---------------------------------------------------------------------------
 // The platform's own drawing of a line (textref_native.pion, for src/textdiff): Pango's layout with its default features
-// and the fonts above, drawn by cairo with the settings above, at the places mbui draws the same words.
+// and the fonts above, drawn by cairo with the settings above, at the places Invar draws the same words.
 
 static cairo_surface_t *ref_surf;
 static cairo_t *ref_cr;
 
 static void ref_path(moonbit_string_t name, char *out, size_t cap) {
-  const char *dir = getenv("MBUI_SHOT_DIR");
+  const char *dir = invar_getenv("INVAR_SHOT_DIR");
   char *n = utf8_of(name);
   snprintf(out, cap, "%s/%s.png", dir ? dir : ".", n ? n : "");
   free(n);
