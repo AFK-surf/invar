@@ -10865,7 +10865,7 @@ void main() {
       placeSitePresses();
     }
     // where it is now, in device pixels, as the page laid it out (scripts/host_contract.sh web views: against VIEWTOLD)
-    if (shown && H.log) {
+    if (shown && H.log && H.env('MBUI_DRAW_LOG') === '1') {
       const d = dpr || 1, r = v.el.getBoundingClientRect(), k = v.clip.getBoundingClientRect();
       const cv = canvas || (doc || document).querySelector('canvas');
       const o = cv ? cv.getBoundingClientRect() : { left: 0, top: 0 };
