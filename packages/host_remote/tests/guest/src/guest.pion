@@ -41,15 +41,15 @@ pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
       root.ground(0x000000ffL)
       root.box(fn(b) {
         b.over_xy(8.0, 8.0).width(112.0).height(36.0)
-          .words(title, ink=0xffffffffL)
-          .says(view::said(.Button, label="Remote action"))
-          .on_press(fn() { presses.v += 1 })
+        .words(title, ink=0xffffffffL)
+        .says(view::said(.Button, label="Remote action"))
+        .on_press(fn() { presses.v += 1 })
         b.reacts(fn() { b.pointed() }, fn(over) { pointed.v = over })
       })
       root.box(fn(b) {
         b.over_xy(132.0, 8.0).width(32.0).height(32.0)
-          .image(fn() { if picture.get() { Some(("mem:red", "", 32)) } else { None } })
-          .image_fades(false)
+        .image(fn() { if picture.get() { Some(("mem:red", "", 32)) } else { None } })
+        .image_fades(false)
       })
       ui::field(root, field, label="Edit").over_xy(8.0, 50.0).width(156.0).height(28.0)
       root.box(fn(b) {
@@ -60,7 +60,7 @@ pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
       })
       root.box(fn(b) {
         b.over_xy(96.0, 88.0).width(48.0).height(26.0).radius(6.0)
-          .glass(paint::Glass::frosted(blur=3.0, tint=0xffffff50L, solid=0xddddddffL))
+        .glass(paint::Glass::frosted(blur=3.0, tint=0xffffff50L, solid=0xddddddffL))
       })
       root.on_key(fn(ev) {
         if ev.code == ui::key_space { keys.v += 1; return true }
@@ -83,6 +83,7 @@ pub extern "C" fn guest_status(which : Int) -> Int {
     4 => groups.v
     5 => if field.text() == "中文" { 1 } else { 0 }
     6 => hostapi::window_state_id(1)
+    7 => if field.text() == "\"\\文\n字" { 1 } else { 0 }
     _ => 0
   }
 }
