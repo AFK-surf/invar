@@ -252,7 +252,19 @@ fn SDoc::resolve_transform(self : SDoc, node : Int, aid : String, state : State)
 // ── switch ─────────────────────────────────────────
 
 ///|
-// moved to 00_init_order.pion: svg_features
+/// Whether `f` names an SVG 1.1 feature (usvg's conditional-processing list).
+fn is_svg_feature(f : String) -> Bool {
+  if !f.starts_with(svg_feature_prefix) {
+    return false
+  }
+  let n = f.length() - svg_feature_prefix.length()
+  for s in svg_feature_names {
+    if s.length() == n && f.ends_with(s) {
+      return true
+    }
+  }
+  false
+}
 
 ///|
 fn is_condition_passed(doc : SDoc, node : Int, opt : Options) -> Bool {
@@ -265,7 +277,7 @@ fn is_condition_passed(doc : SDoc, node : Int, opt : Options) -> Bool {
   match doc.attr(node, "requiredFeatures") {
     Some(features) =>
     { for f in features.split(" ") {
-      if !svg_features.contains(f) {
+      if !is_svg_feature(f) {
         return false
       }
     } }

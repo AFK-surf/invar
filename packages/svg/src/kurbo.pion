@@ -111,23 +111,13 @@ fn quad_cubic(px : Float, py : Float, x1 : Float, y1 : Float, x : Float, y : Flo
 }
 
 ///|
-// moved to 00_init_order.pion: gl8
-
-///|
-// moved to 00_init_order.pion: gl8_half
-
-///|
-// moved to 00_init_order.pion: gl16_half
-
-///|
-// moved to 00_init_order.pion: gl24_half
-
-///|
-fn arclen_core(coeffs : Array[(Double, Double)], dmx : Double, dmy : Double, d1x : Double, d1y : Double, d2x : Double, d2y : Double) -> Double {
+fn arclen_core(coeffs : ImmArray[Double], dmx : Double, dmy : Double, d1x : Double, d1y : Double, d2x : Double, d2y : Double) -> Double {
   let mut sum = 0.0
   let k = 2.25.sqrt()
-  for c in coeffs {
-    let (wi, xi) = c
+  let n = coeffs.length() / 2
+  for i in 0..<n {
+    let wi = coeffs[2 * i]
+    let xi = coeffs[2 * i + 1]
     let dx = dmx + d2x * (xi * xi)
     let dy = dmy + d2y * (xi * xi)
     let px = dx + d1x * xi
@@ -162,8 +152,9 @@ fn arclen_rec(c : Cubic, accuracy : Double, depth : Int) -> Double {
   let dm2x = 0.25 * (dd2x - dd1x)
   let dm2y = 0.25 * (dd2y - dd1y)
   let mut est = 0.0
-  for c8 in gl8 {
-    let (wi, xi) = c8
+  for i in 0..<gl8.length() / 2 {
+    let wi = gl8[2 * i]
+    let xi = gl8[2 * i + 1]
     let dx = dmx + dm1x * xi + dm2x * (xi * xi)
     let dy = dmy + dm1y * xi + dm2y * (xi * xi)
     let ddx = dm1x + dm2x * (2.0 * xi)

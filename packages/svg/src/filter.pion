@@ -82,13 +82,7 @@ fn demultiply_alpha(d : FixedArray[Byte]) -> Unit {
 }
 
 ///|
-// moved to 00_init_order.pion: srgb_to_linear
-
-///|
-// moved to 00_init_order.pion: linear_to_srgb
-
-///|
-fn remap_premul_rgb(d : FixedArray[Byte], table : FixedArray[Byte]) -> Unit {
+fn remap_premul_rgb(d : FixedArray[Byte], table : ImmArray[Byte]) -> Unit {
   let n = d.length() / 4
   for i in 0..<n {
     let o = i * 4
