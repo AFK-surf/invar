@@ -10,7 +10,14 @@ test "remote embed preserves demand under back pressure and ignores stale receip
   }
   ui::embed_start(fn(_, label) {
     fn(root) {
-      root.words(label)
+      if label == "Second" {
+        root.moves_window(true)
+        root.box(fn(b) {
+          b.over_xy(0.0, 0.0).width(40.0).height(40.0).on_press(fn() { () })
+        })
+      } else {
+        root.words(label)
+      }
     }
   })
   if exercise() != 1 { panic("remote surface contract") }
