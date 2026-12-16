@@ -15,11 +15,11 @@ fn nominal_glyph(face : font::Face, c : Int) -> Option[Int] {
 }
 
 ///|
-fn output_char(buffer : Buffer, unichar : Int, glyph : Int) -> Unit {
+fn output_char(tables : ShapeUnicode, buffer : Buffer, unichar : Int, glyph : Int) -> Unit {
   buffer.cur(0).set_normalizer_glyph_index(glyph)
   buffer.output_glyph(unichar)
   match buffer.prev() {
-    Some(p) => p.init_unicode_props(buffer)
+    Some(p) => p.init_unicode_props(buffer, tables)
     None => ()
   }
 }
@@ -31,8 +31,8 @@ fn next_char(buffer : Buffer, glyph : Int) -> Unit {
 }
 
 ///|
-fn decompose_char(face : font::Face, buffer : Buffer, shortest : Bool, ab : Int, indic : Bool) -> Int {
-  guard (if indic { indic_decompose(ab) } else { decompose(ab) }) is Some((a, b)) else { return 0 }
+fn decompose_char(tables : ShapeUnicode, face : font::Face, buffer : Buffer, shortest : Bool, ab : Int, indic : Bool) -> Int {
+  guard (if indic { indic_decompose(tables, ab) } else { tables.decompose(ab) }) is Some((a, b)) else { return 0 }
   let a_glyph = nominal_glyph(face, a)
   let b_glyph = if b != 0 {
     match nominal_glyph(face, b) {
@@ -43,25 +43,25 @@ fn decompose_char(face : font::Face, buffer : Buffer, shortest : Bool, ab : Int,
     None
   }
   if a_glyph is Some(ag) && shortest {
-    output_char(buffer, a, ag)
+    output_char(tables, buffer, a, ag)
     if b_glyph is Some(bg) {
-      output_char(buffer, b, bg)
+      output_char(tables, buffer, b, bg)
       return 2
     }
     return 1
   }
-  let ret = decompose_char(face, buffer, shortest, a, indic)
+  let ret = decompose_char(tables, face, buffer, shortest, a, indic)
   if ret != 0 {
     if b_glyph is Some(bg) {
-      output_char(buffer, b, bg)
+      output_char(tables, buffer, b, bg)
       return ret + 1
     }
     return ret
   }
   if a_glyph is Some(ag) {
-    output_char(buffer, a, ag)
+    output_char(tables, buffer, a, ag)
     if b_glyph is Some(bg) {
-      output_char(buffer, b, bg)
+      output_char(tables, buffer, b, bg)
       return 2
     }
     return 1
@@ -70,14 +70,14 @@ fn decompose_char(face : font::Face, buffer : Buffer, shortest : Bool, ab : Int,
 }
 
 ///|
-fn decompose_current_character(face : font::Face, buffer : Buffer, shortest : Bool, indic : Bool) -> Unit {
+fn decompose_current_character(tables : ShapeUnicode, face : font::Face, buffer : Buffer, shortest : Bool, indic : Bool) -> Unit {
   let u = buffer.cur(0).glyph_id
   let glyph = nominal_glyph(face, u)
   if glyph is Some(g) && shortest {
     next_char(buffer, g)
     return
   }
-  if decompose_char(face, buffer, shortest, u, indic) > 0 {
+  if decompose_char(tables, face, buffer, shortest, u, indic) > 0 {
     buffer.skip_glyph()
     return
   }
@@ -157,7 +157,7 @@ fn handle_variation_selector_cluster(face : font::Face, buffer : Buffer, end : I
 }
 
 ///|
-fn decompose_multi_char_cluster(face : font::Face, buffer : Buffer, end : Int, short_circuit : Bool, indic : Bool) -> Unit {
+fn decompose_multi_char_cluster(tables : ShapeUnicode, face : font::Face, buffer : Buffer, end : Int, short_circuit : Bool, indic : Bool) -> Unit {
   for i in buffer.idx..<end {
     if is_variation_selector(buffer.info[i].glyph_id) {
       handle_variation_selector_cluster(face, buffer, end)
@@ -165,13 +165,13 @@ fn decompose_multi_char_cluster(face : font::Face, buffer : Buffer, end : Int, s
     }
   }
   while buffer.idx < end && buffer.successful {
-    decompose_current_character(face, buffer, short_circuit, indic)
+    decompose_current_character(tables, face, buffer, short_circuit, indic)
   }
 }
 
 ///|
 /// Normalizes in the default shaper's way (ComposedDiacritics, which short-circuits).
-fn normalize(face : font::Face, buffer : Buffer, shaper : Int) -> Unit {
+fn normalize(tables : ShapeUnicode, face : font::Face, buffer : Buffer, shaper : Int) -> Unit {
   if buffer.len == 0 {
     return
   }
@@ -203,7 +203,7 @@ fn normalize(face : font::Face, buffer : Buffer, shaper : Int) -> Unit {
       buffer.next_glyphs(done)
     }
     while buffer.idx < end && buffer.successful {
-      decompose_current_character(face, buffer, might_short_circuit, indic)
+      decompose_current_character(tables, face, buffer, might_short_circuit, indic)
     }
     if buffer.idx == count || !buffer.successful {
       break
@@ -213,7 +213,7 @@ fn normalize(face : font::Face, buffer : Buffer, shaper : Int) -> Unit {
     while end < count && buffer.info[end].is_unicode_mark() {
       end += 1
     }
-    decompose_multi_char_cluster(face, buffer, end, false, indic)
+    decompose_multi_char_cluster(tables, face, buffer, end, false, indic)
     if buffer.idx >= count || !buffer.successful {
       break
     }
@@ -268,7 +268,7 @@ fn normalize(face : font::Face, buffer : Buffer, shaper : Int) -> Unit {
         starter == buffer.out_len - 1 ||
         buffer.out_info()[buffer.out_len - 1].modified_combining_class() < cur.modified_combining_class()
       ) {
-        match (if indic { indic_compose(buffer.out_info()[starter].glyph_id, cur.glyph_id) } else { compose(buffer.out_info()[starter].glyph_id, cur.glyph_id) }) {
+        match (if indic { indic_compose(tables, buffer.out_info()[starter].glyph_id, cur.glyph_id) } else { tables.compose(buffer.out_info()[starter].glyph_id, cur.glyph_id) }) {
           Some(composed) =>
           match nominal_glyph(face, composed) {
             Option::Some(g) => {
@@ -281,7 +281,7 @@ fn normalize(face : font::Face, buffer : Buffer, shaper : Int) -> Unit {
               let info = buffer.out_info()[starter]
               info.glyph_id = composed
               info.set_normalizer_glyph_index(g)
-              info.init_unicode_props(buffer)
+              info.init_unicode_props(buffer, tables)
               continue
             }
             Option::None => ()

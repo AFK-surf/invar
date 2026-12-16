@@ -8,6 +8,7 @@ import "font"
 pub struct ShapeFont {
   face : font::Face
   ot : OtData
+  unicode : ShapeUnicode
   plans : Array[(String, ShapePlan)]
 }
 
@@ -15,7 +16,7 @@ pub struct ShapeFont {
 pub fn ShapeFont::new(face : font::Face, coords? : Array[Int]) -> ShapeFont {
   let coords = match coords { Some(v) => v, None => [] }
 
-  ShapeFont::{ face: face, ot: OtData::new(face, coords), plans: [] }
+  ShapeFont::{ face: face, ot: OtData::new(face, coords), unicode: ShapeUnicode::{ core: None, maps: None }, plans: [] }
 }
 
 ///|
@@ -40,23 +41,25 @@ fn ShapeFont::plan(self : ShapeFont, direction : Direction, script : Int, featur
 /// Shapes the buffer's characters into glyphs and positions, in font units. The buffer's direction is used as set;
 /// its script is guessed from its characters when not set.
 pub fn shape(font : ShapeFont, buffer : Buffer, features : Array[Feature]) -> Unit {
-  buffer.guess_script()
   if buffer.len == 0 {
+    buffer.guess_script()
     return
   }
+  let t = font.unicode
+  if buffer.script == 0 { buffer.guess_script_in(t) }
   let plan = font.plan(buffer.direction, buffer.script, features)
   let face = font.face
   let target_direction = buffer.direction
   buffer.ensure(buffer.len)
-  set_unicode_props(buffer, plan.global_mask)
+  set_unicode_props(t, buffer, plan.global_mask)
   form_clusters(buffer)
   ensure_native_direction(buffer)
   if plan.shaper == SHAPER_INDIC {
     preprocess_vowel_constraints(buffer)
   }
   // substitute_pre
-  rotate_chars(face, plan, buffer, target_direction)
-  normalize(face, buffer, plan.shaper)
+  rotate_chars(t, face, plan, buffer, target_direction)
+  normalize(t, face, buffer, plan.shaper)
   setup_masks(plan, buffer)
   if plan.fallback_mark_positioning {
     recategorize_marks(buffer)
@@ -162,13 +165,13 @@ pub fn shape(font : ShapeFont, buffer : Buffer, features : Array[Feature]) -> Un
 }
 
 ///|
-fn set_unicode_props(buffer : Buffer, global_mask : Int) -> Unit {
+fn set_unicode_props(t : ShapeUnicode, buffer : Buffer, global_mask : Int) -> Unit {
   let len = buffer.len
   let mut i = 0
   while i < len {
     let info = buffer.info[i]
     info.mask = global_mask
-    info.init_unicode_props(buffer)
+    info.init_unicode_props(buffer, t)
     if info.glyph_id < 0x80 {
       i += 1
       continue
@@ -202,7 +205,7 @@ fn set_unicode_props(buffer : Buffer, global_mask : Int) -> Unit {
         let next = buffer.info[i + 1]
         if is_emoji_extended_pictographic(next.glyph_id) {
           next.mask = global_mask
-          next.init_unicode_props(buffer)
+          next.init_unicode_props(buffer, t)
           next.set_continuation(buffer)
           i += 1
         }
@@ -288,11 +291,12 @@ fn ensure_native_direction(buffer : Buffer) -> Unit {
 }
 
 ///|
-fn rotate_chars(face : font::Face, plan : ShapePlan, buffer : Buffer, target : Direction) -> Unit {
+fn rotate_chars(t : ShapeUnicode, face : font::Face, plan : ShapePlan, buffer : Buffer, target : Direction) -> Unit {
   if target.is_backward() {
     for i in 0..<buffer.len {
       let info = buffer.info[i]
-      match mirroring(info.glyph_id) {
+      let c = info.glyph_id
+      match (if c >= 0 && c < 128 { ascii_mirror(c) } else { mirroring_in(t.properties(), c) }) {
         Option::Some(c) if nominal_glyph(face, c) is Some(_) => {
           info.glyph_id = c
           continue

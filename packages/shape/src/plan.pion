@@ -243,12 +243,12 @@ fn ShapePlan::new(ot : OtData, direction : Direction, script : Int, user_feature
     enable(tag("ccmp"), F_PER_SYLLABLE, 1)
     add_pause_fn(0, 2)
     for k in 0..<11 {
-      add(tag(indic_features[k].0), indic_features[k].1, 1)
+      add(tag(indic_features[k]), indic_feature_flags[k], 1)
       add_pause(0)
     }
     add_pause_fn(0, 3)
     for k in 11..<indic_features.length() {
-      add(tag(indic_features[k].0), indic_features[k].1, 1)
+      add(tag(indic_features[k]), indic_feature_flags[k], 1)
     }
   }
   if shaper == SHAPER_ARABIC {
@@ -266,7 +266,8 @@ fn ShapePlan::new(ot : OtData, direction : Direction, script : Int, user_feature
     enable(tag("ccmp"), F_MANUAL_ZWJ, 1)
     enable(tag("locl"), F_MANUAL_ZWJ, 1)
     add_pause(0)
-    for f in arabic_features {
+    for k in 0..<arabic_features.length() {
+      let f = arabic_features[k]
       let fallback = script == tag("Arab") && !feature_is_syriac(f)
       add(tag(f), F_MANUAL_ZWJ | (if fallback { F_HAS_FALLBACK } else { 0 }), 1)
       add_pause(0)
@@ -537,7 +538,8 @@ fn ShapePlan::new(ot : OtData, direction : Direction, script : Int, user_feature
   let apply_kern = apply_kern && script_fallback
   let adjust = !apply_gpos
   let masks : Array[Int] = Array::with_capacity(arabic_features.length() + 1)
-  for f in arabic_features {
+  for k in 0..<arabic_features.length() {
+    let f = arabic_features[k]
     masks.push(ot_get_1(f))
   }
   masks.push(0)
