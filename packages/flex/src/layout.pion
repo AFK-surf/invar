@@ -1624,7 +1624,7 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     size_uncached_raw(node, s, kw, undef, aw, ah, cb_w, cb_h, false) |> ignore
     let natural = out_h.v
     let w = size_uncached_raw(node, s, kw, natural, aw, ah, cb_w, cb_h, perform)
-    come_keep_foot(node, kh - natural)
+    come_place_children(node, kh - natural)
     out_h.v = kh
     return w
   }
@@ -1659,7 +1659,7 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
       // 586 wide stacked, frame after frame: tiled process rows and switch sweeps)
       let w = size_uncached_raw(node, s, kw, natural, aw, ah, cb_w, cb_h, perform)
       if perform {
-        come_keep_foot(node, tall - natural)
+        come_place_children(node, tall - natural)
       }
       out_h.v = tall
       return w
@@ -1679,6 +1679,7 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     }
     if natural > kh {
       let w = size_uncached_raw(node, s, fw, natural, aw, ah, cb_w, cb_h, perform)
+      if s.come_curtain() is Some(_) { come_place_children(node, kh - natural) }
       out_h.v = kh
       return w
     }
@@ -1867,13 +1868,15 @@ pub fn Node::holds_in_flow(self : Node) -> Bool {
 }
 
 ///|
-/// What `node` holds, laid out whole at the height its come way goes to, kept to its foot where it says so (Style's
-/// come_foot): moved by `by` (how much shorter it shows than that height, as a negative), so its bottom is the node's
-/// bottom and what is over the node's top is cut there. Nothing where it keeps to its top, as ever.
-fn come_keep_foot(node : Node, by : Double) -> Unit {
-  if !node.style.extra_dims.come_style.come_foot || by == 0.0 {
-    return
+/// Move freshly laid out children, leaving the slot and its clip fixed. The next layout
+/// starts from natural positions again, including when a row leaves its curtain.
+fn come_place_children(node : Node, foot_delta : Double) -> Unit {
+  let come = node.style.extra_dims.come_style
+  let by = match node.style.come_curtain() {
+    Some((run, idx)) => run.content_dy_at(idx, come.come_now)
+    None => if come.come_foot { foot_delta } else { 0.0 }
   }
+  if by == 0.0 { return }
   match node.kid0 {
     Some(c) => {
       c.top = c.top + by

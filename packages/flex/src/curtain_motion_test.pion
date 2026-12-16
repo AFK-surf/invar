@@ -1,0 +1,40 @@
+fn check_drawer_frames(run : CurtainRun) -> Unit {
+  let mut t = 0.0
+  let mut last = run.content_dy_on(0, t)
+  while t <= run.ends - run.at + 16.0 {
+    let mut sum = 0.0
+    for i in 0..<run.wholes.length() {
+      let h = run.slot_height_on(i, t)
+      debug_assert(h >= 0.0 && h <= run.wholes[i] + 0.000001, "slot bounds")
+      sum = sum + h
+    }
+    debug_assert((sum - run.total_on(t)).abs() < 0.000001, "shared boundaries conserve height")
+    let dy = run.content_dy_on(0, t)
+    debug_assert(dy <= 0.0 && (dy - last).abs() <= 3.0, "continuous slide")
+    last = dy
+    t = t + 16.0
+  }
+}
+
+test "drawer motion conserves the aperture at 16 ms intervals and reverses at 80 ms" {
+  debug_assert(move_ms(60.0) == 250.0 && move_ms(120.0) == 300.0 && move_ms(240.0) == 300.0, "section durations")
+  for g in [0.0, 1.0, 2.0, 3.0] {
+    for heights in [[30.0, 30.0], [0.0, 2.1, 28.2, 44.0, 60.0], [5.25]] {
+      let open = CurtainRun::new(heights, 0.0, 0.0, 1000.0, 0.0, grid=g)
+      let close = CurtainRun::new(heights, open.total, 0.0, 0.0, 0.0, grid=g)
+      check_drawer_frames(open)
+      check_drawer_frames(close)
+      debug_assert(open.content_dy_at(0, open.ends) == 0.0 && open.group_alpha_at(open.ends) == 1.0, "rest")
+      let (r, v) = open.state_at(80.0)
+      let back = CurtainRun::new(heights, r, v, 0.0, 80.0, grid=g)
+      debug_assert(back.state_at(80.0) == (r, v), "position and velocity")
+      debug_assert(back.group_alpha_at(80.0) == open.group_alpha_at(80.0), "continuous opacity")
+      for i in 0..<heights.length() {
+        debug_assert(back.content_dy_at(i, 80.0) == open.content_dy_at(i, 80.0), "continuous slide on reversal")
+      }
+      let jump = (back.total_at(80.0) - open.total_at(80.0)).abs()
+      debug_assert(if g > 0.0 { jump * g <= 1.000001 } else { jump == 0.0 }, "only directional rounding")
+      check_drawer_frames(back)
+    }
+  }
+}

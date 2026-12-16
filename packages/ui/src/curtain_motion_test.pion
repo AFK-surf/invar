@@ -1,0 +1,98 @@
+import "signals"
+import "view"
+
+test "drawer motion draws a single sliding group inside the aperture every 16 ms" {
+  let closed = [0, 5, 6, 7, 8, 9, 10, 11, 12]
+  let expanded = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+  let keys = signals::signal(closed)
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(240.0).height(210.0)
+      p.scrolls_window(view::Scroll::list(), fn() { keys.get() }, fn(row : view::View, k : Int) {
+        row.box(fn(b : view::View) {
+          b.height(30.0)
+          if k > 0 && k < 5 {
+            b.words("Item \{k}", look=view::WordsLook::of(13.0, wrap=false)).words_middle(true) |> ignore
+          } else if k == 5 {
+            b.bg(0x226644FFL) |> ignore
+          }
+        }) |> ignore
+      }, est=30.0, place=place, flips=false, at_once=false) |> ignore
+    }) |> ignore
+  }, w=240.0, h=210.0, scale=3.0)
+  place.set_curtain(fn(k) { k > 0 && k < 5 })
+  t.frame()
+  t.frame(ms=16.0)
+  for opening in [true, false] {
+    view::transition(fn() { keys.set(if opening { expanded } else { closed }) })
+    t.frame_at(t.time())
+    let mut middle = false
+    let mut last_y = if opening { 20.0 } else { 30.0 }
+    for step in 0..<24 {
+      t.frame(ms=16.0)
+      let mut tail = -1.0
+      let mut y = -1.0
+      let mut alpha = -1.0
+      let mut second = -1.0
+      for d in t.drawn() {
+        if d.ground == 0x226644FFL { tail = d.y }
+        if d.words == "Item 1" {
+          y = d.y
+          alpha = d.alpha
+        }
+        if d.words == "Item 2" { second = d.alpha }
+      }
+      debug_assert(tail >= 29.999 && tail <= 150.001, "tail \{tail}, step \{step}")
+      if tail > 75.0 && tail < 105.0 {
+        middle = true
+        debug_assert(y > 19.99 && y < 30.0 && alpha > 0.0 && alpha < 0.85, "section slides and fades: \{y}, \{alpha}")
+        debug_assert((alpha - second).abs() < 0.00001, "adjacent rows fade together: \{alpha} vs \{second}")
+        debug_assert(!t.glyph_clips().is_empty(), "drawn labels")
+      }
+      if tail > 30.001 && tail < 149.999 {
+        for item in t.glyph_clips() {
+          let clip = item.1
+          debug_assert(clip.1 >= 29.999 && clip.3 <= tail + 0.001, "clip \{clip.1}..\{clip.3} inside 30..\{tail}")
+        }
+      }
+      if y >= 0.0 {
+        let delta = if opening { y - last_y } else { last_y - y }
+        debug_assert(delta >= -0.001 && delta <= 3.001, "adjacent positions \{last_y}, \{y}")
+        last_y = y
+      }
+      if opening && step == 23 {
+        debug_assert(y == 30.0 && alpha == 1.0 && tail == 150.0, "fully restored")
+      }
+    }
+    debug_assert(middle, "observed mid-motion: opening=\{opening}")
+  }
+  // Reverse at the same clock instant after five frames. Only the directional
+  // rounding of the lower aperture edge may change, by one physical pixel.
+  let sample = fn() {
+    let mut top = -1.0
+    let mut alpha = -1.0
+    let mut tail = -1.0
+    for d in t.drawn() {
+      if d.words == "Item 1" {
+        top = d.y
+        alpha = d.alpha
+      }
+      if d.ground == 0x226644FFL { tail = d.y }
+    }
+    (top, alpha, tail)
+  }
+  view::transition(fn() { keys.set(expanded) })
+  t.frame_at(t.time())
+  for _ in 0..<5 { t.frame(ms=16.0) }
+  let before = sample()
+  view::transition(fn() { keys.set(closed) })
+  t.frame_at(t.time())
+  let after = sample()
+  debug_assert(before.1 > 0.0 && before.1 < 1.0 && before.2 > 30.0, "reverse at an intermediate frame")
+  debug_assert(before.0 == after.0 && before.1 == after.1, "reversal: \{before.0}, \{before.1} to \{after.0}, \{after.1}")
+  debug_assert((before.2 - after.2).abs() * 3.0 <= 1.000001, "aperture at reversal")
+  for _ in 0..<24 { t.frame(ms=16.0) }
+  debug_assert(sample().2 == 30.0, "closed after reversal")
+  t.dispose()
+}

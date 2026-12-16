@@ -1,0 +1,44 @@
+import "signals"
+
+test "drawer motion keeps the section clip fixed and moves only its contents" {
+  let clock = signals::ref_new(0.0)
+  let keys = signals::signal([0, 5, 6, 7, 8, 9, 10, 11, 12])
+  let place : ListPlace[Int] = ListPlace::new()
+  let tail : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.transitions_only()
+    root.box(fn(p : View) {
+      p.width(240.0).height(210.0)
+      p.scrolls_window(Scroll::list(), fn() { keys.get() }, fn(row : View, k : Int) {
+        if k == 5 { tail.push(row) }
+        row.box(fn(b : View) { b.height(30.0) |> ignore }) |> ignore
+      }, est=30.0, place=place, flips=false, at_once=false) |> ignore
+    }) |> ignore
+  }, time=fn() { clock.v })
+  tree.set_rows_grid(3.0)
+  place.set_curtain(fn(k) { k > 0 && k < 5 })
+  tree.frame(240.0, 210.0, now=clock.v)
+  clock.v = 16.0
+  tree.frame(240.0, 210.0, now=clock.v)
+  for opening in [true, false] {
+    transition(fn() { keys.set(if opening { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] } else { [0, 5, 6, 7, 8, 9, 10, 11, 12] }) })
+    let mut middle = false
+    for step in 0..<24 {
+      tree.frame(240.0, 210.0, now=clock.v)
+      for n in tree.nodes {
+        guard n.is_live() && n.coming() && n.flex.style.come_curtain() is Some((run, idx)) && idx == 0 else { continue }
+        let r = run.total_at(clock.v)
+        let y = tail[tail.length() - 1].rect().1
+        debug_assert((y - 30.0 - r).abs() < 0.00001, "following row travels with the aperture: \{y}, \{r}")
+        if r > 45.0 && r < 75.0 {
+          middle = true
+          debug_assert(n.look.clips() && n.flex.height < 30.0, "top slot clips its hidden portion")
+          debug_assert(n.look.alpha > 0.0 && n.look.alpha < 0.85, "top slot fades with the section")
+        }
+      }
+      if step < 23 { clock.v = clock.v + 16.0 }
+    }
+    debug_assert(middle, "observed the moving aperture \{opening}")
+  }
+  tree.dispose()
+}

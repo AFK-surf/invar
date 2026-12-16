@@ -7711,22 +7711,22 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     dmin(rows_way_on(st, shown, st.come_goal(), at, g) / whole, 1.0)
   }
-  let curtain_slot_h_and_whole = fn(v : View) -> (Double, Double) {
+  let curtain_frame = fn(v : View) -> (Double, Double, Double) {
     laid.get()
-    guard v.live() is Some(m) && m.coming() else { return (1.0, 1.0) }
+    guard v.live() is Some(m) && m.coming() else { return (1.0, 1.0, 1.0) }
     let st = m.flex.style
     match st.come_curtain() {
       Some((run, idx)) => {
         let ends = run.ends
         let whole = if idx >= 0 && idx < run.wholes.length() { run.wholes[idx] } else { 0.0 }
         guard ends == ends && whole > 0.0 else {
-          return (if st.come_to() >= 1.0 { whole } else { 0.0 }, whole)
+          return (if st.come_to() >= 1.0 { whole } else { 0.0 }, whole, 1.0)
         }
         let t = v.drawn_while(fn(now) { now < ends })
         let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
-        (run.slot_height_at(idx, at), whole)
+        (run.slot_height_at(idx, at), whole, run.group_alpha_at(at))
       }
-      Option::None => (1.0, 1.0)
+      Option::None => (1.0, 1.0, 1.0)
     }
   }
   let seen_whole = fn(at : Int) {
@@ -7736,6 +7736,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         if v.alive() {
           v.alpha(Live::Is(1.0))
           if is_curtain {
+            v.clips(false)
             v.bounds_input(Live::Is(false))
             v.hides(Live::Is(false))
             if v.live() is Some(m) {
@@ -7767,16 +7768,13 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     if is_curtain {
       seen_on_way.set(v.at, (v, [], true, false))
+      v.clips(true, down=true)
       v.bounds_input(Live::Is(true))
-      v.hides(Live::By(fn() { curtain_slot_h_and_whole(v).0 <= 0.5 }))
+      v.hides(Live::By(fn() { curtain_frame(v).0 <= 0.5 }))
       v.alpha(Live::By(fn() {
-        let (sh, wh) = curtain_slot_h_and_whole(v)
-        let fade = dmin(24.0 * v.words_scale(), wh)
-        if fade <= 0.0 {
-          1.0
-        } else {
-          dclamp(sh / fade, 0.0, 1.0)
-        }
+        let (sh, wh, group) = curtain_frame(v)
+        let fade = dmin(16.0 * v.words_scale(), wh)
+        group * (if fade <= 0.0 { 1.0 } else { dclamp(sh / fade, 0.0, 1.0) })
       }))
       return
     }

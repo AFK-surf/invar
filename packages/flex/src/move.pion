@@ -514,8 +514,8 @@ pub fn ComeGroup::new(at : Double) -> ComeGroup {
 
 ///|
 /// Unified curtain motion over a contiguous segment of rows whose visible heights sum to a single scalar `R(t) ∈ [0, total]`:
-/// member `j` has natural height `wholes[j]` and prefix offset `offs[j] = Σ_{k < j} wholes[k]`, and is laid out at
-/// `slot_h_j(t) = clamp(R(t) - offs[j], 0.0, wholes[j])` with `R(t)` quantized to the column's pixel grid (`grid`).
+/// member `j` has natural height `wholes[j]` and prefix offset `offs[j] = Σ_{k < j} wholes[k]`, and is laid out by
+/// intersecting its translated interval with [0, R(t)], with `R(t)` quantized to the column's pixel grid (`grid`).
 /// Joins the column's `ComeGroup` as a single scalar member using standard critically damped `Move` and `come_back_path`.
 pub struct CurtainRun {
   pub wholes : Array[Double]
@@ -661,15 +661,50 @@ pub fn CurtainRun::total_at(self : CurtainRun, at : Double) -> Double {
 }
 
 ///|
-/// Layout height `slot_h_j(t) = clamp(R(t) - offs[idx], 0.0, wholes[idx])` of member `idx` `t` ms after `self.at`.
+/// Use the continuous path for appearance. The aperture rounds in opposite directions on reversal.
+fn CurtainRun::progress_on(self : CurtainRun, t : Double) -> Double {
+  if self.total > 0.0 { fmax(0.0, fmin(1.0, self.state_on(t).0 / self.total)) } else { 1.0 }
+}
+
+///|
+fn CurtainRun::slide_on(self : CurtainRun, t : Double) -> Double {
+  let distance = (1.0 - self.progress_on(t)) * fmin(10.0, self.total * 0.4)
+  if distance <= 0.0 { return 0.0 }
+  if self.grid > 0.0 { -((distance * self.grid + 0.5).floor() / self.grid) } else { -distance }
+}
+
+///|
+/// Only the part hidden above the aperture moves inside its slot. Later rows move with their slot.
+pub fn CurtainRun::content_dy_on(self : CurtainRun, idx : Int, t : Double) -> Double {
+  guard idx >= 0 && idx < self.wholes.length() else { return 0.0 }
+  fmin(0.0, self.offs[idx] + self.slide_on(t))
+}
+
+///|
+pub fn CurtainRun::content_dy_at(self : CurtainRun, idx : Int, at : Double) -> Double {
+  self.content_dy_on(idx, time_gone(at, self.at))
+}
+
+///|
+/// The whole section fades together, independently of individual rows crossing the lower edge.
+pub fn CurtainRun::group_alpha_at(self : CurtainRun, at : Double) -> Double {
+  fmax(0.0, fmin(1.0, (self.progress_on(time_gone(at, self.at)) - 0.08) / 0.80))
+}
+
+///|
+/// Snap shared boundaries, so the slot heights telescope to the quantized aperture height.
 pub fn CurtainRun::slot_height_on(self : CurtainRun, idx : Int, t : Double) -> Double {
   guard idx >= 0 && idx < self.wholes.length() else { return 0.0 }
   let r = self.total_on(t)
-  let h = fmax(fmin(r - self.offs[idx], self.wholes[idx]), 0.0)
-  if self.grid > 0.0 {
-    (h * self.grid + 0.5).floor() / self.grid
+  let dy = self.slide_on(t)
+  let top = fmax(0.0, self.offs[idx] + dy)
+  let bottom = fmin(r, self.offs[idx] + self.wholes[idx] + dy)
+  if bottom <= top { return 0.0 }
+  let g = self.grid
+  if g > 0.0 {
+    ((bottom * g + 0.5).floor() - (top * g + 0.5).floor()) / g
   } else {
-    h
+    bottom - top
   }
 }
 

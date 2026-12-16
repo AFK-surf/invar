@@ -323,3 +323,31 @@ test "words_trim: a row lining up by baselines puts trimmed words' baseline on t
   wti_check(wti_near(b1, b0, 0.5 / 2.0 + 1.0e-6) && wti_near(d1, d0, 0.5 / 2.0 + 1.0e-6), "baselines lined up: \{b1}..\{d1} vs \{b0}..\{d0}")
   t.dispose()
 }
+
+test "words_optical_ink: left-set group and Header shift vertically by their own ink" {
+  let vs : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_col().align_items(view::Along::Start).gap(32.0)
+    for word in ["group", "Header"] {
+      for on in [false, true] {
+        root.box(fn(b : view::View) {
+          vs.push(b)
+          b.width(120.0).height(28.0).words(word, look=view::WordsLook::of(13.0, wrap=false)).words_middle(true).words_optical_ink(on) |> ignore
+        })
+      }
+    }
+  }, w=200.0, h=240.0, scale=3.0, before=fn() { rpi_hook() })
+  t.frame()
+  let shifts : Array[Double] = []
+  for i in [0, 2] {
+    let (x, y, w, h) = vs[i].rect()
+    let (u, v, _, _) = vs[i + 1].rect()
+    let (a, b, _, _) = wti_ink(t, x, y, x + w, y + h)
+    let (c, d, _, _) = wti_ink(t, u, v, u + w, v + h)
+    wti_check((a - x - (c - u)).abs() < 0.0001, "left edge stays fixed")
+    shifts.push(d - v - (b - y))
+  }
+  rpi_unhook()
+  t.dispose()
+  wti_check(shifts[0] < shifts[1], "descenders lift group further than Header: \{shifts[0]} vs \{shifts[1]}")
+}
