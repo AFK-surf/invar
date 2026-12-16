@@ -655,6 +655,10 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     head_drive.why = if needs_frame { "a frame owed" } else { "nothing moves" }
   }
   let trim_due = tree_trim_after_frame(t, quiet=frame_quiet.v && !needs_frame && !clock_running && !c.down && !c.page_in_hand)
+  // (whether the idle work waiting runs as this frame ends, and the wake the frame asked of the host, -1 none:
+  // when_idle)
+  let mut idle_now = false
+  let mut woken_at = -1.0
   if needs_frame {
     prev_frame_wake.v = (if c.took_input {
       "took_input"
@@ -732,6 +736,8 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     }
   } else {
     pace_none()
+    // (nothing left to come: the idle work waiting may run as the frame ends, when_idle)
+    idle_now = !c.down && !c.page_in_hand
     // (and the atlases' pages looked at again when one may be given back, though nothing else asks: a wake of the
     // host's own, not the frame's, so what waits for the frame to rest does not wait for it)
     let atlas_due = text_atlas_due()
@@ -740,6 +746,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     (c.wake_at < 0.0 || trim_due < c.wake_at) &&
     (atlas_due < 0.0 || trim_due < atlas_due) {
       prev_frame_wake.v = "runtime trim"
+      woken_at = dmax(trim_due, t + 1.0)
       h_wake_after(dmax(trim_due - t, 1.0))
     } else if c.wake_at >= 0.0 {
       prev_frame_wake.v = (if wake_at_loc.v != "" {
@@ -748,9 +755,11 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
         "wake"
       })
       let at = if atlas_due >= 0.0 && atlas_due < c.wake_at { atlas_due } else { c.wake_at }
+      woken_at = dmax(at, t + 1.0)
       h_wake_after(dmax(at - t, 1.0))
     } else if atlas_due >= 0.0 {
       prev_frame_wake.v = "atlas pages"
+      woken_at = dmax(atlas_due, t + 1.0)
       h_wake_after(dmax(atlas_due - t, 1.0))
     } else {
       prev_frame_wake.v = "host"
@@ -781,6 +790,17 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   journal_frame_ended(t4, c4=c4)
   // (as many as were set by its end: what is set after, a cause of the next: frame_quiet)
   frame_end_sets.v = signals::sets_said()
+  // (the idle work waiting run now, between this frame and the next, what it sets a cause of the next: a frame asked
+  // for where it changed anything, a wake a gap on where some is left for later and nothing wakes the app sooner)
+  // (idle_left read here: what the frame's afters asked runs at this end too)
+  if idle_now && idle_left() {
+    let more = idle_run()
+    if idle_owes(c) {
+      h_request_frame()
+    } else if more && (woken_at < 0.0 || woken_at > t + idle_gap) {
+      h_wake_after(idle_gap)
+    }
+  }
   frame_running.v = false
   in_frame.v = false
   frame_moment.v = -1.0

@@ -1,0 +1,350 @@
+// Idle work (when_idle) runs only between frames with nothing left to come: never while something moves by the clock,
+// at the first idle moment once it stops; in its budget, yielding and going on at the next idle moment; cancelled, never
+// run; asked from a worker's event, run once idle as any; what it sets drawn by the frame it asks for.
+
+import "view"
+
+///|
+fn wi_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("when_idle_test: " + msg, loc="when_idle_test.pion")
+  }
+}
+
+///|
+/// A window with a box that fades in by the clock over `ms` from its first frame (0: none), and words that read `shown`.
+fn wi_tester(ms : Double, shown : signals::Signal[String]) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(100.0).height(40.0).ground(0xFF000000L) |> ignore
+      if ms > 0.0 {
+        let start = b.cause_at()
+        b.alpha(view::Live::By(fn() {
+          let now = b.drawn_while(fn(at) { at < start + ms })
+          dclamp((now - start) / ms, 0.0, 1.0)
+        })) |> ignore
+      }
+    }) |> ignore
+    root.box(fn(w : view::View) { w.width(200.0).height(30.0).words(view::Live::By(fn() { shown.get() })) |> ignore }) |> ignore
+  })
+}
+
+///|
+test "when idle: not run while something moves, run at the first idle moment once it stops" {
+  let shown = signals::signal("waiting")
+  let t = wi_tester(200.0, shown)
+  let mut runs = 0
+  let task = when_idle(fn(_d) {
+    runs = runs + 1
+    shown.set("built")
+    true
+  })
+  for _ in 0..<8 {
+    t.frame(ms=16.0)
+  }
+  wi_check(runs == 0, "run while the fade goes: \{runs}")
+  wi_check(task.waits(), "waits")
+  t.run_as_host(400.0, skip_unasked=true)
+  wi_check(runs == 1, "run once the fade stopped: \{runs}")
+  wi_check(!task.waits(), "done")
+  let mut drawn = false
+  for w in t.words() {
+    if w.0 == "built" {
+      drawn = true
+    }
+  }
+  wi_check(drawn, "what it set drawn")
+  t.dispose()
+}
+
+///|
+test "when idle: past its budget it yields and goes on at the next idle moment" {
+  let shown = signals::signal("waiting")
+  let t = wi_tester(0.0, shown)
+  t.frame(ms=16.0)
+  let mut pieces = 0
+  let mut left_seen = 1.0
+  // (a budget of none: one piece each time, its time left read as 0)
+  let task = when_idle(budget=0.0, fn(d) {
+    pieces = pieces + 1
+    left_seen = d.time_left()
+    pieces >= 3
+  })
+  t.frame(ms=16.0)
+  wi_check(pieces == 1 && left_seen == 0.0, "one piece at the first idle moment: \{pieces}, left \{left_seen}")
+  t.run_as_host(200.0, skip_unasked=true)
+  wi_check(pieces == 3, "went on at the next idle moments till done: \{pieces}")
+  wi_check(!task.waits(), "done")
+  // (done: nothing more asked of the host, no wake left)
+  let frames = t.frames_on()
+  t.run_as_host(300.0, skip_unasked=true)
+  wi_check(t.frames_on() == frames, "no frame once done: \{t.frames_on() - frames} more")
+  t.assert_idle()
+  t.dispose()
+}
+
+///|
+test "when idle: cancelled, never run" {
+  let shown = signals::signal("waiting")
+  let t = wi_tester(0.0, shown)
+  let mut runs = 0
+  let task = when_idle(fn(_d) {
+    runs = runs + 1
+    true
+  })
+  task.cancel()
+  t.run_as_host(200.0, skip_unasked=true)
+  wi_check(runs == 0 && !task.waits(), "cancelled: \{runs}")
+  t.dispose()
+}
+
+///|
+test "when idle: asked from a worker's event, run once the frame that takes it ends idle" {
+  let shown = signals::signal("waiting")
+  let mut runs = 0
+  let worker : Worker[String, String] = Worker::inline(fn(cmd : String, emit : (String) -> Unit) -> Unit {
+    emit("done:" + cmd)
+  })
+  let t = wi_tester(0.0, shown)
+  worker.bind(fn(ev : String) {
+    shown.set(ev)
+    let _ = when_idle(fn(_d) {
+      runs = runs + 1
+      true
+    })
+  })
+  t.frame(ms=16.0)
+  let _ = worker.send("warm")
+  t.run_as_host(200.0, skip_unasked=true)
+  wi_check(shown.untracked() == "done:warm", "the event taken: \{shown.untracked()}")
+  wi_check(runs == 1, "run once idle: \{runs}")
+  t.dispose()
+}
+
+///|
+test "when idle: one cancelled by another running before it in the same moment never runs" {
+  let shown = signals::signal("waiting")
+  let t = wi_tester(0.0, shown)
+  t.frame(ms=16.0)
+  let mut b_runs = 0
+  let mut self_runs = 0
+  let b : signals::Ref[Option[IdleTask]] = signals::ref_new(None)
+  let me : signals::Ref[Option[IdleTask]] = signals::ref_new(None)
+  let _ = when_idle(fn(_d) {
+    match b.v {
+      Some(task) => task.cancel()
+      None => ()
+    }
+    true
+  })
+  b.v = Some(when_idle(fn(_d) {
+    b_runs = b_runs + 1
+    true
+  }))
+  me.v = Some(when_idle(fn(_d) {
+    self_runs = self_runs + 1
+    match me.v {
+      Some(task) => task.cancel()
+      None => ()
+    }
+    false
+  }))
+  t.run_as_host(200.0, skip_unasked=true)
+  wi_check(b_runs == 0, "cancelled before its turn: run \{b_runs} times")
+  wi_check(self_runs == 1, "cancelled by itself as it yields: run \{self_runs} times")
+  t.assert_idle()
+  t.dispose()
+}
+
+///|
+test "when idle: one moment runs its tasks within idle_moment_most, the rest at the next" {
+  let shown = signals::signal("waiting")
+  let t = wi_tester(0.0, shown)
+  t.frame(ms=16.0)
+  // (a work clock that moves 3 ms each time it is read: the time a task spends, the same on every machine)
+  let mut clock = 0.0
+  set_work_clock(Some(fn() {
+    clock = clock + 3.0
+    clock
+  }))
+  let order : Array[Int] = []
+  for i in 0..<3 {
+    let _ = when_idle(budget=1000.0, fn(d) {
+      order.push(i)
+      // (spends the moment whole)
+      while d.time_left() > 0.0 {
+        ()
+      }
+      true
+    })
+  }
+  t.frame(ms=16.0)
+  wi_check(order.length() == 1, "one moment spent by the first: \{order.length()} run")
+  t.run_as_host(200.0, skip_unasked=true)
+  set_work_clock(None)
+  wi_check(order.length() == 3 && order[0] == 0 && order[2] == 2, "the rest in order at the next moments")
+  t.dispose()
+}
+
+///|
+test "when idle: asked while the host draws a slide's frames alone, it wakes nothing and runs once the slide ends" {
+  let shown = signals::signal("waiting")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.width(300.0).height(200.0).ground(0xFFFFFFFFL) |> ignore
+      let start = v.cause_at() + 32.0
+      let way = view::HeadPath::new(
+        view::HeadPathKind::Tween(300.0, ease_number(Ease::Linear)),
+        delay=0.0,
+        from=0.0,
+        to=200.0,
+        v0=0.0,
+        start~,
+        dur=300.0,
+      )
+      v.slides(fn(at) { head_path_at(way, at) }, fn() { way.end() }, path=fn() { Some(way) }) |> ignore
+      v.box(fn(w : view::View) { w.width(200.0).height(30.0).words(view::Live::By(fn() { shown.get() })) |> ignore }) |> ignore
+    }) |> ignore
+  })
+  let mut runs = 0
+  for _ in 0..<6 {
+    let _ = t.frame_as_host()
+  }
+  let alone = t.self_driven_frames()
+  wi_check(alone >= 1, "the host draws the slide alone: \{alone}, why not: \{t.self_drive_why()}")
+  // (asked between frames, the host drawing alone)
+  let _ = when_idle(fn(_d) {
+    runs = runs + 1
+    shown.set("built")
+    true
+  })
+  for _ in 0..<6 {
+    let _ = t.frame_as_host()
+  }
+  // (every one of them the host's: asking woke the app for none, which would end the host's own frames)
+  let more = t.self_driven_frames() - alone
+  wi_check(more == 6, "the host drew all 6 alone, the app not woken: \{more}")
+  wi_check(runs == 0, "not run while the host draws alone: \{runs}")
+  t.run_as_host(600.0, skip_unasked=true)
+  wi_check(runs == 1, "run once the slide ended: \{runs}")
+  t.dispose()
+}
+
+///|
+test "when idle: asked by what runs after a frame, it runs as that frame ends" {
+  let go = signals::signal(false)
+  let mut asked = false
+  let mut runs = 0
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(w : view::View) {
+      w.width(200.0).height(30.0).words(view::Live::By(fn() {
+        // (a frame's after asking idle work once it is told to: a warm-up after a page is shown)
+        if go.get() && !asked {
+          asked = true
+          // (told as a drawn frame ends, the after it tells runs late in that frame's end)
+          after_drawn_frame(fn() {
+            after_frame(fn() {
+              let _ = when_idle(fn(_d) {
+                runs = runs + 1
+                true
+              })
+            })
+          })
+        }
+        "page"
+      })) |> ignore
+    }) |> ignore
+  })
+  t.run_as_host(200.0, skip_unasked=true)
+  go.set(true)
+  let mut drawn = 0
+  for _ in 0..<12 {
+    if t.frame_as_host() {
+      drawn = drawn + 1
+    }
+  }
+  wi_check(asked, "asked by the frame's after: frames \{drawn}")
+  wi_check(runs == 1, "run as that frame ended, nothing else to wake it: \{runs}, frames \{drawn}")
+  t.dispose()
+}
+
+///|
+test "when idle: one done no longer waits for those after it in the same moment" {
+  let t = wi_tester(0.0, signals::signal("waiting"))
+  let first = when_idle(fn(_d) { true })
+  let mut seen = true
+  let _ = when_idle(fn(_d) {
+    seen = first.waits()
+    true
+  })
+  t.run_as_host(100.0, skip_unasked=true)
+  wi_check(!seen, "the first seen done by the second")
+  t.dispose()
+}
+
+///|
+/// A run with a window beside the first, both with words alone: the window beside's id.
+fn wi_two_windows() -> (Tester, Int) {
+  let t = Tester::tree(fn(root : view::View) -> Unit { root.words(view::Live::Is("first"), look=view::words_plain) |> ignore }, windows_beside=true)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) { root.words(view::Live::Is("beside"), look=view::words_plain) |> ignore }
+  })
+  let w1 = window_open_here("beside")
+  t.draw()
+  (t, w1)
+}
+
+///|
+test "when idle: a window's task cancelled by another window's as it runs never runs, seen not waiting" {
+  let (t, w1) = wi_two_windows()
+  let mut beside_runs = 0
+  let mut seen_waiting = true
+  let beside : signals::Ref[Option[IdleTask]] = signals::ref_new(None)
+  t.in_window(w1, fn() {
+    beside.v = Some(
+      when_idle(fn(_d) {
+        beside_runs = beside_runs + 1
+        true
+      }),
+    )
+  })
+  let _ = when_idle(fn(_d) {
+    match beside.v {
+      Some(b) => {
+        b.cancel()
+        seen_waiting = b.waits()
+      }
+      Option::None => ()
+    }
+    true
+  })
+  t.run_as_host(300.0, skip_unasked=true)
+  t.in_window(w1, fn() { t.run_as_host(300.0, skip_unasked=true) })
+  wi_check(!seen_waiting, "seen not waiting once cancelled")
+  wi_check(beside_runs == 0, "the window beside's task never ran: \{beside_runs}")
+  wi_check(idle_works.length() == 0, "nothing kept: \{idle_works.length()}")
+  t.dispose()
+}
+
+///|
+test "when idle: tasks cancelled are let go at once, a window's as it closes" {
+  let (t, w1) = wi_two_windows()
+  let tasks : Array[IdleTask] = []
+  for _ in 0..<5 {
+    tasks.push(when_idle(fn(_d) { false }))
+  }
+  for task in tasks {
+    task.cancel()
+  }
+  wi_check(idle_works.length() == 0, "all cancelled, none kept: \{idle_works.length()}")
+  t.in_window(w1, fn() {
+    for _ in 0..<3 {
+      let _ = when_idle(fn(_d) { false })
+    }
+  })
+  wi_check(idle_works.length() == 3, "the window beside's waiting")
+  t.close_window_beside(w1)
+  t.frame(ms=16.0)
+  wi_check(idle_works.length() == 0, "its window closed, none kept: \{idle_works.length()}")
+  t.dispose()
+}

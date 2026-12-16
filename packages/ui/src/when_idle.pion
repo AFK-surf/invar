@@ -1,0 +1,200 @@
+// Work done when the window is idle (a sheet's content built ahead, a cache warmed), as a browser's
+// requestIdleCallback: run between two frames, only once a frame has ended with nothing left to come (no input, no
+// motion, no frame asked for, nothing owed to lay out or paint, the host not drawing frames alone), each in a budget
+// of time it reads and yields by; what it leaves for later is run at the next such moment. Nothing runs while anything
+// moves or the hand is down; the app is never woken for it while the host draws frames alone (@hostapi.self_drive).
+
+///|
+/// How long an idle task may go on now (IdleDeadline::time_left): given to it each time it runs.
+pub struct IdleDeadline {
+  priv until : Double
+}
+
+///|
+/// The ms left of the budget it runs in, 0 once spent: a task doing its work in pieces stops when it reads 0.
+pub fn IdleDeadline::time_left(self : IdleDeadline) -> Double {
+  let left = self.until - work_now()
+  if left > 0.0 { left } else { 0.0 }
+}
+
+///|
+/// An idle task asked for (when_idle): what cancels it.
+pub struct IdleTask {
+  priv id : Int
+}
+
+///|
+/// One task waiting for the window to be idle: its number, the work (true once done), its budget each time it runs.
+struct IdleWork {
+  id : Int
+  work : (IdleDeadline) -> Bool
+  budget : Double
+  // (the window it was asked in: run only in its idle moments)
+  window : Int
+  // (cancelled, or done: waits no more)
+  mut cancelled : Bool
+  // (of the moment running now: taken off the queue as it ends, never while it goes)
+  mut running : Bool
+}
+
+///|
+/// How long a task runs at most each time, where it says no budget of its own: a frame's half at 60 Hz.
+pub let idle_budget_default : Double = 8.0
+
+///|
+/// How long after a moment of idle work that left some for later the app is woken to go on with it, where nothing
+/// else wakes it sooner.
+pub let idle_gap : Double = 16.0
+
+///|
+/// `work` run when the window is idle, given what is left of `budget` ms (idle_budget_default where none is said) each
+/// time (IdleDeadline::time_left), till it says it is done (true); false: it yields, run again at the next idle moment,
+/// in the order asked. Ran on the render thread, untracked: what it sets is drawn by the frames it asks for. Never run
+/// while anything moves, the hand is down, a frame is asked for or owed, or the host draws frames alone.
+pub fn when_idle(work : (IdleDeadline) -> Bool, budget? : Double) -> IdleTask {
+  let b = match budget {
+    Some(b) if b == b && b >= 0.0 => b
+    _ => idle_budget_default
+  }
+  idle_next.v = idle_next.v + 1
+  let id = idle_next.v
+  idle_works.push(IdleWork::{ id, work, budget: b, window: window_now.now, cancelled: false, running: false })
+  // (asked between frames: a frame asked for, its end the next idle moment where nothing else comes; asked in a frame,
+  // its end runs it; while the host draws the frames alone (@hostapi.self_drive), none asked: the app is woken at their
+  // end, and that frame's end is the next idle moment)
+  if frame_moment.v < 0.0 && prev_frame_wake.v != "self drive" {
+    h_request_frame()
+  }
+  IdleTask::{ id, }
+}
+
+///|
+/// Never run from here on (one running now ends as it is, never run again); nothing where it is done already.
+pub fn IdleTask::cancel(self : IdleTask) -> Unit {
+  for w in idle_works {
+    if w.id == self.id {
+      w.cancelled = true
+    }
+  }
+  // (off the queue at once: nothing cancelled is kept, nor looked at again; one of the moment running now as it ends)
+  idle_works_let_go()
+}
+
+///|
+/// Whether it still waits to run, or to run on (one of a moment's that has not run yet too).
+pub fn IdleTask::waits(self : IdleTask) -> Bool {
+  for w in idle_works {
+    if w.id == self.id && !w.cancelled {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether any idle work of the window in place waits.
+fn idle_left() -> Bool {
+  for w in idle_works {
+    if !w.cancelled && w.window == window_now.now {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Those done or cancelled taken off the queue, the rest kept in their order; those of a moment running now kept
+/// till it ends.
+fn idle_works_let_go() -> Unit {
+  let mut gone = false
+  for w in idle_works {
+    if w.cancelled && !w.running {
+      gone = true
+    }
+  }
+  if !gone {
+    return
+  }
+  let kept : Array[IdleWork] = []
+  for w in idle_works {
+    if !w.cancelled || w.running {
+      kept.push(w)
+    }
+  }
+  idle_works.clear()
+  idle_works.extend(kept)
+}
+
+///|
+/// The idle work of window `wid` let go as it closes: none of it runs.
+fn idle_window_closed(wid : Int) -> Unit {
+  for w in idle_works {
+    if w.window == wid {
+      w.cancelled = true
+    }
+  }
+  idle_works_let_go()
+}
+
+///|
+/// How long a moment of idle work goes on at most, all its tasks together: a frame's half at 60 Hz, what is left after
+/// it run at the next.
+pub let idle_moment_most : Double = 8.0
+
+///|
+/// The idle work of the window in place waiting run now, in the order asked, each in its budget and all of them in
+/// idle_moment_most, untracked: those done or cancelled let go, those that yield or were not reached kept in their
+/// place for the next idle moment, others' and those asked meanwhile as they are, every one of them on the queue
+/// (cancelled and waited for as any) all the while. Whether any of the window's is left.
+fn idle_run() -> Bool {
+  let mine : Array[IdleWork] = []
+  for w in idle_works {
+    if !w.cancelled && w.window == window_now.now {
+      w.running = true
+      mine.push(w)
+    }
+  }
+  let end = work_now() + idle_moment_most
+  let mut ran = false
+  for w in mine {
+    if w.cancelled {
+      continue
+    }
+    let now = work_now()
+    if ran && now >= end {
+      // (the moment spent: what is left waits for the next; the first always runs)
+      continue
+    }
+    ran = true
+    let until = now + (if w.budget < end - now { w.budget } else { dmax(end - now, 0.0) })
+    let done = signals::untracked(fn() { (w.work)(IdleDeadline::{ until, }) })
+    if done {
+      // (done: no longer waiting for those after it in the moment)
+      w.cancelled = true
+    }
+  }
+  for w in mine {
+    w.running = false
+  }
+  idle_works_let_go()
+  idle_left()
+}
+
+///|
+/// Whether what the idle work just run did asks for a frame: anything owed to the window's tree, to lay out or paint, a
+/// frame asked for, work forked or posted, what is to run after a frame.
+fn idle_owes(c : Ctx) -> Bool {
+  let owes = match view_app.v {
+    Some(tree) => view_owes(tree)
+    Option::None => false
+  }
+  owes ||
+  c.wants_frame ||
+  frame_watch_of().is_stale() ||
+  layout_watch_of().is_stale() ||
+  paint_watch_of().is_stale() ||
+  !fx.v.idle() ||
+  !frame_afters.v.is_empty() ||
+  event_afters.length() > 0 ||
+  view_preps_pending()
+}

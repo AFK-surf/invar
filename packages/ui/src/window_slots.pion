@@ -632,6 +632,7 @@ fn window_gone(wid : Int) -> Unit {
   window_key_up_by_win.remove(wid)
   snapshot_clear_window(wid)
   clipboard_cancel_image_writes_for_window(wid)
+  idle_window_closed(wid)
   window_clear_ids.remove(wid)
   hostapi::window_backdrop_forget(wid)
   perspective_clear_window(wid)
