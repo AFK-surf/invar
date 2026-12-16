@@ -3,6 +3,7 @@
 // Only specialized physical optics (`liquid_merge.pion`, `liquid_surface.pion`) and continuous
 // morph interpolation (`liquid_morph.pion`) may construct `paint::Glass::liquid` directly.
 
+import "headless"
 import "paint"
 import "view"
 
@@ -365,6 +366,30 @@ fn lg_inset_focus_ring(
         None => colors_in(parent).accent
       }
       (stroke, 0.0, c)
+    } else {
+      (0.0, 0.0, clear)
+    }
+  }))
+}
+
+/// `lg_focus_ring` shown while `btn` shows focus, in the accent of `parent`'s look.
+fn lg_focus_ring_btn(parent : view::View, btn : headless::Button) -> Unit {
+  let _ = parent.ring(view::Live::By(fn() {
+    if btn.focus_shown() {
+      (2.0, 1.0, colors_in(parent).accent)
+    } else {
+      (0.0, 0.0, clear)
+    }
+  }))
+}
+
+/// `lg_inset_focus_ring` shown while `btn` shows focus, in the accent of `parent`'s look.
+fn lg_inset_focus_ring_btn(parent : view::View, btn : headless::Button, stroke~ : Double = 2.0) -> Unit {
+  let _ = parent
+  .ring_inset(view::Live::Is(true))
+  .ring(view::Live::By(fn() {
+    if btn.focus_shown() {
+      (stroke, 0.0, colors_in(parent).accent)
     } else {
       (0.0, 0.0, clear)
     }

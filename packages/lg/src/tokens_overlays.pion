@@ -326,6 +326,87 @@ fn ovl_muted_ink(d : Bool) -> Int64 {
   if d { 0xFFFFFFB8L } else { 0x000000A8L }
 }
 
+/// `ctrl_hover_ink` of `v`'s look, live.
+fn hover_ink_in(v : view::View) -> view::Live[Int64] {
+  view::Live::By(fn() { ctrl_hover_ink(is_dark_in(v)) })
+}
+
+/// `glass_overlay_shadow_for` of `v`'s look, live.
+fn overlay_shadow_in(v : view::View) -> view::Live[(Double, Double, Int64)] {
+  view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(v)) })
+}
+
+/// `glass_overlay_shadow_for` of `v`'s look, as a `shadow_by` reader.
+fn overlay_shadow_by(v : view::View) -> () -> (Double, Double, Int64) {
+  fn() { glass_overlay_shadow_for(is_dark_in(v)) }
+}
+
+/// A group's spoken name, read live from `label`.
+fn group_says(label : () -> String) -> view::Live[Option[view::Said]] {
+  view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) })
+}
+
+/// Tap-length fade that follows `btn` being pressed.
+fn press_fade(v : view::View, btn : headless::Button) -> () -> Double {
+  motion::hover_fade(v, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
+}
+
+/// Hover fade that follows `btn` hovered, or open while enabled.
+fn open_hover_fade(v : view::View, btn : headless::Button) -> () -> Double {
+  motion::hover_fade(v, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) })
+}
+
+/// Tap-length fade that follows `btn` pressed while enabled.
+fn live_press_fade(v : view::View, btn : headless::Button) -> () -> Double {
+  motion::hover_fade(v, fn() { btn.pressed() && !btn.disabled() }, duration_ms=motion::pointer_tap_ms)
+}
+
+/// Hover fade that follows `btn` hovered or open while enabled.
+fn live_hover_fade(v : view::View, btn : headless::Button) -> () -> Double {
+  motion::hover_fade(v, fn() { !btn.disabled() && (btn.hovered() || btn.open()) })
+}
+
+/// Tap-length fade that follows `disc` pressed while enabled.
+fn disc_press_fade(v : view::View, disc : headless::Disclosure) -> () -> Double {
+  motion::hover_fade(v, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
+}
+
+/// Hover fade that follows `disc` hovered while enabled.
+fn disc_hover_fade(v : view::View, disc : headless::Disclosure) -> () -> Double {
+  motion::hover_fade(v, fn() { !disc.disabled() && disc.hovered() })
+}
+
+/// A menu row's alpha: dimmed while `item` is disabled.
+fn menu_item_alpha(item : headless::MenuItem) -> view::Live[Double] {
+  view::Live::By(fn() { if item.disabled() { ovl_disabled_alpha } else { 1.0 } })
+}
+
+/// Reads whether a menu row is hovered, or focused with focus shown.
+fn menu_item_hovered(item : headless::MenuItem) -> () -> Bool {
+  fn() { item.hovered() || (item.focused() && item.focus_shown()) }
+}
+
+/// Reads whether `item` is pressed.
+fn menu_item_pressed(item : headless::MenuItem) -> () -> Bool {
+  fn() { item.pressed() }
+}
+
+/// Reads whether `item` is disabled.
+fn menu_item_disabled(item : headless::MenuItem) -> () -> Bool {
+  fn() { item.disabled() }
+}
+
+/// `lg_focus_ring` shown while `item` shows focus, in the accent of `parent`'s look.
+fn menu_item_focus_ring(parent : view::View, item : headless::MenuItem) -> Unit {
+  let _ = parent.ring(view::Live::By(fn() {
+    if item.focus_shown() {
+      (2.0, 1.0, colors_in(parent).accent)
+    } else {
+      (0.0, 0.0, clear)
+    }
+  }))
+}
+
 fn ovl_destructive(d : Bool) -> Int64 {
   if d { 0xFF6961FFL } else { 0xA80010FFL }
 }
@@ -537,8 +618,8 @@ fn ovl_attach_row_ground(
   node : view::View,
   hovered : () -> Bool,
   pressed : () -> Bool,
-  selected~ : () -> Bool = fn() { false },
-  disabled~ : () -> Bool = fn() { false },
+  selected~ : () -> Bool = lg_false,
+  disabled~ : () -> Bool = lg_false,
 ) -> Unit {
   let hover_t = motion::hover_fade(node, fn() { hovered() && !disabled() })
   let press_t = motion::hover_fade(node, fn() { pressed() && !disabled() }, duration_ms=motion::pointer_tap_ms)

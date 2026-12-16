@@ -47,7 +47,7 @@ pub fn liquid_slider_node(
   step~ : Double = 0.0,
   committed~ : (Double) -> Unit = fn(_v : Double) -> Unit { () },
   threshold~ : Double = 0.01,
-  disabled~ : () -> Bool = fn() { false },
+  disabled~ : () -> Bool = lg_false,
   track_h~ : Double = slider_track_h,
   track_held_grow~ : Double = 0.0,
   thumb_w_px~ : Double = slider_thumb_w,

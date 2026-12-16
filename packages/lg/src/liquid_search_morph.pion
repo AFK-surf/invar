@@ -228,7 +228,7 @@ pub fn liquid_search_morph_node(
               .radius(view::Live::Is(smorph_r))
               .lines_up(view::Live::Is(Some(view::Along::Middle)))
               .lies_along(view::Live::Is(view::Lies::Middle))
-              lg_inset_focus_ring(b, fn() { btn.focus_shown() })
+              lg_inset_focus_ring_btn(b, btn)
             },
           )
         },
@@ -327,7 +327,7 @@ pub fn liquid_search_morph_node(
                   .shrink(view::Live::Is(0.0))
                   .shapes(view::Live::By(fn() { ctrl_close_shapes(14.0, colors_in(ic).content) }))
                 })
-                lg_inset_focus_ring(b, fn() { btn.focus_shown() })
+                lg_inset_focus_ring_btn(b, btn)
               },
             )
           })

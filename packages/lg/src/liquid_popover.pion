@@ -421,7 +421,7 @@ pub fn liquid_popover_surface_decorate(
 pub fn liquid_tooltip_surface_decorate(
   v : view::View,
   radius? : Double,
-  active~ : () -> Bool = fn() { true },
+  active~ : () -> Bool = lg_true,
   solid? : () -> Int64,
   shadow? : () -> (Double, Double, Int64),
   solid_edge? : () -> (Double, Int64),
@@ -2029,7 +2029,7 @@ pub fn liquid_popover_button_node(
   show_label~ : Bool = true,
   flat~ : Bool = false,
   ghost~ : Bool = false,
-  active~ : () -> Bool = fn() { false },
+  active~ : () -> Bool = lg_false,
   neutral_active~ : Bool = false,
   height~ : Double = button_h,
   pad_x~ : Double = 12.0,
@@ -2130,8 +2130,8 @@ pub fn liquid_popover_button_node(
       about=view::Pivot::At(0.5, 0.5),
     )
     if flat && ghost {
-      let hover_t = motion::hover_fade(t, fn() { !disc.disabled() && disc.hovered() })
-      let press_t = motion::hover_fade(t, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
+      let hover_t = disc_hover_fade(t, disc)
+      let press_t = disc_press_fade(t, disc)
       let _ = t.ground(view::Live::By(fn() {
         let d = is_dark_in(t)
         let et = eff_tint(d)
@@ -2146,8 +2146,8 @@ pub fn liquid_popover_button_node(
         }
       }))
     } else if flat {
-      let hover_t = motion::hover_fade(t, fn() { !disc.disabled() && disc.hovered() })
-      let press_t = motion::hover_fade(t, fn() { disc.pressed() && !disc.disabled() }, duration_ms=motion::pointer_tap_ms)
+      let hover_t = disc_hover_fade(t, disc)
+      let press_t = disc_press_fade(t, disc)
       let _ = t
       .ground(view::Live::By(fn() {
         let d = is_dark_in(t)
@@ -2246,7 +2246,7 @@ pub fn liquid_popover_button_node(
 pub fn liquid_tooltip_bubble_node(
   parent : view::View,
   text : () -> String,
-  shortcut~ : () -> String = fn() { "" },
+  shortcut~ : () -> String = lg_no_words,
   solid? : () -> Int64,
   loc~ : String = "",
 ) -> view::View {
@@ -2259,7 +2259,7 @@ pub fn liquid_tooltip_bubble_node(
     .max_width(view::Live::Is(Some(ovl_tooltip_max_w)))
     .padding(view::Live::Is((ovl_tooltip_px, ovl_tooltip_py, ovl_tooltip_px, ovl_tooltip_py)))
     .radius(view::Live::Is(ovl_tooltip_radius))
-    .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(b)) }))
+    .shadow(overlay_shadow_in(b))
     .shadow_outside(view::Live::Is(true))
     .glass(
       view::Live::By(fn() {
@@ -2294,7 +2294,7 @@ pub fn liquid_tooltip_node(
   tip : () -> String,
   trigger_look : (view::View) -> Unit,
   placement~ : headless::Placement = headless::Placement::AboveCenter,
-  shortcut~ : () -> String = fn() { "" },
+  shortcut~ : () -> String = lg_no_words,
   group? : headless::TooltipGroup[Int],
   loc~ : String = "",
 ) -> view::View {

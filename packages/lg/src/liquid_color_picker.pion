@@ -238,7 +238,7 @@ pub fn liquid_color_picker_node(
     root
     .width(view::Live::Is(Some(width)))
     .gap(view::Live::Is(10.0))
-    .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
+    .says(group_says(label))
 
     root.reacts(at_start=false, color, fn(ext_c : Int64) -> Unit {
       if ext_c == last_emitted.v {

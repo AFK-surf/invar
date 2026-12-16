@@ -31,7 +31,7 @@ pub fn liquid_toast_shell_node(
     shell
     .radius(view::Live::Is(radius))
     .max_width(view::Live::Is(Some(max_width)))
-    .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(shell)) }))
+    .shadow(overlay_shadow_in(shell))
     .shadow_outside(view::Live::Is(true))
     .glass(
       view::Live::By(fn() {
@@ -51,9 +51,9 @@ pub fn liquid_toast_node(
   parent : view::View,
   visible : () -> Bool,
   title : () -> String,
-  subtitle~ : () -> String = fn() { "" },
+  subtitle~ : () -> String = lg_no_words,
   status~ : LiquidStatus = LiquidStatus::Info,
-  action_label~ : () -> String = fn() { "" },
+  action_label~ : () -> String = lg_no_words,
   on_action? : () -> Unit,
   on_dismiss? : () -> Unit,
   loc~ : String = "",
@@ -71,7 +71,7 @@ pub fn liquid_toast_node(
       .gap(view::Live::Is(ovl_toast_gap))
       .padding(view::Live::Is((ovl_toast_px, ovl_toast_py, ovl_toast_pr, ovl_toast_py)))
       .radius(view::Live::Is(ovl_toast_radius))
-      .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(s)) }))
+      .shadow(overlay_shadow_in(s))
       .shadow_outside(view::Live::Is(true))
       .glass(view::Live::By(fn() { Some(liquid_toast_glass(dark=is_dark_in(s))) }))
       .edge(view::Live::By(fn() { if s.glass_solid() { liquid_overlay_solid_edge_for(is_dark_in(s)) } else { (0.0, clear) } }))
@@ -146,8 +146,8 @@ pub fn liquid_toast_node(
             .padding(view::Live::Is((ovl_toast_action_px, 0.0, ovl_toast_action_px, 0.0)))
             .radius(view::Live::Is(ovl_toast_action_h / 2.0))
             .scale(view::Live::By(fn() { 1.0 - 0.08 * clamp(press_scale.shown(b), 0.0, 1.0) }))
-            let hover_t = motion::hover_fade(b, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) })
-            let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
+            let hover_t = open_hover_fade(b, btn)
+            let press_t = press_fade(b, btn)
             b.ground(
               view::Live::By(fn() {
                 let d = is_dark_in(b)
@@ -158,7 +158,7 @@ pub fn liquid_toast_node(
                 if p_v > 0.001 { over(with_h, alpha(ovl_row_press(d), p_v)) } else { with_h }
               }),
             )
-            lg_focus_ring(b, fn() { btn.focus_shown() })
+            lg_focus_ring_btn(b, btn)
             let _ = b.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(view::Live::By(action_label), look=words_at(ovl_type_sub, weight=weight_medium))
@@ -184,7 +184,7 @@ pub fn liquid_toast_node(
             .lies_along(view::Live::Is(view::Lies::Middle))
             .scale(view::Live::By(fn() { 1.0 - 0.08 * clamp(press_scale.shown(b), 0.0, 1.0) }))
             ovl_attach_row_ground(b, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) }, fn() { btn.pressed() })
-            lg_focus_ring(b, fn() { btn.focus_shown() })
+            lg_focus_ring_btn(b, btn)
             let _ = b.box(fn(ic : view::View) -> Unit {
               let _ = ic
               .width(view::Live::Is(Some(ovl_close_icon_size)))
@@ -202,7 +202,7 @@ pub fn liquid_toast_node(
 pub fn liquid_progress_bar_node(
   parent : view::View,
   value : () -> Option[Double],
-  label~ : () -> String = fn() { "" },
+  label~ : () -> String = lg_no_words,
   show_value~ : Bool = false,
   tint~ : Int64 = clear,
   height~ : Double = 5.0,
@@ -340,12 +340,12 @@ pub fn liquid_progress_ring_node(
 pub fn liquid_nav_bar_node(
   parent : view::View,
   title : () -> String,
-  subtitle~ : () -> String = fn() { "" },
+  subtitle~ : () -> String = lg_no_words,
   leading? : (view::View) -> Unit,
   trailing? : (view::View) -> Unit,
   height~ : Double = 46.0,
   glass~ : Bool = false,
-  compact~ : () -> Bool = fn() { false },
+  compact~ : () -> Bool = lg_false,
   loc~ : String = "",
 ) -> view::View {
   parent.box(loc=loc, fn(bar : view::View) -> Unit {
@@ -432,7 +432,7 @@ pub fn liquid_toolbar_node(
         .padding(view::Live::Is((eff_pad, eff_pad_y, eff_pad, eff_pad_y)))
         .gap(view::Live::Is(gap))
         .radius(view::Live::Is(height / 2.0))
-        .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(v)) }))
+        .shadow(overlay_shadow_in(v))
         .shadow_outside(view::Live::Is(true))
         .glass(view::Live::By(fn() { Some(liquid_capsule_glass(dark=is_dark_in(v))) }))
         .edge(view::Live::By(fn() { if v.glass_solid() { liquid_overlay_solid_edge_for(is_dark_in(v)) } else { (0.0, clear) } }))
@@ -524,10 +524,10 @@ pub fn liquid_panel_node(
     .radius(view::Live::Is(radius))
     .lends(surface_context_lent, SurfaceContext::Content)
     .lends(card_content_inset_lent, (panel.id(), extra_x))
-    .says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
+    .says(group_says(label))
     lend_enclosed(panel, fn() { radius }, ctrl_pad)
     if floating {
-      lg_apply_glass_surface(panel, fn() { lg_panel_glass(is_dark_in(panel)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(panel)) })
+      lg_apply_glass_surface(panel, fn() { lg_panel_glass(is_dark_in(panel)) }, shadow_by=overlay_shadow_by(panel))
     } else {
       let _ = panel
       .ground(view::Live::By(fn() { surface_in(panel).card }))
@@ -661,8 +661,8 @@ fn ovl_list_row_inner(r : view::View, item_sig : signals::Signal[LiquidListItem]
 pub fn liquid_list_node(
   parent : view::View,
   rows : () -> Array[LiquidListRow],
-  header~ : () -> String = fn() { "" },
-  footer~ : () -> String = fn() { "" },
+  header~ : () -> String = lg_no_words,
+  footer~ : () -> String = lg_no_words,
   dividers? : Bool,
   flat? : Bool,
   glass~ : Bool = false,
@@ -797,7 +797,7 @@ pub fn liquid_list_node(
         Some(view::said(view::Role::Group, label=if h != "" { h } else { "List" }))
       }))
       if glass {
-        lg_apply_glass_surface(card, fn() { lg_panel_glass(is_dark_in(card)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(card)) })
+        lg_apply_glass_surface(card, fn() { lg_panel_glass(is_dark_in(card)) }, shadow_by=overlay_shadow_by(card))
       } else if bare {
         ()
       } else {
@@ -853,7 +853,7 @@ pub fn liquid_list_node(
                 selected=fn() { item_sig.get().row.active },
                 disabled=fn() { btn.disabled() },
               )
-              lg_focus_ring(r, fn() { btn.focus_shown() })
+              lg_focus_ring_btn(r, btn)
               ovl_list_row_inner(r, item_sig)
             },
           )
@@ -902,8 +902,8 @@ pub fn liquid_disclosure_node(
   open : () -> Bool,
   on_toggle : (Bool) -> Unit,
   content : (view::View) -> Unit,
-  subtitle~ : () -> String = fn() { "" },
-  disabled~ : () -> Bool = fn() { false },
+  subtitle~ : () -> String = lg_no_words,
+  disabled~ : () -> Bool = lg_false,
   glass~ : Bool = false,
   loc~ : String = "",
 ) -> view::View {
@@ -915,7 +915,7 @@ pub fn liquid_disclosure_node(
     .radius(view::Live::Is(ovl_disc_radius))
     .lends(surface_context_lent, SurfaceContext::Content)
     if glass {
-      lg_apply_glass_surface(card, fn() { lg_panel_glass(is_dark_in(card)) }, shadow_by=fn() { glass_overlay_shadow_for(is_dark_in(card)) })
+      lg_apply_glass_surface(card, fn() { lg_panel_glass(is_dark_in(card)) }, shadow_by=overlay_shadow_by(card))
     } else {
       let _ = card
       .ground(view::Live::By(fn() { surface_in(card).card }))

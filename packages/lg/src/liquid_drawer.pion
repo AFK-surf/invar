@@ -23,7 +23,7 @@ pub enum DrawerSide {
 pub fn liquid_drawer_surface_decorate(
   v : view::View,
   radius? : Double,
-  active~ : () -> Bool = fn() { true },
+  active~ : () -> Bool = lg_true,
   solid? : () -> Int64,
   shadow? : () -> (Double, Double, Int64),
   solid_edge? : () -> (Double, Int64),
@@ -94,7 +94,7 @@ pub fn liquid_drawer_node(
   body : (view::View) -> Unit,
   side~ : DrawerSide = DrawerSide::Leading,
   width~ : Double = 320.0,
-  subtitle~ : () -> String = fn() { "" },
+  subtitle~ : () -> String = lg_no_words,
   footer? : (view::View) -> Unit,
   show_header~ : Bool = true,
   scrim~ : Bool = true,
@@ -212,7 +212,7 @@ pub fn liquid_drawer_node(
             card
             .grow(view::Live::Is(1.0))
             .radius(view::Live::Is(radius))
-            .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(card)) }))
+            .shadow(overlay_shadow_in(card))
             .shadow_outside(view::Live::Is(true))
             .glass(
               view::Live::By(fn() {
@@ -273,8 +273,8 @@ pub fn liquid_drawer_node(
                       .radius(view::Live::Is(hit / 2.0))
                       .lines_up(view::Live::Is(Some(view::Along::Middle)))
                       .lies_along(view::Live::Is(view::Lies::Middle))
-                      let hover_t = motion::hover_fade(btn_v, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) })
-                      let press_t = motion::hover_fade(btn_v, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
+                      let hover_t = open_hover_fade(btn_v, btn)
+                      let press_t = press_fade(btn_v, btn)
                       let _ = btn_v.box(fn(pill : view::View) -> Unit {
                         pill
                         .width(view::Live::Is(Some(ovl_close_btn_size)))
@@ -290,7 +290,7 @@ pub fn liquid_drawer_node(
                           let with_h = if h_v > 0.001 { over(base, alpha(ovl_row_hover(d), h_v)) } else { base }
                           if p_v > 0.001 { over(with_h, alpha(ovl_row_press(d), p_v)) } else { with_h }
                         }))
-                        lg_focus_ring(pill, fn() { btn.focus_shown() })
+                        lg_focus_ring_btn(pill, btn)
                         let _ = pill.box(fn(ic : view::View) -> Unit {
                           let _ = ic
                           .width(view::Live::Is(Some(ovl_close_icon_size)))

@@ -144,7 +144,7 @@ pub fn icon_node(
 pub fn liquid_back_button_node(
   parent : view::View,
   press : () -> Unit,
-  label~ : () -> String = fn() { "" },
+  label~ : () -> String = lg_no_words,
   height~ : Double = 36.0,
   loc~ : String = "",
 ) -> view::View {
@@ -230,7 +230,7 @@ pub fn liquid_back_button_node(
           }),
           about=view::Pivot::At(0.5, 0.5),
         )
-        lg_focus_ring(island, fn() { btn.focus_shown() })
+        lg_focus_ring_btn(island, btn)
         island.box(fn(ov : view::View) -> Unit {
           let _ = ov
           .over(view::Live::Is(true))

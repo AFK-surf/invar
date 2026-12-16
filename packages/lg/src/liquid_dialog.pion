@@ -106,8 +106,8 @@ fn dialog_button(
 ) -> view::View {
   headless::button(loc=loc, parent, label, fn(_e) -> Unit { press() }, fn(b : view::View, btn : headless::Button) -> Unit {
     let btn_r = button_h / 2.0
-    let hover_t = motion::hover_fade(b, fn() { (btn.hovered() || (!btn.disabled() && btn.open())) })
-    let press_t = motion::hover_fade(b, fn() { btn.pressed() }, duration_ms=motion::pointer_tap_ms)
+    let hover_t = open_hover_fade(b, btn)
+    let press_t = press_fade(b, btn)
     // `ctrl_hit_least()` hit area around the 32pt visual capsule: negative vertical margins keep layout height and the
     // 12 + 16 = 28 concentric edge.
     let hit_h = dmax(button_h, ctrl_hit_least())
@@ -145,7 +145,7 @@ fn dialog_button(
       pill.box(fn(w : view::View) -> Unit {
         let _ = w.words(view::Live::By(label), look=words_at(15.0, weight=weight_medium)).ink(view::Live::By(ink))
       })
-      lg_focus_ring(pill, fn() { btn.focus_shown() })
+      lg_focus_ring_btn(pill, btn)
     })
   })
 }
@@ -158,7 +158,7 @@ pub fn liquid_dialog_node(
   on_close : () -> Unit,
   title : () -> String,
   text : () -> String,
-  on_action~ : () -> Unit = fn() -> Unit { () },
+  on_action~ : () -> Unit = lg_no_op,
   cancel~ : () -> String = fn() { "Cancel" },
   action~ : () -> String = fn() { "Okay" },
   width~ : Double = 320.0,
@@ -208,7 +208,7 @@ pub fn liquid_dialog_node(
             }
           }))
           .radius(view::Live::Is(dialog_radius))
-          .shadow(view::Live::By(fn() { glass_overlay_shadow_for(is_dark_in(card)) }))
+          .shadow(overlay_shadow_in(card))
           .shadow_outside(view::Live::Is(true))
           .glass(view::Live::By(fn() { Some(liquid_dialog_glass(dark=is_dark_in(card))) }))
           .edge(view::Live::By(fn() { if card.glass_solid() { liquid_overlay_solid_edge_for(is_dark_in(card)) } else { (0.0, clear) } }))

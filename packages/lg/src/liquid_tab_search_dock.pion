@@ -113,7 +113,7 @@ pub fn liquid_tab_search_dock_node(
               .width(view::Live::Is(Some(search_h)))
               .height(view::Live::Is(Some(search_h)))
               .radius(view::Live::Is(search_h * 0.5))
-              lg_inset_focus_ring(b, fn() { btn.focus_shown() })
+              lg_inset_focus_ring_btn(b, btn)
             },
           )
         },
@@ -219,7 +219,7 @@ pub fn liquid_tab_search_dock_node(
                 search_orb_press.go(b, if on { 1.0 } else { 0.0 }, motion::backdrop_press_spring)
               })
               b.width(view::Live::Is(Some(height))).height(view::Live::Is(Some(height))).radius(view::Live::Is(height * 0.5))
-              lg_inset_focus_ring(b, fn() { btn.focus_shown() })
+              lg_inset_focus_ring_btn(b, btn)
             },
           )
         },
@@ -395,7 +395,7 @@ pub fn liquid_tab_search_dock_node(
             .edge(view::Live::By(fn() {
               if b.glass_solid() || ui::glass_solid() { lg_solid_edge(is_dark_in(b)) } else { (0.0, clear) }
             }))
-            lg_inset_focus_ring(b, fn() { btn.focus_shown() })
+            lg_inset_focus_ring_btn(b, btn)
             let _ = b.box(fn(xi : view::View) -> Unit {
               let _ = xi
               .width(view::Live::Is(Some(14.0)))

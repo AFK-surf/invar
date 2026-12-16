@@ -35,7 +35,7 @@ pub fn liquid_card_node(
   w : Double,
   h : Double,
   label : () -> String,
-  content~ : (view::View) -> Unit = fn(_v : view::View) -> Unit { () },
+  content~ : (view::View) -> Unit = lg_no_view,
   radius~ : Double = tile_size / 2.0,
   angle~ : Double = 45.0,
   floating~ : Bool = false,
@@ -103,7 +103,7 @@ pub fn liquid_card_node(
     None =>
     parent.box(loc=loc, fn(c : view::View) -> Unit {
       look(c)
-      let _ = c.says(view::Live::By(fn() { Some(view::said(view::Role::Group, label=label())) }))
+      let _ = c.says(group_says(label))
     })
   }
 }
