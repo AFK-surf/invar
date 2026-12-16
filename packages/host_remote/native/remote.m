@@ -19,6 +19,8 @@ extern void ivr_state(int);
   iv_bounds bounds;
   iv_gpu_lease slots[IV_SLOTS];
   BOOL discarded[IV_SLOTS];
+  BOOL *dragRequest;
+  BOOL lastDownDragged;
   void *view;
   NSMutableDictionary<NSNumber *, NSNumber *> *held;
   NSMutableDictionary<NSNumber *, NSArray<NSString *> *> *nodes;

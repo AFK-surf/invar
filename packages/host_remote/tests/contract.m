@@ -1,6 +1,37 @@
 #import <AppKit/AppKit.h>
 #include "../native/iv_remote.h"
 
+@interface DragWindow : NSWindow
+@property(nonatomic, strong) NSEvent *drag;
+@end
+@implementation DragWindow
+- (void)performWindowDragWithEvent:(NSEvent *)event { self.drag = event; }
+@end
+
+extern void ivr_window_drag(void);
+
+static int drags(NSView *parent) {
+  [NSApplication sharedApplication];
+  DragWindow *w = [[DragWindow alloc] initWithContentRect:parent.bounds styleMask:NSWindowStyleMaskBorderless
+                                                  backing:NSBackingStoreBuffered defer:YES];
+  w.contentView = parent;
+  NSView *v = (__bridge NSView *)iv_remote_view(2);
+  for (int i = 0; i < 3; ++i) {
+    NSPoint at = [v convertPoint:NSMakePoint(i == 0 ? 20 : 100, 20) toView:nil];
+    NSEventModifierFlags flags = i == 1 ? NSEventModifierFlagControl : 0;
+    NSEvent *down = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:at modifierFlags:flags
+        timestamp:0 windowNumber:w.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
+    [v mouseDown:down];
+    if (w.drag != (i == 2 ? down : nil)) return 0;
+    w.drag = nil;
+    [v mouseUp:[NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:at modifierFlags:flags
+        timestamp:0 windowNumber:w.windowNumber context:nil eventNumber:2 clickCount:1 pressure:0]];
+    ivr_window_drag();
+    if (w.drag) return 0;
+  }
+  return 1;
+}
+
 static iv_gpu_lease leases[10];
 static int count, wakes;
 static void wake(void *ctx) { ++wakes; }
@@ -102,6 +133,7 @@ int ivr_exercise(void) {
     iv_remote_retire(&leases[1], IV_CANCELED);
     iv_remote_request(2);
     if (iv_remote_tick(t++) != IV_OK || leases[count - 1].surface != 2) return 0;
+    if (!drags(parent)) return 0;
     iv_remote_detach(2);
     return parent.subviews.count == 0 && shortcuts(parent);
   }

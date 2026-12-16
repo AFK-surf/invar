@@ -1,3 +1,28 @@
+#import <objc/message.h>
+
+void ivr_window_drag(void) {
+  if (current && current->dragRequest) *current->dragRequest = YES;
+}
+
+static void drag_window(NSWindow *window, NSEvent *event, BOOL previous) {
+  if (!window) return;
+  if (event.clickCount < 2 || !previous) {
+    [window performWindowDragWithEvent:event];
+    return;
+  }
+  // Match the native title bar action and the user's double-click preference.
+  NSView *frameView = window.contentView.superview;
+  SEL action = NSSelectorFromString(@"_handlePossibleDoubleClickWithModifiers:");
+  if ([frameView respondsToSelector:action]) {
+    ((BOOL (*)(id, SEL, NSUInteger))objc_msgSend)(frameView, action,
+        event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask);
+    return;
+  }
+  NSString *pref = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+  if ([pref isEqual:@"Minimize"]) [window performMiniaturize:nil];
+  else if (![pref isEqual:@"None"]) [window performZoom:nil];
+}
+
 static int hit(void *ctx, double x, double y) {
   IVSurface *s = (__bridge IVSurface *)ctx;
   return !sink.hit || sink.hit(sink.context, s->wid, x, y);
@@ -57,6 +82,7 @@ static int event(void *ctx, void *native, double x, double y) {
   double previous = event_ms;
   event_ms = e.timestamp * 1000;
   int handled = 1, id = s->wid;
+  BOOL drag = NO, previousDrag = NO;
   switch (e.type) {
     case NSEventTypeMouseExited: ivr_pointer(id, 7, -1, -1, 0); break;
     case NSEventTypeMouseEntered:
@@ -72,7 +98,14 @@ static int event(void *ctx, void *native, double x, double y) {
     case NSEventTypeOtherMouseUp: {
       int up = e.type == NSEventTypeLeftMouseUp || e.type == NSEventTypeRightMouseUp || e.type == NSEventTypeOtherMouseUp;
       int button = e.buttonNumber == 0 ? 0 : (int)e.buttonNumber + 1;
+      BOOL *savedRequest = s->dragRequest;
+      s->dragRequest = e.type == NSEventTypeLeftMouseDown && !(m & NSEventModifierFlagControl) ? &drag : NULL;
       ivr_pointer(id, up ? 2 : 0, x, y, button);
+      if (e.type == NSEventTypeLeftMouseDown) {
+        previousDrag = s->lastDownDragged;
+        s->lastDownDragged = drag;
+      }
+      s->dragRequest = savedRequest;
       break;
     }
     case NSEventTypeScrollWheel: {
@@ -104,6 +137,8 @@ static int event(void *ctx, void *native, double x, double y) {
   }
   event_ms = previous;
   current = saved;
+  // AppKit can spin a nested event loop. Finish dispatch before handing it the press.
+  if (drag && s->view) drag_window(((__bridge NSView *)s->view).window, e, previousDrag);
   return handled;
 }
 

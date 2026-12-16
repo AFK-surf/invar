@@ -67,6 +67,7 @@ extern "C" fn wall() -> Double = "ivr_wall"
 extern "C" fn event_time() -> Double = "ivr_event_time"
 extern "C" fn mods() -> Int = "ivr_mods"
 extern "C" fn current() -> Int = "ivr_current"
+extern "C" fn window_drag() -> Unit = "ivr_window_drag"
 extern "C" fn window_state(id : Int) -> Int = "ivr_window_state"
 extern "C" fn request_all() -> Unit = "ivr_request_all"
 extern "C" fn request_here() -> Unit = "ivr_request_here"
@@ -134,6 +135,7 @@ pub fn install() -> Unit {
   h.set_outside = fn(f) { cb.outside = f; true }
   h.set_app_state = fn(f) { cb.state = f }
   h.window_current = current
+  h.window_drag = window_drag
   h.windows_in_process = fn() { true }
   h.window_state_id = Some(window_state)
   h.now = now
