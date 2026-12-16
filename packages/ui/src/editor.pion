@@ -2556,7 +2556,7 @@ fn Ctx::paint_field(
     if (ph & 0xFFL) != 0L {
       let ph_tl = fb.hint_shown()
       let halo_at = start_field_halo(ph_tl.w, ph_tl.h)
-      self.emit_text(ph_tl, st.ox, st.oy, ph, alpha, center_in=center_in)
+      self.emit_text(ph_tl, st.ox, st.oy, ph, alpha, center_in=center_in, mono=style_is_mono(st.face_style()))
       if halo_at >= 0 {
         self.halo_fill(halo_at, fb.halo.0)
       }
@@ -2599,7 +2599,7 @@ fn Ctx::paint_field(
       spans
     }
     let halo_at = start_field_halo(tl.w, tl.h)
-    self.emit_text(tl, st.ox, st.oy, st.color, alpha, center_in=center_in, spans=spans)
+    self.emit_text(tl, st.ox, st.oy, st.color, alpha, center_in=center_in, spans=spans, mono=style_is_mono(st.face_style()))
     if halo_at >= 0 {
       self.halo_fill(halo_at, fb.halo.0)
     }

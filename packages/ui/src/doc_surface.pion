@@ -1857,7 +1857,7 @@ fn Ctx::paint_doc_block(
   if base_len == 0 && !has_marked && utf16::len(hint) > 0 {
     if (ph_color & 0xFFL) != 0L {
       let ph_tl = layout_text(hint, font_size, wt, dmax(w, 1.0), blk.look.wrap, line=line_h, style=style)
-      self.emit_text(ph_tl, ux, uy, ph_color, alpha)
+      self.emit_text(ph_tl, ux, uy, ph_color, alpha, mono=style_is_mono(style))
     }
   } else {
     for st_set in shown_sets {
@@ -1886,7 +1886,7 @@ fn Ctx::paint_doc_block(
       }
       out
     }
-    self.emit_text(tl, ux, uy, ink, alpha, spans=spans)
+    self.emit_text(tl, ux, uy, ink, alpha, spans=spans, mono=style_is_mono(style), sets=shown_sets)
     for st_set in shown_sets {
       if !st_set.strike || st_set.to <= st_set.from {
         continue

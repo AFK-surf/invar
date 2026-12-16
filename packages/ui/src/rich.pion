@@ -3762,9 +3762,19 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
     }
     let gx = glyph_x(pen, g.ox, sc)
     let gy = glyph_row(oy, base_rel, g.oy, sc)
+    let cell = if g.color { 0.0 } else { mono_fit_rich(r, lay, c, cur_run) }
+    let sx = if cell > 0.0 { mono_fit_scale(key, cell, sc_z, 1.0) } else { 1.0 }
+    let (fx, fy, fw, fh) = if sx == 1.0 {
+      (gx, gy, g.gw, g.gh)
+    } else {
+      mono_fit_rect(gy, g.gw, g.gh, pen, cell, sx)
+    }
     let i = self.ninst
     match unplaced {
-      Some(u) => u.push(i, pen, g.ox, unplaced_base, g.oy, gx - gx, gy - gy, key, 1.0)
+      Some(u) => {
+        u.push(i, pen, g.ox, unplaced_base, g.oy, fx - (if sx == 1.0 { gx } else { pen }), fy - gy, key, 1.0)
+        if sx != 1.0 { u.fit_last(cell) }
+      }
       Option::None => ()
     }
     let b = i * inst_size
@@ -3790,10 +3800,10 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
     } else {
       a.blit_to(a, len=inst_size, src_offset=first, dst_offset=b)
     }
-    a[b] = gx.to_float()
-    a[b + 1] = gy.to_float()
-    a[b + 2] = g.gw.to_float()
-    a[b + 3] = g.gh.to_float()
+    a[b] = fx.to_float()
+    a[b + 1] = fy.to_float()
+    a[b + 2] = fw.to_float()
+    a[b + 3] = fh.to_float()
     if g.color {
       a[b + 5] = 3.0f
       a[b + 8] = white
@@ -3819,7 +3829,7 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
       let (x0, x1) = lay.span_x(c, c + 1)
       let rk = cur_run
       let room = if c == runs[rk].c0 { r.run_pill_edges(rk, runs[rk].size).0 } else { 0.0 }
-      inst_cell(i, gx, g.gw, ox + x0 + r.spacing / 2.0 + room, ox + x1)
+      inst_cell(i, fx, fw, ox + x0 + r.spacing / 2.0 + room, ox + x1)
     }
   }
 }
@@ -3939,10 +3949,18 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
     let rise = if rises.is_empty() { 0.0 } else { rises[rk] }
     let gy = glyph_row(oy, ln.y + ln.base - rise, g.oy / z, sc)
     let gw_raw = g.gw / z
-    let (gw, gh) = (gw_raw, g.gh / z)
+    let (set_x, set_y) = (gx, gy)
+    let cell = if g.color { 0.0 } else { mono_fit_rich(r, lay, c, rk) }
+    let sx = if cell > 0.0 { mono_fit_scale(base_key, cell, sc / zoom, z) } else { 1.0 }
+    let (gx, gy, gw, gh) = if sx == 1.0 {
+      (gx, gy, gw_raw, g.gh / z)
+    } else {
+      mono_fit_rect(gy, gw_raw, g.gh / z, ox + x_c + pre_c, cell, sx)
+    }
     // (the uniform scale is about its ink's middle; an extra horizontal scale is about its advance's middle, so a
     // glyph stays in its place while that place changes width)
-    let (set_x, set_y) = (gx, gy)
+    let grad_x = gx
+    let grad_w = gw
     let (gx, gy, gw, gh, ga, g_turn, g_color, g_color_right) = match own {
       Some(gl) => {
         let ink_x = gx + gw * (1.0 - gl.scale) / 2.0
@@ -3955,18 +3973,20 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
     // (where it is before it is set on the pixels, for what places it again elsewhere (view_blit), and what its own
     // look moves it by after that)
     match unplaced {
-      Some(u) =>
-      u.push(
-        self.ninst,
-        ox + x_c + pre_c,
-        g.ox / z,
-        top + ln.base - rise,
-        g.oy / z,
-        gx - set_x,
-        gy - set_y,
-        base_key,
-        z,
-      )
+      Some(u) => {
+        u.push(
+          self.ninst,
+          ox + x_c + pre_c,
+          g.ox / z,
+          top + ln.base - rise,
+          g.oy / z,
+          gx - (if sx == 1.0 { set_x } else { ox + x_c + pre_c }),
+          gy - set_y,
+          base_key,
+          z,
+        )
+        if sx != 1.0 { u.fit_last(cell) }
+      }
       Option::None => ()
     }
     // (its halo's, where its words have one: halo.pion)
@@ -3992,7 +4012,7 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
     self.push_inst(gx, gy, gw, gh, 0.0, if g.color { 3.0 } else { 1.0 }, 0.0, 0.0, glyph_col, ga, g.u, g.v, g.gw * (sc / zoom), g.gh * (sc / zoom))
     if !g.color {
       match g_color_right {
-        Some(cr) => self.apply_glyph_grad(self.ninst - 1, glyph_col, cr, set_x, gw_raw, ox + x_c, adv, ga)
+        Some(cr) => self.apply_glyph_grad(self.ninst - 1, glyph_col, cr, grad_x, grad_w, ox + x_c, adv, ga)
         Option::None => ()
       }
     }

@@ -1,0 +1,124 @@
+import "hostapi"
+import "utf16"
+
+// Code fonts sometimes let arrows overhang both sides of a cell. Keep the original
+// advance, atlas image and bearings for shaping. Only change the destination when
+// the overhang could touch another cluster on this line.
+
+fn style_is_mono(style : Int) -> Bool {
+  (style & hostapi::style_mono) != 0 || hostapi::face_of_style(style) == hostapi::face_code
+}
+
+///|
+/// Only single scalars. In particular, leave ligatures and variation sequences alone.
+fn mono_fit_symbol(text : String, start : Int, len : Int, u : Int) -> Bool {
+  if len == 2 && u == 0xD83E {
+    let lo = utf16::code_unit_at(text, start + 1).to_int()
+    // U+1F800..U+1F8FF (Supplemental Arrows-C).
+    return lo >= 0xDC00 && lo <= 0xDCFF
+  }
+  len == 1 &&
+  ((u >= 0x2190 && u <= 0x23FF && (u < 0x239B || u > 0x23B3)) ||
+    (u >= 0x27F0 && u <= 0x27FF) ||
+    (u >= 0x2900 && u <= 0x297F) ||
+    (u >= 0x2B00 && u <= 0x2BFF))
+}
+
+fn mono_fit_blank(u : Int) -> Bool {
+  u == 32 || u == 9 || u == 0xA0 || is_nl(u) || u == 0x1680 ||
+  (u >= 0x2000 && u <= 0x200B) || u == 0x202F || u == 0x205F || u == 0x3000 || u == 0xFEFF
+}
+
+fn mono_fit_neighbor(lines : Array[Int], c : Int, other : Int, u : Int) -> Bool {
+  (lines.is_empty() || lines[c] == lines[other]) && !mono_fit_blank(u)
+}
+
+// Match shape_set's first font-changing range at this UTF-16 offset.
+fn mono_fit_set(sets : Array[WordsSet], offset : Int) -> Bool {
+  for s in sets {
+    if s.from <= offset && offset < s.to && (s.weight != 0 || s.style != 0) {
+      return style_is_mono(s.style)
+    }
+  }
+  false
+}
+
+fn mono_fit_shaped(s : Shaped, c : Int, lines : Array[Int], adv : Double, mono : Bool, sets : Array[WordsSet]) -> Double {
+  let u = s.cu_at(c)
+  if u < 0x2190 || adv <= 0.0 || !mono_fit_symbol(s.text, s.start_at(c), s.len_at(c), u) {
+    return 0.0
+  }
+  if !mono && !mono_fit_set(sets, s.start_at(c)) {
+    return 0.0
+  }
+  if (c > 0 && mono_fit_neighbor(lines, c, c - 1, s.cu_at(c - 1))) ||
+  (c + 1 < s.count() && mono_fit_neighbor(lines, c, c + 1, s.cu_at(c + 1))) {
+    adv
+  } else {
+    0.0
+  }
+}
+
+fn mono_fit_rich(r : Rich, lay : RichLayout, c : Int, rk : Int) -> Double {
+  let p = lay.prep
+  let u = p.cu[c]
+  if u < 0x2190 || !mono_fit_symbol(p.text, p.starts[c], p.lens[c], u) || !style_is_mono(r.run_style(r.runs[rk])) {
+    return 0.0
+  }
+  let run = p.runs[rk]
+  let (left, right) = r.run_pill_edges(rk, run.size)
+  if (c > 0 && (c != run.c0 || left <= 0.0) && mono_fit_neighbor(lay.line_of, c, c - 1, p.cu[c - 1])) ||
+  (c + 1 < p.cu.length() && (c != run.c1 - 1 || right <= 0.0) && mono_fit_neighbor(lay.line_of, c, c + 1, p.cu[c + 1])) {
+    dmax(0.0, rich_cell_adv(r, lay, c, rk))
+  } else {
+    0.0
+  }
+}
+
+///|
+/// The host trims to one transparent device pixel on each side. Scale the
+/// entire picture so the ink occupies 96% of the cell.
+/// Measure phase zero only. The extra lookup must not enter the block's
+/// one-to-one list of drawn glyphs, which view_rephase indexes by slot.
+fn mono_fit_scale(base_key : Int, adv : Double, sc : Double, z : Double) -> Double {
+  let gsc = sc * z
+  if adv <= 0.0 || gsc <= 0.0 {
+    return 1.0
+  }
+  let kept = glyphs_kept.v
+  glyphs_kept.v = None
+  let base_g = glyph(base_key, sc)
+  glyphs_kept.v = kept
+  let ink = base_g.gw / z - 2.0 / gsc
+  // Allow one device pixel for rounding the two ink edges outwards.
+  if ink - 1.0 / gsc > adv * 1.10 { adv * 0.96 / ink } else { 1.0 }
+}
+
+fn mono_fit_sy(sx : Double) -> Double {
+  0.5 + 0.5 * sx
+}
+
+///|
+/// Centre horizontally in the cell and vertically on the original ink.
+fn mono_fit_rect(gy : Double, gw : Double, gh : Double, pen : Double, adv : Double, sx : Double) -> (Double, Double, Double, Double) {
+  let nw = gw * sx
+  let nh = gh * mono_fit_sy(sx)
+  (pen + (adv - nw) * 0.5, gy + (gh - nh) * 0.5, nw, nh)
+}
+
+///|
+/// Exclude tracking, trailing spacing and the run's background insets.
+fn rich_cell_adv(r : Rich, lay : RichLayout, c : Int, rk : Int) -> Double {
+  let run = lay.prep.runs[rk]
+  let mut w = lay.adv[c] - r.spacing - sparse_at(lay.prep.trail(), c)
+  if c == run.c0 || c == run.c1 - 1 {
+    let (left, right) = r.run_pill_edges(rk, run.size)
+    if c == run.c0 {
+      w = w - left
+    }
+    if c == run.c1 - 1 {
+      w = w - right
+    }
+  }
+  w
+}
