@@ -2123,6 +2123,7 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
           ride_push_moved_clip(fuse_clip, e, dx, dy, sp.fuse_apart, sp.fuse_window)
           if picture_fuse_apply(self.inst, at, pic_end, fuse, dx, dy) {
             inst_clip_from_top(self.inst, at * inst_size)
+            strip_identical_rclip(self.inst, at * inst_size)
             fuse_clip = ride_clip_at(clip_top())
             // (kept by what holds the row as drawn now: its box and fades where they are, the row's own left as it was)
             fuse = fuse_moved(fuse, dx, dy)
@@ -3774,6 +3775,7 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
           clip_say_window(sp.fuse_window)
           if picture_fuse_apply(self.inst, at, self.ninst, sp.fuse, 0.0, 0.0) {
             inst_clip_from_top(self.inst, at * inst_size)
+            strip_identical_rclip(self.inst, at * inst_size)
           }
           pop_clip()
         }
