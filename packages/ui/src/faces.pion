@@ -498,7 +498,7 @@ fn faces_from_env() -> Unit {
   faces_env_read.v = true
   faces_batch(fn() {
     for item in h_env("MBUI_FACES").split(";") {
-      let parts = collections::arr_map(item.split(":"), fn(p) { p })
+      let parts = item.split(":")
       if parts.length() < 2 {
         continue
       }
@@ -537,14 +537,19 @@ fn words_face_style(face : Int) -> Int {
 /// A node's words in pieces in `face` (View::words_face): each piece that names no face of its own and is neither code
 /// nor `mono` set in it, the rest as they say; as given where the face is not one words may be set in or none takes it.
 fn words_face_runs(runs : Array[text::Run], face : Int) -> Array[text::Run] {
-  if !words_face_on(face) || !collections::arr_iter(runs).any(fn(r) { r.face is Option::None && !r.code && !r.mono }) {
-    return runs
-  }
-  collections::arr_map(runs, fn(r) {
+  if !words_face_on(face) { return runs }
+  for i in 0..<runs.length() {
+    let r = runs[i]
     if r.face is Option::None && !r.code && !r.mono {
-      text::Run::{ ..r, face: Some(face) }
-    } else {
-      r
+      let out = runs.copy()
+      for j in i..<runs.length() {
+        let run = runs[j]
+        if run.face is Option::None && !run.code && !run.mono {
+          out[j] = text::Run::{ ..run, face: Some(face) }
+        }
+      }
+      return out
     }
-  })
+  }
+  runs
 }

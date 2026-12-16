@@ -129,7 +129,8 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
   let n = self.count
   let (whole, layer) = self.shown_whole()
   // (what each holds, by what it says holds it: an old view's boxes held by the tree's node they are drawn in too)
-  let kids : Array[Array[Int]] = collections::arr_makei(n, fn(_) { [] })
+  let kids : Array[Array[Int]] = Array::with_capacity(n)
+  for _ in 0..<n { kids.push([]) }
   for i in 0..<n {
     let p = self.nodes[i].parent
     if p >= 0 && p < n {
@@ -190,7 +191,13 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
         for li in 0..<count {
           let y = top + li.to_double() * lh
           // (one already there whose middle is within half a line of this one's: the same line)
-          let same = arr_any(lines, fn(l) { (l.0 + l.1 - (y + y + lh)).abs() / 2.0 < dmin(l.2, lh) / 2.0 })
+          let mut same = false
+          for l in lines {
+            if (l.0 + l.1 - (y + y + lh)).abs() / 2.0 < dmin(l.2, lh) / 2.0 {
+              same = true
+              break
+            }
+          }
           if !same {
             lines.push((y, y + lh, lh))
           }
@@ -273,9 +280,10 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
         let (gap_l, gap_r) = if x1 <= bn.x + height_slack { (x1, bn.x) } else { (bn.x + bn.fw, x0) }
         let top = dmin(y0, lines[0].0)
         let foot = dmax(y1, last.1)
-        let between = arr_any(kids[p], fn(c) {
+        let mut between = false
+        for c in kids[p] {
           if c == a || c == b || !worded[c] || !whole[c] || aside(c) || layer[c] != layer[p] {
-            return false
+            continue
           }
           // (the words it holds as they are seen: each as much of it as what cuts what holds it leaves, none laid over
           // the rest, moved off or of another layer)
@@ -298,7 +306,8 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
               vx1 <= gap_r + height_slack &&
               vy0 < foot &&
               vy1 > top {
-                return true
+                between = true
+                break
               }
             }
             let (kx0, ky0, kx1, ky1) = if nk.squeeze_cuts() {
@@ -313,8 +322,8 @@ fn Ctx::first_line_faults(self : Ctx) -> Array[String] {
               todo.push((ch, kx0, ky0, kx1, ky1))
             }
           }
-          false
-        })
+          if between { break }
+        }
         if between {
           continue
         }

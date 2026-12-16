@@ -1,0 +1,99 @@
+import "collections"
+import "text"
+import "view"
+
+test "face inheritance, motion and retained parts keep their order" {
+  let t = Tester::new(fn(_) { () })
+  let c = t.ctx()
+  debug_assert(face_add(5, "/fonts/face5.ttf"), "register face")
+  let fixed = [text::span("code", code=true), text::span("mono", mono=true)]
+  debug_assert(physical_equal(words_face_runs(fixed, 5), fixed), "no eligible run")
+  let runs = [fixed[0], text::plain("a"), text::Run::{ ..text::plain("b"), face: Some(6) }, text::plain("c")]
+  let set = words_face_runs(runs, 5)
+  debug_assert(set[0].face is None && set[1].face == Some(5) && set[2].face == Some(6) && set[3].face == Some(5), "only prose inherits")
+  debug_assert(runs[1].face is None, "source intact")
+  c.tick_add(true, 10.0, "same")
+  c.tick_add(false, 20.0, "same")
+  debug_assert(c.loop_at(0.0, [], loc="same") == 0.0, "zero length")
+  debug_assert(c.cycles.length() == 1 && c.cycles[0].0 == 10.0 && c.periodic.length() == 1, "first period per list")
+  let active = Mover::new()
+  c.moving(Mover::new(), Moving::new(fn(now, _) { now }))
+  c.moving(active, Moving::new(fn(now, _) { now + 1.0 }))
+  c.moving(Mover::new(), Moving::new(fn(_, _) { Double::from_bits(0x7ff0000000000000L) }))
+  debug_assert(c.motion_owed() && c.motion_unstarted && c.movers.length() == 2 && physical_equal(c.movers[0].who, active), "stable compaction")
+  c.movers.clear()
+  debug_assert(!c.motion_owed() && !c.motion_unstarted, "cleared")
+  let saved = nodes_run.kept_at
+  nodes_run.kept_at = [(0, -1), (1, 0), (2, -2)]
+  debug_assert(t.parts_kept() == 2, "negative parts only")
+  nodes_run.kept_at = saved
+  face_clear(5)
+  t.dispose()
+}
+
+test "pixel eviction skips holes and keeps the current frame and last read" {
+  pixels_reset()
+  let keys = ["old", "hole", "live", "new"]
+  for i, key in keys {
+    let k = PixelsKept::{ pixels: PixelsRead(1, 1, FixedArray::make(4, 0.to_byte())), src: "img", want: i, decode_failed: false, used: if i == 2 { 2 } else { 1 }, asked: i, bytes: 4 }
+    pixels_read.set(key, k)
+    if i != 1 { pixels_counted(k, 1) }
+  }
+  pixels_read.remove("hole")
+  let live = ["old", "live", "new"]
+  pixels_by_src.set("img", live)
+  pixels_budget.v = 0
+  pixels_trim("new", 2)
+  debug_assert(live.length() == 2 && live[0] == "live" && live[1] == "new" && pixels_bytes.v == 8, "stable survivors")
+  pixels_forget("img")
+  debug_assert(pixels_read.is_empty() && pixels_bytes.v == 0, "all accounted")
+  pixels_reset()
+}
+
+test "journal wrap, note threshold and selected paragraphs skip deleted slots" {
+  journal_reset()
+  for i in 0..<(journal_cap + 2) {
+    journal_put(Entry::Boundary(Seal::Idle, i.to_double()))
+  }
+  let entries = journal()
+  let oldest = match entries[0] { Entry::Boundary(_, ms) => ms, _ => -1.0 }
+  debug_assert(entries.length() == journal_cap && oldest == 2.0, "ring starts at oldest")
+  journal_notes.set("a", 2.0)
+  journal_notes.set("hole", 4.0)
+  journal_notes.set("below", 0.5)
+  journal_notes.set("b", 2.0)
+  journal_notes.set("floor", 1.0)
+  journal_notes.remove("hole")
+  let notes = journal_take_notes()
+  debug_assert(notes.length() == 3 && notes[0].0 == "a" && notes[1].0 == "b" && notes[2].0 == "floor", "ties and floor")
+  debug_assert(journal_take_notes().is_empty() && journal_places("a.pion:1 a.pion:1 b.pion:2") == " a.pion:1 b.pion:2", "drained and unique")
+  journal_reset()
+  picked.spans.clear()
+  for i in 0..<4 {
+    picked.spans.set(SelKey::Para(i), SelSpan::{ a: 0, b: if i == 2 { 0 } else { 1 }, text: "x", at: [4 - i], row_depth: -1, of: None, shape: None, runs: [] })
+  }
+  picked.spans.remove(SelKey::Para(1))
+  let ordered = collections::opt_unwrap(picked_in_order()).0
+  debug_assert(ordered.length() == 2 && ordered[0].0 == SelKey::Para(3) && ordered[1].0 == SelKey::Para(0), "page order without empty spans")
+  picked.spans.clear()
+  debug_assert(picked_in_order() is None, "no selection")
+}
+
+test "aligned sibling controls and stacked labels pass line and height checks" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(row : view::View) {
+      row.row(true)
+      for label in ["A", "B", "C"] {
+        row.box(fn(b : view::View) {
+          b.width(48.0).height(32.0).bg(0xFFFFFFFFL).words(label).on_press(fn() { () })
+        })
+      }
+    })
+    root.box(fn(b : view::View) { b.words("Next") })
+  }, w=240.0, h=120.0)
+  t.frame()
+  debug_assert(t.height_faults().is_empty(), "equal heights")
+  debug_assert(t.first_line_faults().is_empty(), "no detached mark")
+  debug_assert(t.line_start_faults().is_empty(), "aligned labels")
+  t.dispose()
+}

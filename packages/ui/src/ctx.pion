@@ -802,9 +802,11 @@ fn Ctx::let_go(self : Ctx) -> Unit {
   self.double_clicked = []
   self.press_chain = []
   self.lists.clear()
-  { let iter_1 = collections::ordered_map_iter_lazy(self.editors); while true { match (iter_1.next)() { Some((id, st)) => {
-    editor_gone(st, id)
-  }, None => break } } }
+  for i in 0..<self.editors.slot_len() {
+    if self.editors.slot_live(i) {
+      editor_gone(self.editors.slot_val(i), self.editors.slot_key(i))
+    }
+  }
   self.editors.clear()
   self.springs.clear()
   self.movers = []
@@ -2289,7 +2291,7 @@ fn hit_at(ids : Array[Int], rects : Array[Double], clips : Array[Double], x : Do
       x < rects[r + 2] &&
       y >= rects[r + 1] &&
       y < rects[r + 3] &&
-      collections::arr_iter(bars).any(fn(b) { b.thumb == ids[j] }) &&
+      is_bar_thumb(bars, ids[j]) &&
       in_round_clip(clips, j, x, y) &&
       (!hits || old_hit_open(j)) {
         return j
@@ -2302,6 +2304,16 @@ fn hit_at(ids : Array[Int], rects : Array[Double], clips : Array[Double], x : Do
   } else {
     k
   }
+}
+
+///|
+fn is_bar_thumb(bars : Array[BarAt], id : Int) -> Bool {
+  for b in bars {
+    if b.thumb == id {
+      return true
+    }
+  }
+  false
 }
 
 ///|

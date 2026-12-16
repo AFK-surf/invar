@@ -92,11 +92,13 @@ fn picked_shown_by(base : SelKey, v : view::View, scope_id : view::NodeId) -> Un
   picked_shown.set(base, (v.id(), v.lent(picked_ofs), scope_id))
   if picked_shown.length() > 512 {
     let gone : Array[SelKey] = []
-    picked_shown.each(fn(k, _) {
+    for i in 0..<picked_shown.slot_len() {
+      if !picked_shown.slot_live(i) { continue }
+      let k = picked_shown.slot_key(i)
       if !picked.spans.contains(k) {
         gone.push(k)
       }
-    })
+    }
     for k in gone {
       picked_shown.remove(k)
     }
@@ -137,12 +139,15 @@ fn picked_end_live(ends_in : view::NodeId, end : SelKey, within : view::NodeId) 
 /// the pointer let it go: dragged down, the last; dragged up, the first); None where none is.
 fn picked_in_order() -> Option[(Array[(SelKey, SelSpan)], SelKey)] {
   let spans : Array[(SelKey, SelSpan)] = []
-  picked.spans.each(fn(k, s) {
+  for i in 0..<picked.spans.slot_len() {
+    if !picked.spans.slot_live(i) { continue }
+    let s = picked.spans.slot_val(i)
     if s.a < s.b {
+      let k = picked.spans.slot_key(i)
       let at = refresh_at(k, s.at, s.row_depth)
       spans.push((k, SelSpan::{ ..s, at }))
     }
-  })
+  }
   guard !spans.is_empty() else { return Option::None }
   collections::arr_sort_by(spans, fn(p, q) { order_cmp(p.1.at, q.1.at) })
   let from = refresh_spot(picked.from)
@@ -450,9 +455,10 @@ pub fn picked_menu(v : view::View, items : (WordsPicked) -> Array[(String, () ->
 fn picked_menu_own() -> Array[(String, () -> Unit)] {
   guard picked.finger && picked_now_worked() is Some(p) && view_app.v is Some(tree) else { return [] }
   guard tree.view_of(p.ends_in) is Some(v) && v.lent(picked_menus) is Some(items) else { return [] }
-  let all = collections::arr_filter(signals::untracked(fn() { items(p) }), fn(i) { i.0 != "" && !i.0.contains("\n") })
-  if all.length() > hostapi::text_menu_own_most {
-    all.truncate(hostapi::text_menu_own_most)
+  let all : Array[(String, () -> Unit)] = []
+  for item in signals::untracked(fn() { items(p) }) {
+    if all.length() >= hostapi::text_menu_own_most { break }
+    if item.0 != "" && !item.0.contains("\n") { all.push(item) }
   }
   all
 }
