@@ -1735,6 +1735,7 @@ REACTIVE_SAFE_FRAMEWORK_HANDLE_PREFIXES = (
     "ui::WindowSlot[",
 )
 REACTIVE_SAFE_FRAMEWORK_HANDLE_EXACT = {
+    "nav::NavCore",
     "view::View",
     "view::Scroll",
     "view::Room",

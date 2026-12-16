@@ -27,13 +27,44 @@ pub fn nav_stack[T](
   edge_swipe_back~ : Bool = true,
   loc~ : String = "",
 ) -> view::View {
+  let core = controller.core
+  core.detach()
+  // Keep typed input actions on each view, independent of the shared animation host.
+  let pop_key = fn() { controller.pop() |> ignore }
+  let pop_swipe = fn(keep_leaving : Bool) {
+    let popped = controller.items.pop()
+    controller.leaving = if keep_leaving { popped } else { None }
+  }
+  core.clear_leaving = fn() { controller.leaving = None }
+  let stack = nav_stack_core(parent, core, fn(content, serial) {
+    match controller.find_entry(serial) {
+      Some(entry) => render_page(content, entry)
+      None => ()
+    }
+  }, pop_key, pop_swipe, edge_swipe_back, loc)
+  // A dead parent does not run the box builder or install its disposal hook.
+  if core.host_schedule.is_none() { core.detach() }
+  stack
+}
+
+fn nav_empty_box(_v : view::View) -> Unit {}
+
+fn nav_stack_core(
+  parent : view::View,
+  core : NavCore,
+  render_serial : (view::View, Int) -> Unit,
+  pop_key : () -> Unit,
+  pop_swipe : (Bool) -> Unit,
+  edge_swipe_back : Bool,
+  loc : String,
+) -> view::View {
   parent.box(fn(stack_v : view::View) {
-    let _ = stack_v
+    stack_v
     .fill(loc=loc)
     .clip(loc=loc)
-    .says(view::Live::Is(Some(view::said(view::Role::Region, label="Navigation"))), loc=loc)
+    .says(view::said(view::Role::Region, label="Navigation"), loc=loc)
     .on_key(fn(k : view::Key) -> Bool {
-      if !controller.can_pop() {
+      if !core.can_pop() {
         return false
       }
       let is_esc = k.code == ui::key_escape && k.mods == 0 && !ui::field_has_focus()
@@ -44,43 +75,44 @@ pub fn nav_stack[T](
       (k.mods & ui::mod_alt) != 0 &&
       (k.mods & (ui::mod_cmd | ui::mod_ctrl | ui::mod_shift_key)) == 0
       if is_esc || is_cmd_bracket || is_alt_left {
-        controller.pop()
+        pop_key()
+        true
       } else {
         false
       }
     })
-    controller.attach(stack_v)
-    let _ = stack_v.owns(fn() { controller.detach() })
+    core.attach(stack_v)
+    stack_v.owns(fn() { core.detach() })
 
     if edge_swipe_back {
-      let edge_w = controller.transition.edge_width
-      let drag_slop = controller.transition.drag_slop
-      let _ = stack_v.claims(
+      let edge_w = core.transition.edge_width
+      let drag_slop = core.transition.drag_slop
+      stack_v.claims(
         fn(dx : Double, dy : Double) -> Bool {
-          controller.can_swipe_back() && claims_horizontal_swipe(dx, dy, slop=drag_slop)
+          core.can_swipe_back() && claims_horizontal_swipe(dx, dy, slop=drag_slop)
         },
         from=fn(x : Double, _y : Double) -> Bool {
-          if controller.can_swipe_back() && is_edge_zone(x, edge_width=edge_w) {
-            controller.drag_origin_x = x
+          if core.can_swipe_back() && is_edge_zone(x, edge_width=edge_w) {
+            core.drag_origin_x = x
             true
           } else {
             false
           }
         },
       )
-      let _ = stack_v.on_drag(fn(d : view::Drag) {
+      stack_v.on_drag(fn(d : view::Drag) {
         match d.kind {
-          view::DragIs::Down => controller.begin_swipe(d.x, d.w, d.at)
-          view::DragIs::Moved => controller.update_swipe(d.x, d.w, d.at)
-          view::DragIs::Up => controller.end_swipe(d.x, d.w, d.vx(), false, d.at)
-          view::DragIs::Off => controller.end_swipe(d.x, d.w, 0.0, true, d.at)
+          view::DragIs::Down => core.begin_swipe(d.x, d.w, d.at)
+          view::DragIs::Moved => core.update_swipe(d.x, d.w, d.at)
+          view::DragIs::Up => core.end_swipe(d.x, d.w, d.vx(), false, d.at, pop_swipe)
+          view::DragIs::Off => core.end_swipe(d.x, d.w, 0.0, true, d.at, pop_swipe)
         }
       })
     }
 
     let heads_fade = ui::host_moves_heads()
     stack_v.each(
-      fn() -> Array[Int] { controller.visible_serials() },
+      fn() -> Array[Int] { core.visible_serials() },
       fn(serial : Int) -> Int { serial },
       fn(slot : view::View, serial_sig : signals::Signal[Int]) {
         let serial = serial_sig.untracked()
@@ -88,64 +120,51 @@ pub fn nav_stack[T](
         // page as groups of their own, the page under them: the host draws a push's frames alone; else they are the
         // page's, faded by their looks)
         let page_box = if heads_fade {
-          let _ = slot.over(view::Live::Is(true), loc=loc).presses(view::Live::By(fn() { controller.page_takes_presses(serial) }))
-          let mut inner : Option[view::View] = None
-          let _ = slot.box(fn(b : view::View) { inner = Some(b) })
-          match inner {
-            Some(b) => b
-            None => slot
-          }
+          slot.over(true, loc=loc).presses(view::Live::By(fn() { core.page_takes_presses(serial) }))
+          slot.box(nav_empty_box)
         } else {
           slot
         }
-        let _ = page_box
-        .over(view::Live::Is(true), loc=loc)
+        page_box
+        .over(true, loc=loc)
         .clip(loc=loc)
-        .presses(view::Live::By(fn() { controller.page_takes_presses(serial) }))
-        .hides(view::Live::By(fn() { controller.is_offstage(serial) }))
-        .alpha(view::Live::By(fn() { if controller.is_offstage(serial) { 0.0 } else { 1.0 } }))
+        .presses(view::Live::By(fn() { core.page_takes_presses(serial) }))
+        .hides(view::Live::By(fn() { core.is_offstage(serial) }))
+        .alpha(view::Live::By(fn() { if core.is_offstage(serial) { 0.0 } else { 1.0 } }))
         // (slid as a column is scrolled, by its offset alone: nothing laid out or painted again on the way, drawn by what
         // hosts the tree moved as one where it keeps groups; its width told from here on, read as it is drawn, where
         // asking first there would find none yet)
-        let _ = signals::untracked(fn() { page_box.laid_size_told() })
+        signals::untracked(fn() { page_box.laid_size_told() })
         let page_w = fn() {
           match page_box.laid_size_told() {
             Some((w, _)) => w
             None => 0.0
           }
         }
-        let _ = page_box.slides(
-          fn(t : Double) {
-            let w = page_w()
-            // (where it goes by a path a host works out alone, by that path itself: the host's frames and the app's the
-            // same to the bit)
-            match controller.page_path(serial, w) {
-              Some(p) => ui::head_path_at(p, t)
-              None => w * controller.page_shift_at(serial, t)
-            }
-          },
-          // (kept off the stage, it stays where it is: no end to wait for)
-          fn() { if controller.is_offstage(serial) { -1.0 } else { controller.motion_ends_at() } },
-          sliding=fn() { controller.page_slides(serial) },
-          path=fn() { controller.page_path(serial, page_w()) },
-        )
-        match controller.find_entry(serial) {
-          Some(entry) => {
-            let _ = page_box.box(fn(content : view::View) {
-              let _ = content.fill(loc=loc)
-              render_page(content, entry)
-            })
+        // The page and both independently composited overlays share the same slide.
+        let path = fn() { core.page_path(serial, page_w()) }
+        let by = fn(t : Double) {
+          let w = page_w()
+          match core.page_path(serial, w) {
+            Some(p) => ui::head_path_at(p, t)
+            None => w * core.page_shift_at(serial, t)
           }
-          None => ()
         }
+        let till = fn() { if core.is_offstage(serial) { -1.0 } else { core.motion_ends_at() } }
+        let sliding = fn() { core.page_slides(serial) }
+        page_box.slides(by, till, sliding=sliding, path=path)
+        page_box.box(fn(content : view::View) {
+          content.fill(loc=loc)
+          render_serial(content, serial)
+        })
         if !heads_fade {
-          nav_scrim_and_edge(page_box, controller, serial, loc)
+          nav_scrim_and_edge(page_box, core, serial, loc)
         } else {
-          nav_scrim_and_edge_apart(slot, controller, serial, page_w, loc)
+          nav_scrim_and_edge_apart(slot, core, serial, by, till, sliding, path, loc)
         }
       },
       at_once=true,
-      keeps=fn() -> Array[Int] { controller.parked_serials() },
+      keeps=fn() -> Array[Int] { core.parked_serials() },
       loc=loc,
     )
   })
@@ -153,81 +172,78 @@ pub fn nav_stack[T](
 
 /// The scrim over page `serial` while it is covered and the hairline on its leading edge while it moves, in the page
 /// (`page_box`), faded by their looks (View::visual_look).
-fn nav_scrim_and_edge[T](page_box : view::View, controller : NavController[T], serial : Int, loc : String) -> Unit {
+fn nav_scrim_and_edge(page_box : view::View, core : NavCore, serial : Int, loc : String) -> Unit {
   // Background scrim overlay (visible only while this page is covered during a transition).
-  let _ = page_box.box(fn(scrim_v : view::View) {
-    let _ = scrim_v
-    .over(view::Live::Is(true), loc=loc)
-    .presses(view::Live::Is(false))
+  page_box.box(fn(scrim_v : view::View) {
+    scrim_v
+    .over(true, loc=loc)
+    .presses(false)
     .ground(
-      view::Live::By(fn() { if controller.is_background(serial) { scrim_ink(controller.transition.scrim_max) } else { 0L } }),
+      view::Live::By(fn() { if core.is_background(serial) { scrim_ink(core.transition.scrim_max) } else { 0L } }),
       loc=loc,
     )
-    .visual_look(alpha_only=true, fn(t : Double) { controller.scrim_look_at(serial, t) })
+    .visual_look(alpha_only=true, fn(t : Double) { core.scrim_look_at(serial, t) }) |> ignore
   })
   // Foreground leading-edge 1pt hairline separation while sliding.
-  if controller.transition.edge_shadow {
-    let _ = page_box.box(fn(edge_v : view::View) {
-      let _ = edge_v
-      .over(view::Live::Is(true), edges=(Some(0.0), Some(0.0), None, Some(0.0)), loc=loc)
-      .width(view::Live::Is(Some(1.0)), loc=loc)
-      .presses(view::Live::Is(false))
+  if core.transition.edge_shadow {
+    page_box.box(fn(edge_v : view::View) {
+      edge_v
+      .over(true, edges=(Some(0.0), Some(0.0), None, Some(0.0)), loc=loc)
+      .width(1.0, loc=loc)
+      .presses(false)
       .ground(
-        view::Live::By(fn() { if controller.is_foreground_moving(serial) { edge_hairline_ink(0.0) } else { 0L } }),
+        view::Live::By(fn() { if core.is_foreground_moving(serial) { edge_hairline_ink(0.0) } else { 0L } }),
         loc=loc,
       )
-      .visual_look(alpha_only=true, fn(t : Double) { controller.edge_look_at(serial, t) })
-    })
+      .visual_look(alpha_only=true, fn(t : Double) { core.edge_look_at(serial, t) }) |> ignore
+    }) |> ignore
   }
 }
 
 /// The scrim and the edge's hairline of page `serial` beside it in its slot (`slot`), each a group of its own slid as
 /// the page is (its path) and faded as one by its header (View::slides' `alpha`, its path): what the host draws alone
 /// where it moves and fades headers by paths (ui::host_moves_heads). The scrim's group holds the scrim alone.
-fn nav_scrim_and_edge_apart[T](
+fn nav_scrim_and_edge_apart(
   slot : view::View,
-  controller : NavController[T],
+  core : NavCore,
   serial : Int,
-  page_w : () -> Double,
+  by : (Double) -> Double,
+  till : () -> Double,
+  sliding : () -> Bool,
+  path : () -> Option[view::HeadPath],
   loc : String,
 ) -> Unit {
   let slide = fn(v : view::View, edge : Bool) {
-    let _ = v.slides(
-      fn(t : Double) {
-        let w = page_w()
-        match controller.page_path(serial, w) {
-          Some(p) => ui::head_path_at(p, t)
-          None => w * controller.page_shift_at(serial, t)
-        }
-      },
-      fn() { if controller.is_offstage(serial) { -1.0 } else { controller.motion_ends_at() } },
-      sliding=fn() { controller.page_slides(serial) },
-      path=fn() { controller.page_path(serial, page_w()) },
-      alpha=fn(t : Double) { controller.fade_at(serial, edge, t) },
-      alpha_path=fn() { controller.fade_path(serial, edge) },
-    )
+    v.slides(
+      by,
+      till,
+      sliding=sliding,
+      path=path,
+      alpha=fn(t : Double) { core.fade_at(serial, edge, t) },
+      alpha_path=fn() { core.fade_path(serial, edge) },
+    ) |> ignore
   }
-  let _ = slot.box(fn(scrim_v : view::View) {
-    let _ = scrim_v
-    .over(view::Live::Is(true), loc=loc)
-    .presses(view::Live::Is(false))
+  slot.box(fn(scrim_v : view::View) {
+    scrim_v
+    .over(true, loc=loc)
+    .presses(false)
     .ground(
-      view::Live::By(fn() { if controller.is_background(serial) { scrim_ink(controller.transition.scrim_max) } else { 0L } }),
+      view::Live::By(fn() { if core.is_background(serial) { scrim_ink(core.transition.scrim_max) } else { 0L } }),
       loc=loc,
     )
     slide(scrim_v, false)
   })
-  if controller.transition.edge_shadow {
-    let _ = slot.box(fn(edge_v : view::View) {
-      let _ = edge_v
-      .over(view::Live::Is(true), edges=(Some(0.0), Some(0.0), None, Some(0.0)), loc=loc)
-      .width(view::Live::Is(Some(1.0)), loc=loc)
-      .presses(view::Live::Is(false))
+  if core.transition.edge_shadow {
+    slot.box(fn(edge_v : view::View) {
+      edge_v
+      .over(true, edges=(Some(0.0), Some(0.0), None, Some(0.0)), loc=loc)
+      .width(1.0, loc=loc)
+      .presses(false)
       .ground(
-        view::Live::By(fn() { if controller.is_foreground_moving(serial) { edge_hairline_ink(0.0) } else { 0L } }),
+        view::Live::By(fn() { if core.is_foreground_moving(serial) { edge_hairline_ink(0.0) } else { 0L } }),
         loc=loc,
       )
       slide(edge_v, true)
-    })
+    }) |> ignore
   }
 }

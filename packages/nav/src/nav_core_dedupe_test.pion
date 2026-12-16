@@ -1,0 +1,181 @@
+import "signals"
+import "ui"
+import "view"
+
+enum LibraryRoute {
+  Shelf
+  Book
+}
+
+enum AccountRoute {
+  Profile
+  Settings
+}
+
+test "typed stacks keep independent routes through replace, pop and a return to root" {
+  let count = NavController::new("root", 0)
+  let text = NavController::new("root", "home")
+  let library = NavController::new("root", LibraryRoute::Shelf)
+  let account = NavController::new("root", AccountRoute::Profile)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    nav_stack(root, count, fn(v : view::View, e : NavEntry[Int]) { v.words(e.key, look=view::words_plain) |> ignore })
+    nav_stack(root, text, fn(v : view::View, e : NavEntry[String]) { v.words(e.route, look=view::words_plain) |> ignore })
+    nav_stack(root, library, fn(v : view::View, e : NavEntry[LibraryRoute]) { v.words(e.key, look=view::words_plain) |> ignore })
+    nav_stack(root, account, fn(v : view::View, e : NavEntry[AccountRoute]) { v.words(e.key, look=view::words_plain) |> ignore })
+  })
+  count.push("same", 1)
+  text.push("same", "first")
+  library.push("same", LibraryRoute::Book)
+  account.push("same", AccountRoute::Settings)
+  t.run_shown(1200.0)
+  count.replace("same", 2)
+  text.replace("same", "second")
+  library.pop()
+  account.pop_to_root()
+  t.run_shown(1200.0)
+  debug_assert(count.entries()[1].route == 2 && text.entries()[1].route == "second", "typed replacements")
+  debug_assert(library.depth() == 1 && account.depth() == 1, "both enum roots")
+  debug_assert(library.leaving.is_none() && account.leaving.is_none(), "typed pages released")
+  t.dispose()
+  debug_assert(count.pop() && !count.pop(), "detached pop stops at root")
+  text.pop_to_root()
+  debug_assert(text.depth() == 1 && text.leaving.is_none(), "no detached animation")
+}
+
+test "serials, parked pages and outgoing routes follow edge gestures and keyboard pops" {
+  ui::set_reduced_motion(Some(false))
+  for heads in [false, true] {
+    ui::set_self_drive(if heads { None } else { Some(false) })
+    let ctrl = NavController::new("root", 0)
+    let core = ctrl.core
+    let t = ui::Tester::tree(fn(root : view::View) {
+      debug_assert(ui::host_moves_heads() == heads, "requested fade path")
+      nav_stack(root, ctrl, fn(v : view::View, e : NavEntry[Int]) {
+        v.words(e.key, look=view::words_plain) |> ignore
+      }) |> ignore
+    }, w=400.0, h=600.0)
+    ctrl.push("middle", 1)
+    t.run_shown(1200.0)
+    ctrl.push("top", 2)
+    t.run_shown(1200.0)
+    let middle = ctrl.items[1].serial
+    let top = ctrl.items[2].serial
+    debug_assert(core.parked_serials().length() == 1 && core.parked_serials()[0] == ctrl.items[0].serial, "root parked")
+    debug_assert(core.is_offstage(middle), "middle laid out offstage")
+    t.press_at(10.0, 200.0)
+    t.frame(ms=30.0)
+    t.move_to(50.0, 200.0)
+    t.frame(ms=100.0)
+    t.release(50.0, 200.0)
+    debug_assert(ctrl.mode() == NavMode::Cancelling, "slow short drag bounces")
+    t.run_shown(1200.0)
+    debug_assert(ctrl.depth() == 3 && ctrl.items[2].serial == top, "unchanged after cancellation")
+    t.drag(10.0, 200.0, 230.0, 200.0, steps=3)
+    debug_assert(ctrl.depth() == 2 && ctrl.items.length() == 2 && core.serials[1] == middle, "both stacks popped")
+    debug_assert(core.leaving_serial == top && ctrl.find_entry(top).is_some(), "leaving still renderable")
+    t.frame(ms=64.0)
+    ctrl.push("next", 3)
+    debug_assert(ctrl.leaving.is_none() && ctrl.find_entry(top).is_none(), "interrupted pop released")
+    t.run_shown(1200.0)
+    t.key(ui::key_escape)
+    t.run_shown(1200.0)
+    debug_assert(ctrl.depth() == 2 && ctrl.leaving.is_none(), "escape settled")
+    t.key(ui::key_of_char('['), mods=ui::mod_cmd)
+    t.run_shown(1200.0)
+    debug_assert(ctrl.depth() == 1 && ctrl.leaving.is_none(), "command bracket settled")
+    ctrl.push("last", 4)
+    t.run_shown(1200.0)
+    t.key(ui::key_code_left, mods=ui::mod_alt)
+    debug_assert(ctrl.depth() == 1 && ctrl.leaving.is_some(), "alt left popped")
+    t.dispose()
+    debug_assert(ctrl.leaving.is_none() && core.leaving_serial == -1 && core.host_schedule.is_none(), "detach releases both")
+  }
+  ui::set_self_drive(None)
+}
+
+fn nav_route_label(v : view::View, entry : NavEntry[Int]) -> Unit {
+  v.words(entry.key, look=view::words_plain) |> ignore
+}
+
+fn nav_surviving_stack(swipe : Bool) -> Unit {
+  ui::set_reduced_motion(Some(false))
+  let ctrl = NavController::new("Root", 0)
+  let second = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    nav_stack(root, ctrl, nav_route_label)
+    root.show(fn() { second.get() }, fn(v : view::View) {
+      nav_stack(v, ctrl, nav_route_label) |> ignore
+    })
+  }, w=400.0, h=600.0)
+  ctrl.push("Detail", 1)
+  t.run_shown(1200.0)
+  second.set(false)
+  t.run_shown(200.0)
+  if swipe {
+    t.drag(10.0, 200.0, 330.0, 200.0, steps=3)
+  } else {
+    t.key(ui::key_escape)
+  }
+  t.run_shown(1200.0)
+  debug_assert(ctrl.depth() == 1 && ctrl.items.length() == 1 && ctrl.entries().length() == 1, "both stacks returned to root")
+  debug_assert(ctrl.leaving.is_none() && ctrl.core.leaving_serial == -1, "no retained outgoing route")
+  debug_assert(ctrl.items[0].serial == ctrl.core.serials[0] && has_word(t, "Root"), "same root on screen")
+  t.dispose()
+}
+
+test "shared navigation keeps the typed stack aligned on escape after another mount closes" {
+  nav_surviving_stack(false)
+}
+
+test "shared navigation keeps the typed stack aligned on swipe after another mount closes" {
+  nav_surviving_stack(true)
+}
+
+test "navigation remount during pop reveals the settled top" {
+  ui::set_reduced_motion(Some(false))
+  let ctrl = NavController::new("Root", 0)
+  let mounted = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.show(fn() { mounted.get() }, fn(v : view::View) {
+      nav_stack(v, ctrl, nav_route_label) |> ignore
+    })
+  }, w=400.0, h=600.0)
+  ctrl.push("Middle", 1)
+  t.run_shown(1200.0)
+  ctrl.push("Top", 2)
+  t.run_shown(1200.0)
+  ctrl.pop()
+  t.frame(ms=64.0)
+  debug_assert(ctrl.leaving.is_some(), "pop in progress")
+  mounted.set(false)
+  t.run_shown(100.0)
+  mounted.set(true)
+  t.run_shown(1200.0)
+  debug_assert(ctrl.mode() == NavMode::Idle && ctrl.leaving.is_none(), "remount at rest")
+  debug_assert(ctrl.depth() == 2 && ctrl.entries()[1].route == 1, "middle route is current")
+  debug_assert(find_word_x(t, "Middle").unwrap_or(-999.0).abs() < 1.0 && !has_word(t, "Top"), "revealed page centered")
+  t.dispose()
+}
+
+test "reduced motion never publishes an outgoing route to entries observers" {
+  ui::set_reduced_motion(Some(true))
+  let ctrl = NavController::new("Root", 0)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    nav_stack(root, ctrl, nav_route_label) |> ignore
+  })
+  ctrl.push("Detail", 1)
+  let clean : Array[Bool] = []
+  let stop = signals::effect(fn() {
+    if ctrl.depth() == 1 {
+      clean.push(ctrl.leaving.is_none() && ctrl.core.leaving_serial == -1)
+    }
+  })
+  ctrl.pop()
+  ctrl.push("Middle", 2)
+  ctrl.push("Top", 3)
+  ctrl.pop_to_root()
+  stop()
+  t.dispose()
+  ui::set_reduced_motion(None)
+  debug_assert(clean.length() == 2 && clean[0] && clean[1], "both pops published only the root")
+}
