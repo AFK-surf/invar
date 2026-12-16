@@ -15,7 +15,50 @@
 #define MB_RENDER_TEST_HOOKS 1
 #import "apple_render.m"
 #pragma clang diagnostic pop
+// Instrument only the layer factories and explicit transactions in the header under test.
+static int added, inserted, removed, transactions;
+static BOOL removedWithActions;
+@interface SpinTestLayer : CALayer
+@end
+@implementation SpinTestLayer
+- (void)addSublayer:(CALayer *)layer {
+  added++;
+  [super addSublayer:layer];
+}
+- (void)insertSublayer:(CALayer *)layer atIndex:(unsigned)index {
+  inserted++;
+  [super insertSublayer:layer atIndex:index];
+}
+- (void)removeFromSuperlayer {
+  removed++;
+  if (![CATransaction disableActions]) removedWithActions = YES;
+  [super removeFromSuperlayer];
+}
+@end
+
+@interface CALayer (SpinTestFactory)
++ (CALayer *)spinTestLayer;
+@end
+@implementation CALayer (SpinTestFactory)
++ (CALayer *)spinTestLayer { return [SpinTestLayer layer]; }
+@end
+
+@interface SpinTestTransaction : NSObject
++ (void)begin;
++ (void)setDisableActions:(BOOL)disable;
++ (void)commit;
+@end
+@implementation SpinTestTransaction
++ (void)begin { transactions++; [CATransaction begin]; }
++ (void)setDisableActions:(BOOL)disable { [CATransaction setDisableActions:disable]; }
++ (void)commit { [CATransaction commit]; }
+@end
+
+#define layer spinTestLayer
+#define CATransaction SpinTestTransaction
 #import "apple_spin.h"
+#undef CATransaction
+#undef layer
 
 // The test's decoded pictures, by id (1..7): nil, not decoded (yet).
 static id<MTLTexture> test_images[8];
@@ -192,6 +235,97 @@ static void turns_on_screen(id<MTLDevice> d, int flipped, const float *inst, int
   CHECK(view.sublayers.count == 0);
 }
 
+static void reset_counts(void) {
+  added = inserted = removed = transactions = 0;
+  removedWithActions = NO;
+}
+
+static void layer_order(const float *inst) {
+  CALayer *host = [CALayer layer];
+  host.bounds = CGRectMake(0, 0, 100, 100);
+  MBSpinSet *set = mb_spin_set(10, host);
+  double geo[12] = {0, 0, 20, 20, 10, 10, 0, 0, 100, 100, 800, 2};
+  NSMutableArray<CALayer *> *clips = [NSMutableArray new];
+  CAAnimation *animations[6];
+  double start[6];
+  mb_spin_begin(set);
+  for (int i = 0; i < 6; i++) {
+    CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL));
+    MBSpinMark *mark = set.marks[@(i)];
+    [clips addObject:mark.clip];
+    animations[i] = [mark.turn animationForKey:MB_SPIN_ANIM_KEY];
+    CHECK([animations[i] isKindOfClass:[CABasicAnimation class]]);
+    start[i] = animations[i].beginTime;
+  }
+  mb_spin_end(set);
+  reset_counts();
+  for (int frame = 0; frame < 12; frame++) {
+    mb_spin_begin(set);
+    for (int i = 0; i < 6; i++) {
+      CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL));
+      CAAnimation *a = [set.marks[@(i)].turn animationForKey:MB_SPIN_ANIM_KEY];
+      CHECK(a == animations[i] && a.beginTime == start[i]);
+    }
+    mb_spin_end(set);
+    CHECK([set.root.sublayers isEqualToArray:clips]);
+  }
+  CHECK(added == 0 && inserted == 0 && removed == 0 && transactions == 0);
+
+  // The front of the declaration list disappears. Only its own clip is detached.
+  reset_counts();
+  mb_spin_begin(set);
+  for (int i = 1; i < 6; i++) CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL));
+  mb_spin_end(set);
+  CHECK(!clips[0].superlayer && !set.marks[@0]);
+  CHECK([set.root.sublayers isEqualToArray:[clips subarrayWithRange:NSMakeRange(1, 5)]]);
+  CHECK(removed == 1 && !removedWithActions && added == 0 && inserted == 0 && transactions == 1);
+
+  // A second declaration moves key 1 behind the rest in declaration order and changes its pivot.
+  mb_spin_begin(set);
+  for (int i = 1; i < 6; i++) CHECK(mb_spin_put(set, i, 12345, geo, 1, inst, 1, NULL));
+  reset_counts();
+  geo[4] += 0.25;
+  CHECK(mb_spin_put(set, 1, 12345, geo, 1, inst, 1, NULL));
+  CHECK(set.marks[@1].turn.position.x == geo[4] && set.marks[@1].turn.anchorPoint.x == geo[4] / geo[2]);
+  CHECK([set.marks[@1].turn animationForKey:MB_SPIN_ANIM_KEY] == animations[1]);
+  CHECK(transactions == 1 && added == 0 && inserted == 0 && removed == 0);
+  mb_spin_end(set);
+  CHECK(([set.root.sublayers isEqualToArray:@[clips[2], clips[3], clips[4], clips[5], clips[1]]]));
+  CHECK(inserted == 1 && added == 0 && removed == 0 && transactions == 2);
+
+  // Two surviving marks swap while a newly declared clip goes between them.
+  mb_spin_begin(set);
+  for (NSNumber *key in @[@1, @6, @2]) CHECK(mb_spin_put(set, key.intValue, 12345, geo, 1, inst, 1, NULL));
+  mb_spin_end(set);
+  CHECK(([set.root.sublayers isEqualToArray:@[clips[1], set.marks[@6].clip, clips[2]]]));
+  mb_spin_begin(set);
+  CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL));
+  CHECK(mb_spin_put(set, 1, 12345, geo, 1, inst, 1, NULL));
+  mb_spin_end(set);
+  CHECK(([set.root.sublayers isEqualToArray:@[clips[2], clips[1]]]));
+
+  reset_counts();
+  mb_spin_begin(set);
+  CHECK(mb_spin_put(set, 1, 12345, geo, 1, inst, 1, NULL));
+  CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL));
+  CHECK(transactions == 0 && added == 0 && inserted == 0 && removed == 0);
+  mb_spin_end(set);
+  CHECK(([set.root.sublayers isEqualToArray:@[clips[1], clips[2]]]));
+  CHECK(transactions == 1 && inserted == 1 && added == 0 && removed == 0);
+
+  // A later declaration cannot be drawn. Its earlier handoff is revoked immediately.
+  mb_spin_begin(set);
+  CHECK(mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL));
+  geo[2] = MB_SPIN_MOST_PX;
+  reset_counts();
+  CHECK(!mb_spin_put(set, 2, 12345, geo, 1, inst, 1, NULL));
+  CHECK(!clips[2].superlayer && !set.marks[@2] && set.order.count == 0);
+  CHECK(removed == 1 && !removedWithActions && transactions == 1);
+  mb_spin_end(set);
+  CHECK(set.root.sublayers.count == 0);
+  mb_spin_drop(10);
+}
+
 int main(void) {
   @autoreleasepool {
     id<MTLDevice> d = MTLCreateSystemDefaultDevice();
@@ -207,6 +341,7 @@ int main(void) {
     // The renderer draws the picture: the marker red, premultiplied, all else clear.
     float inst[MB_INST];
     marker(inst);
+    layer_order(inst);
     uint8_t bgra[40 * 40 * 4];
     memset(bgra, 0x55, sizeof bgra);
     CHECK(mb_render_spin_pixels(inst, 1, 40, 40, 2.0, bgra) == 1);
@@ -421,7 +556,7 @@ int main(void) {
       CHECK(mb_render_spin_pixels(pm, 1, 40, 40, 2.0, bgra) == 0);
       // (neither the mark showing it, its key and hash as they were, nor another finding its picture kept)
       CHECK(mb_spin_put(ps, 2, 0x4402, pb, 1, pm, 1, srgb) == 0);
-      CHECK(ps.marks[@2] == nil);
+      CHECK(ps.marks[@2] == nil && ps.order.count == 1 && ps.order.firstObject == ps.marks[@1].clip);
       CHECK(mb_spin_put(ps, 3, 0x4402, pb, 1, pm, 1, srgb) == 0);
       CHECK(ps.marks[@3] == nil && mb_spin_drawn == drawn + 2);
       picture_mark(pm, 2, 2, 2, 16, 16, 0, 0, 1, 1);

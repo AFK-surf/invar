@@ -49,7 +49,7 @@ int32_t mb_render_spin_ready(const float *inst, int32_t count);
 @interface MBSpinSet : NSObject
 @property(nonatomic, strong) CALayer *root;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, MBSpinMark *> *marks;
-@property(nonatomic, strong) NSMutableSet<NSNumber *> *said;
+@property(nonatomic, strong) NSMutableOrderedSet<CALayer *> *order; // clips declared this frame, back to front
 @end
 @implementation MBSpinSet
 @end
@@ -150,7 +150,7 @@ static MBSpinSet *mb_spin_set(int wid, CALayer *parent) {
   if (set || !parent) return set;
   set = [MBSpinSet new];
   set.marks = [NSMutableDictionary new];
-  set.said = [NSMutableSet new];
+  set.order = [NSMutableOrderedSet new];
   CALayer *root = [CALayer layer];
   root.anchorPoint = CGPointZero;
   root.masksToBounds = NO;
@@ -186,31 +186,37 @@ static void mb_spin_animate(CALayer *l, double period_ms, int clockwise) {
 
 // The frame's marks begin to be said.
 static void mb_spin_begin(MBSpinSet *set) {
-  if (set) [set.said removeAllObjects];
+  [set.order removeAllObjects];
+}
+
+// The app will draw this key instead, even if it was already handed over earlier this frame.
+static int mb_spin_fallback(MBSpinSet *set, NSNumber *key) {
+  MBSpinMark *m = set.marks[key];
+  if (m) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [m.clip removeFromSuperlayer];
+    [CATransaction commit];
+    [set.order removeObject:m.clip];
+    [set.marks removeObjectForKey:key];
+  }
+  return 0;
 }
 
 // Mark `key` shown this frame (geo: x y w h of its picture, px py its pivot, cx0 cy0 cx1 cy1 its clip, all in the
 // window's points; period ms; scale), its picture of `count` instances: whether it is (else the app draws it).
 static int mb_spin_put(MBSpinSet *set, int32_t key, int64_t hash, const double *geo, int clockwise, const float *inst,
                        int32_t count, CGColorSpaceRef cs) {
-  if (!set || !geo || !inst || count <= 0) return 0;
+  NSNumber *k = @(key);
+  if (!geo || !inst || count <= 0 || !set) return mb_spin_fallback(set, k);
   double x = geo[0], y = geo[1], w = geo[2], h = geo[3], px = geo[4], py = geo[5];
   double cx0 = geo[6], cy0 = geo[7], cx1 = geo[8], cy1 = geo[9], period = geo[10], scale = geo[11];
-  if (!(w > 0) || !(h > 0) || !(period > 0) || !(scale > 0) || !(cx1 > cx0) || !(cy1 > cy0)) return 0;
+  if (!(w > 0) || !(h > 0) || !(period > 0) || !(scale > 0) || !(cx1 > cx0) || !(cy1 > cy0))
+    return mb_spin_fallback(set, k);
   int32_t pw = (int32_t)lround(w * scale), ph = (int32_t)lround(h * scale);
-  NSNumber *k = @(key);
   MBSpinMark *m = set.marks[k];
   // (a picture's texture let go of, or not decoded: neither the mark showing it nor a picture kept of it shown again)
-  if (!mb_render_spin_ready(inst, count)) {
-    if (m) {
-      [CATransaction begin];
-      [CATransaction setDisableActions:YES];
-      [m.clip removeFromSuperlayer];
-      [CATransaction commit];
-      [set.marks removeObjectForKey:k];
-    }
-    return 0;
-  }
+  if (!mb_render_spin_ready(inst, count)) return mb_spin_fallback(set, k);
   CGImageRef img = NULL;
   uint64_t epoch = mb_spin_epoch_of(inst, count);
   // (drawn anew where what it draws, the atlases it read, or the colour space of the screen it is on changed)
@@ -218,26 +224,40 @@ static int mb_spin_put(MBSpinSet *set, int32_t key, int64_t hash, const double *
   int recolour = cs && shown && !CFEqual(CGImageGetColorSpace(shown), cs);
   if (!m || m.drawn != hash || m.epoch != epoch || m.pw != pw || m.ph != ph || recolour) {
     img = mb_spin_picture(hash, epoch, pw, ph, scale, inst, count, cs);
-    if (!img) {
-      // (one it cannot draw anew is the app's to draw: not shown here over it)
-      if (m) {
-        [m.clip removeFromSuperlayer];
-        [set.marks removeObjectForKey:k];
-      }
-      return 0;
-    }
+    if (!img) return mb_spin_fallback(set, k);
   }
-  [CATransaction begin];
-  [CATransaction setDisableActions:YES];
-  // (the view's whole: what a flip is about)
-  CGRect whole = set.root.superlayer ? set.root.superlayer.bounds : CGRectZero;
-  if (!CGRectEqualToRect(set.root.frame, whole)) set.root.frame = whole;
-  if (!m) {
+  BOOL fresh = !m;
+  if (fresh) {
     m = [MBSpinMark new];
     m.clip = [CALayer layer];
+    m.turn = [CALayer layer];
+  }
+  if ([set.order containsObject:m.clip]) [set.order removeObject:m.clip];
+  [set.order addObject:m.clip];
+
+  CGRect whole = set.root.superlayer ? set.root.superlayer.bounds : CGRectZero;
+  CGRect clipBounds = CGRectMake(0, 0, cx1 - cx0, cy1 - cy0);
+  CGPoint clipPosition = CGPointMake(cx0, cy0);
+  CGRect turnBounds = CGRectMake(0, 0, w, h);
+  CGPoint anchor = CGPointMake((px - x) / w, (py - y) / h);
+  CGPoint turnPosition = CGPointMake(px - cx0, py - cy0);
+  BOOL rootChanged = !CGRectEqualToRect(set.root.frame, whole);
+  BOOL scaleChanged = m.turn.contentsScale != scale;
+  BOOL clipResized = !CGRectEqualToRect(m.clip.bounds, clipBounds);
+  BOOL clipMoved = !CGPointEqualToPoint(m.clip.position, clipPosition);
+  BOOL turnResized = !CGRectEqualToRect(m.turn.bounds, turnBounds);
+  BOOL pivotChanged = !CGPointEqualToPoint(m.turn.anchorPoint, anchor);
+  BOOL turnMoved = !CGPointEqualToPoint(m.turn.position, turnPosition);
+  BOOL needsAnim = ![m.turn animationForKey:MB_SPIN_ANIM_KEY] || m.period != period || m.clockwise != (clockwise != 0);
+  if (!fresh && !img && !rootChanged && !scaleChanged && !clipResized && !clipMoved && !turnResized &&
+      !pivotChanged && !turnMoved && !needsAnim) return 1;
+
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  if (rootChanged) set.root.frame = whole;
+  if (fresh) {
     m.clip.masksToBounds = YES;
     m.clip.anchorPoint = CGPointZero;
-    m.turn = [CALayer layer];
     m.turn.contentsGravity = kCAGravityResize;
     [m.clip addSublayer:m.turn];
     [set.root addSublayer:m.clip];
@@ -251,39 +271,48 @@ static int mb_spin_put(MBSpinSet *set, int32_t key, int64_t hash, const double *
     m.ph = ph;
     CGImageRelease(img);
   }
-  m.turn.contentsScale = scale;
-  m.clip.position = CGPointMake(cx0, cy0);
-  m.clip.bounds = CGRectMake(0, 0, cx1 - cx0, cy1 - cy0);
-  m.turn.bounds = CGRectMake(0, 0, w, h);
-  m.turn.anchorPoint = CGPointMake((px - x) / w, (py - y) / h);
-  m.turn.position = CGPointMake(px - cx0, py - cy0);
-  if (![m.turn animationForKey:MB_SPIN_ANIM_KEY] || m.period != period || m.clockwise != (clockwise != 0)) {
+  if (scaleChanged) m.turn.contentsScale = scale;
+  if (clipMoved) m.clip.position = clipPosition;
+  if (clipResized) m.clip.bounds = clipBounds;
+  if (turnResized) m.turn.bounds = turnBounds;
+  if (pivotChanged) m.turn.anchorPoint = anchor;
+  if (turnMoved) m.turn.position = turnPosition;
+  if (needsAnim) {
     m.period = period;
     m.clockwise = clockwise != 0;
     mb_spin_animate(m.turn, period, m.clockwise);
   }
-  // (in the order the frame said them, as it drew them: a later one over an earlier)
-  if (set.root.sublayers.lastObject != m.clip) {
-    [m.clip removeFromSuperlayer];
-    [set.root addSublayer:m.clip];
-  }
   [CATransaction commit];
-  [set.said addObject:k];
   return 1;
 }
 
 // The frame's marks said: those it did not say let go of.
 static void mb_spin_end(MBSpinSet *set) {
   if (!set) return;
-  NSMutableArray<NSNumber *> *gone = [NSMutableArray new];
-  for (NSNumber *k in set.marks)
-    if (![set.said containsObject:k]) [gone addObject:k];
-  if (gone.count == 0) return;
+  if (set.marks.count != set.order.count) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (NSNumber *k in set.marks.allKeys) {
+      CALayer *clip = set.marks[k].clip;
+      if ([set.order containsObject:clip]) continue;
+      [clip removeFromSuperlayer];
+      [set.marks removeObjectForKey:k];
+    }
+    [CATransaction commit];
+  }
+  NSArray<CALayer *> *actual = set.root.sublayers;
+  NSArray<CALayer *> *wanted = set.order.array;
+  if (!wanted.count || [wanted isEqualToArray:actual]) return;
+
+  // Keep the longest common subsequence attached. Place each moved layer just before its
+  // already ordered successor, working back from the top of the stack.
+  NSOrderedCollectionDifference *diff = [wanted differenceFromArray:actual];
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
-  for (NSNumber *k in gone) {
-    [set.marks[k].clip removeFromSuperlayer];
-    [set.marks removeObjectForKey:k];
+  for (NSOrderedCollectionChange *move in diff.insertions.reverseObjectEnumerator) {
+    NSUInteger next = move.index + 1;
+    NSUInteger index = next == wanted.count ? wanted.count : [set.root.sublayers indexOfObjectIdenticalTo:wanted[next]];
+    [set.root insertSublayer:wanted[move.index] atIndex:(unsigned)index];
   }
   [CATransaction commit];
 }
