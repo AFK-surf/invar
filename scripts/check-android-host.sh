@@ -117,6 +117,7 @@ if [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/GrabState.java \
     android/app/src/main/java/dev/invar/ShareStore.java \
     android/app/src/main/java/dev/invar/WebFileChooser.java \
+    android/app/src/main/java/dev/invar/DebugProps.java \
     android/pacer/FramePacerTest.java \
     android/pacer/DriveSchedulerTest.java \
     android/pacer/FrameSchedulerPropertyTest.java \
@@ -149,7 +150,8 @@ if [ -n "$JAVAC_BIN" ]; then
     android/back/BackEventSanitizerTest.java \
     android/gallery/GalleryTopNTest.java \
     android/grab/GrabStateTest.java \
-    android/shares/ShareStoreTest.java
+    android/shares/ShareStoreTest.java \
+    android/props/DebugPropsTest.java
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FramePacerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.DriveSchedulerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.FrameSchedulerPropertyTest
@@ -178,6 +180,7 @@ if [ -n "$JAVAC_BIN" ]; then
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.UpdateFetchTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.DexMetadataTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.NoticesQueueTest
+  "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.DebugPropsTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.ThemePrefsTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.BackEventSanitizerTest
   "$JAVA_BIN" -cp "$TEST_OUT" dev.invar.GalleryTopNTest

@@ -2413,12 +2413,25 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_latencyTimes(JNIEnv *env, jclass c,
   return 1;
 }
 
-// Debug property `name` (debug.invar.<name>, else its old name: invar_env.h) into `out`: whether either is said.
-static int switch_prop(const char *name, char out[PROP_VALUE_MAX]) {
-  char old[64];
-  if (__system_property_get(name, out) > 0) return 1;
-  return invar_prop_old_name(name, old, sizeof old) && __system_property_get(old, out) > 0;
+static void prop_value(void *out, const char *name, const char *value, uint32_t serial) {
+  (void)name;
+  (void)serial;
+  snprintf((char *)out, PROP_VALUE_MAX, "%s", value);
 }
+
+// Property `name` into `out`: its length, or -1 where it is not set (__system_property_get says "" for both; the
+// property's record, __system_property_find, tells one set empty from one never set).
+static int prop_read(const char *name, char *out) {
+  const prop_info *pi = __system_property_find(name);
+  out[0] = 0;
+  if (!pi) return -1;
+  __system_property_read_callback(pi, prop_value, out);
+  return (int)strlen(out);
+}
+
+// Debug property `name` (debug.invar.<name>, else its old name: invar_env.h's invar_prop_said) into `out`: whether
+// either is set (set empty included).
+static int switch_prop(const char *name, char out[PROP_VALUE_MAX]) { return invar_prop_said(name, out, prop_read); }
 
 // MainActivity sets the intent's `env` extras as the process's environment before the app starts. A release build
 // takes no intent's on a phone (MainActivity.testHooks): the frame probe's switches (INVAR_PROBE, INVAR_PROBE_DAMAGE:

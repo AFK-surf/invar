@@ -207,12 +207,41 @@ static void test_switch_old_name(void) {
   CHECK(!invar_prop_old_name("debug.other.probe", old, sizeof old));
 }
 
+// The device's debug properties for invar_prop_said: each NULL where it is not set ("" where it is set empty).
+static const char *g_prop_new, *g_prop_old;
+
+static int fake_prop(const char *name, char *out) {
+  char old[64];
+  const char *v = strcmp(name, "debug.invar.probe") == 0 ? g_prop_new
+                  : invar_prop_old_name("debug.invar.probe", old, sizeof old) && strcmp(name, old) == 0 ? g_prop_old
+                                                                                                         : NULL;
+  out[0] = 0;
+  if (!v) return -1;
+  snprintf(out, 92, "%s", v);
+  return (int)strlen(out);
+}
+
+static void test_switch_prop_set_empty(void) {
+  char out[92];
+  g_prop_new = NULL, g_prop_old = NULL;
+  CHECK(!invar_prop_said("debug.invar.probe", out, fake_prop));  // neither set
+  g_prop_old = "1";
+  CHECK(invar_prop_said("debug.invar.probe", out, fake_prop) && strcmp(out, "1") == 0);  // only the old name
+  g_prop_new = "";
+  CHECK(invar_prop_said("debug.invar.probe", out, fake_prop) && strcmp(out, "") == 0);  // set empty: stands over it
+  g_prop_new = "0";
+  CHECK(invar_prop_said("debug.invar.probe", out, fake_prop) && strcmp(out, "0") == 0);
+  g_prop_old = NULL, g_prop_new = "";
+  CHECK(invar_prop_said("debug.invar.probe", out, fake_prop) && strcmp(out, "") == 0);
+}
+
 int main(void) {
   test_no_handler_desktop();
   test_gio_use_portals();
   test_flatpak_and_snap();
   test_login_dispatch_guard_matrix();
   test_switch_old_name();
+  test_switch_prop_set_empty();
   test_error_formatting_no_secret_leak();
 
   if (!g_failed) {

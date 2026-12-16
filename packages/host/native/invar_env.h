@@ -44,6 +44,18 @@ static inline int invar_prop_old_name(const char *name, char *out, size_t cap) {
   return 1;
 }
 
+// Reads debug property `name` into `out` (PROP_VALUE_MAX bytes): its value's length, or -1 where it is not set at all.
+typedef int (*invar_prop_read_fn)(const char *name, char *out);
+
+// Debug property switch `name` (debug.invar.<name>) into `out` as `read` gives it, else its old name's: whether either is
+// set. One set to the empty string is set, and stands over the old name's, as an environment variable set empty does
+// in invar_getenv: properties are never removed, so `setprop debug.invar.<name> ""` is how a shell takes one back.
+static inline int invar_prop_said(const char *name, char *out, invar_prop_read_fn read) {
+  char old[64];
+  if (read(name, out) >= 0) return 1;
+  return invar_prop_old_name(name, old, sizeof old) && read(old, out) >= 0;
+}
+
 // A page's way to the app is window.invarHost; its old name (mbuiHost) is one with it, read and set through it, so
 // a page or preload still saying the old name works (INVAR_HOST_OLD_NAME_JS, after the host's script that makes
 // invarHost). An app's preload that takes the old name away hides the way to the app: then the new one goes too

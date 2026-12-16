@@ -1,5 +1,5 @@
-// Browser host for the MoonBit UI prototype: a WebGL2 canvas drawing the
-// same instances as the Metal renderer, canvas-2D text rasterized into an
+// Invar's web host (wasm32 + WebGL2, beside web/pion_host_bridge.mjs): a WebGL2 canvas drawing the
+// same instances as the native renderers, canvas-2D text rasterized into an
 // atlas, and a hidden textarea that receives the system input method.
 (() => {
   const FAMILY = '-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "PingFang SC", "Noto Sans CJK SC", "Segoe UI", sans-serif';
@@ -14,7 +14,7 @@
   const H = {};
   // (H.loadedTitle's: read as this host loads, before H.run gives the page its run's title)
   const loadedTitle = typeof document !== 'undefined' ? String(document.title || '').trim() : '';
-  // The page's query parameter `n` for the program (host_js.mbt's env): the address as it is now, else as it was when
+  // The page's query parameter `n` for the program (host_web.pion's env): the address as it is now, else as it was when
   // this host loaded, so what the page's own start took off the address with history.replaceState before the program's
   // first frame read it (a drive's script, a sign-in's answer) is still given; "" when neither has it.
   let envSearch = null, envParams = null;
@@ -134,7 +134,7 @@
   const wins = new Array(MB_WINS).fill(null);
   let winActive = 0, winsOpen = 0;
   let sizeDirty = true, sizeObserver = null;
-  // the numbers of an instance (src/ui/scene.mbt)
+  // the numbers of an instance (packages/ui/src/scene.pion)
   const INST = 64;
   // What the GPU reads of an instance: its 64 numbers 16 RGBA32F texels of instTex, 64 instances to a row of
   // INST_TEX_W (frameUpload), fetched by the vertex shader (u_inst, unit 6): WebGL2 promises 16 vertex attributes, so
@@ -527,7 +527,7 @@
     H.requestFrame();
   };
 
-  // ---- files kept on the device (src/hostapi/keep.mbt): the browser's download ----
+  // ---- files kept on the device (packages/hostapi/src/keep.pion): the browser's download ----
   // All three ways (1 Downloads, 2 Choose, 3 Photos) are the browser's download: where it goes, and whether it asks,
   // is the browser's. Each part appended is a Blob of its own at once, which copies its bytes (what is given may be a
   // view of the app's memory, used again after the call), so the browser holds them, not this page's heap; `finish`
@@ -599,7 +599,7 @@
   // forgotten; one not finished called off, its parts let go
   H.keepEnd = (id) => { keeps.delete(id); };
 
-  // ---- the page shown and in front (host_native.mbt set_app_state): 1 its tab shown, | 2 it has the focus ----
+  // ---- the page shown and in front (packages/host_web/src/host_web.pion set_app_state): 1 its tab shown, | 2 it has the focus ----
   // Any window of the run's (the page, or a popup beside it: H.windowsNow); told too as only which of them is shown or
   // has the focus changes (H.windows' 8, each window's own; H.windowsSaid), the app's the same said again.
   H.setAppState = (f) => {
@@ -624,7 +624,7 @@
     queueMicrotask(tellState);
   };
 
-  // ---- notifications (src/hostapi/notify.mbt): the browser's, while the page is open ----
+  // ---- notifications (packages/hostapi/src/notify.pion): the browser's, while the page is open ----
   // One per tag (the browser replaces one of the same tag); a click brings the page to the front and gives `opens` to
   // the app (noticeText(0), once). Asked only from a press, as the browser lets a page ask. Pushes while no page is
   // open are the page's own (its service worker): it says its subscription as H.pushToken and its kind as
@@ -675,7 +675,7 @@
     return o;
   };
 
-  // ---- messages from outside the frames (src/ui/messages.mbt; Invar's mb_post on the native hosts) ----
+  // ---- messages from outside the frames (packages/ui/src/messages.pion; Invar's mb_post on the native hosts) ----
   // H.post(channel, json, bytes?): kept, the app told from the event loop, between frames (outside(OUTSIDE_POSTED):
   // ui's messages_between, as the Mac's host tells it), which takes all that came in their order, what changes only
   // signals then, and asks for a frame only where something is left for one. Never taken as a frame begins: there the
@@ -736,14 +736,14 @@
   H.hotkeySet = () => false;
   H.hotkeyClear = () => {};
 
-  // ---- what the app awaits of the host (effect.mb's outside: src/ui/hostcall.mbt) ----
+  // ---- what the app awaits of the host (packages/ui/src/hostcall.pion) ----
   // The app is told (outside(kind, id, state)) as the work it asked for is done: kind 1 an image decoded (id: the
   // image), 2 a native view ready (a page loaded, a video's first frame showable); state 1 done, -1 failed, once an
   // item; and (a view, 0) each time it waits on the app instead (a player's read asked of it): not the host's work
   // until the app answers. Always from the event loop, never inside a call of the app's (a frame, a read answered).
   // Each frame says at its end how many of its asks the host has not answered and what they are: a run to a declared
   // moment (shot_at) keeps its clock still while any is.
-  // its kinds, named as src/ui/hostcall.mbt's outside_* (this host has no picker, gallery, marks or update; a frame
+  // its kinds, named as ui's outside_* (packages/ui/src/00_init_order.pion) (this host has no picker, gallery, marks or update; a frame
   // grab asked of a video fails at once, told so)
   const OUTSIDE_IMAGE = 1, OUTSIDE_VIEW = 2, OUTSIDE_GRAB = 6, OUTSIDE_CLIP = 9, OUTSIDE_POSTED = 11, OUTSIDE_STOOD = 13;
   const OUTSIDE_SPACE = 18; // Hardware Space, state 1 down or 0 released.
@@ -830,7 +830,7 @@ ${makeVSBody('', '')}`;
   // (both rounded rects' corners' smoothness, -1 to 1, a corner's two in one: 14 varyings, gl_FragCoord the 15th)
   flat out uvec4 v_rs_ors;
   flat out vec4 v_rclip;
-  // how far each pixel is into its fades (scene.mbt 52-59: from its left, top, right, foot; 1 and past: whole), worked
+  // how far each pixel is into its fades (scene.pion 52-59: from its left, top, right, foot; 1 and past: whole), worked
   // out where it is drawn at its corners and taken across it as it goes straight
   out vec4 v_ramp;
   void main() {
@@ -864,7 +864,7 @@ ${makeVSBody('', '')}`;
     float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0 : 0.0));
     vec2 pos = a_rect.xy - grow + corner * (a_rect.zw + 2.0 * grow);
     if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);
-    // turned (scene.mbt 32-35): drawn turned about its point; fragment recovers exact p/cp from gl_FragCoord
+    // turned (scene.pion 32-35): drawn turned about its point; fragment recovers exact p/cp from gl_FragCoord
     vec2 at = pos;
     vec4 vrot = vec4(0.0);
     float pw = 1.0;
@@ -1621,7 +1621,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   uniform highp sampler2DArray u_atlas;
   uniform sampler2D u_img;
   uniform int u_img_mips;
-  // glass (src/ui/glass.mbt): the blurred copy under it and where a point is in it (uv = p * u_map.xy + u_map.zw, kept
+  // glass (packages/ui/src/glass.pion): the blurred copy under it and where a point is in it (uv = p * u_map.xy + u_map.zw, kept
   // in u_uvc), a liquid group's shapes and corners, how many
   uniform highp sampler2D u_bd;
   uniform vec4 u_map;
@@ -1725,7 +1725,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   #endif
   #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5
-  // a notch cut into the top edge (scene.mbt 21-23): a circle about the top's middle (pad.y below it, pad.z its
+  // a notch cut into the top edge (scene.pion 21-23): a circle about the top's middle (pad.y below it, pad.z its
   // radius), met by the edge through fillets (pad.w): the rounded intersection with what is outside the circle
   float notch_cut(float d, vec2 p, vec4 r, vec4 pad) {
     if (pad.z <= 0.0) return d;
@@ -3425,7 +3425,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     #endif
   #endif
-    // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)
+    // and faded out towards a cut, each pixel by where it is (scene.pion 52-59)
     int kind = (MB_SINGLE_LIQUID != 0) ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(v_p.y + 0.5));
     bool prog_glass = (kind == 5 && v_pad.z < -0.5);
     float fade_r = 1.0;
@@ -5201,7 +5201,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
 
-  // ---- glass (src/ui/glass.mbt) ----
+  // ---- glass (packages/ui/src/glass.pion) ----
   // When the instances reach a run of glass (slot 20 negative: the capture it shares), what is drawn so far under it
   // (its rects with room for the blur round them) is copied out of the target, halved down to where the blur is a
   // few texels wide (dual Kawase's downsample, at most 1/8), blurred there by a Gaussian of what deviation is left,
@@ -7340,7 +7340,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     s.valid = true;
   }
 
-  // what the run [start, end) of glass sees, frosted glass of the same capture further on (glass.mbt
+  // what the run [start, end) of glass sees, frosted glass of the same capture further on (glass.pion
   // shares_capture) too; false when none of it shows. Leaves mainState in place when true.
   function capture(start, end, count, pieces, r, g, b, frameClock, donorOf = null) {
     lastCapturedSlotIdx = -1;
@@ -10421,7 +10421,7 @@ void main() {
         useProg(own ? pk : MB_KINDS);
       }
       // a stream's picture (STREAM_TEX + its id): nothing until a frame of its own shows; a hole's image is its
-      // view's (src/hostapi/host.mbt view_tex_base + its id), the element under the canvas here
+      // view's (packages/hostapi/src/00_init_order.pion view_tex_base + its id), the element under the canvas here
       // (in a window beside the page, its own texture of each: slotTex)
       const im = h ? null : texSourceOf(tid);
       const local = winActive === 0 || (tid > VIEW_TEX && tid <= LAYER_TEX);
@@ -10461,7 +10461,7 @@ void main() {
     cutOn = false;
   }
 
-  // ---- native views over the canvas (src/ui/native.mbt) ----
+  // ---- native views over the canvas (packages/ui/src/native.pion) ----
   // DOM elements in a layer under the canvas, shown through its holes: a <video> whose bytes come through the app
   // (read in parts, then played from a Blob), a sandboxed <iframe> (scripts only) for a page of HTML, the frame of
   // H.siteFrame for a site where the page has one (a host of its own, whose service worker hands every request of the
@@ -10916,7 +10916,7 @@ void main() {
   H.viewPlace = (id, x, y, w, h, cx0, cy0, cx1, cy1, shown, r0 = 0, r1 = 0, r2 = 0, r3 = 0) => {
     const v = views.get(id);
     if (!v) return;
-    // Placed in another window than it was (a view the app keeps, taken from one window to another: ui's native.mbt):
+    // Placed in another window than it was (a view the app keeps, taken from one window to another: ui's native.pion):
     // moved to this one's layer. Into another document its frame loads again: a site's from where it was (its port
     // made again as it says it is ready), a page's scripts run again once it is there.
     const here = layer();
@@ -11102,7 +11102,7 @@ void main() {
     for (let i = 0; i < 10; i++) out[i] = v.info[i] || 0;
     return v.state;
   };
-  // How view `id` stands (viewInfo) may have changed: the app told where it did (OUTSIDE_STOOD, src/ui/hostcall.mbt's
+  // How view `id` stands (viewInfo) may have changed: the app told where it did (OUTSIDE_STOOD, ui's
   // outside_stood), which reads it then, not each frame. Told only where something did.
   const stoodNow = new Float64Array(10);
   function stood(id) {
@@ -12042,7 +12042,7 @@ void main() {
     }
   };
 
-  // ---- streams (src/hostapi/stream.mbt) ----
+  // ---- streams (packages/hostapi/src/stream.pion) ----
   // A picture decoded frame by frame: H.264 by WebCodecs' VideoDecoder where the browser has one (AVCC as it is, the
   // avcC its description), JPEG by createImageBitmap. Each frame decoded is kept until the app shows it ("f TS W H",
   // then streamShow: uploaded into the stream's texture), or a later one; frames let go ("d TS": no decoder or not past
@@ -12473,7 +12473,7 @@ void main() {
   // what each was last set to; forgotten as a face comes or goes, so the new one is found)
   let mctxFont = '', rctxFont = '';
   const setMFont = (f) => { if (f !== mctxFont) { mctx.font = f; mctxFont = f; } };
-  // the faces given (faceAdd, style.mbt), loaded: each a family of its own ahead of the place's own
+  // the faces given (faceAdd, hostapi's style.pion), loaded: each a family of its own ahead of the place's own
   const faces = new Set();
   // the face a style is set in: the one it names; else code's (style bit 2), what people wrote's (bit 16), the app's
   // words' (not the serif face's); 0 none
@@ -12485,7 +12485,7 @@ void main() {
     if (style & 16 && faces.has(2)) return 2;
     return faces.has(1) ? 1 : 0;
   };
-  // style: 1 slanted, 2 the code face; 64 a CJK face's marks narrow among Latin letters (style.mbt
+  // style: 1 slanted, 2 the code face; 64 a CJK face's marks narrow among Latin letters (hostapi's 00_init_order.pion
   // style_proportional): the face loaded again with pwid (a canvas has no font-feature-settings), once asked for
   const font = (size, weight, style) => {
     const own = style & 2 ? MONO : style & 4 ? SERIF : FAMILY;
@@ -12552,12 +12552,12 @@ void main() {
     faceFiles.get(face).push(entry);
     return entry;
   };
-  // what was shaped and drawn before a face or the scale changed, forgotten (MoonBit drops its glyphs as the
+  // what was shaped and drawn before a face or the scale changed, forgotten (the app drops its glyphs as the
   // generation moves on)
-  // (and the glyphs' keys with what they were of, as MoonBit drops what it shaped by them: not here, which a face going
+  // (and the glyphs' keys with what they were of, as the app drops what it shaped by them: not here, which a face going
   // can reach in a frame whose text still holds keys, but before the next frame starts, textSweep)
   let keysStale = false;
-  // (whether the generation was read since it last moved on: MoonBit may have shaped by the keys under it, textSweep)
+  // (whether the generation was read since it last moved on: the app may have shaped by the keys under it, textSweep)
   let generationRead = false;
   const FACE_TRY = 7;
   const textChanged = () => {
@@ -12587,10 +12587,10 @@ void main() {
   };
   // Between frames (each window's frame starts with it, resize): the glyphs' keys forgotten as text changed, or as
   // there came to be more than KEYS_MOST of them (each a glyph of a size, weight and style ever shaped: a page left
-  // open on changing text grows them without end), the generation moved on so MoonBit shapes what it shows again
-  // (text.mbt text_arrive: the generation read as each frame starts). It moves on again as the keys are forgotten where
-  // it was read since it moved on as the text changed: a face cleared in a frame (faceClear) moves it on there, MoonBit
-  // reads it at once (faces.mbt words_forgotten) and shapes again by the keys still here, which would be kept with that
+  // open on changing text grows them without end), the generation moved on so the app shapes what it shows again
+  // (ui's text.pion text_arrive: the generation read as each frame starts). It moves on again as the keys are forgotten where
+  // it was read since it moved on as the text changed: a face cleared in a frame (faceClear) moves it on there, the app
+  // reads it at once (ui's faces.pion words_forgotten) and shapes again by the keys still here, which would be kept with that
   // generation and drawn next frame as other glyphs; unread (the scale changed as the frame starts), once is enough.
   const KEYS_MOST = 65536;
   function textSweep() {
@@ -13421,12 +13421,12 @@ void main() {
   // (one atlas: colour glyphs in it with the others)
   H.atlasSize = (colour) => colour ? 0 : ATLAS;
 
-  // A glyph key's horizontal quarter-pixel phase (bits 26..27: text.mbt glyph_col_sub), in pixels: how far right of
+  // A glyph key's horizontal quarter-pixel phase (bits 26..27: ui's text.pion glyph_col_sub), in pixels: how far right of
   // the whole pixel column its quad is put on a glyph at it is drawn (win_text.cpp's sub_dx, the same).
   const subDx = (sub) => sub === 1 ? 0.25 : sub === 2 ? -0.5 : sub === 3 ? -0.25 : 0;
 
   // `e` drawn in black, a pixel round its bounds: its box (in `e`) and its picture, held for H.glyphPut (where it
-  // goes in the atlas is MoonBit's: hostapi's atlas.mbt). Its ink drawn moved right by its phase (`fullKey`'s), and a
+  // goes in the atlas is the app's: hostapi's atlas.pion). Its ink drawn moved right by its phase (`fullKey`'s), and a
   // digit of words whose digits are one width (style & 32) by as much again as centres it in the widest's room; the
   // picture's edges on whole pixels round the ink so moved, so where it lands is never a pixel's rounding of its place
   // added to that.
@@ -13707,7 +13707,7 @@ void main() {
     return true;
   };
 
-  // Cover made by MoonBit (a halo: `w` by `h`, a byte a pixel) put in the atlas at x, y (y: its page, ATLAS down for
+  // Cover made by the app (a halo: `w` by `h`, a byte a pixel) put in the atlas at x, y (y: its page, ATLAS down for
   // each, and where on it), as a glyph's mask is (each pixel's colour its cover), in every open window's texture of it.
   // False, nothing put, where it is outside the pages the atlas has or `px` is short; false too where it did not reach
   // every window's texture (a context lost, no texture, or the upload threw: no getError, as for a glyph's, putGlyph),
@@ -13847,9 +13847,9 @@ void main() {
     return true;
   };
 
-  // ---- the platform's own text drawing (textref_js.mbt, src/textdiff) ----
+  // ---- the platform's own text drawing ----
   // A 2D canvas drawn with fillText at the places Invar draws the same words, and the window's own picture read back
-  // as it is drawn; both kept as PNG data URLs in window.__mbref for whoever drives the page (scripts/textdiff-web.mjs).
+  // as it is drawn; both kept as PNG data URLs in window.__mbref for whoever drives the page (scripts/check-webgpu-core.mjs reads them).
   window.__mbref = {};
   let refCanvas = null, refCtx = null, refFrameName = null;
   const hex = (c) => '#' + (c & 0xffffff).toString(16).padStart(6, '0');
@@ -14076,7 +14076,7 @@ void main() {
     return [e.clientX - rectLeft, e.clientY - rectTop];
   }
 
-  // a pointer event, with its own time (performance.now's clock) while MoonBit handles it
+  // a pointer event, with its own time (performance.now's clock) while the app handles it
   let evT = -1;
   function ptr(kind, e, button, fallbackTs) {
     const [x, y] = pos(e);
@@ -14109,7 +14109,7 @@ void main() {
       return opts ? { ...opts, signal } : { signal };
     };
     // (a touch screen's fingers each by its pointerId, as they come: kinds 10 down, 11 moved, 12 up, 13 called off, what
-    // they come to the app's to work out, touches.mbt)
+    // they come to the app's to work out, ui's touches.pion)
     const touch = (e) => e.pointerType === 'touch';
     const modsOf = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
     const tellModifiers = (mods, force = false) => {
@@ -14926,7 +14926,7 @@ void main() {
   H.memBytes = () => (performance.memory ? performance.memory.usedJSHeapSize : 0);
 
   // ---- back ----
-  // No system back gesture here (the page's own edge swipe is MoonBit's): Alt+Left and a mouse's back button go
+  // No system back gesture here (the page's own edge swipe is the app's): Alt+Left and a mouse's back button go
   // back, when the app takes it.
   let back = null, backOn = false;
   H.setBack = (b) => { back = b; };
@@ -14940,7 +14940,7 @@ void main() {
 
   // A context lost (the GPU's process gone; a phone's browser takes it from a page sent behind): without
   // preventDefault the browser never gives it back, and paints the canvas white with its broken-canvas mark, over the
-  // whole app. Given back, it holds nothing: all of it made again, the glyphs drawn again by MoonBit as the generation
+  // whole app. Given back, it holds nothing: all of it made again, the glyphs drawn again by the app as the generation
   // moves on, each picture decoded again and told again as it is uploaded (what draws it drawn again then).
   let contextLoser = null, contextAnew = false;
   const contextLost = (e) => {
@@ -14996,7 +14996,7 @@ void main() {
   // (@hostapi.drive: 10 the context lost as a browser loses it, and given back; 11 whether it has been)
   H.drive = (kind) => renderBackend.drive(kind);
 
-  // ---- terminals (src/hostapi/terminal.mbt, ghostty-vt.wasm) ----
+  // ---- terminals (packages/hostapi/src/terminal.pion, ghostty-vt.wasm) ----
   const WEB_TERM_SCROLLBACK = 4 * 1024 * 1024;
   let vt = null, vtScratch = 0, vtWideLsb = 42;
   const terms = new Map();
@@ -16835,12 +16835,12 @@ void main() {
     }
   };
 
-  // ---- windows (@hostapi.windows_in_process, window_open_id …; host_js.mbt's windows) ----
+  // ---- windows (@hostapi.windows_in_process, window_open_id …; host_web.pion's windows) ----
   // A window of the run beside the page is a popup of the same origin, opened by the page itself (window.open of
   // about:blank), so it is the same program, core and memory as the page: its own canvas, WebGL 2 context, textarea and
   // input, drawn and handled as the page is, each frame and event of it handed to the app with it in place (winUse:
   // the globals of the drawing and the input above are that window's while it is, the page's put back after;
-  // H.windows(4) says which, as window_slots.mbt's in_host_window reads it). A WebGL texture is its context's alone:
+  // H.windows(4) says which, as ui's window_slots.pion in_host_window reads it). A WebGL texture is its context's alone:
   // the glyph atlas, the run's, is put in every window's texture of it as a glyph is drawn (H.glyphPut), and a window
   // opened later copies as much of the page's as is filled; a picture decoded or a stream's frame shown is the page's
   // texture, copied into a window's own as that window first draws it (slotTex). A window the person closes (its
@@ -17442,7 +17442,7 @@ void main() {
     H.post('system', JSON.stringify({ bars: { top, bottom, left, right } }));
   }
   H.barsNow = barsNow;
-  // The page's history (@webpage.location, history_*: the app's calls `invar.page.*`, host_js.mbt): where it is (its
+  // The page's history (@webpage.location, history_*: the app's calls `invar.page.*`, packages/webpage/src/webpage.pion): where it is (its
   // path, query and fragment), a place put on or in place of the one it is at, and back; a place the browser went to
   // itself (its back and forward, a person's swipe) said on @webpage.history_channel as `{"location": …}`.
   const where = () => location.pathname + location.search + location.hash;
@@ -17556,7 +17556,7 @@ void main() {
     }
   };
 
-  // ---- the device beyond the window (src/hostapi/device.mbt) ----
+  // ---- the device beyond the window (packages/hostapi/src/device.pion) ----
   // A key catcher's focus (keyCatch: the textarea's keys, above); the soft keyboard's height (keyboardOver); the
   // clipboard read and written where the page may (navigator.clipboard: a picture of another kind made a PNG through a
   // canvas; refused or absent, read as empty); the screen kept on (a wake lock); no haptics.
