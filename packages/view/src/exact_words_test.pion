@@ -1,0 +1,30 @@
+test "only exact plain single-line measures expose the current leaf to the host" {
+  let ids : Array[NodeId] = []
+  let trees : Array[Tree] = []
+  let seen : Array[Int] = []
+  let mut shortened = 0
+  let t = Tree::new(fn(root) {
+    trees.push(root.tree)
+    root.box(fn(v) {
+      v.words("An example wider than the offered room",one_line=true).shorter(["short"])
+      ids.push(v.id())
+    })
+    ()
+  }, measure=fn(_, _, _, _) {
+    seen.push(trees[0].perf.exact_words.at)
+    (300.0,24.0)
+  }, measure_shorter=fn(_, _, _, _, _) {
+    shortened = shortened + 1
+    33.0
+  })
+  t.frame(200.0,100.0)
+  seen.clear()
+  shortened = 0
+  let id = ids[0]
+  let n = t.nodes[id.at].flex
+  let a = n.call_measure(150.0,.Exactly,0.0,.Undefined)
+  let b = n.call_measure(150.0,.AtMost,0.0,.Undefined)
+  debug_assert(a == (150.0,24.0) && b == (33.0,24.0) && shortened == 1, "width contract \{a.0} \{a.1} \{b.0} \{b.1} \{shortened}")
+  debug_assert(seen == [id.at,-1] && t.perf.exact_words.at == -1, "exact leaf scope")
+  t.dispose()
+}

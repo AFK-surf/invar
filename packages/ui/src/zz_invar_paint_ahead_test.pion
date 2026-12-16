@@ -1,4 +1,5 @@
 import "collections"
+import "hostapi"
 import "signals"
 fn paint_ahead_hits(asked : Array[Int]) -> (Int, Int, Int) {
   let at : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
@@ -129,25 +130,25 @@ test "mid-paint emit_text and emit_rich_glyphs prewarm mispredicted centered blo
       // Centered plain text: painted ox + dx differs from left-aligned layout origin prediction.
       p.box(fn(v) {
         let _ = v
-          .width(view::Live::Is(Some(361.0)))
-          .words_centered(view::Live::Is(true))
-          .words(
-            view::Live::Is("ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"),
-            look=look,
-          )
+        .width(view::Live::Is(Some(361.0)))
+        .words_centered(view::Live::Is(true))
+        .words(
+          view::Live::Is("ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"),
+          look=look,
+        )
       })
       // Centered rich text: painted ox + dx differs from left-aligned layout origin prediction.
       let _ = p.box(fn(v) {
         let _ = v
-          .width(view::Live::Is(Some(361.0)))
-          .words_centered(view::Live::Is(true))
-          .words_runs(
-            view::Live::Is([
-              view::words_run("abcdefghijklm"),
-              view::words_run("nopqrstuvwxyz6789", weight=700),
-            ]),
-            look=look,
-          )
+        .width(view::Live::Is(Some(361.0)))
+        .words_centered(view::Live::Is(true))
+        .words_runs(
+          view::Live::Is([
+            view::words_run("abcdefghijklm"),
+            view::words_run("nopqrstuvwxyz6789", weight=700),
+          ]),
+          look=look,
+        )
       })
     })
   })
@@ -194,10 +195,10 @@ test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, a
   paint_ahead_flush()
   debug_assert(
     asked.length() == 4 &&
-      asked[0] == (104 | paint_ahead_prio_bit) &&
-      asked[1] == (103 | paint_ahead_prio_bit) &&
-      asked[2] == (102 | paint_ahead_prio_bit) &&
-      asked[3] == (101 | paint_ahead_prio_bit),
+    asked[0] == (104 | paint_ahead_prio_bit) &&
+    asked[1] == (103 | paint_ahead_prio_bit) &&
+    asked[2] == (102 | paint_ahead_prio_bit) &&
+    asked[3] == (101 | paint_ahead_prio_bit),
     "expected reverse order dispatch with paint_ahead_prio_bit",
   )
   debug_assert(fake_ahead_paint_count.v == 4, "expected paint_ahead_flush to tag all 4 keys with paint priority bit")
@@ -223,13 +224,13 @@ test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, a
       p.width(view::Live::Is(Some(361.0)))
       let _ = p.box(fn(v) {
         let _ = v
-          .width(view::Live::Is(Some(361.0)))
-          .words_centered(view::Live::Is(true))
-          .glyphs_by(view::Live::Is(0), fn(_, at) {
-            seen_indices.push(at.index)
-            view::GlyphLook::still()
-          })
-          .words(view::Live::Is(cb_sample), look=look_cb)
+        .width(view::Live::Is(Some(361.0)))
+        .words_centered(view::Live::Is(true))
+        .glyphs_by(view::Live::Is(0), fn(_, at) {
+          seen_indices.push(at.index)
+          view::GlyphLook::still()
+        })
+        .words(view::Live::Is(cb_sample), look=look_cb)
       })
     })
   })
@@ -256,9 +257,9 @@ test "mid-paint prewarm skips glyphs_by callback blocks, reverses batch order, a
       p.width(view::Live::Is(Some(361.0)))
       let _ = p.box(fn(v) {
         let _ = v
-          .width(view::Live::Is(Some(361.0)))
-          .words_centered(view::Live::Is(true))
-          .words(view::Live::Is(cb_sample), look=look_cb)
+        .width(view::Live::Is(Some(361.0)))
+        .words_centered(view::Live::Is(true))
+        .words(view::Live::Is(cb_sample), look=look_cb)
       })
     })
   })
@@ -292,10 +293,21 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   debug_assert(paint_ahead_asked.is_empty(), "expected zero paint_ahead_asked writes on macOS")
   let mac_asked : Array[Int] = []
   fake_ahead.v = Some(mac_asked)
+  // The priority bit alone cannot distinguish layout from paint.
+  let host = hostapi::host()
+  let send = host.glyphs_ahead
+  let mut before_paint = 0
+  fake_ahead_paint_count.v = 0
+  host.glyphs_ahead = fn(keys, n) {
+    if paint_phase.v == 0 { before_paint = before_paint + n }
+    send(keys, n)
+  }
   shift_x.set(16.0 + 0.25 / 2.0)
   t_mac.draw()
   fake_ahead.v = None
-  debug_assert(mac_asked.length() == 0, "expected zero mid-paint dispatches on macOS")
+  host.glyphs_ahead = send
+  debug_assert(before_paint > 0 && before_paint == mac_asked.length(), "new phases dispatched only before paint")
+  debug_assert(fake_ahead_paint_count.v == 0, "expected zero mid-paint dispatches on macOS")
   debug_assert(paint_ahead_asked.is_empty(), "expected zero paint_ahead_asked writes on macOS rephase")
 
   // 2. Windows: paint_ahead_able == true, glyphs_forget clears paint_ahead_asked, rec_whole suppresses prewarm
@@ -348,9 +360,9 @@ test "mid-paint prewarm is disabled on non-Windows hosts and respects rec_whole,
   take_picture("perf70_win_shot", 240.0, fn(b) {
     let _ = b.box(fn(v) {
       let _ = v
-        .width(view::Live::Is(Some(240.0)))
-        .words_centered(view::Live::Is(true))
-        .words(view::Live::Is("MNOPQRSTUVWX"), look=look)
+      .width(view::Live::Is(Some(240.0)))
+      .words_centered(view::Live::Is(true))
+      .words(view::Live::Is("MNOPQRSTUVWX"), look=look)
     })
   }, fn(_png) { got_shot.v = true }, scale=3.0)
   t_win.draw()
@@ -390,14 +402,14 @@ test "mid-paint prewarm skips transparent rich runs and vertically clipped block
       p.width(view::Live::Is(Some(361.0)))
       let _ = p.box(fn(v) {
         let _ = v
-          .width(view::Live::Is(Some(361.0)))
-          .words_centered(view::Live::Is(true))
-          .words_runs(
-            view::Live::Is([
-              view::words_run("ABCDEFGHIJKLMNOP", ink=0x12345600L),
-            ]),
-            look=look,
-          )
+        .width(view::Live::Is(Some(361.0)))
+        .words_centered(view::Live::Is(true))
+        .words_runs(
+          view::Live::Is([
+            view::words_run("ABCDEFGHIJKLMNOP", ink=0x12345600L),
+          ]),
+          look=look,
+        )
       })
     })
   })
@@ -419,14 +431,14 @@ test "mid-paint prewarm skips transparent rich runs and vertically clipped block
       p.width(view::Live::Is(Some(361.0)))
       let _ = p.box(fn(v) {
         let _ = v
-          .width(view::Live::Is(Some(361.0)))
-          .words_centered(view::Live::Is(true))
-          .words_runs(
-            view::Live::Is([
-              view::words_run("ABCDEFGHIJKLMNOP", ink=0x123456FFL),
-            ]),
-            look=look,
-          )
+        .width(view::Live::Is(Some(361.0)))
+        .words_centered(view::Live::Is(true))
+        .words_runs(
+          view::Live::Is([
+            view::words_run("ABCDEFGHIJKLMNOP", ink=0x123456FFL),
+          ]),
+          look=look,
+        )
       })
     })
   })
@@ -522,6 +534,14 @@ test "mid-paint view_rephase dispatches only phase-changed glyphs and skips unch
 }
 
 test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in reverse order, batches tiny blocks, respects clips, and skips steady-state scans" {
+  paint_ahead_blocks(true)
+}
+
+test "Windows exact-width plain blocks skip layout shaping and promote only visible glyphs" {
+  paint_ahead_blocks(false)
+}
+
+fn paint_ahead_blocks(kept : Bool) -> Unit {
   let look = view::WordsLook::{ ..view::words_plain, size: 15.0, line: 22.0, wrap: false }
   let asked : Array[Int] = []
   fake_ahead.v = Some(asked)
@@ -531,18 +551,18 @@ test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in 
     let _ = root.box(fn(p) {
       p.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(120.0))).clip()
       // 3 visible tiny (< 4 glyph) blocks + 1 visible rich block (no fixed height so layout measures all of them).
-      p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{7532}\u{4E59}"), look=look) })
-      p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{4E19}\u{4E01}"), look=look) })
-      p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{620A}\u{5DF1}"), look=look) })
+      p.box(fn(v) { v.width(320.0).shrink(0.0).words("\u{7532}\u{4E59}", look=look).words_breaks(kept); () })
+      p.box(fn(v) { v.width(320.0).shrink(0.0).words("\u{4E19}\u{4E01}", look=look).words_breaks(kept); () })
+      p.box(fn(v) { v.width(320.0).shrink(0.0).words("\u{620A}\u{5DF1}", look=look).words_breaks(kept); () })
       p.box(fn(v) {
         let _ = v
-          .width(view::Live::Is(Some(320.0)))
-          .shrink(view::Live::Is(0.0))
-          .words_runs(view::Live::Is([view::words_run("\u{5E9A}\u{8F9B}"), view::words_run("\u{58EC}\u{7678}", weight=700)]), look=look)
+        .width(view::Live::Is(Some(320.0)))
+        .shrink(view::Live::Is(0.0))
+        .words_runs(view::Live::Is([view::words_run("\u{5E9A}\u{8F9B}"), view::words_run("\u{58EC}\u{7678}", weight=700)]), look=look)
       })
       // Spacer pushing the clipped block below the 120pt clip box.
       p.box(fn(v) { let _ = v.height(view::Live::Is(Some(40.0))).shrink(view::Live::Is(0.0)) })
-      let _ = p.box(fn(v) { let _ = v.width(view::Live::Is(Some(320.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{5C4F}\u{5916}\u{9690}\u{85CF}\u{6587}\u{5B57}\u{4E0D}\u{4F1A}\u{88AB}\u{63D0}\u{6743}"), look=look) })
+      let _ = p.box(fn(v) { v.width(320.0).shrink(0.0).words("\u{5C4F}\u{5916}\u{9690}\u{85CF}\u{6587}\u{5B57}\u{4E0D}\u{4F1A}\u{88AB}\u{63D0}\u{6743}", look=look).words_breaks(kept); () })
     })
   })
   t.draw()
@@ -559,8 +579,15 @@ test "Windows view_paint_ahead_visible promotes layout-queued visible blocks in 
       layout_keys.push(k)
     }
   }
-  // Layout dispatched BOTH visible (10) + clipped offscreen (11) = 21 glyphs without paint_ahead_prio_bit.
-  debug_assert(layout_keys.length() >= 18, "expected layout to dispatch visible + clipped glyphs, got \{layout_keys.length()}")
+  if kept {
+    // Layout dispatched BOTH visible (10) + clipped offscreen (11) = 21 glyphs without paint_ahead_prio_bit.
+    debug_assert(layout_keys.length() >= 18, "expected layout to dispatch visible + clipped glyphs, got \{layout_keys.length()}")
+  } else {
+    debug_assert(layout_keys.length() == 4, "only the rich block prewarms during layout")
+    for e in t.fake.shape_log {
+      debug_assert(!e.0.contains("屏外"), "clipped exact-width words were shaped")
+    }
+  }
   // Frame-start view_paint_ahead_visible promoted ONLY the 10 visible glyphs (including the 3 tiny 2-glyph blocks)
   // in ONE reverse-order paint-priority batch, excluding the 11 clipped glyphs.
   debug_assert(paint_keys.length() == 10, "expected exactly 10 visible glyphs promoted (excluding clipped), got \{paint_keys.length()}")
@@ -601,34 +628,34 @@ test "Windows view_paint_ahead_visible preserves exact phase across fractional h
       // Sibling ground changes on frame 2 to force `need_prescan == true` while scrolls stay active.
       p.box(fn(dot) {
         let _ = dot
-          .width(view::Live::Is(Some(10.0)))
-          .height(view::Live::Is(Some(10.0)))
-          .ground(view::Live::By(fn() { if ping.get() == 0 { 0x112233FFL } else { 0x445566FFL } }))
+        .width(view::Live::Is(Some(10.0)))
+        .height(view::Live::Is(Some(10.0)))
+        .ground(view::Live::By(fn() { if ping.get() == 0 { 0x112233FFL } else { 0x445566FFL } }))
       })
       // Horizontal scroll (`Scroll::across`, uses `drawn_off`) at fractional 0.3px offset.
       p.box(fn(h) {
         let _ = h
-          .width(view::Live::Is(Some(300.0)))
-          .height(view::Live::Is(Some(60.0)))
-          .scrolls(h_scroll, fn(held) {
-            held.row(view::Live::Is(true))
-            let _ = held.box(fn(r) {
-              let _ = r.width(view::Live::Is(Some(500.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{6A2A}\u{5411}\u{6EDA}\u{52A8}\u{975E}\u{6574}\u{50CF}\u{7D20}\u{504F}\u{79FB}\u{6D4B}\u{8BD5}abcdefg"), look=look)
-            })
+        .width(view::Live::Is(Some(300.0)))
+        .height(view::Live::Is(Some(60.0)))
+        .scrolls(h_scroll, fn(held) {
+          held.row(view::Live::Is(true))
+          let _ = held.box(fn(r) {
+            let _ = r.width(view::Live::Is(Some(500.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{6A2A}\u{5411}\u{6EDA}\u{52A8}\u{975E}\u{6574}\u{50CF}\u{7D20}\u{504F}\u{79FB}\u{6D4B}\u{8BD5}abcdefg"), look=look)
           })
+        })
       })
       // Vertical list scroll (`Scroll::list`, enters `ListRiding` GPU group with `offsets=false`).
       let _ = p.box(fn(v) {
         let _ = v
-          .width(view::Live::Is(Some(300.0)))
-          .height(view::Live::Is(Some(120.0)))
-          .clips(view::Live::Is(true))
-          .scrolls(v_scroll, fn(held) {
-            held.box(fn(r) {
-              let _ = r.width(view::Live::Is(Some(300.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{7EB5}\u{5411}\u{5206}\u{7EC4}\u{5217}\u{8868}\u{9884}\u{626B}\u{76F8}\u{4F4D}\u{6D4B}\u{8BD5}012345"), look=look)
-            })
-            let _ = held.box(fn(r) { let _ = r.height(view::Live::Is(Some(240.0))).shrink(view::Live::Is(0.0)) })
+        .width(view::Live::Is(Some(300.0)))
+        .height(view::Live::Is(Some(120.0)))
+        .clips(view::Live::Is(true))
+        .scrolls(v_scroll, fn(held) {
+          held.box(fn(r) {
+            let _ = r.width(view::Live::Is(Some(300.0))).shrink(view::Live::Is(0.0)).words(view::Live::Is("\u{7EB5}\u{5411}\u{5206}\u{7EC4}\u{5217}\u{8868}\u{9884}\u{626B}\u{76F8}\u{4F4D}\u{6D4B}\u{8BD5}012345"), look=look)
           })
+          let _ = held.box(fn(r) { let _ = r.height(view::Live::Is(Some(240.0))).shrink(view::Live::Is(0.0)) })
+        })
       })
     })
   })
