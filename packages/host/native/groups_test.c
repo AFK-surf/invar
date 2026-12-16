@@ -1209,6 +1209,27 @@ static void test_fade(void) {
   h[11] = 0.0f;
   CHECK(mb_groups_floats_all(out, h, 5) == 5);
   for (int i = 0; i < 5; i++) CHECK(out[i * N + 11] == 0.8f);
+  // Fully faded all_cullable group is skipped when cull=1, kept when cull=0; non-cullable (kind 4) is never skipped.
+  float cg[2 * N];
+  double cm[2] = {0, 0};
+  inst_at(cg, 10, 10, 0);
+  inst_at(cg + N, 30, 10, 1);
+  mb_host_group_set(11, cg, cm, 2);
+  float ch[2 * N];
+  memset(ch, 0, sizeof ch);
+  head_at(ch, 0, 0, 11, 0, 2);
+  ch[11] = 1.0f;
+  CHECK(mb_groups_floats(out, ch, 2) == 0);
+  CHECK(mb_groups_floats_all(out, ch, 2) == 2);
+  float ng[1 * N];
+  double nm[1] = {0};
+  inst_at(ng, 10, 10, 4);
+  mb_host_group_set(12, ng, nm, 1);
+  float nh[1 * N];
+  memset(nh, 0, sizeof nh);
+  head_at(nh, 0, 0, 12, 0, 1);
+  nh[11] = 1.0f;
+  CHECK(mb_groups_floats(out, nh, 1) == 1);
   forget();
 }
 

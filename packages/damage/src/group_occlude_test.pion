@@ -1,0 +1,306 @@
+// Regression tests for opaque occlusion, partial strip clipping, and off-screen hiding of kind == 13 ride groups.
+
+fn go_rect(x : Double, y : Double, w : Double, h : Double, a : Double, r : Double) -> Array[Float] {
+  let out = Array::make(inst_size, f0)
+  out[0] = x.to_float()
+  out[1] = y.to_float()
+  out[2] = w.to_float()
+  out[3] = h.to_float()
+  out[5] = f0
+  out[8] = f1
+  out[9] = f1
+  out[10] = f1
+  out[11] = a.to_float()
+  out[16] = (-1.0e9).to_float()
+  out[17] = (-1.0e9).to_float()
+  out[18] = (1.0e9).to_float()
+  out[19] = (1.0e9).to_float()
+  out[36] = r.to_float()
+  out[37] = r.to_float()
+  out[38] = r.to_float()
+  out[39] = r.to_float()
+  out
+}
+
+fn go_glyph(x : Double, y : Double) -> Array[Float] {
+  let out = Array::make(inst_size, f0)
+  out[0] = x.to_float()
+  out[1] = y.to_float()
+  out[2] = (10.0).to_float()
+  out[3] = (14.0).to_float()
+  out[5] = f1
+  out[8] = (0.1).to_float()
+  out[9] = (0.1).to_float()
+  out[10] = (0.1).to_float()
+  out[11] = f1
+  out[12] = (10.0).to_float()
+  out[13] = (10.0).to_float()
+  out[14] = (8.0).to_float()
+  out[15] = (12.0).to_float()
+  out[16] = (-1.0e9).to_float()
+  out[17] = (-1.0e9).to_float()
+  out[18] = (1.0e9).to_float()
+  out[19] = (1.0e9).to_float()
+  out
+}
+
+fn go_head(id : Int, span : Int, dx : Double, dy : Double, cx0 : Double, cy0 : Double, cx1 : Double, cy1 : Double, fade~ : Double = 0.0) -> Array[Float] {
+  let out = Array::make(inst_size, f0)
+  out[0] = dx.to_float()
+  out[1] = dy.to_float()
+  out[5] = f13
+  out[11] = fade.to_float()
+  out[12] = id.to_float()
+  out[13] = f0
+  out[14] = span.to_float()
+  out[16] = cx0.to_float()
+  out[17] = cy0.to_float()
+  out[18] = cx1.to_float()
+  out[19] = cy1.to_float()
+  out
+}
+
+fn go_build_page(a : Double, r : Double) -> (FixedArray[Float], Int) {
+  let items : Array[Array[Float]] = []
+  items.push(go_rect(0.0, 0.0, 393.0, 560.0, a, r))
+  for row in 0..<10 {
+    let y = 44.0 + row.to_double() * 44.0
+    items.push(go_glyph(24.0, y))
+    items.push(go_glyph(200.0, y))
+    items.push(go_glyph(340.0, y))
+  }
+  let n = items.length()
+  let buf = make_floats(n * inst_size, f0)
+  for i in 0..<n {
+    let it = items[i]
+    for j in 0..<inst_size { buf[i * inst_size + j] = it[j] }
+  }
+  (buf, n)
+}
+
+fn go_pack_two(h1 : Array[Float], s1 : Int, h2 : Array[Float], s2 : Int) -> (FixedArray[Float], Int) {
+  let total = s1 + s2
+  let buf = make_floats(total * inst_size, f0)
+  for j in 0..<inst_size { buf[j] = h1[j] }
+  for j in 0..<inst_size { buf[s1 * inst_size + j] = h2[j] }
+  (buf, total)
+}
+
+test "group_occlude: opaque kind-13 top hides covered under and strip-clips partially covered under" {
+  let d = Damage::new()
+  let (under_buf, un) = go_build_page(1.0, 0.0)
+  let (top_buf, tn) = go_build_page(1.0, 0.0)
+  d.group_set(1, under_buf, un, moves=FixedArray::make(un, 0), frozen=true)
+  d.group_set(2, top_buf, tn, moves=FixedArray::make(tn, 0), frozen=true)
+
+  // Full cover (Top x = 0.0): Under is completely hidden
+  let (fr0, n0) = go_pack_two(
+    go_head(1, un, -118.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
+    go_head(2, tn, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), tn,
+  )
+  let (sh0, sn0) = d.occlude(fr0, n0, 393.0, 560.0)
+  debug_assert(sn0 == tn, "full opaque group cover must hide Under: got \{sn0}, want \{tn}")
+  debug_assert(sh0[12].to_int() == 2, "remaining header must be Top (gid 2)")
+
+  // Partial cover (Top x = 41.67): Under header right clip is tightened to ~41.67 + reach_pad, original fr1 untouched
+  let (fr1, n1) = go_pack_two(
+    go_head(1, un, -105.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
+    go_head(2, tn, 41.67, 0.0, 0.0, 0.0, 393.0, 560.0), tn,
+  )
+  let (sh1, sn1) = d.occlude(fr1, n1, 393.0, 560.0)
+  debug_assert(sn1 == n1, "partial cover keeps both headers: got \{sn1}, want \{n1}")
+  let under_clip_x1 = sh1[18].to_double()
+  debug_assert(
+    under_clip_x1 >= 41.67 && under_clip_x1 <= 41.67 + reach_pad + 0.1,
+    "Under right clip must tighten to Top left + reach_pad, got \{under_clip_x1}",
+  )
+  debug_assert(fr1[18].to_double() == 393.0, "caller input buffer must never be mutated")
+}
+
+test "group_occlude: semi-transparent, faded, rounded, and glass kind-13 tops never falsely cull Under" {
+  let d = Damage::new()
+  let (under_buf, un) = go_build_page(1.0, 0.0)
+  let (tr_buf, trn) = go_build_page(0.95, 0.0)
+  let (rd_buf, rdn) = go_build_page(1.0, 32.0)
+  let (op_buf, opn) = go_build_page(1.0, 0.0)
+  d.group_set(1, under_buf, un, moves=FixedArray::make(un, 0), frozen=true)
+  d.group_set(2, tr_buf, trn, moves=FixedArray::make(trn, 0), frozen=true)
+  d.group_set(3, rd_buf, rdn, moves=FixedArray::make(rdn, 0), frozen=true)
+  d.group_set(4, op_buf, opn, moves=FixedArray::make(opn, 0), frozen=true)
+
+  // 1) Semi-transparent alpha=0.95 at x=0: Under kept and unclipped
+  let (fr_tr, n_tr) = go_pack_two(
+    go_head(1, un, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
+    go_head(2, trn, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), trn,
+  )
+  let (sh_tr, sn_tr) = d.occlude(fr_tr, n_tr, 393.0, 560.0)
+  debug_assert(sn_tr == n_tr && sh_tr[18].to_double() == 393.0, "semi-transparent Top must not hide or clip Under")
+
+  // 2) Rounded r=32 at x=0: corners exposed -> Under kept and unclipped
+  let (fr_rd, n_rd) = go_pack_two(
+    go_head(1, un, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
+    go_head(3, rdn, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), rdn,
+  )
+  let (sh_rd, sn_rd) = d.occlude(fr_rd, n_rd, 393.0, 560.0)
+  debug_assert(sn_rd == n_rd && sh_rd[18].to_double() == 393.0, "rounded r=32 Top must preserve corners of Under")
+
+  // 3) Opaque Top with header fade > 0: Under kept and unclipped
+  let (fr_fd, n_fd) = go_pack_two(
+    go_head(1, un, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
+    go_head(4, opn, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0, fade=0.1), opn,
+  )
+  let (sh_fd, sn_fd) = d.occlude(fr_fd, n_fd, 393.0, 560.0)
+  debug_assert(sn_fd == n_fd && sh_fd[18].to_double() == 393.0, "fading Top must not hide or clip Under")
+}
+
+test "group_occlude: wholly off-screen kind-13 group is hidden and occlude_moved falls back when it moves" {
+  let d = Damage::new()
+  let (under_buf, un) = go_build_page(1.0, 0.0)
+  let (top_buf, tn) = go_build_page(1.0, 0.0)
+  d.group_set(1, under_buf, un, moves=FixedArray::make(un, 0), frozen=true)
+  d.group_set(2, top_buf, tn, moves=FixedArray::make(tn, 0), frozen=true)
+
+  // Top wholly past right edge (x = 400 > 393 + reach_pad): Top hidden
+  let (fr_off, n_off) = go_pack_two(
+    go_head(1, un, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
+    go_head(2, tn, 400.0, 0.0, 0.0, 0.0, 393.0, 560.0), tn,
+  )
+  let (sh_off, sn_off) = d.occlude(fr_off, n_off, 393.0, 560.0)
+  debug_assert(sn_off == un && sh_off[12].to_int() == 1, "off-screen Top must be hidden: got \{sn_off}, want \{un}")
+
+  // Moving Top into view via occlude_moved returns None (falls back to full occlude)
+  fr_off[un * inst_size] = (200.0).to_float()
+  match d.occlude_moved(fr_off, n_off, 393.0, 560.0, [un]) {
+    None => ()
+    Some(_) => debug_assert(false, "moving a cover group into view must fall back from occlude_moved")
+  }
+}
+
+test "group_occlude: nested parent cover past logical slot budget does not hide Under" {
+  let d = Damage::new()
+  let (under_buf, un) = go_build_page(1.0, 0.0)
+  d.group_set(1, under_buf, un, moves=FixedArray::make(un, 0), frozen=true)
+
+  // Child group 10 holds 2 tiny glyphs (consumes 2 logical slots)
+  let child_buf = make_floats(2 * inst_size, f0)
+  let g0 = go_glyph(10.0, 10.0)
+  let g1 = go_glyph(30.0, 10.0)
+  for j in 0..<inst_size { child_buf[j] = g0[j] }
+  for j in 0..<inst_size { child_buf[inst_size + j] = g1[j] }
+  d.group_set(10, child_buf, 2, moves=FixedArray::make(2, 0), frozen=true)
+
+  // Parent group 11 holds [child_head(gid=10, span=2), fullscreen opaque rect].
+  // When referenced with span=2, native expansion stops after child_head's 2 logical slots;
+  // the fullscreen rect at record index 1 is never drawn and must not hide Under.
+  let par_buf = make_floats(2 * inst_size, f0)
+  let ch = go_head(10, 2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  let bg = go_rect(0.0, 0.0, 393.0, 560.0, 1.0, 0.0)
+  for j in 0..<inst_size { par_buf[j] = ch[j] }
+  for j in 0..<inst_size { par_buf[inst_size + j] = bg[j] }
+  d.group_set(11, par_buf, 2, moves=FixedArray::make(2, 0), frozen=true)
+
+  let (fr_cut, n_cut) = go_pack_two(
+    go_head(1, un, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
+    go_head(11, 2, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), 2,
+  )
+  let (sh_cut, sn_cut) = d.occlude(fr_cut, n_cut, 393.0, 560.0)
+  debug_assert(sn_cut == n_cut && sh_cut[18].to_double() == 393.0, "undrawn fullscreen rect past logical slot budget must not hide or clip Under")
+
+  // With span=3, the fullscreen rect IS within the logical slot budget and hides Under.
+  let (fr_full, n_full) = go_pack_two(
+    go_head(1, un, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
+    go_head(11, 3, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), 3,
+  )
+  // Truncated frame count (n_full - 1): header declares span=3, but only 2 slots remain before frame end.
+  // Native expansion clamps to count - k = 2, so the fullscreen rect is not drawn and Under must stay visible.
+  let (sh_trunc, sn_trunc) = d.occlude(fr_full, n_full - 1, 393.0, 560.0)
+  debug_assert(
+    sn_trunc == n_full - 1 && sh_trunc[18].to_double() == 393.0,
+    "truncated frame count must clamp outermost span to count - k: got \{sn_trunc}, want \{n_full - 1}",
+  )
+
+  let (sh_full, sn_full) = d.occlude(fr_full, n_full, 393.0, 560.0)
+  debug_assert(sn_full == 3 && sh_full[12].to_int() == 11, "drawn fullscreen rect within logical slot budget must hide Under")
+}
+
+test "group_occlude: local-clip rotated child disables screen strip clipping on Under" {
+  let d = Damage::new()
+  let items : Array[Array[Float]] = []
+  // 8+ instances including a local-clip rotated rect (slot 32 = pi, slot 35 = 0) at x=290..310 pivoted at x=200,
+  // which renders visibly at x=90..110 on the exposed left half.
+  let rot = go_rect(290.0, 100.0, 20.0, 20.0, 1.0, 0.0)
+  rot[32] = (3.14159265).to_float()
+  rot[33] = (200.0).to_float()
+  rot[34] = (110.0).to_float()
+  rot[35] = f0
+  items.push(rot)
+  for i in 0..<10 {
+    items.push(go_glyph(20.0 + i.to_double() * 30.0, 200.0))
+  }
+  let un = items.length()
+  let ubuf = make_floats(un * inst_size, f0)
+  for i in 0..<un {
+    let it = items[i]
+    for j in 0..<inst_size { ubuf[i * inst_size + j] = it[j] }
+  }
+  d.group_set(1, ubuf, un, moves=FixedArray::make(un, 0), frozen=true)
+
+  let (top_buf, tn) = go_build_page(1.0, 0.0)
+  d.group_set(2, top_buf, tn, moves=FixedArray::make(tn, 0), frozen=true)
+
+  let (fr, n) = go_pack_two(
+    go_head(1, un, 0.0, 0.0, 0.0, 0.0, 400.0, 560.0), un,
+    go_head(2, tn, 200.0, 0.0, 0.0, 0.0, 400.0, 560.0), tn,
+  )
+  let (sh, sn) = d.occlude(fr, n, 400.0, 560.0)
+  debug_assert(sn == n && sh[18].to_double() == 400.0, "local-clip rotated child must disable strip clipping on Under, got x1=\{sh[18]}")
+}
+
+test "group_occlude: window_take and window_put preserve occ_clipped across window switches" {
+  let d = Damage::new()
+  // Glyph-only Under group (no large cover of its own, so occlude_moved can only fall back via occ_clipped).
+  let g_items : Array[Array[Float]] = []
+  for row in 0..<10 {
+    let y = 44.0 + row.to_double() * 44.0
+    g_items.push(go_glyph(24.0, y))
+    g_items.push(go_glyph(200.0, y))
+    g_items.push(go_glyph(340.0, y))
+  }
+  let un = g_items.length()
+  let under_buf = make_floats(un * inst_size, f0)
+  for i in 0..<un {
+    let it = g_items[i]
+    for j in 0..<inst_size { under_buf[i * inst_size + j] = it[j] }
+  }
+  let (top_buf, tn) = go_build_page(1.0, 0.0)
+  d.group_set(1, under_buf, un, moves=FixedArray::make(un, 0), frozen=true)
+  d.group_set(2, top_buf, tn, moves=FixedArray::make(tn, 0), frozen=true)
+
+  // Window A: partial strip clip sets occ_clipped = 1
+  let (fr_a, n_a) = go_pack_two(
+    go_head(1, un, -50.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
+    go_head(2, tn, 100.0, 0.0, 0.0, 0.0, 393.0, 560.0), tn,
+  )
+  let (sh_a, _) = d.occlude(fr_a, n_a, 393.0, 560.0)
+  debug_assert(sh_a[18].to_double() < 110.0 && d.occ_clipped == 1, "Window A must strip-clip Under (occ_clipped=1)")
+  let restore_a = d.window_take()
+
+  // Window B: no strip clip (occ_clipped = 0)
+  d.window_fresh()
+  let (fr_b, n_b) = go_pack_two(
+    go_head(1, un, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
+    go_head(1, un, 0.0, 0.0, 0.0, 0.0, 393.0, 560.0), un,
+  )
+  let _ = d.occlude(fr_b, n_b, 393.0, 560.0)
+  debug_assert(d.occ_clipped == 0, "Window B has no strip clips")
+
+  // Switch back to Window A: occ_clipped must be restored so occlude_moved falls back to None
+  restore_a()
+  debug_assert(d.occ_clipped == 1, "window_put must restore occ_clipped == 1")
+  fr_a[0] = (-60.0).to_float()
+  match d.occlude_moved(fr_a, n_a, 393.0, 560.0, [0]) {
+    None => ()
+    Some(_) => debug_assert(false, "window_put must restore occ_clipped so occlude_moved does not bypass strip-clip fallback")
+  }
+}
+

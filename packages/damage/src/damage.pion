@@ -243,6 +243,10 @@ pub struct Damage {
   mut replay : FixedArray[Double]
   mut shown_at : Array[Int]
   mut occ_shown : Int
+  mut occ_clipped : Int
+  mut occ_clip_u : Array[Int]
+  mut occ_clip_r : Array[Float]
+  occ_cover_tmp : FixedArray[Float]
   mut units : FixedArray[Float]
   mut prev_hash : Array[Int64]
   mut prev_at : Array[Int]
@@ -368,6 +372,10 @@ pub fn Damage::new() -> Damage {
     replay: make_doubles(cover_most * 4, 0.0),
     shown_at: [],
     occ_shown: 0,
+    occ_clipped: 0,
+    occ_clip_u: [],
+    occ_clip_r: [],
+    occ_cover_tmp: make_floats(inst_size, f0),
     units: make_floats(0, f0),
     prev_hash: [],
     prev_at: [],
@@ -3529,6 +3537,10 @@ fn Damage::clone_state(self : Damage) -> Damage {
     replay: self.replay,
     shown_at: self.shown_at,
     occ_shown: self.occ_shown,
+    occ_clipped: self.occ_clipped,
+    occ_clip_u: if self.occ_clip_u.is_empty() { [] } else { self.occ_clip_u.copy() },
+    occ_clip_r: if self.occ_clip_r.is_empty() { [] } else { self.occ_clip_r.copy() },
+    occ_cover_tmp: make_floats(inst_size, f0),
     units: self.units,
     prev_hash: self.prev_hash,
     prev_at: self.prev_at,
@@ -3642,6 +3654,9 @@ fn Damage::window_put(self : Damage, o : Damage) -> Unit {
   self.replay = o.replay
   self.shown_at = o.shown_at
   self.occ_shown = o.occ_shown
+  self.occ_clipped = o.occ_clipped
+  self.occ_clip_u = o.occ_clip_u
+  self.occ_clip_r = o.occ_clip_r
   self.units = o.units
   self.prev_hash = o.prev_hash
   self.prev_at = o.prev_at

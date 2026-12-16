@@ -39,6 +39,14 @@ val struct GroupItem {
   more : Int
 }
 
+/// An unlayered opaque `kind == 0` solid fill inside a group that can act as an occluder when the group is drawn un-faded.
+struct GroupCover {
+  at : Int
+  moves : Int
+  area : Double
+  inst : FixedArray[Float]
+}
+
 /// A group's own, unmoved and uncut.
 struct GroupInfo {
   n : Int
@@ -48,6 +56,9 @@ struct GroupInfo {
   is_glass : Bool
   has_inked : Bool
   has_bare_adaptive : Bool
+  has_unhideable : Bool
+  has_local_rot : Bool
+  covers : Array[GroupCover]
   glass : Array[GroupGlass]
   layers : Array[Rect]
   bands : Array[GroupBand]
@@ -218,6 +229,7 @@ let empty_group_rects : Array[Rect] = []
 let empty_group_bands : Array[GroupBand] = []
 let empty_group_items : Array[GroupItem] = []
 let empty_group_ats : Array[GroupAt] = []
+let empty_group_covers : Array[GroupCover] = []
 
 fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], frozen~ : Bool = false) -> GroupInfo {
   guard n >= 0 && n * inst_size <= inst.length() else {
@@ -235,6 +247,11 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
   let mut inked_here = false
   let mut bare_here = false
   let mut pieces_here = false
+  let mut unhideable_here = false
+  let mut local_rot_here = false
+  let mut layer_depth = 0
+  let mut lens_end = 0
+  let mut covers = empty_group_covers
   let mut glass = empty_group_glass
   let mut layers = empty_group_rects
   let mut bands = empty_group_bands
@@ -267,6 +284,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       let ux1 = x1
       let uy1 = y1
       if inst[o + 32] != f0 {
+        if inst[o + 35] <= f_half { local_rot_here = true }
         let px = inst[o + 33].to_double()
         let py = inst[o + 34].to_double()
         let dx = dmax((x0 - px).abs(), (x1 - px).abs())
@@ -295,6 +313,44 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       continue
     }
     if kind == 0 {
+      if layer_depth == 0 && k >= lens_end &&
+      inst[o + 11] == f1 &&
+      inst[o + 7] == f0 &&
+      inst[o + 32] == f0 &&
+      inst[o + 21] == f0 &&
+      inst[o + 22] == f0 &&
+      inst[o + 23] == f0 &&
+      inst[o + 53] == f0 &&
+      inst[o + 55] == f0 &&
+      inst[o + 57] == f0 &&
+      inst[o + 59] == f0 &&
+      !(inst[o + 44] < f0 || inst[o + 45] < f0 || inst[o + 46] < f0 || inst[o + 47] < f0) {
+        let cw = inst[o + 2].to_double()
+        let ch = inst[o + 3].to_double()
+        let carea = cw * ch
+        if cw > 0.0 && ch > 0.0 && carea > 0.0 {
+          if physical_equal(covers, empty_group_covers) { covers = [] }
+          if covers.length() < 4 {
+            let ci = make_floats(inst_size, f0)
+            blit_floats(inst, o, ci, 0, inst_size)
+            covers.push(GroupCover::{ at: k, moves: m, area: carea, inst: ci })
+          } else {
+            let mut least_idx = 0
+            let mut least_a = covers[0].area
+            for j in 1..<4 {
+              if covers[j].area < least_a {
+                least_a = covers[j].area
+                least_idx = j
+              }
+            }
+            if carea > least_a {
+              let ci = make_floats(inst_size, f0)
+              blit_floats(inst, o, ci, 0, inst_size)
+              covers[least_idx] = GroupCover::{ at: k, moves: m, area: carea, inst: ci }
+            }
+          }
+        }
+      }
       let s23 = inst[o + 23].to_double()
       let grow = if s23 < -0.5 &&
       s23 > -2.5 &&
@@ -315,6 +371,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       let ux1 = x1
       let uy1 = y1
       if inst[o + 32] != f0 {
+        if inst[o + 35] <= f_half { local_rot_here = true }
         let px = inst[o + 33].to_double()
         let py = inst[o + 34].to_double()
         let dx = dmax((x0 - px).abs(), (x1 - px).abs())
@@ -354,8 +411,12 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     }
     if kind == 12 {
       pieces_here = true
+      unhideable_here = true
       o = o + inst_size
       continue
+    }
+    if kind == 9 || ((kind == 4 || kind == 17) && inst[o + 20].to_double() >= stream_tex_base) {
+      unhideable_here = true
     }
     own.x0 = rx0
     own.y0 = ry0
@@ -367,6 +428,7 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     rx1 = own.x1
     ry1 = own.y1
     if kind != 17 && inst[o + 32] != f0 {
+      if inst[o + 35] <= f_half { local_rot_here = true }
       if (m & 256) != 0 {
         if inst[o + 35] <= f_half {
           if physical_equal(local_rot, empty_group_rect) { local_rot = Rect::none() }
@@ -391,6 +453,14 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
         glass.push(GroupGlass::{ at: k, glass: b })
       }
     } else if is_layer(kind) {
+      if kind == 14 {
+        layer_depth += 1
+      } else if kind == 15 {
+        if layer_depth > 0 { layer_depth -= 1 }
+      } else if kind == 8 {
+        let end = k + 1 + dmax(inst[o + 12].to_double(), 0.0).to_int()
+        if end > lens_end { lens_end = end }
+      }
       let r = Rect::none()
       reach(inst, k, r, cut=false)
       if physical_equal(layers, empty_group_rects) { layers = [] }
@@ -499,6 +569,9 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
     is_glass: glass_here,
     has_inked: inked_here,
     has_bare_adaptive: bare_here,
+    has_unhideable: unhideable_here,
+    has_local_rot: local_rot_here,
+    covers,
     glass,
     layers,
     bands,
