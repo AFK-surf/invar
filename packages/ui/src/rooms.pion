@@ -110,7 +110,7 @@ pub fn Tester::hover_only_faults(self : Tester) -> Array[String] {
   self.frame()
   let out : Array[String] = []
   // (where each that asked stands: what a hold there opens is its menu, whatever node draws what lies over it, a row's
- // in a layer of its own)
+  // in a layer of its own)
   let held_at : Array[(Double, Double, Double, Double)] = []
   for k in 0..<c.count {
     let b = c.nodes[k]
@@ -124,7 +124,7 @@ pub fn Tester::hover_only_faults(self : Tester) -> Array[String] {
     }
     let b = c.nodes[i]
     let (mx, my) = (b.x + b.fw / 2.0, b.y + b.fh / 2.0)
-    let held = collections::arr_iter(held_at).any(fn(r) { mx >= r.0 && mx < r.2 && my >= r.1 && my < r.3 })
+    let held = held_at_point(held_at, mx, my)
     if !held {
       out.push("hover: \{c.named(i)} shows only under the hand, and what it stands on opens no menu on a hold")
     }
@@ -133,6 +133,13 @@ pub fn Tester::hover_only_faults(self : Tester) -> Array[String] {
   test_stepped()
   self.frame()
   out
+}
+
+fn held_at_point(rects : Array[(Double, Double, Double, Double)], x : Double, y : Double) -> Bool {
+  for r in rects {
+    if x >= r.0 && x < r.2 && y >= r.1 && y < r.3 { return true }
+  }
+  false
 }
 
 ///|
@@ -183,19 +190,19 @@ fn Ctx::room_faults(self : Ctx) -> Array[String] {
   // each one's room as the hit test reaches it (@view.press_room): grown round its middle, moved in from the window's
   // edge rather than cut short there, cut to what holds it that takes presses
   let window = (0.0, 0.0, self.width, self.height)
-  let boxes = collections::arr_map(targets, fn(i) {
+  let boxes : Array[(Double, Double, Double, Double)] = Array::with_capacity(targets.length())
+  let cuts : Array[(Double, Double, Double, Double)] = Array::with_capacity(targets.length())
+  for i in targets {
     let b = self.nodes[i]
-    (b.x, b.y, b.x + b.fw, b.y + b.fh)
-  })
-  let cuts = collections::arr_map(targets, fn(i) {
-    match holder[i] {
+    boxes.push((b.x, b.y, b.x + b.fw, b.y + b.fh))
+    cuts.push(match holder[i] {
       -1 => window
       h => {
         let a = self.nodes[h]
         (a.x, a.y, a.x + a.fw, a.y + a.fh)
       }
-    }
-  })
+    })
+  }
   // whether target `a` holds `b`
   let holds = fn(a : Int, b : Int) {
     let mut k = holder[b]
@@ -236,7 +243,10 @@ fn Ctx::room_faults(self : Ctx) -> Array[String] {
 /// (tree_room_faults).
 fn rooms_parted(boxes : Array[(Double, Double, Double, Double)], cuts : Array[(Double, Double, Double, Double)], window : (Double, Double, Double, Double), meet : (Int, Int) -> Bool, over : (Int, Int, Double, Double) -> Unit) -> Array[(Double, Double, Double, Double)] {
   let least = room_least()
-  let rooms = collections::arr_mapi(boxes, fn(j, b) { view::press_room(b.0, b.1, b.2, b.3, cuts[j], window, least) })
+  let rooms : Array[(Double, Double, Double, Double)] = Array::with_capacity(boxes.length())
+  for j, b in boxes {
+    rooms.push(view::press_room(b.0, b.1, b.2, b.3, cuts[j], window, least))
+  }
   for j in 0..<boxes.length() {
     for k in (j + 1)..<boxes.length() {
       if !meet(j, k) {
@@ -286,12 +296,12 @@ pub fn Tester::tree_room_faults(self : Tester) -> Array[String] {
   let named = fn(k : Int) -> String {
     let (id, part_1, _, _) = targets[k]; let (x0, y0, x1, y1) = part_1
     // (the first words drawn within it)
-    let words = match
-    arr_search_by(word_boxes, fn(wb) {
-      wb.1 >= x0 - 0.5 && wb.2 >= y0 - 0.5 && wb.1 + wb.3 <= x1 + 0.5 && wb.2 + wb.4 <= y1 + 0.5
-    }) {
-      Some(j) => "「\{words_short(word_boxes[j].0)}」 "
-      Option::None => "a box "
+    let mut words = "a box "
+    for wb in word_boxes {
+      if wb.1 >= x0 - 0.5 && wb.2 >= y0 - 0.5 && wb.1 + wb.3 <= x1 + 0.5 && wb.2 + wb.4 <= y1 + 0.5 {
+        words = "「\{words_short(wb.0)}」 "
+        break
+      }
     }
     words +
     "(a node of the window's tree's at \{x0.round().to_string()},\{y0.round().to_string()} \{((x1 - x0).round()).to_string()}×\{((y1 - y0).round()).to_string()}" +

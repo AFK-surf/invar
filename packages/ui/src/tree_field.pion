@@ -108,9 +108,11 @@ struct TreeField {
 
 ///|
 fn tree_field_ask_drop(id : view::NodeId) -> Unit {
-  match collections::arr_search(tree_fields_asked, id) {
-    Option::Some(i) => collections::arr_remove(tree_fields_asked, i) |> ignore
-    Option::None => ()
+  for i, asked in tree_fields_asked {
+    if asked == id {
+      collections::arr_remove(tree_fields_asked, i)
+      return
+    }
   }
 }
 
@@ -905,9 +907,11 @@ pub fn on_field_menu(v : view::View, f : (Int, Double, Double, Int) -> Unit) -> 
   let seq = field_menu_seq.v
   field_menu_asked.push((seq, f))
   v.owns(fn() {
-    match collections::arr_search_by(field_menu_asked, fn(e) { e.0 == seq }) {
-      Some(i) => collections::arr_remove(field_menu_asked, i) |> ignore
-      None => ()
+    for i, e in field_menu_asked {
+      if e.0 == seq {
+        collections::arr_remove(field_menu_asked, i)
+        break
+      }
     }
   })
   |> ignore
@@ -1750,10 +1754,13 @@ fn tree_fields_pasting(now : Double) -> Unit {
   }
   check_here()
   let cur_wid = current_window_id()
-  let wids : Array[Int] = []
-  { let iter_ws = collections::ordered_map_iter_lazy(windows_beside); while true { match (iter_ws.next)() { Some((wid, _)) => {
+  if windows_beside.is_empty() { return }
+  let wids : Array[Int] = Array::with_capacity(windows_beside.length())
+  for i in 0..<windows_beside.slot_len() {
+    if !windows_beside.slot_live(i) { continue }
+    let wid = windows_beside.slot_key(i)
     if wid != cur_wid { wids.push(wid) }
-  }, None => break } } }
+  }
   for wid in wids {
     as_window(wid, check_here)
   }
@@ -2213,16 +2220,17 @@ pub fn Tester::drawn_words_found(self : Tester) -> Array[(view::Drawn, Int, Bool
   ignore(self)
   guard view_tree() is Some(tree) else { return [] }
   let c = g()
-  collections::arr_map(tree
-    .drawn_held(), fn(e) {
-      let (d, holder, presses) = e
-      let size = match tree_fields.get(d.id) {
-        Some(tf) => c.editor_sizing((tf.font_size)(), (tf.line)(), (tf.max_lines)(), true, tree_theme().text_line).font_size
-        Option::None => d.words_look.size
-      }
-      (d, holder, presses, view_words_found(d), size)
-  })
-
+  let held = tree.drawn_held()
+  let out : Array[(view::Drawn, Int, Bool, String, Double)] = Array::with_capacity(held.length())
+  for e in held {
+    let (d, holder, presses) = e
+    let size = match tree_fields.get(d.id) {
+      Some(tf) => c.editor_sizing((tf.font_size)(), (tf.line)(), (tf.max_lines)(), true, tree_theme().text_line).font_size
+      Option::None => d.words_look.size
+    }
+    out.push((d, holder, presses, view_words_found(d), size))
+  }
+  out
 }
 
 ///|

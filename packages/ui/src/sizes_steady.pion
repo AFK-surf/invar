@@ -571,6 +571,21 @@ fn Ctx::sizes_steady_made(self : Ctx, i : Int) -> String {
 /// going as fast or faster the frame before.
 // moved to 00_init_order.pion: stop_jerk
 
+fn steady_samples_text(all : Array[(Double, Double, Double)]) -> String {
+  let sb = StringBuilder()
+  for i, s in all {
+    if i > 0 { sb.write_string(", ") }
+    sb.write_string("(")
+    sb.write_string(s.0.to_string())
+    sb.write_string(", ")
+    sb.write_string(s.1.to_string())
+    sb.write_string(", ")
+    sb.write_string(s.2.to_string())
+    sb.write_string(")")
+  }
+  sb.to_string()
+}
+
 ///|
 /// A measure's last frames (rows_steady_fault's samples, the display's frames `period` apart; it last turned back at
 /// `turned`): the frame before the last a step or a spike (off both frames round it the same way), or a dead stop (at
@@ -624,7 +639,7 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       dt1 < 0.5 * period &&
       v1 * toward + eps1 >= 0.2 * dmax(0.0, v0 * toward - eps0)
       if !sliver && v0.abs() > rows_speed_least && v1.abs() <= 0.25 {
-        return (Some("stepped \{v0.to_string()} in its first frame then stood (\{v1.to_string()}) at \{s1.1.to_string()} seen=[\{collections::arr_map(all, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]"), turned)
+        return (Some("stepped \{v0.to_string()} in its first frame then stood (\{v1.to_string()}) at \{s1.1.to_string()} seen=[\{steady_samples_text(all)}]"), turned)
       }
     }
   }
@@ -697,7 +712,7 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
         }
         let before = if d0 < d1 { d0 } else { d1 }
         if before <= 0.0 || d2 > stop_jerk * before {
-          return (Some("stopped dead from \{v1.to_string()} a frame (\{v0.to_string()} before; slowing \{before.to_string()} then \{d2.to_string()}) at \{s3.1.to_string()} seen=[\{collections::arr_map(all, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]"), turned)
+          return (Some("stopped dead from \{v1.to_string()} a frame (\{v0.to_string()} before; slowing \{before.to_string()} then \{d2.to_string()}) at \{s3.1.to_string()} seen=[\{steady_samples_text(all)}]"), turned)
         }
       }
       // (at rest, or all but, then setting out: none)
@@ -712,7 +727,7 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
       dv01 > least &&
       dv12 > least &&
       off_net > 0.5 * dmax(v0.abs(), v2.abs()) {
-        return (Some("went \{v1.to_string()} a frame between \{v0.to_string()} and \{v2.to_string()} at \{at.to_string()} seen=[\{collections::arr_map(all, fn(s) { "(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})" }).join(", ")}]"), turned)
+        return (Some("went \{v1.to_string()} a frame between \{v0.to_string()} and \{v2.to_string()} at \{at.to_string()} seen=[\{steady_samples_text(all)}]"), turned)
       }
     }
   }
@@ -735,7 +750,15 @@ fn sizes_steady_fault(all : Array[(Double, Double, Double)], period : Double, tu
 // (held by its tests: a Tester holds both through Ctx::sizes_faults)
 
 fn Ctx::sizes_steady_faults(self : Ctx, now : Double, period : Double) -> Array[String] {
-  collections::arr_map(collections::arr_filter(self.sizes_faults(now, period), fn(f) { !f.0 }), fn(f) { f.1 })
+  steady_messages(self.sizes_faults(now, period))
+}
+
+fn steady_messages(faults : Array[(Bool, String)]) -> Array[String] {
+  let out : Array[String] = Array::with_capacity(faults.length())
+  for f in faults {
+    if !f.0 { out.push(f.1) }
+  }
+  out
 }
 
 ///|
@@ -1531,7 +1554,16 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       let nw = if words { nw_raw } else { ground_w }
       // (none of an old view the window's tree places nowhere now: laid out nowhere, its page off to a side)
       let placed = match n.island {
-        Some(id) => arr_any(old_placed, fn(p) { p.0 == id })
+        Some(id) => {
+          let mut found = false
+          for p in old_placed {
+            if p.0 == id {
+              found = true
+              break
+            }
+          }
+          found
+        }
         Option::None => true
       }
       let in_particle = has_particles && has_fid &&

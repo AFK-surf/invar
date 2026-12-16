@@ -331,9 +331,13 @@ fn Made::let_go(self : Made) -> Unit {
 ///|
 /// A run begins: nothing made is kept.
 fn made_forget() -> Unit {
-  { let iter_1 = collections::ordered_map_iter_lazy(made_roots); while true { match (iter_1.next)() { Some((_, m)) => {
-    m.let_go()
-  }, None => break } } }
+  if !made_roots.is_empty() {
+    let roots : Array[Made] = Array::with_capacity(made_roots.length())
+    for s in 0..<made_roots.slot_len() {
+      if made_roots.slot_live(s) { roots.push(made_roots.slot_val(s)) }
+    }
+    for m in roots { m.let_go() }
+  }
   made_roots.clear()
   made_placed.clear()
   made_presses.clear()
@@ -623,9 +627,18 @@ fn old_presses_gone(i : view::NodeId) -> Unit {
   match island_lists.get((i.at, i.gen)) {
     Some(ls) => {
       island_lists.remove((i.at, i.gen))
-      { let iter_2 = collections::ordered_map_iter_lazy(ls); while true { match (iter_2.next)() { Some((k, _)) => {
+      for s in 0..<ls.slot_len() {
+        if !ls.slot_live(s) { continue }
+        let k = ls.slot_key(s)
         // (unless another old view built it too: one made again in its place, as it went)
-        if !collections::arr_any(island_lists.values(), fn(o) { o.contains(k) }) {
+        let mut shared = false
+        for j in 0..<island_lists.slot_len() {
+          if island_lists.slot_live(j) && island_lists.slot_val(j).contains(k) {
+            shared = true
+            break
+          }
+        }
+        if !shared {
           let (kind, id) = k
           if kind == 0 {
             list_counts.remove(id)
@@ -646,14 +659,16 @@ fn old_presses_gone(i : view::NodeId) -> Unit {
             }
           }
         }
-      }, None => break } } }
+      }
     }
     Option::None => ()
   }
   guard island_presses.get((i.at, i.gen)) is Some(m) else { return }
   island_presses.remove((i.at, i.gen))
-  { let iter_3 = collections::ordered_map_iter_lazy(m); while true { match (iter_3.next)() { Some((k, f)) => {
-    let (which, id) = k
+  for s in 0..<m.slot_len() {
+    if !m.slot_live(s) { continue }
+    let (which, id) = m.slot_key(s)
+    let f = m.slot_val(s)
     let presses = if which == 0 {
       made_presses
     } else if which == 1 {
@@ -665,7 +680,7 @@ fn old_presses_gone(i : view::NodeId) -> Unit {
       Some(g) if physical_equal(g, f) => presses.remove(id)
       _ => ()
     }
-  }, None => break } } }
+  }
 }
 
 ///|

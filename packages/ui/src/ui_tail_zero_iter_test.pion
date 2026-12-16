@@ -1,0 +1,91 @@
+import "collections"
+import "hostapi"
+import "view"
+
+fn tail_check(ok : Bool, detail : String) -> Unit {
+  if !ok { panic(detail) }
+}
+
+test "island cleanup skips holes and preserves a shared key until its last owner leaves" {
+  let a = view::NodeId::{ at: 7101, gen: 4 }
+  let b = view::NodeId::{ at: 7102, gen: 4 }
+  let first : collections::OrderedMap[(Int, Int), Bool] = collections::ordered_map_new_pair()
+  let last : collections::OrderedMap[(Int, Int), Bool] = collections::ordered_map_new_pair()
+  first.set((0, 7100), true)
+  first.set((0, 7101), true)
+  first.set((0, 7102), true)
+  first.remove((0, 7100))
+  last.set((0, 7102), true)
+  island_lists.set((a.at, a.gen), first)
+  island_lists.set((b.at, b.gen), last)
+  for id in 7100..<7103 { list_counts.set(id, 1) }
+  old_presses_gone(a)
+  tail_check(list_counts.contains(7100) && !list_counts.contains(7101) && list_counts.contains(7102), "shared and deleted slots")
+  old_presses_gone(b)
+  tail_check(!list_counts.contains(7102), "last owner")
+  list_counts.remove(7100)
+}
+
+test "held rectangles are half open and rooms use the corresponding cuts" {
+  let box = (10.0, 20.0, 70.0, 80.0)
+  let window = (0.0, 0.0, 200.0, 200.0)
+  tail_check(held_at_point([box], 10.0, 20.0), "left and top")
+  tail_check(!held_at_point([box], 70.0, 20.0) && !held_at_point([box], 10.0, 80.0), "right and bottom")
+  let rooms = rooms_parted([box, window], [box, window], window, fn(_, _) { false }, fn(_, _, _, _) { () })
+  tail_check(rooms.length() == 2 && rooms[0] == box && rooms[1] == window, "room order")
+}
+
+test "shader and MIDI cleanup visits only live slots in insertion order" {
+  let gone : Array[Int] = []
+  hostapi::set_shader_hooks(fn(_, _, _, _) { true }, fn(id) { gone.push(id) }, fn(_, _, _, _, _, _, _, _, _) { false })
+  for id in 41..<44 { shader_live_progs.set(id, 1) }
+  shader_live_progs.remove(42)
+  shader_clear_all()
+  hostapi::reset_shader_hooks()
+  tail_check(gone.length() == 2 && gone[0] == 41 && gone[1] == 43 && shader_live_count() == 0, "shader teardown")
+  let a = MidiAccess::new()
+  let b = MidiAccess::new()
+  let c = MidiAccess::new()
+  b.destroy()
+  let live = midi_live_list(false)
+  tail_check(live.length() == 2 && live[0].id == a.id && live[1].id == c.id && midi_live_list(true).is_empty(), "MIDI snapshot")
+  midi_clear_window(a.wid)
+  tail_check(a.destroyed && c.destroyed && midi_live_list(false).is_empty(), "MIDI teardown")
+}
+
+test "field requests remove the first matching generation only" {
+  let a = view::NodeId::{ at: 7200, gen: 1 }
+  let b = view::NodeId::{ at: 7200, gen: 2 }
+  let n = tree_fields_asked.length()
+  tree_fields_asked.push(a)
+  tree_fields_asked.push(b)
+  tree_fields_asked.push(a)
+  tree_field_ask_drop(a)
+  tail_check(tree_fields_asked.length() == n + 2 && tree_fields_asked[n] == b, "first match")
+  tree_field_ask_drop(b)
+  tree_field_ask_drop(b)
+  tail_check(tree_fields_asked.length() == n + 1 && tree_fields_asked[n] == a, "missing generation")
+  tree_field_ask_drop(a)
+}
+
+test "steady diagnostics preserve sample and non-row message order" {
+  let samples = [(0.0, 1.0, 0.0), (1.0, 2.0, 10.0), (2.0, 3.0, 10.0)]
+  let (fault, _) = sizes_steady_fault(samples, 1.0, turned=0.0)
+  let expected : Array[String] = []
+  for s in samples { expected.push("(\{s.0.to_string()}, \{s.1.to_string()}, \{s.2.to_string()})") }
+  tail_check(steady_samples_text(samples) == expected.join(", ") && fault != None, "sample format")
+  let messages = steady_messages([(false, "a"), (true, "row"), (false, "b")])
+  tail_check(messages.join(",") == "a,b", "row filtering")
+}
+
+test "beneath ink tolerance, script suffixes and window snapshots" {
+  let ink = Rgb::{ r: 0.0, g: 0.0, b: 0.0 }
+  let near = Rgb::{ r: 0.001, g: 0.0, b: 0.0 }
+  let far = Rgb::{ r: 0.003, g: 0.0, b: 0.0 }
+  tail_check(!ink_beneath([far], ink) && ink_beneath([far, near], ink), "ink threshold")
+  tail_check(sent_scripts_text(["old", "", "b"], 1) == ", b", "script suffix")
+  tail_check(sent_scripts_text(["old"], 2) == "", "shortened tape")
+  let saved = take_all_window_slots()
+  let detached = snapshot_all_window_slots_detached()
+  tail_check(saved.length() == windows_kept.length() && detached.length() == saved.length() + 1, "window snapshots")
+}

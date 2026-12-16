@@ -518,6 +518,13 @@ fn same_rgb(a : Rgb, b : Rgb) -> Bool {
   (a.r - b.r).abs() < 0.5 / 255.0 && (a.g - b.g).abs() < 0.5 / 255.0 && (a.b - b.b).abs() < 0.5 / 255.0
 }
 
+fn ink_beneath(beneath : Array[Rgb], ink : Rgb) -> Bool {
+  for u in beneath {
+    if same_rgb(u, ink) { return true }
+  }
+  false
+}
+
 ///|
 /// `#rrggbb`.
 fn Rgb::hex(self : Rgb) -> String {
@@ -591,7 +598,7 @@ fn inst_in_round(a : FixedArray[Float], at : Int, radii : Int, px : Double, py :
   let rm = dmax(dmax(r0, r1), dmax(r2, r3))
   let margin = rm * 1.75
   if px >= x0 && px <= x1 && py >= y0 && py <= y1 &&
-    ((px >= x0 + margin && px <= x1 - margin) || (py >= y0 + margin && py <= y1 - margin)) {
+  ((px >= x0 + margin && px <= x1 - margin) || (py >= y0 + margin && py <= y1 - margin)) {
     return true
   }
   paint::sd_clip_raw(
@@ -1363,7 +1370,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
         let shown = Rgb::laid(ground, ink, a[b + 11].to_double())
         // (a cut through to a ground under it, or that ground's own colour; words are never that)
         if !is_words &&
-        (same_rgb(shown, ground) || (a[b + 11].to_double() >= 0.999 && collections::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) }))) {
+        (same_rgb(shown, ground) || (a[b + 11].to_double() >= 0.999 && ink_beneath(beneath, ink))) {
           continue
         }
         let r = contrast_of(shown, ground)
@@ -1470,7 +1477,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       let shown = Rgb::laid(ground, ink, a[b + 11].to_double())
       // (a cut through to a ground under it, or that ground's own colour; words are never that)
       if !is_words &&
-      (same_rgb(shown, ground) || (a[b + 11].to_double() >= 0.999 && collections::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) }))) {
+      (same_rgb(shown, ground) || (a[b + 11].to_double() >= 0.999 && ink_beneath(beneath, ink))) {
         continue
       }
       let r = contrast_of(shown, ground)
@@ -1517,7 +1524,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       match self.ground_under_indexed(k, x, py, ground_idx, gpos, true) {
         Some((ground, beneath)) if !self.covered_after_indexed(x, py, InstBy::Old(o), ground_idx, after_start) => {
           let shown = Rgb::laid(ground, ink, o2)
-          let cut = o2 >= 0.999 && collections::arr_iter(beneath).any(fn(u) { same_rgb(u, ink) })
+          let cut = o2 >= 0.999 && ink_beneath(beneath, ink)
           if !cut && !same_rgb(shown, ground) {
             let r = contrast_of(shown, ground)
             match seen {
