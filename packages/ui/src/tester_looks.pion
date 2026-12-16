@@ -102,6 +102,31 @@ let looks_seen_buf_a : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedA
 // invar-process-global: FakeHost / Tester harness state
 let looks_seen_buf_b : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
 
+// Skipping hidden glass renumbers later captures. Keep their sharing relationships and all texture IDs.
+fn looks_norm_glass_runs(out : FixedArray[Float], k : Int) -> Unit {
+  let runs : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+  for q in 0..<k {
+    let b = q * inst_size
+    let kind = out[b + 5]
+    let tag = out[b + 20]
+    if (kind == 5.0f || kind == 6.0f) && tag < 0.0f {
+      let id = tag.to_int()
+      if id >= 0 || id.to_float() != tag {
+        continue
+      }
+      let dense = match runs.get(id) {
+        Some(n) => n
+        None => {
+          let n = -(runs.size() + 1)
+          runs.set(id, n)
+          n
+        }
+      }
+      out[b + 20] = dense.to_float()
+    }
+  }
+}
+
 fn looks_seen_into(a : FixedArray[Float], n : Int, w : Double, h : Double, buf : signals::Ref[FixedArray[Float]], trim_occluded : Bool, scale : Double) -> (FixedArray[Float], Int) {
   let need = n * inst_size + 1
   let out = if buf.v.length() >= need {
@@ -132,6 +157,9 @@ fn looks_seen_into(a : FixedArray[Float], n : Int, w : Double, h : Double, buf :
     let run_len = n - run_start
     a.blit_to(out, len=run_len * inst_size, src_offset=run_start * inst_size, dst_offset=k * inst_size)
     k = k + run_len
+  }
+  if trim_occluded {
+    looks_norm_glass_runs(out, k)
   }
   (out, k)
 }
@@ -168,30 +196,8 @@ fn looks_seen_before(a : FixedArray[Float], upto : Int, w : Double, h : Double) 
 /// full-window cover hides (`trim_occluded`, the window `scale` pixels to the point), those the cover after them hides
 /// (occlude_shown_from); and how many.
 fn looks_seen(a : FixedArray[Float], n : Int, w : Double, h : Double, trim_occluded~ : Bool = false, scale~ : Double = 1.0) -> (FixedArray[Float], Int) {
-  let out = FixedArray::make(n * inst_size + 1, 0.0f)
-  let mut k = 0
-  let mut run_start = -1
-  // (where the paint passed over anything, none of what a full-window cover hides: never seen,
-  // zz_invar_overlay_occlude.pion)
-  for q in looks_seen_from(a, n, w, h, trim_occluded, scale)..<n {
-    let b = q * inst_size
-    if looks_away(a, b, 16) || looks_away(a, b, 40) || looks_off_window(a, b, w, h) {
-      if run_start >= 0 {
-        let run_len = q - run_start
-        a.blit_to(out, len=run_len * inst_size, src_offset=run_start * inst_size, dst_offset=k * inst_size)
-        k = k + run_len
-        run_start = -1
-      }
-    } else if run_start < 0 {
-      run_start = q
-    }
-  }
-  if run_start >= 0 {
-    let run_len = n - run_start
-    a.blit_to(out, len=run_len * inst_size, src_offset=run_start * inst_size, dst_offset=k * inst_size)
-    k = k + run_len
-  }
-  (out, k)
+  let buf = signals::ref_new(FixedArray::make(n * inst_size + 1, 0.0f))
+  looks_seen_into(a, n, w, h, buf, trim_occluded, scale)
 }
 
 ///|

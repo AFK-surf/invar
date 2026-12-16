@@ -444,10 +444,88 @@ fn occlude_end(phys : Int, paint : Bool) -> Unit {
   occlude_live.v = false
 }
 
+// A retained group reserves this many slots including its header; only the header is written.
+fn occlude_group_span(count : Float) -> Int {
+  if count > 1.0f { count.to_int() } else { 1 }
+}
+
+// Inspect the retained instances in their painted coordinates without drawing the group out or
+// touching the frame's capture state. The second result marks the start of trailing path data.
+fn occlude_group_cover(group : Int, first : Int, count : Int, dx : Double, dy : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double, fade : Float, w : Double, h : Double) -> (Bool, Bool) {
+  guard ride_groups.get(group) is Some(rk) else { return (false, false) }
+  let cut = h0 != 0.0 || h1 != 0.0 || h2 != 0.0 || h3 != 0.0
+  if fade > 0.0f || (cut && !(h0 <= 0.0 && h1 <= 0.0 && h2 >= w && h3 >= h)) {
+    return (false, false)
+  }
+  // List groups have no recorded reach. Row groups supply their union before translation.
+  if rk.reach_x1 > rk.reach_x0 && rk.reach_y1 > rk.reach_y0 &&
+  (rk.reach_x0 + dx > 0.0 || rk.reach_y0 + dy > 0.0 || rk.reach_x1 + dx < w || rk.reach_y1 + dy < h) {
+    return (false, false)
+  }
+  let a = rk.inst
+  let stored = a.length() / inst_size
+  let end = if count < stored - first { first + count } else { stored }
+  let mut found = false
+  let mut depth = 0
+  let mut inside_end = 0
+  let mut pos = 0
+  for i in first..<end {
+    let b = i * inst_size
+    let kind = a[b + 5]
+    if kind == 12.0f {
+      return (found, true)
+    } else if kind == 14.0f {
+      depth = depth + 1
+    } else if kind == 15.0f {
+      depth = if depth > 0 { depth - 1 } else { 0 }
+    } else if kind == 8.0f {
+      inside_end = imax(inside_end, pos + 1 + imax(0, a[b + 12].to_int()))
+    } else if kind == 13.0f {
+      // In a kept list each nested header occupies one stored record (ride_put_out), but
+      // occupies its expanded span in the draw order used by a magnifier's child count.
+      if depth == 0 && pos >= inside_end {
+        let (covers, top) = occlude_header_cover(a, b, dx, dy, h0, h1, h2, h3, w, h)
+        found = found || covers
+        if top { return (found, true) }
+      }
+      pos = pos + occlude_group_span(a[b + 14])
+      continue
+    } else if kind == 0.0f && depth == 0 && pos >= inside_end &&
+    a[b + 2].to_double() >= w && a[b + 3].to_double() >= h {
+      if dx == 0.0 && dy == 0.0 && !cut {
+        found = found || damage::inst_covers_window(a, i, w, h)
+      } else if !found {
+        let rect = FixedArray::make(inst_size, 0.0f)
+        a.blit_to(rect, len=inst_size, src_offset=b)
+        list_put(rect, 0, rk.moves[i], dx, dy, h0, h1, h2, h3)
+        found = damage::inst_covers_window(rect, 0, w, h)
+      }
+    }
+    pos = pos + 1
+  }
+  (found, false)
+}
+
+// Compose nested offsets and intersect nonempty header clips as ride_put_out does.
+fn occlude_header_cover(a : FixedArray[Float], b : Int, dx : Double, dy : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double, w : Double, h : Double) -> (Bool, Bool) {
+  let c0 = a[b + 16].to_double()
+  let c1 = a[b + 17].to_double()
+  let c2 = a[b + 18].to_double()
+  let c3 = a[b + 19].to_double()
+  let clip = if c0 == 0.0 && c1 == 0.0 && c2 == 0.0 && c3 == 0.0 {
+    (h0, h1, h2, h3)
+  } else if h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0 {
+    (c0, c1, c2, c3)
+  } else {
+    (dmax(c0, h0), dmax(c1, h1), dmin(c2, h2), dmin(c3, h3))
+  }
+  occlude_group_cover(a[b + 12].to_int(), a[b + 13].to_int(), a[b + 14].to_int(), dx + a[b].to_double(), dy + a[b + 1].to_double(), clip.0, clip.1, clip.2, clip.3, a[b + 11], w, h)
+}
+
 ///|
 /// Where what is seen of frame `a` (`n` instances, a window `w` x `h` points drawn `scale` pixels to the point) begins:
-/// at its last solid square fill over the whole window drawn in no layer, group or lens (damage's
-/// `inst_covers_window`), all before it hidden; else 0 (and 0 where the window is not a whole number of pixels each
+/// at its last solid square fill over the whole window outside a layer or lens (damage's `inst_covers_window`),
+/// or the retained header that draws it, all before it hidden; else 0 (and 0 where the window is not a whole number of pixels each
 /// way, occlude_exact_pixels). What a frame shows, compared with another (Tester): the same whether the paint passed
 /// over what such a cover hides or not.
 fn occlude_shown_from(a : FixedArray[Float], n : Int, w : Double, h : Double, scale : Double) -> Int {
@@ -457,7 +535,8 @@ fn occlude_shown_from(a : FixedArray[Float], n : Int, w : Double, h : Double, sc
   let mut from = 0
   let mut depth = 0
   let mut inside_end = 0
-  for k in 0..<n {
+  let mut k = 0
+  while k < n {
     let b = k * inst_size
     let kind = (a[b + 5] + 0.5f).to_int()
     if kind == 12 {
@@ -468,11 +547,13 @@ fn occlude_shown_from(a : FixedArray[Float], n : Int, w : Double, h : Double, sc
     } else if kind == 15 {
       depth = if depth > 0 { depth - 1 } else { 0 }
     } else if kind == 13 {
-      // (a row kept, its group drawn again: taken as a layer, moved or not)
-      let end = k + (if a[b + 14] > 1.0f { a[b + 14].to_int() } else { 1 })
-      if end > inside_end {
-        inside_end = end
+      if depth == 0 && k >= inside_end {
+        let (cover, top) = occlude_header_cover(a, b, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, w, h)
+        if cover { from = k }
+        if top { break }
       }
+      k = k + occlude_group_span(a[b + 14])
+      continue
     } else if kind == 8 {
       let end = k + 1 + (if a[b + 12] > 0.0f { a[b + 12].to_int() } else { 0 })
       if end > inside_end {
@@ -481,6 +562,7 @@ fn occlude_shown_from(a : FixedArray[Float], n : Int, w : Double, h : Double, sc
     } else if kind == 0 && depth == 0 && k >= inside_end && damage::inst_covers_window(a, k, w, h) {
       from = k
     }
+    k = k + 1
   }
   from
 }

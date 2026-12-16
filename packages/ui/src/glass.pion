@@ -677,6 +677,29 @@ fn glass_local_share_ok(a : FixedArray[Float], k : Int, first : Int, run_tag : D
   true
 }
 
+// Replayed frost can supply the current capture too. Only written instances after the
+// last cover can supply its tag; a retained group reserves space after its header.
+fn Ctx::frost_behind_cover(self : Ctx, k : Int, tag : Float) -> Bool {
+  let a = self.inst
+  let cover = occlude_shown_from(a, k, self.window_w, self.window_h, self.scale)
+  if cover == 0 {
+    return false
+  }
+  let mut j = cover
+  while j < k {
+    let b = j * inst_size
+    if a[b + 5] == 13.0f {
+      j = j + occlude_group_span(a[b + 14])
+      continue
+    }
+    if a[b + 5] == 5.0f && a[b + 20] == tag {
+      return false
+    }
+    j = j + 1
+  }
+  true
+}
+
 ///|
 /// The capture glass instance `k` (just put into the frame, its kind and blur said) takes, as the frame is composed: the
 /// last frosted capture's where it `shares` one; else that of the glass just before it, where it may share it; else one
@@ -723,8 +746,9 @@ fn Ctx::glass_capture(self : Ctx, k : Int, liquid : Bool, shares : Bool) -> Unit
           }
         }
       }
-      if !tail_conflict {
-        a[b + 20] = (-glass_paint.frost_run).to_float()
+      let tag = (-glass_paint.frost_run).to_float()
+      if !tail_conflict && !self.frost_behind_cover(k, tag) {
+        a[b + 20] = tag
         return
       }
     }

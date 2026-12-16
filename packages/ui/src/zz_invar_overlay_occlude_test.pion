@@ -814,3 +814,218 @@ test "overlay occlude: a focus in a document surface, or one the tree does not n
   }
   t.dispose()
 }
+
+fn occ_glass_scene(shared : Bool, liquid : Bool) -> Tester {
+  set_view_cull_enabled(true)
+  set_glass_material(Liquid)
+  let frost = paint::Glass::frosted(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let lens = paint::Glass::liquid(blur=2.0)
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) { v.over_xy(10.0, 10.0).size(40.0, 40.0).glass(frost) |> ignore })
+    root.box(fn(v : view::View) { v.over_xy(60.0, 10.0).size(40.0, 40.0).glass(lens) |> ignore })
+    root.box(fn(v : view::View) {
+      occ_full(v)
+      v.over(true).bg(0x101418FFL) |> ignore
+    })
+    root.box(fn(v : view::View) {
+      v.over_xy(10.0, 80.0).size(40.0, 40.0).glass(if liquid { lens } else if shared { frost.sharing() } else { frost }) |> ignore
+    })
+    if shared {
+      root.box(fn(v : view::View) { v.over_xy(60.0, 80.0).size(40.0, 40.0).glass(frost.sharing()) |> ignore })
+    }
+  }, w=occ_w, h=occ_h, scale=2.0)
+}
+
+fn occ_check_glass_paint(liquid : Bool) -> Unit {
+  let t = occ_glass_scene(false, liquid)
+  t.check_looks(true)
+  t.frames(3, ms=16.0)
+  let (_, _, passed) = occ_frame(t, true)
+  debug_assert(passed >= 1, "paint skipped the hidden glass")
+  t.dispose()
+}
+
+test "glass cover: painted frost agrees after two hidden captures" {
+  occ_check_glass_paint(false)
+}
+
+test "glass cover: painted lens agrees after two hidden captures" {
+  occ_check_glass_paint(true)
+}
+
+test "glass cover: visible frosts share a fresh capture above the cover" {
+  let t = occ_glass_scene(true, false)
+  t.check_looks(false)
+  let (whole, _, _) = occ_frame(t, false)
+  let caps = []
+  for q in 0..<(whole.length() / inst_size) {
+    if whole[q * inst_size + 5] == 5.0f {
+      caps.push(whole[q * inst_size + 20])
+    }
+  }
+  debug_assert(caps.length() == 3, "three frosts")
+  debug_assert(caps[0] != caps[1] && caps[1] == caps[2], "expected a fresh shared capture after cover, got \{caps[0]}, \{caps[1]}, \{caps[2]}")
+  t.dispose()
+}
+
+test "glass cover: only visible capture names may differ" {
+  let seen = fn(tags : Array[Float], trim : Bool) {
+    let a = FixedArray::make(inst_size * tags.length(), 0.0f)
+    for i in 0..<tags.length() {
+      a[i * inst_size + 2] = 12.0f
+      a[i * inst_size + 3] = 12.0f
+      a[i * inst_size + 5] = if i == 1 { 6.0f } else if i == 5 { 1.0f } else { 5.0f }
+      a[i * inst_size + 20] = tags[i]
+    }
+    looks_seen(a, tags.length(), occ_w, occ_h, trim_occluded=trim).0
+  }
+  let shared = seen([-3.0f, -4.0f, -3.0f, 7.0f, 0.0f, -9.0f], true)
+  let same = seen([-1.0f, -2.0f, -1.0f, 7.0f, 0.0f, -9.0f], false)
+  debug_assert(drawn_parted(shared, 6, same, 6) == (-1, -1), "dense names preserve a non-adjacent shared capture and literal slots")
+  let split = seen([-3.0f, -4.0f], true)
+  let joined = seen([-1.0f, -1.0f], true)
+  debug_assert(drawn_parted(split, 2, joined, 2) == (1, 20), "splitting a capture is visible")
+  let fractional = seen([-1.5f], true)
+  debug_assert(drawn_parted(fractional, 1, joined, 1) == (0, 20), "a fractional slot is not a capture name")
+  let raw = seen([-3.0f, -3.0f], false)
+  debug_assert(drawn_parted(raw, 2, joined, 2) == (0, 20), "untrimmed comparison keeps capture names")
+}
+
+test "glass cover: unasked frame compares trimmed captures without changing the snapshot" {
+  let t = occ_glass_scene(false, true)
+  t.check_looks(false)
+  t.frames(3, ms=16.0)
+  occ_frame(t, true)
+  let skipped = unasked_seen(g())
+  debug_assert(skipped.passed && skipped.cut == 0, "snapshot begins at the cover")
+  let slot = (skipped.n - 1) * inst_size + 20
+  debug_assert(skipped.inst[slot] == -1.0f, "visible lens takes the first capture")
+  occ_frame(t, false)
+  let full = unasked_seen(g())
+  debug_assert(!full.passed && full.cut > 0 && full.inst[(full.n - 1) * inst_size + 20] == -3.0f, "whole walk includes both hidden captures")
+  if t.unasked_said(skipped, t.fake.time, "the whole frame") is Some(msg) {
+    debug_assert(false, msg)
+  }
+  // Equivalent capture name in the retained snapshot, distinct from its canonical name.
+  skipped.inst[slot] = -7.0f
+  let fault = t.unasked_said(skipped, t.fake.time, "the whole frame")
+  if fault is Some(msg) {
+    debug_assert(false, msg)
+  }
+  debug_assert(skipped.inst[slot] == -7.0f, "comparison preserved the snapshot")
+  t.dispose()
+}
+
+test "glass cover: retained group padding cannot supply a frost capture" {
+  let c = Ctx::new()
+  c.window_w = 100.0
+  c.window_h = 100.0
+  c.scale = 1.0
+  let a = FixedArray::make(5 * inst_size, 0.0f)
+  c.inst = a
+  a[5] = 5.0f
+  a[20] = -1.0f
+  a[inst_size + 2] = 100.0f
+  a[inst_size + 3] = 100.0f
+  a[inst_size + 11] = 1.0f
+  a[inst_size + 18] = 100.0f
+  a[inst_size + 19] = 100.0f
+  a[2 * inst_size + 5] = 13.0f
+  a[2 * inst_size + 14] = 2.0f
+  a[3 * inst_size + 5] = 5.0f
+  a[3 * inst_size + 20] = -1.0f
+  debug_assert(c.frost_behind_cover(4, -1.0f), "stale frost in the group's unwritten slot")
+  // Stale path data in a retained group before the cover must not terminate the cover search.
+  a.blit_to(a, len=inst_size, src_offset=inst_size, dst_offset=4 * inst_size)
+  a[inst_size + 5] = 13.0f
+  a[inst_size + 14] = 3.0f
+  a[2 * inst_size + 5] = 12.0f
+  debug_assert(c.frost_behind_cover(5, -1.0f), "cover after retained group padding")
+}
+
+test "glass retained cover: painted sharing frost agrees with a whole paint" {
+  set_glass_material(Liquid)
+  let frost = paint::Glass::frosted(blur=8.0, tint=0xFFFFFF80L, solid=0xFFFFFFFFL)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) { v.over_xy(5.0, 5.0).size(32.0, 32.0).glass(frost) |> ignore })
+    root.box(fn(holder : view::View) {
+      holder.over(true)
+      occ_full(holder)
+      holder.box(fn(v : view::View) {
+        occ_full(v)
+        v.bg(0x101418FFL)
+      })
+      for i in 0..<3 {
+        holder.box(fn(v : view::View) { v.over_xy(5.0, 20.0 * i.to_double()).size(18.0, 12.0).bg(0xFFFFFFFFL) |> ignore })
+      }
+    })
+    root.box(fn(v : view::View) { v.over_xy(60.0, 80.0).size(32.0, 32.0).glass(frost.sharing()) |> ignore })
+  }, w=occ_w, h=occ_h, scale=2.0)
+  t.set_groups(true)
+  t.check_looks(true)
+  let heads = ride_heads.v
+  for _ in 0..<4 {
+    let (s, _, _) = occ_frame(t, false)
+    let caps = []
+    for i in 0..<(s.length() / inst_size) {
+      if s[i * inst_size + 5] == 5.0f {
+        caps.push(s[i * inst_size + 20])
+      }
+    }
+    debug_assert(caps.length() == 2 && caps[0] != caps[1], "the front frost captures the retained cover")
+  }
+  debug_assert(groups_on() && ride_heads.v > heads, "the cover holder emitted a retained group header")
+  t.dispose()
+}
+
+test "glass retained cover: moved clipped and faded group headers" {
+  let a = FixedArray::make(2 * inst_size, 0.0f)
+  a[2] = 100.0f
+  a[3] = 100.0f
+  a[11] = 1.0f
+  a[18] = 100.0f
+  a[19] = 100.0f
+  let rk = u86_make_ride_kept(a, FixedArray::make(clip_n, 0.0), FixedArray::make(2, 0), 0)
+  let gid = next_ride_group_id()
+  ride_groups.set(gid, rk)
+  let header = FixedArray::make(2 * inst_size, 0.0f)
+  let b = inst_size
+  header[b + 5] = 13.0f
+  header[b + 12] = gid.to_float()
+  header[b + 14] = 1.0f
+  let covers = fn() { occlude_shown_from(header, 2, 100.0, 100.0, 1.0) == 1 }
+  debug_assert(covers(), "opaque group covers")
+  header[b] = -1.0f
+  debug_assert(!covers(), "translated off the right edge")
+  a[2] = 101.0f
+  debug_assert(covers(), "translated wide fill still covers")
+  header[b + 18] = 99.0f
+  header[b + 19] = 100.0f
+  debug_assert(!covers(), "short header clip")
+  header[b + 18] = 100.0f
+  debug_assert(covers(), "whole-window header clip")
+  header[b + 11] = 0.1f
+  debug_assert(!covers(), "faded header")
+  // A kept list stores each child header once, even when it expands into several records.
+  let packed = FixedArray::make(2 * inst_size, 0.0f)
+  packed[5] = 13.0f
+  packed[12] = gid.to_float()
+  packed[14] = 2.0f
+  packed[0] = 1.0f
+  packed[18] = 100.0f
+  packed[19] = 100.0f
+  packed[inst_size + 5] = 12.0f
+  let list = next_ride_group_id()
+  ride_groups.set(list, u86_make_ride_kept(packed, FixedArray::make(clip_n, 0.0), FixedArray::make(2, 0), 0))
+  let nested = fn() { occlude_group_cover(list, 0, 2, -1.0, 0.0, 0.0, 0.0, 100.0, 100.0, 0.0f, 100.0, 100.0) }
+  debug_assert(nested() == (true, true), "nested offsets cancel and the path data ends the scan")
+  packed[18] = 99.0f
+  debug_assert(nested() == (false, true), "nested header clip intersects the outer clip")
+  packed[18] = 100.0f
+  packed[11] = 0.5f
+  debug_assert(nested() == (false, true), "nested fade blocks the cover")
+  ride_groups.remove(list)
+  ride_groups_reserved.remove(list)
+  ride_groups.remove(gid)
+  ride_groups_reserved.remove(gid)
+}
