@@ -3007,19 +3007,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check that every check moved between jobs runs in exactly one
-        if: github.event_name != 'pull_request'
-        run: python3 scripts/ci-check-placement.py --self-test
-
-      - name: Check that the incremental native build rebuilds on every input change
-        run: bash scripts/test-native-incremental.sh
-
-      - name: Check that every Windows host entry touching the first window is classed before it is made
-        if: github.event_name != 'pull_request'
-        run: python3 scripts/check-first-window-entries.py --self-test && python3 scripts/check-first-window-entries.py
-
-      # The wasm32 checks (lg_web web check, website E2E, CLI steps 7-8c) and reactive audit run here, and not in
-      # linux-x86_64; the zero-Pion Node/WebGL2/JDK/Android static checks run in parallel in linux-static-js-java.
+      # The wasm32 checks (lg_web web check, website E2E, CLI steps 7-8c), reactive audit, and zero-Pion guard
+      # checks (native-incremental, plus placement/first-window on non-PR runs) all run together in the parallel step
+      # below so the runner does not sit on 1 core before cache restore; the zero-Pion Node/WebGL2/JDK/Android static
+      # checks run in parallel in linux-static-js-java.
       # The toolchain comes from the cache linux-x86_64 saves under the same key; on a miss (a PION_SHA bump)
       # this job bootstraps it too (about 16 s on a runner), without saving.
       - name: Download prebuilt pion toolchain (optional)
@@ -3178,6 +3169,8 @@ jobs:
             ${{ steps.pion-env.outputs.cas_prefix }}-
 
       - name: Run wasm32 web check, website E2E, CLI web steps & reactive audit (parallel)
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
           exec 3>&1
@@ -3208,9 +3201,10 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "site-e2e ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done site-e2e (${SECONDS}s, rc=$rc)"' EXIT
-            # (its browser step drives the web check's lg_web.wasm, waited for, not a second build of its own)
+            # (its browser step drives the web check's lg_web.wasm, waited for, not a second build of its own;
+            # run_e2e.sh pipelines its browser critical path at normal priority and runs unit tests/audits at nice -n 5)
             INVAR_E2E_LG_WEB_WASM="$CI_JSON_DIR/lg_web.wasm" INVAR_E2E_WAIT_FILE="$CI_JSON_DIR/web_check.ready" \
-              nice -n 2 sh website/run_e2e.sh "$PIONC"
+              sh website/run_e2e.sh "$PIONC"
           ) > "${{ runner.temp }}/ci-logs/site-e2e.log" 2>&1 &
           PID_SITE_E2E=$!
 
@@ -3221,16 +3215,42 @@ jobs:
             INVAR_CLI_TEST_LG_WASM="$CI_JSON_DIR/lg_web.wasm" \
             INVAR_CLI_WAIT_WEB_CHECK_FILE="$CI_JSON_DIR/web_check.ready" \
             INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-web" \
-              nice -n 2 bash scripts/test-invar-cli.sh --only-web
+              nice -n 3 bash scripts/test-invar-cli.sh --only-web
           ) > "${{ runner.temp }}/ci-logs/cli-web.log" 2>&1 &
           PID_CLI_WEB=$!
 
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; echo "web-fail-stop ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-fail-stop (${SECONDS}s, rc=$rc)"' EXIT
-            nice -n 2 node scripts/test-web-fail-stop.mjs
+            nice -n 5 node scripts/test-web-fail-stop.mjs
           ) > "${{ runner.temp }}/ci-logs/web-fail-stop.log" 2>&1 &
           PID_WEB_FAIL_STOP=$!
+
+          (
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; echo "native-incremental ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done native-incremental (${SECONDS}s, rc=$rc)"' EXIT
+            nice -n 5 bash scripts/test-native-incremental.sh
+          ) > "${{ runner.temp }}/ci-logs/native-incremental.log" 2>&1 &
+          PID_NATIVE_INCR=$!
+
+          PID_PLACEMENT=""
+          PID_FIRST_WIN=""
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            (
+              set -euo pipefail
+              SECONDS=0; trap 'rc=$?; echo "placement-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done placement-check (${SECONDS}s, rc=$rc)"' EXIT
+              nice -n 5 python3 scripts/ci-check-placement.py --self-test
+            ) > "${{ runner.temp }}/ci-logs/placement-check.log" 2>&1 &
+            PID_PLACEMENT=$!
+
+            (
+              set -euo pipefail
+              SECONDS=0; trap 'rc=$?; echo "first-window-check ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done first-window-check (${SECONDS}s, rc=$rc)"' EXIT
+              nice -n 5 python3 scripts/check-first-window-entries.py --self-test
+              nice -n 5 python3 scripts/check-first-window-entries.py
+            ) > "${{ runner.temp }}/ci-logs/first-window-check.log" 2>&1 &
+            PID_FIRST_WIN=$!
+          fi
 
           FAIL=0
           wait "$PID_WEB_CHECK" || {
@@ -3258,6 +3278,19 @@ jobs:
           wait "$PID_WEB_FAIL_STOP" || { echo "::error::Web fail-stop wasm32 test failed"; FAIL=1; }
           echo "=== Web fail-stop wasm32 test ==="
           cat "${{ runner.temp }}/ci-logs/web-fail-stop.log" || true
+          wait "$PID_NATIVE_INCR" || { echo "::error::Incremental native build test failed"; FAIL=1; }
+          echo "=== Incremental native build test ==="
+          cat "${{ runner.temp }}/ci-logs/native-incremental.log" || true
+          if [ -n "$PID_PLACEMENT" ]; then
+            wait "$PID_PLACEMENT" || { echo "::error::CI check placement self-test failed"; FAIL=1; }
+            echo "=== CI check placement self-test ==="
+            cat "${{ runner.temp }}/ci-logs/placement-check.log" || true
+          fi
+          if [ -n "$PID_FIRST_WIN" ]; then
+            wait "$PID_FIRST_WIN" || { echo "::error::First-window entries check failed"; FAIL=1; }
+            echo "=== First-window entries check ==="
+            cat "${{ runner.temp }}/ci-logs/first-window-check.log" || true
+          fi
           exec 3>&-
           exit "$FAIL"
 
