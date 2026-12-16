@@ -66,7 +66,7 @@
   // (the programs linking in the background, pendingProgs/pendingPostProgs, adopted as a frame first asks for one;
   // glGen: the context's generation, moved on as it is lost or made again, so a prewarm or async frame wait scheduled
   // for one never runs in the next)
-  let glGen = 0, prewarmQueued = false, prewarmTimer = 0, prewarmIsIdle = false, prewarmInFlight = null, prewarmCursor = 0, prewarmPolls = 0, prewarmNeedIdle = false;
+  let glGen = 0, prewarmQueued = false, prewarmTimer = 0, prewarmIsIdle = false, prewarmInFlight = null, prewarmPlan = null, prewarmPolls = 0, prewarmNeedIdle = false;
   let shaderWaitRaf = 0, shaderWaitStart = 0, shaderWaitReadyCount = 0, shaderWaitHidden = false, shaderDeferred = false, presentedOnce = false, lastPresentAt = 0, onFirstPresented = null;
   let mainPresentedOnce = false;
   const onFirstPresentedListeners = new Set();
@@ -4063,7 +4063,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       s.prewarmTimer = 0;
       s.prewarmIsIdle = false;
       s.prewarmInFlight = null;
-      s.prewarmCursor = 0;
+      s.prewarmPlan = null;
       s.prewarmPolls = 0;
       s.prewarmNeedIdle = false;
       s.prewarmQueued = false;
@@ -4088,7 +4088,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     prewarmTimer = 0;
     prewarmIsIdle = false;
     prewarmInFlight = null;
-    prewarmCursor = 0;
+    prewarmPlan = null;
     prewarmPolls = 0;
     prewarmNeedIdle = false;
     prewarmQueued = false;
@@ -4190,11 +4190,20 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     { type: 'ad', peak: false },
     { type: 'ad', peak: true },
   ];
-  const PREWARM_DELAY_MS = 250;
-  const PREWARM_GAP_MS = 180;
-  const PREWARM_IDLE_QUIET_MS = 250;
-  const PREWARM_IDLE_TIMEOUT_MS = 300;
-  const PREWARM_POLL_MS = 50;
+  // Promote only entries already in the bounded plan. A window can discover
+  // glass during a link, so restart the scan and skip ready/pending entries.
+  const glassFirst = [11, 8, 6, 'post5', 'post6', 'ad', 'peak', MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR, 5];
+  const priority = item => {
+    const rank = glassFirst.indexOf(item.type === 'kind' ? item.idx :
+      item.type === 'post' ? 'post' + item.mode : item.peak ? 'peak' : 'ad');
+    return rank < 0 ? glassFirst.length : rank;
+  };
+  const GLASS_PREWARM_PLAN = PREWARM_PLAN.slice().sort((a, b) => priority(a) - priority(b));
+  const PREWARM_DELAY_MS = 80;
+  const PREWARM_GAP_MS = 12;
+  const PREWARM_IDLE_QUIET_MS = 8;
+  const PREWARM_IDLE_TIMEOUT_MS = 48;
+  const PREWARM_POLL_MS = 12;
   const PREWARM_POLL_SLOW_MS = 200;
   const PREWARM_POLL_BACKOFF_AT = 20;
   const PREWARM_MAX_POLLS = 100;
@@ -5008,7 +5017,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // frames, polling non-blocking completion (COMPLETION_STATUS_KHR or WebGL2 fenceSync) with backoff until completion,
   // then waiting a cooldown gap and an idle slice (requestIdleCallback when available) before starting the next shader.
   function stepPrewarm(wid, gen) {
-    if (stopped || !gl || glGen !== gen || !canPrewarm() || (gl.isContextLost && gl.isContextLost())) {
+    if (stopped || !gl || !prewarmPlan || glGen !== gen || !canPrewarm() || (gl.isContextLost && gl.isContextLost())) {
       cancelPrewarm();
       return;
     }
@@ -5032,12 +5041,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
         if (!done) {
           if (++prewarmPolls >= PREWARM_MAX_POLLS) {
-            prewarmInFlight = null;
-            prewarmPolls = 0;
-            if (prewarmCursor < PREWARM_PLAN.length) {
-              prewarmNeedIdle = typeof requestIdleCallback === 'function';
-              armPrewarmStep(wid, gen, PREWARM_GAP_MS);
-            }
+            // An overdue link is still in flight. Leave it for on-demand adoption.
             return;
           }
           armPrewarmStep(wid, gen, prewarmPolls >= PREWARM_POLL_BACKOFF_AT ? PREWARM_POLL_SLOW_MS : PREWARM_POLL_MS);
@@ -5046,7 +5050,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
       prewarmInFlight = null;
       prewarmPolls = 0;
-      if (prewarmCursor < PREWARM_PLAN.length) {
+      if (prewarmPlan.cursor < prewarmPlan.items.length) {
         prewarmNeedIdle = typeof requestIdleCallback === 'function';
         armPrewarmStep(wid, gen, PREWARM_GAP_MS);
       }
@@ -5060,13 +5064,24 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
     }
     const now = typeof performance !== 'undefined' && performance.now ? performance.now() : 0;
+    // Query once, off the first paint path, even on software drivers advertising KHR.
+    if (!prewarmPlan.checked) {
+      try {
+        if (SOFTWARE_RENDERER_RE.test(H.renderInfo())) return;
+      } catch { return; }
+      prewarmPlan.checked = true;
+    }
+    if (activePointers.size || now < prewarmPlan.wheelUntil) {
+      armPrewarmStep(wid, gen, PREWARM_DELAY_MS);
+      return;
+    }
     const sincePresent = now - lastPresentAt;
     if (sincePresent > 0 && sincePresent < PREWARM_IDLE_QUIET_MS) {
       armPrewarmStep(wid, gen, Math.ceil(PREWARM_IDLE_QUIET_MS - sincePresent));
       return;
     }
-    while (prewarmCursor < PREWARM_PLAN.length) {
-      const item = PREWARM_PLAN[prewarmCursor++];
+    while (prewarmPlan.cursor < prewarmPlan.items.length) {
+      const item = prewarmPlan.items[prewarmPlan.cursor++];
       if (item.type === 'kind') {
         // Give the full box the first slot only after a plain box draw and
         // before either full variant has started. Otherwise keep kind 0 first.
@@ -5102,7 +5117,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   // (after a frame presented, once per context: deferred past first paint, then paced one program at a time)
   function schedulePrewarm() {
-    if (stopped || prewarmQueued || !canPrewarm()) return;
+    if (stopped || !presentedOnce || !prewarmPlan || prewarmQueued || !canPrewarm()) return;
     prewarmQueued = true;
     armPrewarmStep(winActive, glGen, PREWARM_DELAY_MS);
   }
@@ -5207,6 +5222,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     resetPendingState();
     extParallel = gl.getExtension('KHR_parallel_shader_compile');
+    prewarmPlan = { items: PREWARM_PLAN, cursor: 0, checked: false, wheelUntil: 0 };
     // (as many layers as the context's arrays take, asked once before any shader compile queues behind it)
     atlasLayersMost = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS) | 0 || 256;
     cv = null;
@@ -6036,6 +6052,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function glassIdleTick() {
     glassFrameSeq++;
     if (glassDrawn) {
+      if (prewarmPlan && prewarmPlan.items !== GLASS_PREWARM_PLAN) {
+        prewarmPlan.items = GLASS_PREWARM_PLAN;
+        prewarmPlan.cursor = 0;
+      }
       glassIdle = 0;
       // (a slot not shown for GLASS_IDLE frames let go of, though other glass is still drawn)
       if (gl) {
@@ -6286,18 +6306,23 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   H.renderScrollShift = (cx, cy, cw, ch, dxPx, dyPx) => renderBackend.renderScrollShift(cx, cy, cw, ch, dxPx, dyPx);
   // the parts of the frame the next one draws, from what was said of them (taken: a frame nothing was said for is
   // drawn whole), each as `cut` is; null: all of it. `kept`: cv holds the frame before
-  function takeParts(kept) {
+  function takeParts(kept, settleBoxes, settleStart) {
     const told = dirtyTold, whole = dirtyWhole, said = dirty;
     dirtyTold = false;
     dirtyWhole = false;
     dirty = [];
     if (!told || whole || !kept || missing) return null;
     const W = canvas.width, Hh = canvas.height, out = [];
-    for (const [x, y, w, h] of said) {
+    for (let index = 0; index < said.length; index++) {
+      const [x, y, w, h] = said[index];
       // (whole pixels round it, and one more)
       const x0 = Math.max(0, Math.floor(x * dpr) - 1), y0 = Math.max(0, Math.floor(y * dpr) - 1);
       const x1 = Math.min(W, Math.ceil((x + w) * dpr) + 1), y1 = Math.min(Hh, Math.ceil((y + h) * dpr) + 1);
-      if (x1 > x0 && y1 > y0) out.push([x0, Hh - y1, x1 - x0, y1 - y0]);
+      if (x1 > x0 && y1 > y0) {
+        out.push([x0, Hh - y1, x1 - x0, y1 - y0]);
+        // Keep immutable endpoints: closure grows the scissor rectangles in place.
+        if (settleBoxes && index >= settleStart) settleBoxes.push([x0, Hh - y1, x1, Hh - y0]);
+      }
     }
     return out;
   }
@@ -6579,7 +6604,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return kind === 8 || kind === 14 || kind === 15;
   }
 
-  function closeGlassParts(parts, count, donorOf, key, bounds = null) {
+  function closeGlassParts(parts, count, donorOf, key, bounds = null, settleBoxes = null) {
     if (!parts || !parts.length || count <= 0) return;
     const W = rtW(), Hh = rtH();
     const grabs = [], wasCut = cutOn;
@@ -6610,7 +6635,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (bounds && !depth && (kind === 5 || kind === 6)) bounds.set(start, { end, m });
         const box = [Math.max(0, m.px0 - 1), Math.max(0, m.pb0 - 1),
           Math.min(W, m.px0 + m.w + 1), Math.min(Hh, m.pb0 + m.h + 1)];
-        grabs.push({ start, end, box, probe: key && !depth && (kind === 5 || kind === 6), hit: false });
+        const probe = key && !depth && (kind === 5 || kind === 6) &&
+          !settleBoxes?.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1]);
+        grabs.push({ start, end, box, probe, hit: false });
       }
       start = end;
     }
@@ -9805,6 +9832,8 @@ void main() {
       dirtyWhole = true;
     }
     const adaptiveDamage = !whole && !dirtyWhole && adSettling;
+    const settleStart = dirty.length;
+    const settleBoxes = adaptiveDamage ? [] : null;
     if (adaptiveDamage) {
       for (let i = 0; i < AD_MAX; i++) {
         const s = adSlots[i];
@@ -9845,13 +9874,13 @@ void main() {
       glassIdleTick();
       return finishPresent();
     }
-    const parts = takeParts(!wholeNow && cvOk);
+    const parts = takeParts(!wholeNow && cvOk, settleBoxes, settleStart);
     damagePinnedSlots.clear();
     damageHits.clear();
     damageBounds.clear();
     curW = canvas.width; curH = canvas.height; curScale = dpr;
     if (parts) closeGlassParts(parts, n, n > 0 ? donorOfBuf : null,
-      adaptiveDamage ? null : [curW, curH, dpr, r, g, b], damageBounds);
+      [curW, curH, dpr, r, g, b], damageBounds, settleBoxes);
     let shifted = false;
     if (doShift && cvOk && parts) {
       ensureCanvas2();
@@ -14589,6 +14618,7 @@ void main() {
         // what is held with it, above the phase (ui's wheel_mod_*: a trackpad's pinch comes as ctrl and the wheel, and
         // ctrl with a mouse's wheel is the browser's zoom too: both a pinch, no list scrolls by it)
         const mods = (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 | 16 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
+        if (prewarmPlan) prewarmPlan.wheelUntil = performance.now() + PREWARM_DELAY_MS;
         H.wheelKept = true;
         cb.wheel(x, y, e.deltaX * k, e.deltaY * k, (e.deltaMode === 1 ? 4 : 0) | (mods << 4));
         // a pinch the app zoomed nothing by (@hostapi.wheel_kept: a picture, a remote screen) zooms the page
@@ -17265,7 +17295,7 @@ void main() {
   function winSave(s) {
     Object.assign(s, {
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
-      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
+      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmPlan, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
@@ -17276,7 +17306,7 @@ void main() {
   function winLoad(s) {
     ({
       canvas, gl, vs, vsAd, prog, progs, progFlat, ufVp, progRect, urVp, urScale, urTop, progGen, progNow, postProgs, adProg, adPeakProg, vao, quadBuf, instTex, instTexRows, blCompTex, glBound, maxTex2d, atlasTex, standTex, ta, pw, U, ADU, ADPU,
-      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmCursor, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
+      extParallel, pvs, progsAll, glGen, prewarmQueued, prewarmTimer, prewarmIsIdle, prewarmInFlight, prewarmPlan, prewarmPolls, prewarmNeedIdle, shaderWaitRaf, shaderWaitStart, shaderWaitReadyCount, shaderWaitHidden, shaderDeferred, presentedOnce, lastPresentAt, startNeededGen, startNeededScale, startNeededPending, pendingFences, pendingProgs, pendingFlat, pendingRect, pendingPostProgs, pendingAd, pendingAdPeak,
       cssW, cssH, dpr, curW, curH, curScale, rectLeft, rectTop, rectValid, sizeDirty, sizeObserver,
       lv, lvW, lvH, bdTex, lensLv, lensW, lensH, lensOx, lensOy, lensVpW, lensVpH, lensPh, blTex, blFb, blW, blH, blPy, blPyW, blPyH, blPyCache, glassSlots, glassSlotsClock, glassFrameSeq, adTex, adFb, adPeakTex, adPeakFb, adCur, adSlots, veil, adLastTime, adFrameSerial, adSettling, adRaf, adStreamsSeen, adSameAgain, lastN, lastR, lastG, lastB, lastKept, f32,
       cv, cv2, cvOk, ufVpW, ufVpH, target, dirty, dirtyWhole, dirtyTold, shiftHas, shiftCx, shiftCy, shiftCw, shiftCh, shiftDxPx, shiftDyPx, missing, drewMissing, cutOn, glassLightAngle,
@@ -17541,7 +17571,7 @@ void main() {
     Object.assign(s, {
       gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null, ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
+      glGen: (s.glGen || 0) + 1, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmPlan: null, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       progGen: 0, progNow: null, vao: null, quadBuf: null, instTex: null, instTexRows: 0, blCompTex: null, glBound: null, maxTex2d: 2048, atlasTex: null, standTex: null,
       lv: null, lvW: 0, lvH: 0, bdTex: null, lensLv: null, lensW: 0, lensH: 0, lensOx: 0, lensOy: 0, lensVpW: 0, lensVpH: 0, lensPh: 0, blTex: [null, null, null, null], blFb: [null, null, null, null], blW: 0, blH: 0, blPy: null, blPyW: 0, blPyH: 0, blPyCache: null, glassSlots: makeGlassSlots(), glassSlotsClock: 0, glassFrameSeq: 0,
       adProg: null, ADU: {}, adPeakProg: null, ADPU: {}, adTex: [null, null], adFb: [null, null], adPeakTex: null, adPeakFb: null, adCur: 0, adSlots: makeAdSlots(), veil: makeVeil(),
@@ -17666,7 +17696,7 @@ void main() {
       texs: new Map(),
       canvas: ccanvas, gl: null, vs: null, vsAd: null, prog: null, progs: new Array(PROGRAM_COUNT).fill(null), postProgs: new Array(POST_MODES + 1).fill(null), progFlat: null,
       extParallel: null, pvs: null, progsAll: false, pendingFlat: null, pendingRect: null, pendingPostProgs: new Array(POST_MODES + 1).fill(null), pendingAd: null, pendingAdPeak: null,
-      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmCursor: 0, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
+      glGen: 0, prewarmQueued: false, prewarmTimer: 0, prewarmIsIdle: false, prewarmInFlight: null, prewarmPlan: null, prewarmPolls: 0, prewarmNeedIdle: false, shaderWaitRaf: 0, shaderWaitStart: 0, shaderWaitReadyCount: 0, shaderWaitHidden: false, shaderDeferred: false, presentedOnce: false, lastPresentAt: 0, startNeededGen: -1, startNeededScale: 0, startNeededPending: [], pendingFences: [], pendingProgs: new Array(PROGRAM_COUNT).fill(null),
       ufVp: null, progRect: null, urVp: null, urScale: null, urTop: null, progGen: 0, progNow: null, vao: null, quadBuf: null, instTex: null, instTexRows: 0, blCompTex: null, glBound: null, maxTex2d: 2048, atlasTex: null, standTex: null, ta: cta, pw: cpw,
       U: {}, cssW: 0, cssH: 0, dpr: child.devicePixelRatio || 1, rectLeft: 0, rectTop: 0, rectValid: false,
       sizeDirty: true, sizeObserver: null,

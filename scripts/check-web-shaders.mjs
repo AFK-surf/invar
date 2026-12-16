@@ -3936,6 +3936,68 @@ function buildHtmlPage(programs) {
             H.requestFrame();
             await new Promise(resolve => requestAnimationFrame(resolve));
             const w = hostCanvas.width, h = hostCanvas.height;
+            // A settling box at the top must not widen the scrollbar on the bottom glass.
+            {
+              const scene = new Float64Array(4 * INST);
+              setRect(scene, 0, 0, 0, 32, 64, 0.2, 0.4, 0.8, 1);
+              for (const i of [1, 2]) {
+                setRect(scene, i, 8, i === 1 ? 4 : 44, 48, 16, 1, 1, 1, 0.2);
+                scene[i * INST + 5] = 5;
+                scene[i * INST + 7] = -2;
+                scene[i * INST + 20] = -i;
+              }
+              setRect(scene, 3, 45, 46, 7, 10, 1, 0, 0, 1);
+              const state = H.glassState();
+              const frames = [];
+              const full = () => {
+                H.renderDirty(0, 0, -1, -1);
+                H.present(scene, 4, 0, 0, 0);
+              };
+              const read = () => {
+                const pixels = new Uint8Array(w * h * 4);
+                hgl.bindFramebuffer(hgl.FRAMEBUFFER, null);
+                hgl.readPixels(0, 0, w, h, hgl.RGBA, hgl.UNSIGNED_BYTE, pixels);
+                return pixels;
+              };
+              full();
+              H.renderDirty(45, 46, 7, 10);
+              H.present(scene, 4, 0, 0, 0);
+              for (const source of ['ad', 'veil']) {
+                const slot = source === 'ad' ? state.adSlots[0] : state.veil.slots[0];
+                const saved = { ...slot };
+                const cuts = [], hits = new Set();
+                hgl.scissor = function(...rect) {
+                  cuts.push(rect);
+                  for (const id of state.damageHits.keys()) hits.add(id);
+                  return scissor.apply(this, rect);
+                };
+                Object.assign(slot, source === 'ad' ? { active: true } : { who: 1 },
+                  { cx: 24, cy: 12, hx: 2, hy: 2, settleLeft: 0.09 });
+                state.setSettling(true);
+                scene[3 * INST + 9] = source === 'ad' ? 1 : 0;
+                H.renderDirty(45, 46, 7, 10);
+                H.present(scene, 4, 0, 0, 0);
+                hgl.scissor = scissor;
+                const hot = read();
+                Object.assign(slot, saved);
+                state.setSettling(false);
+                state.slotsInvalidate();
+                full();
+                const cold = read();
+                let diff = 0;
+                for (let k = 0; k < hot.length; k += 4)
+                  if (hot[k] !== cold[k] || hot[k + 1] !== cold[k + 1] || hot[k + 2] !== cold[k + 2] || hot[k + 3] !== cold[k + 3]) diff++;
+                const narrow = cuts.some(([x, y, cw, ch]) => x === 45 * scale - 1 && y === 8 * scale - 1 &&
+                  cw === 7 * scale + 2 && ch === 10 * scale + 2);
+                const expanded = cuts.some(([x, y, cw, ch]) => x <= 8 * scale && y <= 44 * scale &&
+                  x + cw >= 56 * scale && y + ch >= 60 * scale);
+                frames.push({ source, cuts, hits: [...hits], narrow, expanded, diff });
+              }
+              const glErrors = drainHostErr();
+              const ok = !glErrors.length && frames.every(f => !f.diff && f.narrow && f.expanded && f.hits.length === 1 && f.hits[0] === 2);
+              if (ok) hostPassed++;
+              hostChecks.push({ name: 'host:glass_settling_' + scale + 'x', ok, frames, glErrors });
+            }
             const buf = new Float64Array(5 * INST);
             setRect(buf, 0, 12, 12, 40, 40, 0, 0, 0, 1);
             buf[5] = 14; buf[7] = 18;
@@ -3996,7 +4058,7 @@ function buildHtmlPage(programs) {
     }
 
     report = {
-      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 20,
+      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 22,
       passed,
       total: programs.length,
       attribPassed,
@@ -4078,7 +4140,11 @@ async function runCheck() {
   for (const kind of [-1, 0, 6, 13, 20, 21]) addCompact(kind, false);
   for (const kind of [0, 2, 7, 11, 20]) addCompact(kind, true);
   const html = buildHtmlPage(programs);
-  const hostJsSrc = fs.readFileSync(HOST_JS_PATH, 'utf8');
+  // Instrument only the served fixture. Observe the pinned hits while drawing each scissor.
+  const hostJsSrc = fs.readFileSync(HOST_JS_PATH, 'utf8')
+    .replace('H.renderGrabOf =', `H.glassState = () => ({
+      adSlots, veil, damageHits, slotsInvalidate, setSettling(v) { adSettling = v; }
+    }); H.renderGrabOf =`);
   const hostWebgpuJsSrc = fs.readFileSync(HOST_WEBGPU_JS_PATH, 'utf8');
 
   // One overall budget across attempts; a second attempt only for a browser that never asked for the page or died

@@ -2225,7 +2225,7 @@ test('prewarm is deferred past first paint, paced strictly one program at a time
   assert.equal(count('linkProgram'), linksAfterFrame1, 'zero prewarm compiles in queueMicrotask');
   assert.equal(b.pendingTasks().length, 1, 'initial deferred prewarm timer is scheduled');
   assert.equal(b.pendingTasks()[0].kind, 'timeout');
-  assert.ok(b.pendingTasks()[0].delay >= 200, 'initial prewarm waits past first paint');
+  assert.ok(b.pendingTasks()[0].delay >= 50 && b.pendingTasks()[0].delay <= 100, 'initial prewarm waits past first paint');
 
   // First timer starts at most ONE program
   completeNow = false;
@@ -2244,10 +2244,10 @@ test('prewarm is deferred past first paint, paced strictly one program at a time
 
   // Once first completes, waits cooldown gap + requestIdleCallback before starting the 2nd program
   completeNow = true;
-  b.runNextTask(); // detects completion -> schedules 180ms cooldown gap
+  b.runNextTask(); // detects completion -> schedules short cooldown gap
   assert.equal(count('linkProgram'), linksAfterFrame1 + 1, 'waits cooldown gap after completion before next shader');
   assert.equal(b.pendingTasks()[0].kind, 'timeout');
-  assert.ok(b.pendingTasks()[0].delay >= 150, 'real cooldown gap between completed shader and next');
+  assert.ok(b.pendingTasks()[0].delay >= 8 && b.pendingTasks()[0].delay <= 20, 'real cooldown gap between completed shader and next');
   b.runNextTask(); // cooldown expires -> schedules requestIdleCallback
   assert.equal(b.pendingTasks()[0].kind, 'idle', 'schedules next compile via requestIdleCallback');
   b.runNextTask(); // idle slice starts the 2nd program only
@@ -2289,17 +2289,17 @@ test('prewarm yields while frames are actively presenting and stops cleanly if C
   const b = makeBrowser({ parallel: true, completionStatus: () => true, nowRef });
   b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
   const links0 = b.gl.count('linkProgram');
-  // Simulate active animation (only 50ms since last present) -> prewarm yields without compiling
-  nowRef.now = 150;
+  // Simulate active animation (only 3ms since last present) -> prewarm yields without compiling
+  nowRef.now = 103;
   b.runNextTask();
   assert.equal(b.gl.count('linkProgram'), links0, 'prewarm yields while app is actively presenting');
   assert.equal(b.pendingTasks().length, 1, 'rescheduled after quiet gap');
-  // Once quiet (>250ms), prewarm compiles 1 program
+  // Once quiet, prewarm compiles 1 program
   nowRef.now = 450;
   b.runNextTask();
   assert.equal(b.gl.count('linkProgram'), links0 + 1, 'prewarm resumes once app is quiet');
 
-  // Stuck COMPLETION_STATUS_KHR=false backs off to 200ms, skips timed-out item, and continues to next item
+  // Stuck COMPLETION_STATUS_KHR=false backs off to 200ms, then stops speculative links
   let watchPrewarm = false;
   let stuckProgId = null;
   const b2 = makeBrowser({
@@ -2313,10 +2313,11 @@ test('prewarm yields while frames are actively presenting and stops cleanly if C
   b2.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
   watchPrewarm = true;
   const links2 = b2.gl.count('linkProgram');
-  // Drain enough ticks for item 0 to hit 100 polls (skip) and item 1 to start & finish
+  // Drain enough ticks for item 0 to hit 100 polls
   b2.drainTasks(115);
   assert.ok(b2.scheduled.some((t) => t.kind === 'timeout' && t.delay === 200), 'backs off poll interval to 200ms for slow GPUs');
-  assert.ok(b2.gl.count('linkProgram') >= links2 + 2, 'skips timed-out shader after poll cap and continues prewarm plan');
+  assert.equal(b2.gl.count('linkProgram'), links2 + 1, 'a timed-out link is still in flight');
+  assert.equal(b2.pendingTasks().length, 0);
 });
 
 // Get the actual vertex object attached to each instance program (including pending links).
@@ -2773,7 +2774,7 @@ test('full prewarm is adopted unless the needed short clip is already ready', ()
     if (cached) b.H.present(frame, 5, 1, 1, 1);
     else b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
     b.drainTasks(400);
-    assert.deepEqual(b.gl.oneKinds(), cached ? [...clipKinds, ...PREWARM_KINDS] : PREWARM_KINDS);
+    assert.deepEqual(b.gl.oneKinds(), cached ? [...clipKinds, 11, 8, 6, 20, 21, 5, 0, 1, 2, 7, 4, 10, 3] : PREWARM_KINDS);
     const linked = b.gl.count('linkProgram');
     ready = false;
     b.H.present(frame, 5, 1, 1, 1);
@@ -3533,6 +3534,67 @@ test('an opaque viewport fill replaces the clear and only its matching prefix di
     const changed = floor.slice(); changed[slot] = -1;
     assert.ok(draws(changed).length > 0);
   }
+});
+
+test('software WebGL with parallel compile still skips speculative links', () => {
+  const b = makeBrowser({ parallel: true });
+  b.H.renderInfo = () => 'SwiftShader';
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  const links = b.gl.count('linkProgram');
+  b.drainTasks();
+  assert.equal(b.gl.count('linkProgram'), links);
+  assert.equal(b.pendingTasks().length, 0);
+});
+
+test('glass promotes menu links during animation and yields to interactive shader waits', t => {
+  let ready = true;
+  const nowRef = { now: 100 };
+  const b = makeBrowser({ nowRef, completionStatus: () => ready });
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  const glass = makeInst(6, 0, -1);
+  glass[7] = 10;
+  const frame = frameOf(glass);
+  b.H.present(frame, 1, 1, 1, 1);
+  const links = b.gl.count('linkProgram');
+  const order = [];
+  const start = nowRef.now;
+  let nextFrame = start + 1000 / 60, elapsed = 0;
+  for (let i = 0; i < 40 && order.length < 7; i++) {
+    const task = b.pendingTasks()[0];
+    assert.ok(task, JSON.stringify({ order, elapsed }));
+    // Continuous 60Hz animation, with idle callbacks delayed to their timeout.
+    while (nextFrame <= task.due) {
+      nowRef.now = nextFrame;
+      b.H.present(frame, 1, 1, 1, 1);
+      nextFrame += 1000 / 60;
+    }
+    nowRef.now = task.due;
+    elapsed = nowRef.now - start;
+    const before = b.gl.ops.length;
+    b.runNextTask();
+    for (const [op, id] of b.gl.ops.slice(before)) {
+      if (op !== 'linkProgram') continue;
+      const src = b.gl.shaderSrc.get(b.gl.progShaders.get(id)[1].id);
+      const mode = src.match(/#define (ONE_KIND|POST_MODE) ([-0-9]+)/);
+      if (mode) order.push(mode[1] + ' ' + mode[2]);
+      else if (src.includes('mb_ink_luma')) order.push(src.includes('u_peak') ? 'ad' : 'adPeak');
+    }
+  }
+  assert.deepEqual(order, ['ONE_KIND 11', 'ONE_KIND 8', 'ONE_KIND 6', 'POST_MODE 5', 'POST_MODE 6', 'ad', 'adPeak'],
+    JSON.stringify({ order, elapsed, kinds: b.gl.oneKinds(), modes: b.gl.postModes() }));
+  assert.equal(b.gl.count('linkProgram'), links + 7);
+  t.diagnostic(JSON.stringify({ order, elapsed }));
+  assert.ok(elapsed < 600, JSON.stringify({ elapsed }));
+  ready = false;
+  b.H.present(frameOf(makeInst(3)), 1, 1, 1, 1);
+  assert.ok(b.H.isShaderWaiting());
+  const waiting = b.gl.count('linkProgram');
+  ready = true; // the prewarm link can finish, but the interactive rAF has yet to run
+  b.drainTasks(6);
+  assert.equal(b.gl.count('linkProgram'), waiting);
+  b.H.stop();
+  b.drainTasks();
+  assert.equal(b.gl.count('linkProgram'), waiting);
 });
 
 test('idle prewarm covers glass menu morph (dual-scale post 5/6, lens, dark adaptive ink) and clear fade-out with zero deferral', () => {
