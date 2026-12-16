@@ -2069,11 +2069,13 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
 // kept across runs: emptied as each row is drawn again
 // moved to 00_init_order.pion: ride_caps
 
-///| A row group's move mask holds the row's inherited clip fixed while the row
-///| scrolls. A sliding page must move any horizontal clip it owns inside its
-///| group. Emit those rows as instances so the page can assign its own mask.
+///| A row group's move mask holds the row's own clip fixed while the row moves.
+///| A column moved by its offset alone (a list scrolled, a page slid) must move
+///| every clip opened inside it, so only a row in the column's clip on all four
+///| edges is drawn by its header; any other is put out as instances, whose
+///| moves the column works out against its own clip.
 fn list_row_header_fits(l : ListRiding, clip : FixedArray[Double]) -> Bool {
-  (clip[0] == l.clip[0] && clip[2] == l.clip[2]) || !nav_clips.contains_at(l.id.at, l.id.gen)
+  clip[0] == l.clip[0] && clip[1] == l.clip[1] && clip[2] == l.clip[2] && clip[3] == l.clip[3]
 }
 
 ///|

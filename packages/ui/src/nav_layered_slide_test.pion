@@ -189,12 +189,16 @@ test "layered slides expose a nested list and restore the parked page" {
   set_reduced_motion(None)
 }
 
-test "layered slide moves the viewport clip of a row whether it is grouped or loose" {
+///| One row in a column moved by its offset alone (`across` sideways, else down),
+///| inside a clip of its own `cut` (none: the column's). The same frame drawn
+///| with the row loose, then cached whole (made and reused), must put the row
+///| and its clip in the same place. Returns how many row headers were written.
+fn slide_row_clip_case(across : Bool, nav : Bool, cut : Option[(Double, Double, Double, Double)]) -> Int {
   let ids : Array[view::NodeId] = []
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(page) {
       ids.push(page.id())
-      page.fill().slides(fn(now) { now }, fn() { -1.0 })
+      page.fill().slides(fn(now) { now }, fn() { -1.0 }, across=across)
       page.box(fn(row) { ids.push(row.id()) })
     })
   }, w=390.0, h=844.0, platform=2, scale=2.0)
@@ -204,18 +208,24 @@ test "layered slide moves the viewport clip of a row whether it is grouped or lo
   let page = ids[0]
   let row = ids[1]
   // The incoming page has a moving group, but no exposed-strip clip.
-  nav_clips.put(page, fn(_, _, _) { None })
+  if nav {
+    nav_clips.put(page, fn(_, _, _) { None })
+  }
   let begin = fn(at : Double) {
     c.ninst = 0
     c.clock = at
     list_heads.clear()
     ride_spans.clear()
     push_clip(0.0, 0.0, 1.0e9, 1.0e9)
-    c.list_ride_begin_at(page, page.at, 1, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, at, 0.0, 0.0, 0.0, 0, 0)
+    let (dx, dy) = if across { (at, 0.0) } else { (0.0, at) }
+    c.list_ride_begin_at(page, page.at, 1, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, dx, dy, 0.0, 0.0, 0, 0)
     if list_riding.v is Some(l) {
       l.cycle_marks = true
     }
-    push_clip(0.0, 0.0, 390.0, 844.0)
+    match cut {
+      Some((x0, y0, x1, y1)) => push_clip(x0, y0, x1, y1)
+      None => ()
+    }
   }
   let card = fn() {
     ride_head_blank.blit_to(c.inst, len=inst_size)
@@ -223,30 +233,54 @@ test "layered slide moves the viewport clip of a row whether it is grouped or lo
     c.inst[1] = 58.0f
     c.inst[2] = 366.0f
     c.inst[3] = 367.0f
-    c.inst[18] = 390.0f
-    c.inst[19] = 844.0f
+    match cut {
+      Some((x0, y0, x1, y1)) => {
+        c.inst[16] = x0.to_float()
+        c.inst[17] = y0.to_float()
+        c.inst[18] = x1.to_float()
+        c.inst[19] = y1.to_float()
+      }
+      None => ()
+    }
     c.ninst = 1
   }
+  // Pops the row's own clip, the column's open clip, then the host clip.
   let end = fn() {
-    pop_clip()
+    if cut is Some(_) {
+      pop_clip()
+    }
     pop_clip()
     c.list_ride_end()
     pop_clip()
   }
+  let top = clip_top()
+  let slots = fn() { [c.inst[0], c.inst[1], c.inst[16], c.inst[17], c.inst[18], c.inst[19]] }
 
   // A row with an independent look can be loose in the paint we are moving.
   begin(12.0)
   card()
   end()
+  debug_assert(clip_top() == top, "the loose paint leaves the clip stack as it found it")
   c.clock = 50.5
   list_looks(c)
-  let x = c.inst[0]
-  let left = c.inst[16]
-  let right = c.inst[18]
-  debug_assert(x == 62.5f && left == 50.5f && right == 440.5f, "the viewport moves with the page")
+  let loose = slots()
+  let (pos, lo, hi) = if across { (0, 2, 4) } else { (1, 3, 5) }
+  debug_assert(loose[pos] == 50.5f + (if across { 12.0f } else { 58.0f }), "the row moves with the column")
+  match cut {
+    Some((x0, y0, x1, y1)) => {
+      // Only an edge the column's clip does not share is the row's own: an
+      // open one is left to the host clip, and checked below against the
+      // row cached whole.
+      let (a, b) = if across { (x0, x1) } else { (y0, y1) }
+      debug_assert(a == -1.0e9 || loose[lo] == (a + 50.5).to_float(), "its own clip's leading edge moves with the column")
+      debug_assert(b == 1.0e9 || loose[hi] == (b + 50.5).to_float(), "its own clip's trailing edge moves with the column")
+    }
+    None => ()
+  }
 
   // When a whole paint can cache the row, it must show the same clip. Check
   // both creation of the row's group and reuse of an already cached row.
+  let heads = ride_heads.v
   for reuse in [false, true] {
     begin(50.5)
     if reuse {
@@ -258,11 +292,46 @@ test "layered slide moves the viewport clip of a row whether it is grouped or lo
       c.ride_end()
     }
     end()
+    debug_assert(clip_top() == top, "reuse \{reuse}: the clip stack is left as it was found")
     list_looks(c)
     c.flat_from(0)
-    debug_assert(c.inst[0] == x, "the same row position")
-    debug_assert(c.inst[16] == left, "slot 16: looks alone \{left}, built whole \{c.inst[16]}")
-    debug_assert(c.inst[18] == right, "slot 18: looks alone \{right}, built whole \{c.inst[18]}")
+    let got = slots()
+    for i, want in loose {
+      debug_assert(got[i] == want, "reuse \{reuse} slot \{[0, 1, 16, 17, 18, 19][i]}: looks alone \{want}, built whole \{got[i]}")
+    }
+  }
+  let wrote = ride_heads.v - heads
+  if nav {
+    nav_clips.remove(page)
   }
   t.dispose()
+  wrote
+}
+
+test "layered slide moves the viewport clip of a row whether it is grouped or loose" {
+  debug_assert(slide_row_clip_case(true, true, Some((0.0, 0.0, 390.0, 844.0))) == 0, "a page clip inside the group is drawn loose")
+}
+
+test "a sliding page without a navigation strip moves its own clip" {
+  debug_assert(slide_row_clip_case(true, false, Some((0.0, 0.0, 390.0, 844.0))) == 0, "a page clip inside the group is drawn loose")
+}
+
+test "a scrolled column moves a cached row's own vertical clip" {
+  debug_assert(slide_row_clip_case(false, false, Some((-1.0e9, 40.0, 1.0e9, 800.0))) == 0, "an inner clip inside the group is drawn loose")
+}
+
+test "rows in their column's own clip keep their group headers" {
+  for across in [true, false] {
+    debug_assert(slide_row_clip_case(across, false, None) == 2, "made and reused rows are both drawn by a header")
+  }
+}
+
+test "a row clip narrower than its column's on any one edge is drawn loose" {
+  let open = 1.0e9
+  for edge in 0..<4 {
+    let cut = (if edge == 0 { 0.0 } else { -open }, if edge == 1 { 0.0 } else { -open }, if edge == 2 { 390.0 } else { open }, if edge == 3 { 844.0 } else { open })
+    for across in [true, false] {
+      debug_assert(slide_row_clip_case(across, false, Some(cut)) == 0, "edge \{edge}, across \{across}: neither made nor reused rows are drawn by a header")
+    }
+  }
 }
