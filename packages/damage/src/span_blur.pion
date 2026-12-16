@@ -1,0 +1,158 @@
+// A blur is one composited image. Its children can vote for a displacement, but cannot
+// individually be copied out of (or into) that image.
+struct SpanBlur {
+  start : Int
+  end : Int
+  first : Int
+  after : Int
+  mut carry : Bool
+}
+
+/// Record the outermost balanced runs and their interval of matched pairs. A boundary
+/// cutting a layer in half cannot be treated as an ordinary span boundary.
+fn span_blurs(a : FixedArray[Float], lo : Int, hi : Int, run : Array[Int], out : Array[SpanBlur]) -> Bool {
+  let mut depth = 0
+  let mut start = lo
+  let mut p = 0
+  for i in lo..<hi {
+    let kind = kind_at(a, i)
+    if kind == 14 {
+      if depth == 0 { start = i }
+      depth += 1
+    } else if kind == 15 {
+      depth -= 1
+      if depth < 0 { return false }
+      if depth == 0 {
+        while p < run.length() && run[p] < start { p += 1 }
+        let first = p
+        while p < run.length() && run[p] < i { p += 1 }
+        out.push(SpanBlur::{ start, end: i, first, after: p, carry: false })
+      }
+    }
+  }
+  depth == 0
+}
+
+/// The GPU rounds the padded push bounds outwards before downsampling. Even a
+/// one-texel change of origin relative to the ink changes the entire pyramid.
+fn span_sample(a : FixedArray[Float], k : Int, scale : Double) -> Rect {
+  let o = k * inst_size
+  let m = ((a[o + 7] * f3).to_double().abs().ceil() + 2.0).to_float()
+  let s = scale.to_float()
+  Rect::{
+    x0: ((a[o] - m) * s).to_double().floor(),
+    y0: ((a[o + 1] - m) * s).to_double().floor(),
+    x1: ((a[o] + a[o + 2] + m) * s).to_double().ceil(),
+    y1: ((a[o + 1] + a[o + 3] + m) * s).to_double().ceil(),
+  }
+}
+
+/// The fragment shader forms p = (pixel + 0.5) / scale before subtracting
+/// the layer origin. At 3x a move across a Float32 precision boundary can
+/// change that difference and a bilinear sample by one colour step. Check
+/// both division and multiplication by a rounded reciprocal on each axis.
+fn span_centres_fit(lo : Double, hi : Double, pixels : Double, delta : Double, scale : Double) -> Bool {
+  if pixels == 0.0 { return true }
+  if !(hi > lo && lo >= 0.0 && hi <= 16777216.0 && hi - lo <= 32768.0) { return false }
+  let inv = (1.0 / scale).to_float()
+  // The pop's origin is an integer pixel, rounded independently of the centres.
+  let lo_b = lo + pixels
+  if (lo_b / scale).to_float().to_double() - (lo / scale).to_float().to_double() != delta ||
+  (lo_b.to_float() * inv).to_double() - (lo.to_float() * inv).to_double() != delta { return false }
+  for i in lo.to_int()..<hi.to_int() {
+    let a = i.to_double() + 0.5
+    let b = a + pixels
+    if (b / scale).to_float().to_double() - (a / scale).to_float().to_double() != delta ||
+    (b.to_float() * inv).to_double() - (a.to_float() * inv).to_double() != delta { return false }
+  }
+  true
+}
+
+fn span_blur_inside(a : FixedArray[Float], o : Int, r : Rect) -> Bool {
+  a[o + 16].to_double() <= r.x0 && a[o + 17].to_double() <= r.y0 &&
+  a[o + 18].to_double() >= r.x1 && a[o + 19].to_double() >= r.y1
+}
+
+fn span_blur_fits(
+  prev : FixedArray[Float], a : SpanBlur, inst : FixedArray[Float], b : SpanBlur,
+  clean : Rect, dx : Double, dy : Double, dx_px : Double, dy_px : Double, scale : Double, exact : Bool,
+) -> Bool {
+  let n = a.end - a.start
+  if n <= 1 || n != b.end - b.start || a.after - a.first != n - 1 || b.after != a.after ||
+  prev[a.start * inst_size + 7] <= f0 {
+    return false
+  }
+  let before = span_sample(prev, a.start, scale)
+  let after = span_sample(inst, b.start, scale)
+  if before.x0 + dx_px != after.x0 || before.y0 + dy_px != after.y0 ||
+  before.x1 + dx_px != after.x1 || before.y1 + dy_px != after.y1 { return false }
+  if !exact && (!span_centres_fit(before.x0, before.x1, dx_px, dx, scale) ||
+    !span_centres_fit(before.y0, before.y1, dy_px, dy, scale)) { return false }
+  let r = Rect::none()
+  let s = Rect::none()
+  for t in 0..<(n + 1) {
+    let i = a.start + t
+    let j = b.start + t
+    let oi = i * inst_size
+    let oj = j * inst_size
+    if inst[oj].to_double() - prev[oi].to_double() != dx ||
+    inst[oj + 1].to_double() - prev[oi + 1].to_double() != dy { return false }
+    if t == 0 || t == n {
+      for v in 2..<inst_size {
+        if v >= 16 && v < 20 { continue }
+        if prev[oi + v].reinterpret_as_int() != inst[oj + v].reinterpret_as_int() { return false }
+      }
+      if prev[oi + 32] != f0 || prev[oi + 20] != f0 { return false }
+    } else {
+      if kind_at(inst, j) == 13 || !span_alike(prev, i, inst, j) { return false }
+    }
+    reach(prev, i, r, cut=false)
+    reach(inst, j, s, cut=false)
+    if !clean.holds(r) || !clean.holds(s) { return false }
+    let keep = span_unit_keep
+    if !span_loose_fits(prev, i, inst, j, clean, dx, dy, dx_px, dy_px, scale, exact, keep) ||
+    keep.round > 0.0 || !keep.clean.holds(clean) { return false }
+    if !span_blur_inside(prev, oi, r) || !span_blur_inside(inst, oj, s) { return false }
+  }
+  true
+}
+
+/// Include both the layer bounds and any overflowing child ink. The pop's clip
+/// limits the composite. New captures are collected by the ordinary frame walk.
+fn Damage::span_blur_left(self : Damage, a : FixedArray[Float], layer : SpanBlur, old : Bool, clean : Rect, dx : Double, dy : Double, window : Rect, order : Int) -> Bool {
+  if layer.carry || layer.end == layer.start + 1 { return true }
+  let r = Rect::none()
+  let mut m = (3.0 * a[layer.start * inst_size + 7].to_double().abs()).ceil() + 2.0
+  for i in (layer.start + 1)..<layer.end {
+    let kind = kind_at(a, i)
+    if kind == 17 || kind == 8 || (is_glass(kind) && a[i * inst_size + 32] != f0) ||
+    (kind == 13 && self.row_untold(group_at(a, i), -1, old)) { return false }
+    // Ink outside the inner bounds passes through both filters. Summing
+    // all nested margins also conservatively covers sibling layers.
+    if kind == 14 && a[i * inst_size + 7] != f0 {
+      m += (3.0 * a[i * inst_size + 7].to_double().abs()).ceil() + 2.0
+    }
+    self.reach_of(a, i, r, old~)
+    if old {
+      glass_put(list_scratch.glass, a, i)
+      self.group_glass(a, i, list_scratch.glass, true)
+    }
+  }
+  if !r.empty() { r.add(r.x0 - m, r.y0 - m, r.x1 + m, r.y1 + m) }
+  reach(a, layer.start, r, cut=false)
+  let o = layer.end * inst_size
+  if a[o + 18] > a[o + 16] && a[o + 19] > a[o + 17] {
+    r.x0 = dmax(r.x0, a[o + 16].to_double() - reach_pad)
+    r.y0 = dmax(r.y0, a[o + 17].to_double() - reach_pad)
+    r.x1 = dmin(r.x1, a[o + 18].to_double() + reach_pad)
+    r.y1 = dmin(r.y1, a[o + 19].to_double() + reach_pad)
+  }
+  if !r.empty() {
+    if old {
+      list_moved_from(r, clean, dx, dy, window, self.scratch_shift_more, self.scratch_shift_more_at, order)
+    } else {
+      list_now_at(r, window, self.scratch_shift_more, self.scratch_shift_more_at, order)
+    }
+  }
+  true
+}
