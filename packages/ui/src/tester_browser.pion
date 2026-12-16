@@ -73,6 +73,7 @@ pub fn Tester::browser_follows(self : Tester, id : Int, url : String, new_window
   if rule == "tab" {
     fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("open_tab", codec::Json::string(url)), ("gesture", codec::Json::boolean(user_gesture))])).stringify())
   } else if rule == "go" {
+    self.browser_dialog_gone(id)
     b.go(url)
   } else if rule == "leave" {
     fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("leave", codec::Json::string(url)), ("gesture", codec::Json::boolean(user_gesture))])).stringify())
@@ -388,6 +389,80 @@ pub fn Tester::browser_asks_media(self : Tester, id : Int, url : String, kinds :
   f.wants = true
   g().wants_frame = true
   ask
+}
+
+///|
+/// Simulate a JavaScript dialog. Returns 0 if dismissed without delegation.
+pub fn Tester::browser_asks_dialog(self : Tester, id : Int, kind : String, url : String, message : String, default_text~ : String = "", main_frame~ : Bool = true) -> Int {
+  guard self.fake.browsers.get(id) is Some(b) else { return 0 }
+  if !b.dialog_ask || b.dialog_asks.length() >= 64 || b.dialog_seq == 2147483647 ||
+  (kind != "alert" && kind != "confirm" && kind != "prompt") ||
+  utf16::len(message) > 16384 || utf16::len(default_text) > 16384 || utf16::len(url) > 16384 { return 0 }
+  b.dialog_seq += 1
+  let ask = b.dialog_seq
+  b.dialog_asks.set(ask, true)
+  let fields = [("dialog_ask", codec::Json::number(ask.to_double())), ("kind", codec::Json::string(kind)), ("url", codec::Json::string(url)), ("message", codec::Json::string(message)), ("default", codec::Json::string(default_text)), ("main_frame", codec::Json::boolean(main_frame))]
+  self.browser_says(id, codec::Json::object(collections::ordered_map_from_array(fields)).stringify())
+  ask
+}
+
+///|
+/// Whether browser view `id` was opened with JS dialogs delegated to the app (`dialog_ask`).
+pub fn Tester::browser_tells_dialog(self : Tester, id : Int) -> Bool {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.dialog_ask
+    Option::None => false
+  }
+}
+
+///|
+/// Pending dialog ids awaiting `dialog_answer` on browser view `id`.
+pub fn Tester::browser_dialog_pending(self : Tester, id : Int) -> Array[Int] {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.dialog_asks.keys()
+    Option::None => []
+  }
+}
+
+///|
+/// Host withdraws pending dialogs on browser view `id`: `ask = 0` (default) cancels all
+/// pending asks (navigation commit / render process termination); `ask > 0` cancels that single ask.
+pub fn Tester::browser_dialog_gone(self : Tester, id : Int, ask? : Int) -> Unit {
+  fake_dialog_gone(self.fake, id, ask.unwrap_or(0))
+}
+
+///|
+fn fake_dialog_gone(f : FakeHost, id : Int, ask : Int) -> Unit {
+  guard f.browsers.get(id) is Some(b) else { return }
+  if ask == 0 {
+    if b.dialog_asks.is_empty() {
+      return
+    }
+    for k in b.dialog_asks.keys() {
+      b.dialog_answers.push((k, false, ""))
+      f.views.push("browser \{id} dialog \{k} cancel")
+    }
+    b.dialog_asks.clear()
+    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("dialog_gone", codec::Json::number(0.0))])).stringify())
+    f.wants = true
+    g().wants_frame = true
+  } else if ask > 0 && b.dialog_asks.contains(ask) {
+    b.dialog_asks.remove(ask)
+    b.dialog_answers.push((ask, false, ""))
+    f.views.push("browser \{id} dialog \{ask} cancel")
+    fake_site_push(f, id, codec::Json::object(collections::ordered_map_from_array([("dialog_gone", codec::Json::number(ask.to_double()))])).stringify())
+    f.wants = true
+    g().wants_frame = true
+  }
+}
+
+///|
+/// Dialog answers `(ask, accept, text)` received by browser view `id`'s fake host, in order.
+pub fn Tester::browser_dialog_answers(self : Tester, id : Int) -> Array[(Int, Bool, String)] {
+  match self.fake.browsers.get(id) {
+    Some(b) => b.dialog_answers.copy()
+    Option::None => []
+  }
 }
 
 ///|

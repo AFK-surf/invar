@@ -32,6 +32,7 @@
 #include "linux_soup.h"
 #include "mini_json.h"  // the app's head of an answer
 #include "url_parts.h"  // a browser's zones (leave_zones)
+#include "browser_dialog.h"
 #include "browser_settings.h"  // a browser's settings (view_open kind 5)
 #include "download_guard.h"
 #include "download_target.h"
@@ -157,6 +158,14 @@ static gboolean (*wk_hit_is_link)(void *);
 static const char *(*wk_hit_link_uri)(void *);
 static GType (*wk_user_media_req_type)(void);
 static void (*wk_perm_deny)(void *);
+static int (*wk_dialog_get_dialog_type)(void *);
+static const char *(*wk_dialog_get_message)(void *);
+static const char *(*wk_dialog_prompt_get_default_text)(void *);
+static void (*wk_dialog_confirm_set_confirmed)(void *, gboolean);
+static void (*wk_dialog_prompt_set_text)(void *, const char *);
+static void *(*wk_dialog_ref)(void *);
+static void (*wk_dialog_unref)(void *);
+static void (*wk_dialog_close)(void *);
 static void (*wk_perm_allow)(void *);
 static gboolean (*wk_um_audio)(void *);
 static gboolean (*wk_um_video)(void *);
@@ -248,6 +257,14 @@ static int wk_here(void) {
   *(void **)&wk_hit_link_uri = dlsym(h, "webkit_hit_test_result_get_link_uri");
   *(void **)&wk_user_media_req_type = dlsym(h, "webkit_user_media_permission_request_get_type");
   *(void **)&wk_perm_deny = dlsym(h, "webkit_permission_request_deny");
+  *(void **)&wk_dialog_get_dialog_type = dlsym(h, "webkit_script_dialog_get_dialog_type");
+  *(void **)&wk_dialog_get_message = dlsym(h, "webkit_script_dialog_get_message");
+  *(void **)&wk_dialog_prompt_get_default_text = dlsym(h, "webkit_script_dialog_prompt_get_default_text");
+  *(void **)&wk_dialog_confirm_set_confirmed = dlsym(h, "webkit_script_dialog_confirm_set_confirmed");
+  *(void **)&wk_dialog_prompt_set_text = dlsym(h, "webkit_script_dialog_prompt_set_text");
+  *(void **)&wk_dialog_ref = dlsym(h, "webkit_script_dialog_ref");
+  *(void **)&wk_dialog_unref = dlsym(h, "webkit_script_dialog_unref");
+  *(void **)&wk_dialog_close = dlsym(h, "webkit_script_dialog_close");
   *(void **)&wk_perm_allow = dlsym(h, "webkit_permission_request_allow");
   *(void **)&wk_um_audio = dlsym(h, "webkit_user_media_permission_is_for_audio_device");
   *(void **)&wk_um_video = dlsym(h, "webkit_user_media_permission_is_for_video_device");
@@ -494,6 +511,8 @@ typedef struct View {
   char *hovered;
   GtkWidget *web;  // WebKitWebView
   Box *box;
+  int dialog_seq, n_dialogs, dialog_ids[64];
+  void *dialogs[64];
   // a site's media capture permission requests delegated to the app (`media_ask`: opts.media_ask): pending ones, each
   // a WebKitPermissionRequest held (a reference of its own) till answered (view_tell 10), withdrawn or closed
   int media_seq, n_media;
@@ -1308,6 +1327,55 @@ static void deny_pending_media(View *v, int notify) {
   if (notify) say(v, g_string_new("{\"media_gone\":0}"));
 }
 
+// WebKitScriptDialogType. Returning TRUE without taking a reference dismisses
+// synchronously. Only close a dialog explicitly when we hold an async ref.
+enum { WK_ALERT = 0, WK_CONFIRM = 1, WK_PROMPT = 2 };
+
+static gboolean on_dialog(GtkWidget *web, void *dialog, gpointer data) {
+  (void)web;
+  View *v = find(GPOINTER_TO_INT(data));
+  if (!v || v->kind != 5 || !v->opts.dialog_ask || !dialog || v->n_dialogs >= 64 || v->dialog_seq == G_MAXINT ||
+      !wk_dialog_get_dialog_type || !wk_dialog_get_message || !wk_dialog_prompt_get_default_text ||
+      !wk_dialog_confirm_set_confirmed || !wk_dialog_prompt_set_text || !wk_dialog_ref ||
+      !wk_dialog_close || !wk_dialog_unref) return TRUE;
+  int type = wk_dialog_get_dialog_type(dialog);
+  if (type < WK_ALERT || type > WK_PROMPT) return TRUE;
+  const char *message = wk_dialog_get_message(dialog);
+  const char *initial = type == WK_PROMPT ? wk_dialog_prompt_get_default_text(dialog) : "";
+  if ((message && strlen(message) > 65536) || (initial && strlen(initial) > 65536)) return TRUE;
+  int ask = ++v->dialog_seq;
+  v->dialog_ids[v->n_dialogs] = ask;
+  v->dialogs[v->n_dialogs++] = wk_dialog_ref(dialog);
+  // The signal exposes no initiating frame. Never attribute it to the top URL.
+  GString *e = g_string_new(NULL);
+  g_string_printf(e, "{\"dialog_ask\":%d,\"kind\":\"%s\",\"url\":\"\",\"main_frame\":false,\"message\":",
+                  ask, type == WK_ALERT ? "alert" : type == WK_CONFIRM ? "confirm" : "prompt");
+  jquote(e, message);
+  g_string_append(e, ",\"default\":");
+  jquote(e, initial);
+  g_string_append_c(e, '}');
+  say(v, e);
+  return TRUE;
+}
+
+static void finish_dialog(void *dialog, int accept, const char *text) {
+  int type = wk_dialog_get_dialog_type(dialog);
+  if (type == WK_CONFIRM) wk_dialog_confirm_set_confirmed(dialog, accept);
+  if (type == WK_PROMPT && accept) wk_dialog_prompt_set_text(dialog, text);
+  wk_dialog_close(dialog);
+  wk_dialog_unref(dialog);
+}
+
+static void dismiss_dialogs(View *v, int notify) {
+  int count = v->n_dialogs;
+  if (!count) return;
+  void *pending[64];
+  memcpy(pending, v->dialogs, sizeof(void *) * count);
+  v->n_dialogs = 0;
+  if (notify) say(v, g_string_new("{\"dialog_gone\":0}"));
+  for (int i = 0; i < count; i++) finish_dialog(pending[i], 0, NULL);
+}
+
 static void on_load(GtkWidget *web, int event, gpointer data) {
   (void)web;
   View *v = find(GPOINTER_TO_INT(data));
@@ -1354,6 +1422,7 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
       v->icon_gen++;
       set_icon(v, NULL);
     }
+    if (v->kind == 5) dismiss_dialogs(v, 1);
     if (v->kind == 3) deny_pending_media(v, 1);
     return;
   }
@@ -1419,6 +1488,7 @@ static void on_web_gone(GtkWidget *web, int reason, gpointer data) {
     v->icon_gen++;
     set_icon(v, NULL);
     set_error(v, "the page's process ended");
+    dismiss_dialogs(v, 1);
   }
 }
 
@@ -2690,6 +2760,7 @@ static void make_web(View *v) {
     g_signal_connect(v->web, "notify::estimated-load-progress", G_CALLBACK(on_changed), id);
     g_signal_connect(v->web, "web-process-terminated", G_CALLBACK(on_web_gone), id);
     g_signal_connect(v->web, "permission-request", G_CALLBACK(on_permission), id);
+    if (v->opts.dialog_ask) g_signal_connect(v->web, "script-dialog", G_CALLBACK(on_dialog), id);
     if (v->opts.hover && wk_hit_is_link && wk_hit_link_uri)
       g_signal_connect(v->web, "mouse-target-changed", G_CALLBACK(on_mouse_target), id);
   }
@@ -2855,6 +2926,7 @@ void mb_host_view_close(int32_t vid) {
     req_free(q);
   }
   // (its pending media capture requests denied, none left waiting on a view gone)
+  dismiss_dialogs(v, 0);
   deny_pending_media(v, 0);
   if (v->web) {
     if (wk_set_is_muted) wk_set_is_muted(v->web, TRUE);
@@ -3034,6 +3106,24 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
   }
   char *t = utf8(text);
   if (!t) return;
+  if (what == 12) {
+    int ask, accept;
+    char *value;
+    if (v->kind == 5 && mb_browser_dialog_answer_parse(t, &ask, &accept, &value)) {
+      for (int i = 0; i < v->n_dialogs; i++) {
+        if (v->dialog_ids[i] != ask) continue;
+        void *dialog = v->dialogs[i];
+        int last = --v->n_dialogs;
+        v->dialogs[i] = v->dialogs[last];
+        v->dialog_ids[i] = v->dialog_ids[last];
+        finish_dialog(dialog, accept, value);
+        break;
+      }
+      free(value);
+    }
+    g_free(t);
+    return;
+  }
   if (what == 11) {
     transfer_answer(v, t);
     g_free(t);

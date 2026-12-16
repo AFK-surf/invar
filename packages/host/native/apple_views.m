@@ -13,6 +13,7 @@
 #include "invar_env.h"
 #import "apple_grab.h"
 #import "url_parts.h"
+#import "browser_dialog.h"
 #import "browser_bridge.h"
 #import "download_guard.h"
 #import "web_audio_hook.h"
@@ -617,6 +618,9 @@ void mb_views_forget(int wid) {
 @property(nonatomic) NSMutableDictionary<NSNumber *, id> *downloads;
 @property(nonatomic) int downloadSeq;
 #endif
+@property(nonatomic) BOOL dialogAsk;
+@property(nonatomic) int32_t dialogSeq;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, void (^)(NSString *)> *dialogs;
 @property(nonatomic) BOOL mediaAsk;
 @property(nonatomic) BOOL unbridged;
 // a browser's opt-in bridge (NativeView::browser's `said` / `preload`): its page given `invarHost` and the `invar`
@@ -1484,6 +1488,47 @@ static void refuse_download(MBNative *v, WKDownload *d) {
   [self say:@{@"download" : s, @"name" : @(clean) ?: @""}];
 }
 
+// nil dismisses, an empty string accepts even an empty prompt.
+- (void)askDialog:(NSString *)kind message:(NSString *)message initial:(NSString *)initial
+            frame:(WKFrameInfo *)frame finish:(void (^)(NSString *))finish {
+  NSString *url = frame.request.URL.absoluteString ?: @"";
+  if (self.kind != 5 || self.closed || !self.dialogAsk || self.dialogs.count >= 64 ||
+      self.dialogSeq == INT32_MAX || url.length > 16384 || message.length > 16384 || initial.length > 16384 ||
+      !url.UTF8String || !message.UTF8String || (initial && !initial.UTF8String)) {
+    finish(nil);
+    return;
+  }
+  if (!self.dialogs) self.dialogs = [NSMutableDictionary new];
+  NSNumber *ask = @(++self.dialogSeq);
+  self.dialogs[ask] = finish;
+  [self say:@{@"dialog_ask": ask, @"kind": kind, @"url": url, @"message": message,
+              @"default": initial ?: @"", @"main_frame": @(frame.isMainFrame)}];
+}
+
+- (void)webView:(WKWebView *)wv runJavaScriptAlertPanelWithMessage:(NSString *)message
+    initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(void))done {
+  [self askDialog:@"alert" message:message initial:nil frame:frame finish:^(NSString *value) { done(); }];
+}
+
+- (void)webView:(WKWebView *)wv runJavaScriptConfirmPanelWithMessage:(NSString *)message
+    initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))done {
+  [self askDialog:@"confirm" message:message initial:nil frame:frame finish:^(NSString *value) { done(value != nil); }];
+}
+
+- (void)webView:(WKWebView *)wv runJavaScriptTextInputPanelWithPrompt:(NSString *)message defaultText:(NSString *)initial
+    initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSString *))done {
+  [self askDialog:@"prompt" message:message initial:initial frame:frame finish:done];
+}
+
+- (void)dismissDialogs:(BOOL)notify {
+  if (!self.dialogs.count) return;
+  NSArray<void (^)(NSString *)> *pending = self.dialogs.allValues;
+  [self.dialogs removeAllObjects];
+  // A completion can synchronously ask again. Withdraw the old batch first.
+  if (notify && !self.closed) [self say:@{@"dialog_gone": @0}];
+  for (void (^finish)(NSString *) in pending) finish(nil);
+}
+
 // Site camera/microphone permission request (a browser's, kind 5, or a site's, kind 3): fail-closed deny unless the
 // app opted into `media_ask`, the requesting frame's effective securityOrigin is a valid http(s) origin (a browser's)
 // or the site's own (its scheme's host `svc`, a site's), and pending asks are under the per-view cap. Every decisionHandler is guaranteed to be called once (via `view_tell 10`, navigation commit, process exit, or
@@ -1649,6 +1694,7 @@ static void refuse_download(MBNative *v, WKDownload *d) {
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv {
   if (self.kind == 3 && !self.closed) [self denyPendingMediaNotify:YES];
   if (self.kind != 5 || self.closed) return;
+  [self dismissDialogs:YES];
   [self denyPendingMediaNotify:YES];
   self.pageIcon = @"";
   self.iconGen++;
@@ -1689,6 +1735,7 @@ static NSString *const kBrowserIconJS =
   if (self.kind == 5 && !self.closed) {
     self.pageIcon = @"";
     self.iconGen++;
+    [self dismissDialogs:YES];
     [self denyPendingMediaNotify:YES];
   } else if (self.kind == 3 && !self.closed) {
     [self denyPendingMediaNotify:YES];
@@ -3255,7 +3302,7 @@ static BOOL browser_ua_app_ok(NSString *s) {
 
 // What a browser asks beyond its partition and zones (browser_settings.h's mb_browser_opts, read as it reads them).
 typedef struct {
-  BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, hasBg, bridge;
+  BOOL persistent, openTab, hover, download, downloadAsk, mediaAsk, dialogAsk, hasBg, bridge;
   uint32_t bg;
   char userAgentApp[257];
 } MBBrowserOpts;
@@ -3282,7 +3329,8 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   // (`persistent`, `open_tab`, `hover`, `download`, `media_ask` true or false; `bg` a whole number from 0 to
   // 0xFFFFFFFF, no fraction nor exponent: anything else refuses the view, as browser_settings.h has it)
   id keep = o[@"persistent"], tab = o[@"open_tab"], hover = o[@"hover"], dl = o[@"download"], ma = o[@"media_ask"], bg = o[@"bg"], ua = o[@"user_agent_app"];
-  if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover) || !browser_flag_ok(dl) || !browser_flag_ok(o[@"download_ask"]) || !browser_flag_ok(ma)) return nil;
+  if (!browser_flag_ok(keep) || !browser_flag_ok(tab) || !browser_flag_ok(hover) || !browser_flag_ok(dl) || !browser_flag_ok(o[@"download_ask"]) || !browser_flag_ok(ma) ||
+      !browser_flag_ok(o[@"dialog_ask"])) return nil;
   // (`bridge` true or false; `preload_b64` a string browser_bridge.h decodes: standard padded base64 of at most 256 KiB
   // of UTF-8 with no NUL in it, an empty one none)
   id br = o[@"bridge"], pb = o[@"preload_b64"];
@@ -3323,6 +3371,7 @@ static NSString *browser_arg(NSString *arg, NSString **partition, NSArray<NSStri
   opts->hover = [hover boolValue];
   opts->download = [dl boolValue];
   opts->downloadAsk = [o[@"download_ask"] boolValue];
+  opts->dialogAsk = [o[@"dialog_ask"] boolValue];
   opts->mediaAsk = [ma boolValue];
   opts->bridge = [br boolValue];
   *preload = pre;
@@ -3444,6 +3493,7 @@ static MBNative *open_browser(int32_t vid, NSString *arg) {
 #if TARGET_OS_OSX
   if (opts.downloadAsk) v.downloads = [NSMutableDictionary new];
 #endif
+  v.dialogAsk = opts.dialogAsk;
   v.mediaAsk = opts.mediaAsk;
   v.mediaAsks = [NSMutableDictionary new];
   WKWebView *wv = [[WKWebView alloc] initWithFrame:CGRectZero configuration:c];
@@ -4025,6 +4075,7 @@ void mb_host_view_close(int32_t vid) {
       [v.web setAllMediaPlaybackSuspended:YES completionHandler:nil];
     }
     set_page_muted(v.web, YES);
+    [v dismissDialogs:NO];
     eval_page_audio(v, @"close");
     [v.web stopLoading];
     if (v.browserWatched) {
@@ -4483,6 +4534,17 @@ void mb_host_view_tell(int32_t vid, int32_t what, moonbit_string_t text) {
           completionHandler:^(WKFindResult *r) {
             (void)r;
           }];
+    }
+    return;
+  }
+  if (what == 12) {
+    int ask, accept;
+    char *value;
+    if (v.kind == 5 && !v.closed && mb_browser_dialog_answer_parse(t.UTF8String, &ask, &accept, &value)) {
+      void (^finish)(NSString *) = v.dialogs[@(ask)];
+      [v.dialogs removeObjectForKey:@(ask)];
+      if (finish) finish(accept ? @(value) : nil);
+      free(value);
     }
     return;
   }

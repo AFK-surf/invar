@@ -1772,6 +1772,7 @@ static void run_native_view_backing(void) {
 @implementation MBFakeOrigin
 @end
 @interface MBFakeFrame : NSObject
+@property(nonatomic, strong) NSURLRequest *request;
 @property(nonatomic, strong) MBFakeOrigin *securityOrigin;
 @property(nonatomic) BOOL mainFrame;
 @end
@@ -1897,6 +1898,42 @@ static void site_media_request(MBNative *v, NSString *protocol, NSString *host, 
                              decisionHandler:^(WKPermissionDecision d) {
                                *out = d == WKPermissionDecisionGrant ? 1 : 0;
                              }];
+}
+
+static void run_browser_dialogs(void) {
+  CHECK(!mb_host_view_open(5, u16(@"https://example.invalid/\n{\"dialog_ask\":1}")));
+  int vid = mb_host_view_open(5, u16(@"https://example.invalid/\n{\"dialog_ask\":true}"));
+  MBNative *v = views[@(vid)];
+  MBFakeFrame *f = [MBFakeFrame new];
+  f.mainFrame = YES;
+  f.request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.invalid/"]];
+  WKFrameInfo *frame = (WKFrameInfo *)f;
+  __block int calls = 0;
+  NSString *answer = @"{\"ask\":1,\"accept\":true,\"text\":\"雪:\\\"\\n🚀\"}";
+  [v webView:v.web runJavaScriptTextInputPanelWithPrompt:@"name" defaultText:@"default"
+      initiatedByFrame:frame completionHandler:^(NSString *text) {
+        calls++;
+        CHECK([text isEqual:@"雪:\"\n🚀"]);
+        mb_host_view_tell(vid, 12, u16(answer));
+      }];
+  NSDictionary *ask = last_said(v);
+  CHECK([ask[@"dialog_ask"] intValue] == 1 && [ask[@"main_frame"] boolValue] && [ask[@"default"] isEqual:@"default"]);
+  mb_host_view_tell(vid, 12, u16(answer));
+  CHECK(calls == 1 && !v.dialogs.count);
+  [v webView:v.web runJavaScriptConfirmPanelWithMessage:@"continue?" initiatedByFrame:frame completionHandler:^(BOOL ok) {
+    CHECK(!ok);
+    calls++;
+    [v webView:v.web runJavaScriptAlertPanelWithMessage:@"new" initiatedByFrame:frame completionHandler:^{ calls++; }];
+  }];
+  [v webView:v.web didCommitNavigation:nil];
+  CHECK(calls == 2 && v.dialogs.count == 1 && [last_said(v)[@"dialog_ask"] intValue] == 3);
+  [v webViewWebContentProcessDidTerminate:v.web];
+  CHECK(calls == 3 && !v.dialogs.count && [last_said(v)[@"dialog_gone"] isEqual:@0]);
+  for (int i = 0; i < 65; ++i)
+    [v webView:v.web runJavaScriptAlertPanelWithMessage:@"alert" initiatedByFrame:frame completionHandler:^{ calls++; }];
+  CHECK(calls == 4 && v.dialogs.count == 64);
+  mb_host_view_close(vid);
+  CHECK(calls == 68 && !v.dialogs.count);
 }
 
 // A site's media capture requests: its own origin alone (its scheme's host `svc`), told as `site://svc`, only where
@@ -2243,6 +2280,7 @@ int main(void) {
     run_browser_bridge();
     run_browser_set_cookies();
     run_native_view_backing();
+    run_browser_dialogs();
     run_site_media_and_input();
     run_page_site_leave();
     run_keep_save_path();

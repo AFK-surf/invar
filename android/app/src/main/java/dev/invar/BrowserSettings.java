@@ -20,7 +20,7 @@ final class BrowserSettings {
     /** Its partition kept on the device (a named one's alone), new windows told to the app, its downloads told. */
     final boolean persistent, openTab, hover, download;
     /** Whether a site's camera or microphone requests are asked of the app (`media_ask`) instead of denied. */
-    final boolean mediaAsk;
+    final boolean mediaAsk, dialogAsk;
     /** Whether a background was given, and it (0xRRGGBBAA). */
     final boolean hasBg;
     final long bg;
@@ -34,7 +34,7 @@ final class BrowserSettings {
     static final int PRELOAD_MAX = 256 * 1024;
 
     private BrowserSettings(String partition, String[] zones, boolean persistent, boolean openTab, boolean hover,
-            boolean download, boolean mediaAsk, boolean hasBg, long bg, String userAgentApp, boolean bridge,
+            boolean download, boolean mediaAsk, boolean dialogAsk, boolean hasBg, long bg, String userAgentApp, boolean bridge,
             String preload) {
         this.partition = partition;
         this.zones = zones;
@@ -43,6 +43,7 @@ final class BrowserSettings {
         this.hover = hover;
         this.download = download;
         this.mediaAsk = mediaAsk;
+        this.dialogAsk = dialogAsk;
         this.hasBg = hasBg;
         this.bg = bg;
         this.userAgentApp = userAgentApp;
@@ -166,6 +167,39 @@ final class BrowserSettings {
         return s < 0 ? -1 : (s & 1);
     }
 
+    static final class DialogAnswer {
+        final int ask;
+        final boolean accept;
+        final String text;
+
+        DialogAnswer(int ask, boolean accept, String text) {
+            this.ask = ask;
+            this.accept = accept;
+            this.text = text;
+        }
+    }
+
+    static DialogAnswer parseDialogAnswer(String json) {
+        if (json == null || json.length() > 131072) return null;
+        for (int i = 0; i < json.length(); i++) if (json.charAt(i) < 32) return null;
+        Reader r = new Reader(json);
+        try {
+            Object v = r.value(0);
+            r.ws();
+            if (r.duplicate || r.at != json.length() || !(v instanceof java.util.Map)) return null;
+            java.util.Map<?, ?> o = (java.util.Map<?, ?>) v;
+            long id = colour(o.get("ask"));
+            if (o.size() != 3 || id < 1 || id > Integer.MAX_VALUE || !(o.get("accept") instanceof Boolean)
+                    || !(o.get("text") instanceof String)) return null;
+            String text = (String) o.get("text");
+            if (text.indexOf(0) >= 0 || !java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(text)
+                    || text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 65536) return null;
+            return new DialogAnswer((int) id, (Boolean) o.get("accept"), text);
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
     /** `json` read: its settings (empty zones left out), or null where it is refused. */
     static BrowserSettings parse(String json) {
         if (json == null || hasControl(json)) return null;
@@ -183,7 +217,7 @@ final class BrowserSettings {
         Object p = o.get("partition"), zl = o.get("leave_zones");
         if (o.containsKey("partition") && !(p instanceof String)) return null;
         if (o.containsKey("leave_zones") && !(zl instanceof java.util.List)) return null;
-        for (String f : new String[] {"persistent", "open_tab", "hover", "download", "media_ask", "bridge"})
+        for (String f : new String[] {"persistent", "open_tab", "hover", "download", "media_ask", "dialog_ask", "bridge"})
             if (o.containsKey(f) && !(o.get(f) instanceof Boolean)) return null;
         long bg = 0;
         boolean hasBg = o.containsKey("bg");
@@ -215,7 +249,8 @@ final class BrowserSettings {
         boolean persistent = Boolean.TRUE.equals(o.get("persistent")) && !partition.isEmpty();
         return new BrowserSettings(partition, zones.toArray(new String[0]), persistent,
                 Boolean.TRUE.equals(o.get("open_tab")), Boolean.TRUE.equals(o.get("hover")),
-                Boolean.TRUE.equals(o.get("download")), Boolean.TRUE.equals(o.get("media_ask")), hasBg, bg,
+                Boolean.TRUE.equals(o.get("download")), Boolean.TRUE.equals(o.get("media_ask")),
+                Boolean.TRUE.equals(o.get("dialog_ask")), hasBg, bg,
                 userAgentApp, Boolean.TRUE.equals(o.get("bridge")), preload);
     }
 
@@ -271,6 +306,7 @@ final class BrowserSettings {
     private static final class Reader {
         final String s;
         int at;
+        boolean duplicate;
         static final Object NULL = new Object();
 
         Reader(String s) {
@@ -320,6 +356,7 @@ final class BrowserSettings {
                     if (next() != ':') throw bad();
                     Object v = value(depth + 1);
                     if (!m.containsKey(k)) m.put(k, v);
+                    else duplicate = true;
                     ws();
                     char e = next();
                     if (e == '}') return m;

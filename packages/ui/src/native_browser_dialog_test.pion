@@ -1,0 +1,87 @@
+test "browser dialogs: delegate, answer once, withdraw and close" {
+  let seen : Array[(Int, String, String, String, String, Bool)] = []
+  let gone : Array[Int] = []
+  let url = "https://example.invalid/"
+  let (t, vs) = open_browsers([url], fn(u) {
+    NativeView::browser(
+      u,
+      dialog_ask=fn(a, k, link, msg, initial, main) { seen.push((a, k, link, msg, initial, main)) },
+      dialog_gone=fn(a) { gone.push(a) },
+    )
+  })
+  let v = vs[0]
+  let id = v.id()
+  let msg = "雪:\"\n🚀"
+  debug_assert(t.browser_tells_dialog(id), "enabled")
+  let a = t.browser_asks_dialog(id, "alert", url, "hello")
+  let b = t.browser_asks_dialog(id, "confirm", url, "continue?")
+  let c = t.browser_asks_dialog(id, "prompt", "", msg, default_text=msg, main_frame=false)
+  t.browser_says(id, "{\"dialog_ask\":3,\"kind\":\"alert\",\"url\":\"\",\"message\":\"duplicate\",\"main_frame\":false}")
+  t.frame()
+  debug_assert(seen.length() == 3 && seen[2] == (3, "prompt", "", msg, msg, false), "prompt round trip")
+  debug_assert(t.browser_dialog_pending(id) == [1, 2, 3], "all pending")
+  v.dialog_answer(a, true)
+  v.dialog_answer(a, false)
+  v.dialog_answer(999, true)
+  v.dialog_answer(b, false)
+  v.dialog_answer(c, true, text=msg)
+  debug_assert(t.browser_dialog_answers(id) == [(1, true, ""), (2, false, ""), (3, true, msg)], "once")
+  for _ in 0..<3 { t.browser_asks_dialog(id, "confirm", url, "hold") }
+  t.frame()
+  t.browser_dialog_gone(id, ask=4)
+  v.reload()
+  t.frame()
+  v.dialog_answer(4, true)
+  debug_assert(gone == [4, 5, 6] && t.browser_dialog_answers(id).length() == 6, "withdrawn")
+  for _ in 0..<64 { t.browser_asks_dialog(id, "alert", url, "hold") }
+  debug_assert(t.browser_asks_dialog(id, "alert", url, "overflow") == 0, "limit")
+  t.frame()
+  v.close()
+  debug_assert(t.views().contains("browser \{id} dialog 7 dismissed closed"), "close cleanup")
+  t.dispose()
+}
+
+test "browser dialogs: missing handler and invalid events dismiss" {
+  let (t, vs) = open_browsers(["https://example.invalid/"], fn(u) { NativeView::browser(u) })
+  let id = vs[0].id()
+  debug_assert(!t.browser_tells_dialog(id), "off by default")
+  t.browser_says(id, "{\"dialog_ask\":1,\"kind\":\"alert\",\"url\":\"\",\"message\":\"hello\",\"main_frame\":false}")
+  t.browser_says(id, "{\"dialog_ask\":2,\"kind\":\"unknown\"}")
+  t.frame()
+  debug_assert(t.browser_dialog_answers(id) == [(1, false, ""), (2, false, "")], "dismissed")
+  t.dispose()
+}
+
+test "browser dialogs: reject malformed asks and answer inside the callback" {
+  let refs : Array[NativeView] = []
+  let (t, vs) = open_browsers(["https://example.invalid/"], fn(u) {
+    NativeView::browser(u, dialog_ask=fn(a, _, _, _, _, _) { refs[0].dialog_answer(a, true) })
+  })
+  refs.push(vs[0])
+  let id = vs[0].id()
+  t.browser_says(id, "{\"dialog_ask\":9,\"kind\":\"prompt\",\"url\":\"\",\"message\":\"m\",\"main_frame\":false}")
+  t.browser_says(id, "{\"dialog_ask\":10,\"kind\":\"confirm\",\"url\":\"\",\"message\":42,\"main_frame\":true}")
+  t.browser_asks_dialog(id, "prompt", "", "message")
+  t.frame()
+  debug_assert(t.browser_dialog_answers(id) == [(9, false, ""), (10, false, ""), (1, true, "")], "immediate answers")
+  debug_assert(t.browser_dialog_pending(id).is_empty(), "released")
+  t.dispose()
+}
+
+test "browser dialogs: lone surrogates dismiss and an emoji survives" {
+  let (t, vs) = open_browsers(["https://example.invalid/"], fn(u) {
+    NativeView::browser(u, dialog_ask=fn(_, _, _, _, _, _) { () })
+  })
+  let v = vs[0]
+  let id = v.id()
+  for _ in 0..<4 { t.browser_asks_dialog(id, "prompt", "", "reply") }
+  t.frame()
+  // Encodings of lone D800 and DFFF, then a valid D83D DE80 pair.
+  v.dialog_answer(1, true, text="\xED\xA0\x80")
+  v.dialog_answer(2, true, text="\xED\xBF\xBF")
+  v.dialog_answer(3, true, text="🚀")
+  v.dialog_answer(4, true, text="a\x00b")
+  debug_assert(t.browser_dialog_answers(id) == [(1, false, ""), (2, false, ""), (3, true, "🚀"), (4, false, "")], "safe replies")
+  debug_assert(t.browser_dialog_pending(id).is_empty(), "no stranded prompts")
+  t.dispose()
+}
