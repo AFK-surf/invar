@@ -7031,8 +7031,9 @@ static int under_floor_off;
 // (1: the surface's pass draws every instance, those under its floor too, the floor itself drawn, the frame cleared to
 // its ground: main_floor_of not used, as before it was: gles_render_test's)
 static int main_floor_off;
-// (gles_render_test's: passes begun at a floor, instances left undrawn under one, floors folded into the clear)
-static long main_floor_passes, main_floor_skipped, main_floor_folds;
+// (gles_render_test's: passes begun at a floor, floors folded into the clear)
+static long main_floor_passes, main_floor_folds;
+static uint32_t main_floor_skipped, clear_skipped;
 
 // Whether instance b, under a floor (main_floor_of), can be left undrawn with nothing but its pixels left out, all of
 // them the floor's: no glass (its capture, slot, adaptive states and lookahead are the frame's state, kept for frames
@@ -10806,6 +10807,9 @@ typedef struct {
   // (the misses by reason, MB_SP_PRECOND..MB_SP_UNION_AREA; [MB_SP_HIT] stays 0)
   uint32_t miss_by_reason[11];
   uint32_t pre_bits[17]; // One miss may fail several preconditions.
+  // Instances omitted per surface pass: the clear-coloured prefix, then any further instances
+  // hidden by the floor (including the floor itself where folded into the clear).
+  uint32_t red_start, main_floor_skipped;
   uint32_t cur_area_shift, cur_area_non_shift;
   uint32_t cur_area_buckets[4]; // Misses up to 45%, 70%, 90%, then the rest. Bucket 0 is (25%, 45%] by default.
 } MBGlSurfacePartDiag;
@@ -11267,7 +11271,11 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
     shift_has = 0;
   }
   if (direct) whole = 0;
+  // Only the passes for this present. Layers and readbacks also call draw_into_rects.
+  uint32_t floor_before = main_floor_skipped, clear_before = clear_skipped;
   gl_present_drawn(r, g, b, (const int (*)[4])direct_parts, direct, set_damage);
+  sp_diag.main_floor_skipped += main_floor_skipped - floor_before;
+  sp_diag.red_start += clear_skipped - clear_before;
   gs_frame_end();
   damage_pins.mask = 0;
   donor_plan_ready = 0;
@@ -12198,13 +12206,14 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     } BlurLayer;
     BlurLayer bstack[MB_BLUR_LAYERS];
     int bdepth = 0, bover = 0;
+    clear_skipped += (uint32_t)red_start;
     int32_t start = red_start;
     if (floor_i >= 0) {
       int32_t fs = floor_fold ? floor_i + 1 : floor_i;
       main_floor_passes++;
       main_floor_folds += floor_fold;
       if (fs > start) {
-        main_floor_skipped += fs - start;
+        main_floor_skipped += (uint32_t)(fs - start);
         start = fs;
       }
     }

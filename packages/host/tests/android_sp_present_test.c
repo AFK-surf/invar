@@ -91,7 +91,7 @@ int main(void) {
   {
     MBSpPresent pres = {0};
     MBSpLog lg = {0};
-    double lo[6];
+    double lo[8];
     const int64_t s = 1000000000LL;
 #define NOTE(h, m, r, sb, a, sh, hs, ha, hsh)                     \
   do {                                                          \
@@ -99,36 +99,40 @@ int main(void) {
     mb_sp_present_note(&lg.span, h, m, r, sb, a, sh, hs, ha, hsh, NULL); \
   } while (0)
     NOTE(0, 1, 1, 0x18u, -1, 0, 0u, 0, 0);
-    assert(mb_sp_log_due(&lg, 10 * s, lo) == 1);
+    assert(mb_sp_log_due(&lg, 10 * s, 2, 1, lo) == 1);
+    assert(lo[6] == 2 && lo[7] == 1);
     assert(lo[0] == 0.0 && lo[1] == 1.0 && lo[2] == 1.0 && lo[3] == 24.0 && lo[4] == -1.0 && lo[5] == 0.0);
     // (a hit 1 s later, the first: said at once, the hit's own, not the miss's)
     NOTE(1, 1, 1, 0x18u, -1, 0, 2u, 1, 1);
-    assert(mb_sp_log_due(&lg, 11 * s, lo) == 1);
+    assert(mb_sp_log_due(&lg, 11 * s, 2, 3, lo) == 1);
+    assert(lo[6] == 0 && lo[7] == 2);
     assert(lo[0] == 1.0 && lo[1] == 0.0 && lo[2] == 0.0 && lo[3] == 2.0 && lo[4] == 1.0 && lo[5] == 1.0);
     // (hits before 5 s: kept, not said)
     NOTE(3, 1, 1, 0x18u, -1, 0, 3u, 1, 3);
-    assert(mb_sp_log_due(&lg, 14 * s, lo) == 0);
+    assert(mb_sp_log_due(&lg, 14 * s, 4, 4, lo) == 0);
     // (5 s on: the span's hits alone, reason 0, never the old miss)
     NOTE(4, 1, 1, 0x18u, -1, 0, 4u, 2, 4);
-    assert(mb_sp_log_due(&lg, 16 * s, lo) == 1);
+    assert(mb_sp_log_due(&lg, 16 * s, 7, 5, lo) == 1);
+    assert(lo[6] == 5 && lo[7] == 2);
     assert(lo[0] == 3.0 && lo[1] == 0.0 && lo[2] == 0.0 && lo[3] == 4.0 && lo[4] == 2.0 && lo[5] == 4.0);
     // (present_sample's span its own: everything since it was last taken, the miss kept over the hits after it)
     assert(mb_sp_present_take(&pres, out) == 1);
     assert(out[0] == 4.0 && out[1] == 1.0 && out[2] == 1.0 && out[3] == 24.0);
     // (nothing new: nothing due)
     NOTE(4, 1, 1, 0x18u, -1, 0, 4u, 2, 4);
-    assert(mb_sp_log_due(&lg, 16 * s + 1, lo) == 0);
+    assert(mb_sp_log_due(&lg, 16 * s + 1, 7, 5, lo) == 0);
     // (a miss 1 s after the last said: kept, not yet due; then sp_diag reset: the log lets it go, nothing left to say;
     // present_sample's span still says it, taken as before)
     NOTE(4, 2, 1, 0x18u, -1, 0, 4u, 2, 4);
-    assert(mb_sp_log_due(&lg, 17 * s, lo) == 0);
+    assert(mb_sp_log_due(&lg, 17 * s, 9, 7, lo) == 0);
     mb_sp_present_reset_seen(&pres);
     mb_sp_log_reset(&lg);
-    assert(mb_sp_log_due(&lg, 17 * s + 1, lo) == 0);
+    assert(mb_sp_log_due(&lg, 17 * s + 1, 0, 0, lo) == 0);
     assert(mb_sp_present_take(&pres, out) == 1 && out[1] == 1.0);
     // (then 1 hit: said at once as 1 hit alone, not 2^32 - 3, nor the miss from before the reset)
     NOTE(1, 0, 0, 0u, 0, 0, 5u, 1, 1);
-    assert(mb_sp_log_due(&lg, 17 * s + 2, lo) == 1);
+    assert(mb_sp_log_due(&lg, 17 * s + 2, 1, 2, lo) == 1);
+    assert(lo[6] == 1 && lo[7] == 2);
     assert(lo[0] == 1.0 && lo[1] == 0.0 && lo[2] == 0.0 && lo[3] == 5.0 && lo[4] == 1.0 && lo[5] == 1.0);
     assert(mb_sp_present_take(&pres, out) == 1);
     assert(out[0] == 1.0 && out[1] == 0.0 && out[2] == 0.0 && out[3] == 5.0);
@@ -212,12 +216,12 @@ int main(void) {
   {
     MBSpPresent pres = {0};
     MBSpLog lg = {0};
-    double lo[6], o6[6], rs[10];
+    double lo[8], o6[6], rs[10];
     uint32_t mbr[11] = {0};
     mbr[2] = 1;
     mb_sp_present_note(&pres, 0, 1, 2, 0u, -1, 0, 0u, 0, 0, mbr);
     mb_sp_present_note(&lg.span, 0, 1, 2, 0u, -1, 0, 0u, 0, 0, mbr);
-    assert(mb_sp_log_due(&lg, 1, lo) == 1);
+    assert(mb_sp_log_due(&lg, 1, 0, 0, lo) == 1);
     for (int i = 0; i < 10; i++) assert(lg.span.acc_by_reason[i] == 0.0);
     mbr[2] = 2;
     mb_sp_present_note(&pres, 0, 2, 2, 0u, -1, 0, 0u, 0, 0, mbr);
