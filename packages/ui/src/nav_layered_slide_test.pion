@@ -188,3 +188,81 @@ test "layered slides expose a nested list and restore the parked page" {
   }
   set_reduced_motion(None)
 }
+
+test "layered slide moves the viewport clip of a row whether it is grouped or loose" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(page) {
+      ids.push(page.id())
+      page.fill().slides(fn(now) { now }, fn() { -1.0 })
+      page.box(fn(row) { ids.push(row.id()) })
+    })
+  }, w=390.0, h=844.0, platform=2, scale=2.0)
+  t.set_groups(true)
+  t.draw()
+  let c = t.ctx()
+  let page = ids[0]
+  let row = ids[1]
+  // The incoming page has a moving group, but no exposed-strip clip.
+  nav_clips.put(page, fn(_, _, _) { None })
+  let begin = fn(at : Double) {
+    c.ninst = 0
+    c.clock = at
+    list_heads.clear()
+    ride_spans.clear()
+    push_clip(0.0, 0.0, 1.0e9, 1.0e9)
+    c.list_ride_begin_at(page, page.at, 1, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, at, 0.0, 0.0, 0.0, 0, 0)
+    if list_riding.v is Some(l) {
+      l.cycle_marks = true
+    }
+    push_clip(0.0, 0.0, 390.0, 844.0)
+  }
+  let card = fn() {
+    ride_head_blank.blit_to(c.inst, len=inst_size)
+    c.inst[0] = 12.0f
+    c.inst[1] = 58.0f
+    c.inst[2] = 366.0f
+    c.inst[3] = 367.0f
+    c.inst[18] = 390.0f
+    c.inst[19] = 844.0f
+    c.ninst = 1
+  }
+  let end = fn() {
+    pop_clip()
+    pop_clip()
+    c.list_ride_end()
+    pop_clip()
+  }
+
+  // A row with an independent look can be loose in the paint we are moving.
+  begin(12.0)
+  card()
+  end()
+  c.clock = 50.5
+  list_looks(c)
+  let x = c.inst[0]
+  let left = c.inst[16]
+  let right = c.inst[18]
+  debug_assert(x == 62.5f && left == 50.5f && right == 440.5f, "the viewport moves with the page")
+
+  // When a whole paint can cache the row, it must show the same clip. Check
+  // both creation of the row's group and reuse of an already cached row.
+  for reuse in [false, true] {
+    begin(50.5)
+    if reuse {
+      guard ride_kept.get(row) is Some(k) else { panic() }
+      c.ride_again(k, 0.0, 0.0)
+    } else {
+      c.ride_begin_at(row, 366.0, 367.0, 1, 12.0, 58.0, 1.0, 12.0, 58.0, 0, 0)
+      card()
+      c.ride_end()
+    }
+    end()
+    list_looks(c)
+    c.flat_from(0)
+    debug_assert(c.inst[0] == x, "the same row position")
+    debug_assert(c.inst[16] == left, "slot 16: looks alone \{left}, built whole \{c.inst[16]}")
+    debug_assert(c.inst[18] == right, "slot 18: looks alone \{right}, built whole \{c.inst[18]}")
+  }
+  t.dispose()
+}

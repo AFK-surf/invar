@@ -1747,7 +1747,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     ridings.is_empty() &&
     r.spots.is_empty() &&
     (match list_riding.v {
-      Some(l) => !l.spoiled
+      Some(l) => !l.spoiled && list_row_header_fits(l, e)
       Option::None => false
     }) {
       self.ride_head(group, 0, n, r.k0, 0.0, 0.0, 0.0)
@@ -2069,6 +2069,13 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
 // kept across runs: emptied as each row is drawn again
 // moved to 00_init_order.pion: ride_caps
 
+///| A row group's move mask holds the row's inherited clip fixed while the row
+///| scrolls. A sliding page must move any horizontal clip it owns inside its
+///| group. Emit those rows as instances so the page can assign its own mask.
+fn list_row_header_fits(l : ListRiding, clip : FixedArray[Double]) -> Bool {
+  (clip[0] == l.clip[0] && clip[2] == l.clip[2]) || !nav_clips.contains_at(l.id.at, l.id.gen)
+}
+
 ///|
 /// Row kept `k`'s instances `i0` until `i1` put after the frame's, moved by (dx, dy), their shapes' pieces where they
 /// are among the frame's now (`seg_by` on): where the host keeps its group, a header in their place (Ctx::ride_head),
@@ -2080,7 +2087,11 @@ fn Ctx::ride_copy(self : Ctx, k : RideKept, i0 : Int, i1 : Int, dx : Double, dy 
     self.grow()
   }
   let at = self.ninst
-  if k.group() >= 0 && dr.mode == 0 && !shooting.v && ridings.is_empty() {
+  if k.group() >= 0 && dr.mode == 0 && !shooting.v && ridings.is_empty() &&
+  (match list_riding.v {
+    Some(l) => list_row_header_fits(l, k.clip)
+    None => true
+  }) {
     self.ride_head(k.group(), i0, n, at, dx, dy, seg_by)
   } else if k.heads() {
     ride_put_out(k, self.inst, at, dx, dy, seg_by, 0.0, 0.0, 0.0, 0.0) |> ignore
