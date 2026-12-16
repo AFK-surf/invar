@@ -2731,6 +2731,65 @@ public final class FramePacerTest {
         check("expiry does not request a frame while paused", v.requests == 8, "");
     }
 
+    static void adpfResumeCase() {
+        FramePacer.AdpfState st = new FramePacer.AdpfState();
+        List<String> sessions = new ArrayList<>();
+        ArrayDeque<Runnable> logic = new ArrayDeque<>();
+        Runnable ready = () -> logic.add(() -> {
+            int[] tids = st.changedThreads(false, 11, true);
+            if (tids != null) sessions.add(java.util.Arrays.toString(tids));
+        });
+        if (st.surfaceReady(22, false)) ready.run();
+        logic.remove().run();
+        // Surface destroyed, pause closes the session, resume precedes the preserved surface.
+        st.reset();
+        st.beginResumeBoost();
+        sessions.add(java.util.Arrays.toString(st.changedThreads(false, 11, false)));
+        if (st.surfaceReady(22, false)) ready.run();
+        logic.remove().run();
+        if (st.surfaceReady(22, true)) ready.run(); // resize only
+        boolean quiet = logic.isEmpty();
+        if (st.surfaceReady(33, true)) ready.run();
+        logic.remove().run();
+        check("ADPF rejoins GL on preserved surface and replaces a changed GL thread without touch",
+                quiet && sessions.equals(List.of("[11, 22]", "[11]", "[11, 22]", "[11, 33]")),
+                sessions.toString());
+        st.reset();
+        List<String> one = new ArrayList<>();
+        Runnable direct = () -> one.add(java.util.Arrays.toString(st.changedThreads(true, 0, true)));
+        if (st.surfaceReady(44, false)) direct.run();
+        if (st.surfaceReady(55, true)) direct.run();
+        check("ONE tracks only the current GL thread", one.equals(List.of("[44]", "[55]")), one.toString());
+
+        List<Long> targets = new ArrayList<>();
+        List<Long> actuals = new ArrayList<>();
+        FramePacer.AdpfSession session = new FramePacer.AdpfSession() {
+            public void updateTargetWorkDuration(long ns) { targets.add(ns); }
+            public void reportActualWorkDuration(long ns) { actuals.add(ns); }
+        };
+        for (long period : new long[] {50_000_000L, 16_666_667L, 8_333_333L}) {
+            st.reset();
+            targets.clear();
+            actuals.clear();
+            st.beginResumeBoost();
+            long normal = period * 7 / 10;
+            long first = period == 50_000_000L ? 5_833_333L : normal;
+            long hint = first + first / 4;
+            long target = st.targetNanos(period, 120f, true, false, 0f);
+            boolean created = st.onSessionCreated(target, session);
+            st.wake(period, 120f, true, false, 0f, created, session);
+            st.onSessionCreated(target, session); // GL joins before the first real frame
+            st.wake(period, 120f, true, false, 0f, false, session);
+            st.frameWorked(2_000_000L, 3_000_000L, 100_000_000L, period, 120f, true, false, 0f, session);
+            st.wake(period, 120f, true, false, 0f, false, session);
+            check("Resume hint once per session, measured work and normal target after first frame " + period,
+                    target == first && st.hintTarget == normal && !st.boostActive
+                    && targets.equals(first == normal ? List.of() : List.of(normal))
+                    && actuals.equals(List.of(hint, hint, first, 3_000_000L, normal)),
+                    "targets=" + targets + " actuals=" + actuals);
+        }
+    }
+
     static void asyncAdpfSessionCase() {
         final ArrayDeque<Runnable> queue = new ArrayDeque<>();
         final java.util.concurrent.Executor exec = queue::add;
@@ -2845,6 +2904,7 @@ public final class FramePacerTest {
 
     public static void main(String[] args) throws IOException {
         solidGlassWake();
+        adpfResumeCase();
         asyncAdpfSessionCase();
         motionCase("a motion of 1 ms CPU and 1 ms GPU a frame shows a new frame at every refresh", 1, 1, true);
         motionCase("a motion of 0.5 ms CPU and 7 ms GPU a frame (the GPU under a refresh) shows a new frame at every refresh", 0.5, 7, true);

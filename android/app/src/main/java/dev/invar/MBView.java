@@ -238,11 +238,11 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             paused = false;
         }
         glWorked.set(0L);
-        if (!ONE && logic != null) {
-            logic.post(this::wakeHints);
-        } else {
-            queueEvent(this::wakeHints);
-        }
+        postToApp(() -> {
+            if (paused) return;
+            adpf.beginResumeBoost();
+            wakeHints();
+        });
         if (!ONE && !imageUploads.isEmpty()) {
             requestUploadDrain();
         }
@@ -487,7 +487,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         NativeViews.textureMostReset();
         NativeViews.textureMostRead();
         mine = ++setUp;
-        glAlive = true;
+        refreshDrawingThreads(false);
         swapPending = false;
         presentReset();
         mail.takeDropped();
@@ -548,7 +548,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // a surface again, its context kept from before it went (setPreserveEGLContextOnPause: onSurfaceCreated is not
         // told again as the app comes back from the background), so the GL thread draws again from here
         boolean wasAlive = glAlive;
-        glAlive = true;
+        refreshDrawingThreads(wasAlive);
         if (!wasAlive || trimPending) {
             trimPending = false;
             Native.trim();
@@ -1402,14 +1402,18 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         } catch (RuntimeException e) {
             Host.log("drawing thread: priority: " + e);
         }
-        int tid = android.os.Process.myTid();
-        lastGlTid = tid;
-        if (ONE) {
-            hintsFor(new int[] {tid}, adpfTargetNow());
-            return;
-        }
-        // (the app's thread's id first: its post ahead of this one)
-        logic.post(() -> hintsFor(new int[] {logicTid, tid}, adpfTargetNow()));
+    }
+
+    private void refreshDrawingThreads(boolean wasAlive) {
+        boolean refresh = adpf.surfaceReady(android.os.Process.myTid(), wasAlive);
+        glAlive = true; // Publish the new tid before the logic thread observes a live surface.
+        if (!refresh) return;
+        if (ONE) refreshHints();
+        else postToApp(this::refreshHints);
+    }
+
+    private void refreshHints() {
+        if (!paused && glAlive) hintsFor(adpfTargetNow());
     }
 
     /** Adapter loaded only on API 31+ to keep PerformanceHintManager.Session out of API 30 verification. */
@@ -1464,19 +1468,12 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             asyncHints = null;
         }
         hintSession = null;
-        hintTids = null;
         adpf.reset();
     }
 
     private void wakeHints() {
-        long target = adpfTargetNow();
-        boolean created = false;
-        if (ONE) {
-            if (lastGlTid > 0) created = hintsFor(new int[] {lastGlTid}, target);
-        } else if (logicTid > 0) {
-            int gl = lastGlTid;
-            created = hintsFor(gl > 0 && glAlive ? new int[] {logicTid, gl} : new int[] {logicTid}, target);
-        }
+        if (paused) return;
+        boolean created = hintsFor(adpfTargetNow());
         adpf.wake(pacer.framePeriod, pacer.topRate, pacer.isPacedActive(), pacer.touching, pacer.rateSaid(),
                 created, hintSession);
     }
@@ -1489,15 +1486,16 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         adpf.lastFrameWorkedNs = now;
     }
 
-    /** One session of the threads {@code tids} (a session per thread set: GLSurfaceView starts another GL thread as the view is shown again). */
-    private boolean hintsFor(int[] tids, long target) {
-        if (android.os.Build.VERSION.SDK_INT < 31 || java.util.Arrays.equals(tids, hintTids)) return false;
+    /** One session for the current drawing threads (a session per thread set: GLSurfaceView starts another GL thread as the view is shown again). */
+    private boolean hintsFor(long target) {
+        if (android.os.Build.VERSION.SDK_INT < 31) return false;
+        int[] tids = adpf.changedThreads(ONE, logicTid, glAlive);
+        if (tids == null) return false;
         if (asyncHints != null) {
             asyncHints.close();
             asyncHints = null;
         }
         hintSession = null;
-        hintTids = tids;
         android.os.PerformanceHintManager.Session raw = null;
         android.os.PerformanceHintManager pm = getContext().getSystemService(android.os.PerformanceHintManager.class);
         try {
@@ -1517,9 +1515,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** The system told what the drawing threads' work over a frame (null: Android before 12, or a phone without ADPF). */
     private FrameTelemetry.AsyncAdpfSession asyncHints;
     private FrameTelemetry.AdpfSession hintSession;
-    private int[] hintTids;
     private final FramePacer.AdpfState adpf = new FramePacer.AdpfState();
-    private volatile int lastGlTid;
     /** The display's frame, ms (FramePacer's framePeriod). */
     double framePeriodMs() {
         return pacer.framePeriod / 1e6;
