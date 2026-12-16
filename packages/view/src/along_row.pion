@@ -45,20 +45,26 @@ fn Tree::along_row_at(self : Tree, at : Int) -> Bool {
   guard p >= 0 else { return false }
   let ps = self.nodes[p].flex.style
   guard ps.direction() == flex::FlexDirection::Row && ps.wrap() == flex::FlexWrap::NoWrap else { return false }
-  // (the row's own item holding it: the slot holding it there, or it)
+  // (something else of the row beside it: in the slots between it and the row (an each's other rows, held in the same
+  // slot as it), or among the row's own items beside the one holding it; slots read through (Tree::takes_room))
   let mut item = at
-  while item >= 0 && self.nodes[item].parent() != p {
-    item = self.nodes[item].parent()
-  }
-  // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
-  let kid0_1 = self.kid0(p)
-  let kids_1 = self.nodes[p].kids_arr()
-  let kn_1 = if kid0_1 >= 0 { 1 } else { kids_1.length() }
-  for ki_1 in 0..<kn_1 {
-    let k = if kid0_1 >= 0 { kid0_1 } else { kids_1[ki_1] }
-    if k != item && self.takes_room(k) {
-      return true
+  while item >= 0 {
+    let par = self.nodes[item].parent()
+    guard par >= 0 else { return false }
+    // (what it holds read in place: its one in the tree's column, else its array; none made for this read)
+    let kid0 = self.kid0(par)
+    let kids = self.nodes[par].kids_arr()
+    let kn = if kid0 >= 0 { 1 } else { kids.length() }
+    for ki in 0..<kn {
+      let k = if kid0 >= 0 { kid0 } else { kids[ki] }
+      if k != item && self.takes_room(k) {
+        return true
+      }
     }
+    if par == p {
+      return false
+    }
+    item = par
   }
   false
 }
