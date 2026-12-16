@@ -230,27 +230,36 @@ fn each_kept_parks[K : collections::Hash + Eq + collections::MapKey](slot : View
 fn each_kept_settle[K : collections::Hash + Eq + collections::MapKey](slot : View, kept : Option[EachKept[K]], drop_row : (Int) -> Unit) -> Unit {
   guard kept is Some(e) else { return }
   if !e.put_by.is_empty() {
-    let ks = e.put_by.keys()
-    for k in ks {
-      if !e.keys.contains(k) {
-        match e.put_by.get(k) {
-          Some(meta) => {
-            e.put_by.remove(k)
-            drop_row(meta.row_id)
-            each_kept_retire_meta(slot, e.pool, meta)
+    // Only removal can reenter this pass. Snapshot the remaining keys before the first one.
+    for i in 0..<e.put_by.slot_len() {
+      guard e.put_by.slot_live(i) && !e.keys.contains(e.put_by.slot_key(i)) else { continue }
+      let ks : Array[K] = []
+      for j in i..<e.put_by.slot_len() {
+        if e.put_by.slot_live(j) { ks.push(e.put_by.slot_key(j)) }
+      }
+      for k in ks {
+        if !e.keys.contains(k) {
+          match e.put_by.get(k) {
+            Some(meta) => {
+              e.put_by.remove(k)
+              drop_row(meta.row_id)
+              each_kept_retire_meta(slot, e.pool, meta)
+            }
+            Option::None => ()
           }
-          Option::None => ()
         }
       }
+      break
     }
-    if !e.put_by.is_empty() {
+    // Both keeps_holds and rest_begin can run user code. No callbacks are due without held rows.
+    if !e.pool.holding.is_empty() && !e.put_by.is_empty() {
       let live_ks = e.put_by.keys()
       for k in live_ks {
         match e.put_by.get(k) {
           Some(meta) =>
-            if meta.holding && !(e.keeps_holds)(k) {
-              each_kept_drop_holds_meta(slot, e.pool, meta)
-            }
+          if meta.holding && !(e.keeps_holds)(k) {
+            each_kept_drop_holds_meta(slot, e.pool, meta)
+          }
           Option::None => ()
         }
       }

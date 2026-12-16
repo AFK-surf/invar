@@ -550,9 +550,32 @@ pub fn Tree::has_pending_keys(self : Tree) -> Bool {
 /// Detect unbounded flex-ancestor scroll containers whose size exceeds the viewport with near-zero reach.
 pub fn Tree::scroll_faults(self : Tree) -> Array[String] {
   let out : Array[String] = []
-  let ats = self.scrolls_at.keys()
-  ats.sort()
-  for at in ats {
+  // Recycled node indices may be out of insertion order. Only then materialize a sorted pass.
+  let mut last = -1
+  let mut sorted : Option[Array[Int]] = None
+  let slots = self.scrolls_at.slot_len()
+  for i in 0..<slots {
+    guard self.scrolls_at.slot_live(i) else { continue }
+    let at = self.scrolls_at.slot_key(i)
+    if at < last {
+      let ats : Array[Int] = []
+      for j in 0..<slots {
+        if self.scrolls_at.slot_live(j) { ats.push(self.scrolls_at.slot_key(j)) }
+      }
+      ats.sort()
+      sorted = Some(ats)
+      break
+    }
+    last = at
+  }
+  for i in 0..<slots {
+    let at = match sorted {
+      Some(ats) => if i < ats.length() { ats[i] } else { break }
+      None => {
+        guard self.scrolls_at.slot_live(i) else { continue }
+        self.scrolls_at.slot_key(i)
+      }
+    }
     guard at >= 0 && at < self.nodes.length() else { continue }
     let n = self.nodes[at]
     guard n.is_live() else { continue }
@@ -1893,10 +1916,13 @@ fn Tree::margin_bounds(
 fn Tree::margins_placed(self : Tree) -> Unit {
   guard self.perf_aux_opt() is Some(aux) else { return }
   let groups : collections::OrderedMap[NodeId, Array[(Double, Double, View, MarginItem)]] = collections::ordered_map_new()
-  aux.margin_items.each(fn(id, item) {
+  for slot_index in 0..<aux.margin_items.slot_len() {
+    guard aux.margin_items.slot_live(slot_index) else { continue }
+    let id = aux.margin_items.slot_key(slot_index)
+    let item = aux.margin_items.slot_val(slot_index)
     guard self.view_of(id) is Some(cell) && self.alive_id(item.group) && self.held_from_root(id.at) &&
     !self.leaving_at(id.at) &&
-    !self.laid_out_nowhere(id) && self.window_place(id.at) is Some((cx, cy, cs)) && cs > 0.0 else { return }
+    !self.laid_out_nowhere(id) && self.window_place(id.at) is Some((cx, cy, cs)) && cs > 0.0 else { continue }
     let (x, y) = signals::untracked(fn() {
       match (item.anchor)() {
         Some((words, piece)) if physical_equal(self, words.tree) && words.live() is Some(n) &&
@@ -1907,8 +1933,11 @@ fn Tree::margins_placed(self : Tree) -> Unit {
     })
     let group = groups.get_or_init(item.group, fn() -> Array[(Double, Double, View, MarginItem)] { [] })
     group.push((y, x, cell, item))
-  })
-  groups.each(fn(group_id, group) {
+  }
+  for slot_index in 0..<groups.slot_len() {
+    guard groups.slot_live(slot_index) else { continue }
+    let group_id = groups.slot_key(slot_index)
+    let group = groups.slot_val(slot_index)
     collections::arr_sort_by(group, fn(a, b) {
       if a.0 != b.0 {
         a.0.compare(b.0)
@@ -1975,7 +2004,7 @@ fn Tree::margins_placed(self : Tree) -> Unit {
       }
       foot = y + hs[i]
     }
-  })
+  }
 }
 
 // ── Fused paint feature bitmask & ord-aware drawn traversal (Perf-87) ───────

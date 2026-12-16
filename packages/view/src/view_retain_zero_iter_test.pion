@@ -1,0 +1,112 @@
+import "signals"
+
+test "runtime filters preserve survivor order for empty, full, removed and mixed inputs" {
+  let masks : Array[Array[Bool]] = [[], [true, true], [false, false], [false, true, false, true, false]]
+  for mask in masks {
+    let cells : Array[View] = []
+    let t = Tree::new(fn(root : View) {
+      for i in 0..<mask.length() { cells.push(root.box(fn(_) { })) }
+    })
+    let root = t.root()
+    let cancel = signals::ref_new(true)
+    let expected : Array[Int] = []
+    let rect = (0.0, 0.0, 1.0, 1.0)
+    let look = FromLook::{ ground: 0L, edge: (0.0, 0L), corners: rect, ink: 0L, held: 0.0 }
+    let near : Array[Near] = []
+    t.left_at_set(t.nodes[root.at], 0.0)
+    for i in 0..<mask.length() {
+      let keep = mask[i]
+      let v = cells[i]
+      if keep {
+        expected.push(i)
+        t.nodes[v.at].set_moved_holds(Some(fn(_, _) { 10.0 }))
+      }
+      t.downs.push(if keep { i } else { -1 })
+      t.swaps.push(Swap::{ slot: root, node: v, column: root.at, at: if keep { t.cause_now() } else { t.cause_now() + 1.0 }, tall: 0.0, going: false })
+      t.leave_holders.push(v.id())
+      let once = Once::{ at: 1.0, f: fn() { }, live: if keep { signals::ref_new(true) } else { cancel }, later: false, by: "", after: -1.0, asked: 1.0 }
+      t.timeline.push(Due::Once(once, i))
+      t.departures.push(Departure::{ id: "", node: v.id(), from: rect, from_s: 1.0, look: look, held: if keep { v.id() } else { root.id() }, leaving: false, within: None, chain: [], hang: rect })
+      near.push(Near::{ order: i, target: if keep { Target::Pressed(root.id()) } else { Target::Nothing }, box: rect })
+    }
+    t.release_finger(-1)
+    t.swapped(root, true)
+    t.leave_ends(root.at)
+    t.unschedule(cancel)
+    t.cancel_departures(root.id())
+    t.trim_near(near, root.id())
+    let n = expected.length()
+    debug_assert(t.downs == expected && t.swaps.length() == n && t.leave_holders.length() == n, "input and motion counts")
+    debug_assert(t.timeline.length() == n && t.departures.length() == n && near.length() == n, "schedule and hit counts")
+    for j in 0..<n {
+      let i = expected[j]
+      let id = cells[i].id()
+      debug_assert(t.swaps[j].node.id() == id && t.leave_holders[j] == id, "motion order")
+      debug_assert(t.departures[j].node == id && near[j].order == i, "departure and hit order")
+      match t.timeline[j] {
+        Once(_, index) => debug_assert(index == i, "timer order")
+        _ => panic("unexpected timer")
+      }
+    }
+    t.left_at_set(t.nodes[root.at], -1.0)
+    t.dispose()
+  }
+}
+
+test "sparse maps skip holes in raised blocks, margins, face cleanup and parked rows" {
+  let cells : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    for i in 0..<4 { cells.push(root.box(fn(_) { })) }
+  })
+  let root = t.root()
+  let items = t.perf_aux().margin_items
+  for v in cells {
+    t.list_raised.set(v.at, [v.id()])
+    items.set(v.id(), MarginItem::{ group: root.id(), gap: 0.0, clear: None, anchor: fn() { None } })
+    v.words_face(Some(1))
+    v.words_face_memo()
+  }
+  let hole = cells[1]
+  t.list_raised.remove(hole.at)
+  items.remove(hole.id())
+  t.drop_words_face_at(hole.at)
+  let found : Array[NodeId] = []
+  t.collect_scroll_dependents(root.at, found)
+  let raised = t.raised_blocks()
+  debug_assert(found == [cells[0].id(), cells[2].id(), cells[3].id()] && raised.length() == 3, "live slots")
+  for i in 0..<3 { debug_assert(raised[i] == (found[i], found[i]), "raised order") }
+  t.margins_placed()
+  let e : EachKept[Int] = EachKept::new(root, fn() { [0, 1, 2, 3] }, fn(k) { k == 2 })
+  e.keys = [0, 1, 2, 3]
+  for i in 0..<4 {
+    debug_assert(each_kept_parks(root, Some(e), i, (cells[i], i)), "park row")
+  }
+  let dropped : Array[Int] = []
+  let drop = fn(i : Int) { dropped.push(i) }
+  e.keys = [0, 2, 3]
+  each_kept_settle(root, Some(e), drop)
+  each_kept_settle(root, Some(e), drop)
+  debug_assert(dropped == [1] && e.put_by.size() == 3 && e.pool.holding.length() == 1, "keep live rows")
+  e.let_go_all(drop)
+  debug_assert(dropped == [1, 0, 2, 3] && e.put_by.is_empty(), "drop live rows in order")
+  t.dispose()
+  debug_assert(t.words_faces.is_empty() && t.words_face_memos.is_empty(), "clear face maps")
+}
+
+test "scroll diagnostics retain node order after removing and reinserting a lower index" {
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(_) { })
+    root.box(fn(_) { })
+  })
+  let scroll = Scroll::new()
+  t.scrolls_at.set(1, scroll)
+  t.scrolls_at.set(2, scroll)
+  t.scrolls_at.remove(1)
+  t.scrolls_at.set(1, scroll)
+  t.nodes[1].set_scroll_had_siblings(1)
+  t.nodes[2].set_scroll_had_siblings(2)
+  let faults = t.scroll_faults()
+  debug_assert(faults.length() == 2 && faults[0].contains("node 1 ") && faults[1].contains("node 2 "), "diagnostic order")
+  t.scrolls_at.clear()
+  t.dispose()
+}

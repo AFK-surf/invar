@@ -1075,7 +1075,15 @@ fn Tree::share_counted(self : Tree, at : Int, id : String, by : Int) -> Unit {
       }
       self.shared_stays.set(id, all)
     } else {
-      collections::arr_retain(all, fn(i) { i != at })
+      let mut write = 0
+      for read in 0..<all.length() {
+        let i = all[read]
+        if i != at {
+          if write != read { all[write] = i }
+          write = write + 1
+        }
+      }
+      all.truncate(write)
       if all.is_empty() {
         self.shared_stays.remove(id)
       } else {
@@ -1767,6 +1775,19 @@ fn Tree::lifted_content(self : Tree, n : Node, l : Lift, c : Content) -> Content
 }
 
 ///|
+fn Tree::cancel_departures(self : Tree, held_id : NodeId) -> Unit {
+  let mut write = 0
+  for read in 0..<self.departures.length() {
+    let d = self.departures[read]
+    if d.held != held_id {
+      if write != read { self.departures[write] = d }
+      write = write + 1
+    }
+  }
+  self.departures.truncate(write)
+}
+
+///|
 /// Node `v` (held by `holder`, a structure's) let go of in the change being committed, where it is or holds a shared
 /// node: taken out of what holds it (View::park) and kept till the change is committed whole, then let go of, or kept
 /// as the copy of what flies (Tree::pairs_now). Whether it was so kept.
@@ -1786,7 +1807,7 @@ fn Tree::departs(self : Tree, holder : View, v : View) -> Bool {
     true
   } else {
     let held_id = v.id()
-    collections::arr_retain(self.departures, fn(d) { d.held != held_id })
+    self.cancel_departures(held_id)
     false
   }
 }
@@ -2195,12 +2216,18 @@ fn Tree::paired(self : Tree, d : Departure, to : NodeId, leads : Array[(Flight, 
     self.comes_invalidate()
     if h.interact.motion.is_owned() { h.interact.motion.back_at = -1.0 }
     told_going(h)
-    collections::arr_retain(self.timeline, fn(e) {
-      match e {
+    let mut write = 0
+    for read in 0..<self.timeline.length() {
+      let e = self.timeline[read]
+      if (match e {
         Leaves(i, _) => i != d.held
         _ => true
+      }) {
+        if write != read { self.timeline[write] = e }
+        write = write + 1
       }
-    })
+    }
+    self.timeline.truncate(write)
     if h.parent() >= 0 {
       self.handle(h.parent()).park(self.handle(held)) |> ignore
     }
