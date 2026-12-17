@@ -40,6 +40,8 @@ function runShiftPipeline({ W, Hh, dpr, cssW, cssH, dirty, shift }) {
   const [x, y, cw, ch, dx, dy] = shift;
   const blits = [];
   const ctx = {
+    captureKeys: new Map(),
+    rememberCapture() {},
     dirty: dirty.map((r) => r.slice()),
     dirtyWhole: false,
     dirtyTold: true,
