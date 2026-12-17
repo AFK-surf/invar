@@ -8383,6 +8383,22 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       Option::None => (1.0, 1.0, 1.0, 1.0)
     }
   }
+  // (how far open its section is and where its slot begins under the section's top, for the look that goes with the
+  // curtain: asked by the blur and the zoom each frame, without the slot's height the cut and the fade ask for)
+  let curtain_open = fn(v : View) -> (Double, Double) {
+    laid.get()
+    guard v.live() is Some(m) && m.coming() else { return (1.0, 0.0) }
+    match m.flex.style.come_curtain() {
+      Some((run, idx)) => {
+        let ends = run.ends
+        guard ends == ends && idx >= 0 && idx < run.wholes.length() && run.wholes[idx] > 0.0 else { return (1.0, 0.0) }
+        let t = v.drawn_while(fn(now) { now < ends })
+        let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
+        (run.progress_at(at), run.slot_top_at(idx, at))
+      }
+      Option::None => (1.0, 0.0)
+    }
+  }
   let seen_whole = fn(at : Int) {
     match collections::ordered_map_get_mapkey(seen_on_way, at) {
       Some((v, held, is_curtain, _)) => {
@@ -8393,7 +8409,10 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             v.bounds_input(Live::Is(false))
             v.hides(Live::Is(false))
             if place_at.curtain_blur > 0.0 { v.blur(Live::Is(0.0)) |> ignore }
-            if place_at.curtain_zoom < 1.0 { v.scale(Live::Is(1.0)) |> ignore }
+            if place_at.curtain_zoom < 1.0 {
+              v.scale(Live::Is(1.0)) |> ignore
+              v.offset(Live::Is((0.0, 0.0))) |> ignore
+            }
             if v.live() is Some(m) {
               m.flex.set_style_come_curtain(None)
             }
@@ -8438,21 +8457,20 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
         group * (if fade <= 0.0 { 1.0 } else { dclamp(sh / fade, 0.0, 1.0) })
       }))
       // (its section coming into focus and growing from its top's middle, where its place says so: every row of it by
-      // the one number, about the one point, so the section is drawn as one)
+      // the one number, about the one point, so the section is drawn as one. A row is drawn smaller about its own
+      // top, which what is cut of it never moves, and brought toward the section's top by as much as its slot is
+      // under it: the place a section drawn smaller whole would give it)
       let blur = place_at.curtain_blur
       if blur > 0.0 {
-        v.blur(Live::By(fn() { blur * (1.0 - curtain_frame(v).3) })) |> ignore
+        v.blur(Live::By(fn() { blur * (1.0 - curtain_open(v).0) })) |> ignore
       }
       let zoom = place_at.curtain_zoom
       if zoom < 1.0 {
-        let up = match v.live() {
-          Some(m) => match m.flex.style.come_curtain() {
-            Some((run, idx)) if idx >= 0 && idx < run.wholes.length() && run.wholes[idx] > 0.0 => -run.offs[idx] / run.wholes[idx]
-            _ => 0.0
-          }
-          Option::None => 0.0
-        }
-        v.scale(Live::By(fn() { zoom + (1.0 - zoom) * curtain_frame(v).3 }), about=Pivot::At(0.5, up)) |> ignore
+        v.scale(Live::By(fn() { zoom + (1.0 - zoom) * curtain_open(v).0 }), about=Pivot::At(0.5, 0.0)) |> ignore
+        v.offset(Live::By(fn() {
+          let (open, top) = curtain_open(v)
+          (0.0, -top * (1.0 - zoom) * (1.0 - open))
+        })) |> ignore
       }
       return
     }
