@@ -726,6 +726,18 @@ fn shift_sample_fits(a : Double, b : Double, pixels : Double) -> Bool {
   exact == ((b - ib).abs() <= 0.05) && (!exact || ib - ia == pixels)
 }
 
+/// The window's actual physical framebuffer bounds in points (`[0, round(w*scale)/scale] x [0, round(h*scale)/scale]`),
+/// intersected with `window` so negative residuals (`w * scale < round(w * scale)`) are never expanded and real partial
+/// edge pixels are never dropped. Eliminates zero-pixel off-canvas side strips when `w * scale > round(w * scale)`.
+fn shift_canvas_bounds(window : Rect, scale : Double) -> Rect {
+  Rect::{
+    x0: dmax(0.0, window.x0),
+    y0: dmax(0.0, window.y0),
+    x1: dmin(window.x1, (window.x1 * scale).round() / scale),
+    y1: dmin(window.y1, (window.y1 * scale).round() / scale),
+  }
+}
+
 /// The whole pixels of the window `clip` (points) holds at `scale`: x0, y0, x1, y1; None where it holds none, or a move
 /// of `dx_px`, `dy_px` pixels is not less than it along either way.
 fn shift_pixels(clip : Rect, scale : Double, dx_px : Double, dy_px : Double) -> Option[(Double, Double, Double, Double)] {
@@ -1388,7 +1400,7 @@ fn Damage::shift_find(
   if !head.cut {
     return None
   }
-  let clip = head.clip_within(window)
+  let clip = head.clip_within(shift_canvas_bounds(window, scale))
   if clip.empty() {
     return None
   }

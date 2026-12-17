@@ -1115,7 +1115,7 @@ fn Damage::list_diff_rows(
     return true
   }
   // (a shift of the list's clip by whole pixels, less than the clip, as a list moved whole is said)
-  let clip = h_new.clip_within(window)
+  let clip = h_new.clip_within(shift_canvas_bounds(window, scale))
   if clip.empty() {
     return false
   }

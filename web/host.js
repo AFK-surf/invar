@@ -6446,6 +6446,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const W = canvas.width, Hh = canvas.height, out = [];
     for (let index = 0; index < said.length; index++) {
       const [x, y, w, h] = said[index];
+      if (x * dpr >= W || y * dpr >= Hh || (x + w) * dpr <= 0 || (y + h) * dpr <= 0) continue;
       // (whole pixels round it, and one more)
       const x0 = Math.max(0, Math.floor(x * dpr) - 1), y0 = Math.max(0, Math.floor(y * dpr) - 1);
       const x1 = Math.min(W, Math.ceil((x + w) * dpr) + 1), y1 = Math.min(Hh, Math.ceil((y + h) * dpr) + 1);

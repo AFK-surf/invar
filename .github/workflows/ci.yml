@@ -3567,6 +3567,7 @@ jobs:
               node scripts/test-pick-web.mjs & PIDS+=($!)
               node scripts/test-host-drop.mjs & PIDS+=($!)
               node scripts/test-host-video-grab.mjs & PIDS+=($!)
+              node scripts/test-host-take-parts-clip.mjs & PIDS+=($!)
               node scripts/test-web-rt-sync.mjs & PIDS+=($!)
               WJ_FAIL=0
               for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done

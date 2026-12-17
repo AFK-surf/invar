@@ -4630,6 +4630,8 @@ static int take_parts(int kept, int r[MB_PARTS][4]) {
   int k = 0;
   for (int i = 0; i < n; i++) {
     // (whole pixels round it, and one more)
+    if (dirty[i][0] * cur_scale >= fb_w || dirty[i][1] * cur_scale >= fb_h ||
+        (dirty[i][0] + dirty[i][2]) * cur_scale <= 0.0 || (dirty[i][1] + dirty[i][3]) * cur_scale <= 0.0) continue;
     int x0 = (int)floor(dirty[i][0] * cur_scale) - 1, y0 = (int)floor(dirty[i][1] * cur_scale) - 1;
     int x1 = (int)ceil((dirty[i][0] + dirty[i][2]) * cur_scale) + 1;
     int y1 = (int)ceil((dirty[i][1] + dirty[i][3]) * cur_scale) + 1;
@@ -11172,6 +11174,8 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
   int n = 0;
   double drawn = 0.0;
   for (int i = 0; i < u_n; i++) {
+    if (u[i][0] * cur_scale >= fb_w || u[i][1] * cur_scale >= fb_h ||
+        (u[i][0] + u[i][2]) * cur_scale <= 0.0 || (u[i][1] + u[i][3]) * cur_scale <= 0.0) continue;
     int x0 = (int)floor(u[i][0] * cur_scale) - 1, y0 = (int)floor(u[i][1] * cur_scale) - 1;
     int x1 = (int)ceil((u[i][0] + u[i][2]) * cur_scale) + 1;
     int y1 = (int)ceil((u[i][1] + u[i][3]) * cur_scale) + 1;
