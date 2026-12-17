@@ -1022,6 +1022,43 @@ int main(void) {
       }
     }
 
+    // A soft scroll edge in a sheet cut round (its clip's corners 38): its blur takes in nothing of the dim around the
+    // sheet (its capture's pixels outside the cut taken from inside it, contained.h), its corners as light as its middle,
+    // and still the blue below the edge it fades at (its capture reaching 2 blurs past it, the cut's box its capture's)
+    {
+      int f0 = failed;
+      mb_render_set_size(400, 300, 2);
+      float a[4 * MB_INST];
+      rect_at(a, 0, 0, 400, 300, 0, 0.3, 0.3, 0.3, 0);
+      float *sh = a + MB_INST;
+      rect_at(sh, 20, 20, 360, 280, 0, 0.96, 0.96, 0.96, 0);
+      sh[36] = sh[37] = 38.0f;
+      float *bub = a + 2 * MB_INST;
+      rect_at(bub, 150, 100, 100, 40, 0, 0.2, 0.4, 1.0, 0);
+      float *g = a + 3 * MB_INST;
+      rect_at(g, 20, 20, 360, 80, 5, 1, 1, 1, -1);
+      g[6] = 1.0; g[7] = 32.0; g[11] = 0.0; g[15] = 1.0; g[22] = -1.0; g[54] = 100.0; g[55] = 50.0;
+      g[16] = 20.0; g[17] = 20.0; g[18] = 380.0; g[19] = 300.0;
+      g[24] = g[25] = 38.0f;
+      g[60] = 20.0; g[61] = 20.0; g[62] = 380.0; g[63] = 300.0;
+      glass_forget(); shown_ok = 0; canvas_ok = 0;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(a, 4, 1, 1, 1); present_drain();
+      int corner[3], middle[3], halo[3];
+      pixel_at(38, 36, corner);
+      pixel_at(100, 36, middle);
+      pixel_at(200, 60, halo);
+      CHECK(abs(corner[0] - middle[0]) <= 1 && abs(corner[1] - middle[1]) <= 1 && abs(corner[2] - middle[2]) <= 1);
+      CHECK(halo[2] - halo[0] >= 4);
+      if (failed == f0)
+        printf("apple_render_veil_test: soft_edge_cut_round ok (corner=%d/%d/%d middle=%d/%d/%d halo B-R=%d)\n", corner[0],
+               corner[1], corner[2], middle[0], middle[1], middle[2], halo[2] - halo[0]);
+      else
+        fprintf(stderr, "soft_edge_cut_round: corner=%d/%d/%d middle=%d/%d/%d halo B-R=%d\n", corner[0], corner[1],
+                corner[2], middle[0], middle[1], middle[2], halo[2] - halo[0]);
+      mb_render_set_size(400, 300, 2);
+    }
+
     // Group-alpha zero-blur passthrough (kind == 14/15, slot 6 = 1.0, slot 7 = 0.0):
     // overlapping opaque red + blue inside alpha=0.5 layer over white must produce zero red bleed
     // (R=128, G=128, B=255, NOT per-leaf R=128, G=64, B=191), and nested layers multiply cleanly.

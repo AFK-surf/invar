@@ -2822,6 +2822,37 @@ static int run_smooth_fades(void) {
   return ok && glass_ok;
 }
 
+// A soft scroll edge in a sheet cut round (its clip's corners 38) over a dim ground: its blur takes in nothing of the
+// dim around the sheet (its capture's pixels outside the cut taken from inside it, contained.h), its corners as light
+// as its middle, and still the blue below the edge it fades at (its capture reaching 2 blurs past it).
+static int run_soft_edge_cut_round(void) {
+  const int W = 800, H = 600;
+  static uint8_t rgba[800 * 600 * 4];
+  float inst[4 * INST_SIZE];
+  int n = 0;
+  push_inst(inst, &n, 0, 0, 400, 300, 0, 0, 0, 0, 0.3, 0.3, 0.3, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+  push_inst(inst, &n, 20, 20, 360, 280, 0, 0, 0, 0, 0.96, 0.96, 0.96, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+  inst[INST_SIZE + 36] = inst[INST_SIZE + 37] = 38.0f;
+  push_inst(inst, &n, 150, 100, 100, 40, 0, 0, 0, 0, 0.2, 0.4, 1.0, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+  push_inst(inst, &n, 20, 20, 360, 80, 0, 5, 1.0, 32.0, 1, 1, 1, 0, 0, 0, 0, 1, -1, 0, -1, 0);
+  float *g = inst + 3 * INST_SIZE;
+  g[54] = 100.0f; g[55] = 50.0f;
+  g[16] = 20.0f; g[17] = 20.0f; g[18] = 380.0f; g[19] = 300.0f;
+  g[24] = g[25] = 38.0f;
+  g[60] = 20.0f; g[61] = 20.0f; g[62] = 380.0f; g[63] = 300.0f;
+  invar_win_glass_forget();
+  if (!render_rgba(inst, n, 0.3, 0.3, 0.3, 2.0, W, H, rgba)) return 0;
+  const uint8_t *corner = rgba + ((size_t)72 * W + 76) * 4, *middle = rgba + ((size_t)72 * W + 200) * 4;
+  const uint8_t *halo = rgba + ((size_t)120 * W + 400) * 4;
+  int corner_ok = abs((int)corner[0] - (int)middle[0]) <= 1 && abs((int)corner[1] - (int)middle[1]) <= 1 &&
+                  abs((int)corner[2] - (int)middle[2]) <= 1;
+  int halo_ok = (int)halo[2] - (int)halo[0] >= 4;
+  printf("  [%s] soft edge cut round: corner=(%d,%d,%d) middle=(%d,%d,%d) halo B-R=%d\n",
+         corner_ok && halo_ok ? "PASS" : "FAIL", corner[0], corner[1], corner[2], middle[0], middle[1], middle[2],
+         (int)halo[2] - (int)halo[0]);
+  return corner_ok && halo_ok;
+}
+
 static int run_liquid_specialization_parity(void) {
   // 1) Exact endpoint + adjacent float32 dispatch checks (matching Metal liquid_single_kind).
   float rows[11 * INST_SIZE] = {};
@@ -3032,6 +3063,10 @@ int main(int argc, char **argv) {
   }
   if (!run_liquid_specialization_parity()) {
     fprintf(stderr, "FAIL: WARP liquid specialization parity failed\n");
+    ok = 0;
+  }
+  if (!run_soft_edge_cut_round()) {
+    fprintf(stderr, "FAIL: WARP soft edge cut round failed\n");
     ok = 0;
   }
   if (!ok) return 1;
