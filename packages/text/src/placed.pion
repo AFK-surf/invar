@@ -1,0 +1,81 @@
+import "utf16"
+
+// One line of words set ahead of time by a typesetter of its own (a reader's justification, hanging punctuation, CJK
+// spacing worked out elsewhere): each piece placed where it starts on the line, drawn as said with nothing laid out
+// again (invar/view's View::words_placed).
+
+///|
+/// How wide a piece's marks of East Asian Ambiguous width (‘ ’ “ ” … ·) are set: `Auto` as their neighbours on the line
+/// say (@text.width_runs: narrow among Latin letters, full width beside Han and kana), `Natural` as the face draws them
+/// (never narrowed, so a mark set apart in a piece of its own keeps the width it had beside its words), `Proportional`
+/// always narrow (OpenType pwid, @hostapi.style_proportional).
+
+#derive(Eq)
+pub enum WidthMode {
+  Auto
+  Natural
+  Proportional
+}
+
+///|
+/// A piece of a line placed ahead of time (View::words_placed): its words, where it starts from the left of its node's
+/// content box (`x_pt`, in points, below 0 too: a mark hung past the line's start), how much is added after each of its
+/// clusters (`tracking_pt`, in points, below 0 too), how wide its marks are (`width_mode`), and what it says of its own
+/// look: the serif face, a weight (0: the node's), slanted, an ink (0L: the node's), a face (None: the node's).
+
+#derive(Eq)
+pub struct PlacedSpan {
+  pub text : String
+  pub x_pt : Double
+  pub tracking_pt : Double
+  pub width_mode : WidthMode
+  pub serif : Bool
+  pub weight : Int
+  pub italic : Bool
+  pub ink : Int64
+  pub face : Option[Int]
+}
+
+///|
+/// A placed piece with only what differs from its node said: no tracking, its marks as their neighbours say, the node's
+/// face, weight, slant and ink.
+pub fn placed_span(text : String, x_pt : Double, tracking_pt? : Double, width_mode? : WidthMode, serif? : Bool, weight? : Int, italic? : Bool, ink? : Int64, face? : Option[Int]) -> PlacedSpan {
+  PlacedSpan::{
+    text: text,
+    x_pt: x_pt,
+    tracking_pt: tracking_pt.unwrap_or(0.0),
+    width_mode: match width_mode { Some(m) => m, None => WidthMode::Auto },
+    serif: serif.unwrap_or(false),
+    weight: weight.unwrap_or(0),
+    italic: italic.unwrap_or(false),
+    ink: ink.unwrap_or(0L),
+    face: match face { Some(f) => f, None => Option::None },
+  }
+}
+
+///|
+/// A line's words cut where the width of their marks changes, as `mode` says: as @text.width_runs cuts them (`Auto`),
+/// or one piece, never narrow (`Natural`) or always narrow (`Proportional`). Offsets in UTF-16 code units.
+pub fn width_runs_in(s : String, mode : WidthMode) -> Array[(Int, Int, Bool)] {
+  match mode {
+    Auto => width_runs(s)
+    Natural => [(0, utf16::len(s), false)]
+    Proportional => [(0, utf16::len(s), true)]
+  }
+}
+
+///|
+/// The words of placed pieces one after another, as they are read out and found.
+pub fn placed_words(spans : Array[PlacedSpan]) -> String {
+  match spans.length() {
+    0 => ""
+    1 => spans[0].text
+    _ => {
+      let sb = StringBuilder()
+      for sp in spans {
+        sb.write_string(sp.text)
+      }
+      sb.to_string()
+    }
+  }
+}

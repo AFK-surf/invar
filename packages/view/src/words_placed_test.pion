@@ -1,0 +1,173 @@
+// A line placed ahead of time (View::words_placed): measured as far as its pieces reach and one line tall, followed as
+// its pieces change, kept by the tree only while its node places them, in the face what holds it says.
+
+import "signals"
+
+///|
+fn wp_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("words_placed: " + msg)
+  }
+}
+
+test "words_placed: Is measures as far as its pieces reach, one line tall" {
+  let node : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.lines_up(Is(Some(Along::Start))) |> ignore
+    root.box(fn(b : View) {
+      node.push(b.words_placed(Is([text::placed_span("ab", 0.0), text::placed_span("cde", 30.0, tracking_pt=1.0)])))
+    })
+    |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  let n = t.nodes[node[0].at]
+  // (words_measure: 7 a code unit, 18 a line; the last piece from 30, 3 * 7 wide, tracked 1 between its 3 clusters)
+  wp_check(n.flex.width == 53.0, "as wide as its furthest piece reaches: \{n.flex.width}")
+  wp_check(n.flex.height == 18.0, "one line tall: \{n.flex.height}")
+  wp_check(n.words == "abcde", "read as its pieces' words one after another")
+  wp_check(t.placed_words_said() == 1, "kept by the tree")
+  wp_check(t.placed_words_of(node[0].id()) == Some([text::placed_span("ab", 0.0), text::placed_span("cde", 30.0, tracking_pt=1.0)]), "its pieces read back")
+  t.dispose()
+  wp_check(t.placed_words_said() == 0, "let go with the tree")
+}
+
+test "words_placed: a piece hung before 0 reaches no less than 0" {
+  let node : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.lines_up(Is(Some(Along::Start))) |> ignore
+    root.box(fn(b : View) { node.push(b.words_placed(Is([text::placed_span("「", -20.0)]))) }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  wp_check(t.nodes[node[0].at].flex.width == 0.0, "reaching no further than 0: none wide")
+  t.dispose()
+}
+
+test "words_placed: By follows its pieces, laid out again as they change" {
+  let spans = signals::signal([text::placed_span("ab", 0.0)])
+  let node : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.lines_up(Is(Some(Along::Start))) |> ignore
+    root.box(fn(b : View) { node.push(b.words_placed(By(fn() { spans.get() }))) }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  let n = t.nodes[node[0].at]
+  wp_check(n.flex.width == 14.0, "first: 14 wide, \{n.flex.width}")
+  // (the same words moved: laid out again, nothing of its words changed)
+  let laids = t.laids
+  spans.set([text::placed_span("ab", 40.0)])
+  t.frame(300.0, 200.0, now=26.0)
+  wp_check(n.flex.width == 54.0 && t.laids > laids, "moved: 54 wide, laid out again \{n.flex.width}")
+  wp_check(t.placed_words_of(node[0].id()) == Some([text::placed_span("ab", 40.0)]), "its new pieces kept")
+  spans.set([text::placed_span("abc", 0.0), text::placed_span("d", 21.0)])
+  t.frame(300.0, 200.0, now=42.0)
+  wp_check(n.words == "abcd" && n.flex.width == 28.0, "new words: \{n.words} \{n.flex.width}")
+  wp_check(t.placed_words_said() == 1, "one entry still")
+  t.dispose()
+}
+
+test "words_placed: let go with its node, its index made again places nothing" {
+  let on = signals::signal(true)
+  let node : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.show(fn() { on.get() }, fn(s : View) {
+      s.box(fn(b : View) { node.push(b.words_placed(Is([text::placed_span("x", 3.0)]))) }) |> ignore
+    })
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  wp_check(t.placed_words_said() == 1, "placed")
+  let id = node[0].id()
+  on.set(false)
+  t.frame(300.0, 200.0, now=26.0)
+  t.frame(300.0, 200.0, now=1000.0)
+  wp_check(t.placed_words_said() == 0, "let go with its node: \{t.placed_words_said()}")
+  wp_check(t.placed_words_of(id) is None, "none read of it")
+  // (made again, perhaps at the same index: of a new generation, nothing of the old placed)
+  on.set(true)
+  t.frame(300.0, 200.0, now=1016.0)
+  wp_check(t.placed_words_said() == 1 && t.placed_words_of(node[1].id()) is Some(_), "placed again by the new node")
+  wp_check(t.placed_words_of(id) is None, "the old handle reads nothing")
+  t.dispose()
+}
+
+test "words_placed: said otherwise (words, words in pieces) lets its pieces go" {
+  let node : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.lines_up(Is(Some(Along::Start))) |> ignore
+    root.box(fn(b : View) { node.push(b.words_placed(Is([text::placed_span("ab", 40.0)]))) }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  let v = node[0]
+  let n = t.nodes[v.at]
+  wp_check(n.flex.width == 54.0 && t.placed_words_said() == 1, "placed")
+  v.words(Is("plain")) |> ignore
+  t.frame(300.0, 200.0, now=26.0)
+  wp_check(t.placed_words_said() == 0 && t.placed_words_of(v.id()) is None, "plain words let it go")
+  wp_check(n.words == "plain" && n.flex.width == 35.0, "measured as plain words: \{n.flex.width}")
+  v.words_placed(Is([text::placed_span("ab", 40.0)])) |> ignore
+  t.frame(300.0, 200.0, now=42.0)
+  wp_check(t.placed_words_said() == 1 && n.flex.width == 54.0, "placed again")
+  v.words_runs(Is([text::plain("run")])) |> ignore
+  t.frame(300.0, 200.0, now=58.0)
+  wp_check(t.placed_words_said() == 0 && n.look.extra_part.runs.length() == 1, "words in pieces let it go")
+  v.words_placed(Is([text::placed_span("ab", 0.0)])) |> ignore
+  t.frame(300.0, 200.0, now=74.0)
+  wp_check(t.placed_words_said() == 1 && n.look.extra_part.runs.is_empty() && n.words == "ab", "placed lets the pieces go")
+  t.dispose()
+}
+
+test "words_placed: in the face what holds it says, followed" {
+  let face = signals::signal(Some(4))
+  let node : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.words_face(By(fn() { face.get() })) |> ignore
+    root.box(fn(b : View) { node.push(b.words_placed(Is([text::placed_span("x", 0.0)]))) }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  wp_check(node[0].words_face_said() == 4, "in 4")
+  let laids = t.laids
+  face.set(Some(7))
+  t.frame(300.0, 200.0, now=26.0)
+  wp_check(node[0].words_face_said() == 7 && t.laids > laids, "in 7, laid out again")
+  t.dispose()
+}
+
+test "words_placed: its host's measure is given its pieces, look, digits, face and trim" {
+  let asked : Array[(String, Int, Int, Bool)] = []
+  let node : Array[View] = []
+  let t = Tree::new(
+    fn(root : View) {
+      root.lines_up(Is(Some(Along::Start))) |> ignore
+      root.words_face(Is(Some(5))) |> ignore
+      root.box(fn(b : View) {
+        node.push(b.words_placed(Is([text::placed_span("ab", 1.0), text::placed_span("c", 9.0)]), look=WordsLook::{ ..words_plain, size: 20.0 }).words_trim(Is(true)))
+      })
+      |> ignore
+    },
+    measure_placed=fn(words, spans, look, _tabular, face, trim, _scale) {
+      asked.push((words, spans.length(), face, trim))
+      wp_check(!look.wrap && look.size == 20.0, "on one line, as its look says")
+      (77.0, 31.0)
+    },
+  )
+  t.frame(300.0, 200.0, now=10.0)
+  wp_check(asked.length() > 0 && asked[asked.length() - 1] == ("abc", 2, 5, true), "asked of its words, pieces, face and trim")
+  let n = t.nodes[node[0].at]
+  wp_check(n.flex.width == 77.0 && n.flex.height == 31.0, "as its host measures it")
+  t.dispose()
+}
+
+test "words_placed: measured alone, clusters tracked back and pieces with no words" {
+  let node : Array[View] = []
+  let t = Tree::new(fn(root : View) {
+    root.lines_up(Is(Some(Along::Start))) |> ignore
+    root.box(fn(b : View) { node.push(b.words_placed(Is([text::placed_span("a", 0.0, tracking_pt=-15.0)]))) }) |> ignore
+    root.box(fn(b : View) { node.push(b.words_placed(Is([text::placed_span("abc", 0.0, tracking_pt=-15.0)]))) }) |> ignore
+    root.box(fn(b : View) { node.push(b.words_placed(Is([text::placed_span("ab", 0.0), text::placed_span("", 300.0)]))) }) |> ignore
+  })
+  t.frame(300.0, 200.0, now=10.0)
+  // (words_measure: 7 a code unit)
+  wp_check(t.nodes[node[0].at].flex.width == 7.0, "one cluster: \{t.nodes[node[0].at].flex.width}")
+  wp_check(t.nodes[node[1].at].flex.width == 7.0, "each taken back past the one before: \{t.nodes[node[1].at].flex.width}")
+  wp_check(t.nodes[node[2].at].flex.width == 14.0, "no words reach nowhere: \{t.nodes[node[2].at].flex.width}")
+  t.dispose()
+}

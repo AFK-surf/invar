@@ -1,0 +1,718 @@
+// A line placed ahead of time (View::words_placed) as the frame draws it: each piece from where it is placed (before its
+// box too), its clusters as far apart as it says, its marks as wide as it says, in its own look else its node's, never
+// cut short nor clipped by its box; its glyphs kept in its block and slid with it as one piece, followed as it changes.
+
+import "collections"
+import "signals"
+import "text"
+import "view"
+
+fn wpu_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying("words_placed: " + msg, loc="words_placed_test.pion")
+  }
+}
+
+///|
+/// The glyphs drawn in the last frame whose top is within `y0` to `y1`, in the order they were drawn.
+fn wpu_row(t : Tester, y0 : Double, y1 : Double) -> Array[(Double, Double, Int64)] {
+  let out : Array[(Double, Double, Int64)] = []
+  for gl in t.drawn_glyphs() {
+    if gl.1 >= y0 && gl.1 < y1 {
+      out.push(gl)
+    }
+  }
+  out
+}
+
+fn wpu_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() < 0.01
+}
+
+///|
+/// A row 40 high at `top`, its content box from x 100: the line `spans` placed in a box 50 wide, and a plain words node
+/// "A" in a box at the same left 40 below it, for the glyph of a piece placed at 0 to be measured against.
+fn wpu_tree(spans : view::Live[Array[text::PlacedSpan]], held : signals::Ref[Option[view::View]], look? : view::WordsLook, ink? : Int64, around? : (view::View) -> Unit) -> Tester {
+  let look = match look { Some(l) => l, None => view::WordsLook::of(20.0, line=30.0, wrap=false) }
+  let ink = ink.unwrap_or(0x112233FFL)
+  Tester::tree(
+    fn(root : view::View) {
+      root.width(400.0).height(200.0).pad_xy(100.0, 20.0) |> ignore
+      match around {
+        Some(f) => f(root)
+        None => ()
+      }
+      root.box(fn(b : view::View) {
+        b.width(50.0).height(40.0).words_placed(spans, ink=ink, look=look) |> ignore
+        held.v = Some(b)
+      })
+      |> ignore
+      root.box(fn(r : view::View) { r.width(50.0).height(40.0).words("A", ink=ink, look=look) |> ignore }) |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    scale=1.0,
+  )
+}
+
+test "words_placed: each piece from its x, before its box too, tracked between its clusters, nothing cut" {
+  let held : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let spans = [
+    text::placed_span("AB", -20.0),
+    text::placed_span("CD", 0.0),
+    text::placed_span("EF", 80.0, tracking_pt=4.0),
+    text::placed_span("G", 120.0, tracking_pt=-3.0),
+  ]
+  let t = wpu_tree(view::Live::Is(spans), held)
+  t.frame(ms=16.0)
+  let row = wpu_row(t, 20.0, 60.0)
+  let refs = wpu_row(t, 60.0, 100.0)
+  wpu_check(row.length() == 7, "every glyph drawn, none cut short: \{row.length()}")
+  wpu_check(refs.length() == 1, "the plain words' one glyph")
+  let x0 = refs[0].0
+  // (the fake host's letters half an em: 10 at 20)
+  wpu_check(wpu_near(row[0].0, x0 - 20.0), "hung 20 before its box: \{row[0].0} vs \{x0 - 20.0}")
+  wpu_check(wpu_near(row[1].0 - row[0].0, 10.0), "untracked: an advance apart")
+  wpu_check(wpu_near(row[2].0, x0), "placed at 0 where plain words start: \{row[2].0} vs \{x0}")
+  wpu_check(wpu_near(row[4].0, x0 + 80.0), "its first cluster at its x, tracking or not: \{row[4].0}")
+  wpu_check(wpu_near(row[5].0 - row[4].0, 14.0), "tracked 4 past its advance: \{row[5].0 - row[4].0}")
+  wpu_check(wpu_near(row[6].0, x0 + 120.0), "a negative tracking leaves its first where placed: \{row[6].0}")
+  // (one baseline for them all)
+  for g in row {
+    wpu_check(wpu_near(g.1, row[0].1), "on one baseline: \{g.1} vs \{row[0].1}")
+  }
+  wpu_check(wpu_near(row[0].1, refs[0].1 - 40.0), "on its line as plain words are on theirs")
+  // (none clipped by its box 50 wide: the piece past it at 120 shown whole)
+  let shown = t.glyphs_shown()
+  let mut past = 0
+  for s in shown {
+    if s.0 >= x0 + 79.0 && s.1 < 60.0 {
+      past = past + 1
+    }
+  }
+  wpu_check(past == 3, "past its box shown, not clipped: \{past}")
+  t.dispose()
+}
+
+test "words_placed: clipped only where what holds it says so" {
+  let clips = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(400.0).height(200.0).pad_xy(100.0, 20.0) |> ignore
+      root.box(fn(c : view::View) {
+        c.width(50.0).height(40.0).clips(fn() { clips.get() }) |> ignore
+        c.box(fn(b : view::View) {
+          b.width(50.0).height(40.0).words_placed([text::placed_span("AB", -20.0), text::placed_span("CD", 10.0), text::placed_span("EF", 80.0)], look=view::WordsLook::of(20.0, line=30.0, wrap=false)) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t.frame(ms=16.0)
+  wpu_check(t.glyphs_shown().length() == 6, "all 6 shown, hung out of its box: \{t.glyphs_shown().length()}")
+  clips.set(true)
+  t.frame(ms=16.0)
+  // (what holds it 100 to 150: the pieces at -20 and 80 cut off by it, the one at 10 within)
+  wpu_check(t.glyphs_shown().length() == 2, "clipped by what holds it once said: \{t.glyphs_shown().length()}")
+  t.dispose()
+}
+
+test "words_placed: measured as far as its furthest piece reaches, one line tall" {
+  let held : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(400.0).height(200.0).lines_up(view::Along::Start) |> ignore
+      root.box(fn(b : view::View) {
+        b.words_placed([text::placed_span("AB", -20.0), text::placed_span("EF", 80.0, tracking_pt=4.0)], look=view::WordsLook::of(20.0, line=30.0, wrap=false)) |> ignore
+        held.v = Some(b)
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t.frame(ms=16.0)
+  let (w, h) = collections::opt_unwrap(held.v).laid_size()
+  // (80, then 10 + 4 + 10: no tracking after its last)
+  wpu_check(wpu_near(w, 104.0), "as wide as it reaches: \{w}")
+  wpu_check(wpu_near(h, 30.0), "one line tall: \{h}")
+  t.dispose()
+}
+
+test "words_placed: Natural keeps a mark as the face draws it, Proportional and a lone Auto narrow it" {
+  let modes = [text::WidthMode::Auto, text::WidthMode::Natural, text::WidthMode::Proportional]
+  let widths : Array[Double] = []
+  let styles : Array[Int] = []
+  for i, m in modes {
+    let held : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    // (a quote set apart in a piece of its own, as a typesetter cutting a line at its marks sets it)
+    let q = if i == 0 { "\u{201C}" } else if i == 1 { "\u{201D}" } else { "\u{2018}" }
+    // (shown once the fake host draws such marks as a CJK face does: measured then)
+    let on = signals::signal(false)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.width(400.0).height(200.0).lines_up(view::Along::Start) |> ignore
+        root.show(fn() { on.get() }, fn(s : view::View) {
+          s.box(fn(b : view::View) {
+            b.words_placed([text::placed_span(q, 0.0, width_mode=m)], look=view::WordsLook::of(20.0, line=30.0, wrap=false)) |> ignore
+            held.v = Some(b)
+          })
+          |> ignore
+        })
+      },
+      w=400.0,
+      h=200.0,
+      scale=1.0,
+    )
+    t.cjk_face_marks()
+    on.set(true)
+    t.frame(ms=16.0)
+    styles.push(t.fake.last_shape_style)
+    widths.push(collections::opt_unwrap(held.v).laid_size().0)
+    t.dispose()
+  }
+  wpu_check(wpu_near(widths[0], 10.0), "Auto: a lone quote narrow, its neighbours Latin: \{widths[0]}")
+  wpu_check(wpu_near(widths[1], 20.0), "Natural: a whole em as the face draws it: \{widths[1]}")
+  wpu_check(wpu_near(widths[2], 10.0), "Proportional: narrow: \{widths[2]}")
+  wpu_check((styles[1] & hostapi::style_proportional) == 0, "Natural asks no pwid: \{styles[1]}")
+  wpu_check((styles[2] & hostapi::style_proportional) != 0, "Proportional asks pwid: \{styles[2]}")
+}
+
+test "words_placed: CJK punctuation asked with pwid or not exactly as its width mode says" {
+  for m in [text::WidthMode::Natural, text::WidthMode::Proportional, text::WidthMode::Auto] {
+    for q in ["\u{300C}", "\u{300D}", "\u{FF0C}"] {
+      let t = Tester::tree(
+        fn(root : view::View) {
+          root.width(400.0).height(200.0) |> ignore
+          root.box(fn(b : view::View) {
+            b.words_placed([text::placed_span(q, 0.0, width_mode=m)], look=view::WordsLook::of(20.0, line=30.0, wrap=false)) |> ignore
+          })
+          |> ignore
+        },
+        w=400.0,
+        h=200.0,
+        scale=1.0,
+      )
+      t.frame(ms=16.0)
+      let pwid = (t.fake.last_shape_style & hostapi::style_proportional) != 0
+      let want = m == text::WidthMode::Proportional
+      wpu_check(pwid == want, "\{q}: pwid asked \{pwid}, its mode wants \{want}")
+      t.dispose()
+    }
+  }
+}
+
+test "words_placed: a piece's own serif, weight, slant, ink and face; else the node's look, ink and face" {
+  let held : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(400.0).height(200.0).words_face(Some(5)) |> ignore
+      root.box(fn(b : view::View) {
+        b.words_placed(
+          [
+            text::placed_span("a", 0.0),
+            text::placed_span("b", 20.0, serif=true, weight=700, italic=true, ink=0xFF0000FFL),
+            text::placed_span("c", 40.0, face=Some(6)),
+          ],
+          ink=0x00FF00FFL,
+          look=view::WordsLook::of(20.0, weight=500, line=30.0, wrap=false),
+        )
+        |> ignore
+        held.v = Some(b)
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    scale=1.0,
+  )
+  wpu_check(face_add(5, "/fonts/placed-5.ttf") && face_add(6, "/fonts/placed-6.ttf"), "faces 5 and 6 given")
+  t.frame(ms=16.0)
+  let gl = t.drawn_glyphs()
+  wpu_check(gl.length() == 3, "3 glyphs: \{gl.length()}")
+  wpu_check(gl[0].2 == 0x00FF00FFL && gl[2].2 == 0x00FF00FFL, "the node's ink where a piece says none")
+  wpu_check(gl[1].2 == 0xFF0000FFL, "a piece's own ink")
+  let v = collections::opt_unwrap(held.v)
+  wpu_check(v.words_face_said() == 5, "in the face what holds it says")
+  let look = view::WordsLook::of(20.0, weight=500, line=30.0, wrap=false)
+  let (_, w0, s0, _, _) = view_placed_set(text::placed_span("a", 0.0), look, 1.0, None, 5)
+  let (_, w1, s1, _, _) = view_placed_set(text::placed_span("b", 20.0, serif=true, weight=700, italic=true), look, 1.0, None, 5)
+  let (_, _, s2, _, _) = view_placed_set(text::placed_span("c", 40.0, face=Some(6)), look, 1.0, None, 5)
+  wpu_check(w0 == 500 && w1 == 700, "weight: the node's, else its own")
+  wpu_check(hostapi::face_of_style(s0) == 5, "the node's face: \{hostapi::face_of_style(s0)}")
+  wpu_check((s1 & hostapi::style_serif) != 0 && (s1 & hostapi::style_italic) != 0 && (s0 & (hostapi::style_serif | hostapi::style_italic)) == 0, "serif and slant its own")
+  wpu_check(hostapi::face_of_style(s2) == 6, "its own face: \{hostapi::face_of_style(s2)}")
+  t.dispose()
+  faces_reset()
+}
+
+test "words_placed: By follows its pieces, drawn where they are now, nothing left of where they were" {
+  let held : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let spans = signals::signal([text::placed_span("AB", 0.0)])
+  let t = wpu_tree(view::Live::By(fn() { spans.get() }), held)
+  t.frame(ms=16.0)
+  let x0 = wpu_row(t, 60.0, 100.0)[0].0
+  let r0 = wpu_row(t, 20.0, 60.0)
+  wpu_check(r0.length() == 2 && wpu_near(r0[0].0, x0), "at 0 first")
+  // (the same words moved: drawn where they are now)
+  spans.set([text::placed_span("AB", 30.0, tracking_pt=2.0)])
+  t.frame(ms=16.0)
+  let r1 = wpu_row(t, 20.0, 60.0)
+  wpu_check(r1.length() == 2, "as many glyphs, none of where they were: \{r1.length()}")
+  wpu_check(wpu_near(r1[0].0, x0 + 30.0) && wpu_near(r1[1].0 - r1[0].0, 12.0), "moved and tracked: \{r1[0].0} \{r1[1].0}")
+  // (other words)
+  spans.set([text::placed_span("XYZ", -10.0), text::placed_span("W", 60.0, ink=0xFF0000FFL)])
+  t.frame(ms=16.0)
+  let r2 = wpu_row(t, 20.0, 60.0)
+  wpu_check(r2.length() == 4, "its new words: \{r2.length()}")
+  wpu_check(wpu_near(r2[0].0, x0 - 10.0) && wpu_near(r2[3].0, x0 + 60.0) && r2[3].2 == 0xFF0000FFL, "where and in what they say")
+  wpu_check(collections::opt_unwrap(held.v).tree.placed_words_said() == 1, "one node placing")
+  t.dispose()
+}
+
+test "words_placed: its glyphs kept in its block and slid with it as one piece as it scrolls" {
+  let scroll = view::Scroll::new()
+  let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.scroll_box(fn(body : view::View) {
+        body.box(fn(b : view::View) {
+          b.width(300.0).height(40.0).words_placed(
+            [text::placed_span("\u{300C}", -10.0, width_mode=text::WidthMode::Natural), text::placed_span("AB", 10.0, tracking_pt=1.5), text::placed_span("\u{3002}", 300.0)],
+            look=view::WordsLook::of(20.0, line=30.0, wrap=false),
+          )
+          |> ignore
+          id.v = Some(b.id())
+        })
+        |> ignore
+        body.box(fn(gap : view::View) { gap.width(300.0).height(2000.0) |> ignore }) |> ignore
+      }, scroll=scroll)
+      |> ignore
+    },
+    w=320.0,
+    h=400.0,
+    scale=2.0,
+  )
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let nid = collections::opt_unwrap(id.v)
+  let tree = collections::opt_unwrap(window_zero_tree.v)
+  wpu_check(tree.glyphs_of(nid) is None, "no look of its own on each glyph: rigid")
+  let b0 = match view_blocks.get_at(nid.at, nid.gen) {
+    Some(b) => b
+    None => {
+      wpu_check(false, "a block kept for it")
+      panic("no block")
+    }
+  }
+  wpu_check(b0.glyphs.length() == 4, "its 4 glyphs kept in its block: \{b0.glyphs.length()}")
+  let g0 = t.drawn_glyphs()
+  wpu_check(g0.length() == 4, "4 drawn: \{g0.length()}")
+  // (scrolled by whole pixels, then by half a pixel: its block drawn again, not made again)
+  for dy in [10.0, 13.5, 17.25] {
+    view_paint_work_reset()
+    scroll.put(dy)
+    t.frame(ms=16.0)
+    let w = view_paint_work_now()
+    let b = match view_blocks.get_at(nid.at, nid.gen) {
+      Some(b) => b
+      None => panic("no block")
+    }
+    let g = t.drawn_glyphs()
+    wpu_check(g.length() == 4, "4 drawn at \{dy}")
+    // (as one piece: each glyph as far from the first as before, all moved up by as far as it scrolled, to the pixel)
+    for i in 0..<4 {
+      wpu_check(((g[i].0 - g[0].0) - (g0[i].0 - g0[0].0)).abs() < 0.01, "glyph \{i} kept its place in its line at \{dy}")
+      wpu_check(((g0[i].1 - g[i].1) - dy).abs() <= 0.5, "glyph \{i} moved up \{g0[i].1 - g[i].1} for \{dy}")
+    }
+    if dy == 10.0 {
+      wpu_check(physical_equal(b, b0), "a whole-pixel scroll draws its kept block")
+      wpu_check(w.made == 0, "nothing made again: \{w.made}")
+    } else {
+      wpu_check(b.glyphs.length() == 4, "its glyphs kept as it slides")
+    }
+  }
+  t.dispose()
+}
+
+test "words_placed: with a CJK companion face its marks are shaped whole as their width mode says, kept apart from Auto's" {
+  let t = Tester::tree(fn(root : view::View) { root.width(100.0).height(100.0) |> ignore }, w=100.0, h=100.0, scale=1.0)
+  t.cjk_face_marks()
+  wpu_check(face_add(hostapi::face_ui_cjk, "/fonts/placed-cjk.ttf"), "a companion CJK face")
+  face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.0, weight_off=0)
+  let q = "\u{201C}A\u{4F60}"
+  let prop = hostapi::style_proportional
+  // (Auto: the quote beside a Latin letter narrow; Natural: whole as the face draws it; Proportional: narrow; each its own
+  // shapes, none taken for another's, whichever is shaped first)
+  for round in 0..<2 {
+    let natural = shape(q, 10.0, 400, widths=1).adv[0]
+    let auto = shape(q, 10.0, 400).adv[0]
+    let proportional = shape(q, 10.0, 400, style=prop, widths=2).adv[0]
+    wpu_check(wpu_near(auto, 5.0), "\{round}: Auto narrow beside a Latin letter: \{auto}")
+    wpu_check(wpu_near(natural, 10.0), "\{round}: Natural whole: \{natural}")
+    wpu_check(wpu_near(proportional, 5.0), "\{round}: Proportional narrow: \{proportional}")
+  }
+  face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
+  t.dispose()
+  faces_reset()
+}
+
+///|
+/// The host's shapes asked while `f` runs: each one's words, size and face.
+fn wpu_shapes_asked(f : () -> Unit) -> Array[(String, Double, Int)] {
+  let asked : Array[(String, Double, Int)] = []
+  let host = hostapi::host()
+  let was = host.shape
+  host.shape = fn(text, size, weight, style, out) {
+    asked.push((text, size, hostapi::face_of_style(style)))
+    was(text, size, weight, style, out)
+  }
+  f()
+  host.shape = was
+  asked
+}
+
+test "words_placed: drawn larger than its glyphs are made, its marks shaped again as wide as its mode says, in its own face" {
+  // (each piece in a node drawn twice as large: its glyphs made again at 44, as its mode sets its marks)
+  let check = fn(q : String, m : text::WidthMode, want_cjk : Bool, what : String) {
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.width(400.0).height(200.0) |> ignore
+        root.box(fn(b : view::View) {
+          b.scale(2.0).words_placed([text::placed_span(q, 0.0, width_mode=m)], look=view::WordsLook::of(22.0, line=30.0, wrap=false)) |> ignore
+        })
+        |> ignore
+      },
+      w=400.0,
+      h=200.0,
+      scale=1.0,
+    )
+    t.cjk_face_marks()
+    wpu_check(face_add(hostapi::face_ui_cjk, "/fonts/placed-zoom-cjk.ttf"), "a companion CJK face")
+    face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=1.0, weight_off=0)
+    let asked = wpu_shapes_asked(fn() {
+      t.frame(ms=16.0)
+      t.frame(ms=16.0)
+    })
+    let mut big = 0
+    let mut quote_cjk = false
+    for a in asked {
+      if a.1 == 44.0 {
+        big = big + 1
+        if a.0.contains("\u{201C}") && a.2 == hostapi::face_ui_cjk {
+          quote_cjk = true
+        }
+      }
+    }
+    wpu_check(big > 0, "\{what}: shaped again twice as large: \{asked.length()} asked")
+    wpu_check(quote_cjk == want_cjk, "\{what}: its quote in the companion face \{quote_cjk}, wanted \{want_cjk}")
+    wpu_check(t.drawn_glyphs().length() > 0, "\{what}: drawn")
+    face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
+    t.dispose()
+    faces_reset()
+  }
+  // (beside Han, Auto would set the quote whole in the companion face; Proportional keeps it narrow in the words' face)
+  check("\u{201C}\u{4F60}\u{201D}", text::WidthMode::Proportional, false, "Proportional")
+  // (beside a Latin letter, Auto would set it narrow in the words' face; Natural keeps it whole in the companion face)
+  check("\u{201C}Q", text::WidthMode::Natural, true, "Natural")
+}
+
+test "words_placed: a line break within a piece runs on with a space, every glyph on the one baseline" {
+  let held : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = wpu_tree(view::Live::Is([text::placed_span("A\nB", 0.0), text::placed_span("C\r\nD", 60.0)]), held)
+  t.frame(ms=16.0)
+  let row = wpu_row(t, 0.0, 60.0)
+  wpu_check(row.length() == 4, "4 glyphs: \{row.length()}")
+  for g in row {
+    wpu_check(wpu_near(g.1, row[0].1), "one baseline: \{g.1} vs \{row[0].1}")
+  }
+  // (A, a space, B: B two advances on)
+  wpu_check(wpu_near(row[1].0 - row[0].0, 20.0), "B after a space: \{row[1].0 - row[0].0}")
+  wpu_check(collections::opt_unwrap(held.v).tree.placed_words_said() == 1, "placed")
+  let (_, h) = collections::opt_unwrap(held.v).laid_size()
+  wpu_check(wpu_near(h, 40.0), "its box as said")
+  t.dispose()
+}
+
+test "words_placed: measured by where each cluster reaches, whatever its tracking" {
+  let measure = fn(spans : Array[text::PlacedSpan]) -> Double {
+    let held : signals::Ref[Option[view::View]] = signals::ref_new(None)
+    let t = Tester::tree(
+      fn(root : view::View) {
+        root.width(400.0).height(200.0).lines_up(view::Along::Start) |> ignore
+        root.box(fn(b : view::View) {
+          b.words_placed(spans, look=view::WordsLook::of(20.0, line=30.0, wrap=false)) |> ignore
+          held.v = Some(b)
+        })
+        |> ignore
+      },
+      w=400.0,
+      h=200.0,
+      scale=1.0,
+    )
+    t.frame(ms=16.0)
+    let w = collections::opt_unwrap(held.v).laid_size().0
+    t.dispose()
+    w
+  }
+  // (letters 10 wide at 20)
+  let one = measure([text::placed_span("A", 0.0, tracking_pt=-15.0)])
+  wpu_check(wpu_near(one, 10.0), "one cluster tracked back: as wide as it: \{one}")
+  let back = measure([text::placed_span("ABC", 0.0, tracking_pt=-15.0)])
+  wpu_check(wpu_near(back, 10.0), "clusters each taken back past the one before: the first the furthest: \{back}")
+  let some = measure([text::placed_span("ABC", 5.0, tracking_pt=-4.0)])
+  wpu_check(wpu_near(some, 5.0 + 3.0 * 10.0 - 2.0 * 4.0), "tracked back less: the last the furthest: \{some}")
+  let empty = measure([text::placed_span("AB", 0.0), text::placed_span("", 300.0)])
+  wpu_check(wpu_near(empty, 20.0), "a piece with no words reaching nowhere: \{empty}")
+}
+
+test "words_placed: hung into the window from a box outside it, drawn there frame after frame" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(100.0).height(100.0).clips(true) |> ignore
+      root.box(fn(r : view::View) {
+        r.row(true).width(400.0).height(40.0) |> ignore
+        r.box(fn(gap : view::View) { gap.width(200.0).height(40.0) |> ignore }) |> ignore
+        r.box(fn(b : view::View) {
+          b.width(20.0).height(40.0).words_placed([text::placed_span("AB", -150.0)], look=view::WordsLook::of(20.0, line=30.0, wrap=false)) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+      root.box(fn(c : view::View) { c.width(60.0).height(30.0).words(fn() { "t\{tick.get()}" }, look=view::WordsLook::of(10.0, wrap=false)) |> ignore }) |> ignore
+    },
+    w=100.0,
+    h=100.0,
+    scale=1.0,
+  )
+  for i in 0..<4 {
+    tick.set(i)
+    t.frame(ms=16.0)
+    let row = wpu_row(t, -10.0, 40.0)
+    wpu_check(row.length() == 2, "frame \{i}: its 2 glyphs drawn: \{row.length()}")
+    wpu_check(row[0].0 > 40.0 && row[0].0 < 60.0, "frame \{i}: where they hang, at 50: \{row[0].0}")
+  }
+  t.dispose()
+}
+
+test "words_placed: hung into the window from what holds it outside, kept drawn as what is beside it changes" {
+  set_view_cull_enabled(true)
+  let tick = signals::signal(0)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.scroll_box(fn(body : view::View) {
+        body.box(fn(r : view::View) {
+          r.row(true).width(1000.0).height(40.0) |> ignore
+          // (past the clip and its margin of what is looked at ahead: passed over whole where nothing of it changed)
+          r.box(fn(gap : view::View) { gap.width(500.0).height(40.0) |> ignore }) |> ignore
+          r.box(fn(holder : view::View) {
+            holder.width(40.0).height(40.0) |> ignore
+            holder.box(fn(inner : view::View) {
+              inner.width(40.0).height(40.0) |> ignore
+              inner.box(fn(b : view::View) {
+                b.width(20.0).height(40.0).words_placed([text::placed_span("AB", -450.0)], look=view::WordsLook::of(20.0, line=30.0, wrap=false)) |> ignore
+              })
+              |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        // (a holder of plain words as far past it, passed over whole: the walk does pass over what may be)
+        body.box(fn(r : view::View) {
+          r.row(true).width(1000.0).height(40.0) |> ignore
+          r.box(fn(gap : view::View) { gap.width(500.0).height(40.0) |> ignore }) |> ignore
+          r.box(fn(holder : view::View) {
+            holder.width(40.0).height(40.0) |> ignore
+            holder.box(fn(inner : view::View) { inner.width(40.0).height(40.0).words("far", look=view::WordsLook::of(10.0, wrap=false)) |> ignore }) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        body.box(fn(c : view::View) { c.width(60.0).height(30.0).words(fn() { "t\{tick.get()}" }, look=view::WordsLook::of(10.0, wrap=false)) |> ignore }) |> ignore
+        body.box(fn(gap : view::View) { gap.width(60.0).height(2000.0) |> ignore }) |> ignore
+      }, scroll=scroll)
+      |> ignore
+    },
+    w=100.0,
+    h=200.0,
+    scale=2.0,
+  )
+  let passed0 = view_skip_passed.v
+  for i in 0..<3 {
+    tick.set(i)
+    // (a frame gone through node by node, then the same passing over what lies far past the clip, measured the frame
+    // before: the same instances, its glyphs hung into the window among them)
+    let (whole, skipped) = skip_frames(t)
+    wpu_check(skip_same(whole, skipped), "frame \{i}: the same instances passing over what may be")
+    let row : Array[(Double, Double, Int64)] = []
+    for g in wpu_row(t, -20.0, 40.0) {
+      if g.0 > 30.0 && g.0 < 90.0 {
+        row.push(g)
+      }
+    }
+    wpu_check(row.length() == 2, "frame \{i}: its 2 glyphs drawn: \{row.length()}")
+  }
+  wpu_check(view_skip_passed.v > passed0, "what lies far past the clip passed over, the plain words' holder: \{view_skip_passed.v - passed0}")
+  t.dispose()
+}
+
+test "words_placed: how far it reaches worked out once, kept as it scrolls, again as its pieces change" {
+  let spans = signals::signal([text::placed_span("AB", -10.0), text::placed_span("C", 400.0)])
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.scroll_box(fn(body : view::View) {
+        body.box(fn(b : view::View) {
+          b.width(100.0).height(40.0).words_placed(fn() { spans.get() }, look=view::WordsLook::of(20.0, line=30.0, wrap=false)) |> ignore
+        })
+        |> ignore
+        body.box(fn(gap : view::View) { gap.width(300.0).height(2000.0) |> ignore }) |> ignore
+      }, scroll=scroll)
+      |> ignore
+    },
+    w=320.0,
+    h=400.0,
+    scale=2.0,
+  )
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let made = view_placed_reach_made.v
+  for dy in [5.0, 9.5, 14.25, 20.0] {
+    scroll.put(dy)
+    t.frame(ms=16.0)
+  }
+  wpu_check(view_placed_reach_made.v == made, "kept as it scrolls: worked out \{view_placed_reach_made.v - made} more times")
+  spans.set([text::placed_span("AB", -30.0)])
+  t.frame(ms=16.0)
+  wpu_check(view_placed_reach_made.v > made, "worked out again for its new pieces")
+  let again = view_placed_reach_made.v
+  scroll.put(30.0)
+  t.frame(ms=16.0)
+  wpu_check(view_placed_reach_made.v == again, "and kept again")
+  t.dispose()
+}
+
+test "words_placed: words read right to left reach where they are drawn, not where they would be read" {
+  // (Hebrew letters 10 wide and U+FE50 20 wide between them, read right to left, tracked back 15: drawn ג ב ﹐ א
+  // from the left, U+FE50 reaching 10 left of where the piece starts and the first-read letter's cell from 0)
+  let sp = text::placed_span("\u{05D0}\u{FE50}\u{05D1}\u{05D2}", 0.0, tracking_pt=-15.0)
+  let held : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(400.0).height(200.0).pad_xy(100.0, 20.0).lines_up(view::Along::Start) |> ignore
+      root.box(fn(b : view::View) {
+        b.words_placed([sp], look=view::WordsLook::of(20.0, line=30.0, wrap=false)) |> ignore
+        held.v = Some(b)
+      })
+      |> ignore
+    },
+    w=400.0,
+    h=200.0,
+    scale=1.0,
+  )
+  t.frame(ms=16.0)
+  let look = view::WordsLook::of(20.0, line=30.0, wrap=false)
+  let tl = view_placed_layout(sp, look, 1.0, None, 0)
+  wpu_check(tl.xs_raw.length() == 4, "laid out in the order drawn: \{tl.xs_raw.length()}")
+  let (l, r) = view_placed_span([sp], look, 1.0, None, 0)
+  // (each cluster's cell where it is drawn, from its xs)
+  let mut want_l = 0.0
+  let mut want_r = 0.0
+  for k in 0..<4 {
+    let at = tl.xs_raw[k]
+    let cell = tl.shaped.adv[k] + 15.0
+    want_l = dmin(want_l, at)
+    want_r = dmax(want_r, at + cell)
+  }
+  wpu_check(wpu_near(l, want_l) && wpu_near(r, want_r), "as drawn: (\{l}, \{r}) vs (\{want_l}, \{want_r})")
+  // (added up in the order read, as before: further right than anything drawn)
+  let mut pen = 0.0
+  let mut read_r = 0.0
+  for k in 0..<4 {
+    read_r = dmax(read_r, pen + tl.shaped.adv[k] + 15.0)
+    pen = pen + tl.shaped.adv[k]
+  }
+  wpu_check(!wpu_near(read_r, want_r), "the order read reaches otherwise: \{read_r} vs \{want_r}")
+  let (w, _) = collections::opt_unwrap(held.v).laid_size()
+  wpu_check(wpu_near(w, dmax(want_r, 0.0)), "as wide as drawn: \{w}")
+  // (its glyphs drawn within what it reaches)
+  let gl = wpu_row(t, 0.0, 80.0)
+  wpu_check(gl.length() == 4, "4 drawn: \{gl.length()}")
+  t.dispose()
+}
+
+test "words_placed: how far it reaches worked out again as the theme's digits change" {
+  set_view_cull_enabled(true)
+  // (4 digits from 50 left of the window: 10 wide, all out of it; set all one width and half an em wider, 20 wide,
+  // reaching 30 into it)
+  let make = fn(tab : signals::Signal[Bool], on : signals::Signal[Bool]) -> Tester {
+    Tester::tree(
+      fn(root : view::View) {
+        root.width(100.0).height(100.0).clips(true) |> ignore
+        // (shown once the fake host sets digits all one width wider: shaped then)
+        root.show(fn() { on.get() }, fn(sh : view::View) {
+          sh.box(fn(r : view::View) {
+            r.row(true).width(400.0).height(40.0) |> ignore
+            r.box(fn(gap : view::View) { gap.width(200.0).height(40.0) |> ignore }) |> ignore
+            r.box(fn(b : view::View) {
+              b.width(20.0).height(40.0).words_placed([text::placed_span("1111", -250.0)], look=view::WordsLook::of(20.0, line=30.0, wrap=false)) |> ignore
+            })
+            |> ignore
+          })
+          |> ignore
+        })
+      },
+      w=100.0,
+      h=100.0,
+      scale=1.0,
+      theme=fn() { Theme::{ ..Theme::light(), tabular: tab.get() } },
+    )
+  }
+  let seen = fn(t : Tester) -> Array[(Double, Double, Double, Double)] {
+    let out : Array[(Double, Double, Double, Double)] = []
+    for g in t.glyphs_shown() {
+      if g.1 < 40.0 {
+        out.push(g)
+      }
+    }
+    out
+  }
+  // (drawn cold with the theme's digits all one width: what a frame changing to them must draw)
+  let cold_on = signals::signal(false)
+  let cold = make(signals::signal(true), cold_on)
+  cold.tabular_wider(0.5)
+  cold_on.set(true)
+  cold.frame(ms=16.0)
+  let want = seen(cold)
+  cold.dispose()
+  wpu_check(want.length() > 0, "cold: the digits reaching into the window drawn: \{want.length()}")
+  let tab = signals::signal(false)
+  let on = signals::signal(false)
+  let t = make(tab, on)
+  t.tabular_wider(0.5)
+  on.set(true)
+  t.frame(ms=16.0)
+  wpu_check(seen(t).length() == 0, "proportional digits: none in the window: \{seen(t).length()}")
+  let made = view_placed_reach_made.v
+  tab.set(true)
+  t.frame(ms=16.0)
+  wpu_check(view_placed_reach_made.v > made, "worked out again for the theme's digits")
+  let got = seen(t)
+  wpu_check(got.length() == want.length(), "as drawn cold: \{got.length()} vs \{want.length()}")
+  for k in 0..<got.length() {
+    wpu_check(wpu_near(got[k].0, want[k].0) && wpu_near(got[k].2, want[k].2), "glyph \{k} where drawn cold")
+  }
+  tab.set(false)
+  t.frame(ms=16.0)
+  wpu_check(seen(t).length() == 0, "proportional again: none: \{seen(t).length()}")
+  t.dispose()
+}

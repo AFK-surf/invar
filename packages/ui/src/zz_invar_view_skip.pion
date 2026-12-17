@@ -408,8 +408,14 @@ fn view_skip_special_at(tree : view::Tree, p : view::PaintNode, pflags : Int, sc
 /// it still stands at but gone through again (kept holding something never passed over, or not passed over now) is
 /// taken to hold something never passed over as it begins (2.0): what it holds measured on its own (a container far
 /// below with one glass node in it: its plain rows measured the next frame, passed over the one after).
-fn view_skip_enter_at(tree : view::Tree, p : view::PaintNode, x : Double, y : Double, s : Double, pflags : Int, k : Int, scrims : Bool, unsteady : Bool) -> Unit {
+fn view_skip_enter_at(tree : view::Tree, p : view::PaintNode, x : Double, y : Double, s : Double, pflags : Int, k : Int, scrims : Bool, unsteady : Bool, placed_any : Bool) -> Unit {
   view_skip_box_of_at(p, x, y, s)
+  // (as far as a line it places ahead of time hangs past its box, View::words_placed: view_placed_x)
+  if placed_any {
+    let (ax0, ax1) = view_placed_x(tree, p, x, s)
+    view_skip_scratch[0] = dmin(view_skip_scratch[0], ax0)
+    view_skip_scratch[2] = dmax(view_skip_scratch[2], ax1)
+  }
   let sb = view_skip_scratch
   let x0 = sb[0]
   let y0 = sb[1]

@@ -2125,7 +2125,7 @@ let empty_f64_fixed : FixedArray[Double] = FixedArray::make(0, 0.0)
 let empty_bool_fixed : FixedArray[Bool] = FixedArray::make(0, false)
 
 ///|
-fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color : Int64, alpha : Double, center_in~ : Double = -1.0, spans~ : Array[(Int, Int, Int64)] = empty_text_spans, sets~ : Array[WordsSet] = empty_words_set, font? : (Double, Int, Int, Double), unplaced~ : UnplacedGlyphs = empty_unplaced_glyphs, mono~ : Bool = false) -> Unit {
+fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color : Int64, alpha : Double, center_in~ : Double = -1.0, spans~ : Array[(Int, Int, Int64)] = empty_text_spans, sets~ : Array[WordsSet] = empty_words_set, font? : (Double, Int, Int, Double), unplaced~ : UnplacedGlyphs = empty_unplaced_glyphs, mono~ : Bool = false, widths~ : Int = 0) -> Unit {
 
   let s = tl.shaped
   let n = s.count()
@@ -2147,7 +2147,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   if zoom != 1.0 && !has_inl {
     match font {
       Some((size, weight, style, spacing)) =>
-      match zoomed_keys(tl.text(), s, size, weight, style, spacing) {
+      match zoomed_keys(tl.text(), s, size, weight, style, spacing, widths=widths) {
         Some(big) => {
           keys = big
           z = zoom

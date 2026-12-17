@@ -911,6 +911,8 @@ struct FontShapes {
   cjk_scale_pct : Int
   cjk_weight_off : Int
   rtl : Bool
+  // (how wide their marks of ambiguous width are set: width_mode_code's, 0 as their neighbours say)
+  widths : Int
   map : collections::OrderedMap[String, Shaped]
   // (how a line of its words was last set: words_line_set)
   line_memo : LineSetMemo
@@ -1578,7 +1580,7 @@ fn web_ascii_zoom_keys(text : String, s : Shaped, size : Double, weight : Int, s
 /// The glyphs of words `text`, shaped as `s` is in `size`, `weight`, `style` and `spacing`, shaped again words_zoom
 /// times as large, cluster for cluster: a shot drawn at more pixels a point than the window's draws its words by them,
 /// each made by the host as crisp as that. None at 1, or where they do not come to as many clusters.
-fn zoomed_keys(text : String, s : Shaped, size : Double, weight : Int, style : Int, spacing : Double, cjk_override? : Option[view::CjkOverride]) -> Option[Array[Int]] {
+fn zoomed_keys(text : String, s : Shaped, size : Double, weight : Int, style : Int, spacing : Double, cjk_override? : Option[view::CjkOverride], widths~ : Int = 0) -> Option[Array[Int]] {
   let cjk_override = match cjk_override { Some(v) => v, None => Option::None }
 
   let k = words_zoom.v
@@ -1589,7 +1591,7 @@ fn zoomed_keys(text : String, s : Shaped, size : Double, weight : Int, style : I
   web_ascii_zoom_keys(text, s, size * k, weight, style, spacing * k) is Some(keys) {
     return Some(keys)
   }
-  let big = shape(text, size * k, weight, style=style, spacing=spacing * k, cjk_override=cjk_override)
+  let big = shape(text, size * k, weight, style=style, spacing=spacing * k, cjk_override=cjk_override, widths=widths)
   if big.count() != s.count() {
     return Option::None
   }
@@ -1602,7 +1604,7 @@ fn zoomed_keys(text : String, s : Shaped, size : Double, weight : Int, style : I
       for i in 0..<starts.length() {
         let c = mirror_target(text, bd, starts, lens, keys, i)
         if c >= 0 {
-          let one = shape(c.unsafe_to_char().to_string(), size * k, weight, style=style, spacing=spacing * k, cjk_override=cjk_override)
+          let one = shape(c.unsafe_to_char().to_string(), size * k, weight, style=style, spacing=spacing * k, cjk_override=cjk_override, widths=widths)
           if one.count() == 1 && one.keys[0] >= 0 { keys[i] = one.keys[0] }
         }
       }
@@ -1931,14 +1933,14 @@ fn set_line(line : Double, asc : Double, desc : Double, sc : Double, px : Bool, 
 
 ///|
 /// The shapes of one font (with its effective CJK companion config): looked up by the string alone, no key to build.
-fn font_shapes(size : Double, weight : Int, style : Int, spacing : Double, cjk_slot : Int, cjk_scale_pct : Int, cjk_weight_off : Int, rtl : Bool) -> collections::OrderedMap[String, Shaped] {
-  font_shape_entry(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl).map
+fn font_shapes(size : Double, weight : Int, style : Int, spacing : Double, cjk_slot : Int, cjk_scale_pct : Int, cjk_weight_off : Int, rtl : Bool, widths~ : Int = 0) -> collections::OrderedMap[String, Shaped] {
+  font_shape_entry(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl, widths=widths).map
 }
 
 ///|
-fn font_shape_entry(size : Double, weight : Int, style : Int, spacing : Double, cjk_slot : Int, cjk_scale_pct : Int, cjk_weight_off : Int, rtl : Bool) -> FontShapes {
+fn font_shape_entry(size : Double, weight : Int, style : Int, spacing : Double, cjk_slot : Int, cjk_scale_pct : Int, cjk_weight_off : Int, rtl : Bool, widths~ : Int = 0) -> FontShapes {
   match text_cache.last_font {
-    Some(f) if f.size == size && f.weight == weight && f.style == style && f.spacing == spacing && f.cjk_slot == cjk_slot && f.cjk_scale_pct == cjk_scale_pct && f.cjk_weight_off == cjk_weight_off && f.rtl == rtl => return f
+    Some(f) if f.size == size && f.weight == weight && f.style == style && f.spacing == spacing && f.cjk_slot == cjk_slot && f.cjk_scale_pct == cjk_scale_pct && f.cjk_weight_off == cjk_weight_off && f.rtl == rtl && f.widths == widths => return f
     _ => ()
   }
   for f in text_cache.fonts {
@@ -1949,13 +1951,14 @@ fn font_shape_entry(size : Double, weight : Int, style : Int, spacing : Double, 
     f.cjk_slot == cjk_slot &&
     f.cjk_scale_pct == cjk_scale_pct &&
     f.cjk_weight_off == cjk_weight_off &&
-    f.rtl == rtl {
+    f.rtl == rtl &&
+    f.widths == widths {
       text_cache.last_font = Some(f)
       return f
     }
   }
   let map : collections::OrderedMap[String, Shaped] = collections::ordered_map_new()
-  let f : FontShapes = FontShapes::{ zoom_ascii: None, size: size, weight: weight, style: style, spacing: spacing, cjk_slot: cjk_slot, cjk_scale_pct: cjk_scale_pct, cjk_weight_off: cjk_weight_off, rtl: rtl, map: map, line_memo: line_set_memo_new() }
+  let f : FontShapes = FontShapes::{ zoom_ascii: None, size: size, weight: weight, style: style, spacing: spacing, cjk_slot: cjk_slot, cjk_scale_pct: cjk_scale_pct, cjk_weight_off: cjk_weight_off, rtl: rtl, widths: widths, map: map, line_memo: line_set_memo_new() }
   text_cache.fonts.push(f)
   text_cache.last_font = Some(f)
   f
@@ -3462,7 +3465,7 @@ fn cold_probe_overflows(tl : TextLayout, tw : Double) -> Bool {
 }
 
 ///|
-fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false, probe_width~ : Double = -1.0) -> Shaped {
+fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ : Double = 0.0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, rtl~ : Bool = false, probe_width~ : Double = -1.0, widths~ : Int = 0) -> Shaped {
   // (measured in what the host measures in now, followed: measured again as that changes)
   words_shaped_in.get()
   let style = shape_style(text, style, spacing, keep_tabular)
@@ -3480,7 +3483,7 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
   }
   let cjk_scale = cjk_scale_pct.to_double() / 100.0
   // (right to left, its levels read from a paragraph that runs so: shapes of their own, beside the left to right ones)
-  let shapes = font_shapes(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl)
+  let shapes = font_shapes(size, weight, style, spacing, cjk_slot, cjk_scale_pct, cjk_weight_off, rtl, widths=widths)
   match shapes.get(text) {
     Some(s) => {
       s.set_used(text_cache.frame)
@@ -3492,10 +3495,10 @@ fn shape(text : String, size : Double, weight : Int, style~ : Int = 0, spacing~ 
       if probe_width >= 0.0 && probe_width < 1.0e8 && text.length() > 48 && spacing >= 0.0 && size > 0.0 {
         let (end, digit) = cold_probe_end(text, size, spacing, probe_width)
         if end > 0 {
-          return shape(text.slice(0, end), size, weight, style=style, spacing=spacing, keep_tabular=digit)
+          return shape(text.slice(0, end), size, weight, style=style, spacing=spacing, keep_tabular=digit, widths=widths)
         }
       }
-      shape_made(text, size, weight, style, spacing, rtl, shapes, cjk_slot, cjk_scale_pct, cjk_weight_off, cjk_scale)
+      shape_made(text, size, weight, style, spacing, rtl, shapes, cjk_slot, cjk_scale_pct, cjk_weight_off, cjk_scale, widths=widths)
     }
   }
 }
@@ -3556,6 +3559,26 @@ fn shape_segment_into(sub : String, size : Double, weight : Int, style : Int, bu
 }
 
 ///|
+/// How wide a placed piece's marks of ambiguous width are set (@text.WidthMode), as shape() keeps them apart: 0 as their
+/// neighbours say (every shape but a placed piece's), 1 as the face draws them, 2 always narrow.
+fn width_mode_code(m : text::WidthMode) -> Int {
+  match m {
+    Auto => 0
+    Natural => 1
+    Proportional => 2
+  }
+}
+
+///|
+fn width_mode_of_code(c : Int) -> text::WidthMode {
+  match c {
+    1 => text::WidthMode::Natural
+    2 => text::WidthMode::Proportional
+    _ => text::WidthMode::Auto
+  }
+}
+
+///|
 /// The shaping scratch, made on the first shape that misses the cache (none at start) and kept after.
 fn text_cache_buf() -> FixedArray[Double] {
   match text_cache.buf {
@@ -3582,6 +3605,7 @@ fn shape_made(
   cjk_scale_pct : Int,
   cjk_weight_off : Int,
   cjk_scale : Double,
+  widths~ : Int = 0,
 ) -> Shaped {
   if text_cache.shaped > shapes_most {
     shapes_thin()
@@ -3601,12 +3625,16 @@ fn shape_made(
   let u16_len = (info >> 8).to_int()
   let simple = (flags & shape_flag_simple) != 0
   let has_cjk = (flags & shape_flag_cjk) != 0
-  let has_ambig = (flags & shape_flag_ambig) != 0
+  // (marks of ambiguous width a placed piece says how wide to set (widths, View::words_placed): set so whole, not cut where
+  // their neighbours would have them otherwise, nor shaped by pieces kept for words that follow their neighbours)
+  let width_mode = width_mode_of_code(widths)
+  let has_ambig = (flags & shape_flag_ambig) != 0 && widths == 0
+  let has_ambig_seg = (flags & shape_flag_ambig) != 0
   let has_bidi = (flags & shape_flag_bidi) != 0
   let has_joining = (flags & shape_flag_joining) != 0
   // (only words with at least two units and a pair that CJK autospace / full-width mark compression / keep_stops
   // can actually touch ask the host who spaces words; single U+2026 or ASCII+U+2026 never loads a CJK face just to
-  // probe, while `has_ambig` still drives composite font/width segmentation unchanged)
+  // probe, while `has_ambig_seg` still drives composite font/width segmentation unchanged)
   let may_space = (info & shape_flag_space.to_int64()) != 0L
   let space_prose = may_space &&
   (style & hostapi::style_mono) == 0 &&
@@ -3621,15 +3649,15 @@ fn shape_made(
     0
   } else if cjk_slot == 0 {
     shape_widths(text, size, weight, style, out, has_ambig=has_ambig, keep_stops=keep_stops)
-  } else if !has_cjk && !has_ambig {
+  } else if !has_cjk && !has_ambig_seg {
     // Fast path 1: pure non-CJK with no ambiguous punctuation
     shape_widths(text, size, weight, style, out, has_ambig=false)
   } else {
     // Composite font stack segmentation: 4-tier fast paths avoiding unnecessary width_runs/graphemes
-    if simple && !has_ambig {
+    if simple && !has_ambig_seg {
       scan_unit_cjk_segs(text, None)
     } else if simple {
-      let wruns = text::width_runs(text)
+      let wruns = text::width_runs_in(text, width_mode)
       let mut r = 0
       for i in 0..<u16_len {
         while r < wruns.length() - 1 && i >= wruns[r].1 {
@@ -3639,7 +3667,7 @@ fn shape_made(
         let is_c = is_cjk_cluster(text, i, is_narrow)
         shape_scratch.segment(i, i + 1, is_c)
       }
-    } else if !has_ambig {
+    } else if !has_ambig_seg {
       let gbs = text::graphemes(text)
       for gi in 0..<(gbs.length() - 1) {
         let cs = gbs[gi]
@@ -3648,7 +3676,7 @@ fn shape_made(
         shape_scratch.segment(cs, ce, is_c)
       }
     } else {
-      let wruns = text::width_runs(text)
+      let wruns = text::width_runs_in(text, width_mode)
       let gbs = text::graphemes(text)
       let mut r = 0
       for gi in 0..<(gbs.length() - 1) {
@@ -3697,7 +3725,7 @@ fn shape_made(
         let seg_weight = if is_c { cjk_weight } else { weight }
         let seg_style = if is_c { cjk_style } else { style }
         // Segments with appended boundary context cannot share `smap` with unstripped spans of `sub`.
-        if extra == 0 && utf16::len(sub) <= 64 {
+        if extra == 0 && widths == 0 && utf16::len(sub) <= 64 {
           let smap = seg_font_shapes(seg_size, seg_weight, seg_style)
           match smap.get(sub) {
             Some(cached) => {
@@ -4034,7 +4062,7 @@ fn shape_made(
     }
     Option::None => ()
   }
-  if need_spacing || (cjk_slot != 0 && (has_cjk || has_ambig)) { shape_scratch.reset() }
+  if need_spacing || (cjk_slot != 0 && (has_cjk || has_ambig_seg)) { shape_scratch.reset() }
   let s = shaped_make(text, starts, lens, adv, keys, cu, brk, u16_len, bd, simple, spacing / 2.0, has_cjk, shift, trail, lead, (info & shape_flag_nl.to_int64()) != 0L)
   shapes.set(text, s)
   text_cache.shaped = text_cache.shaped + 1
@@ -5809,12 +5837,12 @@ fn count_text_lines(s : Shaped, text : String, max_w : Double, indent : Double, 
 ///|
 /// `rtl`: read as a paragraph right to left (View::dir), for words of one set of faces; words in sets of their own
 /// (`set`: a document's or an editor's, shape_set) are read left to right, their levels their own.
-fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent~ : Double = 0.0, line~ : Double = 0.0, trim~ : Bool = false, spacing~ : Double = 0.0, style~ : Int = 0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, set~ : Array[WordsSet] = empty_words_set, rtl~ : Bool = false, inl~ : Array[WordsInline] = empty_words_inlines) -> TextLayout {
+fn layout_text(text : String, size : Double, weight : Int, max_w : Double, wrap : Bool, indent~ : Double = 0.0, line~ : Double = 0.0, trim~ : Bool = false, spacing~ : Double = 0.0, style~ : Int = 0, keep_tabular~ : Bool = false, cjk_override~ : Option[view::CjkOverride] = Option::None, set~ : Array[WordsSet] = empty_words_set, rtl~ : Bool = false, inl~ : Array[WordsInline] = empty_words_inlines, widths~ : Int = 0) -> TextLayout {
 
   // (`inl`: stretches shown as something else, words_inlines_fit's, shape_set)
   let plain = set.is_empty() && inl.is_empty()
   let s = if plain {
-    shape(text, size, weight, style=style, spacing=spacing, keep_tabular=keep_tabular, cjk_override=cjk_override, rtl=rtl)
+    shape(text, size, weight, style=style, spacing=spacing, keep_tabular=keep_tabular, cjk_override=cjk_override, rtl=rtl, widths=widths)
   } else {
     shape_set(text, size, weight, style, set, inl=inl)
   }
