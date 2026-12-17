@@ -193,14 +193,13 @@ test "mono_fit: a code arrow at the end of a line and at the start of the next, 
 }
 
 test "mono_fit: a symbol beyond the BMP (a surrogate pair) set against letters is narrowed" {
-  // (the fake host keys a cluster by its first UTF-16 unit: U+1F858's high surrogate)
   // (the fake host's cells: "a" and "b" 0.6 em, U+1F858 a whole one, 20 pt)
   let t = Tester::tree(mft_code_words("a\u{1F858}b"), w=900.0, h=300.0, scale=mft_sc)
   t.frame()
   let pen0 = mft_glyphs()[0].0
   let shaped = shape("a\u{1F858}b", 20.0, 400, style=hostapi::style_mono)
   mft_check(shaped.count() == 3 && shaped.len_at(1) == 2, "one surrogate-pair cluster")
-  mft_host(20.0, mft_sc, [(0xD83E, 1.3)])
+  mft_host(20.0, mft_sc, [(0x1F858, 1.3)])
   t.frame()
   let (x, _, w, _) = mft_glyphs()[1]
   let raw_w = 26.0 + 2.0 / mft_sc

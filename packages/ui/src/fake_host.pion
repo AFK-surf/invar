@@ -950,6 +950,117 @@ fn FakeHost::words_spaced(self : FakeHost) -> Int {
 }
 
 ///|
+/// Unicode 18.0 Emoji_Presentation=Yes (maximal runs of /\p{Emoji_Presentation}/u).
+/// Whole pictograph blocks also contain text symbols, such as U+1F5A5.
+fn fake_cp_is_color_emoji(cp : Int) -> Bool {
+  if cp < 0x231A || (cp > 0x2B55 && cp < 0x1F004) || cp > 0x1FAFA {
+    return false
+  }
+  if cp <= 0x2B55 {
+    (cp >= 0x231A && cp <= 0x231B) ||
+    (cp >= 0x23E9 && cp <= 0x23EC) ||
+    cp == 0x23F0 ||
+    cp == 0x23F3 ||
+    (cp >= 0x25FD && cp <= 0x25FE) ||
+    (cp >= 0x2614 && cp <= 0x2615) ||
+    (cp >= 0x2648 && cp <= 0x2653) ||
+    cp == 0x267F ||
+    cp == 0x2693 ||
+    cp == 0x26A1 ||
+    (cp >= 0x26AA && cp <= 0x26AB) ||
+    (cp >= 0x26BD && cp <= 0x26BE) ||
+    (cp >= 0x26C4 && cp <= 0x26C5) ||
+    cp == 0x26CE ||
+    cp == 0x26D4 ||
+    cp == 0x26EA ||
+    (cp >= 0x26F2 && cp <= 0x26F3) ||
+    cp == 0x26F5 ||
+    cp == 0x26FA ||
+    cp == 0x26FD ||
+    cp == 0x2705 ||
+    (cp >= 0x270A && cp <= 0x270B) ||
+    cp == 0x2728 ||
+    cp == 0x274C ||
+    cp == 0x274E ||
+    (cp >= 0x2753 && cp <= 0x2755) ||
+    cp == 0x2757 ||
+    (cp >= 0x2795 && cp <= 0x2797) ||
+    cp == 0x27B0 ||
+    cp == 0x27BF ||
+    (cp >= 0x2B1B && cp <= 0x2B1C) ||
+    cp == 0x2B50 ||
+    cp == 0x2B55
+  } else {
+    cp == 0x1F004 ||
+    cp == 0x1F0CF ||
+    cp == 0x1F18E ||
+    (cp >= 0x1F191 && cp <= 0x1F19A) ||
+    (cp >= 0x1F1E6 && cp <= 0x1F1FF) ||
+    cp == 0x1F201 ||
+    cp == 0x1F21A ||
+    cp == 0x1F22F ||
+    (cp >= 0x1F232 && cp <= 0x1F236) ||
+    (cp >= 0x1F238 && cp <= 0x1F23A) ||
+    (cp >= 0x1F250 && cp <= 0x1F251) ||
+    (cp >= 0x1F300 && cp <= 0x1F320) ||
+    (cp >= 0x1F32D && cp <= 0x1F335) ||
+    (cp >= 0x1F337 && cp <= 0x1F37C) ||
+    (cp >= 0x1F37E && cp <= 0x1F393) ||
+    (cp >= 0x1F3A0 && cp <= 0x1F3CA) ||
+    (cp >= 0x1F3CF && cp <= 0x1F3D3) ||
+    (cp >= 0x1F3E0 && cp <= 0x1F3F0) ||
+    cp == 0x1F3F4 ||
+    (cp >= 0x1F3F8 && cp <= 0x1F43E) ||
+    cp == 0x1F440 ||
+    (cp >= 0x1F442 && cp <= 0x1F4FC) ||
+    (cp >= 0x1F4FF && cp <= 0x1F53D) ||
+    (cp >= 0x1F54B && cp <= 0x1F54E) ||
+    (cp >= 0x1F550 && cp <= 0x1F567) ||
+    cp == 0x1F57A ||
+    (cp >= 0x1F595 && cp <= 0x1F596) ||
+    cp == 0x1F5A4 ||
+    (cp >= 0x1F5FB && cp <= 0x1F64F) ||
+    (cp >= 0x1F680 && cp <= 0x1F6C5) ||
+    cp == 0x1F6CC ||
+    (cp >= 0x1F6D0 && cp <= 0x1F6D2) ||
+    (cp >= 0x1F6D5 && cp <= 0x1F6D9) ||
+    (cp >= 0x1F6DC && cp <= 0x1F6DF) ||
+    (cp >= 0x1F6EB && cp <= 0x1F6EC) ||
+    (cp >= 0x1F6F4 && cp <= 0x1F6FC) ||
+    (cp >= 0x1F7E0 && cp <= 0x1F7EB) ||
+    cp == 0x1F7F0 ||
+    (cp >= 0x1F90C && cp <= 0x1F93A) ||
+    (cp >= 0x1F93C && cp <= 0x1F945) ||
+    (cp >= 0x1F947 && cp <= 0x1F9FF) ||
+    (cp >= 0x1FA70 && cp <= 0x1FA7C) ||
+    (cp >= 0x1FA80 && cp <= 0x1FAC6) ||
+    cp == 0x1FAC8 ||
+    (cp >= 0x1FACC && cp <= 0x1FADD) ||
+    (cp >= 0x1FADF && cp <= 0x1FAEB) ||
+    (cp >= 0x1FAEF && cp <= 0x1FAFA)
+  }
+}
+
+///|
+/// Preserve explicit text (bit 23) and emoji (bit 24) presentation in the cache key,
+/// below the recorded-table fallback tag and subpixel phase. Text wins if both occur.
+fn fake_cluster_key(text : String, start : Int, end : Int, cp : Int) -> Int {
+  let base = if text_table.v is Some(_) { cp | fake_fallback_glyph_bit } else { cp }
+  let mut key = base
+  let first = if cp == 0xFE0E || cp == 0xFE0F { start } else { start + 1 }
+  for i in first..<end {
+    let unit = utf16::code_unit_at(text, i).to_int()
+    if unit == 0xFE0E {
+      return base | 0x00800000
+    }
+    if unit == 0xFE0F {
+      key = base | 0x01000000
+    }
+  }
+  key
+}
+
+///|
 /// Fake shaping: one cluster per extended grapheme cluster, as real hosts
 /// make them; Latin half an em wide (0.6 in the code face; ASCII as a real face where the test says:
 /// Tester::latin_advances), everything else a full em.
@@ -983,7 +1094,7 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
   let mut i = 0
   let mut k = 0
   while i < n && k < cap {
-    let c = utf16::code_unit_at(text, i).to_int()
+    let c = cp_at(text, i)
     let len = text::next_grapheme(text, i) - i
     let mono = (style & hostapi::style_mono) != 0
     // (a letter measured as a real face measures it: latin_advances)
@@ -1028,10 +1139,8 @@ fn FakeHost::shape(self : FakeHost, text : String, size : Double, weight : Int, 
       -1.0
     } else if c == 0xE000 && k > 0 && (style & hostapi::style_no_ligatures) == 0 {
       -2.0
-    } else if text_table.v is Some(_) {
-      (c | fake_fallback_glyph_bit).to_double()
     } else {
-      c.to_double()
+      fake_cluster_key(text, i, i + len, c).to_double()
     }
     i = i + len
     k = k + 1
@@ -1060,12 +1169,7 @@ fn FakeHost::text_key(self : FakeHost, text : String, size : Double, weight : In
   }
   match kept_key(text, size, weight, style) {
     Some(k) => k
-    Option::None =>
-    if text_table.v is Some(_) {
-      utf16::code_unit_at(text, 0).to_int() | fake_fallback_glyph_bit
-    } else {
-      utf16::code_unit_at(text, 0).to_int()
-    }
+    Option::None => fake_cluster_key(text, 0, utf16::len(text), cp_at(text, 0))
   }
 }
 
@@ -1121,7 +1225,8 @@ fn FakeHost::glyph(self : FakeHost, key : Int, out : FixedArray[Double]) -> Unit
   out[3] = self.glyph_box.1
   out[4] = 0.0
   out[5] = -10.0
-  out[6] = if (key & 0x01FFFFFF) >= 0x1F000 { 1.0 } else { 0.0 }
+  let color = (key & 0x00800000) == 0 && ((key & 0x01000000) != 0 || fake_cp_is_color_emoji(key & 0x007FFFFF))
+  out[6] = if color { 1.0 } else { 0.0 }
 }
 
 ///|
