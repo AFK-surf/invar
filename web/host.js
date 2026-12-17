@@ -1238,13 +1238,23 @@ ${makeVSBody('', '')}`;
   #if defined(ONE_KIND) && (ONE_KIND < 0 || ONE_KIND == 18)
   // A convex quad or triangle (kind 18, packages/ui/src/shape.pion): vertices v0..v3 in clockwise order (Y-down),
   // local to the instance's rect; mask bits 0..3 enable analytic AA on exterior edges while interior shared
-  // triangulation diagonals clip hard (d <= 0) with zero seam.
+  // triangulation diagonals clip hard (d <= 0) with zero seam. On the interior side (d <= 0) analytic AA uses
+  // distance to the edge segment [a, b] so an obtuse sliver triangle's exterior edge cannot fade pixels past its
+  // endpoints, while the exterior side (d > 0) keeps perpendicular line distance so adjacent obtuse exterior edges
+  // do not clip each other's outer AA fringe.
   float mb_quad_edge(float2 lp, float2 a, float2 b, int aa, float scale) {
     float2 e = b - a;
     float len = length(e);
     if (len < 1e-6) return 1.0;
-    float d = dot(lp - a, float2(e.y, -e.x)) / len;
-    return aa != 0 ? clamp(0.5 - d * scale, 0.0, 1.0) : (d <= 0.0 ? 1.0 : 0.0);
+    float2 p = lp - a;
+    float d = dot(p, float2(e.y, -e.x)) / len;
+    if (aa == 0) return d <= 0.0 ? 1.0 : 0.0;
+    if (d <= 0.0) {
+      float s = dot(p, e) / len;
+      float dist = s < 0.0 ? length(p) : (s > len ? length(lp - b) : -d);
+      return clamp(0.5 + dist * scale, 0.0, 1.0);
+    }
+    return clamp(0.5 - d * scale, 0.0, 1.0);
   }
   float mb_quad_cover(float2 lp, float2 v0, float2 v1, float2 v2, float2 v3, int mask, float scale) {
     float c = mb_quad_edge(lp, v0, v1, mask & 1, scale);
