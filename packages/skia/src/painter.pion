@@ -37,7 +37,8 @@ struct RasterPipelineBlitter {
   mask : Option[MaskCtx]
   pixmap_src : Pixmap
   pixmap : SubPixmap
-  memset2d_color : Option[PremultipliedColorU8]
+  solid_color : Option[PremultipliedColorU8]
+  solid_aa : Bool
   mut blit_anti_h_rp : Option[RasterPipeline]
   mut blit_rect_rp : Option[RasterPipeline]
   mut blit_mask_rp : Option[RasterPipeline]
@@ -180,16 +181,22 @@ fn RasterPipelineBlitter::new(paint : Paint, mask : Option[MaskCtx], pixmap : Su
   if paint.shader.is_opaque() && blend_mode == BlendMode::SourceOver && mask is Option::None {
     blend_mode = BlendMode::Source
   }
-  let mut memset2d_color : Option[PremultipliedColorU8] = Option::None
-  if paint.is_solid_color() && blend_mode == BlendMode::Source && mask is Option::None {
+  let mut solid_color : Option[PremultipliedColorU8] = Option::None
+  let mut solid_aa = false
+  if mask is Option::None && (blend_mode == BlendMode::Source || blend_mode == BlendMode::SourceOver) {
     match paint.shader {
-      Shader::SolidColor(color) => memset2d_color = Some(color.premultiply().to_color_u8())
+      Shader::SolidColor(color) => {
+        solid_aa = !paint.force_hq_pipeline && paint.colorspace == ColorSpace::Linear && norm_ok(color.r) && norm_ok(color.g) && norm_ok(color.b) && norm_ok(color.a)
+        if solid_aa || blend_mode == BlendMode::Source {
+          solid_color = Some(color.premultiply().to_color_u8())
+        }
+      }
       _ => ()
     }
   }
   if blend_mode == BlendMode::Clear && !paint.anti_alias && mask is Option::None {
     blend_mode = BlendMode::Source
-    memset2d_color = Some(PremultipliedColorU8::{ r: 0, g: 0, b: 0, a: 0 })
+    solid_color = Some(PremultipliedColorU8::{ r: 0, g: 0, b: 0, a: 0 })
   }
   let pixmap_src = match paint.shader {
     Shader::PatternShader(patt) => patt.pixmap
@@ -201,7 +208,8 @@ fn RasterPipelineBlitter::new(paint : Paint, mask : Option[MaskCtx], pixmap : Su
     mask: mask,
     pixmap_src: pixmap_src,
     pixmap: pixmap,
-    memset2d_color: memset2d_color,
+    solid_color: solid_color,
+    solid_aa: solid_aa,
     blit_anti_h_rp: Option::None,
     blit_rect_rp: Option::None,
     blit_mask_rp: Option::None,
@@ -219,7 +227,8 @@ fn RasterPipelineBlitter::new_mask(pixmap : SubPixmap) -> RasterPipelineBlitter 
     mask: Option::None,
     pixmap_src: empty_src,
     pixmap: pixmap,
-    memset2d_color: Some(color.to_color_u8()),
+    solid_color: Some(color.to_color_u8()),
+    solid_aa: false,
     blit_anti_h_rp: Option::None,
     blit_rect_rp: Option::None,
     blit_mask_rp: Option::None,
@@ -266,6 +275,36 @@ fn RasterPipelineBlitter::blit_h(self : RasterPipelineBlitter, x : Int, y : Int,
 
 ///|
 fn RasterPipelineBlitter::blit_anti_h(self : RasterPipelineBlitter, x : Int, y : Int, aa : FixedArray[Int], runs : FixedArray[Int]) -> Unit {
+  if self.solid_aa {
+    match self.solid_color {
+      Option::None => ()
+      Some(c) => {
+        let data = self.pixmap.data
+        let base = self.pixmap.offset_at(x, y) * 4
+        let source = self.blend_mode == BlendMode::Source
+        let mut i = 0
+        while runs[i] != 0 {
+          let width = runs[i]
+          let alpha = aa[i]
+          if alpha != 0 {
+            let o = base + i * 4
+            if source {
+              // Opaque SourceOver was folded into Source at construction.
+              if alpha == 255 {
+                simd_fill_rgba8(data, o, width, lowp_pack_rgba(c.r, c.g, c.b, c.a))
+              } else {
+                lowp_lerp_span(data, o, width, c.r, c.g, c.b, c.a, alpha)
+              }
+            } else {
+              lowp_over_span(data, o, width, div255(mul16(c.r, alpha)), div255(mul16(c.g, alpha)), div255(mul16(c.b, alpha)), div255(mul16(c.a, alpha)))
+            }
+          }
+          i += width
+        }
+        return
+      }
+    }
+  }
   let mask_ctx = self.mask_ctx()
   let mut x = x
   let mut offset = 0
@@ -321,43 +360,30 @@ fn RasterPipelineBlitter::blit_rect_xywh(self : RasterPipelineBlitter, rx : Int,
   if rw <= 0 || rh <= 0 {
     return
   }
-  match self.memset2d_color {
+  match self.solid_color {
     Some(c) => {
       let d = self.pixmap.data
-      if self.is_mask {
-        let ab = c.a.to_byte()
-        let packed = lowp_pack_rgba(c.a, c.a, c.a, c.a)
-        if rh == 1 || (rx == 0 && rw == self.pixmap.real_width) {
-          let start = self.pixmap.offset_at(rx, ry)
-          let total = rw * rh
-          let w4 = total >> 2
-          if w4 > 0 {
-            simd_fill_rgba8(d, start, w4, packed)
+      let mask = self.is_mask
+      let packed = if mask { lowp_pack_rgba(c.a, c.a, c.a, c.a) } else { lowp_pack_rgba(c.r, c.g, c.b, c.a) }
+      let contiguous = rx == 0 && rw == self.pixmap.real_width
+      let width = if contiguous { rw * rh } else { rw }
+      let rows = if contiguous { 1 } else { rh }
+      for y in 0..<rows {
+        let start = self.pixmap.offset_at(rx, ry + y)
+        if mask {
+          let words = width >> 2
+          if words > 0 {
+            simd_fill_rgba8(d, start, words, packed)
           }
-          for i in (start + (w4 << 2))..<(start + total) {
-            d[i] = ab
+          for i in (start + (words << 2))..<(start + width) {
+            d[i] = c.a.to_byte()
+          }
+        } else if self.blend_mode == BlendMode::SourceOver && c.a != 255 {
+          if packed != 0U {
+            simd_over_solid_rgba8(d, start * 4, width, packed)
           }
         } else {
-          let w4 = rw >> 2
-          let tail_off = w4 << 2
-          for y in 0..<rh {
-            let start = self.pixmap.offset_at(rx, ry + y)
-            if w4 > 0 {
-              simd_fill_rgba8(d, start, w4, packed)
-            }
-            for i in (start + tail_off)..<(start + rw) {
-              d[i] = ab
-            }
-          }
-        }
-      } else {
-        let rgba = lowp_pack_rgba(c.r, c.g, c.b, c.a)
-        if rh == 1 || (rx == 0 && rw == self.pixmap.real_width) {
-          simd_fill_rgba8(d, self.pixmap.offset_at(rx, ry) * 4, rw * rh, rgba)
-        } else {
-          for y in 0..<rh {
-            simd_fill_rgba8(d, self.pixmap.offset_at(rx, ry + y) * 4, rw, rgba)
-          }
+          simd_fill_rgba8(d, start * 4, width, packed)
         }
       }
     }

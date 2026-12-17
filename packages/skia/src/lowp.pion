@@ -261,35 +261,11 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
       if tail_mode == 0 {
         simd_fill_rgba8(data, o, rw, lowp_pack_rgba(r, g, b, a))
       } else if tail_mode == 1 {
-        if a == 255 {
-          simd_fill_rgba8(data, o, rw, lowp_pack_rgba(r, g, b, 255))
-        } else if a != 0 || r != 0 || g != 0 || b != 0 {
-          simd_over_solid_rgba8(data, o, rw, lowp_pack_rgba(r, g, b, a))
-        }
+        lowp_over_span(data, o, rw, r, g, b, a)
       } else if tail_mode == 2 {
-        let mut oi = o
-        let end_o = o + rw * 4
-        let rc = mul16(r, cov)
-        let gc = mul16(g, cov)
-        let bc = mul16(b, cov)
-        let ac = mul16(a, cov)
-        while oi < end_o {
-          data[oi] = (div255(w16(mul16(data[oi].to_int(), icov) + rc)) & 0xFF).to_byte()
-          data[oi + 1] = (div255(w16(mul16(data[oi + 1].to_int(), icov) + gc)) & 0xFF).to_byte()
-          data[oi + 2] = (div255(w16(mul16(data[oi + 2].to_int(), icov) + bc)) & 0xFF).to_byte()
-          data[oi + 3] = (div255(w16(mul16(data[oi + 3].to_int(), icov) + ac)) & 0xFF).to_byte()
-          oi += 4
-        }
+        lowp_lerp_span(data, o, rw, r, g, b, a, cov)
       } else {
-        let sr = div255(mul16(r, cov))
-        let sg = div255(mul16(g, cov))
-        let sb = div255(mul16(b, cov))
-        let sa = div255(mul16(a, cov))
-        if sa == 255 {
-          simd_fill_rgba8(data, o, rw, lowp_pack_rgba(sr, sg, sb, 255))
-        } else if sa != 0 || sr != 0 || sg != 0 || sb != 0 {
-          simd_over_solid_rgba8(data, o, rw, lowp_pack_rgba(sr, sg, sb, sa))
-        }
+        lowp_over_span(data, o, rw, div255(mul16(r, cov)), div255(mul16(g, cov)), div255(mul16(b, cov)), div255(mul16(a, cov)))
       }
       y += 1
     }
@@ -389,6 +365,35 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
 }
 
 ///|
+/// Source coverage interpolates before rounding, unlike SourceOver.
+fn lowp_lerp_span(data : FixedArray[Byte], start : Int, width : Int, r : Int, g : Int, b : Int, a : Int, c : Int) -> Unit {
+  let ic = inv255(c)
+  let rc = mul16(r, c)
+  let gc = mul16(g, c)
+  let bc = mul16(b, c)
+  let ac = mul16(a, c)
+  let mut o = start
+  let end = start + width * 4
+  while o < end {
+    data[o] = div255(mul16(data[o].to_int(), ic) + rc).to_byte()
+    data[o + 1] = div255(mul16(data[o + 1].to_int(), ic) + gc).to_byte()
+    data[o + 2] = div255(mul16(data[o + 2].to_int(), ic) + bc).to_byte()
+    data[o + 3] = div255(mul16(data[o + 3].to_int(), ic) + ac).to_byte()
+    o += 4
+  }
+}
+
+///|
+fn lowp_over_span(data : FixedArray[Byte], o : Int, width : Int, r : Int, g : Int, b : Int, a : Int) -> Unit {
+  let rgba = lowp_pack_rgba(r, g, b, a)
+  if a == 255 {
+    simd_fill_rgba8(data, o, width, rgba)
+  } else if rgba != 0U {
+    simd_over_solid_rgba8(data, o, width, rgba)
+  }
+}
+
+///|
 // test shim: delegates to `lowp_start_xywh`
 fn lowp_start(stages : Array[Stage], rect : ScreenIntRect, aa_mask_ctx : AAMaskCtx, mask_ctx : MaskCtx, ctx : Context, dst : SubPixmap, scratch : PipelineScratch) -> Unit {
   lowp_start_xywh(stages, rect.x, rect.y, rect.width, rect.height, aa_mask_ctx, mask_ctx, ctx, dst, scratch)
@@ -426,23 +431,8 @@ fn lowp_start_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int
           return
         }
         let (r, g, b, a) = ctx.uniform_rgba
-        if a == 0 && r == 0 && g == 0 && b == 0 {
-          return
-        }
-        if a == 255 {
-          let rgba = lowp_pack_rgba(r, g, b, 255)
-          let mut y = ry
-          while y < rbot {
-            simd_fill_rgba8(data, dst.offset_at(rx, y) * 4, rw, rgba)
-            y += 1
-          }
-          return
-        }
-        let rgba = lowp_pack_rgba(r, g, b, a)
-        let mut y = ry
-        while y < rbot {
-          simd_over_solid_rgba8(data, dst.offset_at(rx, y) * 4, rw, rgba)
-          y += 1
+        for y in ry..<rbot {
+          lowp_over_span(data, dst.offset_at(rx, y) * 4, rw, r, g, b, a)
         }
         return
       }
@@ -485,23 +475,8 @@ fn lowp_start_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int
       (UniformColor, LoadDestination, Lerp1Float, Store) => {
         let (r, g, b, a) = ctx.uniform_rgba
         let c = f2u16(ctx.current_coverage * 255.0 + 0.5)
-        let ic = inv255(c)
-        let rc = mul16(r, c)
-        let gc = mul16(g, c)
-        let bc = mul16(b, c)
-        let ac = mul16(a, c)
-        let mut y = ry
-        while y < rbot {
-          let mut o = dst.offset_at(rx, y) * 4
-          let end_o = o + rw * 4
-          while o < end_o {
-            data[o] = (div255(w16(mul16(data[o].to_int(), ic) + rc)) & 0xFF).to_byte()
-            data[o + 1] = (div255(w16(mul16(data[o + 1].to_int(), ic) + gc)) & 0xFF).to_byte()
-            data[o + 2] = (div255(w16(mul16(data[o + 2].to_int(), ic) + bc)) & 0xFF).to_byte()
-            data[o + 3] = (div255(w16(mul16(data[o + 3].to_int(), ic) + ac)) & 0xFF).to_byte()
-            o += 4
-          }
-          y += 1
+        for y in ry..<rbot {
+          lowp_lerp_span(data, dst.offset_at(rx, y) * 4, rw, r, g, b, a, c)
         }
         return
       }
@@ -519,12 +494,7 @@ fn lowp_start_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int
             while i < tail {
               let c = if i == 0 { d0 } else if i == 1 { d1 } else { 0 }
               if c != 0 {
-                let ic = inv255(c)
-                let p = o + i * 4
-                data[p] = (div255(w16(mul16(data[p].to_int(), ic) + mul16(r, c))) & 0xFF).to_byte()
-                data[p + 1] = (div255(w16(mul16(data[p + 1].to_int(), ic) + mul16(g, c))) & 0xFF).to_byte()
-                data[p + 2] = (div255(w16(mul16(data[p + 2].to_int(), ic) + mul16(b, c))) & 0xFF).to_byte()
-                data[p + 3] = (div255(w16(mul16(data[p + 3].to_int(), ic) + mul16(a, c))) & 0xFF).to_byte()
+                lowp_lerp_span(data, o + i * 4, 1, r, g, b, a, c)
               }
               i += 1
             }
@@ -574,54 +544,13 @@ fn lowp_start_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int
         let sg = div255(mul16(g, c))
         let sb = div255(mul16(b, c))
         let sa = div255(mul16(a, c))
-        if sa == 0 && sr == 0 && sg == 0 && sb == 0 {
-          return
-        }
-        if sa == 255 {
-          let rgba = lowp_pack_rgba(sr, sg, sb, 255)
-          let mut y = ry
-          while y < rbot {
-            simd_fill_rgba8(data, dst.offset_at(rx, y) * 4, rw, rgba)
-            y += 1
-          }
-          return
-        }
-        let rgba = lowp_pack_rgba(sr, sg, sb, sa)
-        let mut y = ry
-        while y < rbot {
-          simd_over_solid_rgba8(data, dst.offset_at(rx, y) * 4, rw, rgba)
-          y += 1
+        for y in ry..<rbot {
+          lowp_over_span(data, dst.offset_at(rx, y) * 4, rw, sr, sg, sb, sa)
         }
         return
       }
-      (UniformColor, LoadDestination, StSourceOver, Lerp1Float, Store) => {
-        let (r, g, b, a) = ctx.uniform_rgba
-        let c = f2u16(ctx.current_coverage * 255.0 + 0.5)
-        let ic = inv255(c)
-        let ia = inv255(a)
-        let mut y = ry
-        while y < rbot {
-          let mut o = dst.offset_at(rx, y) * 4
-          let end_o = o + rw * 4
-          while o < end_o {
-            let dr = data[o].to_int()
-            let dg = data[o + 1].to_int()
-            let db = data[o + 2].to_int()
-            let da = data[o + 3].to_int()
-            let or_ = w16(r + div255(mul16(dr, ia)))
-            let og = w16(g + div255(mul16(dg, ia)))
-            let ob = w16(b + div255(mul16(db, ia)))
-            let oa = w16(a + div255(mul16(da, ia)))
-            data[o] = (div255(w16(mul16(dr, ic) + mul16(or_, c))) & 0xFF).to_byte()
-            data[o + 1] = (div255(w16(mul16(dg, ic) + mul16(og, c))) & 0xFF).to_byte()
-            data[o + 2] = (div255(w16(mul16(db, ic) + mul16(ob, c))) & 0xFF).to_byte()
-            data[o + 3] = (div255(w16(mul16(da, ic) + mul16(oa, c))) & 0xFF).to_byte()
-            o += 4
-          }
-          y += 1
-        }
-        return
-      }
+      // SourceOver always pre-scales coverage. A manually constructed
+      // post-blend Lerp1Float sequence uses the generic interpreter.
       (UniformColor, ScaleU8, LoadDestination, StSourceOver, Store) => {
         let (r, g, b, a) = ctx.uniform_rgba
         let end = rend

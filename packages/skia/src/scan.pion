@@ -367,54 +367,32 @@ fn walk_edges(fill_rule : FillRule, start_y : Int, stop_y : Int, right_clip : In
     let mut left = 0
     let mut prev_x = edges[0].x
     let mut curr_idx = edges[0].next
-    while edges[curr_idx].first_y <= curr_y {
+    while true {
       let e = edges[curr_idx]
+      if e.first_y > curr_y {
+        break
+      }
       let x = fdot16_round_to_i32(e.x)
       if (w & winding_mask) == 0 {
         left = x
       }
       w += e.winding
-      if (w & winding_mask) == 0 {
-        let width = x - left
-        if width != 0 {
-          blitter.blit_h(left, curr_y, width)
-        }
-      }
+      // Advance the edge before emitting the span so only scalars live
+      // across the blitter call. A curve can change winding at a join.
       let next_idx = e.next
-      if e.last_y == curr_y {
-        match e.kind {
-          .ELine => remove_edge(curr_idx, edges)
-          .EQuad =>
-          if e.curve_count > 0 && e.update() {
-            let new_x = e.x
-            if new_x < prev_x {
-              backward_insert_edge_based_on_x(curr_idx, edges)
-            } else {
-              prev_x = new_x
-            }
-          } else {
-            remove_edge(curr_idx, edges)
-          }
-          .ECubic =>
-          if e.curve_count < 0 && e.update() {
-            let new_x = e.x
-            if new_x < prev_x {
-              backward_insert_edge_based_on_x(curr_idx, edges)
-            } else {
-              prev_x = new_x
-            }
-          } else {
-            remove_edge(curr_idx, edges)
-          }
-        }
+      let expired = e.last_y == curr_y
+      if !expired {
+        e.x += e.dx
+      }
+      if expired && (e.curve_count == 0 || !e.update()) {
+        remove_edge(curr_idx, edges)
+      } else if e.x < prev_x {
+        backward_insert_edge_based_on_x(curr_idx, edges)
       } else {
-        let new_x = e.x + e.dx
-        e.x = new_x
-        if new_x < prev_x {
-          backward_insert_edge_based_on_x(curr_idx, edges)
-        } else {
-          prev_x = new_x
-        }
+        prev_x = e.x
+      }
+      if (w & winding_mask) == 0 && x != left {
+        blitter.blit_h(left, curr_y, x - left)
       }
       curr_idx = next_idx
     }
