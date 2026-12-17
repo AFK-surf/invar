@@ -59,6 +59,7 @@ pub struct FakeHost {
   priv mut reduce_transparency : Bool
   priv mut increase_contrast : Bool
   priv mut thermal_throttled : Bool
+  priv mut thermal_cause : Int
   priv mut gpu_ms : Double
   priv mut gpu_timing_flags : Int
   priv mut frames_dropped : Int

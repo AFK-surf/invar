@@ -177,6 +177,7 @@ pub fn native_host() -> hostapi::Host {
   h.reduce_transparency = reduce_transparency
   h.increase_contrast = increase_contrast
   h.thermal_throttled = thermal_throttled
+  h.thermal_cause = thermal_cause
   h.gpu_ms = gpu_ms
   h.frames_dropped = frames_dropped
   h.gpu_sample = Some(gpu_sample)

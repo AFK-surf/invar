@@ -149,6 +149,7 @@ pub struct Host {
   pub mut reduce_transparency : () -> Bool
   pub mut increase_contrast : () -> Bool
   pub mut thermal_throttled : () -> Bool
+  pub mut thermal_cause : () -> Int
   pub mut gpu_ms : () -> Double
   pub mut gpu_timing_flags : () -> Int
   pub mut frames_dropped : () -> Int
@@ -567,6 +568,7 @@ pub fn Host::noop() -> Host {
     reduce_transparency: local_false,
     increase_contrast: local_false,
     thermal_throttled: local_false,
+    thermal_cause: local_zero,
     gpu_ms: local_neg_double,
     gpu_timing_flags: fn() { 2 },
     frames_dropped: local_zero,
@@ -2416,7 +2418,8 @@ pub fn increase_contrast() -> Bool {
 ///|
 /// Whether the device cannot afford what costs most to draw now (glass drawn solid till it can, its blur's passes left
 /// undone; an app's own heavy effects are best left out too). macOS and iOS: the thermal state serious or critical.
-/// Android: the thermal status moderate or worse (API 29 on), and for 15 s after a GL_OUT_OF_MEMORY. Linux: running
+/// Android: moderate or worse thermal status, high thermal headroom, a high-refresh display held low despite a top
+/// rate request, or 15 s after a GL_OUT_OF_MEMORY. Linux: running
 /// on the emergency software GLES3 fallback (INVAR_SW_FALLBACK=1), and for 15 s after a GL_OUT_OF_MEMORY. Windows: the
 /// device drawing in software, as a software adapter from the start (a machine with no GPU of its own or a virtual
 /// one: the Basic Render Driver, or WARP made because no GPU device could be), WARP fallen back to after the GPU failed
@@ -2425,6 +2428,14 @@ pub fn increase_contrast() -> Bool {
 /// Asked as each frame begins; the host asks a frame as it changes.
 pub fn thermal_throttled() -> Bool {
   (current.v.thermal_throttled)()
+}
+
+///|
+/// Current throttling causes, combined as a bit mask (zero if unavailable or cool).
+/// 1 = OS thermal status, 2 = OS thermal headroom, 4 = high-refresh display step-down,
+/// 8 = renderer solid-glass or software fallback.
+pub fn thermal_cause() -> Int {
+  (current.v.thermal_cause)()
 }
 
 ///|

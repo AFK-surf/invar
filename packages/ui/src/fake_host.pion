@@ -5022,6 +5022,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.reduce_transparency = fn() { self.reduce_transparency() }
   h.increase_contrast = fn() { self.increase_contrast() }
   h.thermal_throttled = fn() { self.thermal_throttled() }
+  h.thermal_cause = fn() { self.thermal_cause }
   h.gpu_ms = fn() { self.gpu_ms }
   h.gpu_timing_flags = fn() { self.gpu_timing_flags }
   h.frames_dropped = fn() { self.frames_dropped }

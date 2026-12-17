@@ -7393,13 +7393,15 @@ int32_t mb_host_screen_reader_on(void) {
   return win_sr_cached > 0 ? 1 : 0;
 }
 
+int32_t mb_host_thermal_cause(void) { return mb_render_is_software_fallback() ? 8 : 0; }
+
 // No OS thermal throttling signal on Windows; returns 1 while running on emergency WARP software fallback or TDR
 // backoff so glass switches immediately to solid fill (keeping CPU WARP responsive until hardware GPU recovers).
 // (@hostapi.thermal_throttled: the device drawing in software, win_render.cpp mb_render_is_software_fallback; `ui`
 // draws glass solid by it, asking as each frame begins. Said on the log as it changes.)
 int32_t mb_host_thermal_throttled(void) {
   static int said = 0;  // (a device on a GPU says nothing: said as it turns 1, and back to 0)
-  int on = mb_render_is_software_fallback();
+  int on = mb_host_thermal_cause() != 0;
   if (on != said) {
     said = on;
     fprintf(stderr, "win: thermal_throttled=%d (the device %s: glass drawn %s)\n", on,

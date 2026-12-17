@@ -608,6 +608,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     reduce_transparency: false,
     increase_contrast: false,
     thermal_throttled: false,
+    thermal_cause: 0,
     gpu_ms: -1.0,
     gpu_timing_flags: 2,
     frames_dropped: 0,
@@ -3253,6 +3254,30 @@ pub fn Tester::set_thermal_throttled(self : Tester, on : Bool) -> Unit {
   host_setting_set("set_thermal_throttled")
   self.fake.thermal_throttled = on
   self.fake.wants = true
+}
+
+///|
+/// Set the diagnostic mask independently of the throttling switch.
+pub fn Tester::set_thermal_cause(self : Tester, mask : Int) -> Unit {
+  self.fake.thermal_cause = mask
+}
+
+///|
+test "thermal_cause: diagnostic mask is independent of the throttling switch" {
+  let t = Tester::tree(fn(_) { () })
+  if hostapi::thermal_cause() != 0 {
+    panic("unexpected initial thermal cause")
+  }
+  t.set_thermal_cause(13)
+  if hostapi::thermal_cause() != 13 || hostapi::thermal_throttled() {
+    panic("setting the mask changed throttling or lost a bit")
+  }
+  t.set_thermal_throttled(true)
+  t.set_thermal_cause(2)
+  if hostapi::thermal_cause() != 2 || !hostapi::thermal_throttled() {
+    panic("updating the mask changed throttling")
+  }
+  t.dispose()
 }
 
 ///|

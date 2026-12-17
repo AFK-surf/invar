@@ -25,8 +25,11 @@ public final class ThermalStateTest {
     static final class Said implements ThermalState.Sink {
         final List<Boolean> said = new ArrayList<>();
 
-        @Override public synchronized void said(boolean hot) {
-            said.add(hot);
+        final List<Integer> masks = new ArrayList<>();
+
+        @Override public synchronized void said(int cause, boolean hotChanged) {
+            masks.add(cause);
+            if (hotChanged) said.add(cause != 0);
         }
     }
 
@@ -43,6 +46,8 @@ public final class ThermalStateTest {
         sixtyHzDevice();
         lockedLowByUser();
         steppedDownAndBack();
+        idleExpiry();
+        causes();
         steppedDownWindow();
         powerSave();
         shownAgain();
@@ -152,7 +157,7 @@ public final class ThermalStateTest {
         }
         t.frame(0, 60f, 120f, true, now);
         check(t.isHot() && t.stepDown() && s.said.equals(List.of(true)), "4 s at 60 asking 120: hot");
-        // idle (not asking the highest): the display legitimately low, the step-down holds till seen high
+        // idle (not asking the highest): the display legitimately low, a short pause preserves the step-down
         now = frames(t, 60f, 120f, false, now + F60, 10 * S);
         check(t.isHot() && s.said.size() == 1, "idle at 60: stays hot, nothing said");
         t.frame(0, 120f, 120f, true, now += F60);
@@ -173,6 +178,54 @@ public final class ThermalStateTest {
         long n4 = frames(t4, 87f, 87f, true, 0, S);
         frames(t4, 59.94f, 87f, true, n4, 5 * S);
         check(!t4.armed() && !t4.isHot(), "87 Hz top: not armed");
+    }
+
+    static void causes() {
+        Said s = new Said();
+        ThermalState t = new ThermalState(s);
+        t.status(ThermalState.STATUS_MODERATE);
+        t.frame(0, 120f, 120f, true, 0);
+        long last = frames(t, 60f, 120f, true, S, 5 * S) - F60;
+        check(t.cause() == 5, "status and step-down");
+        t.status(0);
+        check(t.cause() == 4 && t.isHot(), "step-down alone");
+        t.headroom(0.9f, last);
+        t.headroom(0.9f, last + ThermalState.STEP_DOWN_IDLE_NS);
+        check(t.cause() == 2 && s.said.equals(List.of(true)), "headroom survives expiry without a redraw");
+        t.headroom(0f, last + 70 * S);
+        check(s.masks.equals(List.of(1, 5, 4, 6, 2, 0)), "all mask changes delivered");
+        check(s.said.equals(List.of(true, false)), "only hot transitions redraw");
+    }
+
+    static void idleExpiry() {
+        for (int mode = 0; mode < 5; mode++) {
+            Said s = new Said();
+            ThermalState t = new ThermalState(s);
+            t.frame(0, 120f, 120f, true, 0);
+            long last = frames(t, 60f, 120f, true, S, 5 * S) - F60;
+            long end = last + 60 * S;
+            check(t.stepDown(), "step-down before idle");
+            if (mode == 0) {
+                t.frame(0, 60f, 120f, false, last + 10 * S);
+                t.frame(0, 60f, 120f, false, end - 1);
+                check(t.isHot(), "paced frames preserve heat until expiry");
+                t.frame(0, 60f, 120f, false, end);
+            } else if (mode <= 2) {
+                t.headroom(mode == 1 ? 0.5f : Float.NaN, end);
+            } else {
+                t.frame(0, 60f, 120f, true, end);
+            }
+            check(!t.isHot() && s.said.equals(List.of(true, false)), "idle expiry and notification, mode " + mode);
+            if (mode == 3) {
+                t.frame(0, 120f, 120f, true, end + F60);
+                check(!t.isHot(), "display recovered on next frame");
+            } else if (mode == 4) {
+                frames(t, 60f, 120f, true, end + F60, 4 * S - F60 - 1);
+                check(!t.isHot(), "fresh low stretch needs four seconds");
+                t.frame(0, 60f, 120f, true, end + 4 * S);
+                check(t.stepDown(), "fresh low stretch confirmed");
+            }
+        }
     }
 
     /** The low stretch must be unbroken: a frame at 85+, a gap of nothing drawn, an idle or middling frame restart it. */
@@ -346,6 +399,12 @@ public final class ThermalStateTest {
         drawing.start();
         main.join();
         drawing.join();
+        int previous = 0;
+        for (int mask : s.masks) {
+            check(mask != previous, "no duplicate mask");
+            previous = mask;
+        }
+        check(previous == t.cause(), "last mask matches");
         boolean last = false, alternates = true;
         for (boolean h : s.said) {
             if (h == last) alternates = false;

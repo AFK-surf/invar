@@ -130,11 +130,11 @@ public final class Host {
     /**
      * Whether the device is slowed for its heat (MainActivity's thermal status, headroom and battery saver; MBView's
      * frames for a display stepped down): told to the core on the main thread as it changes, glass drawn solid till it
-     * cools (@hostapi.thermal_throttled), a frame asked. The process's, as the core's flag is.
+     * cools (@hostapi.thermal_throttled), a frame asked only when throttling starts or ends.
      */
-    static final ThermalState thermal = new ThermalState(hot -> main.post(() -> {
-        Native.thermal(Host.thermal.isHot());
-        requestFrame();
+    static final ThermalState thermal = new ThermalState((cause, hotChanged) -> main.post(() -> {
+        Native.thermal(cause);
+        if (hotChanged) requestFrame();
     }));
 
     // the focused field's active flag (read by MBView.typing and MainActivity) and main-thread IME state machine

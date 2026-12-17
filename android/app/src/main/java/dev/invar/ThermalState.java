@@ -15,7 +15,8 @@ package dev.invar;
  *       that does 90 Hz or more, seen at 85 Hz or more by this process since it came on screen (so its rate is not
  *       locked low in the system's settings), held at 65 Hz or less for {@link #LOW_FOR_NS} of frames drawn while the
  *       surface says the display's highest rate (not a paced or idle vote that lets it go low), battery saver off and
- *       the system's peak refresh rate setting not at 65 Hz or less. Seen at 85 Hz or more again, it is over; another
+ *       the system's peak refresh rate setting not at 65 Hz or less. Seen at 85 Hz or more again, it ends, as it does
+ *       after {@link #STEP_DOWN_IDLE_NS} without another low frame asking for the highest rate. Another
  *       display (a frame on another display id) starts it over.</li>
  * </ul>
  *
@@ -25,8 +26,13 @@ package dev.invar;
 final class ThermalState {
     /** Told the answer as it changes (under the lock: it should only post). */
     interface Sink {
-        void said(boolean hot);
+        void said(int cause, boolean hotChanged);
     }
+
+    static final int CAUSE_STATUS = 1;
+    static final int CAUSE_HEADROOM = 2;
+    static final int CAUSE_STEP_DOWN = 4;
+    static final long STEP_DOWN_IDLE_NS = 60_000_000_000L;
 
     /** PowerManager.THERMAL_STATUS_MODERATE. */
     static final int STATUS_MODERATE = 2;
@@ -45,8 +51,8 @@ final class ThermalState {
     private final Sink sink;
 
     private boolean statusHot, headroomHot, stepDown;
-    /** The answer the sink was last told (false before any: Native's own start). */
-    private boolean said;
+    /** The mask the sink was last told (zero before any: Native's own start). */
+    private int said;
     /** When headroom was last asked (-1 never). */
     private long headroomAt = -1;
     private boolean powerSave, userLockedLow;
@@ -62,7 +68,12 @@ final class ThermalState {
     }
 
     synchronized boolean isHot() {
-        return statusHot || headroomHot || stepDown;
+        return cause() != 0;
+    }
+
+    synchronized int cause() {
+        return (statusHot ? CAUSE_STATUS : 0) | (headroomHot ? CAUSE_HEADROOM : 0)
+                | (stepDown ? CAUSE_STEP_DOWN : 0);
     }
 
     synchronized boolean stepDown() {
@@ -87,19 +98,18 @@ final class ThermalState {
     /** Headroom as asked at {@code now} (whatever it answered: the ask counts toward the throttle). */
     synchronized void headroom(float h, long now) {
         headroomAt = now;
-        if (Float.isNaN(h) || Float.isInfinite(h) || h < 0f) return;
-        if (h >= HEADROOM_HOT) headroomHot = true;
-        else if (h < HEADROOM_COOL) headroomHot = false;
+        expireStepDown(now);
+        if (Float.isFinite(h) && h >= 0f) {
+            if (h >= HEADROOM_HOT) headroomHot = true;
+            else if (h < HEADROOM_COOL) headroomHot = false;
+        }
         tell();
     }
 
     /** Battery saver on or off (it may hold the display low: no step-down while on). */
     synchronized void powerSave(boolean on) {
         powerSave = on;
-        if (on) {
-            stepDown = false;
-            lowSince = -1;
-        }
+        if (on) clearStepDown();
         tell();
     }
 
@@ -109,10 +119,7 @@ final class ThermalState {
      */
     synchronized void userLockedLow(boolean on) {
         userLockedLow = on;
-        if (on) {
-            stepDown = false;
-            lowSince = -1;
-        }
+        if (on) clearStepDown();
         tell();
     }
 
@@ -132,9 +139,7 @@ final class ThermalState {
      */
     synchronized void shown() {
         armed = false;
-        stepDown = false;
-        lowSince = -1;
-        lowLast = -1;
+        clearStepDown();
         tell();
     }
 
@@ -143,25 +148,23 @@ final class ThermalState {
      * ({@code hz}), its highest ({@code top}), and whether the surface says that highest now ({@code askingTop}).
      */
     synchronized void frame(int display, float hz, float top, boolean askingTop, long now) {
+        expireStepDown(now);
         if (display != displayId) {
             displayId = display;
             armed = false;
-            stepDown = false;
-            lowSince = -1;
+            clearStepDown();
         }
         if (!(top >= HIGH_TOP) || !(hz > 0)) {
             if (!(top >= HIGH_TOP)) {
                 armed = false;
-                stepDown = false;
-                lowSince = -1;
+                clearStepDown();
             }
             tell();
             return;
         }
         if (hz >= HIGH_SEEN) {
             armed = true;
-            stepDown = false;
-            lowSince = -1;
+            clearStepDown();
         } else if (armed && askingTop && !powerSave && !userLockedLow && hz <= LOW) {
             if (lowSince < 0 || now - lowLast > LOW_GAP_NS) lowSince = now;
             lowLast = now;
@@ -172,10 +175,20 @@ final class ThermalState {
         tell();
     }
 
+    private void clearStepDown() {
+        stepDown = false;
+        lowSince = lowLast = -1;
+    }
+
+    private void expireStepDown(long now) {
+        if (stepDown && lowLast >= 0 && now - lowLast >= STEP_DOWN_IDLE_NS) clearStepDown();
+    }
+
     private void tell() {
-        boolean hot = statusHot || headroomHot || stepDown;
-        if (hot == said) return;
-        said = hot;
-        sink.said(hot);
+        int mask = cause();
+        if (mask == said) return;
+        boolean hotChanged = (mask != 0) != (said != 0);
+        said = mask;
+        sink.said(mask, hotChanged);
     }
 }
