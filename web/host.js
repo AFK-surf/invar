@@ -55,7 +55,7 @@
   function makeGlassSlots() {
     return Array.from({ length: GLASS_SLOTS }, () => ({
       bt: null, bfb: null, bw: 0, bh: 0, bf: 0,
-      under: null, underN: 0, picked: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0,
+      under: null, underN: 0, picked: 0, grab: null, key: null, valid: false, used: 0, lastFrame: 0, tid: 0,
     }));
   }
   let canvas, gl, vs, vsAd, prog, progs = new Array(PROGRAM_COUNT).fill(null), progFlat, ufVp, progRect, urVp, urScale, urTop, urBlur, progGen = 0, progNow = null, postProgs = new Array(POST_MODES + 1).fill(null), vao, quadBuf, instTex, instTexRows = 0, blCompTex, glBound = null, atlasTex, standTex, ta, pw;
@@ -5724,7 +5724,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // round trips to the GPU process (CommandBufferHelper::Finish): each stalled the main thread for 100 ms to 1 s.
   function makeAdSlots() {
     const arr = [];
-    for (let i = 0; i < AD_MAX; i++) arr.push({ active: false, cx: 0, cy: 0, hx: 0, hy: 0, isDark: 0, isInverting: 0, through: 0, tintA: 0, lastBd: null, settleLeft: 0, updatedSerial: 0, seenSerial: 0 });
+    for (let i = 0; i < AD_MAX; i++) arr.push({ active: false, cx: 0, cy: 0, hx: 0, hy: 0, sampleCx: 0, sampleCy: 0, sampleHx: 0, sampleHy: 0, isDark: 0, isInverting: 0, through: 0, tintA: 0, lastBd: null, settleLeft: 0, updatedSerial: 0, seenSerial: 0 });
     return arr;
   }
   let adProg = null, ADU = {}, adPeakProg = null, ADPU = {};
@@ -5884,12 +5884,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.uniform4f(veil.U.u_ink, f32[b + 8], f32[b + 9], f32[b + 10], 1);
       gl.uniform4f(veil.U.u_param, v.isNew ? 1 : 0, dt, sl, VEIL_TAU);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
-      if (v.isNew) v.settleLeft = 0;
-      else if (backdropChanged) v.settleLeft = VEIL_SETTLE_SEC;
+      const wasNew = v.isNew;
+      const boxMoved = !wasNew && (Math.abs(v.cx - cx) > 0.5 || Math.abs(v.cy - cy) > 0.5 ||
+        Math.abs(v.hx - hx) > 0.5 || Math.abs(v.hy - hy) > 0.5);
+      if (wasNew) v.settleLeft = 0;
+      else if (backdropChanged || boxMoved) v.settleLeft = VEIL_SETTLE_SEC;
       else v.settleLeft = Math.max(v.settleLeft - dt, 0);
       v.isNew = false;
       v.updated = serial;
-      v.cx = cx; v.cy = cy; v.hx = hx; v.hy = hy;
+      if (wasNew || backdropChanged || boxMoved) {
+        v.cx = cx; v.cy = cy; v.hx = hx; v.hy = hy;
+      }
     }
     if (ran) veil.cur = 1 - veil.cur;
     return ran;
@@ -6041,7 +6046,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           isNew = 1;
           const s = adSlots[sid];
           s.active = true; s.isDark = it.isDark; s.isInverting = it.isInverting; s.through = curThrough; s.tintA = it.tintA; s.lastBd = null; s.settleLeft = 0; s.updatedSerial = 0;
-        } else if (adSlots[sid].isDark !== it.isDark || adSlots[sid].isInverting !== it.isInverting || Math.abs(adSlots[sid].tintA - it.tintA) > 0.002 || adSlots[sid].through !== curThrough) {
+          s.sampleCx = it.cx; s.sampleCy = it.cy; s.sampleHx = it.hx; s.sampleHy = it.hy;
+        } else if (adSlots[sid].isDark !== it.isDark || adSlots[sid].isInverting !== it.isInverting ||
+          Math.abs(adSlots[sid].tintA - it.tintA) > 0.002 || adSlots[sid].through !== curThrough ||
+          Math.abs(adSlots[sid].sampleCx - it.cx) > 0.5 || Math.abs(adSlots[sid].sampleCy - it.cy) > 0.5 ||
+          Math.abs(adSlots[sid].sampleHx - it.hx) > 0.5 || Math.abs(adSlots[sid].sampleHy - it.hy) > 0.5) {
           adSlots[sid].isDark = it.isDark;
           adSlots[sid].isInverting = it.isInverting;
           adSlots[sid].through = curThrough;
@@ -6064,6 +6073,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         else s.settleLeft = Math.max(0, s.settleLeft - dt);
         s.lastBd = curBd;
         s.updatedSerial = serial;
+        s.sampleCx = s.cx; s.sampleCy = s.cy; s.sampleHx = s.hx; s.sampleHy = s.hy;
         pend.push({ sid, isNew, isDark: s.isDark, isInverting: s.isInverting, through: s.through, tintA: s.tintA, cx: s.cx, cy: s.cy, hx: s.hx, hy: s.hy });
       }
     }
@@ -6929,8 +6939,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           if (grab.probe) {
             grab.probe = false;
             const m = grabOf(grab.start, grab.end, count, donorOf);
-            const slot = underTake(grab.start, count, pieces, m, donorOf) &&
-              (matchSlot ? matchSlot(m, key, grab.start) : slotSame(m, key, grab.start));
+            let slot = null;
+            if (underTake(grab.start, count, pieces, m, donorOf)) {
+              if (matchSlot) slot = matchSlot(m, key, grab.start);
+              else {
+                const found = slotFind(m, key, grab.start, count, pieces, donorOf);
+                slot = found ? found.slot : null;
+              }
+            }
             if (slot && (matchSlot ? slot.tex : slot.bt) && (damagePinnedSlots.has(slot) || damagePinnedSlots.size < GLASS_SLOTS - MAX_DONORS - 1)) {
               damagePinnedSlots.add(slot);
               damageHits.set(grab.start, slot);
@@ -6982,23 +6998,31 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return (m.progressive || (m.dualScale && m.sg <= dualCut) || (m.contained && m.k === 0)) ? lv[4] : lv[m.k];
   }
 
-  function showBlur(m, bt, bw, bh) {
-    const [lw, lh] = grabLevels(m);
-    const sk = m.progressive ? 0 : m.k, d = 1 << sk, sc = rtScale();
-    for (let i = 0; i < 4; i++) ggb[i] = m.gb[i];
-    gshape.set(m.shape);
-    grad.set(m.rad);
-    gn = m.n;
-    gthrough = m.through ? 1 : 0;
+  function showBlurSub(req, tex, bt, bw, bh) {
+    const [lw, lh] = grabLevels(tex);
+    const sk = tex.progressive ? 0 : tex.k, d = 1 << sk, sc = rtScale();
+    for (let i = 0; i < 4; i++) ggb[i] = req.gb[i];
+    gshape.set(req.shape);
+    grad.set(req.rad);
+    gn = req.n;
+    gthrough = req.through ? 1 : 0;
     bdTex = bt;
     gmap[0] = sc / d / bw; gmap[1] = -sc / d / bh;
-    gmap[2] = -m.px0 / d / bw; gmap[3] = (m.top - m.pb0) / d / bh;
-    if (m.progressive) {
-      guvc[0] = (m.visX + 0.5) / bw; guvc[1] = (m.visY + 0.5) / bh;
-      guvc[2] = (m.visX + m.visW - 0.5) / bw; guvc[3] = (m.visY + m.visH - 0.5) / bh;
+    gmap[2] = -tex.px0 / d / bw; gmap[3] = (tex.top - tex.pb0) / d / bh;
+    if (tex.progressive) {
+      guvc[0] = (tex.visX + 0.5) / bw; guvc[1] = (tex.visY + 0.5) / bh;
+      guvc[2] = (tex.visX + tex.visW - 0.5) / bw; guvc[3] = (tex.visY + tex.visH - 0.5) / bh;
+    } else if (sk === 0 && !tex.dualScale && tex.sg <= 0.3) {
+      const ox = req.px0 - tex.px0, ob = req.pb0 - tex.pb0;
+      guvc[0] = (ox + 0.5) / bw; guvc[1] = (ob + 0.5) / bh;
+      guvc[2] = (ox + req.w - 0.5) / bw; guvc[3] = (ob + req.h - 0.5) / bh;
     } else {
       guvc[0] = 0.5 / bw; guvc[1] = 0.5 / bh; guvc[2] = (lw[sk] - 0.5) / bw; guvc[3] = (lh[sk] - 0.5) / bh;
     }
+  }
+
+  function showBlur(m, bt, bw, bh) {
+    showBlurSub(m, m, bt, bw, bh);
   }
 
   function blur2dLooks(sg, flat4, c) {
@@ -7479,6 +7503,39 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return k;
   }
 
+  function grabCanSubrect(m) {
+    // Exclude progressive, contained, dual-scale (14pt wide lobe 42pt radius > cold capture margin), and unblurred
+    // downsampled captures (k > 0 && sg <= 0.3) so superset reuse is invariant across all scales and blur radii.
+    if (!m || m.progressive || m.contained || m.dualScale) return false;
+    if (m.k > 0 && m.sg <= 0.3) return false;
+    return true;
+  }
+
+  function grabKernelCompat(a, b) {
+    return a.top === b.top && a.k === b.k && a.dualScale === b.dualScale &&
+      a.dualW === b.dualW && a.dualWsp === b.dualWsp &&
+      a.sg === b.sg && a.sp === b.sp && a.through === b.through;
+  }
+
+  function grabSubrectCompat(sup, req) {
+    if (!grabCanSubrect(sup) || !grabCanSubrect(req)) return false;
+    if (!grabKernelCompat(sup, req)) return false;
+    if (req.px0 < sup.px0 || req.pb0 < sup.pb0 ||
+        req.px0 + req.w > sup.px0 + sup.w || req.pb0 + req.h > sup.pb0 + sup.h)
+      return false;
+    if (req.px0 === sup.px0 && req.pb0 === sup.pb0 && req.w === sup.w && req.h === sup.h) return true;
+    const reqArea = req.w * req.h;
+    const supArea = sup.w * sup.h;
+    const rawCopy = !req.dualScale && req.k === 0 && req.sg <= 0.3;
+    const maxSub = rawCopy ? Math.max(reqArea * 8, 524288) : reqArea * 8;
+    return supArea <= maxSub;
+  }
+
+  function slotKeyEq(a, b) {
+    for (let j = 0; j < 6; j++) if (a[j] !== b[j]) return false;
+    return true;
+  }
+
   // A slot that holds the blur of what is under `m` now (underTake), `key` its target's size, scale and ground: its
   // copy compared with the frame's where that is (f32), the first difference ending it (as a moved canvas has one in
   // its first moved instance under the glass).
@@ -7486,12 +7543,209 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     for (let i = 0; i < GLASS_SLOTS; i++) {
       const s = glassSlots[i];
       if (!s.valid || s.underN !== underNowN || s.picked !== underPicked) continue;
-      let eq = true;
-      for (let j = 0; j < 6; j++) if (s.key[j] !== key[j]) { eq = false; break; }
-      if (!eq || !grabSame(s.grab, m)) continue;
+      if (!slotKeyEq(s.key, key) || !grabSame(s.grab, m)) continue;
       if (underSame(s.under, s.refs, start)) return s;
     }
     return null;
+  }
+
+  // Two-phase lookup: exact match first (0% overhead on static UI), then up to 2 valid superset slots whose full
+  // superset backdrop still matches underTake(..., s.grab) + underSame. Returns { slot, underDirty, checkedMiss }
+  // (slot null on miss; underDirty true if underIdx was overwritten by a superset check).
+  function slotFind(m, key, start, count, pieces, donorOf) {
+    const exact = slotSame(m, key, start);
+    if (exact) return { slot: exact, underDirty: false, checkedMiss: null };
+    if (!grabCanSubrect(m)) return { slot: null, underDirty: false, checkedMiss: null };
+    const tid = f32[start * INST + 20] | 0;
+    let c0 = null, c1 = null;
+    for (let i = 0; i < GLASS_SLOTS; i++) {
+      const s = glassSlots[i];
+      if (!s.valid || !s.bt || !slotKeyEq(s.key, key) || !grabSubrectCompat(s.grab, m)) continue;
+      const better = (a, b) => {
+        if (!b) return true;
+        const aSame = tid < 0 && a.tid === tid;
+        const bSame = tid < 0 && b.tid === tid;
+        if (aSame !== bSame) return aSame;
+        return (a.grab.w * a.grab.h) < (b.grab.w * b.grab.h);
+      };
+      if (better(s, c0)) { c1 = c0; c0 = s; }
+      else if (better(s, c1)) { c1 = s; }
+    }
+    if (!c0) return { slot: null, underDirty: false, checkedMiss: null };
+    let underDirty = false;
+    const checkedMiss = [];
+    const cands = c1 ? [c0, c1] : [c0];
+    for (const s of cands) {
+      const sameRect = s.grab.px0 === m.px0 && s.grab.pb0 === m.pb0 && s.grab.w === m.w && s.grab.h === m.h;
+      if (sameRect && !underDirty) {
+        if (s.underN === underNowN && s.picked === underPicked && underSame(s.under, s.refs, start)) {
+          return { slot: s, underDirty: false, checkedMiss: null };
+        }
+        checkedMiss.push(s);
+      } else {
+        underDirty = true;
+        if (underTake(start, count, pieces, s.grab, donorOf) &&
+            s.underN === underNowN && s.picked === underPicked && underSame(s.under, s.refs, start)) {
+          return { slot: s, underDirty: true, checkedMiss: null };
+        }
+        checkedMiss.push(s);
+      }
+    }
+    return { slot: null, underDirty, checkedMiss };
+  }
+
+  // Motion-guided superset inflation on miss: only inflates when a prior valid slot for the same capture tid had a
+  // different rect AND its backdrop is still static (zero inflation / ~0% overhead on static or changing-backdrop
+  // all-miss paths). On partial redraws (cutOn), clamps strictly to `cut` so stale t-1 foreground never leaks in.
+  let inflateTouchedUnder = false;
+  function maybeInflateGrab(m, key, start, count, pieces, donorOf, checkedMiss) {
+    inflateTouchedUnder = false;
+    if (!grabCanSubrect(m) || drewMissing) return null;
+    const tid = f32[start * INST + 20] | 0;
+    if (!(tid < 0)) return null;
+    const mArea = m.w * m.h;
+    const rawCopy = !m.dualScale && m.k === 0 && m.sg <= 0.3;
+    const maxPrevArea = rawCopy ? Math.max(mArea * 8, 524288) : mArea * 8;
+    let prev = null;
+    for (let i = 0; i < GLASS_SLOTS; i++) {
+      const s = glassSlots[i];
+      if (!s.valid || !s.bt || s.tid !== tid || !s.grab || !grabCanSubrect(s.grab)) continue;
+      if (!slotKeyEq(s.key, key) || !grabKernelCompat(s.grab, m)) continue;
+      if (s.grab.px0 === m.px0 && s.grab.pb0 === m.pb0 && s.grab.w === m.w && s.grab.h === m.h) continue;
+      if (s.grab.w * s.grab.h > maxPrevArea) continue;
+      if (!prev || s.used > prev.used) prev = s;
+    }
+    if (!prev) return null;
+    if (checkedMiss && checkedMiss.indexOf(prev) >= 0) return null;
+    inflateTouchedUnder = true;
+    if (!underTake(start, count, pieces, prev.grab, donorOf)) return null;
+    if (prev.underN !== underNowN || prev.picked !== underPicked || !underSame(prev.under, prev.refs, start)) {
+      return null;
+    }
+    const W = rtW(), Hh = rtH(), sc = rtScale();
+    const p = prev.grab;
+    const dl = Math.max(0, p.px0 - m.px0);
+    const dr = Math.max(0, (m.px0 + m.w) - (p.px0 + p.w));
+    const db = Math.max(0, p.pb0 - m.pb0);
+    const dt = Math.max(0, (m.pb0 + m.h) - (p.pb0 + p.h));
+    let x0 = Math.min(p.px0, m.px0), y0 = Math.min(p.pb0, m.pb0);
+    let x1 = Math.max(p.px0 + p.w, m.px0 + m.w), y1 = Math.max(p.pb0 + p.h, m.pb0 + m.h);
+    if (rawCopy) {
+      if (dl > 0 || dr > 0) {
+        x0 -= dl > 0 ? Math.max(W, m.w * 4) : Math.max(Math.round(96 * sc), dr * 8);
+        x1 += dr > 0 ? Math.max(W, m.w * 4) : Math.max(Math.round(96 * sc), dl * 8);
+      } else {
+        const px = Math.round(24 * sc);
+        x0 -= px; x1 += px;
+      }
+      if (db > 0 || dt > 0) {
+        y0 -= db > 0 ? Math.max(Math.round(320 * sc), m.h * 4, db * 16) : Math.max(Math.round(96 * sc), m.h * 2);
+        y1 += dt > 0 ? Math.max(Math.round(320 * sc), m.h * 4, dt * 16) : Math.max(Math.round(96 * sc), m.h * 2);
+      } else {
+        const py = Math.round(24 * sc);
+        y0 -= py; y1 += py;
+      }
+    } else {
+      if (dl > 0 || dr > 0) {
+        const bx = Math.min(Math.round(160 * sc), Math.max(Math.round(48 * sc), m.w >> 1));
+        const rx = Math.round(32 * sc);
+        x0 -= dl > 0 ? Math.max(bx, dl * 16) : Math.max(rx, dr * 4);
+        x1 += dr > 0 ? Math.max(bx, dr * 16) : Math.max(rx, dl * 4);
+      } else {
+        const px = Math.round(16 * sc);
+        x0 -= px; x1 += px;
+      }
+      if (db > 0 || dt > 0) {
+        const by = Math.min(Math.round(160 * sc), Math.max(Math.round(48 * sc), m.h >> 1));
+        const ry = Math.round(32 * sc);
+        y0 -= db > 0 ? Math.max(by, db * 16) : Math.max(ry, dt * 4);
+        y1 += dt > 0 ? Math.max(by, dt * 16) : Math.max(ry, db * 4);
+      } else {
+        const py = Math.round(16 * sc);
+        y0 -= py; y1 += py;
+      }
+    }
+    const limX0 = cutOn ? Math.max(0, cut[0]) : 0;
+    const limY0 = cutOn ? Math.max(0, cut[1]) : 0;
+    const limX1 = cutOn ? Math.min(W, cut[0] + cut[2]) : W;
+    const limY1 = cutOn ? Math.min(Hh, cut[1] + cut[3]) : Hh;
+    if (m.px0 < limX0 || m.px0 + m.w > limX1 || m.pb0 < limY0 || m.pb0 + m.h > limY1) return null;
+    x0 = Math.max(limX0, Math.min(x0, m.px0));
+    y0 = Math.max(limY0, Math.min(y0, m.pb0));
+    x1 = Math.min(limX1, Math.max(x1, m.px0 + m.w));
+    y1 = Math.min(limY1, Math.max(y1, m.pb0 + m.h));
+    let sw = x1 - x0, sh = y1 - y0;
+    const capW = lvW > 0 ? Math.max(m.w, lvW) : W;
+    const capH = lvH > 0 ? Math.max(m.h, lvH) : Hh;
+    if (sw > capW) {
+      const ex = sw - capW;
+      const roomL = m.px0 - x0, roomR = x1 - (m.px0 + m.w);
+      if (roomL + roomR > 0) {
+        const cutL = Math.min(roomL, Math.floor(ex * (roomL / (roomL + roomR))));
+        const cutR = Math.min(roomR, ex - cutL);
+        x0 += cutL; x1 -= cutR;
+        if (x1 - x0 > capW) x0 += Math.min(m.px0 - x0, (x1 - x0) - capW);
+      }
+      sw = x1 - x0;
+    }
+    if (sh > capH) {
+      const ey = sh - capH;
+      const roomB = m.pb0 - y0, roomT = y1 - (m.pb0 + m.h);
+      if (roomB + roomT > 0) {
+        const cutB = Math.min(roomB, Math.floor(ey * (roomB / (roomB + roomT))));
+        const cutT = Math.min(roomT, ey - cutB);
+        y0 += cutB; y1 -= cutT;
+        if (y1 - y0 > capH) y0 += Math.min(m.pb0 - y0, (y1 - y0) - capH);
+      }
+      sh = y1 - y0;
+    }
+    const maxArea = rawCopy ? Math.max(mArea * 8, 524288) : mArea * 4;
+    if (sw * sh > maxArea) {
+      const ratio = Math.sqrt(maxArea / (sw * sh));
+      let tw = Math.max(m.w, Math.floor(sw * ratio));
+      let th = Math.max(m.h, Math.floor(sh * ratio));
+      if (tw * th > maxArea) {
+        if (tw === m.w && th > m.h) th = Math.max(m.h, Math.floor(maxArea / tw));
+        else if (th === m.h && tw > m.w) tw = Math.max(m.w, Math.floor(maxArea / th));
+      }
+      const ex = sw - tw, ey = sh - th;
+      const roomL = m.px0 - x0, roomR = x1 - (m.px0 + m.w);
+      if (ex > 0 && roomL + roomR > 0) {
+        const cutL = Math.min(roomL, Math.floor(ex * (roomL / (roomL + roomR))));
+        const cutR = Math.min(roomR, ex - cutL);
+        x0 += cutL; x1 -= cutR;
+        if (x1 - x0 > tw) x0 += Math.min(m.px0 - x0, (x1 - x0) - tw);
+      }
+      const roomB = m.pb0 - y0, roomT = y1 - (m.pb0 + m.h);
+      if (ey > 0 && roomB + roomT > 0) {
+        const cutB = Math.min(roomB, Math.floor(ey * (roomB / (roomB + roomT))));
+        const cutT = Math.min(roomT, ey - cutB);
+        y0 += cutB; y1 -= cutT;
+        if (y1 - y0 > th) y0 += Math.min(m.pb0 - y0, (y1 - y0) - th);
+      }
+      sw = x1 - x0; sh = y1 - y0;
+    }
+    if (!rawCopy) {
+      const align = 1 << m.k;
+      if (align > 1) {
+        const ax0 = x0 & ~(align - 1);
+        const ay0 = y0 & ~(align - 1);
+        if (ax0 >= limX0 && (x1 - ax0) <= capW && (x1 - ax0) * (y1 - y0) <= maxArea) x0 = ax0;
+        if (ay0 >= limY0 && (y1 - ay0) <= capH && (x1 - x0) * (y1 - ay0) <= maxArea) y0 = ay0;
+        sw = x1 - x0; sh = y1 - y0;
+      }
+    }
+    if (x0 === m.px0 && y0 === m.pb0 && sw === m.w && sh === m.h) return null;
+    if (sw * sh > maxArea && sw * sh > mArea) return null;
+    const sup = { ...m, px0: x0, pb0: y0, w: sw, h: sh };
+    inflateTouchedUnder = true;
+    if (!underTake(start, count, pieces, sup, donorOf)) return null;
+    const selfTid = f32[start * INST + 20];
+    for (let i = 0; i < underPicked; i++) {
+      const ctid = f32[underIdx[i] * INST + 20];
+      if (ctid < 0 && (!captureKeys.get(ctid) || ctid === selfTid)) return null;
+    }
+    return sup;
   }
   // (whether `kept`, a slot's copy, is what is under the capture now: the instances underIdx says, then underRows' rows)
   function underSame(kept, refs, start) {
@@ -7726,6 +7980,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const s = glassSlots[idx];
     s.valid = false;
     s.refs = null;
+    s.grab = m;
+    s.tid = 0;
     if (s.bt && s.bw === L.w && s.bh === L.h && s.bf === L.format) {
       const tmpT = s.bt, tmpFb = s.bfb;
       s.bt = L.t; s.bfb = L.fb;
@@ -7742,7 +7998,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function slotShow(m, s) {
     s.used = ++glassSlotsClock;
     s.lastFrame = glassFrameSeq + 1;
-    showBlur(m, s.bt, s.bw, s.bh);
+    showBlurSub(m, s.grab || m, s.bt, s.bw, s.bh);
   }
 
   // Each slotKeep gets a fresh key object. Its identity names the whole
@@ -7791,6 +8047,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     };
     s.key = key;
     s.refs = refs;
+    s.tid = f32[start * INST + 20] | 0;
     s.valid = true;
   }
 
@@ -7803,19 +8060,39 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const key = [rtW(), rtH(), rtScale(), r, g, b];
     let s = target === cv?.fb ? damageHits.get(start) : null;
     let known = s || underTake(start, count, pieces, m, donorOf);
-    if (!s && known) s = slotSame(m, key, start);
+    let underDirty = false, checkedMiss = null;
+    if (!s && known) {
+      const found = slotFind(m, key, start, count, pieces, donorOf);
+      s = found.slot;
+      underDirty = found.underDirty;
+      checkedMiss = found.checkedMiss;
+    }
     let reblurred = false;
     if (!s) {
       reblurred = true;
-      blurGlass(m);
-      s = slotFill(m, frameClock);
-      const canKeep = !cutOn || (m.px0 >= cut[0] && m.px0 + m.w <= cut[0] + cut[2] && m.pb0 >= cut[1] && m.pb0 + m.h <= cut[1] + cut[3]);
+      let capM = m;
+      if (known) {
+        const sup = maybeInflateGrab(m, key, start, count, pieces, donorOf, checkedMiss);
+        if (sup) {
+          capM = sup;
+          underDirty = false;
+        } else if (underDirty || inflateTouchedUnder) {
+          known = underTake(start, count, pieces, m, donorOf);
+          underDirty = false;
+        }
+      }
+      blurGlass(capM);
+      s = slotFill(capM, frameClock);
+      const canKeep = !cutOn || (capM.px0 >= cut[0] && capM.px0 + capM.w <= cut[0] + cut[2] && capM.pb0 >= cut[1] && capM.pb0 + capM.h <= cut[1] + cut[3]);
       if (known && !drewMissing && canKeep) {
-        slotKeep(s, m, key, start);
+        slotKeep(s, capM, key, start);
         // An unresolved child is not cacheable. Replaying the same frame
         // must not keep resetting the settling deadline.
         if (!s.valid) known = false;
       }
+    } else {
+      const tid = f32[start * INST + 20] | 0;
+      if (tid < 0) s.tid = tid;
     }
     rememberCapture(start, s);
     lastCapturedSlotIdx = glassSlots.indexOf(s);

@@ -68,6 +68,7 @@ typedef struct {
 typedef struct {
   int active;
   float cx, cy, hx, hy;
+  float sample_cx, sample_cy, sample_hx, sample_hy;
   int is_dark;
   int is_inverting;
   int through;
@@ -3260,33 +3261,38 @@ static void grab_levels(const Grab *m, int lw[4], int lh[4]) {
 
 static float g_light_angle = 0.0f;
 
-static void grab_map_uvc(const Grab *m, id<MTLTexture> bt, float map[4], float uvc[4]) {
+static void grab_map_uvc_sub(const Grab *req, const Grab *tex, id<MTLTexture> bt, float map[4], float uvc[4]) {
   int lw[4], lh[4];
-  grab_levels(m, lw, lh);
-  int sk = m->progressive ? 0 : m->k;
+  grab_levels(tex, lw, lh);
+  int sk = tex->progressive ? 0 : tex->k;
   float sc = (float)at_scale;
   float W = (float)bt.width, H = (float)bt.height, d = (float)(1 << sk);
   map[0] = sc / d / W; map[1] = sc / d / H;
-  map[2] = -(float)m->px0 / d / W; map[3] = -(float)m->py0 / d / H;
-  if (m->progressive) {
-    uvc[0] = ((float)m->vis_x + 0.5f) / W;
-    uvc[1] = ((float)m->vis_y + 0.5f) / H;
-    uvc[2] = ((float)(m->vis_x + m->vis_w) - 0.5f) / W;
-    uvc[3] = ((float)(m->vis_y + m->vis_h) - 0.5f) / H;
+  map[2] = -(float)tex->px0 / d / W; map[3] = -(float)tex->py0 / d / H;
+  if (tex->progressive) {
+    uvc[0] = ((float)tex->vis_x + 0.5f) / W;
+    uvc[1] = ((float)tex->vis_y + 0.5f) / H;
+    uvc[2] = ((float)(tex->vis_x + tex->vis_w) - 0.5f) / W;
+    uvc[3] = ((float)(tex->vis_y + tex->vis_h) - 0.5f) / H;
+  } else if (sk == 0 && !tex->dual_scale && tex->sg <= 0.3f) {
+    float ox = (float)(req->px0 - tex->px0);
+    float oy = (float)(req->py0 - tex->py0);
+    uvc[0] = (ox + 0.5f) / W;
+    uvc[1] = (oy + 0.5f) / H;
+    uvc[2] = (ox + (float)req->w - 0.5f) / W;
+    uvc[3] = (oy + (float)req->h - 0.5f) / H;
   } else {
     uvc[0] = 0.5f / W; uvc[1] = 0.5f / H;
     uvc[2] = ((float)lw[sk] - 0.5f) / W; uvc[3] = ((float)lh[sk] - 0.5f) / H;
   }
 }
 
-// What the glass shows of a grab's blur in texture `bt` (level k's place in it): gtex and gu, its numbers with where
-// in it it is.
-static void show_blur(const Grab *m, id<MTLTexture> bt) {
-  gu = m->g;
+static void show_blur_sub(const Grab *req, const Grab *tex, id<MTLTexture> bt) {
+  gu = req->g;
   gu.misc[2] = cosf(g_light_angle);
   gu.misc[3] = sinf(g_light_angle);
   gtex = bt;
-  grab_map_uvc(m, gtex, gu.map, gu.uvc);
+  grab_map_uvc_sub(req, tex, gtex, gu.map, gu.uvc);
 }
 
 // The level a grab's blur would be left in: its pixel format the slot's (slot_blur), and the Gaussian's first pass read
@@ -3741,10 +3747,18 @@ static int ad_collect_and_match(MBRenderWin *w, const float *f, int32_t start, i
         w->ad_slots[sid].is_inverting = items[k].is_inverting;
         w->ad_slots[sid].through = cur_through;
         w->ad_slots[sid].tint_a = items[k].tint_a;
+        w->ad_slots[sid].sample_cx = items[k].cx;
+        w->ad_slots[sid].sample_cy = items[k].cy;
+        w->ad_slots[sid].sample_hx = items[k].hx;
+        w->ad_slots[sid].sample_hy = items[k].hy;
       } else if (w->ad_slots[sid].is_dark != items[k].is_dark ||
                  w->ad_slots[sid].is_inverting != items[k].is_inverting ||
                  fabsf(w->ad_slots[sid].tint_a - items[k].tint_a) > 0.002f ||
-                 w->ad_slots[sid].through != cur_through) {
+                 w->ad_slots[sid].through != cur_through ||
+                 fabsf(w->ad_slots[sid].sample_cx - items[k].cx) > 0.5f ||
+                 fabsf(w->ad_slots[sid].sample_cy - items[k].cy) > 0.5f ||
+                 fabsf(w->ad_slots[sid].sample_hx - items[k].hx) > 0.5f ||
+                 fabsf(w->ad_slots[sid].sample_hy - items[k].hy) > 0.5f) {
         w->ad_slots[sid].is_dark = items[k].is_dark;
         w->ad_slots[sid].is_inverting = items[k].is_inverting;
         w->ad_slots[sid].through = cur_through;
@@ -3791,6 +3805,10 @@ static int ad_collect_and_match(MBRenderWin *w, const float *f, int32_t start, i
         if (s->settle_left <= 0.0) s->settle_left = 0.0;
       }
       s->updated_serial = serial;
+      s->sample_cx = s->cx;
+      s->sample_cy = s->cy;
+      s->sample_hx = s->hx;
+      s->sample_hy = s->hy;
       int track_rb = ad_rb_wanted(is_new, slot_changed, s->tint_a, s->settle_left, dt) ||
                      ad_rb_at_change(is_new, slot_changed, s->tint_a, dt, since);
       out[n_upd++] = (AdPending){sid, is_new, s->is_dark, s->is_inverting, s->through, s->cx, s->cy, s->hx, s->hy,
@@ -4238,12 +4256,17 @@ static void veil_run_updates_items(id<MTLCommandBuffer> cb, MBRenderWin *w, cons
       [e setScissorRect:(MTLScissorRect){(NSUInteger)sl, 0, 1, 1}];
       [e setFragmentBytes:&u length:sizeof u atIndex:0];
       [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-      if (v->is_new) v->settle_left = 0.0;
-      else if (items[it].rebl) v->settle_left = MB_VEIL_SETTLE_SEC;
+      int was_new = v->is_new;
+      int box_moved = !was_new && (fabsf(v->cx - cx) > 0.5f || fabsf(v->cy - cy) > 0.5f ||
+                                   fabsf(v->hx - hx) > 0.5f || fabsf(v->hy - hy) > 0.5f);
+      if (was_new) v->settle_left = 0.0;
+      else if (items[it].rebl || box_moved) v->settle_left = MB_VEIL_SETTLE_SEC;
       else v->settle_left = v->settle_left > dt ? v->settle_left - dt : 0.0;
       v->is_new = 0;
       v->updated_serial = serial;
-      v->cx = cx; v->cy = cy; v->hx = hx; v->hy = hy;
+      if (was_new || items[it].rebl || box_moved) {
+        v->cx = cx; v->cy = cy; v->hx = hx; v->hy = hy;
+      }
     }
   }
   [e endEncoding];
@@ -4570,6 +4593,35 @@ static int under_take(const float *f, int32_t start, int32_t count, int32_t piec
   return 1;
 }
 
+static inline int grab_can_subrect(const Grab *m) {
+  // Progressive, contained, dual-scale (whose 14pt wide ambient lobe radius 42pt exceeds cold capture margin
+  // 3*blur+refract+2), and unblurred downsampled captures (k > 0 && sg <= 0.3) depend on cold capture borders or
+  // downsample phase; keep exact-rect capture for those so superset reuse is invariant across all scales and radii.
+  if (m->progressive || m->contained || m->dual_scale) return 0;
+  if (m->k > 0 && m->sg <= 0.3f) return 0;
+  return 1;
+}
+
+static inline int grab_kernel_compat(const Grab *a, const Grab *b) {
+  return a->k == b->k && a->dual_scale == b->dual_scale &&
+         a->dual_w == b->dual_w && a->dual_wsp == b->dual_wsp &&
+         a->sg == b->sg && a->sp == b->sp && a->g.misc[1] == b->g.misc[1];
+}
+
+static inline int grab_subrect_compat(const Grab *sup, const Grab *req) {
+  if (!grab_can_subrect(sup) || !grab_can_subrect(req)) return 0;
+  if (!grab_kernel_compat(sup, req)) return 0;
+  if (req->px0 < sup->px0 || req->py0 < sup->py0 ||
+      req->px0 + req->w > sup->px0 + sup->w || req->py0 + req->h > sup->py0 + sup->h)
+    return 0;
+  if (req->px0 == sup->px0 && req->py0 == sup->py0 && req->w == sup->w && req->h == sup->h) return 1;
+  size_t req_area = (size_t)req->w * (size_t)req->h;
+  size_t sup_area = (size_t)sup->w * (size_t)sup->h;
+  int raw_copy = !req->dual_scale && req->k == 0 && req->sg <= 0.3f;
+  size_t max_sub = raw_copy ? (req_area * 8u > 524288u ? req_area * 8u : 524288u) : (req_area * 8u);
+  return sup_area <= max_sub;
+}
+
 // The slot whose blur is of what the capture now is (under_now), or -1.
 static int slot_same(const Grab *m, const double key[7]) {
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
@@ -4579,6 +4631,70 @@ static int slot_same(const Grab *m, const double key[7]) {
         memcmp(s->under, under_now, under_now_n * sizeof(float)) == 0)
       return i;
   }
+  return -1;
+}
+
+// Two-phase lookup: exact match first, then up to 2 valid superset slots whose full superset backdrop still matches
+// under_take(..., &s->grab). Sets *under_dirty_out if under_now was overwritten by a superset check, and marks bitmask
+// *checked_miss_mask for any superset slot checked and missed.
+static int slot_find(const float *f, int32_t start, int32_t count, int32_t pieces, const Grab *m,
+                     const double key[7], int tw, int th, int tid, int *under_dirty_out,
+                     uint32_t *checked_miss_mask) {
+  if (under_dirty_out) *under_dirty_out = 0;
+  if (checked_miss_mask) *checked_miss_mask = 0;
+  int exact = slot_same(m, key);
+  if (exact >= 0) return exact;
+  if (!grab_can_subrect(m)) return -1;
+  int cands[2] = {-1, -1};
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    GlassSlot *s = &slots[i];
+    if (!s->valid || !slot_bt[i] || memcmp(s->key, key, sizeof s->key) != 0 || !grab_subrect_compat(&s->grab, m))
+      continue;
+    int s_same = tid < 0 && s->tid == tid;
+    size_t s_area = (size_t)s->grab.w * (size_t)s->grab.h;
+    int better0 = cands[0] < 0;
+    if (!better0) {
+      GlassSlot *b = &slots[cands[0]];
+      int b_same = tid < 0 && b->tid == tid;
+      better0 = (s_same != b_same) ? s_same : (s_area < (size_t)b->grab.w * (size_t)b->grab.h);
+    }
+    if (better0) {
+      cands[1] = cands[0];
+      cands[0] = i;
+    } else {
+      int better1 = cands[1] < 0;
+      if (!better1) {
+        GlassSlot *b = &slots[cands[1]];
+        int b_same = tid < 0 && b->tid == tid;
+        better1 = (s_same != b_same) ? s_same : (s_area < (size_t)b->grab.w * (size_t)b->grab.h);
+      }
+      if (better1) cands[1] = i;
+    }
+  }
+  int dirty = 0;
+  uint32_t missed = 0;
+  for (int k = 0; k < 2 && cands[k] >= 0; k++) {
+    int i = cands[k];
+    GlassSlot *s = &slots[i];
+    int same_rect = s->grab.px0 == m->px0 && s->grab.py0 == m->py0 && s->grab.w == m->w && s->grab.h == m->h;
+    if (same_rect && !dirty) {
+      if (s->under_n == under_now_n && s->whole == under_whole && s->picked == under_picked &&
+          memcmp(s->under, under_now, under_now_n * sizeof(float)) == 0)
+        return i;
+      missed |= (1u << i);
+    } else {
+      dirty = 1;
+      if (under_take(f, start, count, pieces, &s->grab, tw, th) &&
+          s->under_n == under_now_n && s->whole == under_whole && s->picked == under_picked &&
+          memcmp(s->under, under_now, under_now_n * sizeof(float)) == 0) {
+        if (under_dirty_out) *under_dirty_out = 1;
+        return i;
+      }
+      missed |= (1u << i);
+    }
+  }
+  if (under_dirty_out) *under_dirty_out = dirty;
+  if (checked_miss_mask) *checked_miss_mask = missed;
   return -1;
 }
 
@@ -5000,6 +5116,7 @@ static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
     return -1;
   }
   slots[i].tid = tid;
+  slots[i].grab = *m;
   if (!blur_into(cb, target, m, slot_bt[i])) {
     slots[i].valid = 0;
     slots[i].tid = 0;
@@ -5014,7 +5131,7 @@ static int slot_blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
 
 static void slot_show(const Grab *m, int i) {
   slots[i].used = ++slots_clock;
-  show_blur(m, slot_bt[i]);
+  show_blur_sub(m, &slots[i].grab, slot_bt[i]);
 }
 
 static void slot_keep(int i, const Grab *m, const double key[7]) {
@@ -5499,12 +5616,179 @@ static int region_untouched(const float *f, int32_t from, int32_t to, int32_t co
   return 1;
 }
 
-// What glass shows of grab `m` in texture `t` (show_blur's gu, without making it the one shown).
-static void grab_gu(const Grab *m, id<MTLTexture> t, GU *g) {
-  *g = m->g;
+// Motion-guided superset inflation on miss: only inflates when a prior valid slot for the same capture tid had a
+// different rect AND its backdrop is still static (zero inflation on static or changing-backdrop all-miss paths).
+// On partial redraws (sc_on), clamps strictly to `sc` so stale t-1 foreground never leaks into the capture.
+static int grab_maybe_inflate(const Grab *m, const double key[7], const float *f, int32_t start, int32_t count,
+                              int32_t pieces, int tw, int th, int tid, uint32_t checked_miss_mask,
+                              int *under_dirty_out, Grab *out_sup) {
+  if (!grab_can_subrect(m) || !(tid < 0)) return 0;
+  size_t m_area = (size_t)m->w * (size_t)m->h;
+  int raw_copy = !m->dual_scale && m->k == 0 && m->sg <= 0.3f;
+  size_t max_prev_area = raw_copy ? (m_area * 8u > 524288u ? m_area * 8u : 524288u) : (m_area * 8u);
+  int prev_idx = -1;
+  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
+    GlassSlot *s = &slots[i];
+    if (!s->valid || !slot_bt[i] || s->tid != tid || !grab_can_subrect(&s->grab)) continue;
+    if (memcmp(s->key, key, sizeof s->key) != 0 || !grab_kernel_compat(&s->grab, m)) continue;
+    if (s->grab.px0 == m->px0 && s->grab.py0 == m->py0 && s->grab.w == m->w && s->grab.h == m->h) continue;
+    if ((size_t)s->grab.w * (size_t)s->grab.h > max_prev_area) continue;
+    if (prev_idx < 0 || s->used > slots[prev_idx].used) prev_idx = i;
+  }
+  if (prev_idx < 0) return 0;
+  if (checked_miss_mask & (1u << prev_idx)) return 0;
+  GlassSlot *prev = &slots[prev_idx];
+  if (under_dirty_out) *under_dirty_out = 1;
+  if (!under_take(f, start, count, pieces, &prev->grab, tw, th)) return 0;
+  if (prev->under_n != under_now_n || prev->whole != under_whole || prev->picked != under_picked ||
+      memcmp(prev->under, under_now, under_now_n * sizeof(float)) != 0)
+    return 0;
+  float scf = (float)at_scale;
+  const Grab *p = &prev->grab;
+  int dl = p->px0 > m->px0 ? p->px0 - m->px0 : 0;
+  int dr = (m->px0 + m->w) > (p->px0 + p->w) ? (m->px0 + m->w) - (p->px0 + p->w) : 0;
+  int dt = p->py0 > m->py0 ? p->py0 - m->py0 : 0;
+  int db = (m->py0 + m->h) > (p->py0 + p->h) ? (m->py0 + m->h) - (p->py0 + p->h) : 0;
+  int x0 = p->px0 < m->px0 ? p->px0 : m->px0;
+  int y0 = p->py0 < m->py0 ? p->py0 : m->py0;
+  int x1 = (p->px0 + p->w) > (m->px0 + m->w) ? (p->px0 + p->w) : (m->px0 + m->w);
+  int y1 = (p->py0 + p->h) > (m->py0 + m->h) ? (p->py0 + p->h) : (m->py0 + m->h);
+  if (raw_copy) {
+    if (dl > 0 || dr > 0) {
+      int pad_l = dl > 0 ? (tw > m->w * 4 ? tw : m->w * 4) : ((int)(96.0f * scf) > dr * 8 ? (int)(96.0f * scf) : dr * 8);
+      int pad_r = dr > 0 ? (tw > m->w * 4 ? tw : m->w * 4) : ((int)(96.0f * scf) > dl * 8 ? (int)(96.0f * scf) : dl * 8);
+      x0 -= pad_l; x1 += pad_r;
+    } else {
+      int px = (int)(24.0f * scf);
+      x0 -= px; x1 += px;
+    }
+    if (dt > 0 || db > 0) {
+      int t_big = (int)(320.0f * scf);
+      if (m->h * 4 > t_big) t_big = m->h * 4;
+      int t_ret = (int)(96.0f * scf);
+      if (m->h * 2 > t_ret) t_ret = m->h * 2;
+      int pad_t = dt > 0 ? (t_big > dt * 16 ? t_big : dt * 16) : t_ret;
+      int pad_b = db > 0 ? (t_big > db * 16 ? t_big : db * 16) : t_ret;
+      y0 -= pad_t; y1 += pad_b;
+    } else {
+      int py = (int)(24.0f * scf);
+      y0 -= py; y1 += py;
+    }
+  } else {
+    if (dl > 0 || dr > 0) {
+      int bx_lo = (int)(48.0f * scf), bx_hi = (int)(160.0f * scf);
+      int bx = m->w / 2;
+      if (bx < bx_lo) bx = bx_lo;
+      if (bx > bx_hi) bx = bx_hi;
+      int rx = (int)(32.0f * scf);
+      x0 -= dl > 0 ? (bx > dl * 16 ? bx : dl * 16) : (rx > dr * 4 ? rx : dr * 4);
+      x1 += dr > 0 ? (bx > dr * 16 ? bx : dr * 16) : (rx > dl * 4 ? rx : dl * 4);
+    } else {
+      int px = (int)(16.0f * scf);
+      x0 -= px; x1 += px;
+    }
+    if (dt > 0 || db > 0) {
+      int by_lo = (int)(48.0f * scf), by_hi = (int)(160.0f * scf);
+      int by = m->h / 2;
+      if (by < by_lo) by = by_lo;
+      if (by > by_hi) by = by_hi;
+      int ry = (int)(32.0f * scf);
+      y0 -= dt > 0 ? (by > dt * 16 ? by : dt * 16) : (ry > db * 4 ? ry : db * 4);
+      y1 += db > 0 ? (by > db * 16 ? by : db * 16) : (ry > dt * 4 ? ry : dt * 4);
+    } else {
+      int py = (int)(16.0f * scf);
+      y0 -= py; y1 += py;
+    }
+  }
+  int lim_x0 = sc_on ? (int)sc.x : 0;
+  int lim_y0 = sc_on ? (int)sc.y : 0;
+  int lim_x1 = sc_on ? (int)(sc.x + sc.width) : tw;
+  int lim_y1 = sc_on ? (int)(sc.y + sc.height) : th;
+  if (lim_x0 < 0) lim_x0 = 0;
+  if (lim_y0 < 0) lim_y0 = 0;
+  if (lim_x1 > tw) lim_x1 = tw;
+  if (lim_y1 > th) lim_y1 = th;
+  if (m->px0 < lim_x0 || m->px0 + m->w > lim_x1 || m->py0 < lim_y0 || m->py0 + m->h > lim_y1) return 0;
+  if (x0 < lim_x0) x0 = lim_x0;
+  if (x0 > m->px0) x0 = m->px0;
+  if (y0 < lim_y0) y0 = lim_y0;
+  if (y0 > m->py0) y0 = m->py0;
+  if (x1 > lim_x1) x1 = lim_x1;
+  if (x1 < m->px0 + m->w) x1 = m->px0 + m->w;
+  if (y1 > lim_y1) y1 = lim_y1;
+  if (y1 < m->py0 + m->h) y1 = m->py0 + m->h;
+  size_t max_area = raw_copy ? (m_area * 8u > 524288u ? m_area * 8u : 524288u) : (m_area * 4u);
+  int sw = x1 - x0, sh = y1 - y0;
+  if ((size_t)sw * (size_t)sh > max_area) {
+    double ratio = sqrt((double)max_area / ((double)sw * (double)sh));
+    int tw_cap = (int)((double)sw * ratio);
+    int th_cap = (int)((double)sh * ratio);
+    if (tw_cap < m->w) tw_cap = m->w;
+    if (th_cap < m->h) th_cap = m->h;
+    if ((size_t)tw_cap * (size_t)th_cap > max_area) {
+      if (tw_cap == m->w && th_cap > m->h) {
+        th_cap = (int)(max_area / (size_t)tw_cap);
+        if (th_cap < m->h) th_cap = m->h;
+      } else if (th_cap == m->h && tw_cap > m->w) {
+        tw_cap = (int)(max_area / (size_t)th_cap);
+        if (tw_cap < m->w) tw_cap = m->w;
+      }
+    }
+    int ex = sw - tw_cap, ey = sh - th_cap;
+    int room_l = m->px0 - x0, room_r = x1 - (m->px0 + m->w);
+    if (ex > 0 && room_l + room_r > 0) {
+      int cut_l = (int)((double)ex * ((double)room_l / (double)(room_l + room_r)));
+      if (cut_l > room_l) cut_l = room_l;
+      int cut_r = ex - cut_l;
+      if (cut_r > room_r) cut_r = room_r;
+      x0 += cut_l; x1 -= cut_r;
+      if (x1 - x0 > tw_cap) {
+        int rem = (x1 - x0) - tw_cap;
+        int take = (m->px0 - x0) < rem ? (m->px0 - x0) : rem;
+        x0 += take;
+      }
+    }
+    int room_t = m->py0 - y0, room_b = y1 - (m->py0 + m->h);
+    if (ey > 0 && room_t + room_b > 0) {
+      int cut_t = (int)((double)ey * ((double)room_t / (double)(room_t + room_b)));
+      if (cut_t > room_t) cut_t = room_t;
+      int cut_b = ey - cut_t;
+      if (cut_b > room_b) cut_b = room_b;
+      y0 += cut_t; y1 -= cut_b;
+      if (y1 - y0 > th_cap) {
+        int rem = (y1 - y0) - th_cap;
+        int take = (m->py0 - y0) < rem ? (m->py0 - y0) : rem;
+        y0 += take;
+      }
+    }
+    sw = x1 - x0; sh = y1 - y0;
+  }
+  if (!raw_copy) {
+    int align = 1 << m->k;
+    if (align > 1) {
+      int ax0 = x0 & ~(align - 1);
+      int ay0 = y0 & ~(align - 1);
+      if (ax0 >= lim_x0 && (size_t)(x1 - ax0) * (size_t)(y1 - y0) <= max_area) x0 = ax0;
+      if (ay0 >= lim_y0 && (size_t)(x1 - x0) * (size_t)(y1 - ay0) <= max_area) y0 = ay0;
+      sw = x1 - x0; sh = y1 - y0;
+    }
+  }
+  if (x0 == m->px0 && y0 == m->py0 && sw == m->w && sh == m->h) return 0;
+  if ((size_t)sw * (size_t)sh > max_area && (size_t)sw * (size_t)sh > m_area) return 0;
+  Grab sup = *m;
+  sup.px0 = x0; sup.py0 = y0; sup.w = sw; sup.h = sh;
+  if (under_dirty_out) *under_dirty_out = 1;
+  if (!under_take(f, start, count, pieces, &sup, tw, th)) return 0;
+  *out_sup = sup;
+  return 1;
+}
+
+// What glass shows of grab `req` in texture `t` of grab `tex` (show_blur_sub's gu, without making it the one shown).
+static void grab_gu_sub(const Grab *req, const Grab *tex, id<MTLTexture> t, GU *g) {
+  *g = req->g;
   g->misc[2] = cosf(g_light_angle);
   g->misc[3] = sinf(g_light_angle);
-  grab_map_uvc(m, t, g->map, g->uvc);
+  grab_map_uvc_sub(req, tex, t, g->map, g->uvc);
 }
 
 typedef struct {
@@ -5568,7 +5852,7 @@ static void lookahead_capture(id<MTLCommandBuffer> cb, id<MTLTexture> target, co
           veils[veil_n].tid = (float)gg->tid;
           veils[veil_n].rebl = 0;
           veils[veil_n].tex = slot_bt[hs];
-          grab_gu(&pre_hits[ph].grab, slot_bt[hs], &veils[veil_n].g);
+          grab_gu_sub(&pre_hits[ph].grab, &slots[hs].grab, slot_bt[hs], &veils[veil_n].g);
           veil_n++;
         }
         continue;
@@ -5593,13 +5877,43 @@ static void lookahead_capture(id<MTLCommandBuffer> cb, id<MTLTexture> target, co
       if (ad_used + need > MB_ADAPTIVE_MAX) break;
     }
     int known_j = under_take(f, gg->start, count, count, &gg->gm, tw, th);
-    int sj = known_j ? slot_same(&gg->gm, key) : -1;
+    int under_dirty_j = 0;
+    uint32_t checked_miss_j = 0;
+    int sj = known_j ? slot_find(f, gg->start, count, count, &gg->gm, key, tw, th, gg->tid, &under_dirty_j, &checked_miss_j) : -1;
     int rebl = 0;
     if (sj < 0 || !slot_bt[sj]) {
       rebl = 1;
-      sj = slot_blur(cb, target, &gg->gm, frame_clock, lookahead_slot_mask | between, gg->tid);
+      Grab cap_j = gg->gm;
+      int inflated_j = 0;
+      if (known_j && !encode_missing) {
+        Grab sup_j;
+        if (grab_maybe_inflate(&gg->gm, key, f, gg->start, count, count, tw, th, gg->tid, checked_miss_j,
+                               &under_dirty_j, &sup_j)) {
+          float sup_box[4] = {(float)sup_j.px0 / sc_g, (float)sup_j.py0 / sc_g,
+                              (float)(sup_j.px0 + sup_j.w) / sc_g, (float)(sup_j.py0 + sup_j.h) / sc_g};
+          if (region_untouched(f, start, gg->start, count, sup_box)) {
+            cap_j = sup_j;
+            inflated_j = 1;
+            under_dirty_j = 0;
+          } else {
+            known_j = under_take(f, gg->start, count, count, &gg->gm, tw, th);
+            under_dirty_j = 0;
+          }
+        } else if (under_dirty_j) {
+          known_j = under_take(f, gg->start, count, count, &gg->gm, tw, th);
+          under_dirty_j = 0;
+        }
+      }
+      sj = slot_blur(cb, target, &cap_j, frame_clock, lookahead_slot_mask | between, gg->tid);
+      if (inflated_j && (sj < 0 || !slot_bt[sj])) {
+        cap_j = gg->gm;
+        known_j = under_take(f, gg->start, count, count, &gg->gm, tw, th);
+        sj = slot_blur(cb, target, &cap_j, frame_clock, lookahead_slot_mask | between, gg->tid);
+      }
       if (sj < 0 || !slot_bt[sj]) break;
-      if (known_j && !encode_missing) slot_keep(sj, &gg->gm, key);
+      int can_keep_j = !sc_on || (cap_j.px0 >= (int)sc.x && cap_j.px0 + cap_j.w <= (int)(sc.x + sc.width) &&
+                                  cap_j.py0 >= (int)sc.y && cap_j.py0 + cap_j.h <= (int)(sc.y + sc.height));
+      if (known_j && !encode_missing && can_keep_j) slot_keep(sj, &cap_j, key);
       slots[sj].used = ++slots_clock;
       lookahead_made++;
     } else if (gg->tid != 0) {
@@ -5613,7 +5927,7 @@ static void lookahead_capture(id<MTLCommandBuffer> cb, id<MTLTexture> target, co
     lh->grab = gg->gm;
     la_n++;
     float map_j[4], uvc_j[4];
-    grab_map_uvc(&gg->gm, slot_bt[sj], map_j, uvc_j);
+    grab_map_uvc_sub(&gg->gm, &slots[sj].grab, slot_bt[sj], map_j, uvc_j);
     AdPending tmp[MB_ADAPTIVE_MAX];
     int nu = ad_collect_and_match(at_win, f, gg->start, gg->end, count, &gg->gm, rebl, slots[sj].gen, eff_ad_dt,
                                   ad_serial, tmp);
@@ -5639,7 +5953,7 @@ static void lookahead_capture(id<MTLCommandBuffer> cb, id<MTLTexture> target, co
       veils[veil_n].tid = (float)gg->tid;
       veils[veil_n].rebl = rebl;
       veils[veil_n].tex = slot_bt[sj];
-      grab_gu(&gg->gm, slot_bt[sj], &veils[veil_n].g);
+      grab_gu_sub(&gg->gm, &slots[sj].grab, slot_bt[sj], &veils[veil_n].g);
       veil_n++;
     }
   }
@@ -5793,7 +6107,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
               Grab gm;
               if (grab_of_with_donors(&gm, f, s0, e0, count, tw, th, donor_of) &&
                   grab_in_any_part(&gm, parts, n_parts) && under_take(f, s0, count, count, &gm, tw, th)) {
-                int sl = slot_same(&gm, key);
+                int sl = slot_find(f, s0, count, count, &gm, key, tw, th, stid, NULL, NULL);
                 if (sl >= 0 && slot_bt[sl]) {
                   if (pre_hits_n < 16) {
                     pre_hits[pre_hits_n].start = s0;
@@ -5807,7 +6121,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
                     int nu = ad_collect_and_match(at_win, f, s0, e0, count, &gm, 0, slots[sl].gen, ad_dt, ad_serial, tmp);
                     if (nu > 0) {
                       float map[4], uvc[4];
-                      grab_map_uvc(&gm, slot_bt[sl], map, uvc);
+                      grab_map_uvc_sub(&gm, &slots[sl].grab, slot_bt[sl], map, uvc);
                       for (int i = 0; i < nu && pre_n < MB_ADAPTIVE_MAX; i++) {
                         pre_batch[pre_n].p = tmp[i];
                         pre_batch[pre_n].tex = slot_bt[sl];
@@ -6334,7 +6648,8 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
       if (tid != bound) {
         Grab m;
         double key[7] = {target.width, target.height, at_scale, r, g, b, alpha};
-        int known = 0, slot = -1, pre_outside = 0;
+        int known = 0, slot = -1, pre_outside = 0, under_dirty = 0;
+        uint32_t checked_miss = 0;
         if (cur_target == target) {
           for (int h = 0; h < pre_hits_n; h++) {
             if (pre_hits[h].start == start) {
@@ -6377,7 +6692,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
             slot = mb_damage_slot(&damage_pins, start);
             if (slot < 0) {
               known = under_take(f, start, count, count, &m, tw, th);
-              slot = known ? slot_same(&m, key) : -1;
+              slot = known ? slot_find(f, start, count, count, &m, key, tw, th, tid, &under_dirty, &checked_miss) : -1;
             }
           }
         }
@@ -6412,7 +6727,25 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
           }
         } else if (shows) {
           [enc endEncoding];
-          slot = slot_blur(cb, cur_target, &m, frame_clock, 0, tid);
+          Grab cap_m = m;
+          int inflated_m = 0;
+          if (known && cur_target == target && !encode_missing) {
+            Grab sup;
+            if (grab_maybe_inflate(&m, key, f, start, count, count, tw, th, tid, checked_miss, &under_dirty, &sup)) {
+              cap_m = sup;
+              inflated_m = 1;
+              under_dirty = 0;
+            } else if (under_dirty) {
+              known = under_take(f, start, count, count, &m, tw, th);
+              under_dirty = 0;
+            }
+          }
+          slot = slot_blur(cb, cur_target, &cap_m, frame_clock, 0, tid);
+          if (inflated_m && (slot < 0 || !slot_bt[slot])) {
+            cap_m = m;
+            known = under_take(f, start, count, count, &m, tw, th);
+            slot = slot_blur(cb, cur_target, &cap_m, frame_clock, 0, tid);
+          }
           if (slot < 0 || !slot_bt[slot]) {
             encode_degraded = 1;
             shows = 0;
@@ -6423,7 +6756,9 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
           } else {
             // (an image drawn under it that had no texture yet: it comes under the same instances, so this blur is not
             // kept to be shown again as theirs)
-            if (known && !encode_missing) slot_keep(slot, &m, key);
+            int can_keep = !sc_on || (cap_m.px0 >= (int)sc.x && cap_m.px0 + cap_m.w <= (int)(sc.x + sc.width) &&
+                                      cap_m.py0 >= (int)sc.y && cap_m.py0 + cap_m.h <= (int)(sc.y + sc.height));
+            if (known && !encode_missing && can_keep) slot_keep(slot, &cap_m, key);
             kept_ok = slots[slot].valid;
             slot_show(&m, slot);
             ad_n_upd = ad_collect_and_match(at_win, f, start, end, count, &m, 1, slots[slot].gen, eff_ad_dt, ad_serial,
@@ -6572,7 +6907,8 @@ static int damage_capture(const float *f, int32_t start, int32_t end, int32_t co
     return 1;
   }
   if (!under_take(f, start, count, pieces, &m, tw, th)) return 0;
-  int slot = slot_same(&m, key);
+  int stid = (int)f[(size_t)start * MB_INST + 20];
+  int slot = slot_find(f, start, count, pieces, &m, key, tw, th, stid, NULL, NULL);
   return slot >= 0 && slot_bt[slot] && mb_damage_pin(&damage_pins, start, slot, MB_GLASS_SLOTS - MB_MAX_DONORS - 1);
 }
 

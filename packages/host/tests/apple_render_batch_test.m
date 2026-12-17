@@ -4405,6 +4405,537 @@ static void test_liquid_single_specialization_parity(void) {
   if (failed == f0) printf("apple_render_batch_test: liquid_single specialization parity ok (diff13=%d diffmp=%d)\n", max_d13, max_dmp);
 }
 
+static void test_glass_superset_subrect_parity(void) {
+  int f0 = failed;
+  const int W = 360, H = 180;
+  const double sc = 2.0;
+  const int tw = (int)(W * sc), th = (int)(H * sc);
+  const size_t bytes = (size_t)tw * (size_t)th * 4u;
+  mb_render_init_offscreen(W, H, sc);
+  mb_render_set_fixed_dt(1.0 / 120.0);
+
+  // Helper to build a colorful striped backdrop + optional badge + optional nested child + moving clear lens.
+  float insts[32 * MB_INST];
+  int max_diff_hit = -1, max_diff_dyn = -1, max_diff_nested = -1, max_diff_partial = -1;
+
+  // (1) Moving clear lens over static colorful stripes: inflates on frame 2, then hits with 0 blurs and 0-LSB parity.
+  glass_free();
+  mb_render_adaptive_reset();
+  const float xs[] = {24.0f, 48.0f, 84.0f, 140.0f, 210.0f, 130.0f, 60.0f};
+  int blurs_after_f2 = 0, blurs_after_f7 = 0;
+  uint8_t *cached_last = NULL;
+  for (int fi = 0; fi < 7; fi++) {
+    memset(insts, 0, sizeof insts);
+    int n = 0;
+    for (int k = 0; k < 6; k++) {
+      float *r = insts + (size_t)n++ * MB_INST;
+      r[0] = k * 60.0f; r[1] = 0; r[2] = 60.0f; r[3] = (float)H; r[5] = 0;
+      r[8] = (k & 1) ? 0.85f : 0.15f; r[9] = (k % 3) * 0.35f; r[10] = ((k + 1) & 1) ? 0.90f : 0.20f; r[11] = 1.0f;
+      r[18] = (float)W; r[19] = (float)H;
+    }
+    float *g = insts + (size_t)n++ * MB_INST;
+    g[0] = xs[fi]; g[1] = 60.0f; g[2] = 64.0f; g[3] = 40.0f; g[4] = 20.0f; g[5] = 6; g[6] = 1.0f; g[7] = 0.0f;
+    g[8] = 1.0f; g[9] = 1.0f; g[10] = 1.0f; g[11] = 0.0f; g[12] = 0.7f; g[13] = 10.0f; g[15] = 1.0f;
+    g[18] = (float)W; g[19] = (float)H; g[20] = -201.0f; g[21] = 6.0f; g[22] = 0.15f;
+    mb_host_render_dirty(0, 0, W, H);
+    double tm[2];
+    mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+    if (fi == 1) blurs_after_f2 = blurs_made;
+    if (fi == 6) {
+      blurs_after_f7 = blurs_made;
+      int rw1 = 0, rh1 = 0, rw2 = 0, rh2 = 0;
+      cached_last = read_texture(off_target, &rw1, &rh1);
+      CHECK(cached_last && rw1 == tw && rh1 == th);
+      // Compare cached superset hit against a cold uncached draw at the exact same final position.
+      glass_free();
+      mb_host_render_dirty(0, 0, W, H);
+      mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+      uint8_t *ref = read_texture(off_target, &rw2, &rh2);
+      CHECK(ref && rw2 == tw && rh2 == th);
+      if (cached_last && ref && rw1 == tw && rh1 == th && rw2 == tw && rh2 == th) {
+        max_diff_hit = 0;
+        for (size_t i = 0; i < bytes; i++) {
+          int d = abs((int)cached_last[i] - (int)ref[i]);
+          if (d > max_diff_hit) max_diff_hit = d;
+        }
+      }
+      free(ref);
+      free(cached_last);
+    }
+  }
+  CHECK(blurs_after_f7 == blurs_after_f2);
+  CHECK(max_diff_hit == 0);
+
+  // (2) Dynamic rect change inside superset invalidates cleanly with 0-LSB parity.
+  glass_free();
+  for (int fi = 0; fi < 4; fi++) {
+    memset(insts, 0, sizeof insts);
+    int n = 0;
+    float *bg = insts + (size_t)n++ * MB_INST;
+    bg[0] = 0; bg[1] = 0; bg[2] = (float)W; bg[3] = (float)H; bg[5] = 0; bg[8] = 0.2f; bg[9] = 0.3f; bg[10] = 0.5f; bg[11] = 1.0f; bg[18] = (float)W; bg[19] = (float)H;
+    float *badge = insts + (size_t)n++ * MB_INST;
+    badge[0] = 200.0f; badge[1] = 66.0f; badge[2] = 28.0f; badge[3] = 28.0f; badge[5] = 0;
+    badge[8] = (fi >= 2) ? 0.95f : 0.15f; badge[9] = 0.15f; badge[10] = 0.15f; badge[11] = 1.0f; badge[18] = (float)W; badge[19] = (float)H;
+    float *g = insts + (size_t)n++ * MB_INST;
+    float gx = (fi == 0) ? 24.0f : (fi == 1) ? 56.0f : (fi == 2) ? 88.0f : 192.0f;
+    g[0] = gx; g[1] = 60.0f; g[2] = 64.0f; g[3] = 40.0f; g[4] = 20.0f; g[5] = 6; g[6] = 1.0f; g[7] = 0.0f;
+    g[8] = 1.0f; g[9] = 1.0f; g[10] = 1.0f; g[11] = 0.0f; g[12] = 0.7f; g[13] = 10.0f; g[15] = 1.0f;
+    g[18] = (float)W; g[19] = (float)H; g[20] = -202.0f; g[21] = 6.0f;
+    mb_host_render_dirty(0, 0, W, H);
+    double tm[2];
+    int b0 = blurs_made;
+    mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+    if (fi == 2) CHECK(blurs_made > b0); // mutation inside superset must invalidate immediately
+    if (fi == 3) {
+      int rw1 = 0, rh1 = 0, rw2 = 0, rh2 = 0;
+      uint8_t *got = read_texture(off_target, &rw1, &rh1);
+      CHECK(got && rw1 == tw && rh1 == th);
+      glass_free();
+      mb_host_render_dirty(0, 0, W, H);
+      mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+      uint8_t *ref = read_texture(off_target, &rw2, &rh2);
+      CHECK(ref && rw2 == tw && rh2 == th);
+      if (got && ref && rw1 == tw && rh1 == th && rw2 == tw && rh2 == th) {
+        max_diff_dyn = 0;
+        for (size_t i = 0; i < bytes; i++) {
+          int d = abs((int)got[i] - (int)ref[i]);
+          if (d > max_diff_dyn) max_diff_dyn = d;
+        }
+      }
+      free(got);
+      free(ref);
+    }
+  }
+  CHECK(max_diff_dyn == 0);
+
+  // (3) Nested child glass inside superset mutates -> parent invalidates cleanly with 0-LSB parity.
+  glass_free();
+  for (int fi = 0; fi < 4; fi++) {
+    memset(insts, 0, sizeof insts);
+    int n = 0;
+    float *bg = insts + (size_t)n++ * MB_INST;
+    bg[0] = 0; bg[1] = 0; bg[2] = (float)W; bg[3] = (float)H; bg[5] = 0; bg[8] = 0.25f; bg[9] = 0.25f; bg[10] = 0.30f; bg[11] = 1.0f; bg[18] = (float)W; bg[19] = (float)H;
+    float *dot = insts + (size_t)n++ * MB_INST;
+    dot[0] = 196.0f; dot[1] = 68.0f; dot[2] = 24.0f; dot[3] = 24.0f; dot[5] = 0;
+    dot[8] = (fi >= 2) ? 0.95f : 0.1f; dot[9] = 0.9f; dot[10] = 0.1f; dot[11] = 1.0f; dot[18] = (float)W; dot[19] = (float)H;
+    float *child = insts + (size_t)n++ * MB_INST;
+    child[0] = 184.0f; child[1] = 60.0f; child[2] = 52.0f; child[3] = 40.0f; child[4] = 12.0f; child[5] = 6; child[6] = 1.0f; child[7] = 4.0f;
+    child[8] = 1.0f; child[9] = 1.0f; child[10] = 1.0f; child[11] = 0.35f; child[12] = 0.6f; child[13] = 8.0f; child[15] = 1.0f;
+    child[18] = (float)W; child[19] = (float)H; child[20] = -203.0f; child[21] = 4.0f;
+    float *par = insts + (size_t)n++ * MB_INST;
+    float px = (fi == 0) ? 24.0f : (fi == 1) ? 56.0f : (fi == 2) ? 92.0f : 180.0f;
+    par[0] = px; par[1] = 60.0f; par[2] = 64.0f; par[3] = 40.0f; par[4] = 20.0f; par[5] = 6; par[6] = 1.0f; par[7] = 0.0f;
+    par[8] = 1.0f; par[9] = 1.0f; par[10] = 1.0f; par[11] = 0.0f; par[12] = 0.7f; par[13] = 10.0f; par[15] = 1.0f;
+    par[18] = (float)W; par[19] = (float)H; par[20] = -204.0f; par[21] = 6.0f;
+    mb_host_render_dirty(0, 0, W, H);
+    double tm[2];
+    mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+    if (fi == 3) {
+      int rw1 = 0, rh1 = 0, rw2 = 0, rh2 = 0;
+      uint8_t *got = read_texture(off_target, &rw1, &rh1);
+      CHECK(got && rw1 == tw && rh1 == th);
+      glass_free();
+      mb_host_render_dirty(0, 0, W, H);
+      mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+      uint8_t *ref = read_texture(off_target, &rw2, &rh2);
+      CHECK(ref && rw2 == tw && rh2 == th);
+      if (got && ref && rw1 == tw && rh1 == th && rw2 == tw && rh2 == th) {
+        max_diff_nested = 0;
+        for (size_t i = 0; i < bytes; i++) {
+          int d = abs((int)got[i] - (int)ref[i]);
+          if (d > max_diff_nested) max_diff_nested = d;
+        }
+      }
+      free(got);
+      free(ref);
+    }
+  }
+  CHECK(max_diff_nested == 0);
+
+  // (4) Partial dirty redraw with foreground overlay outside dirty rect: superset clamps strictly to sc, 0-LSB parity.
+  glass_free();
+  for (int fi = 0; fi < 3; fi++) {
+    memset(insts, 0, sizeof insts);
+    int n = 0;
+    float *bg = insts + (size_t)n++ * MB_INST;
+    bg[0] = 0; bg[1] = 0; bg[2] = (float)W; bg[3] = (float)H; bg[5] = 0; bg[8] = 0.18f; bg[9] = 0.42f; bg[10] = 0.72f; bg[11] = 1.0f; bg[18] = (float)W; bg[19] = (float)H;
+    float *g = insts + (size_t)n++ * MB_INST;
+    float gx = (fi == 0) ? 24.0f : (fi == 1) ? 56.0f : 180.0f;
+    g[0] = gx; g[1] = 60.0f; g[2] = 64.0f; g[3] = 40.0f; g[4] = 20.0f; g[5] = 6; g[6] = 1.0f; g[7] = 0.0f;
+    g[8] = 1.0f; g[9] = 1.0f; g[10] = 1.0f; g[11] = 0.0f; g[12] = 0.7f; g[13] = 10.0f; g[15] = 1.0f;
+    g[18] = (float)W; g[19] = (float)H; g[20] = -205.0f; g[21] = 6.0f;
+    // Foreground overlay drawn AFTER glass at x=190 (present on frame 0..1, removed on frame 2).
+    if (fi < 2) {
+      float *fg = insts + (size_t)n++ * MB_INST;
+      fg[0] = 190.0f; fg[1] = 64.0f; fg[2] = 40.0f; fg[3] = 32.0f; fg[5] = 0;
+      fg[8] = 0.98f; fg[9] = 0.08f; fg[10] = 0.08f; fg[11] = 1.0f; fg[18] = (float)W; fg[19] = (float)H;
+    }
+    if (fi == 1) mb_host_render_dirty(10, 44, 140, 72); // partial dirty around glass only; fg at x=190 stays on target!
+    else mb_host_render_dirty(0, 0, W, H);
+    double tm[2];
+    mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+    if (fi == 2) {
+      int rw1 = 0, rh1 = 0, rw2 = 0, rh2 = 0;
+      uint8_t *got = read_texture(off_target, &rw1, &rh1);
+      CHECK(got && rw1 == tw && rh1 == th);
+      glass_free();
+      mb_host_render_dirty(0, 0, W, H);
+      mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+      uint8_t *ref = read_texture(off_target, &rw2, &rh2);
+      CHECK(ref && rw2 == tw && rh2 == th);
+      if (got && ref && rw1 == tw && rh1 == th && rw2 == tw && rh2 == th) {
+        max_diff_partial = 0;
+        for (size_t i = 0; i < bytes; i++) {
+          int d = abs((int)got[i] - (int)ref[i]);
+          if (d > max_diff_partial) max_diff_partial = d;
+        }
+      }
+      free(got);
+      free(ref);
+    }
+  }
+  CHECK(max_diff_partial == 0);
+
+  // (5) All-miss changing backdrop (moving lens over changing bg) must NEVER inflate slot width.
+  glass_free();
+  for (int fi = 0; fi < 4; fi++) {
+    memset(insts, 0, sizeof insts);
+    int n = 0;
+    float *bg = insts + (size_t)n++ * MB_INST;
+    bg[0] = 0; bg[1] = 0; bg[2] = (float)W; bg[3] = (float)H; bg[5] = 0;
+    bg[8] = 0.15f + 0.2f * fi; bg[9] = 0.25f; bg[10] = 0.35f; bg[11] = 1.0f; bg[18] = (float)W; bg[19] = (float)H;
+    float *g = insts + (size_t)n++ * MB_INST;
+    g[0] = 24.0f + 28.0f * fi; g[1] = 60.0f; g[2] = 64.0f; g[3] = 40.0f; g[4] = 20.0f; g[5] = 6; g[6] = 1.0f; g[7] = 0.0f;
+    g[8] = 1.0f; g[9] = 1.0f; g[10] = 1.0f; g[11] = 0.0f; g[12] = 0.7f; g[13] = 10.0f; g[15] = 1.0f;
+    g[18] = (float)W; g[19] = (float)H; g[20] = -206.0f; g[21] = 6.0f;
+    mb_host_render_dirty(0, 0, W, H);
+    double tm[2];
+    mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+    int expected_w = (int)ceil((64.0 + 16.0) * sc);
+    int max_slot_w = 0;
+    for (int s = 0; s < MB_GLASS_SLOTS; s++) {
+      if (slots[s].valid && slots[s].tid == -206 && slots[s].grab.w > max_slot_w) max_slot_w = slots[s].grab.w;
+    }
+    CHECK(max_slot_w > 0 && max_slot_w <= expected_w);
+  }
+
+  // (6) Moving adaptive regular glass across light->dark cached superset still triggers adaptive settling.
+  glass_free();
+  mb_render_adaptive_reset();
+  for (int fi = 0; fi < 3; fi++) {
+    memset(insts, 0, sizeof insts);
+    int n = 0;
+    float *bgL = insts + (size_t)n++ * MB_INST;
+    bgL[0] = 0; bgL[1] = 0; bgL[2] = 180; bgL[3] = (float)H; bgL[5] = 0; bgL[8] = 0.94f; bgL[9] = 0.94f; bgL[10] = 0.94f; bgL[11] = 1.0f; bgL[18] = (float)W; bgL[19] = (float)H;
+    float *bgR = insts + (size_t)n++ * MB_INST;
+    bgR[0] = 180; bgR[1] = 0; bgR[2] = 180; bgR[3] = (float)H; bgR[5] = 0; bgR[8] = 0.06f; bgR[9] = 0.06f; bgR[10] = 0.06f; bgR[11] = 1.0f; bgR[18] = (float)W; bgR[19] = (float)H;
+    float *g = insts + (size_t)n++ * MB_INST;
+    float gx = (fi == 0) ? 24.0f : (fi == 1) ? 44.0f : 120.0f;
+    g[0] = gx; g[1] = 60.0f; g[2] = 64.0f; g[3] = 40.0f; g[4] = 20.0f; g[5] = 6; g[6] = 1.0f; g[7] = 6.0f;
+    g[8] = 1.0f; g[9] = 1.0f; g[10] = 1.0f; g[11] = 0.35f; g[12] = 0.6f; g[13] = 8.0f; g[14] = -1.0f; g[15] = 1.0f;
+    g[18] = (float)W; g[19] = (float)H; g[20] = -207.0f; g[21] = 6.0f;
+    mb_host_render_dirty(0, 0, W, H);
+    double tm[2];
+    int b0 = blurs_made;
+    mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+    wait_ad_rb_idle();
+    if (fi == 2) {
+      CHECK(blurs_made == b0); // hit inflated superset blur
+      CHECK(mb_render_adaptive_settling() == 1); // moving over cached superset triggered adaptive update
+    }
+  }
+
+  // (7) P1 regression: disjoint jump when prev backdrop changed (slot_find has under_dirty=0, grab_maybe_inflate
+  // calls under_take(&prev->grab) and returns 0) must restore under_now for m before slot_keep so Frame 3 hits
+  // cache and Frame 4 invalidates when m's own backdrop changes (0-LSB).
+  glass_free();
+  int max_diff_p1_hit = -1, max_diff_p1_inv = -1;
+  for (int fi = 0; fi < 4; fi++) {
+    memset(insts, 0, sizeof insts);
+    int n = 0;
+    float *bg = insts + (size_t)n++ * MB_INST;
+    bg[0] = 0; bg[1] = 0; bg[2] = (float)W; bg[3] = (float)H; bg[5] = 0;
+    bg[8] = (fi == 0) ? 0.2f : 0.3f; bg[9] = 0.3f; bg[10] = 0.4f; bg[11] = 1.0f; bg[18] = (float)W; bg[19] = (float)H;
+    if (fi == 1 || fi == 2) {
+      float *red = insts + (size_t)n++ * MB_INST;
+      red[0] = 236; red[1] = 64; red[2] = 44; red[3] = 32; red[5] = 0;
+      red[8] = 0.96f; red[9] = 0.12f; red[10] = 0.12f; red[11] = 1.0f; red[18] = (float)W; red[19] = (float)H;
+    }
+    float *g = insts + (size_t)n++ * MB_INST;
+    float gx = (fi == 0) ? 24.0f : 228.0f;
+    g[0] = gx; g[1] = 60.0f; g[2] = 60.0f; g[3] = 40.0f; g[4] = 20.0f; g[5] = 6; g[6] = 1.0f; g[7] = 0.0f;
+    g[8] = 1.0f; g[9] = 1.0f; g[10] = 1.0f; g[11] = 0.0f; g[12] = 0.7f; g[13] = 10.0f; g[15] = 1.0f;
+    g[18] = (float)W; g[19] = (float)H; g[20] = -208.0f; g[21] = 6.0f;
+    mb_host_render_dirty(0, 0, W, H);
+    double tm[2];
+    int b0 = blurs_made;
+    mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+    if (fi == 2) {
+      CHECK(blurs_made == b0); // must hit unpoisoned slot saved on fi==1 (with red block)
+      int rw1 = 0, rh1 = 0, rw2 = 0, rh2 = 0;
+      uint8_t *got = read_texture(off_target, &rw1, &rh1);
+      CHECK(got && rw1 == tw && rh1 == th);
+      glass_free();
+      mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+      uint8_t *ref = read_texture(off_target, &rw2, &rh2);
+      CHECK(ref && rw2 == tw && rh2 == th);
+      if (got && ref && rw1 == tw && rh1 == th && rw2 == tw && rh2 == th) {
+        max_diff_p1_hit = 0;
+        for (size_t i = 0; i < bytes; i++) {
+          int d = abs((int)got[i] - (int)ref[i]);
+          if (d > max_diff_p1_hit) max_diff_p1_hit = d;
+        }
+      }
+      free(got);
+      free(ref);
+    } else if (fi == 3) {
+      CHECK(blurs_made == b0 + 1); // red block removed inside m -> must invalidate
+      int rw1 = 0, rh1 = 0, rw2 = 0, rh2 = 0;
+      uint8_t *got = read_texture(off_target, &rw1, &rh1);
+      CHECK(got && rw1 == tw && rh1 == th);
+      glass_free();
+      mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+      uint8_t *ref = read_texture(off_target, &rw2, &rh2);
+      CHECK(ref && rw2 == tw && rh2 == th);
+      if (got && ref && rw1 == tw && rh1 == th && rw2 == tw && rh2 == th) {
+        max_diff_p1_inv = 0;
+        for (size_t i = 0; i < bytes; i++) {
+          int d = abs((int)got[i] - (int)ref[i]);
+          if (d > max_diff_p1_inv) max_diff_p1_inv = d;
+        }
+      }
+      free(got);
+      free(ref);
+    }
+  }
+  CHECK(max_diff_p1_hit == 0);
+  CHECK(max_diff_p1_inv == 0);
+
+  // (8) Lookahead capture with intervening colored block inside the inflated band: lookahead must NOT inflate
+  // past an intervening draw (region_untouched(&sup_j)), preserving 0-LSB parity when lens later moves into band.
+  glass_free();
+  int max_diff_la = -1;
+  for (int fi = 0; fi < 3; fi++) {
+    memset(insts, 0, sizeof insts);
+    int n = 0;
+    float *bg = insts + (size_t)n++ * MB_INST;
+    bg[0] = 0; bg[1] = 0; bg[2] = (float)W; bg[3] = (float)H; bg[5] = 0;
+    bg[8] = 0.2f; bg[9] = 0.25f; bg[10] = 0.35f; bg[11] = 1.0f; bg[18] = (float)W; bg[19] = (float)H;
+    // First glass group (tid=-210) changes backdrop color on fi==1 to force a miss + lookahead for tid=-211.
+    float *trig = insts + (size_t)n++ * MB_INST;
+    trig[0] = 8; trig[1] = 8; trig[2] = 40; trig[3] = 30; trig[5] = 0;
+    trig[8] = 0.1f + 0.3f * fi; trig[9] = 0.2f; trig[10] = 0.7f; trig[11] = 1.0f; trig[18] = (float)W; trig[19] = (float)H;
+    float *g1 = insts + (size_t)n++ * MB_INST;
+    g1[0] = 10; g1[1] = 10; g1[2] = 36; g1[3] = 26; g1[4] = 8; g1[5] = 6; g1[6] = 1.0f; g1[7] = 0.0f;
+    g1[8] = 1; g1[9] = 1; g1[10] = 1; g1[11] = 0; g1[12] = 0.6f; g1[13] = 6.0f; g1[15] = 1.0f;
+    g1[18] = (float)W; g1[19] = (float)H; g1[20] = -210.0f; g1[21] = 4.0f;
+    // Intervening bright green block drawn BETWEEN g1 and g2 at x=210..260 (outside g2 on fi==0..1, inside g2 on fi==2).
+    float *mid = insts + (size_t)n++ * MB_INST;
+    mid[0] = 210; mid[1] = 120; mid[2] = 50; mid[3] = 40; mid[5] = 0;
+    mid[8] = 0.1f; mid[9] = 0.95f; mid[10] = 0.15f; mid[11] = 1.0f; mid[18] = (float)W; mid[19] = (float)H;
+    // Second glass group (tid=-211): fi=0 x=40, fi=1 x=72 (triggers inflate candidate covering x=210), fi=2 x=205.
+    float *g2 = insts + (size_t)n++ * MB_INST;
+    float gx2 = (fi == 0) ? 40.0f : (fi == 1) ? 72.0f : 205.0f;
+    g2[0] = gx2; g2[1] = 120; g2[2] = 56; g2[3] = 38; g2[4] = 16; g2[5] = 6; g2[6] = 1.0f; g2[7] = 0.0f;
+    g2[8] = 1; g2[9] = 1; g2[10] = 1; g2[11] = 0; g2[12] = 0.7f; g2[13] = 8.0f; g2[15] = 1.0f;
+    g2[18] = (float)W; g2[19] = (float)H; g2[20] = -211.0f; g2[21] = 6.0f;
+    mb_host_render_dirty(0, 0, W, H);
+    double tm[2];
+    int la_before = lookahead_made;
+    int blurs_before = blurs_made;
+    mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+    if (fi == 1) CHECK(lookahead_made > la_before); // g2 was lookahead-captured on fi==1 (without inflating past mid)
+    if (fi == 2) {
+      CHECK(blurs_made > blurs_before + 1); // both g1 and g2 missed on fi==2 (fi==1 did NOT inflate past mid)
+      int rw1 = 0, rh1 = 0, rw2 = 0, rh2 = 0;
+      uint8_t *got = read_texture(off_target, &rw1, &rh1);
+      CHECK(got && rw1 == tw && rh1 == th);
+      glass_free();
+      mb_host_render_dirty(0, 0, W, H);
+      mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+      uint8_t *ref = read_texture(off_target, &rw2, &rh2);
+      CHECK(ref && rw2 == tw && rh2 == th);
+      if (got && ref && rw1 == tw && rh1 == th && rw2 == tw && rh2 == th) {
+        max_diff_la = 0;
+        for (size_t i = 0; i < bytes; i++) {
+          int d = abs((int)got[i] - (int)ref[i]);
+          if (d > max_diff_la) max_diff_la = d;
+        }
+      }
+      free(got);
+      free(ref);
+    }
+  }
+  CHECK(max_diff_la >= 0 && max_diff_la <= 1);
+
+  // (9) Adversarial equal-width vertical stripe parity at BOTH 1x and 2x across stage=1 (inflate) and stage=2 (hit)
+  // via independent replays: non-dual blur=0,6,10,16 inflate & hit with <=2 LSB (0 px >2); dual-scale blur=1.2,1.8,
+  // 2.25,3.0 stay exact-rect (never inflate) with 0 LSB at both 1x and 2x.
+  int max_diff_blur = -1;
+  {
+    const float scales[2] = {1.0f, 2.0f};
+    const float blurs[8] = {0.0f, 1.2f, 1.8f, 2.25f, 3.0f, 6.0f, 10.0f, 16.0f};
+    const int expect_sub[8] = {1, 0, 0, 0, 0, 1, 1, 1};
+    const int widths[4] = {1, 2, 4, 8};
+    float sinst[180 * MB_INST];
+    max_diff_blur = 0;
+    for (int si_sc = 0; si_sc < 2; si_sc++) {
+      float sc_cur = scales[si_sc];
+      mb_render_init_offscreen(W, H, sc_cur);
+      int sw_fb = (int)off_target.width, sh_fb = (int)off_target.height;
+      for (int ci = 0; ci < 8; ci++) {
+        for (int wi = 0; wi < 4; wi++) {
+          int sw = widths[wi];
+          for (int stage = 1; stage <= 2; stage++) {
+            glass_free();
+            mb_render_adaptive_reset();
+            int n = 0, hit_last = 0, cold_w = 0, max_slot_w = 0;
+            float gxs[3] = {60.0f, 60.0f + 1.0f / sc_cur, 60.0f + 3.0f / sc_cur};
+            int tid_i = -212 - ci;
+            for (int fi = 0; fi <= stage; fi++) {
+              memset(sinst, 0, sizeof sinst);
+              n = 0;
+              for (int x = (int)(50.0f * sc_cur); x < (int)(170.0f * sc_cur); x += 2 * sw) {
+                float *ln = sinst + (size_t)n++ * MB_INST;
+                ln[0] = (float)x / sc_cur; ln[1] = 0; ln[2] = (float)sw / sc_cur; ln[3] = (float)H; ln[5] = 0;
+                ln[8] = 1; ln[9] = 1; ln[10] = 1; ln[11] = 1; ln[18] = (float)W; ln[19] = (float)H;
+              }
+              float *g = sinst + (size_t)n++ * MB_INST;
+              g[0] = gxs[fi]; g[1] = 60.0f; g[2] = 100.0f; g[3] = 60.0f; g[4] = 16.0f; g[5] = 6; g[6] = 1.0f; g[7] = blurs[ci];
+              g[8] = 1; g[9] = 1; g[10] = 1; g[11] = 0.35f; g[12] = 0.6f; g[13] = 8.0f; g[15] = 1.0f;
+              g[18] = (float)W; g[19] = (float)H; g[20] = (float)tid_i; g[21] = 6.0f;
+              int b0 = blurs_made;
+              mb_host_render_dirty(0, 0, W, H);
+              double tm[2];
+              mb_render_draw_timed(sinst, n, 0, 0, 0, tm);
+              hit_last = (blurs_made == b0);
+              for (int si = 0; si < MB_GLASS_SLOTS; si++) {
+                if (slots[si].valid && slots[si].tid == tid_i) {
+                  if (fi == 0 && slots[si].grab.w > cold_w) cold_w = slots[si].grab.w;
+                  if (slots[si].grab.w > max_slot_w) max_slot_w = slots[si].grab.w;
+                }
+              }
+            }
+            if (expect_sub[ci]) {
+              CHECK(cold_w > 0 && max_slot_w > cold_w);
+              if (stage == 2) CHECK(hit_last == 1);
+            } else {
+              CHECK(cold_w > 0 && max_slot_w == cold_w);
+              CHECK(hit_last == 0);
+            }
+            int rw1 = 0, rh1 = 0, rw2 = 0, rh2 = 0;
+            uint8_t *got = read_texture(off_target, &rw1, &rh1);
+            CHECK(got && rw1 == sw_fb && rh1 == sh_fb);
+            glass_free();
+            mb_host_render_dirty(0, 0, W, H);
+            double tm[2];
+            mb_render_draw_timed(sinst, n, 0, 0, 0, tm);
+            uint8_t *ref = read_texture(off_target, &rw2, &rh2);
+            CHECK(ref && rw2 == sw_fb && rh2 == sh_fb);
+            int dmax = -1, over2 = 0;
+            if (got && ref && rw1 == sw_fb && rh1 == sh_fb && rw2 == sw_fb && rh2 == sh_fb) {
+              dmax = 0;
+              for (size_t px = 0; px < (size_t)sw_fb * (size_t)sh_fb; px++) {
+                int pd = 0;
+                for (int ch = 0; ch < 4; ch++) {
+                  int d = abs((int)got[px * 4 + ch] - (int)ref[px * 4 + ch]);
+                  if (d > pd) pd = d;
+                }
+                if (pd > dmax) dmax = pd;
+                if (pd > 2) over2++;
+              }
+            }
+            free(got);
+            free(ref);
+            CHECK(dmax >= 0 && dmax <= (expect_sub[ci] ? 2 : 0));
+            CHECK(over2 == 0);
+            if (dmax > max_diff_blur) max_diff_blur = dmax;
+          }
+        }
+      }
+    }
+  }
+
+  // (10) Slow-drift adaptive glass (0.25pt/frame after settling) must accumulate displacement from last sampled pos
+  // and trigger adaptive settling once cumulative drift exceeds 0.5pt.
+  glass_free();
+  mb_render_adaptive_reset();
+  {
+    float gx = 150.0f;
+    // Frame 0..1: inflate superset covering light/dark boundary; let adaptive settle completely.
+    for (int fi = 0; fi < 60; fi++) {
+      memset(insts, 0, sizeof insts);
+      int n = 0;
+      float *bgL = insts + (size_t)n++ * MB_INST;
+      bgL[0] = 0; bgL[1] = 0; bgL[2] = 180; bgL[3] = (float)H; bgL[5] = 0;
+      bgL[8] = 0.94f; bgL[9] = 0.94f; bgL[10] = 0.94f; bgL[11] = 1.0f; bgL[18] = (float)W; bgL[19] = (float)H;
+      float *bgR = insts + (size_t)n++ * MB_INST;
+      bgR[0] = 180; bgR[1] = 0; bgR[2] = 180; bgR[3] = (float)H; bgR[5] = 0;
+      bgR[8] = 0.06f; bgR[9] = 0.06f; bgR[10] = 0.06f; bgR[11] = 1.0f; bgR[18] = (float)W; bgR[19] = (float)H;
+      if (fi == 1) gx = 154.0f; // triggers superset inflation once
+      else if (fi >= 55) gx += 0.25f; // slow 0.25pt/frame creep after settled
+      float *g = insts + (size_t)n++ * MB_INST;
+      g[0] = gx; g[1] = 60.0f; g[2] = 64.0f; g[3] = 40.0f; g[4] = 20.0f; g[5] = 6; g[6] = 1.0f; g[7] = 6.0f;
+      g[8] = 1; g[9] = 1; g[10] = 1; g[11] = 0.35f; g[12] = 0.6f; g[13] = 8.0f; g[14] = -1.0f; g[15] = 1.0f;
+      g[18] = (float)W; g[19] = (float)H; g[20] = -215.0f; g[21] = 6.0f;
+      mb_host_render_dirty(0, 0, W, H);
+      double tm[2];
+      mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+      wait_ad_rb_idle();
+      if (fi == 54) CHECK(mb_render_adaptive_settling() == 0);
+      if (fi == 58) CHECK(mb_render_adaptive_settling() == 1); // 4 * 0.25pt = 1.0pt > 0.5pt triggered adaptive!
+    }
+  }
+
+  // (11) Inflated slot_blur allocation failure falls back to original request m with 0-LSB parity.
+  glass_free();
+  int max_diff_oom = -1;
+  {
+    for (int fi = 0; fi < 2; fi++) {
+      memset(insts, 0, sizeof insts);
+      int n = 0;
+      float *bg = insts + (size_t)n++ * MB_INST;
+      bg[0] = 0; bg[1] = 0; bg[2] = (float)W; bg[3] = (float)H; bg[5] = 0;
+      bg[8] = 0.22f; bg[9] = 0.48f; bg[10] = 0.78f; bg[11] = 1.0f; bg[18] = (float)W; bg[19] = (float)H;
+      float *g = insts + (size_t)n++ * MB_INST;
+      g[0] = (fi == 0) ? 24.0f : 56.0f; g[1] = 60.0f; g[2] = 64.0f; g[3] = 40.0f; g[4] = 20.0f;
+      g[5] = 6; g[6] = 1.0f; g[7] = 0.0f; g[8] = 1; g[9] = 1; g[10] = 1; g[11] = 0.0f;
+      g[12] = 0.7f; g[13] = 10.0f; g[15] = 1.0f; g[18] = (float)W; g[19] = (float)H; g[20] = -216.0f; g[21] = 6.0f;
+      mb_host_render_dirty(0, 0, W, H);
+      double tm[2];
+      // On fi==1, fail the first texture alloc (inflated superset slot_bt) so encode_rects retries original m.
+      if (fi == 1) mb_test_fail_alloc = 1;
+      mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+      mb_test_fail_alloc = 0;
+      if (fi == 1) {
+        CHECK(encode_degraded == 0);
+        int rw1 = 0, rh1 = 0, rw2 = 0, rh2 = 0;
+        uint8_t *got = read_texture(off_target, &rw1, &rh1);
+        CHECK(got && rw1 == tw && rh1 == th);
+        glass_free();
+        mb_render_draw_timed(insts, n, 1, 1, 1, tm);
+        uint8_t *ref = read_texture(off_target, &rw2, &rh2);
+        CHECK(ref && rw2 == tw && rh2 == th);
+        if (got && ref && rw1 == tw && rh1 == th && rw2 == tw && rh2 == th) {
+          max_diff_oom = 0;
+          for (size_t i = 0; i < bytes; i++) {
+            int d = abs((int)got[i] - (int)ref[i]);
+            if (d > max_diff_oom) max_diff_oom = d;
+          }
+        }
+        free(got);
+        free(ref);
+      }
+    }
+  }
+  CHECK(max_diff_oom == 0);
+
+  if (failed == f0) {
+    printf("apple_render_batch_test: glass_superset_subrect parity ok (hit=%d dyn=%d nested=%d partial=%d p1=%d/%d la=%d blur=%d oom=%d blurs_f2=%d f7=%d)\n",
+           max_diff_hit, max_diff_dyn, max_diff_nested, max_diff_partial, max_diff_p1_hit, max_diff_p1_inv, max_diff_la, max_diff_blur, max_diff_oom, blurs_after_f2, blurs_after_f7);
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -4454,6 +4985,7 @@ int main(void) {
     test_partial_blur_layers();
     test_enc_state_tracking();
     test_liquid_single_specialization_parity();
+    test_glass_superset_subrect_parity();
     test_fast_ui_coalesce_parity();
     test_text_polarity_gamma();
     test_copy_rect_render_discard_load_action();

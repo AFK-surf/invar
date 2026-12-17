@@ -3002,6 +3002,268 @@ static int run_liquid_specialization_parity(void) {
   return ok;
 }
 
+static int run_glass_superset_parity(void) {
+  const int W = 320, H = 160;
+  const double sc = 2.0;
+  const int PW = (int)(W * sc), PH = (int)(H * sc);
+  const int bytes = PW * PH * 4;
+  uint8_t *got = (uint8_t *)malloc((size_t)bytes);
+  uint8_t *ref = (uint8_t *)malloc((size_t)bytes);
+  if (!got || !ref) { free(got); free(ref); return 0; }
+  auto max_diff_loc = [&](const uint8_t *a, const uint8_t *b, int *ox, int *oy) {
+    int md = 0, bx = -1, by = -1;
+    for (int i = 0; i < bytes; i++) {
+      int d = abs((int)a[i] - (int)b[i]);
+      if (d > md) {
+        md = d;
+        int px = i / 4;
+        bx = px % PW;
+        by = px / PW;
+      }
+    }
+    if (ox) *ox = bx;
+    if (oy) *oy = by;
+    return md;
+  };
+  auto max_diff = [&](const uint8_t *a, const uint8_t *b) {
+    return max_diff_loc(a, b, NULL, NULL);
+  };
+  float scene[160 * INST_SIZE];
+  int hit_ok = 1, dyn_ok = 1, nest_ok = 1, part_ok = 1, miss_ok = 1;
+  int d_hit = -1, d_dyn = -1, d_nest = -1, d_part = -1;
+  int dyn_x = -1, dyn_y = -1, nest_x = -1, nest_y = -1;
+  int blurs_f2 = 0, blurs_f6 = 0;
+
+  // (1) Moving clear lens over colorful stripes: inflates on frame 2, hits on frames 3..6 with 0 extra blurs & 0-LSB.
+  if (!invar_win_offscreen_resize(W, H, sc)) { free(got); free(ref); return 0; }
+  const double xs[] = {20.0, 44.0, 80.0, 140.0, 196.0, 64.0};
+  for (int fi = 0; fi < 6; fi++) {
+    int n = 0;
+    for (int k = 0; k < 5; k++) {
+      push_inst(scene, &n, k * 64.0, 0, 64.0, H, 0, 0, 0, 0,
+                (k & 1) ? 0.85 : 0.15, (k % 3) * 0.35, ((k + 1) & 1) ? 0.90 : 0.20, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+    push_inst(scene, &n, xs[fi], 54.0, 60.0, 38.0, 19.0, 6, 1.0, 0.0,
+              1.0, 1.0, 1.0, 0.0, 0.7, 10.0, 0.0, 1.0, -301.0, 6.0, 0.15, 0.0);
+    for (int i = 0; i < n; i++) { scene[i * INST_SIZE + 18] = (float)W; scene[i * INST_SIZE + 19] = (float)H; }
+    mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(scene, n, 1.0, 1.0, 1.0);
+    if (fi == 1) blurs_f2 = invar_win_glass_blurs();
+    if (fi == 5) {
+      blurs_f6 = invar_win_glass_blurs();
+      int ok1 = invar_win_offscreen_read_rgba(got, bytes);
+      int ok2 = invar_win_offscreen_resize(W, H, sc);
+      mb_host_render_dirty(0, 0, -1, -1);
+      mb_render_present(scene, n, 1.0, 1.0, 1.0);
+      int ok3 = invar_win_offscreen_read_rgba(ref, bytes);
+      d_hit = (ok1 && ok2 && ok3) ? max_diff(got, ref) : 999;
+      hit_ok = (blurs_f6 == blurs_f2) && (d_hit == 0);
+    }
+  }
+
+  // (2) Dynamic rect change inside superset invalidates cleanly with 0-LSB parity.
+  if (!invar_win_offscreen_resize(W, H, sc)) { free(got); free(ref); return 0; }
+  for (int fi = 0; fi < 4; fi++) {
+    int n = 0;
+    push_inst(scene, &n, 0, 0, W, H, 0, 0, 0, 0, 0.2, 0.3, 0.5, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_inst(scene, &n, 180.0, 60.0, 26.0, 26.0, 0, 0, 0, 0, (fi >= 2) ? 0.95 : 0.15, 0.15, 0.15, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    double gx = (fi == 0) ? 20.0 : (fi == 1) ? 52.0 : (fi == 2) ? 84.0 : 172.0;
+    push_inst(scene, &n, gx, 54.0, 60.0, 38.0, 19.0, 6, 1.0, 0.0,
+              1.0, 1.0, 1.0, 0.0, 0.7, 10.0, 0.0, 1.0, -302.0, 6.0, 0.0, 0.0);
+    for (int i = 0; i < n; i++) { scene[i * INST_SIZE + 18] = (float)W; scene[i * INST_SIZE + 19] = (float)H; }
+    int b0 = invar_win_glass_blurs();
+    mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(scene, n, 1.0, 1.0, 1.0);
+    if (fi == 2 && invar_win_glass_blurs() <= b0) dyn_ok = 0;
+    if (fi == 3) {
+      int ok1 = invar_win_offscreen_read_rgba(got, bytes);
+      int ok2 = invar_win_offscreen_resize(W, H, sc);
+      mb_host_render_dirty(0, 0, -1, -1);
+      mb_render_present(scene, n, 1.0, 1.0, 1.0);
+      int ok3 = invar_win_offscreen_read_rgba(ref, bytes);
+      d_dyn = (ok1 && ok2 && ok3) ? max_diff_loc(got, ref, &dyn_x, &dyn_y) : 999;
+      // 1-LSB float32 UV / WARP 8-bit sub-texel rounding across the 191-LSB sharp red step edge (sup w=640 vs cold w=168).
+      if (d_dyn > 1) dyn_ok = 0;
+    }
+  }
+
+  // (3) Nested child glass inside superset mutates -> parent invalidates with <=2-LSB WARP parity.
+  if (!invar_win_offscreen_resize(W, H, sc)) { free(got); free(ref); return 0; }
+  for (int fi = 0; fi < 4; fi++) {
+    int n = 0;
+    push_inst(scene, &n, 0, 0, W, H, 0, 0, 0, 0, 0.25, 0.25, 0.30, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_inst(scene, &n, 178.0, 62.0, 22.0, 22.0, 0, 0, 0, 0, (fi >= 2) ? 0.95 : 0.1, 0.9, 0.1, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_inst(scene, &n, 166.0, 54.0, 48.0, 38.0, 12.0, 6, 1.0, 4.0,
+              1.0, 1.0, 1.0, 0.35, 0.6, 8.0, 0.0, 1.0, -303.0, 4.0, 0.0, 0.0);
+    double px = (fi == 0) ? 20.0 : (fi == 1) ? 52.0 : (fi == 2) ? 84.0 : 162.0;
+    push_inst(scene, &n, px, 54.0, 60.0, 38.0, 19.0, 6, 1.0, 0.0,
+              1.0, 1.0, 1.0, 0.0, 0.7, 10.0, 0.0, 1.0, -304.0, 6.0, 0.0, 0.0);
+    for (int i = 0; i < n; i++) { scene[i * INST_SIZE + 18] = (float)W; scene[i * INST_SIZE + 19] = (float)H; }
+    int b0 = invar_win_glass_blurs();
+    mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(scene, n, 1.0, 1.0, 1.0);
+    if (fi == 2 && invar_win_glass_blurs() < b0 + 2) nest_ok = 0;
+    if (fi == 3) {
+      int ok1 = invar_win_offscreen_read_rgba(got, bytes);
+      int ok2 = invar_win_offscreen_resize(W, H, sc);
+      mb_host_render_dirty(0, 0, -1, -1);
+      mb_render_present(scene, n, 1.0, 1.0, 1.0);
+      int ok3 = invar_win_offscreen_read_rgba(ref, bytes);
+      d_nest = (ok1 && ok2 && ok3) ? max_diff_loc(got, ref, &nest_x, &nest_y) : 999;
+      // 2-LSB float32 UV / WARP 8-bit sub-texel rounding across 2-layer glass (child 64x64 vs 44x39 + parent 640 vs 168);
+      // stale child capture would differ by >200 LSB.
+      if (d_nest > 2) nest_ok = 0;
+    }
+  }
+
+  // (4) Partial dirty redraw with foreground overlay outside dirty rect: clamps to cut, 0-LSB parity.
+  if (!invar_win_offscreen_resize(W, H, sc)) { free(got); free(ref); return 0; }
+  for (int fi = 0; fi < 3; fi++) {
+    int n = 0;
+    push_inst(scene, &n, 0, 0, W, H, 0, 0, 0, 0, 0.18, 0.42, 0.72, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    double gx = (fi == 0) ? 20.0 : (fi == 1) ? 52.0 : 168.0;
+    push_inst(scene, &n, gx, 54.0, 60.0, 38.0, 19.0, 6, 1.0, 0.0,
+              1.0, 1.0, 1.0, 0.0, 0.7, 10.0, 0.0, 1.0, -305.0, 6.0, 0.0, 0.0);
+    if (fi < 2) {
+      push_inst(scene, &n, 176.0, 58.0, 36.0, 30.0, 0, 0, 0, 0, 0.98, 0.08, 0.08, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+    for (int i = 0; i < n; i++) { scene[i * INST_SIZE + 18] = (float)W; scene[i * INST_SIZE + 19] = (float)H; }
+    if (fi == 1) mb_host_render_dirty(10.0, 40.0, 128.0, 68.0);
+    else mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(scene, n, 1.0, 1.0, 1.0);
+    if (fi == 2) {
+      int ok1 = invar_win_offscreen_read_rgba(got, bytes);
+      int ok2 = invar_win_offscreen_resize(W, H, sc);
+      mb_host_render_dirty(0, 0, -1, -1);
+      mb_render_present(scene, n, 1.0, 1.0, 1.0);
+      int ok3 = invar_win_offscreen_read_rgba(ref, bytes);
+      d_part = (ok1 && ok2 && ok3) ? max_diff(got, ref) : 999;
+      part_ok = (d_part == 0);
+    }
+  }
+
+  // (5) All-miss changing backdrop never suppresses invalidation.
+  if (!invar_win_offscreen_resize(W, H, sc)) { free(got); free(ref); return 0; }
+  for (int fi = 0; fi < 4; fi++) {
+    int n = 0;
+    push_inst(scene, &n, 0, 0, W, H, 0, 0, 0, 0, 0.15 + 0.2 * fi, 0.25, 0.35, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    push_inst(scene, &n, 20.0 + 28.0 * fi, 54.0, 60.0, 38.0, 19.0, 6, 1.0, 0.0,
+              1.0, 1.0, 1.0, 0.0, 0.7, 10.0, 0.0, 1.0, -306.0, 6.0, 0.0, 0.0);
+    for (int i = 0; i < n; i++) { scene[i * INST_SIZE + 18] = (float)W; scene[i * INST_SIZE + 19] = (float)H; }
+    int b0 = invar_win_glass_blurs();
+    mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(scene, n, 1.0, 1.0, 1.0);
+    if (invar_win_glass_blurs() != b0 + 1) miss_ok = 0;
+  }
+
+  // (6) P1 regression: disjoint jump while prev backdrop changed + new red block under new rect (slot_find
+  // under_dirty=0, grab_maybe_inflate clobbers under_now on prev->grab and returns 0) must restore m's under_now
+  // before slot_keep so Frame 3 hits cache and Frame 4 invalidates when the red block is removed (0-LSB).
+  int p1_ok = 1, d_p1_hit = 0, d_p1_inv = 0;
+  if (!invar_win_offscreen_resize(W, H, sc)) { free(got); free(ref); return 0; }
+  for (int fi = 0; fi < 4; fi++) {
+    int n = 0;
+    push_inst(scene, &n, 0, 0, W, H, 0, 0, 0, 0, (fi == 0) ? 0.20 : 0.30, 0.30, 0.40, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    if (fi == 1 || fi == 2) {
+      push_inst(scene, &n, 216, 58, 44, 30, 0, 0, 0, 0, 0.96, 0.12, 0.12, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+    double gx = (fi == 0) ? 24.0 : 208.0;
+    push_inst(scene, &n, gx, 54.0, 60.0, 38.0, 19.0, 6, 1.0, 0.0,
+              1.0, 1.0, 1.0, 0.0, 0.7, 10.0, 0.0, 1.0, -308.0, 6.0, 0.0, 0.0);
+    for (int i = 0; i < n; i++) { scene[i * INST_SIZE + 18] = (float)W; scene[i * INST_SIZE + 19] = (float)H; }
+    int b0 = invar_win_glass_blurs();
+    mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(scene, n, 1.0, 1.0, 1.0);
+    if (fi == 2) {
+      if (invar_win_glass_blurs() != b0) p1_ok = 0;
+      int ok1 = invar_win_offscreen_read_rgba(got, bytes);
+      int ok2 = invar_win_offscreen_resize(W, H, sc);
+      mb_host_render_dirty(0, 0, -1, -1);
+      mb_render_present(scene, n, 1.0, 1.0, 1.0);
+      int ok3 = invar_win_offscreen_read_rgba(ref, bytes);
+      d_p1_hit = (ok1 && ok2 && ok3) ? max_diff(got, ref) : 999;
+      if (d_p1_hit != 0) p1_ok = 0;
+    } else if (fi == 3) {
+      if (invar_win_glass_blurs() != b0 + 1) p1_ok = 0;
+      int ok1 = invar_win_offscreen_read_rgba(got, bytes);
+      int ok2 = invar_win_offscreen_resize(W, H, sc);
+      mb_host_render_dirty(0, 0, -1, -1);
+      mb_render_present(scene, n, 1.0, 1.0, 1.0);
+      int ok3 = invar_win_offscreen_read_rgba(ref, bytes);
+      d_p1_inv = (ok1 && ok2 && ok3) ? max_diff(got, ref) : 999;
+      if (d_p1_inv != 0) p1_ok = 0;
+    }
+  }
+
+  // (7) Adversarial equal-width vertical stripe parity at BOTH 1x and 2x across stage=1 (inflate) and stage=2 (hit):
+  // non-dual blur=0,6,10,16 hit on stage=2 with <=2 LSB; dual-scale blur=1.2,1.8,2.25,3.0 stay exact-rect (0 LSB).
+  int blur_ok = 1, d_blur = 0, d_dual = 0;
+  {
+    const double scales[2] = {1.0, 2.0};
+    const double blurs[8] = {0.0, 1.2, 1.8, 2.25, 3.0, 6.0, 10.0, 16.0};
+    const int expect_sub[8] = {1, 0, 0, 0, 0, 1, 1, 1};
+    const int widths[2] = {2, 8};
+    for (int si_sc = 0; si_sc < 2; si_sc++) {
+      double sc_cur = scales[si_sc];
+      int cur_bytes = (int)(W * sc_cur) * (int)(H * sc_cur) * 4;
+      for (int ci = 0; ci < 8; ci++) {
+        for (int wi = 0; wi < 2; wi++) {
+          int sw = widths[wi];
+          for (int stage = 1; stage <= 2; stage++) {
+            if (!invar_win_offscreen_resize(W, H, sc_cur)) { free(got); free(ref); return 0; }
+            double gxs[3] = {60.0, 60.0 + 1.0 / sc_cur, 60.0 + 3.0 / sc_cur};
+            int n = 0, hit_last = 0;
+            for (int fi = 0; fi <= stage; fi++) {
+              n = 0;
+              for (int x = (int)(50.0 * sc_cur); x < (int)(170.0 * sc_cur); x += 2 * sw) {
+                push_inst(scene, &n, (double)x / sc_cur, 0, (double)sw / sc_cur, H, 0, 0, 0, 0, 1, 1, 1, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+              }
+              push_inst(scene, &n, gxs[fi], 48.0, 100.0, 60.0, 16.0, 6, 1.0, blurs[ci],
+                        1.0, 1.0, 1.0, 0.35, 0.6, 8.0, 0.0, 1.0, -309.0 - ci, 6.0, 0.0, 0.0);
+              for (int i = 0; i < n; i++) { scene[i * INST_SIZE + 18] = (float)W; scene[i * INST_SIZE + 19] = (float)H; }
+              int b0 = invar_win_glass_blurs();
+              mb_host_render_dirty(0, 0, -1, -1);
+              mb_render_present(scene, n, 0.0, 0.0, 0.0);
+              hit_last = (invar_win_glass_blurs() == b0);
+            }
+            if (expect_sub[ci]) {
+              if (stage == 2 && !hit_last) blur_ok = 0;
+            } else {
+              if (hit_last) blur_ok = 0;
+            }
+            int ok1 = invar_win_offscreen_read_rgba(got, cur_bytes);
+            int ok2 = invar_win_offscreen_resize(W, H, sc_cur);
+            mb_host_render_dirty(0, 0, -1, -1);
+            mb_render_present(scene, n, 0.0, 0.0, 0.0);
+            int ok3 = invar_win_offscreen_read_rgba(ref, cur_bytes);
+            int d = 999;
+            if (ok1 && ok2 && ok3) {
+              d = 0;
+              for (int i = 0; i < cur_bytes; i++) {
+                int v = abs((int)got[i] - (int)ref[i]);
+                if (v > d) d = v;
+              }
+            }
+            if (expect_sub[ci]) {
+              if (d > d_blur) d_blur = d;
+              if (d > 2) blur_ok = 0;
+            } else {
+              if (d > d_dual) d_dual = d;
+              if (d != 0) blur_ok = 0;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  free(got); free(ref);
+  int ok = hit_ok && dyn_ok && nest_ok && part_ok && miss_ok && p1_ok && blur_ok;
+  printf("  [%s] glass superset sub-rect parity: hit=%d(blurs %d->%d) dyn=%d@(%d,%d) nest=%d@(%d,%d) part=%d miss=%d p1=%d/%d stripe=%d dual_excl=%d\n",
+         ok ? "PASS" : "FAIL", d_hit, blurs_f2, blurs_f6, d_dyn, dyn_x, dyn_y, d_nest, nest_x, nest_y, d_part, miss_ok, d_p1_hit, d_p1_inv, d_blur, d_dual);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   int pass = 0;
   if (argc >= 2 && strcmp(argv[1], "--pass1") == 0) pass = 1;
@@ -3067,6 +3329,10 @@ int main(int argc, char **argv) {
   }
   if (!run_soft_edge_cut_round()) {
     fprintf(stderr, "FAIL: WARP soft edge cut round failed\n");
+    ok = 0;
+  }
+  if (!run_glass_superset_parity()) {
+    fprintf(stderr, "FAIL: WARP glass superset sub-rect parity failed\n");
     ok = 0;
   }
   if (!ok) return 1;
