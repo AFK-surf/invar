@@ -25,7 +25,7 @@ const W=window.WebAssembly,D=document,b=D.getElementById("boot"),N=()=>performan
 const p=window.__perf={wasmUrl:u,wasmFetchMs:0,compileInstantiateMs:0,firstFrameMs:0,navToFirstFrameMs:0,wasmBytes:0,memoryMB:0,frameCount:0,frameTimesMs:[]};
 window.__invarReady=false;
 const fail=e=>{if(window.__invarReady)return;const m=""+(e?.message||e);window.__bootError=""+(e?.stack||e);if(b){b.classList.add("err");b.setAttribute("role","alert");D.getElementById("boot-e").textContent="This page could not start: "+m}},
-isW=x=>!!W&&(x instanceof W.RuntimeError||x instanceof W.CompileError||x instanceof W.LinkError),oe=e=>{if(isW(e.error)||/\/assets\/[^/]+\.(js|mjs)$/.test(e.filename||""))fail(e.error||e.message)},or=e=>{if(isW(e.reason))fail(e.reason)};
+isW=x=>!!W&&(x instanceof W.RuntimeError||x instanceof W.CompileError||x instanceof W.LinkError),oe=e=>{if(isW(e.error)||/\/assets\/(?!host_webgpu\.)[^/]+\.(js|mjs)$/.test(e.filename||""))fail(e.error||e.message)},or=e=>{if(isW(e.reason))fail(e.reason)};
 addEventListener("error",oe);addEventListener("unhandledrejection",or);addEventListener("invar:fatal",e=>window.__invarReady||fail(e.detail?.error));
 (async()=>{let t=N(),fd=0;
 // (no WebAssembly at all (switched off, or too old a browser): said, with a Reload, never a page stuck loading)

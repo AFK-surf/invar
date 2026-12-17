@@ -25,6 +25,9 @@ function flushMicrotasks(n = 8) {
 function makeMockGpu({
   adapterResult = 'ok',
   adapterLimits = null,
+  isFallbackAdapter = false,
+  infoIsFallbackAdapter = false,
+  adapterInfoExtra = null,
   deviceResult = 'ok',
   deviceLimits = null,
   shaderCompileError = false,
@@ -178,7 +181,15 @@ function makeMockGpu({
       if (adapterResult === 'null') return null;
       if (adapterResult === 'reject') throw new Error('adapter rejected');
       return {
-        info: { vendor: 'mock', architecture: 'mock-arch', device: 'mock-gpu', description: 'Mock WebGPU' },
+        isFallbackAdapter,
+        info: {
+          vendor: 'mock',
+          architecture: 'mock-arch',
+          device: 'mock-gpu',
+          description: 'Mock WebGPU',
+          ...(infoIsFallbackAdapter ? { isFallbackAdapter: true } : {}),
+          ...(adapterInfoExtra || {}),
+        },
         limits: { ...defaultLimits, ...(adapterLimits || {}) },
         async requestDevice() {
           if (delayDevicePromise) {
@@ -218,6 +229,9 @@ function createEnv({
   probeScan = false,
   hostInstrument = null,
   wgpuInstrument = null,
+  navigatorExtra = null,
+  windowExtra = null,
+  customGpuObj = null,
 } = {}) {
   const scanCounts = { prescan: 0, scanRun: 0 };
   let activeWgpuSource = probeScan
@@ -436,7 +450,8 @@ function createEnv({
     navigator: {
       platform: 'MacIntel',
       webdriver: false,
-      ...(mockGpu ? { gpu: mockGpu.gpu } : {}),
+      ...(navigatorExtra || {}),
+      ...(customGpuObj ? { gpu: customGpuObj } : (mockGpu ? { gpu: mockGpu.gpu } : {})),
     },
     location: { search, href: `https://example.test/${search}` },
     URL,
@@ -457,6 +472,7 @@ function createEnv({
     cancelAnimationFrame() {},
     getComputedStyle: () => ({ backgroundColor: '#ffffff' }),
     dispatchEvent(ev) { events.push(ev); return true; },
+    ...(windowExtra || {}),
   };
   if (gpuGetterThrows) {
     Object.defineProperty(win.navigator, 'gpu', {
@@ -946,10 +962,13 @@ test('P1-6/P1-7/P1-8: pending input/image/popup gating, multi-touch cancel, dest
     const raw = new Uint8Array([77, 66, 82, 65, 87, 80, 82, 69, 1, 0, 0, 0, 1, 0, 0, 0, 40, 50, 70, 255]);
     const id = env.H.imageLoadBytes(raw, 0);
     const keys = [];
+    let pendingOpenCalls = 0;
+    env.win.open = () => { pendingOpenCalls++; return null; };
     env.H.run('early', () => drawOneRect(env.H), () => {}, () => {}, (...a) => keys.push(a), () => {});
     env.win.dispatch('keydown', { code: 'ArrowLeft', key: 'ArrowLeft', preventDefault() {} });
     assert.equal(keys.length, 0, 'keyboard must be gated while pending');
     assert.equal(env.H.windows(1, 0, '{}'), 0, 'popup open must be gated while pending');
+    assert.equal(pendingOpenCalls, 0, 'window.open must not be invoked while pending');
     await env.H.ready;
     await flushMicrotasks(12);
     assert.equal(env.H.imageInfo(id, new Int32Array(4)), 1, 'early MBRAWPRE image must succeed after ready');
@@ -1071,10 +1090,13 @@ test('R2 P1-B/P1-C/P2-1/P2-2: single-flight init, hanging requestDevice preempti
     assert.equal(env.H.backendKind(), 'webgpu', 'unused background prewarm failure must not trigger fallback');
     env.H.stop();
   }
-  // P2-2: default and explicit webgl2 make 0 reads of navigator.gpu getter
-  for (const search of ['', '?INVAR_WEB_BACKEND=webgl2']) {
+  // Explicit webgl2 and mobile auto-fallback make 0 reads of navigator.gpu getter
+  for (const [search, navigatorExtra] of [
+    ['?INVAR_WEB_BACKEND=webgl2', null],
+    ['', { platform: 'iPhone', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15' }],
+  ]) {
     let gpuGetterReads = 0;
-    const env = createEnv({ search, mockGpu: null });
+    const env = createEnv({ search, mockGpu: null, navigatorExtra });
     Object.defineProperty(env.win.navigator, 'gpu', {
       configurable: true,
       get() { gpuGetterReads++; return undefined; },
@@ -1666,8 +1688,13 @@ test('safeNavigatorGpu: throwing navigator.gpu getter falls back cleanly to WebG
 });
 
 test('default WebGL2 unavailable: invar:fatal (none, webgl2-failed), ready settles as none, host stopped, input not bound', async () => {
-  for (const [search, reason] of [['', 'webgl2-failed'], ['?INVAR_WEB_BACKEND=webgpu', 'wgpu-unsupported+webgl2-failed']]) {
-    const env = createEnv({ search, mockGpu: null, nullWebgl2: true });
+  for (const [search, reason, navigatorExtra] of [
+    ['?INVAR_WEB_BACKEND=webgl2', 'webgl2-failed', null],
+    ['', 'wgpu-unsupported+webgl2-failed', null],
+    ['?INVAR_WEB_BACKEND=webgpu', 'wgpu-unsupported+webgl2-failed', null],
+    ['', 'wgpu-mobile-fallback+webgl2-failed', { platform: 'iPhone', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' }],
+  ]) {
+    const env = createEnv({ search, mockGpu: null, nullWebgl2: true, navigatorExtra });
     let frameCalls = 0;
     assert.doesNotThrow(() => env.H.run('no-gl', () => { frameCalls++; }, () => {}, () => {}, () => {}, () => {}));
     const ready = await env.H.ready;
@@ -1698,16 +1725,20 @@ test('default WebGL2 unavailable: invar:fatal (none, webgl2-failed), ready settl
   env.H.stop();
 });
 
-test('PR6 companion split: default WebGL2 makes 0 host_webgpu.js requests and 0 navigator.gpu accesses', async () => {
-  for (const search of ['', '?INVAR_WEB_BACKEND=webgl2']) {
+test('companion split: explicit webgl2 and mobile auto-fallback make 0 host_webgpu.js requests and 0 navigator.gpu accesses', async () => {
+  for (const [search, navigatorExtra, expectedReason] of [
+    ['?INVAR_WEB_BACKEND=webgl2', null, null],
+    ['', { platform: 'iPhone', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' }, 'wgpu-mobile-fallback'],
+    ['?INVAR_WEB_BACKEND=auto', { platform: 'MacIntel', maxTouchPoints: 5 }, 'wgpu-mobile-fallback'],
+  ]) {
     const gpu = makeMockGpu();
-    const env = createEnv({ search, mockGpu: gpu, trackGpuAccess: true });
+    const env = createEnv({ search, mockGpu: gpu, trackGpuAccess: true, navigatorExtra });
     let frameCalls = 0;
     env.H.run('default-gl', () => { frameCalls++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
     const ready = await env.H.ready;
     await flushMicrotasks();
     assert.equal(ready.backend, 'webgl2');
-    assert.equal(ready.fallbackReason, null);
+    assert.equal(ready.fallbackReason, expectedReason);
     assert.equal(env.scriptRequests.length, 0, `expected 0 companion script requests for search="${search}"`);
     assert.equal(env.getGpuAccessCount(), 0, `expected 0 navigator.gpu accesses for search="${search}"`);
     assert.equal(gpu.requestAdapterCalls, 0);
@@ -1958,13 +1989,13 @@ function findChromeForRealHttpTest() {
   return null;
 }
 
-test('PR6 real-HTTP Chrome E2E: default WebGL2 0 requests, F6 404, F7 ABI mismatch, and preload', async (t) => {
+test('real-HTTP Chrome E2E: explicit WebGL2 0 requests, desktop default WebGPU, 404 fallback, ABI mismatch fallback, and preload', async (t) => {
   const chrome = findChromeForRealHttpTest();
   if (!chrome) {
     t.skip('No Chrome/Chromium binary available for real-HTTP E2E check');
     return;
   }
-  const counts = { default: 0, f6: 0, f7: 0, preload: 0, lazy: 0 };
+  const counts = { webgl2: 0, default: 0, f6: 0, f7: 0, preload: 0, lazy: 0 };
   let resolveResult, rejectResult;
   const resultPromise = new Promise((res, rej) => { resolveResult = res; rejectResult = rej; });
 
@@ -1976,7 +2007,7 @@ window.__errors = [];
 window.addEventListener('error', (e) => window.__errors.push(String(e.message || e)));
 window.addEventListener('unhandledrejection', (e) => window.__errors.push(String(e.reason || e)));
 window.__gpuTouches = 0;
-if (${JSON.stringify(mode)} === 'default') {
+if (${JSON.stringify(mode)} === 'webgl2') {
   try {
     const desc = Object.getOwnPropertyDescriptor(Navigator.prototype, 'gpu') || Object.getOwnPropertyDescriptor(navigator, 'gpu');
     const origGet = desc && desc.get ? desc.get.bind(navigator) : () => (desc ? desc.value : undefined);
@@ -2040,11 +2071,12 @@ if (${JSON.stringify(mode)} === 'default') {
       const ad = (await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null))
         || (await navigator.gpu.requestAdapter({}).catch(() => null));
       const info = ad && ad.info ? [ad.info.vendor, ad.info.architecture, ad.info.device, ad.info.description].filter(Boolean).join(' ') : '';
-      const isSoftware = !!(ad && (ad.isFallbackAdapter || /llvmpipe|swiftshader|lavapipe|microsoft basic render/i.test(info)));
+      const isSoftware = !!(ad && (ad.isFallbackAdapter === true || (ad.info && ad.info.isFallbackAdapter === true) || /llvmpipe|swiftshader|lavapipe|microsoft basic render/i.test(info)));
       hasRealWebGpu = !!(ad && !isSoftware);
     }
   } catch {}
   const cases = [
+    ['webgl2', '/page?mode=webgl2&INVAR_WEB_BACKEND=webgl2'],
     ['default', '/page?mode=default'],
     ['f6', '/page?mode=f6&INVAR_WEB_BACKEND=webgpu'],
     ['f7', '/page?mode=f7&INVAR_WEB_BACKEND=webgpu'],
@@ -2149,12 +2181,37 @@ if (${JSON.stringify(mode)} === 'default') {
       resultPromise,
       new Promise((_, rej) => { chromeTimer = setTimeout(() => rej(new Error('PR6 Chrome E2E timed out after 60s')), 60000); }),
     ]);
-    // 1. Default WebGL2: 0 requests to /host_webgpu.js, 0 navigator.gpu touches
-    assert.equal(counts.default, 0, 'default WebGL2 must make 0 HTTP requests to /host_webgpu.js');
-    assert.equal(results.default.fpTimedOut, false, 'default WebGL2 firstPresented timed out');
+    // 1. Explicit WebGL2: 0 requests to /host_webgpu.js, 0 navigator.gpu touches
+    assert.equal(counts.webgl2, 0, 'explicit WebGL2 must make 0 HTTP requests to /host_webgpu.js');
+    assert.equal(results.webgl2.fpTimedOut, false, 'explicit WebGL2 firstPresented timed out');
+    assert.ok(results.webgl2.firstPresentedCount >= 1);
+    assert.equal(results.webgl2.backend, 'webgl2');
+    assert.equal(results.webgl2.fallbackReason, null);
+    assert.equal(results.webgl2.gpuTouches, 0, 'explicit WebGL2 must not access navigator.gpu');
+    assert.ok(results.webgl2.frames >= 1);
+    assert.deepEqual(results.webgl2.errors, []);
+
+    // 1b. Desktop default (no INVAR_WEB_BACKEND): WebGPU when hardware adapter is available, lossless WebGL2 fallback otherwise
+    assert.equal(results.default.fpTimedOut, false, 'desktop default firstPresented timed out');
     assert.ok(results.default.firstPresentedCount >= 1);
-    assert.equal(results.default.backend, 'webgl2');
-    assert.equal(results.default.gpuTouches, 0, 'default WebGL2 must not access navigator.gpu');
+    if (results.hasRealWebGpu) {
+      assert.equal(results.default.backend, 'webgpu', 'desktop default must activate webgpu on hardware GPU');
+      assert.equal(results.default.fallbackReason, null);
+      assert.equal(counts.default, 1, 'desktop default must lazy-load /host_webgpu.js once');
+    } else {
+      assert.equal(results.default.backend, 'webgl2');
+      assert.ok(
+        results.default.fallbackReason === 'wgpu-unsupported'
+          || results.default.fallbackReason === 'wgpu-no-adapter'
+          || results.default.fallbackReason === 'wgpu-fallback-adapter',
+        `unexpected desktop default fallbackReason without hardware GPU: ${results.default.fallbackReason}`
+      );
+      if (results.default.fallbackReason === 'wgpu-unsupported') {
+        assert.equal(counts.default, 0, 'wgpu-unsupported default must make 0 HTTP requests to /host_webgpu.js');
+      } else {
+        assert.equal(counts.default, 1, 'desktop default with navigator.gpu must request /host_webgpu.js once');
+      }
+    }
     assert.ok(results.default.frames >= 1);
     assert.deepEqual(results.default.errors, []);
 
@@ -8113,4 +8170,724 @@ test('WebGPU solidBundle fast-path submit throw falls back cleanly to WebGL2 wit
   assert.equal(env.H.backendKind(), 'webgl2');
   assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-present-error');
   env.H.stop();
+});
+
+test('Desktop default WebGPU + mobile auto-fallback + software fallback adapter rejection', async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    // 1. Desktop default (no param & ?INVAR_WEB_BACKEND=auto) with mock navigator.gpu -> eager preprobe + webgpu
+    for (const search of ['', '?INVAR_WEB_BACKEND=auto']) {
+      const gpu = makeMockGpu();
+      const env = createEnv({ search, mockGpu: gpu });
+      assert.equal(env.scriptRequests.length, 1, `desktop search="${search}" must eagerly request host_webgpu.js`);
+      assert.ok(gpu.requestAdapterCalls >= 1, `desktop search="${search}" must eagerly probe requestAdapter`);
+      let frames = 0;
+      env.H.run('desktop-default', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+      const ready = await env.H.ready;
+      await flushMicrotasks(12);
+      assert.deepEqual({ ...ready }, { backend: 'webgpu', fallbackReason: null });
+      assert.equal(env.H.backendKind(), 'webgpu');
+      assert.equal(env.H.backendInfo().requested, 'webgpu');
+      assert.equal(env.H.backendInfo().fallbackReason, null);
+      while (env.rafs.length > 0) env.rafs.shift()(16);
+      assert.ok(frames >= 1);
+      env.H.stop();
+    }
+
+    // 2. Desktop default without navigator.gpu -> synchronous WebGL2 fast path, wgpu-unsupported, 0 host_webgpu.js requests
+    {
+      const env = createEnv({ search: '', mockGpu: null });
+      assert.equal(env.scriptRequests.length, 0);
+      let frames = 0;
+      env.H.run('desktop-no-gpu', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+      assert.equal(env.H.backendKind(), 'webgl2', 'no-gpu desktop fallback must be synchronous');
+      assert.equal(env.H.backendInfo().requested, 'webgpu');
+      assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-unsupported');
+      assert.equal(env.scriptRequests.length, 0, 'no-gpu desktop must make 0 host_webgpu.js requests');
+      const ready = await env.H.ready;
+      assert.deepEqual({ ...ready }, { backend: 'webgl2', fallbackReason: 'wgpu-unsupported' });
+      await flushMicrotasks(8);
+      while (env.rafs.length > 0) env.rafs.shift()(16);
+      assert.ok(frames >= 1);
+      env.H.stop();
+    }
+
+    // 3. Desktop default failure modes -> lossless WebGL2 fallback, 0 unhandled rejections
+    const failureCases = [
+      { label: 'companion-404', opts: { companionMode: '404' }, gpuOpts: {}, expectedReason: 'wgpu-module-load-error' },
+      { label: 'companion-no-register', opts: { companionMode: 'no-register' }, gpuOpts: {}, expectedReason: 'wgpu-module-load-error' },
+      { label: 'null-adapter', opts: {}, gpuOpts: { adapterResult: 'null' }, expectedReason: 'wgpu-no-adapter' },
+      { label: 'fallback-adapter-prop', opts: {}, gpuOpts: { isFallbackAdapter: true }, expectedReason: 'wgpu-fallback-adapter' },
+      { label: 'fallback-adapter-info', opts: {}, gpuOpts: { infoIsFallbackAdapter: true }, expectedReason: 'wgpu-fallback-adapter' },
+      { label: 'device-reject', opts: {}, gpuOpts: { deviceResult: 'reject' }, expectedReason: 'wgpu-device-error' },
+    ];
+    for (const fc of failureCases) {
+      const gpu = makeMockGpu(fc.gpuOpts);
+      const env = createEnv({ search: '', mockGpu: gpu, ...fc.opts });
+      let frames = 0;
+      env.H.run(`desktop-fail-${fc.label}`, () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+      const ready = await env.H.ready;
+      await flushMicrotasks(12);
+      assert.equal(ready.backend, 'webgl2', `${fc.label} must fall back to webgl2`);
+      assert.equal(ready.fallbackReason, fc.expectedReason, `${fc.label} fallbackReason`);
+      assert.equal(env.H.backendKind(), 'webgl2');
+      assert.equal(env.H.backendInfo().requested, 'webgpu');
+      while (env.rafs.length > 0) env.rafs.shift()(16);
+      assert.ok(frames >= 1, `${fc.label} must render on WebGL2`);
+      env.H.stop();
+    }
+
+    // 3b. Desktop default runtime device.lost -> lossless WebGL2 fallback
+    {
+      const gpu = makeMockGpu();
+      const env = createEnv({ search: '', mockGpu: gpu });
+      let frames = 0;
+      env.H.run('desktop-runtime-lost', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+      await env.H.ready;
+      await flushMicrotasks(12);
+      assert.equal(env.H.backendKind(), 'webgpu');
+      while (env.rafs.length > 0) env.rafs.shift()(16);
+      const framesBeforeLost = frames;
+      assert.ok(framesBeforeLost >= 1, 'must render at least 1 frame on WebGPU before device.lost');
+      gpu.triggerLost('unknown');
+      await flushMicrotasks(12);
+      assert.equal(env.H.backendKind(), 'webgl2');
+      assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-device-lost:unknown');
+      while (env.rafs.length > 0) env.rafs.shift()(16);
+      assert.ok(frames > framesBeforeLost, 'must render a new frame on WebGL2 after runtime device.lost');
+      env.H.stop();
+    }
+
+    // 4. Mobile default (iPhone, Android, iPadOS desktop mode, userAgentData.mobile) ->
+    //    synchronous WebGL2, wgpu-mobile-fallback, 0 navigator.gpu accesses, 0 host_webgpu.js requests,
+    //    isShaderWaiting() === false, inputReady not blocked
+    const mobileProfiles = [
+      {
+        label: 'iphone-ua',
+        navigatorExtra: {
+          platform: 'iPhone',
+          userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1',
+          maxTouchPoints: 5,
+        },
+      },
+      {
+        label: 'android-ua',
+        navigatorExtra: {
+          platform: 'Linux armv81',
+          userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36',
+          maxTouchPoints: 5,
+        },
+      },
+      {
+        label: 'ipados-desktop-mode',
+        navigatorExtra: {
+          platform: 'MacIntel',
+          userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15',
+          maxTouchPoints: 5,
+        },
+      },
+      {
+        label: 'ua-data-mobile',
+        navigatorExtra: {
+          platform: 'Win32',
+          userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          userAgentData: { mobile: true, platform: 'Windows' },
+          maxTouchPoints: 0,
+        },
+      },
+      {
+        label: 'nav-platform-not-shadowed',
+        navigatorExtra: {
+          platform: 'iPhone',
+          userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+          userAgentData: { mobile: false, platform: 'macOS' },
+          maxTouchPoints: 0,
+        },
+      },
+      {
+        label: 'android-desktop-arm-linux',
+        navigatorExtra: {
+          platform: 'Linux aarch64',
+          userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36',
+          maxTouchPoints: 5,
+        },
+      },
+    ];
+    for (const prof of mobileProfiles) {
+      for (const search of ['', '?INVAR_WEB_BACKEND=auto']) {
+        const gpu = makeMockGpu();
+        const env = createEnv({ search, mockGpu: gpu, trackGpuAccess: true, navigatorExtra: prof.navigatorExtra });
+        assert.equal(env.H.isShaderWaiting(), false, `${prof.label} (${search}): pre-run isShaderWaiting must be false`);
+        assert.equal(env.getGpuAccessCount(), 0, `${prof.label} (${search}): 0 navigator.gpu accesses on script load`);
+        assert.equal(env.scriptRequests.length, 0, `${prof.label} (${search}): 0 host_webgpu.js requests on script load`);
+        let frames = 0;
+        let pointerCalls = 0;
+        let firstPresentedCount = 0;
+        env.H.addOnFirstPresented(() => { firstPresentedCount++; });
+        env.H.run(`mobile-${prof.label}`, () => { frames++; drawOneRect(env.H); }, () => { pointerCalls++; }, () => {}, () => {}, () => {});
+        assert.equal(env.H.backendKind(), 'webgl2', `${prof.label} (${search}): synchronous webgl2`);
+        assert.equal(env.H.backendInfo().requested, 'webgpu');
+        assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-mobile-fallback');
+        assert.equal(env.H.isShaderWaiting(), false, `${prof.label} (${search}): post-run isShaderWaiting must be false`);
+        assert.equal(env.getGpuAccessCount(), 0, `${prof.label} (${search}): 0 navigator.gpu accesses after H.run`);
+        assert.equal(gpu.requestAdapterCalls, 0, `${prof.label} (${search}): 0 requestAdapter calls`);
+        assert.equal(env.scriptRequests.length, 0, `${prof.label} (${search}): 0 host_webgpu.js requests`);
+        const ready = await env.H.ready;
+        assert.deepEqual({ ...ready }, { backend: 'webgl2', fallbackReason: 'wgpu-mobile-fallback' });
+        await flushMicrotasks(8);
+        while (env.rafs.length > 0) env.rafs.shift()(16);
+        assert.ok(frames >= 1);
+        assert.equal(firstPresentedCount, 1, `${prof.label} (${search}): firstPresented fired`);
+        env.currentCanvas().dispatch('pointerdown', {
+          pointerId: 1, pointerType: 'touch', clientX: 20, clientY: 20, button: 0, buttons: 1,
+          preventDefault() {},
+        });
+        assert.ok(pointerCalls >= 1, `${prof.label} (${search}): pointer input must not be blocked on mobile fallback`);
+        env.H.stop();
+      }
+      // Also verify H.renderInitAsync() on mobile respects auto-fallback
+      const gpu2 = makeMockGpu();
+      const env2 = createEnv({ search: '', mockGpu: gpu2, trackGpuAccess: true, navigatorExtra: prof.navigatorExtra });
+      const res = await env2.H.renderInitAsync(160, 120, 1);
+      assert.deepEqual({ ...res }, { backend: 'webgl2', fallbackReason: 'wgpu-mobile-fallback' });
+      assert.equal(env2.getGpuAccessCount(), 0);
+      assert.equal(gpu2.requestAdapterCalls, 0);
+      assert.equal(env2.scriptRequests.length, 0);
+      env2.H.stop();
+    }
+
+    // 5. Mobile explicit ?INVAR_WEB_BACKEND=webgpu -> overrides mobile auto-fallback and activates WebGPU
+    {
+      const gpu = makeMockGpu();
+      const env = createEnv({
+        search: '?INVAR_WEB_BACKEND=webgpu',
+        mockGpu: gpu,
+        navigatorExtra: {
+          platform: 'iPhone',
+          userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15',
+          maxTouchPoints: 5,
+        },
+      });
+      assert.equal(env.scriptRequests.length, 1, 'explicit webgpu on mobile must load host_webgpu.js');
+      assert.ok(gpu.requestAdapterCalls >= 1);
+      env.H.run('mobile-explicit-wgpu', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+      const ready = await env.H.ready;
+      await flushMicrotasks(12);
+      assert.deepEqual({ ...ready }, { backend: 'webgpu', fallbackReason: null });
+      assert.equal(env.H.backendKind(), 'webgpu');
+      assert.equal(env.H.backendInfo().requested, 'webgpu');
+      env.H.stop();
+    }
+
+    // 6. Desktop explicit ?INVAR_WEB_BACKEND=webgl2 -> synchronous webgl2, fallbackReason === null, 0 gpu touches, 0 host_webgpu.js
+    {
+      const gpu = makeMockGpu();
+      const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgl2', mockGpu: gpu, trackGpuAccess: true });
+      assert.equal(env.getGpuAccessCount(), 0);
+      assert.equal(env.scriptRequests.length, 0);
+      env.H.run('desktop-explicit-gl', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+      assert.equal(env.H.backendKind(), 'webgl2');
+      assert.equal(env.H.backendInfo().requested, 'webgl2');
+      assert.equal(env.H.backendInfo().fallbackReason, null);
+      assert.equal(env.getGpuAccessCount(), 0);
+      assert.equal(gpu.requestAdapterCalls, 0);
+      assert.equal(env.scriptRequests.length, 0);
+      const ready = await env.H.ready;
+      assert.deepEqual({ ...ready }, { backend: 'webgl2', fallbackReason: null });
+      env.H.stop();
+    }
+
+    // 7. Android desktop mode via window.orientation === 0 (non-Win/Mac with touch) + negative controls on Win32 / non-touch Linux
+    {
+      const gpu = makeMockGpu();
+      const env = createEnv({
+        search: '',
+        mockGpu: gpu,
+        trackGpuAccess: true,
+        navigatorExtra: {
+          platform: 'Linux x86_64',
+          userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36',
+          maxTouchPoints: 5,
+        },
+        windowExtra: { orientation: 0 },
+      });
+      env.H.run('android-orientation', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+      assert.equal(env.H.backendKind(), 'webgl2');
+      assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-mobile-fallback');
+      assert.equal(env.getGpuAccessCount(), 0);
+      assert.equal(env.scriptRequests.length, 0);
+      env.H.stop();
+
+      // Negative controls: window.orientation === 0 on Win32 touch or non-touch Linux desktop must stay WebGPU
+      for (const neg of [
+        { label: 'win32-touch-orientation', navigatorExtra: { platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', maxTouchPoints: 10 } },
+        { label: 'linux-notouch-orientation', navigatorExtra: { platform: 'Linux x86_64', userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', maxTouchPoints: 0 } },
+      ]) {
+        const gNeg = makeMockGpu();
+        const eNeg = createEnv({ search: '', mockGpu: gNeg, navigatorExtra: neg.navigatorExtra, windowExtra: { orientation: 0 } });
+        eNeg.H.run(neg.label, () => drawOneRect(eNeg.H), () => {}, () => {}, () => {}, () => {});
+        const rNeg = await eNeg.H.ready;
+        await flushMicrotasks(12);
+        assert.deepEqual({ ...rNeg }, { backend: 'webgpu', fallbackReason: null }, `${neg.label} must remain desktop WebGPU`);
+        eNeg.H.stop();
+      }
+    }
+
+    // 8. Desktop touchscreen negative controls (Windows Tablet PC 2.0, Win32 touch, Linux x86_64 touch) -> stay desktop WebGPU
+    const desktopTouchProfiles = [
+      {
+        label: 'windows-tablet-pc',
+        navigatorExtra: {
+          platform: 'Win32',
+          userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; Tablet PC 2.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36',
+          maxTouchPoints: 10,
+        },
+      },
+      {
+        label: 'windows-touch-laptop',
+        navigatorExtra: {
+          platform: 'Win32',
+          userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36',
+          maxTouchPoints: 10,
+        },
+      },
+      {
+        label: 'linux-x86_64-touch',
+        navigatorExtra: {
+          platform: 'Linux x86_64',
+          userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36',
+          maxTouchPoints: 10,
+        },
+      },
+    ];
+    for (const dp of desktopTouchProfiles) {
+      const gpu = makeMockGpu();
+      const env = createEnv({ search: '', mockGpu: gpu, navigatorExtra: dp.navigatorExtra });
+      env.H.run(`desktop-touch-${dp.label}`, () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+      const ready = await env.H.ready;
+      await flushMicrotasks(12);
+      assert.deepEqual({ ...ready }, { backend: 'webgpu', fallbackReason: null }, `${dp.label} must not be misclassified as mobile`);
+      assert.equal(env.H.backendKind(), 'webgpu');
+      env.H.stop();
+    }
+
+    // 9. Software adapter: rejected in default/auto mode (including SwiftShader description), allowed in explicit ?INVAR_WEB_BACKEND=webgpu
+    {
+      const swGpuDefault = makeMockGpu({ adapterInfoExtra: { description: 'ANGLE (Google, Vulkan SwiftShader)' } });
+      const envDef = createEnv({ search: '', mockGpu: swGpuDefault });
+      envDef.H.run('sw-default', () => drawOneRect(envDef.H), () => {}, () => {}, () => {}, () => {});
+      const readyDef = await envDef.H.ready;
+      assert.deepEqual({ ...readyDef }, { backend: 'webgl2', fallbackReason: 'wgpu-fallback-adapter' });
+      envDef.H.stop();
+
+      const swGpuExplicit = makeMockGpu({ isFallbackAdapter: true, adapterInfoExtra: { description: 'SwiftShader' } });
+      const envExp = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: swGpuExplicit });
+      envExp.H.run('sw-explicit', () => drawOneRect(envExp.H), () => {}, () => {}, () => {}, () => {});
+      const readyExp = await envExp.H.ready;
+      await flushMicrotasks(12);
+      assert.deepEqual({ ...readyExp }, { backend: 'webgpu', fallbackReason: null }, 'explicit ?INVAR_WEB_BACKEND=webgpu must allow software adapter');
+      assert.equal(envExp.H.backendKind(), 'webgpu');
+      envExp.H.stop();
+    }
+
+    // 10. Throwing gpu.requestAdapter / adapter.isFallbackAdapter / adapter.info.vendor getters ->
+    //     default mode falls back with wgpu-probe-error (not treated as hardware), explicit webgpu passes and renderInfo() returns 'WebGPU'
+    {
+      const badGpu = {};
+      Object.defineProperty(badGpu, 'requestAdapter', { get() { throw new Error('blocked requestAdapter'); } });
+      const env1 = createEnv({ search: '', customGpuObj: badGpu });
+      env1.H.run('throwing-req-adapter-getter', () => drawOneRect(env1.H), () => {}, () => {}, () => {}, () => {});
+      assert.equal(env1.H.backendKind(), 'webgl2');
+      assert.equal(env1.H.backendInfo().fallbackReason, 'wgpu-unsupported');
+      env1.H.stop();
+
+      const validLimits = {
+        maxTextureDimension2D: 8192,
+        maxTextureArrayLayers: 256,
+        maxStorageBufferBindingSize: 128 * 1024 * 1024,
+        maxBufferSize: 256 * 1024 * 1024,
+        maxUniformBufferBindingSize: 65536,
+      };
+      const makeThrowingAdapterGpu = (mode) => {
+        const base = makeMockGpu();
+        return {
+          ...base,
+          gpu: {
+            getPreferredCanvasFormat: () => 'bgra8unorm',
+            async requestAdapter() {
+              const realAd = await base.gpu.requestAdapter();
+              const ad = {
+                limits: validLimits,
+                requestDevice: () => realAd.requestDevice(),
+              };
+              if (mode === 'isFallbackAdapter') {
+                Object.defineProperty(ad, 'isFallbackAdapter', { get() { throw new Error('isFallbackAdapter boom'); } });
+                ad.info = { vendor: 'mock', architecture: 'mock', device: 'mock', description: 'Mock' };
+              } else {
+                ad.isFallbackAdapter = false;
+                ad.info = {};
+                Object.defineProperty(ad.info, 'vendor', { get() { throw new Error('info.vendor boom'); } });
+              }
+              return ad;
+            },
+          },
+        };
+      };
+      for (const mode of ['isFallbackAdapter', 'info.vendor']) {
+        const envDef = createEnv({ search: '', mockGpu: makeThrowingAdapterGpu(mode) });
+        envDef.H.run(`throwing-${mode}-default`, () => drawOneRect(envDef.H), () => {}, () => {}, () => {}, () => {});
+        const rDef = await envDef.H.ready;
+        assert.equal(rDef.backend, 'webgl2', `default mode throwing ${mode} must fall back to webgl2`);
+        assert.equal(rDef.fallbackReason, 'wgpu-probe-error', `default mode throwing ${mode} reason`);
+        envDef.H.stop();
+      }
+      // Explicit ?INVAR_WEB_BACKEND=webgpu bypasses software-adapter probe and wgpuRenderInfo() degrades safely to 'WebGPU'
+      const envExp = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: makeThrowingAdapterGpu('info.vendor') });
+      envExp.H.run('throwing-info-explicit', () => drawOneRect(envExp.H), () => {}, () => {}, () => {}, () => {});
+      const rExp = await envExp.H.ready;
+      await flushMicrotasks(12);
+      assert.equal(rExp.backend, 'webgpu');
+      assert.equal(envExp.H.renderInfo(), 'WebGPU');
+      assert.equal(envExp.H.backendInfo().renderer, 'WebGPU');
+      envExp.H.stop();
+    }
+
+    // 11. renderInit / renderInitAsync WebGL2 failure settles H.ready as none, stops host, emits 1 invar:fatal, and still throws/rejects
+    {
+      const envSync = createEnv({ search: '', mockGpu: null, nullWebgl2: true });
+      assert.throws(() => envSync.H.renderInit(128, 128, 1), /WebGL2/);
+      assert.equal(envSync.H.stopped(), true);
+      assert.deepEqual({ ...(await envSync.H.ready) }, { backend: 'none', fallbackReason: 'webgl2-failed' });
+      assert.equal(envSync.events.filter((e) => e.type === 'invar:fatal').length, 1);
+
+      const envAsyncMobile = createEnv({
+        search: '',
+        mockGpu: makeMockGpu(),
+        nullWebgl2: true,
+        navigatorExtra: { platform: 'iPhone', userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' },
+      });
+      await assert.rejects(() => envAsyncMobile.H.renderInitAsync(128, 128, 1), /WebGL2/);
+      assert.equal(envAsyncMobile.H.stopped(), true);
+      assert.deepEqual({ ...(await envAsyncMobile.H.ready) }, { backend: 'none', fallbackReason: 'wgpu-mobile-fallback+webgl2-failed' });
+      assert.equal(envAsyncMobile.events.filter((e) => e.type === 'invar:fatal').length, 1);
+
+      const envAsyncGl = createEnv({ search: '?INVAR_WEB_BACKEND=webgl2', mockGpu: null, nullWebgl2: true });
+      await assert.rejects(() => envAsyncGl.H.renderInitAsync(128, 128, 1), /WebGL2/);
+      assert.equal(envAsyncGl.H.stopped(), true);
+      assert.deepEqual({ ...(await envAsyncGl.H.ready) }, { backend: 'none', fallbackReason: 'webgl2-failed' });
+      assert.equal(envAsyncGl.events.filter((e) => e.type === 'invar:fatal').length, 1);
+    }
+
+    // 12. Bounded popErrorScope timeout in initGraphicsBackendAsync and first-frame present
+    {
+      const hangInitGpu = makeMockGpu({ hangPopErrorScope: true });
+      const envInit = createEnv({ search: '?INVAR_WEBGPU_TIMEOUT_MS=25', mockGpu: hangInitGpu });
+      envInit.H.run('init-scope-timeout', () => drawOneRect(envInit.H), () => {}, () => {}, () => {}, () => {});
+      const readyInit = await envInit.H.ready;
+      assert.equal(readyInit.backend, 'webgl2');
+      assert.equal(readyInit.fallbackReason, 'wgpu-init-scope-timeout');
+      assert.notEqual(envInit.currentCanvas(), envInit.initialCanvas, 'init scope timeout must replace canvas');
+      envInit.H.stop();
+
+      const frameGpu = makeMockGpu();
+      const envFrame = createEnv({ search: '?INVAR_WEBGPU_TIMEOUT_MS=25', mockGpu: frameGpu });
+      let frameGlPresented = 0;
+      let frameGlCount = 0;
+      envFrame.H.addOnFirstPresented(() => { frameGlPresented++; });
+      envFrame.H.run('frame-scope-timeout', () => { frameGlCount++; drawOneRect(envFrame.H); }, () => {}, () => {}, () => {}, () => {});
+      await envFrame.H.ready;
+      await flushMicrotasks(12);
+      assert.equal(envFrame.H.backendKind(), 'webgpu');
+      // Make first-frame popErrorScope hang forever; timer must trigger fallback to WebGL2
+      frameGpu.createdDevices[0].popErrorScope = () => new Promise(() => {});
+      while (envFrame.rafs.length > 0) envFrame.rafs.shift()(16);
+      const framesBeforeTimeout = frameGlCount;
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(envFrame.H.backendKind(), 'webgl2');
+      assert.equal(envFrame.H.backendInfo().fallbackReason, 'wgpu-frame-scope-timeout');
+      assert.notEqual(envFrame.currentCanvas(), envFrame.initialCanvas, 'frame scope timeout must replace canvas');
+      while (envFrame.rafs.length > 0) envFrame.rafs.shift()(16);
+      assert.ok(frameGlCount > framesBeforeTimeout, 'must render a WebGL2 frame after scope timeout fallback');
+      assert.equal(frameGlPresented, 1, 'WebGL2 must fire firstPresented after scope timeout fallback');
+      envFrame.H.stop();
+    }
+
+    // 13. H.stop() settles pending H.ready as stopped and clears H.isShaderWaiting()
+    {
+      const gpu = makeMockGpu({ hangAdapter: true });
+      const envStop = createEnv({ search: '', mockGpu: gpu });
+      assert.equal(envStop.H.isShaderWaiting(), true);
+      envStop.H.stop();
+      assert.equal(envStop.H.isShaderWaiting(), false);
+      assert.deepEqual({ ...(await envStop.H.ready) }, { backend: 'none', fallbackReason: 'stopped' });
+    }
+
+    // 14. Closed popup first-frame pending-scope timeout/late callback must NOT disrupt main window,
+    //     reused popup slot, or trigger invar:fatal when WebGL2 is unavailable
+    const attachPopupOpener = (env) => {
+      const opened = [];
+      env.win.open = () => {
+        const pBody = {
+          tagName: 'BODY', children: [], style: { cssText: '' },
+          appendChild(ch) { this.children.push(ch); ch.parentNode = this; return ch; },
+          insertBefore(ch, ref) {
+            const i = this.children.indexOf(ref);
+            if (i < 0) this.children.push(ch); else this.children.splice(i, 0, ch);
+            ch.parentNode = this; return ch;
+          },
+          removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); ch.parentNode = null; },
+          replaceChild(next, old) {
+            const i = this.children.indexOf(old);
+            if (i >= 0) { old.parentNode = null; next.parentNode = this; this.children[i] = next; }
+            return old;
+          },
+        };
+        const pDoc = {
+          title: '', body: pBody, head: { appendChild() {}, style: {} },
+          documentElement: { style: {} },
+          createElement: (tag) => env.document.createElement(tag),
+          getElementById: (id) => pBody.children.find((el) => el.id === id) || null,
+          addEventListener() {},
+        };
+        const pw = {
+          document: pDoc, closed: false, devicePixelRatio: 2,
+          innerWidth: 320, innerHeight: 200,
+          addEventListener() {}, removeEventListener() {},
+          requestAnimationFrame: (fn) => env.win.requestAnimationFrame(fn),
+          cancelAnimationFrame() {},
+          focus() {},
+          close() { this.closed = true; },
+        };
+        opened.push(pw);
+        return pw;
+      };
+      return opened;
+    };
+    for (const nullWebgl2 of [false, true]) {
+      const gpu = makeMockGpu();
+      const activeScopeTimers = new Set();
+      let popup1Tid = null;
+      let popup1TidClears = 0;
+      const origSetTimeout = setTimeout;
+      const origClearTimeout = clearTimeout;
+      const env = createEnv({
+        search: '?INVAR_WEBGPU_TIMEOUT_MS=25',
+        mockGpu: gpu,
+        nullWebgl2,
+        windowExtra: {
+          setTimeout(fn, ms) {
+            const id = origSetTimeout(() => { activeScopeTimers.delete(id); fn(); }, ms);
+            if (ms === 25) activeScopeTimers.add(id);
+            return id;
+          },
+          clearTimeout(id) {
+            activeScopeTimers.delete(id);
+            if (popup1Tid && id === popup1Tid) popup1TidClears++;
+            return origClearTimeout(id);
+          },
+        },
+      });
+      attachPopupOpener(env);
+      let mainFrames = 0;
+      let popupFrames = 0;
+      let firstPresented = 0;
+      env.H.addOnFirstPresented(() => { firstPresented++; });
+      env.H.run('popup-scope-close', () => {
+        if (env.H.windows(4, 0, '') === 0) mainFrames++;
+        else popupFrames++;
+        drawOneRect(env.H);
+      }, () => {}, () => {}, () => {}, () => {});
+      await env.H.ready;
+      await flushMicrotasks(12);
+      while (env.rafs.length > 0) env.rafs.shift()(16);
+      await flushMicrotasks(12);
+      assert.equal(env.H.backendKind(), 'webgpu');
+      assert.equal(firstPresented, 1);
+      const dev = gpu.createdDevices[0];
+      const origPop = dev.popErrorScope;
+
+      // Open popup 1 and make all 3 first-frame popErrorScope() calls share one controlled Promise
+      const wid1 = env.H.windows(1, 0, '{"w":320,"h":200}');
+      assert.equal(wid1, 1);
+      await flushMicrotasks(8);
+      let resolveOldScope = null;
+      const oldScopePromise = new Promise((r) => { resolveOldScope = r; });
+      let oldPopCalls = 0;
+      dev.popErrorScope = () => { oldPopCalls++; return oldScopePromise; };
+      while (env.rafs.length > 0) env.rafs.shift()(16);
+      assert.equal(oldPopCalls, 3, 'popup 1 first frame must call popErrorScope 3 times');
+      assert.equal(activeScopeTimers.size, 1, 'popup 1 pending-scope must arm 1 timer');
+      [popup1Tid] = [...activeScopeTimers];
+      // Close popup 1 while its first-frame scope is still pending -> timer must be cleared from both curWin & st.frameScopeTimers
+      env.H.windows(3, wid1, '');
+      await flushMicrotasks(2);
+      assert.equal(activeScopeTimers.size, 0, 'closing pending-scope popup must immediately cancel its timer');
+      assert.equal(popup1TidClears, 1, 'popup 1 scope timer cleared exactly once on close');
+      // Wait past the 25ms scope timeout: main window must stay on webgpu with 0 invar:fatal
+      await new Promise((r) => origSetTimeout(r, 55));
+      assert.equal(env.H.backendKind(), 'webgpu', `nullWebgl2=${nullWebgl2}: closed popup timeout must not disrupt main window`);
+      assert.equal(env.H.stopped(), false);
+      assert.equal(env.events.filter((e) => e.type === 'invar:fatal').length, 0);
+
+      // Reopen slot wid=1 with healthy popErrorScope, then resolve old popup 1's Promise.all with an error
+      dev.popErrorScope = origPop;
+      const wid2 = env.H.windows(1, 0, '{"w":320,"h":200}');
+      assert.equal(wid2, 1, 'slot 1 reused for new popup');
+      await flushMicrotasks(8);
+      const popupFramesBeforeWid2 = popupFrames;
+      resolveOldScope({ message: 'late error from closed popup 1' });
+      await flushMicrotasks(12);
+      while (env.rafs.length > 0) env.rafs.shift()(16);
+      await flushMicrotasks(12);
+      assert.equal(env.H.backendKind(), 'webgpu', `nullWebgl2=${nullWebgl2}: late callback from closed popup 1 must not affect reused slot or main window`);
+      assert.equal(env.H.stopped(), false);
+      assert.equal(env.events.filter((e) => e.type === 'invar:fatal').length, 0);
+      assert.ok(popupFrames > popupFramesBeforeWid2, `nullWebgl2=${nullWebgl2}: reused popup slot 1 must render new frames`);
+      assert.ok(mainFrames >= 1);
+      env.H.stop();
+      assert.equal(popup1TidClears, 1, 'st.frameScopeTimers must not retain cancelled popup timer ID until H.stop()');
+    }
+
+    // 15. Safari/WebKit desktop default auto-fallback (wgpu-safari-fallback, including WKWebView UAs without Safari/) +
+    //     explicit webgpu override + Chrome/Edge/Electron/Firefox desktop negative controls + iPhone Safari mobile precedence
+    {
+      const safariDesktopProfiles = [
+        {
+          label: 'safari-27-2-macos',
+          nav: {
+            platform: 'MacIntel',
+            userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15',
+            maxTouchPoints: 0,
+          },
+        },
+        {
+          label: 'wkwebview-base-macos',
+          nav: {
+            platform: 'MacIntel',
+            userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+            maxTouchPoints: 0,
+          },
+        },
+        {
+          label: 'wkwebview-embedded-app-macos',
+          nav: {
+            platform: 'MacIntel',
+            userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) ExampleApp/1.0',
+            maxTouchPoints: 0,
+          },
+        },
+      ];
+      const safariDesktopNav = safariDesktopProfiles[0].nav;
+      for (const prof of safariDesktopProfiles) {
+        for (const search of ['', '?INVAR_WEB_BACKEND=auto']) {
+          const gpu = makeMockGpu();
+          const env = createEnv({ search, mockGpu: gpu, trackGpuAccess: true, navigatorExtra: prof.nav });
+          assert.equal(env.H.isShaderWaiting(), false, `${prof.label} (${search}): pre-run isShaderWaiting must be false`);
+          assert.equal(env.getGpuAccessCount(), 0, `${prof.label} (${search}): 0 navigator.gpu accesses`);
+          assert.equal(env.scriptRequests.length, 0, `${prof.label} (${search}): 0 host_webgpu.js requests`);
+          let frames = 0;
+          env.H.run(prof.label, () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+          assert.equal(env.H.backendKind(), 'webgl2', `${prof.label} (${search}): synchronous webgl2`);
+          assert.equal(env.H.backendInfo().requested, 'webgpu');
+          assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-safari-fallback');
+          assert.equal(env.getGpuAccessCount(), 0);
+          assert.equal(gpu.requestAdapterCalls, 0);
+          assert.equal(env.scriptRequests.length, 0);
+          assert.deepEqual({ ...(await env.H.ready) }, { backend: 'webgl2', fallbackReason: 'wgpu-safari-fallback' });
+          await flushMicrotasks(8);
+          while (env.rafs.length > 0) env.rafs.shift()(16);
+          assert.ok(frames >= 1);
+          env.H.stop();
+
+          // Also verify H.renderInitAsync entry on Safari/WebKit desktop
+          const gpu2 = makeMockGpu();
+          const env2 = createEnv({ search, mockGpu: gpu2, trackGpuAccess: true, navigatorExtra: prof.nav });
+          const res2 = await env2.H.renderInitAsync(160, 120, 1);
+          assert.deepEqual({ ...res2 }, { backend: 'webgl2', fallbackReason: 'wgpu-safari-fallback' });
+          assert.equal(env2.H.backendKind(), 'webgl2');
+          assert.equal(env2.H.backendInfo().fallbackReason, 'wgpu-safari-fallback');
+          assert.equal(env2.getGpuAccessCount(), 0);
+          assert.equal(gpu2.requestAdapterCalls, 0);
+          assert.equal(env2.scriptRequests.length, 0);
+          env2.H.stop();
+        }
+      }
+      // Explicit ?INVAR_WEB_BACKEND=webgpu overrides Safari desktop auto-fallback
+      {
+        const gpu = makeMockGpu();
+        const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: gpu, navigatorExtra: safariDesktopNav });
+        assert.equal(env.scriptRequests.length, 1);
+        assert.ok(gpu.requestAdapterCalls >= 1);
+        env.H.run('safari-desktop-explicit-wgpu', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+        const ready = await env.H.ready;
+        await flushMicrotasks(12);
+        assert.deepEqual({ ...ready }, { backend: 'webgpu', fallbackReason: null });
+        assert.equal(env.H.backendKind(), 'webgpu');
+        env.H.stop();
+      }
+      // Safari desktop with nullWebgl2 settles invar:fatal with compound reason
+      {
+        const env = createEnv({ search: '', mockGpu: makeMockGpu(), nullWebgl2: true, navigatorExtra: safariDesktopNav });
+        await assert.rejects(() => env.H.renderInitAsync(128, 128, 1), /WebGL2/);
+        assert.deepEqual({ ...(await env.H.ready) }, { backend: 'none', fallbackReason: 'wgpu-safari-fallback+webgl2-failed' });
+      }
+      // Desktop Chrome 159 / Edge / Electron / Firefox must NOT be misclassified as Safari
+      const desktopNonSafari = [
+        {
+          label: 'chrome-159-macos',
+          ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.59 Safari/537.36',
+        },
+        {
+          label: 'edge-macos',
+          ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0',
+        },
+        {
+          label: 'electron-macos',
+          ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) App/1.0 Chrome/159.0.0.0 Electron/35.0.0 Safari/537.36',
+        },
+        {
+          label: 'firefox-macos',
+          ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:140.0) Gecko/20100101 Firefox/140.0',
+        },
+      ];
+      for (const b of desktopNonSafari) {
+        const gpu = makeMockGpu();
+        const env = createEnv({ search: '', mockGpu: gpu, navigatorExtra: { platform: 'MacIntel', userAgent: b.ua, maxTouchPoints: 0 } });
+        env.H.run(b.label, () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+        const ready = await env.H.ready;
+        await flushMicrotasks(12);
+        assert.deepEqual({ ...ready }, { backend: 'webgpu', fallbackReason: null }, `${b.label} must default to WebGPU`);
+        assert.equal(env.H.backendKind(), 'webgpu');
+        env.H.stop();
+      }
+      // Mobile iPhone Safari UA must still report wgpu-mobile-fallback (not wgpu-safari-fallback)
+      {
+        const gpu = makeMockGpu();
+        const env = createEnv({
+          search: '',
+          mockGpu: gpu,
+          trackGpuAccess: true,
+          navigatorExtra: {
+            platform: 'iPhone',
+            userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1',
+            maxTouchPoints: 5,
+          },
+        });
+        env.H.run('iphone-safari-precedence', () => drawOneRect(env.H), () => {}, () => {}, () => {}, () => {});
+        assert.equal(env.H.backendKind(), 'webgl2');
+        assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-mobile-fallback');
+        assert.equal(env.getGpuAccessCount(), 0);
+        assert.equal(env.scriptRequests.length, 0);
+        env.H.stop();
+      }
+    }
+
+    await flushMicrotasks(12);
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(unhandled, [], 'must produce 0 unhandled rejections across all default/fallback paths');
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
 });

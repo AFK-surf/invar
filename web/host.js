@@ -81,9 +81,69 @@
   let frameDeferredThisTick = false;
   let resolveReady = null, readySettled = false;
   H.ready = new Promise((resolve) => { resolveReady = resolve; });
+  function isMobileBrowser() {
+    try {
+      const nav = (typeof window !== 'undefined' && window.navigator)
+        || (typeof navigator !== 'undefined' ? navigator : null);
+      if (!nav) return false;
+      if (nav.userAgentData && nav.userAgentData.mobile === true) return true;
+      const uaPlatform = String((nav.userAgentData && nav.userAgentData.platform) || '');
+      const navPlatform = String(nav.platform || '');
+      const ua = String(nav.userAgent || '');
+      const mobileRe = /iphone|ipad|ipod|ios|ipados|android|mobile/i;
+      const tabletRe = /\btablet\b(?!\s*pc)/i;
+      if (mobileRe.test(uaPlatform) || mobileRe.test(navPlatform) || mobileRe.test(ua)
+        || tabletRe.test(uaPlatform) || tabletRe.test(navPlatform) || tabletRe.test(ua)) {
+        return true;
+      }
+      const maxTouch = Number(nav.maxTouchPoints) || 0;
+      if ((/mac/i.test(uaPlatform) || /mac/i.test(navPlatform) || /macintosh/i.test(ua)) && maxTouch > 1) {
+        return true;
+      }
+      if (!/win|mac/i.test(uaPlatform + ' ' + navPlatform + ' ' + ua)
+        && maxTouch > 0
+        && typeof window !== 'undefined'
+        && typeof window.orientation === 'number') {
+        return true;
+      }
+      if (/^linux\s+(?:armv|aarch64)/i.test(navPlatform) && /x86_64/i.test(ua) && maxTouch > 1) {
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+  function isSafariDesktopBrowser() {
+    try {
+      const nav = (typeof window !== 'undefined' && window.navigator)
+        || (typeof navigator !== 'undefined' ? navigator : null);
+      if (!nav) return false;
+      const ua = String(nav.userAgent || '');
+      if (!ua) return false;
+      return /applewebkit/i.test(ua)
+        && !/chrome|chromium|crios|edg|opr|opera|firefox|fxios|electron/i.test(ua);
+    } catch {
+      return false;
+    }
+  }
+  function rawRequestedBackend() {
+    return String(H.env('INVAR_WEB_BACKEND') || '').trim().toLowerCase();
+  }
+  function autoFallbackReason() {
+    const raw = rawRequestedBackend();
+    if (raw && raw !== 'auto') return null;
+    if (isMobileBrowser()) return 'wgpu-mobile-fallback';
+    if (isSafariDesktopBrowser()) return 'wgpu-safari-fallback';
+    return null;
+  }
   function requestedBackend() {
-    const raw = String(H.env('INVAR_WEB_BACKEND') || '').trim().toLowerCase();
-    return raw || 'webgl2';
+    const raw = rawRequestedBackend();
+    if (!raw || raw === 'auto') return 'webgpu';
+    return raw;
+  }
+  function wantsWebGPU() {
+    return requestedBackend() === 'webgpu' && !autoFallbackReason() && !fallbackLocked;
   }
   function isWgpuActive() {
     return activeBackendKind === 'webgpu' && !!(wgpuState && !wgpuState.lost && wgpuState.device);
@@ -229,9 +289,18 @@
     if (typeof clearLayerReadReqs === 'function') clearLayerReadReqs(false);
     for (const v of views.values()) if (v.kind === 1) freeVideoPicture(v);
     if (typeof destroyWgpuDevice === 'function') destroyWgpuDevice();
+    if (!readySettled) markBackendReady('none', 'stopped');
     if (pendingRaf) cancelAnimationFrame(pendingRaf);
     pending = false;
     pendingRaf = 0;
+    for (let i = 1; i < MB_WINS; i++) {
+      const s = wins[i];
+      if (s && s.raf) {
+        try { s.win.cancelAnimationFrame(s.raf); } catch {}
+        s.raf = 0;
+        s.pending = false;
+      }
+    }
     if (typeof H.micStop === 'function') H.micStop();
     // (what the pickers and drops still hold: let go, none of it read or told after)
     picksAllEnd();
@@ -9898,9 +9967,9 @@ void main() {
     return { step, stop };
   };
 
-  H.isShaderWaiting = () => shaderWaitRaf !== 0
-    || (activeBackendKind === 'pending' && requestedBackend() === 'webgpu')
-    || (activeBackendKind === 'webgpu' && (!mainPresentedOnce || wgpuFramePipelinesPending > 0));
+  H.isShaderWaiting = () => !stopped && (shaderWaitRaf !== 0
+    || (activeBackendKind === 'pending' && wantsWebGPU())
+    || (activeBackendKind === 'webgpu' && (!mainPresentedOnce || wgpuFramePipelinesPending > 0)));
   H.setOnFirstPresented = (fn) => {
     if (mainPresentedOnce) { if (typeof fn === 'function') invokeFirstPresented(fn); }
     else onFirstPresented = typeof fn === 'function' ? fn : null;
@@ -14818,7 +14887,7 @@ void main() {
   function setupInput(win = window, wid = 0) {
     const on = (target, name, f, opts) => target.addEventListener(name, (e) => inWin(wid, () => f(e)), opts);
     const inputReady = () => !!cb && !stopped && activeBackendKind !== 'pending' && activeBackendKind !== 'none'
-      && (known || requestedBackend() !== 'webgpu' || fallbackLocked);
+      && (known || !wantsWebGPU() || fallbackLocked);
     const onInput = (target, name, f, opts) => target.addEventListener(name, (e) => inWin(wid, () => {
       if (!inputReady()) return;
       f(e);
@@ -16574,14 +16643,34 @@ void main() {
     }
   }
 
+  const WGPU_SOFTWARE_ADAPTER_RE = /llvmpipe|swiftshader|lavapipe|microsoft basic render/i;
   function safeNavigatorGpu() {
-    try { return typeof navigator !== 'undefined' ? navigator.gpu : null; } catch { return null; }
+    try {
+      const gpu = typeof navigator !== 'undefined' ? navigator.gpu : null;
+      if (!gpu || typeof gpu.requestAdapter !== 'function') return null;
+      return gpu;
+    } catch {
+      return null;
+    }
+  }
+  function isSoftwareFallbackAdapter(adapter) {
+    if (!adapter) return false;
+    if (adapter.isFallbackAdapter === true) return true;
+    const info = adapter.info;
+    if (info && typeof info === 'object') {
+      if (info.isFallbackAdapter === true) return true;
+      const fields = [info.vendor, info.architecture, info.device, info.description];
+      for (let i = 0; i < fields.length; i++) {
+        if (typeof fields[i] === 'string' && WGPU_SOFTWARE_ADAPTER_RE.test(fields[i])) return true;
+      }
+    }
+    return false;
   }
 
   function startWgpuPreprobe() {
-    if (wgpuPreprobe || fallbackLocked || stopped) return wgpuPreprobe;
+    if (wgpuPreprobe || fallbackLocked || stopped || !wantsWebGPU()) return wgpuPreprobe;
     const gpu = safeNavigatorGpu();
-    if (!gpu || typeof gpu.requestAdapter !== 'function') {
+    if (!gpu) {
       return null;
     }
     const rawTo = Number(H.env('INVAR_WEBGPU_TIMEOUT_MS'));
@@ -16734,63 +16823,74 @@ void main() {
     // Branch B: Parallel adapter/device probe (skipped if Branch A already settled synchronously).
     if (!token.settled && !token.cancelled && !stopped) {
       (async () => {
-        let adapter = null;
         try {
-          adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
-        } catch {
-          token.settle({ ok: false, reason: 'wgpu-adapter-error' });
-          return;
-        }
-        if (token.settled || token.cancelled || stopped) return;
-        if (!adapter) {
+          let adapter = null;
           try {
-            adapter = await gpu.requestAdapter({});
+            adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
           } catch {
             token.settle({ ok: false, reason: 'wgpu-adapter-error' });
             return;
           }
-        }
-        if (token.settled || token.cancelled || stopped) return;
-        if (!adapter) {
-          token.settle({ ok: false, reason: 'wgpu-no-adapter' });
-          return;
-        }
-        if (adapter.limits && !wgpuCheckLimits(adapter.limits)) {
-          token.settle({ ok: false, reason: 'wgpu-limits-insufficient' });
-          return;
-        }
-        let device = null;
-        try {
-          device = await adapter.requestDevice();
+          if (token.settled || token.cancelled || stopped) return;
+          if (!adapter) {
+            try {
+              adapter = await gpu.requestAdapter({});
+            } catch {
+              token.settle({ ok: false, reason: 'wgpu-adapter-error' });
+              return;
+            }
+          }
+          if (token.settled || token.cancelled || stopped) return;
+          if (!adapter) {
+            token.settle({ ok: false, reason: 'wgpu-no-adapter' });
+            return;
+          }
+          const rawReq = rawRequestedBackend();
+          if ((!rawReq || rawReq === 'auto') && isSoftwareFallbackAdapter(adapter)) {
+            token.settle({ ok: false, reason: 'wgpu-fallback-adapter' });
+            return;
+          }
+          if (adapter.limits && !wgpuCheckLimits(adapter.limits)) {
+            token.settle({ ok: false, reason: 'wgpu-limits-insufficient' });
+            return;
+          }
+          let device = null;
+          try {
+            device = await adapter.requestDevice();
+          } catch {
+            token.settle({ ok: false, reason: 'wgpu-device-error' });
+            return;
+          }
+          if (token.settled || token.cancelled || stopped) {
+            destroyDeviceOnce(device);
+            return;
+          }
+          if (!device) {
+            token.settle({ ok: false, reason: 'wgpu-no-device' });
+            return;
+          }
+          token.device = device;
+          if (device.limits && !wgpuCheckLimits(device.limits)) {
+            token.settle({ ok: false, reason: 'wgpu-device-limits-insufficient' });
+            return;
+          }
+          if (typeof device.addEventListener === 'function') {
+            device.addEventListener('uncapturederror', (ev) => {
+              const msg = ev && ev.error ? String(ev.error.message || ev.error) : 'uncaptured WebGPU error';
+              H.log('invar webgpu uncapturederror: ' + msg);
+            });
+          }
+          const surfFmt = typeof gpu.getPreferredCanvasFormat === 'function'
+            ? gpu.getPreferredCanvasFormat()
+            : 'bgra8unorm';
+          deviceReady = { adapter, device, surfFmt };
+          tryCompileCore();
         } catch {
-          token.settle({ ok: false, reason: 'wgpu-device-error' });
-          return;
+          token.settle({ ok: false, reason: 'wgpu-probe-error' });
         }
-        if (token.settled || token.cancelled || stopped) {
-          destroyDeviceOnce(device);
-          return;
-        }
-        if (!device) {
-          token.settle({ ok: false, reason: 'wgpu-no-device' });
-          return;
-        }
-        token.device = device;
-        if (device.limits && !wgpuCheckLimits(device.limits)) {
-          token.settle({ ok: false, reason: 'wgpu-device-limits-insufficient' });
-          return;
-        }
-        if (typeof device.addEventListener === 'function') {
-          device.addEventListener('uncapturederror', (ev) => {
-            const msg = ev && ev.error ? String(ev.error.message || ev.error) : 'uncaptured WebGPU error';
-            H.log('invar webgpu uncapturederror: ' + msg);
-          });
-        }
-        const surfFmt = typeof gpu.getPreferredCanvasFormat === 'function'
-          ? gpu.getPreferredCanvasFormat()
-          : 'bgra8unorm';
-        deviceReady = { adapter, device, surfFmt };
-        tryCompileCore();
-      })();
+      })().catch(() => {
+        token.settle({ ok: false, reason: 'wgpu-probe-error' });
+      });
     }
 
     return token;
@@ -17292,6 +17392,15 @@ void main() {
     return true;
   }
 
+  function failGraphicsStartup(reason, err) {
+    gl = null;
+    activeBackendKind = 'none';
+    backendFallbackReason = reason;
+    markBackendReady('none', backendFallbackReason);
+    H.stop();
+    dispatchHostEvent('invar:fatal', { backend: 'none', reason: backendFallbackReason, error: err });
+  }
+
   let activeInitPromise = null;
   function initGraphicsBackendAsync({ warmPipelines = false } = {}) {
     if (stopped) return Promise.resolve({ backend: 'none', fallbackReason: 'stopped' });
@@ -17320,18 +17429,36 @@ void main() {
     const p = (async () => {
       const myGen = ++deviceGen;
       const req = requestedBackend();
+      if (req === 'webgpu' && !fallbackLocked) {
+        const autoReason = autoFallbackReason();
+        if (autoReason) {
+          fallbackLocked = true;
+          backendFallbackReason = autoReason;
+        }
+      }
       if (req !== 'webgpu' || fallbackLocked) {
         cancelWgpuPreprobe();
         if (activeBackendKind === 'pending') {
-          setupGL();
+          try {
+            setupGL();
+          } catch (e) {
+            const reason = backendFallbackReason
+              ? (backendFallbackReason + '+webgl2-failed')
+              : 'webgl2-failed';
+            failGraphicsStartup(reason, e);
+            throw e;
+          }
           markBackendReady('webgl2', backendFallbackReason);
+          if (backendFallbackReason) {
+            dispatchHostEvent('invar:backend', { backend: 'webgl2', fallbackReason: backendFallbackReason, gen: deviceGen });
+          }
         }
         return stopped
           ? { backend: 'none', fallbackReason: 'stopped' }
           : { backend: activeBackendKind, fallbackReason: backendFallbackReason };
       }
       const gpu = safeNavigatorGpu();
-      if (!gpu || typeof gpu.requestAdapter !== 'function') {
+      if (!gpu) {
         const ok = fallbackToWebGL2('wgpu-unsupported', false);
         if (!ok) throw new Error('Neither WebGPU nor WebGL2 is available.');
         return { backend: activeBackendKind, fallbackReason: backendFallbackReason };
@@ -17396,14 +17523,25 @@ void main() {
           scopesPushed = false;
           let myCancel = null;
           const cancelRace = new Promise((resolve) => { myCancel = resolve; activeInitCancel = resolve; });
+          const rawScopeTo = Number(H.env('INVAR_WEBGPU_TIMEOUT_MS'));
+          const scopeTimeoutMs = Number.isFinite(rawScopeTo) && rawScopeTo > 0 ? rawScopeTo : 3000;
+          let scopeTimer = 0;
+          const timeoutRace = new Promise((resolve) => {
+            scopeTimer = setTimeout(() => { scopeTimer = 0; resolve({ timedOut: true }); }, scopeTimeoutMs);
+          });
+          const scopeAll = Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]);
+          scopeAll.catch(() => {});
           try {
             const res = await Promise.race([
-              Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]).then((errs) => ({ errs })),
+              scopeAll.then((errs) => ({ errs })),
               lostRace,
               cancelRace,
+              timeoutRace,
             ]);
             if (res && res.cancelled) {
               // Cancelled by H.stop / H.renderInit / fallbackToWebGL2: handled by post-await guards below.
+            } else if (res && res.timedOut) {
+              scopeError = 'wgpu-init-scope-timeout';
             } else if (res && res.lost) {
               lostReason = 'wgpu-lost-before-frame:' + ((res.info && res.info.reason) || 'unknown');
             } else if (res && res.errs) {
@@ -17411,6 +17549,7 @@ void main() {
               if (hit) scopeError = 'wgpu-init-scope-error:' + (hit.message || String(hit));
             }
           } finally {
+            if (scopeTimer) { clearTimeout(scopeTimer); scopeTimer = 0; }
             if (activeInitCancel === myCancel) activeInitCancel = null;
           }
         }
@@ -17495,16 +17634,25 @@ void main() {
     reportBootStage('graphics');
     const req = requestedBackend();
     let wantWgpu = req === 'webgpu' && !fallbackLocked;
-    let syncNoGpuFallback = false;
+    let syncFallbackReason = null;
     if (wantWgpu) {
-      const gpu = safeNavigatorGpu();
-      const hasNavGpu = !!(gpu && typeof gpu.requestAdapter === 'function');
-      if (!hasNavGpu) {
-        // Explicit WebGPU request without navigator.gpu: take synchronous WebGL2 fast path, preserving microtask order.
+      const autoReason = autoFallbackReason();
+      if (autoReason) {
+        // Mobile/tablet and Safari/WebKit desktop auto-fallback synchronously to WebGL2 without probing
+        // navigator.gpu or loading host_webgpu.js, unless ?INVAR_WEB_BACKEND=webgpu is explicitly requested.
         fallbackLocked = true;
-        backendFallbackReason = 'wgpu-unsupported';
+        backendFallbackReason = autoReason;
         wantWgpu = false;
-        syncNoGpuFallback = true;
+        syncFallbackReason = autoReason;
+      } else {
+        const gpu = safeNavigatorGpu();
+        if (!gpu) {
+          // WebGPU requested without navigator.gpu: take synchronous WebGL2 fast path, preserving microtask order.
+          fallbackLocked = true;
+          backendFallbackReason = 'wgpu-unsupported';
+          wantWgpu = false;
+          syncFallbackReason = 'wgpu-unsupported';
+        }
       }
     }
     let gpuInitPromise = null;
@@ -17514,12 +17662,7 @@ void main() {
       try {
         setupGL();
       } catch (e) {
-        gl = null;
-        activeBackendKind = 'none';
-        backendFallbackReason = syncNoGpuFallback ? 'wgpu-unsupported+webgl2-failed' : 'webgl2-failed';
-        markBackendReady('none', backendFallbackReason);
-        H.stop();
-        dispatchHostEvent('invar:fatal', { backend: 'none', reason: backendFallbackReason, error: e });
+        failGraphicsStartup(syncFallbackReason ? (syncFallbackReason + '+webgl2-failed') : 'webgl2-failed', e);
         return;
       }
       markBackendReady(renderBackend.kind, backendFallbackReason);
@@ -17909,7 +18052,7 @@ void main() {
   function tickSlot(s) {
     s.pending = false;
     s.raf = 0;
-    if (s.closed || s.closing) return;
+    if (stopped || s.closed || s.closing) return;
     if (s.win.closed) { slotGone(s, true); return; }
     if (!known || !cb || window.__done !== undefined) return;
     inWin(s.wid, () => {
@@ -18247,7 +18390,12 @@ void main() {
     canvas.style.height = h + 'px';
     fallbackLocked = true;
     renderBackend = webglBackend;
-    setupGL();
+    try {
+      setupGL();
+    } catch (e) {
+      failGraphicsStartup('webgl2-failed', e);
+      throw e;
+    }
     markBackendReady(renderBackend.kind, null);
   };
   H.renderInitAsync = async (w, h, scale) => {
@@ -18434,8 +18582,8 @@ void main() {
   globalThis.__mbhost = H;
 
   // Eagerly pre-probe WebGPU adapter/device, load companion module in parallel, and compile core WGSL
-  // when explicitly requested, without touching <canvas> (zero default WebGL2 overhead).
-  if (requestedBackend() === 'webgpu' && !fallbackLocked && safeNavigatorGpu()) {
+  // on desktop (or when explicitly requested), without touching <canvas> (zero mobile / explicit WebGL2 overhead).
+  if (wantsWebGPU() && safeNavigatorGpu()) {
     startWgpuPreprobe();
   }
 })();

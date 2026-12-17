@@ -34,7 +34,7 @@ scope(world, fn(s : Scope) -> Unit {
 
 ## 六端宿主现状 / 6-Platform Host Matrix
 
-四端 GPU 渲染器（Metal / GLES3 / D3D11 / WebGL2）保持完全同步，包含 15 点 2-trimmed mean 抗乒乓时域自适应液态玻璃与 9-tap 小 sigma 渐进模糊。
+五端 GPU 渲染器（Metal / GLES3 / D3D11 / WebGPU / WebGL2 回退）保持完全同步，包含 15 点 2-trimmed mean 抗乒乓时域自适应液态玻璃与 9-tap 小 sigma 渐进模糊。桌面 Web 默认优先 WebGPU，移动端、Safari/WebKit（冷启管线拆分前）及无支持/故障环境自动无损回退 WebGL2（显式 `?INVAR_WEB_BACKEND=webgpu|webgl2` 覆盖；WebGPU 读回使用 `await H.renderPixelsAsync()`）。
 
 | 平台 | 渲染后端 | 文本与系统集成 | 核心源码 | 验证门禁 |
 |---|---|---|---|---|
@@ -43,7 +43,7 @@ scope(world, fn(s : Scope) -> Unit {
 | **Android** | EGL / GLES3 | NDK / JNI / FramePacer / Android Text | `packages/host/native/gles_render.h`, `android_host.c`, `android/` | `bash scripts/check-android-host.sh` |
 | **Linux** | EGL / GLES3 | GTK4 / Pango / Cairo (`libsoup-3.0` / WebKit via `dlopen`) | `packages/host/native/gles_render.h`, `linux_*.c` | `bash scripts/check-linux-host.sh` |
 | **Windows** | Direct3D 11 | DirectWrite / Win32 | `packages/host/native/win_render.cpp`, `win_*.c*` | 四端着色器同步门禁 |
-| **Web** | WebGL2 | `wasm32` + JS Host Bridge（支持 `wasm-opt -Oz`） | `packages/host_web`, `web/host.js`, `web/pion_host_bridge.mjs` | `invar web build && invar web check` |
+| **Web** | WebGPU（桌面默认主后端）/ WebGL2（移动端、Safari/WebKit 与异常回退；`?INVAR_WEB_BACKEND=webgpu\|webgl2`） | `wasm32` + JS Host Bridge（支持 `wasm-opt -Oz`、`H.renderPixelsAsync()`） | `packages/host_web`, `web/host_webgpu.js`, `web/host.js`, `web/pion_host_bridge.mjs` | `invar web build && invar web check` |
 
 iPad 指针输入遵循应用的 [`UIApplicationSupportsIndirectInputEvents`](https://developer.apple.com/documentation/bundleresources/information-property-list/uiapplicationsupportsindirectinputevents) 配置。设为 `YES` 时，UIKit 将鼠标或触控板的按键事件标为 `UITouchTypeIndirectPointer`，宿主按鼠标处理。设为 `NO` 时，UIKit 按直接触摸兼容派发，宿主无法据此区分指针和手指。应用未声明该键时，iOS 17 及以后默认开启，此前默认关闭。
 
