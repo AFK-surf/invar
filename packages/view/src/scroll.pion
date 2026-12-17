@@ -24,7 +24,8 @@ import "signals"
 /// a page's list's its platform's way (none: a box kept to a height's). `aim`: how far its end was moved from where its
 /// way would have it rest (Scroll::settle_to), come by as it goes (fling_aim_at), none at its start (`spring`: let go
 /// of at rest, drawn to it as a spring is, how far through its time the spring goes (ω·T, fling_spring_k_for); 0 not
-/// so).
+/// so). `by_user`: whether the user's hand started it (true: fling / `Scroll::settle_to`), or the app's code did
+/// (false: `Scroll::spring_to`), controlling `bar_by_hand` visibility.
 struct Fling {
   x0 : Double
   v0 : Double
@@ -38,6 +39,7 @@ struct Fling {
   // (when its own way is at rest, where its end was moved later than that (the pull toward the moved end given time
   // of its own): its way held where it rests from then; 0 none so)
   way_end : Double
+  by_user : Bool
 }
 
 ///|
@@ -116,7 +118,7 @@ fn fling_aim_kept(f : Fling, g : Fling, top : Double, most : Double) -> Fling {
   let want = dclamp(g.end_x + f.aim, top, most)
   let way_end = if f.way_end > 0.0 { g.end_t } else { 0.0 }
   let end_t = if f.way_end > 0.0 { g.end_t + (f.end_t - f.way_end) } else { g.end_t }
-  Fling::{ ..g, end_x: want, aim: want - g.end_x, spring: f.spring, end_t, way_end }
+  Fling::{ ..g, end_x: want, aim: want - g.end_x, spring: f.spring, end_t, way_end, by_user: f.by_user }
 }
 
 ///|
@@ -876,7 +878,7 @@ fn Scroll::stopped(self : Scroll, t : Double) -> Double {
     self.x.set(x)
     // (stopped on its way: it scrolled till now, no further: its bar's showing from here)
     if t < f.end_t {
-      self.scrolled_at(t)
+      self.scrolled_at(t, by_user=f.by_user)
     }
   }
   self.x.set(x)
@@ -1328,20 +1330,20 @@ fn Scroll::flung(self : Scroll, v : View, t : Double) -> Unit {
     return
   }
   let end_t = t + t_end.ceil()
-  self.fling.set(Some(Fling::{ x0: x0, v0: v0, t0: t, end_t: end_t, end_x: end_x, till: bound, way: Option::None, aim: 0.0, spring: 0.0, way_end: 0.0 }))
+  self.fling.set(Some(Fling::{ x0: x0, v0: v0, t0: t, end_t: end_t, end_x: end_x, till: bound, way: Option::None, aim: 0.0, spring: 0.0, way_end: 0.0, by_user: true }))
   self.scrolled_at(t)
   // (what hosts the tree told it glides, which column it is and how to ask it when it ends now: Tree::on_glides)
   (v.tree.by_host.glides)(self.serial, fn() { self.glides_till() })
   // (at rest at its end, said on the timeline: then nothing reads the time for it)
   // (its end waited for and called off with its settling: one stopped on its way has no frame drawn at that end)
   self.arm_settle(v, end_t, fn(sc : Scroll) {
-    // (scrolled till its end: told so while it still counts as under way, its bar's showing from there)
-    sc.scrolled_at(end_t)
     // (where it was to rest as of then: its end moved since too, Scroll::settle_to)
-    let end_x = match sc.fling.untracked() {
-      Some(f) => f.end_x
-      Option::None => end_x
+    let (end_x, by_user) = match sc.fling.untracked() {
+      Some(f) => (f.end_x, f.by_user)
+      Option::None => (end_x, true)
     }
+    // (scrolled till its end: told so while it still counts as under way, its bar's showing from there)
+    sc.scrolled_at(end_t, by_user=by_user)
     sc.fling.set(Option::None)
     // (within how far it can go as of then: what holds it may have come to be shorter meanwhile)
     let x = dclamp(end_x, signals::untracked(fn() { sc.top_now() }), sc.most())
@@ -1415,12 +1417,109 @@ fn Scroll::aimed(self : Scroll, v : View, t : Double) -> Unit {
       }
       let len = fling_spring_ms(want - x0).ceil()
       self.fling.set(
-        Some(Fling::{ x0, v0: 0.0, t0: t, end_t: t + len, end_x: want, till: want, way: Option::None, aim: want - x0, spring: fling_spring_k_for(want - x0, len), way_end: 0.0 }),
+        Some(Fling::{ x0, v0: 0.0, t0: t, end_t: t + len, end_x: want, till: want, way: Option::None, aim: want - x0, spring: fling_spring_k_for(want - x0, len), way_end: 0.0, by_user: true }),
       )
       self.scrolled_at(t)
       self.list_settles(v, t)
     }
   }
+}
+
+///|
+/// Glide on a critically damped spring (`fling_spring_ms` / `fling_spring_k_for`, matching `Scroll::settle_to`) from
+/// where it is drawn at the logic's moment to `to` (clamped to `[top_now(), most()]`): stops any in-flight fling,
+/// notch, edge glide, or overscroll snap-back; a finger put down catches it where it is drawn. With motion reduced (or
+/// already within `0.5pt` of `to`), snaps there at once with no animation frames. Ignored for `NaN`, while held in the
+/// hand, or when not mounted in any alive view.
+pub fn Scroll::spring_to(self : Scroll, to : Double) -> Unit {
+  if to != to {
+    return
+  }
+  let active = match self.host {
+    Some(v) if v.alive() && !v.shown_nowhere() => Some((v, self))
+    _ =>
+    match collections::arr_get(self.shown_peers(), 0) {
+      Some(p) => Some(p)
+      Option::None =>
+      match self.host {
+        Some(v) if v.alive() => Some((v, self))
+        _ => Option::None
+      }
+    }
+  }
+  guard active is Some((v, s)) else { return }
+  signals::untracked(fn() {
+    if s.hand_on.untracked() {
+      return
+    }
+    let t = v.tree.logic_said()
+    let had_past = s.past.untracked() is Some(_)
+    let was_moving = had_past ||
+    s.fling.untracked() is Some(_) ||
+    s.edge.untracked() is Some(_) ||
+    s.notch.untracked() is Some(_)
+    if had_past {
+      (s.settle_off.v)()
+      s.settle_off.v = fn() { }
+      s.past.set(Option::None)
+    }
+    s.caught_v = 0.0
+    s.caught_at = -1.0e9
+    let x0 = s.stopped(t)
+    let top = s.top_now()
+    let most = s.most()
+    let want = dclamp(to, top, most)
+    if v.is_motion_reduced() {
+      if x0 != want || was_moving {
+        if want >= 0.0 {
+          s.put(want)
+        } else {
+          s.put_at = t
+          s.x.set(want)
+          s.tuck_met(want)
+          s.offset_said()
+        }
+      }
+      return
+    }
+    if (want - x0).abs() < 0.5 {
+      if was_moving {
+        s.put_at = t
+      }
+      if x0 != want {
+        s.x.set(want)
+        s.tuck_met(want)
+      }
+      if x0 != want || was_moving {
+        s.list_settles(v, t)
+      }
+      return
+    }
+    if was_moving {
+      s.put_at = t
+    }
+    let len = fling_spring_ms(want - x0).ceil()
+    // Wake any non-`bar_by_hand` bar before installing the fling so `BarState::woke` sees the prior `hides_at`
+    // and records `in_at = t` if hidden; then re-notify after `s.fling.set` so `rested_at` holds through `end_t`.
+    s.scrolled_at(t, by_user=false)
+    s.fling.set(
+      Some(Fling::{
+        x0,
+        v0: 0.0,
+        t0: t,
+        end_t: t + len,
+        end_x: want,
+        till: want,
+        way: Option::None,
+        aim: want - x0,
+        spring: fling_spring_k_for(want - x0, len),
+        way_end: 0.0,
+        by_user: false,
+      }),
+    )
+    s.scrolled_at(t, by_user=false)
+    s.list_settles(v, t)
+  })
 }
 
 ///|
@@ -2103,11 +2202,10 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         // (a fling under way: till its end, as it is now, none once stopped)
         let state = BarState::new(fn() {
           match (s.fling.get(), s.edge.get()) {
-            (Some(f), _) => f.end_t
+            (Some(f), _) if f.by_user || !bar_by_hand => f.end_t
             // (the hand past its edge: till its end as said now)
-            // (the hand past its edge: till its end as said now)
-            (None, Some(e)) => e.end_t
-            (None, None) => -1.0e9
+            (_, Some(e)) => e.end_t
+            _ => -1.0e9
           }
         })
         self.scroll_bar(s, b, state, bar_in=bar_in, bar_clear=bar_clear, bar_extra?=bar_extra, bar_metric?=bar_metric)
