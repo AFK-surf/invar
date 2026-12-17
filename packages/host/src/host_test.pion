@@ -643,10 +643,10 @@ test "liquid_glass_pixel_fit_v8_slider_and_v9_switch_segmented_2d_roi" {
     assert(lbt - lrt < 25 && lbb - lrb < 25, "V8-C light |dy| >= 14pt must have zero blue")
 
     let y_hair = px_luma(rgba, pw, 240, 93) // dy=0pt
-    let y_rim = px_luma(rgba, pw, 240, 95)  // dy=0.67pt
-    let y_sh = px_luma(rgba, pw, 240, 99)   // dy=2.0pt (lightSh upper shoulder)
+    let y_rim = px_luma(rgba, pw, 240, 95) // dy=0.67pt
+    let y_sh = px_luma(rgba, pw, 240, 99) // dy=2.0pt (lightSh upper shoulder)
     let y_dome = px_luma(rgba, pw, 240, 120) // dy=9.0pt
-    let y_low = px_luma(rgba, pw, 240, 165)  // dy=24.0pt
+    let y_low = px_luma(rgba, pw, 240, 165) // dy=24.0pt
     assert(y_hair < y_low - 15, "V8 light outer contact hairline (dy=0pt) must darken against white")
     assert(y_rim > y_hair, "V8 light specular rim (dy=0.67pt) must recover above contact hairline")
     assert(y_sh < y_low, "V8 light upper shoulder (dy=2pt) must darken below lower interior")
@@ -1884,4 +1884,19 @@ test "native_host_app_info_and_capture_exclusion" {
   // no window here to keep out of capture (Linux: never)
   assert(!hostapi::window_set_exclude_from_capture(-1, true), "a negative wid is refused")
   assert(!hostapi::window_set_exclude_from_capture(99, true), "an unknown wid is refused")
+}
+
+test "locale_compare: native collation" {
+  install()
+  assert(hostapi::locale_compare("", "") == 0, "both empty")
+  assert(hostapi::locale_compare("", "a") == -1, "empty first")
+  assert(hostapi::locale_compare("a", "") == 1, "nonempty last")
+  assert(hostapi::locale_compare("中", "中", locale="zh-Hans-CN") == 0, "equal")
+  assert(hostapi::locale_compare("a", "z", locale="invalid!") == -1, "unknown locale")
+  if hostapi::platform() == 0 {
+    assert(hostapi::locale_compare("阿", "北", locale="zh-Hans-CN") == -1, "pinyin A before B")
+    assert(hostapi::locale_compare("北", "中", locale="zh-Hans-CN") == -1, "pinyin B before Z")
+    assert(hostapi::locale_compare("apple", "Banana", locale="en-US") == -1, "English a before B")
+    assert(hostapi::locale_compare("Banana", "cherry", locale="en-US") == -1, "English B before c")
+  }
 }

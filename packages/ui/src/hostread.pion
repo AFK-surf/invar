@@ -543,3 +543,10 @@ pub fn Tester::set_window_backdrop_supported(self : Tester, supported : Bool) ->
 pub fn Tester::window_backdrop(self : Tester) -> hostapi::WindowBackdrop {
   hostapi::WindowBackdrop::from_code(self.fake.backdrop)
 }
+
+///|
+/// Compare for display in the current locale or a given BCP-47 locale.
+/// Returns -1, 0 or 1. A Tester uses UTF-8 byte order by default.
+pub fn locale_compare(a : String, b : String, locale~ : String = "") -> Int {
+  hostapi::locale_compare(a, b, locale=locale)
+}

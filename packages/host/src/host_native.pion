@@ -357,6 +357,14 @@ extern "C" fn c_app_version() -> Int = "mb_host_app_version"
 extern "C" fn c_app_version_string() -> Ptr = "mb_host_app_version_string"
 extern "C" fn c_data_root() -> Ptr = "mb_host_data_root"
 extern "C" fn c_preferred_languages() -> Ptr = "mb_host_preferred_languages"
+extern "C" fn c_locale_compare(
+  a : Ptr,
+  a_len : Int64,
+  b : Ptr,
+  b_len : Int64,
+  locale : Ptr,
+  locale_len : Int64,
+) -> Int = "mb_host_locale_compare"
 extern "C" fn c_web_view_available() -> Int = "mb_host_web_view_available"
 extern "C" fn c_window_set_exclude_from_capture(wid : Int, exclude : Int) -> Int = "mb_host_window_set_exclude_from_capture"
 extern "C" fn c_update_fetch(

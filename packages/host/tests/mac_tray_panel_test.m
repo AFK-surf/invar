@@ -2806,6 +2806,13 @@ static void test_mac_app_info(void) {
     free(again);
   }
   free(root);
+  CHECK(mb_host_locale_compare("阿", 3, "北", 3, "zh-Hans-CN", 10) == -1);
+  CHECK(mb_host_locale_compare("北", 3, "中", 3, "zh-Hans-CN", 10) == -1);
+  CHECK(mb_host_locale_compare("apple", 5, "Banana", 6, "en-US", 5) == -1);
+  CHECK(mb_host_locale_compare("cherry", 6, "Banana", 6, "en-US", 5) == 1);
+  CHECK(mb_host_locale_compare("a\0b", 3, "a\0c", 3, "en-US", 5) == -1);
+  CHECK(mb_host_locale_compare(NULL, 0, NULL, 0, NULL, 0) == 0);
+  CHECK(mb_host_locale_compare(NULL, 0, "x", 1, NULL, 0) == -1);
   char *langs = mb_host_preferred_languages();
   CHECK(langs != NULL);
   if (langs) {
