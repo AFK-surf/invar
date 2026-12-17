@@ -1,0 +1,48 @@
+fn clip_test_draw(left : Int, spans : Array[(Int, Int, Int)]) -> Pixmap {
+  let image = unwrap_opt(Pixmap::new(28, 4), "target")
+  let paint = Paint::default()
+  paint.set_color_rgba8(255, 255, 255, 255)
+  let raster = unwrap_opt(RasterPipelineBlitter::new(paint, None, image.as_subpixmap()), "raster")
+  let sect = unwrap_opt(ScreenIntRect::from_xywh(left, 0, 26 - left, 4), "section")
+  let blitter = SuperBlitter::new(sect, .Raster(raster))
+  for span in spans {
+    let (x, y, width) = span
+    blitter.blit_h(x, y, width)
+  }
+  blitter.flush()
+  image
+}
+
+test "super_blitter_clip crossing left covers only the first pixel" {
+  let actual = clip_test_draw(10, [(36, 0, 8)])
+  let expected = clip_test_draw(0, [(40, 0, 4)])
+  if expected.data[40].to_int() != 64 {
+    panic("expected one subscanline of opaque white")
+  }
+  aa_check_pixels(actual, expected)
+}
+
+test "super_blitter_clip wholly outside stays transparent" {
+  let blank = unwrap_opt(Pixmap::new(28, 4), "blank")
+  aa_check_pixels(clip_test_draw(10, [(20, 0, 10)]), blank)
+}
+
+test "super_blitter_clip ending at the left edge stays transparent" {
+  let blank = unwrap_opt(Pixmap::new(28, 4), "blank")
+  aa_check_pixels(clip_test_draw(10, [(36, 0, 4)]), blank)
+}
+
+test "super_blitter_clip mixed subscanlines match their visible spans" {
+  let actual = clip_test_draw(10, [(36, 0, 8), (40, 1, 7), (43, 2, 5), (38, 3, 8)])
+  let expected = clip_test_draw(0, [(40, 0, 4), (40, 1, 7), (43, 2, 5), (40, 3, 6)])
+  aa_check_pixels(actual, expected)
+}
+
+test "super_blitter_clip negative start leaves one pixel" {
+  aa_check_pixels(clip_test_draw(10, [(-4, 0, 48)]), clip_test_draw(0, [(40, 0, 4)]))
+}
+
+test "super_blitter_clip spans starting at or past the edge" {
+  let spans = [(40, 0, 5), (47, 1, 10)]
+  aa_check_pixels(clip_test_draw(10, spans), clip_test_draw(0, spans))
+}
