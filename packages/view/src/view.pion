@@ -2253,6 +2253,9 @@ fn Tree::node_visible(self : Tree, at : Int, allow_self_alpha_zero~ : Bool, layo
     if nd.interact.motion.lift is Some(_) {
       lifted = true
     }
+    if !lifted && nd.draw_flag(node_spare_hidden) {
+      return false
+    }
     if !nd.slot() {
       chain.push(i)
     }
@@ -2433,7 +2436,9 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
       guard self.resident_readers.slot_live(slot_index) else { continue }
       let at = self.resident_readers.slot_key(slot_index)
       if at >= self.order_of.length() || self.order_of[at] < 0 {
-        plain = false
+        if self.order_due || self.nodes[at].slot() || !self.flights.is_empty() {
+          plain = false
+        }
       }
     }
   }
@@ -2443,7 +2448,13 @@ fn Tree::resident_found(self : Tree, now : Double) -> Bool {
       for slot_index in 0..<self.resident_readers.slot_len() {
         guard self.resident_readers.slot_live(slot_index) else { continue }
         let at = self.resident_readers.slot_key(slot_index)
+        if at >= self.order_of.length() {
+          continue
+        }
         let p = self.order_of[at]
+        if p < 0 {
+          continue
+        }
         if p >= len || self.order[p] != at {
           plain = false
           break
@@ -3691,6 +3702,16 @@ fn Tree::order_spliced(self : Tree) -> Bool {
   for k, o in self.order_ins {
     let (at, _) = o
     guard self.nodes[at].is_live() && !self.nodes[at].slot() else { continue }
+    let mut anc = at
+    while anc >= 0 {
+      if self.nodes[anc].draw_flag(node_spare_hidden) {
+        return false
+      }
+      if anc != at && !self.nodes[anc].slot() {
+        break
+      }
+      anc = self.nodes[anc].parent()
+    }
     let h = self.box_holder(at)
     guard h > 0 else { return false }
     if !self.in_order(h) {
@@ -20969,7 +20990,11 @@ fn Tree::ordered(self : Tree, at : Int, holder : Int, top : Int) -> Unit {
     }
     _ => ()
   }
+  let lifted = self.lifting
   self.lifting = false
+  if !lifted && n.draw_flag(node_spare_hidden) {
+    return
+  }
   if n.slot() {
     self.tops[at] = top
     let k0 = self.kid0s[at]
@@ -21058,6 +21083,9 @@ fn Tree::ordered(self : Tree, at : Int, holder : Int, top : Int) -> Unit {
 /// moved: a row brought to another slot, those round it, as they were.
 fn Tree::ordered_keeping(self : Tree, at : Int, holder : Int, top : Int, p : Int, e : Int) -> Unit {
   let n = self.nodes[at]
+  if n.draw_flag(node_spare_hidden) {
+    return
+  }
   if n.slot() {
     self.tops[at] = top
     let k0 = self.kid0s[at]
@@ -21110,6 +21138,9 @@ fn Tree::ordered_keeping(self : Tree, at : Int, holder : Int, top : Int, p : Int
 /// nothing it holds changed since and it is the node that was there, else made again.
 fn Tree::order_kept_or_made(self : Tree, k : Int, holder : Int, top : Int, p : Int, e : Int) -> Unit {
   let n = self.nodes[k]
+  if n.draw_flag(node_spare_hidden) {
+    return
+  }
   if !n.slot() && self.deferring_sections >= 0 && self.paint_map_has(k, paint_map_section_slot) {
     match collections::ordered_map_get_mapkey(self.section_slots, k) {
       Some((gen, held_at, _)) if gen == n.gen() && held_at == self.deferring_sections => {
@@ -21441,6 +21472,38 @@ fn Tree::marked_up(self : Tree, at : Int, drawn : Bool, words : Bool, state : Bo
       n.set_drawn_rev(r)
     }
     i = n.parent()
+  }
+}
+
+///|
+/// Refresh `words_rev` and `kids_rev` for live non-hidden semantic entries under `root_at` when a `node_spare_hidden`
+/// subtree becomes visible again so incremental `said_pass` never reuses stale mirror labels/kids mutated while hidden.
+fn Tree::said_reveal_subtree(self : Tree, root_at : Int) -> Unit {
+  guard self.said_tracking else { return }
+  let sr = self.said_revs
+  let stack : Array[Int] = [root_at]
+  while !stack.is_empty() {
+    let cur = collections::opt_unwrap(stack.pop())
+    if cur < 0 || cur >= self.nodes.length() {
+      continue
+    }
+    let m = self.nodes[cur]
+    if !m.is_live() || (cur != root_at && m.draw_flag(node_spare_hidden)) {
+      continue
+    }
+    if self.said_entry_at(cur) {
+      self.set_words_rev_at(cur, sr)
+      self.set_kids_rev_at(cur, sr)
+    }
+    let k0 = self.kid0s[cur]
+    if k0 >= 0 {
+      stack.push(k0)
+    } else {
+      if m.life.extra.kids_removing is Some(_) { m.finish_kids_removal() }
+      for k in m.kids_raw {
+        stack.push(k)
+      }
+    }
   }
 }
 
@@ -25238,7 +25301,7 @@ pub fn Tree::reads_out(self : Tree, id : NodeId) -> Bool {
   let mut top = -1
   let mut in_modal = false
   while i >= 0 {
-    if self.nodes[i].out() || self.nodes[i].interact.input.bit(input_said_hidden) || self.nodes[i].left_at() >= 0.0 || self.nodes[i].interact.input.extra.bones != 0L {
+    if self.nodes[i].out() || self.nodes[i].draw_flag(node_spare_hidden) || self.nodes[i].interact.input.bit(input_said_hidden) || self.nodes[i].left_at() >= 0.0 || self.nodes[i].interact.input.extra.bones != 0L {
       return false
     }
     if i == modal_at {
@@ -25284,7 +25347,7 @@ fn Tree::said_now(self : Tree, at : Int) -> Bool {
   let mut i = at
   while i >= 0 {
     // (nor leaving, nor in its bones: View::bones)
-    if self.nodes[i].interact.input.bit(input_said_hidden) || self.nodes[i].left_at() >= 0.0 || self.nodes[i].interact.input.extra.bones != 0L {
+    if self.nodes[i].draw_flag(node_spare_hidden) || self.nodes[i].interact.input.bit(input_said_hidden) || self.nodes[i].left_at() >= 0.0 || self.nodes[i].interact.input.extra.bones != 0L {
       return false
     }
     i = self.nodes[i].parent()

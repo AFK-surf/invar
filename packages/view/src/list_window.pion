@@ -1456,8 +1456,11 @@ fn View::set_spare_hidden(self : View, hidden : Bool) -> Bool {
   }
   guard n.draw_flag(node_spare_hidden) != hidden else { return false }
   n.set_draw_flag(node_spare_hidden, hidden)
-  self.tree.touched(self.at, words=false, state=true)
-  self.tree.hits_bump()
+  self.tree.touched(self.at, words=true, state=true, kids=true)
+  if !hidden {
+    self.tree.said_reveal_subtree(self.at)
+  }
+  self.tree.order_marked_in(self.at)
   true
 }
 
