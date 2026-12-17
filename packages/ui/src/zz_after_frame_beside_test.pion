@@ -535,3 +535,60 @@ test "after_frame_app across a Tester made anew inside the old one's frame" {
   debug_assert(new_ran.v == 1 && frame_depth.v == 0, "still once, frame_depth \{frame_depth.v}")
   fresh[0].dispose()
 }
+
+test "window_close_deferred from a beside tree's idle teardown" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let target = signals::ref_new(0)
+  set_window_tree(fn(_wid : Int, what : String) {
+    fn(root : view::View) {
+      if what == "panel" {
+        root.owns(fn() {
+          debug_assert(view::tree_disposing(), "inside tree disposal")
+          window_close_deferred(target.v)
+          debug_assert(window_shows(target.v).is_some(), "target still open during disposal")
+        })
+      }
+    }
+  })
+  let layer = window_open_here("layer")
+  target.v = layer
+  let panel = window_open_here("panel")
+  window_frame(panel, 400.0, 300.0, 2.0, 10.0)
+  t.frame()
+  window_close_here(panel)
+  debug_assert(host_closes_of(t, panel) == 1 && host_closes_of(t, layer) == 0, "source finished closing first")
+  t.frame()
+  debug_assert(host_closes_of(t, layer) == 1 && windows_open_here().is_empty(), "target closed once")
+  t.dispose()
+}
+
+test "after_frame_app and repeated window_close_deferred while saving window slots" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let (layer, panel) = after_app_two(t)
+  let armed = signals::ref_new(true)
+  let reopened = signals::ref_new(0)
+  window_kept(fn() {
+    if armed.v {
+      armed.v = false
+      debug_assert(window_switching.v, "inside slot save")
+      t.fake.wants = false
+      window_close_deferred(layer)
+      debug_assert(t.fake.wants, "guarded work woke the idle host")
+      after_frame_app(fn() {
+        debug_assert(current_window_id() == 0 && !window_switching.v, "first window restored")
+        t.fake.window_ids = layer - 1
+        reopened.v = window_open_here("again")
+      })
+      window_close_deferred(layer)
+    }
+    fn() { () }
+  }, fn() { () })
+  in_window(panel, fn() {
+    debug_assert(current_window_id() == panel && host_closes_of(t, layer) == 0, "switch completed before close")
+  })
+  t.frame()
+  debug_assert(reopened.v == layer && window_shows(layer) == Some("again"), "replacement kept its id")
+  debug_assert(host_closes_of(t, layer) == 1, "only the original closed")
+  t.dispose()
+  windows_kept.pop()
+}
