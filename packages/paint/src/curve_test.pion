@@ -1,0 +1,62 @@
+// A circle cut for the pixels it is drawn at: as many pieces as keep each within a tenth of a device pixel of it.
+
+///|
+/// The furthest a piece's middle strays inside its circle (the sagitta) for the outline `pts` of a circle of radius `r`
+/// about (`cx`, `cy`).
+fn curve_test_sag(pts : Array[Double], cx : Double, cy : Double, r : Double) -> Double {
+  let n = pts.length() / 2
+  let mut most = 0.0
+  for i in 0..<n {
+    let j = (i + 1) % n
+    let mx = (pts[2 * i] + pts[2 * j]) / 2.0 - cx
+    let my = (pts[2 * i + 1] + pts[2 * j + 1]) / 2.0 - cy
+    let s = r - (mx * mx + my * my).sqrt()
+    if s > most {
+      most = s
+    }
+  }
+  most
+}
+
+///|
+test "a circle is cut finer the more pixels a point is: within a tenth of a device pixel at 1x, 3x and 8x" {
+  for scale in [1.0, 3.0, 8.0] {
+    let tol = curve_tol(scale)
+    debug_assert((tol * scale - curve_px).abs() < 1.0e-12, "tol at \{scale}x is curve_px device pixels")
+    for r in [1.5, 4.0, 19.0, 80.0] {
+      let pts = circle(10.0, 20.0, r, tol~)
+      let sag = curve_test_sag(pts, 10.0, 20.0, r)
+      debug_assert(sag <= tol + 1.0e-9, "r \{r} at \{scale}x strays \{sag * scale}px")
+      for k in 0..<(pts.length() / 2) {
+        let dx = pts[2 * k] - 10.0
+        let dy = pts[2 * k + 1] - 20.0
+        debug_assert(((dx * dx + dy * dy).sqrt() - r).abs() < 1.0e-9, "every point on the circle")
+      }
+    }
+  }
+  // (the knob's 19pt at 8x: √8 times the pieces of 1x, none of them a visible corner)
+  debug_assert(circle(0.0, 0.0, 19.0, tol=curve_tol(8.0)).length() > 2 * circle(0.0, 0.0, 19.0, tol=curve_tol(1.0)).length(), "finer at 8x")
+}
+
+///|
+test "a circle's edges: at least 8 pieces, none for no radius, a scale that is no number taken as 1x" {
+  debug_assert(circle(0.0, 0.0, 0.01, tol=0.25).length() == 16, "a tiny circle still has 8 points")
+  debug_assert(circle(0.0, 0.0, 0.0, tol=0.1).length() == 0, "no radius: nothing")
+  debug_assert(circle(0.0, 0.0, -2.0, tol=0.1).length() == 0, "a radius below 0: nothing")
+  debug_assert(curve_tol(0.0) == curve_px && curve_tol(-3.0) == curve_px && curve_tol(0.0 / 0.0) == curve_px, "1x")
+  debug_assert(curve_pieces(10.0, 1.0e9, 0.1) == 1 && curve_pieces(1.0e9, 6.28, 1.0e-12) == 4096, "bounded")
+}
+
+///|
+test "an arc cut to a tolerance: each piece within it, its ends where it says" {
+  let pts = arc(0.0, 0.0, 40.0, from=0.0, sweep=3.141592653589793, tol=curve_tol(8.0))
+  let tol = curve_tol(8.0)
+  for i in 1..<pts.length() {
+    let mx = (pts[i].0 + pts[i - 1].0) / 2.0
+    let my = (pts[i].1 + pts[i - 1].1) / 2.0
+    debug_assert(40.0 - (mx * mx + my * my).sqrt() <= tol + 1.0e-9, "piece \{i} within tol")
+  }
+  debug_assert((pts[0].0 - 40.0).abs() < 1.0e-9 && (pts[pts.length() - 1].0 + 40.0).abs() < 1.0e-9, "ends")
+  // (unsaid, as before: within arc_sag)
+  debug_assert(arc(0.0, 0.0, 40.0, from=0.0, sweep=3.141592653589793).length() < pts.length(), "finer than arc_sag at 8x")
+}

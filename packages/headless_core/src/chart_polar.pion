@@ -126,7 +126,9 @@ fn polar_fillet(fx : Double, fy : Double, c : Double, x0 : Double, y0 : Double, 
 /// The outline of a ring's piece in `frame` between radii `r0` (0: a pie's slice, to the centre) and `r1`, from the
 /// frame's angle `a0` to `a1` (`a1` past `a0`), its four corners rounded to `corner` (d3's `arc().cornerRadius`, Recharts'
 /// `cornerRadius`: no more than half the ring's width, and no more than the piece's angle leaves room for), within `tol`
-/// of the true outline: a closed outline (`true`), none where the piece is empty. `r0` below 0 or not finite: 0;
+/// of the true outline (in the frame's units, points: its default a quarter of one, which shows its corners where a
+/// point is many pixels; pass `paint::curve_tol(v.pixel_scale())` to cut it for the pixels it is drawn at): a closed
+/// outline (`true`), none where the piece is empty. `r0` below 0 or not finite: 0;
 /// `r1`, `a0` or `a1` not finite: none; `corner` below 0 or not a number: none; at most 4096 pieces an arc.
 pub fn ring_piece(frame : PolarFrame, r0 : Double, r1 : Double, a0 : Double, a1 : Double, corner~ : Double = 0.0, tol~ : Double = 0.25) -> (Array[Double], Bool) {
   let out : Array[Double] = []
