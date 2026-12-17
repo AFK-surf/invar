@@ -125,6 +125,7 @@ pub fn site_font_files() -> Array[String] {
 /// The pictures and clips the app asks for by name, each only as it nears the screen (`web/assets`).
 pub fn site_media_files() -> Array[String] {
   [
+    "album-cover.webp",
     "invar-arc-light.webp",
     "invar-shadcn-light.webp",
     "pinshot-markup-en.webp",

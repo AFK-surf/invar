@@ -222,32 +222,8 @@ fn card_words(parent : view::View, s : () -> String) -> Unit {
 let track_s : Double = 222.0
 
 ///|
-/// The cover: a soft mesh of colour, a few wide fields of light blurred into one another over a deep ground (a
-/// wallpaper's, an album's), for the glass over it to bend.
-fn cover(parent : view::View, blur : Double, radius : Double) -> Unit {
-  parent.box(fn(m : view::View) {
-    m.over(true).points(false).ground(0x1B1446FFL).radius(radius).clips(true)
-    m.box(fn(field : view::View) {
-      field.over(true).blur(blur)
-      for blob in [(0.15, 0.10, 0.95, 0xFF6A4DFFL), (0.85, 0.05, 0.85, 0x5B5CFFFFL), (0.70, 0.75, 0.95, 0x16C8E8FFL), (0.10, 0.90, 0.80, 0xB43DE0FFL), (0.48, 0.42, 0.55, 0xFFB86BFFL)] {
-        let (fx, fy, fr, col) = blob
-        field.box(fn(b : view::View) {
-          b.over(true).points(false)
-          b.box(fn(d : view::View) {
-            d.width_share(fr).aspect(1.0).radius(9999.0).ground(col).offset(fn() {
-              let (w, h) = m.laid_size_told().unwrap_or((0.0, 0.0))
-              (w * fx - w * fr / 2.0, h * fy - w * fr / 2.0)
-            })
-          })
-        })
-      }
-    })
-  })
-}
-
-///|
-/// The album: its cover (its corners 28) with a Now Playing glass capsule floating 6 in from its top (playing by
-/// itself only where motion is not reduced), bending the colours under it; its
+/// The album: its pre-rendered blurred mesh cover (its corners 28) with a Now Playing glass capsule floating 6 in
+/// from its top (playing by itself only where motion is not reduced), bending the colours under it; its
 /// play button really plays (the bar goes on a second at a time while it shows), and pauses.
 fn album_card(site : Site, parent : view::View) -> Unit {
   let playing = site.playing
@@ -259,7 +235,11 @@ fn album_card(site : Site, parent : view::View) -> Unit {
     // (motion reduced as it plays: it stops; it plays again only when pressed)
     let reduced = site.cfg.reduce_motion
     card.reacts(fn() { reduced() }, fn(r : Bool) { if r && playing.get() { playing.set(false) } }, at_start=false)
-    cover(card, 36.0, 28.0)
+    let near = near_once(card)
+    card.box(fn(m : view::View) {
+      m.over(true).points(false).ground(0x1B1446FFL).radius(28.0).clips(true)
+      picture(site, m, fn() { "album-cover.webp" }, 1.0, fn() { near.get() }, radius=0.0, ground=0x1B1446FFL, fill=true) |> ignore
+    })
     // the bar goes on a second at a time while it plays and shows; nothing moves between
     let seen = on_screen(card)
     let tick : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
