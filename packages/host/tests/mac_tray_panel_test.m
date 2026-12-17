@@ -2744,7 +2744,7 @@ static NSString *notice_said(NSString *title, NSString *body) {
   int saved = dup(fileno(stdout));
   dup2(fileno(f), fileno(stdout));
   mb_host_notice_show(mb_string_from_ns(@""), mb_string_from_ns(@"chat-7"), mb_string_from_ns(title),
-                      mb_string_from_ns(body), mb_string_from_ns(@"/o/chat-7"));
+                      mb_string_from_ns(body), mb_string_from_ns(@"/o/chat-7"), 0);
   fflush(stdout);
   dup2(saved, fileno(stdout));
   close(saved);
@@ -2879,6 +2879,8 @@ static void test_notice_log_words(void) {
   NSString *title = @"Lunch at noon?", *body = @"Sam: the usual place, caf\u00e9 by the river \U0001F35C";
 
   CHECK(looked_at_run() == 0);
+  CHECK([notice_content(title, body, @"open", 0).sound isEqual:UNNotificationSound.defaultSound]);
+  CHECK(notice_content(title, body, @"open", 1).sound == nil);
   NSString *said = notice_said(title, body);
   CHECK([said isEqualToString:@"NOTICE chat-7\ttitle=14\tbody=42\n"]);
   CHECK(![said containsString:@"Lunch"] && ![said containsString:@"river"]);

@@ -241,6 +241,7 @@ static gboolean on_close(GtkWindow *w, gpointer data) {
 
 typedef struct {
   char *tag, *title, *body, *opens;
+  int silent;
 } notice_kept;
 static GPtrArray *notices;   // notice_kept, the oldest first
 static char *notice_opened;  // what the one clicked since the last look opens (NULL: none)
@@ -288,10 +289,11 @@ static void on_notice(GSimpleAction *a, GVariant *v, gpointer data) {
 static int looked_at_run(void);  // linux_app.c
 
 void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit_string_t title, moonbit_string_t body,
-                         moonbit_string_t opens) {
+                         moonbit_string_t opens, int32_t silent) {
   (void)channel;  // one kind of notification here: the desktop's settings list the app's, not channels
   notice_kept *n = g_new0(notice_kept, 1);
   n->tag = utf8(tag), n->title = utf8(title), n->body = utf8(body), n->opens = utf8(opens);
+  n->silent = silent != 0;
   if (!notices) notices = g_ptr_array_new_with_free_func(notice_free);
   notice_drop(n->tag);
   g_ptr_array_add(notices, n);
@@ -304,6 +306,7 @@ void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit
   if (!life_app) return;
   GNotification *g = g_notification_new(n->title);
   g_notification_set_body(g, n->body);
+  if (n->silent) g_notification_set_priority(g, G_NOTIFICATION_PRIORITY_LOW);
   g_notification_set_default_action_and_target(g, "app.notice", "(ss)", n->tag, n->opens);
   g_application_send_notification(G_APPLICATION(life_app), n->tag, g);
   g_object_unref(g);

@@ -431,7 +431,7 @@ extern int32_t mb_host_marks_start(moonbit_bytes_t image, moonbit_string_t marks
 extern moonbit_bytes_t mb_host_marks_png(int32_t id);
 
 extern void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit_string_t title,
-                                moonbit_string_t body, moonbit_string_t opens);
+                                moonbit_string_t body, moonbit_string_t opens, int32_t silent);
 extern void mb_host_notice_cancel(moonbit_string_t tag);
 extern moonbit_string_t mb_host_notice_text(int32_t what);
 
@@ -1574,13 +1574,13 @@ void *pion_host_mk_png(int32_t id) {
 
 void pion_host_nt_show(const char *ch, int64_t ch_len, const char *tag, int64_t tag_len,
                        const char *ti, int64_t ti_len, const char *bo, int64_t bo_len,
-                       const char *op, int64_t op_len) {
+                       const char *op, int64_t op_len, int32_t silent) {
   moonbit_string_t mc = pion_mb_str_from_utf8(ch, ch_len);
   moonbit_string_t mt = pion_mb_str_from_utf8(tag, tag_len);
   moonbit_string_t mti = pion_mb_str_from_utf8(ti, ti_len);
   moonbit_string_t mb = pion_mb_str_from_utf8(bo, bo_len);
   moonbit_string_t mo = pion_mb_str_from_utf8(op, op_len);
-  mb_host_notice_show(mc, mt, mti, mb, mo);
+  mb_host_notice_show(mc, mt, mti, mb, mo, silent);
   moonbit_decref(mc);
   moonbit_decref(mt);
   moonbit_decref(mti);

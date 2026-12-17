@@ -646,10 +646,10 @@
   const noticeSaid = (tag, title, body) => typeof navigator !== 'undefined' && navigator.webdriver
     ? 'NOTICE ' + tag + '\t' + title + '\t' + body
     : 'NOTICE ' + tag + '\ttitle=' + String(title).length + '\tbody=' + String(body).length;
-  H.noticeShow = (channel, tag, title, body, opens) => {
+  H.noticeShow = (channel, tag, title, body, opens, silent) => {
     if (!canNotify() || Notification.permission !== 'granted') { H.log(noticeSaid(tag, title, body)); return; }
     try {
-      const n = new Notification(title, { body, tag: tag || undefined });
+      const n = new Notification(title, silent ? { body, tag: tag || undefined, silent: true } : { body, tag: tag || undefined });
       n.onclick = () => { window.focus(); n.close(); H.noticeTapped(opens); };
       if (tag) { notices.get(tag)?.close(); notices.set(tag, n); }
     } catch (e) { H.log(noticeSaid(tag, title, body)); }

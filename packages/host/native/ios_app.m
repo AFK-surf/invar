@@ -4040,7 +4040,7 @@ static NSString *push_service(void) {
 }
 
 void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit_string_t title, moonbit_string_t body,
-                         moonbit_string_t opens) {
+                         moonbit_string_t opens, int32_t silent) {
   (void)channel;  // one kind of notification here: the system's settings list the app's, not channels
   if (!notices) notices = [NSMutableArray array];
   NSString *t = mb_ns_from_string(tag);
@@ -4055,7 +4055,7 @@ void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit
   UNMutableNotificationContent *c = [UNMutableNotificationContent new];
   c.title = n[1];
   c.body = n[2];
-  c.sound = UNNotificationSound.defaultSound;
+  c.sound = silent ? nil : UNNotificationSound.defaultSound;
   c.userInfo = @{@"opens" : n[3]};
   // the same identifier: the system replaces the one shown
   UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:t content:c trigger:nil];

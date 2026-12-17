@@ -37,6 +37,7 @@ public final class NoticesQueueTest {
         final List<String> log = Collections.synchronizedList(new ArrayList<>());
         volatile boolean ensureResult = true;
         volatile boolean throwOnEnsure;
+        final List<Boolean> silentFlags = Collections.synchronizedList(new ArrayList<>());
         volatile boolean throwOnShow;
         volatile boolean throwOnCancel;
         volatile boolean throwOnRead;
@@ -56,7 +57,8 @@ public final class NoticesQueueTest {
         }
 
         @Override
-        public void show(Object ctx, String tag, String title, String body, String opens) {
+        public void show(Object ctx, String tag, String title, String body, String opens, boolean silent) {
+            silentFlags.add(silent);
             log.add("show:" + tag + ":" + title);
             Runnable hook = onShowHook;
             if (hook != null) hook.run();
@@ -252,9 +254,9 @@ public final class NoticesQueueTest {
         AtomicInteger deliveredTaps = new AtomicInteger();
         FakeOps liveOps = new FakeOps() {
             @Override
-            public void show(Object c, String tag, String title, String body, String opens) {
+            public void show(Object c, String tag, String title, String body, String opens, boolean silent) {
                 activeNotices.add(title);
-                super.show(c, tag, title, body, opens);
+                super.show(c, tag, title, body, opens, silent);
             }
 
             @Override
@@ -604,6 +606,14 @@ public final class NoticesQueueTest {
     }
 
     public static void main(String[] args) throws Exception {
+        FakeOps ops = new FakeOps();
+        NoticesQueue q = new NoticesQueue(ops, false, null);
+        q.enqueueShow("ctx", "Msg", "chat", "First", "B", "");
+        q.enqueueShow("ctx", "Msg", "chat", "Second", "B", "", true);
+        q.enqueueExternalShow("ctx", "Msg", "chat", "Third", "B", "", null);
+        q.drainInline();
+        check("silent follows each queued show", ops.silentFlags.equals(java.util.Arrays.asList(false, true, false)),
+                ops.silentFlags.toString());
         fifoOrderingWithInFlightShowCase();
         externalShowTimeoutAndOnDoneCase();
         channelCacheCase();

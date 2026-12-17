@@ -6,7 +6,7 @@ import "signals"
 
 ///|
 /// A notification the app had shown: its channel, its tag (shown again by it: the same one, replaced), its title and
-/// words, what it opens when tapped.
+/// words, what it opens when tapped and whether the app requested silence.
 
 #derive(Eq)
 pub struct Notice {
@@ -15,12 +15,14 @@ pub struct Notice {
   pub title : String
   pub body : String
   pub opens : String
+  pub silent : Bool
 }
 
 ///|
 /// Shows a notification (@hostapi.notice_show): one of the same tag is replaced.
-pub fn notice_show(channel~ : String, tag~ : String, title~ : String, body~ : String, opens~ : String) -> Unit {
-  hostapi::notice_show(channel=channel, tag=tag, title=title, body=body, opens=opens)
+/// Set `silent` to request no sound for this notification only (low priority on Linux).
+pub fn notice_show(channel~ : String, tag~ : String, title~ : String, body~ : String, opens~ : String, silent~ : Bool = false) -> Unit {
+  hostapi::notice_show(channel=channel, tag=tag, title=title, body=body, opens=opens, silent~)
 }
 
 ///|

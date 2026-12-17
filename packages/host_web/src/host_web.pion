@@ -454,6 +454,7 @@ extern "C" fn mb_web_nt_show(
   title : Ptr, title_len : Int64,
   body : Ptr, body_len : Int64,
   opens : Ptr, opens_len : Int64,
+  silent : Int,
 ) -> Unit = "mb_web_nt_show"
 extern "C" fn mb_web_nt_cancel(tag : Ptr, tag_len : Int64) -> Unit = "mb_web_nt_cancel"
 extern "C" fn mb_web_nt_state(what : Int) -> Int = "mb_web_nt_state"
@@ -926,13 +927,14 @@ pub fn web_host() -> hostapi::Host {
   h.dv_ime_inset = fn() -> Double { mb_web_ime_inset() }
   h.dv_ime_action = fn(k : Int) -> Unit { mb_web_ime_action(k) }
   h.dv_haptic = fn(k : Int) -> Unit { mb_web_haptic(k) }
-  h.nt_show = fn(ch : String, tag : String, title : String, body : String, opens : String) -> Unit {
+  h.nt_show = fn(ch : String, tag : String, title : String, body : String, opens : String, silent : Bool) -> Unit {
     mb_web_nt_show(
       str_data_ptr(ch), ch.length().to_int64(),
       str_data_ptr(tag), tag.length().to_int64(),
       str_data_ptr(title), title.length().to_int64(),
       str_data_ptr(body), body.length().to_int64(),
       str_data_ptr(opens), opens.length().to_int64(),
+      if silent { 1 } else { 0 },
     )
   }
   h.nt_cancel = fn(tag : String) -> Unit { mb_web_nt_cancel(str_data_ptr(tag), tag.length().to_int64()) }

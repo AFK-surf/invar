@@ -20,8 +20,9 @@
 ///|
 /// Shows a notification in the app's `channel` (its name as the system's settings list it), replacing any with the
 /// same `tag`; tapped, `notice_opened` gives `opens` back once.
-pub fn notice_show(channel~ : String, tag~ : String, title~ : String, body~ : String, opens~ : String) -> Unit {
-  nt_show(channel, tag, title, body, opens)
+/// Set `silent` to request no sound. Linux requests low priority, subject to desktop policy.
+pub fn notice_show(channel~ : String, tag~ : String, title~ : String, body~ : String, opens~ : String, silent~ : Bool = false) -> Unit {
+  nt_show(channel, tag, title, body, opens, silent)
 }
 
 ///|
