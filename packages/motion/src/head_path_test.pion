@@ -93,3 +93,75 @@ test "head path: none for a way put there at once, at rest, or of another spec" 
     abort("a Moved spec")
   }
 }
+
+///|
+test "head path: NodeWay::head_path matches NodeWay::value_at to the bit and returns none at rest, after put, or for Moved" {
+  let nw = NodeWay::new(0.0)
+  if nw.head_path() is Some(_) {
+    abort("new NodeWay at rest must return None")
+  }
+  let holder : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = view::Tree::new(fn(root : view::View) {
+    root.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(200.0))) |> ignore
+    holder.v = Some(root)
+  })
+  t.frame(200.0, 200.0, now=1000.0) |> ignore
+  let v = match holder.v {
+    Some(v) => v
+    Option::None => abort("missing root view")
+  }
+
+  // Spring with initial velocity
+  nw.go(v, 1.0, spring(ratio=0.82, stiffness=700.0), velocity=2.5)
+  let p1 = match nw.head_path() {
+    Some(p) => p
+    Option::None => abort("active spring NodeWay must return Some(HeadPath)")
+  }
+  let mut ts = nw.starts_at() - 16.0
+  while ts <= nw.ends_at() + 24.0 {
+    let want = nw.value_at(ts)
+    let got = ui::head_path_at(p1, ts)
+    if want.to_bits() != got.to_bits() {
+      abort("NodeWay spring at \{ts}: value_at=\{want}, head_path_at=\{got}")
+    }
+    ts = ts + 1000.0 / 120.0
+  }
+
+  // Mid-flight tween interruption
+  t.frame(200.0, 200.0, now=1064.0) |> ignore
+  nw.go_ms(v, 0.0, 240.0, ease=.InOut)
+  let p2 = match nw.head_path() {
+    Some(p) => p
+    Option::None => abort("active tween NodeWay must return Some(HeadPath)")
+  }
+  let mut ts2 = nw.starts_at() - 16.0
+  while ts2 <= nw.ends_at() + 24.0 {
+    let want = nw.value_at(ts2)
+    let got = ui::head_path_at(p2, ts2)
+    if want.to_bits() != got.to_bits() {
+      abort("NodeWay tween at \{ts2}: value_at=\{want}, head_path_at=\{got}")
+    }
+    ts2 = ts2 + 1000.0 / 60.0
+  }
+
+  // stop() cancels the pending end moment without changing the way's path
+  nw.stop()
+  let p3 = match nw.head_path() {
+    Some(p) => p
+    Option::None => abort("stopped NodeWay still retains its way path")
+  }
+  debug_assert(ui::head_path_at(p3, 1120.0).to_bits() == nw.value_at(1120.0).to_bits(), "stop() keeps exact path")
+
+  // put() returns to rest -> None
+  nw.put(0.5)
+  if nw.head_path() is Some(_) {
+    abort("NodeWay after put() must return None")
+  }
+
+  // Moved spec -> None
+  nw.go(v, 1.0, moved(points=300.0))
+  if nw.head_path() is Some(_) {
+    abort("NodeWay with Moved spec must return None")
+  }
+  t.dispose()
+}
