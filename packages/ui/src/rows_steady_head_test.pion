@@ -46,7 +46,8 @@ fn rows_head_change(before : Double, after : Double, offset : Double, row : Int,
   // Identify the tracked row by its position before the change. A false alarm
   // on its stationary predecessor must not satisfy the jump case.
   let target = signals::ref_new("")
-  rows_steady.seen.each(fn(key, samples) {
+  rows_steady.seen.each(fn(key, rec) {
+    let samples = rec.at
     if samples.length() == 4 && samples[3].2 == was {
       target.v = key
     }
