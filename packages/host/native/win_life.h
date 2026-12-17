@@ -238,6 +238,7 @@ const wchar_t *mb_win_program_tag(void) {
 static WCHAR data_said_dir[MB_DATA_ROOT_MOST + 1];
 static int data_said_why = MB_DATA_ROOT_NOT_SAID;
 static int data_said_inside;
+static int data_dir_only;
 static INIT_ONCE data_said_once = INIT_ONCE_STATIC_INIT;
 
 // the folder `dir` made, with any of its parents not there (CreateDirectoryW's alone): 1 where it is a folder now
@@ -262,6 +263,10 @@ static BOOL CALLBACK data_said_find(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) 
   (void)once;
   (void)arg;
   (void)ctx_out;
+  const WCHAR *only = app_env(L"INVAR_DATA_DIR_ONLY");
+  char flag[5];  // "true" is the longest accepted value, plus its terminator.
+  data_dir_only = only && WideCharToMultiByte(CP_UTF8, 0, only, -1, flag, sizeof flag, NULL, NULL) &&
+                  mb_data_dir_only_flag(flag);
   const WCHAR *said = app_env(L"INVAR_DATA_DIR");
   if (!said || !*said) return TRUE;
   WCHAR x[MAX_PATH * 2];
@@ -302,13 +307,17 @@ static const WCHAR *data_said(void) {
   return data_said_dir;
 }
 const wchar_t *mb_win_data_said(void) { return data_said(); }
+int mb_win_data_dir_only(void) {
+  data_said();
+  return data_dir_only;
+}
 
 // The folder the app's data is kept in ("" none): INVAR_DATA_DIR's, else %LOCALAPPDATA% asked of the shell
 // (SHGetKnownFolderPath) and <the app's id>, or invar-<this program's tag> for a program that is no app, as the host's
 // folders were made before it could be said. Two of them are not found here without INVAR_DATA_DIR, and stay as they
 // were: win_render.cpp's shaders (%LOCALAPPDATA% read of the environment, which keeps shell32 off the renderer's warm
 // start: measured, see there) and win_views.cpp's pages' WebView2 data (the temporary folder). Leave them so: without
-// INVAR_DATA_DIR nothing is where it was not before.
+// INVAR_DATA_DIR_ONLY the defaults stay unchanged. In strict mode an empty explicit path leaves the root empty.
 static WCHAR data_root_dir[MAX_PATH * 2];
 static INIT_ONCE data_root_once = INIT_ONCE_STATIC_INIT;
 static BOOL CALLBACK data_root_find(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) {
@@ -316,7 +325,7 @@ static BOOL CALLBACK data_root_find(PINIT_ONCE once, PVOID arg, PVOID *ctx_out) 
   (void)arg;
   (void)ctx_out;
   const WCHAR *said = data_said();
-  if (*said) {
+  if (!mb_data_root_use_default(said, data_dir_only)) {
     wcscpy(data_root_dir, said);
     return TRUE;
   }
@@ -339,18 +348,24 @@ const wchar_t *mb_win_data_root(void) { return data_root(); }
 // nothing to say), a sentence for each: never its path, which has the person's name in it.
 static const char *data_said_note(void) {
   data_said();
+#define DATA_REJECTED(reason) \
+  (data_dir_only ? "data: INVAR_DATA_DIR not used (" reason "): default folder disabled by INVAR_DATA_DIR_ONLY" \
+                 : "data: INVAR_DATA_DIR not used (" reason "): the default folder instead")
   switch (data_said_why) {
+    case MB_DATA_ROOT_NOT_SAID:
+      return data_dir_only ? DATA_REJECTED("not set") : NULL;
     case MB_DATA_ROOT_NOT_EXPANDED:
-      return "data: INVAR_DATA_DIR not used (a %NAME% in it the environment has none of): the default folder instead";
+      return DATA_REJECTED("a %NAME% in it the environment has none of");
     case MB_DATA_ROOT_NOT_ABSOLUTE:
-      return "data: INVAR_DATA_DIR not used (not an absolute path): the default folder instead";
+      return DATA_REJECTED("not an absolute path");
     case MB_DATA_ROOT_NOT_PLAIN:
-      return "data: INVAR_DATA_DIR not used (a . or .. or a name ending in a dot or a space in it, a separator twice, "
-             "a colon past the drive's, or a \\\\.\\ or \\\\?\\ path): the default folder instead";
+      return DATA_REJECTED("a . or .. or a name ending in a dot or a space in it, a separator twice, "
+             "a colon past the drive's, or a \\\\.\\ or \\\\?\\ path");
     case MB_DATA_ROOT_TOO_LONG:
-      return "data: INVAR_DATA_DIR not used (longer than 160 characters): the default folder instead";
+      return DATA_REJECTED("longer than 160 characters");
     case MB_DATA_ROOT_NOT_MADE:
-      return "data: INVAR_DATA_DIR not used (its folder could not be made): the default folder instead";
+      return DATA_REJECTED("its folder could not be made");
+#undef DATA_REJECTED
     default:
       return data_said_inside
                  ? "data: INVAR_DATA_DIR is in the program's own folder or the one it is installed in: uninstalling "

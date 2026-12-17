@@ -359,6 +359,7 @@ const wchar_t *mb_win_env(const wchar_t *name);
 // the program says none that can be used: asks nothing of the shell), and this program's tag (its path's: "" none)
 const wchar_t *mb_win_data_root(void);
 const wchar_t *mb_win_data_said(void);
+int mb_win_data_dir_only(void);
 const wchar_t *mb_win_program_tag(void);
 #define WM_MB_TAPPED (0x8000 + 4)  /* WM_APP + 4 */
 // win_app.c: take responsibility for fronting a window during WM_MB_TAPPED.
