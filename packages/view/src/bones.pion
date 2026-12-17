@@ -22,6 +22,7 @@ pub fn View::bones(self : View, into color : Live[Int64]) -> View {
     }
     let was = n.interact.input.extra.bones
     n.set_bones(k)
+    if k != 0L { self.tree.note_list_flat_candidate(self.at) }
     if was == 0L {
       self.tree.bones_set += 1
     } else if k == 0L {

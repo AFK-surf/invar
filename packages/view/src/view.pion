@@ -8851,7 +8851,7 @@ pub fn View::ground_drawn(self : View, into d : Live[GroundShape], loc~ : String
 /// `refraction <= 0.05`). Place's: nothing of it made again.
 
 pub fn View::content_lens(self : View, into lens : Live[paint::ContentLens], loc~ : String = "") -> View {
-  self.bind(loc=loc, .ContentLens, lens, .Place, fn(tree, at, l) { tree.nodes[at].set_look_content_lens(l) })
+  self.bind(loc=loc, .ContentLens, lens, .Place, fn(tree, at, l) { tree.nodes[at].set_look_content_lens(tree, at, l) })
   self
 }
 
@@ -24064,7 +24064,7 @@ pub fn View::hosted(self : View, make? : (View) -> Unit) -> View {
   // Pion has no `#callsite(autofill(loc))`: pass this call's place explicitly so Tree::source_of /
   // Ctx::old_source_said report "in an old view made at ..." for hosted views.
   self.box(fn(v) {
-    tree.hosted_set(tree.nodes[v.at], true)
+    tree.hosted_set(v.at, true)
     tree.kids_seek_invalidate()
     tree.soft_min_applied(v.at)
     tree.inputs_own_said(v.at)

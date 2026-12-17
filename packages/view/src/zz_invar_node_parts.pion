@@ -4234,6 +4234,7 @@ fn Node::set_look_blur(self : Node, t : Tree, at : Int, v : Double) -> Unit {
   if !self.look.rare_shared() || v != default_look_rare.blur {
     self.preserve_content(t, at)
     self.look_mut().rare_mut().blur = v
+    if v > 0.0 { t.note_list_flat_candidate(at) }
   }
 }
 
@@ -4258,6 +4259,7 @@ fn Node::set_look_group_alpha(self : Node, t : Tree, at : Int, v : Double) -> Un
   if !physical_equal(self.look.extra_part, default_look_extra) || v != default_look_extra.group_alpha {
     self.preserve_content(t, at)
     self.look_mut().extra_mut().group_alpha = v
+    if v < 0.9999 { t.note_list_flat_candidate(at) }
   }
 }
 
@@ -4279,9 +4281,10 @@ fn Node::set_look_clips_past(self : Node, v : Double) -> Unit {
 }
 
 ///|
-fn Node::set_look_content_lens(self : Node, v : paint::ContentLens) -> Unit {
+fn Node::set_look_content_lens(self : Node, t : Tree, at : Int, v : paint::ContentLens) -> Unit {
   if !self.look.rare_shared() || v != default_look_rare.content_lens {
     self.look_mut().rare_mut().content_lens = v
+    if v.blur > 0.05 || v.refraction > 0.05 { t.note_list_flat_candidate(at) }
   }
 }
 
@@ -4443,6 +4446,7 @@ fn Node::set_look_glass(self : Node, t : Tree, at : Int, v : Option[paint::Glass
   if !physical_equal(self.look.extra_part, default_look_extra) || v is Some(_) {
     self.preserve_content(t, at)
     self.look_mut().extra_mut().glass = v
+    if v is Some(_) { t.note_list_flat_candidate(at) }
   }
 }
 

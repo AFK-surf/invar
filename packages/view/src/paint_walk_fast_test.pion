@@ -31,7 +31,7 @@ test "paint walk: shared defaults and independent flag sources" {
   let transform = PAINT_TURN | PAINT_STRETCH | PAINT_GROUP_ALPHA
   walk_check(flags() == transform, "transform only")
   n.set_look_cut_soft(true)
-  n.set_look_content_lens(paint::ContentLens::{ blur: 0.1, refraction: 0.0, bezel: 0.0, alpha: 1.0 })
+  n.set_look_content_lens(t, id.at, paint::ContentLens::{ blur: 0.1, refraction: 0.0, bezel: 0.0, alpha: 1.0 })
   let rare = transform | PAINT_LENS | PAINT_FADES_OR_SOFT
   walk_check(flags() == rare, "rare")
   n.set_over_all(true)

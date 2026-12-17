@@ -755,10 +755,99 @@ fn Tree::list_flags_at(self : Tree, cur : Int, n : Node, cuts : Bool, flags : In
 }
 
 ///|
+/// A dead or reset slot is replaced by the tail. Revisit i in that case.
+fn Tree::list_candidate_flags(self : Tree, i : Int, at : Int) -> Int {
+  if at >= 0 && at < self.nodes.length() {
+    let n = self.nodes[at]
+    if n.is_live() {
+      let bits = self.list_flags_at(at, n, false, 0)
+      if bits != 0 { return bits }
+    }
+  }
+  let aux = self.perf
+  if at >= 0 && at < aux.list_flat_in.length() { aux.list_flat_in[at] = false }
+  let last = collections::opt_unwrap(aux.list_flat_nodes.pop())
+  if i < aux.list_flat_nodes.length() { aux.list_flat_nodes[i] = last }
+  0
+}
+
+///|
 /// Visible list contents requiring screen coordinates. Bit 1 marks backdrop
 /// sampling, bit 2 marks hosted content, bones or deferred effects.
 pub fn Tree::subtree_list_flat_flags(self : Tree, id : NodeId) -> Int {
   guard self.alive_id(id) else { return 0 }
+  let root = self.nodes[id.at]
+  if root.out() || root.draw_flag(node_spare_hidden) { return 0 }
+  let candidates = self.perf.list_flat_nodes
+  let cuts = clip_outs_kept()
+  if candidates.is_empty() && cuts.is_empty() { return 0 }
+
+  // The paint order elides slots and can reparent flights. Follow its holders
+  // when indexed, and logical parents while the order is being rebuilt.
+  let start = if !self.order_due && id.at < self.order_of.length() && self.in_order(id.at) {
+    self.order_of[id.at]
+  } else { -1 }
+  let end = if start >= 0 { self.order_end[start] } else { -1 }
+  // Bound both candidate visits and ancestor steps, even on a deep chain.
+  let mut budget = if start >= 0 { end - start } else { 32 }
+  let cut_slots = if cuts.is_empty() { 0 } else { cuts.slot_len() }
+  if candidates.length() + cut_slots > budget {
+    // A burst of effects may have ended. Recheck one slot per dense query
+    // so stale entries cannot permanently force the full walk.
+    let aux = self.perf
+    if !candidates.is_empty() {
+      let i = if aux.list_flat_sweep < candidates.length() { aux.list_flat_sweep } else { 0 }
+      aux.list_flat_sweep = if self.list_candidate_flags(i, candidates[i]) == 0 { i } else { i + 1 }
+    }
+    return self.scan_list_flat_flags(id)
+  }
+  let mut flags = 0
+  let mut i = 0
+  let mut j = 0
+  while i < candidates.length() || ((flags & 2) == 0 && j < cut_slots) {
+    if budget <= 0 { return self.scan_list_flat_flags(id) }
+    budget -= 1
+    let (cur, nf) = if i < candidates.length() {
+      let at = candidates[i]
+      let bits = self.list_candidate_flags(i, at)
+      if bits == 0 { continue }
+      i += 1
+      (at, bits)
+    } else {
+      let slot = j
+      j += 1
+      if !cuts.slot_live(slot) { continue }
+      let cid = cuts.slot_key(slot)
+      let (_, _, w, h, _) = cuts.slot_val(slot)
+      if !(w > 0.0 && h > 0.0) || !self.alive_id(cid) || !self.paint_map_has(cid.at, paint_map_clip_out) { continue }
+      (cid.at, 2)
+    }
+    if (flags | nf) == flags { continue }
+    let mut pos = cur
+    if start >= 0 {
+      if cur >= self.order_of.length() || !self.in_order(cur) { continue }
+      pos = self.order_of[cur]
+      if pos < start || pos >= end { continue }
+    }
+    while pos >= 0 {
+      let at = if start >= 0 { self.order[pos] } else { pos }
+      if at == id.at {
+        flags = flags | nf
+        if flags == 3 { return flags }
+        break
+      }
+      if budget <= 0 { return self.scan_list_flat_flags(id) }
+      budget -= 1
+      let n = self.nodes[at]
+      if !n.is_live() || n.out() || n.draw_flag(node_spare_hidden) { break }
+      pos = if start >= 0 { self.order_holder[pos] } else { n.parent() }
+    }
+  }
+  flags
+}
+
+///|
+fn Tree::scan_list_flat_flags(self : Tree, id : NodeId) -> Int {
   let at = id.at
   let nodes = self.nodes
   let cuts = !clip_outs_kept().is_empty()

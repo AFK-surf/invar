@@ -1,0 +1,150 @@
+import "paint"
+import "signals"
+
+fn flat_tree(outside : Int) -> (Tree, View) {
+  let lists : Array[View] = []
+  let t = Tree::new(fn(root) {
+    lists.push(root.box(fn(list) {
+      for i in 0..<500 { list.box(fn(_) { () }) }
+    }))
+    for i in 0..<outside {
+      root.box(fn(v) {
+        v.glass(paint::Glass::frosted(blur=4.0, tint=0xFFFFFF40L, solid=0xEEEEEEFFL))
+      })
+    }
+  })
+  t.at(0.0)
+  t.laid_out(400.0)
+  (t, lists[0])
+}
+
+test "list flat sparse benchmark 500 rows and eight external glass nodes" {
+  let (t, list) = flat_tree(8)
+  let id = list.id()
+  let mut sum = 0
+  for i in 0..<1000 { sum += t.subtree_list_flat_flags(id) }
+  if sum != 0 || t.order_due { panic("expected plain ordered list") }
+  t.dispose()
+}
+
+// Full logical walk for fixtures without flights or deferred sections. Keep
+// the predicates independent of both the candidate set and list_flags_at.
+fn flat_reference(t : Tree, at : Int) -> Int {
+  let n = t.nodes[at]
+  if !n.is_live() || n.out() || n.draw_flag(node_spare_hidden) { return 0 }
+  let extra = n.look.extra_part
+  let lens = extra.rare.content_lens
+  let mut result = 0
+  if extra.glass is Some(_) || lens.blur > 0.05 || lens.refraction > 0.05 { result = 1 }
+  if extra.rare.blur > 0.0 || extra.group_alpha < 0.9999 || n.hosted() || n.interact.input.extra.bones != 0L {
+    result = result | 2
+  }
+  if t.clip_out_of(t.handle(at).id()) is Some((_, _, w, h, _)) && w > 0.0 && h > 0.0 {
+    result = result | 2
+  }
+  for i in 0..<t.kid_count(at) {
+    result = result | flat_reference(t, t.kid_at(at, i))
+  }
+  result
+}
+
+fn flat_check(list : View, expected : Int, label : String) -> Unit {
+  let t = list.tree
+  let actual = t.subtree_list_flat_flags(list.id())
+  let reference = flat_reference(t, list.at)
+  if reference != expected || actual != reference {
+    panic("\{label}: sparse \{actual}, walk \{reference}, expected \{expected}")
+  }
+}
+
+test "list flat sparse matches full walk across writes, visibility and slot reuse" {
+  let (t, list) = flat_tree(10)
+  let root = t.handle(0)
+  let cut = (0.0, 0.0, 10.0, 10.0, 0.0)
+  t.handle(t.kid_at(root.at, 1)).blur(2.0).group_alpha(0.5).bones(1L).clip_out(Some(cut))
+  t.hosted_set(t.kid_at(root.at, 2), true)
+  flat_check(list, 0, "outside")
+  let row = t.handle(t.kid_at(list.at, 200))
+  let v = row.box(fn(_) { () })
+  t.frame(400.0, 800.0, now=1.0)
+  let glass = paint::Glass::frosted(blur=4.0, tint=0xFFFFFF40L, solid=0xEEEEEEFFL)
+  let pane = signals::signal(Some(glass))
+  v.glass(pane)
+  flat_check(list, 1, "glass")
+  v.blur(3.0)
+  flat_check(list, 3, "both")
+  if t.perf.list_flat_nodes.length() != 11 { panic("duplicate candidate") }
+  t.out_set(t.nodes[row.at], true)
+  flat_check(list, 0, "ancestor out")
+  t.out_set(t.nodes[row.at], false)
+  row.set_spare_hidden(true)
+  flat_check(list, 0, "hidden ancestor")
+  row.set_spare_hidden(false)
+  t.order_marked()
+  flat_check(list, 3, "pending order")
+  if !t.order_due { panic("query rebuilt order") }
+  t.frame(400.0, 800.0, now=2.0)
+  flat_check(list, 3, "restored")
+  t.out_set(t.nodes[list.at], true)
+  flat_check(list, 0, "list out")
+  t.out_set(t.nodes[list.at], false)
+  list.set_spare_hidden(true)
+  flat_check(list, 0, "list hidden")
+  list.set_spare_hidden(false)
+  t.frame(400.0, 800.0, now=3.0)
+  pane.set(None)
+  t.frame(400.0, 800.0, now=4.0)
+  flat_check(list, 2, "blur")
+  v.blur(0.0)
+  flat_check(list, 0, "clear")
+  if t.perf.list_flat_nodes.length() != 10 { panic("stale candidate") }
+  let lens = paint::ContentLens::{ blur: 0.05, refraction: 0.05, bezel: 0.0, alpha: 1.0 }
+  v.content_lens(paint::ContentLens::{ ..lens, blur: 0.06 })
+  flat_check(list, 1, "lens blur")
+  v.content_lens(lens)
+  flat_check(list, 0, "threshold")
+  v.content_lens(paint::ContentLens::{ ..lens, refraction: 0.06 })
+  flat_check(list, 1, "lens refraction")
+  v.content_lens(default_look_rare.content_lens)
+  flat_check(list, 0, "no lens")
+  v.group_alpha(0.7)
+  flat_check(list, 2, "alpha")
+  v.group_alpha(1.0)
+  flat_check(list, 0, "opaque")
+  t.hosted_set(v.at, true)
+  flat_check(list, 2, "hosted")
+  t.hosted_set(v.at, false)
+  flat_check(list, 0, "unhost")
+  v.bones(1L)
+  flat_check(list, 2, "bones")
+  v.bones(0L)
+  flat_check(list, 0, "no bones")
+  v.clip_out(Some(cut))
+  flat_check(list, 2, "clip")
+  v.clip_out(Some((0.0, 0.0, 0.0, 2.0, 0.0)))
+  flat_check(list, 0, "empty clip")
+  v.clip_out(Option::None)
+  flat_check(list, 0, "no clip")
+  v.blur(2.0)
+  row.drop(v)
+  let fresh = row.box(fn(_) { () })
+  if fresh.at != v.at || fresh.gen == v.gen { panic("expected slot reuse") }
+  flat_check(list, 0, "recycled plain slot")
+  fresh.glass(glass)
+  flat_check(list, 1, "recycled glass")
+  flat_check(row, 1, "small subtree")
+  row.drop(fresh)
+  flat_check(list, 0, "dead slot")
+  t.dispose()
+}
+
+test "list flat sparse recovers after dense effects clear" {
+  let (t, list) = flat_tree(0)
+  let row = t.handle(t.kid_at(list.at, 0))
+  for i in 0..<40 { t.handle(t.kid_at(list.at, i)).blur(1.0) }
+  flat_check(row, 2, "dense")
+  for i in 0..<40 { t.handle(t.kid_at(list.at, i)).blur(0.0) }
+  for i in 0..<42 { flat_check(row, 0, "dense cleanup") }
+  if !t.perf.list_flat_nodes.is_empty() { panic("dense fallback retained stale entries") }
+  t.dispose()
+}
