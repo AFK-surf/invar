@@ -259,3 +259,36 @@ test "desktop_controls_secondary_live_tint_shadow" {
   }
   t.dispose()
 }
+
+test "desktop_controls_dialog_tint_follows_live_appearance" {
+  let light = 0xFBFBFDF0L
+  let dark = 0x1E1E22EEL
+  for pair in [(Some(light), Some(dark)), (None, None), (None, Some(dark)), (Some(light), None)] {
+    let (tl, td) = pair
+    let t = lg_case(fn(p) {
+      liquid_dialog_shell_node(p, tint_light?=tl, tint_dark?=td, fn(shell) {
+        shell.width(view::Live::Is(Some(180.0))).height(view::Live::Is(Some(90.0))) |> ignore
+      }) |> ignore
+    })
+    for d in [false, true, false] {
+      set_dark(Some(d))
+      t.run_shown(springs_out)
+      let fallback = liquid_dialog_glass(dark=d).tint
+      let expected = if d { td.unwrap_or(fallback) } else { tl.unwrap_or(fallback) }
+      let mut seen = false
+      for node in t.drawn() {
+        match node.glass {
+          Some(g) => {
+            debug_assert(g.tint == expected, "dialog tint must follow the active appearance")
+            seen = true
+          }
+          None => ()
+        }
+      }
+      debug_assert(seen, "dialog glass must be drawn")
+      assert_apple_ui(t, label="dialog tint")
+    }
+    t.dispose()
+  }
+  set_dark(None)
+}
