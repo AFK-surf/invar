@@ -30,7 +30,7 @@
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include <wtsapi32.h>
-#include "mini_json.h"  // the menu the app gives (menu_setup)
+#include "win_tray_menu.h"
 #include "invar_env.h"
 #include "hotkey_parse.h"
 #include "single_instance_env.h"
@@ -1394,7 +1394,7 @@ static struct {
   WCHAR *title;
   char role[16];
   char *action;
-  int separator;
+  UINT menu_flags;
 } tray_items[TRAY_MOST];
 static int tray_n;
 static int tray_left_event;
@@ -1796,8 +1796,7 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
       const jv *it = &items->at[k];
       if (it->kind != 'o') continue;
       memset(&tray_items[tray_n], 0, sizeof tray_items[0]);
-      const jv *sep = jget(it, "separator");
-      tray_items[tray_n].separator = sep && sep->kind == 't';
+      tray_items[tray_n].menu_flags = mb_win_tray_menu_flags(it);
       tray_items[tray_n].title = tray_words(jtext(it, "title"));
       lstrcpynA(tray_items[tray_n].role, jtext(it, "role"), sizeof tray_items[0].role);
       tray_items[tray_n].action = _strdup(jtext(it, "action"));
@@ -1894,8 +1893,8 @@ static void tray_said(WPARAM wp, LPARAM lp) {
       if (tray_n == 0 || tray_menu_tracking) return;
       HMENU m = CreatePopupMenu();
       for (int i = 0; i < tray_n; i++) {
-        if (tray_items[i].separator) AppendMenuW(m, MF_SEPARATOR, 0, NULL);
-        else AppendMenuW(m, MF_STRING, (UINT_PTR)(i + 1), tray_items[i].title ? tray_items[i].title : L"");
+        if (tray_items[i].menu_flags == MF_SEPARATOR) AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+        else AppendMenuW(m, tray_items[i].menu_flags, (UINT_PTR)(i + 1), tray_items[i].title ? tray_items[i].title : L"");
       }
       // (the window in front first, or the menu stays when clicked away from: TrackPopupMenu's own remarks; the icon's
       // hover tip held off while it is up, or it covers the menu's items)

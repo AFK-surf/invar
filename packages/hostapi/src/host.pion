@@ -1489,7 +1489,8 @@ pub fn set_badge(n : Int) -> Unit {
 /// shows `items` itself on a right click either way; on Windows, optional `"visible": false` explicitly hides/removes
 /// the notification-area icon without auto-readding it on Explorer restart, and optional `"close_without_tray": "quit"`
 /// lets closing the primary window quit cleanly when no tray icon is shown instead of minimizing to the taskbar). Given
-/// again as what it shows changes. Nothing where the system has no menu bar nor such an icon.
+/// again as what it shows changes. An app action may include `"checked": true` to show a checkmark or
+/// `"checked": false` for an unchecked item. Omitting the field keeps a plain item. Nothing where the system has no menu bar nor such an icon.
 pub fn menu_setup(json : String) -> Unit {
   (current.v.menu_setup)(json)
 }

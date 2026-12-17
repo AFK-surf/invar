@@ -8230,6 +8230,42 @@ static void test_mac_stream_kept_windows(void) {
   if (before == failed) printf("mac_tray_panel: display stream keeps the app's own windows but excluded and owner ok\n");
 }
 
+static void setup_checked_menu(BOOL flip) {
+  NSString *items = [NSString stringWithFormat:
+      @"[{\"title\":\"One\",\"action\":\"one\",\"checked\":%@},"
+       "{\"title\":\"Two\",\"action\":\"two\",\"checked\":%@},"
+       "{\"title\":\"Three\",\"action\":\"three\"}]",
+      flip ? @"false" : @"true", flip ? @"true" : @"false"];
+  NSString *json = [NSString stringWithFormat:
+      @"[{\"title\":\"App\",\"items\":[]},{\"title\":\"View\",\"items\":%@},"
+       "{\"role\":\"tray\",\"macos\":true,\"items\":%@}]", items, items];
+  mb_host_menu_setup(mb_string_from_ns(json));
+}
+
+static void test_checked_menu(void) {
+  setup_checked_menu(NO);
+  NSMenu *bar = NSApp.mainMenu;
+  NSMenu *view = [bar itemWithTitle:@"View"].submenu;
+  NSMenu *tray = tray_item.menu;
+  CHECK(view && tray);
+  NSArray *viewItems = view.itemArray;
+  NSArray *trayItems = tray.itemArray;
+  for (NSArray<NSMenuItem *> *items in @[viewItems, trayItems]) {
+    CHECK(items[0].state == NSControlStateValueOn);
+    CHECK(items[1].state == NSControlStateValueOff);
+    CHECK(items[2].state == NSControlStateValueOff);
+  }
+  setup_checked_menu(YES);
+  CHECK(NSApp.mainMenu == bar && [NSApp.mainMenu itemWithTitle:@"View"].submenu == view);
+  CHECK(tray_item.menu == tray);
+  for (NSUInteger i = 0; i < 3; i++) {
+    CHECK([view itemAtIndex:i] == viewItems[i] && [tray itemAtIndex:i] == trayItems[i]);
+    NSControlStateValue expected = i == 1 ? NSControlStateValueOn : NSControlStateValueOff;
+    CHECK([view itemAtIndex:i].state == expected && [tray itemAtIndex:i].state == expected);
+  }
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -8238,6 +8274,11 @@ int main(int argc, char **argv) {
   }
   install_crash_handlers();
   @autoreleasepool {
+    if (argc == 2 && !strcmp(argv[1], "--checked-menu-only")) {
+      [NSApplication sharedApplication];
+      test_checked_menu();
+      return failed;
+    }
     test_clip_files();
     if (argc == 2 && !strcmp(argv[1], "--clipboard-files-only")) return failed;
     crash_stage = 1;
@@ -8382,6 +8423,8 @@ int main(int argc, char **argv) {
     // Removing tray cleans up tray_item and resets tray_left_event.
     mb_host_menu_setup(mb_string_from_ns(@"[]"));
     CHECK(tray_item == nil && tray_left_event == NO);
+
+    test_checked_menu();
 
     // 2. G1b: window_open_id with panel=true, visible=false, explicit top-left x/y/w/h.
     crash_stage = 3;

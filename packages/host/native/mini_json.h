@@ -191,6 +191,14 @@ static const char *jtext(const jv *o, const char *key) {
   return v && v->kind == 's' ? v->s : "";
 }
 
+// An object's boolean field, or the caller's default when absent or of another type.
+static inline int jbool(const jv *o, const char *key, int fallback) {
+  const jv *v = jget(o, key);
+  if (v && v->kind == 't') return 1;
+  if (v && v->kind == 'f') return 0;
+  return fallback;
+}
+
 // an object's number field, or `none`
 static double jnum(const jv *o, const char *key, double none) {
   const jv *v = jget(o, key);
