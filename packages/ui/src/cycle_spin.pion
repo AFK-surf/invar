@@ -363,7 +363,7 @@ fn spin_self_ok(a : FixedArray[Float], qs : Array[Int]) -> Bool {
       if !(tid >= 1.0f && tid < hostapi::stream_tex_base.to_float()) {
         return false
       }
-    } else if !(kind == 0.0f || kind == 1.0f || kind == 2.0f || kind == 3.0f || kind == 10.0f || kind == 11.0f || kind == 16.0f) {
+    } else if !(kind == 0.0f || kind == 1.0f || kind == 2.0f || kind == 3.0f || kind == 10.0f || kind == 11.0f || kind == 16.0f || kind == 18.0f) {
       return false
     }
     if a[b + 32] != 0.0f || inst_inked_by_under(a, b) {
