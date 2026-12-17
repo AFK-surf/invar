@@ -2010,6 +2010,8 @@ jobs:
     if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_x86_64 == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_x86_64 == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    outputs:
+      cas_owed: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.conclusion == 'success' && steps.cas-save.outcome != 'success' }}
     permissions:
       contents: read
       actions: write # Prune older main caches
@@ -2055,7 +2057,7 @@ jobs:
       - name: Restore Linux apt .deb cache
         id: apt-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
+        with: &linux-apt-cache
           path: /tmp/apt-debs
           # v3 added lld so pionc2 (#336) auto-selects ld.lld on native Linux ELF hosts; v4 adds ccache (v4, not v3-...-ccache:
           # that key was once saved holding two versions of some packages).
@@ -2087,7 +2089,7 @@ jobs:
 
       - name: Download prebuilt pion toolchain (optional)
         if: env.PION_RELEASE_URL != ''
-        run: |
+        run: &linux-pion-release |
           if [ -z "$PION_RELEASE_SHA256" ]; then
             echo "PION_RELEASE_SHA256_LINUX must be set when PION_RELEASE_URL_LINUX is configured" >&2
             exit 1
@@ -2102,7 +2104,7 @@ jobs:
         if: env.PION_RELEASE_URL == ''
         id: pion-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
+        with: &linux-pion-cache
           path: |
             .pion/out/pionc2
             .pion/out/qbe
@@ -2218,12 +2220,12 @@ jobs:
 
       - name: Configure pion toolchain env
         id: pion-env
-        env:
+        env: &linux-pion-key-inputs
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.m', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion') }}
           # Native files only another platform compiles are left out: they never reach a Linux cstub.
           CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', '!packages/host/native/apple.h', '!packages/host/native/apple_*', '!packages/host/native/ios_*', '!packages/host/native/mac_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**') }}
           MESA_SHADER_HASH: ${{ hashFiles('packages/host/native/gles_render.h', 'packages/host/native/linux_render.c', 'packages/host/tests/gles_render_test.c') }}
-        run: |
+        run: &linux-pion-env |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
           else
@@ -2279,6 +2281,25 @@ jobs:
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
           bash scripts/ci-linux-mesa-env.sh
 
+      - name: Write the cache keys for linux-cas-seed (main)
+        if: github.ref == 'refs/heads/main'
+        env:
+          CAS_BASE: ${{ steps.pion-env.outputs.cas_base }}
+          CAS_PREFIX: ${{ steps.pion-env.outputs.cas_prefix }}
+          CSTUB_KEY: ${{ steps.pion-env.outputs.cstub_key }}
+        run: printf 'cas_base=%s\ncas_prefix=%s\ncstub_key=%s\n' "$CAS_BASE" "$CAS_PREFIX" "$CSTUB_KEY" > "$RUNNER_TEMP/linux-cache-keys.txt"
+
+      - name: Upload the cache keys for linux-cas-seed (main)
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-cache-keys
+          path: ${{ runner.temp }}/linux-cache-keys.txt
+          overwrite: true
+          retention-days: 1
+          if-no-files-found: error
+
       - name: Restore pion CAS cache
         id: cas-cache
         timeout-minutes: 1
@@ -2309,7 +2330,7 @@ jobs:
           key: ${{ steps.pion-env.outputs.cstub_key }}
           restore-keys: |
             ${{ steps.pion-env.outputs.cstub_prefix }}-
-          lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') }}
+          lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && !contains(steps.cas-cache.outputs.cache-matched-key, '-seed-') }}
 
       - name: Restore Mesa shader cache (llvmpipe film / shot)
         id: mesa-shader-cache
@@ -2658,7 +2679,7 @@ jobs:
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 135s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/cstub caches are already saved)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 135s best-effort budget inside 180s cap; linux-cas-seed will warm the cache separately)"
           fi
 
       - name: Save pion CAS cache
@@ -2743,6 +2764,199 @@ jobs:
           fi
           if [ "$ELAPSED" -ge 165 ]; then
             echo "::warning title=CI near 180s hard timeout::linux-x86_64 script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
+          fi
+
+  linux-cas-seed:
+    # A cold main run can exhaust its upload budget on every push. Warm the CAS
+    # separately so the test job can keep its 45s upload reserve.
+    needs: linux-x86_64
+    if: ${{ always() && github.ref == 'refs/heads/main' && (needs.linux-x86_64.outputs.cas_owed == 'true' || needs.linux-x86_64.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write # Prune older main caches
+    env:
+      PION_RELEASE_URL: ${{ vars.PION_RELEASE_URL_LINUX }}
+      PION_RELEASE_SHA256: ${{ vars.PION_RELEASE_SHA256_LINUX }}
+    steps:
+      - name: Record job start
+        id: job-meta
+        run: |
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          echo "os_fp=${ImageOS:-ubuntu}" >> "$GITHUB_OUTPUT"
+
+      - name: Download the cache keys linux-x86_64 computed
+        id: keys-dl
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-cache-keys
+          path: ${{ runner.temp }}/linux-cache-keys
+
+      - name: Read the cache keys
+        id: keys
+        run: |
+          F="$RUNNER_TEMP/linux-cache-keys/linux-cache-keys.txt"
+          if [ -s "$F" ] && grep -q '^cas_base=.' "$F"; then
+            cat "$F" >> "$GITHUB_OUTPUT"
+            echo "have=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "have=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=No CAS seed::linux-x86_64 left no cache keys (it stopped before computing them); nothing to seed"
+          fi
+
+      - name: Look for a full CAS of this tree
+        # A full entry for this exact tree (saved by linux-x86_64 or an earlier seed) leaves nothing to do.
+        id: full-lookup
+        if: steps.keys.outputs.have == 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.keys.outputs.cas_base }}-full
+          restore-keys: |
+            ${{ steps.keys.outputs.cas_base }}-full-
+          lookup-only: true
+
+      - name: Checkout invar
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Restore pion toolchain cache
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == '' && env.PION_RELEASE_URL == ''
+        id: pion-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with: *linux-pion-cache
+
+      - name: Fetch official prebuilt on toolchain cache miss
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == '' && env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        run: bash scripts/ci-fetch-pion-prebuilt.sh linux-x86_64
+
+      - name: Download configured prebuilt pion toolchain
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == '' && env.PION_RELEASE_URL != ''
+        run: *linux-pion-release
+
+      - name: Configure pion toolchain env
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        id: pion-env
+        env: *linux-pion-key-inputs
+        run: *linux-pion-env
+
+      - name: Check toolchain and runner match the producer
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        env:
+          EXPECTED: ${{ steps.keys.outputs.cas_base }}
+          ACTUAL: ${{ steps.pion-env.outputs.cas_base }}
+        run: test "$EXPECTED" = "$ACTUAL"
+
+      - name: Restore pion CAS cache
+        id: cas-cache
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.keys.outputs.cas_base }}-full
+          restore-keys: |
+            ${{ steps.keys.outputs.cas_base }}-full-
+            ${{ steps.keys.outputs.cas_base }}
+            ${{ steps.keys.outputs.cas_prefix }}-
+
+      - name: Discard incomplete pion CAS
+        id: cas-cleanup
+        if: steps.cas-cache.outcome != 'success' && steps.cas-cache.outcome != 'skipped'
+        run: |
+          rm -rf "${{ runner.temp }}/pion-cas"
+          echo "::notice::Pion CAS restore failed or timed out. Rebuilding from a clean cache."
+
+      - name: Restore pion cstub cache (the native C objects linux-x86_64 just compiled)
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ runner.temp }}/pion-cas/obj/cstub_*.o
+            ${{ runner.temp }}/pion-cas/obj/cstub_dep_*.deps
+          key: ${{ steps.keys.outputs.cstub_key }}
+
+      - name: Restore Linux apt .deb cache
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        id: apt-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with: *linux-apt-cache
+
+      - name: Build workspace test binaries until the 120s cutoff
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        id: seed
+        env:
+          APT_HIT: ${{ steps.apt-cache.outputs.cache-hit || 'false' }}
+        run: |
+          remaining=$(( JOB_START_EPOCH + 120 - $(date +%s) ))
+          kind=partial
+          if [ "$remaining" -gt 0 ]; then
+            if timeout -k 1s "${remaining}s" bash -ec '
+              bash scripts/ci-install-linux-deps.sh --cache-hit "$APT_HIT"
+              exec python3 scripts/invar test --no-run --jobs 4
+            '; then
+              kind=full
+            else
+              echo "::warning::Test build exited $?; saving available CAS objects"
+            fi
+          fi
+          python3 scripts/ci-prepare-partial-cas.py --prepare-seed
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+
+      - name: Trim pion CAS
+        id: trim-cas
+        if: steps.seed.outputs.ready == 'true'
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          PION_CAS_TRIM_DROP_SSA: "1"
+          PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
+          PION_CAS_TRIM_MAX_MB: 800
+        run: |
+          python3 scripts/ci-trim-cas.py
+          if [ "$(( $(date +%s) - JOB_START_EPOCH ))" -le 155 ]; then
+            echo "allow=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Too late to start a Linux CAS upload within the 180s cap"
+          fi
+
+      - name: Save pion CAS cache
+        id: cas-save
+        if: ${{ github.ref == 'refs/heads/main' && steps.trim-cas.outputs.ok == 'true' && steps.trim-cas.outputs.allow == 'true' }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.keys.outputs.cas_base }}-${{ steps.seed.outputs.kind }}-seed-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Prune older main caches (keep newest 2 per prefix)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cas-save.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 pion-cas-v6-linux-x86_64-
+
+      - name: Timing report
+        # (not when the job found nothing to do and checked nothing out)
+        if: ${{ always() && hashFiles('scripts/ci-timing-report.py') != '' }}
+        run: python3 scripts/ci-timing-report.py
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job linux-cas-seed duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::linux-cas-seed took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
           fi
 
   linux-native:
