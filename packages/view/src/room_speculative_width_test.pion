@@ -231,3 +231,43 @@ test "speculative room grows_now restores width without scheduling layout" {
   debug_assert(tree.room_depth == 0, "unbalanced room depth after sampling")
   tree.dispose()
 }
+
+test "nested room probes settle across a breakpoint with a transient layer" {
+  let layers : Array[View] = []
+  let widths : Array[Double] = []
+  let tree = Tree::new(fn(root) {
+    root.row(true)
+    // The overlap below gives the column 840pt after a 780pt intrinsic probe.
+    let col = root.box(fn(v) { v.grow(1.0).min_width(0.0) })
+    col.by_room(fn(v, room) {
+      v.switch_by(fn() { room.width() >= 800.0 }, fn(branch, wide) {
+        if !wide {
+          // The probe mounts a layer outside the room. Its slot can be reused
+          // by the wide branch before the deferred layout marks are applied.
+          let layer = root.box(fn(b) { b.height(8.0).width(4.0).modal(true) })
+          layers.push(layer)
+          branch.owns(fn() { root.drop(layer) })
+          branch.height(120.0)
+        } else {
+          branch.by_room(fn(card, inner) {
+            card.height(48.0).rects(fn() {
+              let w = inner.width()
+              widths.push(w)
+              [paint::rect(0.0, 0.0, w, 8.0, color=0xFF0000FFL)]
+            })
+          })
+        }
+      })
+    })
+    root.box(fn(v) { v.width(40.0).margin((-100.0, 0.0, 0.0, 0.0)) })
+  })
+  tree.frame(780.0, 300.0, now=0.0)
+  debug_assert(tree.work.again[3] <= 1 && !tree.due, "widths \{widths.length()}, waits \{tree.work.again[3]}, computes \{tree.work.computes}")
+  debug_assert(layers.length() > 0 && !layers[0].alive() && tree.modals.is_empty(), "probe layer gone")
+  debug_assert(widths.length() > 0 && widths[widths.length() - 1] == 840.0, "wide room painted at placement")
+  tree.frame(700.0, 300.0, now=16.0)
+  let live = layers[layers.length() - 1]
+  let (_, _, w, h) = live.rect()
+  debug_assert(live.alive() && w == 4.0 && h == 8.0 && !tree.modals.is_empty(), "live layer placed after resize")
+  tree.dispose()
+}

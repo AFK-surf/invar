@@ -327,9 +327,11 @@ fn Tree::in_room(self : Tree, at : Int, f : () -> Unit) -> Bool {
     let spill = self.room_spill.copy()
     self.room_spill.clear()
     self.once_laid_out(fn() {
-      for at in spill {
-        if at < self.nodes.length() && self.nodes[at].is_live() {
-          self.layout_marked_at(at)
+      // A probe can discard an outside layer and reuse its index in the placed
+      // branch before this callback runs. Only invalidate the original node.
+      for id in spill {
+        if self.alive_id(id) {
+          self.layout_marked_at(id.at)
         }
       }
     })
@@ -410,7 +412,7 @@ fn Tree::room_marked_at(self : Tree, at : Int) -> Unit {
   // (outside it: what reads what it told and is not in it (a layer over it reading how far it scrolls), marked once all
   // of it is laid out, a change of its own then)
   flex::note_room_spill()
-  self.room_spill.push(at)
+  self.room_spill.push(NodeId::{ at, gen: self.nodes[at].gen() })
 }
 
 ///|

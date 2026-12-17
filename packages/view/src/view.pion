@@ -817,7 +817,7 @@ pub struct Tree {
   priv lists_asked : collections::OrderedMap[Int, ListAsked]
   mut rooming : Int
   mut room_marks : Int
-  room_spill : Array[Int]
+  room_spill : Array[NodeId]
   room_probes : Array[(NodeId, () -> Bool)]
   mut room_depth : Int
   mut pixel_grid : Double
