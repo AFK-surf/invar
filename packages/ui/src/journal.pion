@@ -355,6 +355,10 @@ struct SummaryExtra {
   atlas_resets_short : Int
   atlas_resets_key_wrap : Int
   thermal_throttled_frames : Int
+  thermal_throttled_status : Int
+  thermal_throttled_headroom : Int
+  thermal_throttled_step_down : Int
+  thermal_throttled_renderer : Int
   // (of moved_laid's frames past 8 ms, those whose most part was each: journal_mlo8_count)
   mlo8_dom_tree : Int
   mlo8_dom_glyph : Int
@@ -1078,6 +1082,11 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
   // none of the host's settings asks it none, host_said.pion)
   if !away && !frame_unseen.v && hang_summary_tell.v is Some(_) && hostapi::thermal_throttled() {
     journal_thermal_throttled_frames.v += 1
+    let cause = hostapi::thermal_cause()
+    if (cause & 1) != 0 { journal_thermal_throttled_causes[0] += 1 }
+    if (cause & 2) != 0 { journal_thermal_throttled_causes[1] += 1 }
+    if (cause & 4) != 0 { journal_thermal_throttled_causes[2] += 1 }
+    if (cause & 8) != 0 { journal_thermal_throttled_causes[3] += 1 }
   }
   let late = hostapi::frame_late()
   if !away && late > 0.0 {
@@ -1458,6 +1467,10 @@ fn journal_said_shown(at : Double) -> Unit {
     atlas_resets_short: journal_atlas_resets_short.v,
     atlas_resets_key_wrap: journal_atlas_resets_key_wrap.v,
     thermal_throttled_frames: journal_thermal_throttled_frames.v,
+    thermal_throttled_status: journal_thermal_throttled_causes[0],
+    thermal_throttled_headroom: journal_thermal_throttled_causes[1],
+    thermal_throttled_step_down: journal_thermal_throttled_causes[2],
+    thermal_throttled_renderer: journal_thermal_throttled_causes[3],
     mlo8_dom_tree: journal_mlo8_dom[0],
     mlo8_dom_glyph: journal_mlo8_dom[1],
     mlo8_dom_paint: journal_mlo8_dom[2],
@@ -1729,6 +1742,7 @@ fn journal_atlas_resets_reasons_clear() -> Unit {
   journal_atlas_resets_short.v = 0
   journal_atlas_resets_key_wrap.v = 0
   journal_thermal_throttled_frames.v = 0
+  journal_thermal_throttled_causes.fill(0)
 }
 
 ///|
@@ -1819,6 +1833,17 @@ pub fn HangSummary::thermal_throttled_frames(self : HangSummary) -> Int {
   match summary_extra_of(self) {
     Some(e) => e.thermal_throttled_frames
     Option::None => 0
+  }
+}
+
+///|
+/// Counts of throttled frames by cause in this window, in @hostapi.thermal_cause bit order
+/// (status, headroom, step_down, renderer). A frame can count toward several causes.
+/// All zeros if no causes were reported or the summary is no longer kept.
+pub fn HangSummary::thermal_throttled_causes(self : HangSummary) -> (Int, Int, Int, Int) {
+  match summary_extra_of(self) {
+    Some(e) => (e.thermal_throttled_status, e.thermal_throttled_headroom, e.thermal_throttled_step_down, e.thermal_throttled_renderer)
+    Option::None => (0, 0, 0, 0)
   }
 }
 
@@ -1935,6 +1960,10 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
         ("atlas_resets_short", e.atlas_resets_short),
         ("atlas_resets_key_wrap", e.atlas_resets_key_wrap),
         ("thermal_throttled_frames", e.thermal_throttled_frames),
+        ("thermal_throttled_status", e.thermal_throttled_status),
+        ("thermal_throttled_headroom", e.thermal_throttled_headroom),
+        ("thermal_throttled_step_down", e.thermal_throttled_step_down),
+        ("thermal_throttled_renderer", e.thermal_throttled_renderer),
         ("mlo8_dom_tree", e.mlo8_dom_tree),
         ("mlo8_dom_glyph", e.mlo8_dom_glyph),
         ("mlo8_dom_paint", e.mlo8_dom_paint),
