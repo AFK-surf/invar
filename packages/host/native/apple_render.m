@@ -156,6 +156,8 @@ static dispatch_semaphore_t inflight;
   // followed a frame that asked for the next (a motion going on), was paced on purpose, came from a timer standing in
   // for the display's link, came after frames let go as showing nothing new, and its window's continuity)
   double handed_at, period_s, top_hz;
+  // (INVAR_MAC_FRAME_TRACE: the display link's target it was made for, s; 0 none)
+  double target_s;
   int follows, paced, fallback, after_quiet;
   int64_t ps_gen;
   // (the host's receipt this frame tells once it is presented, and its window's forget epoch as it was made: 0, none.
@@ -221,6 +223,28 @@ static dispatch_queue_t present_q;
 static void present_drain(void) {
   if (present_q) dispatch_sync(present_q, ^{
                  });
+}
+// The window whose frame present_q draws now (present_job, under present_mu), -1 none: the one window a window let go
+// of (mb_render_forget) has to wait for the queue for, never another's frame waiting on a drawable.
+static int present_drawing_wid = -1;
+// The windows let go of whose frames kept for what the screen did with them are still to be let go of on the queue
+// (mb_render_forget; under present_mu): by the block it queued, or by a frame's job for the slot run before it, a job
+// queued before the window was let go of drawing a frame of the window given the slot since. Either way before any
+// frame of that window is drawn there.
+static int win_wind_owed[MB_WINS];
+
+// INVAR_MAC_FRAME_TRACE=1: one line on stderr for each window let go of, frame taken over before it was drawn and
+// frame shown (`invar.trace ...`, ms), to see on a real display what closing a window costs and when frames are
+// shown against the display link's target. Unset, a cached int alone.
+static atomic_int frame_trace = -1;
+static int frame_trace_on(void) {
+  int on = atomic_load_explicit(&frame_trace, memory_order_relaxed);
+  if (on < 0) {
+    const char *v = invar_getenv("INVAR_MAC_FRAME_TRACE");
+    on = v && v[0] == '1' && v[1] == 0;
+    atomic_store_explicit(&frame_trace, on, memory_order_relaxed);
+  }
+  return on;
 }
 
 // The buffers frames' floats are made into, given back as a frame is drawn or replaced: a few kept, the rest freed.
@@ -394,12 +418,29 @@ static void ps_wind_down(int wid, int unused) {
   if (mb_ps_take(t, d)) mb_ps_acc_settled(&ps_acc, d);
 }
 
+// (the presenting queue) What the screen did with window `wid`'s frames let go of, the window let go of.
+static void ps_forget_clear(int wid) {
+  ps_wind_down(wid, 0);
+  mb_ps_said_clear(&win_ps_said[wid]);
+}
+
+// (the presenting queue) The same, if a window let go of still owes it (mb_render_forget's block; present_job takes
+// what is owed in the same hold of present_mu as the frame it draws).
+static void forget_wind_down(int wid) {
+  os_unfair_lock_lock(&present_mu);
+  int owed = win_wind_owed[wid];
+  win_wind_owed[wid] = 0;
+  os_unfair_lock_unlock(&present_mu);
+  if (owed) ps_forget_clear(wid);
+}
+
 // (the main thread) How window `w`'s next frame is made, as its tick said it, put back: taken by the frame it made, or by
 // a tick that made none (the same frame as shown, no room, the app in the background, a window hidden), so a frame made
 // later outside a tick (a resize's) never takes a stale link frame, pacing or timer of it. The display's top rate is
 // kept: the window's own, for its frames made outside a tick.
 static void ps_next_clear(MBRenderWin *w) {
   w->ps_next_period_s = 0;
+  w->ps_next_target_s = 0;
   w->ps_next_follows = w->ps_next_paced = w->ps_next_fallback = 0;
 }
 
@@ -987,17 +1028,30 @@ static void slots_invalidate_layer(int32_t layer_id) {
   if (any) kept_ok = 0;
 }
 
+// (on the presenting queue too, as a frame of another window is drawn (glass_idle_tick, drop_frame): each window's part
+// under present_mu, so a window let go of meanwhile (mb_render_forget, which does not wait for the queue) is never
+// reset by both threads at once; its textures released after the lock)
 static void glass_free(void) {
   glass_free_shared();
   for (int i = 0; i < MB_WINS; i++) {
-    render_wins[i].ad_tex[0] = nil;
-    render_wins[i].ad_tex[1] = nil;
-    render_wins[i].ad_peak_tex = nil;
-    render_wins[i].veil_tex[0] = nil;
-    render_wins[i].veil_tex[1] = nil;
-    ad_forget(&render_wins[i]);
+    MBRenderWin *w = &render_wins[i];
+    __attribute__((objc_precise_lifetime)) id<MTLTexture> gone[5];
+    os_unfair_lock_lock(&present_mu);
+    gone[0] = w->ad_tex[0];
+    gone[1] = w->ad_tex[1];
+    gone[2] = w->ad_peak_tex;
+    gone[3] = w->veil_tex[0];
+    gone[4] = w->veil_tex[1];
+    w->ad_tex[0] = nil;
+    w->ad_tex[1] = nil;
+    w->ad_peak_tex = nil;
+    w->veil_tex[0] = nil;
+    w->veil_tex[1] = nil;
+    ad_forget_locked(w);
+    os_unfair_lock_unlock(&present_mu);
   }
-  glass_forget();
+  // (glass_free_shared invalidated the slots and every window's state is forgotten above: never glass_forget, which
+  // reads the main thread's `rw`)
 }
 
 // Glass's textures (its levels as big as the largest capture yet, a copy a slot) let go of once this many frames in a
@@ -1475,12 +1529,30 @@ static void trim_gpu_buffers(void) {
   pool_drop();
 }
 
-// What window `wid` kept let go of, as it closes: drains `present_q` first so no queued frame can encode with the new
-// epoch, then bumps monotonic `win_ad_rb_epoch[wid]` (stored outside MBRenderWin so `*w` reset never writes 0 under
-// an in-flight completion handler) and cancels pending retry callbacks without blocking the main thread on GPU work.
+// What window `wid` kept let go of, as it closes, without waiting for the presenting queue unless it is drawing this
+// window's frame now (present_drawing_wid): another window's frame there may wait a refresh or two for a drawable, and
+// the main thread waiting with it would make that window miss its next. The frame it handed over and not yet drawn is
+// taken back (its job, still queued, then finds none); bumps monotonic `win_ad_rb_epoch[wid]` (stored outside
+// MBRenderWin so `*w` reset never writes 0 under an in-flight completion handler) and cancels pending retry callbacks.
+// What the screen did with its frames is let go of on the queue after (asynchronously, win_wind_owed): before any
+// frame of a window given the slot next is drawn there, and a frame drawn on the main thread drains the queue first.
+// The reset of `*w` is made under present_mu, as glass_free on the queue resets every window's glass state.
 void mb_render_forget(int wid) {
   if (wid <= 0 || wid >= MB_WINS) return;
-  present_drain();
+  int trace = frame_trace_on();
+  double t0 = trace ? CACurrentMediaTime() : 0;
+  MBRenderWin *w = &render_wins[wid];
+  __attribute__((objc_precise_lifetime)) MBFrame *dropped = nil;
+  os_unfair_lock_lock(&present_mu);
+  dropped = w->pending;
+  w->pending = nil;
+  w->queued = 0;
+  int need_drain = present_drawing_wid == wid;
+  win_wind_owed[wid] = 1;
+  os_unfair_lock_unlock(&present_mu);
+  // (outside present_mu: its buffer's given back to the pool, which takes it)
+  dropped = nil;
+  if (need_drain) present_drain();
   atomic_fetch_add(&win_ad_rb_epoch[wid], 1);
   atomic_fetch_add(&win_forget_epoch[wid], 1);
   os_unfair_lock_lock(&gpu_retry_mu);
@@ -1490,14 +1562,34 @@ void mb_render_forget(int wid) {
   // (what the screen did with its frames let go of on the presenting queue, which alone keeps them; no handler late for
   // one of its drawables finds the window again, nor writes into the table of the window given its slot)
   atomic_store_explicit(&win_layer_id[wid], 0, memory_order_release);
-  dispatch_sync(present_q, ^{
-    ps_wind_down(wid, 0);
-    mb_ps_said_clear(&win_ps_said[wid]);
+  dispatch_async(present_q, ^{
+    forget_wind_down(wid);
   });
-  MBRenderWin *w = &render_wins[wid];
-  // (its last frame let go of first, given back to the pool once no frame holds it; the reset after releases the rest)
+  // (its last frame let go of first, given back to the pool once no frame holds it; the reset after releases the rest,
+  // each of its objects held by `gone` till after the lock, so nothing is freed under it)
   last_set(w, nil);
-  *w = (MBRenderWin){.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1};
+  {
+    enum { GONE_N = 4 + 2 + 1 + 2 * MB_AD_RB_N + 2 };
+    __attribute__((objc_precise_lifetime)) id gone[GONE_N];
+    int g = 0;
+    os_unfair_lock_lock(&present_mu);
+    gone[g++] = w->layer;
+    gone[g++] = w->cv;
+    gone[g++] = w->pending;
+    gone[g++] = w->last_buf;
+    for (int i = 0; i < 2; i++) gone[g++] = w->ad_tex[i];
+    gone[g++] = w->ad_peak_tex;
+    for (int i = 0; i < MB_AD_RB_N; i++) {
+      gone[g++] = w->ad_rb[i];
+      gone[g++] = w->ad_rb_tex[i];
+    }
+    for (int i = 0; i < 2; i++) gone[g++] = w->veil_tex[i];
+    *w = (MBRenderWin){.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1};
+    os_unfair_lock_unlock(&present_mu);
+    for (int i = 0; i < g; i++) gone[i] = nil;
+  }
+  if (trace) fprintf(stderr, "invar.trace forget wid=%d drained=%d ms=%.3f\n", wid, need_drain,
+                     (CACurrentMediaTime() - t0) * 1000.0);
 }
 
 // What drawing holds, given back as the window stops being shown (mac_app.m tell_state: the window covered,
@@ -2220,6 +2312,18 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   } else
 #endif
   if (fid >= 0) [drawable addPresentedHandler:ps_shown];
+  if (drawable && fr->target_s > 0 && frame_trace_on()) {
+    static atomic_llong frame_trace_seq;
+    int t_wid = ps_wid;
+    long long t_seq = atomic_fetch_add_explicit(&frame_trace_seq, 1, memory_order_relaxed) + 1;
+    double t_target = fr->target_s;
+    [drawable addPresentedHandler:^(id<MTLDrawable> d) {
+      double at = d.presentedTime;
+      if (at > 0)
+        fprintf(stderr, "invar.trace presented wid=%d fid=%lld presented=%.3f target=%.3f delta=%.3f\n", t_wid, t_seq,
+                at * 1000.0, t_target * 1000.0, (at - t_target) * 1000.0);
+    }];
+  }
 #endif
   if (drawable && tx) {
     [pcb commit];
@@ -2263,19 +2367,42 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   return drawable != nil;
 }
 
+#ifdef MB_RENDER_TEST_HOOKS
+// (called on the queue as a frame's job begins, before it takes what is owed and the frame: the tests hold it there)
+static void (*present_job_test_gate)(int wid);
+#endif
+
 // The frame waiting for window `w` drawn (present_q): the newest the main thread handed over.
+// While it draws, the window is present_drawing_wid: a window let go of meanwhile waits for it (mb_render_forget), any
+// other is let go of without waiting, its frame not yet taken (pending) taken back, so this finds none.
 static void present_job(MBRenderWin *w) {
   @autoreleasepool {
+    int wid = (int)(w - render_wins);
+#ifdef MB_RENDER_TEST_HOOKS
+    if (present_job_test_gate) present_job_test_gate(wid);
+#endif
+    // (what a window let go of owes and the frame taken in one hold of the lock: a window given the slot meanwhile
+    // has its frame drawn only after the frames of the one before are let go of)
     os_unfair_lock_lock(&present_mu);
+    int owed = win_wind_owed[wid];
+    win_wind_owed[wid] = 0;
     __attribute__((objc_precise_lifetime)) MBFrame *fr = w->pending;
     w->pending = nil;
     w->queued = 0;
-    if (fr && w->layer) atomic_store(&w->ad_drawing, 1);
+    int go = fr && w->layer;
+    if (go) {
+      atomic_store(&w->ad_drawing, 1);
+      present_drawing_wid = wid;
+    }
     os_unfair_lock_unlock(&present_mu);
+    if (owed) ps_forget_clear(wid);
     // (none had: the window let go of first)
-    if (!fr || !w->layer) return;
+    if (!go) return;
     if (!draw_frame(w, fr, 0, 0)) atomic_store(&w->missed, 1);
     atomic_store(&w->ad_drawing, 0);
+    os_unfair_lock_lock(&present_mu);
+    present_drawing_wid = -1;
+    os_unfair_lock_unlock(&present_mu);
   }
 }
 
@@ -2390,6 +2517,7 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   }
   fr->handed_at = CACurrentMediaTime();
   fr->period_s = rw->ps_next_period_s;
+  fr->target_s = rw->ps_next_target_s;
   fr->top_hz = rw->ps_top_hz;
   fr->follows = rw->ps_next_follows;
   fr->paced = rw->ps_next_paced;
@@ -2459,13 +2587,16 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
       fr->after_quiet |= was->after_quiet;
     }
     w->pending = fr;
-    if (was && !was->is_settle) {
+    int replaced = was && !was->is_settle;
+    if (replaced) {
       atomic_fetch_add_explicit(&present_replaced, 1, memory_order_relaxed);
       atomic_fetch_add_explicit(&present_dropped, 1, memory_order_relaxed);
     }
     int go = !w->queued;
     w->queued = 1;
     os_unfair_lock_unlock(&present_mu);
+    if (replaced && frame_trace_on())
+      fprintf(stderr, "invar.trace replaced wid=%d merged=%d\n", (int)(w - render_wins), merged);
     was = nil;
     if (merged >= 0) mb_latency_merged(merged, lat);
     if (go) dispatch_async(present_q, ^{
@@ -3236,6 +3367,13 @@ void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows
   w->ps_next_follows = follows != 0;
   w->ps_next_paced = paced != 0;
   w->ps_next_fallback = fallback != 0;
+}
+
+// The display link's target (s, CACurrentMediaTime's clock) window `wid`'s next frame is made for (its tick, main
+// thread): only for INVAR_MAC_FRAME_TRACE's `presented` lines, which say how far from it the frame was shown.
+void mb_render_frame_target(int wid, double target_s) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  render_wins[wid].ps_next_target_s = target_s > 0 ? target_s : 0;
 }
 
 // The run's windows and the screens there are (the host, as they change).

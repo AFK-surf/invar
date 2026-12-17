@@ -149,6 +149,8 @@ typedef struct {
   int ps_quiet;
   int ps_tw, ps_th;
   double ps_next_period_s, ps_top_hz;
+  // (INVAR_MAC_FRAME_TRACE: the display link's target for the next frame, s; 0 none)
+  double ps_next_target_s;
   int ps_next_follows, ps_next_paced, ps_next_fallback;
   uint64_t last_atlas_seq;
   uint64_t shown_atlas_overwrite_seq;
@@ -3528,8 +3530,9 @@ static MBRenderWin *at_win;
 static int at_frame_no_glass;
 static int at_frame_no_veil;
 
-static void ad_forget(MBRenderWin *w) {
-  if (!w) return;
+// (present_mu held: mb_render_forget's reset of the window and glass_free's, which may run on the presenting queue for
+// every window, never cross)
+static void ad_forget_locked(MBRenderWin *w) {
   int wid = (int)(w - render_wins);
   memset(w->ad_slots, 0, sizeof w->ad_slots);
   if (wid >= 0 && wid < MB_WINS) atomic_fetch_add(&win_ad_rb_epoch[wid], 1);
@@ -3541,11 +3544,16 @@ static void ad_forget(MBRenderWin *w) {
   atomic_store(&w->ad_settling, 0);
   atomic_store(&w->ad_drawing, 0);
   atomic_store(&w->ad_has_adaptive, 0);
-  os_unfair_lock_lock(&present_mu);
   w->ad_settle_dirty = (MBDirty){0};
-  os_unfair_lock_unlock(&present_mu);
   memset(w->veil_slots, 0, sizeof w->veil_slots);
   w->veil_any_active = 0;
+}
+
+static void ad_forget(MBRenderWin *w) {
+  if (!w) return;
+  os_unfair_lock_lock(&present_mu);
+  ad_forget_locked(w);
+  os_unfair_lock_unlock(&present_mu);
 }
 
 static int pictures_missing, encode_missing, encode_degraded, draw_parts_degraded;
