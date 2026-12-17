@@ -1,0 +1,140 @@
+import "view"
+
+// Painting a shot hides the draw index: tree_draw_attach and tree_draw_detach do nothing while it paints. Documents'
+// blocks and atoms put or let go by a callback then must be in the index as the shot ends, as fields, streams,
+// terminals and native views are (Ctx::tree_shot_paint).
+
+fn sdbf_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("shot_doc_block_fallback_test: " + what)
+  }
+}
+
+fn sdbf_surface() -> DocSurface {
+  DocSurface::new(DocModel::new(
+    block_keys=fn() { ["b", "kept", "a"] },
+    block_text=fn(_) { "item" },
+    selection=fn() { None },
+    on_select=fn(_) { () },
+    on_insert=fn(_) { () },
+    on_delete=fn(_) { () },
+    on_split=fn() { () },
+    on_paste=fn(_, _, _) { () },
+  ))
+}
+
+test "shot doc fallback: an atom and a block put by a callback while a shot paints are drawn once it ends" {
+  let mut armed = false
+  let mut called = false
+  let mut atom_box : Option[view::View] = None
+  let mut block_box : Option[view::View] = None
+  let ds = sdbf_surface()
+  let t = Tester::tree(fn(root : view::View) {
+    doc_surface(root, ds)
+    root.box(fn(b : view::View) {
+      b.size(100.0, 30.0)
+      doc_block(b, ds, "b", fn() {
+        if armed && tree_draw_fallback.v && atom_box is Some(av) && block_box is Some(bv) {
+          armed = false
+          called = true
+          doc_atom(av, ds, "a") |> ignore
+          doc_block(bv, ds, "kept", fn() { "kept" }) |> ignore
+        }
+        "item"
+      }) |> ignore
+    })
+    root.box(fn(v : view::View) {
+      atom_box = Some(v)
+      v.size(35.0, 20.0).bg(0xFF0000FFL) |> ignore
+    })
+    root.box(fn(v : view::View) {
+      block_box = Some(v)
+      v.size(60.0, 20.0) |> ignore
+    })
+  }, w=200.0, h=120.0)
+  t.draw()
+  guard atom_box is Some(av) && block_box is Some(bv) else {
+    t.dispose()
+    sdbf_check(false, "the boxes made")
+    return
+  }
+  let aid = av.id()
+  let bid = bv.id()
+  sdbf_check(!tree_draws_overlay_at(aid.at, aid.gen), "the atom's box draws nothing of a document before the shot")
+  sdbf_check(!tree_draws_overlay_at(bid.at, bid.gen), "the block's box draws nothing of a document before the shot")
+  armed = true
+  t.ctx().tree_shot_paint(av.tree)
+  let fallback_left = tree_draw_fallback.v
+  let atom_put = tree_doc_atoms.contains(aid)
+  let block_put = tree_doc_blocks.contains(bid)
+  let atom_drawn = tree_draws_overlay_at(aid.at, aid.gen)
+  let block_drawn = tree_draws_overlay_at(bid.at, bid.gen)
+  t.dispose()
+  sdbf_check(called, "the document's callback ran while the shot painted")
+  sdbf_check(!fallback_left, "the shot left the draw index in use")
+  sdbf_check(atom_put && block_put, "the atom and the block put")
+  sdbf_check(atom_drawn, "the atom put while the shot painted is in the draw index as it ends")
+  sdbf_check(block_drawn, "the block put while the shot painted is in the draw index as it ends")
+}
+
+test "shot doc fallback: an atom and a block let go by a callback while a shot paints are not drawn once it ends" {
+  let mut armed = false
+  let mut called = false
+  let mut atom_box : Option[view::View] = None
+  let mut block_box : Option[view::View] = None
+  let ds = sdbf_surface()
+  let t = Tester::tree(fn(root : view::View) {
+    doc_surface(root, ds)
+    root.box(fn(b : view::View) {
+      b.size(100.0, 30.0)
+      doc_block(b, ds, "b", fn() {
+        if armed && tree_draw_fallback.v && atom_box is Some(av) && block_box is Some(bv) {
+          armed = false
+          called = true
+          match tree_doc_atoms.get(av.id()) {
+            Some(atom) => doc_atom_gone(av.id(), atom)
+            None => ()
+          }
+          match tree_doc_blocks.get(bv.id()) {
+            Some(blk) => doc_block_gone(bv.id(), blk)
+            None => ()
+          }
+        }
+        "item"
+      }) |> ignore
+    })
+    root.box(fn(v : view::View) {
+      atom_box = Some(v)
+      v.size(35.0, 20.0).bg(0xFF0000FFL)
+      doc_atom(v, ds, "a") |> ignore
+    })
+    root.box(fn(v : view::View) {
+      block_box = Some(v)
+      v.size(60.0, 20.0)
+      doc_block(v, ds, "kept", fn() { "kept" }) |> ignore
+    })
+  }, w=200.0, h=120.0)
+  t.draw()
+  guard atom_box is Some(av) && block_box is Some(bv) else {
+    t.dispose()
+    sdbf_check(false, "the boxes made")
+    return
+  }
+  let aid = av.id()
+  let bid = bv.id()
+  sdbf_check(tree_draws_overlay_at(aid.at, aid.gen), "the atom is in the draw index before the shot")
+  sdbf_check(tree_draws_overlay_at(bid.at, bid.gen), "the block is in the draw index before the shot")
+  armed = true
+  t.ctx().tree_shot_paint(av.tree)
+  let fallback_left = tree_draw_fallback.v
+  let atom_kept = tree_doc_atoms.contains(aid)
+  let block_kept = tree_doc_blocks.contains(bid)
+  let atom_drawn = tree_draws_overlay_at(aid.at, aid.gen)
+  let block_drawn = tree_draws_overlay_at(bid.at, bid.gen)
+  t.dispose()
+  sdbf_check(called, "the document's callback ran while the shot painted")
+  sdbf_check(!fallback_left, "the shot left the draw index in use")
+  sdbf_check(!atom_kept && !block_kept, "the atom and the block let go")
+  sdbf_check(!atom_drawn, "the atom let go while the shot painted is out of the draw index as it ends")
+  sdbf_check(!block_drawn, "the block let go while the shot painted is out of the draw index as it ends")
+}

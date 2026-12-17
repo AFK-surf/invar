@@ -568,6 +568,8 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   let draw_fallback = tree_draw_fallback.v
   let stream_rev = tree_streams_rev.v
   let terminal_rev = tree_terminals_rev.v
+  // (documents' blocks and atoms are not put aside: those a callback puts or lets go while this paints are the window's)
+  let doc_block_rev = tree_doc_blocks_rev.v
   tree_draw_fallback.v = true
   let words = inst_owners.tree_words.copy()
   let work = ViewPaintWork::{ ..view_paint_work }
@@ -848,7 +850,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     tree_natives.set(id, n)
   }, None => break } } }
   tree_draw_fallback.v = draw_fallback
-  if !draw_fallback && (stream_rev != tree_streams_rev.v || terminal_rev != tree_terminals_rev.v) {
+  if !draw_fallback && (stream_rev != tree_streams_rev.v || terminal_rev != tree_terminals_rev.v || doc_block_rev != tree_doc_blocks_rev.v) {
     tree_draw_rebuild()
   }
   inst_owners.tree_words.clear()
