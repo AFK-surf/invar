@@ -176,7 +176,7 @@ test "span shift: wide blur carries only with invariant samples, children and po
     let _ = d.next(a, 16, 380.0, 723.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true)
     let parts = d.next(b, 16, 380.0, 723.0, 1.0, 1.0, 1.0, 1.0, shift_ok=true)
     debug_assert(d.shift() is Some(_), "shift \{mode}")
-    if mode == "carry" {
+    if mode == "carry" || mode == "overflow" {
       debug_assert(parts.length() == 1 && parts[0].1 > 690.0, "only exposed pixels")
     } else {
       debug_assert(sp_covers(parts, 50.0, 300.0, 320.0, 400.0), "repair \{mode}")
@@ -194,6 +194,60 @@ test "span shift: a rounded card crossing a precision boundary carries its compo
       let parts = d.next(b, 16, 380.0, 723.0, scale, 1.0, 1.0, 1.0, shift_ok=true)
       debug_assert(d.shift() is Some(_), "shift the surrounding list")
       debug_assert(parts.length() == 1 && parts[0].3 < 15.0, "carry the card")
+    }
+  }
+}
+
+fn sb_spots(mode : String, off : Double) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let win = (0.0, 0.0, 380.0, 723.0)
+  let y = (if mode == "edge" { 1364.0 / 3.0 } else { 150.0 }) + off
+  let clip = (19.0, y, 361.0, y + 342.0)
+  for i in 0..<12 {
+    let _ = f.put(0, 12.0, i.to_double() * 54.0 + off, 72.0, 40.0, 0.4, win)
+  }
+  let push = f.put(14, 19.0, y, 342.0, 342.0, 1.0, clip)
+  f.set(push, 7, 36.0)
+  let cut = match mode {
+    "fixed" => (19.0, 180.0, 361.0, y + 342.0)
+    "open" => win
+    "empty" => (19.0, y, 19.0, y + 342.0)
+    "inverted" => (19.0, y + 1.0, 361.0, y)
+    "pad" => (19.0, y - 110.0, 361.0, y + 342.0)
+    _ => clip
+  }
+  for i in 0..<5 {
+    // An empty intersection with a valid moving clip is harmless. The
+    // remaining children still have to pass all the usual checks.
+    let x = if mode == "disjoint" && i == 0 { -450.0 } else { -100.0 + i.to_double() * 65.0 }
+    let k = f.put(0, x, y - 135.0 + i.to_double() * 60.0, 400.0, 400.0, 0.2 * i.to_double(), cut)
+    f.set(k, 4, 200.0)
+  }
+  let pop = f.put(15, 19.0, y, 342.0, 342.0, 1.0, win)
+  f.set(pop, 7, 36.0)
+  let _ = f.put(0, 22.0, 650.0 + off, 64.0, 42.0, 0.6, win)
+  f.done()
+}
+
+test "span shift: only moving clips contain oversized blur children at 3x" {
+  for mode in ["moving", "fixed", "open", "edge", "empty", "inverted", "pad", "disjoint"] {
+    for reverse in [false, true] {
+      let a = sb_spots(mode, if reverse { -22.0 / 3.0 } else { 0.0 })
+      let b = sb_spots(mode, if reverse { 0.0 } else { -22.0 / 3.0 })
+      let d = Damage::new()
+      let _ = d.next(a, 20, 380.0, 723.0, 3.0, 1.0, 1.0, 1.0, shift_ok=true)
+      let parts = d.next(b, 20, 380.0, 723.0, 3.0, 1.0, 1.0, 1.0, shift_ok=true)
+      let carry = mode == "moving" || mode == "disjoint"
+      let win = Rect::{ x0: 0.0, y0: 0.0, x1: 380.0, y1: 723.0 }
+      let layer = SpanBlur::{ start: 12, end: 18, first: 12, after: 17, carry: false }
+      let dy = if reverse { 22.0 } else { -22.0 }
+      debug_assert(span_blur_fits(a, layer, b, layer, win, win, 0.0, dy / 3.0, 0.0, dy, 3.0, false, [], false) == carry, "layer eligibility \{mode}")
+      if carry {
+        guard d.shift() is Some(sh) else { panic("no shift") }
+        debug_assert(sh.dy_px == (if reverse { 22 } else { -22 }) && parts.length() == 1 && parts[0].3 < 10.0, "carry the clipped spots")
+      } else {
+        debug_assert(sp_whole(parts) || sp_covers(parts, 50.0, 470.0, 320.0, 480.0), "repair \{mode}")
+      }
     }
   }
 }
