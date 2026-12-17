@@ -492,3 +492,615 @@ test "keep_alive deferred reveal finds kept row behind an unmeasured ordinary ro
   check11(false, 440.0, 60.0)
   tree.dispose()
 }
+
+///|
+test "list_window keep_alive: spare-hidden offscreen rows skip said_pass, said_order, and order with first-frame re-entry" {
+  let keys : Array[Int] = []
+  let kept : Array[Int] = []
+  for i in 0..<75 {
+    keys.push(i)
+    if i >= 15 {
+      kept.push(i)
+    }
+  }
+  let s = Scroll::list()
+  let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let tree = Tree::new(fn(root : View) {
+    root.width(240.0).height(160.0)
+    root.scrolls_window(
+      s,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        rows.set(k, row)
+        row.height(40.0).says(Live::Is(Some(said(Role::Button, label="Item \{k}")))).on_press(fn() { }).words("Item \{k}")
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { kept },
+    )
+    |> ignore
+  })
+  tree.frame(240.0, 160.0, now=0.0)
+  if tree.kept_said() is Some(err) {
+    abort("initial kept_said: \{err}")
+  }
+  let check = SaidCheck::new(tree)
+
+  // Offscreen keep_alive rows (e.g. row 40, row 70) must be excluded from order, said_order, said_pass, reads_out, and acts_on.
+  let r40 = collections::opt_unwrap(rows.get(40))
+  let r70 = collections::opt_unwrap(rows.get(70))
+  let r0 = collections::opt_unwrap(rows.get(0))
+  let id40 = r40.id()
+  let id70 = r70.id()
+  let id0 = r0.id()
+  if tree.order_of[id40.at] >= 0 || tree.order_of[id70.at] >= 0 {
+    abort("offscreen spare-hidden rows must have order_of == -1 (r40=\{tree.order_of[id40.at]}, r70=\{tree.order_of[id70.at]})")
+  }
+  if tree.reads_out(id40) || tree.acts_on(id40) || tree.reads_out(id70) {
+    abort("offscreen spare-hidden rows must not read out or act on")
+  }
+  let initial_said = tree.said_order()
+  if initial_said.length() >= 25 {
+    abort("said_order leaked offscreen keep_alive rows: count=\{initial_said.length()}")
+  }
+  for sn in initial_said {
+    if sn.id == id40 || sn.id == id70 {
+      abort("said_order must not include offscreen spare-hidden row \{sn.id.at}")
+    }
+  }
+  let initial_reached = check.mirror.reached("initial", tree)
+  if initial_reached.length() >= 25 {
+    abort("said_pass mirror leaked offscreen keep_alive rows: count=\{initial_reached.length()}")
+  }
+
+  // Scroll to row 40 (y = 1600): row 40 must restore in order, said_order, said_pass, reads_out, drawn_one, and hit-test on frame 1.
+  s.put(1600.0)
+  tree.frame(240.0, 160.0, now=16.0)
+  if tree.kept_said() is Some(err) {
+    abort("at 1600 kept_said: \{err}")
+  }
+  let _ = check.step("scroll to row 40")
+  if tree.order_of[id40.at] < 0 || !tree.reads_out(id40) || !tree.acts_on(id40) {
+    abort("row 40 must restore in order and reads_out on first visible frame")
+  }
+  if tree.drawn_one(id40) is None || tree.target_at(20.0, 20.0) != Target::Pressed(id40) {
+    abort("row 40 must paint and hit-test on first visible frame")
+  }
+  if tree.order_of[id70.at] >= 0 || tree.reads_out(id70) {
+    abort("row 70 still offscreen must remain hidden from order and reads_out")
+  }
+  let mut saw40 = false
+  for sn in tree.said_order() {
+    if sn.id == id40 { saw40 = true }
+    if sn.id == id70 { abort("said_order at 1600 leaked offscreen row 70") }
+  }
+  if !saw40 {
+    abort("said_order at 1600 missing revealed row 40")
+  }
+
+  // Same-frame double scroll (400.0 -> 0.0) under deferred hydration budget must keep order & said_pass exact.
+  s.put(1600.0)
+  tree.frame(240.0, 160.0, now=32.0)
+  tree.begin_frame_budget(1.0, fn() { 2.0 })
+  tree.set_frame_defer_hydration(true)
+  s.put(2000.0)
+  s.put(2800.0)
+  tree.frame(240.0, 160.0, now=48.0)
+  tree.end_frame_budget()
+  if tree.kept_said() is Some(err) {
+    abort("deferred double-scroll kept_said: \{err}")
+  }
+  let _ = check.step("deferred double scroll to row 70")
+  if tree.order_of[id70.at] < 0 || !tree.reads_out(id70) || tree.drawn_one(id70) is None {
+    abort("row 70 must reveal in order/said/drawn_one on deferred double scroll")
+  }
+  if tree.order_of[id40.at] >= 0 || tree.reads_out(id40) {
+    abort("row 40 scrolled away must re-hide from order and reads_out")
+  }
+
+  // Scroll back to top: row 0 remounts (or returns) visible, rows 40 & 70 hidden again.
+  s.put(0.0)
+  tree.frame(240.0, 160.0, now=64.0)
+  if tree.kept_said() is Some(err) {
+    abort("back to top kept_said: \{err}")
+  }
+  let _ = check.step("back to top")
+  let id0_now = collections::opt_unwrap(rows.get(0)).id()
+  if tree.order_of[id0_now.at] < 0 || !tree.reads_out(id0_now) || tree.order_of[id40.at] >= 0 || tree.order_of[id70.at] >= 0 {
+    abort("top return order/reads_out mismatch")
+  }
+  let _ = id0
+  tree.dispose()
+}
+
+///|
+test "list_window keep_alive: spare-hidden focused offscreen row keeps tree focus and restores reads_out on first visible frame" {
+  let keys : Array[Int] = []
+  for i in 0..<40 { keys.push(i) }
+  let s = Scroll::list()
+  let row0_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(240.0).height(160.0)
+    root.scrolls_window(
+      s,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        row.height(40.0).focusable(Live::Is(true)).says(Live::Is(Some(said(Role::TextField, label="Field \{k}")))).words("Field \{k}")
+        if k == 0 {
+          row0_ref.v = Some(row)
+        }
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { [0] },
+    )
+    |> ignore
+  })
+  tree.frame(240.0, 160.0, now=0.0)
+  let id0 = collections::opt_unwrap(row0_ref.v).id()
+  let check = SaidCheck::new(tree)
+  if !tree.focus_to(Some(id0)) {
+    abort("failed to focus keep_alive row 0")
+  }
+  tree.frame(240.0, 160.0, now=16.0)
+  let _ = check.step("focused on screen")
+  if tree.focused_now().0 != Some(id0) || !tree.reads_out(id0) {
+    abort("row 0 must be focused and read out on screen")
+  }
+
+  // Scroll far offscreen: tree focus remains on id0, while spare_hidden removes it from order & reads_out.
+  s.put(1200.0)
+  tree.frame(240.0, 160.0, now=32.0)
+  if tree.kept_said() is Some(err) {
+    abort("focused offscreen kept_said: \{err}")
+  }
+  let _ = check.step("focused scrolled offscreen")
+  if tree.focused_now().0 != Some(id0) {
+    abort("logical focus must survive while keep_alive row 0 is offscreen")
+  }
+  if tree.order_of[id0.at] >= 0 || tree.reads_out(id0) {
+    abort("offscreen focused keep_alive row 0 must be skipped in order and reads_out")
+  }
+
+  // Scroll back into view: logical focus still intact and reads_out + said_pass restore on frame 1.
+  s.put(0.0)
+  tree.frame(240.0, 160.0, now=48.0)
+  if tree.kept_said() is Some(err) {
+    abort("focused returned kept_said: \{err}")
+  }
+  let _ = check.step("focused returned on screen")
+  if tree.focused_now().0 != Some(id0) || !tree.reads_out(id0) || tree.order_of[id0.at] < 0 {
+    abort("returning focused keep_alive row 0 must keep focus and restore reads_out/order on frame 1")
+  }
+  tree.dispose()
+}
+
+///|
+test "list_window keep_alive: active flight excludes offscreen spare-hidden rows from order while keeping lifted hero" {
+  let keys : Array[Int] = []
+  let kept : Array[Int] = []
+  for i in 0..<75 {
+    keys.push(i)
+    if i >= 15 { kept.push(i) }
+  }
+  let open = signals::signal(false)
+  let s = Scroll::list()
+  let ease = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) { (200.0, fn(u : Double) -> Double { u }) } }
+  let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let hero_detail : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(240.0).height(160.0)
+    root.box(fn(page : View) {
+      page.width(240.0).height(160.0).scrolls_window(
+        s,
+        fn() { keys },
+        fn(row : View, k : Int) {
+          rows.set(k, row)
+          row.height(40.0).says(Live::Is(Some(said(Role::Button, label="Card \{k}")))).box(fn(inner : View) {
+            if k == 0 {
+              inner.width(60.0).height(30.0).shared(Live::Is("hero-0"), ease, stays=true).words("Hero0") |> ignore
+            } else {
+              inner.words("Card \{k}") |> ignore
+            }
+          })
+        },
+        est=40.0,
+        at_once=true,
+        keep_alive=fn() { kept },
+      )
+      |> ignore
+    })
+    |> ignore
+    root.show(fn() { open.get() }, fn(ov : View) {
+      ov.over(Live::Is(true)).width(240.0).height(160.0).box(fn(box_v : View) {
+        hero_detail.v = Some(box_v)
+        box_v.width(120.0).height(80.0).shared(Live::Is("hero-0"), ease).words("DetailHero") |> ignore
+      })
+      |> ignore
+    }, leave=200.0)
+  })
+  tree.frame(240.0, 160.0, now=0.0)
+  let check = SaidCheck::new(tree)
+  let id50 = collections::opt_unwrap(rows.get(50)).id()
+  let order_before = tree.order.length()
+
+  open.set(true)
+  tree.frame(240.0, 160.0, now=16.0)
+  if !tree.flies_now() {
+    abort("expected active shared flight on open")
+  }
+  if tree.kept_said() is Some(err) {
+    abort("during flight kept_said: \{err}")
+  }
+  let _ = check.step("during open flight")
+  if tree.order_of[id50.at] >= 0 {
+    abort("offscreen kept row 50 entered order during active flight (order_of=\{tree.order_of[id50.at]})")
+  }
+  let hero_id = collections::opt_unwrap(hero_detail.v).id()
+  if tree.order_of[hero_id.at] < 0 {
+    abort("lifted shared hero node must stay in order during active flight")
+  }
+  if tree.order.length() > order_before + 20 {
+    abort("active flight inflated order length with spare-hidden rows: before=\{order_before}, during=\{tree.order.length()}")
+  }
+
+  tree.frame(240.0, 160.0, now=300.0)
+  open.set(false)
+  tree.frame(240.0, 160.0, now=316.0)
+  if tree.kept_said() is Some(err) {
+    abort("during close flight kept_said: \{err}")
+  }
+  let _ = check.step("during close flight")
+  if tree.order_of[id50.at] >= 0 {
+    abort("offscreen kept row 50 entered order during close flight")
+  }
+  tree.dispose()
+}
+
+///|
+test "list_window keep_alive: child splice and resident reader inside spare-hidden row stay out of order" {
+  let keys : Array[Int] = []
+  for i in 0..<40 { keys.push(i) }
+  let extra = signals::signal(false)
+  let s = Scroll::list()
+  let row30_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let extra_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(240.0).height(160.0)
+    root.scrolls_window(
+      s,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        row.height(40.0)
+        if k == 30 {
+          row30_ref.v = Some(row)
+          row.says(Live::Is(Some(said(Role::Group, label="Row30"))))
+          row.box(fn(spin : View) {
+            spin.width(10.0).height(10.0).ground(Live::By(fn() {
+              let _ = spin.cycle_resident(1000.0)
+              0xFF0000FFL
+            }))
+            |> ignore
+          })
+          |> ignore
+          row.show(fn() { extra.get() }, fn(ex : View) {
+            extra_ref.v = Some(ex)
+            ex.height(10.0).says(Live::Is(Some(said(Role::Button, label="Extra30")))).words("Extra30") |> ignore
+          })
+        } else {
+          row.words("Row \{k}") |> ignore
+        }
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { [30] },
+    )
+    |> ignore
+  })
+  tree.frame(240.0, 160.0, now=0.0)
+  let check = SaidCheck::new(tree)
+  let id30 = collections::opt_unwrap(row30_ref.v).id()
+  if tree.order_of[id30.at] >= 0 {
+    abort("offscreen row 30 must start out of order")
+  }
+  if tree.resident_read() {
+    abort("resident reader inside offscreen spare-hidden row 30 must not report resident_read()")
+  }
+
+  // Toggle child inside offscreen spare-hidden row 30: must not splice into order or leak to said_pass.
+  extra.set(true)
+  tree.frame(240.0, 160.0, now=16.0)
+  if tree.kept_said() is Some(err) {
+    abort("after child add inside spare-hidden row kept_said: \{err}")
+  }
+  let _ = check.step("child added inside spare-hidden row")
+  let ex_id = collections::opt_unwrap(extra_ref.v).id()
+  if tree.order_of[ex_id.at] >= 0 || tree.reads_out(ex_id) {
+    abort("child added inside spare-hidden row must stay out of order and reads_out")
+  }
+  extra.set(false)
+  tree.frame(240.0, 160.0, now=32.0)
+  if tree.kept_said() is Some(err) {
+    abort("after child remove inside spare-hidden row kept_said: \{err}")
+  }
+  let _ = check.step("child removed inside spare-hidden row")
+
+  // Scroll row 30 into view: resident_read() must now report true and order must include row 30.
+  extra.set(true)
+  s.put(1200.0)
+  tree.frame(240.0, 160.0, now=48.0)
+  if tree.kept_said() is Some(err) {
+    abort("row 30 visible kept_said: \{err}")
+  }
+  let _ = check.step("row 30 scrolled into view")
+  if tree.order_of[id30.at] < 0 || !tree.resident_read() {
+    abort("visible row 30 must enter order and report resident_read() == true")
+  }
+  tree.dispose()
+}
+
+///|
+test "list_window keep_alive: spare-hidden subtree mutated while hidden refreshes known said kids and named_by_held label on reveal" {
+  let keys : Array[Int] = []
+  for i in 0..<40 { keys.push(i) }
+  let extra = signals::signal(true)
+  let heading = signals::signal("Before")
+  let s = Scroll::list()
+  let group_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(240.0).height(160.0)
+    root.scrolls_window(
+      s,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        row.height(40.0)
+        if k == 30 {
+          row.box(fn(grp : View) {
+            group_ref.v = Some(grp)
+            grp.says(Live::Is(Some(said(Role::Group))))
+            grp.box(fn(txt : View) {
+              txt.words(Live::By(fn() { heading.get() })) |> ignore
+            })
+            |> ignore
+            grp.show(fn() { extra.get() }, fn(ex : View) {
+              ex.height(10.0).says(Live::Is(Some(said(Role::Button, label="Extra30")))).words("Extra30") |> ignore
+            })
+          })
+          |> ignore
+        } else {
+          row.words("Row \{k}") |> ignore
+        }
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { [30] },
+    )
+    |> ignore
+  })
+
+  // Step 1: row 30 visible -> Group and Extra30 enter SaidCheck mirror (known(Group) == true).
+  s.put(1200.0)
+  tree.frame(240.0, 160.0, now=0.0)
+  let check = SaidCheck::new(tree)
+  let grp_id = collections::opt_unwrap(group_ref.v).id()
+  let _ = check.step("step 1 row 30 visible")
+
+  // Step 2: scroll away -> row 30 becomes spare_hidden; said_pass skips subtree and advances said_seen.
+  s.put(0.0)
+  tree.frame(240.0, 160.0, now=16.0)
+  let _ = check.step("step 2 row 30 hidden")
+
+  // Step 3: while hidden, unmount Extra30 and change child text (named_by_held), then advance said_seen.
+  extra.set(false)
+  heading.set("After")
+  tree.frame(240.0, 160.0, now=32.0)
+  let _ = check.step("step 3 mutated while hidden")
+
+  // Step 4: with no modal change, scroll back -> row 30 reveals and must refresh Group kids & label.
+  s.put(1200.0)
+  tree.frame(240.0, 160.0, now=48.0)
+  if tree.kept_said() is Some(err) {
+    abort("step 4 kept_said: \{err}")
+  }
+  let _ = check.step("step 4 revealed after hidden mutations")
+  match check.mirror.get(grp_id) {
+    Some(e) => {
+      if e.label != "After" {
+        abort("expected revealed Group label 'After', got '\{e.label}'")
+      }
+      if !e.kids.is_empty() {
+        abort("expected revealed Group kids empty after hidden unmount, got \{e.kids.length()}")
+      }
+    }
+    None => abort("expected Group entry in SaidCheck mirror after reveal")
+  }
+  tree.dispose()
+}
+
+///|
+test "list_window keep_alive: lifted descendant inside scrolled-offscreen spare-hidden row still renders on external host" {
+  let keys : Array[Int] = []
+  let kept : Array[Int] = []
+  for i in 0..<40 {
+    keys.push(i)
+    if i == 0 || i >= 15 { kept.push(i) }
+  }
+  let open = signals::signal(true)
+  let s = Scroll::list()
+  let ease = Flight::{ way: fn(_far : Double) -> (Double, (Double) -> Double) { (200.0, fn(u : Double) -> Double { u }) } }
+  let rows : collections::OrderedMap[Int, View] = collections::ordered_map_new()
+  let lifted_child : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sibling_child : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(240.0).height(160.0)
+    root.box(fn(page : View) {
+      page.width(240.0).height(160.0).scrolls_window(
+        s,
+        fn() { keys },
+        fn(row : View, k : Int) {
+          rows.set(k, row)
+          row.height(40.0)
+          if k == 0 {
+            row.box(fn(sib : View) {
+              sibling_child.v = Some(sib)
+              sib.width(20.0).height(20.0).words("Sib0") |> ignore
+            })
+            |> ignore
+            row.show(fn() { !open.get() }, fn(card : View) {
+              lifted_child.v = Some(card)
+              card.width(60.0).height(30.0).shared(Live::Is("hero-inner"), ease).words("InnerHero") |> ignore
+            })
+          } else {
+            row.words("Row \{k}") |> ignore
+          }
+        },
+        est=40.0,
+        at_once=true,
+        keep_alive=fn() { kept },
+      )
+      |> ignore
+    })
+    |> ignore
+    root.show(fn() { open.get() }, fn(ov : View) {
+      ov.over(Live::Is(true)).width(240.0).height(160.0).box(fn(box_v : View) {
+        box_v.width(120.0).height(80.0).shared(Live::Is("hero-inner"), ease).words("DetailHero") |> ignore
+      })
+      |> ignore
+    })
+  })
+  tree.frame(240.0, 160.0, now=0.0)
+  let id0 = collections::opt_unwrap(rows.get(0)).id()
+  let id15 = collections::opt_unwrap(rows.get(15)).id()
+  let sib_id = collections::opt_unwrap(sibling_child.v).id()
+
+  // Close overlay: mounts card inside row 0 and lifts it onto root for the shared flight.
+  open.set(false)
+  tree.frame(240.0, 160.0, now=16.0)
+  if !tree.flies_now() {
+    abort("expected active shared flight from overlay into row 0 descendant")
+  }
+  let card_id = collections::opt_unwrap(lifted_child.v).id()
+
+  // Scroll row 0 offscreen mid-flight (viewport covers rows 30..33) so row 0 and row 15 are spare_hidden
+  // while row 0's lifted child flies on the external root host.
+  s.put(1200.0)
+  tree.frame(240.0, 160.0, now=32.0)
+  if tree.kept_said() is Some(err) {
+    abort("mid-flight scrolled row 0 kept_said: \{err}")
+  }
+  if !tree.flies_now() {
+    abort("expected flight still active at t=32")
+  }
+  if tree.order_of[id0.at] >= 0 || tree.order_of[sib_id.at] >= 0 || tree.order_of[id15.at] >= 0 {
+    abort("offscreen spare-hidden row 0, its non-lifted sibling, and row 15 must stay out of order")
+  }
+  if tree.order_of[card_id.at] < 0 || tree.drawn_one(card_id) is None {
+    abort("lifted descendant inside spare-hidden row 0 must remain in order and drawn_one")
+  }
+  let mut saw_card = false
+  let mut saw_sib = false
+  tree.each_drawn(fn(c, _, _, _) {
+    if c.id == card_id { saw_card = true }
+    if c.id == sib_id { saw_sib = true }
+  })
+  if !saw_card || saw_sib {
+    abort("each_drawn mid-flight mismatch: saw_card=\{saw_card}, saw_sib=\{saw_sib}")
+  }
+  tree.dispose()
+}
+
+///|
+test "list_window keep_alive: spare-hidden subtree with fits+drops(1) out() mutated while hidden refreshes known said on same-frame reveal and widen" {
+  let keys : Array[Int] = []
+  for i in 0..<40 { keys.push(i) }
+  let w_sig = signals::signal(220.0)
+  let extra = signals::signal(true)
+  let heading = signals::signal("Before")
+  let s = Scroll::list()
+  let group_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(240.0).height(160.0)
+    root.scrolls_window(
+      s,
+      fn() { keys },
+      fn(row : View, k : Int) {
+        row.height(40.0)
+        if k == 30 {
+          row.box(fn(holder : View) {
+            holder.row(true).width(Live::By(fn() { Some(w_sig.get()) })).height(40.0).fits(true) |> ignore
+            holder.box(fn(lead : View) { lead.width(100.0).height(20.0) |> ignore }) |> ignore
+            holder.box(fn(grp : View) {
+              group_ref.v = Some(grp)
+              grp.width(100.0).height(20.0).drops(1).says(Live::Is(Some(said(Role::Group)))) |> ignore
+              grp.box(fn(txt : View) {
+                txt.words(Live::By(fn() { heading.get() })) |> ignore
+              })
+              |> ignore
+              grp.show(fn() { extra.get() }, fn(ex : View) {
+                ex.height(10.0).says(Live::Is(Some(said(Role::Button, label="Extra30")))).words("Extra30") |> ignore
+              })
+            })
+            |> ignore
+          })
+          |> ignore
+        } else {
+          row.words("Row \{k}") |> ignore
+        }
+      },
+      est=40.0,
+      at_once=true,
+      keep_alive=fn() { [30] },
+    )
+    |> ignore
+  })
+
+  // Step 1: row 30 visible and wide -> Group not dropped, enters SaidCheck mirror.
+  s.put(1200.0)
+  tree.frame(240.0, 160.0, now=0.0)
+  let grp_v = collections::opt_unwrap(group_ref.v)
+  let grp_id = grp_v.id()
+  if grp_v.left_out() {
+    abort("expected Group initially not dropped")
+  }
+  let check = SaidCheck::new(tree)
+  let _ = check.step("step 1 visible wide")
+
+  // Step 2: scroll away -> row 30 becomes spare_hidden.
+  s.put(0.0)
+  tree.frame(240.0, 160.0, now=16.0)
+  let _ = check.step("step 2 hidden")
+
+  // Step 3: while hidden, narrow holder so Group becomes out() via fits+drops(1), and mutate kids + text.
+  w_sig.set(120.0)
+  extra.set(false)
+  heading.set("After")
+  tree.frame(240.0, 160.0, now=32.0)
+  if !grp_v.left_out() {
+    abort("expected Group dropped (out() == true) while hidden and narrow")
+  }
+  let _ = check.step("step 3 out and mutated while hidden")
+
+  // Step 4: same frame reveals row 30 (while Group still has stale out() == true from step 3) and widens holder.
+  s.put(1200.0)
+  w_sig.set(220.0)
+  tree.frame(240.0, 160.0, now=48.0)
+  if grp_v.left_out() {
+    abort("expected Group no longer dropped after widen")
+  }
+  if tree.kept_said() is Some(err) {
+    abort("step 4 kept_said: \{err}")
+  }
+  let _ = check.step("step 4 revealed and widened in same frame")
+  match check.mirror.get(grp_id) {
+    Some(e) => {
+      if e.label != "After" {
+        abort("expected revealed Group label 'After', got '\{e.label}'")
+      }
+      if !e.kids.is_empty() {
+        abort("expected revealed Group kids empty, got \{e.kids.length()}")
+      }
+    }
+    None => abort("expected Group entry in SaidCheck mirror after reveal+widen")
+  }
+  tree.dispose()
+}

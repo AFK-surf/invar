@@ -935,7 +935,7 @@ pub fn Tree::said_pass(self : Tree, known : (NodeId) -> Bool, hosted : (NodeId) 
     let mut i = at
     while i >= 0 {
       let m = self.nodes[i]
-      if !m.is_live() || m.out() || m.interact.input.bit(input_said_hidden) || m.left_at() >= 0.0 || m.interact.input.extra.bones != 0L {
+      if !m.is_live() || m.out() || m.draw_flag(node_spare_hidden) || m.interact.input.bit(input_said_hidden) || m.left_at() >= 0.0 || m.interact.input.extra.bones != 0L {
         return false
       }
       i = m.parent()
@@ -1052,7 +1052,7 @@ fn said_order_walk_fast(
   // (left out of its row: none of it read out, Tree::out_at; nor where it is said to be laid out nowhere now
   // (View::laid_nowhere), as what it says is as of now, before the layout that leaves it out: never what it says now
   // where it was laid out before)
-  if !n.is_live() || n.out() || n.flex.style.display() == flex::DisplayNone {
+  if !n.is_live() || n.out() || n.draw_flag(node_spare_hidden) || n.flex.style.display() == flex::DisplayNone {
     return
   }
   // (leaving, or in its bones: none of it read out, View::bones)
@@ -1201,7 +1201,7 @@ fn words_within_walk_fast(
   }
   for k in self.kids_in_order(at) {
     let kn = self.nodes[k]
-    if !kn.is_live() || kn.out() || kn.interact.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.interact.input.extra.bones != 0L {
+    if !kn.is_live() || kn.out() || kn.draw_flag(node_spare_hidden) || kn.interact.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.interact.input.extra.bones != 0L {
       continue
     }
     match kn.interact.input.said {
@@ -1223,7 +1223,7 @@ fn words_within_walk_fast(
 
 fn tree_said_pass_gather_one(read_cap_1 : (Int) -> Bool, self_cap_1 : Tree, k : Int, out : Array[SaidKid], crossed : signals::Ref[Bool]) -> Unit {
   let kn = self_cap_1.nodes[k]
-  if !kn.is_live() || kn.out() || kn.interact.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.interact.input.extra.bones != 0L {
+  if !kn.is_live() || kn.out() || kn.draw_flag(node_spare_hidden) || kn.interact.input.bit(input_said_hidden) || kn.left_at() >= 0.0 || kn.interact.input.extra.bones != 0L {
     return
   }
   let id = NodeId::{ at: k, gen: kn.gen() }
@@ -1241,7 +1241,7 @@ fn tree_said_pass_gather_one(read_cap_1 : (Int) -> Bool, self_cap_1 : Tree, k : 
 
 fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double, Bool, Bool) -> Unit, known_cap : (NodeId) -> Bool, read_cap_2 : (Int) -> Bool, seen_cap : Int, self_cap_2 : Tree, sticks_any_cap : Bool, at : Int, parent : Option[NodeId], px : Double, py : Double, ps : Double, room_y : Double, room_s : Double, held_y : Double, held_s : Double, held_lh : Double, extra : Double, all : Bool, forced : Bool) -> Unit {
   let n = self_cap_2.nodes[at]
-  if !n.is_live() || n.out() || n.interact.input.bit(input_said_hidden) || n.left_at() >= 0.0 || n.interact.input.extra.bones != 0L {
+  if !n.is_live() || n.out() || n.draw_flag(node_spare_hidden) || n.interact.input.bit(input_said_hidden) || n.left_at() >= 0.0 || n.interact.input.extra.bones != 0L {
     return
   }
   // (nothing of it changed, nor what holds it: as the pass before found it)
@@ -1305,7 +1305,7 @@ fn tree_said_pass_walk(entry_cap : (Int, Option[NodeId], Double, Double, Double,
 
 fn tree_said_pass_says_any(self_cap_3 : Tree, k : Int) -> Bool {
   let n = self_cap_3.nodes[k]
-  if !n.is_live() || n.out() {
+  if !n.is_live() || n.out() || n.draw_flag(node_spare_hidden) {
     return false
   }
   if n.interact.input.said is Some(_) || n.hosted() {
