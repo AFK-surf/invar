@@ -1,3 +1,5 @@
+#include <stdatomic.h>
+
 @interface IVImage : NSObject {
  @public
   int state, w, h, ow, oh;
@@ -10,6 +12,8 @@
 static NSMutableDictionary<NSNumber *, IVImage *> *images;
 static int next_image;
 static size_t queued_bytes;
+static _Atomic size_t decoded_bytes;
+enum { MaxImages = 2048, MaxDecodedBytes = 32 * IV_MAX_BYTES };
 static dispatch_queue_t decode_queue;
 
 static void swizzle(uint8_t *out, const uint8_t *src, size_t bytes) {
@@ -74,26 +78,110 @@ static IVImage *decode(NSData *data, int limit) {
   return ctx ? im : nil;
 }
 
-static int upload(IVSurface *s, int image, IVImage *im) {
-  iv_update u = {image, IV_BGRA8_PREMUL, {0, 0, im->w, im->h}, (uint32_t)im->pixels.length, im->pixels.bytes};
-  return iv_host_image(s->host, &u) == IV_OK;
-}
-
-static int load_images(IVSurface *s) {
-  for (NSNumber *key in images) {
-    IVImage *im = images[key];
-    if (im->state == 1 && !upload(s, key.intValue, im)) return 0;
+static iv_result unbind_image(IVSurface *s, NSNumber *key) {
+  iv_update u = {.id = key.intValue, .format = IV_DROP};
+  iv_result rc = iv_host_image(s->host, &u);
+  if (rc == IV_OK) {
+    [s->bound_images removeObjectForKey:key];
+    s->image_drops++;
   }
-  return 1;
+  return rc;
 }
 
-static void drop_image(int image) {
-  iv_update u = {.id = image, .format = IV_DROP};
-  for (IVSurface *s in surfaces.allValues) iv_host_image(s->host, &u);
+static iv_result evict_image(IVSurface *s) {
+  NSNumber *victim = nil;
+  uint64_t oldest = s->image_frame_seq;
+  for (NSNumber *key in s->bound_images) {
+    uint64_t age = s->bound_images[key].unsignedLongLongValue;
+    if (age < oldest) {
+      oldest = age;
+      victim = key;
+    }
+  }
+  return victim ? unbind_image(s, victim) : IV_LIMIT;
+}
+
+// A sent image can occupy its ID until the next successful encode.
+// Drain tombstones privately, then cancel to force full replay.
+// No intermediate frame or ticket is published to the consumer.
+static iv_result drain_drops(IVSurface *s, uint8_t *packet) {
+  iv_frame empty = frame;
+  empty.instance_count = empty.damage_count = 0;
+  size_t length;
+  iv_gpu_lease lease;
+  iv_result rc;
+  do {
+    rc = iv_host_encode(s->host, &empty, NULL, 0, packet, IV_MAX_BYTES, &length, &lease);
+  } while (rc == IV_LIMIT && evict_image(s) == IV_OK);
+  if (rc != IV_OK) return rc;
+  iv_host_retire(s->host, &lease, IV_CANCELED);
+  iv_frame next;
+  rc = iv_host_begin(s->host, lease.slot, &s->target_bounds, &next);
+  if (rc != IV_OK) return rc;
+  s->image_drops = 0;
+  frame.serial = next.serial;
+  frame.ticket = next.ticket;
+  return IV_OK;
+}
+
+// Pin the whole working set before any eviction, including on frames
+// refused during shaping. A backdrop belongs to the compositor.
+static NSSet<NSNumber *> *pin_images(IVSurface *s, const float *data, int count, BOOL collect) {
+  NSNumber *seq = @(++s->image_frame_seq);
+  NSMutableSet<NSNumber *> *missing = nil;
+  for (int i = 0; i < count; i++, data += IV_INSTANCE_FLOATS) {
+    float tid = data[20];
+    if (!(tid > 0 && tid <= 0xffffff && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
+    NSNumber *key = @((int)tid);
+    if (s->bound_images[key]) s->bound_images[key] = seq;
+    else if (collect) {
+      if (!missing) missing = [NSMutableSet new];
+      [missing addObject:key];
+    }
+  }
+  return missing;
+}
+
+static iv_result bind_images(IVSurface *s, NSSet<NSNumber *> *missing, uint8_t *packet) {
+  for (NSNumber *key in missing) {
+    IVImage *im = images[key];
+    if (!im || im->state != 1) return IV_INVALID;
+  }
+  // A full ID table needs one private drain for the entire replacement
+  // batch. Reclaim all necessary slots before attempting any uploads.
+  if (missing.count > IV_MAX_UPDATES) return IV_LIMIT;
+  while (s->bound_images.count + missing.count > IV_MAX_UPDATES) {
+    iv_result rc = evict_image(s);
+    if (rc != IV_OK) return rc;
+  }
+  if (s->image_drops + s->bound_images.count + missing.count > IV_MAX_UPDATES) {
+    iv_result rc = drain_drops(s, packet);
+    if (rc != IV_OK) return rc;
+  }
+  for (NSNumber *key in missing) {
+    IVImage *im = images[key];
+    iv_update u = {key.intValue, IV_BGRA8_PREMUL, {0, 0, im->w, im->h},
+                   (uint32_t)im->pixels.length, im->pixels.bytes};
+    iv_result rc = iv_host_image(s->host, &u);
+    while (rc == IV_LIMIT) {
+      if (!s->image_drops || s->image_drops + s->bound_images.count < IV_MAX_UPDATES) {
+        rc = evict_image(s);
+        if (rc != IV_OK) return rc;
+      }
+      if (s->image_drops && s->image_drops + s->bound_images.count >= IV_MAX_UPDATES) {
+        rc = drain_drops(s, packet);
+        if (rc != IV_OK) return rc;
+      }
+      rc = iv_host_image(s->host, &u);
+    }
+    if (rc != IV_OK) return rc;
+    s->bound_images[key] = @(s->image_frame_seq);
+  }
+  return IV_OK;
 }
 
 int ivr_image_load(const uint8_t *data, int n, int limit) {
-  if (!data || n <= 0 || !surfaces.count || images.count >= IV_MAX_UPDATES ||
+  if (!data || n <= 0 || !surfaces.count || images.count >= MaxImages ||
       (size_t)n > 8 * IV_MAX_BYTES - queued_bytes) return 0;
   queued_bytes += n;
   if (!images) {
@@ -107,21 +195,21 @@ int ivr_image_load(const uint8_t *data, int n, int limit) {
   NSData *copy = [NSData dataWithBytes:data length:n];
   dispatch_async(decode_queue, ^{ @autoreleasepool {
     IVImage *im = decode(copy, limit);
+    // Count decoded buffers waiting on the main queue too. Only this serial
+    // queue adds bytes, while the main thread can release them at any time.
+    if (im && im->pixels.length > MaxDecodedBytes - atomic_load(&decoded_bytes)) im = nil;
+    if (im) atomic_fetch_add(&decoded_bytes, im->pixels.length);
     dispatch_async(dispatch_get_main_queue(), ^{
       queued_bytes -= n;
-      if (images[@(image)] != pending) return;
+      if (images[@(image)] != pending) {
+        if (im) atomic_fetch_sub(&decoded_bytes, im->pixels.length);
+        return;
+      }
       if (im) {
         im->state = 1;
-        for (IVSurface *s in surfaces.allValues) if (!upload(s, image, im)) {
-          drop_image(image);
-          im->state = -1;
-          im->pixels = nil;
-          break;
-        }
         images[@(image)] = im;
       } else pending->state = -1;
-      ivr_outside(1, image, im ? im->state : -1);
-      ivr_request_all();
+      ivr_outside(1, image, images[@(image)]->state);
     });
   }});
   return image;
@@ -151,7 +239,11 @@ void ivr_image_free(int id) {
   if (!im) return;
   [images removeObjectForKey:@(id)];
   if (im->state == 1) {
-    drop_image(id);
-    ivr_request_all();
+    atomic_fetch_sub(&decoded_bytes, im->pixels.length);
+    for (IVSurface *s in surfaces.allValues) if (s->bound_images[@(id)]) {
+      iv_result rc = unbind_image(s, @(id));
+      if (rc == IV_OK) schedule(s);
+      else diagnose(s, IV_DIAG_IMAGE_FAILED, rc, 0);
+    }
   }
 }

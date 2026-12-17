@@ -18,7 +18,16 @@ typedef struct {
   int (*hit)(void *, int id, double x, double y);
 } iv_remote_sink;
 
+enum {
+  IV_DIAG_SLOT_STARVATION = 1, // detail = IV_SLOTS, elapsed_ms since demand stalled
+  IV_DIAG_ENCODE_FAILED = 2,   // detail = iv_result, including packet rejection
+  IV_DIAG_IMAGE_FAILED = 3,    // detail = iv_result from image binding or eviction
+};
+typedef void (*iv_remote_diag_fn)(void *context, int id, int kind, int detail, double elapsed_ms);
+
 #pragma GCC visibility push(default)
+// Optional process-wide observer. Pass NULL to unregister. Do not reenter.
+void iv_remote_set_diagnostic(iv_remote_diag_fn callback, void *context);
 iv_result iv_remote_configure(const iv_remote_sink *sink, uint64_t epoch);
 int iv_remote_attach(void *parent, const char *label, int clear);
 void iv_remote_detach(int id);
@@ -41,8 +50,13 @@ void iv_remote_invalidate(int id);
 void iv_remote_abort(int id);
 uint64_t iv_remote_request(int id);
 void iv_remote_cancel(int id, uint64_t ticket);
+// Report only actual visible presentation. A copied lease may be presented
+// after IV_RELEASED (up to 64 outstanding scanout frames per surface).
 void iv_remote_presented(const iv_gpu_lease *lease);
 uint64_t iv_remote_take(int id);
+// Return the encoding slot as soon as GPU encoding/submission is complete.
+// The compositor owns its scanout/overlay texture independently. IV_RELEASED
+// alone earns no receipt. Use IV_HIDDEN for unseen and IV_CANCELED for failed work.
 void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
 #pragma GCC visibility pop
 

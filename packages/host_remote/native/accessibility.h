@@ -1,6 +1,13 @@
+static const double kAxIdleMs = 10000;
+static IVSurface *queried(IVSurface *s) {
+  if (s) s->ax_last_query_ms = ivr_now();
+  return s;
+}
+
 @interface IVElement : NSAccessibilityElement
 @property(nonatomic, weak) IVSurface *surface;
 @property(nonatomic) int widget;
+@property(nonatomic, strong) NSArray<NSString *> *fields;
 @property(nonatomic, copy) NSString *verbs;
 @property(nonatomic) NSRect local;
 @property(nonatomic, copy) NSString *flags, *roleKey, *storedLabel, *storedValue;
@@ -9,19 +16,19 @@
 
 @implementation IVElement
 - (NSRect)accessibilityFrame {
-  IVSurface *s = self.surface;
+  IVSurface *s = queried(self.surface);
   if (!s || !s->view) return NSZeroRect;
   NSView *v = (__bridge NSView *)s->view;
   return v.window ? [v.window convertRectToScreen:[v convertRect:self.local toView:nil]] : self.local;
 }
 - (BOOL)isAccessibilityFocused {
-  IVSurface *s = self.surface;
+  IVSurface *s = queried(self.surface);
   return s != nil && s->focus == self;
 }
-- (BOOL)isAccessibilitySelected { return self.surface && [self.flags containsString:@"s"]; }
-- (BOOL)isAccessibilityExpanded { return self.surface && [self.flags containsString:@"E"]; }
+- (BOOL)isAccessibilitySelected { return queried(self.surface) && [self.flags containsString:@"s"]; }
+- (BOOL)isAccessibilityExpanded { return queried(self.surface) && [self.flags containsString:@"E"]; }
 - (id)accessibilityValue {
-  if (!self.surface) return nil;
+  if (!queried(self.surface)) return nil;
   if ([self.flags containsString:@"c"])
     return @([self.flags containsString:@"C"] ? 1 : [self.flags containsString:@"M"] ? 2 : 0);
   if ([self.roleKey isEqual:@"Radio"] || [self.roleKey isEqual:@"Tab"]) return @(self.isAccessibilitySelected ? 1 : 0);
@@ -31,7 +38,7 @@
   return self.storedValue.length ? self.storedValue : nil;
 }
 - (BOOL)isAccessibilitySelectorAllowed:(SEL)sel {
-  IVSurface *s = self.surface;
+  IVSurface *s = queried(self.surface);
   if (!s || !s->host) return NO;
   if (sel == @selector(accessibilityPerformPress)) return [self.verbs containsString:@"a"];
   if (sel == @selector(accessibilityPerformIncrement)) return [self.verbs containsString:@"i"];
@@ -44,7 +51,7 @@
   return [super isAccessibilitySelectorAllowed:sel];
 }
 - (BOOL)send:(NSString *)verb code:(NSString *)code text:(NSString *)text {
-  IVSurface *s = self.surface;
+  IVSurface *s = queried(self.surface);
   if (!s || !s->host || !self.widget || ![self.verbs containsString:code] || !self.accessibilityEnabled) return NO;
   NSMutableDictionary *m = [@{@"id": @(self.widget), @"action": verb} mutableCopy];
   if (s->wid > 0) m[@"wid"] = @(s->wid);
@@ -75,6 +82,7 @@
 @end
 
 static void ask(IVSurface *s) {
+  queried(s);
   if (!s->nodes) {
     s->nodes = [NSMutableDictionary new];
     s->elements = [NSMutableDictionary new];
@@ -102,7 +110,17 @@ static void *ax_hit(void *ctx, double x, double y) {
   return (__bridge void *)find_element(s->children, NSMakePoint(x, y));
 }
 
-int ivr_ax_enabled(void) { return current && current->nodes != nil; }
+int ivr_ax_enabled(void) {
+  IVSurface *s = current;
+  if (!s || !s->nodes) return 0;
+  if (s->actions.count || ivr_now() - s->ax_last_query_ms <= kAxIdleMs) return 1;
+  for (IVElement *e in s->elements.objectEnumerator) e.surface = nil;
+  s->nodes = nil;
+  s->elements = nil;
+  s->children = nil;
+  s->focus = nil;
+  return 0;
+}
 int ivr_ax_count(void) { return current ? (int)current->actions.count : 0; }
 const char *ivr_ax_next(void) {
   if (!ivr_ax_count()) return NULL;
@@ -133,6 +151,37 @@ static NSString *ax_unescape(NSString *s) {
     [out appendFormat:@"%C", c];
   }
   return out;
+}
+
+static BOOL same_layout(NSArray<NSString *> *a, NSArray<NSString *> *b) {
+  if (!a || ![a[2] isEqual:b[2]] || [a[3] containsString:@"v"] != [b[3] containsString:@"v"]) return NO;
+  for (int i = 4; i <= 7; i++) if (![a[i] isEqual:b[i]]) return NO;
+  NSString *clip = a.count > 19 ? a[19] : @"";
+  return [a[16] isEqual:b[16]] && [clip isEqual:b.count > 19 ? b[19] : @""];
+}
+
+static void update_fields(IVElement *e, NSArray<NSString *> *a, NSArray<NSString *> *prev) {
+  if (![prev[3] isEqual:a[3]]) {
+    e.flags = a[3];
+    e.accessibilityEnabled = ![a[3] containsString:@"d"];
+  }
+  if (![prev[8] isEqual:a[8]] || ![prev[2] isEqual:a[2]]) {
+    e.storedLabel = ax_unescape(a[8]);
+    e.accessibilityLabel = [e.accessibilityRole isEqual:NSAccessibilityStaticTextRole] ? nil : e.storedLabel;
+  }
+  // The public value setter queues a guest edit.
+  if (![prev[9] isEqual:a[9]]) e.storedValue = ax_unescape(a[9]);
+  if (![prev[10] isEqual:a[10]]) e.accessibilityHelp = ax_unescape(a[10]);
+  if (![prev[11] isEqual:a[11]] || ![prev[12] isEqual:a[12]] || ![prev[13] isEqual:a[13]]) {
+    e.rangeValue = a[12].length ? @(a[12].doubleValue) : nil;
+    e.accessibilityMinValue = e.rangeValue ? @(a[11].doubleValue) : nil;
+    e.accessibilityMaxValue = e.rangeValue ? @(a[13].doubleValue) : nil;
+  }
+  if (![prev[9] isEqual:a[9]] || ![prev[12] isEqual:a[12]])
+    e.accessibilityValueDescription = e.rangeValue && e.storedValue.length ? e.storedValue : nil;
+  if (![prev[14] isEqual:a[14]]) e.verbs = a[14];
+  if (![prev[15] isEqual:a[15]]) e.widget = a[15].intValue;
+  e.fields = a;
 }
 
 static NSArray *elements(IVSurface *s, NSNumber *key, id parent, NSPoint origin, NSRect clip,
@@ -183,19 +232,7 @@ static NSArray *elements(IVSurface *s, NSNumber *key, id parent, NSPoint origin,
     e.accessibilityRole = roles[a[2]] ?: NSAccessibilityGroupRole;
     e.accessibilitySubrole = subroles[a[2]];
     e.roleKey = a[2];
-    e.flags = a[3];
-    e.storedLabel = ax_unescape(a[8]);
-    e.accessibilityLabel = [e.accessibilityRole isEqual:NSAccessibilityStaticTextRole] ? nil : e.storedLabel;
-    // The public value setter queues a guest edit, even on a reused element.
-    e.storedValue = ax_unescape(a[9]);
-    e.rangeValue = a[12].length ? @(a[12].doubleValue) : nil;
-    e.accessibilityMinValue = e.rangeValue ? @(a[11].doubleValue) : nil;
-    e.accessibilityMaxValue = e.rangeValue ? @(a[13].doubleValue) : nil;
-    e.accessibilityValueDescription = e.rangeValue && e.storedValue.length ? e.storedValue : nil;
-    e.accessibilityHelp = ax_unescape(a[10]);
-    e.accessibilityEnabled = ![a[3] containsString:@"d"];
-    e.verbs = a[14];
-    e.widget = a[15].intValue;
+    if (e.fields != a) update_fields(e, a, e.fields);
   }
   if (a.count > 19 && a[19].length) {
     NSArray<NSString *> *c = [a[19] componentsSeparatedByString:@","];
@@ -215,21 +252,36 @@ void ivr_ax_tree(const char *p, int n) {
   if (!s || !s->nodes) return;
   NSString *update = [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding];
   int focused = 0;
+  NSView *v = (__bridge NSView *)s->view;
+  BOOL rebuild = !s->children || !NSEqualRects(s->ax_bounds, v.bounds);
   for (NSString *line in [update componentsSeparatedByString:@"\n"]) {
     NSArray<NSString *> *a = [line componentsSeparatedByString:@"\x1f"];
     if (a.count >= 3 && [a[0] isEqual:@"T"]) {
-      if (a[1].intValue) [s->nodes removeAllObjects];
+      if (a[1].intValue) {
+        rebuild = YES;
+        [s->nodes removeAllObjects];
+      }
       focused = a[2].intValue;
-    } else if (a.count >= 17 && [a[0] isEqual:@"N"]) s->nodes[@(a[1].intValue)] = a;
+    } else if (a.count >= 17 && [a[0] isEqual:@"N"]) {
+      NSNumber *key = @(a[1].intValue);
+      NSArray *prev = s->nodes[key];
+      if ([prev isEqual:a]) continue;
+      if (!same_layout(prev, a)) rebuild = YES;
+      s->nodes[key] = a;
+      IVElement *e = s->elements[key];
+      if (!rebuild && e) update_fields(e, a, prev);
+    }
   }
-  NSMutableSet *live = [NSMutableSet new];
-  NSView *v = (__bridge NSView *)s->view;
-  s->children = elements(s, @0, v, NSZeroPoint, v.bounds, live);
-  for (NSNumber *key in s->nodes.allKeys) if (![live containsObject:key]) [s->nodes removeObjectForKey:key];
-  for (NSNumber *key in s->elements.allKeys) {
-    if (![live containsObject:key] || [s->nodes[key][3] containsString:@"v"]) {
-      s->elements[key].surface = nil;
-      [s->elements removeObjectForKey:key];
+  if (rebuild) {
+    NSMutableSet *live = [NSMutableSet new];
+    s->ax_bounds = v.bounds;
+    s->children = elements(s, @0, v, NSZeroPoint, s->ax_bounds, live);
+    for (NSNumber *key in s->nodes.allKeys) if (![live containsObject:key]) [s->nodes removeObjectForKey:key];
+    for (NSNumber *key in s->elements.allKeys) {
+      if (![live containsObject:key] || [s->nodes[key][3] containsString:@"v"]) {
+        s->elements[key].surface = nil;
+        [s->elements removeObjectForKey:key];
+      }
     }
   }
   // Only exposed elements survive pruning. A removed or virtual descendant cannot take focus.
