@@ -630,6 +630,26 @@ test "a staged page goes where it was asked before it was made" {
   t2.dispose()
 }
 
+test "a slow frame keeps the staged apps anchor and requests the first poster" {
+  let got : Array[Site] = []
+  let t = ui::Tester::tree(fn(root : view::View) { got.push(build_site(root, cfg(staged=true, at="apps"))) }, w=1440.0, h=900.0, pointing=ui::Pointing::Mouse)
+  let site = got[0]
+  t.host_clock(true)
+  t.frame(ms=16.0)
+  // One host frame spans all three original deadlines. The hero then changes height.
+  t.frame(ms=700.0)
+  let puts = site.glides.v
+  t.resize(1440.0, 720.0)
+  settle(t)
+  settle(t)
+  let y = top_of(site, "apps")
+  debug_assert((y - anchor_top).abs() < 2.0, "apps at \{y} after \{puts} jumps in the slow frame")
+  debug_assert(puts == 1 && site.glides.v == 3)
+  debug_assert((top_of(site, "body") + site.scroll.at(site.root.tree)).abs() < 2.0)
+  debug_assert(asked_any(site, "screenreplay-clips-en.webp"))
+  t.dispose()
+}
+
 test "a hand scrolling during a glide keeps the page where the hand left it" {
   let (t, site) = open_site(1440.0, 900.0, cfg(motion=true))
   tap_node(t, site, "cta:start")
