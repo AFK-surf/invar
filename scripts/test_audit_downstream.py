@@ -693,6 +693,8 @@ class Cli(unittest.TestCase):
                      for k, t in (("self", []), ("app", [app.root]), ("copy", [copy]))}
             out = {k: (p.communicate()[0], p.returncode) for k, p in procs.items()}
         d, rc = json.loads(out["self"][0]), out["self"][1]
+        # Share this implicit-root invocation with the explicit-root E017 checks in step 3f.
+        self.assertEqual([x for x in d["diagnostics"] if x["code"] == "INVAR_E017_RAW_GLES_INVALIDATE"], [])
         self.assertEqual((rc, d["error_count"], d["warning_count"]), (0, 0, 0), d["diagnostics"])
         d, rc = json.loads(out["app"][0]), out["app"][1]
         self.assertNotEqual(rc, 0)

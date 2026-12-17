@@ -788,7 +788,8 @@ def e017(cli, target=None, cwd=None):
     d = json.loads(r.stdout)
     return r.returncode, sorted((x["file"], x["line"], x["severity"]) for x in d["diagnostics"] if x["code"] == code)
 
-for target, cwd in ((None, None), (root, None), (".", root)):
+# Step 3g checks the implicit root on its identical no-reactive CLI run.
+for target, cwd in ((root, None), (".", root)):
     _, got = e017(invar_cli, target, cwd)
     assert got == [], f"unexpected E017 on the repository ({target!r}): {got}"
 
@@ -803,11 +804,27 @@ with tempfile.TemporaryDirectory() as td:
     open(os.path.join(rr, "packages", "host", "native", "other.c"), "w").write(raw)
     rc, got = e017(os.path.join(rr, "scripts", "invar"), rr)
     assert rc != 0 and got == [("packages/host/native/other.c", 1, "error")], f"repo root passed explicitly: rc={rc} {got}"
+    # Both checkout hygiene gates must run for implicit and explicit roots,
+    # even when the checkout has a manifest just like an external app.
+    with open(os.path.join(rr, "probe.txt"), "w") as f:
+        f.write("mb" + "ui\n" + ".agents/" + "skills/\n")
+    subprocess.run(["git", "init", "-q"], cwd=rr, check=True)
+    subprocess.run(["git", "add", "probe.txt"], cwd=rr, check=True)
+
+    def checkout_hits(*args):
+        out = subprocess.run(
+            [sys.executable, "scripts/invar", "audit", "--no-reactive", "--json", *args],
+            cwd=rr, capture_output=True, text=True)
+        return {d["code"] for d in json.loads(out.stdout)["diagnostics"] if d["file"] == "probe.txt"}
+
+    expected = {"INVAR_E025_RETIRED_NAME", "INVAR_W005_STALE_BRAND"}
+    assert checkout_hits() == checkout_hits(".") == expected
     # an external app (a pion.toml, not the repository the audit runs from): not audited for E017
     app = os.path.join(td, "app")
     os.makedirs(os.path.join(app, "packages", "host", "native"))
     open(os.path.join(app, "pion.toml"), "w").write('[package]\nname = "app"\nversion = "0.1.0"\n')
     open(os.path.join(app, "packages", "host", "native", "other.c"), "w").write(raw)
+    assert checkout_hits(app) == set()
     _, got = e017(invar_cli, app)
     assert got == [], f"external app audited for E017: {got}"
 
