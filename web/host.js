@@ -5838,6 +5838,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // pieces those of them that are shapes read, [first, end) pairs, in that order; underNowN the floats of both, as a
   // slot keeps a copy of them (slotKeep) and compares the frame's with it where they are, in f32 (slotSame))
   let underIdx = new Int32Array(256), underRows = new Int32Array(64);
+  const underDep = [0, 0, 0, 0];
   let underNowN = 0, underPicked = 0, underRowsN = 0;
   // (grabOf's shapes, corners and contained edge, and blurGlass's pass parameters: one each, filled again each time;
   // a slot keeps a copy of a grab's, slotKeep)
@@ -7499,7 +7500,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // image still to come), when nothing of it may be kept. Nothing is copied: a slot compares with it where it is.
   function underTake(start, count, pieces, m, donorOf = null) {
     const sc = rtScale();
-    const dep = [m.px0 / sc, (m.top - (m.pb0 + m.h)) / sc, (m.px0 + m.w) / sc, (m.top - m.pb0) / sc];
+    const dep = underDep;
+    dep[0] = m.px0 / sc;
+    dep[1] = (m.top - (m.pb0 + m.h)) / sc;
+    dep[2] = (m.px0 + m.w) / sc;
+    dep[3] = (m.top - m.pb0) / sc;
     const ix = frameIndex(count);
     const box = frameBoxes(ix), kind = ix.kind, wide = ix.wide;
     const seenTids = [];
@@ -7646,6 +7651,211 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return k;
   }
 
+  function grabShiftSame(s, m, start, sc) {
+    if (H.env('INVAR_GLASS_SHIFT') === '0') return null;
+    const g = s.grab;
+    if (!g || g.contained || m.contained || g.progressive || m.progressive) return null;
+    if (g.w !== m.w || g.h !== m.h || g.top !== m.top ||
+        g.visX !== m.visX || g.visY !== m.visY || g.visW !== m.visW || g.visH !== m.visH ||
+        g.k !== m.k || g.dualScale !== m.dualScale || g.dualW !== m.dualW || g.dualWsp !== m.dualWsp ||
+        g.n !== m.n || g.through !== m.through || g.sg !== m.sg || g.sp !== m.sp) return null;
+    const a = start * INST;
+    if (s.gkind !== f32[a + 5] || s.gw !== f32[a + 2] || s.gh !== f32[a + 3]) return null;
+    const dx = f32[a] - s.gx, dy = f32[a + 1] - s.gy;
+    if (dx === 0 && dy === 0) return null;
+    if (!(sc > 0)) return null;
+    const dpx = dx * sc, dpb = -dy * sc;
+    const rx = Math.round(dpx), rb = Math.round(dpb);
+    if (Math.abs(dpx - rx) > 1 / 256 || Math.abs(dpb - rb) > 1 / 256) return null;
+    if (m.px0 - g.px0 !== rx || m.pb0 - g.pb0 !== rb) return null;
+    const eps = 1e-4;
+    if (Math.abs(m.gb[0] - (g.gb[0] + dx)) > eps || Math.abs(m.gb[2] - (g.gb[2] + dx)) > eps ||
+        Math.abs(m.gb[1] - (g.gb[1] + dy)) > eps || Math.abs(m.gb[3] - (g.gb[3] + dy)) > eps) return null;
+    for (let i = 0; i < m.n; i++) {
+      const o = i * 4;
+      if (Math.abs(m.shape[o] - (g.shape[o] + dx)) > eps || Math.abs(m.shape[o + 1] - (g.shape[o + 1] + dy)) > eps ||
+          m.shape[o + 2] !== g.shape[o + 2] || m.shape[o + 3] !== g.shape[o + 3]) return null;
+      for (let c = 0; c < 4; c++) if (m.rad[o + c] !== g.rad[o + c]) return null;
+    }
+    return [dx, dy];
+  }
+  function instInked(b) {
+    const k = Math.round(f32[b + 5]);
+    if (k === 7) return true;
+    const p3 = f32[b + 23];
+    if ((k === 10 || k === 11 || k === 18) && p3 > 0) return true;
+    if (k === 0 && p3 < 0) {
+      const tail = f32[b + 21] === 0 && f32[b + 22] === 0 && p3 < -0.5 && p3 > -2.5;
+      return !tail;
+    }
+    return false;
+  }
+  function isStillSolidGround(b, bx0, by0, bx1, by1) {
+    if (Math.round(f32[b + 5]) !== 0) return false;
+    if (!(f32[b + 2] >= 0 && f32[b + 3] >= 0 && f32[b + 6] <= 0 && f32[b + 11] >= 1)) return false;
+    if (f32[b + 4] !== 0 || f32[b + 20] !== 0 || f32[b + 21] !== 0 || f32[b + 22] !== 0 || f32[b + 23] !== 0 ||
+        f32[b + 32] !== 0 || f32[b + 36] !== 0 || f32[b + 37] !== 0 || f32[b + 38] !== 0 || f32[b + 39] !== 0 ||
+        f32[b + 53] !== 0 || f32[b + 55] !== 0 || f32[b + 57] !== 0 || f32[b + 59] !== 0) return false;
+    if (f32[b + 24] < 0 || f32[b + 25] < 0 || f32[b + 26] < 0 || f32[b + 27] < 0 ||
+        f32[b + 44] < 0 || f32[b + 45] < 0 || f32[b + 46] < 0 || f32[b + 47] < 0) return false;
+    if (f32[b] > bx0 || f32[b + 1] > by0 || f32[b] + f32[b + 2] < bx1 || f32[b + 1] + f32[b + 3] < by1) return false;
+    if (f32[b + 16] > bx0 || f32[b + 17] > by0 || f32[b + 18] < bx1 || f32[b + 19] < by1) return false;
+    const rclip1On = f32[b + 60] !== 0 || f32[b + 61] !== 0 || f32[b + 62] !== 0 || f32[b + 63] !== 0 ||
+      f32[b + 24] > 0 || f32[b + 25] > 0 || f32[b + 26] > 0 || f32[b + 27] > 0;
+    if (rclip1On) {
+      const r1 = Math.max(f32[b + 24], f32[b + 25], f32[b + 26], f32[b + 27]);
+      const reach1 = r1 > 0 ? 1.75 * r1 + 1.0 : 0;
+      if (f32[b + 60] > bx0 - reach1 || f32[b + 61] > by0 - reach1 ||
+          f32[b + 62] < bx1 + reach1 || f32[b + 63] < by1 + reach1) return false;
+    }
+    const r2 = Math.max(f32[b + 44], f32[b + 45], f32[b + 46], f32[b + 47]);
+    if (r2 > 0) {
+      const reach2 = 1.75 * r2 + 1.0;
+      if (f32[b + 40] > bx0 - reach2 || f32[b + 41] > by0 - reach2 ||
+          f32[b + 42] < bx1 + reach2 || f32[b + 43] < by1 + reach2) return false;
+    }
+    return true;
+  }
+  function shiftClipEq(b, kept, off, rectBase, radBase, dx, dy, dep0, dep1, dep2, dep3, strict) {
+    const eps = 1e-4;
+    let r = 0;
+    if (radBase >= 0) {
+      for (let q = 0; q < 4; q++) {
+        const ur = f32[b + radBase + q], sr = kept[off + radBase + q];
+        if (ur !== sr) return false;
+        if (ur < 0) strict = true;
+        if (ur > r) r = ur;
+      }
+    }
+    const reach = r > 0 ? 1.75 * r + 1.0 : 0;
+    for (let q = 0; q < 4; q++) {
+      const cur = f32[b + rectBase + q], prev = kept[off + rectBase + q];
+      const d = (q & 1) ? dy : dx;
+      if (Math.abs(prev) >= 1e8) {
+        if (cur !== prev) return false;
+        continue;
+      }
+      if (Math.abs(cur - (prev + d)) <= eps) continue;
+      if (strict || cur !== prev) return false;
+      const dep = q === 0 ? dep0 : q === 1 ? dep1 : q === 2 ? dep2 : dep3;
+      if (q < 2 ? !(cur <= dep - reach) : !(cur >= dep + reach)) return false;
+    }
+    return true;
+  }
+  function blurLayerBounds(arr, bi, sigma, sc, tw, th) {
+    const sf = Math.fround(sc);
+    const margin = sigma > 0 ? Math.fround(Math.ceil(Math.fround(3 * sigma)) + 2) : 0;
+    const mp = Math.fround(margin * sf);
+    // Round the origin and padded extent separately, as in the native hosts.
+    const x = Math.fround(arr[bi] * sf), y = Math.fround(arr[bi + 1] * sf);
+    const wm = Math.fround(Math.fround(arr[bi + 2] + margin) * sf);
+    const hm = Math.fround(Math.fround(arr[bi + 3] + margin) * sf);
+    const px0 = Math.max(0, Math.floor(x - mp));
+    const py0 = Math.max(0, Math.floor(y - mp));
+    const px1 = Math.min(tw, Math.ceil(x + wm));
+    const py1 = Math.min(th, Math.ceil(y + hm));
+    return [px0, py0, px1, py1];
+  }
+  function underShiftSame(kept, refs, start, dx, dy, m, g, sc, tw, th) {
+    const eps = 1e-4;
+    // Include both captures and the full area their adaptive content samples.
+    const dep0 = Math.min(m.px0 / sc, g.px0 / sc, underDep[0], underDep[0] - dx);
+    const dep1 = Math.min((m.top - m.pb0 - m.h) / sc, (g.top - g.pb0 - g.h) / sc, underDep[1], underDep[1] - dy);
+    const dep2 = Math.max((m.px0 + m.w) / sc, (g.px0 + g.w) / sc, underDep[2], underDep[2] - dx);
+    const dep3 = Math.max((m.top - m.pb0) / sc, (g.top - g.pb0) / sc, underDep[3], underDep[3] - dy);
+    const rx = m.px0 - g.px0, ry = g.pb0 - m.pb0;
+    let inBlur = 0;
+    let off = 0;
+    for (let p = 0; p < underPicked; p++) {
+      const b = underIdx[p] * INST;
+      const tid = f32[b + 20];
+      if (refs && refs[p]) {
+        if (!(tid < 0) || tid === f32[start * INST + 20] || captureKeys.get(tid) !== refs[p]) return false;
+      }
+      let exact = true;
+      for (let j = 0; j < INST; j++) {
+        if (j === 20 && refs && refs[p]) continue;
+        if (kept[off + j] !== f32[b + j]) { exact = false; break; }
+      }
+      const kind = Math.round(f32[b + 5]);
+      if (kind === 15 && inBlur > 0) inBlur--;
+      if (exact) {
+        if (inBlur > 0 || !isStillSolidGround(b, dep0, dep1, dep2, dep3)) return false;
+        off += INST;
+        continue;
+      }
+      if (kind === 17) return false;
+      if (kind === 14) {
+        const cur = blurLayerBounds(f32, b, Math.abs(f32[b + 7]), sc, tw, th);
+        const prev = blurLayerBounds(kept, off, Math.abs(kept[off + 7]), sc, tw, th);
+        if (cur[0] - prev[0] !== rx || cur[2] - prev[2] !== rx ||
+            cur[1] - prev[1] !== ry || cur[3] - prev[3] !== ry) return false;
+      }
+      const localClip = f32[b + 32] !== 0 && f32[b + 35] <= 0.5;
+      const strictClip = localClip || inBlur > 0 || kind === 14;
+      const inked = instInked(b);
+      const uRclip1On = f32[b + 60] !== 0 || f32[b + 61] !== 0 || f32[b + 62] !== 0 || f32[b + 63] !== 0;
+      const sRclip1On = kept[off + 60] !== 0 || kept[off + 61] !== 0 || kept[off + 62] !== 0 || kept[off + 63] !== 0;
+      const uRclip2On = f32[b + 44] !== 0 || f32[b + 45] !== 0 || f32[b + 46] !== 0 || f32[b + 47] !== 0;
+      const sRclip2On = kept[off + 44] !== 0 || kept[off + 45] !== 0 || kept[off + 46] !== 0 || kept[off + 47] !== 0;
+      if (uRclip1On !== sRclip1On || uRclip2On !== sRclip2On) return false;
+      for (let j = 0; j < INST; j++) {
+        if (j === 20 && refs && refs[p]) continue;
+        const prev = kept[off + j], cur = f32[b + j];
+        if (j === 0) {
+          if (Math.abs(cur - (prev + dx)) > eps) return false;
+        } else if (j === 1) {
+          if (Math.abs(cur - (prev + dy)) > eps) return false;
+        } else if (j === 16) {
+          if (!shiftClipEq(b, kept, off, 16, -1, dx, dy, dep0, dep1, dep2, dep3, strictClip)) return false;
+        } else if (j === 17 || j === 18 || j === 19) {
+          continue;
+        } else if (j === 40) {
+          if (uRclip2On) {
+            if (!shiftClipEq(b, kept, off, 40, 44, dx, dy, dep0, dep1, dep2, dep3, strictClip)) return false;
+          } else {
+            for (let q = 0; q < 4; q++) {
+              const d = (q & 1) ? dy : dx;
+              if (f32[b + 40 + q] !== kept[off + 40 + q] && Math.abs(f32[b + 40 + q] - (kept[off + 40 + q] + d)) > eps) return false;
+            }
+          }
+        } else if (j === 41 || j === 42 || j === 43) {
+          continue;
+        } else if (j === 60) {
+          if (uRclip1On && !shiftClipEq(b, kept, off, 60, 24, dx, dy, dep0, dep1, dep2, dep3, strictClip)) return false;
+        } else if (j === 61 || j === 62 || j === 63) {
+          continue;
+        } else if (j === 33 || j === 34) {
+          const d = j === 33 ? dx : dy;
+          if (f32[b + 32] !== 0) {
+            if (Math.abs(cur - (prev + d)) > eps) return false;
+          } else if (cur !== prev && Math.abs(cur - (prev + d)) > eps) {
+            return false;
+          }
+        } else if (j === 52 || j === 54 || j === 56 || j === 58) {
+          const d = (j === 56 || j === 58) ? dx : dy;
+          if (f32[b + j + 1] !== 0 || kept[off + j + 1] !== 0) {
+            if (Math.abs(cur - (prev + d)) > eps) return false;
+          } else if (cur !== prev) {
+            return false;
+          }
+        } else if (inked && j === 21) {
+          if (Math.abs(cur - (prev + dx)) > eps) return false;
+        } else if (inked && j === 22) {
+          if (Math.abs(cur - (prev + dy)) > eps) return false;
+        } else if (cur !== prev) {
+          return false;
+        }
+      }
+      if (kind === 14) inBlur++;
+      off += INST;
+    }
+    for (let r = 0; r < underRowsN; r += 2) {
+      const b0 = underRows[r] * INST, b1 = underRows[r + 1] * INST;
+      for (let j = b0; j < b1; j++) if (kept[off++] !== f32[j]) return false;
+    }
+    return true;
+  }
   // A slot that holds the blur of what is under `m` now (underTake), `key` its target's size, scale and ground: its
   // copy compared with the frame's where that is (f32), the first difference ending it (as a moved canvas has one in
   // its first moved instance under the glass).
@@ -7657,6 +7867,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       for (let j = 0; j < 6; j++) if (s.key[j] !== key[j]) { eq = false; break; }
       if (!eq || !grabSame(s.grab, m)) continue;
       if (underSame(s.under, s.refs, start)) return s;
+    }
+    for (let i = 0; i < GLASS_SLOTS; i++) {
+      const s = glassSlots[i];
+      if (!s.valid || s.underN !== underNowN || s.picked !== underPicked) continue;
+      let eq = true;
+      for (let j = 0; j < 6; j++) if (s.key[j] !== key[j]) { eq = false; break; }
+      if (!eq) continue;
+      const shift = grabShiftSame(s, m, start, key[2]);
+      if (shift && underShiftSame(s.under, s.refs, start, shift[0], shift[1], m, s.grab, key[2], key[0], key[1])) return s;
     }
     return null;
   }
@@ -7956,6 +8175,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       rad: m.rad.slice(0, m.n * 4),
       edge: m.edge ? m.edge.slice() : null,
     };
+    const ga = start * INST;
+    s.gx = f32[ga];
+    s.gy = f32[ga + 1];
+    s.gw = f32[ga + 2];
+    s.gh = f32[ga + 3];
+    s.gkind = f32[ga + 5];
     s.key = key;
     s.refs = refs;
     s.valid = true;
@@ -10874,17 +11099,7 @@ void main() {
         const bi = start * INST;
         const sigma = Math.abs(f32[bi + 7]);
         const passthrough = (sigma <= 0 && f32[bi + 6] > 0.5);
-        const sf = Math.fround(sc);
-        const margin = sigma > 0 ? Math.fround(Math.ceil(Math.fround(3 * sigma)) + 2) : 0;
-        const mp = Math.fround(margin * sf);
-        // Round the origin and padded extent separately, as in the native hosts.
-        const x = Math.fround(f32[bi] * sf), y = Math.fround(f32[bi + 1] * sf);
-        const wm = Math.fround(Math.fround(f32[bi + 2] + margin) * sf);
-        const hm = Math.fround(Math.fround(f32[bi + 3] + margin) * sf);
-        const px0 = Math.max(0, Math.floor(x - mp));
-        const py0 = Math.max(0, Math.floor(y - mp));
-        const px1 = Math.min(tw, Math.ceil(x + wm));
-        const py1 = Math.min(th, Math.ceil(y + hm));
+        const [px0, py0, px1, py1] = blurLayerBounds(f32, bi, sigma, sc, tw, th);
         const bw = px1 - px0, bh = py1 - py0;
         const pb0 = th - (py0 + bh);
         if (bw <= 0 || bh <= 0 || (!passthrough && sigma <= 0)) {
@@ -17189,6 +17404,8 @@ void main() {
       grabLevels,
       grabOf,
       grabSame,
+      blurLayerBounds,
+      grabShiftSame,
       grad,
       gshape,
       guvc,
@@ -17222,6 +17439,7 @@ void main() {
       takeParts,
       texSourceOf,
       underSame,
+      underShiftSame,
       underTake,
       veilAssign,
       views,
