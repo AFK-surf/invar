@@ -546,7 +546,7 @@ inline bool parse_toast_launch(const std::wstring &invoked_args, std::wstring &o
 
 // Builds a well-formed ToastGeneric XML document with optional escaped `launch` attribute.
 inline std::wstring build_toast_xml(const std::wstring &title, const std::wstring &body,
-                                    const std::wstring &launch = std::wstring()) {
+                                    const std::wstring &launch = std::wstring(), bool silent = false) {
   std::wstring xml;
   if (launch.empty()) {
     xml = L"<toast>";
@@ -554,7 +554,9 @@ inline std::wstring build_toast_xml(const std::wstring &title, const std::wstrin
     xml = L"<toast launch=\"" + xml_escape_attr(launch) + L"\">";
   }
   xml += L"<visual><binding template=\"ToastGeneric\"><text>" + xml_escape_text(title) + L"</text><text>" +
-         xml_escape_text(body) + L"</text></binding></visual></toast>";
+         xml_escape_text(body) + L"</text></binding></visual>";
+  if (silent) xml += L"<audio silent=\"true\"/>";
+  xml += L"</toast>";
   return xml;
 }
 

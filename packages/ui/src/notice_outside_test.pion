@@ -1,5 +1,25 @@
 import "view"
 
+test "notice_show replaces the silent flag with the same tag" {
+  let t = Tester::new(fn(_) { })
+  notice_show(channel="chat", tag="n", title="Hi", body="First", opens="/1")
+  let first = t.notices()
+  if first.length() != 1 || first[0].silent {
+    panic("expected default sound")
+  }
+  notice_show(channel="chat", tag="n", title="Hi", body="Second", opens="/2", silent=true)
+  let second = t.notices()
+  if second.length() != 1 || !second[0].silent || second[0].opens != "/2" {
+    panic("expected a silent replacement")
+  }
+  notice_show(channel="chat", tag="n", title="Hi", body="Third", opens="/3")
+  let third = t.notices()
+  if third.length() != 1 || third[0].silent || third[0].opens != "/3" {
+    panic("expected replacement to restore default sound")
+  }
+  t.dispose()
+}
+
 test "outside_notice delivers tapped notification immediately between frames without waiting for draw" {
   let seen : Array[String] = []
   let t = Tester::new(fn(_) { }, tree=fn(v : view::View) {

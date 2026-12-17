@@ -4278,11 +4278,11 @@ fn FakeHost::open_notice(self : FakeHost, index : Int) -> Unit {
 
 ///|
 /// A notification shown: kept, one of the same tag replaced.
-fn FakeHost::nt_show(self : FakeHost, channel : String, tag : String, title : String, body : String, opens : String) -> Unit {
+fn FakeHost::nt_show(self : FakeHost, channel : String, tag : String, title : String, body : String, opens : String, silent : Bool) -> Unit {
   let kept = collections::arr_filter(self.notices, fn(n) { tag == "" || n.tag != tag })
   self.notices.clear()
   self.notices.extend(kept)
-  self.notices.push(Notice::{ channel: channel, tag: tag, title: title, body: body, opens: opens })
+  self.notices.push(Notice::{ channel: channel, tag: tag, title: title, body: body, opens: opens, silent: silent })
 }
 
 ///|
@@ -5302,7 +5302,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.cl_files = fn(a0) { self.cl_files(a0) }
   h.cl_file_name = fn(a0, a1) { self.cl_file_name(a0, a1) }
   h.cl_file = fn(a0, a1) { self.cl_file(a0, a1) }
-  h.nt_show = fn(a0, a1, a2, a3, a4) { self.nt_show(a0, a1, a2, a3, a4) }
+  h.nt_show = fn(a0, a1, a2, a3, a4, a5) { self.nt_show(a0, a1, a2, a3, a4, a5) }
   h.nt_cancel = fn(a0) { self.nt_cancel(a0) }
   h.nt_state = fn(a0) { self.nt_state(a0) }
   h.nt_text = fn(a0) { self.nt_text(a0) }

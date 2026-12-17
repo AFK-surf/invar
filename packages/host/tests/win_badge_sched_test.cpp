@@ -313,6 +313,12 @@ static void test_toast_launch_encode_decode_and_xml(void) {
   CHECK(out_opens == L"legacy://room/99");
   CHECK(out_pid == 0 && out_seq == 0);
 
+  const auto normal = mb::build_toast_xml(L"A", L"B", encoded, false);
+  CHECK(normal == mb::build_toast_xml(L"A", L"B", encoded));
+  CHECK(normal.find(L"<audio") == std::wstring::npos);
+  CHECK(mb::build_toast_xml(L"A", L"B", encoded, true) ==
+        normal.substr(0, normal.size() - 8) + L"<audio silent=\"true\"/></toast>");
+
   // XML builder escapes title, body, and launch attribute safely.
   std::wstring xml = mb::build_toast_xml(L"A&B <1>", L"\"Hi\" 'there'\x01\n", encoded);
   CHECK(xml.find(L"<toast launch=\"" + encoded + L"\">") == 0);
@@ -357,6 +363,7 @@ struct FakeNoticeOps {
   bool com_activator_ready = true;
   int next_toast = 1;
   int next_token = 100;
+  std::vector<bool> silent_flags;
   int show_calls = 0;
   int revoke_calls = 0;
   int remove_history_calls = 0;
@@ -366,11 +373,12 @@ struct FakeNoticeOps {
   bool ensure_ready() { return true; }
   int32_t query_setting() { return 1; }
   bool show_toast(const std::wstring &tag, const std::wstring &title, const std::wstring &body,
-                  const std::wstring &opens, ToastHandle &out_toast, Token &out_token, bool &out_subscribed) {
+                  const std::wstring &opens, bool silent, ToastHandle &out_toast, Token &out_token, bool &out_subscribed) {
     (void)tag;
     (void)title;
     (void)body;
     (void)opens;
+    silent_flags.push_back(silent);
     show_calls++;
     out_toast = next_toast++;
     if (com_activator_ready) {
@@ -403,8 +411,9 @@ static void test_notice_queue_com_activator_and_fallback(void) {
     ops.com_activator_ready = true;
 
     q.enqueue_show(L"conv-1", L"Msg 1", L"Hello", L"open/1");
-    q.enqueue_show(L"conv-1", L"Msg 2", L"World", L"open/2");
+    q.enqueue_show(L"conv-1", L"Msg 2", L"World", L"open/2", true);
     q.drain(ops);
+    CHECK(ops.silent_flags == std::vector<bool>({false, true}));
     CHECK(ops.show_calls == 2);
     CHECK(ops.revoke_calls == 0);
     CHECK(q.active_count_for_test() == 1);

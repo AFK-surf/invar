@@ -24,7 +24,7 @@ final class NoticesQueue {
     interface Ops {
         boolean ensureChannel(Object ctx, String channel, boolean onlyIfMissing);
 
-        void show(Object ctx, String tag, String title, String body, String opens);
+        void show(Object ctx, String tag, String title, String body, String opens, boolean silent);
 
         void cancel(Object ctx, String tag);
 
@@ -51,6 +51,7 @@ final class NoticesQueue {
         final String title;
         final String body;
         final String opens;
+        final boolean silent;
         final boolean tap;
         final String words;
         final Runnable onDone;
@@ -62,7 +63,7 @@ final class NoticesQueue {
         int result;
 
         Task(Kind kind, Object ctx, String channel, String tag, String title, String body, String opens,
-             boolean tap, String words, Runnable onDone, boolean awaitable) {
+             boolean silent, boolean tap, String words, Runnable onDone, boolean awaitable) {
             this.kind = kind;
             this.ctx = ctx;
             this.channel = channel;
@@ -70,6 +71,7 @@ final class NoticesQueue {
             this.title = title;
             this.body = body;
             this.opens = opens;
+            this.silent = silent;
             this.tap = tap;
             this.words = words;
             this.onDone = onDone;
@@ -77,7 +79,7 @@ final class NoticesQueue {
         }
     }
 
-    private static final Task REFRESH_TASK = new Task(Kind.REFRESH, null, null, null, null, null, null, false, null, null, false);
+    private static final Task REFRESH_TASK = new Task(Kind.REFRESH, null, null, null, null, null, null, false, false, null, null, false);
 
     private final Ops ops;
     private final boolean autoStart;
@@ -165,21 +167,25 @@ final class NoticesQueue {
     }
 
     void enqueueShow(Object ctx, String channel, String tag, String title, String body, String opens) {
-        enqueue(new Task(Kind.SHOW, ctx, channel, tag, title, body, opens, false, null, null, false));
+        enqueueShow(ctx, channel, tag, title, body, opens, false);
+    }
+
+    void enqueueShow(Object ctx, String channel, String tag, String title, String body, String opens, boolean silent) {
+        enqueue(new Task(Kind.SHOW, ctx, channel, tag, title, body, opens, silent, false, null, null, false));
     }
 
     void enqueueExternalShow(Object ctx, String channel, String tag, String title, String body, String opens, Runnable onDone) {
-        enqueue(new Task(Kind.EXTERNAL_SHOW, ctx, channel, tag, title, body, opens, false, null, onDone, false));
+        enqueue(new Task(Kind.EXTERNAL_SHOW, ctx, channel, tag, title, body, opens, false, false, null, onDone, false));
     }
 
     boolean showExternalAwait(Object ctx, String channel, String tag, String title, String body, String opens, long timeoutMs) {
-        Task task = new Task(Kind.EXTERNAL_SHOW, ctx, channel, tag, title, body, opens, false, null, null, true);
+        Task task = new Task(Kind.EXTERNAL_SHOW, ctx, channel, tag, title, body, opens, false, false, null, null, true);
         enqueue(task);
         return awaitTask(task, timeoutMs);
     }
 
     void enqueueCancel(Object ctx, String tag) {
-        enqueue(new Task(Kind.CANCEL, ctx, null, tag, null, null, null, false, null, null, false));
+        enqueue(new Task(Kind.CANCEL, ctx, null, tag, null, null, null, false, false, null, null, false));
     }
 
     int drive(Object ctx, boolean tap, String words, long timeoutMs) {
@@ -197,12 +203,12 @@ final class NoticesQueue {
                 } else {
                     if (!activeDrive.done) return DRIVE_TIMEOUT;
                     activeDrive = null;
-                    task = new Task(Kind.DRIVE, ctx, null, null, null, null, null, tap, words, null, true);
+                    task = new Task(Kind.DRIVE, ctx, null, null, null, null, null, false, tap, words, null, true);
                     activeDrive = task;
                     enqueueLocked(task);
                 }
             } else {
-                task = new Task(Kind.DRIVE, ctx, null, null, null, null, null, tap, words, null, true);
+                task = new Task(Kind.DRIVE, ctx, null, null, null, null, null, false, tap, words, null, true);
                 activeDrive = task;
                 enqueueLocked(task);
             }
@@ -330,11 +336,11 @@ final class NoticesQueue {
                             lastChannelName = task.channel;
                         }
                     }
-                    ops.show(task.ctx, task.tag, task.title, task.body, task.opens);
+                    ops.show(task.ctx, task.tag, task.title, task.body, task.opens, task.silent);
                     break;
                 case EXTERNAL_SHOW:
                     ops.ensureChannel(task.ctx, task.channel, true);
-                    ops.show(task.ctx, task.tag, task.title, task.body, task.opens);
+                    ops.show(task.ctx, task.tag, task.title, task.body, task.opens, task.silent);
                     break;
                 case CANCEL:
                     ops.cancel(task.ctx, task.tag);

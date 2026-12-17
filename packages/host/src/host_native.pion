@@ -518,6 +518,7 @@ extern "C" fn c_nt_show(
   bo_len : Int64,
   op : Ptr,
   op_len : Int64,
+  silent : Int,
 ) -> Unit = "pion_host_nt_show"
 extern "C" fn c_nt_cancel(tag : Ptr, tag_len : Int64) -> Unit = "pion_host_nt_cancel"
 extern "C" fn c_nt_state(what : Int) -> Int = "mb_host_notice_state"
@@ -1464,7 +1465,7 @@ fn mk_start(image : Bytes, marks : String) -> Int {
 fn mk_state(id : Int) -> Int { c_mk_state(id) }
 fn mk_png(id : Int) -> Bytes { take_mb_bytes(c_mk_png(id)) }
 
-fn nt_show(channel : String, tag : String, title : String, body : String, opens : String) -> Unit {
+fn nt_show(channel : String, tag : String, title : String, body : String, opens : String, silent : Bool) -> Unit {
   c_nt_show(
     str_data_ptr(channel),
     channel.length().to_int64(),
@@ -1476,6 +1477,7 @@ fn nt_show(channel : String, tag : String, title : String, body : String, opens 
     body.length().to_int64(),
     str_data_ptr(opens),
     opens.length().to_int64(),
+    if silent { 1 } else { 0 },
   )
 }
 fn nt_cancel(tag : String) -> Unit { c_nt_cancel(str_data_ptr(tag), tag.length().to_int64()) }

@@ -23,6 +23,7 @@ struct WinNoticeOp {
   std::wstring title;
   std::wstring body;
   std::wstring opens;
+  bool silent = false;
 };
 
 template <typename Ops>
@@ -37,7 +38,7 @@ class WinNoticeQueue {
 
   void set_initial_setting(int32_t value) { setting_.store(value, std::memory_order_release); }
 
-  void enqueue_show(std::wstring tag, std::wstring title, std::wstring body, std::wstring opens) {
+  void enqueue_show(std::wstring tag, std::wstring title, std::wstring body, std::wstring opens, bool silent = false) {
     std::lock_guard<std::mutex> lock(mu_);
     if (dead_) return;
     ops_.push_back(WinNoticeOp{
@@ -46,6 +47,7 @@ class WinNoticeQueue {
         std::move(title),
         std::move(body),
         std::move(opens),
+        silent,
     });
   }
 
@@ -124,7 +126,7 @@ class WinNoticeQueue {
         revoke_active(ops, op.tag);
         if (ops.ensure_ready()) {
           ActiveToast entry{};
-          if (ops.show_toast(op.tag, op.title, op.body, op.opens, entry.toast, entry.token, entry.subscribed)) {
+          if (ops.show_toast(op.tag, op.title, op.body, op.opens, op.silent, entry.toast, entry.token, entry.subscribed)) {
             active_[op.tag] = std::move(entry);
           }
         }

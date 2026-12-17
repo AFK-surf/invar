@@ -59,8 +59,8 @@ public final class Notices {
         }
 
         @Override
-        public void show(Object ctx, String tag, String title, String body, String opens) {
-            showDirect((Context) ctx, tag, title, body, opens);
+        public void show(Object ctx, String tag, String title, String body, String opens, boolean silent) {
+            showDirect((Context) ctx, tag, title, body, opens, silent);
         }
 
         @Override
@@ -161,9 +161,13 @@ public final class Notices {
 
     /** Shown in `channel` (made, or renamed, as it is shown), replacing any of the same tag (Notifier.show). */
     static void show(String channel, String tag, String title, String body, String opens) {
+        show(channel, tag, title, body, opens, false);
+    }
+
+    static void show(String channel, String tag, String title, String body, String opens, boolean silent) {
         Context c = appContext();
         if (c == null || tag == null) return;
-        QUEUE.enqueueShow(c, channel, tag, title, body, opens);
+        QUEUE.enqueueShow(c, channel, tag, title, body, opens, silent);
     }
 
     /**
@@ -190,7 +194,7 @@ public final class Notices {
         QUEUE.enqueueExternalShow(app, channel, tag, title, body, opens, onDone);
     }
 
-    private static void showDirect(Context c, String tag, String title, String body, String opens) {
+    private static void showDirect(Context c, String tag, String title, String body, String opens, boolean silent) {
         NotificationManager m = manager(c);
         if (m == null) return;
         Intent open = new Intent(c, MainActivity.class).putExtra(OPENS, opens)
@@ -198,7 +202,7 @@ public final class Notices {
         // one each tag (its extras alone would not tell two apart)
         PendingIntent tap = PendingIntent.getActivity(c, tag.hashCode(), open,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification n = new Notification.Builder(c, CHANNEL)
+        Notification.Builder builder = new Notification.Builder(c, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setColor(c.getColor(R.color.invar_notice))
                 .setContentTitle(title)
@@ -206,9 +210,13 @@ public final class Notices {
                 .setStyle(new Notification.BigTextStyle().bigText(body))
                 .setContentIntent(tap)
                 .setAutoCancel(true)
-                .setCategory(Notification.CATEGORY_MESSAGE)
-                .build();
-        m.notify(tag, ID, n);
+                .setCategory(Notification.CATEGORY_MESSAGE);
+        if (silent) {
+            // Only a summary may alert. Keep each tag in its own group without a summary.
+            builder.setGroup("invar.silent:" + (tag == null || tag.isEmpty() ? "default" : tag))
+                    .setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY);
+        }
+        m.notify(tag, ID, builder.build());
         // (its words only where a run is driven, which checks one by them: Host.driven)
         if (Host.driven()) Host.log("NOTICE " + tag + "\t" + title + "\t" + body);
         else Host.log("NOTICE " + tag + "\ttitle=" + title.length() + "\tbody=" + body.length());

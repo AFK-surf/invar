@@ -427,8 +427,8 @@ struct WinNoticeOps {
   }
 
   ComPtr<IToastNotification> toast_of(const std::wstring &tag, const std::wstring &title, const std::wstring &body,
-                                      const std::wstring &launch) {
-    std::wstring xml = mb::build_toast_xml(title, body, launch);
+                                      const std::wstring &launch, bool silent) {
+    std::wstring xml = mb::build_toast_xml(title, body, launch, silent);
     ComPtr<IInspectable> made;
     ComPtr<IXmlDocument> doc;
     ComPtr<IXmlDocumentIO> io;
@@ -450,10 +450,10 @@ struct WinNoticeOps {
   }
 
   bool show_toast(const std::wstring &tag, const std::wstring &title, const std::wstring &body,
-                  const std::wstring &opens, ToastHandle &out_toast, Token &out_token, bool &out_subscribed) {
+                  const std::wstring &opens, bool silent, ToastHandle &out_toast, Token &out_token, bool &out_subscribed) {
     uint64_t seq = ++next_seq;
     std::wstring launch = mb::encode_toast_launch(pid_token, seq, tag, opens);
-    ComPtr<IToastNotification> toast = toast_of(tag, title, body, launch);
+    ComPtr<IToastNotification> toast = toast_of(tag, title, body, launch, silent);
     if (!toast) return false;
     out_token = {};
     out_subscribed = false;
@@ -589,7 +589,7 @@ void mb_win_notify_refresh(void) {
 }
 
 void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit_string_t title, moonbit_string_t body,
-                         moonbit_string_t opens) {
+                         moonbit_string_t opens, int32_t silent) {
   (void)channel;  // (one list per app: Windows has no channels of an app's)
   Notice n{wide(tag), wide(title), wide(body), wide(opens)};
   forget(n.tag);
@@ -602,7 +602,7 @@ void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit
   if (has_app_id()) {
     mb_win_notify_start();
     NoticeWorker *w = get_notice_worker();
-    w->queue.enqueue_show(n.tag, n.title, n.body, n.opens);
+    w->queue.enqueue_show(n.tag, n.title, n.body, n.opens, silent != 0);
     if (w->wake_ev) SetEvent(w->wake_ev);
   }
   notices.push_back(std::move(n));

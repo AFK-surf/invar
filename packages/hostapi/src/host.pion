@@ -279,7 +279,7 @@ pub struct Host {
   pub mut mk_start : (Bytes, String) -> Int
   pub mut mk_state : (Int) -> Int
   pub mut mk_png : (Int) -> Bytes
-  pub mut nt_show : (String, String, String, String, String) -> Unit
+  pub mut nt_show : (String, String, String, String, String, Bool) -> Unit
   pub mut rn_dirty : (Double, Double, Double, Double) -> Unit
   pub mut rn_scroll_shift : Option[(Double, Double, Double, Double, Int, Int) -> Unit]
   pub mut rn_glass_light_angle : (Double) -> Unit
@@ -698,7 +698,7 @@ pub fn Host::noop() -> Host {
     mk_start: fn(_, _) { 0 },
     mk_state: local_zero_int,
     mk_png: local_bytes_int,
-    nt_show: fn(_, _, _, _, _) { () },
+    nt_show: fn(_, _, _, _, _, _) { () },
     rn_dirty: local_unit_double_double_double_double,
     rn_scroll_shift: None,
     rn_glass_light_angle: local_unit_double,
@@ -3551,8 +3551,8 @@ fn mk_png(id : Int) -> Bytes {
 }
 
 ///|
-fn nt_show(channel : String, tag : String, title : String, body : String, opens : String) -> Unit {
-  (current.v.nt_show)(channel, tag, title, body, opens)
+fn nt_show(channel : String, tag : String, title : String, body : String, opens : String, silent : Bool) -> Unit {
+  (current.v.nt_show)(channel, tag, title, body, opens, silent)
 }
 
 ///|

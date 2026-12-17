@@ -2727,7 +2727,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.haptic) H.haptic(k | 0);
     },
-    mb_web_nt_show(chP, chL, tagP, tagL, titleP, titleL, bodyP, bodyL, opensP, opensL) {
+    mb_web_nt_show(chP, chL, tagP, tagL, titleP, titleL, bodyP, bodyL, opensP, opensL, silent) {
       const H = host();
       if (H && H.noticeShow) {
         H.noticeShow(
@@ -2736,6 +2736,7 @@ export function attachHostBridge(rt, perfHooks = {}) {
           rt.readUtf8(titleP, titleL),
           rt.readUtf8(bodyP, bodyL),
           rt.readUtf8(opensP, opensL),
+          !!silent,
         );
       }
     },

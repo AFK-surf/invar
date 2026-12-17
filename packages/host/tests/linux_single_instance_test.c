@@ -148,7 +148,7 @@ static int test_notice_clicked_front_seq(void) {
 }
 
 // What mb_host_notice_show says on stdout for `title` and `body` ("" where it could not be read back).
-static void notice_said(const char *title, const char *body, char *out, size_t cap) {
+static void notice_said(const char *title, const char *body, char *out, size_t cap, int silent) {
   out[0] = 0;
   fflush(stdout);
   FILE *f = tmpfile();
@@ -157,7 +157,10 @@ static void notice_said(const char *title, const char *body, char *out, size_t c
   dup2(fileno(f), fileno(stdout));
   // (this file's utf8 reads a moonbit_string_t as the C string it points at)
   mb_host_notice_show((moonbit_string_t) "", (moonbit_string_t) "chat-7", (moonbit_string_t)title,
-                      (moonbit_string_t)body, (moonbit_string_t) "/o/chat-7");
+                      (moonbit_string_t)body, (moonbit_string_t) "/o/chat-7", silent);
+  assert(notices && notices->len > 0);
+  notice_kept *kept = g_ptr_array_index(notices, notices->len - 1);
+  assert(kept->silent == silent);
   fflush(stdout);
   dup2(saved, fileno(stdout));
   close(saved);
@@ -175,11 +178,11 @@ static int test_notice_log_words(void) {
   life_app = NULL;  // (kept, not sent to the desktop)
   char said[512];
   g_looked_at = 0;
-  notice_said("Lunch at noon?", "Sam: the usual place, caf\xc3\xa9 by the river", said, sizeof said);
+  notice_said("Lunch at noon?", "Sam: the usual place, caf\xc3\xa9 by the river", said, sizeof said, 0);
   int ok = !strcmp(said, "NOTICE chat-7\ttitle=14\tbody=40\n") && !strstr(said, "Lunch") && !strstr(said, "river");
   if (!ok) fprintf(stderr, "ERROR: a product run's notice said its words or not its lengths: %s", said);
   g_looked_at = 1;
-  notice_said("Lunch at noon?", "Sam: the usual place, caf\xc3\xa9 by the river", said, sizeof said);
+  notice_said("Lunch at noon?", "Sam: the usual place, caf\xc3\xa9 by the river", said, sizeof said, 1);
   if (strcmp(said, "NOTICE chat-7\tLunch at noon?\tSam: the usual place, caf\xc3\xa9 by the river\n") != 0) {
     fprintf(stderr, "ERROR: a scripted run's notice did not say its words as before: %s", said);
     ok = 0;

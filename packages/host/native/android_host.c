@@ -304,7 +304,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_pdf_close = (*env)->GetStaticMethodID(env, pdfs_cls, "close", "(I)V");
   notices_cls = (*env)->NewGlobalRef(env, (*env)->FindClass(env, "dev/invar/Notices"));
   m_nt_show = (*env)->GetStaticMethodID(env, notices_cls, "show",
-                                        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+                                        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V");
   m_nt_cancel = (*env)->GetStaticMethodID(env, notices_cls, "cancel", "(Ljava/lang/String;)V");
   m_nt_state = (*env)->GetStaticMethodID(env, notices_cls, "state", "(I)I");
   m_nt_text = (*env)->GetStaticMethodID(env, notices_cls, "text", "(I)Ljava/lang/String;");
@@ -3421,10 +3421,10 @@ void mb_host_keep_end(int32_t id) {
 // MainActivity, which keeps what it opens until the app asks (Notices.text 0).
 
 void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit_string_t title, moonbit_string_t body,
-                         moonbit_string_t opens) {
+                         moonbit_string_t opens, int32_t silent) {
   JNIEnv *env = env_();
   jstring c = jstr(env, channel), t = jstr(env, tag), h = jstr(env, title), b = jstr(env, body), o = jstr(env, opens);
-  (*env)->CallStaticVoidMethod(env, notices_cls, m_nt_show, c, t, h, b, o);
+  (*env)->CallStaticVoidMethod(env, notices_cls, m_nt_show, c, t, h, b, o, (jboolean)(silent != 0));
   (*env)->DeleteLocalRef(env, c);
   (*env)->DeleteLocalRef(env, t);
   (*env)->DeleteLocalRef(env, h);
