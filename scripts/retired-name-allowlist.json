@@ -43,7 +43,7 @@
     },
     {
       "file": "web/host.js",
-      "text": "if (v == null && String(n).startsWith('INVAR_')) return H.env('MBUI_' + String(n).slice(6));",
+      "text": "const legacy = 'MBUI_' + key.slice(6);",
       "why": "old switch names read as a fallback where the new INVAR_* / debug.invar.* / Invar<Key> name is unset; TODO(remove after 2026-12-24) (web query parameters)"
     },
     {
