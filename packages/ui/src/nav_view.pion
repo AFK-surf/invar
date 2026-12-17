@@ -379,7 +379,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
         let entry = nav.entry(k)
         // A page made as nodes can move as one. Old pages, sheets, waits and tab swaps keep
         // their placement and paint bindings. Never let both transforms move the same page.
-        let layered = transition == NavTransition::layered() && signals::untracked(fn() { entry is Some(e) && made(e.page) is Some(_) })
+        let layered = transition != NavTransition::flat() && signals::untracked(fn() { entry is Some(e) && made(e.page) is Some(_) })
         let sliding = fn() {
           if !layered { return false }
           nav.said.get()
