@@ -375,6 +375,38 @@ int main(void) {
     CHECK(mb_glass_damage_expand(f, 1, r3, &rn3, 1470.0, 866.0, 2.0, NULL));
     CHECK(rn3 == 1 && r3[0][0] == 303.0 && r3[0][2] == 719.0);
   }
+  // 7) a progressive blur's capture reaches 2 blurs past the edges it fades out at, within its clip
+  //    (mb_prog_capture_reach, as grab_of): glass 0..300 x 0..80, blur 32, fading out toward its foot, so its capture
+  //    reaches to 144; bare words below its foot (90..100) widen it, but the reach is from the glass's own box, not
+  //    past the words: a change at 150 leaves it be, at 140 takes it, and one beside an edge that does not fade too
+  {
+    float f[2 * MB_INST];
+    inst(f, 0.0f, 0.0f, 300.0f, 80.0f, 5, -1.0f);
+    f[7] = 32.0f;
+    f[22] = -1.0f;
+    f[54] = 80.0f;
+    f[55] = 40.0f;
+    bare_words(f + MB_INST, 150.0f, 95.0f, 20.0f, 5.0f);
+    double below[4][4] = {{100.0, 150.0, 20.0, 5.0}};
+    int nb = 1;
+    CHECK(mb_glass_damage_expand(f, 2, below, &nb, 400.0, 400.0, 2.0, NULL));
+    CHECK(nb == 1 && below[0][0] == 100.0 && below[0][1] == 150.0 && below[0][2] == 20.0 && below[0][3] == 5.0);
+    double in_reach[4][4] = {{100.0, 140.0, 20.0, 2.0}};
+    int ni = 1;
+    CHECK(mb_glass_damage_expand(f, 2, in_reach, &ni, 400.0, 400.0, 2.0, NULL));
+    CHECK(ni == 1 && in_reach[0][0] <= 0.0 && in_reach[0][1] <= 0.0 && in_reach[0][0] + in_reach[0][2] >= 300.0 &&
+          in_reach[0][1] + in_reach[0][3] >= 144.0 && in_reach[0][1] + in_reach[0][3] <= 148.0);
+    double beside[4][4] = {{310.0, 10.0, 20.0, 20.0}};
+    int ns = 1;
+    CHECK(mb_glass_damage_expand(f, 2, beside, &ns, 400.0, 400.0, 2.0, NULL));
+    CHECK(ns == 1 && beside[0][0] == 310.0 && beside[0][2] == 20.0);
+    // (and within its clip: a clip at 120 holds the reach there)
+    f[19] = 120.0f;
+    double clipped[4][4] = {{100.0, 130.0, 20.0, 2.0}};
+    int nc = 1;
+    CHECK(mb_glass_damage_expand(f, 2, clipped, &nc, 400.0, 400.0, 2.0, NULL));
+    CHECK(nc == 1 && clipped[0][1] == 130.0 && clipped[0][3] == 2.0);
+  }
   // An upper miss grows over a lower hit and into a third miss. The lower
   // slot stays reserved through every iteration and cannot be reassigned.
   {

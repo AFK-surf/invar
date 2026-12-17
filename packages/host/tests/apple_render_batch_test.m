@@ -191,7 +191,7 @@ static void blur_ref(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
     float prev_var = 0.0f;
     for (int j = 1; j <= k; j++) {
       post_pass(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);
-      float target_px = powf(fmaxf(m->sp, 1.0f), (float)j / (float)k);
+      float target_px = mb_prog_level_px(m->sp, j, k);
       float have_var = prev_var + 0.75f * (float)(1 << (2 * j - 2));
       float need_var = fmaxf(target_px * target_px - have_var, 0.0f);
       float sg_j = sqrtf(need_var) / (float)(1 << j);

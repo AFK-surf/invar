@@ -865,7 +865,10 @@ int main(void) {
         glass_forget(); shown_ok = 0; canvas_ok = 0;
         mb_host_render_dirty(0, 0, 400, 200);
         mb_render_present(a, 4, 1, 1, 1); present_drain();
-        c[8] = 0.0; c[10] = 1.0;
+        // (to a colour of the same WCAG (linear) luminance: the words' veil, which eases over frames and holds its
+        // side, keeps its state, so the frame drawn warm can be the cold one to the byte; the soft edge's sharp core
+        // shows the words the change itself, so red to blue would move the veil)
+        c[8] = 0.0; c[9] = 0.5806; c[10] = 0.0;
         int bb0 = blurs_made;
         mb_host_render_dirty(0, 0, 400, 200);
         mb_render_present(a, 4, 1, 1, 1); present_drain();

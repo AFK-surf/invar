@@ -3339,8 +3339,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // the foot and right less), 0.5 wide
       bool prog_glass = (v_pad.z < -0.5);
       vec3 g3 = backdrop(p);
-      float u_soft = smoothstep(0.0, 1.0, fade_r);
-      float soft_w = pow(u_soft, 1.75);
+      // UIScrollEdgeEffect.soft's veil and saturation follow its mask, Core Animation's easeInEaseOut
+      // (cubic-bezier(0.42, 0, 0.58, 1)) closed form within 1/255: 0.52 smoothstep + 0.48 smootherstep, to the 0.92
+      float f_clamped = clamp(fade_r, 0.0, 1.0);
+      float s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
+      float s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
+      float m_soft = 0.52 * s3 + 0.48 * s5;
+      float soft_w = pow(max(m_soft, 0.0), 0.92);
       float ps = prog_glass ? soft_w : 1.0;
       float sat = prog_glass ? mix(1.0, v_p.z, ps) : v_p.z;
       g3 = max(mix(vec3(luma(g3)), g3, sat), 0.0);
@@ -3562,6 +3567,94 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   uniform vec4 u_c[9];
   #endif
   out vec4 o;
+  #if POST_MODE == 0 || POST_MODE == 4
+  // A progressive blur's look at deviation target_px (whole-size pixels) from its levels: u_src whole size, u_lv1..3
+  // each Gaussian to sp^(j/k); under lv1's an exact 3x3 / 7x7 Gaussian of u_src going over to lv1, above it between
+  // the levels by the log of the deviation, at sp or more the top level itself
+  vec4 mb_prog_pyr(vec2 fc, vec4 m0, vec4 m1, vec4 m2, vec4 m3, float sp, float kf, float target_px) {
+    int ki = int(kf + 0.5);
+    if (target_px >= sp) {
+      if (ki <= 1) return texture(u_lv1, clamp(fc * m1.xy, m1.xy * 1.0, m1.zw));
+      if (ki == 2) return texture(u_lv2, clamp(fc * m2.xy, m2.xy * 2.0, m2.zw));
+      return texture(u_lv3, clamp(fc * m3.xy, m3.xy * 4.0, m3.zw));
+    }
+    float sig1 = pow(sp, 1.0 / kf);
+    if (target_px <= sig1 || kf <= 1.05) {
+      vec2 uv0_min = m0.xy * 0.5, uv0_max = m0.zw;
+      vec2 c_uv = fc * m0.xy;
+      vec4 g_small;
+      if (target_px <= 0.01) {
+        g_small = texture(u_src, clamp(c_uv, uv0_min, uv0_max));
+      } else if (target_px <= 0.55) {
+        // Exact separable 3x3 Gaussian via 2x2 bilinear taps (center weight 0.5 split across +-o1)
+        float inv2 = -0.5 / (target_px * target_px);
+        float w1 = exp(inv2);
+        float o1 = w1 / (0.5 + w1);
+        vec2 ox = vec2(o1, 0.0) * m0.xy;
+        vec2 oy = vec2(0.0, o1) * m0.xy;
+        g_small = (texture(u_src, clamp(c_uv - ox - oy, uv0_min, uv0_max)) +
+                   texture(u_src, clamp(c_uv + ox - oy, uv0_min, uv0_max)) +
+                   texture(u_src, clamp(c_uv - ox + oy, uv0_min, uv0_max)) +
+                   texture(u_src, clamp(c_uv + ox + oy, uv0_min, uv0_max))) * 0.25;
+      } else {
+        // Exact separable 7x7 Gaussian via 4x4 bilinear taps (zero gaps, zero comb ghosting)
+        float inv2 = -0.5 / (target_px * target_px);
+        float w1 = exp(inv2);
+        float w2 = exp(4.0 * inv2);
+        float w3 = exp(9.0 * inv2);
+        float W1 = 0.5 + w1;
+        float W2 = w2 + w3;
+        float o1 = w1 / W1;
+        float o2 = (2.0 * w2 + 3.0 * w3) / max(W2, 1e-6);
+        float inv_sum = 0.5 / (W1 + W2);
+        float p1 = W1 * inv_sum;
+        float p2 = W2 * inv_sum;
+        float ox[4] = float[4](-o2, -o1, o1, o2);
+        float pw[4] = float[4](p2, p1, p1, p2);
+        g_small = vec4(0.0);
+        for (int iy = 0; iy < 4; iy++) {
+          vec4 row = vec4(0.0);
+          float uy = clamp(c_uv.y + ox[iy] * m0.y, uv0_min.y, uv0_max.y);
+          for (int ix = 0; ix < 4; ix++) {
+            float ux = clamp(c_uv.x + ox[ix] * m0.x, uv0_min.x, uv0_max.x);
+            row += texture(u_src, vec2(ux, uy)) * pw[ix];
+          }
+          g_small += row * pw[iy];
+        }
+      }
+      float blend_lo = min(1.1, sig1 * 0.45);
+      float bt = clamp((target_px - blend_lo) / max(sig1 - blend_lo, 1e-4), 0.0, 1.0);
+      float blend1 = bt > 0.0 ? pow(bt, 1.8) : 0.0;
+      if (blend1 > 0.0) return mix(g_small, texture(u_lv1, clamp(fc * m1.xy, m1.xy * 1.0, m1.zw)), blend1);
+      return g_small;
+    }
+    // three levels (k 3): lv2 at the soft core, 3.25 of 32 (mb_prog_level_px), between lv1 and lv3 by the log of the
+    // deviation, so a core of lv2 is a level itself, never lv1 mixed in
+    if (kf > 2.5) {
+      float sig2 = min(pow(sp, 2.0 / 3.0), max(sig1 * 1.35, sp * 0.1015625));
+      if (target_px <= sig2) {
+        return mix(texture(u_lv1, clamp(fc * m1.xy, m1.xy * 1.0, m1.zw)), texture(u_lv2, clamp(fc * m2.xy, m2.xy * 2.0, m2.zw)), clamp(log(target_px / sig1) / max(log(sig2 / sig1), 1e-4), 0.0, 1.0));
+      }
+      return mix(texture(u_lv2, clamp(fc * m2.xy, m2.xy * 2.0, m2.zw)), texture(u_lv3, clamp(fc * m3.xy, m3.xy * 4.0, m3.zw)), clamp(log(target_px / sig2) / max(log(sp / sig2), 1e-4), 0.0, 1.0));
+    }
+    float lv_u = clamp(1.0 + (kf - 1.0) * log(target_px / sig1) / max(log(sp / sig1), 1e-4), 1.0, kf);
+    int idx = min(int(floor(lv_u)), ki - 1);
+    if (idx < 0) idx = 0;
+    float f = lv_u - float(idx);
+    vec4 c0, c1;
+    if (idx == 0) {
+      c0 = texture(u_src, clamp(fc * m0.xy, m0.xy * 0.5, m0.zw));
+      c1 = texture(u_lv1, clamp(fc * m1.xy, m1.xy * 1.0, m1.zw));
+    } else if (idx == 1) {
+      c0 = texture(u_lv1, clamp(fc * m1.xy, m1.xy * 1.0, m1.zw));
+      c1 = texture(u_lv2, clamp(fc * m2.xy, m2.xy * 2.0, m2.zw));
+    } else {
+      c0 = texture(u_lv2, clamp(fc * m2.xy, m2.xy * 2.0, m2.zw));
+      c1 = texture(u_lv3, clamp(fc * m3.xy, m3.xy * 4.0, m3.zw));
+    }
+    return mix(c0, c1, f);
+  }
+  #endif
   void main() {
     vec2 ts = u_a.xy;
     vec2 lo = ts * 0.5, hi = u_b.xy;
@@ -3703,87 +3796,17 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (kf < 0.5) { o = texture(u_src, clamp(gl_FragCoord.xy * m0.xy, m0.xy * 0.5, m0.zw)); return; }
       float r = clamp(ramp, 0.0, 1.0);
       if (r <= 0.0) { o = texture(u_src, clamp(gl_FragCoord.xy * m0.xy, m0.xy * 0.5, m0.zw)); return; }
-      if (r >= 1.0) {
-        int ki = int(kf + 0.5);
-        if (ki <= 1) o = texture(u_lv1, clamp(gl_FragCoord.xy * m1.xy, m1.xy * 1.0, m1.zw));
-        else if (ki == 2) o = texture(u_lv2, clamp(gl_FragCoord.xy * m2.xy, m2.xy * 2.0, m2.zw));
-        else o = texture(u_lv3, clamp(gl_FragCoord.xy * m3.xy, m3.xy * 4.0, m3.zw));
-        return;
-      }
-      float sig1 = pow(sp, 1.0 / kf);
-      float u_b = smoothstep(0.06, 1.0, r);
-      float rs = u_b * u_b;
-      float target_px = sp * rs;
-      if (target_px <= sig1 || kf <= 1.05) {
-        vec2 uv0_min = m0.xy * 0.5, uv0_max = m0.zw;
-        vec2 c_uv = gl_FragCoord.xy * m0.xy;
-        vec4 g_small;
-        if (target_px <= 0.01) {
-          g_small = texture(u_src, clamp(c_uv, uv0_min, uv0_max));
-        } else if (target_px <= 0.55) {
-          // Exact separable 3x3 Gaussian via 2x2 bilinear taps (center weight 0.5 split across +-o1)
-          float inv2 = -0.5 / (target_px * target_px);
-          float w1 = exp(inv2);
-          float o1 = w1 / (0.5 + w1);
-          vec2 ox = vec2(o1, 0.0) * m0.xy;
-          vec2 oy = vec2(0.0, o1) * m0.xy;
-          g_small = (texture(u_src, clamp(c_uv - ox - oy, uv0_min, uv0_max)) +
-                     texture(u_src, clamp(c_uv + ox - oy, uv0_min, uv0_max)) +
-                     texture(u_src, clamp(c_uv - ox + oy, uv0_min, uv0_max)) +
-                     texture(u_src, clamp(c_uv + ox + oy, uv0_min, uv0_max))) * 0.25;
-        } else {
-          // Exact separable 7x7 Gaussian via 4x4 bilinear taps (zero gaps, zero comb ghosting)
-          float inv2 = -0.5 / (target_px * target_px);
-          float w1 = exp(inv2);
-          float w2 = exp(4.0 * inv2);
-          float w3 = exp(9.0 * inv2);
-          float W1 = 0.5 + w1;
-          float W2 = w2 + w3;
-          float o1 = w1 / W1;
-          float o2 = (2.0 * w2 + 3.0 * w3) / max(W2, 1e-6);
-          float inv_sum = 0.5 / (W1 + W2);
-          float p1 = W1 * inv_sum;
-          float p2 = W2 * inv_sum;
-          float ox[4] = float[4](-o2, -o1, o1, o2);
-          float pw[4] = float[4](p2, p1, p1, p2);
-          g_small = vec4(0.0);
-          for (int iy = 0; iy < 4; iy++) {
-            vec4 row = vec4(0.0);
-            float uy = clamp(c_uv.y + ox[iy] * m0.y, uv0_min.y, uv0_max.y);
-            for (int ix = 0; ix < 4; ix++) {
-              float ux = clamp(c_uv.x + ox[ix] * m0.x, uv0_min.x, uv0_max.x);
-              row += texture(u_src, vec2(ux, uy)) * pw[ix];
-            }
-            g_small += row * pw[iy];
-          }
-        }
-        float blend_lo = min(1.1, sig1 * 0.45);
-        float bt = clamp((target_px - blend_lo) / max(sig1 - blend_lo, 1e-4), 0.0, 1.0);
-        float blend1 = bt > 0.0 ? pow(bt, 1.8) : 0.0;
-        if (blend1 > 0.0) {
-          vec4 c_lv1 = texture(u_lv1, clamp(gl_FragCoord.xy * m1.xy, m1.xy * 1.0, m1.zw));
-          o = mix(g_small, c_lv1, blend1);
-        } else {
-          o = g_small;
-        }
-        return;
-      }
-      float lv_u = clamp(1.0 + (kf - 1.0) * log(target_px / sig1) / max(log(sp / sig1), 1e-4), 1.0, kf);
-      int idx = min(int(floor(lv_u)), int(kf + 0.5) - 1);
-      if (idx < 0) idx = 0;
-      float f = lv_u - float(idx);
-      vec4 c0, c1;
-      if (idx == 0) {
-        c0 = texture(u_src, clamp(gl_FragCoord.xy * m0.xy, m0.xy * 0.5, m0.zw));
-        c1 = texture(u_lv1, clamp(gl_FragCoord.xy * m1.xy, m1.xy * 1.0, m1.zw));
-      } else if (idx == 1) {
-        c0 = texture(u_lv1, clamp(gl_FragCoord.xy * m1.xy, m1.xy * 1.0, m1.zw));
-        c1 = texture(u_lv2, clamp(gl_FragCoord.xy * m2.xy, m2.xy * 2.0, m2.zw));
-      } else {
-        c0 = texture(u_lv2, clamp(gl_FragCoord.xy * m2.xy, m2.xy * 2.0, m2.zw));
-        c1 = texture(u_lv3, clamp(gl_FragCoord.xy * m3.xy, m3.xy * 4.0, m3.zw));
-      }
-      o = mix(c0, c1, f);
+      // UIScrollEdgeEffect.soft: the mask m, easeInEaseOut (0.52 smoothstep + 0.48 smootherstep, within 1/255), drives
+      // two Gaussians from the same levels, a core of 3.25/32 of the deviation (lv2 whole) under the whole deviation (lv3;
+      // with fewer levels sp sqrt(m)), the halo 0.60 m of it; whole (r 1) the core still shows: no seam where the ramp tops out
+      float s3 = r * r * (3.0 - 2.0 * r);
+      float s5 = r * r * r * (r * (r * 6.0 - 15.0) + 10.0);
+      float m = 0.52 * s3 + 0.48 * s5;
+      float core_px = sp * 0.1015625 * m;
+      float w_halo = 0.60 * m;
+      vec4 c_core = mb_prog_pyr(gl_FragCoord.xy, m0, m1, m2, m3, sp, kf, core_px);
+      vec4 c_halo = kf > 2.5 ? texture(u_lv3, clamp(gl_FragCoord.xy * m3.xy, m3.xy * 4.0, m3.zw)) : mb_prog_pyr(gl_FragCoord.xy, m0, m1, m2, m3, sp, kf, sp * sqrt(m));
+      o = mix(c_core, c_halo, w_halo);
       return;
     }
     #endif
@@ -4432,6 +4455,27 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return { k, sg: Math.sqrt(Math.max(sk * sk - pre, 0)) };
   }
 
+  // A progressive blur's level j of k, its Gaussian's deviation in whole-size pixels (glass_damage.h mb_prog_level_px):
+  // sp^(j/k), but with three levels the middle one at the soft scroll edge's core, 3.25 of its 32
+  function progLevelPx(sp, j, k) {
+    const s = Math.max(sp, 1);
+    if (k === 3 && j === 2) {
+      const s1 = Math.pow(s, 1 / 3);
+      return Math.min(Math.pow(s, 2 / 3), Math.max(s1 * 1.35, s * 0.1015625));
+    }
+    return Math.pow(s, j / k);
+  }
+  // What a progressive blur's capture reaches past its box (glass_damage.h mb_prog_capture_reach): 2 blurs past each
+  // edge it fades out at, within its clip; [x0, y0, x1, y1] in points
+  function progCaptureReach(a, blur, box) {
+    const pm = 2 * blur;
+    if (pm <= 0) return box;
+    if (f32[a + 53] !== 0) box[1] = Math.min(box[1], Math.max(box[1] - pm, f32[a + 17]));
+    if (f32[a + 55] !== 0) box[3] = Math.max(box[3], Math.min(box[3] + pm, f32[a + 19]));
+    if (f32[a + 57] !== 0) box[0] = Math.min(box[0], Math.max(box[0] - pm, f32[a + 16]));
+    if (f32[a + 59] !== 0) box[2] = Math.max(box[2], Math.min(box[2] + pm, f32[a + 18]));
+    return box;
+  }
   function glassBlurPlan(o, kind, sc) {
     const isContained = kind === 5 && f32[o + 7] < 0;
     const isProgressive = kind === 5 && f32[o + 22] < -0.5;
@@ -4669,7 +4713,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
             let prevVar = 0;
             for (let j = 1; j <= bp.k; j++) {
               startPost(1);
-              const targetPx = Math.pow(Math.max(bp.sp, 1), j / bp.k);
+              const targetPx = progLevelPx(bp.sp, j, bp.k);
               const haveVar = prevVar + 0.75 * (1 << (2 * j - 2));
               const needVar = Math.max(targetPx * targetPx - haveVar, 0);
               const sgJ = Math.sqrt(needVar) / (1 << j);
@@ -6636,6 +6680,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     // (what bare adaptive words after it sample, behind their whole box (bareTextBox): in the capture too, not clamped to
     // its edge; but those a donor's capture serves, computeDonorPlan)
     let capX0 = x0, capY0 = y0, capX1 = x1, capY1 = y1;
+    // (a progressive blur's capture past the edges it fades at, its halo's, from its own box before the bare words below
+    // widen it, as glass_damage.h does: progCaptureReach)
+    if (isProgressive) [capX0, capY0, capX1, capY1] = progCaptureReach(a, blur, [capX0, capY0, capX1, capY1]);
     for (let i = end; i < count; ) {
       const b = i * INST;
       const bk = Math.round(f32[b + 5]);
@@ -6947,7 +6994,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (m.progressive) {
       let prevVar = 0;
       for (let j = 1; j <= k; j++) {
-        const targetPx = Math.pow(Math.max(m.sp, 1), j / k);
+        const targetPx = progLevelPx(m.sp, j, k);
         const haveVar = prevVar + 0.75 * (1 << (2 * j - 2));
         const needVar = Math.max(targetPx * targetPx - haveVar, 0);
         const sgJ = Math.sqrt(needVar) / (1 << j);
@@ -16836,6 +16883,7 @@ void main() {
       meshExactInt,
       mipCount,
       plainClip,
+      progLevelPx,
       resetsGlassBinding,
       rtH,
       rtScale,

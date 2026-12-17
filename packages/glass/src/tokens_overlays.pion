@@ -138,15 +138,15 @@ pub fn liquid_capsule_glass(solid? : Int64) -> paint::Glass {
 }
 
 ///|
-/// Progressive blur soft scroll-edge backdrop (iOS 26 `UIScrollEdgeEffect.soft`): progressive variable blur
-/// across the host node's `View::fades` band (`blur=8.5`, `progressive=true`),
+/// Progressive blur soft scroll-edge backdrop (iOS 27 `UIScrollEdgeEffect.soft`): progressive variable blur
+/// across the host node's `View::fades` band (`blur=32.0`: a 32pt halo over a 3.25pt core, `progressive=true`),
 /// degrading to a solid `bg` alpha fade under `INVAR_GLASS=solid`.
 ///
 /// When `pure=true`, retained as a library-level zero-tint pure progressive blur API (`tint=clear`, `saturation=1.0`)
 /// for callers that want backdrop blur without any page-ground tint.
-/// When `pure=false` (default across app chrome bars), emits Apple iOS 27 `.soft` scroll-edge progressive blur
-/// (`tint=alpha(resolved, 0.96)`, `saturation=1.0`, `progressive=true`), smoothly dissolving scrolled content into the
-/// page ground across the bar height.
+/// When `pure=false` (default across app chrome bars), emits the iOS 27 `.soft` scroll-edge progressive blur as
+/// measured on device: `tint=alpha(resolved, 0.50)` light / `0.60` dark, `saturation=1.055`, `progressive=true`,
+/// smoothly dissolving scrolled content into the page ground across the bar height.
 pub fn liquid_scroll_edge_glass(bg? : Int64, pure? : Bool) -> paint::Glass {
   let bg = match bg { Some(v) => v, None => clear }
   let pure = pure.unwrap_or(false)
@@ -159,9 +159,10 @@ pub fn liquid_scroll_edge_glass(bg? : Int64, pure? : Bool) -> paint::Glass {
     0xFFFFFFFFL
   }
   if pure {
-    paint::Glass::frosted(blur=8.5, tint=clear, solid=resolved, saturation=1.0, progressive=true)
+    paint::Glass::frosted(blur=32.0, tint=clear, solid=resolved, saturation=1.0, progressive=true)
   } else {
-    paint::Glass::frosted(blur=8.5, tint=alpha(resolved, 0.96), solid=resolved, saturation=1.0, progressive=true)
+    let tint = if is_dark() { alpha(resolved, 0.60) } else { alpha(resolved, 0.50) }
+    paint::Glass::frosted(blur=32.0, tint=tint, solid=resolved, saturation=1.055, progressive=true)
   }
 }
 

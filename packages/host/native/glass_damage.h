@@ -7,6 +7,30 @@
 #include <stdlib.h>
 #include <string.h>
 
+// A progressive blur's (kind 5, a[22] < -0.5) level j of k: its Gaussian's deviation, in whole-size pixels. sp^(j/k),
+// but with three levels the middle one sits at the soft scroll edge's core, 3.25 of its 32 (at least 1.35 of lv1's, at
+// most sp^(2/3)), so mode 4 reads that core as a level whole (the shaders' mb_prog_pyr, sig2)
+static inline float mb_prog_level_px(float sp, int j, int k) {
+  float s = sp > 1.0f ? sp : 1.0f;
+  if (k == 3 && j == 2) {
+    float s1 = powf(s, 1.0f / 3.0f);
+    return fminf(powf(s, 2.0f / 3.0f), fmaxf(s1 * 1.35f, s * 0.1015625f));
+  }
+  return powf(s, (float)j / (float)k);
+}
+
+// What a progressive blur's capture reaches past its box (points): 2 blurs past each edge it fades out at (a[53] top,
+// a[55] foot, a[57] left, a[59] right), within its clip (16..19), so what lies beyond comes through its halo as on iOS;
+// an edge it does not fade at (a drawer's top, a split pane's side) reaches nothing
+static inline void mb_prog_capture_reach(const float *a, double blur, double *x0, double *y0, double *x1, double *y1) {
+  double pm = 2.0 * blur;
+  if (pm <= 0.0) return;
+  if (a[53] != 0.0f) *y0 = fmin(*y0, fmax(*y0 - pm, (double)a[17]));
+  if (a[55] != 0.0f) *y1 = fmax(*y1, fmin(*y1 + pm, (double)a[19]));
+  if (a[57] != 0.0f) *x0 = fmin(*x0, fmax(*x0 - pm, (double)a[16]));
+  if (a[59] != 0.0f) *x1 = fmax(*x1, fmin(*x1 + pm, (double)a[18]));
+}
+
 // Dirty parts use x, y, width, height in points.
 static inline void mb_rect_bbox(const double a[4], const double b[4], double box[4]) {
   for (int axis = 0; axis < 2; axis++) {
@@ -179,9 +203,12 @@ static int mb_damage_uncached_groups(const float *f, int32_t count, MBGlassDamag
         continue;
       }
       // Contained (kind 5, a[7] < 0) and progressive (kind 5, a[22] < -0.5) glass capture only their own box
-      // (grab_of uses margin = 0), so do not inflate them by 3*blur into adjacent columns.
+      // (grab_of uses margin = 0; a progressive one past its faded edges alone), so do not inflate them by 3*blur into
+      // adjacent columns.
       int is_contained = (kind == 5 && a[7] < 0.0f);
       int is_progressive = (kind == 5 && a[22] < -0.5f);
+      // (a progressive blur's capture reaches past the edges it fades at: mb_prog_capture_reach, as grab_of)
+      if (is_progressive) mb_prog_capture_reach(a, fabs(a[7]), &x0, &y0, &x1, &y1);
       double blur = (is_contained || is_progressive || (kind == 6 && a[7] < 0.0f)) ? 0.0 : fabs(a[7]);
       if (kind == 6 && a[7] >= -0.001f && a[7] < 0.1f && a[11] > 0.01f && a[11] < 0.12f) blur = 1.2;
       double clear_scale = kind == 6 && fabs(a[7]) < 0.01 && a[11] > 0.005 && a[11] < 0.31 ? 2.2 : 1.0;

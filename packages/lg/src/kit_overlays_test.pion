@@ -86,12 +86,13 @@ test "exported_liquid_glass_recipes_match_symmetric_density_solid_override_and_s
     let seg_default = liquid_scroll_edge_glass()
     let expected_bg = if dark { 0x121212FFL } else { 0xFFFFFFFFL }
     debug_assert(seg_default.progressive, "scroll edge glass must set progressive=true")
-    debug_assert((seg_default.blur - 8.5).abs() < 0.01, "scroll edge blur must be 8.5")
-    debug_assert((seg_default.saturation - 1.25).abs() < 0.01, "scroll edge saturation must be 1.25")
+    let expected_veil = if dark { 0.60 } else { 0.50 }
+    debug_assert((seg_default.blur - 32.0).abs() < 0.01, "scroll edge blur must be 32 (iOS 27 .soft halo)")
+    debug_assert((seg_default.saturation - 1.055).abs() < 0.001, "scroll edge saturation must be 1.055")
     debug_assert(seg_default.solid == expected_bg, "scroll edge default solid")
-    debug_assert(seg_default.tint == alpha(expected_bg, 0.50), "scroll edge 50% veil tint")
+    debug_assert(seg_default.tint == alpha(expected_bg, expected_veil), "scroll edge veil tint 50% light / 60% dark")
     let seg_custom = liquid_scroll_edge_glass(bg=0x223344FFL)
-    debug_assert(seg_custom.solid == 0x223344FFL && seg_custom.tint == alpha(0x223344FFL, 0.50), "scroll edge custom bg")
+    debug_assert(seg_custom.solid == 0x223344FFL && seg_custom.tint == alpha(0x223344FFL, expected_veil), "scroll edge custom bg")
     let (ew, ec) = liquid_overlay_solid_edge()
     let expected_edge = if dark { 0xFFFFFF24L } else { 0x00000018L }
     debug_assert((ew - hairline_w).abs() < 0.01 && ec == expected_edge, "overlay solid edge 0.5pt hairline")
