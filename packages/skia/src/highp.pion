@@ -234,61 +234,34 @@ fn highp_fill_const_run(sdata : FixedArray[Byte], so : Int, ddata : FixedArray[B
   let s1 = sdata[so + 1].to_int()
   let s2 = sdata[so + 2].to_int()
   let s3 = sdata[so + 3].to_int()
+  // Without Scale1Float the source is used as is; `x * 1.0` is exactly `x`.
+  let k : Float = if has_scale { cov } else { 1.0 }
+  let sr = (fi(s0) * inv255) * k
+  let sg = (fi(s1) * inv255) * k
+  let sb = (fi(s2) * inv255) * k
+  let sa = (fi(s3) * inv255) * k
   let mut do_ = do_start
   let do_end = do_ + count * 4
-  if !has_scale {
-    if mode == 0 || s3 == 255 {
-      let b0 = sdata[so]
-      let b1 = sdata[so + 1]
-      let b2 = sdata[so + 2]
-      let b3 = sdata[so + 3]
-      while do_ < do_end {
-        ddata[do_] = b0
-        ddata[do_ + 1] = b1
-        ddata[do_ + 2] = b2
-        ddata[do_ + 3] = b3
-        do_ += 4
-      }
-    } else if s3 != 0 || s0 != 0 || s1 != 0 || s2 != 0 {
-      let sr = fi(s0) * inv255
-      let sg = fi(s1) * inv255
-      let sb = fi(s2) * inv255
-      let sa = fi(s3) * inv255
-      let ia : Float = 1.0 - sa
-      while do_ < do_end {
-        ddata[do_] = unnorm(fi(ddata[do_].to_int()) * inv255 * ia + sr).to_byte()
-        ddata[do_ + 1] = unnorm(fi(ddata[do_ + 1].to_int()) * inv255 * ia + sg).to_byte()
-        ddata[do_ + 2] = unnorm(fi(ddata[do_ + 2].to_int()) * inv255 * ia + sb).to_byte()
-        ddata[do_ + 3] = unnorm(fi(ddata[do_ + 3].to_int()) * inv255 * ia + sa).to_byte()
-        do_ += 4
-      }
+  if mode == 0 || (!has_scale && s3 == 255) {
+    let b0 = if has_scale { unnorm(sr).to_byte() } else { sdata[so] }
+    let b1 = if has_scale { unnorm(sg).to_byte() } else { sdata[so + 1] }
+    let b2 = if has_scale { unnorm(sb).to_byte() } else { sdata[so + 2] }
+    let b3 = if has_scale { unnorm(sa).to_byte() } else { sdata[so + 3] }
+    while do_ < do_end {
+      ddata[do_] = b0
+      ddata[do_ + 1] = b1
+      ddata[do_ + 2] = b2
+      ddata[do_ + 3] = b3
+      do_ += 4
     }
-  } else {
-    let sr = (fi(s0) * inv255) * cov
-    let sg = (fi(s1) * inv255) * cov
-    let sb = (fi(s2) * inv255) * cov
-    let sa = (fi(s3) * inv255) * cov
-    if mode == 0 {
-      let b0 = unnorm(sr).to_byte()
-      let b1 = unnorm(sg).to_byte()
-      let b2 = unnorm(sb).to_byte()
-      let b3 = unnorm(sa).to_byte()
-      while do_ < do_end {
-        ddata[do_] = b0
-        ddata[do_ + 1] = b1
-        ddata[do_ + 2] = b2
-        ddata[do_ + 3] = b3
-        do_ += 4
-      }
-    } else if !(cov_finite_unit && s3 == 0 && s0 == 0 && s1 == 0 && s2 == 0) {
-      let ia : Float = 1.0 - sa
-      while do_ < do_end {
-        ddata[do_] = unnorm(fi(ddata[do_].to_int()) * inv255 * ia + sr).to_byte()
-        ddata[do_ + 1] = unnorm(fi(ddata[do_ + 1].to_int()) * inv255 * ia + sg).to_byte()
-        ddata[do_ + 2] = unnorm(fi(ddata[do_ + 2].to_int()) * inv255 * ia + sb).to_byte()
-        ddata[do_ + 3] = unnorm(fi(ddata[do_ + 3].to_int()) * inv255 * ia + sa).to_byte()
-        do_ += 4
-      }
+  } else if !((cov_finite_unit || !has_scale) && s3 == 0 && s0 == 0 && s1 == 0 && s2 == 0) {
+    let ia : Float = 1.0 - sa
+    while do_ < do_end {
+      ddata[do_] = unnorm(fi(ddata[do_].to_int()) * inv255 * ia + sr).to_byte()
+      ddata[do_ + 1] = unnorm(fi(ddata[do_ + 1].to_int()) * inv255 * ia + sg).to_byte()
+      ddata[do_ + 2] = unnorm(fi(ddata[do_ + 2].to_int()) * inv255 * ia + sb).to_byte()
+      ddata[do_ + 3] = unnorm(fi(ddata[do_ + 3].to_int()) * inv255 * ia + sa).to_byte()
+      do_ += 4
     }
   }
 }
@@ -336,10 +309,15 @@ fn highp_blit_gather_translate_xywh(src : Pixmap, dst : SubPixmap, rx : Int, ry 
           while do_ < do_end {
             let b3 = sdata[so + 3]
             if b3 == 255.to_byte() {
-              ddata[do_] = sdata[so]
-              ddata[do_ + 1] = sdata[so + 1]
-              ddata[do_ + 2] = sdata[so + 2]
-              ddata[do_ + 3] = 255.to_byte()
+              // Opaque sources replace the destination: copy the whole run at once.
+              let start = so
+              let send = so + (do_end - do_)
+              so += 4
+              while so < send && sdata[so + 3] == 255.to_byte() {
+                so += 4
+              }
+              sdata.blit_to(ddata, len=so - start, src_offset=start, dst_offset=do_)
+              do_ += so - start
             } else {
               let b0 = sdata[so]
               let b1 = sdata[so + 1]
@@ -365,9 +343,9 @@ fn highp_blit_gather_translate_xywh(src : Pixmap, dst : SubPixmap, rx : Int, ry 
                   ddata[do_ + 3] = unnorm(fi(ddata[do_ + 3].to_int()) * inv255 * ia + sa).to_byte()
                 }
               }
+              so += 4
+              do_ += 4
             }
-            so += 4
-            do_ += 4
           }
         }
       } else if mode == 0 {

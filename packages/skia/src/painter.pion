@@ -731,6 +731,9 @@ pub fn Pixmap::apply_mask(self : Pixmap, mask : Mask) -> Unit {
       i += 1
     } else {
       i += 1
+      while i < n && mdata[i] == 255.to_byte() {
+        i += 1
+      }
     }
   }
 }

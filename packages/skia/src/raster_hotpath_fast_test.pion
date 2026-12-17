@@ -1,0 +1,268 @@
+fn hotpath_fill(data : FixedArray[Byte], seed : Int) -> Unit {
+  for i in 0..<data.length() {
+    // Every fourth pixel is fully zero, so the zero-destination shortcuts run too.
+    let v = if (i >> 2) % 4 == 3 { 0 } else { (i * 71 + seed * 13 + 7) % 256 }
+    data[i] = v.to_byte()
+  }
+}
+
+fn hotpath_same(a : FixedArray[Byte], b : FixedArray[Byte], label : String) -> Unit {
+  if a.length() != b.length() {
+    panic("\{label}: length")
+  }
+  for i in 0..<a.length() {
+    if a[i] != b[i] {
+      panic("\{label}: byte \{i} is \{a[i].to_int()}, want \{b[i].to_int()}")
+    }
+  }
+}
+
+fn hotpath_copy(data : FixedArray[Byte]) -> FixedArray[Byte] {
+  let out = FixedArray::make(data.length(), 0.to_byte())
+  data.blit_to(out, len=data.length(), src_offset=0, dst_offset=0)
+  out
+}
+
+fn hotpath_coverages() -> Array[Float] {
+  [0.0, 0.37, 1.0, 1.5, -0.25, 300.0, Float::from_bits(0x7fc00000), Float::from_bits(0x7f800000), Float::from_bits(0xff800000)]
+}
+
+test "lowp clear spans match the generic stages and a per-byte reference" {
+  let scratch = LowPScratch::new()
+  for rgba in [(200, 13, 255, 255), (300, 0, 7, 4), (0, 0, 0, 0)] {
+    for width in [1, 2, 15, 16, 17, 40] {
+      for coverage in hotpath_coverages() {
+        let ctx = Context::new()
+        ctx.uniform_rgba = rgba
+        ctx.current_coverage = coverage
+        let c = f2u16(coverage * 255.0 + 0.5)
+        for lerp in [false, true] {
+          let stages : Array[Stage] = if lerp {
+            [.UniformColor, .LoadDestination, .StClear, .Lerp1Float, .Store]
+          } else {
+            [.UniformColor, .LoadDestination, .StClear, .Store]
+          }
+          let fast = unwrap_opt(Pixmap::new(width + 5, 5), "clear fast")
+          hotpath_fill(fast.data, width)
+          let slow = hotpath_copy(fast.data)
+          let want = hotpath_copy(fast.data)
+          lowp_start_xywh(stages, 2, 1, width, 3, aa_mask_none, mask_none, ctx, fast.as_subpixmap(), PipelineScratch::new())
+          let slow_pm = unwrap_opt(Pixmap::from_data(slow, width + 5, 5), "clear slow")
+          lowp_start_generic_xywh(stages, 2, 1, width, 3, aa_mask_none, mask_none, ctx, slow_pm.as_subpixmap(), scratch)
+          for y in 1..<4 {
+            for x in 2..<(width + 2) {
+              for ch in 0..<4 {
+                let o = (y * (width + 5) + x) * 4 + ch
+                want[o] = if lerp { (lerp16(want[o].to_int(), 0, c) & 0xFF).to_byte() } else { 0.to_byte() }
+              }
+            }
+          }
+          hotpath_same(fast.data, want, "clear reference w=\{width} lerp=\{lerp}")
+          hotpath_same(fast.data, slow_pm.data, "clear generic w=\{width} lerp=\{lerp}")
+        }
+      }
+    }
+  }
+}
+
+test "lowp two-lane coverage spans match the generic stages" {
+  let scratch = LowPScratch::new()
+  let rgba_stages : Array[Array[Stage]] = [
+    [.UniformColor, .LoadDestination, .LerpU8, .Store],
+    [.UniformColor, .ScaleU8, .LoadDestination, .StSourceOver, .Store],
+  ]
+  let u8_stages : Array[Stage] = [.UniformColor, .LoadDestinationU8, .LerpU8, .StoreU8]
+  // (x, y, w, h, stride, shift) as blit_v, blit_anti_h2, blit_anti_v2 and a wide span build them.
+  let shapes = [(3, 1, 1, 4, 0, 3), (3, 2, 2, 1, 2, 3 + 2 * 2), (4, 1, 1, 2, 1, 4 + 1), (1, 1, 37, 3, 2, 3 + 2 * 2), (2, 0, 19, 4, 1, 17)]
+  for rgba in [(91, 200, 3, 255), (300, 7, 0, 40), (0, 0, 0, 0)] {
+    for p in [(0, 0), (1, 254), (255, 128), (77, 0), (0, 77)] {
+      for shape in shapes {
+        let (x, y, w, h, stride, shift) = shape
+        let aa : AAMaskCtx = AAMaskCtx::{ p0: p.0, p1: p.1, stride: stride, shift: shift }
+        let ctx = Context::new()
+        ctx.uniform_rgba = rgba
+        for stages in rgba_stages {
+          let fast = unwrap_opt(Pixmap::new(44, 6), "u8 fast")
+          hotpath_fill(fast.data, x + w)
+          let slow = unwrap_opt(Pixmap::from_data(hotpath_copy(fast.data), 44, 6), "u8 slow")
+          lowp_start_xywh(stages, x, y, w, h, aa, mask_none, ctx, fast.as_subpixmap(), PipelineScratch::new())
+          lowp_start_generic_xywh(stages, x, y, w, h, aa, mask_none, ctx, slow.as_subpixmap(), scratch)
+          hotpath_same(fast.data, slow.data, "rgba coverage span \{stages.length()} at \{x},\{y} \{w}x\{h}")
+        }
+        let fast_mask = unwrap_opt(Mask::new(44, 6), "a8 fast")
+        hotpath_fill(fast_mask.data, h)
+        let slow_mask = unwrap_opt(Mask::new(44, 6), "a8 slow")
+        fast_mask.data.blit_to(slow_mask.data, len=fast_mask.data.length(), src_offset=0, dst_offset=0)
+        lowp_start_xywh(u8_stages, x, y, w, h, aa, mask_none, ctx, fast_mask.as_subpixmap(), PipelineScratch::new())
+        lowp_start_generic_xywh(u8_stages, x, y, w, h, aa, mask_none, ctx, slow_mask.as_subpixmap(), scratch)
+        hotpath_same(fast_mask.data, slow_mask.data, "a8 coverage span at \{x},\{y} \{w}x\{h}")
+      }
+    }
+  }
+}
+
+test "lowp generic tails store only their lanes and match a per-pixel reference" {
+  let width = 41
+  for tail in [1, 2, 7, 15, 16, 17, 31, 33] {
+    for rgba in [(250, 120, 9, 251), (300, 0, 70, 3), (0, 0, 0, 0)] {
+      let ctx = Context::new()
+      ctx.uniform_rgba = rgba
+      let mask = unwrap_opt(Mask::new(width, 3), "tail mask")
+      for i in 0..<mask.data.length() {
+        // Runs of zero longer than a lane group skip whole groups.
+        let v = if (i / 19) % 3 == 1 { 0 } else { (i * 37 + 5) % 256 }
+        mask.data[i] = v.to_byte()
+      }
+      let src_over : Array[Stage] = [.UniformColor, .MaskU8, .SourceOverRgba]
+      let screen : Array[Stage] = [.UniformColor, .MaskU8, .LoadDestination, .StScreen, .Store]
+      for stages in [src_over, screen] {
+        let pm = unwrap_opt(Pixmap::new(width, 3), "tail pixmap")
+        hotpath_fill(pm.data, tail)
+        let want = hotpath_copy(pm.data)
+        lowp_start_xywh(stages, 1, 1, tail, 2, aa_mask_none, mask.mask_ctx(), ctx, pm.as_subpixmap(), PipelineScratch::new())
+        let (ur, ug, ub, ua) = rgba
+        for y in 1..<3 {
+          for x in 1..<(1 + tail) {
+            let m = mask.data[y * width + x].to_int()
+            let s = [div255(mul16(ur, m)), div255(mul16(ug, m)), div255(mul16(ub, m)), div255(mul16(ua, m))]
+            let o = (y * width + x) * 4
+            for ch in 0..<4 {
+              let d = want[o + ch].to_int()
+              let v = if stages.length() == 3 {
+                w16(s[ch] + div255(mul16(d, inv255(s[3]))))
+              } else {
+                w16(w16(s[ch] + d) - div255(mul16(s[ch], d)))
+              }
+              want[o + ch] = (v & 0xFF).to_byte()
+            }
+          }
+        }
+        hotpath_same(pm.data, want, "generic tail \{tail} stages \{stages.length()}")
+      }
+    }
+  }
+}
+
+test "highp translate blit matches the generic stages over opaque runs, holes and edges" {
+  let src = unwrap_opt(Pixmap::new(29, 7), "src")
+  for i in 0..<(29 * 7) {
+    let o = i * 4
+    let kind = (i * 7 + i / 29) % 11
+    let (r, g, b, a) = if kind < 5 {
+      ((i * 41) % 256, (i * 73) % 256, (i * 97) % 256, 255)
+    } else if kind < 7 {
+      (0, 0, 0, 0)
+    } else if kind == 7 {
+      ((i * 29 + 1) % 256, 0, (i * 11) % 256, 0)
+    } else {
+      let a = 1 + (i * 53) % 254
+      ((i * 37) % (a + 1), (i * 61) % (a + 1), (i * 89) % (a + 1), a)
+    }
+    src.data[o] = r.to_byte()
+    src.data[o + 1] = g.to_byte()
+    src.data[o + 2] = b.to_byte()
+    src.data[o + 3] = a.to_byte()
+  }
+  let translations = [(1.0f, 0.0f), (-5.0f, -3.0f), (4.0f, 2.0f), (-30.0f, 9.0f), (31.0f, -8.0f)]
+  for t in translations {
+    for scale in [false, true] {
+      for store in [false, true] {
+        for coverage in hotpath_coverages() {
+          let stages : Array[Stage] = [.SeedShader, .StTransform, .Gather]
+          if scale {
+            stages.push(.Scale1Float)
+          }
+          stages.push(if store { .Store } else { .SourceOverRgba })
+          for empty in [false, true] {
+            let fast = unwrap_opt(Pixmap::new(37, 11), "blit fast")
+            if !empty {
+              hotpath_fill(fast.data, 3)
+            }
+            let slow = unwrap_opt(Pixmap::from_data(hotpath_copy(fast.data), 37, 11), "blit slow")
+            let ctx = Context::new()
+            ctx.transform = Transform::from_translate(t.0, t.1)
+            ctx.current_coverage = coverage
+            let rect = unwrap_opt(ScreenIntRect::from_xywh(1, 1, 35, 9), "blit rect")
+            if !highp_try_gather_translate(stages, rect, ctx, src, fast.as_subpixmap()) {
+              panic("translate blit declined")
+            }
+            highp_start_generic(stages, rect, aa_mask_none, mask_none, ctx, src, slow.as_subpixmap(), HighPScratch::new())
+            hotpath_same(fast.data, slow.data, "blit \{t.0},\{t.1} scale=\{scale} store=\{store} empty=\{empty}")
+          }
+          if !scale {
+            break
+          }
+        }
+      }
+    }
+  }
+}
+
+test "mask from pixmap, invert and apply_mask match per-byte references" {
+  let pm = unwrap_opt(Pixmap::new(23, 9), "mask source")
+  for i in 0..<(23 * 9) {
+    let o = i * 4
+    let a = if i % 5 == 0 { 0 } else if i % 7 == 0 { 255 } else if i % 11 == 0 { 1 } else { (i * 31) % 256 }
+    // Zero alpha keeps non-zero color too: luminance must still read 0 there.
+    pm.data[o] = ((i * 67) % 256).to_byte()
+    pm.data[o + 1] = ((i * 13 + 200) % 256).to_byte()
+    pm.data[o + 2] = ((i * 151) % 256).to_byte()
+    pm.data[o + 3] = a.to_byte()
+  }
+  for luminance in [false, true] {
+    let mask = Mask::from_pixmap(pm, if luminance { .Luminance } else { .Alpha })
+    for i in 0..<(23 * 9) {
+      let o = i * 4
+      let pa = pm.data[o + 3].to_int()
+      let want = if !luminance {
+        pa
+      } else {
+        let mut r = fi(pm.data[o].to_int()) / 255.0
+        let mut g = fi(pm.data[o + 1].to_int()) / 255.0
+        let mut b = fi(pm.data[o + 2].to_int()) / 255.0
+        let a = fi(pa) / 255.0
+        if pa != 0 {
+          r = r / a
+          g = g / a
+          b = b / a
+        }
+        let luma = r * 0.2126 + g * 0.7152 + b * 0.0722
+        let v = luma * a * 255.0
+        let v : Float = if v < 0.0 { 0.0 } else if v > 255.0 { 255.0 } else { v }
+        f2u8(v.ceil())
+      }
+      if mask.data[i].to_int() != want {
+        panic("mask luminance=\{luminance} at \{i}")
+      }
+    }
+  }
+  let mask = Mask::from_pixmap(pm, .Alpha)
+  mask.invert()
+  for i in 0..<(23 * 9) {
+    if mask.data[i].to_int() != 255 - pm.data[i * 4 + 3].to_int() {
+      panic("invert at \{i}")
+    }
+  }
+  for i in 0..<(23 * 9) {
+    // Long runs of 255 and 0 between partial values.
+    let run = (i / 13) % 4
+    if run == 0 {
+      mask.data[i] = 255.to_byte()
+    } else if run == 1 {
+      mask.data[i] = 0.to_byte()
+    }
+  }
+  let target = unwrap_opt(Pixmap::new(23, 9), "apply target")
+  hotpath_fill(target.data, 9)
+  let want = hotpath_copy(target.data)
+  target.apply_mask(mask)
+  for i in 0..<(23 * 9) {
+    let m = mask.data[i].to_int()
+    for ch in 0..<4 {
+      let d = want[i * 4 + ch].to_int()
+      if target.data[i * 4 + ch].to_int() != (div255(mul16(d, m)) & 0xFF) {
+        panic("apply_mask at \{i}")
+      }
+    }
+  }
+}
