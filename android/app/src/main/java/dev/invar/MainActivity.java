@@ -27,12 +27,18 @@ public class MainActivity extends Activity {
     /** Manifest {@code <meta-data>} key for comma-separated light/dark page background hex colors. */
     public static final String META_GROUND = "dev.invar.ground";
 
+    java.io.File keepCache;
+    String keepLabel;
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         // this build's code in memory before the drawing thread comes to it (a build just installed has none of it)
         ReadAhead.start(this);
         Host.log("activity onCreate " + (saved != null ? "(restored)" : ""));
+        // Resolve these before publishing the activity. Both lookups can touch storage.
+        keepCache = getCacheDir();
+        keepLabel = getApplicationInfo().loadLabel(getPackageManager()).toString();
         Host.activity = this;
         Notices.init(this);
         // a phone upright only (Host.upright), but while the app turns it for a film
