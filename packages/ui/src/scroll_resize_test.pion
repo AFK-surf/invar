@@ -1,0 +1,196 @@
+import "signals"
+import "view"
+
+fn reveal_near(got : Double, want : Double, what : String) -> Unit {
+  if !((got - want).abs() < 0.001) { panic("\{what}: got \{got}, expected \{want}") }
+}
+
+// A floating panel measures its own size before laying out its contents again at that size.
+fn reveal_panel(count : Int, looks : Bool, wrapped~ : Bool = false) -> Unit {
+  let scroll = view::Scroll::new()
+  let open = signals::signal(false)
+  let rows : Array[view::View] = []
+  let panels : Array[view::View] = []
+  let pad = if count == 3 { 6.0 } else { 0.0 }
+  let row_h = if count == 3 { 36.0 } else { 40.0 }
+  let goal = if count == 3 { 120.0 } else { 240.0 }
+  let want = if count == 3 { 0.0 } else { 160.0 }
+  let t = Tester::tree(fn(root) {
+    let anchor = root.box(fn(a) { a.width(12.0).height(12.0) |> ignore })
+    root.box(fn(p) {
+      p.beside(anchor.id()).min_width(200.0).max_height(240.0) |> ignore
+      let parent = if wrapped { p.box(fn(_) { }) } else { p }
+      parent.box(fn(panel) {
+        panels.push(panel)
+        panel.padding((0.0, pad, 0.0, pad)).shrink(1.0).min_height(0.0).clips(true) |> ignore
+        panel.reacts(fn() { open.get() }, at_start=false, fn(_) {
+          view::transition(within=panel, fn() { panel.resizes() |> ignore })
+        })
+        panel.box(fn(active) {
+          active.shrink(0.0).max_height(240.0 - 2.0 * pad) |> ignore
+          active.pick(fn() { 0 }, at_once=true, fn(port, _) {
+            panels.push(port)
+            port.scrolls(scroll, fn(body) {
+              body.padding((6.0, 0.0, 6.0, 0.0)) |> ignore
+              let add = fn(row : view::View) {
+                let i = rows.length()
+                rows.push(row)
+                row.ground(0x2288AAFFL).rigid().focusable(true).height(fn() {
+                  Some(if i == 0 && !open.get() { 48.0 - 2.0 * pad } else { row_h })
+                }).on_key(fn(k) {
+                  k.code == key_down && i + 1 < rows.length() && rows[i + 1].ask_focus()
+                }) |> ignore
+              }
+              body.box(add) |> ignore
+              body.show(fn() { open.get() }, at_once=true, fn(more) {
+                for _ in 1..<count { more.box(add) |> ignore }
+              })
+            }) |> ignore
+          })
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=320.0, h=500.0)
+  t.check_looks(looks)
+  t.draw()
+  reveal_near(panels[0].rect().3, 48.0, "initial height")
+  rows[0].ask_focus() |> ignore
+  open.set(true)
+  t.frame()
+  let h = panels[0].rect().3
+  if !(h > 48.0 && h < goal) { panic("expected growth, got \{h}") }
+  for _ in 1..<count { t.key(key_down) }
+  if !rows[count - 1].focused() { panic("last row did not take focus") }
+  for frame in 0..<100 {
+    reveal_near(scroll.at(rows[0].tree), want, "frame \{frame} scroll")
+    reveal_near(panels[1].rect().3, goal - 2.0 * pad, "frame \{frame} viewport")
+    t.frame()
+  }
+  reveal_near(panels[0].rect().3, goal, "expanded height")
+  t.assert_idle()
+  t.dispose()
+}
+
+test "scroll resize: focus fits the expanded panel" {
+  for looks in [true, false] {
+    reveal_panel(3, looks)
+    reveal_panel(3, looks, wrapped=true)
+  }
+}
+
+test "scroll resize: focus beyond the height limit" {
+  for looks in [true, false] { reveal_panel(10, looks) }
+}
+
+fn reveal_self(across : Bool, looks : Bool) -> Unit {
+  let scroll = if across { view::Scroll::across() } else { view::Scroll::new() }
+  let open = signals::signal(false)
+  let rows : Array[view::View] = []
+  let ports : Array[view::View] = []
+  let t = Tester::tree(fn(root) {
+    if across { root.row(true).dir(Some(view::Direction::Rtl)) |> ignore }
+    root.box(fn(port) {
+      ports.push(port)
+      let limit = fn() { Some(if open.get() { 240.0 } else { 48.0 }) }
+      if across {
+        port.max_width(limit).height(40.0) |> ignore
+      } else {
+        port.max_height(limit).width(40.0) |> ignore
+      }
+      port.reacts(fn() { open.get() }, at_start=false, fn(_) {
+        view::transition(within=port, fn() { port.resizes(across=across) |> ignore })
+      })
+      port.scrolls(scroll, fn(body) {
+        body.row(across) |> ignore
+        for _ in 0..<10 {
+          body.box(fn(row) {
+            rows.push(row)
+            row.width(40.0).height(40.0).rigid().focusable(true) |> ignore
+          }) |> ignore
+        }
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(other) { other.width(10.0).height(10.0) |> ignore }) |> ignore
+  }, w=500.0, h=500.0)
+  t.check_looks(looks)
+  t.draw()
+  open.set(true)
+  t.frame()
+  let size = fn() { if across { ports[0].rect().2 } else { ports[0].rect().3 } }
+  if !(size() > 48.0 && size() < 240.0) { panic("no growth: \{size()}") }
+  if !rows[5].ask_focus() { panic("sixth row did not take focus") }
+  t.draw()
+  reveal_near(scroll.at(rows[0].tree), 0.0, "sixth row")
+  if !rows[9].ask_focus() { panic("last row did not take focus") }
+  t.draw()
+  for frame in 0..<100 {
+    reveal_near(scroll.at(rows[0].tree), 160.0, "last row frame \{frame}")
+    t.frame()
+  }
+  reveal_near(size(), 240.0, "expanded size")
+  rows[0].ask_focus() |> ignore
+  t.draw()
+  open.set(false)
+  t.frame()
+  if !rows[9].ask_focus() { panic("last row did not take focus") }
+  t.run_for(move_most_ms)
+  reveal_near(size(), 48.0, "collapsed size")
+  reveal_near(scroll.at(rows[0].tree), 352.0, "last row after collapse")
+  t.dispose()
+}
+
+test "scroll resize: focus in a growing scroll" {
+  for looks in [true, false] { reveal_self(false, looks) }
+}
+
+test "scroll resize: focus in a growing RTL scroll" {
+  for looks in [true, false] { reveal_self(true, looks) }
+}
+
+fn reveal_fixed(looks : Bool, floating : Bool) -> Unit {
+  let open = signals::signal(false)
+  let limit = signals::signal(200.0)
+  let ports : Array[view::View] = []
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root) {
+    let holder = if floating {
+      let anchor = root.box(fn(a) { a.width(12.0).height(12.0) |> ignore })
+      root.box(fn(p) { p.beside(anchor.id()).min_width(200.0) |> ignore })
+    } else { root }
+    holder.box(fn(parent) {
+      parent.width(200.0).height(fn() { Some(limit.get()) }) |> ignore
+      parent.box(fn(panel) {
+        panel.shrink(1.0).min_height(0.0) |> ignore
+        panel.reacts(fn() { open.get() }, at_start=false, fn(_) {
+          view::transition(within=panel, fn() { panel.resizes() |> ignore })
+        })
+        panel.box(fn(port) {
+          ports.push(port)
+          port.scrolls(scroll, fn(body) {
+            body.box(fn(content) {
+              content.height(fn() { Some(if open.get() { 400.0 } else { 48.0 }) }) |> ignore
+            }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=320.0, h=500.0)
+  t.check_looks(looks)
+  t.draw()
+  open.set(true)
+  t.frame()
+  reveal_near(ports[0].rect().3, 200.0, "initial constraint")
+  limit.set(100.0)
+  t.frame()
+  reveal_near(ports[0].rect().3, 100.0, "new constraint")
+  t.run_for(move_most_ms)
+  reveal_near(scroll.most(), 300.0, "reach after resize")
+  t.dispose()
+}
+
+test "scroll resize: a new fixed height overrides the previous measurement" {
+  for looks in [true, false] {
+    reveal_fixed(looks, false)
+    reveal_fixed(looks, true)
+  }
+}

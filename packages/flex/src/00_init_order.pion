@@ -20,6 +20,8 @@ struct LayoutState {
   mut spill_gen : Int
   mut placing_grid : Double
   mut absolute_seen : Bool
+  mut abs_auto_w : Bool
+  mut abs_auto_h : Bool
   // Whether any node of the run has been said to be of an order other than 0 (Style::set_order): till then no holder reads
   // what it holds for their orders as it lays them out (in_order). Never cleared: once said, every layout after reads
   // them (one whose order goes back to 0 is put back by the sort itself, those of order 0 as they came).
@@ -66,6 +68,8 @@ let ls : LayoutState = LayoutState::{
   spill_gen: 0,
   placing_grid: 0.0,
   absolute_seen: false,
+  abs_auto_w: false,
+  abs_auto_h: false,
   order_said: false,
   performing_now: false,
   measuring_outside: false,
