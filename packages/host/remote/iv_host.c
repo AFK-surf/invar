@@ -5,11 +5,11 @@
 
 _Static_assert(MB_GROUP_INST == IV_INSTANCE_FLOATS, "instance layout");
 
-enum { TILE = 128, FULL = IV_FULL_FRAME | IV_FULL_RESOURCES };
+enum { MONO_TILE = 256, COLOR_TILE = 128, FULL = IV_FULL_FRAME | IV_FULL_RESOURCES };
 typedef struct {
   iv_update data;
   uint32_t top, end;
-  int drop;
+  int drop, sent;
 } Image;
 
 struct iv_host {
@@ -21,6 +21,7 @@ struct iv_host {
   int replay;
   uint8_t dirty[IV_MAX_UPDATES];
   Image images[IV_MAX_UPDATES];
+  unsigned image_count;
   size_t bytes;
 };
 
@@ -39,10 +40,27 @@ int32_t mb_host_atlas_size(int32_t color);
 
 int32_t mb_render_atlas_lost_bumps(void) { return lost; }
 
+static void replay_resources(iv_host *h) {
+  h->replay = 1;
+  for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
+    Image *p = &h->images[i];
+    if (!p->data.pixels) *p = (Image){0};
+    else p->sent = p->drop = 0;
+  }
+}
+
+// Wire v1 full replay has no damage. Instances are known only at encode time.
+static int fits_replay(const iv_host *h, size_t extra) {
+  enum { V1_HEADER = 152, V1_UPDATE = 32 };
+  unsigned count = tile_count + h->image_count + (extra != 0);
+  return count <= IV_MAX_UPDATES &&
+         V1_HEADER + count * V1_UPDATE + tile_bytes + h->bytes + extra <= IV_MAX_BYTES;
+}
+
 void mb_render_atlas_reset(void) {
   for (unsigned j = 0; j < tile_count; ++j) free((void *)tiles[j].pixels);
   tile_count = tile_bytes = 0;
-  for (iv_host *h = hosts; h; h = h->next) h->replay = 1;
+  for (iv_host *h = hosts; h; h = h->next) replay_resources(h);
 }
 
 int32_t mb_host_atlas_pages_now(int32_t color) {
@@ -51,19 +69,29 @@ int32_t mb_host_atlas_pages_now(int32_t color) {
 
 // Text placement is process-wide. A surface consumes its own dirty tiles only
 // after a successful encode. Each tile is tightly packed, even across pages.
-static uint8_t *tile_at(int color, unsigned x, unsigned y) {
+static uint8_t *tile_at(int color, unsigned x, unsigned y, unsigned edge, unsigned bottom) {
   uint32_t id = color ? IV_ATLAS_COLOR : IV_ATLAS_MASK;
   unsigned j = 0;
   for (; j < tile_count; ++j)
     if (tiles[j].id == id && tiles[j].rect.x == x && tiles[j].rect.y == y) break;
   if (j == tile_count) {
-    unsigned bytes = TILE * TILE * (color ? 4 : 1);
-    if (j == IV_MAX_UPDATES || tile_bytes + bytes > IV_MAX_BYTES) return NULL;
+    unsigned bytes = edge * edge * (color ? 4 : 1);
+    if (j == IV_MAX_UPDATES) return NULL;
+    // Every bound surface must be able to replay this process-wide tile.
+    for (iv_host *h = hosts; h; h = h->next)
+      if (h->epoch == process_epoch && !fits_replay(h, bytes)) return NULL;
     uint8_t *pixels = calloc(1, bytes);
     if (!pixels) return NULL;
-    tiles[j] = (iv_update){id, color ? IV_BGRA8_PREMUL : IV_R8, {x, y, TILE, TILE}, bytes, pixels};
+    tiles[j] = (iv_update){id, color ? IV_BGRA8_PREMUL : IV_R8, {x, y, edge, 0}, 0, pixels};
     ++tile_count;
     tile_bytes += bytes;
+  }
+  // Reserve the whole tile, but omit untouched trailing rows on the wire.
+  // Retain the high-water mark for surfaces that missed earlier uploads.
+  unsigned rows = bottom - y < edge ? bottom - y : edge;
+  if (rows > tiles[j].rect.height) {
+    tiles[j].rect.height = rows;
+    tiles[j].length = rows * edge * (color ? 4 : 1);
   }
   for (iv_host *h = hosts; h; h = h->next) h->dirty[j] = 1;
   return (uint8_t *)tiles[j].pixels;
@@ -71,21 +99,25 @@ static uint8_t *tile_at(int color, unsigned x, unsigned y) {
 
 int mb_atlas_upload(int color, int x, int y, int w, int h, const void *pixels) {
   int side = mb_host_atlas_size(color);
-  if (!drawing || !pixels || x < 0 || y < 0 || w <= 0 || h <= 0 || x > side - w ||
+  int edge = color ? COLOR_TILE : MONO_TILE;
+  if (side < edge) edge = side;
+  if (edge <= 0 || side % edge || !drawing || !pixels || x < 0 || y < 0 || w <= 0 || h <= 0 || x > side - w ||
       y > IV_MAX_SIDE - h || y % side > side - h) {
     refused = 1;
     return 0;
   }
-  for (int ty = y / TILE * TILE; ty < y + h; ty += TILE) {
-    for (int tx = x / TILE * TILE; tx < x + w; tx += TILE) {
-      uint8_t *tile = tile_at(color, tx, ty);
+  for (int ty = y / edge * edge; ty < y + h; ty += edge) {
+    for (int tx = x / edge * edge; tx < x + w; tx += edge) {
+      uint8_t *tile = tile_at(color, tx, ty, edge, y + h);
       if (!tile) {
+        // Invalidate partial uploads even if the caller aborts before encode.
+        if (!refused) lost = lost == INT32_MAX ? 1 : lost + 1;
         refused = 1;
         return 0;
       }
-      int start = x > tx ? x : tx, end = x + w < tx + TILE ? x + w : tx + TILE;
-      for (int row = y > ty ? y : ty; row < y + h && row < ty + TILE; ++row) {
-        size_t src = (row - y) * w + start - x, dst = (row - ty) * TILE + start - tx;
+      int start = x > tx ? x : tx, end = x + w < tx + edge ? x + w : tx + edge;
+      for (int row = y > ty ? y : ty; row < y + h && row < ty + edge; ++row) {
+        size_t src = (row - y) * w + start - x, dst = (row - ty) * edge + start - tx;
         const uint8_t *p = pixels;
         if (!color) memcpy(tile + dst, p + src, end - start);
         else for (int i = 0; i < end - start; ++i) {
@@ -105,7 +137,7 @@ iv_result iv_host_bind(iv_host *h, uint64_t epoch, uint64_t generation) {
   if (!h || !epoch || !generation) return IV_INVALID;
   if (epoch < process_epoch || (epoch == h->epoch && generation <= h->generation)) return IV_STALE;
   if (drawing) return IV_NO_SPACE;
-  if (epoch != process_epoch) {
+  if (epoch != process_epoch || (h->epoch != epoch && !fits_replay(h, 0))) {
     process_epoch = epoch;
     lost = lost == INT32_MAX ? 1 : lost + 1;
   }
@@ -114,7 +146,7 @@ iv_result iv_host_bind(iv_host *h, uint64_t epoch, uint64_t generation) {
   h->epoch = epoch;
   h->generation = generation;
   h->serial = 0;
-  h->replay = 1;
+  replay_resources(h);
   memset(h->slots, 0, sizeof(h->slots));
   return IV_OK;
 }
@@ -168,9 +200,11 @@ iv_result iv_host_image(iv_host *h, const iv_update *u) {
   if (u->format == IV_DROP) {
     if (u->length || r.x || r.y || r.width || r.height) return IV_INVALID;
     if (a->id) {
+      if (a->pixels) --h->image_count;
       h->bytes -= a->length;
       free((void *)a->pixels);
-      *image = (Image){.data.id = u->id, .drop = 1};
+      if (!image->sent || h->replay) *image = (Image){0};
+      else *image = (Image){.data.id = u->id, .drop = 1, .sent = 1};
     }
     return IV_OK;
   }
@@ -179,11 +213,12 @@ iv_result iv_host_image(iv_host *h, const iv_update *u) {
     return IV_INVALID;
   if (!a->pixels) {
     if (r.x || r.y) return IV_INVALID;
-    if (h->bytes + u->length > IV_MAX_BYTES) return IV_LIMIT;
+    if (!fits_replay(h, u->length)) return IV_LIMIT;
     uint8_t *p = malloc(u->length);
     if (!p) return IV_NO_SPACE;
     *a = *u;
     a->pixels = p;
+    ++h->image_count;
     h->bytes += u->length;
   }
   if (r.width > a->rect.width || r.height > a->rect.height ||
@@ -220,8 +255,11 @@ iv_result iv_host_begin(iv_host *h, uint32_t slot, const iv_bounds *b, iv_frame 
 }
 static iv_result collect(iv_host *h, iv_frame *f) {
   int full = f->flags & IV_FULL_RESOURCES;
-  for (unsigned i = 0; i < tile_count; ++i)
-    if (full || h->dirty[i]) f->updates[f->update_count++] = tiles[i];
+  for (unsigned i = 0; i < tile_count; ++i) {
+    if (!full && !h->dirty[i]) continue;
+    if (f->update_count == IV_MAX_UPDATES) return IV_LIMIT;
+    f->updates[f->update_count++] = tiles[i];
+  }
   for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
     Image *p = &h->images[i];
     if (!full && p->drop) {
@@ -280,7 +318,11 @@ static iv_result encode(iv_host *h, const iv_frame *in, const float *data, size_
       in->update_count || (in->instance_count && !data)) return IV_INVALID;
   if (in->surface != h->surface || in->epoch != h->epoch || in->generation != h->generation ||
       in->serial != begun.serial || in->slot != begun.slot) return IV_STALE;
-  if (refused || in->instance_count > IV_MAX_INSTANCES || in->damage_count > IV_MAX_DAMAGE) return IV_LIMIT;
+  if (refused) {
+    iv_host_abort(h);
+    return IV_LIMIT;
+  }
+  if (in->instance_count > IV_MAX_INSTANCES || in->damage_count > IV_MAX_DAMAGE) return IV_LIMIT;
   size_t n = (size_t)in->instance_count * IV_INSTANCE_FLOATS;
   if (n > floats) return IV_INVALID;
   // Group expansion converts these fields to integers before wire validation.
@@ -337,7 +379,10 @@ static iv_result encode(iv_host *h, const iv_frame *in, const float *data, size_
   for (unsigned i = 0; i < IV_MAX_UPDATES; ++i) {
     Image *p = &h->images[i];
     if (!p->data.pixels) *p = (Image){0};
-    else p->drop = p->end = 0;
+    else {
+      p->sent = 1;
+      p->drop = p->end = 0;
+    }
   }
   memset(h->dirty, 0, sizeof(h->dirty));
   h->replay = 0;
@@ -377,6 +422,6 @@ void iv_host_retire(iv_host *h, const iv_gpu_lease *l, int outcome) {
   h->slots[l->slot].serial = 0;
   if (outcome == IV_CANCELED) {
     iv_host_abort(h);
-    h->replay = 1;
+    replay_resources(h);
   }
 }

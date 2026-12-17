@@ -113,7 +113,7 @@ static void glyph(int index, int upload) {
   double metrics[7];
   mb_host_glyph(key, metrics);
   assert(metrics[2] > 0 && metrics[3] > 0 && !metrics[6]);
-  int x = index * 128;
+  int x = index * 256;
   if (upload) mb_host_glyph_put(key, x, 0);
   float *q = scene + index * IV_INSTANCE_FLOATS;
   q[0] = 4 + index * 25; q[1] = 8; q[2] = metrics[2]; q[3] = metrics[3]; q[5] = 1;
@@ -175,7 +175,7 @@ static void run(const char *path, iv_host *h, unsigned epoch, uint64_t ticket) {
     assert(wire.ticket == ticket && wire.serial == j && wire.instance_count == f.instance_count);
     if (delta) {
       assert(!wire.flags && wire.base_serial == 1 && wire.update_count == 2);
-      assert(wire.updates[0].id == IV_ATLAS_MASK && wire.updates[0].rect.x == 128);
+      assert(wire.updates[0].id == IV_ATLAS_MASK && wire.updates[0].rect.x == 256);
       assert(wire.updates[1].id == 42 && wire.updates[1].rect.y == 1 && wire.updates[1].length == 8);
     } else if (j == 3) assert(!wire.update_count);
     else assert(wire.flags == FULL && wire.update_count == (first ? 2 : 3));
@@ -298,6 +298,57 @@ static void test_lifecycle(iv_host *h) {
   puts("bounds, failed encode, abort, isolated resources, three slots, stale releases and receipts: ok");
 }
 
+static void test_image_slots(void) {
+  iv_host *h;
+  iv_gpu_lease l;
+  iv_frame f, w = {.struct_size = sizeof(w)};
+  size_t n;
+  uint8_t px[4] = {1, 2, 3, 255};
+  iv_update image = {1, IV_BGRA8_PREMUL, {0, 0, 1, 1}, 4, px}, drop = {.format = IV_DROP};
+  assert(iv_host_create(2, 5, 1, &h) == IV_OK);
+  for (unsigned i = 1; i <= 300; ++i) {
+    image.id = drop.id = i;
+    assert(iv_host_image(h, &image) == IV_OK);
+    assert(iv_host_image(h, &drop) == IV_OK);
+  }
+  image.id = 1;
+  assert(iv_host_image(h, &image) == IV_OK);
+  image.id = 2;
+  assert(iv_host_image(h, &image) == IV_OK);
+  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK);
+  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_OK);
+  iv_host_retire(h, &l, IV_RELEASED);
+  // Also reclaim never-sent images after the initial replay.
+  for (unsigned i = 3; i <= 302; ++i) {
+    image.id = drop.id = i;
+    assert(iv_host_image(h, &image) == IV_OK);
+    assert(iv_host_image(h, &drop) == IV_OK);
+  }
+  drop.id = 1;
+  assert(iv_host_image(h, &drop) == IV_OK);
+  assert(iv_host_bind(h, 2, 2) == IV_OK);
+  drop.id = 2;
+  assert(iv_host_image(h, &drop) == IV_OK);
+  for (image.id = 3; image.id < 3 + IV_MAX_UPDATES; ++image.id)
+    assert(iv_host_image(h, &image) == IV_OK);
+  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK);
+  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_OK);
+  iv_base base = {2, 2, l.serial, 5, f.atlas_generation, 0};
+  iv_host_retire(h, &l, IV_RELEASED);
+  drop.id = 3;
+  assert(iv_host_image(h, &drop) == IV_OK);
+  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK);
+  f.damage_count = 1;
+  f.damage[0] = (iv_rect){0, 0, 1, 1};
+  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_OK);
+  assert(iv_wire_decode(packet, n, &base, &w, NULL, 0) == IV_OK && !w.flags);
+  assert(w.update_count == 1 && w.updates[0].id == 3 && w.updates[0].format == IV_DROP);
+  iv_host_retire(h, &l, IV_RELEASED);
+  assert(iv_host_image(h, &image) == IV_OK);
+  iv_host_destroy(h);
+  puts("unsent, rebound and delivered image drops: ok");
+}
+
 static void test_replay_limits(void) {
   iv_host *h;
   iv_gpu_lease l;
@@ -308,26 +359,64 @@ static void test_replay_limits(void) {
   iv_base base = {2, 1, 0, 3, 0, 0};
   assert(iv_host_create(2, 3, 1, &h) == IV_OK);
   assert(iv_host_image(h, &image) == IV_OK);
-  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK);
-  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_OK);
-  base.atlas_generation = f.atlas_generation;
-  base.serial = l.serial;
-  iv_host_retire(h, &l, IV_RELEASED);
   uint64_t ticket = iv_host_request(h);
-  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK && !f.flags);
+  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK);
+  for (unsigned y = 0; y < 2048; ++y)
+    for (unsigned x = 0; x < 2048; ++x)
+      packet[y * 2048 + x] = y / 128 * 16 + x / 128;
+  assert(pion_host_atlas_put(0, 0, 2048, 2048, packet, 2048 * 2048));
+  double metrics[7];
+  int key = pion_host_text_key("😀", 4, 18, 500, 0);
+  mb_host_glyph(key, metrics);
+  assert(metrics[6]);
+  mb_host_glyph_put(key, 16384, 0);
+  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_OK);
+  assert(iv_wire_decode(packet, n, &base, &w, NULL, 0) == IV_OK && w.flags == FULL);
+  assert(w.update_count == 66 && w.ticket == ticket);
+  for (unsigned i = 0; i < 64; ++i) {
+    iv_update u = w.updates[i];
+    assert(u.id == IV_ATLAS_MASK && u.rect.width == 256 && u.rect.height == 256);
+    assert(u.rect.x == i % 8 * 256 && u.rect.y == i / 8 * 256);
+    for (unsigned y = 0; y < 256; y += 128)
+      for (unsigned x = 0; x < 256; x += 128)
+        assert(u.pixels[y * 256 + x] == (u.rect.y + y) / 128 * 16 + (u.rect.x + x) / 128);
+  }
+  iv_update color = w.updates[64];
+  assert(color.id == IV_ATLAS_COLOR && color.rect.width == 128 && color.rect.height > 0 && color.rect.height <= 128);
+  unsigned alpha = 0;
+  for (unsigned i = 3; i < color.length; i += 4) alpha |= color.pixels[i];
+  assert(alpha && w.updates[65].id == 42 && !memcmp(w.updates[65].pixels, px, 4));
+  base.serial = l.serial;
+  base.atlas_generation = f.atlas_generation;
+  iv_host_retire(h, &l, IV_RELEASED);
+
+  iv_update extra = {100, IV_BGRA8_PREMUL, {0, 0, 1024, 1024}, 4194304, packet};
+  assert(iv_host_image(h, &extra) == IV_LIMIT);
+  extra = image;
+  for (extra.id = 100; extra.id < 290; ++extra.id) assert(iv_host_image(h, &extra) == IV_OK);
+  assert(iv_host_image(h, &extra) == IV_LIMIT);
+  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK);
   f.damage_count = 1;
   f.damage[0] = (iv_rect){0, 0, 1, 1};
-  for (int i = 0; i < 256; ++i)
-    assert(pion_host_atlas_put(i % 16 * 128, i / 16 * 128, 1, 1, px, 1));
+  for (unsigned i = 0; i < 64; ++i)
+    assert(pion_host_atlas_put(i % 8 * 256, i / 8 * 256, 1, 1, px, 1));
+  mb_host_glyph(key, metrics);
+  mb_host_glyph_put(key, 16384, 0);
   assert(iv_host_image(h, &drop) == IV_OK && iv_host_image(h, &image) == IV_OK);
-  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_LIMIT && !n);
-  assert(iv_host_image(h, &drop) == IV_OK);
   assert(iv_host_encode(h, &f, NULL, 0, packet, 1, &n, &l) == IV_NO_SPACE && !n);
   assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_OK);
   assert(iv_wire_decode(packet, n, &base, &w, NULL, 0) == IV_OK && w.flags == FULL && w.serial == 2);
   assert(!w.damage_count && !w.base_serial && w.ticket == ticket && w.update_count == 256);
-  for (unsigned i = 0; i < w.update_count; ++i)
-    assert(w.updates[i].id == IV_ATLAS_MASK && w.updates[i].pixels[0] == 255);
+  assert(w.updates[0].rect.height == 256 && w.updates[0].pixels[65535] == 17);
+  iv_host_retire(h, &l, IV_RELEASED);
+  // No update slots remain. Refusal closes the draw and invalidates the atlas.
+  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK);
+  uint32_t generation = f.atlas_generation;
+  assert(!pion_host_atlas_put(2048, 0, 1, 1, px, 1));
+  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_LIMIT && !n);
+  assert(iv_host_begin(h, 0, &bounds, &f) == IV_OK && f.flags == FULL);
+  assert(f.atlas_generation != generation && pion_host_atlas_put(0, 0, 1, 1, px, 1));
+  assert(iv_host_encode(h, &f, NULL, 0, packet, sizeof(packet), &n, &l) == IV_OK);
   iv_host_retire(h, &l, IV_RELEASED);
   iv_host_destroy(h);
 
@@ -342,7 +431,10 @@ static void test_replay_limits(void) {
   // Two live images fill the packet exactly. The extra drop cannot fit.
   iv_update large = {42, IV_BGRA8_PREMUL, {0, 0, 2048, 1023}, 2048 * 1023 * 4, packet};
   iv_update tail = {43, IV_BGRA8_PREMUL, {0, 0, 1994, 1}, 1994 * 4, packet};
-  assert(iv_host_image(h, &large) == IV_OK && iv_host_image(h, &tail) == IV_OK);
+  assert(iv_host_image(h, &large) == IV_OK);
+  iv_update over = {43, IV_BGRA8_PREMUL, {0, 0, 1995, 1}, 1995 * 4, packet};
+  assert(iv_host_image(h, &over) == IV_LIMIT);
+  assert(iv_host_image(h, &tail) == IV_OK);
   f.instance_count = 1;
   float rect[IV_INSTANCE_FLOATS] = {0};
   assert(iv_host_encode(h, &f, rect, IV_INSTANCE_FLOATS, packet, sizeof(packet), &n, &l) == IV_LIMIT && !n);
@@ -368,6 +460,7 @@ int main(int argc, char **argv) {
     run(argv[1], h, 2, ticket);
     test_lifecycle(h);
     iv_host_destroy(h);
+    test_image_slots();
     test_replay_limits();
     printf("producer graphics footprint %lld bytes\n", graphics());
     assert(!graphics());
