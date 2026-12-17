@@ -3977,3 +3977,77 @@ test('non-KHR idle links reject negative and zero quiet time and start at 80 ms'
     b.H.stop();
   }
 });
+
+test('KHR idle prewarm flushes each kind, post and adaptive link immediately before its first poll', () => {
+  let completeNow = true;
+  const b = makeBrowser({ parallel: true, completionStatus: () => completeNow });
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  assert.equal(b.gl.count('flush'), 0, 'first paint on KHR path emits no prewarm flush');
+
+  completeNow = false;
+  const opBeforeFirst = b.gl.ops.length;
+  b.runNextTask(); // starts first prewarm program (kind 0)
+  const opsFirst = b.gl.ops.slice(opBeforeFirst);
+  const linkIdx = opsFirst.findIndex((op) => op[0] === 'linkProgram');
+  const flushIdx = opsFirst.findIndex((op) => op[0] === 'flush');
+  const pollIdx = opsFirst.findIndex((op) => op[0] === 'getProgramParameter' && op[2] === 0x91b1);
+  assert.ok(linkIdx >= 0, 'started first prewarm link');
+  assert.ok(flushIdx > linkIdx, 'flushed command buffer right after KHR prewarm linkProgram');
+  assert.equal(pollIdx, -1, 'flushed before any COMPLETION_STATUS_KHR poll');
+  assert.equal(b.gl.count('flush'), 1, 'exactly one flush for the first prewarm link');
+
+  // Polling while still compiling must not emit extra flushes.
+  b.runNextTask();
+  assert.equal(b.gl.count('flush'), 1, 'polling COMPLETION_STATUS_KHR does not emit extra flushes');
+
+  // Drain the full prewarm plan (kind + post + adaptive) and verify exact 1:1 link->flush pairing.
+  completeNow = true;
+  b.drainTasks(400);
+  assert.equal(b.gl.count('flush'), PREWARM_TOTAL, 'every KHR prewarm link (kind, post, adaptive) flushes once');
+  let sawLink = 0;
+  let sawFlushAfterLink = 0;
+  for (let i = opBeforeFirst; i < b.gl.ops.length; i++) {
+    const op = b.gl.ops[i];
+    if (op[0] === 'linkProgram') {
+      sawLink++;
+      const nextFlush = b.gl.ops.slice(i + 1).findIndex((x) => x[0] === 'flush');
+      const nextPoll = b.gl.ops.slice(i + 1).findIndex((x) => x[0] === 'getProgramParameter' && x[2] === 0x91b1);
+      assert.ok(nextFlush >= 0 && (nextPoll < 0 || nextFlush < nextPoll), `link #${sawLink} flushed before first poll`);
+      sawFlushAfterLink++;
+    }
+  }
+  assert.equal(sawFlushAfterLink, PREWARM_TOTAL);
+  b.H.stop();
+});
+
+test('non-KHR fence-backed idle prewarm flushes strictly once per link via issueFence (no double flush)', () => {
+  const nowRef = { now: 100 };
+  const b = makeBrowser({
+    parallel: false, fenceSync: true, nowRef, syncStatus: () => true,
+    idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 6 }),
+  });
+  b.H.renderInfo = () => 'Adreno (TM) 740';
+  const frame = frameOf(makeInst(0), makeNonKhrGlassFrame().glass);
+  assert.equal(b.H.present(frame, 2, 1, 1, 1), 'presented');
+  const flushesBefore = b.gl.count('flush');
+  const op = b.gl.ops.length;
+  nowRef.now = b.pendingTasks()[0].due;
+  b.runNextTask();
+  nowRef.now += 80;
+  b.drainTasks(100);
+  assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6]);
+  assert.equal(b.gl.count('flush') - flushesBefore, 3, 'non-KHR prewarm flushes once per fenced link without duplicating');
+  b.H.stop();
+});
+
+test('KHR idle prewarm tolerates a throwing gl.flush without dropping the poll or link', () => {
+  const b = makeBrowser({ parallel: true, completionStatus: () => true });
+  let flushCalls = 0;
+  b.gl.gl.flush = () => { flushCalls++; throw new Error('flush failed'); };
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  assert.doesNotThrow(() => b.drainTasks(400));
+  assert.equal(flushCalls, PREWARM_TOTAL, 'attempted flush once per KHR prewarm link');
+  assert.deepEqual(b.gl.oneKinds(), PREWARM_KINDS);
+  assert.deepEqual(b.gl.postModes(), PREWARM_POST_MODES);
+  b.H.stop();
+});
