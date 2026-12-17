@@ -686,6 +686,13 @@ pub fn CurtainRun::content_dy_at(self : CurtainRun, idx : Int, at : Double) -> D
 }
 
 ///|
+/// How far open the section is at moment `at`, 0 (closed) to 1 (whole), along its continuous path: what a look that
+/// goes with it (a blur, a zoom) is drawn by, the same number opening and closing.
+pub fn CurtainRun::progress_at(self : CurtainRun, at : Double) -> Double {
+  self.progress_on(time_gone(at, self.at))
+}
+
+///|
 /// The whole section fades together, independently of individual rows crossing the lower edge.
 pub fn CurtainRun::group_alpha_at(self : CurtainRun, at : Double) -> Double {
   fmax(0.0, fmin(1.0, (self.progress_on(time_gone(at, self.at)) - 0.08) / 0.80))
