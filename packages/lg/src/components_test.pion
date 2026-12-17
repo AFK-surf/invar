@@ -1336,6 +1336,62 @@ test "lg_bar_pill_group_concentric_single_glass_and_solid_fallback" {
   }
 }
 
+test "lg_bar_pill_group_shares_capture_default_and_opt_out" {
+  ui::set_glass_solid(None)
+  // Default sharing=true: sibling BarPillGroups share one capture id
+  let t_shared = lg_case(
+    fn(page : view::View) -> Unit {
+      page.box(fn(row : view::View) -> Unit {
+        row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)) |> ignore
+        BarPillGroup(row, label=.Is("Left"), children=fn(g) {
+          liquid_button_node(g, fn() { "A" }, fn() -> Unit { () }, flat=true, ghost=true, pad_x=10.0)
+        }) |> ignore
+        BarPillGroup(row, label=.Is("Right"), children=fn(g) {
+          liquid_button_node(g, fn() { "B" }, fn() -> Unit { () }, flat=true, ghost=true, pad_x=10.0)
+        }) |> ignore
+      })
+    },
+    dark=false,
+    w=480.0,
+    h=160.0,
+  )
+  t_shared.run_shown(springs_out)
+  let gs_shared = t_shared.drawn_glass()
+  debug_assert(gs_shared.length() == 2, "two BarPillGroups emit 2 liquid glass surfaces")
+  debug_assert(
+    gs_shared[0].5 == gs_shared[1].5,
+    "default sharing=true BarPillGroups must share one capture id, got \{gs_shared[0].5} vs \{gs_shared[1].5}",
+  )
+  assert_apple_ui(t_shared, label="bar_pill_group_shared")
+  t_shared.dispose()
+
+  // Explicit sharing=false: sibling BarPillGroups keep distinct capture ids
+  let t_split = lg_case(
+    fn(page : view::View) -> Unit {
+      page.box(fn(row : view::View) -> Unit {
+        row.row(view::Live::Is(true)).gap(view::Live::Is(12.0)) |> ignore
+        BarPillGroup(row, label=.Is("Left"), sharing=false, children=fn(g) {
+          liquid_button_node(g, fn() { "A" }, fn() -> Unit { () }, flat=true, ghost=true, pad_x=10.0)
+        }) |> ignore
+        BarPillGroup(row, label=.Is("Right"), sharing=false, children=fn(g) {
+          liquid_button_node(g, fn() { "B" }, fn() -> Unit { () }, flat=true, ghost=true, pad_x=10.0)
+        }) |> ignore
+      })
+    },
+    dark=false,
+    w=480.0,
+    h=160.0,
+  )
+  t_split.run_shown(springs_out)
+  let gs_split = t_split.drawn_glass()
+  debug_assert(gs_split.length() == 2, "two opt-out BarPillGroups emit 2 liquid glass surfaces")
+  debug_assert(
+    gs_split[0].5 != gs_split[1].5,
+    "sharing=false BarPillGroups must use distinct capture ids, got \{gs_split[0].5} vs \{gs_split[1].5}",
+  )
+  t_split.dispose()
+}
+
 test "lg_capsule_lens_panel_and_collapsible_tabs_slide_invariants" {
   ui::set_glass_solid(None)
   // 1. liquid_capsule_node + liquid_panel_shell_node + liquid_lens_overlay_node: zero hidden glass at rest
