@@ -5216,9 +5216,16 @@ def _cmd_audit_body(
                         )
 
     # E025: the retired framework's name only where scripts/retired-name-allowlist.json says why
-    rc_rn, rn_out, _, _ = run_cmd(["git", "ls-files", "-z"], cwd=INVAR_ROOT)
-    if rc_rn == 0 and rn_out:
-        for rn_file, rn_line, rn_msg, rn_fix in retired_name_audit(INVAR_ROOT, [r for r in rn_out.split("\0") if r]):
+    # E025 and W005 inspect the framework checkout, not a downstream app.
+    # As for E017, an explicit checkout root can itself have a pion.toml.
+    audit_checkout = not is_external_app or auditing_invar_root
+    tracked = []
+    if audit_checkout:
+        rc_ls, ls_out, _, _ = run_cmd(["git", "ls-files", "-z"], cwd=INVAR_ROOT)
+        if rc_ls == 0:
+            tracked = [r for r in ls_out.split("\0") if r]
+    if tracked:
+        for rn_file, rn_line, rn_msg, rn_fix in retired_name_audit(INVAR_ROOT, tracked):
             add_diag("INVAR_E025_RETIRED_NAME", "error", rn_file, rn_line, rn_msg, rn_fix)
 
     # W005: Stale brand & internal host leak check across tracked repository files
@@ -5251,14 +5258,13 @@ def _cmd_audit_body(
     # Narrow exemption: a retired-name allowlist entry quoting a line of a file W005 skips (the legal notices) quotes
     # it verbatim; E025 fails the entry once the quoted line is gone.
     w005_rel_files = []
-    rc_ls, ls_out, _, _ = run_cmd(["git", "ls-files", "-z"], cwd=INVAR_ROOT)
-    if rc_ls == 0 and ls_out:
-        for rel in ls_out.split("\0"):
+    if tracked:
+        for rel in tracked:
             rel = rel.replace(os.sep, "/")
             if not rel or rel.startswith("LICENSES/"):
                 continue
             w005_rel_files.append(rel)
-    else:
+    elif audit_checkout:
         for r_d, ds, fs in os.walk(INVAR_ROOT):
             ds[:] = sorted(d for d in ds if d not in w005_skip_dirs)
             for fn in sorted(fs):

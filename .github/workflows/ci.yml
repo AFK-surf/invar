@@ -455,6 +455,8 @@ jobs:
 
       - name: Restore pion CAS cache
         id: cas-cache
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
@@ -463,6 +465,13 @@ jobs:
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
+
+      - name: Discard incomplete pion CAS
+        id: cas-cleanup
+        if: steps.cas-cache.outcome != 'success' && steps.cas-cache.outcome != 'skipped'
+        run: |
+          rm -rf "${{ runner.temp }}/pion-cas"
+          echo "::notice::Pion CAS restore failed or timed out. Rebuilding from a clean cache."
 
       - name: Restore pion cstub cache (reuse native C/Obj-C .o across PION_ID bumps)
         id: cstub-cache
@@ -711,7 +720,7 @@ jobs:
 
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
-        if: ${{ cancelled() && github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ cancelled() && github.ref == 'refs/heads/main' && (steps.cas-cache.outcome == 'success' || steps.cas-cleanup.outcome == 'success') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         timeout-minutes: 1
         continue-on-error: true
         env:
@@ -1068,6 +1077,8 @@ jobs:
 
       - name: Restore pion CAS cache
         id: cas-cache
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
@@ -1076,6 +1087,13 @@ jobs:
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
+
+      - name: Discard incomplete pion CAS
+        id: cas-cleanup
+        if: steps.cas-cache.outcome != 'success' && steps.cas-cache.outcome != 'skipped'
+        run: |
+          rm -rf "${{ runner.temp }}/pion-cas"
+          echo "::notice::Pion CAS restore failed or timed out. Rebuilding from a clean cache."
 
       - name: Restore pion cstub cache (reuse native C/Obj-C .o across PION_ID bumps)
         id: cstub-cache
@@ -1620,7 +1638,10 @@ jobs:
           fail-on-cache-miss: true
 
       - name: Restore pion CAS cache
+        id: cas-cache
         if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
@@ -1629,6 +1650,13 @@ jobs:
             ${{ steps.keys.outputs.cas_base }}-full-
             ${{ steps.keys.outputs.cas_base }}
             ${{ steps.keys.outputs.cas_prefix }}-
+
+      - name: Discard incomplete pion CAS
+        id: cas-cleanup
+        if: steps.cas-cache.outcome != 'success' && steps.cas-cache.outcome != 'skipped'
+        run: |
+          rm -rf "${{ runner.temp }}/pion-cas"
+          echo "::notice::Pion CAS restore failed or timed out. Rebuilding from a clean cache."
 
       - name: Restore pion cstub cache (the native C/Obj-C .o macos-arm64 just compiled)
         if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
@@ -2253,6 +2281,8 @@ jobs:
 
       - name: Restore pion CAS cache
         id: cas-cache
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
@@ -2261,6 +2291,13 @@ jobs:
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
+
+      - name: Discard incomplete pion CAS
+        id: cas-cleanup
+        if: steps.cas-cache.outcome != 'success' && steps.cas-cache.outcome != 'skipped'
+        run: |
+          rm -rf "${{ runner.temp }}/pion-cas"
+          echo "::notice::Pion CAS restore failed or timed out. Rebuilding from a clean cache."
 
       - name: Restore pion cstub cache (reuse native C .o across PION_ID bumps)
         id: cstub-cache
@@ -2656,7 +2693,7 @@ jobs:
 
       - name: Prepare partial pion CAS cache on cancel
         id: partial-cas-prep
-        if: ${{ cancelled() && github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
+        if: ${{ cancelled() && github.ref == 'refs/heads/main' && (steps.cas-cache.outcome == 'success' || steps.cas-cleanup.outcome == 'success') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         timeout-minutes: 1
         continue-on-error: true
         env:
@@ -3227,6 +3264,8 @@ jobs:
 
       - name: Restore pion CAS cache (wasm32 + website)
         id: cas-cache
+        timeout-minutes: 1
+        continue-on-error: true
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/pion-cas
@@ -3235,6 +3274,13 @@ jobs:
             ${{ steps.pion-env.outputs.cas_base }}-full-
             ${{ steps.pion-env.outputs.cas_base }}
             ${{ steps.pion-env.outputs.cas_prefix }}-
+
+      - name: Discard incomplete pion CAS
+        id: cas-cleanup
+        if: steps.cas-cache.outcome != 'success' && steps.cas-cache.outcome != 'skipped'
+        run: |
+          rm -rf "${{ runner.temp }}/pion-cas"
+          echo "::notice::Pion CAS restore failed or timed out. Rebuilding from a clean cache."
 
       - name: Run wasm32 web check, website E2E, CLI web steps & reactive audit (parallel)
         env:
