@@ -1833,7 +1833,7 @@ fn Ctx::raise_ranges(self : Ctx, ranges : Array[(Int, Int)]) -> Unit {
               let by = tree.scroll_off_by(h.id)
               offsets_flat.push(by)
               match tree.glide_end_of(by) {
-                Some(end) => self.now_before(end, loc="draw.pion:raise_ranges") |> ignore
+                Some(end) => self.glide_flat_read(end, loc="draw.pion:raise_ranges")
                 Option::None => ()
               }
             }
