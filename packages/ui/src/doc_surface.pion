@@ -917,11 +917,12 @@ fn doc_runs_to_sets(runs : Array[text::Run], default_weight : Int) -> (String, A
       sb.write_string(r.text)
       let st = (if r.italic || r.emph { hostapi::style_italic } else { 0 }) |
       (if r.mono || r.code { hostapi::style_mono } else { 0 }) |
-      (if r.serif { hostapi::style_serif } else { 0 })
+      (if r.serif { hostapi::style_serif } else { 0 }) |
+      (if r.underline { words_set_underline } else { 0 })
       let w = if r.weight > 0 { r.weight } else { default_weight }
       let ground = r.bg
       if w != default_weight || st != 0 || r.color != 0L || ground != 0L || r.strike {
-        out.push(WordsSet::{ from: off, to: off + rlen, weight: w, style: st, color: r.color, ground, strike: r.strike, leads: false })
+        out.push(WordsSet::{ from: off, to: off + rlen, weight: if r.underline && w == default_weight { 0 } else { w }, style: st, color: r.color, ground, strike: r.strike, leads: false })
       }
       off = off + rlen
     }
@@ -1890,9 +1891,11 @@ fn Ctx::paint_doc_block(
     }
     self.emit_text(tl, ux, uy, ink, alpha, spans=spans, mono=style_is_mono(style), sets=shown_sets)
     for st_set in shown_sets {
-      if !st_set.strike || st_set.to <= st_set.from {
+      let underline = (st_set.style & words_set_underline) != 0
+      if (!st_set.strike && !underline) || st_set.to <= st_set.from {
         continue
       }
+      let under_down = if underline && words_cjk(utf16::clamped_view(tl.text(), start=st_set.from, end=st_set.to)) { font_size * 0.18 } else { font_size * 0.12 }
       let sc = self.scale
       let t = dmax(1.0, (font_size / 15.0 * sc).round() / sc)
       let (x0, l0) = tl.caret(st_set.from)
@@ -1902,7 +1905,12 @@ fn Ctx::paint_doc_block(
         let ex = if l == l1 { x1 } else { tl.line_w_of(l) }
         if ex > sx {
           let base = uy + l.to_double() * tl.line_h + tl.ascent
-          self.emit_rect(ux + sx, glyph_y(base - font_size * 0.27 - t / 2.0, sc), ex - sx, t, 0.0, if st_set.color != 0L { st_set.color } else { ink }, 0.0, 0L, alpha)
+          if st_set.strike {
+            self.emit_rect(ux + sx, glyph_y(base - font_size * 0.27 - t / 2.0, sc), ex - sx, t, 0.0, if st_set.color != 0L { st_set.color } else { ink }, 0.0, 0L, alpha)
+          }
+          if underline {
+            self.emit_rect(ux + sx, glyph_y(base + under_down, sc), ex - sx, t, 0.0, if st_set.color != 0L { st_set.color } else { ink }, 0.0, 0L, alpha)
+          }
         }
       }
     }

@@ -109,6 +109,8 @@ struct ShapedExtra {
 /// before it (`hold`: within one replacement, or right after one held to what follows it, WordsInline's `hold_after`).
 struct ShapedInl {
   draw : Array[Int]
+  grounds : Array[InlineGround]
+  images : Array[Int]
   drawings : Array[text::InlineDrawing]
   strokes : Array[Array[text::InlineStroke]]
   ink : Array[Int64]
@@ -491,7 +493,7 @@ let empty_words_set : Array[WordsSet] = []
 // invar-process-global: immutable shared empty sentinel
 let empty_words_inlines : Array[WordsInline] = []
 // invar-process-global: immutable shared empty sentinel (a shape's with no inline replacements: ShapedInl)
-let no_shaped_inl : ShapedInl = ShapedInl::{ draw: [], drawings: [], strokes: [], ink: [], hold: [] }
+let no_shaped_inl : ShapedInl = ShapedInl::{ grounds: [], images: [], draw: [], drawings: [], strokes: [], ink: [], hold: [] }
 // invar-process-global: immutable shared empty sentinel
 let empty_kept_lays : Array[KeptTextLay] = []
 // invar-process-global: immutable shared empty sentinel
@@ -5134,9 +5136,13 @@ fn one_line(texts : Array[String]) -> Option[Array[String]] {
 }
 
 ///|
+/// Paint-only flag for WordsSet.style. Keep it outside host font and face bits.
+pub let words_set_underline : Int = 0x4000
+
+///|
 /// A stretch of a field's words set otherwise than the rest of them (Field::sets): from `from` to `to` of what it
 /// shows (UTF-16 offsets), in `weight` (0: the field's), with `style` added to the field's (@hostapi.style_italic,
-/// style_mono), in `color` (0: the field's), on a ground of their own behind them (`ground`; 0: none), a line through
+/// style_mono, words_set_underline), in `color` (0: the field's), on a ground of their own behind them (`ground`; 0: none), a line through
 /// them (`strike`); or leading their line (`leads`: the mark of a list's item), the rest of that line, wrapped,
 /// starting where they end.
 
@@ -5238,6 +5244,7 @@ fn words_inlines_kept(inl : Array[WordsInline]) -> Array[WordsInline] {
       for sk in r.drawing_strokes {
         strokes.push(text::InlineStroke::{ ..sk, outlines: copy_inline_path(sk.outlines) })
       }
+      // Ground and drawing_image are immutable values carried by the run copy.
       runs.push(text::Run::{ ..r, drawing, drawing_strokes: strokes })
     }
     kept.push(WordsInline::{ ..x, runs })
@@ -5275,6 +5282,23 @@ struct SetShaped {
 
 ///|
 // moved to 00_init_order.pion: set_shapes_most
+
+// One unbreakable ground in a replacement. Its last advance includes the gap outside the painted box.
+struct InlineGround {
+  first : Int
+  end : Int
+  bg : Int64
+  ground : Option[text::Ground]
+  size : Double
+  mid : Double
+  after : Double
+  asc : Double
+  desc : Double
+}
+
+fn inline_size(run : text::Run, size : Double) -> Double {
+  size * (if run.scale > 0.0 && run.scale < 1.0e3 { run.scale } else { 1.0 })
+}
 
 struct SetClusters {
   starts : Array[Int]
@@ -5355,6 +5379,48 @@ fn SetClusters::put(self : SetClusters, s : Shaped, a : Int, at_inl : Int, first
   false
 }
 
+// Adjacent runs with matching backgrounds share room within a replacement, even without a link.
+fn SetClusters::add_ground(parts : SetClusters, runs : Array[text::Run], head : Int, j : Int, start : Int, end : Int, size : Double, w : Int, st : Int) -> InlineGround {
+  let left = ground_room(runs[j].ground, inline_size(runs[head], size)).0
+  let (right, after) = ground_room(runs[j].ground, inline_size(runs[j], size))
+  parts.adv[start] = parts.adv[start] + left
+  sparse_put(parts.shift, start, sparse_at(parts.shift, start) + left)
+  parts.adv[end - 1] = parts.adv[end - 1] + right + after
+  // As in Rich::pill_ref, prefer the largest text run, then the largest drawing.
+  let mut best = runs[head]
+  for k in (head + 1)..=j {
+    let other = runs[k]
+    let words = other.drawing is Option::None
+    let was_words = best.drawing is Option::None
+    if (words && !was_words) || (words == was_words && inline_size(other, size) > inline_size(best, size)) {
+      best = other
+    }
+  }
+  let sz = inline_size(best, size)
+  let wt = if best.weight > 0 { best.weight } else { w }
+  let face = st | run_style(best)
+  let (asc, desc, _) = font_metrics(sz, wt, style=face)
+  let mid = match best.drawing {
+    Some(d) => (d.baseline - d.height / 2.0) * sz
+    Option::None => ink_middle(best.text, sz, weight=wt, style=face)
+  }
+  InlineGround::{ first: start, end, bg: best.bg, ground: best.ground, size: sz, mid, after, asc, desc }
+}
+
+// Paint-only flags never split a font run or take another slot in the set shape cache.
+fn same_set_shape(a : Array[WordsSet], b : Array[WordsSet]) -> Bool {
+  if physical_equal(a, b) { return true }
+  if a.length() != b.length() { return false }
+  for i, x in a {
+    let y = b[i]
+    if x.from != y.from || x.to != y.to || x.weight != y.weight || x.leads != y.leads ||
+    (x.style & words_set_underline.lnot()) != (y.style & words_set_underline.lnot()) {
+      return false
+    }
+  }
+  true
+}
+
 ///|
 /// `text` shaped with stretches of it (`set`: in order, apart) in a weight or a style of their own, the rest as
 /// `shape` shapes it: each stretch shaped by itself in its font and put where it stands, as `shape` puts a companion
@@ -5368,7 +5434,7 @@ fn SetClusters::put(self : SetClusters, s : Shaped, a : Int, at_inl : Int, first
 /// within one (nor right after one held to what follows: ShapedInl's `hold`).
 fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Array[WordsSet], inl~ : Array[WordsInline] = empty_words_inlines) -> Shaped {
   for i, k in set_shapes.v {
-    if k.text == text && k.size == size && k.weight == weight && k.style == style && k.set == set && k.inl == inl {
+    if k.text == text && k.size == size && k.weight == weight && k.style == style && same_set_shape(k.set, set) && k.inl == inl {
       if i + 1 < set_shapes.v.length() {
         collections::arr_remove(set_shapes.v, i)
         set_shapes.v.push(k)
@@ -5383,13 +5449,14 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
   for s in set {
     let a = imax(s.from, at)
     let b = imin(s.to, n)
-    if b <= a || (s.weight == 0 && s.style == 0) {
+    let font_style = s.style & words_set_underline.lnot()
+    if b <= a || (s.weight == 0 && font_style == 0) {
       continue
     }
     if a > at {
       pieces.push((at, a, weight, style))
     }
-    pieces.push((a, b, if s.weight == 0 { weight } else { s.weight }, style | s.style))
+    pieces.push((a, b, if s.weight == 0 { weight } else { s.weight }, style | font_style))
     at = b
   }
   // (all in the field's font: shaped as it is, unless a stretch leads its line or shows as something else: then a
@@ -5431,6 +5498,8 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
   }
   let drawings : Array[text::InlineDrawing] = if has_inl { [] } else { no_shaped_inl.drawings }
   let strokes : Array[Array[text::InlineStroke]] = if has_inl { [] } else { no_shaped_inl.strokes }
+  let mut grounds = no_shaped_inl.grounds
+  let mut images = no_shaped_inl.images
   let mut ii = 0
   // (where the words shown as something else so far end)
   let mut covered = 0
@@ -5457,8 +5526,10 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
         continue
       }
       let first = parts.starts.length()
-      for run in it.runs {
-        let rsize = size * (if run.scale > 0.0 && run.scale < 1.0e3 { run.scale } else { 1.0 })
+      let mut start = first
+      let mut head = 0
+      for j, run in it.runs {
+        let rsize = inline_size(run, size)
         match run.drawing {
           Some(d) => {
             let dw = if d.width > 0.0 && d.width < 1.0e6 { d.width * rsize } else { 0.0 }
@@ -5475,6 +5546,11 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
             for path in d.paths { paths.push(scaled_outlines(path, rsize)) }
             let words : Array[(String, Double, Double, Double)] = Array::with_capacity(d.words.length())
             for wd in d.words { words.push((wd.0, wd.1 * rsize, wd.2 * rsize, wd.3 * rsize)) }
+            if run.drawing_image is Some(tid) && tid > 0 {
+              if images.is_empty() { images = [] }
+              while images.length() < drawings.length() { images.push(0) }
+              images.push(tid)
+            }
             drawings.push(text::InlineDrawing::{
               width: dw,
               height: d.height * rsize,
@@ -5500,6 +5576,18 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
             parts.put(shape(run.text, rsize, rw, style=st | run_style(run)), 0, it.from, first, run.color)
           }
         }
+        if run.bg != 0L {
+          if j + 1 < it.runs.length() && it.runs[j + 1].bg == run.bg && it.runs[j + 1].ground == run.ground {
+            continue
+          }
+          let end = parts.starts.length()
+          if end > start {
+            if grounds.is_empty() { grounds = [] }
+            grounds.push(parts.add_ground(it.runs, head, j, start, end, size, w, st))
+          }
+        }
+        start = parts.starts.length()
+        head = j + 1
       }
       if parts.starts.length() > first {
         // (its first cluster as long as the words it shows as something else: a caret after it is after them)
@@ -5511,7 +5599,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
     }
   }
   let sinl = if parts.has_inl {
-    ShapedInl::{ draw: parts.inl_draw, drawings: drawings, strokes: strokes, ink: parts.inl_ink, hold: parts.inl_hold }
+    ShapedInl::{ grounds, images, draw: parts.inl_draw, drawings: drawings, strokes: strokes, ink: parts.inl_ink, hold: parts.inl_hold }
   } else {
     no_shaped_inl
   }

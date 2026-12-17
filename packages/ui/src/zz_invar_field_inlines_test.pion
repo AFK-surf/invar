@@ -438,3 +438,113 @@ test "field_inlines 12: inlines a closure gives again changed in place are measu
   }
   t.dispose()
 }
+
+///|
+test "field_inlines 13: one capsule under a texture, vectors and text, with the gap outside" {
+  let spec = Some(text::Ground::{ room: 0.2, height: 0.6, corner: 0.2, after: 0.15 })
+  let icon = text::Run::{ ..fi_icon(), bg: 0x123456FFL, ground: spec, drawing_image: Some(71) }
+  let label = text::span("AB", bg=icon.bg, ground=spec)
+  let fld = Field::new(text="@!")
+  fld.inlines(fn(_s) { [fi_inline(0, 1, [icon, label])] })
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, font_size=20.0, max_lines=1, label="Msg")
+  })
+  t.draw()
+  let tl = fi_tl(fld)
+  fi_check(fi_near(tl.caret(1).0, 51.0) && fi_near(tl.w, 61.0), "room 4 + icon 20 + words 20 + room 4 + gap 3")
+  let mut pills = 0
+  let mut textures = 0
+  for i in t.drawn_instances() {
+    if i[5] == 0.0 && fi_near(i[2], 48.0) {
+      fi_check(fi_near(i[0], fld.st.ox) && fi_near(i[3], 12.0) && fi_near(i[4], 4.0), "capsule box")
+      pills = pills + 1
+    }
+    if i[5] == 4.0 {
+      fi_check(pills == 1 && i[20] == 71.0, "ground before image")
+      fi_check(fi_near(i[0], fld.st.ox + 4.0) && fi_near(i[1], fld.st.oy + tl.ascent - 16.0), "padded baseline")
+      fi_check(i[2] == 20.0 && i[3] == 20.0 && i[8] == 1.0 && i[12] == 0.0 && i[13] == 0.0 && i[14] == 1.0 && i[15] == 1.0, "full texture")
+      textures = textures + 1
+    }
+    if i[5] == 11.0 || i[5] == 1.0 { fi_check(textures == 1, "vectors and words over texture") }
+  }
+  fi_check(pills == 1 && textures == 1 && !fi_kind(t, 11.0).is_empty(), "one merged pill and texture")
+  t.dispose()
+}
+
+///|
+test "field_inlines 14: retained ground and image data survive caller edits, bare handles do not create boxes" {
+  let points = [0.0, 0.0, 1.0, 1.0]
+  let d = text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.75, paths: [[(points, false)]], words: [] }
+  let runs = [text::span("", bg=1L, drawing=Some(d), drawing_image=Some(19))]
+  let inl = [fi_inline(0, 1, runs)]
+  let saved = words_inlines_kept(inl)
+  points[0] = 3.0
+  runs[0] = text::span("Z", drawing_image=Some(77))
+  let r = saved[0].runs[0]
+  fi_check(r.drawing is Some(box) && box.paths[0][0].0[0] == 0.0 && r.drawing_image == Some(19) && r.bg == 1L, "deep snapshot")
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let old = shape_set("@", 20.0, 400, 0, [], inl=saved)
+  let fresh = shape_set("@", 20.0, 400, 0, [], inl=inl)
+  fi_check(old.adv[0] == 32.0 && old.extra.inl.images == [19], "plain background has code room")
+  fi_check(fresh.adv[0] == 10.0 && fresh.extra.inl.images.is_empty() && fresh.extra.inl.grounds.is_empty(), "text without drawing")
+  t.dispose()
+}
+
+///|
+test "field_inlines 15: underline is paint only and coexists with strike" {
+  let fld = Field::new(text="ABC")
+  let part = WordsSet::{ from: 1, to: 2, weight: 0, style: words_set_underline, color: 0xFF0000FFL, ground: 0L, strike: true, leads: false }
+  fld.sets(fn(_s) { [part] })
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = field(root, fld, font_size=20.0, max_lines=1, label="Msg")
+  })
+  t.draw()
+  let tl = fi_tl(fld)
+  let plain = shape("ABC", 20.0, 400)
+  fi_check(physical_equal(plain, shape_set("ABC", 20.0, 400, 0, [part])) && !plain.has_inl(), "no extra shape or font boundaries")
+  let (_, sets) = doc_runs_to_sets([text::span("ABC", underline=true)], 400)
+  fi_check(sets.length() == 1 && sets[0].style == words_set_underline, "document underline")
+  fi_check(physical_equal(plain, shape_set("ABC", 20.0, 400, 0, sets)), "document underline does not split shaping")
+  let bold = WordsSet::{ ..part, weight: 700, style: 0 }
+  let a = shape_set("ABC", 20.0, 400, 0, [bold])
+  let b = shape_set("ABC", 20.0, 400, 0, [WordsSet::{ ..bold, style: words_set_underline }])
+  fi_check(physical_equal(a, b), "same set cache entry with underline")
+  let mut above = false
+  let mut below = false
+  for i in fi_kind(t, 0.0) {
+    if fi_near(i[0], fld.st.ox + 10.0) && fi_near(i[2], 10.0) && i[8] == 1.0 && i[9] == 0.0 {
+      if i[1] > fld.st.oy + tl.ascent { below = true } else { above = true }
+    }
+  }
+  fi_check(above && below, "both rules on B")
+  t.dispose()
+}
+
+///|
+test "field_inlines rich: raster-only drawing uses the scaled box and ignores nonpositive handles" {
+  let d = text::InlineDrawing::{ width: 0.8, height: 0.8, baseline: 0.65, paths: [], words: [] }
+  let runs = [text::span("", drawing=Some(d), drawing_image=Some(0)), text::span("", drawing=Some(d), drawing_image=Some(83))]
+  let direct = Tester::new(fn(c : Ctx) {
+    c.rich(runs, size=20.0)
+  })
+  direct.draw()
+  let raw = fi_kind(direct, 4.0)
+  fi_check(raw.length() == 1 && raw[0][20] == 83.0 && raw[0][2] == 16.0, "direct rich image count \{raw.length()}")
+  direct.dispose()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(child : view::View) {
+      child.pad_all(6.0).words_runs(runs, look=view::WordsLook::of(20.0))
+    })
+  })
+  t.draw()
+  let images = fi_kind(t, 4.0)
+  fi_check(images.length() == 1 && images[0][20] == 83.0 && images[0][2] == 16.0 && images[0][3] == 16.0, "one 16pt image, count \{images.length()}")
+  fi_check(t.words().is_empty(), "no placeholder in readable text")
+  fi_check(fi_near(images[0][0], 22.0), "padding plus the first drawing, got \{images[0][0]}")
+  t.set_font_scale(1.5)
+  t.frame()
+  let scaled = fi_kind(t, 4.0)
+  let width = sp_at(1.5, 20.0) * 0.8
+  fi_check(scaled.length() == 1 && fi_near(scaled[0][2], width) && fi_near(scaled[0][0], 6.0 + width), "scaled picture at its measured inset")
+  t.dispose()
+}

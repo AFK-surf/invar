@@ -2711,9 +2711,11 @@ fn Ctx::paint_field(
     }
     // (the line through a stretch struck out, on each line it is on: as a paragraph's run's, Ctx::paint_run_lines)
     for s in set {
-      if !s.strike || s.to <= s.from {
+      let underline = (s.style & words_set_underline) != 0
+      if (!s.strike && !underline) || s.to <= s.from {
         continue
       }
+      let under_down = if underline && words_cjk(utf16::clamped_view(tl.text(), start=s.from, end=s.to)) { fb.font_size * 0.18 } else { fb.font_size * 0.12 }
       let sc = self.scale
       let t = dmax(1.0, (fb.font_size / 15.0 * sc).round() / sc)
       let (x0, l0) = st.place_of(tl, s.from)
@@ -2725,7 +2727,12 @@ fn Ctx::paint_field(
         let ex = if l == l1 { x1 } else { dx + tl.line_w_of(l) }
         if ex > sx {
           let base = st.oy + l.to_double() * tl.line_h + tl.ascent
-          self.emit_rect(st.ox + sx, glyph_y(base - fb.font_size * 0.27 - t / 2.0, sc), ex - sx, t, 0.0, if s.color != 0L { s.color } else { st.color }, 0.0, 0L, alpha)
+          if s.strike {
+            self.emit_rect(st.ox + sx, glyph_y(base - fb.font_size * 0.27 - t / 2.0, sc), ex - sx, t, 0.0, if s.color != 0L { s.color } else { st.color }, 0.0, 0L, alpha)
+          }
+          if underline {
+            self.emit_rect(st.ox + sx, glyph_y(base + under_down, sc), ex - sx, t, 0.0, if s.color != 0L { s.color } else { st.color }, 0.0, 0L, alpha)
+          }
         }
       }
     }
