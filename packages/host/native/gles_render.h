@@ -3524,10 +3524,11 @@ static pthread_once_t ahead_cv_once = PTHREAD_ONCE_INIT;
 static unsigned ahead_gen;
 static GLuint ahead_progs[MB_SLOTS];
 static unsigned ahead_claimed;
-// (under ahead_mu) foreground draw & active-animation gate so background compilation never competes with 120 Hz frames
+// (under ahead_mu) foreground draw and animation deadlines for the background compiler
 static int ahead_in_frame;
 static uint64_t ahead_last_frame_end_ns;
 static uint64_t ahead_busy_until_ns;
+static uint64_t ahead_optional_until_ns;
 // (GL thread) a new context's: the thread started after its first frame (gl_present_kept)
 static int ahead_due;
 // (any thread) the programs made ahead fenced off (gl_progs_ahead_fence): started again after the next frame drawn
@@ -3536,8 +3537,12 @@ static int ahead_rearm;
 // Foreground-frame & active-animation yield thresholds for background shader precompilation.
 #define MB_AHEAD_ANIM_GAP_NS 50000000ull        // 50 ms: adjacent frames < 50 ms apart (>= 20 fps) => active animation
 #define MB_AHEAD_ANIM_COOLDOWN_NS 120000000ull  // 120 ms: hold off until foreground has been idle for 120 ms
+#define MB_AHEAD_LIGHT_YIELD_NS 1500000ull      // 1.5 ms: essential programs between light startup frames
 #define MB_AHEAD_IDLE_YIELD_NS 4000000ull       // 4 ms: brief yield after isolated frame (e.g. cold-start first frame)
 #define MB_AHEAD_IN_FRAME_WAIT_NS 200000000ull  // 200 ms: safety cap while ahead_in_frame == 1 (fail-open vs deadlock)
+
+#define MB_AHEAD_ESSENTIAL_MASK ((1u << MB_PROG_UI) | (1u << MB_PROG_UI_AD) | (1u << MB_SLOT_RECT) | \
+                                 (1u << MB_SLOT_FLAT) | (1u << MB_PROG_LIQUID_PLAIN) | (1u << MB_SLOT_POST))
 
 // Compilation order for background pre-linking: first-screen & page-transition shaders first (already-compiled slots
 // are marked in ahead_claimed and skipped in O(1)), heavy low-frequency frosted panel last.
@@ -3582,34 +3587,58 @@ static void ahead_cond_wait_until_ns(uint64_t until_ns, uint64_t now_ns) {
 }
 
 // (GL thread, foreground !offscreen frame start) marks foreground draw active so ahead worker pauses before next link
-static void gl_progs_ahead_frame_begin(void) {
+static uint64_t gl_progs_ahead_frame_begin(void) {
   ahead_cv_ensure();
   pthread_mutex_lock(&ahead_mu);
   ahead_in_frame = 1;
   pthread_mutex_unlock(&ahead_mu);
+  return ahead_monotonic_ns();
+}
+
+// Under ahead_mu. Published programs count even before the foreground takes them.
+static int ahead_essential_pending(void) {
+  unsigned missing = MB_AHEAD_ESSENTIAL_MASK & ~ahead_claimed;
+  for (int slot = 0; missing && slot < MB_SLOTS; slot++)
+    if ((missing & (1u << slot)) && !ahead_progs[slot]) return 1;
+  return 0;
 }
 
 // (GL thread, foreground !offscreen frame end; deterministic timestamp entrypoint for tests)
-static void gl_progs_ahead_frame_end_at(uint64_t now_ns) {
+static void gl_progs_ahead_frame_end_at(uint64_t now_ns, int light_frame) {
   ahead_cv_ensure();
   pthread_mutex_lock(&ahead_mu);
   ahead_in_frame = 0;
-  uint64_t yield_ns =
-      (ahead_last_frame_end_ns != 0 && now_ns >= ahead_last_frame_end_ns &&
-       now_ns - ahead_last_frame_end_ns < MB_AHEAD_ANIM_GAP_NS)
-          ? MB_AHEAD_ANIM_COOLDOWN_NS
-          : MB_AHEAD_IDLE_YIELD_NS;
-  ahead_busy_until_ns = now_ns + yield_ns;
+  int animating = ahead_last_frame_end_ns && now_ns >= ahead_last_frame_end_ns &&
+                  now_ns - ahead_last_frame_end_ns < MB_AHEAD_ANIM_GAP_NS;
+  // The worker can finish the last essential link before the next frame. Keep the full
+  // cooldown for subsequent slots even then, or if an essential link failed.
+  ahead_optional_until_ns = now_ns + (animating ? MB_AHEAD_ANIM_COOLDOWN_NS : MB_AHEAD_IDLE_YIELD_NS);
+  ahead_busy_until_ns = animating && light_frame && ahead_essential_pending()
+                            ? now_ns + MB_AHEAD_LIGHT_YIELD_NS
+                            : ahead_optional_until_ns;
   ahead_last_frame_end_ns = now_ns;
   pthread_cond_broadcast(&ahead_cv);
   pthread_mutex_unlock(&ahead_mu);
 }
 
-static void gl_progs_ahead_frame_end(void) { gl_progs_ahead_frame_end_at(ahead_monotonic_ns()); }
+static int ahead_light_frame(uint64_t elapsed_ns, int32_t count, uint32_t flags, int drew_glass) {
+  return elapsed_ns < 2000000ull && count <= 64 && !drew_glass &&
+         !(flags & (MB_SCAN_GLASS | MB_SCAN_VEIL | MB_SCAN_BLUR_LAYER));
+}
+
+static void gl_progs_ahead_frame_end(uint64_t begin_ns, int32_t count, uint32_t flags, int drew_glass) {
+  uint64_t now_ns = ahead_monotonic_ns();
+  gl_progs_ahead_frame_end_at(now_ns, ahead_light_frame(now_ns - begin_ns, count, flags, drew_glass));
+}
+
+// Under ahead_mu. Only the first six slots may use the shorter deadline.
+static uint64_t ahead_slot_deadline(int slot) {
+  return (MB_AHEAD_ESSENTIAL_MASK & (1u << slot)) ? ahead_busy_until_ns : ahead_optional_until_ns;
+}
 
 // (background ahead thread) waits until foreground is outside a frame and past any active-animation cooldown.
 // Returns 1 when ready to compile, or 0 immediately if `gen` was invalidated by ahead_reset() / gl_progs_ahead_fence().
-static int gl_progs_ahead_wait_quiet(unsigned gen) {
+static int gl_progs_ahead_wait_quiet(unsigned gen, int slot) {
   ahead_cv_ensure();
   pthread_mutex_lock(&ahead_mu);
   uint64_t in_frame_deadline = 0;
@@ -3629,8 +3658,9 @@ static int gl_progs_ahead_wait_quiet(unsigned gen) {
       continue;
     }
     in_frame_deadline = 0;
-    if (now_ns < ahead_busy_until_ns) {
-      ahead_cond_wait_until_ns(ahead_busy_until_ns, now_ns);
+    uint64_t until = ahead_slot_deadline(slot);
+    if (now_ns < until) {
+      ahead_cond_wait_until_ns(until, now_ns);
       continue;
     }
     pthread_mutex_unlock(&ahead_mu);
@@ -3653,7 +3683,7 @@ static void ahead_reset(void) {
   ahead_claimed = 0;
   ahead_in_frame = 0;
   ahead_last_frame_end_ns = 0;
-  ahead_busy_until_ns = 0;
+  ahead_busy_until_ns = ahead_optional_until_ns = 0;
   pthread_cond_broadcast(&ahead_cv);
   pthread_mutex_unlock(&ahead_mu);
   ahead_due = 1;
@@ -3958,7 +3988,7 @@ static int gl_progs_ahead(unsigned gen) {
     pthread_mutex_unlock(&ahead_mu);
     if (gone) break;
     if (claimed) continue;
-    if (!gl_progs_ahead_wait_quiet(gen)) break;
+    if (!gl_progs_ahead_wait_quiet(gen, slot)) break;
     pthread_mutex_lock(&ahead_mu);
     gone = ahead_gen != gen;
     claimed = (ahead_claimed >> slot) & 1;
@@ -11317,7 +11347,7 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   kept_count = count;
   kept_scan_flags = active_scan_flags;
   int ahead_fg = !offscreen;
-  if (ahead_fg) gl_progs_ahead_frame_begin();
+  uint64_t begin_ns = ahead_fg ? gl_progs_ahead_frame_begin() : 0;
   gs_frame_begin();
   ad_poll_readbacks();
   ad_settle_read();
@@ -11412,6 +11442,7 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
   ad_rb_finish(ad_frame_serial);
   ad_finalize_frame(whole, ad_frame_serial);
   veil_finalize_frame(whole, ad_frame_serial);
+  int drew_glass = glass_drawn;
   glass_idle_tick();
   // A validated increment includes easing boxes even if the buffer was too old to repair.
   // Without it (e.g. a capture changed), restart the run from the complete buffer.
@@ -11433,7 +11464,7 @@ static void gl_present_surface(int32_t count, double r, double g, double b, int 
       surface_run.pending = 1;
     }
   }
-  if (ahead_fg) gl_progs_ahead_frame_end();
+  if (ahead_fg) gl_progs_ahead_frame_end(begin_ns, count, active_scan_flags, drew_glass);
   // (the surface's context's first frame drawn: what it has no program of yet made ahead, not in a frame that first
   // needs it; never offscreen, which has no binary cache set: an offscreen renderer's draws stay all on its thread)
   if (!offscreen && __atomic_exchange_n(&ahead_rearm, 0, __ATOMIC_ACQ_REL)) ahead_due = 1;
@@ -11821,13 +11852,13 @@ int32_t mb_render_pixels_of(const float *inst, int32_t count, double r, double g
 // straight onto it as a frame presented whole is (gl_present): the canvas then holds no frame.
 static void draw_kept(void) {
   int ahead_fg = !offscreen;
-  if (ahead_fg) gl_progs_ahead_frame_begin();
+  uint64_t begin_ns = ahead_fg ? gl_progs_ahead_frame_begin() : 0;
   uint32_t saved = active_scan_flags;
   active_scan_flags = kept_scan_flags;
   draw_into(target_fb, 0);
   active_scan_flags = saved;
   if (!offscreen) canvas_invalidate();
-  if (ahead_fg) gl_progs_ahead_frame_end();
+  if (ahead_fg) gl_progs_ahead_frame_end(begin_ns, kept_count, kept_scan_flags, glass_drawn);
 }
 
 // The frame kept drawn into framebuffer `fb` (the surface's size): `part` 1, only the part `cut` over what it holds
