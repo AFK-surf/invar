@@ -372,3 +372,575 @@ test "settle_to: let go of still and drawn far, its last step as it comes to res
   debug_assert(last * 3.0 < 0.5, "its last step: \{last} points, \{last * 3.0} pixels")
   t.dispose()
 }
+
+///| A list or plain column containing an inner horizontal scroll strip at row 0 and pressable rows with `.claims(...)`
+///| (matching pressables that monitor pointer move within a scroll), so catching a glide lands on `k > 0` in `view_caught`.
+fn settle_off_tester(
+  s : view::Scroll,
+  inner : view::Scroll,
+  pressed : signals::Ref[Int],
+  platform~ : Int = 2,
+) -> Tester {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(frame : view::View) {
+        frame.width(Some(300.0)).height(Some(400.0))
+        frame.scrolls(s, fn(col : view::View) {
+          col.box(fn(strip_box : view::View) {
+            strip_box.width(Some(300.0)).height(Some(80.0))
+            strip_box.scrolls(inner, fn(row : view::View) {
+              row.row(view::Live::Is(true)) |> ignore
+              for j in 0..<10 {
+                row.box(fn(chip : view::View) {
+                  chip
+                  .width(Some(80.0))
+                  .height(Some(80.0))
+                  .ground(if j % 2 == 0 { 0xDCE6F2FFL } else { 0xC8D8ECFFL })
+                  .says(view::Live::Is(Some(view::said(view::Role::Button, label="Chip \{j}"))))
+                  .claims(fn(_dx, _dy) { false })
+                  .on_press(fn() { pressed.v = pressed.v + 1 })
+                  |> ignore
+                })
+              }
+            }, slop=touch_slop())
+          })
+          for i in 1..<60 {
+            col.box(fn(r : view::View) {
+              r
+              .width(Some(300.0))
+              .height(Some(40.0))
+              .ground(if i % 2 == 0 { 0xF4F4F4FFL } else { 0xE0E6EEFFL })
+              .says(view::Live::Is(Some(view::said(view::Role::Button, label="Row \{i}"))))
+              .claims(fn(_dx, _dy) { false })
+              .on_press(fn() { pressed.v = pressed.v + 1 })
+              |> ignore
+            })
+          }
+        }, slop=touch_slop())
+      })
+    },
+    w=300.0,
+    h=400.0,
+    platform=platform,
+    scale=2.0,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.frame(ms=16.0)
+  t
+}
+
+///| Drag `s` down to ~30pt, hold still, and lift so `settle_to` springs back toward 0.
+fn settle_start_snap_back(t : Tester, s : view::Scroll, tree : view::Tree) -> Double {
+  let mut now = t.time()
+  t.touch_at(0, 150.0, 300.0, now)
+  for i in 1..=4 {
+    now = now + 16.0
+    t.touch_at(1, 150.0, 300.0 - 10.0 * i.to_double(), now)
+    t.frame_at(now)
+  }
+  for _ in 0..<10 {
+    now = now + 16.0
+    t.touch_at(1, 150.0, 260.0, now)
+    t.frame_at(now)
+  }
+  now = now + 16.0
+  t.touch_at(2, 150.0, 260.0, now)
+  for _ in 0..<2 {
+    t.frame_as_host() |> ignore
+  }
+  s.drawn(tree)
+}
+
+test "settle_to: caught on a row with claims (k > 0) stays frozen while held and settles on lift for list and plain" {
+  let snap = fn(p : Double, _v : Double) -> Double {
+    if p > 0.0 && p < 100.0 {
+      if p < 50.0 { 0.0 } else { 100.0 }
+    } else {
+      p
+    }
+  }
+  for is_list in [true, false] {
+    let s = (if is_list { view::Scroll::list() } else { view::Scroll::plain() }).settle_to(snap)
+    let inner = view::Scroll::across()
+    let pressed = signals::ref_new(0)
+    let t = settle_off_tester(s, inner, pressed)
+    let tree = match view_tree() {
+      Some(v) => v
+      None => abort("a window's tree")
+    }
+    let mid = settle_start_snap_back(t, s, tree)
+    debug_assert(mid > 1.0 && mid < 45.0, "is_list=\{is_list}: mid-snap before catch: \{mid}")
+    let mut now = t.time() + 16.0
+    t.touch_at(0, 150.0, 200.0, now)
+    t.frame_at(now)
+    let caught = s.drawn(tree)
+    debug_assert(caught > 0.5 && caught < 45.0, "is_list=\{is_list}: caught partway: \{caught}")
+    // Must remain frozen under the still-held finger (must NOT start settle_to on touch-down).
+    for _ in 0..<5 {
+      now = now + 16.0
+      t.frame_at(now)
+    }
+    debug_assert((s.drawn(tree) - caught).abs() < 0.01, "is_list=\{is_list}: drifted while finger down: caught=\{caught}, now=\{s.drawn(tree)}")
+    // Lifting without dragging releases the caught scroll and invokes settle_to.
+    now = now + 16.0
+    t.touch_at(2, 150.0, 200.0, now)
+    for _ in 0..<60 {
+      t.frame_as_host() |> ignore
+    }
+    let end = s.drawn(tree)
+    debug_assert(end.abs() < 0.5, "is_list=\{is_list}: failed to settle after row catch lift: caught=\{caught}, end=\{end}")
+    t.dispose()
+  }
+}
+
+test "settle_to: caught on an inner horizontal scroll settles both on lift and when the inner scroll claims" {
+  let snap = fn(p : Double, _v : Double) -> Double {
+    if p > 0.0 && p < 100.0 {
+      if p < 50.0 { 0.0 } else { 100.0 }
+    } else {
+      p
+    }
+  }
+  // Subcase A: catch on strip, hold still 5 frames (stays frozen), lift without dragging -> settles to 0.
+  let s1 = view::Scroll::list().settle_to(snap)
+  let inner1 = view::Scroll::across()
+  let pressed1 = signals::ref_new(0)
+  let t1 = settle_off_tester(s1, inner1, pressed1)
+  let tree1 = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  let mid1 = settle_start_snap_back(t1, s1, tree1)
+  debug_assert(mid1 > 1.0 && mid1 < 45.0, "strip lift: mid-snap before catch: \{mid1}")
+  let mut now1 = t1.time() + 16.0
+  t1.touch_at(0, 220.0, 20.0, now1)
+  t1.frame_at(now1)
+  let caught1 = s1.drawn(tree1)
+  debug_assert(caught1 > 0.5 && caught1 < 45.0, "strip lift: caught partway: \{caught1}")
+  for _ in 0..<5 {
+    now1 = now1 + 16.0
+    t1.frame_at(now1)
+  }
+  debug_assert((s1.drawn(tree1) - caught1).abs() < 0.01, "strip lift: stayed frozen while held")
+  now1 = now1 + 16.0
+  t1.touch_at(2, 220.0, 20.0, now1)
+  for _ in 0..<60 {
+    t1.frame_as_host() |> ignore
+  }
+  debug_assert(s1.drawn(tree1).abs() < 0.5, "strip lift: outer settled to 0, caught=\{caught1}, end=\{s1.drawn(tree1)}")
+  t1.dispose()
+
+  // Subcase B: catch on strip, drag horizontally so inner scroll claims -> outer scroll settles to 0 while inner scrolls.
+  let s2 = view::Scroll::list().settle_to(snap)
+  let inner2 = view::Scroll::across()
+  let pressed2 = signals::ref_new(0)
+  let t2 = settle_off_tester(s2, inner2, pressed2)
+  let tree2 = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  let mid2 = settle_start_snap_back(t2, s2, tree2)
+  debug_assert(mid2 > 1.0 && mid2 < 45.0, "strip drag: mid-snap before catch: \{mid2}")
+  let mut now2 = t2.time() + 16.0
+  t2.touch_at(0, 220.0, 20.0, now2)
+  t2.frame_at(now2)
+  let caught2 = s2.drawn(tree2)
+  debug_assert(caught2 > 0.5 && caught2 < 45.0, "strip drag: caught partway: \{caught2}")
+  for i in 1..=5 {
+    now2 = now2 + 16.0
+    t2.touch_at(1, 220.0 - 15.0 * i.to_double(), 20.0, now2)
+    t2.frame_at(now2)
+  }
+  now2 = now2 + 16.0
+  t2.touch_at(2, 145.0, 20.0, now2)
+  for _ in 0..<60 {
+    t2.frame_as_host() |> ignore
+  }
+  debug_assert(inner2.drawn(tree2) > 5.0, "strip drag: inner horizontal scroll took the drag: \{inner2.drawn(tree2)}")
+  debug_assert(s2.drawn(tree2).abs() < 0.5, "strip drag: outer settled to 0, caught=\{caught2}, end=\{s2.drawn(tree2)}")
+  t2.dispose()
+}
+
+test "settle_to: caught on a claims row then dragged vertically by outer scroll itself avoids spurious settle_to" {
+  let calls = signals::ref_new(0)
+  let snap = fn(p : Double, _v : Double) -> Double {
+    calls.v = calls.v + 1
+    if p > 0.0 && p < 100.0 {
+      if p < 50.0 { 0.0 } else { 100.0 }
+    } else {
+      p
+    }
+  }
+  let s = view::Scroll::list().settle_to(snap)
+  let inner = view::Scroll::across()
+  let pressed = signals::ref_new(0)
+  let t = settle_off_tester(s, inner, pressed)
+  let tree = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  let mid = settle_start_snap_back(t, s, tree)
+  debug_assert(mid > 1.0 && mid < 45.0, "mid-snap before vertical drag: \{mid}")
+  let calls_before = calls.v
+  // Catch on a claims row, then drag vertically past slop so outer scroll itself claims the hold (`winner == cid`).
+  let mut now = t.time() + 16.0
+  t.touch_at(0, 150.0, 280.0, now)
+  t.frame_at(now)
+  for i in 1..=6 {
+    now = now + 16.0
+    t.touch_at(1, 150.0, 280.0 - 12.0 * i.to_double(), now)
+    t.frame_at(now)
+  }
+  debug_assert(calls.v == calls_before, "winner == cid must not spuriously call settle_to during claim: \{calls.v} vs \{calls_before}")
+  // Hold still and lift at ~70pt -> settles to 100pt with exactly one settle_to call.
+  for _ in 0..<10 {
+    now = now + 16.0
+    t.touch_at(1, 150.0, 208.0, now)
+    t.frame_at(now)
+  }
+  now = now + 16.0
+  t.touch_at(2, 150.0, 208.0, now)
+  for _ in 0..<60 {
+    t.frame_as_host() |> ignore
+  }
+  debug_assert(calls.v == calls_before + 1, "expected exactly one settle_to call on lift: \{calls.v} vs \{calls_before + 1}")
+  debug_assert((s.drawn(tree) - 100.0).abs() < 0.5, "settled to 100pt after vertical drag: \{s.drawn(tree)}")
+  t.dispose()
+}
+
+test "settle_to: DragIs::Off cancel (kind=3) on k == 0 caught scroll still settles" {
+  let snap = fn(p : Double, _v : Double) -> Double {
+    if p > 0.0 && p < 100.0 {
+      if p < 50.0 { 0.0 } else { 100.0 }
+    } else {
+      p
+    }
+  }
+  let s = view::Scroll::list().settle_to(snap)
+  let t = settle_tester(s)
+  let tree = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  let mid = settle_start_snap_back(t, s, tree)
+  debug_assert(mid > 1.0 && mid < 45.0, "k==0 cancel: mid-snap before catch: \{mid}")
+  let mut now = t.time() + 16.0
+  t.touch_at(0, 150.0, 200.0, now)
+  t.frame_at(now)
+  let caught = s.drawn(tree)
+  for _ in 0..<4 {
+    now = now + 16.0
+    t.frame_at(now)
+  }
+  debug_assert((s.drawn(tree) - caught).abs() < 0.01, "k==0 cancel: frozen while held")
+  now = now + 16.0
+  t.touch_at(3, 150.0, 200.0, now)
+  for _ in 0..<60 {
+    t.frame_as_host() |> ignore
+  }
+  debug_assert(s.drawn(tree).abs() < 0.5, "k==0 cancel: settled to 0 after DragIs::Off, caught=\{caught}, end=\{s.drawn(tree)}")
+  t.dispose()
+}
+
+test "settle_to: overscroll rebound caught on claims row (k > 0) or cancelled (k == 0) is not overridden by settle_to" {
+  // Subcase A: k == 0 touch cancel while overscrolled on iOS (platform=1).
+  let called1 = signals::ref_new(0)
+  let s1 = view::Scroll::list().settle_to(fn(_p, _v) {
+    called1.v = called1.v + 1
+    120.0
+  })
+  let inner1 = view::Scroll::across()
+  let pressed1 = signals::ref_new(0)
+  let t1 = settle_off_tester(s1, inner1, pressed1, platform=1)
+  let tree1 = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  let mut now1 = t1.time() + 16.0
+  t1.touch_at(0, 150.0, 120.0, now1)
+  for i in 1..=5 {
+    now1 = now1 + 16.0
+    t1.touch_at(1, 150.0, 120.0 + 16.0 * i.to_double(), now1)
+    t1.frame_at(now1)
+  }
+  debug_assert(s1.past_drawn_now() > 0.0, "overscroll cancel: past > 0 before cancel: \{s1.past_drawn_now()}")
+  now1 = now1 + 16.0
+  t1.touch_at(3, 150.0, 200.0, now1)
+  for _ in 0..<60 {
+    t1.frame_as_host() |> ignore
+  }
+  debug_assert(called1.v == 0, "overscroll cancel: settle_to must not override rebound, called=\{called1.v}")
+  debug_assert(s1.drawn(tree1).abs() < 0.5 && s1.past_drawn_now().abs() < 0.5, "overscroll cancel: rebounded to 0")
+  t1.dispose()
+
+  // Subcase B: k > 0 catching an active iOS overscroll rebound on a claims row stays frozen while held, then rebounds on lift.
+  let called2 = signals::ref_new(0)
+  let s2 = view::Scroll::list().settle_to(fn(_p, _v) {
+    called2.v = called2.v + 1
+    120.0
+  })
+  let inner2 = view::Scroll::across()
+  let pressed2 = signals::ref_new(0)
+  let t2 = settle_off_tester(s2, inner2, pressed2, platform=1)
+  let tree2 = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  let mut now2 = t2.time() + 16.0
+  t2.touch_at(0, 150.0, 120.0, now2)
+  for i in 1..=6 {
+    now2 = now2 + 16.0
+    t2.touch_at(1, 150.0, 120.0 + 16.0 * i.to_double(), now2)
+    t2.frame_at(now2)
+  }
+  now2 = now2 + 16.0
+  t2.touch_at(2, 150.0, 216.0, now2)
+  t2.frame_as_host() |> ignore
+  debug_assert(s2.past_drawn_now() > 5.0, "overscroll catch: rebounding before catch: \{s2.past_drawn_now()}")
+  // Catch mid-rebound on a claims row -> must stay frozen while finger is down.
+  now2 = t2.time() + 16.0
+  t2.touch_at(0, 150.0, 200.0, now2)
+  t2.frame_at(now2)
+  let caught_past = s2.past_drawn_now()
+  debug_assert(caught_past > 2.0, "overscroll catch: caught past > 2: \{caught_past}")
+  for _ in 0..<4 {
+    now2 = now2 + 16.0
+    t2.frame_at(now2)
+  }
+  debug_assert((s2.past_drawn_now() - caught_past).abs() < 0.01, "overscroll catch: stayed frozen while held: \{caught_past} vs \{s2.past_drawn_now()}")
+  now2 = now2 + 16.0
+  t2.touch_at(2, 150.0, 200.0, now2)
+  for _ in 0..<60 {
+    t2.frame_as_host() |> ignore
+  }
+  debug_assert(called2.v == 0, "overscroll catch: settle_to must not override rebound on lift, called=\{called2.v}")
+  debug_assert(s2.drawn(tree2).abs() < 0.5 && s2.past_drawn_now().abs() < 0.5, "overscroll catch: rebounded cleanly to 0")
+  t2.dispose()
+}
+
+test "settle_to: unmounting a caught beside() host while held still rebounds and settles on surviving peer" {
+  // Subcase A: iOS overscroll rebound caught on A (k > 0), A unmounted while finger held, then lifted -> B rebounds to 0.
+  let show_a1 = signals::signal(true)
+  let s_a1 = view::Scroll::list()
+  let s_b1 = s_a1.beside()
+  let t1 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(frame : view::View) {
+        frame.width(Some(300.0)).height(Some(400.0)).row(view::Live::Is(true)) |> ignore
+        frame.show(fn() { show_a1.get() }, fn(host_a : view::View) {
+          host_a.width(Some(150.0)).height(Some(400.0))
+          host_a.scrolls(s_a1, fn(col : view::View) {
+            for i in 0..<40 {
+              col.box(fn(r : view::View) {
+                r
+                .width(Some(150.0))
+                .height(Some(40.0))
+                .ground(if i % 2 == 0 { 0xF4F4F4FFL } else { 0xE0E6EEFFL })
+                .says(view::Live::Is(Some(view::said(view::Role::Button, label="A \{i}"))))
+                .claims(fn(_dx, _dy) { false })
+                .on_press(fn() { () })
+                |> ignore
+              })
+            }
+          }, slop=touch_slop())
+        })
+        frame.box(fn(host_b : view::View) {
+          host_b.width(Some(150.0)).height(Some(400.0))
+          host_b.scrolls(s_b1, fn(col : view::View) {
+            for i in 0..<40 {
+              col.box(fn(r : view::View) {
+                r.width(Some(150.0)).height(Some(40.0)).ground(if i % 2 == 0 { 0xEEF2F8FFL } else { 0xDCE4F0FFL }) |> ignore
+              })
+            }
+          }, slop=touch_slop())
+        })
+      })
+    },
+    w=300.0,
+    h=400.0,
+    platform=1,
+    scale=2.0,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t1.set_groups(true)
+  t1.set_rows_on_pixels(true)
+  t1.frame(ms=16.0)
+  let tree1 = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  let mut now1 = t1.time() + 16.0
+  t1.touch_at(0, 75.0, 120.0, now1)
+  for i in 1..=6 {
+    now1 = now1 + 16.0
+    t1.touch_at(1, 75.0, 120.0 + 16.0 * i.to_double(), now1)
+    t1.frame_at(now1)
+  }
+  now1 = now1 + 16.0
+  t1.touch_at(2, 75.0, 216.0, now1)
+  t1.frame_as_host() |> ignore
+  debug_assert(s_b1.past_drawn_now() > 5.0, "beside overscroll: rebounding before catch: \{s_b1.past_drawn_now()}")
+  // Catch mid-rebound on A (k > 0 over claims row), then unmount A while finger is still down.
+  now1 = t1.time() + 16.0
+  t1.touch_at(0, 75.0, 200.0, now1)
+  t1.frame_at(now1)
+  let frozen1 = s_b1.past_drawn_now()
+  debug_assert(frozen1 > 2.0, "beside overscroll: caught past > 2: \{frozen1}")
+  show_a1.set(false)
+  now1 = now1 + 16.0
+  t1.frame_at(now1)
+  debug_assert(s_b1.past_drawn_now() > 2.0, "beside overscroll: B still holds past after A unmounted while held")
+  // Lift finger -> surviving peer B must rebound cleanly to 0 instead of freezing forever.
+  now1 = now1 + 16.0
+  t1.touch_at(2, 75.0, 200.0, now1)
+  for _ in 0..<60 {
+    t1.frame_as_host() |> ignore
+  }
+  debug_assert(s_b1.drawn(tree1).abs() < 0.5 && s_b1.past_drawn_now().abs() < 0.5, "beside overscroll: B rebounded to 0 after A unmounted: drawn=\{s_b1.drawn(tree1)}, past=\{s_b1.past_drawn_now()}")
+  t1.dispose()
+
+  // Subcase B: settle_to snap-back caught on A (k > 0), A unmounted while held, then lifted -> B settles to 0.
+  let snap = fn(p : Double, _v : Double) -> Double {
+    if p > 0.0 && p < 100.0 {
+      if p < 50.0 { 0.0 } else { 100.0 }
+    } else {
+      p
+    }
+  }
+  let show_a2 = signals::signal(true)
+  let s_a2 = view::Scroll::list().settle_to(snap)
+  let s_b2 = s_a2.beside()
+  let t2 = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(frame : view::View) {
+        frame.width(Some(300.0)).height(Some(400.0)).row(view::Live::Is(true)) |> ignore
+        frame.show(fn() { show_a2.get() }, fn(host_a : view::View) {
+          host_a.width(Some(150.0)).height(Some(400.0))
+          host_a.scrolls(s_a2, fn(col : view::View) {
+            for i in 0..<40 {
+              col.box(fn(r : view::View) {
+                r
+                .width(Some(150.0))
+                .height(Some(40.0))
+                .ground(if i % 2 == 0 { 0xF4F4F4FFL } else { 0xE0E6EEFFL })
+                .says(view::Live::Is(Some(view::said(view::Role::Button, label="A2 \{i}"))))
+                .claims(fn(_dx, _dy) { false })
+                .on_press(fn() { () })
+                |> ignore
+              })
+            }
+          }, slop=touch_slop())
+        })
+        frame.box(fn(host_b : view::View) {
+          host_b.width(Some(150.0)).height(Some(400.0))
+          host_b.scrolls(s_b2, fn(col : view::View) {
+            for i in 0..<40 {
+              col.box(fn(r : view::View) {
+                r.width(Some(150.0)).height(Some(40.0)).ground(if i % 2 == 0 { 0xEEF2F8FFL } else { 0xDCE4F0FFL }) |> ignore
+              })
+            }
+          }, slop=touch_slop())
+        })
+      })
+    },
+    w=300.0,
+    h=400.0,
+    platform=1,
+    scale=2.0,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t2.set_groups(true)
+  t2.set_rows_on_pixels(true)
+  t2.frame(ms=16.0)
+  let tree2 = match view_tree() {
+    Some(v) => v
+    None => abort("a window's tree")
+  }
+  let mut now2 = t2.time() + 16.0
+  t2.touch_at(0, 75.0, 260.0, now2)
+  for i in 1..=3 {
+    now2 = now2 + 16.0
+    t2.touch_at(1, 75.0, 260.0 - 12.0 * i.to_double(), now2)
+    t2.frame_at(now2)
+  }
+  for _ in 0..<10 {
+    now2 = now2 + 16.0
+    t2.touch_at(1, 75.0, 224.0, now2)
+    t2.frame_at(now2)
+  }
+  now2 = now2 + 16.0
+  t2.touch_at(2, 75.0, 224.0, now2)
+  t2.frame_as_host() |> ignore
+  let mid2 = s_b2.drawn(tree2)
+  debug_assert(mid2 > 1.0 && mid2 < 45.0, "beside settle_to: mid-snap before catch: \{mid2}")
+  now2 = t2.time() + 16.0
+  t2.touch_at(0, 75.0, 200.0, now2)
+  t2.frame_at(now2)
+  show_a2.set(false)
+  now2 = now2 + 16.0
+  t2.frame_at(now2)
+  now2 = now2 + 16.0
+  t2.touch_at(2, 75.0, 200.0, now2)
+  for _ in 0..<60 {
+    t2.frame_as_host() |> ignore
+  }
+  debug_assert(s_b2.drawn(tree2).abs() < 0.5, "beside settle_to: B settled to 0 after A unmounted: mid=\{mid2}, end=\{s_b2.drawn(tree2)}")
+  t2.dispose()
+}
+
+test "settle_to: custom claims(scrolls=true) node caught at k > 0 still receives Down + Off" {
+  let glide_end = signals::ref_new(0.0)
+  let events : Array[Int] = []
+  let pressed = signals::ref_new(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(scroller : view::View) {
+        scroller
+        .width(Some(300.0))
+        .height(Some(400.0))
+        .claims(fn(_dx, dy) { dy.abs() > 4.0 }, scrolls=true)
+        .slides(fn(_) { 0.0 }, fn() { glide_end.v })
+        .on_drag(fn(ev : view::Drag) {
+          match ev.kind {
+            view::DragIs::Down => events.push(0)
+            view::DragIs::Moved => events.push(1)
+            view::DragIs::Up => events.push(2)
+            view::DragIs::Off => events.push(3)
+          }
+        })
+        |> ignore
+        scroller.box(fn(child : view::View) {
+          child
+          .width(Some(300.0))
+          .height(Some(100.0))
+          .ground(0xE0E6EEFFL)
+          .says(view::Live::Is(Some(view::said(view::Role::Button, label="Inner"))))
+          .claims(fn(_dx, _dy) { false })
+          .on_press(fn() { pressed.v = pressed.v + 1 })
+          |> ignore
+        })
+      })
+    },
+    w=300.0,
+    h=400.0,
+    platform=1,
+    scale=2.0,
+    pointing=Pointing::Finger,
+    native=Pointing::Finger,
+  )
+  t.frame(ms=16.0)
+  let now = t.time() + 16.0
+  glide_end.v = now + 500.0
+  t.touch_at(0, 150.0, 50.0, now)
+  t.frame_at(now)
+  t.touch_at(2, 150.0, 50.0, now + 16.0)
+  t.frame_at(now + 16.0)
+  debug_assert(events.length() == 2 && events[0] == 0 && events[1] == 3, "custom claims(scrolls=true) caught at k > 0 must receive Down + Off: len=\{events.length()}")
+  debug_assert(pressed.v == 0, "inner button must not press on catch: \{pressed.v}")
+  t.dispose()
+}
