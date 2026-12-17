@@ -102,9 +102,9 @@ struct AlphaRuns {
 
 ///|
 fn AlphaRuns::new(width : Int) -> AlphaRuns {
-  let r = AlphaRuns::{ runs: FixedArray::make(width + 1, 0), alpha: FixedArray::make(width + 1, 0) }
-  r.reset(width)
-  r
+  let runs = FixedArray::make(width + 1, 0)
+  runs[0] = width & 0xFFFF
+  AlphaRuns::{ runs: runs, alpha: FixedArray::make(width + 1, 0) }
 }
 
 ///|
@@ -115,11 +115,7 @@ fn catch_overflow(alpha : Int) -> Int {
 ///|
 fn AlphaRuns::is_empty(self : AlphaRuns) -> Bool {
   let run = self.runs[0]
-  if run != 0 {
-    self.alpha[0] == 0 && self.runs[run] == 0
-  } else {
-    true
-  }
+  run == 0 || (self.alpha[0] == 0 && self.runs[run] == 0)
 }
 
 ///|
@@ -148,12 +144,14 @@ fn AlphaRuns::add(self : AlphaRuns, x : Int, start_alpha : Int, middle_count : I
   }
   at = x
   if start_alpha != 0 {
-    if runs[at] > 1 {
-      runs[at + 1] = runs[at] - 1
-      alpha[at + 1] = alpha[at]
+    let prior = alpha[at]
+    let width = runs[at]
+    if width > 1 {
+      runs[at + 1] = width - 1
+      alpha[at + 1] = prior
       runs[at] = 1
     }
-    alpha[at] = catch_overflow(alpha[at] + start_alpha)
+    alpha[at] = catch_overflow(prior + start_alpha)
     if middle_count == 0 && stop_alpha == 0 {
       // The next span may begin in this same pixel.
       return at
@@ -163,21 +161,24 @@ fn AlphaRuns::add(self : AlphaRuns, x : Int, start_alpha : Int, middle_count : I
   let end = at + middle_count
   while at < end {
     let next = at + runs[at]
+    let prior = alpha[at]
     if next > end {
       runs[at] = end - at
       runs[end] = next - end
-      alpha[end] = alpha[at]
+      alpha[end] = prior
     }
-    alpha[at] = catch_overflow(alpha[at] + max_value)
+    alpha[at] = catch_overflow(prior + max_value)
     at = next
   }
   if stop_alpha != 0 {
-    if runs[end] > 1 {
-      runs[end + 1] = runs[end] - 1
-      alpha[end + 1] = alpha[end]
+    let prior = alpha[end]
+    let width = runs[end]
+    if width > 1 {
+      runs[end + 1] = width - 1
+      alpha[end + 1] = prior
       runs[end] = 1
     }
-    alpha[end] = (alpha[end] + stop_alpha) & 0xFF
+    alpha[end] = (prior + stop_alpha) & 0xFF
   }
   end
 }
@@ -255,7 +256,8 @@ fn sort_edges(edges : Array[Edge]) -> Array[Edge] {
   }
   // (a merge sort: stable)
   let n = edges.length()
-  let mut src = edges.copy()
+  // The edge builder transfers its array to the scan converter.
+  let mut src = edges
   let mut dst = edges.copy()
   let mut width = 1
   while width < n {
@@ -265,26 +267,14 @@ fn sort_edges(edges : Array[Edge]) -> Array[Edge] {
       let hi = if lo + 2 * width < n { lo + 2 * width } else { n }
       let mut i = lo
       let mut j = mid
-      let mut k = lo
-      while i < mid && j < hi {
-        if key_lt(src[j], src[i]) {
+      for k in lo..<hi {
+        if j < hi && (i == mid || key_lt(src[j], src[i])) {
           dst[k] = src[j]
           j += 1
         } else {
           dst[k] = src[i]
           i += 1
         }
-        k += 1
-      }
-      while i < mid {
-        dst[k] = src[i]
-        i += 1
-        k += 1
-      }
-      while j < hi {
-        dst[k] = src[j]
-        j += 1
-        k += 1
       }
       lo += 2 * width
     }
@@ -334,14 +324,18 @@ fn fill_path_impl(path : Path, fill_rule : FillRule, clip_rect : ScreenIntRect, 
     Some(v) => v
     Option::None => return
   }
-  let sorted = sort_edges(built)
-  for i, e in sorted {
-    e.prev = i
-    e.next = i + 2
+  let edges = sort_edges(built)
+  let n = edges.length()
+  for i, e in edges {
+    e.prev = i - 1
+    e.next = i + 1
   }
-  let edges : Array[Edge] = [sentinel_edge(-1, 1, -2147483648, -2147483648)]
-  edges.extend(sorted)
-  edges.push(sentinel_edge(edges.length() - 1, -1, 0, 2147483647))
+  // Keep the sorted edge array. Its last real edge points directly to the
+  // appended tail; the head precedes edge zero in the linked list.
+  edges.push(sentinel_edge(n - 1, -1, 0, 2147483647))
+  edges[0].prev = n + 1
+  let head = sentinel_edge(-1, 0, -2147483648, -2147483648)
+  edges.push(head)
   let mut start_y = start_y << shift_edges_up
   let mut stop_y = stop_y << shift_edges_up
   let top = shifted_clip.shifted.y
@@ -355,21 +349,24 @@ fn fill_path_impl(path : Path, fill_rule : FillRule, clip_rect : ScreenIntRect, 
   if start_y < 0 || stop_y < 0 {
     return
   }
-  walk_edges(fill_rule, start_y, stop_y, shifted_clip.shifted.right(), edges, blitter)
+  walk_edges(fill_rule, start_y, stop_y, shifted_clip.shifted.right(), edges, head, blitter)
 }
 
 ///|
-fn walk_edges(fill_rule : FillRule, start_y : Int, stop_y : Int, right_clip : Int, edges : Array[Edge], blitter : Blitter) -> Unit {
+fn walk_edges(fill_rule : FillRule, start_y : Int, stop_y : Int, right_clip : Int, edges : Array[Edge], head : Edge, blitter : Blitter) -> Unit {
   let mut curr_y = start_y
   let winding_mask = if fill_rule == FillRule::EvenOdd { 1 } else { -1 }
   while true {
     let mut w = 0
     let mut left = 0
-    let mut prev_x = edges[0].x
-    let mut curr_idx = edges[0].next
+    let mut prev_x = -2147483648
+    let mut curr_idx = head.next
+    let mut next_y = 0
     while true {
       let e = edges[curr_idx]
-      if e.first_y > curr_y {
+      let first_y = e.first_y
+      if first_y > curr_y {
+        next_y = first_y
         break
       }
       let x = fdot16_round_to_i32(e.x)
@@ -406,14 +403,17 @@ fn walk_edges(fill_rule : FillRule, start_y : Int, stop_y : Int, right_clip : In
     if curr_y >= stop_y {
       break
     }
-    insert_new_edges(curr_idx, curr_y, edges)
+    if next_y == curr_y {
+      insert_new_edges(curr_idx, curr_y, edges)
+    }
   }
 }
 
 ///|
 fn remove_edge(curr_idx : Int, edges : Array[Edge]) -> Unit {
-  let prev = edges[curr_idx].prev
-  let next = edges[curr_idx].next
+  let edge = edges[curr_idx]
+  let prev = edge.prev
+  let next = edge.next
   edges[prev].next = next
   edges[next].prev = prev
 }
@@ -421,14 +421,7 @@ fn remove_edge(curr_idx : Int, edges : Array[Edge]) -> Unit {
 ///|
 fn backward_insert_edge_based_on_x(curr_idx : Int, edges : Array[Edge]) -> Unit {
   let x = edges[curr_idx].x
-  let mut prev_idx = edges[curr_idx].prev
-  while prev_idx != 0 {
-    if edges[prev_idx].x > x {
-      prev_idx = edges[prev_idx].prev
-    } else {
-      break
-    }
-  }
+  let prev_idx = backward_insert_start(curr_idx, x, edges)
   let next_idx = edges[prev_idx].next
   if next_idx != curr_idx {
     remove_edge(curr_idx, edges)
@@ -438,9 +431,10 @@ fn backward_insert_edge_based_on_x(curr_idx : Int, edges : Array[Edge]) -> Unit 
 
 ///|
 fn insert_edge_after(curr_idx : Int, after_idx : Int, edges : Array[Edge]) -> Unit {
-  edges[curr_idx].prev = after_idx
-  edges[curr_idx].next = edges[after_idx].next
+  let edge = edges[curr_idx]
   let after_next_idx = edges[after_idx].next
+  edge.prev = after_idx
+  edge.next = after_next_idx
   edges[after_next_idx].prev = curr_idx
   edges[after_idx].next = curr_idx
 }
@@ -460,9 +454,6 @@ fn backward_insert_start(prev_idx : Int, x : Int, edges : Array[Edge]) -> Int {
 ///|
 fn insert_new_edges(new_idx : Int, curr_y : Int, edges : Array[Edge]) -> Unit {
   let mut new_idx = new_idx
-  if edges[new_idx].first_y != curr_y {
-    return
-  }
   let prev_idx = edges[new_idx].prev
   if edges[prev_idx].x <= edges[new_idx].x {
     return
@@ -470,21 +461,18 @@ fn insert_new_edges(new_idx : Int, curr_y : Int, edges : Array[Edge]) -> Unit {
   let mut start_idx = backward_insert_start(prev_idx, edges[new_idx].x, edges)
   while true {
     let next_idx = edges[new_idx].next
-    let mut keep_edge = false
+    let x = edges[new_idx].x
     while true {
       let after_idx = edges[start_idx].next
       if after_idx == new_idx {
-        keep_edge = true
         break
       }
-      if edges[after_idx].x >= edges[new_idx].x {
+      if edges[after_idx].x >= x {
+        remove_edge(new_idx, edges)
+        insert_edge_after(new_idx, start_idx, edges)
         break
       }
       start_idx = after_idx
-    }
-    if !keep_edge {
-      remove_edge(new_idx, edges)
-      insert_edge_after(new_idx, start_idx, edges)
     }
     start_idx = new_idx
     new_idx = next_idx
@@ -527,10 +515,11 @@ fn fill_path_aa(path : Path, fill_rule : FillRule, clip : ScreenIntRect, blitter
   if clip.right() > 32767 || clip.bottom() > 32767 {
     return
   }
-  let sb = match SuperBlitter::new(ir, clip, blitter) {
+  let sect = match clipped_ir.to_screen_int_rect() {
     Some(v) => v
     Option::None => return
   }
+  let sb = SuperBlitter::new(sect, blitter)
   let contained = match ir.to_screen_int_rect() {
     Some(bounds) => clip.contains(bounds)
     Option::None => false
@@ -558,54 +547,41 @@ fn overflows_short_shift(value : Int, shift : Int) -> Int {
 /// The supersampling blitter: 4 subscanlines summed into a row of alpha runs, handed on to the real blitter.
 struct SuperBlitter {
   real_blitter : Blitter
-  mut curr_iy : Int
   width : Int
   left : Int
   super_left : Int
-  mut curr_y : Int
   top : Int
+  mut curr_y : Int
   runs : AlphaRuns
   mut offset_x : Int
 }
 
 ///|
-fn SuperBlitter::new(bounds : IntRect, clip_rect : ScreenIntRect, blitter : Blitter) -> Option[SuperBlitter] {
-  let sect = match bounds.intersect(clip_rect.to_int_rect()) {
-    Some(r) =>
-    match r.to_screen_int_rect() {
-      Some(s) => s
-      Option::None => return Option::None
-    }
-    Option::None => return Option::None
-  }
-  Some(SuperBlitter::{
+fn SuperBlitter::new(sect : ScreenIntRect, blitter : Blitter) -> SuperBlitter {
+  SuperBlitter::{
     real_blitter: blitter,
-    curr_iy: sect.y - 1,
     width: sect.width,
     left: sect.x,
-    super_left: sect.x << supersample_shift,
-    curr_y: (sect.y << supersample_shift) - 1,
+    super_left: sect.x << 2,
     top: sect.y,
+    curr_y: (sect.y << 2) - 1,
     runs: AlphaRuns::new(sect.width),
     offset_x: 0,
-  })
+  }
 }
 
 ///|
 fn SuperBlitter::flush(self : SuperBlitter) -> Unit {
-  if self.curr_iy >= self.top {
-    if !self.runs.is_empty() {
-      self.real_blitter.blit_anti_h(self.left, self.curr_iy, self.runs.alpha, self.runs.runs)
-      self.runs.reset(self.width)
-      self.offset_x = 0
-    }
-    self.curr_iy = self.top - 1
+  let runs = self.runs
+  let row = self.curr_y >> 2
+  if row >= self.top && !runs.is_empty() {
+    self.real_blitter.blit_anti_h(self.left, row, runs.alpha, runs.runs)
+    runs.reset(self.width)
   }
 }
 
 ///|
 fn SuperBlitter::blit_h(self : SuperBlitter, x : Int, y : Int, width : Int) -> Unit {
-  let iy = y >> supersample_shift
   let mut x = x
   let mut width = width
   if x >= self.super_left {
@@ -614,33 +590,32 @@ fn SuperBlitter::blit_h(self : SuperBlitter, x : Int, y : Int, width : Int) -> U
     width = x + width
     x = 0
   }
-  if self.curr_y != y {
-    self.offset_x = 0
+  let offset = if self.curr_y == y {
+    self.offset_x
+  } else {
+    if (y >> 2) != (self.curr_y >> 2) {
+      self.flush()
+    }
     self.curr_y = y
+    0
   }
-  if iy != self.curr_iy {
-    self.flush()
-    self.curr_iy = iy
-  }
-  let start = x
+  let left = x >> 2
   let stop = x + width
-  let mut fb = start & ss_mask
-  let mut fe = stop & ss_mask
-  let mut n = (stop >> supersample_shift) - (start >> supersample_shift) - 1
-  if n < 0 {
-    fb = fe - fb
+  let mut n = (stop >> 2) - left
+  let mut fb = (-x) & 3
+  let mut fe = stop & 3
+  if n <= 0 {
+    fb = fe - (x & 3)
     n = 0
     fe = 0
-  } else if fb == 0 {
-    n += 1
-  } else {
-    fb = ss_scale - fb
+  } else if fb != 0 {
+    n -= 1
   }
-  let max_value = (1 << (8 - supersample_shift)) - (((y & ss_mask) + 1) >> supersample_shift)
-  self.offset_x = self.runs.add(x >> supersample_shift, coverage_to_partial_alpha(fb), n, coverage_to_partial_alpha(fe), max_value, self.offset_x)
+  let max_value = 64 - (((y & 3) + 1) >> 2)
+  self.offset_x = self.runs.add(left, coverage_to_partial_alpha(fb), n, coverage_to_partial_alpha(fe), max_value, offset)
 }
 
 ///|
 fn coverage_to_partial_alpha(aa : Int) -> Int {
-  (aa << (8 - 2 * supersample_shift)) & 0xFF
+  (aa << 4) & 0xFF
 }

@@ -70,25 +70,29 @@ fn RasterPipelineBlitter::new_shader_builder(self : RasterPipelineBlitter) -> (R
 }
 
 ///|
+fn RasterPipelineBlitter::new_coverage_rp(self : RasterPipelineBlitter, scale : Stage, lerp : Stage) -> RasterPipeline {
+  let (p, cs) = self.new_shader_builder()
+  let pre = self.blend_mode.should_pre_scale_coverage()
+  if pre {
+    p.push(scale)
+  }
+  p.push(.LoadDestination)
+  push_stage_opt(p, cs.expand_dest_stage())
+  push_stage_opt(p, self.blend_mode.to_stage())
+  if !pre {
+    p.push(lerp)
+  }
+  push_stage_opt(p, cs.compress_stage())
+  p.push(.Store)
+  p.compile()
+}
+
+///|
 fn RasterPipelineBlitter::get_anti_h_rp(self : RasterPipelineBlitter) -> RasterPipeline {
   match self.blit_anti_h_rp {
     Some(rp) => rp
     Option::None => {
-      let (p, cs) = self.new_shader_builder()
-      if self.blend_mode.should_pre_scale_coverage() {
-        p.push(.Scale1Float)
-        p.push(.LoadDestination)
-        push_stage_opt(p, cs.expand_dest_stage())
-        push_stage_opt(p, self.blend_mode.to_stage())
-      } else {
-        p.push(.LoadDestination)
-        push_stage_opt(p, cs.expand_dest_stage())
-        push_stage_opt(p, self.blend_mode.to_stage())
-        p.push(.Lerp1Float)
-      }
-      push_stage_opt(p, cs.compress_stage())
-      p.push(.Store)
-      let rp = p.compile()
+      let rp = self.new_coverage_rp(.Scale1Float, .Lerp1Float)
       self.blit_anti_h_rp = Some(rp)
       rp
     }
@@ -145,21 +149,7 @@ fn RasterPipelineBlitter::get_mask_rp(self : RasterPipelineBlitter) -> RasterPip
         p.push(.StoreU8)
         p.compile()
       } else {
-        let (p, cs) = self.new_shader_builder()
-        if self.blend_mode.should_pre_scale_coverage() {
-          p.push(.ScaleU8)
-          p.push(.LoadDestination)
-          push_stage_opt(p, cs.expand_dest_stage())
-          push_stage_opt(p, self.blend_mode.to_stage())
-        } else {
-          p.push(.LoadDestination)
-          push_stage_opt(p, cs.expand_dest_stage())
-          push_stage_opt(p, self.blend_mode.to_stage())
-          p.push(.LerpU8)
-        }
-        push_stage_opt(p, cs.compress_stage())
-        p.push(.Store)
-        p.compile()
+        self.new_coverage_rp(.ScaleU8, .LerpU8)
       }
       self.blit_mask_rp = Some(rp)
       rp
@@ -274,33 +264,46 @@ fn RasterPipelineBlitter::blit_h(self : RasterPipelineBlitter, x : Int, y : Int,
 }
 
 ///|
+fn RasterPipelineBlitter::blit_solid_anti_h(self : RasterPipelineBlitter, c : PremultipliedColorU8, x : Int, y : Int, aa : FixedArray[Int], runs : FixedArray[Int]) -> Unit {
+  let data = self.pixmap.data
+  let base = self.pixmap.offset_at(x, y) * 4
+  let cr = c.r
+  let cg = c.g
+  let cb = c.b
+  let ca = c.a
+  let packed = lowp_pack_rgba(cr, cg, cb, ca)
+  let source = self.blend_mode == BlendMode::Source
+  let mut i = 0
+  while true {
+    let width = runs[i]
+    if width == 0 {
+      break
+    }
+    let alpha = aa[i]
+    if alpha != 0 {
+      let o = base + i * 4
+      if source {
+        // Opaque SourceOver was folded into Source at construction.
+        if alpha == 255 {
+          simd_fill_rgba8(data, o, width, packed)
+        } else {
+          lowp_lerp_span(data, o, width, cr, cg, cb, ca, alpha)
+        }
+      } else {
+        lowp_over_span(data, o, width, div255(cr * alpha), div255(cg * alpha), div255(cb * alpha), div255(ca * alpha))
+      }
+    }
+    i += width
+  }
+}
+
+///|
 fn RasterPipelineBlitter::blit_anti_h(self : RasterPipelineBlitter, x : Int, y : Int, aa : FixedArray[Int], runs : FixedArray[Int]) -> Unit {
   if self.solid_aa {
     match self.solid_color {
       Option::None => ()
       Some(c) => {
-        let data = self.pixmap.data
-        let base = self.pixmap.offset_at(x, y) * 4
-        let source = self.blend_mode == BlendMode::Source
-        let mut i = 0
-        while runs[i] != 0 {
-          let width = runs[i]
-          let alpha = aa[i]
-          if alpha != 0 {
-            let o = base + i * 4
-            if source {
-              // Opaque SourceOver was folded into Source at construction.
-              if alpha == 255 {
-                simd_fill_rgba8(data, o, width, lowp_pack_rgba(c.r, c.g, c.b, c.a))
-              } else {
-                lowp_lerp_span(data, o, width, c.r, c.g, c.b, c.a, alpha)
-              }
-            } else {
-              lowp_over_span(data, o, width, div255(mul16(c.r, alpha)), div255(mul16(c.g, alpha)), div255(mul16(c.b, alpha)), div255(mul16(c.a, alpha)))
-            }
-          }
-          i += width
-        }
+        self.blit_solid_anti_h(c, x, y, aa, runs)
         return
       }
     }
@@ -319,9 +322,7 @@ fn RasterPipelineBlitter::blit_anti_h(self : RasterPipelineBlitter, x : Int, y :
       alpha if self.is_mask => {
         let data = self.pixmap.data
         let start = self.pixmap.offset_at(x, y)
-        for i in start..<(start + width) {
-          data[i] = lerp16(data[i].to_int(), 255, alpha).to_byte()
-        }
+        lowp_lerp_a8_span(data, start, width, 255 - alpha, 255 * alpha + 255)
       }
       alpha => {
         let rp = self.get_anti_h_rp()
