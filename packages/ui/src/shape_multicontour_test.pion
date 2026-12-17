@@ -1,0 +1,67 @@
+import "paint"
+import "view"
+
+fn contour_frame(paths : Array[(Array[Double], Bool)], parity : Bool) -> Tester {
+  let shape = paint::shape_of(paths, fill=0xFFFFFFFFL, even_odd=parity)
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) { v.size(160.0, 160.0).shapes([shape]) })
+  }, w=160.0, h=160.0, scale=2.0)
+}
+
+test "shape: first frame threshold uses physical pixels and keeps strokes on motion policy" {
+  let c = shape_content_intern([sparse_rect(0.0, 0.0, 128.0, 128.0)], true, 0.0, false)
+  debug_assert(!shape_should_use_gpu(None, c, 1.999) && shape_should_use_gpu(None, c, 2.0), "inclusive 256 squared")
+  let stroke = shape_content_intern(c.outlines, false, 1.0, false)
+  debug_assert(!shape_should_use_gpu(None, stroke, 2.0), "stroke")
+  let t = contour_frame([sparse_rect(8.0, 8.0, 32.0, 32.0), sparse_rect(112.0, 112.0, 32.0, 32.0)], false)
+  debug_assert(sr_count_kind(t.scene(), 18.0) == 2 && sr_count_kind(t.scene(), 11.0) == 0, "two quads")
+  debug_assert(t.shape_cover(16.0, 16.0) > 0.9 && t.shape_cover(80.0, 80.0) < 0.1 && t.shape_cover(128.0, 128.0) > 0.9, "separate islands")
+  t.dispose()
+}
+
+test "shape: even odd eyes and island retain exactly the original AA edges" {
+  let outer = sparse_rect(8.0, 8.0, 144.0, 144.0)
+  let left = sparse_rect(24.0, 48.0, 40.0, 48.0)
+  let right = sparse_rect(96.0, 48.0, 40.0, 48.0)
+  let island = sparse_rect(32.0, 64.0, 12.0, 12.0)
+  for paths in [[outer, left], [left, outer, right], [island, right, left, outer]] {
+    let t = contour_frame(paths, true)
+    let sc = t.scene()
+    let (r, _, puts, gpu) = t.shape_stats()
+    debug_assert(r == 0 && puts == 0 && gpu > 0 && sr_count_kind(sc, 11.0) == 0, "no atlas on frame zero")
+    debug_assert(t.shape_cover(28.0, 60.0) < 0.1 && t.shape_cover(80.0, 60.0) > 0.9, "eye and bridge")
+    debug_assert((t.shape_cover(110.0, 60.0) < 0.1) == (paths.length() >= 3), "second eye")
+    debug_assert((t.shape_cover(36.0, 70.0) > 0.9) == (paths.length() == 4), "island")
+    let mut aa = 0
+    for i in 0..<sc.ninst {
+      let off = i * inst_size
+      if sc.inst[off + 5] != 18.0f { continue }
+      let mask = sc.inst[off + 4].to_int()
+      for bit in [1, 2, 4, 8] {
+        if (mask & bit) != 0 { aa += 1 }
+      }
+    }
+    debug_assert(aa == 4 * paths.length(), "bridges and ear diagonals have no AA")
+    t.dispose()
+  }
+}
+
+test "shape: same winding is solid, concave notch obscures a bridge endpoint" {
+  let hole = sparse_rect(24.0, 24.0, 36.0, 24.0)
+  let t = contour_frame([hole, sparse_rect(8.0, 8.0, 144.0, 144.0)], false)
+  debug_assert(sr_count_kind(t.scene(), 18.0) == 1 && t.shape_cover(40.0, 36.0) > 0.9, "same winding")
+  t.dispose()
+  let notch = ([8.0, 8.0, 152.0, 8.0, 152.0, 152.0, 116.0, 152.0, 112.0, 60.0, 104.0, 152.0, 8.0, 152.0], true)
+  let u = contour_frame([notch, hole], true)
+  debug_assert(sr_count_kind(u.scene(), 18.0) > 0 && u.shape_cover(40.0, 36.0) < 0.1 && u.shape_cover(110.0, 130.0) < 0.1, "reflex bridge")
+  u.dispose()
+}
+
+test "shape: contact, crossings and bow ties fall back before any emission" {
+  let a = sparse_rect(8.0, 8.0, 96.0, 96.0)
+  for b in [sparse_rect(96.0, 96.0, 56.0, 56.0), sparse_rect(104.0, 104.0, 48.0, 48.0), ([110.0, 110.0, 152.0, 152.0, 110.0, 152.0, 152.0, 110.0], true)] {
+    let t = contour_frame([a, b], true)
+    debug_assert(sr_count_kind(t.scene(), 18.0) == 0 && sr_count_kind(t.scene(), 11.0) > 0, "atomic fallback")
+    t.dispose()
+  }
+}

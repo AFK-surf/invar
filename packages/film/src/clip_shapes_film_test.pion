@@ -24,7 +24,7 @@ fn cs_check(cond : Bool, msg : String) -> Unit {
 /// The picture (RGBA, top row first) the native renderer draws of what `build` makes in a `w` by `h` window at `scale`,
 /// after `frames` frames (`step(i)` run before frame `i`): from the instances the host was handed for the last. Written
 /// to INVAR_CLIP_SHOTS/`name`.png too where that is set and `name` is not empty.
-fn cs_picture(name : String, w : Double, h : Double, scale : Double, build : (view::View) -> Unit, frames? : Int, step? : (Int) -> Unit) -> FixedArray[Byte] {
+fn cs_picture(name : String, w : Double, h : Double, scale : Double, build : (view::View) -> Unit, frames? : Int, step? : (Int) -> Unit, shape_kind? : Int) -> FixedArray[Byte] {
   let frames = frames.unwrap_or(1)
   film_check(init_offscreen(w, h, scale), "offscreen renderer")
   let last = ui::ref_new(FixedArray::make(0, 0.0f))
@@ -48,6 +48,20 @@ fn cs_picture(name : String, w : Double, h : Double, scale : Double, build : (vi
     t.frame_at(t.time() + 16.0)
   }
   let buf = last.v
+  match shape_kind {
+    Some(kind) => {
+      let mut seen = false
+      for i in 0..<(buf.length() / ui::inst_size) {
+        let k = buf[i * ui::inst_size + 5].to_int()
+        if k == 18 || k == 11 {
+          cs_check(k == kind, name + " unexpected shape path")
+          seen = true
+        }
+      }
+      cs_check(seen, name + " missing shape")
+    }
+    None => ()
+  }
   let dir = hostapi::process_env("INVAR_CLIP_SHOTS")
   let path = if name != "" && dir != "" {
     dir + "/" + name + ".png"

@@ -8,7 +8,8 @@ import "view"
 // kept in an 8 MB L1 LRU by `(content_id, scale, phase_x, phase_y)` (1/4 px subpixel phase on both axes), and
 // uploaded on demand into the shared monochrome glyph atlas (`hostapi::atlas_put_cover`) under keys `<= -0x40000000`.
 // Each tile is drawn as a `kind 11` instance sampling the atlas (sharing `kind 1`'s exact/bilinear sampling while
-// keeping `kind 11`'s adaptive-ink vertex branch and whole-group center). Large static shapes are tiled to the atlas's
+// keeping `kind 11`'s adaptive-ink vertex branch and whole-group center). Solid fills without strokes at 65536 physical
+// pixels or more try GPU drawing immediately. Other static shapes are tiled to the atlas's
 // `holds` limit. Large dynamically-changing shapes (pixel area > threshold, changing across consecutive frames) switch
 // automatically to direct GPU drawing (`kind 10` round-capped line segments for strokes, `kind 18` convex
 // quads/trapezoids with exterior-edge AA for fills) and return to the atlas once still.
@@ -1342,11 +1343,12 @@ fn shape_resolve_tiles(
 ///|
 /// Decide whether a large shape layer should use the direct GPU path (kind 10 strokes / kind 18 convex quads)
 /// based on pixel area > threshold and consecutive geometry-change frames.
-fn shape_should_use_gpu(cid : Option[view::NodeId], content : ShapeContent, sc : Double) -> Bool {
+fn shape_should_use_gpu(cid : Option[view::NodeId], content : ShapeContent, sc : Double, immediate~ : Bool = true) -> Bool {
   if content.empty || sc <= 0.0 {
     return false
   }
   let area_px = (content.bx1 - content.bx0) * sc * (content.by1 - content.by0) * sc
+  if immediate && content.fill && area_px >= 65536.0 { return true }
   if area_px <= shape_gpu_area_threshold {
     return false
   }
@@ -1490,6 +1492,21 @@ fn Ctx::emit_shape_gpu_stroke(
 }
 
 ///|
+/// The shader subtracts two products for the repeated vertex of a
+/// triangle. A fused multiply-add can leave a residual > 1e-6 and turn
+/// that zero edge into a clipping plane. Make the product exact in f32:
+/// 12 significant bits of extent times a 12-bit fraction. Shift the box,
+/// not the vertex, and allow one extra fraction for the shift.
+fn triangle_axis(lo : Double, hi : Double, repeated : Double) -> (Double, Double) {
+  let span = hi - lo
+  let mut unit = 1.0 / 1024.0
+  while span > 4095.0 * unit { unit *= 2.0 }
+  let extent = ((span / unit).ceil() + 1.0) * unit
+  let u = ((repeated - lo) / extent * 4096.0).ceil() / 4096.0
+  (repeated - u * extent, extent)
+}
+
+///|
 /// Emit one convex quad (or triangle with `p3 == p2`) as a `kind 18` instance.
 /// Vertices `(x0,y0)..(x3,y3)` must be in clockwise order (Y-down screen space).
 /// `aa_mask` is a 4-bit bitmask (bits 0..3): bit i = 1 enables analytic AA on edge i -> (i+1)%4;
@@ -1514,8 +1531,9 @@ fn Ctx::emit_quad(
   let miny = dmin(dmin(y0, y1), dmin(y2, y3)) - 1.0
   let maxx = dmax(dmax(x0, x1), dmax(x2, x3)) + 1.0
   let maxy = dmax(dmax(y0, y1), dmax(y2, y3)) + 1.0
-  let w = maxx - minx
-  let h = maxy - miny
+  let tri = x2 == x3 && y2 == y3
+  let (minx, w) = if tri { triangle_axis(minx, maxx, x2) } else { (minx, maxx - minx) }
+  let (miny, h) = if tri { triangle_axis(miny, maxy, y2) } else { (miny, maxy - miny) }
   if w <= 0.0 || h <= 0.0 {
     return
   }
@@ -1662,9 +1680,222 @@ fn is_simple_polygon(xs : Array[Double], ys : Array[Double]) -> Bool {
 }
 
 ///|
-/// Triangulate a simple polygon via ear clipping, merge adjacent triangles into convex quads where possible,
-/// and emit `kind 18` instances with exact exterior-edge AA masks. Returns `false` if unsupported (e.g. multi-contour
-/// even-odd holes or self-intersecting contours), letting the caller fall back to the atlas path.
+/// Signed area and orientation refer to the input, even after a ring is
+/// reversed. exterior[i] belongs to the outgoing edge, including the wrap.
+struct FillRing {
+  xs : Array[Double]
+  ys : Array[Double]
+  exterior : Array[Bool]
+  area2 : Double
+  left : Double
+  right : Double
+  top : Double
+  bottom : Double
+  mut parent : Int
+  mut winding : Int
+}
+
+fn FillRing::contains(self : FillRing, other : FillRing) -> Bool {
+  if other.left < self.left || other.right > self.right || other.top < self.top || other.bottom > self.bottom {
+    return false
+  }
+  // The two boundaries have already been tested for contact.
+  let x = other.xs[0]
+  let y = other.ys[0]
+  let mut inside = false
+  for i in 0..<self.xs.length() {
+    let j = (i + 1) % self.xs.length()
+    if (self.ys[i] > y) != (self.ys[j] > y) &&
+    self.xs[i] + (y - self.ys[i]) * (self.xs[j] - self.xs[i]) / (self.ys[j] - self.ys[i]) > x {
+      inside = !inside
+    }
+  }
+  inside
+}
+
+fn FillRing::touches(self : FillRing, other : FillRing) -> Bool {
+  if self.right + 1.0e-6 < other.left || other.right + 1.0e-6 < self.left ||
+  self.bottom + 1.0e-6 < other.top || other.bottom + 1.0e-6 < self.top {
+    return false
+  }
+  for i in 0..<self.xs.length() {
+    let j = (i + 1) % self.xs.length()
+    for k in 0..<other.xs.length() {
+      let l = (k + 1) % other.xs.length()
+      if segs_intersect_2d(self.xs[i], self.ys[i], self.xs[j], self.ys[j], other.xs[k], other.ys[k], other.xs[l], other.ys[l]) {
+        return true
+      }
+    }
+  }
+  false
+}
+
+fn FillRing::orient(self : FillRing, cw : Bool) -> Unit {
+  if (self.area2 > 0.0) != cw {
+    let n = self.xs.length()
+    for i in 0..<(n / 2) {
+      let j = n - 1 - i
+      let x = self.xs[i]
+      let y = self.ys[i]
+      self.xs[i] = self.xs[j]
+      self.ys[i] = self.ys[j]
+      self.xs[j] = x
+      self.ys[j] = y
+    }
+  }
+}
+
+///|
+/// Ray to the right from the rightmost hole vertex. A reflex vertex
+/// inside the ray/endpoint triangle can obscure the tentative endpoint.
+fn FillRing::bridge_vertex(self : FillRing, x : Double, y : Double) -> Int {
+  let xs = self.xs
+  let ys = self.ys
+  let n = xs.length()
+  let mut hit = self.right + 1.0
+  let mut p = -1
+  for i in 0..<n {
+    let j = (i + 1) % n
+    if ys[i] == y && xs[i] > x && xs[i] <= hit {
+      p = i
+      hit = xs[i]
+    }
+    if (ys[i] > y) == (ys[j] > y) { continue }
+    let ix = xs[i] + (y - ys[i]) * (xs[j] - xs[i]) / (ys[j] - ys[i])
+    if ix > x && ix < hit {
+      hit = ix
+      p = if ys[i] == y { i } else if ys[j] == y { j } else if xs[i] > xs[j] { i } else { j }
+    }
+  }
+  if p < 0 || ys[p] == y { return p }
+  let end = p
+  let mut slope = (ys[p] - y).abs() / (xs[p] - x)
+  for i in 0..<n {
+    if xs[i] <= x || xs[i] > xs[end] { continue }
+    let a = (i + n - 1) % n
+    let b = (i + 1) % n
+    if cross2d(xs[a], ys[a], xs[i], ys[i], xs[b], ys[b]) >= 0.0 { continue }
+    let inside = if ys[end] > y {
+      pt_in_tri_cw(xs[i], ys[i], x, y, hit, y, xs[end], ys[end])
+    } else {
+      pt_in_tri_cw(xs[i], ys[i], x, y, xs[end], ys[end], hit, y)
+    }
+    let angle = (ys[i] - y).abs() / (xs[i] - x)
+    if inside && (angle < slope || (angle == slope && xs[i] < xs[p])) {
+      p = i
+      slope = angle
+    }
+  }
+  p
+}
+
+fn FillRing::bridge(self : FillRing, hole : FillRing) -> Bool {
+  let mut m = 0
+  while hole.xs[m] != hole.right { m += 1 }
+  let x = hole.xs[m]
+  let y = hole.ys[m]
+  let p = self.bridge_vertex(x, y)
+  if p < 0 { return false }
+  let px = self.xs[p]
+  let py = self.ys[p]
+  // A previous bridge may have duplicated this endpoint. Only one
+  // occurrence has a local interior sector facing the new hole.
+  let mut p = -1
+  let count = self.xs.length()
+  for i in 0..<count {
+    if self.xs[i] != px || self.ys[i] != py { continue }
+    let a = (i + count - 1) % count
+    let b = (i + 1) % count
+    let incoming = cross2d(self.xs[a], self.ys[a], px, py, x, y)
+    let outgoing = cross2d(px, py, self.xs[b], self.ys[b], x, y)
+    let convex = cross2d(self.xs[a], self.ys[a], px, py, self.xs[b], self.ys[b]) >= 0.0
+    let inside = if convex { incoming > 0.0 && outgoing > 0.0 } else { incoming > 0.0 || outgoing > 0.0 }
+    if inside {
+      if p >= 0 { return false }
+      p = i
+    }
+  }
+  if p < 0 { return false }
+  // Only the chosen endpoint may touch existing edges. Reject ambiguous
+  // coincident bridges, tangencies and crossings before changing the ring.
+  for i in 0..<self.xs.length() {
+    let j = (i + 1) % self.xs.length()
+    let at_start = self.xs[i] == px && self.ys[i] == py
+    if at_start || (self.xs[j] == px && self.ys[j] == py) {
+      let k = if at_start { j } else { i }
+      if cross2d(x, y, px, py, self.xs[k], self.ys[k]).abs() < 1.0e-9 &&
+      (self.xs[k] - px) * (x - px) + (self.ys[k] - py) * (y - py) > 0.0 { return false }
+    } else if segs_intersect_2d(x, y, px, py, self.xs[i], self.ys[i], self.xs[j], self.ys[j]) {
+      return false
+    }
+  }
+  let n = hole.xs.length()
+  let old = self.xs.length()
+  for _ in 0..<(n + 2) {
+    self.xs.push(0.0)
+    self.ys.push(0.0)
+    self.exterior.push(false)
+  }
+  let mut i = old - 1
+  while i >= p {
+    self.xs[i + n + 2] = self.xs[i]
+    self.ys[i + n + 2] = self.ys[i]
+    self.exterior[i + n + 2] = self.exterior[i]
+    i -= 1
+  }
+  self.exterior[p] = false
+  for k in 0..<(n + 1) {
+    let j = (m + k) % n
+    self.xs[p + 1 + k] = hole.xs[j]
+    self.ys[p + 1 + k] = hole.ys[j]
+    self.exterior[p + 1 + k] = k < n
+  }
+  true
+}
+
+fn FillRing::outside_empty(self : FillRing, even_odd : Bool) -> Bool {
+  if even_odd { self.winding % 2 == 0 } else { self.winding == 0 }
+}
+
+fn FillRing::edge_bit(self : FillRing, a : Int, b : Int, bit : Int) -> Int {
+  if self.exterior[a] && (a + 1) % self.xs.length() == b { bit } else { 0 }
+}
+
+///|
+/// Each piece has its own f32 local frame. At a pixel centre exactly on
+/// a diagonal both copies can round outwards and reject the fragment.
+/// For opaque split fills only, move the two hard clipping planes apart
+/// by a few ulps, intersecting them with the unchanged exterior lines.
+fn FillRing::corner(self : FillRing, a : Int, b : Int, c : Int, pad : Double) -> (Double, Double) {
+  let x = self.xs[b]
+  let y = self.ys[b]
+  let u = x - self.xs[a]
+  let v = y - self.ys[a]
+  let s = self.xs[c] - x
+  let t = self.ys[c] - y
+  let det = u * t - v * s
+  let ab = if self.edge_bit(a, b, 1) == 0 { pad * (u.abs() + v.abs()) } else { 0.0 }
+  let bc = if self.edge_bit(b, c, 1) == 0 { pad * (s.abs() + t.abs()) } else { 0.0 }
+  // Bound the miter at nearly parallel edges.
+  let dx = ab * s - bc * u
+  let dy = ab * t - bc * v
+  let divisor = dmax(det, dmax(dx.abs(), dy.abs()) / (32.0 * pad))
+  (x - dx / divisor, y - dy / divisor)
+}
+
+///|
+/// Adjacent ears often form a convex quad. Join only across a reversed
+/// diagonal with both new corners strictly convex.
+fn FillRing::merge_ear(self : FillRing, a : Int, b : Int, c : Int, next : (Int, Int, Int)) -> Int {
+  let (i, j, k) = next
+  let d = if i == a && j == c { k } else if j == a && k == c { i } else if k == a && i == c { j } else { return -1 }
+  let x = self.xs
+  let y = self.ys
+  if cross2d(x[b], y[b], x[c], y[c], x[d], y[d]) > 1.0e-9 && cross2d(x[d], y[d], x[a], y[a], x[b], y[b]) > 1.0e-9 { d } else { -1 }
+}
+
+///|
+/// Classify simple contours and bridge holes before clipping ears.
 fn Ctx::emit_shape_gpu_fill(
   self : Ctx,
   ox : Double,
@@ -1681,12 +1912,7 @@ fn Ctx::emit_shape_gpu_fill(
   let ea = match eff_alpha { Some(v) => v, None => alpha }
   let ns = match no_split { Some(v) => v, None => false }
   let total_a = ((color & 0xFFL).to_double() / 255.0) * ea
-  // Multi-contour shapes (both even-odd and NonZero winding) may contain holes;
-  // fall back to the skia atlas path for exact hole handling.
-  if outlines.length() > 1 {
-    return false
-  }
-  let mut emitted = false
+  let rings : Array[FillRing] = []
   for o in outlines {
     let pts = o.0
     let raw_n = pts.length() / 2
@@ -1699,6 +1925,7 @@ fn Ctx::emit_shape_gpu_fill(
     for k in 0..<raw_n {
       let x = ox + pts[2 * k]
       let y = oy + pts[2 * k + 1]
+      if !x.is_finite() || !y.is_finite() { return false }
       if !xs.is_empty() {
         let lx = xs[xs.length() - 1]
         let ly = ys[ys.length() - 1]
@@ -1713,39 +1940,95 @@ fn Ctx::emit_shape_gpu_fill(
       let _ = xs.pop()
       let _ = ys.pop()
     }
-    let n = xs.length()
-    if n < 3 {
-      continue
+    // Remove straight-through points only. Backtracking edges must
+    // survive until the simplicity check, including zero-area bow ties.
+    let mut k = 0
+    while xs.length() >= 3 && k < xs.length() {
+      let a = (k + xs.length() - 1) % xs.length()
+      let b = (k + 1) % xs.length()
+      if cross2d(xs[a], ys[a], xs[k], ys[k], xs[b], ys[b]).abs() < 1.0e-9 &&
+      pt_on_seg_bbox(xs[k], ys[k], xs[a], ys[a], xs[b], ys[b], 0.0) {
+        xs.remove(k)
+        ys.remove(k)
+        if k > 0 { k -= 1 }
+      } else { k += 1 }
     }
-    // Compute signed area (Y-down: > 0 means clockwise).
+    let n = xs.length()
+    if n < 3 { continue }
+    if !is_simple_polygon(xs, ys) { return false }
     let mut area2 = 0.0
+    let mut left = xs[0]
+    let mut right = xs[0]
+    let mut top = ys[0]
+    let mut bottom = ys[0]
+    let exterior : Array[Bool] = []
     for i in 0..<n {
       let j = (i + 1) % n
-      area2 += xs[i] * ys[j] - xs[j] * ys[i]
+      area2 += cross2d(xs[0], ys[0], xs[i], ys[i], xs[j], ys[j])
+      left = dmin(left, xs[i])
+      right = dmax(right, xs[i])
+      top = dmin(top, ys[i])
+      bottom = dmax(bottom, ys[i])
+      exterior.push(true)
     }
-    if area2.abs() < 1.0e-6 {
-      continue
-    }
-    // Ensure clockwise order in Y-down screen coordinates.
-    if area2 < 0.0 {
-      let mut l = 0
-      let mut r = n - 1
-      while l < r {
-        let tx = xs[l]
-        xs[l] = xs[r]
-        xs[r] = tx
-        let ty = ys[l]
-        ys[l] = ys[r]
-        ys[r] = ty
-        l += 1
-        r -= 1
+    if area2.abs() < 1.0e-6 { continue }
+    rings.push(FillRing::{
+      xs: xs, ys: ys, exterior: exterior, area2: area2,
+      left: left, right: right, top: top, bottom: bottom,
+      parent: -1, winding: 0,
+    })
+  }
+  // Count all ancestors, keeping only the smallest enclosing ring as
+  // parent. NonZero can cross several invisible rings before reaching 0.
+  for i in 0..<rings.length() {
+    let r = rings[i]
+    for j in 0..<rings.length() {
+      if i == j { continue }
+      let other = rings[j]
+      if i < j && r.touches(other) { return false }
+      if other.contains(r) {
+        if other.area2.abs() <= r.area2.abs() { return false }
+        if r.parent < 0 || other.area2.abs() < rings[r.parent].area2.abs() { r.parent = j }
+        r.winding += if other.area2 > 0.0 { 1 } else { -1 }
       }
     }
+  }
+  let holes : Array[Array[FillRing]] = []
+  for _ in rings { holes.push([]) }
+  for r in rings {
+    if r.outside_empty(even_odd) {
+      r.orient(true)
+    } else if even_odd || r.winding + (if r.area2 > 0.0 { 1 } else { -1 }) == 0 {
+      let mut parent = r.parent
+      while parent >= 0 && !rings[parent].outside_empty(even_odd) { parent = rings[parent].parent }
+      if parent < 0 { return false }
+      r.orient(false)
+      let group = holes[parent]
+      let mut j = group.length()
+      group.push(r)
+      while j > 0 && group[j - 1].right < r.right {
+        group[j] = group[j - 1]
+        j -= 1
+      }
+      group[j] = r
+    }
+  }
+  // Stage all pieces. A failure in a later group must leave the caller
+  // free to rasterize the entire path exactly once.
+  let pieces : Array[(FillRing, Int, Int, Int, Int)] = []
+  for group in 0..<rings.length() {
+    let r = rings[group]
+    if !r.outside_empty(even_odd) { continue }
+    for hole in holes[group] {
+      if !r.bridge(hole) { return false }
+    }
+    let xs = r.xs
+    let ys = r.ys
+    let n = xs.length()
     // Fast path: 3 or 4 vertices that are already convex (zero shared diagonals).
     // For triangles (`v3 == v2`), edge 2 `(v2, v3)` is degenerate and closing edge `(v3, v0)` is bit 3 (8) -> mask 11 (0b1011).
     if n == 3 {
-      self.emit_quad(xs[0], ys[0], xs[1], ys[1], xs[2], ys[2], xs[2], ys[2], 11, color, alpha, ink_center=ink_center)
-      emitted = true
+      pieces.push((r, 0, 1, 2, 2))
       continue
     }
     if n == 4 {
@@ -1754,14 +2037,9 @@ fn Ctx::emit_shape_gpu_fill(
       let c2 = cross2d(xs[2], ys[2], xs[3], ys[3], xs[0], ys[0])
       let c3 = cross2d(xs[3], ys[3], xs[0], ys[0], xs[1], ys[1])
       if c0 > 1.0e-9 && c1 > 1.0e-9 && c2 > 1.0e-9 && c3 > 1.0e-9 {
-        self.emit_quad(xs[0], ys[0], xs[1], ys[1], xs[2], ys[2], xs[3], ys[3], 15, color, alpha, ink_center=ink_center)
-        emitted = true
+        pieces.push((r, 0, 1, 2, 3))
         continue
       }
-    }
-    // Self-intersecting or fold-back contours must fall back to Skia so even-odd / NonZero winding holes stay exact.
-    if !is_simple_polygon(xs, ys) {
-      return false
     }
     // Multi-triangle ear-clipping shares interior diagonals; translucent or post-effect fills fall back
     // to Skia atlas (single A8 composite) to guarantee zero shared-diagonal overdraw across all four backends.
@@ -1774,11 +2052,10 @@ fn Ctx::emit_shape_gpu_fill(
       idx.push(i)
     }
     let tris : Array[(Int, Int, Int)] = []
-    let mut guard_steps = n * n + 16
-    while idx.length() > 3 && guard_steps > 0 {
-      guard_steps -= 1
+    while idx.length() > 3 {
       let m = idx.length()
-      let mut clipped = false
+      let mut best = -1
+      let mut shortest = 0.0
       for p in 0..<m {
         let i_prev = idx[(p + m - 1) % m]
         let i_cur = idx[p]
@@ -1787,10 +2064,19 @@ fn Ctx::emit_shape_gpu_fill(
         if cr <= 1.0e-9 {
           continue
         }
+        // Prefer short diagonals around holes. Long fans produce thin
+        // wedges where analytic AA can extend far beyond a corner.
+        let dx = xs[i_prev] - xs[i_next]
+        let dy = ys[i_prev] - ys[i_next]
+        let diagonal = dx * dx + dy * dy
+        if best >= 0 && diagonal >= shortest { continue }
         let mut inside = false
         for q in 0..<m {
           let iq = idx[q]
-          if iq == i_prev || iq == i_cur || iq == i_next {
+          // A bridge endpoint occurs twice, once on each bank.
+          if (xs[iq] == xs[i_prev] && ys[iq] == ys[i_prev]) ||
+          (xs[iq] == xs[i_cur] && ys[iq] == ys[i_cur]) ||
+          (xs[iq] == xs[i_next] && ys[iq] == ys[i_next]) {
             continue
           }
           if pt_in_tri_cw(xs[iq], ys[iq], xs[i_prev], ys[i_prev], xs[i_cur], ys[i_cur], xs[i_next], ys[i_next]) {
@@ -1799,38 +2085,48 @@ fn Ctx::emit_shape_gpu_fill(
           }
         }
         if !inside {
-          tris.push((i_prev, i_cur, i_next))
-          let _ = idx.remove(p)
-          clipped = true
-          break
+          best = p
+          shortest = diagonal
+          if holes[group].is_empty() { break }
         }
       }
-      if !clipped {
-        // Degenerate or self-intersecting polygon: bail out to skia atlas.
-        return false
-      }
+      if best < 0 { return false }
+      tris.push((idx[(best + m - 1) % m], idx[best], idx[(best + 1) % m]))
+      idx.remove(best)
     }
-    if idx.length() == 3 {
-      tris.push((idx[0], idx[1], idx[2]))
+    if cross2d(xs[idx[0]], ys[idx[0]], xs[idx[1]], ys[idx[1]], xs[idx[2]], ys[idx[2]]) <= 1.0e-9 {
+      return false
     }
-    // Helper: is directed edge (a -> b) an exterior polygon boundary edge?
-    let is_ext = fn(a : Int, b : Int) -> Bool {
-      (a + 1) % n == b || (b + 1) % n == a
-    }
-    // Emit triangles as kind 18 (p3 == p2), with exterior-edge AA mask (edges 0, 1, 3 -> bits 1, 2, 8).
-    for t in tris {
-      let (a, b, c) = t
-      let m0 = if is_ext(a, b) { 1 } else { 0 }
-      let m1 = if is_ext(b, c) { 2 } else { 0 }
-      let m2 = if is_ext(c, a) { 8 } else { 0 }
-      self.emit_quad(xs[a], ys[a], xs[b], ys[b], xs[c], ys[c], xs[c], ys[c], m0 | m1 | m2, color, alpha, ink_center=ink_center)
-      emitted = true
+    tris.push((idx[0], idx[1], idx[2]))
+    let mut t = 0
+    while t < tris.length() {
+      let (a, b, c) = tris[t]
+      t += 1
+      let d = if t < tris.length() { r.merge_ear(a, b, c, tris[t]) } else { -1 }
+      if d >= 0 { t += 1 }
+      pieces.push((r, a, b, c, if d >= 0 { d } else { c }))
     }
   }
-  if emitted {
-    shapes_cache.gpu_emits += 1
+  for piece in pieces {
+    let (r, a, b, c, d) = piece
+    let xs = r.xs
+    let ys = r.ys
+    let mask = r.edge_bit(a, b, 1) | r.edge_bit(b, c, 2) | r.edge_bit(c, d, 4) | r.edge_bit(d, a, 8)
+    if mask == 15 || (c == d && mask == 11) {
+      self.emit_quad(xs[a], ys[a], xs[b], ys[b], xs[c], ys[c], xs[d], ys[d], mask, color, alpha, ink_center=ink_center)
+      continue
+    }
+    let magnitude = dmax(dmax(r.left.abs(), r.right.abs()), dmax(r.top.abs(), r.bottom.abs()))
+    let pad = dmax(magnitude, 1.0) * 4.0e-7
+    let (ax, ay) = r.corner(d, a, b, pad)
+    let (bx, by) = r.corner(a, b, c, pad)
+    let (cx, cy) = r.corner(b, c, if c == d { a } else { d }, pad)
+    let (dx, dy) = if c == d { (cx, cy) } else { r.corner(c, d, a, pad) }
+    self.emit_quad(ax, ay, bx, by, cx, cy, dx, dy, mask, color, alpha, ink_center=ink_center)
   }
-  emitted
+  if pieces.is_empty() { return false }
+  shapes_cache.gpu_emits += 1
+  true
 }
 
 ///|
