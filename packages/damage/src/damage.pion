@@ -1845,44 +1845,59 @@ fn same_pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : I
 /// alike to every comparison, though a copy of one is not the other (Damage::keep).
 /// Kept as a compact 4-slot loop (`64 = 16 * 4`, zero tail branch): fully unrolling all 64 indexed checks emits >2 KB
 /// of bounds-checked Wasm bytecode that blows past V8's inlining/tiering threshold (3.2x–3.8x hover/idle regression on
-/// Wasm32) and also hurts native I-cache footprint. Each 4 are compared by their 32-bit float bits first: the same bits
-/// and none of them NaN (their sum is not) is the same number; anything else is compared as numbers, as before.
+/// Wasm32) and also hurts native I-cache footprint.
 fn pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Int {
   let oa = ka * inst_size
   let ob = kb * inst_size
-  guard oa >= 0 && ob >= 0 && oa + inst_size <= a.length() && ob + inst_size <= b.length() else {
+  let end_a = oa + inst_size
+  let end_b = ob + inst_size
+  guard oa >= 0 && ob >= 0 && end_a <= a.length() && end_b <= b.length() else {
     halt::saying("damage: an instance past its frame", loc="damage.pion:same_pair_diff")
   }
-  let end = oa + inst_size
-  let mut ia = oa
-  let mut ib = ob
-  let mut bits_differ = false
-  while ia < end {
-    let a0 = a[ia]
-    let a1 = a[ia + 1]
-    let a2 = a[ia + 2]
-    let a3 = a[ia + 3]
-    let b0 = b[ib]
-    let b1 = b[ib + 1]
-    let b2 = b[ib + 2]
-    let b3 = b[ib + 3]
-    let x = (a0.reinterpret_as_int() ^ b0.reinterpret_as_int()) |
-    (a1.reinterpret_as_int() ^ b1.reinterpret_as_int()) |
-    (a2.reinterpret_as_int() ^ b2.reinterpret_as_int()) |
-    (a3.reinterpret_as_int() ^ b3.reinterpret_as_int())
-    let sum = a0 + a1 + (a2 + a3)
-    if x != 0 || sum != sum {
-      if a0 != b0 || a1 != b1 || a2 != b2 || a3 != b3 {
-        return (ia - oa) & -8
-      }
-      if x != 0 {
-        bits_differ = true
+  if end_a < oa {
+    return -1
+  }
+  // A wrapped end passed the original length check. Keep checked four-slot
+  // reads here as well, so an earlier difference still precedes a bounds trap.
+  if end_b < ob {
+    for quad in 0..<16 {
+      let slot = quad * 4
+      if quad_differs(a, oa + slot, b, ob + slot) {
+        return slot & -8
       }
     }
-    ia = ia + 4
-    ib = ib + 4
+    return -1
   }
-  if bits_differ { -3 } else { -1 }
+  // Four adjacent Float slots occupy two 64-bit words. Each lane's magnitude
+  // plus 0x007fffff sets its sign bit exactly for NaN, without carrying into
+  // the other lane. The borrowed fixed arrays stay live throughout this scan.
+  let pa = fixed_array_data_ptr(a)
+  let pb = fixed_array_data_ptr(b)
+  let mut slot = 0
+  while slot < inst_size {
+    let ia = (oa + slot).to_int64() * 4L
+    let ib = (ob + slot).to_int64() * 4L
+    let lo = ptr_read_i64(pa, ia)
+    let hi = ptr_read_i64(pa, ia + 8L)
+    let nan = ((lo & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
+    ((hi & 0x7fffffff7fffffffL) + 0x007fffff007fffffL)
+    if ((lo ^ ptr_read_i64(pb, ib)) | (hi ^ ptr_read_i64(pb, ib + 8L)) | (nan & 0x8000000080000000L)) != 0L {
+      break
+    }
+    slot += 4
+  }
+  if slot == inst_size {
+    return -1
+  }
+  // Before this group every bit matched. From here a numeric difference wins
+  // over signed zeros, including a NaN with identical payload bits.
+  while slot < inst_size {
+    if a[oa + slot] != b[ob + slot] {
+      return slot & -8
+    }
+    slot += 1
+  }
+  -3
 }
 
 fn same_pair(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Bool {
@@ -1988,7 +2003,7 @@ let fnv_seed1 : Int64 = fnv_offset_val ^ ((0x9E37.to_int64() << 48) | (0x79B9.to
 let fnv_seed2 : Int64 = fnv_offset_val ^ ((0x517C.to_int64() << 48) | (0xC1B7.to_int64() << 32) | (0x2722.to_int64() << 16) | 0x0A95.to_int64())
 let fnv_seed3 : Int64 = fnv_offset_val ^ ((0x2545.to_int64() << 48) | (0xF491.to_int64() << 32) | (0x4F6C.to_int64() << 16) | 0xDD1D.to_int64())
 
-/// Fast unrolled 4-lane FNV-1a fingerprint over an instance's 24 core slots (`0..23`: rect, radius, kind,
+/// Four-lane FNV-1a fingerprint over an instance's 24 core slots (`0..23`: rect, radius, kind,
 /// style/border/glyphs, fill color, border/atlas/band slots, main clip rect, texture/ink). Used by `Damage::changed`
 /// when `seg != seg_old` for `having_into()` pre-filtering, `common_sorted()`'s `most_edits` check, and
 /// `match_between_checked()` pairing; instances whose mutation is confined to tail slots `24..59` pair through Myers
@@ -2004,30 +2019,13 @@ fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
   let mut h1 = fnv_seed1
   let mut h2 = fnv_seed2
   let mut h3 = fnv_seed3
-  h0 = (h0 ^ a[o].reinterpret_as_int().to_int64()) * prime
-  h1 = (h1 ^ a[o + 1].reinterpret_as_int().to_int64()) * prime
-  h2 = (h2 ^ a[o + 2].reinterpret_as_int().to_int64()) * prime
-  h3 = (h3 ^ a[o + 3].reinterpret_as_int().to_int64()) * prime
-  h0 = (h0 ^ a[o + 4].reinterpret_as_int().to_int64()) * prime
-  h1 = (h1 ^ a[o + 5].reinterpret_as_int().to_int64()) * prime
-  h2 = (h2 ^ a[o + 6].reinterpret_as_int().to_int64()) * prime
-  h3 = (h3 ^ a[o + 7].reinterpret_as_int().to_int64()) * prime
-  h0 = (h0 ^ a[o + 8].reinterpret_as_int().to_int64()) * prime
-  h1 = (h1 ^ a[o + 9].reinterpret_as_int().to_int64()) * prime
-  h2 = (h2 ^ a[o + 10].reinterpret_as_int().to_int64()) * prime
-  h3 = (h3 ^ a[o + 11].reinterpret_as_int().to_int64()) * prime
-  h0 = (h0 ^ a[o + 12].reinterpret_as_int().to_int64()) * prime
-  h1 = (h1 ^ a[o + 13].reinterpret_as_int().to_int64()) * prime
-  h2 = (h2 ^ a[o + 14].reinterpret_as_int().to_int64()) * prime
-  h3 = (h3 ^ a[o + 15].reinterpret_as_int().to_int64()) * prime
-  h0 = (h0 ^ a[o + 16].reinterpret_as_int().to_int64()) * prime
-  h1 = (h1 ^ a[o + 17].reinterpret_as_int().to_int64()) * prime
-  h2 = (h2 ^ a[o + 18].reinterpret_as_int().to_int64()) * prime
-  h3 = (h3 ^ a[o + 19].reinterpret_as_int().to_int64()) * prime
-  h0 = (h0 ^ a[o + 20].reinterpret_as_int().to_int64()) * prime
-  h1 = (h1 ^ a[o + 21].reinterpret_as_int().to_int64()) * prime
-  h2 = (h2 ^ a[o + 22].reinterpret_as_int().to_int64()) * prime
-  h3 = (h3 ^ a[o + 23].reinterpret_as_int().to_int64()) * prime
+  for quad in 0..<6 {
+    let off = o + quad * 4
+    h0 = (h0 ^ a[off].reinterpret_as_int().to_int64()) * prime
+    h1 = (h1 ^ a[off + 1].reinterpret_as_int().to_int64()) * prime
+    h2 = (h2 ^ a[off + 2].reinterpret_as_int().to_int64()) * prime
+    h3 = (h3 ^ a[off + 3].reinterpret_as_int().to_int64()) * prime
+  }
   let mut h = (h0 ^ h1) * prime
   h = (h ^ h2) * prime
   (h ^ h3) * prime
