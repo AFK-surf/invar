@@ -258,6 +258,7 @@ pub fn BarPillGroup(
   into label~ : view::Live[String] = .Is(""),
   label_by? : () -> String,
   extra_blur? : () -> Double,
+  sharing~ : Bool = true,
   children~ : (view::View) -> Unit = lg_no_view,
   loc~ : String = "",
 ) -> view::View {
@@ -269,6 +270,7 @@ pub fn BarPillGroup(
     gap=gap,
     label=live_getter(label, label_by),
     extra_blur?=extra_blur,
+    sharing=sharing,
     loc=loc,
   )
 }
