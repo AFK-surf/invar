@@ -380,3 +380,59 @@ test "scroll_bar_by_hand: JSX <Scroll bar_by_hand> passes it on (the app's scrol
     t.dispose()
   }
 }
+
+test "scroll_bar_by_hand: Scroll::spring_to leaves the bar hidden across start, retarget, and settle while hand scroll still wakes it" {
+  // 1. Scroll::list with bar_by_hand=true: start -> mid-flight retarget -> settle all leave bar hidden, wheel wakes it.
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let sl = view::Scroll::list()
+  let tl = bbh_list(sl, place, true)
+  tl.frame(ms=16.0)
+  let tree_l = match view_tree() {
+    Some(tr) => tr
+    None => { bbh_check(false, "list tree"); return }
+  }
+  tl.move_to(150.0, 150.0)
+  tl.frame(ms=16.0)
+  bbh_check(bbh_level() == 0.0, "spring_to list: hidden at first")
+  sl.spring_to(900.0)
+  let most_start = bbh_frames_most(tl, 96.0)
+  bbh_check(most_start == 0.0, "spring_to list start must not wake bar_by_hand (\{most_start})")
+  bbh_check(sl.drawn(tree_l) > 20.0 && sl.drawn(tree_l) < 880.0, "spring_to list mid-flight (\{sl.drawn(tree_l)})")
+  // Mid-flight retarget exercises Scroll::stopped(t) with by_user=false.
+  sl.spring_to(200.0)
+  let most_retarget = bbh_frames_most(tl, 900.0)
+  bbh_check(most_retarget == 0.0, "spring_to list retarget & settle must not wake bar_by_hand (\{most_retarget})")
+  bbh_check((sl.at(tree_l) - 200.0).abs() < 0.5, "spring_to list landed at 200 (\{sl.at(tree_l)})")
+  // User wheel scroll must still wake the bar and fade out as usual.
+  tl.wheel(150.0, 150.0, 60.0)
+  bbh_shows_then_fades(tl, "spring_to list followed by user wheel")
+  tl.dispose()
+
+  // 2. Scroll::new with bar_by_hand=true vs default (bar_by_hand=false).
+  for by_hand in [true, false] {
+    let sc = view::Scroll::new()
+    let tc = bbh_column(sc, by_hand, [])
+    tc.frame(ms=16.0)
+    let tree_c = match view_tree() {
+      Some(tr) => tr
+      None => { bbh_check(false, "col tree"); return }
+    }
+    tc.move_to(150.0, 150.0)
+    tc.frame(ms=16.0)
+    bbh_check(bbh_level() == 0.0, "spring_to col: hidden at first (by_hand=\{by_hand})")
+    sc.spring_to(500.0)
+    let most1 = bbh_frames_most(tc, 80.0)
+    sc.spring_to(120.0)
+    let most2 = bbh_frames_most(tc, 900.0)
+    let most = if most1 > most2 { most1 } else { most2 }
+    bbh_check((sc.at(tree_c) - 120.0).abs() < 0.5, "spring_to col landed at 120 (\{sc.at(tree_c)})")
+    if by_hand {
+      bbh_check(most == 0.0, "spring_to col bar_by_hand=true never shows bar (\{most})")
+      tc.wheel(150.0, 150.0, 60.0)
+      bbh_shows_then_fades(tc, "spring_to col followed by user wheel")
+    } else {
+      bbh_check(most > 0.9, "spring_to col bar_by_hand=false still wakes bar (\{most})")
+    }
+    tc.dispose()
+  }
+}

@@ -1,0 +1,295 @@
+// Unit tests for `Scroll::spring_to(to : Double)`:
+// - Glides smoothly on the critically damped spring to `to` (both `Scroll::list` and `Scroll::new`), landing cleanly at rest.
+// - Clamps out-of-range targets to `[top_now(), most()]`, ignores `NaN`, and snaps immediately under Reduce Motion or `< 0.5pt`.
+// - Mid-flight finger catch (`in_hand`) stops the spring cleanly where drawn; calling `spring_to` while held does not fight the finger.
+// - Retargeting mid-spring starts cleanly from current drawn position; `Scroll::beside` routes through an active shown peer.
+
+import "signals"
+
+///|
+fn sst_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("scroll_spring_to_test: " + msg, loc="scroll_spring_to_test.pion")
+  }
+}
+
+///|
+fn sst_make_tree(sc : Scroll, reduced : signals::Signal[Bool], content_h : Double) -> (Tree, NodeId, Double) {
+  let t0 = 100.0
+  let host_id : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(400.0) |> ignore
+    root.box(fn(box : View) {
+      host_id.v = Some(box.id())
+      box
+      .width(320.0)
+      .height(400.0)
+      .scrolls(sc, fn(held : View) {
+        held.box(fn(inner : View) { inner.width(320.0).height(content_h) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.by_host.motion_reduced = fn() { reduced.get() }
+  tree.at(t0)
+  let _ = tree.frame(320.0, 400.0, now=t0)
+  let id = match host_id.v {
+    Some(x) => x
+    Option::None => abort("missing scroll host")
+  }
+  (tree, id, t0)
+}
+
+///|
+fn sst_step(tree : Tree, t : Double) -> Unit {
+  tree.at(t)
+  let _ = tree.frame(320.0, 400.0, now=t)
+}
+
+///|
+test "scroll spring_to: Scroll::list glides smoothly to target and lands cleanly" {
+  let reduced = signals::signal(false)
+  let sc = Scroll::list()
+  let (tree, _id, t0) = sst_make_tree(sc, reduced, 2000.0)
+  sc.put(800.0)
+  sst_step(tree, t0)
+  sst_check((sc.drawn_now() - 800.0).abs() < 0.5, "starts at 800")
+
+  sc.spring_to(0.0)
+  let end = match sc.glides_till() {
+    Some(e) => e
+    Option::None => {
+      sst_check(false, "spring_to must arm a glide end")
+      t0
+    }
+  }
+  sst_check(end > t0 + 150.0 && end <= t0 + 505.0, "spring duration in [200, 500]ms, got \{end - t0}")
+
+  // Step frame-by-frame (16ms): must approach 0 monotonically with zero overshoot.
+  let mut prev = 800.0
+  let mut now = t0 + 16.0
+  let mut stepped = 0
+  while now < end {
+    sst_step(tree, now)
+    let cur = sc.drawn_now()
+    sst_check(cur <= prev + 1.0e-6 && cur >= -1.0e-6, "monotonic toward 0 without overshoot: prev=\{prev} cur=\{cur}")
+    prev = cur
+    now = now + 16.0
+    stepped += 1
+  }
+  sst_check(stepped >= 8 && prev < 200.0, "must make real frame-by-frame progress, stepped=\{stepped} prev=\{prev}")
+
+  // Advance past end: lands cleanly at 0.0 and clears glide.
+  sst_step(tree, end + 1.0)
+  sst_check(sc.glides_till() is Option::None, "glide must finish after end moment")
+  sst_check(sc.drawn_now() == 0.0 && sc.at(tree) == 0.0, "must land exactly at 0.0, got \{sc.drawn_now()}")
+}
+
+///|
+test "scroll spring_to: Scroll::new clamps bounds, ignores NaN, and snaps under motion_reduced" {
+  let reduced = signals::signal(false)
+  let sc = Scroll::new()
+  let (tree, _id, t0) = sst_make_tree(sc, reduced, 1000.0)
+  // most() == 1000 - 400 == 600
+  sc.spring_to(0.0 / 0.0)
+  sst_check(sc.glides_till() is Option::None && sc.at(tree) == 0.0, "NaN must be ignored")
+
+  // Clamp above most() -> 600.0
+  sc.spring_to(5000.0)
+  let end = match sc.glides_till() {
+    Some(e) => e
+    Option::None => {
+      sst_check(false, "clamped spring_to must glide to most()")
+      t0
+    }
+  }
+  sst_step(tree, end + 1.0)
+  sst_check((sc.at(tree) - 600.0).abs() < 0.01, "clamped target must land at most=600, got \{sc.at(tree)}")
+
+  // Already within < 0.5pt of target -> snap cleanly without starting a glide.
+  sc.put(599.8)
+  sst_step(tree, end + 2.0)
+  sc.spring_to(600.0)
+  sst_check(sc.glides_till() is Option::None && (sc.at(tree) - 600.0).abs() < 0.01, "sub-0.5pt must snap without gliding")
+
+  // Clamp below 0.0 under Reduce Motion -> instant snap with no glide frames.
+  reduced.set(true)
+  sc.spring_to(-120.0)
+  sst_check(sc.glides_till() is Option::None, "motion_reduced must not animate")
+  sst_check(sc.at(tree) == 0.0 && sc.drawn_now() == 0.0, "motion_reduced must snap immediately to 0, got \{sc.at(tree)}")
+
+  // +Infinity / -Infinity clamp cleanly to most() / top_now() without NaN.
+  reduced.set(false)
+  let pos_inf = Double::from_bits(0x7ff0000000000000L)
+  let neg_inf = Double::from_bits(0xfff0000000000000L)
+  sc.spring_to(pos_inf)
+  let end_pos = match sc.glides_till() {
+    Some(e) => e
+    Option::None => {
+      sst_check(false, "+Infinity must clamp to most() and glide")
+      end + 2.0
+    }
+  }
+  sst_step(tree, end_pos + 1.0)
+  sst_check((sc.at(tree) - 600.0).abs() < 0.01, "+Infinity must land at most=600, got \{sc.at(tree)}")
+
+  sc.spring_to(neg_inf)
+  let end_neg = match sc.glides_till() {
+    Some(e) => e
+    Option::None => {
+      sst_check(false, "-Infinity must clamp to top_now() and glide")
+      end_pos + 2.0
+    }
+  }
+  sst_step(tree, end_neg + 1.0)
+  sst_check(sc.at(tree) == 0.0 && sc.glides_till() is Option::None, "-Infinity must land at 0, got \{sc.at(tree)}")
+}
+
+///|
+test "scroll spring_to: mid-flight retarget and finger interruption" {
+  let reduced = signals::signal(false)
+  let sc = Scroll::list()
+  let (tree, id, t0) = sst_make_tree(sc, reduced, 2000.0)
+  sc.put(900.0)
+  sst_step(tree, t0)
+
+  // Start spring toward 0, then retarget mid-flight toward 1200.
+  sc.spring_to(0.0)
+  let mid = t0 + 80.0
+  sst_step(tree, mid)
+  let x_before = sc.drawn_now()
+  sst_check(x_before < 850.0, "must have started moving toward 0, got \{x_before}")
+
+  sc.spring_to(1200.0)
+  let end2 = match sc.glides_till() {
+    Some(e) => e
+    Option::None => {
+      sst_check(false, "retargeted spring_to must arm a new glide")
+      mid
+    }
+  }
+  sst_check((sc.drawn_now() - x_before).abs() < 0.5, "retarget must start from current drawn position")
+
+  // Interrupt mid-flight with a finger press (`Down`).
+  let catch_t = mid + 60.0
+  sst_step(tree, catch_t)
+  let x_caught = sc.drawn_now()
+  sst_check(x_caught > x_before + 10.0, "retargeted spring must advance toward 1200, got \{x_caught}")
+  tree.drag_at(id, Down, 150.0, 200.0, catch_t, finger=0)
+  sst_check(sc.in_hand(), "finger down must mark scroll in_hand")
+  sst_check(sc.glides_till() is Option::None, "finger down must stop active spring_to")
+  sst_check((sc.drawn_now() - x_caught).abs() < 0.5, "finger catch must freeze where drawn")
+
+  // Calling spring_to while held must not fight the finger.
+  sc.spring_to(0.0)
+  sst_check(sc.glides_till() is Option::None, "spring_to while in_hand must not start a fling")
+  tree.drag_at(id, Up, 150.0, 200.0, catch_t + 16.0, finger=0)
+  sst_check(end2 > catch_t, "sanity check on end2")
+}
+
+///|
+test "scroll spring_to: routes through shown peer on Scroll::beside" {
+  let reduced = signals::signal(false)
+  let base = Scroll::list()
+  let peer = base.beside()
+  let tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(400.0) |> ignore
+    root.box(fn(box : View) {
+      box
+      .width(320.0)
+      .height(400.0)
+      .scrolls(peer, fn(held : View) {
+        held.box(fn(inner : View) { inner.width(320.0).height(1600.0) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  tree.by_host.motion_reduced = fn() { reduced.get() }
+  let t0 = 100.0
+  sst_step(tree, t0)
+  peer.put(600.0)
+  sst_step(tree, t0)
+
+  // Call spring_to on unmounted `base`: must route to mounted `peer`.
+  base.spring_to(0.0)
+  let end = match peer.glides_till() {
+    Some(e) => e
+    Option::None => {
+      sst_check(false, "base.spring_to must glide mounted peer")
+      t0
+    }
+  }
+  sst_step(tree, end + 1.0)
+  sst_check(peer.drawn_now() == 0.0 && peer.glides_till() is Option::None, "peer must land cleanly at 0.0")
+}
+
+///|
+test "scroll spring_to: wheel interruption, negative scroll_hold bound, and hidden-host fallback" {
+  // 1. Wheel mid-flight cancels spring_to and moves from current drawn offset.
+  let reduced = signals::signal(false)
+  let sc = Scroll::list()
+  let (tree, _id, t0) = sst_make_tree(sc, reduced, 2000.0)
+  sc.put(900.0)
+  sst_step(tree, t0)
+  sc.spring_to(0.0)
+  let mid = t0 + 80.0
+  sst_step(tree, mid)
+  let before_wheel = sc.drawn_now()
+  sst_check(before_wheel < 850.0, "spring_to must be gliding before wheel (\{before_wheel})")
+  tree.wheel_at(150.0, 200.0, 0.0, 40.0, 0, mid) |> ignore
+  sst_step(tree, mid + 16.0)
+  sst_check(sc.drawn_now() > before_wheel + 10.0, "wheel must interrupt spring_to and move downward (\{before_wheel} -> \{sc.drawn_now()})")
+
+  // 2. Negative top_now() via Scroll::holds_top: spring_to(-60) glides and motion_reduced snaps to -60 (not 0).
+  let hold_h = signals::signal(60.0)
+  sc.holds_top(fn() { hold_h.get() })
+  let t1 = mid + 100.0
+  sst_step(tree, t1)
+  sc.put(300.0)
+  sst_step(tree, t1 + 16.0)
+  sc.spring_to(-60.0)
+  let end_hold = match sc.glides_till() {
+    Some(e) => e
+    Option::None => {
+      sst_check(false, "spring_to(-60) with holds_top(60) must glide")
+      t1 + 16.0
+    }
+  }
+  sst_step(tree, end_hold + 1.0)
+  sst_check((sc.at(tree) - -60.0).abs() < 0.5, "holds_top glide must land at -60, got \{sc.at(tree)}")
+
+  sc.put(200.0)
+  sst_step(tree, end_hold + 16.0)
+  reduced.set(true)
+  sc.spring_to(-60.0)
+  sst_check(sc.glides_till() is Option::None, "motion_reduced negative hold must not glide")
+  sst_check((sc.at(tree) - -60.0).abs() < 0.5, "motion_reduced negative hold must snap to -60, got \{sc.at(tree)}")
+
+  // 3. Hidden alive host with no shown peers falls back to self.host cleanly.
+  let hidden_sc = Scroll::new()
+  let show_box = signals::signal(true)
+  let h_tree = Tree::new(fn(root : View) {
+    root.width(320.0).height(400.0) |> ignore
+    root.box(fn(box : View) {
+      box
+      .width(320.0)
+      .height(400.0)
+      .laid_nowhere(Live::By(fn() { !show_box.get() }))
+      .scrolls(hidden_sc, fn(held : View) {
+        held.box(fn(inner : View) { inner.width(320.0).height(1200.0) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  h_tree.by_host.motion_reduced = fn() { true }
+  sst_step(h_tree, 100.0)
+  hidden_sc.put(500.0)
+  sst_step(h_tree, 116.0)
+  show_box.set(false)
+  sst_step(h_tree, 132.0)
+  hidden_sc.spring_to(100.0)
+  sst_check((hidden_sc.at(h_tree) - 100.0).abs() < 0.5, "hidden alive host must still accept spring_to, got \{hidden_sc.at(h_tree)}")
+}
