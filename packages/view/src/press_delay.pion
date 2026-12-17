@@ -4,12 +4,19 @@ import "signals"
 // Delayed visual press indication inside scrollable containers (iOS `delaysContentTouches` / Android Compose
 // scrollable press delay): `View::pressed()` stays immediate for input logic (repeat, tooltip dismiss, drag reset),
 // while `View::press_shown()` delays lighting until a fresh press inside a `View::scrolls` container (`Tree::in_scroller`)
-// has stayed for `delay_ms` (e.g. `tap_indication_ms`). If the finger lifts quickly, the scroller claims the touch, or
-// the node is disposed before then, the timer is cancelled and no press highlight flashes. Handed-off holds (`through` /
+// has stayed for `delay_ms` (e.g. `tap_indication_ms`). If the scroller claims the touch, the press is cancelled, or
+// the node is disposed before then, the timer is cancelled and no press highlight flashes. If the finger lifts cleanly
+// on the target as a confirmed quick tap (`Tree::run_press_at` with `place`), `View::press_shown()` briefly pulses for
+// `press_tap_pulse_ms` so taps still show feedback while scrolls stay flash-free. Handed-off holds (`through` /
 // `hold_in`) pass `immediate=true` and light at once.
 //
 // State lives in a per-`Tree` side table (mirroring `RestBook`) so `Tree`'s C struct layout in `decls.h` stays
 // unchanged across `MBC_STORE` cached build units.
+
+///|
+/// How long (ms) a confirmed quick tap (released before `delay_ms` elapsed inside a scrollable container) briefly
+/// pulses `View::press_shown()` so taps still deliver visible press feedback while scrolls remain flash-free.
+let press_tap_pulse_ms : Double = 64.0
 
 ///|
 struct PressDelayState {
@@ -17,6 +24,9 @@ struct PressDelayState {
   mut cancel : () -> Unit
   mut pending : Option[NodeId]
   mut pending_at : Double
+  mut pulsing : Option[NodeId]
+  mut deferred_id : Option[NodeId]
+  mut deferred_at : Double
   mut armed : Bool
   mut shown : Option[NodeId]
   cells : collections::OrderedMap[Int, (Int, signals::Signal[Bool])]
@@ -57,6 +67,9 @@ fn Tree::press_delay_state(self : Tree) -> PressDelayState {
         cancel: fn() { },
         pending: Option::None,
         pending_at: -1.0,
+        pulsing: Option::None,
+        deferred_id: Option::None,
+        deferred_at: -1.0,
         armed: false,
         shown: Option::None,
         cells: collections::ordered_map_new(),
@@ -101,6 +114,9 @@ fn Tree::press_delay_clear(self : Tree) -> Unit {
       st.cancel = fn() { }
       st.pending = Option::None
       st.pending_at = -1.0
+      st.pulsing = Option::None
+      st.deferred_id = Option::None
+      st.deferred_at = -1.0
       st.armed = false
       st.shown = Option::None
       st.cells.clear()
@@ -117,11 +133,12 @@ fn Tree::press_delay_clear(self : Tree) -> Unit {
 /// Cancel any pending delayed press highlight for this tree.
 fn Tree::cancel_press_delay(self : Tree) -> Unit {
   guard self.press_delay_opt() is Some(st) else { return }
-  if st.pending is Some(_) {
+  if st.pending is Some(_) || st.pulsing is Some(_) {
     let c = st.cancel
     st.cancel = fn() { }
     st.pending = Option::None
     st.pending_at = -1.0
+    st.pulsing = Option::None
     st.armed = false
     c()
   }
@@ -185,6 +202,8 @@ fn Tree::press_shown_to(self : Tree, st : PressDelayState, id : Option[NodeId]) 
 fn Tree::press_shown_update(self : Tree, h : Option[NodeId], immediate : Bool) -> Unit {
   guard self.press_delay_opt() is Some(st) else { return }
   self.cancel_press_delay()
+  st.deferred_id = Option::None
+  st.deferred_at = -1.0
   match h {
     Some(id) => {
       let delay = if immediate { 0.0 } else { self.press_delay_for(id) }
@@ -206,9 +225,116 @@ fn Tree::press_shown_update(self : Tree, h : Option[NodeId], immediate : Bool) -
 }
 
 ///|
+/// Return the release timestamp when `id` is a watched pending press released strictly before `delay_ms` elapsed, so
+/// `Tree::press_held` can record a quick-tap pulse candidate before `held_to(None)` clears `pending`.
+fn Tree::press_shown_can_defer(self : Tree, id : NodeId) -> Option[Double] {
+  guard self.press_delay_opt() is Some(st) else { return Option::None }
+  let now = self.cause_now()
+  match st.pending {
+    Some(pid) if pid == id && st.shown is Option::None && self.press_shown_watched(pid) && now < st.pending_at => Some(now)
+    _ => Option::None
+  }
+}
+
+///|
+fn Tree::press_shown_set_deferred(self : Tree, id : NodeId, at : Double) -> Unit {
+  guard self.press_delay_opt() is Some(st) else { return }
+  st.deferred_id = Some(id)
+  st.deferred_at = at
+}
+
+///|
+/// Discard any pending quick-tap pulse candidate when a hold ends by cancellation, scroller claim, or off-target lift.
+pub fn Tree::press_shown_clear_deferred(self : Tree) -> Unit {
+  guard self.press_delay_opt() is Some(st) else { return }
+  st.deferred_id = Option::None
+  st.deferred_at = -1.0
+}
+
+///|
+/// Consume a deferred quick-tap pulse candidate for `id` at timestamp `at` before running `on_press`, preventing
+/// re-entrant reads or presses inside the callback from fabricating or duplicating a pulse.
+fn Tree::press_shown_take_pulse(self : Tree, id : NodeId, at : Double) -> Bool {
+  guard self.press_delay_opt() is Some(st) else { return false }
+  let ok = match st.deferred_id {
+    Some(did) => did == id && (st.deferred_at - at).abs() <= 0.001
+    Option::None => false
+  }
+  st.deferred_id = Option::None
+  st.deferred_at = -1.0
+  ok
+}
+
+///|
+/// Briefly pulse `View::press_shown()` after a confirmed quick tap's `on_press` returns, if the node is still alive,
+/// not leaving, watched, and no new hold took over during the callback.
+fn Tree::press_shown_start_pulse(self : Tree, id : NodeId, at : Double) -> Unit {
+  guard self.press_delay_opt() is Some(st) else { return }
+  guard self.held is Option::None && self.alive_id(id) && !self.leaving_at(id.at) && self.press_shown_watched(id) else { return }
+  guard self.view_of(id) is Some(v) else { return }
+  self.cancel_press_delay()
+  st.pulsing = Some(id)
+  st.armed = true
+  self.press_shown_to(st, Some(id))
+  let due = at + press_tap_pulse_ms
+  st.cancel = v.at_moment(due, fn() {
+    if st.pulsing == Some(id) {
+      st.pulsing = Option::None
+      st.armed = false
+      st.cancel = fn() { }
+      self.press_shown_to(st, Option::None)
+    }
+  })
+}
+
+///|
+fn Tree::node_under_slot(self : Tree, id : NodeId, at : Int) -> Bool {
+  guard self.alive_id(id) else { return false }
+  let mut i = id.at
+  while i >= 0 && i < self.nodes.length() {
+    if i == at {
+      return true
+    }
+    i = self.nodes[i].parent()
+  }
+  false
+}
+
+///|
+/// Clear any deferred quick-tap candidate or active pulse under subtree `at` when that subtree stops taking input
+/// (e.g. enters a `show(leave=...)` exit transition after `self.held` was already released).
+fn Tree::press_shown_lost_in(self : Tree, at : Int) -> Unit {
+  guard self.press_delay_opt() is Some(st) else { return }
+  match st.deferred_id {
+    Some(did) if self.node_under_slot(did, at) => {
+      st.deferred_id = Option::None
+      st.deferred_at = -1.0
+    }
+    _ => ()
+  }
+  match st.pulsing {
+    Some(pid) if self.node_under_slot(pid, at) => {
+      self.cancel_press_delay()
+      self.press_shown_to(st, Option::None)
+    }
+    _ => ()
+  }
+}
+
+///|
 /// Remove a disposed node's `press_shown` cell so pooled slots never retain stale signals.
 fn Tree::press_shown_drop(self : Tree, at : Int, gen : Int) -> Unit {
   guard self.press_delay_opt() is Some(st) else { return }
+  if node_id_is(st.deferred_id, at, gen) {
+    st.deferred_id = Option::None
+    st.deferred_at = -1.0
+  }
+  if node_id_is(st.pulsing, at, gen) {
+    self.cancel_press_delay()
+    st.shown = Option::None
+  } else if node_id_is(st.shown, at, gen) {
+    st.shown = Option::None
+  }
   match collections::ordered_map_get_mapkey(st.cells, at) {
     Some((g, _)) if g == gen => st.cells.remove(at)
     _ => ()

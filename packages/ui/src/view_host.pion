@@ -10556,7 +10556,8 @@ fn view_claimed(tree : view::Tree, x : Double, y : Double, at : Double) -> Bool 
   view_scroll_lets_go(tree, id)
   match view_held.v {
     Some(ViewHeld::Node(n)) => {
-      tree.press_held(n)
+      let _ = tree.press_held(n)
+      tree.press_shown_clear_deferred()
       // (a field's press taken over: nothing of it kept)
       tree_field_let_go(tree_field_pressing(n), x, y, false)
       doc_surface_hook_let_go(n)
@@ -11445,6 +11446,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
           tree_field_tapped(fid)
         }
       }
+      tree.press_shown_clear_deferred()
       tree_field_let_go(fid, x, y, true)
       doc_surface_hook_let_go(id, up=true)
       true
@@ -11571,7 +11573,8 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
     (3, Some(ViewHeld::Node(id))) => {
       // (called off: the press's hold let go, nothing pressed)
       view_held.v = None
-      tree.press_held(id)
+      let _ = tree.press_held(id)
+      tree.press_shown_clear_deferred()
       tree_field_let_go(tree_field_pressing(id), x, y, false)
       doc_surface_hook_let_go(id)
       true

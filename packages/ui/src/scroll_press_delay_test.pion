@@ -141,7 +141,7 @@ test "tree scroll press delay: Finger delays press_shown() in scroll while press
   )
   t4.dispose()
 
-  // 5. Finger inside scroller, quick tap (< tap_indication_ms): never flashes, still clicks on release
+  // 5. Finger inside scroller, quick tap (< tap_indication_ms): dark while held, pulses press_shown briefly on release, then clears
   let t5 = make(Pointing::Finger)
   t5.touch(0, 100.0, 70.0)
   t5.draw()
@@ -149,7 +149,10 @@ test "tree scroll press delay: Finger delays press_shown() in scroll while press
   let quick_before = shown_in_scroll.v
   t5.touch(2, 100.0, 70.0)
   t5.draw()
-  debug_assert(!quick_before && !shown_in_scroll.v && clicks.v == 1, "quick tap never flashes press_shown and fires 1 click")
+  let quick_pulse = shown_in_scroll.v
+  t5.run_for(64.0)
+  let quick_after = shown_in_scroll.v
+  debug_assert(!quick_before && quick_pulse && !quick_after && clicks.v == 1, "quick tap stays dark while held, pulses on release, then clears and fires 1 click")
   t5.dispose()
 
   // 6. Mouse inside scroller: press_shown() lights immediately at t=0
