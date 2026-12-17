@@ -351,6 +351,14 @@ int mb_render_snapshot(const char *path) {
   GLint was = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
   draw_kept_read();
+  // Native views are absent from read_fb. Composite its premultiplied pixels over black by setting only alpha.
+  GLboolean had_scissor = glIsEnabled(GL_SCISSOR_TEST);
+  glDisable(GL_SCISSOR_TEST);
+  glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+  glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  if (had_scissor) glEnable(GL_SCISSOR_TEST);
   int ok = gl_png(path, read_fb);
   glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)was);
   return ok;

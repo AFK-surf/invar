@@ -1,0 +1,53 @@
+import "host"
+import "hostapi"
+
+test "native_hole_opaque_snapshot" {
+  let prev = hostapi::host()
+  hostapi::set_host(host::native_host())
+  film_check(init_offscreen(32.0, 32.0, 2.0), "init native hole snapshot")
+  let inst = FixedArray::make(2 * 64, 0.0f)
+  // Cut a native view out of a red ground, then paint half-white over its centre.
+  let hole = film_test_push_inst(inst, 0, 4.0, 4.0, 24.0, 24.0, 0.0, 9.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 8388615.0, 0.0, 0.0, 0.0)
+  let count = film_test_push_inst(inst, hole, 12.0, 12.0, 8.0, 8.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  mark_dirty_full()
+  hostapi::present(inst, count, 1.0, 0.0, 0.0)
+  for transparent in [false, true] {
+    for direct in [false, true] {
+      let path = film_test_tmp("hole_\{transparent}_\{direct}.png")
+      let ok = if direct {
+        save_snapshot_inst(inst, count, 1.0, 0.0, 0.0, path, transparent=transparent)
+      } else {
+        save_snapshot(path, transparent=transparent)
+      }
+      film_check(ok, "write \{path}")
+      let px = decode_png_rgba(path, 64, 64)
+      let bare = (16 * 64 + 16) * 4
+      let mid = (32 * 64 + 32) * 4
+      let a = px[bare + 3].to_int()
+      film_check(px[bare].to_int() == 0 && px[bare + 1].to_int() == 0 && px[bare + 2].to_int() == 0, "black hole RGB in \{path}")
+      if transparent {
+        let overlay = px[mid + 3].to_int()
+        film_check(a == 0 && overlay >= 127 && overlay <= 128, "hole alpha \{a}, overlay alpha \{overlay} in \{path}")
+      } else {
+        film_check(a == 255, "expected opaque hole, got alpha \{a} in \{path}")
+        film_check(px[0].to_int() == 255 && px[1].to_int() == 0 && px[2].to_int() == 0, "red ground in \{path}")
+        for c in [0, 1, 2] {
+          let v = px[mid + c].to_int()
+          film_check(v >= 127 && v <= 128, "expected grey over black, got \{v} in channel \{c} in \{path}")
+        }
+        let mut i = 3
+        while i < px.length() {
+          film_check(px[i].to_int() == 255, "opaque snapshot alpha")
+          i += 4
+        }
+      }
+      if direct && hostapi::platform() == 0 {
+        let reference = film_test_tmp("hole_reference_\{transparent}.png")
+        film_check(snapshot_reference_for_test(reference, transparent=transparent) == 1, "write reference")
+        let (diff, _) = png_diff(path, reference)
+        film_check(diff == 0, "ImageIO reference differs at \{diff} pixels")
+      }
+    }
+  }
+  hostapi::set_host(prev)
+}
