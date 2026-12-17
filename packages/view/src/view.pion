@@ -682,6 +682,8 @@ pub struct Tree {
   shakes_said : collections::OrderedMap[Int, (Double) -> Bool]
   way_reversed_said : collections::OrderedMap[Int, Double]
   downs : Array[Int]
+  mut drag_press_run : Option[(Int, Double, Double, Double)]
+  mut drag_clicks : Int
   mut changed : Array[NodeId]
   mut composed : Array[NodeId]
   mut scrolled_now : Bool
@@ -1414,6 +1416,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     shakes_said: collections::ordered_map_new(),
     way_reversed_said: collections::ordered_map_new(),
     downs: [],
+    drag_press_run: Some((0, -1.0e9, 0.0, 0.0)),
+    drag_clicks: 0,
     changed: [],
     composed: [],
     scrolled_now: false,
@@ -11883,6 +11887,9 @@ pub fn DragIs::to_string(self : DragIs) -> String {
 #derive(Eq)
 pub struct Drag {
   pub kind : DragIs
+  /// Consecutive primary presses (1, 2, 3, ...), fixed from Down through Moved and Up.
+  /// Zero for Off and for other fingers.
+  pub clicks : Int
   pub x : Double
   pub y : Double
   pub at : Double
@@ -12178,6 +12185,7 @@ pub fn Tree::hold_lost_in(self : Tree, at : Int) -> Unit {
           guard bound_still(n, h, said) else { break }
           f(Drag::{
             kind: DragIs::Off,
+            clicks: 0,
             x: 0.0,
             y: 0.0,
             at: t,
@@ -12274,6 +12282,31 @@ fn Tree::release_finger(self : Tree, finger : Int) -> Unit {
 }
 
 ///|
+/// Hosts counting across both tree and hosted content supply each primary press before routing it.
+/// A delayed claim or a handoff still belongs to that same press.
+pub fn Tree::host_press_clicks(self : Tree, clicks : Int) -> Unit {
+  self.drag_press_run = None
+  self.drag_clicks = clicks
+}
+
+///|
+fn Tree::drag_count(self : Tree, finger : Int) -> Int {
+  if finger == 0 { self.drag_clicks } else { 0 }
+}
+
+///|
+fn Tree::drag_pressed(self : Tree, t : Double, x : Double, y : Double) -> Unit {
+  guard self.drag_press_run is Some((n, at, ax, ay)) else { return }
+  let (ms, slop) = (self.by_host.twice_feel)()
+  self.drag_clicks = if t <= at + ms && (x - ax).abs() <= slop && (y - ay).abs() <= slop {
+    n + 1
+  } else {
+    1
+  }
+  self.drag_press_run = Some((self.drag_clicks, t, x, y))
+}
+
+///|
 /// Node `id` held: `kind` at (x, y) in the window, at `at` (in an event already: that one's moment), as one event of that
 /// moment (Tree::event: what had ended by then settled first, where things are brought to then), handed to its on_drag
 /// where it is in its own terms then. A down takes the hold; anything else goes only to the node holding it. Where that
@@ -12327,8 +12360,12 @@ pub fn Tree::drag_at(self : Tree, id : NodeId, kind : DragIs, x : Double, y : Do
         // `track` its events before this one's, a hold taken over as it moved; a new hold, none of another's)
         let track_now = fn(down : Bool) { self.tracked(finger, down, track, t, x, y) }
         let told = fn(kind : DragIs, finger : Int, speed : DragSpeed) {
+          if kind == DragIs::Down && finger == 0 {
+            self.drag_pressed(t, x, y)
+          }
           f(Drag::{
             kind: kind,
+            clicks: if kind == DragIs::Off { 0 } else { self.drag_count(finger) },
             x: (x - nx) / ns,
             y: (y - ny) / ns,
             at: t,
@@ -12608,7 +12645,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
             if first.v && !held.v {
               passed.v = true
               match drag {
-                Some(f) => word(f, Drag::{ ..d, kind: DragIs::Off }, o)
+                Some(f) => word(f, Drag::{ ..d, kind: DragIs::Off, clicks: 0 }, o)
                 Option::None => ()
               }
               self.tree.hand_through(id, d.wx, d.wy, moved=true)
@@ -12651,7 +12688,7 @@ pub fn View::gesture(self : View, slop : Double, press? : (Drag) -> Unit, tap? :
           // off, no drag of it, no tap)
           Some(o) if was_first && !was_held && d.kind == DragIs::Up && ((d.wx - o.wx).abs() > slop || (d.wy - o.wy).abs() > slop) =>
           match drag {
-            Some(f) => word(f, Drag::{ ..d, kind: DragIs::Off }, o)
+            Some(f) => word(f, Drag::{ ..d, kind: DragIs::Off, clicks: 0 }, o)
             Option::None => ()
           }
           // (let go, or called off, after a drag or a hold: its end, where it went down said with it)

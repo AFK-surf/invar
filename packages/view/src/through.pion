@@ -220,6 +220,7 @@ fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double
       }
       signals::untracked(fn() {
         f(Drag::{
+          clicks: self.drag_count(th.finger),
           kind: DragIs::Down,
           x: (dx - nx) / ns,
           y: (dy - ny) / ns,
@@ -244,6 +245,7 @@ fn Tree::hand_on(self : Tree, th : Through, why : Handed, x : Double, y : Double
         }
         signals::untracked(fn() {
           f(Drag::{
+            clicks: self.drag_count(th.finger),
             kind: DragIs::Moved,
             x: (x - nx) / ns,
             y: (y - ny) / ns,

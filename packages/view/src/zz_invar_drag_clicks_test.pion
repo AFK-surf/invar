@@ -1,0 +1,35 @@
+test "drag clicks follow the primary press through movement, release and cancellation" {
+  let seen : Array[Drag] = []
+  let tree = Tree::new(fn(root) {
+    let _ = root.box(fn(b) {
+      let _ = b.width(160.0).height(80.0).on_drag(fn(d) { seen.push(d) }, fingers=2)
+    })
+  }, time=fn() { 0.0 })
+  tree.twice_within(fn() { (100.0, 3.0) })
+  tree.frame(160.0, 80.0)
+  guard tree.target_at(20.0, 20.0) is Target::Dragged(id) else { panic("missing drag target") }
+  let send = fn(kind : DragIs, x : Double, at : Double, finger : Int, expected : Int) {
+    seen.clear()
+    let _ = tree.drag_at(id, kind, x, 20.0, at, finger=finger)
+    if seen.length() != 1 || seen[0].kind != kind || seen[0].finger != finger || seen[0].clicks != expected {
+      panic("wrong drag count at \{at.to_string()}, expected \{expected}")
+    }
+  }
+  let press = fn(x : Double, at : Double, expected : Int) {
+    send(.Down, x, at, 0, expected)
+    send(.Moved, x + 20.0, at + 10.0, 0, expected)
+    send(.Up, x + 20.0, at + 20.0, 0, expected)
+  }
+  press(20.0, 10.0, 1)
+  press(23.0, 110.0, 2)
+  press(26.0, 210.0, 3)
+  press(26.0, 311.0, 1)
+  press(30.0, 350.0, 1)
+  send(.Down, 30.0, 400.0, 0, 2)
+  send(.Down, 30.0, 410.0, 1, 0)
+  send(.Moved, 30.0, 420.0, 1, 0)
+  send(.Up, 30.0, 430.0, 1, 0)
+  send(.Moved, 30.0, 440.0, 0, 2)
+  send(.Off, 30.0, 450.0, 0, 0)
+  tree.dispose()
+}

@@ -2087,6 +2087,25 @@ fn flush_deferred_sel_moves_now() -> Unit {
 }
 
 ///|
+fn advance_press_clicks(c : Ctx, x : Double, y : Double, t : Double) -> Unit {
+  let (n, at, ax, ay) = c.press_run
+  c.clicks = if t <= at + double_click_ms &&
+  (x - ax).abs() <= double_click_slop &&
+  (y - ay).abs() <= double_click_slop {
+    n + 1
+  } else {
+    1
+  }
+  c.press_run = (c.clicks, t, x, y)
+}
+
+///|
+fn reset_press_clicks(c : Ctx) -> Unit {
+  c.clicks = 0
+  c.press_run = (0, -1.0e9, 0.0, 0.0)
+}
+
+///|
 /// A pointer's event the old frame takes (pointer_in_now's, or a hold the window's tree handed it: view_through_old),
 /// at `t` (the host's event's moment; a hold handed on, when the finger went down).
 fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int, t : Double, more? : Bool) -> Unit {
@@ -2152,19 +2171,11 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
     // Down callbacks read this count synchronously. A thumb or window drag breaks the content run.
     let non_content = c.bar_press_at(target) || desk_drags(target)
     if non_content {
-      c.clicks = 0
-      c.press_run = (0, -1.0e9, 0.0, 0.0)
-    } else {
-      // how many presses in a row this one is (NSEvent's clickCount: a double click's second 2, a triple's third 3):
-      // one soon after the last (double_click_ms) and near it (double_click_slop) counts on from it
-      let (n, at, ax, ay) = c.press_run
-      c.clicks = if t <= at + double_click_ms &&
-      (x - ax).abs() <= double_click_slop &&
-      (y - ay).abs() <= double_click_slop {
-        n + 1
-      } else {
-        1
-      }
+      reset_press_clicks(c)
+    } else if button == 0 && view_app.v is Option::None {
+      // With a tree, view_pointer_now already counted this down, including fallback,
+      // through gestures and long-press selection handed to the old view.
+      advance_press_clicks(c, x, y, t)
     }
     press_follow_down(target, x, y)
     // a scroll bar's thumb (a mouse's, scroll_bar.pion): held from here, the press nothing else's (no tap, no words
@@ -2194,7 +2205,6 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       h_window_drag()
       return
     }
-    c.press_run = (c.clicks, t, x, y)
     // words picked with the pointer (desktop.pion), not in a field, nor on what keeps them (Ctx::keeps_selection);
     // picking them lets go of what the focused field had picked, the focus staying its (focus.pion): one thing picked
     // in the window, as in a browser, and it is what ⌘C copies
