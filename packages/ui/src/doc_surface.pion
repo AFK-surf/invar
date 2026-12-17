@@ -1107,6 +1107,7 @@ pub fn doc_surface(
   surface.read_only = read_only
   in_tree_window(v.tree, fn() {
     tree_doc_surfaces.put(id, surface)
+    tree_doc_blocks_rev.v += 1
   })
   v
   .focusable(true, keys=0)
@@ -1160,7 +1161,10 @@ fn doc_surface_gone(id : view::NodeId, ds : DocSurface) -> Unit {
   let c = g()
   let was_focused = c.focus == said || ds.focused_sig.untracked()
   match tree_doc_surfaces.get(id) {
-    Some(cur) if physical_equal(cur, ds) => tree_doc_surfaces.remove(id)
+    Some(cur) if physical_equal(cur, ds) => {
+      tree_doc_surfaces.remove(id)
+      tree_doc_blocks_rev.v += 1
+    }
     _ => ()
   }
   if ds.surface_node == Some(id) {
@@ -4425,7 +4429,10 @@ fn doc_surfaces_forget() -> Unit {
       Option::None => ()
     }
   }
-  tree_doc_surfaces.clear()
+  if !tree_doc_surfaces.is_empty() {
+    tree_doc_surfaces.clear()
+    tree_doc_blocks_rev.v += 1
+  }
   for id in tree_doc_blocks.keys() {
     match tree_doc_blocks.get(id) {
       Some(blk) => doc_block_gone(id, blk)

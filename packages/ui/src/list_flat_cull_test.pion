@@ -71,61 +71,71 @@ test "flat cull: glass list only presents visible rows and regroups after remova
 }
 
 test "flat cull: stream and blur retry, perspective never opens a whole list" {
-  // Close a mounted stream, remove blur, end perspective, or unmount a stream.
-  for mode in [0, 1, 2, 3] {
-    let scroll = view::Scroll::list()
-    let active = signals::signal(true)
-    let t = Tester::new(fn(_) { () }, platform=1, w=380.0, h=723.0, scale=2.0, time=0.0)
-    t.set_groups(true)
-    let video = Stream::new(shown=fn(_) { () }, broken=fn() { () })
-    t.check_looks(false)
-    set_view_app(fn(root : view::View) {
-      root.fill().ground(0xFFFFFFFFL)
-      if mode == 2 {
-        perspective_3d(root, fn() { Perspective3D::of(rotate_y=if active.get() { 0.2 } else { 0.0 }) })
-      }
-      root.box(fn(page) {
-        page.fill().scrolls(scroll, fn(held) {
-          held.as_col()
-          if mode == 0 || mode == 3 {
-            held.show(fn() { active.get() }, fn(v) {
-              stream(v, video).size(32.0, 32.0)
-            }, at_once=true)
-          } else if mode == 1 {
-            held.box(fn(b) {
-              b.size(40.0, 40.0).ground(0x00FF00FFL).blur(fn() { if active.get() { 2.0 } else { 0.0 } })
-            })
-          }
-          for i in 0..<60 {
-            held.box(fn(row) { row.height(66.0).shrink(0.0).words("Row number \{i} of the page") })
-          }
+  // The reference pass expands headers. Also measure host shifts with
+  // the original group headers retained between frames.
+  for looks in [true, false] {
+    for mode in [0, 1, 2, 3, 4] {
+      let ids : Array[view::NodeId] = []
+      let scroll = view::Scroll::list()
+      let active = signals::signal(true)
+      let t = Tester::new(fn(_) { () }, platform=1, w=380.0, h=723.0, scale=2.0, time=0.0)
+      t.set_groups(true)
+      let page = NativeView::page("<p>content</p>")
+      let video = Stream::new(shown=fn(_) { () }, broken=fn() { () })
+      t.check_looks(looks)
+      set_view_app(fn(root : view::View) {
+        root.fill().ground(0xFFFFFFFFL)
+        if mode == 2 {
+          perspective_3d(root, fn() { Perspective3D::of(rotate_y=if active.get() { 0.2 } else { 0.0 }) })
+        }
+        root.box(fn(panel) {
+          panel.fill().scrolls(scroll, fn(held) {
+            ids.push(held.id())
+            held.as_col()
+            if mode == 0 || mode == 3 {
+              held.show(fn() { active.get() }, fn(v) {
+                stream(v, video).size(32.0, 32.0)
+              }, at_once=true)
+            } else if mode == 4 {
+              native(held, page).size(32.0, 32.0)
+            } else if mode == 1 {
+              held.box(fn(b) {
+                b.size(40.0, 40.0).ground(0x00FF00FFL).blur(fn() { if active.get() { 2.0 } else { 0.0 } })
+              })
+            }
+            for i in 0..<60 {
+              held.box(fn(row) { row.height(66.0).shrink(0.0).words("Row number \{i} of the page") })
+            }
+          })
         })
       })
-    })
-    if mode == 0 || mode == 3 {
-      video.jpeg("JPEG".to_bytes(), 100.0)
-      t.stream_shows(video.id(), 100.0, 32, 32)
+      if mode == 0 || mode == 3 {
+        video.jpeg("JPEG".to_bytes(), 100.0)
+        t.stream_shows(video.id(), 100.0, 32, 32)
+      }
+      t.draw()
+      let shifts = t.scroll_shift_count(fn() {
+        scroll.put(14.0)
+        t.frame_at(16.0)
+      })
+      let why = t.scroll_shift_blocks().join(", ")
+      debug_assert(why != "" && t.instances() < 400, "mode \{mode}: \{shifts} shifts, \{t.instances()} instances, " + why)
+      debug_assert(list_flat_notes.is_empty() == (mode == 2), "mode \{mode}: " + why)
+      if mode == 0 || mode == 3 { debug_assert(str_contains(why, "it holds a stream"), why) }
+      if mode == 1 { debug_assert(str_contains(why, "it holds an old view"), why) }
+      if mode == 2 { debug_assert(str_contains(why, "under a perspective"), why) }
+      if mode == 0 { video.close() } else if mode == 4 { page.close() } else { active.set(false) }
+      t.frame_at(32.0)
+      debug_assert(ride_kept.get(ids[0]) is Some(k) && k.group() >= 0, "mode \{mode} must regroup on recovery")
+      t.frame_at(48.0)
+      let back = t.scroll_shift_count(fn() {
+        scroll.put(72.0)
+        t.frame_at(64.0)
+      })
+      page.close()
+      debug_assert(looks || back == 1, "mode \{mode} recovery \{back} streams=\{tree_streams.keys().length()} notes=\{list_flat_notes.length()}: " + t.scroll_shift_blocks().join(", "))
+      t.dispose()
     }
-    t.draw()
-    let shifts = t.scroll_shift_count(fn() {
-      scroll.put(14.0)
-      t.frame_at(16.0)
-    })
-    let why = t.scroll_shift_blocks().join(", ")
-    debug_assert(why != "" && t.instances() < 400, "mode \{mode}: \{shifts} shifts, \{t.instances()} instances, " + why)
-    debug_assert(list_flat_notes.is_empty() == (mode == 2), "mode \{mode}: " + why)
-    if mode == 0 || mode == 3 { debug_assert(str_contains(why, "it holds a stream"), why) }
-    if mode == 1 { debug_assert(str_contains(why, "it holds an old view"), why) }
-    if mode == 2 { debug_assert(str_contains(why, "under a perspective"), why) }
-    if mode == 0 { video.close() } else { active.set(false) }
-    t.frame_at(32.0)
-    t.frame_at(48.0)
-    let back = t.scroll_shift_count(fn() {
-      scroll.put(72.0)
-      t.frame_at(64.0)
-    })
-    debug_assert(back == 1, "mode \{mode} recovery \{back} streams=\{tree_streams.keys().length()} notes=\{list_flat_notes.length()}: " + t.scroll_shift_blocks().join(", "))
-    t.dispose()
   }
 }
 
@@ -186,7 +196,7 @@ test "flat cull: lens and blur spans, rotation, tails, effects and owners surviv
 test "flat cull: same slot in two windows has independent notes" {
   let (t, other) = ws_two_windows()
   let put = fn(gen : Int) {
-    list_flat_notes.set(42, ListFlatNote::{ gen, rev: 2, places_rev: 3, solid: false, edge_solid: false, material: Liquid, sticky_spoil: false, why: "test" })
+    list_flat_notes.set(42, ListFlatNote::{ gen, rev: 2, places_rev: 3, solid: false, edge_solid: false, material: Liquid, sources_rev: 0, backdrop: true, why: "test" })
   }
   put(1)
   as_window(other, fn() {
@@ -276,5 +286,118 @@ test "flat cull: a sliding glass page samples ink in screen coordinates on its f
     }
   }
   debug_assert(sampled, "adaptive glyph present")
+  t.dispose()
+}
+
+test "flat cull: fractional scroll keeps rounded glyphs and shapes stable" {
+  for use_native in [true, false] {
+    let scroll = view::Scroll::list()
+    let t = Tester::new(fn(_) { () }, platform=1, w=380.0, h=723.0, scale=2.0, time=0.0)
+    t.set_groups(true)
+    t.check_looks(true)
+    let page = NativeView::page("<p>content</p>")
+    let icon = paint::shape_of([([2.0, 2.0, 14.7, 2.0, 8.0, 11.4], true)], fill=0x224488FFL)
+    set_view_app(fn(root : view::View) {
+      root.fill().ground(0xFFFFFFFFL).radius(41.5).clips(true).scrolls(scroll, fn(held) {
+        held.as_col()
+        held.box(fn(b) { b.height(80.0).shrink(0.0) })
+        held.box(fn(b) { b.size(24.0, 24.0).shrink(0.0).shapes([icon]) })
+        if use_native {
+          native(held, page).size(40.0, 40.0)
+        } else {
+          held.box(fn(b) { b.size(40.0, 40.0).ground(0x00FF00FFL).blur(2.0) })
+        }
+        for i in 0..<24 {
+          held.box(fn(row) { row.height(66.0).shrink(0.0).clips(true).words("Row \{i}") })
+        }
+      })
+    })
+    t.draw()
+    debug_assert(!list_flat_notes.is_empty(), "no notes native=\{use_native}")
+    scroll.put(14.36)
+    t.frame_at(16.0)
+    // Evict just the decision between paint and the reference rebuild.
+    let before = looks_ref_seq.v
+    let hook = frame_hook.v
+    frame_hook.v = Some(fn() { list_flat_notes.clear() })
+    t.frame(ms=16.0)
+    frame_hook.v = hook
+    debug_assert(t.painted_why() != "" && looks_ref_seq.v > before, "no paint native=\{use_native} built=\{t.built_why()} notes=\{list_flat_notes.length()} refs=\{looks_ref_seq.v}")
+    let scene = t.scene()
+    debug_assert(sr_count_kind(scene, 11.0) > 0 && sr_count_kind(scene, 1.0) > 0, "expected an icon and glyphs")
+    page.close()
+    t.dispose()
+  }
+}
+
+test "flat cull: a native view in a hidden keep_alive row does not flatten the list" {
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=1, w=320.0, h=240.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.check_looks(true)
+  let page = NativeView::page("<p>content</p>")
+  let ids : Array[view::NodeId] = []
+  let keys : Array[Int] = []
+  for i in 0..<100 { keys.push(i) }
+  set_view_app(fn(root : view::View) {
+    root.fill().scrolls_window(scroll, fn() { keys }, fn(row : view::View, i : Int) {
+      row.height(40.0)
+      if i == 0 {
+        ids.push(native(row, page).size(32.0, 32.0).id())
+      } else {
+        row.words("Row \{i}")
+      }
+    }, est=40.0, at_once=true, keep_alive=fn() { [0] })
+  })
+  t.draw()
+  debug_assert(!list_flat_notes.is_empty(), "visible native should flatten")
+  scroll.put(2400.0)
+  t.frame_at(16.0)
+  guard view_app.v is Some(tree) else { abort("missing tree") }
+  let root = tree.root().id()
+  debug_assert(tree_natives.contains(ids[0]) && tree.holds(root, ids[0]), "native remains mounted")
+  debug_assert(!tree.holds_visible(root, ids[0]) && list_flat_notes.is_empty(), "parked row hidden")
+  scroll.put(0.0)
+  t.frame_at(32.0)
+  debug_assert(tree.holds_visible(root, ids[0]) && !list_flat_notes.is_empty(), "native visible again")
+  t.dispose()
+}
+
+test "flat cull: closing a mounted stream before its first frame restores grouping" {
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=1, w=320.0, h=240.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.check_looks(true)
+  let video = Stream::new(shown=fn(_) { () }, broken=fn() { () })
+  let ids : Array[view::NodeId] = []
+  set_view_app(fn(root : view::View) {
+    root.fill().radius(41.5).clips(true).scrolls(scroll, fn(held) {
+      ids.push(held.id())
+      held.as_col()
+      stream(held, video).size(32.0, 32.0)
+      for i in 0..<20 {
+        held.box(fn(row) { row.height(48.0).shrink(0.0).clips(true).words("Row \{i}") })
+      }
+    })
+  })
+  t.draw()
+  scroll.put(14.36)
+  t.frame_at(16.0)
+  let id = ids[0]
+  debug_assert(video.id() == 0 && list_flat_notes.get(id.at) is Some(_), "unopened stream cached")
+  video.close()
+  let cleared = list_flat_notes.get(id.at) is None
+  let before = looks_ref_seq.v
+  let hook = frame_hook.v
+  let grouped = signals::ref_new(false)
+  frame_hook.v = Some(fn() {
+    grouped.v = ride_kept.get(id) is Some(k) && k.group() >= 0
+    list_flat_notes.clear()
+  })
+  t.frame(ms=16.0)
+  frame_hook.v = hook
+  debug_assert(t.painted_why() != "" && looks_ref_seq.v > before, "paint and reference compared")
+  debug_assert(cleared && grouped.v, "close cleared cache=\{cleared}, painted group=\{grouped.v}")
+  debug_assert(ride_kept.get(id) is Some(k) && k.group() >= 0, "reference grouped")
   t.dispose()
 }
