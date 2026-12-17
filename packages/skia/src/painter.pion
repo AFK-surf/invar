@@ -713,28 +713,24 @@ pub fn Pixmap::apply_mask(self : Pixmap, mask : Mask) -> Unit {
   let data = self.data
   let mdata = mask.data
   let n = self.width * self.height
+  if n <= 0 { return }
+  // Public pixmaps and masks may carry separately supplied backing arrays.
+  // Only read a word when it fits both the logical span and the mask buffer.
+  let end = if n < mdata.length() { n } else { mdata.length() }
+  let bytes = fixed_array_data_ptr(mdata)
   let mut i = 0
   while i < n {
-    let sa = mdata[i].to_int()
-    if sa == 0 {
+    let alpha = mdata[i].to_int()
+    if alpha == 0 || alpha == 255 {
       let start = i
+      let word = if alpha == 0 { 0L } else { -1L }
       i += 1
-      while i < n && mdata[i] == 0.to_byte() {
-        i += 1
-      }
-      simd_fill_rgba8(data, start * 4, i - start, 0U)
-    } else if sa != 255 {
-      let o = i * 4
-      data[o] = (div255(mul16(data[o].to_int(), sa)) & 0xFF).to_byte()
-      data[o + 1] = (div255(mul16(data[o + 1].to_int(), sa)) & 0xFF).to_byte()
-      data[o + 2] = (div255(mul16(data[o + 2].to_int(), sa)) & 0xFF).to_byte()
-      data[o + 3] = (div255(mul16(data[o + 3].to_int(), sa)) & 0xFF).to_byte()
-      i += 1
+      while i <= end - 8 && ptr_read_i64(bytes, i.to_int64()) == word { i += 8 }
+      while i < n && mdata[i].to_int() == alpha { i += 1 }
+      if alpha == 0 { simd_fill_rgba8(data, start * 4, i - start, 0U) }
     } else {
+      lowp_mix_span(data, i * 4, 1, alpha, 255, 255, 255, 255)
       i += 1
-      while i < n && mdata[i] == 255.to_byte() {
-        i += 1
-      }
     }
   }
 }
