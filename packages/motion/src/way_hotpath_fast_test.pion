@@ -1,0 +1,623 @@
+// A way's place worked out on its hot path (Way::value_at reading a spring's numbers in place, Way::at and value_at
+// at their end, Spec::pos_at's spring, spring_duration's bisection by place alone) is the place the plain reckoning
+// gives, to the bit: the reckoning as it was, kept here word for word, and a header's path (ui::head_path_way_at, ui::head_path_at). A way
+// set going on a node (NodeWay) tells its end once, keeps nothing of it on its node once stopped, put, ended or let go,
+// and goes again from within its own end.
+
+import "dmath"
+import "flex"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn hpf_same(got : Double, want : Double, what : String) -> Unit {
+  if got.to_bits() != want.to_bits() {
+    abort("\{what}: got \{got} (\{got.to_bits()}), want \{want} (\{want.to_bits()})")
+  }
+}
+
+///|
+/// Spec::pos_at as it was, word for word.
+fn hpf_ref_pos_at(self : Spec, ms : Double, dur : Double, from : Double, to : Double, v : Double) -> Double {
+  let t = ui::gone_ms(ms)
+  match self {
+    Spec::Motion(tr) => {
+      if t < tr.delay {
+        return from
+      }
+      let g = tr.generator(from, to, v)
+      let end = ui::gone_ms(dur)
+      let u = (if t >= end { dur } else { t }) - tr.delay
+      return g.next(u).value
+    }
+    _ => ()
+  }
+  if t >= ui::gone_ms(dur) {
+    return to
+  }
+  match self {
+    Spec::Spring(ratio, k, _, delay) => {
+      if t < delay {
+        return from
+      }
+      to + ui::head_spring_pos_at(ratio, k, from - to, v, (t - delay) / 1000.0)
+    }
+    Spec::Tween(len, ease, delay) => {
+      if t < delay {
+        return from
+      }
+      let q = dclamp(t - delay, 0.0, len)
+      let f = if len <= 0.0 { 1.0 } else { q / len }
+      from + (to - from) * ease.at(f)
+    }
+    Spec::Moved(per, over, delay) => {
+      if t < delay {
+        return from
+      }
+      if v * (to - from) < 0.0 {
+        let (u, along) = hpf_ref_turn_scale(per, over, from, to, v)
+        let (y, _) = flex::come_way(0.0, v / 1000.0 * u, (to - from) * u, t - delay, along?=along)
+        from + y / u
+      } else {
+        to + flex::move_pos_at(from - to, v / 1000.0, t - delay, moved_ms(per, over, from, to))
+      }
+    }
+    Spec::Snap(_) => from
+    Spec::Motion(_) => from
+  }
+}
+
+///|
+/// moved_turn_scale as it was, word for word.
+fn hpf_ref_turn_scale(per : Double, over : Double, from : Double, to : Double, v : Double) -> (Double, Option[flex::ComeWith]) {
+  if per != 1.0 {
+    let u = if per > 0.0 { per } else { 1.0 }
+    let along = if over >= 0.0 && over > (to - from).abs() * u + 0.5 {
+      Some(flex::ComeWith::{ start: 0.0, ends: ui::move_ms(over) })
+    } else {
+      None
+    }
+    (u, along)
+  } else if from >= 0.0 && from <= 1.0 && (to == 0.0 || to == 1.0) && v.abs() <= 20.0 {
+    if over > 1.0 {
+      let along = if (to - from).abs() < 1.0 {
+        Some(flex::ComeWith::{ start: 0.0, ends: ui::move_ms(over) })
+      } else {
+        None
+      }
+      (over, along)
+    } else {
+      (24.0, Option::None)
+    }
+  } else {
+    let along = if over >= 0.0 && over > (to - from).abs() + 0.5 {
+      Some(flex::ComeWith::{ start: 0.0, ends: ui::move_ms(over) })
+    } else {
+      None
+    }
+    (1.0, along)
+  }
+}
+
+///|
+/// Way::value_at as it was, word for word.
+fn hpf_ref_value_at(self : Way, t : Double) -> Double {
+  if self.dur <= 0.0 {
+    self.to
+  } else if t >= self.start + self.dur.ceil() {
+    hpf_ref_pos_at(self.spec, self.dur.ceil(), self.dur, self.from, self.to, self.v0)
+  } else if t <= self.start {
+    self.from
+  } else {
+    hpf_ref_pos_at(self.spec, t - self.start, self.dur, self.from, self.to, self.v0)
+  }
+}
+
+///|
+/// Way::at as it was, word for word.
+fn hpf_ref_at(self : Way, t : Double) -> (Double, Double) {
+  if self.dur <= 0.0 {
+    (self.to, 0.0)
+  } else if t >= self.start + self.dur.ceil() {
+    (hpf_ref_pos_at(self.spec, self.dur.ceil(), self.dur, self.from, self.to, self.v0), 0.0)
+  } else if t <= self.start {
+    (self.from, self.v0)
+  } else {
+    self.spec.value_at(t - self.start, self.dur, self.from, self.to, self.v0)
+  }
+}
+
+///|
+/// spring_duration as it was, word for word.
+fn hpf_ref_spring_duration(ratio : Double, stiffness : Double, d : Double, v : Double, threshold : Double) -> Double {
+  if d == 0.0 && v == 0.0 {
+    return 0.0
+  }
+  let p0 = (d / threshold).abs()
+  let v0 = if d < 0.0 { -v / threshold } else { v / threshold }
+  let w = stiffness.sqrt()
+  if ratio < 1.0 {
+    let r = -ratio * w
+    let wd = w * (1.0 - ratio * ratio).sqrt()
+    let c2 = (v0 - r * p0) / wd
+    let c = (p0 * p0 + c2 * c2).sqrt()
+    let t = dmath::ln(1.0 / c) / r
+    return if t > 0.0 { (t * 1000.0).floor() } else { 0.0 }
+  }
+  let b = v0 + w * p0
+  let single_exit = ratio == 1.0 && p0 >= 1.0 && b >= 0.0 && (p0 + 60.0 * b).is_finite()
+  let last = if single_exit {
+    spring_critical_last(stiffness, p0, v0)
+  } else {
+    let mut last = -1.0
+    let mut t = 0.0
+    while t < 60.0 {
+      let (x, vel) = spring_at(ratio, stiffness, p0, v0, t)
+      if x.abs() >= 1.0 {
+        last = t
+      } else if x.abs() < 0.01 && vel.abs() < 0.01 * w {
+        break
+      }
+      t = t + 0.001
+    }
+    last
+  }
+  if last < 0.0 {
+    return 0.0
+  }
+  let mut lo = last
+  let mut hi = last + 0.001
+  for _ in 0..<40 {
+    let m = (lo + hi) / 2.0
+    let (x, _) = spring_at(ratio, stiffness, p0, v0, m)
+    if x.abs() >= 1.0 {
+      lo = m
+    } else {
+      hi = m
+    }
+  }
+  (lo * 1000.0).floor()
+}
+
+///|
+/// A seeded run of numbers in [0, 1) (Park–Miller), the same on every host.
+struct HpfRng {
+  mut s : Int64
+}
+
+///|
+fn HpfRng::next(self : HpfRng) -> Double {
+  self.s = self.s * 16807L % 2147483647L
+  self.s.to_double() / 2147483647.0
+}
+
+///|
+fn HpfRng::range(self : HpfRng, lo : Double, hi : Double) -> Double {
+  lo + (hi - lo) * self.next()
+}
+
+///|
+fn HpfRng::pick(self : HpfRng, xs : Array[Double]) -> Double {
+  let i = (self.next() * xs.length().to_double()).to_int()
+  xs[if i >= xs.length() { xs.length() - 1 } else { i }]
+}
+
+///|
+fn hpf_eases() -> Array[ui::Ease] {
+  [.Move, .Out, .Leave, .InOut, .Linear, .Flight]
+}
+
+///|
+/// A spec of every kind, its numbers from `r`.
+fn hpf_spec(r : HpfRng, kind : Int) -> Spec {
+  let delay = r.pick([0.0, 0.0, 12.0, 24.5, 3.25])
+  match kind % 9 {
+    0 => spring(ratio=r.pick([0.05, 0.3, 0.65, 0.88, 0.99]), stiffness=r.range(40.0, 3000.0), threshold=r.pick([0.01, 0.001, 0.5]), delay~)
+    1 => spring(ratio=1.0, stiffness=r.range(40.0, 3000.0), threshold=r.pick([0.01, 0.5, 0.001]), delay~)
+    2 => spring(ratio=r.pick([1.01, 1.3, 1.6, 3.0]), stiffness=r.range(40.0, 3000.0), threshold=r.pick([0.01, 0.5]), delay~)
+    3 => tween(r.pick([0.0, 1.0, 120.0, 300.0, 333.3]), ease=hpf_eases()[(r.next() * 6.0).to_int() % 6], delay~)
+    4 => moved(points=r.pick([1.0, 24.0, 300.0]), over=r.pick([-1.0, 0.5, 300.0, 40.0]), delay~)
+    5 => Spec::Snap(delay)
+    6 => inertia_to(power=r.pick([0.8, 0.3]), delay~)
+    7 => spring_to(stiffness=r.range(100.0, 900.0), damping=r.range(5.0, 40.0), delay~)
+    _ => keyframes_to([0.0, 0.4, 1.0], duration=r.pick([0.2, 0.35]), delay~)
+  }
+}
+
+///|
+/// Every moment worth asking a way at: around its start and end, on 60, 120 Hz and odd steps, on the moments' grid's
+/// edges, and a few at random.
+fn hpf_moments(w : Way, r : HpfRng) -> Array[Double] {
+  let s = w.start
+  let e = s + w.dur.ceil()
+  let ats : Array[Double] = [s, e, s + w.dur, e - 1.0, (s + e) / 2.0, -1.0e300, 1.0e300]
+  for d in [-1.0, -1.0e-7, -4.9e-7, -5.1e-7, 0.0, 4.9e-7, 5.1e-7, 1.0e-7, 1.0e-6, 0.5, 0.49, 0.51] {
+    ats.push(s + d)
+    ats.push(e + d)
+    ats.push(s + w.dur + d)
+  }
+  for step in [1000.0 / 120.0, 1000.0 / 60.0, 7.3] {
+    let mut t = s - 2.0 * step
+    let mut k = 0
+    while t < e + 2.0 * step && k < 400 {
+      ats.push(t)
+      t = t + step
+      k = k + 1
+    }
+  }
+  for _ in 0..<24 {
+    ats.push(r.range(s - 50.0, e + 50.0))
+  }
+  ats
+}
+
+///|
+/// Way::value_at, Way::at, a NodeWay's place and speed and a header's path where it has one: the reckoning as it was,
+/// to the bit, at every moment worth asking.
+fn hpf_check_way(w : Way, r : HpfRng, what : String) -> Unit {
+  let path = w.head_path()
+  let nw = NodeWay::{ way: w, ended: signals::signal(0), due: Option::None }
+  for t in hpf_moments(w, r) {
+    let want = hpf_ref_value_at(w, t)
+    hpf_same(w.value_at(t), want, "\{what}: value_at \{t}")
+    hpf_same(nw.value_at(t), want, "\{what}: NodeWay::value_at \{t}")
+    let (x, v) = w.at(t)
+    let (rx, rv) = hpf_ref_at(w, t)
+    hpf_same(x, rx, "\{what}: at(\{t}).0")
+    hpf_same(v, rv, "\{what}: at(\{t}).1")
+    hpf_same(nw.speed_at(t), rv, "\{what}: NodeWay::speed_at \{t}")
+    match path {
+      Some(p) => {
+        // (the way alone, to the bit; what a host draws, it times 1 and 0 more: -0 drawn as 0)
+        hpf_same(ui::head_path_way_at(p, t), want, "\{what}: head_path_way_at \{t}")
+        hpf_same(ui::head_path_at(p, t), want + 0.0, "\{what}: head_path_at \{t}")
+      }
+      None => ()
+    }
+  }
+}
+
+///|
+test "way hot path: value_at, at and a header's path are the plain reckoning's to the bit, under, critically and over damped" {
+  ui::set_reduced_motion(Some(false))
+  let r = HpfRng::{ s: 20261217L }
+  for k in 0..<18 {
+    let spec = hpf_spec(r, k)
+    for start in [0.0, 1316.4, 3.25, 1000.0 / 120.0 * 37.0] {
+      for v in [0.0, 240.0, -310.0, -4.1] {
+        let from = r.pick([0.0, -0.0, 1.0, 120.0, -75.5])
+        let to = r.pick([1.0, 0.0, 300.0, -40.0, 120.0])
+        let w = Way::new(from)
+        hpf_check_way(w, r, "spec \{k} at rest")
+        w.go(to, spec, at=start, velocity=v)
+        hpf_check_way(w, r, "spec \{k} from \{from} to \{to} at \{start} at \{v}/s")
+        // (sent back mid-way, from where it is then, as fast as it goes then)
+        let mid = start + r.range(1.0, 200.0)
+        w.go(from, spec, at=mid)
+        hpf_check_way(w, r, "spec \{k} sent back at \{mid}")
+        // (sent on again the same way while it goes, and put there at once)
+        w.go(to, spec, at=mid + 16.0)
+        hpf_check_way(w, r, "spec \{k} sent on at \{mid + 16.0}")
+        w.put(to)
+        hpf_check_way(w, r, "spec \{k} put")
+      }
+    }
+  }
+}
+
+///|
+test "way hot path: random ways and their moments match the plain reckoning to the bit" {
+  ui::set_reduced_motion(Some(false))
+  let r = HpfRng::{ s: 4242L }
+  for i in 0..<300 {
+    let spec = hpf_spec(r, (r.next() * 9.0).to_int())
+    let w = Way::new(r.range(-500.0, 500.0))
+    let at = r.range(-100.0, 100000.0)
+    w.go(r.range(-500.0, 500.0), spec, at~, velocity=r.range(-3000.0, 3000.0))
+    hpf_check_way(w, r, "random \{i}")
+    w.go(r.range(-500.0, 500.0), spec, at=at + r.range(0.0, 900.0))
+    hpf_check_way(w, r, "random \{i} again")
+  }
+}
+
+///|
+test "way hot path: Spec::pos_at is the plain reckoning's for any time and length, edge numbers too" {
+  let r = HpfRng::{ s: 777L }
+  let nan = Double::from_bits(0x7ff8000000000000L)
+  let inf = Double::from_bits(0x7ff0000000000000L)
+  let edges = [
+    0.0, -0.0, nan, inf, -inf, 1.0e-7, 4.9e-7, 0.4, 0.5, 0.5000001, 1.0, 437.0, 436.9999996, 999999999.0, 1.0e9, 1.0e9 + 0.25,
+    -1.0e9, -999999999.5, 1.0e12, 1.0e300, -5.0, -0.49,
+  ]
+  for k in 0..<27 {
+    let spec = hpf_spec(r, k)
+    for from in [0.0, -0.0, 10.0, nan, -inf] {
+      for to in [0.0, 1.0, -0.0, 300.0, inf] {
+        for v in [0.0, -0.0, 55.0, -1200.0, nan] {
+          let dur = r.pick(edges)
+          for ms in edges {
+            let want = hpf_ref_pos_at(spec, ms, dur, from, to, v)
+            hpf_same(spec.pos_at(ms, dur, from, to, v), want, "spec \{k} pos_at(\{ms}, \{dur}, \{from}, \{to}, \{v})")
+            hpf_same(spec.pos_at(dur, ms, from, to, v), hpf_ref_pos_at(spec, dur, ms, from, to, v), "spec \{k} pos_at swapped")
+          }
+          // (lengths too long for the moments' grid to keep within 1e-6 ms of them, and times a bit off them)
+          for d3 in [1.0e9, 4.0e9, 1.0e12, 1.0e15, 1.0e17, 3.3e18, -1.3e18, 9.99e22, -3.3e33, 1.0e144, -1.0e129, -1.0e9, -1.0e15] {
+            let g = ui::gone_ms(d3)
+            for k3 in -4..<5 {
+              let m3 = Double::from_bits(d3.to_bits() + k3.to_int64())
+              hpf_same(spec.pos_at(m3, d3, from, to, v), hpf_ref_pos_at(spec, m3, d3, from, to, v), "spec \{k} pos_at(\{m3}, \{d3})")
+              let n3 = Double::from_bits(g.to_bits() + k3.to_int64())
+              hpf_same(spec.pos_at(n3, d3, from, to, v), hpf_ref_pos_at(spec, n3, d3, from, to, v), "spec \{k} pos_at(\{n3}, \{d3})")
+            }
+          }
+          for _ in 0..<8 {
+            let d2 = r.range(-10.0, 2000.0)
+            let m2 = d2 + r.range(-1.0, 1.0)
+            hpf_same(spec.pos_at(m2, d2, from, to, v), hpf_ref_pos_at(spec, m2, d2, from, to, v), "spec \{k} near its length")
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
+test "way hot path: spring_duration is the plain reckoning's to the bit, every damping and edge" {
+  let r = HpfRng::{ s: 31337L }
+  let nan = Double::from_bits(0x7ff8000000000000L)
+  let cases : Array[(Double, Double, Double, Double, Double)] = [
+    (1.0, 349.68836455106845, 0.0, 0.0, 0.5),
+    (1.0, 349.68836455106845, -0.0, 0.0, 0.5),
+    (1.0, 349.68836455106845, 0.0, 30.0, 0.01),
+    (1.0, 349.68836455106845, 200.0, 0.0, 0.5),
+    (1.0, 349.68836455106845, 0.2, 0.0, 0.5),
+    (1.0, 685.3891945200944, 100.0, -900.0, 0.01),
+    (1.0, 685.3891945200944, -100.0, 900.0, 0.01),
+    (1.0, 1500.0, 1.0e300, 0.0, 0.01),
+    (0.65, 438.6490844928604, 300.0, 0.0, 0.01),
+    (0.65, 438.6490844928604, -300.0, -2000.0, 0.01),
+    (1.6, 900.0, 1.0, 0.0, 0.01),
+    (1.6, 900.0, -1.0, 40.0, 0.01),
+    (3.0, 50.0, 0.004, 0.0, 0.01),
+    (nan, 600.0, 1.0, 0.0, 0.01),
+  ]
+  for _ in 0..<160 {
+    let ratio = r.pick([0.3, 0.9, 1.0, 1.0, 1.0001, 1.2, 1.8, 4.0])
+    cases.push((ratio, r.range(30.0, 3000.0), r.range(-400.0, 400.0), r.range(-4000.0, 4000.0), r.pick([0.01, 0.5, 0.001])))
+  }
+  for c in cases {
+    let (ratio, k, d, v, thr) = c
+    let want = hpf_ref_spring_duration(ratio, k, d, v, thr)
+    hpf_same(spring_duration(ratio, k, d, v, thr), want, "spring_duration(\{ratio}, \{k}, \{d}, \{v}, \{thr})")
+    let s = Spec::Spring(ratio, k, thr, 7.0)
+    hpf_same(s.duration(d, 0.0, v), 7.0 + want, "Spec::duration(\{ratio}, \{k}, \{d}, \{v}, \{thr})")
+  }
+}
+
+///|
+fn hpf_view(v : Option[view::View]) -> view::View {
+  match v {
+    Some(n) => n
+    None => abort("a node")
+  }
+}
+
+///|
+test "way hot path: a NodeWay tells its end once and keeps nothing on its node once stopped, put, ended, sent again or let go" {
+  ui::set_reduced_motion(Some(false))
+  let mut box_v : Option[view::View] = Option::None
+  let mut child_v : Option[view::View] = Option::None
+  let show_child = signals::signal(true)
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(b) {
+      box_v = Some(b)
+      b.show(fn() { show_child.get() }, at_once=true, fn(c) {
+        child_v = Some(c)
+      })
+    })
+    |> ignore
+  }, w=200.0, h=100.0)
+  let b = hpf_view(box_v)
+  let c = hpf_view(child_v)
+  let kept = b.owned_count()
+  let w = NodeWay::new(0.0)
+
+  // (said and stopped: nothing kept, no end told, stopping again nothing)
+  t.by_hand(fn() { w.go(b, 100.0, snappy_damped) })
+  if b.owned_count() <= kept {
+    abort("a way set going keeps its end on its node")
+  }
+  t.by_hand(fn() { w.stop() })
+  if b.owned_count() != kept {
+    abort("stopped: \{b.owned_count()} kept, want \{kept}")
+  }
+  t.by_hand(fn() { w.stop() })
+  t.run_for(2000.0)
+  if w.end_count() != 0 {
+    abort("stopped ways tell no end, told \{w.end_count()}")
+  }
+
+  // (sent twice mid-way: one end told, at the second's end, nothing kept after)
+  t.by_hand(fn() { w.go(b, 0.0, snappy_damped) })
+  t.run_for(30.0)
+  t.by_hand(fn() { w.go(b, 50.0, snappy_damped) })
+  let end2 = w.end()
+  t.run_for(2000.0)
+  if w.end_count() != 1 {
+    abort("sent twice: told \{w.end_count()} ends, want 1")
+  }
+  if b.owned_count() != kept {
+    abort("ended: \{b.owned_count()} kept, want \{kept}")
+  }
+  hpf_same(w.value_at(end2), 50.0, "at its end")
+  if w.goes(b) {
+    abort("an ended way goes no more")
+  }
+
+  // (put mid-way: no end told, nothing kept)
+  t.by_hand(fn() { w.go(b, 10.0, tween(200.0, ease=.Out)) })
+  t.run_for(40.0)
+  t.by_hand(fn() { w.put(25.0) })
+  t.run_for(500.0)
+  if w.end_count() != 1 || b.owned_count() != kept {
+    abort("put: told \{w.end_count()}, kept \{b.owned_count()}")
+  }
+
+  // (a way sent again from within its own end: the next one's end told in turn, once)
+  let again = signals::ref_new(0)
+  let w2 = NodeWay::new(0.0)
+  t.by_hand(fn() {
+    w2.go(b, 1.0, tween(100.0, ease=.Linear))
+    b.at_moment(w2.end(), fn() {
+      again.v = again.v + 1
+      w2.go(b, 0.0, tween(100.0, ease=.Linear))
+    })
+    |> ignore
+  })
+  t.run_for(1000.0)
+  if w2.end_count() != 2 || again.v != 1 || b.owned_count() != kept {
+    abort("sent from its end: told \{w2.end_count()} (want 2), again \{again.v}, kept \{b.owned_count()}")
+  }
+
+  // (its node let go mid-way: no end told, stopping after nothing, sent again on another node as new)
+  let kc = c.owned_count()
+  let w3 = NodeWay::new(0.0)
+  t.by_hand(fn() { w3.go(c, 80.0, spring(ratio=0.7, stiffness=500.0)) })
+  if c.owned_count() <= kc {
+    abort("a way on the child keeps its end there")
+  }
+  t.run_for(20.0)
+  t.by_hand(fn() { show_child.set(false) })
+  t.run_for(20.0)
+  if c.alive() {
+    abort("the child is let go")
+  }
+  t.by_hand(fn() { w3.stop() })
+  t.by_hand(fn() { w3.stop() })
+  t.run_for(2000.0)
+  if w3.end_count() != 0 {
+    abort("a way whose node is let go tells no end, told \{w3.end_count()}")
+  }
+  t.by_hand(fn() { w3.go(b, 0.0, snappy_damped) })
+  t.run_for(2000.0)
+  if w3.end_count() != 1 || b.owned_count() != kept {
+    abort("sent again on its parent: told \{w3.end_count()}, kept \{b.owned_count()}")
+  }
+  hpf_same(w3.value_at(w3.end()), 0.0, "sent again: at its end")
+
+  // (put_at, go_from: each stops the one before, one end told for the last)
+  let w4 = NodeWay::new(0.0)
+  t.by_hand(fn() { w4.go(b, 100.0, snappy_damped) })
+  t.run_for(16.0)
+  t.by_hand(fn() { w4.put_at(b, 0.0, 1.0, snappy_damped, b.cause_at()) })
+  t.by_hand(fn() { w4.go_from(b, 5.0, 9.0, tween(80.0, ease=.Out)) })
+  t.run_for(1000.0)
+  if w4.end_count() != 1 || b.owned_count() != kept {
+    abort("put_at, go_from: told \{w4.end_count()}, kept \{b.owned_count()}")
+  }
+}
+
+///|
+test "way hot path: a NodeWay set going anew as its end is told (a window's action hook, what reads its end) tells both ends" {
+  ui::set_reduced_motion(Some(false))
+  let mut box_v : Option[view::View] = Option::None
+  let t = ui::Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { box_v = Some(b) }) |> ignore
+  }, w=200.0, h=100.0)
+  let b = hpf_view(box_v)
+  let kept = b.owned_count()
+
+  // (a window's action hook sets it going anew before its old end's own call is made: the new way is not called off)
+  let w = NodeWay::new(0.0)
+  let fired = signals::ref_new(0)
+  t.by_hand(fn() { w.go(b, 1.0, tween(100.0, ease=.Linear)) })
+  view::register_window_action_hook(fn(f : () -> Unit) {
+    if fired.v == 0 && !w.goes_at(b.cause_at()) {
+      fired.v = 1
+      w.go(b, 7.0, tween(100.0, ease=.Linear))
+    }
+    ui::in_reactive_window(f)
+  })
+  t.run_for(1000.0)
+  // (ui's own hook put back before anything is checked, so no other test runs under this one's)
+  view::register_window_action_hook(ui::in_reactive_window)
+  let told = w.end_count()
+  let left = b.owned_count()
+  if fired.v != 1 || told != 2 || left != kept {
+    abort("hook: fired \{fired.v}, told \{told} (want 2), kept \{left} (want \{kept})")
+  }
+  hpf_same(w.value_at(w.end()), 7.0, "hook: at the new way's end")
+  hpf_same(w.value_at(b.cause_at()), 7.0, "hook: where it is now")
+
+  // (what reads its end sets it going anew as it is told: that way's end told in turn, nothing kept)
+  let w2 = NodeWay::new(0.0)
+  let seen = signals::ref_new(0)
+  t.by_hand(fn() { w2.go(b, 1.0, tween(100.0, ease=.Linear)) })
+  let unwatch = b.reacts_while(fn() { w2.goes(b) }, fn(goes) {
+    if !goes && seen.v == 0 {
+      seen.v = 1
+      w2.go(b, 3.0, tween(100.0, ease=.Linear))
+    }
+  }, at_start=false)
+  t.run_for(1000.0)
+  t.by_hand(fn() { unwatch() })
+  if seen.v != 1 || w2.end_count() != 2 || b.owned_count() != kept {
+    abort("observer: seen \{seen.v}, told \{w2.end_count()} (want 2), kept \{b.owned_count()} (want \{kept})")
+  }
+  hpf_same(w2.value_at(w2.end()), 3.0, "observer: at the new way's end")
+}
+
+///|
+/// A tree of one node, drawn once at 0 (view::Tree, no Tester: two of them at once).
+fn hpf_one_node_tree() -> (view::Tree, view::View) {
+  let mut root_v : Option[view::View] = Option::None
+  let tree = view::Tree::new(fn(root : view::View) { root_v = Some(root) })
+  tree.frame(200.0, 100.0, now=0.0) |> ignore
+  (tree, hpf_view(root_v))
+}
+
+///|
+test "way hot path: a NodeWay set going on another tree as its old tree is let go within its end's hook keeps the new way" {
+  ui::set_reduced_motion(Some(false))
+  // (its end's hook lets its old tree go, then sets it going on another: that one's end told, its keeping on its node
+  // kept till then; or, stopped, let go at once)
+  for stop_it in [false, true] {
+    let (old_tree, ob) = hpf_one_node_tree()
+    let (new_tree, nb) = hpf_one_node_tree()
+    let kept2 = nb.owned_count()
+    let w = NodeWay::new(0.0)
+    w.go(ob, 1.0, tween(100.0, ease=.Linear))
+    let fired = signals::ref_new(0)
+    view::register_window_action_hook(fn(f : () -> Unit) {
+      if fired.v == 0 && !w.goes_at(ob.cause_at()) {
+        fired.v = 1
+        old_tree.dispose()
+        w.go(nb, 7.0, tween(100.0, ease=.Linear))
+      }
+      ui::in_reactive_window(f)
+    })
+    old_tree.advance(200.0)
+    // (ui's own hook put back before anything is checked, so no other test runs under this one's)
+    view::register_window_action_hook(ui::in_reactive_window)
+    let told = w.end_count()
+    let keeping = nb.owned_count()
+    if stop_it {
+      w.stop()
+    }
+    new_tree.advance(1000.0)
+    let told_after = w.end_count()
+    let left = nb.owned_count()
+    new_tree.dispose()
+    if fired.v != 1 || told != 1 || keeping <= kept2 {
+      abort("stop \{stop_it}: fired \{fired.v}, told \{told} (want 1), the new way kept on its node \{keeping} (want > \{kept2})")
+    }
+    let want = if stop_it { 1 } else { 2 }
+    if told_after != want || left != kept2 {
+      abort("stop \{stop_it}: told \{told_after} (want \{want}), kept \{left} (want \{kept2})")
+    }
+    if !stop_it {
+      hpf_same(w.value_at(w.end()), 7.0, "another tree: at the new way's end")
+    }
+  }
+}
