@@ -14,7 +14,7 @@ if (!dist || !fs.existsSync(path.join(dist, 'index.html'))) {
   console.error('usage: node website/e2e/slider_hand.mjs <lg_web web dist>');
   process.exit(2);
 }
-const { origin, send, fail, pass } = await openBrowser({
+const { origin, send, next, evaluate, fail, pass } = await openBrowser({
   dist, name: 'slider-hand', timeoutMs: Number(process.env.SLIDER_HAND_TIMEOUT_MS || 60000),
   chromeArgs: ['--use-gl=angle', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
     '--enable-webgl', '--ignore-gpu-blocklist'],
@@ -30,14 +30,24 @@ await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints
 await send('Emulation.setEmulatedMedia', { features: [
   { name: 'prefers-reduced-transparency', value: 'reduce' }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
 await send('Page.enable');
+const committed = next('Page.frameNavigated');
 await send('Page.navigate', { url });
-// (the app up and drawn: its canvas has frames)
+await committed;
+// The canvas is sized before the GPU backend is ready. Wait for the app to draw.
+let ready = false;
 for (let i = 0; i < 300; i++) {
-  const r = await send('Runtime.evaluate', { expression: '!!(globalThis.__mbhost && document.getElementById("c") && document.getElementById("c").width > 0)', returnByValue: true });
-  if (r.result.value) break;
+  const state = await evaluate(`({
+    error: window.__bootError,
+    ready: window.__invarReady === true && globalThis.__mbhost &&
+      !globalThis.__mbhost.isShaderWaiting?.() && document.getElementById("c")?.width > 0
+  })`).catch(() => ({}));
+  if (state.error) fail(`app boot failed: ${state.error}`);
+  if (state.ready) { ready = true; break; }
   await sleep(100);
 }
-await sleep(1500);
+if (!ready) fail('app did not reach first frame (window.__invarReady / shader wait)');
+// Let the browser present the frame before sampling the readout.
+await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
 
 // The Studio's Controls page on a 1280 x 1000 window: the "Bezel Depth" slider (4-40, at 22) and its readout, where
 // the app lays them out (as a ui::Tester of lg_pages::gallery at that size finds them).
