@@ -244,6 +244,7 @@ test "flat cull: offscreen glass never takes the following bar's capture" {
 test "flat cull: removing a separator cannot join adjacent liquid captures" {
   let t = Tester::new(fn(_) { () }, w=100.0, h=100.0)
   let c = t.ctx()
+  c.ensure_inst(3 * inst_size)
   c.ninst = 0
   c.glass_frame()
   let add = fn() {

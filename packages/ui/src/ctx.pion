@@ -724,7 +724,7 @@ fn Ctx::new() -> Ctx {
     press_down: Option::None,
     press_down_tree: false,
     press_tree_stack: -2,
-    inst: FixedArray::make(inst_size * 4096, 0.0),
+    inst: empty_view_inst,
     ninst: 0,
     ime_sig: "",
     ime_owed: false,
@@ -746,11 +746,11 @@ fn Ctx::new() -> Ctx {
 ///|
 /// Let go of as the next run begins (reset_globals): all it holds dropped and its room given back. The Ctx itself may
 /// never be: once an array it holds is emptied of what reads it, moonc's native backend keeps it for good
-/// (runtime Array::clear retention), so each Tester's would stay with all it held, its instances' room (2 MB) and every
+/// (runtime Array::clear retention), so each Tester's would stay with all it held, its instances' room and every
 /// frame's nodes; what it holds goes here instead.
 fn Ctx::let_go(self : Ctx) -> Unit {
   // (built into still by what kept it, nothing of that drawn: as a first frame's, from nothing, on as little room)
-  self.inst = FixedArray::make(inst_size, 0.0)
+  self.inst = empty_view_inst
   self.ninst = 0
   reveal_reset(self.reveal)
   self.shape_tile_spans.clear()

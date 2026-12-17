@@ -3688,9 +3688,7 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
   let white = (255.0 / 255.0).to_float()
   let white_a = (255.0 / 255.0 * a_eff).to_float()
   let k = clip_top()
-  while (self.ninst + rn) * inst_size > self.inst.length() {
-    self.grow()
-  }
+  self.ensure_inst((self.ninst + rn) * inst_size)
   let a = self.inst
   // (what the loop reads of the layout, read once: an inset, a run and a line for each cluster only where it has more
   // than none, one and one; else the first run and line, asked for once)

@@ -80,11 +80,20 @@ fn inst_copy(a : FixedArray[Float], from : Int, len : Int) -> FixedArray[Float] 
 }
 
 ///|
-fn Ctx::grow(self : Ctx) -> Unit {
+fn Ctx::ensure_inst(self : Ctx, need : Int) -> Unit {
   let old = self.inst
-  let bigger = FixedArray::make(old.length() * 2, 0.0f)
-  old.blit_to(bigger, len=self.ninst * inst_size)
+  if need <= old.length() { return }
+  let mut cap = if old.length() == 0 { inst_size * 64 } else { old.length() * 2 }
+  while cap < need { cap = cap * 2 }
+  let bigger = FixedArray::make(cap, 0.0f)
+  if self.ninst > 0 { old.blit_to(bigger, len=self.ninst * inst_size) }
   self.inst = bigger
+}
+
+///|
+/// Batch writers may still have room for one instance. Always grow past capacity.
+fn Ctx::grow(self : Ctx) -> Unit {
+  self.ensure_inst(self.inst.length() + 1)
 }
 
 ///|
@@ -2491,9 +2500,7 @@ fn Ctx::emit_text_line_core(
   let ink_a = ((ink & 0xFFL).to_double() / 255.0 * a_eff).to_float()
   let white = (255.0 / 255.0).to_float()
   let white_a = (255.0 / 255.0 * a_eff).to_float()
-  while (self.ninst + n) * inst_size > self.inst.length() {
-    self.grow()
-  }
+  self.ensure_inst((self.ninst + n) * inst_size)
   let mut first = -1
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
   let summed = xs_raw.is_empty()

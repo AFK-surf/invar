@@ -1,0 +1,57 @@
+test "empty frames use no instance storage and drawing resumes after release" {
+  let t = Tester::new(fn(_) { () }, w=100.0, h=100.0)
+  t.frame()
+  debug_assert(t.scene().ninst == 0, "empty tester frame")
+  let c = Ctx::new()
+  debug_assert(c.inst.length() == 0, "empty context")
+  h_present(c.inst, c.ninst)
+  push_clip(0.0, 0.0, 6000.0, 6000.0)
+  for n in [1, 64, 65, 5000] {
+    for i in c.ninst..<n {
+      c.push_inst(i.to_double(), 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0xFFFFFFFFL, 1.0, 0.0, 0.0, 0.0, 0.0)
+    }
+    debug_assert(c.ninst == n, "appended instances")
+    for i in 0..<n {
+      debug_assert(c.inst[i * inst_size].to_bits() == i.to_double().to_float().to_bits(), "preserved position")
+    }
+  }
+  pop_clip()
+  c.let_go()
+  debug_assert(c.ninst == 0 && c.inst.length() == 0, "released storage")
+  let src = FixedArray::make(5000 * inst_size, 0.0f)
+  for i in 0..<src.length() {
+    src[i] = (i - 1234).to_double().to_float()
+  }
+  let k = u86_make_ride_kept(src, FixedArray::make(clip_n, 0.0), FixedArray::make(5000, 0), 0)
+  for n in [1, 64, 65, 5000] {
+    c.ride_copy(k, c.ninst, n, 0.0, 0.0, 0.0)
+    debug_assert(c.ninst == n, "copied range")
+    for i in 0..<(n * inst_size) {
+      debug_assert(c.inst[i].to_bits() == src[i].to_bits(), "preserved ride data")
+    }
+  }
+  c.ninst = 1
+  let cap = c.inst.length()
+  c.grow()
+  debug_assert(c.inst.length() > cap, "a pending batch can grow a partially filled buffer")
+  t.dispose()
+}
+
+test "scene reservation and curves preserve slots from zero capacity" {
+  let s = Scene::new()
+  s.inst = empty_view_inst
+  for n in [1, 64, 65, 5000] {
+    for i in s.ninst..<n {
+      s.emit_quad_bezier(i.to_double(), 1.0, 1.0, 2.0, 2.0, 3.0, 1.0, 0xFFFFFFFFL)
+      s.inst[i * inst_size + 63] = i.to_double().to_float()
+    }
+    debug_assert(s.ninst == n, "curve count")
+    for i in 0..<n {
+      debug_assert(s.inst[i * inst_size + 63].to_bits() == i.to_double().to_float().to_bits(), "preserved curve")
+    }
+  }
+  let len = s.inst.length()
+  s.inst[len - 1] = -1.0f
+  s.ensure_inst_len(len + 1)
+  debug_assert(s.inst[len - 1] == -1.0f, "public reservation preserves unused slots too")
+}

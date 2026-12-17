@@ -2198,9 +2198,7 @@ fn list_row_header_fits(l : ListRiding, clip : FixedArray[Double]) -> Bool {
 fn Ctx::ride_copy(self : Ctx, k : RideKept, i0 : Int, i1 : Int, dx : Double, dy : Double, seg_by : Double) -> Unit {
   let n = i1 - i0
   guard n > 0 else { return }
-  while (self.ninst + n) * inst_size > self.inst.length() {
-    self.grow()
-  }
+  self.ensure_inst((self.ninst + n) * inst_size)
   let at = self.ninst
   if k.group() >= 0 && dr.mode == 0 && !shooting.v && ridings.is_empty() &&
   (match list_riding.v {

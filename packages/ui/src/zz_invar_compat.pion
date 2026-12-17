@@ -1002,15 +1002,7 @@ pub fn Scene::emit_quad_bezier(
   let bh = max_y - min_y + 2.0 * pad
   let idx = self.ninst
   let db = idx * inst_size
-  if db + inst_size > self.inst.length() {
-    let mut next_cap = if self.inst.length() > 0 { self.inst.length() * 2 } else { inst_size * 16 }
-    while next_cap < db + inst_size {
-      next_cap = next_cap * 2
-    }
-    let grown = FixedArray::make(next_cap, 0.0f)
-    self.inst.blit_to(grown, len=self.inst.length())
-    self.inst = grown
-  }
+  self.ensure_inst_len(db + inst_size)
   let inst = self.inst
   let r = ((color >> 24) & 0xFFL).to_double() / 255.0
   let g_ch = ((color >> 16) & 0xFFL).to_double() / 255.0

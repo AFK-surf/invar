@@ -1746,9 +1746,7 @@ fn Ctx::paint_doc_block(
         let len = c.inst.length()
         if len > 0 {
           let n = len / inst_size
-          while (self.ninst + n) * inst_size > self.inst.length() {
-            self.grow()
-          }
+          self.ensure_inst((self.ninst + n) * inst_size)
           let i0 = self.ninst
           c.inst.blit_to(self.inst, len=len, dst_offset=i0 * inst_size)
           self.ninst = i0 + n
