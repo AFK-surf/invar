@@ -11,10 +11,36 @@ const small = (o = {}) => whiteboard({ elements: 120, glyphs: 6, ...o });
 const cardRect = (e, pan = 0) => [20 + (e % 22) * 130 - pan * 0.7, 30 + Math.floor(e / 22) * 110 - pan * 0.4, 116, 92];
 // (the frame's instances as the GPU is given them: f32, its ground after them as H.present puts it)
 const asF32 = (frame) => Float32Array.from(frame.buf.subarray(0, frame.n * INST));
-// (copies made for glass captures: every blit but the partial canvas shown, cv's whole to the screen's, and the adaptive
-// ink's state, a row of one pixel a slot)
-const captureBlits = (gl, w, h) => gl.ops.filter((o) => o[0] === 'blitFramebuffer' && o[4] - o[2] > 1 &&
-  !(o[1] === 0 && o[2] === 0 && o[3] === w && o[4] === h && o[5] === 0 && o[6] === 0 && o[7] === w && o[8] === h)).length;
+// A present identifies the canvas texture even when its attachment was set up before recording.
+function captureBlits({ gl, ops, colorAttachments }) {
+  let readFb, drawFb, cvTex, unit, tex0, mode;
+  let copies = 0;
+  const downsampleSources = [];
+  for (const [op, a, b, c, d] of ops) {
+    switch (op) {
+      case 'bindFramebuffer':
+        if (a !== gl.DRAW_FRAMEBUFFER) readFb = b;
+        if (a !== gl.READ_FRAMEBUFFER) drawFb = b;
+        break;
+      case 'blitFramebuffer':
+        if (drawFb === null) cvTex = colorAttachments.get(readFb);
+        else if (d - b > 1) copies++;
+        break;
+      case 'activeTexture': unit = a; break;
+      case 'bindTexture':
+        if (unit === gl.TEXTURE0 && a === gl.TEXTURE_2D) tex0 = b;
+        break;
+      case 'useProgram': mode = null; break;
+      case 'uniform4f':
+        if (a.u === 'u_a') mode = d;
+        break;
+      case 'drawArrays':
+        if (mode === 1 || mode === 8) downsampleSources.push(tex0);
+        break;
+    }
+  }
+  return copies + (cvTex ? downsampleSources.filter(t => t === cvTex).length : 0);
+}
 // (a host whose partial canvas holds the frame: drawn whole, then a part)
 function settled(frame, opts = {}) {
   const host = makeHost({ shadow: true, ...opts });
@@ -123,35 +149,34 @@ test('adaptive glass easing draws the frame kept again without copying or upload
 });
 
 test('glass captures over a dense canvas: kept while what is under them stays, blurred again as it moves', () => {
-  const W = 2560, Hh = 1600;
   const frame = whiteboard({ elements: 160, glyphs: 6 });
   const { H, gl } = settled(frame);
   gl.recording(true);
   // (a part away from the glass: no capture is in it)
   presentDamaged(H, frame, [cardRect(27)]);
   assert.ok(gl.ops.some((o) => o[0] === 'drawArraysInstanced'), 'the part drawn');
-  assert.equal(captureBlits(gl, W, Hh), 0, 'no capture for a part away from the glass');
+  assert.equal(captureBlits(gl), 0, 'no capture for a part away from the glass');
   // (a part over the first island and all it captures, nothing under it changed: its blur kept)
   const island = [170, 0, 210, 90];
   gl.recording(true);
   presentDamaged(H, frame, [island]);
-  assert.equal(captureBlits(gl, W, Hh), 0, 'the island\'s blur kept');
+  assert.equal(captureBlits(gl), 0, 'the island\'s blur kept');
   // (a card under it changed: blurred again, and kept again after)
   const tinted = whiteboard({ elements: 160, glyphs: 6, tint: 1 });
   gl.recording(true);
   presentDamaged(H, tinted, [island]);
-  assert.ok(captureBlits(gl, W, Hh) > 0, 'blurred again over what changed');
+  assert.ok(captureBlits(gl) > 0, 'blurred again over what changed');
   gl.recording(true);
   presentDamaged(H, tinted, [island]);
-  assert.equal(captureBlits(gl, W, Hh), 0, 'and kept again');
+  assert.equal(captureBlits(gl), 0, 'and kept again');
   // (the canvas moved under every island: each blurred again; the same frame again: all kept)
   const moved = whiteboard({ elements: 160, glyphs: 6, pan: 9 });
   gl.recording(true);
   presentDamaged(H, moved);
-  assert.ok(captureBlits(gl, W, Hh) >= 10, `every island blurred again (${captureBlits(gl, W, Hh)})`);
+  assert.ok(captureBlits(gl) >= 10, `every island blurred again (${captureBlits(gl)})`);
   gl.recording(true);
   presentDamaged(H, moved);
-  assert.equal(captureBlits(gl, W, Hh), 0, 'every island kept');
+  assert.equal(captureBlits(gl), 0, 'every island kept');
 });
 
 test('an overlay keeps its small scissor until the glass needs a new backdrop', () => {
@@ -165,12 +190,12 @@ test('an overlay keeps its small scissor until the glass needs a new backdrop', 
   frame.buf[3 * INST + 8] = 0.9;
   gl.recording(true);
   presentDamaged(H, frame, dirty);
-  assert.equal(captureBlits(gl, W * 2, Hh * 2), 0);
+  assert.equal(captureBlits(gl), 0);
   assert.ok(gl.ops.some(([op, , , w, h]) => op === 'scissor' && w === 14 && h === 46));
   frame.buf[INST + 8] = 0.8;
   gl.recording(true);
   presentDamaged(H, frame, dirty);
-  assert.equal(captureBlits(gl, W * 2, Hh * 2), 1);
+  assert.equal(captureBlits(gl), 1);
   assert.ok(gl.ops.some(([op, , , w, h]) => op === 'scissor' && w >= 190 * 2 && h >= 40 * 2));
 });
 
@@ -188,12 +213,12 @@ test('shared frosted glass keeps its capture across rects, images and view holes
     parts.forEach((p, i) => frame.buf.set(p, i * INST));
     gl.recording(true);
     presentDamaged(H, frame);
-    assert.equal(captureBlits(gl, w * 2, h * 2), 1);
+    assert.equal(captureBlits(gl), 1);
     presentDamaged(H, frame, [[0, 0, 1, 1]]);
     frame.buf[4 * INST + 8] = 0.95;
     gl.recording(true);
     presentDamaged(H, frame, [[88, 152, 6, 22]]);
-    assert.equal(captureBlits(gl, w * 2, h * 2), 0);
+    assert.equal(captureBlits(gl), 0);
     const scissors = gl.ops.filter(([op]) => op === 'scissor');
     assert.ok(scissors.length > 0);
     for (const rect of scissors) assert.deepEqual(rect.slice(1), [175, 111, 14, 46]);
@@ -215,7 +240,7 @@ test('lenses and layers end the binding for later glass', () => {
     frame.buf[(parts.length - 2) * INST + 8] = 0.95;
     gl.recording(true);
     presentDamaged(H, frame, [[88, 152, 6, 22]]);
-    assert.equal(captureBlits(gl, w * 2, h * 2), 1);
+    assert.equal(captureBlits(gl), 1);
     const scissor = gl.ops.filter(([op]) => op === 'scissor').at(-1);
     assert.ok(scissor[3] >= 160 && scissor[4] >= 40);
   }
@@ -279,23 +304,23 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
   const { H, gl } = makeHost({ w: W, h: Hh });
   gl.recording(true);
   presentDamaged(H, makeSplit(8));
-  assert.equal(captureBlits(gl, W * 2, Hh * 2), 2, 'cold frame blurs both panes');
+  assert.equal(captureBlits(gl), 2, 'cold frame blurs both panes');
   gl.reset();
   gl.recording(true);
   presentDamaged(H, makeSplit(18));
-  assert.equal(captureBlits(gl, W * 2, Hh * 2), 1, 'scrolling right pane only re-blurs right pane; left pane hits cache');
+  assert.equal(captureBlits(gl), 1, 'scrolling right pane only re-blurs right pane; left pane hits cache');
   // Unclipped neighbor at seam must invalidate left pane (2 blurs)
   presentDamaged(H, makeSplit(8, { unclipped: true, tint: 0.25 }));
   gl.reset();
   gl.recording(true);
   presentDamaged(H, makeSplit(8, { unclipped: true, tint: 0.9 }));
-  assert.equal(captureBlits(gl, W * 2, Hh * 2), 2, 'unclipped neighbor at seam invalidates left pane');
+  assert.equal(captureBlits(gl), 2, 'unclipped neighbor at seam invalidates left pane');
   // Rounded-clipped neighbor at seam must conservatively invalidate left pane (2 blurs)
   presentDamaged(H, makeSplit(8, { rounded: true, tint: 0.25 }));
   gl.reset();
   gl.recording(true);
   presentDamaged(H, makeSplit(8, { rounded: true, tint: 0.9 }));
-  assert.equal(captureBlits(gl, W * 2, Hh * 2), 2, 'rounded-clipped neighbor at seam invalidates left pane');
+  assert.equal(captureBlits(gl), 2, 'rounded-clipped neighbor at seam invalidates left pane');
 
   // Cross-pane kind-8 content lens: right-clipped child color change must invalidate left glass
   {
@@ -318,7 +343,7 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
     h2.gl.reset();
     h2.gl.recording(true);
     presentDamaged(h2.H, makeLens(false));
-    assert.equal(captureBlits(h2.gl, W * 2, Hh * 2), 1, 'cross-pane lens child change invalidates left glass');
+    assert.equal(captureBlits(h2.gl), 1, 'cross-pane lens child change invalidates left glass');
   }
 
   // Upstream progressive glass widened by bare adaptive text must propagate to downstream glass
@@ -345,7 +370,7 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
     h3.gl.reset();
     h3.gl.recording(true);
     presentDamaged(h3.H, makeBare(false));
-    assert.equal(captureBlits(h3.gl, W * 2, Hh * 2), 2, 'bare-text-widened upstream glass propagates to downstream glass');
+    assert.equal(captureBlits(h3.gl), 2, 'bare-text-widened upstream glass propagates to downstream glass');
   }
 
   // 6-step overlapping progressive glass chain must invalidate all 6 layers (backward scan + fail-closed)
@@ -371,7 +396,7 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
     h4.gl.reset();
     h4.gl.recording(true);
     presentDamaged(h4.H, makeChain(false));
-    assert.equal(captureBlits(h4.gl, W * 2, Hh * 2), 6, '6-glass overlapping chain invalidates all 6 layers');
+    assert.equal(captureBlits(h4.gl), 6, '6-glass overlapping chain invalidates all 6 layers');
   }
 
   // Forward-order 6-step overlapping glass chain + 7th glass at start must converge (0 blurs on static redraw,
@@ -404,11 +429,11 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
     h5.gl.reset();
     h5.gl.recording(true);
     presentDamaged(h5.H, makeFwdChain(true));
-    assert.equal(captureBlits(h5.gl, W * 2, Hh * 2), 0, 'forward 6-hop glass chain converges and caches with 0 re-blurs on static redraw');
+    assert.equal(captureBlits(h5.gl), 0, 'forward 6-hop glass chain converges and caches with 0 re-blurs on static redraw');
     h5.gl.reset();
     h5.gl.recording(true);
     presentDamaged(h5.H, makeFwdChain(false));
-    assert.ok(captureBlits(h5.gl, W * 2, Hh * 2) >= 2, 'edit at far end of forward 6-hop chain invalidates both end and 7th glass');
+    assert.ok(captureBlits(h5.gl) >= 2, 'edit at far end of forward 6-hop chain invalidates both end and 7th glass');
   }
 
   // Offscreen LAYER_TEX under glass caches on static frames, ignores unrelated layers,
@@ -435,31 +460,31 @@ test('cross-pane clipped progressive glass does not re-blur when adjacent pane s
     h6.gl.reset();
     h6.gl.recording(true);
     presentDamaged(h6.H, f);
-    assert.equal(captureBlits(h6.gl, W * 2, Hh * 2), 2, 'cold frame blurs both visible glass slots (2 blurs)');
+    assert.equal(captureBlits(h6.gl), 2, 'cold frame blurs both visible glass slots (2 blurs)');
     h6.gl.reset();
     h6.gl.recording(true);
     presentDamaged(h6.H, f);
-    assert.equal(captureBlits(h6.gl, W * 2, Hh * 2), 0, 'glass over static LAYER_TEX hits blur cache (0 re-blurs)');
+    assert.equal(captureBlits(h6.gl), 0, 'glass over static LAYER_TEX hits blur cache (0 re-blurs)');
     // Unrelated layer update must not invalidate either glass slot
     lUnrel[8] = 1;
     assert.equal(h6.H.layerRender(100, 8, 8, 2, lUnrel, 1), 1, 'unrelated layer update succeeds');
     h6.gl.reset();
     h6.gl.recording(true);
     presentDamaged(h6.H, f);
-    assert.equal(captureBlits(h6.gl, W * 2, Hh * 2), 0, 'unrelated layerRender leaves static glass blur cache intact (0 re-blurs)');
+    assert.equal(captureBlits(h6.gl), 0, 'unrelated layerRender leaves static glass blur cache intact (0 re-blurs)');
     // Relevant layer update invalidates only g1 (1 re-blur, g2 remains cached)
     l0[8] = 0; l0[10] = 1;
     assert.equal(h6.H.layerRender(99, 240, 240, 2, l0, 1), 1, 'layerRender update succeeds');
     h6.gl.reset();
     h6.gl.recording(true);
     presentDamaged(h6.H, f);
-    assert.equal(captureBlits(h6.gl, W * 2, Hh * 2), 1, 'relevant layerRender invalidates only dependent glass (1 re-blur)');
+    assert.equal(captureBlits(h6.gl), 1, 'relevant layerRender invalidates only dependent glass (1 re-blur)');
     // Unrelated layer destroy must not invalidate either glass slot
     h6.H.layerDestroy(100);
     h6.gl.reset();
     h6.gl.recording(true);
     presentDamaged(h6.H, f);
-    assert.equal(captureBlits(h6.gl, W * 2, Hh * 2), 0, 'unrelated layerDestroy leaves static glass blur cache intact (0 re-blurs)');
+    assert.equal(captureBlits(h6.gl), 0, 'unrelated layerDestroy leaves static glass blur cache intact (0 re-blurs)');
     h6.H.layerDestroy(99);
   }
 });
@@ -920,7 +945,7 @@ test('unchanged plain blur reuses only the last intact pyramid, with a fresh com
     gl.recording(true);
     presentDamaged(H, { buf, n: layer.length + 1 }, dirty);
     const count = name => gl.ops.filter(([op]) => op === name).length;
-    return [count('drawArrays'), captureBlits(gl, canvas.width, canvas.height), count('clear')];
+    return [count('drawArrays'), captureBlits(gl), count('clear')];
   }
   const save = () => { const s = {}; win.state.winSave(s); return s; };
   const empty = save();
@@ -979,7 +1004,7 @@ test('unchanged plain blur reuses only the last intact pyramid, with a fresh com
   const full = inst(0, 0, 800, 600, 14);
   full[7] = 36;
   const scaled = [full, fill, close];
-  draw(scaled);
+  assert.equal(draw(scaled)[1], 0, 'full-screen plain blur has no glass capture');
   const w = canvas.width, h = canvas.height;
   win.devicePixelRatio = 2;
   win.state.resizeOnly();

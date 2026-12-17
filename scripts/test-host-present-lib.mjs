@@ -16,6 +16,8 @@ export function makeGl(source, shadow = false) {
   const stats = { bufferData: 0, bufferSubData: 0, inst: 0, instOne: 0, texSub: 0, texSubCalls: 0, segsRows: 0, draws: 0, blits: 0, calls: 0 };
   let unit = 0;
   const ops = [];
+  const colorAttachments = new WeakMap();
+  let drawFb = null, readFb = null;
   let record = false;
   const consts = {
     VERTEX_SHADER: 0x8b31, FRAGMENT_SHADER: 0x8b30, COMPILE_STATUS: 0x8b81, LINK_STATUS: 0x8b82, NO_ERROR: 0,
@@ -41,6 +43,16 @@ export function makeGl(source, shadow = false) {
     bufferData: (t, d) => {
       stats.bufferData += bytesOf(d);
       if (record) ops.push(['bufferData', bytesOf(d)]);
+    },
+    bindFramebuffer: (target, fb) => {
+      if (target !== gl.READ_FRAMEBUFFER) drawFb = fb;
+      if (target !== gl.DRAW_FRAMEBUFFER) readFb = fb;
+      if (record) ops.push(['bindFramebuffer', target, fb]);
+    },
+    framebufferTexture2D: (target, attachment, textureTarget, texture, level) => {
+      const fb = target === gl.READ_FRAMEBUFFER ? readFb : drawFb;
+      if (fb && attachment === gl.COLOR_ATTACHMENT0) colorAttachments.set(fb, texture);
+      if (record) ops.push(['framebufferTexture2D', target, attachment, textureTarget, texture, level]);
     },
     activeTexture: (u) => { unit = u; if (record) ops.push(['activeTexture', u]); },
     bufferSubData: (t, off, d) => { stats.bufferSubData += bytesOf(d); if (record) ops.push(['bufferSubData', off, bytesOf(d)]); },
@@ -98,7 +110,7 @@ export function makeGl(source, shadow = false) {
   gl.drawingBufferWidth = 0;
   gl.drawingBufferHeight = 0;
   return {
-    gl, stats, ops, held,
+    gl, stats, ops, held, colorAttachments,
     reset() { for (const k of Object.keys(stats)) stats[k] = 0; ops.length = 0; },
     recording(on) { record = on; ops.length = 0; },
   };

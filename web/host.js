@@ -3771,16 +3771,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       // Two halvings at once, for a level a wide Gaussian follows: their kernel (8 texels each way, variance 3.75
       // texels) as 4 x 4 bilinear looks, the two nearest texels each way one look, the next two the other, the look
       // placed for the same variance
+      vec2 off = u_b.zw;
+      vec2 lo8 = off + lo;
       vec2 c = floor(gl_FragCoord.xy) * 4.0 + 2.0;
       vec4 o4 = vec4(-3.0333333, -0.9545454, 0.9545454, 3.0333333);
       vec4 w4 = vec4(0.15625, 0.34375, 0.34375, 0.15625);
       vec4 acc = vec4(0.0);
       for (int iy = 0; iy < 4; iy++) {
-        float uy = clamp((c.y + o4[iy]) * ts.y, lo.y, hi.y);
-        vec4 row = texture(u_src, vec2(clamp((c.x + o4.x) * ts.x, lo.x, hi.x), uy)) * w4.x +
-                   texture(u_src, vec2(clamp((c.x + o4.y) * ts.x, lo.x, hi.x), uy)) * w4.y +
-                   texture(u_src, vec2(clamp((c.x + o4.z) * ts.x, lo.x, hi.x), uy)) * w4.z +
-                   texture(u_src, vec2(clamp((c.x + o4.w) * ts.x, lo.x, hi.x), uy)) * w4.w;
+        float uy = clamp(off.y + (c.y + o4[iy]) * ts.y, lo8.y, hi.y);
+        vec4 row = texture(u_src, vec2(clamp(off.x + (c.x + o4.x) * ts.x, lo8.x, hi.x), uy)) * w4.x +
+                   texture(u_src, vec2(clamp(off.x + (c.x + o4.y) * ts.x, lo8.x, hi.x), uy)) * w4.y +
+                   texture(u_src, vec2(clamp(off.x + (c.x + o4.z) * ts.x, lo8.x, hi.x), uy)) * w4.z +
+                   texture(u_src, vec2(clamp(off.x + (c.x + o4.w) * ts.x, lo8.x, hi.x), uy)) * w4.w;
         acc += row * w4[iy];
       }
       o = acc;
@@ -3928,12 +3930,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     #endif
     #if POST_MODE == 0 || POST_MODE == 1
     if (POST_MODE == 1 || u_a.z < 1.5) {
-      vec2 uv = gl_FragCoord.xy * 2.0 * ts;
-      vec4 s = texture(u_src, clamp(uv, lo, hi)) * 4.0;
-      s += texture(u_src, clamp(uv - ts, lo, hi));
-      s += texture(u_src, clamp(uv + ts, lo, hi));
-      s += texture(u_src, clamp(uv + vec2(ts.x, -ts.y), lo, hi));
-      s += texture(u_src, clamp(uv + vec2(-ts.x, ts.y), lo, hi));
+      vec2 off = u_b.zw;
+      vec2 lo1 = off + lo;
+      vec2 uv = off + gl_FragCoord.xy * 2.0 * ts;
+      vec4 s = texture(u_src, clamp(uv, lo1, hi)) * 4.0;
+      s += texture(u_src, clamp(uv - ts, lo1, hi));
+      s += texture(u_src, clamp(uv + ts, lo1, hi));
+      s += texture(u_src, clamp(uv + vec2(ts.x, -ts.y), lo1, hi));
+      s += texture(u_src, clamp(uv + vec2(-ts.x, ts.y), lo1, hi));
       o = s / 8.0;
       return;
     }
@@ -6594,7 +6598,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     ];
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
-  function postPass(src, sw, sh, dst, w, h, mode, sg, dx, dy, clear = false, cArr = null) {
+  function postPass(src, sw, sh, dst, w, h, mode, sg, dx, dy, clear = false, cArr = null, srcOx = 0, srcOy = 0) {
     const pm = getPostMode(mode);
     if (!pm) return false;
     if (progNow !== pm.p) {
@@ -6617,7 +6621,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, src.t);
     if (u.u_a) gl.uniform4f(u.u_a, 1 / src.w, 1 / src.h, mode, sg);
-    if (u.u_b) gl.uniform4f(u.u_b, (sw - 0.5) / src.w, (sh - 0.5) / src.h, dx, dy);
+    if (u.u_b) {
+      if (mode === 1 || mode === 8) {
+        gl.uniform4f(u.u_b, (srcOx + sw - 0.5) / src.w, (srcOy + sh - 0.5) / src.h, srcOx / src.w, srcOy / src.h);
+      } else {
+        gl.uniform4f(u.u_b, (sw - 0.5) / src.w, (sh - 0.5) / src.h, dx, dy);
+      }
+    }
     if (cArr && u.u_c) gl.uniform4fv(u.u_c, cArr);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     return true;
@@ -6759,6 +6769,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       t = gl.createTexture();
       if (!t) return null;
       gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.texStorage2D(gl.TEXTURE_2D, 1, format, w, h);
       fb = gl.createFramebuffer();
       if (fb) {
@@ -7194,18 +7208,23 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function blurGlass(m) {
     const w = m.w, h = m.h, k = m.k, contained = m.contained;
     const fusedOn = H.env('INVAR_BLUR_FUSED') !== '0' && !(coldDraws && winActive === 0);
+    const directCv = !!(target && cv && target === cv.fb && cv.t && k >= 1 && !m.progressive && !contained);
     ensureLevels(w, h);
     gl.disable(gl.BLEND);
     // (the copy and the passes whole, not cut to the part: a blit is cut by the scissor too)
     gl.disable(gl.SCISSOR_TEST);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, lv[0].fb);
-    // Skip gl.invalidateFramebuffer here too (see postPass).
-    gl.blitFramebuffer(m.px0, m.pb0, m.px0 + w, m.pb0 + h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    if (!directCv) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, lv[0].fb);
+      if (!isWebKitBrowser() && typeof gl.invalidateFramebuffer === 'function') {
+        gl.invalidateFramebuffer(gl.DRAW_FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]);
+      }
+      gl.blitFramebuffer(m.px0, m.pb0, m.px0 + w, m.pb0 + h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    }
     unbindPostExtra();
     const [lw, lh] = grabLevels(m);
     if (m.dualScale) {
-      if (!postPass(lv[0], lw[0], lh[0], lv[1], lw[1], lh[1], 1, 0, 0, 0)) return;
+      if (!postPass(directCv ? cv : lv[0], lw[0], lh[0], lv[1], lw[1], lh[1], 1, 0, 0, 0, false, null, directCv ? m.px0 : 0, directCv ? m.pb0 : 0)) return;
       const wsp = (m.dualWsp > 0 ? m.dualWsp : 14.0) * rtScale();
       const wsk = wsp / 8.0;
       const wpre = 0.75 * (1.0 - 1.0 / 64.0) / 3.0 + 1.0 / 6.0;
@@ -7304,13 +7323,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (!postPass(lv[0], w, h, lv[4], w, h, 3, 0, 0, 0, false, m.edge)) return;
     }
     if (k >= 2 && !contained && m.sg > 0.3 && (k >= 3 || m.sg >= MB_X4_SG) && fusedOn) {
-      if (!postPass(lv[0], lw[0], lh[0], lv[2], lw[2], lh[2], 8, 0, 0, 0)) return;
+      if (!postPass(directCv ? cv : lv[0], lw[0], lh[0], lv[2], lw[2], lh[2], 8, 0, 0, 0, false, null, directCv ? m.px0 : 0, directCv ? m.pb0 : 0)) return;
       for (let j = 3; j <= k; j++) {
         if (!postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0)) return;
       }
     } else {
       for (let j = 1; j <= k; j++) {
-        if (!postPass(j === 1 && contained ? lv[4] : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0)) return;
+        const useCv = j === 1 && directCv;
+        if (!postPass(useCv ? cv : (j === 1 && contained ? lv[4] : lv[j - 1]), lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, false, null, useCv ? m.px0 : 0, useCv ? m.pb0 : 0)) return;
       }
     }
     if (m.sg > 0.3) {
