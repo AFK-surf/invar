@@ -112,7 +112,7 @@ pub struct Media {
   priv mut decode_failed : Bool
   priv mut start_at : Double
   priv mut started : Bool
-  priv mut speed : Double
+  priv speed : signals::Signal[Double]
   priv mut subs_on : Bool
   priv mut subtitle : Bool
   priv mut cues : Array[codec::Cue]
@@ -124,8 +124,8 @@ pub struct Media {
   priv mut scrub_sent : Double
   priv mut scrub_played : Bool
   priv mut pinned : Option[MediaStatus]
-  priv mut volume : Double
-  priv mut muted : Bool
+  priv volume : signals::Signal[Double]
+  priv muted : signals::Signal[Bool]
 }
 
 ///|
@@ -180,7 +180,7 @@ pub fn Media::new(key? : String, speeds? : Array[Double], nudge_ms? : Double, do
     decode_failed: false,
     start_at: 0.0,
     started: false,
-    speed: 1.0,
+    speed: signals::signal(1.0, same=fn(a, b) { a == b }),
     subs_on: true,
     subtitle: false,
     cues: [],
@@ -192,8 +192,8 @@ pub fn Media::new(key? : String, speeds? : Array[Double], nudge_ms? : Double, do
     scrub_sent: -1.0,
     scrub_played: false,
     pinned: Option::None,
-    volume: 1.0,
-    muted: false,
+    volume: signals::signal(1.0, same=fn(a, b) { a == b }),
+    muted: signals::signal(false, same=fn(a, b) { a == b }),
   }
 }
 
@@ -207,11 +207,13 @@ pub fn Media::open(self : Media, track : MediaTrack, start? : Double, play? : Bo
   self.close_view()
   self.decode_failed = false
   let n = ui::NativeView::video(track.mime, track.read, direct=track.direct)
-  if self.speed != 1.0 {
-    n.rate(self.speed)
+  let speed = self.speed.untracked()
+  if speed != 1.0 {
+    n.rate(speed)
   }
-  if self.muted || self.volume < 1.0 {
-    n.volume(if self.muted { 0.0 } else { self.volume })
+  let volume = if self.muted.untracked() { 0.0 } else { self.volume.untracked() }
+  if volume < 1.0 {
+    n.volume(volume)
   }
   if start > 0.0 {
     n.seek(start)
@@ -348,7 +350,7 @@ pub fn Media::upright(self : Media) -> Unit {
 ///|
 /// The speed it plays at.
 pub fn Media::speed(self : Media) -> Double {
-  self.speed
+  self.speed.get()
 }
 
 ///|
@@ -455,12 +457,8 @@ pub fn Media::nudge_ms(self : Media) -> Double {
 ///|
 /// The speed after this one.
 pub fn Media::step_speed(self : Media) -> Unit {
-  let i = collections::arr_search(self.speeds, self.speed).unwrap_or(0)
-  self.speed = self.speeds[((i + 1) % self.speeds.length())]
-  match self.view {
-    Some(n) => n.rate(self.speed)
-    Option::None => ()
-  }
+  let i = collections::arr_search(self.speeds, self.speed.untracked()).unwrap_or(0)
+  self.set_speed(self.speeds[(i + 1) % self.speeds.length()])
 }
 
 ///|
@@ -472,38 +470,42 @@ pub fn Media::speeds(self : Media) -> Array[Double] {
 ///|
 /// At `speed` from now on (one of its speeds, or another: a speed held a while, then let go).
 pub fn Media::set_speed(self : Media, speed : Double) -> Unit {
-  self.speed = speed
   match self.view {
     Some(n) => n.rate(speed)
     Option::None => ()
   }
+  self.speed.set(speed)
 }
 
 ///|
 /// How loud it plays (0 … 1), whether its sound is off.
 pub fn Media::volume(self : Media) -> (Double, Bool) {
-  (self.volume, self.muted)
+  (self.volume.get(), self.muted.get())
 }
 
 ///|
 /// As loud as `volume` (0 … 1), its sound on again (none at 0).
 pub fn Media::set_volume(self : Media, volume : Double) -> Unit {
-  self.volume = if volume < 0.0 { 0.0 } else if volume > 1.0 { 1.0 } else { volume }
-  self.muted = self.volume == 0.0
+  let level = if volume < 0.0 { 0.0 } else if volume > 1.0 { 1.0 } else { volume }
   match self.view {
-    Some(n) => n.volume(self.volume)
+    Some(n) => n.volume(level)
     Option::None => ()
   }
+  signals::batch(fn() {
+    self.volume.set(level)
+    self.muted.set(level == 0.0)
+  })
 }
 
 ///|
 /// Its sound off, or on again as loud as it was.
 pub fn Media::toggle_mute(self : Media) -> Unit {
-  self.muted = !self.muted
+  let muted = !self.muted.untracked()
   match self.view {
-    Some(n) => n.volume(if self.muted { 0.0 } else { self.volume })
+    Some(n) => n.volume(if muted { 0.0 } else { self.volume.untracked() })
     Option::None => ()
   }
+  self.muted.set(muted)
 }
 
 ///|
