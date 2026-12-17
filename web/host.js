@@ -4176,17 +4176,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (a <= 0.104) return MB_KIND_LIQUID_CLEAR;
     return MB_KIND_LIQUID_SINGLE;
   }
-  // Background idle prewarm order: lightweight UI kinds first, then blur passes (basic + dual-scale liquid glass),
-  // then glass/lens kinds and adaptive ink samplers. Never prewarms the fallback all-kinds uber-shader (ONE_KIND=-1)
-  // or rare modes (hole, bubble-tail liquid, contained, progressive): those compile on demand in parallel.
+  // Background idle prewarm order: lightweight UI kinds + image/cached-group blit (kind 4) first, then adaptive text
+  // (kinds 7/11), then blur passes (basic + dual-scale liquid glass), then glass/lens kinds and adaptive ink samplers.
+  // Never prewarms the fallback all-kinds uber-shader (ONE_KIND=-1) or rare modes (hole, bubble-tail liquid, contained,
+  // progressive): those compile on demand in parallel.
   const PREWARM_PLAN = [
     { type: 'kind', idx: 16 },
     { type: 'kind', idx: 1 },
     { type: 'kind', idx: 2 },
+    { type: 'kind', idx: 4 },
     { type: 'kind', idx: 7 },
     { type: 'kind', idx: 11 },
     { type: 'kind', idx: 0 },
-    { type: 'kind', idx: 4 },
     { type: 'kind', idx: 10 },
     { type: 'kind', idx: 3 },
     { type: 'post', mode: 1 },

@@ -369,10 +369,11 @@ function frameOf(...insts) {
 
 const flushMicrotasks = () => new Promise((r) => setImmediate(r));
 
-// Background idle prewarm plan: lightweight UI kinds first, then blur passes (basic + dual-scale),
-// then glass/lens kinds and adaptive ink samplers. Never prewarms the fallback uber-shader (-1) or
-// rare modes (hole 9, bubble-tail 13, contained post 3, progressive post 4/7).
-const PREWARM_KINDS = [0, 1, 2, 7, 11, 4, 10, 3, 5, 20, 21, 6, 8];
+// Background idle prewarm plan: lightweight UI kinds + image/cached-group blit (kind 4) first,
+// then adaptive text (kinds 7/11), then blur passes (basic + dual-scale), then glass/lens kinds
+// and adaptive ink samplers. Never prewarms the fallback uber-shader (-1) or rare modes (hole 9,
+// bubble-tail 13, contained post 3, progressive post 4/7).
+const PREWARM_KINDS = [0, 1, 2, 4, 7, 11, 10, 3, 5, 20, 21, 6, 8];
 const PREWARM_POST_MODES = [1, 2, 8, 5, 6];
 const PREWARM_AD_COUNT = 2;
 const PREWARM_TOTAL = PREWARM_KINDS.length + PREWARM_POST_MODES.length + PREWARM_AD_COUNT;
@@ -2774,7 +2775,7 @@ test('full prewarm is adopted unless the needed short clip is already ready', ()
     if (cached) b.H.present(frame, 5, 1, 1, 1);
     else b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
     b.drainTasks(400);
-    assert.deepEqual(b.gl.oneKinds(), cached ? [...clipKinds, 11, 8, 6, 20, 21, 5, 0, 1, 2, 7, 4, 10, 3] : PREWARM_KINDS);
+    assert.deepEqual(b.gl.oneKinds(), cached ? [...clipKinds, 11, 8, 6, 20, 21, 5, 0, 1, 2, 4, 7, 10, 3] : PREWARM_KINDS);
     const linked = b.gl.count('linkProgram');
     ready = false;
     b.H.present(frame, 5, 1, 1, 1);
@@ -2838,7 +2839,7 @@ function clippedBasic(kind, inset = 5) {
   return item;
 }
 
-test('idle links cover the first rounded box, then outer clips on kinds 7, 11 and 0', () => {
+test('idle links cover the first rounded box, then image/group blit (4) and outer clips on kinds 7, 11 and 0', () => {
   let ready = true;
   const b = makeBrowser({ completionStatus: () => ready });
   const box = makeInst(0); box[36] = 4;
@@ -2857,13 +2858,13 @@ test('idle links cover the first rounded box, then outer clips on kinds 7, 11 an
   ready = true;
   b.runNextTask(); // completion of full 16
   const clips = clipInstances();
-  for (const [i, kind] of [16, 1, 2, 7, 11, 0].entries()) {
+  for (const [i, kind] of [16, 1, 2, 4, 7, 11, 0].entries()) {
     if (i > 0) b.drainTasks(3); // cooldown, idle link, completion
     assert.equal(b.gl.oneKinds().at(-1), kind);
     assert.equal(b.gl.count('linkProgram'), links + i + 1);
     if (kind === 1 || kind === 2) continue;
-    const item = kind === 16 ? clippedBasic(0, 0) : clips[clipKinds.indexOf(kind)];
-    if (kind !== 16) item[44] = 1;
+    const item = kind === 16 ? clippedBasic(0, 0) : kind === 4 ? makeInst(4) : clips[clipKinds.indexOf(kind)];
+    if (kind !== 16 && kind !== 4) item[44] = 1;
     assert.equal(b.H.present(frameOf(item), 1, 1, 1, 1), 'presented');
     assert.equal(b.H.isShaderWaiting(), false);
     assert.deepEqual(kindDraws(b.gl).at(-1), [String(kind), 1]);
@@ -3125,7 +3126,7 @@ test('a lost context cancels scheduled prewarm and shader wait, and the context 
   b.H.present(frame, 2, 1, 1, 1);
   assert.deepEqual(b.gl.oneKinds().slice(-2), [16, 1], 'both plain programs rebuilt');
   b.drainTasks(400);
-  const restoredPlan = [16, 1, 2, 7, 11, 0, ...PREWARM_KINDS.slice(5)];
+  const restoredPlan = [16, 1, 2, 4, 7, 11, 0, ...PREWARM_KINDS.slice(6)];
   assert.deepEqual(b.gl.oneKinds().slice(kindsBeforeRestoreFrame), [16, 1, ...restoredPlan]);
   assert.equal(count('linkProgram'), linksAfterFastRestore + 2 + 1 + PREWARM_TOTAL, 'the restored context prewarms all planned programs');
 });
@@ -3656,4 +3657,40 @@ test('H.stop() cancels idle prewarm timers and drops unadopted pending links acr
   assert.equal(popup.gl.count('linkProgram'), popupLinksAtStop, 'H.stop() prevents any further popup linkProgram calls');
   // Unadopted in-flight prewarm program on main window was deleted on stop
   assert.ok(b.gl.deletedProgs.size >= 1, 'H.stop() deletes unadopted pending prewarm program');
+});
+
+test('non-glass idle prewarm warms image/cached-group blit (kind 4) ahead of adaptive text (kinds 7 and 11)', () => {
+  const b = makeBrowser({ parallel: true });
+  // Frame 1 paints a clipped non-glass home screen: full rounded box (16), full glyph (1), full shadow (2), path (10).
+  const box = clippedBasic(0, 0);
+  const glyph = clippedBasic(1, 0);
+  const shadow = makeInst(2);
+  shadow[44] = 1;
+  b.H.present(frameOf(box, glyph, shadow, makeInst(10)), 4, 1, 1, 1);
+  // Drain only the first 2 idle prewarm links (full kind 0 + next highest priority slot).
+  let started = 0;
+  let before = b.gl.oneKinds().length;
+  for (let i = 0; i < 60 && started < 2; i++) {
+    b.runNextTask();
+    const now = b.gl.oneKinds().length;
+    if (now > before) {
+      started += now - before;
+      before = now;
+    }
+  }
+  const warmed = b.gl.oneKinds();
+  const idx4 = warmed.indexOf(4);
+  const idx7 = warmed.indexOf(7);
+  const idx11 = warmed.indexOf(11);
+  assert.ok(idx4 >= 0, `kind 4 must be warmed within first 2 idle slots; warmed=${JSON.stringify(warmed)}`);
+  assert.ok(idx7 < 0 || idx4 < idx7, `kind 4 must precede adaptive text kind 7; warmed=${JSON.stringify(warmed)}`);
+  assert.ok(idx11 < 0 || idx4 < idx11, `kind 4 must precede adaptive glyph kind 11; warmed=${JSON.stringify(warmed)}`);
+  // Complete the in-flight kind 4 poll so it is ready for immediate adoption.
+  b.runNextTask();
+  const linksBeforeOpen = b.gl.count('linkProgram');
+  const img = makeInst(4);
+  img[2] = 240; img[3] = 160;
+  assert.equal(b.H.present(frameOf(box, img), 2, 1, 1, 1), 'presented', 'early image/cached-group present never defers');
+  assert.equal(b.H.isShaderWaiting(), false, 'early image/cached-group present triggers zero shader wait');
+  assert.equal(b.gl.count('linkProgram'), linksBeforeOpen, 'early image/cached-group present links zero new shaders');
 });
