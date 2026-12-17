@@ -372,6 +372,7 @@ fn glide_runs(s : String) -> Array[text::Run] {
       underline: false,
       link: "",
       drawing: None,
+      drawing_image: Option::None,
       drawing_strokes: [],
       tabular: None,
       diagonal_fractions: false,

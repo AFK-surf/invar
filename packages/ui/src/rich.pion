@@ -729,14 +729,18 @@ fn Rich::run_pill_edges(self : Rich, k : Int, size : Double) -> (Double, Double)
 /// The room a run of `size` has on its ground either side of its words, and after it off its ground (none without
 /// one), to the half pixel.
 fn Rich::run_room(self : Rich, r : text::Run, size : Double) -> (Double, Double) {
-  let half = fn(v : Double) { (v * 2.0).round() / 2.0 }
   if self.run_bg(r) == 0L {
     (0.0, 0.0)
   } else {
-    match r.ground {
-      Some(g) => (half(g.room * size), half(g.after * size))
-      Option::None => (half(size * 0.3), 0.0)
-    }
+    ground_room(r.ground, size)
+  }
+}
+
+fn ground_room(ground : Option[text::Ground], size : Double) -> (Double, Double) {
+  let half = fn(v : Double) { (v * 2.0).round() / 2.0 }
+  match ground {
+    Some(g) => (half(g.room * size), half(g.after * size))
+    Option::None => (half(size * 0.3), 0.0)
   }
 }
 
@@ -3170,7 +3174,7 @@ fn cut_rich(r : Rich, lay : RichLayout, w : Double, settle~ : Bool = true) -> Ri
       off = off + n
     }
     if dots {
-      runs.push(text::Run::{ ..last, text: "…", link: "", drawing: Option::None, drawing_strokes: [] })
+      runs.push(text::Run::{ ..last, text: "…", link: "", drawing: Option::None, drawing_image: Option::None, drawing_strokes: [] })
     }
     Rich::{ ..r, runs }
   }
@@ -3884,6 +3888,7 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
             rec_line(self.ninst, y - max_hw, d.height + 2.0 * max_hw)
           }
           let color = colors[rk]
+          self.emit_inline_image(r.runs[rk].drawing_image.unwrap_or(0), d, x, y, alpha)
           for path in d.paths { self.emit_shape_or_defer(x, y, path, true, 0.0, false, color, alpha, unplaced_shapes, bstart, scale_mult?=shape_scale_mult, snap_phase=true) }
           for s in strokes {
             let stroke_color = if s.color != 0L { s.color } else { color }

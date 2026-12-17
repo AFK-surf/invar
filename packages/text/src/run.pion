@@ -24,6 +24,8 @@ pub struct Run {
   pub underline : Bool
   pub link : String
   pub drawing : Option[InlineDrawing]
+  /// Positive texture handle painted under the drawing's vectors and words. Ignored without a drawing box.
+  pub drawing_image : Option[Int]
   /// stroked vector paths drawn alongside `drawing` (in ems of the run's size; ignored when `drawing` is `None`)
   pub drawing_strokes : Array[InlineStroke]
   /// its digits all one width (Some(true): OpenType tnum), proportional (Some(false): tnum off, though the paragraph's
@@ -74,7 +76,7 @@ pub fn inline_stroke(outlines : Array[(Array[Double], Bool)], width : Double, co
   InlineStroke::{ outlines: outlines, width: width, color: color }
 }
 ///|
-pub fn span(text : String, weight? : Int, bold? : Bool, italic? : Bool, emph? : Bool, code? : Bool, mono? : Bool, serif? : Bool, face? : Option[Int], scale? : Double, color? : Int64, bg? : Int64, ground? : Option[Ground], strike? : Bool, underline? : Bool, link? : String, drawing? : Option[InlineDrawing], drawing_strokes? : Array[InlineStroke], tabular? : Option[Bool], diagonal_fractions? : Bool) -> Run {
+pub fn span(text : String, weight? : Int, bold? : Bool, italic? : Bool, emph? : Bool, code? : Bool, mono? : Bool, serif? : Bool, face? : Option[Int], scale? : Double, color? : Int64, bg? : Int64, ground? : Option[Ground], strike? : Bool, underline? : Bool, link? : String, drawing? : Option[InlineDrawing], drawing_image? : Option[Int], drawing_strokes? : Array[InlineStroke], tabular? : Option[Bool], diagonal_fractions? : Bool) -> Run {
   let weight = weight.unwrap_or(0)
   let bold = bold.unwrap_or(false)
   let italic = italic.unwrap_or(false)
@@ -112,6 +114,7 @@ pub fn span(text : String, weight? : Int, bold? : Bool, italic? : Bool, emph? : 
     underline: underline,
     link: link,
     drawing: drawing,
+    drawing_image: drawing_image.unwrap_or(Option::None),
     drawing_strokes: drawing_strokes,
     tabular: tabular,
     diagonal_fractions: diagonal_fractions,

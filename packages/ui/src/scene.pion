@@ -2139,6 +2139,9 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   // (clusters a field's inline replacements put in its words' place: ShapedInl, not shaped again larger)
   let inl = s.extra.inl
   let has_inl = !inl.draw.is_empty()
+  if has_inl && !inl.grounds.is_empty() {
+    self.emit_inline_grounds(tl, ox, oy, center_in, alpha, cy0, cy1)
+  }
   if zoom != 1.0 && !has_inl {
     match font {
       Some((size, weight, style, spacing)) =>
@@ -2231,7 +2234,7 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
         } else {
           span_color(spans, s.start_at(c), color)
         }
-        self.emit_inline_drawing(inl, inl.draw[c], ox + dx + xc, oy + line.to_double() * tl.line_h + tl.ascent, base_col, alpha, cy0, cy1)
+        self.emit_inline_drawing(inl, inl.draw[c], ox + dx + xc + s.shift_at(c), oy + line.to_double() * tl.line_h + tl.ascent, base_col, alpha, cy0, cy1)
       }
       continue
     }
@@ -2411,6 +2414,50 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
 }
 
 ///|
+/// Paint all grounds before the glyphs. Walk implicit positions once, even for many pills on one long line.
+fn Ctx::emit_inline_grounds(self : Ctx, tl : TextLayout, ox : Double, oy : Double, center_in : Double, alpha : Double, cy0 : Double, cy1 : Double) -> Unit {
+  let mut pen = 0.0
+  let mut at = 0
+  for g in tl.shaped.extra.inl.grounds {
+    let line = tl.line_of_at(g.first)
+    let top = oy + line.to_double() * tl.line_h
+    let base = top + tl.ascent
+    let (y, h, radius) = match g.ground {
+      Some(spec) => pill_ground_rect(spec, g.size, base - g.mid, base - g.mid, top, tl.line_h)
+      Option::None => (base - g.asc - 1.0, g.asc + g.desc + 2.0, dmin(4.0, (g.asc + g.desc) / 2.0))
+    }
+    if y > cy1 || y + h < cy0 {
+      left_out()
+      continue
+    }
+    let last = g.end - 1
+    let (x0, x1) = if tl.xs_raw.is_empty() {
+      while at < g.first {
+        pen = pen + tl.shaped.adv[at]
+        at = at + 1
+      }
+      let start = pen
+      while at < g.end {
+        pen = pen + tl.shaped.adv[at]
+        at = at + 1
+      }
+      (start, pen)
+    } else {
+      (tl.x_at(g.first), tl.x_at(last) + tl.adv_at(last))
+    }
+    let dx = words_line_dx(center_in, tl.line_w_of(line))
+    self.emit_rect(ox + dx + x0, y, x1 - x0 - g.after, h, radius, g.bg, 0.0, 0L, alpha)
+  }
+}
+
+fn Ctx::emit_inline_image(self : Ctx, tid : Int, dr : text::InlineDrawing, x : Double, y : Double, alpha : Double) -> Unit {
+  if tid > 0 {
+    self.push_inst(x, y, dr.width, dr.height, 0.0, 4.0, 0.0, 0.0, 0xFFFFFFFFL, alpha, 0.0, 0.0, 1.0, 1.0)
+    self.inst[(self.ninst - 1) * inst_size + 20] = tid.to_float()
+  }
+}
+
+///|
 /// Drawing `d` of a field's inline replacements (ShapedInl's `drawings` and `strokes`) at `x` along its line, its
 /// baseline on the line's (`base`), in `color` (the ink what is painted says over it, Ctx::push_inst), as a paragraph's
 /// drawing is (Ctx::emit_rich_glyphs_each): left out where it is wholly outside the clip's `cy0`..`cy1`.
@@ -2431,6 +2478,9 @@ fn Ctx::emit_inline_drawing(self : Ctx, inl : ShapedInl, d : Int, x : Double, ba
   }
   if rec_whole.v {
     rec_line(self.ninst, y - max_hw, dr.height + 2.0 * max_hw)
+  }
+  if d < inl.images.length() {
+    self.emit_inline_image(inl.images[d], dr, x, y, alpha)
   }
   for path in dr.paths {
     self.emit_shape_or_defer(x, y, path, true, 0.0, false, color, alpha, Option::None, 0, snap_phase=true)

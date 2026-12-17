@@ -7680,11 +7680,14 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     }
   }
   let pw_shown = pw_words_drawn.unwrap_or(pw_words)
+  // Drawings occupy clusters even when their concatenated text is empty. Keep the accessible text unchanged.
+  let has_run_content = p.has_runs && (pw_words != "" || (content is Some(c) && inline_runs_show(c.runs)))
+  let has_words_box = has_run_content || pw_words != "" || pw_words_drawn is Some(_)
   // (asked only of what has words)
-  let words_scale = if pw_words != "" || pw_words_drawn is Some(_) { tree.words_scale_of(cid) } else { 1.0 }
+  let words_scale = if has_words_box { tree.words_scale_of(cid) } else { 1.0 }
   // (its own words set in its content box, its laid-out box less its padding and border, in its middle where it says so:
   // Tree::words_frame; a box with neither (PaintNode's words_framed, one bit), or saying no words of its own, its whole box)
-  let (tx, ty, tw, th, tmid) = if p.words_framed && (pw_words != "" || pw_words_drawn is Some(_)) { words_box_of(tree, cid, cw, ch) } else { (0.0, 0.0, cw, ch, false) }
+  let (tx, ty, tw, th, tmid) = if p.words_framed && has_words_box { words_box_of(tree, cid, cw, ch) } else { (0.0, 0.0, cw, ch, false) }
   let start = self.ninst
   // (who drew what kept: the node's, each glyph's cell as it is made)
   let was = inst_owners.painting
@@ -7705,7 +7708,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   let mut glass_break_gap = 0.0
   let mut cut_from = 0
   let mut cut_to = 0
-  let has_text = bones == 0L && ((pw_words != "" && p.has_runs) || pw_shown != "")
+  let has_text = bones == 0L && (has_run_content || pw_shown != "")
   // (made as its words are laid out, as many as they place: none for words that place none, the shared empty ones kept)
   let mut glyphs = empty_unplaced_glyphs
   // (the glyphs it draws from, told as they are drawn: kept in the atlas as long as it is composed, view_glyphs_held)
@@ -8012,7 +8015,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         Option::None
       }
     }
-    if pw_words != "" && p.has_runs {
+    if has_run_content {
       match content {
         Some(c) => {
           // (in pieces each set its own way: one paragraph, as Ctx::rich's; one line given less than it is wide cut to it,
