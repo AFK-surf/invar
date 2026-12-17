@@ -4020,7 +4020,7 @@ test('KHR idle prewarm flushes each kind, post and adaptive link immediately bef
   b.H.stop();
 });
 
-test('non-KHR fence-backed idle prewarm flushes strictly once per link via issueFence (no double flush)', () => {
+test('non-KHR fence-backed idle prewarm flushes strictly once per link and once per 1x1 draw via issueFence (no double flush)', () => {
   const nowRef = { now: 100 };
   const b = makeBrowser({
     parallel: false, fenceSync: true, nowRef, syncStatus: () => true,
@@ -4030,14 +4030,105 @@ test('non-KHR fence-backed idle prewarm flushes strictly once per link via issue
   const frame = frameOf(makeInst(0), makeNonKhrGlassFrame().glass);
   assert.equal(b.H.present(frame, 2, 1, 1, 1), 'presented');
   const flushesBefore = b.gl.count('flush');
+  const drawsBefore = b.gl.count('drawArraysInstanced');
   const op = b.gl.ops.length;
   nowRef.now = b.pendingTasks()[0].due;
   b.runNextTask();
   nowRef.now += 80;
   b.drainTasks(100);
   assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6]);
-  assert.equal(b.gl.count('flush') - flushesBefore, 3, 'non-KHR prewarm flushes once per fenced link without duplicating');
+  assert.equal(b.gl.count('drawArraysInstanced') - drawsBefore, 3, 'non-KHR prewarm issues one 1x1 first-use draw for each of K11/K8/K6');
+  assert.equal(b.gl.count('flush') - flushesBefore, 6, 'non-KHR prewarm flushes once per fenced link and once per fenced 1x1 draw without duplicating');
   b.H.stop();
+});
+
+test('non-KHR hardware idle prewarm runs 1x1 drawFirstUse for K11/K8/K6 with reused FBO, waits for idle budget, yields during animation, preserves cv, and fails open', () => {
+  let ready = true;
+  let idleBudget = 20;
+  let idleTimedOut = false;
+  const nowRef = { now: 100 };
+  const b = makeBrowser({
+    parallel: false, fenceSync: true, nowRef,
+    syncStatus: () => ready,
+    idleDeadline: () => ({ didTimeout: idleTimedOut, timeRemaining: () => idleBudget }),
+  });
+  b.H.renderInfo = () => 'Adreno (TM) 740';
+  const { glass } = makeNonKhrGlassFrame();
+  assert.equal(b.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+
+  let createdFbs = 0, deletedFbs = 0;
+  const origCreateFb = b.gl.gl.createFramebuffer;
+  const origDeleteFb = b.gl.gl.deleteFramebuffer;
+  b.gl.gl.createFramebuffer = (...args) => { createdFbs++; return origCreateFb(...args); };
+  b.gl.gl.deleteFramebuffer = (...args) => { deletedFbs++; return origDeleteFb(...args); };
+  const op = b.gl.ops.length;
+
+  // Start link #1 (K11), let its link fence signal, then verify phase='draw' waits for requestIdleCallback budget
+  // and yields while animating (<80ms quiet).
+  ready = false;
+  nowRef.now = b.pendingTasks()[0].due;
+  b.runNextTask(); // initial delay -> requestIdleCallback
+  b.runNextTask(); // starts K11 link
+  ready = true;
+  nowRef.now += 16;
+  b.runNextTask(); // polls link fence -> ready, sets prewarmNeedIdle and schedules idle slice
+
+  // 1) Insufficient idle budget during phase='draw' must NOT execute 1x1 drawFirstUse.
+  const drawsBeforeDrawPhase = b.gl.count('drawArraysInstanced');
+  idleBudget = 1;
+  nowRef.now += 100;
+  b.runNextTask(); // consumes prewarmNeedIdle -> arms requestIdleCallback
+  b.runNextTask(); // idle slice with budget=1 < 4 -> yields without drawing
+  assert.equal(b.gl.count('drawArraysInstanced'), drawsBeforeDrawPhase, 'phase=draw must wait for sufficient requestIdleCallback budget');
+
+  // 2) Active animation (<80ms quiet) must NOT execute 1x1 drawFirstUse even with ample budget.
+  idleBudget = 20;
+  assert.equal(b.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+  const drawsAfterAnim = b.gl.count('drawArraysInstanced');
+  nowRef.now += 16; // only 16ms since last present (< 80ms quiet window)
+  b.runNextTask(); // retry timer -> requests idle callback
+  b.runNextTask(); // idle slice sees sincePresent=16 < 80 -> yields
+  assert.equal(b.gl.count('drawArraysInstanced'), drawsAfterAnim, '1x1 prewarm draw must not run during active animation');
+
+  // 3) After 80ms quiet with idle budget, all 3 programs (K11/K8/K6) complete link + 1x1 draw reusing a single 1x1 FBO.
+  nowRef.now += 100;
+  b.drainTasks(200);
+  assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6]);
+  assert.equal(b.gl.count('drawArraysInstanced') - drawsAfterAnim, 3, 'exact 3 offscreen 1x1 draws for K11/K8/K6');
+  assert.equal(createdFbs, 1, 'reuses a single 1x1 offscreen FBO across all 3 draws');
+  assert.equal(deletedFbs, 1, 'frees the reused 1x1 FBO once the 3-item plan completes');
+
+  // Verify cv/main state was not corrupted: a follow-up partial dirty present succeeds cleanly.
+  b.H.renderDirty(0, 0, 10, 10);
+  assert.equal(b.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+  b.H.stop();
+
+  // Fail-open check: throwing during 1x1 draw stops speculative prewarm without throwing or breaking foreground present,
+  // and frees any allocated 1x1 prewarmTarget on stop/cleanup.
+  const now2 = { now: 100 };
+  const b2 = makeBrowser({
+    parallel: false, fenceSync: true, nowRef: now2,
+    syncStatus: () => true,
+    idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+  });
+  b2.H.renderInfo = () => 'Adreno (TM) 740';
+  assert.equal(b2.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+  let c2 = 0, d2 = 0;
+  const oC2 = b2.gl.gl.createFramebuffer, oD2 = b2.gl.gl.deleteFramebuffer;
+  b2.gl.gl.createFramebuffer = (...args) => { c2++; return oC2(...args); };
+  b2.gl.gl.deleteFramebuffer = (...args) => { d2++; return oD2(...args); };
+  const origDraw = b2.gl.gl.drawArraysInstanced;
+  let throwOnce = true;
+  b2.gl.gl.drawArraysInstanced = (...args) => {
+    if (throwOnce) { throwOnce = false; throw new Error('driver draw error'); }
+    return origDraw(...args);
+  };
+  now2.now = b2.pendingTasks()[0].due;
+  assert.doesNotThrow(() => b2.drainTasks(100));
+  assert.equal(c2, 1, 'created 1x1 prewarm FBO before throw');
+  assert.equal(d2, 1, 'freed 1x1 prewarm FBO on fail-open stopNonKhrPrewarm');
+  assert.equal(b2.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+  b2.H.stop();
 });
 
 test('KHR idle prewarm tolerates a throwing gl.flush without dropping the poll or link', () => {
