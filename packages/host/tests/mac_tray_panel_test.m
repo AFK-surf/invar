@@ -8368,6 +8368,84 @@ static void check_tray_press(NSEventType type, NSEventModifierFlags flags, NSStr
   CHECK(posts.count == 1 && [posts[0][@"tray_activate"][@"kind"] isEqual:kind]);
 }
 
+// The tray button left pressed (lit, on) as AppKit leaves it when the mouse up of the press never reaches it.
+static void tray_button_press_look(NSStatusBarButton *b) {
+  [b highlight:YES];
+  b.state = NSControlStateValueOn;
+}
+static BOOL tray_button_released(NSStatusBarButton *b) {
+  return !b.highlighted && !b.cell.highlighted && b.state == NSControlStateValueOff;
+}
+
+// A press dispatched on mouse down ("left": "event") lets go of the button's pressed look: at once, again after AppKit's
+// mouseDown: returns (lighting it after the action), safely once the tray is gone, and as the tray's panel comes front.
+static void test_tray_press_releases_button(void) {
+  NSString *both = @"\"left\":\"event\",\"right\":\"event\",\"title\":\"T\"";
+  test_tray_menu(both);
+  NSStatusBarButton *button = tray_item.button;
+  CHECK(button != nil);
+  NSEventType types[] = {NSEventTypeLeftMouseDown, NSEventTypeRightMouseDown};
+  NSString *kinds[] = {@"primary", @"secondary"};
+  for (int i = 0; i < 2; i++) {
+    // 1. Cleared as the action returns.
+    tray_button_press_look(button);
+    CHECK(!tray_button_released(button));
+    check_tray_press(types[i], 0, kinds[i]);
+    CHECK(tray_button_released(button));
+    // 2. Lit again by AppKit after the action: cleared on the next turn of the main queue.
+    tray_button_press_look(button);
+    drain_main_queue_once();
+    CHECK(tray_button_released(button));
+  }
+
+  // 3. The tray taken away before the deferred clear runs: nothing touched, nothing crashes.
+  check_tray_press(NSEventTypeLeftMouseDown, 0, @"primary");
+  tray_button_press_look(button);
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  CHECK(tray_item == nil);
+  drain_main_queue_once();
+  CHECK(tray_item == nil && !tray_button_released(button));
+  [button highlight:NO];
+  button.state = NSControlStateValueOff;
+
+  // 4. The tray's panel shown (held first frame drawn, or shown again while visible) releases the button.
+  test_tray_menu(both);
+  button = tray_item.button;
+  CHECK(tray_left_event && button != nil);
+  int wid = win_open(@"{\"panel\":true,\"visible\":false,\"x\":140,\"y\":36,\"w\":200,\"h\":160}");
+  MBWinSlot *slot = win_slots[@(wid)];
+  CHECK(wid > 0 && slot.panel);
+  if (slot) {
+    held_shown(slot.view);
+    tray_button_press_look(button);
+    mb_host_window_set_visible(wid, 1);
+    CHECK(slot.view.held);
+    held_shown(slot.view);
+    CHECK(!slot.view.held && slot.win.visible);
+    CHECK(tray_button_released(button));
+    tray_button_press_look(button);
+    mb_host_window_set_visible(wid, 1);
+    CHECK(tray_button_released(button));
+    // (brought front by the run: to the front, and focused without activating)
+    tray_button_press_look(button);
+    mb_host_windows(2, wid, NULL);
+    CHECK(tray_button_released(button));
+    tray_button_press_look(button);
+    mb_host_windows(9, wid, NULL);
+    CHECK(tray_button_released(button));
+    // (closed as a bundled app's: no window left is no exit of the test)
+    BOOL saved_in_bundle = fake_in_bundle;
+    fake_in_bundle = YES;
+    mb_host_windows(3, wid, NULL);
+    drain_main_queue_once();
+    fake_in_bundle = saved_in_bundle;
+    CHECK(win_slots[@(wid)] == nil);
+  }
+  drain_system_posts();
+  mb_host_menu_setup(mb_string_from_ns(@"[]"));
+  CHECK(tray_item == nil && tray_left_event == NO);
+}
+
 static BOOL show_in_startup_frame, skip_startup_present;
 static void startup_frame(int32_t wid, double w, double h, double scale, double t) {
   CHECK(((CAMetalLayer *)the_view.layer).presentsWithTransaction);
@@ -8581,13 +8659,23 @@ int main(int argc, char **argv) {
     check_tray_press(NSEventTypeLeftMouseDown, NSEventModifierFlagControl, @"secondary");
     check_tray_press(NSEventTypeLeftMouseDown, 0, @"primary");
 
-    // Switching back to default tray (no "left": "event") rebinds tray_item.menu and clears button target/action.
+    // Switching back to default tray (no "left": "event") rebinds tray_item.menu and clears button target/action, and
+    // lets go of a pressed look the button was left with. A press's deferred clear still queued then leaves the default
+    // tray's own pressed look alone.
+    check_tray_press(NSEventTypeLeftMouseDown, 0, @"primary");
+    tray_button_press_look(tray_item.button);
     NSString *trayDefaultJson =
         @"[{\"role\":\"tray\",\"macos\":true,\"symbol\":\"bolt\",\"title\":\"New\",\"items\":["
          "{\"title\":\"Quit\",\"role\":\"quit\"}"
          "]}]";
     mb_host_menu_setup(mb_string_from_ns(trayDefaultJson));
     CHECK(tray_left_event == NO);
+    CHECK(tray_button_released(tray_item.button));
+    tray_button_press_look(tray_item.button);
+    drain_main_queue_once();
+    CHECK(!tray_button_released(tray_item.button));
+    [tray_item.button highlight:NO];
+    tray_item.button.state = NSControlStateValueOff;
     CHECK(tray_item.menu == made_tray_menu);
     CHECK(tray_item.button.target == nil && tray_item.button.action == NULL);
     CHECK(tray_item.button.image.isTemplate && tray_item.button.title.length == 0);
@@ -8601,6 +8689,7 @@ int main(int argc, char **argv) {
     mb_host_menu_setup(mb_string_from_ns(@"[]"));
     CHECK(tray_item == nil && tray_left_event == NO);
 
+    test_tray_press_releases_button();
     test_checked_menu();
 
     // 2. G1b: window_open_id with panel=true, visible=false, explicit top-left x/y/w/h.
