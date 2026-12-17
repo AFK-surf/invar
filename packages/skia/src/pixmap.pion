@@ -177,24 +177,23 @@ pub fn Mask::new(width : Int, height : Int) -> Option[Mask] {
 pub fn Mask::from_pixmap(pixmap : Pixmap, mask_type : MaskType) -> Mask {
   let n = pixmap.width * pixmap.height
   let data = FixedArray::make(n, 0.to_byte())
+  let src = pixmap.data
   match mask_type {
-    MaskType::Alpha => { for i in 0..<n { data[i] = pixmap.data[i * 4 + 3] } }
+    MaskType::Alpha => { for i in 0..<n { data[i] = src[i * 4 + 3] } }
     MaskType::Luminance =>
     { for i in 0..<n {
-      let pa = pixmap.data[i * 4 + 3].to_int()
-      let mut r = fi(pixmap.data[i * 4].to_int()) / 255.0
-      let mut g = fi(pixmap.data[i * 4 + 1].to_int()) / 255.0
-      let mut b = fi(pixmap.data[i * 4 + 2].to_int()) / 255.0
-      let a = fi(pa) / 255.0
+      let pa = src[i * 4 + 3].to_int()
+      // A zero alpha scales the finite luma to 0, which `data` already holds.
       if pa != 0 {
-        r = r / a
-        g = g / a
-        b = b / a
+        let a = fi(pa) / 255.0
+        let r = fi(src[i * 4].to_int()) / 255.0 / a
+        let g = fi(src[i * 4 + 1].to_int()) / 255.0 / a
+        let b = fi(src[i * 4 + 2].to_int()) / 255.0 / a
+        let luma = r * 0.2126 + g * 0.7152 + b * 0.0722
+        let v = luma * a * 255.0
+        let v : Float = if v < 0.0 { 0.0 } else if v > 255.0 { 255.0 } else { v }
+        data[i] = f2u8(v.ceil()).to_byte()
       }
-      let luma = r * 0.2126 + g * 0.7152 + b * 0.0722
-      let v = luma * a * 255.0
-      let v : Float = if v < 0.0 { 0.0 } else if v > 255.0 { 255.0 } else { v }
-      data[i] = f2u8(v.ceil()).to_byte()
     } }
   }
   Mask::{ data: data, width: pixmap.width, height: pixmap.height }
