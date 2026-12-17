@@ -12,6 +12,9 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
 #include <sys/resource.h>
+#include <sys/sysctl.h>
+#include <limits.h>
+#include <errno.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/file.h>
@@ -5743,7 +5746,7 @@ static BOOL tray_right_event;
   NSStatusBarButton *btn = tray_item.button;
   if (!btn) return;
   NSEvent *ev = NSApp.currentEvent;
-  BOOL secondary = ev && (ev.type == NSEventTypeRightMouseUp ||
+  BOOL secondary = ev && (ev.type == NSEventTypeRightMouseDown || ev.type == NSEventTypeRightMouseUp ||
                           ((ev.type == NSEventTypeLeftMouseUp || ev.type == NSEventTypeLeftMouseDown) &&
                            (ev.modifierFlags & NSEventModifierFlagControl) != 0));
   if (secondary && !tray_right_event) {
@@ -6394,7 +6397,8 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
       if (btn) {
         btn.target = app_delegate;
         btn.action = @selector(trayClicked:);
-        [btn sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
+        // AppKit may consume the release while tracking the status item.
+        [btn sendActionOn:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown];
       }
     } else {
       if (btn) {
@@ -7052,7 +7056,23 @@ static void embed_presented(int wid, uint64_t t) {
   if (slot && mb_receipt_presented(&slot->receipt, t)) presented_tell();
 }
 
+// LaunchServices can start a GUI process with only 256 descriptors. Leave
+// larger inherited limits alone and never pass an infinite soft limit to Darwin.
+static void mac_raise_nofile_limit(void) {
+  struct rlimit rl;
+  if (getrlimit(RLIMIT_NOFILE, &rl) != 0 || rl.rlim_cur >= OPEN_MAX) return;
+  rlim_t target = MIN(rl.rlim_max, (rlim_t)OPEN_MAX);
+  int cap;
+  size_t size = sizeof cap;
+  if (sysctlbyname("kern.maxfilesperproc", &cap, &size, NULL, 0) == 0 && cap > 0)
+    target = MIN(target, (rlim_t)cap);
+  if (rl.rlim_cur >= target) return;
+  rl.rlim_cur = target;
+  (void)setrlimit(RLIMIT_NOFILE, &rl);
+}
+
 void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text) {
+  mac_raise_nofile_limit();
   embed_mode = YES;
   window_content_zoom = 1.0;
   app_cb = (mb_callbacks){frame, pointer, wheel, key, text};
@@ -7249,6 +7269,7 @@ static void mac_refresh_active_permissions(void);
 
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer,
                  mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text) {
+  mac_raise_nofile_limit();
   // (input handed to the app as the window it came to: win_pointer and the rest)
   app_cb = (mb_callbacks){frame, pointer, wheel, key, text};
   mb_cb = (mb_callbacks){frame, win_pointer, win_wheel, win_key, win_text};

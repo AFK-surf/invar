@@ -8285,6 +8285,47 @@ static void test_checked_menu(void) {
   mb_host_menu_setup(mb_string_from_ns(@"[]"));
 }
 
+// Run last: an inherited soft limit may exceed the value Darwin lets us restore.
+static void test_mac_nofile(void) {
+  struct rlimit rl = {0};
+  CHECK(getrlimit(RLIMIT_NOFILE, &rl) == 0);
+  rlim_t hard = rl.rlim_max;
+  rlim_t high = rl.rlim_cur;
+  if (high > OPEN_MAX) {
+    mac_raise_nofile_limit();
+    CHECK(getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur == high && rl.rlim_max == hard);
+  }
+  rlim_t expected = MIN(hard, (rlim_t)OPEN_MAX);
+  int cap;
+  size_t size = sizeof cap;
+  if (sysctlbyname("kern.maxfilesperproc", &cap, &size, NULL, 0) == 0 && cap > 0)
+    expected = MIN(expected, (rlim_t)cap);
+  rl.rlim_cur = MIN(expected, (rlim_t)256);
+  CHECK(setrlimit(RLIMIT_NOFILE, &rl) == 0);
+  mac_raise_nofile_limit();
+  CHECK(getrlimit(RLIMIT_NOFILE, &rl) == 0);
+  CHECK(rl.rlim_cur == expected && rl.rlim_max == hard);
+}
+
+// Supply the event AppKit would expose during target/action dispatch without
+// posting mouse input to the desktop. Check the installed mask before dispatch.
+static void check_tray_press(NSEventType type, NSEventModifierFlags flags, NSString *kind) {
+  NSStatusBarButton *button = tray_item.button;
+  CHECK(button.enabled && tray_item.menu == nil && button.target == app_delegate && button.action == @selector(trayClicked:));
+  NSEventMask down = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown;
+  CHECK([button sendActionOn:down] == down);
+  NSEvent *event = [NSEvent mouseEventWithType:type location:NSZeroPoint modifierFlags:flags timestamp:0
+                                 windowNumber:button.window.windowNumber context:nil eventNumber:1 clickCount:1 pressure:1];
+  Method method = class_getInstanceMethod(NSApp.class, @selector(currentEvent));
+  IMP fake = imp_implementationWithBlock(^NSEvent *(id app) { return event; });
+  IMP original = method_setImplementation(method, fake);
+  CHECK([button sendAction:button.action to:button.target]);
+  method_setImplementation(method, original);
+  imp_removeBlock(fake);
+  NSArray<NSDictionary *> *posts = drain_system_posts();
+  CHECK(posts.count == 1 && [posts[0][@"tray_activate"][@"kind"] isEqual:kind]);
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -8422,6 +8463,17 @@ int main(int argc, char **argv) {
       CHECK(fabs(roundTrip.size.width - menubarCocoa.size.width) < 0.01);
       CHECK(fabs(roundTrip.size.height - menubarCocoa.size.height) < 0.01);
     }
+
+    NSString *both = @"\"left\":\"event\",\"right\":\"event\",\"title\":\"T\"";
+    test_tray_menu(both);
+    check_tray_press(NSEventTypeLeftMouseDown, 0, @"primary");
+    NSMenu *bothMenu = made_tray_menu;
+    test_tray_menu(both);
+    test_tray_menu(both);
+    CHECK(made_tray_menu == bothMenu && tray_item == sameItem);
+    check_tray_press(NSEventTypeRightMouseDown, 0, @"secondary");
+    check_tray_press(NSEventTypeLeftMouseDown, NSEventModifierFlagControl, @"secondary");
+    check_tray_press(NSEventTypeLeftMouseDown, 0, @"primary");
 
     // Switching back to default tray (no "left": "event") rebinds tray_item.menu and clears button target/action.
     NSString *trayDefaultJson =
@@ -9285,6 +9337,7 @@ int main(int argc, char **argv) {
     }
   }
   crash_stage = 7;
+  test_mac_nofile();
   if (failed) return 1;
   printf("mac_tray_panel_test: ok\n");
   return 0;
