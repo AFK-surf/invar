@@ -2082,7 +2082,7 @@ test('a failed link fence never promotes, and a lost context forgets both promot
   assert.equal(q.H.isShaderWaiting(), true);
 });
 
-test('WebGL2 fenceSync fallback defers Frame 1 without blocking LINK_STATUS and keeps idle prewarm off without KHR_parallel_shader_compile', async () => {
+test('WebGL2 fenceSync fallback defers Frame 1 without blocking LINK_STATUS and keeps idle prewarm off for an unknown renderer', async () => {
   let signaled = false;
   const nowRef = { now: 100 };
   const b = makeBrowser({ parallel: false, fenceSync: true, syncStatus: () => signaled, nowRef });
@@ -2112,7 +2112,7 @@ test('WebGL2 fenceSync fallback defers Frame 1 without blocking LINK_STATUS and 
   assert.equal(b.H.isShaderWaiting(), false, 'draws immediately once fence signals');
   assert.equal(firstPresented, 1, 'onFirstPresented fires after fence-deferred paint');
   assert.equal(b.gl.deletedSyncs.size, b.gl.createdSyncs.size, 'sync deleted cleanly on signal');
-  assert.equal(b.pendingTasks().length, 0, 'speculative idle prewarm stays off without KHR_parallel_shader_compile');
+  assert.equal(b.pendingTasks().length, 0, 'speculative idle prewarm stays off for an unknown renderer');
 
   // Stuck fence uses shorter 5s deadline (not 20s) and context loss cleans up live syncs
   signaled = false;
@@ -3079,7 +3079,7 @@ test('a frame starts every kind, post-mode, adaptive and veil program it needs i
   assert.equal(count('linkProgram'), links0 + 12, 'the next frame links none again');
 });
 
-test('no prewarm or async deferral without KHR_parallel_shader_compile, on a page a test drives, or in a run to a declared moment', async () => {
+test('no prewarm or async deferral without KHR and fences, on a page a test drives, or in a run to a declared moment', async () => {
   for (const opts of [
     { parallel: false },
     { parallel: true, webdriver: true, completionStatus: () => false },
@@ -3867,4 +3867,47 @@ test('non-KHR idle prewarm handles fence failure with adoption, rejects software
   assert.equal(b3.pendingTasks().length, 0, 'context lost cancels prewarm tasks');
   assert.equal(b3.gl.deletedSyncs.size, b3.gl.createdSyncs.size, 'context lost deletes all created fence syncs');
   b3.H.stop();
+});
+
+test('non-KHR idle retries park during sustained input or draws and resume on a later present', () => {
+  for (const mode of ['held-touch', 'busy-presents']) {
+    const nowRef = { now: 100 };
+    const b = makeBrowser({
+      parallel: false, fenceSync: true, nowRef, syncStatus: () => true,
+      idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+    });
+    b.H.renderInfo = () => 'Adreno (TM) 740';
+    const { glass } = makeNonKhrGlassFrame();
+    const frame = frameOf(makeInst(0), glass);
+    const present = () => assert.equal(b.H.present(frame, 2, 1, 1, 1), 'presented');
+    present();
+    const op = b.gl.ops.length;
+    const touch = { pointerId: 1, clientX: 50, clientY: 50, button: 0, pointerType: 'touch', preventDefault() {} };
+    let ran = 0;
+    if (mode === 'held-touch') {
+      b.canvas.dispatch('pointerdown', { ...touch, buttons: 1 });
+      ran = b.drainTasks(200);
+      b.canvas.dispatch('pointerup', { ...touch, buttons: 0 });
+    } else {
+      // Draw every 4 ms. Fire due timers and offer idle 1 ms after each draw.
+      for (let i = 0; i < 60 && b.pendingTasks().length; i++) {
+        nowRef.now = 104 + 4 * i;
+        present();
+        nowRef.now++;
+        if (b.pendingTasks()[0]?.due <= nowRef.now) { b.runNextTask(); ran++; }
+        if (b.pendingTasks()[0]?.kind === 'idle') { b.runNextTask(); ran++; }
+      }
+    }
+    assert.equal(ran, 16, mode);
+    assert.equal(b.pendingTasks().length, 0, mode);
+    assert.deepEqual(fullOneKindsSince(b.gl, op), [], mode);
+    nowRef.now += 5000;
+    assert.equal(b.drainTasks(), 0, 'elapsed time alone cannot resume prewarm');
+    present();
+    assert.equal(b.pendingTasks().length, 1, mode);
+    b.drainTasks();
+    assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6], mode);
+    assert.equal(b.pendingTasks().length, 0, mode);
+    b.H.stop();
+  }
 });
