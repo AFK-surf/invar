@@ -41,6 +41,7 @@ void mb_win_log_utf8(const char *, size_t) {}
 const wchar_t *mb_win_app_id(void) { return L"invar.win.cookie.test"; }
 // (the app's data folder as the host finds it without INVAR_DATA_DIR: win_life.h data_root)
 const wchar_t *mb_win_data_said(void) { return L""; }
+int mb_win_data_dir_only(void) { return 0; }
 const wchar_t *mb_win_data_root(void) {
   static wchar_t root[MAX_PATH * 2];
   if (!root[0]) {

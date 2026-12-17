@@ -5,7 +5,7 @@
 //   environment): that folder itself, nothing added to it; it must be absolute (a drive's, X:\..., or a share's,
 //   \\server\share\...) and at most MB_DATA_ROOT_MOST characters, for the folders made in it (the updates folder is kept
 //   in MAX_PATH, and WebView2 makes deep ones in a partition's);
-// - else, as before it could be said, <local app data>\<the app's id>, or <local app data>\invar-<this program's tag>
+// - unless INVAR_DATA_DIR_ONLY disables it, <local app data>\<the app's id>, or <local app data>\invar-<this program's tag>
 //   for a program that is no app (its browsers' partitions alone are kept then); and the WebView2 data of its own pages
 //   in the temporary folder (mb_webview2_dir), which the system may empty: only INVAR_DATA_DIR keeps it in the app's.
 // Windows alone: an installer there often puts the program itself in %LOCALAPPDATA%\<its id>, the folder the host's
@@ -19,7 +19,18 @@
 #include <wchar.h>
 #include <wctype.h>
 
+#include "single_instance_env.h"  // mb_si_ieq
+
 #define MB_DATA_ROOT_MOST 160
+
+static inline int mb_data_dir_only_flag(const char *s) {
+  return mb_si_ieq(s, "1") || mb_si_ieq(s, "true") || mb_si_ieq(s, "yes") || mb_si_ieq(s, "on");
+}
+
+// "said" is empty until the explicit path passes validation and directory creation.
+static inline int mb_data_root_use_default(const wchar_t *said, int only) {
+  return !only && (!said || !*said);
+}
 
 // What became of INVAR_DATA_DIR: used, or why not (each said on the log in a sentence of its own: win_life.h
 // data_said_note).
@@ -54,6 +65,11 @@ static inline int mb_data_root_absolute(const wchar_t *p) {
     return share > 0;
   }
   return 0;
+}
+
+// With no temp path the generated name is relative. An empty name lets WebView2 choose a folder beside the program.
+static inline int mb_webview2_dir_allowed(int only, const wchar_t *said, const wchar_t *temp, const wchar_t *dir) {
+  return !only || (dir && *dir && mb_data_root_absolute(dir) && ((said && *said) || (temp && *temp)));
 }
 
 // Whether the first `n` characters of the absolute path `p` are plain: each of its folders named (no empty one between

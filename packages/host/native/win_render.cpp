@@ -3165,6 +3165,7 @@ static BOOL CALLBACK shader_dir_find(PINIT_ONCE, PVOID, PVOID *) {
     int m = _snwprintf(dir, MAX_PATH * 2, L"%ls\\shaders", data);
     if (m < 0 || m >= MAX_PATH * 2) return TRUE;
   } else {
+    if (mb_win_data_dir_only()) return TRUE;
     const wchar_t *id = mb_win_app_id();
     wchar_t local[MAX_PATH];
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);

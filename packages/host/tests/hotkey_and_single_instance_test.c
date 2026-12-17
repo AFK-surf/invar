@@ -951,6 +951,35 @@ int main(void) {
   {
     wchar_t out[256];
     const wchar_t *local = L"C:\\Users\\lin\\AppData\\Local";
+    const char *enabled[] = {"1", "true", "TRUE", "yEs", "On"};
+    const char *disabled[] = {NULL, "", "0", "False", "NO", "off", "2", "on ", " yes", "truex", "t", "01"};
+    for (size_t i = 0; i < sizeof enabled / sizeof enabled[0]; i++) CHECK(mb_data_dir_only_flag(enabled[i]));
+    for (size_t i = 0; i < sizeof disabled / sizeof disabled[0]; i++) CHECK(!mb_data_dir_only_flag(disabled[i]));
+
+    CHECK(mb_data_root_said(NULL, 1, out, 256) == MB_DATA_ROOT_NOT_SAID);
+    CHECK(!mb_data_root_use_default(out, 1) && mb_data_root_use_default(out, 0));
+    CHECK(mb_data_root_said(L"relative", 1, out, 256) == MB_DATA_ROOT_NOT_ABSOLUTE);
+    CHECK(!mb_data_root_use_default(out, 1) && mb_data_root_use_default(out, 0));
+    CHECK(mb_data_root_said(L"D:/Data", 1, out, 256) == MB_DATA_ROOT_USED);
+    CHECK(!mb_data_root_use_default(out, 1) && !mb_data_root_use_default(out, 0));
+    CHECK(wcscmp(out, L"D:\\Data") == 0);
+    out[0] = 0;  // data_said_find clears the path when creation fails.
+    CHECK(!mb_data_root_use_default(out, 1) && mb_data_root_use_default(out, 0));
+
+    // An empty temp path still produces a relative name. Neither that nor an empty directory is safe in strict mode.
+    CHECK(mb_webview2_dir(L"", L"", L"", out, 256) && *out);
+    CHECK(!mb_webview2_dir_allowed(1, L"", L"", out));
+    CHECK(mb_webview2_dir_allowed(0, L"", L"", out));
+    CHECK(!mb_webview2_dir(L"", L"C:\\T\\", L"", out, 2));
+    CHECK(!mb_webview2_dir_allowed(1, L"", L"C:\\T\\", out));
+    CHECK(mb_webview2_dir_allowed(0, L"", L"C:\\T\\", out));
+    CHECK(mb_webview2_dir(L"", L"rel\\", L"", out, 256));
+    CHECK(!mb_webview2_dir_allowed(1, L"", L"rel\\", out));
+    CHECK(mb_webview2_dir_allowed(0, L"", L"rel\\", out));
+    CHECK(mb_webview2_dir(L"", L"C:\\T\\", L"", out, 256));
+    CHECK(mb_webview2_dir_allowed(1, L"", L"C:\\T\\", out));
+    CHECK(mb_webview2_dir_allowed(1, L"D:\\Data", L"", L"D:\\Data\\webview2"));
+
     // Without INVAR_DATA_DIR: the folders as they were made before, byte for byte.
     CHECK(mb_data_root_default(local, L"dev.example.app", L"", out, 256) == 1);
     CHECK(wcscmp(out, L"C:\\Users\\lin\\AppData\\Local\\dev.example.app") == 0);

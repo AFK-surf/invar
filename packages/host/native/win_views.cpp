@@ -2618,28 +2618,37 @@ static void make_kept_web(View *v) {
   }
 }
 
+static void fail_env(HRESULT hr) {
+  env_state = -1;
+  vlog("view: no WebView2 environment (0x%08lx)", (unsigned long)hr);
+  for (auto &kv : views)
+    if (is_web(kv.second)) fail(kv.second, "no WebView2 environment", hr);
+  win_cookie_on_ephemeral_env("no WebView2 environment");
+}
+
 static void make_env(void) {
   env_state = 1;
   // (this app's own, data_root.h mb_webview2_dir: <INVAR_DATA_DIR>\webview2, else in the temporary folder, kept apart
   // from another app's run by the same user by this program's tag, and emptied as the system empties that folder)
   const wchar_t *said = mb_win_data_said();
+  const int only = mb_win_data_dir_only();
   wchar_t temp[MAX_PATH + 1] = L"";
   if (!said || !*said) {
     DWORD n = GetTempPathW(MAX_PATH, temp);
-    temp[n <= MAX_PATH ? n : 0] = 0;
+    temp[n < MAX_PATH || (!only && n == MAX_PATH) ? n : 0] = 0;
   }
   wchar_t dir[MAX_PATH * 2];
   if (!mb_webview2_dir(said, temp, app_tag().c_str(), dir, MAX_PATH * 2)) dir[0] = 0;
+  if (!mb_webview2_dir_allowed(only, said, temp, dir)) {
+    fail_env(HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME));
+    return;
+  }
   HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
       runtime_dir(), dir, NULL,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
           [](HRESULT r, ICoreWebView2Environment *e) -> HRESULT {
             if (FAILED(r) || !e) {
-              env_state = -1;
-              vlog("view: no WebView2 environment (0x%08lx)", (unsigned long)r);
-              for (auto &kv : views)
-                if (is_web(kv.second)) fail(kv.second, "no WebView2 environment", r);
-              win_cookie_on_ephemeral_env("no WebView2 environment");
+              fail_env(r);
               return S_OK;
             }
             env = e;
@@ -2650,13 +2659,7 @@ static void make_env(void) {
             win_cookie_on_ephemeral_env(NULL);
             return S_OK;
           }).Get());
-  if (FAILED(hr)) {
-    env_state = -1;
-    vlog("view: no WebView2 environment (0x%08lx)", (unsigned long)hr);
-    for (auto &kv : views)
-      if (is_web(kv.second)) fail(kv.second, "no WebView2 environment", hr);
-    win_cookie_on_ephemeral_env("no WebView2 environment");
-  }
+  if (FAILED(hr)) fail_env(hr);
 }
 
 // Whether WebView2's runtime is installed (a version of it said), looked for once from whichever thread asks first
