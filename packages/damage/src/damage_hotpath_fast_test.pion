@@ -1,0 +1,94 @@
+fn check_hot_pair(a : FixedArray[Float], b : FixedArray[Float]) -> Unit {
+  let want = d94_pair_diff_ref(a, 1, b, 2)
+  let got = pair_diff(a, 1, b, 2)
+  if got != want || same_pair_diff(a, 1, b, 2) != (if want == -3 { -1 } else { want }) {
+    abort("instance diff disagrees with slot reference: got " + got.to_string() + ", expected " + want.to_string())
+  }
+}
+
+test "instance diff checks all four lanes, NaN payloads, signed zero and the first changed block" {
+  let a = make_floats(128, f0)
+  let b = make_floats(192, f0)
+  for slot in 0..<64 {
+    let x = 64 + slot
+    let y = 128 + slot
+    for bits in [0, 0x80000000, 0x7f800000, 0xff800000, 0x7f800001, 0xff800001, 0x7fbfffff, 0xffbfffff,
+      0x7fc00000, 0xffc00000, 0x7fffffff, 0xffffffff] {
+      a[x] = Float::from_bits(bits)
+      b[y] = a[x]
+      check_hot_pair(a, b)
+      b[128 + (slot ^ 1)] = f1
+      check_hot_pair(a, b)
+      b[128 + (slot ^ 1)] = f0
+      b[y] = f0
+      check_hot_pair(a, b)
+      a[x] = f0
+    }
+    b[y] = f1
+    check_hot_pair(a, b)
+    b[y] = f0
+  }
+  for slot in 0..<4 {
+    let v = Float::from_bits(if slot < 2 { 0x7f7fffff } else { 0xff7fffff })
+    a[64 + slot] = v
+    b[128 + slot] = v
+  }
+  check_hot_pair(a, b)
+  b[191] = -0.0
+  check_hot_pair(a, b)
+  b[188] = f1
+  check_hot_pair(a, b)
+}
+
+test "instance diff matches a scalar scan of 4096 random pairs" {
+  let rng = D93Rng::{ s: 239L }
+  let a = make_floats(128, f0)
+  let b = make_floats(192, f0)
+  for trial in 0..<4096 {
+    for slot in 0..<64 {
+      let bits = rng.next() ^ (rng.next() << 1)
+      let value = Float::from_bits(if trial % 4 == 0 { bits } else { bits & 0xfeffffff })
+      a[64 + slot] = value
+      b[128 + slot] = value
+    }
+    let slot = rng.below(64)
+    if trial % 3 == 1 {
+      b[128 + slot] = Float::from_bits(rng.next() ^ (rng.next() << 1))
+    } else if trial % 3 == 2 {
+      a[64 + slot] = f0
+      b[128 + slot] = -0.0
+    }
+    check_hot_pair(a, b)
+    if inst_hash(a, 1) != perf91_ref_inst_hash(a, 1) {
+      abort("instance hash disagrees with the four-lane reference")
+    }
+  }
+}
+
+test "instance diff retains the original wrapped slot offsets" {
+  let a = make_floats(64, f0)
+  let b = make_floats(64, f0)
+  b[33] = f1
+  if pair_diff(a, 67108864, b, 0) != 32 || pair_diff(a, 0, b, 67108864) != 32 {
+    abort("wrapped instance base changed")
+  }
+  if pair_diff(a, 33554431, b, 0) != -1 {
+    abort("wrapped empty scan changed")
+  }
+}
+
+test "incremental frame keeps signed zero when another instance repaints" {
+  let a = d93_page(4, 0)
+  let n = a.length() / inst_size
+  let d = Damage::new()
+  d.next(a, n, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0)
+  a[63] = -0.0
+  a[64 + 8] = 0.75
+  let rects = d.next(a, n, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0)
+  if rects.is_empty() || !d93_bits_same(d.prev, 0, a, 0, n * inst_size) {
+    abort("changed frame must repaint and retain all instance bits")
+  }
+  if !d.next(a, n, 400.0, 800.0, 2.0, 0.0, 0.0, 0.0).is_empty() {
+    abort("retained bits must compare cleanly on the next frame")
+  }
+}
