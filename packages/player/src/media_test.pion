@@ -2,6 +2,7 @@
 // scrubbing, volume/mute/fill/sideways, decode timeout + retry, frame grab wait, and play=false open.
 
 import "codec"
+import "signals"
 import "ui"
 
 fn video_track(name : String, mime : String) -> MediaTrack {
@@ -451,5 +452,61 @@ test "player: play_pause pauses/resumes playing, replays from start when ended, 
     }
   }
   debug_assert(pe_seek0_idx >= 0 && pe_play_idx > pe_seek0_idx && !pe_saw_pause, "play_pause when playing=1 && ended=1 sends seek 0 then play, not pause")
+  t.dispose()
+}
+
+test "player: speed and volume notify independently, once per change" {
+  let m = Media::new()
+  let rates : Array[Double] = []
+  let levels : Array[(Double, Bool)] = []
+  let stop_rate = signals::effect(fn() { rates.push(m.speed()) })
+  let stop_level = signals::effect(fn() { levels.push(m.volume()) })
+  m.step_speed()
+  debug_assert(rates.length() == 2 && rates[1] == 1.25, "step updates speed")
+  m.set_speed(1.75)
+  m.set_speed(1.75)
+  debug_assert(rates.length() == 3 && rates[2] == 1.75, "custom speed updates once")
+  debug_assert(levels.length() == 1, "speed leaves volume alone")
+  m.set_volume(0.0)
+  debug_assert(levels.length() == 2 && levels[1] == (0.0, true), "zero and mute arrive together")
+  m.set_volume(0.0)
+  debug_assert(levels.length() == 2, "same volume and mute stay quiet")
+  m.set_volume(0.5)
+  m.set_volume(0.75)
+  m.toggle_mute()
+  debug_assert(levels.length() == 5 && levels[2] == (0.5, false) && levels[3] == (0.75, false) && levels[4] == (0.75, true), "mute retains the level")
+  debug_assert(rates.length() == 3, "volume leaves speed alone")
+  stop_level()
+  stop_rate()
+}
+
+test "player: open applies playback settings without subscribing to them" {
+  let t = ui::Tester::new(fn(_c : ui::Ctx) -> Unit {}, w=390.0, h=844.0)
+  let m = Media::new()
+  m.set_speed(1.5)
+  m.set_volume(0.5)
+  m.toggle_mute()
+  let opens = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    opens.v = opens.v + 1
+    m.open(video_track("a.mp4", "video/mp4"))
+  })
+  debug_assert(views_has(t.views(), "control", " 4 1.5"), "open restores speed")
+  debug_assert(views_has(t.views(), "control", " 10 0"), "open starts muted")
+  m.toggle_mute()
+  debug_assert(views_has(t.views(), "control", " 10 0.5"), "unmute restores volume")
+  m.set_speed(2.0)
+  m.set_volume(0.25)
+  debug_assert(opens.v == 1, "changing settings never reopens the track")
+  stop()
+  let stop_next = signals::effect(fn() {
+    opens.v = opens.v + 1
+    m.open(video_track("b.mp4", "video/mp4"))
+  })
+  debug_assert(views_count(t.views(), "control", " 10 0.25") == 2, "next track restores unmuted volume")
+  m.set_volume(0.75)
+  debug_assert(opens.v == 2, "unmuted open does not subscribe to volume")
+  stop_next()
+  m.close()
   t.dispose()
 }
