@@ -109,6 +109,7 @@ static int go_back(int wid);
 @property(nonatomic) NSInteger cachedScreenMaxHz;
 @property(nonatomic) CFTimeInterval linkAskedAt;  // when the link was asked for a frame and has not ticked since
 @property(nonatomic) BOOL wantFrame;
+@property(nonatomic) CFTimeInterval drawnWithWindowTarget;
 @property(nonatomic) CFTimeInterval drawnWithWindowAt;  // drawWithWindow's last frame (CACurrentMediaTime)
 @property(nonatomic) double lastTick;  // when this view's previous continuous frame began (-1: none)
 // when this view's last adaptive glass settle step was taken (the link's target time, ms; -1: none): steps at most
@@ -1056,6 +1057,9 @@ static void paste_now(int wid, int mods) {
 }
 
 static void run_script_step(int step);
+// During standalone startup only the primary window's synchronous drawable can release it.
+static BOOL main_starting, main_presented;
+static void request_held_frame(MBView *v);
 static void window_shown_now(void);
 static void held_shown(MBView *v);
 static double window_content_zoom = 1.0;
@@ -1483,6 +1487,8 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
 }
 
 - (void)setLink:(id<MBDisplayLink>)link {
+  self.drawnWithWindowTarget = 0;
+  self.drawnWithWindowAt = 0;
   _link = link;
   _linkIsFallback = [(id)link isKindOfClass:MBFallbackDisplayLink.class];
 }
@@ -1614,7 +1620,7 @@ static double record_t0 = -1;
       return;
     }
   }
-  BOOL sync_present = first || (slot && (slot.presentNow || slot.visualCleared));
+  BOOL sync_present = first || (self.wid == 0 && main_starting) || (slot && (slot.presentNow || slot.visualCleared));
   CAMetalLayer *l = (CAMetalLayer *)self.layer;
   BOOL was = l.presentsWithTransaction;
   if (sync_present) l.presentsWithTransaction = YES;
@@ -1722,9 +1728,21 @@ static double record_t0 = -1;
   // mb_host_window_set_visible(wid, 1), keep revealing armed for the next frame that actually presents it.
   if (was_revealing && drawn_slot) drawn_slot.revealing = NO;
   if (!embed_mode) {
-    window_shown_now();
+    if (self.wid == 0) window_shown_now();
     update_commit_health_once();
   }
+}
+
+static BOOL valid_link_target(CFTimeInterval target, CFTimeInterval ts, CFTimeInterval now) {
+  return isfinite(target) && target > 0 && target >= now - 1 && target <= now + 1 &&
+         !(isfinite(ts) && ts > 0 && target <= ts);
+}
+
+// A resize or IME flush may run before the link callback for this refresh.
+- (CFTimeInterval)syncTargetAt:(CFTimeInterval)now {
+  id<MBDisplayLink> link = self.link;
+  CFTimeInterval target = link.targetTimestamp;
+  return target >= now && valid_link_target(target, link.timestamp, now) ? target : 0;
 }
 
 // A frame drawn now and shown with the change of the window's that called for it (its size: a resize, going in and out
@@ -1743,9 +1761,11 @@ static double record_t0 = -1;
   l.presentsWithTransaction = YES;
   frame_late = 0;
   self.lastTick = -1.0;
-  [self drawFrame];
+  CFTimeInterval now = MB_HOST_MEDIA_TIME();
+  self.drawnWithWindowAt = now;
+  self.drawnWithWindowTarget = [self syncTargetAt:now];
+  [self drawFrameFor:MAX(now, self.drawnWithWindowTarget) * 1000.0];
   l.presentsWithTransaction = NO;
-  self.drawnWithWindowAt = MB_HOST_MEDIA_TIME();
   self.lastTick = -1.0;
 }
 
@@ -1861,12 +1881,15 @@ static void pump(void) {
   double target_ms = target * 1000.0;
   CFTimeInterval ts = l.timestamp;
   // Reject stale or far-future predictions before they can pin the shared clock.
-  BOOL valid = isfinite(target_ms) && target_ms > 0 && target >= now - 1.0 && target <= now + 1.0 &&
-               !(isfinite(ts) && ts > 0 && target <= ts);
+  BOOL valid = valid_link_target(target, ts, now);
   double tick_target_ms = MAX(valid ? target_ms : now * 1000.0, drawn_for);
   double interval = valid && isfinite(ts) && ts > 0 && target > ts && target - ts <= 1.0 ? target - ts : 0;
   display_lead_ms = valid ? fmax(0.0, fmin(target_ms - now * 1000.0, 250.0)) : 0;
-  if (now - self.drawnWithWindowAt < interval) return;
+  if (self.drawnWithWindowTarget > 0) {
+    if (valid && target == self.drawnWithWindowTarget) return;
+  } else if (interval > 0 && self.drawnWithWindowAt >= ts && self.drawnWithWindowAt < target) {
+    return;
+  }
   {
     NSInteger top = view_screen_max_hz(self);
     if (top > 0) display_frame_ms = 1000.0 / (double)top;
@@ -2510,7 +2533,8 @@ static int mac_char_key_code(NSEvent *e, NSEventModifierFlags m) {
     return;
   frame_late = 0;
   self.lastTick = -1.0;
-  [self drawFrame];
+  CFTimeInterval now = MB_HOST_MEDIA_TIME();
+  [self drawFrameFor:MAX(now, [self syncTargetAt:now]) * 1000.0];
 }
 
 - (void)keyDown:(NSEvent *)e {
@@ -3273,6 +3297,10 @@ static void mac_hit_rects_clear_drag_and_refresh(void);
 void mb_host_window_hide(void) {
   NSWindow *w = win_slot_of(0).win ?: the_view.window;
   window_hidden = 1;
+  if (main_starting) {
+    window_to_show = NO;
+    main_presented = NO;
+  }
   MBWinSlot *slot0 = win_slot_of(0);
   if (slot0) {
     mb_non_mod_keys_clear(&slot0->physNonModKeys);
@@ -3291,6 +3319,18 @@ void mb_host_window_hide(void) {
 }
 
 void mb_host_window_show(void) {
+  if (main_starting) {
+    MBWinSlot *slot = win_slot_of(0);
+    if (window_hidden) {
+      window_hidden = 0;
+      cancel_pending_hide(slot);
+      mac_tray_promote();
+      [slot.win orderFront:nil];
+    }
+    window_to_show = YES;
+    request_held_frame(slot.view);
+    return;
+  }
   if (window_held && !window_shown && !window_hidden) {
     window_to_show = YES;
     return;
@@ -4031,7 +4071,9 @@ static void request_held_frame(MBView *v) {
   if (settle) [v requestFrame];
   else
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (seen.held && seen.window) {
+      BOOL main = seen.wid == 0 && main_starting && !window_hidden && !sleep_holds_links() &&
+                  (window_to_show || !main_presented);
+      if (seen.window && (seen.held || main)) {
         frame_late = 0;
         seen.lastTick = -1.0;
         [seen drawFrame];
@@ -4122,13 +4164,26 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
 
 static void window_shown_now(void) {
   NSWindow *w = the_view.window;
-  if (!window_to_show || window_shown || !w) return;
+  if (!window_to_show || window_shown || window_hidden || !w) return;
+  if (main_starting && !main_presented) {
+    // A show requested in the frame callback may have had no drawable submitted in that frame.
+    [the_view requestFrame];
+    return;
+  }
   window_shown = YES;
   MBWinSlot *slot0 = win_slot_of(0);
   slot_revealed(slot0);
   if (slot0) mac_apply_slot_mouse_passthrough(slot0, [NSEvent mouseLocation]);
   else w.ignoresMouseEvents = NO;
   w.alphaValue = 1;
+  if (main_starting) {
+    main_starting = NO;
+    [w makeKeyAndOrderFront:nil];
+    [w makeFirstResponder:(slot0.view ?: the_view)];
+    mb_views_set_window_visible(0, 1);
+    if (slot0.activateOnReveal) [NSApp activateIgnoringOtherApps:YES];
+  }
+  mac_hit_rects_sync_monitors();
   mac_streams_refilter();
 }
 
@@ -5062,6 +5117,7 @@ static inline BOOL view_window_shown_slot(MBView *v, MBWinSlot *slot) {
   if (looked_at_run()) return YES;
   if (!v) return NO;
   if (v.held) return YES;
+  if (v.wid == 0 && main_starting) return !window_hidden && !displays_off();
   if (v.wid == 0 && window_to_show && !window_shown) return YES;
   if (displays_off()) return NO;
   NSWindow *w = v.window;
@@ -5618,15 +5674,24 @@ static void bring_slot_front(MBWinSlot *slot) {
 
 static void bring_back(void) {
   // (the first's, whichever window is in place: asked from one beside it, op 2 with wid 0)
-  NSWindow *w = win_slot_of(0).win ?: the_view.window;
+  MBWinSlot *slot = win_slot_of(0);
+  NSWindow *w = slot.win ?: the_view.window;
   if (!w) return;
   // (back in the Dock first, as it left it to the tray: a window ordered front in an Accessory app gets no Dock icon)
   BOOL promoted = mac_tray_promote();
   uint64_t gen = ++front_gen;
-  cancel_pending_hide(win_slot_of(0));
-  if (win_slot_of(0) && (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0))
-    win_slot_of(0).revealing = YES;
-  slot_revealed(win_slot_of(0));
+  cancel_pending_hide(slot);
+  if (main_starting) {
+    window_hidden = 0;
+    slot.activateOnReveal = YES;
+    window_to_show = YES;
+    [w orderFront:nil];
+    request_held_frame(slot.view);
+    return;
+  }
+  if (slot && (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0))
+    slot.revealing = YES;
+  slot_revealed(slot);
   // (hidden by the app before, mb_host_window_hide: shown again now, as mb_host_window_show has it)
   window_hidden = 0;
   if (w.isMiniaturized) [w deminiaturize:nil];
@@ -7267,6 +7332,34 @@ void *mb_embed_container(int32_t wid) {
 
 static void mac_refresh_active_permissions(void);
 
+static void open_main_window(NSWindow *w, BOOL accessory) {
+  if (!window_hidden && !embed_mode && !looked_at_run()) {
+    main_starting = YES;
+    main_presented = NO;
+    if (!window_held) window_to_show = YES;
+    window_held = YES;
+    win_slot_of(0).activateOnReveal = !accessory;
+    w.alphaValue = 0;
+    w.ignoresMouseEvents = YES;
+    [w orderFront:nil];
+    request_held_frame(the_view);
+    return;
+  }
+  if (window_held && !window_shown) {
+    w.alphaValue = 0;
+    w.ignoresMouseEvents = YES;
+  }
+  if (!window_hidden) {
+    if (latency_run()) [w orderFrontRegardless];
+    else [w makeKeyAndOrderFront:nil];
+    [w makeFirstResponder:the_view];
+  } else {
+    window_seen = 0;
+  }
+  mb_views_set_window_visible(0, !window_hidden);
+  if (!latency_run() && !window_hidden && !accessory) [NSApp activateIgnoringOtherApps:YES];
+}
+
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer,
                  mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text) {
   mac_raise_nofile_limit();
@@ -7444,20 +7537,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
       window_center_pending = 0;
       mac_center_on(w, mac_place_fallback_screen());
     }
-    if (window_held && !window_shown) {
-      w.alphaValue = 0;
-      w.ignoresMouseEvents = YES;
-    }
-    if (!window_hidden) {
-      if (latency_run()) [w orderFrontRegardless];
-      else [w makeKeyAndOrderFront:nil];
-      [w makeFirstResponder:the_view];
-    } else {
-      window_seen = 0;
-    }
-    mb_views_set_window_visible(0, !window_hidden);
-    // full screen lifecycle is observed via MBAppDelegate's NSWindowDelegate methods
-    if (!latency_run() && !window_hidden && !accessory) [NSApp activateIgnoringOtherApps:YES];
+    open_main_window(w, accessory);
     // closed, the program ends (an app's bundle's window is put away instead: MBAppDelegate windowShouldClose)
     w.delegate = app_delegate;
     // (started out of sight with a tray icon given before the run: in the tray, out of the Dock)
@@ -7993,6 +8073,10 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
                          ? mb_receipt_frame_ticket(&slot->receipt)
                          : 0;
   int presented = mb_render_present_frame(buf, count, r, g, b, receipt, mb_spin_tx_dirty(win_active));
+  if (win_active == 0 && main_starting) {
+    main_presented = presented != 0;
+    if (!presented) [v requestFrame];
+  }
   if (slot && slot.presentNow) slot.presentNowOk = (presented != 0);
   // (a canvas cleared (mb_embed_clear_visual) shown again with the frame that replaces what it showed: in the frame's
   // transaction (drawFrame presents it with its transaction); one not presented leaves it hidden)

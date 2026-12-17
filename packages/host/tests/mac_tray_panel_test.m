@@ -7179,6 +7179,48 @@ static void test_mac_embed_paced_wake(void) {
   [a tick:la];
   CHECK(!a.wantFrame && pw_time[3] == la.targetTimestamp * 1000.0);
 
+  // The resize starts late in one refresh. Two milliseconds later the next refresh
+  // must advance the animation, even though less than a full period has elapsed.
+  la.targetTimestamp = 70002;
+  la.timestamp = la.targetTimestamp - 1.0 / 60;
+  test_media_held = la.targetTimestamp - 0.001;
+  [a drawWithWindow];
+  CHECK(pw_time[3] == la.targetTimestamp * 1000.0);
+  la.timestamp = la.targetTimestamp;
+  la.targetTimestamp += 1.0 / 60;
+  test_media_held = la.timestamp + 0.001;
+  a.wantFrame = YES;
+  [a tick:la];
+  CHECK(!a.wantFrame && pw_time[3] == la.targetTimestamp * 1000.0);
+
+  // A size change already drawn for this target leaves the link's request for the next.
+  [a drawWithWindow];
+  a.wantFrame = YES;
+  before = pw_frames[3];
+  [a tick:la];
+  CHECK(a.wantFrame && pw_frames[3] == before);
+  la.timestamp = la.targetTimestamp;
+  la.targetTimestamp += 1.0 / 60;
+  test_media_held = la.timestamp + 0.001;
+  a.imeOwed = YES;
+  [a frameBeforeKey];
+  CHECK(pw_frames[3] == before + 1 && pw_time[3] == la.targetTimestamp * 1000.0);
+
+  // A paused link has an expired prediction. Only its tick covering the resize is consumed.
+  test_media_held = la.targetTimestamp + 0.002;
+  [a drawWithWindow];
+  CHECK(a.drawnWithWindowTarget == 0 && a.drawnWithWindowAt == test_media_held);
+  la.timestamp = la.targetTimestamp;
+  la.targetTimestamp += 1.0 / 60;
+  a.wantFrame = YES;
+  before = pw_frames[3];
+  [a tick:la];
+  CHECK(a.wantFrame && pw_frames[3] == before);
+  test_media_held = la.timestamp = la.targetTimestamp;
+  la.targetTimestamp += 1.0 / 60;
+  [a tick:la];
+  CHECK(!a.wantFrame && pw_frames[3] == before + 1 && pw_time[3] == la.targetTimestamp * 1000.0);
+
   mb_embed_detach(4);
   mb_embed_detach(3);
   wa.releasedWhenClosed = NO;
@@ -8326,6 +8368,68 @@ static void check_tray_press(NSEventType type, NSEventModifierFlags flags, NSStr
   CHECK(posts.count == 1 && [posts[0][@"tray_activate"][@"kind"] isEqual:kind]);
 }
 
+static BOOL show_in_startup_frame, skip_startup_present;
+static void startup_frame(int32_t wid, double w, double h, double scale, double t) {
+  CHECK(((CAMetalLayer *)the_view.layer).presentsWithTransaction);
+  CHECK(the_view.window.alphaValue == 0);
+  if (show_in_startup_frame) mb_host_window_show();
+  if (skip_startup_present) return;
+  mb_host_present(NULL, 0, 0, 0, 0);
+}
+
+static void test_main_reveal(MBView *v) {
+  mb_frame_fn saved = mb_cb.frame;
+  mb_cb.frame = startup_frame;
+  enum { hiddenShow, hiddenReopen, heldPresent, heldSkipPresent };
+  for (int scenario = hiddenShow; scenario <= heldSkipPresent; scenario++) {
+    BOOL held = scenario == heldPresent || scenario == heldSkipPresent;
+    if (held) mb_host_window_hold();
+    open_main_window(v.window, YES);
+    CHECK(v.window.alphaValue == 0 && v.window.ignoresMouseEvents);
+    if (held) {
+      skip_startup_present = scenario == heldSkipPresent;
+      [v drawFrame];
+      CHECK(v.window.alphaValue == 0 && !v.wantFrame);
+      show_in_startup_frame = YES;
+      if (skip_startup_present) {
+        [v drawFrame];
+        CHECK(v.window.alphaValue == 0 && v.wantFrame);
+        skip_startup_present = NO;
+      }
+    } else {
+      mb_host_window_hide();
+      [v drawFrame];
+      CHECK(!v.window.visible && v.window.alphaValue == 0);
+      if (scenario == hiddenReopen) {
+        bring_back();
+        CHECK(window_to_show && win_slot_of(0).activateOnReveal);
+      } else {
+        mb_host_window_show();
+      }
+      CHECK(v.window.visible && v.window.alphaValue == 0 && v.window.ignoresMouseEvents);
+    }
+    mb_host_window_set_ignores_mouse(0, held);
+    render_present_fail = 1;
+    [v drawFrame];
+    CHECK(v.window.alphaValue == 0);
+    CHECK(v.wantFrame);
+    render_present_fail = 0;
+    if (scenario == heldSkipPresent) {
+      CHECK(v.link && !v.link.paused);
+      [v tick:v.link];
+    } else {
+      [v drawFrame];
+    }
+    CHECK(v.window.alphaValue == 1 && v.window.firstResponder == v);
+    CHECK(v.window.ignoresMouseEvents == held);
+    [v.window orderOut:nil];
+    show_in_startup_frame = NO;
+    window_held = window_to_show = window_shown = NO;
+  }
+  mb_host_window_set_ignores_mouse(0, 0);
+  mb_cb.frame = saved;
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -8384,6 +8488,8 @@ int main(int argc, char **argv) {
     s0.a11yNodes = [NSMutableDictionary new];
     s0.a11yElements = [NSMutableDictionary new];
     win_slot_set(0, s0);
+
+    if (argc == 1) test_main_reveal(v0);
 
     if (argc == 3 && !strncmp(argv[1], "--role-", 7))
       return role_child(@(argv[1]), @(argv[2]));
