@@ -1688,6 +1688,9 @@ let journal_atlas_resets_key_wrap : signals::Ref[Int] = signals::ref_new(0)
 // the host said the device slowed for its heat (@hostapi.thermal_throttled) since the window's summary was last said
 let journal_thermal_throttled_frames : signals::Ref[Int] = signals::ref_new(0)
 
+// invar-process-global: process-wide performance/telemetry/journal state: throttled frames by @hostapi.thermal_cause bit
+let journal_thermal_throttled_causes : FixedArray[Int] = FixedArray::make(4, 0)
+
 // invar-process-global: process-wide performance/telemetry/journal state: times a window's scale changed from one of
 // its kept frames to its next since the summary was last said
 let journal_scale_changes : signals::Ref[Int] = signals::ref_new(0)

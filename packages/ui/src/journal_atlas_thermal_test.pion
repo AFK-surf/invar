@@ -34,6 +34,7 @@ fn jat_json_keys(s : HangSummary) -> Map[String, Double] {
   let m : Map[String, Double] = Map::new()
   let keys = [
     "atlas_resets", "atlas_resets_face", "atlas_resets_host", "atlas_resets_short", "atlas_resets_key_wrap", "thermal_throttled_frames",
+    "thermal_throttled_status", "thermal_throttled_headroom", "thermal_throttled_step_down", "thermal_throttled_renderer",
   ]
   match s.json() {
     codec::Json::Object(o) => {
@@ -200,12 +201,60 @@ test "journal thermal: frames drawn hot in the foreground counted, none away, no
 }
 
 ///|
+test "journal thermal: overlapping causes survive cooling before the summary" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words(fn() { "tick \{tick.get()}" }) |> ignore }) |> ignore })
+  t.draw()
+  journal_reset()
+  let summaries = jat_listen()
+  t.set_thermal_throttled(true)
+  t.set_thermal_cause(5)
+  for i in 1..<3 {
+    tick.set(i)
+    t.frame(ms=16.0)
+  }
+  t.set_thermal_cause(10)
+  tick.set(3)
+  t.frame(ms=16.0)
+  t.set_thermal_throttled(false)
+  t.set_thermal_cause(0)
+  for i in 4..<6 {
+    tick.set(i)
+    t.frame(ms=16.0)
+  }
+  jat_check(hostapi::thermal_cause() == 0, "cool at summary time")
+  journal_said_shown(t.time() + 1.0)
+  let s = summaries[0]
+  jat_check(s.thermal_throttled_frames() == 3, "three hot frames")
+  jat_check(s.thermal_throttled_causes() == (2, 1, 2, 1), "count each cause once per hot frame")
+  let keys = jat_json_keys(s)
+  tick.set(6)
+  t.frame(ms=16.0)
+  journal_said_shown(t.time() + 1.0)
+  jat_check(summaries[1].thermal_throttled_causes() == (0, 0, 0, 0), "next window is cool")
+  let cool = jat_json_keys(summaries[1])
+  for item in [
+    ("thermal_throttled_status", 2.0),
+    ("thermal_throttled_headroom", 1.0),
+    ("thermal_throttled_step_down", 2.0),
+    ("thermal_throttled_renderer", 1.0),
+  ] {
+    let (key, count) = item
+    jat_check(keys.get(key) == Some(count), "hot window: \{key}")
+    jat_check(cool.get(key) is None, "cool window: \{key}")
+  }
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
 test "journal atlas reasons and thermal: a run begun again leaves none of the run before's" {
   let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words("reset") |> ignore }) |> ignore })
   t.draw()
   journal_reset()
   // (listened to, so the frames drawn hot are counted: put back by journal_reset below)
   jat_listen() |> ignore
+  t.set_thermal_cause(15)
   t.set_thermal_throttled(true)
   set_cjk_autospace(!cjk_autospace())
   set_cjk_autospace(!cjk_autospace())
@@ -217,8 +266,15 @@ test "journal atlas reasons and thermal: a run begun again leaves none of the ru
     journal_atlas_resets_face.v == 2 && journal_atlas_resets_host.v == 1 && journal_atlas_resets_key_wrap.v == 1 && journal_thermal_throttled_frames.v >= 1,
     "counted before the reset",
   )
+  for i in 0..<4 {
+    jat_check(journal_thermal_throttled_causes[i] > 0, "cause counted before reset")
+  }
   // (not said: a run begun again)
   journal_reset()
+  for i in 0..<4 {
+    jat_check(journal_thermal_throttled_causes[i] == 0, "cause cleared on reset")
+  }
+  t.set_thermal_cause(0)
   jat_check(
     journal_atlas_resets_face.v == 0 && journal_atlas_resets_host.v == 0 && journal_atlas_resets_short.v == 0 && journal_atlas_resets_key_wrap.v == 0 && journal_thermal_throttled_frames.v == 0,
     "all begun again",
@@ -239,9 +295,14 @@ test "journal atlas reasons and thermal: a run begun again leaves none of the ru
 ///|
 test "journal thermal: the host not asked where no summary is listened to; asked each foreground frame where one is" {
   let asks = signals::ref_new(0)
+  let causes = signals::ref_new(0)
   let tick = signals::signal(0)
   let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words(fn() { "tick \{tick.get()}" }) |> ignore }) |> ignore }, before=fn() {
     let h = hostapi::host()
+    h.thermal_cause = fn() {
+      causes.v += 1
+      0
+    }
     let thermal = h.thermal_throttled
     h.thermal_throttled = fn() {
       asks.v += 1
@@ -251,11 +312,13 @@ test "journal thermal: the host not asked where no summary is listened to; asked
   t.draw()
   journal_reset()
   t.set_thermal_throttled(true)
+  hang_summary_told(None)
   // (no one listens: not asked, nothing counted)
   for i in 0..<3 {
     tick.set(1 + i)
     t.frame(ms=16.0)
   }
+  jat_check(causes.v == 0, "no listener: no cause query")
   jat_check(asks.v == 0, "not listened to: asked \{asks.v}")
   jat_check(journal_thermal_throttled_frames.v == 0, "not listened to: \{journal_thermal_throttled_frames.v}")
   // (listened to: each foreground frame asked and counted)
@@ -264,6 +327,11 @@ test "journal thermal: the host not asked where no summary is listened to; asked
     tick.set(10 + i)
     t.frame(ms=16.0)
   }
+  jat_check(causes.v == 2, "one cause query per hot frame")
+  t.set_thermal_throttled(false)
+  tick.set(12)
+  t.frame(ms=16.0)
+  jat_check(causes.v == 2, "cool frame: no additional cause query")
   jat_check(asks.v >= 2, "listened to: asked \{asks.v}")
   jat_check(journal_thermal_throttled_frames.v == 2, "listened to: \{journal_thermal_throttled_frames.v}")
   journal_said_shown(t.time() + 1.0)
@@ -276,9 +344,14 @@ test "journal thermal: the host not asked where no summary is listened to; asked
 ///|
 test "journal thermal: a frame built but not presented (the host's frame_unpresented) neither asked nor counted" {
   let asks = signals::ref_new(0)
+  let causes = signals::ref_new(0)
   let tick = signals::signal(0)
   let t = Tester::tree(fn(root : view::View) { root.box(fn(b) { b.words(fn() { "tick \{tick.get()}" }) |> ignore }) |> ignore }, before=fn() {
     let h = hostapi::host()
+    h.thermal_cause = fn() {
+      causes.v += 1
+      0
+    }
     let thermal = h.thermal_throttled
     h.thermal_throttled = fn() {
       asks.v += 1
@@ -304,6 +377,7 @@ test "journal thermal: a frame built but not presented (the host's frame_unprese
   tick.set(2)
   t.frame(ms=16.0)
   jat_check(presents.v == 0, "not presented: \{presents.v}")
+  jat_check(causes.v == 0, "not presented: no cause query")
   jat_check(asks.v == asked, "not presented: asked \{asks.v - asked}")
   jat_check(journal_thermal_throttled_frames.v == 0, "not presented: \{journal_thermal_throttled_frames.v}")
   // (presented again: counted)
