@@ -1,0 +1,96 @@
+fn aa_check_pixels(actual : Pixmap, expected : Pixmap) -> Unit {
+  for i in 0..<actual.data.length() {
+    if actual.data[i] != expected.data[i] {
+      panic("AA byte mismatch at \{i}")
+    }
+  }
+}
+
+test "solid runs match the generic stages at every coverage and vector tail" {
+  let aa = FixedArray::make(34, 0)
+  let runs = FixedArray::make(34, 0)
+  let scratch = LowPScratch::new()
+  for opacity in [0, 1, 128, 254, 255] {
+    let paint = Paint::default()
+    paint.set_color_rgba8(231, 79, 27, opacity)
+    let actual = unwrap_opt(Pixmap::new(37, 256), "target")
+    let expected = unwrap_opt(Pixmap::new(37, 256), "reference")
+    let dst = expected.as_subpixmap()
+    let bl = unwrap_opt(RasterPipelineBlitter::new(paint, None, actual.as_subpixmap()), "solid")
+    if !bl.solid_aa {
+      panic("missing solid path")
+    }
+    let rp = bl.get_anti_h_rp()
+    for width in 1..<34 {
+      runs[0] = width
+      for i in 0..<actual.data.length() {
+        let v = if (i & 3) == 3 { 255 } else { (i * 73 + width) & 255 }
+        actual.data[i] = v.to_byte()
+        expected.data[i] = v.to_byte()
+      }
+      for alpha in 0..<256 {
+        aa[0] = alpha
+        bl.blit_anti_h(2, alpha, aa, runs)
+        rp.ctx.current_coverage = fi(alpha) * (1.0 / 255.0)
+        if f2u16(rp.ctx.current_coverage * 255.0 + 0.5) != alpha {
+          panic("coverage did not round trip")
+        }
+        lowp_start_generic_xywh(rp.stages, 2, alpha, width, 1, aa_mask_none, mask_none, rp.ctx, dst, scratch)
+      }
+      aa_check_pixels(actual, expected)
+    }
+    bl.blit_rect_xywh(2, 1, 33, 11)
+    let rect = bl.get_rect_rp()
+    lowp_start_generic_xywh(rect.stages, 2, 1, 33, 11, aa_mask_none, mask_none, rect.ctx, dst, scratch)
+    aa_check_pixels(actual, expected)
+  }
+}
+
+test "solid path coverage preserves clipped curves, winding and pipeline precision" {
+  let pb = PathBuilder::new()
+  pb.move_to(2.25, 3.5)
+  pb.line_to(25.0, 20.25)
+  pb.quad_to(6.5, 26.0, 4.0, 13.0)
+  pb.cubic_to(1.0, 2.0, 24.5, 1.0, 19.0, 12.5)
+  pb.close()
+  pb.push_circle(14.0, 13.0, 8.25)
+  let path = unwrap_opt(pb.finish(), "path")
+  for opacity in [0, 128, 255] {
+    for hq in [false, true] {
+      let paint = Paint::default()
+      paint.set_color_rgba8(30, 120, 220, opacity)
+      paint.force_hq_pipeline = hq
+      for rule in [FillRule::EvenOdd, FillRule::Winding] {
+        for bound in [17, 32] {
+          let clip = unwrap_opt(ScreenIntRect::from_xywh(0, 0, bound, bound), "clip")
+          let actual = unwrap_opt(Pixmap::new(32, 32), "target")
+          let expected = unwrap_opt(Pixmap::new(32, 32), "reference")
+          let bg = Color::from_rgba8(87, 103, 19, 192)
+          actual.fill(bg)
+          expected.fill(bg)
+          let bl = unwrap_opt(RasterPipelineBlitter::new(paint, None, actual.as_subpixmap()), "blitter")
+          if bl.solid_aa == hq {
+            panic("incorrect pipeline precision")
+          }
+          let reference = RasterPipelineBlitter::{
+            paint: paint,
+            blend_mode: bl.blend_mode,
+            mask: None,
+            pixmap_src: empty_src,
+            pixmap: expected.as_subpixmap(),
+            solid_color: None,
+            solid_aa: false,
+            blit_anti_h_rp: None,
+            blit_rect_rp: None,
+            blit_mask_rp: None,
+            scratch: None,
+            is_mask: false,
+          }
+          fill_path_aa(path, rule, clip, .Raster(bl))
+          fill_path_aa(path, rule, clip, .Raster(reference))
+          aa_check_pixels(actual, expected)
+        }
+      }
+    }
+  }
+}
