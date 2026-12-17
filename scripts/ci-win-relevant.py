@@ -28,7 +28,6 @@ EMBED_PION_PACKAGES = (
     "packages/collections",
     "packages/color",
     "packages/damage",
-    "packages/dmath",
     "packages/flex",
     "packages/halt",
     "packages/headless",
@@ -50,7 +49,6 @@ EMBED_PION_PACKAGES = (
     "packages/ui_effect",
     "packages/updater_cli",
     "packages/updater_sys",
-    "packages/utf16",
     "packages/view",
     "packages/zip",
 )

@@ -5,5 +5,5 @@ version = "0.1.0"
 license = "MIT AND Unicode-3.0 AND MIT-Modern-Variant"
 [dependencies]
 collections = { path = "../collections" }
-utf16 = { path = "../utf16" }
+utf16 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.1", subdir = "packages/utf16" }
 font = { path = "../font" }
