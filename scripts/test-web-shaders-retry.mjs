@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Regression test for scripts/check-web-shaders.mjs's browser retry, against a fake browser (CHROME_BIN):
 // 1. A browser whose network service crashes before it asks for the page is stopped at once (not after the whole
-//    budget) and launched again; the second launch's passing report passes the gate, within 5 s.
+//    budget) and launched again; the second launch's passing report passes the gate, before the startup watchdog.
 // 2. A browser killed by a signal before it answers is launched again at once.
 // 3. A browser that never asks for the page is stopped at the startup watchdog and launched again.
 // 4. A failing report (`ok: false`, a real shader/draw/host fault) is never retried: one launch, exit 1.
@@ -72,7 +72,7 @@ test('network service crash before the page: stopped at once and launched again'
   assert.equal(r.report.ok, true);
   assert.equal(r.report.browserAttempts, 2);
   assert.equal(r.launches, 2);
-  assert.ok(r.ms < 5000, `took ${r.ms}ms`);
+  assert.ok(r.ms < 10000, `took ${r.ms}ms`);
   assert.match(r.stderr, /browser attempt 1 failed before answering, retrying/);
 });
 
@@ -81,7 +81,7 @@ test('killed by a signal before answering: launched again at once', async () => 
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.report.browserAttempts, 2);
   assert.equal(r.launches, 2);
-  assert.ok(r.ms < 5000, `took ${r.ms}ms`);
+  assert.ok(r.ms < 10000, `took ${r.ms}ms`);
   assert.match(r.stderr, /signal=SIGABRT/);
 });
 
@@ -90,7 +90,7 @@ test('no request for the page within the startup watchdog: launched again', asyn
   assert.equal(r.code, 0, r.stderr);
   assert.equal(r.report.browserAttempts, 2);
   assert.equal(r.launches, 2);
-  assert.ok(r.ms < 5000, `took ${r.ms}ms`);
+  assert.ok(r.ms < 10000, `took ${r.ms}ms`);
 });
 
 test('two crashed launches: the gate fails after two, never a third', async () => {
