@@ -651,6 +651,8 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     cursor: 0,
     cursors_told: 0,
     window_drags: 0,
+    file_drags: [],
+    file_drag_result: true,
     window_acts: [],
     zoomed: false,
     snap: (0.0, 0.0, 0.0, 0.0),
@@ -4461,6 +4463,16 @@ pub fn Tester::cursor(self : Tester) -> view::Cursor {
 /// How often a press asked the host to drag the window.
 pub fn Tester::window_drags(self : Tester) -> Int {
   self.fake.window_drags
+}
+
+///|
+pub fn Tester::file_drags(self : Tester) -> Array[(Array[String], Option[Bytes])] {
+  self.fake.file_drags()
+}
+
+///|
+pub fn Tester::set_file_drag_result(self : Tester, result : Bool) -> Unit {
+  self.fake.set_file_drag_result(result)
 }
 
 ///|

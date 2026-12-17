@@ -550,3 +550,9 @@ pub fn Tester::window_backdrop(self : Tester) -> hostapi::WindowBackdrop {
 pub fn locale_compare(a : String, b : String, locale~ : String = "") -> Int {
   hostapi::locale_compare(a, b, locale=locale)
 }
+
+///|
+/// Start a desktop copy drag from the current mouse gesture.
+pub fn start_file_drag(paths : Array[String], icon_png? : Bytes) -> Bool {
+  hostapi::start_file_drag(paths, icon_png?=icon_png)
+}

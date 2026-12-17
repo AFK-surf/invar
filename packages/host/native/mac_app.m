@@ -82,7 +82,7 @@ static int go_back(int wid);
 - (void)invalidate;
 @end
 
-@interface MBView : NSView <NSTextInputClient>
+@interface MBView : NSView <NSTextInputClient, NSDraggingSource>
 @property(nonatomic) BOOL imeActive;
 @property(nonatomic) int keyCatching;
 @property(nonatomic) NSRect caretRect;
@@ -734,6 +734,8 @@ static void window_modifiers(int wid, BOOL active) {
 }
 // the press under way (what @hostapi.window_drag drags the window with)
 static NSEvent *down_event;
+// Keep window movement restricted to mouseDown, but allow a file drag after a threshold.
+static NSEvent *file_drag_event;
 static int down_secondary;
 // whether the press under way went to the window (@hostapi.window_drag), and the one before it: a double click is the
 // window's only where its first press was the window's too (not a button's there, gone with that press)
@@ -2159,11 +2161,24 @@ void mb_app_sync_canvas_hover(int wid) {
     down_event = nil;
   }
 }
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session
+    sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+  (void)session; (void)context;
+  return NSDragOperationCopy;
+}
+- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)point operation:(NSDragOperation)operation {
+  (void)session; (void)point; (void)operation;
+  // AppKit consumes the mouse-up, including when the user cancels.
+  int wid = view_wid(self);
+  if (wid >= 0 && mb_cb.pointer) mb_cb.pointer(wid, 3, -1, -1, 0);
+}
 - (void)mouseDragged:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
   lock_moved(e);
+  if (!down_secondary) file_drag_event = e;
   mouse(wid, 1, [self pt:e], e);
+  file_drag_event = nil;
 }
 - (void)mouseMoved:(NSEvent *)e {
   int wid = view_wid(self);
@@ -4264,6 +4279,41 @@ double mb_host_window_corner_at(int k) {
 
 // The display's corner `k` where the window reaches it (@hostapi.display_corner_at): the window's frame's.
 double mb_host_display_corner_at(int k) { return mb_host_window_corner_at(k); }
+
+#include "file_drag_parse.h"
+
+static NSArray<NSDraggingItem *> *mac_drag_items(const uint8_t *paths, int32_t count,
+                                                 const uint8_t *png, int32_t size, NSPoint at) {
+  NSImage *icon = png && size > 0 ? [[NSImage alloc] initWithData:[NSData dataWithBytes:png length:size]] : nil;
+  NSMutableArray<NSDraggingItem *> *items = [NSMutableArray array];
+  const char *p = (const char *)paths;
+  for (int32_t i = 0; i < count; ++i, p += strlen(p) + 1) {
+    NSString *path = [NSString stringWithUTF8String:p];
+    if (![path hasPrefix:@"/"] || ![NSFileManager.defaultManager fileExistsAtPath:path]) continue;
+    NSURL *url = [NSURL fileURLWithPath:path];
+    NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:url];
+    NSImage *image = icon.isValid ? icon : [NSWorkspace.sharedWorkspace iconForFile:path];
+    NSSize s = image.size;
+    CGFloat scale = 48 / MAX(1, MAX(s.width, s.height));
+    NSRect frame = NSMakeRect(at.x - s.width * scale / 2, at.y - s.height * scale / 2,
+                              s.width * scale, s.height * scale);
+    [item setDraggingFrame:frame contents:image];
+    [items addObject:item];
+  }
+  return items;
+}
+
+int32_t mb_host_start_file_drag(const uint8_t *paths_nul, int32_t paths_len, int32_t count,
+                                const uint8_t *icon_png, int32_t icon_len) {
+  MBView *view = the_view;
+  NSEvent *event = down_event ?: file_drag_event;
+  if (!view.window || !event || event.window != view.window || !mb_drag_paths_valid(paths_nul, paths_len, count)) return 0;
+  NSPoint at = [view convertPoint:event.locationInWindow fromView:nil];
+  NSArray *items = mac_drag_items(paths_nul, count, icon_png, icon_len, at);
+  if (!items.count || ![view beginDraggingSessionWithItems:items event:event source:view]) return 0;
+  down_event = file_drag_event = nil;
+  return 1;
+}
 
 // The press under way drags the window (the app's top row: @hostapi.window_drag); the second of a double click there
 // (the first the window's too), what the system's title bar does on a double click, as AppKit's frame does it for its

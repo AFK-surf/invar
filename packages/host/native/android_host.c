@@ -3532,6 +3532,11 @@ double mb_host_display_corner_at(int k) { return mb_android_corners_at(&display_
 int32_t mb_host_window_backdrop_supported(void) { return 0; }
 int32_t mb_host_set_window_backdrop(int32_t kind) { return kind <= 0 ? 1 : 0; }
 void mb_host_window_drag(void) {}
+int32_t mb_host_start_file_drag(const uint8_t *paths_nul, int32_t paths_len, int32_t count,
+                                const uint8_t *icon_png, int32_t icon_len) {
+  (void)paths_nul; (void)paths_len; (void)count; (void)icon_png; (void)icon_len;
+  return 0;
+}
 
 // The window's own buttons, the app's to draw where the system draws none (@hostapi.window_act, window_zoomed,
 // window_snap, window_snap_state): Windows' alone; none here.

@@ -4288,6 +4288,11 @@ int32_t mb_host_full_screen(void) { return 0; }
 void mb_host_set_full_screen(int32_t on) { (void)on; }
 void mb_host_window_buttons_down(double by, double ms) { (void)by; (void)ms; }
 void mb_host_window_drag(void) {}
+int32_t mb_host_start_file_drag(const uint8_t *paths_nul, int32_t paths_len, int32_t count,
+                                const uint8_t *icon_png, int32_t icon_len) {
+  (void)paths_nul; (void)paths_len; (void)count; (void)icon_png; (void)icon_len;
+  return 0;
+}
 
 // The window's own buttons, the app's to draw where the system draws none (@hostapi.window_act, window_zoomed,
 // window_snap, window_snap_state): Windows' alone; none here.

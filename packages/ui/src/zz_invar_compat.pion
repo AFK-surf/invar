@@ -1514,6 +1514,8 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     cursor: 0,
     cursors_told: 0,
     window_drags: 0,
+    file_drags: [],
+    file_drag_result: true,
     window_acts: [],
     zoomed: false,
     snap: (0.0, 0.0, 0.0, 0.0),

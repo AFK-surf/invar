@@ -1606,6 +1606,7 @@ static void paste(void) {
 
 // files from outside: the system's dialog, let go on the window
 #include "win_files.h"
+static int file_drag_ole_ready;
 // the device beyond the window (device.pion): a key catcher's keys, the clipboard, awake
 // (a key catcher's windows: each of the run's, its own field and composition: win_keys.h)
 static int keys_typing(HWND h) {
@@ -3385,7 +3386,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   SetConsoleOutputCP(CP_UTF8);
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   // (OLE's, for the drop target: COM's single-threaded apartment with it)
-  OleInitialize(NULL);
+  file_drag_ole_ready = SUCCEEDED(OleInitialize(NULL));
   taskbar_button_made = RegisterWindowMessageW(L"TaskbarButtonCreated");
 
   WCHAR *cls = win_class;
@@ -7058,6 +7059,22 @@ double mb_host_window_corner_at(int k) {
 
 // The display's corner `k` where the window reaches it (@hostapi.display_corner_at): the window's frame's.
 double mb_host_display_corner_at(int k) { return mb_host_window_corner_at(k); }
+
+int32_t mb_host_start_file_drag(const uint8_t *paths_nul, int32_t paths_len, int32_t count,
+                                const uint8_t *icon_png, int32_t icon_len) {
+  (void)icon_png; (void)icon_len;
+  if (!file_drag_ole_ready || win_active < 0 || !ws->h || !IsWindow(ws->h) || ws->closing) return 0;
+  if (!((ws->mouse_captured_mask & 1) && (GetKeyState(VK_LBUTTON) & 0x8000)) &&
+      !(ws->right_down && (GetKeyState(VK_RBUTTON) & 0x8000))) return 0;
+  WinFileDrag *drag = win_file_drag(paths_nul, paths_len, count);
+  if (!drag) return 0;
+  if (GetCapture()) ReleaseCapture();
+  win_reconcile_right_down(0);
+  DWORD effect = DROPEFFECT_NONE;
+  HRESULT hr = DoDragDrop(&drag->data, &drag->source, DROPEFFECT_COPY, &effect);
+  drag_release(&drag->data);
+  return hr == DRAGDROP_S_DROP || hr == DRAGDROP_S_CANCEL;
+}
 
 // The press under way moves the window (the app's top row), as the title bar's would (Windows' own move, its snapping
 // at the screen's edges among it); the second press of a double click there, the first one the window's too, what the

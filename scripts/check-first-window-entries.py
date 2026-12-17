@@ -105,6 +105,7 @@ TABLE = {
     "mb_host_display_corner_at": ("as-is", "its corner as it will be shown"),
     "mb_host_ime_let_go": ("as-is", "no composition to let go"),
     "mb_host_window_drag": ("as-is", "follows a press in the window: none before it"),
+    "mb_host_start_file_drag": ("as-is", "follows a press in the window: none before it"),
     "mb_host_pointer_lock": ("as-is", "locks the window in front only: as for one not in front"),
     "mb_host_passkeys_get": ("as-is", "anchored to the window in front where the app's is not there"),
     "mb_host_clip_read": ("as-is", "the clipboard read with no owner, as it may be"),

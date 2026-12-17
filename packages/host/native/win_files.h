@@ -831,6 +831,161 @@ static void drop_stop(int wid) {
   drop_targets[wid].has_files = 0;
 }
 
+// A copy-only OLE source. A target can retain the data object past DoDragDrop.
+// Each successful GetData gives it a separate block for ReleaseStgMedium.
+#include "file_drag_parse.h"
+#include <shlobj.h>
+
+typedef struct {
+  IDataObject data;
+  IDropSource source;
+  LONG refs;
+  HGLOBAL block;
+} WinFileDrag;
+
+static HRESULT STDMETHODCALLTYPE drag_query(IDataObject *data, REFIID iid, void **out) {
+  if (!out) return E_POINTER;
+  WinFileDrag *drag = CONTAINING_RECORD(data, WinFileDrag, data);
+  *out = NULL;
+  if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IDataObject)) *out = data;
+  else if (IsEqualIID(iid, &IID_IDropSource)) *out = &drag->source;
+  else return E_NOINTERFACE;
+  data->lpVtbl->AddRef(data);
+  return S_OK;
+}
+static ULONG STDMETHODCALLTYPE drag_add(IDataObject *data) {
+  WinFileDrag *drag = CONTAINING_RECORD(data, WinFileDrag, data);
+  return (ULONG)InterlockedIncrement(&drag->refs);
+}
+static ULONG STDMETHODCALLTYPE drag_release(IDataObject *data) {
+  WinFileDrag *drag = CONTAINING_RECORD(data, WinFileDrag, data);
+  LONG left = InterlockedDecrement(&drag->refs);
+  if (!left) {
+    GlobalFree(drag->block);
+    free(drag);
+  }
+  return (ULONG)left;
+}
+static HRESULT STDMETHODCALLTYPE drag_supports(IDataObject *data, FORMATETC *fmt) {
+  (void)data;
+  if (!fmt) return E_POINTER;
+  if (fmt->cfFormat != CF_HDROP) return DV_E_FORMATETC;
+  if (fmt->dwAspect != DVASPECT_CONTENT) return DV_E_DVASPECT;
+  if (fmt->lindex != -1) return DV_E_LINDEX;
+  if (!(fmt->tymed & TYMED_HGLOBAL)) return DV_E_TYMED;
+  return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE drag_get(IDataObject *data, FORMATETC *fmt, STGMEDIUM *out) {
+  if (!out) return E_POINTER;
+  ZeroMemory(out, sizeof(*out));
+  HRESULT hr = drag_supports(data, fmt);
+  if (FAILED(hr)) return hr;
+  WinFileDrag *drag = CONTAINING_RECORD(data, WinFileDrag, data);
+  out->hGlobal = (HGLOBAL)OleDuplicateData(drag->block, CF_HDROP, GMEM_MOVEABLE);
+  if (!out->hGlobal) return E_OUTOFMEMORY;
+  out->tymed = TYMED_HGLOBAL;
+  return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE drag_here(IDataObject *data, FORMATETC *fmt, STGMEDIUM *out) {
+  (void)data; (void)fmt; (void)out;
+  return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE drag_canonical(IDataObject *data, FORMATETC *fmt, FORMATETC *out) {
+  (void)data; (void)fmt;
+  if (out) out->ptd = NULL;
+  return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE drag_set(IDataObject *data, FORMATETC *fmt, STGMEDIUM *in, BOOL release) {
+  (void)data; (void)fmt; (void)in; (void)release;
+  return E_NOTIMPL;
+}
+static HRESULT STDMETHODCALLTYPE drag_formats(IDataObject *data, DWORD direction, IEnumFORMATETC **out) {
+  (void)data;
+  if (!out) return E_POINTER;
+  *out = NULL;
+  if (direction != DATADIR_GET) return E_NOTIMPL;
+  return SHCreateStdEnumFmtEtc(1, &drop_files_format, out);
+}
+static HRESULT STDMETHODCALLTYPE drag_advise(IDataObject *d, FORMATETC *f, DWORD flags, IAdviseSink *sink, DWORD *id) {
+  (void)d; (void)f; (void)flags; (void)sink; (void)id;
+  return OLE_E_ADVISENOTSUPPORTED;
+}
+static HRESULT STDMETHODCALLTYPE drag_unadvise(IDataObject *d, DWORD id) {
+  (void)d; (void)id;
+  return OLE_E_ADVISENOTSUPPORTED;
+}
+static HRESULT STDMETHODCALLTYPE drag_advises(IDataObject *d, IEnumSTATDATA **out) {
+  (void)d; (void)out;
+  return OLE_E_ADVISENOTSUPPORTED;
+}
+static IDataObjectVtbl drag_data_vtbl = {
+    drag_query, drag_add, drag_release, drag_get, drag_here, drag_supports, drag_canonical,
+    drag_set, drag_formats, drag_advise, drag_unadvise, drag_advises};
+
+static HRESULT STDMETHODCALLTYPE source_query(IDropSource *s, REFIID iid, void **out) {
+  return drag_query(&CONTAINING_RECORD(s, WinFileDrag, source)->data, iid, out);
+}
+static ULONG STDMETHODCALLTYPE source_add(IDropSource *s) {
+  return drag_add(&CONTAINING_RECORD(s, WinFileDrag, source)->data);
+}
+static ULONG STDMETHODCALLTYPE source_release(IDropSource *s) {
+  return drag_release(&CONTAINING_RECORD(s, WinFileDrag, source)->data);
+}
+static HRESULT STDMETHODCALLTYPE source_continue(IDropSource *s, BOOL escape, DWORD keys) {
+  (void)s;
+  if (escape) return DRAGDROP_S_CANCEL;
+  return (keys & (MK_LBUTTON | MK_RBUTTON)) ? S_OK : DRAGDROP_S_DROP;
+}
+static HRESULT STDMETHODCALLTYPE source_feedback(IDropSource *s, DWORD effect) {
+  (void)s; (void)effect;
+  return DRAGDROP_S_USEDEFAULTCURSORS;
+}
+static IDropSourceVtbl drag_source_vtbl = {source_query, source_add, source_release, source_continue, source_feedback};
+
+static WinFileDrag *win_file_drag(const uint8_t *paths, int32_t len, int32_t count) {
+  if (!mb_drag_paths_valid(paths, len, count)) return NULL;
+  // UTF-16 needs at most one code unit per UTF-8 byte, plus the extra NUL.
+  size_t capacity = (size_t)len + 1;
+  if (capacity > (SIZE_MAX - sizeof(DROPFILES)) / sizeof(WCHAR)) return NULL;
+  HGLOBAL block = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + capacity * sizeof(WCHAR));
+  if (!block) return NULL;
+  DROPFILES *drop = (DROPFILES *)GlobalLock(block);
+  size_t used = 0;
+  if (drop) {
+    drop->pFiles = sizeof(DROPFILES);
+    drop->fWide = TRUE;
+    const char *p = (const char *)paths;
+    for (int32_t i = 0; i < count; ++i, p += strlen(p) + 1) {
+      int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, -1, NULL, 0);
+      if (n <= 1 || n > 32768) continue;
+      WCHAR *w = (WCHAR *)malloc((size_t)n * sizeof(WCHAR));
+      if (!w) { used = 0; break; }
+      int ok = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, -1, w, n);
+      if (ok && ((w[0] == L'\\' && w[1] == L'\\' && wcsncmp(w, L"\\\\.\\", 4) != 0) ||
+                 (((w[0] >= L'A' && w[0] <= L'Z') || (w[0] >= L'a' && w[0] <= L'z')) &&
+                  w[1] == L':' && (w[2] == L'\\' || w[2] == L'/'))) &&
+          GetFileAttributesW(w) != INVALID_FILE_ATTRIBUTES &&
+          !mb_drag_append_wide((uint16_t *)(drop + 1), capacity, &used, (const uint16_t *)w, (size_t)n - 1)) {
+        free(w);
+        used = 0;
+        break;
+      }
+      free(w);
+    }
+    GlobalUnlock(block);
+  }
+  WinFileDrag *drag = used ? (WinFileDrag *)calloc(1, sizeof(*drag)) : NULL;
+  if (!drag) {
+    GlobalFree(block);
+    return NULL;
+  }
+  drag->data.lpVtbl = &drag_data_vtbl;
+  drag->source.lpVtbl = &drag_source_vtbl;
+  drag->refs = 1;
+  drag->block = block;
+  return drag;
+}
+
 // ---- where to save (keep.pion's way 4, @hostapi.pick_save_path) ----
 // Only a path: IFileSaveDialog over the window (FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR) on a
 // thread of its own (an STA), nothing ever made, opened or written at the path picked. Each ask is a node of its own on

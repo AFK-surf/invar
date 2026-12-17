@@ -1,0 +1,18 @@
+test "file_drag records only well-formed requests and forwards the host result" {
+  let t = Tester::new(fn(_) { () })
+  debug_assert(!start_file_drag([]), "no files")
+  debug_assert(!start_file_drag(["", ""]), "only empty paths")
+  debug_assert(!start_file_drag(["/a", "/b\x00/c"]), "embedded NUL")
+  let png = "png".to_bytes()
+  let paths = ["", "/a b", "/文\n件"]
+  debug_assert(start_file_drag(paths, icon_png=png), "started")
+  paths[1] = "/changed"
+  t.set_file_drag_result(false)
+  debug_assert(!start_file_drag(["/d"]), "host declined")
+  let calls = t.file_drags()
+  debug_assert(calls.length() == 2, "invalid requests skipped")
+  let (files, icon) = calls[0]
+  debug_assert(files.length() == 2 && files[0] == "/a b" && files[1] == "/文\n件", "original paths")
+  debug_assert(icon == Some(png) && calls[1].1 == None, "optional image")
+  t.dispose()
+}

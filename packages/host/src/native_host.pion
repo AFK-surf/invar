@@ -51,6 +51,7 @@ pub fn native_host() -> hostapi::Host {
   h.set_window_backdrop = Some(set_window_backdrop)
   h.window_backdrop_supported = Some(window_backdrop_supported)
   h.window_drag = window_drag
+  h.start_file_drag = start_file_drag
   h.window_act = window_act
   h.window_zoomed = window_zoomed
   h.window_snap = window_snap
