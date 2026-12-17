@@ -6,4 +6,4 @@ license = "MIT AND BSD-3-Clause"
 [dependencies]
 collections = { path = "../collections" }
 halt = { path = "../halt" }
-dmath = { path = "../dmath" }
+dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.0", subdir = "packages/dmath" }

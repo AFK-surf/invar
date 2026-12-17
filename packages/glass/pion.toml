@@ -12,7 +12,7 @@ motion = { path = "../motion" }
 halt = { path = "../halt" }
 paint = { path = "../paint" }
 headless = { path = "../headless" }
-dmath = { path = "../dmath" }
+dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.0", subdir = "packages/dmath" }
 
 [render_thread]
 enabled = true

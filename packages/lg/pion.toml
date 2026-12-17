@@ -8,7 +8,7 @@ color = { path = "../color" }
 icons = { path = "../icons" }
 halt = { path = "../halt" }
 hostapi = { path = "../hostapi" }
-dmath = { path = "../dmath" }
+dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.0", subdir = "packages/dmath" }
 signals = { path = "../signals" }
 paint = { path = "../paint" }
 text = { path = "../text" }

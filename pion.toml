@@ -94,9 +94,9 @@ members = [
 
 [workspace.dependencies]
 collections = { path = "packages/collections" }
-utf16 = { path = "packages/utf16" }
+utf16 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.1", subdir = "packages/utf16" }
 halt = { path = "packages/halt" }
-dmath = { path = "packages/dmath" }
+dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.0", subdir = "packages/dmath" }
 color = { path = "packages/color" }
 codec = { path = "packages/codec" }
 zip = { path = "packages/zip" }
