@@ -5183,6 +5183,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       armPrewarmStep(wid, gen, Math.ceil(PREWARM_IDLE_QUIET_MS - sincePresent));
       return;
     }
+    // Flush the command buffer after a KHR idle link so the GPU process starts
+    // compiling immediately instead of waiting for the first COMPLETION_STATUS_KHR poll.
+    const flushKhrPrewarm = () => {
+      if (!nonKhr && typeof gl.flush === 'function') {
+        try { gl.flush(); } catch (e) { /* leave the link for on-demand adoption */ }
+      }
+    };
     while (prewarmPlan.cursor < limit) {
       const item = prewarmPlan.items[prewarmPlan.cursor++];
       if (item.type === 'kind') {
@@ -5200,6 +5207,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
             return;
           }
           prewarmPlan.retries = 0;
+        } else {
+          flushKhrPrewarm();
         }
         prewarmInFlight = { type: 'kind', idx, pend };
         prewarmPolls = 0;
@@ -5209,6 +5218,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         if (postProgs[item.mode] || pendingPostProgs[item.mode]) continue;
         const pend = startPostMode(item.mode);
         pendingPostProgs[item.mode] = pend;
+        flushKhrPrewarm();
         prewarmInFlight = { type: 'post', mode: item.mode, pend };
         prewarmPolls = 0;
         armPrewarmStep(wid, gen, PREWARM_POLL_MS);
@@ -5218,6 +5228,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         const pend = item.peak
           ? (pendingAdPeak = startLink(ensurePvs(), AD_PEAK_FS, 'ad_peak'))
           : (pendingAd = startLink(ensurePvs(), AD_FS, 'adaptive'));
+        flushKhrPrewarm();
         prewarmInFlight = { type: 'ad', peak: item.peak, pend };
         prewarmPolls = 0;
         armPrewarmStep(wid, gen, PREWARM_POLL_MS);
