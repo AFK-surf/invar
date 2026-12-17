@@ -1,0 +1,12 @@
+import "hostapi"
+
+test "locale_compare: a Tester defaults to byte order and supports an injected comparator" {
+  let t = Tester::new(fn(_) { () })
+  debug_assert(locale_compare("apple", "Banana") == 1, "deterministic byte order")
+  let h = hostapi::host()
+  h.locale_compare = fn(a, b, tag) {
+    if a == "apple" && b == "Banana" && tag == "en-US" { -8 } else { 0 }
+  }
+  debug_assert(locale_compare("apple", "Banana", locale="en-US") == -1, "forwarded and normalized")
+  t.dispose()
+}

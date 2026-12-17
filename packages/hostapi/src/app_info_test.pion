@@ -72,3 +72,22 @@ test "app info: each tag's case BCP-47's, so the Web's and the systems' tags are
   let langs = preferred_languages_of("en-us\nen-US\nzh-hans-cn\nEN-US")
   debug_assert(langs.length() == 2 && langs[0] == "en-US" && langs[1] == "zh-Hans-CN", "en-us and en-US are one")
 }
+
+test "locale_compare: noop byte order and normalized host results" {
+  let saved = host()
+  let h = Host::noop()
+  set_host(h)
+  debug_assert(locale_compare("", "") == 0, "empty strings")
+  debug_assert(locale_compare("", "a") == -1, "empty before nonempty")
+  debug_assert(locale_compare("a", "") == 1, "nonempty after empty")
+  debug_assert(locale_compare("阿", "北", locale="zh-Hans-CN") == 1, "noop uses UTF-8 order")
+  debug_assert(locale_compare("a", "aa") == -1, "shorter prefix first")
+  debug_assert(locale_compare("中", "中") == 0, "equal strings")
+  h.locale_compare = fn(a, b, tag) {
+    if a == b { 0 } else if a == "a" && b == "b" && tag == "de-DE" { -42 } else { 77 }
+  }
+  debug_assert(locale_compare("a", "b", locale="de-DE") == -1, "tag and negative sign")
+  debug_assert(locale_compare("a", "b") == 1, "default locale and positive sign")
+  debug_assert(locale_compare("a", "a") == 0, "zero")
+  set_host(saved)
+}

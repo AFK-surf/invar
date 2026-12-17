@@ -92,6 +92,14 @@ public final class Host {
         return d;
     }
 
+    static int localeCompare(byte[] a, byte[] b, byte[] tag) {
+        java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
+        String locale = new String(tag, utf8);
+        java.text.Collator collator = java.text.Collator.getInstance(
+                locale.isEmpty() ? java.util.Locale.getDefault() : java.util.Locale.forLanguageTag(locale));
+        return Integer.signum(collator.compare(new String(a, utf8), new String(b, utf8)));
+    }
+
     /** The person's languages, most preferred first, as BCP-47 tags with commas between ({@link android.os.LocaleList}). */
     static String preferredLanguages() {
         return android.os.LocaleList.getDefault().toLanguageTags();

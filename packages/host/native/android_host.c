@@ -76,7 +76,7 @@ static jclass gallery_cls, marks_cls;
 static void device_init(JNIEnv *env);  // android_device.h
 static jmethodID m_mk_start, m_mk_state, m_mk_png;
 // what the app is and where it keeps its data (Host.java: dataRoot, preferredLanguages, webViewAvailable, versionName)
-static jmethodID m_info_data_root, m_info_languages, m_info_web_view, m_info_version_name;
+static jmethodID m_info_data_root, m_info_languages, m_locale_compare, m_info_web_view, m_info_version_name;
 static jclass autofills_cls;
 static jmethodID m_af_able, m_af_ask, m_af_take, m_af_end;
 static jclass passkeys_cls;
@@ -149,6 +149,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_text_menu = (*env)->GetStaticMethodID(env, host_cls, "textMenu", "(ZDDDDI)V");
   m_text_menu_own = (*env)->GetStaticMethodID(env, host_cls, "textMenuOwn", "(Ljava/lang/String;)V");
   m_info_data_root = (*env)->GetStaticMethodID(env, host_cls, "dataRoot", "()Ljava/lang/String;");
+  m_locale_compare = (*env)->GetStaticMethodID(env, host_cls, "localeCompare", "([B[B[B)I");
   m_info_languages = (*env)->GetStaticMethodID(env, host_cls, "preferredLanguages", "()Ljava/lang/String;");
   m_info_web_view = (*env)->GetStaticMethodID(env, host_cls, "webViewAvailable", "()Z");
   m_info_version_name = (*env)->GetStaticMethodID(env, host_cls, "versionName", "()Ljava/lang/String;");
@@ -4466,6 +4467,30 @@ static char *android_host_string(jmethodID m) {
 
 // The app's files folder (Context.getFilesDir).
 char *mb_host_data_root(void) { return android_host_string(m_info_data_root); }
+
+// NewStringUTF takes modified UTF-8. Pass ordinary UTF-8 intact, including NUL and supplementary characters.
+static jbyteArray collation_bytes(JNIEnv *env, const char *s, int64_t len) {
+  if (len > INT32_MAX) return NULL;
+  jbyteArray bytes = (*env)->NewByteArray(env, (jsize)len);
+  if (bytes && len) (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)len, (const jbyte *)s);
+  return (*env)->ExceptionCheck(env) ? NULL : bytes;
+}
+
+int32_t mb_host_locale_compare(const char *a, int64_t al, const char *b, int64_t bl,
+                               const char *locale, int64_t len) {
+  JNIEnv *env = vm && host_cls && m_locale_compare ? post_env() : NULL;
+  if (env && (*env)->PushLocalFrame(env, 3) == 0) {
+    jbyteArray sa = collation_bytes(env, a, al);
+    jbyteArray sb = sa ? collation_bytes(env, b, bl) : NULL;
+    jbyteArray tag = sb ? collation_bytes(env, locale, len) : NULL;
+    jint order = tag ? (*env)->CallStaticIntMethod(env, host_cls, m_locale_compare, sa, sb, tag) : 0;
+    int ok = tag && !(*env)->ExceptionCheck(env);
+    (*env)->PopLocalFrame(env, NULL);
+    if (ok) return (order > 0) - (order < 0);
+  }
+  if (env && (*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+  return mb_locale_bytes(a, al, b, bl);
+}
 
 // The person's languages (LocaleList's, as the system's settings have them), as BCP-47 tags one a line.
 char *mb_host_preferred_languages(void) {

@@ -14,6 +14,12 @@
 #include <stddef.h>
 #include <string.h>
 
+// Deterministic order when native collation is unavailable. Inputs need no terminator.
+static inline int mb_locale_bytes(const char *a, size_t al, const char *b, size_t bl) {
+  int order = al && bl ? memcmp(a, b, al < bl ? al : bl) : 0;
+  return order ? (order > 0 ? 1 : -1) : (al > bl) - (al < bl);
+}
+
 // A list's most bytes (tags and their line breaks, its 0): a person's dozen languages fit many times over.
 #define MB_LOCALE_LIST_MOST 1024
 // A tag's most characters (BCP-47's longest in use are well within it).

@@ -106,6 +106,8 @@ char *mb_host_midi_inputs(void);
 // UTF-8 the caller frees
 char *mb_host_data_root(void);
 char *mb_host_preferred_languages(void);
+int32_t mb_host_locale_compare(const char *a, int64_t al, const char *b, int64_t bl,
+                               const char *locale, int64_t len);
 int32_t mb_host_web_view_available(void);
 char *mb_host_app_version_string(void);
 int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude);

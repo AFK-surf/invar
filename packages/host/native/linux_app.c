@@ -1953,6 +1953,49 @@ char *mb_host_data_root(void) {
   return linux_dup(root);
 }
 
+// POSIX locale names usually omit the script (zh-Hans-CN -> zh_CN.UTF-8).
+static locale_t linux_collation(const char *locale, size_t len) {
+  char tag[MB_LOCALE_TAG_MOST + 1], name[sizeof tag + sizeof ".UTF-8"];
+  if (!mb_locale_tag(locale, len, tag, sizeof tag)) return (locale_t)0;
+  char *region = strchr(tag, '-');
+  if (region) {
+    *region++ = 0;
+    if (strcspn(region, "-") == 4 && region[4] == '-') region += 5;
+    region[strcspn(region, "-")] = 0;
+    if (strlen(region) != 2 && strlen(region) != 3) region = NULL;
+  }
+  snprintf(name, sizeof name, "%s%s%s.UTF-8", tag, region ? "_" : "", region ? region : "");
+  return newlocale(LC_COLLATE_MASK, name, (locale_t)0);
+}
+
+int32_t mb_host_locale_compare(const char *a, int64_t al, const char *b, int64_t bl,
+                               const char *locale, int64_t len) {
+  locale_t loc = len ? linux_collation(locale, len) : (locale_t)0;
+  char *sa = g_malloc(al + 1), *sb = g_malloc(bl + 1);
+  if (al) memcpy(sa, a, al);
+  if (bl) memcpy(sb, b, bl);
+  sa[al] = sb[bl] = 0;
+  // Both APIs take C strings. Compare successive fields so a NUL never hides a suffix.
+  const char *x = sa, *y = sb;
+  int order;
+  for (;;) {
+    order = loc ? strcoll_l(x, y, loc) : g_utf8_collate(x, y);
+    if (order) break;
+    x += strlen(x);
+    y += strlen(y);
+    if (x == sa + al || y == sb + bl) {
+      order = (x != sa + al) - (y != sb + bl);
+      break;
+    }
+    x++;
+    y++;
+  }
+  g_free(sa);
+  g_free(sb);
+  if (loc) freelocale(loc);
+  return (order > 0) - (order < 0);
+}
+
 // The person's languages, as gettext reads them (LANGUAGE's list where the locale of messages is one, LC_ALL's, else
 // LC_MESSAGES's, else LANG's), as BCP-47 tags one a line (locale_parse.h).
 char *mb_host_preferred_languages(void) {

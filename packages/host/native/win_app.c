@@ -6668,6 +6668,35 @@ static char *win_utf8_dup(const WCHAR *w) {
 // it, on a thread of its own).
 char *mb_host_data_root(void) { return win_utf8_dup(mb_win_data_root()); }
 
+static wchar_t *collation_wide(const char *bytes, int64_t len, int *count) {
+  if (len > INT_MAX) return NULL;
+  wchar_t *wide = (wchar_t *)malloc(((size_t)len + 1) * sizeof(wchar_t));
+  if (!wide) return NULL;
+  *count = len ? MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes, (int)len, wide, (int)len) : 0;
+  if (len && !*count) {
+    free(wide);
+    return NULL;
+  }
+  wide[*count] = 0;
+  return wide;
+}
+
+int32_t mb_host_locale_compare(const char *a, int64_t al, const char *b, int64_t bl,
+                               const char *locale, int64_t len) {
+  int na, nb, nl, order = 0;
+  wchar_t *wa = collation_wide(a, al, &na), *wb = collation_wide(b, bl, &nb);
+  wchar_t *tag = len && len < LOCALE_NAME_MAX_LENGTH && !memchr(locale, 0, (size_t)len)
+                     ? collation_wide(locale, len, &nl) : NULL;
+  if (wa && wb) {
+    if (tag) order = CompareStringEx(tag, 0, wa, na, wb, nb, NULL, NULL, 0);
+    if (!order) order = CompareStringEx(LOCALE_NAME_USER_DEFAULT, 0, wa, na, wb, nb, NULL, NULL, 0);
+  }
+  free(tag);
+  free(wb);
+  free(wa);
+  return order ? order - CSTR_EQUAL : mb_locale_bytes(a, (size_t)al, b, (size_t)bl);
+}
+
 // The person's UI languages, most preferred first (GetUserPreferredUILanguages: their settings' list, the system's
 // after it), else their locale's name; as BCP-47 tags one a line (locale_parse.h).
 char *mb_host_preferred_languages(void) {

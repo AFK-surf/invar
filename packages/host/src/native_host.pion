@@ -214,6 +214,16 @@ pub fn native_host() -> hostapi::Host {
   h.app_version = app_version
   h.app_version_string = app_version_string
   h.data_root = data_root
+  h.locale_compare = fn(a : String, b : String, locale : String) -> Int {
+    c_locale_compare(
+      str_data_ptr(a),
+      a.length().to_int64(),
+      str_data_ptr(b),
+      b.length().to_int64(),
+      str_data_ptr(locale),
+      locale.length().to_int64(),
+    )
+  }
   h.preferred_languages = preferred_languages
   h.web_view_available = web_view_available
   h.window_set_exclude_from_capture = window_set_exclude_from_capture

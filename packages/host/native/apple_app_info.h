@@ -43,6 +43,23 @@ char *mb_host_data_root(void) {
   }
 }
 
+static NSString *mb_collation_string(const char *bytes, int64_t len) {
+  return len ? [[NSString alloc] initWithBytes:bytes length:(NSUInteger)len encoding:NSUTF8StringEncoding] : @"";
+}
+
+int32_t mb_host_locale_compare(const char *a, int64_t al, const char *b, int64_t bl,
+                               const char *locale, int64_t len) {
+  @autoreleasepool {
+    NSString *sa = mb_collation_string(a, al), *sb = mb_collation_string(b, bl);
+    if (!sa || !sb) return mb_locale_bytes(a, al, b, bl);
+    NSString *tag = mb_collation_string(locale, len);
+    NSLocale *loc = tag.length ? [NSLocale localeWithLocaleIdentifier:tag] : nil;
+    NSComparisonResult order = loc ? [sa compare:sb options:0 range:NSMakeRange(0, sa.length) locale:loc]
+                                   : [sa localizedCompare:sb];
+    return (order == NSOrderedDescending) - (order == NSOrderedAscending);
+  }
+}
+
 // The person's languages, most preferred first (NSLocale's, as the system's settings have them, asked anew each time:
 // they may be changed while the app runs), as BCP-47 tags one a line (locale_parse.h).
 char *mb_host_preferred_languages(void) {

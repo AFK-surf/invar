@@ -3318,6 +3318,19 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_perf_where() {
       return rt.mkCStr("memory://invar-perf.log");
     },
+    mb_web_locale_compare(aP, aL, bP, bL, locP, locL) {
+      const a = rt.readUtf8(aP, aL);
+      const b = rt.readUtf8(bP, bL);
+      const loc = rt.readUtf8(locP, locL);
+      if (loc) {
+        try {
+          return Math.sign(a.localeCompare(b, loc));
+        } catch {
+          // An invalid language tag raises RangeError. Use the browser's locale.
+        }
+      }
+      return Math.sign(a.localeCompare(b));
+    },
     mb_web_preferred_languages() {
       // (@hostapi.preferred_languages: the browser's list, most preferred first, one a line)
       const nav = globalThis.navigator;
