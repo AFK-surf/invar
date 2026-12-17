@@ -3731,6 +3731,7 @@ test('non-KHR hardware idle prewarm warms full glass kinds 11/8/6 one at a time 
   // Pace strictly one program in flight at a time under idle budget.
   const preIdleOp = b.gl.ops.length;
   ready = false;
+  nowRef.now = b.pendingTasks()[0].due;
   b.runNextTask(); // initial delay timer -> requests idle callback
   b.runNextTask(); // idle callback -> starts full kind 11 only
   assert.deepEqual(fullOneKindsSince(b.gl, preIdleOp), [11], 'first idle slice starts only full kind 11 (no MB_ROUND_CLIP)');
@@ -3802,6 +3803,7 @@ test('non-KHR idle prewarm bounds hidden, no-budget, held touch retries and yiel
   const resumeOp = b.gl.ops.length;
   b.runNextRaf();
   assert.ok(b.pendingTasks().length >= 1, 'schedulePrewarm re-arms after foreground presentCached(true)');
+  nowRef.now = b.pendingTasks()[0].due;
   b.drainTasks(200);
   assert.deepEqual(fullOneKindsSince(b.gl, resumeOp), [11, 6], 'resumes remaining full kinds 11 and 6 without relinking 8');
   b.H.stop();
@@ -3812,9 +3814,11 @@ test('non-KHR idle prewarm handles fence failure with adoption, rejects software
 
   // 1. Fence failure stops speculative continuation cleanly; foreground still adopts and presents.
   let failFence = false;
+  const clock = { now: 100 };
   const b1 = makeBrowser({
     parallel: false,
     fenceSync: true,
+    nowRef: clock,
     syncStatus: () => true,
     fenceReturnsNull: () => failFence,
     idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
@@ -3823,6 +3827,7 @@ test('non-KHR idle prewarm handles fence failure with adoption, rejects software
   assert.equal(b1.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
   failFence = true;
   const op1 = b1.gl.ops.length;
+  clock.now = b1.pendingTasks()[0].due;
   b1.drainTasks(50);
   assert.equal(b1.pendingTasks().length, 0, 'fence failure stops speculative prewarm immediately');
   assert.deepEqual(fullOneKindsSince(b1.gl, op1), [11], 'stops after failed first item');
@@ -3852,11 +3857,13 @@ test('non-KHR idle prewarm handles fence failure with adoption, rejects software
     parallel: false,
     fenceSync: true,
     syncStatus: () => ready3,
+    nowRef: clock,
     idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
   });
   b3.H.renderInfo = () => 'Adreno (TM) 740';
   assert.equal(b3.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
   ready3 = false;
+  clock.now = b3.pendingTasks()[0].due;
   const syncsBefore = b3.gl.createdSyncs.size;
   b3.runNextTask();
   b3.runNextTask();
@@ -3890,7 +3897,7 @@ test('non-KHR idle retries park during sustained input or draws and resume on a 
       b.canvas.dispatch('pointerup', { ...touch, buttons: 0 });
     } else {
       // Draw every 4 ms. Fire due timers and offer idle 1 ms after each draw.
-      for (let i = 0; i < 60 && b.pendingTasks().length; i++) {
+      for (let i = 0; i < 200 && b.pendingTasks().length; i++) {
         nowRef.now = 104 + 4 * i;
         present();
         nowRef.now++;
@@ -3905,9 +3912,68 @@ test('non-KHR idle retries park during sustained input or draws and resume on a 
     assert.equal(b.drainTasks(), 0, 'elapsed time alone cannot resume prewarm');
     present();
     assert.equal(b.pendingTasks().length, 1, mode);
+    nowRef.now = b.pendingTasks()[0].due;
     b.drainTasks();
     assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6], mode);
     assert.equal(b.pendingTasks().length, 0, mode);
+    b.H.stop();
+  }
+});
+
+test('non-KHR glass links wait for 80 ms of quiet across a three-second animation', () => {
+  for (const budget of [6, 3]) {
+    let remaining = budget;
+    const nowRef = { now: 100 };
+    const b = makeBrowser({
+      parallel: false, fenceSync: true, nowRef, syncStatus: () => true,
+      idleDeadline: () => ({ didTimeout: false, timeRemaining: () => remaining }),
+    });
+    b.H.renderInfo = () => 'Adreno (TM) 740';
+    const frame = frameOf(makeInst(0), makeNonKhrGlassFrame().glass);
+    const present = () => assert.equal(b.H.present(frame, 2, 1, 1, 1), 'presented');
+    const offerIdle = () => {
+      if (b.pendingTasks()[0]?.due <= nowRef.now) b.runNextTask();
+      if (b.pendingTasks()[0]?.kind === 'idle') b.runNextTask();
+    };
+    present();
+    const op = b.gl.ops.length;
+    for (let i = 1; i <= 180; i++) {
+      nowRef.now = 100 + i * 1000 / 60;
+      present();
+      nowRef.now += 10;
+      offerIdle();
+    }
+    assert.deepEqual(fullOneKindsSince(b.gl, op), [], `no links at 60 Hz with ${budget} ms idle`);
+    remaining = 6;
+    nowRef.now = 3100 + 79;
+    offerIdle();
+    assert.deepEqual(fullOneKindsSince(b.gl, op), [], 'still too early');
+    nowRef.now = Math.max(3100 + 80, b.pendingTasks()[0]?.due ?? 0);
+    offerIdle();
+    assert.deepEqual(fullOneKindsSince(b.gl, op), [11]);
+    b.drainTasks();
+    assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6]);
+    b.H.stop();
+  }
+});
+
+test('non-KHR idle links reject negative and zero quiet time and start at 80 ms', () => {
+  for (const gap of [-1, 0, 79, 80]) {
+    const nowRef = { now: 100 };
+    const b = makeBrowser({
+      parallel: false, fenceSync: true, nowRef, syncStatus: () => true,
+      idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 6 }),
+    });
+    b.H.renderInfo = () => 'Adreno (TM) 740';
+    const frame = frameOf(makeInst(0), makeNonKhrGlassFrame().glass);
+    assert.equal(b.H.present(frame, 2, 1, 1, 1), 'presented');
+    const op = b.gl.ops.length;
+    nowRef.now = b.pendingTasks()[0].due;
+    b.runNextTask();
+    assert.equal(b.H.present(frame, 2, 1, 1, 1), 'presented');
+    nowRef.now += gap;
+    b.runNextTask();
+    assert.deepEqual(fullOneKindsSince(b.gl, op), gap === 80 ? [11] : [], `gap=${gap}`);
     b.H.stop();
   }
 });
