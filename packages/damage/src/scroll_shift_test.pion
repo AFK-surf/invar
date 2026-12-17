@@ -1568,3 +1568,55 @@ test "scroll_shift: turned, glass and gradient underlays and a trim leaving most
   debug_assert(d4.shift() is None, "a centred obstacle must refuse the shift")
   debug_assert(d4.why() == 5 && parts4.length() == 1 && parts4[0].2 < 0.0, "a centred obstacle falls back to whole")
 }
+
+test "scroll_shift: DPR=3.25 positive overhang drops off-canvas right strip while negative residual preserves last column" {
+  let scale = 3.25
+  let phys_edge = 1140.0 / scale // 350.7692307692308
+  let dy = -8.0 // exact Float32; -8.0 * 3.25 = -26 exact physical pixels
+
+  // 1) Positive overhang: w=350.7692565917969 (w*3.25 = 1140.0000839 -> 1140px framebuffer)
+  //    Must emit ScrollShift, stay partial (not whole), and emit ZERO dirty rects at x >= 1140/3.25.
+  let w_pos = 350.7692565917969
+  let h_pos = 653.2307739257812
+  let d1 = Damage::new()
+  let row1 = FixedArray::make(64, Float::from_int(0))
+  ss_rect(row1, 0, 10.0, 100.0, 345.0, 60.0)
+  d1.group_set(190, row1, 1, moves=ss_moves_all(1))
+  let f1 = FixedArray::make(64, Float::from_int(0))
+  ss_head(f1, 0, 190, 1, 0.0, 0.0, 0.0, 0.0, w_pos, h_pos)
+  let _ = d1.next(f1, 1, w_pos, h_pos, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f1[1] = dy.to_float()
+  let parts1 = d1.next(f1, 1, w_pos, h_pos, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  match d1.shift() {
+    Some(s) => debug_assert(s.dy_px == -26 && s.clip_x + s.clip_w <= phys_edge, "positive overhang shift clip clamped to W/scale")
+    None => debug_assert(false, "positive overhang must still emit ScrollShift")
+  }
+  debug_assert(d1.why() != 5, "positive overhang must not fall back to whole")
+  for p in parts1 {
+    debug_assert(p.2 >= 0.0 && p.3 >= 0.0, "no full-screen dirty fallback")
+    debug_assert(p.0 < phys_edge, "no off-canvas right strip at x >= 1140/3.25")
+  }
+
+  // 2) Negative residual: w=(1140 - 0.4)/3.25 (w*3.25 ~= 1139.6 -> rounds to 1140, pixel 1139 is partial!)
+  //    Must emit ScrollShift AND preserve the real partial last-column strip covering [1139/3.25, w_neg].
+  let w_neg = ((1140.0 - 0.4) / scale).to_float().to_double()
+  let d2 = Damage::new()
+  let row2 = FixedArray::make(64, Float::from_int(0))
+  ss_rect(row2, 0, 10.0, 100.0, 345.0, 60.0)
+  d2.group_set(191, row2, 1, moves=ss_moves_all(1))
+  let f2 = FixedArray::make(64, Float::from_int(0))
+  ss_head(f2, 0, 191, 1, 0.0, 0.0, 0.0, 0.0, w_neg, h_pos)
+  let _ = d2.next(f2, 1, w_neg, h_pos, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f2[1] = dy.to_float()
+  let parts2 = d2.next(f2, 1, w_neg, h_pos, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  debug_assert(d2.shift() is Some(_), "negative residual must emit ScrollShift")
+  debug_assert(d2.why() != 5, "negative residual must not fall back to whole")
+  let col1139 = 1139.0 / scale
+  let mut has_last_col = false
+  for p in parts2 {
+    if p.0 >= col1139 - 1.0e-6 && p.0 <= col1139 + 1.0e-6 && p.0 + p.2 >= w_neg - 1.0e-6 && p.2 > 0.0 {
+      has_last_col = true
+    }
+  }
+  debug_assert(has_last_col, "negative residual must preserve real partial last-column strip")
+}

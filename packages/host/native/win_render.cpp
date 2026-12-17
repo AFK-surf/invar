@@ -6936,6 +6936,8 @@ static int take_parts(int tw, int th, int kept, D3D11_RECT r[MB_PARTS]) {
   int k = 0;
   for (int i = 0; i < n; i++) {
     // (whole pixels round it, and one more)
+    if (dirty[i][0] * vscale >= tw || dirty[i][1] * vscale >= th ||
+        (dirty[i][0] + dirty[i][2]) * vscale <= 0.0 || (dirty[i][1] + dirty[i][3]) * vscale <= 0.0) continue;
     int x0 = (int)floor(dirty[i][0] * vscale) - 1, y0 = (int)floor(dirty[i][1] * vscale) - 1;
     int x1 = (int)ceil((dirty[i][0] + dirty[i][2]) * vscale) + 1, y1 = (int)ceil((dirty[i][1] + dirty[i][3]) * vscale) + 1;
     if (x0 < 0) x0 = 0;

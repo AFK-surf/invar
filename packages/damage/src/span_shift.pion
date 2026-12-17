@@ -604,7 +604,7 @@ fn Damage::span_find(
   }
   let oc = run_new[keys_x[best]] * inst_size
   let op = run_old[keys_x[best]] * inst_size
-  let clip = cut.within(window)
+  let clip = cut.within(shift_canvas_bounds(window, scale))
   if clip.empty() {
     return false
   }

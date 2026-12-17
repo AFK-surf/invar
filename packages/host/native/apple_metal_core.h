@@ -4989,6 +4989,7 @@ static int take_parts(const MBDirty *d, int tw, int th, int kept, MTLScissorRect
   for (int i = 0; i < d->n; i++) {
     // (whole pixels round it, and one more: the app's part reaches its pixels' antialiasing, not their rounding)
     const double *e = d->r[i];
+    if (e[0] * at_scale >= tw || e[1] * at_scale >= th || (e[0] + e[2]) * at_scale <= 0.0 || (e[1] + e[3]) * at_scale <= 0.0) continue;
     int x0 = (int)floor(e[0] * at_scale) - 1, y0 = (int)floor(e[1] * at_scale) - 1;
     int x1 = (int)ceil((e[0] + e[2]) * at_scale) + 1, y1 = (int)ceil((e[1] + e[3]) * at_scale) + 1;
     if (x0 < 0) x0 = 0;
