@@ -3635,6 +3635,7 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
 static id mac_outside_global_monitor = nil;
 static id mac_outside_local_monitor = nil;
 static NSWindow *mac_tray_button_window(void);
+static void tray_panel_shown(MBWinSlot *slot);
 static void say_system(NSDictionary *said);
 
 static BOOL mac_outside_eligible(MBWinSlot *slot) {
@@ -4145,6 +4146,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
       [slot.win makeKeyAndOrderFront:nil];
       if (mac_slot_may_focus(slot)) [slot.win makeFirstResponder:slot.view];
     }
+    tray_panel_shown(slot);
   } else {
     if (slot.win.miniaturized) [slot.win deminiaturize:nil];
     if (slot.noActivate) {
@@ -5103,6 +5105,7 @@ static void held_shown(MBView *v) {
     [w makeKeyAndOrderFront:nil];
     if (activate) [NSApp activateIgnoringOtherApps:YES];
   }
+  tray_panel_shown(slot);
   if (slot) mac_outside_arm(slot);
   mac_streams_refilter();
   tell_state();
@@ -5175,6 +5178,7 @@ static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
     [slot.win makeKeyWindow];
     if (mac_slot_may_focus(slot)) [slot.win makeFirstResponder:slot.view];
   }
+  tray_panel_shown(slot);
   // (focused: a click outside it its blur, though AppKit, the app in the background, may never resign its key)
   mac_outside_arm(slot);
   mac_streams_refilter();
@@ -5661,6 +5665,7 @@ static void bring_slot_front(MBWinSlot *slot) {
   slot_revealed(slot);
   [slot.win makeKeyAndOrderFront:nil];
   [NSApp activateIgnoringOtherApps:YES];
+  tray_panel_shown(slot);
   if (put_away_at && !window_seen) {
     say_shown(put_away_at);
     put_away_at = 0;
@@ -5800,6 +5805,21 @@ static BOOL tray_left_event;
 // (`"right": "event"` beside it: a secondary click (right, Ctrl-click) is the app's too, said as a click; else `items` pop)
 static BOOL tray_right_event;
 
+// The status button let go of its pressed look. Pressed on mouse down (see mb_host_menu_setup), AppKit keeps the button
+// lit until it sees the matching mouse up; a panel brought front by the press, or a menu popped from it, takes that
+// mouse up away, and the button stays lit until a later click is spent clearing it.
+static void tray_clear_button_highlight(NSStatusBarButton *btn) {
+  if (!btn) return;
+  [btn highlight:NO];
+  btn.cell.highlighted = NO;
+  btn.state = NSControlStateValueOff;
+  [btn setNeedsDisplay:YES];
+}
+// A panel of the run shown (the tray's, brought front by its click): the tray button not left pressed under it.
+static void tray_panel_shown(MBWinSlot *slot) {
+  if (slot && slot.panel && tray_left_event && tray_item.button) tray_clear_button_highlight(tray_item.button);
+}
+
 // tray "show" item: bring main window back to front
 - (void)showWindow:(id)sender {
   (void)sender;
@@ -5825,8 +5845,16 @@ static BOOL tray_right_event;
         tray_popping = NO;
       }
     }
+    tray_clear_button_highlight(btn);
     return;
   }
+  // (cleared now, and again once AppKit's mouseDown: that sent this has returned: it may light the button after)
+  tray_clear_button_highlight(btn);
+  __weak NSStatusBarButton *weakBtn = btn;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSStatusBarButton *b = weakBtn;
+    if (tray_left_event && b && b == tray_item.button) tray_clear_button_highlight(b);
+  });
   NSWindow *bw = btn.window;
   NSRect sr_cocoa = bw ? [bw convertRectToScreen:[btn convertRect:btn.bounds toView:nil]] : NSZeroRect;
   NSScreen *sc = bw.screen ?: NSScreen.mainScreen ?: NSScreen.screens.firstObject;
@@ -6469,6 +6497,7 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
       if (btn) {
         btn.target = nil;
         btn.action = NULL;
+        tray_clear_button_highlight(btn);
       }
       tray_item.menu = tmenu;
     }
