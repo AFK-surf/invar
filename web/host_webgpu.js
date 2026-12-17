@@ -58,6 +58,8 @@
       grabLevels,
       grabOf,
       grabSame,
+      blurLayerBounds,
+      grabShiftSame,
       grad,
       gshape,
       guvc,
@@ -89,6 +91,7 @@
       takeParts,
       texSourceOf,
       underSame,
+      underShiftSame,
       underTake,
       veilAssign,
       views,
@@ -7398,6 +7401,16 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         if (!eq || !grabSame(s.grab, m)) continue;
         if (underSame(s.under, s.refs, start)) return s;
       }
+      for (let i = 0; i < GLASS_SLOTS; i++) {
+        const s = slots[i];
+        if (!s.valid || !s.tex || s.underN !== B.underNowN || s.picked !== B.underPicked) continue;
+        if (!s.key || s.key.length !== key.length) continue;
+        let eq = true;
+        for (let j = 0; j < key.length; j++) if (s.key[j] !== key[j]) { eq = false; break; }
+        if (!eq) continue;
+        const shift = grabShiftSame(s, m, start, key[2]);
+        if (shift && underShiftSame(s.under, s.refs, start, shift[0], shift[1], m, s.grab, key[2], key[0], key[1])) return s;
+      }
       return null;
     }
 
@@ -7477,6 +7490,12 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         rad: m.rad.slice(0, m.n * 4),
         edge: m.edge ? m.edge.slice() : null,
       };
+      const ga = start * INST;
+      s.gx = B.f32[ga];
+      s.gy = B.f32[ga + 1];
+      s.gw = B.f32[ga + 2];
+      s.gh = B.f32[ga + 3];
+      s.gkind = B.f32[ga + 5];
       s.refs = refs;
       s.valid = true;
     }
@@ -8171,17 +8190,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             const bi = start * INST;
             const sigma = Math.abs(arr[bi + 7]);
             const passthrough = (sigma <= 0 && arr[bi + 6] > 0.5);
-            const sf = Math.fround(sc);
-            const margin = sigma > 0 ? Math.fround(Math.ceil(Math.fround(3 * sigma)) + 2) : 0;
-            const mp = Math.fround(margin * sf);
-            // Round the origin and padded extent separately, as in the native hosts.
-            const x = Math.fround(arr[bi] * sf), y = Math.fround(arr[bi + 1] * sf);
-            const wm = Math.fround(Math.fround(arr[bi + 2] + margin) * sf);
-            const hm = Math.fround(Math.fround(arr[bi + 3] + margin) * sf);
-            const px0 = Math.max(0, Math.floor(x - mp));
-            const py0 = Math.max(0, Math.floor(y - mp));
-            const px1 = Math.min(tw, Math.ceil(x + wm));
-            const py1 = Math.min(th, Math.ceil(y + hm));
+            const [px0, py0, px1, py1] = blurLayerBounds(arr, bi, sigma, sc, tw, th);
             const bw = px1 - px0, bh = py1 - py0;
             const pb0 = th - (py0 + bh);
             if (bw <= 0 || bh <= 0 || (!passthrough && sigma <= 0)) {
