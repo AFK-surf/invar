@@ -44,6 +44,8 @@ void invar_win_glass_force_mixed_pressure(int miss_tid, int hit_tid);
 void invar_win_reset_canvas_kept(void);
 int invar_win_glass_blurs(void);
 void invar_win_glass_forget(void);
+int invar_win_liquid_single_kind(const float *f, int32_t start, int32_t end);
+void invar_win_set_liquid_ps_override(int mode);
 void mb_host_render_dirty(double x, double y, double w, double h);
 void invar_win_shader_stats(int *baked_hits, int *disk_hits, int *runtime_compiles);
 void invar_win_shader_stats_reset(void);
@@ -93,7 +95,7 @@ void mb_host_wake_window_after(int, double) {}
 }
 
 static const int INST_SIZE = 64;
-static const int EXPECTED_SHADER_KEYS = 24;
+static const int EXPECTED_SHADER_KEYS = 26;
 
 static void push_inst(
     float *buf, int *count,
@@ -2817,6 +2819,155 @@ static int run_smooth_fades(void) {
   return ok && glass_ok;
 }
 
+static int run_liquid_specialization_parity(void) {
+  // 1) Exact endpoint + adjacent float32 dispatch checks (matching Metal liquid_single_kind).
+  float rows[11 * INST_SIZE] = {};
+  for (int i = 0; i < 11; i++) rows[i * INST_SIZE + 5] = 6.0f;
+  rows[0 * INST_SIZE + 11] = 0.0f;
+  rows[1 * INST_SIZE + 11] = 0.102f;
+  rows[2 * INST_SIZE + 11] = 0.104f;
+  rows[3 * INST_SIZE + 11] = nextafterf(0.104f, 1.0f);
+  rows[4 * INST_SIZE + 11] = 0.105f;
+  rows[5 * INST_SIZE + 11] = nextafterf(0.106f, 0.0f);
+  rows[6 * INST_SIZE + 11] = 0.106f;
+  rows[7 * INST_SIZE + 11] = 0.20f;
+  rows[8 * INST_SIZE + 11] = 0.404f;
+  rows[9 * INST_SIZE + 11] = 0.404f; rows[9 * INST_SIZE + 23] = -1.0f;
+  rows[10 * INST_SIZE + 11] = 0.0f;  rows[10 * INST_SIZE + 23] = -1.0f;
+  int route_ok =
+      invar_win_liquid_single_kind(rows, 0, 1) == 15 &&
+      invar_win_liquid_single_kind(rows, 1, 2) == 15 &&
+      invar_win_liquid_single_kind(rows, 2, 3) == 15 &&
+      invar_win_liquid_single_kind(rows, 0, 3) == 15 &&
+      invar_win_liquid_single_kind(rows, 3, 4) == 13 &&
+      invar_win_liquid_single_kind(rows, 4, 5) == 13 &&
+      invar_win_liquid_single_kind(rows, 5, 6) == 13 &&
+      invar_win_liquid_single_kind(rows, 6, 7) == 14 &&
+      invar_win_liquid_single_kind(rows, 7, 8) == 14 &&
+      invar_win_liquid_single_kind(rows, 8, 9) == 14 &&
+      invar_win_liquid_single_kind(rows, 6, 9) == 14 &&
+      invar_win_liquid_single_kind(rows, 0, 9) == 13 &&
+      invar_win_liquid_single_kind(rows, 9, 10) == 13 &&
+      invar_win_liquid_single_kind(rows, 10, 11) == 13;
+
+  // 2) WARP 0-LSB pixel parity: specialized (kps[15], kps[14], kps[6]) vs kps[13] and uber ps.
+  const double W = 240.0, H = 200.0, sc = 2.0;
+  const int PW = 480, PH = 400, bytes = PW * PH * 4;
+  uint8_t *px_spec = (uint8_t *)malloc(bytes);
+  uint8_t *px_s13 = (uint8_t *)malloc(bytes);
+  uint8_t *px_uber = (uint8_t *)malloc(bytes);
+  if (!px_spec || !px_s13 || !px_uber) {
+    free(px_spec); free(px_s13); free(px_uber);
+    return 0;
+  }
+  float scene[10 * INST_SIZE] = {};
+  int sn = 0;
+  // High-chroma background bands so refraction, spotlight, rim, and merged tab glint differences stand out.
+  push_inst(scene, &sn, 0, 0, W, H, 0, 0, 0, 0, 0.96, 0.96, 0.98, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+  push_inst(scene, &sn, 0, 10, W, 90, 0, 0, 0, 0, 0.92, 0.28, 0.14, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+  push_inst(scene, &sn, 72, 0, 36, H, 0, 0, 0, 0, 0.12, 0.30, 0.85, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+  // (a) Clear lifted tab droplet (a=0.0, blur=-18, pad_z=0.18 -> kps[15])
+  push_inst(scene, &sn, 10, 12, 100, 50, 25, 6, 1.0, -18.0, 1.0, 1.0, 1.0, 0.0, 0.7, 10.0, 0.0, 1.0, -101, 0.0, 0.18, 0.0);
+  // (b) Clear veil with negative adaptive+spotlight c2.z (a=0.102, spot at center (50,25) -> kps[15])
+  // qx=(50+256)*2=612, qy=(25+256)*2=562 -> q=612*4096+562=2507314 -> c2.z = -(q+2) = -2507316
+  push_inst(scene, &sn, 124, 12, 100, 50, 20, 6, 1.0, 2.0, 1.0, 1.0, 1.0, 0.102, 0.6, 8.0, -2507316.0, 1.0, -102, 0.0, 0.0, 0.0);
+  // (c) Regular transition (a=0.20 -> kps[14]) + Regular standard (a=0.404 -> kps[14])
+  push_inst(scene, &sn, 10, 74, 100, 48, 20, 6, 1.0, 4.0, 1.0, 1.0, 1.0, 0.20, 0.6, 8.0, 0.0, 1.0, -103, 0.0, 0.0, 0.0);
+  push_inst(scene, &sn, 124, 74, 100, 48, 20, 6, 1.0, 6.0, 1.0, 1.0, 1.0, 0.404, 0.6, 10.0, 0.0, 1.0, -104, 0.0, 0.0, 0.0);
+  // (d) Merged clear tab (pad_w=12, a=0.0, blur=-64 (dropRole=4), pad_z=0.16, c2.x=1.0 -> kps[6])
+  push_inst(scene, &sn, 14, 134, 96, 48, 24, 6, 1.0, -64.0, 1.0, 1.0, 1.0, 0.0, 1.0, 10.0, 0.0, 1.0, -105, 0.0, 0.16, 12.0);
+  push_inst(scene, &sn, 104, 134, 96, 48, 24, 6, 1.0, -64.0, 1.0, 1.0, 1.0, 0.0, 1.0, 10.0, 0.0, 1.0, -105, 0.0, 0.16, 12.0);
+  for (int i = 0; i < sn; i++) {
+    scene[i * INST_SIZE + 18] = (float)W;
+    scene[i * INST_SIZE + 19] = (float)H;
+  }
+
+  auto render_mode = [&](int mode, uint8_t *out) {
+    // Reset blur pyramid (lv_w/lv_h via glass_free) and adaptive state identically per mode so every pass starts clean.
+    if (!invar_win_offscreen_resize(W, H, sc)) return 0;
+    invar_win_set_liquid_ps_override(mode);
+    mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(scene, sn, 0.96, 0.96, 0.98);
+    int r_ok = invar_win_offscreen_read_rgba(out, bytes);
+    invar_win_set_liquid_ps_override(0);
+    return r_ok;
+  };
+  int rd_ok = render_mode(0, px_spec) && render_mode(1, px_s13) && render_mode(2, px_uber);
+  int max_d13 = 0, max_du = 0, cnt13 = 0, cntu = 0;
+  int fx13 = -1, fy13 = -1, fxu = -1, fyu = -1;
+  if (rd_ok) {
+    for (int y = 0; y < PH; y++) {
+      for (int x = 0; x < PW; x++) {
+        int off = (y * PW + x) * 4;
+        int pd1 = 0, pd2 = 0;
+        for (int c = 0; c < 4; c++) {
+          int d1 = abs((int)px_spec[off + c] - (int)px_s13[off + c]);
+          int d2 = abs((int)px_spec[off + c] - (int)px_uber[off + c]);
+          if (d1 > pd1) pd1 = d1;
+          if (d2 > pd2) pd2 = d2;
+        }
+        if (pd1 > 0) { cnt13++; if (fx13 < 0) { fx13 = x; fy13 = y; } }
+        if (pd2 > 0) { cntu++;  if (fxu  < 0) { fxu  = x; fyu  = y; } }
+        if (pd1 > max_d13) max_d13 = pd1;
+        if (pd2 > max_du) max_du = pd2;
+      }
+    }
+    if (max_d13 > 0 || max_du > 0) {
+      if (fx13 >= 0) {
+        int o = (fy13 * PW + fx13) * 4;
+        printf("    first diff13 at px(%d,%d) pt(%.1f,%.1f): spec=(%d,%d,%d,%d) s13=(%d,%d,%d,%d) cnt=%d\n",
+               fx13, fy13, fx13 / sc, fy13 / sc,
+               px_spec[o], px_spec[o+1], px_spec[o+2], px_spec[o+3],
+               px_s13[o], px_s13[o+1], px_s13[o+2], px_s13[o+3], cnt13);
+      }
+      if (fxu >= 0) {
+        int o = (fyu * PW + fxu) * 4;
+        printf("    first diff_uber at px(%d,%d) pt(%.1f,%.1f): spec=(%d,%d,%d,%d) uber=(%d,%d,%d,%d) cnt=%d\n",
+               fxu, fyu, fxu / sc, fyu / sc,
+               px_spec[o], px_spec[o+1], px_spec[o+2], px_spec[o+3],
+               px_uber[o], px_uber[o+1], px_uber[o+2], px_uber[o+3], cntu);
+      }
+    }
+  }
+  // 3) Non-capture (tid=0, pad_w=0) single clear tab droplet must route to general ps (not merged kps[6]).
+  float nc_scene[5 * INST_SIZE] = {};
+  int ncn = 0;
+  push_inst(nc_scene, &ncn, 0, 0, W, H, 0, 0, 0, 0, 0.96, 0.96, 0.98, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+  push_inst(nc_scene, &ncn, 0, 10, W, 90, 0, 0, 0, 0, 0.92, 0.28, 0.14, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+  push_inst(nc_scene, &ncn, 72, 0, 36, H, 0, 0, 0, 0, 0.12, 0.30, 0.85, 1.0, 0, 0, 0, 0, 0, 0, 0, 0);
+  // Seed backdrop capture covering the canvas, then draw a non-capture (tid=0) single clear tab droplet over it.
+  push_inst(nc_scene, &ncn, 0, 0, W, H, 0, 6, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -110, 0.0, 0.0, 0.0);
+  push_inst(nc_scene, &ncn, 20, 14, 96, 48, 24, 6, 1.0, -64.0, 1.0, 1.0, 1.0, 0.0, 1.0, 10.0, 0.0, 1.0, 0.0, 9.0, 0.16, 0.0);
+  for (int i = 0; i < ncn; i++) {
+    nc_scene[i * INST_SIZE + 18] = (float)W;
+    nc_scene[i * INST_SIZE + 19] = (float)H;
+  }
+  auto render_nc = [&](int mode, uint8_t *out) {
+    if (!invar_win_offscreen_resize(W, H, sc)) return 0;
+    invar_win_set_liquid_ps_override(mode);
+    mb_host_render_dirty(0, 0, -1, -1);
+    mb_render_present(nc_scene, ncn, 0.96, 0.96, 0.98);
+    int r_ok = invar_win_offscreen_read_rgba(out, bytes);
+    invar_win_set_liquid_ps_override(0);
+    return r_ok;
+  };
+  int nc_rd_ok = render_nc(0, px_spec) && render_nc(2, px_uber) && render_nc(3, px_s13);
+  int nc_du = 0, nc_dk6 = 0;
+  if (nc_rd_ok) {
+    for (int i = 0; i < bytes; i++) {
+      int du = abs((int)px_spec[i] - (int)px_uber[i]);
+      int dk6 = abs((int)px_spec[i] - (int)px_s13[i]);
+      if (du > nc_du) nc_du = du;
+      if (dk6 > nc_dk6) nc_dk6 = dk6;
+    }
+  }
+  free(px_spec); free(px_s13); free(px_uber);
+  int ok = route_ok && rd_ok && max_d13 == 0 && max_du == 0 && nc_rd_ok && nc_du == 0 && nc_dk6 > 0;
+  printf("  [%s] liquid specialization parity (clear+spot, reg, merged/non-capture clear tab): route=%d diff13=%d(%dpx) diff_uber=%d(%dpx) nc_uber=%d nc_vs_k6=%d\n",
+         ok ? "PASS" : "FAIL", route_ok, max_d13, cnt13, max_du, cntu, nc_du, nc_dk6);
+  return ok;
+}
+
 int main(int argc, char **argv) {
   int pass = 0;
   if (argc >= 2 && strcmp(argv[1], "--pass1") == 0) pass = 1;
@@ -2874,6 +3025,10 @@ int main(int argc, char **argv) {
   }
   if (!run_smooth_fades()) {
     fprintf(stderr, "FAIL: WARP smooth fades failed\n");
+    ok = 0;
+  }
+  if (!run_liquid_specialization_parity()) {
+    fprintf(stderr, "FAIL: WARP liquid specialization parity failed\n");
     ok = 0;
   }
   if (!ok) return 1;

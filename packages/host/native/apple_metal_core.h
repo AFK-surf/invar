@@ -502,7 +502,7 @@ static NSString *shader_src = @
 "  }\n"
 "  float4 col = I.color;\n"
 "  float2 ad_out = float2(0.0, 0.0);\n"
-"  if ((one_kind < 0 || one_kind == 0 || one_kind == 6 || one_kind == 7 || one_kind == 10 || one_kind == 11 || one_kind == 13 || one_kind == 18) && (vid == 0u || vid == 3u)) {\n"
+"  if ((one_kind < 0 || one_kind == 0 || one_kind == 6 || one_kind == 7 || one_kind == 10 || one_kind == 11 || one_kind == 13 || one_kind == 14 || one_kind == 18) && (vid == 0u || vid == 3u)) {\n"
 "    if ((one_kind < 0 || one_kind == 7) && kind == 7) {\n"
 "      // inked by how light what is under its glass is, looked at round the glass's middle and locally\n"
 "      // (bare, slot 23 below 0: one ink for the whole text, from its own box, held over time as its state says)\n"
@@ -524,10 +524,10 @@ static NSString *shader_src = @
 "        col.rgb = mix(col.rgb, min(col.rgb * 1.65 + float3(0.28, 0.20, 0.18), float3(1.0)), darkT);\n"
 "        col.a = mix(col.a, (col.a >= 0.75) ? col.a : min(col.a * 1.45, 0.36), darkT);\n"
 "      }\n"
-"    } else if ((one_kind < 0 || one_kind == 6 || one_kind == 13) && kind == 6 && I.c2.z < -0.5) {\n"
+"    } else if ((one_kind < 0 || one_kind == 6 || one_kind == 13 || one_kind == 14) && kind == 6 && I.c2.z < -0.5) {\n"
 "      if (smoothstep(0.105, 0.305, col.a) > 0.0) {\n"
 "        bool is_dark_v = (luma(col.rgb) < 0.35);\n"
-"        bool single_v = (one_kind == 13) || (I.pad.w <= 0.0);\n"
+"        bool single_v = (one_kind == 13 || one_kind == 14) || (I.pad.w <= 0.0);\n"
 "        float2 ac = single_v ? (I.rect.xy + I.rect.zw * 0.5) : ((g.gb.xy + g.gb.zw) * 0.5);\n"
 "        float ar = (single_v ? max(min(I.rect.z, I.rect.w) * 0.5, 1.0) : max(min(g.gb.z - g.gb.x, g.gb.w - g.gb.y) * 0.5, 1.0)) * 0.5;\n"
 "        ad_out = ad_sample(bd, ad_tex, g, ac, ar, is_dark_v, col.a);\n"
@@ -921,7 +921,7 @@ MB_CORNER_SL
 "    texture2d<float> img [[texture(1)]], texture2d<float> bd [[texture(2)]], texture2d_array<float> catlas [[texture(3)]],\n"
 "    texture2d<float> ad_tex [[texture(4)]]) {\n"
 "  Inst I = inst[in.iid];\n"
-"  int kind = one_kind == 13 ? 6 : (one_kind >= 0 ? one_kind : int(I.p.y + 0.5));\n"
+"  int kind = (one_kind == 13 || one_kind == 14 || one_kind == 15) ? 6 : (one_kind >= 0 ? one_kind : int(I.p.y + 0.5));\n"
 "  float2 at_p = in.pos.xy / u.scale + u.origin;\n"
 "  float2 p = at_p, cp = at_p;\n"
 "  if (kind != 17 && I.rot.x != 0.0) {\n"
@@ -1037,7 +1037,8 @@ MB_CORNER_SL
 "    float d;\n"
 "    float halfMinor = 1e9;\n"
 "    float2 extSpineVec = float2(0.0, 0.0);\n"
-"    bool single_liquid = (one_kind == 13) || (k <= 0.0);\n"
+"    bool single_liquid = (one_kind == 13 || one_kind == 14 || one_kind == 15) || (k <= 0.0);\n"
+"    bool no_tail_liquid = (one_kind == 14 || one_kind == 15);\n"
 "    bool analytic_grad = false;\n"
 "    float2 a_normal = float2(0.0, 0.0);\n"
 "    if (single_liquid) {\n"
@@ -1046,7 +1047,7 @@ MB_CORNER_SL
 "      float2 ct = I.rect.xy + hs;\n"
 "      float2 ch = max(hs - float2(halfMinor, halfMinor), float2(0.0, 0.0));\n"
 "      extSpineVec = p - clamp(p, ct - ch, ct + ch);\n"
-"      if (k >= -0.5 && I.rect.z > 0.0 && I.rect.w > 0.0) {\n"
+"      if ((no_tail_liquid || k >= -0.5) && I.rect.z > 0.0 && I.rect.w > 0.0) {\n"
 "        float rmax = min(max(max(s_rr.x, s_rr.y), max(s_rr.z, s_rr.w)), halfMinor);\n"
 "        float reach = ((rmax <= 0.8 * halfMinor) ? (rmax * 1.25) : min(rmax * 1.75, halfMinor * 1.4)) + 0.51;\n"
 "        float2 rel = p - ct;\n"
@@ -1064,10 +1065,10 @@ MB_CORNER_SL
 "        } else if (ap.x <= hs.x - reach && ap.y <= hs.y - reach) {\n"
 "          d = max(dx, dy);\n"
 "        } else {\n"
-"          d = sd_liquid_single(p, I.rect, s_rr, k);\n"
+"          d = no_tail_liquid ? sd_rr(p, I.rect, s_rr) : sd_liquid_single(p, I.rect, s_rr, k);\n"
 "        }\n"
 "      } else {\n"
-"        d = sd_liquid_single(p, I.rect, s_rr, k);\n"
+"        d = no_tail_liquid ? sd_rr(p, I.rect, s_rr) : sd_liquid_single(p, I.rect, s_rr, k);\n"
 "      }\n"
 "    } else {\n"
 "      d = 1e9;\n"
@@ -1101,14 +1102,14 @@ MB_CORNER_SL
 "    float ext_cov = (outward > -0.5) ? (mb_contour_int(max(outward + 0.5, 0.0), edgeW)\n"
 "                  - mb_contour_int(max(outward - 0.5, 0.0), edgeW)) : 0.0;\n"
 "    if (materialAlpha < 0.01 && ext_cov < 0.01) discard_fragment();\n"
-"    float regMix = smoothstep(0.105, 0.305, col.a);\n"
-"    bool is_clear = (regMix <= 0.0);\n"
-"    bool is_adaptive = I.c2.z < -0.5;\n"
-"    float spot_raw = is_adaptive ? (-I.c2.z - 1.0) : I.c2.z;\n"
-"    bool is_dark = (!is_clear && luma(col.rgb) < 0.35);\n"
-"    float clearVeil = is_clear ? smoothstep(0.005, 0.102, col.a) : 0.0;\n"
-"    float droplet = is_clear ? (1.0 - clearVeil) : 0.0;\n"
-"    bool is_drop = (droplet > 0.001) && single_liquid;\n"
+"    float regMix = (one_kind == 15) ? 0.0 : smoothstep(0.105, 0.305, col.a);\n"
+"    bool is_clear = (one_kind == 15) ? true : ((one_kind == 14) ? false : (regMix <= 0.0));\n"
+"    bool is_adaptive = (one_kind == 15) ? false : (I.c2.z < -0.5);\n"
+"    float spot_raw = (I.c2.z < -0.5) ? (-I.c2.z - 1.0) : I.c2.z;\n"
+"    bool is_dark = (one_kind == 15) ? false : (!is_clear && luma(col.rgb) < 0.35);\n"
+"    float clearVeil = (one_kind == 14) ? 0.0 : (is_clear ? smoothstep(0.005, 0.102, col.a) : 0.0);\n"
+"    float droplet = (one_kind == 14) ? 0.0 : (is_clear ? (1.0 - clearVeil) : 0.0);\n"
+"    bool is_drop = (one_kind == 14) ? false : ((droplet > 0.001) && single_liquid);\n"
 "    float inward = max(-d, 0.0);\n"
 "    // Negative bezel opts into whole-aperture medial-spine convex-dome minification;\n"
 "    // abs(I.c2.y) intentionally keeps |bezel| as the interior fog/bevel-shadow width.\n"
@@ -1136,8 +1137,8 @@ MB_CORNER_SL
 "        float e = 0.5;\n"
 "        float2 grad = single_liquid\n"
 "          ? float2(\n"
-"              sd_liquid_single(p + float2(e, 0.0), I.rect, s_rr, k) - sd_liquid_single(p - float2(e, 0.0), I.rect, s_rr, k),\n"
-"              sd_liquid_single(p + float2(0.0, e), I.rect, s_rr, k) - sd_liquid_single(p - float2(0.0, e), I.rect, s_rr, k)\n"
+"              no_tail_liquid ? (sd_rr(p + float2(e, 0.0), I.rect, s_rr) - sd_rr(p - float2(e, 0.0), I.rect, s_rr)) : (sd_liquid_single(p + float2(e, 0.0), I.rect, s_rr, k) - sd_liquid_single(p - float2(e, 0.0), I.rect, s_rr, k)),\n"
+"              no_tail_liquid ? (sd_rr(p + float2(0.0, e), I.rect, s_rr) - sd_rr(p - float2(0.0, e), I.rect, s_rr)) : (sd_liquid_single(p + float2(0.0, e), I.rect, s_rr, k) - sd_liquid_single(p - float2(0.0, e), I.rect, s_rr, k))\n"
 "            ) / (2.0 * e)\n"
 "          : float2(\n"
 "              sd_group(p + float2(e, 0.0), g, k) - sd_group(p - float2(e, 0.0), g, k),\n"
@@ -1598,7 +1599,7 @@ MB_CORNER_SL
 "    float holeTrans = is_dark ? min(transmittance, mix(0.295, 0.247, darkKneeW)) : transmittance;\n"
 "    float ga = (g.misc.y > 0.5) ? (1.0 - (1.0 - bgA) * clamp(holeTrans, 0.0, 1.0)) : 1.0;\n"
 "    // Honor explicit chromatic tints (non-neutral) if a caller requests colored liquid glass\n"
-"    bool isTailBubble = (single_liquid && k < -0.5);\n"
+"    bool isTailBubble = no_tail_liquid ? false : (single_liquid && k < -0.5);\n"
 "    float prominentT = smoothstep(0.81, 0.85, col.a);\n"
 "    if (colChroma > 0.08 && col.a > 0.001) {\n"
 "      float tintW = col.a <= 0.40\n"
@@ -1725,7 +1726,7 @@ MB_CORNER_SL
 "        }\n"
 "        float brightLip = smoothstep(0.77, 0.92, lipY) * (1.0 - regDarkRim) * (1.0 - tintChroma);\n"
 "        float lipProfile = exp(-max(0.0, inward - 0.70) / 0.55);\n"
-"        float tailShort = (single_liquid && k < -0.5) ? shortening : 1.0;\n"
+"        float tailShort = no_tail_liquid ? 1.0 : ((single_liquid && k < -0.5) ? shortening : 1.0);\n"
 "        float regRim = (regRimGain * regLobe * (regEase * (regCoreW * regCore + regTailW * regTail) + 0.72 * brightLip * lipProfile) + spot * 0.10 * regCore) * solidFade * regMix * tailShort;\n"
 "        float regDarkEff = is_dark ? (1.0 - brightTSaved) : darkMixSaved;\n"
 "        float extRimCoreMask = 1.0 - smoothstep(0.55, 0.95, inward);\n"
@@ -2643,9 +2644,25 @@ static id<MTLRenderPipelineState> make_fast_ui_pipe(id<MTLLibrary> lib, MTLPixel
 // 2026-12-14). Until it is made, the pipeline for any kind draws that kind (the same pixels, to a step: kind_pipe), so no
 // frame waits for it.
 #define MB_KIND_LIQUID_SINGLE 13
-#define MB_KINDS 14
+#define MB_KIND_LIQUID_REG 14
+#define MB_KIND_LIQUID_CLEAR 15
+#define MB_KINDS 16
 static int has_own_pipe(int kind) {
-  return (kind >= 0 && kind <= 8) || kind == 10 || kind == 11 || kind == MB_KIND_LIQUID_SINGLE;
+  return (kind >= 0 && kind <= 8) || kind == 10 || kind == 11 || kind == MB_KIND_LIQUID_SINGLE ||
+         kind == MB_KIND_LIQUID_REG || kind == MB_KIND_LIQUID_CLEAR;
+}
+// Specialize non-merged single liquid glass runs into regular (col.a >= 0.106, no droplet/clear/tail)
+// or clear/droplet (col.a <= 0.104, no regular/adaptive/tail) with a float32 safety band around 0.105.
+static int liquid_single_kind(const float *f, int32_t start, int32_t end) {
+  int all_reg = 1, all_clear = 1;
+  for (int32_t j = start; j < end; j++) {
+    const float *b = f + (size_t)j * MB_INST;
+    if (b[23] < -0.5f) return MB_KIND_LIQUID_SINGLE;
+    if (b[11] < 0.106f) all_reg = 0;
+    if (b[11] > 0.104f) all_clear = 0;
+    if (!all_reg && !all_clear) return MB_KIND_LIQUID_SINGLE;
+  }
+  return all_reg ? MB_KIND_LIQUID_REG : (all_clear ? MB_KIND_LIQUID_CLEAR : MB_KIND_LIQUID_SINGLE);
 }
 static id<MTLRenderPipelineState> kpipe[MB_KINDS];
 // (each kind's: 0 not asked for, 1 being made, 2 made; kpipe[k] written before 2 is stored, read after it is loaded)
@@ -6406,7 +6423,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
           [enc setFragmentBytes:&gu length:sizeof gu atIndex:2];
         }
         int merged_liquid = kind == 6 && f[start * MB_INST + 23] > 0.0f;
-        int gkind = kind == 5 ? 5 : (kind == 6 ? (merged_liquid ? 6 : MB_KIND_LIQUID_SINGLE) : -1);
+        int gkind = kind == 5 ? 5 : (kind == 6 ? (merged_liquid ? 6 : liquid_single_kind(f, start, end)) : -1);
         enc_pipe(&es, kind_pipe(p, gkind));
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6
                 instanceCount:merged_liquid ? 1 : end - start baseInstance:start];

@@ -1387,3 +1387,62 @@ test('retained groups expand before presentation, with float32 moves, cuts and l
     assert.ok(H.flat.slice(INST, 3 * INST).every(x => x === 0));
   } finally { globalThis.__mbhost = prev; }
 });
+
+test('pure glass LRU cache hit skips mainState and only rebinds TEXTURE2', () => {
+  const { H, gl } = makeHost({ w: 390, h: 844, dpr: 2 });
+  const bg = inst(0, 0, 390, 844, 0);
+  bg[8] = 0.96; bg[9] = 0.96; bg[10] = 0.98; bg[11] = 1;
+  const g1 = liquid(20, 740, 160, 56, -1);
+  g1[7] = 6; g1[11] = 0.404; g1[14] = 0; // non-adaptive regular liquid
+  const g2 = liquid(200, 740, 70, 56, -2);
+  g2[7] = 6; g2[11] = 0.404; g2[14] = 0;
+  const g3 = liquid(290, 740, 70, 56, -3);
+  g3[7] = 6; g3[11] = 0.404; g3[14] = 0;
+  const mover = inst(20, 40, 30, 30, 0);
+  mover[8] = 0.2; mover[9] = 0.5; mover[10] = 0.9; mover[11] = 1;
+  const pack = (rows) => ({ buf: Float64Array.from(rows.flatMap(r => Array.from(r))), n: rows.length });
+  // Frame 1: cold misses populate all three LRU glass slots.
+  presentDamaged(H, pack([bg, mover, g1, g2, g3]));
+  // Frame 2: move only the distant top box; all three bottom glass islands hit LRU with zero reblur/ad/veil work.
+  mover[0] = 24;
+  gl.recording(true);
+  presentDamaged(H, pack([bg, mover, g1, g2, g3]));
+  const blitOps = gl.ops.filter(([op]) => op === 'blitFramebuffer');
+  assert.equal(blitOps.length, 0, 'steady-state LRU hits emit zero backdrop blits');
+  const vpOps = gl.ops.filter(([op]) => op === 'viewport');
+  const vaoOps = gl.ops.filter(([op]) => op === 'bindVertexArray');
+  const useOps = gl.ops.filter(([op]) => op === 'useProgram');
+  // Frame entry does 1 clear + 1 initial mainState() (2 viewport/bindVertexArray); none of the 3 LRU hits re-run mainState().
+  assert.equal(vpOps.length, 2, `expected 2 viewport calls (0 from 3 LRU hits), got ${vpOps.length}`);
+  assert.equal(vaoOps.length, 2, `expected 2 bindVertexArray calls (0 from 3 LRU hits), got ${vaoOps.length}`);
+  // Keeping progNow across pure LRU hits also elides redundant useProgram calls between consecutive glass captures.
+  assert.equal(useOps.length, 2, `expected 2 useProgram calls (1 UI + 1 glass), got ${useOps.length}`);
+  const tex2Binds = gl.ops.filter(([op, arg], idx) =>
+    op === 'activeTexture' && arg === gl.gl.TEXTURE2 && gl.ops[idx + 1]?.[0] === 'bindTexture');
+  assert.equal(tex2Binds.length, 4, 'initial mainState + 3 LRU hits each bind TEXTURE2 once');
+});
+
+test('ensureLevels 512px minimum floor avoids 256 -> 512 pyramid reallocation when a clear lens lifts', () => {
+  const { H, gl } = makeHost({ w: 393, h: 852, dpr: 3 });
+  const bg = inst(0, 0, 393, 852, 0);
+  bg[8] = 0.96; bg[9] = 0.96; bg[10] = 0.98; bg[11] = 1;
+  const pack = (rows) => ({ buf: Float64Array.from(rows.flatMap(r => Array.from(r))), n: rows.length });
+  // Frame 1: small clear lens (58x38pt -> ~220px at 3x; 512px floor sizes lv at 512x512 instead of 256x256).
+  const lensSmall = liquid(40, 740, 58, 38, -1);
+  lensSmall[7] = 0; lensSmall[11] = 0; lensSmall[14] = 0;
+  gl.recording(true);
+  presentDamaged(H, pack([bg, lensSmall]));
+  const initRgba8 = gl.ops.filter(([op, , , format]) => op === 'texStorage2D' && format === gl.gl.RGBA8)
+    .map(([, , , , w, h]) => [w, h]);
+  assert.ok(initRgba8.some(([w, h]) => w === 512 && h === 512),
+    `expected 512x512 floor on initial clear-lens pyramid, got ${JSON.stringify(initRgba8)}`);
+  // Frame 2: lens lifts to 86x56pt (~310px at 3x -> stays inside 512px floor, zero lv tear-down/reallocation).
+  const lensLifted = liquid(40, 732, 86, 56, -1);
+  lensLifted[7] = 0; lensLifted[11] = 0; lensLifted[14] = 0;
+  gl.recording(true);
+  presentDamaged(H, pack([bg, lensLifted]));
+  const deletes = gl.ops.filter(([op]) => op === 'deleteTexture');
+  assert.equal(deletes.length, 0, `expected 0 pyramid deleteTexture calls across 220px -> 310px lift, got ${deletes.length}`);
+  const rgb10Allocs = gl.ops.filter(([op, , , format]) => op === 'texStorage2D' && format === gl.gl.RGB10_A2);
+  assert.equal(rgb10Allocs.length, 0, `expected 0 pyramid RGB10_A2 reallocations on lift, got ${rgb10Allocs.length}`);
+});

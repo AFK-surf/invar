@@ -591,6 +591,11 @@ static const char *shader_src =
     "#else\n"
     "#define ALL_KINDS 0\n"
     "#endif\n"
+    "#define MB_SINGLE_LIQUID (ONE_KIND == 13 || ONE_KIND == 14 || ONE_KIND == 15)\n"
+    "#define MB_HAS_DROPLET (ALL_KINDS || ONE_KIND == 13 || ONE_KIND == 15)\n"
+    "#define MB_HAS_TAIL (ALL_KINDS || ONE_KIND == 13)\n"
+    "#define MB_HAS_CLEAR_LIQUID (ALL_KINDS || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 15)\n"
+    "#define MB_HAS_REG_LIQUID (ALL_KINDS || ONE_KIND == 6 || ONE_KIND == 13 || ONE_KIND == 14)\n"
     "// (inv_atlas: 1 over a page's side, atlas_side; a glyph on page p is p * atlas_side down past its place in it)\n"
     "// (text_tuning: 1 with Windows text tuning on, mb_render_set_win_text_tuning; 0 off)\n"
     "cbuffer U : register(b0) { float2 vp; float scale; float inv_atlas; float2 origin; float atlas_side; float text_tuning; float blur_layer; };\n"
@@ -1393,7 +1398,7 @@ static const char *shader_src =
     "    cover *= 1.0 - clip_cover(cp, I.oclip, -I.orc, unpack_ors(I.rs_ors), scale);\n"
     "    if (cover <= 0.0) discard;\n"
     "  }\n"
-    "  int kind = ONE_KIND == 13 ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(I.prm.y + 0.5));\n"
+    "  int kind = MB_SINGLE_LIQUID ? 6 : (ONE_KIND >= 0 ? ONE_KIND : int(I.prm.y + 0.5));\n"
     "  bool prog_glass = (kind == 5 && I.pd.z < -0.5);\n"
     "  // and faded out towards a cut, each pixel by where it is (scene.pion 52-59)\n"
     "  float fade_r = 1.0;\n"
@@ -1523,13 +1528,17 @@ static const char *shader_src =
     "    float2 extSpineVec = float2(0.0, 0.0);\n"
     "    bool analytic_grad = false;\n"
     "    float2 a_normal = float2(0.0, 0.0);\n"
-    "#if ONE_KIND == 13\n"
+    "#if MB_SINGLE_LIQUID\n"
     "    float2 hs = I.rect.zw * 0.5;\n"
     "    halfMinor = min(hs.x, hs.y);\n"
     "    float2 ct = I.rect.xy + hs;\n"
     "    float2 ch = max(hs - float2(halfMinor, halfMinor), float2(0.0, 0.0));\n"
     "    extSpineVec = p - clamp(p, ct - ch, ct + ch);\n"
+    "#if MB_HAS_TAIL\n"
     "    if (k >= -0.5 && I.rect.z > 0.0 && I.rect.w > 0.0) {\n"
+    "#else\n"
+    "    if (I.rect.z > 0.0 && I.rect.w > 0.0) {\n"
+    "#endif\n"
     "      float rmax = min(max(max(s_rr.x, s_rr.y), max(s_rr.z, s_rr.w)), halfMinor);\n"
     "      float reach = ((rmax <= 0.8 * halfMinor) ? (rmax * 1.25) : min(rmax * 1.75, halfMinor * 1.4)) + 0.51;\n"
     "      float2 rel = p - ct;\n"
@@ -1547,10 +1556,18 @@ static const char *shader_src =
     "      } else if (ap.x <= hs.x - reach && ap.y <= hs.y - reach) {\n"
     "        d = max(dx, dy);\n"
     "      } else {\n"
+    "#if MB_HAS_TAIL\n"
     "        d = sd_liquid_single(p, I.rect, s_rr, k);\n"
+    "#else\n"
+    "        d = sd_rr(p, I.rect, s_rr);\n"
+    "#endif\n"
     "      }\n"
     "    } else {\n"
+    "#if MB_HAS_TAIL\n"
     "      d = sd_liquid_single(p, I.rect, s_rr, k);\n"
+    "#else\n"
+    "      d = sd_rr(p, I.rect, s_rr);\n"
+    "#endif\n"
     "    }\n"
     "#else\n"
     "    [branch] if (k <= 0.0) {\n"
@@ -1615,17 +1632,38 @@ static const char *shader_src =
     "    float ext_cov = (outward > -0.5) ? (mb_contour_int(max(outward + 0.5, 0.0), edgeW)\n"
     "                  - mb_contour_int(max(outward - 0.5, 0.0), edgeW)) : 0.0;\n"
     "    if (materialAlpha < 0.01 && ext_cov < 0.01) discard;\n"
+    "#if MB_HAS_REG_LIQUID\n"
     "    float regMix = smoothstep(0.105, 0.305, col.a);\n"
+    "#else\n"
+    "    float regMix = 0.0;\n"
+    "#endif\n"
+    "#if !MB_HAS_CLEAR_LIQUID\n"
+    "    bool is_clear = false;\n"
+    "#elif !MB_HAS_REG_LIQUID\n"
+    "    bool is_clear = true;\n"
+    "#else\n"
     "    bool is_clear = (regMix <= 0.0);\n"
+    "#endif\n"
+    "    float spot_raw = (I.c2.z < -0.5) ? (-I.c2.z - 1.0) : I.c2.z;\n"
+    "#if MB_HAS_REG_LIQUID\n"
     "    bool is_adaptive = I.c2.z < -0.5;\n"
-    "    float spot_raw = is_adaptive ? (-I.c2.z - 1.0) : I.c2.z;\n"
     "    bool is_dark = (!is_clear && luma(col.rgb) < 0.35);\n"
+    "#else\n"
+    "    bool is_adaptive = false;\n"
+    "    bool is_dark = false;\n"
+    "#endif\n"
+    "#if MB_HAS_CLEAR_LIQUID\n"
     "    float clearVeil = is_clear ? smoothstep(0.005, 0.102, col.a) : 0.0;\n"
     "    float droplet = is_clear ? (1.0 - clearVeil) : 0.0;\n"
-    "#if ONE_KIND == 13\n"
+    "#else\n"
+    "    float clearVeil = 0.0;\n"
+    "#endif\n"
+    "#if MB_HAS_DROPLET\n"
+    "#if MB_SINGLE_LIQUID\n"
     "    bool is_drop = (droplet > 0.001);\n"
     "#else\n"
     "    bool is_drop = (droplet > 0.001) && (k <= 0.0);\n"
+    "#endif\n"
     "#endif\n"
     "    float inward = max(-d, 0.0);\n"
     "    // Negative bezel opts into whole-aperture medial-spine convex-dome minification;\n"
@@ -1645,18 +1683,26 @@ static const char *shader_src =
     "    float2 surfaceNormal = float2(0.0, 0.0);\n"
     "    float shortening = 0.0;\n"
     "    float2 disp = float2(0.0, 0.0);\n"
+    "#if MB_HAS_DROPLET\n"
     "    bool need_grad = (inward < max(bevel, 23.0)) || (ext_cov > 0.0) || is_drop;\n"
+    "#else\n"
+    "    bool need_grad = (inward < max(bevel, 23.0)) || (ext_cov > 0.0);\n"
+    "#endif\n"
     "    [branch] if (need_grad) {\n"
     "      [branch] if (analytic_grad) {\n"
     "        surfaceNormal = a_normal;\n"
     "        shortening = 1.0;\n"
     "      } else {\n"
     "        float e = 0.5;\n"
-    "#if ONE_KIND == 13\n"
+    "#if MB_SINGLE_LIQUID\n"
     "        float2 sdfGrad = float2(0.0, 0.0);\n"
     "        [loop] for (int gi = 0; gi < 4; gi++) {\n"
     "          float2 dp = (gi == 0) ? float2(e, 0.0) : ((gi == 1) ? float2(-e, 0.0) : ((gi == 2) ? float2(0.0, e) : float2(0.0, -e)));\n"
+    "#if MB_HAS_TAIL\n"
     "          float sv = sd_liquid_single(p + dp, I.rect, s_rr, k);\n"
+    "#else\n"
+    "          float sv = sd_rr(p + dp, I.rect, s_rr);\n"
+    "#endif\n"
     "          sdfGrad += (gi == 0) ? float2(sv, 0.0) : ((gi == 1) ? float2(-sv, 0.0) : ((gi == 2) ? float2(0.0, sv) : float2(0.0, -sv)));\n"
     "        }\n"
     "        sdfGrad /= (2.0 * e);\n"
@@ -1703,17 +1749,9 @@ static const char *shader_src =
     "    int dropRole = (I.prm.w <= -8.0) ? (int)floor((-I.prm.w + 4.0) / 16.0) : 0;\n"
     "    float rawZoomDelta = (I.prm.w <= -8.0) ? ((-I.prm.w) - (float)dropRole * 16.0) : ((I.prm.w < 0.0) ? (-I.prm.w) : 0.0);\n"
     "    float lensZoom = clamp(1.0 + rawZoomDelta, 1.0, 3.0);\n"
-    "    bool isRoleSlid = (dropRole == 1);\n"
-    "    bool isRoleSw = (dropRole == 2);\n"
-    "    bool isRoleSeg = (dropRole == 3);\n"
-    "    bool isRoleTab = (dropRole == 4);\n"
-    "    bool isRoleLoupe = (dropRole == 5);\n"
-    "    bool isModernDrop = is_drop && (dropRole >= 1) && (dropRole <= 5);\n"
-    "    float snellSLip = 0.0;\n"
-    "    float snellDmag = 0.0;\n"
     "    float2 sampleBase = p;\n"
     "    if (lensZoom > 1.0001) {\n"
-    "#if ONE_KIND == 13\n"
+    "#if MB_SINGLE_LIQUID\n"
     "      float2 zoomC = I.rect.xy + I.rect.zw * 0.5;\n"
     "#else\n"
     "      float2 zoomC = (k <= 0.0) ? (I.rect.xy + I.rect.zw * 0.5) : ((ggb.xy + ggb.zw) * 0.5);\n"
@@ -1722,6 +1760,17 @@ static const char *shader_src =
     "      float invZoom = lerp(1.0, 1.0 / lensZoom, zoomMask);\n"
     "      sampleBase = zoomC + (p - zoomC) * invZoom;\n"
     "    }\n"
+    "#if MB_HAS_CLEAR_LIQUID\n"
+    "    bool isRoleTab = (dropRole == 4);\n"
+    "#endif\n"
+    "#if MB_HAS_DROPLET\n"
+    "    bool isRoleSlid = (dropRole == 1);\n"
+    "    bool isRoleSw = (dropRole == 2);\n"
+    "    bool isRoleSeg = (dropRole == 3);\n"
+    "    bool isRoleLoupe = (dropRole == 5);\n"
+    "    bool isModernDrop = is_drop && (dropRole >= 1) && (dropRole <= 5);\n"
+    "    float snellSLip = 0.0;\n"
+    "    float snellDmag = 0.0;\n"
     "    float dropHairline = 0.0;\n"
     "    float pressAmt = 0.0;\n"
     "    float menAA = 0.0;\n"
@@ -1761,7 +1810,7 @@ static const char *shader_src =
     "      if (rimW > 0.0) {\n"
     "        float rimHs = halfMinor / 36.6;\n"
     "        float rimD = inward / max(rimHs, 0.001);\n"
-    "#if ONE_KIND == 13\n"
+    "#if MB_SINGLE_LIQUID\n"
     "        float2 rimLo = I.rect.xy;\n"
     "        float2 rimHi = I.rect.xy + I.rect.zw;\n"
     "#else\n"
@@ -1838,6 +1887,19 @@ static const char *shader_src =
     "                     + backdrop(mc - nOff + tOff) + backdrop(mc - nOff - tOff)) * 0.25;\n"
     "      refractColor = lerp(refractColor, menAvg, menAA);\n"
     "    }\n"
+    "#else\n"
+    "    float3 refractColor;\n"
+    "    if (inward >= bevel || abs(I.pd.z) * (1.0 - regMix) * amount * scale <= 0.25) {\n"
+    "      refractColor = backdrop(sampleBase + disp);\n"
+    "    } else {\n"
+    "      float ds = I.pd.z * 0.5 * (1.0 - regMix);\n"
+    "      refractColor = float3(\n"
+    "        backdrop(sampleBase + disp * (1.0 + ds)).r,\n"
+    "        backdrop(sampleBase + disp).g,\n"
+    "        backdrop(sampleBase + disp * (1.0 - ds)).b\n"
+    "      );\n"
+    "    }\n"
+    "#endif\n"
     "    float bgA = (gmisc.y > 0.5) ? saturate(backdrop4(sampleBase + disp).a) : 1.0;\n"
     "    float3 emission;\n"
     "    float transmittance;\n"
@@ -1854,7 +1916,12 @@ static const char *shader_src =
     "    float darkMixSaved = 0.0;\n"
     "    float brightTSaved = 0.0;\n"
     "    float regExtra = 0.0;\n"
+    "#if MB_HAS_CLEAR_LIQUID\n"
+    "#if MB_HAS_REG_LIQUID\n"
     "    if (is_clear) {\n"
+    "#else\n"
+    "    {\n"
+    "#endif\n"
     "      // iOS 27 clear liquid glass: col.a == 0.0 keeps crystal-clear zero-veil optical lens\n"
     "      // (lifted tab-bar / toggle / slider thumb & loupe), while Glass::clear() (col.a ~ 0.102)\n"
     "      // matches iOS 27.0 (+32/255 emission, 0.95 transmittance, 1.10 chroma, channel clamp).\n"
@@ -1868,7 +1935,14 @@ static const char *shader_src =
     "      glintLum = lerp(1.85, 1.35, clearVeil);\n"
     "      glintFaceGain = lerp(0.14, 0.25, clearVeil);\n"
     "      glintVib = lerp(2.4, 1.5, clearVeil);\n"
-    "    } else {\n"
+    "    }\n"
+    "#endif\n"
+    "#if MB_HAS_REG_LIQUID\n"
+    "#if MB_HAS_CLEAR_LIQUID\n"
+    "    else {\n"
+    "#else\n"
+    "    {\n"
+    "#endif\n"
     "      [branch] if (is_adaptive) {\n"
     "        bool is_inverting = (I.prm.z < 0.0);\n"
     "        float val = I.pd.x;\n"
@@ -2069,18 +2143,21 @@ static const char *shader_src =
     "    float regDarkContour = tintDarkEnv * max(is_dark ? 1.0 : darkMixSaved, smoothstep(0.08, 0.16, colChroma));\n"
     "    float regExtContour = lerp(0.34, 0.85, regDarkContour) * solidFade;\n"
     "    contourStr = lerp(contourStr, regExtContour, regMix);\n"
+    "#endif\n"
     "    float Y = luma(refractColor);\n"
-    "    float regDarkOpt = is_dark ? 1.0 : darkMixSaved;\n"
     "    float transLum = saturate(Y * (1.0 + lift * (1.0 - Y)));\n"
     "    float Lt = saturate(transLum * transmittance);\n"
+    "    float darkKneeW = 0.0;\n"
+    "    float baseLum = Lt;\n"
+    "    float kneeScale = 1.0;\n"
+    "#if MB_HAS_REG_LIQUID\n"
+    "    float regDarkOpt = is_dark ? 1.0 : darkMixSaved;\n"
     "    // Symmetric monotonic p=4 gentle-knee for non-adaptive Regular overlays (extra > 0.09, e.g. 0x80 Menu/Alert, 0xCC Sheet/Drawer):\n"
     "    // - Dark overlays (regDarkOpt=1): caps Lt at Lcap=0.295*(1-regExtra) (0x80 Lcap=0.247 -> pure white ~99/255, gray97 ~89/255 vs native 86) while softer chroma knee preserves vivid iOS 27.0 color bleed.\n"
     "    // - Light overlays (regDarkOpt=0): floors darkness D=max(transmittance-Lt,0) at Dcap=0.205 -> pure black ~202/255 with continuous grayscale translucency.\n"
     "    // Branchless C1 blend: strictly monotonic in Y and col.a, zero change to 0x67 controls (at frost=0, normal contrast) or adaptive glass.\n"
     "    float overlayKnee = smoothstep(0.09, 0.16, regExtra) * regMix * (is_adaptive ? 0.0 : 1.0);\n"
-    "    float darkKneeW = overlayKnee * regDarkOpt;\n"
-    "    float baseLum = Lt;\n"
-    "    float kneeScale = 1.0;\n"
+    "    darkKneeW = overlayKnee * regDarkOpt;\n"
     "    [branch] if (overlayKnee > 0.0) {\n"
     "      float lightKneeW = overlayKnee * (1.0 - regDarkOpt) * bgA;\n"
     "      float kt = transLum * 2.0;\n"
@@ -2097,7 +2174,9 @@ static const char *shader_src =
     "      float darkKS = pow(kDenom, -0.075);\n"
     "      kneeScale = 1.0 + (darkKS - 1.0) * darkKneeW + (dInv - 1.0) * lightKneeW;\n"
     "    }\n"
+    "#endif\n"
     "    float3 chromaVec = (refractColor - Y.xxx) * (chromaGain * abs(I.prm.z) * kneeScale);\n"
+    "#if MB_HAS_REG_LIQUID\n"
     "    if (darkAdGlareW > 0.001) {\n"
     "      if (baseLum > 0.18) {\n"
     "        float over = baseLum - 0.18;\n"
@@ -2114,6 +2193,7 @@ static const char *shader_src =
     "        chromaVec *= lerp(1.0, s, darkAdGlareW);\n"
     "      }\n"
     "    }\n"
+    "#endif\n"
     "    float3 transmittedColor = baseLum.xxx + chromaVec;\n"
     "    float3 rawBase = emission + transmittedColor;\n"
     "    // Exact Wave 3 legacy mapping for zero-veil lenses (col.a == 0); channel-clamped saturation for Clear glass\n"
@@ -2127,6 +2207,7 @@ static const char *shader_src =
     "    legacyBase = saturate(legacyBase);\n"
     "    float clearClampW = smoothstep(0.005, 0.102, col.a);\n"
     "    float3 baseColor = lerp(legacyBase, saturate(rawBase), clearClampW);\n"
+    "#if MB_HAS_REG_LIQUID\n"
     "    if (regMix > 0.001 && (maxC > 1.0 || min(rawBase.r, min(rawBase.g, rawBase.b)) < 0.0)) {\n"
     "      float lumR = clamp(luma(emission) + baseLum, 0.001, 0.999);\n"
     "      float3 dC = rawBase - lumR.xxx;\n"
@@ -2142,10 +2223,15 @@ static const char *shader_src =
     "      float3 regMapped = lerp(saturate(rawBase), regProjected, projMix);\n"
     "      baseColor = lerp(baseColor, regMapped, regMix);\n"
     "    }\n"
+    "#endif\n"
     "    float holeTrans = is_dark ? min(transmittance, lerp(0.295, 0.247, darkKneeW)) : transmittance;\n"
     "    float ga = (gmisc.y > 0.5) ? (1.0 - (1.0 - bgA) * saturate(holeTrans)) : 1.0;\n"
     "    // Honor explicit chromatic tints (non-neutral) if a caller requests colored liquid glass\n"
+    "#if MB_HAS_TAIL\n"
     "    bool isTailBubble = (k < -0.5);\n"
+    "#else\n"
+    "    bool isTailBubble = false;\n"
+    "#endif\n"
     "    float prominentT = smoothstep(0.81, 0.85, col.a);\n"
     "    if (colChroma > 0.08 && col.a > 0.001) {\n"
     "      float tintW = col.a <= 0.40\n"
@@ -2153,6 +2239,7 @@ static const char *shader_src =
     "        : lerp(0.46, 0.98, smoothstep(0.40, 0.58, col.a));\n"
     "      float3 prominentBase = lerp(baseColor, col.rgb, tintW);\n"
     "      float prominentGa = lerp(ga, 1.0, tintW);\n"
+    "#if MB_HAS_TAIL\n"
     "      if (isTailBubble && prominentT < 0.999) {\n"
     "        float tClear = 1.0 - smoothstep(0.54, 0.60, col.a);\n"
     "        float3 refChroma = refractColor - Y.xxx;\n"
@@ -2172,6 +2259,10 @@ static const char *shader_src =
     "        baseColor = prominentBase;\n"
     "        ga = prominentGa;\n"
     "      }\n"
+    "#else\n"
+    "      baseColor = prominentBase;\n"
+    "      ga = prominentGa;\n"
+    "#endif\n"
     "    }\n"
     "    float spot = 0.0;\n"
     "    if (spot_raw > 0.5) {\n"
@@ -2216,8 +2307,12 @@ static const char *shader_src =
     "                         clearVeilC);\n"
     "      float dirLobe = pow(max(1.0 - tangency, 0.0), lerp(0.85, 1.35, clearVeilC));\n"
     "      float lobe = lerp(lerp(0.30, 0.08, clearVeilC), 1.0, dirLobe);\n"
+    "#if MB_HAS_CLEAR_LIQUID\n"
     "      float tabRimAmt = droplet * (isRoleTab ? clamp((abs(I.pd.z) - 0.04) / 0.12, 0.0, 1.0) : 0.0);\n"
     "      float glintGain = max(0.58 * clearVeilC, 0.44 * tabRimAmt);\n"
+    "#else\n"
+    "      float glintGain = 0.58 * clearVeilC;\n"
+    "#endif\n"
     "      float glint = saturate(I.c2.x * glintGain * lobe * glintProfile + spot * 0.08 * glintProfile) * (1.0 - regMix);\n"
     "      float resLum = luma(result);\n"
     "      float3 glintTarget = glintLum.xxx + result * glintFaceGain + (result - resLum.xxx) * glintVib;\n"
@@ -2239,6 +2334,7 @@ static const char *shader_src =
     "        result = lerp(result, clrWall, clrHair * clrBrightGate);\n"
     "      }\n"
     "    }\n"
+    "#if MB_HAS_REG_LIQUID\n"
     "    if (regMix > 0.001) {\n"
     "      float regDark = is_dark ? 1.0 : darkMixSaved;\n"
     "      float regDarkRim = regDark * tintDarkEnv;\n"
@@ -2272,7 +2368,11 @@ static const char *shader_src =
     "        }\n"
     "        float brightLip = smoothstep(0.77, 0.92, lipY) * (1.0 - regDarkRim) * (1.0 - tintChroma);\n"
     "        float lipProfile = exp(-max(0.0, inward - 0.70) / 0.55);\n"
+    "#if MB_HAS_TAIL\n"
     "        float tailShort = (k < -0.5) ? shortening : 1.0;\n"
+    "#else\n"
+    "        float tailShort = 1.0;\n"
+    "#endif\n"
     "        float regRim = (regRimGain * regLobe * (regEase * (regCoreW * regCore + regTailW * regTail) + 0.72 * brightLip * lipProfile) + spot * 0.10 * regCore) * solidFade * regMix * tailShort;\n"
     "        float regDarkEff = is_dark ? (1.0 - brightTSaved) : darkMixSaved;\n"
     "        float extRimCoreMask = 1.0 - smoothstep(0.55, 0.95, inward);\n"
@@ -2342,6 +2442,8 @@ static const char *shader_src =
     "        }\n"
     "      }\n"
     "    }\n"
+    "#endif\n"
+    "#if MB_HAS_DROPLET\n"
     "    if (isModernDrop) {\n"
     "      float backdropLuma = saturate(Y);\n"
     "      float brightBg = smoothstep(0.35, 0.75, backdropLuma);\n"
@@ -2478,10 +2580,12 @@ static const char *shader_src =
     "        result = max(result - (shade * dropHairline).xxx, float3(0.0, 0.0, 0.0));\n"
     "      }\n"
     "    }\n"
+    "#endif\n"
     "    result = saturate(result + mb_dither(p * scale) / 255.0);\n"
     "    // (c) External dark contour (iOS 27.0: Regular controls place their bevel contour strictly outside the silhouette so circles keep full geometric width)\n"
     "    float extUseCov = ext_cov;\n"
     "    float contourDir = lerp(1.0, tangency, contourDirAmt);\n"
+    "#if MB_HAS_REG_LIQUID\n"
     "    if (outward > -0.5 && regMix > 0.001 && solidFade > 0.001) {\n"
     "      float extAcross = pow(max(1.0 - rn.y * rn.y, 0.0), lerp(1.6, 2.2, regDarkContour));\n"
     "      float extRegDir = lerp(lerp(0.30, 1.0, extAcross), extAcross, regDarkContour);\n"
@@ -2491,6 +2595,7 @@ static const char *shader_src =
     "      extUseCov = lerp(ext_cov, regExtCov, regMix);\n"
     "      contourDir = lerp(contourDir, extRegDir, regMix);\n"
     "    }\n"
+    "#endif\n"
     "    float extTintSuppress = isTailBubble ? lerp(1.0 - smoothstep(0.08, 0.16, colChroma), 1.0, prominentT) : 1.0;\n"
     "    float extA = extUseCov * contourStr * contourDir * extTintSuppress * I.c2.w;\n"
     "    float visA = materialAlpha * I.c2.w;\n"
@@ -4858,9 +4963,27 @@ int mb_render_views_retrying(int wid) {
 // the rest, on a thread of their own (kinds_thread), the device's own to make them on: until they are, the one for
 // any kind draws every kind, the same pixels.
 #define MB_KIND_LIQUID_SINGLE 13
-#define MB_KINDS 14
+#define MB_KIND_LIQUID_REG 14
+#define MB_KIND_LIQUID_CLEAR 15
+#define MB_KINDS 16
 static int has_own_ps(int kind) {
-  return (kind >= 0 && kind <= 8) || kind == 10 || kind == 11 || kind == MB_KIND_LIQUID_SINGLE;
+  return (kind >= 0 && kind <= 8) || kind == 10 || kind == 11 || kind == MB_KIND_LIQUID_SINGLE ||
+         kind == MB_KIND_LIQUID_REG || kind == MB_KIND_LIQUID_CLEAR;
+}
+// Picks the narrowest single-liquid pixel shader for a homogeneous unmerged run [start, end):
+// regular (all col.a >= 0.106, no bubble tail) -> MB_KIND_LIQUID_REG;
+// clear   (all col.a <= 0.104, no bubble tail) -> MB_KIND_LIQUID_CLEAR;
+// mixed, tail-bubble (pad_w < -0.5), or [0.104, 0.106] boundary -> MB_KIND_LIQUID_SINGLE.
+static int liquid_single_kind(const float *f, int32_t start, int32_t end) {
+  int all_reg = 1, all_clear = 1;
+  for (int32_t j = start; j < end; j++) {
+    const float *b = f + (size_t)j * MB_INST;
+    if (b[23] < -0.5f) return MB_KIND_LIQUID_SINGLE;
+    if (b[11] < 0.106f) all_reg = 0;
+    if (b[11] > 0.104f) all_clear = 0;
+    if (!all_reg && !all_clear) return MB_KIND_LIQUID_SINGLE;
+  }
+  return all_reg ? MB_KIND_LIQUID_REG : (all_clear ? MB_KIND_LIQUID_CLEAR : MB_KIND_LIQUID_SINGLE);
 }
 static ID3D11PixelShader *kps[MB_KINDS];
 static HANDLE kinds_thread;
@@ -4899,7 +5022,7 @@ static DWORD WINAPI make_kinds_worker(void *arg) {
 static DWORD WINAPI make_kinds(void *arg) {
   ID3D11Device *d = (ID3D11Device *)arg;
   // Compile kind 4 (images, Catmull-Rom resampler) first and publish each shader as soon as it is ready.
-  static const int order[] = {4, 0, 1, 2, 3, 5, 6, 7, 8, 10, 11, MB_KIND_LIQUID_SINGLE};
+  static const int order[] = {4, 0, 1, 2, 3, 5, 6, 7, 8, 10, 11, MB_KIND_LIQUID_SINGLE, MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR};
   enum { N = (int)(sizeof order / sizeof order[0]) };
   char ones[N][8];
   D3D_SHADER_MACRO defines[N][2];
@@ -7590,6 +7713,15 @@ static void slots_invalidate_layer(int32_t layer_id) {
 extern "C" void invar_win_glass_forget(void) {
   for (int i = 0; i < MB_GLASS_SLOTS; i++) gslots[i].valid = 0;
 }
+#ifdef MB_NO_MOONBIT_H
+static int test_liquid_ps_mode = 0;
+extern "C" int invar_win_liquid_single_kind(const float *f, int32_t start, int32_t end) {
+  return liquid_single_kind(f, start, end);
+}
+extern "C" void invar_win_set_liquid_ps_override(int mode) {
+  test_liquid_ps_mode = mode;
+}
+#endif
 
 // Whether instance i (its run of glass starting at `run`) draws anything in g (x0, y0, x1, y1, points): its quad as
 // the vertex shader makes it (grown round its rect, liquid glass over its group's bounds, rotated when turned).
@@ -8717,7 +8849,11 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         // merged liquid (merge > 0): the group as one shape, drawn once; unmerged liquid and frosted: each instance
         int gkind_raw = (int)(f[start * MB_INST + 5] + 0.5f);
         int merged_liquid = gkind_raw == 6 && f[start * MB_INST + 23] > 0.0f;
-        int gkind = gkind_raw == 5 ? 5 : (gkind_raw == 6 ? (merged_liquid ? 6 : MB_KIND_LIQUID_SINGLE) : -1);
+        int gkind = gkind_raw == 5 ? 5 : (gkind_raw == 6 ? (merged_liquid ? 6 : liquid_single_kind(f, start, end)) : -1);
+#ifdef MB_NO_MOONBIT_H
+        if (gkind_raw == 6 && test_liquid_ps_mode == 1) gkind = merged_liquid ? -1 : MB_KIND_LIQUID_SINGLE;
+        else if (gkind_raw == 6 && test_liquid_ps_mode == 2) gkind = -1;
+#endif
         ctx->PSSetShader(kind_ps(gkind), NULL, 0);
         if (shows) {
           if (cur_rtv == target && rw && ad_advance_cur_mask(rw, f, start, end, gu.gb, rw->ad_frame_serial, new_capture)) {
@@ -8731,7 +8867,8 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
         continue;
       }
       // holes for native views (kind 9) apart, blended destination-out (blend_hole): transparent there
-      int kind = kind0, hole = kind == 9, own = has_own_ps(kind);
+      // (liquid outside a capture keeps the general ps: merged kps[6] compiles out single-droplet shading)
+      int kind = kind0, hole = kind == 9, own = kind != 6 && has_own_ps(kind);
       if (kind == 8) {
         int32_t child_n = (int32_t)(f[start * MB_INST + 12] + 0.5f);
         if (child_n < 0) child_n = 0;
@@ -8928,7 +9065,7 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
       while (end < count && (int)f[end * MB_INST + 20] == tid) {
         int k = (int)(f[end * MB_INST + 5] + 0.5f);
         if (k == 8 || k == 14 || k == 15) break;
-        if ((k == 9) != hole || (own ? k != kind : has_own_ps(k))) break;
+        if ((k == 9) != hole || (own ? k != kind : (k != 6 && has_own_ps(k)))) break;
         if (!hole && tid == 0 && kind == 0 && rect_ps && fast_rect_enabled() && is_simple_rect(f, end) != fast_rect) break;
         if ((donor_of ? donor_of[end] : 0) != run_donor) break;
         end++;
@@ -8951,6 +9088,10 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
       }
       if (!hole && tid > 0 && tid <= MB_STREAM_TEX && !t) encode_missing = 1;
       ID3D11PixelShader *run = fast_rect ? rect_ps : own ? kind_ps(kind) : ps;
+#ifdef MB_NO_MOONBIT_H
+      if (kind == 6 && test_liquid_ps_mode == 2) run = ps;
+      else if (kind == 6 && test_liquid_ps_mode == 3) run = kind_ps(6);
+#endif
       int swapped_donor = 0;
       float prev_map_d[4], prev_uvc_d[4];
       if (run_donor < 0) {
