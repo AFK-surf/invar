@@ -202,3 +202,83 @@ test "capture order: equal-length scroll preserves only the prefix before the sp
   debug_assert(old_span(1, 2, prefix, n) == (1, 2), "unchanged blur")
   debug_assert(old_span(4, 4, prefix, n) == (4, n), "first moving row")
 }
+
+fn order_scroll(off : Double, button : Int) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let win = (0.0, 0.0, 380.0, 723.0)
+  let clip = (20.0, 263.0 + off, 360.0, 603.0 + off)
+  for k in 0..<196 {
+    if k < 2 {
+      let _ = f.put(0, 0.0, 0.0, 0.0, 0.0, 0.0, win)
+    } else if k == 155 || k == 161 {
+      let _ = f.put(if k == 155 { 14 } else { 15 }, 20.0, 263.0 + off, 340.0, 340.0, 1.0, clip)
+      f.set(k, 7, 36.0)
+    } else if k > 155 && k < 161 {
+      let _ = f.put(0, 20.0, 263.0 + off, 340.0, 340.0, 0.8, clip)
+    } else if k == button {
+      let _ = f.put(6, 250.0, 580.0 + off, 90.0, 42.0, 0.4, win)
+      f.set(k, 20, -1.0)
+    } else if k == 195 {
+      let _ = f.put(6, 0.0, 0.0, 380.0, 110.0, 0.5, win)
+      f.set(k, 20, -2.0)
+    } else {
+      let _ = f.put(0, 10.0, k.to_double() * 3.0 + off, 40.0, 8.0, 0.3, win)
+    }
+  }
+  f.done()
+}
+
+test "capture order: scrolling past a carried blur keeps later glass local" {
+  let d = Damage::new()
+  let _ = d.next(order_scroll(0.0, 162), 196, 380.0, 723.0, 3.0, 1.0, 1.0, 1.0, shift_ok=true)
+  let parts = d.next(order_scroll(-12.0, 162), 196, 380.0, 723.0, 3.0, 1.0, 1.0, 1.0, shift_ok=true)
+  debug_assert(d.shift() is Some(_) && !sp_whole(parts), "why=\{d.why} sub=\{d.whole_sub} " + cr_say(parts))
+  debug_assert(sp_covers(parts, 250.0, 568.0, 340.0, 622.0), "old and new glass")
+  debug_assert(sp_covers(parts, 0.0, 0.0, 380.0, 110.0), "stationary bar")
+  let mut area = 0.0
+  for p in parts {
+    area += p.2 * p.3
+    debug_assert(p.1 + p.3 < 400.0 || p.1 > 400.0, cr_say(parts))
+  }
+  debug_assert(area < 137370.0, cr_say(parts))
+}
+
+test "capture order: glass before or crossing the blur still repairs it" {
+  for pair in [(154, 154), (154, 162), (162, 154)] {
+    let d = Damage::new()
+    let _ = d.next(order_scroll(0.0, pair.0), 196, 380.0, 723.0, 3.0, 1.0, 1.0, 1.0, shift_ok=true)
+    let parts = d.next(order_scroll(-12.0, pair.1), 196, 380.0, 723.0, 3.0, 1.0, 1.0, 1.0, shift_ok=true)
+    debug_assert(sp_whole(parts) || sp_covers(parts, 20.0, 263.0, 360.0, 591.0), cr_say(parts))
+  }
+}
+
+test "capture order: displaced pairs and regrouped draws invalidate the slot map" {
+  let a = order_scroll(0.0, 162)
+  let b = order_scroll(-12.0, 162)
+  debug_assert(!span_order_kept(a, b, 2, 196, [2, 154, 194], [2, 163, 194]), "paired across the blur")
+  b[162 * 64 + 5] = f13
+  debug_assert(!span_order_kept(a, b, 2, 196, [2, 194], [2, 194]), "glass folded into a header")
+  a[162 * 64 + 5] = f13
+  b[162 * 64 + 14] = 3.0
+  debug_assert(!span_order_kept(a, b, 2, 196, [2, 194], [2, 194]), "header range changed")
+}
+
+test "capture order: changed earlier blur reaches the carried layer from its old bounds" {
+  let d = Damage::new()
+  let a = order_scroll(0.0, 162)
+  let b = order_scroll(-12.0, 162)
+  for i, frame in [a, b] {
+    // Only the old composite touches the large layer.
+    let y = if i == 0 { 330.0 } else { 150.0 }
+    for k in 152..<155 {
+      let o = k * 64
+      frame[o] = 150.0
+      frame[o + 1] = y.to_float()
+      frame[o + 5] = Float::from_int(if k == 152 { 14 } else if k == 154 { 15 } else { 0 })
+      frame[o + 7] = 2.0
+    }
+  }
+  let _ = d.next(a, 196, 380.0, 723.0, 3.0, 1.0, 1.0, 1.0, shift_ok=true)
+  let parts = d.next(b, 196, 380.0, 723.0, 3.0, 1.0, 1.0, 1.0, shift_ok=true)
+  debug_assert((d.whole_sub == 8 && sp_whole(parts)) || sp_covers(parts, 20.0, 263.0, 360.0, 591.0), cr_say(parts))
+}
