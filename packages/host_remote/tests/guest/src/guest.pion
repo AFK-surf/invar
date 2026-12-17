@@ -10,6 +10,7 @@ let presses : signals::Ref[Int] = signals::ref_new(0)
 let pointed : signals::Ref[Bool] = signals::ref_new(false)
 let keys : signals::Ref[Int] = signals::ref_new(0)
 let releases : signals::Ref[Int] = signals::ref_new(0)
+let paste_releases : signals::Ref[Int] = signals::ref_new(0)
 let groups : signals::Ref[Int] = signals::ref_new(0)
 let field : ui::Field = ui::Field::new()
 let title : signals::Signal[String] = signals::signal("Remote")
@@ -68,6 +69,7 @@ pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
       })
       ui::on_key_up(root, fn(ev) {
         if ev.code == ui::key_space { releases.v += 1; return true }
+        if ev.code == 1118 { paste_releases.v += 1; return true }
         false
       })
     }
@@ -84,6 +86,14 @@ pub extern "C" fn guest_status(which : Int) -> Int {
     5 => if field.text() == "中文" { 1 } else { 0 }
     6 => hostapi::window_state_id(1)
     7 => if field.text() == "\"\\文\n字" { 1 } else { 0 }
+    8 => if field.text() == "paste 文" { 1 } else { 0 }
+    9 => if field.text() == "" { 1 } else { 0 }
+    10 => paste_releases.v
+    11 => {
+      let took = signals::ref_new(false)
+      hostapi::clipboard_set_then("", fn(ok) { took.v = ok })
+      if took.v { 1 } else { 0 }
+    }
     _ => 0
   }
 }

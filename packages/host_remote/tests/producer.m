@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 #include <assert.h>
 #include <mach/mach.h>
 #include "../native/iv_remote.h"
@@ -102,6 +103,11 @@ static NSEvent *space(NSEventType type) {
   return [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:0 timestamp:now() / 1000
                       windowNumber:0 context:nil characters:@" " charactersIgnoringModifiers:@" " isARepeat:NO keyCode:49];
 }
+static NSEvent *command(NSEventType type, NSString *c, unsigned short code) {
+  return [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand
+                         timestamp:now() / 1000 windowNumber:0 context:nil characters:c
+       charactersIgnoringModifiers:c isARepeat:NO keyCode:code];
+}
 static id button(NSArray *children) {
   for (id child in children) {
     if ([[child accessibilityLabel] isEqual:@"Remote action"]) return child;
@@ -156,8 +162,38 @@ static void input(NSView<NSTextInputClient> *v) {
   iv_remote_retire(&lease, IV_HIDDEN);
   assert(guest_status(7));
   assert([[field accessibilityValue] isEqual:@"\"\\文 字"]);
-  assert([v resignFirstResponder] && guest_status(6) == 1);
-  puts("custom hit, click-through, hover, press, focus, key down/up, AX press, Chinese IME ok");
+  // A board of the test's own stands in for the system clipboard, which is never touched.
+  NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+  Method general = class_getClassMethod(NSPasteboard.class, @selector(generalPasteboard));
+  IMP system = method_setImplementation(general, imp_implementationWithBlock(^NSPasteboard *(id cls) { return pb; }));
+  NSEventType down = NSEventTypeKeyDown, up = NSEventTypeKeyUp;
+  [pb setString:@"paste 文" forType:NSPasteboardTypeString];
+  [v keyDown:command(down, @"a", 0)];
+  [v keyDown:command(down, @"v", 9)];
+  [v keyUp:command(up, @"v", 9)];
+  assert(guest_status(8) && guest_status(10) == 0);
+  [pb clearContents];
+  [v keyDown:command(down, @"a", 0)];
+  [v keyDown:command(down, @"x", 7)];
+  draw();
+  packet = nil;
+  iv_remote_retire(&lease, IV_HIDDEN);
+  assert(guest_status(9) && [[pb stringForType:NSPasteboardTypeString] isEqual:@"paste 文"]);
+  assert(guest_status(11) && [[pb stringForType:NSPasteboardTypeString] isEqual:@""]);
+  // A file is the app's shortcut: its key is held, then let go once by its key up or by the focus leaving.
+  [pb clearContents];
+  [pb writeObjects:@[[NSURL fileURLWithPath:@"/tmp"]]];
+  [v keyDown:command(down, @"v", 9)];
+  assert(guest_status(9) && guest_status(10) == 0);
+  [v keyUp:command(up, @"v", 9)];
+  assert(guest_status(10) == 1);
+  [v keyDown:command(down, @"v", 9)];
+  assert([v resignFirstResponder] && guest_status(6) == 1 && guest_status(10) == 2);
+  [v keyUp:command(up, @"v", 9)];
+  assert(guest_status(10) == 2);
+  method_setImplementation(general, system);
+  [pb releaseGlobally];
+  puts("custom hit, click-through, hover, press, focus, key down/up, AX press, Chinese IME, paste, cut ok");
 }
 
 static void region(NSView *v) {
