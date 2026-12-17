@@ -510,7 +510,7 @@ fn radio_item_bind_slop_tap(v : view::View, s : Double) -> Unit {
 }
 
 fn radio_item_able(off : () -> Bool) -> () -> Bool {
-  fn() { !off() }
+  negated(off)
 }
 
 fn radio_across(d : view::Drag) -> Bool {

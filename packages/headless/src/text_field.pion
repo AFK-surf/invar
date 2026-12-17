@@ -40,10 +40,10 @@ pub struct TextField {
 pub fn TextField::new(label : () -> String, description? : () -> String, error? : () -> String, invalid? : () -> Bool, required? : () -> Bool, disabled? : () -> Bool, read_only? : () -> Bool) -> TextField {
   let description = match description { Some(v) => v, None => fn() { "" } }
   let error = match error { Some(v) => v, None => fn() { "" } }
-  let invalid = match invalid { Some(v) => v, None => fn() { false } }
-  let required = match required { Some(v) => v, None => fn() { false } }
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
-  let read_only = match read_only { Some(v) => v, None => fn() { false } }
+  let invalid = match invalid { Some(v) => v, None => default_false }
+  let required = match required { Some(v) => v, None => default_false }
+  let disabled = match disabled { Some(v) => v, None => default_false }
+  let read_only = match read_only { Some(v) => v, None => default_false }
 
   TextField::{
     label_: label,

@@ -177,7 +177,7 @@ pub fn button(parent : view::View, label : () -> String, press : (view::View) ->
         }
       }
       _ => {
-        let able = fn() { !off() }
+        let able = negated(off)
         v
         .presses(view::Live::By(able))
         .says(view::Live::By(fn() {

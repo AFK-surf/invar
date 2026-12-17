@@ -130,13 +130,24 @@ struct ToasterTimes {
 ///|
 /// The toasters there are, by their key (toaster_due's, toaster_rest's).
 // kept across runs: each put as its toaster is made, taken out as it is let go
-// moved to 00_init_order.pion: toasters
+fn register_toaster(key : String, times : ToasterTimes) -> Unit {
+  let registry = match toasters.v {
+    Some(m) => m
+    None => {
+      let m : collections::OrderedMap[String, ToasterTimes] = collections::ordered_map_new()
+      toasters.v = Some(m)
+      m
+    }
+  }
+  registry.set(key, times)
+}
 
 ///|
 /// When the next of toaster `key`'s toasts goes by itself (its time out), -1 where none is counting (none, or their
 /// time stopped); None where there is no toaster `key`.
 pub fn toaster_due(key : String) -> Option[Double] {
-  guard collections::ordered_map_get_mapkey(toasters, key) is Some(t) else { return Option::None }
+  guard toasters.v is Some(registry) else { return None }
+  guard collections::ordered_map_get_mapkey(registry, key) is Some(t) else { return Option::None }
   let mut due = -1.0
   { let iter_1 = collections::ordered_map_iter_lazy(t.rows); while true { match (iter_1.next)() { Some((_, r)) => {
     let d = (r.0)()
@@ -151,7 +162,8 @@ pub fn toaster_due(key : String) -> Option[Double] {
 /// When toaster `key`'s toasts are done moving (their looks' ways in and out, and going out, as each is let go), -1
 /// where none moves; None where there is no toaster `key`.
 pub fn toaster_rest(key : String) -> Option[Double] {
-  guard collections::ordered_map_get_mapkey(toasters, key) is Some(t) else { return Option::None }
+  guard toasters.v is Some(registry) else { return None }
+  guard collections::ordered_map_get_mapkey(registry, key) is Some(t) else { return Option::None }
   let mut rest = -1.0
   { let iter_2 = collections::ordered_map_iter_lazy(t.rows); while true { match (iter_2.next)() { Some((_, r)) => {
     let e = (r.1)()
@@ -179,11 +191,11 @@ pub fn toaster[T : Eq](parent : view::View, toasts : () -> Array[T], id : (T) ->
   // (how many hold the time of all of them: the pointer over one, the focus in one)
   let held = signals::signal(0)
   let times : ToasterTimes = ToasterTimes::{ rows: collections::ordered_map_new() }
-  toasters.set(key, times)
+  register_toaster(key, times)
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     v.owns(fn() {
-      if collections::ordered_map_get_mapkey(toasters, key) is Some(t) && physical_equal(t, times) {
-        toasters.remove(key)
+      if toasters.v is Some(registry) && collections::ordered_map_get_mapkey(registry, key) is Some(t) && physical_equal(t, times) {
+        registry.remove(key)
       }
     })
     |> ignore

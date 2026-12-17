@@ -114,7 +114,7 @@ pub fn MenubarTrigger::pressed(self : MenubarTrigger) -> Bool {
 /// by `active` / `set_active`. `look` receives its node and `Menubar[K]` once as it is made.
 
 pub fn menubar[K : Eq](parent : view::View, label : () -> String, active : () -> Option[K], set_active : (Option[K]) -> Unit, look : (view::View, Menubar[K]) -> Unit, rtl? : Bool, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let in_node = in_node.unwrap_or(false)
 
   let rove = RovingFocus::new(axis=GroupAxis::Horizontal, roving=true, wraps=true, rtl?=rtl)
@@ -191,12 +191,12 @@ pub fn menubar[K : Eq](parent : view::View, label : () -> String, active : () ->
 /// when hovered while another menu in the menubar is open. Its node.
 
 pub fn Menubar::trigger[K : Eq](self : Menubar[K], parent : view::View, key : K, label : () -> String, look : (view::View, MenubarTrigger) -> Unit, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
-    let off = fn() { (self.off)() || disabled() }
-    let able = fn() { !off() }
+    let off = either_disabled(self.off, disabled)
+    let able = negated(off)
     let is_open = fn() { (self.active_)() == Some(key) }
     self.entries.push(MenubarEntry::{ node: v, key: key, off: off })
     v.owns(fn() {
@@ -216,11 +216,8 @@ pub fn Menubar::trigger[K : Eq](self : Menubar[K], parent : view::View, key : K,
       }
     })
     |> ignore
-    look(v, MenubarTrigger::{ node: v, is_open: is_open, off: off })
+    bind_menubar_trigger(v, label, is_open, off, able, look)
     v
-    .presses(.By(able))
-    .focusable(.By(able), tab=false)
-    .says(.By(fn() { Some(view::said(.MenuItem, label=label(), expanded=is_open())) }))
     .on_press(fn() {
       if off() {
         return
@@ -248,4 +245,13 @@ pub fn Menubar::trigger[K : Eq](self : Menubar[K], parent : view::View, key : K,
   } else {
     parent.box(loc=loc, made_for=made_for.unwrap_or(loc), setup)
   }
+}
+
+fn bind_menubar_trigger(v : view::View, label : () -> String, is_open : () -> Bool, off : () -> Bool, able : () -> Bool, look : (view::View, MenubarTrigger) -> Unit) -> Unit {
+  look(v, MenubarTrigger::{ node: v, is_open: is_open, off: off })
+  v
+  .presses(.By(able))
+  .focusable(.By(able), tab=false)
+  .says(.By(fn() { Some(view::said(.MenuItem, label=label(), expanded=is_open())) }))
+  |> ignore
 }

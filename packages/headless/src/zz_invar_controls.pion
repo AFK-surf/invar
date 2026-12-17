@@ -612,7 +612,7 @@ pub fn InputOtp::new(
     invalid_: invalid,
     label_: label,
     description_: description,
-    state_: signals::signal_by(init, same=fn(a, b) { a == b }),
+    state_: signals::signal(init),
     on_change_: on_change,
     on_complete_: on_complete,
     node_: signals::signal_by(Option::None, same=same_view_opt),
@@ -1047,7 +1047,7 @@ pub fn TagGroup::tag[K](
   loc~ : String = "",
 ) -> view::View {
   let setup = fn(v : view::View) {
-    let off = fn() -> Bool { (self.off)() || disabled() }
+    let off = either_disabled(self.off, disabled)
     let able = fn() -> Bool { !off() }
     let sel = fn() -> Bool { (self.is_selected)(key) }
     self.entries.push(TagEntry::{ key, node: v, off })
@@ -1064,13 +1064,8 @@ pub fn TagGroup::tag[K](
       }
       self.entries.truncate(write)
     })
-    look(v, sel, off)
+    bind_tag_option(v, label, sel, off, able, look)
     let _ = v
-    .presses(view::Live::By(able))
-    .focusable(view::Live::By(able), keys=view::focus_enter | view::focus_space, tab=false)
-    .says(view::Live::By(fn() -> Option[view::Said] {
-      Some(view::said(view::Role::Option, label=label(), selected=sel()))
-    }))
     .on_press(fn() {
       if !signals::untracked(off) {
         match self.on_select {
@@ -1096,4 +1091,15 @@ pub fn TagGroup::tag[K](
   } else {
     parent.box(setup, made_for?=made_for, loc=loc)
   }
+}
+
+fn bind_tag_option(v : view::View, label : () -> String, sel : () -> Bool, off : () -> Bool, able : () -> Bool, look : (view::View, () -> Bool, () -> Bool) -> Unit) -> Unit {
+  look(v, sel, off)
+  v
+  .presses(view::Live::By(able))
+  .focusable(view::Live::By(able), keys=view::focus_enter | view::focus_space, tab=false)
+  .says(view::Live::By(fn() -> Option[view::Said] {
+    Some(view::said(view::Role::Option, label=label(), selected=sel()))
+  }))
+  |> ignore
 }

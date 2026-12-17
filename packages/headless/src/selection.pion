@@ -81,7 +81,7 @@ pub fn SelectionModel::select_range[K : Eq](self : SelectionModel[K], keys : Arr
       }
     }
     Option::Some(from_idx) => {
-      let (lo, hi) = if from_idx <= to_idx { (from_idx, to_idx) } else { (to_idx, from_idx) }
+      let (lo, hi) = selection_bounds(from_idx, to_idx)
       let out : Array[K] = []
       for i in lo..=hi {
         let k = keys[i]
@@ -116,4 +116,8 @@ pub fn SelectionModel::select_all[K](self : SelectionModel[K], keys : Array[K], 
 pub fn SelectionModel::clear[K](self : SelectionModel[K]) -> Array[K] {
   self.anchor_ref.v = Option::None
   []
+}
+
+fn selection_bounds(anchor : Int, target : Int) -> (Int, Int) {
+  if anchor <= target { (anchor, target) } else { (target, anchor) }
 }

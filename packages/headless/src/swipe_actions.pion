@@ -41,7 +41,7 @@ pub fn SwipeActions::new(left_width? : Double, right_width? : Double, threshold?
   let threshold = threshold.unwrap_or(0.4)
   let velocity_threshold = velocity_threshold.unwrap_or(400.0)
   let slop = slop.unwrap_or(6.0)
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let on_open = match on_open { Some(v) => v, None => fn(_) { } }
 
   SwipeActions::{

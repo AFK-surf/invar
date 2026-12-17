@@ -369,7 +369,7 @@ pub fn drawer(parent : view::View, label : () -> String, open : () -> Bool, on_c
         on_close()
       }
     }
-    let (stack, entry) = overlay_join(v, fn(_) { close() }, fn() { !open() }, close_on_escape, close_on_outside, Option::None, modal=modal)
+    let (stack, entry) = overlay_join(v, fn(_) { close() }, negated(open), close_on_escape, close_on_outside, Option::None, modal=modal)
     let state : Drawer = Drawer::{
       node_: v,
       edge_: edge,
@@ -402,7 +402,7 @@ pub fn drawer(parent : view::View, label : () -> String, open : () -> Bool, on_c
     }
     v
     .says(.By(fn() { Some(view::said(view::Role::Dialog, label=label(), description=description())) }))
-    .hides(.By(fn() { !open() }))
+    .hides(.By(negated(open)))
     .presses(.By(open))
     .focusable(.By(open), keys=0, tab=false)
     |> ignore

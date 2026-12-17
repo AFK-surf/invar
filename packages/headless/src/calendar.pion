@@ -391,7 +391,7 @@ pub fn calendar(parent : view::View, core : headless_core::CalendarCore, label :
   let cal = Calendar::{
     core,
     rtl: rtl,
-    off: match disabled { Some(v) => v, None => fn() { false } },
+    off: match disabled { Some(v) => v, None => default_false },
     day_label: match day_label { Some(f) => f, None => fn(d, today) { cal_day_label_en(core.calendar(), d, today) } },
     days: [],
     focus_before_move: signals::ref_new(None),
@@ -418,7 +418,7 @@ pub fn calendar(parent : view::View, core : headless_core::CalendarCore, label :
 /// in it. `look` is given its node and the `CalendarGrid` its parts are made by, once as it is made. Its node.
 
 pub fn Calendar::grid(self : Calendar, parent : view::View, offset : Int, look : (view::View, CalendarGrid) -> Unit, label? : () -> String, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let month_now = parent.memo(fn() { self.core.shown_month(offset) }, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 })
+  let month_now = parent.memo(fn() { self.core.shown_month(offset) })
   let weeks_now = parent.memo_by(fn() { cal_weeks(self.core, month_now()) }, fn(a, b) { cal_weeks_same(a, b) })
   // (the days of its month, keyed: a turn tells the days that come into it or leave it)
   let k_own : signals::Keyed[Int] = signals::keyed()
@@ -548,7 +548,7 @@ pub fn CalendarGrid::day(self : CalendarGrid, parent : view::View, date : () -> 
       let d = headless_core::CalDate::from_epoch_days(key())
       cal.k_off.has(key()) || cal.core.is_disabled(d) || cal.core.is_hidden(d)
     }
-    let able = fn() { !off() }
+    let able = negated(off)
     // (kept while it lives: what the focus is given to is found by its date now, a look's fixed cells given other
     // dates as the month turns included)
     cal.days.push(CalendarDayEntry::{ node: v, key, own })

@@ -167,10 +167,10 @@ fn Listbox::selection_inputs[K](self : Listbox[K]) -> (Array[view::NodeId], Arra
 
 pub fn listbox[K](parent : view::View, label : () -> String, is_selected : (K) -> Bool, pick : (K) -> Unit, look : (view::View, Listbox[K]) -> Unit, multiple? : Bool, on_select_many? : (Array[K]) -> Unit, shift_held? : () -> Bool, wraps? : Bool, typeahead_ms? : Double, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
   let multiple = multiple.unwrap_or(false)
-  let shift_held = match shift_held { Some(v) => v, None => fn() { false } }
+  let shift_held = match shift_held { Some(v) => v, None => default_false }
   let wraps = wraps.unwrap_or(false)
   let typeahead_ms = typeahead_ms.unwrap_or(500.0)
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
 
   let lb : Listbox[K] = Listbox::{
     is_selected: is_selected,
@@ -244,12 +244,12 @@ pub fn listbox[K](parent : view::View, label : () -> String, is_selected : (K) -
 /// takes no press and no focus. `look` is given its node and its `ListOption` once as it is made. Its node.
 
 pub fn Listbox::option[K](self : Listbox[K], parent : view::View, key : K, label : () -> String, look : (view::View, ListOption) -> Unit, text? : () -> String, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let in_node = in_node.unwrap_or(false)
 
   let setup = fn(v : view::View) {
-    let off = fn() { (self.off)() || disabled() }
-    let able = fn() { !off() }
+    let off = either_disabled(self.off, disabled)
+    let able = negated(off)
     let on = fn() { (self.is_selected)(key) }
     self.entries.push(ListboxEntry::{ node: v, key: key, off: off, text: text.unwrap_or(label) })
     // keep listbox entries in visual tree order as dynamic options mount.
@@ -271,11 +271,8 @@ pub fn Listbox::option[K](self : Listbox[K], parent : view::View, key : K, label
       }
     })
     |> ignore
-    look(v, ListOption::{ node: v, on: on, off: off })
+    bind_list_option(v, label, on, off, able, look)
     v
-    .presses(.By(able))
-    .focusable(.By(able), tab=false)
-    .says(.By(fn() { Some(view::said(view::Role::Option, label=label(), selected=on())) }))
     .on_press(fn() {
       if off() {
         return
@@ -300,4 +297,13 @@ pub fn Listbox::option[K](self : Listbox[K], parent : view::View, key : K, label
   } else {
     parent.box(loc=loc, made_for=made_for.unwrap_or(loc), setup)
   }
+}
+
+fn bind_list_option(v : view::View, label : () -> String, on : () -> Bool, off : () -> Bool, able : () -> Bool, look : (view::View, ListOption) -> Unit) -> Unit {
+  look(v, ListOption::{ node: v, on: on, off: off })
+  v
+  .presses(.By(able))
+  .focusable(.By(able), tab=false)
+  .says(.By(fn() { Some(view::said(view::Role::Option, label=label(), selected=on())) }))
+  |> ignore
 }

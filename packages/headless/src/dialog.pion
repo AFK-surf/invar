@@ -122,8 +122,8 @@ fn window_downs_while(v : view::View, on : () -> Bool, f : (Double, Double) -> U
       Some((count, x, y)) => {
         pending_touch.v = Option::None
         if !v.window_called_off() &&
-          !v.window_up_moved() &&
-          signals::untracked(fn() { v.window_downs() }) == count {
+        !v.window_up_moved() &&
+        signals::untracked(fn() { v.window_downs() }) == count {
           f(x, y)
         }
       }
@@ -159,7 +159,7 @@ pub fn dialog(parent : view::View, label : () -> String, open : () -> Bool, on_c
         on_close()
       }
     }
-    let (stack, entry) = overlay_join(v, fn(_) { close() }, fn() { !open() }, close_on_escape, close_on_outside, Option::None, modal=modal, before_dismiss?=before_dismiss)
+    let (stack, entry) = overlay_join(v, fn(_) { close() }, negated(open), close_on_escape, close_on_outside, Option::None, modal=modal, before_dismiss?=before_dismiss)
     look(v, Dialog::{ node: v, now: open, close: close })
     // (the framework's layer focus: to what it holds as it opens, back as it goes)
     v.focus_opens_first(takes?=first_takes) |> ignore
@@ -184,7 +184,7 @@ pub fn dialog(parent : view::View, label : () -> String, open : () -> Bool, on_c
       }
       Some(view::said(role, label=label(), description=description()))
     }))
-    .hides(.By(fn() { !open() }))
+    .hides(.By(negated(open)))
     .presses(.By(open))
     .focusable(.By(open), keys=0, tab=false)
     // (a press on the ground its look draws its own, no press outside it: the pointer's there taken (Tree::target_at

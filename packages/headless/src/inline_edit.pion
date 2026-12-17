@@ -40,7 +40,7 @@ pub struct InlineEdit {
 /// `on_cancel` on cancel.
 pub fn InlineEdit::new(value : () -> String, on_commit : (String) -> Unit, on_cancel? : () -> Unit, disabled? : () -> Bool, submit_on_blur? : Bool, trim? : Bool, cancel_if_empty? : Bool, cancel_if_unchanged? : Bool, start_editing? : Bool, commit_on_outside_press? : Bool) -> InlineEdit {
   let on_cancel = match on_cancel { Some(v) => v, None => fn() { } }
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let submit_on_blur = submit_on_blur.unwrap_or(true)
   let trim = trim.unwrap_or(false)
   let cancel_if_empty = cancel_if_empty.unwrap_or(false)

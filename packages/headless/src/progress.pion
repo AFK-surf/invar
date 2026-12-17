@@ -71,7 +71,7 @@ pub fn progress(parent : view::View, value : () -> Option[Double], look : (view:
   let min = min.unwrap_or(0.0)
   let max = max.unwrap_or(100.0)
   let label = match label { Some(v) => v, None => fn() { "" } }
-  let finishing = match finishing { Some(v) => v, None => fn() { false } }
+  let finishing = match finishing { Some(v) => v, None => default_false }
   let in_node = in_node.unwrap_or(false)
 
   let p : Progress = Progress::{ now: value, min: min, max: max, ending: finishing }

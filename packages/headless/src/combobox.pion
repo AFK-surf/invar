@@ -382,7 +382,7 @@ fn combobox_wire_listbox(v : view::View, node : view::View, list_at : signals::S
   look(v)
   v.says(.By(fn() { Some(view::said(.Listbox, label=label())) })) |> ignore
   if !field {
-    let able = fn() { !off() }
+    let able = negated(off)
     v.presses(.By(able)).focusable(.By(able), keys=0) |> ignore
   }
 }
@@ -457,7 +457,7 @@ pub fn Combobox::option[K : Eq](self : Combobox[K], parent : view::View, key : (
 /// What an option's node `v` says and takes: pressed while not `off` (`on_press`, which tells nothing while it is).
 fn combobox_wire_option(v : view::View, off : () -> Bool, label : () -> String, is_chosen : () -> Bool, on_press : () -> Unit) -> Unit {
   v
-  .presses(.By(fn() { !off() }))
+  .presses(.By(negated(off)))
   .says(.By(fn() { Some(view::said(.Option, label=label(), selected=is_chosen())) }))
   .on_press(on_press)
   |> ignore

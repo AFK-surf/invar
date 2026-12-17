@@ -148,7 +148,7 @@ fn overlay_join(v : view::View, on_dismiss : (OverlayDismiss) -> Unit, inert : (
   }
   stack.entries.push(entry)
   stack.changed.set(stack.changed.untracked() + 1)
-  v.reacts(fn() { !off() }, at_start=false, fn(is_live) {
+  v.reacts(negated(off), at_start=false, fn(is_live) {
     if is_live {
       stack.bring_to_top(entry.id)
     }
@@ -378,7 +378,7 @@ pub fn overlay(parent : view::View, on_dismiss : (OverlayDismiss) -> Unit, look 
   let modal = modal.unwrap_or(false)
   let dismiss_on_escape = dismiss_on_escape.unwrap_or(true)
   let dismiss_on_outside = dismiss_on_outside.unwrap_or(true)
-  let inert = match inert { Some(v) => v, None => fn() { false } }
+  let inert = match inert { Some(v) => v, None => default_false }
   let auto_focus = match auto_focus { Some(v) => v, None => modal }
   let return_focus = return_focus.unwrap_or(true)
   let leaves_typing = leaves_typing.unwrap_or(false)
@@ -388,7 +388,7 @@ pub fn overlay(parent : view::View, on_dismiss : (OverlayDismiss) -> Unit, look 
   let setup = fn(v : view::View) {
     let (stack, entry) = overlay_join(v, on_dismiss, inert, dismiss_on_escape, dismiss_on_outside, anchor, modal=modal, before_dismiss?=before_dismiss, keeps?=keeps)
     let off = entry.inert
-    let live = fn() { !off() }
+    let live = negated(off)
     look(v, Overlay::{ stack: stack, entry: entry })
     // (the framework's layer focus: to what it holds as it opens, or left where it is; back as it goes)
     if auto_focus {

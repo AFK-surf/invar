@@ -196,34 +196,37 @@ pub fn TriggerMenu::new[K](rules : Array[TriggerRule]) -> TriggerMenu[K] {
 pub fn TriggerMenu::update[K](self : TriggerMenu[K], text : String, cursor : Int, items : Array[K]) -> Option[TriggerMatch] {
   self.last_text.v = text
   self.items = items.copy()
-  match detect_trigger(text, cursor, self.rules) {
+  trigger_update(text, cursor, self.rules, self.items.length(), self.dismissed, self.current, self.active_idx)
+}
+
+fn trigger_update(text : String, cursor : Int, rules : Array[TriggerRule], n : Int, dismissed : signals::Ref[Option[(Int, String)]], current : signals::Ref[Option[TriggerMatch]], active_idx : signals::Signal[Int]) -> Option[TriggerMatch] {
+  match detect_trigger(text, cursor, rules) {
     Option::None => {
-      self.dismissed.v = Option::None
-      self.current.v = Option::None
-      self.active_idx.set(-1)
+      dismissed.v = Option::None
+      current.v = Option::None
+      active_idx.set(-1)
       Option::None
     }
     Some(m) => {
-      if self.dismissed.v is Some((d_start, d_text)) {
+      if dismissed.v is Some((d_start, d_text)) {
         if d_start == m.start && d_text == text {
-          self.current.v = Option::None
-          self.active_idx.set(-1)
+          current.v = Option::None
+          active_idx.set(-1)
           return Option::None
         }
-        self.dismissed.v = Option::None
+        dismissed.v = Option::None
       }
-      let prev_start = match self.current.v {
+      let prev_start = match current.v {
         Some(prev) => prev.start
         Option::None => -1
       }
-      self.current.v = Some(m)
-      let n = self.items.length()
+      current.v = Some(m)
       if n == 0 {
-        self.active_idx.set(-1)
+        active_idx.set(-1)
       } else {
-        let cur = self.active_idx.untracked()
+        let cur = active_idx.untracked()
         if prev_start != m.start || cur < 0 || cur >= n {
-          self.active_idx.set(0)
+          active_idx.set(0)
         }
       }
       Some(m)

@@ -72,7 +72,7 @@ pub fn Popover::opener(self : Popover) -> Option[view::View] {
 /// The node.
 
 pub fn Popover::trigger(self : Popover, parent : view::View, label : () -> String, look : (view::View, Disclosure) -> Unit, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
 
   disclosure(parent, label, self.now, fn(_) { (self.set)(!signals::untracked(self.now)) }, fn(v, d) {
     self.opener.v = Some(v)
@@ -182,7 +182,7 @@ fn same_node(a : Option[view::View], b : Option[view::View]) -> Bool {
 pub fn HoverCard::new(open : () -> Bool, set_open : (Bool) -> Unit, open_delay_ms? : Double, close_delay_ms? : Double, held? : () -> Bool, close_on_outside? : Bool, keeps? : () -> Array[view::View]) -> HoverCard {
   let open_delay_ms = open_delay_ms.unwrap_or(300.0)
   let close_delay_ms = close_delay_ms.unwrap_or(150.0)
-  let held = match held { Some(v) => v, None => fn() { false } }
+  let held = match held { Some(v) => v, None => default_false }
   let close_on_outside = close_on_outside.unwrap_or(true)
   let keeps = match keeps { Some(v) => v, None => fn() { [] } }
 
@@ -317,7 +317,7 @@ fn HoverCard::focus_held(self : HoverCard) -> Bool {
 /// trigger that takes no press of its own (a name, a link's words) is pointed at all the same (View::pointed, read
 /// beside View::pointed_in, as hover_reveal reads its host); one that takes a press keeps it.
 pub fn HoverCard::trigger(self : HoverCard, node : view::View, disabled? : () -> Bool, yields_to? : view::View) -> Unit {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
 
   self.opener.set(Some(node))
   self.yields_to.v = yields_to

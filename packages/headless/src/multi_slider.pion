@@ -285,7 +285,7 @@ pub fn multi_slider(
       }
     }
     let count = root.memo(fn() { values().length() })
-    let able = fn() { !disabled() }
+    let able = negated(disabled)
     let s = MultiSlider::{
       root, values, low, high, step, step_by, gap, digits, off: disabled, vertical, rtl, change,
       held: signals::signal(-1), thumbs: Map::new(),

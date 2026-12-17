@@ -480,7 +480,7 @@ fn focus_in(v : view::View, or_none : Bool) -> Bool {
 
 pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () -> String, on_close? : () -> Unit, close_key? : Int, close_key_by? : () -> Int, wraps? : Bool, disabled? : () -> Bool, takes_focus? : Bool, roving? : Bool, typeahead? : Bool, typeahead_ms? : Double, keep_field? : Bool, captures_unfocused? : Bool, pointer_focus? : Bool, activates_opener? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
   let wraps = wraps.unwrap_or(true)
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let takes_focus = takes_focus.unwrap_or(false)
   let roving = roving.unwrap_or(false)
   let typeahead = typeahead.unwrap_or(true)
@@ -510,7 +510,7 @@ pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () 
     }
     look(v, m)
     if activates_opener.unwrap_or(true) {
-      v.activates_opener(active=fn() { !disabled() })
+      v.activates_opener(active=negated(disabled))
     }
     if takes_focus {
       v.focusable(.Is(true), keys=0) |> ignore
@@ -536,11 +536,11 @@ pub fn menu(parent : view::View, look : (view::View, Menu) -> Unit, label? : () 
 /// `check` is one) and called `label`, handed to `look` and then said what it is.
 fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () -> String, check : Option[() -> Bool], expanded : Option[() -> Bool], act : (view::View) -> Unit, look : (view::View, MenuItem) -> Unit, disabled : () -> Bool, in_node : Bool, made_for : Option[String], loc : String) -> view::View {
   let setup = fn(v : view::View) {
-    let off = fn() { (self.off)() || disabled() }
-    let able = fn() { !off() }
+    let off = either_disabled(self.off, disabled)
+    let able = negated(off)
     let on = match check {
       Some(f) => f
-      Option::None => fn() { false }
+      Option::None => default_false
     }
     self.entries.push(MenuEntry::{ node: v, text: label, off: off })
     v.owns(fn() {
@@ -633,7 +633,7 @@ fn Menu::part(self : Menu, parent : view::View, role : view::Role, label : () ->
 /// takes no press and no focus. `look` is given its node and its `MenuItem` once as it is made. Its node.
 
 pub fn Menu::item(self : Menu, parent : view::View, label : () -> String, act : (view::View) -> Unit, look : (view::View, MenuItem) -> Unit, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let in_node = in_node.unwrap_or(false)
 
   self.part(parent, .MenuItem, label, Option::None, Option::None, act, look, disabled, in_node, made_for, loc)
@@ -644,7 +644,7 @@ pub fn Menu::item(self : Menu, parent : view::View, label : () -> String, act : 
 /// it). Its node.
 
 pub fn Menu::check_item(self : Menu, parent : view::View, label : () -> String, checked : () -> Bool, act : (view::View) -> Unit, look : (view::View, MenuItem) -> Unit, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let in_node = in_node.unwrap_or(false)
 
   self.part(parent, .MenuItemCheckbox, label, Some(checked), Option::None, act, look, disabled, in_node, made_for, loc)
@@ -655,7 +655,7 @@ pub fn Menu::check_item(self : Menu, parent : view::View, label : () -> String, 
 /// pressed (the caller chooses it). Its node.
 
 pub fn Menu::radio_item(self : Menu, parent : view::View, label : () -> String, checked : () -> Bool, act : (view::View) -> Unit, look : (view::View, MenuItem) -> Unit, disabled? : () -> Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let in_node = in_node.unwrap_or(false)
 
   self.part(parent, .MenuItemRadio, label, Some(checked), Option::None, act, look, disabled, in_node, made_for, loc)
