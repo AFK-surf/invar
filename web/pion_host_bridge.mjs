@@ -1371,6 +1371,16 @@ export function attachHostBridge(rt, perfHooks = {}) {
     invar_hostapi_test_shape_cb_ptr() {
       return 0n;
     },
+    invar_hostapi_set_native_glyph_ink_bbox() {},
+    invar_hostapi_get_native_glyph_ink_bbox() {
+      return 0n;
+    },
+    invar_hostapi_call_native_glyph_ink_bbox() {
+      return -1;
+    },
+    invar_hostapi_test_glyph_ink_bbox_cb_ptr() {
+      return 0n;
+    },
     invar_hostapi_test_shape_set_gen() {},
     invar_hostapi_test_shape_hits() {
       return 0n;
@@ -1660,6 +1670,13 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const s = rt.readUtf8(textPtr, textLen);
       const out = f64View(outPtr, outLen | 0);
       return H.shape(s, size, weight | 0, style | 0, out) | 0;
+    },
+    mb_web_glyph_ink_bbox(textPtr, textLen, size, weight, style, outPtr, outLen) {
+      const H = host();
+      if (!H?.glyphInkBBox || !outPtr || outLen < 7) return -1;
+      const s = rt.readUtf8(textPtr, textLen);
+      const out = f64View(outPtr, outLen | 0);
+      return H.glyphInkBBox(s, size, weight | 0, style | 0, out) | 0;
     },
     mb_web_text_key(textPtr, textLen, size, weight, style) {
       const H = host();

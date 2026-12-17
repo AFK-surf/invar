@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { attachHostBridge } from '../web/pion_host_bridge.mjs';
 
 const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 // (the browser's ImageData, as host.js makes a glyph's trimmed picture: glyphTrim)
@@ -35,7 +36,7 @@ function browser() {
   const ctx2d = { font: '', measureText(s) {
     measured.calls++;
     measured.chars += [...s].length;
-    return { width: modelWidth(s), actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 4 };
+    return { width: modelWidth(s), actualBoundingBoxLeft: 2, actualBoundingBoxRight: 6, actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 4 };
   } };
   const document = { createElement: () => ({ ...element(), getContext: () => ctx2d }),
     getElementById: () => element(), addEventListener() {} };
@@ -1195,4 +1196,30 @@ test('H.glyphPut skips UNPACK_PREMULTIPLY_ALPHA_WEBGL for monochrome glyphs and 
   assert.equal(out[6], 1, 'emoji glyph color=1');
   assert.equal(H.glyphPut(kc, 16, 0), true);
   assert.deepEqual(premulCalls, [true, false], 'color glyph enables and restores UNPACK_PREMULTIPLY_ALPHA_WEBGL');
+});
+
+test('glyph ink bridge returns baseline-relative boxes and rejects incomplete output', () => {
+  const saved = globalThis.__mbhost;
+  globalThis.__mbhost = browser().H;
+  try {
+    const memory = new WebAssembly.Memory({initial: 1});
+    const rt = {getMemory: () => memory, getExports: () => ({}), imports: {pion_rt: {}},
+      readUtf8: (p, n) => new TextDecoder().decode(new Uint8Array(memory.buffer, Number(p), Number(n)))};
+    const { bridge } = attachHostBridge(rt);
+    new Uint8Array(memory.buffer, 8, 2).set([65, 32]);
+    const measure = (length, cap) => bridge.mb_web_glyph_ink_bbox(8n, BigInt(length), 16, 400, 0, 64n, cap);
+    assert.equal(measure(0, 6), -1);
+    assert.equal(measure(0, 7), 0);
+    assert.equal(measure(2, 7), -1);
+    assert.equal(measure(2, 14), 2);
+    assert.deepEqual(Array.from(new Float64Array(memory.buffer, 64, 14)),
+      [0, 1, 8, -2, -12, 6, 4, 1, 1, 4, 0, 0, 0, 0]);
+    new Uint8Array(memory.buffer, 8, 3).set(new TextEncoder().encode('　'));
+    assert.equal(measure(3, 7), 1);
+    assert.deepEqual(Array.from(new Float64Array(memory.buffer, 64, 7)), [0, 1, 16, 0, 0, 0, 0]);
+    assert.equal(bridge.invar_hostapi_get_native_glyph_ink_bbox(), 0n);
+    assert.equal(bridge.invar_hostapi_call_native_glyph_ink_bbox(), -1);
+  } finally {
+    globalThis.__mbhost = saved;
+  }
 });

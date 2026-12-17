@@ -310,6 +310,11 @@ extern int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weig
 extern int32_t mb_host_shape_detached_able(void);
 extern int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out,
                                       int32_t out_cap, int32_t expected_gen);
+extern int32_t mb_host_glyph_ink_bbox_detached_able(void);
+extern int32_t mb_host_glyph_ink_bbox_detached(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out,
+                                      int32_t out_cap, int32_t expected_gen);
+extern int32_t mb_host_glyph_ink_bbox(moonbit_string_t text, double size, int32_t weight, int32_t style,
+                                      double *out, int32_t out_cap);
 extern int32_t mb_host_glyph_picture(int32_t key, moonbit_bytes_t out);
 extern int32_t mb_host_atlas_put(int32_t x, int32_t y, int32_t w, int32_t h, moonbit_bytes_t px);
 extern void mb_host_glyphs_ahead(int32_t *keys, int32_t n);
@@ -911,6 +916,43 @@ static int32_t pion_host_shape_detached(const char *utf8, int64_t utf8_len, doub
 
 void *mb_host_shape_detached_ptr(void) {
   return mb_host_shape_detached_able() ? (void *)(uintptr_t)pion_host_shape_detached : NULL;
+}
+
+static int32_t pion_bbox(const char *utf8, int64_t utf8_len, double size, int32_t weight, int32_t style,
+                                        double *out, int32_t out_cap, int32_t expected_gen, int detached) {
+  if (!out || out_cap < 7) return -1;
+  if (!utf8 && utf8_len > 0) return -1;
+  pion_u16_stack_t stk;
+  moonbit_string_t s;
+  int s_heap = 0;
+  if (utf8_len <= PION_U16_STACK_MAX) {
+    int32_t u16_len = pion_utf8_to_u16_buf(utf8, utf8_len, stk.data, PION_U16_STACK_MAX);
+    stk.hdr[0] = (uint32_t)u16_len;
+    stk.hdr[1] = 2;
+    s = stk.data;
+  } else {
+    s = pion_mb_str_from_utf8(utf8, utf8_len);
+    if (!s) return -1;
+    s_heap = 1;
+  }
+  int32_t k = detached ? mb_host_glyph_ink_bbox_detached(s, size, weight, style, out, out_cap, expected_gen)
+                       : mb_host_glyph_ink_bbox(s, size, weight, style, out, out_cap);
+  if (s_heap) moonbit_decref(s);
+  return k;
+}
+
+int32_t pion_host_glyph_ink_bbox(const char *text, int64_t len, double size, int32_t weight, int32_t style,
+                                 double *out, int32_t cap) {
+  return pion_bbox(text, len, size, weight, style, out, cap, 0, 0);
+}
+
+static int32_t pion_host_glyph_ink_bbox_detached(const char *text, int64_t len, double size, int32_t weight,
+                                                 int32_t style, double *out, int32_t cap, int32_t gen) {
+  return pion_bbox(text, len, size, weight, style, out, cap, gen, 1);
+}
+
+void *mb_host_glyph_ink_bbox_detached_ptr(void) {
+  return mb_host_glyph_ink_bbox_detached_able() ? (void *)(uintptr_t)pion_host_glyph_ink_bbox_detached : NULL;
 }
 
 int32_t pion_host_text_key(const char *utf8, int64_t utf8_len, double size, int32_t weight, int32_t style) {

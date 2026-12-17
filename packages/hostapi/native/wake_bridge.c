@@ -35,6 +35,7 @@ static void *volatile g_native_pk_read_fn = NULL;
 static void *volatile g_native_pk_release_fn = NULL;
 static void *volatile g_native_idle_fn = NULL;
 static void *volatile g_native_shape_fn = NULL;
+static void *volatile g_native_glyph_ink_bbox_fn = NULL;
 static volatile LONG g_test_shape_gen = 0;
 static volatile LONG64 g_test_shape_hits = 0;
 static int32_t test_shape_gen(void) { return (int32_t)InterlockedCompareExchange(&g_test_shape_gen, 0, 0); }
@@ -176,6 +177,22 @@ int32_t invar_hostapi_call_native_shape(const char *utf8, int64_t len, double si
   return fn(utf8, len, size, weight, style, out, out_cap, expected_gen);
 }
 
+void invar_hostapi_set_native_glyph_ink_bbox(void *fn_ptr) {
+  InterlockedExchangePointer(&g_native_glyph_ink_bbox_fn, fn_ptr);
+}
+
+void *invar_hostapi_get_native_glyph_ink_bbox(void) {
+  return InterlockedCompareExchangePointer(&g_native_glyph_ink_bbox_fn, NULL, NULL);
+}
+
+int32_t invar_hostapi_call_native_glyph_ink_bbox(const char *utf8, int64_t len, double size, int32_t weight, int32_t style,
+                                        double *out, int32_t out_cap, int32_t expected_gen) {
+  void *p = InterlockedCompareExchangePointer(&g_native_glyph_ink_bbox_fn, NULL, NULL);
+  if (!p || !out || out_cap < 7) return -1;
+  invar_hostapi_shape_fn fn = (invar_hostapi_shape_fn)(uintptr_t)p;
+  return fn(utf8, len, size, weight, style, out, out_cap, expected_gen);
+}
+
 void invar_hostapi_test_wake_cb(void) { InterlockedIncrement64(&g_test_wake_hits); }
 void *invar_hostapi_test_wake_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_wake_cb; }
 int64_t invar_hostapi_test_wake_hits(void) { return (int64_t)InterlockedCompareExchange64(&g_test_wake_hits, 0, 0); }
@@ -236,6 +253,7 @@ static _Atomic(uintptr_t) g_native_pk_read_fn = 0;
 static _Atomic(uintptr_t) g_native_pk_release_fn = 0;
 static _Atomic(uintptr_t) g_native_idle_fn = 0;
 static _Atomic(uintptr_t) g_native_shape_fn = 0;
+static _Atomic(uintptr_t) g_native_glyph_ink_bbox_fn = 0;
 static _Atomic(int32_t) g_test_shape_gen = 0;
 static _Atomic(int64_t) g_test_shape_hits = 0;
 static int32_t test_shape_gen(void) { return atomic_load_explicit(&g_test_shape_gen, memory_order_acquire); }
@@ -377,6 +395,22 @@ int32_t invar_hostapi_call_native_shape(const char *utf8, int64_t len, double si
   return fn(utf8, len, size, weight, style, out, out_cap, expected_gen);
 }
 
+void invar_hostapi_set_native_glyph_ink_bbox(void *fn_ptr) {
+  atomic_store_explicit(&g_native_glyph_ink_bbox_fn, (uintptr_t)fn_ptr, memory_order_release);
+}
+
+void *invar_hostapi_get_native_glyph_ink_bbox(void) {
+  return (void *)atomic_load_explicit(&g_native_glyph_ink_bbox_fn, memory_order_acquire);
+}
+
+int32_t invar_hostapi_call_native_glyph_ink_bbox(const char *utf8, int64_t len, double size, int32_t weight, int32_t style,
+                                        double *out, int32_t out_cap, int32_t expected_gen) {
+  uintptr_t p = atomic_load_explicit(&g_native_glyph_ink_bbox_fn, memory_order_acquire);
+  if (p == 0 || !out || out_cap < 7) return -1;
+  invar_hostapi_shape_fn fn = (invar_hostapi_shape_fn)p;
+  return fn(utf8, len, size, weight, style, out, out_cap, expected_gen);
+}
+
 void invar_hostapi_test_wake_cb(void) {
   atomic_fetch_add_explicit(&g_test_wake_hits, 1, memory_order_acq_rel);
 }
@@ -479,6 +513,38 @@ static int32_t invar_hostapi_test_shape_cb(const char *utf8, int64_t len, double
   return k;
 }
 void *invar_hostapi_test_shape_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_shape_cb; }
+static int32_t invar_hostapi_test_glyph_ink_bbox_cb(const char *utf8, int64_t len, double size, int32_t weight, int32_t style,
+                                           double *out, int32_t out_cap, int32_t expected_gen) {
+  (void)weight;
+  (void)style;
+  if (!out || out_cap < 7) return -1;
+  if (expected_gen != test_shape_gen()) return -1;
+  int32_t cap = out_cap / 7, k = 0, u16 = 0;
+  int64_t i = 0;
+  while (i < len) {
+    if (k == cap) return -1;
+    unsigned char c = (unsigned char)utf8[i];
+    uint32_t cp;
+    int n = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+    if (i + n > len) n = (int)(len - i);
+    cp = n == 1 ? c : n == 2 ? (c & 0x1Fu) : n == 3 ? (c & 0x0Fu) : (c & 0x07u);
+    for (int j = 1; j < n; j++) cp = (cp << 6) | ((unsigned char)utf8[i + j] & 0x3Fu);
+    int units = cp >= 0x10000 ? 2 : 1;
+    out[k * 7] = (double)u16;
+    out[k * 7 + 1] = (double)units;
+    out[k * 7 + 2] = cp == 10 ? 0.0 : cp < 0x2E80 ? size * 0.5 : size;
+    int ink = cp > 32;
+    out[k * 7 + 3] = 0;
+    out[k * 7 + 4] = ink ? -size : 0;
+    out[k * 7 + 5] = ink ? out[k * 7 + 2] : 0;
+    out[k * 7 + 6] = 0;
+    u16 += units;
+    i += n;
+    k++;
+  }
+  return expected_gen == test_shape_gen() ? k : -1;
+}
+void *invar_hostapi_test_glyph_ink_bbox_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_glyph_ink_bbox_cb; }
 void invar_hostapi_test_shape_set_gen(int32_t g) { test_shape_gen_set(g); }
 int64_t invar_hostapi_test_shape_hits(void) { return test_shape_hits(); }
 void invar_hostapi_test_shape_reset(void) {

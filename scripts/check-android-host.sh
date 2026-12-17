@@ -319,6 +319,9 @@ elif [ "$CI_FAST" -eq 0 ]; then
     mb_host_ime_let_go
     mb_host_shape
     mb_host_shape_detached
+    mb_host_glyph_ink_bbox
+    mb_host_glyph_ink_bbox_detached
+    mb_host_glyph_ink_bbox_detached_able
     mb_host_shape_detached_able
     mb_host_image_load
     mb_host_clipboard_set

@@ -151,6 +151,7 @@ extern "C" fn c_system_idle_ptr() -> Ptr = "mb_host_system_idle_ptr"
 extern "C" fn c_picked_read_ptr() -> Ptr = "mb_host_picked_read_ptr"
 extern "C" fn c_picked_release_ptr() -> Ptr = "mb_host_picked_release_ptr"
 extern "C" fn c_shape_detached_ptr() -> Ptr = "mb_host_shape_detached_ptr"
+extern "C" fn c_glyph_ink_bbox_detached_ptr() -> Ptr = "mb_host_glyph_ink_bbox_detached_ptr"
 extern "C" fn c_frames_paced(hz : Double) -> Unit = "mb_host_frames_paced"
 extern "C" fn c_wake_after(ms : Double) -> Unit = "mb_host_wake_after"
 
@@ -166,6 +167,15 @@ extern "C" fn c_shape(
   out : Ptr,
   out_doubles : Int,
 ) -> Int = "pion_host_shape"
+extern "C" fn c_glyph_ink_bbox(
+  text : Ptr,
+  text_len : Int64,
+  size : Double,
+  weight : Int,
+  style : Int,
+  out : Ptr,
+  out_doubles : Int,
+) -> Int = "pion_host_glyph_ink_bbox"
 extern "C" fn c_text_key(text : Ptr, text_len : Int64, size : Double, weight : Int, style : Int) -> Int = "pion_host_text_key"
 extern "C" fn c_glyph(key : Int, out : Ptr) -> Unit = "mb_host_glyph"
 extern "C" fn c_glyph_put(key : Int, x : Int, y : Int) -> Unit = "mb_host_glyph_put"
@@ -842,6 +852,7 @@ pub fn picked_read_ptr() -> Ptr { c_picked_read_ptr() }
 pub fn picked_release_ptr() -> Ptr { c_picked_release_ptr() }
 /// The host's shaper off its UI thread for `hostapi::set_native_shape` (null where it shapes on the UI thread alone).
 pub fn shape_detached_ptr() -> Ptr { c_shape_detached_ptr() }
+pub fn glyph_ink_bbox_detached_ptr() -> Ptr { c_glyph_ink_bbox_detached_ptr() }
 fn frames_paced(hz : Double) -> Unit { c_frames_paced(hz) }
 fn wake_after(ms : Double) -> Unit { c_wake_after(ms) }
 
@@ -859,6 +870,18 @@ fn font_cap_height(size : Double, weight : Int, style : Int) -> Double {
 
 fn shape(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
   c_shape(
+    str_data_ptr(text),
+    text.length().to_int64(),
+    size,
+    weight,
+    style,
+    array_data_ptr(out),
+    out.length(),
+  )
+}
+
+fn glyph_ink_bbox(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
+  c_glyph_ink_bbox(
     str_data_ptr(text),
     text.length().to_int64(),
     size,

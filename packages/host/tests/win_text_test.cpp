@@ -4957,6 +4957,43 @@ static void test_color_glyph_bounds(void) {
   target_release_test(&target);
 }
 
+typedef struct {
+  moonbit_string_t text;
+  int32_t gen, count;
+  double out[42];
+} ink_case;
+
+static DWORD WINAPI ink_thread(LPVOID arg) {
+  ink_case *c = (ink_case *)arg;
+  c->count = mb_host_glyph_ink_bbox_detached(c->text, 24, 400, 0, c->out, 42, c->gen);
+  return 0;
+}
+
+static void glyph_ink_boxes(void) {
+  ink_case c = {0};
+  c.text = mstr(L"Ag 「」。");
+  c.gen = mb_host_atlas_generation();
+  double out[42];
+  int n = mb_host_glyph_ink_bbox(c.text, 24, 400, 0, out, 42);
+  CHECK(n == 6);
+  if (n == 6) {
+    CHECK(out[4] < 0 && out[13] > 0);
+    CHECK(out[16] > 0 && out[17] == 0 && out[18] == 0 && out[19] == 0 && out[20] == 0);
+    CHECK(out[24] > out[23] - out[26]);
+    CHECK(out[30] - out[33] > out[31]);
+    CHECK(out[40] > out[38] && out[41] > out[39]);
+  }
+  CHECK(mb_host_glyph_ink_bbox(c.text, 24, 400, 0, out, 7) == -1);
+  CHECK(mb_host_glyph_ink_bbox_detached(NULL, 24, 400, 0, out, 7, c.gen+1) == -1);
+  CHECK(mb_host_glyph_ink_bbox_detached(NULL, 24, 400, 0, out, 7, c.gen) == 0);
+  n = mb_host_glyph_ink_bbox(c.text, 24, 400, 0, out, 42);
+  HANDLE thread = CreateThread(NULL, 0, ink_thread, &c, 0, NULL);
+  WaitForSingleObject(thread, INFINITE);
+  CloseHandle(thread);
+  CHECK(n == 6 && c.count == n && memcmp(c.out, out, sizeof out) == 0);
+  mfree(c.text);
+}
+
 int main(void) {
   // (first: a new process's first text shaped off the frames' thread, nothing made here before it)
   test_detached_first();
@@ -4992,6 +5029,7 @@ int main(void) {
   test_detached_local_keys();
   test_detached_pool_room();
   test_detached_stress();
+  glyph_ink_boxes();
   if (failed) return 1;
   printf("win_text: ok\n");
   return 0;

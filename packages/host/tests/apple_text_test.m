@@ -2593,6 +2593,44 @@ static void color_glyph_bounds(void) {
   printf("color_glyph_bounds: %d/800 mismatches\n", mismatches);
 }
 
+typedef struct {
+  moonbit_string_t text;
+  int32_t gen, count;
+  double out[42];
+} ink_case;
+
+static void *ink_thread(void *arg) {
+  ink_case *c = (ink_case *)arg;
+  c->count = mb_host_glyph_ink_bbox_detached(c->text, 24, 400, 0, c->out, 42, c->gen);
+  return 0;
+}
+
+static void glyph_ink_boxes(void) {
+  ink_case c = {0};
+  uint32_t *base;
+  c.text = mb_str(@"Ag 「」。", &base);
+  c.gen = mb_host_atlas_generation();
+  double out[42];
+  int n = mb_host_glyph_ink_bbox(c.text, 24, 400, 0, out, 42);
+  CHECK(n == 6, "expected six ink boxes");
+  if (n == 6) {
+    CHECK(out[4] < 0 && out[13] > 0, "ascender and descender");
+    CHECK(out[16] > 0 && out[17] == 0 && out[18] == 0 && out[19] == 0 && out[20] == 0, "space ink");
+    CHECK(out[24] > out[23] - out[26], "opening bracket ink lies to the right");
+    CHECK(out[30] - out[33] > out[31], "closing bracket ink lies to the left");
+    CHECK(out[40] > out[38] && out[41] > out[39], "ideographic full stop has ink");
+  }
+  CHECK(mb_host_glyph_ink_bbox(c.text, 24, 400, 0, out, 7) == -1, "short capacity");
+  CHECK(mb_host_glyph_ink_bbox_detached(NULL, 24, 400, 0, out, 7, c.gen+1) == -1, "stale empty text");
+  CHECK(mb_host_glyph_ink_bbox_detached(NULL, 24, 400, 0, out, 7, c.gen) == 0, "empty text");
+  n = mb_host_glyph_ink_bbox(c.text, 24, 400, 0, out, 42);
+  pthread_t thread;
+  pthread_create(&thread, NULL, ink_thread, &c);
+  pthread_join(thread, NULL);
+  CHECK(n == 6 && c.count == n && memcmp(c.out, out, sizeof out) == 0, "worker ink differs");
+  free(base);
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -2627,6 +2665,7 @@ int main(void) {
     detached_local_keys();
     detached_cold_warm();
     detached_stress();
+    glyph_ink_boxes();
   }
   if (failed) return 1;
   printf("apple_text_test: ok\n");

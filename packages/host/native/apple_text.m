@@ -2997,3 +2997,81 @@ int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weigh
   }
   return guard_holds(&g) ? k : -1;
 }
+
+int32_t mb_host_glyph_ink_bbox_detached_able(void) { return 1; }
+
+int32_t mb_host_glyph_ink_bbox_detached(moonbit_string_t text, double size, int32_t weight, int32_t style,
+                                        double *out, int32_t out_cap, int32_t expected_gen) {
+  if (!out || out_cap < 7) return -1;
+  shape_guard g;
+  g.gen = expected_gen;
+  g.face_epoch = atomic_load_explicit(&face_epoch, memory_order_acquire);
+  g.sweep_epoch = atomic_load_explicit(&sweep_epoch, memory_order_acquire);
+  if (!guard_holds(&g)) return -1;
+  int len = text ? Moonbit_array_length(text) : 0;
+  if (!len) return guard_holds(&g) ? 0 : -1;
+  int n = mb_host_shape_detached(text, size, weight, style, out, out_cap / 7 * 4, expected_gen);
+  if (n <= 0 || out[4*(n-1)] + out[4*(n-1)+1] != len || !guard_holds(&g)) return -1;
+  shape_ctx *c = shape_ctx_mine();
+  if (!c) return -1;
+  @autoreleasepool {
+    c->guard = &g;
+    font_entry *entry = ctx_font_entry_for(c, size, weight, style);
+    c->guard = NULL;
+    if (!entry || !guard_holds(&g)) return -1;
+    CFStringRef s = CFStringCreateWithCharactersNoCopy(NULL, (const UniChar *)text, len, kCFAllocatorNull);
+    if (!s) return -1;
+    CTLineRef line = make_line_cached_entry(s, entry, style);
+    CFRelease(s);
+    if (!line) return -1;
+    for (int i = n - 1; i >= 0; --i) {
+      memmove(out + 7*i, out + 4*i, 3*sizeof(double));
+      memset(out + 7*i + 3, 0, 4*sizeof(double));
+    }
+    CFArrayRef runs = CTLineGetGlyphRuns(line);
+    for (CFIndex r = 0; r < CFArrayGetCount(runs); ++r) {
+      CTRunRef run = CFArrayGetValueAtIndex(runs, r);
+      CTFontRef font = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+      for (CFIndex j = 0; j < CTRunGetGlyphCount(run); ++j) {
+        CFRange range = CFRangeMake(j, 1);
+        CFIndex index;
+        CTRunGetStringIndices(run, range, &index);
+        if (index < 0 || index >= len || CFCharacterSetIsCharacterMember(
+                CFCharacterSetGetPredefined(kCFCharacterSetWhitespaceAndNewline), text[index]) ||
+            CFCharacterSetIsCharacterMember(CFCharacterSetGetPredefined(kCFCharacterSetControl), text[index])) continue;
+        int lo = 0, hi = n;
+        while (hi - lo > 1) {
+          int mid = lo + (hi - lo)/2;
+          if (out[7*mid] <= index) lo = mid;
+          else hi = mid;
+        }
+        double *row = out + 7*lo;
+        CGGlyph glyph;
+        CGPoint pos;
+        CTRunGetGlyphs(run, range, &glyph);
+        CTRunGetPositions(run, range, &pos);
+        CGRect ink = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &glyph, NULL, 1);
+        if (CGRectIsEmpty(ink)) continue;
+        double origin = CTLineGetOffsetForStringIndex(line, (CFIndex)row[0], NULL);
+        if (CTRunGetStatus(run) & kCTRunStatusRightToLeft)
+          origin = CTLineGetOffsetForStringIndex(line, (CFIndex)(row[0]+row[1]), NULL);
+        double x = pos.x - origin, y = -pos.y;
+        double l = x + CGRectGetMinX(ink), t = y - CGRectGetMaxY(ink);
+        double right = x + CGRectGetMaxX(ink), bottom = y - CGRectGetMinY(ink);
+        int empty = row[3] == row[5] && row[4] == row[6];
+        row[3] = empty ? l : fmin(row[3], l);
+        row[4] = empty ? t : fmin(row[4], t);
+        row[5] = empty ? right : fmax(row[5], right);
+        row[6] = empty ? bottom : fmax(row[6], bottom);
+      }
+    }
+    CFRelease(line);
+  }
+  return guard_holds(&g) ? n : -1;
+}
+
+int32_t mb_host_glyph_ink_bbox(moonbit_string_t text, double size, int32_t weight, int32_t style,
+                               double *out, int32_t out_cap) {
+  return mb_host_glyph_ink_bbox_detached(text, size, weight, style, out, out_cap,
+                                         atomic_load_explicit(&published_gen, memory_order_acquire));
+}

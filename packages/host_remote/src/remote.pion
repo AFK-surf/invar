@@ -93,8 +93,10 @@ extern "C" fn metrics(size : Double, weight : Int, style : Int, out : Ptr) -> Un
 extern "C" fn base(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_host_font_metrics_base"
 extern "C" fn cap(size : Double, weight : Int, style : Int) -> Double = "mb_host_font_cap_height"
 extern "C" fn shape(p : Ptr, n : Int64, size : Double, weight : Int, style : Int, out : Ptr, len : Int) -> Int = "pion_host_shape"
+extern "C" fn glyph_ink_bbox(p : Ptr, n : Int64, size : Double, weight : Int, style : Int, out : Ptr, len : Int) -> Int = "pion_host_glyph_ink_bbox"
 extern "C" fn text_key(p : Ptr, n : Int64, size : Double, weight : Int, style : Int) -> Int = "pion_host_text_key"
 extern "C" fn detached() -> Ptr = "mb_host_shape_detached_ptr"
+extern "C" fn bbox_detached() -> Ptr = "mb_host_glyph_ink_bbox_detached_ptr"
 extern "C" fn glyph(key : Int, out : Ptr) -> Unit = "mb_host_glyph"
 extern "C" fn glyph_put(key : Int, x : Int, y : Int) -> Unit = "mb_host_glyph_put"
 extern "C" fn picture(key : Int, out : Ptr, n : Int) -> Int = "pion_host_glyph_picture"
@@ -118,6 +120,9 @@ fn attach(parent : Ptr, clear : Int, bits : Int) -> Int {
 pub fn install() -> Unit {
   let h = hostapi::Host::noop()
   let ext = hostapi::HostExt::noop()
+  ext.glyph_ink_bbox = fn(v, s, w, t, out) {
+    glyph_ink_bbox(str_data_ptr(v), v.length().to_int64(), s, w, t, array_data_ptr(out), out.length())
+  }
   h.embed_start = Some(fn(f, p, w, k, t) {
     cb.frame = f
     cb.pointer = p
@@ -204,6 +209,7 @@ pub fn install() -> Unit {
   hostapi::set_host_ext(ext)
   hostapi::set_native_wake(wake_ptr())
   hostapi::set_native_shape(detached())
+  hostapi::set_native_glyph_ink_bbox(bbox_detached())
 }
 
 pub extern "C" fn iv_remote_attach(parent : Ptr, label : Ptr, clear : Int) -> Int {

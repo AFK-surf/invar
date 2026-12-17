@@ -343,6 +343,9 @@ REQUIRED_SYMS=(
   mb_host_present
   mb_host_shape
   mb_host_shape_detached
+  mb_host_glyph_ink_bbox
+  mb_host_glyph_ink_bbox_detached
+  mb_host_glyph_ink_bbox_detached_able
   mb_host_shape_detached_able
   mb_host_glass_light_angle
   mb_host_layer_supported

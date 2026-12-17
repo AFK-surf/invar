@@ -740,6 +740,7 @@ typedef struct {
 typedef struct {
   int start, end;  // bytes
   double adv;
+  PangoRectangle ink;
 } cluster;
 
 // A thread's own Pango context, scratch and keys found (shape_core): the frames' thread's is main_ctx (its Pango
@@ -751,6 +752,7 @@ typedef struct linux_shape_ctx {
   PangoContext *pctx;
   cluster *cs;
   int n_cs, cs_cap;
+  int measure_ink;
   local_key *lk;
   int n_lk, lk_cap;
   int *lk_slots;  // open addressing: lk index + 1, 0 is empty
@@ -965,8 +967,13 @@ static int run_clusters(linux_shape_ctx *c, PangoGlyphItem *run) {
         c->cs = cs;
         c->cs_cap = cap;
       }
-      c->cs[c->n_cs++] = (cluster){at, 0, 0};
+      c->cs[c->n_cs++] = (cluster){.start = at};
       k = c->n_cs - 1;
+    }
+    if (c->measure_ink && (i == 0 || g->log_clusters[i-1] != g->log_clusters[i])) {
+      int end = i + 1;
+      while (end < g->num_glyphs && g->log_clusters[end] == g->log_clusters[i]) ++end;
+      pango_glyph_string_extents_range(g, i, end, item->analysis.font, &c->cs[k].ink, NULL);
     }
     c->cs[k].adv += metric(g->glyphs[i].geometry.width);
   }
@@ -1537,4 +1544,76 @@ int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weigh
     return -1;
   }
   return guard_holds(&g) ? k : -1;
+}
+
+
+int32_t mb_host_glyph_ink_bbox_detached_able(void) { return 1; }
+
+int32_t mb_host_glyph_ink_bbox_detached(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out,
+                               int32_t out_cap, int32_t expected_gen) {
+  if (!out || out_cap < 7) return -1;
+  int32_t len = text ? Moonbit_array_length(text) : 0;
+  shape_guard g;
+  g.gen = atomic_load_explicit(&published_gen, memory_order_acquire);
+  g.face_epoch = atomic_load_explicit(&face_epoch, memory_order_acquire);
+  g.sweep_epoch = atomic_load_explicit(&sweep_epoch, memory_order_acquire);
+  if (g.gen != expected_gen) return -1;
+  if (!len) return guard_holds(&g) ? 0 : -1;
+  linux_shape_ctx *c = shape_ctx_mine();
+  if (!c) return -1;
+  // (the face as it is under the guard: copied under key_lock, no Pango asked there)
+  face_pick fp;
+  pthread_mutex_lock(&key_lock);
+  int holds = guard_holds(&g);
+  if (holds) pick_face(style, &fp);
+  pthread_mutex_unlock(&key_lock);
+  if (!holds) return -1;
+  const uint16_t *s = (const uint16_t *)text;
+  utf8_text t = to_utf8(s, len);
+  if (!t.s) return -1;
+  // (Pango and fontconfig asked under fc_lock read, key_lock not held: the context made anew where the faces changed
+  // since this thread last shaped, so a face given or the words' family set is shaped in as the frames' thread does)
+  pthread_rwlock_rdlock(&fc_lock);
+  if (c->cached_face_epoch != g.face_epoch) {
+    shape_ctx_pango_free(c);
+    local_clear(c);
+    c->cached_face_epoch = g.face_epoch;
+  }
+  if (fp.latin_of[0]) latin_family(fp.latin_of, fp.family, sizeof fp.family);
+  if (!c->pctx) {
+    c->fontmap = shape_font_map_new();
+    c->pctx = c->fontmap ? context_new(c->fontmap) : NULL;
+  }
+  // (a glyph no face has, drawn as its hex box, is as wide as PangoCairo's box, which asks cairo: not shaped here, so
+  // shaped on the frames' thread)
+  c->measure_ink = 1;
+  int shaped = c->pctx && shape_clusters(c, c->pctx, &fp, &t, size, weight, style) && !c->missing;
+  c->measure_ink = 0;
+  pthread_rwlock_unlock(&fc_lock);
+  int32_t k = 0, pos = 0, i = 0;
+  while (shaped && pos < len && k < out_cap / 7) {
+    while (i < c->n_cs && t.at[c->cs[i].end] <= pos) ++i;
+    cluster *cl = i < c->n_cs && t.at[c->cs[i].start] == pos ? &c->cs[i] : NULL;
+    int end = cl ? t.at[cl->end] : pos + 1;
+    double *row = out + 7*k++;
+    row[0] = pos;
+    row[1] = end - pos;
+    row[2] = cl && s[pos] != '\n' && s[pos] != '\r' ? fmax(0, cl->adv) : 0;
+    memset(row + 3, 0, 4*sizeof(double));
+    if (cl && cl->ink.width && cl->ink.height && !g_unichar_iscntrl(s[pos]) && !g_unichar_isspace(s[pos])) {
+      row[3] = metric(cl->ink.x);
+      row[4] = metric(cl->ink.y);
+      row[5] = row[3] + metric(cl->ink.width);
+      row[6] = row[4] + metric(cl->ink.height);
+    }
+    pos = end;
+  }
+  utf8_free(&t);
+  return shaped && pos == len && guard_holds(&g) ? k : -1;
+}
+
+int32_t mb_host_glyph_ink_bbox(moonbit_string_t text, double size, int32_t weight, int32_t style,
+                               double *out, int32_t out_cap) {
+  return mb_host_glyph_ink_bbox_detached(text, size, weight, style, out, out_cap,
+                                         atomic_load_explicit(&published_gen, memory_order_acquire));
 }
