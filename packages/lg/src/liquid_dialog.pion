@@ -7,13 +7,14 @@ import "ui"
 import "view"
 
 /// Decorates an existing dialog container node `shell` in place (zero wrapper nodes) with symmetric dense
-/// `liquid_dialog_glass`, optional light-mode veil override (`tint_light`, e.g. `0xFDFCFDD1L` 82%),
+/// `liquid_dialog_glass`, optional per-mode veil overrides (`tint_light` and `tint_dark`),
 /// `shadow_outside(Is(true))`, solid-mode 1pt hairline fallback, and optional `radius` / `clips`.
 pub fn liquid_dialog_surface_decorate(
   shell : view::View,
   radius? : Double,
   solid? : () -> Int64,
   tint_light? : Int64,
+  tint_dark? : Int64,
   shadow? : () -> (Double, Double, Int64),
   solid_edge? : () -> (Double, Int64),
   clips~ : Bool = true,
@@ -36,8 +37,9 @@ pub fn liquid_dialog_surface_decorate(
         None => clear
       }
       let g = liquid_dialog_glass(solid=s, dark=d)
-      match tint_light {
-        Some(tl) => if !d { Some(paint::Glass::{ ..g, tint: tl }) } else { Some(g) }
+      let tint = if d { tint_dark } else { tint_light }
+      match tint {
+        Some(color) => Some(paint::Glass::{ ..g, tint: color })
         None => Some(g)
       }
     }),
@@ -66,12 +68,14 @@ pub fn liquid_dialog_surface_decorate(
 /// `liquid_dialog_glass`, `glass_overlay_shadow`, `shadow_outside(Is(true))`, solid-mode 1pt hairline
 /// fallback, and `clips(Is(true))`. Lets callers such as centered panels, confirm dialogs, and command
 /// switchers own their routing, scroll body, and footer layout while reusing calibrated dialog optics.
+/// Omit `tint_light` or `tint_dark` to keep the default glass tint in that mode.
 pub fn liquid_dialog_shell_node(
   parent : view::View,
   body : (view::View) -> Unit,
   radius~ : Double = dialog_radius,
   solid? : () -> Int64,
   tint_light? : Int64,
+  tint_dark? : Int64,
   shadow? : () -> (Double, Double, Int64),
   solid_edge? : () -> (Double, Int64),
   clips~ : Bool = true,
@@ -86,6 +90,7 @@ pub fn liquid_dialog_shell_node(
       radius?=Some(radius),
       solid?=solid,
       tint_light?=tint_light,
+      tint_dark?=tint_dark,
       shadow?=shadow,
       solid_edge?=solid_edge,
       clips=clips,
