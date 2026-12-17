@@ -8411,7 +8411,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
             if place_at.curtain_blur > 0.0 { v.blur(Live::Is(0.0)) |> ignore }
             if place_at.curtain_zoom < 1.0 {
               v.scale(Live::Is(1.0)) |> ignore
-              v.offset(Live::Is((0.0, 0.0))) |> ignore
+              v.drawn_off(Live::Is((0.0, 0.0)), exact=true) |> ignore
             }
             if v.live() is Some(m) {
               m.flex.set_style_come_curtain(None)
@@ -8467,10 +8467,11 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       let zoom = place_at.curtain_zoom
       if zoom < 1.0 {
         v.scale(Live::By(fn() { zoom + (1.0 - zoom) * curtain_open(v).0 }), about=Pivot::At(0.5, 0.0)) |> ignore
-        v.offset(Live::By(fn() {
+        // (drawn off, never its offset: that is a kept row's place over the list)
+        v.drawn_off(Live::By(fn() {
           let (open, top) = curtain_open(v)
           (0.0, -top * (1.0 - zoom) * (1.0 - open))
-        })) |> ignore
+        }), exact=true) |> ignore
       }
       return
     }
