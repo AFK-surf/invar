@@ -279,8 +279,8 @@ pub val struct Watch {
   priv id_gen : Int64
 }
 
-fn computed_extra_reading(node_id : Int) -> Bool {
-  for entry in g.computed_extra_reads {
+fn computed_extra_reading_in(st : GraphState, node_id : Int) -> Bool {
+  for entry in st.computed_extra_reads {
     if entry == node_id {
       return true
     }
@@ -289,12 +289,16 @@ fn computed_extra_reading(node_id : Int) -> Bool {
 }
 
 fn update_node(node_id : Int) -> Bool {
-  let ndata = g.node_data
-  let u = nd_update_fn(node_id)
+  update_node_in(g, node_id)
+}
+
+fn update_node_in(st : GraphState, node_id : Int) -> Bool {
+  let ndata = st.node_data
+  let u = nd_update_fn_in(st, node_id)
   if physical_equal(u, no_update_fn) {
     // (a bool slot's node holds its value inline: bool_slot.pion)
     if (ndata[node_id].meta & meta_bool_inline) != 0L {
-      return bool_slot_update(node_id)
+      return bool_slot_update_in(st, node_id)
     }
     nd_set_flags(ndata, node_id, flag_mutable)
     true
@@ -303,12 +307,12 @@ fn update_node(node_id : Int) -> Bool {
   }
 }
 
-fn invoke_marked_if_alive(node_id : Int, node_gen : Int) -> Unit {
-  if node_id >= 0 && node_id < nd_count() {
-    let n = g.node_data[node_id]
+fn invoke_marked_if_alive_in(st : GraphState, node_id : Int, node_gen : Int) -> Unit {
+  if node_id >= 0 && node_id < nd_count_in(st) {
+    let n = st.node_data[node_id]
     let w = unpack_hi(n.gen_watch)
-    if meta_is_alive(n.meta) && unpack_lo(n.gen_watch) == node_gen && w >= 0 && w < wt_count() {
-      let o = g.watches[w]
+    if meta_is_alive(n.meta) && unpack_lo(n.gen_watch) == node_gen && w >= 0 && w < wt_count_in(st) {
+      let o = st.watches[w]
       if (o.gen_flags & (watch_gone | watch_resting | watch_has_marked)) == watch_has_marked {
         // (`on_marked`'s where one was hung, else `on_event(true)` for one of `watch_events`)
         if wt_use_event(o) && physical_equal(o.marked, no_node_cb) {
@@ -321,61 +325,67 @@ fn invoke_marked_if_alive(node_id : Int, node_gen : Int) -> Unit {
   }
 }
 
-fn run_marked_callbacks() -> Unit {
-  let n = g.marked_count
-  let first_id = g.marked_first_id
-  let first_gen = g.marked_first_gen
-  g.marked_count = 0
+fn run_marked_callbacks_in(st : GraphState) -> Unit {
+  let n = st.marked_count
+  let first_id = st.marked_first_id
+  let first_gen = st.marked_first_gen
+  st.marked_count = 0
   if n == 1 {
-    g.batch_depth += 1
-    invoke_marked_if_alive(first_id, first_gen)
-    g.batch_depth -= 1
+    st.batch_depth += 1
+    invoke_marked_if_alive_in(st, first_id, first_gen)
+    st.batch_depth -= 1
     return
   }
-  let extra = g.marked_ids.length()
+  let extra = st.marked_ids.length()
   let ids : Array[Int] = Array::with_capacity(extra)
   let gens : Array[Int] = Array::with_capacity(extra)
   let mut i = 0
   while i < extra {
-    ids.push(g.marked_ids[i])
-    gens.push(g.marked_gens[i])
+    ids.push(st.marked_ids[i])
+    gens.push(st.marked_gens[i])
     i += 1
   }
-  g.marked_ids.clear()
-  g.marked_gens.clear()
-  g.batch_depth += 1
-  invoke_marked_if_alive(first_id, first_gen)
+  st.marked_ids.clear()
+  st.marked_gens.clear()
+  st.batch_depth += 1
+  invoke_marked_if_alive_in(st, first_id, first_gen)
   let mut j = 0
   while j < extra {
-    invoke_marked_if_alive(ids[j], gens[j])
+    invoke_marked_if_alive_in(st, ids[j], gens[j])
     j += 1
   }
-  g.batch_depth -= 1
+  st.batch_depth -= 1
 }
 
-fn tag_queued_causes(start : Int, end : Int, cause : Int) -> Unit {
+fn tag_queued_causes_in(st : GraphState, start : Int, end : Int, cause : Int) -> Unit {
   let mut i = start
   while i < end {
-    let (eff, eff_gen) = g.queued[i]
+    let q = st.queued[i]
+    let eff = unpack_lo(q)
+    let eff_gen = unpack_hi(q)
     if eff >= 0 {
-      g.queued_causes.set(eff, (eff_gen, cause))
-      g.has_queued_causes = true
+      st.queued_causes.set(eff, (eff_gen, cause))
+      st.has_queued_causes = true
     }
     i += 1
   }
 }
 
 fn notify_node(first : Int) -> Unit {
-  let ldata = g.link_data
-  let ndata = g.node_data
+  notify_node_in(g, first)
+}
+
+fn notify_node_in(st : GraphState, first : Int) -> Unit {
+  let ldata = st.link_data
+  let ndata = st.node_data
   if first < 0 || !nd_alive(ndata, first) {
     return
   }
   let mut eff = first
-  let mut insert_index = g.queued_length
+  let mut insert_index = st.queued_length
   let mut first_inserted = insert_index
   // (the cause being set, if any, written on each watch it marks below: nothing else runs meanwhile)
-  let has_cause = g.setting.length() > 0
+  let has_cause = st.setting.length() > 0
   while eff >= 0 {
     // (read once: only `watch_set_marked_by` below writes, and to the watch alone)
     let n = ndata[eff]
@@ -383,29 +393,29 @@ fn notify_node(first : Int) -> Unit {
       break
     }
     let eff_gen = unpack_lo(n.gen_watch)
-    let entry = (eff, eff_gen)
-    if insert_index < g.queued.length() {
-      g.queued[insert_index] = entry
+    let entry = pack_i32_pair(eff, eff_gen)
+    if insert_index < st.queued.length() {
+      st.queued[insert_index] = entry
     } else {
-      g.queued.push(entry)
+      st.queued.push(entry)
     }
     insert_index += 1
     let wid = unpack_hi(n.gen_watch)
     if meta_kind(n.meta) == kind_watch && wid >= 0 {
-      let o = g.watches[wid]
+      let o = st.watches[wid]
       // (none written for no cause where it holds none: nearly every watch, nothing looked up)
       if has_cause || wt_has_causes(o) {
-        watch_set_marked_by(wid, g.setting)
+        watch_set_marked_by_in(st, wid, st.setting)
       }
       if (o.gen_flags & (watch_resting | watch_has_marked)) == watch_has_marked {
-        if g.marked_count == 0 {
-          g.marked_first_id = eff
-          g.marked_first_gen = eff_gen
+        if st.marked_count == 0 {
+          st.marked_first_id = eff
+          st.marked_first_gen = eff_gen
         } else {
-          g.marked_ids.push(eff)
-          g.marked_gens.push(eff_gen)
+          st.marked_ids.push(eff)
+          st.marked_gens.push(eff_gen)
         }
-        g.marked_count += 1
+        st.marked_count += 1
       }
     }
     ndata[eff] = NodeVal::{ ..n, meta: n.meta & bit_not64(flag_watching.to_int64()) }
@@ -427,27 +437,31 @@ fn notify_node(first : Int) -> Unit {
     }
     eff = next_eff
   }
-  g.queued_length = insert_index
-  if g.active_cause != 0 {
-    tag_queued_causes(first_inserted, insert_index, g.active_cause)
+  st.queued_length = insert_index
+  if st.active_cause != 0 {
+    tag_queued_causes_in(st, first_inserted, insert_index, st.active_cause)
   }
   insert_index -= 1
   while first_inserted < insert_index {
-    let left = g.queued[first_inserted]
-    g.queued[first_inserted] = g.queued[insert_index]
-    g.queued[insert_index] = left
+    let left = st.queued[first_inserted]
+    st.queued[first_inserted] = st.queued[insert_index]
+    st.queued[insert_index] = left
     first_inserted += 1
     insert_index -= 1
   }
 }
 
 fn unwatched_node(node_id : Int) -> Unit {
-  let ndata = g.node_data
+  unwatched_node_in(g, node_id)
+}
+
+fn unwatched_node_in(st : GraphState, node_id : Int) -> Unit {
+  let ndata = st.node_data
   let n = ndata[node_id]
   let gen = unpack_lo(n.gen_watch)
   let kind = meta_kind(n.meta)
   if kind == kind_computed {
-    if (meta_flags(n.meta) & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
+    if (meta_flags(n.meta) & flag_recursed_check) != 0 || computed_extra_reading_in(st, node_id) {
       nd_add_flags(ndata, node_id, flag_unwatch_after_update)
     } else {
       // (followed by nothing: a reader coming meanwhile stops the let go, keeping the links its read made; a dispose of
@@ -455,32 +469,36 @@ fn unwatched_node(node_id : Int) -> Unit {
       let stop_if_watched = unpack_lo(n.subs_pair) < 0
       if nd_deps(ndata, node_id) >= 0 {
         nd_set_flags(ndata, node_id, flag_mutable | flag_dirty)
-        dispose_deps_in_reverse(node_id, stop_if_watched)
+        dispose_deps_in_reverse_in(st, node_id, stop_if_watched)
       }
-      release_node_slot(node_id, gen)
+      release_node_slot_in(st, node_id, gen)
     }
   } else if kind == kind_signal {
-    let f = nd_cleanup(node_id)
+    let f = nd_cleanup_in(st, node_id)
     if !physical_equal(f, no_node_cb) {
       untracked(f)
     }
-    release_node_slot(node_id, gen)
+    release_node_slot_in(st, node_id, gen)
   } else if kind == kind_effect || (kind == kind_scope && (n.meta & meta_has_cleanup) != 0L) {
     // (a scope carrying a cleanup is one `on_cleanup` or an owned computed hung on its owner: run as it goes)
-    effect_oper(node_id)
+    effect_oper_in(st, node_id)
   } else {
-    effect_scope_oper(node_id)
+    effect_scope_oper_in(st, node_id)
   }
 }
 
 fn finish_computed_read(node_id : Int) -> Unit {
-  let ndata = g.node_data
+  finish_computed_read_in(g, node_id)
+}
+
+fn finish_computed_read_in(st : GraphState, node_id : Int) -> Unit {
+  let ndata = st.node_data
   let n = ndata[node_id]
   if (meta_flags(n.meta) & (flag_unwatch_after_update | flag_dispose_after_update)) == 0 {
     return
   }
   let gen = unpack_lo(n.gen_watch)
-  if (nd_flags(ndata, node_id) & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
+  if (nd_flags(ndata, node_id) & flag_recursed_check) != 0 || computed_extra_reading_in(st, node_id) {
     return
   }
   let unwatched_during_read = (nd_flags(ndata, node_id) & flag_unwatch_after_update) != 0
@@ -491,29 +509,30 @@ fn finish_computed_read(node_id : Int) -> Unit {
     dispose_all_deps_in_reverse(node_id)
   }
   if disposed_during_read {
-    let cb = nd_on_dispose(node_id)
-    nd_set_on_dispose(node_id, no_node_cb)
+    let cb = nd_on_dispose_in(st, node_id)
+    nd_set_on_dispose_in(st, node_id, no_node_cb)
     if !physical_equal(cb, no_node_cb) {
       cb()
     }
   }
   if (disposed_during_read || unwatched_during_read) && nd_alive(ndata, node_id) && nd_gen(ndata, node_id) == gen {
-    release_node_slot(node_id, gen)
+    release_node_slot_in(st, node_id, gen)
   }
 }
 
-fn effect_like(dep : Int) -> Bool {
-  let ndata = g.node_data
+fn effect_like_in(st : GraphState, dep : Int) -> Bool {
+  let ndata = st.node_data
   let k = nd_kind(ndata, dep)
   k != kind_computed && k != kind_signal
 }
 
 pub fn active_sub() -> Option[ReactiveNode] {
-  if g.active_sub >= 0 {
-    Some(node_handle(g.active_sub))
-  } else if g.active_sub == probe_sub_id {
+  let st = g
+  if st.active_sub >= 0 {
+    Some(node_handle_in(st, st.active_sub))
+  } else if st.active_sub == probe_sub_id {
     // (a probe reading: asked for its reader, it is made one, `probe_promote`)
-    Some(node_handle(probe_promote_top()))
+    Some(node_handle_in(st, probe_promote_top()))
   } else {
     None
   }
@@ -522,7 +541,8 @@ pub fn active_sub() -> Option[ReactiveNode] {
 /// Whether a subscriber is active (what `active_sub()` says is `Some`), without boxing its handle (nor making a probe
 /// reading one: `probe_enter`).
 pub fn has_active_sub() -> Bool {
-  g.active_sub >= 0 || g.active_sub == probe_sub_id
+  let st = g
+  st.active_sub >= 0 || st.active_sub == probe_sub_id
 }
 
 pub fn set_active_sub(sub : Option[ReactiveNode]) -> Option[ReactiveNode] {
@@ -536,8 +556,9 @@ pub fn set_active_sub(sub : Option[ReactiveNode]) -> Option[ReactiveNode] {
 
 /// Suspend reactive tracking without allocating an `Option[ReactiveNode]`; restore with `pop_untracked`.
 pub fn push_untracked() -> Int {
-  let prev = g.active_sub
-  g.active_sub = -1
+  let st = g
+  let prev = st.active_sub
+  st.active_sub = -1
   prev
 }
 
@@ -547,10 +568,14 @@ pub fn pop_untracked(prev : Int) -> Unit {
 }
 
 fn live_owner_pair(owner : Option[ReactiveNode]) -> (Int, Int) {
-  let ndata = g.node_data
+  live_owner_pair_in(g, owner)
+}
+
+fn live_owner_pair_in(st : GraphState, owner : Option[ReactiveNode]) -> (Int, Int) {
+  let ndata = st.node_data
   match owner {
     Some(n) =>
-    if n.id >= 0 && n.id < nd_count() && nd_alive(ndata, n.id) && nd_gen(ndata, n.id) == n.gen {
+    if n.id >= 0 && n.id < nd_count_in(st) && nd_alive(ndata, n.id) && nd_gen(ndata, n.id) == n.gen {
       (n.id, n.gen)
     } else {
       (-1, 0)
@@ -561,23 +586,27 @@ fn live_owner_pair(owner : Option[ReactiveNode]) -> (Int, Int) {
 
 /// Materialize and return `g.owner` (node id, or `-1`), invoking `g.owner_maker` at most once if a lazy owner is installed.
 fn current_owner_id() -> Int {
-  let ndata = g.node_data
-  if g.owner >= 0 {
-    if g.owner < nd_count() && nd_alive(ndata, g.owner) && nd_gen(ndata, g.owner) == g.owner_gen {
-      return g.owner
+  current_owner_id_in(g)
+}
+
+fn current_owner_id_in(st : GraphState) -> Int {
+  let ndata = st.node_data
+  if st.owner >= 0 {
+    if st.owner < nd_count_in(st) && nd_alive(ndata, st.owner) && nd_gen(ndata, st.owner) == st.owner_gen {
+      return st.owner
     }
-    g.owner = -1
-    g.owner_gen = 0
+    st.owner = -1
+    st.owner_gen = 0
     return -1
   }
-  match g.owner_maker {
+  match st.owner_maker {
     Some(maker) => {
-      let arg = g.owner_arg
-      g.owner_maker = None
-      g.owner_arg = -1
-      let (id, gen) = live_owner_pair(maker(arg))
-      g.owner = id
-      g.owner_gen = gen
+      let arg = st.owner_arg
+      st.owner_maker = None
+      st.owner_arg = -1
+      let (id, gen) = live_owner_pair_in(st, maker(arg))
+      st.owner = id
+      st.owner_gen = gen
       id
     }
     None => -1
@@ -586,17 +615,19 @@ fn current_owner_id() -> Int {
 
 /// Inspect the active lazy owner without invoking its maker.
 pub fn current_lazy_owner_arg_if_matches_opt(maker : Option[(Int) -> Option[ReactiveNode]]) -> Int {
-  if g.owner < 0 && maker is Some(m) && g.owner_maker is Some(cur) && physical_equal(cur, m) {
-    return g.owner_arg
+  let st = g
+  if st.owner < 0 && maker is Some(m) && st.owner_maker is Some(cur) && physical_equal(cur, m) {
+    return st.owner_arg
   }
   -1
 }
 
 /// Match only an already materialized, live owner.
 pub fn current_owner_is(owner : ReactiveNode) -> Bool {
+  let st = g
   let id = owner.id
-  id >= 0 && g.owner == id && g.owner_gen == owner.gen && id < nd_count() &&
-  nd_alive(g.node_data, id) && nd_gen(g.node_data, id) == owner.gen
+  id >= 0 && st.owner == id && st.owner_gen == owner.gen && id < nd_count_in(st) &&
+  nd_alive(st.node_data, id) && nd_gen(st.node_data, id) == owner.gen
 }
 
 fn current_owner() -> Option[ReactiveNode] {
@@ -607,12 +638,13 @@ fn current_owner() -> Option[ReactiveNode] {
 /// Set the current owner and return the previous owner (materializing any pending lazy owner).
 /// Passing a stopped or stale `ReactiveNode` clears the owner (`None`) so children never attach to a recycled slot.
 pub fn set_owner(owner : Option[ReactiveNode]) -> Option[ReactiveNode] {
+  let st = g
   let prev = current_owner()
-  let (id, gen) = live_owner_pair(owner)
-  g.owner = id
-  g.owner_gen = gen
-  g.owner_maker = None
-  g.owner_arg = -1
+  let (id, gen) = live_owner_pair_in(st, owner)
+  st.owner = id
+  st.owner_gen = gen
+  st.owner_maker = None
+  st.owner_arg = -1
   prev
 }
 
@@ -625,40 +657,45 @@ pub fn scope_new() -> ReactiveNode {
 /// Stop a scope node created with `scope_new`.
 /// No-op if `e` is already stopped, recycled, or not a scope node.
 pub fn scope_stop(e : ReactiveNode) -> Unit {
-  let ndata = g.node_data
-  if e.id >= 0 && e.id < nd_count() && nd_alive(ndata, e.id) && nd_gen(ndata, e.id) == e.gen &&
+  let st = g
+  let ndata = st.node_data
+  if e.id >= 0 && e.id < nd_count_in(st) && nd_alive(ndata, e.id) && nd_gen(ndata, e.id) == e.gen &&
   nd_kind(ndata, e.id) == kind_scope {
-    effect_scope_oper(e.id)
+    effect_scope_oper_in(st, e.id)
   }
 }
 
-fn push_owner_frame() -> Int {
-  let depth = g.owner_depth
-  if depth < g.owner_stack.length() {
-    g.owner_stack[depth] = g.owner
-    g.owner_gen_stack[depth] = g.owner_gen
-    g.owner_maker_stack[depth] = g.owner_maker
-    g.owner_arg_stack[depth] = g.owner_arg
-    g.owner_blocked_stack[depth] = g.lexical_owner_blocked
+fn push_owner_frame_in(st : GraphState) -> Int {
+  let depth = st.owner_depth
+  if depth < st.owner_stack.length() {
+    st.owner_stack[depth] = st.owner
+    st.owner_gen_stack[depth] = st.owner_gen
+    st.owner_maker_stack[depth] = st.owner_maker
+    st.owner_arg_stack[depth] = st.owner_arg
+    st.owner_blocked_stack[depth] = st.lexical_owner_blocked
   } else {
-    g.owner_stack.push(g.owner)
-    g.owner_gen_stack.push(g.owner_gen)
-    g.owner_maker_stack.push(g.owner_maker)
-    g.owner_arg_stack.push(g.owner_arg)
-    g.owner_blocked_stack.push(g.lexical_owner_blocked)
+    st.owner_stack.push(st.owner)
+    st.owner_gen_stack.push(st.owner_gen)
+    st.owner_maker_stack.push(st.owner_maker)
+    st.owner_arg_stack.push(st.owner_arg)
+    st.owner_blocked_stack.push(st.lexical_owner_blocked)
   }
-  g.owner_depth = depth + 1
+  st.owner_depth = depth + 1
   // (an owner entered: what is made under it is its own)
-  g.lexical_owner_blocked = false
+  st.lexical_owner_blocked = false
   depth
 }
 
 fn push_owner_id(id : Int, gen : Int) -> Int {
-  let depth = push_owner_frame()
-  g.owner = id
-  g.owner_gen = gen
-  g.owner_maker = None
-  g.owner_arg = -1
+  push_owner_id_in(g, id, gen)
+}
+
+fn push_owner_id_in(st : GraphState, id : Int, gen : Int) -> Int {
+  let depth = push_owner_frame_in(st)
+  st.owner = id
+  st.owner_gen = gen
+  st.owner_maker = None
+  st.owner_arg = -1
   depth
 }
 
@@ -677,38 +714,44 @@ pub fn push_lazy_owner(maker : (Int) -> Option[ReactiveNode], arg : Int) -> Int 
 
 /// Zero-allocation twin of `push_lazy_owner` accepting a pre-wrapped `Option` maker.
 pub fn push_lazy_owner_opt(maker : Option[(Int) -> Option[ReactiveNode]], arg : Int) -> Int {
-  let depth = push_owner_frame()
-  g.owner = -1
-  g.owner_gen = 0
-  g.owner_maker = maker
-  g.owner_arg = arg
+  let st = g
+  let depth = push_owner_frame_in(st)
+  st.owner = -1
+  st.owner_gen = 0
+  st.owner_maker = maker
+  st.owner_arg = arg
   depth
 }
 
 /// Restore the owner state saved at `depth` by `push_owner` or `push_lazy_owner`.
 pub fn pop_owner(depth : Int) -> Unit {
-  let idx = g.owner_depth - 1
+  let st = g
+  let idx = st.owner_depth - 1
   if idx != depth || idx < 0 {
     halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
   }
-  g.owner = g.owner_stack[idx]
-  g.owner_gen = g.owner_gen_stack[idx]
-  g.owner_maker = g.owner_maker_stack[idx]
-  g.owner_arg = g.owner_arg_stack[idx]
-  g.lexical_owner_blocked = g.owner_blocked_stack[idx]
+  st.owner = st.owner_stack[idx]
+  st.owner_gen = st.owner_gen_stack[idx]
+  st.owner_maker = st.owner_maker_stack[idx]
+  st.owner_arg = st.owner_arg_stack[idx]
+  st.lexical_owner_blocked = st.owner_blocked_stack[idx]
   // Clear closure slot on pop so native RC releases any captured closure immediately.
-  g.owner_maker_stack[idx] = None
-  g.owner_depth = idx
+  st.owner_maker_stack[idx] = None
+  st.owner_depth = idx
 }
 
 fn owner_now() -> Int {
-  if g.active_sub >= 0 {
-    g.active_sub
-  } else if g.active_sub == probe_sub_id {
+  owner_now_in(g)
+}
+
+fn owner_now_in(st : GraphState) -> Int {
+  if st.active_sub >= 0 {
+    st.active_sub
+  } else if st.active_sub == probe_sub_id {
     // (made under a probe reading: hung on the watch it is made into, as on a watch reading)
     probe_promote_top()
   } else {
-    current_owner_id()
+    current_owner_id_in(st)
   }
 }
 
@@ -717,30 +760,36 @@ fn owner_now() -> Int {
 /// cleanup runs (`lexical_owner_blocked`), so nothing made lazily under a read is let go with whoever happened to read
 /// it, until an effect, a scope or an owner is entered inside.
 fn lexical_owner_id() -> Int {
-  if g.lexical_owner_blocked || (g.owner < 0 && g.owner_maker.is_none()) {
+  let st = g
+  if st.lexical_owner_blocked || (st.owner < 0 && st.owner_maker.is_none()) {
     return -1
   }
-  current_owner_id()
+  current_owner_id_in(st)
 }
 
 /// Block lexical owners (`lexical_owner_id`), returning what was there for `owner_unblock`.
-fn owner_block() -> Bool {
-  let was = g.lexical_owner_blocked
-  g.lexical_owner_blocked = true
+fn owner_block_in(st : GraphState) -> Bool {
+  let was = st.lexical_owner_blocked
+  st.lexical_owner_blocked = true
   was
 }
 
 fn owner_unblock(was : Bool) -> Unit {
-  g.lexical_owner_blocked = was
+  owner_unblock_in(g, was)
+}
+
+fn owner_unblock_in(st : GraphState, was : Bool) -> Unit {
+  st.lexical_owner_blocked = was
 }
 
 /// Hang `f` on `owner` as a child: run (untracked) when the owner is stopped or, an effect, runs again, in reverse
 /// order with its other children (child effects, scopes, watches, other cleanups).
 fn hang_cleanup(owner : Int, f : () -> Unit) -> Unit {
-  let ndata = g.node_data
-  let id = alloc_node(flag_none, kind_scope, -1, no_update_fn)
-  nd_set_cleanup(id, f)
-  link_nodes(id, owner, 0)
+  let st = g
+  let ndata = st.node_data
+  let id = alloc_node_in(st, flag_none, kind_scope, -1, no_update_fn)
+  nd_set_cleanup_in(st, id, f)
+  link_nodes_in(st, id, owner, 0)
   nd_add_flags(ndata, owner, flag_has_child_effect)
 }
 
@@ -776,16 +825,18 @@ pub fn start_batch() -> Unit {
 }
 
 pub fn end_batch() -> Unit {
-  g.batch_depth -= 1
-  if g.batch_depth == 0 {
-    flush()
+  let st = g
+  st.batch_depth -= 1
+  if st.batch_depth == 0 {
+    flush_in(st)
   }
 }
 
 pub fn end_batch_in_turn() -> Unit {
-  g.batch_depth -= 1
-  if g.batch_depth == 0 && g.flushing == 0 {
-    flush()
+  let st = g
+  st.batch_depth -= 1
+  if st.batch_depth == 0 && st.flushing == 0 {
+    flush_in(st)
   }
 }
 
@@ -801,70 +852,80 @@ pub fn batch[T](f : () -> T) -> T {
 /// the causes it was told with. A write in `f` reaching one of those (already pending) does not queue it again: it
 /// runs once, in its turn, under the cause written last (as in a batch). Free when nothing waits in the queue.
 pub fn isolate_flush[T](f : () -> T) -> T {
-  if g.notify_index >= g.queued_length {
+  let st = g
+  if st.notify_index >= st.queued_length {
     return f()
   }
-  isolate_flush_enter()
+  isolate_flush_enter_in(st)
   let out = f()
-  isolate_flush_leave()
+  isolate_flush_leave_in(st)
   out
 }
 
 /// What each `isolate_flush` under way took off the queue, innermost last, each run of entries followed by its length
-/// as `(n, 0)` (kept here, not in the generic caller, so its free path holds nothing to let go).
-let isolate_flush_saved : Array[(Int, Int)] = []
+/// as `n` (kept here, not in the generic caller, so its free path holds nothing to let go).
+let isolate_flush_saved : Array[Int64] = []
 
 /// Takes what waits in the queue off it, for `isolate_flush_leave` to put back.
 fn isolate_flush_enter() -> Unit {
+  isolate_flush_enter_in(g)
+}
+
+fn isolate_flush_enter_in(st : GraphState) -> Unit {
   let saved = isolate_flush_saved
-  let n = g.queued_length - g.notify_index
-  let mut i = g.notify_index
-  while i < g.queued_length {
-    saved.push(g.queued[i])
-    g.queued[i] = (-1, 0)
+  let n = st.queued_length - st.notify_index
+  let mut i = st.notify_index
+  while i < st.queued_length {
+    saved.push(st.queued[i])
+    st.queued[i] = queued_empty
     i += 1
   }
-  saved.push((n, 0))
-  g.notify_index = 0
-  g.queued_length = 0
+  saved.push(n.to_int64())
+  st.notify_index = 0
+  st.queued_length = 0
   // (queued_causes stays shared, keyed by node: a flush inside leaves it to the outermost one to clear, so what waits
   // keeps its cause, and a caused write in `f` reaching it still wins as the last)
-  g.isolating += 1
+  st.isolating += 1
 }
 
 /// Puts back what `isolate_flush_enter` took, before what `f` left queued.
 fn isolate_flush_leave() -> Unit {
+  isolate_flush_leave_in(g)
+}
+
+fn isolate_flush_leave_in(st : GraphState) -> Unit {
   let saved = isolate_flush_saved
-  let n = match saved.pop() {
-    Some(e) => e.0
-    None => 0
+  let top = saved.length() - 1
+  let n = if top >= 0 { saved[top].to_int() } else { 0 }
+  if top >= 0 {
+    saved.truncate(top)
   }
   let from = saved.length() - n
-  g.isolating -= 1
+  st.isolating -= 1
   // (left by `f` in a batch: after what waited, as it was told after it)
-  let mut j = g.notify_index
-  while j < g.queued_length {
-    saved.push(g.queued[j])
-    g.queued[j] = (-1, 0)
+  let mut j = st.notify_index
+  while j < st.queued_length {
+    saved.push(st.queued[j])
+    st.queued[j] = queued_empty
     j += 1
   }
   let mut k = 0
   let mut i = from
   while i < saved.length() {
-    queue_at(k, saved[i])
+    queue_at_in(st, k, saved[i])
     k += 1
     i += 1
   }
   saved.truncate(from)
-  g.notify_index = 0
-  g.queued_length = k
+  st.notify_index = 0
+  st.queued_length = k
 }
 
-fn queue_at(i : Int, e : (Int, Int)) -> Unit {
-  if i < g.queued.length() {
-    g.queued[i] = e
+fn queue_at_in(st : GraphState, i : Int, e : Int64) -> Unit {
+  if i < st.queued.length() {
+    st.queued[i] = e
   } else {
-    g.queued.push(e)
+    st.queued.push(e)
   }
 }
 
@@ -1203,7 +1264,8 @@ fn wrap_effect_cleanup(cb : () -> Unit, ctx_enter : () -> (() -> Unit)) -> () ->
 /// `f` runs the effect and gives back its cleanup (`no_node_cb` where none): run at once here, then again by its
 /// `update_fn` (`run_effect`), inside the reactive context it was made in.
 fn effect_of(f : () -> () -> Unit, loc : String) -> () -> Unit {
-  let ndata = g.node_data
+  let st = g
+  let ndata = st.node_data
   let ctx_enter = capture_reactive_enter()
   let run_again : (Int) -> Bool = if physical_equal(ctx_enter, ctx_no_enter) {
     fn(eid : Int) -> Bool {
@@ -1221,9 +1283,9 @@ fn effect_of(f : () -> () -> Unit, loc : String) -> () -> Unit {
       false
     }
   }
-  let e = alloc_node(flag_watching | flag_recursed_check, kind_effect, -1, run_again)
+  let e = alloc_node_in(st, flag_watching | flag_recursed_check, kind_effect, -1, run_again)
   let gen = nd_gen(ndata, e)
-  if g.computing > g.held_at {
+  if st.computing > st.held_at {
     match effect_in_computed.v {
       Some(told) => told(loc)
       None => ()
@@ -1233,52 +1295,52 @@ fn effect_of(f : () -> () -> Unit, loc : String) -> () -> Unit {
     Some(told) => told(loc)
     None => ()
   }
-  let parent = owner_now()
+  let parent = owner_now_in(st)
   if parent >= 0 && nd_kind(ndata, parent) == kind_watch {
     match effect_in_watch.v {
       Some(told) => told(loc)
       None => ()
     }
   }
-  let prev_sub = g.active_sub
-  let prev_owner = g.owner
-  let prev_owner_gen = g.owner_gen
-  let prev_owner_depth = g.owner_depth
-  let prev_blocked = g.lexical_owner_blocked
-  g.lexical_owner_blocked = false
-  let has_lazy = g.owner_maker.is_some()
+  let prev_sub = st.active_sub
+  let prev_owner = st.owner
+  let prev_owner_gen = st.owner_gen
+  let prev_owner_depth = st.owner_depth
+  let prev_blocked = st.lexical_owner_blocked
+  st.lexical_owner_blocked = false
+  let has_lazy = st.owner_maker.is_some()
   let saved_owner = if has_lazy {
-    push_owner_id(e, gen)
+    push_owner_id_in(st, e, gen)
   } else {
-    g.owner = e
-    g.owner_gen = gen
+    st.owner = e
+    st.owner_gen = gen
     -1
   }
-  g.active_sub = e
+  st.active_sub = e
   if parent >= 0 {
-    link_nodes(e, parent, 0)
+    link_nodes_in(st, e, parent, 0)
     nd_add_flags(ndata, parent, flag_has_child_effect)
   }
-  g.run_depth += 1
-  nd_set_cleanup(e, wrap_effect_cleanup(f(), ctx_enter))
-  g.run_depth -= 1
-  g.active_sub = prev_sub
+  st.run_depth += 1
+  nd_set_cleanup_in(st, e, wrap_effect_cleanup(f(), ctx_enter))
+  st.run_depth -= 1
+  st.active_sub = prev_sub
   if has_lazy {
     pop_owner(saved_owner)
   } else {
-    if g.owner_depth != prev_owner_depth {
+    if st.owner_depth != prev_owner_depth {
       halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
     }
-    g.owner = prev_owner
-    g.owner_gen = prev_owner_gen
-    g.owner_maker = None
-    g.owner_arg = -1
+    st.owner = prev_owner
+    st.owner_gen = prev_owner_gen
+    st.owner_maker = None
+    st.owner_arg = -1
   }
-  g.lexical_owner_blocked = prev_blocked
+  st.lexical_owner_blocked = prev_blocked
   if nd_alive(ndata, e) && nd_gen(ndata, e) == gen {
     if (nd_flags(ndata, e) & flag_dispose_after_update) != 0 {
       nd_clear_flags(ndata, e, flag_recursed_check)
-      effect_oper(e)
+      effect_oper_in(st, e)
     } else if (nd_flags(ndata, e) & flag_watching) != 0 {
       nd_clear_flags(ndata, e, flag_recursed_check | flag_recursed | flag_dirty | flag_pending)
     } else {
@@ -1293,43 +1355,44 @@ fn effect_of(f : () -> () -> Unit, loc : String) -> () -> Unit {
 }
 
 pub fn effect_scope(f : () -> Unit) -> () -> Unit {
-  let ndata = g.node_data
-  let e = alloc_node(flag_mutable, kind_scope, -1, no_update_fn)
+  let st = g
+  let ndata = st.node_data
+  let e = alloc_node_in(st, flag_mutable, kind_scope, -1, no_update_fn)
   let gen = nd_gen(ndata, e)
-  let parent = owner_now()
-  let prev_sub = g.active_sub
-  let prev_owner = g.owner
-  let prev_owner_gen = g.owner_gen
-  let prev_owner_depth = g.owner_depth
-  let prev_blocked = g.lexical_owner_blocked
-  g.lexical_owner_blocked = false
-  let has_lazy = g.owner_maker.is_some()
+  let parent = owner_now_in(st)
+  let prev_sub = st.active_sub
+  let prev_owner = st.owner
+  let prev_owner_gen = st.owner_gen
+  let prev_owner_depth = st.owner_depth
+  let prev_blocked = st.lexical_owner_blocked
+  st.lexical_owner_blocked = false
+  let has_lazy = st.owner_maker.is_some()
   let saved_owner = if has_lazy {
-    push_owner_id(e, gen)
+    push_owner_id_in(st, e, gen)
   } else {
-    g.owner = e
-    g.owner_gen = gen
+    st.owner = e
+    st.owner_gen = gen
     -1
   }
-  g.active_sub = e
+  st.active_sub = e
   if parent >= 0 {
-    link_nodes(e, parent, 0)
+    link_nodes_in(st, e, parent, 0)
     nd_add_flags(ndata, parent, flag_has_child_effect)
   }
   f()
-  g.active_sub = prev_sub
+  st.active_sub = prev_sub
   if has_lazy {
     pop_owner(saved_owner)
   } else {
-    if g.owner_depth != prev_owner_depth {
+    if st.owner_depth != prev_owner_depth {
       halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
     }
-    g.owner = prev_owner
-    g.owner_gen = prev_owner_gen
-    g.owner_maker = None
-    g.owner_arg = -1
+    st.owner = prev_owner
+    st.owner_gen = prev_owner_gen
+    st.owner_maker = None
+    st.owner_arg = -1
   }
-  g.lexical_owner_blocked = prev_blocked
+  st.lexical_owner_blocked = prev_blocked
   fn() -> Unit {
     if nd_alive(g.node_data, e) && nd_gen(g.node_data, e) == gen {
       effect_scope_oper(e)
@@ -1338,39 +1401,40 @@ pub fn effect_scope(f : () -> Unit) -> () -> Unit {
 }
 
 pub fn trigger(f : () -> Unit) -> Unit {
-  let ldata = g.link_data
-  let ndata = g.node_data
-  probe_note_write()
-  let sub = alloc_node(flag_watching | flag_recursed_check, kind_trigger, -1, no_update_fn)
-  let prev_sub = g.active_sub
-  g.active_sub = sub
-  g.batch_depth += 1
+  let st = g
+  let ldata = st.link_data
+  let ndata = st.node_data
+  probe_note_write_in(st)
+  let sub = alloc_node_in(st, flag_watching | flag_recursed_check, kind_trigger, -1, no_update_fn)
+  let prev_sub = st.active_sub
+  st.active_sub = sub
+  st.batch_depth += 1
   f()
-  g.active_sub = prev_sub
+  st.active_sub = prev_sub
   nd_set_flags(ndata, sub, flag_none)
   let mut link_id = nd_deps(ndata, sub)
   while link_id >= 0 {
     let dep = lk_dep(ldata, link_id)
-    link_id = unlink_edge(link_id, sub)
+    link_id = unlink_edge_in(st, link_id, sub)
     let subs = nd_subs(ndata, dep)
     if subs >= 0 {
-      propagate(subs, g.run_depth != 0)
-      shallow_propagate(subs)
+      propagate_in(st, subs, st.run_depth != 0)
+      shallow_propagate_in(st, subs)
     }
   }
-  free_node(sub)
-  g.batch_depth -= 1
-  if g.batch_depth == 0 {
-    flush()
+  free_node_in(st, sub)
+  st.batch_depth -= 1
+  if st.batch_depth == 0 {
+    flush_in(st)
   }
 }
 
 /// Non-generic preamble for `update_computed[T]`: unlinks child effects, checks liveness/generation,
 /// resets deps/flags, bumps cycle/computing, and swaps `active_sub`. Returns `-2` if node died/regenerated,
 /// otherwise returns `prev_sub` (`>= -1`).
-fn computed_begin_update(c : Int) -> Int {
-  let ldata = g.link_data
-  let ndata = g.node_data
+fn computed_begin_update_in(st : GraphState, c : Int) -> Int {
+  let ldata = st.link_data
+  let ndata = st.node_data
   let n0 = ndata[c]
   let c_gen = unpack_lo(n0.gen_watch)
   let first = meta_flags(n0.meta)
@@ -1384,8 +1448,8 @@ fn computed_begin_update(c : Int) -> Int {
     lk_alive(ldata, link_id) && lk_gen(ldata, link_id) == link_gen && lk_sub(ldata, link_id) == c {
       let prev = lk_prev_dep(ldata, link_id)
       let prev_gen = if prev >= 0 { lk_gen(ldata, prev) } else { 0 }
-      if effect_like(lk_dep(ldata, link_id)) {
-        let _ = unlink_edge(link_id, c)
+      if effect_like_in(st, lk_dep(ldata, link_id)) {
+        let _ = unlink_edge_in(st, link_id, c)
         // (a cleanup that stopped an earlier child let go of the link before this one: from the end again)
         if prev >= 0 && (!lk_alive(ldata, prev) || lk_gen(ldata, prev) != prev_gen || lk_sub(ldata, prev) != c) {
           let tail = if nd_alive(ndata, c) { nd_deps_tail(ndata, c) } else { -1 }
@@ -1414,15 +1478,15 @@ fn computed_begin_update(c : Int) -> Int {
     deps_pair: if nested { n.deps_pair } else { pack_set_hi(n.deps_pair, -1) },
     meta: meta_with_flags(n.meta, flag_mutable | flag_recursed_check | deferred),
   }
-  let prev_sub = if g.active_sub >= 0 { g.active_sub } else { -1 }
-  let probing = if g.active_sub == probe_sub_id { 2 } else { 0 }
-  g.active_sub = c
-  g.cycle += 1
-  g.computing += 1
+  let prev_sub = if st.active_sub >= 0 { st.active_sub } else { -1 }
+  let probing = if st.active_sub == probe_sub_id { 2 } else { 0 }
+  st.active_sub = c
+  st.cycle += 1
+  st.computing += 1
   // (the reader, whether it is a probe (bit 1), whether an update of it is still under way outside this one (its
   // flag_recursed_check, bit 2) and whether owners were blocked, in one:
   // `((prev_sub + 1) << 3) | (was & flag_recursed_check) | probing | blocked`)
-  let was_blocked = if owner_block() { 1 } else { 0 }
+  let was_blocked = if owner_block_in(st) { 1 } else { 0 }
   ((prev_sub + 1) << 3) | (was & flag_recursed_check) | probing | was_blocked
 }
 
@@ -1432,10 +1496,14 @@ fn computed_begin_update(c : Int) -> Int {
 /// outside it, flag_recursed_check is left on for that one and `c` is marked read: what this one works out is handed
 /// out before that one is done.
 fn computed_take_mid(c : Int, saved : Int) -> Int {
-  let ndata = g.node_data
-  g.computing -= 1
-  g.active_sub = if (saved & 2) != 0 { probe_sub_id } else { (saved >> 3) - 1 }
-  owner_unblock((saved & 1) != 0)
+  computed_take_mid_in(g, c, saved)
+}
+
+fn computed_take_mid_in(st : GraphState, c : Int, saved : Int) -> Int {
+  let ndata = st.node_data
+  st.computing -= 1
+  st.active_sub = if (saved & 2) != 0 { probe_sub_id } else { (saved >> 3) - 1 }
+  owner_unblock_in(st, (saved & 1) != 0)
   let n = ndata[c]
   let was = meta_flags(n.meta)
   let meta = if (saved & flag_recursed_check) == 0 {
@@ -1461,15 +1529,16 @@ fn computed_held_differs[T](held : Option[T], old_value : Option[T], value : T, 
 
 /// `c` (of generation `c_gen`, still the node of its computed: not let go and its slot taken again meanwhile, as by its
 /// same) was read while its update was under way and may have been read as other than what it ended on: tell again.
-fn computed_mid_read_differs(c : Int, c_gen : Int, state_node_id : Int) -> Unit {
-  let ndata = g.node_data
+fn computed_mid_read_differs_in(st : GraphState, c : Int, c_gen : Int, state_node_id : Int) -> Unit {
+  let ndata = st.node_data
   if state_node_id == c && nd_alive(ndata, c) && nd_gen(ndata, c) == c_gen {
-    retell_mid_update_readers(c)
+    retell_mid_update_readers_in(st, c)
   }
 }
 
 fn update_computed[T](c : Int, state : Computed[T]) -> Bool {
-  let prev_sub = computed_begin_update(c)
+  let st = g
+  let prev_sub = computed_begin_update_in(st, c)
   if prev_sub == -2 {
     return false
   }
@@ -1482,37 +1551,44 @@ fn update_computed[T](c : Int, state : Computed[T]) -> Bool {
     ctx_leave(leave)
     v
   }
-  let mid = computed_take_mid(c, prev_sub)
+  let mid = computed_take_mid_in(st, c, prev_sub)
   // (read while this update was under way: what was read is what it held then, its old value or what an update nested
   // in this one wrote; if that differs from what it ends on, all of what read it is marked again)
   let held = if mid < 0 { None } else { state.value }
   state.value = Some(value)
   // (second half, the value stored: what it no longer reads let go of, whose callbacks see that value (nested, left for
   // the outer update), then a let go or dispose put off while it was worked out)
-  if (prev_sub & flag_recursed_check) == 0 {
-    purge_deps(c)
-  }
-  finish_computed_read(c)
+  computed_end_update_in(st, c, prev_sub)
   let changed = match old_value {
     Some(old) => !(state.same)(old, value)
     None => true
   }
   if mid >= 0 && computed_held_differs(held, old_value, value, changed, state.same) {
-    computed_mid_read_differs(c, mid, state.meta.to_int())
+    computed_mid_read_differs_in(st, c, mid, state.meta.to_int())
   }
   changed
 }
 
-fn record_batch_read_dirty(s : Int) -> Unit {
-  let ndata = g.node_data
-  g.batch_read_dirty.set(s, nd_gen(ndata, s))
-  g.has_batch_read_dirty = true
+/// The second half of `update_computed` past its value (non-generic): what `c` no longer reads let go of, unless the
+/// update is nested in one of its own (`prev_sub`), then what was put off while it was worked out.
+fn computed_end_update_in(st : GraphState, c : Int, prev_sub : Int) -> Unit {
+  if (prev_sub & flag_recursed_check) == 0 {
+    purge_deps_in(st, c)
+  }
+  finish_computed_read_in(st, c)
+}
+
+fn record_batch_read_dirty_in(st : GraphState, s : Int) -> Unit {
+  let ndata = st.node_data
+  st.batch_read_dirty.set(s, nd_gen(ndata, s))
+  st.has_batch_read_dirty = true
 }
 
 fn update_signal[T](s : Int, state : Signal[T]) -> Bool {
-  nd_set_flags(g.node_data, s, flag_mutable)
-  if g.batch_depth > 0 {
-    record_batch_read_dirty(s)
+  let st = g
+  nd_set_flags(st.node_data, s, flag_mutable)
+  if st.batch_depth > 0 {
+    record_batch_read_dirty_in(st, s)
   }
   let was = state.current
   state.current = state.pending
@@ -1520,12 +1596,16 @@ fn update_signal[T](s : Int, state : Signal[T]) -> Bool {
 }
 
 fn run_effect(e : Int) -> Unit {
+  run_effect_in(g, e)
+}
+
+fn run_effect_in(st : GraphState, e : Int) -> Unit {
   if e < 0 {
     return
   }
   // (`n`: its node, read once here and again only after what may have changed it)
-  let ldata = g.link_data
-  let ndata = g.node_data
+  let ldata = st.link_data
+  let ndata = st.node_data
   let n = ndata[e]
   let meta = n.meta
   if !meta_is_alive(meta) {
@@ -1546,7 +1626,7 @@ fn run_effect(e : Int) -> Unit {
     if wid < 0 {
       return
     }
-    let o = g.watches[wid]
+    let o = st.watches[wid]
     let wflags = o.gen_flags
     if (wflags & watch_gone) != 0L {
       return
@@ -1555,7 +1635,7 @@ fn run_effect(e : Int) -> Unit {
       ndata[e] = NodeVal::{ ..n, meta: meta_with_flags(meta, flag_watching) }
       o.gen_flags = wflags | watch_stale
       if (wflags & watch_has_causes) != 0L {
-        watch_set_marked_by(wid, "")
+        watch_set_marked_by_in(st, wid, "")
       }
       return
     }
@@ -1566,22 +1646,22 @@ fn run_effect(e : Int) -> Unit {
     }
     ndata[e] = NodeVal::{ ..n2, meta: meta_with_flags(n2.meta, flag_watching) }
     if dirty {
-      let was_has = g.has_setting
-      let was_set = g.setting
+      let was_has = st.has_setting
+      let was_set = st.setting
       if !was_has && wt_has_causes(o) {
-        let by = watch_marked_by(wid)
+        let by = watch_marked_by_in(st, wid)
         if by != "" {
-          g.has_setting = true
-          g.setting = by
+          st.has_setting = true
+          st.setting = by
         }
       }
-      g.effects_count += 1
-      watch_told(wid)
-      g.has_setting = was_has
-      g.setting = was_set
+      st.effects_count += 1
+      watch_told_in(st, wid)
+      st.has_setting = was_has
+      st.setting = was_set
     }
     if !wt_gone(o) && wt_has_causes(o) {
-      watch_set_marked_by(wid, "")
+      watch_set_marked_by_in(st, wid, "")
     }
     return
   }
@@ -1599,8 +1679,8 @@ fn run_effect(e : Int) -> Unit {
       lk_alive(ldata, link_id) && lk_gen(ldata, link_id) == link_gen && lk_sub(ldata, link_id) == e {
         let prev = lk_prev_dep(ldata, link_id)
         let prev_gen = if prev >= 0 { lk_gen(ldata, prev) } else { 0 }
-        if effect_like(lk_dep(ldata, link_id)) {
-          let _ = unlink_edge(link_id, e)
+        if effect_like_in(st, lk_dep(ldata, link_id)) {
+          let _ = unlink_edge_in(st, link_id, e)
           // (a cleanup that stopped an earlier child let go of the link before this one: from the end again)
           if prev >= 0 && (!lk_alive(ldata, prev) || lk_gen(ldata, prev) != prev_gen || lk_sub(ldata, prev) != e) {
             let tail = if nd_alive(ndata, e) { nd_deps_tail(ndata, e) } else { -1 }
@@ -1617,7 +1697,7 @@ fn run_effect(e : Int) -> Unit {
       }
     }
     if nd_has_cleanup(ndata, e) {
-      run_cleanup(e)
+      run_cleanup_in(st, e)
       if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || nd_flags(ndata, e) == 0 {
         return
       }
@@ -1626,46 +1706,46 @@ fn run_effect(e : Int) -> Unit {
     let n3 = ndata[e]
     let run_meta = meta_with_flags(n3.meta, flag_watching | flag_recursed_check)
     ndata[e] = NodeVal::{ ..n3, deps_pair: pack_set_hi(n3.deps_pair, -1), meta: run_meta }
-    let prev_sub = g.active_sub
-    let prev_owner = g.owner
-    let prev_owner_gen = g.owner_gen
-    let prev_owner_depth = g.owner_depth
-    let prev_blocked = g.lexical_owner_blocked
-    g.lexical_owner_blocked = false
-    let has_lazy = g.owner_maker.is_some()
+    let prev_sub = st.active_sub
+    let prev_owner = st.owner
+    let prev_owner_gen = st.owner_gen
+    let prev_owner_depth = st.owner_depth
+    let prev_blocked = st.lexical_owner_blocked
+    st.lexical_owner_blocked = false
+    let has_lazy = st.owner_maker.is_some()
     let saved_owner = if has_lazy {
-      push_owner_id(e, e_gen)
+      push_owner_id_in(st, e, e_gen)
     } else {
-      g.owner = e
-      g.owner_gen = e_gen
+      st.owner = e
+      st.owner_gen = e_gen
       -1
     }
-    g.active_sub = e
-    g.cycle += 1
-    g.run_depth += 1
+    st.active_sub = e
+    st.cycle += 1
+    st.run_depth += 1
     if meta_kind(run_meta) == kind_effect {
-      g.effects_count += 1
-      let run_again = nd_update_fn(e)
+      st.effects_count += 1
+      let run_again = nd_update_fn_in(st, e)
       if physical_equal(run_again, no_update_fn) {
         halt::saying("an effect without its fn", loc="signals.pion")
       } else {
         run_again(e) |> ignore
       }
     }
-    g.run_depth -= 1
-    g.active_sub = prev_sub
+    st.run_depth -= 1
+    st.active_sub = prev_sub
     if has_lazy {
       pop_owner(saved_owner)
     } else {
-      if g.owner_depth != prev_owner_depth {
+      if st.owner_depth != prev_owner_depth {
         halt::saying("mismatched push_owner/pop_owner", loc="signals.pion")
       }
-      g.owner = prev_owner
-      g.owner_gen = prev_owner_gen
-      g.owner_maker = None
-      g.owner_arg = -1
+      st.owner = prev_owner
+      st.owner_gen = prev_owner_gen
+      st.owner_maker = None
+      st.owner_arg = -1
     }
-    g.lexical_owner_blocked = prev_blocked
+    st.lexical_owner_blocked = prev_blocked
     let na = ndata[e]
     let after = na.meta
     if !meta_is_alive(after) || unpack_lo(na.gen_watch) != e_gen {
@@ -1674,7 +1754,7 @@ fn run_effect(e : Int) -> Unit {
     let after_flags = meta_flags(after)
     if (after_flags & flag_dispose_after_update) != 0 {
       ndata[e] = NodeVal::{ ..na, meta: meta_with_flags(after, after_flags & bit_not(flag_recursed_check)) }
-      effect_oper(e)
+      effect_oper_in(st, e)
       return
     }
     if (after_flags & flag_watching) != 0 {
@@ -1685,25 +1765,27 @@ fn run_effect(e : Int) -> Unit {
     } else {
       ndata[e] = NodeVal::{ ..na, meta: meta_with_flags(after, after_flags & bit_not(flag_recursed_check)) }
     }
-    purge_deps(e)
+    purge_deps_in(st, e)
   } else if nd_deps(ndata, e) >= 0 {
     nd_set_flags(ndata, e, flag_watching | (nd_flags(ndata, e) & flag_has_child_effect))
   }
 }
 
-fn flush_with_causes() -> Unit {
-  let ndata = g.node_data
-  while g.notify_index < g.queued_length {
-    let (eff, eff_gen) = g.queued[g.notify_index]
-    g.queued[g.notify_index] = (-1, 0)
-    g.notify_index += 1
+fn flush_with_causes_in(st : GraphState) -> Unit {
+  let ndata = st.node_data
+  while st.notify_index < st.queued_length {
+    let q = st.queued[st.notify_index]
+    let eff = unpack_lo(q)
+    let eff_gen = unpack_hi(q)
+    st.queued[st.notify_index] = queued_empty
+    st.notify_index += 1
     if eff >= 0 && nd_alive(ndata, eff) && nd_gen(ndata, eff) == eff_gen {
-      let entry_cause = if g.has_queued_causes {
-        match g.queued_causes.get(eff) {
+      let entry_cause = if st.has_queued_causes {
+        match st.queued_causes.get(eff) {
           Some((c_gen, c)) => {
-            g.queued_causes.remove(eff)
-            if g.queued_causes.length() == 0 {
-              g.has_queued_causes = false
+            st.queued_causes.remove(eff)
+            if st.queued_causes.length() == 0 {
+              st.has_queued_causes = false
             }
             if c_gen == eff_gen { c } else { 0 }
           }
@@ -1712,61 +1794,68 @@ fn flush_with_causes() -> Unit {
       } else {
         0
       }
-      let prev_cause = g.active_cause
-      g.active_cause = entry_cause
-      run_effect(eff)
-      g.active_cause = prev_cause
+      let prev_cause = st.active_cause
+      st.active_cause = entry_cause
+      run_effect_in(st, eff)
+      st.active_cause = prev_cause
     }
   }
 }
 
 fn flush() -> Unit {
-  g.flushing += 1
-  if !g.has_queued_causes && g.active_cause == 0 {
-    while g.notify_index < g.queued_length && !g.has_queued_causes {
-      let (eff, eff_gen) = g.queued[g.notify_index]
-      g.queued[g.notify_index] = (-1, 0)
-      g.notify_index += 1
-      let ndata = g.node_data
+  flush_in(g)
+}
+
+fn flush_in(st : GraphState) -> Unit {
+  st.flushing += 1
+  if !st.has_queued_causes && st.active_cause == 0 {
+    while st.notify_index < st.queued_length && !st.has_queued_causes {
+      let q = st.queued[st.notify_index]
+      let eff = unpack_lo(q)
+      let eff_gen = unpack_hi(q)
+      st.queued[st.notify_index] = queued_empty
+      st.notify_index += 1
+      let ndata = st.node_data
       if eff >= 0 && nd_alive(ndata, eff) && nd_gen(ndata, eff) == eff_gen {
-        run_effect(eff)
+        run_effect_in(st, eff)
       }
     }
   }
-  if g.notify_index < g.queued_length {
-    flush_with_causes()
+  if st.notify_index < st.queued_length {
+    flush_with_causes_in(st)
   }
-  g.notify_index = 0
-  g.queued_length = 0
-  if g.has_queued_causes && g.isolating == 0 {
-    g.queued_causes.clear()
-    g.has_queued_causes = false
+  st.notify_index = 0
+  st.queued_length = 0
+  if st.has_queued_causes && st.isolating == 0 {
+    st.queued_causes.clear()
+    st.has_queued_causes = false
   }
-  if g.has_batch_read_dirty && g.batch_depth == 0 {
-    g.batch_read_dirty.clear()
-    g.has_batch_read_dirty = false
+  if st.has_batch_read_dirty && st.batch_depth == 0 {
+    st.batch_read_dirty.clear()
+    st.has_batch_read_dirty = false
   }
-  g.flushing -= 1
-  if g.flushing == 0 && g.batch_depth == 0 && !g.draining {
-    g.draining = true
+  st.flushing -= 1
+  if st.flushing == 0 && st.batch_depth == 0 && !st.draining {
+    st.draining = true
     let mut a = 0
-    while a < g.afters.length() {
-      let cb = g.afters[a]
-      g.afters[a] = None
+    while a < st.afters.length() {
+      let cb = st.afters[a]
+      st.afters[a] = None
       a += 1
       match cb {
         Some(f) => f()
         None => ()
       }
     }
-    g.afters.clear()
-    g.draining = false
+    st.afters.clear()
+    st.draining = false
   }
 }
 
 pub fn after_flush(f : () -> Unit) -> Unit {
-  if g.flushing > 0 || g.batch_depth > 0 || g.draining {
-    g.afters.push(Some(f))
+  let st = g
+  if st.flushing > 0 || st.batch_depth > 0 || st.draining {
+    st.afters.push(Some(f))
   } else {
     f()
   }
@@ -1774,11 +1863,12 @@ pub fn after_flush(f : () -> Unit) -> Unit {
 
 /// Allocate a globally unique non-zero cause token for propagating provenance across reactive flushes.
 pub fn next_cause() -> Int {
-  g.next_cause += 1
-  if g.next_cause == 0 {
-    g.next_cause = 1
+  let st = g
+  st.next_cause += 1
+  if st.next_cause == 0 {
+    st.next_cause = 1
   }
-  g.next_cause
+  st.next_cause
 }
 
 /// Return the active cause token for the current execution (0 when none is active).
@@ -1789,17 +1879,19 @@ pub fn current_cause() -> Int {
 /// Run `f` with `cause` as the active cause token, restoring the previous token on return.
 /// Any effect dirtied by signal writes inside `f` inherits `cause` when flushed (last-write-wins).
 pub fn with_cause[T](cause : Int, f : () -> T) -> T {
-  let prev = g.active_cause
-  g.active_cause = cause
+  let st = g
+  let prev = st.active_cause
+  st.active_cause = cause
   let out = f()
-  g.active_cause = prev
+  st.active_cause = prev
   out
 }
 
 pub fn after_computing(f : () -> Unit) -> Unit {
+  let st = g
   // (put off while a computed is worked out or held, or while what was put off runs: run after, in the order put off)
-  if g.computing > 0 || g.afters_held > 0 || g.draining_afters {
-    g.computed_afters.push(Some(f))
+  if st.computing > 0 || st.afters_held > 0 || st.draining_afters {
+    st.computed_afters.push(Some(f))
   } else {
     f()
   }
@@ -1816,39 +1908,29 @@ fn check_dirty_settled(e : Int) -> Bool {
 /// than being taken as told already (it was pending as it was checked), and it is not queued again; a stop of it is put
 /// off till then. Found pending again, it is checked again: dirty only if what it reads did change.
 fn check_dirty_settled_res(e : Int) -> CheckDirty {
-  let ndata = g.node_data
+  check_dirty_settled_res_in(g, e)
+}
+
+fn check_dirty_settled_res_in(st : GraphState, e : Int) -> CheckDirty {
+  let ndata = st.node_data
   let e_gen = nd_gen(ndata, e)
-  let alive = fn() { nd_alive(g.node_data, e) && nd_gen(g.node_data, e) == e_gen }
-  // (stopped from what was put off: let go now, as run_effect lets go one stopped as it ran)
-  let stopped = fn() {
-    if (nd_flags(g.node_data, e) & flag_dispose_after_update) == 0 {
-      return false
-    }
-    nd_clear_flags(g.node_data, e, flag_recursed_check)
-    if nd_kind(g.node_data, e) == kind_watch {
-      effect_scope_oper(e)
-    } else {
-      effect_oper(e)
-    }
-    true
-  }
   while true {
-    let res = if nd_deps(ndata, e) >= 0 { check_dirty(nd_deps(ndata, e), e) } else { CheckDirty::Clean }
+    let res = if nd_deps(ndata, e) >= 0 { check_dirty_in(st, nd_deps(ndata, e), e) } else { CheckDirty::Clean }
     // (let go meanwhile: what was put off runs all the same, its slot, another's now perhaps, left alone)
-    if !alive() {
-      computed_afters_due()
+    if !settled_alive(ndata, e, e_gen) {
+      computed_afters_due_in(st)
       return res
     }
     // (inside a run of what was put off, or held: that run takes what this puts off, this one only checks)
-    if g.computing > 0 || g.afters_held > 0 || g.draining_afters || g.computed_afters.length() == 0 {
+    if st.computing > 0 || st.afters_held > 0 || st.draining_afters || st.computed_afters.length() == 0 {
       return res
     }
     if res is CheckDirty::Dirty {
       // (found dirty: said so on it before what was put off runs, as check_dirty says it of no single reader of what it
       // brought up to date, so that one asking of it meanwhile (Watch::changed_now, a read out) finds it changed)
       nd_set_flags(ndata, e, (nd_flags(ndata, e) & bit_not(flag_pending)) | flag_recursed_check | flag_dirty)
-      computed_afters_due()
-      if !alive() || stopped() {
+      computed_afters_due_in(st)
+      if !settled_alive(ndata, e, e_gen) || settled_stopped(ndata, e) {
         return CheckDirty::Clean
       }
       nd_clear_flags(ndata, e, flag_recursed_check)
@@ -1863,8 +1945,8 @@ fn check_dirty_settled_res(e : Int) -> CheckDirty {
       continue
     }
     nd_set_flags(ndata, e, (nd_flags(ndata, e) & bit_not(flag_pending | flag_recursed)) | flag_recursed_check)
-    computed_afters_due()
-    if !alive() || stopped() {
+    computed_afters_due_in(st)
+    if !settled_alive(ndata, e, e_gen) || settled_stopped(ndata, e) {
       return CheckDirty::Clean
     }
     nd_clear_flags(ndata, e, flag_recursed_check | flag_recursed)
@@ -1881,54 +1963,78 @@ fn check_dirty_settled_res(e : Int) -> CheckDirty {
   CheckDirty::Clean
 }
 
+/// Whether `e` is still the node of gen `e_gen` check_dirty_settled_res began with.
+fn settled_alive(ndata : Array[NodeVal], e : Int, e_gen : Int) -> Bool {
+  nd_alive(ndata, e) && nd_gen(ndata, e) == e_gen
+}
+
+/// Whether `e` was stopped from what was put off: let go now, as run_effect lets go one stopped as it ran.
+fn settled_stopped(ndata : Array[NodeVal], e : Int) -> Bool {
+  if (nd_flags(ndata, e) & flag_dispose_after_update) == 0 {
+    return false
+  }
+  nd_clear_flags(ndata, e, flag_recursed_check)
+  if nd_kind(ndata, e) == kind_watch {
+    effect_scope_oper(e)
+  } else {
+    effect_oper(e)
+  }
+  true
+}
+
 /// Runs what after_computing put off, once no computed is being worked out. Never from inside update_computed: a
 /// computed it brought up to date has not yet marked its readers dirty there, and a write the callback makes flushes
 /// effects that would read those readers' old values as clean.
-fn computed_afters_due() -> Unit {
-  if g.computing > 0 || g.afters_held > 0 || g.draining_afters || g.computed_afters.length() == 0 {
+fn computed_afters_due_in(st : GraphState) -> Unit {
+  if st.computing > 0 || st.afters_held > 0 || st.draining_afters || st.computed_afters.length() == 0 {
     return
   }
   // (run in the order put off, one put off meanwhile run after by this same run, never in a run inside it)
-  g.draining_afters = true
-  let was = g.active_sub
-  g.active_sub = -1
+  st.draining_afters = true
+  let was = st.active_sub
+  st.active_sub = -1
   let mut i = 0
-  while i < g.computed_afters.length() {
-    let f = g.computed_afters[i]
-    g.computed_afters[i] = None
+  while i < st.computed_afters.length() {
+    let f = st.computed_afters[i]
+    st.computed_afters[i] = None
     i = i + 1
     match f {
       Some(run) => run()
       None => ()
     }
   }
-  g.active_sub = was
-  g.computed_afters.clear()
-  g.draining_afters = false
+  st.active_sub = was
+  st.computed_afters.clear()
+  st.draining_afters = false
 }
 
-fn report_untracked_read(node_id : Int) -> Unit {
-  if g.untracked_depth == 0 {
+fn report_untracked_read_in(st : GraphState, node_id : Int) -> Unit {
+  if st.untracked_depth == 0 {
     match on_untracked_read.v {
-      Some(tell) => tell(node_handle(node_id))
+      Some(tell) => tell(node_handle_in(st, node_id))
       None => ()
     }
   }
 }
 
 fn has_live_active_sub() -> Bool {
-  let ndata = g.node_data
-  if g.active_sub < 0 {
-    return g.active_sub == probe_sub_id
+  has_live_active_sub_in(g)
+}
+
+fn has_live_active_sub_in(st : GraphState) -> Bool {
+  let ndata = st.node_data
+  if st.active_sub < 0 {
+    return st.active_sub == probe_sub_id
   }
-  nd_alive(ndata, g.active_sub) && (nd_flags(ndata, g.active_sub) & flag_dispose_after_update) == 0
+  nd_alive(ndata, st.active_sub) && (nd_flags(ndata, st.active_sub) & flag_dispose_after_update) == 0
 }
 
 /// Non-generic `flag_pending` resolution for `Computed::get[T]`.
 /// Returns `true` when the computed node is stale and must recompute.
 fn computed_check_pending(node_id : Int, node_gen : Int, state_node_id : Int) -> Bool {
-  let ndata = g.node_data
-  match check_dirty(nd_deps(ndata, node_id), node_id) {
+  let st = g
+  let ndata = st.node_data
+  match check_dirty_in(st, nd_deps(ndata, node_id), node_id) {
     CheckDirty::Dirty => true
     CheckDirty::HoldPending =>
     state_node_id != node_id || !nd_alive(ndata, node_id) || nd_gen(ndata, node_id) != node_gen
@@ -1942,43 +2048,43 @@ fn computed_check_pending(node_id : Int, node_gen : Int, state_node_id : Int) ->
   }
 }
 
-fn computed_after_update(nid : Int, state_node_id : Int) -> Unit {
-  let ldata = g.link_data
-  let ndata = g.node_data
+fn computed_after_update_in(st : GraphState, nid : Int, state_node_id : Int) -> Unit {
+  let ldata = st.link_data
+  let ndata = st.node_data
   if state_node_id == nid {
     let subs = nd_subs(ndata, nid)
     if subs >= 0 && lk_alive(ldata, subs) {
-      shallow_propagate(subs)
+      shallow_propagate_in(st, subs)
     }
   }
 }
 
-fn computed_init_begin(node_id : Int) -> Int {
-  let ndata = g.node_data
+fn computed_init_begin_in(st : GraphState, node_id : Int) -> Int {
+  let ndata = st.node_data
   nd_set_flags(ndata, node_id, flag_mutable | flag_recursed_check)
-  let prev_sub = g.active_sub
-  g.active_sub = node_id
-  g.computing += 1
-  let was_blocked = if owner_block() { 1 } else { 0 }
+  let prev_sub = st.active_sub
+  st.active_sub = node_id
+  st.computing += 1
+  let was_blocked = if owner_block_in(st) { 1 } else { 0 }
   ((prev_sub + 1) << 1) | was_blocked
 }
 
 /// Epilogue of a first update, first half, before its value is stored: as computed_take_mid, the generation of
 /// `node_id` if it was read meanwhile (only what an update of it nested in this one handed out can have been), else `-1`.
 /// finish_computed_read follows once the value is stored.
-fn computed_init_take_mid(node_id : Int, saved : Int) -> Int {
-  let ndata = g.node_data
-  g.computing -= 1
-  g.active_sub = (saved >> 1) - 1
-  owner_unblock((saved & 1) != 0)
+fn computed_init_take_mid_in(st : GraphState, node_id : Int, saved : Int) -> Int {
+  let ndata = st.node_data
+  st.computing -= 1
+  st.active_sub = (saved >> 1) - 1
+  owner_unblock_in(st, (saved & 1) != 0)
   let was = nd_take_flags(ndata, node_id, flag_recursed_check | flag_read_mid_update)
   if (was & flag_read_mid_update) != 0 { nd_gen(ndata, node_id) } else { -1 }
 }
 
-fn computed_unwatch_if_unused(node_id : Int) -> Unit {
-  let ndata = g.node_data
+fn computed_unwatch_if_unused_in(st : GraphState, node_id : Int) -> Unit {
+  let ndata = st.node_data
   if node_id >= 0 && nd_subs(ndata, node_id) < 0 {
-    unwatched_node(node_id)
+    unwatched_node_in(st, node_id)
   }
 }
 
@@ -2018,9 +2124,10 @@ fn computed_get_step(ndata : Array[NodeVal], node_id : Int, state_node_id : Int)
 }
 
 pub fn Computed::get[T](self : Computed[T]) -> T {
+  let st = g
   // (`1`: read detached, from `get_detached`; `2`: a detached read reading through a node a reader took meanwhile,
   // straight to that node; taken once)
-  let route = computed_get_route(self.meta.to_int())
+  let route = computed_get_route_in(st, self.meta.to_int())
   let has_sub = (route & 4) != 0
   if (route & 3) == 1 {
     if self.meta.to_int() == detached_running {
@@ -2033,7 +2140,7 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
         }
       }
     }
-    let depth = computed_detached_begin(self.meta.to_int())
+    let depth = computed_detached_begin_in(st, self.meta.to_int())
     let leave = ctx_enter_leave(self.ctx_enter)
     let read = match self.untracked_read {
       Some(r) => r()
@@ -2048,9 +2155,9 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
       // (a reader came to follow it as its node was let go or its context entered: read through that node, before what
       // the read made, that reader too maybe, is stopped; never routed here again)
       (None, _) if self.meta.to_int() >= 0 => {
-        g.detached_mode = 2
+        st.detached_mode = 2
         let v = self.get()
-        g.detached_mode = 0
+        st.detached_mode = 0
         v
       }
       // (a computed reading nothing, let go clean: its value stands till invalidated)
@@ -2094,7 +2201,7 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
   let own = self.meta.to_int()
   let node_id = if own >= 0 { own } else { ensure_computed_slot(self) }
   let is_untracked = (self.meta & computed_untracked_dispose) != 0L && !has_sub
-  let ndata = g.node_data
+  let ndata = st.node_data
   let flags = nd_flags(ndata, node_id)
   if flags == 0 || (flags & (flag_dirty | flag_pending | flag_recursed_check)) != 0 {
     let step = computed_get_step(ndata, node_id, self.meta.to_int())
@@ -2104,38 +2211,38 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
       let nid = if now >= 0 { now } else { ensure_computed_slot(self) }
       // (what after_computing put off held till its same is asked and its readers are told: a computed a same or a
       // reader reads meanwhile runs none of it, afters_held)
-      g.afters_held += 1
+      st.afters_held += 1
       if update_computed(nid, self) {
-        computed_after_update(nid, self.meta.to_int())
+        computed_after_update_in(st, nid, self.meta.to_int())
       }
-      g.afters_held -= 1
+      st.afters_held -= 1
     } else if step == 2 {
       // (held as an update is: what after_computing put off runs once its readers are told, not from a read its same or a
       // let go makes)
-      g.afters_held += 1
-      let prev_sub = computed_init_begin(node_id)
+      st.afters_held += 1
+      let prev_sub = computed_init_begin_in(st, node_id)
       let leave = ctx_enter_leave(self.ctx_enter)
       let init_val = (self.getter)(None)
       ctx_leave(leave)
-      let mid = computed_init_take_mid(node_id, prev_sub)
+      let mid = computed_init_take_mid_in(st, node_id, prev_sub)
       // (stored before any callback runs, as update_computed does: its same, or one a let go runs, may work it out again)
       let held = if mid < 0 { None } else { self.value }
       self.value = Some(init_val)
-      finish_computed_read(node_id)
+      finish_computed_read_in(st, node_id)
       if mid >= 0 {
         let differs = match held {
           Some(h) => !(self.same)(h, init_val)
           None => true
         }
         if differs {
-          computed_mid_read_differs(node_id, mid, self.meta.to_int())
+          computed_mid_read_differs_in(st, node_id, mid, self.meta.to_int())
         }
       }
-      g.afters_held -= 1
+      st.afters_held -= 1
     }
   }
   if self.meta.to_int() >= 0 {
-    track(self.meta.to_int())
+    track_in(st, self.meta.to_int())
   }
   let value = match self.value {
     Some(v) => v
@@ -2145,35 +2252,35 @@ pub fn Computed::get[T](self : Computed[T]) -> T {
     }
   }
   if is_untracked {
-    computed_unwatch_if_unused(self.meta.to_int())
+    computed_unwatch_if_unused_in(st, self.meta.to_int())
   }
   if (self.meta & computed_retired) != 0L && self.meta.to_int() >= 0 {
-    computed_retire_node(self.meta.to_int())
+    computed_retire_node_in(st, self.meta.to_int())
   }
   // (what after_computing put off runs once this computed is up to date and has told its readers, never between)
-  computed_afters_due()
+  computed_afters_due_in(st)
   value
 }
 
 /// How `Computed::get` reads the computed on `own` (non-generic): bits 0-1 `1` detached, `0` untracked (no reader, not
 /// detached), `2` as usual (through its node); bit 2 a live reader. Takes `g.detached_mode` once (`1`: from
 /// `get_detached`; `2`: a detached read reading through a node a reader took meanwhile, straight to that node).
-fn computed_get_route(own : Int) -> Int {
-  let mode = g.detached_mode
+fn computed_get_route_in(st : GraphState, own : Int) -> Int {
+  let mode = st.detached_mode
   if mode != 0 {
-    g.detached_mode = 0
+    st.detached_mode = 0
   }
   // (as has_live_active_sub, inline: read on every get)
-  let sub = g.active_sub
+  let sub = st.active_sub
   if sub >= 0 {
-    let ndata = g.node_data
+    let ndata = st.node_data
     if nd_alive(ndata, sub) && (nd_flags(ndata, sub) & flag_dispose_after_update) == 0 {
       return if mode == 1 { 5 } else { 6 }
     }
   } else if sub == probe_sub_id {
     return if mode == 1 { 5 } else { 6 }
   }
-  if mode == 1 || (mode == 0 && computed_get_detours(own)) {
+  if mode == 1 || (mode == 0 && computed_get_detours_in(st, own)) {
     1
   } else if mode == 0 {
     0
@@ -2190,7 +2297,11 @@ fn computed_detached_finish(own : Int, depth : Int) -> Unit {
 }
 
 fn signal_report_untracked_unallocated() -> Unit {
-  if g.untracked_depth == 0 {
+  signal_report_untracked_unallocated_in(g)
+}
+
+fn signal_report_untracked_unallocated_in(st : GraphState) -> Unit {
+  if st.untracked_depth == 0 {
     match on_untracked_read.v {
       Some(tell) => tell(ReactiveNode::{ id: -1, gen: 0 })
       None => ()
@@ -2198,27 +2309,28 @@ fn signal_report_untracked_unallocated() -> Unit {
   }
 }
 
-fn signal_propagate_subs(node_id : Int) -> Unit {
-  let ndata = g.node_data
+fn signal_propagate_subs_in(st : GraphState, node_id : Int) -> Unit {
+  let ndata = st.node_data
   let subs = nd_subs(ndata, node_id)
   if subs >= 0 {
-    shallow_propagate(subs)
+    shallow_propagate_in(st, subs)
   }
 }
 
 pub fn Signal::get[T](self : Signal[T]) -> T {
-  let has_sub = has_live_active_sub()
+  let st = g
+  let has_sub = has_live_active_sub_in(st)
   // (`self.meta.to_int()`: its node id, the low 32 bits of `meta`)
   let own = self.meta.to_int()
   if !has_sub && own < 0 {
-    signal_report_untracked_unallocated()
+    signal_report_untracked_unallocated_in(st)
     return self.current
   }
   let node_id = if has_sub { ensure_signal_slot(self) } else { own }
-  if (nd_flags(g.node_data, node_id) & flag_dirty) != 0 && update_signal(node_id, self) {
-    signal_propagate_subs(node_id)
+  if (nd_flags(st.node_data, node_id) & flag_dirty) != 0 && update_signal(node_id, self) {
+    signal_propagate_subs_in(st, node_id)
   }
-  track(node_id)
+  track_in(st, node_id)
   self.current
 }
 
@@ -2243,8 +2355,9 @@ pub fn Computed::set_broadcast[T](self : Computed[T], on : Bool) -> Unit {
 
 /// Marks the live node `id` (if any) of a signal or computed as a broadcast, or not.
 fn node_set_broadcast(id : Int, on : Bool) -> Unit {
-  if id >= 0 && nd_alive(g.node_data, id) {
-    nd_set_broadcast(g.node_data, id, on)
+  let st = g
+  if id >= 0 && nd_alive(st.node_data, id) {
+    nd_set_broadcast(st.node_data, id, on)
   }
 }
 
@@ -2253,26 +2366,31 @@ pub fn Signal::set[T](self : Signal[T], value : T, loc~ : String = "") -> Unit {
 }
 
 fn record_set(loc : String) -> Unit {
-  probe_note_write()
-  if g.watch_read_depth > 0 && g.watch_read_sets.length() < 4 {
-    g.watch_read_sets.push(loc)
-  }
-  g.set_at = loc
-  g.sets_count += 1
+  record_set_in(g, loc)
 }
 
-fn signal_set_same_cause(node_id : Int) -> Unit {
-  let ndata = g.node_data
+fn record_set_in(st : GraphState, loc : String) -> Unit {
+  probe_note_write_in(st)
+  if st.watch_read_depth > 0 && st.watch_read_sets.length() < 4 {
+    st.watch_read_sets.push(loc)
+  }
+  st.set_at = loc
+  st.sets_count += 1
+}
+
+fn signal_set_same_cause_in(st : GraphState, node_id : Int) -> Unit {
+  let ndata = st.node_data
   if (nd_flags(ndata, node_id) & flag_dirty) != 0 ||
-  (g.has_batch_read_dirty && g.batch_read_dirty.get(node_id) == Some(nd_gen(ndata, node_id))) {
+  (st.has_batch_read_dirty && st.batch_read_dirty.get(node_id) == Some(nd_gen(ndata, node_id))) {
     let subs = nd_subs(ndata, node_id)
     if subs >= 0 {
-      propagate_cause(subs)
+      propagate_cause_in(st, subs)
     }
   }
 }
 
 pub fn Signal::set_at[T](self : Signal[T], value : T, loc : String) -> Unit {
+  let st = g
   let changed = !(self.same)(self.pending, value)
   // (its node id, the low 32 bits of `meta`)
   let node_id = self.meta.to_int()
@@ -2280,15 +2398,15 @@ pub fn Signal::set_at[T](self : Signal[T], value : T, loc : String) -> Unit {
     self.pending = value
     self.current = value
     if changed {
-      record_set(loc)
+      record_set_in(st, loc)
     }
     return
   }
   self.pending = value
   if changed {
-    tell_changed(node_id, loc)
-  } else if g.active_cause != 0 {
-    signal_set_same_cause(node_id)
+    tell_changed_in(st, node_id, loc)
+  } else if st.active_cause != 0 {
+    signal_set_same_cause_in(st, node_id)
   }
 }
 
@@ -2298,52 +2416,60 @@ pub fn Signal::update[T](self : Signal[T], f : (T) -> T, loc~ : String = "") -> 
 }
 
 /// A signal set to a value not the same: marked dirty, its readers told (non-generic, for `Signal::set_at`).
-fn tell_changed(node_id : Int, loc : String) -> Unit {
-  nd_set_flags(g.node_data, node_id, flag_mutable | flag_dirty)
-  tell_set(node_id, loc)
+fn tell_changed_in(st : GraphState, node_id : Int, loc : String) -> Unit {
+  nd_set_flags(st.node_data, node_id, flag_mutable | flag_dirty)
+  tell_set_in(st, node_id, loc)
 }
 
 fn tell_set(node_id : Int, loc : String) -> Unit {
-  let ndata = g.node_data
-  record_set(loc)
+  tell_set_in(g, node_id, loc)
+}
+
+fn tell_set_in(st : GraphState, node_id : Int, loc : String) -> Unit {
+  let ndata = st.node_data
+  record_set_in(st, loc)
   let subs = nd_subs(ndata, node_id)
   if subs >= 0 {
-    let was_has = g.has_setting
-    let was_set = g.setting
-    g.has_setting = true
-    g.setting = loc
-    propagate(subs, g.run_depth != 0)
-    if g.batch_depth == 0 {
-      flush()
+    let was_has = st.has_setting
+    let was_set = st.setting
+    st.has_setting = true
+    st.setting = loc
+    propagate_in(st, subs, st.run_depth != 0)
+    if st.batch_depth == 0 {
+      flush_in(st)
     }
-    g.has_setting = was_has
-    g.setting = was_set
+    st.has_setting = was_has
+    st.setting = was_set
   }
 }
 
 fn track(dep : Int) -> Unit {
-  let ndata = g.node_data
-  let sub = g.active_sub
+  track_in(g, dep)
+}
+
+fn track_in(st : GraphState, dep : Int) -> Unit {
+  let ndata = st.node_data
+  let sub = st.active_sub
   if sub < 0 {
     if sub == probe_sub_id {
-      probe_track(dep)
+      probe_track_in(st, dep)
     } else {
-      report_untracked_read(dep)
+      report_untracked_read_in(st, dep)
     }
     return
   }
   if !nd_alive(ndata, sub) || (nd_flags(ndata, sub) & flag_dispose_after_update) != 0 {
-    report_untracked_read(dep)
+    report_untracked_read_in(st, dep)
     return
   }
-  track_into(sub, dep)
+  track_into_in(st, sub, dep)
 }
 
 /// `dep` read by `sub` (a live reader): linked, or its link from the last read taken again.
-fn track_into(sub : Int, dep : Int) -> Unit {
+fn track_into_in(st : GraphState, sub : Int, dep : Int) -> Unit {
   // (on the hot path of every read: each link read once, the one taken again written back whole)
-  let ldata = g.link_data
-  let ndata = g.node_data
+  let ldata = st.link_data
+  let ndata = st.node_data
   let sn = ndata[sub]
   let tail = unpack_hi(sn.deps_pair)
   let nd = if tail >= 0 {
@@ -2358,43 +2484,55 @@ fn track_into(sub : Int, dep : Int) -> Unit {
   if nd >= 0 {
     let nl = ldata[nd]
     if unpack_lo(nl.dep_sub) == dep {
-      ldata[nd] = LinkVal::{ ..nl, gen_ver: pack_set_hi(nl.gen_ver, g.cycle) }
+      ldata[nd] = LinkVal::{ ..nl, gen_ver: pack_set_hi(nl.gen_ver, st.cycle) }
       ndata[sub] = NodeVal::{ ..sn, deps_pair: pack_set_hi(sn.deps_pair, nd) }
       return
     }
   }
-  link_nodes(dep, sub, g.cycle)
+  link_nodes_in(st, dep, sub, st.cycle)
 }
 
 fn run_cleanup(e : Int) -> Unit {
-  let cb = nd_take_cleanup(e)
+  run_cleanup_in(g, e)
+}
+
+fn run_cleanup_in(st : GraphState, e : Int) -> Unit {
+  let cb = nd_take_cleanup_in(st, e)
   if !physical_equal(cb, no_node_cb) {
-    let prev_sub = g.active_sub
-    g.active_sub = -1
-    let was_blocked = owner_block()
+    let prev_sub = st.active_sub
+    st.active_sub = -1
+    let was_blocked = owner_block_in(st)
     cb()
-    owner_unblock(was_blocked)
-    g.active_sub = prev_sub
+    owner_unblock_in(st, was_blocked)
+    st.active_sub = prev_sub
   }
 }
 
 fn effect_oper(e : Int) -> Unit {
-  let cb = nd_take_cleanup(e)
+  effect_oper_in(g, e)
+}
+
+fn effect_oper_in(st : GraphState, e : Int) -> Unit {
+  let cb = nd_take_cleanup_in(st, e)
   // (what its children's cleanups and its own make is hung on no outer owner)
-  let was_blocked = owner_block()
-  effect_scope_oper(e)
+  let was_blocked = owner_block_in(st)
+  effect_scope_oper_in(st, e)
   if !physical_equal(cb, no_node_cb) {
-    let prev_sub = g.active_sub
-    g.active_sub = -1
+    let prev_sub = st.active_sub
+    st.active_sub = -1
     cb()
-    g.active_sub = prev_sub
+    st.active_sub = prev_sub
   }
-  owner_unblock(was_blocked)
+  owner_unblock_in(st, was_blocked)
 }
 
 fn effect_scope_oper(e : Int) -> Unit {
-  let ldata = g.link_data
-  let ndata = g.node_data
+  effect_scope_oper_in(g, e)
+}
+
+fn effect_scope_oper_in(st : GraphState, e : Int) -> Unit {
+  let ldata = st.link_data
+  let ndata = st.node_data
   if e < 0 {
     return
   }
@@ -2406,9 +2544,9 @@ fn effect_scope_oper(e : Int) -> Unit {
   let defer_free = (meta_flags(n.meta) & flag_recursed_check) != 0
   let wid = unpack_hi(n.gen_watch)
   if meta_kind(n.meta) == kind_watch && wid >= 0 {
-    let o = g.watches[wid]
+    let o = st.watches[wid]
     if (o.gen_flags & watch_has_causes) != 0L {
-      watch_drop_causes(wid)
+      watch_drop_causes_in(st, wid)
     }
     o.changed = no_node_cb
     o.marked = no_node_cb
@@ -2418,7 +2556,7 @@ fn effect_scope_oper(e : Int) -> Unit {
     o.gen_flags = (o.gen_flags | watch_stale | watch_gone) & bit_not64(watch_resting | watch_has_marked | watch_use_event)
     if !defer_free {
       nd_set_watch_id(ndata, e, -1)
-      g.free_watches.push(wid)
+      st.free_watches.push(wid)
     }
   }
   if defer_free {
@@ -2427,7 +2565,7 @@ fn effect_scope_oper(e : Int) -> Unit {
     if subs >= 0 {
       let sl = ldata[subs]
       if gv_alive(sl.gen_ver) {
-        let _ = unlink_edge(subs, unpack_hi(sl.dep_sub))
+        let _ = unlink_edge_in(st, subs, unpack_hi(sl.dep_sub))
       }
     }
     return
@@ -2443,10 +2581,10 @@ fn effect_scope_oper(e : Int) -> Unit {
   if subs >= 0 {
     let sl = ldata[subs]
     if gv_alive(sl.gen_ver) {
-      let _ = unlink_edge(subs, unpack_hi(sl.dep_sub))
+      let _ = unlink_edge_in(st, subs, unpack_hi(sl.dep_sub))
     }
   }
-  free_node(e)
+  free_node_in(st, e)
 }
 
 fn dispose_all_deps_in_reverse(sub : Int) -> Unit {
@@ -2456,8 +2594,12 @@ fn dispose_all_deps_in_reverse(sub : Int) -> Unit {
 /// Unlink what `sub` reads, last first. With `stop_if_watched`, stop as soon as `sub` is followed again: a reader that
 /// came to follow it as what it read let go of it (`on_unwatched`) has worked it out, its links now what it reads.
 fn dispose_deps_in_reverse(sub : Int, stop_if_watched : Bool) -> Unit {
-  let ldata = g.link_data
-  let ndata = g.node_data
+  dispose_deps_in_reverse_in(g, sub, stop_if_watched)
+}
+
+fn dispose_deps_in_reverse_in(st : GraphState, sub : Int, stop_if_watched : Bool) -> Unit {
+  let ldata = st.link_data
+  let ndata = st.node_data
   if sub < 0 || !nd_alive(ndata, sub) {
     return
   }
@@ -2486,17 +2628,33 @@ fn dispose_deps_in_reverse(sub : Int, stop_if_watched : Bool) -> Unit {
     if last != tail {
       ndata[sub] = NodeVal::{ ..n, deps_pair: pack_set_hi(n.deps_pair, last) }
     }
-    let _ = unlink_edge(last, sub)
+    let _ = unlink_edge_in(st, last, sub)
   }
 }
 
 fn purge_deps(sub : Int) -> Unit {
-  let ldata = g.link_data
-  let ndata = g.node_data
-  if sub < 0 || !nd_alive(ndata, sub) {
+  purge_deps_in(g, sub)
+}
+
+fn purge_deps_in(st : GraphState, sub : Int) -> Unit {
+  let ldata = st.link_data
+  let ndata = st.node_data
+  if sub < 0 {
     return
   }
-  let gen = nd_gen(ndata, sub)
+  let n0 = ndata[sub]
+  if !meta_is_alive(n0.meta) {
+    return
+  }
+  // (as it nearly always is: what it read last is its last dep still, nothing after it to let go)
+  let tail0 = unpack_hi(n0.deps_pair)
+  if tail0 >= 0 {
+    let tl0 = ldata[tail0]
+    if gv_alive(tl0.gen_ver) && unpack_hi(tl0.dep_links) < 0 {
+      return
+    }
+  }
+  let gen = unpack_lo(n0.gen_watch)
   while true {
     let n = ndata[sub]
     if !meta_is_alive(n.meta) || unpack_lo(n.gen_watch) != gen {
@@ -2512,7 +2670,7 @@ fn purge_deps(sub : Int) -> Unit {
     if dep < 0 || !lk_alive(ldata, dep) {
       break
     }
-    let _ = unlink_edge(dep, sub)
+    let _ = unlink_edge_in(st, dep, sub)
   }
 }
 
@@ -2541,8 +2699,9 @@ pub fn Computed::dispose[T](self : Computed[T]) -> Unit {
 /// Whether the dispose of the computed on `node_id` waits for its update or an extra read under way to end (marked so,
 /// non-generic, for `Computed::dispose`).
 fn computed_dispose_deferred(node_id : Int) -> Bool {
-  if (nd_flags(g.node_data, node_id) & flag_recursed_check) != 0 || computed_extra_reading(node_id) {
-    nd_add_flags(g.node_data, node_id, flag_dispose_after_update)
+  let st = g
+  if (nd_flags(st.node_data, node_id) & flag_recursed_check) != 0 || computed_extra_reading_in(st, node_id) {
+    nd_add_flags(st.node_data, node_id, flag_dispose_after_update)
     return true
   }
   false
@@ -2550,9 +2709,10 @@ fn computed_dispose_deferred(node_id : Int) -> Bool {
 
 /// The computed on `node_id` disposed at once (non-generic, for `Computed::dispose`).
 fn computed_dispose_now(node_id : Int) -> Unit {
-  nd_set_on_dispose(node_id, no_node_cb)
-  nd_add_flags(g.node_data, node_id, flag_dirty)
-  unwatched_node(node_id)
+  let st = g
+  nd_set_on_dispose_in(st, node_id, no_node_cb)
+  nd_add_flags(st.node_data, node_id, flag_dirty)
+  unwatched_node_in(st, node_id)
 }
 
 /// Let this computed go as its owner does, safely (two-phase): what it read is let go of at once where nothing reads
@@ -2570,14 +2730,18 @@ pub fn Computed::retire[T](self : Computed[T]) -> Unit {
 }
 
 fn computed_retire_node(node_id : Int) -> Unit {
-  let ndata = g.node_data
+  computed_retire_node_in(g, node_id)
+}
+
+fn computed_retire_node_in(st : GraphState, node_id : Int) -> Unit {
+  let ndata = st.node_data
   if !nd_alive(ndata, node_id) || nd_kind(ndata, node_id) != kind_computed {
     return
   }
   // (while it works its value out, nothing yet: its reader may still come to follow it once the read ends, so it is let
   // go of as that read ends with nothing following it, Computed::get, Computed::reading)
-  if (nd_flags(ndata, node_id) & flag_recursed_check) == 0 && !computed_extra_reading(node_id) && nd_subs(ndata, node_id) < 0 {
-    unwatched_node(node_id)
+  if (nd_flags(ndata, node_id) & flag_recursed_check) == 0 && !computed_extra_reading_in(st, node_id) && nd_subs(ndata, node_id) < 0 {
+    unwatched_node_in(st, node_id)
   }
 }
 
@@ -2596,9 +2760,13 @@ pub fn Signal::watched_awake[T](self : Signal[T]) -> Bool {
 }
 
 fn has_awake_sub(node_id : Int, seen : Array[Int]) -> Bool {
-  let ldata = g.link_data
-  let ndata = g.node_data
-  let wdata = g.watches
+  has_awake_sub_in(g, node_id, seen)
+}
+
+fn has_awake_sub_in(st : GraphState, node_id : Int, seen : Array[Int]) -> Bool {
+  let ldata = st.link_data
+  let ndata = st.node_data
+  let wdata = st.watches
   let mut l = nd_subs(ndata, node_id)
   while l >= 0 {
     let s = lk_sub(ldata, l)
@@ -2621,7 +2789,7 @@ fn has_awake_sub(node_id : Int, seen : Array[Int]) -> Bool {
       }
       if !visited {
         seen.push(s)
-        if has_awake_sub(s, seen) {
+        if has_awake_sub_in(st, s, seen) {
           return true
         }
       }
@@ -2666,16 +2834,18 @@ pub fn untracked_depth() -> Int {
 /// Enter an untracked scope as `untracked(f)` does, with no closure to make: reads until `end_untracked(prev)` follow
 /// nothing and report no untracked read. Pair each with exactly one `end_untracked` of what it returned, innermost first.
 pub fn start_untracked() -> Int {
-  g.untracked_depth += 1
-  let prev = g.active_sub
-  g.active_sub = -1
+  let st = g
+  st.untracked_depth += 1
+  let prev = st.active_sub
+  st.active_sub = -1
   prev
 }
 
 /// Leave the untracked scope `start_untracked` entered, giving back the subscriber it returned.
 pub fn end_untracked(prev : Int) -> Unit {
-  g.untracked_depth -= 1
-  g.active_sub = prev
+  let st = g
+  st.untracked_depth -= 1
+  st.active_sub = prev
 }
 
 pub fn Signal::untracked[T](self : Signal[T]) -> T {
@@ -2695,11 +2865,15 @@ pub fn Computed::untracked[T](self : Computed[T]) -> T {
 /// Whether a computed of node `node_id` (`-1`: none), read with no reader, is followed by nothing and not being worked
 /// out (nor read for, `Computed::reading`): what `Computed::get_detached` works out with no node.
 fn computed_detached_free(node_id : Int) -> Bool {
+  computed_detached_free_in(g, node_id)
+}
+
+fn computed_detached_free_in(st : GraphState, node_id : Int) -> Bool {
   if node_id < 0 {
     return true
   }
-  let ndata = g.node_data
-  nd_subs(ndata, node_id) < 0 && (nd_flags(ndata, node_id) & flag_recursed_check) == 0 && !computed_extra_reading(node_id)
+  let ndata = st.node_data
+  nd_subs(ndata, node_id) < 0 && (nd_flags(ndata, node_id) & flag_recursed_check) == 0 && !computed_extra_reading_in(st, node_id)
 }
 
 fn computed_release_detached(id : Int) -> Unit {
@@ -2710,8 +2884,8 @@ fn computed_release_detached(id : Int) -> Unit {
 
 /// Whether `Computed::get` with no reader is to be read detached: under a detached read (a getter it works out reading
 /// another computed), what nothing follows is worked out with no node too, so nothing down the chain is followed.
-fn computed_get_detours(node_id : Int) -> Bool {
-  g.detached_subs.length() > 0 && computed_detached_free(node_id)
+fn computed_get_detours_in(st : GraphState, node_id : Int) -> Bool {
+  st.detached_subs.length() > 0 && computed_detached_free_in(st, node_id)
 }
 
 // (the owner of what a getter worked out detached makes by `effect`, `effect_scope` or a watch: a scope made on first
@@ -2726,32 +2900,37 @@ let detached_owner_maker : Option[(Int) -> Option[ReactiveNode]] = Some(fn(_arg 
 /// followed by nothing, is let go first, under that owner: kept, its links to what it read before would stand as clean,
 /// unaware of what this read reads. Gives the owner frame for `computed_detached_end`.
 fn computed_detached_begin(node_id : Int) -> Int {
+  computed_detached_begin_in(g, node_id)
+}
+
+fn computed_detached_begin_in(st : GraphState, node_id : Int) -> Int {
   let depth = push_lazy_owner_opt(detached_owner_maker, -1)
-  g.lexical_owner_blocked = true
-  g.detached_subs.push(start_untracked())
-  g.computing += 1
+  st.lexical_owner_blocked = true
+  st.detached_subs.push(start_untracked())
+  st.computing += 1
   if node_id >= 0 {
-    unwatched_node(node_id)
+    unwatched_node_in(st, node_id)
   }
   depth
 }
 
 fn computed_detached_end(depth : Int) -> Unit {
+  let st = g
   // (stopped while still the owner: what a cleanup makes as it stops lands on a fresh one, stopped in turn)
-  while g.owner >= 0 {
-    let made = ReactiveNode::{ id: g.owner, gen: g.owner_gen }
-    g.owner = -1
-    g.owner_gen = 0
-    g.owner_maker = detached_owner_maker
+  while st.owner >= 0 {
+    let made = ReactiveNode::{ id: st.owner, gen: st.owner_gen }
+    st.owner = -1
+    st.owner_gen = 0
+    st.owner_maker = detached_owner_maker
     scope_stop(made)
   }
-  g.computing -= 1
-  match g.detached_subs.pop() {
+  st.computing -= 1
+  match st.detached_subs.pop() {
     Some(prev) => end_untracked(prev)
     None => halt::saying("mismatched computed_detached_begin/end", loc="signals.pion")
   }
   pop_owner(depth)
-  computed_afters_due()
+  computed_afters_due_in(st)
 }
 
 // (the low word of `Computed::meta` while its getter runs detached: no node, as `-1`, but under way)
@@ -2771,14 +2950,15 @@ fn computed_cyclic_detached_halt(made_at : String) -> Unit {
 /// read ends. Read again from its own detached getter, it gives what it last held (as a read of it mid-update does),
 /// and halts if it holds nothing yet.
 pub fn Computed::get_detached[T](self : Computed[T]) -> T {
-  if has_live_active_sub() {
+  let st = g
+  if has_live_active_sub_in(st) {
     return self.get()
-  } else if !computed_detached_free(self.meta.to_int()) {
+  } else if !computed_detached_free_in(st, self.meta.to_int()) {
     return self.untracked()
   }
   // (worked out in `get`, told by `detached_mode`: `get` never calls this, so a computed only ever read by `get` has
   // no copy of it made)
-  g.detached_mode = 1
+  st.detached_mode = 1
   self.get()
 }
 
@@ -2788,9 +2968,10 @@ pub fn Signal::toggle(self : Signal[Bool], loc~ : String = "") -> Unit {
 }
 
 fn release_unwatched_resource(node_id : Int) -> Unit {
-  let ndata = g.node_data
+  let st = g
+  let ndata = st.node_data
   if node_id >= 0 && nd_alive(ndata, node_id) && nd_holds(ndata, node_id) && nd_subs(ndata, node_id) < 0 {
-    unwatched_node(node_id)
+    unwatched_node_in(st, node_id)
   }
 }
 
@@ -2820,16 +3001,17 @@ pub fn Computed::invalidate[T](self : Computed[T]) -> Unit {
 
 /// The computed on `node_id` (none if `< 0`) marked dirty and its readers told (non-generic, for `Computed::invalidate`).
 fn computed_invalidate_node(node_id : Int) -> Unit {
+  let st = g
   if node_id < 0 {
     return
   }
-  probe_note_write()
-  nd_add_flags(g.node_data, node_id, flag_dirty)
-  let subs = nd_subs(g.node_data, node_id)
+  probe_note_write_in(st)
+  nd_add_flags(st.node_data, node_id, flag_dirty)
+  let subs = nd_subs(st.node_data, node_id)
   if subs >= 0 {
-    propagate(subs, g.run_depth != 0)
-    if g.batch_depth == 0 {
-      flush()
+    propagate_in(st, subs, st.run_depth != 0)
+    if st.batch_depth == 0 {
+      flush_in(st)
     }
   }
 }
@@ -2849,29 +3031,31 @@ pub fn Computed::reading[T, U](self : Computed[T], f : () -> U) -> U {
 /// (untracked for `detached_running`). The code for `computed_reading_end`: its reader in the high 32 bits
 /// (`pack_i32_pair`), in the low bit 0 owners were blocked.
 fn computed_reading_begin(node_id : Int) -> Int64 {
+  let st = g
   let prev = if node_id == detached_running {
     start_untracked()
   } else {
-    g.computed_extra_reads.push(node_id)
-    let p = g.active_sub
-    g.active_sub = node_id
+    st.computed_extra_reads.push(node_id)
+    let p = st.active_sub
+    st.active_sub = node_id
     p
   }
-  let blocked = if owner_block() { 1 } else { 0 }
+  let blocked = if owner_block_in(st) { 1 } else { 0 }
   pack_i32_pair(blocked, prev)
 }
 
 /// Non-generic exit of `Computed::reading`, undoing `computed_reading_begin`: whether it read through a node.
 fn computed_reading_end(node_id : Int, code : Int64) -> Bool {
-  owner_unblock((code & 1L) != 0L)
+  let st = g
+  owner_unblock_in(st, (code & 1L) != 0L)
   let prev = unpack_hi(code)
   if node_id == detached_running {
     end_untracked(prev)
     return false
   }
-  g.active_sub = prev
-  let _ = g.computed_extra_reads.pop()
-  finish_computed_read(node_id)
+  st.active_sub = prev
+  let _ = st.computed_extra_reads.pop()
+  finish_computed_read_in(st, node_id)
   true
 }
 
@@ -2883,23 +3067,24 @@ fn computed_retire_if(meta : Int64) -> Unit {
 }
 
 pub fn Computed::lend[T, U](self : Computed[T], to : Computed[U]) -> Unit {
+  let st = g
   // (worked out detached, with no node: nothing to lend to)
   if to.meta.to_int() == detached_running {
     return
   }
   let from_id = self.meta.to_int()
-  if from_id < 0 || nd_deps(g.node_data, from_id) < 0 {
+  if from_id < 0 || nd_deps(st.node_data, from_id) < 0 {
     return
   }
-  computed_lend_deps(from_id, ensure_computed_slot(to))
+  computed_lend_deps_in(st, from_id, ensure_computed_slot(to))
 }
 
 /// What the computed on `from_id` reads followed by the one on `to_id` too (non-generic, for `Computed::lend`).
-fn computed_lend_deps(from_id : Int, to_id : Int) -> Unit {
-  let mut l = nd_deps(g.node_data, from_id)
+fn computed_lend_deps_in(st : GraphState, from_id : Int, to_id : Int) -> Unit {
+  let mut l = nd_deps(st.node_data, from_id)
   while l >= 0 {
-    link_nodes(lk_dep(g.link_data, l), to_id, g.cycle)
-    l = lk_next_dep(g.link_data, l)
+    link_nodes_in(st, lk_dep(st.link_data, l), to_id, st.cycle)
+    l = lk_next_dep(st.link_data, l)
   }
 }
 
@@ -2909,13 +3094,17 @@ fn computed_lend_deps(from_id : Int, to_id : Int) -> Unit {
 // (a node index once handed out stays in `g.node_data`, which never shrinks; a node's `watch_id` is -1 or a slot of
 // `g.watches`: no bound checked beyond -1)
 fn watch_live_id(w : Watch) -> Int {
+  watch_live_id_in(g, w)
+}
+
+fn watch_live_id_in(st : GraphState, w : Watch) -> Int {
   let id_gen = w.id_gen
   let nid = id_gen.to_int()
   if nid < 0 {
     return -1
   }
   // (its node read once: gen, watch_id and alive)
-  let n = g.node_data[nid]
+  let n = st.node_data[nid]
   if meta_is_alive(n.meta) && unpack_lo(n.gen_watch) == (id_gen >> 32).to_int() { unpack_hi(n.gen_watch) } else { -1 }
 }
 
@@ -2945,7 +3134,11 @@ pub fn Watch::is_none(self : Watch) -> Bool {
 }
 
 fn watch_told(wid : Int) -> Unit {
-  let o = g.watches[wid]
+  watch_told_in(g, wid)
+}
+
+fn watch_told_in(st : GraphState, wid : Int) -> Unit {
+  let o = st.watches[wid]
   let flags = o.gen_flags
   if (flags & watch_resting) != 0L {
     o.gen_flags = flags | watch_stale
@@ -2967,27 +3160,28 @@ fn watch_told(wid : Int) -> Unit {
 /// A watch slot made (again) with these callbacks and flags, its node and owner link made: the one way both `watch`
 /// and `watch_events` make theirs.
 fn watch_make(changed : () -> Unit, on_event : (Bool) -> Unit, flags : Int64) -> Watch {
-  let ndata = g.node_data
+  let st = g
+  let ndata = st.node_data
   let ctx_enter = capture_reactive_enter()
-  let wid = watch_slot_make(changed, on_event, flags, ctx_enter)
-  let node_id = alloc_node(flag_none, kind_watch, wid, no_update_fn)
+  let wid = watch_slot_make_in(st, changed, on_event, flags, ctx_enter)
+  let node_id = alloc_node_in(st, flag_none, kind_watch, wid, no_update_fn)
   let node_gen = nd_gen(ndata, node_id)
-  let owner = current_owner_id()
+  let owner = current_owner_id_in(st)
   if owner >= 0 {
-    link_nodes(node_id, owner, 0)
+    link_nodes_in(st, node_id, owner, 0)
     nd_add_flags(ndata, owner, flag_has_child_effect)
   }
   Watch::{ id_gen: pack_i32_pair(node_id, node_gen) }
 }
 
 /// A watch slot made (again) with these callbacks, flags and context, stale: its index.
-fn watch_slot_make(changed : () -> Unit, on_event : (Bool) -> Unit, flags : Int64, ctx_enter : () -> (() -> Unit)) -> Int {
-  match g.free_watches.pop() {
+fn watch_slot_make_in(st : GraphState, changed : () -> Unit, on_event : (Bool) -> Unit, flags : Int64, ctx_enter : () -> (() -> Unit)) -> Int {
+  match st.free_watches.pop() {
     Some(id) => {
-      let o = g.watches[id]
+      let o = st.watches[id]
       // (what it was told before stopped, its entry let go of there: none left here but by hand)
       if (o.gen_flags & watch_has_causes) != 0L {
-        watch_drop_causes(id)
+        watch_drop_causes_in(st, id)
       }
       // (stale, not gone, not resting)
       o.gen_flags = ((unpack_lo(o.gen_flags) + 1).to_int64() & 0xFFFFFFFFL) | watch_stale | flags
@@ -3004,8 +3198,8 @@ fn watch_slot_make(changed : () -> Unit, on_event : (Bool) -> Unit, flags : Int6
       id
     }
     None => {
-      let id = g.watches.length()
-      g.watches.push(WatchSlot::{ gen_flags: 1L | watch_stale | flags, changed, marked: no_node_cb, on_event, ctx_enter })
+      let id = st.watches.length()
+      st.watches.push(WatchSlot::{ gen_flags: 1L | watch_stale | flags, changed, marked: no_node_cb, on_event, ctx_enter })
       id
     }
   }
@@ -3070,14 +3264,15 @@ pub fn Watch::read[T](self : Watch, f : () -> T) -> T {
 /// context is entered) in the high 32 bits (`pack_i32_pair`), in the low: bit 0 a context to enter (`watch_read_enter`), bit 1 untracked (resting or gone), bit
 /// 2 owners were blocked, bit 3 an active read.
 fn watch_read_begin(self : Watch) -> Int64 {
-  let blocked = if g.lexical_owner_blocked { 4 } else { 0 }
-  g.lexical_owner_blocked = true
-  let sub = g.active_sub
-  let wid = watch_live_id(self)
+  let st = g
+  let blocked = if st.lexical_owner_blocked { 4 } else { 0 }
+  st.lexical_owner_blocked = true
+  let sub = st.active_sub
+  let wid = watch_live_id_in(st, self)
   if wid < 0 {
     return pack_i32_pair(blocked | 2, sub)
   }
-  let o = g.watches[wid]
+  let o = st.watches[wid]
   let flags = o.gen_flags
   if (flags & watch_gone) != 0L {
     return pack_i32_pair(blocked | 2, sub)
@@ -3087,15 +3282,15 @@ fn watch_read_begin(self : Watch) -> Int64 {
     return pack_i32_pair(blocked | 2 | has_ctx, sub)
   }
   let e = self.node_id()
-  if g.watch_read_depth == 0 {
-    g.watch_read_sets.clear()
+  if st.watch_read_depth == 0 {
+    st.watch_read_sets.clear()
   }
-  g.watch_read_depth += 1
+  st.watch_read_depth += 1
   if (flags & watch_has_causes) != 0L {
-    watch_clear_set_by(wid)
+    watch_clear_set_by_in(st, wid)
   }
   // (deps_tail -1, watching and under way; not stale)
-  let ndata = g.node_data
+  let ndata = st.node_data
   let n = ndata[e]
   ndata[e] = NodeVal::{
     ..n,
@@ -3105,18 +3300,19 @@ fn watch_read_begin(self : Watch) -> Int64 {
   o.gen_flags = o.gen_flags & bit_not64(watch_stale)
   // (its reader: what reads now, a probe's own id kept as it is, else none)
   let prev_sub = if sub >= 0 || sub == probe_sub_id { sub } else { -1 }
-  g.active_sub = e
-  g.cycle += 1
+  st.active_sub = e
+  st.cycle += 1
   pack_i32_pair(blocked | 8 | has_ctx, prev_sub)
 }
 
 /// The rest of the entry of `Watch::read[T]` where `watch_read_begin`'s code has any (non-generic): its context
 /// entered, its leave given back to the caller's frame (`reactive_context_noop_leave` for none).
 fn watch_read_enter(self : Watch, code : Int64) -> () -> Unit {
+  let st = g
   let leave = if (code & 1L) != 0L {
     // (only for a live watch, resting or reading: the slot `watch_read_begin` found)
-    let wid = watch_live_id(self)
-    if wid >= 0 { ctx_enter_leave(g.watches[wid].ctx_enter) } else { reactive_context_noop_leave }
+    let wid = watch_live_id_in(st, self)
+    if wid >= 0 { ctx_enter_leave(st.watches[wid].ctx_enter) } else { reactive_context_noop_leave }
   } else {
     reactive_context_noop_leave
   }
@@ -3143,17 +3339,18 @@ fn watch_read_leave(code : Int64, leave : () -> Unit) -> Unit {
 /// (an active read) its read finished: what it no longer reads let go of, and it told if what it read changed as it
 /// read.
 fn watch_read_end(self : Watch, code : Int64) -> Unit {
+  let st = g
   let prev_sub = unpack_hi(code)
-  g.lexical_owner_blocked = (code & 4L) != 0L
+  st.lexical_owner_blocked = (code & 4L) != 0L
   if (code & 8L) == 0L {
     return
   }
-  let ndata = g.node_data
-  let wdata = g.watches
+  let ndata = st.node_data
+  let wdata = st.watches
   let e = self.id_gen.to_int()
   let e_gen = (self.id_gen >> 32).to_int()
-  g.active_sub = prev_sub
-  g.watch_read_depth -= 1
+  st.active_sub = prev_sub
+  st.watch_read_depth -= 1
   if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen {
     return
   }
@@ -3165,11 +3362,11 @@ fn watch_read_end(self : Watch, code : Int64) -> Unit {
   }
   if (nd_flags(ndata, e) & flag_dispose_after_update) != 0 || wt_gone(wdata[wid]) {
     nd_clear_flags(ndata, e, flag_recursed_check)
-    effect_scope_oper(e)
+    effect_scope_oper_in(st, e)
     return
   }
   nd_clear_flags(ndata, e, flag_recursed_check)
-  purge_deps(e)
+  purge_deps_in(st, e)
   if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || wt_gone(wdata[wid]) {
     return
   }
@@ -3180,22 +3377,23 @@ fn watch_read_end(self : Watch, code : Int64) -> Unit {
     }
     nd_set_flags(ndata, e, flag_watching)
     if dirty {
-      for s in g.watch_read_sets {
+      for s in st.watch_read_sets {
         watch_push_set_by(wid, s)
       }
-      watch_told(wid)
+      watch_told_in(st, wid)
     }
   }
 }
 
 pub fn Watch::set_as_read(self : Watch) -> Array[String] {
-  let wdata = g.watches
-  let wid = watch_live_id(self)
+  let st = g
+  let wdata = st.watches
+  let wid = watch_live_id_in(st, self)
   if wid < 0 || !wt_has_causes(wdata[wid]) {
     return []
   }
   // (a copy: the caller may write to what it gets)
-  match g.watch_causes.get(wid) {
+  match st.watch_causes.get(wid) {
     Some(c) => if c.set_by.is_empty() { [] } else { c.set_by.copy() }
     None => []
   }
@@ -3210,8 +3408,9 @@ pub fn Watch::changed_as_read(self : Watch) -> Bool {
 }
 
 pub fn Watch::is_stale(self : Watch) -> Bool {
-  let wdata = g.watches
-  let wid = watch_live_id(self)
+  let st = g
+  let wdata = st.watches
+  let wid = watch_live_id_in(st, self)
   if wid < 0 {
     return true
   }
@@ -3219,8 +3418,9 @@ pub fn Watch::is_stale(self : Watch) -> Bool {
 }
 
 pub fn Watch::touch(self : Watch) -> Unit {
-  let wdata = g.watches
-  let wid = watch_live_id(self)
+  let st = g
+  let wdata = st.watches
+  let wid = watch_live_id_in(st, self)
   if wid < 0 || wt_gone(wdata[wid]) {
     return
   }
@@ -3232,9 +3432,10 @@ pub fn Watch::touch(self : Watch) -> Unit {
 /// told it since: what it worked out then it works out for ever, nothing ever marks it again (one its caller may let go
 /// at once, keeping what it found).
 pub fn Watch::reads_nothing(self : Watch) -> Bool {
-  let ndata = g.node_data
-  let wdata = g.watches
-  let wid = watch_live_id(self)
+  let st = g
+  let ndata = st.node_data
+  let wdata = st.watches
+  let wid = watch_live_id_in(st, self)
   if wid < 0 {
     return false
   }
@@ -3244,14 +3445,16 @@ pub fn Watch::reads_nothing(self : Watch) -> Bool {
 
 ///|
 pub fn Watch::gone(self : Watch) -> Bool {
-  let wdata = g.watches
-  let wid = watch_live_id(self)
+  let st = g
+  let wdata = st.watches
+  let wid = watch_live_id_in(st, self)
   wid < 0 || wt_gone(wdata[wid])
 }
 
 pub fn Watch::resting(self : Watch) -> Bool {
-  let wdata = g.watches
-  let wid = watch_live_id(self)
+  let st = g
+  let wdata = st.watches
+  let wid = watch_live_id_in(st, self)
   if wid < 0 {
     return false
   }
@@ -3265,9 +3468,10 @@ pub fn Watch::stop(self : Watch) -> Unit {
 }
 
 pub fn Watch::changed_now(self : Watch) -> Bool {
-  let ndata = g.node_data
-  let wdata = g.watches
-  let wid = watch_live_id(self)
+  let st = g
+  let ndata = st.node_data
+  let wdata = st.watches
+  let wid = watch_live_id_in(st, self)
   if wid < 0 {
     return true
   }
@@ -3282,7 +3486,7 @@ pub fn Watch::changed_now(self : Watch) -> Bool {
   if (flags & flag_pending) == 0 {
     return false
   }
-  let res = check_dirty_settled_res(e)
+  let res = check_dirty_settled_res_in(st, e)
   if !watch_alive(self) || wt_gone(wdata[wid]) {
     return true
   }
@@ -3299,11 +3503,12 @@ pub fn Watch::changed_now(self : Watch) -> Bool {
 ///|
 /// `f` run as it is marked (in place of `on_event(true)` on one of `watch_events`).
 pub fn Watch::on_marked(self : Watch, f : () -> Unit) -> Unit {
-  let wid = watch_live_id(self)
+  let st = g
+  let wid = watch_live_id_in(st, self)
   if wid < 0 {
     return
   }
-  let o = g.watches[wid]
+  let o = st.watches[wid]
   if wt_gone(o) {
     return
   }
@@ -3319,18 +3524,20 @@ pub fn rest_opt(owner : ReactiveNode, drop_holds~ : Bool = true) -> Option[() ->
 }
 
 pub fn rest_opt_with(owner : ReactiveNode, drop_holds : Bool) -> Option[() -> Unit] {
-  let ndata = g.node_data
+  let st = g
+  let ndata = st.node_data
   if owner.id < 0 || !nd_alive(ndata, owner.id) || nd_gen(ndata, owner.id) != owner.gen {
     return Option::None
   }
-  rest_wake_opt(rest_in_opt(owner.id, Option::None, drop_holds))
+  rest_wake_opt(rest_in_opt_in(st, owner.id, Option::None, drop_holds))
 }
 
 /// Rest an optional scope and separately managed watches with one wake.
 pub fn rest_owner_and_watches_opt(owner : Option[ReactiveNode], w0 : Watch, more : Array[Watch], drop_holds~ : Bool = true) -> Option[() -> Unit] {
+  let st = g
   let mut acc : Option[Array[(Int, Int)]] = Option::None
-  if owner is Some(o) && o.id >= 0 && o.id < nd_count() && nd_alive(g.node_data, o.id) && nd_gen(g.node_data, o.id) == o.gen {
-    acc = rest_in_opt(o.id, acc, drop_holds)
+  if owner is Some(o) && o.id >= 0 && o.id < nd_count_in(st) && nd_alive(st.node_data, o.id) && nd_gen(st.node_data, o.id) == o.gen {
+    acc = rest_in_opt_in(st, o.id, acc, drop_holds)
   }
   acc = rest_watch_into_opt(w0, acc, drop_holds)
   for w in more {
@@ -3378,8 +3585,12 @@ fn rest_watch_into_opt(w : Watch, rested : Option[Array[(Int, Int)]], drop_holds
 }
 
 fn rest_slot_into_opt(d : Int, wid : Int, rested : Option[Array[(Int, Int)]], drop_holds : Bool) -> Option[Array[(Int, Int)]] {
-  let wdata = g.watches
-  let ndata = g.node_data
+  rest_slot_into_opt_in(g, d, wid, rested, drop_holds)
+}
+
+fn rest_slot_into_opt_in(st : GraphState, d : Int, wid : Int, rested : Option[Array[(Int, Int)]], drop_holds : Bool) -> Option[Array[(Int, Int)]] {
+  let wdata = st.watches
+  let ndata = st.node_data
   let mut acc = rested
   if !wt_gone(wdata[wid]) {
     if !wt_resting(wdata[wid]) {
@@ -3400,9 +3611,9 @@ fn rest_slot_into_opt(d : Int, wid : Int, rested : Option[Array[(Int, Int)]], dr
   acc
 }
 
-fn rest_in_opt(e : Int, rested : Option[Array[(Int, Int)]], drop_holds : Bool) -> Option[Array[(Int, Int)]] {
-  let ldata = g.link_data
-  let ndata = g.node_data
+fn rest_in_opt_in(st : GraphState, e : Int, rested : Option[Array[(Int, Int)]], drop_holds : Bool) -> Option[Array[(Int, Int)]] {
+  let ldata = st.link_data
+  let ndata = st.node_data
   let mut acc = rested
   let mut l = nd_deps(ndata, e)
   while l >= 0 {
@@ -3411,9 +3622,9 @@ fn rest_in_opt(e : Int, rested : Option[Array[(Int, Int)]], drop_holds : Bool) -
     let kind = nd_kind(ndata, d)
     if kind == kind_watch && nd_watch_id(ndata, d) >= 0 {
       let wid = nd_watch_id(ndata, d)
-      acc = rest_slot_into_opt(d, wid, acc, drop_holds)
+      acc = rest_slot_into_opt_in(st, d, wid, acc, drop_holds)
     } else if kind == kind_scope {
-      acc = rest_in_opt(d, acc, drop_holds)
+      acc = rest_in_opt_in(st, d, acc, drop_holds)
     }
   }
   acc
@@ -3437,7 +3648,8 @@ pub fn last_set_at() -> String {
 }
 
 pub fn setting_at() -> Option[String] {
-  if g.has_setting { Some(g.setting) } else { None }
+  let st = g
+  if st.has_setting { Some(st.setting) } else { None }
 }
 
 pub fn set_on_untracked_read(f : Option[(ReactiveNode) -> Unit]) -> Unit {
