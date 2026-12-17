@@ -25,8 +25,7 @@ final class WindowCorners {
     /**
      * The four corners in dp from their radii {@code px} (top left, top right, bottom right, bottom left: NONE where
      * there is none), the view kept in from the window's edges by {@code left, top, right, bottom} pixels (the system
-     * bars, where the app is not edge to edge; the soft keyboard at its foot): a corner whose either edge the view does
-     * not reach is square to it.
+     * bars, where the app is not edge to edge): a corner whose either edge the view does not reach is square to it.
      */
     static double[] of(int[] px, int left, int top, int right, int bottom, float density) {
         double[] out = new double[4];
@@ -78,10 +77,9 @@ final class WindowCorners {
     }
 
     /**
-     * The corners measured anew (as {@link #of}, the view's foot lifted off the screen's bottom by its keyboard as last
-     * said) and kept as this view's; told ({@code told}) only where this view is the host's ({@code active}: a view
-     * behind another, its insets late, tells nothing) and they differ from what was told last. Returns what to tell, or
-     * null.
+     * The corners measured anew (as {@link #of}) and kept as this view's; told ({@code told}) only where this view is
+     * the host's ({@code active}: a view behind another, its insets late, tells nothing) and they differ from what was
+     * told last. Returns what to tell, or null.
      */
     double[] measured(int[] px, int left, int top, int right, int bottom, float density, boolean active, Told told) {
         this.px = px;
@@ -101,19 +99,19 @@ final class WindowCorners {
 
     /**
      * This activity's keyboard now {@code over} px over its view's foot (its own insets: another activity's keyboard is
-     * not this one's); where it came up or went (over the foot or not), the corners again, told as {@link #measured}.
-     * Returns what to tell, or null.
+     * not this one's), kept for {@link #ime}. The corners stay the screen's, as on iOS: the keyboard covers the view's
+     * foot but does not move the view off the screen's bottom corners, and what it lifts reads the keyboard's inset
+     * itself. Nothing to tell: returns null.
      */
     double[] imeAt(int over, boolean active, Told told) {
-        boolean lifted = (over > 0) != (ime > 0);
         ime = over;
-        return lifted ? again(active, told) : null;
+        return null;
     }
 
     /** The corners again from what they were last measured from (nothing before they were): as {@link #measured}. */
     private double[] again(boolean active, Told told) {
         if (px == null) return null;
-        mine = of(px, left, top, right, bottom + Math.max(0, ime), density);
+        mine = of(px, left, top, right, bottom, density);
         return active ? told.offer(mine) : null;
     }
 

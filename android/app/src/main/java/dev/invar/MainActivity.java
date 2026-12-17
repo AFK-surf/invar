@@ -619,7 +619,7 @@ public class MainActivity extends Activity {
         // this activity's own; the host's (Host.imeBottom) only while its view is the host's: an activity behind
         // another, its insets late, changes neither what the host's view lays out above nor its corners
         boolean active = Host.view == mbView;
-        // (the keyboard come up or gone: the view's foot off the screen's bottom corners, or on them again)
+        // (kept as this view's own; the screen's corners stay as they are, the keyboard only covering the view's foot)
         tellCorners(corners.imeAt(over, active, WindowCorners.TOLD));
         if (active && over != Host.imeBottom) {
             Host.imeBottom = over;
