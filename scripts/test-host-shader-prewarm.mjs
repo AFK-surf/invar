@@ -14,7 +14,7 @@ const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 const VERTEX_SHADER = 0x8b31;
 const FRAGMENT_SHADER = 0x8b30;
 
-function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, completionStatus = null, syncStatus = null }) {
+function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, completionStatus = null, syncStatus = null, fenceReturnsNull = null }) {
   let nextId = 1;
   let lost = false;
   let queuedErr = 0;
@@ -75,7 +75,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
         if (name === 'fenceSync') {
           if (!fenceSync) return undefined;
           return (cond, flags) => {
-            if (lost) return null;
+            if (lost || (fenceReturnsNull && fenceReturnsNull())) return null;
             const sy = { id: nextId++, cond, flags };
             createdSyncs.add(sy.id);
             ops.push(['fenceSync', sy.id, cond, flags]);
@@ -213,7 +213,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
   };
 }
 
-function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null } = {}) {
+function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null } = {}) {
   const element = () => ({
     style: {},
     attributes: [],
@@ -225,7 +225,7 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
     removeEventListener(name, f) { this.listeners.set(name, (this.listeners.get(name) || []).filter((x) => x !== f)); },
     dispatch(name, e = {}) { for (const f of [...(this.listeners.get(name) || [])]) f(e); },
   });
-  const main = makeMockGl({ parallel, fenceSync, failLink, f16, completionStatus, syncStatus });
+  const main = makeMockGl({ parallel, fenceSync, failLink, f16, completionStatus, syncStatus, fenceReturnsNull });
   const canvas = {
     ...element(),
     width: 0,
@@ -259,7 +259,7 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
     const t = scheduled.find((x) => !x.cancelled && !x.ran);
     if (!t) return null;
     t.ran = true;
-    t.fn();
+    t.fn(t.kind === 'idle' && idleDeadline ? idleDeadline() : undefined);
     return t;
   };
   const drainTasks = (limit = 200) => {
@@ -3693,4 +3693,178 @@ test('non-glass idle prewarm warms image/cached-group blit (kind 4) ahead of ada
   assert.equal(b.H.present(frameOf(box, img), 2, 1, 1, 1), 'presented', 'early image/cached-group present never defers');
   assert.equal(b.H.isShaderWaiting(), false, 'early image/cached-group present triggers zero shader wait');
   assert.equal(b.gl.count('linkProgram'), linksBeforeOpen, 'early image/cached-group present links zero new shaders');
+});
+
+function fullOneKindsSince(gl, from = 0) {
+  return gl.ops.slice(from)
+    .filter((op) => op[0] === 'shaderSource' &&
+      /^#version 300 es\n#define ONE_KIND -?\d+\n/.test(op[2]) &&
+      !op[2].includes('#define MB_ROUND_CLIP') &&
+      !op[2].includes('#define MB_PLAIN_CLIP'))
+    .map((op) => Number(op[2].match(/#define ONE_KIND (-?\d+)/)[1]));
+}
+
+function makeNonKhrGlassFrame() {
+  const glass = makeInst(6, 0, -1); glass[7] = 10; glass[11] = 0.5;
+  const full6 = makeInst(6, 1, -1); full6[7] = 10; full6[11] = 0.5;
+  const lens = makeInst(8); lens[7] = 4;
+  const text = makeInst(11, 8); text[28] = 0.5;
+  return { glass, full6, lens, text };
+}
+
+test('non-KHR hardware idle prewarm warms full glass kinds 11/8/6 one at a time and avoids foreground deferral', () => {
+  let ready = true;
+  let renderReads = 0;
+  const nowRef = { now: 100 };
+  const b = makeBrowser({
+    parallel: false,
+    fenceSync: true,
+    nowRef,
+    syncStatus: () => ready,
+    idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+  });
+  b.H.renderInfo = () => { renderReads++; return 'Adreno (TM) 740'; };
+  const { glass, full6, lens, text } = makeNonKhrGlassFrame();
+  assert.equal(b.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+  assert.equal(renderReads, 1, 'detectColdDraws reads renderer once');
+
+  // Pace strictly one program in flight at a time under idle budget.
+  const preIdleOp = b.gl.ops.length;
+  ready = false;
+  b.runNextTask(); // initial delay timer -> requests idle callback
+  b.runNextTask(); // idle callback -> starts full kind 11 only
+  assert.deepEqual(fullOneKindsSince(b.gl, preIdleOp), [11], 'first idle slice starts only full kind 11 (no MB_ROUND_CLIP)');
+  b.runNextTask(); // fence still unsignaled -> must not start kind 8 yet
+  assert.deepEqual(fullOneKindsSince(b.gl, preIdleOp), [11], 'must not start second program while first fence is unsignaled');
+
+  ready = true;
+  b.drainTasks(200);
+  assert.deepEqual(fullOneKindsSince(b.gl, preIdleOp), [11, 8, 6], 'non-KHR glass prewarm finishes exact full kinds 11/8/6');
+  assert.equal(b.pendingTasks().length, 0, 'stops cleanly after 3-item cap');
+  assert.equal(renderReads, 1, 'prewarm adds zero extra H.renderInfo() reads');
+
+  // Foreground frame using real full K6/K8/K11 needs zero new links and zero deferral.
+  const linksBefore = b.gl.count('linkProgram');
+  ready = false;
+  assert.equal(b.H.present(frameOf(makeInst(0), glass, full6, lens, text), 5, 1, 1, 1), 'presented');
+  assert.equal(b.H.isShaderWaiting(), false);
+  assert.equal(b.gl.count('linkProgram'), linksBefore, 'foreground full K6/K8/K11 links zero new shaders');
+  b.H.stop();
+});
+
+test('non-KHR idle prewarm bounds hidden, no-budget, held touch retries and yields cleanly during foreground wait', () => {
+  const { glass, lens } = makeNonKhrGlassFrame();
+  for (const mode of ['hidden', 'no-budget', 'did-timeout', 'held-touch']) {
+    const b = makeBrowser({
+      parallel: false,
+      fenceSync: true,
+      nowRef: { now: 100 },
+      syncStatus: () => true,
+      idleDeadline: () => ({
+        didTimeout: mode === 'did-timeout',
+        timeRemaining: () => (mode === 'no-budget' ? 0 : 20),
+      }),
+    });
+    b.H.renderInfo = () => 'Adreno (TM) 740';
+    if (mode === 'hidden') b.win.document.hidden = true;
+    assert.equal(b.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+    if (mode === 'held-touch') {
+      b.canvas.dispatch('pointerdown', { pointerId: 1, clientX: 50, clientY: 50, button: 0, buttons: 1, pointerType: 'touch', preventDefault() {} });
+    }
+    const opIdx = b.gl.ops.length;
+    const ran = b.drainTasks(200);
+    assert.equal(b.pendingTasks().length, 0, `${mode}: terminates with 0 pending tasks`);
+    assert.ok(ran <= 20, `${mode}: bounded retry count (ran=${ran})`);
+    assert.deepEqual(fullOneKindsSince(b.gl, opIdx), [], `${mode}: starts 0 speculative links`);
+    b.H.stop();
+  }
+
+  // Foreground shaderDeferred wait yields without polling, then resumes via presentCached(true) -> schedulePrewarm.
+  let ready = true;
+  const nowRef = { now: 100 };
+  const b = makeBrowser({
+    parallel: false,
+    fenceSync: true,
+    nowRef,
+    syncStatus: () => ready,
+    idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+  });
+  b.H.renderInfo = () => 'Adreno (TM) 740';
+  assert.equal(b.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+  ready = false;
+  assert.equal(b.H.present(frameOf(makeInst(0), glass, lens), 3, 1, 1, 1), 'deferred');
+  const waitOp = b.gl.ops.length;
+  assert.equal(b.drainTasks(50), 1, 'yields on first tick with zero 8ms polling');
+  assert.equal(b.pendingTasks().length, 0);
+  assert.deepEqual(fullOneKindsSince(b.gl, waitOp), []);
+  ready = true;
+  nowRef.now += 20;
+  const resumeOp = b.gl.ops.length;
+  b.runNextRaf();
+  assert.ok(b.pendingTasks().length >= 1, 'schedulePrewarm re-arms after foreground presentCached(true)');
+  b.drainTasks(200);
+  assert.deepEqual(fullOneKindsSince(b.gl, resumeOp), [11, 6], 'resumes remaining full kinds 11 and 6 without relinking 8');
+  b.H.stop();
+});
+
+test('non-KHR idle prewarm handles fence failure with adoption, rejects software/unknown GPUs, and cleans up on context lost', () => {
+  const { glass, text } = makeNonKhrGlassFrame();
+
+  // 1. Fence failure stops speculative continuation cleanly; foreground still adopts and presents.
+  let failFence = false;
+  const b1 = makeBrowser({
+    parallel: false,
+    fenceSync: true,
+    syncStatus: () => true,
+    fenceReturnsNull: () => failFence,
+    idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+  });
+  b1.H.renderInfo = () => 'Adreno (TM) 740';
+  assert.equal(b1.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+  failFence = true;
+  const op1 = b1.gl.ops.length;
+  b1.drainTasks(50);
+  assert.equal(b1.pendingTasks().length, 0, 'fence failure stops speculative prewarm immediately');
+  assert.deepEqual(fullOneKindsSince(b1.gl, op1), [11], 'stops after failed first item');
+  failFence = false;
+  const linksBeforeAdopt = b1.gl.count('linkProgram');
+  assert.equal(b1.H.present(frameOf(makeInst(0), glass, text), 3, 1, 1, 1), 'presented');
+  assert.equal(b1.gl.count('linkProgram'), linksBeforeAdopt, 'foreground adopts pending full kind 11 with zero relink');
+  b1.H.stop();
+
+  // 2. Software and unknown renderers never arm non-KHR prewarm.
+  for (const gpu of ['Google SwiftShader', 'llvmpipe', null, '', 'WebGL WebGL']) {
+    const b2 = makeBrowser({
+      parallel: false,
+      fenceSync: true,
+      syncStatus: () => true,
+      idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+    });
+    b2.H.renderInfo = () => gpu;
+    b2.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1);
+    assert.equal(b2.pendingTasks().length, 0, `renderer=${JSON.stringify(gpu)} must arm 0 prewarm tasks`);
+    b2.H.stop();
+  }
+
+  // 3. Context lost mid-flight cancels tasks and deletes all created fence syncs.
+  let ready3 = true;
+  const b3 = makeBrowser({
+    parallel: false,
+    fenceSync: true,
+    syncStatus: () => ready3,
+    idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+  });
+  b3.H.renderInfo = () => 'Adreno (TM) 740';
+  assert.equal(b3.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+  ready3 = false;
+  const syncsBefore = b3.gl.createdSyncs.size;
+  b3.runNextTask();
+  b3.runNextTask();
+  assert.ok(b3.gl.createdSyncs.size > syncsBefore, 'in-flight prewarm created a fence sync');
+  b3.gl.setLost(true);
+  b3.canvas.dispatch('webglcontextlost', { preventDefault() {} });
+  b3.drainTasks(20);
+  assert.equal(b3.pendingTasks().length, 0, 'context lost cancels prewarm tasks');
+  assert.equal(b3.gl.deletedSyncs.size, b3.gl.createdSyncs.size, 'context lost deletes all created fence syncs');
+  b3.H.stop();
 });
