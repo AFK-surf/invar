@@ -2310,9 +2310,8 @@ static void cap_heights(void) {
 // A glyph's picture trimmed to its ink (glyph_trim.h): exactly a pixel of room on each side however Core Text's
 // rounding and smoothing left it, so its middle is its ink's (ui's View::words_optical_ink: "1" in a badge was a pixel
 // off); none of its ink lost and none moved: the same cluster drawn again with room to spare, where the trimmed
-// picture says it is, has the same bytes there and nothing round them. A cluster with no ink has no picture. A color
-// glyph (its picture made round its typographic bounds, which its art can reach past: cut there as before) is trimmed
-// by its alpha, a pixel of room added where its art reached the edge: the same bytes inside that room.
+// picture says it is, has the same bytes there and nothing round them. A cluster with no ink has no picture. Color
+// glyphs are compared in all four channels, including any ink outside their reported bounds.
 static void trimmed_room(void) {
   int f0 = failed;
   NSArray<NSString *> *clusters = @[ @"1", @"7", @"周", @"显示", @"g", @"W", @"—", @"·", @"😀" ];
@@ -2375,9 +2374,7 @@ static void trimmed_room(void) {
                 const uint8_t *q = ref + ((size_t)y * rw + x) * 4;
                 int a = d.color ? q[3] : sm ? 255 - q[0] : q[3];
                 int ix = x - m, iy = y - m;
-                if (d.color && (ix < 1 || iy < 1 || ix >= w - 1 || iy >= h - 1)) {
-                  // (its art past its typographic bounds, cut as it always was)
-                } else if (ix < 0 || iy < 0 || ix >= w || iy >= h) {
+                if (ix < 0 || iy < 0 || ix >= w || iy >= h) {
                   if (a) lost++;
                 } else if (d.color ? memcmp(q, d.px + ((size_t)iy * w + ix) * 4, 4) != 0
                                    : a != d.px[(size_t)iy * w + ix]) {
@@ -2554,6 +2551,48 @@ static void lazy_han_metrics(void) {
   if (failed == f0) printf("lazy_han_metrics: ok\n");
 }
 
+// Draw onto a fixed canvas around a known baseline so neither the reference pixels nor
+// their atlas offsets depend on the font's reported bounds.
+static void color_glyph_bounds(void) {
+  const double sizes[] = {13, 14, 15, 15.5, 16}, scales[] = {1, 1.5, 2, 3};
+  int mismatches = 0;
+  for (NSString *glyph in @[@"🔴", @"🟢", @"🔥", @"✅", @"👍"])
+    for (int weight = 400; weight <= 700; weight += 300)
+      for (unsigned i = 0; i < sizeof sizes / sizeof *sizes; i++)
+        for (unsigned j = 0; j < sizeof scales / sizeof *scales; j++)
+          for (int phase = 0; phase < 4; phase++) @autoreleasepool {
+            const int origin = 96;
+            int w = origin * 2, h = w, dx, dy;
+            double sc = scales[j], sub = phase / 4.0;
+            CTFontRef font = font_for(sizes[i], weight, 0);
+            MBDrawn *actual = draw_cluster(glyph, font, 0, 0, sub, sc);
+            CTLineRef line = make_line(glyph, font, 0);
+            uint8_t *px = calloc((size_t)w * h, 4);
+            CGContextRef ctx = CGBitmapContextCreate(px, w, h, 8, w * 4, device_rgb_cs(), (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+            CGContextScaleCTM(ctx, sc, sc);
+            CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+            CGContextSetAllowsFontSmoothing(ctx, false);
+            CGContextSetShouldSmoothFonts(ctx, false);
+            CGContextSetShouldSubpixelPositionFonts(ctx, true);
+            CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
+            CGContextSetTextPosition(ctx, (origin + sub) / sc, origin / sc);
+            CTLineDraw(line, ctx);
+            CFRelease(line);
+            CGContextRelease(ctx);
+            bool ink = mb_glyph_trim(&px, &w, &h, 4, 3, 512, &dx, &dy);
+            bool matches = ink && actual.color && actual.px && actual.pw == w && actual.ph == h &&
+                  lround(CGRectGetMinX(actual.b) * sc) == dx - origin &&
+                  lround(CGRectGetMaxY(actual.b) * sc) == origin - dy &&
+                  memcmp(actual.px, px, (size_t)w * h * 4) == 0;
+            if (!matches) mismatches++;
+            CHECK(matches,
+                  "%s %d %gpt @%gx phase %d: got %dx%d expected %dx%d", glyph.UTF8String, weight,
+                  sizes[i], sc, phase, actual.pw, actual.ph, w, h);
+            free(px);
+          }
+  printf("color_glyph_bounds: %d/800 mismatches\n", mismatches);
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -2578,6 +2617,7 @@ int main(void) {
     font_table();
     lazy_han_metrics();
     han_weight();
+    color_glyph_bounds();
     smoothed_cover();
     trimmed_room();
     cap_heights();

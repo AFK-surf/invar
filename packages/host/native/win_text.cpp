@@ -2676,7 +2676,7 @@ static bool first_line_baseline(IDWriteTextLayout *l, double *base) {
   return true;
 }
 
-// A layout drawn by Direct2D needs its ink box. A blank or color run keeps the typographic box.
+// A layout drawn by Direct2D needs its ink box. A color run also keeps the typographic box.
 // Keep the original FLOAT additions before widening to the cached doubles.
 static bool complete_ink_bounds(IDWriteTextLayout *l, ClusterBounds *cb) {
   // The box can be cached while this particular layout is still at its initial size.
@@ -2692,11 +2692,11 @@ static bool complete_ink_bounds(IDWriteTextLayout *l, ClusterBounds *cb) {
     if (FAILED(l->GetOverhangMetrics(&om))) return false;
   }
   double x1 = (FLOAT)cb->box_w + om.right, y1 = (FLOAT)cb->box_h + om.bottom;
-  if (!cb->color && x1 > -om.left && y1 > -om.top) {
-    cb->x0 = -om.left;
-    cb->y0 = -om.top;
-    cb->x1 = x1;
-    cb->y1 = y1;
+  if (x1 > -om.left && y1 > -om.top) {
+    cb->x0 = cb->color ? fmin(0, -om.left) : -om.left;
+    cb->y0 = cb->color ? fmin(0, -om.top) : -om.top;
+    cb->x1 = cb->color ? fmax(cb->box_w, x1) : x1;
+    cb->y1 = cb->color ? fmax(cb->box_h, y1) : y1;
   }
   cb->ink_bounds = true;
   return true;
@@ -2753,9 +2753,10 @@ static bool measure_bounds(IDWriteTextLayout *l, int weight, ClusterBounds *cb, 
   measured.static_weight = probe.static_weight;
 #ifdef MB_WIN_TEXT_TEST
   if (test_use_overhang && probe.color) {
-    measured.x0 = measured.y0 = 0;
-    measured.x1 = measured.box_w;
-    measured.y1 = measured.box_h;
+    measured.x0 = fmin(0, measured.x0);
+    measured.y0 = fmin(0, measured.y0);
+    measured.x1 = fmax(measured.box_w, measured.x1);
+    measured.y1 = fmax(measured.box_h, measured.y1);
   }
 #endif
   if (!measured.ink_bounds && !solo_available(solo) && !complete_ink_bounds(l, &measured)) {
@@ -3236,6 +3237,17 @@ static bool draw_cluster(IDWriteTextLayout *l, const ClusterBounds *cb, double s
   double base = cb->base;
   int px0 = (int)floor((cb->x0 + dx) * sc) - 1, px1 = (int)ceil((cb->x1 + dx) * sc) + 1;
   int py0 = (int)floor((cb->y0 - base) * sc) - 1, py1 = (int)ceil((cb->y1 - base) * sc) + 1;
+  if (color) {
+    // The overhang can omit color layers. Leave room on the WIC target and
+    // read them back before trimming; cap each axis at the available space.
+    int extra = (int)fmax(4, ceil(size * sc * 0.35)) - 1;
+    int pad_x = (int)fmin(extra, fmax(0, (RT_SIZE - (px1 - px0)) / 2));
+    int pad_y = (int)fmin(extra, fmax(0, (RT_SIZE - (py1 - py0)) / 2));
+    px0 -= pad_x;
+    px1 += pad_x;
+    py0 -= pad_y;
+    py1 += pad_y;
+  }
   double x0 = px0 / sc;
   double y0 = base + py0 / sc;
   int pw = px1 - px0, ph = py1 - py0;

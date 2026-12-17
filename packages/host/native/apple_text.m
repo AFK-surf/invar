@@ -2087,7 +2087,8 @@ static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs
   if (color || b.size.width <= 0 || b.size.height <= 0) {
     CGFloat asc, desc;
     double w = CTLineGetTypographicBounds(line, &asc, &desc, NULL);
-    b = CGRectMake(0, -desc, w, asc + desc);
+    CGRect logical = CGRectMake(0, -desc, w, asc + desc);
+    b = color && !CGRectIsEmpty(b) ? CGRectUnion(b, logical) : logical;
   }
   if (oblique) {
     // what is above the baseline leans right, what is below left
@@ -2108,6 +2109,30 @@ static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs
   int x0 = (int)floor((b.origin.x + shift) * sc) - pad, y0 = (int)floor(b.origin.y * sc) - pad;
   int x1 = (int)ceil((b.origin.x + b.size.width + shift) * sc) + pad;
   int y1 = (int)ceil((b.origin.y + b.size.height) * sc) + pad;
+  if (color) {
+    // Bitmap strikes can paint outside both Core Text boxes. Only the temporary
+    // canvas grows: trim below retains the baseline and a single atlas gutter.
+    int extra = (int)fmax(4, ceil(fmax(b.size.width, b.size.height) * sc * 0.25)) - 1;
+    int pad_x = MIN(extra, MAX(0, (512 - (x1 - x0)) / 2));
+    int pad_y = MIN(extra, MAX(0, (512 - (y1 - y0)) / 2));
+    x0 -= pad_x;
+    x1 += pad_x;
+    y0 -= pad_y;
+    y1 += pad_y;
+    // Core Text samples bitmap strikes at their user-space text position.
+    // At integer and half-integer scales, move the origin to whole points
+    // without introducing a fractional device pixel or exceeding the limit.
+    int period = (int)(2 * sc);
+    if (period > 0 && period == 2 * sc) {
+      if (period % 2 == 0) period /= 2;
+      int ax = (int)floor((double)x0 / period) * period;
+      int ay = (int)floor((double)y0 / period) * period;
+      if (x1 - ax > 512) ax += period;
+      if (y1 - ay > 512) ay += period;
+      if (ax <= x0 + pad_x) x0 = ax;
+      if (ay <= y0 + pad_y) y0 = ay;
+    }
+  }
   b = CGRectMake(x0 / sc, y0 / sc, (x1 - x0) / sc, (y1 - y0) / sc);
   int pw = x1 - x0, ph = y1 - y0;
   if (pw <= 0 || ph <= 0 || pw > 512 || ph > 512) {
