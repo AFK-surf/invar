@@ -12146,7 +12146,11 @@ pub fn Tree::press_held(self : Tree, id : NodeId) -> Bool {
     Option::None => false
   }
   if still {
+    let defer_at = self.press_shown_can_defer(id)
     self.held_to(Option::None)
+    if defer_at is Some(t) {
+      self.press_shown_set_deferred(id, t)
+    }
   }
   still
 }
@@ -12156,6 +12160,7 @@ pub fn Tree::press_held(self : Tree, id : NodeId) -> Bool {
 /// called it off (taking no input from then: leaving, said to take none; the window no longer in front): told so once
 /// (Off), at once, whatever frames come; what it set going for the hold (a hold's moment) let go with it.
 pub fn Tree::hold_lost_in(self : Tree, at : Int) -> Unit {
+  self.press_shown_lost_in(at)
   guard self.held is Some(h) else { return }
   let mut i = h.at
   let mut under = false
@@ -25427,13 +25432,21 @@ pub fn Tree::run_press_at(self : Tree, id : NodeId, at : Double, place? : (Doubl
     match twice {
       Some(f) => {
         pressed.v = true
+        let pulse = place is Some(_) && self.press_shown_take_pulse(id, at)
         // (let go somewhere, the pointer's or a finger's; else asked, by code or a screen reader)
         self.press_run(id, f, by)
+        if pulse {
+          self.press_shown_start_pulse(id, at)
+        }
       }
       Option::None =>
       if input.has_on_press() {
         pressed.v = true
+        let pulse = place is Some(_) && self.press_shown_take_pulse(id, at)
         self.press_run(id, input.on_press, by)
+        if pulse {
+          self.press_shown_start_pulse(id, at)
+        }
       }
     }
   })

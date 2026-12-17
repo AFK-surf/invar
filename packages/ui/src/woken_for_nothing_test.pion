@@ -578,6 +578,7 @@ test "ui: lazy press_shown preserves original due on mid-delay read, lights imme
   let make_case = fn() {
     let watch = signals::signal(false)
     let shown_seen = signals::ref_new(false)
+    let lit_count = signals::ref_new(0)
     let t = Tester::tree(
       fn(root : view::View) {
         let s = view::Scroll::new()
@@ -589,6 +590,9 @@ test "ui: lazy press_shown preserves original due on mid-delay read, lights imme
               .ground(view::Live::By(fn() {
                 if watch.get() {
                   let on = btn.press_shown()
+                  if on && !shown_seen.v {
+                    lit_count.v = lit_count.v + 1
+                  }
                   shown_seen.v = on
                   if on { 0xFF2222FFL } else { 0xFFFFFFFFL }
                 } else {
@@ -610,11 +614,11 @@ test "ui: lazy press_shown preserves original due on mid-delay read, lights imme
       native=Pointing::Finger,
     )
     let _ = t.frame()
-    (t, watch, shown_seen)
+    (t, watch, shown_seen, lit_count)
   }
 
   // Case 1: mid-delay first read (+40ms of 100ms) preserves original due (+100ms, not +140ms)
-  let (t1, watch1, shown1) = make_case()
+  let (t1, watch1, shown1, _) = make_case()
   t1.press_at(100.0, 30.0)
   t1.run_for(40.0)
   watch1.set(true)
@@ -626,7 +630,7 @@ test "ui: lazy press_shown preserves original due on mid-delay read, lights imme
   t1.dispose()
 
   // Case 2: first read after due (+120ms) on a brand-new unwatched node returns true immediately
-  let (t2, watch2, shown2) = make_case()
+  let (t2, watch2, shown2, _) = make_case()
   t2.press_at(100.0, 30.0)
   t2.run_for(120.0)
   watch2.set(true)
@@ -635,14 +639,14 @@ test "ui: lazy press_shown preserves original due on mid-delay read, lights imme
   t2.release(100.0, 30.0)
   t2.dispose()
 
-  // Case 3: release before due after mid-delay lazy read on a fresh node cancels timer with 0 late wakes
-  let (t3, watch3, shown3) = make_case()
+  // Case 3a: off-target release before due after mid-delay lazy read cancels timer with 0 late wakes (no tap)
+  let (t3, watch3, shown3, _) = make_case()
   t3.press_at(100.0, 30.0)
   t3.run_for(30.0)
   watch3.set(true)
   let _ = t3.frame()
   debug_assert(!shown3.v, "before due must be false")
-  t3.release(100.0, 30.0)
+  t3.release(100.0, 200.0)
   let mut late = 0
   let end = t3.time() + 500.0
   while t3.time() < end {
@@ -650,6 +654,25 @@ test "ui: lazy press_shown preserves original due on mid-delay read, lights imme
       late = late + 1
     }
   }
-  debug_assert(!shown3.v && late == 0, "early release cancels lazy press_shown timer: shown=\{shown3.v} late=\{late}")
+  debug_assert(!shown3.v && late == 0, "off-target early release cancels lazy press_shown timer: shown=\{shown3.v} late=\{late}")
   t3.dispose()
+  // Case 3b: on-target quick tap pulses press_shown once, clears at +64ms, then produces 0 late wakes
+  let (t4, watch4, shown4, lit4) = make_case()
+  t4.press_at(100.0, 30.0)
+  t4.run_for(30.0)
+  watch4.set(true)
+  let _ = t4.frame()
+  t4.release(100.0, 30.0)
+  t4.draw()
+  let pulsed = shown4.v
+  t4.run_for(64.0)
+  let mut late4 = 0
+  let end4 = t4.time() + 500.0
+  while t4.time() < end4 {
+    if t4.frame_as_host() {
+      late4 = late4 + 1
+    }
+  }
+  debug_assert(pulsed && lit4.v == 1 && !shown4.v && late4 == 0, "quick tap pulses once and leaves 0 late wakes: pulsed=\{pulsed} lit=\{lit4.v} shown=\{shown4.v} late=\{late4}")
+  t4.dispose()
 }

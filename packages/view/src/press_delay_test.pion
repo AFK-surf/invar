@@ -27,7 +27,7 @@ test "press_delay_in_scroll: pressed() stays immediate; press_shown() delays in 
     root.box(fn(sc : View) {
       let _ = sc.width(Is(Some(200.0))).height(Is(Some(120.0))).scrolls(Scroll::new(), fn(held : View) {
         held.show(at_once=true, fn() { show_vert.get() }, fn(v : View) {
-          v.width(Is(Some(200.0))).height(Is(Some(40.0))).presses(Is(true))
+          v.width(Is(Some(200.0))).height(Is(Some(40.0))).presses(Is(true)).on_press(fn() { () })
           v.reacts(fn() { v.press_shown() }, at_start=false, fn(on : Bool) {
             if on {
               vert_shown_flips.v = vert_shown_flips.v + 1
@@ -117,10 +117,39 @@ test "press_delay_in_scroll: pressed() stays immediate; press_shown() delays in 
   tree.event(t5 + 10.0, fn() { let _ = tree.press_held(vert.id()) })
   debug_assert(vert_mouse, "0ms delay lights press_shown immediately inside scroller")
 
+  // 5b. Confirmed quick tap (press_held + run_press_at at same timestamp) pulses press_shown() then clears; a new hold cancels it
+  delay_ms.v = press_delay_test_ms
+  let t5b = 740.0
+  tree.event(t5b, fn() { tree.hold_press(vert.id()) })
+  tree.advance(t5b + press_delay_half_ms)
+  let before_tap = is_shown(vert)
+  let tap_t = t5b + press_delay_half_ms
+  tree.event(tap_t, fn() {
+    let _ = tree.press_held(vert.id())
+    let _ = tree.run_press_at(vert.id(), tap_t, place=(10.0, 10.0))
+  })
+  let during_pulse = is_shown(vert)
+  tree.advance(tap_t + 30.0)
+  let mid_pulse = is_shown(vert)
+  tree.advance(tap_t + 64.0)
+  let after_pulse = is_shown(vert)
+  debug_assert(!before_tap && during_pulse && mid_pulse && !after_pulse, "quick tap pulses press_shown for 64ms then clears")
+  // New hold while pulsing immediately cancels the old pulse
+  let t5c = 900.0
+  tree.event(t5c, fn() { tree.hold_press(vert.id()) })
+  tree.event(t5c + 20.0, fn() {
+    let _ = tree.press_held(vert.id())
+    let _ = tree.run_press_at(vert.id(), t5c + 20.0, place=(10.0, 10.0))
+  })
+  debug_assert(is_shown(vert), "pulse lit after quick tap")
+  tree.event(t5c + 30.0, fn() { tree.hold_press(out.id()) })
+  debug_assert(!is_shown(vert) && is_shown(out), "new hold cancels previous quick-tap pulse immediately")
+  tree.event(t5c + 40.0, fn() { let _ = tree.press_held(out.id()) })
+
   // 6. Disposing node while delay is pending cancels timer and releases holder cleanly
   delay_ms.v = press_delay_test_ms
   let flips_before_dispose = vert_shown_flips.v
-  let t6 = 800.0
+  let t6 = 1000.0
   tree.event(t6, fn() { tree.hold_press(vert.id()) })
   show_vert.set(false)
   tree.frame(300.0, 400.0, now=t6 + 20.0)
@@ -128,4 +157,133 @@ test "press_delay_in_scroll: pressed() stays immediate; press_shown() delays in 
   tree.advance(t6 + press_delay_past_ms)
   debug_assert(holder_after_dispose is None && vert_shown_flips.v == flips_before_dispose, "disposing pending node cancels timer and clears holder")
   tree.dispose()
+}
+
+///|
+test "press_delay_in_scroll: unwatched on_press first read, leaving parent, and cancel clearing" {
+  let is_shown = fn(v : View) { signals::untracked(fn() { v.press_shown() }) }
+  let has_timer = fn(tree : Tree) {
+    match tree.press_delay_opt() {
+      Some(st) => st.armed || st.pulsing is Some(_)
+      Option::None => false
+    }
+  }
+
+  // P1 #1: unwatched node held 30ms or 120ms; first press_shown() read inside on_press never pulses or arms a 64ms timer
+  let durations : Array[Double] = [30.0, 120.0]
+  for dur in durations {
+    let read_in_cb = ref_new(false)
+    let btn_ref : signals::Ref[Option[View]] = ref_new(None)
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(sc : View) {
+        let _ = sc.width(Is(Some(200.0))).height(Is(Some(120.0))).scrolls(Scroll::new(), fn(held : View) {
+          held.box(fn(v : View) {
+            v.width(Is(Some(200.0))).height(Is(Some(40.0))).presses(Is(true)).on_press(fn() {
+              read_in_cb.v = v.press_shown()
+            })
+            btn_ref.v = Some(v)
+          })
+        })
+      })
+    })
+    tree.press_delay_in_scroll(fn() { press_delay_test_ms })
+    tree.frame(300.0, 400.0, now=0.0)
+    let btn = match btn_ref.v { Some(v) => v; None => panic("btn") }
+    tree.event(10.0, fn() { tree.hold_press(btn.id()) })
+    let tap_t = 10.0 + dur
+    tree.advance(tap_t)
+    tree.event(tap_t, fn() {
+      let _ = tree.press_held(btn.id())
+      let _ = tree.run_press_at(btn.id(), tap_t, place=(10.0, 10.0))
+    })
+    let after_cb = is_shown(btn)
+    let armed_after = has_timer(tree)
+    tree.advance(tap_t + 200.0)
+    let after_wait = is_shown(btn)
+    debug_assert(
+      !read_in_cb.v && !after_cb && !after_wait && !armed_after,
+      "unwatched first read in on_press (dur=\{dur}ms) must not pulse or arm timer",
+    )
+    tree.dispose()
+  }
+
+  // P1 #2: on_press hiding an ancestor show(leave=200.0) clears active pulse and its timer when the subtree enters leaving
+  {
+    let open : signals::Signal[Bool] = signals::signal(true)
+    let btn_ref : signals::Ref[Option[View]] = ref_new(None)
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(sc : View) {
+        let _ = sc.width(Is(Some(200.0))).height(Is(Some(120.0))).scrolls(Scroll::new(), fn(held : View) {
+          held.show(leave=200.0, fn() { open.get() }, fn(branch : View) {
+            branch.box(fn(v : View) {
+              v.width(Is(Some(200.0))).height(Is(Some(40.0))).presses(Is(true)).on_press(fn() {
+                open.set(false)
+              })
+              v.reacts(fn() { v.press_shown() }, at_start=false, fn(_ : Bool) { () })
+              btn_ref.v = Some(v)
+            })
+          })
+        })
+      })
+    })
+    tree.press_delay_in_scroll(fn() { press_delay_test_ms })
+    tree.frame(300.0, 400.0, now=0.0)
+    let btn = match btn_ref.v { Some(v) => v; None => panic("btn") }
+    tree.event(10.0, fn() { tree.hold_press(btn.id()) })
+    let tap_t = 40.0
+    tree.event(tap_t, fn() {
+      let _ = tree.press_held(btn.id())
+      let _ = tree.run_press_at(btn.id(), tap_t, place=(10.0, 10.0))
+    })
+    tree.frame(300.0, 400.0, now=tap_t)
+    let during_leave = is_shown(btn)
+    let armed_leave = has_timer(tree)
+    tree.advance(tap_t + 30.0)
+    let mid_leave = is_shown(btn)
+    debug_assert(
+      !during_leave && !mid_leave && !armed_leave,
+      "leaving ancestor clears quick-tap pulse and timer immediately",
+    )
+    tree.dispose()
+  }
+
+  // P2: cancelling a pending press (press_shown_clear_deferred or hold_lost_in) prevents a same-timestamp run_press_at from pulsing
+  {
+    let btn_ref : signals::Ref[Option[View]] = ref_new(None)
+    let sc_ref : signals::Ref[Option[View]] = ref_new(None)
+    let tree = Tree::new(fn(root : View) {
+      root.box(fn(sc : View) {
+        sc_ref.v = Some(sc)
+        let _ = sc.width(Is(Some(200.0))).height(Is(Some(120.0))).scrolls(Scroll::new(), fn(held : View) {
+          held.box(fn(v : View) {
+            v.width(Is(Some(200.0))).height(Is(Some(40.0))).presses(Is(true)).on_press(fn() { () })
+            let _ = v.press_shown()
+            btn_ref.v = Some(v)
+          })
+        })
+      })
+    })
+    tree.press_delay_in_scroll(fn() { press_delay_test_ms })
+    tree.frame(300.0, 400.0, now=0.0)
+    let btn = match btn_ref.v { Some(v) => v; None => panic("btn") }
+    let sc = match sc_ref.v { Some(v) => v; None => panic("sc") }
+    tree.event(10.0, fn() { tree.hold_press(btn.id()) })
+    tree.event(30.0, fn() {
+      let _ = tree.press_held(btn.id())
+      tree.press_shown_clear_deferred()
+      let _ = tree.run_press_at(btn.id(), 30.0, place=(10.0, 10.0))
+    })
+    let after_cancel = is_shown(btn)
+    tree.event(50.0, fn() { tree.hold_press(btn.id()) })
+    tree.event(70.0, fn() {
+      tree.hold_lost_in(sc.at)
+      let _ = tree.run_press_at(btn.id(), 70.0, place=(10.0, 10.0))
+    })
+    let after_lost = is_shown(btn)
+    debug_assert(
+      !after_cancel && !after_lost,
+      "cancelled/lost pending hold must not pulse on same-timestamp run_press_at",
+    )
+    tree.dispose()
+  }
 }
