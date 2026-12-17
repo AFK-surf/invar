@@ -1,0 +1,281 @@
+import "signals"
+import "view"
+
+///|
+/// A page list of fixed 40pt rows under a 100pt strip the hand may use without moving the list, its first row as tall
+/// as 40 and `first` more, a frame each (the rows under it moving down then back as each press is answered: a
+/// disclosure opening and closing), then `act` (with `at_act` drawn at its own moment, no frame between), then `second`,
+/// then `act2` and `third` where given; and what the motion judge said of its rows.
+fn rows_action_found(first : Array[Double], act : (Tester) -> Unit, second : Array[Double], at_act? : Double, act2? : (Tester) -> Unit, third? : Array[Double]) -> Array[String] {
+  let keys : Array[Int] = []
+  for k in 0..<8 {
+    keys.push(k)
+  }
+  let grow = signals::signal(40.0)
+  let s = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root
+      .width(300.0)
+      .height(300.0)
+      .box(fn(l : view::View) {
+        l.width(300.0).height(200.0).scrolls_window(s, fn() { keys }, fn(slot, k) {
+          slot.box(fn(b) {
+            b.ground(0x119950FFL).says(view::said(view::Role::Button, label="row\{k}"))
+            if k == 0 {
+              b.height(grow)
+            } else {
+              b.height(40.0)
+            }
+          })
+        }, est=40.0) |> ignore
+      })
+      .box(fn(b : view::View) {
+        b.width(300.0).height(100.0).ground(0x556677FFL).says(view::said(view::Role::Button, label="Strip")).on_press(fn() { () }) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=300.0,
+    corners_held=false,
+    transitions_only=false,
+  )
+  t.motion = MotionJudged::Count
+  for _ in 0..<12 {
+    t.frame()
+  }
+  t.tap(150.0, 250.0)
+  for d in first {
+    grow.set(40.0 + d)
+    t.frame()
+  }
+  match at_act {
+    Some(d) => grow.set(40.0 + d)
+    None => ()
+  }
+  act(t)
+  for d in second {
+    grow.set(40.0 + d)
+    t.frame()
+  }
+  match act2 {
+    Some(f) => f(t)
+    None => ()
+  }
+  for d in third.unwrap_or([]) {
+    grow.set(40.0 + d)
+    t.frame()
+  }
+  for _ in 0..<10 {
+    t.frame()
+  }
+  let found : Array[String] = []
+  for l in t.diag_lines() {
+    if l.starts_with("MOTION rows") {
+      found.push(l)
+    }
+  }
+  t.dispose()
+  found
+}
+
+///|
+/// Down to its furthest and back some way: the first press's answer, the rows' first turn.
+fn rows_action_open() -> Array[Double] {
+  [3.0, 6.0, 8.5, 6.5, 4.5]
+}
+
+///|
+/// Down again from where the first left it: the second answer's turn, within rows_turn_ms of the first.
+fn rows_action_again() -> Array[Double] {
+  [6.5, 9.0, 11.0, 11.5, 11.5]
+}
+
+///|
+/// Said, and only as the turn back again it is (each row under the one that grew its own line).
+fn rows_action_turned(found : Array[String]) -> Bool {
+  let mut all = found.length() > 0
+  for f in found {
+    all = all && f.contains("MOTION rows_steady") && f.contains("turned back at")
+  }
+  all
+}
+
+///|
+test "rows_steady: a second press within rows_turn_ms answers it with its own turn, not a second of the first" {
+  if test_at_a_rate() {
+    return
+  }
+  let found = rows_action_found(rows_action_open(), fn(t) { t.tap(150.0, 250.0) }, rows_action_again())
+  debug_assert(found.is_empty(), "a second tap's turn said a shake: \{found.join("; ")}")
+  // (an action asked, as the screen reader does, and a test's own by_hand: the hand's as a press is)
+  let found = rows_action_found(rows_action_open(), fn(t) { t.act(view::Role::Button, view::Action::Activate, label="Strip") }, rows_action_again())
+  debug_assert(found.is_empty(), "a second action's turn said a shake: \{found.join("; ")}")
+  let found = rows_action_found(rows_action_open(), fn(t) { t.by_hand(fn() { () }) }, rows_action_again())
+  debug_assert(found.is_empty(), "a second by-hand turn said a shake: \{found.join("; ")}")
+}
+
+///|
+test "rows_steady: three presses in a row, each answered with one turn, are no shake" {
+  if test_at_a_rate() {
+    return
+  }
+  // (as a disclosure pressed three times some 120 ms apart: each press turns the rows back once, the turns within
+  // rows_turn_ms of one another, every one the answer to a press of its own)
+  let tap = fn(t : Tester) { t.tap(150.0, 250.0) }
+  let found = rows_action_found(rows_action_open(), tap, [6.5, 9.0], act2=tap, third=[7.0, 5.0, 4.0, 4.0])
+  debug_assert(found.is_empty(), "three presses' turns said a shake: \{found.join("; ")}")
+  // (the same rows with no press after the first: its turns again and again are the shake)
+  let found = rows_action_found(rows_action_open(), fn(_t) { () }, [6.5, 9.0], act2=fn(_t) { () }, third=[7.0, 5.0, 4.0, 4.0])
+  debug_assert(rows_action_turned(found), "turns again and again after one press must be said: \{found.join("; ")}")
+}
+
+///|
+test "rows_steady: two turns within rows_turn_ms with nothing done between are still a shake" {
+  if test_at_a_rate() {
+    return
+  }
+  let found = rows_action_found(rows_action_open(), fn(_t) { () }, rows_action_again())
+  debug_assert(rows_action_turned(found), "a second turn with nothing done between must be said: \{found.join("; ")}")
+}
+
+///|
+test "rows_steady: a wheel, keys or a back gesture's moves between two turns leave the second a shake" {
+  if test_at_a_rate() {
+    return
+  }
+  // (a wheel turned over the strip, not the list: the hand's, but no doing of its own)
+  let found = rows_action_found(rows_action_open(), fn(t) { t.wheel(150.0, 250.0, 4.0) }, rows_action_again())
+  debug_assert(rows_action_turned(found), "a turn after a wheel alone must be said: \{found.join("; ")}")
+  let found = rows_action_found(
+    rows_action_open(),
+    fn(t) {
+      t.type_text("x")
+      t.key(40)
+    },
+    rows_action_again(),
+  )
+  debug_assert(rows_action_turned(found), "a turn after keys alone must be said: \{found.join("; ")}")
+  let found = rows_action_found(rows_action_open(), fn(_t) { on_back(1, 12.0, 0.1, 0) }, rows_action_again())
+  debug_assert(rows_action_turned(found), "a turn after a back gesture's move alone must be said: \{found.join("; ")}")
+}
+
+///|
+test "rows_steady: a row stepping in one frame after a press is still said" {
+  if test_at_a_rate() {
+    return
+  }
+  let found = rows_action_found(rows_action_open(), fn(t) { t.tap(150.0, 250.0) }, [6.5, 24.0, 25.0, 25.5, 25.5])
+  debug_assert(
+    found.length() > 0 && found[0].contains("MOTION rows_steady") && found[0].contains("went"),
+    "a one-frame step after a press must be said: \{found.join("; ")}",
+  )
+}
+
+///|
+test "rows_steady: a press and a frame at one moment are told apart by which came first" {
+  if test_at_a_rate() {
+    return
+  }
+  // (its furthest drawn, then pressed at that same moment, the frame drawn again as it was: that turn was before the
+  // press, the next its answer)
+  let before = rows_action_found([3.0, 6.0, 8.5], fn(t) { t.tap(150.0, 250.0) }, [6.5, 4.5, 6.5, 9.0, 11.0, 11.5, 11.5])
+  debug_assert(before.is_empty(), "a press at a turn's own moment must answer anew: \{before.join("; ")}")
+  // (pressed, its furthest drawn at the press's own moment (the frame drawn again after it, 8 then 8.5): that turn is
+  // this press's, the next one with nothing done between a shake)
+  let after = rows_action_found([3.0, 6.0, 8.0], fn(t) { t.tap(150.0, 250.0) }, [6.5, 4.5, 6.5, 9.0, 11.0, 11.5, 11.5], at_act=8.5)
+  debug_assert(rows_action_turned(after), "a second turn after a press's own first, nothing done between, must be said: \{after.join("; ")}")
+}
+
+///|
+test "rows_steady: a window made anew keeps no row's frames or turns of another" {
+  if test_at_a_rate() {
+    return
+  }
+  rows_steady.seen.set("x/0", RowSeen::{ at: [(0.0, 0.0, 1.0)], seq: [rows_steady.action_seq] })
+  rows_steady.turned.set("x/0", (0.0, rows_steady.action_seq))
+  as_window(1, fn() {
+    debug_assert(rows_steady.seen.get("x/0") is None, "a new window must not see another's rows")
+    debug_assert(rows_steady.turned.get("x/0") is None, "a new window must not see another's turns")
+    rows_steady.seen.set("y/0", RowSeen::{ at: [], seq: [] })
+  })
+  debug_assert(rows_steady.seen.get("x/0") is Some(_), "window 0 must keep its rows")
+  debug_assert(rows_steady.seen.get("y/0") is None, "window 0 must not see window 1's rows")
+  rows_steady.seen.remove("x/0")
+  rows_steady.turned.remove("x/0")
+}
+
+///|
+/// The rows of rows_action_found's list, drawn at the moments and offsets `frames` gives (ms after the first, offset of
+/// the first row's height), the display's frames 16 ms apart and, from the press on, 8 (`press` the frame drawn again at
+/// the press's own moment, `y` there); what the motion judge said of them.
+fn rows_action_rate_found(before : Array[(Double, Double)], press : Double, y : Double, after : Array[(Double, Double)]) -> Array[String] {
+  let keys : Array[Int] = []
+  for k in 0..<8 {
+    keys.push(k)
+  }
+  let grow = signals::signal(40.0 + before[0].1)
+  let s = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(300.0).height(300.0).box(fn(l : view::View) {
+        l.width(300.0).height(200.0).scrolls_window(s, fn() { keys }, fn(slot, k) {
+          slot.box(fn(b) {
+            b.ground(0x119950FFL).says(view::said(view::Role::Button, label="row\{k}"))
+            if k == 0 {
+              b.height(grow)
+            } else {
+              b.height(40.0)
+            }
+          })
+        }, est=40.0) |> ignore
+      }) |> ignore
+    },
+    w=300.0,
+    h=300.0,
+    corners_held=false,
+    transitions_only=false,
+  )
+  t.motion = MotionJudged::Count
+  t.set_period_ms(16.0)
+  for _ in 0..<12 {
+    t.frame()
+  }
+  let t0 = t.fake.time + 16.0
+  for f in before {
+    grow.set(40.0 + f.1)
+    t.frame_at(t0 + f.0)
+  }
+  // (pressed at the last frame's own moment, the display's frames closer from then on, that frame drawn again)
+  t.by_hand(fn() { () })
+  t.set_period_ms(8.0)
+  grow.set(40.0 + y)
+  t.frame_at(t0 + press)
+  for f in after {
+    grow.set(40.0 + f.1)
+    t.frame_at(t0 + f.0)
+  }
+  let last = after[after.length() - 1].0
+  for i in 1..=10 {
+    t.frame_at(t0 + last + 8.0 * i.to_double())
+  }
+  let found : Array[String] = []
+  for l in t.diag_lines() {
+    if l.starts_with("MOTION rows") {
+      found.push(l)
+    }
+  }
+  t.dispose()
+  found
+}
+
+///|
+test "rows_steady: a frame drawn again at a press's own moment as the display's frames close is no frame of its own" {
+  if test_at_a_rate() {
+    return
+  }
+  // (at 16 ms: 6, 8, then 8 again 7 ms on (half a frame: the same frame); pressed then, at 8 ms frames, the frame at
+  // that moment drawn again at 6: still that frame, the turn at 8 gone with it; then 4 and back to 6, this press's
+  // own turn, no second one of anything before it)
+  let found = rows_action_rate_found([(0.0, 6.0), (16.0, 8.0), (23.0, 8.0)], 23.0, 6.0, [(31.0, 4.0), (39.0, 6.0)])
+  debug_assert(found.is_empty(), "a frame drawn again at a press's moment as the frames closed said a shake: \{found.join("; ")}")
+}

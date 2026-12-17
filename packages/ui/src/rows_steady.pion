@@ -63,12 +63,12 @@ import "signals"
 struct RowsSteady {
   mut held : Bool
   mut file : String
-  mut seen : collections::OrderedMap[String, Array[(Double, Double, Double)]]
+  mut seen : collections::OrderedMap[String, RowSeen]
   mut found : collections::OrderedSet[String]
   mut lists : collections::OrderedMap[Int, Double]
   mut window : (Double, Double)
   mut words : Double
-  mut turned : collections::OrderedMap[String, Double]
+  mut turned : collections::OrderedMap[String, (Double, Int)]
   mut went : collections::OrderedMap[String, (Double, Double, Double, Double, Double, Bool, Bool)]
   mut hand : Double
   mut action_seq : Int
@@ -76,6 +76,95 @@ struct RowsSteady {
   mut laids : collections::OrderedMap[Int, Double]
   mut tree_gens : collections::OrderedMap[Int, Int]
   mut anchors : collections::OrderedMap[String, (Double, Double, Double, Bool, Bool, Bool, Double, Bool, Double)]
+}
+
+///|
+/// One row's last frames: where it stood (each frame's first time, its last position's time and that position, oldest
+/// first: rows_steady_fault's samples) and, beside each, how many things of its own the hand had done as it was taken
+/// (rows_steady_action's count): a turn back sampled before the hand last did one was the answer to what was asked
+/// before, not the one before this answer's.
+struct RowSeen {
+  at : Array[(Double, Double, Double)]
+  seq : Array[Int]
+}
+
+///|
+/// The row `key`'s frames, none yet where it was never seen.
+fn rows_seen_of(key : String) -> RowSeen {
+  match rows_steady.seen.get(key) {
+    Some(s) => s
+    Option::None => {
+      let s = RowSeen::{ at: [], seq: [] }
+      rows_steady.seen.set(key, s)
+      s
+    }
+  }
+}
+
+///|
+/// From here anew: no frame of it kept, nor its way (rows_steady_return).
+fn RowSeen::forget(self : RowSeen, key : String) -> Unit {
+  self.at.clear()
+  self.seq.clear()
+  rows_steady.went.remove(key)
+}
+
+///|
+/// Where the row stood (`y`) on the frame at `now`, the display's frames `period` apart: laid out again in the frame, or
+/// drawn again within half of one, a moment something outside said, or at a moment no later than the last it was seen
+/// at (the display's frames closer from now on: no time gone by is no frame of its own), one frame as it stands now
+/// (its speed over a sliver of a frame is none to read: the first time kept to bound the frame, the last with its
+/// position, as an earlier time paired with a later position invents a speed change), taken after the hand's last doing
+/// only where it stands elsewhere now; the last four frames kept.
+fn RowSeen::sample(self : RowSeen, now : Double, y : Double, period : Double) -> Unit {
+  let n = self.at.length()
+  if n > 0 && (now - self.at[n - 1].0 < 0.5 * period || now <= self.at[n - 1].1) {
+    if self.at[n - 1].2 != y {
+      self.seq[n - 1] = rows_steady.action_seq
+    }
+    self.at[n - 1] = (self.at[n - 1].0, now, y)
+  } else {
+    self.at.push((now, now, y))
+    self.seq.push(rows_steady.action_seq)
+  }
+  while self.at.length() > 4 {
+    collections::arr_remove(self.at, 0)
+    collections::arr_remove(self.seq, 0)
+  }
+}
+
+///|
+/// When the row `key` last turned back, as the turn before the one it may make now: none where that turn was sampled
+/// before the hand last did a thing of its own (a press, a let-go, an action asked: rows_steady_action), it being the
+/// answer to what was asked before and the next one this answer's first. A wheel's, a key's or a back gesture's moves
+/// go on as one doing: the turn before them still the one before.
+fn rows_steady_turned(key : String) -> Double {
+  match rows_steady.turned.get(key) {
+    Some((at, seq)) =>
+    if seq < rows_steady.action_seq {
+      rows_steady.turned.remove(key)
+      -1.0e9
+    } else {
+      at
+    }
+    Option::None => -1.0e9
+  }
+}
+
+///|
+/// The row `key` turned back at `turn` (rows_steady_fault's, `turned` the turn before): a turn found anew kept with the
+/// doings counted as its furthest frame was taken.
+fn RowSeen::turned(self : RowSeen, key : String, turned : Double, turn : Double) -> Unit {
+  if turn == turned {
+    return
+  }
+  let mut seq = rows_steady.action_seq
+  for j in 0..<self.at.length() {
+    if self.at[j].1 == turn {
+      seq = self.seq[j]
+    }
+  }
+  rows_steady.turned.set(key, (turn, seq))
 }
 
 ///|
@@ -193,14 +282,8 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
       let y = n.y - ln.y
       // (only what shows: a row wholly out of the list's view, or with nothing in it, jolts no one)
       let shows = y + n.fh > 0.0 && y < view && n.first >= 0
-      let seen = match rows_steady.seen.get(key) {
-        Some(s) => s
-        Option::None => {
-          let s = []
-          rows_steady.seen.set(key, s)
-          s
-        }
-      }
+      let rec = rows_seen_of(key)
+      let seen = rec.at
       // (the frame before not the display's last, or the list not free: from here anew)
       let gap = seen.length() > 0 && now - seen[seen.length() - 1].1 > 2.5 * period
       // (a row coming in where it is from nothing, its room opening: it has no place before this one to go on from: a
@@ -214,8 +297,7 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
         _ => false
       }
       if !free || gap || anew || resized || laid_anew {
-        seen.clear()
-        rows_steady.went.remove(key)
+        rec.forget(key)
       }
       // (coming or going where it is, less than half open: what it holds is not seen yet, or no more (row_gone_at),
       // and where its room stands as the rows round it take their places is no step of anything seen; nor one with no
@@ -240,17 +322,7 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
       } else {
         None
       }
-      if seen.length() > 0 && now - seen[seen.length() - 1].0 < 0.5 * period {
-        // (laid out again in the frame, or drawn again within half of one, a moment something outside said: one frame,
-        // as it stands now; its speed over a sliver of a frame is none to read. Keep the first time to bound the frame,
-        // and the last with its position: an earlier time paired with a later position invents a speed change.)
-        seen[seen.length() - 1] = (seen[seen.length() - 1].0, now, y)
-      } else {
-        seen.push((now, now, y))
-      }
-      while seen.length() > 4 {
-        collections::arr_remove(seen, 0)
-      }
+      rec.sample(now, y, period)
       if free && shows && !said {
         // (when its list's way last set out: a speed taken up then from where the rows were, and a turn back for what came
         // then, are the way's)
@@ -258,11 +330,9 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
           Some(c) => c.start
           Option::None => -1.0
         }
-        let turned = rows_steady.turned.get(key).unwrap_or(-1.0e9)
+        let turned = rows_steady_turned(key)
         let (fault, turn) = rows_steady_fault(seen, period, set_out=set_out, turned=turned, faint=faint)
-        if turn != turned {
-          rows_steady.turned.set(key, turn)
-        }
+        rec.turned(key, turned, turn)
         let fault = match fault {
           Some(_) => fault
           Option::None => returned
@@ -362,14 +432,8 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
           let (num, y, _h, shows, anew, faint) = row
           let key = "t\{tl.id}.\{tl.gen}/#\{num}"
           here.insert(key)
-          let seen = match rows_steady.seen.get(key) {
-            Some(s) => s
-            Option::None => {
-              let s = []
-              rows_steady.seen.set(key, s)
-              s
-            }
-          }
+          let rec = rows_seen_of(key)
+          let seen = rec.at
           if held_by != 0.0 {
             for i in 0..<seen.length() {
               let (a, b, sy) = seen[i]
@@ -378,14 +442,12 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
           }
           let gap = seen.length() > 0 && now - seen[seen.length() - 1].1 > 2.5 * period
           if !free || gap || anew || resized {
-            seen.clear()
-            rows_steady.went.remove(key)
+            rec.forget(key)
           }
           // (out of sight: no sample kept, where it is laid as it is not yet measured (its block as tall as the list
           // guessed) being none it is seen at; it is followed from the frame it comes in sight, as sizes steady's are)
           if !shows {
-            seen.clear()
-            rows_steady.went.remove(key)
+            rec.forget(key)
             continue
           }
           let returned = if free && seen.length() > 0 {
@@ -393,20 +455,11 @@ fn Ctx::rows_steady_faults(self : Ctx, now : Double, period : Double) -> Array[S
           } else {
             None
           }
-          if seen.length() > 0 && now - seen[seen.length() - 1].0 < 0.5 * period {
-            seen[seen.length() - 1] = (seen[seen.length() - 1].0, now, y)
-          } else {
-            seen.push((now, now, y))
-          }
-          while seen.length() > 4 {
-            collections::arr_remove(seen, 0)
-          }
+          rec.sample(now, y, period)
           if free && shows && !said {
-            let turned = rows_steady.turned.get(key).unwrap_or(-1.0e9)
+            let turned = rows_steady_turned(key)
             let (fault, turn) = rows_steady_fault(seen, period, set_out=set_out, turned=turned, faint=faint)
-            if turn != turned {
-              rows_steady.turned.set(key, turn)
-            }
+            rec.turned(key, turned, turn)
             let fault = match fault {
               Some(_) => fault
               Option::None => returned
