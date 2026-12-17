@@ -951,6 +951,7 @@ static double now_ms(void) {
   X(main_floor_shown_b, 5586) \
   X(main_floor_shown_c, 3750) \
   X(main_floor_order, 7775) \
+  X(shift_settling, 900) \
   X(shift_rest_guard, 14) \
   X(shift_adversarial, 82) \
   X(blur_fused, 90) \
@@ -11389,6 +11390,86 @@ int main(int argc, char **argv) {
     cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
     glass_forget(); canvas_lost();
     if (failed == f0) printf("gles_render: main_floor_order ok\n");
+  }
+
+  // A shifted hit may keep showing the same capture indefinitely. Move the page, hold it through frame 61, then
+  // move the words and the second capsule within the same capture. Kind 6 hits in the pre-scan. Kind 5 is
+  // looked up by lookahead when the distant blur misses, then by capture itself on subsequent frames.
+  // Return to the original box on frame 103. The same capture now hits without a shift, but the
+  // samples moved relative to it again, so both states must ease back.
+  SEG(shift_settling) {
+    double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+    cur_scale = 2.0;
+    const double W = cur_w = fb_w / cur_scale, H = cur_h = fb_h / cur_scale;
+    gl_set_fixed_dt(1.0 / 60.0);
+    unsigned char ink[16 * 16];
+    memset(ink, 255, sizeof ink);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+    gl_atlas_sub(0, 0, 0, 16, 16, ink);
+    for (int la = 0; la < 2; la++) {
+      unsigned char *ref[2];
+      for (int off = 1; off >= 0; off--) {
+        glass_shift_off = off;
+        glass_forget(); canvas_lost(); gl_adaptive_reset();
+        int batched = lookahead_batched;
+        uint64_t gen = 0;
+        for (int frame = 0; frame <= (off ? 61 : 143); frame++) {
+          float a[6 * MB_INST];
+          int n = 0;
+          double y = frame > 0 && frame < 103 ? 104 : 100, rel = frame >= 62 && frame < 103 ? 2 : 0;
+          rect_at(a + n++ * MB_INST, 24, y, 88, 28, 0, 0.1, 0.2, 0.6, 0, W, H);
+          if (la) {
+            rect_at(a + n++ * MB_INST, 40, 240, 30, 20, 0, frame ? 0.3 : 0.1, 0.2, 0.4, 0, W, H);
+            float *first = a + n++ * MB_INST;
+            rect_at(first, 40, 240, 30, 20, 5, 1, 1, 1, -1, W, H);
+            first[6] = 1.6f; first[7] = 6; first[11] = 0.35f;
+            float *bar = a + n++ * MB_INST;
+            rect_at(bar, 24, y, 88, 28, 5, 1, 1, 1, -2, W, H);
+            bar[6] = 1.6f; bar[7] = 6; bar[11] = 0.35f;
+          } else {
+            liquid_at(a + n++ * MB_INST, 24, y, 40, 28, 14, -2, W, H, 0);
+            liquid_at(a + n++ * MB_INST, 72 - rel, y, 40, 28, 14, -2, W, H, 0);
+            a[MB_INST + 15] = a[2 * MB_INST + 15] = 1;
+          }
+          float *w = a + n++ * MB_INST;
+          rect_at(w, 36 + rel, y + 6, 16, 16, 7, 0.1, 0.1, 0.12, 0, W, H);
+          w[6] = 7; w[14] = w[15] = 16; w[21] = 44 + rel; w[22] = y + 14;
+          w[23] = -(8 * 4096 + 8);
+          int hits = glass_shift_hits;
+          gl_present(a, n, 1, 1, 1);
+          if (!frame && la) CHECK(lookahead_batched > batched);
+          if (!frame) gen = veil_slots[0].cap_gen;
+          int moved = frame == 62 || frame == 103;
+          if (!off && (frame == 1 || frame == 61 || moved || frame == 102 || frame == 143)) {
+            printf("gles_render: shift_settling la=%d frame=%d hits=%d ad=%.3f veil=%.3f settling=%d\n",
+                   la, frame, glass_shift_hits - hits, ad_slots[1].settle_left, veil_slots[0].settle_left,
+                   gl_adaptive_settling());
+            CHECK(frame < 103 ? glass_shift_hits > hits : glass_shift_hits == hits);
+            CHECK(gen && veil_slots[0].who == 7 && veil_slots[0].cap_gen == gen);
+            if (!la) CHECK(ad_slots[1].cap_gen == gen);
+            CHECK(gl_adaptive_settling() == moved);
+            if (moved) {
+              CHECK(veil_slots[0].settle_left > 0);
+              if (!la) CHECK(ad_slots[1].settle_left > 0);
+            }
+          }
+          if (frame == 1 || frame == 61) {
+            int i = frame == 61;
+            unsigned char *px = pixels_of_fb(target_fb);
+            if (off) ref[i] = px;
+            else {
+              CHECK(memcmp(ref[i], px, (size_t)fb_w * fb_h * 4) == 0);
+              free(ref[i]); free(px);
+            }
+          }
+        }
+      }
+    }
+    mf_atlas_corner_clear();
+    gl_set_fixed_dt(0.0);
+    cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+    glass_forget(); canvas_lost(); gl_adaptive_reset();
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
   }
 
   // shift_rest_guard: glass moved a fraction of a pixel with all under it shown from its slot while it is off the pixel
