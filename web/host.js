@@ -4009,8 +4009,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // programs that frame draws with, pacing heavy links on interactive software or slow non-KHR renderers. With
   // KHR_parallel_shader_compile outside captures and tests, presentCached() checks non-blocking COMPLETION_STATUS_KHR
   // and defers drawing via rAF while shaders compile off-thread, preventing multi-second main-thread freezes on cold
-  // load. Once the first frame paints, remaining common programs are warmed strictly one at a time in idle with
-  // cooldown gaps so the browser's shared GPU compiler process never saturates or hangs the browser.
+  // load. After first paint, pace common links one at a time with KHR. Without KHR, eligible hardware
+  // can use idle budget and fences for the first three glass programs only.
   function compileRaw(type, src) {
     const s = gl.createShader(type);
     gl.shaderSource(s, src);
@@ -4819,13 +4819,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // Speculative idle prewarm uses KHR_parallel_shader_compile for the full plan; without KHR, only the main window
   // on an explicit hardware GPU (confirmed once in detectColdDraws) may prewarm up to 3 glass-priority kinds (11/8/6)
   // under genuine requestIdleCallback budget after glass has been seen.
-  function canNonKhrPrewarm() {
-    return !!(!hasParallelExt() && hasFenceSync() && typeof requestIdleCallback === 'function' &&
+  function canPrewarm() {
+    return !!((hasParallelExt() || (hasFenceSync() && typeof requestIdleCallback === 'function')) &&
       shotAt < 0 && !globalThis.__mbrender && !(typeof navigator !== 'undefined' && navigator.webdriver));
   }
-  function canPrewarm() {
-    return !!((hasParallelExt() || canNonKhrPrewarm()) &&
-      shotAt < 0 && !globalThis.__mbrender && !(typeof navigator !== 'undefined' && navigator.webdriver));
+  function eligibleForGlassPrewarm(wid) {
+    return wid === 0 && prewarmPlan.nonKhrEligible && prewarmPlan.items === GLASS_PREWARM_PLAN && !coldDraws;
   }
   function canAsyncShaders() {
     return !!((hasParallelExt() || hasFenceSync()) &&
@@ -5079,7 +5078,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     const nonKhr = !hasParallelExt();
     if (nonKhr) {
-      if (wid !== 0 || !prewarmPlan.nonKhrEligible || prewarmPlan.items !== GLASS_PREWARM_PLAN || coldDraws) {
+      if (!eligibleForGlassPrewarm(wid)) {
         stopNonKhrPrewarm();
         return;
       }
@@ -5144,7 +5143,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     const nonKhrRetry = (delayMs) => {
       if ((prewarmPlan.retries = (prewarmPlan.retries || 0) + 1) >= NOKHR_PREWARM_MAX_RETRIES) {
-        stopNonKhrPrewarm();
+        // Pause until a successful present schedules another bounded attempt.
+        prewarmQueued = false;
+        prewarmPlan.retries = 0;
         return;
       }
       armPrewarmStep(wid, gen, delayMs);
@@ -5154,7 +5155,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         armPrewarmStep(wid, gen, 0);
         return;
       }
-      if (document.hidden || coldPaused() || deadline.didTimeout || deadline.timeRemaining() < NOKHR_PREWARM_MIN_BUDGET_MS) {
+      if (coldPaused() || deadline.didTimeout || deadline.timeRemaining() < NOKHR_PREWARM_MIN_BUDGET_MS) {
         nonKhrRetry(PREWARM_DELAY_MS);
         return;
       }
@@ -5222,10 +5223,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
   }
 
-  // (after a frame presented, once per context: deferred past first paint, then paced one program at a time)
+  // A successful present can resume a paused plan. Keep only one program in flight.
   function schedulePrewarm() {
     if (stopped || !presentedOnce || !prewarmPlan || prewarmQueued || !canPrewarm()) return;
-    if (!hasParallelExt() && (winActive !== 0 || !prewarmPlan.nonKhrEligible || prewarmPlan.items !== GLASS_PREWARM_PLAN || coldDraws || shaderWaitRaf || shaderDeferred || (prewarmPlan.cursor >= NOKHR_GLASS_PREWARM_LIMIT && !prewarmInFlight))) return;
+    if (!hasParallelExt() && (!eligibleForGlassPrewarm(winActive) || shaderWaitRaf || shaderDeferred || (prewarmPlan.cursor >= NOKHR_GLASS_PREWARM_LIMIT && !prewarmInFlight))) return;
     prewarmQueued = true;
     armPrewarmStep(winActive, glGen, PREWARM_DELAY_MS);
   }
