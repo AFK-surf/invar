@@ -71,7 +71,10 @@ static void compare(const char *name, id<MTLTexture> t, FILE *log) {
     slots_invalidate();
   }
   double times[16] = {0};
+  // Only the offscreen reference needs deterministic specialization.
+  atomic_store(&kinds_waited, 1);
   mb_render_draw_timed(scene, f.instance_count, f.clear[0], f.clear[1], f.clear[2], times);
+  atomic_store(&kinds_waited, 0);
   int w = 0, h = 0;
   uint8_t *reference = read_texture(off_target, &w, &h);
   assert(reference && w == W && h == H);
@@ -324,6 +327,26 @@ static void frame_done(id<MTLCommandBuffer> cb, iv_gpu_lease lease) {
   assert(iv_gpu_retire(gpu, &lease) == IV_OK);
 }
 
+static void test_fast_restart(void) {
+  id<MTLTexture> target = texture(W, H, NULL);
+  for (int i = 0; i < 4; ++i) @autoreleasepool {
+    f = (iv_frame){.struct_size = sizeof(f), .abi_version = IV_WIRE_V1, .flags = FULL,
+        .epoch = 10 + i, .surface = 1, .generation = 7, .serial = 1, .atlas_generation = 1,
+        .width = W, .height = H, .logical_width = W / 2, .logical_height = H / 2, .scale = 2,
+        .clear = {0, 0, 0, 1}};
+    // Rounded corners exercise kind 0 even when a fast rectangle pipeline is available.
+    float *p = quad(0, 8, 8, W / 2 - 16, H / 2 - 16, 1, i & 1, 0);
+    p[4] = 6;
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    iv_gpu_lease lease;
+    start(f.epoch);
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    frame_done(cb, lease);
+    assert(iv_gpu_destroy(gpu) == IV_OK);
+    expect_color(target, (uint8_t[]){0, (i & 1) ? 255 : 0, 255, 255});
+  }
+}
+
 static void test_clear(void) {
   assert(iv_gpu_bind(gpu, 3, 1) == IV_OK);
   id<MTLTexture> target = texture(W, H, NULL);
@@ -452,13 +475,13 @@ int main(int argc, char **argv) {
   @autoreleasepool {
     setbuf(stdout, NULL);
     assert(mb_render_init_offscreen(W / 2, H / 2, 2));
-    atomic_store(&kinds_waited, 1);
     injected = [dev newCommandQueue];
     if (argc == 2) {
       consume(atoi(argv[1]));
       return 0;
     }
     printf("device: %s\n", dev.name.UTF8String);
+    test_fast_restart();
     start(1);
     test_frames(texture(W, H, NULL));
     test_slots();
