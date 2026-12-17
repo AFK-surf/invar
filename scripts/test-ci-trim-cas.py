@@ -33,23 +33,20 @@ class WorkflowCacheTests(unittest.TestCase):
         return matches[0]
 
     def test_seed_preserves_objects_outside_workspace_tests(self):
-        step = self.step("macos-cas-seed", "Trim pion CAS")
-        self.assertNotIn("PION_CAS_TRIM_USED_SINCE", step)
-
-    def test_linux_partial_cache_still_downloads_cstubs(self):
-        step = self.step("linux-x86_64", "Restore pion cstub cache")
-        lookup = [line.strip() for line in step.splitlines() if line.strip().startswith("lookup-only:")]
-        self.assertEqual(lookup, [
-            "lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') }}"
-        ])
+        for job in ("macos-cas-seed", "linux-cas-seed"):
+            with self.subTest(job=job):
+                step = self.step(job, "Trim pion CAS")
+                self.assertNotIn("PION_CAS_TRIM_USED_SINCE", step)
 
     def test_only_non_seed_full_cache_skips_cstub_download(self):
-        step = self.step("macos-arm64", "Restore pion cstub cache")
-        lookup = [line.strip() for line in step.splitlines() if line.strip().startswith("lookup-only:")]
-        self.assertEqual(lookup, [
-            "lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && "
-            "!contains(steps.cas-cache.outputs.cache-matched-key, '-seed-') }}"
-        ])
+        for job in ("macos-arm64", "linux-x86_64"):
+            with self.subTest(job=job):
+                step = self.step(job, "Restore pion cstub cache")
+                lookup = [line.strip() for line in step.splitlines() if line.strip().startswith("lookup-only:")]
+                self.assertEqual(lookup, [
+                    "lookup-only: ${{ contains(steps.cas-cache.outputs.cache-matched-key, '-full-') && "
+                    "!contains(steps.cas-cache.outputs.cache-matched-key, '-seed-') }}"
+                ])
 
 
 class TrimTests(unittest.TestCase):
