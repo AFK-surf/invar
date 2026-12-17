@@ -2747,9 +2747,20 @@ fn mb_quad_edge(lp: vec2<f32>, a: vec2<f32>, b: vec2<f32>, aa: i32, sc: f32) -> 
   let e = b - a;
   let len = length(e);
   if (len < 1e-6) { return 1.0; }
-  let d = dot(lp - a, vec2<f32>(e.y, -e.x)) / len;
-  if (aa != 0) { return clamp(0.5 - d * sc, 0.0, 1.0); }
-  return select(0.0, 1.0, d <= 0.0);
+  let p = lp - a;
+  let d = dot(p, vec2<f32>(e.y, -e.x)) / len;
+  if (aa == 0) { return select(0.0, 1.0, d <= 0.0); }
+  if (d <= 0.0) {
+    let s = dot(p, e) / len;
+    var dist = -d;
+    if (s < 0.0) {
+      dist = length(p);
+    } else if (s > len) {
+      dist = length(lp - b);
+    }
+    return clamp(0.5 + dist * sc, 0.0, 1.0);
+  }
+  return clamp(0.5 - d * sc, 0.0, 1.0);
 }
 
 fn mb_quad_cover(lp: vec2<f32>, v0: vec2<f32>, v1: vec2<f32>, v2: vec2<f32>, v3: vec2<f32>, mask: i32, sc: f32) -> f32 {

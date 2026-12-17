@@ -1774,3 +1774,66 @@ test "shape_raster: large shape with snap_phase=true keeps integer device-pixel 
   )
   t.dispose()
 }
+
+///|
+test "shape_raster: quad_cover_at segment AA does not fade interior past obtuse sliver vertex" {
+  // Sliver quad in CW order (Y-down): v0=(0,0) -> v1=(5,0) is exterior (mask bit 0),
+  // v1=(5,0) -> v2=(100,1.5) is a shared interior diagonal (mask bit 1 = 0),
+  // v2 -> v3=(0,5) and v3 -> v0 are interior (mask bits 2, 3 = 0).
+  let inst = FixedArray::make(inst_size, 0.0f)
+  let rw = 100.0
+  let rh = 10.0
+  inst[0] = 0.0f
+  inst[1] = 0.0f
+  inst[2] = rw.to_float()
+  inst[3] = rh.to_float()
+  inst[4] = 1.0f // mask = 1: only v0->v1 has analytic AA
+  inst[5] = 18.0f
+  inst[12] = (0.0 / rw).to_float()
+  inst[13] = (0.0 / rh).to_float()
+  inst[14] = (5.0 / rw).to_float()
+  inst[15] = (0.0 / rh).to_float()
+  inst[36] = (100.0 / rw).to_float()
+  inst[37] = (1.5 / rh).to_float()
+  inst[38] = (0.0 / rw).to_float()
+  inst[39] = (5.0 / rh).to_float()
+  // Point inside the quad, 25pt past v1 along the interior diagonal v1->v2 (y=0.3947 at x=30),
+  // only 0.42pt below line v0->v1. Line-distance AA would give 0.5 - (-0.42) = 0.92; segment AA stays 1.0.
+  let cov_diag = quad_cover_at(inst, 0, 30.0, 0.42, 1.0)
+  debug_assert(cov_diag == 1.0, "interior pixel past exterior endpoint must have full coverage, got \{cov_diag}")
+  // Midpoint of the exterior edge v0->v1 stays 0.5.
+  let cov_edge = quad_cover_at(inst, 0, 2.5, 0.0, 1.0)
+  debug_assert((cov_edge - 0.5).abs() < 1.0e-6, "exterior edge midpoint must have 0.5 coverage, got \{cov_edge}")
+  // 0.02pt outside the exterior edge v0->v1 (still inside v1->v2 which is at y=-0.0395 at x=2.5):
+  // at scale=10.0, coverage is 0.5 - 0.02 * 10.0 = 0.30.
+  let cov_out = quad_cover_at(inst, 0, 2.5, -0.02, 10.0)
+  debug_assert((cov_out - 0.3).abs() < 1.0e-5, "0.02pt outside exterior edge at 10x must have 0.3 coverage, got \{cov_out}")
+  // Collinear interior point past v1 (d == 0.0, s > len): e.g. v0->v1 horizontal (0,0)->(5,0)
+  // followed by horizontal interior diagonal v1->v2 (5,0)->(100,0) at (30, 0).
+  inst[36] = (100.0 / rw).to_float()
+  inst[37] = (0.0 / rh).to_float()
+  let cov_collinear = quad_cover_at(inst, 0, 30.0, 0.0, 1.0)
+  debug_assert(cov_collinear == 1.0, "collinear interior point (d == 0, s > len) must have full coverage, got \{cov_collinear}")
+  // Convex obtuse exterior corner: [(0, 0.01), (5, 5.01), (105, 107.01), (0, 100)], all 4 edges aa=1.
+  // Pixel (10.5, 10.5) lies just outside edge v1->v2 (d > 0) and past v0->v1's endpoint (s > len, d > 0);
+  // exterior d > 0 must keep perpendicular distance so edge v0->v1 does not zero out v1->v2's outer AA.
+  let cinst = FixedArray::make(inst_size, 0.0f)
+  let crw = 110.0
+  let crh = 110.0
+  cinst[0] = 0.0f
+  cinst[1] = 0.0f
+  cinst[2] = crw.to_float()
+  cinst[3] = crh.to_float()
+  cinst[4] = 15.0f // all 4 edges exterior (aa=1)
+  cinst[5] = 18.0f
+  cinst[12] = (0.0 / crw).to_float()
+  cinst[13] = (0.01 / crh).to_float()
+  cinst[14] = (5.0 / crw).to_float()
+  cinst[15] = (5.01 / crh).to_float()
+  cinst[36] = (105.0 / crw).to_float()
+  cinst[37] = (107.01 / crh).to_float()
+  cinst[38] = (0.0 / crw).to_float()
+  cinst[39] = (100.0 / crh).to_float()
+  let cov_obtuse_out = quad_cover_at(cinst, 0, 10.5, 10.5, 1.0)
+  debug_assert(cov_obtuse_out > 0.40, "outer AA beside obtuse exterior corner must stay > 0.40, got \{cov_obtuse_out}")
+}

@@ -652,7 +652,7 @@ static int shader_compiles;
 static void checked_compile_shader(GLuint s) {
   shader_compiles++;
   if (fault != NO_FAULT) {
-    char src[16384];
+    char src[65536];
     glGetShaderSource(s, sizeof src, NULL, src);
     int glass_vs = strstr(src, "#define MB_VS_ADAPTIVE 2") != NULL;
     int post_fs = strstr(src, "u_lv3") != NULL;

@@ -63,3 +63,55 @@ test "film: multicontour GPU fills match Skia across interior diagonals and hole
     }
   }
 }
+
+fn ring_sector_path(cx : Double, cy : Double, r0 : Double, r1 : Double, a0 : Double, a1 : Double, steps_out : Int, steps_in : Int) -> (Array[Double], Bool) {
+  let pts : Array[Double] = []
+  for i in 0..<(steps_out + 1) {
+    let a = a0 + (a1 - a0) * i.to_double() / steps_out.to_double()
+    pts.push(cx + r1 * a.cos())
+    pts.push(cy + r1 * a.sin())
+  }
+  for i in 0..<(steps_in + 1) {
+    let a = a1 - (a1 - a0) * i.to_double() / steps_in.to_double()
+    pts.push(cx + r0 * a.cos())
+    pts.push(cy + r0 * a.sin())
+  }
+  (pts, true)
+}
+
+test "film: concave ring sector GPU fill has no interior seams along sliver diagonals" {
+  if !is_supported() { return }
+  let sector = ring_sector_path(148.0, 148.0, 100.0, 136.0, 2.9, 4.5, 96, 72)
+  // Minimal concave polygon whose ear-clip diagonal runs nearly collinear with a short exterior edge.
+  let sliver = ([12.0, 12.0, 148.0, 131.0, 148.0, 148.0, 24.0, 143.0, 12.0, 144.0], true)
+  for item in [("sliver_concave", sliver), ("ring_sector", sector)] {
+    let (name, path) = item
+    let ref_image = contour_picture(name, [path], false, false)
+    let gpu = contour_picture(name, [path], false, true)
+    let mut seams = 0
+    let mut max_interior_diff = 0
+    for i in 0..<(gpu.length() / 4) {
+      let offset = 4 * i
+      let ref_v = ref_image[offset].to_int()
+      let gpu_v = gpu[offset].to_int()
+      if ref_v != 255 || gpu_v == 255 { continue }
+      let x = i % 480
+      let y = i / 480
+      if x == 0 || x == 479 || y == 0 || y == 479 { continue }
+      let mut boundary = false
+      for dy in -1..<2 {
+        for dx in -1..<2 {
+          if ref_image[offset + 4 * (dy * 480 + dx)].to_int() != ref_v {
+            boundary = true
+          }
+        }
+      }
+      if !boundary {
+        seams += 1
+        let d = if ref_v > gpu_v { ref_v - gpu_v } else { gpu_v - ref_v }
+        if d > max_interior_diff { max_interior_diff = d }
+      }
+    }
+    cs_check(seams == 0, name + " interior seams=\{seams}, max_interior_diff=\{max_interior_diff}")
+  }
+}

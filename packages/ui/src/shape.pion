@@ -2838,11 +2838,25 @@ fn quad_cover_at(a : FixedArray[Float], b : Int, x : Double, y : Double, scale :
     if len < 1.0e-6 {
       continue
     }
-    let nx = ey / len
-    let ny = -ex / len
-    let d = (lp_x - xs[i]) * nx + (lp_y - ys[i]) * ny
+    let px = lp_x - xs[i]
+    let py = lp_y - ys[i]
+    let d = (px * ey - py * ex) / len
     let ec = if ((mask >> i) & 1) != 0 {
-      dclamp(0.5 - d * scale, 0.0, 1.0)
+      if d <= 0.0 {
+        let s = (px * ex + py * ey) / len
+        let dist = if s < 0.0 {
+          (px * px + py * py).sqrt()
+        } else if s > len {
+          let qx = lp_x - xs[j]
+          let qy = lp_y - ys[j]
+          (qx * qx + qy * qy).sqrt()
+        } else {
+          -d
+        }
+        dclamp(0.5 + dist * scale, 0.0, 1.0)
+      } else {
+        dclamp(0.5 - d * scale, 0.0, 1.0)
+      }
     } else if d <= 0.0 {
       1.0
     } else {
