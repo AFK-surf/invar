@@ -293,3 +293,63 @@ test "scroll spring_to: wheel interruption, negative scroll_hold bound, and hidd
   hidden_sc.spring_to(100.0)
   sst_check((hidden_sc.at(h_tree) - 100.0).abs() < 0.5, "hidden alive host must still accept spring_to, got \{hidden_sc.at(h_tree)}")
 }
+
+///|
+test "scroll goes_by_code distinguishes programmatic glides from notched mouse wheels and flings" {
+  // 1. Scroll::spring_to sets goes_by_code() true until settled or interrupted by notched mouse wheel.
+  let reduced = signals::signal(false)
+  let sc = Scroll::list()
+  let (tree, _id, t0) = sst_make_tree(sc, reduced, 2000.0)
+  sc.put(800.0)
+  sst_step(tree, t0)
+  sst_check(!sc.goes_on() && !sc.goes_by_code(), "at rest: both goes_on and goes_by_code must be false")
+
+  // Notched mouse wheel (wheel_notch) moves via Notch { by_user: true }: goes_on is true, goes_by_code is false.
+  tree.wheel_at(150.0, 200.0, 0.0, -80.0, wheel_notch, t0 + 16.0) |> ignore
+  sst_step(tree, t0 + 16.0)
+  sst_check(sc.goes_on(), "notched wheel must arm goes_on")
+  sst_check(!sc.goes_by_code(), "notched wheel must NOT arm goes_by_code")
+  let wheel_end = sc.glides_till().unwrap_or(t0 + 16.0)
+  sst_step(tree, wheel_end + 16.0)
+  sst_check(!sc.goes_on() && !sc.goes_by_code(), "notched wheel settled back to rest")
+
+  // Programmatic spring_to sets both goes_on and goes_by_code true, then clears both on landing.
+  let t1 = wheel_end + 32.0
+  sc.spring_to(100.0)
+  sst_check(sc.goes_on() && sc.goes_by_code(), "spring_to must arm both goes_on and goes_by_code")
+  let spring_end = sc.glides_till().unwrap_or(t1)
+  sst_step(tree, spring_end + 16.0)
+  sst_check(!sc.goes_on() && !sc.goes_by_code(), "spring_to settled clears goes_by_code")
+
+  // 2. ListPlace::bring(..., glide=true) uses Scroll::glide_to (Notch { by_user: false }):
+  // goes_by_code is true during the glide, flips false reactively when settled, and flips false immediately
+  // if interrupted mid-glide by a notched mouse wheel (while goes_on stays true).
+  let l = tg_list(60, false)
+  let transitions : Array[Bool] = []
+  let watch = signals::effect(fn() { transitions.push(l.sc.goes_by_code()) })
+  sst_check(transitions.length() == 1 && !transitions[0], "initial goes_by_code is false")
+
+  l.place.bring(50, glide=true)
+  tg_frame(l, l.t.v + 16.0)
+  sst_check(l.sc.goes_on() && l.sc.goes_by_code(), "ListPlace glide=true must arm goes_by_code")
+  sst_check(transitions.length() == 2 && transitions[1], "reactive goes_by_code fired true on glide start")
+
+  // Let glide settle naturally.
+  tg_land(l)
+  tg_frame(l, l.t.v + 16.0)
+  sst_check(!l.sc.goes_on() && !l.sc.goes_by_code(), "ListPlace glide settled clears goes_by_code")
+  sst_check(transitions.length() == 3 && !transitions[2], "reactive goes_by_code fired false on settle")
+
+  // Start another glide, then interrupt mid-glide with a notched mouse wheel.
+  l.place.bring(42, glide=true)
+  tg_frame(l, l.t.v + 16.0)
+  sst_check(l.sc.goes_on() && l.sc.goes_by_code(), "second ListPlace glide must arm goes_by_code")
+  let mid_t = l.t.v + 16.0
+  l.t.v = mid_t
+  l.tree.wheel_at(150.0, 100.0, 0.0, -80.0, wheel_notch, mid_t) |> ignore
+  l.tree.frame(300.0, 200.0, now=mid_t) |> ignore
+  sst_check(l.sc.goes_on(), "mid-glide notched wheel keeps goes_on true")
+  sst_check(!l.sc.goes_by_code(), "mid-glide notched wheel immediately clears goes_by_code")
+  sst_check(transitions.length() == 5 && !transitions[4], "reactive goes_by_code fired false on user wheel takeover")
+  watch()
+}
