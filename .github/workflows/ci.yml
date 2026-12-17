@@ -1962,6 +1962,12 @@ jobs:
           fi
           exit "$GUARD_FAIL"
 
+      # The full CLI audit needs pionc for typed reactive checks. Keep the static
+      # checks (including renderer lockstep and baked shader keys) on skipped PRs.
+      - name: Audit static inputs when Linux compilation is skipped
+        if: steps.decide.outputs.run_x86_64 == 'false'
+        run: python3 scripts/invar audit --no-reactive
+
       - name: Check 60s duration target
         if: always()
         run: |
@@ -2608,16 +2614,14 @@ jobs:
         if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          # Best-effort budget guard: on Linux, zstdmt tar + cache upload empirically completes in <=5s (23/23 recent
-          # runs; job 148867821541: 235 MB in 5s), so allowing saves up to 160s breaks the stale/partial-CAS skip
-          # loop for ~146-160s runs. JOB_START_EPOCH misses "Set up job" (~1s) and the post steps (~4s), so 160s
-          # leaves ~15s (3x the slowest save seen) after the trim step above. Because step timeout-minutes is
-          # integer-minute bounded (1m = 60s), a severe upload stall can still hit the 180s job cap.
-          if [ "$ELAPSED" -le 160 ]; then
+          # A ~193 MB CAS upload can take over 33s. Reserve 45s for the
+          # save and runner overhead inside the 180s cap, including setup
+          # time before JOB_START_EPOCH and post-job cleanup.
+          if [ "$ELAPSED" -le 135 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 160s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/cstub caches are already saved)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 135s best-effort budget inside 180s cap; this run's full CAS is skipped and deferred to the next warm run, while toolchain/cstub caches are already saved)"
           fi
 
       - name: Save pion CAS cache
@@ -3371,15 +3375,15 @@ jobs:
 
       - name: Check pion CAS cache save budget
         id: cas-save-budget
-        # As in linux-x86_64: only main saves, never past 160 s, and not when this run restored its own key.
+        # As in linux-x86_64: only main saves, never past 135 s, and not when this run restored its own key.
         if: ${{ github.ref == 'refs/heads/main' && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('{0}-full-', steps.pion-env.outputs.cas_base)) }}
         run: |
           ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
-          if [ "$ELAPSED" -le 160 ]; then
+          if [ "$ELAPSED" -le 135 ]; then
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 160s best-effort budget inside 180s cap)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 135s best-effort budget inside 180s cap)"
           fi
 
       - name: Save pion CAS cache
