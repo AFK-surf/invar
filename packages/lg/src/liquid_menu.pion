@@ -219,21 +219,31 @@ pub fn liquid_menu_node(
                 menu_item_focus_ring(r, item)
                 r.show(has_lead, fn(col : view::View) -> Unit {
                   col
-                  .width(view::Live::Is(Some(ovl_menu_check_w)))
-                  .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                  .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                  .lies_along(view::Live::Is(view::Lies::Middle))
+                  .width(ovl_menu_check_w)
+                  .height(ovl_menu_icon_size)
+                  .shrink(0.0)
+                  .lines_up(view::Along::Middle)
+                  .lies_along(view::Lies::Middle)
                   match icon {
                     Some(draw_icon) => draw_icon(col, ink)
                     None => ()
                   }
                 })
                 r.box(fn(w : view::View) -> Unit {
-                  let _ = w.grow(view::Live::Is(1.0)).words(view::Live::Is(label), look=words_at(ovl_type_body)).ink(view::Live::By(ink))
+                  w
+                  .grow(1.0)
+                  .shrink(1.0)
+                  .min_width(0.0)
+                  .allow_ellipsis(true)
+                  .words(label, look=words_at(ovl_type_body))
+                  .ink(view::Live::By(ink))
                 })
                 if shortcut != "" {
-                  let _ = r.box(fn(sc : view::View) -> Unit {
-                    let _ = sc.words(view::Live::Is(shortcut), look=words_at(ovl_type_meta)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
+                  r.box(fn(sc : view::View) -> Unit {
+                    sc
+                    .shrink(0.0)
+                    .words(shortcut, look=words_at(ovl_type_meta))
+                    .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
                   })
                 }
               },
@@ -273,23 +283,33 @@ pub fn liquid_menu_node(
                 menu_item_focus_ring(r, item)
                 r.box(fn(col : view::View) -> Unit {
                   col
-                  .width(view::Live::Is(Some(ovl_menu_check_w)))
-                  .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                  .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                  .lies_along(view::Live::Is(view::Lies::Middle))
+                  .width(ovl_menu_check_w)
+                  .height(ovl_menu_icon_size)
+                  .shrink(0.0)
+                  .lines_up(view::Along::Middle)
+                  .lies_along(view::Lies::Middle)
                   col.show(fn() { item.checked() }, fn(chk : view::View) -> Unit {
-                    let _ = chk
-                    .width(view::Live::Is(Some(ovl_menu_icon_size)))
-                    .height(view::Live::Is(Some(ovl_menu_icon_size)))
+                    chk
+                    .width(ovl_menu_icon_size)
+                    .height(ovl_menu_icon_size)
                     .shapes(view::Live::By(fn() { ovl_check_shapes(ovl_menu_icon_size, colors_in(chk).content) }))
                   })
                 })
                 r.box(fn(w : view::View) -> Unit {
-                  let _ = w.grow(view::Live::Is(1.0)).words(view::Live::Is(label), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors_in(w).content }))
+                  w
+                  .grow(1.0)
+                  .shrink(1.0)
+                  .min_width(0.0)
+                  .allow_ellipsis(true)
+                  .words(label, look=words_at(ovl_type_body))
+                  .ink(view::Live::By(fn() { colors_in(w).content }))
                 })
                 if shortcut != "" {
-                  let _ = r.box(fn(sc : view::View) -> Unit {
-                    let _ = sc.words(view::Live::Is(shortcut), look=words_at(ovl_type_meta)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
+                  r.box(fn(sc : view::View) -> Unit {
+                    sc
+                    .shrink(0.0)
+                    .words(shortcut, look=words_at(ovl_type_meta))
+                    .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
                   })
                 }
               },
@@ -458,8 +478,11 @@ pub fn liquid_menu_panel_node(
         fn() { header() != "" },
         fn(hdr : view::View) -> Unit {
           hdr.padding(view::Live::Is((ovl_menu_item_px, ovl_menu_item_py, ovl_menu_item_px, 4.0)))
-          let _ = hdr.box(fn(w : view::View) -> Unit {
-            let _ = w
+          hdr.box(fn(w : view::View) -> Unit {
+            w
+            .cuts(true)
+            .min_width(0.0)
+            .allow_ellipsis(true)
             .words(view::Live::By(header), look=words_at(ovl_type_meta, weight=ovl_weight_semibold))
             .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(w)) }))
           })
@@ -519,10 +542,11 @@ pub fn liquid_menu_panel_node(
                   has_lead,
                   fn(col : view::View) -> Unit {
                     col
-                    .width(view::Live::Is(Some(ovl_menu_check_w)))
-                    .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                    .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                    .lies_along(view::Live::Is(view::Lies::Middle))
+                    .width(ovl_menu_check_w)
+                    .height(ovl_menu_icon_size)
+                    .shrink(0.0)
+                    .lines_up(view::Along::Middle)
+                    .lies_along(view::Lies::Middle)
                     match row_sig.untracked().entry.icon {
                       Some(draw_icon) => draw_icon(col, ink)
                       None => ()
@@ -531,15 +555,19 @@ pub fn liquid_menu_panel_node(
                   at_once=true,
                 )
                 r.box(fn(w : view::View) -> Unit {
-                  let _ = w
-                  .grow(view::Live::Is(1.0))
+                  w
+                  .grow(1.0)
+                  .shrink(1.0)
+                  .min_width(0.0)
+                  .allow_ellipsis(true)
                   .words(view::Live::By(fn() { row_sig.get().entry.label }), look=words_at(ovl_type_body))
                   .ink(view::Live::By(ink))
                 })
                 r.show(
                   fn() { row_sig.get().entry.shortcut != "" },
                   fn(sc : view::View) -> Unit {
-                    let _ = sc
+                    sc
+                    .shrink(0.0)
                     .words(view::Live::By(fn() { row_sig.get().entry.shortcut }), look=words_at(ovl_type_meta))
                     .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
                   },
@@ -582,27 +610,32 @@ pub fn liquid_menu_panel_node(
                 menu_item_focus_ring(r, item)
                 r.box(fn(col : view::View) -> Unit {
                   col
-                  .width(view::Live::Is(Some(ovl_menu_check_w)))
-                  .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                  .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                  .lies_along(view::Live::Is(view::Lies::Middle))
+                  .width(ovl_menu_check_w)
+                  .height(ovl_menu_icon_size)
+                  .shrink(0.0)
+                  .lines_up(view::Along::Middle)
+                  .lies_along(view::Lies::Middle)
                   col.show(fn() { item.checked() }, fn(chk : view::View) -> Unit {
-                    let _ = chk
-                    .width(view::Live::Is(Some(ovl_menu_icon_size)))
-                    .height(view::Live::Is(Some(ovl_menu_icon_size)))
+                    chk
+                    .width(ovl_menu_icon_size)
+                    .height(ovl_menu_icon_size)
                     .shapes(view::Live::By(fn() { ovl_check_shapes(ovl_menu_icon_size, colors_in(chk).content) }))
                   })
                 })
                 r.box(fn(w : view::View) -> Unit {
-                  let _ = w
-                  .grow(view::Live::Is(1.0))
+                  w
+                  .grow(1.0)
+                  .shrink(1.0)
+                  .min_width(0.0)
+                  .allow_ellipsis(true)
                   .words(view::Live::By(fn() { row_sig.get().entry.label }), look=words_at(ovl_type_body))
                   .ink(view::Live::By(fn() { colors_in(w).content }))
                 })
                 r.show(
                   fn() { row_sig.get().entry.shortcut != "" },
                   fn(sc : view::View) -> Unit {
-                    let _ = sc
+                    sc
+                    .shrink(0.0)
                     .words(view::Live::By(fn() { row_sig.get().entry.shortcut }), look=words_at(ovl_type_meta))
                     .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(sc)) }))
                   },
@@ -916,8 +949,11 @@ pub fn liquid_select_node(
     .padding(view::Live::Is((ovl_select_px, 0.0, ovl_select_px, 0.0)))
     .gap(view::Live::Is(ovl_select_gap))
     bx.box(fn(w : view::View) -> Unit {
-      let _ = w
-      .grow(view::Live::Is(1.0))
+      w
+      .grow(1.0)
+      .shrink(1.0)
+      .min_width(0.0)
+      .allow_ellipsis(true)
       .words(view::Live::By(current_text), look=words_at(ovl_type_body))
       .ink(view::Live::By(fn() {
         let opts = options()
@@ -925,10 +961,11 @@ pub fn liquid_select_node(
         if i >= 0 && i < opts.length() { colors_in(w).content } else { ovl_muted_ink(is_dark_in(w)) }
       }))
     })
-    let _ = bx.box(fn(chev : view::View) -> Unit {
-      let _ = chev
-      .width(view::Live::Is(Some(ovl_select_chevron)))
-      .height(view::Live::Is(Some(ovl_select_chevron)))
+    bx.box(fn(chev : view::View) -> Unit {
+      chev
+      .width(ovl_select_chevron)
+      .height(ovl_select_chevron)
+      .shrink(0.0)
       .turn(view::Live::By(fn() { chev_way.shown(chev) }))
       .shapes(view::Live::By(fn() { ovl_chevron_down_shapes(ovl_select_chevron, ovl_muted_ink(is_dark_in(chev))) }))
     })
@@ -1085,25 +1122,36 @@ pub fn liquid_select_node(
                   menu_item_focus_ring(r, item)
                   r.box(fn(col : view::View) -> Unit {
                     col
-                    .width(view::Live::Is(Some(ovl_menu_check_w)))
-                    .height(view::Live::Is(Some(ovl_menu_icon_size)))
-                    .lines_up(view::Live::Is(Some(view::Along::Middle)))
-                    .lies_along(view::Live::Is(view::Lies::Middle))
+                    .width(ovl_menu_check_w)
+                    .height(ovl_menu_icon_size)
+                    .shrink(0.0)
+                    .lines_up(view::Along::Middle)
+                    .lies_along(view::Lies::Middle)
                     col.show(fn() { item.checked() }, fn(chk : view::View) -> Unit {
-                      let _ = chk
-                      .width(view::Live::Is(Some(ovl_menu_icon_size)))
-                      .height(view::Live::Is(Some(ovl_menu_icon_size)))
+                      chk
+                      .width(ovl_menu_icon_size)
+                      .height(ovl_menu_icon_size)
                       .shapes(view::Live::By(fn() { ovl_check_shapes(ovl_menu_icon_size, ovl_accent_ink(is_dark_in(chk))) }))
                     })
                   })
-                  let _ = r.box(fn(col : view::View) -> Unit {
-                    col.grow(view::Live::Is(1.0)).gap(view::Live::Is(ovl_text_gap))
+                  r.box(fn(col : view::View) -> Unit {
+                    col.grow(1.0).shrink(1.0).min_width(0.0).gap(ovl_text_gap)
                     col.box(fn(w : view::View) -> Unit {
-                      let _ = w.words(view::Live::Is(opt_val.label), look=words_at(ovl_type_body)).ink(view::Live::By(fn() { colors_in(w).content }))
+                      w
+                      .cuts(true)
+                      .min_width(0.0)
+                      .allow_ellipsis(true)
+                      .words(opt_val.label, look=words_at(ovl_type_body))
+                      .ink(view::Live::By(fn() { colors_in(w).content }))
                     })
                     if opt_val.detail != "" {
-                      let _ = col.box(fn(d : view::View) -> Unit {
-                        let _ = d.words(view::Live::Is(opt_val.detail), look=words_at(ovl_type_meta)).ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(d)) }))
+                      col.box(fn(d : view::View) -> Unit {
+                        d
+                        .cuts(true)
+                        .min_width(0.0)
+                        .allow_ellipsis(true)
+                        .words(opt_val.detail, look=words_at(ovl_type_meta))
+                        .ink(view::Live::By(fn() { ovl_muted_ink(is_dark_in(d)) }))
                       })
                     }
                   })

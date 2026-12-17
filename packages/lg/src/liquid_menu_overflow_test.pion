@@ -1,0 +1,210 @@
+// Regression tests ensuring Liquid Glass menu and select rows stay inside their max_width panel
+// with single-line ellipsis instead of overflowing past the glass surface or hover pill.
+
+import "headless"
+import "signals"
+import "ui"
+import "view"
+
+fn menu_overflow_assert_contained(t : ui::Tester, max_w : Double, label : String) -> Unit {
+  let glass = t.drawn_glass()
+  debug_assert(glass.length() >= 1, "\{label}: expected menu glass panel")
+  // Pick the widest glass surface (the menu panel itself when a trigger is also on screen).
+  let mut best_x = 0.0
+  let mut best_y = 0.0
+  let mut best_w = -1.0
+  let mut best_h = 0.0
+  for g in glass {
+    let (gx, gy, gw, gh, _, _) = g
+    if gw > best_w {
+      best_x = gx
+      best_y = gy
+      best_w = gw
+      best_h = gh
+    }
+  }
+  debug_assert(best_w > 0.0 && best_w <= max_w + 0.5, "\{label}: panel width \{best_w} exceeds max_width \{max_w}")
+  let panel_r = best_x + best_w
+  let panel_b = best_y + best_h
+  let glyphs = t.glyphs_shown()
+  let mut checked = 0
+  for gl in glyphs {
+    let (gx0, gy0, gx1, gy1) = gl
+    if gy0 >= best_y - 2.0 && gy1 <= panel_b + 2.0 {
+      checked += 1
+      debug_assert(
+        gx0 >= best_x - 0.5 && gx1 <= panel_r + 0.5,
+        "\{label}: glyph [\{gx0}, \{gx1}] overflowed panel [\{best_x}, \{panel_r}]",
+      )
+    }
+  }
+  debug_assert(checked > 0, "\{label}: expected glyphs inside menu panel")
+  let over = t.words_over_faults()
+  debug_assert(over.length() == 0, "\{label}: unexpected words_over_faults: \{over.length()}")
+}
+
+fn menu_overflow_reset_globals() -> Unit {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+fn menu_overflow_assert_untruncated(t : ui::Tester, text : String, min_w : Double, label : String) -> Unit {
+  let lines = t.lines_of(text)
+  let first = if lines.length() > 0 { lines[0] } else { "" }
+  debug_assert(
+    lines.length() == 1 && first == text,
+    "\{label}: expected untruncated single line '\{text}', got \{lines.length()} line(s) starting with '\{first}'",
+  )
+  match t.rect_of(text) {
+    Some((_, _, w, _)) =>
+    debug_assert(
+      w >= min_w,
+      "\{label}: expected '\{text}' width >= \{min_w}, got \{w}",
+    )
+    None => debug_assert(false, "\{label}: expected rect_of('\{text}')")
+  }
+}
+
+test "liquid_menu_panel_node clips long labels, headers, and shortcuts within max_width" {
+  for dark in [false, true] {
+    let mode = if dark { "dark" } else { "light" }
+    ui::set_glass_solid(None)
+    ui::set_reduced_motion(Some(true))
+
+    let checked_sig = signals::signal(true)
+    let t = lg_case(
+      fn(p : view::View) -> Unit {
+        p.padding((24.0, 24.0, 24.0, 24.0))
+        liquid_menu_panel_node(
+          p,
+          fn() {
+            [
+              LiquidMenuEntry::item(
+                label="Short action",
+                on_select=fn() { () },
+              ),
+              LiquidMenuEntry::item(
+                label="Clip all of a very long application window title that exceeds 280 points",
+                shortcut="1:44",
+                on_select=fn() { () },
+              ),
+              LiquidMenuEntry::separator(),
+              LiquidMenuEntry::check(
+                label="Toggle a remarkably long checkable menu entry title with shortcut",
+                checked=fn() { checked_sig.get() },
+                shortcut="⌘⇧K",
+                on_toggle=fn() { checked_sig.toggle() },
+              ),
+            ]
+          },
+          fn() { () },
+          header=fn() { "An exceptionally long section header that must stay inside the panel" },
+        )
+      },
+      dark=dark,
+      w=600.0,
+      h=360.0,
+    )
+    t.frame()
+    menu_overflow_assert_contained(t, ovl_menu_max_w, "liquid_menu_panel_node (\{mode})")
+    menu_overflow_assert_untruncated(t, "Short action", 60.0, "liquid_menu_panel_node (\{mode})")
+    t.dispose()
+    menu_overflow_reset_globals()
+  }
+}
+
+test "liquid_menu_node clips long labels and shortcuts within max_width" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+
+  let open = signals::signal(true)
+  let checked_sig = signals::signal(true)
+  let t = lg_case(
+    fn(p : view::View) -> Unit {
+      p.padding((24.0, 24.0, 24.0, 24.0))
+      liquid_menu_node(
+        p,
+        p,
+        fn() { open.get() },
+        fn(v) { open.set(v) },
+        fn() { "Actions" },
+        fn(tr : view::View, _disc : headless::Disclosure) -> Unit {
+          tr.padding((12.0, 6.0, 12.0, 6.0))
+          tr.box(fn(w : view::View) -> Unit {
+            w.words("Actions", look=words_at(ovl_type_body))
+          })
+        },
+        fn() {
+          [
+            LiquidMenuEntry::item(
+              label="Short action",
+              on_select=fn() { () },
+            ),
+            LiquidMenuEntry::item(
+              label="Perform an action with an unusually long descriptive menu item label",
+              shortcut="⌘K",
+              on_select=fn() { () },
+            ),
+            LiquidMenuEntry::check(
+              label="Enable an option with another very long descriptive menu item label",
+              checked=fn() { checked_sig.get() },
+              shortcut="⌥⇧E",
+              on_toggle=fn() { checked_sig.toggle() },
+            ),
+          ]
+        },
+      )
+    },
+    dark=true,
+    w=600.0,
+    h=360.0,
+  )
+  t.frame()
+  t.frame(ms=200.0)
+  menu_overflow_assert_contained(t, ovl_menu_max_w, "liquid_menu_node")
+  menu_overflow_assert_untruncated(t, "Short action", 60.0, "liquid_menu_node")
+  t.dispose()
+  menu_overflow_reset_globals()
+}
+
+test "liquid_select_node clips long option labels and details within max_width" {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(Some(true))
+
+  let sel = signals::signal(0)
+  let t = lg_case(
+    fn(p : view::View) -> Unit {
+      p.padding((24.0, 24.0, 24.0, 24.0))
+      liquid_select_node(
+        p,
+        p,
+        fn() {
+          [
+            LiquidSelectOption::new(
+              label="Extremely long select option title that exceeds the default menu max width",
+              detail="Secondary detail description that is also far wider than the menu panel",
+            ),
+            LiquidSelectOption::new(label="Compact"),
+          ]
+        },
+        fn() { sel.get() },
+        fn(i) { sel.set(i) },
+        label=fn() { "Preset" },
+        width=220.0,
+      )
+    },
+    dark=true,
+    w=600.0,
+    h=360.0,
+  )
+  t.frame()
+  menu_overflow_assert_contained(t, 220.0, "liquid_select_node trigger")
+  t.tap(80.0, 42.0)
+  t.frame()
+  t.frame(ms=200.0)
+  menu_overflow_assert_contained(t, ovl_menu_max_w, "liquid_select_node popup")
+  menu_overflow_assert_untruncated(t, "Compact", 40.0, "liquid_select_node popup")
+  t.dispose()
+  menu_overflow_reset_globals()
+}
