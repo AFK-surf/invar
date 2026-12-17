@@ -1,0 +1,277 @@
+import "signals"
+
+test "retained walk reads committed geometry and the current press state" {
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root) {
+    root.box(fn(v) {
+      ids.push(v.id())
+      v.width(Some(48.0)).height(Some(20.0)).words("leaf")
+      v.ground(0x123456FFL).ground_over(0x78123480L).on_press(fn() { })
+    })
+  })
+  t.at(0.0)
+  t.laid_out(120.0)
+  let id = ids[0]
+  let n = t.nodes[id.at]
+  let c = n.read_content(t, id.at)
+  n.set_flip_in((0.0, 3.0, 1.0, 1.0))
+  let widths : Array[Double] = []
+  let visit = fn() {
+    t.each_drawn_nodes_in_order(fn(_, _, _, _, _, _, _, _, _) { false },
+      skip_at=fn(_, _, at, gen, _, _, w, _, _, _) {
+        if at == id.at {
+          if gen != id.gen { panic("wrong generation in skip") }
+          widths.push(w)
+        }
+        false
+    })
+  }
+  n.draw_flags = n.draw_flags & content_cached.lnot()
+  n.lw = c.w + 4.0
+  visit()
+  n.cache_content(t, id.at, c)
+  visit()
+  if widths.length() != 2 || widths[0] != c.w + 4.0 || widths[1] != c.w { panic("skip widths") }
+  for cached in 0..<2 {
+    if cached == 1 {
+      n.clear_content(t, id.at)
+      n.draw_flags = n.draw_flags | content_ready
+      t.inert_set(n, true)
+    }
+    let hits = signals::ref_new(0)
+    t.each_drawn_held_box(fn(seen, _, pressed, _, _, _, h, _, _, ground, _, _, _, _, _, _, _, _, _, _, _) {
+      if seen == id {
+        hits.v += 1
+        if pressed != (cached == 0) || h != c.h - 3.0 || ground != blend_ground(0x123456FFL, 0x78123480L) { panic("held box") }
+      }
+    })
+    if hits.v != 1 { panic("leaf missing") }
+  }
+  t.node_looks.set(id.at, (id.gen, NodeLook::{ at: fn(_) { (0.5, 7.0, 2.0, 1.0) }, alpha_only: false, pace_hz: 0.0 }))
+  t.node_looks_n = t.node_looks.length()
+  let hits = signals::ref_new(0)
+  for d in t.drawn() {
+    if d.id == id {
+      hits.v += 1
+      if d.alpha != 0.5 || d.x != n.lx + 7.0 || d.w != c.w + 4.0 { panic("uncached node look") }
+    }
+  }
+  if hits.v != 1 { panic("drawn leaf missing") }
+  t.dispose()
+}
+
+test "retained walk orders equal layers stably and honors a direct lift" {
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root) {
+    for i in 0..<4 {
+      root.box(fn(v) {
+        ids.push(v.id())
+        v.width(Some(10.0)).height(Some(10.0))
+      })
+    }
+  })
+  t.at(0.0)
+  t.laid_out(200.0)
+  let layers = t.root_layers()
+  if layers.length() != 4 { panic("root layer count") }
+  for i in 0..<4 {
+    if layers[i] != ids[i].at { panic("equal layers") }
+  }
+  t.nodes[ids[0].at].set_stack(2)
+  t.nodes[ids[1].at].set_over_all(true)
+  t.nodes[ids[2].at].set_stack(2)
+  t.nodes[ids[3].at].set_stack(-5)
+  let sorted = t.root_layers()
+  if sorted[0] != ids[3].at || sorted[1] != ids[0].at || sorted[2] != ids[2].at || sorted[3] != ids[1].at { panic("stable layer order") }
+  let id = ids[0]
+  let n = t.nodes[id.at]
+  let rect = (0.0, 0.0, 10.0, 10.0)
+  n.motion_mut().lift = Some(Lift::{
+    follow: id.at, top: 0, top_gen: 0, top_watches: None, host: 0, box: false,
+    kids_a: 1.0, old: false, from_s: 1.0, hang: rect, d: rect, late: 0.0,
+    k: 1.0, ky: 1.0, fixed: None, a: 1.0, from: t.look_from(id.at, 1.0),
+    stays: None, within: None, from_cut: None, particle: false, bare_ground: false,
+    origin: rect, t_lin: 0.0, has_old: false,
+  })
+  let len = t.order.length()
+  t.ordered(id.at, 0, id.at)
+  if t.order.length() != len || !t.flights.is_empty() { panic("direct lift must defer") }
+  n.motion_mut().lift = None
+  t.dispose()
+}
+
+test "retained walk places rows and discards side tables before slot reuse" {
+  let views : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.box(fn(p) {
+      views.push(p)
+      p.width(Some(80.0)).height(Some(30.0)).on_press(fn() { })
+      p.box(fn(v) {
+        views.push(v)
+        v.words("leaf").focusable(true).on_back(fn() { }).on_buttons(fn(_) { })
+        v.quiet_cycles(true).takes_forward(fn() { })
+      })
+    })
+  })
+  t.at(0.0)
+  t.laid_out(120.0)
+  let parent = views[0]
+  let v = views[1]
+  let id = v.id()
+  let n = t.nodes[id.at]
+  t.soft_min_applied(id.at)
+  if !n.flex.style.soft_min_is(Double::from_bits(0x7ff8000000000000L)) { panic("focusable child in pressable parent") }
+  let pn = t.nodes[parent.at]
+  t.rows_grid = 2.0
+  pn.set_input_bit(input_list_rows, true)
+  pn.set_overlay_dy(0.36)
+  pn.set_overlay_scale(1.5)
+  let y = t.rows_placed(parent.at, pn.flex.top + 0.36)
+  v.ground_by_placed(parent)
+  t.place(parent.at)
+  if pn.ly != y || pn.ls() != 1.5 || pn.interact.motion.placed_overlay_dy != 0.36 { panic("placed row overlay") }
+  let slot = v.slot("")
+  t.slot_order_revs.set(slot.at, signals::signal(0))
+  let ended = signals::ref_new(0)
+  let clears = t.perf_aux().drawn_clears
+  v.before_let_go(fn() {
+    t.drawn_clear_set(n, Some(parent.id()))
+    n.input_extra_mut().drag_end = Some(fn() { ended.v += 1 })
+  })
+  let delay = t.press_delay_state()
+  delay.shown = Some(id)
+  t.parked_slots.set(id.at, parent.at)
+  t.combobox_scope_revs.set(id.at, signals::signal(0))
+  t.key_delegates.set(id.at, (id.gen, None, []))
+  t.parent_revs.set(id.at, (id.gen, signals::signal(0)))
+  t.let_go_at(id.at, id.gen)
+  if ended.v != 1 || t.perf_aux().drawn_clears != clears || t.slot_order_revs.get(slot.at) is Some(_) || t.forwards.contains(id.at) { panic("late input or child slot survived removal") }
+  if t.quiet_cycles_active_nodes() is Some(nodes) && nodes.get(id.at) is Some(_) { panic("stale quiet cycle") }
+  if delay.shown is Some(_) || t.backs.contains(id.at) || t.buttons_aux().on_buttons.get(id.at) is Some(_) { panic("stale input state") }
+  if t.parked_slots.get(id.at) is Some(_) || t.combobox_scope_revs.get(id.at) is Some(_) || t.key_delegates.get(id.at) is Some(_) || t.parent_revs.get(id.at) is Some(_) { panic("stale slot state") }
+  let next = t.made(parent.at)
+  if next.at != id.at || next.gen != id.gen + 1 || t.alive_id(id) || !t.alive_id(next.id()) || t.presses_said(next.at) { panic("recycled slot") }
+  t.dispose()
+}
+
+test "retained walk observes flags set from callbacks during placement and removal" {
+  let views : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.box(fn(p) {
+      views.push(p)
+      p.box(fn(child) { views.push(child) })
+      p.box(fn(follower) { views.push(follower) })
+    })
+  })
+  t.at(0.0)
+  t.laid_out(100.0)
+  let p = views[0]
+  let v = views[1]
+  let f = views[2]
+  let n = t.nodes[v.at]
+  f.ground_by_placed(p)
+  n.motion_mut().moved_by = Some(fn(_, _, _) {
+    n.set_draw_flag(node_look_due, true)
+    n.set_draw_flag(node_spare_hidden, true)
+    (0.0, 0.0)
+  })
+  let before = t.work.instances
+  let composed = t.composed.length()
+  t.place(v.at)
+  if t.work.instances <= before || t.composed.length() <= composed || !t.composed.contains(f.id()) || (n.draw_flags & node_spare_hidden) == 0L { panic("flags lost after placement callback") }
+  let marks = t.perf_aux().pressless_marks
+  v.before_let_go(fn() { t.inert_set(n, true) })
+  let wake = t.rest_begin(v.at, drop_holds=false)
+  let book = t.rest_book()
+  if book.roots.get(v.at) is None { panic("missing rest scope") }
+  let old = v.id()
+  t.let_go_at(old.at, old.gen)
+  wake()
+  if book.roots.get(old.at) is Some(_) || t.perf_aux().pressless_marks != marks || t.live_node_at(old.at, old.gen) is Some(_) { panic("stale removal marks") }
+  t.dispose()
+}
+
+test "retained walk soft minimum crosses slots and follows parent input changes" {
+  let views : Array[View] = []
+  let t = Tree::new(fn(root) {
+    root.box(fn(parent) {
+      views.push(parent)
+      let slot = parent.slot("")
+      slot.box(fn(child) {
+        child.height(Some(12.0))
+        views.push(child)
+      })
+    })
+  })
+  let p = views[0]
+  let v = views[1]
+  let st = t.nodes[v.at].flex
+  let nan = Double::from_bits(0x7ff8000000000000L)
+  p.focusable(true)
+  t.soft_min_applied(v.at)
+  if !st.style.soft_min_is(nan) { panic("focusable parent through slot") }
+  p.focusable(false)
+  p.on_press(fn() { })
+  t.soft_min_applied(v.at)
+  if !st.style.soft_min_is(nan) { panic("pressable parent through slot") }
+  t.inert_set(t.nodes[p.at], true)
+  t.soft_min_applied(v.at)
+  if st.style.soft_min_is(nan) { panic("inert parent") }
+  v.on_press(fn() { })
+  t.soft_min_applied(v.at)
+  if !st.style.soft_min_is(nan) { panic("pressable child") }
+  t.dispose()
+}
+
+test "retained walk delivers the same snapshot to geometry and text visitors" {
+  let ids : Array[NodeId] = []
+  let t = Tree::new(fn(root) {
+    root.box(fn(v) {
+      ids.push(v.id())
+      v.width(Some(40.0)).height(Some(10.0)).ground(0x123456FFL).words("committed")
+    })
+  })
+  t.at(0.0)
+  t.laid_out(100.0)
+  let id = ids[0]
+  let n = t.nodes[id.at]
+  let saved = n.read_content(t, id.at)
+  n.cache_content(t, id.at, saved)
+  n.words = "live"
+  n.lw = saved.w + 5.0
+  t.node_looks.set(id.at, (id.gen, NodeLook::{ at: fn(_) { (0.25, 100.0, 10.0, 1.0) }, alpha_only: true, pace_hz: 0.0 }))
+  t.node_looks_n = 1
+  for pass in 0..<2 {
+    if pass == 1 { n.draw_flags = n.draw_flags & content_cached.lnot() }
+    let w = if pass == 0 { saved.w } else { n.lw }
+    let words = if pass == 0 { "committed" } else { "live" }
+    let visits = signals::ref_new(0)
+    t.each_drawn_scaled_box(fn(seen, _, _, width, _, _, _, _) {
+      if seen == id {
+        if width != w { panic("scaled box width") }
+        visits.v += 1
+      }
+    })
+    t.each_drawn_audit_box(fn(seen, x, _, width, _, alpha, _, _, text) {
+      if seen == id {
+        if width != w || !text || x != n.lx || alpha != 0.25 { panic("audit node look") }
+        visits.v += 1
+      }
+    })
+    t.each_drawn_words_scaled(fn(_) { false }, fn(seen, x, _, width, _, alpha, _, value, _, _) {
+      if seen == id {
+        if width != w || value != words || x != n.lx || alpha != 0.25 { panic("text snapshot") }
+        visits.v += 1
+      }
+    })
+    for d in t.drawn() {
+      if d.id == id {
+        if d.words != words || d.w != w || d.alpha != 0.25 || d.ground != 0x123456FFL { panic("drawn snapshot") }
+        visits.v += 1
+      }
+    }
+    if visits.v != 4 { panic("missing geometry or text visit") }
+  }
+  n.cache_content(t, id.at, saved)
+  t.dispose()
+}
