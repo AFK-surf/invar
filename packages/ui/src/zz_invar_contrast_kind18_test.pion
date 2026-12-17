@@ -1,0 +1,71 @@
+import "paint"
+import "view"
+
+fn contrast_gpu_shapes(shapes : Array[paint::Shape]) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.ground(0xFFFFFFFFL)
+    root.box(fn(v : view::View) { v.size(220.0, 160.0).shapes(shapes) })
+  }, w=240.0, h=180.0, scale=3.0)
+}
+
+fn contrast_gpu_rect(color : Int64) -> paint::Shape {
+  paint::shape_of([sparse_rect(4.0, 4.0, 200.0, 120.0)], fill=color)
+}
+
+test "contrast_kind18: a strong fill and faint grid share a line mark" {
+  let grid = paint::shape_of([([4.0, 140.0, 204.0, 140.0], false)], stroke=0xF1F1F2FFL, width=1.0)
+  let t = contrast_gpu_shapes([contrast_gpu_rect(0x334455FFL), grid])
+  let sc = t.scene()
+  debug_assert(sr_count_kind(sc, 18.0) > 0 && sr_count_kind(sc, 11.0) > 0, "GPU fill and atlas grid")
+  let faults = t.contrast_faults()
+  debug_assert(faults.is_empty(), "strong fill clears the mark: " + faults.join(" | "))
+  t.dispose()
+}
+
+test "contrast_kind18: a faint fill alone fails on white" {
+  let t = contrast_gpu_shapes([contrast_gpu_rect(0xF1F1F2FFL)])
+  debug_assert(sr_count_kind(t.scene(), 18.0) > 0, "GPU fill")
+  let faults = t.contrast_faults()
+  debug_assert(faults.length() == 1 && faults[0].starts_with("line "), "expected one faint line: " + faults.join(" | "))
+  t.dispose()
+}
+
+test "contrast_kind18: a diagonal triangle supplies ground only inside its edges" {
+  let tri = paint::shape_of([([4.0, 4.0, 204.0, 104.0, 204.0, 124.0], true)], fill=0x334455FFL)
+  let line = paint::shape_of([([140.0, 87.0, 168.0, 87.0], false)], stroke=0x344556FFL, width=1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.ground(0xFFFFFFFFL)
+    root.box(fn(v : view::View) { v.over_xy(0.0, 0.0).size(220.0, 160.0).shapes([tri]) })
+    root.box(fn(v : view::View) { v.over_xy(0.0, 0.0).size(220.0, 160.0).shapes([line]) })
+  }, w=240.0, h=180.0, scale=3.0)
+  let sc = t.scene()
+  let j = sr_first_kind(sc, 18.0)
+  debug_assert(j >= 0, "GPU triangle")
+  let b = j * inst_size
+  debug_assert(in_inst(sc.inst, b, 154.0, 87.0), "inside triangle")
+  debug_assert(!in_inst(sc.inst, b, 154.0, 24.0), "outside triangle but inside its bounds")
+  let (px, py) = inst_sample_pt(sc.inst, b)
+  debug_assert((px - 412.0 / 3.0).abs() < 0.01 && (py - 232.0 / 3.0).abs() < 0.01, "triangle centroid")
+  let other = inst_owner(j) + 1
+  debug_assert(ground_kind_own(sc.inst, j, 154.0, 87.0, other) == 1.0, "opaque ground under another mark")
+  debug_assert(ground_kind_own(sc.inst, j, 154.0, 24.0, other) == -1.0, "no ground outside triangle")
+  let faults = t.contrast_faults()
+  debug_assert(faults.length() == 1 && faults[0].contains("on #334455"), "line sees the triangle: " + faults.join(" | "))
+  t.dispose()
+}
+
+test "contrast_kind18: adaptive ink skips a faint fill" {
+  let t = contrast_gpu_shapes([contrast_gpu_rect(0xF1F1F2FFL)])
+  inst_owners.on = true
+  inst_owners_clear()
+  t.frame_again()
+  inst_owners.on = false
+  let c = g()
+  let j = sr_first_kind(t.scene(), 18.0)
+  debug_assert(j >= 0, "GPU fill")
+  let slot = j * inst_size + 23
+  debug_assert(c.inst[slot] == 0.0f && c.contrast_faults_drawn(contrast_mark_least).length() == 1, "ordinary fill is audited")
+  c.inst[slot] = 16.0f
+  debug_assert(c.contrast_faults_drawn(contrast_mark_least).is_empty(), "shader adapts this fill")
+  t.dispose()
+}

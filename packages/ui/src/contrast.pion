@@ -631,6 +631,9 @@ fn in_inst(a : FixedArray[Float], b : Int, px : Double, py : Double) -> Bool {
   if px < x || py < y || px > x + w || py > y + h || !in_inst_clip(a, b, px, py) {
     return false
   }
+  if a[b + 5] == 18.0f {
+    return quad_cover_at(a, b, px, py, 1.0) >= 0.5
+  }
   let hw = w * 0.5
   let hh = h * 0.5
   let dx = px - (x + hw)
@@ -651,8 +654,27 @@ fn in_inst(a : FixedArray[Float], b : Int, px : Double, py : Double) -> Bool {
 }
 
 ///|
+/// A GPU fill can occupy only a sliver of its box. Average its distinct vertices to sample inside it.
+fn inst_sample_pt(a : FixedArray[Float], b : Int) -> (Double, Double) {
+  let x = a[b].to_double()
+  let y = a[b + 1].to_double()
+  let w = a[b + 2].to_double()
+  let h = a[b + 3].to_double()
+  if a[b + 5] != 18.0f {
+    return (x + w / 2.0, y + h / 2.0)
+  }
+  let u = a[b + 12].to_double() + a[b + 14].to_double() + a[b + 36].to_double()
+  let v = a[b + 13].to_double() + a[b + 15].to_double() + a[b + 37].to_double()
+  if a[b + 36] == a[b + 38] && a[b + 37] == a[b + 39] {
+    (x + w * u / 3.0, y + h * v / 3.0)
+  } else {
+    (x + w * (u + a[b + 38].to_double()) * 0.25, y + h * (v + a[b + 39].to_double()) * 0.25)
+  }
+}
+
+///|
 /// Fast non-optional inner helper for `ground_kind` avoiding per-iteration `Option[Int]` boxing in `ground_under`.
-fn ground_kind_own(a : FixedArray[Float], j : Int, px : Double, py : Double, own : Int) -> Double {
+fn ground_kind_own(a : FixedArray[Float], j : Int, px : Double, py : Double, own : Int, foreground~ : Int = -1) -> Double {
   let b = j * inst_size
   let kind = a[b + 5].to_double()
   if kind == 0.0 {
@@ -670,6 +692,17 @@ fn ground_kind_own(a : FixedArray[Float], j : Int, px : Double, py : Double, own
       a[b + 11].to_double()
     } else {
       -1.0
+    }
+  } else if kind == 18.0 {
+    let opacity = a[b + 11].to_double()
+    if opacity <= 0.002 || !in_inst(a, b, px, py) {
+      -1.0
+    } else if own >= 0 && inst_owner(j) == own {
+      -1.0
+    } else if own < 0 && foreground >= 0 && inst_by(j) == inst_by(foreground) {
+      -1.0
+    } else {
+      opacity
     }
   } else if kind == 4.0 || kind == 9.0 {
     if in_inst(a, b, px, py) { -2.0 } else { -1.0 }
@@ -838,7 +871,7 @@ fn Ctx::ground_under(self : Ctx, k : Int, px : Double, py : Double) -> Option[(R
   let hits_o : Array[Double] = []
   let mut j = k - 1
   while j >= 0 {
-    let mut gval = ground_kind_own(a, j, px, py, own)
+    let mut gval = ground_kind_own(a, j, px, py, own, foreground=k)
     if gval < -1.5 {
       return Option::None
     }
@@ -968,7 +1001,7 @@ fn Ctx::ground_under_indexed(self : Ctx, k : Int, px : Double, py : Double, grou
   let mut gi = gpos - 1
   while gi >= 0 {
     let j = ground_idx[gi]
-    let mut gval = ground_kind_own(a, j, px, py, own)
+    let mut gval = ground_kind_own(a, j, px, py, own, foreground=k)
     if gval < -1.5 {
       return Option::None
     }
@@ -1091,9 +1124,8 @@ fn Ctx::drawn_over(self : Ctx, k : Int, own : Int, px : Double, py : Double) -> 
     let q = j * inst_size
     let kind = a[q + 5].to_double()
     // (a bone stands for the words or the picture it is drawn in place of: over it as they would be)
-    if kind == 1.0 || kind == 3.0 || kind == 7.0 || kind == 4.0 || kind == 9.0 || kind == 11.0 || bone_insts.contains(j) {
-      let cx = a[q].to_double() + a[q + 2].to_double() / 2.0
-      let cy = a[q + 1].to_double() + a[q + 3].to_double() / 2.0
+    if kind == 1.0 || kind == 3.0 || kind == 7.0 || kind == 4.0 || kind == 9.0 || kind == 11.0 || kind == 18.0 || bone_insts.contains(j) {
+      let (cx, cy) = inst_sample_pt(a, q)
       if cx >= a[b].to_double() && cx <= a[b].to_double() + a[b + 2].to_double() && cy >= a[b + 1].to_double() && cy <= a[b + 1].to_double() + a[b + 3].to_double() {
         return true
       }
@@ -1295,6 +1327,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
     jk == 5.0 ||
     jk == 6.0 ||
     (jk == 11.0 && a[jb + 4] == 0.0f && a[jb + 11].to_double() > 0.002) ||
+    (jk == 18.0 && a[jb + 11].to_double() > 0.002) ||
     jk == 4.0 ||
     jk == 9.0 {
       ground_idx.push(j)
@@ -1324,12 +1357,12 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
           dmax(dmax(ink.r, ink.g), ink.b) - dmin(dmin(ink.r, ink.g), ink.b) > 0.08
         })
         // (a shape's piece: checked as the whole shape it is of is, an icon or a line, as made: inst_owners' `mark`)
-        let mark = if !is_words && kind == 11.0 { inst_mark_of(k) } else { 0 }
+        let mark = if !is_words && (kind == 11.0 || kind == 18.0) { inst_mark_of(k) } else { 0 }
         if !is_words && mark == 0 {
           continue
         }
         // Adaptive-ink icons/glyphs (slot 23 > 0 on glyph/shape instances) invert dynamically against backdrop luminance in the GPU shader.
-        if (kind == 1.0 || kind == 11.0) && b + 23 < a.length() && a[b + 23] > 0.0f {
+        if (kind == 1.0 || kind == 11.0 || kind == 18.0) && b + 23 < a.length() && a[b + 23] > 0.0f {
           continue
         }
         if tree_off_holds(id) || tree_in_picture(id) {
@@ -1354,8 +1387,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
             continue
           }
         }
-        let px = a[b].to_double() + a[b + 2].to_double() / 2.0
-        let py = a[b + 1].to_double() + a[b + 3].to_double() / 2.0
+        let (px, py) = inst_sample_pt(a, b)
         if px < 0.0 || py < 0.0 || px > self.window_w || py > self.window_h || !in_inst_clip(a, b, px, py) {
           continue
         }
@@ -1439,14 +1471,13 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       dmax(dmax(ink.r, ink.g), ink.b) - dmin(dmin(ink.r, ink.g), ink.b) > 0.08
     })) &&
     (n.kind == kind_text || n.kind == kind_rich || n.kind == kind_editor)
-    let is_line = kind == 10.0 || kind == 11.0 || is_words
+    let is_line = kind == 10.0 || kind == 11.0 || kind == 18.0 || is_words
     // (a page's bones: each is what has nothing in it, whatever drew it, bones.pion)
     let bone = bone_insts.contains(k)
     if !(is_line || bone || (kind == 0.0 && n.kind == kind_box && !n.blocks)) {
       continue
     }
-    let px = a[b].to_double() + a[b + 2].to_double() / 2.0
-    let py = a[b + 1].to_double() + a[b + 3].to_double() / 2.0
+    let (px, py) = inst_sample_pt(a, b)
     if px < 0.0 ||
     py < 0.0 ||
     px > self.window_w ||
@@ -1458,11 +1489,11 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
     }
     // (a filled shape in the colour of a ground with words in it, touching it: that ground's piece, as a popover's arrow
     // is the popover's)
-    if kind == 11.0 && a[b + 4] == 0.0f && self.ground_piece(k, holding) {
+    if ((kind == 11.0 && a[b + 4] == 0.0f) || kind == 18.0) && self.ground_piece(k, holding) {
       continue
     }
     // (a shape words are drawn over after it: their ground, as a box's is, a highlighter's scribble behind a word)
-    if kind == 11.0 && self.words_on(k, n.x, n.y, n.fw, n.fh) {
+    if (kind == 11.0 || kind == 18.0) && self.words_on(k, n.x, n.y, n.fw, n.fh) {
       continue
     }
     if is_line {
@@ -1483,7 +1514,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
       let r = contrast_of(shown, ground)
       let least = if is_words {
         contrast_words_least(n.font_size, n.weight)
-      } else if kind == 11.0 && n.fw <= icon_most && n.fh <= icon_most {
+      } else if (kind == 11.0 || kind == 18.0) && n.fw <= icon_most && n.fh <= icon_most {
         contrast_icon_least
       } else {
         marks
@@ -1492,7 +1523,7 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
         let what = if is_words {
           let text = if utf16::len(n.text) > 24 { utf16::substr(n.text, start=0, end=24) + "…" } else { n.text }
           "words \"\{text.replace("\n", " ")}\" \{n.font_size.to_string()}/\{n.weight}"
-        } else if kind == 11.0 && n.fw <= icon_most && n.fh <= icon_most {
+        } else if (kind == 11.0 || kind == 18.0) && n.fw <= icon_most && n.fh <= icon_most {
           "icon"
         } else {
           "line"
