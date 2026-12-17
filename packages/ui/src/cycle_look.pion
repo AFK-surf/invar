@@ -197,7 +197,7 @@ fn cycle_looks_begin() -> Unit {
 /// Whether an instance of `kind` takes a tag: what it is drawn of is its rect, its colour and its corners, or a
 /// picture's texture (kind 4; no glass or native view, whose slot 20 is theirs).
 fn cycle_takes(kind : Double) -> Bool {
-  kind == 0.0 || kind == 1.0 || kind == 2.0 || kind == 3.0 || kind == 4.0 || kind == 7.0 || kind == 10.0 || kind == 11.0 || kind == 16.0
+  kind == 0.0 || kind == 1.0 || kind == 2.0 || kind == 3.0 || kind == 4.0 || kind == 7.0 || kind == 10.0 || kind == 11.0 || kind == 16.0 || kind == 18.0
 }
 
 ///|
@@ -646,19 +646,24 @@ fn look_inst(a : FixedArray[Float], b : Int, l : Look, px : Double, py : Double)
     let sm = dmin(l.sx, l.sy)
     a[b + 2] = (a[b + 2].to_double() * l.sx).to_float()
     a[b + 3] = (a[b + 3].to_double() * l.sy).to_float()
-    if kind != 1.0 {
+    // A GPU fill's slot 4 is its edge mask.
+    if kind != 1.0 && kind != 18.0 {
       a[b + 4] = (a[b + 4].to_double() * sm).to_float()
     }
     // Kind 10 stores a normalized Bezier control point in the corner slots;
-    // kind 1 and kind 11 store linear-gradient end-stop RGBA in 36..39.
-    if kind != 1.0 && kind != 10.0 && kind != 11.0 {
+    // kind 18 stores normalized vertices, and kinds 1 and 11 store gradient RGBA.
+    if kind != 1.0 && kind != 10.0 && kind != 11.0 && kind != 18.0 {
       for j in 36..<40 {
         a[b + j] = (a[b + j].to_double() * sm).to_float()
       }
     }
     // These slots carry glyph sampling parameters or the kind-10 line/curve flag.
     // (a picture's 6 and 7 are none: its tag's, while it has one)
-    if kind != 1.0 && kind != 3.0 && kind != 4.0 && kind != 7.0 && kind != 10.0 && kind != 16.0 {
+    if kind == 18.0 {
+      // Offset of the ink's sampling point relative to the quad's center.
+      a[b + 6] = (a[b + 6].to_double() * l.sx).to_float()
+      a[b + 7] = (a[b + 7].to_double() * l.sy).to_float()
+    } else if kind != 1.0 && kind != 3.0 && kind != 4.0 && kind != 7.0 && kind != 10.0 && kind != 16.0 {
       a[b + 6] = (a[b + 6].to_double() * sm).to_float()
       a[b + 7] = (a[b + 7].to_double() * sm).to_float()
     }

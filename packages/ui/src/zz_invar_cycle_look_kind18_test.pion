@@ -1,0 +1,70 @@
+import "collections"
+import "paint"
+import "view"
+
+fn cycle_fill_mark(mark : view::View) -> Unit {
+  let shape = paint::shape_of([sparse_rect(32.0, 32.0, 128.0, 128.0)], fill=0xff8800ffL)
+  mark.size(192.0, 192.0).shapes([shape])
+}
+
+fn cycle_fill_row(t : Tester) -> Array[Double] {
+  collections::opt_unwrap(arr_find_first(t.drawn_instances(), fn(row) { row[5] == 18.0 }))
+}
+
+test "cycle GPU fill preserves its mask and vertices under nonuniform scale" {
+  let a = FixedArray::make(inst_size, 0.0f)
+  a[0] = 12.0f
+  a[1] = 18.0f
+  a[2] = 40.0f
+  a[3] = 60.0f
+  a[4] = 15.0f
+  a[5] = 18.0f
+  a[6] = 3.0f
+  a[7] = -8.0f
+  a[11] = 1.0f
+  let vertices = [12, 13, 14, 15, 36, 37, 38, 39]
+  for j, slot in vertices { a[slot] = ((j + 1).to_double() / 8.0).to_float() }
+  look_inst(a, 0, look(sx=2.0, sy=0.5, dx=10.0, dy=-4.0, alpha=0.4), 4.0, 6.0)
+  debug_assert(a[0] == 30.0f && a[1] == 8.0f && a[2] == 80.0f && a[3] == 30.0f, "transformed bounds")
+  debug_assert(a[4] == 15.0f, "AA mask")
+  for j, slot in vertices { debug_assert(a[slot] == ((j + 1).to_double() / 8.0).to_float(), "normalized vertex") }
+  debug_assert(a[6] == 6.0f && a[7] == -4.0f && a[11] == 0.4f, "ink center and opacity")
+}
+
+test "cycle GPU fill follows the clock from the first frame through transparency" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark) {
+      cycle_fill_mark(mark)
+      cycle_look(mark, 800.0, fn(p) {
+        if p == 0.0 { look() } else {
+          look(sx=2.0, sy=0.5, ox=0.0, oy=0.0, dx=10.0, dy=-4.0, rot=0.25, alpha=if p < 0.5 { 0.5 } else { 0.0 })
+        }
+      }, resident=true)
+    })
+  }, w=400.0, h=400.0, time=0.0, scale=2.0)
+  let base = cycle_fill_row(t)
+  debug_assert(base[4] == 15.0 && base[11] == 1.0, "opaque GPU quad at the threshold")
+  for at in [200.0, 400.0] {
+    t.frame_at(at)
+    let row = cycle_fill_row(t)
+    debug_assert(row[0] == base[0] + 10.0 && row[1] == base[1] - 4.0, "translation about top left")
+    debug_assert(row[2] == base[2] * 2.0 && row[3] == base[3] * 0.5, "scaled size")
+    debug_assert(row[11] == (if at == 200.0 { 0.5 } else { 0.0 }) && row[32] == 0.25 && row[20] == 0.0, "alpha, turn and cleared tag")
+    for j in [4, 12, 13, 14, 15, 36, 37, 38, 39] { debug_assert(row[j] == base[j], "quad geometry") }
+  }
+  t.dispose()
+}
+
+test "cycle GPU fill hands a solid spinner to the compositor" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(mark) {
+      cycle_fill_mark(mark)
+      cycle_spin(mark, 800.0)
+    })
+  }, w=400.0, h=400.0, time=0.0, scale=2.0)
+  debug_assert(cycle_fill_row(t)[11] == 1.0, "app draws the GPU fill")
+  t.set_spin_layers_able(true)
+  t.frame_at(100.0)
+  debug_assert(t.spin_layers().length() == 1 && cycle_fill_row(t)[11] == 0.0, "one layer owns the visible fill")
+  t.dispose()
+}
