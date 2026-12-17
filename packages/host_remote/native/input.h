@@ -72,6 +72,26 @@ static int key_code(NSEvent *e) {
   return c >= 32 && c < 0xf700 ? 1000 + c : 0;
 }
 
+// Cmd+V as the windowed host's paste_now: the clipboard's words go in as typed (text kind 8, one
+// step to undo). Files or a picture are left to the app's shortcut: 0, the key goes on as any other.
+static int paste(int id) {
+  NSPasteboard *pb = NSPasteboard.generalPasteboard;
+  if ([pb canReadObjectForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}] ||
+      [pb canReadItemWithDataConformingToTypes:@[NSPasteboardTypePNG, NSPasteboardTypeTIFF, @"public.image"]])
+    return 0;
+  NSData *words = [[pb stringForType:NSPasteboardTypeString] dataUsingEncoding:NSUTF8StringEncoding];
+  if (words.length && words.length <= INT_MAX) ivr_text(id, 8, words.bytes, (int)words.length, 0, 0);
+  return 1;
+}
+
+int ivr_clipboard_set(const char *p, int n) {
+  NSString *words = n == 0 ? @"" : p && n > 0 ? [[NSString alloc] initWithBytes:p length:n encoding:NSUTF8StringEncoding] : nil;
+  if (!words) return 0;
+  NSPasteboard *pb = NSPasteboard.generalPasteboard;
+  [pb clearContents];
+  return [pb setString:words forType:NSPasteboardTypeString];
+}
+
 static int event(void *ctx, void *native, double x, double y) {
   IVSurface *saved = current;
   IVSurface *s = current = (__bridge IVSurface *)ctx;
@@ -119,6 +139,7 @@ static int event(void *ctx, void *native, double x, double y) {
     case NSEventTypeMagnify: ivr_wheel(id, x, y, 0, -100 * e.magnification, 1 | (18 << 4)); break;
     case NSEventTypeFlagsChanged: ivr_key(id, 0, modifiers); break;
     case NSEventTypeKeyDown: {
+      if ((modifiers & 8) && [e.charactersIgnoringModifiers.lowercaseString isEqual:@"v"] && paste(id)) break;
       int code = key_code(e);
       if (!code) { handled = 0; break; }
       s->held[@(e.keyCode)] = @(code);
