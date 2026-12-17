@@ -22,9 +22,13 @@
 #import <AppKit/AppKit.h>
 #import "../native/apple_text.m"
 
-// (what apple_text.m asks of the rest of the host: the Mac's system face, as mac_app.m gives it; an atlas and a
-// snapshot it is not asked for here)
+// (what apple_text.m asks of the rest of the host: the Mac's system face, as mac_app.m gives it, or none where
+// platform_font_none says so, counted; an atlas and a snapshot it is not asked for here)
+static int platform_font_none;
+static _Atomic int platform_fonts_asked;
 CTFontRef mb_platform_font(double size, int weight, int mono) {
+  atomic_fetch_add_explicit(&platform_fonts_asked, 1, memory_order_relaxed);
+  if (platform_font_none) return NULL;
   NSFontWeight w = weight >= 700 ? NSFontWeightBold
                    : weight >= 600 ? NSFontWeightSemibold
                    : weight >= 500 ? NSFontWeightMedium
@@ -2605,6 +2609,197 @@ static void *ink_thread(void *arg) {
   return 0;
 }
 
+// What `f` draws `s` as: each run's face (its PostScript name, size, wght, metrics), glyphs, string indices, positions
+// and advances, the line's bounds, and its bytes drawn at 2x in gray (no smoothing) appended in `px`. Taken from a
+// line laid out a second time (Core Text's first layout of a variable face may differ in a last bit of an advance).
+static NSString *han_print(CTFontRef f, NSString *s, NSMutableData *px) {
+  NSString *o = nil;
+  for (int pass = 0; pass < 2; pass++) @autoreleasepool {
+      NSDictionary *at = @{(__bridge id)kCTFontAttributeName : (__bridge id)f};
+      NSAttributedString *as = [[NSAttributedString alloc] initWithString:s attributes:at];
+      CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);
+      NSMutableString *m = [NSMutableString new];
+      CGFloat a, d, l;
+      double tw = CTLineGetTypographicBounds(line, &a, &d, &l);
+      [m appendFormat:@"line %a %a %a %a\n", tw, a, d, l];
+      for (id r_ in (__bridge NSArray *)CTLineGetGlyphRuns(line)) {
+        CTRunRef r = (__bridge CTRunRef)r_;
+        CTFontRef rf = CFDictionaryGetValue(CTRunGetAttributes(r), kCTFontAttributeName);
+        NSString *ps = CFBridgingRelease(CTFontCopyPostScriptName(rf));
+        NSDictionary *var = CFBridgingRelease(CTFontCopyVariation(rf));
+        [m appendFormat:@"run %@ %a %@ %a %a %a %a %a\n", ps, CTFontGetSize(rf), var[@(0x77676874)],
+                        CTFontGetAscent(rf), CTFontGetDescent(rf), CTFontGetLeading(rf), CTFontGetCapHeight(rf),
+                        CTFontGetXHeight(rf)];
+        CFIndex n = CTRunGetGlyphCount(r);
+        CGGlyph *g = calloc((size_t)n + 1, sizeof *g);
+        CGPoint *p = calloc((size_t)n + 1, sizeof *p);
+        CGSize *ad = calloc((size_t)n + 1, sizeof *ad);
+        CFIndex *ix = calloc((size_t)n + 1, sizeof *ix);
+        CTRunGetGlyphs(r, CFRangeMake(0, n), g);
+        CTRunGetPositions(r, CFRangeMake(0, n), p);
+        CTRunGetAdvances(r, CFRangeMake(0, n), ad);
+        CTRunGetStringIndices(r, CFRangeMake(0, n), ix);
+        for (CFIndex i = 0; i < n; i++)
+          [m appendFormat:@" %d@%ld:%a,%a+%a", g[i], (long)ix[i], p[i].x, p[i].y, ad[i].width];
+        [m appendString:@"\n"];
+        free(g), free(p), free(ad), free(ix);
+      }
+      int w = (int)ceil(tw * 2) + 8, h = (int)ceil((a + d) * 2) + 8;
+      NSMutableData *bytes = [NSMutableData dataWithLength:(size_t)w * h];
+      CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
+      CGContextRef ctx = CGBitmapContextCreate(bytes.mutableBytes, w, h, 8, w, cs, (CGBitmapInfo)kCGImageAlphaNone);
+      CGContextScaleCTM(ctx, 2, 2);
+      CGContextSetGrayFillColor(ctx, 1, 1);
+      CGContextSetAllowsFontSmoothing(ctx, false);
+      CGContextSetShouldSmoothFonts(ctx, false);
+      CGContextSetTextPosition(ctx, 2, d + 2);
+      CTLineDraw(line, ctx);
+      CGContextRelease(ctx);
+      CGColorSpaceRelease(cs);
+      CFRelease(line);
+      if (pass) {
+        [m appendFormat:@"bitmap %dx%d\n", w, h];
+        [px setData:bytes];
+        o = m;
+      }
+    }
+  return o;
+}
+
+// A face given's Han fallback (ctx_han_fallback) made once in a shaping table for every style and size the system's
+// font falls back to one face for at one weight: 13pt's styles and 14pt's share 13pt's descriptor, 24pt (another face,
+// .PingFangUIDisplaySC) one of its own; let go of and made again as the table is emptied; at most HAN_CACHE_CAP kept,
+// each let go of as it leaves; none asked again where there is none; and every font made with it the same as one made
+// without (no table), 120 of them (11 to 48pt, 450 and 500, styles 0, 8, 32, 40, 2 and 10, the code face too where
+// there is one): each run's face, glyphs, positions, advances and metrics, and its pixels at 2x to the byte.
+static void han_cache(void) {
+  int f0 = failed;
+  const char *env = getenv("MB_TEST_VARIABLE_FACE");
+  NSString *path = env && *env ? [NSString stringWithUTF8String:env] : @"/System/Library/Fonts/NewYork.ttf";
+  if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+    printf("han_cache: skipped (no %s)\n", path.UTF8String);
+    return;
+  }
+  uint32_t mem[2 + 1024] = {0};
+  mem[0] = (uint32_t)(path.length < 2048 ? path.length : 2048);
+  [path getCharacters:(unichar *)(mem + 2) range:NSMakeRange(0, mem[0])];
+  CHECK(mb_host_face_add(1, (moonbit_string_t)(mem + 2), 0), "variable face at %s", path.UTF8String);
+  NSString *mono_path = @"/System/Library/Fonts/SFNSMono.ttf";
+  uint32_t mono_mem[2 + 64] = {0};
+  bool code = [[NSFileManager defaultManager] fileExistsAtPath:mono_path];
+  if (code) {
+    mono_mem[0] = (uint32_t)mono_path.length;
+    [mono_path getCharacters:(unichar *)(mono_mem + 2) range:NSMakeRange(0, mono_path.length)];
+    code = mb_host_face_add(3, (moonbit_string_t)(mono_mem + 2), 0);
+  }
+  shape_ctx sc = {.last_font_idx = -1, .last_bmp = -1};
+#define HAN_MAKE(ctx, size, weight, style)                                                                   \
+  ({                                                                                                       \
+    NSArray *descs_ = nil;                                                                                 \
+    NSArray<NSNumber *> *ws_ = nil;                                                                        \
+    font_snap fs_ = font_snap_of((style), &descs_, &ws_, false);                                           \
+    make_font_of((ctx), (size), (weight), (style), fs_.face, descs_, ws_, fs_.no_lig);                      \
+  })
+  // one descriptor for 13pt's styles and 14pt
+  int made = han_descs_made;
+  static const int st3[3] = {0, 8, 32};
+  for (int i = 0; i < 3; i++) CFRelease(HAN_MAKE(&sc, 13.0, 450, st3[i]));
+  CHECK(han_descs_made == made + 1 && sc.n_han == 1, "13pt's styles: %d made, %d kept", han_descs_made - made,
+        sc.n_han);
+  CFRelease(HAN_MAKE(&sc, 14.0, 450, 0));
+  CHECK(han_descs_made == made + 1 && sc.n_han == 2 && sc.han_cache[1].desc == sc.han_cache[0].desc,
+        "14pt after 13pt: %d made, %d kept", han_descs_made - made, sc.n_han);
+  int asked = atomic_load_explicit(&platform_fonts_asked, memory_order_relaxed);
+  CFRelease(HAN_MAKE(&sc, 14.0, 450, 40));
+  CHECK(atomic_load_explicit(&platform_fonts_asked, memory_order_relaxed) == asked,
+        "14pt found by its size asked the system's font");
+  CFRelease(HAN_MAKE(&sc, 24.0, 450, 0));
+  CHECK(han_descs_made == made + 2 && sc.n_han == 3 && sc.han_cache[2].desc != sc.han_cache[0].desc,
+        "24pt: %d made, %d kept", han_descs_made - made, sc.n_han);
+  CFRelease(HAN_MAKE(&sc, 13.0, 500, 0));
+  CHECK(han_descs_made == made + 3, "500 made its own (%d)", han_descs_made - made);
+  // emptied with the fonts, made again
+  CTFontDescriptorRef held = sc.han_cache[0].desc;
+  CFRetain(held);
+  CFIndex rc = CFGetRetainCount(held);
+  ctx_font_cache_clear(&sc);
+  CHECK(sc.n_han == 0 && CFGetRetainCount(held) < rc, "cleared: %d kept, held %ld (was %ld)", sc.n_han,
+        (long)CFGetRetainCount(held), (long)rc);
+  CFRelease(held);
+  CFRelease(HAN_MAKE(&sc, 13.0, 450, 0));
+  CHECK(han_descs_made == made + 4 && sc.n_han == 1, "made again once emptied (%d)", han_descs_made - made);
+  // at most HAN_CACHE_CAP, the oldest let go
+  ctx_font_cache_clear(&sc);
+  for (int i = 0; i < HAN_CACHE_CAP * 3; i++) {
+    CTFontDescriptorRef d = ctx_han_fallback(&sc, 12.0 + i * 0.01, 450, false);
+    if (d) CFRelease(d);
+    CHECK(sc.n_han <= HAN_CACHE_CAP, "%d kept", sc.n_han);
+  }
+  bool first_gone = true;
+  for (int i = 0; i < sc.n_han; i++)
+    if (same_size(sc.han_cache[i].size, 12.0)) first_gone = false;
+  CHECK(sc.n_han == HAN_CACHE_CAP && first_gone, "full: %d kept, 12pt %s", sc.n_han, first_gone ? "gone" : "kept");
+  // none to fall back to: no cascade, nothing kept, asked again; found once there is one, and kept
+  ctx_font_cache_clear(&sc);
+  platform_font_none = 1;
+  CTFontRef bare = HAN_MAKE(&sc, 15.0, 450, 0);
+  asked = atomic_load_explicit(&platform_fonts_asked, memory_order_relaxed);
+  CTFontRef bare2 = HAN_MAKE(&sc, 15.0, 450, 8);
+  int asked2 = atomic_load_explicit(&platform_fonts_asked, memory_order_relaxed);
+  platform_font_none = 0;
+  CHECK(bare && bare2 && sc.n_han == 0 && asked2 > asked, "no fallback: %d kept, asked %d more", sc.n_han,
+        asked2 - asked);
+  NSArray *cascade = CFBridgingRelease(CTFontCopyAttribute(bare, kCTFontCascadeListAttribute));
+  CHECK(cascade.count == 0, "no fallback cascades to %lu", (unsigned long)cascade.count);
+  CFRelease(bare);
+  CFRelease(bare2);
+  CTFontRef back = HAN_MAKE(&sc, 15.0, 450, 32), back16 = HAN_MAKE(&sc, 16.0, 450, 0);
+  NSArray *back_cascade = CFBridgingRelease(CTFontCopyAttribute(back, kCTFontCascadeListAttribute));
+  CHECK(back_cascade.count == 1 && sc.n_han == 2 && sc.han_cache[0].desc &&
+            sc.han_cache[1].desc == sc.han_cache[0].desc,
+        "fallback back: cascades to %lu, %d kept", (unsigned long)back_cascade.count, sc.n_han);
+  CFRelease(back);
+  CFRelease(back16);
+  ctx_font_cache_free(&sc);
+  CHECK(!sc.han_cache && sc.n_han == 0, "table let go of");
+  made = han_descs_made;
+  CTFontDescriptorRef none_a = ctx_han_fallback(NULL, 13.0, 450, false);
+  CTFontDescriptorRef none_b = ctx_han_fallback(NULL, 13.0, 450, false);
+  CHECK(none_a && none_b && none_a != none_b && CFEqual(none_a, none_b) && han_descs_made == made,
+        "no table: made each time");
+  if (none_a) CFRelease(none_a);
+  if (none_b) CFRelease(none_b);
+  // every font the same as one made without the table, sizes asked up and down
+  static const double sizes[10] = {11, 12, 13, 14, 16, 18, 20, 24, 32, 48};
+  static const int wts[2] = {450, 500}, styles[6] = {0, 8, 32, 40, 2, 10};
+  NSString *text = @"Settings 设置 0.96 国际化 Preview 预览 123 你好，世界！fi ff 1/2";
+  int same = 0, n = 0;
+  for (int down = 0; down < 2; down++) {
+    shape_ctx t = {.last_font_idx = -1, .last_bmp = -1};
+    for (int si = 0; si < 6; si++)
+      for (int wi = 0; wi < 2; wi++)
+        for (int k = 0; k < 10; k++) @autoreleasepool {
+            double z = sizes[down ? 9 - k : k];
+            if (down && (si || wi)) continue;  // (down: style 0 at 450 only, the sizes in the other order)
+            CTFontRef a = HAN_MAKE(NULL, z, wts[wi], styles[si]), b = HAN_MAKE(&t, z, wts[wi], styles[si]);
+            NSMutableData *pa = [NSMutableData new], *pb = [NSMutableData new];
+            NSString *fa = han_print(a, text, pa), *fb = han_print(b, text, pb);
+            n++;
+            if ([fa isEqual:fb] && [pa isEqual:pb]) same++;
+            CHECK([fa isEqual:fb] && [pa isEqual:pb], "%gpt %d style %d: drawn otherwise with the table\n%s\n%s", z,
+                  wts[wi], styles[si], fa.UTF8String, fb.UTF8String);
+            CFRelease(a);
+            CFRelease(b);
+          }
+    ctx_font_cache_free(&t);
+  }
+  printf("han_cache: %d/%d fonts the same%s\n", same, n, code ? "" : " (no code face)");
+#undef HAN_MAKE
+  if (code) mb_host_face_clear(3);
+  mb_host_face_clear(1);
+  if (failed == f0) printf("han_cache: ok\n");
+}
+
 static void glyph_ink_boxes(void) {
   ink_case c = {0};
   uint32_t *base;
@@ -2655,6 +2850,7 @@ int main(void) {
     font_table();
     lazy_han_metrics();
     han_weight();
+    han_cache();
     color_glyph_bounds();
     smoothed_cover();
     trimmed_room();
