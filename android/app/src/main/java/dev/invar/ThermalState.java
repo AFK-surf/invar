@@ -14,13 +14,13 @@ package dev.invar;
  *       for heat by locking the display at 60 Hz (and dimming it) while their thermal status stays at none: a display
  *       that does 90 Hz or more, seen at 85 Hz or more by this process since it came on screen (so its rate is not
  *       locked low in the system's settings), held at 65 Hz or less for {@link #LOW_FOR_NS} of frames drawn while the
- *       surface says the display's highest rate (not a paced or idle vote that lets it go low), battery saver off and
+ *       app actively requests the display's highest rate (not a paced or idle vote that lets it go low), battery saver off and
  *       the system's peak refresh rate setting not at 65 Hz or less. Seen at 85 Hz or more again, it ends, as it does
- *       after {@link #STEP_DOWN_IDLE_NS} without another low frame asking for the highest rate. Another
+ *       after {@link #STEP_DOWN_IDLE_NS} without a low stretch meeting that duration. Another
  *       display (a frame on another display id) starts it over.</li>
  * </ul>
  *
- * <p>No Android here: the activity and the view feed it what they read, with the time. Any thread: every method is
+ * <p>No Android here: the activity and the view feed it what they read, with the time. Any thread: state access is
  * synchronized, and the {@link Sink} is told under the lock, only as the answer changes, so what it is told is in order.
  */
 final class ThermalState {
@@ -62,6 +62,14 @@ final class ThermalState {
     private boolean armed;
     /** Start of the low stretch (-1 none), and its last frame. */
     private long lowSince = -1, lowLast = -1;
+
+    /** Last frame of a low stretch that met LOW_FOR_NS. Short bursts cannot renew a step-down. */
+    private long stepDownConfirmedAt = -1;
+
+    /** A top-rate vote can outlast motion or come from a single background wake. */
+    static boolean askingTop(boolean activeHighDemand, float top, float said) {
+        return activeHighDemand && top > 0 && said >= top - 0.5f;
+    }
 
     ThermalState(Sink sink) {
         this.sink = sink;
@@ -145,7 +153,7 @@ final class ThermalState {
 
     /**
      * A frame drawn (drawing thread) at {@code now} on display {@code display}: the display's rate as its vsyncs come
-     * ({@code hz}), its highest ({@code top}), and whether the surface says that highest now ({@code askingTop}).
+     * ({@code hz}), its highest ({@code top}), and whether the app actively requests that rate ({@code askingTop}).
      */
     synchronized void frame(int display, float hz, float top, boolean askingTop, long now) {
         expireStepDown(now);
@@ -168,7 +176,10 @@ final class ThermalState {
         } else if (armed && askingTop && !powerSave && !userLockedLow && hz <= LOW) {
             if (lowSince < 0 || now - lowLast > LOW_GAP_NS) lowSince = now;
             lowLast = now;
-            if (now - lowSince >= LOW_FOR_NS) stepDown = true;
+            if (now - lowSince >= LOW_FOR_NS) {
+                stepDown = true;
+                stepDownConfirmedAt = now;
+            }
         } else {
             lowSince = -1;
         }
@@ -177,11 +188,11 @@ final class ThermalState {
 
     private void clearStepDown() {
         stepDown = false;
-        lowSince = lowLast = -1;
+        lowSince = lowLast = stepDownConfirmedAt = -1;
     }
 
     private void expireStepDown(long now) {
-        if (stepDown && lowLast >= 0 && now - lowLast >= STEP_DOWN_IDLE_NS) clearStepDown();
+        if (stepDown && stepDownConfirmedAt >= 0 && now - stepDownConfirmedAt >= STEP_DOWN_IDLE_NS) clearStepDown();
     }
 
     private void tell() {
