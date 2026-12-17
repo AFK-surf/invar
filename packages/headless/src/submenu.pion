@@ -298,14 +298,14 @@ fn Submenu::focus_inside(self : Submenu) -> Bool {
 /// `open` the submenu's) once as it is made. Its node.
 
 pub fn Menu::sub_trigger(self : Menu, parent : view::View, sub : Submenu, label : () -> String, look : (view::View, MenuItem) -> Unit, disabled? : () -> Bool, open_key? : Int, rtl? : Bool, in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let in_node = in_node.unwrap_or(false)
 
   let rtl = match rtl {
     Some(r) => Some(r)
     Option::None => sub.rtl
   }
-  let off = fn() { (self.off)() || disabled() }
+  let off = either_disabled(self.off, disabled)
   // (pressed: by Enter or Space the keys go into it, as they came; by the pointer, or asked, they stay where they are:
   // as the press came, Tree::press_by_now)
   let node = self.part(parent, .MenuItem, label, Option::None, Some(sub.now), fn(v) { sub.open_now(v.tree.press_by_now() == Some(view::MenuBy::Keys)) }, look, disabled, in_node, made_for, loc)

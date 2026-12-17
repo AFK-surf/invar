@@ -47,8 +47,8 @@ pub fn NumberInput::new(value : () -> Double, on_change : (Double) -> Unit, min?
   let step = step.unwrap_or(1.0)
   let large_step = large_step.unwrap_or(10.0)
   let precision = precision.unwrap_or(0)
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
-  let read_only = match read_only { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
+  let read_only = match read_only { Some(v) => v, None => default_false }
 
   let lo = if min <= max { min } else { max }
   let hi = if min <= max { max } else { min }

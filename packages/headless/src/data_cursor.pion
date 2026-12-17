@@ -78,7 +78,7 @@ pub fn data_cursor(
   let page = page.unwrap_or(0)
   let wraps = wraps.unwrap_or(false)
   let pointer = pointer.unwrap_or(true)
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let keyed = signals::signal(-1)
   // (what the pointer is over within the plot alone: off it, or past its points, none, the keyboard's reading read)
   let within = fn(x : Double, y : Double) -> Int {
@@ -104,7 +104,7 @@ pub fn data_cursor(
       Option::None => Some(headless_core::data_walk(s, from, count(), page=page, wraps=wraps))
     }
   }
-  let able = fn() { !disabled() }
+  let able = negated(disabled)
   look(plot, cur)
   plot
   .focusable(.By(able))

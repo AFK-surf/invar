@@ -55,21 +55,13 @@ pub fn toggle_group[K](parent : view::View, label : () -> String, is_on : (K) ->
   let kind = match kind { Some(v) => v, None => ToggleGroupKind::Multiple }
   let axis = match axis { Some(v) => v, None => GroupAxis::Horizontal }
   let wraps = wraps.unwrap_or(true)
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
 
   let items = RovingFocus::new(axis=axis, roving=true, wraps=wraps, rtl?=rtl)
   let g : ToggleGroup[K] = ToggleGroup::{ kind: kind, is_on: is_on, turn: turn, off: disabled, items: items }
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
     look(v, g)
-    v
-    .says(.By(fn() { Some(view::said(.Group, label=label())) }))
-    .on_key(fn(k) {
-      if k.mods != 0 || disabled() {
-        return false
-      }
-      items.step(k.code) is Some(_)
-    })
-    |> ignore
+    bind_toggle_group(v, label, disabled, items)
   })
 }
 
@@ -79,12 +71,24 @@ pub fn toggle_group[K](parent : view::View, label : () -> String, is_on : (K) ->
 /// focus. `look` as the toggle's. Its node.
 
 pub fn ToggleGroup::item[K](self : ToggleGroup[K], parent : view::View, key : K, label : () -> String, look : (view::View, Toggle) -> Unit, disabled? : () -> Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
 
-  let off = fn() { (self.off)() || disabled() }
+  let off = either_disabled(self.off, disabled)
   let on = fn() { (self.is_on)(key) }
   let v = toggle(parent, ToggleKind::Button, label, on, fn(to) { (self.turn)(key, to) }, look, disabled=off, made_for=made_for.unwrap_or(loc), loc=loc)
   // (its Tab stop the group's, said after the toggle's focusable)
   self.items.add(v, disabled=off, preferred=on)
   v
+}
+
+fn bind_toggle_group(v : view::View, label : () -> String, disabled : () -> Bool, items : RovingFocus) -> Unit {
+  v
+  .says(.By(fn() { Some(view::said(.Group, label=label())) }))
+  .on_key(fn(k) {
+    if k.mods != 0 || disabled() {
+      return false
+    }
+    items.step(k.code) is Some(_)
+  })
+  |> ignore
 }

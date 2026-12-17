@@ -330,7 +330,7 @@ pub enum TipOwner {
   Node(Int)
 }
 ///|
-/// The window's tooltip slot, made anew when a Tester starts (tip_slot_reset).
+/// The window's tooltip slot, created on first use after a Tester starts (tip_slot_reset).
 struct TipSlot {
   owner : signals::Signal[Option[TipOwner]]
   mut next : Int
@@ -338,7 +338,7 @@ struct TipSlot {
 
 ///|
 fn TipSlot::new() -> TipSlot {
-  TipSlot::{ owner: signals::signal(Option::None, same=fn(a, b) { a == b }), next: 0 }
+  TipSlot::{ owner: signals::signal(Option::None), next: 0 }
 }
 
 ///|
@@ -349,26 +349,39 @@ fn TipSlot::new() -> TipSlot {
 /// resets (`@ui.on_reset`, from the packages over ui that use the slot: legacy kit's and the look libraries' tips), as
 /// headless knows no ui.
 pub fn tip_slot_reset() -> Unit {
-  tip_slot.v = TipSlot::new()
+  tip_slot.v = None
+}
+
+fn current_tip_slot() -> TipSlot {
+  match tip_slot.v {
+    Some(slot) => slot
+    None => {
+      let slot = TipSlot::new()
+      tip_slot.v = Some(slot)
+      slot
+    }
+  }
 }
 
 ///|
 /// A fresh identity for a tooltip made with a node. Two tips may name the same anchor.
 pub fn tip_node_owner() -> TipOwner {
-  tip_slot.v.next = tip_slot.v.next + 1
-  TipOwner::Node(tip_slot.v.next)
+  let slot = current_tip_slot()
+  slot.next = slot.next + 1
+  TipOwner::Node(slot.next)
 }
 
 ///|
 /// Give the window's tooltip slot to `owner` as it is newly shown. The views and nodes that read it follow the signal.
 pub fn tip_claim(owner : TipOwner) -> Unit {
-  if tip_slot.v.owner.untracked() != Some(owner) {
-    tip_slot.v.owner.set(Some(owner))
+  let slot = current_tip_slot()
+  if slot.owner.untracked() != Some(owner) {
+    slot.owner.set(Some(owner))
   }
 }
 
 ///|
 /// Whether `owner` holds the window's tooltip slot (followed by a node drawing its tooltip).
 pub fn tip_owns(owner : TipOwner) -> Bool {
-  tip_slot.v.owner.get() == Some(owner)
+  current_tip_slot().owner.get() == Some(owner)
 }

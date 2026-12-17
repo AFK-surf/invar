@@ -1,0 +1,60 @@
+import "signals"
+import "view"
+
+test "Tooltip slot resets identity and ownership without eager recreation" {
+  tip_slot_reset()
+  assert(tip_slot.v is None, "empty after reset")
+  let first = tip_node_owner()
+  assert(first == TipOwner::Node(1), "first node")
+  tip_claim(first)
+  assert(tip_owns(first) && !tip_owns(TipOwner::Built(1)), "distinct owners")
+  tip_slot_reset()
+  assert(tip_slot.v is None, "reset drops the signal")
+  assert(!tip_owns(first) && tip_node_owner() == first, "fresh ownership and counter")
+  tip_slot_reset()
+}
+
+test "Toaster registry stays lazy on misses and removes only the current owner" {
+  let saved = toasters.v
+  toasters.v = None
+  let key = "registry-test"
+  assert(toaster_due(key) is None && toaster_rest(key) is None && toasters.v is None, "read miss")
+  let mount = fn() {
+    make_tree(fn(root) {
+      toaster(root, fn() -> Array[String] { [] }, fn(s) { s }, fn(s) { (s, "") }, fn(_) { 0.0 }, fn(_) { () }, fn(_, _) { () }, fn(_) { () }, fn(_) { () }, key=key)
+    })
+  }
+  let first = mount()
+  let second = mount()
+  first.dispose()
+  assert(toaster_due(key) == Some(-1.0) && toaster_rest(key) == Some(-1.0), "replacement survives")
+  second.dispose()
+  assert(toaster_due(key) is None && toaster_rest(key) is None, "removed")
+  toasters.v = saved
+}
+
+test "Visual order keeps equal ranks stable and missing nodes last" {
+  assert(visual_order([0, 1, 1, -1]) is None, "already ordered")
+  guard visual_order([-1, 2, 1, 2]) is Some(order) else { panic("missing permutation") }
+  assert(order == [2, 1, 3, 0], "stable order")
+}
+
+test "Selector root releases callbacks even when the handle survives" {
+  let handles : Array[Selector[Int]] = []
+  let keys = fn() { [1, 2] }
+  let tree = make_tree(fn(root) {
+    selector(root, fn() { "Numbers" }, keys, keys, fn(k) { k.to_string() }, fn(_, s) { handles.push(s) })
+  })
+  let core = handles[0].core
+  let calls = signals::ref_new(0)
+  core.dispatch_key = fn(_, _) { calls.v += 1; true }
+  core.active_descendant = fn() { calls.v += 1; None }
+  core.land_active = fn() { calls.v += 1 }
+  tree.dispose()
+  let before = calls.v
+  assert(!core.alive_sig.untracked(), "disposed")
+  assert(!(core.dispatch_key)(fms_key(0), 0.0), "key released")
+  assert((core.active_descendant)() is None, "descendant released")
+  (core.land_active)()
+  assert(calls.v == before, "no retained callbacks")
+}

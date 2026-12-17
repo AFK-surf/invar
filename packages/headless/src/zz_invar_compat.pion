@@ -24,16 +24,7 @@ pub fn window_tooltip_group(v : view::View) -> TooltipGroup[Int] {
   match root.lent(window_tooltip_group_key) {
     Some(g) => g
     None => {
-      let shown : signals::Signal[Option[Int]] = signals::signal_by(
-        None,
-        same=fn(a : Option[Int], b : Option[Int]) -> Bool {
-          match (a, b) {
-            (None, None) => true
-            (Some(x), Some(y)) => x == y
-            _ => false
-          }
-        },
-      )
+      let shown : signals::Signal[Option[Int]] = signals::signal(None)
       let g = TooltipGroup::new(
         fn() -> Option[Int] { shown.get() },
         fn(k : Option[Int]) { shown.set(k) },
@@ -105,7 +96,16 @@ fn sort_views_by_tree_order[T](arr : Array[T], node_of : (T) -> view::View) -> U
     }
     return
   }
-  let ranks = tree.visual_ranks(ids)
+  guard visual_order(tree.visual_ranks(ids)) is Some(order) else { return }
+  let snap = arr.copy()
+  for let mut i = 0; i < n; i = i + 1 {
+    arr[i] = snap[order[i]]
+  }
+}
+
+// Keep the common already-ordered path allocation-free after ranking.
+fn visual_order(ranks : Array[Int]) -> Option[Array[Int]] {
+  let n = ranks.length()
   let mut sorted = true
   let mut prev_r = if ranks[0] < 0 { 2147483647 } else { ranks[0] }
   for let mut i = 1; i < n; i = i + 1 {
@@ -117,7 +117,7 @@ fn sort_views_by_tree_order[T](arr : Array[T], node_of : (T) -> view::View) -> U
     prev_r = r
   }
   if sorted {
-    return
+    return None
   }
   let order : Array[Int] = Array::make(n, 0)
   for let mut i = 0; i < n; i = i + 1 {
@@ -132,10 +132,7 @@ fn sort_views_by_tree_order[T](arr : Array[T], node_of : (T) -> view::View) -> U
       (if a < b { -1 } else if a > b { 1 } else { 0 })
     }
   })
-  let snap = arr.copy()
-  for let mut i = 0; i < n; i = i + 1 {
-    arr[i] = snap[order[i]]
-  }
+  Some(order)
 }
 
 fn earliest_view_by_tree_order(nodes : Array[view::View]) -> Option[view::View] {
@@ -384,4 +381,14 @@ pub fn controllable[T : Eq](
   on_change? : (T) -> Unit,
 ) -> (() -> T, (T) -> Unit) {
   controllable_by(value, default, same=fn(a : T, b : T) -> Bool { a == b }, on_change?=on_change)
+}
+
+fn default_false() -> Bool { false }
+
+fn negated(read : () -> Bool) -> () -> Bool {
+  fn() { !read() }
+}
+
+fn either_disabled(group : () -> Bool, item : () -> Bool) -> () -> Bool {
+  fn() { group() || item() }
 }

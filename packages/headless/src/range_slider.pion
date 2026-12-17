@@ -239,7 +239,7 @@ pub fn RangeThumbState::focus_shown(self : RangeThumbState) -> Bool {
 
 pub fn range_slider(parent : view::View, label : () -> String, values : () -> (Double, Double), min~ : Double, max~ : Double, step~ : Double, on_change : (Double, Double) -> Unit, look : (view::View, RangeSlider) -> Unit, min_gap? : Double, rtl? : Bool, disabled? : () -> Bool, value_text? : (Double) -> String, made_for? : String, loc~ : String = "") -> view::View {
   let min_gap = min_gap.unwrap_or(0.0)
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
 
   let lo_bound = if min <= max { min } else { max }
   let hi_bound = if min <= max { max } else { min }
@@ -274,7 +274,7 @@ pub fn range_slider(parent : view::View, label : () -> String, values : () -> (D
     high_node: signals::ref_new(Option::None),
   }
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
-    let able = fn() { !disabled() }
+    let able = negated(disabled)
     look(v, rs)
     let value_at = fn(d : view::Drag) -> Double {
       if d.w <= 0.0 {

@@ -66,28 +66,28 @@ pub fn HoverIntent::new[K](shown : () -> Option[K], show : (Option[K]) -> Unit, 
 ///|
 /// What was waited for called off: an item's opening and the open one's closing.
 fn HoverIntent::call_off[K](self : HoverIntent[K]) -> Unit {
-  self.call_off_opening(Option::None)
-  self.call_off_closing()
+  cancel_hover_open(self.opening, Option::None)
+  cancel_hover_close(self.closing)
 }
 
 ///|
 /// The wait for an item to open called off: the one for trigger `node`'s alone where given.
-fn HoverIntent::call_off_opening[K](self : HoverIntent[K], node : Option[view::NodeId]) -> Unit {
-  let (for_, stop) = self.opening.v
+fn cancel_hover_open(opening : signals::Ref[(Option[view::NodeId], () -> Unit)], node : Option[view::NodeId]) -> Unit {
+  let (for_, stop) = opening.v
   match node {
     Some(id) if for_ != Some(id) => ()
     _ => {
       stop()
-      self.opening.v = (Option::None, fn() { })
+      opening.v = (Option::None, fn() { })
     }
   }
 }
 
 ///|
 /// The wait for the open item to close called off.
-fn HoverIntent::call_off_closing[K](self : HoverIntent[K]) -> Unit {
-  (self.closing.v)()
-  self.closing.v = fn() { }
+fn cancel_hover_close(closing : signals::Ref[() -> Unit]) -> Unit {
+  (closing.v)()
+  closing.v = fn() { }
 }
 
 ///|
@@ -168,12 +168,16 @@ pub fn HoverIntent::glided_from_key[K](self : HoverIntent[K]) -> Option[K] {
 ///|
 /// Whether the pointer is over a trigger or over what the group keeps now. Followed.
 fn HoverIntent::hovered[K](self : HoverIntent[K]) -> Bool {
-  if self.hovers.get() > 0 {
+  hover_kept(self.hovers, self.keeps_)
+}
+
+fn hover_kept(hovers : signals::Signal[Int], keeps : () -> Array[view::View]) -> Bool {
+  if hovers.get() > 0 {
     return true
   }
   // (a kept node that takes no press of its own is pointed at all the same, as a trigger is: View::pointed beside
   // View::pointed_in)
-  for k in (self.keeps_)() {
+  for k in keeps() {
     if k.alive() && (k.pointed() || k.pointed_in()) {
       return true
     }
@@ -186,7 +190,7 @@ fn HoverIntent::hovered[K](self : HoverIntent[K]) -> Bool {
 /// or what it holds) opens the item after `open_delay_ms`, at once where the group is warm; leaving it before calls
 /// that off. `disabled` while it opens nothing. Let go with the node (its item closed then where it is open).
 pub fn HoverIntent::trigger[K : Eq](self : HoverIntent[K], node : view::View, key : K, disabled? : () -> Bool, within? : Bool) -> Unit {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let within = within.unwrap_or(false)
   self.triggers.push(node)
   let over = signals::ref_new(false)
@@ -203,12 +207,12 @@ pub fn HoverIntent::trigger[K : Eq](self : HoverIntent[K], node : view::View, ke
     }
     if !on {
       // (gone before its item opened: that wait called off, another trigger's left as it is)
-      self.call_off_opening(Some(node.id()))
+      cancel_hover_open(self.opening, Some(node.id()))
     } else if !disabled() && signals::untracked(fn() { node.takes_input() }) {
       let now = node.cause_at()
-      self.call_off_opening(Option::None)
+      cancel_hover_open(self.opening, Option::None)
       if self.warm(now) {
-        self.call_off_closing()
+        cancel_hover_close(self.closing)
         self.open(node, key, now)
       } else {
         let stop = node.at_moment(now + self.open_delay_ms, fn() {
@@ -227,21 +231,7 @@ pub fn HoverIntent::trigger[K : Eq](self : HoverIntent[K], node : view::View, ke
     }
   })
   node.owns(fn() {
-    let mut write = 0
-    for let mut read = 0; read < self.triggers.length(); read = read + 1 {
-      let t = self.triggers[read]
-      if t.id() != node.id() {
-        if read != write {
-          self.triggers[write] = t
-        }
-        write = write + 1
-      }
-    }
-    self.triggers.truncate(write)
-    // (a wait for its item to open goes with it: `View::at_moment`'s is the node's)
-    if over.v {
-      self.hovers.set(self.hovers.untracked() - 1)
-    }
+    remove_hover_trigger(self.triggers, node, over, self.hovers)
     if self.last.v is Some((id, _)) && id == node.id() {
       self.last.v = Option::None
     }
@@ -259,10 +249,10 @@ pub fn HoverIntent::trigger[K : Eq](self : HoverIntent[K], node : view::View, ke
 pub fn HoverIntent::watch[K](self : HoverIntent[K], host : view::View) -> Unit {
   host.reacts(fn() { self.hovered() }, at_start=false, fn(on) {
     if on {
-      self.call_off_closing()
+      cancel_hover_close(self.closing)
     } else if signals::untracked(self.shown) is Some(_) {
       let now = host.cause_at()
-      self.call_off_closing()
+      cancel_hover_close(self.closing)
       if self.close_delay_ms <= 0.0 {
         self.close(now)
       } else {
@@ -291,4 +281,22 @@ pub fn HoverIntent::watch[K](self : HoverIntent[K], host : view::View) -> Unit {
     })
   }
   host.owns(fn() { self.call_off() })
+}
+
+fn remove_hover_trigger(triggers : Array[view::View], node : view::View, over : signals::Ref[Bool], hovers : signals::Signal[Int]) -> Unit {
+  let mut write = 0
+  for let mut read = 0; read < triggers.length(); read = read + 1 {
+    let t = triggers[read]
+    if t.id() != node.id() {
+      if read != write {
+        triggers[write] = t
+      }
+      write = write + 1
+    }
+  }
+  triggers.truncate(write)
+  // (a wait for its item to open goes with it: `View::at_moment`'s is the node's)
+  if over.v {
+    hovers.set(hovers.untracked() - 1)
+  }
 }

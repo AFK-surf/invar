@@ -52,8 +52,8 @@ pub fn RovingFocus::new(axis? : GroupAxis, roving? : Bool, wraps? : Bool, rtl? :
 /// true. Automatically removed when `v` unmounts (`View::owns`), with `FocusRecovery` handing focus to the next live
 /// enabled member (or previous if at the end) if `v` held focus when removed or disabled.
 pub fn RovingFocus::add(self : RovingFocus, v : view::View, disabled? : () -> Bool, preferred? : () -> Bool) -> Unit {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
-  let preferred = match preferred { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
+  let preferred = match preferred { Some(v) => v, None => default_false }
 
   let removed_pos : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
   self.items.push(RoveEntry::{ node: v, off: disabled, first: preferred })

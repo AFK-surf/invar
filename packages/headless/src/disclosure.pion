@@ -61,11 +61,11 @@ pub fn Disclosure::press(self : Disclosure) -> Unit {
 /// (`made_for` where a library's part over it was asked for), as the button's is. `in_node`: the disclosure is
 /// `parent` itself, no box of its own (a trigger whose own box is what is pressed), as the button's. The node.
 pub fn disclosure(parent : view::View, label : () -> String, open : () -> Bool, press : (view::View) -> Unit, look : (view::View, Disclosure) -> Unit, disabled? : () -> Bool, controls? : () -> Option[view::NodeId], in_node? : Bool, made_for? : String, loc~ : String = "") -> view::View {
-  let disabled = match disabled { Some(v) => v, None => fn() { false } }
+  let disabled = match disabled { Some(v) => v, None => default_false }
   let in_node = in_node.unwrap_or(false)
 
   let made = fn(v : view::View) {
-    let able = fn() { !disabled() }
+    let able = negated(disabled)
     look(v, Disclosure::{ node: v, now: open, off: disabled })
     v
     .presses(.By(able))

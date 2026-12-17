@@ -870,7 +870,7 @@ fn SelectorCore::new(v : view::View, label : () -> String, multiple : Bool, filt
     filterable,
     wraps,
     off: disabled,
-    able: if physical_equal(disabled, selector_false) { selector_true } else { fn() { !disabled() } },
+    able: if physical_equal(disabled, selector_false) { selector_true } else { negated(disabled) },
     composing,
     open_by,
     open_sig: signals::signal(false),
@@ -1200,7 +1200,7 @@ fn SelectorCore::popup_layer(self : SelectorCore, v : view::View) -> Unit {
   )
   self.stack_at = Some(stack)
   let off = entry.inert
-  v.hides(.By(off)).presses(.By(fn() { !off() })).on_drag(fn(_) { () })
+  v.hides(.By(off)).presses(.By(negated(off))).on_drag(fn(_) { () })
   overlay_wire_dismiss(v, stack, entry)
 }
 

@@ -629,7 +629,7 @@ fn tree_item_off(tree_off : () -> Bool, disabled : () -> Bool) -> () -> Bool {
 /// What a tree item's node `v` says and takes: pressed and focused (not by Tab) while not `off`, read out as a
 /// `TreeItem` at `level`, `on_press` told as it is pressed.
 fn tree_wire_item(v : view::View, off : () -> Bool, has_children : () -> Bool, exp : () -> Bool, chk : () -> Option[TreeCheckState], level : Int, label : () -> String, on : () -> Bool, on_press : () -> Unit) -> Unit {
-  let able = fn() { !off() }
+  let able = negated(off)
   v
   .presses(.By(able))
   .focusable(.By(able), tab=false)

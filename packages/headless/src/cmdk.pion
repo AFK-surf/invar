@@ -403,16 +403,7 @@ pub fn cmdk_filter[K](items : Array[CmdkItem[K]], query : String, score? : (Stri
       }
     }
   }
-  let order : Array[Int] = Array::with_capacity(buckets.length())
-  for gid, bucket in buckets {
-    if !bucket.is_empty() {
-      order.push(gid)
-    }
-  }
-  if searching {
-    cmdk_sort_indices(ungrouped, scores)
-    cmdk_sort_indices(order, best)
-  }
+  let order = cmdk_group_order(buckets, searching, ungrouped, scores, best)
   let rows : Array[CmdkEntry[K]] = Array::with_capacity(visible + 2 * order.length())
   for i in ungrouped {
     rows.push(CmdkEntry::Item(items[i], scores[i]))
@@ -582,4 +573,18 @@ pub fn cmdk_move[K : Eq](rows : Array[CmdkEntry[K]], selected : Option[K], by : 
     }
   }
   if forward { Some(valid[0].key) } else { Some(valid[n - 1].key) }
+}
+
+fn cmdk_group_order(buckets : Array[Array[Int]], searching : Bool, ungrouped : Array[Int], scores : Array[Double], best : Array[Double]) -> Array[Int] {
+  let order : Array[Int] = Array::with_capacity(buckets.length())
+  for gid, bucket in buckets {
+    if !bucket.is_empty() {
+      order.push(gid)
+    }
+  }
+  if searching {
+    cmdk_sort_indices(ungrouped, scores)
+    cmdk_sort_indices(order, best)
+  }
+  order
 }
