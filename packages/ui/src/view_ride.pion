@@ -3316,7 +3316,8 @@ struct ListFlatNote {
   solid : Bool
   edge_solid : Bool
   material : GlassMaterial
-  sticky_spoil : Bool
+  sources_rev : Int
+  backdrop : Bool
   why : String
 }
 
@@ -3328,14 +3329,18 @@ fn list_source_closed() -> Unit {
 }
 
 ///|
-/// The same revision fence as list_kept_for_at: drawn_rev_taken advances
-/// every walk, but scrolling alone leaves the subtree revision unchanged.
+fn list_sources_rev() -> Int {
+  tree_natives_rev.v + tree_streams_rev.v + tree_terminals_rev.v + tree_fields_rev.v + tree_doc_blocks_rev.v
+}
+
+///|
 fn list_stays_flat(tree : view::Tree, id : view::NodeId) -> Bool {
   if list_flat_notes.is_empty() { return false }
   guard list_flat_notes.get(id.at) is Some(note) else { return false }
   if note.gen != id.gen || tree.drawn_rev(id) > note.rev || tree.places_rev() != note.places_rev ||
   note.solid != paint_glass_solid() || note.edge_solid != paint_glass_edge_solid() || note.material != paint_glass_material() ||
-  tree.flies_now() || (note.sticky_spoil && tree.reveals_any()) {
+  note.sources_rev != list_sources_rev() || (!note.backdrop && (!dr.tops.is_empty() || !tree_over_scrim.is_empty())) ||
+  tree.flies_now() || tree.reveals_any() {
     list_flat_notes.remove(id.at)
     return false
   }
@@ -3344,47 +3349,75 @@ fn list_stays_flat(tree : view::Tree, id : view::NodeId) -> Bool {
 }
 
 ///|
-/// A glass capture advances the frame's tag sequence even if it will
-/// later be clipped. Adaptive ink also needs the final screen coordinates.
-/// Decide before opening the list clip, including on the very first draw.
-/// A retained group already checked its subtree when it was built.
-fn list_draw_flat(tree : view::Tree, id : view::NodeId, rev : Int) -> Bool {
-  if list_stays_flat(tree, id) { return true }
-  if ride_kept.get(id) is Some(k) && k.group() >= 0 && tree.drawn_rev(id) <= k.rev() { return false }
-  if !tree.subtree_has_backdrop(id) || (paint_glass_solid() && paint_glass_edge_solid()) { return false }
-  let why = "it holds a backdrop or content lens"
-  if flat_why_on.v { list_flat_why(id, why) }
-  ride_let_go(id)
-  list_record_flat(tree, id, rev, false, why)
-  true
-}
-
-///|
-fn list_record_flat(tree : view::Tree, id : view::NodeId, rev : Int, spoiled : Bool, why : String) -> Unit {
-  if tree.flies_now() || (spoiled && tree.reveals_any()) { return }
-  list_flat_notes.set(id.at, ListFlatNote::{
-    gen: id.gen, rev, places_rev: tree.places_rev(), sticky_spoil: spoiled, why,
-    solid: paint_glass_solid(), edge_solid: paint_glass_edge_solid(), material: paint_glass_material(),
-  })
-}
-
-///|
-fn list_note_flat(l : ListRiding, why : String) -> Unit {
-  guard view_app.v is Some(tree) else { return }
-  // A focused editor may need a caret wake even while outside the
-  // viewport. Raised selections and scrim ranges also need list coordinates.
-  if !dr.tops.is_empty() || !tree_over_scrim.is_empty() { return }
+/// A focused editor may need a caret wake outside the viewport. Raised
+/// selections and scrim ranges also need list coordinates.
+fn list_needs_coordinates(tree : view::Tree, id : view::NodeId) -> Bool {
+  if !dr.tops.is_empty() || !tree_over_scrim.is_empty() { return true }
   if !tree_fields.is_empty() {
-    for id in tree_fields.keys() {
-      if tree.holds(l.id, id) { return }
+    for eid in tree_fields.keys() {
+      if tree.holds(id, eid) { return true }
     }
   }
   if !tree_doc_surfaces.is_empty() {
-    for id in tree_doc_surfaces.keys() {
-      if tree.holds(l.id, id) { return }
+    for eid in tree_doc_surfaces.keys() {
+      if tree.holds(id, eid) { return true }
     }
   }
-  list_record_flat(tree, l.id, l.rev, l.spoiled, why)
+  false
+}
+
+///|
+/// Decide from mounted sources even before their first picture arrives.
+fn list_has_source(tree : view::Tree, id : view::NodeId) -> Bool {
+  if !tree_natives.is_empty() {
+    for nid in tree_natives.keys() {
+      if tree_natives.get(nid) is Some(tn) && !tn.view.closed && tn.view.id != 0 && tree.holds_visible(id, nid) { return true }
+    }
+  }
+  if !tree_streams.is_empty() {
+    for sid in tree_streams.keys() {
+      if tree_streams.get(sid) is Some(ts) && !ts.stream.closed && tree.holds_visible(id, sid) { return true }
+    }
+  }
+  if !tree_terminals.is_empty() {
+    for tid in tree_terminals.keys() {
+      if tree.holds_visible(id, tid) { return true }
+    }
+  }
+  false
+}
+
+///|
+/// Choose the raster origin and round clip before painting any row. A late
+/// fallback (e.g. a missing texture) must never change the next frame's choice.
+fn list_draw_flat(tree : view::Tree, id : view::NodeId, rev : Int) -> Bool {
+  if list_stays_flat(tree, id) { return true }
+  // A retained group checked the node flags at this revision. Host
+  // registries have their own lifetime, independent of drawn_rev.
+  if ride_kept.get(id) is Some(k) && k.group() >= 0 && tree.drawn_rev(id) <= k.rev() &&
+  !tree.flies_now() && !tree.reveals_any() && !list_has_source(tree, id) { return false }
+  let flags = tree.subtree_list_flat_flags(id)
+  let backdrop = (flags & 1) != 0 && !(paint_glass_solid() && paint_glass_edge_solid())
+  let why = if backdrop {
+    "it holds a backdrop or content lens"
+  } else if list_needs_coordinates(tree, id) {
+    return false
+  } else if (flags & 2) != 0 {
+    "it holds an old view, bones or what is worked on as the frame ends"
+  } else if list_has_source(tree, id) {
+    "it holds a stream, a native view or a texture not kept"
+  } else {
+    return false
+  }
+  if flat_why_on.v { list_flat_why(id, why) }
+  ride_let_go(id)
+  if !tree.flies_now() && !tree.reveals_any() {
+    list_flat_notes.set(id.at, ListFlatNote::{
+      gen: id.gen, rev, places_rev: tree.places_rev(), sources_rev: list_sources_rev(), backdrop, why,
+      solid: paint_glass_solid(), edge_solid: paint_glass_edge_solid(), material: paint_glass_material(),
+    })
+  }
+  true
 }
 
 ///|
@@ -3529,7 +3562,6 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     let why = if l.spoiled { "it holds an old view, bones or what is worked on as the frame ends" } else { "host groups off" }
     if flat_why_on.v { list_flat_why(l.id, why) }
     self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
-    if l.spoiled && groups_on() && dr.mode == 0 && !shooting.v { list_note_flat(l, why) }
     return
   }
   // A list containing a live animated GIF keeps each cached row's own `kind 13` header in place rather than
@@ -3695,7 +3727,6 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
         let why = "it holds a stream, a native view or a texture not kept"
         if flat_why_on.v { list_flat_why(l.id, why) }
         self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
-        list_note_flat(l, why)
         return
       }
       (inst, moves, band_ats, glass_ats, has_outer_clip, moves_union, !heads)

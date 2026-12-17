@@ -473,20 +473,21 @@ pub fn Stream::close(self : Stream) -> Unit {
   self.view = Option::None
   if self.id != 0 {
     h_stream_close(self.id)
-    // drop any kind-4 stream instance on the next frame across the current window and any other open windows
-    list_source_closed()
-    if window_now.now != 0 {
-      as_window(0, fn() { list_source_closed() })
+  }
+  // Even before the decoder opens, a mounted stream can keep a list flat
+  // in any window. Invalidate that decision on the first close.
+  list_source_closed()
+  if window_now.now != 0 {
+    as_window(0, fn() { list_source_closed() })
+  }
+  let beside : Array[Int] = []
+  windows_beside.each(fn(wid, _what) {
+    if wid != window_now.now {
+      beside.push(wid)
     }
-    let beside : Array[Int] = []
-    windows_beside.each(fn(wid, _what) {
-      if wid != window_now.now {
-        beside.push(wid)
-      }
-    })
-    for wid in beside {
-      as_window(wid, fn() { list_source_closed() })
-    }
+  })
+  for wid in beside {
+    as_window(wid, fn() { list_source_closed() })
   }
   let mut kept = 0
   for i in 0..<open_streams.length() {

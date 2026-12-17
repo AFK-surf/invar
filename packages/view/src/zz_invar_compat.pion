@@ -720,6 +720,83 @@ pub fn Tree::subtree_has_backdrop(self : Tree, id : NodeId) -> Bool {
 }
 
 ///|
+/// True when the path from child through parent participates in the paint walk.
+/// A parked list row may still own mounted host resources.
+pub fn Tree::holds_visible(self : Tree, parent : NodeId, child : NodeId) -> Bool {
+  guard self.alive_id(parent) && self.alive_id(child) else { return false }
+  let mut cur = child.at
+  while cur >= 0 {
+    let n = self.nodes[cur]
+    if !n.is_live() || n.out() || n.draw_flag(node_spare_hidden) { return false }
+    if cur == parent.at { return true }
+    cur = n.parent()
+  }
+  false
+}
+
+///|
+fn Tree::list_flags_at(self : Tree, cur : Int, n : Node, cuts : Bool, flags : Int) -> Int {
+  let ext = n.look.extra_part
+  let mut found = flags
+  if !physical_equal(ext, default_look_extra) {
+    if ext.glass is Some(_) || ext.rare.content_lens.blur > 0.05 || ext.rare.content_lens.refraction > 0.05 {
+      found = found | 1
+    }
+    if ext.rare.blur > 0.0 || ext.group_alpha < 0.9999 { found = found | 2 }
+  }
+  if (found & 2) == 0 {
+    if n.hosted() || n.interact.input.extra.bones != 0L {
+      found = found | 2
+    } else if cuts && self.clip_out_of(NodeId::{ at: cur, gen: n.gen() }) is Some((_, _, w, h, _)) && w > 0.0 && h > 0.0 {
+      found = found | 2
+    }
+  }
+  found
+}
+
+///|
+/// Visible list contents requiring screen coordinates. Bit 1 marks backdrop
+/// sampling, bit 2 marks hosted content, bones or deferred effects.
+pub fn Tree::subtree_list_flat_flags(self : Tree, id : NodeId) -> Int {
+  guard self.alive_id(id) else { return 0 }
+  let at = id.at
+  let nodes = self.nodes
+  let cuts = !clip_outs_kept().is_empty()
+  let mut flags = 0
+  if !self.order_due && at < self.order_of.length() {
+    let o = self.order_of[at]
+    if o >= 0 && o < self.order.length() && self.order[o] == at && o < self.order_end.length() {
+      let end = self.order_end[o]
+      let mut i = o
+      while i < end && i < self.order.length() {
+        let cur = self.order[i]
+        let n = nodes[cur]
+        if !n.is_live() || n.out() || n.draw_flag(node_spare_hidden) {
+          i = self.order_end[i]
+          continue
+        }
+        flags = self.list_flags_at(cur, n, cuts, flags)
+        if flags == 3 { return flags }
+        i += 1
+      }
+      return flags
+    }
+  }
+  // A pending order rebuild still has the logical children.
+  let stack : Array[Int] = [at]
+  while !stack.is_empty() {
+    let cur = collections::opt_unwrap(stack.pop())
+    if cur < 0 || cur >= nodes.length() { continue }
+    let n = nodes[cur]
+    if !n.is_live() || n.out() || n.draw_flag(node_spare_hidden) { continue }
+    flags = self.list_flags_at(cur, n, cuts, flags)
+    if flags == 3 { return flags }
+    for i in 0..<self.kid_count(cur) { stack.push(self.kid_at(cur, i)) }
+  }
+  flags
+}
+
+///|
 /// Node `id`'s ring gap fill colour (`View::ring_gap_color`; `0L` = transparent).
 pub fn Tree::ring_gap_color_of(self : Tree, id : NodeId) -> Int64 {
   guard id.at >= 0 && id.at < self.nodes.length() else { return 0L }
