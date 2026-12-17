@@ -52,23 +52,44 @@ fn layered_frames(t : Tester, nav : Nav[String], label : String, samples : Array
   debug_assert(!fast || (looks >= n - 2 && laid == 0 && made == 0), "\{label}: \{looks}/\{n} looks, middle \{made} made \{laid} laid, settle \{last.made} made \{last.laid} laid")
 }
 
-test "layered slides keep both pages moving by their looks" {
+// For a shift reference, offer nodes only after the slot has chosen its motion.
+// page_for runs at slot creation, before the page body is picked.
+fn layered_reference(nav : Nav[String], mounted : Array[String], serial : Int) -> (view::View) -> (Ctx, String) -> Unit {
+  if nav.entry(serial) is Some(e) { mounted.push(e.page) }
+  fn(_) { fn(_, _) { } }
+}
+
+test "nav_layered_slide keeps both pages moving by their looks" {
   set_reduced_motion(Some(false))
+  let preset = NavTransition::layered()
+  for tr in [
+    preset,
+    NavTransition::{ ..preset, under_parallax: 0.0 },
+    NavTransition::{ ..preset, under_parallax: 0.5, rise_under_scale: 0.95 },
+    NavTransition::{ ..preset, under_dim: 0.0 },
+    NavTransition::{ ..preset, edge_shadow: false },
+    NavTransition::{ ..preset, under_parallax: 1.0 },
+    NavTransition::{ ..preset, under_parallax: 1.25 },
+    NavTransition::{ ..NavTransition::flat(), tab_slide: 22.0, tab_ms: 261.0 },
+  ] {
+    layered_slide_case(tr)
+  }
+  set_reduced_motion(None)
+}
+
+fn layered_slide_case(tr : NavTransition) -> Unit {
   for left in [false, true] {
     let baseline : Array[LayeredFrame] = []
-    // The third pass draws looks-only frames without a whole reference build after them,
-    // as a host does: the veil's opacity must come from its look alone.
-    for pass in [0, 1, 2] {
-      let fast = pass > 0
+    for pass in [(false, true), (true, true), (true, false)] {
+      let (fast, looks) = pass
       let samples : Array[LayeredFrame] = if fast { [] } else { baseline }
-      // A custom preset stays on shift. Its tab duration does not affect push/pop.
-      let preset = NavTransition::layered()
-      let tr = if fast { preset } else { NavTransition::{ ..preset, tab_ms: 261.0 } }
+      let mounted : Array[String] = []
       let nav = Nav::new("root", from_left=fn(_, _) { left })
       let ready = signals::signal(true)
       let pressed = signals::ref_new("")
       let t = Tester::tree(fn(root : view::View) {
-        nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, ready=fn(_) { ready.get() }, most=120.0, transition=tr, keeps_made=true, tab_moves_slot=true, made=fn(p) {
+        nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, ready=fn(_) { ready.get() }, most=120.0, transition=tr, keeps_made=true, tab_moves_slot=true, page_for=fn(_, k) { layered_reference(nav, mounted, k) }, made=fn(p) {
+          if !fast && !mounted.contains(p) { return None }
           Some(("page", fn(m, _, _, _, _) {
             m.on_press(fn() { pressed.v = p })
             for i = 0; i < 8; i = i + 1 {
@@ -78,7 +99,7 @@ test "layered slides keep both pages moving by their looks" {
         })
       }, w=390.0, h=844.0, platform=2)
       t.set_frame_period(1000.0 / (if left { 120.0 } else { 60.0 }))
-      t.check_looks(pass != 2)
+      t.check_looks(looks)
       t.frames(5, ms=16.0)
       nav.push("detail")
       layered_frames(t, nav, "push", samples, fast)
@@ -115,7 +136,21 @@ test "layered slides keep both pages moving by their looks" {
             debug_assert(t.looks_alone() == before + 1, "finger at \{x} repainted: \{t.built_why()} / \{t.painted_why()}")
             debug_assert(work.length() == 1 && work[0].made == 0 && work[0].laid == 0, "no tree work while dragging")
             debug_assert(ride_groups_gone.length() == gone && list_folded_node_looks.is_empty(), "no baked veil or evicted group")
-            debug_assert(head_drive.pathless, "the host cannot drive the changing strip")
+            debug_assert(tr.under_parallax >= 1.0 || head_drive.pathless, "the host cannot drive the changing strip")
+          } else {
+            debug_assert(t.looks_alone() == before, "reference page must move by shift")
+          }
+          if tr.under_parallax >= 1.0 {
+            debug_assert(nav_clips_now.is_empty(), "no exposed strip without overlap")
+          }
+          if tr.under_parallax == 0.0 {
+            let p = nav.p_at(t.ctx().clock)
+            let ink = nav_scrim_ink(tr.under_dim * (1.0 - p))
+            let rects = t.drawn_rects()
+            debug_assert(rects.contains((0.0, 0.0, 390.0, 844.0, 0xFFFFFFFFL)), "stationary page")
+            debug_assert(rects.contains((0.0, 0.0, 390.0, 844.0, ink)), "stationary scrim")
+            let edge = if left { (1.0 - p) * 390.0 } else { p * 390.0 }
+            debug_assert(nav_clips_now.length() == 1 && (if left { nav_clips_now[0].1 } else { nav_clips_now[0].2 }) == edge, "exposed strip follows the finger")
           }
           samples.push(layered_frame(t))
           debug_assert(nav.mode == 3 && nav.root_shows(), "held pages")
@@ -153,8 +188,6 @@ test "layered slides keep both pages moving by their looks" {
       t.dispose()
     }
   }
-
-  set_reduced_motion(None)
 }
 
 test "layered slides expose a nested list and restore the parked page" {
@@ -350,11 +383,11 @@ test "layered pages make, lay out and bind no more than shifted pages" {
   let costs : Array[(Int, Int, Int, Int, Int, Int)] = []
   for layered in [false, true] {
     let preset = NavTransition::layered()
-    // A custom preset stays on shift. Its tab duration does not affect push/pop.
-    let tr = if layered { preset } else { NavTransition::{ ..preset, tab_ms: 261.0 } }
+    let mounted : Array[String] = []
     let nav = Nav::new("root", from_left=fn(_, _) { false })
     let t = Tester::tree(fn(root : view::View) {
-      nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, most=120.0, transition=tr, keeps_made=true, made=fn(p) {
+      nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, most=120.0, transition=preset, keeps_made=true, page_for=fn(_, k) { layered_reference(nav, mounted, k) }, made=fn(p) {
+        if !layered && !mounted.contains(p) { return None }
         Some(("page", fn(m, _, _, _, _) {
           for i = 0; i < 8; i = i + 1 {
             m.box(fn(row) { row.height(44.0).words(p + " row \{i}") })
