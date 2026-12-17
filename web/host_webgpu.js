@@ -59,6 +59,7 @@
       grabOf,
       grabSame,
       blurLayerBounds,
+      blurBitsShiftEq,
       grabShiftSame,
       grad,
       gshape,
@@ -5580,11 +5581,17 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     function matchesWgpuBlur(ww, L, tw, th, sc) {
       const c = ww.blPyCache;
       if (!c || c.tw !== tw || c.th !== th || c.sc !== sc || c.sigma !== L.sigma ||
-          c.px0 !== L.px0 || c.py0 !== L.py0 || c.pb0 !== L.pb0 || c.w !== L.w || c.h !== L.h ||
+          c.w !== L.w || c.h !== L.h ||
           c.blPyW !== ww.blPyW || c.blPyH !== ww.blPyH || !ww.blPy?.[c.k]?.view ||
           c.k !== blurDownsamplePlan(L.sigma * sc, 3, false).k || c.bits.length !== L.bits.length) return false;
-      for (let i = 0; i < c.bits.length; i++) if (c.bits[i] !== L.bits[i]) return false;
-      return !st.lost;
+      if (c.px0 === L.px0 && c.py0 === L.py0 && c.pb0 === L.pb0) {
+        for (let i = 0; i < c.bits.length; i++) if (c.bits[i] !== L.bits[i]) return false;
+        return !st.lost;
+      }
+      if (H.env('INVAR_BLUR_SHIFT') === '0' || !(sc > 0)) return false;
+      const dpx = L.px0 - c.px0, dpy = L.py0 - c.py0, dpb = L.pb0 - c.pb0;
+      if (dpb !== -dpy) return false;
+      return blurBitsShiftEq(c.bits, L.bits, dpx, dpy, sc) && !st.lost;
     }
 
     function syncWgpuEnvFlags() {
