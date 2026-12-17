@@ -116,10 +116,14 @@ fn span_blur_fits(
       if prev[oi + 32] != f0 || prev[oi + 20] != f0 { return false }
     } else {
       if kind_at(inst, j) == 13 || !span_alike(prev, i, inst, j, exact, dirty_tids, has_dirty_tids) { return false }
+      // Only padded, clipped ink enters the layer. A fixed edge cutting that
+      // ink still fails span_loose_fits below, even if the sample now fits.
+      if prev[oi + 18] <= prev[oi + 16] || prev[oi + 19] <= prev[oi + 17] ||
+      inst[oj + 18] <= inst[oj + 16] || inst[oj + 19] <= inst[oj + 17] { return false }
       r.clear()
       s.clear()
-      reach(prev, i, r, cut=false)
-      reach(inst, j, s, cut=false)
+      reach(prev, i, r, cut=true)
+      reach(inst, j, s, cut=true)
       if !span_sample_fits(r, before, dx, dy, 1.0 / scale) || !span_sample_fits(s, after, dx, dy, 1.0 / scale) { return false }
     }
     let keep = span_unit_keep
