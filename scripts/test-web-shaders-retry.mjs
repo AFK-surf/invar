@@ -26,7 +26,7 @@ const n = fs.readFileSync(process.env.FAKE_LAUNCHES, 'utf8').trim().split('\\n')
 const plan = process.env.FAKE_PLAN.split(',');
 const step = plan[Math.min(n, plan.length) - 1];
 const idle = () => setInterval(() => {}, 1000);
-const post = (report) => fetch(url + 'result', { method: 'POST', body: JSON.stringify(report) });
+const post = (report) => fetch(new URL('/result', url), { method: 'POST', body: JSON.stringify(report) });
 if (step === 'crash') {
   process.stderr.write('[0101/000000.000:ERROR:network_service_instance_impl.cc] Network service crashed or was terminated, restarting service.\\n');
   idle();

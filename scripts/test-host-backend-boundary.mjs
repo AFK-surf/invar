@@ -276,7 +276,7 @@ test('H.backendKind, H.backendInfo, and H.ready track lifecycle across script lo
   assert.throws(() => H1.renderInfo(), { name: 'TypeError' }, 'H.renderInfo preserves original pre-init behavior');
   assert.deepEqual({ ...H1.backendInfo() }, {
     backend: 'pending',
-    requested: 'webgl2',
+    requested: 'webgpu',
     fallbackReason: null,
     renderer: '',
   });
@@ -290,11 +290,11 @@ test('H.backendKind, H.backendInfo, and H.ready track lifecycle across script lo
   assert.equal(H1.backendKind(), 'webgl2');
   assert.deepEqual({ ...H1.backendInfo() }, {
     backend: 'webgl2',
-    requested: 'webgl2',
-    fallbackReason: null,
+    requested: 'webgpu',
+    fallbackReason: 'wgpu-unsupported',
     renderer: 'ANGLE (Mock GPU)',
   });
-  assert.deepEqual({ ...(await H1.ready) }, { backend: 'webgl2', fallbackReason: null });
+  assert.deepEqual({ ...(await H1.ready) }, { backend: 'webgl2', fallbackReason: 'wgpu-unsupported' });
 
   // 2. H.renderInit lifecycle (without WEBGL_debug_renderer_info)
   const env2 = createHostEnv({
@@ -306,7 +306,7 @@ test('H.backendKind, H.backendInfo, and H.ready track lifecycle across script lo
   assert.equal(H2.backendKind(), 'webgl2');
   assert.deepEqual({ ...H2.backendInfo() }, {
     backend: 'webgl2',
-    requested: 'webgl2',
+    requested: 'webgpu',
     fallbackReason: null,
     renderer: 'Fallback GL Renderer',
   });
@@ -319,11 +319,11 @@ test('H.backendKind, H.backendInfo, and H.ready track lifecycle across script lo
   assert.doesNotThrow(() => env3.H.run('fail', () => {}, () => {}, () => {}, () => {}, () => {}));
   assert.equal(env3.H.backendKind(), 'none');
   assert.equal(env3.H.stopped(), true);
-  assert.deepEqual({ ...(await env3.H.ready) }, { backend: 'none', fallbackReason: 'webgl2-failed' });
+  assert.deepEqual({ ...(await env3.H.ready) }, { backend: 'none', fallbackReason: 'wgpu-unsupported+webgl2-failed' });
   const fatal = env3.events.filter((e) => e.type === 'invar:fatal');
   assert.equal(fatal.length, 1);
   assert.equal(fatal[0].detail.backend, 'none');
-  assert.equal(fatal[0].detail.reason, 'webgl2-failed');
+  assert.equal(fatal[0].detail.reason, 'wgpu-unsupported+webgl2-failed');
   assert.match(String(fatal[0].detail.error?.message), /WebGL2 is required/);
   assert.equal(env3.mainCanvas.listeners.size, 0, 'setupInput skipped');
   assert.equal(env3.win.listeners.size, winListenersBefore, 'setupPage skipped');
@@ -708,7 +708,7 @@ test('pion_host_bridge startup failure: 0 WASM re-entry, 0 desktop listeners, 1 
     assert.equal(fatalSnapshots[0].cancelable, true, 'invar:fatal must be cancelable');
     assert.equal(fatalSnapshots[0].stopped, true, 'H.stopped() must already be true inside invar:fatal');
     assert.equal(fatalSnapshots[0].backend, 'none');
-    assert.equal(fatalSnapshots[0].reason, 'webgl2-failed');
+    assert.equal(fatalSnapshots[0].reason, 'wgpu-unsupported+webgl2-failed');
 
     // Desktop listeners must not be attached after failed startup
     assert.equal((win.listeners.get('keydown') || []).length, keydownBefore, 'no desktop keydown listener attached');
@@ -755,17 +755,17 @@ test('partial WebGL2 setupGL throw clears gl and keeps H.backendInfo().renderer 
   assert.equal(H.backendKind(), 'none');
   assert.equal(H.stopped(), true);
   assert.equal(stoppedInFatal, true, 'H.stopped() is true inside invar:fatal');
-  assert.deepEqual({ ...(await H.ready) }, { backend: 'none', fallbackReason: 'webgl2-failed' });
+  assert.deepEqual({ ...(await H.ready) }, { backend: 'none', fallbackReason: 'wgpu-unsupported+webgl2-failed' });
   assert.deepEqual({ ...infoInFatal }, {
     backend: 'none',
-    requested: 'webgl2',
-    fallbackReason: 'webgl2-failed',
+    requested: 'webgpu',
+    fallbackReason: 'wgpu-unsupported+webgl2-failed',
     renderer: '',
   });
   assert.deepEqual({ ...H.backendInfo() }, {
     backend: 'none',
-    requested: 'webgl2',
-    fallbackReason: 'webgl2-failed',
+    requested: 'webgpu',
+    fallbackReason: 'wgpu-unsupported+webgl2-failed',
     renderer: '',
   });
   const fatal = env.events.filter((e) => e.type === 'invar:fatal');

@@ -4256,18 +4256,19 @@ async function runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeo
 
   let pageRequested = false;
   const server = http.createServer((req, res) => {
-    if (req.method === 'GET' && (req.url === '/' || req.url === '/index.html')) {
+    const reqPath = (req.url || '/').split('?')[0];
+    if (req.method === 'GET' && (reqPath === '/' || reqPath === '/index.html')) {
       pageRequested = true;
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(html);
       return;
     }
-    if (req.method === 'GET' && req.url === '/host.js') {
+    if (req.method === 'GET' && reqPath === '/host.js') {
       res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
       res.end(hostJsSrc);
       return;
     }
-    if (req.method === 'GET' && (req.url === '/host_webgpu.js' || req.url.startsWith('/host_webgpu.js?'))) {
+    if (req.method === 'GET' && reqPath === '/host_webgpu.js') {
       res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
       res.end(hostWebgpuJsSrc);
       return;
@@ -4292,7 +4293,7 @@ async function runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeo
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
-  const url = `http://127.0.0.1:${port}/`;
+  const url = `http://127.0.0.1:${port}/?INVAR_WEB_BACKEND=webgl2`;
 
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'invar-shader-check-'));
   const isHeadlessShell = path.basename(chromeBin).includes('headless');

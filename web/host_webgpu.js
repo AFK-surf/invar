@@ -1,5 +1,6 @@
 // Lazy-loaded WebGPU backend companion module for web/host.js.
-// Loaded only when ?INVAR_WEB_BACKEND=webgpu is explicitly requested.
+// Loaded by default on WebGPU-capable desktop browsers (or when ?INVAR_WEB_BACKEND=webgpu is explicitly requested);
+// skipped on mobile/tablet and Safari/WebKit auto-fallback and when ?INVAR_WEB_BACKEND=webgl2 is set.
 (() => {
   'use strict';
   const WGPU_MODULE_ABI = 3;
@@ -4547,6 +4548,14 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
   function destroyWgpuWin(ww) {
     if (!ww) return;
     ww.destroyed = true;
+    if (ww.frameScopeTimers) {
+      for (const tid of ww.frameScopeTimers) {
+        clearTimeout(tid);
+        if (ww.deviceFrameScopeTimers) ww.deviceFrameScopeTimers.delete(tid);
+      }
+      ww.frameScopeTimers.clear();
+      ww.deviceFrameScopeTimers = null;
+    }
     const dropTex = (o) => { if (o && o.tex) { try { o.tex.destroy(); } catch {} } };
     dropTex(ww.cv);
     dropTex(ww.cv2);
@@ -4591,6 +4600,10 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
   function drainWgpuPipelineQueue(st) {
     if (!st) return;
     if (st.prewarmTimer) { clearTimeout(st.prewarmTimer); st.prewarmTimer = 0; }
+    if (st.frameScopeTimers) {
+      for (const tid of st.frameScopeTimers) clearTimeout(tid);
+      st.frameScopeTimers.clear();
+    }
     if (st.fullCoreTimer) { clearTimeout(st.fullCoreTimer); st.fullCoreTimer = 0; }
     if (st.fullCoreCancel) {
       const cancel = st.fullCoreCancel;
@@ -5317,6 +5330,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       pipelineInFlight: 0,
       prewarmStarted: false,
       prewarmTimer: 0,
+      frameScopeTimers: new Set(),
       fullCoreTimer: 0,
       fullCoreCancel: null,
       pendingMipmaps: [],
@@ -10157,14 +10171,49 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         const refCopyPromise = pendingRef !== null
           ? wgpuReadTextureRgbaAsync(curWin.cv.tex, W, Hh, surfFmt === 'bgra8unorm', false, curWin.cv.view, surfFmt)
           : null;
+        let scopeSettled = false;
+        const isWinStale = () => curWin.destroyed
+          || (curWid !== 0 && (!wins[curWid] || wins[curWid].closed || wins[curWid].closing || wins[curWid].wgpuWin !== curWin));
         const onScopeFail = (reason) => {
           if (refCopyPromise) refCopyPromise.catch(() => {});
-          if (B.stopped || st.lost || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') return;
+          if (isWinStale() || B.stopped || st.lost || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') return;
           if (pendingRef !== null && B.refFrameName === null) B.refFrameName = pendingRef;
           inWin(0, () => fallbackToWebGL2(reason, true));
         };
+        if (!curWin.frameScopeTimers) curWin.frameScopeTimers = new Set();
+        curWin.deviceFrameScopeTimers = st.frameScopeTimers;
+        let scopeTimer = setTimeout(() => {
+          st.frameScopeTimers.delete(scopeTimer);
+          if (curWin.frameScopeTimers) curWin.frameScopeTimers.delete(scopeTimer);
+          scopeTimer = 0;
+          if (scopeSettled) return;
+          scopeSettled = true;
+          if (isWinStale()) {
+            if (refCopyPromise) refCopyPromise.catch(() => {});
+            return;
+          }
+          H.log('invar webgpu frame scope timed out');
+          onScopeFail('wgpu-frame-scope-timeout');
+        }, wgpuPipelineTimeoutMs());
+        st.frameScopeTimers.add(scopeTimer);
+        curWin.frameScopeTimers.add(scopeTimer);
+        const clearScopeTimer = () => {
+          if (scopeTimer) {
+            const tid = scopeTimer;
+            scopeTimer = 0;
+            const hadDev = st.frameScopeTimers.delete(tid);
+            const hadWin = curWin.frameScopeTimers ? curWin.frameScopeTimers.delete(tid) : false;
+            if (hadDev || hadWin) clearTimeout(tid);
+          }
+        };
         scopePromise.then((errs) => {
-          if (B.stopped || st.lost || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') {
+          if (scopeSettled) {
+            if (refCopyPromise) refCopyPromise.catch(() => {});
+            return;
+          }
+          scopeSettled = true;
+          clearScopeTimer();
+          if (isWinStale() || B.stopped || st.lost || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') {
             if (refCopyPromise) refCopyPromise.catch(() => {});
             return;
           }
@@ -10179,18 +10228,27 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           curWin.firstValidated = true;
           if (B.firstFrameSubmitted) scheduleWgpuPrewarm();
           inWin(curWid, () => {
-            if (B.stopped || st.lost || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') return;
+            if (isWinStale() || B.stopped || st.lost || B.deviceGen !== gen || B.activeBackendKind !== 'webgpu') return;
             finishPresent();
             if (refCopyPromise) {
               refCopyPromise.then((res) => {
-                if (!res || B.deviceGen !== gen || B.stopped) return;
-                if (curWid !== 0 && (!wins[curWid] || wins[curWid].closed)) return;
+                if (!res || B.deviceGen !== gen || B.stopped || isWinStale()) return;
                 writeRefFrameDataUrl(pendingRef, res);
               }).catch(() => {});
             }
             if (curWid === 0 && shotAt >= 0) H.requestFrame();
           });
         }, (err) => {
+          if (scopeSettled) {
+            if (refCopyPromise) refCopyPromise.catch(() => {});
+            return;
+          }
+          scopeSettled = true;
+          clearScopeTimer();
+          if (isWinStale()) {
+            if (refCopyPromise) refCopyPromise.catch(() => {});
+            return;
+          }
           H.log('invar webgpu frame scope rejected: ' + err);
           onScopeFail('wgpu-scope-rejected');
         });
@@ -10561,11 +10619,13 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     }
 
     function wgpuRenderInfo() {
-      const info = adapter && adapter.info;
-      if (info) {
-        const parts = [info.vendor, info.architecture, info.device, info.description].filter(Boolean);
-        if (parts.length) return 'WebGPU (' + parts.join(' / ') + ')';
-      }
+      try {
+        const info = adapter && adapter.info;
+        if (info) {
+          const parts = [info.vendor, info.architecture, info.device, info.description].filter(Boolean);
+          if (parts.length) return 'WebGPU (' + parts.join(' / ') + ')';
+        }
+      } catch {}
       return 'WebGPU';
     }
 
@@ -10652,15 +10712,18 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       s.wgpuWin = B.wgpuWin;
       if (pushed) {
         pushed = false;
-        Promise.all([dev.popErrorScope(), dev.popErrorScope(), dev.popErrorScope()]).then((errs) => {
+        const onPopupScopeFail = (msg) => {
           if (B.stopped || B.deviceGen !== gen || s.closed || s.closing) return;
+          H.log(msg);
+          slotGone(s, true);
+          try { s.win.close(); } catch {}
+        };
+        Promise.all([dev.popErrorScope(), dev.popErrorScope(), dev.popErrorScope()]).then((errs) => {
           const hit = errs.find(Boolean);
-          if (hit) {
-            H.log('invar webgpu popup configure scope error: ' + (hit.message || hit));
-            slotGone(s, true);
-            try { s.win.close(); } catch {}
-          }
-        }, () => {});
+          if (hit) onPopupScopeFail('invar webgpu popup configure scope error: ' + (hit.message || hit));
+        }, (err) => {
+          onPopupScopeFail('invar webgpu popup configure scope rejected: ' + err);
+        });
       }
       return true;
     } catch {

@@ -7,7 +7,7 @@ Invar is a pure-Pion, fine-grained-Signals + retained-mode pure-node-tree cross-
 - **Android** — EGL / GLES3 + NDK / JNI + FramePacer (`packages/host/native/gles_render.h`, `android_host.c`, `packages/host/native/android/`)
 - **Linux** — EGL / GLES3 + GTK4 + Pango/Cairo (`packages/host/native/gles_render.h`, `linux_*.c`)
 - **Windows** — Direct3D 11 (`packages/host/native/win_render.cpp`, `win_*.c*`)
-- **Web** — `wasm32` + WebGL2 (`packages/host_web`, `web/host.js`, `web/pion_host_bridge.mjs`)
+- **Web** — `wasm32` + WebGPU primary (`web/host_webgpu.js`) / WebGL2 legacy fallback (`web/host.js`, `packages/host_web`, `web/pion_host_bridge.mjs`)
 
 This file holds rules only and stays under 16 KB, because every rules file a session touches is handed to its agent: templates live in `examples/`, platform notes beside their package (`packages/host/DESKTOP.md`), component references in `packages/lg/`. Never add inventories, progress or long code samples here.
 
@@ -26,9 +26,7 @@ Start from [the dual-thread template](examples/worker_app/).
 - Downstream application and business packages **MUST NEVER** call `paint::Glass::liquid(...)` directly.
 - Liquid Glass in Invar is organized into two layers: `packages/glass` (the Liquid Glass primitive layer) and `packages/lg` (the high-level component & JSX facade).
 - 100% of Liquid Glass UI must be built from `packages/lg` components. Before building any glass surface, control, toolbar, panel, menu, or overlay, look up the right component in [`packages/lg/CATALOG.md`](packages/lg/CATALOG.md) and read [`packages/lg/DESIGN.md`](packages/lg/DESIGN.md).
-- Downstream repos must enforce two automated gates:
-  1. Static grep gate: `grep -rn "Glass::liquid" src/` must return **0 hits** outside `invar/packages/lg` and `invar/packages/glass`.
-  2. Runtime/layout test gate: every UI test suite must run `lg::assert_no_nested_glass(t, label="...")` (exported from `packages/lg/src/audit.pion`).
+- Downstream repos must enforce: (1) `grep -rn "Glass::liquid" src/` returns **0 hits** outside `invar/packages/lg` and `invar/packages/glass`; (2) every UI test suite runs `lg::assert_no_nested_glass(t, label="...")` (`packages/lg/src/audit.pion`).
 - Start a new screen from the closest reference recipe in [`packages/lg_pages/src/recipes.pion`](packages/lg_pages/src/recipes.pion): they use only `lg` defaults (no `radius=`, `pad=` or literal control heights) and are held to `lg::assert_apple_ui` in light and dark.
 
 ### 1.3 Upstream missing primitives to `AFK-surf/invar` first
@@ -50,12 +48,12 @@ Start from [the dual-thread template](examples/worker_app/).
 - **Mandatory test gate**: every test suite of a UI built on `lg` must run `lg::assert_apple_ui(t, label="...")` (zero nested glass, content-layer glass limits, `t.scroll_faults().length() == 0`, and `t.assert_audit_with(lg::apple_audit_policy())`: `t.assert_ui_craft()` plus concentric corners). UIs of other style libraries run `t.assert_ui_craft()` or their own `ui::AuditPolicy`.
 
 ### 1.5 Keep all 5 GPU renderers in lockstep
-- Any shader, optical transfer model (including 15-tap trimmed-mean temporal adaptive liquid glass and 9-tap small-sigma progressive blur), or instance-layout change in the GPU renderer **MUST** be updated simultaneously across all 5 backends:
+- Any shader, optical model (15-tap adaptive glass, 9-tap progressive blur), caching/partial-damage, or instance-layout change **MUST** land across all 5 backends (on Web, **WebGPU is primary** and WebGL2 is legacy fallback — never change `web/host.js` without `web/host_webgpu.js`):
   - `packages/host/native/apple_render.m` (macOS / iOS Metal)
   - `packages/host/native/gles_render.h` (Linux / Android EGL / GLES3)
   - `packages/host/native/win_render.cpp` (Windows D3D11)
-  - `web/host.js` (Web WebGL2)
-  - `web/host_webgpu.js` (Web WebGPU)
+  - `web/host_webgpu.js` (Web WebGPU — primary)
+  - `web/host.js` (Web WebGL2 — mobile/fallback)
 
 ### 1.6 Offscreen GPU evidence for every UI change
 - Verify every visible UI, optical, or motion change with same-size, same-data **before/after** offscreen renders via `film::picture` / `film::film` (macOS Metal or Linux GLES3).
@@ -86,18 +84,18 @@ Install or run the unified CLI (`scripts/install.sh` puts `invar` on `PATH`, or 
 
 ```sh
 # Unified invar CLI (JSON output for agent automation)
-bash scripts/install.sh                            # install `invar` CLI shim
-invar doctor --json                                # verify pionc2, qbe, libpionrt.a, host deps
-invar audit --json                                 # static gates (zero Glass::liquid outside packages/lg, etc.)
-invar check --json                                 # type-check workspace in one shot (pass --fmt, --pkg, -j/--jobs)
-invar test --json                                  # run deduplicated workspace unit tests in parallel (--pkg defaults to --only-pkg; pass --with-deps or -j/--jobs)
-invar new my_app --template jsx-app                # scaffold a new Pion-JSX + ui::Worker app
-invar web build|dev|check                          # build/serve/verify wasm32 showcase & JS bridge
-invar docs [topic|Symbol|search <words>] --json    # look up rules/desktop/design/catalog/cli/packages and pub symbols (file:line + signature + ///)
-invar shot / invar diff / invar compare            # deterministic offscreen PNG render, pixel diff & ROI side-by-side compare
-invar shot --all --out <dir> --json                # build once, render every preset into <dir>/<preset>/ (default --scale 3)
-invar host-check                                   # native iOS Metal / Linux EGL+GLES3 host gates
-invar bench                                        # unified CPU + GPU + wasm32 benchmark suite
+bash scripts/install.sh # install `invar` CLI shim
+invar doctor --json # verify pionc2, qbe, libpionrt.a, host deps
+invar audit --json # static gates (zero Glass::liquid outside packages/lg, etc.)
+invar check --json # type-check workspace (--fmt, --pkg, -j/--jobs)
+invar test --json # parallel workspace unit tests (--pkg defaults to --only-pkg; --with-deps, -j/--jobs)
+invar new my_app --template jsx-app # scaffold Pion-JSX + ui::Worker app
+invar web build|dev|check # build/serve/verify wasm32 showcase & JS bridge
+invar docs [topic|Symbol|search <words>] --json # lookup rules/desktop/design/catalog/cli/packages & pub symbols
+invar shot / invar diff / invar compare # offscreen PNG render, pixel diff & ROI side-by-side compare
+invar shot --all --out <dir> --json # build once, render every preset into <dir>/<preset>/ (default --scale 3)
+invar host-check # native iOS Metal / Linux EGL+GLES3 host gates
+invar bench # unified CPU + GPU + wasm32 benchmark suite
 
 # Direct pionc2 commands (single-package fast loop)
 $PIONC check examples/jsx_app
@@ -105,23 +103,21 @@ $PIONC test examples/jsx_app
 $PIONC build --release --target wasm32 packages/lg_web
 
 # Native host compilation & symbol gates
-bash scripts/check-ios-host.sh                     # macOS: compiles all 13 iOS Metal host sources -> libinvar_host_ios.a
-python3 scripts/fetch-android-compile-jars.py      # download & double-SHA-256 verify locked AndroidX/Media3 compile jars (~4.8 MB)
-bash scripts/check-android-host.sh [--static-only|--ci] [--require-aars] # Android host gate (INVAR_ANDROID_JARS_DIR overrides jar cache)
-PIONC=$PIONC bash scripts/check-linux-host.sh      # Linux: compiles all 11 EGL/GLES3+GTK4 host sources + llvmpipe host test
+bash scripts/check-ios-host.sh # macOS: compiles 13 iOS Metal host sources -> libinvar_host_ios.a
+python3 scripts/fetch-android-compile-jars.py # fetch & SHA-256 verify AndroidX/Media3 compile jars (~4.8 MB)
+bash scripts/check-android-host.sh [--static-only|--ci] [--require-aars] # Android host gate (INVAR_ANDROID_JARS_DIR)
+PIONC=$PIONC bash scripts/check-linux-host.sh # Linux: compiles 11 EGL/GLES3+GTK4 sources + llvmpipe host test
 
 # Unified Layer-1 CPU + Layer-2 GPU + wasm32 benchmark suite
 PIONC=$PIONC bash scripts/bench.sh [--out bench.json] [--compare baseline.json] [--cpu-only] [--filter <substr>]
 ```
 
-> **Offscreen rendering (`packages/film`)**: `film::picture` and `film::film` support both **macOS Apple Metal** and **Linux EGL/GLES3** (including headless Mesa `llvmpipe`). Offscreen mode omits OS `NativeView` (`site`/`page`/`video`, e.g. `WKWebView`/`WebKitGTK`/`WebView2`); pages with embedded WebViews or OS video require real-window recording.
+> **Offscreen rendering (`packages/film`)**: supports **macOS Metal** and **Linux EGL/GLES3** (`llvmpipe`); omits OS `NativeView` (`site`/`page`/`video` — pages with WebViews/OS video need real-window recording).
 
 ---
 
 ## 3. Key References
 
-- [`README.md`](README.md) — 59-package architecture overview, unified `invar` CLI, and 6-platform host matrix.
-- [`packages/lg/DESIGN.md`](packages/lg/DESIGN.md) — The 5 optical and architectural laws of Invar Liquid Glass.
-- [`packages/lg/CATALOG.md`](packages/lg/CATALOG.md) — One-page quick-reference catalog of all `lg::*` components and audit gates.
-- [`examples/jsx_app/`](examples/jsx_app/) — Recommended Pion-JSX + Leading-Dot `.Enum` + `ui::Worker` + `packages/lg` showcase app.
-- [`examples/worker_app/`](examples/worker_app/) — Classic builder-API dual-thread Invar app using `ui::Worker` and `packages/lg`.
+- [`README.md`](README.md) — 59-package overview, `invar` CLI, 6-platform host matrix.
+- [`packages/lg/DESIGN.md`](packages/lg/DESIGN.md) / [`packages/lg/CATALOG.md`](packages/lg/CATALOG.md) — Liquid Glass optical laws, `lg::*` catalog & audit gates.
+- [`examples/jsx_app/`](examples/jsx_app/) / [`examples/worker_app/`](examples/worker_app/) — Pion-JSX + `ui::Worker` + `packages/lg` reference apps.
