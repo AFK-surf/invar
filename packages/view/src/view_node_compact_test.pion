@@ -183,11 +183,11 @@ test "view node compact: the marks are counted where they were (out, inert, host
   let wheel = t.perf_aux().wheel_block_marks
   t.out_set(n, true)
   t.inert_set(n, true)
-  t.hosted_set(n, true)
+  t.hosted_set(id.at, true)
   compact_check(t.perf_aux().pressless_marks == pressless + 2 && t.perf_aux().wheel_block_marks == wheel + 1, "counted once each")
   t.out_set(n, true)
   t.inert_set(n, true)
-  t.hosted_set(n, true)
+  t.hosted_set(id.at, true)
   compact_check(t.perf_aux().pressless_marks == pressless + 2 && t.perf_aux().wheel_block_marks == wheel + 1, "written again: not again")
   n.set_leave_told(true)
   n.set_look_due(true)

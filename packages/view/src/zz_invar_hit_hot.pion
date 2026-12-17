@@ -113,7 +113,9 @@ fn Tree::wheel_block_marks_add(self : Tree, d : Int) -> Unit {
 
 ///|
 /// Node `n`'s `hosted` (it hosts an old view, View::hosted), counted.
-fn Tree::hosted_set(self : Tree, n : Node, v : Bool) -> Unit {
+fn Tree::hosted_set(self : Tree, at : Int, v : Bool) -> Unit {
+  let n = self.nodes[at]
+  if v { self.note_list_flat_candidate(at) }
   let was = n.hosted()
   n.set_hosted(v)
   if n.is_live() && was != v {

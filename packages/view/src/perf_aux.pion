@@ -61,6 +61,10 @@ fn TargetScratch::clear(self : TargetScratch) -> Unit {
 
 ///|
 struct PerfAux {
+  // Slot numbers only. A query rechecks the current occupant before using it.
+  list_flat_nodes : Array[Int]
+  list_flat_in : Array[Bool]
+  mut list_flat_sweep : Int
   // the nodes marked seen by Tree::layout_marked_at since its marks were last let go (node_layout_seen, in each node's
   // flags): wiped by Tree::layout_marks_wipe, its backing let go past marks_list_keep_most
   mut layout_mark_list : Array[Int]
@@ -186,6 +190,9 @@ fn perf_aux_new() -> PerfAux {
   PerfAux::{
     layout_mark_list: [],
     alone_epoch: 1,
+    list_flat_nodes: [],
+    list_flat_in: [],
+    list_flat_sweep: 0,
     alone_queued_epoch: [],
     drawn_pivots: 0,
     kids_seek_list: [],
@@ -273,6 +280,9 @@ fn perf_aux_new() -> PerfAux {
 fn PerfAux::reset(self : PerfAux) -> Unit {
   self.layout_mark_list = []
   self.alone_epoch = 1
+  self.list_flat_nodes.clear()
+  self.list_flat_in.clear()
+  self.list_flat_sweep = 0
   self.alone_queued_epoch.clear()
   self.drawn_pivots = 0
   self.kids_seek_list = []
@@ -403,6 +413,16 @@ fn Tree::perf_aux_opt(self : Tree) -> Option[PerfAux] {
     Option::None
   } else {
     Some(aux)
+  }
+}
+
+///|
+fn Tree::note_list_flat_candidate(self : Tree, at : Int) -> Unit {
+  let aux = self.perf
+  ensure_bool_slot(aux.list_flat_in, at)
+  if !aux.list_flat_in[at] {
+    aux.list_flat_in[at] = true
+    aux.list_flat_nodes.push(at)
   }
 }
 
