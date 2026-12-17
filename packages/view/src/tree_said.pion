@@ -35,6 +35,9 @@ struct TreeSaid {
   mut measure_kept : (String, WordsLook, Double, Double) -> (Double, Double)
   mut measure_runs_kept : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double)
   mut measure_runs_least : (Array[text::Run], WordsLook, RunsLook, Double) -> Double
+  // (a line placed ahead of time, View::words_placed: its words, its pieces, how they look, their digits, face and trim,
+  // and the size of words they are at)
+  mut measure_placed : (String, Array[text::PlacedSpan], WordsLook, Option[Bool], Int, Bool, Double) -> (Double, Double)
 }
 
 ///|
@@ -72,5 +75,6 @@ fn TreeSaid::none() -> TreeSaid {
     measure_kept: words_measure,
     measure_runs_kept: runs_measure,
     measure_runs_least: runs_least_measure,
+    measure_placed: placed_measure_by(words_measure),
   }
 }

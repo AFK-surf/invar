@@ -1,0 +1,231 @@
+import "hostapi"
+import "text"
+import "view"
+
+// A node's line placed ahead of time (View::words_placed) as the frame measures and draws it: each piece shaped in its
+// own set (its weight, slant, serif, face, how wide its marks are) and drawn from where it is placed, on one baseline
+// with the rest, its clusters as far apart as it says. Drawn as a node's plain words are (Ctx::view_made: its glyphs kept
+// in its block, slid with it as one piece), never cut short nor clipped by its own box.
+
+///|
+/// How a placed piece `sp` of a node's words looking `look` (at the size of words `scale` its node's are at, in its
+/// digits `tabular` and face `face`) is shaped: its size, weight, style, spacing (its look's and its tracking) and how
+/// wide its marks of ambiguous width are (shape's `widths`).
+fn view_placed_set(sp : text::PlacedSpan, look : view::WordsLook, scale : Double, tabular : Option[Bool], face : Int) -> (Double, Int, Int, Double, Int) {
+  let mut style = view_words_style_for(tabular, look, face=face)
+  match sp.face {
+    Some(f) => style = (style & hostapi::style_face_bits.lnot()) | words_face_style(f)
+    Option::None => ()
+  }
+  if sp.serif {
+    style = style | hostapi::style_serif
+  }
+  if sp.italic {
+    style = style | hostapi::style_italic
+  }
+  match sp.width_mode {
+    Natural => style = style & hostapi::style_proportional.lnot()
+    Proportional => style = style | hostapi::style_proportional
+    Auto => ()
+  }
+  let weight = if sp.weight > 0 { sp.weight } else { look.weight }
+  (view_sp(scale, look.size), weight, style, view_spacing(scale, look) + sp.tracking_pt, width_mode_code(sp.width_mode))
+}
+
+///|
+/// A placed piece laid out on its one line, as view_placed_set sets it: its line breaks run on with a space, as a node's
+/// words on one line are (view_words_set; what is read out of it keeps them).
+fn view_placed_layout(sp : text::PlacedSpan, look : view::WordsLook, scale : Double, tabular : Option[Bool], face : Int) -> TextLayout {
+  let one = look.one_line()
+  let (size, weight, style, spacing, widths) = view_placed_set(sp, one, scale, tabular, face)
+  layout_text(view_words_set(sp.text, one, false), size, weight, 1.0e9, false, line=view_line(scale, one), spacing=spacing, style=style, widths=widths)
+}
+
+///|
+/// How far either way a placed piece laid out as `tl` reaches from its node's content box's left: each cluster from
+/// where the pen is, the pen from its `x_pt` on by the cluster's advance and the tracking after it (a negative tracking
+/// taking it back, so its last cluster need not be its furthest); none for a piece with no cluster.
+fn view_placed_extent(sp : text::PlacedSpan, tl : TextLayout) -> Option[(Double, Double)] {
+  let s = tl.shaped
+  let n = s.count()
+  if n == 0 {
+    return Option::None
+  }
+  // (where each cluster is drawn, in the order it is drawn in where words read right to left within it (its xs, as
+  // Ctx::emit_text sets each from them), else the advances before it added up)
+  let xs = if tl.xs_raw.length() == n { tl.xs_raw } else { empty_shape_doubles }
+  let mut pen = 0.0
+  let mut left = sp.x_pt
+  let mut right = sp.x_pt
+  for k in 0..<n {
+    let at = sp.x_pt + (if xs.is_empty() { pen } else { xs[k] })
+    // (its advance as shaped holds the tracking after it: the cluster itself without it)
+    let cell = s.adv[k] - sp.tracking_pt
+    left = dmin(left, dmin(at, at + cell))
+    right = dmax(right, dmax(at, at + cell))
+    pen = pen + s.adv[k]
+  }
+  Some((left, right))
+}
+
+///|
+/// How far either way a node's placed pieces `spans` reach from its content box's left (view_placed_extent's), as its
+/// words look (`look`, at the size of words `scale`, in digits `tabular` and face `face`): (0, 0) where none draws any.
+fn view_placed_span(spans : Array[text::PlacedSpan], look : view::WordsLook, scale : Double, tabular : Option[Bool], face : Int) -> (Double, Double) {
+  let mut left = 0.0
+  let mut right = 0.0
+  let mut any = false
+  for sp in spans {
+    if sp.text == "" {
+      continue
+    }
+    match view_placed_extent(sp, view_placed_layout(sp, look, scale, tabular, face)) {
+      Some((l, r)) => {
+        left = if any { dmin(left, l) } else { l }
+        right = if any { dmax(right, r) } else { r }
+        any = true
+      }
+      Option::None => ()
+    }
+  }
+  if any { (left, right) } else { (0.0, 0.0) }
+}
+
+///|
+/// A node's line placed ahead of time measured as it is drawn (the tree's `measure_placed`): as wide as the furthest its
+/// pieces reach (none before 0), as tall as all its words `words` on one line in its own look (trimmed where `trim`
+/// says so), their first line told as plain words tell it (view_baseline.pion).
+fn view_placed_measure(words : String, spans : Array[text::PlacedSpan], look : view::WordsLook, tabular : Option[Bool], face : Int, trim : Bool, scale : Double) -> (Double, Double) {
+  let one = look.one_line()
+  let (_, h) = view_words_measure_set(words, one, false, -1.0, scale, tabular=tabular, face=face, trim=trim)
+  let (_, right) = view_placed_span(spans, one, scale, tabular, face)
+  (dmax(right, 0.0), h)
+}
+
+///|
+/// The paint's own words of a node it asks where a line placed ahead of time reaches (view_placed_x): none kept past it.
+let view_placed_words_cur : view::PaintWords = view::PaintWords::new()
+
+///|
+/// Where node `p`, drawn at `x` as big as `s`, reaches across: its box, and for a line placed ahead of time
+/// (View::words_placed) as far as its pieces reach past it either way (a mark hung before it, one past its width), as
+/// they are drawn (Ctx::view_made's). Asked by what passes over a node out of sight (the cull, what is passed over whole,
+/// a row kept): none of it asked in a tree where nothing places one.
+fn view_placed_x(tree : view::Tree, p : view::PaintNode, x : Double, s : Double) -> (Double, Double) {
+  let x1 = x + p.w * s
+  if tree.placed_words_said() == 0 {
+    return (x, x1)
+  }
+  guard tree.placed_words_of(p.id) is Some(spans) else { return (x, x1) }
+  tree.fill_paint_words(p.at, view_placed_words_cur)
+  let pw = view_placed_words_cur
+  let (tx, _, _, _, _) = words_box_of(tree, p.id, p.w, p.h)
+  let scale = tree.words_scale_of(p.id)
+  let shapes = words_shaped_in.untracked()
+  let faces = prewarm_face_gen.v
+  // (its words' style as set now: their digits as the node, its look or the theme says them, their face)
+  let style = view_words_style_for(pw.words_tabular, pw.words_look.one_line(), face=pw.words_face)
+  // (worked out once for its pieces as they are set, kept with them: a frame that draws it as before asks nothing more)
+  let (l, r) = match tree.placed_reach_of(p.id) {
+    Some(k) if k.scale == scale && k.style == style && k.shapes == shapes && k.faces == faces && k.look == pw.words_look => (k.left, k.right)
+    _ => {
+      view_placed_reach_made.v = view_placed_reach_made.v + 1
+      let (l, r) = view_placed_span(spans, pw.words_look, scale, pw.words_tabular, pw.words_face)
+      tree.placed_reach_keep(p.id, view::PlacedReach::{ look: pw.words_look, scale, style, shapes, faces, left: l, right: r })
+      (l, r)
+    }
+  }
+  (dmin(x, x + (tx + l) * s), dmax(x1, x + (tx + r) * s))
+}
+
+///|
+/// How many times how far a line placed ahead of time reaches was worked out (view_placed_x): for a test to see it kept.
+// invar-process-global: a count for tests alone, read by no frame
+let view_placed_reach_made : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// A node's line placed ahead of time drawn into its block (Ctx::view_made), its words' content box (`tx`, `ty`, its
+/// height `th`, its middle where `tmid`), at the size of words `scale` its node's are at, its glyphs made at
+/// `glyph_scale` and `glyph_zoom`: each piece from `tx` and its `x_pt`, all on the one baseline of its words on one line
+/// in its own look (trimmed, moved to its ink's middle where it says so), in its own ink, else the node's `ink`; over
+/// the halo it says (`halo`). The glyphs it places and draws from, made as many as it places (none where it places
+/// none: `glyphs`, `kept` as given).
+fn Ctx::view_placed_made(
+  self : Ctx,
+  spans : Array[text::PlacedSpan],
+  words : String,
+  look : view::WordsLook,
+  ink : Int64,
+  tabular : Option[Bool],
+  face : Int,
+  trim : Bool,
+  optical : Bool,
+  scale : Double,
+  tx : Double,
+  ty : Double,
+  th : Double,
+  tmid : Bool,
+  halo : (Double, Int64),
+  glyph_scale : Double,
+  glyph_zoom : Double,
+  glyphs : UnplacedGlyphs,
+  kept : KeptGlyphs,
+) -> (UnplacedGlyphs, KeptGlyphs) {
+  let one = look.one_line()
+  let size = view_sp(scale, one.size)
+  let base_style = view_words_style_for(tabular, one, face=face)
+  // (its one line as all its words are set in its own look: what it is measured by, its baseline the pieces')
+  let base = layout_text(view_words_set(words, one, false), size, one.weight, 1.0e9, false, line=view_line(scale, one), spacing=view_spacing(scale, one), style=base_style)
+  let line_y = match words_trimmed_lines(trim, one, 1, size, base_style) {
+    Some((trim_h, b)) => ty + words_mid(th, trim_h, tmid) + b - base.ascent
+    Option::None => {
+      let dy = if optical { optical_shift_y(base.text(), size, base.ascent, base.line_h, weight=one.weight, style=base_style) } else { 0.0 }
+      ty + words_mid(th, base.h, tmid) + dy
+    }
+  }
+  let baseline = line_y + base.ascent
+  let lays : Array[TextLayout] = Array::with_capacity(spans.length())
+  for sp in spans {
+    lays.push(view_placed_layout(sp, one, scale, tabular, face))
+  }
+  let zoomed = glyph_zoom != 1.0
+  let mut n_gl = 0
+  for tl in lays {
+    let s = tl.shaped
+    for i in 0..<s.count() {
+      if zoomed || s.keys[i] >= 0 {
+        n_gl = n_gl + 1
+      }
+    }
+  }
+  let (glyphs, kept) = if n_gl > 0 {
+    let k = KeptGlyphs::with_capacity(n_gl)
+    glyphs_kept.v = Some(k)
+    (UnplacedGlyphs::with_capacity(n_gl), k)
+  } else {
+    (glyphs, kept)
+  }
+  let halo_at = if halo.0 > 0.0 { self.halo_start(halo.0, halo.1) } else { -1 }
+  let saved_scale = self.scale
+  let saved_zoom = words_zoom.v
+  self.scale = glyph_scale
+  words_zoom.v = glyph_zoom
+  for i, sp in spans {
+    let tl = lays[i]
+    if tl.shaped.count() == 0 {
+      continue
+    }
+    let (ssize, sweight, sstyle, sspacing, widths) = view_placed_set(sp, one, scale, tabular, face)
+    // (made larger where drawn larger than the host makes glyphs: shaped again so, its marks as wide as it says)
+    let font = if words_zoom.v != 1.0 { Some((ssize, sweight, sstyle, sspacing)) } else { Option::None }
+    // (its first cluster from its `x_pt`: the tracking each cluster is set in the middle of taken back from its first)
+    let ox = tx + sp.x_pt - sp.tracking_pt / 2.0
+    self.emit_text(tl, ox, baseline - tl.ascent, if sp.ink != 0L { sp.ink } else { ink }, 1.0, unplaced=glyphs, font?=font, mono=style_is_mono(sstyle), widths=widths)
+  }
+  self.scale = saved_scale
+  words_zoom.v = saved_zoom
+  if halo_at >= 0 {
+    self.halo_fill(halo_at, halo.0)
+  }
+  (glyphs, kept)
+}

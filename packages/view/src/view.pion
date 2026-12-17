@@ -708,6 +708,10 @@ pub struct Tree {
   priv words_faces : collections::OrderedMap[Int, (Int, WordsFaceSlot)]
   priv words_face_memos : collections::OrderedMap[Int, (Int, signals::Computed[Option[Int]])]
   priv mut root_words_face_rev : Option[signals::Signal[Int]]
+  // (the lines placed ahead of time its nodes show, by node: View::words_placed; and how many, a tree with none asking
+  // nothing more of it, a word read)
+  priv placed_words : collections::OrderedMap[Int, PlacedSlot]
+  priv mut placed_words_n : Int
   // (what reads where a node holding no extra input part takes a finger follows (Tree::takes_said): told as any node
   // says where it takes one, none made for each such node; None till the first is read)
   priv mut takes_unsaid_ver : Option[signals::Signal[Int]]
@@ -1109,7 +1113,7 @@ pub struct View {
 /// where `sources` (source.pion). Where `takes_changes`, what it changes and lets go of is kept for whoever takes it
 /// (Tree::take_changed, Tree::take_removed: a host drawing it), from its first node; else it is kept only from the
 /// first time it is taken.
-pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_shorter? : (String, Array[String], WordsLook, Double, Double) -> Double, measure_kept? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs_kept? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_runs_least? : (Array[text::Run], WordsLook, RunsLook, Double) -> Double, time? : () -> Double, host_clock? : () -> Bool, sources? : Bool, takes_changes? : Bool) -> Tree {
+pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_shorter? : (String, Array[String], WordsLook, Double, Double) -> Double, measure_kept? : (String, WordsLook, Double, Double) -> (Double, Double), measure_runs_kept? : (Array[text::Run], WordsLook, RunsLook, Double, Double) -> (Double, Double), measure_runs_least? : (Array[text::Run], WordsLook, RunsLook, Double) -> Double, measure_placed? : (String, Array[text::PlacedSpan], WordsLook, Option[Bool], Int, Bool, Double) -> (Double, Double), time? : () -> Double, host_clock? : () -> Bool, sources? : Bool, takes_changes? : Bool) -> Tree {
   let takes_changes = takes_changes.unwrap_or(false)
   let measure = match measure { Some(v) => v, None => words_measure }
   let measure_runs = match measure_runs { Some(v) => v, None => runs_measure }
@@ -1177,6 +1181,10 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
       measure_kept: measure_kept.unwrap_or(measure),
       measure_runs_kept: measure_runs_kept.unwrap_or(measure_runs),
       measure_runs_least,
+      measure_placed: match measure_placed {
+        Some(f) => f
+        Option::None => placed_measure_by(measure)
+      },
     },
     measuring_tabular: Option::None,
     measuring_face: 0,
@@ -1435,6 +1443,8 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     words_faces: collections::ordered_map_new(),
     words_face_memos: collections::ordered_map_new(),
     root_words_face_rev: Option::None,
+    placed_words: collections::ordered_map_new(),
+    placed_words_n: 0,
     takes_unsaid_ver: Option::None,
     parent_revs: collections::ordered_map_new(),
     dirs: collections::ordered_map_new(),
@@ -1718,6 +1728,7 @@ fn Tree::made(self : Tree, parent : Int, words_as_said~ : Bool = false, round~ :
         self.left_at_set(n, -1.0)
       }
       n.words = ""
+      if self.placed_words_n > 0 { self.drop_placed_words_at(i) }
       self.perf.inputs_rev = self.perf.inputs_rev + 1
       n.drawn_walked = pack_i32_pair(0, -1)
       if self.node_looks_n > 0 || self.turn_fast_n > 0 { self.drop_slot_looks(i) }
@@ -2922,6 +2933,8 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   }
   self.words_face_memos.clear()
   self.root_words_face_rev = Option::None
+  self.placed_words.clear()
+  self.placed_words_n = 0
   self.takes_unsaid_ver = Option::None
   self.parent_revs.clear()
   self.dirs.clear()
@@ -10165,8 +10178,12 @@ fn Tree::words_measure_of(self : Tree) -> flex::MeasureHook {
         let prev_face = tree.measuring_face
         let prev_trim = tree.measuring_trim
         tree.set_measuring_words(look.words_tabular(), look.words_face(), look.words_trim())
-        // (its line breaks kept where it says so, View::words_breaks: measured on their lines as written)
-        let (mw, mh) = if look.extra_part.runs.is_empty() {
+        // (its line breaks kept where it says so, View::words_breaks: measured on their lines as written; a line placed
+        // ahead of time as wide as its pieces reach and one line tall, View::words_placed)
+        let placed = if tree.placed_words_n > 0 { tree.placed_at(at, nd.gen()) } else { Option::None }
+        let (mw, mh) = if placed is Some(spans) {
+          (tree.by_host.measure_placed)(nd.words, spans, look.words_look, look.words_tabular(), look.words_face(), look.words_trim(), scale)
+        } else if look.extra_part.runs.is_empty() {
           (if look.words_breaks() { tree.by_host.measure_kept } else { tree.by_host.measure })(nd.words, look.words_look, offered, scale)
         } else {
           (if look.words_breaks() { tree.by_host.measure_runs_kept } else { tree.by_host.measure_runs })(
@@ -10245,6 +10262,10 @@ fn apply_words(tree : Tree, at : Int, s : String) -> Unit {
   }
   if !nd.look.extra_part.runs.is_empty() {
     nd.set_look_runs(tree, at, no_text_runs)
+  }
+  // (no longer a line placed ahead of time: View::words_placed's let go)
+  if tree.placed_words_n > 0 {
+    tree.drop_placed_words_at(at)
   }
   // (on one line in a column: no wider than it, Tree::capped_applied)
   tree.capped_applied(at)
@@ -10666,6 +10687,10 @@ fn apply_runs(tree : Tree, at : Int, rs : Array[text::Run]) -> Unit {
   }
   nd.set_look_words(tree, at, words)
   nd.set_look_runs(tree, at, rs)
+  // (no longer a line placed ahead of time: View::words_placed's let go)
+  if tree.placed_words_n > 0 {
+    tree.drop_placed_words_at(at)
+  }
   if nd.words_framed() && !rs.is_empty() {
     tree.words_padded_track(at)
   }
@@ -13661,6 +13686,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.drop_context_origin_at(at)
   if !self.parent_revs.is_empty() { self.parent_revs.remove(at) }
   self.drop_words_face_at(at)
+  if self.placed_words_n > 0 { self.drop_placed_words_at(at) }
   if self.dirs_touched {
     self.drop_dir_at(at)
   }
@@ -13846,6 +13872,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   self.drop_context_origin_at(at)
   self.parent_revs.remove(at)
   self.drop_words_face_at(at)
+  if self.placed_words_n > 0 { self.drop_placed_words_at(at) }
   if self.dirs_touched {
     self.drop_dir_at(at)
   }
@@ -17883,6 +17910,7 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
     self.buttons_clear_at(at)
     // clear quiet_cycles side-table entry on drain_parked_garbage
     self.quiet_cycles_clear_node(at)
+    if self.placed_words_n > 0 { self.drop_placed_words_at(at) }
     self.drawn_clear_set(n, Option::None)
     n.drag_said_let_go()
     self.release_slot(at, n)

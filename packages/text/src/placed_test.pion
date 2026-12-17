@@ -1,0 +1,52 @@
+test "placed_span: what it leaves unsaid is the node's" {
+  let a = placed_span("你好", 12.5)
+  debug_assert(a.text == "你好" && a.x_pt == 12.5, "text and x as said")
+  debug_assert(a.tracking_pt == 0.0, "no tracking")
+  debug_assert(a.width_mode == WidthMode::Auto, "marks as their neighbours say")
+  debug_assert(!a.serif && a.weight == 0 && !a.italic && a.ink == 0L && a.face is None, "the node's look")
+  let b = placed_span("「", -6.0, tracking_pt=-0.5, width_mode=WidthMode::Natural, serif=true, weight=700, italic=true, ink=0xFF0000FFL, face=Some(5))
+  debug_assert(b.x_pt == -6.0 && b.tracking_pt == -0.5, "negative x and tracking kept")
+  debug_assert(b.width_mode == WidthMode::Natural && b.serif && b.weight == 700 && b.italic, "its own look")
+  debug_assert(b.ink == 0xFF0000FFL && b.face == Some(5), "its own ink and face")
+}
+
+test "PlacedSpan: Eq compares every field" {
+  let a = placed_span("x", 1.0)
+  debug_assert(a == placed_span("x", 1.0), "same")
+  debug_assert(a != placed_span("y", 1.0), "text")
+  debug_assert(a != placed_span("x", 2.0), "x")
+  debug_assert(a != placed_span("x", 1.0, tracking_pt=0.25), "tracking")
+  debug_assert(a != placed_span("x", 1.0, width_mode=WidthMode::Proportional), "width mode")
+  debug_assert(a != placed_span("x", 1.0, serif=true), "serif")
+  debug_assert(a != placed_span("x", 1.0, weight=600), "weight")
+  debug_assert(a != placed_span("x", 1.0, italic=true), "italic")
+  debug_assert(a != placed_span("x", 1.0, ink=1L), "ink")
+  debug_assert(a != placed_span("x", 1.0, face=Some(4)), "face")
+  debug_assert([a, placed_span("y", 3.0)] == [placed_span("x", 1.0), placed_span("y", 3.0)], "arrays of them")
+}
+
+test "width_runs_in: Auto follows the neighbours, Natural never narrows, Proportional always does" {
+  // (a quote alone in a piece of its own: no CJK beside it, so Auto narrows it)
+  let q = "\u{201C}"
+  debug_assert(width_runs_in(q, WidthMode::Auto) == [(0, 1, true)], "Auto: a lone quote is narrow")
+  debug_assert(width_runs_in(q, WidthMode::Natural) == [(0, 1, false)], "Natural: kept as the face draws it")
+  debug_assert(width_runs_in(q, WidthMode::Proportional) == [(0, 1, true)], "Proportional: narrow")
+  // (beside Han: Auto keeps it full width)
+  let h = "\u{4F60}\u{201C}\u{597D}\u{201D}"
+  debug_assert(width_runs_in(h, WidthMode::Auto) == [(0, 4, false)], "Auto: full width beside Han")
+  debug_assert(width_runs_in(h, WidthMode::Natural) == [(0, 4, false)], "Natural: full width")
+  debug_assert(width_runs_in(h, WidthMode::Proportional) == [(0, 4, true)], "Proportional: narrow beside Han too")
+  // (full-width CJK punctuation is CJK itself: never narrow but where Proportional says so)
+  let p = "\u{300C}\u{FF0C}\u{300D}"
+  debug_assert(width_runs_in(p, WidthMode::Auto) == [(0, 3, false)], "Auto: CJK punctuation not narrowed")
+  debug_assert(width_runs_in(p, WidthMode::Natural) == [(0, 3, false)], "Natural")
+  debug_assert(width_runs_in(p, WidthMode::Proportional) == [(0, 3, true)], "Proportional")
+  // (offsets in UTF-16 units)
+  debug_assert(width_runs_in("a\u{1F600}", WidthMode::Natural) == [(0, 3, false)], "surrogate pair counted as two units")
+}
+
+test "placed_words: the pieces' words one after another" {
+  debug_assert(placed_words([]) == "", "none")
+  debug_assert(placed_words([placed_span("a", 0.0)]) == "a", "one")
+  debug_assert(placed_words([placed_span("「", -6.0), placed_span("你好", 6.0), placed_span("」", 30.0)]) == "「你好」", "many")
+}

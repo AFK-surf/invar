@@ -1088,7 +1088,7 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
     view_tree_measure_runs_least(made, runs, look, set, scale)
   }, measure_shorter=fn(words, shorter, look, width, scale) {
     view_tree_measure_shorter(made, words, shorter, look, width, scale)
-  }, time=fn() { h_event_time() }, host_clock=host_clock_now, sources=hostapi::keeps_sources(), takes_changes=true)
+  }, measure_placed=view_placed_measure, time=fn() { h_event_time() }, host_clock=host_clock_now, sources=hostapi::keeps_sources(), takes_changes=true)
   made.v = Some(t)
   t
 }
@@ -3896,6 +3896,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let has_raised = !raised.is_empty()
   let has_unsteady = sticks || reveals
   let has_tree_scrims = tree.scrims_up()
+  // (whether any node of the tree places a line ahead of time, View::words_placed: asked once a paint, what passes over
+  // a node out of sight asking how far one reaches only where it is so)
+  let placed_any = tree.placed_words_said() > 0
   // viewport subtree skip (zz_invar_view_skip.pion): what lies far past its clip, measured and unchanged,
   // passed over whole; never while anything flies or is raised out of a list (neither counts a change of what holds
   // it), nor on a frame drawing the rarer scopes whose instances move after they are drawn.
@@ -4112,7 +4115,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       view_skip_try_at(tree, cat, cgen, x, y, s, sk) {
         return true
       }
-      view_skip_enter_at(tree, p, x, y, s, pflags, sk, has_tree_scrims, node_unsteady)
+      view_skip_enter_at(tree, p, x, y, s, pflags, sk, has_tree_scrims, node_unsteady, placed_any)
     }
     let hosted = p.hosted
     let bones = p.bones
@@ -4222,7 +4225,22 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // its push brings it in): neither kept as a row nor drawn, the cull leaving it out below; never within what is drawn
     // to be kept and moved, a list drawn whole as one, or what is lifted or raised, the node's own lift and section clip taken first. zz_offscreen_list_group_test.pion)
     // (the clip asked first, once for all it holds: clip_top_off_window; the node's own box only where that clip is empty)
-    let off_window = node_off_window(x, y, cw * s, ch * s, self.width, self.height) &&
+    // (how far it reaches across: its box, or as far as a line it places ahead of time hangs past it, View::words_placed)
+    // (asked only in a tree where some node places one: the walk of any other reads one word for it)
+    let mut placed_here = false
+    let mut px0 = x
+    let mut pw = cw * s
+    let mut pcw = cw
+    if placed_any && tree.placed_words_of(cid) is Some(_) {
+      let (a0, a1) = view_placed_x(tree, p, x, s)
+      placed_here = true
+      px0 = a0
+      pw = a1 - a0
+      if s != 0.0 {
+        pcw = pw / s
+      }
+    }
+    let off_window = node_off_window(px0, y, pw, ch * s, self.width, self.height) &&
     view_cull_enabled.v &&
     list_now is Option::None &&
     st.grouping is Option::None &&
@@ -4344,7 +4362,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     if !no_rides || list_now is Some(_) {
-      ride_node_at(cid, cw, ch, hosted, bones, has_glass, x, y, s, false)
+      ride_node_at(cid, pcw, ch, hosted, bones, has_glass, px0, y, s, false)
     }
     // (what reveals what it holds, its reveal not yet begun: none of it seen (@view.Tree::each_drawn_in_order), a frame
     // asked for till its way is over, so that it is drawn as it begins)
@@ -4770,10 +4788,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // when adding effects before this cull, keep skip_at eligibility in sync.
     // cull shadowed nodes too once their full shadow halo (`3 * |blur| * s + 2`) lies outside clip.
     (
-      view_box_outside_clip_at(p, x, y, s, k) ||
+      (if placed_here { view_box_outside_clip_across(p, x, y, s, k, px0, px0 + pw) } else { view_box_outside_clip_at(p, x, y, s, k) }) ||
       // (asked again of the clip it is drawn in now: its own lift, scrim or root stack may have opened since
       // off_window was found, letting it out of that clip or raising it over the window)
-      (off_window && (st.rare_open & rm_window_cull_block) == 0 && node_off_window(x, y, cw * s, ch * s, self.width, self.height))
+      (off_window && (st.rare_open & rm_window_cull_block) == 0 && node_off_window(px0, y, pw, ch * s, self.width, self.height))
     ) &&
     (st.rare_open & rm_cull_block) == 0 &&
     lens_open.is_empty() &&
@@ -7995,7 +8013,19 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         Option::None
       }
     }
-    if has_run_content {
+    // (a line placed ahead of time: each piece where it is placed, never cut short, View::words_placed; none looked for in
+    // a tree where nothing places one)
+    let placed = if tree.placed_words_said() > 0 { tree.placed_words_of(cid) } else { Option::None }
+    if placed is Some(spans) {
+      let halo = match content {
+        Some(c) => c.halo
+        Option::None => (0.0, 0L)
+      }
+      let ink = if pw_ink < 0L { tree_theme_fg_untracked() } else { pw_ink }
+      let (g, kp) = self.view_placed_made(spans, pw_words, pw_look, ink, pw_tabular, pw_face, pw_trim, pw_optical && !pw_optical_ink, words_scale, tx, ty, th, tmid, halo, glyph_scale, glyph_zoom, glyphs, kept)
+      glyphs = g
+      kept = kp
+    } else if has_run_content {
       match content {
         Some(c) => {
           // (in pieces each set its own way: one paragraph, as Ctx::rich's; one line given less than it is wide cut to it,

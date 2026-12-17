@@ -1,0 +1,188 @@
+import "text"
+
+// A line of words placed ahead of time (View::words_placed): each piece where a typesetter of its own put it (a reader's
+// justification, hanging punctuation, CJK spacing worked out elsewhere), drawn as said, nothing laid out again, cut short
+// or clipped by its box. Kept off Node in a table of the tree's own, by node: a tree with none placed (placed_words_n,
+// a word read) asks nothing more of it where it lays out, draws or lets a node go.
+
+///|
+/// The pieces node `at` places, made by `gen`.
+struct PlacedSlot {
+  gen : Int
+  spans : Array[text::PlacedSpan]
+  // (how far its pieces reach, as its host last worked it out: Tree::placed_reach_keep; none once its pieces change)
+  mut reach : Option[PlacedReach]
+}
+
+///|
+/// How far a node's placed pieces reach either way from its words' content box's left (`left`, `right`), as its host
+/// worked it out for them set as `look` says at the size of words `scale`, in the style its host sets its words in as
+/// it worked it out (`style`: their digits, face and the like, as the node, its look and the host's theme say them),
+/// while its shapes were of `shapes` and `faces` (what the host counts them by): kept with its pieces (Tree::placed_reach_keep)
+/// so what passes over a node out of sight asks it again only as one of these changes.
+
+#derive(Eq)
+pub struct PlacedReach {
+  pub look : WordsLook
+  pub scale : Double
+  pub style : Int
+  pub shapes : Int
+  pub faces : Int
+  pub left : Double
+  pub right : Double
+}
+
+///|
+/// One line placed ahead of time, as it changes: each piece of `spans` from its `x_pt` along its node's content box's
+/// left, its clusters `tracking_pt` further apart, its marks as wide as its `width_mode` says, in its own serif, weight,
+/// slant, ink and face where it says one, else as the node's (`ink`, `look`, View::words_face). As wide as the furthest
+/// its pieces reach (none before 0) and one line tall, where nothing else says how big it is; read out and found as its
+/// pieces' words one after another. Never cut short nor clipped by its own box: a piece placed before 0 or past its
+/// width hangs out of it, and is drawn, kept and found on screen wherever it hangs (what passes over a node out of sight
+/// asks how far it reaches); only what holds it cutting what it holds (View::clips said on an ancestor) cuts it (said on
+/// itself, View::clips cuts what it holds, not its own words). Its glyphs are drawn as a node's plain words are: kept and
+/// slid with it as one piece as it scrolls or moves.
+pub fn View::words_placed(self : View, into spans : Live[Array[text::PlacedSpan]], ink? : Int64, look? : WordsLook, loc~ : String = "") -> View {
+  let ink = match ink { Some(v) => v, None => ink_theme }
+  let look = match look { Some(v) => v, None => words_plain }
+
+  guard self.live() is Some(n) else { return self }
+  // (on one line whatever it says: a line placed ahead of time wraps nowhere)
+  self.words_setup(n, ink, look.one_line(), false, false, false)
+  // (in the face for words the nearest of what holds it says, where one does: View::words_face)
+  if !self.tree.words_faces.is_empty() {
+    self.words_face_followed(loc)
+  }
+  match spans {
+    Live::Is(ss) => {
+      let mode = self.bind_is_begin(.Words, loc)
+      if mode != 0 {
+        apply_placed(self.tree, self.at, ss)
+        self.bind_is_finish(.Words, .Both, mode)
+      }
+    }
+    Live::By(_) => self.bind(loc=loc, .Words, spans, .Both, apply_placed)
+  }
+  self
+}
+
+///|
+/// Its line placed ahead of time `spans` set (View::words_placed): their words one after another, the pieces kept by the
+/// tree, any words in pieces let go, and what follows them told.
+fn apply_placed(tree : Tree, at : Int, spans : Array[text::PlacedSpan]) -> Unit {
+  let nd = tree.nodes[at]
+  if !nd.look.extra_part.runs.is_empty() {
+    nd.set_look_runs(tree, at, no_text_runs)
+  }
+  nd.set_look_words(tree, at, text::placed_words(spans))
+  tree.set_placed_at(at, nd.gen(), spans)
+  if nd.words_framed() && !spans.is_empty() {
+    tree.words_padded_track(at)
+  }
+  tree.capped_applied(at)
+  // (how its words are set said: what follows it told, once this is)
+  nd.words_told()
+}
+
+///|
+/// Node `at` (made by `gen`) places `spans`.
+fn Tree::set_placed_at(self : Tree, at : Int, gen : Int, spans : Array[text::PlacedSpan]) -> Unit {
+  if !self.placed_words.contains(at) {
+    self.placed_words_n += 1
+  }
+  self.placed_words.set(at, PlacedSlot::{ gen, spans, reach: Option::None })
+}
+
+///|
+/// What node `at` placed let go (its node let go, its index made again, or its words said otherwise).
+fn Tree::drop_placed_words_at(self : Tree, at : Int) -> Unit {
+  if self.placed_words.contains(at) {
+    self.placed_words.remove(at)
+    self.placed_words_n -= 1
+  }
+}
+
+///|
+/// The pieces node `at` made by `gen` places, where it places any.
+fn Tree::placed_at(self : Tree, at : Int, gen : Int) -> Option[Array[text::PlacedSpan]] {
+  match self.placed_words.get(at) {
+    Some(slot) if slot.gen == gen => Some(slot.spans)
+    _ => Option::None
+  }
+}
+
+///|
+/// The pieces of the line node `id` places ahead of time (View::words_placed), where it places one: what draws it reads
+/// them. None at once in a tree where no node places any.
+pub fn Tree::placed_words_of(self : Tree, id : NodeId) -> Option[Array[text::PlacedSpan]] {
+  if self.placed_words_n == 0 {
+    return Option::None
+  }
+  self.placed_at(id.at, id.gen)
+}
+
+///|
+/// How far node `id`'s placed pieces reach, as its host last kept it (Tree::placed_reach_keep) for the pieces it places
+/// now: none where it places none or nothing was kept since they changed.
+pub fn Tree::placed_reach_of(self : Tree, id : NodeId) -> Option[PlacedReach] {
+  if self.placed_words_n == 0 {
+    return Option::None
+  }
+  match self.placed_words.get(id.at) {
+    Some(slot) if slot.gen == id.gen => slot.reach
+    _ => Option::None
+  }
+}
+
+///|
+/// How far node `id`'s placed pieces reach (`r`), kept with them till they change: nothing where it places none.
+pub fn Tree::placed_reach_keep(self : Tree, id : NodeId, r : PlacedReach) -> Unit {
+  if self.placed_words_n == 0 {
+    return
+  }
+  match self.placed_words.get(id.at) {
+    Some(slot) if slot.gen == id.gen => slot.reach = Some(r)
+    _ => ()
+  }
+}
+
+///|
+/// How many of its nodes place a line ahead of time (View::words_placed): for a test to see what is let go.
+pub fn Tree::placed_words_said(self : Tree) -> Int {
+  self.placed_words_n
+}
+
+///|
+/// A line placed ahead of time measured by `measure` alone (a tree whose host says no measure of its own for it): each
+/// piece's clusters (its graphemes) taken as alike, as wide together as `measure` says its words are on one line, from
+/// its `x_pt` on with its tracking after each (a negative one taking the next back); as wide as the furthest any reaches
+/// (none before 0, pieces with no words reaching nowhere) and as tall as all its words on one line.
+fn placed_measure_by(measure : (String, WordsLook, Double, Double) -> (Double, Double)) -> (String, Array[text::PlacedSpan], WordsLook, Option[Bool], Int, Bool, Double) -> (Double, Double) {
+  fn(words, spans, look, _tabular, _face, _trim, scale) {
+    let one = look.one_line()
+    let (_, h) = measure(words, one, -1.0, scale)
+    let mut w = 0.0
+    for sp in spans {
+      if sp.text == "" {
+        continue
+      }
+      let n = text::graphemes(sp.text).length() - 1
+      if n <= 0 {
+        continue
+      }
+      let (sw, _) = measure(sp.text, one, -1.0, scale)
+      let cell = sw / n.to_double()
+      let mut pen = sp.x_pt
+      for _ in 0..<n {
+        if pen + cell > w {
+          w = pen + cell
+        }
+        if pen > w {
+          w = pen
+        }
+        pen = pen + cell + sp.tracking_pt
+      }
+    }
+    (w, h)
+  }
+}

@@ -57,6 +57,25 @@ fn view_box_outside_clip_at(p : view::PaintNode, x : Double, y : Double, s : Dou
   x0 > clip_stack[k + 2] || y0 > clip_stack[k + 3] || x1 < clip_stack[k] || y1 < clip_stack[k + 1]
 }
 
+///|
+/// view_box_outside_clip_at's, the node reaching across from `ax0` to `ax1` (a line placed ahead of time hung past its
+/// box: view_placed_x) where that is further than its box.
+fn view_box_outside_clip_across(p : view::PaintNode, x : Double, y : Double, s : Double, k : Int, ax0 : Double, ax1 : Double) -> Bool {
+  let mut x0 = dmin(x, ax0)
+  let mut y0 = y
+  let mut x1 = dmax(x + p.w * s, ax1)
+  let mut y1 = y + p.h * s
+  if p.has_shadow {
+    let pad = p.shadow_blur.abs() * 3.0 * s + 2.0
+    let sdy = p.shadow_dy * s
+    x0 = x0 - pad
+    x1 = x1 + pad
+    y0 = dmin(y0, y + sdy - pad)
+    y1 = dmax(y1, y + p.h * s + sdy + pad)
+  }
+  x0 > clip_stack[k + 2] || y0 > clip_stack[k + 3] || x1 < clip_stack[k] || y1 < clip_stack[k + 1]
+}
+
 /// Returns whether the clip at `k` lies wholly outside the window `(0, 0, w, h)` or is empty (never for no clip nor a
 /// window of no size).
 fn clip_off_window(k : Int, w : Double, h : Double) -> Bool {

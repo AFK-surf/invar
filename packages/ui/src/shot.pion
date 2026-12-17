@@ -142,7 +142,7 @@ pub fn take_picture(key : String, w : Double, make : (view::View) -> Unit, done 
       view_tree_measure_runs_least(made, runs, look, set, scale)
     }, measure_shorter=fn(words, shorter, look, width, scale) {
       view_tree_measure_shorter(made, words, shorter, look, width, scale)
-    }, time=fn() { h_event_time() }, host_clock=host_clock_now)
+    }, measure_placed=view_placed_measure, time=fn() { h_event_time() }, host_clock=host_clock_now)
   })
   let st = ShotTree::{ tree: tree, held: collections::opt_unwrap(held.v), w: w }
   c.shots.set(id, Shot::{
