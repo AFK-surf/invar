@@ -17,6 +17,7 @@ function makeBlurHost({ w = 360, h = 640, dpr = 3, userAgent = '', maxTouchPoint
         H.__blurDiag = () => ({
           lv: lv ? lv.map((l) => ({ w: l.w, h: l.h, format: l.format, t: l.t, fb: l.fb })) : null,
           blPy: blPy ? blPy.map((l) => ({ w: l.w, h: l.h, format: l.format, t: l.t, fb: l.fb })) : null,
+          cv: cv ? { w: cv.w, h: cv.h, t: cv.t, fb: cv.fb } : null,
           lvW, lvH, blPyW, blPyH, blPyCache: !!blPyCache,
         });
         H.__glassFree = () => glassFree();
@@ -26,12 +27,13 @@ function makeBlurHost({ w = 360, h = 640, dpr = 3, userAgent = '', maxTouchPoint
         globalThis.__mbhost = H;`,
       )
       .replace(
-        '  function postPass(src, sw, sh, dst, w, h, mode, sg, dx, dy, clear = false, cArr = null) {',
-        `  function postPass(src, sw, sh, dst, w, h, mode, sg, dx, dy, clear = false, cArr = null) {
+        '  function postPass(src, sw, sh, dst, w, h, mode, sg, dx, dy, clear = false, cArr = null, srcOx = 0, srcOy = 0) {',
+        `  function postPass(src, sw, sh, dst, w, h, mode, sg, dx, dy, clear = false, cArr = null, srcOx = 0, srcOy = 0) {
     if (H.__passes) H.__passes.push({
-      mode, sw, sh, w, h, clear,
+      mode, sw, sh, w, h, clear, srcOx, srcOy,
       srcW: src.w, srcH: src.h, dstW: dst.w, dstH: dst.h,
       dstFb: dst.fb,
+      srcIsCv: !!(cv && src === cv),
       isLv0: !!(lv && dst === lv[0]),
       isLv4: !!(lv && dst === lv[4]),
       isBlPy4: !!(blPy && dst === blPy[4]),
@@ -151,18 +153,25 @@ test('non-WebKit calls invalidateFramebuffer on pooled blur levels/scratches, ne
 
   const diag = H.__blurDiag();
   let boundFb = null;
+  let boundDrawFb = null;
   const invalidatedFbs = [];
+  const invalidatedDrawFbs = [];
   for (const op of gl.ops) {
-    if (op[0] === 'bindFramebuffer') boundFb = op[2];
+    if (op[0] === 'bindFramebuffer') {
+      if (op[1] === gl.gl.FRAMEBUFFER) { boundFb = op[2]; boundDrawFb = op[2]; }
+      else if (op[1] === gl.gl.DRAW_FRAMEBUFFER) boundDrawFb = op[2];
+    }
     if (op[0] === 'invalidateFramebuffer') {
-      assert.equal(op[1], gl.gl.FRAMEBUFFER);
       assert.deepEqual(Array.from(op[2]), [gl.gl.COLOR_ATTACHMENT0]);
-      invalidatedFbs.push(boundFb);
+      if (op[1] === gl.gl.FRAMEBUFFER) invalidatedFbs.push(boundFb);
+      else if (op[1] === gl.gl.DRAW_FRAMEBUFFER) invalidatedDrawFbs.push(boundDrawFb);
+      else assert.fail(`unexpected invalidateFramebuffer target ${op[1]}`);
     }
   }
   assert.ok(invalidatedFbs.length > 0, 'non-WebKit must call invalidateFramebuffer on pooled blur passes');
-  assert.ok(!invalidatedFbs.includes(null), 'must never invalidate default canvas framebuffer');
-  assert.ok(!invalidatedFbs.includes(diag.lv[0].fb), 'must never invalidate lv[0]');
+  assert.ok(!invalidatedFbs.includes(null) && !invalidatedDrawFbs.includes(null), 'must never invalidate default canvas framebuffer');
+  assert.ok(!invalidatedFbs.includes(diag.lv[0].fb), 'postPass must never invalidate lv[0]');
+  assert.ok(invalidatedDrawFbs.includes(diag.lv[0].fb), 'lv[0] fallback blit must invalidate DRAW_FRAMEBUFFER on non-WebKit');
 
   // Present identical frame again -> blPyCache hits, so blPy must not be re-blurred or invalidated.
   gl.ops.length = 0;
@@ -245,4 +254,67 @@ test('resize rebuild and glassFree delete all 8 lv and 8 blPy textures and frame
   const after = H.__blurDiag();
   assert.equal(after.lv, null);
   assert.equal(after.blPy, null);
+});
+
+test('blurGlass samples cv.t directly into lv[1] skipping lv[0] blitFramebuffer, and falls back for k=0/progressive/target=null', () => {
+  const { H, gl } = makeBlurHost({
+    w: 360,
+    h: 640,
+    dpr: 3,
+    userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+  });
+  const bg = inst(0, 0, 360, 640, 0);
+  // Frame 0: whole frame (target=null) -> must use lv[0] blit fallback
+  const liq0 = liquid(20, 40, 120, 44, -1);
+  liq0[7] = 12;
+  gl.recording(true);
+  presentShapes(H, [bg, liq0]);
+  const diag0 = H.__blurDiag();
+  const blitsToLv0Frame0 = gl.ops.filter((op, idx) => {
+    if (op[0] !== 'blitFramebuffer') return false;
+    for (let j = idx - 1; j >= 0; j--) {
+      if (gl.ops[j][0] === 'bindFramebuffer' && gl.ops[j][1] === gl.gl.DRAW_FRAMEBUFFER) {
+        return gl.ops[j][2] === diag0.lv[0].fb;
+      }
+    }
+    return false;
+  }).length;
+  assert.equal(blitsToLv0Frame0, 1, 'target=null whole frame must fall back to lv[0] blitFramebuffer');
+
+  // Trigger partial redraw so cv is allocated and target === cv.fb
+  H.renderDirty(0, 0, 360, 200);
+  const bg2 = inst(0, 0, 360, 640, 0);
+  bg2[8] = 0.2; bg2[9] = 0.4; bg2[10] = 0.6;
+  const liq1 = liquid(20, 40, 120, 44, -1);
+  liq1[7] = 12;
+  gl.ops.length = 0;
+  H.__passes.length = 0;
+  {
+    const shapes = [bg2, liq1];
+    const flat = new Float64Array(shapes.length * INST);
+    for (let i = 0; i < shapes.length; i++) flat.set(shapes[i], i * INST);
+    assert.equal(H.present(flat, shapes.length, 1, 1, 1), 'presented');
+  }
+  const diag1 = H.__blurDiag();
+  assert.ok(diag1.cv && diag1.cv.t, 'partial redraw must allocate cv');
+  const lv0BindsDirect = gl.ops.filter((op) => op[0] === 'bindFramebuffer' && op[2] === diag1.lv[0].fb).length;
+  assert.equal(lv0BindsDirect, 0, 'direct cv.t -> lv[1] must never bind lv[0].fb');
+  const directPass = H.__passes.find((p) => p.srcIsCv && (p.mode === 1 || p.mode === 8));
+  assert.ok(directPass, 'expected direct postPass reading cv.t into lv[1]/lv[2]');
+  assert.ok(directPass.srcOx >= 0 && directPass.srcOy >= 0, 'direct postPass must forward capture origin');
+
+  // Progressive blur on target===cv.fb must still fall back to lv[0] blitFramebuffer
+  H.renderDirty(0, 0, 360, 200);
+  const prog = inst(20, 40, 120, 44, 5);
+  prog[7] = 16; prog[20] = -2; prog[22] = -1; prog[53] = 20; // progressive blur -> lv[0] fallback
+  gl.ops.length = 0;
+  H.__passes.length = 0;
+  {
+    const shapes = [bg2, prog];
+    const flat = new Float64Array(shapes.length * INST);
+    for (let i = 0; i < shapes.length; i++) flat.set(shapes[i], i * INST);
+    assert.equal(H.present(flat, shapes.length, 1, 1, 1), 'presented');
+  }
+  const lv0BindsProg = gl.ops.filter((op) => op[0] === 'bindFramebuffer' && op[2] === diag1.lv[0].fb).length;
+  assert.ok(lv0BindsProg > 0, 'progressive blur must fall back to lv[0]');
 });
