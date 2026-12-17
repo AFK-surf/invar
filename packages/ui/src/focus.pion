@@ -492,8 +492,8 @@ fn Ctx::focus_on_press(self : Ctx, target : Int) -> Unit {
   if trap != 0 && target == trap {
     return
   }
-  // (a field on Android takes it as the finger lifts where it came down: a tap, app.pion editor_tap)
-  let tap_later = field_touch_feel() && self.editors.contains(target)
+  // (a field on Android/iOS touch takes it as the finger lifts where it came down: a tap, app.pion editor_tap)
+  let tap_later = field_finger_waits() && self.editors.contains(target)
   // A finger using another control can keep writing in the field; a mouse press and a tap in another field still
   // move focus as that control asks.
   let field_keeps = pointing() is Pointing::Finger && self.editors.contains(self.focus) && !self.editors.contains(target)

@@ -147,9 +147,9 @@ fn cmd_hover_set(next : Option[CmdHover]) -> Unit {
 }
 
 ///|
-/// The command modifier bit for this platform's keys: ⌘ on macOS (`h_keys() == 0`), Ctrl elsewhere.
+/// The command modifier bit for this platform's keys: ⌘ on Apple systems (`h_apple_keys()`), Ctrl elsewhere.
 fn cmd_pick_mod() -> Int {
-  if h_keys() == 0 {
+  if h_apple_keys() {
     mod_cmd
   } else {
     mod_ctrl

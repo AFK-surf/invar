@@ -3143,7 +3143,13 @@ export function attachHostBridge(rt, perfHooks = {}) {
     mb_web_keys_platform() {
       if (typeof navigator === "undefined") return -1;
       const p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
-      return /mac|iphone|ipad|ipod|ios/i.test(p) ? 0 : /android/i.test(p) ? 2 : /win/i.test(p) ? 3 : /linux|cros|x11/i.test(p) ? 5 : -1;
+      const ua = navigator.userAgent || "";
+      if (/iphone|ipad|ipod|ios/i.test(p) || /iphone|ipad|ipod/i.test(ua) || (/mac/i.test(p) && (navigator.maxTouchPoints | 0) > 1)) return 1;
+      if (/mac/i.test(p)) return 0;
+      if (/android/i.test(p) || /android/i.test(ua)) return 2;
+      if (/win/i.test(p)) return 3;
+      if (/linux|cros|x11/i.test(p)) return 5;
+      return -1;
     },
     mb_web_native_pointing() {
       if (typeof matchMedia !== "function") return 0;

@@ -1,0 +1,144 @@
+import "hostapi"
+import "signals"
+import "view"
+
+///|
+test "web mobile inherits iOS/Android touch feel via keys_platform while keeping feel_as precedence and iOS Cmd shortcuts" {
+  let scroll = view::Scroll::list()
+  let modal_open = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.scrolls_window(
+      scroll,
+      fn() { [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] },
+      fn(row : view::View, k : Int) {
+        row.height(60.0).words("Row \{k}") |> ignore
+      },
+      est=60.0,
+    )
+    root.show(fn() { modal_open.get() }, fn(ov : view::View) {
+      ov.over(view::Live::Is(true)).modal(true).width(200.0).height(200.0) |> ignore
+    })
+  }, w=200.0, h=200.0)
+  let h = hostapi::host()
+  feel_as(-1)
+  h.platform = fn() -> Int { 4 }
+
+  // Desktop Web (macOS/Win/Linux/unknown) keeps Desktop feel (4).
+  h.keys_platform = fn() -> Int { 0 }
+  debug_assert(h_feel() == 4 && scroll_kind() == 0, "macOS Web stays Desktop feel")
+  debug_assert(h_apple_keys() && cmd_pick_mod() == mod_cmd && modifier_named("cmd") == Some(mod_cmd), "macOS Web uses Cmd")
+  h.keys_platform = fn() -> Int { 3 }
+  debug_assert(h_feel() == 4 && scroll_kind() == 0, "Windows Web stays Desktop feel")
+  debug_assert(!h_apple_keys() && cmd_pick_mod() == mod_ctrl && modifier_named("cmd") == Some(mod_ctrl), "Windows Web uses Ctrl")
+  h.keys_platform = fn() -> Int { 5 }
+  debug_assert(h_feel() == 4 && scroll_kind() == 0, "Linux Web stays Desktop feel")
+  h.keys_platform = fn() -> Int { -1 }
+  debug_assert(h_feel() == 4 && scroll_kind() == 0, "unknown Web stays Desktop feel")
+
+  // Mobile Web inherits iOS (1) and Android (2) feel while platform() stays 4.
+  h.keys_platform = fn() -> Int { 1 }
+  debug_assert(platform() == 4, "host platform remains Web (4)")
+  debug_assert(h_feel() == 1 && scroll_kind() == 1, "iOS/iPadOS Web inherits iOS scroll feel")
+  debug_assert(h_apple_keys() && cmd_pick_mod() == mod_cmd && modifier_named("cmd") == Some(mod_cmd), "iOS/iPadOS Web keeps Cmd shortcuts")
+
+  // Verify cancel_key treats Cmd+. as Escape on iOS/iPadOS (keys_platform == 1) when a modal is open.
+  modal_open.set(true)
+  t.draw()
+  debug_assert(cancel_key(key_of_char('.'), mod_cmd) == (key_escape, 0), "iOS/iPadOS Cmd+. cancels modal")
+  modal_open.set(false)
+  t.draw()
+
+  h.keys_platform = fn() -> Int { 2 }
+  debug_assert(h_feel() == 2 && scroll_kind() == 2, "Android Web inherits Android scroll feel")
+  debug_assert(!h_apple_keys() && cmd_pick_mod() == mod_ctrl && modifier_named("cmd") == Some(mod_ctrl), "Android Web uses Ctrl")
+
+  // Explicit feel_as(...) overrides mobile Web auto-detection.
+  h.keys_platform = fn() -> Int { 1 }
+  feel_as(2)
+  debug_assert(h_feel() == 2 && scroll_kind() == 2, "feel_as(2) overrides iOS Web auto-detection")
+  feel_as(4)
+  debug_assert(h_feel() == 4 && scroll_kind() == 0, "feel_as(4) opts back into Desktop feel on iOS Web")
+  feel_as(-1)
+
+  // End-to-end rubber band on iOS Web (platform=4, keys_platform=1): pulling down past top yields positive past_drawn_now().
+  h.keys_platform = fn() -> Int { 1 }
+  t.draw()
+  t.touch(10, 100.0, 100.0)
+  t.touch(11, 100.0, 140.0)
+  t.frame(ms=16.0)
+  debug_assert(scroll.past_drawn_now() > 0.0, "iOS Web Scroll::list overscroll pulls rubber band")
+  t.touch(12, 100.0, 140.0)
+  t.dispose()
+}
+
+///|
+test "web iOS legacy Ctx::editor finger drag scrolls parent list without stealing focus, tap focuses on release, mouse drags selection" {
+  let fld = Field::new(text="hello world from ios web")
+  let t = Tester::new(fn(c : Ctx) {
+    c.list("lst", 20, 44.0, w=Size::Px(240.0), h=Size::Px(200.0), fn(i : Int) {
+      if i == 2 {
+        c.editor("ed", field=fld, w=Size::Px(220.0), max_lines=1) |> ignore
+      } else {
+        c.box(w=Size::Px(220.0), h=Size::Px(44.0), fn() { () }) |> ignore
+      }
+    })
+    |> ignore
+  }, w=240.0, h=200.0, platform=4, pointing=Pointing::Finger)
+  let h = hostapi::host()
+  feel_as(-1)
+  h.platform = fn() -> Int { 4 }
+  h.keys_platform = fn() -> Int { 1 }
+  t.draw()
+
+  // 1. Finger drag starting on legacy Ctx::editor (row 2, y=88..132) scrolls parent list and never steals focus.
+  t.touch(10, 80.0, 108.0)
+  debug_assert(!fld.focused(), "iOS Web finger down on legacy editor waits before focusing")
+  t.touch(11, 80.0, 92.0)
+  t.touch(11, 80.0, 32.0)
+  t.frame(ms=16.0)
+  t.touch(12, 80.0, 32.0)
+  t.frame(ms=16.0)
+  debug_assert(!fld.focused(), "iOS Web finger drag from legacy editor does not steal focus")
+  let scrolled = match t.ctx().list_place("lst") {
+    Some((first, off, _)) => first > 0 || off > 10.0
+    Option::None => false
+  }
+  debug_assert(scrolled, "iOS Web finger drag from legacy editor scrolls parent list")
+
+  // Scroll back to top so row 2 editor is back at y=88..132.
+  t.ctx().list_scroll_to("lst", 0)
+  t.draw()
+
+  // 2. Finger tap focuses legacy editor on release (and not on press down).
+  t.touch(10, 80.0, 108.0)
+  debug_assert(!fld.focused(), "iOS Web finger tap waits until release")
+  t.touch(12, 80.0, 108.0)
+  t.frame(ms=16.0)
+  debug_assert(fld.focused(), "iOS Web finger tap focuses legacy editor on release")
+  t.dispose()
+
+  // 3. Mouse press + drag on iOS Web (e.g. iPadOS pointer) immediately focuses and selects text.
+  let fld2 = Field::new(text="hello world from ios web")
+  let tm = Tester::new(fn(c : Ctx) {
+    c.list("lst", 20, 44.0, w=Size::Px(240.0), h=Size::Px(200.0), fn(i : Int) {
+      if i == 2 {
+        c.editor("ed", field=fld2, w=Size::Px(220.0), max_lines=1) |> ignore
+      } else {
+        c.box(w=Size::Px(220.0), h=Size::Px(44.0), fn() { () }) |> ignore
+      }
+    })
+    |> ignore
+  }, w=240.0, h=200.0, platform=4, pointing=Pointing::Mouse)
+  let hm = hostapi::host()
+  feel_as(-1)
+  hm.platform = fn() -> Int { 4 }
+  hm.keys_platform = fn() -> Int { 1 }
+  tm.draw()
+  tm.press_at(16.0, 108.0)
+  debug_assert(fld2.focused(), "mouse press on iOS Web focuses legacy editor immediately")
+  tm.move_to(140.0, 108.0)
+  tm.release(140.0, 108.0)
+  let (sa, sb) = fld2.selection()
+  debug_assert(sa != sb, "mouse press + drag selects text in legacy editor")
+  tm.dispose()
+}

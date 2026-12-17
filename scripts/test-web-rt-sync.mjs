@@ -269,6 +269,43 @@ async function checkHostapiBridge(label, m) {
 
 await checkHostapiBridge("pion_wasm_rt_web.mjs", full);
 await checkHostapiBridge("pion_wasm_rt_web.min.mjs", min);
+
+// --- mb_web_keys_platform distinguishes macOS (0), iOS/iPadOS (1), Android (2), Windows (3), Linux (5) ---
+{
+  const rt = full.createPionRuntime({});
+  attachHostBridge(rt);
+  const fn = rt.imports.pion_rt.mb_web_keys_platform;
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const setNav = (val) => {
+    Object.defineProperty(globalThis, "navigator", { value: val, configurable: true, writable: true });
+  };
+  try {
+    setNav(undefined);
+    assert.equal(fn(), -1, "undefined navigator -> -1");
+    setNav({ platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", maxTouchPoints: 0 });
+    assert.equal(fn(), 0, "macOS desktop -> 0");
+    setNav({ platform: "iPhone", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", maxTouchPoints: 5 });
+    assert.equal(fn(), 1, "iPhone -> 1");
+    setNav({ platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", maxTouchPoints: 5 });
+    assert.equal(fn(), 1, "iPadOS desktop-mode MacIntel + maxTouchPoints>1 -> 1");
+    setNav({ userAgentData: { platform: "iOS" }, platform: "", userAgent: "", maxTouchPoints: 5 });
+    assert.equal(fn(), 1, "userAgentData iOS -> 1");
+    setNav({ platform: "Linux aarch64", userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9)", maxTouchPoints: 5 });
+    assert.equal(fn(), 2, "Android with Linux aarch64 platform + Android UA -> 2");
+    setNav({ userAgentData: { platform: "Android" }, platform: "Linux armv8l", userAgent: "", maxTouchPoints: 5 });
+    assert.equal(fn(), 2, "Android via userAgentData -> 2");
+    setNav({ platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", maxTouchPoints: 0 });
+    assert.equal(fn(), 3, "Windows -> 3");
+    setNav({ platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", maxTouchPoints: 10 });
+    assert.equal(fn(), 3, "Windows multi-touch laptop -> 3");
+    setNav({ platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64)", maxTouchPoints: 0 });
+    assert.equal(fn(), 5, "Linux desktop -> 5");
+  } finally {
+    if (origDesc) Object.defineProperty(globalThis, "navigator", origDesc);
+    else delete globalThis.navigator;
+  }
+}
+
 console.log(
   `web runtime sync: ${fullKeys.length} pion_rt imports in both files; ${SYMS.join(", ")} and ${hostapiDecls.length} invar_hostapi_* externs link and behave`,
 );
