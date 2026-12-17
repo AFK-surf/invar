@@ -188,8 +188,8 @@ WIRE_ROOTS = (
 
 # Conservative PR-only skip list for linux-x86_64: any path NOT matched here fails open to True
 # (including every .pion file, website/**, pion.toml, pion.lock, .pion-rev, .github/workflows/ci.yml,
-# scripts/ci-linux-*, and scripts/invar). Uses ordered hashFiles-style negation so files inspected by
-# `invar audit` E002/W002 (win_render.cpp, win_shaders_baked.h, apple_metal_core.h) stay covered.
+# scripts/ci-linux-*, and scripts/invar).
+# linux-gate runs the static audit whenever this job is skipped.
 LINUX_X86_64_IRRELEVANT = (
     "**/*.md",
     # Pure Windows host sources, tests, tools, and workflows/scripts.
@@ -202,8 +202,6 @@ LINUX_X86_64_IRRELEVANT = (
     "examples/embed_host/host_win.c",
     ".github/workflows/win-shaders.yml",
     "scripts/ci-win-*",
-    "!packages/host/native/win_render.cpp",
-    "!packages/host/native/win_shaders_baked.h",
     # Pure Apple host sources, tests, and workflows/scripts.
     "packages/host/native/apple.h",
     "packages/host/native/apple_*",
@@ -217,7 +215,6 @@ LINUX_X86_64_IRRELEVANT = (
     "scripts/ci-macos-*",
     "scripts/check-ios-host.sh",
     "scripts/test-ios-edit-menu.sh",
-    "!packages/host/native/apple_metal_core.h",
     # Pure Android Java/native host sources, tests, and scripts.
     "android/**",
     "packages/host/native/android_*",
@@ -226,9 +223,10 @@ LINUX_X86_64_IRRELEVANT = (
     "scripts/check-android-host.sh",
     "scripts/fetch-android-compile-jars.py",
     "scripts/test-fetch-android-compile-jars.sh",
-    # Standalone Node web/JS test scripts (linux-x86_64 passes --skip-web to test-invar-cli.sh;
-    # web/** itself stays covered because `invar audit` in linux-x86_64 checks web/host.js,
-    # web/pion_host_bridge.mjs, web/pion_wasm_rt_web.min.mjs, and web/index.html).
+    # Web CLI steps run in linux-web-android, JS checks in linux-static-js-java.
+    "web/**",
+    "scripts/bench-web-backends.mjs",
+    "scripts/check-webgpu-*.mjs",
     "scripts/check-web-shaders.mjs",
     "scripts/wasm-delta.mjs",
     "scripts/test-wasm-delta.mjs",
@@ -239,6 +237,11 @@ LINUX_X86_64_IRRELEVANT = (
     "scripts/test-clipboard-bridge.mjs",
     "scripts/test-share-bridge.mjs",
     "scripts/test-pick-web.mjs",
+    # Never skip compiler inputs, even under a platform-only directory.
+    "!**/*.pion",
+    "!**/pion.toml",
+    "!**/pion.lock",
+    "!**/.pion-rev",
 )
 
 # Conservative PR-only skip list for linux-web-android (wasm32 web check, website E2E, CLI web steps,
@@ -512,12 +515,7 @@ def wire_closure(root):
 
 def static_web_js_scripts(root):
     """Every scripts/*.mjs invoked by ci.yml's linux-static-js-java job, plus local relative JS imports."""
-    with open(os.path.join(root, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
-        text = f.read()
-    m = re.search(r"^  linux-static-js-java:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text, re.M | re.S)
-    if not m:
-        return [], []
-    direct = sorted(set(_MJS_SCRIPT_RE.findall(m.group(1))))
+    direct = sorted(set(_MJS_SCRIPT_RE.findall(workflow_job(root, "linux-static-js-java"))))
     seen, todo = set(), list(direct)
     while todo:
         rel = todo.pop()
@@ -576,14 +574,16 @@ def linux_cstub_closure(root):
     return n, sorted(files), unresolved
 
 
-def workflow_hash_patterns(root, job, var):
-    """The hashFiles(...) patterns of `var:` in ci.yml's `job` (in order), or None."""
+def workflow_job(root, job):
     with open(os.path.join(root, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
         text = f.read()
     m = re.search(r"^  " + re.escape(job) + r":\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text, re.M | re.S)
-    if not m:
-        return None
-    v = re.search(r"^\s+" + re.escape(var) + r": \$\{\{ hashFiles\((.*)\) \}\}\s*$", m.group(1), re.M)
+    return m.group(1) if m else ""
+
+
+def workflow_hash_patterns(root, job, var):
+    """The hashFiles(...) patterns of `var:` in ci.yml's `job` (in order), or None."""
+    v = re.search(r"^\s+" + re.escape(var) + r": \$\{\{ hashFiles\((.*)\) \}\}\s*$", workflow_job(root, job), re.M)
     return tuple(re.findall(r"'([^']*)'", v.group(1))) if v else None
 
 
@@ -604,8 +604,14 @@ SELF_TEST = {
     "packages/host/src/host_native.pion": (False, False, False, False, True, True, True),
     "packages/hostapi/src/host.pion": (False, False, False, False, False, True, True),
     "packages/hostapi/src/invar_ext.pion": (False, False, False, True, False, True, True),
-    "web/host.js": (False, False, False, True, False, True, True),
-    "web/pion_host_bridge.mjs": (False, False, False, True, True, True, True),
+    "scripts/invar": (False, False, False, False, False, True, True),
+    "web/host.js": (False, False, False, True, False, False, True),
+    "web/host_webgpu.js": (False, False, False, True, False, False, True),
+    "web/index.html": (False, False, False, True, False, False, True),
+    "web/nested/main.pion": (False, False, False, True, False, True, True),
+    "web/pion.toml": (False, False, False, True, False, True, True),
+    "scripts/check-webgpu-core.mjs": (False, False, False, True, False, False, True),
+    "web/pion_host_bridge.mjs": (False, False, False, True, True, False, True),
     "web/README.md": (False, False, False, False, False, False, False),
     "packages/host_web/src/host.pion": (False, False, False, True, True, True, True),
     "packages/lg_web/src/main.pion": (False, False, False, True, False, True, True),
@@ -658,12 +664,12 @@ SELF_TEST = {
     ".github/workflows/ci.yml": (True, True, True, True, True, True, True),
     "packages/host/native/README.md": (False, False, False, False, False, False, False),
     "packages/host/native/apple_render.m": (False, False, False, False, False, False, False),
-    "packages/host/native/apple_metal_core.h": (False, False, False, False, False, True, False),
+    "packages/host/native/apple_metal_core.h": (False, False, False, False, False, False, False),
     "packages/host/native/apple.h": (False, False, False, False, False, False, False),
     "packages/host/native/mac_app.m": (False, False, False, False, False, False, False),
     "packages/host/native/ios_app.m": (False, False, False, False, False, False, False),
-    "packages/host/native/win_render.cpp": (False, False, False, False, False, True, False),
-    "packages/host/native/win_shaders_baked.h": (False, False, False, False, False, True, False),
+    "packages/host/native/win_render.cpp": (False, False, False, False, False, False, False),
+    "packages/host/native/win_shaders_baked.h": (False, False, False, False, False, False, False),
     "packages/host/native/win_text.cpp": (False, False, False, False, False, False, False),
     "packages/host/native/win_backdrop.h": (True, False, False, False, False, False, False),
     "packages/host/native/win_cookie_buf.h": (True, False, False, False, False, False, False),
@@ -706,11 +712,23 @@ PR_FILES_SELF_TEST = {
     ),
     "web host.js only": (
         json.dumps([_rec("web/host.js")]),
-        False, False, False, True, False, True, True, True, False,
+        False, False, False, True, False, False, True, True, False,
     ),
     "web pion_host_bridge.mjs": (
         json.dumps([_rec("web/pion_host_bridge.mjs")]),
-        False, False, False, True, True, True, True, True, False,
+        False, False, False, True, True, False, True, True, False,
+    ),
+    "metal only": (
+        json.dumps([_rec("packages/host/native/apple_metal_core.h")]),
+        False, False, False, False, False, False, False, False, False,
+    ),
+    "win renderer only": (
+        json.dumps([_rec("packages/host/native/win_render.cpp")]),
+        False, False, False, False, False, False, False, False, False,
+    ),
+    "pion renamed into web": (
+        json.dumps([_rec("web/host.js", "packages/ui/src/app.pion")]),
+        False, False, False, True, False, True, True, True, False,
     ),
     "android FramePacer.java only": (
         json.dumps([_rec("android/app/src/main/java/dev/invar/FramePacer.java")]),
@@ -922,9 +940,12 @@ def self_test(root):
     # Regression guards for cross-job inputs read by test-native-incremental.sh and invar audit.
     if not needs_linux_web_android("scripts/check-ios-host.sh"):
         bad.append("linux_web_android drift: scripts/check-ios-host.sh is read by test-native-incremental.sh")
-    for p in ("web/host.js", "web/pion_host_bridge.mjs", "web/index.html"):
-        if not needs_linux_x86_64(p):
-            bad.append(f"linux_x86_64 drift: {p} is audited by invar audit")
+    gate = workflow_job(root, "linux-gate")
+    if ("        if: steps.decide.outputs.run_x86_64 == 'false'\n"
+            "        run: python3 scripts/invar audit --no-reactive\n") not in gate:
+        bad.append("linux-gate must run the static audit when linux-x86_64 is skipped")
+    if "python3 scripts/invar audit --json --require-reactive" not in workflow_job(root, "linux-x86_64"):
+        bad.append("linux-x86_64 must run the full typed audit")
     # Each named file on GLES_RENDER still exists (a rename must move the rule with it).
     for p in GLES_RENDER:
         if not any(c in p for c in "*?[") and not os.path.isfile(os.path.join(root, p)):
