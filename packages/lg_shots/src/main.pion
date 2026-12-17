@@ -15,8 +15,8 @@ import "signals"
 import "ui"
 import "view"
 
-/// Parse a positive decimal string (e.g. "1120", "2.0") or return `fallback` when empty/invalid.
-fn env_double(name : String, fallback : Double) -> Double {
+/// Parse a positive decimal, optionally accepting zero for capture times.
+fn env_double(name : String, fallback : Double, allow_zero~ : Bool = false) -> Double {
   let s = ui::env(name)
   if s == "" {
     return fallback
@@ -46,7 +46,7 @@ fn env_double(name : String, fallback : Double) -> Double {
     }
     i += 1
   }
-  if seen && acc + frac > 0.0 { acc + frac } else { fallback }
+  if seen && (allow_zero || acc + frac > 0.0) { acc + frac } else { fallback }
 }
 
 let film_script : String =
@@ -1036,7 +1036,7 @@ fn pressed_lens_scene(root : view::View) -> Unit {
             signals::untracked(fn() { dd_sw_off.press() })
           })
         })
- // 3. Segmented: Rest, Pressed Peak , Mid-Drag 
+        // 3. Segmented: Rest, Pressed Peak , Mid-Drag
         let _ = c.box(fn(sec : view::View) -> Unit {
           let _ = sec.gap(view::Live::Is(8.0))
           cap(sec, "SEGMENTED · REST")
@@ -1758,10 +1758,10 @@ fn ios27_parity_scene(root : view::View) -> Unit {
 }
 
 let all_shot_presets : String =
-  "overview, dialog, interactive, film, merge, gallery, stage, stage-merge, sync-loupe, " +
-  "drawer-sheet, library, library-film, ios26, content-layer, apple-chat, apple-titled, " +
-  "segmented-flat, segmented-glass, content-controls, pressed-lens, pressed-lens-film, " +
-  "apple-parity, tab-lens-film, ios27-parity, bare-ink"
+"overview, dialog, interactive, film, merge, gallery, stage, stage-merge, sync-loupe, " +
+"drawer-sheet, library, library-film, ios26, content-layer, apple-chat, apple-titled, " +
+"segmented-flat, segmented-glass, content-controls, pressed-lens, pressed-lens-film, " +
+"apple-parity, tab-lens-film, ios27-parity, bare-ink"
 
 fn main() -> Int {
   host::install()
@@ -2411,7 +2411,7 @@ fn main() -> Int {
           h=p_h,
           scale=p_scale,
           dark=dark,
-          at=1000.0,
+          at=env_double("INVAR_LG_AT", 1000.0, allow_zero=true),
           theme=lg::ui_theme,
         )
         record(path, ok)

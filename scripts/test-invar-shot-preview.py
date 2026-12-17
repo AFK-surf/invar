@@ -377,11 +377,9 @@ class TestInvarShotPreviewE2E(unittest.TestCase):
             self.fail("pionc not found (set PIONC or add to PATH); pass --unit-only to run unit tests only")
 
         with _preview_work_dir() as td:
-            # Share one external [workspace] so ext_preview_app warms the dependency CAS once
-            # and sem_mix_app reuses it instead of cold-compiling the entire invar stack twice.
             _write_external_manifest(
                 td,
-                '[workspace]\nmembers = ["ext_preview_app", "sem_mix_app"]\n',
+                '[workspace]\nmembers = ["ext_preview_app"]\n',
             )
             pkg_dir = os.path.join(td, "ext_preview_app")
             src_dir = os.path.join(pkg_dir, "src")
@@ -395,6 +393,7 @@ class TestInvarShotPreviewE2E(unittest.TestCase):
                 'edition = "2026"\n\n'
                 '[dependencies]\n'
                 f'film = {{ path = "{os.path.join(INVAR_ROOT, "packages", "film")}" }}\n'
+                f'host = {{ path = "{os.path.join(INVAR_ROOT, "packages", "host")}" }}\n'
                 f'hostapi = {{ path = "{os.path.join(INVAR_ROOT, "packages", "hostapi")}" }}\n'
                 f'paint = {{ path = "{os.path.join(INVAR_ROOT, "packages", "paint")}" }}\n'
                 f'signals = {{ path = "{os.path.join(INVAR_ROOT, "packages", "signals")}" }}\n'
@@ -404,6 +403,7 @@ class TestInvarShotPreviewE2E(unittest.TestCase):
             _write_external_manifest(pkg_dir, pion_toml)
 
             main_pion = """import "film"
+import "host"
 import "hostapi"
 import "paint"
 import "signals"
@@ -445,7 +445,26 @@ fn app(root : view::View) -> Unit {
   </ui::Box>
 }
 
+fn semantic_mix(root : view::View) -> Unit {
+  let dark = hostapi::system_dark()
+  let _ = root.box(fn(b : view::View) {
+    let _ = b.fill().padding((12.0, 12.0, 12.0, 12.0))
+    let _ = b.box(fn(btn : view::View) {
+      let lbl = if dark { "" } else { "Save" }
+      let _ = btn
+        .width(64.0)
+        .height(36.0)
+        .ground(ui::rgba(59, 130, 246, 255))
+        .says(view::said(.Button, label=lbl, actions=[view::Action::Activate]))
+        .on_press(fn() { () })
+    })
+  })
+}
+
 pub fn main() -> Int {
+  if host::native_host().env("INVAR_TEST_SEM_MIX") == "1" {
+    return film::preview(semantic_mix, name="semmix")
+  }
   film::preview(app, name="extdemo")
 }
 """
@@ -456,40 +475,10 @@ pub fn main() -> Int {
             with open(drive_path, "w", encoding="utf-8") as f:
                 f.write("wait 34\ntap =Activate\nwait 120\n")
 
-            # Set up the independent semantic-mix package upfront so both external Pion builds
-            # overlap concurrently while sharing only the atomic PION_CACHE_DIR.
-            sem_pkg = os.path.join(td, "sem_mix_app")
-            os.makedirs(os.path.join(sem_pkg, "src"), exist_ok=True)
-            _write_external_manifest(sem_pkg, pion_toml.replace('name = "ext_preview_app"', 'name = "sem_mix_app"'))
-            with open(os.path.join(sem_pkg, "src", "main.pion"), "w", encoding="utf-8") as f:
-                f.write(
-                    'import "film"\n'
-                    'import "hostapi"\n'
-                    'import "ui"\n'
-                    'import "view"\n\n'
-                    'fn app(root : view::View) -> Unit {\n'
-                    '  let dark = hostapi::system_dark()\n'
-                    '  let _ = root.box(fn(b : view::View) {\n'
-                    '    let _ = b.fill().padding((12.0, 12.0, 12.0, 12.0))\n'
-                    '    let _ = b.box(fn(btn : view::View) {\n'
-                    '      let lbl = if dark { "" } else { "Save" }\n'
-                    '      let _ = btn\n'
-                    '        .width(64.0)\n'
-                    '        .height(36.0)\n'
-                    '        .ground(ui::rgba(59, 130, 246, 255))\n'
-                    '        .says(view::said(.Button, label=lbl, actions=[view::Action::Activate]))\n'
-                    '        .on_press(fn() { () })\n'
-                    '    })\n'
-                    '  })\n'
-                    '}\n\n'
-                    'pub fn main() -> Int {\n'
-                    '  film::preview(app, name="semmix")\n'
-                    '}\n'
-                )
-
-            def _run_shot(args):
+            def _run_shot(args, env=None):
                 return subprocess.run(
                     [sys.executable, INVAR_CLI, "shot", *args],
+                    env={**os.environ, "INVAR_TEST_SEM_MIX": "0", **(env or {})},
                     capture_output=True,
                     text=True,
                 )
@@ -540,8 +529,7 @@ pub fn main() -> Int {
                     case_results.append((cname, proc_c, audit_ok, pngs_after))
                 return proc_seed, pngs_before, case_results
 
-            # Phase 1: build & run ext_preview_app first to warm the shared external workspace CAS once
-            # and verify all positive assertions on out_ok before proc_stale overwrites out_ok/audit.json.
+            # Build the preview binary once and verify out_ok before the stale-output case.
             proc = _run_shot([
                 "--pkg", pkg_dir,
                 "--out-bin", bin_cache,
@@ -576,10 +564,8 @@ pub fn main() -> Int {
 
             max_workers = min(3, os.cpu_count() or 2)
             with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-                # Phase 2: build/run sem_mix_app (reusing the warmed workspace dependency CAS) concurrently
-                # with all disjoint --prebuilt-bin subtests (bin_cache is read-only).
                 fut_sem = pool.submit(_run_shot, [
-                    "--pkg", sem_pkg,
+                    "--prebuilt-bin", bin_cache,
                     "--sizes", "200x120",
                     "--themes", "light,dark",
                     "--scale", "1",
@@ -588,7 +574,7 @@ pub fn main() -> Int {
                     "--strict",
                     "--out", out_sem,
                     "--json",
-                ])
+                ], env={"INVAR_TEST_SEM_MIX": "1"})
                 os.makedirs(os.path.join(out_dir_err, "sheet.png"), exist_ok=True)
                 fut_fail = pool.submit(_run_shot, [
                     "--prebuilt-bin", bin_cache,
