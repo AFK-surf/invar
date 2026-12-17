@@ -51,11 +51,17 @@ pub fn arc_line(cx : Double, cy : Double, r : Double, from~ : Double, sweep~ : D
 ///|
 /// Points along the arc of the circle about (`cx`, `cy`) of radius `r` from the angle `from` through `sweep` (radians,
 /// clockwise on the screen from the right: 0 is 3 o'clock, π/2 is 6 o'clock), as many as keep each piece within
-/// `arc_sag` of the circle.
-pub fn arc(cx : Double, cy : Double, r : Double, from~ : Double, sweep~ : Double) -> Array[(Double, Double)] {
-  let step = (8.0 * arc_sag / dmax(r, arc_sag)).sqrt()
-  let n = (sweep.abs() / step).ceil().to_int()
-  let n = if n < 1 { 1 } else { n }
+/// `arc_sag` of the circle, or of `tol` where it is given (points: `curve_tol(v.pixel_scale())` keeps each piece within
+/// `curve_px` of a device pixel at whatever scale the node is drawn).
+pub fn arc(cx : Double, cy : Double, r : Double, from~ : Double, sweep~ : Double, tol? : Double) -> Array[(Double, Double)] {
+  let n = match tol {
+    Some(t) => curve_pieces(r, sweep, t)
+    None => {
+      let step = (8.0 * arc_sag / dmax(r, arc_sag)).sqrt()
+      let n = (sweep.abs() / step).ceil().to_int()
+      if n < 1 { 1 } else { n }
+    }
+  }
   let out = []
   for k in 0..=n {
     let a = from + sweep * k.to_double() / n.to_double()

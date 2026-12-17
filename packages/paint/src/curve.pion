@@ -1,0 +1,62 @@
+import "dmath"
+
+// Curves cut into straight pieces for the pixels they are drawn at: a shape's outline is its points (Shape), so a
+// circle or an arc said in it is as round as the pieces it is cut into, and a piece short enough at a phone's 3x shows
+// its corner at a film's 8x. How finely is said in device pixels, and turned into points by the scale it is drawn at
+// (`view::View::pixel_scale`).
+
+///|
+/// How far a straight piece may stray from the curve it stands for, in device pixels: a tenth of one, under what
+/// antialiasing shows, so a circle cut to it is round however large it is drawn.
+pub let curve_px : Double = 0.1
+
+///|
+/// How far, in points, a straight piece may stray from its curve where a point is `pixel_scale` device pixels
+/// (`view::View::pixel_scale`, read where the shape is made so it is cut again when the scale changes): `curve_px` of a
+/// pixel there. The `tol` of `circle`, `arc` and `headless_core::ring_piece`. A scale not above 0 or not a number: 1.
+pub fn curve_tol(pixel_scale : Double) -> Double {
+  let s = if pixel_scale > 0.0 && pixel_scale < 1.0e6 { pixel_scale } else { 1.0 }
+  curve_px / s
+}
+
+///|
+/// How many straight pieces keep `sweep` radians of a circle of radius `r` within `tol` of it: at least 1, at most 4096
+/// (`2·acos(1 − tol/r)` a piece), 1 for a radius not above `tol` or a sweep that is no number.
+pub fn curve_pieces(r : Double, sweep : Double, tol : Double) -> Int {
+  let t = if tol > 1.0e-9 { tol } else { 1.0e-9 }
+  if !(r > t) || !(sweep.abs() < 1.0e6) {
+    return 1
+  }
+  // (`1 − tol/r` is 1 to a double where `tol/r` is under about 1e-16: its series there, `2·√(2·tol/r)`)
+  let x = t / r
+  let step = if x < 1.0e-6 { 2.0 * dmath::sqrt(2.0 * x) } else { 2.0 * dmath::acos(1.0 - x) }
+  if !(step > 0.0) {
+    return 4096
+  }
+  let k = sweep.abs() / step
+  if !(k <= 4096.0) {
+    return 4096
+  }
+  let n = dmath::ceil(k).to_int()
+  if n < 1 { 1 } else { n }
+}
+
+///|
+/// The outline of the circle about (`cx`, `cy`) of radius `r` (its points x0 y0 x1 y1 …, clockwise on the screen from
+/// 3 o'clock, closed by the fill), cut into pieces each within `tol` points of it (`curve_tol(v.pixel_scale())` for the
+/// node it is drawn in), and never fewer than 8. Nothing where `r` is not above 0.
+pub fn circle(cx : Double, cy : Double, r : Double, tol~ : Double) -> Array[Double] {
+  let out : Array[Double] = []
+  if !(r > 0.0) {
+    return out
+  }
+  let tau = 6.28318530717958647692
+  let n = curve_pieces(r, tau, tol)
+  let n = if n < 8 { 8 } else { n }
+  for k in 0..<n {
+    let a = tau * k.to_double() / n.to_double()
+    out.push(cx + r * dmath::cos(a))
+    out.push(cy + r * dmath::sin(a))
+  }
+  out
+}
