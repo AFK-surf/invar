@@ -1,7 +1,6 @@
 package dev.invar;
 
 import android.app.Activity;
-import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
@@ -14,11 +13,10 @@ import android.provider.OpenableColumns;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -37,15 +35,19 @@ public final class Keeps {
         volatile String where = "";
         final String name, mime;
         final int way;
-        final File part;
-        FileOutputStream out;
-        long size;
+        final KeepStage stage;
+        final ContentResolver cr;
+        final String appLabel;
+        final CompletableFuture<Uri> destination;
 
-        Keep(String name, String mime, int way, File part) {
+        Keep(String name, String mime, int way, File part, MainActivity a) {
             this.name = name;
             this.mime = mime;
             this.way = way;
-            this.part = part;
+            stage = new KeepStage(part);
+            cr = a.getApplicationContext().getContentResolver();
+            appLabel = a.keepLabel;
+            destination = way == 2 ? new CompletableFuture<>() : null;
         }
     }
 
@@ -55,63 +57,38 @@ public final class Keeps {
     static final int REQUEST = 0x6000;
 
     static synchronized int begin(String name, String mime, int way) {
-        Activity a = Host.activity;
-        if (a == null) return 0;
+        MainActivity a = Host.activity;
+        if (a == null || a.keepCache == null) return 0;
         int id = next++;
         String safe = name.replace('/', '_').replace('\\', '_').trim();
         if (safe.isEmpty() || safe.equals(".") || safe.equals("..")) safe = "file";
-        File dir = new File(a.getCacheDir(), "keeping/" + id);
-        dir.mkdirs();
-        Keep k = new Keep(safe, mime == null || mime.isEmpty() ? "application/octet-stream" : mime, way, new File(dir, safe));
-        try {
-            k.out = new FileOutputStream(k.part);
-        } catch (IOException e) {
-            Host.log("keep a file (name of " + safe.length() + "): " + e.getClass().getSimpleName());
-            k.state = -1;
-        }
+        File dir = new File(a.keepCache, "keeping/" + id);
+        Keep k = new Keep(safe, mime == null || mime.isEmpty() ? "application/octet-stream" : mime,
+                way, new File(dir, safe), a);
         keeps.put(id, k);
         return id;
     }
 
     static int append(int id, byte[] data) {
         Keep k = keeps.get(id);
-        if (k == null || k.out == null || k.state != 0) return 0;
-        try {
-            k.out.write(data);
-            k.size += data.length;
-            return 1;
-        } catch (IOException e) {
-            Host.log("keep a file (name of " + k.name.length() + "): " + e.getClass().getSimpleName());
-            close(k);
-            done(k, -1, "");
-            return 0;
-        }
+        return k != null && k.stage.append(data) ? 1 : 0;
     }
 
     static void finish(int id) {
         Keep k = keeps.get(id);
-        if (k == null || k.out == null || k.state != 0) return;
-        close(k);
-        if (k.way == 2) {
-            Host.main.post(() -> choose(id, k));
-        } else if (k.way == 3) {
-            new Thread(() -> photos(k), "invar-keep").start();
-        } else {
-            new Thread(() -> downloads(k), "invar-keep").start();
-        }
-    }
-
-    private static void close(Keep k) {
-        try {
-            if (k.out != null) k.out.close();
-        } catch (IOException ignored) {
-        }
-        k.out = null;
+        if (k == null) return;
+        k.stage.finish(() -> {
+            if (k.way == 2) {
+                if (Host.main.post(() -> choose(id, k))) saveChosen(k);
+                else done(k, -1, "");
+            } else if (k.way == 3) photos(k);
+            else downloads(k);
+        }, () -> publish(k, -1, ""));
     }
 
     /** Into Downloads (MediaStore.Downloads, API 29+: no permission asked), pending until whole; the name as MediaStore made it. */
     private static void downloads(Keep k) {
-        ContentResolver cr = Host.activity.getContentResolver();
+        ContentResolver cr = k.cr;
         ContentValues values = new ContentValues();
         values.put(MediaStore.Downloads.DISPLAY_NAME, k.name);
         if (!k.mime.equals("application/octet-stream")) values.put(MediaStore.Downloads.MIME_TYPE, k.mime);
@@ -125,7 +102,7 @@ public final class Keeps {
             whole.put(MediaStore.Downloads.IS_PENDING, 0);
             cr.update(uri, whole, null, null);
             String shown = nameOf(cr, uri, k.name);
-            Host.log("keep: a file (name of " + shown.length() + ", " + k.size + " bytes) in Downloads");
+            Host.log("keep: a file (name of " + shown.length() + ", " + k.stage.size() + " bytes) in Downloads");
             done(k, 1, "Download/" + shown);
         } catch (Exception e) {
             Host.log("keep a file (name of " + k.name.length() + "): " + e.getClass().getSimpleName());
@@ -140,14 +117,13 @@ public final class Keeps {
      * MediaStore made it. A film by its MIME type, or its name's when none is given.
      */
     private static void photos(Keep k) {
-        Activity a = Host.activity;
-        ContentResolver cr = a.getContentResolver();
+        ContentResolver cr = k.cr;
         String guessed = java.net.URLConnection.guessContentTypeFromName(k.name);
         String mime = k.mime.startsWith("image/") || k.mime.startsWith("video/") ? k.mime
                 : guessed != null && (guessed.startsWith("image/") || guessed.startsWith("video/")) ? guessed : "image/png";
         boolean film = mime.startsWith("video/");
         String dir = (film ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES) + "/"
-                + a.getApplicationInfo().loadLabel(a.getPackageManager());
+                + k.appLabel;
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, k.name);
         values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
@@ -162,7 +138,7 @@ public final class Keeps {
             whole.put(MediaStore.MediaColumns.IS_PENDING, 0);
             cr.update(uri, whole, null, null);
             String shown = nameOf(cr, uri, k.name);
-            Host.log("keep: a file (name of " + shown.length() + ", " + k.size + " bytes) in " + dir);
+            Host.log("keep: a file (name of " + shown.length() + ", " + k.stage.size() + " bytes) in " + dir);
             done(k, 1, dir + "/" + shown);
         } catch (Exception e) {
             Host.log("keep a file (name of " + k.name.length() + "): " + e.getClass().getSimpleName());
@@ -174,13 +150,18 @@ public final class Keeps {
     /** The documents UI asks where (named as the file is), then the file is copied there. */
     private static void choose(int id, Keep k) {
         Activity a = Host.activity;
-        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(k.mime)
-                .putExtra(Intent.EXTRA_TITLE, k.name);
+        if (k.destination.isDone()) return;
+        if (a == null || a.isFinishing() || a.isDestroyed() || id < 0 || id >= 0x1000) {
+            k.destination.completeExceptionally(new IOException("Document picker unavailable"));
+            return;
+        }
         try {
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(k.mime)
+                    .putExtra(Intent.EXTRA_TITLE, k.name);
             a.startActivityForResult(i, REQUEST + id);
-        } catch (ActivityNotFoundException | NullPointerException e) {
+        } catch (RuntimeException e) {
             Host.log("keep: no documents UI: " + e);
-            done(k, -1, "");
+            k.destination.completeExceptionally(e);
         }
     }
 
@@ -188,29 +169,29 @@ public final class Keeps {
     static boolean answered(int request, int result, Intent data) {
         int id = request - REQUEST;
         Keep k = keeps.get(id);
-        if (k == null || request < REQUEST || request >= REQUEST + 0x1000) return false;
-        if (result != Activity.RESULT_OK || data == null || data.getData() == null) {
-            done(k, 2, "");
-            return true;
-        }
-        Uri uri = data.getData();
-        ContentResolver cr = Host.activity.getContentResolver();
-        new Thread(() -> {
-            try {
-                copy(cr, uri, k);
-                String shown = nameOf(cr, uri, k.name);
-                Host.log("keep: a file (name of " + shown.length() + ", " + k.size + " bytes) where chosen");
-                done(k, 1, shown);
-            } catch (Exception e) {
-                Host.log("keep a file (name of " + k.name.length() + "): " + e.getClass().getSimpleName());
-                done(k, -1, "");
-            }
-        }, "invar-keep").start();
+        if (k == null || k.destination == null || request < REQUEST || request >= REQUEST + 0x1000) return false;
+        k.destination.complete(result == Activity.RESULT_OK && data != null ? data.getData() : null);
         return true;
     }
 
+    /** The stage worker owns the file while the picker is open and through the copy. */
+    private static void saveChosen(Keep k) {
+        try {
+            Uri uri = k.destination.join();
+            if (uri == null) {
+                done(k, 2, "");
+                return;
+            }
+            copy(k.cr, uri, k);
+            done(k, 1, nameOf(k.cr, uri, k.name));
+        } catch (Exception e) {
+            Host.log("keep a file (name of " + k.name.length() + "): " + e.getClass().getSimpleName());
+            done(k, -1, "");
+        }
+    }
+
     private static void copy(ContentResolver cr, Uri uri, Keep k) throws IOException {
-        try (OutputStream out = cr.openOutputStream(uri, "w"); InputStream in = new FileInputStream(k.part)) {
+        try (OutputStream out = cr.openOutputStream(uri, "w"); InputStream in = new FileInputStream(k.stage.part)) {
             if (out == null) throw new IOException("no stream for " + uri);
             byte[] buf = new byte[1 << 16];
             for (int r; (r = in.read(buf)) > 0; ) out.write(buf, 0, r);
@@ -225,14 +206,12 @@ public final class Keeps {
         return fallback;
     }
 
-    private static void drop(Keep k) {
-        k.part.delete();
-        File dir = k.part.getParentFile();
-        if (dir != null) dir.delete();
+    private static void done(Keep k, int state, String where) {
+        k.stage.discard();
+        publish(k, state, where);
     }
 
-    private static void done(Keep k, int state, String where) {
-        drop(k);
+    private static void publish(Keep k, int state, String where) {
         k.where = where;
         k.state = state;
         Host.requestFrame();
@@ -240,7 +219,7 @@ public final class Keeps {
 
     static int state(int id) {
         Keep k = keeps.get(id);
-        return k == null ? -1 : k.state;
+        return k == null || k.stage.failed() ? -1 : k.state;
     }
 
     static String where(int id) {
@@ -301,9 +280,9 @@ public final class Keeps {
     /** Let go of; one still coming is called off, its part file removed (one being copied finishes on its own). */
     static void end(int id) {
         Keep k = keeps.remove(id);
-        if (k != null && k.out != null) {
-            close(k);
-            drop(k);
+        if (k != null) {
+            k.stage.cancel();
+            if (k.destination != null) k.destination.complete(null);
         }
     }
 }

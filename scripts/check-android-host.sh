@@ -68,9 +68,12 @@ if [ "$STATIC_ONLY" -eq 0 ] && [ -n "$JAVAC_BIN" ]; then
     android/app/src/main/java/dev/invar/DisplayDensity.java \
     android/app/src/main/java/dev/invar/WindowCorners.java \
     android/density/DisplayDensityTest.java \
-    android/corners/WindowCornersTest.java
+    android/corners/WindowCornersTest.java \
+    android/app/src/main/java/dev/invar/KeepStage.java \
+    android/keeps/KeepStageTest.java
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.DisplayDensityTest
   "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.WindowCornersTest
+  "$JAVA_BIN" -cp "$DENSITY_TEST_OUT" dev.invar.KeepStageTest
 fi
 
 if [ "$STATIC_ONLY" -eq 0 ] && [ "$CI_FAST" -eq 0 ]; then
