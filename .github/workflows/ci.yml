@@ -3166,8 +3166,8 @@ jobs:
               CCACHE_COMPILERCHECK=content CCACHE_MAXSIZE=200M
             mkdir -p "$CCACHE_DIR"
             ccache --zero-stats > /dev/null || true
-            # --build-only always compiles GLES. A scoped PR instead builds and tests in one pass.
-            if [ "${{ steps.scope.outputs.gles_render }}" != false ]; then
+            # Only main saves the archive. Elsewhere overlap GLES with the remaining builds.
+            if [ "$GITHUB_REF" = refs/heads/main ] && [ "${{ steps.scope.outputs.gles_render }}" != false ]; then
               bash scripts/check-linux-host.sh --build-only "${args[@]}"
               echo "linux-native-build ${SECONDS}s rc=0" >> "$RUNNER_TEMP/timings.txt"
               args+=(--reuse-archive)

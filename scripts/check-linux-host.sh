@@ -174,10 +174,9 @@ if [ -n "$PIONC" ] && [ "$SKIP_DAMAGE_PARITY" != "1" ]; then
 fi
 
 # gles_render_test is the longest single-core llvmpipe test and does not link against libinvar_host_linux.a; start it
-# before the 11-file archive build so cache misses overlap both. Built once, it runs as INVAR_GLES_TEST_SHARDS (3)
-# processes side by side (--part=k/N: every segment of it in exactly one), each llvmpipe on one thread: on 4 cores
-# one process took 92 s, three 34 s, the CPU seconds all told the same.
-GLES_SHARDS="${INVAR_GLES_TEST_SHARDS:-3}"
+# before the 11-file archive build so cache misses overlap both. Built once, it runs as INVAR_GLES_TEST_SHARDS (4)
+# processes side by side (--part=k/N: every segment of it in exactly one), each llvmpipe on one thread.
+GLES_SHARDS="${INVAR_GLES_TEST_SHARDS:-4}"
 case "$GLES_SHARDS" in
   '' | *[!0-9]* | 0*)
     echo "INVAR_GLES_TEST_SHARDS must be a whole number from 1: $GLES_SHARDS" >&2
@@ -480,8 +479,7 @@ else
   echo "==> Building & running Linux native C tests in parallel"
 fi
 
-(
-  set -euo pipefail
+groups_test() {
   SECONDS=0
   echo "==> Kept groups (groups.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
@@ -492,11 +490,9 @@ fi
   fi
   run_t "$OUT_DIR/groups_test"
   echo "  [timing] groups_test: ${SECONDS}s"
-) > "$TEST_LOG_DIR/groups_test.log" 2>&1 &
-PID_GROUPS=$!
+}
 
-(
-  set -euo pipefail
+raw_premul_test() {
   echo "==> MBRAWPRE (raw_premul.h) unit test"
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/tests/raw_premul_test.c "$OUT_DIR/raw_premul_test" \
@@ -542,6 +538,9 @@ PID_GROUPS=$!
   fi
   run_t "$OUT_DIR/midi_buf_test"
   run_t "$OUT_DIR/linux_midi_test"
+}
+
+linux_env_test() {
   echo "==> display kept on (linux_keep_awake.h / linux_keep_awake_bus.h: the screen saver's Inhibit / UnInhibit) tests"
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/tests/linux_keep_awake_test.c "$OUT_DIR/linux_keep_awake_test" \
@@ -618,6 +617,9 @@ PID_GROUPS=$!
     fi
     run_t "$OUT_DIR/browser_settings_test_cpp"
   fi
+}
+
+compat_int32_stride_test() {
   echo "==> compat 4-byte FixedArray[Int] FFI stride (pion_mb_compat.c) guard-page test"
   if [ "$REUSE_OK" -ne 1 ]; then
     $CC -O1 -ffunction-sections -fdata-sections -Ipackages/host/compat -Ipackages/host/native \
@@ -646,6 +648,9 @@ PID_GROUPS=$!
       -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
   run_t "$OUT_DIR/linux_pick_test"
+}
+
+linux_frame_sni_test() {
   echo "==> Linux GTK4/X11 window_set_frame & SNI multi-monitor (linux_app.c / linux_life.h) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046,SC2086
@@ -670,6 +675,9 @@ PID_GROUPS=$!
   else
     run_t "$OUT_DIR/linux_frame_sni_test"
   fi
+}
+
+linux_role_size_test() {
   echo "==> Window placement & secondary window sizes across runs"
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/tests/role_size_test.c "$OUT_DIR/role_size_test" \
@@ -684,11 +692,14 @@ PID_GROUPS=$!
   run_t "$OUT_DIR/role_size_test"
   run_t "$OUT_DIR/linux_place_test"
   if command -v xvfb-run >/dev/null 2>&1; then
-    run_t env LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1600x1000x24" \
+    run_t env LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -n 199 -a -s "-screen 0 1600x1000x24" \
       bash packages/host/tests/linux_role_size_test.sh "$OUT_DIR/linux_role_size_test"
   else
     echo "  SKIP: linux_role_size_test needs a private X server (xvfb-run)"
   fi
+}
+
+linux_away_test() {
   echo "==> Linux no window on the screen: outside wakes build an unpresented frame (linux_app.c away_frame) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046,SC2086
@@ -730,11 +741,9 @@ PID_GROUPS=$!
       -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS wayland-server) -lm -ldl -lpthread
   fi
   run_t "$OUT_DIR/linux_wayland_layer_test"
-) > "$TEST_LOG_DIR/raw_premul_test.log" 2>&1 &
-PID_PREMUL=$!
+}
 
-(
-  set -euo pipefail
+linux_single_instance_test() {
   SECONDS=0
   echo "==> Linux single-instance D-Bus lifecycle (linux_life.h) E2E test"
   if [ "$REUSE_OK" -ne 1 ]; then
@@ -763,11 +772,9 @@ PID_PREMUL=$!
     echo "  SKIP: no DISPLAY/WAYLAND_DISPLAY and xvfb-run not found on this machine"
   fi
   echo "  [timing] linux_single_instance_test: ${SECONDS}s"
-) > "$TEST_LOG_DIR/linux_single_instance_test.log" 2>&1 &
-PID_SI=$!
+}
 
-(
-  set -euo pipefail
+app_calls_post_utf8_test() {
   echo "==> Pure-UTF-8 app_calls & post (app_calls_api.h / post.h) unit test"
   printf '#include "app_calls_api.h"\n#include "post_api.h"\nint invar_hdr_ok(void) { return 0; }\n' \
     | $CC -x c -std=c99 -Wall -Wextra -Werror -Ipackages/host/native -fsyntax-only -
@@ -778,11 +785,9 @@ PID_SI=$!
       -- -fsanitize=address,undefined -fno-sanitize-recover=all -pthread
   fi
   run_t "$OUT_DIR/app_calls_post_utf8_test"
-) > "$TEST_LOG_DIR/app_calls_post_utf8_test.log" 2>&1 &
-PID_APP_CALLS=$!
+}
 
-(
-  set -euo pipefail
+linux_text_test() {
   echo "==> Linux text (linux_text.c) faces 1..31, per-face ligatures, atlas lost, halo cover put and glyph picture, async local font info"
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046
@@ -792,11 +797,9 @@ PID_APP_CALLS=$!
       -- -fsanitize=address,undefined -fno-sanitize-recover=all $(pkg-config --libs pangocairo pangoft2 fontconfig) -lm -pthread
   fi
   run_t env ASAN_OPTIONS=detect_leaks=0 "$OUT_DIR/linux_text_test"
-) > "$TEST_LOG_DIR/linux_text_test.log" 2>&1 &
-PID_TEXT=$!
+}
 
-(
-  set -euo pipefail
+linux_image_test() {
   echo "==> Linux images (linux_image.c): small MBRAWPRE ready at once, bigger ones on the pool, textures on llvmpipe"
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046
@@ -808,11 +811,9 @@ PID_TEXT=$!
   fi
   run_t env ASAN_OPTIONS=detect_leaks=0 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=1 \
     "$OUT_DIR/linux_image_test"
-) > "$TEST_LOG_DIR/linux_image_test.log" 2>&1 &
-PID_IMAGE=$!
+}
 
-(
-  set -euo pipefail
+pace_launch_test() {
   SECONDS=0
   echo "==> Linux launch (linux_launch.h), updater (linux_update.h), delta applier (update_delta.h), stream pacing (stream_pace.h) frame pacing (frame_pace.h) and each window's wake (wake_slots.h) unit tests"
   if [ "$REUSE_OK" -ne 1 ]; then
@@ -898,22 +899,43 @@ EOF
   run_t "$OUT_DIR/frame_pace_test"
   run_t "$OUT_DIR/wake_slots_test"
   echo "  [timing] pace_launch_updater_tests: ${SECONDS}s"
-) > "$TEST_LOG_DIR/pace_launch_test.log" 2>&1 &
-PID_PACE=$!
+}
 
+# Start the long window test first. Keep each compile/link/run sequence in one
+# subshell so a failed command stops that group and the others still report.
 C_TEST_FAIL=0
-wait "$PID_GROUPS" || C_TEST_FAIL=1
-wait "$PID_PREMUL" || C_TEST_FAIL=1
-wait "$PID_SI" || C_TEST_FAIL=1
+TEST_LOGS=()
+declare -A TEST_PIDS=()
+wait_test() {
+  local pid="" rc=0
+  if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+    wait -n -p pid "${!TEST_PIDS[@]}" || rc=$?
+  fi
+  # Older bash, or all remaining jobs already finished before wait -n.
+  if [ -z "${pid:-}" ]; then
+    for pid in "${!TEST_PIDS[@]}"; do break; done
+    rc=0
+    wait "$pid" || rc=$?
+  fi
+  unset "TEST_PIDS[$pid]"
+  if [ "$rc" -ne 0 ]; then C_TEST_FAIL=1; fi
+}
+
+for group in linux_role_size_test linux_frame_sni_test linux_away_test pace_launch_test \
+    linux_single_instance_test compat_int32_stride_test linux_env_test raw_premul_test \
+    groups_test app_calls_post_utf8_test linux_text_test linux_image_test; do
+  if [ "${INVAR_LINUX_CC_JOBS:-0}" -gt 0 ] && [ "${#TEST_PIDS[@]}" -ge "$INVAR_LINUX_CC_JOBS" ]; then
+    wait_test
+  fi
+  log="$TEST_LOG_DIR/$group.log"
+  TEST_LOGS+=("$log")
+  "$group" > "$log" 2>&1 &
+  TEST_PIDS[$!]=$group
+done
+while [ "${#TEST_PIDS[@]}" -gt 0 ]; do wait_test; done
 wait "$PID_GLES" || C_TEST_FAIL=1
 GLES_WAITED=1
-wait "$PID_APP_CALLS" || C_TEST_FAIL=1
-wait "$PID_TEXT" || C_TEST_FAIL=1
-wait "$PID_IMAGE" || C_TEST_FAIL=1
-wait "$PID_PACE" || C_TEST_FAIL=1
-cat "$TEST_LOG_DIR/groups_test.log" "$TEST_LOG_DIR/raw_premul_test.log" "$TEST_LOG_DIR/linux_single_instance_test.log" \
-  "$TEST_LOG_DIR/gles_render_test.log" "$TEST_LOG_DIR/app_calls_post_utf8_test.log" \
-  "$TEST_LOG_DIR/linux_text_test.log" "$TEST_LOG_DIR/linux_image_test.log" "$TEST_LOG_DIR/pace_launch_test.log"
+cat "${TEST_LOGS[@]}" "$TEST_LOG_DIR/gles_render_test.log"
 
 if [ "$C_TEST_FAIL" -eq 0 ] && [ "$REUSE_OK" -ne 1 ] && [ "$SKIP_GLES" != "1" ]; then
   rm -rf "$TEST_OBJ_DIR"
