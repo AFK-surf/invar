@@ -153,11 +153,17 @@ static NSArray *proportional_widths(void) {
 // PingFang SC's static files, a weight it has at or below the one asked (InterVariable at 450: PingFang SC Regular; at
 // 700: Semibold), so Chinese beside the face's Latin was set lighter than the Latin, and lighter than the same words in
 // the system's font.
-static CTFontDescriptorRef han_fallback(double size, int weight, bool mono) {
+// (han_font: the face itself, as the system's font falls back to it; han_desc: its descriptor at `weight`, `han` let
+// go)
+static CTFontRef han_font(double size, int weight, bool mono) {
   CTFontRef sys = mb_platform_font(size, weight, mono);
   if (!sys) return NULL;
   CTFontRef han = CTFontCreateForString(sys, CFSTR("\u56FD"), CFRangeMake(0, 1));
   CFRelease(sys);
+  return han;
+}
+
+static CTFontDescriptorRef han_desc(CTFontRef han, int weight) {
   if (!han) return NULL;
   CTFontDescriptorRef d = CTFontCopyFontDescriptor(han);
   CFArrayRef axes = CTFontCopyVariationAxes(han);
@@ -181,14 +187,22 @@ static CTFontDescriptorRef han_fallback(double size, int weight, bool mono) {
   return d;
 }
 
+static CTFontDescriptorRef han_fallback(double size, int weight, bool mono) {
+  return han_desc(han_font(size, weight, mono), weight);
+}
+
+typedef struct shape_ctx shape_ctx;
+static CTFontDescriptorRef ctx_han_fallback(shape_ctx *c, double size, int weight, bool mono);
+
 // Face `face` at this size and weight: its file for the nearest weight, a variable one at the weight itself; its digits
 // all one width where `tabular`, its marks narrow where `proportional`, its fractions diagonal where `fractions`; Han
 // it lacks drawn as the system's font draws it at the weight its Latin is drawn at (han_fallback; monospaced where
 // `mono`), unless not `cascade` (what it fell back to before, its ascent and descent kept as lines' metrics).
 // (`descs`, `ws` and `no_lig`: face `face`'s, as face_descs, face_weights and face_no_lig say it, or a copy taken of
-// them under key_lock off the frames' thread: font_snap)
-static CTFontRef face_font_of(int face, NSArray *descs, NSArray<NSNumber *> *ws, bool no_lig, double size, int weight,
-                              bool tabular, bool proportional, bool fractions, bool mono, bool cascade) {
+// them under key_lock off the frames' thread: font_snap; `c`: the thread's tables the Han fallback is kept in, NULL for
+// none: ctx_han_fallback)
+static CTFontRef face_font_of(shape_ctx *c, int face, NSArray *descs, NSArray<NSNumber *> *ws, bool no_lig, double size,
+                              int weight, bool tabular, bool proportional, bool fractions, bool mono, bool cascade) {
   NSUInteger best = 0;
   int bestd = INT_MAX;
   for (NSUInteger i = 0; i < ws.count; i++) {
@@ -224,7 +238,7 @@ static CTFontRef face_font_of(int face, NSArray *descs, NSArray<NSNumber *> *ws,
   NSMutableDictionary *extra = [NSMutableDictionary new];
   if (fs.count) extra[(__bridge id)kCTFontFeatureSettingsAttribute] = fs;
   if (cascade) {
-    CTFontDescriptorRef han = han_fallback(size, ws[best].intValue ? ws[best].intValue : weight, mono);
+    CTFontDescriptorRef han = ctx_han_fallback(c, size, ws[best].intValue ? ws[best].intValue : weight, mono);
     if (han) extra[(__bridge id)kCTFontCascadeListAttribute] = @[ CFBridgingRelease(han) ];
   }
   if (extra.count) feat = CTFontDescriptorCreateCopyWithAttributes(at ? at : d, (__bridge CFDictionaryRef)extra);
@@ -232,13 +246,6 @@ static CTFontRef face_font_of(int face, NSArray *descs, NSArray<NSNumber *> *ws,
   if (feat) CFRelease(feat);
   if (at) CFRelease(at);
   return f;
-}
-
-// (the frames' thread's) face_font_of in face `face` as it is now
-static CTFontRef face_font(int face, double size, int weight, bool tabular, bool proportional, bool fractions,
-                           bool mono, bool cascade) {
-  return face_font_of(face, face_descs[face], face_weights[face], face_no_lig[face], size, weight, tabular,
-                      proportional, fractions, mono, cascade);
 }
 
 // what is asked to be drawn ahead (below), let go
@@ -276,6 +283,23 @@ typedef struct {
 
 typedef struct bmp_keys bmp_keys;
 
+// A Han fallback made (han_fallback): the descriptor a face given cascades to at this size, weight and monospacedness,
+// kept so every style and size falling back to the one face at one weight cascades to the one descriptor (Core Text
+// shapes a descriptor first met cold, ~10 ms a time: a palette's 13pt words in three styles paid it three times, and
+// 14pt's again). Found by the size to the bit, else by the face the system's font falls back to at that size (its
+// PostScript name: from 20pt .PingFangUIDisplaySC, not .PingFangUITextSC), the descriptor of another size of that
+// face drawing the same glyphs, advances and pixels (apple_text_test's han_cache). At most HAN_CACHE_CAP (a scale
+// between its ends asked of every size), the one used longest ago let go. None found is not kept.
+#define HAN_CACHE_CAP 64
+typedef struct {
+  double size;
+  int weight;
+  bool mono;
+  uint64_t used;
+  CFStringRef ps;  // the face's PostScript name (NULL: none)
+  CTFontDescriptorRef desc;
+} han_entry;
+
 // What a thread shaping off the frames' thread checks the faces and keys by (mb_host_shape_detached): the generation it
 // was asked in and the epochs as it began; while all three hold, what it makes is of the table it began with.
 typedef struct {
@@ -297,6 +321,10 @@ typedef struct shape_ctx {
   font_entry *font_cache;
   int n_fonts, cap_fonts, last_font_idx;
   uint64_t font_tick;
+  // the Han fallbacks made (ctx_han_fallback), emptied with the fonts
+  han_entry *han_cache;
+  int n_han;
+  uint64_t han_tick;
   bmp_keys *bmp_cache;
   int n_bmp, cap_bmp, last_bmp;
   uint64_t bmp_tick;
@@ -321,6 +349,13 @@ typedef struct shape_ctx {
   void *local_keys;
 } shape_ctx;
 static shape_ctx main_ctx = {.last_font_idx = -1, .last_bmp = -1};
+
+// (the frames' thread's) face_font_of in face `face` as it is now
+static CTFontRef face_font(int face, double size, int weight, bool tabular, bool proportional, bool fractions,
+                           bool mono, bool cascade) {
+  return face_font_of(&main_ctx, face, face_descs[face], face_weights[face], face_no_lig[face], size, weight, tabular,
+                      proportional, fractions, mono, cascade);
+}
 // fonts made on the frames' thread (make_font) since the start: a test's count of what was made again
 static int fonts_made;
 
@@ -334,11 +369,82 @@ static void font_entry_release(font_entry *e) {
   e->font = NULL;
 }
 
+static void han_entry_release(han_entry *h) {
+  if (h->desc) CFRelease(h->desc);
+  if (h->ps) CFRelease(h->ps);
+  h->desc = NULL;
+  h->ps = NULL;
+}
+
 static void ctx_font_cache_clear(shape_ctx *c) {
   for (int i = 0; i < c->n_fonts; i++) font_entry_release(&c->font_cache[i]);
   c->n_fonts = 0;
   c->last_font_idx = -1;
   c->font_tick = 0;
+  for (int i = 0; i < c->n_han; i++) han_entry_release(&c->han_cache[i]);
+  c->n_han = 0;
+  c->han_tick = 0;
+}
+
+// (the same size to the bit: a NaN one found again, not asked anew)
+static bool same_size(double a, double b) { return memcmp(&a, &b, sizeof a) == 0; }
+
+// han_fallback(size, weight, mono), retained, as `c` kept it (han_entry; NULL `c`: made each time)
+static _Atomic int han_descs_made;  // (descriptors made by ctx_han_fallback: a test's count)
+static CTFontDescriptorRef ctx_han_fallback(shape_ctx *c, double size, int weight, bool mono) {
+  if (!c) return han_fallback(size, weight, mono);
+  for (int i = 0; i < c->n_han; i++) {
+    han_entry *h = &c->han_cache[i];
+    if (same_size(h->size, size) && h->weight == weight && h->mono == mono) {
+      h->used = ++c->han_tick;
+      return h->desc ? CFRetain(h->desc) : NULL;
+    }
+  }
+  if (!c->han_cache) {
+    c->han_cache = malloc(sizeof(han_entry) * HAN_CACHE_CAP);
+    if (!c->han_cache) return han_fallback(size, weight, mono);
+  }
+  CTFontRef han = han_font(size, weight, mono);
+  CFStringRef ps = han ? CTFontCopyPostScriptName(han) : NULL;
+  CTFontDescriptorRef d = NULL;
+  bool found = false;
+  for (int i = 0; ps && i < c->n_han; i++) {
+    han_entry *h = &c->han_cache[i];
+    if (h->ps && h->weight == weight && h->mono == mono && CFEqual(h->ps, ps)) {
+      d = h->desc ? CFRetain(h->desc) : NULL;
+      found = true;
+      break;
+    }
+  }
+  if (found) {
+    if (han) CFRelease(han);
+  } else {
+    d = han_desc(han, weight);
+    atomic_fetch_add_explicit(&han_descs_made, 1, memory_order_relaxed);
+  }
+  if (!d) {
+    // (none now: not kept, asked again next time, as it may be found then)
+    if (ps) CFRelease(ps);
+    return NULL;
+  }
+  int at;
+  if (c->n_han < HAN_CACHE_CAP) {
+    at = c->n_han++;
+  } else {
+    at = 0;
+    for (int i = 1; i < c->n_han; i++) {
+      if (c->han_cache[i].used < c->han_cache[at].used) at = i;
+    }
+    han_entry_release(&c->han_cache[at]);
+  }
+  han_entry *h = &c->han_cache[at];
+  h->size = size;
+  h->weight = weight;
+  h->mono = mono;
+  h->used = ++c->han_tick;
+  h->ps = ps;
+  h->desc = CFRetain(d);
+  return d;
 }
 
 // the table and its room let go of
@@ -347,6 +453,8 @@ static void ctx_font_cache_free(shape_ctx *c) {
   free(c->font_cache);
   c->font_cache = NULL;
   c->cap_fonts = 0;
+  free(c->han_cache);
+  c->han_cache = NULL;
 }
 
 static void font_cache_clear(void) { ctx_font_cache_clear(&main_ctx); }
@@ -642,17 +750,14 @@ moonbit_string_t mb_host_local_font_info(void) {
 #endif
 }
 
-// (the same size to the bit: a NaN one found again, not asked anew)
-static bool same_size(double a, double b) { return memcmp(&a, &b, sizeof a) == 0; }
-
 // The system font (style & 2: its monospaced face) at this size and weight;
 // style & 1 its italic. A face without one (and what the cascade draws a
 // cluster in, PingFang's Han) is slanted 12° as it is rasterized, as
 // browsers synthesize an oblique.
 // (`face`, `descs`, `ws`, `no_lig`: the face the style is set in and what it is, font_snap)
-static CTFontRef make_font_of(double size, int weight, int style, int face, NSArray *descs, NSArray<NSNumber *> *ws,
-                              bool no_lig) {
-  CTFontRef base = face ? face_font_of(face, descs, ws, no_lig, size, weight, (style & 32) != 0, (style & 64) != 0,
+static CTFontRef make_font_of(shape_ctx *c, double size, int weight, int style, int face, NSArray *descs,
+                              NSArray<NSNumber *> *ws, bool no_lig) {
+  CTFontRef base = face ? face_font_of(c, face, descs, ws, no_lig, size, weight, (style & 32) != 0, (style & 64) != 0,
                                        (style & 128) != 0, (style & 2) != 0, true)
                         : NULL;
   if (!base && (style & 32) && !(style & (1 | 2 | 4 | 64 | 128))) {
@@ -718,7 +823,7 @@ static CTFontRef make_font(double size, int weight, int style) {
   NSArray *descs = nil;
   NSArray<NSNumber *> *ws = nil;
   font_snap fs = font_snap_of(style, &descs, &ws, false);
-  return make_font_of(size, weight, style, fs.face, descs, ws, fs.no_lig);
+  return make_font_of(&main_ctx, size, weight, style, fs.face, descs, ws, fs.no_lig);
 }
 
 static font_entry *ctx_font_entry_for(shape_ctx *c, double size, int weight, int style) {
@@ -754,7 +859,7 @@ static font_entry *ctx_font_entry_for(shape_ctx *c, double size, int weight, int
   } else {
     fs = font_snap_of(style, &descs, &ws, false);
   }
-  CTFontRef font = make_font_of(size, weight, style, fs.face, descs, ws, fs.no_lig);
+  CTFontRef font = make_font_of(c, size, weight, style, fs.face, descs, ws, fs.no_lig);
   int at;
   if (c->n_fonts < FONT_CACHE_CAP) {
     if (c->n_fonts == c->cap_fonts) {
