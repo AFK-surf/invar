@@ -166,6 +166,7 @@ typedef struct WinSlot {
   // as the caret's line where that changed
   int caret_px;
   int marked_len;
+  int32_t ime_field_session;
   WCHAR high_surrogate;
   // the kind of field it is (mb_host_ime_action: @hostapi.ime_action_*), and whether the system's input method is
   // given the window now (ime_sync): never while a field of digits or a secret has the keys
@@ -1483,7 +1484,7 @@ void mb_host_ime_action(int32_t kind) {
 // What the input method was composing let go by the field itself (@hostapi.ime_let_go: its words sent or set): the
 // system's composition cancelled, so that it does not go on in words that are gone.
 void mb_host_ime_let_go(void) {
-  if (!ws->marked_len) return;
+  // Dictation can retain a revision buffer even after committing the preedit.
   ws->marked_len = 0;
   if (!mb_win_ime_can_cancel_composition(ws->h, GetFocus())) return;
   HIMC imc = ImmGetContext(ws->h);
@@ -1493,7 +1494,7 @@ void mb_host_ime_let_go(void) {
 }
 
 void mb_host_ime_field_session(int32_t session) {
-  (void)session;
+  if (mb_win_ime_change_session(&ws->ime_field_session, session)) mb_host_ime_let_go();
 }
 
 static void ime_place(void) {

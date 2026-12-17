@@ -12,6 +12,14 @@ static void check(int cond, const char *msg) {
 }
 
 int main(void) {
+  int32_t session = 0;
+  check(!mb_win_ime_change_session(&session, 0), "idle frame keeps session");
+  check(mb_win_ime_change_session(&session, 1) && session == 1, "first field starts session");
+  check(!mb_win_ime_change_session(&session, 1), "same epoch preserves composition");
+  check(mb_win_ime_change_session(&session, 2), "authoritative edit resets even without preedit");
+  check(mb_win_ime_change_session(&session, -3), "key catcher starts its own session");
+  check(mb_win_ime_change_session(&session, 0) && session == 0, "blur resets session");
+
   int win0_tag = 0;
   int win1_tag = 0;
   const void *h0 = &win0_tag;

@@ -84,6 +84,8 @@ static int go_back(int wid);
 
 @interface MBView : NSView <NSTextInputClient, NSDraggingSource>
 @property(nonatomic) BOOL imeActive;
+@property(nonatomic) int32_t imeFieldSession;
+@property(nonatomic) BOOL imeFocusRecoveryPending;
 @property(nonatomic) int keyCatching;
 @property(nonatomic) NSRect caretRect;
 @property(nonatomic, copy) NSString *mirror;  // the field's text, for the input method
@@ -8019,28 +8021,7 @@ void mb_host_spin_layers_end(void) {
   if ([NSThread isMainThread]) mb_spin_end(mb_spin_set(win_active, nil));
 }
 
-// What the input method was composing let go by the field itself (ime_let_go: its words sent or set): the
-// system's composition discarded, so that it does not go on in words that are gone.
-void mb_host_ime_let_go(void) {
-  MBView *v = the_view;
-  if (!v || !v.markedLen) return;
-  [v clearMarkedState];
-  [v.inputContext discardMarkedText];
-}
-
-void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moonbit_string_t text,
-                     int32_t a, int32_t b) {
-  MBView *v = the_view;
-  v.imeActive = active != 0;
-  v.caretRect = NSMakeRect(x, y, w, h);
-  v.mirror = mb_ns_from_string(text);
-  v.sel = NSMakeRange(a, b - a);
-  if (!active) {
-    [v clearMarkedState];
-    [v.inputContext discardMarkedText];
-  }
-  [v.inputContext invalidateCharacterCoordinates];
-}
+#include "mac_ime_host.h"
 
 // no floating text menu of the system's here (the field's own keys and shortcuts do what it would)
 void mb_host_text_menu(int32_t shown, double x, double y, double w, double h, int32_t can) {
