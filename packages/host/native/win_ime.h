@@ -2,6 +2,7 @@
 #define MB_WIN_IME_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 // Windows multi-window IME & caret focus-ownership guards, shared by win_app.c and win_ime_test.c.
 // On Windows, the system caret (CreateCaret/DestroyCaret/SetCaretPos) is thread-global and every HWND
@@ -48,6 +49,13 @@ static inline int mb_win_ime_should_destroy_caret(int ime_active, int was_active
 
 static inline int mb_win_ime_can_cancel_composition(const void *slot_hwnd, const void *focused_hwnd) {
   return mb_win_ime_is_focused(slot_hwnd, focused_hwnd);
+}
+
+// Record the new epoch before cancellation, which can reenter the window procedure.
+static inline int mb_win_ime_change_session(int32_t *current, int32_t session) {
+  if (*current == session) return 0;
+  *current = session;
+  return 1;
 }
 
 #endif

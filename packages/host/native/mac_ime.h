@@ -10,12 +10,48 @@
   return [[[m substringToIndex:at] stringByAppendingString:self.markedText]
       stringByAppendingString:[m substringFromIndex:at]];
 }
+// AppKit counts the preedit in its UTF-16 offsets. The editor keeps it outside
+// the committed text, so reconcile the two before changing the selection.
+- (BOOL)prepareReplacement:(NSRange)r windowID:(int)wid {
+  if (r.location == NSNotFound) return YES;
+  NSUInteger n = self.mirror.length;
+  NSUInteger start = r.location;
+  NSUInteger total = n + self.markedLen;
+  if (start > total || (!self.markedLen && r.length > n - start)) {
+    // A late dictation revision can refer to words already taken by the app.
+    BOOL wasMarked = self.markedLen != 0;
+    [self clearMarkedState];
+    if (wasMarked) send_text(wid, 1, @"", 0, 0);
+    return NO;
+  }
+  NSUInteger end = start + MIN(r.length, total - start);
+  if (self.markedLen) {
+    NSRange mark = [self markedRange];
+    if (NSEqualRanges(r, mark)) return YES;
+    if (start < NSMaxRange(mark) && end > mark.location) {
+      // Commit first to preserve any unselected part of the preedit.
+      self.mirror = [self imeText];
+      [self clearMarkedState];
+      send_text(wid, 2, @"", 0, 0);
+    } else {
+      if (start >= NSMaxRange(mark)) {
+        start -= mark.length;
+        end -= mark.length;
+      }
+      [self clearMarkedState];
+      send_text(wid, 1, @"", 0, 0);
+    }
+  }
+  self.sel = NSMakeRange(start, end - start);
+  send_text(wid, 3, @"", (int)start, (int)end);
+  return YES;
+}
 - (void)insertText:(id)string replacementRange:(NSRange)r {
   int wid = view_wid(self);
   if (wid < 0) return;
-  (void)r;
-  NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
   self.imeHandled = YES;
+  if (![self prepareReplacement:r windowID:wid]) return;
+  NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
   [self clearMarkedState];
   NSString *m = self.mirror ?: @"";
   NSUInteger start = MIN(self.sel.location, m.length);
@@ -28,9 +64,9 @@
 - (void)setMarkedText:(id)string selectedRange:(NSRange)sel replacementRange:(NSRange)r {
   int wid = view_wid(self);
   if (wid < 0) return;
-  (void)r;
-  NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
   self.imeHandled = YES;
+  if (![self prepareReplacement:r windowID:wid]) return;
+  NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [string string] : (string ?: @"");
   if (s.length == 0) {
     [self clearMarkedState];
     send_text(wid, 1, @"", 0, 0);
@@ -94,11 +130,17 @@
 - (NSUInteger)characterIndexForPoint:(NSPoint)p { return NSNotFound; }
 - (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)actual {
   if (actual) {
-    NSString *m = [self imeText];
-    *actual = (r.location == NSNotFound || r.location > m.length)
-        ? NSMakeRange(NSNotFound, 0)
-        : NSIntersectionRange(r, NSMakeRange(0, m.length));
+    NSUInteger n = [self imeText].length;
+    if (r.location == NSNotFound) r = self.markedLen ? self.markedRange : self.selectedRange;
+    *actual = r.location > n ? NSMakeRange(NSNotFound, 0)
+                             : NSMakeRange(r.location, MIN(r.length, n - r.location));
   }
-  NSRect inWindow = [self convertRect:self.caretRect toView:nil];
-  return [self.window convertRectToScreen:inWindow];
+  NSWindow *window = self.window;
+  if (!window) return NSZeroRect;
+  NSRect bounds = self.bounds, caret = self.caretRect;
+  CGFloat w = fmax(1, fmin(NSWidth(caret), NSWidth(bounds)));
+  CGFloat h = fmax(1, fmin(NSHeight(caret), NSHeight(bounds)));
+  CGFloat x = fmax(NSMinX(bounds), fmin(NSMinX(caret), NSMaxX(bounds) - w));
+  CGFloat y = fmax(NSMinY(bounds), fmin(NSMinY(caret), NSMaxY(bounds) - h));
+  return [window convertRectToScreen:[self convertRect:NSMakeRect(x, y, w, h) toView:nil]];
 }

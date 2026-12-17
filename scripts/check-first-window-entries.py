@@ -103,6 +103,7 @@ TABLE = {
     "mb_host_window_corner": ("as-is", "its corner as it will be shown"),
     "mb_host_window_corner_at": ("as-is", "its corner as it will be shown"),
     "mb_host_display_corner_at": ("as-is", "its corner as it will be shown"),
+    "mb_host_ime_field_session": ("as-is", "no composition to let go"),
     "mb_host_ime_let_go": ("as-is", "no composition to let go"),
     "mb_host_window_drag": ("as-is", "follows a press in the window: none before it"),
     "mb_host_start_file_drag": ("as-is", "follows a press in the window: none before it"),
