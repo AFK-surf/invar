@@ -251,6 +251,7 @@ fn Tree::zoom_down(self : Tree, id : NodeId, finger : Int, x : Double, y : Doubl
   let speed = self.tracked(finger, true, [], t, x, y)
   signals::untracked(fn() {
     f(Drag::{
+      clicks: self.drag_count(finger),
       kind: DragIs::Down,
       x: (x - nx) / s,
       y: (y - ny) / s,

@@ -10971,6 +10971,11 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
   }
   // (a press anywhere, told before it goes to what takes it: what closes at the next press follows it)
   if kind == 0 {
+    if button == 0 {
+      let c = g()
+      advance_press_clicks(c, x, y, at)
+      tree.host_press_clicks(c.clicks)
+    }
     view_touch_joined.v = false
     view_press_origin.v = Some((x, y))
     view_press_moved.v = false
@@ -11244,6 +11249,10 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
         // (held by a node of the tree's: the finger its, each event at its moment)
         // (held by a node of the tree's: the finger its, each event at its moment)
         .Dragged(id) if button != 2 => {
+          if tree.is_thumb(id) {
+            reset_press_clicks(g())
+            tree.host_press_clicks(0)
+          }
           view_press_unfocused(g())
           view_held.v = Some(Dragging(id))
           view_fingers[0] = 0
@@ -11277,6 +11286,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
             // (a ground round a field given its presses (field_backdrop): the field's press, as on the field)
             let fid = tree_field_target_of(id).unwrap_or(id)
             if fid == id && tree_field_bar_down(id, x, y, at) {
+              reset_press_clicks(g())
               view_down.v = None
               view_down_slot0.v = false
               view_down_extra.clear()
@@ -11328,6 +11338,7 @@ fn view_pointer_now(tree : view::Tree, kind : Int, x : Double, y : Double, butto
           view_held.v = Some(Nowhere)
           if button != 2 {
             if tree.moves_window(id) {
+              reset_press_clicks(g())
               h_window_drag()
             } else {
               view_nothing_down.v = Some((x, y))

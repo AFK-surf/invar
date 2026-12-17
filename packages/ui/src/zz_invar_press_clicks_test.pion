@@ -1,4 +1,5 @@
 import "signals"
+import "view"
 
 test "press clicks reach follow_press synchronously on each down" {
   let downs : Array[Int] = []
@@ -140,5 +141,77 @@ test "press clicks stay zero on a scroll thumb and restart in nearby content" {
     panic("thumb did not interrupt nearby content clicks")
   }
   t.touch(2, content, y)
+  t.dispose()
+}
+
+test "press_clicks in tree drag and press callbacks share the window count" {
+  let down = signals::ref_new(0)
+  let pressed = signals::ref_new(0)
+  let t = Tester::tree(fn(root) {
+    let _ = root.box(fn(b) {
+      let _ = b.width(160.0).height(80.0).says(view::said(view::Role::Button, label="Track drag")).on_drag(fn(d) {
+        if d.kind == view::DragIs::Down {
+          if d.clicks != g().press_clicks() { panic("drag and context counts differ") }
+          down.v = d.clicks
+        }
+      })
+    })
+    let _ = root.box(fn(b) {
+      let _ = b.width(160.0).height(80.0).says(view::said(view::Role::Button, label="Count presses")).on_press(fn() { pressed.v = g().press_clicks() })
+    })
+  }, w=160.0, h=160.0, pointing=.Mouse)
+  t.frame()
+  let tap = fn(x : Double, y : Double, expected : Int) {
+    down.v = 0
+    pressed.v = 0
+    t.touch(0, x, y)
+    if t.ctx().press_clicks() != expected || (y < 80.0 && down.v != expected) {
+      panic("expected \{expected} on down, got \{down.v} and \{t.ctx().press_clicks()}")
+    }
+    t.touch(2, x, y)
+    if y > 80.0 && pressed.v != expected { panic("expected \{expected} on press, got \{pressed.v}") }
+    t.frame(ms=16.0)
+  }
+  for y in [20.0, 120.0] {
+    tap(20.0, y, 1)
+    t.right_click(20.0, y)
+    if t.ctx().press_clicks() != 1 { panic("secondary button advanced the run") }
+    tap(20.0, y, 2)
+    tap(20.0, y, 3)
+    t.frame(ms=double_click_ms + 1.0)
+    tap(20.0, y, 1)
+    tap(20.0 + double_click_slop + 1.0, y, 1)
+  }
+  t.dispose()
+}
+
+test "press_clicks counts each down once across hosted and tree targets" {
+  let seen : Array[Int] = []
+  let t = Tester::tree(fn(root) {
+    let _ = root.box(fn(b) {
+      let _ = b.width(160.0).height(80.0).says(view::said(view::Role::Button, label="Track drag")).on_drag(fn(d) {
+        if d.kind == view::DragIs::Down { seen.push(d.clicks) }
+      })
+    })
+    let _ = old(root, fn(c) {
+      let id = c.id("hosted")
+      c.box(id=id, w=.Px(160.0), h=.Px(80.0), taps=true, fn() { })
+      c.follow_press(id, fn(step) {
+        match step {
+          .Down(_, _, _) => seen.push(c.press_clicks())
+          _ => ()
+        }
+      })
+    }).width(160.0).height(80.0)
+  }, w=160.0, h=160.0, pointing=.Mouse)
+  t.frame()
+  for y in [79.0, 81.0, 79.0, 81.0] {
+    t.touch(0, 20.0, y)
+    t.touch(2, 20.0, y)
+    t.frame(ms=16.0)
+  }
+  if seen.length() != 4 || seen[0] != 1 || seen[1] != 2 || seen[2] != 3 || seen[3] != 4 {
+    panic("expected consecutive downs across the hosted boundary")
+  }
   t.dispose()
 }
