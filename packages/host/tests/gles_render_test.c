@@ -907,77 +907,77 @@ static double now_ms(void) {
 #define GLES_SEGS(X) \
   X(surface_thread, 0) \
   X(lazy_setup, 0) \
-  X(five_capture, 342) \
+  X(five_capture, 289) \
   X(two_capture, 13) \
-  X(block_merged, 551) \
-  X(block_lens, 43) \
-  X(block_rotated, 13) \
-  X(lookahead_chain, 2064) \
-  X(plain_chain, 2671) \
-  X(cut_chain, 1003) \
-  X(parts_chain, 829) \
-  X(lens_parts, 406) \
-  X(unseen_glass, 151) \
+  X(block_merged, 389) \
+  X(block_lens, 34) \
+  X(block_rotated, 12) \
+  X(lookahead_chain, 1745) \
+  X(plain_chain, 2457) \
+  X(cut_chain, 908) \
+  X(parts_chain, 704) \
+  X(lens_parts, 402) \
+  X(unseen_glass, 164) \
   X(parts_whole, 124) \
-  X(age_rotations, 2941) \
-  X(age_many_buffers, 6621) \
-  X(age_events, 1808) \
-  X(age_typing, 6628) \
-  X(age_unasked, 2947) \
-  X(age_large_change, 1200) \
-  X(block_native_view, 17) \
-  X(direct_slot_blur, 8) \
-  X(slot_pinning, 80) \
-  X(partial_redraw, 34) \
-  X(adaptive_polarity, 158) \
-  X(atlas_pages, 12) \
-  X(tab_wide_dispersion, 93) \
+  X(age_rotations, 2938) \
+  X(age_many_buffers, 6308) \
+  X(age_events, 1797) \
+  X(age_typing, 6552) \
+  X(age_unasked, 3163) \
+  X(age_large_change, 3442) \
+  X(block_native_view, 167) \
+  X(direct_slot_blur, 7) \
+  X(slot_pinning, 95) \
+  X(partial_redraw, 32) \
+  X(adaptive_polarity, 148) \
+  X(atlas_pages, 33) \
+  X(tab_wide_dispersion, 68) \
   X(content_lens, 6) \
-  X(android_sleep_trim, 21) \
-  X(atlas_size_fallback, 3) \
-  X(lazy_first_frame, 292) \
-  X(bare_text_veil, 657) \
-  X(wave_h5, 3999) \
+  X(android_sleep_trim, 18) \
+  X(atlas_size_fallback, 7) \
+  X(lazy_first_frame, 153) \
+  X(bare_text_veil, 510) \
+  X(wave_h5, 3499) \
   X(trim_gpu_error, 0) \
-  X(rounded_clip_bands, 45) \
-  X(bands_border, 231) \
-  X(bands_shadow, 285) \
-  X(lens_cull, 34) \
-  X(gpu_stages, 526) \
-  X(chat_scroll_profile, 1001) \
-  X(under_floor, 110) \
-  X(main_floor, 1308) \
-  X(main_floor_shown_a, 5508) \
-  X(main_floor_shown_b, 5586) \
-  X(main_floor_shown_c, 3750) \
-  X(main_floor_order, 7775) \
-  X(shift_settling, 900) \
-  X(shift_rest_guard, 14) \
-  X(shift_adversarial, 82) \
-  X(blur_fused, 90) \
-  X(soft_edge_cut_round, 60) \
-  X(prog_half, 798) \
-  X(shift_ground, 144) \
-  X(shift_ground_reach, 27) \
+  X(rounded_clip_bands, 39) \
+  X(bands_border, 211) \
+  X(bands_shadow, 277) \
+  X(lens_cull, 31) \
+  X(gpu_stages, 478) \
+  X(chat_scroll_profile, 1003) \
+  X(under_floor, 143) \
+  X(main_floor, 1382) \
+  X(main_floor_shown_a, 4937) \
+  X(main_floor_shown_b, 4926) \
+  X(main_floor_shown_c, 3597) \
+  X(main_floor_order, 6922) \
+  X(shift_settling, 453) \
+  X(shift_rest_guard, 13) \
+  X(shift_adversarial, 76) \
+  X(blur_fused, 86) \
+  X(soft_edge_cut_round, 38) \
+  X(prog_half, 333) \
+  X(shift_ground, 103) \
+  X(shift_ground_reach, 21) \
   X(floor_reads, 0) \
-  X(nav_exit_slide, 2638) \
-  X(glass_overlay_damage, 267) \
+  X(nav_exit_slide, 2363) \
+  X(glass_overlay_damage, 286) \
   X(shape_atlas_quad, 1) \
   X(shape_kind11_gradient, 0) \
-  X(tiler_scroll_direct, 206) \
-  X(scroll_shift_review, 99) \
-  X(glass_topdown_height, 218) \
-  X(shift_trim, 363) \
-  X(fractional_floor, 100) \
-  X(scroll_density_1_0, 203) \
-  X(scroll_density_2_0, 500) \
-  X(scroll_density_3_0, 1244) \
-  X(scroll_density_3_6_0, 1665) \
-  X(scroll_density_2_1, 110) \
-  X(scroll_density_3_1, 129) \
-  X(scroll_density_3_6_1, 182) \
-  X(vertex_attrib_budget, 113) \
-  X(program_recovery, 2822) \
+  X(tiler_scroll_direct, 176) \
+  X(scroll_shift_review, 92) \
+  X(glass_topdown_height, 189) \
+  X(shift_trim, 336) \
+  X(fractional_floor, 88) \
+  X(scroll_density_1_0, 201) \
+  X(scroll_density_2_0, 462) \
+  X(scroll_density_3_0, 859) \
+  X(scroll_density_3_6_0, 1225) \
+  X(scroll_density_2_1, 67) \
+  X(scroll_density_3_1, 92) \
+  X(scroll_density_3_6_1, 134) \
+  X(vertex_attrib_budget, 48) \
+  X(program_recovery, 1975) \
   X(frame_mail_quiet, 0) \
   X(progs_ahead_gate, 168)
 
