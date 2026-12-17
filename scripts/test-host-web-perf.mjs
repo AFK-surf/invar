@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Web host WebGL2 glass blur performance regression test:
 // Ensures blurGlass (blitFramebuffer) and postPass (drawArrays count=3) run for
-// both frosted (kind=5) and liquid (kind=6) glass without calling
-// gl.invalidateFramebuffer on pooled blur FBOs (which triggers ~1 ms/call stalls
-// in Safari / WebKit).
+// both frosted (kind=5) and liquid (kind=6) glass, skipping
+// gl.invalidateFramebuffer on Safari / WebKit (which triggers ~1 ms/call stalls)
+// while calling it on non-WebKit browsers (Chrome / Android TBDR).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -148,7 +148,7 @@ const noop = () => {};
 Object.assign(win, {
   document: doc,
   location: { href: "http://localhost/", search: "", hash: "", origin: "http://localhost", pathname: "/" },
-  navigator: { userAgent: "node", platform: "MacIntel", maxTouchPoints: 0, language: "en", languages: ["en"] },
+  navigator: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15", platform: "MacIntel", maxTouchPoints: 0, language: "en", languages: ["en"] },
   devicePixelRatio: 2,
   innerWidth: 400,
   innerHeight: 300,
@@ -216,6 +216,14 @@ const invals = calls.filter((c) => c.fn === "invalidateFramebuffer");
 
 assert.ok(blits.length >= 2, `expected >= 2 glass capture blits, got ${blits.length}`);
 assert.ok(postDraws.length >= 4, `expected >= 4 postPass draws, got ${postDraws.length}`);
-assert.equal(invals.length, 0, `expected 0 invalidateFramebuffer calls, got ${invals.length}`);
+assert.equal(invals.length, 0, `expected 0 invalidateFramebuffer calls on Safari/WebKit, got ${invals.length}`);
 
-console.log(`test-host-web-perf: OK (blits=${blits.length}, postDraws=${postDraws.length}, invalidateFramebuffer=${invals.length})`);
+// Non-WebKit (Chrome/Android TBDR) discards pooled blur levels/scratches via invalidateFramebuffer.
+win.navigator.userAgent = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+calls.length = 0;
+buf[8] = 0.2;
+H.present(buf, 3, 0.2, 0.9, 0.92);
+const chromeInvals = calls.filter((c) => c.fn === "invalidateFramebuffer");
+assert.ok(chromeInvals.length > 0, `expected > 0 invalidateFramebuffer calls on non-WebKit, got ${chromeInvals.length}`);
+
+console.log(`test-host-web-perf: OK (blits=${blits.length}, postDraws=${postDraws.length}, safariInvals=${invals.length}, chromeInvals=${chromeInvals.length})`);

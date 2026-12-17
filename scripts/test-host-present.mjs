@@ -1219,8 +1219,8 @@ test('a clipped blur keeps the pyramid size sampled by later layers across 256 p
     row.set([0, 0, -1, -1], 16);
     return row;
   });
-  assert.deepEqual(draw(empty), [[1140, 2169], [1140, 1792], [570, 896], [285, 448], [143, 224], [1140, 1792]]);
-  assert.equal(gl.ops.filter(([op]) => op === 'framebufferTexture2D').length, 6);
+  assert.deepEqual(draw(empty), [[1140, 2169], [1140, 1792], [570, 896], [285, 448], [143, 224], [1140, 1792], [570, 896], [285, 448], [143, 224]]);
+  assert.equal(gl.ops.filter(([op]) => op === 'framebufferTexture2D').length, 9);
   // At 3x with 14 points of margin on either side, the padded sizes are 255 and 258.
   for (const size of [57, 58, 57]) {
     const markers = [14, 15].map(kind => {

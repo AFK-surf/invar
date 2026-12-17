@@ -127,6 +127,21 @@
       return false;
     }
   }
+  function isWebKitBrowser() {
+    try {
+      const nav = (typeof window !== 'undefined' && window.navigator)
+        || (typeof navigator !== 'undefined' ? navigator : null);
+      if (!nav) return false;
+      const ua = String(nav.userAgent || '');
+      if (!ua) return false;
+      if (/ipad|iphone|ipod/i.test(ua)) return true;
+      if (/macintosh/i.test(ua) && Number(nav.maxTouchPoints || 0) > 1) return true;
+      return /applewebkit/i.test(ua)
+        && !/chrome|chromium|edg|opr|opera|firefox|electron/i.test(ua);
+    } catch {
+      return false;
+    }
+  }
   function rawRequestedBackend() {
     return String(H.env('INVAR_WEB_BACKEND') || '').trim().toLowerCase();
   }
@@ -5760,7 +5775,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     blPy = [];
     for (let j = 0; j < 4; j++) blPy.push(levelTex(gl.RGBA8, (blPyW + (1 << j) - 1) >> j, (blPyH + (1 << j) - 1) >> j));
     blPy.push(levelTex(gl.RGBA8, blPyW, blPyH));
+    for (let j = 1; j < 4; j++) blPy.push(levelTex(gl.RGBA8, blPy[j].w, blPy[j].h));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  function blPyScratch(j) {
+    return j > 0 ? blPy[4 + j] : blPy[4];
   }
   function ensureBlurLayer(depth, tw, th) {
     if (blW !== tw || blH !== th) {
@@ -6521,7 +6540,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     lv = [];
     for (let j = 0; j < 4; j++) lv.push(levelTex(j === 0 ? gl.RGBA8 : gl.RGB10_A2, (lvW + (1 << j) - 1) >> j, (lvH + (1 << j) - 1) >> j));
     lv.push(levelTex(gl.RGB10_A2, lvW, lvH));
+    for (let j = 1; j < 4; j++) lv.push(levelTex(gl.RGB10_A2, lv[j].w, lv[j].h));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  function lvScratch(j) {
+    return j > 0 ? lv[4 + j] : lv[4];
+  }
+  function canInvalidatePostTarget(dst, clear) {
+    if (!dst || dst.fb == null || !gl || typeof gl.invalidateFramebuffer !== 'function' || isWebKitBrowser()) {
+      return false;
+    }
+    if (clear) return !!(blPy && blPy.includes(dst));
+    return !!(lv && dst !== lv[0] && lv.includes(dst));
   }
   function ensureLensLevels(w, h) {
     if (lensLv && lensW >= w && lensH >= h) return;
@@ -6548,8 +6578,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     const u = pm.u;
     gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
-    // Do not call gl.invalidateFramebuffer on pooled blur FBOs.
-    // Safari WebKit stalls about 1 ms per call, and postPass writes only a sub-rect.
+    // Discard stale tile memory on non-WebKit TBDR GPUs before writing pooled blur levels/scratches.
+    // Safari/WebKit stalls ~1 ms per invalidateFramebuffer call, so skip it there; downstream samplers
+    // clamp strictly inside the written (0,0,w,h) / scissor sub-rect (and blPy passes clear whole).
+    if (canInvalidatePostTarget(dst, clear)) {
+      gl.invalidateFramebuffer(gl.FRAMEBUFFER, [gl.COLOR_ATTACHMENT0]);
+    }
     if (clear) {
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -7083,7 +7117,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   function grabBlurred(m) {
     const dualCut = m.k > 0 ? 0.55 : 0.3;
-    return (m.progressive || (m.dualScale && m.sg <= dualCut) || (m.contained && m.k === 0)) ? lv[4] : lv[m.k];
+    if (m.progressive || (m.contained && m.k === 0)) return lv[4];
+    if (m.dualScale && m.sg <= dualCut) return lvScratch(m.k);
+    return lv[m.k];
   }
 
   function showBlur(m, bt, bw, bh) {
@@ -7157,8 +7193,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
       }
       if (wsg > 0.3) {
-        if (!postPass(lv[3], lw[3], lh[3], lv[4], lw[3], lh[3], 6, wsg, 1, 0)) return;
-        if (!postPass(lv[4], lw[3], lh[3], lv[3], lw[3], lh[3], 6, wsg, 0, 1)) return;
+        const s3 = lvScratch(3);
+        if (!postPass(lv[3], lw[3], lh[3], s3, lw[3], lh[3], 6, wsg, 1, 0)) return;
+        if (!postPass(s3, lw[3], lh[3], lv[3], lw[3], lh[3], 6, wsg, 0, 1)) return;
       }
       const dual = blurParams;
       dual.fill(0);
@@ -7171,13 +7208,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       dual[20] = 1.0 / (d3 * tw3); dual[21] = 1.0 / (d3 * th3);
       dual[22] = 1.0 / tw3;        dual[23] = 1.0 / th3;
       const dualCut = k > 0 ? 0.55 : 0.3;
+      const sk = lvScratch(k);
       if (m.sg > dualCut) {
-        if (!postPass(lv[k], lw[k], lh[k], lv[4], lw[k], lh[k], 2, m.sg, 1, 0)) return;
+        if (!postPass(lv[k], lw[k], lh[k], sk, lw[k], lh[k], 2, m.sg, 1, 0)) return;
         gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t);
-        postPass(lv[4], lw[k], lh[k], lv[k], lw[k], lh[k], 5, m.sg, 0, 1, false, dual);
+        postPass(sk, lw[k], lh[k], lv[k], lw[k], lh[k], 5, m.sg, 0, 1, false, dual);
       } else {
         gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, lv[3].t);
-        postPass(lv[k], lw[k], lh[k], lv[4], lw[k], lh[k], 5, 0.0, 0, 0, false, dual);
+        postPass(lv[k], lw[k], lh[k], sk, lw[k], lh[k], 5, 0.0, 0, 0, false, dual);
       }
       unbindPostExtra();
       return;
@@ -7199,15 +7237,16 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         const sgJ = Math.sqrt(needVar) / (1 << j);
         const small = lw[j] * lh[j] <= MB_BLUR_2D_PX;
         const onePass = fusedOn && sgJ > 0.3 && (small ? sgJ <= MB_BLUR_2D_SG : sgJ <= MB_BLUR_7X7_SG);
+        const sj = lvScratch(j);
         if (onePass) {
-          if (!postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[4], lw[j], lh[j], 1, 0, 0, 0)) return;
+          if (!postPass(lv[j - 1], lw[j - 1], lh[j - 1], sj, lw[j], lh[j], 1, 0, 0, 0)) return;
           blur2dLooks(sgJ, !small, blurParams);
-          if (!postPass(lv[4], lw[j], lh[j], lv[j], lw[j], lh[j], 7, sgJ, 0, 0, false, blurParams)) return;
+          if (!postPass(sj, lw[j], lh[j], lv[j], lw[j], lh[j], 7, sgJ, 0, 0, false, blurParams)) return;
         } else {
           if (!postPass(lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0)) return;
           if (sgJ > 0.3) {
-            if (!postPass(lv[j], lw[j], lh[j], lv[4], lw[j], lh[j], 2, sgJ, 1, 0)) return;
-            if (!postPass(lv[4], lw[j], lh[j], lv[j], lw[j], lh[j], 2, sgJ, 0, 1)) return;
+            if (!postPass(lv[j], lw[j], lh[j], sj, lw[j], lh[j], 2, sgJ, 1, 0)) return;
+            if (!postPass(sj, lw[j], lh[j], lv[j], lw[j], lh[j], 2, sgJ, 0, 1)) return;
           }
         }
         prevVar = Math.max(haveVar, targetPx * targetPx);
@@ -7250,7 +7289,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
     }
     if (m.sg > 0.3) {
-      const from = grabBlurred(m), tmp = contained && k === 0 ? lv[0] : lv[4];
+      const from = grabBlurred(m), tmp = contained && k === 0 ? lv[0] : lvScratch(k);
       if (!postPass(from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m.sg, 1, 0)) return;
       postPass(tmp, lw[k], lh[k], from, lw[k], lh[k], 2, m.sg, 0, 1);
     }
@@ -10959,8 +10998,9 @@ void main() {
             postOk = postPass(blPy[j - 1], lw[j - 1], lh[j - 1], blPy[j], lw[j], lh[j], 1, 0, 0, 0, true);
           }
           if (postOk && sg > 0.3) {
-            postOk = postPass(blPy[k], lw[k], lh[k], blPy[4], lw[k], lh[k], 2, sg, 1, 0, true) &&
-              postPass(blPy[4], lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
+            const tmp = blPyScratch(k);
+            postOk = postPass(blPy[k], lw[k], lh[k], tmp, lw[k], lh[k], 2, sg, 1, 0, true) &&
+              postPass(tmp, lw[k], lh[k], blPy[k], lw[k], lh[k], 2, sg, 0, 1, true);
           }
           if (!postOk) k = 0;
           else if (L.bits && blPy[k]?.t && !webglIsLost()) {
