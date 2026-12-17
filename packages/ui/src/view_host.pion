@@ -3865,7 +3865,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       offsets_flat.push(by)
       // (its column going on by itself: painted anew each frame till that ends, as it is drawn moved so)
       match tree.glide_end_of(by) {
-        Some(end) => self.now_before(end, loc="view_host.pion:1969") |> ignore
+        Some(end) => self.glide_flat_read(end, loc="view_host.pion:1969")
         None => ()
       }
       true

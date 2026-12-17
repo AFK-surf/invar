@@ -1,0 +1,297 @@
+// Flattened `View::slides` subtrees (groups disabled, scaled/blurred/non-square clip, or flat fallback in
+// `list_ride_flat` / `raise_ranges`) have no `Mover` in `Ctx.movers`, so `Ctx::glide_flat_read` must request host
+// frames (`clock_frame_wanted` / `motion_left`) and arm the landing wake at `end` while `t < end`, then rest cleanly
+// once `t >= end` without polluting snapshot/dry-run passes.
+
+import "signals"
+import "view"
+
+///|
+fn sff_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("slides_flat_frame_test: " + msg, loc="slides_flat_frame_test.pion")
+  }
+}
+
+///|
+fn sff_box_y(t : Tester, target : Int64) -> Double {
+  let a = t.presented_instances()
+  let n = a.length() / inst_size
+  let r = ((target >> 24) & 0xFFL).to_double() / 255.0
+  let g_ch = ((target >> 16) & 0xFFL).to_double() / 255.0
+  let b_ch = ((target >> 8) & 0xFFL).to_double() / 255.0
+  for k in 0..<n {
+    let b = k * inst_size
+    if a[b + 5] == 0.0f &&
+    (a[b + 8].to_double() - r).abs() < 0.02 &&
+    (a[b + 9].to_double() - g_ch).abs() < 0.02 &&
+    (a[b + 10].to_double() - b_ch).abs() < 0.02 {
+      return a[b + 1].to_double()
+    }
+  }
+  -1.0
+}
+
+///|
+/// Simulate a real host display loop that only draws when the app actually asked the host for a frame
+/// (`wanted()`, `clock_frame_wanted`, or a due `wake`), without `Tester::frame_unasked`'s `paint_clock_at` bypass.
+fn sff_host_step(t : Tester, step_ms : Double) -> Bool {
+  let next = t.fake.time + step_ms
+  let ask = t.fake.wanted() || t.fake.clock_frame_wanted || (t.fake.wake >= 0.0 && t.fake.wake <= next + due_hair)
+  if !ask {
+    t.fake.time = next
+    return false
+  }
+  t.frame_at(next)
+  true
+}
+
+///|
+test "slides flat fallback: groups=false keeps real host requesting frames until end then rests" {
+  let active = signals::signal(false)
+  let t0_ref : signals::Ref[Double] = signals::ref_new(-1.0)
+  let end_ref : signals::Ref[Double] = signals::ref_new(-1.0)
+  let color = 0x2A7BE4FFL
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v
+        .width(200.0)
+        .height(80.0)
+        .ground(color)
+        .slides(
+          fn(now : Double) {
+            let start = t0_ref.v
+            let end = end_ref.v
+            if start < 0.0 || end <= start {
+              0.0
+            } else {
+              let p = dclamp((now - start) / (end - start), 0.0, 1.0)
+              p * 120.0
+            }
+          },
+          fn() { end_ref.v },
+          across=false,
+          sliding=fn() { active.get() },
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=480.0,
+  )
+  t.set_groups(false)
+  t.frame(ms=16.0)
+  let y_start = sff_box_y(t, color)
+  sff_check(y_start >= 0.0 && y_start < 1.0, "starts at y=0, got \{y_start}")
+  t0_ref.v = t.time()
+  end_ref.v = t.time() + 160.0
+  active.set(true)
+  // First paint frame flips `View::slides` on while flattened (`groups=false`).
+  t.frame(ms=16.0)
+  sff_check(list_heads.is_empty(), "groups=false must take flat path")
+  sff_check(g().motion_left, "flattened View::slides must set motion_left while t < end")
+  sff_check(t.fake.clock_frame_wanted, "flattened View::slides must request a real host frame while t < end")
+  sff_check(!t.at_rest(), "window must not report at_rest while flattened View::slides glides")
+
+  let mut drew = 0
+  let mut mid_y = y_start
+  for step in 0..<12 {
+    if sff_host_step(t, 16.0) {
+      drew += 1
+    }
+    if step == 3 {
+      mid_y = sff_box_y(t, color)
+    }
+  }
+  sff_check(drew >= 8, "real host loop must keep drawing flattened View::slides frames, drew=\{drew}")
+  sff_check(mid_y > y_start + 30.0 && mid_y < y_start + 115.0, "mid-flight y must advance smoothly, got \{mid_y}")
+  let y_end = sff_box_y(t, color)
+  sff_check((y_end - (y_start + 120.0)).abs() < 1.0, "final y must reach 120, got \{y_end}")
+  sff_check(!g().motion_left, "motion_left must clear once t >= end")
+  sff_check(!t.fake.clock_frame_wanted, "host frame request must stop once t >= end")
+  sff_check(t.at_rest(), "window must rest cleanly once flattened View::slides reaches end")
+  t.dispose()
+}
+
+///|
+test "slides flat fallback: groups=true scaled node requests real host frames and rests cleanly" {
+  let active = signals::signal(false)
+  let t0_ref : signals::Ref[Double] = signals::ref_new(-1.0)
+  let end_ref : signals::Ref[Double] = signals::ref_new(-1.0)
+  let color = 0xE45A2AFFL
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        v
+        .width(200.0)
+        .height(80.0)
+        .ground(color)
+        .scale(view::Live::Is(0.95))
+        .slides(
+          fn(now : Double) {
+            let start = t0_ref.v
+            let end = end_ref.v
+            if start < 0.0 || end <= start {
+              0.0
+            } else {
+              let p = dclamp((now - start) / (end - start), 0.0, 1.0)
+              p * 100.0
+            }
+          },
+          fn() { end_ref.v },
+          across=false,
+          sliding=fn() { active.get() },
+        )
+        |> ignore
+      })
+      |> ignore
+    },
+    w=320.0,
+    h=480.0,
+  )
+  t.set_groups(true)
+  t.frame(ms=16.0)
+  let y_start = sff_box_y(t, color)
+  sff_check(y_start >= 0.0, "scaled box must be found, got \{y_start}")
+  t0_ref.v = t.time()
+  end_ref.v = t.time() + 128.0
+  active.set(true)
+  t.frame(ms=16.0)
+  sff_check(list_heads.is_empty(), "scaled View::slides must take flat path on groups=true host")
+  sff_check(g().motion_left && t.fake.clock_frame_wanted, "scaled flat View::slides must request real host frames")
+
+  let mut drew = 0
+  for _ in 0..<10 {
+    if sff_host_step(t, 16.0) {
+      drew += 1
+    }
+  }
+  sff_check(drew >= 6, "scaled flat View::slides must keep driving real host frames, drew=\{drew}")
+  let y_end = sff_box_y(t, color)
+  sff_check((y_end - (y_start + 100.0)).abs() < 2.0, "scaled flat View::slides must land at +100, got \{y_end} from \{y_start}")
+  sff_check(!g().motion_left && !t.fake.clock_frame_wanted && t.at_rest(), "scaled flat View::slides must rest once t >= end")
+  t.dispose()
+}
+
+///|
+test "slides flat fallback: raise_ranges overlapping a gliding View::slides requests real host frames" {
+  let end_ref : signals::Ref[Double] = signals::ref_new(260.0)
+  let slide_id : signals::Ref[view::NodeId] = signals::ref_new(view::NodeId::{ at: -1, gen: 0 })
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(v : view::View) {
+        slide_id.v = v.id()
+        v.width(100.0).height(40.0).slides(fn(_) { 0.0 }, fn() { end_ref.v }, across=false) |> ignore
+      })
+      |> ignore
+    },
+    w=200.0,
+    h=200.0,
+  )
+  t.draw()
+  let c = t.ctx()
+  let saved_clock = c.clock
+  let saved_heads = list_heads_lend()
+  let saved_spans = ride_spans.copy()
+  let saved_flat = offsets_flat.copy()
+  let saved_ninst = c.ninst
+  let saved_mode = dr.mode
+  let saved_shooting = shooting.v
+  let saved_dry = dry_run_glyphs.v
+  let saved_ref = looks_ref_pass.v
+
+  c.clock = 100.0
+  c.ninst = 0
+  for idx in 0..<2 {
+    c.emit_rect((idx * 10).to_double(), 0.0, 8.0, 8.0, 0.0, 0xFF0000FFL, 0.0, 0L, 1.0)
+  }
+  list_heads.clear()
+  ride_spans.clear()
+  offsets_flat.clear()
+  dr.mode = 0
+  shooting.v = false
+  dry_run_glyphs.v = false
+  looks_ref_pass.v = false
+
+  // Prepare a minimal cached group + header at index 0 spanning [0, 2) and overlap it with raise_ranges([(0, 1)]).
+  let k = ride_kept_new(
+    rev=0,
+    x=0.0,
+    y=0.0,
+    ax=0.0,
+    ay=0.0,
+    a=1.0,
+    ux=0.0,
+    uy=0.0,
+    scale=1.0,
+    zoom=1.0,
+    glyphs=0,
+    owned=false,
+    clip=FixedArray::make(16, 0.0),
+    inst=FixedArray::make(2 * inst_size, 0.0f),
+    moves=FixedArray::make(2, 0),
+    spots=empty_ride_spots,
+    owners_o=[],
+    owners_x0=[],
+    owners_x1=[],
+    owners_tat=[],
+    owners_tgen=[],
+    owners_mk=[],
+    reach_x0=0.0,
+    reach_y0=0.0,
+    reach_x1=0.0,
+    reach_y1=0.0,
+    inside_x=true,
+    inside_y=true,
+    nodes=1,
+    kept=empty_ride_kept,
+    group=99991,
+    heads=false,
+    out=2,
+    anew=false,
+    pictures=empty_ride_spots,
+    scrims=0,
+    band_ats=[],
+    glass_ats=[],
+    has_outer_clip=false,
+    moves_union=0,
+    clips_match_e=true,
+  )
+  ride_groups.set(99991, k)
+  let hc = FixedArray::make(4, 0.0)
+  c.list_head_put(0, 99991, 0, 2, 0.0, 0.0, 0.0, slide_id.v, 1.0, 0.0, 0.0, hc)
+  ride_spans.push(0)
+  c.motion_read = false
+  c.wake_at = -1.0
+
+  c.raise_ranges([(0, 1)])
+  sff_check(c.motion_read, "overlapping raise_ranges must set motion_read for gliding View::slides")
+  sff_check(c.wake_at == 260.0, "overlapping raise_ranges must arm landing wake at 260.0, got \{c.wake_at}")
+
+  // Snapshot / shooting pass must not pollute motion_read or wake_at.
+  shooting.v = true
+  c.ninst = 2
+  c.list_head_put(0, 99991, 0, 2, 0.0, 0.0, 0.0, slide_id.v, 1.0, 0.0, 0.0, hc)
+  ride_spans.push(0)
+  c.motion_read = false
+  c.wake_at = -1.0
+  c.raise_ranges([(0, 1)])
+  sff_check(!c.motion_read && c.wake_at < 0.0, "shooting pass must not pollute motion_read or wake_at")
+
+  ride_groups.remove(99991)
+  c.clock = saved_clock
+  c.ninst = saved_ninst
+  list_heads.clear()
+  for h in saved_heads { list_heads.push(h) }
+  ride_spans.clear()
+  for sp in saved_spans { ride_spans.push(sp) }
+  offsets_flat.clear()
+  for f in saved_flat { offsets_flat.push(f) }
+  dr.mode = saved_mode
+  shooting.v = saved_shooting
+  dry_run_glyphs.v = saved_dry
+  looks_ref_pass.v = saved_ref
+  t.dispose()
+}

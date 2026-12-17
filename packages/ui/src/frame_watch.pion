@@ -428,6 +428,20 @@ fn Ctx::now_before(self : Ctx, end : Double, loc~ : String = "") -> Double {
 }
 
 ///|
+/// A gliding offset (`Tree::glide_end_of`) that fell back to flat painting (`offsets_flat`): read the clock for paint
+/// invalidation and keep the host scheduling frames at display rate (with a final wake at `end`) when drawing live,
+/// matching `list_looks` so flattened `View::slides` animations do not stall on hosts without `Tester::frame_unasked`.
+fn Ctx::glide_flat_read(self : Ctx, end : Double, loc~ : String = "") -> Unit {
+  if self.clock < end {
+    self.now_before(end, loc~) |> ignore
+    if dr.mode == 0 && !shooting.v && !dry_run_glyphs.v && !looks_ref_pass.v {
+      self.motion_read = true
+      self.wake_at_time(end, later=true, loc~)
+    }
+  }
+}
+
+///|
 /// The frames' clock (ms), followed as Ctx::now is, read for `who`'s motion (an Anim stepped to the frame): the
 /// performance record names that motion (Mover::told_as) as what read it, not the place it was read at.
 

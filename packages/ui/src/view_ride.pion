@@ -3517,7 +3517,7 @@ fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, layered : Bool, n : Int, e : 
   match view_app.v {
     Some(tree) =>
     match tree.glide_end_of(l.by) {
-      Some(end) => self.now_before(end, loc="view_ride.pion:1444") |> ignore
+      Some(end) => self.glide_flat_read(end, loc="view_ride.pion:1444")
       Option::None => ()
     }
     Option::None => ()
@@ -3626,7 +3626,7 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     match view_app.v {
       Some(tree) =>
       match tree.glide_end_of(l.by) {
-        Some(end) => ignore(self.now_before(end, loc="view_ride.pion:list_ride_end"))
+        Some(end) => self.glide_flat_read(end, loc="view_ride.pion:list_ride_end")
         Option::None => ()
       }
       Option::None => ()
