@@ -11469,6 +11469,8 @@ void main() {
     const v = views.get(id);
     if (!v) return;
     views.delete(id);
+    v.still = null;
+    v.grab = undefined;
     if (v.kind === 1) {
       if (v.frameRequest != null) v.el.cancelVideoFrameCallback?.(v.frameRequest);
       freeVideoPicture(v);
@@ -11522,10 +11524,17 @@ void main() {
     else if (op === 4) v.el.playbackRate = value;
     // how loud, 0 to 1 (NativeView::volume)
     else if (op === 10) v.el.volume = Math.max(0, Math.min(1, value));
-    // a frame grabbed (op 21, or the one shown: 22): this host grabs none; failed, said so (viewText's 2: "-1", once)
     else if (op === 21 || op === 22) {
-      v.grab = '-1';
-      tell(OUTSIDE_GRAB, id, -1);
+      // The current frame is readable, but the exact frame shown by the compositor is not.
+      const png = op === 21 ? captureVideoPng(v) : null;
+      v.still = png && png.length ? png : null;
+      v.grab = v.still ? '2' : '-1';
+      tell(OUTSIDE_GRAB, id, v.still ? 1 : -1);
+      // Each request needs its own notification even when the view id stays the same.
+      told.delete(OUTSIDE_GRAB + ':' + id);
+    } else if (op === 23) {
+      v.grab = undefined;
+      v.still = null;
     }
   };
   H.viewText = (id, what) => {
@@ -11537,10 +11546,19 @@ void main() {
   };
   H.viewStill = (id) => {
     const v = views.get(id);
+    if (v && v.still) {
+      const png = v.still;
+      v.still = null;
+      return png;
+    }
+    return captureVideoPng(v);
+  };
+  function captureVideoPng(v) {
     if (!v || !v.el || typeof document === 'undefined') return new Uint8Array(0);
     const el = v.el;
     const tag = (el.tagName || '').toUpperCase();
     if (tag !== 'VIDEO' && tag !== 'CANVAS') return new Uint8Array(0);
+    if (tag === 'VIDEO' && typeof el.readyState === 'number' && el.readyState < 2) return new Uint8Array(0);
     const w = tag === 'VIDEO' ? (el.videoWidth | 0) : (el.width | 0);
     const h = tag === 'VIDEO' ? (el.videoHeight | 0) : (el.height | 0);
     if (w <= 0 || h <= 0) return new Uint8Array(0);
@@ -11561,7 +11579,7 @@ void main() {
     } catch {
       return new Uint8Array(0);
     }
-  };
+  }
   H.viewInfo = (id, out) => {
     const v = views.get(id);
     if (!v) return -1;
