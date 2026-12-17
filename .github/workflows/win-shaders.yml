@@ -525,8 +525,27 @@ jobs:
       - name: Setup MSVC Developer Environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
 
+      - name: Restore Windows Pion CAS cache
+        id: embed-cas
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: invar-win-embed-cas-v2-${{ env.PION_SHA }}-${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'packages/causal/**/*.pion', 'packages/codec/**/*.pion', 'packages/collections/**/*.pion', 'packages/color/**/*.pion', 'packages/damage/**/*.pion', 'packages/flex/**/*.pion', 'packages/halt/**/*.pion', 'packages/headless/**/*.pion', 'packages/headless_core/**/*.pion', 'packages/host/**/*.pion', 'packages/hostapi/**/*.pion', 'packages/icons/**/*.pion', 'packages/lg/**/*.pion', 'packages/motion/**/*.pion', 'packages/paint/**/*.pion', 'packages/pixels/**/*.pion', 'packages/redacted/**/*.pion', 'packages/shader_source/**/*.pion', 'packages/signals/**/*.pion', 'packages/skia/**/*.pion', 'packages/text/**/*.pion', 'packages/ui/**/*.pion', 'packages/ui_context/**/*.pion', 'packages/ui_effect/**/*.pion', 'packages/updater_cli/**/*.pion', 'packages/updater_sys/**/*.pion', 'packages/view/**/*.pion', 'packages/zip/**/*.pion', '!packages/**/*_test.pion', '!packages/**/*_wbtest.pion', '!packages/damage/parity/**', 'packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', 'packages/host/compat/**', 'packages/host/tools/fetch-webview2.sh', 'packages/updater_sys/native/updater_sys.h', 'packages/updater_sys/native/updater_sys.c', 'packages/updater_sys/native/updater_sys_win.c', 'examples/embed_host/guest/**') }}
+          # The bare prefix carries the compiler-independent obj/cstub_*.o (keyed by C compiler, SDK and sources)
+          # across a PION_SHA bump; Pion units and pion_rt_msvc_ objects hash the compiler/runtime, so never mix.
+          restore-keys: |
+            invar-win-embed-cas-v2-${{ env.PION_SHA }}-
+            invar-win-embed-cas-v2-
+
+      - name: Check restored CAS for native objects
+        id: cstub-probe
+        if: steps.embed-cas.outputs.cache-hit != 'true' && github.ref != 'refs/heads/main'
+        shell: cmd
+        run: if exist "%RUNNER_TEMP%\pion-cas\obj\cstub_*.o" echo present=true>>"%GITHUB_OUTPUT%"
+
       - name: Compute Windows cstub cache key
         id: win-cstub-env
+        if: steps.embed-cas.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/main' || steps.cstub-probe.outputs.present != 'true')
         shell: pwsh
         env:
           CSTUB_HASH: ${{ hashFiles('packages/**/pion.toml', 'examples/embed_host/guest/pion.toml', 'packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', 'packages/host/compat/**', 'packages/host/tools/fetch-webview2.sh', 'packages/hostapi/native/**', 'packages/updater_sys/native/updater_sys.h', 'packages/updater_sys/native/updater_sys.c', 'packages/updater_sys/native/updater_sys_win.c') }}
@@ -542,20 +561,9 @@ jobs:
           "cstub_prefix=$prefix" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "cstub_key=$prefix-$($env:CSTUB_HASH)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Restore Windows Pion CAS cache
-        id: embed-cas
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/pion-cas
-          key: invar-win-embed-cas-v2-${{ env.PION_SHA }}-${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'packages/causal/**/*.pion', 'packages/codec/**/*.pion', 'packages/collections/**/*.pion', 'packages/color/**/*.pion', 'packages/damage/**/*.pion', 'packages/flex/**/*.pion', 'packages/halt/**/*.pion', 'packages/headless/**/*.pion', 'packages/headless_core/**/*.pion', 'packages/host/**/*.pion', 'packages/hostapi/**/*.pion', 'packages/icons/**/*.pion', 'packages/lg/**/*.pion', 'packages/motion/**/*.pion', 'packages/paint/**/*.pion', 'packages/pixels/**/*.pion', 'packages/redacted/**/*.pion', 'packages/shader_source/**/*.pion', 'packages/signals/**/*.pion', 'packages/skia/**/*.pion', 'packages/text/**/*.pion', 'packages/ui/**/*.pion', 'packages/ui_context/**/*.pion', 'packages/ui_effect/**/*.pion', 'packages/updater_cli/**/*.pion', 'packages/updater_sys/**/*.pion', 'packages/view/**/*.pion', 'packages/zip/**/*.pion', '!packages/**/*_test.pion', '!packages/**/*_wbtest.pion', '!packages/damage/parity/**', 'packages/host/native/**', '!packages/host/native/webview2/**', '!packages/host/native/apple_*', '!packages/host/native/mac_*', '!packages/host/native/ios_*', '!packages/host/native/linux_*', '!packages/host/native/android_*', '!packages/host/native/gles_*', 'packages/host/compat/**', 'packages/host/tools/fetch-webview2.sh', 'packages/updater_sys/native/updater_sys.h', 'packages/updater_sys/native/updater_sys.c', 'packages/updater_sys/native/updater_sys_win.c', 'examples/embed_host/guest/**') }}
-          # The bare prefix carries the compiler-independent obj/cstub_*.o (keyed by C compiler, SDK and sources)
-          # across a PION_SHA bump; Pion units and pion_rt_msvc_ objects hash the compiler/runtime, so never mix.
-          restore-keys: |
-            invar-win-embed-cas-v2-${{ env.PION_SHA }}-
-            invar-win-embed-cas-v2-
-
       - name: Restore Windows Pion cstub cache (reuse native C/C++ .o across PION_SHA bumps)
         id: cstub-cache
+        if: steps.win-cstub-env.outputs.cstub_key != ''
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
@@ -564,31 +572,45 @@ jobs:
           key: ${{ steps.win-cstub-env.outputs.cstub_key }}
           restore-keys: |
             ${{ steps.win-cstub-env.outputs.cstub_prefix }}-
-          lookup-only: ${{ steps.embed-cas.outputs.cache-hit == 'true' }}
 
-      - name: Build real embed_guest.dll with pinned Pion and run host_win.exe E2E
+      - name: Build real embed_guest.dll with pinned Pion and compile host_win.exe
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          $env:CC = 'C:\Program Files\LLVM\bin\clang.exe'
+          $env:PION_WIN_ABI = 'msvc'
+          $env:PIONC = "$PWD\.pion\out\pionc_win_s3.exe"
+          $env:PION_QBE = "$PWD\.pion\out\qbe.exe"
+          $env:PION_RT_LIB = ''
+          $env:CPATH = "$PWD\.pion\runtime"
+          if (-not (Test-Path "$env:CPATH\pion_rt.c")) { throw 'Missing pinned runtime' }
+          $env:PION_CACHE_DIR = "$env:RUNNER_TEMP\pion-cas"
+          $env:PION_CACHE_MAX_MB = '1024'
+          New-Item -ItemType Directory -Force build_win_embed | Out-Null
+          $hostBuild = Start-Process cl.exe -NoNewWindow -PassThru -ArgumentList @(
+            '/nologo', '/Od', '/Zi', '/W3', '/WX', '/utf-8', '/DWIN32_LEAN_AND_MEAN', '/D_CRT_SECURE_NO_WARNINGS',
+            'examples\embed_host\host_win.c', '/Fo:build_win_embed\host_win.obj', '/Fe:build_win_embed\host_win.exe',
+            '/link', '/STACK:16777216', 'user32.lib', 'gdi32.lib'
+          )
+          try {
+            & $env:PIONC build --no-main --emit-cdylib build_win_embed\embed_guest.dll examples\embed_host\guest
+            $guestRC = $LASTEXITCODE
+          } finally {
+            $hostBuild.WaitForExit()
+          }
+          if ($guestRC -ne 0 -or $hostBuild.ExitCode -ne 0) {
+            throw "Guest build exited $guestRC, host build exited $($hostBuild.ExitCode)"
+          }
+
+      - name: Verify DLL exports and run host_win.exe E2E
         shell: cmd
         run: |
           set "PATH=C:\Program Files\LLVM\bin;%PATH%"
-          set "CC=C:\Program Files\LLVM\bin\clang.exe"
-          set "PION_WIN_ABI=msvc"
-          set "PIONC=%CD%\.pion\out\pionc_win_s3.exe"
-          set "PION_QBE=%CD%\.pion\out\qbe.exe"
-          set "PION_RT_LIB="
-          if not exist "%CD%\.pion\runtime\pion_rt.c" (echo missing .pion\runtime\pion_rt.c & exit /b 1)
-          set "CPATH=%CD%\.pion\runtime"
-          set "PION_CACHE_DIR=%RUNNER_TEMP%\pion-cas"
-          set "PION_CACHE_MAX_MB=1024"
-          mkdir build_win_embed 2>nul
-          "%PIONC%" build --no-main --emit-cdylib build_win_embed\embed_guest.dll examples\embed_host\guest
-          if errorlevel 1 exit /b 1
           llvm-readobj --coff-exports build_win_embed\embed_guest.dll | findstr /C:"guest_embed_init"
           if errorlevel 1 exit /b 1
           llvm-readobj --coff-exports build_win_embed\embed_guest.dll | findstr /C:"guest_embed_has_label"
           if errorlevel 1 exit /b 1
           dumpbin /headers build_win_embed\embed_guest.dll | findstr /I "entry point subsystem characteristics"
-          cl.exe /nologo /O2 /Zi /W3 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS examples\embed_host\host_win.c /Fo:build_win_embed\ /Fe:build_win_embed\host_win.exe /link /STACK:16777216 user32.lib gdi32.lib
-          if errorlevel 1 exit /b 1
           set "INVAR_ALLOW_OPAQUE_CLEAR=1"
           rem the glass drawn as it is on this WARP runner (a software adapter would draw it solid: host/DESKTOP.md)
           set "INVAR_GLASS=liquid"
@@ -684,11 +706,11 @@ jobs:
           }
           "@ | Set-Content -Encoding utf8 $trialSrc
 
-          cl.exe /nologo /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS /DTRIAL_MODE_STR='"old"' $trialSrc /Fo:"$work\old.obj" /Fe:"$work\app_old.exe" | Out-Null
+          cl.exe /nologo /Od /W3 /WX /D_CRT_SECURE_NO_WARNINGS /DTRIAL_MODE_STR='"old"' $trialSrc /Fo:"$work\old.obj" /Fe:"$work\app_old.exe" | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "compile app_old.exe failed" }
-          cl.exe /nologo /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS /DTRIAL_MODE_STR='"good"' $trialSrc /Fo:"$work\good.obj" /Fe:"$work\app_good.exe" | Out-Null
+          cl.exe /nologo /Od /W3 /WX /D_CRT_SECURE_NO_WARNINGS /DTRIAL_MODE_STR='"good"' $trialSrc /Fo:"$work\good.obj" /Fe:"$work\app_good.exe" | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "compile app_good.exe failed" }
-          cl.exe /nologo /O2 /W3 /WX /D_CRT_SECURE_NO_WARNINGS /DTRIAL_MODE_STR='"crash"' $trialSrc /Fo:"$work\crash.obj" /Fe:"$work\app_crash.exe" | Out-Null
+          cl.exe /nologo /Od /W3 /WX /D_CRT_SECURE_NO_WARNINGS /DTRIAL_MODE_STR='"crash"' $trialSrc /Fo:"$work\crash.obj" /Fe:"$work\app_crash.exe" | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "compile app_crash.exe failed" }
 
           # Chain A: happy path (commit-health + preserve unrelated user file + clean backup)
@@ -769,7 +791,7 @@ jobs:
 
       - name: Check Windows cstub save budget
         id: cstub-save-budget
-        if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.win-cstub-env.outputs.cstub_key != '' && steps.cstub-cache.outputs.cache-hit != 'true' }}
         shell: pwsh
         run: |
           $rem = [int64]$env:JOB_START_EPOCH + 170 - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -785,7 +807,7 @@ jobs:
 
       - name: Save Windows Pion cstub cache
         id: cstub-save
-        if: ${{ success() && github.ref == 'refs/heads/main' && steps.cstub-cache.outputs.cache-hit != 'true' && steps.cstub-save-budget.outputs.ok == 'true' }}
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.win-cstub-env.outputs.cstub_key != '' && steps.cstub-cache.outputs.cache-hit != 'true' && steps.cstub-save-budget.outputs.ok == 'true' }}
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
