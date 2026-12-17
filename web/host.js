@@ -4779,6 +4779,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
             if (bp.sg > (bp.k > 0 ? 0.55 : 0.3)) startPost(2);
             startPost(5);
           } else if (bp.isProgressive) {
+            // (cut round: contained, its capture made over first, mode 3: contained.h)
+            if (f32[o + 4] !== 0 || f32[o + 24] > 0 || f32[o + 25] > 0 || f32[o + 26] > 0 || f32[o + 27] > 0 ||
+                f32[o + 44] > 0 || f32[o + 45] > 0 || f32[o + 46] > 0 || f32[o + 47] > 0) startPost(3);
             let prevVar = 0;
             for (let j = 1; j <= bp.k; j++) {
               startPost(1);
@@ -6797,13 +6800,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     // (a capture outside the part drawn: neither copied nor drawn. One that meets it is in it whole: @damage)
     if (cutOn && (px1 <= cut[0] || cut[0] + cut[2] <= px0 || pb1 <= cut[1] || cut[1] + cut[3] <= pb0)) return null;
     const w = px1 - px0, h = pb1 - pb0;
-    const contained = isContained && (f32[a + 4] !== 0 ||
+    // (a progressive blur cut round contained too, its box its capture's: contained.h)
+    const contained = (isContained || isProgressive) && (f32[a + 4] !== 0 ||
       [24, 25, 26, 27, 44, 45, 46, 47].some((i) => f32[a + i] > 0));
     let edge = null;
     if (contained) {
       edge = grabEdge;
       edge.set([px0 / sc, (Hh - pb0) / sc, 1 / sc, -1 / sc], 0);
       edge.set([f32[a], f32[a + 1], f32[a] + f32[a + 2], f32[a + 1] + f32[a + 3]], 4);
+      if (isProgressive) {
+        edge[4] = Math.min(edge[4], capX0); edge[5] = Math.min(edge[5], capY0);
+        edge[6] = Math.max(edge[6], capX1); edge[7] = Math.max(edge[7], capY1);
+      }
       for (let i = 0; i < 4; i++) {
         // (the rounded rect it is cut to whole, 60-63; with none, its square cut, 16-19: contained.h)
         edge[8 + i] = f32[a + 36 + i]; edge[12 + i] = f32[a + (f32[a + 24] > 0 || f32[a + 25] > 0 || f32[a + 26] > 0 || f32[a + 27] > 0 ? 60 : 16) + i];
@@ -7071,6 +7079,14 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       return;
     }
     if (m.progressive) {
+      if (contained) {
+        // (cut round, contained.h: the capture's pixels outside the cut taken from inside it first, mode 3, then back
+        // in lv[0], which the levels and mode 4 read; lv[4] the levels' scratch after)
+        if (!postPass(lv[0], w, h, lv[4], w, h, 3, 0, 0, 0, false, m.edge)) return;
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, lv[4].fb);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, lv[0].fb);
+        gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      }
       let prevVar = 0;
       for (let j = 1; j <= k; j++) {
         const targetPx = progLevelPx(m.sp, j, k);

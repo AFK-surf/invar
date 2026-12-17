@@ -5148,7 +5148,9 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
     }
   }
 #endif
-  m->contained = is_contained ? mb_contained_make(&m->edge, a, px0 / sc, (top - pb0) / sc, 1.0f / sc, -1.0f / sc) : 0;
+  // (a progressive blur cut round contained too, its box its capture's: contained.h)
+  const float cap_box[4] = {cap_x0, cap_y0, cap_x1, cap_y1};
+  m->contained = (is_contained || is_progressive) ? mb_contained_make_in(&m->edge, a, px0 / sc, (top - pb0) / sc, 1.0f / sc, -1.0f / sc, cap_box) : 0;
   m->progressive = is_progressive;
   m->dual_scale = is_dual;
   m->dual_w = dual_w;
@@ -5182,7 +5184,8 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   if (is_progressive && k == 0 && sp > 0.5f) k = 1;
   if (is_progressive && sp >= 2.5f && k < 2) k = 2;
   // (half: k >= 1, and no rim: a rim is drawn whole over the blur, never lifted with it over the surface beneath)
-  m->half = is_progressive && k >= 1 && !has_rim && !prog_half_off;
+  // (cut round, contained: whole size, its capture made over first, mode 3, before the levels: blur_into)
+  m->half = is_progressive && !m->contained && k >= 1 && !has_rim && !prog_half_off;
   // what is left of the deviation once the halvings' and the last look's (bilinear) spread are taken out
   float sk = sp / (float)(1 << k);
   float pre = k > 0 ? 0.75f * (1.0f - powf(0.25f, (float)k)) / 3.0f + 1.0f / 6.0f : 0.0f;
@@ -5653,6 +5656,15 @@ static int blur_into(const Grab *m, level *out) {
     return 1;
   }
   if (m->progressive) {
+    if (m->contained) {
+      // (cut round, contained.h: the capture's pixels outside the cut taken from inside it first, mode 3, then back in
+      // lv[0], which the levels and mode 4 read; lv[4] the levels' scratch after)
+      glUniform4fv(pu_c, 9, (const float *)&m->edge);
+      post_pass(&lv[0], w, h, &lv[4], w, h, 3, 0, 0, 0);
+      gl_bind_fb(GL_READ_FRAMEBUFFER, lv[4].fb);
+      gl_bind_fb(GL_DRAW_FRAMEBUFFER, lv[0].fb);
+      glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
     // (half size: the capture halved by blits into lv[4], the box: from target_fb, or the chain's copy, the same
     // either way: blit_half_of_grab)
     if (m->half) blit_half_of_grab(m, from_target, &lv[4]);

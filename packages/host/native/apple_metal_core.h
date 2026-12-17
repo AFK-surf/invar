@@ -3203,7 +3203,9 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
   if (py1 > th) py1 = th;
   if (px1 <= px0 || py1 <= py0 || x1 <= x0 || y1 <= y0) return 0;
   m->px0 = px0; m->py0 = py0; m->w = px1 - px0; m->h = py1 - py0;
-  m->contained = is_contained ? mb_contained_make(&m->edge, a, px0 / sc, py0 / sc, 1.0f / sc, 1.0f / sc) : 0;
+  // (a progressive blur cut round contained too, its box its capture's: contained.h)
+  const float cap_box[4] = {cap_x0, cap_y0, cap_x1, cap_y1};
+  m->contained = (is_contained || is_progressive) ? mb_contained_make_in(&m->edge, a, px0 / sc, py0 / sc, 1.0f / sc, 1.0f / sc, cap_box) : 0;
   m->progressive = is_progressive;
   m->dual_scale = is_dual;
   m->dual_w = dual_w;
@@ -3400,6 +3402,12 @@ static int blur_into(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab 
   if (m->progressive) {
     ensure_ltmp(lw[0], lh[0]);
     if (!ltmp || !lv[1] || !lv[2] || !lv[3]) return 0;
+    if (m->contained) {
+      // (cut round, contained.h: the capture's pixels outside the cut taken from inside it first, mode 3, then back in
+      // lv[0], which the levels and mode 4 read; ltmp is the levels' scratch after)
+      post_pass(cb, lv[0], lw[0], lh[0], ltmp, lw[0], lh[0], 3, 0, 0, 0, &m->edge);
+      if (!copy_rect_render(cb, ltmp, 0, 0, lw[0], lh[0], lv[0], 0, 0, NO, YES)) return 0;
+    }
     float prev_var = 0.0f;
     for (int j = 1; j <= k; j++) {
       post_pass(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL);

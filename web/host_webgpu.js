@@ -7647,6 +7647,17 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         return 1;
       }
       if (m.progressive) {
+        if (contained) {
+          // (cut round, contained.h: the capture's pixels outside the cut taken from inside it first, mode 3, then
+          // back in lv[0], which the levels and mode 4 read; lv[4] mode 4's own)
+          const sc = rtScale();
+          const edgeCopy = blurParams;
+          edgeCopy.set(m.edge);
+          edgeCopy[0] = m.px0 / sc; edgeCopy[1] = py0 / sc;
+          edgeCopy[2] = 1 / sc; edgeCopy[3] = 1 / sc;
+          if (wgpuPostPass(enc, state, lv[0], w, h, lv[4], w, h, 3, 0, 0, 0, false, edgeCopy) < 0) return -1;
+          if (wgpuBlitPass(enc, state, lv[4].view, lv[0].view, lv[0].fmt, w, h, 0, 0) < 0) return -1;
+        }
         let prevVar = 0;
         for (let j = 1; j <= k; j++) {
           const targetPx = progLevelPx(m.sp, j, k);

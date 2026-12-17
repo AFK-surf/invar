@@ -7176,7 +7176,7 @@ struct Grab {
   int vis_x, vis_y, vis_w, vis_h;
   float sp, sg_f, dual_w, dual_wsp;
   float pbox[4], prr[4];  // progressive blur's shape (slots 52..59)
-  MBContained edge;       // contained frosted glass's edge (mb_contained_make), the pre-pass's
+  MBContained edge;       // contained frosted glass's edge (mb_contained_make_in), the pre-pass's
   GU g;                   // the glass's uniforms the capture says (gb, shape, rad, misc[0..1])
   int stream_hole_n;
   GrabStreamHole stream_holes[MB_GRAB_STREAMS];
@@ -7369,7 +7369,9 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
     if (vy1 <= vy0) { vy0 = 0; vy1 = h; }
     vis_x = vx0; vis_y = vy0; vis_w = vx1 - vx0; vis_h = vy1 - vy0;
   }
-  int contained = is_contained ? mb_contained_make(&m->edge, a, px0 / sc, py0 / sc, 1.0f / sc, 1.0f / sc) : 0;
+  // (a progressive blur cut round contained too, its box its capture's: contained.h)
+  const float cap_box[4] = {cap_x0, cap_y0, cap_x1, cap_y1};
+  int contained = (is_contained || is_progressive) ? mb_contained_make_in(&m->edge, a, px0 / sc, py0 / sc, 1.0f / sc, 1.0f / sc, cap_box) : 0;
   float sharp_fade = fminf(fmaxf((blur_r - 1.5f) / 1.5f, 0.0f), 1.0f);
   sharp_fade = sharp_fade * sharp_fade * (3.0f - 2.0f * sharp_fade);
   float crisp = fminf(dual_w / 0.10f, 1.0f);
@@ -7605,6 +7607,16 @@ static level *blur_grab(ID3D11RenderTargetView *target, const Grab *m, int pw, i
     ctx->Draw(3, 0);
     ctx->PSSetShaderResources(0, 4, none4);
   } else if (is_progressive && m->prog) {
+    if (contained && edge_ps) {
+      // (cut round, contained.h: the capture's pixels outside the cut taken from inside it first, mode 3, then back in
+      // lv[0], which the levels and mode 4 read; lv[4] is mode 4's own. Back by a pass, not a copy: lv[4]'s format,
+      // R10G10B10A2, is of another group than lv[0]'s B8G8R8A8, which CopySubresourceRegion cannot cross; a Gaussian
+      // along no direction looks at the one point, the same texel, each 8-bit value back as it was)
+      ctx->PSSetShader(edge_ps, NULL, 0);
+      post_pass(&lv[0], w, h, &lv[4], w, h, 3, 0, 0, 0);
+      ctx->PSSetShader(pps, NULL, 0);
+      post_pass(&lv[4], w, h, &lv[0], w, h, 2, 0.25f, 0, 0);
+    }
     float prev_var = 0.0f;
     for (int j = 1; j <= k; j++) {
       post_pass(&lv[j - 1], lw[j - 1], lh[j - 1], &lv[j], lw[j], lh[j], 1, 0, 0, 0);

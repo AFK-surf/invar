@@ -954,6 +954,7 @@ static double now_ms(void) {
   X(shift_rest_guard, 14) \
   X(shift_adversarial, 82) \
   X(blur_fused, 90) \
+  X(soft_edge_cut_round, 60) \
   X(prog_half, 798) \
   X(shift_ground, 144) \
   X(shift_ground_reach, 27) \
@@ -11581,6 +11582,68 @@ int main(int argc, char **argv) {
   // the post program's fallback halves the same from the surface as from a chain's copy; and glass with a rim lit is
   // kept whole size, the same to the byte both ways.
   // (GLES_PROG_HALF_DUMP=dir: each frame's pixels written there, bottom row first, RGBA)
+  // A soft scroll edge in a sheet cut round (its clip's corners 38) over a dim ground: its blur takes in nothing of
+  // the dim around the sheet (its capture's pixels outside the cut taken from inside it, contained.h; whole size,
+  // never halved), its corners as light as its middle, and still the blue below the edge it fades at (its capture
+  // reaching 2 blurs past it).
+  SEG(soft_edge_cut_round) {
+    int f0 = failed;
+    int saved_fw = fb_w, saved_fh = fb_h;
+    double saved_w = cur_w, saved_h = cur_h, saved_sc = cur_scale;
+    GLuint saved_tfb = target_fb;
+    fb_w = 800;
+    fb_h = 600;
+    cur_scale = 2.0;
+    cur_w = 400.0;
+    cur_h = 300.0;
+    GLuint s_tex = 0, s_fb = 0;
+    glGenTextures(1, &s_tex);
+    glBindTexture(GL_TEXTURE_2D, s_tex);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, fb_w, fb_h);
+    glGenFramebuffers(1, &s_fb);
+    glBindFramebuffer(GL_FRAMEBUFFER, s_fb);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_tex, 0);
+    CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    target_fb = s_fb;
+    float a[4 * MB_INST];
+    rect_at(a, 0, 0, 400, 300, 0, 0.3, 0.3, 0.3, 0, 400, 300);
+    float *sh = a + MB_INST;
+    rect_at(sh, 20, 20, 360, 280, 0, 0.96, 0.96, 0.96, 0, 400, 300);
+    sh[36] = sh[37] = 38.0f;
+    float *bub = a + 2 * MB_INST;
+    rect_at(bub, 150, 100, 100, 40, 0, 0.2, 0.4, 1.0, 0, 400, 300);
+    float *g = a + 3 * MB_INST;
+    rect_at(g, 20, 20, 360, 80, 5, 1, 1, 1, -1, 400, 300);
+    g[6] = 1.0f; g[7] = 32.0f; g[11] = 0.0f; g[15] = 1.0f; g[22] = -1.0f; g[54] = 100.0f; g[55] = 50.0f;
+    g[16] = 20.0f; g[17] = 20.0f; g[18] = 380.0f; g[19] = 300.0f;
+    g[24] = g[25] = 38.0f;
+    g[60] = 20.0f; g[61] = 20.0f; g[62] = 380.0f; g[63] = 300.0f;
+    glass_forget();
+    canvas_lost();
+    gl_present(a, 4, 1.0, 1.0, 1.0);
+    unsigned char *px = pixels_of_fb(target_fb);
+    // (GL's rows from the foot)
+#define CUT_PX(x, y) (px + ((size_t)(fb_h - 1 - (int)((y) * 2.0)) * (size_t)fb_w + (size_t)((x) * 2.0)) * 4)
+    const unsigned char *corner = CUT_PX(38, 36), *middle = CUT_PX(100, 36), *halo = CUT_PX(200, 60);
+#undef CUT_PX
+    printf("gles_render: soft_edge_cut_round corner %d/%d/%d middle %d/%d/%d halo B-R %d\n", corner[0], corner[1],
+           corner[2], middle[0], middle[1], middle[2], (int)halo[2] - (int)halo[0]);
+    CHECK(abs((int)corner[0] - (int)middle[0]) <= 1 && abs((int)corner[1] - (int)middle[1]) <= 1 &&
+          abs((int)corner[2] - (int)middle[2]) <= 1);
+    CHECK((int)halo[2] - (int)halo[0] >= 4);
+    free(px);
+    glDeleteFramebuffers(1, &s_fb);
+    glDeleteTextures(1, &s_tex);
+    target_fb = saved_tfb;
+    fb_w = saved_fw; fb_h = saved_fh;
+    cur_w = saved_w; cur_h = saved_h; cur_scale = saved_sc;
+    glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+    glass_forget();
+    canvas_lost();
+    CHECK(feedback_loops == 0 && glGetError() == GL_NO_ERROR);
+    if (failed == f0) printf("gles_render: soft_edge_cut_round ok\n");
+  }
+
   SEG(prog_half) {
     int f0 = failed;
     int saved_fw = fb_w, saved_fh = fb_h;
