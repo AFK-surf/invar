@@ -2296,7 +2296,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
     if !desk.mouse_drags {
       c.edge = 0
     }
-    c.press_late = field_touch_feel() && c.drag_scroll != 0
+    c.press_late = field_finger_waits() && c.drag_scroll != 0
     // a list moving on its own (flung, springing back from an end) is caught wherever on it the finger lands, and the
     // press presses nothing in it: the finger drags it from there at once; on what scrolls or drags its own way in it
     // (a table or a code block that scrolls sideways, a row swiped across), stopped, the press goes the finger's way
@@ -2341,7 +2341,7 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       // (Compose's tap); a finger that moves on drags what is under it (the list), the field untouched
       // Android's: a field takes the focus and the caret where it is tapped, the finger lifted where it came down
       // (Compose's tap); a finger that moves on drags what is under it (the list), the field untouched
-      Some(_) if field_touch_feel() => c.editor_tap = target
+      Some(_) if field_finger_waits() => c.editor_tap = target
       Some(st) => {
         // (where it was to be put by a point not yet laid out (Field::pick_at): this press after it)
         st.pick_wait = Option::None
@@ -3325,11 +3325,11 @@ fn view_settle_deferred() -> Bool {
 }
 
 ///|
-/// A key as what is up takes it: ⌘. typed as a Mac's keys go, while a modal layer is up (the tree's or an old view's),
-/// is Escape, as AppKit's cancelOperation: a dialog's, a sheet's or a menu's cancel .
+/// A key as what is up takes it: ⌘. typed as an Apple device's keys go (macOS/iOS/iPadOS), while a modal layer is up
+/// (the tree's or an old view's), is Escape, as AppKit's cancelOperation: a dialog's, a sheet's or a menu's cancel.
 /// With none up, ⌘. is the app's own keys' (a chat's stop).
 fn cancel_key(code : Int, mods : Int) -> (Int, Int) {
-  guard keys_system() == 0 && mods == mod_cmd && code == key_of_char('.') else { return (code, mods) }
+  guard h_apple_keys() && mods == mod_cmd && code == key_of_char('.') else { return (code, mods) }
   let tree_modal = match view_app.v {
     Some(t) => t.modal_top() is Some(_)
     Option::None => false

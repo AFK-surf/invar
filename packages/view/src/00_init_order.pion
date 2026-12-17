@@ -203,7 +203,8 @@ pub let tracker_horizon_ms : Double = 100.0
 
 pub let tracker_gap_ms : Double = 40.0
 
-let track_size : Int = 20
+// 32 samples cover the full 100 ms horizon on 240 Hz touch digitizers (25 samples inclusive) without clipping oldest samples.
+let track_size : Int = 32
 
 let transition_depth : signals::Ref[Int] = signals::ref_new(0)
 

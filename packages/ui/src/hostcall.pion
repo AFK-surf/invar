@@ -474,12 +474,31 @@ fn h_keys() -> Int {
 }
 
 ///|
+/// Whether the system whose keys are typed uses Apple's ⌘ command key (macOS 0 or iOS/iPadOS 1).
+fn h_apple_keys() -> Bool {
+  let k = h_keys()
+  k == 0 || k == 1
+}
+
+///|
 /// Whose system's touches and fields this app has (`feel_as`): the host's own unless the app said another's.
+/// On Web (`platform() == 4`), mobile browsers inherit the underlying iOS (`1`) or Android (`2`) touch/scroll feel
+/// from `h_keys()`, while desktop browsers keep `4` (Desktop) and explicit `feel_as(...)` overrides still take precedence.
 fn h_feel() -> Int {
   if feel_over.v >= 0 {
     feel_over.v
   } else {
-    platform()
+    let p = platform()
+    if p == 4 {
+      let k = h_keys()
+      if k == 1 || k == 2 {
+        k
+      } else {
+        p
+      }
+    } else {
+      p
+    }
   }
 }
 

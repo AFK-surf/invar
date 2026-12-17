@@ -2053,7 +2053,7 @@ fn Tester::drive_while(self : Tester, script : String, max~ : Int, each~ : (Test
 /// A modifier as a script names it (`key` and `mods`), with cmd following the host's command key.
 fn modifier_named(name : String) -> Option[Int] {
   match name {
-    "cmd" => Some(if h_keys() == 0 { mod_cmd } else { mod_ctrl })
+    "cmd" => Some(if h_apple_keys() { mod_cmd } else { mod_ctrl })
     "ctrl" => Some(mod_ctrl)
     "alt" | "option" => Some(mod_alt)
     "shift" => Some(mod_shift_key)

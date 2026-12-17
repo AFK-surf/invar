@@ -1071,7 +1071,7 @@ fn EditorState::key_edit(self : EditorState, code : Int, mods : Int, now : Doubl
       }
     } else if code == key_enter {
       // (⌘Enter, Ctrl+Enter elsewhere, where Enter is a new line and that sends: `command_sends`)
-      let command = (mods & (if h_keys() == 0 { mod_cmd } else { mod_ctrl })) != 0
+      let command = (mods & (if h_apple_keys() { mod_cmd } else { mod_ctrl })) != 0
       match self.tree_node {
         Some(nid) =>
         match tree_fields.get(nid) {
