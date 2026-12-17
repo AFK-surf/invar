@@ -141,32 +141,28 @@ fn moved_ms(per : Double, over : Double, from : Double, to : Double) -> Double {
 fn moved_turn_scale(per : Double, over : Double, from : Double, to : Double, v : Double) -> (Double, Option[flex::ComeWith]) {
   if per != 1.0 {
     let u = if per > 0.0 { per } else { 1.0 }
-    let along = if over >= 0.0 && over > (to - from).abs() * u + 0.5 {
-      Some(flex::ComeWith::{ start: 0.0, ends: ui::move_ms(over) })
-    } else {
-      None
-    }
-    (u, along)
+    (u, come_along(over, over >= 0.0 && over > (to - from).abs() * u + 0.5))
   } else if from >= 0.0 && from <= 1.0 && (to == 0.0 || to == 1.0) && v.abs() <= 20.0 {
     if over > 1.0 {
-      let along = if (to - from).abs() < 1.0 {
-        Some(flex::ComeWith::{ start: 0.0, ends: ui::move_ms(over) })
-      } else {
-        None
-      }
-      (over, along)
+      (over, come_along(over, (to - from).abs() < 1.0))
     } else {
       // Normalized 0..1 progress with bare `moved()` (forward duration is always `move_least_ms == @ui.move_ms(24.0)`):
       // map 1.0 unit to 24pt so `@flex.come_move_ms`'s 0.5pt rest cutoff never truncates the return leg to 0ms.
       (24.0, Option::None)
     }
   } else {
-    let along = if over >= 0.0 && over > (to - from).abs() + 0.5 {
-      Some(flex::ComeWith::{ start: 0.0, ends: ui::move_ms(over) })
-    } else {
-      None
-    }
-    (1.0, along)
+    (1.0, come_along(over, over >= 0.0 && over > (to - from).abs() + 0.5))
+  }
+}
+
+///|
+/// The way `over` points long a turned-back Move comes along (@flex.come_way's `along`), where it `goes` further than
+/// its own way; none where it does not.
+fn come_along(over : Double, goes : Bool) -> Option[flex::ComeWith] {
+  if goes {
+    Some(flex::ComeWith::{ start: 0.0, ends: ui::move_ms(over) })
+  } else {
+    None
   }
 }
 
@@ -281,8 +277,7 @@ pub fn spring_duration(ratio : Double, stiffness : Double, d : Double, v : Doubl
   let mut hi = last + 0.001
   for _ in 0..<40 {
     let m = (lo + hi) / 2.0
-    let (x, _) = spring_at(ratio, stiffness, p0, v0, m)
-    if x.abs() >= 1.0 {
+    if spring_pos_at(ratio, stiffness, p0, v0, m).abs() >= 1.0 {
       lo = m
     } else {
       hi = m
@@ -402,8 +397,7 @@ pub fn Spec::value_at(self : Spec, ms : Double, dur : Double, from : Double, to 
         (to + x, xv * 1000.0)
       }
     }
-    Spec::Snap(_) => (from, v)
-    Spec::Motion(_) => (from, v)
+    _ => (from, v)
   }
 }
 

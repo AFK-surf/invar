@@ -212,9 +212,10 @@ fn spring_pos_at(ratio : Double, stiffness : Double, d : Double, v : Double, t :
 /// Position-only counterpart of `Spec::value_at` (returns `.0` without tuple allocation or velocity evaluation).
 /// Keep all branches and arithmetic in sync with `Spec::value_at` in `spec.pion`.
 pub fn Spec::pos_at(self : Spec, ms : Double, dur : Double, from : Double, to : Double, v : Double) -> Double {
-  let t = ui::gone_ms(ms)
-  match self {
+  let t = match self {
+    Spec::Spring(ratio, k, _, delay) => return spring_pos_after(ratio, k, delay, ms, dur, from, to, v)
     Spec::Motion(tr) => {
+      let t = ui::gone_ms(ms)
       if t < tr.delay {
         return from
       }
@@ -223,18 +224,12 @@ pub fn Spec::pos_at(self : Spec, ms : Double, dur : Double, from : Double, to : 
       let u = (if t >= end { dur } else { t }) - tr.delay
       return g.next(u).value
     }
-    _ => ()
+    _ => ui::gone_ms(ms)
   }
   if t >= ui::gone_ms(dur) {
     return to
   }
   match self {
-    Spec::Spring(ratio, k, _, delay) => {
-      if t < delay {
-        return from
-      }
-      to + spring_pos_at(ratio, k, from - to, v, (t - delay) / 1000.0)
-    }
     Spec::Tween(len, ease, delay) => {
       if t < delay {
         return from
@@ -255,8 +250,24 @@ pub fn Spec::pos_at(self : Spec, ms : Double, dur : Double, from : Double, to : 
         to + flex::move_pos_at(from - to, v / 1000.0, t - delay, moved_ms(per, over, from, to))
       }
     }
-    Spec::Snap(_) => from
-    Spec::Motion(_) => from
+    _ => from
+  }
+}
+
+///|
+/// Where a spring (`ratio`, `stiffness`, held `delay` ms at its start) is `ms` after it set out from `from` to `to` at
+/// `v` (per second), its length `dur`: Spec::pos_at's, op for op (its time on the moments' grid, at `to` once its
+/// length is out), its spec's numbers said alone.
+fn spring_pos_after(ratio : Double, stiffness : Double, delay : Double, ms : Double, dur : Double, from : Double, to : Double, v : Double) -> Double {
+  let t = ui::gone_ms(ms)
+  // (well before its length is out (within 1e9 ms, the moments' grid puts a length less than 1e-6 ms off it): not at
+  // its end, that grid's length worked out only near it)
+  if !(t < dur - 0.5 && dur.abs() < 1.0e9) && t >= ui::gone_ms(dur) {
+    to
+  } else if t < delay {
+    from
+  } else {
+    to + spring_pos_at(ratio, stiffness, from - to, v, (t - delay) / 1000.0)
   }
 }
 

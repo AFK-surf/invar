@@ -47,10 +47,8 @@ pub fn Way::at(self : Way, t : Double) -> (Double, Double) {
   if self.dur <= 0.0 {
     (self.to, 0.0)
   } else if t >= self.end() {
-    // (at its end: where its spec has it once its length is out (Spec::value_at at its length made whole ms), which a way of
-    // its own (inertia) may make other than where it was sent; still)
-    // use Spec::pos_at (Perf-85)
-    (self.spec.pos_at(self.dur.ceil(), self.dur, self.from, self.to, self.v0), 0.0)
+    // (at its end: where value_at has it then, still)
+    (self.value_at(t), 0.0)
   } else if t <= self.start {
     (self.from, self.v0)
   } else {
@@ -63,16 +61,33 @@ pub fn Way::at(self : Way, t : Double) -> (Double, Double) {
 
 ///|
 /// Where it is at `t`.
-// use Spec::pos_at without velocity/tuple allocation (Perf-85)
+// use Spec::pos_at without velocity/tuple allocation (Perf-85); a spring's worked out here, its spec's numbers read
+// in place
 pub fn Way::value_at(self : Way, t : Double) -> Double {
-  if self.dur <= 0.0 {
-    self.to
-  } else if t >= self.end() {
-    self.spec.pos_at(self.dur.ceil(), self.dur, self.from, self.to, self.v0)
-  } else if t <= self.start {
+  let dur = self.dur
+  if dur <= 0.0 {
+    return self.to
+  }
+  let start = self.start
+  // (before its length is out, before its end too: its length made whole ms worked out only past that)
+  if !(t < start + dur) && t >= start + dur.ceil() {
+    // (at its end: where its spec has it once its length is out (Spec::pos_at at its length made whole ms): where it
+    // was sent, unless it is a way of its own (inertia, keyframes: Spec::Motion) that may end elsewhere; any other
+    // spec's length made whole ms is never less than its length, on the moments' grid too)
+    match self.spec {
+      Spec::Motion(_) => self.spec.pos_at(dur.ceil(), dur, self.from, self.to, self.v0)
+      _ => self.to
+    }
+  } else if t <= start {
     self.from
   } else {
-    self.spec.pos_at(t - self.start, self.dur, self.from, self.to, self.v0)
+    let ms = t - start
+    // (a spring's numbers read in place, nothing kept of its spec)
+    let (ratio, k, delay) = match self.spec {
+      Spec::Spring(ratio, k, _, delay) => (ratio, k, delay)
+      _ => return self.spec.pos_at(ms, dur, self.from, self.to, self.v0)
+    }
+    spring_pos_after(ratio, k, delay, ms, dur, self.from, self.to, self.v0)
   }
 }
 
@@ -83,33 +98,12 @@ pub fn Way::head_path(self : Way) -> Option[view::HeadPath] {
   if self.dur <= 0.0 {
     return Option::None
   }
-  match self.spec {
-    Spec::Spring(ratio, k, _, delay) =>
-    Some(
-      view::HeadPath::new(
-        view::HeadPathKind::Spring(ratio, k),
-        delay~,
-        from=self.from,
-        to=self.to,
-        v0=self.v0,
-        start=self.start,
-        dur=self.dur,
-      ),
-    )
-    Spec::Tween(len, ease, delay) =>
-    Some(
-      view::HeadPath::new(
-        view::HeadPathKind::Tween(len, ui::ease_number(ease)),
-        delay~,
-        from=self.from,
-        to=self.to,
-        v0=self.v0,
-        start=self.start,
-        dur=self.dur,
-      ),
-    )
-    _ => Option::None
+  let (kind, delay) = match self.spec {
+    Spec::Spring(ratio, k, _, delay) => (view::HeadPathKind::Spring(ratio, k), delay)
+    Spec::Tween(len, ease, delay) => (view::HeadPathKind::Tween(len, ui::ease_number(ease)), delay)
+    _ => return Option::None
   }
+  Some(view::HeadPath::new(kind, delay~, from=self.from, to=self.to, v0=self.v0, start=self.start, dur=self.dur))
 }
 
 ///|

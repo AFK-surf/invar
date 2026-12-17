@@ -25,30 +25,29 @@ pub fn NodeWay::new(v : Double) -> NodeWay {
 /// drops both the timeline moment and `self.due`.
 fn NodeWay::arm(self : NodeWay, n : view::View) -> Unit {
   if self.way.ends_at() >= 0.0 && n.alive() {
-    let unkeep : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
-    let drop_unkeep = fn() {
-      match unkeep.v {
-        Some(f) => {
-          unkeep.v = Option::None
-          f()
-        }
-        Option::None => ()
-      }
-    }
+    // (this arming's own, let go once: stopped or its node let go, its end's call stops nothing and its node's letting
+    // go clears nothing, so a way set going anew before either is made (a window's action hook) is never called off)
+    let armed : signals::Ref[Bool] = signals::ref_new(true)
+    // (at its end: its keeping by `n` let go (stop: the moment itself done already), what reads it told)
     let stop_moment = n.at_moment(self.way.end(), fn() {
-      drop_unkeep()
-      self.due = Option::None
+      if armed.v {
+        self.stop()
+      }
       self.ended.set(self.ended.untracked() + 1)
     })
-    unkeep.v = Some(n.owns_while(fn() {
-      unkeep.v = Option::None
-      stop_moment()
-      self.due = Option::None
-    }))
+    // (`n` let go mid-way: the moment called off with it, nothing of it kept, nothing let go twice)
+    let unkeep = n.owns_while(fn() {
+      if armed.v {
+        armed.v = false
+        stop_moment()
+        self.due = Option::None
+      }
+    })
+    // (called once, by stop alone, which takes it off first: what it arms let go, its end's call to stop then nothing)
     self.due = Some(fn() {
-      drop_unkeep()
+      armed.v = false
+      unkeep()
       stop_moment()
-      self.due = Option::None
     })
   } else {
     self.due = Option::None
