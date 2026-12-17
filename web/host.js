@@ -5145,6 +5145,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     while (m > 1 && c < 16) { m >>= 1; c++; }
     return c;
   }
+  // Keep cut in canvas coordinates. Only a level-zero child draw has a local GL origin.
+  function blurBottom() {
+    return cutOn && target && blPy && target === blPy[0].fb ? cut[1] : 0;
+  }
   function drawingBlurLayer() {
     return target != null && (blFb.includes(target) || (blPy && target === blPy[0].fb)) ? 1 : 0;
   }
@@ -5175,7 +5179,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (u.u_origin) gl.uniform2f(u.u_origin, lensOx, lensOy);
     if (u.u_scale) gl.uniform1f(u.u_scale, rs);
     if (u.u_blur_layer) gl.uniform1i(u.u_blur_layer, drawingBlurLayer());
-    if (u.u_top) gl.uniform1f(u.u_top, lensPh > 0 ? lensPh : rh);
+    if (u.u_top) gl.uniform1f(u.u_top, lensPh > 0 ? lensPh : rh - blurBottom());
     if (u.u_map) gl.uniform4fv(u.u_map, gmap);
     if (u.u_uvc) gl.uniform4fv(u.u_uvc, guvc);
     if (u.u_gb) gl.uniform4fv(u.u_gb, ggb);
@@ -7530,10 +7534,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // the main programs' state, after the passes
   function mainState() {
     gl.bindFramebuffer(gl.FRAMEBUFFER, target);
-    gl.viewport(0, 0, rtW(), rtH());
+    const bottom = blurBottom();
+    gl.viewport(0, 0 - bottom, rtW(), rtH());
     if (cutOn) {
       gl.enable(gl.SCISSOR_TEST);
-      gl.scissor(cut[0], cut[1], cut[2], cut[3]);
+      gl.scissor(cut[0], cut[1] - bottom, cut[2], cut[3]);
     } else {
       gl.disable(gl.SCISSOR_TEST);
     }
@@ -7867,6 +7872,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   function drawBanded(start, end, count) {
     const W = rtW(), Hh = rtH(), sc = rtScale();
+    const bottom = blurBottom();
     const toX0 = cutOn ? cut[0] : 0;
     const toY0 = cutOn ? Hh - (cut[1] + cut[3]) : 0;
     const toX1 = cutOn ? cut[0] + cut[2] : W;
@@ -7902,11 +7908,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           }
           prevFlat = flat;
         }
-        gl.scissor(bandOut[o], Hh - bandOut[o + 3], bandOut[o + 2] - bandOut[o], bandOut[o + 3] - bandOut[o + 1]);
+        gl.scissor(bandOut[o], Hh - bandOut[o + 3] - bottom, bandOut[o + 2] - bandOut[o], bandOut[o + 3] - bandOut[o + 1]);
         drawRun(i, 1);
       }
       if (prevFlat) useGl(progNow);
-      if (cutOn) gl.scissor(cut[0], cut[1], cut[2], cut[3]);
+      if (cutOn) gl.scissor(cut[0], cut[1] - bottom, cut[2], cut[3]);
       else gl.disable(gl.SCISSOR_TEST);
       s = i + 1;
     }
@@ -10443,10 +10449,25 @@ void main() {
             continue;
           }
         }
-        // At the GL origin the scissored pixels already line up with level zero.
-        // Keep the full viewport for drawing and the pyramid's own texture size
-        // for postPass: normalizing by the canvas size can round differently.
-        const direct = depth === 0 && !passthrough && px0 === 0 && pb0 === 0 && simpleBlurLayer(start, n);
+        // At the GL origin the child pixels already line up with level zero.
+        // For plain fills above it, translate the viewport and GL scissors together.
+        // Keep the canvas viewport size and the pyramid's own sample normalization.
+        const origin = depth === 0 && !passthrough && px0 === 0 && pb0 === 0 && simpleBlurLayer(start, n);
+        // plainLayerEnd and plainBlurBits exclude nesting, textures, adaptive ink
+        // and rotation. Also reject strokes, donors, notches and interpolated fades.
+        let shifted = depth === 0 && !passthrough && px0 === 0 && pb0 > 0 && !!layer.bits &&
+          !lensPh && !lensVpW && !lensVpH && !lensOx && !lensOy && f32[bi + 5] === 14;
+        if (shifted) {
+          const end = start + 1 + layer.bits.length / INST;
+          shifted = f32[end * INST + 5] === 15;
+          for (let i = start + 1; shifted && i < end; i++) {
+            const b = i * INST;
+            shifted = f32[b + 5] === 0 && f32[b + 6] === 0 && f32[b + 21] === 0 &&
+              f32[b + 22] === 0 && !(donorOf && donorOf[i]) &&
+              f32[b + 53] === 0 && f32[b + 55] === 0 && f32[b + 57] === 0 && f32[b + 59] === 0;
+          }
+        }
+        const direct = origin || shifted;
         if (direct) ensureBlurPy(bw, bh);
         else ensureBlurLayer(depth, tw, th);
         // An empty pair cannot draw directly. Keep both allocations: later
@@ -10870,7 +10891,7 @@ void main() {
         useGl(progRect);
         gl.uniform2f(urVp, tw / sc, th / sc);
         gl.uniform1f(urScale, sc);
-        gl.uniform1f(urTop, th);
+        gl.uniform1f(urTop, th - blurBottom());
         gl.uniform1i(urBlur, drawingBlurLayer());
       } else {
         if (basic && own) pk = clipProgram(pk, SHORT_INDEX[pk], needed);

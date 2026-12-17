@@ -1003,8 +1003,9 @@ test('unchanged plain blur reuses only the last intact pyramid, with a fresh com
   assert.equal(save().blPyCache, null);
 });
 
-test('origin blur draws plain children into the first pyramid level, including on partial redraw', () => {
-  const { H, gl } = makeHost({ w: 380, h: 723, dpr: 3 });
+test('left-aligned blur draws plain children into the first pyramid level, including on partial redraw', () => {
+  const { H, gl, win } = makeHost({ w: 380, h: 723, dpr: 3, instrument: source => source
+    .replace(/function postPass\([^)]*\) {/, '$& if (window.failPost) return false;') });
   const g = gl.gl, attachments = new Map();
   const begin = (x = 19, y = 550, h = 173, sigma = 36) => {
     const b = inst(x, y, 342, h, 14);
@@ -1018,7 +1019,7 @@ test('origin blur draws plain children into the first pyramid level, including o
     gl.recording(true);
     presentDamaged(H, { buf, n: rows.length }, dirty);
     // Track both binding points: showing the retained canvas is a separate blit to null.
-    let read, target, texture, child, source;
+    let read, target, texture, child, source, composite, unit, image;
     const copies = [], screen = [];
     for (const [op, a, b, c, d, ...rest] of gl.ops) {
       if (op === 'bindFramebuffer') {
@@ -1026,14 +1027,19 @@ test('origin blur draws plain children into the first pyramid level, including o
         if (a !== g.READ_FRAMEBUFFER) target = b;
       }
       if (op === 'framebufferTexture2D') attachments.set(d, target);
-      if (op === 'bindTexture') texture = b;
+      if (op === 'activeTexture') unit = a;
+      if (op === 'bindTexture') {
+        texture = b;
+        if (unit === g.TEXTURE1) image = b;
+      }
       if (op === 'drawArraysInstanced' && !child) child = target;
       if (op === 'drawArrays' && !source) source = attachments.get(texture);
+      if (op === 'drawArraysInstanced') composite = attachments.get(image);
       if (op === 'blitFramebuffer') (target === null ? screen : copies).push({
         read, target, rect: [a, b, c, d, ...rest.slice(0, 4)],
       });
     }
-    return { child, source, copies, screen };
+    return { child, source, copies, screen, composite };
   }
   function direct(rows, dirty) {
     const r = draw(rows, dirty);
@@ -1059,10 +1065,59 @@ test('origin blur draws plain children into the first pyramid level, including o
   assert.ok(gl.ops.some(([op, x, y, w, h]) => op === 'scissor' && w < 1140 && h < 849));
 
   assert.equal(draw(layer, damage).source, undefined, 'unchanged direct blur skips downsampling');
+  const scissors = () => gl.ops.filter(([op]) => op === 'scissor').map(op => op.slice(1));
+  const tops = () => gl.ops.filter(([op, loc]) => op === 'uniform1f' && loc.u === 'u_top').map(op => op[2]);
+  const rounded = inst(0, 170, 380, 530, 0);
+  rounded.fill(46, 36, 40);
+  for (const [open, child, bottom, height] of [
+    [begin(19, 425), fill, 45, 1179],
+    [begin(19, 550, 50), fill, 39, 810],
+    [begin(19, 247 + 2 / 3, 342), rounded, 70, 1686],
+  ]) {
+    const rows = [open, child, end];
+    direct(rows);
+    const views = gl.ops.filter(([op]) => op === 'viewport').map(op => op.slice(1));
+    assert.ok(views.some(([, y, w, h]) => y === -bottom && w === 1140 && h === 2169));
+    assert.deepEqual(views.at(-1), [0, 0, 1140, 2169]);
+    assert.deepEqual(scissors()[0], [0, 0, 1140, height]);
+    assert.deepEqual(tops(), [2169 - bottom, 2169]);
+    const hit = draw(rows);
+    assert.equal(hit.source, undefined);
+    assert.equal(hit.copies.length, 0);
+    assert.deepEqual(tops(), [2169]);
+  }
+
+  // Force a miss inside an existing partial canvas. The child bands use local
+  // scissors, then the composite restores the original damage in canvas space.
+  const shifted = [begin(19, 425), rounded, end];
+  const partial = direct(shifted, damage);
+  const cuts = scissors();
+  assert.ok(cuts.length > 5);
+  assert.deepEqual(cuts.slice(-3, -1), [[0, 21, 1140, 5], [0, 0, 1140, 1179]]);
+  assert.deepEqual(cuts.at(-1), cuts[0]);
+  assert.ok(cuts[0][2] < 1140);
+  assert.deepEqual(tops(), [2124, 2169]);
+  assert.equal(partial.screen.length, 1);
+  assert.ok(partial.screen[0].read !== partial.child);
+
+  // A failed first pass composites the child's level zero without caching it.
+  rounded[8] = 0.5;
+  win.failPost = true;
+  const failed = draw(shifted);
+  assert.equal(failed.source, undefined);
+  assert.ok(failed.child && failed.child === failed.composite);
+  assert.equal(failed.copies.length, 0);
+  assert.deepEqual(tops(), [2124, 2169]);
+  win.failPost = false;
+  direct(shifted);
+  assert.equal(draw(shifted).source, undefined);
+
+  const offset = begin(19, 425);
   for (const [rows, x, y] of [
     [[begin(111), fill, end], 3, 0],
-    [[begin(19, 425), fill, end], 0, 45],
-    [[begin(19, 550, 50), fill, end], 0, 39],
+    ...[[5, 2], [6, 1], [20, 1], [21, 1], [22, 1], [23, -3], [32, 1], [35, 1],
+      [53, 5], [55, -5], [57, 5], [59, -5]].map(([slot, value]) =>
+      [[offset, Object.assign(fill.slice(), { [slot]: value }), end], 0, 45]),
     [[begin(), ...Array(9).fill(fill), end], 0, 0],
     [[begin(), fill, inst(30, 600, 90, 55, 0, 1), end], 0, 0],
     [[begin(), fill, inst(30, 600, 90, 55, 1), end], 0, 0],
@@ -1076,6 +1131,7 @@ test('origin blur draws plain children into the first pyramid level, including o
     assert.equal(copies[0].target, source);
   }
   assert.equal(draw([begin(), ...layer, end]).copies.length, 2);
+  assert.equal(draw([offset, ...shifted, end]).copies.length, 2);
   assert.equal(draw([begin(), end]).copies.length, 1);
   const pass = draw([begin(19, 550, 173, 0), fill, end]);
   assert.equal(pass.copies.length, 0);
@@ -1126,7 +1182,11 @@ test('only adjacent top-level blur markers with two reversed clips omit the laye
   }
   const fill = inst(40, 12, 20, 20, 0);
   assert.deepEqual(draw([open, open, close, close]), [...work, ...work]);
-  assert.deepEqual(draw([open, fill, close]), [composite, ...work]);
+  // A plain child still draws, runs all five passes and composites, without the copy.
+  assert.deepEqual(draw([open, fill, close]), [composite, ...Array(5).fill('drawArrays'), composite]);
+  const rotated = fill.slice();
+  rotated[32] = 0.1;
+  assert.deepEqual(draw([open, rotated, close]), [composite, ...work]);
   const opacity = pair(10, 0);
   opacity[0][6] = 1;
   assert.deepEqual(draw(opacity), [composite]);
