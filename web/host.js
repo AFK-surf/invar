@@ -5736,14 +5736,99 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     return new Uint32Array(f32.buffer, f32.byteOffset + (start + 1) * INST * 4, (last - start - 1) * INST);
   }
+  function blurBitsShiftEq(prevBits, curBits, dpx, dpy, sc) {
+    const dx = dpx / sc, dy = dpy / sc;
+    const sf = Math.fround(sc);
+    if (prevBits.length !== curBits.length || (curBits.length % INST) !== 0) return false;
+    const prevF = new Float32Array(prevBits.buffer, prevBits.byteOffset, prevBits.length);
+    const curF = new Float32Array(curBits.buffer, curBits.byteOffset, curBits.length);
+    const eps = 1e-4;
+    for (let off = 0; off < curBits.length; off += INST) {
+      const uRclip1On = curF[off + 60] !== 0 || curF[off + 61] !== 0 || curF[off + 62] !== 0 || curF[off + 63] !== 0;
+      const sRclip1On = prevF[off + 60] !== 0 || prevF[off + 61] !== 0 || prevF[off + 62] !== 0 || prevF[off + 63] !== 0;
+      const uRclip2On = curF[off + 44] !== 0 || curF[off + 45] !== 0 || curF[off + 46] !== 0 || curF[off + 47] !== 0;
+      const sRclip2On = prevF[off + 44] !== 0 || prevF[off + 45] !== 0 || prevF[off + 46] !== 0 || prevF[off + 47] !== 0;
+      if (uRclip1On !== sRclip1On || uRclip2On !== sRclip2On) return false;
+      for (let j = 0; j < INST; j++) {
+        const p = prevF[off + j], c = curF[off + j];
+        if (Number.isNaN(p) || Number.isNaN(c)) return false;
+        if (j === 0) {
+          if (!(Math.abs(c - (p + dx)) <= eps)) return false;
+        } else if (j === 1) {
+          if (!(Math.abs(c - (p + dy)) <= eps)) return false;
+        } else if (j >= 16 && j <= 19) {
+          const d = (j & 1) ? dy : dx;
+          if (Math.abs(p) >= 1e8) {
+            if (curBits[off + j] !== prevBits[off + j]) return false;
+          } else {
+            if (!(Math.abs(c - (p + d)) <= eps)) return false;
+            const dp = (j & 1) ? dpy : dpx;
+            const ps = p * sc, cs = c * sc;
+            const lo = j < 18;
+            const roundEdge = lo ? Math.ceil : Math.floor;
+            if (roundEdge(cs - 0.5) - roundEdge(ps - 0.5) !== dp) return false;
+            // At a pixel center, shader float division can round onto the edge.
+            const n0 = Math.round(ps - 0.5);
+            if (Math.abs(ps - (n0 + 0.5)) < 1e-3 ||
+                Math.abs(cs - (Math.floor(cs) + 0.5)) < 1e-3) {
+              for (let t = -1; t <= 1; t++) {
+                const before = Math.fround((n0 + t + 0.5) / sf);
+                const after = Math.fround((n0 + dp + t + 0.5) / sf);
+                if ((lo ? before >= p : before <= p) !== (lo ? after >= c : after <= c)) return false;
+              }
+            }
+          }
+        } else if (j >= 40 && j <= 43) {
+          const d = (j & 1) ? dy : dx;
+          if (uRclip2On) {
+            if (Math.abs(p) >= 1e8) {
+              if (curBits[off + j] !== prevBits[off + j]) return false;
+            } else if (!(Math.abs(c - (p + d)) <= eps)) {
+              return false;
+            }
+          } else if (curBits[off + j] !== prevBits[off + j] && !(Math.abs(c - (p + d)) <= eps)) {
+            return false;
+          }
+        } else if (j >= 60 && j <= 63) {
+          if (uRclip1On) {
+            const d = (j & 1) ? dy : dx;
+            if (Math.abs(p) >= 1e8) {
+              if (curBits[off + j] !== prevBits[off + j]) return false;
+            } else if (!(Math.abs(c - (p + d)) <= eps)) {
+              return false;
+            }
+          }
+        } else if (j === 33 || j === 34) {
+          const d = j === 33 ? dx : dy;
+          if (curBits[off + j] !== prevBits[off + j] && !(Math.abs(c - (p + d)) <= eps)) return false;
+        } else if (j === 52 || j === 54 || j === 56 || j === 58) {
+          const d = (j === 56 || j === 58) ? dx : dy;
+          if (curF[off + j + 1] !== 0 || prevF[off + j + 1] !== 0) {
+            if (!(Math.abs(c - (p + d)) <= eps)) return false;
+          } else if (curBits[off + j] !== prevBits[off + j]) {
+            return false;
+          }
+        } else if (curBits[off + j] !== prevBits[off + j]) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
   function matchesBlur(L, tw, th, sc) {
     const c = blPyCache;
     if (!c || c.tw !== tw || c.th !== th || c.sc !== sc || c.sigma !== L.sigma ||
-        c.px0 !== L.px0 || c.py0 !== L.py0 || c.pb0 !== L.pb0 || c.w !== L.w || c.h !== L.h ||
+        c.w !== L.w || c.h !== L.h ||
         c.blPyW !== blPyW || c.blPyH !== blPyH || !blPy?.[c.k]?.t ||
         c.k !== blurDownsamplePlan(L.sigma * sc, 3, false).k || c.bits.length !== L.bits.length) return false;
-    for (let i = 0; i < c.bits.length; i++) if (c.bits[i] !== L.bits[i]) return false;
-    return !webglIsLost();
+    if (c.px0 === L.px0 && c.py0 === L.py0 && c.pb0 === L.pb0) {
+      for (let i = 0; i < c.bits.length; i++) if (c.bits[i] !== L.bits[i]) return false;
+      return !webglIsLost();
+    }
+    if (H.env('INVAR_BLUR_SHIFT') === '0' || !(sc > 0)) return false;
+    const dpx = L.px0 - c.px0, dpy = L.py0 - c.py0, dpb = L.pb0 - c.pb0;
+    if (dpb !== -dpy) return false;
+    return blurBitsShiftEq(c.bits, L.bits, dpx, dpy, sc) && !webglIsLost();
   }
   let maxTex2d = 2048;
   // A texture of RGBA32F texels w x h fetched exactly (NEAREST, one level), made on unit 6 and left bound there.
@@ -17405,6 +17490,7 @@ void main() {
       grabOf,
       grabSame,
       blurLayerBounds,
+      blurBitsShiftEq,
       grabShiftSame,
       grad,
       gshape,
