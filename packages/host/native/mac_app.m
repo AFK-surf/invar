@@ -5825,6 +5825,10 @@ static void watch_sleep(void) {
 // ---- The menu bar (@hostapi.menu_setup) ----
 // The app's menus with its words: the system's items by their role (their actions AppKit's, or the view's for the
 // editing ones: MBView's cut: …), with the keys macOS gives them; the app's own said back on the system's channel.
+static NSControlStateValue menu_check_state(NSDictionary *it) {
+  return it[@"checked"] == (__bridge id)kCFBooleanTrue ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
 static NSMenuItem *menu_item(NSDictionary *it) {
   if (![it isKindOfClass:NSDictionary.class] || [it[@"separator"] isEqual:@YES]) return [NSMenuItem separatorItem];
   // (`{app}` in its words: the app's name, as the system shows it)
@@ -5899,6 +5903,7 @@ static NSMenuItem *menu_item(NSDictionary *it) {
   }
   // (what cannot be done now, greyed: the app says)
   if ([it[@"enabled"] isEqual:@NO]) item.enabled = NO;
+  item.state = menu_check_state(it);
   return item;
 }
 
@@ -5919,8 +5924,7 @@ static MBView *key_view(void) {
   } while (0)
 #include "mac_menu_keys.h"
 
-// The menus as given, without what their items say of being enabled: two of them alike are the same menu bar but for
-// which items are greyed, as the app gives it again when a chat opens or closes.
+// Enabled and checked can change on the existing items without replacing the menu.
 static id menu_shape(id v) {
   if ([v isKindOfClass:NSArray.class]) {
     NSMutableArray *out = [NSMutableArray arrayWithCapacity:[v count]];
@@ -5931,7 +5935,7 @@ static id menu_shape(id v) {
     NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:[v count]];
     [v enumerateKeysAndObjectsUsingBlock:^(id k, id e, BOOL *stop) {
       (void)stop;
-      if (![k isEqual:@"enabled"]) out[k] = menu_shape(e);
+      if (![k isEqual:@"enabled"] && ![k isEqual:@"checked"]) out[k] = menu_shape(e);
     }];
     return out;
   }
@@ -6161,8 +6165,7 @@ void mb_host_tray_set_lines(const char *top, int64_t top_len, const char *bottom
   }
 }
 
-// A menu's items as given again, set on the items made for them: the app's own greyed or not as they now say (the
-// system's are AppKit's, their `enabled` never read, as menu_item reads none); NO where any item made is no longer in
+// Update the enabled and checked states of the app's actions. AppKit owns system items. Return NO for an item missing from
 // the menu, to be made again. Items AppKit put in (the window menu's Close All, its list of windows) are left as they are.
 static BOOL menu_enabled_again(NSMenu *menu, NSArray<NSMenuItem *> *made, id items) {
   NSArray *given = [items isKindOfClass:NSArray.class] ? items : @[];
@@ -6176,11 +6179,13 @@ static BOOL menu_enabled_again(NSMenu *menu, NSArray<NSMenuItem *> *made, id ite
     if (item.action != @selector(menuChosen:) || ![it isKindOfClass:NSDictionary.class]) continue;
     BOOL want = ![it[@"enabled"] isEqual:@NO];
     if (item.enabled != want) item.enabled = want;
+    NSControlStateValue state = menu_check_state(it);
+    if (item.state != state) item.state = state;
   }
   return YES;
 }
 
-// The menu bar given again with only its items' enabled changed: those set on the items made, nothing made again
+// The menu bar given again with only its items' enabled or checked state changed: those set on the items made, nothing made again
 // (making the bar anew costs AppKit 8-14 ms on the main thread, each time a chat opens or closes)
 static BOOL menu_setup_again(NSArray *menus, NSArray *shape) {
   if (!made_bar || NSApp.mainMenu != made_bar || ![shape isEqual:made_shape]) return NO;

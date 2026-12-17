@@ -642,6 +642,7 @@ static struct {
   char role[16];
   char *action;
   int separator;
+  int checked;  // -1 for a plain item, 0 or 1 for a checkmark
 } tray_items[TRAY_MOST];
 static int tray_n;
 static int tray_left_event;
@@ -684,6 +685,10 @@ static GVariant *tray_props(int id) {
     }
     g_variant_builder_add(&p, "{sv}", "label", g_variant_new_string(w->str));
     g_string_free(w, TRUE);
+    if (tray_items[id - 1].checked >= 0) {
+      g_variant_builder_add(&p, "{sv}", "toggle-type", g_variant_new_string("checkmark"));
+      g_variant_builder_add(&p, "{sv}", "toggle-state", g_variant_new_int32(tray_items[id - 1].checked));
+    }
   }
   return g_variant_builder_end(&p);
 }
@@ -697,6 +702,11 @@ static GVariant *tray_layout(int id) {
 }
 
 static int tray_has(int id) { return id >= 0 && id <= tray_n; }
+
+// The DBusMenu GetLayout reply with the revision of the returned tree.
+GVariant *mb_linux_tray_layout_reply(int parent) {
+  return g_variant_new("(u@(ia{sv}av))", tray_revision, tray_layout(tray_has(parent) ? parent : 0));
+}
 
 static void tray_call(GDBusConnection *c, const char *sender, const char *path, const char *iface, const char *method,
                       GVariant *args, GDBusMethodInvocation *inv, gpointer data) {
@@ -741,8 +751,7 @@ static void tray_call(GDBusConnection *c, const char *sender, const char *path, 
   if (!strcmp(method, "GetLayout")) {
     gint parent = 0;
     g_variant_get_child(args, 0, "i", &parent);
-    g_dbus_method_invocation_return_value(inv, g_variant_new("(u@(ia{sv}av))", tray_revision,
-                                                             tray_layout(tray_has(parent) ? parent : 0)));
+    g_dbus_method_invocation_return_value(inv, mb_linux_tray_layout_reply(parent));
   } else if (!strcmp(method, "GetGroupProperties")) {
     // (none asked for: all of them)
     GVariantIter *ids = NULL;
@@ -914,6 +923,7 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
       memset(&tray_items[tray_n], 0, sizeof tray_items[0]);
       const jv *sep = jget(it, "separator");
       tray_items[tray_n].separator = sep && sep->kind == 't';
+      tray_items[tray_n].checked = jbool(it, "checked", -1);
       tray_items[tray_n].title = tray_words(jtext(it, "title"));
       g_strlcpy(tray_items[tray_n].role, jtext(it, "role"), sizeof tray_items[0].role);
       tray_items[tray_n].action = g_strdup(jtext(it, "action"));

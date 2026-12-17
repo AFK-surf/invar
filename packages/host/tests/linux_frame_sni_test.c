@@ -59,6 +59,9 @@ extern void mb_host_system_tip(const char *text, int64_t len, double x, double y
 extern const char *mb_linux_test_tip(int32_t wid, double *box4);
 extern void mb_linux_test_tip_canvas(int32_t wid, GtkWidget *area);
 
+extern void mb_host_menu_setup(moonbit_string_t json);
+extern GVariant *mb_linux_tray_layout_reply(int parent);
+
 static int g_failed = 0;
 #define CHECK(cond)                                                                                   \
   do {                                                                                                \
@@ -67,6 +70,42 @@ static int g_failed = 0;
       g_failed = 1;                                                                                   \
     }                                                                                                 \
   } while (0)
+
+static void test_tray_checkmarks(void) {
+  guint32 previous = 0;
+  for (int flip = 0; flip <= 1; flip++) {
+    char json[256];
+    snprintf(json, sizeof json, "[{\"role\":\"tray\",\"items\":[{\"checked\":%s},{\"checked\":%s},{},"
+                                "{\"checked\":1},{\"separator\":true,\"checked\":true}]}]",
+             flip ? "false" : "true", flip ? "true" : "false");
+    moonbit_string_t input = moonbit_make_string_raw((int32_t)strlen(json));
+    for (size_t j = 0; json[j]; j++) input[j] = (uint16_t)json[j];
+    mb_host_menu_setup(input);
+    free((uint32_t *)input - 2);
+    for (int id = 1; id <= 5; id++) {
+      GVariant *reply = g_variant_ref_sink(mb_linux_tray_layout_reply(id));
+      guint32 revision;
+      GVariant *layout;
+      g_variant_get(reply, "(u@(ia{sv}av))", &revision, &layout);
+      if (id == 1) {
+        if (flip) CHECK(revision == previous + 1);
+        previous = revision;
+      }
+      GVariant *props = g_variant_get_child_value(layout, 1);
+      const char *type = NULL;
+      gint32 state = -1;
+      CHECK(g_variant_lookup(props, "toggle-type", "&s", &type) == (id <= 2));
+      CHECK(g_variant_lookup(props, "toggle-state", "i", &state) == (id <= 2));
+      if (id <= 2) {
+        CHECK(type && !strcmp(type, "checkmark"));
+        CHECK(state == (id == 1 ? !flip : flip));
+      }
+      g_variant_unref(props);
+      g_variant_unref(layout);
+      g_variant_unref(reply);
+    }
+  }
+}
 
 static void test_frame_math(void) {
   // 1. X11 pixel conversion (1x, 2x, negative origin, clamping against 0-size BadValue and 16-bit wrap).
@@ -601,6 +640,7 @@ static void test_linux_display_watch(void) {
 int main(int argc, char **argv) {
   if (argc >= 2 && !strcmp(argv[1], "--clipboard-files-only"))
     return test_clipboard_files(argc == 3 ? argv[2] : NULL);
+  test_tray_checkmarks();
   test_frame_math();
   test_linux_display_watch();
 #ifdef GDK_WINDOWING_X11

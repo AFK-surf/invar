@@ -268,6 +268,7 @@ if ($Suite -eq 'shaders') {
     @{ Name = 'updater_sys_test'; Exe = "$binDir\updater_sys_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'win_a11y_test'; Exe = "$binDir\win_a11y_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'win_files_test'; Exe = "$binDir\win_files_test.exe"; Args = @(); Env = @{} }
+    @{ Name = 'win_tray_menu_test'; Exe = "$binDir\win_tray_menu_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'win_system_tip_test'; Exe = "$binDir\win_system_tip_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'win_stream_test'; Exe = "$binDir\win_stream_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'win_badge_sched_test'; Exe = "$binDir\win_badge_sched_test.exe"; Args = @(); Env = @{} }
