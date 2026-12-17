@@ -4288,6 +4288,123 @@ static void test_hole_corner_cover(void) {
   if (failed == f0) printf("apple_render_batch_test: hole corner cover ok\n");
 }
 
+static void test_liquid_single_specialization_parity(void) {
+  int f0 = failed;
+  // 1) liquid_single_kind routing across regular, transition, clear veil, droplet, exact endpoints, adjacent float32, tail, and mixed runs.
+  {
+    float rows[11 * MB_INST];
+    memset(rows, 0, sizeof rows);
+    for (int i = 0; i < 11; i++) rows[i * MB_INST + 5] = 6.0f;
+    rows[0 * MB_INST + 11] = 0.0f;                                  // clear droplet
+    rows[1 * MB_INST + 11] = 0.102f;                                // clear veil
+    rows[2 * MB_INST + 11] = 0.104f;                                // exact clear upper endpoint
+    rows[3 * MB_INST + 11] = nextafterf(0.104f, 1.0f);              // just above 0.104 -> general
+    rows[4 * MB_INST + 11] = 0.105f;                                // threshold midpoint -> general
+    rows[5 * MB_INST + 11] = nextafterf(0.106f, 0.0f);              // just below 0.106 -> general
+    rows[6 * MB_INST + 11] = 0.106f;                                // exact regular lower endpoint
+    rows[7 * MB_INST + 11] = 0.20f;                                 // transition (0.106 < a < 0.305)
+    rows[8 * MB_INST + 11] = 0.404f;                                // regular
+    rows[9 * MB_INST + 11] = 0.404f; rows[9 * MB_INST + 23] = -1.0f; // bubble tail
+    rows[10 * MB_INST + 11] = 0.0f;  rows[10 * MB_INST + 23] = -1.0f; // clear bubble tail
+    CHECK(liquid_single_kind(rows, 0, 1) == MB_KIND_LIQUID_CLEAR);
+    CHECK(liquid_single_kind(rows, 1, 2) == MB_KIND_LIQUID_CLEAR);
+    CHECK(liquid_single_kind(rows, 2, 3) == MB_KIND_LIQUID_CLEAR);
+    CHECK(liquid_single_kind(rows, 0, 3) == MB_KIND_LIQUID_CLEAR);
+    CHECK(liquid_single_kind(rows, 3, 4) == MB_KIND_LIQUID_SINGLE);
+    CHECK(liquid_single_kind(rows, 4, 5) == MB_KIND_LIQUID_SINGLE);
+    CHECK(liquid_single_kind(rows, 5, 6) == MB_KIND_LIQUID_SINGLE);
+    CHECK(liquid_single_kind(rows, 6, 7) == MB_KIND_LIQUID_REG);
+    CHECK(liquid_single_kind(rows, 7, 8) == MB_KIND_LIQUID_REG);
+    CHECK(liquid_single_kind(rows, 8, 9) == MB_KIND_LIQUID_REG);
+    CHECK(liquid_single_kind(rows, 6, 9) == MB_KIND_LIQUID_REG);
+    CHECK(liquid_single_kind(rows, 0, 9) == MB_KIND_LIQUID_SINGLE);
+    CHECK(liquid_single_kind(rows, 9, 10) == MB_KIND_LIQUID_SINGLE);
+    CHECK(liquid_single_kind(rows, 10, 11) == MB_KIND_LIQUID_SINGLE);
+  }
+  // 2) Bit-exact pixel parity between specialized kpipe[14]/kpipe[15] and general kpipe[13] / mpipe.
+  const double W = 240.0, H = 200.0, sc = 2.0;
+  glass_free();
+  mb_render_adaptive_reset();
+  mb_render_init_offscreen(W, H, sc);
+  for (int k = 0; k < MB_KINDS; k++) if (has_own_pipe(k)) (void)kind_pipe(mpipe, k);
+  dispatch_group_wait(kinds_made, DISPATCH_TIME_FOREVER);
+  CHECK(kpipe[MB_KIND_LIQUID_SINGLE] != nil && kpipe[MB_KIND_LIQUID_REG] != nil && kpipe[MB_KIND_LIQUID_CLEAR] != nil);
+
+  int tw = (int)off_target.width, th = (int)off_target.height;
+  size_t bytes = (size_t)tw * th * 4;
+  float insts[7 * MB_INST];
+  memset(insts, 0, sizeof insts);
+  int n = 0;
+  // Background bands with strong chroma contrast so refraction/rim/tint differences show up immediately.
+  float *r = insts + (size_t)n++ * MB_INST;
+  r[0] = 0; r[1] = 0; r[2] = W; r[3] = H; r[5] = 0; r[8] = 0.96; r[9] = 0.96; r[10] = 0.98; r[11] = 1.0;
+  r[18] = W; r[19] = H;
+  r = insts + (size_t)n++ * MB_INST;
+  r[0] = 0; r[1] = 10; r[2] = W; r[3] = 85; r[5] = 0; r[8] = 0.92; r[9] = 0.28; r[10] = 0.14; r[11] = 1.0;
+  r[18] = W; r[19] = H;
+  r = insts + (size_t)n++ * MB_INST;
+  r[0] = 70; r[1] = 0; r[2] = 36; r[3] = H; r[5] = 0; r[8] = 0.12; r[9] = 0.30; r[10] = 0.85; r[11] = 1.0;
+  r[18] = W; r[19] = H;
+  // (a) Clear lifted tab droplet (a=0.0, blur=-18 -> isRoleTab modern droplet -> kpipe[15])
+  r = insts + (size_t)n++ * MB_INST;
+  r[0] = 12; r[1] = 16; r[2] = 96; r[3] = 54; r[4] = 27; r[5] = 6; r[6] = 1.0; r[7] = -18.0;
+  r[8] = 1.0; r[9] = 1.0; r[10] = 1.0; r[11] = 0.0; r[12] = 0.7; r[13] = 10.0; r[15] = 1.0;
+  r[18] = W; r[19] = H; r[20] = -101.0; r[22] = 0.18;
+  // (b) Clear veil with negative adaptive+spotlight c2.z (a=0.102, spot at center (48,27) -> kpipe[15])
+  r = insts + (size_t)n++ * MB_INST;
+  r[0] = 124; r[1] = 16; r[2] = 96; r[3] = 54; r[4] = 20; r[5] = 6; r[6] = 1.0; r[7] = 2.0;
+  r[8] = 1.0; r[9] = 1.0; r[10] = 1.0; r[11] = 0.102; r[12] = 0.6; r[13] = 8.0; r[14] = -2490936.0; r[15] = 1.0;
+  r[18] = W; r[19] = H; r[20] = -102.0;
+  // (c) Regular transition (0.106 < a=0.20 < 0.305 -> kpipe[14])
+  r = insts + (size_t)n++ * MB_INST;
+  r[0] = 12; r[1] = 96; r[2] = 96; r[3] = 54; r[4] = 20; r[5] = 6; r[6] = 1.0; r[7] = 4.0;
+  r[8] = 1.0; r[9] = 1.0; r[10] = 1.0; r[11] = 0.20; r[12] = 0.6; r[13] = 8.0; r[15] = 1.0;
+  r[18] = W; r[19] = H; r[20] = -103.0;
+  // (d) Regular standard (a=0.404 -> kpipe[14])
+  r = insts + (size_t)n++ * MB_INST;
+  r[0] = 124; r[1] = 96; r[2] = 96; r[3] = 54; r[4] = 20; r[5] = 6; r[6] = 1.0; r[7] = 6.0;
+  r[8] = 1.0; r[9] = 1.0; r[10] = 1.0; r[11] = 0.404; r[12] = 0.6; r[13] = 10.0; r[15] = 1.0;
+  r[18] = W; r[19] = H; r[20] = -104.0;
+
+  // Render once with kpipe[14]/kpipe[15] active, once with both temporarily pointed to kpipe[13], once to mpipe.
+  id<MTLRenderPipelineState> saved14 = kpipe[MB_KIND_LIQUID_REG];
+  id<MTLRenderPipelineState> saved15 = kpipe[MB_KIND_LIQUID_CLEAR];
+  uint8_t *px_spec = NULL, *px_s13 = NULL, *px_mp = NULL;
+  for (int pass = 0; pass < 3; pass++) {
+    kpipe[MB_KIND_LIQUID_REG] = (pass == 0) ? saved14 : (pass == 1 ? kpipe[MB_KIND_LIQUID_SINGLE] : mpipe);
+    kpipe[MB_KIND_LIQUID_CLEAR] = (pass == 0) ? saved15 : (pass == 1 ? kpipe[MB_KIND_LIQUID_SINGLE] : mpipe);
+    glass_free();
+    mb_render_adaptive_reset();
+    mb_host_render_dirty(0, 0, W, H);
+    double tm[2];
+    mb_render_draw_timed(insts, n, 0.96, 0.96, 0.98, tm);
+    int rw_w = 0, rw_h = 0;
+    uint8_t *got = read_texture(off_target, &rw_w, &rw_h);
+    CHECK(got != NULL && rw_w == tw && rw_h == th);
+    if (pass == 0) px_spec = got;
+    else if (pass == 1) px_s13 = got;
+    else px_mp = got;
+  }
+  kpipe[MB_KIND_LIQUID_REG] = saved14;
+  kpipe[MB_KIND_LIQUID_CLEAR] = saved15;
+  CHECK(px_spec && px_s13 && px_mp);
+  int max_d13 = 0, max_dmp = 0;
+  if (px_spec && px_s13 && px_mp) {
+    for (size_t i = 0; i < bytes; i++) {
+      int d1 = abs((int)px_spec[i] - (int)px_s13[i]);
+      int d2 = abs((int)px_spec[i] - (int)px_mp[i]);
+      if (d1 > max_d13) max_d13 = d1;
+      if (d2 > max_dmp) max_dmp = d2;
+    }
+    CHECK(max_d13 == 0 && memcmp(px_spec, px_s13, bytes) == 0);
+    CHECK(max_dmp == 0 && memcmp(px_spec, px_mp, bytes) == 0);
+  }
+  free(px_spec);
+  free(px_s13);
+  free(px_mp);
+  if (failed == f0) printf("apple_render_batch_test: liquid_single specialization parity ok (diff13=%d diffmp=%d)\n", max_d13, max_dmp);
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -4336,6 +4453,7 @@ int main(void) {
     test_partial_encode_rects_cull_and_parity();
     test_partial_blur_layers();
     test_enc_state_tracking();
+    test_liquid_single_specialization_parity();
     test_fast_ui_coalesce_parity();
     test_text_polarity_gamma();
     test_copy_rect_render_discard_load_action();

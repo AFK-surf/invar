@@ -2775,7 +2775,7 @@ test('full prewarm is adopted unless the needed short clip is already ready', ()
     if (cached) b.H.present(frame, 5, 1, 1, 1);
     else b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
     b.drainTasks(400);
-    assert.deepEqual(b.gl.oneKinds(), cached ? [...clipKinds, 11, 8, 6, 20, 21, 5, 0, 1, 2, 4, 7, 10, 3] : PREWARM_KINDS);
+    assert.deepEqual(b.gl.oneKinds(), cached ? [...clipKinds, 11, 8, 6, 21, 20, 5, 0, 1, 2, 4, 7, 10, 3] : PREWARM_KINDS);
     const linked = b.gl.count('linkProgram');
     ready = false;
     b.H.present(frame, 5, 1, 1, 1);
@@ -3581,7 +3581,7 @@ test('glass promotes menu links during animation and yields to interactive shade
       else if (src.includes('mb_ink_luma')) order.push(src.includes('u_peak') ? 'ad' : 'adPeak');
     }
   }
-  assert.deepEqual(order, ['ONE_KIND 11', 'ONE_KIND 8', 'ONE_KIND 6', 'POST_MODE 5', 'POST_MODE 6', 'ad', 'adPeak'],
+  assert.deepEqual(order, ['ONE_KIND 11', 'ONE_KIND 8', 'ONE_KIND 6', 'ONE_KIND 21', 'ONE_KIND 20', 'POST_MODE 5', 'POST_MODE 6'],
     JSON.stringify({ order, elapsed, kinds: b.gl.oneKinds(), modes: b.gl.postModes() }));
   assert.equal(b.gl.count('linkProgram'), links + 7);
   t.diagnostic(JSON.stringify({ order, elapsed }));

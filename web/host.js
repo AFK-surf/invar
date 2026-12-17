@@ -4230,9 +4230,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     { type: 'ad', peak: false },
     { type: 'ad', peak: true },
   ];
-  // Promote only entries already in the bounded plan. A window can discover
-  // glass during a link, so restart the scan and skip ready/pending entries.
-  const glassFirst = [11, 8, 6, 'post5', 'post6', 'ad', 'peak', MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR, 5];
+  // Promote only entries already in the bounded plan. Keep [11, 8, 6] first so the
+  // 3-item non-KHR cap stays unchanged, and put MB_KIND_LIQUID_CLEAR / MB_KIND_LIQUID_REG
+  // directly after them so clear lenses warm before dual-scale blur and adaptive samplers.
+  const glassFirst = [11, 8, 6, MB_KIND_LIQUID_CLEAR, MB_KIND_LIQUID_REG, 'post5', 'post6', 'ad', 'peak', 5];
   const priority = item => {
     const rank = glassFirst.indexOf(item.type === 'kind' ? item.idx :
       item.type === 'post' ? 'post' + item.mode : item.peak ? 'peak' : 'ad');
@@ -5775,6 +5776,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       v.cx = cx; v.cy = cy; v.hx = hx; v.hy = hy;
     }
     if (ran) veil.cur = 1 - veil.cur;
+    return ran;
   }
   // (the slots of a whole frame no bare words took let go; whether any eases on)
   function veilFinalize(wholeFrame, serial) {
@@ -6285,8 +6287,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function ensureLevels(w, h) {
     if (lv && lvW >= w && lvH >= h) return;
     if (lv) for (const l of lv) { gl.deleteTexture(l.t); gl.deleteFramebuffer(l.fb); }
-    lvW = Math.min(Math.max(rtW(), w), Math.ceil(Math.max(w, lvW) / 256) * 256);
-    lvH = Math.min(Math.max(rtH(), h), Math.ceil(Math.max(h, lvH) / 256) * 256);
+    lvW = Math.min(Math.max(rtW(), w), Math.max(512, Math.ceil(Math.max(w, lvW) / 256) * 256));
+    lvH = Math.min(Math.max(rtH(), h), Math.max(512, Math.ceil(Math.max(h, lvH) / 256) * 256));
     lv = [];
     for (let j = 0; j < 4; j++) lv.push(levelTex(j === 0 ? gl.RGBA8 : gl.RGB10_A2, (lvW + (1 << j) - 1) >> j, (lvH + (1 << j) - 1) >> j));
     lv.push(levelTex(gl.RGB10_A2, lvW, lvH));
@@ -7678,10 +7680,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     // (blurred again only as what is under it could not be kept, in a frame drawn again the same: not changed)
     const backdropChanged = reblurred && (known || !adSameAgain);
     const adPend = adCollectAndMatch(start, count, m, backdropChanged, bdTex, adCurDt, adFrameSerial, reblurred && !backdropChanged, s.valid ? s.key : null);
-    if (adPend.length) adRunUpdates(adPend, adCurDt);
-    veilRunUpdates(start, end, count, backdropChanged, adCurDt, adFrameSerial, donorOf);
+    const adRan = adPend.length > 0;
+    if (adRan) adRunUpdates(adPend, adCurDt);
+    const veilRan = veilRunUpdates(start, end, count, backdropChanged, adCurDt, adFrameSerial, donorOf);
     adFillUniforms();
-    mainState();
+    if (reblurred || adRan || veilRan) {
+      mainState();
+    } else {
+      // Pure LRU hit: target FBO, viewport, scissor, VAO, blend, and other texture units are unchanged.
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, bdTex || standTex);
+      progGen++;
+    }
     return true;
   }
   // the main programs' state, after the passes
