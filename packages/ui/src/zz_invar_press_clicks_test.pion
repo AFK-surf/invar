@@ -1,0 +1,144 @@
+import "signals"
+
+test "press clicks reach follow_press synchronously on each down" {
+  let downs : Array[Int] = []
+  let t = Tester::new(fn(c) {
+    let id = c.id("target")
+    c.box(id=id, w=.Px(160.0), h=.Px(80.0), taps=true, fn() { })
+    c.follow_press(id, fn(step) {
+      match step {
+        .Down(_, _, _) => downs.push(c.press_clicks())
+        _ => ()
+      }
+    })
+  })
+  t.frame()
+  let c = t.ctx()
+  if c.press().clicks != 0 || c.press_clicks() != 0 {
+    panic("expected no press in a new window")
+  }
+  for i in 0..<3 {
+    let x = 20.0 + i.to_double()
+    t.touch(0, x, 20.0)
+    if downs.length() != i + 1 {
+      panic("missing synchronous Down")
+    }
+    t.frame(ms=16.0)
+    if !c.press().fresh || c.press().clicks != i + 1 {
+      panic("wrong click count on fresh press")
+    }
+    t.touch(2, x, 20.0)
+    t.frame(ms=16.0)
+    if !c.press().lifted || c.press().clicks != i + 1 || c.press_clicks() != i + 1 {
+      panic("release lost click count")
+    }
+  }
+  if downs[0] != 1 || downs[1] != 2 || downs[2] != 3 {
+    panic("expected Down counts 1, 2, 3, got \{downs[0]}, \{downs[1]}, \{downs[2]}")
+  }
+  t.dispose()
+}
+
+test "press clicks between frames reach on_press and reset after timeout or distance" {
+  let seen = signals::ref_new(0)
+  let t = Tester::new(fn(c) {
+    let id = c.id("target")
+    c.box(id=id, w=.Px(160.0), h=.Px(80.0), taps=true, fn() { })
+    c.on_press(id, fn() { seen.v = c.press_clicks() })
+  })
+  t.frame()
+  let c = t.ctx()
+  let tap = fn(x : Double, expected : Int) {
+    seen.v = 0
+    t.touch(0, x, 20.0)
+    t.touch(2, x, 20.0)
+    t.frame(ms=16.0)
+    let p = c.press()
+    if !p.fresh || !p.lifted || p.clicks != expected || seen.v != expected {
+      panic("expected \{expected} clicks, got snapshot \{p.clicks}, callback \{seen.v}")
+    }
+  }
+  tap(20.0, 1)
+  tap(20.0, 2)
+  tap(20.0, 3)
+  t.frame(ms=double_click_ms + 1.0)
+  tap(20.0, 1)
+  tap(20.0, 2)
+  tap(20.0 + double_click_slop + 1.0, 1)
+  t.dispose()
+}
+
+test "press clicks restart across a nearby window drag" {
+  let title_down = signals::ref_new(-1)
+  let t = Tester::new(fn(c) {
+    let title = c.id("title")
+    c.box(id=title, left=0.0, top=0.0, w=.Px(160.0), h=.Px(40.0), taps=true, fn() { })
+    c.window_drag(title)
+    c.follow_press(title, fn(step) {
+      match step {
+        .Down(_, _, _) => title_down.v = c.press_clicks()
+        _ => ()
+      }
+    })
+    c.box(id=c.id("body"), left=0.0, top=40.0, w=.Px(160.0), h=.Px(40.0), taps=true, fn() { })
+  })
+  t.frame()
+  t.tap(20.0, 41.0)
+  t.touch(0, 20.0, 39.0)
+  if t.ctx().press_clicks() != 0 || title_down.v != 0 {
+    panic("title bar counts: callback \{title_down.v}, getter \{t.ctx().press_clicks()}")
+  }
+  if t.window_drags() != 1 {
+    panic("expected the host to take the title bar press")
+  }
+  t.touch(0, 20.0, 41.0)
+  if t.ctx().press_clicks() != 1 {
+    panic("window drag did not interrupt nearby content clicks")
+  }
+  t.touch(2, 20.0, 41.0)
+  t.dispose()
+}
+
+test "press clicks stay zero on a scroll thumb and restart in nearby content" {
+  let t = Tester::new(fn(c) {
+    c.list("list", 20, 44.0, w=.Px(240.0), h=.Px(200.0), fn(_) {
+      c.box(w=.Px(240.0), h=.Px(44.0), fn() { })
+    })
+  }, w=240.0, h=200.0, pointing=.Mouse)
+  t.frame()
+  let c = t.ctx()
+  let bar = c.bars[0]
+  let y = bar.ty + bar.th / 2.0
+  t.move_to(bar.tx, y)
+  t.frame(ms=scrollbar_fade_ms)
+  // The thumb's hit area includes the minimum press target, beyond its painted bounds.
+  let mut content = bar.tx
+  while content > 0.0 && hit_in(c.hit_ids, c.hit_rects, content, y) == bar.thumb {
+    content -= 1.0
+  }
+  let thumb = content + 1.0
+  t.touch(0, content, y)
+  if c.press_clicks() != 1 || c.bar_drag != 0 {
+    panic("expected the first press in content")
+  }
+  t.touch(2, content, y)
+  t.frame(ms=16.0)
+  t.touch(0, thumb, y)
+  if c.bar_drag != bar.id {
+    panic("expected the thumb to take the press")
+  }
+  let count = c.press_clicks()
+  t.frame(ms=16.0)
+  let p = c.press()
+  if count != 0 || !p.fresh || p.clicks != 0 {
+    panic("thumb inherited counts \{count} on down and \{p.clicks} in the frame")
+  }
+  t.touch(2, thumb, y)
+  t.frame(ms=16.0)
+  t.touch(0, content, y)
+  if c.press_clicks() != 1 || c.bar_drag != 0 {
+    panic("thumb did not interrupt nearby content clicks")
+  }
+  t.touch(2, content, y)
+  t.dispose()
+}

@@ -10,6 +10,8 @@
 /// not opened again by it); `moved`: past the slop (8) since; `long`: held still there for long_press_ms (what these
 /// two say kept until the next press: a long press let go is no tap); `mods`: the keys held as it went down (mod_cmd,
 /// mod_alt…: a press with ⌘ held is the desktop's other press), whatever is held or let go of after.
+/// `clicks` counts consecutive nearby presses (1 for a single click, 2 for a double, 3 for a triple, and so on).
+/// It starts at 0 and keeps its value through release. A scroll thumb press counts as 0.
 
 #derive(Eq)
 pub struct Press {
@@ -21,7 +23,15 @@ pub struct Press {
   pub frame : Int
   pub moved : Bool
   pub long : Bool
+  pub clicks : Int
   pub mods : Int
+}
+
+///|
+/// The latest primary press count in this window, or 0 before the first press or on a scroll thumb or window drag.
+/// Unlike the frame snapshot from `press()`, this is current even inside `follow_press`'s Down callback.
+pub fn Ctx::press_clicks(self : Ctx) -> Int {
+  self.clicks
 }
 
 ///|
@@ -53,14 +63,14 @@ pub fn Ctx::press(self : Ctx) -> Press {
   let lifted = !down && self.press_was_down
   let mut p = Press::{ ..was, down, fresh, lifted }
   if fresh {
-    p = Press::{ ..p, x: px, y: py, frame: self.frame_no, moved: false, long: false, mods: self.press_mods }
+    p = Press::{ ..p, x: px, y: py, frame: self.frame_no, moved: false, long: false, clicks: self.clicks, mods: self.press_mods }
     self.press_seen_at = self.clock
   }
   // (a tap down and up between two frames: a press of its own, not the long one before it, gone down and let go there)
   if !down && !self.press_was_down {
     match self.tapped {
       Some((tx, ty)) => {
-        p = Press::{ ..p, fresh: true, lifted: true, x: tx, y: ty, frame: self.frame_no, moved: false, long: false, mods: self.press_mods }
+        p = Press::{ ..p, fresh: true, lifted: true, x: tx, y: ty, frame: self.frame_no, moved: false, long: false, clicks: self.clicks, mods: self.press_mods }
         self.press_seen_at = self.clock
       }
       Option::None => ()

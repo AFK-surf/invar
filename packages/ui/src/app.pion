@@ -2149,7 +2149,23 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
   if kind == 0 {
     sel_move_deferred.v = false
     let target = hit_in(c.hit_ids, c.hit_rects, x, y)
-    // (what follows a press that goes down on it, told: Ctx::follow_press)
+    // Down callbacks read this count synchronously. A thumb or window drag breaks the content run.
+    let non_content = c.bar_press_at(target) || desk_drags(target)
+    if non_content {
+      c.clicks = 0
+      c.press_run = (0, -1.0e9, 0.0, 0.0)
+    } else {
+      // how many presses in a row this one is (NSEvent's clickCount: a double click's second 2, a triple's third 3):
+      // one soon after the last (double_click_ms) and near it (double_click_slop) counts on from it
+      let (n, at, ax, ay) = c.press_run
+      c.clicks = if t <= at + double_click_ms &&
+      (x - ax).abs() <= double_click_slop &&
+      (y - ay).abs() <= double_click_slop {
+        n + 1
+      } else {
+        1
+      }
+    }
     press_follow_down(target, x, y)
     // a scroll bar's thumb (a mouse's, scroll_bar.pion): held from here, the press nothing else's (no tap, no words
     // picked, the focus where it is)
@@ -2177,16 +2193,6 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
     if desk_drags(target) {
       h_window_drag()
       return
-    }
-    // how many presses in a row this one is (NSEvent's clickCount: a double click's second 2, a triple's third 3):
-    // one soon after the last (double_click_ms) and near it (double_click_slop) counts on from it
-    let (n, at, ax, ay) = c.press_run
-    c.clicks = if t <= at + double_click_ms &&
-    (x - ax).abs() <= double_click_slop &&
-    (y - ay).abs() <= double_click_slop {
-      n + 1
-    } else {
-      1
     }
     c.press_run = (c.clicks, t, x, y)
     // words picked with the pointer (desktop.pion), not in a field, nor on what keeps them (Ctx::keeps_selection);
