@@ -1,0 +1,63 @@
+import "dmath"
+
+fn cap_circle(cx : Double, cy : Double, radius : Double, count : Int) -> (Array[Double], Bool) {
+  let points : Array[Double] = []
+  for i in 0..<count {
+    let angle = 6.283185307179586 * i.to_double() / count.to_double()
+    points.push(cx + radius * dmath::cos(angle))
+    points.push(cy + radius * dmath::sin(angle))
+  }
+  (points, true)
+}
+
+fn check_fill_route(paths : Array[(Array[Double], Bool)], expect_gpu : Bool) -> Unit {
+  let t = contour_frame(paths, true)
+  let sc = t.scene()
+  let quads = sr_count_kind(sc, 18.0)
+  let tiles = sr_count_kind(sc, 11.0)
+  let (_, _, _, gpu) = t.shape_stats()
+  t.dispose()
+  let detail = "kind18=\{quads} kind11=\{tiles} gpu_emits=\{gpu}"
+  if expect_gpu {
+    debug_assert(quads > 0 && tiles == 0 && gpu > 0, detail)
+  } else {
+    debug_assert(quads == 0 && tiles == 1 && gpu == 0, detail)
+  }
+}
+
+test "GPU fill vertex cap: 500 vertices across two dense contours" {
+  check_fill_route([cap_circle(80.0, 80.0, 72.0, 320), cap_circle(80.0, 80.0, 32.0, 180)], false)
+}
+
+test "GPU fill vertex cap: single dense contour of 320 vertices" {
+  check_fill_route([cap_circle(80.0, 80.0, 72.0, 320)], false)
+}
+
+test "GPU fill vertex cap: rounded frame with two holes and 224 vertices" {
+  let frame : Array[Double] = []
+  let corners = [(136.0, 136.0), (24.0, 136.0), (24.0, 24.0), (136.0, 24.0)]
+  for corner in 0..<4 {
+    for step in 0..<24 {
+      let angle = 1.5707963267948966 * (corner.to_double() + step.to_double() / 23.0)
+      frame.push(corners[corner].0 + 16.0 * dmath::cos(angle))
+      frame.push(corners[corner].1 + 16.0 * dmath::sin(angle))
+    }
+  }
+  check_fill_route([(frame, true), cap_circle(48.0, 80.0, 16.0, 64), cap_circle(112.0, 80.0, 16.0, 64)], true)
+}
+
+test "GPU fill vertex cap: 256 vertices after cleanup" {
+  let outer = cap_circle(80.0, 80.0, 72.0, 192)
+  let pts = outer.0
+  // Subdivide the closing edge and repeat the first point.
+  let end = pts.length()
+  pts.push((pts[end - 2] + pts[0]) * 0.5)
+  pts.push((pts[end - 1] + pts[1]) * 0.5)
+  pts.push(pts[0])
+  pts.push(pts[1])
+  check_fill_route([outer, cap_circle(80.0, 80.0, 32.0, 64)], true)
+}
+
+test "GPU fill vertex cap: 257 vertices across two contours" {
+  check_fill_route([cap_circle(80.0, 80.0, 72.0, 193), cap_circle(80.0, 80.0, 32.0, 64)], false)
+}

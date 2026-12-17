@@ -263,6 +263,9 @@ struct ShapeCache {
 let shape_glyph_key_base : Int = -0x40000000
 let shape_lru_bytes_max : Int = 8 * 1024 * 1024
 let shape_gpu_area_threshold : Double = 16384.0
+// Ear clipping costs O(V²) to O(V³) and emits O(V) instances. Use atlas tiles
+// for dense curves whose short boundary edges lose AA at hard diagonals.
+let shape_gpu_fill_max_verts : Int = 256
 let shape_subpixel_phase_max_px : Double = 64.0
 let shape_refused_most : Int = 3
 
@@ -1913,6 +1916,7 @@ fn Ctx::emit_shape_gpu_fill(
   let ns = match no_split { Some(v) => v, None => false }
   let total_a = ((color & 0xFFL).to_double() / 255.0) * ea
   let rings : Array[FillRing] = []
+  let mut total_verts = 0
   for o in outlines {
     let pts = o.0
     let raw_n = pts.length() / 2
@@ -1955,6 +1959,8 @@ fn Ctx::emit_shape_gpu_fill(
     }
     let n = xs.length()
     if n < 3 { continue }
+    total_verts += n
+    if total_verts > shape_gpu_fill_max_verts { return false }
     if !is_simple_polygon(xs, ys) { return false }
     let mut area2 = 0.0
     let mut left = xs[0]
