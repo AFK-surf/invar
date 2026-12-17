@@ -96,3 +96,59 @@ test "drawer motion draws a single sliding group inside the aperture every 16 ms
   debug_assert(sample().2 == 30.0, "closed after reversal")
   t.dispose()
 }
+
+test "drawer motion with a blur and a zoom draws its section out of focus and smaller, the same way back" {
+  let closed = [0, 5]
+  let expanded = [0, 1, 2, 3, 4, 5]
+  let keys = signals::signal(closed)
+  let place : view::ListPlace[Int] = view::ListPlace::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(p : view::View) {
+      p.width(240.0).height(210.0)
+      p.scrolls_window(view::Scroll::list(), fn() { keys.get() }, fn(row : view::View, k : Int) {
+        row.box(fn(b : view::View) {
+          b.height(30.0)
+          if k > 0 && k < 5 { b.bg(0x224466FFL) |> ignore }
+        }) |> ignore
+      }, est=30.0, place=place, flips=false, at_once=false) |> ignore
+    }) |> ignore
+  }, w=240.0, h=210.0, scale=3.0)
+  place.set_curtain(fn(k) { k > 0 && k < 5 }, blur=6.0, zoom=0.9)
+  t.frame()
+  t.frame(ms=16.0)
+  // (the widest blur any of it is drawn at, and how wide its first row's ground is drawn)
+  let sample = fn() {
+    let mut blur = 0.0
+    let mut w = -1.0
+    for d in t.drawn() {
+      if d.blur > blur { blur = d.blur }
+      if d.ground == 0x224466FFL && w < 0.0 { w = d.w }
+    }
+    (blur, w)
+  }
+  for opening in [true, false] {
+    view::transition(fn() { keys.set(if opening { expanded } else { closed }) })
+    t.frame_at(t.time())
+    let mut middle = false
+    let mut last = if opening { 6.0 } else { 0.0 }
+    for step in 0..<30 {
+      t.frame(ms=16.0)
+      let (blur, w) = sample()
+      if w < 0.0 { continue }
+      debug_assert(blur >= 0.0 && blur <= 6.0, "blur \{blur}, step \{step}")
+      debug_assert(if opening { blur <= last + 0.001 } else { blur >= last - 0.001 }, "blur goes one way: \{last} to \{blur}, opening=\{opening}")
+      last = blur
+      if blur > 1.0 && blur < 5.0 {
+        middle = true
+        debug_assert(w > 216.0 - 0.001 && w < 240.0, "smaller while out of focus: \{w}")
+        debug_assert(((240.0 - w) / 24.0 - blur / 6.0).abs() < 0.001, "one number draws both: \{w}, \{blur}")
+      }
+    }
+    debug_assert(middle, "observed mid-motion: opening=\{opening}")
+    if opening {
+      let (blur, w) = sample()
+      debug_assert(blur == 0.0 && w == 240.0, "sharp and whole at rest: \{blur}, \{w}")
+    }
+  }
+  t.dispose()
+}

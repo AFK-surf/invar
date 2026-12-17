@@ -8365,22 +8365,22 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
     }
     dmin(rows_way_on(st, shown, st.come_goal(), at, g) / whole, 1.0)
   }
-  let curtain_frame = fn(v : View) -> (Double, Double, Double) {
+  let curtain_frame = fn(v : View) -> (Double, Double, Double, Double) {
     laid.get()
-    guard v.live() is Some(m) && m.coming() else { return (1.0, 1.0, 1.0) }
+    guard v.live() is Some(m) && m.coming() else { return (1.0, 1.0, 1.0, 1.0) }
     let st = m.flex.style
     match st.come_curtain() {
       Some((run, idx)) => {
         let ends = run.ends
         let whole = if idx >= 0 && idx < run.wholes.length() { run.wholes[idx] } else { 0.0 }
         guard ends == ends && whole > 0.0 else {
-          return (if st.come_to() >= 1.0 { whole } else { 0.0 }, whole, 1.0)
+          return (if st.come_to() >= 1.0 { whole } else { 0.0 }, whole, 1.0, 1.0)
         }
         let t = v.drawn_while(fn(now) { now < ends })
         let at = if t == Double::from_bits(0x7ff0000000000000L) { ends } else { t }
-        (run.slot_height_at(idx, at), whole, run.group_alpha_at(at))
+        (run.slot_height_at(idx, at), whole, run.group_alpha_at(at), run.progress_at(at))
       }
-      Option::None => (1.0, 1.0, 1.0)
+      Option::None => (1.0, 1.0, 1.0, 1.0)
     }
   }
   let seen_whole = fn(at : Int) {
@@ -8392,6 +8392,8 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
           if is_curtain {
             v.bounds_input(Live::Is(false))
             v.hides(Live::Is(false))
+            if place_at.curtain_blur > 0.0 { v.blur(Live::Is(0.0)) |> ignore }
+            if place_at.curtain_zoom < 1.0 { v.scale(Live::Is(1.0)) |> ignore }
             if v.live() is Some(m) {
               m.flex.set_style_come_curtain(None)
             }
@@ -8431,10 +8433,27 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       v.bounds_input(Live::Is(true))
       v.hides(Live::By(fn() { curtain_frame(v).0 <= 0.5 }))
       v.alpha(Live::By(fn() {
-        let (sh, wh, group) = curtain_frame(v)
+        let (sh, wh, group, _) = curtain_frame(v)
         let fade = dmin(16.0 * v.words_scale(), wh)
         group * (if fade <= 0.0 { 1.0 } else { dclamp(sh / fade, 0.0, 1.0) })
       }))
+      // (its section coming into focus and growing from its top's middle, where its place says so: every row of it by
+      // the one number, about the one point, so the section is drawn as one)
+      let blur = place_at.curtain_blur
+      if blur > 0.0 {
+        v.blur(Live::By(fn() { blur * (1.0 - curtain_frame(v).3) })) |> ignore
+      }
+      let zoom = place_at.curtain_zoom
+      if zoom < 1.0 {
+        let up = match v.live() {
+          Some(m) => match m.flex.style.come_curtain() {
+            Some((run, idx)) if idx >= 0 && idx < run.wholes.length() && run.wholes[idx] > 0.0 => -run.offs[idx] / run.wholes[idx]
+            _ => 0.0
+          }
+          Option::None => 0.0
+        }
+        v.scale(Live::By(fn() { zoom + (1.0 - zoom) * curtain_frame(v).3 }), about=Pivot::At(0.5, up)) |> ignore
+      }
       return
     }
     // (the blocks it holds: what is drawn as big as it shows; uncut rows keep child scale intact)
@@ -11213,6 +11232,8 @@ struct PlaceAt {
   mut rest_at : () -> Unit
   mut wake_at : () -> Unit
   mut curtain : (Int) -> Bool
+  mut curtain_blur : Double
+  mut curtain_zoom : Double
   mut sections : Option[SectionConfig]
   mut sections_rev : Int
   mut on_sections : () -> Unit
@@ -11324,6 +11345,8 @@ fn PlaceAt::new() -> PlaceAt {
     rest_at: fn() { },
     wake_at: fn() { },
     curtain: fn(_) { false },
+    curtain_blur: 0.0,
+    curtain_zoom: 1.0,
     sections: Option::None,
     sections_rev: 0,
     on_sections: fn() { },
@@ -11333,7 +11356,9 @@ fn PlaceAt::new() -> PlaceAt {
 }
 
 ///|
-fn PlaceAt::set_curtain(self : PlaceAt, pred : (Int) -> Bool) -> Unit {
+fn PlaceAt::set_curtain(self : PlaceAt, pred : (Int) -> Bool, blur~ : Double = 0.0, zoom~ : Double = 1.0) -> Unit {
+  self.curtain_blur = if blur > 0.0 { blur } else { 0.0 }
+  self.curtain_zoom = if zoom > 0.0 && zoom < 1.0 { zoom } else { 1.0 }
   self.curtain = pred
 }
 
@@ -11346,8 +11371,11 @@ pub fn ListPlace::new[K : collections::Hash + Eq + collections::MapKey]() -> Lis
 ///|
 /// Select which keys animate together under a unified geometry curtain (`CurtainRun`) when entering or leaving as a
 /// contiguous segment in `View::scrolls_window`, keeping `View::scrolls_window`'s signature unchanged for callers.
-pub fn ListPlace::set_curtain[K](self : ListPlace[K], pred : (K) -> Bool) -> Unit {
-  self.at.set_curtain(fn(i) { pred(self.ids.key(self.slices.kid_of(i))) })
+/// `blur` (points, 0: none) and `zoom` (the scale it sets out from, 1: none): the section also comes into focus and
+/// grows from under what is over it as it opens, and goes the same way back as it closes (one look by how far open
+/// it is, so a reversal mid-way keeps it).
+pub fn ListPlace::set_curtain[K](self : ListPlace[K], pred : (K) -> Bool, blur? : Double, zoom? : Double) -> Unit {
+  self.at.set_curtain(fn(i) { pred(self.ids.key(self.slices.kid_of(i))) }, blur=blur.unwrap_or(0.0), zoom=zoom.unwrap_or(1.0))
 }
 ///|
 /// Block `key` brought to the top of where the list shows, under what covers its top (Scroll::top_covered: the bar it
