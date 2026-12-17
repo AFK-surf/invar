@@ -158,6 +158,13 @@ pub fn NodeWay::value_at(self : NodeWay, t : Double) -> Double {
 }
 
 ///|
+/// Where it is at any moment as a path a host works out alone (view::HeadPath, ui::head_path_at: NodeWay::value_at's to
+/// the bit), where its spec is a spring or a tween and it goes: none put there at once, at rest, or of any other spec.
+pub fn NodeWay::head_path(self : NodeWay) -> Option[view::HeadPath] {
+  self.way.head_path()
+}
+
+///|
 /// How fast it goes at `t` (per second, its spec's own: the speed it set out at for a way said at `t`; 0 at rest).
 pub fn NodeWay::speed_at(self : NodeWay, t : Double) -> Double {
   self.way.at(t).1
