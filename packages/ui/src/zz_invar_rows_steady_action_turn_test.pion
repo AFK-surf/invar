@@ -278,4 +278,9 @@ test "rows_steady: a frame drawn again at a press's own moment as the display's 
   // own turn, no second one of anything before it)
   let found = rows_action_rate_found([(0.0, 6.0), (16.0, 8.0), (23.0, 8.0)], 23.0, 6.0, [(31.0, 4.0), (39.0, 6.0)])
   debug_assert(found.is_empty(), "a frame drawn again at a press's moment as the frames closed said a shake: \{found.join("; ")}")
+  // (the same, the frame at the press's moment drawn again where it stood, 8: still the frame before the press, taken
+  // under the doing before it, so the turn at 8 is the last answer's; 6, 4, then 6 again, this press's own turn, said
+  // of nothing before it)
+  let found = rows_action_rate_found([(0.0, 6.0), (16.0, 8.0), (23.0, 8.0)], 23.0, 8.0, [(31.0, 6.0), (39.0, 4.0), (47.0, 6.0)])
+  debug_assert(found.is_empty(), "a frame drawn again unchanged at a press's moment as the frames closed said a shake: \{found.join("; ")}")
 }
