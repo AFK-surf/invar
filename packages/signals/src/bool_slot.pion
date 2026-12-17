@@ -21,10 +21,14 @@ let meta_bool_pend : Int64 = 0x80000000L
 ///|
 /// The node of handle `h` while it lives as the bool slot it was made as, else -1.
 fn bool_slot_node(h : Int64) -> Int {
+  bool_slot_node_in(g, h)
+}
+
+fn bool_slot_node_in(st : GraphState, h : Int64) -> Int {
   // (its node by the low 32 bits, its gen by the high 32, compared whole: bool_slot_unasked and bool_slot_asked hold a
   // negative node, refused here)
   let id = unpack_lo(h)
-  let ndata = g.node_data
+  let ndata = st.node_data
   if id < 0 || id >= ndata.length() {
     return -1
   }
@@ -46,14 +50,15 @@ pub fn bool_slot_live(h : Int64) -> Bool {
 /// Handle `h` with a node of its own where something reads it now (`h` itself where it has one): one made holding
 /// `initial`. Where nothing follows the read, `bool_slot_asked`, nothing made.
 pub fn bool_slot_ensure(h : Int64, initial : Bool) -> Int64 {
-  if bool_slot_node(h) >= 0 {
+  let st = g
+  if bool_slot_node_in(st, h) >= 0 {
     return h
   }
-  if !has_live_active_sub() {
+  if !has_live_active_sub_in(st) {
     return bool_slot_asked
   }
-  let id = alloc_node(flag_mutable, kind_signal, -1, no_update_fn)
-  let ndata = g.node_data
+  let id = alloc_node_in(st, flag_mutable, kind_signal, -1, no_update_fn)
+  let ndata = st.node_data
   let n = ndata[id]
   let v = if initial { meta_bool_cur | meta_bool_pend } else { 0L }
   ndata[id] = NodeVal::{ ..n, meta: n.meta | meta_bool_inline | v }
@@ -63,16 +68,16 @@ pub fn bool_slot_ensure(h : Int64, initial : Bool) -> Int64 {
 ///|
 /// Its node brought up to date (`update_node`'s for a bool slot, `update_signal`'s own steps): its written value taken
 /// as read, its marks clean. Whether that changed it.
-fn bool_slot_update(id : Int) -> Bool {
-  let ndata = g.node_data
+fn bool_slot_update_in(st : GraphState, id : Int) -> Bool {
+  let ndata = st.node_data
   let n = ndata[id]
   let m = n.meta
   let pend = (m & meta_bool_pend) != 0L
   let was = (m & meta_bool_cur) != 0L
   let m2 = meta_with_flags(if pend { m | meta_bool_cur } else { m & bit_not64(meta_bool_cur) }, flag_mutable)
   ndata[id] = NodeVal::{ ..n, meta: m2 }
-  if g.batch_depth > 0 {
-    record_batch_read_dirty(id)
+  if st.batch_depth > 0 {
+    record_batch_read_dirty_in(st, id)
   }
   was != pend
 }
@@ -81,20 +86,21 @@ fn bool_slot_update(id : Int) -> Bool {
 /// Its value read as `Signal::get` reads it (followed by what reads it now, brought up to date first): `initial`, the
 /// holder's value, where it has no node of its own.
 pub fn bool_slot_read(h : Int64, initial : Bool) -> Bool {
-  let id = bool_slot_node(h)
+  let st = g
+  let id = bool_slot_node_in(st, h)
   if id < 0 {
-    if !has_live_active_sub() {
-      signal_report_untracked_unallocated()
+    if !has_live_active_sub_in(st) {
+      signal_report_untracked_unallocated_in(st)
     }
     return initial
   }
-  if (nd_flags(g.node_data, id) & flag_dirty) != 0 && bool_slot_update(id) {
-    signal_propagate_subs(id)
+  if (nd_flags(st.node_data, id) & flag_dirty) != 0 && bool_slot_update_in(st, id) {
+    signal_propagate_subs_in(st, id)
   }
   // (taken before it is followed: what `track` tells of a read with no reader (on_untracked_read) may let go of its last
   // reader, so of its node, and its slot be taken again, before `track` returns)
-  let v = (g.node_data[id].meta & meta_bool_cur) != 0L
-  track(id)
+  let v = (st.node_data[id].meta & meta_bool_cur) != 0L
+  track_in(st, id)
   v
 }
 
@@ -103,16 +109,17 @@ pub fn bool_slot_read(h : Int64, initial : Bool) -> Bool {
 /// false; -1 where it has none, nothing read nor followed (its holder then works out its value and makes its node:
 /// bool_slot_ensure). The hot read of a cell read again and again.
 pub fn bool_slot_read_live(h : Int64) -> Int {
-  let id = bool_slot_node(h)
+  let st = g
+  let id = bool_slot_node_in(st, h)
   if id < 0 {
     return -1
   }
-  if (nd_flags(g.node_data, id) & flag_dirty) != 0 && bool_slot_update(id) {
-    signal_propagate_subs(id)
+  if (nd_flags(st.node_data, id) & flag_dirty) != 0 && bool_slot_update_in(st, id) {
+    signal_propagate_subs_in(st, id)
   }
   // (taken before it is followed, as bool_slot_read takes it)
-  let v = (g.node_data[id].meta & meta_bool_cur) != 0L
-  track(id)
+  let v = (st.node_data[id].meta & meta_bool_cur) != 0L
+  track_in(st, id)
   if v {
     1
   } else {
@@ -133,27 +140,29 @@ pub fn bool_slot_untracked(h : Int64, fallback : Bool) -> Bool {
 /// Its value written as `Signal::set_at` writes it: where it has a node, compared with the value last written there
 /// and its readers told as that changes; where it has none, `prev` (the holder's value before) said whether it changed.
 pub fn bool_slot_set(h : Int64, value : Bool, prev : Bool, loc~ : String = "") -> Unit {
-  let id = bool_slot_node(h)
+  let st = g
+  let id = bool_slot_node_in(st, h)
   if id < 0 {
     if value != prev {
-      record_set(loc)
+      record_set_in(st, loc)
     }
     return
   }
-  let ndata = g.node_data
+  let ndata = st.node_data
   let n = ndata[id]
   let changed = ((n.meta & meta_bool_pend) != 0L) != value
   if changed {
     ndata[id] = NodeVal::{ ..n, meta: if value { n.meta | meta_bool_pend } else { n.meta & bit_not64(meta_bool_pend) } }
-    tell_changed(id, loc)
-  } else if g.active_cause != 0 {
-    signal_set_same_cause(id)
+    tell_changed_in(st, id, loc)
+  } else if st.active_cause != 0 {
+    signal_set_same_cause_in(st, id)
   }
 }
 
 ///|
 /// Whether a reader follows handle `h` now (`Signal::watched`).
 pub fn bool_slot_watched(h : Int64) -> Bool {
-  let id = bool_slot_node(h)
-  id >= 0 && nd_subs(g.node_data, id) >= 0
+  let st = g
+  let id = bool_slot_node_in(st, h)
+  id >= 0 && nd_subs(st.node_data, id) >= 0
 }

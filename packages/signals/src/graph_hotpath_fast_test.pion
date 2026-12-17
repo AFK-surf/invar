@@ -1,0 +1,360 @@
+// Unit tests for the graph's hot paths kept in flat words: the effect queue and `isolate_flush`'s saved runs
+// (`pack_i32_pair`), propagate's frames (`pack_prop_frame`: link, gen and broadcast in one word), check_dirty's frames
+// (`CheckFrame`), the inner-write stack, `purge_deps`'s settled fast path and check_dirty_settled_res's alive / stopped
+// helpers. Asserted with `panic`, so they hold in `--release` too.
+
+fn hp_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("signals hot path: " + msg)
+  }
+}
+
+fn hp_assert_log(actual : Array[String], expected : Array[String], msg : String) -> Unit {
+  if actual != expected {
+    let mut got = ""
+    for s in actual {
+      got = got + s + ","
+    }
+    panic("signals hot path: " + msg + " (got " + got + ")")
+  }
+}
+
+fn hp_assert_ints(actual : Array[Int], expected : Array[Int], msg : String) -> Unit {
+  if actual != expected {
+    let mut got = ""
+    for v in actual {
+      got = got + v.to_string() + ","
+    }
+    panic("signals hot path: " + msg + " (got " + got + ")")
+  }
+}
+
+fn hp_inner_log(seen : Array[String], label : String) -> Unit {
+  let v = if label == "first" { 1 } else { 2 }
+  hp_assert_log(seen, ["w a=\{v}", "r c2=\{v * 11}", "w c2=\{v * 11}"], "inner write " + label)
+}
+
+fn hp_quiet(msg : String) -> Unit {
+  hp_assert(g.check_frames.length() == 0, msg + ": check_frames left empty")
+  hp_assert(g.propagate_frames.length() == 0, msg + ": propagate_frames left empty")
+  hp_assert(g.inner_recursed.length() == 0, msg + ": inner_recursed left empty")
+  hp_assert(g.notify_index == 0 && g.queued_length == 0, msg + ": queue drained")
+  hp_assert(isolate_flush_saved.length() == 0, msg + ": nothing left saved by isolate_flush")
+}
+
+test "signals hot path: frame words keep id, a 31-bit gen and broadcast" {
+  let gens = [0, 1, 2, 0x12345678, 0x7FFFFFFE, 0x7FFFFFFF]
+  let ids = [0, 1, 7, 0x7FFFFFFF]
+  for id in ids {
+    for gen in gens {
+      for bc in [false, true] {
+        let f = pack_prop_frame(id, gen, bc)
+        hp_assert(unpack_lo(f) == id, "prop frame id \{id}")
+        hp_assert(prop_frame_gen(f) == gen, "prop frame gen \{gen} (bc \{bc})")
+        hp_assert((f < 0L) == bc, "prop frame broadcast \{bc} (gen \{gen})")
+      }
+      let q = pack_i32_pair(id, gen)
+      hp_assert(unpack_lo(q) == id && unpack_hi(q) == gen, "queue entry \{id}/\{gen}")
+    }
+  }
+  hp_assert(unpack_lo(queued_empty) == -1 && unpack_hi(queued_empty) == 0, "queued_empty is (-1, 0)")
+}
+
+test "signals hot path: propagate frames resume past a high link gen, broadcast or not" {
+  // (links taken again many times: their gens climb, each frame resumed whole)
+  let src = signal(0)
+  let log : Array[String] = []
+  let mut round = 0
+  while round < 40 {
+    let mids : Array[Computed[Int]] = []
+    let stop = effect_scope(fn() {
+      for k in 0..<3 {
+        let kk = k
+        let m = computed(fn(_p : Option[Int]) -> Int { src.get() + kk })
+        mids.push(m)
+        let _ = effect(fn() {
+          let v = m.get()
+          if v > 1000 {
+            log.push("m\{kk}")
+          }
+        })
+      }
+    })
+    stop()
+    round += 1
+  }
+  let seen : Array[Int] = []
+  let stop = effect_scope(fn() {
+    for k in 0..<4 {
+      let kk = k
+      let m = computed(fn(_p : Option[Int]) -> Int { src.get() * 10 + kk })
+      let m2 = computed(fn(_p : Option[Int]) -> Int { m.get() + 1 })
+      let _ = effect(fn() { seen.push(m2.get()) })
+    }
+  })
+  seen.clear()
+  src.set(3)
+  hp_assert_ints(seen, [31, 32, 33, 34], "every branch resumed in order after a nested descent")
+  // (a broadcast signal: what it reaches is told whatever the fanout)
+  src.set_broadcast(true)
+  seen.clear()
+  src.set(4)
+  hp_assert_ints(seen, [41, 42, 43, 44], "broadcast frames resume the same")
+  stop()
+  hp_assert(log.length() == 0, "nothing above 1000")
+  hp_quiet("propagate")
+}
+
+test "signals hot path: effect queue entries survive nested isolate_flush, a context reset and slot reuse" {
+  let a = signal(0)
+  let b = signal(0)
+  let c = signal(0)
+  let log : Array[String] = []
+  let c1 = next_cause()
+  let causes : Array[Int] = []
+  let mut inner_stop : () -> Unit = fn() { () }
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = a.get()
+      if v > 0 {
+        log.push("e1<")
+        isolate_flush(fn() {
+          b.set(v)
+          // (a flush within a flush within a flush)
+          isolate_flush(fn() { c.set(v) })
+        })
+        reset_reactive_context_cache()
+        log.push("e1>")
+      }
+    })
+    let _ = effect(fn() {
+      if a.get() > 0 {
+        log.push("e2")
+        causes.push(current_cause())
+      }
+    })
+    let _ = effect(fn() {
+      if b.get() > 0 {
+        log.push("b")
+      }
+    })
+    inner_stop = effect(fn() {
+      if c.get() > 0 {
+        log.push("c")
+      }
+    })
+  })
+  with_cause(c1, fn() { a.set(1) })
+  hp_assert_log(log, ["e1<", "b", "c", "e1>", "e2"], "inner queues ran inside f, e2 waited its turn")
+  hp_assert_ints(causes, [c1], "e2 kept its cause across the isolated flushes")
+  hp_quiet("nested isolate_flush")
+  // (a queued effect stopped and its slot taken by a new one before its turn: the stale entry is skipped by gen)
+  log.clear()
+  let d = signal(0)
+  let made : Array[() -> Unit] = []
+  let stop2 = effect_scope(fn() {
+    let _ = effect(fn() {
+      if d.get() > 0 {
+        log.push("killer")
+        inner_stop()
+        made.push(effect(fn() { log.push("fresh c=\{c.get()}") }))
+      }
+    })
+  })
+  batch(fn() {
+    d.set(1)
+    c.set(2)
+  })
+  hp_assert(log.length() >= 2 && log[0] == "killer", "the killer ran first")
+  hp_assert(!log.contains("c"), "the stopped effect never ran from its stale entry")
+  hp_assert(log.contains("fresh c=2"), "the fresh effect ran once made")
+  hp_quiet("slot reuse")
+  for m in made {
+    m()
+  }
+  stop2()
+  stop()
+}
+
+test "signals hot path: deep diamond check_frames, mid-check dispose unwinds" {
+  let src = signal(1)
+  let depth = 40
+  let mut left = computed(fn(_p : Option[Int]) -> Int { src.get() })
+  let mut right = computed(fn(_p : Option[Int]) -> Int { src.get() * 2 })
+  let mut i = 0
+  while i < depth {
+    let l = left
+    let r = right
+    left = computed(fn(_p : Option[Int]) -> Int { l.get() + r.get() })
+    right = computed(fn(_p : Option[Int]) -> Int { r.get() - l.get() + 1 })
+    i += 1
+  }
+  let top_l = left
+  let top_r = right
+  let tip = computed(fn(_p : Option[Int]) -> Int { top_l.get() + top_r.get() })
+  let seen : Array[Int] = []
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() { seen.push(tip.get()) })
+  })
+  let first = seen[0]
+  src.set(2)
+  hp_assert(seen.length() == 2 && seen[1] != first, "deep diamond recomputed once")
+  hp_quiet("deep diamond")
+  // (an unchanged branch: check_dirty walks every frame down and back, clean)
+  let flat = signal(5)
+  let same_a = computed(fn(_p : Option[Int]) -> Int { flat.get() % 2 })
+  let same_b = computed(fn(_p : Option[Int]) -> Int { same_a.get() + tip.get() * 0 })
+  let runs : Array[Int] = []
+  let stop2 = effect_scope(fn() {
+    let _ = effect(fn() { runs.push(same_b.get()) })
+  })
+  flat.set(7)
+  hp_assert_ints(runs, [1], "a clean descent leaves the effect alone")
+  hp_quiet("clean descent")
+  // (the effect stopped by a computed on its way as check_dirty walks its frames: aborted, frames unwound)
+  let trig = signal(0)
+  let mut stop_e : () -> Unit = fn() { () }
+  let ran : Array[Int] = []
+  let killer = computed(fn(_p : Option[Int]) -> Int {
+    let v = trig.get()
+    if v == 1 {
+      stop_e()
+    }
+    v
+  })
+  let mid = computed(fn(_p : Option[Int]) -> Int { killer.get() + tip.get() * 0 })
+  let mid2 = computed(fn(_p : Option[Int]) -> Int { mid.get() })
+  let stop3 = effect_scope(fn() {
+    stop_e = effect(fn() { ran.push(mid2.get()) })
+  })
+  trig.set(1)
+  hp_assert_ints(ran, [0], "the stopped effect did not run again")
+  hp_quiet("dispose mid check")
+  trig.set(2)
+  hp_assert_ints(ran, [0], "nor later")
+  hp_quiet("after dispose")
+  stop3()
+  stop2()
+  stop()
+  // (abort_check_dirty with frames pushed: what is pushed is taken off whole)
+  g.check_frames.push(CheckFrame::{ link_pair: pack_i32_pair(-1, 0), sub_pair: pack_i32_pair(-1, 0) })
+  g.check_frames.push(CheckFrame::{ link_pair: pack_i32_pair(-1, 0), sub_pair: pack_i32_pair(-1, 0) })
+  unwind_check_frames_in(g, 5)
+  hp_assert(g.check_frames.length() == 0, "unwinding more than is pushed leaves none")
+}
+
+test "signals hot path: inner writes mark what is on the stack recursed" {
+  let a = signal(0)
+  let b = signal(0)
+  let seen : Array[String] = []
+  let c1 = computed(fn(_p : Option[Int]) -> Int { b.get() * 10 })
+  let c2 = computed(fn(_p : Option[Int]) -> Int { c1.get() + a.get() })
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let v = a.get()
+      seen.push("w a=\{v}")
+      if v > 0 {
+        // (a write from inside an effect: computeds reached are pushed on inner_recursed and marked as it ends; the
+        // reader it reaches runs at once, before the writer reads on)
+        b.set(v)
+        seen.push("w c2=\{c2.get()}")
+      }
+    })
+    let _ = effect(fn() { seen.push("r c2=\{c2.get()}") })
+  })
+  seen.clear()
+  a.set(1)
+  hp_inner_log(seen, "first")
+  seen.clear()
+  a.set(2)
+  hp_inner_log(seen, "second")
+  hp_quiet("inner write")
+  stop()
+}
+
+test "signals hot path: purge_deps keeps steady deps, drops a shrunk tail, all of them, and a node let go meanwhile" {
+  let s1 = signal(1)
+  let s2 = signal(2)
+  let s3 = signal(3)
+  let mode = signal(0)
+  let runs : Array[Int] = []
+  let stop = effect_scope(fn() {
+    let _ = effect(fn() {
+      let m = mode.get()
+      let v = if m == 0 {
+        s1.get() + s2.get() + s3.get()
+      } else if m == 1 {
+        s1.get()
+      } else {
+        0
+      }
+      runs.push(v)
+    })
+  })
+  let links0 = live_link_count()
+  // (steady: the same deps read again, nothing let go)
+  s2.set(20)
+  hp_assert_ints(runs, [6, 24], "steady rerun")
+  hp_assert(live_link_count() == links0, "steady keeps every link")
+  // (the tail shrunk: s2 and s3 let go)
+  mode.set(1)
+  hp_assert(live_link_count() == links0 - 2, "shrunk tail drops 2 links")
+  s2.set(5)
+  hp_assert_ints(runs, [6, 24, 1], "s2 no longer read")
+  // (all but mode let go)
+  mode.set(2)
+  hp_assert(live_link_count() == links0 - 3, "only mode left")
+  s1.set(9)
+  hp_assert_ints(runs, [6, 24, 1, 0], "s1 no longer read")
+  // (deps let go mid-run by the effect itself stopping: purge skips a node let go)
+  let gate = signal(0)
+  let mut self_stop : () -> Unit = fn() { () }
+  let n0 = live_node_count()
+  let stop2 = effect_scope(fn() {
+    self_stop = effect(fn() {
+      if gate.get() == 1 {
+        let _ = s1.get()
+        self_stop()
+        let _ = s3.get()
+      }
+    })
+  })
+  gate.set(1)
+  stop2()
+  hp_assert(live_node_count() <= n0, "a node let go mid-run is not kept")
+  hp_quiet("purge")
+  stop()
+}
+
+test "signals hot path: check_dirty_settled_res runs what after_computing put off, stops and re-dirties" {
+  let src = signal(0)
+  let other = signal(0)
+  let log : Array[String] = []
+  let mut stop_e : () -> Unit = fn() { () }
+  let c = computed(fn(_p : Option[Int]) -> Int {
+    let v = src.get()
+    if v == 1 {
+      // (put off till the effect's check settles: a write that re-dirties what it reads)
+      after_computing(fn() { other.set(other.get() + 1) })
+    } else if v == 2 {
+      // (put off: stops the very effect being checked)
+      after_computing(fn() { stop_e() })
+    }
+    v * 0
+  })
+  let stop = effect_scope(fn() {
+    stop_e = effect(fn() {
+      log.push("e c=\{c.get()} o=\{other.get()}")
+    })
+  })
+  hp_assert_log(log, ["e c=0 o=0"], "first run")
+  src.set(1)
+  hp_assert_log(log, ["e c=0 o=0", "e c=0 o=1"], "re-dirtied by what was put off: ran once with the new value")
+  src.set(2)
+  hp_assert_log(log, ["e c=0 o=0", "e c=0 o=1"], "stopped from what was put off: never ran")
+  src.set(3)
+  other.set(9)
+  hp_assert(log.length() == 2, "stays stopped")
+  hp_quiet("settled")
+  stop()
+}

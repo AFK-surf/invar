@@ -14,77 +14,86 @@ let probe_sub_id : Int = -1073741823
 /// `effect`, an `effect_scope`), and on any write while it reads (`probe_note_write`), the probe is made into the watch
 /// node its read would have had (`probe_promote`), and reads on into that.
 pub fn probe_enter() -> Int {
-  if g.watch_read_depth == 0 {
-    g.watch_read_sets.clear()
+  let st = g
+  if st.watch_read_depth == 0 {
+    st.watch_read_sets.clear()
   }
-  g.watch_read_depth += 1
-  let prev_sub = if g.active_sub >= 0 || g.active_sub == probe_sub_id { g.active_sub } else { -1 }
-  let was_blocked = owner_block()
-  let pf = g.probe_depth
-  let base = g.probe_deps.length()
-  if pf < g.probe_base.length() {
-    g.probe_base[pf] = base
-    g.probe_prev_sub[pf] = prev_sub
-    g.probe_blocked[pf] = was_blocked
-    g.probe_promoted[pf] = -1
+  st.watch_read_depth += 1
+  let prev_sub = if st.active_sub >= 0 || st.active_sub == probe_sub_id { st.active_sub } else { -1 }
+  let was_blocked = owner_block_in(st)
+  let pf = st.probe_depth
+  let base = st.probe_deps.length()
+  if pf < st.probe_base.length() {
+    st.probe_base[pf] = base
+    st.probe_prev_sub[pf] = prev_sub
+    st.probe_blocked[pf] = was_blocked
+    st.probe_promoted[pf] = -1
   } else {
-    g.probe_base.push(base)
-    g.probe_prev_sub.push(prev_sub)
-    g.probe_blocked.push(was_blocked)
-    g.probe_promoted.push(-1)
+    st.probe_base.push(base)
+    st.probe_prev_sub.push(prev_sub)
+    st.probe_blocked.push(was_blocked)
+    st.probe_promoted.push(-1)
   }
-  g.probe_depth = pf + 1
-  g.active_sub = probe_sub_id
-  g.cycle += 1
+  st.probe_depth = pf + 1
+  st.active_sub = probe_sub_id
+  st.cycle += 1
   pf
 }
 
 /// The innermost probe under way (what `probe_sub_id` stands for), `-1` for none.
 fn probe_top() -> Int {
-  g.probe_depth - 1
+  probe_top_in(g)
+}
+
+fn probe_top_in(st : GraphState) -> Int {
+  st.probe_depth - 1
 }
 
 /// The end of what probe `pf` read so far in `g.probe_deps`: where the probe inside it began, if one is under way.
-fn probe_end(pf : Int) -> Int {
-  if pf + 1 < g.probe_depth { g.probe_base[pf + 1] } else { g.probe_deps.length() }
+fn probe_end_in(st : GraphState, pf : Int) -> Int {
+  if pf + 1 < st.probe_depth { st.probe_base[pf + 1] } else { st.probe_deps.length() }
 }
 
 /// `dep` read by the innermost probe: kept (one read right after the same once), or linked to the watch node it was
 /// made into.
-fn probe_track(dep : Int) -> Unit {
-  let top = probe_top()
+fn probe_track_in(st : GraphState, dep : Int) -> Unit {
+  let top = probe_top_in(st)
   if top < 0 {
-    report_untracked_read(dep)
+    report_untracked_read_in(st, dep)
     return
   }
-  let e = g.probe_promoted[top]
+  let e = st.probe_promoted[top]
   if e >= 0 {
-    track_into(e, dep)
+    track_into_in(st, e, dep)
     return
   }
-  let n = g.probe_deps.length()
-  if n > g.probe_base[top] && g.probe_deps[n - 1] == dep {
+  let n = st.probe_deps.length()
+  if n > st.probe_base[top] && st.probe_deps[n - 1] == dep {
     return
   }
-  g.probe_deps.push(dep)
+  st.probe_deps.push(dep)
 }
 
 /// Probe `pf` made into the watch node its read would have had (`Watch::read`: watching, its read under way, hung on no
 /// owner yet), what it read so far linked to it in the order read: that node, made once.
 fn probe_promote(pf : Int) -> Int {
-  let ndata = g.node_data
-  let was = g.probe_promoted[pf]
+  probe_promote_in(g, pf)
+}
+
+fn probe_promote_in(st : GraphState, pf : Int) -> Int {
+  let ndata = st.node_data
+  let was = st.probe_promoted[pf]
   if was >= 0 {
     return was
   }
-  let e = alloc_node(flag_watching | flag_recursed_check, kind_watch, -1, no_update_fn)
-  g.probe_promoted[pf] = e
-  let end = probe_end(pf)
-  let mut i = g.probe_base[pf]
+  let e = alloc_node_in(st, flag_watching | flag_recursed_check, kind_watch, -1, no_update_fn)
+  st.probe_promoted[pf] = e
+  let end = probe_end_in(st, pf)
+  let mut i = st.probe_base[pf]
   while i < end {
-    let dep = g.probe_deps[i]
+    let dep = st.probe_deps[i]
     if nd_alive(ndata, dep) {
-      track_into(e, dep)
+      track_into_in(st, e, dep)
     }
     i += 1
   }
@@ -101,12 +110,16 @@ fn probe_promote_top() -> Int {
 /// made into its watch node first, so what it read is marked by the write as a watch's would be. Writes while a probe
 /// reads are rare (a read that writes); nothing is done where no probe is under way.
 fn probe_note_write() -> Unit {
-  if g.probe_depth == 0 {
+  probe_note_write_in(g)
+}
+
+fn probe_note_write_in(st : GraphState) -> Unit {
+  if st.probe_depth == 0 {
     return
   }
   let mut k = 0
-  while k < g.probe_depth {
-    probe_promote(k) |> ignore
+  while k < st.probe_depth {
+    probe_promote_in(st, k) |> ignore
     k += 1
   }
 }
@@ -115,42 +128,44 @@ fn probe_note_write() -> Unit {
 /// Whether probe `pf` read anything that can change, or was told something it read changed: what a watch would follow.
 /// Where not, what it read it reads for ever (`Watch::reads_nothing`).
 pub fn probe_has_deps(pf : Int) -> Bool {
-  let ndata = g.node_data
-  let e = g.probe_promoted[pf]
+  let st = g
+  let ndata = st.node_data
+  let e = st.probe_promoted[pf]
   if e >= 0 {
     return nd_alive(ndata, e) && (nd_deps(ndata, e) >= 0 || (nd_flags(ndata, e) & (flag_dirty | flag_pending)) != 0)
   }
-  g.probe_deps.length() > g.probe_base[pf]
+  st.probe_deps.length() > st.probe_base[pf]
 }
 
 /// The probe `pf` ended as the innermost: its reader, owners and read depth as they were. Its watch node, `-1` where
 /// none was made.
-fn probe_exit(pf : Int) -> Int {
-  if pf != g.probe_depth - 1 || pf < 0 {
+fn probe_exit_in(st : GraphState, pf : Int) -> Int {
+  if pf != st.probe_depth - 1 || pf < 0 {
     halt::saying("mismatched probe_enter/probe end", loc="signals.pion")
   }
-  g.active_sub = g.probe_prev_sub[pf]
-  owner_unblock(g.probe_blocked[pf])
-  g.watch_read_depth -= 1
-  g.probe_depth = pf
-  g.probe_promoted[pf]
+  st.active_sub = st.probe_prev_sub[pf]
+  owner_unblock_in(st, st.probe_blocked[pf])
+  st.watch_read_depth -= 1
+  st.probe_depth = pf
+  st.probe_promoted[pf]
 }
 
 ///|
 /// End probe `pf` (the innermost, `probe_enter`'s) keeping nothing of it: what it read let go of as a watch stopped
 /// after its read lets go of it. Nothing is made where it read nothing.
 pub fn probe_cancel(pf : Int) -> Unit {
-  let ndata = g.node_data
+  let st = g
+  let ndata = st.node_data
   // (what it read let go of as a watch's read is: made into one first where it read anything, a rare path)
-  if g.probe_promoted[pf] < 0 && g.probe_deps.length() > g.probe_base[pf] {
-    probe_promote(pf) |> ignore
+  if st.probe_promoted[pf] < 0 && st.probe_deps.length() > st.probe_base[pf] {
+    probe_promote_in(st, pf) |> ignore
   }
-  let base = g.probe_base[pf]
-  let e = probe_exit(pf)
-  g.probe_deps.truncate(base)
+  let base = st.probe_base[pf]
+  let e = probe_exit_in(st, pf)
+  st.probe_deps.truncate(base)
   if e >= 0 && nd_alive(ndata, e) {
     nd_clear_flags(ndata, e, flag_recursed_check)
-    effect_scope_oper(e)
+    effect_scope_oper_in(st, e)
   }
 }
 
@@ -168,32 +183,33 @@ pub fn probe_commit_watch_unowned(pf : Int, on_event : (Bool) -> Unit) -> Watch 
 }
 
 fn probe_commit_watch_inner(pf : Int, on_event : (Bool) -> Unit, attach_owner : Bool) -> Watch {
-  let ndata = g.node_data
-  let wdata = g.watches
-  let base = g.probe_base[pf]
-  let promoted = probe_exit(pf)
-  let wid = watch_slot_make(no_node_cb, on_event, watch_has_marked | watch_use_event, capture_reactive_enter())
+  let st = g
+  let ndata = st.node_data
+  let wdata = st.watches
+  let base = st.probe_base[pf]
+  let promoted = probe_exit_in(st, pf)
+  let wid = watch_slot_make_in(st, no_node_cb, on_event, watch_has_marked | watch_use_event, capture_reactive_enter())
   let e = if promoted >= 0 {
     nd_set_watch_id(ndata, promoted, wid)
     promoted
   } else {
-    let e = alloc_node(flag_watching | flag_recursed_check, kind_watch, wid, no_update_fn)
-    let end = g.probe_deps.length()
+    let e = alloc_node_in(st, flag_watching | flag_recursed_check, kind_watch, wid, no_update_fn)
+    let end = st.probe_deps.length()
     let mut i = base
     while i < end {
-      let dep = g.probe_deps[i]
+      let dep = st.probe_deps[i]
       if nd_alive(ndata, dep) {
-        track_into(e, dep)
+        track_into_in(st, e, dep)
       }
       i += 1
     }
     e
   }
-  g.probe_deps.truncate(base)
+  st.probe_deps.truncate(base)
   let e_gen = nd_gen(ndata, e)
-  let owner = if attach_owner { current_owner_id() } else { -1 }
+  let owner = if attach_owner { current_owner_id_in(st) } else { -1 }
   if owner >= 0 {
-    link_nodes(e, owner, 0)
+    link_nodes_in(st, e, owner, 0)
     nd_add_flags(ndata, owner, flag_has_child_effect)
   }
   let w = Watch::{ id_gen: pack_i32_pair(e, e_gen) }
@@ -202,7 +218,7 @@ fn probe_commit_watch_inner(pf : Int, on_event : (Bool) -> Unit, attach_owner : 
   // (as `watch_read_end` ends it)
   nd_clear_flags(ndata, e, flag_recursed_check)
   if promoted >= 0 {
-    purge_deps(e)
+    purge_deps_in(st, e)
     if !nd_alive(ndata, e) || nd_gen(ndata, e) != e_gen || wt_gone(wdata[wid]) {
       return w
     }
@@ -214,10 +230,10 @@ fn probe_commit_watch_inner(pf : Int, on_event : (Bool) -> Unit, attach_owner : 
     }
     nd_set_flags(ndata, e, flag_watching)
     if dirty {
-      for s in g.watch_read_sets {
+      for s in st.watch_read_sets {
         watch_push_set_by(wid, s)
       }
-      watch_told(wid)
+      watch_told_in(st, wid)
     }
   }
   w
