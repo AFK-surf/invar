@@ -1538,11 +1538,16 @@ static void ref_measure_bounds_old(IDWriteTextLayout *l, int weight, ClusterBoun
   l->GetOverhangMetrics(&om);
   double x0 = -om.left, y0 = -om.top;
   double x1 = tm.widthIncludingTrailingWhitespace + om.right, y1 = tm.height + om.bottom;
-  if (probe.color || x1 - x0 <= 0 || y1 - y0 <= 0) {
+  if (x1 - x0 <= 0 || y1 - y0 <= 0) {
     x0 = 0;
     y0 = 0;
     x1 = tm.widthIncludingTrailingWhitespace;
     y1 = tm.height;
+  } else if (probe.color) {
+    x0 = fmin(0, x0);
+    y0 = fmin(0, y0);
+    x1 = fmax(tm.widthIncludingTrailingWhitespace, x1);
+    y1 = fmax(tm.height, y1);
   }
   cb->x0 = x0;
   cb->y0 = y0;
@@ -4909,6 +4914,49 @@ static void test_detached_stress(void) {
 }
 
 
+// Compare with the same layout drawn on a generously enlarged canvas. A clean
+// gutter alone cannot catch clipping: trim can add it after ink was lost.
+static void test_color_glyph_bounds(void) {
+  const WCHAR *glyphs[] = {L"🔴", L"🟢", L"🔥", L"✅", L"👍"};
+  const double scales[] = {1, 1.5, 2};
+  Target target = {};
+  target.d2d = d2d;
+  target.wic = wic;
+  for (const WCHAR *glyph : glyphs)
+    for (int weight = 400; weight <= 700; weight += 300)
+      for (int size = 13; size <= 16; size++)
+        for (double sc : scales) {
+          IDWriteTextLayout *layout = make_layout(glyph, (int)wcslen(glyph), size, weight, 0);
+          CHECK(layout != NULL);
+          if (!layout) continue;
+          ClusterBounds box = {};
+          CHECK(measure_bounds(layout, weight, &box) && box.color);
+          ClusterBounds roomy = box;
+          // 24 DIPs is an integral pixel displacement at every scale tested.
+          roomy.x0 -= 24;
+          roomy.y0 -= 24;
+          roomy.x1 += 24;
+          roomy.y1 += 24;
+          Drawn d = {}, ref = {};
+          CHECK(draw_cluster(layout, &box, sc, 0, size, weight, &target, &d));
+          CHECK(draw_cluster(layout, &roomy, sc, 0, size, weight, &target, &ref));
+          CHECK(d.px && d.color && ref.px && d.pw == ref.pw && d.ph == ref.ph);
+          if (d.px && ref.px && d.pw == ref.pw && d.ph == ref.ph) {
+            CHECK(fabs(d.ox - ref.ox) < 1e-6 && fabs(d.oy - ref.oy) < 1e-6);
+            CHECK(memcmp(d.px, ref.px, (size_t)d.pw * d.ph * 4) == 0);
+            for (int y = 0; y < d.ph; y++)
+              for (int x = 0; x < d.pw; x++)
+                if (!x || !y || x == d.pw - 1 || y == d.ph - 1)
+                  CHECK(!d.px[((size_t)y * d.pw + x) * 4 + 3]);
+            if (glyph == glyphs[0]) CHECK(abs(d.pw - d.ph) <= 1);
+          }
+          free(d.px);
+          free(ref.px);
+          layout->Release();
+        }
+  target_release_test(&target);
+}
+
 int main(void) {
   // (first: a new process's first text shaped off the frames' thread, nothing made here before it)
   test_detached_first();
@@ -4921,6 +4969,7 @@ int main(void) {
   test_ahead_reenqueue_after_eviction();
   test_order_slot_o1_cleanup();
   test_color_probe_and_weight();
+  test_color_glyph_bounds();
   test_measure_bounds_reorder_and_nogrow_parity();
   test_lazy_target_and_failure_zero();
   test_cross_phase_bounds_reuse();
