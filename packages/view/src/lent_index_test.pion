@@ -1,0 +1,72 @@
+test "lent index promotes, swaps values with handles, and rejects recycled handles across trees" {
+  let key : Lent[Int] = Lent::new()
+  let a = Tree::new(fn(_) { () })
+  let b = Tree::new(fn(_) { () })
+  let held : Array[View] = []
+  for i in 0..<8 {
+    held.push(a.root().box(fn(_) { () }).lends(key, i))
+  }
+  gd_check(key.index is Option::None, "no index up to eight")
+  let other = b.root().box(fn(_) { () }).lends(key, 8)
+  gd_check(other.at == held[0].at && key.index is Some(_), "index spans equal slots")
+  held[3].lends(key, 33)
+  held[0].let_go()
+  held[0].let_go()
+  gd_check(other.lent(key) == Some(8) && held[3].lent(key) == Some(33), "moved tail and overwritten middle")
+  let reused = a.root().box(fn(_) { () }).lends(key, 99)
+  gd_check(reused.at == held[0].at && reused.gen != held[0].gen, "recycled slot")
+  gd_check(held[0].lent(key) is Option::None && reused.lent(key) == Some(99), "old generation misses")
+  held[3].let_go()
+  gd_check(reused.lent(key) == Some(99), "moved middle entry")
+  held[7].let_go()
+  other.let_go()
+  a.dispose()
+  b.dispose()
+  gd_check(key.views.length() == 0 && key.vals.length() == 0, "all lenders dropped")
+}
+
+test "nearest lender on a deep chain with a thousand active lenders" {
+  let key : Lent[Int] = Lent::new()
+  let tree = Tree::new(fn(_) { () })
+  let outer = tree.root().lends(key, 1)
+  let mut cur = outer
+  for depth in 0..<16 {
+    cur = cur.box(fn(_) { () })
+    if depth == 7 {
+      cur.lends(key, 2)
+    }
+  }
+  for i in 0..<998 {
+    outer.box(fn(_) { () }).lends(key, i)
+  }
+  gd_check(key.views.length() == 1000 && cur.lent(key) == Some(2), "nearest ancestor")
+  tree.dispose()
+}
+
+test "indexed combobox scopes survive old disposers and swap removal" {
+  let tree = Tree::new(fn(_) { () })
+  let first = ComboboxScope::{
+    active: fn() { true }, expanded: fn() { true },
+    controls: fn() { Option::None }, active_descendant: fn() { Option::None },
+  }
+  let second = ComboboxScope::{
+    active: fn() { false }, expanded: fn() { false },
+    controls: fn() { Option::None }, active_descendant: fn() { Option::None },
+  }
+  let held : Array[View] = []
+  let dispose : Array[() -> Unit] = []
+  for i in 0..<10 {
+    let v = tree.root().box(fn(_) { () })
+    held.push(v)
+    dispose.push(v.lends_combobox_scope(first))
+  }
+  let clear = held[9].lends_combobox_scope(second)
+  dispose[9]()
+  dispose[9]()
+  dispose[0]()
+  gd_check(held[9].combobox_scope() is Some(v) && physical_equal(v, second), "old disposer preserves replacement")
+  clear()
+  clear()
+  gd_check(held[9].combobox_scope() is Option::None && tree.combobox_scope_lenders == 8, "new disposer removes once")
+  tree.dispose()
+}
