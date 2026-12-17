@@ -1,0 +1,165 @@
+import "signals"
+import "ui"
+import "view"
+
+test "desktop_controls_button_accessible_name_and_live_palette" {
+  let t = lg_case(fn(p) {
+    Button(p, label="Save", a11y_label=fn() { "Save document" }, flat=true,
+      tint_by=fn() { if is_dark() { 0x193077FFL } else { clear } },
+      ink_by=fn() { if is_dark() { 0xF1F2FFFFL } else { 0x121220FFL } }) |> ignore
+    Button(p, label="More", flat=true, surface_by=fn() { if is_dark() { 0x383840FFL } else { 0xEEEEF2FFL } }) |> ignore
+  })
+  for dark in [false, true, false] {
+    set_dark(Some(dark))
+    t.run_shown(springs_out)
+    let save = require_button_pill(t, require_drawn(t, "Save document", view::Role::Button))
+    let more = require_button_pill(t, require_drawn(t, "More", view::Role::Button))
+    debug_assert(!t.drawn_by_name("Save", role=view::Role::Button).is_some(), "only the accessible name identifies the button")
+    debug_assert(kit_words_ink(t, "Save") == (if dark { 0xF1F2FFFFL } else { 0x121220FFL }), "visible label uses live ink")
+    debug_assert(save.ground == (if dark { 0x193077FFL } else { ctrl_flat_fill(false) }), "live tint falls back to flat fill")
+    debug_assert(more.ground == (if dark { 0x383840FFL } else { 0xEEEEF2FFL }), "live surface follows theme")
+  }
+  t.dispose()
+}
+
+fn desktop_icon(v : view::View, ink : () -> Int64) -> Unit {
+  icon_node(v, IconKind::Plus, size=16.0, ink=ink) |> ignore
+}
+
+fn desktop_has_icon(t : ui::Tester, ink : Int64) -> Bool {
+  for d in t.drawn() {
+    if !d.shapes.is_empty() && d.tint == ink { return true }
+  }
+  false
+}
+
+fn desktop_has_fill(t : ui::Tester, fill : Int64) -> Bool {
+  for d in t.drawn() {
+    if d.ground == fill { return true }
+  }
+  false
+}
+
+test "desktop_controls_icon_card_hover_and_default_glass" {
+  ui::set_glass_solid(None)
+  let danger = signals::signal(0xB02020FFL)
+  let t = lg_case(fn(p) {
+    SurfaceCard(p, radius=12.0, pad=16.0, children=fn(c) {
+      c.box(fn(r) {
+        r.row(true).gap(16.0).lines_up(Some(view::Along::Middle))
+        IconButton(r, label="Edit", icon=desktop_icon, side=36.0, flat=true, radius=7.0,
+          surface_by=fn() { 0xEEEEF2FFL }, ink_by=fn() { 0x202131FFL }, hover_ink_by=fn() { 0x1040A0FFL }) |> ignore
+        IconButton(r, label="Delete", icon=desktop_icon, side=36.0, flat=true, ghost=true, tint_by=fn() { danger.get() }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  t.run_shown(springs_out)
+  let edit = require_drawn(t, "Edit", view::Role::Button)
+  let pill = require_button_pill(t, edit)
+  let del = require_drawn(t, "Delete", view::Role::Button)
+  let ghost = require_button_pill(t, del)
+  debug_assert(pill.radius == 7.0 && pill.ground == 0xEEEEF2FFL && pill.shadow.0 == 0.0, "flat rounded paper")
+  debug_assert(ghost.radius == 18.0 && ghost.ground == clear && desktop_has_icon(t, 0xB02020FFL), "ghost tint inks only its icon at rest")
+  debug_assert(t.drawn_glass().is_empty(), "flat icons never mount glass")
+  assert_no_nested_glass(t, label="desktop icons")
+  assert_apple_ui(t, label="desktop icons")
+  t.move_to(edit.x + edit.w / 2.0, edit.y + edit.h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert(desktop_has_icon(t, 0x1040A0FFL), "hover ink")
+  danger.set(0xAA1133FFL)
+  t.move_to(del.x + del.w / 2.0, del.y + del.h / 2.0)
+  t.run_shown(springs_out)
+  debug_assert(desktop_has_icon(t, 0x202131FFL) && !desktop_has_icon(t, 0x1040A0FFL), "exit restores ink")
+  debug_assert(desktop_has_icon(t, 0xAA1133FFL) && kit_ground_of(t, ghost.id) == alpha(0xAA1133FFL, 0.14), "live ghost tint and hover wash")
+  debug_assert(t.drawn_glass().is_empty(), "hover remains flat")
+  assert_apple_ui(t, label="hovered desktop icons")
+  t.dispose()
+  let glass = lg_case(fn(p) {
+    IconButton(p, label="Edit", icon=desktop_icon) |> ignore
+  })
+  debug_assert(!glass.drawn_glass().is_empty(), "default icon still uses glass")
+  glass.dispose()
+}
+
+test "desktop_controls_toggle_round_thumb_no_lens" {
+  let on = signals::signal(false)
+  let t = lg_case(fn(p) {
+    Toggle(p, label="Sync", on_by=fn() { on.get() }, on_change=fn(v) { on.set(v) },
+      width=38.0, height=22.0, thumb_width=18.0, lens=false) |> ignore
+  })
+  let d = require_drawn(t, "Sync", view::Role::Switch)
+  let y = d.y + d.h / 2.0
+  let mut round_thumb = false
+  for n in t.drawn() {
+    if n.ground == white && n.w == 18.0 && n.h == 18.0 && n.radius == 9.0 { round_thumb = true }
+  }
+  debug_assert(round_thumb && desktop_has_fill(t, 0x78788068L), "18pt round thumb and original light off track")
+  t.press_at(d.x + 11.0, y)
+  t.run_for(300.0)
+  debug_assert(t.drawn_glass().is_empty(), "no held toggle lens")
+  t.release(d.x + 11.0, y)
+  t.run_shown(springs_out)
+  debug_assert(on.get(), "tap turns on")
+  t.drag(d.x + 27.0, y, d.x + 11.0, y)
+  t.run_shown(springs_out)
+  debug_assert(!on.get(), "reverse drag turns off")
+  t.dispose()
+}
+
+test "desktop_controls_segmented_concentric_drag_without_lens" {
+  set_dark(Some(false))
+  for config in [(true, false), (true, true), (false, false)] {
+    let (compact, finger_only) = config
+    let radius = if compact { 8.0 } else { 14.5 }
+    let selected = signals::signal(0)
+    let make = fn(p : view::View) -> Unit {
+      Segmented(p, labels=["Day", "Week"], width=240.0, flat=true, radius=radius,
+        selected_by=fn() { selected.get() }, on_select=fn(i) { selected.set(i) },
+        lens=finger_only, finger_only_lens=finger_only) |> ignore
+    }
+    // Keep the automatic rest-frame corner checks active with a compact desktop ladder.
+    let t = if compact {
+      ui::Tester::tree(fn(root) {
+        root.box(fn(p) {
+          p.padding((40.0, 40.0, 40.0, 40.0)).lines_up(Some(view::Along::Start))
+          make(p)
+        }) |> ignore
+      }, theme=fn() { ui::Theme::{ ..ui_theme(), corner_ladder: [16.0, 8.0, 4.0] } },
+      pointing=ui::Pointing::Mouse, native=ui::Pointing::Mouse)
+    } else {
+      lg_case(make, finger=true)
+    }
+    t.run_shown(springs_out)
+    let track = require_drawn(t, "Segmented Control", view::Role::TabList)
+    debug_assert(track.radius == radius, "track corner")
+    let mut concentric = false
+    for rect in t.drawn_rect_corners() {
+      if rect.4 == white && rect.3 == 32.0 - 2.0 * ctrl_seg_pad {
+        let r = if compact { 5.5 } else { 12.0 }
+        concentric = rect.5 == (r, r, r, r)
+      }
+    }
+    debug_assert(concentric, "drawn pill corners inset by the track padding")
+    debug_assert(t.drawn_glass().is_empty(), "no resting lens")
+    assert_no_nested_glass(t, label="desktop segments")
+    t.assert_ui_craft()
+    if !compact { assert_apple_ui(t, label="Apple segments") }
+    let day = require_drawn(t, "Day", view::Role::Tab)
+    let week = require_drawn(t, "Week", view::Role::Tab)
+    let y = day.y + day.h / 2.0
+    let x = week.x + week.w / 2.0
+    t.press_at(day.x + day.w / 2.0, y)
+    t.run_for(300.0)
+    debug_assert(t.drawn_glass().is_empty(), "no held lens")
+    t.move_to(x, y)
+    t.run_for(200.0)
+    debug_assert(t.drawn_glass().is_empty(), "no drag lens")
+    t.release(x, y)
+    t.run_shown(springs_out)
+    debug_assert(selected.get() == 1, "drag selects Week")
+    t.tap(day.x + day.w / 2.0, y)
+    t.run_shown(springs_out)
+    debug_assert(selected.get() == 0, "tap selects Day")
+    t.dispose()
+  }
+}

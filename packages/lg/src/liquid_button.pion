@@ -60,21 +60,39 @@ pub fn liquid_button_node(
   neutral_active~ : Bool = false,
   secondary~ : Bool = false,
   radius? : Double,
+  a11y_label? : () -> String,
+  tint_by? : () -> Int64,
+  surface_by? : () -> Int64,
+  ink_by? : () -> Int64,
   loc~ : String = "",
 ) -> view::View {
+  let raw_tint = match tint_by {
+    Some(f) => f
+    None => fn() { tint }
+  }
+  let raw_surface = match surface_by {
+    Some(f) => f
+    None => fn() { surface }
+  }
   let is_flat = is_flat_in(parent, flat)
   let height = match height {
     Some(h) => h
     None => if is_flat { button_h } else { 36.0 }
   }
-  let is_secondary = is_flat && secondary && !prominent && !ghost && tint == clear
+  let secondary_style = is_flat && secondary && !prominent && !ghost
+  let is_secondary = fn() -> Bool { secondary_style && raw_tint() == clear }
+  let shadow_secondary = secondary_style && tint == clear && tint_by.is_none()
+  let accessible = match a11y_label {
+    Some(f) => f
+    None => label
+  }
   let eff_px = match px {
     Some(v) => v
     None => pad_x
   }
   let hit_h = dmax(height, ctrl_hit_least())
   let hit_out = (hit_h - height) / 2.0
-  headless::button(loc=loc, parent, label, fn(_e) -> Unit { press() }, disabled=disabled, fn(b : view::View, btn : headless::Button) -> Unit {
+  headless::button(loc=loc, parent, accessible, fn(_e) -> Unit { press() }, disabled=disabled, fn(b : view::View, btn : headless::Button) -> Unit {
     let hl = match light {
       Some(l) => l
       None => InteractiveHighlight::new()
@@ -86,9 +104,10 @@ pub fn liquid_button_node(
       _ => height / 2.0
     }
     let label_sz = if height <= 32.0 { 13.0 } else if height <= 36.0 { 15.0 } else { 16.0 }
-    let is_neutral_active = fn() -> Bool { neutral_active && !prominent && tint == clear && active() }
+    let is_neutral_active = fn() -> Bool { neutral_active && !prominent && raw_tint() == clear && active() }
     let neutral_active_bg = fn(d : Bool) -> Int64 { if d { 0xFFFFFF22L } else { 0x00000016L } }
     let eff_tint = fn(d : Bool) -> Int64 {
+      let tint = raw_tint()
       if tint != clear {
         tint
       } else if prominent {
@@ -169,6 +188,7 @@ pub fn liquid_button_node(
           let p = press_t()
           let t = eff_tint(d)
           if prominent {
+            let tint = raw_tint()
             let base = if tint != clear { tint } else { ctrl_flat_selected_fill(d) }
             let with_h = if h > 0.001 { over(base, alpha(0xFFFFFF18L, h)) } else { base }
             if p > 0.001 { over(with_h, alpha(0x00000024L, p)) } else { with_h }
@@ -191,6 +211,7 @@ pub fn liquid_button_node(
           let p = press_t()
           let t = eff_tint(d)
           if prominent {
+            let tint = raw_tint()
             let base = if tint != clear { tint } else { ctrl_flat_selected_fill(d) }
             let with_h = if h > 0.001 { over(base, alpha(0xFFFFFF18L, h)) } else { base }
             if p > 0.001 { over(with_h, alpha(0x00000024L, p)) } else { with_h }
@@ -198,11 +219,12 @@ pub fn liquid_button_node(
             let with_h = if h > 0.001 { over(t, alpha(0xFFFFFF18L, h)) } else { t }
             if p > 0.001 { over(with_h, alpha(0x00000024L, p)) } else { with_h }
           } else {
+            let surface = raw_surface()
             let base = if is_neutral_active() {
               neutral_active_bg(d)
             } else if surface != clear {
               surface
-            } else if is_secondary {
+            } else if is_secondary() {
               let s = surface_in(pill)
               if d { s.card_secondary } else { s.card }
             } else {
@@ -216,15 +238,15 @@ pub fn liquid_button_node(
           let d = is_dark_in(pill)
           if prominent || eff_tint(d) != clear {
             (0.0, clear)
-          } else if is_secondary && d {
+          } else if is_secondary() && d {
             (hairline_w, surface_in(pill).separator_strong)
-          } else if is_secondary {
+          } else if is_secondary() {
             (0.0, clear)
           } else {
             ctrl_flat_edge(d)
           }
         }))
-        if is_secondary {
+        if shadow_secondary {
           // Light: a contact shadow outside the frame, so the fill spans it as a prominent button's does.
           let _ = pill
           .shadow(view::Live::By(fn() { if is_dark_in(pill) { shadow_none } else { (1.0, 0.5, 0x00000033L) } }))
@@ -236,7 +258,7 @@ pub fn liquid_button_node(
         .shadow_outside(view::Live::Is(true))
         .glass(view::Live::By(fn() {
           let d = is_dark_in(pill)
-          let surf = if is_neutral_active() { neutral_active_bg(d) } else { surface }
+          let surf = if is_neutral_active() { neutral_active_bg(d) } else { raw_surface() }
           let sp = if interactive && hl.pressed(pill) > 0.001 {
             let (w, h) = hl.size.get()
             if w > 0.0 && h > 0.0 {
@@ -293,7 +315,11 @@ pub fn liquid_button_node(
             let _ = c.box(fn(w : view::View) -> Unit {
               let _ = w
               .words(view::Live::By(label), look=words_at(label_sz))
-              .ink(view::Live::By(fn() {
+              .ink(view::Live::By(fn() -> Int64 {
+                match ink_by {
+                  Some(f) => return f()
+                  None => ()
+                }
                 let d = is_dark_in(w)
                 if prominent || eff_tint(d) != clear { white } else { colors_for(d).content }
               }))
