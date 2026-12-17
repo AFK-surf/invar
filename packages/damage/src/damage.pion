@@ -3262,11 +3262,15 @@ fn Damage::changed(
     }
   }
   // (units moved where no shift is said, or the shift said one unit's of them drawn whole: whether they move as one)
-  if seg == seg_old &&
-  span_moves >= 2 &&
-  (self.scratch_whole || self.shift_now is None) &&
-  self.span_shift_try(prev, seg_old, n_old, inst, seg, count, span_first, -1, scale, window, most_area, step_skip) {
-    spanned = true
+  if seg == seg_old && span_moves >= 2 && (self.scratch_whole || self.shift_now is None) {
+    // As in span_shift_try, but inspect the winning pairs before reset.
+    // span_moves already requires a positive scale and a changed unit.
+    spanned = self.span_find(prev, seg_old, n_old, inst, seg, count, span_first, -1, scale, window, most_area, step_skip)
+    if spanned && !self.scratch_whole &&
+    span_order_kept(prev, inst, span_first, seg, list_scratch.run_old, list_scratch.run_new) {
+      span_first = seg
+    }
+    list_scratch.reset()
   }
   if self.rebind && !self.scratch_whole {
     // (a unit that binds glass to captures changed: the glass that so draws with another capture drawn again)
@@ -3781,6 +3785,31 @@ fn Damage::glass_groups(self : Damage, a : FixedArray[Float], seg : Int, old : B
     self.group_glass(a, k, glass, old)
   }
   glass_rects(glass)
+}
+
+// Only a run paired in place partitions both frames into identical slots.
+// Between those anchors span_left damages each side at its own index and
+// span_changes compares equal gaps positionally. Require matching capture
+// boundaries too, including the stationary tail. A displaced pair, regroup
+// or changed capture falls back to the entire edit in both directions.
+fn span_order_kept(prev : FixedArray[Float], inst : FixedArray[Float], head : Int, seg : Int, old : Array[Int], now : Array[Int]) -> Bool {
+  for p in 0..<old.length() {
+    if old[p] != now[p] { return false }
+  }
+  for k in head..<seg {
+    let o = k * inst_size
+    if prev[o + 5] != inst[o + 5] { return false }
+    if inst[o + 5] < f4_5 { continue }
+    let kind = kind_at(inst, k)
+    if is_glass(kind) && prev[o + 20] != inst[o + 20] { return false }
+    if kind == 8 && prev[o + 12] != inst[o + 12] { return false }
+    if kind == 13 {
+      for j in 12..<16 {
+        if prev[o + j] != inst[o + j] { return false }
+      }
+    }
+  }
+  true
 }
 
 // A scroll span can remap draws even when the frame length stays the same.
