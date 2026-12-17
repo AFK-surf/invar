@@ -544,24 +544,19 @@ test "one write lights one node in Invar's grid and the whole of the other, ever
     // (the grid as wide as its row: the right-most node, the lit one, inside the panel)
     let (px, _, pw, _) = node(site, "panel:signals").laid_window_now()
     let gw = pw - 40.0
-    let shapes = grid_shapes(lit_node(site.level.get()), accent, 0.0, gw)
+    let rects = grid_rects(lit_node(site.level.get()), accent, 0.0, gw)
     let mut lit = 0
     let mut right = 0.0
-    for s in shapes {
-      if s.fill == accent {
+    for r in rects {
+      if r.color == accent {
         lit = lit + 1
       }
-      for o in s.outlines {
-        let mut i = 0
-        while i < o.0.length() {
-          if o.0[i] > right {
-            right = o.0[i]
-          }
-          i = i + 2
-        }
+      debug_assert(r.w == 12.0 && r.h == 12.0 && r.corners == (6.0, 6.0, 6.0, 6.0), "\{w}: dot must be 12x12 radius-6 circle")
+      if r.x + r.w > right {
+        right = r.x + r.w
       }
     }
-    debug_assert(shapes.length() == 72 && lit == 1, "\{w}: \{lit} of \{shapes.length()} nodes lit")
+    debug_assert(rects.length() == 72 && lit == 1, "\{w}: \{lit} of \{rects.length()} nodes lit")
     debug_assert(px + 20.0 + right <= px + pw - 20.0 + 0.5, "\{w}: the grid runs \{right} wide in a \{gw} row")
     lg::assert_apple_ui(t, label="signals dragged \{w}")
     t.dispose()
