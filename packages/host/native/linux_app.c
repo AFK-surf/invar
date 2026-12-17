@@ -4986,12 +4986,13 @@ moonbit_string_t mb_host_env(moonbit_string_t name) {
 
 int32_t mb_host_reduce_transparency(void) { return 0; }
 int32_t mb_host_increase_contrast(void) { return 0; }
-// Returns 1 when running on emergency software GLES3 fallback (INVAR_SW_FALLBACK=1) or during 15s GPU recovery
+// Bit 3 when running on emergency software GLES3 fallback (INVAR_SW_FALLBACK=1) or during 15s GPU recovery
 // so glass switches immediately to solid fill (zero effect on normal hardware or CI llvmpipe renders).
-int32_t mb_host_thermal_throttled(void) {
-  if (mb_linux_sw_fallback()) return 1;
-  return (linux_solid_until_ns > 0 && linux_monotonic_ns() < linux_solid_until_ns) ? 1 : 0;
+int32_t mb_host_thermal_cause(void) {
+  return (mb_linux_sw_fallback() || (linux_solid_until_ns > 0 && linux_monotonic_ns() < linux_solid_until_ns)) ? 8 : 0;
 }
+
+int32_t mb_host_thermal_throttled(void) { return mb_host_thermal_cause() != 0 ? 1 : 0; }
 
 double mb_host_gpu_ms(void) { return -1; }
 

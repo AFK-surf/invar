@@ -291,6 +291,7 @@ extern "C" fn c_mem_bytes() -> Double = "mb_host_mem_bytes"
 extern "C" fn c_reduce_transparency() -> Int = "mb_host_reduce_transparency"
 extern "C" fn c_increase_contrast() -> Int = "mb_host_increase_contrast"
 extern "C" fn c_thermal_throttled() -> Int = "mb_host_thermal_throttled"
+extern "C" fn c_thermal_cause() -> Int = "mb_host_thermal_cause"
 extern "C" fn c_gpu_ms() -> Double = "mb_host_gpu_ms"
 extern "C" fn c_frames_dropped() -> Int = "mb_host_frames_dropped"
 extern "C" fn c_gpu_sample(out : Ptr) -> Int = "mb_host_gpu_sample"
@@ -1268,6 +1269,7 @@ fn back_enabled_for(wid : Int, on : Bool) -> Unit { c_back_enabled_for(wid, if o
 fn reduce_transparency() -> Bool { c_reduce_transparency() != 0 }
 fn increase_contrast() -> Bool { c_increase_contrast() != 0 }
 fn thermal_throttled() -> Bool { c_thermal_throttled() != 0 }
+fn thermal_cause() -> Int { c_thermal_cause() }
 fn gpu_ms() -> Double { c_gpu_ms() }
 fn frames_dropped() -> Int { c_frames_dropped() }
 let gpu_sample_buf : FixedArray[Double] = FixedArray::make(3, 0.0)

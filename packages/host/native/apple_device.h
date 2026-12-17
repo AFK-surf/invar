@@ -443,7 +443,7 @@ static int thermal_hot(void) {
   return t == NSProcessInfoThermalStateSerious || t == NSProcessInfoThermalStateCritical;
 }
 
-int32_t mb_host_thermal_throttled(void) {
+int32_t mb_host_thermal_cause(void) {
   if (thermal_now < 0) {
     thermal_now = thermal_hot();
     [[NSNotificationCenter defaultCenter] addObserverForName:NSProcessInfoThermalStateDidChangeNotification
@@ -457,6 +457,7 @@ int32_t mb_host_thermal_throttled(void) {
                                                     mb_host_request_frame();
                                                   }];
   }
-  if (mb_render_gpu_unhealthy()) return 1;
-  return thermal_now;
+  return (thermal_now > 0 ? 1 : 0) | (mb_render_gpu_unhealthy() ? 8 : 0);
 }
+
+int32_t mb_host_thermal_throttled(void) { return mb_host_thermal_cause() != 0 ? 1 : 0; }
