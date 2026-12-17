@@ -284,6 +284,23 @@ pub fn Scroll::goes_on(self : Scroll) -> Bool {
 }
 
 ///|
+/// Whether it moves by itself now because of app code (`Scroll::glide_to` or `Scroll::spring_to`, `by_user == false`)
+/// rather than user input (a wheel's notches, a fling, overscroll snap-back, or dragging past an edge), followed.
+pub fn Scroll::goes_by_code(self : Scroll) -> Bool {
+  if self.edge.get() is Some(_) {
+    return false
+  }
+  match self.fling.get() {
+    Some(f) => !f.by_user
+    Option::None =>
+    match self.notch.get() {
+      Some(n) => !n.by_user
+      Option::None => false
+    }
+  }
+}
+
+///|
 /// What shows past an end at `t`, followed: its edge, how far (Android: its heights; iOS: the points shown) and on
 /// which platform's way; none, nothing.
 // matched in place, nothing made but the answer (no closure, no tuple to match on): read of each column that
