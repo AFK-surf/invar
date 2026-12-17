@@ -5,6 +5,7 @@
 test "app info: a host that says nothing gives nothing" {
   let saved = host()
   set_host(Host::noop())
+  debug_assert(!start_file_drag(["/a"]), "noop declines file drag")
   let root = data_root()
   let langs = preferred_languages()
   let locale = system_locale()

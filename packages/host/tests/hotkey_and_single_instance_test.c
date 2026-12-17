@@ -18,6 +18,7 @@
 #include <Carbon/Carbon.h>
 #endif
 
+#include "file_drag_parse.h"
 #include "hotkey_parse.h"
 #include "single_instance_env.h"
 #include "win_backdrop.h"
@@ -65,7 +66,26 @@ static int test_cloak_track(void *h, int on) {
   return 1;
 }
 
+static void test_file_drag_parse(void) {
+  const uint8_t paths[] = "/a b\nc\0/d";
+  CHECK(mb_drag_paths_valid(paths, sizeof(paths), 2));
+  CHECK(!mb_drag_paths_valid(NULL, 0, 0));
+  CHECK(!mb_drag_paths_valid(paths, sizeof(paths) - 1, 2));
+  CHECK(!mb_drag_paths_valid(paths, sizeof(paths), 1));
+  CHECK(!mb_drag_paths_valid(paths, sizeof(paths), 3));
+  CHECK(!mb_drag_paths_valid((const uint8_t *)"a\0\0xx", 6, 3));
+  const uint16_t name[] = {'a', 0xd83d, 0xde00};
+  uint16_t wide[7];
+  size_t used = 0;
+  CHECK(mb_drag_append_wide(wide, 7, &used, name, 3));
+  CHECK(!mb_drag_append_wide(wide, 7, &used, name, 2));
+  CHECK(mb_drag_append_wide(wide, 7, &used, name, 1));
+  CHECK(used == 6 && !memcmp(wide, name, sizeof(name)) && wide[3] == 0 &&
+        wide[4] == 'a' && wide[5] == 0 && wide[6] == 0);
+}
+
 int main(void) {
+  test_file_drag_parse();
   const uint32_t borders[] = {0, 1, 2, 16, 17, UINT32_MAX};
   for (unsigned flags = 0; flags < 128; ++flags) {
     for (unsigned i = 0; i < sizeof borders / sizeof borders[0]; ++i) {

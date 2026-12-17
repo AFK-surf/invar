@@ -102,6 +102,8 @@ pub struct FakeHost {
   priv mut cursor : Int
   priv mut cursors_told : Int
   priv mut window_drags : Int
+  priv file_drags : Array[(Array[String], Option[Bytes])]
+  priv mut file_drag_result : Bool
   priv window_acts : Array[Int]
   priv mut zoomed : Bool
   priv mut snap : (Double, Double, Double, Double)

@@ -102,6 +102,8 @@ int32_t mb_host_tilt_poll(double *out, int32_t max_len);
 int32_t mb_host_midi_start(void);
 void mb_host_midi_stop(void);
 char *mb_host_midi_inputs(void);
+int32_t mb_host_start_file_drag(const uint8_t *paths_nul, int32_t paths_len, int32_t count,
+                                const uint8_t *icon_png, int32_t icon_len);
 // What the app is and where it keeps its data (linux_app.c; the web view's runtime: linux_views.c): strings malloc'd
 // UTF-8 the caller frees
 char *mb_host_data_root(void);

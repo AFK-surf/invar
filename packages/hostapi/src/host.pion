@@ -30,6 +30,7 @@ pub struct Host {
   pub mut set_window_backdrop : Option[(Int) -> Bool]
   pub mut window_backdrop_supported : Option[() -> Bool]
   pub mut window_drag : () -> Unit
+  pub mut start_file_drag : (Array[String], Option[Bytes]) -> Bool
   pub mut window_act : (Int) -> Unit
   pub mut window_zoomed : () -> Bool
   pub mut window_snap : (Double, Double, Double, Double) -> Unit
@@ -454,6 +455,7 @@ pub fn Host::noop() -> Host {
     window_backdrop_supported: Option::None,
     window_state_id: Option::None,
     window_drag: local_unit,
+    start_file_drag: fn(_, _) { false },
     window_act: local_unit_int,
     window_zoomed: local_false,
     window_snap: local_unit_double_double_double_double,
@@ -1303,6 +1305,22 @@ pub fn display_corner_at(k : Int) -> Double {
 /// here, as its title bar's would be.
 pub fn window_drag() -> Unit {
   (current.v.window_drag)()
+}
+
+///|
+/// Offer existing absolute paths for copying during a mouse gesture.
+/// True means the desktop started a drag, even if the user later cancels.
+pub fn start_file_drag(paths : Array[String], icon_png? : Bytes) -> Bool {
+  let clean : Array[String] = []
+  for path in paths {
+    if path.contains("\x00") {
+      return false
+    }
+    if path != "" {
+      clean.push(path)
+    }
+  }
+  !clean.is_empty() && (current.v.start_file_drag)(clean, icon_png)
 }
 
 ///|

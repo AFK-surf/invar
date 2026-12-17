@@ -166,6 +166,8 @@ char *mb_host_midi_inputs(void);
 int32_t mb_host_midi_open(const char *id);
 void mb_host_midi_close(int32_t handle);
 int32_t mb_host_midi_poll(double *out, int32_t max_len);
+int32_t mb_host_start_file_drag(const uint8_t *paths_nul, int32_t paths_len, int32_t count,
+                                const uint8_t *icon_png, int32_t icon_len);
 // What the app is and where it keeps its data (apple_app_info.h): strings malloc'd UTF-8 the caller frees
 char *mb_host_data_root(void);
 char *mb_host_preferred_languages(void);

@@ -3325,6 +3325,20 @@ fn FakeHost::window_drag(self : FakeHost) -> Unit {
 }
 
 ///|
+pub fn FakeHost::file_drags(self : FakeHost) -> Array[(Array[String], Option[Bytes])] {
+  let out : Array[(Array[String], Option[Bytes])] = []
+  for entry in self.file_drags {
+    out.push((entry.0.copy(), entry.1))
+  }
+  out
+}
+
+///|
+pub fn FakeHost::set_file_drag_result(self : FakeHost, result : Bool) -> Unit {
+  self.file_drag_result = result
+}
+
+///|
 /// What the app asked of the window's own buttons, oldest first (Tester's), the window in place's (window_acts_by;
 /// the first's in window_acts too, as ever). Close (3) in a window beside the first closes it as a host's own close
 /// does: told the app between frames, as the person's (Tester::close_window_beside).
@@ -5203,6 +5217,10 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.pointer_delta = fn(a0) { self.pointer_delta(a0) }
   h.gamepads = fn(a0) { self.gamepads(a0) }
   h.window_drag = fn() { self.window_drag() }
+  h.start_file_drag = fn(paths, icon) {
+    self.file_drags.push((paths, icon))
+    self.file_drag_result
+  }
   h.window_act = fn(a0) { self.window_act(a0) }
   h.window_zoomed = fn() { self.window_zoomed() }
   h.window_snap = fn(a0, a1, a2, a3) { self.window_snap(a0, a1, a2, a3) }

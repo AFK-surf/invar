@@ -1169,6 +1169,7 @@ pub fn web_host() -> hostapi::Host {
   h.perf_size = fn() -> Double { mb_web_perf_size() }
   h.perf_read = fn() -> Bytes { take_raw_bytes(mb_web_perf_read()) }
   h.perf_open = fn(go : Bool) -> Bool { mb_web_perf_open(if go { 1 } else { 0 }) != 0 }
+  h.start_file_drag = fn(_, _) { false }
   h.locale_compare = fn(a : String, b : String, locale : String) -> Int {
     mb_web_locale_compare(
       str_data_ptr(a),

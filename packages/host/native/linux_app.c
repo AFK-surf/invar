@@ -1295,6 +1295,22 @@ void mb_app_scroll(void *event) {
   win_put_back(back);
 }
 
+// GDK borrows the device from the event. Restrict drag initiation to a live
+// pointer callback and cancel the app gesture after that callback unwinds.
+typedef struct {
+  GdkEvent *event;
+  int wid, started;
+} FileDragPress;
+static FileDragPress *file_drag_press;
+
+static void drag_pointer(GdkEvent *event, int kind, double x, double y, int button) {
+  FileDragPress press = {event, win_active, 0}, *previous = file_drag_press;
+  file_drag_press = &press;
+  mb_cb.pointer(press.wid, kind, x, y, button);
+  file_drag_press = previous;
+  if (press.started) mb_cb.pointer(press.wid, 3, -1, -1, press.started == 1 ? 0 : 2);
+}
+
 static gboolean on_event_here(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer data) {
   (void)c, (void)data;
   GdkEventType t = gdk_event_get_event_type(ev);
@@ -1317,13 +1333,13 @@ static gboolean on_event_here(GtkEventControllerLegacy *c, GdkEvent *ev, gpointe
       gtk_widget_grab_focus(ws->area);
       if (b == 1) {
         ws->left_down = 1;
-        mb_cb.pointer(win_active, 0, x, y, 0);
+        drag_pointer(ev, 0, x, y, 0);
       } else if (b == 2) {
         ws->middle_down = 1;
         mb_cb.pointer(win_active, 0, x, y, 3);
       } else if (b == 3) {
         ws->right_down = 1;
-        mb_cb.pointer(win_active, 0, x, y, 2);
+        drag_pointer(ev, 0, x, y, 2);
       }
       return TRUE;
     }
@@ -1348,7 +1364,7 @@ static gboolean on_event_here(GtkEventControllerLegacy *c, GdkEvent *ev, gpointe
     }
     case GDK_MOTION_NOTIFY:
       area_point(ev, &x, &y);
-      mb_cb.pointer(win_active, 1, x, y, 0);
+      drag_pointer(ev, 1, x, y, 0);
       return TRUE;
     case GDK_LEAVE_NOTIFY:
       if (!ws->left_down && !ws->middle_down) mb_cb.pointer(win_active, 7, -1, -1, 0);
@@ -3945,6 +3961,68 @@ static GdkContentProvider *clipboard_bytes(const char *mime, GString *data) {
   GdkContentProvider *provider = gdk_content_provider_new_for_bytes(mime, bytes);
   g_bytes_unref(bytes);
   return provider;
+}
+
+#include "file_drag_parse.h"
+
+int32_t mb_host_start_file_drag(const uint8_t *paths_nul, int32_t paths_len, int32_t count,
+                                const uint8_t *icon_png, int32_t icon_len) {
+  FileDragPress *press = file_drag_press;
+  if (!press || press->started || press->wid != win_active || !ws->win ||
+      !mb_drag_paths_valid(paths_nul, paths_len, count)) return 0;
+  GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(ws->win));
+  GdkDevice *device = gdk_event_get_device(press->event);
+  int button = ws->press_button;
+  if (!surface || !device || device != ws->press_device ||
+      !((button == 1 && ws->left_down) || (button == 3 && ws->right_down))) return 0;
+  if (gdk_event_get_event_type(press->event) == GDK_MOTION_NOTIFY &&
+      !(gdk_event_get_modifier_state(press->event) & (button == 1 ? GDK_BUTTON1_MASK : GDK_BUTTON3_MASK))) return 0;
+
+  GPtrArray *files = g_ptr_array_new_with_free_func(g_object_unref);
+  GString *uris = g_string_new(NULL);
+  const char *p = (const char *)paths_nul;
+  for (int32_t i = 0; i < count; ++i, p += strlen(p) + 1) {
+    if (!g_path_is_absolute(p) || !g_file_test(p, G_FILE_TEST_EXISTS)) continue;
+    GFile *file = g_file_new_for_path(p);
+    g_ptr_array_add(files, file);
+    char *uri = g_file_get_uri(file);
+    g_string_append_printf(uris, "%s\r\n", uri);
+    g_free(uri);
+  }
+  GdkDrag *drag = NULL;
+  if (files->len) {
+    GdkContentProvider *providers[2];
+    size_t n = 0;
+    providers[n++] = clipboard_bytes("text/uri-list", uris);
+#if GTK_CHECK_VERSION(4, 8, 0)
+    GdkFileList *list = gdk_file_list_new_from_array((GFile **)files->pdata, files->len);
+    providers[n++] = gdk_content_provider_new_typed(GDK_TYPE_FILE_LIST, list);
+    g_boxed_free(GDK_TYPE_FILE_LIST, list);
+#endif
+    GdkContentProvider *content = gdk_content_provider_new_union(providers, n);
+    double x = ws->press_x, y = ws->press_y;
+    gdk_event_get_position(press->event, &x, &y);
+    drag = gdk_drag_begin(surface, device, content, GDK_ACTION_COPY, ws->press_x - x, ws->press_y - y);
+    g_object_unref(content);
+  }
+  g_ptr_array_unref(files);
+  g_string_free(uris, TRUE);
+  if (!drag) return 0;
+  press->started = button;
+  if (button == 1) ws->left_down = 0;
+  else ws->right_down = 0;
+  if (icon_png && icon_len > 0) {
+    GBytes *bytes = g_bytes_new(icon_png, (gsize)icon_len);
+    GdkTexture *texture = gdk_texture_new_from_bytes(bytes, NULL);
+    g_bytes_unref(bytes);
+    if (texture) {
+      gtk_drag_icon_set_from_paintable(drag, GDK_PAINTABLE(texture),
+                                      gdk_texture_get_width(texture) / 2, gdk_texture_get_height(texture) / 2);
+      g_object_unref(texture);
+    }
+  }
+  g_object_unref(drag);
+  return 1;
 }
 
 #ifdef GDK_WINDOWING_WAYLAND

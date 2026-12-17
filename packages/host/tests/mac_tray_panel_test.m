@@ -6339,6 +6339,15 @@ static void test_clip_files(void) {
   [paths appendBytes:first.UTF8String length:strlen(first.UTF8String) + 1];
   [paths appendBytes:second.UTF8String length:strlen(second.UTF8String) + 1];
   [paths appendBytes:"" length:1];
+  int32_t len = (int32_t)paths.length - 1;
+  CHECK(!mb_host_start_file_drag(paths.bytes, len, 2, NULL, 0));  // no active press
+  NSArray<NSDraggingItem *> *items = mac_drag_items(paths.bytes, 2, (const uint8_t *)"bad", 3, NSMakePoint(20, 30));
+  CHECK(items.count == 2);
+  if (items.count == 2) {
+    CHECK([[(NSURL *)items[0].item path] isEqualToString:first]);
+    CHECK([[(NSURL *)items[1].item path] isEqualToString:second]);
+    CHECK(NSMidX(items[0].draggingFrame) == 20 && NSMidY(items[0].draggingFrame) == 30);
+  }
   void *files = mb_host_clipboard_files_prepare(paths.bytes);
   CHECK(files != NULL);
   NSInteger old = pb.changeCount;
@@ -6357,6 +6366,7 @@ static void test_clip_files(void) {
   if (files) mb_host_clipboard_files_free(files);
   NSInteger generation = pb.changeCount;
   CHECK([fm removeItemAtPath:second error:nil]);
+  CHECK(mac_drag_items(paths.bytes, 2, NULL, 0, NSZeroPoint).count == 1);
   CHECK(!mb_host_clipboard_files_prepare(paths.bytes));
   CHECK(!mb_host_clipboard_files_prepare(dir.UTF8String));
   CHECK(pb.changeCount == generation);

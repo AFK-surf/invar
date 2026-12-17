@@ -701,6 +701,19 @@ fn display_corner_at(k : Int) -> Double { c_display_corner_at(k) }
 fn set_window_backdrop(kind : Int) -> Bool { c_set_window_backdrop(kind) != 0 }
 fn window_backdrop_supported() -> Bool { c_window_backdrop_supported() != 0 }
 fn window_drag() -> Unit { c_window_drag() }
+
+///|
+extern "C" fn c_start_file_drag(paths : Ptr, len : Int, count : Int, icon : Ptr, icon_len : Int) -> Int = "mb_host_start_file_drag"
+
+///|
+fn start_file_drag(paths : Array[String], icon : Option[Bytes]) -> Bool {
+  let packed = paths.join("\x00") + "\x00"
+  match icon {
+    Some(png) => c_start_file_drag(str_data_ptr(packed), packed.length(), paths.length(), bytes_data_ptr(png), png.length()) != 0
+    None => c_start_file_drag(str_data_ptr(packed), packed.length(), paths.length(), ptr_null(), 0) != 0
+  }
+}
+
 fn window_act(what : Int) -> Unit { c_window_act(what) }
 fn window_zoomed() -> Bool { c_window_zoomed() != 0 }
 fn window_snap(x : Double, y : Double, w : Double, h : Double) -> Unit { c_window_snap(x, y, w, h) }
