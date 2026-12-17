@@ -18,18 +18,31 @@
   // this host loaded, so what the page's own start took off the address with history.replaceState before the program's
   // first frame read it (a drive's script, a sign-in's answer) is still given; "" when neither has it.
   let envSearch = null, envParams = null;
+  const envCache = new Map();
+  const envResolve = (key) => {
+    const cur = envParams ? envParams.get(key) : null;
+    const v = cur ?? params.get(key);
+    // A switch (INVAR_NAME) not given is read under its old name: an address may still say that one (as the native
+    // hosts read: invar_env.h). TODO(remove after 2026-12-24): the old names, once the addresses say the new ones.
+    if (v == null && key.startsWith('INVAR_')) {
+      const legacy = 'MBUI_' + key.slice(6);
+      const lcur = envParams ? envParams.get(legacy) : null;
+      return (lcur ?? params.get(legacy)) ?? '';
+    }
+    return v ?? '';
+  };
   H.env = (n) => {
     const search = typeof location !== 'undefined' ? location.search : '';
     if (search !== envSearch) {
       envSearch = search;
       envParams = search ? new URLSearchParams(search) : null;
+      envCache.clear();
     }
-    const cur = envParams ? envParams.get(n) : null;
-    const v = cur ?? params.get(n);
-    // A switch (INVAR_NAME) not given is read under its old name: an address may still say that one (as the native
-    // hosts read: invar_env.h). TODO(remove after 2026-12-24): the old names, once the addresses say the new ones.
-    if (v == null && String(n).startsWith('INVAR_')) return H.env('MBUI_' + String(n).slice(6));
-    return v ?? '';
+    const key = String(n);
+    if (envCache.has(key)) return envCache.get(key);
+    const out = envResolve(key);
+    envCache.set(key, out);
+    return out;
   };
   let cb = null;
   let modifiersSaid = 0;
@@ -320,6 +333,7 @@
     // (what the pickers and drops still hold: let go, none of it read or told after)
     picksAllEnd();
     if (typeof clearPendingClipImages === 'function') clearPendingClipImages();
+    if (typeof clearMediaCaches === 'function') clearMediaCaches();
     if (shotAt >= 0 && window.__shot === undefined) {
       const fail = 'app stopped after fatal error';
       const t = buildingFor >= 0 ? buildingFor : clock;
@@ -15837,26 +15851,50 @@ void main() {
   H.eventTime = () => evT;
   // The page's media queries the host reads as each frame begins (the system's dark, reduced motion and transparency,
   // contrast; what pointing devices the machine has): each one's MediaQueryList made once, as its change is listened
-  // to, and kept; a read takes only its `matches` (live), never a new list. A query not listened to is made as first
-  // asked and kept too.
+  // Cache both MediaQueryList and its current boolean matches per query; invalidate via the list's
+  // change event so hot pointer/build reads stay pure JS Map lookups without DOM getter overhead.
   const mediaLists = new Map();
+  const mediaVals = new Map();
+  const mediaUnsubs = [];
   const mediaList = (q) => {
     if (typeof window === 'undefined' || !window.matchMedia) return null;
     let mq = mediaLists.get(q);
     if (!mq) {
       mq = matchMedia(q);
       mediaLists.set(q, mq);
+      if (mq) {
+        const onChange = (e) => {
+          mediaVals.set(q, !!(e && 'matches' in e ? e.matches : mq.matches));
+          H.requestFrame();
+        };
+        if (typeof mq.addEventListener === 'function') {
+          mq.addEventListener('change', onChange);
+          mediaVals.set(q, !!mq.matches);
+          mediaUnsubs.push(() => { try { mq.removeEventListener('change', onChange); } catch {} });
+        } else if (typeof mq.addListener === 'function') {
+          mq.addListener(onChange);
+          mediaVals.set(q, !!mq.matches);
+          mediaUnsubs.push(() => { try { mq.removeListener(onChange); } catch {} });
+        }
+      }
     }
     return mq;
   };
+  var clearMediaCaches = () => {
+    for (const unsub of mediaUnsubs) unsub();
+    mediaUnsubs.length = 0;
+    mediaLists.clear();
+    mediaVals.clear();
+  };
   H.mediaMatches = (q) => {
+    if (mediaVals.has(q)) return mediaVals.get(q);
     const mq = mediaList(q);
+    if (mediaVals.has(q)) return mediaVals.get(q);
     return !!(mq && mq.matches);
   };
   H.reduceTransparency = () => H.mediaMatches('(prefers-reduced-transparency: reduce)');
   H.increaseContrast = () => H.mediaMatches('(prefers-contrast: more)');
   if (typeof window !== 'undefined' && window.matchMedia) {
-    const onPrefChange = () => H.requestFrame();
     for (const q of [
       '(prefers-color-scheme: dark)',
       '(prefers-reduced-transparency: reduce)',
@@ -15871,9 +15909,7 @@ void main() {
       '(pointer: coarse)',
       '(hover: hover)',
     ]) {
-      const mq = mediaList(q);
-      if (mq && mq.addEventListener) mq.addEventListener('change', onPrefChange);
-      else if (mq && mq.addListener) mq.addListener(onPrefChange);
+      mediaList(q);
     }
   }
   H.gpuMs = () => -1;
