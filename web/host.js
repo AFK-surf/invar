@@ -5848,7 +5848,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   // (curBd: the capture the glass is seen through now; a slot last eased over another, one kept from another frame's
   // glass, eases again as if what is behind it changed)
-  function adCollectAndMatch(start, count, m, backdropChanged, curBd, dt, serial, sameAgain = false) {
+  function adCollectAndMatch(start, count, m, backdropChanged, curBd, dt, serial, sameAgain = false, contentKey = null) {
     if (adMode <= 0 || dt < 0) return [];
     const a = start * INST;
     const kind = Math.round(f32[a + 5]);
@@ -5936,7 +5936,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       const s = adSlots[sid];
       if (!isNew && !modeChanged && s.updatedSerial === serial) continue;
       // (a capture blurred again the same, sameAgain, is in another texture of the slots': not another backdrop)
-      const slotChanged = backdropChanged || modeChanged || (!sameAgain && s.lastBd !== curBd);
+      // Only a validated capture can establish identity across frames.
+      const different = contentKey && s.lastKey ? contentKey !== s.lastKey : s.lastBd !== curBd;
+      const slotChanged = backdropChanged || modeChanged || (!sameAgain && different);
+      s.lastKey = contentKey;
       if (isNew || slotChanged || s.settleLeft > 0) {
         if (isNew || s.tintA >= 0.88) s.settleLeft = 0;
         else if (slotChanged) s.settleLeft = AD_SETTLE_SEC;
@@ -6097,7 +6100,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (settling) scheduleAdRaf(winActive);
   }
   function slotsInvalidate() {
-    for (let i = 0; i < GLASS_SLOTS; i++) glassSlots[i].valid = false;
+    for (const s of glassSlots) { s.valid = false; s.refs = null; }
     if (wgpuWin && wgpuWin.glassSlots) {
       for (let i = 0; i < wgpuWin.glassSlots.length; i++) wgpuWin.glassSlots[i].valid = false;
     }
@@ -6113,7 +6116,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function slotsInvalidateLayer(tid) {
     const target = Math.fround(tid);
     for (let i = 0; i < GLASS_SLOTS; i++) {
-      if (slotUsesTid(glassSlots[i], target)) glassSlots[i].valid = false;
+      if (slotUsesTid(glassSlots[i], target)) { glassSlots[i].valid = false; glassSlots[i].refs = null; }
     }
     if (wgpuWin && wgpuWin.glassSlots) {
       for (let i = 0; i < wgpuWin.glassSlots.length; i++) {
@@ -6167,7 +6170,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       for (let i = 0; i < GLASS_SLOTS; i++) {
         const s = glassSlots[i];
         if (s.bt) { gl.deleteFramebuffer(s.bfb); gl.deleteTexture(s.bt); }
-        s.under = null; s.underN = 0;
+        s.under = null; s.underN = 0; s.refs = null;
       }
       for (let i = 0; i < 2; i++) {
         if (adFb[i]) gl.deleteFramebuffer(adFb[i]);
@@ -6195,7 +6198,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           if (s.bt && glassFrameSeq - s.lastFrame >= GLASS_IDLE) {
             gl.deleteFramebuffer(s.bfb); gl.deleteTexture(s.bt);
             s.bt = null; s.bfb = null; s.bw = 0; s.bh = 0; s.bf = 0;
-            s.under = null; s.underN = 0; s.valid = false; s.lastFrame = 0;
+            s.under = null; s.underN = 0; s.refs = null; s.valid = false; s.lastFrame = 0;
           }
         }
       }
@@ -6741,6 +6744,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const W = rtW(), Hh = rtH();
     const grabs = [], wasCut = cutOn;
     cutOn = false;
+    captureKeys.clear();
+    const seenTids = new Set();
     let pieces = count, depth = 0, bound = 0;
     while (pieces > 0 && Math.round(f32[(pieces - 1) * INST + 5]) === 12) pieces--;
     for (let start = 0; start < pieces;) {
@@ -6759,6 +6764,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         continue;
       }
       if (tid >= 0 || tid === bound) { start++; continue; }
+      // Damage probes can visit captures out of order. Reject ambiguous
+      // child IDs before any parent can pin a stale hit.
+      const keyId = f32[start * INST + 20];
+      if (seenTids.has(keyId)) captureKeys.set(keyId, null);
+      else seenTids.add(keyId);
       let end = start + 1;
       while (end < pieces && (f32[end * INST + 20] | 0) === tid && Math.round(f32[end * INST + 5]) === kind) end++;
       bound = tid;
@@ -6784,12 +6794,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           if (grab.probe) {
             grab.probe = false;
             const m = grabOf(grab.start, grab.end, count, donorOf);
-            const slot = underTake(grab.start, count, pieces, m, donorOf) && slotSame(m, key);
+            const slot = underTake(grab.start, count, pieces, m, donorOf) && slotSame(m, key, grab.start);
             if (slot && slot.bt && (damagePinnedSlots.has(slot) || damagePinnedSlots.size < GLASS_SLOTS - MAX_DONORS - 1)) {
               damagePinnedSlots.add(slot);
               damageHits.set(grab.start, slot);
+              rememberCapture(grab.start, slot);
               grab.hit = true;
-            }
+            } else rememberCapture(grab.start, null);
           }
           if (grab.hit) continue;
           if (x0 > g[0] || y0 > g[1] || x1 < g[2] || y1 < g[3]) {
@@ -7326,23 +7337,29 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   // A slot that holds the blur of what is under `m` now (underTake), `key` its target's size, scale and ground: its
   // copy compared with the frame's where that is (f32), the first difference ending it (as a moved canvas has one in
   // its first moved instance under the glass).
-  function slotSame(m, key) {
+  function slotSame(m, key, start) {
     for (let i = 0; i < GLASS_SLOTS; i++) {
       const s = glassSlots[i];
       if (!s.valid || s.underN !== underNowN || s.picked !== underPicked) continue;
       let eq = true;
       for (let j = 0; j < 6; j++) if (s.key[j] !== key[j]) { eq = false; break; }
       if (!eq || !grabSame(s.grab, m)) continue;
-      if (underSame(s.under)) return s;
+      if (underSame(s.under, s.refs, start)) return s;
     }
     return null;
   }
   // (whether `kept`, a slot's copy, is what is under the capture now: the instances underIdx says, then underRows' rows)
-  function underSame(kept) {
+  function underSame(kept, refs, start) {
     let off = 0;
     for (let p = 0; p < underPicked; p++) {
       const b = underIdx[p] * INST;
-      for (let j = 0; j < INST; j++) if (kept[off + j] !== f32[b + j]) return false;
+      const tid = f32[b + 20];
+      if (refs && refs[p]) {
+        if (!(tid < 0) || tid === f32[start * INST + 20] || captureKeys.get(tid) !== refs[p]) return false;
+        for (let j = 0; j < INST; j++) if (j !== 20 && kept[off + j] !== f32[b + j]) return false;
+      } else {
+        for (let j = 0; j < INST; j++) if (kept[off + j] !== f32[b + j]) return false;
+      }
       off += INST;
     }
     for (let r = 0; r < underRowsN; r += 2) {
@@ -7563,6 +7580,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     const idx = t0 >= 0 ? t0 : t1 >= 0 ? t1 : t2 >= 0 ? t2 : t3 >= 0 ? t3 : t4 >= 0 ? t4 : fallback;
     const s = glassSlots[idx];
     s.valid = false;
+    s.refs = null;
     if (s.bt && s.bw === L.w && s.bh === L.h && s.bf === L.format) {
       const tmpT = s.bt, tmpFb = s.bfb;
       s.bt = L.t; s.bfb = L.fb;
@@ -7582,15 +7600,33 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     showBlur(m, s.bt, s.bw, s.bh);
   }
 
-  function slotKeep(s, m, key) {
+  // Each slotKeep gets a fresh key object. Its identity names the whole
+  // verified capture (key values + grab + ordered instances + child keys).
+  // A hit retains that identity. A refill never inherits it, even on the
+  // same texture. Store only the tokens, not a chain of old slot buffers.
+  const captureKeys = new Map();
+  function rememberCapture(start, slot) {
+    const tid = f32[start * INST + 20];
+    const token = slot && slot.valid ? slot.key : null;
+    if (!captureKeys.has(tid)) captureKeys.set(tid, token);
+    else if (captureKeys.get(tid) !== token) captureKeys.set(tid, null);
+  }
+  function slotKeep(s, m, key, start) {
     // (its copy of what is under it made again where a much smaller one is kept: it does not hold on to a frame's worth)
     if (!s.under || s.under.length < underNowN || s.under.length > Math.max(underNowN * 4, INST * 64)) {
       s.under = new Float32Array(Math.max(underNowN, INST));
     }
     const kept = s.under;
+    let refs = null;
     let off = 0;
     for (let p = 0; p < underPicked; p++) {
       const b = underIdx[p] * INST;
+      const tid = f32[b + 20];
+      if (tid < 0) {
+        const child = captureKeys.get(tid);
+        if (!child || tid === f32[start * INST + 20]) return;
+        (refs ??= [])[p] = child;
+      }
       for (let j = 0; j < INST; j++) kept[off + j] = f32[b + j];
       off += INST;
     }
@@ -7609,6 +7645,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       edge: m.edge ? m.edge.slice() : null,
     };
     s.key = key;
+    s.refs = refs;
     s.valid = true;
   }
 
@@ -7617,24 +7654,30 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function capture(start, end, count, pieces, r, g, b, frameClock, donorOf = null) {
     lastCapturedSlotIdx = -1;
     const m = grabOf(start, end, count, donorOf);
-    if (!m) return false;
+    if (!m) { rememberCapture(start, null); return false; }
     const key = [rtW(), rtH(), rtScale(), r, g, b];
     let s = target === cv?.fb ? damageHits.get(start) : null;
-    const known = s || underTake(start, count, pieces, m, donorOf);
-    if (!s && known) s = slotSame(m, key);
+    let known = s || underTake(start, count, pieces, m, donorOf);
+    if (!s && known) s = slotSame(m, key, start);
     let reblurred = false;
     if (!s) {
       reblurred = true;
       blurGlass(m);
       s = slotFill(m, frameClock);
       const canKeep = !cutOn || (m.px0 >= cut[0] && m.px0 + m.w <= cut[0] + cut[2] && m.pb0 >= cut[1] && m.pb0 + m.h <= cut[1] + cut[3]);
-      if (known && !drewMissing && canKeep) slotKeep(s, m, key);
+      if (known && !drewMissing && canKeep) {
+        slotKeep(s, m, key, start);
+        // An unresolved child is not cacheable. Replaying the same frame
+        // must not keep resetting the settling deadline.
+        if (!s.valid) known = false;
+      }
     }
+    rememberCapture(start, s);
     lastCapturedSlotIdx = glassSlots.indexOf(s);
     slotShow(m, s);
     // (blurred again only as what is under it could not be kept, in a frame drawn again the same: not changed)
     const backdropChanged = reblurred && (known || !adSameAgain);
-    const adPend = adCollectAndMatch(start, count, m, backdropChanged, bdTex, adCurDt, adFrameSerial, reblurred && !backdropChanged);
+    const adPend = adCollectAndMatch(start, count, m, backdropChanged, bdTex, adCurDt, adFrameSerial, reblurred && !backdropChanged, s.valid ? s.key : null);
     if (adPend.length) adRunUpdates(adPend, adCurDt);
     veilRunUpdates(start, end, count, backdropChanged, adCurDt, adFrameSerial, donorOf);
     adFillUniforms();
@@ -10417,6 +10460,7 @@ void main() {
   // The frame's `n` instances (in f32, its ground after them) drawn into `target`: `part`, only into `cut` over what
   // it holds, else all of it, cleared to the ground.
   function drawFrame(n, r, g, b, part, clearA = 1, tw = canvas.width, th = canvas.height, sc = dpr) {
+    captureKeys.clear();
     const len = n * INST;
     stripsOn = H.env('INVAR_STRIPS') !== '0';
     fastRectOn = H.env('INVAR_FAST_RECT') !== '0';
