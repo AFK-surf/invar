@@ -1,0 +1,590 @@
+// The tree's paint walk with its fast paths (scopes closed by where they end in the order, a fade among them; a
+// measured skip trusting that order; each fade written over a node's instances at once; a kept block drawn with no
+// question of its glyphs where it has none; one look at the clip stack per instance written): the instances it encodes
+// the very ones of the walk that asks every node (the reference walk, Ctx::view_paint's `reference_walk`), and of the
+// walk passing nothing over (`view_skip_enabled` off), frame after frame, scrolled and still; and what a callback run
+// in the walk changes (a row drawn clear of a fade, the cull turned on, the order put anew, a document's atom put while a
+// shot paints) taken as the walk goes on, as the walk asking every node takes it.
+
+import "halt"
+import "signals"
+import "view"
+
+fn seh_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    halt::saying("scene_encode_hotpath_fast_test: " + what, loc="scene_encode_hotpath_fast_test.pion")
+  }
+}
+
+fn seh_scene(sc : Scene) -> Array[Float] {
+  let out : Array[Float] = []
+  for i in 0..<(sc.ninst * inst_size) {
+    out.push(sc.inst[i])
+  }
+  out
+}
+
+/// The first instance number where `a` and `b` differ bit for bit (-1: none), their lengths included.
+fn seh_first_diff(a : Array[Float], b : Array[Float]) -> Int {
+  if a.length() != b.length() {
+    return if a.length() < b.length() { a.length() } else { b.length() }
+  }
+  for i in 0..<a.length() {
+    if a[i].reinterpret_as_int() != b[i].reinterpret_as_int() {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+/// The paint's switches as a test found them (the measured skip, kept blocks, the cull), put back as it ends.
+fn seh_switches() -> (Bool, Bool, Bool) {
+  (view_skip_enabled.v, view_blocks_enabled.v, view_cull_enabled.v)
+}
+
+fn seh_put_back(was : (Bool, Bool, Bool)) -> Unit {
+  view_skip_enabled.v = was.0
+  view_blocks_enabled.v = was.1
+  set_view_cull_enabled(was.2)
+}
+
+fn seh_frame(t : Tester) -> Array[Float] {
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  seh_scene(t.scene())
+}
+
+/// The frame as the walk asking every node draws it, the measured skip off: the reference.
+fn seh_reference(t : Tester) -> Array[Float] {
+  let blocks = view_blocks_enabled.v
+  let skip = view_skip_enabled.v
+  view_blocks_enabled.v = false
+  view_skip_enabled.v = false
+  let out = seh_frame(t)
+  view_blocks_enabled.v = blocks
+  view_skip_enabled.v = skip
+  out
+}
+
+/// The frame as the fast walk draws it, twice over with nothing changed between (kept blocks, measured skips).
+fn seh_fast(t : Tester) -> (Array[Float], Array[Float]) {
+  let was = seh_switches()
+  view_skip_enabled.v = true
+  view_blocks_enabled.v = true
+  let first = seh_frame(t)
+  let again = seh_frame(t)
+  seh_put_back(was)
+  (first, again)
+}
+
+fn seh_same_as_reference(t : Tester, what : String) -> Array[Float] {
+  let reference = seh_reference(t)
+  let (first, again) = seh_fast(t)
+  let d = seh_first_diff(first, reference)
+  seh_check(d < 0, "\{what}: the fast walk's frame differs from the reference walk's at number \{d} (instance \{d / inst_size}, slot \{d % inst_size}; \{first.length() / inst_size} vs \{reference.length() / inst_size} instances)")
+  let d2 = seh_first_diff(again, reference)
+  seh_check(d2 < 0, "\{what}: drawn again unchanged, it differs from the reference walk's at number \{d2} (instance \{d2 / inst_size}, slot \{d2 % inst_size})")
+  again
+}
+
+fn seh_faded(scene : Array[Float]) -> Int {
+  let mut n = 0
+  for i in 0..<(scene.length() / inst_size) {
+    let b = i * inst_size
+    if scene[b + 53] != 0.0f || scene[b + 55] != 0.0f {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+/// Rows of words and rounded, cut cards in a column that fades towards its ends (Scroll::new's), with beside it a
+/// box that holds no fade; inside the column a second column that fades too (one fade inside another, the stronger
+/// kept), a head held at the column's top (View::sticky: none of the top fade on it), a row drawn clear of the
+/// column's fade (View::drawn_clear_of), and a box drawn half again as big (View::scale, its words zoomed).
+fn seh_page(root : view::View, outer : view::Scroll, inner : view::Scroll, grow : signals::Signal[Double]) -> Unit {
+  root.row(view::Live::Is(true))
+  root.box(fn(side : view::View) {
+    side.width(view::Live::Is(Some(60.0))).bg(0x223344FFL)
+    for i in 0..<6 {
+      let idx = i
+      side.box(fn(r : view::View) {
+        r.height(view::Live::Is(Some(24.0))).bg(0x556677FFL).words(view::Live::Is("side \{idx}")) |> ignore
+      })
+    }
+  })
+  root.box(fn(main : view::View) {
+    main.fill()
+    let col = main.scroll_box(fn(body : view::View) {
+      body.box(fn(head : view::View) {
+        head.height(view::Live::Is(Some(28.0))).bg(0xDDE3EAFFL).sticky(view::Live::Is(Some(0.0)))
+        head.box(fn(w : view::View) { w.words(view::Live::Is("Held at the top")) |> ignore }) |> ignore
+      })
+      for i in 0..<160 {
+        let idx = i
+        body.box(fn(row : view::View) {
+          row.row(view::Live::Is(true)).height(view::Live::Is(Some(36.0))).pad_xy(8.0, 4.0)
+          row.bg(if idx % 2 == 0 { 0xF4F6FAFFL } else { 0xFFFFFFFFL })
+          row.box(fn(cell : view::View) {
+            cell.width(view::Live::Is(Some(140.0))).words(view::Live::Is("row \{idx} of the column")) |> ignore
+          })
+          if idx % 3 == 0 {
+            row.box(fn(card : view::View) {
+              card.bg(0xE8EEF8FFL).r(8.0).clips(view::Live::Is(true))
+              card.box(fn(pill : view::View) { pill.bg(0x3366CCFFL).r(4.0).words(view::Live::Is("#\{idx}")) |> ignore }) |> ignore
+            })
+          }
+        })
+        if idx == 20 {
+          body.box(fn(nest : view::View) {
+            nest.height(view::Live::Is(Some(150.0))).bg(0xFAFAF0FFL)
+            nest.scroll_box(fn(inner_body : view::View) {
+              for j in 0..<40 {
+                let jdx = j
+                inner_body.box(fn(r : view::View) {
+                  r.height(view::Live::Is(Some(22.0))).bg(if jdx % 2 == 0 { 0xEEEEFFFFL } else { 0xFFEEEEFFL })
+                  r.words(view::Live::Is("inner \{jdx}")) |> ignore
+                })
+              }
+            }, scroll=inner) |> ignore
+          })
+        }
+        if idx == 6 {
+          body.box(fn(big : view::View) {
+            big.height(view::Live::Is(Some(30.0))).bg(0xCCEEDDFFL)
+            big.scale(view::Live::By(fn() { grow.get() }))
+            big.words(view::Live::Is("drawn half again as big")) |> ignore
+          })
+        }
+      }
+    }, scroll=outer)
+    col |> ignore
+  })
+}
+
+///|
+/// A column that fades towards its ends, every fourth row (red) drawn clear of its fade (a page's bar over the list,
+/// View::drawn_clear_of), the rest blue; the column and those rows handed back in `kept`, the column first.
+fn seh_page_clear(root : view::View, outer : view::Scroll, kept : Array[view::View]) -> Unit {
+  root.box(fn(main : view::View) {
+    main.fill()
+    let clear : Array[view::View] = []
+    let col = main.scroll_box(fn(body : view::View) {
+      for i in 0..<80 {
+        let idx = i
+        body.box(fn(row : view::View) {
+          row.height(view::Live::Is(Some(30.0))).bg(if idx % 4 == 2 { 0xFF0000FFL } else { 0x0000FFFFL })
+          if idx % 4 == 2 {
+            clear.push(row)
+          }
+        })
+      }
+    }, scroll=outer)
+    kept.push(col)
+    for row in clear {
+      row.drawn_clear_of(col) |> ignore
+      kept.push(row)
+    }
+  })
+}
+
+test "scene hot path: inst_fade_edges writes what inst_fade and inst_fade_across wrote, instance by instance" {
+  let n = 9
+  let a = FixedArray::make(n * inst_size, 0.0f)
+  let r = FixedArray::make(n * inst_size, 0.0f)
+  // (fresh, faded weaker, faded stronger, a perspective quad, signed smooth lengths)
+  for i in 0..<n {
+    let b = i * inst_size
+    let kind = if i == 3 { 17.0f } else { (i % 3).to_float() }
+    a[b + 5] = kind
+    r[b + 5] = kind
+    if i % 3 == 1 {
+      for s in 52..<60 {
+        let v = (s - 50).to_float() * (if s % 2 == 1 && i == 4 { -1.0f } else { 1.0f })
+        a[b + s] = v
+        r[b + s] = v
+      }
+    }
+  }
+  let edges = [(4.0, 40.0, 104.0, 40.0, true), (6.0, 12.0, 100.0, 0.0, false), (0.0, 0.0, 90.0, 60.0, true), (1.0, 3.0, 2.0, 1.0, false)]
+  for e in edges {
+    let (near, near_soft, far, far_soft, smooth) = e
+    inst_fade_edges(a, 0, n * inst_size, 52, near, near_soft, far, far_soft, smooth)
+    inst_fade_edges(a, inst_size, n * inst_size, 56, near + 1.0, near_soft, far - 1.0, far_soft, !smooth)
+    for i in 0..<n {
+      seh_fade_ref(r, i * inst_size, 52, near, near_soft, far, far_soft, smooth)
+      if i >= 1 {
+        seh_fade_ref(r, i * inst_size, 56, near + 1.0, near_soft, far - 1.0, far_soft, !smooth)
+      }
+    }
+  }
+  for i in 0..<(n * inst_size) {
+    seh_check(a[i].reinterpret_as_int() == r[i].reinterpret_as_int(), "slot \{i % inst_size} of instance \{i / inst_size}: \{a[i]} vs \{r[i]}")
+  }
+  seh_check(a[3 * inst_size + 53] == 0.0f && a[3 * inst_size + 57] == 0.0f, "a perspective quad's slots untouched")
+  seh_check(a[52] == 4.0f && a[53] == -40.0f && a[54] == 2.0f && a[55] == 1.0f, "the stronger fade of each edge kept")
+  // (one instance alone, as inst_fade and inst_fade_across each fade it)
+  let one = FixedArray::make(inst_size, 0.0f)
+  inst_fade(one, 0, 4.0, 40.0, 104.0, 40.0, true)
+  inst_fade_across(one, 0, 2.0, 10.0, 102.0, 0.0, false)
+  seh_check(one[52] == 4.0f && one[53] == -40.0f && one[54] == 104.0f && one[55] == -40.0f, "down")
+  seh_check(one[56] == 2.0f && one[57] == 10.0f && one[58] == 0.0f && one[59] == 0.0f, "across, its far edge none")
+}
+
+///|
+/// What inst_fade (`at` 52) and inst_fade_across (56) wrote of one instance before they were one.
+fn seh_fade_ref(a : FixedArray[Float], b : Int, at : Int, near : Double, near_soft : Double, far : Double, far_soft : Double, smooth : Bool) -> Unit {
+  if a[b + 5] == 17.0f { return }
+  if near_soft > 0.0 && (a[b + at + 1] == 0.0f || near + near_soft > a[b + at].to_double() + a[b + at + 1].to_double().abs()) {
+    a[b + at] = near.to_float()
+    a[b + at + 1] = (if smooth { -near_soft } else { near_soft }).to_float()
+  }
+  if far_soft > 0.0 && (a[b + at + 3] == 0.0f || far - far_soft < a[b + at + 2].to_double() - a[b + at + 3].to_double().abs()) {
+    a[b + at + 2] = far.to_float()
+    a[b + at + 3] = (if smooth { -far_soft } else { far_soft }).to_float()
+  }
+}
+
+test "scene hot path: nested fading columns, a held head and a box beside encode as the reference walk does, scrolled through" {
+  let was = seh_switches()
+  set_view_cull_enabled(true)
+  let outer = view::Scroll::new()
+  let inner = view::Scroll::new()
+  let grow = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) { seh_page(root, outer, inner, grow) }, w=480.0, h=360.0, scale=2.0)
+  let mut faded = 0
+  for at in [0.0, 37.5, 500.0, 1234.25, 3000.0, 5800.0] {
+    outer.put(at)
+    inner.put(at / 10.0)
+    let scene = seh_same_as_reference(t, "scrolled to \{at}")
+    faded = faded + seh_faded(scene)
+  }
+  seh_check(faded > 20, "rows near the column's ends faded (\{faded} instances)")
+  t.dispose()
+  seh_put_back(was)
+}
+
+test "scene hot path: a box drawn bigger and smaller than laid out, its words zoomed, encodes as the reference walk does" {
+  let was = seh_switches()
+  set_view_cull_enabled(true)
+  let outer = view::Scroll::new()
+  let inner = view::Scroll::new()
+  let grow = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) { seh_page(root, outer, inner, grow) }, w=480.0, h=360.0, scale=3.0)
+  for g in [1.0, 1.5, 0.75, 2.0, 1.0] {
+    grow.set(g)
+    seh_same_as_reference(t, "drawn at \{g}") |> ignore
+  }
+  t.dispose()
+  seh_put_back(was)
+}
+
+test "scene hot path: rows drawn clear of their column's fade encode as the reference walk does, none of it on them" {
+  let was = seh_switches()
+  set_view_cull_enabled(true)
+  let outer = view::Scroll::new()
+  let kept : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) { seh_page_clear(root, outer, kept) }, w=320.0, h=240.0, scale=2.0)
+  seh_check(kept.length() == 21, "the column and its 20 clear rows kept (\{kept.length()})")
+  let col = kept[0]
+  for i in 1..<kept.length() {
+    seh_check(col.tree.drawn_clear_of(kept[i].id(), col.id()), "row \{i} drawn clear of the column")
+  }
+  let mut faded_blue = 0
+  let mut red_in_band = 0
+  for at in [0.0, 45.0, 900.0, 915.0, 930.0, 945.0, 960.0, 975.0, 990.0, 1005.0, 2100.0] {
+    outer.put(at)
+    let scene = seh_same_as_reference(t, "scrolled to \{at}")
+    let n = scene.length() / inst_size
+    // (the bands the column fades over, as its blue rows have them)
+    let bands : Array[(Float, Float)] = []
+    let mut red = 0
+    for i in 0..<n {
+      let b = i * inst_size
+      let blue = scene[b + 8] == 0.0f && scene[b + 9] == 0.0f && scene[b + 10] == 1.0f
+      if blue && scene[b + 53] != 0.0f {
+        faded_blue += 1
+        bands.push((scene[b + 52], scene[b + 52] + scene[b + 53].abs()))
+      }
+      if blue && scene[b + 55] != 0.0f {
+        faded_blue += 1
+        bands.push((scene[b + 54] - scene[b + 55].abs(), scene[b + 54]))
+      }
+    }
+    for i in 0..<n {
+      let b = i * inst_size
+      if scene[b + 8] == 1.0f && scene[b + 9] == 0.0f && scene[b + 10] == 0.0f {
+        red += 1
+        seh_check(scene[b + 53] == 0.0f && scene[b + 55] == 0.0f, "scrolled to \{at}: a clear row's instance \{i} faded (\{scene[b + 53]}, \{scene[b + 55]})")
+        for band in bands {
+          if scene[b + 1] < band.1 && scene[b + 1] + scene[b + 3] > band.0 {
+            red_in_band += 1
+            break
+          }
+        }
+      }
+    }
+    seh_check(red > 0, "scrolled to \{at}: clear rows drawn")
+  }
+  seh_check(faded_blue > 0, "blue rows faded at the column's ends")
+  seh_check(red_in_band > 0, "a clear row drawn within a band the column fades its blue rows over")
+  t.dispose()
+  seh_put_back(was)
+}
+
+test "scene hot path: words in a field of the tree's and plain rows encode as the reference walk does" {
+  let was = seh_switches()
+  set_view_cull_enabled(true)
+  let outer = view::Scroll::new()
+  let fa = Field::new(text="a field of the tree's\nits second line\nits third")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(main : view::View) {
+      main.fill()
+      main.scroll_box(fn(body : view::View) {
+        for i in 0..<30 {
+          let idx = i
+          body.box(fn(r : view::View) { r.height(view::Live::Is(Some(26.0))).words(view::Live::Is("plain row \{idx}")) |> ignore })
+          if idx == 4 {
+            field(body, fa, font_size=14.0, line=20.0, max_lines=3, trim=false, label="A") |> ignore
+          }
+        }
+      }, scroll=outer) |> ignore
+    })
+  }, w=320.0, h=240.0, scale=2.0)
+  for at in [0.0, 60.0, 300.0] {
+    outer.put(at)
+    seh_same_as_reference(t, "scrolled to \{at}") |> ignore
+  }
+  t.dispose()
+  seh_put_back(was)
+}
+
+///|
+/// Boxes that fade what they hold towards their edges without cutting it (View::fades: their scope ends where they do
+/// in the order, no clip's with it), each followed by boxes none of it fades, some inside a column that scrolls.
+fn seh_page_soft(root : view::View, outer : view::Scroll) -> Unit {
+  root.box(fn(main : view::View) {
+    main.fill()
+    for k in 0..<3 {
+      let kdx = k
+      main.box(fn(soft : view::View) {
+        soft.height(view::Live::Is(Some(60.0))).fades(view::Live::Is((0.0, 20.0, 0.0, 20.0)), smooth=kdx == 1)
+        for i in 0..<3 {
+          let idx = i
+          soft.box(fn(r : view::View) {
+            r.height(view::Live::Is(Some(20.0))).bg(0x8899AAFFL).words(view::Live::Is("soft \{kdx}.\{idx}")) |> ignore
+          })
+        }
+      })
+      main.box(fn(after : view::View) {
+        after.height(view::Live::Is(Some(20.0))).bg(0x445566FFL).words(view::Live::Is("after \{kdx}")) |> ignore
+      })
+    }
+    main.scroll_box(fn(body : view::View) {
+      for i in 0..<60 {
+        let idx = i
+        body.box(fn(group : view::View) {
+          group.fades(view::Live::Is((10.0, 8.0, 10.0, 8.0)))
+          group.box(fn(r : view::View) { r.height(view::Live::Is(Some(24.0))).bg(0xEEDDCCFFL).words(view::Live::Is("faded \{idx}")) |> ignore })
+        })
+        body.box(fn(r : view::View) { r.height(view::Live::Is(Some(24.0))).bg(0xCCDDEEFFL).words(view::Live::Is("plain \{idx}")) |> ignore })
+      }
+    }, scroll=outer) |> ignore
+  })
+}
+
+test "scene hot path: fades that cut nothing end where their box does, what follows them unfaded, as the reference walk has it" {
+  let was = seh_switches()
+  set_view_cull_enabled(true)
+  let outer = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) { seh_page_soft(root, outer) }, w=320.0, h=480.0, scale=2.0)
+  let mut faded = 0
+  for at in [0.0, 30.0, 700.0, 2000.0] {
+    outer.put(at)
+    let scene = seh_same_as_reference(t, "scrolled to \{at}")
+    faded = faded + seh_faded(scene)
+  }
+  seh_check(faded > 10, "what the soft boxes hold faded (\{faded} instances)")
+  t.dispose()
+  seh_put_back(was)
+}
+
+///|
+/// The red grounds of a scene: how many, and how many of them faded.
+fn seh_red(sc : Scene) -> (Int, Int) {
+  let mut red = 0
+  let mut faded = 0
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if sc.inst[b + 8] == 1.0f && sc.inst[b + 9] == 0.0f && sc.inst[b + 10] == 0.0f {
+      red += 1
+      if sc.inst[b + 53] != 0.0f {
+        faded += 1
+      }
+    }
+  }
+  (red, faded)
+}
+
+test "scene hot path: a row a callback draws clear of its fade as the walk passes is drawn clear of it that frame" {
+  let was = seh_switches()
+  let mut armed = false
+  let mut called = false
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(fade : view::View) {
+      fade.fill().fades(view::Live::Is((0.0, 36.0, 0.0, 0.0)))
+      fade.box(fn(row : view::View) {
+        row.size(100.0, 40.0)
+        native(row, NativeView::page("<p>item</p>"), corners=fn() {
+          if armed {
+            row.drawn_clear_of(fade) |> ignore
+            called = true
+            armed = false
+          }
+          (0.0, 0.0, 0.0, 0.0)
+        }).size(100.0, 40.0).bg(0xFF0000FFL) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=200.0, h=100.0)
+  armed = true
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let (red, faded) = seh_red(t.scene())
+  t.dispose()
+  seh_put_back(was)
+  seh_check(called, "the callback ran")
+  seh_check(red > 0, "the red ground drawn")
+  seh_check(faded == 0, "drawn clear of the fade as it was drawn, \{faded} of \{red} red instances faded")
+}
+
+test "scene hot path: the cull a callback turns on as the walk passes culls what is drawn after it" {
+  let was = seh_switches()
+  let mut armed = false
+  let mut switched = false
+  let mut offscreen = false
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(box : view::View) {
+      box.fill().clips(true)
+      native(box, NativeView::page("<p>first</p>"), corners=fn() {
+        if armed {
+          set_view_cull_enabled(true)
+          switched = true
+        }
+        (0.0, 0.0, 0.0, 0.0)
+      }).size(30.0, 20.0) |> ignore
+      native(box, NativeView::page("<p>later</p>"), corners=fn() {
+        if armed {
+          offscreen = true
+        }
+        (0.0, 0.0, 0.0, 0.0)
+      }).size(30.0, 20.0).offset((0.0, 1000.0)) |> ignore
+    }) |> ignore
+  }, w=200.0, h=100.0)
+  set_view_cull_enabled(false)
+  armed = true
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  t.dispose()
+  seh_put_back(was)
+  seh_check(switched, "the first callback ran")
+  seh_check(!offscreen, "the native view far past the clip drawn after the cull was turned on")
+}
+
+test "scene hot path: an order a callback puts anew as the walk passes closes the fade where it now ends" {
+  let was = seh_switches()
+  let mut armed = false
+  let mut changed = false
+  let on = signals::signal(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(fade : view::View) {
+      fade.size(120.0, 40.0).fades(view::Live::Is((0.0, 36.0, 0.0, 0.0)))
+      native(fade, NativeView::page("<p>item</p>"), corners=fn() {
+        if armed {
+          armed = false
+          let old = fade.tree.order_end_of_id(fade.id())
+          on.set(false)
+          fade.tree.frame(200.0, 100.0) |> ignore
+          changed = fade.tree.order_end_of_id(fade.id()) < old && !fade.tree.order_due
+        }
+        (0.0, 0.0, 0.0, 0.0)
+      }).size(20.0, 10.0)
+      fade.show(fn() { on.get() }, at_once=true, fn(b : view::View) {
+        for i in 0..<5 {
+          b.box(fn(c : view::View) { c.size(10.0, 2.0).bg(0x00FF00FFL) |> ignore }) |> ignore
+        }
+      }) |> ignore
+    })
+    root.box(fn(v : view::View) { v.size(80.0, 20.0).bg(0xFF0000FFL) |> ignore }) |> ignore
+  }, w=200.0, h=100.0)
+  armed = true
+  t.fake.wants = true
+  t.frame(ms=16.0)
+  let (red, faded) = seh_red(t.scene())
+  t.dispose()
+  seh_put_back(was)
+  seh_check(changed, "the order put anew, shorter, and settled")
+  seh_check(red > 0, "the red box after the fade drawn")
+  seh_check(faded == 0, "the box after the fade faded by it (\{faded} of \{red})")
+}
+
+test "scene hot path: a document's atom put by a callback while a shot paints is drawn on the next frame" {
+  let was = seh_switches()
+  let mut armed = false
+  let mut target : Option[view::View] = None
+  let ds = DocSurface::new(DocModel::new(
+    block_keys=fn() { ["b", "a"] },
+    block_text=fn(_) { "item" },
+    selection=fn() { None },
+    on_select=fn(_) { () },
+    on_insert=fn(_) { () },
+    on_delete=fn(_) { () },
+    on_split=fn() { () },
+    on_paste=fn(_, _, _) { () },
+  ))
+  let t = Tester::tree(fn(root : view::View) {
+    doc_surface(root, ds)
+    root.box(fn(b : view::View) {
+      b.size(100.0, 30.0)
+      doc_block(b, ds, "b", fn() {
+        if armed && tree_draw_fallback.v && target is Some(v) {
+          armed = false
+          doc_atom(v, ds, "a") |> ignore
+        }
+        "item"
+      }) |> ignore
+    })
+    root.box(fn(v : view::View) {
+      target = Some(v)
+      v.size(35.0, 20.0).bg(0xFF0000FFL) |> ignore
+    }) |> ignore
+  }, w=200.0, h=100.0)
+  t.draw()
+  armed = true
+  guard target is Some(v) else {
+    t.dispose()
+    seh_put_back(was)
+    seh_check(false, "the target box made")
+    return
+  }
+  t.ctx().tree_shot_paint(v.tree)
+  let called = !armed
+  let mut placed = false
+  let mut atom_put = false
+  match tree_doc_atoms.get(v.id()) {
+    Some(atom) => {
+      atom_put = true
+      atom.w = -1.0
+      t.fake.wants = true
+      t.frame(ms=16.0)
+      placed = atom.w > 0.0
+    }
+    None => ()
+  }
+  t.dispose()
+  seh_put_back(was)
+  seh_check(called, "the document's callback ran while the shot painted")
+  seh_check(atom_put, "the atom put")
+  seh_check(placed, "the atom laid where it is drawn on the frame after the shot")
+}

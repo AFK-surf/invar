@@ -1769,39 +1769,41 @@ fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, ra
   { a[b + 9] = (((color >> 16) & 0xFFL).to_double() / 255.0).to_float() }
   { a[b + 10] = (((color >> 8) & 0xFFL).to_double() / 255.0).to_float() }
   // (what the looks it is in hold, fainter by them: words_alpha; a box's edge as its ground, glyph_look's way)
-  let alpha = alpha * words_alpha.v
-  let c2d = if kind == 0.0 || kind == 16.0 { c2d * words_alpha.v } else { c2d }
+  let wa = words_alpha.v
+  let alpha = alpha * wa
+  let c2d = if kind == 0.0 || kind == 16.0 { c2d * wa } else { c2d }
   { a[b + 11] = ((color & 0xFFL).to_double() / 255.0 * alpha).to_float() }
   { a[b + 12] = c2a.to_float() }
   { a[b + 13] = c2b.to_float() }
   { a[b + 14] = c2c.to_float() }
   { a[b + 15] = c2d.to_float() }
-  let k = clip_top()
+  let cs = clip_stack
+  let k = cs.length() - clip_n
   if k >= 0 {
 
-    { a[b + 16] = clip_stack[k].to_float() }
-    { a[b + 17] = clip_stack[k + 1].to_float() }
-    { a[b + 18] = clip_stack[k + 2].to_float() }
-    { a[b + 19] = clip_stack[k + 3].to_float() }
-    { a[b + 24] = clip_stack[k + 4].to_float() }
-    { a[b + 25] = clip_stack[k + 5].to_float() }
-    { a[b + 26] = clip_stack[k + 6].to_float() }
-    { a[b + 27] = clip_stack[k + 7].to_float() }
-    { a[b + 28] = clip_stack[k + 8].to_float() }
-    { a[b + 29] = clip_stack[k + 9].to_float() }
-    { a[b + 30] = clip_stack[k + 10].to_float() }
-    { a[b + 31] = clip_stack[k + 11].to_float() }
+    { a[b + 16] = cs[k].to_float() }
+    { a[b + 17] = cs[k + 1].to_float() }
+    { a[b + 18] = cs[k + 2].to_float() }
+    { a[b + 19] = cs[k + 3].to_float() }
+    { a[b + 24] = cs[k + 4].to_float() }
+    { a[b + 25] = cs[k + 5].to_float() }
+    { a[b + 26] = cs[k + 6].to_float() }
+    { a[b + 27] = cs[k + 7].to_float() }
+    { a[b + 28] = cs[k + 8].to_float() }
+    { a[b + 29] = cs[k + 9].to_float() }
+    { a[b + 30] = cs[k + 10].to_float() }
+    { a[b + 31] = cs[k + 11].to_float() }
     // its rounded shapes, if any: the first's rect (60-63), the second (40-51)
-    { a[b + 60] = clip_stack[k + 24].to_float() }
-    { a[b + 61] = clip_stack[k + 25].to_float() }
-    { a[b + 62] = clip_stack[k + 26].to_float() }
-    { a[b + 63] = clip_stack[k + 27].to_float() }
+    { a[b + 60] = cs[k + 24].to_float() }
+    { a[b + 61] = cs[k + 25].to_float() }
+    { a[b + 62] = cs[k + 26].to_float() }
+    { a[b + 63] = cs[k + 27].to_float() }
     for j in 0..<12 {
-      { a[b + 40 + j] = clip_stack[k + 12 + j].to_float() }
+      { a[b + 40 + j] = cs[k + 12 + j].to_float() }
     }
     let co = clip_out_top()
     if co >= 0 {
-      clip_out_apply_inst(a, b, co, x, y, w, h, radius, kind, bw, blur, clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3], apart=clip_is_apart(k))
+      clip_out_apply_inst(a, b, co, x, y, w, h, radius, kind, bw, blur, cs[k], cs[k + 1], cs[k + 2], cs[k + 3], apart=clip_is_apart(k))
     }
     // the image it shows, if any
     { a[b + 20] = 0.0f }
@@ -3334,14 +3336,45 @@ fn fade_edge_at(distance : Double, length : Double) -> Double {
 /// it; from its foot, 0 at `foot` and whole `foot_soft` above it (a soft of 0: none that way). Where it fades that way
 /// already (a cut inside this one), what fades it more there: the one reaching further in.
 fn inst_fade(a : FixedArray[Float], b : Int, top : Double, top_soft : Double, foot : Double, foot_soft : Double, smooth : Bool) -> Unit {
-  if a[b + 5] == 17.0f { return }
-  if top_soft > 0.0 && (a[b + 53] == 0.0f || top + top_soft > a[b + 52].to_double() + a[b + 53].to_double().abs()) {
-    a[b + 52] = top.to_float()
-    a[b + 53] = fade_length(top_soft, smooth).to_float()
+  inst_fade_edges(a, b, b + inst_size, 52, top, top_soft, foot, foot_soft, smooth)
+}
+
+///|
+/// Instances from offset `b0` up to `b1` each faded at slots `at` to `at + 3` (52 down, 56 across): from the near
+/// edge, 0 at `near` and whole `near_soft` past it; from the far edge, 0 at `far` and whole `far_soft` before it; the
+/// stronger kept where one already fades so. A perspective quad (17) is left as it is.
+fn inst_fade_edges(a : FixedArray[Float], b0 : Int, b1 : Int, at : Int, near : Double, near_soft : Double, far : Double, far_soft : Double, smooth : Bool) -> Unit {
+  let do_near = near_soft > 0.0
+  let do_far = far_soft > 0.0
+  if !do_near && !do_far {
+    return
   }
-  if foot_soft > 0.0 && (a[b + 55] == 0.0f || foot - foot_soft < a[b + 54].to_double() - a[b + 55].to_double().abs()) {
-    a[b + 54] = foot.to_float()
-    a[b + 55] = fade_length(foot_soft, smooth).to_float()
+  let near_reach = near + near_soft
+  let near_f = near.to_float()
+  let near_len = fade_length(near_soft, smooth).to_float()
+  let far_reach = far - far_soft
+  let far_f = far.to_float()
+  let far_len = fade_length(far_soft, smooth).to_float()
+  let mut b = b0
+  while b < b1 {
+    if a[b + 5] != 17.0f {
+      let c = b + at
+      if do_near {
+        let l = a[c + 1]
+        if l == 0.0f || near_reach > a[c].to_double() + l.to_double().abs() {
+          a[c] = near_f
+          a[c + 1] = near_len
+        }
+      }
+      if do_far {
+        let l = a[c + 3]
+        if l == 0.0f || far_reach < a[c + 2].to_double() - l.to_double().abs() {
+          a[c + 2] = far_f
+          a[c + 3] = far_len
+        }
+      }
+    }
+    b = b + inst_size
   }
 }
 
@@ -3374,15 +3407,7 @@ fn inst_fade_at(a : FixedArray[Float], b : Int, x : Double, y : Double) -> Doubl
 /// Instance `b` fading out towards a cut across (56-59), as inst_fade does down: from its left, 0 at `start` and whole
 /// `start_soft` right of it; from its right, 0 at `end` and whole `end_soft` left of it.
 fn inst_fade_across(a : FixedArray[Float], b : Int, start : Double, start_soft : Double, end : Double, end_soft : Double, smooth : Bool) -> Unit {
-  if a[b + 5] == 17.0f { return }
-  if start_soft > 0.0 && (a[b + 57] == 0.0f || start + start_soft > a[b + 56].to_double() + a[b + 57].to_double().abs()) {
-    a[b + 56] = start.to_float()
-    a[b + 57] = fade_length(start_soft, smooth).to_float()
-  }
-  if end_soft > 0.0 && (a[b + 59] == 0.0f || end - end_soft < a[b + 58].to_double() - a[b + 59].to_double().abs()) {
-    a[b + 58] = end.to_float()
-    a[b + 59] = fade_length(end_soft, smooth).to_float()
-  }
+  inst_fade_edges(a, b, b + inst_size, 56, start, start_soft, end, end_soft, smooth)
 }
 
 ///|
