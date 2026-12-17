@@ -35,57 +35,42 @@ pub fn Button(
   into disabled~ : view::Live[Bool] = .Is(false),
   disabled_by? : () -> Bool,
   children? : (view::View) -> Unit,
+  a11y_label? : () -> String,
+  tint_by? : () -> Int64,
+  surface_by? : () -> Int64,
+  ink_by? : () -> Int64,
   loc~ : String = "",
 ) -> view::View {
   let lbl = live_getter(label, label_by)
   let act = live_getter(active, active_by)
   let dis = live_getter(disabled, disabled_by)
-  match children {
-    Some(c) =>
-    liquid_button_node(
-      parent,
-      lbl,
-      on_press,
-      content=c,
-      tint=tint,
-      surface=surface,
-      flat?=flat,
-      prominent=prominent,
-      interactive=interactive,
-      disabled=dis,
-      ghost=ghost,
-      secondary=secondary,
-      height=height,
-      radius?=radius,
-      pad_x=pad_x,
-      active=act,
-      neutral_active=neutral_active,
-      loc=loc,
-    )
-    None =>
-    liquid_button_node(
-      parent,
-      lbl,
-      on_press,
-      tint=tint,
-      surface=surface,
-      flat?=flat,
-      prominent=prominent,
-      interactive=interactive,
-      disabled=dis,
-      ghost=ghost,
-      secondary=secondary,
-      height=height,
-      radius?=radius,
-      pad_x=pad_x,
-      active=act,
-      neutral_active=neutral_active,
-      loc=loc,
-    )
-  }
+  liquid_button_node(
+    parent,
+    lbl,
+    on_press,
+    content?=children,
+    tint=tint,
+    surface=surface,
+    flat?=flat,
+    prominent=prominent,
+    interactive=interactive,
+    disabled=dis,
+    ghost=ghost,
+    secondary=secondary,
+    height=height,
+    radius?=radius,
+    pad_x=pad_x,
+    active=act,
+    neutral_active=neutral_active,
+    a11y_label?=a11y_label,
+    tint_by?=tint_by,
+    surface_by?=surface_by,
+    ink_by?=ink_by,
+    loc=loc,
+  )
 }
 
-/// 2. Floating single-layer Liquid Glass circular icon button.
+/// 2. Circular glass icon button. Use flat for content, with optional ghost fill and radius.
 pub fn IconButton(
   parent : view::View,
   icon~ : (view::View, () -> Int64) -> Unit,
@@ -99,6 +84,14 @@ pub fn IconButton(
   active_by? : () -> Bool,
   into disabled~ : view::Live[Bool] = .Is(false),
   disabled_by? : () -> Bool,
+  side? : Double,
+  flat~ : Bool = false,
+  ghost~ : Bool = false,
+  radius? : Double,
+  tint_by? : () -> Int64,
+  surface_by? : () -> Int64,
+  ink_by? : () -> Int64,
+  hover_ink_by? : () -> Int64,
   loc~ : String = "",
 ) -> view::View {
   liquid_icon_button_node(
@@ -111,6 +104,14 @@ pub fn IconButton(
     surface=surface,
     active=live_getter(active, active_by),
     disabled=live_getter(disabled, disabled_by),
+    side?=side,
+    flat=flat,
+    ghost=ghost,
+    radius?=radius,
+    tint_by?=tint_by,
+    surface_by?=surface_by,
+    ink_by?=ink_by,
+    hover_ink_by?=hover_ink_by,
     loc=loc,
   )
 }
@@ -343,15 +344,35 @@ pub fn Toggle(
   disabled_by? : () -> Bool,
   controlled~ : Bool = true,
   drag? : DampedDrag,
+  width~ : Double = toggle_w,
+  height~ : Double = toggle_h,
+  track_color? : () -> Int64,
+  on_color? : () -> Int64,
+  finger_only_lens~ : Bool = false,
+  thumb_width? : Double,
+  lens~ : Bool = true,
   loc~ : String = "",
 ) -> view::View {
   let on_f = live_getter(on, on_by)
   let lbl = live_getter(label, label_by)
   let dis = live_getter(disabled, disabled_by)
-  match drag {
-    Some(d) => liquid_toggle_node(parent, on_f, on_change, lbl, disabled=dis, controlled=controlled, drag=d, loc=loc)
-    None => liquid_toggle_node(parent, on_f, on_change, lbl, disabled=dis, controlled=controlled, loc=loc)
-  }
+  liquid_toggle_node(
+    parent,
+    on_f,
+    on_change,
+    lbl,
+    disabled=dis,
+    controlled=controlled,
+    drag?=drag,
+    width=width,
+    height=height,
+    track_color?=track_color,
+    on_color?=on_color,
+    finger_only_lens=finger_only_lens,
+    thumb_width?=thumb_width,
+    lens=lens,
+    loc=loc,
+  )
 }
 
 /// 13. Continuous / stepped Liquid Glass slider.
@@ -418,11 +439,27 @@ pub fn Segmented(
   height~ : Double = 32.0,
   drag? : DampedDrag,
   flat? : Bool,
+  radius? : Double,
+  finger_only_lens~ : Bool = false,
+  lens~ : Bool = true,
   loc~ : String = "",
 ) -> view::View {
   let lbs = live_getter(labels, labels_by)
   let sel = live_getter(selected, selected_by)
-  liquid_segmented_node(parent, lbs, sel, on_select, width?=width, height=height, drag?=drag, flat?=flat, loc=loc)
+  liquid_segmented_node(
+    parent,
+    lbs,
+    sel,
+    on_select,
+    width?=width,
+    height=height,
+    drag?=drag,
+    flat?=flat,
+    radius?=radius,
+    finger_only_lens=finger_only_lens,
+    lens=lens,
+    loc=loc,
+  )
 }
 
 /// 15. Checkbox with optional mixed/indeterminate state and aria label.

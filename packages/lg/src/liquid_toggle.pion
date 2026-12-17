@@ -19,11 +19,16 @@ pub fn liquid_toggle_node(
   finger_only_lens~ : Bool = false,
   controlled~ : Bool = true,
   drag? : DampedDrag,
+  thumb_width? : Double,
+  lens~ : Bool = true,
   loc~ : String = "",
 ) -> view::View {
   let pad = toggle_pad
   let th = dmax(4.0, height - 2.0 * pad)
-  let tw = if width == toggle_w { thumb_w } else { width * thumb_w / toggle_w }
+  let tw = match thumb_width {
+    Some(v) => clamp(v, 4.0, dmax(4.0, width - 2.0 * pad))
+    None => if width == toggle_w { thumb_w } else { width * thumb_w / toggle_w }
+  }
   let drag_dist = dmax(1.0, width - 2.0 * pad - tw)
   let hit_w = dmax(width, ctrl_hit_least())
   let hit_h = dmax(height, ctrl_hit_least())
@@ -46,7 +51,7 @@ pub fn liquid_toggle_node(
   headless::toggle(loc=loc, parent, headless::ToggleKind::Switch, label, on, turn, disabled=disabled, fn(v : view::View, sw : headless::Toggle) -> Unit {
     dd.attach(v)
     let no_lens = fn() -> Bool {
-      v.glass_solid() || ui::glass_solid() || ui::reduced_motion() || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
+      !lens || v.glass_solid() || ui::glass_solid() || ui::reduced_motion() || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger))
     }
     let lift_lens = fn() -> Unit {
       if !no_lens() && !lens_lifted.v {

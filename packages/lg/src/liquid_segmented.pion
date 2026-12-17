@@ -72,6 +72,9 @@ pub fn liquid_segmented_node(
   in_node~ : Bool = false,
   render_item? : (view::View, Int, () -> Bool) -> Unit,
   flat? : Bool,
+  radius? : Double,
+  finger_only_lens~ : Bool = false,
+  lens~ : Bool = true,
   loc~ : String = "",
 ) -> view::View {
   let is_flat = match glass_track {
@@ -83,6 +86,20 @@ pub fn liquid_segmented_node(
     None => fn() { height }
   }
   let inner_h = fn() -> Double { dmax(0.0, total_h() - 2.0 * pad) }
+  let track_r = fn() -> Double {
+    let half = total_h() / 2.0
+    match radius {
+      Some(v) => clamp(v, 0.0, half)
+      None => half
+    }
+  }
+  // Preserve the growing capsule during lift unless a custom corner was requested.
+  let thumb_r = fn(ph : Double) -> Double {
+    match radius {
+      Some(_) => clamp(track_r() - pad, 0.0, ph / 2.0)
+      None => ph / 2.0
+    }
+  }
   let init_count = signals::untracked(labels).length()
   let last_init = if init_count > 1 { (init_count - 1).to_double() } else { 0.0 }
   let first = signals::untracked(selected).to_double()
@@ -112,7 +129,7 @@ pub fn liquid_segmented_node(
       .shrink(view::Live::Is(1.0))
       .min_width(view::Live::Is(Some(0.0)))
       .padding(view::Live::Is((pad, 0.0, pad, 0.0)))
-      .radius(view::Live::By(fn() { total_h() / 2.0 }))
+      .radius(view::Live::By(track_r))
       if is_flat {
         // Flat: Native iOS 27 tertiarySystemFill recessed track (zero resting glass, no outer stroke painting over the lifted loupe).
         let _ = g.ground(view::Live::By(fn() { ctrl_seg_flat_track_fill(is_dark_in(g)) }))
@@ -174,7 +191,7 @@ pub fn liquid_segmented_node(
         }
       })
       let _ = g.by_room(fn(inner : view::View, room : view::Room) -> Unit {
-        let no_lens = fn() -> Bool { inner.glass_solid() || ui::glass_solid() || ui::reduced_motion() }
+        let no_lens = fn() -> Bool { !lens || inner.glass_solid() || ui::glass_solid() || ui::reduced_motion() || (finger_only_lens && !(ui::pointing() == ui::Pointing::Finger)) }
         let lens = fn(n : view::View) -> Double { if no_lens() { 0.0 } else { dd.pressed(n) } }
         let holding : signals::Signal[Bool] = signals::signal(false)
         let count_fn = fn() -> Int {
@@ -242,7 +259,7 @@ pub fn liquid_segmented_node(
           } else {
             (rw, ih)
           }
-          let r = ph / 2.0
+          let r = thumb_r(ph)
           view::GroundShape::{
             dx: rx + (rw - pw) / 2.0,
             dy: (th_tot - ph) / 2.0,
@@ -258,7 +275,7 @@ pub fn liquid_segmented_node(
           .offset(view::Live::Is((0.0, 0.0)))
           .width(view::Live::Is(Some(0.0)))
           .height(view::Live::By(fn() { Some(inner_h()) }))
-          .radius(view::Live::By(fn() { inner_h() / 2.0 }))
+          .radius(view::Live::By(fn() { thumb_r(inner_h()) }))
           .ground_drawn(view::Live::By(fn() { thumb_shape(thumb) }))
           let _ = thumb.box(fn(pill : view::View) -> Unit {
             let _ = pill
@@ -267,7 +284,7 @@ pub fn liquid_segmented_node(
             .offset(view::Live::Is((0.0, 0.0)))
             .width(view::Live::Is(Some(0.0)))
             .height(view::Live::By(fn() { Some(inner_h()) }))
-            .radius(view::Live::By(fn() { inner_h() / 2.0 }))
+            .radius(view::Live::By(fn() { thumb_r(inner_h()) }))
             .ground(view::Live::By(fn() { ctrl_seg_thumb_idle(is_dark_in(pill)) }))
             .alpha(view::Live::By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, clamp(lens(pill), 0.0, 1.0)) }))
             .ground_drawn(view::Live::By(fn() { thumb_shape(pill) }))
@@ -492,7 +509,7 @@ pub fn liquid_segmented_node(
                       let out = seg_hit_out() + pad
                       (0.0, out, 0.0, out)
                     }))
-                    .radius(view::Live::By(fn() { inner_h() / 2.0 }))
+                    .radius(view::Live::By(fn() { thumb_r(inner_h()) }))
                     .edge(view::Live::By(fn() { (ctrl_focus_w, colors_in(ring).accent) }))
                   })
                 },
@@ -519,7 +536,7 @@ pub fn liquid_segmented_node(
           let base_lh = lerp(ih, th_tot + 13.0, lp)
           let tw = dmax(0.0, rw + grow_x)
           let th = dmax(0.0, base_lh * stretch_y)
-          let r = th / 2.0
+          let r = thumb_r(th)
           view::GroundShape::{
             dx: rx + (rw - tw) / 2.0,
             dy: (th_tot - th) / 2.0,
@@ -564,7 +581,7 @@ pub fn liquid_segmented_node(
             .offset(view::Live::Is((0.0, 0.0)))
             .width(view::Live::Is(Some(0.0)))
             .height(view::Live::By(fn() { Some(inner_h()) }))
-            .radius(view::Live::By(fn() { inner_h() / 2.0 }))
+            .radius(view::Live::By(fn() { thumb_r(inner_h()) }))
             .shadow(view::Live::By(fn() {
               let p = full()
               if p > lg_lens_alpha_floor { lg_seg_lens_shadow(lg_lift_curve(p)) } else { shadow_none }

@@ -400,13 +400,31 @@ pub fn liquid_icon_button_node(
   interactive~ : Bool = true,
   sharing~ : Bool = false,
   highlight? : InteractiveHighlight,
+  flat~ : Bool = false,
+  ghost~ : Bool = false,
+  radius? : Double,
+  tint_by? : () -> Int64,
+  surface_by? : () -> Int64,
+  ink_by? : () -> Int64,
+  hover_ink_by? : () -> Int64,
   loc~ : String = "",
 ) -> view::View {
+  let raw_tint = match tint_by {
+    Some(f) => f
+    None => fn() { tint }
+  }
+  let raw_surface = match surface_by {
+    Some(f) => f
+    None => fn() { surface }
+  }
   let side_px = match side {
     Some(s) => s
     None => ctrl_button_size_px(size)
   }
-  let r = side_px / 2.0
+  let r = match radius {
+    Some(v) if flat => clamp(v, 0.0, side_px / 2.0)
+    _ => side_px / 2.0
+  }
   let hit_side = dmax(side_px, ctrl_hit_least())
   let hit_out = (hit_side - side_px) / 2.0
   headless::button(loc=loc, parent, label, fn(_e) -> Unit { press() }, disabled=disabled, fn(b : view::View, btn : headless::Button) -> Unit {
@@ -421,6 +439,7 @@ pub fn liquid_icon_button_node(
       hover_way.go(b, if on { 1.0 } else { 0.0 }, motion::snappy_damped)
     })
     let eff_tint = fn(d : Bool) -> Int64 {
+      let tint = raw_tint()
       if tint != clear {
         tint
       } else if active() {
@@ -487,24 +506,6 @@ pub fn liquid_icon_button_node(
       .radius(view::Live::Is(r))
       .lines_up(view::Live::Is(Some(view::Along::Middle)))
       .lies_along(view::Live::Is(view::Lies::Middle))
-      .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(pill)) }))
-      .shadow_outside(view::Live::Is(true))
-      .glass(view::Live::By(fn() {
-        let d = is_dark_in(pill)
-        let (bz, rf) = ctrl_button_glass_params(size)
-        let sp = if interactive && ih.pressed(pill) > 0.001 {
-          let (w, h) = ih.size.get()
-          if w > 0.0 && h > 0.0 {
-            Some(ih.spot(pill, w, h))
-          } else {
-            None
-          }
-        } else {
-          None
-        }
-        Some(liquid_control_glass(tint=eff_tint(d), surface=surface, bezel=bz, refraction=rf, spot?=sp, sharing=sharing, dark=d))
-      }))
-      .edge(view::Live::By(fn() { if pill.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(pill)) } else { (0.0, clear) } }))
       .scale(
         view::Live::By(fn() {
           if !interactive || ui::reduced_motion() {
@@ -515,31 +516,85 @@ pub fn liquid_icon_button_node(
         }),
         about=view::Pivot::At(0.5, 0.5),
       )
-      if interactive {
-        let _ = pill.box(fn(ov : view::View) -> Unit {
-          let _ = ov
+      if flat {
+        let press = live_press_fade(b, btn)
+        pill.ground(fn() {
+          let d = is_dark_in(pill)
+          let t = eff_tint(d)
+          let h = clamp(hover_way.shown(pill), 0.0, 1.0)
+          let p = clamp(press(), 0.0, 1.0)
+          if ghost {
+            if t != clear {
+              over(alpha(t, 0.14 * h), alpha(t, 0.22 * p))
+            } else {
+              over(alpha(ovl_row_hover(d), h), alpha(ovl_row_press(d), p))
+            }
+          } else if t != clear {
+            over(over(t, alpha(0xFFFFFF18L, h)), alpha(0x00000024L, p))
+          } else {
+            let surface = raw_surface()
+            let base = if surface != clear { surface } else { ctrl_flat_fill(d) }
+            over(over(base, alpha(ctrl_flat_hover(d), h)), alpha(ctrl_flat_press(d), p))
+          }
+        }).edge(fn() {
+          let d = is_dark_in(pill)
+          if ghost || eff_tint(d) != clear { (0.0, clear) } else { ctrl_flat_edge(d) }
+        })
+      } else {
+        pill
+        .shadow(view::Live::By(fn() { glass_control_shadow_for(is_dark_in(pill)) }))
+        .shadow_outside(view::Live::Is(true))
+        .glass(view::Live::By(fn() {
+          let d = is_dark_in(pill)
+          let (bz, rf) = ctrl_button_glass_params(size)
+          let sp = if interactive && ih.pressed(pill) > 0.001 {
+            let (w, h) = ih.size.get()
+            if w > 0.0 && h > 0.0 {
+              Some(ih.spot(pill, w, h))
+            } else {
+              None
+            }
+          } else {
+            None
+          }
+          Some(liquid_control_glass(tint=eff_tint(d), surface=raw_surface(), bezel=bz, refraction=rf, spot?=sp, sharing=sharing, dark=d))
+        }))
+        .edge(view::Live::By(fn() { if pill.glass_solid() || ui::glass_solid() { liquid_solid_edge_for(is_dark_in(pill)) } else { (0.0, clear) } }))
+        if interactive {
+          let _ = pill.box(fn(ov : view::View) -> Unit {
+            let _ = ov
+            .over(view::Live::Is(true))
+            .points(view::Live::Is(false))
+            .radius(view::Live::Is(r))
+            .ground(view::Live::By(fn() { liquid_press_ink(solid=pill.glass_solid() || ui::glass_solid(), dark=is_dark_in(ov)) }))
+            .alpha(view::Live::By(fn() { clamp(press_way.shown(ov), 0.0, 1.0) }))
+          })
+        }
+        pill.box(fn(hov : view::View) -> Unit {
+          let _ = hov
           .over(view::Live::Is(true))
           .points(view::Live::Is(false))
           .radius(view::Live::Is(r))
-          .ground(view::Live::By(fn() { liquid_press_ink(solid=pill.glass_solid() || ui::glass_solid(), dark=is_dark_in(ov)) }))
-          .alpha(view::Live::By(fn() { clamp(press_way.shown(ov), 0.0, 1.0) }))
+          .ground(hover_ink_in(hov))
+          .alpha(view::Live::By(fn() { clamp(hover_way.shown(hov), 0.0, 1.0) * ctrl_hover_alpha }))
         })
       }
-      pill.box(fn(hov : view::View) -> Unit {
-        let _ = hov
-        .over(view::Live::Is(true))
-        .points(view::Live::Is(false))
-        .radius(view::Live::Is(r))
-        .ground(hover_ink_in(hov))
-        .alpha(view::Live::By(fn() { clamp(hover_way.shown(hov), 0.0, 1.0) * ctrl_hover_alpha }))
-      })
       pill.box(fn(c : view::View) -> Unit {
         c
         .lines_up(view::Live::Is(Some(view::Along::Middle)))
         .lies_along(view::Live::Is(view::Lies::Middle))
-        icon(c, fn() {
+        icon(c, fn() -> Int64 {
+          match hover_ink_by {
+            Some(f) if (btn.hovered() || btn.open()) && !btn.disabled() => return f()
+            _ => ()
+          }
+          match ink_by {
+            Some(f) => return f()
+            None => ()
+          }
           let d = is_dark_in(c)
-          if eff_tint(d) != clear { white } else { colors_for(d).content }
+          let t = eff_tint(d)
+          if flat && ghost && t != clear { t } else if t != clear { white } else { colors_for(d).content }
         })
       })
       lg_focus_ring_btn(pill, btn)
