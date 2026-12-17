@@ -205,9 +205,9 @@ pub fn after_frame(f : () -> Unit) -> Unit {
 }
 
 ///|
-/// As after_frame, at the same moment (the current frame's end, the current outside event's, or now), but as the first
-/// window whichever window it is told as: never dropped because the window it was told in has closed meanwhile. For
-/// what is of the app rather than of one window (closing another window: window_close_deferred).
+/// Run as the first window when the outermost frame or outside event ends, or immediately between them.
+/// During a window switch or tree teardown, wait for a safe frame or event end. Closing the window that
+/// scheduled the callback does not cancel it (see window_close_deferred).
 pub fn after_frame_app(f : () -> Unit) -> Unit {
   // (the app it was told in: none run once that app is replaced (set_view_app) or reset, whatever ran before it)
   let want_epoch = ui_ctx_epoch.v
@@ -215,6 +215,10 @@ pub fn after_frame_app(f : () -> Unit) -> Unit {
   // frame_afters are that window's, and an event inside a frame ends in the middle of it)
   if frame_depth.v > 0 || frame_running.v || in_frame.v || event_depth.v > 0 {
     app_afters.push((want_epoch, f))
+  } else if window_switching.v || view::tree_disposing() {
+    app_afters.push((want_epoch, f))
+    // Wake the host directly: invalidating a window's reactive frame watch can run effects during the switch.
+    hostapi::request_frame()
   } else {
     run_app_after(want_epoch, f)
   }
@@ -238,6 +242,11 @@ fn run_app_after(want_epoch : Int, f : () -> Unit) -> Unit {
 /// What after_frame_app left (app_afters), run as the outermost frame or event ends: at most 64 passes of what they
 /// tell in turn, as event_afters, the rest left for a frame asked for.
 fn app_afters_run() -> Unit {
+  // A nested host event can end while its caller is still switching slots or disposing a tree.
+  if window_switching.v || view::tree_disposing() {
+    hostapi::request_frame()
+    return
+  }
   let passes_most = 64
   let mut passes = 0
   while !app_afters.is_empty() && passes < passes_most {

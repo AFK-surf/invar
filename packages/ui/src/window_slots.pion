@@ -457,8 +457,8 @@ pub fn window_close_here(wid : Int) -> Unit {
 }
 
 ///|
-/// Window `wid` beside the first closed as the current frame or outside event ends (now between them), whichever
-/// window this is told in: kept should that window close first (after_frame_app). Only the window open now as `wid`
+/// Close window `wid` beside the first with after_frame_app, including its deferral during window switches and tree
+/// teardown. The request survives the window it was made in. Only the window open now as `wid`
 /// is closed: none if it has closed meanwhile, never another opened since under the same id; told again, once.
 pub fn window_close_deferred(wid : Int) -> Unit {
   if wid <= 0 {
