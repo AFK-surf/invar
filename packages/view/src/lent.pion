@@ -1,3 +1,4 @@
+import "collections"
 import "signals"
 
 // What a node lends what it holds (View::lends): a value of a kind (a Lent), found by any node under it however late
@@ -11,12 +12,13 @@ import "signals"
 pub struct Lent[T] {
   priv views : Array[View]
   priv vals : Array[T]
+  priv mut index : Option[LentIndex]
 }
 
 ///|
 /// A kind of value lent, none lent yet.
 pub fn Lent::new[T]() -> Lent[T] {
-  Lent::{ views: [], vals: [] }
+  Lent::{ views: [], vals: [], index: Option::None }
 }
 
 ///|
@@ -26,17 +28,17 @@ pub fn Lent::new[T]() -> Lent[T] {
 /// it again.
 pub fn View::lends[T](self : View, key : Lent[T], value : T) -> View {
   guard self.alive() else { return self }
-  let i = self.lent_index(key.views)
+  let i = self.lent_index(key.views, key.index)
   if i >= 0 {
     key.vals[i] = value
     self.tree.sel_rev = self.tree.sel_rev + 1
   } else {
-    key.views.push(self)
+    key.index = self.lent_push(key.views, key.index)
     key.vals.push(value)
     self.tree.sel_rev = self.tree.sel_rev + 1
     // (let go with it: taken out in place of the last, O(1))
     self.owns(fn() {
-      let j = self.lent_drop(key.views)
+      let j = self.lent_drop(key.views, key.index)
       if j >= 0 {
         let vals = key.vals
         let last = vals.length() - 1
@@ -54,7 +56,14 @@ pub fn View::lends[T](self : View, key : Lent[T], value : T) -> View {
 ///|
 /// What of kind `key` is lent to it: its own, else the nearest of what holds it that lends one; None where none does.
 pub fn View::lent[T](self : View, key : Lent[T]) -> Option[T] {
-  let i = self.lent_find(key.views)
+  let views = key.views
+  if views.length() == 1 {
+    if self.lent_from(views[0]) {
+      return Some(key.vals[0])
+    }
+    return Option::None
+  }
+  let i = self.lent_find(views, key.index)
   if i >= 0 {
     Some(key.vals[i])
   } else {
@@ -62,69 +71,115 @@ pub fn View::lent[T](self : View, key : Lent[T]) -> Option[T] {
   }
 }
 
-///|
-/// Where it is among `views` (the lenders of a kind): -1 where it is not.
-fn View::lent_index(self : View, views : Array[View]) -> Int {
-  for i in 0..<views.length() {
-    if views[i].same(self) {
-      return i
+// Allocated on the ninth lender. Values stay in the parallel array owned by Lent.
+struct LentIndex {
+  slots : collections::OrderedMap[Int64, Int]
+}
+
+fn lent_node_key(tree : Tree, at : Int) -> Int64 {
+  (tree.phys_id.to_int64() << 32) | (at.to_int64() & 0xffffffffL)
+}
+
+fn lent_slot(views : Array[View], index : Option[LentIndex], tree : Tree, at : Int, gen : Int) -> Int {
+  if index is Some(ix) {
+    let i = ix.slots.get_or_default(lent_node_key(tree, at), -1)
+    if i >= 0 {
+      let v = views[i]
+      if v.gen == gen && v.at == at && physical_equal(v.tree, tree) {
+        return i
+      }
+    }
+  } else {
+    for i in 0..<views.length() {
+      let v = views[i]
+      if v.at == at && v.gen == gen && physical_equal(v.tree, tree) {
+        return i
+      }
     }
   }
   -1
 }
 
-///|
-/// It let go as a lender among `views`: taken out in place of the last (where its value is to be taken out too), what
-/// reads what is lent told; where it was, -1 where it was not.
-fn View::lent_drop(self : View, views : Array[View]) -> Int {
-  let i = self.lent_index(views)
-  if i >= 0 {
-    let last = views.length() - 1
-    if i != last {
-      views[i] = views[last]
+fn View::lent_index(self : View, views : Array[View], index : Option[LentIndex]) -> Int {
+  lent_slot(views, index, self.tree, self.at, self.gen)
+}
+
+fn View::lent_push(self : View, views : Array[View], index : Option[LentIndex]) -> Option[LentIndex] {
+  let i = views.length()
+  views.push(self)
+  if index is Some(ix) {
+    ix.slots.set(lent_node_key(self.tree, self.at), i)
+  } else if i == 8 {
+    let slots : collections::OrderedMap[Int64, Int] = collections::ordered_map_new_cap(i + 1)
+    for j in 0..<views.length() {
+      let v = views[j]
+      slots.set(lent_node_key(v.tree, v.at), j)
     }
-    views.pop()
+    return Some(LentIndex::{ slots: slots })
+  }
+  index
+}
+
+fn lent_remove_at(views : Array[View], index : Option[LentIndex], i : Int) -> Unit {
+  let last = views.length() - 1
+  if index is Some(ix) {
+    let old = views[i]
+    ix.slots.remove(lent_node_key(old.tree, old.at))
+    if i != last {
+      let moved = views[last]
+      ix.slots.set(lent_node_key(moved.tree, moved.at), i)
+    }
+  }
+  if i != last {
+    views[i] = views[last]
+  }
+  views.pop()
+}
+
+fn View::lent_drop(self : View, views : Array[View], index : Option[LentIndex]) -> Int {
+  let i = self.lent_index(views, index)
+  if i >= 0 {
+    lent_remove_at(views, index, i)
     self.tree.sel_rev = self.tree.sel_rev + 1
   }
   i
 }
 
+// The common single lender needs only a handle comparison and a parent walk.
+fn View::lent_from(self : View, lender : View) -> Bool {
+  guard physical_equal(self.tree, lender.tree) else { return false }
+  if self.at == lender.at {
+    return self.gen == lender.gen
+  }
+  let nodes = self.tree.nodes
+  let nlen = nodes.length()
+  guard self.at >= 0 && self.at < nlen else { return false }
+  let first = nodes[self.at]
+  guard first.is_live() && first.gen() == self.gen else { return false }
+  let mut at = first.parent()
+  while at >= 0 && at < nlen {
+    let n = nodes[at]
+    guard n.is_live() else { return false }
+    if at == lender.at {
+      return n.gen() == lender.gen
+    }
+    at = n.parent()
+  }
+  false
+}
+
 ///|
 /// Which of `views` (the lenders of a kind) lends to it: itself, else the nearest of what holds it that lends; -1
 /// where none does (none of its tree, or one let go on the way up).
-fn View::lent_find(self : View, views : Array[View]) -> Int {
+fn View::lent_find(self : View, views : Array[View], index : Option[LentIndex]) -> Int {
   let n_lenders = views.length()
   guard n_lenders > 0 else { return -1 }
   let tree = self.tree
   let nodes = tree.nodes
   let nlen = nodes.length()
-  if n_lenders == 1 {
-    let lender = views[0]
-    guard physical_equal(lender.tree, tree) else { return -1 }
-    let lat = lender.at
-    let lgen = lender.gen
-    if self.at == lat && self.gen == lgen {
-      return 0
-    }
-    guard self.live() is Some(first_n) else { return -1 }
-    let mut cur = first_n.parent()
-    while cur >= 0 && cur < nlen {
-      let n = nodes[cur]
-      if !n.is_live() {
-        return -1
-      }
-      if cur == lat && n.gen() == lgen {
-        return 0
-      }
-      cur = n.parent()
-    }
-    return -1
-  }
-  for j in 0..<n_lenders {
-    let lender = views[j]
-    if lender.at == self.at && lender.gen == self.gen && physical_equal(lender.tree, tree) {
-      return j
-    }
+  let own = self.lent_index(views, index)
+  if own >= 0 {
+    return own
   }
   guard self.live() is Some(first_n) else { return -1 }
   let mut cur = first_n.parent()
@@ -133,12 +188,9 @@ fn View::lent_find(self : View, views : Array[View]) -> Int {
     if !n.is_live() {
       return -1
     }
-    let gen = n.gen()
-    for j in 0..<n_lenders {
-      let lender = views[j]
-      if lender.at == cur && lender.gen == gen && physical_equal(lender.tree, tree) {
-        return j
-      }
+    let i = lent_slot(views, index, tree, cur, n.gen())
+    if i >= 0 {
+      return i
     }
     cur = n.parent()
   }
