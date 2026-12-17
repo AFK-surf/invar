@@ -5174,10 +5174,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       return;
     }
     const sincePresent = now - lastPresentAt;
-    if (sincePresent > 0 && sincePresent < PREWARM_IDLE_QUIET_MS) {
-      const waitMs = Math.ceil(PREWARM_IDLE_QUIET_MS - sincePresent);
-      if (nonKhr) nonKhrRetry(waitMs);
-      else armPrewarmStep(wid, gen, waitMs);
+    // An idle slice between animation frames is too early for a speculative fence-backed link.
+    if (nonKhr && sincePresent < PREWARM_DELAY_MS) {
+      nonKhrRetry(Math.ceil(PREWARM_DELAY_MS - Math.max(0, sincePresent)));
+      return;
+    }
+    if (!nonKhr && sincePresent > 0 && sincePresent < PREWARM_IDLE_QUIET_MS) {
+      armPrewarmStep(wid, gen, Math.ceil(PREWARM_IDLE_QUIET_MS - sincePresent));
       return;
     }
     while (prewarmPlan.cursor < limit) {
