@@ -1,0 +1,65 @@
+import "paint"
+import "view"
+
+fn contour_picture(name : String, paths : Array[(Array[Double], Bool)], parity : Bool, gpu : Bool) -> FixedArray[Byte] {
+  // A stroke with zero alpha disables immediate promotion without changing any pixel.
+  let shape = paint::shape_of(paths, fill=0xFFFFFFFFL, even_odd=parity, stroke=(if gpu { 0L } else { 0xFFFFFF00L }), width=1.0)
+  let label = name + (if gpu { "_gpu" } else { "_atlas" })
+  let (w, h) = if name == "screen" { (360.0, 784.0) } else { (160.0, 160.0) }
+  cs_picture(label, w, h, 3.0, fn(root : view::View) {
+    root.box(fn(v : view::View) { v.size(w, h).shapes([shape]) })
+  }, shape_kind=(if gpu { 18 } else { 11 }))
+}
+
+test "film: multicontour GPU fills match Skia across interior diagonals and holes" {
+  if !is_supported() { return }
+  let outer = ([8.0, 8.0, 152.0, 8.0, 152.0, 152.0, 8.0, 152.0], true)
+  // The disjoint pair spans 128 x 58 pt at 3x (66816 physical pixels).
+  let a = ([16.0, 40.0, 60.0, 40.0, 60.0, 98.0, 16.0, 98.0], true)
+  let b = ([100.0, 40.0, 144.0, 40.0, 144.0, 98.0, 100.0, 98.0], true)
+  let reverse = ([16.0, 40.0, 16.0, 98.0, 60.0, 98.0, 60.0, 40.0], true)
+  let left = ([18.0, 64.0, 32.0, 40.0, 54.0, 45.0, 64.0, 64.0, 50.0, 85.0, 26.0, 80.0], true)
+  let right = ([94.0, 64.0, 108.0, 40.0, 130.0, 45.0, 140.0, 64.0, 126.0, 85.0, 102.0, 80.0], true)
+  let notch = ([8.0, 8.0, 152.0, 8.0, 152.0, 152.0, 116.0, 152.0, 112.0, 104.0, 104.0, 152.0, 8.0, 152.0], true)
+  let island = ([28.0, 52.0, 48.0, 52.0, 48.0, 72.0, 28.0, 72.0], true)
+  let low = ([24.0, 108.0, 60.0, 108.0, 60.0, 132.0, 24.0, 132.0], true)
+  let screen = ([0.0, 0.0, 360.0, 0.0, 360.0, 784.0, 0.0, 784.0], true)
+  let eye1 = ([48.0, 320.0, 140.0, 320.0, 140.0, 426.0, 48.0, 426.0], true)
+  let eye2 = ([220.0, 320.0, 312.0, 320.0, 312.0, 426.0, 220.0, 426.0], true)
+  for item in [
+    ("disjoint", [a, b], false),
+    ("single", [outer, a], true),
+    ("double", [outer, a, b], true),
+    ("winding", [outer, reverse], false),
+    ("solid", [outer, a], false),
+    ("eyes", [outer, left, right], true),
+    ("notch", [notch, a], true),
+    ("notch_double", [notch, a, b], true),
+    ("island", [a, island, outer, b], true),
+    ("shared", [outer, b, low], true),
+    ("screen", [screen, eye1, eye2], true),
+  ] {
+    let (name, paths, parity) = item
+    let ref_image = contour_picture(name, paths, parity, false)
+    let gpu = contour_picture(name, paths, parity, true)
+    let (plain, any, most) = cs_diff(ref_image, gpu)
+    // Axis-aligned integer edges match exactly. Allow different AA
+    // kernels on sloping edges only within one pixel of a transition.
+    let angled = name == "eyes" || name == "notch" || name == "notch_double"
+    let limit = if angled { 32 } else { 0 }
+    cs_check(most <= limit && any < 1200, name + " large differences=\{plain}, changed=\{any}, max=\{most}")
+    if angled {
+      for i in 0..<(gpu.length() / 4) {
+        let offset = 4 * i
+        if gpu[offset] == ref_image[offset] { continue }
+        let mut boundary = false
+        for dy in -1..<2 {
+          for dx in -1..<2 {
+            if ref_image[offset + 4 * (dy * 480 + dx)] != ref_image[offset] { boundary = true }
+          }
+        }
+        cs_check(boundary, name + " seam at pixel " + i.to_string())
+      }
+    }
+  }
+}

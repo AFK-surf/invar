@@ -8448,7 +8448,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
                   }
                   Option::None =>
                   if (g.from & 0xFFL) != 0L {
-                    let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale)
+                    let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale, immediate=(s.stroke == 0L || s.width <= 0.0) && !no_split_shapes)
                     if use_gpu {
                       dynamic_shapes = true
                     }
@@ -8503,7 +8503,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
               if (fc & 0xFFL) != 0L {
                 let sc_content = shape_content_intern(s.outlines, true, 0.0, s.even_odd)
                 if !sc_content.empty {
-                  let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale)
+                  let use_gpu = shape_should_use_gpu(Some(cid), sc_content, self.scale, immediate=(s.stroke == 0L || s.width <= 0.0) && !no_split_shapes)
                   if use_gpu {
                     dynamic_shapes = true
                   }
