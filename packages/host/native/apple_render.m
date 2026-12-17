@@ -2721,6 +2721,13 @@ uint8_t *mb_render_read(const float *inst, int32_t count, double r, double g, do
   }
 }
 
+// Without a native view behind a hole, use the player's black backing for opaque snapshots.
+// The canvas is premultiplied, so compositing over black leaves even a translucent overlay's RGB unchanged.
+static void flatten_opaque_bgra(uint8_t *px, int w, int h) {
+  if (!px || w <= 0 || h <= 0) return;
+  for (size_t i = 0, end = (size_t)w * h * 4; i < end; i += 4) px[i + 3] = 255;
+}
+
 // A picture's frame (`inst` as mb_render_present takes them, its groups' headers drawn out) kept as the last frame and
 // drawn offscreen as mb_render_snapshot (or, `transparent`, mb_render_snapshot_transparent) draws the last frame: its
 // pixels as read_of gives them (the caller frees them). What a present would hand to be shown is not made: offscreen
@@ -2733,8 +2740,10 @@ uint8_t *mb_render_read_snapshot_inst(const float *inst, int32_t count, double r
     if (!f) return NULL;  // (memory out: no pixels, the last frame as it was)
     keep_offscreen(f, inst, count, r, g, b);
     static const double clear[3] = {0, 0, 0};
-    return read_of(last_inst, last_count, transparent ? clear : last_bg, transparent ? 0 : 1, vw, vh, vscale, 0, pw,
-                   ph);
+    uint8_t *px = read_of(last_inst, last_count, transparent ? clear : last_bg, transparent ? 0 : 1, vw, vh, vscale, 0,
+                          pw, ph);
+    if (px && !transparent && mb_views_count() == 0) flatten_opaque_bgra(px, *pw, *ph);
+    return px;
   }
 }
 
@@ -3046,6 +3055,7 @@ int mb_render_snapshot_reference(const char *path, int transparent) {
     static const double clear[3] = {0, 0, 0};
     uint8_t *px = read_of(last_inst, last_count, transparent ? clear : last_bg, transparent ? 0 : 1, vw, vh, vscale, 0,
                           &w, &h);
+    if (!transparent && mb_views_count() == 0) flatten_opaque_bgra(px, w, h);
     int ok = mb_png_write_bgra_imageio(px, w, h, path);
     free(px);
     return ok;
@@ -3061,6 +3071,7 @@ int mb_render_snapshot_px(uint8_t *px, int w, int h, const char *path) {
 int mb_render_snapshot(const char *path) {
   int w, h;
   uint8_t *px = read_last(&w, &h);
+  if (mb_views_count() == 0) flatten_opaque_bgra(px, w, h);
   return snapshot_of(px, w, h, path);
 }
 
