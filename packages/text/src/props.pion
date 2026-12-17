@@ -2,14 +2,12 @@ import "utf16"
 
 // Property lookup: the generated tables (tables.pion) are range lists packed
 // into strings; they are decoded once into sorted starts and values and
-// searched with a binary search, with a direct table for Latin-1.
+// searched with a binary search, with direct pages for common scripts and punctuation.
 
 ///|
 struct RangeTable {
   starts : ImmArray[Int]
-  vals : ImmArray[Int]
   low : ImmArray[Int]
-  cjk_val : Int
 }
 
 ///|
@@ -38,7 +36,6 @@ fn digit(c : Int) -> Int {
 ///|
 fn RangeTable::decode(data : String) -> RangeTable {
   let starts = []
-  let vals = []
   let n = data.length()
   let mut i = 0
   let mut start = 0
@@ -56,9 +53,11 @@ fn RangeTable::decode(data : String) -> RangeTable {
     if d < 32 {
       if nums % 2 == 0 {
         start = start + acc
-        starts.push(start)
       } else {
-        vals.push(acc)
+        // A 21-bit scalar and ten property bits fit in a positive Int.
+        // Reserve the top 128 values for the generated Hangul base marker.
+        let v = if acc >= 0x8000 { acc - 0x8000 + 896 } else { acc }
+        starts.push((start << 10) | v)
       }
       nums = nums + 1
       acc = 0
@@ -66,71 +65,54 @@ fn RangeTable::decode(data : String) -> RangeTable {
     }
   }
   let st = starts.take_imm()
-  let vs = vals.take_imm()
-  let probe = RangeTable::{ starts: st, vals: vs, low: FixedArray::make(0, 0).to_imm(), cjk_val: -1 }
-  let low_mut = FixedArray::make(256, 0)
-  for c in 0..<256 {
-    low_mut[c] = probe.search(c)
+  // Store these pages in less space than the former parallel values array.
+  let low = FixedArray::make(1281, 0)
+  let mut offset = 0
+  for base in [0, 0x3000, 0xFF00, 0x2000, 0x0500] {
+    for i in 0..<256 {
+      low[offset + i] = range_value(st, base + i)
+    }
+    offset += 256
   }
-  let cjk = probe.search(0x4E00)
-  let cjk_val = if probe.range_uniform(0x4E00, 0x9FFF, cjk) && probe.range_uniform(0x3400, 0x4DBF, cjk) {
-    cjk
-  } else {
-    -1
-  }
-  RangeTable::{ starts: st, vals: vs, low: low_mut.to_imm(), cjk_val }
+  // Both unified Han blocks are uniform in all three tables.
+  low[1280] = range_value(st, 0x4E00)
+  RangeTable::{ starts: st, low: low.to_imm() }
 }
 
 ///|
-fn RangeTable::range_uniform(self : RangeTable, lo_cp : Int, hi_cp : Int, want : Int) -> Bool {
-  let starts = self.starts
+fn range_value(starts : ImmArray[Int], c : Int) -> Int {
   let mut lo = 0
   let mut hi = starts.length() - 1
   while lo < hi {
     let mid = (lo + hi + 1) >> 1
-    if starts[mid] <= lo_cp {
+    if (starts[mid] >> 10) <= c {
       lo = mid
     } else {
       hi = mid - 1
     }
   }
-  if self.vals[lo] != want {
-    return false
-  }
-  let mut idx = lo + 1
-  while idx < starts.length() && starts[idx] <= hi_cp {
-    if self.vals[idx] != want {
-      return false
-    }
-    idx = idx + 1
-  }
-  true
+  let v = starts[lo] & 1023
+  // The packed Hangul syllable range stores one marked LV/H2 base class.
+  if v < 896 { v } else { (v - 896) + (if (c - 0xAC00) % 28 == 0 { 0 } else { 1 }) }
 }
 
 ///|
 fn RangeTable::search(self : RangeTable, c : Int) -> Int {
-  let starts = self.starts
-  let mut lo = 0
-  let mut hi = starts.length() - 1
-  while lo < hi {
-    let mid = (lo + hi + 1) >> 1
-    if starts[mid] <= c {
-      lo = mid
-    } else {
-      hi = mid - 1
-    }
+  match c >> 8 {
+    0x30 => self.low[256 + (c & 255)]
+    0xFF => self.low[512 + (c & 255)]
+    0x20 => self.low[768 + (c & 255)]
+    0x05 => self.low[1024 + (c & 255)]
+    _ => range_value(self.starts, c)
   }
-  let v = self.vals[lo]
-  // The packed Hangul syllable range stores one marked LV/H2 base class.
-  if v < 0x8000 { v } else { (v - 0x8000) + (if (c - 0xAC00) % 28 == 0 { 0 } else { 1 }) }
 }
 
 ///|
 fn RangeTable::get(self : RangeTable, c : Int) -> Int {
   if c < 256 {
     self.low[c]
-  } else if self.cjk_val >= 0 && ((c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF)) {
-    self.cjk_val
+  } else if (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) {
+    self.low[1280]
   } else {
     self.search(c)
   }
@@ -142,7 +124,15 @@ fn RangeTable::get(self : RangeTable, c : Int) -> Int {
 /// sequences yield `U+FFFD` with byte length 1).
 /// Returns `(scalar << 3) | byte_len` (fits in 24 bits of `Int`, zero allocation).
 fn utf8_decode_nonascii(s : String, i : Int, n : Int, b0 : Int) -> Int {
-  if b0 >= 0xC2 && b0 <= 0xDF {
+  if (b0 & 0xF0) == 0xE0 && i + 3 <= n {
+    let b1 = s.code_unit_at(i + 1)
+    let b2 = s.code_unit_at(i + 2)
+    if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 &&
+    !(b0 == 0xE0 && b1 < 0xA0) && !(b0 == 0xED && b1 >= 0xA0) {
+      let c = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
+      return (c << 3) | 3
+    }
+  } else if b0 >= 0xC2 && b0 <= 0xDF {
     if i + 2 <= n {
       let b1 = s.code_unit_at(i + 1)
       if b1 >= 0x80 && b1 <= 0xBF {
@@ -151,23 +141,7 @@ fn utf8_decode_nonascii(s : String, i : Int, n : Int, b0 : Int) -> Int {
       }
     }
     return (0xFFFD << 3) | 1
-  }
-  if b0 >= 0xE0 && b0 <= 0xEF {
-    if i + 3 <= n {
-      let b1 = s.code_unit_at(i + 1)
-      let lo = if b0 == 0xE0 { 0xA0 } else { 0x80 }
-      let hi = if b0 == 0xED { 0x9F } else { 0xBF }
-      if b1 >= lo && b1 <= hi {
-        let b2 = s.code_unit_at(i + 2)
-        if b2 >= 0x80 && b2 <= 0xBF {
-          let c = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
-          return (c << 3) | 3
-        }
-      }
-    }
-    return (0xFFFD << 3) | 1
-  }
-  if b0 >= 0xF0 && b0 <= 0xF4 {
+  } else if b0 >= 0xF0 && b0 <= 0xF4 {
     if i + 4 <= n {
       let b1 = s.code_unit_at(i + 1)
       let lo = if b0 == 0xF0 { 0x90 } else { 0x80 }

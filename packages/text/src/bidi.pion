@@ -154,10 +154,8 @@ pub fn Bidi::new(s : String, dir? : Int) -> Bidi {
 
   let n_bytes = s.length()
   let cps : Array[Int] = Array::with_capacity(n_bytes)
-  let at : Array[Int] = Array::with_capacity(n_bytes)
   let mut bi = 0
   let mut u = 0
-  let mut complex = dir == 1
   while bi < n_bytes {
     let b0 = s.code_unit_at(bi)
     let mut c = b0
@@ -170,70 +168,61 @@ pub fn Bidi::new(s : String, dir? : Int) -> Bidi {
       ulen = if blen == 4 { 2 } else { 1 }
     }
     cps.push(c)
-    at.push(u)
     bi = bi + blen
     u = u + ulen
   }
   let n = u
   let m = cps.length()
-  let cls = FixedArray::make(m, 0)
-  let classes = bidi_table()
-  for k in 0..<m {
-    let t = classes.get(cps[k])
-    cls[k] = t
-    if t != B_L && !complex && complex_class(t) {
-      complex = true
-    }
-  }
-  let levels = FixedArray::make(n, 0)
-  let classes = FixedArray::make(n, 0)
-  let para = FixedArray::make(n, 0)
-  for k in 0..<m {
-    classes[at[k]] = cls[k]
-    if cps[k] >= 0x10000 {
-      classes[at[k] + 1] = cls[k]
-    }
-  }
-  if !complex {
-    // no right-to-left character, nothing to embed: all level 0 (EN after L is L, W7)
-    return Bidi::{ levels: levels, classes: classes, para: para, mixed: false }
-  }
-  let lv = FixedArray::make(m, 0)
-  let pl = FixedArray::make(m, 0)
+  // Resolve into the scalar prefix of the UTF-16 result, then expand
+  // backwards in place. BMP-only paragraphs need no offset map or copy.
+  let cls = FixedArray::make(n, 0)
+  let lv = FixedArray::make(n, 0)
+  let pl = FixedArray::make(n, 0)
+  let table = bidi_table()
+  let mut mixed = false
   let mut a = 0
   while a < m {
     let mut b = a
     let mut para_complex = dir == 1
-    while b < m && cls[b] != B_B {
-      if !para_complex && complex_class(cls[b]) {
+    while b < m {
+      let t = table.get(cps[b])
+      cls[b] = t
+      b += 1
+      if t == B_B { break }
+      if t != B_L && !para_complex && complex_class(t) {
         para_complex = true
       }
-      b = b + 1
-    }
-    if b < m {
-      b = b + 1
     }
     // Paragraphs are independent under UAX #9: when dir != 1 and a paragraph contains
     // no RTL/AN/embedding/isolate class, every character resolves to level 0 (lv/pl are pre-zeroed).
     if para_complex {
       resolve_paragraph(cps, cls, a, b, dir, lv, pl)
+      if !mixed {
+        for k in a..<b {
+          if lv[k] > 0 {
+            mixed = true
+            break
+          }
+        }
+      }
     }
     a = b
   }
-  let mut mixed = false
-  for k in 0..<m {
-    let o = at[k]
-    levels[o] = lv[k]
-    para[o] = pl[k]
+  let mut k = m
+  while u > k {
+    k -= 1
+    u -= 1
+    cls[u] = cls[k]
+    lv[u] = lv[k]
+    pl[u] = pl[k]
     if cps[k] >= 0x10000 {
-      levels[o + 1] = lv[k]
-      para[o + 1] = pl[k]
-    }
-    if lv[k] > 0 {
-      mixed = true
+      u -= 1
+      cls[u] = cls[k]
+      lv[u] = lv[k]
+      pl[u] = pl[k]
     }
   }
-  Bidi::{ levels: levels, classes: classes, para: para, mixed: mixed }
+  Bidi::{ levels: lv, classes: cls, para: pl, mixed }
 }
 
 ///|
@@ -264,8 +253,8 @@ fn resolve_paragraph(cps : Array[Int], cls : FixedArray[Int], a : Int, b : Int, 
   } else {
     0
   }
-  for k in a..<b {
-    pl[k] = para_level
+  if para_level != 0 {
+    for k in a..<b { pl[k] = para_level }
   }
   // X1–X8
   let types = FixedArray::make(len, 0)
@@ -368,7 +357,9 @@ fn resolve_paragraph(cps : Array[Int], cls : FixedArray[Int], a : Int, b : Int, 
   }
   // X10: level runs, chained into isolating run sequences across matched isolates
   let seqs : Array[Array[Int]] = []
-  let seq_of_initiator = FixedArray::make(len, -1)
+  // PDI slots point back to initiators. Initiator slots are disjoint
+  // and still -1, so use them for the sequence index.
+  let seq_of_initiator = pdi_of
   let run : Array[Int] = []
   let close_run = fn() {
     if run.length() == 0 {
@@ -412,21 +403,14 @@ fn resolve_paragraph(cps : Array[Int], cls : FixedArray[Int], a : Int, b : Int, 
     resolve_sequence(cps, cls, types, removed, emb, lv, a, b, para_level, match_pdi, seq)
   }
   // what X9 removed: the level of what is before it (else after it), so it stays beside it in any order
+  let mut first = a
+  while first < b && removed[first - a] { first += 1 }
+  let mut previous = if first < b { lv[first] } else { para_level }
   for k in a..<b {
     if removed[k - a] {
-      let mut p = k - 1
-      while p >= a && removed[p - a] {
-        p = p - 1
-      }
-      if p >= a {
-        lv[k] = lv[p]
-      } else {
-        let mut q = k + 1
-        while q < b && removed[q - a] {
-          q = q + 1
-        }
-        lv[k] = if q < b { lv[q] } else { para_level }
-      }
+      lv[k] = previous
+    } else {
+      previous = lv[k]
     }
   }
 }

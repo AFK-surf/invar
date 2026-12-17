@@ -79,20 +79,18 @@ struct Units {
   start : Array[Int]
   cls : Array[Int]
   flags : Array[Int]
-  ri_run : Array[Int]
   u16_len : Int
 }
 
 ///|
 fn Units::make(s : String) -> Units {
   let n_bytes = s.length()
-  let cap = if n_bytes > 0 { n_bytes } else { 0 }
-  let start = Array::with_capacity(cap)
-  let cls = Array::with_capacity(cap)
-  let flags = Array::with_capacity(cap)
-  let ri_run = Array::with_capacity(cap)
+  let start = Array::with_capacity(n_bytes)
+  let cls = Array::with_capacity(n_bytes)
+  let flags = Array::with_capacity(n_bytes)
   let mut bi = 0
   let mut u = 0
+  let mut table : Option[RangeTable] = None
   while bi < n_bytes {
     let b0 = s.code_unit_at(bi)
     let mut c = b0
@@ -105,88 +103,44 @@ fn Units::make(s : String) -> Units {
       blen = packed & 7
       c = packed >> 3
       ulen = if blen == 4 { 2 } else { 1 }
-      if (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) {
-        94
-      } else if c >= 0xAC00 && c <= 0xD7A3 {
-        if (c - 0xAC00) % 28 == 0 {
-          100
-        } else {
-          101
-        }
+      let fast = line_fast(c)
+      if fast >= 0 {
+        fast
       } else {
-        break
+        // Publish once, only on the first miss in this scan.
+        let t = match table {
+          Some(t) => t
+          None => {
+            let t = line_table()
+            table = Some(t)
+            t
+          }
+        }
+        if c < 256 { t.low[c] } else { t.search(c) }
       }
     }
-    // Of the fast classes only ASCII controls can be CM. None are ZWJ or RI.
     let k = p & 63
     let m = cls.length()
-    if k == CM && m > 0 && !has(NO_BASE, cls[m - 1]) {
-      flags[m - 1] = (flags[m - 1] | u_zwj_end) ^ u_zwj_end
+    if (k == CM || k == ZWJ) && m > 0 && !has(NO_BASE, cls[m - 1]) {
+      // LB9: X (CM | ZWJ)* is X
+      let f = (flags[m - 1] | u_zwj_end) ^ u_zwj_end
+      flags[m - 1] = if k == ZWJ { f | u_zwj_end } else { f }
     } else {
+      let (c_cls, c_flags) = if k == CM || k == ZWJ {
+        (AL, 0) // LB10
+      } else {
+        (k, (p >> 6) | (if c == 0x25CC { u_dotted } else { 0 }))
+      }
       start.push(u)
-      cls.push(if k == CM { AL } else { k })
-      flags.push(p >> 6)
-      ri_run.push(0)
+      cls.push(c_cls)
+      // LB30a needs only the parity of the RI run. LB9 preserves it.
+      let odd = c_cls == RI && (m == 0 || (flags[m - 1] & 64) == 0)
+      flags.push(if odd { c_flags | 64 } else if k == ZWJ { c_flags | u_zwj_end } else { c_flags })
     }
     bi = bi + blen
     u = u + ulen
   }
-  if bi < n_bytes {
-    let t = line_table()
-    while bi < n_bytes {
-      let b0 = s.code_unit_at(bi)
-      let mut c = b0
-      let mut blen = 1
-      let mut ulen = 1
-      let p = if b0 < 128 {
-        line_ascii[b0].to_int()
-      } else {
-        let packed = utf8_decode_nonascii(s, bi, n_bytes, b0)
-        blen = packed & 7
-        c = packed >> 3
-        ulen = if blen == 4 { 2 } else { 1 }
-        if (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) {
-          94
-        } else if c >= 0xAC00 && c <= 0xD7A3 {
-          if (c - 0xAC00) % 28 == 0 {
-            100
-          } else {
-            101
-          }
-        } else if c < 256 {
-          t.low[c]
-        } else {
-          t.search(c)
-        }
-      }
-      let k = p & 63
-      let m = cls.length()
-      if (k == CM || k == ZWJ) && m > 0 && !has(NO_BASE, cls[m - 1]) {
-        // LB9: X (CM | ZWJ)* is X
-        let f = (flags[m - 1] | u_zwj_end) ^ u_zwj_end
-        flags[m - 1] = if k == ZWJ { f | u_zwj_end } else { f }
-      } else {
-        let (c_cls, c_flags) = if k == CM || k == ZWJ {
-          (AL, 0) // LB10
-        } else {
-          (k, (p >> 6) | (if c == 0x25CC { u_dotted } else { 0 }))
-        }
-        start.push(u)
-        cls.push(c_cls)
-        flags.push(if k == ZWJ { c_flags | u_zwj_end } else { c_flags })
-        ri_run.push(if c_cls != RI {
-          0
-        } else if m > 0 {
-          ri_run[m - 1] + 1
-        } else {
-          1
-        })
-      }
-      bi = bi + blen
-      u = u + ulen
-    }
-  }
-  Units::{ start: start, cls: cls, flags: flags, ri_run: ri_run, u16_len: u }
+  Units::{ start: start, cls: cls, flags: flags, u16_len: u }
 }
 
 ///|
@@ -423,7 +377,7 @@ fn Units::decide(self : Units, u : Int) -> Int {
     return 0
   }
   // LB30a: regional indicator pairs
-  if a == RI && b == RI && self.ri_run[u - 1] % 2 == 1 {
+  if a == RI && b == RI && (self.flags[u - 1] & 64) != 0 {
     return 0
   }
   // LB30b

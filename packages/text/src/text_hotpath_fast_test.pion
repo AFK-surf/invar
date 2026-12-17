@@ -1,0 +1,166 @@
+test "Bidi and breaks preserve every UTF-16 position" {
+  // Baseline FNV-1a over every class, level, paragraph, L1 level and break.
+  let expected = [4888908040350481657L, 8100170134478840247L, 1261966166216789557L, 7038763036116990169L, 4125677888650223282L, 2472191062774614394L, -4519412119149550977L]
+  if !(mirror(40) == 41 && mirror(41) == 40) { panic("bracket mirror") }
+  let mut sample = 0
+  for s in ["ABC 123\r\n", "漢、かな（中文）", "سلام 12", "שלום (abc)\n", "😀a\xE2\x81\xA6a\xE2\x81\xA7אב\xE2\x81\xA9\xE2\x81\xA9\xE2\x81\xA8ع\xE2\x81\xA9", "a\xE2\x80\xAB(ב)\xE2\x80\xAC\xE2\x80\xAEabc\xE2\x80\xAC\n𠀀", "🇨🇳🇯🇵🇨👩‍👩‍👧"] {
+    let mut h = 0xcbf29ce484222325L
+    for dir in [-1, 0, 1] {
+      let b = Bidi::new(s, dir=dir)
+      for xs in [b.classes, b.levels, b.para, b.line_levels(0, b.levels.length()), line_breaks(s)] {
+        for i in 0..<xs.length() {
+          h = (h ^ xs[i].to_int64()) * 0x100000001b3L
+        }
+      }
+      h = (h ^ (if b.is_mixed() { 1L } else { 0L })) * 0x100000001b3L
+    }
+    if !(h == expected[sample]) { panic("bidi or break position changed") }
+    sample += 1
+  }
+}
+
+// Preserve the original byte-by-byte validation as a release oracle.
+fn reference_decode(s : String, i : Int, n : Int, b0 : Int) -> Int {
+  if b0 >= 0xC2 && b0 <= 0xDF {
+    if i + 2 <= n {
+      let b1 = s.code_unit_at(i + 1)
+      if b1 >= 0x80 && b1 <= 0xBF {
+        let c = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
+        return (c << 3) | 2
+      }
+    }
+    return (0xFFFD << 3) | 1
+  }
+  if b0 >= 0xE0 && b0 <= 0xEF {
+    if i + 3 <= n {
+      let b1 = s.code_unit_at(i + 1)
+      let lo = if b0 == 0xE0 { 0xA0 } else { 0x80 }
+      let hi = if b0 == 0xED { 0x9F } else { 0xBF }
+      if b1 >= lo && b1 <= hi {
+        let b2 = s.code_unit_at(i + 2)
+        if b2 >= 0x80 && b2 <= 0xBF {
+          let c = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+          return (c << 3) | 3
+        }
+      }
+    }
+    return (0xFFFD << 3) | 1
+  }
+  if b0 >= 0xF0 && b0 <= 0xF4 {
+    if i + 4 <= n {
+      let b1 = s.code_unit_at(i + 1)
+      let lo = if b0 == 0xF0 { 0x90 } else { 0x80 }
+      let hi = if b0 == 0xF4 { 0x8F } else { 0xBF }
+      if b1 >= lo && b1 <= hi {
+        let b2 = s.code_unit_at(i + 2)
+        if b2 >= 0x80 && b2 <= 0xBF {
+          let b3 = s.code_unit_at(i + 3)
+          if b3 >= 0x80 && b3 <= 0xBF {
+            let c = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+            return (c << 3) | 4
+          }
+        }
+      }
+    }
+    return (0xFFFD << 3) | 1
+  }
+  (0xFFFD << 3) | 1
+}
+
+test "UTF-8 boundary scalars and malformed sequences at every byte" {
+  let samples = [
+    // Valid 2-, 3-, 4-byte boundary scalars: U+0080, U+07FF, U+0800, U+D7FF, U+E000, U+FFFF, U+10000, U+10FFFF
+    "\xC2\x80\xDF\xBF\xE0\xA0\x80\xED\x9F\xBF\xEE\x80\x80\xEF\xBF\xBF\xF0\x90\x80\x80\xF4\x8F\xBF\xBF",
+    // Overlongs (2/3/4-byte), UTF-16 surrogates (U+D800, U+DFFF), > U+10FFFF, lone continuation, invalid leads
+    "\xC0\x80\xC1\xBF\xE0\x80\x80\xE0\x9F\xBF\xED\xA0\x80\xED\xBF\xBF\xF0\x80\x80\x80\xF0\x8F\xBF\xBF\xF4\x90\x80\x80\xF5\x80\x80\x80\x80\xBF\xFE\xFF",
+    // Truncated 2-, 3-, 4-byte sequences followed by ASCII or EOF
+    "\xC2a\xE0\xA0a\xF0\x90\x80a\xC2",
+    "\xE0\xA0",
+    "\xF0\x90\x80",
+  ]
+  for s in samples {
+    for i in 0..<s.length() {
+      let b = s.code_unit_at(i)
+      if b >= 128 {
+        for n in (i + 1)..<(s.length() + 1) {
+          if !(utf8_decode_nonascii(s, i, n, b) == reference_decode(s, i, n, b)) {
+            panic("UTF-8 scalar or consumed length")
+          }
+        }
+      }
+    }
+  }
+}
+
+// Walk the original range stream in order, independently of the packed index.
+fn check_property_stream(data : String, table : RangeTable, kind : Int) -> Unit {
+  let mut start = 0
+  let mut value = 0
+  let mut acc = 0
+  let mut shift = 0
+  let mut delta = true
+  for i in 0..<(data.length() + 1) {
+    let d = if i == data.length() { 0 } else { digit(data.code_unit_at(i)) }
+    if d < 0 { continue }
+    acc = acc | ((d & 31) << shift)
+    shift += 5
+    if d >= 32 { continue }
+    if delta {
+      let stop = if i == data.length() { 0x110000 } else { start + acc }
+      for c in start..<stop {
+        let want = if value < 0x8000 { value } else {
+          value - 0x8000 + (if (c - 0xAC00) % 28 == 0 { 0 } else { 1 })
+        }
+        let got = if kind == 0 { grapheme_with(table, c) } else if kind == 1 { line_with(table, c) } else { table.get(c) }
+        if !(got == want && table.get(c) == want && table.search(c) == want) {
+          panic("Unicode range lookup")
+        }
+      }
+      start = stop
+    } else {
+      value = acc
+    }
+    delta = !delta
+    acc = 0
+    shift = 0
+  }
+  if !(start == 0x110000) { panic("incomplete range stream") }
+}
+
+test "all Unicode property positions" {
+  check_property_stream(grapheme_data, grapheme_table(), 0)
+  check_property_stream(line_data, line_table(), 1)
+  check_property_stream(bidi_data, bidi_table(), 2)
+}
+
+test "width runs preserve neutral boundaries and quote context" {
+  if !runs_eq(width_runs("abc"), [(0, 3, false)]) { panic("ASCII") }
+  if !runs_eq(width_runs("中文、漢字"), [(0, 5, false)]) { panic("CJK") }
+  if !runs_eq(width_runs("你“A” ok"), [(0, 7, false)]) { panic("paired quotes") }
+  if !runs_eq(width_runs("中5’10”文"), [(0, 1, false), (1, 6, true), (6, 7, false)]) { panic("primes") }
+  if !runs_eq(width_runs("他说‘I don’t know’。"), [(0, 3, false), (3, 15, true), (15, 17, false)]) { panic("apostrophe") }
+  if !runs_eq(width_runs("中…·A"), [(0, 4, false)]) { panic("wide neutrals") }
+  if !runs_eq(width_runs("A…·\n𠀀"), [(0, 4, true), (4, 6, false)]) { panic("hard break") }
+  if !runs_eq(width_runs("𠀀A😀B"), [(0, 2, false), (2, 6, true)]) { panic("surrogates") }
+  if !runs_eq(width_runs("你“A\n”ok"), [(0, 2, false), (2, 7, true)]) { panic("quote reset") }
+}
+
+test "Unicode wrap corpus checksum" {
+  let chunk =
+  "Invar 渲染引擎支持中文、English、日本語（ひらがな・カタカナ・漢字）与标点符号，例如：「高速レイアウト」和\xE2\x80\x9CLiquid Glass\xE2\x80\x9D！\n" +
+  "Emoji ZWJ: \xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7 \xF0\x9F\x87\xA8\xF0\x9F\x87\xB3 \xF0\x9F\x87\xAF\xF0\x9F\x87\xB5 | Bidi: hello \xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D 2026 (test).\n"
+  let sb = StringBuilder::new()
+  // ~10 KB mixed Unicode corpus
+  for _ in 0..<45 {
+    sb.write_string(chunk)
+  }
+  let corpus = sb.to_string()
+  let mixed = match bidi_mixed(corpus) {
+    Some(b) => if b.is_mixed() { 1 } else { 0 }
+    None => 0
+  }
+  let v = graphemes(corpus).length() * 31 + break_opportunities(corpus).length() * 17 + width_runs(corpus).length() * 7 + mixed
+  let mut h = 1469598103934665603L
+  for _ in 0..<40 { h = (h ^ v.to_int64()) * 0x100000001b3L }
+  if !(h == 5077836703492035979L) { panic("Unicode wrap checksum") }
+}
