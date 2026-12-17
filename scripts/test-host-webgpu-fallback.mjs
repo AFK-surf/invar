@@ -216,13 +216,17 @@ function createEnv({
   inlineWebgpuUrl = null,
   trackGpuAccess = false,
   probeScan = false,
+  hostInstrument = null,
+  wgpuInstrument = null,
 } = {}) {
   const scanCounts = { prescan: 0, scanRun: 0 };
-  const activeWgpuSource = probeScan
+  let activeWgpuSource = probeScan
     ? wgpuSource
       .replace(/function\s+prescanFrame\s*\([^)]*\)\s*\{/, '$& if (typeof window !== "undefined" && window.__scanCounts) window.__scanCounts.prescan++;')
       .replace(/function\s+scanBatchRun\s*\([^)]*\)\s*\{/, '$& if (typeof window !== "undefined" && window.__scanCounts) window.__scanCounts.scanRun++;')
     : wgpuSource;
+  if (typeof wgpuInstrument === 'function') activeWgpuSource = wgpuInstrument(activeWgpuSource);
+  const activeHostSource = typeof hostInstrument === 'function' ? hostInstrument(hostSource) : hostSource;
   const rafs = [];
   const events = [];
   const resizeObservers = [];
@@ -385,12 +389,12 @@ function createEnv({
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'factory-throws') {
           if (vmCtx && vmCtx.__mbhost && vmCtx.__mbhost._registerWebGPUFactory) {
-            vmCtx.__mbhost._registerWebGPUFactory(2, () => { throw new Error('factory boom'); });
+            vmCtx.__mbhost._registerWebGPUFactory(3, () => { throw new Error('factory boom'); });
           }
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'incomplete-factory') {
           if (vmCtx && vmCtx.__mbhost && vmCtx.__mbhost._registerWebGPUFactory) {
-            vmCtx.__mbhost._registerWebGPUFactory(2, () => ({}));
+            vmCtx.__mbhost._registerWebGPUFactory(3, () => ({}));
           }
           if (typeof el.onload === 'function') el.onload();
         } else if (companionMode === 'hang') {
@@ -476,7 +480,7 @@ function createEnv({
   if (companionMode === 'preload') {
     vm.runInContext(activeWgpuSource, vmCtx, { filename: 'web/host_webgpu.js' });
   }
-  vm.runInContext(hostSource, vmCtx, { filename: 'web/host.js' });
+  vm.runInContext(activeHostSource, vmCtx, { filename: 'web/host.js' });
   document.currentScript = null;
   return {
     H: win.__mbhost,
@@ -1810,7 +1814,7 @@ test('PR6 eager compile timeout, fail-fast vs hanging adapter, and late registra
     assert.equal(ready.backend, 'webgl2');
     assert.equal(ready.fallbackReason, wantReason, `mode=${mode} must fail-fast with ${wantReason}, not timeout`);
     // Late registration after settle/fallback must be completely ignored
-    env.H._registerWebGPUFactory(2, () => { throw new Error('late factory must never be called'); });
+    env.H._registerWebGPUFactory(3, () => { throw new Error('late factory must never be called'); });
     assert.equal(env.H.backendKind(), 'webgl2');
     env.H.stop();
   }
@@ -6091,7 +6095,13 @@ test('WebGPU mirror 05d2ca47: partial renderDirty omits disjoint opacity layer (
     renderPasses.length = 0;
     env.H.renderDirty(90, 20, 4, 4);
     assert.equal(env.H.present(packF32([blurred.open, child, blurred.close]), 3, 1, 1, 1), 'presented');
-    assert.ok(nonBlitClearPasses() >= 1, 'blurred layer (sigma > 0) must not be skipped');
+    assert.equal(nonBlitClearPasses(), 0, 'disjoint plain blurred layer (sigma > 0) must be skipped (d615a697)');
+
+    // Intersecting blurred margin (x1=68, margin=7 -> px1=75, dirty x=74 -> clipRect[0]=73 < 75+2) -> MUST render
+    renderPasses.length = 0;
+    env.H.renderDirty(74, 20, 4, 4);
+    assert.equal(env.H.present(packF32([blurred.open, child, blurred.close]), 3, 1, 1, 1), 'presented');
+    assert.ok(nonBlitClearPasses() >= 1, 'margin-intersecting blurred layer must not be skipped');
 
     env.H.stop();
   }
@@ -7227,4 +7237,880 @@ test('WebGPU: idempotent glassLightAngle preserves cvOk, partial renderDirty, re
     );
     env.H.stop();
   }
+});
+
+test('WebGPU sync 680bf8c9: capture content-keyed settling, nested s.refs invalidation, duplicate negative tid guard, and slotsInvalidate clears s.refs', async () => {
+  const packF64 = (items) => {
+    const f = new Float64Array(items.length * 64);
+    for (let i = 0; i < items.length; i++) f.set(items[i], i * 64);
+    return f;
+  };
+  const mkLiquid = (x, y, w, h, tid) => {
+    const a = inst(x, y, w, h, 6, tid);
+    a[4] = Math.min(w, h) / 2; a[6] = 1.0; a[7] = 9;
+    a[8] = 0.99; a[9] = 0.99; a[10] = 0.99; a[11] = 0.35;
+    a[13] = 8; a[14] = -1; a[15] = 1; a[21] = 6;
+    return a;
+  };
+  const mkScene = async ({ missing = false } = {}) => {
+    const mock = makeMockGpu();
+    const captures = [];
+    const env = createEnv({
+      search: '?INVAR_WEB_BACKEND=webgpu',
+      mockGpu: mock,
+      hostInstrument: (src) => src.replace('  globalThis.__mbhost = H;', `
+        H._test = {
+          changeTexture() { for (const s of adSlots) if (s.active) s.lastBd = {}; },
+          left() { return adSlots.filter(s => s.active).map(s => s.settleLeft); },
+          replay() { dirtyTold = true; dirtyWhole = false; dirty = []; return renderBackend.presentFromCache(); },
+          slots() { return wgpuWin && wgpuWin.glassSlots ? wgpuWin.glassSlots : []; },
+          invalidate() { slotsInvalidate(); },
+        };
+        globalThis.__mbhost = H;`),
+      wgpuInstrument: (src) => src.replace('                rememberCapture(start, s);', `
+                rememberCapture(start, s);
+                if (typeof window !== 'undefined' && window.__wgpuCaps) {
+                  window.__wgpuCaps.push({
+                    start,
+                    tid: arr[start * INST + 20] | 0,
+                    reblurred,
+                    valid: s.valid,
+                    damageHit: curTargetView === origTargetView && damageHits.has(start),
+                  });
+                }
+                if (${missing}) captureKeys.clear();`),
+    });
+    env.win.__wgpuCaps = captures;
+    env.win.devicePixelRatio = 1;
+    env.initialCanvas.width = 320;
+    env.initialCanvas.height = 260;
+    env.initialCanvas.getBoundingClientRect = () => ({ width: 320, height: 260, left: 0, top: 0 });
+    env.H.run('wgpu-sync-680bf8c9', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+    const presentScene = (shapes) => {
+      captures.length = 0;
+      const buf = packF64(shapes);
+      for (let w = 0; w < 6; w++) {
+        captures.length = 0;
+        const st = env.H.present(buf, shapes.length, 1, 1, 1);
+        if (st === 'presented' || st === 'pending-scope') return st;
+      }
+      return 'deferred';
+    };
+    const bg0 = inst(0, 0, 320, 260, 0);
+    bg0[8] = bg0[9] = bg0[10] = 0.5;
+    env.H.renderDirty(0, 0, -1, -1);
+    presentScene([bg0, mkLiquid(20, 50, 75, 60, -1)]);
+    await flushMicrotasks(24);
+    env.H._test.invalidate();
+
+    const frame = (color, ids) => {
+      const bg = inst(0, 0, 320, 260, 0);
+      bg[8] = bg[9] = bg[10] = color;
+      const shapes = [bg, mkLiquid(20, 50, 75, 60, ids[0]), mkLiquid(104, 50, 75, 60, ids[1])];
+      if (ids.length > 2) shapes.push(mkLiquid(188, 50, 75, 60, ids[2]));
+      env.H.renderDirty(0, 0, -1, -1);
+      const st = presentScene(shapes);
+      assert.ok(st === 'presented' || st === 'pending-scope');
+      return captures.map((c) => c.reblurred);
+    };
+    return { env, captures, frame, presentScene };
+  };
+
+  // 1. Renumbering nested captures preserves blur cache and settled adSlots, and slotsInvalidate clears s.refs
+  {
+    const { env, frame } = await mkScene();
+    assert.deepEqual(frame(0.18, [-1, -2, -3]), [true, true, true]);
+    const slotsWithRefs = env.H._test.slots().filter((s) => s.valid && Array.isArray(s.refs) && s.refs.length > 0);
+    assert.ok(slotsWithRefs.length >= 1, 'nested WebGPU glass capture must populate s.refs');
+
+    assert.deepEqual(frame(0.18, [-2, -3, -4]), [false, false, false], 'renumbering nested captures must hit WebGPU cache');
+    assert.deepEqual([...env.H._test.left()], [0, 0, 0], 'renumbering nested captures must not restart settling');
+
+    env.H._test.changeTexture();
+    assert.deepEqual(frame(0.18, [-2, -3, -4]), [false, false, false]);
+    assert.deepEqual([...env.H._test.left()], [0, 0, 0], 'contentKey match must suppress settling on texture swap');
+
+    assert.deepEqual(frame(0.82, [-2, -3, -4]), [true, true, true]);
+    assert.deepEqual([...env.H._test.left()], [0.42, 0.42, 0.42]);
+
+    env.H._test.invalidate();
+    for (const s of env.H._test.slots()) {
+      assert.equal(s.valid, false);
+      assert.equal(s.refs, null, 'slotsInvalidate must clear s.refs on WebGPU glassSlots');
+    }
+    env.H.stop();
+  }
+
+  // 2. Unresolved child misses cache (valid=false, known=false) and replay drains settling to 0
+  {
+    const { env, captures, frame } = await mkScene({ missing: true });
+    let fakeNow = 100;
+    env.win.performance = { now: () => fakeNow };
+    frame(0.16, [-1, -2]);
+    fakeNow += 16.67;
+    frame(0.86, [-1, -2]);
+    assert.deepEqual(captures.map((c) => c.valid), [true, false], 'unresolved child must not mark parent slot valid');
+    assert.deepEqual([...env.H._test.left()], [0.42, 0.42]);
+    for (let i = 0; i < 32; i++) { fakeNow += 16.67; env.H._test.replay(); }
+    assert.deepEqual([...env.H._test.left()], [0, 0], 'replay must not extend settling forever when child is unresolved');
+    env.H.stop();
+  }
+
+  // 3. Partial redraw rejects a parent when an independent capture reuses a child negative tid
+  {
+    const mock = makeMockGpu();
+    const captures = [];
+    const preProbeKeys = [];
+    const env = createEnv({
+      search: '?INVAR_WEB_BACKEND=webgpu',
+      mockGpu: mock,
+      hostInstrument: (src) => src.replace('          if (grab.probe) {', `          if (grab.probe) {
+            if (typeof window !== 'undefined' && window.__preProbeKeys) {
+              window.__preProbeKeys.push({ hasDup: captureKeys.has(-3), valDup: captureKeys.get(-3) });
+            }`),
+      wgpuInstrument: (src) => src.replace('                rememberCapture(start, s);', `
+                rememberCapture(start, s);
+                if (typeof window !== 'undefined' && window.__wgpuCaps) {
+                  window.__wgpuCaps.push({
+                    tid: arr[start * INST + 20] | 0,
+                    reblurred,
+                    damageHit: curTargetView === origTargetView && damageHits.has(start),
+                  });
+                }`),
+    });
+    env.win.__wgpuCaps = captures;
+    env.win.__preProbeKeys = preProbeKeys;
+    env.win.devicePixelRatio = 2;
+    env.initialCanvas.width = 1600;
+    env.initialCanvas.height = 1000;
+    env.initialCanvas.getBoundingClientRect = () => ({ width: 800, height: 500, left: 0, top: 0 });
+    env.H.run('wgpu-sync-680bf8c9-dup-tid', () => {}, () => {}, () => {}, () => {}, () => {});
+    await env.H.ready;
+    await flushMicrotasks(24);
+
+    const draw = async (child, parent, split) => {
+      const shapes = [inst(0, 0, 800, 500, 0), mkLiquid(20, 50, 75, 60, child)];
+      env.H.renderDirty(60, 60, 90, 30);
+      if (split) {
+        shapes.push(mkLiquid(650, 350, 75, 60, -5));
+        env.H.renderDirty(650, 350, 75, 60);
+      }
+      shapes.push(mkLiquid(55, 50, 75, 60, child), mkLiquid(104, 50, 75, 60, parent));
+      const buf = packF64(shapes);
+      for (let w = 0; w < 6; w++) {
+        captures.length = 0;
+        preProbeKeys.length = 0;
+        const st = env.H.present(buf, shapes.length, 1, 1, 1);
+        await flushMicrotasks(12);
+        if (st === 'presented' || st === 'pending-scope') break;
+      }
+      return captures.find((c) => c.tid === parent);
+    };
+
+    await draw(-1, -2, false);
+    assert.deepEqual({ ...(await draw(-1, -2, false)) }, { tid: -2, reblurred: false, damageHit: true });
+    assert.deepEqual({ ...(await draw(-3, -4, true)) }, { tid: -4, reblurred: true, damageHit: false });
+    assert.ok(preProbeKeys.length > 0 && preProbeKeys[0].hasDup === true && preProbeKeys[0].valDup === null,
+      'closeGlassParts must pre-mark duplicate negative tid as null in captureKeys before first probe');
+    env.H.stop();
+  }
+});
+
+test('WebGPU sync bb9374bc: adaptiveDamage localizes settling glass damage and preserves non-settling glass cache', async () => {
+  const mock = makeMockGpu();
+  const captures = [];
+  const blurCalls = [];
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: mock,
+    hostInstrument: (src) => src.replace('  globalThis.__mbhost = H;', `
+      H._glassState = () => ({ adSlots, veil, damageHits, setSettling(v) { adSettling = v; } });
+      globalThis.__mbhost = H;`),
+    wgpuInstrument: (src) => src
+      .replace('                if (!s) {', '                if (!s) { if (typeof window !== "undefined" && window.__blurCalls) window.__blurCalls.push(arr[start * INST + 20] | 0);')
+      .replace('                rememberCapture(start, s);', `
+                rememberCapture(start, s);
+                if (typeof window !== 'undefined' && window.__wgpuCaps) {
+                  window.__wgpuCaps.push({
+                    start,
+                    tid: arr[start * INST + 20] | 0,
+                    reblurred,
+                    damageHit: curTargetView === origTargetView && damageHits.has(start),
+                  });
+                }`),
+  });
+  env.win.__wgpuCaps = captures;
+  env.win.__blurCalls = blurCalls;
+  env.win.devicePixelRatio = 1;
+  env.initialCanvas.width = 128;
+  env.initialCanvas.height = 128;
+  env.initialCanvas.getBoundingClientRect = () => ({ width: 128, height: 128, left: 0, top: 0 });
+  env.H.run('wgpu-sync-bb9374bc', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  const mkGlass = (y, tid) => {
+    const a = inst(8, y, 48, 16, 5, tid);
+    a[7] = -2;
+    a[8] = a[9] = a[10] = 1; a[11] = 0.2;
+    return a;
+  };
+  const bg = inst(0, 0, 32, 64, 0);
+  bg[8] = 0.2; bg[9] = 0.4; bg[10] = 0.8; bg[11] = 1;
+  const over = inst(45, 46, 7, 10, 0);
+  over[8] = 1; over[9] = 0; over[10] = 0; over[11] = 1;
+  const shapes = [bg, mkGlass(4, -1), mkGlass(44, -2), over];
+  const pack = () => {
+    const f = new Float64Array(shapes.length * 64);
+    for (let i = 0; i < shapes.length; i++) f.set(shapes[i], i * 64);
+    return f;
+  };
+
+  for (let w = 0; w < 6; w++) {
+    env.H.renderDirty(0, 0, -1, -1);
+    const st = env.H.present(pack(), shapes.length, 0, 0, 0);
+    await flushMicrotasks(12);
+    if (st === 'presented' || st === 'pending-scope') break;
+  }
+  env.H.renderDirty(0, 0, -1, -1);
+  env.H.present(pack(), shapes.length, 0, 0, 0);
+  await flushMicrotasks(12);
+
+  const gs = env.H._glassState();
+  for (const source of ['ad', 'veil']) {
+    const slot = source === 'ad' ? gs.adSlots[0] : gs.veil.slots[0];
+    const saved = { ...slot };
+    Object.assign(slot, source === 'ad' ? { active: true } : { who: 1 }, { cx: 24, cy: 12, hx: 2, hy: 2, settleLeft: 0.09 });
+    gs.setSettling(true);
+    over[9] = source === 'ad' ? 1 : 0.5;
+
+    captures.length = 0;
+    blurCalls.length = 0;
+    env.H.renderDirty(45, 46, 7, 10);
+    assert.equal(env.H.present(pack(), shapes.length, 0, 0, 0), 'presented');
+
+    const bottomCap = captures.find((c) => c.tid === -2);
+    assert.ok(bottomCap, `${source}: bottom glass must be visited in its dirty region`);
+    assert.equal(bottomCap.damageHit, true, `${source}: non-settling bottom glass must hit damageHits during adaptiveDamage`);
+    assert.equal(bottomCap.reblurred, false, `${source}: non-settling bottom glass must not reblur during adaptiveDamage`);
+    assert.equal(blurCalls.includes(-2), false, `${source}: wgpuBlurGlass must not run for non-settling bottom glass`);
+    const topCap = captures.find((c) => c.tid === -1);
+    assert.ok(topCap, `${source}: settling top glass must be visited via settleBoxes`);
+    assert.equal(topCap.damageHit, false, `${source}: settling top glass must not be skipped by damageHits probe`);
+    Object.assign(slot, saved);
+    gs.setSettling(false);
+  }
+
+  bg[8] = 0.9;
+  captures.length = 0;
+  blurCalls.length = 0;
+  env.H.renderDirty(45, 46, 7, 10);
+  assert.equal(env.H.present(pack(), shapes.length, 0, 0, 0), 'presented');
+  const bottomAfter = captures.find((c) => c.tid === -2);
+  assert.equal(bottomAfter.reblurred, true, 'changed backdrop behind bottom glass must reblur');
+  assert.ok(blurCalls.includes(-2));
+  env.H.stop();
+});
+
+test('WebGPU sync d615a697: partial redraw skips distant blur layer, lens, and non-donor glass capture, and renders when intersecting', async () => {
+  const mock = makeMockGpu();
+  const stats = { blurGlass: [], lensPasses: 0, blurLayerPasses: 0, captures: [], glassSkips: 0, nonBoundsGrabs: [] };
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: mock,
+    hostInstrument: (src) => src
+      .replace('  globalThis.__mbhost = H;', '  H._wgpuWin = () => wgpuWin; globalThis.__mbhost = H;')
+      .replace(/function grabOf\([^)]*\) \{/, '$& if (!boundsOnly && typeof window !== "undefined" && window.__d6Stats) window.__d6Stats.nonBoundsGrabs.push(start);'),
+    wgpuInstrument: (src) => src
+      .replace('            // Pass 1: render children into lensLv[0]', '            if (typeof window !== "undefined" && window.__d6Stats) window.__d6Stats.lensPasses++;\n            // Pass 1: render children into lensLv[0]')
+      .replace('                ensureWgpuBlurPy(ww, L.w, L.h, state);', '                if (typeof window !== "undefined" && window.__d6Stats) window.__d6Stats.blurLayerPasses++;\n                ensureWgpuBlurPy(ww, L.w, L.h, state);')
+      .replace('            if (cached && cached.end === end && !donorEligTids.has(tid) && outsideCut(cached.m, 2)) {', '            if (cached && cached.end === end && !donorEligTids.has(tid) && outsideCut(cached.m, 2)) {\n              if (typeof window !== "undefined" && window.__d6Stats) window.__d6Stats.glassSkips++;')
+      .replace('                  if (wgpuBlurGlass(', '                  if (typeof window !== "undefined" && window.__d6Stats) window.__d6Stats.blurGlass.push(tid);\n                  if (wgpuBlurGlass(')
+      .replace('                rememberCapture(start, s);', '                rememberCapture(start, s);\n                if (typeof window !== "undefined" && window.__d6Stats) window.__d6Stats.captures.push(tid);'),
+  });
+  env.win.__d6Stats = stats;
+  env.win.devicePixelRatio = 1;
+  env.initialCanvas.width = 800;
+  env.initialCanvas.height = 600;
+  env.initialCanvas.getBoundingClientRect = () => ({ width: 800, height: 600, left: 0, top: 0 });
+  env.H.run('wgpu-sync-d615a697', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  const lens = inst(400, 360, 320, 80, 8);
+  lens[7] = 6; lens[12] = 1;
+  const lensChild = inst(400, 360, 320, 80, 0);
+  lensChild[8] = 0.3; lensChild[11] = 1;
+  const blurOpen = inst(400, 200, 320, 80, 14);
+  blurOpen[7] = 6;
+  const blurChild = inst(400, 200, 320, 80, 0);
+  blurChild[9] = 0.7; blurChild[11] = 1;
+  const blurClose = inst(400, 200, 320, 80, 15);
+  blurClose[11] = 1;
+  const remoteGlass = inst(490, 500, 100, 36, 6, -1);
+  remoteGlass[4] = 12; remoteGlass[6] = 1; remoteGlass[7] = 4; remoteGlass[11] = 0.2; remoteGlass[14] = 0; remoteGlass[15] = 1; remoteGlass[21] = 8;
+  const donorEdge = inst(0, 0, 350, 50, 5, -2);
+  donorEdge[6] = 1; donorEdge[7] = 4; donorEdge[11] = 0; donorEdge[15] = 1; donorEdge[22] = -1;
+  const words = inst(20, 10, 16, 16, 7);
+  words[6] = 7; words[14] = words[15] = 16; words[21] = 28; words[22] = 18; words[23] = -(8 * 4096 + 8);
+  const nearRect = inst(20, 10, 60, 30, 0);
+  nearRect[8] = 0.8; nearRect[11] = 1;
+  const rows = [lens, lensChild, blurOpen, blurChild, blurClose, remoteGlass, donorEdge, words, nearRect];
+  const buf = new Float64Array(rows.length * 64);
+  for (let i = 0; i < rows.length; i++) buf.set(rows[i], i * 64);
+
+  const reset = () => {
+    stats.blurGlass.length = 0; stats.lensPasses = 0; stats.blurLayerPasses = 0;
+    stats.captures.length = 0; stats.glassSkips = 0; stats.nonBoundsGrabs.length = 0;
+  };
+  // Cold partial redraw first: verify off-cut blur layer & lens grow blPyW/lensW before any full draw
+  const emptyBuf = new Float64Array(0);
+  for (let w = 0; w < 6; w++) {
+    env.H.renderDirty(0, 0, -1, -1);
+    const st = env.H.present(emptyBuf, 0, 1, 1, 1);
+    await flushMicrotasks(12);
+    if (st === 'presented' || st === 'pending-scope') break;
+  }
+  // Warm up needed pipelines via full frame, then reset ww.blPy/ww.lensLv to verify cold off-cut growth
+  for (let w = 0; w < 8; w++) {
+    reset();
+    env.H.renderDirty(0, 0, -1, -1);
+    const st = env.H.present(buf, rows.length, 1, 1, 1);
+    await flushMicrotasks(12);
+    if (st === 'presented' || st === 'pending-scope') break;
+  }
+  assert.equal(stats.lensPasses, 1, 'full frame must render lens');
+  assert.equal(stats.blurLayerPasses, 1, 'full frame must render blur layer');
+  assert.deepEqual(stats.captures, [-1, -2], 'full frame must capture remote glass and progressive donor');
+
+  const ww = env.H._wgpuWin();
+  ww.blPy = null; ww.blPyW = 0; ww.blPyH = 0; ww.blPyCache = null;
+  ww.lensLv = null; ww.lensW = 0; ww.lensH = 0;
+
+  // Mutate blurChild so blPyCache cannot mask a missing blur-layer cull; partial redraw far from all three
+  reset();
+  blurChild[9] = 0.25;
+  buf.set(blurChild, 3 * 64);
+  nearRect[8] = 0.2;
+  buf.set(nearRect, 8 * 64);
+  env.H.renderDirty(20, 10, 60, 30);
+  assert.equal(env.H.present(buf, rows.length, 1, 1, 1), 'presented');
+  assert.equal(stats.lensPasses, 0, 'distant top-level lens must be skipped in partial redraw');
+  assert.equal(stats.blurLayerPasses, 0, 'distant top-level blur layer must be skipped even when content changed');
+  assert.ok(ww.blPyW >= 320 && ww.lensW >= 320, 'off-cut blur layer and lens must still grow blPyW/lensW');
+  assert.equal(stats.glassSkips, 1, 'distant non-donor glass must hit outsideCut skip branch');
+  assert.equal(stats.nonBoundsGrabs.includes(5), false, 'skipped distant glass must make 0 non-boundsOnly grabOf calls');
+  assert.deepEqual(stats.captures, [-2], 'progressive donor must not be skipped while non-donor remote glass is skipped');
+  assert.equal(stats.blurGlass.includes(-1), false, 'distant non-donor glass must run 0 wgpuBlurGlass');
+
+  reset();
+  env.H.renderDirty(410, 370, 20, 20);
+  assert.equal(env.H.present(buf, rows.length, 1, 1, 1), 'presented');
+  assert.equal(stats.lensPasses, 1, 'intersecting lens must render');
+  assert.equal(stats.blurLayerPasses, 0);
+  assert.equal(stats.captures.includes(-1), false);
+  assert.equal(stats.glassSkips, 1, 'only non-donor remote glass (not progressive donor) may hit outsideCut skip');
+  assert.ok(stats.nonBoundsGrabs.includes(6), 'distant progressive donor must not be skipped by outsideCut');
+
+  reset();
+  blurChild[9] = 0.4;
+  buf.set(blurChild, 3 * 64);
+  env.H.renderDirty(410, 210, 20, 20);
+  assert.equal(env.H.present(buf, rows.length, 1, 1, 1), 'presented');
+  assert.equal(stats.blurLayerPasses, 1, 'intersecting blur layer must render');
+  assert.equal(stats.lensPasses, 0);
+
+  reset();
+  env.H.renderDirty(500, 505, 20, 20);
+  assert.equal(env.H.present(buf, rows.length, 1, 1, 1), 'presented');
+  assert.ok(stats.captures.includes(-1), 'intersecting glass capture must execute');
+  env.H.stop();
+});
+
+test('WebGPU sync 5c0d6eee: top-level plain blur layer reuses blPyCache and invalidates on content/size/other-blur/layerRender', async () => {
+  const mock = makeMockGpu();
+  let blurPasses = 0;
+  let compositeDraws = 0;
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: mock,
+    hostInstrument: (src) => src.replace('  globalThis.__mbhost = H;', `
+      H._wgpuWin = () => wgpuWin;
+      globalThis.__mbhost = H;`),
+    wgpuInstrument: (src) => src
+      .replace('                ensureWgpuBlurPy(ww, L.w, L.h, state);', '                if (typeof window !== "undefined") window.__onBlurPass();\n                ensureWgpuBlurPy(ww, L.w, L.h, state);')
+      .replace('            const srcView = passthrough ? ww.blTex[depth].view : ww.blPy[k].view;', '            if (typeof window !== "undefined") window.__onCompDraw();\n            const srcView = passthrough ? ww.blTex[depth].view : ww.blPy[k].view;'),
+  });
+  env.win.__onBlurPass = () => { blurPasses++; };
+  env.win.__onCompDraw = () => { compositeDraws++; };
+  env.win.devicePixelRatio = 1;
+  env.initialCanvas.width = 800;
+  env.initialCanvas.height = 600;
+  env.initialCanvas.getBoundingClientRect = () => ({ width: 800, height: 600, left: 0, top: 0 });
+  env.H.run('wgpu-sync-5c0d6eee', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  const open = inst(150, 150, 30, 30, 14);
+  open[7] = 36;
+  const shadow = inst(150, 150, 30, 30, 2);
+  shadow[7] = 4; shadow[11] = 0.5;
+  const fill = inst(150, 150, 30, 30, 0);
+  fill[8] = 0.2; fill[9] = 0.6; fill[10] = 0.9; fill[11] = 1;
+  const close = inst(0, 0, 0, 0, 15);
+  close[11] = 1;
+  const button = inst(160, 160, 24, 12, 0);
+  button[8] = 0.5; button[11] = 0.6;
+
+  const draw = async (rows, dirty = null) => {
+    const f = new Float64Array(rows.length * 64);
+    for (let i = 0; i < rows.length; i++) f.set(rows[i], i * 64);
+    for (let w = 0; w < 6; w++) {
+      blurPasses = 0;
+      compositeDraws = 0;
+      if (dirty) {
+        for (const [x, y, rw, rh] of dirty) env.H.renderDirty(x, y, rw, rh);
+      } else {
+        env.H.renderDirty(0, 0, -1, -1);
+      }
+      const st = env.H.present(f, rows.length, 1, 1, 1);
+      await flushMicrotasks(12);
+      if (st === 'presented' || st === 'pending-scope') return { blurPasses, compositeDraws };
+    }
+    throw new Error('frame did not present');
+  };
+
+  const r1 = await draw([open, shadow, fill, close, button]);
+  assert.equal(r1.blurPasses, 1, 'cold plain blur layer must run blur pass');
+  assert.equal(r1.compositeDraws, 1);
+  assert.ok(env.H._wgpuWin().blPyCache !== null, 'cold plain blur layer must populate blPyCache');
+
+  button[8] = 0.9;
+  const r2 = await draw([open, shadow, fill, close, button]);
+  assert.equal(r2.blurPasses, 0, 'unchanged plain blur layer must hit blPyCache');
+  assert.equal(r2.compositeDraws, 1, 'cached blur layer must still composite');
+
+  close[11] = 0.5; close[16] = 155; close[42] = 200;
+  const r3 = await draw([open, shadow, fill, close, button]);
+  assert.equal(r3.blurPasses, 0, 'closing marker changes must still reuse blPyCache');
+  assert.equal(r3.compositeDraws, 1);
+  close[11] = 1; close[16] = 0; close[42] = 0;
+
+  fill[8] = 0.7;
+  const r4 = await draw([open, shadow, fill, close, button]);
+  assert.equal(r4.blurPasses, 1, 'child content change must invalidate blPyCache');
+
+  open[2] = 36;
+  const r5 = await draw([open, shadow, fill, close, button]);
+  assert.equal(r5.blurPasses, 1, 'layer size change must invalidate blPyCache');
+  open[2] = 30;
+  await draw([open, shadow, fill, close, button]);
+
+  const open2 = inst(400, 150, 30, 30, 14);
+  open2[7] = 12;
+  const fill2 = inst(400, 150, 30, 30, 0);
+  fill2[8] = 0.4; fill2[11] = 1;
+  const r6 = await draw([open, shadow, fill, close, open2, fill2, close]);
+  assert.equal(r6.blurPasses, 1, 'first layer hits cache, second layer overwrites blPy');
+  const r7 = await draw([open, shadow, fill, close, button]);
+  assert.equal(r7.blurPasses, 1, 'first layer must reblur after second layer overwrote blPy');
+
+  const offBuf = new Float64Array(3 * 64);
+  offBuf.set(open2, 0); offBuf.set(fill2, 64); offBuf.set(close, 128);
+  assert.equal(env.H.layerRender(77, 800, 600, 1, offBuf, 3), 1);
+  assert.equal(env.H._wgpuWin().blPyCache, null, 'layerRender writing blPy must clear main blPyCache without caching offscreen blur');
+  const r8 = await draw([open, shadow, fill, close, button]);
+  assert.equal(r8.blurPasses, 1, 'main window must reblur after layerRender wrote blPy');
+  env.H.stop();
+});
+
+test('WebGPU ABI 3 bidirectional mismatch: ABI 3 host + ABI 2 module and ABI 2 host + ABI 3 module both fall back cleanly', async () => {
+  // 1. ABI 3 host + ABI 2 module
+  {
+    const mock = makeMockGpu();
+    const env = createEnv({
+      search: '?INVAR_WEB_BACKEND=webgpu',
+      mockGpu: mock,
+      wgpuInstrument: (src) => src.replace('const WGPU_MODULE_ABI = 3;', 'const WGPU_MODULE_ABI = 2;'),
+    });
+    let frames = 0;
+    env.H.run('abi-3-host-2-mod', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    await flushMicrotasks(12);
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-module-abi-mismatch');
+    assert.ok(env.rafs.length >= 1);
+    env.rafs.shift()(16);
+    assert.equal(frames, 1);
+    env.H.stop();
+  }
+  // 2. ABI 2 host + ABI 3 module
+  {
+    const mock = makeMockGpu();
+    const env = createEnv({
+      search: '?INVAR_WEB_BACKEND=webgpu',
+      mockGpu: mock,
+      hostInstrument: (src) => src.replace('const WGPU_MODULE_ABI = 3;', 'const WGPU_MODULE_ABI = 2;'),
+    });
+    let frames = 0;
+    env.H.run('abi-2-host-3-mod', () => { frames++; drawOneRect(env.H); }, () => {}, () => {}, () => {}, () => {});
+    const ready = await env.H.ready;
+    await flushMicrotasks(12);
+    assert.equal(ready.backend, 'webgl2');
+    assert.equal(ready.fallbackReason, 'wgpu-module-abi-mismatch');
+    assert.ok(env.rafs.length >= 1);
+    env.rafs.shift()(16);
+    assert.equal(frames, 1);
+    env.H.stop();
+  }
+});
+
+test('WebGPU unstableUnder: glass over ready image and offscreen layer caches with contentKey, pending mipmap does not cache', async () => {
+  const mock = makeMockGpu();
+  const captures = [];
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: mock,
+    hostInstrument: (src) => src.replace('  globalThis.__mbhost = H;', `
+      H._tex = {
+        putReadyImage(id) {
+          const tex = { destroy() {}, createView() { return {}; } };
+          images.set(id, { tex: null, wgpuTex: tex, wgpuView: {}, wgpuView0: {}, w: 64, h: 64, mips: 1 });
+          return tex;
+        },
+        markPendingMip(tex) { wgpuState.pendingMipTex.add(tex); },
+        clearPendingMip(tex) { wgpuState.pendingMipTex.delete(tex); },
+        adKeys() { return adSlots.filter(s => s.active).map(s => s.lastKey); },
+      };
+      globalThis.__mbhost = H;`),
+    wgpuInstrument: (src) => src.replace('                rememberCapture(start, s);', `
+                rememberCapture(start, s);
+                if (typeof window !== 'undefined' && window.__uCaps) {
+                  window.__uCaps.push({ tid: arr[start * INST + 20] | 0, reblurred, valid: s.valid });
+                }`),
+  });
+  env.win.__uCaps = captures;
+  env.win.devicePixelRatio = 1;
+  env.initialCanvas.width = 320;
+  env.initialCanvas.height = 200;
+  env.initialCanvas.getBoundingClientRect = () => ({ width: 320, height: 200, left: 0, top: 0 });
+  env.H.run('wgpu-unstable-under', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  const imgTex = env.H._tex.putReadyImage(1);
+  const layerRect = inst(0, 0, 64, 64, 0);
+  layerRect[8] = 0.4; layerRect[11] = 1;
+  assert.equal(env.H.layerRender(5, 64, 64, 1, new Float64Array(layerRect), 1), 1);
+
+  const imgInst = inst(10, 20, 80, 60, 4, 1);
+  imgInst[11] = 1;
+  const layerInst = inst(120, 20, 80, 60, 4, 12582912 + 5); // LAYER_TEX + 5
+  layerInst[11] = 1;
+  const g1 = inst(10, 20, 80, 60, 6, -1);
+  g1[4] = 12; g1[6] = 1; g1[7] = 6; g1[8] = g1[9] = g1[10] = 0.99; g1[11] = 0.35; g1[13] = 8; g1[14] = -1; g1[15] = 1; g1[21] = 6;
+  const g2 = inst(120, 20, 80, 60, 6, -2);
+  g2[4] = 12; g2[6] = 1; g2[7] = 6; g2[8] = g2[9] = g2[10] = 0.99; g2[11] = 0.35; g2[13] = 8; g2[14] = -1; g2[15] = 1; g2[21] = 6;
+  const rows = [imgInst, layerInst, g1, g2];
+  const buf = new Float64Array(rows.length * 64);
+  for (let i = 0; i < rows.length; i++) buf.set(rows[i], i * 64);
+
+  const draw = async () => {
+    for (let w = 0; w < 6; w++) {
+      captures.length = 0;
+      env.H.renderDirty(0, 0, -1, -1);
+      const st = env.H.present(buf, rows.length, 0.1, 0.1, 0.1);
+      await flushMicrotasks(12);
+      if (st === 'presented' || st === 'pending-scope') return captures.map((c) => ({ ...c }));
+    }
+    throw new Error('did not present');
+  };
+
+  const f1 = await draw();
+  assert.deepEqual(f1, [{ tid: -1, reblurred: true, valid: true }, { tid: -2, reblurred: true, valid: true }],
+    'WebGPU glass over ready image and layer must cache (valid=true)');
+  assert.ok(env.H._tex.adKeys().every((k) => Array.isArray(k)), 'both glass slots must carry non-null contentKey');
+
+  const f2 = await draw();
+  assert.deepEqual(f2, [{ tid: -1, reblurred: false, valid: true }, { tid: -2, reblurred: false, valid: true }],
+    'second frame must hit WebGPU glass cache over both image and offscreen layer');
+
+  // Pending mipmap on image must prevent caching glass over it
+  env.H._tex.markPendingMip(imgTex);
+  const f3 = await draw();
+  assert.equal(f3[0].reblurred, true, 'pending mipmap image must miss cache');
+  assert.equal(f3[0].valid, false, 'pending mipmap image must not pin glass slot valid');
+  assert.equal(f3[1].reblurred, false, 'unrelated layer glass must stay cached');
+  env.H._tex.clearPendingMip(imgTex);
+  env.H.stop();
+});
+
+test('WebGPU state.grew retry: degrades partial redraw to whole frame, clears damageBounds, and rolls back ad state', async () => {
+  const mock = makeMockGpu();
+  const attempts = [];
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: mock,
+    hostInstrument: (src) => src.replace('  globalThis.__mbhost = H;', `
+      H._grewState = () => ({
+        adCur: wgpuWin ? wgpuWin.adCur : -1,
+        adSlots: adSlots.filter(s => s.active).map(s => ({ settleLeft: s.settleLeft, updatedSerial: s.updatedSerial })),
+        damageBoundsSize: damageBounds.size,
+      });
+      globalThis.__mbhost = H;`),
+    wgpuInstrument: (src) => src
+      .replace('          const encRes = encodeFramePasses(', `          if (typeof window !== 'undefined' && window.__grewLog) {
+            window.__grewLog.push({ attempt, whole: effectiveParts === null, dbSize: damageBounds.size, adCurBefore: curWin.adCur || 0 });
+          }
+          const encRes = encodeFramePasses(`)
+      .replace('          if (state.grew) {\n            slotsInvalidate();\n            curWin.blPyCache = null;', `          if (attempt === 0 && typeof window !== 'undefined' && window.__forceGrowOnce) {
+            window.__forceGrowOnce = false;
+            state.grew = true;
+          }
+          if (state.grew) {
+            slotsInvalidate();
+            curWin.blPyCache = null;`),
+  });
+  env.win.__grewLog = attempts;
+  env.win.devicePixelRatio = 1;
+  env.initialCanvas.width = 200;
+  env.initialCanvas.height = 160;
+  env.initialCanvas.getBoundingClientRect = () => ({ width: 200, height: 160, left: 0, top: 0 });
+  env.H.run('wgpu-state-grew-rollback', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  const bg = inst(0, 0, 200, 160, 0);
+  bg[8] = 0.2; bg[9] = 0.2; bg[10] = 0.2; bg[11] = 1;
+  const g = inst(20, 20, 80, 50, 6, -1);
+  g[4] = 12; g[6] = 1; g[7] = 6; g[8] = g[9] = g[10] = 0.99; g[11] = 0.35; g[13] = 8; g[14] = -1; g[15] = 1; g[21] = 6;
+  const pack = () => {
+    const f = new Float64Array(2 * 64);
+    f.set(bg, 0); f.set(g, 64);
+    return f;
+  };
+  for (let w = 0; w < 6; w++) {
+    env.H.renderDirty(0, 0, -1, -1);
+    const st = env.H.present(pack(), 2, 0.2, 0.2, 0.2);
+    await flushMicrotasks(12);
+    if (st === 'presented' || st === 'pending-scope') break;
+  }
+
+  // Trigger a partial redraw with changed backdrop + forced state.grew on attempt 0
+  bg[8] = 0.85;
+  const before = env.H._grewState();
+  attempts.length = 0;
+  env.win.__forceGrowOnce = true;
+  env.H.renderDirty(20, 20, 40, 40);
+  assert.equal(env.H.present(pack(), 2, 0.2, 0.2, 0.2), 'presented');
+
+  assert.equal(attempts.length, 2, 'must retry once after state.grew');
+  assert.equal(attempts[0].whole, false, 'attempt 0 started as partial redraw');
+  assert.equal(attempts[1].whole, true, 'attempt 1 must degrade to whole-frame redraw');
+  assert.equal(attempts[1].dbSize, 0, 'damageBounds must be cleared before attempt 1');
+  assert.equal(attempts[1].adCurBefore, before.adCur, 'adCur must be rolled back before attempt 1');
+  const after = env.H._grewState();
+  assert.equal(after.adCur, 1 - before.adCur, 'final adCur must advance exactly once, not twice');
+  assert.equal(after.adSlots[0].settleLeft, 0.42, 'settling timer must reflect clean single retry');
+
+  // Two settled adaptive glass slots: remove the second, dirty only the second, and force state.grew ->
+  // whole-frame degradation must pass submittedWhole=true to adFinalizeFrame and retire the removed slot.
+  const g2 = inst(110, 20, 70, 50, 6, -2);
+  g2[4] = 12; g2[6] = 1; g2[7] = 6; g2[8] = g2[9] = g2[10] = 0.99; g2[11] = 0.35; g2[13] = 8; g2[14] = -1; g2[15] = 1; g2[21] = 6;
+  const packTwo = () => {
+    const f = new Float64Array(3 * 64);
+    f.set(bg, 0); f.set(g, 64); f.set(g2, 128);
+    return f;
+  };
+  env.H.renderDirty(0, 0, -1, -1);
+  assert.equal(env.H.present(packTwo(), 3, 0.2, 0.2, 0.2), 'presented');
+  assert.equal(env.H._grewState().adSlots.length, 2, 'both adaptive glass slots must be active');
+  env.win.__forceGrowOnce = true;
+  env.H.renderDirty(110, 20, 70, 50);
+  assert.equal(env.H.present(pack(), 2, 0.2, 0.2, 0.2), 'presented');
+  assert.equal(env.H._grewState().adSlots.length, 1, 'state.grew whole-frame retry must retire removed adSlot via submittedWhole');
+  env.H.stop();
+});
+
+test('WebGPU off-cut lens drewMissing aligns with normal lens path (ignores kind=9, flags missing id > LAYER_TEX)', async () => {
+  const mock = makeMockGpu();
+  let lensSkips = 0;
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: mock,
+    hostInstrument: (src) => src.replace('  globalThis.__mbhost = H;', '  H._cvOk = () => !!(wgpuWin && wgpuWin.cvOk); globalThis.__mbhost = H;'),
+    wgpuInstrument: (src) => src.replace('            if (cutPt && !bstack.length && !boxHits(cutBox || (cutBox = frameBoxes(frameIndex(n))), start, cutPt)) {', `            if (cutPt && !bstack.length && !boxHits(cutBox || (cutBox = frameBoxes(frameIndex(n))), start, cutPt)) {
+              if (typeof window !== 'undefined') window.__onLensSkip();`),
+  });
+  env.win.__onLensSkip = () => { lensSkips++; };
+  env.win.devicePixelRatio = 1;
+  env.initialCanvas.width = 800;
+  env.initialCanvas.height = 600;
+  env.initialCanvas.getBoundingClientRect = () => ({ width: 800, height: 600, left: 0, top: 0 });
+  env.H.run('wgpu-lens-drew-missing', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  const presentBuf = async (rows, dirty) => {
+    const f = new Float64Array(rows.length * 64);
+    for (let i = 0; i < rows.length; i++) f.set(rows[i], i * 64);
+    for (let w = 0; w < 6; w++) {
+      if (dirty) env.H.renderDirty(...dirty);
+      else env.H.renderDirty(0, 0, -1, -1);
+      const st = env.H.present(f, rows.length, 1, 1, 1);
+      await flushMicrotasks(12);
+      if (st === 'presented' || st === 'pending-scope') return;
+    }
+    throw new Error('did not present');
+  };
+
+  // Warm up kind=8 + kind=4 (with a real ready offscreen layer) so subsequent partial draws never defer to whole-frame
+  assert.equal(env.H.layerRender(76, 64, 64, 1, new Float64Array(inst(0, 0, 64, 64, 0)), 1), 1);
+  const warmLens = inst(400, 360, 120, 60, 8);
+  warmLens[7] = 4; warmLens[12] = 1;
+  const warmChild = inst(400, 360, 120, 60, 4, 12582912 + 76);
+  warmChild[11] = 1;
+  await presentBuf([warmLens, warmChild], null);
+  assert.equal(env.H._cvOk(), true);
+
+  // Off-cut lens containing kind=9 hole with tid=1 (not an image) must hit off-cut skip and NOT set drewMissing
+  lensSkips = 0;
+  const holeChild = inst(400, 360, 120, 60, 9, 1);
+  holeChild[11] = 1;
+  await presentBuf([warmLens, holeChild], [10, 10, 40, 40]);
+  assert.equal(lensSkips, 1, 'off-cut lens with kind=9 hole child must take off-cut skip path');
+  assert.equal(env.H._cvOk(), true, 'off-cut lens with kind=9 hole child must not set drewMissing');
+
+  // Off-cut lens containing kind=4 with missing offscreen layer (tid = LAYER_TEX + 99) MUST hit off-cut skip and set drewMissing
+  lensSkips = 0;
+  const missingLayerChild = inst(400, 360, 120, 60, 4, 12582912 + 99);
+  missingLayerChild[11] = 1;
+  await presentBuf([warmLens, missingLayerChild], [10, 10, 40, 40]);
+  assert.equal(lensSkips, 1, 'off-cut lens with missing layer must take off-cut skip path');
+  assert.equal(env.H._cvOk(), false, 'off-cut lens with missing id > LAYER_TEX must set drewMissing');
+  env.H.stop();
+});
+
+test('WebGPU offscreen layerRender and main window glass slots stay isolated at identical size and black clear', async () => {
+  const mock = makeMockGpu();
+  const captures = [];
+  const env = createEnv({
+    search: '?INVAR_WEB_BACKEND=webgpu',
+    mockGpu: mock,
+    wgpuInstrument: (src) => src.replace('                rememberCapture(start, s);', `
+                rememberCapture(start, s);
+                if (typeof window !== 'undefined' && window.__isoCaps) {
+                  window.__isoCaps.push({ allowBlurPyCache, clearAlpha, reblurred });
+                }`),
+  });
+  env.win.__isoCaps = captures;
+  env.win.devicePixelRatio = 1;
+  env.initialCanvas.width = 200;
+  env.initialCanvas.height = 160;
+  env.initialCanvas.getBoundingClientRect = () => ({ width: 200, height: 160, left: 0, top: 0 });
+  env.H.run('wgpu-layer-glass-iso', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  const g = inst(20, 20, 80, 50, 6, -1);
+  g[4] = 12; g[6] = 1; g[7] = 6; g[8] = g[9] = g[10] = 0.99; g[11] = 0.35; g[13] = 8; g[14] = -1; g[15] = 1; g[21] = 6;
+  const buf = new Float64Array(g);
+
+  // Warm up glass pipelines on main window with a different clear color first
+  for (let w = 0; w < 6; w++) {
+    env.H.renderDirty(0, 0, -1, -1);
+    const st = env.H.present(buf, 1, 0.5, 0.5, 0.5);
+    await flushMicrotasks(12);
+    if (st === 'presented' || st === 'pending-scope') break;
+  }
+
+  // Render transparent offscreen layer at 200x160 @ 1x (r=0, g=0, b=0, clearAlpha=0)
+  captures.length = 0;
+  assert.equal(env.H.layerRender(88, 200, 160, 1, buf, 1), 1);
+  assert.equal(captures.length, 1);
+  assert.equal(captures[0].clearAlpha, 0);
+  assert.equal(captures[0].reblurred, true);
+
+  // Now render main window at exact same 200x160 @ 1x with black clear (r=0, g=0, b=0, clearAlpha=1)
+  captures.length = 0;
+  env.H.renderDirty(0, 0, -1, -1);
+  assert.equal(env.H.present(buf, 1, 0, 0, 0), 'presented');
+  assert.equal(captures.length, 1);
+  assert.equal(captures[0].clearAlpha, 1);
+  assert.equal(captures[0].reblurred, true, 'main window must not reuse transparent offscreen layerRender glass slot');
+  env.H.stop();
+});
+
+test('WebGPU solidBundle fast-path submit throw falls back cleanly to WebGL2 without ReferenceError', async () => {
+  const mock = makeMockGpu();
+  let throwOnSubmit = false;
+  let executeBundlesCalls = 0;
+  const origReq = mock.gpu.requestAdapter.bind(mock.gpu);
+  mock.gpu.requestAdapter = async (...a) => {
+    const ad = await origReq(...a);
+    const origDev = ad.requestDevice.bind(ad);
+    ad.requestDevice = async (...da) => {
+      const dev = await origDev(...da);
+      const origEnc = dev.createCommandEncoder.bind(dev);
+      dev.createCommandEncoder = () => {
+        const enc = origEnc();
+        const origBrp = enc.beginRenderPass.bind(enc);
+        enc.beginRenderPass = (desc) => {
+          const pass = origBrp(desc);
+          const origEx = pass.executeBundles.bind(pass);
+          pass.executeBundles = (bs) => { executeBundlesCalls++; return origEx(bs); };
+          return pass;
+        };
+        return enc;
+      };
+      const origSubmit = dev.queue.submit.bind(dev.queue);
+      dev.queue.submit = (cbs) => {
+        if (throwOnSubmit) throw new Error('injected solidBundle submit error');
+        return origSubmit(cbs);
+      };
+      return dev;
+    };
+    return ad;
+  };
+  const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: mock, probeScan: true });
+  const timers = new Map();
+  let nextTid = 1;
+  env.win.setTimeout = (fn) => { const id = nextTid++; timers.set(id, fn); return id; };
+  env.win.clearTimeout = (id) => { timers.delete(id); };
+  env.win.devicePixelRatio = 1;
+  env.initialCanvas.width = 400;
+  env.initialCanvas.height = 300;
+  env.initialCanvas.getBoundingClientRect = () => ({ width: 400, height: 300, left: 0, top: 0 });
+  env.H.run('wgpu-solidbundle-submit-throw', () => {}, () => {}, () => {}, () => {}, () => {});
+  await env.H.ready;
+  await flushMicrotasks(24);
+
+  const buf = new Float32Array(8 * 64);
+  for (let i = 0; i < 8; i++) {
+    const r = inst(i * 40, 20, 30, 30, 0, 0);
+    r[8] = 0.2; r[9] = 0.5; r[10] = 0.8; r[11] = 1;
+    buf.set(r, i * 64);
+  }
+  for (let w = 0; w < 4; w++) { env.H.present(buf, 8, 0.1, 0.1, 0.1); await flushMicrotasks(16); }
+  for (let step = 0; step < 32 && timers.size > 0; step++) {
+    const batch = [...timers.entries()];
+    timers.clear();
+    for (const [, fn] of batch) fn();
+    await flushMicrotasks(24);
+  }
+  for (let w = 0; w < 2; w++) { env.H.present(buf, 8, 0.1, 0.1, 0.1); await flushMicrotasks(16); }
+
+  const exBefore = executeBundlesCalls;
+  const psBefore = env.scanCounts.prescan;
+  throwOnSubmit = true;
+  buf[8] = 0.9;
+  const res = env.H.present(buf, 8, 0.1, 0.1, 0.1);
+  assert.equal(executeBundlesCalls, exBefore + 1, 'must enter zero-rescan solidBundle fast path');
+  assert.equal(env.scanCounts.prescan, psBefore, 'must not fall through to prescan before throw');
+  assert.equal(res, 'fallback');
+  assert.equal(env.H.backendKind(), 'webgl2');
+  assert.equal(env.H.backendInfo().fallbackReason, 'wgpu-present-error');
+  env.H.stop();
 });

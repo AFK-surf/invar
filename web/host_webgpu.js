@@ -2,7 +2,7 @@
 // Loaded only when ?INVAR_WEB_BACKEND=webgpu is explicitly requested.
 (() => {
   'use strict';
-  const WGPU_MODULE_ABI = 2;
+  const WGPU_MODULE_ABI = 3;
 
   function createWebGPUModule(B) {
     const {
@@ -36,9 +36,13 @@
       blurDownsamplePlan,
       blurParams,
       boxHits,
+      captureKeys,
       closeGlassParts,
       computeDonorPlan,
       cut,
+      damageBounds,
+      damageHits,
+      damagePinnedSlots,
       destroyDeviceOnce,
       donorEligTids,
       fallbackToWebGL2,
@@ -66,7 +70,10 @@
       mbBands,
       meshExactInt,
       mipCount,
+      outsideCut,
+      plainBlurBits,
       progLevelPx,
+      rememberCapture,
       resetsGlassBinding,
       rtH,
       rtScale,
@@ -4560,8 +4567,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     if (ww.lensLv) { for (const x of ww.lensLv) dropTex(x); ww.lensLv = null; }
     if (ww.blTex) { for (const x of ww.blTex) dropTex(x); ww.blTex = null; }
     if (ww.blPy) { for (const x of ww.blPy) dropTex(x); ww.blPy = null; }
+    ww.blPyW = 0;
+    ww.blPyH = 0;
+    ww.blPyCache = null;
     if (ww.glassSlots) {
-      for (const s of ww.glassSlots) { dropTex(s); s.tex = null; s.view = null; s.valid = false; }
+      for (const s of ww.glassSlots) { dropTex(s); s.tex = null; s.view = null; s.under = null; s.underN = 0; s.refs = null; s.valid = false; }
       ww.glassSlots = null;
     }
     if (ww.adTex) { for (const x of ww.adTex) dropTex(x); ww.adTex = null; }
@@ -5522,18 +5532,31 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
 
     // Only a short, self-contained run of shapes. A nested layer, texture or
     // capture may have work outside its composite, so leave those to renderRegion.
-    function plainLayerEndArr(arr, start, n) {
+    function plainLayerEndArr(arr, start, n, cull = false) {
       const last = Math.min(n - 1, start + WGPU_DIRECT_BLUR_CHILDREN + 1);
       for (let i = start + 1; i <= last; i++) {
         const b = i * INST, kind = Math.round(arr[b + 5]);
         if (kind === 15) {
-          // The composite uses the opening bounds, but may carry a perspective quad.
-          for (let j = 40; j < INST; j++) if (arr[b + j] !== 0) return -1;
+          // Only culling skips the composite itself. Reuse still applies all
+          // current clips and fades, even when they extend beyond the opening.
+          if (cull) {
+            for (let j = 40; j < INST; j++) if (arr[b + j] !== 0) return -1;
+          }
           return i;
         }
         if ((kind !== 0 && kind !== 2) || arr[b + 20] !== 0) return -1;
       }
       return -1;
+    }
+
+    function matchesWgpuBlur(ww, L, tw, th, sc) {
+      const c = ww.blPyCache;
+      if (!c || c.tw !== tw || c.th !== th || c.sc !== sc || c.sigma !== L.sigma ||
+          c.px0 !== L.px0 || c.py0 !== L.py0 || c.pb0 !== L.pb0 || c.w !== L.w || c.h !== L.h ||
+          c.blPyW !== ww.blPyW || c.blPyH !== ww.blPyH || !ww.blPy?.[c.k]?.view ||
+          c.k !== blurDownsamplePlan(L.sigma * sc, 3, false).k || c.bits.length !== L.bits.length) return false;
+      for (let i = 0; i < c.bits.length; i++) if (c.bits[i] !== L.bits[i]) return false;
+      return !st.lost;
     }
 
     function syncWgpuEnvFlags() {
@@ -7257,6 +7280,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
 
     function ensureWgpuBlurPy(ww, w, h, state = null) {
       if (ww.blPy && ww.blPyW >= w && ww.blPyH >= h) return;
+      ww.blPyCache = null;
       const needW = Math.max(ww.blPyW || 0, w);
       const needH = Math.max(ww.blPyH || 0, h);
       if (ww.blPy) { for (const x of ww.blPy) if (x && x.tex) deferTexDestroy(state, x.tex); }
@@ -7282,7 +7306,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           valid: false, lastFrame: 0,
           px0: 0, pb0: 0, w: 0, h: 0, k: 0, sg: 0, sp: 0,
           contained: false, progressive: false, dualScale: false, dualW: 0, dualWsp: 0,
-          through: false, key: null, under: null, picked: 0,
+          through: false, key: null, under: null, underN: 0, picked: 0, refs: null,
           edge: null, fade: null, fadex: null, visX: 0, visY: 0, visW: 0, visH: 0,
         }));
       }
@@ -7338,15 +7362,16 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return btView;
     }
 
-    function wgpuSlotSame(ww, m, key) {
+    function wgpuSlotSame(ww, m, key, start) {
       const slots = ensureWgpuGlassSlots(ww);
       for (let i = 0; i < GLASS_SLOTS; i++) {
         const s = slots[i];
         if (!s.valid || !s.tex || s.underN !== B.underNowN || s.picked !== B.underPicked) continue;
+        if (!s.key || s.key.length !== key.length) continue;
         let eq = true;
-        for (let j = 0; j < 6; j++) if (s.key[j] !== key[j]) { eq = false; break; }
+        for (let j = 0; j < key.length; j++) if (s.key[j] !== key[j]) { eq = false; break; }
         if (!eq || !grabSame(s.grab, m)) continue;
-        if (underSame(s.under)) return s;
+        if (underSame(s.under, s.refs, start)) return s;
       }
       return null;
     }
@@ -7357,7 +7382,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       let best = -1, bestClock = Infinity;
       let matchBest = -1, matchClock = Infinity;
       for (let i = 0; i < GLASS_SLOTS; i++) {
-        if (pinnedSet && pinnedSet.has(i)) continue;
+        if ((pinnedSet && pinnedSet.has(i)) || damagePinnedSlots.has(slots[i])) continue;
         const s = slots[i];
         if (!s.valid) { best = i; break; }
         if (s.lastFrame < bestClock) { bestClock = s.lastFrame; best = i; }
@@ -7380,6 +7405,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       s.bh = src.h;
       s.fmt = src.fmt;
       s.valid = false;
+      s.refs = null;
       s.lastFrame = frameClock;
       if (prevTex && prevW === src.w && prevH === src.h && prevFmt === src.fmt) {
         src.tex = prevTex;
@@ -7394,14 +7420,21 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return { slot: s, idx: best };
     }
 
-    function wgpuSlotKeep(s, m, key) {
+    function wgpuSlotKeep(s, m, key, start) {
       if (!s.under || s.under.length < B.underNowN || s.under.length > Math.max(B.underNowN * 4, INST * 64)) {
         s.under = new Float32Array(Math.max(B.underNowN, INST));
       }
       const kept = s.under;
+      let refs = null;
       let off = 0;
       for (let p = 0; p < B.underPicked; p++) {
         const b = B.underIdx[p] * INST;
+        const tid = B.f32[b + 20];
+        if (tid < 0) {
+          const child = captureKeys.get(tid);
+          if (!child || tid === B.f32[start * INST + 20]) return;
+          (refs ??= [])[p] = child;
+        }
         for (let j = 0; j < INST; j++) kept[off + j] = B.f32[b + j];
         off += INST;
       }
@@ -7419,6 +7452,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         rad: m.rad.slice(0, m.n * 4),
         edge: m.edge ? m.edge.slice() : null,
       };
+      s.refs = refs;
       s.valid = true;
     }
 
@@ -7838,7 +7872,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return 1;
     }
 
-    function encodeFramePasses(enc, state, ww, origTargetTex, origTargetView, origFormat, tw, th, sc, arr, n, r, g, b, partsTopLeft, clearAlpha = 1, syncCompile = false, hasGlass = true, mipEncodedSet = null, hasBlurLayer = false, hasLens = false, doShift = false, hasVeil = false, scanRuns = null, scanRunsMeta = null) {
+    function encodeFramePasses(enc, state, ww, origTargetTex, origTargetView, origFormat, tw, th, sc, arr, n, r, g, b, partsTopLeft, clearAlpha = 1, syncCompile = false, hasGlass = true, mipEncodedSet = null, hasBlurLayer = false, hasLens = false, doShift = false, hasVeil = false, scanRuns = null, scanRunsMeta = null, allowBlurPyCache = true) {
       const bgPipe = (B.fastRectOn ? getFastPipeline('rect', origFormat, syncCompile) : null) ||
         getPipelineFor(0, origFormat, 'premul', syncCompile);
       if (!bgPipe) return 0;
@@ -8030,6 +8064,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
 
       const frameGlassClock = ++B.glassSlotsClock;
       const renderRegion = (clipRect, drawBg) => {
+        captureKeys.clear();
         curTargetTex = origTargetTex;
         curTargetView = origTargetView;
         curFormat = origFormat;
@@ -8118,17 +8153,36 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
               start++;
               continue;
             }
-            // A top-level opacity layer writes only its composite to this cut.
+            // A plain top-level layer writes only its margin-expanded composite.
             // Both rectangles are in top-left device pixels. Keep two pixels of slack.
-            if (clipRect && passthrough && bstack.length === 0 &&
+            if (clipRect && bstack.length === 0 &&
                 (px1 + 2 <= clipRect[0] || px0 >= clipRect[0] + clipRect[2] + 2 ||
                  py1 + 2 <= clipRect[1] || py0 >= clipRect[1] + clipRect[3] + 2)) {
-              const last = plainLayerEndArr(arr, start, n);
-              if (last >= 0) { start = last + 1; continue; }
+              const last = plainLayerEndArr(arr, start, n, true);
+              if (last >= 0) {
+                // Later post passes normalize UVs by the largest allocation so far.
+                if (!passthrough && (!ww.blPy || bw > ww.blPyW || bh > ww.blPyH)) {
+                  ensureWgpuBlurPy(ww, bw, bh, state);
+                }
+                start = last + 1;
+                continue;
+              }
             }
             const depth = bstack.length;
+            const layer = { px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: true };
+            if (allowBlurPyCache && !depth && !passthrough && sigma > 0 && Number.isFinite(sigma) && bw > 0 && bh > 0) {
+              const last = plainLayerEndArr(arr, start, n);
+              layer.bits = plainBlurBits(start, last);
+              if (layer.bits && matchesWgpuBlur(ww, layer, tw, th, sc)) {
+                // Rejoin the normal pop for the current opacity, clips and bindings.
+                layer.cachedLevel = ww.blPyCache.k;
+                bstack.push(layer);
+                start = last;
+                continue;
+              }
+            }
             const bl = ensureWgpuBlurLayer(ww, depth, tw, th, state);
-            bstack.push({ px0, py0, pb0, w: bw, h: bh, sigma: passthrough ? -1 : sigma, active: true });
+            bstack.push(layer);
             endPass();
             curTargetTex = bl.tex;
             curTargetView = bl.view;
@@ -8148,85 +8202,94 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             if (!L.active) { start++; continue; }
             const depth = bstack.length;
             const passthrough = L.sigma < 0;
-            endPass();
-            let k = 0;
-            if (!passthrough) {
-              ensureWgpuBlurPy(ww, L.w, L.h, state);
-              const bp = blurDownsamplePlan(L.sigma * sc, 3, false);
-              k = bp.k;
-              const sg = bp.sg;
-              const lw = [L.w, 0, 0, 0], lh = [L.h, 0, 0, 0];
-              for (let j = 1; j <= 3; j++) {
-                lw[j] = (lw[j - 1] + 1) >> 1;
-                lh[j] = (lh[j - 1] + 1) >> 1;
-              }
-              const csReady = isComputeBlurReady(syncCompile);
-              const useCsBlur = csReady && canComputeBlurSg(sg);
-              const canSkipBlit = csReady && (k >= 1 || (sg > 0.3 && useCsBlur));
-              if (canSkipBlit) {
-                const csP = st.blurCsPipes;
-                const cp = enc.beginComputePass();
-                if (k === 0) {
-                  if (wgpuBlurCsDispatch(cp, state, csP.blurHv, ww.blTex[depth].view, tw, th, L.px0, L.py0, L.w, L.h, ww.blPy[0].view, L.w, L.h, sg, null, 0, 0, 0, 0, 0, 0, 0, 0, 1) < 0) { cp.end(); return -1; }
-                  cp.end();
-                } else {
-                  for (let j = 1; j <= k; j++) {
-                    const sView = j === 1 ? ww.blTex[depth].view : ww.blPy[j - 1].view;
-                    const sW = j === 1 ? tw : ww.blPy[j - 1].w;
-                    const sH = j === 1 ? th : ww.blPy[j - 1].h;
-                    const sOx = j === 1 ? L.px0 : 0;
-                    const sOy = j === 1 ? L.py0 : 0;
-                    const dstE = (j === k && sg > 0.3 && useCsBlur) ? ww.blPy[4] : ww.blPy[j];
-                    const cb = (j === k && !(sg > 0.3)) ? 1 : 0;
-                    if (wgpuBlurCsDispatch(cp, state, csP.down2, sView, sW, sH, sOx, sOy, lw[j - 1], lh[j - 1], dstE.view, lw[j], lh[j], 0, null, 0, 0, 0, 0, 0, 0, 0, 0, cb) < 0) { cp.end(); return -1; }
-                  }
-                  if (sg > 0.3) {
-                    if (useCsBlur) {
-                      if (wgpuBlurCsDispatch(cp, state, csP.blurHv, ww.blPy[4].view, ww.blPy[4].w, ww.blPy[4].h, 0, 0, lw[k], lh[k], ww.blPy[k].view, lw[k], lh[k], sg, null, 0, 0, 0, 0, 0, 0, 0, 0, 1) < 0) { cp.end(); return -1; }
-                      cp.end();
+            let k = L.cachedLevel ?? 0;
+            if (L.cachedLevel === undefined) {
+              endPass();
+              if (!passthrough) {
+                ww.blPyCache = null;
+                ensureWgpuBlurPy(ww, L.w, L.h, state);
+                const bp = blurDownsamplePlan(L.sigma * sc, 3, false);
+                k = bp.k;
+                const sg = bp.sg;
+                const lw = [L.w, 0, 0, 0], lh = [L.h, 0, 0, 0];
+                for (let j = 1; j <= 3; j++) {
+                  lw[j] = (lw[j - 1] + 1) >> 1;
+                  lh[j] = (lh[j - 1] + 1) >> 1;
+                }
+                const csReady = isComputeBlurReady(syncCompile);
+                const useCsBlur = csReady && canComputeBlurSg(sg);
+                const canSkipBlit = csReady && (k >= 1 || (sg > 0.3 && useCsBlur));
+                if (canSkipBlit) {
+                  const csP = st.blurCsPipes;
+                  const cp = enc.beginComputePass();
+                  if (k === 0) {
+                    if (wgpuBlurCsDispatch(cp, state, csP.blurHv, ww.blTex[depth].view, tw, th, L.px0, L.py0, L.w, L.h, ww.blPy[0].view, L.w, L.h, sg, null, 0, 0, 0, 0, 0, 0, 0, 0, 1) < 0) { cp.end(); return -1; }
+                    cp.end();
+                  } else {
+                    for (let j = 1; j <= k; j++) {
+                      const sView = j === 1 ? ww.blTex[depth].view : ww.blPy[j - 1].view;
+                      const sW = j === 1 ? tw : ww.blPy[j - 1].w;
+                      const sH = j === 1 ? th : ww.blPy[j - 1].h;
+                      const sOx = j === 1 ? L.px0 : 0;
+                      const sOy = j === 1 ? L.py0 : 0;
+                      const dstE = (j === k && sg > 0.3 && useCsBlur) ? ww.blPy[4] : ww.blPy[j];
+                      const cb = (j === k && !(sg > 0.3)) ? 1 : 0;
+                      if (wgpuBlurCsDispatch(cp, state, csP.down2, sView, sW, sH, sOx, sOy, lw[j - 1], lh[j - 1], dstE.view, lw[j], lh[j], 0, null, 0, 0, 0, 0, 0, 0, 0, 0, cb) < 0) { cp.end(); return -1; }
+                    }
+                    if (sg > 0.3) {
+                      if (useCsBlur) {
+                        if (wgpuBlurCsDispatch(cp, state, csP.blurHv, ww.blPy[4].view, ww.blPy[4].w, ww.blPy[4].h, 0, 0, lw[k], lh[k], ww.blPy[k].view, lw[k], lh[k], sg, null, 0, 0, 0, 0, 0, 0, 0, 0, 1) < 0) { cp.end(); return -1; }
+                        cp.end();
+                      } else {
+                        cp.end();
+                        if (wgpuPostPass(enc, state, ww.blPy[k], lw[k], lh[k], ww.blPy[4], lw[k], lh[k], 2, sg, 1, 0, true) < 0) return -1;
+                        if (wgpuPostPass(enc, state, ww.blPy[4], lw[k], lh[k], ww.blPy[k], lw[k], lh[k], 2, sg, 0, 1, true) < 0) return -1;
+                      }
                     } else {
                       cp.end();
-                      if (wgpuPostPass(enc, state, ww.blPy[k], lw[k], lh[k], ww.blPy[4], lw[k], lh[k], 2, sg, 1, 0, true) < 0) return -1;
-                      if (wgpuPostPass(enc, state, ww.blPy[4], lw[k], lh[k], ww.blPy[k], lw[k], lh[k], 2, sg, 0, 1, true) < 0) return -1;
                     }
-                  } else {
-                    cp.end();
+                  }
+                } else {
+                  // Blit L.w x L.h into blPy[0] with loadOp:'clear' so padding outside L.w x L.h is transparent black.
+                  if (wgpuBlitPass(enc, state, ww.blTex[depth].view, ww.blPy[0].view, 'rgba8unorm', L.w, L.h, L.px0, L.py0) < 0) return -1;
+                  for (let j = 1; j <= k; j++) {
+                    if (wgpuPostPass(enc, state, ww.blPy[j - 1], lw[j - 1], lh[j - 1], ww.blPy[j], lw[j], lh[j], 1, 0, 0, 0, true) < 0) return -1;
+                  }
+                  if (sg > 0.3) {
+                    if (wgpuPostPass(enc, state, ww.blPy[k], lw[k], lh[k], ww.blPy[4], lw[k], lh[k], 2, sg, 1, 0, true) < 0) return -1;
+                    if (wgpuPostPass(enc, state, ww.blPy[4], lw[k], lh[k], ww.blPy[k], lw[k], lh[k], 2, sg, 0, 1, true) < 0) return -1;
                   }
                 }
-              } else {
-                // Blit L.w x L.h into blPy[0] with loadOp:'clear' so padding outside L.w x L.h is transparent black.
-                if (wgpuBlitPass(enc, state, ww.blTex[depth].view, ww.blPy[0].view, 'rgba8unorm', L.w, L.h, L.px0, L.py0) < 0) return -1;
-                for (let j = 1; j <= k; j++) {
-                  if (wgpuPostPass(enc, state, ww.blPy[j - 1], lw[j - 1], lh[j - 1], ww.blPy[j], lw[j], lh[j], 1, 0, 0, 0, true) < 0) return -1;
-                }
-                if (sg > 0.3) {
-                  if (wgpuPostPass(enc, state, ww.blPy[k], lw[k], lh[k], ww.blPy[4], lw[k], lh[k], 2, sg, 1, 0, true) < 0) return -1;
-                  if (wgpuPostPass(enc, state, ww.blPy[4], lw[k], lh[k], ww.blPy[k], lw[k], lh[k], 2, sg, 0, 1, true) < 0) return -1;
+                if (allowBlurPyCache && L.bits && ww.blPy?.[k]?.view && !st.lost) {
+                  ww.blPyCache = {
+                    px0: L.px0, py0: L.py0, pb0: L.pb0, w: L.w, h: L.h, sigma: L.sigma,
+                    tw, th, sc, blPyW: ww.blPyW, blPyH: ww.blPyH, k, bits: L.bits.slice(),
+                  };
                 }
               }
-            }
-            let parent = bstack.length - 1;
-            while (parent >= 0 && !bstack[parent].active) parent--;
-            if (parent >= 0) {
-              const P = bstack[parent];
-              curTargetTex = ww.blTex[parent].tex;
-              curTargetView = ww.blTex[parent].view;
-              curFormat = 'rgba8unorm';
-              curScissor = [P.px0, P.py0, P.w, P.h];
-              B.cutOn = true;
-              cut[0] = P.px0; cut[1] = P.pb0; cut[2] = P.w; cut[3] = P.h;
-            } else {
-              curTargetTex = origTargetTex;
-              curTargetView = origTargetView;
-              curFormat = origFormat;
-              curScissor = clipRect ? [clipRect[0], clipRect[1], clipRect[2], clipRect[3]] : [0, 0, tw, th];
-              B.cutOn = !!clipRect;
-              if (clipRect) {
-                cut[0] = clipRect[0]; cut[1] = th - (clipRect[1] + clipRect[3]); cut[2] = clipRect[2]; cut[3] = clipRect[3];
+              let parent = bstack.length - 1;
+              while (parent >= 0 && !bstack[parent].active) parent--;
+              if (parent >= 0) {
+                const P = bstack[parent];
+                curTargetTex = ww.blTex[parent].tex;
+                curTargetView = ww.blTex[parent].view;
+                curFormat = 'rgba8unorm';
+                curScissor = [P.px0, P.py0, P.w, P.h];
+                B.cutOn = true;
+                cut[0] = P.px0; cut[1] = P.pb0; cut[2] = P.w; cut[3] = P.h;
+              } else {
+                curTargetTex = origTargetTex;
+                curTargetView = origTargetView;
+                curFormat = origFormat;
+                curScissor = clipRect ? [clipRect[0], clipRect[1], clipRect[2], clipRect[3]] : [0, 0, tw, th];
+                B.cutOn = !!clipRect;
+                if (clipRect) {
+                  cut[0] = clipRect[0]; cut[1] = th - (clipRect[1] + clipRect[3]); cut[2] = clipRect[2]; cut[3] = clipRect[3];
+                }
               }
             }
             const compPipe = getPipelineFor(4, curFormat, 'premul', syncCompile);
-            if (!compPipe) return 0;
+            if (!compPipe) { endPass(); return 0; }
             const comp = new Float32Array(INST);
             comp.set(arr.subarray(start * INST, (start + 1) * INST));
             comp[0] = L.px0 / sc;
@@ -8308,6 +8371,23 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             const oy = Math.floor(by0Lim * scF) / scF;
             const pw = Math.min(Math.max(1, Math.ceil((bx1Lim - ox) * scF)), Math.max(rtW(), 2048));
             const ph = Math.min(Math.max(1, Math.ceil((by1Lim - oy) * scF)), Math.max(rtH(), 2048));
+            // Only the lens composite reaches the canvas. Preserve the allocation
+            // history used by later lenses even when its children need no passes.
+            if (cutPt && !bstack.length && !boxHits(cutBox || (cutBox = frameBoxes(frameIndex(n))), start, cutPt)) {
+              // Missing child images or offscreen layers still invalidate the retained canvas.
+              for (let ci = start + 1; ci <= start + childN; ci++) {
+                const cb = ci * INST;
+                const ck = Math.round(arr[cb + 5]);
+                if (ck === 5 || ck === 6 || ck === 8 || ck === 9 || ck === 12 || ck === 14 || ck === 15) continue;
+                const id = arr[cb + 20] | 0;
+                if (id > 0 && (id <= STREAM_TEX || id > LAYER_TEX) && !texSourceOf(id)?.wgpuView) B.drewMissing = true;
+              }
+              if (!ww.lensLv || pw > ww.lensW || ph > ww.lensH) {
+                ensureWgpuLensLevels(ww, pw, ph, state);
+              }
+              start += 1 + childN;
+              continue;
+            }
             ensureWgpuLensLevels(ww, pw, ph, state);
             endPass();
             // Pass 1: render children into lensLv[0]
@@ -8446,15 +8526,27 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             }
             const newCapture = tid !== bound;
             B.glassDrawn = true;
+            // Reuse the whole capture, including merged shapes, margins and bare
+            // ink. Keep candidate donors for subsequent runs across separate cuts.
+            const cached = newCapture && clipRect && !bstack.length && damageBounds.get(start);
+            if (cached && cached.end === end && !donorEligTids.has(tid) && outsideCut(cached.m, 2)) {
+              rememberCapture(start, null);
+              bound = tid;
+              shows = false;
+              start = end;
+              continue;
+            }
             if (newCapture) {
               const m = grabOf(start, end, n, donorOf);
               if (!m) {
+                rememberCapture(start, null);
                 shows = false;
                 bound = tid;
               } else {
-                const key = [rtW(), rtH(), rtScale(), r, g, b];
-                const known = underTake(start, n, pieces, m, donorOf);
-                let s = known ? wgpuSlotSame(ww, m, key) : null;
+                const key = [rtW(), rtH(), rtScale(), r, g, b, clearAlpha, allowBlurPyCache ? 1 : 0];
+                let s = (curTargetView === origTargetView) ? damageHits.get(start) : null;
+                let known = s || underTake(start, n, pieces, m, donorOf);
+                if (!s && known) s = wgpuSlotSame(ww, m, key, start);
                 let reblurred = false;
                 let slotIdx = -1;
                 if (!s) {
@@ -8465,14 +8557,20 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
                   s = filled.slot;
                   slotIdx = filled.idx;
                   const canKeep = !B.cutOn || (m.px0 >= cut[0] && m.px0 + m.w <= cut[0] + cut[2] && m.pb0 >= cut[1] && m.pb0 + m.h <= cut[1] + cut[3]);
-                  if (known && !B.drewMissing && canKeep) wgpuSlotKeep(s, m, key);
+                  if (known && !B.drewMissing && canKeep) {
+                    wgpuSlotKeep(s, m, key, start);
+                    // An unresolved child is not cacheable. Replaying the same frame
+                    // must not keep resetting the settling deadline.
+                    if (!s.valid) known = false;
+                  }
                 } else {
                   s.lastFrame = frameGlassClock;
                   slotIdx = ww.glassSlots.indexOf(s);
                 }
+                rememberCapture(start, s);
                 bdView = wgpuShowBlur(m, s.view, s.bw, s.bh);
                 const backdropChanged = reblurred && (known || !B.adSameAgain);
-                const adPend = adCollectAndMatch(start, n, m, backdropChanged, s.tex, B.adCurDt, B.adFrameSerial, reblurred && !backdropChanged);
+                const adPend = adCollectAndMatch(start, n, m, backdropChanged, s.tex, B.adCurDt, B.adFrameSerial, reblurred && !backdropChanged, s.valid ? s.key : null);
                 if (adPend.length) {
                   endPass();
                   if (wgpuAdRunUpdates(enc, state, ww, bdView, adPend, B.adCurDt) < 0) return -1;
@@ -9687,6 +9785,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         B.dirtyWhole = true;
       }
       const adaptiveDamage = !whole && !B.dirtyWhole && B.adSettling;
+      const settleStart = B.dirty.length;
+      const settleBoxes = adaptiveDamage ? [] : null;
       if (adaptiveDamage) {
         for (let i = 0; i < AD_MAX; i++) {
           const s = B.adSlots[i];
@@ -9705,6 +9805,20 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       const curWid = B.winActive;
       const directSwap = !forceCv && wholeNow && requestedWhole && !doShift && !B.rendering && B.refFrameName === null && !scan.hasGlass;
       let mipBatch = null;
+      let submittedWhole = wholeNow;
+      const adSnap = (scan.hasGlass || scan.hasVeil) ? {
+        adCur: curWin.adCur || 0,
+        veilCur: curWin.veilCur || 0,
+        adSlots: B.adSlots.map((s) => ({ ...s })),
+        veilSlots: B.veil.slots.map((v) => ({ ...v })),
+      } : null;
+      const restoreAdSnap = () => {
+        if (!adSnap) return;
+        if (curWin.adTex) curWin.adCur = adSnap.adCur;
+        if (curWin.veilTex) curWin.veilCur = adSnap.veilCur;
+        for (let i = 0; i < B.adSlots.length; i++) Object.assign(B.adSlots[i], adSnap.adSlots[i]);
+        for (let i = 0; i < B.veil.slots.length; i++) Object.assign(B.veil.slots[i], adSnap.veilSlots[i]);
+      };
 
       try {
         if (hasScopes) {
@@ -9727,10 +9841,14 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         B.donorPlanReady = false;
         if (scan.hasGlass) computeDonorPlan(n, W / B.dpr, Hh / B.dpr, B.dpr);
         else B.donorPlanReady = true;
-        const partsGl = directSwap ? null : takeParts(!wholeNow && curWin.cvOk);
+        damagePinnedSlots.clear();
+        damageHits.clear();
+        damageBounds.clear();
+        const partsGl = directSwap ? null : takeParts(!wholeNow && curWin.cvOk, settleBoxes, settleStart);
         if (partsGl && partsGl.length > 0 && scan.hasGlass) {
           closeGlassParts(partsGl, n, n > 0 ? B.donorOfBuf : null,
-            adaptiveDamage ? null : [B.curW, B.curH, B.dpr, r, g, b]);
+            [B.curW, B.curH, B.dpr, r, g, b, 1, 1], damageBounds, settleBoxes,
+            (m, k, s) => wgpuSlotSame(curWin, m, k, s));
         }
         if (directSwap) { B.dirty = []; B.dirtyWhole = false; B.dirtyTold = false; }
         let partsTopLeft = partsGl
@@ -9758,6 +9876,9 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             partsTopLeft = null;
             partsCount = 1;
             doShift = false;
+            damagePinnedSlots.clear();
+            damageHits.clear();
+            damageBounds.clear();
           }
           if (!tryAllocCapacities(partsCount)) {
             throw new Error('UBO buffer limit exceeded');
@@ -9799,17 +9920,26 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           }
           const targetTex = directSwap ? swapTex : (shifted ? curWin.cv2.tex : curWin.cv.tex);
           const targetView = directSwap ? swapView : (shifted ? curWin.cv2.view : curWin.cv.view);
+          const effectiveParts = (!partsTopLeft || (doShift && !shifted)) ? null : partsTopLeft;
+          submittedWhole = !effectiveParts;
+          if (!effectiveParts) {
+            damagePinnedSlots.clear();
+            damageHits.clear();
+            damageBounds.clear();
+          }
           const encRes = encodeFramePasses(
             enc, state, curWin, targetTex, targetView, surfFmt,
             W, Hh, B.dpr, B.f32, n, r, g, b,
-            (!partsTopLeft || (doShift && !shifted)) ? null : partsTopLeft,
+            effectiveParts,
             1, false, scan.hasGlass, mipEncodedSet, scan.hasBlurLayer, scan.hasLens, doShift, scan.hasVeil,
-            scan.runs, scan.runsMeta
+            scan.runs, scan.runsMeta, true
           );
           if (encRes !== 1) {
             slotsInvalidate();
+            curWin.blPyCache = null;
           }
           if (encRes === 0) {
+            restoreAdSnap();
             if (mipBatch) {
               st.pendingMipmaps.unshift(...mipBatch);
               mipBatch = null;
@@ -9826,18 +9956,34 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
             return 'deferred';
           }
           if (encRes === -1) {
+            restoreAdSnap();
             flushDeferDestroy(state, false);
             throw new Error('UBO buffer limit exceeded');
           }
           if (!directSwap) {
             if (!swapTex) swapTex = curWin.ctx.getCurrentTexture();
             if (wgpuBlitPass(enc, state, (shifted ? curWin.cv2 : curWin.cv).view, swapTex.createView(), surfFmt, W, Hh, 0, 0) < 0) {
+              restoreAdSnap();
               flushDeferDestroy(state, false);
               throw new Error('UBO buffer limit exceeded');
             }
           }
           if (state.grew) {
             slotsInvalidate();
+            curWin.blPyCache = null;
+            damagePinnedSlots.clear();
+            damageHits.clear();
+            damageBounds.clear();
+            restoreAdSnap();
+            B.drewMissing = false;
+            B.glassDrawn = false;
+            if (partsTopLeft) {
+              partsTopLeft = null;
+              doShift = false;
+              if (st.cullCsReady && isGpuDrivenEnabled() && !scan.hasGlass && !scan.hasBlurLayer && !scan.hasLens && !scan.hasVeil && n >= WGPU_CULL_BATCH_MIN) {
+                ensureCullCapacities(n, Math.ceil(n / WGPU_CULL_WG_SIZE) + 16, Math.max(16, Math.ceil(n / WGPU_CULL_BATCH_MIN) + 16));
+              }
+            }
             if (mipBatch) {
               st.pendingMipmaps.unshift(...mipBatch);
               mipBatch = null;
@@ -9952,10 +10098,11 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         if (mipFailed && mipFailed.length > 0) requeueFailedMipmaps(st, mipFailed);
         flushDeferDestroy(state, true);
       } catch (e) {
+        restoreAdSnap();
         invalidateInstShadow(st);
         invalidateUboShadow(st);
         invalidateCullUboShadow(st);
-        if (curWin) curWin.solidBundle = null;
+        if (curWin) { curWin.solidBundle = null; curWin.blPyCache = null; }
         if (mipBatch) {
           requeueFailedMipmaps(st, mipBatch);
           mipBatch = null;
@@ -9966,15 +10113,19 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         }
         H.log('invar webgpu present error: ' + e);
         return wgpuFallbackAndMaybeReplay('wgpu-present-error', buf || B.f32, n, r, g, b);
+      } finally {
+        damagePinnedSlots.clear();
+        damageHits.clear();
+        damageBounds.clear();
       }
 
-      if (adaptiveDamage && !wholeNow) {
+      if (adaptiveDamage && !submittedWhole) {
         // Every settling slot's damage box was included in this frame's dirty regions; retire any
         // settling slot that disappeared from the scene so scheduleAdRaf cannot loop forever.
         for (let i = 0; i < AD_MAX; i++) {
           const s = B.adSlots[i];
           if (s.active && s.settleLeft > 0 && s.seenSerial !== B.adFrameSerial) {
-            s.active = false; s.settleLeft = 0; s.lastBd = null;
+            s.active = false; s.settleLeft = 0; s.lastBd = null; s.lastKey = null;
           }
         }
         for (const v of B.veil.slots) {
@@ -9983,7 +10134,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           }
         }
       }
-      adFinalizeFrame(wholeNow, B.adFrameSerial);
+      adFinalizeFrame(submittedWhole, B.adFrameSerial);
       B.missing = B.drewMissing;
       if (directSwap) {
         curWin.swapOk = !B.missing;
@@ -10153,10 +10304,12 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           };
           encRes = encodeFramePasses(
             enc, state, ww, L.wgpuTex, L.wgpuRenderView || L.wgpuView, 'rgba8unorm',
-            physW, physH, scale, copyBuf, count, 0, 0, 0, null, 0, true, true, layerMipEncodedSet
+            physW, physH, scale, copyBuf, count, 0, 0, 0, null, 0, true, true, layerMipEncodedSet,
+            false, false, false, false, null, null, false
           );
           if (encRes === 1 && state.grew) {
             slotsInvalidate();
+            ww.blPyCache = null;
             if (layerMipBatch) {
               st.pendingMipmaps.unshift(...layerMipBatch);
               layerMipBatch = null;
@@ -10184,6 +10337,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           layerMipBatch = null;
         }
         slotsInvalidate();
+        ww.blPyCache = null;
         flushDeferDestroy(state, false);
         if (createdTex) { try { createdTex.destroy(); } catch {} }
         return 0;
@@ -10221,6 +10375,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
           layerMipBatch = null;
         }
         slotsInvalidate();
+        ww.blPyCache = null;
         flushDeferDestroy(state, false);
         if (createdTex) { try { createdTex.destroy(); } catch {} }
         H.log('invar webgpu layerRender submit error: ' + err);
@@ -10493,7 +10648,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
         alphaMode: 'premultiplied',
         usage: WGPU_TEX_RENDER,
       });
-      B.wgpuWin = { ctx, cv: null, cv2: null, cvOk: false, swapOk: false, swapW: 0, swapH: 0, validatedW: 0, validatedH: 0, firstValidated: false };
+      B.wgpuWin = { ctx, cv: null, cv2: null, cvOk: false, swapOk: false, swapW: 0, swapH: 0, validatedW: 0, validatedH: 0, firstValidated: false, blPyCache: null };
       s.wgpuWin = B.wgpuWin;
       if (pushed) {
         pushed = false;

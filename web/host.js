@@ -6148,7 +6148,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   function slotsInvalidate() {
     for (const s of glassSlots) { s.valid = false; s.refs = null; }
     if (wgpuWin && wgpuWin.glassSlots) {
-      for (let i = 0; i < wgpuWin.glassSlots.length; i++) wgpuWin.glassSlots[i].valid = false;
+      for (let i = 0; i < wgpuWin.glassSlots.length; i++) {
+        wgpuWin.glassSlots[i].valid = false;
+        wgpuWin.glassSlots[i].refs = null;
+      }
     }
   }
   function slotUsesTid(s, target) {
@@ -6166,7 +6169,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     if (wgpuWin && wgpuWin.glassSlots) {
       for (let i = 0; i < wgpuWin.glassSlots.length; i++) {
-        if (slotUsesTid(wgpuWin.glassSlots[i], target)) wgpuWin.glassSlots[i].valid = false;
+        if (slotUsesTid(wgpuWin.glassSlots[i], target)) {
+          wgpuWin.glassSlots[i].valid = false;
+          wgpuWin.glassSlots[i].refs = null;
+        }
       }
     }
     if (!winsOpen) return;
@@ -6175,12 +6181,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (!s || w === winActive) continue;
       if (s.glassSlots) {
         for (let i = 0; i < GLASS_SLOTS; i++) {
-          if (slotUsesTid(s.glassSlots[i], target)) s.glassSlots[i].valid = false;
+          if (slotUsesTid(s.glassSlots[i], target)) { s.glassSlots[i].valid = false; s.glassSlots[i].refs = null; }
         }
       }
       if (s.wgpuWin && s.wgpuWin.glassSlots) {
         for (let i = 0; i < s.wgpuWin.glassSlots.length; i++) {
-          if (slotUsesTid(s.wgpuWin.glassSlots[i], target)) s.wgpuWin.glassSlots[i].valid = false;
+          if (slotUsesTid(s.wgpuWin.glassSlots[i], target)) {
+            s.wgpuWin.glassSlots[i].valid = false;
+            s.wgpuWin.glassSlots[i].refs = null;
+          }
         }
       }
     }
@@ -6788,7 +6797,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return kind === 8 || kind === 14 || kind === 15;
   }
 
-  function closeGlassParts(parts, count, donorOf, key, bounds = null, settleBoxes = null) {
+  function closeGlassParts(parts, count, donorOf, key, bounds = null, settleBoxes = null, matchSlot = null) {
     if (!parts || !parts.length || count <= 0) return;
     const W = rtW(), Hh = rtH();
     const grabs = [], wasCut = cutOn;
@@ -6843,8 +6852,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           if (grab.probe) {
             grab.probe = false;
             const m = grabOf(grab.start, grab.end, count, donorOf);
-            const slot = underTake(grab.start, count, pieces, m, donorOf) && slotSame(m, key, grab.start);
-            if (slot && slot.bt && (damagePinnedSlots.has(slot) || damagePinnedSlots.size < GLASS_SLOTS - MAX_DONORS - 1)) {
+            const slot = underTake(grab.start, count, pieces, m, donorOf) &&
+              (matchSlot ? matchSlot(m, key, grab.start) : slotSame(m, key, grab.start));
+            if (slot && (matchSlot ? slot.tex : slot.bt) && (damagePinnedSlots.has(slot) || damagePinnedSlots.size < GLASS_SLOTS - MAX_DONORS - 1)) {
               damagePinnedSlots.add(slot);
               damageHits.set(grab.start, slot);
               rememberCapture(grab.start, slot);
@@ -7206,10 +7216,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
 
   function unstableUnder(i) {
     const tid = f32[i * INST + 20] | 0;
+    const wgpu = isWgpuActive();
     if (tid > LAYER_TEX) {
       const L = layers.get(tid - LAYER_TEX);
-      if (!L || !L.tex) return true;
-      if (winActive !== 0) {
+      if (!L || !(wgpu ? (L.wgpuView && !(wgpuState && wgpuState.pendingMipTex && wgpuState.pendingMipTex.has(L.wgpuTex))) : L.tex)) return true;
+      if (!wgpu && winActive !== 0) {
         const s = wins[winActive];
         const e = s && s.texs.get(tid);
         if (!e || !e.tex || e.pending) return true;
@@ -7219,8 +7230,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (tid > STREAM_TEX) return true;
     if (tid > 0 && Math.round(f32[i * INST + 5]) !== 9) {
       const im = images.get(tid);
-      if (!im || !im.tex) return true;
-      if (winActive !== 0) {
+      if (!im || !(wgpu ? (im.wgpuView && !(wgpuState && wgpuState.pendingMipTex && wgpuState.pendingMipTex.has(im.wgpuTex))) : im.tex)) return true;
+      if (!wgpu && winActive !== 0) {
         const s = wins[winActive];
         const e = s && s.texs.get(tid);
         if (!e || !e.tex || e.pending) return true;
@@ -16390,7 +16401,7 @@ void main() {
   const WGPU_TEX_COPY_SRC = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
   const WGPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
   const WGPU_TEX_RENDER = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
-  const WGPU_MODULE_ABI = 2;
+  const WGPU_MODULE_ABI = 3;
   function destroyWgpuTex(tex) {
     if (!tex) return;
     if (wgpuState && wgpuState.cancelPendingMipmap) wgpuState.cancelPendingMipmap(tex);
@@ -16851,9 +16862,13 @@ void main() {
       blurDownsamplePlan,
       blurParams,
       boxHits,
+      captureKeys,
       closeGlassParts,
       computeDonorPlan,
       cut,
+      damageBounds,
+      damageHits,
+      damagePinnedSlots,
       destroyDeviceOnce,
       donorEligTids,
       fallbackToWebGL2,
@@ -16882,8 +16897,11 @@ void main() {
       mbBands,
       meshExactInt,
       mipCount,
+      outsideCut,
+      plainBlurBits,
       plainClip,
       progLevelPx,
+      rememberCapture,
       resetsGlassBinding,
       rtH,
       rtScale,
@@ -17432,7 +17450,7 @@ void main() {
       }
       wgpuState = backend.state;
       if (token && token.device === device) token.device = null;
-      wgpuWin = { ctx, cv: null, cv2: null, cvOk: false, swapOk: false, swapW: 0, swapH: 0, validatedW: 0, validatedH: 0, firstValidated: false };
+      wgpuWin = { ctx, cv: null, cv2: null, cvOk: false, swapOk: false, swapW: 0, swapH: 0, validatedW: 0, validatedH: 0, firstValidated: false, blPyCache: null };
       if (wins[0]) wins[0].wgpuWin = wgpuWin;
       renderBackend = backend;
 
@@ -17718,7 +17736,7 @@ void main() {
           if (s.glassSlots) {
             const target = Math.fround(tid);
             for (let i = 0; i < GLASS_SLOTS; i++) {
-              if (slotUsesTid(s.glassSlots[i], target)) s.glassSlots[i].valid = false;
+              if (slotUsesTid(s.glassSlots[i], target)) { s.glassSlots[i].valid = false; s.glassSlots[i].refs = null; }
             }
           }
           H.requestFrame();
