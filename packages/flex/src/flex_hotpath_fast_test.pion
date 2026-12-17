@@ -1,0 +1,1026 @@
+// The layout's pools, size caches and rounding read and written by their bytes (Pool's FixedArrays, item_get,
+// cache_same_at, cache_p_same, cache_same_slots), a container's children walked again only where something can have
+// changed them (laid_kid), a line's main sizes added up once (last_resort_line), and round_layout_at writing a node
+// before what it holds: each checked against what it was written as with checked indexes. Every check panics (run
+// under --release as well).
+
+fn hf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("flex_hotpath_fast_test: " + msg)
+  }
+}
+
+fn hf_bits(x : Double) -> String {
+  x.to_bits().to_string()
+}
+
+// (a NaN of its own payload, and others: what to the bit tells them apart)
+fn hf_nan(payload : Int64) -> Double {
+  Double::from_bits(0x7FF8000000000000L | payload)
+}
+
+// (each node's rect, depth first)
+fn hf_rects(n : Node, out : Array[Double]) -> Unit {
+  out.push(n.left)
+  out.push(n.top)
+  out.push(n.width)
+  out.push(n.height)
+  for c in n.children_copy() {
+    hf_rects(c, out)
+  }
+}
+
+fn hf_same_tree(a : Node, b : Node, label : String) -> Unit {
+  let ra = []
+  let rb = []
+  hf_rects(a, ra)
+  hf_rects(b, rb)
+  hf_check(ra.length() == rb.length(), label + ": as many nodes")
+  for i in 0..<ra.length() {
+    hf_check(ra[i].to_bits() == rb[i].to_bits(), label + ": rect slot \{i}: \{hf_bits(ra[i])} vs \{hf_bits(rb[i])}")
+  }
+}
+
+// (the layout's state as an outermost layout leaves it)
+fn hf_idle(label : String) -> Unit {
+  let st = ls
+  hf_check(st.depth == 0 && st.box_depth == 0, label + ": depth \{st.depth}, box_depth \{st.box_depth}")
+  hf_check(st.first_wanted == 0 && st.first_asked == 0, label + ": first_wanted / first_asked left")
+  hf_check(!st.measuring_outside && !st.performing_now && !st.measure_cap_w && !st.probe_active, label + ": switches left")
+}
+
+// A small deterministic generator (xorshift): the same numbers on every host.
+struct HfRand {
+  mut x : Int64
+}
+
+fn HfRand::next(self : HfRand) -> Int {
+  let mut x = self.x
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  self.x = x
+  ((x >> 33) & 0x7FFFFFFFL).to_int()
+}
+
+// (one of a few sizes, the awkward ones as often as the plain ones)
+fn HfRand::size(self : HfRand) -> Double {
+  match self.next() % 12 {
+    0 => 0.0
+    1 => -0.0
+    2 => 0.5
+    3 => 1.0e9
+    4 => (self.next() % 400).to_double() / 4.0
+    5 => (self.next() % 90).to_double() + 0.25
+    6 => (self.next() % 30).to_double() * 1.5
+    7 => 7.0 / 3.0
+    _ => (self.next() % 200).to_double()
+  }
+}
+
+// (a bound: none (NaN) half the time)
+fn HfRand::bound(self : HfRand, lo : Double, hi : Double) -> Double {
+  match self.next() % 4 {
+    0 | 1 => undef
+    2 => lo + (self.next() % 50).to_double()
+    _ => hi + (self.next() % 50).to_double()
+  }
+}
+
+// ── 1. pools past POOL_KEEP_CAP, layouts nested in a measure ──────────────────
+
+// A row of `n` growing leaves 320 wide in a column, one of them measured (12 × 9), `seen` called as it is.
+fn hf_wide(n : Int, seen : () -> Unit) -> Node {
+  let root = Node::new()
+  root.style.set_direction(FlexDirection::Column)
+  root.style.set_width(Dim::Pt(320.0))
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  for i in 0..<n {
+    let leaf = Node::new()
+    if i == n / 2 {
+      leaf.set_measure(fn(_w, _wm, _h, _hm) {
+        seen()
+        (12.0, 9.0)
+      })
+    } else {
+      leaf.style.grow = 1.0 + (i % 3).to_double()
+      leaf.style.set_height(Dim::Pt(10.0 + (i % 7).to_double()))
+      leaf.style.set_min_width(Dim::Pt((i % 2).to_double() * 0.25))
+    }
+    row.add(leaf)
+  }
+  root.add(row)
+  root
+}
+
+test "flex hotpath: a pool past POOL_KEEP_CAP keeps its room and depth apart from layouts nested in a measure" {
+  let n = POOL_KEEP_CAP + 300
+  let inner = hf_wide(POOL_KEEP_CAP + 40, fn() { })
+  let inner_fresh = hf_wide(POOL_KEEP_CAP + 40, fn() { })
+  compute(inner_fresh)
+  let small = hf_wide(5, fn() { })
+  let seen = []
+  let root = hf_wide(n, fn() {
+    // (in the outer layout: its row's pool one depth down, holding all of its items)
+    let before = pools[1].f
+    let room = pools[1].flags.length()
+    compute(inner)
+    let h = measured_height(small, 200.0)
+    seen.push(if physical_equal(pools[1].f, before) { 1 } else { 0 })
+    seen.push(if pools[1].flags.length() == room && room >= n { 1 } else { 0 })
+    seen.push(if h >= 9.0 { 1 } else { 0 })
+  })
+  let fresh = hf_wide(n, fn() { })
+  for round in 0..<3 {
+    compute(root)
+    compute(fresh)
+    hf_idle("round \{round}")
+    hf_same_tree(root, fresh, "round \{round}: nested layouts leave the outer one as a plain one")
+    hf_same_tree(inner, inner_fresh, "round \{round}: the nested one as laid out alone")
+    hf_check(pools[1].f.length() == pools[1].flags.length() * ITEM, "round \{round}: pool numbers as long as its flags")
+  }
+  hf_check(seen.length() >= 9, "measured in each layout: \{seen.length()}")
+  for v in seen {
+    hf_check(v == 1, "outer pool kept through nested layouts")
+  }
+  // (an empty pool shares the empty arrays, given room of its own as it is reserved)
+  let p = empty_pool(false)
+  let q = empty_pool(true)
+  hf_check(physical_equal(p.f, q.f) && physical_equal(p.flags, q.at) && p.f.length() == 0, "empty pools share")
+  p.reserve(3)
+  hf_check(p.flags.length() == 16 && p.f.length() == 16 * ITEM && q.flags.length() == 0, "reserved its own room")
+  hf_check(no_pool_ints.length() == 0 && no_pool_nums.length() == 0, "the shared empty arrays never written")
+}
+
+// ── 2. resolve_flexible and last_resort against their checked-index forms ─────
+
+// (resolve_flexible as it was, with checked indexes and its share loops over all of the line)
+fn hf_ref_resolve(f : Array[Double], flags : Array[Int], a : Int, b : Int, sum_hyp : Double, space : Double) -> Unit {
+  let grow = sum_hyp < space
+  let mut initial_free = space
+  let mut r1_sum_factors = 0.0
+  let mut r1_sum_scaled = 0.0
+  let mut r1_remaining = space
+  let mut r1_unfrozen = 0
+  let factor_at = if grow { GROW } else { SHRINK }
+  for k in a..<b {
+    let i = k * ITEM
+    let hyp = f[i + HYP]
+    let basis = f[i + BASIS]
+    let mar = f[i + MARGIN_MAIN]
+    f[i + TARGET] = hyp
+    f[i + MAIN] = hyp
+    let factor = f[i + factor_at]
+    let frozen = factor == 0.0 || (grow && basis > hyp) || (!grow && basis < hyp)
+    r1_remaining = r1_remaining - mar
+    if frozen {
+      flags[k] = flags[k] | FROZEN
+      r1_remaining = r1_remaining - hyp
+      initial_free = initial_free - mar - hyp
+    } else {
+      flags[k] = flags[k] & FROZEN.lnot()
+      f[i + FACTOR] = factor
+      f[i + LO_MAIN] = fmax(or_else(f[i + MIN_MAIN], 0.0), f[i + PB_MAIN])
+      r1_unfrozen += 1
+      r1_sum_factors = r1_sum_factors + factor
+      r1_sum_scaled = r1_sum_scaled + factor * basis
+      initial_free = initial_free - mar - basis
+    }
+  }
+  if r1_unfrozen == 0 {
+    return
+  }
+  let mut rounds = 0
+  let mut left = true
+  while rounds < 64 && left {
+    rounds = rounds + 1
+    let mut sum_factors = 0.0
+    let mut free = space
+    let mut sum_scaled = 0.0
+    let mut remaining = space
+    let mut unfrozen = 0
+    if rounds == 1 {
+      sum_factors = r1_sum_factors
+      free = initial_free
+      sum_scaled = r1_sum_scaled
+      remaining = r1_remaining
+      unfrozen = r1_unfrozen
+    } else {
+      for k in a..<b {
+        let i = k * ITEM
+        let mar = f[i + MARGIN_MAIN]
+        remaining = remaining - mar
+        if (flags[k] & FROZEN) != 0 {
+          let tgt = f[i + TARGET]
+          remaining = remaining - tgt
+          free = free - mar - tgt
+        } else {
+          let basis = f[i + BASIS]
+          let fac = f[i + FACTOR]
+          unfrozen += 1
+          free = free - mar - basis
+          sum_factors = sum_factors + fac
+          sum_scaled = sum_scaled + fac * basis
+        }
+      }
+    }
+    if sum_factors < 1.0 {
+      let scaled = initial_free * sum_factors
+      if scaled.abs() < free.abs() {
+        free = scaled
+      }
+    }
+    let mut total = 0.0
+    let mut any_clamped = false
+    for k in a..<b {
+      if (flags[k] & FROZEN) != 0 {
+        continue
+      }
+      let i = k * ITEM
+      let basis = f[i + BASIS]
+      let t = if unfrozen == 1 && sum_factors >= 1.0 && (grow || sum_scaled > 0.0) {
+        remaining
+      } else if grow {
+        basis + free * f[i + FACTOR] / sum_factors
+      } else {
+        let scaled = f[i + FACTOR] * basis
+        if sum_scaled > 0.0 { basis + free * scaled / sum_scaled } else { basis }
+      }
+      let lo = f[i + LO_MAIN]
+      let hi = f[i + MAX_MAIN]
+      let mut c = t
+      if known(hi) && c > hi {
+        c = hi
+      }
+      if known(lo) && c < lo {
+        c = lo
+      }
+      let diff = c - t
+      if !(diff == 0.0) {
+        any_clamped = true
+      }
+      f[i + CLAMPED] = diff
+      total = total + diff
+      f[i + TARGET] = c
+      f[i + MAIN] = c
+    }
+    if !any_clamped {
+      return
+    }
+    left = false
+    for k in a..<b {
+      if (flags[k] & FROZEN) != 0 {
+        continue
+      }
+      let v = f[k * ITEM + CLAMPED]
+      if total == 0.0 || (total > 0.0 && v > 0.0) || (total < 0.0 && v < 0.0) {
+        flags[k] = flags[k] | FROZEN
+      } else {
+        left = true
+      }
+    }
+  }
+}
+
+// (a pool of `n` items and the same numbers in plain arrays: some frozen at either end of the line, so the loops over
+// those not frozen start and stop inside it)
+fn hf_pool(r : HfRand, n : Int) -> (Pool, Array[Double], Array[Int]) {
+  let pool = empty_pool(false)
+  pool.reserve(n)
+  let f = Array::make(n * ITEM, 0.0)
+  let flags = Array::make(n, 0)
+  for k in 0..<n {
+    let i = k * ITEM
+    let basis = r.size()
+    let lo = r.bound(0.0, basis)
+    let hi = r.bound(basis, basis + 20.0)
+    f[i + BASIS] = basis
+    f[i + HYP] = if known(lo) || known(hi) { clamp_size(basis, lo, hi) } else { basis }
+    f[i + MARGIN_MAIN] = match r.next() % 5 {
+      0 => -0.0
+      1 => (r.next() % 9).to_double() - 2.0
+      _ => 0.0
+    }
+    let edge = k == 0 || k == n - 1
+    f[i + GROW] = if edge && r.next() % 2 == 0 { 0.0 } else { (r.next() % 4).to_double() * 0.5 }
+    f[i + SHRINK] = if edge && r.next() % 2 == 0 { 0.0 } else { (r.next() % 3).to_double() }
+    f[i + MIN_MAIN] = lo
+    f[i + MAX_MAIN] = hi
+    f[i + PB_MAIN] = (r.next() % 3).to_double()
+    f[i + SOFT_MIN] = if r.next() % 3 == 0 { undef } else { (r.next() % 60).to_double() }
+    flags[k] = r.next() % 64
+  }
+  for i in 0..<(n * ITEM) {
+    pool.f[i] = f[i]
+  }
+  for k in 0..<n {
+    pool.flags[k] = flags[k]
+  }
+  pool.count = n
+  (pool, f, flags)
+}
+
+fn hf_pool_same(pool : Pool, f : Array[Double], flags : Array[Int], n : Int, label : String) -> Unit {
+  for i in 0..<(n * ITEM) {
+    hf_check(pool.f[i].to_bits() == f[i].to_bits(), label + ": slot \{i % ITEM} of item \{i / ITEM}: \{hf_bits(pool.f[i])} vs \{hf_bits(f[i])}")
+  }
+  for k in 0..<n {
+    hf_check(pool.flags[k] == flags[k], label + ": flags of item \{k}")
+  }
+}
+
+test "flex hotpath: resolve_flexible by its bytes matches its checked form across single, many-round and symmetric clamps" {
+  let r = HfRand::{ x: 0x2545F4914F6CDD1DL }
+  for case in 0..<400 {
+    let n = 1 + r.next() % 9
+    let (pool, f, flags) = hf_pool(r, n)
+    // (a line inside the pool's items, or all of them)
+    let a = if n > 2 && case % 3 == 0 { 1 } else { 0 }
+    let b = if n > 3 && case % 5 == 0 { n - 1 } else { n }
+    let mut sum = 0.0
+    for k in a..<b {
+      sum = sum + f[k * ITEM + HYP] + f[k * ITEM + MARGIN_MAIN]
+    }
+    let space = match case % 4 {
+      0 => sum + (r.next() % 300).to_double()
+      1 => sum - (r.next() % 300).to_double()
+      2 => sum
+      _ => (r.next() % 500).to_double()
+    }
+    resolve_flexible(pool, a, b, sum, space)
+    hf_ref_resolve(f, flags, a, b, sum, space)
+    hf_pool_same(pool, f, flags, n, "case \{case}")
+  }
+  // (symmetric clamps that cancel to a total of 0: all of them frozen in that round)
+  let pool = empty_pool(false)
+  pool.reserve(2)
+  let f = Array::make(2 * ITEM, 0.0)
+  let flags = Array::make(2, 0)
+  for k in 0..<2 {
+    let i = k * ITEM
+    f[i + BASIS] = 50.0
+    f[i + HYP] = 50.0
+    f[i + GROW] = 1.0
+    f[i + MIN_MAIN] = if k == 0 { 80.0 } else { undef }
+    f[i + MAX_MAIN] = if k == 1 { 60.0 } else { undef }
+  }
+  for i in 0..<(2 * ITEM) {
+    pool.f[i] = f[i]
+  }
+  pool.count = 2
+  resolve_flexible(pool, 0, 2, 100.0, 140.0)
+  hf_ref_resolve(f, flags, 0, 2, 100.0, 140.0)
+  hf_pool_same(pool, f, flags, 2, "symmetric clamp")
+  hf_check(pool.f[MAIN] == 80.0 && pool.f[ITEM + MAIN] == 60.0, "80 + 60: \{pool.f[MAIN]} \{pool.f[ITEM + MAIN]}")
+  hf_check((pool.flags[0] & FROZEN) != 0 && (pool.flags[1] & FROZEN) != 0, "both frozen")
+}
+
+// (last_resort as it was, its sizes added up from nothing, with no soft least it has to ask a node for)
+fn hf_ref_last_resort(f : Array[Double], a : Int, b : Int, space : Double) -> Unit {
+  let mut used = 0.0
+  for k in a..<b {
+    used = used + f[k * ITEM + MAIN] + f[k * ITEM + MARGIN_MAIN]
+  }
+  let over = used - space
+  if over <= 0.01 {
+    return
+  }
+  let mut room = 0.0
+  let mut widest = 0.0
+  for k in a..<b {
+    let main = f[k * ITEM + MAIN]
+    let lo = f[k * ITEM + SOFT_MIN]
+    if known(lo) && lo < main {
+      room = room + (main - lo)
+      widest = fmax(widest, main)
+    }
+  }
+  if room < over - 0.01 {
+    return
+  }
+  let mut lo = 0.0
+  let mut hi = widest
+  for _ in 0..<60 {
+    let mid = (lo + hi) / 2.0
+    let mut g = 0.0
+    for k in a..<b {
+      let main = f[k * ITEM + MAIN]
+      let least = f[k * ITEM + SOFT_MIN]
+      if known(least) && least < main && main > mid {
+        g = g + main - fmax(mid, least)
+      }
+    }
+    if g > over {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  for k in a..<b {
+    let main = f[k * ITEM + MAIN]
+    let least = f[k * ITEM + SOFT_MIN]
+    if known(least) && least < main && main > hi {
+      f[k * ITEM + MAIN] = fmax(hi, least)
+    }
+  }
+}
+
+test "flex hotpath: last_resort_line gives back its line's sizes with its gaps where it cuts none, and cuts as before" {
+  let r = HfRand::{ x: 0x9E3779B97F4A7C15L }
+  let mut cut = 0
+  let mut kept = 0
+  for case in 0..<300 {
+    let n = 1 + r.next() % 8
+    let (pool, f, flags) = hf_pool(r, n)
+    for k in 0..<n {
+      let main = r.size()
+      pool.f[k * ITEM + MAIN] = main
+      f[k * ITEM + MAIN] = main
+    }
+    let gaps = match case % 3 {
+      0 => 0.0
+      1 => -0.0
+      _ => (r.next() % 40).to_double() * 0.75
+    }
+    let mut sum = 0.0
+    for k in 0..<n {
+      sum = sum + f[k * ITEM + MAIN] + f[k * ITEM + MARGIN_MAIN]
+    }
+    let space = if case % 2 == 0 { sum + 5.0 } else { sum - (r.next() % 120).to_double() }
+    let used = last_resort_line(pool, [], 0, n, gaps, space, undef, undef)
+    hf_ref_last_resort(f, 0, n, space)
+    hf_pool_same(pool, f, flags, n, "case \{case}")
+    // (what layout_flex adds up after it: the gaps, then each item's main size and margin)
+    let mut want = gaps
+    for k in 0..<n {
+      want = want + f[k * ITEM + MAIN] + f[k * ITEM + MARGIN_MAIN]
+    }
+    if known(used) {
+      kept = kept + 1
+      hf_check(used.to_bits() == want.to_bits(), "case \{case}: \{hf_bits(used)} vs \{hf_bits(want)}")
+    } else {
+      cut = cut + 1
+    }
+  }
+  hf_check(cut > 10 && kept > 10, "both cut and kept lines: \{cut} \{kept}")
+}
+
+test "flex hotpath: rows that overflow, wrap back or wrap past their room lay out as their wrap-forward mirrors" {
+  // (a row wrapping back from its foot: each item as the plain wrapping row has it, its top mirrored in the row)
+  let make = fn(reverse : Bool) -> (Node, Array[Node]) {
+    let row = Node::new()
+    row.style.set_direction(FlexDirection::Row)
+    row.style.set_wrap(if reverse { FlexWrap::WrapReverse } else { FlexWrap::Wrap })
+    row.style.set_width(Dim::Pt(100.0))
+    row.style.set_height(Dim::Pt(90.0))
+    let kids = []
+    for i in 0..<7 {
+      let k = Node::new()
+      k.style.set_width(Dim::Pt(30.0 + (i % 3).to_double() * 5.5))
+      k.style.set_height(Dim::Pt(10.0 + (i % 4).to_double()))
+      row.add(k)
+      kids.push(k)
+    }
+    (row, kids)
+  }
+  let (fwd, fk) = make(false)
+  let (rev, rk) = make(true)
+  compute(fwd, round=false)
+  compute(rev, round=false)
+  for i in 0..<fk.length() {
+    hf_check(fk[i].left.to_bits() == rk[i].left.to_bits() && fk[i].width.to_bits() == rk[i].width.to_bits(), "wrap-reverse \{i}: along the line as forward")
+    hf_check(fk[i].height == rk[i].height && rk[i].top + rk[i].height <= 90.0 && rk[i].top >= 0.0, "wrap-reverse \{i}: in the row")
+  }
+  // (a row over its room: the widest cut down to its least, last_resort; under it, none cut)
+  for room in [60.0, 400.0] {
+    let row = Node::new()
+    row.style.set_direction(FlexDirection::Row)
+    row.style.set_width(Dim::Pt(room))
+    let kids = []
+    for i in 0..<3 {
+      let k = Node::new()
+      k.style.set_width(Dim::Pt(50.0 + i.to_double() * 10.0))
+      k.style.shrink = 0.0
+      k.style.soft_min_to(10.0) |> ignore
+      row.add(k)
+      kids.push(k)
+    }
+    compute(row, round=false)
+    let mut total = 0.0
+    for k in kids {
+      total = total + k.width
+    }
+    if room > 200.0 {
+      hf_check(kids[0].width == 50.0 && kids[1].width == 60.0 && kids[2].width == 70.0, "none cut in room")
+    } else {
+      hf_check(total <= room + 0.02 && kids[0].width >= 10.0, "cut down to the room: \{total}")
+    }
+  }
+}
+
+// ── 3. size caches by their bits ──────────────────────────────────────────────
+
+test "flex hotpath: size caches told apart to the bit by their bytes (+0.0, -0.0, NaN payloads)" {
+  let vals = [0.0, -0.0, undef, hf_nan(1L), hf_nan(2L), Double::from_bits(0xFFF8000000000001L), 1.0, -1.0, 1.0e300, 1.0 / 0.0]
+  let c = FixedArray::make(CACHE_P_SLOTS + 8, 0.0)
+  let r = HfRand::{ x: 0x123456789ABCDEFL }
+  for case in 0..<500 {
+    let e = Array::make(8, 0.0)
+    for j in 0..<8 {
+      e[j] = vals[r.next() % vals.length()]
+    }
+    for j in 0..<8 {
+      c[CACHE_P_SLOTS + j] = e[j]
+    }
+    for j in 0..<CACHE_P_SLOTS {
+      c[j] = e[j]
+    }
+    hf_check(cache_same_at(c, CACHE_P_SLOTS, e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]), "case \{case}: same bits")
+    hf_check(cache_p_same(c, e[0], e[1], e[2], e[3], e[4], e[5]), "case \{case}: same p_* bits")
+    // (one slot to other bits: told apart, as its checked form tells them)
+    let j = r.next() % 8
+    let other = vals[r.next() % vals.length()]
+    let differs = other.to_bits() != e[j].to_bits()
+    c[CACHE_P_SLOTS + j] = other
+    hf_check(cache_same_at(c, CACHE_P_SLOTS, e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]) == !differs, "case \{case}: slot \{j}")
+    if j < CACHE_P_SLOTS {
+      c[j] = other
+      hf_check(cache_p_same(c, e[0], e[1], e[2], e[3], e[4], e[5]) == !differs, "case \{case}: p_* slot \{j}")
+    }
+    let d = FixedArray::make(CACHE_P_SLOTS + 8, 0.0)
+    for i in 0..<d.length() {
+      d[i] = c[i]
+    }
+    hf_check(cache_same_slots(c, d, 0, d.length()) && cache_same_slots(c, d, 3, 3), "case \{case}: copies the same")
+    d[CACHE_P_SLOTS + j] = e[j]
+    hf_check(cache_same_slots(c, d, 0, d.length()) == !differs, "case \{case}: copy told apart")
+  }
+  // (an entry past the end, however far: none there, nothing read)
+  hf_check(!cache_same_at(c, 2147483645, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), "entry past the end")
+  hf_check(!cache_same_at(c, CACHE_P_SLOTS + 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), "entry running past the end")
+  hf_check(!cache_same_slots(c, c, 0, 2147483647), "slots past the end")
+  // (interned: each sign of zero and NaN its own, found again as made)
+  let a = cache_intern_m1(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)
+  let b = cache_intern_m1(-0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)
+  let n1 = cache_intern_m1(hf_nan(1L), 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)
+  let n2 = cache_intern_m1(hf_nan(2L), 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0)
+  hf_check(!physical_equal(a, b) && !physical_equal(n1, n2) && !physical_equal(a, n1), "apart")
+  hf_check(physical_equal(cache_intern_m1(-0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0), b), "-0.0 found again")
+  hf_check(physical_equal(cache_intern_m1(hf_nan(2L), 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0), n2), "NaN found again")
+  let pa = cache_intern_with_p(a, 8, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0)
+  let pb = cache_intern_with_p(a, 8, -0.0, 1.0, 2.0, 3.0, 4.0, 5.0)
+  let pn = cache_intern_with_p(a, 8, 0.0, 1.0, 2.0, 3.0, 4.0, hf_nan(3L))
+  hf_check(!physical_equal(pa, pb) && !physical_equal(pa, pn), "with p_* apart")
+  hf_check(physical_equal(cache_intern_with_p(a, 8, -0.0, 1.0, 2.0, 3.0, 4.0, 5.0), pb), "with p_* -0.0 found again")
+  hf_check(physical_equal(cache_intern_with_p(a, 8, 0.0, 1.0, 2.0, 3.0, 4.0, hf_nan(3L)), pn), "with p_* NaN found again")
+  hf_check(pb[0].to_bits() == (-0.0).to_bits() && pn[5].to_bits() == hf_nan(3L).to_bits(), "with p_* written to the bit")
+  hf_check(shared_caches_intact(), "shared caches intact")
+}
+
+test "flex hotpath: nodes laid out alike share caches found in the memo and by their hash; one resized gets its own" {
+  // (a row of 40 alike leaves in a column whose width changes: their caches shared and found again; one leaf's own
+  // width changed each time, given its own)
+  let root = Node::new()
+  root.style.set_direction(FlexDirection::Column)
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  root.add(row)
+  let leaves = []
+  for i in 0..<40 {
+    let leaf = Node::new()
+    leaf.style.grow = 1.0
+    leaf.style.set_height(Dim::Pt(12.0 + (i % 2).to_double()))
+    row.add(leaf)
+    leaves.push(leaf)
+  }
+  let odd = Node::new()
+  odd.style.set_height(Dim::Pt(9.0))
+  row.add(odd)
+  let widths = [300.0, 301.5, 300.0, 299.25, 301.5, 300.0, 333.0, 300.0]
+  for step, w in widths {
+    root.style.set_width(Dim::Pt(w))
+    odd.style.set_width(Dim::Pt(10.0 + step.to_double()))
+    compute(root)
+    // (a fresh tree as laid out once, to the bit)
+    let fresh = Node::new()
+    fresh.style.set_direction(FlexDirection::Column)
+    fresh.style.set_width(Dim::Pt(w))
+    let frow = Node::new()
+    frow.style.set_direction(FlexDirection::Row)
+    fresh.add(frow)
+    for i in 0..<40 {
+      let leaf = Node::new()
+      leaf.style.grow = 1.0
+      leaf.style.set_height(Dim::Pt(12.0 + (i % 2).to_double()))
+      frow.add(leaf)
+    }
+    let fodd = Node::new()
+    fodd.style.set_height(Dim::Pt(9.0))
+    fodd.style.set_width(Dim::Pt(10.0 + step.to_double()))
+    frow.add(fodd)
+    compute(fresh)
+    hf_same_tree(root, fresh, "step \{step}")
+    // (alike leaves: the same sizes kept to the bit, in one cache shared between those of the same height while none
+    // of them was laid out at a size other than it was first)
+    for i in 2..<40 {
+      let c = leaves[i].cache
+      let d = leaves[i % 2].cache
+      hf_check(c.length() == d.length() && cache_same_slots(c, d, 0, c.length()), "step \{step}: leaf \{i} as its alike")
+    }
+    if step < 2 {
+      hf_check(physical_equal(leaves[0].cache, leaves[2].cache) && physical_equal(leaves[1].cache, leaves[3].cache), "step \{step}: shared")
+      hf_check(!leaves[0].cache_owned(), "step \{step}: none of its own")
+    }
+  }
+  hf_check(odd.cache_owned(), "laid out at a new size each time: its own")
+  hf_check(shared_caches_intact(), "shared caches intact")
+}
+
+// ── 4. children walked again where a measure can have changed them ────────────
+
+test "flex hotpath: a sibling hidden or laid over the rest by a measure mid-layout is still left out" {
+  // (the sibling hidden laid out before the measure that hides it, and taken from the flow before: only the walk after
+  // the layout leaves it out; with one laid over the rest too, after it)
+  for case in 0..<6 {
+    let how = case % 3
+    let also_abs = case >= 3
+    let hide = [false]
+    let row = Node::new()
+    row.style.set_direction(FlexDirection::Row)
+    row.style.set_width(Dim::Pt(200.0))
+    let b = Node::new()
+    b.style.set_width(Dim::Pt(30.0))
+    b.style.set_height(Dim::Pt(10.0))
+    let c = Node::new()
+    c.style.set_width(Dim::Pt(20.0))
+    c.style.set_height(Dim::Pt(8.0))
+    let mutate = fn() {
+      if hide[0] {
+        b.style.set_display(Display::DisplayNone)
+        // (the measure counters anyone may write set back: none of what the layout tells by)
+        counters[2] = 0
+        if also_abs {
+          c.style.set_position(PositionType::Absolute)
+        }
+        hide[0] = false
+      }
+    }
+    let a = Node::new()
+    if how == 0 {
+      // (measured as a leaf: measured_size)
+      a.set_measure(fn(_w, _wm, _h, _hm) {
+        mutate()
+        (40.0, 12.0)
+      })
+    } else if how == 1 {
+      // (a container told its room)
+      a.set_room(true)
+      a.set_measure(fn(_w, _wm, _h, _hm) {
+        mutate()
+        (0.0, 0.0)
+      })
+      let inside = Node::new()
+      inside.style.set_width(Dim::Pt(40.0))
+      inside.style.set_height(Dim::Pt(12.0))
+      a.add(inside)
+    } else {
+      // (one row deeper: its own layout measured, the row's children changed from under it)
+      let inner = Node::new()
+      inner.set_measure(fn(_w, _wm, _h, _hm) {
+        mutate()
+        (40.0, 12.0)
+      })
+      a.add(inner)
+    }
+    row.add(b)
+    row.add(a)
+    row.add(c)
+    compute(row)
+    hf_check(b.width == 30.0 && c.width == 20.0, "case \{case}: laid out as given first")
+    hide[0] = true
+    compute(row)
+    hf_check(b.style.display() == Display::DisplayNone, "case \{case}: hidden by the measure")
+    hf_check(b.left == 0.0 && b.top == 0.0 && b.width == 0.0 && b.height == 0.0, "case \{case}: hidden mid-layout, of no size: \{b.width}")
+    hf_idle("case \{case}")
+    // (laid out again, as one hidden and laid over the rest from the start)
+    compute(row)
+    let fresh = Node::new()
+    fresh.style.set_direction(FlexDirection::Row)
+    fresh.style.set_width(Dim::Pt(200.0))
+    let fa = Node::new()
+    if how == 0 {
+      fa.set_measure(fn(_w, _wm, _h, _hm) { (40.0, 12.0) })
+    } else if how == 1 {
+      fa.set_room(true)
+      fa.set_measure(fn(_w, _wm, _h, _hm) { (0.0, 0.0) })
+      let inside = Node::new()
+      inside.style.set_width(Dim::Pt(40.0))
+      inside.style.set_height(Dim::Pt(12.0))
+      fa.add(inside)
+    } else {
+      let inner = Node::new()
+      inner.set_measure(fn(_w, _wm, _h, _hm) { (40.0, 12.0) })
+      fa.add(inner)
+    }
+    let fb = Node::new()
+    fb.style.set_width(Dim::Pt(30.0))
+    fb.style.set_height(Dim::Pt(10.0))
+    fb.style.set_display(Display::DisplayNone)
+    let fc = Node::new()
+    fc.style.set_width(Dim::Pt(20.0))
+    fc.style.set_height(Dim::Pt(8.0))
+    if also_abs {
+      fc.style.set_position(PositionType::Absolute)
+    }
+    fresh.add(fb)
+    fresh.add(fa)
+    fresh.add(fc)
+    compute(fresh)
+    hf_same_tree(row, fresh, "case \{case}: laid out again")
+  }
+}
+
+test "flex hotpath: children all in the flow walk none, display none, contents and absolute ones walk as before" {
+  // (one of each beside plain ones, the one child alone in kid0 too)
+  for kids in 1..<5 {
+    for odd in 0..<4 {
+      let row = Node::new()
+      row.style.set_direction(FlexDirection::Row)
+      row.style.set_width(Dim::Pt(120.0))
+      let fresh = Node::new()
+      fresh.style.set_direction(FlexDirection::Row)
+      fresh.style.set_width(Dim::Pt(120.0))
+      for tree in [row, fresh] {
+        for i in 0..<kids {
+          let k = Node::new()
+          k.style.set_width(Dim::Pt(10.0 + i.to_double()))
+          k.style.set_height(Dim::Pt(5.0))
+          if i == kids - 1 {
+            match odd {
+              1 => k.style.set_display(Display::DisplayNone)
+              2 => {
+                k.style.set_display(Display::Contents)
+                let g = Node::new()
+                g.style.set_width(Dim::Pt(7.0))
+                g.style.set_height(Dim::Pt(3.0))
+                k.add(g)
+              }
+              3 => k.style.set_position(PositionType::Absolute)
+              _ => ()
+            }
+          }
+          tree.add(k)
+        }
+      }
+      // (laid out shown first, then as said: what was laid out of it before forgotten)
+      compute(row)
+      let last = row.kid_at(kids - 1)
+      if odd == 1 {
+        last.style.set_display(Display::Flex)
+        compute(row)
+        hf_check(last.width > 0.0, "shown first")
+        last.style.set_display(Display::DisplayNone)
+      }
+      compute(row)
+      compute(fresh)
+      hf_same_tree(row, fresh, "\{kids} children, odd \{odd}")
+      if odd == 1 {
+        hf_check(last.width == 0.0 && last.height == 0.0, "hidden, of no size")
+      }
+    }
+  }
+}
+
+test "flex hotpath: one left out by its row, laid over the rest after, is in again with nothing else changed" {
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_width(Dim::Pt(50.0))
+  row.style.set_fits(true)
+  let kids = []
+  for i in 0..<3 {
+    let k = Node::new()
+    k.style.set_width(Dim::Pt(30.0))
+    k.style.set_height(Dim::Pt(6.0 + i.to_double()))
+    k.style.shrink = 0.0
+    k.style.set_drop(i + 1)
+    row.add(k)
+    kids.push(k)
+  }
+  compute(row)
+  let mut out = -1
+  for i, k in kids {
+    if k.left_out() {
+      out = i
+    }
+  }
+  hf_check(out >= 0, "one left out by the row")
+  // (the row keeps all now, the one left out laid over the rest: on no line of the flow, back from being left out)
+  row.style.set_fits(false)
+  kids[out].style.set_position(PositionType::Absolute)
+  compute(row)
+  hf_check(!kids[out].left_out(), "laid over the rest: in again")
+  for k in kids {
+    hf_check(!k.left_out(), "none left out")
+  }
+}
+
+// (a column holding `sib` (23 × 11), then `item`, whose way's curve hides `sib` the first time it is called with
+// `hide` set: `sib` laid out first, then left out as one hidden mid-layout)
+fn hf_curve_hides(item : Node, sib : Node, hide : Array[Bool], label : String) -> Unit {
+  let col = Node::new()
+  col.style.set_direction(FlexDirection::Column)
+  col.style.set_align_items(Align::FlexStart)
+  col.style.set_width(Dim::Pt(200.0))
+  col.add(sib)
+  col.add(item)
+  compute(col, round=false)
+  hf_check(sib.width == 23.0 && sib.height == 11.0, label + ": laid out first: \{sib.width} × \{sib.height}")
+  hide[0] = true
+  compute(col, round=false)
+  hf_check(!hide[0], label + ": its curve called in the layout")
+  hf_check(sib.style.display() == Display::DisplayNone, label + ": hidden by the curve")
+  hf_check(sib.left == 0.0 && sib.top == 0.0 && sib.width == 0.0 && sib.height == 0.0, label + ": hidden mid-layout, of no size: \{sib.width} × \{sib.height}")
+  hf_idle(label)
+}
+
+fn hf_sib() -> Node {
+  let sib = Node::new()
+  sib.style.set_width(Dim::Pt(23.0))
+  sib.style.set_height(Dim::Pt(11.0))
+  sib
+}
+
+// (a curve hiding `sib` the first time it is called with `hide` set (and setting the measure counters anyone may write
+// back), counting its calls)
+fn hf_hiding_curve(sib : Node, hide : Array[Bool], calls : Array[Int]) -> (Double) -> Double {
+  fn(x : Double) -> Double {
+    calls[0] = calls[0] + 1
+    if hide[0] {
+      hide[0] = false
+      sib.style.set_display(Display::DisplayNone)
+      counters[2] = 0
+    }
+    x
+  }
+}
+
+test "flex hotpath: a sibling hidden by a come_spec curve mid-layout is left out" {
+  let hide = [false]
+  let calls = [0]
+  let sib = hf_sib()
+  let item = Node::new()
+  item.style.set_height(Dim::Pt(40.0))
+  item.style.set_width(Dim::Pt(30.0))
+  let come = item.style.come_mut()
+  come.come_at = 0.0
+  come.come_now = 100.0
+  come.come_from = 0.0
+  come.come_v = 0.0
+  come.come_to = 1.0
+  come.come_spec = Some((300.0, hf_hiding_curve(sib, hide, calls)))
+  hf_curve_hides(item, sib, hide, "come_spec")
+  // (as many calls as base code makes)
+  hf_check(calls[0] == HF_SPEC_CALLS, "come_spec curve called \{calls[0]} times")
+}
+
+test "flex hotpath: a sibling hidden by a curtain run's group curve mid-layout is left out" {
+  let hide = [false]
+  let calls = [0]
+  let sib = hf_sib()
+  let run = CurtainRun::new([30.0], 0.0, 0.0, 30.0, 0.0)
+  let group = ComeGroup::new(0.0)
+  group.spec = Some((200.0, hf_hiding_curve(sib, hide, calls)))
+  let slot = Node::new()
+  slot.style.set_direction(FlexDirection::Column)
+  slot.style.set_width(Dim::Pt(30.0))
+  let inside = Node::new()
+  inside.style.set_height(Dim::Pt(30.0))
+  slot.add(inside)
+  slot.style.set_come_curtain(Some((run, 0)))
+  let come = slot.style.come_mut()
+  come.come_at = 0.0
+  come.come_to = 1.0
+  come.come_now = 50.0
+  group.members.push(slot.style)
+  let other = Style::new()
+  other.come_mut().come_goal = 10.0
+  group.members.push(other)
+  come_group_set(group)
+  hf_curve_hides(slot, sib, hide, "curtain group")
+  hf_check(calls[0] == HF_CURTAIN_CALLS, "curtain group curve called \{calls[0]} times")
+}
+
+// ── 5. rounding ───────────────────────────────────────────────────────────────
+
+// (round_layout_at as it was, each edge by Double::round, each node written after what it holds)
+fn hf_ref_round_at(n : Node, abs_x : Double, abs_y : Double, abs_x_r : Double, abs_y_r : Double) -> Unit {
+  let nl = n.left
+  let nt = n.top
+  let nw = n.width
+  let nh = n.height
+  let mut x = abs_x
+  let mut l = 0.0
+  let mut xr = abs_x_r
+  if nl.to_bits() != 0L || abs_x.to_bits() == NEG_ZERO_BITS {
+    x = abs_x + nl
+    l = nl.round()
+    xr = x.round()
+  }
+  let mut y = abs_y
+  let mut t = 0.0
+  let mut yr = abs_y_r
+  if nt.to_bits() != 0L || abs_y.to_bits() == NEG_ZERO_BITS {
+    y = abs_y + nt
+    t = nt.round()
+    yr = y.round()
+  }
+  let w = if nw.to_bits() == 0L && x.abs() < 1.0e300 && x.to_bits() != NEG_ZERO_BITS {
+    0.0
+  } else {
+    (x + nw).round() - xr
+  }
+  let h = if nh.to_bits() == 0L && y.abs() < 1.0e300 && y.to_bits() != NEG_ZERO_BITS {
+    0.0
+  } else {
+    (y + nh).round() - yr
+  }
+  for i in 0..<n.kid_count() {
+    hf_ref_round_at(n.kid_at(i), x, y, xr, yr)
+  }
+  n.left = l
+  n.top = t
+  n.width = w
+  n.height = h
+}
+
+// (a tree `depth` deep, each level a few leaves and one that goes on down, its edges from `vals`; the same twice)
+fn hf_round_tree(vals : Array[Double], depth : Int, seed : Int) -> Node {
+  let n = Node::new()
+  n.left = vals[seed % vals.length()]
+  n.top = vals[(seed * 7 + 1) % vals.length()]
+  n.width = vals[(seed * 3 + 2) % vals.length()]
+  n.height = vals[(seed * 5 + 3) % vals.length()]
+  if depth > 0 {
+    for i in 0..<(seed % 3) {
+      n.add(hf_round_tree(vals, 0, seed * 11 + i))
+    }
+    n.add(hf_round_tree(vals, depth - 1, seed + 1))
+  }
+  n
+}
+
+test "flex hotpath: round_layout_at writing a node before what it holds rounds as before, to the bit" {
+  let vals = [0.5, -0.5, 1.5, -1.5, 2.5, -2.5, -0.0, 0.0, 0.49999999999999994, -0.49999999999999994, 10.25, 3.75, 1.0e15 + 0.5, 4503599627370495.5, 7.0 / 3.0]
+  for seed in 0..<40 {
+    let a = hf_round_tree(vals, 30 + seed, seed)
+    let b = hf_round_tree(vals, 30 + seed, seed)
+    let xs = [0.0, -0.0, 0.5, -2.5]
+    let ys = [0.0, -0.0, -0.5, 1.5]
+    for at in 0..<xs.length() {
+      let x = xs[at]
+      let y = ys[at]
+      round_layout(a, x, y)
+      hf_ref_round_at(b, x, y, x.round(), y.round())
+      hf_same_tree(a, b, "seed \{seed} at \{x}, \{y}")
+    }
+  }
+  // (a deep chain, each node the one child of the one above: kid0's rounding the last thing done)
+  let mut top = Node::new()
+  let chain = top
+  for i in 0..<2000 {
+    let k = Node::new()
+    k.left = vals[i % vals.length()]
+    k.top = vals[(i + 3) % vals.length()]
+    k.width = vals[(i + 5) % vals.length()]
+    k.height = vals[(i + 7) % vals.length()]
+    top.add(k)
+    top = k
+  }
+  let copy = Node::new()
+  let mut ct = copy
+  for i in 0..<2000 {
+    let k = Node::new()
+    k.left = vals[i % vals.length()]
+    k.top = vals[(i + 3) % vals.length()]
+    k.width = vals[(i + 5) % vals.length()]
+    k.height = vals[(i + 7) % vals.length()]
+    ct.add(k)
+    ct = k
+  }
+  round_layout(chain, -0.0, 0.5)
+  hf_ref_round_at(copy, -0.0, 0.5, (-0.0).round(), (0.5).round())
+  hf_same_tree(chain, copy, "chain")
+}
+
+test "flex hotpath: the byte step and the most items a pool takes, written out, are as ITEM says" {
+  hf_check(item_at(1) == (ITEM * 8).to_int64(), "an item's bytes")
+  hf_check(item_at(3) - item_at(2) == (ITEM * 8).to_int64(), "a step between items")
+  // (Pool::grow_to's most: 2147483647 / ITEM)
+  hf_check(79536431 == 2147483647 / ITEM, "the most items a pool takes")
+}
+
+// (how many times base code calls each curve in the two layouts above)
+let HF_SPEC_CALLS : Int = 4
+
+let HF_CURTAIN_CALLS : Int = 12
