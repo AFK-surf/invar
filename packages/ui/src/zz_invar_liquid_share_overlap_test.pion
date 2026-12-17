@@ -1,0 +1,18 @@
+import "paint"
+import "view"
+
+test "unmerged liquid capsules take a new capture on overlap and share across a gap" {
+  let pill = paint::Glass::liquid(blur=2.0, merge=0.0).sharing()
+  let t = Tester::tree(fn(root : view::View) {
+    for x in [10.0, 70.0, 160.0] {
+      let _ = root.box(fn(v : view::View) {
+        let _ = v.over_xy(x, 10.0).size(80.0, 40.0).glass(view::Live::Is(Some(pill)))
+      })
+    }
+  }, w=260.0, h=60.0)
+  let drawn = t.drawn_glass()
+  debug_assert(drawn.length() == 3, "expected three liquid capsules")
+  debug_assert(drawn[0].5 != drawn[1].5, "overlapping liquid capsules need separate captures")
+  debug_assert(drawn[1].5 == drawn[2].5, "liquid capsules separated by 10pt share a capture")
+  t.dispose()
+}

@@ -17,6 +17,7 @@ fn lg_capsule_glass(
   blur~ : Double = 1.2,
   merge~ : Double = 0.0,
   adaptive~ : Bool = false,
+  sharing~ : Bool = true,
 ) -> paint::Glass {
   let d = dark
   let tinted = tint != clear
@@ -36,7 +37,7 @@ fn lg_capsule_glass(
   } else {
     0xFAFAFAFFL
   }
-  paint::Glass::liquid(
+  let g = paint::Glass::liquid(
     blur=blur,
     tint=glass_tint,
     solid=solid,
@@ -48,6 +49,7 @@ fn lg_capsule_glass(
     merge=merge,
     adaptive=adaptive,
   )
+  if sharing { g.sharing() } else { g }
 }
 
 /// Progressive scroll-edge frosted glass for an explicit `dark` flag.
