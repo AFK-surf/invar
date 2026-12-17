@@ -849,7 +849,8 @@ fn Damage::group_glass(self : Damage, a : FixedArray[Float], k : Int, out : Arra
     None => return
     Some(g) => if g.heads.is_empty() && g.glass.is_empty() { return }
   }
-  self.group_glass_walk(group_at(a, k), k, out, old, 0)
+  let o = k * inst_size
+  self.group_glass_walk(group_at(a, k).with_shift_from(a[o], a[o + 1]), k, out, old, 0)
 }
 
 fn Damage::group_glass_walk(self : Damage, at : GroupAt, k : Int, out : Array[GlassBox], old : Bool, depth : Int) -> Unit {

@@ -869,6 +869,8 @@ pub fn Damage::moved(
   more.clear()
   let more_at = self.scratch_shift_more_at
   more_at.clear()
+  let old_changed = self.scratch_old_changed
+  old_changed.clear()
   let mut shift_val : Option[ScrollShift] = None
   if shift_slot >= 0 {
     let u_shift = changed_u[shift_slot]
@@ -880,7 +882,7 @@ pub fn Damage::moved(
         return None
       }
     }
-    shift_val = self.shift_try_moved(prev, self.kept_seg, inst, k_shift, u_shift, changed_u, changed_k, scale, window, more, more_at)
+    shift_val = self.shift_try_moved(prev, self.kept_seg, inst, k_shift, u_shift, changed_u, changed_k, scale, window, more, more_at, old_changed)
     if shift_val is None && self.is_list_head_pair(prev, u_shift, inst, k_shift) {
       return None
     }
@@ -917,8 +919,6 @@ pub fn Damage::moved(
   layers_were.clear()
   let spans_were = self.scratch_spans_were
   spans_were.clear()
-  let old_changed = self.scratch_old_changed
-  old_changed.clear()
   // (each changed, in the order Damage::changed takes them: the header only moved last, none of it where it is shifted)
   let n_changed = changed_k.length()
   if self.has_group_glass(true) {
@@ -3221,7 +3221,7 @@ fn Damage::changed(
   }
   if shift_k >= 0 && !self.scratch_whole {
     if self.head_same(prev, shift_k, inst, shift_k, seg_old, n_old, seg, count) &&
-    self.shift_try(prev, seg_old, inst, seg, shift_k, scale, window, parts, orders) {
+    self.shift_try(prev, seg_old, inst, seg, shift_k, scale, window, parts, orders, old_changed) {
       if self.step_known && !step_skipped(step_skip, shift_k) {
         self.pair_step_from(prev, shift_k, inst, shift_k, shift_diff)
       }
