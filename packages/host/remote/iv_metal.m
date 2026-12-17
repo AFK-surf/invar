@@ -141,6 +141,7 @@ iv_result iv_gpu_destroy(iv_gpu *gpu) {
   free(under_now);
   under_now = NULL;
   under_now_cap = under_now_n = 0;
+  // Warmup jobs still use dev and publish into kpipe until the group drains.
   dispatch_group_wait(kinds_made, DISPATCH_TIME_FOREVER);
   for (int i = 0; i < MB_KINDS; ++i) {
     kpipe[i] = nil;
@@ -185,22 +186,15 @@ iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
   pass_error = IV_OK;
   prepare_pipelines();
   if (!mpipe || !hpipe || !hopipe || !fpipe || !ppipe || !ppipe_deep || !cpipe ||
-      !csub_mask || !csub_bgra || !csub_rgba || !csub_deep || !adpipe || !adpeakpipe || !veilpipe ||
+      !kpipe[4] || !csub_mask || !csub_bgra || !csub_rgba || !csub_deep || !adpipe || !adpeakpipe || !veilpipe ||
       !atlas || !stand_tex || !stand_catlas) {
     iv_gpu_destroy(service);
     return IV_UNSUPPORTED;
   }
   service->blank = atlas;
   atlas = nil;
-  // Start with the same specialized sampling as offscreen reads, including after a restart.
+  // kind_pipe uses the general pipeline until each remaining specialization is ready.
   for (int i = 0; i < MB_KINDS; ++i) if (has_own_pipe(i)) kind_pipe_ask(i);
-  dispatch_group_wait(kinds_made, DISPATCH_TIME_FOREVER);
-  for (int i = 0; i < MB_KINDS; ++i) {
-    if (has_own_pipe(i) && !kpipe[i]) {
-      iv_gpu_destroy(service);
-      return IV_UNSUPPORTED;
-    }
-  }
   *out = service;
   return IV_OK;
 }

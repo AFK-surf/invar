@@ -2744,69 +2744,59 @@ static id<MTLTexture> atlas_initial(int color) {
   return atlas_texture(color, atlas_initial_side(color ? MB_ATLAS_COLOR_SIDE : MB_ATLAS_SIDE, pages), pages);
 }
 
+static id<MTLRenderPipelineState> make_post_pipe(id<MTLLibrary> lib, MTLPixelFormat fmt, NSString *frag) {
+  MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+  d.vertexFunction = [lib newFunctionWithName:@"vpost"];
+  d.fragmentFunction = [lib newFunctionWithName:frag];
+  d.colorAttachments[0].pixelFormat = fmt;
+  NSError *err = nil;
+  id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&err];
+  if (!p) NSLog(@"%@ pipeline (format %lu): %@", frag, (unsigned long)fmt, err);
+  return p;
+}
+
 static void prepare_pipelines(void) {
   NSError *err = nil;
   id<MTLLibrary> lib = [dev newLibraryWithSource:shader_src options:nil error:&err];
-  if (!lib) NSLog(@"shader: %@", err);
+  if (!lib) {
+    NSLog(@"shader: %@", err);
+    return;
+  }
   shader_lib = lib;
-  mpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1);
-  hpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, NO, @"fmain", -1);
-  hopipe = make_pipe_src(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1, MTLBlendFactorZero);
-  fpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fflat", -1);
-  rpipe_rect = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"frect", -1);
+  // Each job owns its descriptor and writes one slot. Publish aliases only after all jobs finish.
+  dispatch_block_t jobs[] = {
+    ^{ mpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1); },
+    ^{ hpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, NO, @"fmain", -1); },
+    ^{ hopipe = make_pipe_src(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", -1, MTLBlendFactorZero); },
+    ^{ fpipe = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fflat", -1); },
+    ^{ rpipe_rect = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"frect", -1); },
+    ^{ rpipe_ui = make_fast_ui_pipe(lib, MTLPixelFormatBGRA8Unorm); },
+    ^{ ppipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fpost"); },
+    ^{ ppipe_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fpost"); },
+    ^{ cpipe = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy"); },
+    ^{ csub_bgra = make_post_pipe(lib, MTLPixelFormatBGRA8Unorm, @"fcopy_sub"); },
+    ^{ csub_rgba = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fcopy_sub"); },
+    ^{ csub_deep = make_post_pipe(lib, MTLPixelFormatRGBA16Float, @"fcopy_sub"); },
+#ifdef MB_REMOTE_UPLOAD
+    // The general shader samples images linearly. Remote frames need mb_sample_pic from the first draw.
+    ^{ kpipe[4] = make_pipe(lib, MTLPixelFormatBGRA8Unorm, YES, @"fmain", 4); },
+    ^{ csub_mask = make_post_pipe(lib, MTLPixelFormatR8Unorm, @"fcopy_sub"); },
+#endif
+    ^{ adpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad"); },
+    ^{ adpeakpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fad_peak"); },
+    ^{ veilpipe = make_post_pipe(lib, MTLPixelFormatRGBA8Unorm, @"fveil"); },
+  };
+  dispatch_group_t base_group = dispatch_group_create();
+  dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+  for (size_t i = 0; i < sizeof(jobs) / sizeof(jobs[0]); ++i)
+    dispatch_group_async(base_group, q, jobs[i]);
+  dispatch_group_wait(base_group, DISPATCH_TIME_FOREVER);
+#ifdef MB_REMOTE_UPLOAD
+  atomic_store_explicit(&kpipe_state[4], 2, memory_order_release);
+#endif
   rpipe_off = mpipe;
   rpipe_rect_off = rpipe_rect;
-  rpipe_ui = make_fast_ui_pipe(lib, MTLPixelFormatBGRA8Unorm);
   rpipe_ui_off = rpipe_ui;
-  MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-  pd.vertexFunction = [lib newFunctionWithName:@"vpost"];
-  pd.fragmentFunction = [lib newFunctionWithName:@"fpost"];
-  pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-  ppipe = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
-  if (!ppipe) NSLog(@"post pipeline: %@", err);
-  pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
-  ppipe_deep = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
-  if (!ppipe_deep) NSLog(@"post pipeline: %@", err);
-  MTLRenderPipelineDescriptor *cd = [MTLRenderPipelineDescriptor new];
-  cd.vertexFunction = [lib newFunctionWithName:@"vpost"];
-  cd.fragmentFunction = [lib newFunctionWithName:@"fcopy"];
-  cd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-  cpipe = [dev newRenderPipelineStateWithDescriptor:cd error:&err];
-  if (!cpipe) NSLog(@"copy pipeline: %@", err);
-  MTLRenderPipelineDescriptor *csd = [MTLRenderPipelineDescriptor new];
-  csd.vertexFunction = [lib newFunctionWithName:@"vpost"];
-  csd.fragmentFunction = [lib newFunctionWithName:@"fcopy_sub"];
-  csd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-  csub_bgra = [dev newRenderPipelineStateWithDescriptor:csd error:&err];
-  if (!csub_bgra) NSLog(@"copy sub bgra pipeline: %@", err);
-  csd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-  csub_rgba = [dev newRenderPipelineStateWithDescriptor:csd error:&err];
-  if (!csub_rgba) NSLog(@"copy sub rgba pipeline: %@", err);
-  csd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
-  csub_deep = [dev newRenderPipelineStateWithDescriptor:csd error:&err];
-  if (!csub_deep) NSLog(@"copy sub deep pipeline: %@", err);
-#ifdef MB_REMOTE_UPLOAD
-  csd.colorAttachments[0].pixelFormat = MTLPixelFormatR8Unorm;
-  csub_mask = [dev newRenderPipelineStateWithDescriptor:csd error:&err];
-#endif
-  MTLRenderPipelineDescriptor *ad = [MTLRenderPipelineDescriptor new];
-  ad.vertexFunction = [lib newFunctionWithName:@"vpost"];
-  ad.fragmentFunction = [lib newFunctionWithName:@"fad"];
-  ad.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-  adpipe = [dev newRenderPipelineStateWithDescriptor:ad error:&err];
-  if (!adpipe) NSLog(@"adaptive pipeline: %@", err);
-  MTLRenderPipelineDescriptor *apd = [MTLRenderPipelineDescriptor new];
-  apd.vertexFunction = [lib newFunctionWithName:@"vpost"];
-  apd.fragmentFunction = [lib newFunctionWithName:@"fad_peak"];
-  apd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-  adpeakpipe = [dev newRenderPipelineStateWithDescriptor:apd error:&err];
-  if (!adpeakpipe) NSLog(@"adaptive peak pipeline: %@", err);
-  MTLRenderPipelineDescriptor *vd = [MTLRenderPipelineDescriptor new];
-  vd.vertexFunction = [lib newFunctionWithName:@"vpost"];
-  vd.fragmentFunction = [lib newFunctionWithName:@"fveil"];
-  vd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-  veilpipe = [dev newRenderPipelineStateWithDescriptor:vd error:&err];
-  if (!veilpipe) NSLog(@"veil pipeline: %@", err);
   atlas = atlas_initial(0);
   MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                 width:1
