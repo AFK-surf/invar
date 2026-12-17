@@ -8,6 +8,7 @@ import "collections"
 /// Extension callbacks installed alongside `hostapi::Host` by Invar host backends
 /// (`host`, `host_web`) and test harnesses (`ui::FakeHost`).
 pub struct HostExt {
+  pub mut glyph_ink_bbox : (String, Double, Int, Int, FixedArray[Double]) -> Int
   pub mut back_enabled_for : (Int, Bool) -> Unit
   pub mut layer_supported : () -> Bool
   pub mut layer_render : (Int, Int, Int, Double, FixedArray[Float], Int) -> Bool
@@ -62,6 +63,7 @@ pub fn HostExt::noop() -> HostExt {
   let local_unit_int : (Int) -> Unit = fn(_) { () }
   let local_unit_int_bool : (Int, Bool) -> Unit = fn(_, _) { () }
   HostExt::{
+    glyph_ink_bbox: fn(_, _, _, _, _) { -1 },
     back_enabled_for: local_unit_int_bool,
     layer_supported: local_false,
     layer_render: fn(
@@ -122,6 +124,19 @@ extern "C" fn c_call_native_shape(
   expected_gen : Int,
 ) -> Int = "invar_hostapi_call_native_shape"
 extern "C" fn c_test_shape_cb_ptr() -> Ptr = "invar_hostapi_test_shape_cb_ptr"
+extern "C" fn c_set_native_glyph_ink_bbox(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_glyph_ink_bbox"
+extern "C" fn c_get_native_glyph_ink_bbox() -> Ptr = "invar_hostapi_get_native_glyph_ink_bbox"
+extern "C" fn c_call_native_glyph_ink_bbox(
+  utf8 : Ptr,
+  len : Int64,
+  size : Double,
+  weight : Int,
+  style : Int,
+  out : Ptr,
+  out_cap : Int,
+  expected_gen : Int,
+) -> Int = "invar_hostapi_call_native_glyph_ink_bbox"
+extern "C" fn c_test_glyph_ink_bbox_cb_ptr() -> Ptr = "invar_hostapi_test_glyph_ink_bbox_cb_ptr"
 extern "C" fn c_test_shape_set_gen(g : Int) -> Unit = "invar_hostapi_test_shape_set_gen"
 extern "C" fn c_test_shape_hits() -> Int64 = "invar_hostapi_test_shape_hits"
 extern "C" fn c_test_shape_reset() -> Unit = "invar_hostapi_test_shape_reset"
@@ -161,6 +176,7 @@ struct SavedNativeBridges {
   mut pk_release : Ptr
   mut idle : Ptr
   mut shape : Ptr
+  mut glyph_ink_bbox : Ptr
   mut log_capture : Int
 }
 
@@ -373,6 +389,7 @@ let saved_native_bridges : SavedNativeBridges = SavedNativeBridges::{
   pk_release: ptr_null(),
   idle: ptr_null(),
   shape: ptr_null(),
+  glyph_ink_bbox: ptr_null(),
   log_capture: 0,
 }
 let native_bridge_hooks : NativeBridgeHooks = native_bridge_hooks_noop()
@@ -1008,6 +1025,7 @@ fn enable_native_bridge_hooks() -> Unit {
     saved_native_bridges.pk_release = c_get_native_pk_release()
     saved_native_bridges.idle = c_get_native_idle()
     saved_native_bridges.shape = c_get_native_shape()
+    saved_native_bridges.glyph_ink_bbox = c_get_native_glyph_ink_bbox()
   }
   native_bridge_hooks.restore_bridges = fn() -> Unit {
     c_set_native_wake(saved_native_bridges.wake)
@@ -1022,6 +1040,7 @@ fn enable_native_bridge_hooks() -> Unit {
     c_set_native_picked(saved_native_bridges.pk_read, saved_native_bridges.pk_release)
     c_set_native_idle(saved_native_bridges.idle)
     c_set_native_shape(saved_native_bridges.shape)
+    c_set_native_glyph_ink_bbox(saved_native_bridges.glyph_ink_bbox)
   }
   native_bridge_hooks.clear_bridges = fn() -> Unit {
     c_set_native_wake(ptr_null())
@@ -1029,6 +1048,7 @@ fn enable_native_bridge_hooks() -> Unit {
     c_set_native_picked(ptr_null(), ptr_null())
     c_set_native_idle(ptr_null())
     c_set_native_shape(ptr_null())
+    c_set_native_glyph_ink_bbox(ptr_null())
   }
 }
 
@@ -1129,6 +1149,49 @@ pub fn shape_detached(
 /// last set. Thread-safe: its counters and generation are atomics.
 pub fn test_shape_detached_ptr() -> Ptr {
   c_test_shape_cb_ptr()
+}
+
+/// Cluster start and length in UTF-16, advance, and baseline-relative ink edges in points (Y down).
+/// Returns -1 if unsupported or the entire result cannot fit.
+pub fn glyph_ink_bbox(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
+  if out.length() < 7 { return -1 }
+  (current_host_ext.ext.glyph_ink_bbox)(text, size, weight, style, out)
+}
+
+pub fn set_native_glyph_ink_bbox(fn_ptr : Ptr) -> Unit {
+  enable_native_bridge_hooks()
+  c_set_native_glyph_ink_bbox(fn_ptr)
+}
+
+pub fn glyph_ink_bbox_detached_able() -> Bool {
+  c_get_native_glyph_ink_bbox() != ptr_null()
+}
+
+pub fn glyph_ink_bbox_detached(
+  text : String,
+  size : Double,
+  weight : Int,
+  style : Int,
+  out : FixedArray[Double],
+  expected_gen : Int,
+) -> Int {
+  if out.length() < 7 {
+    return -1
+  }
+  c_call_native_glyph_ink_bbox(
+    str_data_ptr(text),
+    text.length().to_int64(),
+    size,
+    weight,
+    style,
+    array_data_ptr(out),
+    out.length(),
+    expected_gen,
+  )
+}
+
+pub fn test_glyph_ink_bbox_detached_ptr() -> Ptr {
+  c_test_glyph_ink_bbox_cb_ptr()
 }
 
 /// The glyph generation the test shaper takes as now (`test_shape_detached_ptr`), as a host's moves on.

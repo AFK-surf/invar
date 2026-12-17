@@ -261,6 +261,9 @@ final class MBText {
         final TextPieces pieces;
         final PaintMeasurer measurer;
         final boolean detached;
+        final Path inkPath = new Path();
+        final RectF ink = new RectF();
+        final Rect inkFallback = new Rect();
         // (a detached thread's own: its paints and each font's piece advances, made anew as the faces or keys change)
         final HashMap<Long, Paint> paints = new HashMap<>();
         final HashMap<Long, TextPieces.FontCache> fonts = new HashMap<>();
@@ -1083,6 +1086,50 @@ final class MBText {
         }
         if (k < 0 || generation != expectedGen || faceEpoch != fe) return -1;
         return k;
+    }
+
+    static int glyphInkBBox(String text, double size, int weight, int style, double[] out) {
+        return glyphInkBBoxIn(uiShape, text, size, weight, style, out);
+    }
+
+    static int glyphInkBBoxDetached(String text, double size, int weight, int style, double[] out, int gen) {
+        int epoch = faceEpoch;
+        if (out == null || out.length < 7 || generation != gen || (epoch & 1) != 0
+                || !ahead.awaitForegroundIdle() || generation != gen || faceEpoch != epoch) return -1;
+        int count = glyphInkBBoxIn(detachedScratch.get(), text, size, weight, style, out);
+        return generation == gen && faceEpoch == epoch ? count : -1;
+    }
+
+    private static int glyphInkBBoxIn(ShapeScratch sc, String text, double size, int weight, int style, double[] out) {
+        if (out == null || out.length < 7) return -1;
+        if (text.isEmpty()) return 0;
+        int count = shapeIn(sc, text, size, weight, style, out);
+        if (count <= 0 || count > out.length / 7) return -1;
+        int last = 4 * (count - 1);
+        if (out[last] + out[last + 1] != text.length()) return -1;
+        float scale = density();
+        Paint paint = paintOf(sc, (float)size * scale, weight, style);
+        for (int i = count - 1; i >= 0; --i) {
+            int start = (int)out[4*i], end = start + (int)out[4*i + 1];
+            System.arraycopy(out, 4*i, out, 7*i, 3);
+            sc.ink.setEmpty();
+            int cp = text.codePointAt(start);
+            if (!Character.isWhitespace(cp) && !Character.isSpaceChar(cp) && !Character.isISOControl(cp)) {
+                sc.inkPath.rewind();
+                paint.getTextPath(text, start, end, 0, 0, sc.inkPath);
+                if (sc.inkPath.isEmpty()) {
+                    paint.getTextBounds(text, start, end, sc.inkFallback);
+                    sc.ink.set(sc.inkFallback);
+                } else {
+                    sc.inkPath.computeBounds(sc.ink, true);
+                }
+            }
+            out[7*i + 3] = sc.ink.left / scale;
+            out[7*i + 4] = sc.ink.top / scale;
+            out[7*i + 5] = sc.ink.right / scale;
+            out[7*i + 6] = sc.ink.bottom / scale;
+        }
+        return count;
     }
 
     /**

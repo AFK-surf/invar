@@ -229,6 +229,15 @@ extern "C" fn mb_web_shape(
   out : Ptr,
   out_len : Int,
 ) -> Int = "mb_web_shape"
+extern "C" fn mb_web_glyph_ink_bbox(
+  text : Ptr,
+  text_len : Int64,
+  size : Double,
+  weight : Int,
+  style : Int,
+  out : Ptr,
+  out_len : Int,
+) -> Int = "mb_web_glyph_ink_bbox"
 extern "C" fn mb_web_text_key(
   text : Ptr,
   text_len : Int64,
@@ -1189,6 +1198,17 @@ pub fn web_host() -> hostapi::Host {
 /// Builds the Invar-specific browser `hostapi::HostExt` extension table.
 pub fn web_host_ext() -> hostapi::HostExt {
   let ext = hostapi::HostExt::noop()
+  ext.glyph_ink_bbox = fn(text : String, size : Double, weight : Int, style : Int, out : FixedArray[Double]) -> Int {
+    mb_web_glyph_ink_bbox(
+      str_data_ptr(text),
+      text.length().to_int64(),
+      size,
+      weight,
+      style,
+      array_data_ptr(out),
+      out.length(),
+    )
+  }
   ext.back_enabled_for = fn(wid : Int, on : Bool) -> Unit { mb_web_back_enabled_for(wid, if on { 1 } else { 0 }) }
   ext.layer_supported = fn() -> Bool { web_layer_supported() != 0 }
   ext.layer_render = fn(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : FixedArray[Float], count : Int) -> Bool {

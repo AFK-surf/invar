@@ -1372,6 +1372,82 @@ static void pool_room(void) {
          failures == before ? "ok" : "FAILED", made, big_n, bigs);
 }
 
+typedef struct {
+  moonbit_string_t text;
+  int32_t gen, count;
+  double out[21];
+} ink_case;
+
+static void *ink_thread(void *arg) {
+  ink_case *c = (ink_case *)arg;
+  c->count = mb_host_glyph_ink_bbox_detached(c->text, 24, 400, 0, c->out, 21, c->gen);
+  return NULL;
+}
+
+static void check_ink_worker(ink_case *c, int expected, const double *out) {
+  pthread_t thread;
+  if (pthread_create(&thread, NULL, ink_thread, c) != 0) {
+    check(0, "could not start ink worker");
+    return;
+  }
+  pthread_join(thread, NULL);
+  check(c->count == expected, "worker ink count: got %d, expected %d", c->count, expected);
+  if (c->count == 3 && expected == 3)
+    check(memcmp(c->out, out, sizeof c->out) == 0, "worker ink differs");
+}
+
+static int punctuation_covered(void) {
+  FcPattern *pat = FcPatternCreate();
+  FcObjectSet *os = FcObjectSetBuild(FC_CHARSET, NULL);
+  FcFontSet *fonts = FcFontList(NULL, pat, os);
+  int open = 0, close = 0, stop = 0;
+  check(fonts && fonts->nfont > 0, "Fontconfig could not enumerate installed faces");
+  for (int i = 0; fonts && i < fonts->nfont; i++) {
+    FcCharSet *chars;
+    if (FcPatternGetCharSet(fonts->fonts[i], FC_CHARSET, 0, &chars) != FcResultMatch) continue;
+    open |= FcCharSetHasChar(chars, 0x300C);
+    close |= FcCharSetHasChar(chars, 0x300D);
+    stop |= FcCharSetHasChar(chars, 0x3002);
+  }
+  if (fonts) FcFontSetDestroy(fonts);
+  FcObjectSetDestroy(os);
+  FcPatternDestroy(pat);
+  return open && close && stop;
+}
+
+static void glyph_ink_boxes(void) {
+  ink_case c = {0};
+  c.text = mstr("Ag ");
+  c.gen = mb_host_atlas_generation();
+  double out[21] = {0};
+  check(mb_host_glyph_ink_bbox(c.text, 24, 400, 0, out, 7) == -1, "short capacity");
+  check(mb_host_glyph_ink_bbox_detached(NULL, 24, 400, 0, out, 7, c.gen + 1) == -1, "stale empty text");
+  check(mb_host_glyph_ink_bbox_detached(NULL, 24, 400, 0, out, 7, c.gen) == 0, "empty text");
+  int n = mb_host_glyph_ink_bbox(c.text, 24, 400, 0, out, 21);
+  check(n == 3, "expected three ASCII clusters, got %d", n);
+  if (n == 3) {
+    check(out[4] < 0 && out[13] > 0, "ascender and descender");
+    check(out[16] > 0 && out[17] == 0 && out[18] == 0 && out[19] == 0 && out[20] == 0, "space ink");
+  }
+  check_ink_worker(&c, 3, out);
+  mfree(c.text);
+
+  c.text = mstr("「」。");
+  int covered = punctuation_covered();
+  int expected = covered ? 3 : -1;
+  n = mb_host_glyph_ink_bbox(c.text, 24, 400, 0, out, 21);
+  check(n == expected, "CJK punctuation: got %d, expected %d", n, expected);
+  if (covered && n == 3) {
+    check(out[3] > out[2] - out[5], "opening bracket ink lies to the right");
+    check(out[9] - out[12] > out[10], "closing bracket ink lies to the left");
+    check(out[19] > out[17] && out[20] > out[18], "ideographic full stop has ink");
+  }
+  check_ink_worker(&c, expected, out);
+  printf("glyph_ink_boxes: CJK coverage %s, foreground %d, worker %d\n",
+         covered ? "complete" : "incomplete", n, c.count);
+  mfree(c.text);
+}
+
 int main(void) {
   detached_first();
   ligatures_before_init();
@@ -1387,6 +1463,7 @@ int main(void) {
   detached_stress();
   detached_many_files();
   pool_room();
+  glyph_ink_boxes();
   if (failures) {
     fprintf(stderr, "linux_text_test: %d failure(s)\n", failures);
     return 1;

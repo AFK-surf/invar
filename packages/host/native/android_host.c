@@ -57,6 +57,7 @@ static struct {
 
 static JavaVM *vm;
 static jclass host_cls, text_cls, images_cls, login_cls, picks_cls, views_cls, pdfs_cls, notices_cls;
+static jmethodID m_bbox, m_bbox_detached;
 static jmethodID m_reduce_motion;
 static jmethodID m_text_menu;
 static jmethodID m_text_menu_own;
@@ -192,6 +193,8 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   if (!m_metrics_base && (*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
   m_cap_height = (*env)->GetStaticMethodID(env, text_cls, "fontCapHeight", "(DII)D");
   m_shape = (*env)->GetStaticMethodID(env, text_cls, "shape", "(Ljava/lang/String;DII[D)I");
+  m_bbox = (*env)->GetStaticMethodID(env, text_cls, "glyphInkBBox", "(Ljava/lang/String;DII[D)I");
+  m_bbox_detached = (*env)->GetStaticMethodID(env, text_cls, "glyphInkBBoxDetached", "(Ljava/lang/String;DII[DI)I");
   m_shape_detached = (*env)->GetStaticMethodID(env, text_cls, "shapeDetached", "(Ljava/lang/String;DII[DI)I");
   m_glyph = (*env)->GetStaticMethodID(env, text_cls, "glyph", "(I[D)V");
   m_glyph_put = (*env)->GetStaticMethodID(env, text_cls, "glyphPut", "(III)V");
@@ -1962,6 +1965,44 @@ int32_t mb_host_shape_detached(moonbit_string_t text, double size, int32_t weigh
   if (n > want / 4) n = want / 4;
   if (n > 0) (*env)->GetDoubleArrayRegion(env, b->arr, 0, n * 4, out);
   return n;
+}
+
+static int32_t glyph_ink_bbox(JNIEnv *env, moonbit_string_t text, double size, int32_t weight, int32_t style,
+                              double *out, int32_t cap, int32_t gen, int detached) {
+  jmethodID method = detached ? m_bbox_detached : m_bbox;
+  if (!env || !text_cls || !method || !out || cap < 7) return -1;
+  int bumps = atomic_load(&atlas_lost_bumps);
+  int n16 = text ? Moonbit_array_length(text) : 0;
+  int rows = n16 < 1 ? 1 : n16;
+  jsize len = (rows < cap / 7 ? rows : cap / 7) * 7;
+  jstring s = text ? jstr(env, text) : (*env)->NewStringUTF(env, "");
+  jdoubleArray buffer = s ? (*env)->NewDoubleArray(env, len) : NULL;
+  jint count = -1;
+  if (buffer) {
+    count = detached ? (*env)->CallStaticIntMethod(env, text_cls, method, s, size, weight, style, buffer, gen - bumps)
+                     : (*env)->CallStaticIntMethod(env, text_cls, method, s, size, weight, style, buffer);
+    if ((*env)->ExceptionCheck(env) || count > len / 7) count = -1;
+    if (count > 0) (*env)->GetDoubleArrayRegion(env, buffer, 0, count * 7, out);
+    (*env)->DeleteLocalRef(env, buffer);
+  }
+  if (s) (*env)->DeleteLocalRef(env, s);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    return -1;
+  }
+  return !detached || bumps == atomic_load(&atlas_lost_bumps) ? count : -1;
+}
+
+int32_t mb_host_glyph_ink_bbox_detached_able(void) { return 1; }
+
+int32_t mb_host_glyph_ink_bbox_detached(moonbit_string_t text, double size, int32_t weight, int32_t style,
+                                        double *out, int32_t cap, int32_t gen) {
+  return glyph_ink_bbox(post_env(), text, size, weight, style, out, cap, gen, 1);
+}
+
+int32_t mb_host_glyph_ink_bbox(moonbit_string_t text, double size, int32_t weight, int32_t style,
+                               double *out, int32_t cap) {
+  return glyph_ink_bbox(env_(), text, size, weight, style, out, cap, 0, 0);
 }
 
 int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style) {

@@ -2412,6 +2412,37 @@ test "shape_detached: no shaper says -1, the native shaper answers off any threa
   test_shape_detached_reset()
 }
 
+test "glyph ink boxes reject incomplete results and stale generations, including empty text" (world : World) {
+  set_host_ext(HostExt::noop())
+  let out = FixedArray::make(14, 0.0)
+  debug_assert(glyph_ink_bbox("", 12.0, 400, 0, out) == -1, "unsupported")
+  let ext = HostExt::noop()
+  ext.glyph_ink_bbox = fn(_, _, _, _, _) { 0 }
+  set_host_ext(ext)
+  debug_assert(glyph_ink_bbox("", 12.0, 400, 0, out) == 0, "empty")
+  debug_assert(glyph_ink_bbox("", 12.0, 400, 0, FixedArray::make(6, 0.0)) == -1, "too short")
+  set_native_glyph_ink_bbox(test_glyph_ink_bbox_detached_ptr())
+  test_shape_detached_set_gen(3)
+  debug_assert(glyph_ink_bbox_detached_able(), "installed")
+  let finished : Channel[Bool] = Channel::new(1)
+  scope(world, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let rows = FixedArray::make(14, 0.0)
+      let n = glyph_ink_bbox_detached("😀g", 12.0, 400, 0, rows, 3)
+      let _ = finished.send(n == 2 && rows[1] == 2.0 && rows[7] == 2.0)
+    })
+    debug_assert(finished.recv() == Some(true), "worker UTF-16 ranges")
+  })
+  debug_assert(glyph_ink_bbox_detached("", 12.0, 400, 0, out, 3) == 0, "empty")
+  debug_assert(glyph_ink_bbox_detached("", 12.0, 400, 0, out, 2) == -1, "stale")
+  debug_assert(glyph_ink_bbox_detached("abc", 12.0, 400, 0, out, 3) == -1, "partial result")
+  debug_assert(glyph_ink_bbox_detached(" a", 12.0, 400, 0, out, 3) == 2, "two clusters")
+  debug_assert(out[2] == 6.0 && out[5] == 0.0 && out[11] < 0.0, "space and ascender")
+  set_host_ext(HostExt::noop())
+  debug_assert(!glyph_ink_bbox_detached_able(), "cleared")
+  test_shape_detached_reset()
+}
+
 fn pwt_words(texts : Array[String]) -> Array[PrewarmWord] {
   let out : Array[PrewarmWord] = []
   for t in texts {

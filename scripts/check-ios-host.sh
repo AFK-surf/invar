@@ -186,6 +186,9 @@ REQUIRED_SYMS=(
   _mb_host_present
   _mb_host_shape
   _mb_host_shape_detached
+  _mb_host_glyph_ink_bbox
+  _mb_host_glyph_ink_bbox_detached
+  _mb_host_glyph_ink_bbox_detached_able
   _mb_host_shape_detached_able
   _mb_host_pointer_kinds
   _mb_host_hover_kinds

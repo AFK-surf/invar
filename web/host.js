@@ -14492,6 +14492,35 @@ void main() {
     return dst;
   };
 
+  H.glyphInkBBox = (text, size, weight, style, out) => {
+    if (!out || out.length < 7) return -1;
+    if (!text.length) return 0;
+    const cap = Math.floor(out.length / 7);
+    const shaped = new Float64Array(4 * Math.min(text.length, cap + 1));
+    const count = H.shape(text, size, weight, style, shaped);
+    if (count < 0 || count > cap) return -1;
+    for (let i = 0; i < count; i++) {
+      const j = i * 4, k = i * 7;
+      const start = shaped[j], len = shaped[j + 1];
+      out[k] = start;
+      out[k + 1] = len;
+      out[k + 2] = shaped[j + 2];
+      const cluster = text.slice(start, start + len);
+      if (shaped[j + 3] < 0 || /^[\s\u0000-\u001f\u007f-\u009f]+$/.test(cluster)) {
+        out.fill(0, k + 3, k + 7);
+        continue;
+      }
+      const m = mctx.measureText(cluster);
+      if (![m.actualBoundingBoxLeft, m.actualBoundingBoxRight,
+            m.actualBoundingBoxAscent, m.actualBoundingBoxDescent].every(Number.isFinite)) return -1;
+      out[k + 3] = -m.actualBoundingBoxLeft;
+      out[k + 4] = -m.actualBoundingBoxAscent;
+      out[k + 5] = m.actualBoundingBoxRight;
+      out[k + 6] = m.actualBoundingBoxDescent;
+    }
+    return count;
+  };
+
   H.shape = (text, size, weight, style, out) => {
     const len = text.length;
     if (len === 0) return 0;

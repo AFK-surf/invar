@@ -4632,3 +4632,90 @@ extern "C" int32_t mb_host_shape_detached(moonbit_string_t text, double size, in
   }
   return guard_holds(&g) ? k : -1;
 }
+
+// The layout supplies the selected fallback faces, actual glyph advances, offsets and UTF-16 cluster map.
+struct ClusterInk : ColorProbe {
+  double *rows;
+  int count;
+  IDWriteTextLayout *layout;
+  ClusterInk(double *out, int n, IDWriteTextLayout *l) : rows(out), count(n), layout(l) {}
+
+  STDMETHOD(DrawGlyphRun)(void *, FLOAT x, FLOAT, DWRITE_MEASURING_MODE, DWRITE_GLYPH_RUN const *run,
+                          DWRITE_GLYPH_RUN_DESCRIPTION const *desc, IUnknown *) override {
+    if (!desc || !desc->clusterMap || !run || !run->fontFace) return E_FAIL;
+    DWRITE_FONT_METRICS fm;
+    run->fontFace->GetMetrics(&fm);
+    if (!fm.designUnitsPerEm) return E_FAIL;
+    const double scale = run->fontEmSize / fm.designUnitsPerEm;
+    const bool rtl = (run->bidiLevel & 1) != 0;
+    double pen = x;
+    UINT32 ch = 0;
+    for (UINT32 j = 0; j < run->glyphCount; ++j) {
+      while (ch + 1 < desc->stringLength && desc->clusterMap[ch+1] <= j) ++ch;
+      UINT32 at = desc->textPosition + ch;
+      int lo = 0, hi = count;
+      while (hi - lo > 1) {
+        int mid = lo + (hi-lo)/2;
+        if (rows[7*mid] <= at) lo = mid;
+        else hi = mid;
+      }
+      double *row = rows + 7*lo;
+      FLOAT x0, y0;
+      DWRITE_HIT_TEST_METRICS hit;
+      if (FAILED(layout->HitTestTextPosition((UINT32)row[0], FALSE, &x0, &y0, &hit))) return E_FAIL;
+      DWRITE_GLYPH_METRICS gm;
+      if (FAILED(run->fontFace->GetDesignGlyphMetrics(run->glyphIndices+j, 1, &gm, run->isSideways))) return E_FAIL;
+      double dx = run->glyphOffsets ? run->glyphOffsets[j].advanceOffset : 0;
+      double dy = run->glyphOffsets ? run->glyphOffsets[j].ascenderOffset : 0;
+      double origin = pen - hit.left + (rtl ? -dx - run->glyphAdvances[j] : dx);
+      double l = origin + gm.leftSideBearing*scale;
+      double r = origin + ((double)gm.advanceWidth - gm.rightSideBearing)*scale;
+      double t = ((double)gm.topSideBearing - gm.verticalOriginY)*scale - dy;
+      double b = ((double)gm.advanceHeight - gm.bottomSideBearing - gm.verticalOriginY)*scale - dy;
+      pen += (rtl ? -1 : 1)*run->glyphAdvances[j];
+      if (r <= l || b <= t || iswspace(desc->string[ch]) || iswcntrl(desc->string[ch])) continue;
+      bool empty = row[3] == row[5] && row[4] == row[6];
+      if (empty || l < row[3]) row[3] = l;
+      if (empty || t < row[4]) row[4] = t;
+      if (empty || r > row[5]) row[5] = r;
+      if (empty || b > row[6]) row[6] = b;
+    }
+    return S_OK;
+  }
+};
+
+extern "C" int32_t mb_host_glyph_ink_bbox_detached_able(void) { return 1; }
+
+extern "C" int32_t mb_host_glyph_ink_bbox_detached(moonbit_string_t text, double size, int32_t weight, int32_t style,
+                                                   double *out, int32_t cap, int32_t expected_gen) {
+  if (!out || cap < 7) return -1;
+  shape_guard g;
+  g.gen = expected_gen;
+  g.face_epoch = face_epoch.load(std::memory_order_acquire);
+  g.sweep_epoch = sweep_epoch.load(std::memory_order_acquire);
+  if (!guard_holds(&g)) return -1;
+  int len = text ? Moonbit_array_length(text) : 0;
+  if (!len) return guard_holds(&g) ? 0 : -1;
+  int n = mb_host_shape_detached(text, size, weight, style, out, cap / 7 * 4, expected_gen);
+  if (n <= 0 || out[4*(n-1)] + out[4*(n-1)+1] != len || !guard_holds(&g)) return -1;
+  ShapeCtx *ctx = shape_ctx_mine();
+  if (!ctx) return -1;
+  const CtxFormat *cf = ctx_format(ctx, &g, size, weight, style);
+  if (!cf) return -1;
+  IDWriteTextLayout *layout = layout_with((const WCHAR *)text, len, cf->f, cf->typo);
+  if (!layout) return -1;
+  for (int i = n - 1; i >= 0; --i) {
+    memmove(out + 7*i, out + 4*i, 3*sizeof(double));
+    memset(out + 7*i + 3, 0, 4*sizeof(double));
+  }
+  ClusterInk ink(out, n, layout);
+  HRESULT hr = layout->Draw(NULL, &ink, 0, 0);
+  layout->Release();
+  return SUCCEEDED(hr) && guard_holds(&g) ? n : -1;
+}
+
+extern "C" int32_t mb_host_glyph_ink_bbox(moonbit_string_t text, double size, int32_t weight, int32_t style,
+                                          double *out, int32_t cap) {
+  return mb_host_glyph_ink_bbox_detached(text, size, weight, style, out, cap,
+                                         published_gen.load(std::memory_order_acquire));
+}
