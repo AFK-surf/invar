@@ -79,6 +79,17 @@ pub fn View::by_room(self : View, make : (View, Room) -> Unit, loc~ : String = "
         return (0.0, 0.0)
       }
       let performing = flex::performing()
+      // Even an Exactly width can be speculative. Keep the placed branch while
+      // it owns pointer capture or focus: restoring the width cannot restore a
+      // discarded input target. Only placement can commit the new width here.
+      if !performing && placed.width >= 0.0 && w != placed.width {
+        if tree.held is Some(id) && tree.alive_id(id) && tree.under_node(id.at, x.at) {
+          return (0.0, 0.0)
+        }
+        if tree.is_focus_within(x.at) {
+          return (0.0, 0.0)
+        }
+      }
       if performing {
         placed.width = w
         if hm is .Exactly {

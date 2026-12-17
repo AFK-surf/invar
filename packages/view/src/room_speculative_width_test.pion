@@ -271,3 +271,54 @@ test "nested room probes settle across a breakpoint with a transient layer" {
   debug_assert(live.alive() && w == 4.0 && h == 8.0 && !tree.modals.is_empty(), "live layer placed after resize")
   tree.dispose()
 }
+
+test "speculative room keeps a drag until a real resize removes its branch" {
+  let boxes : Array[View] = []
+  let controls : Array[View] = []
+  let events : Array[DragIs] = []
+  let size = signals::signal(20.5)
+  let tree = Tree::new(fn(root) {
+    root.row(true)
+    let col = root.box(fn(v) { v.grow(1.0).min_width(0.0) })
+    col.box(fn(v) { v.width(20.0).height(fn() { Some(size.get()) }) })
+    boxes.push(col.by_room(fn(held, room) {
+      held.switch_by(fn() { room.width() >= 800.0 }, fn(branch, wide) {
+        if wide {
+          controls.push(branch.box(fn(b) {
+            b.height(48.0).focusable(true).on_drag(fn(d) { events.push(d.kind) })
+          }))
+        } else {
+          branch.height(24.0)
+        }
+      })
+    }))
+    // A 799.5pt intrinsic probe still leaves 1161pt for the grown column.
+    root.box(fn(v) { v.width(fn() { Some(size.get()) }).margin((-401.5, 0.0, 0.0, 0.0)) })
+  })
+  tree.frame(780.0, 300.0, now=0.0)
+  let button = controls[0]
+  let id = button.id()
+  let pressed = fn() { signals::untracked(fn() { button.pressed() }) }
+  tree.drag_at(id, Down, 10.0, 45.0, 1.0)
+  debug_assert(tree.held == Some(id) && pressed(), "drag captured")
+  // An explicit height query probes the room with an Exactly width.
+  tree.measured_height_of(tree.nodes[boxes[0].at].flex, 799.5)
+  debug_assert(button.alive() && tree.held == Some(id) && pressed(), "exact width probe dropped the drag")
+  size.set(40.0)
+  tree.frame(799.5, 300.0, now=16.0)
+  debug_assert(button.alive() && controls.length() == 1 && tree.held == Some(id) && pressed(), "probe dropped the original drag target")
+  let (_, _, w, _) = button.rect()
+  debug_assert(w == 1161.0, "placed width \{w}")
+  tree.drag_at(id, Moved, 30.0, 45.0, 17.0)
+  tree.drag_at(id, Up, 30.0, 45.0, 18.0)
+  debug_assert(events.length() == 3 && events[1] == Moved && events[2] == Up && !pressed(), "drag completed")
+  tree.focus_to(Some(id))
+  size.set(40.25)
+  tree.frame(799.75, 300.0, now=19.0)
+  debug_assert(button.alive() && tree.focused == Some(id), "probe dropped focus")
+  tree.drag_at(id, Down, 10.0, 45.0, 20.0)
+  debug_assert(pressed(), "drag captured again")
+  tree.frame(400.0, 300.0, now=32.0)
+  debug_assert(!button.alive() && tree.held is None && tree.focused is None, "real resize releases the drag")
+  tree.dispose()
+}
