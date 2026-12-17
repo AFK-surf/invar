@@ -818,7 +818,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         StreamLayer.frameEnded();
         showAt(b.shows);
         pacer.ended(more, later, b.following, pacedRate, b.externalDemand);
-        thermalFrame();
+        thermalFrame(more || later || b.following || pacer.touching || pacer.typingNow());
         // (the native views moved in it: their frames follow once they rest)
         NativeViews.framed(more || later);
         Script.frameDrawn();
@@ -871,7 +871,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             StreamLayer.frameEnded();
             boolean pacedBefore = pacer.isPacedActive();
             boolean pacedNow = pacer.applyRate(more || driving, later, b.following, pacedRate, b.externalDemand);
-            thermalFrame();
+            thermalFrame(more || driving || later || b.following || pacer.touching || pacer.typingNow());
             boolean pacedExit = pacer.consumePacedExit();
             // (how it was made, for what the screen does with it: PresentTracker; a finger down is an interaction even where
             // nothing asks for the next vsync, its moves late by their own shows)
@@ -1534,13 +1534,13 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     /**
      * A frame drawn told to Host.thermal (drawing thread, after its rate said): the display's rate as its vsyncs come,
-     * its highest, and whether the surface says that highest now, for a high-refresh display held low for heat.
+     * its highest, and whether the app actively requests that rate, for a high-refresh display held low for heat.
      */
-    private void thermalFrame() {
+    private void thermalFrame(boolean activeHighDemand) {
         long period = pacer.framePeriod;
         float top = pacer.topRate, said = pacer.rateSaid();
-        Host.thermal.frame(displayOn, period > 0 ? (float) (1e9 / period) : 0f, top, top > 0 && said >= top - 0.5f,
-                System.nanoTime());
+        Host.thermal.frame(displayOn, period > 0 ? (float) (1e9 / period) : 0f, top,
+                ThermalState.askingTop(activeHighDemand, top, said), System.nanoTime());
     }
 
     /** The display the view is on (main thread, as it is attached or its display changes; 0 none), for thermalFrame. */

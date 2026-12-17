@@ -47,6 +47,8 @@ public final class ThermalStateTest {
         lockedLowByUser();
         steppedDownAndBack();
         idleExpiry();
+        stepDownRenewal();
+        backgroundWakes();
         causes();
         steppedDownWindow();
         powerSave();
@@ -195,6 +197,49 @@ public final class ThermalStateTest {
         t.headroom(0f, last + 70 * S);
         check(s.masks.equals(List.of(1, 5, 4, 6, 2, 0)), "all mask changes delivered");
         check(s.said.equals(List.of(true, false)), "only hot transitions redraw");
+    }
+
+    static void stepDownRenewal() {
+        for (long burst : new long[] {0, 2 * S, 5 * S}) {
+            Said s = new Said();
+            ThermalState t = new ThermalState(s);
+            t.frame(0, 120f, 120f, true, 0);
+            long confirmed = frames(t, 60f, 120f, true, S, 5 * S) - F60;
+            check(t.stepDown(), "initial step-down");
+            long interval = burst == 0 ? 20 * S : 25 * S;
+            long last = frames(t, 60f, 120f, true, confirmed + interval, burst) - F60;
+            if (burst < ThermalState.LOW_FOR_NS) {
+                frames(t, 60f, 120f, true, confirmed + 2 * interval, burst);
+            } else {
+                t.headroom(Float.NaN, confirmed + ThermalState.STEP_DOWN_IDLE_NS);
+                check(t.stepDown(), "sustained demand renews beyond the original deadline");
+                confirmed = last;
+            }
+            long end = confirmed + ThermalState.STEP_DOWN_IDLE_NS;
+            t.headroom(Float.NaN, end - 1);
+            check(t.stepDown(), "still hot just before expiry, burst " + burst);
+            t.frame(0, 60f, 120f, true, end);
+            check(!t.stepDown() && s.said.equals(List.of(true, false)), "expiry at deadline, burst " + burst);
+        }
+    }
+
+    static void backgroundWakes() {
+        boolean idle = ThermalState.askingTop(false, 120f, 120f);
+        boolean active = ThermalState.askingTop(true, 120f, 119.5f);
+        check(!idle && active, "top vote needs active demand, allowing half a Hz");
+        check(!ThermalState.askingTop(true, 120f, 119.4f), "below top vote");
+        check(!ThermalState.askingTop(true, 0f, 0f), "unknown top rate");
+        Said s = new Said();
+        ThermalState t = new ThermalState(s);
+        t.frame(0, 120f, 120f, idle, 0);
+        check(t.armed(), "idle high frame arms detection");
+        long now = 409 * MS;
+        for (; now <= 65 * S; now += 409 * MS) t.frame(0, 60f, 120f, idle, now);
+        check(!t.stepDown() && s.said.isEmpty(), "background wakes never trigger a step-down");
+        now = frames(t, 60f, 120f, active, now, 70 * S);
+        check(t.stepDown() && s.said.equals(List.of(true)), "continuous demand stays hot across expiry");
+        t.frame(0, 120f, 120f, idle, now);
+        check(t.armed() && !t.stepDown(), "idle high frame clears a step-down");
     }
 
     static void idleExpiry() {
