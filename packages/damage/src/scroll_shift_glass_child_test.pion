@@ -1,0 +1,353 @@
+// Nested glass and adaptive-ink child groups inside a retained scrolling group repaint their old/new reach
+// instead of vetoing ScrollShift, while unsafe_reach, layers, has_rot, and root-level glass still veto.
+
+fn ssg_rect(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double, kind~ : Int = 0, c~ : Double = 0.7) -> Unit {
+  let o = k * inst_size
+  for j in 0..<inst_size {
+    a[o + j] = 0.0
+  }
+  a[o] = x.to_float()
+  a[o + 1] = y.to_float()
+  a[o + 2] = w.to_float()
+  a[o + 3] = h.to_float()
+  a[o + 5] = Float::from_int(kind)
+  a[o + 8] = c.to_float()
+  a[o + 9] = 0.4
+  a[o + 10] = 0.6
+  a[o + 11] = 1.0
+  a[o + 16] = 0.0
+  a[o + 17] = 0.0
+  a[o + 18] = 400.0
+  a[o + 19] = 600.0
+}
+
+fn ssg_glass(a : FixedArray[Float], k : Int, x : Double, y : Double, w : Double, h : Double, glass_id~ : Int = 1) -> Unit {
+  ssg_rect(a, k, x, y, w, h, kind=5, c=0.9)
+  let o = k * inst_size
+  a[o + 11] = 0.5
+  a[o + 13] = 4.0
+  a[o + 20] = -Float::from_int(glass_id)
+}
+
+fn ssg_head(a : FixedArray[Float], k : Int, id : Int, n : Int, x : Double, y : Double, cx0 : Double, cy0 : Double, cx1 : Double, cy1 : Double) -> Unit {
+  let o = k * inst_size
+  for j in 0..<inst_size {
+    a[o + j] = 0.0
+  }
+  a[o] = x.to_float()
+  a[o + 1] = y.to_float()
+  a[o + 5] = 13.0
+  a[o + 12] = Float::from_int(id)
+  a[o + 14] = Float::from_int(n)
+  a[o + 16] = cx0.to_float()
+  a[o + 17] = cy0.to_float()
+  a[o + 18] = cx1.to_float()
+  a[o + 19] = cy1.to_float()
+}
+
+fn ssg_build_parent(child_id : Int, child_n : Int) -> FixedArray[Float] {
+  let parent = make_floats(3 * inst_size, f0)
+  ssg_rect(parent, 0, 20.0, 40.0, 360.0, 60.0, c=0.3)
+  // Nested child group with no clip of its own (moves with parent).
+  ssg_head(parent, 1, child_id, child_n, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  ssg_rect(parent, 2, 20.0, 260.0, 360.0, 60.0, c=0.5)
+  parent
+}
+
+fn ssg_frame(parent_id : Int, parent_n : Int, dy : Double) -> FixedArray[Float] {
+  let f = make_floats((1 + parent_n) * inst_size, f0)
+  ssg_rect(f, 0, 0.0, 0.0, 400.0, 600.0, c=1.0)
+  ssg_head(f, 1, parent_id, parent_n, 0.0, dy, 0.0, 0.0, 400.0, 600.0)
+  f
+}
+
+test "scroll_shift: nested glass child group keeps ScrollShift and repaints old-shifted and new reach" {
+  let d_next = Damage::new()
+  let d_moved = Damage::new()
+  let child = make_floats(inst_size, f0)
+  ssg_glass(child, 0, 140.0, 140.0, 100.0, 40.0, glass_id=7)
+  let parent = ssg_build_parent(201, 1)
+  let p_moves = FixedArray::make(3, 15)
+  for d in [d_next, d_moved] {
+    d.group_set(201, child, 1, moves=FixedArray::make(1, 15))
+    d.group_set(200, parent, 3, moves=p_moves)
+  }
+  let f0_arr = ssg_frame(200, 3, 0.0)
+  let _ = d_next.next(f0_arr, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let _ = d_moved.next(f0_arr, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+
+  let f1_arr = ssg_frame(200, 3, -20.0)
+  let parts_next = d_next.next(f1_arr, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  match d_next.shift() {
+    Some(s) => {
+      debug_assert(s.dx_px == 0 && s.dy_px == -40, "nested glass child must emit ScrollShift dy_px=-40")
+    }
+    None => debug_assert(false, "nested glass child must not veto ScrollShift")
+  }
+  debug_assert(d_next.why() != 5 && parts_next.length() > 0 && parts_next[0].2 >= 0.0, "must not fall back to whole frame")
+  // Glass was at y=140..180, shifted by dy=-20 to y=120..160 (both old-shifted and new reach are y=120..160).
+  debug_assert(ss_covers(parts_next, 140.0, 120.0, 240.0, 160.0), "glass reach must be marked dirty")
+  // Exposed bottom strip y=580..600 must be dirty.
+  debug_assert(ss_covers(parts_next, 0.0, 580.0, 400.0, 600.0), "exposed strip must be marked dirty")
+  debug_assert(list_scratch.glass.is_empty(), "list_scratch.glass must stay clean after shift")
+
+  // Bit-for-bit parity between Damage::moved fast path and Damage::next.
+  let fast = d_moved.moved(f1_arr, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1], shift_ok=true)
+  match fast {
+    Some(parts_moved) => {
+      debug_assert(msx_same_shift(d_moved.shift(), d_next.shift()), "moved and next must emit identical ScrollShift")
+      debug_assert(msx_same_parts(parts_moved, parts_next), "moved and next must emit identical dirty parts")
+    }
+    None => debug_assert(false, "Damage::moved must take fast path with nested glass child")
+  }
+  debug_assert(list_scratch.glass.is_empty(), "list_scratch.glass must stay clean after moved")
+}
+
+test "scroll_shift: nested glass child registers old glass in old_changed for overlay capture" {
+  let d = Damage::new()
+  let child = make_floats(inst_size, f0)
+  ssg_glass(child, 0, 140.0, 140.0, 100.0, 40.0, glass_id=11)
+  let parent = ssg_build_parent(211, 1)
+  d.group_set(211, child, 1, moves=FixedArray::make(1, 15))
+  d.group_set(210, parent, 3, moves=FixedArray::make(3, 15))
+  let f0_arr = ssg_frame(210, 3, 0.0)
+  let _ = d.next(f0_arr, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+
+  let f1_arr = ssg_frame(210, 3, -20.0)
+  let w = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  let parts : Array[Rect] = []
+  let orders : Array[Int] = []
+  let old_changed : Array[GlassBox] = []
+  let ok = d.shift_try(f0_arr, 2, f1_arr, 2, 1, 2.0, w, parts, orders, old_changed)
+  debug_assert(ok, "shift_try must succeed with nested glass child")
+  debug_assert(old_changed.length() == 1 && old_changed[0].id == -11.0, "old_changed must record nested child's old glass id=-11")
+  debug_assert(old_changed[0].box.y0 == 140.0 && old_changed[0].box.y1 == 180.0, "old_changed must record pre-shift glass bounds")
+}
+
+test "scroll_shift: nested adaptive-ink child group keeps ScrollShift and repaints reach" {
+  let d = Damage::new()
+  let child = make_floats(inst_size, f0)
+  ssg_rect(child, 0, 120.0, 150.0, 80.0, 24.0, kind=1, c=0.2)
+  // Adaptive ink flag sets GroupFixed.live = true.
+  child[21] = 1.0
+  let parent = ssg_build_parent(221, 1)
+  d.group_set(221, child, 1, moves=FixedArray::make(1, 15))
+  d.group_set(220, parent, 3, moves=FixedArray::make(3, 15))
+  let f0_arr = ssg_frame(220, 3, 0.0)
+  let _ = d.next(f0_arr, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+
+  let f1_arr = ssg_frame(220, 3, -16.0)
+  let parts = d.next(f1_arr, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  match d.shift() {
+    Some(s) => debug_assert(s.dx_px == 0 && s.dy_px == -32, "adaptive-ink child must emit ScrollShift dy_px=-32")
+    None => debug_assert(false, "adaptive-ink child must not veto ScrollShift")
+  }
+  debug_assert(d.why() != 5 && ss_covers(parts, 120.0, 134.0, 200.0, 158.0), "adaptive-ink reach must be marked dirty")
+}
+
+test "scroll_shift: root glass, child layers, unsafe_reach, has_rot, and unsafe grandchild still veto ScrollShift" {
+  // 1) Root group directly containing glass (depth == 0) must still veto.
+  let d_root = Damage::new()
+  let root_g = make_floats(2 * inst_size, f0)
+  ssg_rect(root_g, 0, 20.0, 40.0, 360.0, 60.0, c=0.3)
+  ssg_glass(root_g, 1, 140.0, 140.0, 100.0, 40.0, glass_id=1)
+  d_root.group_set(230, root_g, 2, moves=FixedArray::make(2, 15))
+  let _ = d_root.next(ssg_frame(230, 2, 0.0), 3, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let _ = d_root.next(ssg_frame(230, 2, -20.0), 3, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d_root.shift() is None, "root-level glass at depth 0 must still veto ScrollShift")
+
+  // 2) Child group containing a blur/opacity layer (kind 14/15) must still veto.
+  let d_layer = Damage::new()
+  let child_layer = make_floats(3 * inst_size, f0)
+  ssg_rect(child_layer, 0, 100.0, 120.0, 120.0, 50.0, kind=14)
+  ssg_glass(child_layer, 1, 110.0, 130.0, 100.0, 30.0, glass_id=2)
+  ssg_rect(child_layer, 2, 100.0, 120.0, 120.0, 50.0, kind=15)
+  d_layer.group_set(232, child_layer, 3, moves=FixedArray::make(3, 15))
+  d_layer.group_set(231, ssg_build_parent(232, 3), 3, moves=FixedArray::make(3, 15))
+  let _ = d_layer.next(ssg_frame(231, 5, 0.0), 6, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let _ = d_layer.next(ssg_frame(231, 5, -20.0), 6, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d_layer.shift() is None, "child group with blur/opacity layer must still veto ScrollShift")
+
+  // 3) Child group with unsafe_reach (rotated glass) must still veto.
+  let d_unsafe = Damage::new()
+  let child_unsafe = make_floats(inst_size, f0)
+  ssg_glass(child_unsafe, 0, 140.0, 140.0, 100.0, 40.0, glass_id=3)
+  child_unsafe[32] = 0.25
+  d_unsafe.group_set(234, child_unsafe, 1, moves=FixedArray::make(1, 15))
+  d_unsafe.group_set(233, ssg_build_parent(234, 1), 3, moves=FixedArray::make(3, 15))
+  let _ = d_unsafe.next(ssg_frame(233, 3, 0.0), 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let _ = d_unsafe.next(ssg_frame(233, 3, -20.0), 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d_unsafe.shift() is None, "child group with unsafe_reach must still veto ScrollShift")
+
+  // 4) Child group with has_rot (rotated sibling beside glass) must still veto.
+  let d_rot = Damage::new()
+  let child_rot = make_floats(2 * inst_size, f0)
+  ssg_glass(child_rot, 0, 140.0, 140.0, 100.0, 40.0, glass_id=4)
+  ssg_rect(child_rot, 1, 140.0, 140.0, 40.0, 40.0, c=0.5)
+  child_rot[inst_size + 32] = 0.25
+  d_rot.group_set(236, child_rot, 2, moves=FixedArray::make(2, 15))
+  d_rot.group_set(235, ssg_build_parent(236, 2), 3, moves=FixedArray::make(3, 15))
+  let _ = d_rot.next(ssg_frame(235, 4, 0.0), 5, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let _ = d_rot.next(ssg_frame(235, 4, -20.0), 5, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d_rot.shift() is None, "child group with has_rot must still veto ScrollShift")
+
+  // 5) Glass child group wrapping a grandchild with has_rot must still veto via shift_child_repaintable.
+  let d_gc = Damage::new()
+  let grand = make_floats(inst_size, f0)
+  ssg_rect(grand, 0, 150.0, 150.0, 30.0, 30.0, c=0.4)
+  grand[32] = 0.25
+  let mid = make_floats(2 * inst_size, f0)
+  ssg_glass(mid, 0, 140.0, 140.0, 100.0, 40.0, glass_id=5)
+  ssg_head(mid, 1, 239, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  d_gc.group_set(239, grand, 1, moves=FixedArray::make(1, 15))
+  d_gc.group_set(238, mid, 2, moves=FixedArray::make(2, 15))
+  d_gc.group_set(237, ssg_build_parent(238, 2), 3, moves=FixedArray::make(3, 15))
+  let _ = d_gc.next(ssg_frame(237, 4, 0.0), 5, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let _ = d_gc.next(ssg_frame(237, 4, -20.0), 5, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d_gc.shift() is None, "grandchild with has_rot inside glass child must veto ScrollShift")
+  debug_assert(list_scratch.glass.is_empty(), "list_scratch.glass must stay clean after veto")
+}
+
+test "scroll_shift: oversized nested glass child falls back to full redraw via most_area" {
+  let d = Damage::new()
+  let child = make_floats(inst_size, f0)
+  // Nearly full-viewport glass (380x560 out of 400x600) exceeds whole_share.
+  ssg_glass(child, 0, 10.0, 20.0, 380.0, 560.0, glass_id=9)
+  let parent = ssg_build_parent(241, 1)
+  d.group_set(241, child, 1, moves=FixedArray::make(1, 15))
+  d.group_set(240, parent, 3, moves=FixedArray::make(3, 15))
+  let _ = d.next(ssg_frame(240, 3, 0.0), 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let parts = d.next(ssg_frame(240, 3, -20.0), 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d.why() == 5 && parts.length() == 1 && parts[0].2 < 0.0, "oversized glass must fall back to full redraw")
+  debug_assert(d.shift() is None, "full redraw fallback must clear ScrollShift")
+}
+test "scroll_shift: a sliced glass child vetoes the shift" {
+  let d = Damage::new()
+  let child = make_floats(2 * inst_size, f0)
+  ssg_glass(child, 1, 80.0, 130.0, 16.0, 20.0)
+  let parent = ssg_build_parent(251, 1)
+  parent[inst_size + 13] = 1.0f
+  d.group_set(251, child, 2, moves=FixedArray::make(2, 15))
+  d.group_set(250, parent, 3, moves=FixedArray::make(3, 15))
+  let _ = d.next(ssg_frame(250, 3, 0.0), 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let _ = d.next(ssg_frame(250, 3, -20.0), 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d.shift() is None, "a sliced child must veto")
+}
+
+test "scroll_shift: descendant fixed clip uses the emitted header offsets" {
+  let d = Damage::new()
+  let leaf = make_floats(inst_size, f0)
+  ssg_rect(leaf, 0, 60.0, 140.0, 8.0, 40.0)
+  leaf[17] = 150.0f
+  let deep = make_floats(inst_size, f0)
+  ssg_head(deep, 0, 264, 1, -1073741824.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  let child = make_floats(2 * inst_size, f0)
+  ssg_rect(child, 0, 0.0, 140.0, 8.0, 40.0, kind=1)
+  child[21] = 1.0f
+  ssg_head(child, 1, 263, 1, 48.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  let parent = ssg_build_parent(262, 2)
+  parent[inst_size] = 1073741824.0f
+  d.group_set(264, leaf, 1, moves=FixedArray::make(1, 0))
+  d.group_set(263, deep, 1)
+  d.group_set(262, child, 2, moves=FixedArray::make(2, 15))
+  d.group_set(260, parent, 3, moves=FixedArray::make(3, 15))
+  let _ = d.next(ssg_frame(260, 4, 0.0), 5, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let parts = d.next(ssg_frame(260, 4, -20.0), 5, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  debug_assert(d.shift() is Some(_), "fixture must exercise the shift")
+  debug_assert(ss_covers(parts, 61.0, 132.0, 67.0, 149.0), "copied pixels above the fixed clip must be erased")
+}
+
+test "scroll_shift: nested and external glass sharing a capture repaint together" {
+  let full = Damage::new()
+  let fast = Damage::new()
+  let leaf = make_floats(inst_size, f0)
+  ssg_glass(leaf, 0, 60.0, 140.0, 8.0, 20.0, glass_id=27)
+  let deep = make_floats(inst_size, f0)
+  ssg_head(deep, 0, 274, 1, -1073741824.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  let child = make_floats(2 * inst_size, f0)
+  ssg_rect(child, 0, 0.0, 140.0, 8.0, 40.0, kind=1)
+  child[21] = 1.0f
+  ssg_head(child, 1, 273, 1, 48.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+  let parent = ssg_build_parent(272, 2)
+  parent[inst_size] = 1073741824.0f
+  let before = make_floats(6 * inst_size, f0)
+  let after = make_floats(6 * inst_size, f0)
+  for a in [before, after] {
+    ssg_rect(a, 0, 0.0, 0.0, 400.0, 600.0)
+    ssg_head(a, 1, 270, 4, 0.0, 0.0, 0.0, 0.0, 240.0, 600.0)
+    ssg_glass(a, 5, 330.0, 135.0, 10.0, 20.0, glass_id=27)
+  }
+  after[inst_size + 1] = -20.0f
+  for d in [full, fast] {
+    d.group_set(274, leaf, 1, moves=FixedArray::make(1, 15))
+    d.group_set(273, deep, 1)
+    d.group_set(272, child, 2, moves=FixedArray::make(2, 15))
+    d.group_set(270, parent, 3, moves=FixedArray::make(3, 15))
+    let _ = d.next(before, 6, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  }
+  let parts = full.next(after, 6, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  let other = fast.moved(after, 6, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1], shift_ok=true)
+  debug_assert(full.shift() is Some(_), "fixture must shift")
+  match other {
+    Some(p) => debug_assert(msx_same_parts(parts, p) && msx_same_shift(full.shift(), fast.shift()), "shared capture parity")
+    None => debug_assert(false, "fixture must exercise moved")
+  }
+  debug_assert(ss_covers(parts, 330.0, 135.0, 340.0, 155.0), "remote capture member must repaint: " + msx_show(parts))
+}
+
+test "scroll_shift: a rejected sibling or overlay discards the staged glass and rectangles" {
+  let window = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  for bad_overlay in [false, true] {
+    let d = Damage::new()
+    let child = make_floats(inst_size, f0)
+    ssg_glass(child, 0, 60.0, 140.0, 40.0, 30.0)
+    let parent = ssg_build_parent(281, 1)
+    if !bad_overlay {
+      ssg_head(parent, 2, 282, 1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    }
+    d.group_set(281, child, 1, moves=FixedArray::make(1, 15))
+    d.group_set(280, parent, 3, moves=FixedArray::make(3, 15))
+    let before = ssg_frame(280, 3, 0.0)
+    let after = ssg_frame(280, 3, -20.0)
+    let seg = if bad_overlay { 3 } else { 2 }
+    if bad_overlay {
+      for a in [before, after] {
+        ssg_rect(a, 2, 30.0, 100.0, 10.0, 10.0, kind=17)
+      }
+    }
+    let old : Array[GlassBox] = []
+    debug_assert(!d.shift_try(before, seg, after, seg, 1, 2.0, window, [], [], old), "late veto")
+    debug_assert(old.is_empty() && list_scratch.glass.is_empty(), "no old glass committed on veto")
+    debug_assert(d.scratch_shift_more.is_empty() && d.scratch_shift_more_at.is_empty(), "no staged rectangles on veto")
+  }
+}
+
+test "scroll_shift: glass straddling an excluded strip under a clipped ancestor" {
+  let full = Damage::new()
+  let fast = Damage::new()
+  let leaf = make_floats(inst_size, f0)
+  ssg_glass(leaf, 0, 60.0, 35.0, 20.0, 40.0)
+  let mid = make_floats(inst_size, f0)
+  ssg_head(mid, 0, 292, 1, 0.0, 0.0, 0.0, 20.0, 400.0, 600.0)
+  let before = ssg_frame(290, 3, 0.0)
+  let after = ssg_frame(290, 3, -10.0)
+  for a in [before, after] {
+    ssg_rect(a, 0, 0.0, 0.0, 400.0, 50.0)
+  }
+  for d in [full, fast] {
+    d.group_set(292, leaf, 1, moves=FixedArray::make(1, 15))
+    d.group_set(291, mid, 1)
+    d.group_set(290, ssg_build_parent(291, 1), 3, moves=FixedArray::make(3, 15))
+    let _ = d.next(before, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  }
+  let parts = full.next(after, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
+  match full.shift() {
+    Some(s) => debug_assert(s.clip_y == 50.0, "underlay trims top strip")
+    None => debug_assert(false, "must shift the clean region")
+  }
+  debug_assert(ss_covers(parts, 0.0, 0.0, 400.0, 50.0) && ss_covers(parts, 60.0, 50.0, 80.0, 65.0), "excluded and shifted glass pixels")
+  match fast.moved(after, 4, 400.0, 600.0, 2.0, 1.0, 1.0, 1.0, [1], shift_ok=true) {
+    Some(p) => debug_assert(msx_same_parts(p, parts) && msx_same_shift(full.shift(), fast.shift()), "clipped glass parity")
+    None => debug_assert(false, "must exercise moved")
+  }
+}

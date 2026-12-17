@@ -1333,12 +1333,13 @@ fn Damage::shift_try(
   window : Rect,
   parts : Array[Rect],
   orders : Array[Int],
+  old_changed : Array[GlassBox],
 ) -> Bool {
   let more = self.scratch_shift_more
   more.clear()
   let more_at = self.scratch_shift_more_at
   more_at.clear()
-  match self.shift_find(prev, seg_old, inst, seg, k, inst, k, shift_no_swaps, shift_no_swaps, scale, window, more, more_at) {
+  match self.shift_find(prev, seg_old, inst, seg, k, inst, k, shift_no_swaps, shift_no_swaps, scale, window, more, more_at, old_changed) {
     Some(sh) => {
       add_parts_batch(parts, more, orders, more_at, limit=whole_share * window.area())
       self.shift_now = Some(sh)
@@ -1365,10 +1366,11 @@ fn Damage::shift_try_moved(
   window : Rect,
   more : Array[Rect],
   more_at : Array[Int],
+  old_changed : Array[GlassBox],
 ) -> Option[ScrollShift] {
   more.clear()
   more_at.clear()
-  self.shift_find(prev, seg_old, prev, seg_old, u, inst, k, changed_u, changed_k, scale, window, more, more_at)
+  self.shift_find(prev, seg_old, prev, seg_old, u, inst, k, changed_u, changed_k, scale, window, more, more_at, old_changed)
 }
 
 /// What Damage::shift_try and Damage::shift_try_moved ask: header unit `k` of this frame, instance `raw_k` of `raw`,
@@ -1390,6 +1392,7 @@ fn Damage::shift_find(
   window : Rect,
   more : Array[Rect],
   more_at : Array[Int],
+  old_changed : Array[GlassBox],
 ) -> Option[ScrollShift] {
   let o = k * inst_size
   let on = raw_k * inst_size
@@ -1426,15 +1429,29 @@ fn Damage::shift_find(
     None => return None
   }
   // (nothing of what it draws set or let go since, nor reading what is under it, nor left where it is across the way
-  // it moves)
+  // it moves; nested glass/adaptive-ink child groups are repainted instead of vetoing the whole shift)
   let keep = self.scratch_shift_keep
   keep.reset()
-  if !head.clip_holds(clean) || !self.shift_find_walk(head.id, head.n, raw[on], raw[on + 1], prev[o], prev[o + 1], clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep, 0) {
+  let glass = list_scratch.glass
+  glass.clear()
+  if !head.clip_holds(clean) || !self.shift_find_walk(head.id, head.first, head.n, raw[on], raw[on + 1], prev[o], prev[o + 1], clip, clean, window, dx, dy, dx_px, dy_px, scale, exact_scale, keep, k, more, more_at, glass, 0) {
+    glass.clear()
+    more.clear()
+    more_at.clear()
     keep.fit = false
     return None
   }
   if !self.shift_parts_from(prev, seg_old, inst, seg, k, raw, swap_u, swap_k, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at) {
+    glass.clear()
+    more.clear()
+    more_at.clear()
     return None
+  }
+  if !glass.is_empty() {
+    for g in glass {
+      old_changed.push(g)
+    }
+    glass.clear()
   }
   add_excluded_strips(clip, clean, more, more_at)
   Some(ScrollShift::{
@@ -1449,17 +1466,52 @@ fn Damage::shift_find(
 
 let shift_path_arr : FixedArray[Int] = FixedArray::make(group_depth, 0)
 
+/// Whether nested subtree `(id, n)` at `depth` is safe to repaint as dirty parts (no cycle, missing group, unsafe_reach,
+/// blur/opacity layer, or rotation anywhere inside it).
+fn Damage::shift_child_repaintable(self : Damage, id : Int, first : Int, n : Int, depth : Int) -> Bool {
+  if first != 0 { return false }
+  if depth >= group_depth { return false }
+  for i in 0..<depth {
+    if shift_path_arr[i] == id { return false }
+  }
+  let g = match self.groups.get(id) {
+    Some(g) => g
+    None => return false
+  }
+  if g.fixed.unsafe_reach || !g.layers.is_empty() || g.fixed.has_rot {
+    return false
+  }
+  if g.heads.is_empty() { return true }
+  shift_path_arr[depth] = id
+  let mut extra = 0
+  for it in g.items {
+    if it.kind != 13 { continue }
+    let room = n - it.at - extra
+    if room <= 0 { break }
+    let h = g.heads[it.more]
+    let hn = if h.n > room { room } else { h.n }
+    if !self.shift_child_repaintable(h.id, h.first, hn, depth + 1) {
+      return false
+    }
+    extra += hn - 1
+  }
+  true
+}
+
 // The root clip contains clean. Each intersection contains it iff both
 // operands do, so test each child before descending. Round at every edge.
 fn Damage::shift_find_walk(
   self : Damage,
   id : Int,
+  first : Int,
   n : Int,
   x : Float,
   y : Float,
   old_x : Float,
   old_y : Float,
+  clip : Rect,
   clean : Rect,
+  window : Rect,
   dx : Double,
   dy : Double,
   dx_px : Double,
@@ -1467,6 +1519,10 @@ fn Damage::shift_find_walk(
   scale : Double,
   exact_scale : Bool,
   keep : ShiftKeep,
+  k : Int,
+  more : Array[Rect],
+  more_at : Array[Int],
+  glass_out : Array[GlassBox],
   depth : Int,
 ) -> Bool {
   if depth >= group_depth { return false }
@@ -1478,6 +1534,58 @@ fn Damage::shift_find_walk(
     None => return false
   }
   if !shift_fits_scalars(g, x, y, old_x, old_y, true, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep) {
+    if depth >= 1 &&
+    !g.fixed.unsafe_reach &&
+    g.layers.is_empty() &&
+    !g.fixed.has_rot &&
+    (g.is_glass || !g.glass.is_empty() || g.fixed.live) &&
+    self.shift_child_repaintable(id, first, n, depth) {
+      let at_old = GroupAt::{
+        id,
+        first,
+        n,
+        dx: old_x.to_double(),
+        dy: old_y.to_double(),
+        has_shift_from: true,
+        shift_from_x: old_x,
+        shift_from_y: old_y,
+        seg_by: 0.0,
+        cut: true,
+        clip_x0: clip.x0,
+        clip_y0: clip.y0,
+        clip_x1: clip.x1,
+        clip_y1: clip.y1,
+      }
+      self.group_glass_at(at_old, k, glass_out, true)
+      let r = overlay_reach
+      r.clear()
+      self.reach_of_at(at_old, r, true)
+      if !r.empty() {
+        list_moved_from(r, clean, dx, dy, window, more, more_at, k)
+      }
+      let at_new = GroupAt::{
+        id,
+        first,
+        n,
+        dx: x.to_double(),
+        dy: y.to_double(),
+        has_shift_from: true,
+        shift_from_x: x,
+        shift_from_y: y,
+        seg_by: 0.0,
+        cut: true,
+        clip_x0: clip.x0,
+        clip_y0: clip.y0,
+        clip_x1: clip.x1,
+        clip_y1: clip.y1,
+      }
+      r.clear()
+      self.reach_of_at(at_new, r, false)
+      if !r.empty() {
+        list_now_at(r, window, more, more_at, k)
+      }
+      return true
+    }
     return false
   }
   if g.heads.is_empty() { return true }
@@ -1495,7 +1603,7 @@ fn Damage::shift_find_walk(
     let hn = if h.n > room { room } else { h.n }
     let hx = h.dx.to_float()
     let hy = h.dy.to_float()
-    if !self.shift_find_walk(h.id, hn, x + hx, y + hy, old_x + hx, old_y + hy, clean, dx, dy, dx_px, dy_px, scale, exact_scale, keep, depth + 1) {
+    if !self.shift_find_walk(h.id, h.first, hn, x + hx, y + hy, old_x + hx, old_y + hy, clip, clean, window, dx, dy, dx_px, dy_px, scale, exact_scale, keep, k, more, more_at, glass_out, depth + 1) {
       return false
     }
     extra += hn - 1

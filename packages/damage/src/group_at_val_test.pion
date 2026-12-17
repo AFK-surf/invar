@@ -104,12 +104,12 @@ test "shift walk rejects a clipped first, middle or last row and missing or cycl
   for i in [0, n / 2, n - 1] {
     rows[i * 64 + 18] = 1.0f
     d.group_set(1, rows, n)
-    debug_assert(!d.shift_try(a, 1, b, 1, 0, 2.0, w, [], []), "clipped")
+    debug_assert(!d.shift_try(a, 1, b, 1, 0, 2.0, w, [], [], []), "clipped")
     rows[i * 64 + 18] = 0.0f
   }
   for id in [1, 9999] {
     d.group_set(1, ga_head(id, 2), 1)
-    debug_assert(!d.shift_try(a, 1, b, 1, 0, 2.0, w, [], []), "cycle or missing")
+    debug_assert(!d.shift_try(a, 1, b, 1, 0, 2.0, w, [], [], []), "cycle or missing")
   }
 }
 
