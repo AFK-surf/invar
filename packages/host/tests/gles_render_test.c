@@ -8443,7 +8443,10 @@ int main(int argc, char **argv) {
           memcpy(gg, g, MB_INST * sizeof(float)); gg[20] = -2.0;
           glass_forget(); canvas_lost();
           gl_present(a, 4, 1.0, 1.0, 1.0);
-          c[8] = 0.0; c[10] = 1.0;
+          // (to a colour of the same WCAG (linear) luminance: the words' veil, which eases over frames and holds its
+          // side, keeps its state, so the frame drawn warm can be the cold one to the byte; the soft edge's sharp core
+          // shows the words the change itself, so red to blue would move the veil)
+          c[8] = 0.0; c[9] = 0.5806; c[10] = 0.0;
           int bb0 = blurs_made;
           gl_present(a, 4, 1.0, 1.0, 1.0);
           CHECK(blurs_made - bb0 == 2);
@@ -10760,7 +10763,11 @@ int main(int argc, char **argv) {
       gl_present(b, m, 1.0, 1.0, 1.0);
       b[9] = 0.7;
       CHECK(same_as_cold(b, m, &blurs) && blurs == 2);
-      // (and with the red rect inside the ground's band and the liquid glass's capture wholly within it: both kept)
+      // (and with the red rect inside the ground's band and both captures wholly within it: both kept; the soft edge
+      // 20 high, its capture reaching 2 blurs (16) past its foot, to 36)
+      b[3 * MB_INST + 3] = 20.0f;
+      b[3 * MB_INST + 54] = 20.0f;
+      b[3 * MB_INST + 55] = 10.0f;
       b[1] = 4.0f;
       b[3] = 12.0f;
       b[2 * MB_INST + 1] = 10.0f;
@@ -11817,6 +11824,36 @@ int main(int argc, char **argv) {
       CHECK(a_cut[0] <= 8 && whole[0] == 255);
       CHECK(a_rim[0] <= a_rim[1] + 2);
       CHECK(jump[0] <= jump[1]);
+    }
+    // the soft edge's halo half size as whole: a blue band just under the top bar's foot (blur 32: a 32 pt halo, the
+    // capture reaching 64 pt past the foot) comes up into the bar's fading half no less than whole size's (the halo
+    // mixed in by w_halo over the frosted program's lift, so that lifted it is w_halo of what shows)
+    {
+      int n = 0;
+      rect_at(a + n++ * MB_INST, 0, 0, W, H, 0, 1.0, 1.0, 1.0, 0, W, H);
+      rect_at(a + n++ * MB_INST, 0, TOP, W, 30.0, 0, 0.1, 0.3, 1.0, 0, W, H);
+      float *g = a + n++ * MB_INST;
+      prog_top_at(g, 0, W, TOP, -1, W, H);
+      g[7] = 32.0f;
+      g[11] = 0.0f;
+      int blue[2], halves = 0;
+      for (int off = 1; off >= 0; off--) {
+        glass_forget();
+        canvas_lost();
+        prog_half_off = off;
+        gl_present(a, n, 1.0, 1.0, 1.0);
+        for (int i = 0; i < MB_GLASS_SLOTS; i++)
+          if (slots[i].valid && slots[i].grab.progressive && slots[i].grab.half) halves++;
+        unsigned char *px = pixels_of_fb(target_fb);
+        // (GL's rows from the foot: 3/4 down the bar, where its fade is half way)
+        const unsigned char *p = px + ((size_t)(PH - (int)(TOP * 0.75 * 3.0)) * PW + PW / 2) * 4;
+        blue[off] = (int)p[2] - (int)p[0];
+        free(px);
+      }
+      prog_half_off = 0;
+      printf("gles_render: prog_half halo blue - red 3/4 down the bar %d -> %d\n", blue[1], blue[0]);
+      CHECK(halves == 1);
+      CHECK(blue[1] >= 8 && blue[0] * 10 >= blue[1] * 9 && blue[0] <= blue[1] + 6);
     }
     // The post program not made (blur_into's fallback): a half size blur's slot the capture halved, the same to the
     // byte from target_fb as from a chain's copy of it (lv[0]), on a capture odd both ways (17 x 19) of one pixel wide

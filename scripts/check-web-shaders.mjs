@@ -2565,7 +2565,7 @@ function buildHtmlPage(programs) {
         gl.uniform1i(u('u_ad_n'), 0);
         for (let i = 0; i < 2; i++) { gl.deleteFramebuffer(adF[i]); gl.deleteTexture(adT[i]); }
 
-        // V16: Progressive .soft scroll-edge glass (kind 5, a_pad.z = -1.0) midpoint attenuation at fade_r ~= 0.5
+        // V16: Progressive .soft scroll-edge glass (kind 5, a_pad.z = -1.0) attenuation along its easeInEaseOut^0.92 mask
         {
           const frostItem = programs.find((p) => p.name === 'FS(ONE_KIND=5)');
           const frostP = mkProg(frostItem);
@@ -2609,7 +2609,9 @@ function buildHtmlPage(programs) {
           gl.readPixels(0, 0, Wf, Hf, gl.RGBA, gl.UNSIGNED_BYTE, outF);
           const chAt = (px, py) => outF[((Hf - 1 - py) * Wf + px) * 4];
           const rTop = chAt(160, 4);
+          const rQ3 = chAt(160, 40);
           const rMid = chAt(160, 80);
+          const rQ1 = chAt(160, 120);
           const rEdge = chAt(160, 158);
           const rOut = chAt(160, 190);
           // Progressive glass owns its easing. A smooth fade must not ease the input a second time.
@@ -2623,11 +2625,12 @@ function buildHtmlPage(programs) {
             if (outF[i] !== smoothF[i] || outF[i + 1] !== smoothF[i + 1] ||
                 outF[i + 2] !== smoothF[i + 2] || outF[i + 3] !== smoothF[i + 3]) diffPixels++;
           }
-          const v16Ok = rTop >= 195 && rTop <= 212 && rMid >= 52 && rMid <= 68 &&
-            rEdge <= 5 && rOut === 0 && diffPixels === 0;
-          pushVec('V16 progressive .soft scroll-edge midpoint attenuation and smooth fade parity', v16Ok,
-            [rTop, rMid, rEdge, rOut, diffPixels],
-            'top [195..212], mid(fade_r~=0.5) [52..68], edge<=5, out==0, diffPixels==0');
+          // 0.8 * 255 * easeInEaseOut(fade_r)^0.92: fade_r 0.75 -> ~179, 0.5 -> ~107, 0.25 -> ~31
+          const v16Ok = rTop >= 195 && rTop <= 212 && rQ3 >= 172 && rQ3 <= 186 && rMid >= 100 && rMid <= 114 &&
+            rQ1 >= 25 && rQ1 <= 38 && rEdge <= 5 && rOut === 0 && diffPixels === 0;
+          pushVec('V16 progressive .soft scroll-edge easeInEaseOut^0.92 attenuation and smooth fade parity', v16Ok,
+            [rTop, rQ3, rMid, rQ1, rEdge, rOut, diffPixels],
+            'top [195..212], fade_r~=0.75 [172..186], 0.5 [100..114], 0.25 [25..38], edge<=5, out==0, diffPixels==0');
           va4(13, 0.0, 0.0, 0.0, 0.0);
         }
 

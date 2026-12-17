@@ -252,22 +252,24 @@ pub fn liquid_capsule_glass(solid~ : Int64 = clear, dark? : Bool) -> paint::Glas
   )
 }
 
-/// Progressive blur soft scroll-edge backdrop (iOS 26 `UIScrollEdgeEffect.soft`): blurs and veils scrolled
-/// content progressively across the host node's `View::fades` band (`blur=8.5`, 50% `bg` veil,
-/// `saturation=1.25`, `progressive=true`), degrading to a solid `bg` alpha fade when glass_solid is enabled.
+/// Progressive blur soft scroll-edge backdrop (iOS 27 `UIScrollEdgeEffect.soft`): blurs and veils scrolled
+/// content progressively across the host node's `View::fades` band as measured on device (`blur=32.0`: a 32pt
+/// halo over a 3.25pt core, `bg` veil 50% light / 60% dark, `saturation=1.055`, `progressive=true`), degrading to a
+/// solid `bg` alpha fade when glass_solid is enabled.
 pub fn liquid_scroll_edge_glass(bg~ : Int64 = clear, dark? : Bool) -> paint::Glass {
+  let d = resolve_dark(dark)
   let resolved = if bg != clear {
     bg
-  } else if resolve_dark(dark) {
+  } else if d {
     0x121212FFL
   } else {
     0xFFFFFFFFL
   }
   paint::Glass::frosted(
-    blur=8.5,
-    tint=alpha(resolved, 0.50),
+    blur=32.0,
+    tint=alpha(resolved, if d { 0.60 } else { 0.50 }),
     solid=resolved,
-    saturation=1.25,
+    saturation=1.055,
     progressive=true,
   )
 }

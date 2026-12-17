@@ -66,6 +66,7 @@
       mbBands,
       meshExactInt,
       mipCount,
+      progLevelPx,
       resetsGlassBinding,
       rtH,
       rtScale,
@@ -366,6 +367,96 @@ fn vs_post(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
   return vec4<f32>(pts[vid], 0.0, 1.0);
 }
 
+// A progressive blur's look at deviation target_px (whole-size pixels) from its levels: u_src whole size, u_lv1..3
+// each Gaussian to sp^(j/k); under lv1's an exact 3x3 / 7x7 Gaussian of u_src going over to lv1, above it between
+// the levels by the log of the deviation, at sp or more the top level itself
+fn mb_prog_pyr(fc: vec4<f32>, m0: vec4<f32>, m1: vec4<f32>, m2: vec4<f32>, m3: vec4<f32>, sp: f32, kf: f32, target_px: f32) -> vec4<f32> {
+  let ki = i32(kf + 0.5);
+  if (target_px >= sp) {
+    if (ki <= 1) { return textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0); }
+    if (ki == 2) { return textureSampleLevel(u_lv2, s_post, clamp(fc.xy * m2.xy, m2.xy * 2.0, m2.zw), 0.0); }
+    return textureSampleLevel(u_lv3, s_post, clamp(fc.xy * m3.xy, m3.xy * 4.0, m3.zw), 0.0);
+  }
+  let sig1 = pow(sp, 1.0 / kf);
+  if (target_px <= sig1 || kf <= 1.05) {
+    let uv0_min = m0.xy * 0.5;
+    let uv0_max = m0.zw;
+    let c_uv = fc.xy * m0.xy;
+    var g_small: vec4<f32>;
+    if (target_px <= 0.01) {
+      g_small = textureSampleLevel(u_src, s_post, clamp(c_uv, uv0_min, uv0_max), 0.0);
+    } else if (target_px <= 0.55) {
+      let inv2 = -0.5 / (target_px * target_px);
+      let w1 = exp(inv2);
+      let o1 = w1 / (0.5 + w1);
+      let ox = vec2<f32>(o1, 0.0) * m0.xy;
+      let oy = vec2<f32>(0.0, o1) * m0.xy;
+      g_small = (textureSampleLevel(u_src, s_post, clamp(c_uv - ox - oy, uv0_min, uv0_max), 0.0) +
+                 textureSampleLevel(u_src, s_post, clamp(c_uv + ox - oy, uv0_min, uv0_max), 0.0) +
+                 textureSampleLevel(u_src, s_post, clamp(c_uv - ox + oy, uv0_min, uv0_max), 0.0) +
+                 textureSampleLevel(u_src, s_post, clamp(c_uv + ox + oy, uv0_min, uv0_max), 0.0)) * 0.25;
+    } else {
+      let inv2 = -0.5 / (target_px * target_px);
+      let w1 = exp(inv2);
+      let w2 = exp(4.0 * inv2);
+      let w3 = exp(9.0 * inv2);
+      let W1 = 0.5 + w1;
+      let W2 = w2 + w3;
+      let o1 = w1 / W1;
+      let o2 = (2.0 * w2 + 3.0 * w3) / max(W2, 1e-6);
+      let inv_sum = 0.5 / (W1 + W2);
+      let p1 = W1 * inv_sum;
+      let p2 = W2 * inv_sum;
+      var ox = array<f32, 4>(-o2, -o1, o1, o2);
+      var pw = array<f32, 4>(p2, p1, p1, p2);
+      g_small = vec4<f32>(0.0);
+      for (var iy = 0; iy < 4; iy = iy + 1) {
+        var row = vec4<f32>(0.0);
+        let uy = clamp(c_uv.y + ox[iy] * m0.y, uv0_min.y, uv0_max.y);
+        for (var ix = 0; ix < 4; ix = ix + 1) {
+          let ux = clamp(c_uv.x + ox[ix] * m0.x, uv0_min.x, uv0_max.x);
+          row = row + textureSampleLevel(u_src, s_post, vec2<f32>(ux, uy), 0.0) * pw[ix];
+        }
+        g_small = g_small + row * pw[iy];
+      }
+    }
+    let blend_lo = min(1.1, sig1 * 0.45);
+    let bt = clamp((target_px - blend_lo) / max(sig1 - blend_lo, 1e-4), 0.0, 1.0);
+    let blend1 = select(0.0, pow(bt, 1.8), bt > 0.0);
+    if (blend1 > 0.0) {
+      let c_lv1 = textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0);
+      return mix(g_small, c_lv1, blend1);
+    }
+    return g_small;
+  }
+  // three levels (k 3): lv2 at the soft core, 3.25 of 32 (mb_prog_level_px), between lv1 and lv3 by the log of the
+  // deviation, so a core of lv2 is a level itself, never lv1 mixed in
+  if (kf > 2.5) {
+    let sig2 = min(pow(sp, 2.0 / 3.0), max(sig1 * 1.35, sp * 0.1015625));
+    if (target_px <= sig2) {
+      return mix(textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0), textureSampleLevel(u_lv2, s_post, clamp(fc.xy * m2.xy, m2.xy * 2.0, m2.zw), 0.0), clamp(log(target_px / sig1) / max(log(sig2 / sig1), 1e-4), 0.0, 1.0));
+    }
+    return mix(textureSampleLevel(u_lv2, s_post, clamp(fc.xy * m2.xy, m2.xy * 2.0, m2.zw), 0.0), textureSampleLevel(u_lv3, s_post, clamp(fc.xy * m3.xy, m3.xy * 4.0, m3.zw), 0.0), clamp(log(target_px / sig2) / max(log(sp / sig2), 1e-4), 0.0, 1.0));
+  }
+  let lv_u = clamp(1.0 + (kf - 1.0) * log(target_px / sig1) / max(log(sp / sig1), 1e-4), 1.0, kf);
+  var idx = min(i32(floor(lv_u)), ki - 1);
+  if (idx < 0) { idx = 0; }
+  let f = lv_u - f32(idx);
+  var c0: vec4<f32>;
+  var c1: vec4<f32>;
+  if (idx == 0) {
+    c0 = textureSampleLevel(u_src, s_post, clamp(fc.xy * m0.xy, m0.xy * 0.5, m0.zw), 0.0);
+    c1 = textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0);
+  } else if (idx == 1) {
+    c0 = textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0);
+    c1 = textureSampleLevel(u_lv2, s_post, clamp(fc.xy * m2.xy, m2.xy * 2.0, m2.zw), 0.0);
+  } else {
+    c0 = textureSampleLevel(u_lv2, s_post, clamp(fc.xy * m2.xy, m2.xy * 2.0, m2.zw), 0.0);
+    c1 = textureSampleLevel(u_lv3, s_post, clamp(fc.xy * m3.xy, m3.xy * 4.0, m3.zw), 0.0);
+  }
+  return mix(c0, c1, f);
+}
+
 @fragment
 fn fs_post(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
   let ts = pu.u_a.xy;
@@ -499,84 +590,22 @@ fn fs_post(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (kf < 0.5) { return textureSampleLevel(u_src, s_post, clamp(fc.xy * m0.xy, m0.xy * 0.5, m0.zw), 0.0); }
     let r = clamp(ramp, 0.0, 1.0);
     if (r <= 0.0) { return textureSampleLevel(u_src, s_post, clamp(fc.xy * m0.xy, m0.xy * 0.5, m0.zw), 0.0); }
-    if (r >= 1.0) {
-      let ki = i32(kf + 0.5);
-      if (ki <= 1) { return textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0); }
-      if (ki == 2) { return textureSampleLevel(u_lv2, s_post, clamp(fc.xy * m2.xy, m2.xy * 2.0, m2.zw), 0.0); }
-      return textureSampleLevel(u_lv3, s_post, clamp(fc.xy * m3.xy, m3.xy * 4.0, m3.zw), 0.0);
-    }
-    let sig1 = pow(sp, 1.0 / kf);
-    let u_b = smoothstep(0.06, 1.0, r);
-    let rs = u_b * u_b;
-    let target_px = sp * rs;
-    if (target_px <= sig1 || kf <= 1.05) {
-      let uv0_min = m0.xy * 0.5;
-      let uv0_max = m0.zw;
-      let c_uv = fc.xy * m0.xy;
-      var g_small: vec4<f32>;
-      if (target_px <= 0.01) {
-        g_small = textureSampleLevel(u_src, s_post, clamp(c_uv, uv0_min, uv0_max), 0.0);
-      } else if (target_px <= 0.55) {
-        let inv2 = -0.5 / (target_px * target_px);
-        let w1 = exp(inv2);
-        let o1 = w1 / (0.5 + w1);
-        let ox = vec2<f32>(o1, 0.0) * m0.xy;
-        let oy = vec2<f32>(0.0, o1) * m0.xy;
-        g_small = (textureSampleLevel(u_src, s_post, clamp(c_uv - ox - oy, uv0_min, uv0_max), 0.0) +
-                   textureSampleLevel(u_src, s_post, clamp(c_uv + ox - oy, uv0_min, uv0_max), 0.0) +
-                   textureSampleLevel(u_src, s_post, clamp(c_uv - ox + oy, uv0_min, uv0_max), 0.0) +
-                   textureSampleLevel(u_src, s_post, clamp(c_uv + ox + oy, uv0_min, uv0_max), 0.0)) * 0.25;
-      } else {
-        let inv2 = -0.5 / (target_px * target_px);
-        let w1 = exp(inv2);
-        let w2 = exp(4.0 * inv2);
-        let w3 = exp(9.0 * inv2);
-        let W1 = 0.5 + w1;
-        let W2 = w2 + w3;
-        let o1 = w1 / W1;
-        let o2 = (2.0 * w2 + 3.0 * w3) / max(W2, 1e-6);
-        let inv_sum = 0.5 / (W1 + W2);
-        let p1 = W1 * inv_sum;
-        let p2 = W2 * inv_sum;
-        var ox = array<f32, 4>(-o2, -o1, o1, o2);
-        var pw = array<f32, 4>(p2, p1, p1, p2);
-        g_small = vec4<f32>(0.0);
-        for (var iy = 0; iy < 4; iy = iy + 1) {
-          var row = vec4<f32>(0.0);
-          let uy = clamp(c_uv.y + ox[iy] * m0.y, uv0_min.y, uv0_max.y);
-          for (var ix = 0; ix < 4; ix = ix + 1) {
-            let ux = clamp(c_uv.x + ox[ix] * m0.x, uv0_min.x, uv0_max.x);
-            row = row + textureSampleLevel(u_src, s_post, vec2<f32>(ux, uy), 0.0) * pw[ix];
-          }
-          g_small = g_small + row * pw[iy];
-        }
-      }
-      let blend_lo = min(1.1, sig1 * 0.45);
-      let bt = clamp((target_px - blend_lo) / max(sig1 - blend_lo, 1e-4), 0.0, 1.0);
-      let blend1 = select(0.0, pow(bt, 1.8), bt > 0.0);
-      if (blend1 > 0.0) {
-        let c_lv1 = textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0);
-        return mix(g_small, c_lv1, blend1);
-      }
-      return g_small;
-    }
-    let lv_u = clamp(1.0 + (kf - 1.0) * log(target_px / sig1) / max(log(sp / sig1), 1e-4), 1.0, kf);
-    var idx = min(i32(floor(lv_u)), i32(kf + 0.5) - 1);
-    if (idx < 0) { idx = 0; }
-    let f = lv_u - f32(idx);
-    var c0: vec4<f32>;
-    var c1: vec4<f32>;
-    if (idx == 0) {
-      c0 = textureSampleLevel(u_src, s_post, clamp(fc.xy * m0.xy, m0.xy * 0.5, m0.zw), 0.0);
-      c1 = textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0);
-    } else if (idx == 1) {
-      c0 = textureSampleLevel(u_lv1, s_post, clamp(fc.xy * m1.xy, m1.xy * 1.0, m1.zw), 0.0);
-      c1 = textureSampleLevel(u_lv2, s_post, clamp(fc.xy * m2.xy, m2.xy * 2.0, m2.zw), 0.0);
+    // UIScrollEdgeEffect.soft: the mask m, easeInEaseOut (0.52 smoothstep + 0.48 smootherstep, within 1/255), drives
+    // two Gaussians from the same levels, a core of 3.25/32 of the deviation (lv2 whole) under the whole deviation (lv3;
+    // with fewer levels sp sqrt(m)), the halo 0.60 m of it; whole (r 1) the core still shows: no seam where the ramp tops out
+    let s3 = r * r * (3.0 - 2.0 * r);
+    let s5 = r * r * r * (r * (r * 6.0 - 15.0) + 10.0);
+    let m = 0.52 * s3 + 0.48 * s5;
+    let core_px = sp * 0.1015625 * m;
+    let w_halo = 0.60 * m;
+    let c_core = mb_prog_pyr(fc, m0, m1, m2, m3, sp, kf, core_px);
+    var c_halo: vec4<f32>;
+    if (kf > 2.5) {
+      c_halo = textureSampleLevel(u_lv3, s_post, clamp(fc.xy * m3.xy, m3.xy * 4.0, m3.zw), 0.0);
     } else {
-      c0 = textureSampleLevel(u_lv2, s_post, clamp(fc.xy * m2.xy, m2.xy * 2.0, m2.zw), 0.0);
-      c1 = textureSampleLevel(u_lv3, s_post, clamp(fc.xy * m3.xy, m3.xy * 4.0, m3.zw), 0.0);
+      c_halo = mb_prog_pyr(fc, m0, m1, m2, m3, sp, kf, sp * sqrt(m));
     }
-    return mix(c0, c1, f);
+    return mix(c_core, c_halo, w_halo);
   }
   if (POST_MODE == 3) {
     var p = pu.u_c[0].xy + fc.xy * pu.u_c[0].zw;
@@ -4260,8 +4289,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let a = clamp(0.5 - d * u.scale, 0.0, 1.0);
   if (kind == 5) {
     var g3 = backdrop(p);
-    let u_soft = smoothstep(0.0, 1.0, fade_r);
-    let soft_w = pow(u_soft, 1.75);
+    // UIScrollEdgeEffect.soft's veil and saturation follow its mask, Core Animation's easeInEaseOut
+    // (cubic-bezier(0.42, 0, 0.58, 1)) closed form within 1/255: 0.52 smoothstep + 0.48 smootherstep, to the 0.92
+    let f_clamped = clamp(fade_r, 0.0, 1.0);
+    let s3 = f_clamped * f_clamped * (3.0 - 2.0 * f_clamped);
+    let s5 = f_clamped * f_clamped * f_clamped * (f_clamped * (f_clamped * 6.0 - 15.0) + 10.0);
+    let m_soft = 0.52 * s3 + 0.48 * s5;
+    let soft_w = pow(max(m_soft, 0.0), 0.92);
     let ps = select(1.0, soft_w, prog_glass);
     let sat = select(v_p.z, mix(1.0, v_p.z, ps), prog_glass);
     g3 = max(mix(vec3<f32>(luma(g3)), g3, sat), vec3<f32>(0.0));
@@ -7567,7 +7601,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       if (m.progressive) {
         let prevVar = 0;
         for (let j = 1; j <= k; j++) {
-          const targetPx = Math.pow(Math.max(m.sp, 1), j / k);
+          const targetPx = progLevelPx(m.sp, j, k);
           const haveVar = prevVar + 0.75 * (1 << (2 * j - 2));
           const needVar = Math.max(targetPx * targetPx - haveVar, 0);
           const sgJ = Math.sqrt(needVar) / (1 << j);

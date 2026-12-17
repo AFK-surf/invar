@@ -1919,7 +1919,10 @@ static int run_warp_smoke(int pass) {
     memcpy(bg2, bg1, INST_SIZE * sizeof(float)); bg2[20] = -2.0;
     invar_win_glass_forget();
     if (!render_rgba(bare_a, 4, 1.0, 1.0, 1.0, sc, W, H, rgba_cold)) v15_ok = 0;
-    bc[8] = 0.0; bc[10] = 1.0;
+    // (to a colour of the same WCAG (linear) luminance: the words' veil, which eases over frames and holds its
+    // side, keeps its state, so the frame drawn warm can be the cold one to the byte; the soft edge's sharp core
+    // shows the words the change itself, so red to blue would move the veil)
+    bc[8] = 0.0; bc[9] = 0.5806; bc[10] = 0.0;
     int bb0 = invar_win_glass_blurs();
     if (!render_rgba(bare_a, 4, 1.0, 1.0, 1.0, sc, W, H, rgba_cached)) v15_ok = 0;
     int d_bare = invar_win_glass_blurs() - bb0;
