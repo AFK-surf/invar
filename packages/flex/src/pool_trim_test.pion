@@ -272,7 +272,7 @@ test "pool trim: a long list laid out again each layout keeps its pool, let go o
   let big = pt_list(3000)
   compute(big, round=false, reuse=true)
   pt_all_trimmed("first")
-  pt_check(pool_oversized.v, "looked over as the next ends")
+  pt_check(ls.pool_oversized, "looked over as the next ends")
   // laid out again (a row changed), layout after layout: made again once, then kept
   let row = big.kid_at(1500)
   let leaf = row.kid_at(0)
@@ -288,7 +288,7 @@ test "pool trim: a long list laid out again each layout keeps its pool, let go o
       pt_check(physical_equal(pools[0].f, f), "not made again (\{k})")
     }
     f = pools[0].f
-    pt_check(pool_oversized.v, "looked over as the next ends (\{k})")
+    pt_check(ls.pool_oversized, "looked over as the next ends (\{k})")
   }
   let fresh = pt_list(3000)
   fresh.kid_at(1500).kid_at(0).style.set_width(Dim::Pt(44.0))
@@ -297,7 +297,7 @@ test "pool trim: a long list laid out again each layout keeps its pool, let go o
   // a layout of nothing large: let go of
   pt_cool()
   pt_all_trimmed("left")
-  pt_check(!pool_oversized.v, "none left to look over")
+  pt_check(!ls.pool_oversized, "none left to look over")
   // laid out again with nothing changed (reuse keeps it all): its pool not used, let go of
   compute(big, round=false, reuse=true)
   pt_all_trimmed("clean")

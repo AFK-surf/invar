@@ -415,9 +415,10 @@ fn box_uses_cb_height(kinds : Int64) -> Bool {
 /// forgotten unless the compute reuses it and the node is not dirty.
 /// (Written out where every item of a container is set up: layout_flex.)
 fn touch(node : Node) -> Unit {
-  if measuring_outside.v {
+  let st = ls
+  if st.measuring_outside {
     touch_outside(node)
-  } else if (node.cache_gens & LO32).to_int() != generation.v {
+  } else if (node.cache_gens & LO32).to_int() != st.generation {
     touch_first(node)
   }
 }
@@ -426,12 +427,13 @@ fn touch(node : Node) -> Unit {
 /// touch's first visit in a compute (not measured from outside): kept apart so that touch, mostly a node already
 /// visited, stays a load and a compare.
 fn touch_first(node : Node) -> Unit {
+  let st = ls
   let cg = node.cache_gens
-  node.cache_gens = (cg & HI32) | (generation.v.to_int64() & LO32)
+  node.cache_gens = (cg & HI32) | (st.generation.to_int64() & LO32)
   let meta = node.cache_meta
-  if !reusing.v || (meta & CACHE_DIRTY) != 0L {
+  if !st.reusing || (meta & CACHE_DIRTY) != 0L {
     // (p_ok, p_content_sized and dirty cleared; its cache_used too, unless measured from outside in this compute)
-    node.cache_meta = if (cg >> 32).to_int() != generation.v { meta & TOUCH_KEEP_EMPTIED } else { meta & TOUCH_KEEP }
+    node.cache_meta = if (cg >> 32).to_int() != st.generation { meta & TOUCH_KEEP_EMPTIED } else { meta & TOUCH_KEEP }
     // (its `pre` forgotten, and where its first line is, as its measure tells it again: first_line_at.
     // The shared extra is never written, reading -1 and NaN)
     if (meta >> 32) < -1L {
@@ -449,16 +451,17 @@ fn touch_first(node : Node) -> Unit {
 ///|
 /// touch measured from outside (measuring_outside).
 fn touch_outside(node : Node) -> Unit {
+  let st = ls
   let cg = node.cache_gens
-  if (cg >> 32).to_int() != generation.v {
-    node.cache_gens = (cg & LO32) | (generation.v.to_int64() << 32)
+  if (cg >> 32).to_int() != st.generation {
+    node.cache_gens = (cg & LO32) | (st.generation.to_int64() << 32)
     let meta = node.cache_meta
     if (meta & CACHE_DIRTY) != 0L {
       node.cache_meta = meta & (CACHE_KEEP_UNUSED & CACHE_P_OK.lnot())
-      if !probe_active.v {
+      if !st.probe_active {
         node.clear_extra_pre_gen()
       }
-    } else if !reusing.v && (cg & LO32).to_int() != generation.v {
+    } else if !st.reusing && (cg & LO32).to_int() != st.generation {
       node.cache_meta = meta & CACHE_KEEP_UNUSED
     }
   }
@@ -492,7 +495,8 @@ fn touch_outside(node : Node) -> Unit {
 /// Record an external mutation (such as `room_spill`) occurring during layout so outer containers
 /// reject caching or reusing stale `pre` item layouts across it.
 pub fn note_room_spill() -> Unit {
-  spill_gen.v = spill_gen.v + 1
+  let st = ls
+  st.spill_gen = st.spill_gen + 1
 }
 
 ///|
@@ -503,7 +507,7 @@ pub fn note_room_spill() -> Unit {
 /// `v` (a node's place from its parent) on the current compute()'s grid: the nearest whole pixel, half up (Compose's
 /// roundToInt).
 fn on_grid(v : Double) -> Double {
-  let g = placing_grid.v
+  let g = ls.placing_grid
   if g > 0.0 {
     (v * g + 0.5).floor() / g
   } else {
@@ -586,7 +590,7 @@ fn row_on_grid(s : Style, size : Double, g : Double) -> Double {
 /// untouched). (A node is laid out at most once in a compute but for
 /// baselines, which reuse does not take.)
 fn kept(n : Node) -> Bool {
-  (n.gens >> 32).to_int() == generation.v
+  (n.gens >> 32).to_int() == ls.generation
 }
 
 ///|
@@ -620,13 +624,13 @@ struct LayoutFrame {
 /// A single-line measure may return a proven overflow width instead of
 /// its intrinsic width. Its height and first line must remain exact.
 pub fn measure_width_capped() -> Bool {
-  measure_cap_w.v
+  ls.measure_cap_w
 }
 
 ///|
 /// Mark an overflow-only answer so no enclosing measure memoizes it.
 pub fn note_measure_width_capped() -> Unit {
-  measure_capped_hit.v = true
+  ls.measure_capped_hit = true
 }
 
 // Once a long list has actually filled the small cache, estimate the remaining
@@ -652,6 +656,7 @@ fn reserve_pre_values(d : Int) -> Unit {
 }
 
 fn reset_pre_slab() -> Unit {
+  let st = ls
   let slab = pre_slab
   slab.active = false
   let nodes = slab.nodes
@@ -662,9 +667,9 @@ fn reset_pre_slab() -> Unit {
     }
   }
   // Like trim_pools, keep large buffers only across consecutive large layouts.
-  pre_big_now.v = nodes.length() > PRE_KEEP_NODES || slab.used > PRE_KEEP_VALS
+  st.pre_big_now = nodes.length() > PRE_KEEP_NODES || slab.used > PRE_KEEP_VALS
   nodes.clear()
-  if pre_big_now.v != pre_big_before.v {
+  if st.pre_big_now != st.pre_big_before {
     slab.nodes = []
     slab.offs = []
     slab.lens = []
@@ -678,68 +683,70 @@ fn reset_pre_slab() -> Unit {
     slab.vals.clear()
   }
   slab.used = 0
-  pre_big_before.v = pre_big_now.v
-  pre_big_now.v = false
+  st.pre_big_before = st.pre_big_now
+  st.pre_big_now = false
 }
 
 fn start_layout() -> Option[LayoutFrame] {
-  let outer = if box_depth.v == 0 {
+  let st = ls
+  let outer = if st.box_depth == 0 {
     None
   } else {
     let frame = LayoutFrame::{
-      generation: generation.v,
-      reuse: reusing.v,
-      grid: placing_grid.v,
-      absolute: absolute_seen.v,
-      first_asked: first_asked.v,
-      first_wanted: first_wanted.v,
-      first_out: first_out.v,
-      told_base: first_told_base.v,
-      told_mid: first_told_mid.v,
-      cap_w: measure_cap_w.v,
-      capped_hit: measure_capped_hit.v,
+      generation: st.generation,
+      reuse: st.reusing,
+      grid: st.placing_grid,
+      absolute: st.absolute_seen,
+      first_asked: st.first_asked,
+      first_wanted: st.first_wanted,
+      first_out: st.first_out,
+      told_base: st.first_told_base,
+      told_mid: st.first_told_mid,
+      cap_w: st.measure_cap_w,
+      capped_hit: st.measure_capped_hit,
     }
-    first_asked.v = 0
-    first_wanted.v = 0
-    first_told_base.v = undef
-    first_told_mid.v = undef
+    st.first_asked = 0
+    st.first_wanted = 0
+    st.first_told_base = undef
+    st.first_told_mid = undef
     Some(frame)
   }
-  measure_cap_w.v = false
-  measure_capped_hit.v = false
-  if outer is None && !probe_active.v {
+  st.measure_cap_w = false
+  st.measure_capped_hit = false
+  if outer is None && !st.probe_active {
     pre_slab.active = true
   }
-  layout_ticket.v = layout_ticket.v + 1
-  generation.v = layout_ticket.v
+  st.layout_ticket = st.layout_ticket + 1
+  st.generation = st.layout_ticket
   outer
 }
 
 fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
+  let st = ls
   // (the outermost layout done, no container's pool in use: one made larger than a common container needs let go)
-  if outer is None && depth.v == 0 {
-    if !probe_active.v {
+  if outer is None && st.depth == 0 {
+    if !st.probe_active {
       reset_pre_slab()
     }
-    if pool_oversized.v {
+    if st.pool_oversized {
       trim_pools()
     }
   }
   if outer is Some(frame) {
-    generation.v = frame.generation
-    reusing.v = frame.reuse
-    placing_grid.v = frame.grid
-    absolute_seen.v = frame.absolute
-    first_asked.v = frame.first_asked
-    first_wanted.v = frame.first_wanted
-    first_out.v = frame.first_out
-    first_told_base.v = frame.told_base
-    first_told_mid.v = frame.told_mid
-    measure_cap_w.v = frame.cap_w
-    measure_capped_hit.v = frame.capped_hit
+    st.generation = frame.generation
+    st.reusing = frame.reuse
+    st.placing_grid = frame.grid
+    st.absolute_seen = frame.absolute
+    st.first_asked = frame.first_asked
+    st.first_wanted = frame.first_wanted
+    st.first_out = frame.first_out
+    st.first_told_base = frame.told_base
+    st.first_told_mid = frame.told_mid
+    st.measure_cap_w = frame.cap_w
+    st.measure_capped_hit = frame.capped_hit
   } else {
-    measure_cap_w.v = false
-    measure_capped_hit.v = false
+    st.measure_cap_w = false
+    st.measure_capped_hit = false
   }
 }
 
@@ -767,6 +774,7 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
 /// lengths are whole pixels comes out on them however far its root is moved
 /// by whole pixels. What was kept from a compute on another grid is not.
 pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, reuse? : Bool, grid? : Double) -> Unit {
+  let st = ls
   let width = match width { Some(v) => v, None => undef }
   let height = match height { Some(v) => v, None => undef }
   let round = round.unwrap_or(true)
@@ -776,9 +784,9 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
   let outer = start_layout()
   // The old views and the window tree alternate on Android, each on its own grid.
   let fresh = (root.cache_gens & LO32).to_int() == -1 && (root.gens & LO32).to_int() == -1 && root.cache_used() == 0
-  reusing.v = reuse && !round && (grid == root.extra.laid_grid || (fresh && grid == 0.0))
-  placing_grid.v = grid
-  absolute_seen.v = false
+  st.reusing = reuse && !round && (grid == root.extra.laid_grid || (fresh && grid == 0.0))
+  st.placing_grid = grid
+  st.absolute_seen = false
   let b = box_of(root.style, width, height)
   let w = or_else(b.w, if (root.style.layout_flags & LFM_POSITION) == POS_ABSOLUTE { undef } else { width })
   let h = or_else(b.h, if (root.style.layout_flags & LFM_POSITION) == POS_ABSOLUTE { undef } else { height })
@@ -786,7 +794,7 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
   let aw = if known(w) { w } else if known(b.max_w) { b.max_w } else { width }
   let ah = if known(h) { h } else if known(b.max_h) { b.max_h } else { height }
   let fw = size_node(root, w, h, aw, ah, aw, ah, true)
-  let fh = out_h.v
+  let fh = st.out_h
   root.width = fw
   root.height = fh
   let s = root.style
@@ -806,7 +814,7 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
   }
   root.left = on_grid(b.mar_l + dx)
   root.top = on_grid(b.mar_t + dy)
-  if absolute_seen.v && !(kept(root) && (s.layout_flags & LFM_POSITION) != POS_STATIC) {
+  if st.absolute_seen && !(kept(root) && (s.layout_flags & LFM_POSITION) != POS_STATIC) {
     layout_static_absolute(root, root, 0.0, 0.0)
   }
   if round {
@@ -820,7 +828,7 @@ pub fn compute(root : Node, width? : Double, height? : Double, round? : Bool, re
 /// Records that `n`'s parent inspected its content during the current compute (so its size or position depends on what
 /// it holds, Node::laid_given). Skipped while measured from outside (measured_height / measured_width).
 fn mark_content_sized(n : Node) -> Unit {
-  if !measuring_outside.v {
+  if !ls.measuring_outside {
     touch(n)
     n.set_p_content_sized(true)
   }
@@ -841,13 +849,14 @@ pub fn Node::laid_given(self : Node) -> Bool {
 /// `node` laid out again as it was last asked (Node::laid_given), what is under it with it, as compute() with `reuse`
 /// lays out what changed: where it is in what holds it, and its size, stand. A compute of its own (computes() counts it).
 pub fn relayout(node : Node) -> Unit {
+  let st = ls
   let outer = start_layout()
-  reusing.v = true
-  absolute_seen.v = false
+  st.reusing = true
+  st.absolute_seen = false
   let kw = node.p_kw()
   let kh = node.p_kh()
   size_node(node, kw, kh, kw, kh, node.p_cbw(), node.p_cbh(), true) |> ignore
-  if absolute_seen.v {
+  if st.absolute_seen {
     layout_static_absolute(node, node, 0.0, 0.0)
   }
   finish_layout(outer)
@@ -859,37 +868,39 @@ pub fn relayout(node : Node) -> Unit {
 /// aligned by their first lines too: lined up by measuring them, first_line_at). What is laid out in less than it asks,
 /// giving way, asks this.
 pub fn measured_height(node : Node, width : Double, outside? : Bool) -> Double {
+  let st = ls
   let b = box_of(node.style, width, undef)
   let w = or_else(b.w, width)
   // (measured from outside by default, not by what holds it: nothing of how what holds it lays it out, Node::laid_given;
   // a hugging scroller measuring its own content passes outside=false so inner nodes record p_content_sized)
-  let was = measuring_outside.v
+  let was = st.measuring_outside
   if match outside { Some(x) => x, Option::None => true } && !was {
-    measuring_outside.v = true
+    st.measuring_outside = true
   }
   size_node(node, w, undef, w, undef, w, undef, false) |> ignore
-  measuring_outside.v = was
-  out_h.v
+  st.measuring_outside = was
+  st.out_h
 }
 
 ///|
 /// How wide `node` comes to with no bound on its width, `height` tall where that is known (undef: as tall as it comes
 /// to), as its subtree stands since the last compute(): measured only, as measured_height is.
 pub fn measured_width(node : Node, height : Double, outside? : Bool) -> Double {
+  let st = ls
   let b = box_of(node.style, undef, height)
   let h = or_else(b.h, height)
-  let was = measuring_outside.v
+  let was = st.measuring_outside
   if match outside { Some(x) => x, Option::None => true } && !was {
-    measuring_outside.v = true
+    st.measuring_outside = true
   }
   let w = size_node(node, undef, h, undef, h, undef, h, false)
-  measuring_outside.v = was
+  st.measuring_outside = was
   w
 }
 
 ///|
 fn probe_is_cur(node : Node) -> Bool {
-  match probe_cur.v {
+  match ls.probe_cur {
     Some(cur) => physical_equal(node, cur)
     Option::None => false
   }
@@ -915,18 +926,19 @@ pub fn measured_y_path(path : Array[Node], width : Double) -> Option[Double] {
   let mut cur_kh = undef
   let mut cur_cbw = cur_kw
   let mut cur_cbh = undef
-  let was_outside = measuring_outside.v
-  let was_active = probe_active.v
-  let was_cur = probe_cur.v
-  let was_want = probe_want.v
-  let was_found = probe_found.v
-  let was_dy = probe_dy.v
-  let was_nkw = probe_next_kw.v
-  let was_nkh = probe_next_kh.v
-  let was_ncbw = probe_next_cbw.v
-  let was_ncbh = probe_next_cbh.v
-  measuring_outside.v = true
-  probe_active.v = true
+  let st = ls
+  let was_outside = st.measuring_outside
+  let was_active = st.probe_active
+  let was_cur = st.probe_cur
+  let was_want = st.probe_want
+  let was_found = st.probe_found
+  let was_dy = st.probe_dy
+  let was_nkw = st.probe_next_kw
+  let was_nkh = st.probe_next_kh
+  let was_ncbw = st.probe_next_cbw
+  let was_ncbh = st.probe_next_cbh
+  st.measuring_outside = true
+  st.probe_active = true
   let mut total_y = 0.0
   let mut ok = true
   let mut step = 0
@@ -937,31 +949,31 @@ pub fn measured_y_path(path : Array[Node], width : Double) -> Option[Double] {
       ok = false
       break
     }
-    probe_cur.v = Some(cur)
-    probe_want.v = Some(want)
-    probe_found.v = false
+    st.probe_cur = Some(cur)
+    st.probe_want = Some(want)
+    st.probe_found = false
     size_node(cur, cur_kw, cur_kh, cur_kw, cur_kh, cur_cbw, cur_cbh, false) |> ignore
-    if !probe_found.v {
+    if !st.probe_found {
       ok = false
       break
     }
-    total_y = total_y + probe_dy.v
-    cur_kw = probe_next_kw.v
-    cur_kh = probe_next_kh.v
-    cur_cbw = probe_next_cbw.v
-    cur_cbh = probe_next_cbh.v
+    total_y = total_y + st.probe_dy
+    cur_kw = st.probe_next_kw
+    cur_kh = st.probe_next_kh
+    cur_cbw = st.probe_next_cbw
+    cur_cbh = st.probe_next_cbh
     step = step + 1
   }
-  measuring_outside.v = was_outside
-  probe_active.v = was_active
-  probe_cur.v = was_cur
-  probe_want.v = was_want
-  probe_found.v = was_found
-  probe_dy.v = was_dy
-  probe_next_kw.v = was_nkw
-  probe_next_kh.v = was_nkh
-  probe_next_cbw.v = was_ncbw
-  probe_next_cbh.v = was_ncbh
+  st.measuring_outside = was_outside
+  st.probe_active = was_active
+  st.probe_cur = was_cur
+  st.probe_want = was_want
+  st.probe_found = was_found
+  st.probe_dy = was_dy
+  st.probe_next_kw = was_nkw
+  st.probe_next_kh = was_nkh
+  st.probe_next_cbw = was_ncbw
+  st.probe_next_cbh = was_ncbh
   if ok { Some(total_y) } else { Option::None }
 }
 
@@ -969,7 +981,7 @@ pub fn measured_y_path(path : Array[Node], width : Double) -> Option[Double] {
 /// Whether the room a node is told (its `room`'s measure, layout_flex) is the room it is laid out in, not one it is
 /// measured in first.
 pub fn performing() -> Bool {
-  performing_now.v
+  ls.performing_now
 }
 
 ///|
@@ -1059,10 +1071,11 @@ fn reusable(k : Double, a : Double, old_k : Double, old_a : Double, result : Dou
 /// for real, and each of those sizes the grandchildren again: without the
 /// cache below that is exponential in the depth of the tree.
 fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, perform : Bool) -> Double {
+  let st = ls
   touch(node)
   // (measured with a size of it unknown: sized by what it holds, whatever it is laid out at after; before any size kept
   // is found, which answers by the same)
-  if !perform && (!known(kw) || !known(kh)) && !measuring_outside.v {
+  if !perform && (!known(kw) || !known(kh)) && !st.measuring_outside {
     // (Node::set_p_content_sized(true), written out)
     node.cache_meta = node.cache_meta | CACHE_CONTENT_SIZED
   }
@@ -1071,7 +1084,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     // stands as it is. (A layout is always asked with the space available
     // the size it is to have, or for a root, its containing block: those
     // two say it all.)
-    if reusing.v && node.p_ok() {
+    if st.reusing && node.p_ok() {
       // (its p_* sizes its cache's first slots: there while p_ok)
       let p = node.cache
       if (p[0] == kw && p[1] == kh && p[2] == cb_w && p[3] == cb_h) ||
@@ -1080,13 +1093,13 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
         if p[2].to_bits() != cb_w.to_bits() || p[3].to_bits() != cb_h.to_bits() {
           cache_store_p(node, p[0], p[1], cb_w, cb_h, p[4], p[5])
         }
-        node.gens = (node.gens & LO32) | (generation.v.to_int64() << 32)
+        node.gens = (node.gens & LO32) | (st.generation.to_int64() << 32)
         counters[1] = counters[1] + 1
-        out_h.v = p[5]
+        st.out_h = p[5]
         return p[4]
       }
     }
-  } else if !(probe_active.v && probe_is_cur(node)) {
+  } else if !(st.probe_active && probe_is_cur(node)) {
     let c = node.cache
     // (Node::cache_used, written out)
     let n = (node.cache_meta >> CACHE_USED_SHIFT).to_int() & CACHE_USED_MASK
@@ -1121,7 +1134,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       reusable(kw, aw, c[k], c[k + 2], c[k + 6], holds=!leaf) &&
       reusable(kh, ah, c[k + 1], c[k + 3], c[k + 7], holds=!leaf) {
         counters[1] = counters[1] + 1
-        out_h.v = c[k + 7]
+        st.out_h = c[k + 7]
         return c[k + 6]
       }
       k = k + 8
@@ -1132,7 +1145,7 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
     // its first visit; measured from outside, its last layout may be one of an earlier compute)
     // (its p_* sizes c's first slots: there while p_ok)
     if node.p_ok() &&
-    (reusing.v || (node.cache_gens & LO32).to_int() == generation.v) &&
+    (st.reusing || (node.cache_gens & LO32).to_int() == st.generation) &&
     known(kw) &&
     known(kh) &&
     known(c[0]) &&
@@ -1149,24 +1162,24 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       reusable(kw, aw, c[0], undef, c[4]) &&
       reusable(kh, ah, c[1], undef, c[5]) {
         counters[1] = counters[1] + 1
-        out_h.v = c[5]
+        st.out_h = c[5]
         return c[4]
       }
     }
   }
   counters[0] = counters[0] + 1
-  let w = if measure_cap_w.v {
-    let prev_hit = measure_capped_hit.v
-    if prev_hit { measure_capped_hit.v = false }
+  let w = if st.measure_cap_w {
+    let prev_hit = st.measure_capped_hit
+    if prev_hit { st.measure_capped_hit = false }
     let width = size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
-    let hit = measure_capped_hit.v
-    if prev_hit { measure_capped_hit.v = true }
+    let hit = st.measure_capped_hit
+    if prev_hit { st.measure_capped_hit = true }
     if hit && !perform { return width }
     width
   } else {
     size_uncached(node, kw, kh, aw, ah, cb_w, cb_h, perform)
   }
-  let h = out_h.v
+  let h = st.out_h
   if perform {
     let meta = node.cache_meta
     if (meta & CACHE_OWNED) != 0L {
@@ -1184,23 +1197,23 @@ fn size_node(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb
       cache_store_p(node, kw, kh, cb_w, cb_h, w, h)
       node.cache_meta = node.cache_meta & CACHE_HIDDEN_CLEAR
     }
-    node.gens = (node.gens & HI32) | (generation.v.to_int64() & LO32)
+    node.gens = (node.gens & HI32) | (st.generation.to_int64() & LO32)
     // (the size it was laid out at is looked for again only by a compute
     // that reuses: in one that does not, nothing measures it after its
     // layout, and the next forgets its sizes first. Given both sizes, what
     // it was laid out at is found on it (p_*), as the entry would be: no
     // entry kept for it)
-    if !reusing.v || (known(kw) && known(kh)) {
-      out_h.v = h
+    if !st.reusing || (known(kw) && known(kh)) {
+      st.out_h = h
       return w
     }
   }
-  if !perform && probe_active.v && probe_is_cur(node) {
-    out_h.v = h
+  if !perform && st.probe_active && probe_is_cur(node) {
+    st.out_h = h
     return w
   }
   cache_store(node, kw, kh, aw, ah, cb_w, cb_h, w, h)
-  out_h.v = h
+  st.out_h = h
   w
 }
 
@@ -1715,16 +1728,17 @@ fn laid_in_cb(node : Node, p : FixedArray[Double], kw : Double, kh : Double, cb_
 
 ///|
 fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, perform : Bool) -> Double {
+  let st = ls
   let s = node.style
   // what it holds kept to its foot while its height goes its way (Style's come_foot), given that height by what lays it
   // out: laid out whole at the height it comes to, measured so, and moved so its bottom is the node's bottom (its top
   // cut there as it grows, the room over it empty as it closes)
   if s.extra_dims.come_style.come_foot && perform && known(kh) {
     size_uncached_raw(node, s, kw, undef, aw, ah, cb_w, cb_h, false) |> ignore
-    let natural = out_h.v
+    let natural = st.out_h
     let w = size_uncached_raw(node, s, kw, natural, aw, ah, cb_w, cb_h, perform)
     come_place_children(node, kh - natural)
-    out_h.v = kh
+    st.out_h = kh
     return w
   }
   // an item coming or going along a row: as wide as its way has got of what it comes to, what it holds laid out whole
@@ -1747,7 +1761,7 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     // to), what it holds laid out whole from its top in that (Style's come_*); not where what lays it out gives it its
     // height
     size_uncached_raw(node, s, kw, kh, aw, ah, cb_w, cb_h, false) |> ignore
-    let natural = out_h.v
+    let natural = st.out_h
     let tall = come_height(s, natural)
     if known(tall) {
       // (what it holds laid out whole, in as much room as it comes to, not in the part of it its way has got: what
@@ -1760,7 +1774,7 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
       if perform {
         come_place_children(node, tall - natural)
       }
-      out_h.v = tall
+      st.out_h = tall
       return w
     }
   } else if known(s.extra_dims.come_style.come_now) && perform && s.extra_dims.come_style.come_k < 1.0 {
@@ -1779,10 +1793,10 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
     if natural > kh {
       let w = size_uncached_raw(node, s, fw, natural, aw, ah, cb_w, cb_h, perform)
       if s.come_curtain() is Some(_) { come_place_children(node, kh - natural) }
-      out_h.v = kh
+      st.out_h = kh
       return w
     }
-  } else if !probe_active.v && !known(s.extra_dims.come_style.come_now) && s.extra_dims.come_style.come_k != 1.0 {
+  } else if !st.probe_active && !known(s.extra_dims.come_style.come_now) && s.extra_dims.come_style.come_k != 1.0 {
     // (one taking no room holding nothing (Style's gone_empty) as much as what it holds is there: its layout says so
     // again below, layout_flex)
     node.style_mut().come_mut().come_k = 1.0
@@ -1798,10 +1812,11 @@ fn size_uncached(node : Node, kw : Double, kh : Double, aw : Double, ah : Double
 ///|
 /// Core uncached sizing without re-entering `node`'s own `come_*` wrappers.
 fn size_uncached_raw(node : Node, s : Style, kw : Double, kh : Double, aw : Double, ah : Double, cb_w : Double, cb_h : Double, perform : Bool) -> Double {
+  let st = ls
   // The box remains live across layout_flex and measure callbacks.
   // A nested size call takes the next slot, even before a flex pool is entered.
-  let d = box_depth.v
-  box_depth.v = d + 1
+  let d = st.box_depth
+  st.box_depth = d + 1
   if d >= size_boxes.length() {
     size_boxes.push(empty_box())
   }
@@ -1818,12 +1833,13 @@ fn size_uncached_raw(node : Node, s : Style, kw : Double, kh : Double, aw : Doub
     }
   }
   let width = size_with_box(node, s, b, kw, kh, aw, ah, perform)
-  box_depth.v = d
+  st.box_depth = d
   width
 }
 
 ///|
 fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw : Double, ah : Double, perform : Bool) -> Double {
+  let st = ls
   let mut w = if known(kw) { kw } else { b.w }
   let mut h = if known(kh) { kh } else { b.h }
   // a min equal to the max is a size (Chrome resolves percentages of it)
@@ -1855,7 +1871,7 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
   if node.has_measure() {
     if !((node.cache_meta & CACHE_ROOM) != 0L) && ((node.cache_meta & CACHE_HAS_KIDS) != 0L) && !node.holds_in_flow() {
       let fw = measured_size(node, b, w, h, aw, ah, pbw, pbh)
-      return layout_flex(node, b, fw, out_h.v, aw, ah, perform)
+      return layout_flex(node, b, fw, st.out_h, aw, ah, perform)
     }
     if !((node.cache_meta & CACHE_ROOM) != 0L) && ((node.cache_meta & CACHE_HAS_KIDS) == 0L) {
       return measured_size(node, b, w, h, aw, ah, pbw, pbh)
@@ -1865,7 +1881,7 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
     // (its padding and border, its own size where it has one), without
     // setting up a line for nothing
     if ((node.cache_meta & CACHE_HAS_KIDS) == 0L) {
-      out_h.v = (if known(h) {
+      st.out_h = (if known(h) {
         fmax(h - pbh, 0.0) + pbh
       } else {
         clamp_size(pbh, b.min_h, b.max_h) - pbh + pbh
@@ -1881,11 +1897,11 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
   // content_share): what it holds sized first, then laid out in the height that comes to
   if known(s.content_share()) && !known(h) {
     // (where its first line is, asked of the layout it comes to: first_line_at)
-    let asked = first_asked.v
-    first_asked.v = 0
+    let asked = st.first_asked
+    st.first_asked = 0
     let fw = layout_flex(node, b, w, h, aw, ah, false)
-    first_asked.v = asked
-    let natural = out_h.v
+    st.first_asked = asked
+    let natural = st.out_h
     let share = fmax(fmin(s.content_share(), 1.0), 0.0)
     let sized = clamp_size(pbh + (natural - pbh) * share, b.min_h, b.max_h)
     return layout_flex(node, b, if known(w) { w } else { fw }, sized, aw, ah, perform)
@@ -1894,9 +1910,9 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
   // own border-box width and height are both definitely resolved (and no baseline/probe/
   // room/gone_empty side effect applies), `layout_flex` returns `(fmax(w - pbw, 0) + pbw,
   // fmax(h - pbh, 0) + pbh)` identically without needing to size its subtree.
-  if !perform && known(w) && known(h) && first_asked.v == 0 && !probe_active.v &&
+  if !perform && known(w) && known(h) && st.first_asked == 0 && !st.probe_active &&
   !s.gone_empty() && !(node.has_measure() && (node.cache_meta & CACHE_ROOM) != 0L) {
-    out_h.v = fmax(h - pbh, 0.0) + pbh
+    st.out_h = fmax(h - pbh, 0.0) + pbh
     return fmax(w - pbw, 0.0) + pbw
   }
   layout_flex(node, b, w, h, aw, ah, perform)
@@ -1907,8 +1923,9 @@ fn size_with_box(node : Node, s : Style, b : Box, kw : Double, kh : Double, aw :
 /// `h`, each NaN where not said) in the room offered (`aw` × `ah`), its padding and border `pbw` × `pbh` about what it
 /// measures: its width, its height in out_h. Both said, as said, nothing measured.
 fn measured_size(node : Node, b : Box, w : Double, h : Double, aw : Double, ah : Double, pbw : Double, pbh : Double) -> Double {
+  let st = ls
   if known(w) && known(h) {
-    out_h.v = h
+    st.out_h = h
     return w
   }
   let iw = if known(w) {
@@ -1940,16 +1957,16 @@ fn measured_size(node : Node, b : Box, w : Double, h : Double, aw : Double, ah :
     Undefined
   }
   counters[2] = counters[2] + 1
-  first_told_base.v = undef
-  first_told_mid.v = undef
-  let suspend_cap = measure_cap_w.v && wm != .AtMost
-  if suspend_cap { measure_cap_w.v = false }
+  st.first_told_base = undef
+  st.first_told_mid = undef
+  let suspend_cap = st.measure_cap_w && wm != .AtMost
+  if suspend_cap { st.measure_cap_w = false }
   let (mw, mh) = node.call_measure(if known(iw) { iw } else { 0.0 }, wm, if known(ih) { ih } else { 0.0 }, hm)
-  if suspend_cap { measure_cap_w.v = true }
+  if suspend_cap { st.measure_cap_w = true }
   first_kept(node, b)
   let fw = if known(w) { w } else { clamp_size(mw + pbw, b.min_w, b.max_w) }
   let fh = if known(h) { h } else { clamp_size(mh + pbh, b.min_h, b.max_h) }
-  out_h.v = fh
+  st.out_h = fh
   fw
 }
 
@@ -2186,9 +2203,8 @@ let POOL_KEEP_CAP : Int = 512
 let POOL_KEEP_LINES : Int = 64
 
 ///|
-/// Whether some pool laid out a container larger than POOL_KEEP_CAP / POOL_KEEP_LINES since it was last let go of:
-/// only then are the pools looked over as the outermost layout ends (finish_layout).
-let pool_oversized : collections::Cell[Bool] = collections::cell(false)
+/// (whether some pool laid out a container larger than POOL_KEEP_CAP / POOL_KEEP_LINES since it was last let go of:
+/// LayoutState's `pool_oversized`)
 
 ///|
 /// The outermost layout ended, no pool in use: those that laid out a container larger than a common one in it and in
@@ -2208,7 +2224,7 @@ fn trim_pools() -> Unit {
     }
   }
   // (one laid out so large in this layout looked over again as the next ends, whether it lays one out again or not)
-  pool_oversized.v = kept
+  ls.pool_oversized = kept
 }
 
 ///|
@@ -2346,16 +2362,22 @@ fn cap_candidate(flow : Array[Node], row : Bool, forwarding : Bool, cb_w : Doubl
 
 ///|
 fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah : Double, perform : Bool) -> Double {
-  let inherited_cap = measure_cap_w.v
-  if inherited_cap { measure_cap_w.v = false }
+  let st = ls
+  // (the shared objects its items are compared with, and the counters, read once: never bound again)
+  let no_come0 = no_come_style
+  let no_extra0 = no_node_extra
+  let no_dims0 = no_extra_dims
+  let cnt = counters
+  let inherited_cap = st.measure_cap_w
+  if inherited_cap { st.measure_cap_w = false }
   // (where its first line is, asked of this layout of it alone, none of those of what it holds: first_line_at)
-  let asked = first_asked.v
-  first_asked.v = 0
+  let asked = st.first_asked
+  st.first_asked = 0
   // (what it holds measured keeping where their first lines are, first_kept, while it lines them up by them or is
   // asked its own: one more layout_flex wanting them, till it ends, as many as before given back as it does)
-  let wanted = first_wanted.v
+  let wanted = st.first_wanted
   if asked > 0 {
-    first_wanted.v = wanted + 1
+    st.first_wanted = wanted + 1
   }
   let s = node.style
   let row = (s.layout_flags & LF_DIR_ROW) != 0L
@@ -2430,12 +2452,12 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     } else {
       Undefined
     }
-    let was_performing = performing_now.v
-    performing_now.v = perform
+    let was_performing = st.performing_now
+    st.performing_now = perform
     let (changed, _) = node.call_measure(if known(avail_inner_w) { avail_inner_w } else { 0.0 }, wm, if known(avail_inner_h) { avail_inner_h } else { 0.0 }, hm)
-    performing_now.v = was_performing
-    if changed > 0.0 && !probe_active.v {
-      if measuring_outside.v {
+    st.performing_now = was_performing
+    if changed > 0.0 && !st.probe_active {
+      if st.measuring_outside {
         node.clear_extra_pre_gen()
       } else {
         node.clear_pre_gen()
@@ -2446,8 +2468,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     }
   }
   // flex items, from the pool of this depth
-  let d = depth.v
-  depth.v = d + 1
+  let d = st.depth
+  st.depth = d + 1
   if d >= pools.length() {
     pools.push(empty_pool(false))
   }
@@ -2473,7 +2495,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     flow
   }
   let init_flow_len = flow.length()
-  let init_spill_gen = spill_gen.v
+  let init_spill_gen = st.spill_gen
   // laid out at the height it was measured to come to before that height
   // was known (in this compute, at this width), nothing in it depending on
   // it: its items where that measure put them
@@ -2481,15 +2503,15 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
   let mut pre = no_pre
   let mut off = 0
   let mut len = 0
-  if perform && pre_enabled.v && !measuring_outside.v && (node.cache_meta & CACHE_DIRTY) == 0L {
+  if perform && st.pre_enabled && !st.measuring_outside && (node.cache_meta & CACHE_DIRTY) == 0L {
     let slot = node.pre_slab_slot()
     if slot >= 0 {
-      if pre_slab.gens[slot] == generation.v {
+      if pre_slab.gens[slot] == st.generation {
         pre = pre_slab.vals
         off = pre_slab.offs[slot]
         len = pre_slab.lens[slot]
       }
-    } else if !physical_equal(node.extra, no_node_extra) && node.extra.pre_gen() == generation.v {
+    } else if !physical_equal(node.extra, no_extra0) && node.extra.pre_gen() == st.generation {
       pre = node.extra.pre
       len = pre.length()
     }
@@ -2526,7 +2548,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     for j, c in flow {
       let cs = c.style
       if (cs.layout_flags & LFM_POSITION) == POS_ABSOLUTE {
-        absolute_seen.v = true
+        st.absolute_seen = true
         continue
       }
       // (on a line: the measure that put it there writes none, and one left out as it was laid before is not now)
@@ -2549,19 +2571,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     fh = pre[off + 2]
     pre[off + 1]
   } else {
-    // what some item has, for the passes below that only it needs
-    let mut any_auto = false
-    let mut any_stretch = false
-    // (and whether an item's cross size or column main size depends on this container's height once known)
-    let mut cross_by_height = false
-    let mut col_by_height = false
-    let mut any_neg_col_margin = false
-    let mut any_baseline = false
-    let mut any_fits = false
-    // (an item on its way along this row: Style's come_across, its gap below)
-    let mut comes_across = false
-    let mut any_come = false
-    let mut any_no_gap = false
+    // what some item has, for the passes below that only it needs: each a bit of `seen` (SEEN_*), one word carried
+    // through the items' loop, read out after it (whether an item's cross size or column main size depends on this
+    // container's height once known; an item on its way along this row: Style's come_across, its gap below)
+    let mut seen = 0
     // (room for all of them first: the pool's arrays hoisted once, avoiding per-item RC loads)
     pool.reserve(flow.length())
     let f = pool.f
@@ -2571,8 +2584,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     let cb = pool.item
     let s_align = s.align_items()
     let s_align_code = align_code(s_align)
-    let gen_now = generation.v
-    let reusing_now = reusing.v
+    let gen_now = st.generation
+    let reusing_now = st.reusing
     let forwarding = inherited_cap && !perform && !known(w0) && known(avail_inner_w) &&
     (node.cache_meta & CACHE_ROOM) == 0L
     let row_cap_ok = (forwarding || (row && known(inner_main) && gap_main >= 0.0)) &&
@@ -2586,21 +2599,21 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     for j, c in flow {
       let mut cs = c.style
       // (read anew below where a measure or its own layout may have given it another style since: style_restyles)
-      let restyled = style_restyles.v
+      let restyled = st.style_restyles
       if (cs.layout_flags & LFM_POSITION) == POS_ABSOLUTE {
-        absolute_seen.v = true
+        st.absolute_seen = true
         continue
       }
       // Touch each item up front, including ones that can skip size_node.
       // (touch, written out: its generations and switches read and written as the words they are packed in)
-      if measuring_outside.v {
+      if st.measuring_outside {
         let cg = c.cache_gens
         if (cg >> 32).to_int() != gen_now {
           c.cache_gens = (cg & LO32) | (gen_now.to_int64() << 32)
           let meta = c.cache_meta
           if (meta & CACHE_DIRTY) != 0L {
             c.cache_meta = meta & (CACHE_KEEP_UNUSED & CACHE_P_OK.lnot())
-            if !probe_active.v {
+            if !st.probe_active {
               c.clear_extra_pre_gen()
             }
           } else if !reusing_now && (cg & LO32).to_int() != gen_now {
@@ -2623,7 +2636,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
             c.release_pre_slot()
           }
           let extra = c.extra
-          if !physical_equal(extra, no_node_extra) {
+          if !physical_equal(extra, no_extra0) {
             extra.pre_gen_line = extra.pre_gen_line | LO32
           }
         }
@@ -2632,7 +2645,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       box_fill(cb, cs, cb_w, cb_h)
       let c_kinds = cs.dim_kinds
       if (c_kinds & STYLE_GAP_FLAGS) != 0L {
-        any_no_gap = true
+        seen = seen | SEEN_ANY_NO_GAP
       }
       let al = if (cs.layout_flags & LFM_ALIGN_SELF) == ALIGN_SELF_AUTO { s_align } else { cs.align_self() }
       let alc = if (cs.layout_flags & LFM_ALIGN_SELF) == ALIGN_SELF_AUTO { s_align_code } else { align_code(al) }
@@ -2660,7 +2673,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           fl = fl | AUTO_B
         }
         if fl != 0 {
-          any_auto = true
+          seen = seen | SEEN_ANY_AUTO
         }
       }
       let k = count
@@ -2670,7 +2683,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       let stretch = al == Align::Stretch && !known(cross_style) && !auto_cross_margin
       if stretch {
         fl = fl | STRETCH
-        any_stretch = true
+        seen = seen | SEEN_ANY_STRETCH
         if (cs.layout_flags & LF_STRETCH_PAST_MAX) != 0L {
           fl = fl | PAST_MAX
         }
@@ -2683,24 +2696,25 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       { line_of[k] = 0 }
       // (lined up by first lines only along a row: first_line_at, after what it holds is measured; wanted while this
       // item alone is measured, given back at the end of it, so that what is beside it lined up otherwise keeps none)
-      let item_prev = first_wanted.v
+      let item_prev = st.first_wanted
       if alc == ALIGN_BASELINE || alc == ALIGN_FIRST_LINE_CENTER {
-        any_baseline = true
+        seen = seen | SEEN_ANY_BASELINE
         if row {
-          first_wanted.v = item_prev + 1
+          st.first_wanted = item_prev + 1
         }
       }
-      let mut c_come = cs.extra_dims.come_style
-      let mut no_come = physical_equal(c_come, no_come_style)
-      if cb.of_cb_h || (!no_come && known(c_come.come_now)) {
-        cross_by_height = true
-        col_by_height = true
+      // (its come_style read where it is used, from `cs`, no reference to it held across the item: no_come0 where it
+      // has none, as most have)
+      let mut no_come = physical_equal(cs.extra_dims.come_style, no_come0)
+      if cb.of_cb_h || (!no_come && known(cs.extra_dims.come_style.come_now)) {
+        seen = seen | SEEN_CROSS_BY_HEIGHT
+        seen = seen | SEEN_COL_BY_HEIGHT
       }
       if !row && ((c_kinds & 2L) != 0L || cs.grow > 0.0) {
-        col_by_height = true
+        seen = seen | SEEN_COL_BY_HEIGHT
       }
       if !row && (cb.mar_t < 0.0 || cb.mar_b < 0.0) {
-        any_neg_col_margin = true
+        seen = seen | SEEN_ANY_NEG_COL_MARGIN
       }
       // Track whether `cb` is guaranteed untouched by any user callback (`row_item_min` / `least_held`) below.
       let mut cb_fresh = true
@@ -2731,11 +2745,10 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         min_main
       }
       if !cb_fresh {
-        if style_restyles.v != restyled {
+        if st.style_restyles != restyled {
           cs = c.style
         }
-        c_come = cs.extra_dims.come_style
-        no_come = physical_equal(c_come, no_come_style)
+        no_come = physical_equal(cs.extra_dims.come_style, no_come0)
       }
       let max_main = if row { cb.max_w } else { cb.max_h }
       { f[i + MIN_MAIN] = min_main }
@@ -2789,7 +2802,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       let grows_in_unknown = cs.grow > 0.0 && !known(inner_main)
       let mut declared = undef
       // Re-read `cs.dim_kinds` directly: `row_item_min` / `least_held` above may invoke user callbacks that mutate `cs`.
-      if style_restyles.v != restyled {
+      if st.style_restyles != restyled {
         cs = c.style
       }
       let basis_k = (cs.dim_kinds & 3L).to_int()
@@ -2809,7 +2822,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       }
       let said_main = known(basis)
       if row && stretch && !known(cross_style) && !said_main {
-        cross_by_height = true
+        seen = seen | SEEN_CROSS_BY_HEIGHT
       }
       if !known(basis) {
         // size from content: cross known if fixed or stretched in a known line
@@ -2822,18 +2835,18 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         // (in a compute that reuses, one touched above in this one and nothing kept: touch as size_node has it does
         // nothing more, and what it is measured to comes out as there)
         if cb_fresh &&
-        (!reusing_now || (!measuring_outside.v && !probe_active.v && (c.cache_gens & LO32).to_int() == gen_now && !((c.cache_meta & CACHE_DIRTY) != 0L))) &&
+        (!reusing_now || (!st.measuring_outside && !st.probe_active && (c.cache_gens & LO32).to_int() == gen_now && !((c.cache_meta & CACHE_DIRTY) != 0L))) &&
         c.cache_used() == 0 &&
         !c.has_measure() &&
         !((c.cache_meta & CACHE_ROOM) != 0L) &&
-        (no_come || (!known(c_come.come_now) && c_come.come_k == 1.0)) &&
+        (no_come || (!known(cs.extra_dims.come_style.come_now) && cs.extra_dims.come_style.come_k == 1.0)) &&
         (cs.layout_flags & LF_STRETCH_PAST_MAX) == 0L &&
         !(cs.extra_dims.aspect > 0.0) &&
         ((c.cache_meta & CACHE_HAS_KIDS) == 0L) {
           // Empty leaf with no measure or aspect ratio: compute exact size_with_box result from `cb`
           // and populate the same 8-slot `c.cache` entry as `size_node` so a subsequent `reuse=true`
           // compute observes identical cache state.
-          counters[0] = counters[0] + 1
+          cnt[0] = cnt[0] + 1
           let kw = if row { undef } else { kc }
           let kh = if row { kc } else { undef }
           let aw = if row { avail_m } else { avail_c }
@@ -2873,14 +2886,14 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           }
           cache_store(c, kw, kh, aw, ah, cb_w, cb_h, cw, ch)
           // (measured with its main size unknown, as size_node would have it)
-          if !measuring_outside.v {
+          if !st.measuring_outside {
             c.set_p_content_sized(true)
           }
           basis = if row { cw } else { ch }
         } else {
           // last_resort sees the resolved main sizes, never the original bases.
           let cap = if row_cap_ok && ((forwarding && !row) || cs.shrink >= 1.0) && !known(declared) && no_come &&
-          first_wanted.v == 0 && alc != ALIGN_BASELINE && alc != ALIGN_FIRST_LINE_CENTER &&
+          st.first_wanted == 0 && alc != ALIGN_BASELINE && alc != ALIGN_FIRST_LINE_CENTER &&
           !(cs.extra_dims.aspect > 0.0) && (c_kinds & STYLE_MIN_HELD) == 0L {
             if candidate == -2 {
               // A single child already has both margins resolved in cb.
@@ -2894,7 +2907,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           } else { false }
           if cap {
             cap_cross = !row
-            measure_cap_w.v = true
+            st.measure_cap_w = true
           }
           let cw = if row {
             size_node(c, undef, kc, avail_m, avail_c, cb_w, cb_h, false)
@@ -2902,34 +2915,36 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
             size_node(c, kc, undef, avail_c, avail_m, cb_w, cb_h, false)
           }
           if cap {
-            measure_cap_w.v = false
+            st.measure_cap_w = false
             // The definite row resolves an exact width. Only a wrapper
             // forwarding the offer can itself return an inexact width.
-            if !forwarding && measure_capped_hit.v { measure_capped_hit.v = false }
+            if !forwarding && st.measure_capped_hit { st.measure_capped_hit = false }
           }
-          let ch = out_h.v
+          let ch = st.out_h
           basis = if row { cw } else { ch }
           // `size_node` may invoke a measure callback or child `gone_empty` that allocates `cs.come_style`.
-          if style_restyles.v != restyled {
+          if st.style_restyles != restyled {
             cs = c.style
           }
-          c_come = cs.extra_dims.come_style
-          no_come = physical_equal(c_come, no_come_style)
+          no_come = physical_equal(cs.extra_dims.come_style, no_come0)
         }
         if known(declared) {
           basis = fmax(basis, declared)
         } else if row && (cs.layout_flags & LF_FITS) != 0L && (cs.layout_flags & LF_DIR_ROW) != 0L && ((cs.layout_flags & LF_ONE_OF) == 0L || one_of_has_drop(c)) {
           { flags[k] = flags[k] | FITS }
-          any_fits = true
+          seen = seen | SEEN_ANY_FITS
         }
       }
       let pb_main = if row { cb.pbw() } else { cb.pbh() }
       { f[i + PB_MAIN] = pb_main }
       let mut eff_min_main = min_main
-      if no_come {
+      // (whether its come_now is unknown, as read below for DECLARED: true where it has no come_style)
+      let come_unknown = if no_come {
         basis = fmax(basis, pb_main)
+        true
       } else {
-        any_come = true
+        let c_come = cs.extra_dims.come_style
+        seen = seen | SEEN_ANY_COME
         // (a box that takes no room holding nothing, what it holds coming from none or going to none: as much of its
         // padding as that is there, measured so above (Style's gone_empty), none of it its least)
         if gone_kids && !row && (cs.dim_kinds & STYLE_GONE_EMPTY) != 0L && !known(c_come.come_now) && c_come.come_k < 1.0 {
@@ -2959,7 +2974,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         // out so as it was sized above)
         if known(c_come.come_now) && c_come.come_across == row {
           if row {
-            comes_across = true
+            seen = seen | SEEN_COMES_ACROSS
             { f[i + SOFT_MIN] = undef }
           }
           if said_main {
@@ -2974,15 +2989,26 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
             { f[i + PB_MAIN] = 0.0 }
           }
         }
+        !known(c_come.come_now)
       }
       { f[i + BASIS] = basis }
       { f[i + HYP] = if known(eff_min_main) || known(max_main) { clamp_size(basis, eff_min_main, max_main) } else { basis } }
       // (counted at what it holds only to find how long its container comes to: its own flex basis kept for the line's
       // main size known, as it is laid out given that size)
-      { f[i + DECLARED] = if known(declared) && (no_come || !known(c_come.come_now)) { fmax(declared, pb_main) } else { undef } }
-      first_wanted.v = item_prev
+      { f[i + DECLARED] = if known(declared) && come_unknown { fmax(declared, pb_main) } else { undef } }
+      st.first_wanted = item_prev
     }
     pool.count = count
+    let any_auto = (seen & SEEN_ANY_AUTO) != 0
+    let any_stretch = (seen & SEEN_ANY_STRETCH) != 0
+    let cross_by_height = (seen & SEEN_CROSS_BY_HEIGHT) != 0
+    let col_by_height = (seen & SEEN_COL_BY_HEIGHT) != 0
+    let any_neg_col_margin = (seen & SEEN_ANY_NEG_COL_MARGIN) != 0
+    let any_baseline = (seen & SEEN_ANY_BASELINE) != 0
+    let any_fits = (seen & SEEN_ANY_FITS) != 0
+    let comes_across = (seen & SEEN_COMES_ACROSS) != 0
+    let any_come = (seen & SEEN_ANY_COME) != 0
+    let any_no_gap = (seen & SEEN_ANY_NO_GAP) != 0
     // (each item's come_k is this layout's: an item's own layout_flex, where one taking no room holding nothing says its
     // share (gone_there, below), ran as its basis was measured above in this same layout; one with what it holds on a
     // way is marked to be laid out again at each frame, never measured out of the cache)
@@ -3233,13 +3259,13 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         let cw = if row {
           size_node(flow[at[k]], main, kc, main, ac, cb_w, cb_h, false)
         } else {
-          if cap_cross { measure_cap_w.v = true }
+          if cap_cross { st.measure_cap_w = true }
           let width = size_node(flow[at[k]], kc, main, ac, main, cb_w, cb_h, false)
-          if cap_cross { measure_cap_w.v = false }
+          if cap_cross { st.measure_cap_w = false }
           width
         }
-        let ch = out_h.v
-        first_wanted.v = item_prev
+        let ch = st.out_h
+        st.first_wanted = item_prev
         let raw_c = if row { ch } else { cw }
         let lo = f[i + MIN_CROSS]
         let hi = f[i + MAX_CROSS]
@@ -3330,7 +3356,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     }
     let free_cross = cross_size - total_cross
     let lead = distribute(if wrap { s.align_content() } else { Align::FlexStart }, free_cross, nl, true)
-    let between = out_b.v
+    let between = st.out_b
     let mut cp = lead
     for ln in lines {
       ln.pos = cp
@@ -3367,12 +3393,12 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         0.0
       }
       let lead = if auto_margins > 0 {
-        out_b.v = 0.0
+        st.out_b = 0.0
         0.0
       } else {
         distribute(s.justify(), free, n, false)
       }
-      let between = if rows_g > 0.0 { rows_room(out_b.v, rows_g) } else { out_b.v }
+      let between = if rows_g > 0.0 { rows_room(st.out_b, rows_g) } else { st.out_b }
       let mut p = if rows_g > 0.0 { rows_room(lead, rows_g) } else { lead }
       for k in ln.start..<ln.end {
         let i = k * ITEM
@@ -3436,18 +3462,18 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         fh = if known(h0) { h0 } else { fmax(fh - gone_cut * (b.pad_t + b.pad_b), 0.0) }
       }
       // (the gap before it in what holds it: as much as it is there)
-      if !probe_active.v && !known(s.extra_dims.come_style.come_now) && s.extra_dims.come_style.come_k != 1.0 - gone_cut {
+      if !st.probe_active && !known(s.extra_dims.come_style.come_now) && s.extra_dims.come_style.come_k != 1.0 - gone_cut {
         // (on its node's own style: a shared one is written by no one, Node::style_mut)
         node.style_mut().come_mut().come_k = 1.0 - gone_cut
       }
     }
     // A standalone measured_height(outside=false) has no finish_layout.
-    let can_pre = pre_enabled.v &&
+    let can_pre = st.pre_enabled &&
     !perform &&
-    !measuring_outside.v &&
+    !st.measuring_outside &&
     pre_slab.active &&
     flow.length() == init_flow_len &&
-    spill_gen.v == init_spill_gen &&
+    st.spill_gen == init_spill_gen &&
     (s.layout_flags & LFM_WRAP) == 0L &&
     known(w0) &&
     !known(h0) &&
@@ -3499,11 +3525,11 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           base = slab.used
           slab.offs.push(base)
           slab.lens.push(need)
-          slab.gens.push(generation.v)
+          slab.gens.push(st.generation)
           node.cache_meta = (node.cache_meta & LO32) | ((-2 - index).to_int64() << 32)
           append = true
         } else {
-          slab.gens[slot] = generation.v
+          slab.gens[slot] = st.generation
           if need > slab.lens[slot] {
             base = slab.used
             slab.offs[slot] = base
@@ -3528,7 +3554,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         if extra.pre.length() < need {
           extra.pre = Array::make(need, 0.0)
         }
-        extra.set_pre_gen(generation.v)
+        extra.set_pre_gen(st.generation)
         extra.pre
       }
       if append {
@@ -3561,7 +3587,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           { pre[j + 3] = f[i + CROSS_POS] }
         }
       }
-    } else if !perform && !measuring_outside.v && !probe_active.v {
+    } else if !perform && !st.measuring_outside && !st.probe_active {
       node.clear_pre_gen()
     }
     fw
@@ -3576,12 +3602,12 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     let oy = b.bor_t + b.pad_t
     let oy = if gone_cut > 0.0 { oy - b.pad_t * gone_cut } else { oy }
     let oy = if rows_g > 0.0 { rows_room(oy, rows_g) } else { oy }
-    let grid_g = placing_grid.v
-    let reusing_now = reusing.v
-    let gen_now = generation.v
+    let grid_g = st.placing_grid
+    let reusing_now = st.reusing
+    let gen_now = st.generation
     let gen_lo = gen_now.to_int64() & LO32
     let gen_hi = gen_now.to_int64() << 32
-    let outside_now = measuring_outside.v
+    let outside_now = st.measuring_outside
     for k in 0..<count {
       let i = k * ITEM
       let n = flow[at[k]]
@@ -3621,14 +3647,14 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           cache_store_p(n, p[0], p[1], cb_w, cb_h, p[4], p[5])
         }
         n.gens = (n.gens & LO32) | gen_hi
-        counters[1] = counters[1] + 1
+        cnt[1] = cnt[1] + 1
         n.width = p[4]
         n.height = p[5]
       } else if !reusing_now &&
       !n.has_measure() &&
       known(iw) &&
       known(ih) &&
-      (physical_equal(ns.extra_dims.come_style, no_come_style) || !known(ns.extra_dims.come_style.come_now)) &&
+      (physical_equal(ns.extra_dims.come_style, no_come0) || !known(ns.extra_dims.come_style.come_now)) &&
       ((n.cache_meta & CACHE_HAS_KIDS) == 0L) {
         // a box with nothing in it, its size given, on no way (come_now: its
         // padding no least of it then, as size_node has it): what size_node comes
@@ -3638,7 +3664,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         let mut rw = 0.0
         let mut rh = 0.0
         if (ns.dim_kinds & BOX_SIMPLE_MASK) == BOX_SIMPLE_DEFAULT &&
-        physical_equal(ns.extra_dims, no_extra_dims) &&
+        physical_equal(ns.extra_dims, no_dims0) &&
         ns.padding_left_v == 0.0 &&
         ns.padding_top_v == 0.0 &&
         ns.padding_right_v == 0.0 &&
@@ -3658,7 +3684,7 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           rw = fmax(w - ipbw, 0.0) + ipbw
           rh = fmax(h - ipbh, 0.0) + ipbh
         }
-        counters[0] = counters[0] + 1
+        cnt[0] = cnt[0] + 1
         let n_meta = n.cache_meta
         if (n_meta & CACHE_OWNED) != 0L {
           // (cache_store_p on its own cache, written out: in place, at least its p_* slots long)
@@ -3681,8 +3707,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
       } else {
         let item_prev = want_first_item(row, flags[k])
         let rw = size_node(n, iw, ih, iw, ih, cb_w, cb_h, true)
-        let rh = out_h.v
-        first_wanted.v = item_prev
+        let rh = st.out_h
+        st.first_wanted = item_prev
         n.width = rw
         n.height = rh
       }
@@ -3790,8 +3816,8 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
         }
       }
     }
-  } else if probe_active.v && probe_is_cur(node) {
-    match probe_want.v {
+  } else if st.probe_active && probe_is_cur(node) {
+    match st.probe_want {
       Some(want) => {
         let count = pool.count
         let at = pool.at
@@ -3813,12 +3839,12 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
               0.0
             }
             let ty = if rows_g > 0.0 { ((oy + y + dy_inset) * rows_g + 0.5).floor() / rows_g } else { oy + y + dy_inset }
-            probe_found.v = true
-            probe_dy.v = ty
-            probe_next_kw.v = iw
-            probe_next_kh.v = ih
-            probe_next_cbw.v = cb_w
-            probe_next_cbh.v = cb_h
+            st.probe_found = true
+            st.probe_dy = ty
+            st.probe_next_kw = iw
+            st.probe_next_kh = ih
+            st.probe_next_cbw = cb_w
+            st.probe_next_cbh = cb_h
             break
           }
         }
@@ -3827,20 +3853,20 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
     }
   }
   if asked > 0 {
-    first_out.v = first_in_pool(node, b, flow, pool, row, fw, fh, gone_cut, rows_g, cb_w, cb_h, asked == 2)
+    st.first_out = first_in_pool(node, b, flow, pool, row, fw, fh, gone_cut, rows_g, cb_w, cb_h, asked == 2)
   }
   pool.count = 0
   // (a container larger than a common one: its pool looked over as the outermost layout ends, trim_pools)
   if pool.flow.length() > POOL_KEEP_CAP || pool.lines.length() > POOL_KEEP_LINES {
     pool.big_now = true
-    pool_oversized.v = true
+    st.pool_oversized = true
   }
   // (none of its nodes kept by this depth's flow once laid out: what holds them may let them go)
   pool.flow.clear()
-  if inherited_cap { measure_cap_w.v = true }
-  depth.v = d
-  first_wanted.v = wanted
-  out_h.v = fh
+  if inherited_cap { st.measure_cap_w = true }
+  st.depth = d
+  st.first_wanted = wanted
+  st.out_h = fh
   fw
 }
 
@@ -3879,17 +3905,18 @@ fn fit_one_of_cand_w(cands_node : Array[Node], cands_w : Array[Double], k : Int,
   let kb = box_for(node, undef, undef)
   // (measured later than it was built (fit_item_inner_width): first lines wanted then, wanted still)
   let prev = want_first_of(row_flags, node.style.layout_flags)
-  if outer_wants && first_wanted.v == prev {
-    first_wanted.v = prev + 1
+  if outer_wants && ls.first_wanted == prev {
+    ls.first_wanted = prev + 1
   }
   let w = size_node(node, undef, undef, undef, undef, undef, undef, false) + kb.mar_l + kb.mar_r
-  first_wanted.v = prev
+  ls.first_wanted = prev
   cands_w[k] = w
   w
 }
 
 ///|
 fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> FitItem {
+  let st = ls
   mark_content_sized(c)
   let cs = c.style
   let b = box_for(c, cb_w, cb_h)
@@ -3907,7 +3934,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
       cands_drop.push(k.style.drop())
     }
     let min_w = row_item_min(c, b, cb_w, cb_h)
-    return .FitOneOf(b.pbw(), mar, min_w, b.max_w, cands_node, cands_w, cands_drop, collections::cell(0), cs.layout_flags, first_wanted.v > 0)
+    return .FitOneOf(b.pbw(), mar, min_w, b.max_w, cands_node, cands_w, cands_drop, collections::cell(0), cs.layout_flags, st.first_wanted > 0)
   }
   if (cs.layout_flags & LF_FITS) != 0L && (cs.layout_flags & LF_ONE_OF) == 0L && (cs.layout_flags & LF_DIR_ROW) != 0L && !known(b.w) {
     let parts = flow_children(c)
@@ -3923,7 +3950,7 @@ fn fit_item_build(c : Node, cb_w : Double, cb_h : Double, hyp_cap : Double) -> F
       }
       let prev = want_first_of(cs.layout_flags, k.style.layout_flags)
       kids.push(fit_item_build(k, undef, undef, undef))
-      first_wanted.v = prev
+      st.first_wanted = prev
     }
     let min_w = row_item_min(c, b, cb_w, cb_h)
     return .FitRow(b.pbw(), mar, gap, min_w, b.max_w, hyp_cap, more_idx, kids, cs.drop(), collections::cell(true))
@@ -4145,7 +4172,7 @@ fn fit_flow(flow : Array[Node], row_flags : Int64, room : Double, gap : Double, 
     }
     let prev = want_first_of(row_flags, c.style.layout_flags)
     items.push(fit_item_build(c, cb_w, cb_h, undef))
-    first_wanted.v = prev
+    ls.first_wanted = prev
   }
   let mut total = fit_row_total(items, gap)
   if total > room + 0.01 {
@@ -4229,7 +4256,7 @@ fn first_fit(flow : Array[Node], row_flags : Int64, room : Double, cb_w : Double
     let b = box_for(c, cb_w, cb_h)
     let prev = want_first_of(row_flags, c.style.layout_flags)
     let w = size_node(c, undef, undef, undef, undef, cb_w, cb_h, false) + b.mar_l + b.mar_r
-    first_wanted.v = prev
+    ls.first_wanted = prev
     pick = j
     if w <= room + 0.01 {
       break
@@ -4294,7 +4321,7 @@ fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
     let kb = box_for(k, undef, undef)
     let prev = want_first_of(c.style.layout_flags, k.style.layout_flags)
     let least = part_least(k, kb, if cut_kept { kept_of(k, undef, undef) } else { undef })
-    first_wanted.v = prev
+    ls.first_wanted = prev
     return cb.pbw() + least + kb.mar_l + kb.mar_r
   }
   let mut may_leave = false
@@ -4319,7 +4346,7 @@ fn fit_least_held(c : Node, cb : Box, cut_kept : Bool) -> Double {
     } else {
       part_least(k, kb, if cut_kept { kept_of(k, undef, undef) } else { undef })
     }
-    first_wanted.v = prev
+    ls.first_wanted = prev
     w = w + least + kb.mar_l + kb.mar_r
     let kk = s.dim_kinds
     if (kk & STYLE_NO_GAP) != 0L {
@@ -4406,7 +4433,7 @@ fn soft_min_of(c : Node, cb : Box) -> Double {
       }) +
       kb.mar_l +
       kb.mar_r
-      first_wanted.v = prev
+      ls.first_wanted = prev
       sum = sum + least
       let kk = ks.dim_kinds
       if (kk & STYLE_NO_GAP) != 0L {
@@ -4504,7 +4531,7 @@ fn kept_of(c : Node, cb_w : Double, cb_h : Double) -> Double {
     }) +
     kb.mar_l +
     kb.mar_r
-    first_wanted.v = prev
+    ls.first_wanted = prev
     sum = sum + least
     let kk = ks.dim_kinds
     if (kk & STYLE_NO_GAP) != 0L {
@@ -4574,7 +4601,7 @@ fn least_held(c : Node, cb_w : Double, cb_h : Double) -> Double {
     } else {
       fmax(or_else(row_item_min(k, kb, undef, undef), 0.0), least_held(k, undef, undef))
     }
-    first_wanted.v = prev
+    ls.first_wanted = prev
     let outer = least + kb.mar_l + kb.mar_r
     content = if wraps { fmax(content, outer) } else { content + outer }
     let kk = k.style.dim_kinds
@@ -4624,6 +4651,7 @@ fn fit_line_total(row_items : Array[FitItem], base_total : Double) -> Double {
 /// room so, not squeezed further: what is beside it gives way, by no more than said. What the line's items' bases come
 /// to (with their margins).
 fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Double, cb_w : Double, cb_h : Double) -> Double {
+  let st = ls
   let f = pool.f
   // the rest of the line as far as it gives way, and each FITS item's recursive FitItem tree
   let mut base_total = 0.0
@@ -4641,7 +4669,7 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
         let least = or_else(f[i + MIN_MAIN], 0.0)
         let item_prev = want_first_item(true, pool.flags[k])
         let fit = kept_of(flow[pool.at[k]], cb_w, cb_h)
-        first_wanted.v = item_prev
+        st.first_wanted = item_prev
         fmin(hyp, if known(fit) { fmax(least, fit) } else { least })
       })
     } else {
@@ -4649,7 +4677,7 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
       row_ks.push(k)
       let item_prev = want_first_item(true, pool.flags[k])
       row_items.push(fit_item_build(c, cb_w, cb_h, f[i + HYP]))
-      first_wanted.v = item_prev
+      st.first_wanted = item_prev
     }
   }
   let mut total = fit_line_total(row_items, base_total)
@@ -4679,9 +4707,10 @@ fn fit_line(pool : Pool, flow : Array[Node], start : Int, end : Int, room : Doub
 /// Children taking part in layout: display: contents lifts its children up (as laid out, of no size there: `zeroing`;
 /// read after, as they were laid out: not).
 fn flow_children(node : Node, zeroing~ : Bool = true) -> Array[Node] {
+  let st = ls
   // (one in it taking no room holding nothing: Style's gone_empty, Node's holds_gone; none such, none of theirs read)
   if ((node.cache_meta & CACHE_HOLDS_GONE) != 0L) {
-    if order_said.v {
+    if st.order_said {
       return in_order(flow_children_gone(node, zeroing~))
     }
     return flow_children_gone(node, zeroing~)
@@ -4715,7 +4744,7 @@ fn flow_children(node : Node, zeroing~ : Bool = true) -> Array[Node] {
   if plain {
     // A child's measure callback may rebuild its parent's children during this pass.
     // (no node of the run said to be of another order yet: none read, not even handed on to be)
-    if order_said.v {
+    if st.order_said {
       return in_order(kids.copy())
     }
     return kids.copy()
@@ -4737,7 +4766,7 @@ fn flow_children(node : Node, zeroing~ : Bool = true) -> Array[Node] {
       _ => out.push(c)
     }
   }
-  if order_said.v { in_order(out) } else { out }
+  if st.order_said { in_order(out) } else { out }
 }
 
 ///|
@@ -4746,7 +4775,7 @@ fn flow_children(node : Node, zeroing~ : Bool = true) -> Array[Node] {
 fn flow_children_into(node : Node, out : Array[Node], zeroing~ : Bool = true) -> Unit {
   out.clear()
   flow_children_append(node, out, zeroing)
-  if order_said.v {
+  if ls.order_said {
     in_order(out) |> ignore
   }
 }
@@ -4835,7 +4864,7 @@ fn flow_children_gone_append(node : Node, out : Array[Node], zeroing : Bool) -> 
 /// order they came in (a stable sort); all of order 0, as they came.
 fn in_order(items : Array[Node]) -> Array[Node] {
   // (no node of the run said to be of another order yet: none read)
-  if !order_said.v {
+  if !ls.order_said {
     return items
   }
   let n = items.length()
@@ -4998,7 +5027,7 @@ fn forget(n : Node) -> Unit {
   n.width = 0.0
   n.height = 0.0
   n.set_p_ok(false)
-  n.set_laid_gen(generation.v)
+  n.set_laid_gen(ls.generation)
   match n.kid0 {
     Some(c) => {
       forget(c)
@@ -5033,8 +5062,9 @@ fn zero(n : Node) -> Unit {
 /// Leading space for justify / align-content; the space between items in
 /// out_b.
 fn distribute(a : Align, free : Double, n : Int, content : Bool) -> Double {
+  let st = ls
   ignore(content)
-  out_b.v = 0.0
+  st.out_b = 0.0
   if n <= 0 {
     return 0.0
   }
@@ -5044,20 +5074,20 @@ fn distribute(a : Align, free : Double, n : Int, content : Bool) -> Double {
     Align::Center => free / 2.0
     Align::SpaceBetween => {
       if n > 1 && free > 0.0 {
-        out_b.v = free / (nd - 1.0)
+        st.out_b = free / (nd - 1.0)
       }
       0.0
     }
     Align::SpaceAround =>
     if free > 0.0 {
-      out_b.v = free / nd
+      st.out_b = free / nd
       free / nd / 2.0
     } else {
       0.0
     }
     Align::SpaceEvenly =>
     if free > 0.0 {
-      out_b.v = free / (nd + 1.0)
+      st.out_b = free / (nd + 1.0)
       free / (nd + 1.0)
     } else {
       0.0
@@ -5270,7 +5300,7 @@ fn last_resort(pool : Pool, flow : Array[Node], a : Int, b : Int, space : Double
       let c = flow[pool.at[k]]
       let item_prev = want_first_item(true, pool.flags[k])
       lo = soft_min_of(c, box_for(c, cb_w, cb_h))
-      first_wanted.v = item_prev
+      ls.first_wanted = item_prev
       { f[i + SOFT_MIN] = lo }
     }
     if known(lo) && lo < main {
@@ -5347,20 +5377,22 @@ fn layout_static_absolute(cb : Node, node : Node, ox : Double, oy : Double) -> U
 /// laid out, by its style now (a width said of it since); what it holds over the rest after it, as there. Which compute
 /// it was (what it laid out is laid out at it or after).
 pub fn absolute_relaid(holder : Node, c : Node) -> Int {
+  let st = ls
   let outer = start_layout()
-  reusing.v = true
-  absolute_seen.v = false
+  st.reusing = true
+  st.absolute_seen = false
   place_absolute(holder, holder, c, 0.0, 0.0)
   if !kept(c) && ((c.cache_meta & CACHE_HAS_KIDS) != 0L) {
     layout_static_absolute(c, c, 0.0, 0.0)
   }
-  let laid = generation.v
+  let laid = st.generation
   finish_layout(outer)
   laid
 }
 
 ///|
 fn place_absolute(cb : Node, parent : Node, c : Node, ox : Double, oy : Double) -> Unit {
+  let st = ls
   let cbb = box_of(cb.style, undef, undef)
   let pb = box_of(parent.style, undef, undef)
   let ps = parent.style
@@ -5388,9 +5420,9 @@ fn place_absolute(cb : Node, parent : Node, c : Node, ox : Double, oy : Double) 
     h = clamp_size(h, b.min_h, b.max_h)
   }
   let fw = size_node(c, w, h, if known(w) { w } else { cw }, if known(h) { h } else { ch }, cw, ch, false)
-  let fh = out_h.v
+  let fh = st.out_h
   let rw = size_node(c, fw, fh, fw, fh, cw, ch, true)
-  let rh = out_h.v
+  let rh = st.out_h
   c.width = rw
   c.height = rh
   // static position: where it would sit in its parent's content box
@@ -5449,10 +5481,29 @@ fn static_offset(a : Align, free : Double, reverse : Bool) -> Double {
 /// Yoga's rounding: positions and sizes snap to whole pixels by their
 /// absolute edges, so neighbours never overlap or leave gaps.
 fn round_layout(n : Node, abs_x : Double, abs_y : Double) -> Unit {
-  round_layout_at(n, abs_x, abs_y, abs_x.round(), abs_y.round())
+  round_layout_at(n, abs_x, abs_y, round_fast(abs_x), round_fast(abs_y))
+}
+
+///|
+/// `x.round()` (halves away from zero), bit for bit, with no call: `x` cut to its whole part (`trunc`, its sign kept,
+/// -0.0 for -0.3), then a step away from zero where what was cut is half or more. What is cut is exact (the low bits of
+/// `x`, of its sign); a whole `x`, one of 2^52 or more, and the infinities cut nothing (`inf - inf` is NaN, no step);
+/// NaN stays NaN.
+fn round_fast(x : Double) -> Double {
+  let t = x.trunc()
+  let d = x - t
+  if d >= 0.5 {
+    t + 1.0
+  } else if d <= -0.5 {
+    t - 1.0
+  } else {
+    t
+  }
 }
 
 fn round_layout_at(n : Node, abs_x : Double, abs_y : Double, abs_x_r : Double, abs_y_r : Double) -> Unit {
+  // (each edge rounded as round_fast rounds it, written out here: no call between them, nothing of this node's put by
+  // and read again around one)
   let nl = n.left
   let nt = n.top
   let nw = n.width
@@ -5462,34 +5513,69 @@ fn round_layout_at(n : Node, abs_x : Double, abs_y : Double, abs_x_r : Double, a
   let mut xr = abs_x_r
   if nl.to_bits() != 0L || abs_x.to_bits() == NEG_ZERO_BITS {
     x = abs_x + nl
-    l = nl.round()
-    xr = x.round()
+    l = {
+      let rx = nl
+      let rt = rx.trunc()
+      let rd = rx - rt
+      if rd >= 0.5 { rt + 1.0 } else if rd <= -0.5 { rt - 1.0 } else { rt }
+    }
+    xr = {
+      let rx = x
+      let rt = rx.trunc()
+      let rd = rx - rt
+      if rd >= 0.5 { rt + 1.0 } else if rd <= -0.5 { rt - 1.0 } else { rt }
+    }
   }
   let mut y = abs_y
   let mut t = 0.0
   let mut yr = abs_y_r
   if nt.to_bits() != 0L || abs_y.to_bits() == NEG_ZERO_BITS {
     y = abs_y + nt
-    t = nt.round()
-    yr = y.round()
+    t = {
+      let rx = nt
+      let rt = rx.trunc()
+      let rd = rx - rt
+      if rd >= 0.5 { rt + 1.0 } else if rd <= -0.5 { rt - 1.0 } else { rt }
+    }
+    yr = {
+      let rx = y
+      let rt = rx.trunc()
+      let rd = rx - rt
+      if rd >= 0.5 { rt + 1.0 } else if rd <= -0.5 { rt - 1.0 } else { rt }
+    }
   }
   let w = if nw.to_bits() == 0L && x.abs() < 1.0e300 && x.to_bits() != NEG_ZERO_BITS {
     0.0
   } else {
-    (x + nw).round() - xr
+    let xe = {
+      let rx = x + nw
+      let rt = rx.trunc()
+      let rd = rx - rt
+      if rd >= 0.5 { rt + 1.0 } else if rd <= -0.5 { rt - 1.0 } else { rt }
+    }
+    xe - xr
   }
   let h = if nh.to_bits() == 0L && y.abs() < 1.0e300 && y.to_bits() != NEG_ZERO_BITS {
     0.0
   } else {
-    (y + nh).round() - yr
+    let ye = {
+      let rx = y + nh
+      let rt = rx.trunc()
+      let rd = rx - rt
+      if rd >= 0.5 { rt + 1.0 } else if rd <= -0.5 { rt - 1.0 } else { rt }
+    }
+    ye - yr
   }
   match n.kid0 {
     Some(c) => {
       round_layout_at(c, x, y, xr, yr)
     }
     Option::None => {
-      for c in n.children {
-        round_layout_at(c, x, y, xr, yr)
+      // (a leaf holds no children: its `children` not read)
+      if (n.cache_meta & CACHE_HAS_KIDS) != 0L {
+        for c in n.children {
+          round_layout_at(c, x, y, xr, yr)
+        }
       }
     }
   }
@@ -5513,8 +5599,9 @@ fn round_layout_at(n : Node, abs_x : Double, abs_y : Double, abs_x_r : Double, a
 /// (first_baseline, first_line_mid) for a row aligned by Baseline or FirstLineCenter to line it up by; a measure that
 /// tells none leaves it none (a leaf's own foot its baseline then, as Yoga's, its own middle its first line's).
 pub fn first_line_told(baseline : Double, middle : Double) -> Unit {
-  first_told_base.v = baseline
-  first_told_mid.v = middle
+  let st = ls
+  st.first_told_base = baseline
+  st.first_told_mid = middle
 }
 
 ///|
@@ -5522,11 +5609,12 @@ pub fn first_line_told(baseline : Double, middle : Double) -> Unit {
 /// box than at its top (view's View::words_middle, the room over them there), so a row lining them up by their first
 /// line puts them where they are drawn.
 pub fn first_line_moved(dy : Double) -> Unit {
-  if known(first_told_base.v) {
-    first_told_base.v = first_told_base.v + dy
+  let st = ls
+  if known(st.first_told_base) {
+    st.first_told_base = st.first_told_base + dy
   }
-  if known(first_told_mid.v) {
-    first_told_mid.v = first_told_mid.v + dy
+  if known(st.first_told_mid) {
+    st.first_told_mid = st.first_told_mid + dy
   }
 }
 
@@ -5534,16 +5622,17 @@ pub fn first_line_moved(dy : Double) -> Unit {
 /// What a leaf's measure just told of its first line (first_line_told) kept on it (`b` its box), from its own top; none,
 /// none kept.
 fn first_kept(node : Node, b : Box) -> Unit {
+  let st = ls
   // (kept only where something may line it up by its first line (first_wanted: a row lining up what it holds by first
   // lines, or one asked its own, about it) or one was asked of it now (first_asked); else none made for it, a leaf of
   // words keeping no NodeExtra. One it keeps already, kept up to date: never one left stale. Asked later, it is
   // measured then: first_line_at)
-  if first_wanted.v == 0 &&
-  first_asked.v == 0 &&
+  if st.first_wanted == 0 &&
+  st.first_asked == 0 &&
   !known(node.extra.first_baseline) &&
   !known(node.extra.first_line_mid) {
-    first_told_base.v = undef
-    first_told_mid.v = undef
+    st.first_told_base = undef
+    st.first_told_mid = undef
     return
   }
   first_kept_store(node, b)
@@ -5569,11 +5658,12 @@ fn row_child_wants_first(row_flags : Int64, k_flags : Int64) -> Bool {
 /// first_wanted as it was, one more while item `k_flags` of a container `row_flags` that lines it up by its first line
 /// (row_child_wants_first) is measured by what looks at that container's items before (or apart from) its layout_flex:
 /// what it is measured to come to kept with its first line (first_kept), so that the layout_flex lining it up finds it
-/// there and asks its measure no more (first_line_at). Given back after: `first_wanted.v = <what it returns>`.
+/// there and asks its measure no more (first_line_at). Given back after: `ls.first_wanted = <what it returns>`.
 fn want_first_of(row_flags : Int64, k_flags : Int64) -> Int {
-  let prev = first_wanted.v
+  let st = ls
+  let prev = st.first_wanted
   if row_child_wants_first(row_flags, k_flags) {
-    first_wanted.v = prev + 1
+    st.first_wanted = prev + 1
   }
   prev
 }
@@ -5581,12 +5671,13 @@ fn want_first_of(row_flags : Int64, k_flags : Int64) -> Int {
 ///|
 /// first_wanted as it was, one more while an item of a row's pool (its flags `fl`, ALIGN_SHIFT its alignment) lined up
 /// by its first line is measured or laid out (layout_flex, fit_line, last_resort): what is beside it, lined up otherwise,
-/// keeps no first line (no NodeExtra). Given back after: `first_wanted.v = <what it returns>`.
+/// keeps no first line (no NodeExtra). Given back after: `ls.first_wanted = <what it returns>`.
 fn want_first_item(row : Bool, fl : Int) -> Int {
-  let prev = first_wanted.v
+  let st = ls
+  let prev = st.first_wanted
   let alc = (fl >> ALIGN_SHIFT) & 7
   if row && (alc == ALIGN_BASELINE || alc == ALIGN_FIRST_LINE_CENTER) {
-    first_wanted.v = prev + 1
+    st.first_wanted = prev + 1
   }
   prev
 }
@@ -5594,9 +5685,10 @@ fn want_first_item(row : Bool, fl : Int) -> Int {
 ///|
 /// (first_kept, kept whatever is wanted: a measure first_line_at makes to find it)
 fn first_kept_store(node : Node, b : Box) -> Unit {
+  let st = ls
   let oy = b.bor_t + b.pad_t
-  let base = first_told_base.v
-  let mid = first_told_mid.v
+  let base = st.first_told_base
+  let mid = st.first_told_mid
   // (none told kept on one keeping no NodeExtra: nothing made, the shared one reading none already; its own read
   // through, not held, so no count is taken of it, a NaN written over a NaN changing nothing)
   if known(base) || known(mid) || known(node.extra.first_baseline) || known(node.extra.first_line_mid) {
@@ -5604,8 +5696,8 @@ fn first_kept_store(node : Node, b : Box) -> Unit {
     e.first_baseline = if known(base) { oy + base } else { undef }
     e.first_line_mid = if known(mid) { oy + mid } else { undef }
   }
-  first_told_base.v = undef
-  first_told_mid.v = undef
+  st.first_told_base = undef
+  st.first_told_mid = undef
 }
 
 ///|
@@ -5624,6 +5716,7 @@ fn first_kept_store(node : Node, b : Box) -> Unit {
 /// first of what it holds on its first line (one aligned the same way first), where its measure at that size puts it
 /// (first_in_pool), or its foot, or its middle, holding none.
 fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Double, mid : Bool) -> Double {
+  let st = ls
   // (lined up by where its first line is: by what it holds, Node::laid_given)
   mark_content_sized(n)
   // (one measured holding only what lies over it: its content's first line, as a leaf's)
@@ -5633,8 +5726,8 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
       // having kept it from being measured)
       if !known(n.extra.first_baseline) && !known(n.extra.first_line_mid) {
         let b = box_for(n, cb_w, cb_h)
-        first_told_base.v = undef
-        first_told_mid.v = undef
+        st.first_told_base = undef
+        st.first_told_mid = undef
         n.call_measure(if known(kw) { fmax(kw - b.pbw(), 0.0) } else { 0.0 }, if known(kw) { MeasureMode::Exactly } else { MeasureMode::Undefined }, if known(kh) { fmax(kh - b.pbh(), 0.0) } else { 0.0 }, if known(kh) { MeasureMode::Exactly } else { MeasureMode::Undefined })
         |> ignore
         first_kept_store(n, b)
@@ -5645,7 +5738,7 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
       }
     }
     size_node(n, kw, kh, kw, kh, cb_w, cb_h, false) |> ignore
-    let h = out_h.v
+    let h = st.out_h
     return if mid { h / 2.0 } else { h }
   }
   // (a single-leaf wrapper box, e.g. View::show / box around words: its leaf already recorded its first line when sized;
@@ -5696,15 +5789,15 @@ fn first_line_at(n : Node, kw : Double, kh : Double, cb_w : Double, cb_h : Doubl
       }
     }
   }
-  first_asked.v = (if mid { 2 } else { 1 })
-  first_out.v = undef
+  st.first_asked = (if mid { 2 } else { 1 })
+  st.first_out = undef
   touch(n)
   let fw = size_uncached(n, kw, kh, kw, kh, cb_w, cb_h, false)
   ignore(fw)
-  let h = out_h.v
-  first_asked.v = 0
-  let v = first_out.v
-  first_out.v = undef
+  let h = st.out_h
+  st.first_asked = 0
+  let v = st.first_out
+  st.first_out = undef
   if known(v) {
     v
   } else if mid {

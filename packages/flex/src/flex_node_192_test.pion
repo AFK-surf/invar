@@ -277,7 +277,7 @@ test "flex node 192: 1,000 leaves of words outside first-line rows keep no NodeE
     }
   }
   n192_check(own == 0, "leaves of words with their own NodeExtra: \{own}")
-  n192_check(root.has_own_extra() && first_wanted.v == 0, "root alone keeps one; none wanted left")
+  n192_check(root.has_own_extra() && ls.first_wanted == 0, "root alone keeps one; none wanted left")
   // (the rows now lined up by their first lines, laid out again reusing what holds: as a fresh tree of them)
   for align in [Align::Baseline, Align::FirstLineCenter] {
     for line in lines {
@@ -295,7 +295,7 @@ test "flex node 192: 1,000 leaves of words outside first-line rows keep no NodeE
       n192_check(l.has_own_extra() && f.has_own_extra(), "lined up by first lines: kept \{i}")
       n192_check(l.first_baseline() == f.first_baseline() && l.first_line_mid() == f.first_line_mid(), "same metrics \{i}")
     }
-    n192_check(first_wanted.v == 0, "none wanted left")
+    n192_check(ls.first_wanted == 0, "none wanted left")
   }
   n192_extra_untouched("words")
 }
@@ -309,13 +309,13 @@ test "flex node 192: first-line rows measure each leaf of words once, keeping wh
       n192_check(c == 1, "leaf \{i} measured \{c} times")
       n192_check(leaves[i].has_own_extra(), "kept \{i}")
     }
-    n192_check(first_wanted.v == 0, "none wanted left after layout")
+    n192_check(ls.first_wanted == 0, "none wanted left after layout")
     // (laid out again, nothing dirty, reusing: measured no more)
     compute(root, round=false, reuse=true)
     for i, c in counts {
       n192_check(c == 1, "leaf \{i} measured again: \{c}")
     }
-    n192_check(first_wanted.v == 0, "none wanted left after reuse")
+    n192_check(ls.first_wanted == 0, "none wanted left after reuse")
   }
 }
 
@@ -350,5 +350,5 @@ test "flex node 192: a measure laying out another tree leaves what is wanted of 
   n192_check(a.first_baseline() == 12.0 && b.first_baseline() == 4.0, "both kept")
   n192_check(a.top == 0.0 && b.top == 8.0, "lined up: \{a.top} \{b.top}")
   n192_check(o.has_own_extra() && o.first_baseline() == 3.0, "the other tree's kept too")
-  n192_check(first_wanted.v == 0, "none wanted left")
+  n192_check(ls.first_wanted == 0, "none wanted left")
 }

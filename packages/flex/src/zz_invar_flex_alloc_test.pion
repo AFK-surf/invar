@@ -344,13 +344,13 @@ test "alloc: stretching past max overrides only the known axis" {
   n.style.set_stretch_past_max(true)
 
   let w = size_node(n, 90.0, undef, 90.0, 200.0, 200.0, 200.0, false)
-  debug_assert(w == 90.0 && out_h.v == 30.0, "given width wins, height max still applies")
+  debug_assert(w == 90.0 && ls.out_h == 30.0, "given width wins, height max still applies")
   let h = size_node(n, undef, 80.0, 200.0, 80.0, 200.0, 200.0, false)
-  debug_assert(h == 50.0 && out_h.v == 80.0, "given height wins, width max still applies")
+  debug_assert(h == 50.0 && ls.out_h == 80.0, "given height wins, width max still applies")
   let both = size_node(n, 90.0, 80.0, 90.0, 80.0, 200.0, 200.0, false)
-  debug_assert(both == 90.0 && out_h.v == 80.0, "both given axes win")
+  debug_assert(both == 90.0 && ls.out_h == 80.0, "both given axes win")
   let natural = size_node(n, undef, undef, 200.0, 200.0, 200.0, 200.0, false)
-  debug_assert(natural == 50.0 && out_h.v == 30.0, "later calls see the style's original maxima")
+  debug_assert(natural == 50.0 && ls.out_h == 30.0, "later calls see the style's original maxima")
 }
 
 test "alloc: grid changes discard layouts and local dirty reuse matches a cold compute" {

@@ -467,13 +467,13 @@ test "reuse: an empty leaf mounted or dirtied measured in place, its cache as si
   pf_check(leaf.p_ok() && leaf.p_kw() == 5.0 && leaf.p_kh() == 12.0, "its layout kept on it")
   pf_check(!known(leaf.cache[6]) && leaf.cache[7] == 12.0 && leaf.cache[12] == 5.0 && leaf.cache[13] == 12.0, "its basis")
   pf_check(leaf.p_content_sized(), "sized by what it holds")
-  pf_check(leaf.cache_gen() == generation.v, "touched in this compute")
+  pf_check(leaf.cache_gen() == ls.generation, "touched in this compute")
   pf_check(leaf.width == 5.0 && leaf.height == 12.0, "laid out: \{leaf.width} x \{leaf.height}")
   // what size_node keeps for a twin asked the same in this compute
   let twin = Node::new()
   twin.style.set_height(Dim::Pt(12.0))
   twin.style.set_min_width(Dim::Pt(5.0))
-  twin.set_cache_gen(generation.v)
+  twin.set_cache_gen(ls.generation)
   let c = leaf.cache
   let tw = size_node(twin, c[6], c[7], c[8], c[9], c[10], c[11], false)
   pf_check(twin.cache_used() == 8, "twin: one entry")

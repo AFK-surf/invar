@@ -1028,7 +1028,7 @@ pub fn Style::order(self : Style) -> Int {
 pub fn Style::set_order(self : Style, v : Int) -> Unit {
   if v != 0 {
     // (the one place a node's order is said other than 0: from now on every holder puts what it holds in order)
-    order_said.v = true
+    ls.order_said = true
   }
   if self.extra_owned() {
     self.extra_dims.order = v
@@ -2566,7 +2566,9 @@ pub fn Node::set_measure_ctx(self : Node, hook : MeasureHook, tag : Int) -> Unit
 ///|
 /// Whether this node has a content or room measure hook (Node::set_measure or Node::set_measure_ctx).
 pub fn Node::has_measure(self : Node) -> Bool {
-  !physical_equal(self.measure_hook, no_measure_hook)
+  // (no_measure_hook alone is of kind 0: MeasureHook::plain and MeasureHook::ctx make the others, read with no load
+  // of the shared one)
+  self.measure_hook.kind != 0
 }
 
 ///|
@@ -2665,7 +2667,7 @@ fn Node::set_laid_gen(self : Node, g : Int) -> Unit {
 /// reusing its layout from before (or not reaching it, its parent's being
 /// reused): when it did not, nothing under it moved or changed size.
 pub fn Node::laid_out(self : Node) -> Bool {
-  (self.gens & LO32).to_int() == generation.v
+  (self.gens & LO32).to_int() == ls.generation
 }
 
 ///|
@@ -2677,7 +2679,7 @@ pub fn Node::laid_out_at(self : Node) -> Int {
 ///|
 /// How many compute()s there have been.
 pub fn computes() -> Int {
-  generation.v
+  ls.generation
 }
 
 ///|
@@ -2778,7 +2780,7 @@ pub fn Node::style_mut(self : Node) -> Style {
     gap_col_v: s.gap_col_v,
   }
   self.style = own
-  style_restyles.v = style_restyles.v + 1
+  ls.style_restyles += 1
   own
 }
 
@@ -2905,6 +2907,7 @@ fn scratch_of(s : Style) -> Style {
 /// shared through extra_dims_intern; only animation state makes a style of its own. style_scratch left on
 /// no_extra_dims.
 fn Node::restyle(self : Node, s : Style, t : Style) -> Unit {
+  let st = ls
   // (a soft least size of NaN or -1 is kept in `layout_flags`: one left in its ExtraDims from before is read by no one,
   // put back to NaN so that what is otherwise as shared is shared, no_extra_dims where all else is the defaults)
   if (t.layout_flags & LF_SOFT_MIN_MASK) != LF_SOFT_MIN_OWN {
@@ -2932,7 +2935,7 @@ fn Node::restyle(self : Node, s : Style, t : Style) -> Unit {
       x.zero()
       t.extra_dims = no_extra_dims
       t.dim_kinds = t.dim_kinds & STYLE_EXTRA_OWNED.lnot()
-      style_restyles.v = style_restyles.v + 1
+      st.style_restyles = st.style_restyles + 1
       return
     }
     t.extra_dims = extra_dims_intern(x)
@@ -2940,7 +2943,7 @@ fn Node::restyle(self : Node, s : Style, t : Style) -> Unit {
   }
   if !same_shared_bits(s, t) {
     self.style = style_intern(t)
-    style_restyles.v = style_restyles.v + 1
+    st.style_restyles = st.style_restyles + 1
   }
   t.extra_dims = no_extra_dims
 }
@@ -3196,7 +3199,7 @@ pub fn Node::set_style_direction(self : Node, v : FlexDirection) -> Unit {
   let m = step_direction
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)
@@ -3219,7 +3222,7 @@ pub fn Node::set_style_wrap(self : Node, v : FlexWrap) -> Unit {
   let m = step_wrap
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)
@@ -3374,12 +3377,12 @@ pub fn Node::style_soft_min_to(self : Node, v : Double) -> Bool {
   // (a box with nothing said of it said -1, eligible, and back to NaN: most of a view's nodes, both kept made)
   if physical_equal(s, default_style) && v.to_bits() == SOFT_MIN_NONE_BITS {
     self.style = default_soft_none_style
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return true
   }
   if physical_equal(s, default_soft_none_style) && v != v {
     self.style = default_style
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return true
   }
   let ka = v.to_bits()
@@ -3389,7 +3392,7 @@ pub fn Node::style_soft_min_to(self : Node, v : Double) -> Bool {
   let m = step_soft_min_to
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return true
   }
   let sc = scratch_of(s)
@@ -3569,7 +3572,7 @@ pub fn Node::set_style_width_pt(self : Node, v : Double) -> Unit {
   let m = step_width_pt
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)
@@ -3616,7 +3619,7 @@ pub fn Node::set_style_height_pt(self : Node, v : Double) -> Unit {
   let m = step_height_pt
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)
@@ -3729,7 +3732,7 @@ pub fn Node::set_style_margin_left(self : Node, d : Dim) -> Unit {
   let m = step_margin_left
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)
@@ -3758,7 +3761,7 @@ pub fn Node::set_style_margin_top(self : Node, d : Dim) -> Unit {
   let m = step_margin_top
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)
@@ -3787,7 +3790,7 @@ pub fn Node::set_style_margin_right(self : Node, d : Dim) -> Unit {
   let m = step_margin_right
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)
@@ -3816,7 +3819,7 @@ pub fn Node::set_style_margin_bottom(self : Node, d : Dim) -> Unit {
   let m = step_margin_bottom
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)
@@ -3889,7 +3892,7 @@ pub fn Node::set_style_min_width_raw(self : Node, kind : Int, num : Double) -> B
   let m = step_min_width_raw
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return true
   }
   let sc = scratch_of(s)
@@ -3915,7 +3918,7 @@ pub fn Node::set_style_max_width_raw(self : Node, kind : Int, num : Double) -> B
   let m = step_max_width_raw
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return true
   }
   let sc = scratch_of(s)
@@ -3939,7 +3942,7 @@ pub fn Node::set_style_gap_row_raw(self : Node, kind : Int, num : Double) -> Uni
   let m = step_gap_row_raw
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)
@@ -3986,7 +3989,7 @@ pub fn Node::set_style_padding_pt(self : Node, l : Double, t : Double, r : Doubl
   let m = step_padding_pt
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)
@@ -4009,7 +4012,7 @@ pub fn Node::set_style_gap_pt(self : Node, row : Double, col : Double) -> Unit {
   let m = step_gap_pt
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)
@@ -4035,7 +4038,7 @@ pub fn Node::set_style_grow(self : Node, v : Double) -> Unit {
   let m = step_grow
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)
@@ -4061,7 +4064,7 @@ pub fn Node::set_style_shrink(self : Node, v : Double) -> Unit {
   let m = step_shrink
   if physical_equal(m.from, s) && m.a == ka && m.b == kb && m.c == kc && m.d == kd {
     self.style = m.to
-    style_restyles.v = style_restyles.v + 1
+    ls.style_restyles += 1
     return
   }
   let sc = scratch_of(s)

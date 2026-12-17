@@ -16,7 +16,7 @@ fn ct_ask(n : Node, kw : Double, kh : Double, aw : Double, ah : Double, cbw : Do
   let s0 = counters[0]
   let h0 = counters[1]
   let w = size_node(n, kw, kh, aw, ah, cbw, cbh, false)
-  let h = out_h.v
+  let h = ls.out_h
   (w, h, counters[0] - s0, counters[1] - h0)
 }
 
@@ -25,7 +25,7 @@ fn ct_fresh(style : (Node) -> Unit, kw : Double, kh : Double, aw : Double, ah : 
   let twin = Node::new()
   style(twin)
   let w = size_node(twin, kw, kh, aw, ah, cbw, cbh, false)
-  (w, out_h.v)
+  (w, ls.out_h)
 }
 
 /// A row 300 × 100 holding `child` (and nothing else), laid out with reuse.
@@ -151,9 +151,9 @@ test "cache trim: NaN, signed zeros and sizes it came out at" {
   leaf_parent.add(m)
   compute(leaf_parent, round=false, reuse=true)
   // (re-laid out at a known 50 × 10 by hand, as a parent would ask it)
-  generation.v = generation.v + 1
-  layout_ticket.v = generation.v
-  reusing.v = true
+  ls.generation = ls.generation + 1
+  ls.layout_ticket = ls.generation
+  ls.reusing = true
   let mw = size_node(m, 50.0, 10.0, 50.0, 10.0, 300.0, 100.0, true)
   ct_check(mw == 60.0 && m.p_kw() == 50.0 && m.p_w() == 60.0, "clamped up: \{mw}")
   let (w4, _, sizes4, hits4) = ct_ask(m, 60.0, 10.0, 60.0, 10.0, 300.0, 100.0)
@@ -199,9 +199,9 @@ test "cache trim: orders of layout and measure, a compute without reuse, dirtied
   // measured from outside, what it was laid out at in an earlier compute is not found
   c.style.set_min_width(Dim::Pt(45.0))
   compute(ct_row(Node::new()), round=false)
-  measuring_outside.v = true
+  ls.measuring_outside = true
   let (cw, _, sc2, kc2) = ct_ask(c, 20.0, 20.0, 20.0, 20.0, 300.0, 100.0)
-  measuring_outside.v = false
+  ls.measuring_outside = false
   ct_check(sc2 == 1 && kc2 == 0, "an earlier compute's layout not found (\{sc2}, \{kc2})")
   ct_bits(cw, 45.0, "worked out by its style now")
   // measured from outside through its container: the same
@@ -228,7 +228,7 @@ test "cache trim: orders of layout and measure, a compute without reuse, dirtied
   let (ew, _, se, ke) = ct_ask(e, 70.0, 20.0, 70.0, 20.0, 300.0, 100.0)
   ct_check(se == 0 && ke == 1 && ew == 70.0, "dirtied: its new layout found")
   let (_, _, se2, _) = ct_ask(e, 20.0, 20.0, 20.0, 20.0, 300.0, 100.0)
-  ct_bits(out_h.v, 20.0, "the old size asked: worked out")
+  ct_bits(ls.out_h, 20.0, "the old size asked: worked out")
   ct_check(se2 == 1, "the old size asked: not found")
   let fresh = Node::new()
   fresh.style.set_width_pt(70.0)
@@ -275,7 +275,7 @@ test "cache trim: one entry for a size measured once, a second size grows it" {
   fk.style.set_width_pt(30.0)
   fk.style.set_height_pt(12.0)
   fresh.add(fk)
-  fresh.set_cache_gen(generation.v)
+  fresh.set_cache_gen(ls.generation)
   let (_, _, f1, _) = ct_ask(fresh, undef, undef, 300.0, 100.0, 300.0, 100.0)
   let (_, _, f2, _) = ct_ask(fresh, 50.0, undef, 50.0, 100.0, 300.0, 100.0)
   ct_check(f1 == 1 && f2 == 1, "fresh: two sizes worked out")

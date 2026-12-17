@@ -133,7 +133,7 @@ test "flex node 128: pre_gen -1 makes no NodeExtra, placement stays transient" {
   layout_flex(col, box, 50.0, undef, 50.0, undef, false)
   let pre = col.pre()
   n128_check(!col.has_own_extra() && pre.length() >= 18 && pre[3] == 3.0, "three items")
-  n128_check(pre[0] == 50.0 && pre[2] == 33.0 && col.pre_gen() == generation.v, "measured in this layout")
+  n128_check(pre[0] == 50.0 && pre[2] == 33.0 && col.pre_gen() == ls.generation, "measured in this layout")
   layout_flex(col, box, 50.0, 33.0, 50.0, 33.0, true)
   finish_layout(outer)
   n128_check(!col.has_own_extra() && col.pre_gen() == -1, "released")
@@ -180,7 +180,7 @@ test "flex node 128: measured then laid out, one shared cache of p_* and the ent
   let n = Node::new()
   n.style.set_height_pt(20.0)
   n.set_measure(fn(_w, _wm, _h, _hm) { (33.0, 20.0) })
-  n.set_cache_gen(generation.v)
+  n.set_cache_gen(ls.generation)
   size_node(n, undef, 20.0, 300.0, 100.0, 300.0, 100.0, false) |> ignore
   n128_check(n.cache.length() == 14 && n.cache_used() == 8 && !n.cache_owned() && !n.p_ok(), "measured: p_* 0.0, an entry")
   for i in 0..<6 {
@@ -197,7 +197,7 @@ test "flex node 128: measured then laid out, one shared cache of p_* and the ent
   let t = Node::new()
   t.style.set_height_pt(20.0)
   t.set_measure(fn(_w, _wm, _h, _hm) { (33.0, 20.0) })
-  t.set_cache_gen(generation.v)
+  t.set_cache_gen(ls.generation)
   let kept = shared_caches_kept()
   let slots = n128_slots()
   size_node(t, undef, 20.0, 300.0, 100.0, 300.0, 100.0, false) |> ignore
