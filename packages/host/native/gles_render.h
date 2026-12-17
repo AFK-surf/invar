@@ -5890,6 +5890,8 @@ typedef struct {
   uint64_t since_serial;
   uint64_t settle_serial;
   uint64_t cap_gen;
+  int sample_valid;
+  float sample_sx, sample_sy, sample_shx, sample_shy;
   uint64_t updated_serial;
   uint64_t seen_serial;
   // (floor_bury: 1 under a floor while easing, its easing paused, eased again once its glass is drawn; 2 taken for
@@ -6248,8 +6250,23 @@ static int ad_collect_and_match(const float *f, int32_t start, int32_t end, int3
     if (!is_new && !mode_changed && s->updated_serial == serial) continue;
     int cap_changed = !is_new && cap_gen && s->cap_gen && s->cap_gen != cap_gen;
     if (cap_gen) s->cap_gen = cap_gen;
+    // A shifted hit can keep showing the same blur even at rest. Compare the slot's box in capture
+    // pixels (grab_map_uvc), also when it returns to an unshifted hit on the same capture.
+    int sample_changed = 0;
+    if (m) {
+      float sc = (float)cur_scale;
+      float px0 = m->src_on ? (float)m->src_px0 + m->src_dx : (float)m->px0;
+      float pb0 = m->src_on ? (float)m->src_pb0 + m->src_db : (float)m->pb0;
+      float sx = s->cx * sc - px0, sy = ((float)m->top - s->cy * sc) - pb0;
+      float shx = s->hx * sc, shy = s->hy * sc;
+      sample_changed = !is_new &&
+                       (!s->sample_valid || fabsf(sx - s->sample_sx) > 0.01f || fabsf(sy - s->sample_sy) > 0.01f ||
+                        fabsf(shx - s->sample_shx) > 0.01f || fabsf(shy - s->sample_shy) > 0.01f);
+      s->sample_valid = 1;
+      s->sample_sx = sx; s->sample_sy = sy; s->sample_shx = shx; s->sample_shy = shy;
+    }
     // (its easing paused under a floor: eased on from where it stopped, as though what is behind it changed)
-    int slot_changed = backdrop_changed || mode_changed || cap_changed || s->buried;
+    int slot_changed = backdrop_changed || mode_changed || cap_changed || sample_changed || s->buried;
     s->buried = 0;
     double since = s->since_change;
     if (!is_new && slot_changed) s->since_change = 0.0;
@@ -6533,6 +6550,9 @@ typedef struct {
   uint64_t seen_serial, updated_serial;
   double settle_left;
   float cx, cy, hx, hy;
+  uint64_t cap_gen;
+  int sample_valid;
+  float sample_u, sample_v, sample_uh, sample_vh, sample_uvc[4];
   // (under a floor while easing, its easing paused (floor_bury): eased again once it is next updated)
   int buried;
 } mb_veil_slot;
@@ -6623,7 +6643,8 @@ static void veil_assign(float *f, int32_t count, uint64_t serial) {
 // map and uvc place it), eased by dt: once a frame each, and their frames asked for while what is behind them moved
 // lately (backdrop_changed) or they are new. 1 when a pass ran (the main programs' state to be set again).
 static int veil_run_updates(const float *f, int32_t start, int32_t end, int32_t count, GLuint bt, const float map[4],
-                            const float uvc[4], int backdrop_changed, double dt, uint64_t serial, const int *donor_of) {
+                            const float uvc[4], int backdrop_changed, uint64_t cap_gen, double dt,
+                            uint64_t serial, const int *donor_of) {
   if (ad_mode <= 0 || !bt || !veil_tex[0]) return 0;
   float tid = f[(size_t)start * MB_INST + 20];
   int ran = 0, past = 0;
@@ -6682,8 +6703,23 @@ static int veil_run_updates(const float *f, int32_t start, int32_t end, int32_t 
     glUniform4f(vlu_param, v->is_new ? 1.0f : 0.0f, (float)dt, (float)sl, (float)MB_VEIL_TAU);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     veil_updates++;
+    // Words can move independently of their donor. Track the UV box and the clamp used by VEIL_FS.
+    float su = cx * map[0] + map[2], sv = cy * map[1] + map[3];
+    float suh = hx * fabsf(map[0]), svh = hy * fabsf(map[1]);
+    int cap_changed = !v->is_new && cap_gen && v->cap_gen && v->cap_gen != cap_gen;
+    int sample_changed = 0;
+    if (!v->is_new) {
+      sample_changed = !v->sample_valid || fabsf(su - v->sample_u) > 1e-5f || fabsf(sv - v->sample_v) > 1e-5f ||
+                       fabsf(suh - v->sample_uh) > 1e-5f || fabsf(svh - v->sample_vh) > 1e-5f;
+      for (int j = 0; j < 4; j++)
+        if (fabsf(uvc[j] - v->sample_uvc[j]) > 1e-5f) sample_changed = 1;
+    }
+    if (cap_gen) v->cap_gen = cap_gen;
+    v->sample_valid = 1;
+    v->sample_u = su; v->sample_v = sv; v->sample_uh = suh; v->sample_vh = svh;
+    memcpy(v->sample_uvc, uvc, sizeof v->sample_uvc);
     if (v->is_new) v->settle_left = 0.0;
-    else if (backdrop_changed || v->buried) v->settle_left = MB_VEIL_SETTLE_SEC;
+    else if (backdrop_changed || cap_changed || sample_changed || v->buried) v->settle_left = MB_VEIL_SETTLE_SEC;
     else v->settle_left = v->settle_left > dt ? v->settle_left - dt : 0.0;
     v->is_new = 0;
     v->buried = 0;
@@ -8969,8 +9005,6 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
         m = pre_hits[h].grab;
         shows = 1;
         s = hs;
-        // (shown moved: what is behind the glass's adaptive ink and bare words taken again)
-        reblurred = m.src_on;
       }
       break;
     }
@@ -9019,10 +9053,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
         s = slot_find(f, start, count, pieces, &m, key, min_gen, &mshow);
       }
       if (s && tid != 0) s->tid = tid;
-      if (s && mshow.src_on) {
-        m = mshow;
-        reblurred = 1;
-      }
+      if (s && mshow.src_on) m = mshow;
       if (!s) {
         reblurred = 1;
         switched = 1;
@@ -9055,7 +9086,13 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
         gl_ad_batch la_ad_batch[MB_ADAPTIVE_MAX];
         int la_ad_n = 0;
         // (the bare words' states eased through each capture made here, after the adaptive passes: veil_run_updates)
-        typedef struct { int32_t st, en; GLuint bt; float map[4], uvc[4]; int rebl; } la_veil_item;
+        typedef struct {
+          int32_t st, en;
+          GLuint bt;
+          float map[4], uvc[4];
+          int rebl;
+          uint64_t cap_gen;
+        } la_veil_item;
         la_veil_item la_veils[MB_LOOKAHEAD_MAX + 1];
         int la_veil_n = 0;
         {
@@ -9077,6 +9114,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             memcpy(la_veils[la_veil_n].map, map0, sizeof map0);
             memcpy(la_veils[la_veil_n].uvc, uvc0, sizeof uvc0);
             la_veils[la_veil_n].rebl = 1;
+            la_veils[la_veil_n].cap_gen = s->gen;
             la_veil_n++;
             veil_done = 1;
           }
@@ -9171,7 +9209,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
             Grab gshow;
             glass_slot *sj = slot_find(f, gg->start, count, pieces, &gg->gm, key, mg, &gshow);
             if (sj && gg->tid != 0) sj->tid = gg->tid;
-            int sj_rebl = sj ? gshow.src_on : 0;
+            int sj_rebl = 0;
             if (!sj) gshow = gg->gm;
             if (!sj) {
               sj_rebl = 1;
@@ -9253,6 +9291,7 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
               memcpy(la_veils[la_veil_n].map, mapj, sizeof mapj);
               memcpy(la_veils[la_veil_n].uvc, uvcj, sizeof uvcj);
               la_veils[la_veil_n].rebl = sj_rebl;
+              la_veils[la_veil_n].cap_gen = sj->gen;
               la_veil_n++;
               sj_veil_done = 1;
             }
@@ -9282,7 +9321,8 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
         if (la_ad_n > 0) ad_run_updates_batch(la_ad_batch, la_ad_n, ad_cur_dt);
         for (int vi = 0; vi < la_veil_n; vi++) {
           veil_run_updates(f, la_veils[vi].st, la_veils[vi].en, count, la_veils[vi].bt, la_veils[vi].map,
-                           la_veils[vi].uvc, la_veils[vi].rebl, ad_cur_dt, ad_frame_serial, donor_of);
+                           la_veils[vi].uvc, la_veils[vi].rebl, la_veils[vi].cap_gen,
+                           ad_cur_dt, ad_frame_serial, donor_of);
         }
       }
     }
@@ -9298,7 +9338,8 @@ static int capture(const float *f, int32_t start, int32_t end, int32_t count, in
       }
     }
     if (!veil_done) {
-      if (veil_run_updates(f, start, end, count, bd_tex, gmap, guvc, reblurred, ad_cur_dt, ad_frame_serial, donor_of))
+      if (veil_run_updates(f, start, end, count, bd_tex, gmap, guvc, reblurred, s->gen, ad_cur_dt,
+                           ad_frame_serial, donor_of))
         switched = 1;
     }
     ad_fill_uniforms();
@@ -12103,7 +12144,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             }
             if (pre_n < MB_ADAPTIVE_MAX) {
               gl_ad_pend tmp[MB_ADAPTIVE_MAX];
-              int nu = ad_collect_and_match(fbuf, gg->start, gg->end, count, &gshow, gshow.src_on, sl->gen, ad_cur_dt, ad_frame_serial, tmp);
+              int nu = ad_collect_and_match(fbuf, gg->start, gg->end, count, &gshow, 0, sl->gen, ad_cur_dt, ad_frame_serial, tmp);
               if (nu > 0) {
                 float map[4], uvc[4];
                 grab_map_uvc(&gshow, sl->bw, sl->bh, map, uvc);
