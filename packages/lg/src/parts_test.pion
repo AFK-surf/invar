@@ -576,9 +576,11 @@ test "lg_scroll_edge_glass_and_capsule_adaptive_default" {
   debug_assert(!edge.liquid && edge.progressive, "lg_scroll_edge_glass must be progressive frosted")
   debug_assert((edge.blur - 8.0).abs() < 1.0e-6 && (edge.saturation - 1.25).abs() < 1.0e-6, "scroll edge blur=8 saturation=1.25")
   let cap_default = lg_capsule_glass(is_dark())
-  debug_assert(cap_default.liquid && !cap_default.adaptive, "lg_capsule_glass defaults to adaptive=false")
+  debug_assert(cap_default.liquid && !cap_default.adaptive && cap_default.shares_capture, "lg_capsule_glass defaults to adaptive=false, sharing=true")
   let cap_on = lg_capsule_glass(is_dark(), adaptive=true)
-  debug_assert(cap_on.liquid && cap_on.adaptive, "lg_capsule_glass(adaptive=true) enables adaptive")
+  debug_assert(cap_on.liquid && cap_on.adaptive && cap_on.shares_capture, "lg_capsule_glass(adaptive=true) enables adaptive while preserving sharing=true")
+  let cap_noshare = lg_capsule_glass(is_dark(), sharing=false)
+  debug_assert(cap_noshare.liquid && !cap_noshare.shares_capture, "lg_capsule_glass(sharing=false) disables shares_capture")
 }
 
 test "lg_liquid_bottom_tabs_tap_no_press_and_drag_capped_lens" {

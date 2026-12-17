@@ -675,7 +675,7 @@ fn glass_local_share_ok(a : FixedArray[Float], k : Int, first : Int, run_tag : D
         if glass_tail_overlaps(a, j, k, 0.0) {
           return false
         }
-      } else if (kp > 0.0 || inst_tail_pad(a, pj) > 0.0) && glass_tail_overlaps(a, j, k, same_pad) {
+      } else if (same_pad > 0.0 || kp > 0.0 || inst_tail_pad(a, pj) > 0.0) && glass_tail_overlaps(a, j, k, same_pad) {
         return false
       }
     }
