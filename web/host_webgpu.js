@@ -1861,7 +1861,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let orc_pos = max(max(in.v_orc.x, in.v_orc.y), max(in.v_orc.z, in.v_orc.w)) > 0.0;
     let orc_neg = !orc_pos && (min(min(in.v_orc.x, in.v_orc.y), min(in.v_orc.z, in.v_orc.w)) < 0.0);
-    if (orc_pos || orc_neg) {
+    if ((ONE_KIND < 0 || ONE_KIND == 4) && orc_neg && v_ors.x < 0.0 && v_ors.x > -0.5) {
+      let center = 0.5 * (in.v_oclip.xy + in.v_oclip.zw);
+      let core_r = -in.v_orc.x;
+      let band_w = max(core_r * (-v_ors.x), 1.0 / u.scale);
+      let t = clamp((length(cp - center) - core_r) / band_w, 0.0, 1.0);
+      var cov = t * t * (3.0 - 2.0 * t);
+      if (t > 0.0 && t < 1.0) {
+        let px = at_p * u.scale;
+        let guard = min(2.0 * min(cov, 1.0 - cov), 2.0 / 255.0);
+        cov = cov + mb_dither(px + floor(px.yx * 0.5)) * guard;
+      }
+      cover = cover * cov;
+      if (cover <= 0.0) { discard; }
+    } else if (orc_pos || orc_neg) {
       let oc = clip_cover(cp, in.v_oclip, select(-in.v_orc, in.v_orc, orc_pos), v_ors, u.scale);
       cover = cover * select(1.0 - oc, oc, orc_pos);
       if (cover <= 0.0) { discard; }
@@ -3098,7 +3111,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let orc_pos = max(max(in.v_orc.x, in.v_orc.y), max(in.v_orc.z, in.v_orc.w)) > 0.0;
     let orc_neg = !orc_pos && (min(min(in.v_orc.x, in.v_orc.y), min(in.v_orc.z, in.v_orc.w)) < 0.0);
-    if (orc_pos || orc_neg) {
+    if ((ONE_KIND < 0 || ONE_KIND == 4) && orc_neg && v_ors.x < 0.0 && v_ors.x > -0.5) {
+      let center = 0.5 * (in.v_oclip.xy + in.v_oclip.zw);
+      let core_r = -in.v_orc.x;
+      let band_w = max(core_r * (-v_ors.x), 1.0 / u.scale);
+      let t = clamp((length(cp - center) - core_r) / band_w, 0.0, 1.0);
+      var cov = t * t * (3.0 - 2.0 * t);
+      if (t > 0.0 && t < 1.0) {
+        let px = at_p * u.scale;
+        let guard = min(2.0 * min(cov, 1.0 - cov), 2.0 / 255.0);
+        cov = cov + mb_dither(px + floor(px.yx * 0.5)) * guard;
+      }
+      cover = cover * cov;
+      if (cover <= 0.0) { discard; }
+    } else if (orc_pos || orc_neg) {
       let oc = clip_cover(cp, in.v_oclip, select(-in.v_orc, in.v_orc, orc_pos), v_ors, u.scale);
       cover = cover * select(1.0 - oc, oc, orc_pos);
       if (cover <= 0.0) { discard; }

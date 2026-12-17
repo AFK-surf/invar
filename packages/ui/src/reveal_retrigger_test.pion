@@ -104,7 +104,7 @@ test "reveal_from: picks again while it spreads let it go, nothing kept of a fra
   rr_check(!reveal_spreading(), "none spreads after it")
   rr_check(rr_ninst() == n1 && rr_runs() == g1, "one frame, not two: \{rr_ninst()} / \{rr_runs()} vs \{n1} / \{g1}")
   rr_check(!g().reveal.replayed, "the old frame not drawn again")
-  // three more picks in one frame's time, then four more spread over 620 ms: never more than one reveal's
+  // three more picks in one frame's time, then four more spread over 600 ms: never more than one reveal's
   rr_pick(t, dark, 10.0, 10.0)
   rr_pick(t, dark, 30.0, 10.0)
   rr_pick(t, dark, 50.0, 10.0)
@@ -462,6 +462,7 @@ fn rr_last_is_snap(snap : FrameSnapshot) -> Bool {
   a[b + 5] == 4.0f &&
   a[b + 20] == (hostapi::layer_tex_base + snap.layer_id()).to_float() &&
   a[b + 44] < 0.0f &&
+  a[b + 48] == -0.20f &&
   a[b] == 0.0f &&
   a[b + 1] == 0.0f &&
   a[b + 2] == 300.0f &&
@@ -778,6 +779,7 @@ fn rr_last_is_snap_in(snap : FrameSnapshot, w : Double, h : Double) -> Bool {
   a[b + 5] == 4.0f &&
   a[b + 20] == (hostapi::layer_tex_base + snap.layer_id()).to_float() &&
   a[b + 44] < 0.0f &&
+  a[b + 48] == -0.20f &&
   a[b + 2] == w.to_float() &&
   a[b + 3] == h.to_float()
 }
@@ -1246,4 +1248,54 @@ test "rr_snap: let go while the window's frames are not presented, the picture t
   h.present = present_was
   t.dispose()
   rr_check(snapshot_live_count() == 0, "none left after the Tester's end: \{snapshot_live_count()}")
+}
+
+test "reveal_from: a critically damped radius reaches the corner in 700 ms" {
+  let r = reveal_new()
+  r.w = 300.0
+  r.h = 400.0
+  r.start = 100.0
+  rr_check(reveal_ms == 700.0 && reveal_reach(r, 90.0) == 0.5, "clamped before the start")
+  let mut prev = reveal_reach(r, r.start)
+  for i in 1..<701 {
+    let radius = reveal_reach(r, r.start + i.to_double())
+    rr_check(radius >= prev && radius <= 500.0, "monotone without overshoot")
+    prev = radius
+  }
+  rr_check(reveal_reach(r, 116.0) < 500.0 * 16.0 / 700.0, "starts slower than average")
+  rr_check((reveal_reach(r, 380.0) / 500.0 - 0.57222).abs() < 0.0002, "normalized spring at 280 ms")
+  rr_check(prev == 500.0 && reveal_reach(r, 900.0) == prev, "settled at the deadline")
+}
+
+test "reveal_from: a tag change starts a same-brightness reveal with or without a snapshot" {
+  for gpu in [false, true] {
+    let dark = signals::ref_new(false)
+    let tag = signals::ref_new("sand")
+    let t = if gpu { rr_snap_tester(dark).0 } else { rr_tester(dark) }
+    t.frame_at(0.0)
+    t.frame_at(16.0)
+    reveal_from(20.0, 20.0, dark=fn() { dark.v }, tag=fn() { tag.v })
+    t.stepped()
+    t.frame_at(32.0)
+    rr_check(g().reveal.on && !reveal_spreading(), "waits for a different theme")
+    tag.v = "snow"
+    t.stepped()
+    t.frame_at(48.0)
+    rr_check(reveal_spreading() && g().reveal.start == 48.0, "starts when the tag changes")
+    if gpu {
+      rr_check(rr_last_is_snap(rr_snap()), "feathered snapshot at the initial half-point radius")
+    }
+    t.frame_at(748.0)
+    rr_check(!g().reveal.on, "released at 700 ms")
+    t.dispose()
+  }
+}
+
+test "reveal: only the feather extends clip_out beyond its bounding rect" {
+  for sm in [-1.0, -0.5, -0.20, 0.0] {
+    push_clip_out(0.0, 0.0, 40.0, 40.0, 20.0, sm)
+    let hit = clip_out_hits_rect(clip_out_top(), 41.0, 18.0, 43.0, 22.0)
+    pop_clip_out()
+    rr_check(hit == (sm == -0.20), "outside the core at smoothness \{sm}")
+  }
 }

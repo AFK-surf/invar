@@ -7,6 +7,7 @@
 
 import "host"
 import "hostapi"
+import "pixels"
 import "ui"
 import "view"
 
@@ -131,4 +132,33 @@ test "film: View::circular_corners draws circular arc box and clip on GPU" {
   })
   let cf_sh = ccf_rgba(px_fast, pw, 24, 16)
   ccf_check(cf_sh.0 > 250 && cf_sh.1 > 250 && cf_sh.2 > 250, "circular box in populated fast-rect frame (24,16) must stay white, got (\{cf_sh.0},\{cf_sh.1},\{cf_sh.2})")
+}
+
+test "film: circular clip_out keeps a sharp capsule across a picture" {
+  if !is_supported() {
+    return
+  }
+  // Use a picture (kind 4) so this exercises the same shader as a reveal snapshot.
+  let key = "mem:circular-clip-out-white"
+  let png = pixels::png(400, 160, FixedArray::make(400 * 160 * 4, (255).to_byte()))
+  let px = ccf_render(200, 80, "capsule_picture", fn(root : view::View) {
+    ui::add_image(key, png)
+    root.bg(0x000000FFL)
+    root.box(fn(mask) {
+      mask.size(200.0, 80.0).circular_corners(true).clip_out(Some((20.0, 20.0, 160.0, 40.0, 20.0)))
+      mask.box(fn(fill) {
+        fill.size(200.0, 80.0).image_fades(false).image(Some((key, "", 0))) |> ignore
+      })
+    })
+  })
+  // At 2x the cut is [40, 360] x [40, 120] with radius 40. Sample both sides
+  // of the end caps and straight edges, plus the painted corner crescents.
+  for point in [(42, 80), (357, 80), (90, 42), (310, 117), (200, 80)] {
+    let (x, y) = point
+    ccf_check(ccf_rgba(px, 400, x, y).0 < 8, "inside capsule at \{x},\{y}")
+  }
+  for point in [(37, 80), (362, 80), (90, 37), (310, 122), (45, 45), (354, 114)] {
+    let (x, y) = point
+    ccf_check(ccf_rgba(px, 400, x, y).0 > 247, "outside capsule at \{x},\{y}")
+  }
 }

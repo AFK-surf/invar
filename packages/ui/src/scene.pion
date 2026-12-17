@@ -802,6 +802,13 @@ fn clip_out_top() -> Int {
 ///|
 /// Whether exclusion cutout at `co` in `clip_out_stack` intersects rect `(rx0, ry0, rx1, ry1)`.
 fn clip_out_hits_rect(co : Int, rx0 : Double, ry0 : Double, rx1 : Double, ry1 : Double) -> Bool {
+  // The feather extends beyond the core, including a one-pixel minimum. Always
+  // pass this window-wide snapshot cut to the shader, even for an offscreen origin.
+  // Circular corners use -1 and must keep the ordinary intersection test.
+  let sm = clip_out_stack[co + 8]
+  if sm < 0.0 && sm > -0.5 {
+    return true
+  }
   !(clip_out_stack[co + 2] <= rx0 || clip_out_stack[co] >= rx1 || clip_out_stack[co + 3] <= ry0 || clip_out_stack[co + 1] >= ry1)
 }
 
