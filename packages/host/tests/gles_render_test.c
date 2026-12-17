@@ -2003,7 +2003,7 @@ static void *ahead_wait_probe_run(void *arg) {
   p->started = 1;
   pthread_cond_signal(&p->cv);
   pthread_mutex_unlock(&p->mu);
-  p->rc = gl_progs_ahead_wait_quiet(p->gen);
+  p->rc = gl_progs_ahead_wait_quiet(p->gen, MB_PROG_UI);
   p->wake_ns = ahead_monotonic_ns();
   p->elapsed_ns = p->wake_ns - p->start_ns;
   __atomic_store_n(&p->done, 1, __ATOMIC_RELEASE);
@@ -2085,7 +2085,7 @@ static void progs_ahead_gate_test(void) {
   pthread_mutex_unlock(&ahead_mu);
 
   uint64_t t0 = 1000000000ull;
-  gl_progs_ahead_frame_end_at(t0);
+  gl_progs_ahead_frame_end_at(t0, 0);
   pthread_mutex_lock(&ahead_mu);
   CHECK(ahead_in_frame == 0);
   CHECK(ahead_last_frame_end_ns == t0);
@@ -2095,7 +2095,7 @@ static void progs_ahead_gate_test(void) {
   // Adjacent frame 8.33 ms later (120 Hz < 50 ms) => 120 ms active-animation cooldown.
   uint64_t t1 = t0 + 8333333ull;
   gl_progs_ahead_frame_begin();
-  gl_progs_ahead_frame_end_at(t1);
+  gl_progs_ahead_frame_end_at(t1, 0);
   pthread_mutex_lock(&ahead_mu);
   CHECK(ahead_in_frame == 0);
   CHECK(ahead_last_frame_end_ns == t1);
@@ -2105,12 +2105,40 @@ static void progs_ahead_gate_test(void) {
   // Frame exactly at 50 ms boundary (not < 50 ms) => isolated 4 ms yield again.
   uint64_t t2 = t1 + MB_AHEAD_ANIM_GAP_NS;
   gl_progs_ahead_frame_begin();
-  gl_progs_ahead_frame_end_at(t2);
+  gl_progs_ahead_frame_end_at(t2, 0);
   pthread_mutex_lock(&ahead_mu);
   CHECK(ahead_in_frame == 0);
   CHECK(ahead_last_frame_end_ns == t2);
   CHECK(ahead_busy_until_ns == t2 + MB_AHEAD_IDLE_YIELD_NS);
   pthread_mutex_unlock(&ahead_mu);
+
+  unsigned essential = 0;
+  for (int i = 0; i < 6; i++) essential |= 1u << gl_progs_ahead_order[i];
+  CHECK(essential == MB_AHEAD_ESSENTIAL_MASK);
+  CHECK(MB_AHEAD_LIGHT_YIELD_NS == 1500000ull);
+  CHECK(ahead_light_frame(1999999, 64, 0, 0));
+  CHECK(!ahead_light_frame(2000000, 5, 0, 0));
+  CHECK(!ahead_light_frame(500000, 65, 0, 0));
+  CHECK(!ahead_light_frame(500000, 5, 0, 1));
+  CHECK(!ahead_light_frame(500000, 5, MB_SCAN_GLASS, 0));
+  CHECK(!ahead_light_frame(500000, 5, MB_SCAN_VEIL, 0));
+  CHECK(!ahead_light_frame(500000, 5, MB_SCAN_BLUR_LAYER, 0));
+
+  // Light 120 Hz startup frames leave room for essential links until the last publication.
+  ahead_reset();
+  ahead_take(MB_PROG_UI);
+  uint64_t end = t0;
+  for (int i = 0; i <= 6; i++, end += 8333333ull) {
+    if (i >= 2) ahead_progs[gl_progs_ahead_order[i - 1]] = 1;
+    gl_progs_ahead_frame_begin();
+    gl_progs_ahead_frame_end_at(end, ahead_light_frame(500000, 5, 0, 0));
+    uint64_t expected = i < 6 ? MB_AHEAD_LIGHT_YIELD_NS : MB_AHEAD_ANIM_COOLDOWN_NS;
+    if (!i) expected = MB_AHEAD_IDLE_YIELD_NS;
+    CHECK(ahead_busy_until_ns == end + expected);
+    CHECK(ahead_slot_deadline(MB_SLOT_POST) == end + expected);
+    if (i) CHECK(ahead_slot_deadline(MB_PROG_LIQUID_SINGLE) == end + MB_AHEAD_ANIM_COOLDOWN_NS);
+    if (i == 5) CHECK(gl_progs_ahead_wait_quiet(ahead_gen, MB_SLOT_POST) == 1);
+  }
 
   // 3a) Multithreaded: frame_begin blocks wait_quiet; isolated frame_end releases after ~4 ms.
   ahead_reset();
@@ -2126,7 +2154,7 @@ static void progs_ahead_gate_test(void) {
   ahead_sleep_ms(25);
   CHECK(__atomic_load_n(&probe.done, __ATOMIC_ACQUIRE) == 0);
   uint64_t end_ns = ahead_monotonic_ns();
-  gl_progs_ahead_frame_end();
+  gl_progs_ahead_frame_end_at(ahead_monotonic_ns(), 0);
   CHECK(ahead_probe_join(th, &probe) == 0);
   CHECK(probe.rc == 1);
   CHECK(probe.elapsed_ns >= 25000000ull);
@@ -2142,9 +2170,9 @@ static void progs_ahead_gate_test(void) {
   // and the release is timed from the second frame's end, not from when the waiter thread got to start.
   uint64_t e1 = ahead_monotonic_ns(), e2 = e1 + 8333333ull;
   gl_progs_ahead_frame_begin();
-  gl_progs_ahead_frame_end_at(e1);
+  gl_progs_ahead_frame_end_at(e1, 0);
   gl_progs_ahead_frame_begin();
-  gl_progs_ahead_frame_end_at(e2);
+  gl_progs_ahead_frame_end_at(e2, 0);
   probe = (ahead_wait_probe){.gen = gen, .done = 0, .rc = -1};
   CHECK(ahead_probe_spawn(&th, &probe) == 0);
   ahead_sleep_ms(40);
@@ -2161,9 +2189,9 @@ static void progs_ahead_gate_test(void) {
   e1 = ahead_monotonic_ns();
   e2 = e1 + 8333333ull;
   gl_progs_ahead_frame_begin();
-  gl_progs_ahead_frame_end_at(e1);
+  gl_progs_ahead_frame_end_at(e1, 0);
   gl_progs_ahead_frame_begin();
-  gl_progs_ahead_frame_end_at(e2);
+  gl_progs_ahead_frame_end_at(e2, 0);
   probe = (ahead_wait_probe){.gen = gen, .done = 0, .rc = -1};
   CHECK(ahead_probe_spawn(&th, &probe) == 0);
   ahead_sleep_ms(5);
