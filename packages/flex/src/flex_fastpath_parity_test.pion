@@ -173,14 +173,14 @@ test "flex_fastpath: packed Pool.flags Align bits preserve all alignments, Stret
   let c_base = Node::new()
   c_base.style.set_align_self(Align::Baseline)
   c_base.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
-    first_told_base.v = 28.0
+    ls.first_told_base = 28.0
     (30.0, 40.0)
   })
 
   let c_flc = Node::new()
   c_flc.style.set_align_self(Align::FirstLineCenter)
   c_flc.set_measure(fn(_w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
-    first_told_mid.v = 10.0
+    ls.first_told_mid = 10.0
     (30.0, 20.0)
   })
 

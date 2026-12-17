@@ -1,4 +1,3 @@
-import "collections"
 import "dmath"
 
 ///| Topologically ordered top-level initializers (`let` and `fn init`).
@@ -6,17 +5,93 @@ import "dmath"
 
 let undef : Double = 0.0 / 0.0
 
+// The layout's mutable state, one object never bound again (`ls`): what a layout reads and writes as it goes,
+// each field once a top-level cell of its own. A hot function reads `ls` once (`let st = ls`) and its fields from
+// there; nested layouts (a measure laying out another tree) save and restore what they change (LayoutFrame).
+struct LayoutState {
+  mut out_h : Double
+  mut out_b : Double
+  mut measure_cap_w : Bool
+  mut measure_capped_hit : Bool
+  mut reusing : Bool
+  mut pre_enabled : Bool
+  mut pre_big_now : Bool
+  mut pre_big_before : Bool
+  mut spill_gen : Int
+  mut placing_grid : Double
+  mut absolute_seen : Bool
+  // Whether any node of the run has been said to be of an order other than 0 (Style::set_order): till then no holder reads
+  // what it holds for their orders as it lays them out (in_order). Never cleared: once said, every layout after reads
+  // them (one whose order goes back to 0 is put back by the sort itself, those of order 0 as they came).
+  mut order_said : Bool
+  mut performing_now : Bool
+  mut measuring_outside : Bool
+  mut generation : Int
+  mut layout_ticket : Int
+  mut depth : Int
+  mut box_depth : Int
+  mut first_told_base : Double
+  mut first_told_mid : Double
+  mut first_asked : Int
+  mut first_out : Double
+  // How many layout_flex now running want what they hold measured to keep where their first lines are (first_kept): rows
+  // lining up what they hold by their first lines, and containers asked their own (first_asked).
+  mut first_wanted : Int
+  // How many times a node's style was replaced by another (Node::restyle, Node::style_mut): what a layout holding a
+  // node's style across a call that may write it (a measure, an item's own layout) compares to know to read it anew.
+  mut style_restyles : Int
+  mut probe_active : Bool
+  mut probe_cur : Option[Node]
+  mut probe_want : Option[Node]
+  mut probe_found : Bool
+  mut probe_dy : Double
+  mut probe_next_kw : Double
+  mut probe_next_kh : Double
+  mut probe_next_cbw : Double
+  mut probe_next_cbh : Double
+  // Whether some pool laid out a container larger than POOL_KEEP_CAP / POOL_KEEP_LINES since it was last let go of:
+  // only then are the pools looked over as the outermost layout ends (finish_layout).
+  mut pool_oversized : Bool
+}
+
+let ls : LayoutState = LayoutState::{
+  out_h: 0.0,
+  out_b: 0.0,
+  measure_cap_w: false,
+  measure_capped_hit: false,
+  reusing: false,
+  pre_enabled: true,
+  pre_big_now: false,
+  pre_big_before: false,
+  spill_gen: 0,
+  placing_grid: 0.0,
+  absolute_seen: false,
+  order_said: false,
+  performing_now: false,
+  measuring_outside: false,
+  generation: 0,
+  layout_ticket: 0,
+  depth: 0,
+  box_depth: 0,
+  first_told_base: undef,
+  first_told_mid: undef,
+  first_asked: 0,
+  first_out: undef,
+  first_wanted: 0,
+  style_restyles: 0,
+  probe_active: false,
+  probe_cur: Option::None,
+  probe_want: Option::None,
+  probe_found: false,
+  probe_dy: 0.0,
+  probe_next_kw: undef,
+  probe_next_kh: undef,
+  probe_next_cbw: undef,
+  probe_next_cbh: undef,
+  pool_oversized: false,
+}
+
 pub let cut_kept_ems : Double = 4.0
-
-let out_h : collections::Cell[Double] = collections::cell(0.0)
-
-let out_b : collections::Cell[Double] = collections::cell(0.0)
-
-let measure_cap_w : collections::Cell[Bool] = collections::cell(false)
-let measure_capped_hit : collections::Cell[Bool] = collections::cell(false)
-let reusing : collections::Cell[Bool] = collections::cell(false)
-
-let pre_enabled : collections::Cell[Bool] = collections::cell(true)
 
 // One layout's precomputed placements. Mutable fields let an isolated large layout
 // return the backing buffers, including the one holding node references.
@@ -33,32 +108,9 @@ struct PreSlab {
 
 let pre_slab : PreSlab = PreSlab::{ nodes: [], offs: [], lens: [], gens: [], vals: [], reserved: false, used: 0, active: false }
 
-let pre_big_now : collections::Cell[Bool] = collections::cell(false)
-
-let pre_big_before : collections::Cell[Bool] = collections::cell(false)
-
 let PRE_KEEP_NODES : Int = 256
 
 let PRE_KEEP_VALS : Int = 4096
-
-let spill_gen : collections::Cell[Int] = collections::cell(0)
-
-let placing_grid : collections::Cell[Double] = collections::cell(0.0)
-
-let absolute_seen : collections::Cell[Bool] = collections::cell(false)
-
-///|
-/// Whether any node of the run has been said to be of an order other than 0 (Style::set_order): till then no holder reads
-/// what it holds for their orders as it lays them out (in_order). Never cleared: once said, every layout after reads
-/// them (one whose order goes back to 0 is put back by the sort itself, those of order 0 as they came).
-let order_said : collections::Cell[Bool] = collections::cell(false)
-
-let performing_now : collections::Cell[Bool] = collections::cell(false)
-
-let measuring_outside : collections::Cell[Bool] = collections::cell(false)
-
-let generation : collections::Cell[Int] = collections::cell(0)
-let layout_ticket : collections::Cell[Int] = collections::cell(0)
 
 pub let counters : FixedArray[Int] = FixedArray::make(3, 0)
 
@@ -136,6 +188,20 @@ let FITS : Int = 128
 
 let PAST_MAX : Int = 256
 
+// What some item of a container has, as layout_flex sizes them, each a bit of the one word it carries through them
+// (`seen`): an auto margin, stretched, a cross size or a column's main size depending on its height, a negative column
+// margin, lined up by its first line, one of a fitting row, coming along a row, on its way, said to keep no gap.
+let SEEN_ANY_AUTO : Int = 1
+let SEEN_ANY_STRETCH : Int = 2
+let SEEN_CROSS_BY_HEIGHT : Int = 4
+let SEEN_COL_BY_HEIGHT : Int = 8
+let SEEN_ANY_NEG_COL_MARGIN : Int = 16
+let SEEN_ANY_BASELINE : Int = 32
+let SEEN_ANY_FITS : Int = 64
+let SEEN_COMES_ACROSS : Int = 128
+let SEEN_ANY_COME : Int = 256
+let SEEN_ANY_NO_GAP : Int = 512
+
 // Packed item alignment in `Pool::flags` (bits 12..14), avoiding an RC-managed `Array[Align]`.
 let ALIGN_SHIFT : Int = 12
 let ALIGN_OTHER : Int = 0
@@ -149,23 +215,8 @@ let NEG_ZERO_BITS : Int64 = (-0.0).to_bits()
 
 let pools : Array[Pool] = []
 
-let depth : collections::Cell[Int] = collections::cell(0)
-
 // Boxes held by size computations across recursion and measure callbacks.
 let size_boxes : Array[Box] = []
-let box_depth : collections::Cell[Int] = collections::cell(0)
-
-let first_told_base : collections::Cell[Double] = collections::cell(undef)
-
-let first_told_mid : collections::Cell[Double] = collections::cell(undef)
-
-let first_asked : collections::Cell[Int] = collections::cell(0)
-
-let first_out : collections::Cell[Double] = collections::cell(undef)
-
-// How many layout_flex now running want what they hold measured to keep where their first lines are (first_kept): rows
-// lining up what they hold by their first lines, and containers asked their own (first_asked).
-let first_wanted : collections::Cell[Int] = collections::cell(0)
 
 pub let move_k : Double = 7.4
 
@@ -464,10 +515,6 @@ let style_intern_cache : FixedArray[Style] = FixedArray::make(256, default_style
 // on extra_dims_scratch (STYLE_EXTRA_OWNED) only within Node::restyle, on no_extra_dims outside it.
 let style_scratch : Style = Style::new()
 
-// How many times a node's style was replaced by another (Node::restyle, Node::style_mut): what a layout holding a
-// node's style across a call that may write it (a measure, an item's own layout) compares to know to read it anew.
-let style_restyles : collections::Cell[Int] = collections::cell(0)
-
 // default_style but for its soft least size, -1 (Node::style_soft_min_to): what most of a view's boxes are, made
 // once. Never written.
 let default_soft_none_style : Style = Style::{
@@ -520,13 +567,3 @@ let no_fit_keep : Array[Bool] = []
 let no_node_extra : NodeExtra = NodeExtra::new()
 
 let children_gone : Node = Node::new()
-
-let probe_active : collections::Cell[Bool] = collections::cell(false)
-let probe_cur : collections::Cell[Option[Node]] = collections::cell(Option::None)
-let probe_want : collections::Cell[Option[Node]] = collections::cell(Option::None)
-let probe_found : collections::Cell[Bool] = collections::cell(false)
-let probe_dy : collections::Cell[Double] = collections::cell(0.0)
-let probe_next_kw : collections::Cell[Double] = collections::cell(undef)
-let probe_next_kh : collections::Cell[Double] = collections::cell(undef)
-let probe_next_cbw : collections::Cell[Double] = collections::cell(undef)
-let probe_next_cbh : collections::Cell[Double] = collections::cell(undef)

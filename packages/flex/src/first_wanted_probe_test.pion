@@ -298,7 +298,7 @@ test "first_wanted: a row lining up nothing keeps no first line of what those lo
       fw_check(fails, physical_equal(l.node.extra, no_node_extra), "\{name}: no NodeExtra made")
     }
   }
-  fw_check(fails, first_wanted.v == 0, "first_wanted given back: \{first_wanted.v}")
+  fw_check(fails, ls.first_wanted == 0, "first_wanted given back: \{ls.first_wanted}")
   fw_done(fails)
 }
 
@@ -347,7 +347,7 @@ test "first_wanted: what is beside an item lined up by its first line, lined up 
           fw_check(fails, lined.node.top == 0.0, "\{ctx}: lined at \{lined.node.top}")
           fw_check(fails, beside.calls.v == 1, "\{ctx}: beside measured \{beside.calls.v} times")
           fw_check(fails, physical_equal(beside.node.extra, no_node_extra), "\{ctx}: beside made a NodeExtra")
-          fw_check(fails, first_wanted.v == 0, "\{ctx}: first_wanted given back: \{first_wanted.v}")
+          fw_check(fails, ls.first_wanted == 0, "\{ctx}: first_wanted given back: \{ls.first_wanted}")
         }
       }
     }
@@ -379,7 +379,7 @@ test "first_wanted: a measure laying out another tree inside fits > fits > one_o
       calls.v = calls.v + 1
       // (another tree laid out from inside this measure: its own first lines, none of this one's)
       compute(other, width=100.0)
-      wanted_in.v = first_wanted.v
+      wanted_in.v = ls.first_wanted
       let fw = match wm {
         MeasureMode::Exactly => width
         MeasureMode::AtMost => if width < 80.0 { width } else { 80.0 }
@@ -403,7 +403,7 @@ test "first_wanted: a measure laying out another tree inside fits > fits > one_o
     let mid = mode == 1 || mode == 3
     fw_check(fails, calls.v == 1, "\{ctx}: long measured \{calls.v} times")
     fw_check(fails, wanted_in.v > 0, "\{ctx}: first lines wanted as it was measured: \{wanted_in.v}")
-    fw_check(fails, first_wanted.v == 0, "\{ctx}: first_wanted given back: \{first_wanted.v}")
+    fw_check(fails, ls.first_wanted == 0, "\{ctx}: first_wanted given back: \{ls.first_wanted}")
     fw_check(fails, !physical_equal(long.extra, no_node_extra), "\{ctx}: long keeps its first line")
     let title_at = title.node.top + (if mid { 11.0 } else { 17.0 })
     let long_at = inner.top + ways.top + long.top + (if mid { 7.0 } else { 11.0 })

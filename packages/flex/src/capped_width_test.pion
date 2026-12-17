@@ -12,11 +12,11 @@ test "capped width stays out of leaf and wrapper caches across reuse" {
         note_measure_width_capped()
         let nested = Node::new()
         nested.set_measure(fn(_, _, _, _) {
-          debug_assert(!measure_width_capped() && !measure_capped_hit.v, "nested scope")
+          debug_assert(!measure_width_capped() && !ls.measure_capped_hit, "nested scope")
           (20.0, 10.0)
         })
         compute(nested, round=false)
-        debug_assert(measure_width_capped() && measure_capped_hit.v, "outer scope")
+        debug_assert(measure_width_capped() && ls.measure_capped_hit, "outer scope")
         return (w + 10.0, 20.0)
       }
       if mode == .AtMost { full += 1 }
@@ -37,7 +37,7 @@ test "capped width stays out of leaf and wrapper caches across reuse" {
     root.add(peer)
     compute(root, width=220.0, reuse=true, round=false)
     debug_assert(caps > 0 && full == 0 && item.width == 120.0, "wrapper \{depth}, \{caps} probes \{full} full")
-    debug_assert(!measure_width_capped() && !measure_capped_hit.v, "scope ended")
+    debug_assert(!measure_width_capped() && !ls.measure_capped_hit, "scope ended")
     let before = caps
     peer.style.shrink = 1.0
     peer.set_dirty(true)
@@ -136,7 +136,7 @@ test "capped width leaves a definite row measurement reusable" {
   row.add(leaf)
   debug_assert(measured_height(row, 260.0) == 24.0 && probes == 1, "missing probe")
   debug_assert(measured_height(row, 260.0) == 24.0 && probes == 1, "exact row was measured twice")
-  debug_assert(!measure_width_capped() && !measure_capped_hit.v, "probe escaped the definite row")
+  debug_assert(!measure_width_capped() && !ls.measure_capped_hit, "probe escaped the definite row")
 }
 
 test "capped width skips a nonshrinking leaf in an auto width row wrapper" {

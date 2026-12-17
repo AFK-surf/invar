@@ -1,0 +1,360 @@
+// The layout's hot paths: its state one object read once per call (`ls`, LayoutState), edges rounded with no call
+// (round_fast, round_layout_at), and what a measure laying out or measuring other trees inside a layout gives back.
+// Every check panics (run under --release as well).
+
+fn hp_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("layout_hotpath_fast_test: " + msg)
+  }
+}
+
+fn hp_bits(x : Double) -> String {
+  x.to_bits().to_string()
+}
+
+// (the state a layout leaves as it found it once the outermost one ends)
+fn hp_idle(ctx : String) -> Unit {
+  let st = ls
+  hp_check(st.depth == 0 && st.box_depth == 0, "\{ctx}: depth \{st.depth}, box_depth \{st.box_depth}")
+  hp_check(st.first_wanted == 0 && st.first_asked == 0, "\{ctx}: first_wanted \{st.first_wanted}, first_asked \{st.first_asked}")
+  hp_check(!st.measuring_outside && !st.performing_now && !st.measure_cap_w, "\{ctx}: switches left on")
+  hp_check(!st.probe_active, "\{ctx}: probe left on")
+}
+
+// (round_layout_at as it was, each edge by Double::round: what round_fast's rounding must match to the bit)
+fn hp_ref_round_at(n : Node, abs_x : Double, abs_y : Double, abs_x_r : Double, abs_y_r : Double) -> Unit {
+  let nl = n.left
+  let nt = n.top
+  let nw = n.width
+  let nh = n.height
+  let mut x = abs_x
+  let mut l = 0.0
+  let mut xr = abs_x_r
+  if nl.to_bits() != 0L || abs_x.to_bits() == NEG_ZERO_BITS {
+    x = abs_x + nl
+    l = nl.round()
+    xr = x.round()
+  }
+  let mut y = abs_y
+  let mut t = 0.0
+  let mut yr = abs_y_r
+  if nt.to_bits() != 0L || abs_y.to_bits() == NEG_ZERO_BITS {
+    y = abs_y + nt
+    t = nt.round()
+    yr = y.round()
+  }
+  let w = if nw.to_bits() == 0L && x.abs() < 1.0e300 && x.to_bits() != NEG_ZERO_BITS {
+    0.0
+  } else {
+    (x + nw).round() - xr
+  }
+  let h = if nh.to_bits() == 0L && y.abs() < 1.0e300 && y.to_bits() != NEG_ZERO_BITS {
+    0.0
+  } else {
+    (y + nh).round() - yr
+  }
+  for i in 0..<n.kid_count() {
+    hp_ref_round_at(n.kid_at(i), x, y, xr, yr)
+  }
+  n.left = l
+  n.top = t
+  n.width = w
+  n.height = h
+}
+
+// (the same to the bit; where `nan_any`, any NaN the same as any other: the sign a NaN comes out with from NaN - NaN is
+// the compiler's to choose, the reference's own folded where it subtracts one value from itself)
+fn hp_same(a : Double, b : Double, nan_any : Bool) -> Bool {
+  a.to_bits() == b.to_bits() || (nan_any && a.is_nan() && b.is_nan())
+}
+
+fn hp_same_tree(a : Node, b : Node, ctx : String, nan_any~ : Bool = false) -> Unit {
+  hp_check(
+    hp_same(a.left, b.left, nan_any) &&
+    hp_same(a.top, b.top, nan_any) &&
+    hp_same(a.width, b.width, nan_any) &&
+    hp_same(a.height, b.height, nan_any),
+    "\{ctx}: (\{hp_bits(a.left)}, \{hp_bits(a.top)}, \{hp_bits(a.width)}, \{hp_bits(a.height)}) vs (\{hp_bits(b.left)}, \{hp_bits(b.top)}, \{hp_bits(b.width)}, \{hp_bits(b.height)})",
+  )
+  hp_check(a.kid_count() == b.kid_count(), "\{ctx}: kid counts")
+  for i in 0..<a.kid_count() {
+    hp_same_tree(a.kid_at(i), b.kid_at(i), ctx, nan_any~)
+  }
+}
+
+let hp_edges : FixedArray[Double] = [
+  0.0, -0.0, 0.49999999999999994, -0.49999999999999994, 0.5, -0.5, 1.5, -1.5, 2.5, -2.5, 0.1, -0.1, 1.0, -1.0,
+  4503599627370495.0, -4503599627370495.0, 4503599627370495.5, -4503599627370495.5, 4503599627370496.0,
+  -4503599627370496.0, 9007199254740993.0, -9007199254740993.0, 9223372036854775807.0, -9223372036854775808.0,
+  1.0e300, -1.0e300, 5.0e-324, -5.0e-324, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0, 123.456, -123.456, 7.5, -7.5,
+]
+
+test "round_fast: every edge as Double::round has it, to the bit" {
+  for x in hp_edges {
+    hp_check(round_fast(x).to_bits() == x.round().to_bits(), "round_fast(\{x}): \{hp_bits(round_fast(x))} vs \{hp_bits(x.round())}")
+  }
+  // (a sweep of quarters and of near-halves, both signs)
+  for i in -4000..<4000 {
+    let q = i.to_double() * 0.25
+    hp_check(round_fast(q).to_bits() == q.round().to_bits(), "quarter \{q}")
+    let h = i.to_double() + 0.49999999999999994
+    hp_check(round_fast(h).to_bits() == h.round().to_bits(), "near half \{h}")
+    let o = i.to_double() * 1.0e15 + 0.5
+    hp_check(round_fast(o).to_bits() == o.round().to_bits(), "large \{o}")
+  }
+}
+
+test "round_layout: written-out rounding places every edge as Double::round did, to the bit" {
+  for xi in hp_edges {
+    for yi in [0.0, -0.0, 0.5, -2.5, 3.25, 1.0e300, 0.0 / 0.0] {
+      let mk = fn() -> Node {
+        let p = Node::new()
+        p.left = xi
+        p.top = yi
+        p.width = 10.5
+        p.height = xi
+        let a = Node::new()
+        a.left = 0.25
+        a.top = -0.5
+        a.width = yi
+        a.height = 2.5
+        let b = Node::new()
+        b.left = 0.0
+        b.top = 0.0
+        b.width = 0.0
+        b.height = 0.0
+        let c = Node::new()
+        c.left = -1.5
+        c.top = 0.49999999999999994
+        c.width = 3.5
+        c.height = -0.0
+        p.add(a)
+        p.add(b)
+        a.add(c)
+        p
+      }
+      let fast = mk()
+      let slow = mk()
+      round_layout(fast, 0.0, 0.0)
+      hp_ref_round_at(slow, 0.0, 0.0, 0.0, 0.0)
+      hp_same_tree(fast, slow, "round_layout at (\{xi}, \{yi})", nan_any=true)
+      for ax in [-0.0, 0.5, -1.5] {
+        let fast2 = mk()
+        let slow2 = mk()
+        round_layout(fast2, ax, -ax)
+        hp_ref_round_at(slow2, ax, -ax, ax.round(), (-ax).round())
+        hp_same_tree(fast2, slow2, "round_layout from (\{ax}, \{-ax}) at (\{xi}, \{yi})", nan_any=true)
+      }
+    }
+  }
+}
+
+fn hp_doc(measured : (Double, MeasureMode, Double, MeasureMode) -> (Double, Double)) -> (Node, Node) {
+  let root = Node::new()
+  root.style.set_direction(FlexDirection::Row)
+  root.style.set_align_items(Align::Baseline)
+  let a = Node::new()
+  a.style.set_width_pt(40.5)
+  a.set_measure(measured)
+  let b = Node::new()
+  b.style.set_width_pt(30.25)
+  b.style.set_height_pt(12.75)
+  b.style.set_order(-1)
+  root.add(a)
+  root.add(b)
+  (root, a)
+}
+
+fn hp_inner() -> Node {
+  let col = Node::new()
+  col.style.set_direction(FlexDirection::Column)
+  col.style.set_align_items(Align::FirstLineCenter)
+  for i in 0..<4 {
+    let leaf = Node::new()
+    leaf.style.set_height_pt(10.5 + i.to_double())
+    leaf.style.grow = 1.0
+    col.add(leaf)
+  }
+  col
+}
+
+test "nested layouts: a measure computing, measuring and restyling others gives every state back" {
+  let inner = hp_inner()
+  let other = hp_inner()
+  let shared = Node::new_shared()
+  let calls = [0]
+  let seen_restyles = [0, 0]
+  let (root, _) = hp_doc(fn(w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    calls[0] = calls[0] + 1
+    let depth_in = ls.depth
+    let wanted_in = ls.first_wanted
+    let outside_in = ls.measuring_outside
+    let performing_in = ls.performing_now
+    // (a whole other tree laid out inside this measure, then two measures of a third from outside)
+    compute(inner, width=w + 7.0, height=200.0, round=false)
+    let mh = measured_height(other, 33.0)
+    let mw = measured_width(other, 41.0)
+    // (a style replaced while the outer layout holds its items' styles: style_restyles counts it)
+    seen_restyles[0] = ls.style_restyles
+    shared.set_style_width_pt(w + calls[0].to_double())
+    seen_restyles[1] = ls.style_restyles
+    hp_check(ls.depth == depth_in && ls.first_wanted == wanted_in, "nested depth / first_wanted given back")
+    hp_check(ls.measuring_outside == outside_in && ls.performing_now == performing_in, "nested switches given back")
+    first_line_told(mh * 0.25, mh * 0.5)
+    (fmin(w, 50.0) + mw * 0.0, mh)
+  })
+  compute(root, width=300.0, height=120.0)
+  hp_idle("after the outer compute")
+  hp_check(calls[0] > 0, "measured")
+  hp_check(seen_restyles[1] > seen_restyles[0], "restyle counted: \{seen_restyles[0]} -> \{seen_restyles[1]}")
+  hp_check(ls.order_said, "order said stays said")
+  // (the same done again from scratch gives the same placements: nothing of the nested layouts leaked into it)
+  let inner2 = hp_inner()
+  let other2 = hp_inner()
+  let (root2, _) = hp_doc(fn(w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    compute(inner2, width=w + 7.0, height=200.0, round=false)
+    let mh = measured_height(other2, 33.0)
+    first_line_told(mh * 0.25, mh * 0.5)
+    (fmin(w, 50.0), mh)
+  })
+  compute(root2, width=300.0, height=120.0)
+  hp_same_tree(root, root2, "nested vs plain")
+  hp_same_tree(inner, inner2, "inner trees")
+  hp_idle("after the second compute")
+}
+
+test "first_wanted and first_asked: given back across layouts nested in measures of rows lined up by first lines" {
+  let deep = hp_inner()
+  let (root, a) = hp_doc(fn(w : Double, _wm : MeasureMode, _h : Double, _hm : MeasureMode) -> (Double, Double) {
+    let wanted = ls.first_wanted
+    let (r2, _) = hp_doc(fn(w2 : Double, _wm2 : MeasureMode, _h2 : Double, _hm2 : MeasureMode) -> (Double, Double) {
+      compute(deep, width=w2, round=false)
+      first_line_told(3.0, 4.0)
+      (w2 * 0.5, 9.0)
+    })
+    compute(r2, width=w + 20.0, height=60.0, round=false)
+    hp_check(ls.first_wanted == wanted, "first_wanted back in the measure: \{ls.first_wanted} vs \{wanted}")
+    first_line_told(5.0, 6.0)
+    (fmin(w, 25.0), 14.0)
+  })
+  compute(root, width=200.0, height=50.0, round=false)
+  hp_idle("after first-line rows")
+  hp_check(a.width == 40.5 && a.height == 14.0, "measured leaf placed: \{a.width} x \{a.height}")
+}
+
+fn hp_row(i : Int) -> Node {
+  let row = Node::new()
+  row.style.set_direction(FlexDirection::Row)
+  row.style.set_align_items(Align::FlexStart)
+  row.style.set_width_pt(110.5 + (i % 5).to_double())
+  let a = Node::new()
+  a.style.set_width_pt(21.5)
+  a.style.set_height_pt(8.0)
+  let b = Node::new()
+  b.style.set_width_pt(13.25)
+  b.style.set_height_pt(12.25 + (i % 7).to_double())
+  row.add(a)
+  row.add(b)
+  row
+}
+
+fn hp_rows(n : Int) -> Node {
+  let root = Node::new()
+  root.style.set_width_pt(200.0)
+  root.style.set_align_items(Align::FlexStart)
+  for i in 0..<n {
+    root.add(hp_row(i))
+  }
+  root
+}
+
+test "pre_slab: kept placements reused across computes, let go after a large one, as placing all anew" {
+  let enabled = ls.pre_enabled
+  ls.pre_enabled = true
+  let small = hp_rows(40)
+  compute(small, round=false)
+  compute(small, round=false)
+  hp_check(!pre_slab.active, "slab inactive between computes")
+  let big = hp_rows(3000)
+  compute(big, round=false)
+  hp_check(pre_slab.nodes.is_empty() && pre_slab.vals.is_empty(), "large layout let its slab go")
+  compute(small, round=false)
+  ls.pre_enabled = false
+  let small_full = hp_rows(40)
+  compute(small_full, round=false)
+  let big_full = hp_rows(3000)
+  compute(big_full, round=false)
+  ls.pre_enabled = enabled
+  hp_same_tree(small, small_full, "small reused vs full")
+  hp_same_tree(big, big_full, "big slab vs full")
+  hp_idle("after slabs")
+}
+
+// (packages/bench's flex_deep_20x2k_resize, its leaf and root resized `steps` times)
+fn hp_deep(steps : Int) -> (Node, Node) {
+  let root = Node::new()
+  root.style.set_width(Dim::Pt(1280.0))
+  root.style.set_height(Dim::Pt(800.0))
+  root.style.set_direction(FlexDirection::Column)
+  let mut cur = root
+  let mut deep_leaf = root
+  for depth in 0..<20 {
+    let row = Node::new()
+    row.style.set_direction(FlexDirection::Row)
+    row.style.grow = 0.0
+    row.style.set_height(Dim::Pt(24.0))
+    cur.add(row)
+    for c in 0..<99 {
+      let leaf = Node::new()
+      leaf.style.grow = 1.0
+      leaf.style.set_height(Dim::Pt(20.0 + (c % 5).to_double()))
+      row.add(leaf)
+      if depth == 19 && c == 98 {
+        deep_leaf = leaf
+      }
+    }
+    let next_box = Node::new()
+    next_box.style.set_direction(FlexDirection::Column)
+    next_box.style.grow = 1.0
+    cur.add(next_box)
+    cur = next_box
+  }
+  compute(root)
+  for i in 0..<steps {
+    deep_leaf.style.set_height(Dim::Pt(18.0 + (i % 13).to_double()))
+    compute(root)
+    root.style.set_width(Dim::Pt(800.0 + ((i * 37) % 600).to_double()))
+    compute(root)
+  }
+  (root, deep_leaf)
+}
+
+// (hp_hash of hp_deep(9) as laid out before: each edge rounded by Double::round, the state in cells of its own)
+let HP_DEEP_HASH : Int64 = 6591188710913122101L
+
+fn hp_hash(h : Int64, n : Node) -> Int64 {
+  let mut x = h
+  for v in [n.left, n.top, n.width, n.height] {
+    x = (x ^ v.to_bits()) * 1099511628211L
+  }
+  for i in 0..<n.kid_count() {
+    x = hp_hash(x, n.kid_at(i))
+  }
+  x
+}
+
+test "flex_deep_20x2k_resize: resized in place as laid out anew, to the bit, every edge as before" {
+  let (root, leaf) = hp_deep(9)
+  // (a tree made with the sizes it ended at, laid out once)
+  let (fresh, fresh_leaf) = hp_deep(0)
+  fresh_leaf.style.set_height(Dim::Pt(18.0 + (8 % 13).to_double()))
+  fresh.style.set_width(Dim::Pt(800.0 + ((8 * 37) % 600).to_double()))
+  compute(fresh)
+  hp_same_tree(root, fresh, "resized vs fresh")
+  hp_check(leaf.width.to_bits() == fresh_leaf.width.to_bits(), "deep leaf")
+  // (every edge of the 2k-node tree as the layout placed it before it held its state in one object, rounded by
+  // Double::round)
+  let h = hp_hash(-3750763034362895579L, root)
+  hp_check(h == HP_DEEP_HASH, "placements hash \{h}")
+  hp_idle("after deep resizes")
+}

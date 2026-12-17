@@ -33,19 +33,19 @@ fn slab_same(a : Node, b : Node) -> Unit {
 }
 
 test "large pre slab releases row references and matches full placement" {
-  let enabled = pre_enabled.v
-  pre_enabled.v = true
+  let enabled = ls.pre_enabled
+  ls.pre_enabled = true
   let root = slab_doc()
   let full = slab_doc()
   compute(root, round=false)
-  debug_assert(pre_big_before.v && pre_slab.nodes.is_empty() && pre_slab.vals.is_empty(), "large layout released")
+  debug_assert(ls.pre_big_before && pre_slab.nodes.is_empty() && pre_slab.vals.is_empty(), "large layout released")
   for i in 0..<3000 {
     let row = root.kid_at(i)
     debug_assert(!row.has_own_extra() && row.pre_gen() == -1 && row.measure_tag() == -1, "no retained row placement")
   }
-  pre_enabled.v = false
+  ls.pre_enabled = false
   compute(full, round=false)
-  pre_enabled.v = enabled
+  ls.pre_enabled = enabled
   slab_same(root, full)
 }
 
@@ -67,11 +67,11 @@ test "pre slot rewrites shorter records, grows at the tail and invalidates indiv
   slab_measure(row, 103.0)
   debug_assert(row.pre_slab_slot() == slot && pre_slab.offs[slot] == end && row.pre()[3] == 3.0 && peer.pre()[0] == 101.0, "grew without overlap")
   row.clear_pre_gen()
-  debug_assert(pre_slab.gens[slot] == -1 && row.pre_gen() == -1 && row.measure_tag() == -1 && peer.pre_gen() == generation.v, "clear only row")
+  debug_assert(pre_slab.gens[slot] == -1 && row.pre_gen() == -1 && row.measure_tag() == -1 && peer.pre_gen() == ls.generation, "clear only row")
   slab_measure(row, 104.0)
   let next = row.pre_slab_slot()
   row.set_dirty(true)
-  debug_assert(next >= 0 && pre_slab.gens[next] == -1 && row.pre_slab_slot() == -1 && peer.pre_gen() == generation.v, "dirty only row")
+  debug_assert(next >= 0 && pre_slab.gens[next] == -1 && row.pre_slab_slot() == -1 && peer.pre_gen() == ls.generation, "dirty only row")
   peer.set_pre_gen(123)
   debug_assert(peer.pre_gen() == 123 && !peer.has_own_extra(), "explicit generation")
   peer.set_pre_gen(-1)
@@ -89,7 +89,7 @@ test "negative tags including the exact old slot survive slab cleanup" {
     let row = slab_row()
     row.set_measure_tag(tag)
     slab_measure(row, 110.0)
-    debug_assert(row.measure_tag() == tag && row.has_own_extra() && row.pre_gen() == generation.v && row.pre_slab_slot() == -1, "tagged fallback")
+    debug_assert(row.measure_tag() == tag && row.has_own_extra() && row.pre_gen() == ls.generation && row.pre_slab_slot() == -1, "tagged fallback")
     let old = rows[-2 - tag]
     old.set_measure_tag(tag)
     debug_assert(old.measure_tag() == tag && old.pre_gen() == -1, "revoked")
@@ -107,7 +107,7 @@ test "outside measures and path probes leave a live slab unchanged" {
   let y = measured_y_path([row, row.kid_at(1)], 120.0)
   debug_assert(y is Some(_) && row.cache_meta == meta, "probe kept metadata")
   measured_height(row, 130.0)
-  debug_assert(row.pre_gen() == generation.v && row.pre()[0] == 100.0 && pre_slab.vals.length() == size, "outside kept placement")
+  debug_assert(row.pre_gen() == ls.generation && row.pre()[0] == 100.0 && pre_slab.vals.length() == size, "outside kept placement")
   finish_layout(outer)
   measured_height(row, 140.0, outside=false)
   debug_assert(pre_slab.nodes.is_empty(), "standalone measure has no layout to release slots")
@@ -128,7 +128,7 @@ test "nested compute in a measure hook preserves pending outer placements" {
   let seen : Array[Int] = []
   let leaf = Node::new()
   leaf.set_measure(fn(_, _, _, _) {
-    let gen = generation.v
+    let gen = ls.generation
     let slot = row.pre_slab_slot()
     compute(nested, round=false)
     debug_assert(slot >= 0 && row.pre_slab_slot() == slot && row.pre_gen() == gen && row.pre()[0] == 100.0 && inner.pre_slab_slot() >= 0, "nested slots intact")
@@ -152,12 +152,12 @@ test "a large slab drops cold backing, reuses hot backing and releases it on coo
   // even when it crosses the end of the reserved span.
   root.kid_at(2999).add(fit_test_leaf(19.0, 0))
   compute(root, round=false)
-  debug_assert(pre_big_before.v && !physical_equal(cold, pre_slab.vals) && !pre_slab.reserved, "isolated large backing dropped")
+  debug_assert(ls.pre_big_before && !physical_equal(cold, pre_slab.vals) && !pre_slab.reserved, "isolated large backing dropped")
   compute(root, round=false)
   let hot = pre_slab.vals
   debug_assert(pre_slab.reserved && hot.is_empty() && pre_slab.nodes.is_empty(), "hot but empty")
   compute(root, round=false)
   debug_assert(physical_equal(hot, pre_slab.vals) && root.kid_at(2999).kid_at(2).left == 34.75, "hot backing reused")
   compute(small, round=false)
-  debug_assert(!physical_equal(hot, pre_slab.vals) && !pre_big_before.v, "cooled down")
+  debug_assert(!physical_equal(hot, pre_slab.vals) && !ls.pre_big_before, "cooled down")
 }

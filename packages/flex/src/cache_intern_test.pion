@@ -36,7 +36,7 @@ fn ci_box() -> Node {
   k.style.set_width_pt(30.0)
   k.style.set_height_pt(12.0)
   c.add(k)
-  c.set_cache_gen(generation.v)
+  c.set_cache_gen(ls.generation)
   c
 }
 
@@ -265,13 +265,13 @@ test "cache intern: emptying cache_used keeps whether its cache is its own" {
   ci_check(n.cache_owned() && n.cache_used() == 0, "set_cache_used(0)")
   n.set_cache_used(16)
   // first visit, measured from outside in no other compute: emptied
-  let was = reusing.v
-  reusing.v = false
+  let was = ls.reusing
+  ls.reusing = false
   n.cache_gens = -1L
   touch_first(n)
   ci_check(n.cache_owned() && n.cache_used() == 0, "touch emptied (TOUCH_KEEP_EMPTIED)")
   n.set_cache_used(16)
-  n.cache_gens = (generation.v.to_int64() << 32) | LO32
+  n.cache_gens = (ls.generation.to_int64() << 32) | LO32
   touch_first(n)
   ci_check(n.cache_owned() && n.cache_used() == 16, "touch kept (TOUCH_KEEP)")
   // measured from outside: dirty, and not
@@ -284,7 +284,7 @@ test "cache intern: emptying cache_used keeps whether its cache is its own" {
   n.cache_gens = -1L
   touch_outside(n)
   ci_check(n.cache_owned() && n.cache_used() == 0, "outside, clean")
-  reusing.v = was
+  ls.reusing = was
   // through layouts: a compute without reuse, and a measure from outside
   let root = Node::new()
   root.style.set_width_pt(300.0)
