@@ -3379,6 +3379,21 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     #endif
     #endif
   }
+  #if (ONE_KIND < 0 || ONE_KIND == 4) && !defined(MB_PLAIN_CLIP) && !defined(MB_ROUND_CLIP)
+  float reveal_cover(vec2 cp, vec2 at_p) {
+    vec2 center = 0.5 * (v_oclip.xy + v_oclip.zw);
+    float core_r = -v_orc.x;
+    float band_w = max(core_r * (-v_ors.x), 1.0 / u_scale);
+    float t = clamp((length(cp - center) - core_r) / band_w, 0.0, 1.0);
+    float cov = t * t * (3.0 - 2.0 * t);
+    if (t > 0.0 && t < 1.0) {
+      vec2 px = at_p * u_scale;
+      float guard = min(2.0 * min(cov, 1.0 - cov), 2.0 / 255.0);
+      cov += mb_dither(px + floor(px.yx * 0.5)) * guard;
+    }
+    return cov;
+  }
+  #endif
   // cut to its square, hard; then to its rounded rects, covered as edges are
   void main() {
     v_p = v_packed;
@@ -3414,6 +3429,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       vec4 r = inner ? v_rc : v_orc;
       bool positive = max(max(r.x, r.y), max(r.z, r.w)) > 0.0;
       bool exclude = !inner && !positive && min(min(r.x, r.y), min(r.z, r.w)) < 0.0;
+      #if ONE_KIND < 0 || ONE_KIND == 4
+      if (exclude && v_ors.x < 0.0 && v_ors.x > -0.5) {
+        cover *= reveal_cover(cp, at_p);
+        if (cover <= 0.0) discard;
+      } else
+      #endif
       if (positive || exclude) {
         float a = clip_cover(cp, inner ? v_rclip : v_oclip, positive ? r : -r, inner ? v_rs : v_ors, u_scale);
         cover *= exclude ? (1.0 - a) : a;
@@ -3433,6 +3454,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)
     bool orc_pos = max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0;
     bool orc_neg = !orc_pos && min(min(v_orc.x, v_orc.y), min(v_orc.z, v_orc.w)) < 0.0;
+    #if ONE_KIND < 0 || ONE_KIND == 4
+    if (orc_neg && v_ors.x < 0.0 && v_ors.x > -0.5) {
+      cover *= reveal_cover(cp, at_p);
+      if (cover <= 0.0) discard;
+    } else
+    #endif
     if (orc_pos || orc_neg) {
       float oc = clip_cover(cp, v_oclip, orc_pos ? v_orc : -v_orc, v_ors, u_scale);
       cover *= orc_pos ? oc : (1.0 - oc);

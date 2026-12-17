@@ -13,6 +13,7 @@
 // cut out of it as it grows: the window as it is built and drawn as with none under it, its glass's captures the same
 // frame to frame, and one instance drawn for the old frame however it was drawn.
 
+import "dmath"
 import "hostapi"
 
 ///|
@@ -31,6 +32,8 @@ struct Reveal {
   mut y : Double
   mut dark : Bool
   mut dark_now : () -> Bool
+  mut tag : String
+  mut tag_now : () -> String
   mut asked : Double
   mut start : Double
   mover : Mover
@@ -57,6 +60,8 @@ fn reveal_new() -> Reveal {
     y: 0.0,
     dark: false,
     dark_now: fn() { false },
+    tag: "",
+    tag_now: fn() { "" },
     asked: 0.0,
     start: -1.0,
     mover: Mover::new(),
@@ -116,6 +121,8 @@ fn reveal_drop(reveal : Reveal) -> Unit {
   reveal.floats = 0
   reveal.start = -1.0
   reveal.dark_now = fn() { false }
+  reveal.tag = ""
+  reveal.tag_now = fn() { "" }
   reveal.was_at = -1
   reveal.now_at = -1
 }
@@ -160,6 +167,7 @@ fn RevealRun::as_moving(self : RevealRun) -> Moving {
 ///|
 /// The theme is about to change (a person picked another), shown spreading from (`x`, `y`) in the window: the window as
 /// it is drawn now kept as a picture, the next one coming over it from there once the theme it is drawn in changes.
+/// `tag` optionally identifies themes with the same brightness. A change of either value starts the reveal.
 /// `dark` says whether the view is drawn dark, read as its build ends (the window's theme's by default; an app that
 /// themes its view itself, `with_theme` in it, says its own). Asked as a person picks (a press's handler, a node's or
 /// an old view's told), the window's last frame as it was painted.
@@ -171,12 +179,16 @@ fn RevealRun::as_moving(self : RevealRun) -> Moving {
 /// drew the window as it was under it, or its picture over it, the picture not drawn anew), that one is let go and none
 /// set out: the next frame is the window as it is, whole, once; a reveal kept of a frame that was two would draw both
 /// again, each ask doubling what it draws and the glass it captures.
-pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool) -> Unit {
+pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool, tag? : () -> String) -> Unit {
   let self = g()
   let reveal = self.reveal
   let dark_now = match dark {
     Some(f) => f
     Option::None => fn() { self.theme.dark }
+  }
+  let tag_now = match tag {
+    Some(f) => f
+    Option::None => fn() { "" }
   }
   let n = self.ninst
   if n == 0 {
@@ -198,9 +210,7 @@ pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool) -> Unit {
     reveal.snap_clock == self.clock => {
       reveal.x = x
       reveal.y = y
-      reveal.dark = dark_now()
-      reveal.dark_now = dark_now
-      reveal.asked = now
+      reveal_ask(reveal, dark_now, tag_now, now)
       return
     }
     _ => ()
@@ -218,9 +228,7 @@ pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool) -> Unit {
         reveal.on = true
         reveal.x = x
         reveal.y = y
-        reveal.dark = dark_now()
-        reveal.dark_now = dark_now
-        reveal.asked = now
+        reveal_ask(reveal, dark_now, tag_now, now)
         reveal.start = -1.0
         // (replayed left as the frame painted last has it: that frame, the picture let go in it, is what would be kept
         // again were it asked again before the next is painted; the picture's size the window's, painted over the
@@ -253,9 +261,21 @@ pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool) -> Unit {
   reveal.on = true
   reveal.x = x
   reveal.y = y
+  reveal_ask(reveal, dark_now, tag_now, now)
+}
+
+///|
+fn reveal_ask(reveal : Reveal, dark_now : () -> Bool, tag_now : () -> String, now : Double) -> Unit {
   reveal.dark = dark_now()
   reveal.dark_now = dark_now
+  reveal.tag = tag_now()
+  reveal.tag_now = tag_now
   reveal.asked = now
+}
+
+///|
+fn reveal_ready(reveal : Reveal) -> Bool {
+  reveal.start < 0.0 && ((reveal.dark_now)() != reveal.dark || (reveal.tag_now)() != reveal.tag)
 }
 
 ///|
@@ -300,7 +320,7 @@ fn Ctx::revealed(self : Ctx, w : Double, h : Double, view : () -> Unit) -> Unit 
       reveal.w = w
       reveal.h = h
       view()
-      if reveal.start < 0.0 && (reveal.dark_now)() != reveal.dark {
+      if reveal_ready(reveal) {
         reveal.start = self.clock
         let run : RevealRun = RevealRun::{ reveal: reveal, end: self.clock + reveal_ms }
         self.moving(reveal.mover, run.as_moving(), what="the theme's reveal")
@@ -317,7 +337,7 @@ fn Ctx::revealed(self : Ctx, w : Double, h : Double, view : () -> Unit) -> Unit 
   // the window as it was, under (drawn again once it sets out); the window as it is, over it
   let was = self.layer(fn() { self.box(style=reveal_view, fn() { }) |> ignore })
   let now = self.layer(fn() { self.box(style=reveal_view, fn() { view() }) |> ignore })
-  if reveal.start < 0.0 && (reveal.dark_now)() != reveal.dark {
+  if reveal_ready(reveal) {
     reveal.start = self.clock
     let run : RevealRun = RevealRun::{ reveal: reveal, end: self.clock + reveal_ms }
     self.moving(reveal.mover, run.as_moving(), what="the theme's reveal")
@@ -356,8 +376,13 @@ fn Ctx::revealed(self : Ctx, w : Double, h : Double, view : () -> Unit) -> Unit 
 /// How far the circle reaches at `now`, as it spreads: from where it is asked (half a point as it sets out) to the
 /// window's furthest corner from there, reveal_ms on, easing out.
 fn reveal_reach(reveal : Reveal, now : Double) -> Double {
-  let p = dmin(1.0, (now - reveal.start) / reveal_ms)
-  let e = 1.0 - (1.0 - p) * (1.0 - p) * (1.0 - p)
+  // Critically damped step response, normalized to reach the corner at the deadline.
+  let p = dmin(1.0, dmax(0.0, (now - reveal.start) / reveal_ms))
+  let end_x = 6.43 * reveal_ms / 1000.0
+  let x = end_x * p
+  let raw = 1.0 - (1.0 + x) * dmath::exp(-x)
+  let end_raw = 1.0 - (1.0 + end_x) * dmath::exp(-end_x)
+  let e = dmin(1.0, dmax(0.0, raw / end_raw))
   let fx = dmax(reveal.x, reveal.w - reveal.x)
   let fy = dmax(reveal.y, reveal.h - reveal.y)
   dmax(0.5, (fx * fx + fy * fy).sqrt() * e)
@@ -458,7 +483,8 @@ fn Ctx::emit_reveal_snapshot_quad(
   push_clip(0.0, 0.0, w, h)
   let cut = r > 0.0
   if cut {
-    push_clip_out(cx - r, cy - r, cx + r, cy + r, r, 0.0)
+    // Outer smoothness in (-0.5, 0) encodes a radial feather outside the solid core.
+    push_clip_out(cx - r, cy - r, cx + r, cy + r, r, -0.20)
   }
   self.push_inst(0.0, 0.0, w, h, 0.0, 4.0, 0.0, 0.0, 0xFFFFFFFFL, 1.0, 0.0, 0.0, 1.0, 1.0)
   self.inst[(self.ninst - 1) * inst_size + 20] = tid.to_float()
