@@ -222,6 +222,7 @@ test "a window's headers stay its own across another window's frames" {
   window_put_in(2)
   lhp_check(list_heads.is_empty(), "a fresh window starts with no list headers")
   let c = g()
+  c.ensure_inst(inst_size)
   let saved_ninst = c.ninst
   for round in 0..<3 {
     for i in 0..<40 {

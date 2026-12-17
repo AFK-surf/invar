@@ -23,6 +23,9 @@ let agent_hiddens : collections::OrderedSet[view::NodeId] = collections::ordered
 
 let agent_writers : collections::OrderedMap[view::NodeId, (String) -> Unit] = collections::ordered_map_new()
 
+// invar-process-global: immutable shared empty sentinel
+let empty_view_inst : FixedArray[Float] = []
+
 let the_ctx : signals::Ref[Ctx] = signals::ref_new(Ctx::new())
 
 // invar-process-global: process-wide shared runtime state
@@ -3492,8 +3495,6 @@ let view_blocks : ByNode[ViewBlock] = ByNode::new()
 // slid, kept for this paint to make them again from where they were set on the pixels (Ctx::view_drawn_at); emptied
 // as the paint ends and with view_blocks
 let view_slide_lost : ByNode[ViewBlock] = ByNode::new()
-// invar-process-global: immutable shared empty sentinel
-let empty_view_inst : FixedArray[Float] = []
 let weight_regular : Int = 400
 
 // invar-process-global: process-wide shared runtime state

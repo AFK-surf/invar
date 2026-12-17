@@ -63,6 +63,7 @@ test "scroll_layer: blur includes a scrolled row shadow outside the viewport" {
 
 test "scroll_layer: reserved slots after a header cannot enlarge the layer" {
   let c = Ctx::new()
+  c.ensure_inst(4 * inst_size)
   c.ninst = 4
   c.inst[5] = 14.0f
   c.inst[inst_size + 5] = 13.0f

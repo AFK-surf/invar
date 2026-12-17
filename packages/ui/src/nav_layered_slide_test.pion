@@ -234,6 +234,7 @@ fn slide_row_clip_case(across : Bool, nav : Bool, cut : Option[(Double, Double, 
     }
   }
   let card = fn() {
+    c.ensure_inst(inst_size)
     ride_head_blank.blit_to(c.inst, len=inst_size)
     c.inst[0] = 12.0f
     c.inst[1] = 58.0f

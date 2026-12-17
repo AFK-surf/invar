@@ -15,6 +15,7 @@ fn eviction_tile(points : Array[Double]) -> FixedArray[Float] {
 
 fn eviction_present(tile : FixedArray[Float]) -> Unit {
   let c = g()
+  c.ensure_inst(inst_size)
   c.ninst = 1
   for i in 0..<inst_size {
     c.inst[i] = tile[i]
