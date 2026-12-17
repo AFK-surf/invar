@@ -20,6 +20,7 @@ pub fn liquid_toggle_node(
   controlled~ : Bool = true,
   drag? : DampedDrag,
   thumb_width? : Double,
+  thumb_edge_by? : (Bool) -> (Double, Int64),
   lens~ : Bool = true,
   loc~ : String = "",
 ) -> view::View {
@@ -277,7 +278,11 @@ pub fn liquid_toggle_node(
           .radius(view::Live::Is(th / 2.0))
           .ground(view::Live::Is(white))
           .edge(view::Live::By(fn() {
-            if is_dark_in(solid) { (0.5, 0xFFFFFF18L) } else { (0.5, 0x00000014L) }
+            let dark = is_dark_in(solid)
+            match thumb_edge_by {
+              Some(f) => f(dark)
+              None => if dark { (0.5, 0xFFFFFF18L) } else { (0.5, 0x00000014L) }
+            }
           }))
           .alpha(view::Live::By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, clamp(lens(solid), 0.0, 1.0)) }))
           .ground_drawn(view::Live::By(fn() { thumb_shape(solid, true) }))

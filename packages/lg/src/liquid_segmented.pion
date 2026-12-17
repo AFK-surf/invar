@@ -1,6 +1,7 @@
 // iOS 26/27 Liquid Glass segmented control over headless::radio_group and DampedDrag.
 
 import "headless"
+import "paint"
 import "signals"
 import "ui"
 import "view"
@@ -268,6 +269,19 @@ pub fn liquid_segmented_node(
             corners: Some((r, r, r, r)),
           }
         }
+        // The pill and keyboard focus ring follow the track, even below the theme's smallest corner.
+        let link_thumb = fn(node : view::View) -> Unit {
+          if radius.is_some() {
+            ui::tree_corners_linked(node, fn() {
+              let r = track_r()
+              if r > pad {
+                Some(FixedArray::make(4, paint::CornerOf::Follow(paint::CornerOf::Own(r), pad, r)))
+              } else {
+                None
+              }
+            })
+          }
+        }
         inner.box(fn(thumb : view::View) -> Unit {
           thumb
           .over(view::Live::Is(true))
@@ -288,6 +302,7 @@ pub fn liquid_segmented_node(
             .ground(view::Live::By(fn() { ctrl_seg_thumb_idle(is_dark_in(pill)) }))
             .alpha(view::Live::By(fn() { 1.0 - lm_smoothstep(0.15, 0.75, clamp(lens(pill), 0.0, 1.0)) }))
             .ground_drawn(view::Live::By(fn() { thumb_shape(pill) }))
+            link_thumb(pill)
           })
         })
         let pos_at = fn(wx : Double) -> Double {
@@ -380,8 +395,9 @@ pub fn liquid_segmented_node(
               }
             }
             Off => {
+              let was_drag = did_drag.v
               did_drag.v = false
-              if lifted.v {
+              if lifted.v || was_drag {
                 let orig = clamp(signals::untracked(selected).to_double(), 0.0, last_fn())
                 current.v = orig.to_int()
                 if no_lens() {
@@ -511,6 +527,7 @@ pub fn liquid_segmented_node(
                     }))
                     .radius(view::Live::By(fn() { thumb_r(inner_h()) }))
                     .edge(view::Live::By(fn() { (ctrl_focus_w, colors_in(ring).accent) }))
+                    link_thumb(ring)
                   })
                 },
               )

@@ -117,18 +117,7 @@ test "desktop_controls_segmented_concentric_drag_without_lens" {
         selected_by=fn() { selected.get() }, on_select=fn(i) { selected.set(i) },
         lens=finger_only, finger_only_lens=finger_only) |> ignore
     }
-    // Keep the automatic rest-frame corner checks active with a compact desktop ladder.
-    let t = if compact {
-      ui::Tester::tree(fn(root) {
-        root.box(fn(p) {
-          p.padding((40.0, 40.0, 40.0, 40.0)).lines_up(Some(view::Along::Start))
-          make(p)
-        }) |> ignore
-      }, theme=fn() { ui::Theme::{ ..ui_theme(), corner_ladder: [16.0, 8.0, 4.0] } },
-      pointing=ui::Pointing::Mouse, native=ui::Pointing::Mouse)
-    } else {
-      lg_case(make, finger=true)
-    }
+    let t = lg_case(make, finger=!compact)
     t.run_shown(springs_out)
     let track = require_drawn(t, "Segmented Control", view::Role::TabList)
     debug_assert(track.radius == radius, "track corner")
@@ -142,8 +131,7 @@ test "desktop_controls_segmented_concentric_drag_without_lens" {
     debug_assert(concentric, "drawn pill corners inset by the track padding")
     debug_assert(t.drawn_glass().is_empty(), "no resting lens")
     assert_no_nested_glass(t, label="desktop segments")
-    t.assert_ui_craft()
-    if !compact { assert_apple_ui(t, label="Apple segments") }
+    assert_apple_ui(t, label="Apple segments")
     let day = require_drawn(t, "Day", view::Role::Tab)
     let week = require_drawn(t, "Week", view::Role::Tab)
     let y = day.y + day.h / 2.0
@@ -162,4 +150,112 @@ test "desktop_controls_segmented_concentric_drag_without_lens" {
     debug_assert(selected.get() == 0, "tap selects Day")
     t.dispose()
   }
+}
+
+test "desktop_controls_segmented_linked_corners" {
+  for r in [8.0, 10.0] {
+    for width in [240.0, 321.0] {
+      for index in 0..<3 {
+        let t = lg_case(fn(p) {
+          Segmented(p, labels=["Day", "Week", "Month"], width=width, radius=r, flat=true, lens=false,
+            selected_by=fn() { index }, on_select=fn(_) { () }) |> ignore
+        })
+        t.run_shown(springs_out)
+        assert_apple_ui(t, label="desktop segmented corners")
+        let track = require_drawn(t, "Segmented Control", view::Role::TabList)
+        let x = track.x + 2.5 + index.to_double() * (width - 5.0) / 3.0
+        let inner = r - 2.5
+        let mut outer_ok = false
+        let mut inner_ok = false
+        for rect in t.drawn_rect_corners() {
+          if rect.2 == width && rect.4 == track.ground {
+            outer_ok = rect.5 == (r, r, r, r)
+          }
+          if rect.4 == white && rect.3 == 27.0 {
+            debug_assert((rect.0 - x).abs() < 0.01 && (rect.1 - track.y - 2.5).abs() < 0.01, "thumb at selected slot")
+            inner_ok = rect.5 == (inner, inner, inner, inner)
+          }
+        }
+        debug_assert(outer_ok && inner_ok, "drawn track and thumb follow the 2.5pt inset")
+        t.key(ui::key_tab)
+        t.run_shown(springs_out)
+        let mut ring_shown = false
+        for d in t.drawn() {
+          if d.edge == (ctrl_focus_w, colors().accent) {
+            ring_shown = (d.x - x).abs() < 0.01 && d.radius == inner
+          }
+        }
+        debug_assert(ring_shown, "Tab shows the focus ring on the selected segment")
+        assert_apple_ui(t, label="focused desktop segmented corners")
+        t.dispose()
+      }
+    }
+  }
+}
+
+test "desktop_controls_segmented_cancel_without_lens" {
+  let selected = signals::signal(0)
+  let t = lg_case(fn(p) {
+    Segmented(p, labels=["Day", "Week"], width=240.0, flat=true, lens=false,
+      selected_by=fn() { selected.get() }, on_select=fn(i) { selected.set(i) }) |> ignore
+  }, finger=true)
+  t.run_shown(springs_out)
+  let day = require_drawn(t, "Day", view::Role::Tab)
+  let y = day.y + day.h / 2.0
+  let x = day.x + day.w / 2.0
+  let start = p0_seg_thumb_rect(t).0
+  t.touch(0, x, y)
+  t.frame(ms=16.0)
+  t.touch(1, x + 80.0, y)
+  t.run_for(300.0)
+  debug_assert(p0_seg_thumb_rect(t).0 > start + 20.0, "drag moved the thumb")
+  t.touch(3, x + 80.0, y)
+  t.run_shown(springs_out)
+  debug_assert(selected.get() == 0 && (p0_seg_thumb_rect(t).0 - start).abs() < 0.1, "cancel restores the selection")
+  assert_apple_ui(t, label="cancelled drag")
+  t.dispose()
+}
+
+test "desktop_controls_toggle_thumb_edge" {
+  for custom in [false, true] {
+    let edge = if custom {
+      Some(fn(dark : Bool) { if dark { (1.0, 0xFFFFFF55L) } else { (1.0, 0x00000055L) } })
+    } else {
+      None
+    }
+    let t = lg_case(fn(p) {
+      Toggle(p, label="Sync", on_by=fn() { false }, on_change=fn(_) { () },
+        width=38.0, height=22.0, thumb_width=18.0, lens=false, thumb_edge_by?=edge) |> ignore
+    })
+    for dark in [false, true, false] {
+      set_dark(Some(dark))
+      t.run_shown(springs_out)
+      let expected = if custom {
+        if dark { (1.0, 0xFFFFFF55L) } else { (1.0, 0x00000055L) }
+      } else if dark { (0.5, 0xFFFFFF18L) } else { (0.5, 0x00000014L) }
+      let mut found = false
+      for d in t.drawn() {
+        if d.ground == white && d.w == 18.0 && d.h == 18.0 { found = d.edge == expected }
+      }
+      debug_assert(found, "thumb edge follows the appearance")
+      assert_apple_ui(t, label="toggle edge")
+    }
+    t.dispose()
+  }
+}
+
+test "desktop_controls_secondary_live_tint_shadow" {
+  let tint = signals::signal(clear)
+  let t = lg_case(fn(p) {
+    liquid_button_node(p, fn() { "Save" }, fn() { () }, flat=true, secondary=true, tint_by=fn() { tint.get() }) |> ignore
+  })
+  for color in [clear, 0x193077FFL, clear] {
+    tint.set(color)
+    t.run_shown(springs_out)
+    let pill = require_button_pill(t, require_drawn(t, "Save", view::Role::Button))
+    let expected = if color == clear { (1.0, 0.5, 0x00000033L) } else { shadow_none }
+    debug_assert(pill.shadow == expected, "only the untinted light secondary has a contact shadow")
+    assert_apple_ui(t, label="secondary tint")
+  }
+  t.dispose()
 }

@@ -81,7 +81,6 @@ pub fn liquid_button_node(
   }
   let secondary_style = is_flat && secondary && !prominent && !ghost
   let is_secondary = fn() -> Bool { secondary_style && raw_tint() == clear }
-  let shadow_secondary = secondary_style && tint == clear && tint_by.is_none()
   let accessible = match a11y_label {
     Some(f) => f
     None => label
@@ -246,10 +245,10 @@ pub fn liquid_button_node(
             ctrl_flat_edge(d)
           }
         }))
-        if shadow_secondary {
+        if secondary_style {
           // Light: a contact shadow outside the frame, so the fill spans it as a prominent button's does.
           let _ = pill
-          .shadow(view::Live::By(fn() { if is_dark_in(pill) { shadow_none } else { (1.0, 0.5, 0x00000033L) } }))
+          .shadow(view::Live::By(fn() { if is_secondary() && !is_dark_in(pill) { (1.0, 0.5, 0x00000033L) } else { shadow_none } }))
           .shadow_outside(view::Live::Is(true))
         }
       } else {

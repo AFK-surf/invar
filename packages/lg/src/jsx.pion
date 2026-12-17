@@ -350,6 +350,7 @@ pub fn Toggle(
   on_color? : () -> Int64,
   finger_only_lens~ : Bool = false,
   thumb_width? : Double,
+  thumb_edge_by? : (Bool) -> (Double, Int64),
   lens~ : Bool = true,
   loc~ : String = "",
 ) -> view::View {
@@ -370,6 +371,7 @@ pub fn Toggle(
     on_color?=on_color,
     finger_only_lens=finger_only_lens,
     thumb_width?=thumb_width,
+    thumb_edge_by?=thumb_edge_by,
     lens=lens,
     loc=loc,
   )
