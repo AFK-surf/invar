@@ -142,7 +142,7 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
   }
   let slen = stages.length()
   let rend = rx + rw
-  if slen < 3 || rend >= 8388608 {
+  if slen < 3 || rx.to_int64() + rw.to_int64() >= 8388608L || ry.to_int64() + rh.to_int64() > 2147483647L {
     return false
   }
   guard stages[0] is .SeedShader else { return false }
@@ -196,16 +196,11 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
       .SourceOverRgba => 1
       _ => return false
     }
-  } else if rem == 3 {
-    match (stages[idx], stages[idx + 1], stages[idx + 2]) {
-      (LoadDestination, Lerp1Float, Store) => 2
-      _ => return false
-    }
-  } else if rem == 4 {
-    match (stages[idx], stages[idx + 1], stages[idx + 2], stages[idx + 3]) {
-      (Scale1Float, LoadDestination, StSourceOver, Store) => 3
-      _ => return false
-    }
+  } else if rem == 3 && stages[idx] is .LoadDestination && stages[idx + 1] is .Lerp1Float && stages[idx + 2] is .Store {
+    2
+  } else if rem == 4 && stages[idx] is .Scale1Float && stages[idx + 1] is .LoadDestination &&
+  stages[idx + 2] is .StSourceOver && stages[idx + 3] is .Store {
+    3
   } else {
     return false
   }
@@ -215,19 +210,13 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
   let g_t = grad.t_values
   let g_f = grad.factors
   let g_b = grad.biases
-  let mut fr = ctx.es2_factor.r
-  let mut fg = ctx.es2_factor.g
-  let mut fb = ctx.es2_factor.b
-  let mut fa = ctx.es2_factor.a
-  let mut br = ctx.es2_bias.r
-  let mut bg = ctx.es2_bias.g
-  let mut bb = ctx.es2_bias.b
-  let mut ba = ctx.es2_bias.a
+  let mut factor = ctx.es2_factor
+  let mut bias = ctx.es2_bias
   // Without a spread, nonfinite t times zero still produces NaN.
   let mut opaque = spread != 0 && !has_premul
   if opaque {
     if is_es2 {
-      opaque = fa == 0.0 && ba == 1.0
+      opaque = factor.a == 0.0 && bias.a == 1.0
     } else {
       for k in 0..<g_len {
         if g_f[k].a != 0.0 || g_b[k].a != 1.0 {
@@ -247,18 +236,34 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
   // Cache the interval in which every stop comparison stays the same.
   // Start empty. NaN always misses and uses the original comparison count.
   let mut lo : Float = 0.0
-  let mut hi : Float = 0.0
+  let mut hi : Float = if is_es2 { 1.0 } else { 0.0 }
+  let first_row = dst.offset.to_int64() + dst.real_width.to_int64() * ry.to_int64() + rx.to_int64()
+  let last_row = first_row + dst.real_width.to_int64() * (rh - 1).to_int64()
+  let limit = data.length().to_int64() / 4L - rw.to_int64()
+  if first_row < 0L || first_row > limit || last_row < 0L || last_row > limit { return false }
+  let pad = direct && spread == 1
+  let bytes = fixed_array_data_ptr(data)
   for y in ry..<(ry + rh) {
     let fy = fi(y) + 0.5
     let row_tx = if has_transform { fy * ts.kx + ts.tx } else { 0.0 }
     let row_ty = if has_transform && has_radius { fy * ts.sy + ts.ty } else { fy }
-    let mut o = dst.offset_at(rx, y) * 4
-    for x in rx..<rend {
+    let first = dst.offset.to_int64() + dst.real_width.to_int64() * y.to_int64() + rx.to_int64()
+    let mut o = first.to_int() * 4
+    let linear_pad = pad && !has_radius && fin(sx) && fin(row_tx)
+    let row_ty2 = row_ty * row_ty
+    let mut next = rx
+    while next < rend {
+      let x = next
+      next += 1
       let px = fi(x) + 0.5
       let mut t = px * sx + row_tx
       if has_radius {
-        let py = px * ky + row_ty
-        t = (t * t + py * py).sqrt()
+        let py2 = if ky == 0.0 { row_ty2 } else {
+          let py = px * ky + row_ty
+          py * py
+        }
+        let d2 = t * t + py2
+        t = if spread == 1 && d2 >= 1.0 { 1.0 } else { d2.sqrt() }
       }
       if spread == 1 {
         t = lnormalize(t)
@@ -281,24 +286,54 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
             hi = stop
           }
         }
-        let factor = g_f[gi]
-        fr = factor.r
-        fg = factor.g
-        fb = factor.b
-        fa = factor.a
-        let bias = g_b[gi]
-        br = bias.r
-        bg = bias.g
-        bb = bias.b
-        ba = bias.a
+        factor = g_f[gi]
+        bias = g_b[gi]
       }
-      let mut r = lowp_rgb(t * fr + br)
-      let mut g = lowp_rgb(t * fg + bg)
-      let mut b = lowp_rgb(t * fb + bb)
+      if linear_pad {
+        let fr = factor.r
+        let fg = factor.g
+        let fb = factor.b
+        let br = bias.r
+        let bg = bias.g
+        let bb = bias.b
+        if t == 0.0 || t == 1.0 {
+          let zero = t == 0.0
+          if (sx < 0.0) == zero { next = rend } else {
+            while next < rend {
+              let v = (fi(next) + 0.5) * sx + row_tx
+              if (if zero { v > 0.0 } else { v < 1.0 }) { break }
+              next += 1
+            }
+          }
+          let color = lowp_pack_rgba(lowp_rgb(t * fr + br), lowp_rgb(t * fg + bg), lowp_rgb(t * fb + bb), 255)
+          simd_fill_rgba8(data, o, next - x, color)
+          o += (next - x) * 4
+          continue
+        }
+        let left = smax(0.0, lo)
+        let right = smin(1.0, hi)
+        if lowp_unit_interval(left, right, fr, br) && lowp_unit_interval(left, right, fg, bg) && lowp_unit_interval(left, right, fb, bb) {
+          while true {
+            let r = ((t * fr + br) * 255.0 + 0.5).to_int()
+            let g = ((t * fg + bg) * 255.0 + 0.5).to_int()
+            let b = ((t * fb + bb) * 255.0 + 0.5).to_int()
+            ptr_write_i32(bytes, o.to_int64(), r | (g << 8) | (b << 16) | 0xff000000)
+            o += 4
+            if next == rend { break }
+            t = (fi(next) + 0.5) * sx + row_tx
+            if t < left || t >= right { break }
+            next += 1
+          }
+          continue
+        }
+      }
+      let mut r = lowp_rgb(t * factor.r + bias.r)
+      let mut g = lowp_rgb(t * factor.g + bias.g)
+      let mut b = lowp_rgb(t * factor.b + bias.b)
       let mut a = 255
       if !direct {
         if !opaque {
-          a = f2u16((t * fa + ba) * 255.0 + 0.5)
+          a = f2u16((t * factor.a + bias.a) * 255.0 + 0.5)
         }
         if has_premul {
           r = div255(mul16(r, a))
@@ -334,10 +369,7 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
           }
         }
       }
-      data[o] = (r & 255).to_byte()
-      data[o + 1] = (g & 255).to_byte()
-      data[o + 2] = (b & 255).to_byte()
-      data[o + 3] = (a & 255).to_byte()
+      ptr_write_i32(bytes, o.to_int64(), lowp_pack_rgba(r, g, b, a).reinterpret_as_int())
       o += 4
     }
   }
@@ -406,157 +438,76 @@ fn lowp_start_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int
       return
     }
   }
-  let rbot = ry + rh
-  let rend = rx + rw
+  let op = if slen > 0 && stages[0] is .UniformColor {
+    match slen {
+      2 => match stages[1] {
+        .Store | .StoreU8 | .SourceOverRgba => stages[1]
+        _ => Stage::SeedShader
+      }
+      4 => match (stages[1], stages[2], stages[3]) {
+        (LoadDestination, StClear, Store) => Stage::StClear
+        (LoadDestination, Lerp1Float, Store) | (LoadDestinationU8, Lerp1Float, StoreU8) => Stage::Lerp1Float
+        (LoadDestination, LerpU8, Store) | (LoadDestinationU8, LerpU8, StoreU8) => Stage::LerpU8
+        _ => Stage::SeedShader
+      }
+      5 => match (stages[1], stages[2], stages[3], stages[4]) {
+        (LoadDestination, StClear, Lerp1Float, Store) => Stage::Lerp1Float
+        (Scale1Float, LoadDestination, StSourceOver, Store) => Stage::Scale1Float
+        (ScaleU8, LoadDestination, StSourceOver, Store) => Stage::ScaleU8
+        _ => Stage::SeedShader
+      }
+      _ => Stage::SeedShader
+    }
+  } else { Stage::SeedShader }
+  if op is .SeedShader {
+    lowp_start_generic_xywh(stages, rx, ry, rw, rh, aa_mask_ctx, mask_ctx, ctx, dst, scratch.lowp())
+    return
+  }
+  if rw <= 0 || rh <= 0 { return }
+  let a8 = stages[slen - 1] is .StoreU8
   let data = dst.data
-
-  let solid = slen > 0 && stages[0] is .UniformColor
-  if solid && slen == 2 {
-    match stages[1] {
-      .Store | .SourceOverRgba => {
-        if rw <= 0 || rh <= 0 {
-          return
-        }
-        let (r, g, b, a) = ctx.uniform_rgba
-        let packed = lowp_pack_rgba(r, g, b, a)
-        let fill = stages[1] is .Store || a == 255
-        if fill || packed != 0U {
-          for y in ry..<rbot {
-            let o = dst.offset_at(rx, y) * 4
-            if fill {
-              simd_fill_rgba8(data, o, rw, packed)
-            } else {
-              simd_over_solid_rgba8(data, o, rw, packed)
+  let (r, g, b, a) = if op is .StClear || (op is .Lerp1Float && slen == 5) {
+    (0, 0, 0, 0)
+  } else { ctx.uniform_rgba }
+  let coverage = if op is .Scale1Float || op is .Lerp1Float { f2u16(ctx.current_coverage * 255.0 + 0.5) } else { 0 }
+  let (sr, sg, sb, sa) = if op is .Scale1Float {
+    (div255(r * coverage), div255(g * coverage), div255(b * coverage), div255(a * coverage))
+  } else { (r, g, b, a) }
+  let packed = lowp_pack_rgba(sr, sg, sb, sa)
+  let rend = rx + rw
+  for y in ry..<(ry + rh) {
+    let start = dst.offset_at(rx, y)
+    match op {
+      .StClear | .Store => simd_fill_rgba8(data, start * 4, rw, packed)
+      .Scale1Float | .SourceOverRgba => {
+        if sa == 255 { simd_fill_rgba8(data, start * 4, rw, packed) }
+        else if packed != 0U { simd_over_solid_rgba8(data, start * 4, rw, packed) }
+      }
+      .StoreU8 => { for i in start..<(start + rw) { data[i] = (a & 255).to_byte() } }
+      .Lerp1Float => {
+        if a8 { lowp_lerp_a8_span(data, start, rw, 255 - coverage, a * coverage + 255) }
+        else { lowp_lerp_span(data, start * 4, rw, r, g, b, a, coverage) }
+      }
+      _ => {
+        let mut x = rx
+        while x < rend {
+          let tail = if x + 16 <= rend { 16 } else { rend - x }
+          let (c0, c1) = aa_mask_ctx.copy_at_xy(x, y, tail)
+          let pos = dst.offset_at(x, y)
+          for lane in 0..<2 {
+            let c = if lane == 0 { c0 } else { c1 }
+            if c != 0 {
+              let i = pos + lane
+              if a8 { data[i] = lerp16(data[i].to_int(), a, c).to_byte() }
+              else if op is .ScaleU8 { lowp_over_pixel(data, i * 4, div255(r * c), div255(g * c), div255(b * c), div255(a * c)) }
+              else { lowp_lerp_span(data, i * 4, 1, r, g, b, a, c) }
             }
           }
+          x += tail
         }
-        return
       }
-      .StoreU8 => {
-        let ab = (ctx.uniform_rgba.3 & 0xFF).to_byte()
-        let mut y = ry
-        while y < rbot {
-          let mut o = dst.offset_at(rx, y)
-          let end_o = o + rw
-          while o < end_o {
-            data[o] = ab
-            o += 1
-          }
-          y += 1
-        }
-        return
-      }
-      _ => ()
-    }
-  } else if solid && slen == 4 {
-    match (stages[1], stages[2], stages[3]) {
-      // Clear zeroes every lane before Store, whatever the color and destination.
-      (LoadDestination, StClear, Store) => {
-        if rw > 0 {
-          for y in ry..<rbot {
-            simd_fill_rgba8(data, dst.offset_at(rx, y) * 4, rw, 0U)
-          }
-        }
-        return
-      }
-      (LoadDestinationU8, Lerp1Float, StoreU8) => {
-        let a = ctx.uniform_rgba.3
-        let c = f2u16(ctx.current_coverage * 255.0 + 0.5)
-        for y in ry..<rbot {
-          lowp_lerp_a8_span(data, dst.offset_at(rx, y), rw, 255 - c, a * c + 255)
-        }
-        return
-      }
-      (LoadDestination, Lerp1Float, Store) => {
-        let (r, g, b, a) = ctx.uniform_rgba
-        let c = f2u16(ctx.current_coverage * 255.0 + 0.5)
-        for y in ry..<rbot {
-          lowp_lerp_span(data, dst.offset_at(rx, y) * 4, rw, r, g, b, a, c)
-        }
-        return
-      }
-      (LoadDestination, LerpU8, Store) | (LoadDestinationU8, LerpU8, StoreU8) => {
-        let rgba = stages[3] is .Store
-        let (r, g, b, a) = ctx.uniform_rgba
-        for y in ry..<rbot {
-          let mut x = rx
-          while x < rend {
-            let tail = if x + 16 <= rend { 16 } else { rend - x }
-            let (d0, d1) = aa_mask_ctx.copy_at_xy(x, y, tail)
-            let o = dst.offset_at(x, y)
-            // Only lanes 0 and 1 carry coverage, and lane 1 only when tail is 2.
-            for i in 0..<2 {
-              let c = if i == 0 { d0 } else { d1 }
-              if c != 0 {
-                if rgba {
-                  lowp_lerp_span(data, (o + i) * 4, 1, r, g, b, a, c)
-                } else {
-                  data[o + i] = lerp16(data[o + i].to_int(), a, c).to_byte()
-                }
-              }
-            }
-            x += tail
-          }
-        }
-        return
-      }
-      _ => ()
-    }
-  } else if solid && slen == 5 {
-    match (stages[1], stages[2], stages[3], stages[4]) {
-      (LoadDestination, StClear, Lerp1Float, Store) => {
-        if rw <= 0 || rh <= 0 {
-          return
-        }
-        let c = f2u16(ctx.current_coverage * 255.0 + 0.5)
-        for y in ry..<rbot {
-          lowp_lerp_span(data, dst.offset_at(rx, y) * 4, rw, 0, 0, 0, 0, c)
-        }
-        return
-      }
-      (Scale1Float, LoadDestination, StSourceOver, Store) => {
-        if rw <= 0 || rh <= 0 {
-          return
-        }
-        let (r, g, b, a) = ctx.uniform_rgba
-        let c = f2u16(ctx.current_coverage * 255.0 + 0.5)
-        let sr = div255(mul16(r, c))
-        let sg = div255(mul16(g, c))
-        let sb = div255(mul16(b, c))
-        let sa = div255(mul16(a, c))
-        for y in ry..<rbot {
-          lowp_over_span(data, dst.offset_at(rx, y) * 4, rw, sr, sg, sb, sa)
-        }
-        return
-      }
-      // SourceOver always pre-scales coverage. A manually constructed
-      // post-blend Lerp1Float sequence uses the generic interpreter.
-      (ScaleU8, LoadDestination, StSourceOver, Store) => {
-        let (r, g, b, a) = ctx.uniform_rgba
-        let end = rend
-        let mut y = ry
-        while y < rbot {
-          let mut x = rx
-          while x < end {
-            let tail = if x + 16 <= end { 16 } else { end - x }
-            let (d0, d1) = aa_mask_ctx.copy_at_xy(x, y, tail)
-            let o = dst.offset_at(x, y) * 4
-            for i in 0..<2 {
-              let c = if i == 0 { d0 } else { d1 }
-              if c != 0 {
-                lowp_over_pixel(data, o + i * 4, div255(mul16(r, c)), div255(mul16(g, c)), div255(mul16(b, c)), div255(mul16(a, c)))
-              }
-            }
-            x += tail
-          }
-          y += 1
-        }
-        return
-      }
-      _ => ()
     }
   }
-  lowp_start_generic_xywh(stages, rx, ry, rw, rh, aa_mask_ctx, mask_ctx, ctx, dst, scratch.lowp())
 }
 
 ///|
@@ -687,241 +638,19 @@ fn LowP::stage(self : LowP, s : Stage) -> Bool {
       lowp_apply_coverage(p.b, p.db, lerp, coverage)
       lowp_apply_coverage(p.a, p.da, lerp, coverage)
     }
-    .StSourceAtop =>
-    { for i in 0..<16 {
-      let sa = p.a[i]
-      let da = p.da[i]
-      let isa = inv255(sa)
-      p.r[i] = div255(w16(mul16(p.r[i], da) + mul16(p.dr[i], isa)))
-      p.g[i] = div255(w16(mul16(p.g[i], da) + mul16(p.dg[i], isa)))
-      p.b[i] = div255(w16(mul16(p.b[i], da) + mul16(p.db[i], isa)))
-      p.a[i] = div255(w16(mul16(sa, da) + mul16(da, isa)))
-    } }
-    .StDestinationAtop =>
-    { for i in 0..<16 {
-      let sa = p.a[i]
-      let da = p.da[i]
-      let ida = inv255(da)
-      p.r[i] = div255(w16(mul16(p.dr[i], sa) + mul16(p.r[i], ida)))
-      p.g[i] = div255(w16(mul16(p.dg[i], sa) + mul16(p.g[i], ida)))
-      p.b[i] = div255(w16(mul16(p.db[i], sa) + mul16(p.b[i], ida)))
-      p.a[i] = div255(w16(mul16(da, sa) + mul16(sa, ida)))
-    } }
-    .StSourceIn =>
-    { for i in 0..<16 {
-      let da = p.da[i]
-      p.r[i] = div255(mul16(p.r[i], da))
-      p.g[i] = div255(mul16(p.g[i], da))
-      p.b[i] = div255(mul16(p.b[i], da))
-      p.a[i] = div255(mul16(p.a[i], da))
-    } }
-    .StDestinationIn =>
-    { for i in 0..<16 {
-      let sa = p.a[i]
-      p.r[i] = div255(mul16(p.dr[i], sa))
-      p.g[i] = div255(mul16(p.dg[i], sa))
-      p.b[i] = div255(mul16(p.db[i], sa))
-      p.a[i] = div255(mul16(p.da[i], sa))
-    } }
-    .StSourceOut =>
-    { for i in 0..<16 {
-      let ida = inv255(p.da[i])
-      p.r[i] = div255(mul16(p.r[i], ida))
-      p.g[i] = div255(mul16(p.g[i], ida))
-      p.b[i] = div255(mul16(p.b[i], ida))
-      p.a[i] = div255(mul16(p.a[i], ida))
-    } }
-    .StDestinationOut =>
-    { for i in 0..<16 {
-      let isa = inv255(p.a[i])
-      p.r[i] = div255(mul16(p.dr[i], isa))
-      p.g[i] = div255(mul16(p.dg[i], isa))
-      p.b[i] = div255(mul16(p.db[i], isa))
-      p.a[i] = div255(mul16(p.da[i], isa))
-    } }
-    .StSourceOver =>
-    { for i in 0..<16 {
-      let isa = inv255(p.a[i])
-      p.r[i] = w16(p.r[i] + div255(mul16(p.dr[i], isa)))
-      p.g[i] = w16(p.g[i] + div255(mul16(p.dg[i], isa)))
-      p.b[i] = w16(p.b[i] + div255(mul16(p.db[i], isa)))
-      p.a[i] = w16(p.a[i] + div255(mul16(p.da[i], isa)))
-    } }
-    .StDestinationOver =>
-    { for i in 0..<16 {
-      let ida = inv255(p.da[i])
-      p.r[i] = w16(p.dr[i] + div255(mul16(p.r[i], ida)))
-      p.g[i] = w16(p.dg[i] + div255(mul16(p.g[i], ida)))
-      p.b[i] = w16(p.db[i] + div255(mul16(p.b[i], ida)))
-      p.a[i] = w16(p.da[i] + div255(mul16(p.a[i], ida)))
-    } }
-    .StModulate =>
-    { for i in 0..<16 {
-      p.r[i] = div255(mul16(p.r[i], p.dr[i]))
-      p.g[i] = div255(mul16(p.g[i], p.dg[i]))
-      p.b[i] = div255(mul16(p.b[i], p.db[i]))
-      p.a[i] = div255(mul16(p.a[i], p.da[i]))
-    } }
-    .StMultiply =>
-    { for i in 0..<16 {
-      let sa = p.a[i]
-      let da = p.da[i]
-      let isa = inv255(sa)
-      let ida = inv255(da)
-      p.r[i] = div255(w16(w16(mul16(p.r[i], ida) + mul16(p.dr[i], isa)) + mul16(p.r[i], p.dr[i])))
-      p.g[i] = div255(w16(w16(mul16(p.g[i], ida) + mul16(p.dg[i], isa)) + mul16(p.g[i], p.dg[i])))
-      p.b[i] = div255(w16(w16(mul16(p.b[i], ida) + mul16(p.db[i], isa)) + mul16(p.b[i], p.db[i])))
-      p.a[i] = div255(w16(w16(mul16(sa, ida) + mul16(da, isa)) + mul16(sa, da)))
-    } }
-    .StScreen =>
-    { for i in 0..<16 {
-      p.r[i] = w16(w16(p.r[i] + p.dr[i]) - div255(mul16(p.r[i], p.dr[i])))
-      p.g[i] = w16(w16(p.g[i] + p.dg[i]) - div255(mul16(p.g[i], p.dg[i])))
-      p.b[i] = w16(w16(p.b[i] + p.db[i]) - div255(mul16(p.b[i], p.db[i])))
-      p.a[i] = w16(w16(p.a[i] + p.da[i]) - div255(mul16(p.a[i], p.da[i])))
-    } }
-    .StXor =>
-    { for i in 0..<16 {
-      let sa = p.a[i]
-      let da = p.da[i]
-      let isa = inv255(sa)
-      let ida = inv255(da)
-      p.r[i] = div255(w16(mul16(p.r[i], ida) + mul16(p.dr[i], isa)))
-      p.g[i] = div255(w16(mul16(p.g[i], ida) + mul16(p.dg[i], isa)))
-      p.b[i] = div255(w16(mul16(p.b[i], ida) + mul16(p.db[i], isa)))
-      p.a[i] = div255(w16(mul16(sa, ida) + mul16(da, isa)))
-    } }
-    .StPlus =>
-    { for i in 0..<16 {
-      let vr = w16(p.r[i] + p.dr[i])
-      let vg = w16(p.g[i] + p.dg[i])
-      let vb = w16(p.b[i] + p.db[i])
-      let va = w16(p.a[i] + p.da[i])
-      p.r[i] = if vr < 255 { vr } else { 255 }
-      p.g[i] = if vg < 255 { vg } else { 255 }
-      p.b[i] = if vb < 255 { vb } else { 255 }
-      p.a[i] = if va < 255 { va } else { 255 }
-    } }
-    .StDarken =>
-    { for i in 0..<16 {
-      let sa = p.a[i]
-      let da = p.da[i]
-      let xr = mul16(p.r[i], da)
-      let yr = mul16(p.dr[i], sa)
-      p.r[i] = w16(w16(p.r[i] + p.dr[i]) - div255(if xr > yr { xr } else { yr }))
-      let xg = mul16(p.g[i], da)
-      let yg = mul16(p.dg[i], sa)
-      p.g[i] = w16(w16(p.g[i] + p.dg[i]) - div255(if xg > yg { xg } else { yg }))
-      let xb = mul16(p.b[i], da)
-      let yb = mul16(p.db[i], sa)
-      p.b[i] = w16(w16(p.b[i] + p.db[i]) - div255(if xb > yb { xb } else { yb }))
-      p.a[i] = w16(sa + div255(mul16(da, inv255(sa))))
-    } }
-    .StLighten =>
-    { for i in 0..<16 {
-      let sa = p.a[i]
-      let da = p.da[i]
-      let xr = mul16(p.r[i], da)
-      let yr = mul16(p.dr[i], sa)
-      p.r[i] = w16(w16(p.r[i] + p.dr[i]) - div255(if xr < yr { xr } else { yr }))
-      let xg = mul16(p.g[i], da)
-      let yg = mul16(p.dg[i], sa)
-      p.g[i] = w16(w16(p.g[i] + p.dg[i]) - div255(if xg < yg { xg } else { yg }))
-      let xb = mul16(p.b[i], da)
-      let yb = mul16(p.db[i], sa)
-      p.b[i] = w16(w16(p.b[i] + p.db[i]) - div255(if xb < yb { xb } else { yb }))
-      p.a[i] = w16(sa + div255(mul16(da, inv255(sa))))
-    } }
-    .StExclusion =>
-    { for i in 0..<16 {
-      let sa = p.a[i]
-      let da = p.da[i]
-      p.r[i] = w16(w16(p.r[i] + p.dr[i]) - mul16(2, div255(mul16(p.r[i], p.dr[i]))))
-      p.g[i] = w16(w16(p.g[i] + p.dg[i]) - mul16(2, div255(mul16(p.g[i], p.dg[i]))))
-      p.b[i] = w16(w16(p.b[i] + p.db[i]) - mul16(2, div255(mul16(p.b[i], p.db[i]))))
-      p.a[i] = w16(sa + div255(mul16(da, inv255(sa))))
-    } }
-    .StDifference =>
-    { for i in 0..<16 {
-      let sa = p.a[i]
-      let da = p.da[i]
-      let xr = mul16(p.r[i], da)
-      let yr = mul16(p.dr[i], sa)
-      p.r[i] = w16(w16(p.r[i] + p.dr[i]) - mul16(2, div255(if xr < yr { xr } else { yr })))
-      let xg = mul16(p.g[i], da)
-      let yg = mul16(p.dg[i], sa)
-      p.g[i] = w16(w16(p.g[i] + p.dg[i]) - mul16(2, div255(if xg < yg { xg } else { yg })))
-      let xb = mul16(p.b[i], da)
-      let yb = mul16(p.db[i], sa)
-      p.b[i] = w16(w16(p.b[i] + p.db[i]) - mul16(2, div255(if xb < yb { xb } else { yb })))
-      p.a[i] = w16(sa + div255(mul16(da, inv255(sa))))
-    } }
-    .StHardLight =>
-    { for i in 0..<16 {
-      let sa = p.a[i]
-      let da = p.da[i]
-      let isa = inv255(sa)
-      let ida = inv255(da)
-      let sada = mul16(sa, da)
-      let sr = p.r[i]
-      let dr = p.dr[i]
-      let kr = if w16(sr + sr) <= sa {
-        mul16(mul16(2, sr), dr)
-      } else {
-        w16(sada - mul16(mul16(2, w16(sa - sr)), w16(da - dr)))
+    .StSourceAtop | .StDestinationAtop | .StSourceIn | .StDestinationIn |
+    .StSourceOut | .StDestinationOut | .StXor | .StSourceOver | .StDestinationOver |
+    .StModulate | .StMultiply | .StScreen | .StPlus | .StDarken | .StLighten |
+    .StDifference | .StHardLight | .StOverlay | .StExclusion => {
+      lowp_blend_channel(s, p.r, p.dr, p.a, p.da)
+      lowp_blend_channel(s, p.g, p.dg, p.a, p.da)
+      lowp_blend_channel(s, p.b, p.db, p.a, p.da)
+      let alpha_stage = match s {
+        .StDarken | .StLighten | .StDifference | .StHardLight | .StOverlay | .StExclusion => Stage::StSourceOver
+        _ => s
       }
-      p.r[i] = div255(w16(w16(mul16(sr, ida) + mul16(dr, isa)) + kr))
-      let sg = p.g[i]
-      let dg = p.dg[i]
-      let kg = if w16(sg + sg) <= sa {
-        mul16(mul16(2, sg), dg)
-      } else {
-        w16(sada - mul16(mul16(2, w16(sa - sg)), w16(da - dg)))
-      }
-      p.g[i] = div255(w16(w16(mul16(sg, ida) + mul16(dg, isa)) + kg))
-      let sb = p.b[i]
-      let db = p.db[i]
-      let kb = if w16(sb + sb) <= sa {
-        mul16(mul16(2, sb), db)
-      } else {
-        w16(sada - mul16(mul16(2, w16(sa - sb)), w16(da - db)))
-      }
-      p.b[i] = div255(w16(w16(mul16(sb, ida) + mul16(db, isa)) + kb))
-      p.a[i] = w16(sa + div255(mul16(da, isa)))
-    } }
-    .StOverlay =>
-    { for i in 0..<16 {
-      let sa = p.a[i]
-      let da = p.da[i]
-      let isa = inv255(sa)
-      let ida = inv255(da)
-      let sada = mul16(sa, da)
-      let sr = p.r[i]
-      let dr = p.dr[i]
-      let kr = if w16(dr + dr) <= da {
-        mul16(mul16(2, sr), dr)
-      } else {
-        w16(sada - mul16(mul16(2, w16(sa - sr)), w16(da - dr)))
-      }
-      p.r[i] = div255(w16(w16(mul16(sr, ida) + mul16(dr, isa)) + kr))
-      let sg = p.g[i]
-      let dg = p.dg[i]
-      let kg = if w16(dg + dg) <= da {
-        mul16(mul16(2, sg), dg)
-      } else {
-        w16(sada - mul16(mul16(2, w16(sa - sg)), w16(da - dg)))
-      }
-      p.g[i] = div255(w16(w16(mul16(sg, ida) + mul16(dg, isa)) + kg))
-      let sb = p.b[i]
-      let db = p.db[i]
-      let kb = if w16(db + db) <= da {
-        mul16(mul16(2, sb), db)
-      } else {
-        w16(sada - mul16(mul16(2, w16(sa - sb)), w16(da - db)))
-      }
-      p.b[i] = div255(w16(w16(mul16(sb, ida) + mul16(db, isa)) + kb))
-      p.a[i] = w16(sa + div255(mul16(da, isa)))
-    } }
+      lowp_blend_channel(alpha_stage, p.a, p.da, p.a, p.da)
+    }
     .SourceOverRgba => {
       p.load_dst()
       ignore(p.stage(.StSourceOver))
@@ -1021,5 +750,53 @@ fn LowP::store(self : LowP) -> Unit {
     d[o + i * 4 + 1] = (g[i] & 0xFF).to_byte()
     d[o + i * 4 + 2] = (b[i] & 0xFF).to_byte()
     d[o + i * 4 + 3] = (a[i] & 0xFF).to_byte()
+  }
+}
+
+///|
+fn lowp_unit_interval(lo : Float, hi : Float, f : Float, b : Float) -> Bool {
+  let l = lo * f + b
+  let h = hi * f + b
+  l >= 0.0 && l <= 1.0 && h >= 0.0 && h <= 1.0
+}
+
+///|
+// Process alpha last: Multiply needs the input alphas for all three color channels.
+fn lowp_blend_channel(stage : Stage, src : FixedArray[Int], dst : FixedArray[Int], sa : FixedArray[Int], da : FixedArray[Int]) -> Unit {
+  for i in 0..<16 {
+    let s = src[i]
+    let d = dst[i]
+    let a = sa[i]
+    let b = da[i]
+    src[i] = match stage {
+      .StSourceOver => w16(s + div255(d * inv255(a)))
+      .StDestinationOver => w16(d + div255(s * inv255(b)))
+      .StSourceAtop => div255(s * b + d * inv255(a))
+      .StDestinationAtop => div255(s * inv255(b) + d * a)
+      .StSourceIn => div255(s * b)
+      .StDestinationIn => div255(d * a)
+      .StSourceOut => div255(s * inv255(b))
+      .StDestinationOut => div255(d * inv255(a))
+      .StXor => div255(s * inv255(b) + d * inv255(a))
+      .StModulate => div255(s * d)
+      .StScreen => w16(s + d - div255(s * d))
+      .StMultiply => div255(s * inv255(b) + d * inv255(a) + s * d)
+      .StExclusion => w16(s + d - 2 * div255(s * d))
+      .StDarken | .StLighten | .StDifference => {
+        let x = mul16(s, b)
+        let y = mul16(d, a)
+        let term = div255(if (x > y) == (stage is .StDarken) { x } else { y })
+        w16(s + d - (if stage is .StDifference { term * 2 } else { term }))
+      }
+      .StHardLight | .StOverlay => {
+        let low = if stage is .StOverlay { w16(d + d) <= b } else { w16(s + s) <= a }
+        let k = if low { 2 * s * d } else { a * b - 2 * (a - s) * (b - d) }
+        div255(s * inv255(b) + d * inv255(a) + k)
+      }
+      _ => {
+        let sum = w16(s + d)
+        if sum < 255 { sum } else { 255 }
+      }
+    }
   }
 }

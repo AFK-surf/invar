@@ -131,27 +131,34 @@ fn AlphaRuns::add(self : AlphaRuns, x : Int, start_alpha : Int, middle_count : I
   // then split and update each covered run in the same forward pass.
   let runs = self.runs
   let alpha = self.alpha
+  let limit = x.to_int64() + middle_count.to_int64() +
+  (if start_alpha == 0 { 0L } else { 1L }) + (if stop_alpha == 0 { 0L } else { 1L })
+  if offset_x < 0 || offset_x > x || middle_count < 0 || limit >= runs.length().to_int64() || limit >= alpha.length().to_int64() {
+    halt::saying("invalid coverage span")
+  }
+  let rp = fixed_array_data_ptr(runs)
+  let ap = fixed_array_data_ptr(alpha)
   let mut at = offset_x
   while at < x {
-    let next = at + runs[at]
+    let next = at + ptr_read_i32(rp, at.to_int64() * 4L)
     if next > x {
-      runs[at] = x - at
-      runs[x] = next - x
-      alpha[x] = alpha[at]
+      ptr_write_i32(rp, at.to_int64() * 4L, x - at)
+      ptr_write_i32(rp, x.to_int64() * 4L, next - x)
+      ptr_write_i32(ap, x.to_int64() * 4L, ptr_read_i32(ap, at.to_int64() * 4L))
       break
     }
     at = next
   }
   at = x
   if start_alpha != 0 {
-    let prior = alpha[at]
-    let width = runs[at]
+    let prior = ptr_read_i32(ap, at.to_int64() * 4L)
+    let width = ptr_read_i32(rp, at.to_int64() * 4L)
     if width > 1 {
-      runs[at + 1] = width - 1
-      alpha[at + 1] = prior
-      runs[at] = 1
+      ptr_write_i32(rp, (at + 1).to_int64() * 4L, width - 1)
+      ptr_write_i32(ap, (at + 1).to_int64() * 4L, prior)
+      ptr_write_i32(rp, at.to_int64() * 4L, 1)
     }
-    alpha[at] = catch_overflow(prior + start_alpha)
+    ptr_write_i32(ap, at.to_int64() * 4L, catch_overflow(prior + start_alpha))
     if middle_count == 0 && stop_alpha == 0 {
       // The next span may begin in this same pixel.
       return at
@@ -160,25 +167,25 @@ fn AlphaRuns::add(self : AlphaRuns, x : Int, start_alpha : Int, middle_count : I
   }
   let end = at + middle_count
   while at < end {
-    let next = at + runs[at]
-    let prior = alpha[at]
+    let next = at + ptr_read_i32(rp, at.to_int64() * 4L)
+    let prior = ptr_read_i32(ap, at.to_int64() * 4L)
     if next > end {
-      runs[at] = end - at
-      runs[end] = next - end
-      alpha[end] = prior
+      ptr_write_i32(rp, at.to_int64() * 4L, end - at)
+      ptr_write_i32(rp, end.to_int64() * 4L, next - end)
+      ptr_write_i32(ap, end.to_int64() * 4L, prior)
     }
-    alpha[at] = catch_overflow(prior + max_value)
+    ptr_write_i32(ap, at.to_int64() * 4L, catch_overflow(prior + max_value))
     at = next
   }
   if stop_alpha != 0 {
-    let prior = alpha[end]
-    let width = runs[end]
+    let prior = ptr_read_i32(ap, end.to_int64() * 4L)
+    let width = ptr_read_i32(rp, end.to_int64() * 4L)
     if width > 1 {
-      runs[end + 1] = width - 1
-      alpha[end + 1] = prior
-      runs[end] = 1
+      ptr_write_i32(rp, (end + 1).to_int64() * 4L, width - 1)
+      ptr_write_i32(ap, (end + 1).to_int64() * 4L, prior)
+      ptr_write_i32(rp, end.to_int64() * 4L, 1)
     }
-    alpha[end] = (prior + stop_alpha) & 0xFF
+    ptr_write_i32(ap, end.to_int64() * 4L, (prior + stop_alpha) & 0xFF)
   }
   end
 }

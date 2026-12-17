@@ -1,0 +1,109 @@
+///|
+test "mask words and byte tails match scalar channels" {
+  for n in [0, 1, 7, 8, 9, 15, 16, 17, 65] {
+    let pm = Pixmap::{ width: n, height: 1, data: FixedArray::make(n * 4, 0.to_byte()) }
+    for i in 0..<pm.data.length() {
+      pm.data[i] = (i * 37 + 17).to_byte()
+    }
+    for i in 0..<n {
+      if i % 5 == 0 { pm.data[i * 4 + 3] = 0.to_byte() }
+    }
+    let mask = Mask::from_pixmap(pm, .Alpha)
+    let luma = Mask::from_pixmap(pm, .Luminance)
+    mask.invert()
+    for i in 0..<n {
+      let a = pm.data[i * 4 + 3].to_int()
+      if !(mask.data[i].to_int() == 255 - a) { panic("inverted alpha") }
+      let af = fi(a) / 255.0
+      let l = if a == 0 { 0 } else {
+        let r = fi(pm.data[i * 4].to_int()) / 255.0 / af
+        let g = fi(pm.data[i * 4 + 1].to_int()) / 255.0 / af
+        let b = fi(pm.data[i * 4 + 2].to_int()) / 255.0 / af
+        smin(255.0, ((r * 0.2126 + g * 0.7152 + b * 0.0722) * af * 255.0).ceil()).to_int()
+      }
+      if !(luma.data[i].to_int() == l) { panic("luminance") }
+    }
+    for mode in [0, 1, 2] {
+      let snapshot = hotpath_copy(pm.data)
+      for i in 0..<n {
+        mask.data[i] = (if mode == 0 || (mode == 2 && i % 23 < 9) { 0 } else if mode == 1 || i % 23 < 19 { 255 } else { (i * 17) & 255 }).to_byte()
+      }
+      pm.apply_mask(mask)
+      for i in 0..<pm.data.length() {
+        let want = (snapshot[i].to_int() * mask.data[i >> 2].to_int() + 255) >> 8
+        if !(pm.data[i].to_int() == want) { panic("masked channel") }
+        pm.data[i] = snapshot[i]
+      }
+    }
+  }
+}
+
+///|
+test "Pad colors match scalar stages at nonfinite and unordered intervals" {
+  let scratch = LowPScratch::new()
+  let ctx = gradient_test_context(6, false)
+  let inf = Float::from_bits(0x7f800000)
+  let nan = Float::from_bits(0x7fc00000)
+  let stops = ctx.gradient.t_values
+  for t in [-inf, -1.0f, 0.5f, 2.0f, inf, nan] {
+    stops[1] = t
+    stops[2] = 0.5
+    stops[3] = 0.25
+    stops[4] = 0.5
+    for sx in [-0.03125f, 0.0f, 0.03125f, inf, nan] {
+      for ky in [0.0f, -0.125f] {
+        ctx.transform = Transform::from_row(sx, ky, -0.0625, 0.25, 0.5, 0.125)
+        for width in [1, 257] {
+          gradient_test_span([.SeedShader, .StTransform, .PadX1, .StGradient, .Store], ctx, width, scratch)
+          gradient_test_span([.SeedShader, .StTransform, .XYToRadius, .PadX1, .StGradient, .Store], ctx, width, scratch)
+        }
+      }
+    }
+  }
+}
+
+///|
+test "clipped subpixel star and circle preserve coverage and blend channels" {
+  let pb = PathBuilder::new()
+  pb.move_to(-3.25, 5.125)
+  pb.line_to(19.875, 16.75)
+  pb.line_to(9.25, -2.75)
+  pb.line_to(2.5, 19.75)
+  pb.line_to(22.125, 3.75)
+  pb.close()
+  pb.push_circle(8.125, 9.5, 4.75)
+  let path = match pb.finish() { Some(p) => p
+    None => panic("star") }
+  let paint = Paint::default()
+  paint.anti_alias = true
+  let mut hash = 2166136261U
+  for n in [1, 17, 23] {
+    let pm = match Pixmap::new(n, 21) { Some(p) => p
+      None => panic("extent") }
+    for rule in [FillRule::EvenOdd, FillRule::Winding] {
+      for mode in [BlendMode::Source, .SourceOver, .SourceAtop, .DestinationAtop, .SourceIn, .DestinationIn, .SourceOut, .DestinationOut, .Xor, .Modulate, .Screen, .Plus, .Multiply, .HardLight, .Overlay, .Lighten, .Darken, .Difference] {
+        for i in 0..<pm.data.length() {
+          pm.data[i] = (i * 43 + 21).to_byte()
+        }
+        paint.blend_mode = mode
+        paint.set_color_rgba8(201, 77, 99, 177)
+        pm.fill_path(path, paint, rule, Transform::identity(), None)
+        for i in 0..<pm.data.length() {
+          hash = (hash ^ pm.data[i].to_int().reinterpret_as_uint()) * 16777619U
+        }
+      }
+    }
+  }
+  if !(hash == 2856380700U) { panic("clipped AA raster digest") }
+}
+
+///|
+test "mask operations retain empty extents accepted by from_data" {
+  let empty = FixedArray::make(0, 0.to_byte())
+  let pm = unwrap_opt(Pixmap::from_data(empty, 65536, 65536), "wrapped empty pixmap")
+  for kind in [MaskType::Alpha, MaskType::Luminance] {
+    let mask = Mask::from_pixmap(pm, kind)
+    if !(mask.data.length() == 0) { panic("empty mask") }
+    pm.apply_mask(mask)
+  }
+}
