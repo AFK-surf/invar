@@ -319,19 +319,21 @@ assert d['ok'] is False and d['pngs'] == [] and d['mp4s'] == [], f'stale PNG lea
 print('OK: unknown preset rejected cleanly without leaking stale PNG')
 " "$bogus_json"
 
-    # A quarter of the preset's 390x844 page: the run steps 1 s of frames through llvmpipe on Linux (Metal on macOS).
+    # Render the first frame at the requested logical size and scale.
     local shot_ok
-    shot_ok="$("$INVAR" shot --only ios27-parity-light --scale 1 --w 195 --h 422 --out "$shot_dir" --prebuilt-bin "$shot_bin" --json)"
+    shot_ok="$(INVAR_LG_AT=0 "$INVAR" shot --only ios27-parity-light --scale 1 --w 195 --h 422 --out "$shot_dir" --prebuilt-bin "$shot_bin" --json)"
     assert_py "
-import json, os, sys
+import json, os, runpy, sys
 d = json.loads(sys.argv[1])
 assert d['ok'] is True, f'ios27-parity-light shot failed: {d}'
 assert len(d['pngs']) == 1 and d['mp4s'] == [], f'unexpected shot outputs: {d}'
 p = d['pngs'][0]
 assert os.path.basename(p['file']) == 'ios27-parity-light.png', f'wrong file: {p}'
 assert p['width'] == 195 and p['height'] == 422, f'scale=1 / size override failed: {p}'
+w, h, rgba = runpy.run_path(sys.argv[2])['decode_png_rgba'](p['file'])
+assert (w, h) == (195, 422) and any(min(ch) < max(ch) for ch in (rgba[i::4] for i in range(3))), 'expected rendered scene pixels'
 print('OK: invar shot fresh output + scale=1 and size override (%dx%d, build %d ms, run %d ms)' % (p['width'], p['height'], d['build_ms'], d['run_ms']))
-" "$shot_ok"
+" "$shot_ok" "$INVAR"
 
     # Relative --prebuilt-bin from a different cwd must resolve against caller cwd, and combining --prebuilt-bin + --out-bin must fail.
     local shot_rel
