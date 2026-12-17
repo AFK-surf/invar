@@ -415,6 +415,7 @@ void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows
   (void)wid, (void)period_s, (void)top_hz, (void)follows, (void)paced, (void)fallback;
   render_frame_motion_calls++;
 }
+void mb_render_frame_target(int wid, double target_s) { (void)wid, (void)target_s; }
 void mb_render_said_windows(int windows, int screens) { (void)windows, (void)screens; }
 int mb_render_snapshot(const char *path) {
   (void)path;

@@ -1109,6 +1109,16 @@ static double wake_for = -1, building_for = -1;
 // Windows have separate trees but share the app callback and wake deadline. A synchronous
 // draw or a tick from another screen must not rewind the time already given to the app.
 static double drawn_for = -1;
+// INVAR_MAC_FRAME_TRACE=1 (apple_render.m's, the same lines): each tick that wants a frame and each window closed, one
+// `invar.trace ...` line on stderr, ms. Unset, a cached int alone.
+static int mac_frame_trace = -1;
+static int mac_frame_trace_on(void) {
+  if (mac_frame_trace < 0) {
+    const char *v = invar_getenv("INVAR_MAC_FRAME_TRACE");
+    mac_frame_trace = v && v[0] == '1' && v[1] == 0;
+  }
+  return mac_frame_trace;
+}
 // The display's own frame (ms), at its top rate, as the last tick found it: what the run's wake is woken ahead of (two
 // of them, wake_arm). Not the link's period, which is a paced link's whole step (50 ms at 20 Hz): two of those ahead
 // is more than the wait itself, so the timer fired at once and woke the link for every paced frame.
@@ -1885,6 +1895,9 @@ static void pump(void) {
   double tick_target_ms = MAX(valid ? target_ms : now * 1000.0, drawn_for);
   double interval = valid && isfinite(ts) && ts > 0 && target > ts && target - ts <= 1.0 ? target - ts : 0;
   display_lead_ms = valid ? fmax(0.0, fmin(target_ms - now * 1000.0, 250.0)) : 0;
+  if (self.wantFrame && mac_frame_trace_on())
+    fprintf(stderr, "invar.trace tick wid=%d now=%.3f ts=%.3f target=%.3f tick=%.3f drawn_for=%.3f want=%d\n",
+            (int)self.wid, now * 1000.0, ts * 1000.0, target_ms, tick_target_ms, drawn_for, (int)self.wantFrame);
   if (self.drawnWithWindowTarget > 0) {
     if (valid && target == self.drawnWithWindowTarget) return;
   } else if (interval > 0 && self.drawnWithWindowAt >= ts && self.drawnWithWindowAt < target) {
@@ -1955,8 +1968,11 @@ static void pump(void) {
   // (the screen's top rate as apply_link_rate just read it, kept per view till the screen changes)
   mb_render_frame_motion(self.wid, interval, (double)view_screen_max_hz(self),
                          self.lastTick >= 0, self.pacedHz > 0, self.linkIsFallback);
+  if (valid && mac_frame_trace_on()) mb_render_frame_target(self.wid, target);
   said_windows();
   [self drawFrameFor:tick_target_ms];
+  // (a target the frame did not take, drawFrameFor: returning early, never left to a frame made outside a tick)
+  if (valid && mac_frame_trace_on()) mb_render_frame_target(self.wid, 0);
   self.lastTick = mb_frame_late_next(self.wantFrame, begins);
   self.lastSettleMs = -1.0;
   frames_drawn++;
@@ -4737,6 +4753,7 @@ static void mac_center_on(NSWindow *w, NSScreen *screen) {
 static void win_closed(int wid) {
   MBWinSlot *slot = win_slot_of(wid);
   if (!slot || wid == 0) return;
+  double trace_t0 = mac_frame_trace_on() ? CACurrentMediaTime() : 0;
   mb_spin_drop(wid);
   if (win_active == wid) win_use(0);
   slot.a11yGen = 0;
@@ -4784,6 +4801,8 @@ static void win_closed(int wid) {
   // (the last window shown beside the first in the tray closed: the app out of the Dock again)
   mac_sync_tray_dock_policy();
   tell_state();
+  if (trace_t0 > 0)
+    fprintf(stderr, "invar.trace win_closed wid=%d ms=%.3f\n", wid, (CACurrentMediaTime() - trace_t0) * 1000.0);
 }
 
 // What the app opens a window as (mb_host_windows' 1): its spec's field, nil (0) where it says none.

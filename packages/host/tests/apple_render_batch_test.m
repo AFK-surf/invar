@@ -895,6 +895,9 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
   ps_next_clear(rw);
   mb_render_forget(1);
   CHECK(atomic_load(&win_layer_id[1]) == 0);
+  // (what the screen did with window 1's frames let go of on the queue after it, mb_render_forget not waiting for it)
+  present_drain();
+  CHECK(win_ps[1].count == 0);
   ps_test_no_handler = 0;
   mb_host_present_sample(out);
   free(s.d);
@@ -3356,6 +3359,201 @@ static void test_presented_receipt(CAMetalLayer *layer, CAMetalLayer *layer2) {
   if (failed == f0) printf("apple_render_batch_test: presented_receipt ok\n");
 }
 
+// A window let go of (mb_render_forget) while the presenting queue is busy with another window's frame (one waiting
+// for a drawable or encoding): it returns at once, never waiting for the queue; the frame it handed over and not yet
+// drawn is taken back (its job, still queued, draws nothing of it); what the screen did with its frames is let go of
+// on the queue after; and a window given its slot at once has its frames drawn and kept after that, never before.
+static dispatch_semaphore_t forget_busy_entered, forget_busy_gate;
+static atomic_int forget_busy_released;
+
+// (window `wid`'s frame waiting and whether its job is queued, read as the main thread hands them: under present_mu)
+static void pending_of(int wid, int *has, int *queued) {
+  os_unfair_lock_lock(&present_mu);
+  *has = render_wins[wid].pending != nil;
+  *queued = render_wins[wid].queued;
+  os_unfair_lock_unlock(&present_mu);
+}
+
+// Window 1 shown, a few frames at 120 Hz kept for what the screen does with them (none said: no handler).
+static int forget_test_show_w1(CAMetalLayer *layer2, Scene *s, int frames, double x0) {
+  mb_render_use(1);
+  mb_render_init(layer2);
+  mb_render_set_size(400, 300, 2);
+  for (int k = 0; k < frames; k++) {
+    mb_render_frame_motion(1, 1.0 / 120.0, 120, k > 0, 0, 0);
+    plain_frame(s, x0 + 10 * k);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(s->d, s->n, 1, 1, 1);
+  }
+  present_drain();
+  return win_ps[1].count;
+}
+
+// The queue held by a frame of window `drawing` "waiting for a drawable" (present_drawing_wid, as present_job sets
+// it): till forget_busy_gate is signalled (at most `hold_s`), or for `hold_s` alone where `timed` (no gate).
+static void forget_test_hold_queue(int drawing, double hold_s, int timed) {
+  forget_busy_entered = dispatch_semaphore_create(0);
+  forget_busy_gate = dispatch_semaphore_create(0);
+  atomic_store(&forget_busy_released, 0);
+  dispatch_semaphore_t entered = forget_busy_entered, gate = forget_busy_gate;
+  dispatch_async(present_q, ^{
+    os_unfair_lock_lock(&present_mu);
+    present_drawing_wid = drawing;
+    os_unfair_lock_unlock(&present_mu);
+    dispatch_semaphore_signal(entered);
+    long timed_out = 0;
+    if (timed) usleep((useconds_t)(hold_s * 1e6));
+    else timed_out = dispatch_semaphore_wait(gate, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(hold_s * NSEC_PER_SEC)));
+    os_unfair_lock_lock(&present_mu);
+    present_drawing_wid = -1;
+    os_unfair_lock_unlock(&present_mu);
+    atomic_store(&forget_busy_released, timed_out ? 2 : 1);
+  });
+  CHECK(dispatch_semaphore_wait(entered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+}
+
+static void test_forget_busy_queue(CAMetalLayer *layer, CAMetalLayer *layer2) {
+  int f0 = failed;
+  Scene s = {.W = 400, .H = 300};
+  double out[28];
+  int has = 0, queued = 0;
+  ps_test_no_handler = 1;
+  mb_render_use(0);
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  int kept_old = forget_test_show_w1(layer2, &s, 2, 20);
+  if (kept_old < 1) fprintf(stderr, "forget_busy_queue: kept_old=%d\n", kept_old);
+  CHECK(kept_old >= 1);
+  // the queue held by window 0's frame (10 s at most: a forget that waited for the queue fails the test, never hangs
+  // it; nothing the queue touches is read unless it is still held, or after it is let go and drained)
+  forget_test_hold_queue(0, 10.0, 0);
+  // window 1 hands a frame over: it waits behind window 0's
+  int drawn0 = present_drawn;
+  mb_render_frame_motion(1, 1.0 / 120.0, 120, 1, 0, 0);
+  plain_frame(&s, 60);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  pending_of(1, &has, &queued);
+  CHECK(has && queued == 1);
+  unsigned fep = atomic_load(&win_forget_epoch[1]);
+  unsigned adep = atomic_load(&win_ad_rb_epoch[1]);
+  // 1. let go of: at once, the queue still held
+  double t0 = CACurrentMediaTime();
+  mb_render_forget(1);
+  double took = CACurrentMediaTime() - t0;
+  int held = atomic_load(&forget_busy_released) == 0;
+  CHECK(held);
+  CHECK(took < 0.5);
+  pending_of(1, &has, &queued);
+  CHECK(!has && queued == 0 && render_wins[1].layer == nil);
+  CHECK(render_wins[1].inst == NULL && render_wins[1].last_buf == nil);
+  CHECK(atomic_load(&win_layer_id[1]) == 0);
+  CHECK(atomic_load(&win_forget_epoch[1]) == fep + 1);
+  CHECK(atomic_load(&win_ad_rb_epoch[1]) == adep + 1);
+  // (what the screen did with its frames still kept: let go of on the queue, after what it holds)
+  if (held) CHECK(win_ps[1].count == kept_old);
+  // 2. the slot given to a new window at once, the queue still held: its frame handed over waits behind the letting go
+  mb_render_use(1);
+  mb_render_init(layer2);
+  mb_render_set_size(400, 300, 2);
+  mb_render_frame_motion(1, 1.0 / 120.0, 120, 0, 0, 0);
+  plain_frame(&s, 100);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  CHECK(atomic_load(&forget_busy_released) == 0);
+  // 3. the queue let go (always, then drained): the old window's frame never drawn (its job, still queued, takes the
+  // new window's frame after the old frames are let go of), the new window's frame drawn once and alone kept
+  dispatch_semaphore_signal(forget_busy_gate);
+  present_drain();
+  CHECK(atomic_load(&forget_busy_released) == 1);
+  CHECK(present_drawn == drawn0 + 1);
+  CHECK(win_ps[1].count == 1);
+  os_unfair_lock_lock(&present_mu);
+  CHECK(present_drawing_wid == -1 && win_wind_owed[1] == 0);
+  os_unfair_lock_unlock(&present_mu);
+  // 4. a window let go of with nothing kept and the queue idle: its table cleared after
+  mb_render_forget(1);
+  present_drain();
+  CHECK(win_ps[1].count == 0);
+  for (int k = 0; k < MB_PS_SLOTS; k++) CHECK(atomic_load(&win_ps_said[1].frame[k]) == -1);
+  // 5. the queue drawing window 1's own frame (present_drawing_wid 1, for 200 ms): its letting go waits for it
+  forget_test_show_w1(layer2, &s, 1, 140);
+  forget_test_hold_queue(1, 0.2, 1);
+  t0 = CACurrentMediaTime();
+  mb_render_forget(1);
+  took = CACurrentMediaTime() - t0;
+  CHECK(atomic_load(&forget_busy_released) == 1);
+  CHECK(took >= 0.1);
+  present_drain();
+  CHECK(win_ps[1].count == 0);
+  mb_render_use(0);
+  ps_next_clear(&render_wins[0]);
+  ps_test_no_handler = 0;
+  mb_host_present_sample(out);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: forget_busy_queue ok\n");
+}
+
+// A job queued for window 1 before it was let go of, run after the slot was given to a new window whose frame waits:
+// it takes what the window before owes and that frame in one hold of the lock, so the frames of the window before are
+// let go of before the new frame is drawn and kept (never the new one wound down after it), drawn once.
+static dispatch_semaphore_t job_gate_at, job_gate_go;
+static atomic_int job_gate_armed;
+static void job_gate(int wid) {
+  if (wid != 1 || !atomic_exchange(&job_gate_armed, 0)) return;
+  dispatch_semaphore_signal(job_gate_at);
+  dispatch_semaphore_wait(job_gate_go, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+}
+
+static void test_forget_stale_job(CAMetalLayer *layer, CAMetalLayer *layer2) {
+  int f0 = failed;
+  Scene s = {.W = 400, .H = 300};
+  double out[28];
+  ps_test_no_handler = 1;
+  mb_render_use(0);
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  int kept_old = forget_test_show_w1(layer2, &s, 2, 30);
+  CHECK(kept_old >= 1);
+  job_gate_at = dispatch_semaphore_create(0);
+  job_gate_go = dispatch_semaphore_create(0);
+  atomic_store(&job_gate_armed, 1);
+  present_job_test_gate = job_gate;
+  // window 1's frame handed over: its job held as it begins, before it takes anything
+  int drawn0 = present_drawn;
+  mb_render_frame_motion(1, 1.0 / 120.0, 120, 1, 0, 0);
+  plain_frame(&s, 70);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  CHECK(dispatch_semaphore_wait(job_gate_at, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+  // let go of (its frame not being drawn: no wait), the slot given at once to a new window that hands a frame over
+  mb_render_forget(1);
+  mb_render_use(1);
+  mb_render_init(layer2);
+  mb_render_set_size(400, 300, 2);
+  mb_render_frame_motion(1, 1.0 / 120.0, 120, 0, 0, 0);
+  plain_frame(&s, 110);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  // (always let go, then drained, before anything the queue touches is read)
+  dispatch_semaphore_signal(job_gate_go);
+  present_drain();
+  present_job_test_gate = NULL;
+  atomic_store(&job_gate_armed, 0);
+  // the old job drew the new window's frame, after the old frames were let go of: it alone kept, drawn once
+  CHECK(present_drawn == drawn0 + 1);
+  CHECK(win_ps[1].count == 1);
+  mb_render_forget(1);
+  present_drain();
+  CHECK(win_ps[1].count == 0);
+  mb_render_use(0);
+  ps_next_clear(&render_wins[0]);
+  ps_test_no_handler = 0;
+  mb_host_present_sample(out);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: forget_stale_job ok\n");
+}
+
 static void test_texture_tables(void) {
   int f0 = failed;
   present_drain();
@@ -4434,6 +4632,8 @@ int main(void) {
       layer2.allowsNextDrawableTimeout = NO;
       test_present_wind_down(layer, layer2);
       test_presented_receipt(layer, layer2);
+      test_forget_busy_queue(layer, layer2);
+      test_forget_stale_job(layer, layer2);
     }
     test_ad_converge();
     test_backdrop_back();
