@@ -489,11 +489,11 @@ fn signal_part(site : Site, parent : view::View) -> Unit {
           site.anchor("ctl:level", lg::liquid_slider_node(s, fn() { level.get() }, wrote, site.tr("Value", "数值"), least=0.0, most=1.0))
         })
         grid_row(panel, site.tr("Invar: the one node that reads it", "Invar：只有读它的那一个节点"), fn(g : view::View) {
-          g.shapes(fn() { grid_shapes(lit_node(level.get()), accent, 0.0, grid_width(g)) })
+          g.rects(fn() { grid_rects(lit_node(level.get()), accent, 0.0, grid_width(g)) })
         })
         grid_row(panel, site.tr("A whole-tree redraw: all 72", "整树重画：全部 72 个"), fn(g : view::View) {
           let swept = shown_by(sweep, g)
-          g.shapes(fn() { grid_shapes(-1, ink_3, swept(), grid_width(g)) })
+          g.rects(fn() { grid_rects(-1, ink_3, swept(), grid_width(g)) })
         })
       })
     },
@@ -516,7 +516,7 @@ pub fn lit_node(v : Double) -> Int {
 }
 
 ///|
-/// A grid's head (what it shows) over the grid, one node of shapes as wide as its row.
+/// A grid's head (what it shows) over the grid, one node of rects as wide as its row.
 fn grid_row(parent : view::View, name : () -> String, grid : (view::View) -> Unit) -> Unit {
   parent.box(fn(b : view::View) {
     b.width_share(1.0).gap(10.0)
@@ -555,21 +555,17 @@ pub fn grid_height(w : Double) -> Double {
 ///|
 /// A grid's 72 round nodes over `w` points: node `lit` in `lit_color` (none at -1), the others faint, all of them
 /// toward `lit_color` by `all` (0..1).
-pub fn grid_shapes(lit : Int, lit_color : Int64, all : Double, w : Double) -> Array[paint::Shape] {
+pub fn grid_rects(lit : Int, lit_color : Int64, all : Double, w : Double) -> Array[paint::Rect] {
   let faint = 0xFFFFFF1AL
   let gap = dot_gap(w)
-  let out : Array[paint::Shape] = []
+  let r = dot / 2.0
+  let corners = (r, r, r, r)
+  let out : Array[paint::Rect] = []
   for i in 0..<(grid_cols * grid_rows) {
-    let cx = (i % grid_cols).to_double() * (dot + gap) + dot / 2.0
-    let cy = (i / grid_cols).to_double() * (dot + gap) + dot / 2.0
-    let pts : Array[Double] = []
-    for k in 0..<16 {
-      let a = k.to_double() * 6.283185307179586 / 16.0
-      pts.push(cx + dot / 2.0 * a.cos())
-      pts.push(cy + dot / 2.0 * a.sin())
-    }
+    let x = (i % grid_cols).to_double() * (dot + gap)
+    let y = (i / grid_cols).to_double() * (dot + gap)
     let c = if i == lit { lit_color } else { mix(faint, lit_color, all) }
-    out.push(paint::shape_of([(pts, true)], fill=c))
+    out.push(paint::rect(x, y, dot, dot, color=c, corners=corners))
   }
   out
 }
