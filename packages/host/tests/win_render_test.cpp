@@ -3057,15 +3057,15 @@ int main(int argc, char **argv) {
     fprintf(stderr, "FAIL: HDR capture and explicit mip sampling\n");
     ok = 0;
   }
-  if (!run_smooth_fades()) {
+  if (pass == 2 && !run_smooth_fades()) {
     fprintf(stderr, "FAIL: WARP smooth fades failed\n");
     ok = 0;
   }
-  if (!run_liquid_specialization_parity()) {
+  if (pass == 2 && !run_liquid_specialization_parity()) {
     fprintf(stderr, "FAIL: WARP liquid specialization parity failed\n");
     ok = 0;
   }
-  if (!run_soft_edge_cut_round()) {
+  if (pass == 2 && !run_soft_edge_cut_round()) {
     fprintf(stderr, "FAIL: WARP soft edge cut round failed\n");
     ok = 0;
   }
