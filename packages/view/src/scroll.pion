@@ -2483,6 +2483,7 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
         } else {
           s.stopped(at) |> ignore
         }
+        s.aimed(self, at)
       }
     }
   }, fingers=10)
@@ -2647,6 +2648,85 @@ pub fn Tree::lists_at_foot(self : Tree) -> Array[Bool] {
     out.push(s.at_foot_now())
   }
   out
+}
+
+///|
+/// Pick a live host `(View, Scroll)` for `self` (or a surviving `Scroll::beside` peer) mounted in `tree`.
+fn Scroll::live_host_in(self : Scroll, tree : Tree) -> Option[(View, Scroll)] {
+  if self.host is Some(v) && v.alive() && physical_equal(v.tree, tree) {
+    return Some((v, self))
+  }
+  for p in self.shown_peers() {
+    if p.0.alive() && physical_equal(p.0.tree, tree) && (p.1.host is Some(h) && h.same(p.0)) {
+      return Some(p)
+    }
+  }
+  let mut found : Option[(View, Scroll)] = Option::None
+  self.peers_hosts.each(fn(_, pair) {
+    if found is Option::None && pair.0.alive() && physical_equal(pair.0.tree, tree) && (pair.1.host is Some(h) && h.same(pair.0)) {
+      found = Some(pair)
+    }
+  })
+  found
+}
+
+///|
+/// Stop a gliding column `id` (View::scrolls) where it is at `at` without taking `Tree.held` or firing `Scroll::settle_to`:
+/// preserves caught fling speed for flick-chaining and holds any overscroll band while a finger rests over an inner claimer.
+/// Returns `Some(s)` when `id` is a `View::scrolls` host and was frozen, or `None` for custom `claims(scrolls=true)` nodes.
+pub fn Tree::scroll_catch(self : Tree, id : NodeId, at : Double) -> Option[Scroll] {
+  guard self.alive_id(id) else { return Option::None }
+  guard collections::ordered_map_get_mapkey(self.scrolls_at, id.at) is Some(s) else { return Option::None }
+  let t = if self.cause_at >= 0.0 { self.cause_at } else { at }
+  if self.cause_at < 0.0 {
+    self.bring_to(t)
+  }
+  self.event(t, fn() {
+    let shown = self.shown_by(t)
+    signals::untracked(fn() {
+      self.focus_holds.remove(id.at)
+      let gv = s.fling_speed_at(shown)
+      if gv != 0.0 {
+        s.caught_v = gv
+        s.caught_at = t
+      }
+      if s.as_list {
+        s.past_held(shown)
+      }
+      s.stopped(shown) |> ignore
+    })
+  })
+  Some(s)
+}
+
+///|
+/// Release a `Scroll` previously frozen by `Tree::scroll_catch` when the finger lifts, cancels, loses focus, or another
+/// claimer takes the hold: falls back to any surviving `Scroll::beside` peer if the original host unmounted while held,
+/// rebounds overscroll / pull-to-refresh (for list scrolls), and invokes `Scroll::settle_to`.
+pub fn Tree::scroll_release_caught(self : Tree, s : Scroll, at : Double, unless_peer? : NodeId) -> Unit {
+  guard !s.hand_on.untracked() else { return }
+  if unless_peer is Some(skip) &&
+  collections::ordered_map_get_mapkey(self.scrolls_at, skip.at) is Some(other) &&
+  physical_equal(other.hand_on, s.hand_on) {
+    return
+  }
+  guard s.live_host_in(self) is Some((v, target)) else { return }
+  let t = if self.cause_at >= 0.0 { self.cause_at } else { at }
+  if self.cause_at < 0.0 {
+    self.bring_to(t)
+  }
+  self.event(t, fn() {
+    let shown = self.shown_by(t)
+    signals::untracked(fn() {
+      if target.as_list {
+        target.hand_v = 0.0
+        target.let_go(v, shown)
+      } else {
+        target.stopped(shown) |> ignore
+      }
+      target.aimed(v, shown)
+    })
+  })
 }
 
 ///|
