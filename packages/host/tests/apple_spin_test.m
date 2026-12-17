@@ -383,6 +383,12 @@ int main(void) {
     SpinMetalLayer *layer = [SpinMetalLayer layer];
     mb_render_init(layer);
     layer.allowsNextDrawableTimeout = NO;
+    // Keep drawable acquisition and in-flight frame waits deterministic without an attached window
+    // under heavily loaded virtualized CI runners (production defaults remain 500ms / 150ms / 1500ms).
+    inflight_wait_frame_ms = 10000;
+    inflight_wait_tx_ms = 10000;
+    inflight_wait_drain_ms = 10000;
+    inflight_wait_atlas_ms = 10000;
     mb_render_set_size(100, 100, 2);
 
     // The renderer draws the picture: the marker red, premultiplied, all else clear.
