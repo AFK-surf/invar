@@ -209,80 +209,54 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
     return false
   }
   let ts = ctx.transform
-  let es2_f = ctx.es2_factor
-  let es2_b = ctx.es2_bias
   let grad = ctx.gradient
   let g_len = grad.len
   let g_t = grad.t_values
   let g_f = grad.factors
   let g_b = grad.biases
-  let cov = if tail_mode == 2 || tail_mode == 3 { f2u16(ctx.current_coverage * 255.0 + 0.5) } else { 0 }
-  let icov = if tail_mode == 2 { inv255(cov) } else { 0 }
-  let data = dst.data
-  let rbot = ry + rh
-  // Vertical linear gradient fast path: t is constant across each scanline.
-  if !has_radius && has_transform && ts.sx == 0.0 {
-    let px0 = fi(rx) + 0.5
-    let mut y = ry
-    while y < rbot {
-      let fy = fi(y) + 0.5
-      let mut t = px0 * ts.sx + (fy * ts.kx + ts.tx)
-      if spread == 1 {
-        t = lnormalize(t)
-      } else if spread == 2 {
-        let f = lfloor((t - 1.0) * 0.5)
-        t = lnormalize((t - 1.0 - (f + f) - 1.0).abs())
-      } else if spread == 3 {
-        t = lnormalize(t - lfloor(t))
-      }
-      let (rf, gf, bf, af) = if is_es2 {
-        (t * es2_f.r + es2_b.r, t * es2_f.g + es2_b.g, t * es2_f.b + es2_b.b, t * es2_f.a + es2_b.a)
-      } else {
-        let mut gi = 0
-        for k in 1..<g_len {
-          if t >= g_t[k] {
-            gi += 1
-          }
+  let mut fr = ctx.es2_factor.r
+  let mut fg = ctx.es2_factor.g
+  let mut fb = ctx.es2_factor.b
+  let mut fa = ctx.es2_factor.a
+  let mut br = ctx.es2_bias.r
+  let mut bg = ctx.es2_bias.g
+  let mut bb = ctx.es2_bias.b
+  let mut ba = ctx.es2_bias.a
+  // Without a spread, nonfinite t times zero still produces NaN.
+  let mut opaque = spread != 0 && !has_premul
+  if opaque {
+    if is_es2 {
+      opaque = fa == 0.0 && ba == 1.0
+    } else {
+      for k in 0..<g_len {
+        if g_f[k].a != 0.0 || g_b[k].a != 1.0 {
+          opaque = false
+          break
         }
-        let gf_ = g_f[gi]
-        let gb_ = g_b[gi]
-        (t * gf_.r + gb_.r, t * gf_.g + gb_.g, t * gf_.b + gb_.b, t * gf_.a + gb_.a)
       }
-      let mut r = f2u16(lnormalize(rf) * 255.0 + 0.5)
-      let mut g = f2u16(lnormalize(gf) * 255.0 + 0.5)
-      let mut b = f2u16(lnormalize(bf) * 255.0 + 0.5)
-      let a = f2u16(af * 255.0 + 0.5)
-      if has_premul {
-        r = div255(mul16(r, a))
-        g = div255(mul16(g, a))
-        b = div255(mul16(b, a))
-      }
-      let o = dst.offset_at(rx, y) * 4
-      if tail_mode == 0 {
-        simd_fill_rgba8(data, o, rw, lowp_pack_rgba(r, g, b, a))
-      } else if tail_mode == 1 {
-        lowp_over_span(data, o, rw, r, g, b, a)
-      } else if tail_mode == 2 {
-        lowp_lerp_span(data, o, rw, r, g, b, a, cov)
-      } else {
-        lowp_over_span(data, o, rw, div255(mul16(r, cov)), div255(mul16(g, cov)), div255(mul16(b, cov)), div255(mul16(a, cov)))
-      }
-      y += 1
     }
-    return true
   }
-  let mut y = ry
-  while y < rbot {
+  let store = tail_mode == 0 || (opaque && tail_mode == 1)
+  let cov = if tail_mode >= 2 { f2u16(ctx.current_coverage * 255.0 + 0.5) } else { 0 }
+  let data = dst.data
+  let sx = if has_transform { ts.sx } else { 1.0 }
+  let ky = if has_transform { ts.ky } else { 0.0 }
+  let vertical = !has_radius && sx == 0.0
+  let direct = opaque && store && !vertical
+  // Cache the interval in which every stop comparison stays the same.
+  // Start empty. NaN always misses and uses the original comparison count.
+  let mut lo : Float = 0.0
+  let mut hi : Float = 0.0
+  for y in ry..<(ry + rh) {
     let fy = fi(y) + 0.5
     let row_tx = if has_transform { fy * ts.kx + ts.tx } else { 0.0 }
-    let row_ty = if has_transform && has_radius { fy * ts.sy + ts.ty } else { 0.0 }
+    let row_ty = if has_transform && has_radius { fy * ts.sy + ts.ty } else { fy }
     let mut o = dst.offset_at(rx, y) * 4
-    let mut x = rx
-    while x < rend {
+    for x in rx..<rend {
       let px = fi(x) + 0.5
-      let mut t = if has_transform { px * ts.sx + row_tx } else { px }
+      let mut t = px * sx + row_tx
       if has_radius {
-        let py = if has_transform { px * ts.ky + row_ty } else { fy }
+        let py = px * ky + row_ty
         t = (t * t + py * py).sqrt()
       }
       if spread == 1 {
@@ -293,73 +267,78 @@ fn lowp_try_gradient_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, r
       } else if spread == 3 {
         t = lnormalize(t - lfloor(t))
       }
-      let (rf, gf, bf, af) = if is_es2 {
-        (t * es2_f.r + es2_b.r, t * es2_f.g + es2_b.g, t * es2_f.b + es2_b.b, t * es2_f.a + es2_b.a)
-      } else {
+      if !is_es2 && !(t >= lo && t < hi) {
         let mut gi = 0
+        lo = -Float::from_bits(0x7f800000)
+        hi = Float::from_bits(0x7f800000)
         for k in 1..<g_len {
-          if t >= g_t[k] {
+          let stop = g_t[k]
+          if t >= stop {
             gi += 1
+            if stop > lo { lo = stop }
+          } else if stop < hi {
+            hi = stop
           }
         }
-        let gf_ = g_f[gi]
-        let gb_ = g_b[gi]
-        (t * gf_.r + gb_.r, t * gf_.g + gb_.g, t * gf_.b + gb_.b, t * gf_.a + gb_.a)
+        let factor = g_f[gi]
+        fr = factor.r
+        fg = factor.g
+        fb = factor.b
+        fa = factor.a
+        let bias = g_b[gi]
+        br = bias.r
+        bg = bias.g
+        bb = bias.b
+        ba = bias.a
       }
-      let mut r = f2u16(lnormalize(rf) * 255.0 + 0.5)
-      let mut g = f2u16(lnormalize(gf) * 255.0 + 0.5)
-      let mut b = f2u16(lnormalize(bf) * 255.0 + 0.5)
-      let a = f2u16(af * 255.0 + 0.5)
-      if has_premul {
-        r = div255(mul16(r, a))
-        g = div255(mul16(g, a))
-        b = div255(mul16(b, a))
-      }
-      if tail_mode == 0 {
-        data[o] = (r & 0xFF).to_byte()
-        data[o + 1] = (g & 0xFF).to_byte()
-        data[o + 2] = (b & 0xFF).to_byte()
-        data[o + 3] = (a & 0xFF).to_byte()
-      } else if tail_mode == 1 {
-        if a == 255 {
-          data[o] = (r & 0xFF).to_byte()
-          data[o + 1] = (g & 0xFF).to_byte()
-          data[o + 2] = (b & 0xFF).to_byte()
-          data[o + 3] = 255.to_byte()
-        } else if a != 0 || r != 0 || g != 0 || b != 0 {
-          let ia = inv255(a)
-          data[o] = (w16(r + div255(mul16(data[o].to_int(), ia))) & 0xFF).to_byte()
-          data[o + 1] = (w16(g + div255(mul16(data[o + 1].to_int(), ia))) & 0xFF).to_byte()
-          data[o + 2] = (w16(b + div255(mul16(data[o + 2].to_int(), ia))) & 0xFF).to_byte()
-          data[o + 3] = (w16(a + div255(mul16(data[o + 3].to_int(), ia))) & 0xFF).to_byte()
+      let mut r = lowp_rgb(t * fr + br)
+      let mut g = lowp_rgb(t * fg + bg)
+      let mut b = lowp_rgb(t * fb + bb)
+      let mut a = 255
+      if !direct {
+        if !opaque {
+          a = f2u16((t * fa + ba) * 255.0 + 0.5)
         }
-      } else if tail_mode == 2 {
-        data[o] = (div255(w16(mul16(data[o].to_int(), icov) + mul16(r, cov))) & 0xFF).to_byte()
-        data[o + 1] = (div255(w16(mul16(data[o + 1].to_int(), icov) + mul16(g, cov))) & 0xFF).to_byte()
-        data[o + 2] = (div255(w16(mul16(data[o + 2].to_int(), icov) + mul16(b, cov))) & 0xFF).to_byte()
-        data[o + 3] = (div255(w16(mul16(data[o + 3].to_int(), icov) + mul16(a, cov))) & 0xFF).to_byte()
-      } else {
-        let sr = div255(mul16(r, cov))
-        let sg = div255(mul16(g, cov))
-        let sb = div255(mul16(b, cov))
-        let sa = div255(mul16(a, cov))
-        if sa == 255 {
-          data[o] = (sr & 0xFF).to_byte()
-          data[o + 1] = (sg & 0xFF).to_byte()
-          data[o + 2] = (sb & 0xFF).to_byte()
-          data[o + 3] = 255.to_byte()
-        } else if sa != 0 || sr != 0 || sg != 0 || sb != 0 {
-          let ia = inv255(sa)
-          data[o] = (w16(sr + div255(mul16(data[o].to_int(), ia))) & 0xFF).to_byte()
-          data[o + 1] = (w16(sg + div255(mul16(data[o + 1].to_int(), ia))) & 0xFF).to_byte()
-          data[o + 2] = (w16(sb + div255(mul16(data[o + 2].to_int(), ia))) & 0xFF).to_byte()
-          data[o + 3] = (w16(sa + div255(mul16(data[o + 3].to_int(), ia))) & 0xFF).to_byte()
+        if has_premul {
+          r = div255(mul16(r, a))
+          g = div255(mul16(g, a))
+          b = div255(mul16(b, a))
+        }
+        if tail_mode == 3 {
+          r = div255(mul16(r, cov))
+          g = div255(mul16(g, cov))
+          b = div255(mul16(b, cov))
+          a = div255(mul16(a, cov))
+        }
+        if vertical {
+          if store {
+            simd_fill_rgba8(data, o, rw, lowp_pack_rgba(r, g, b, a))
+          } else if tail_mode == 2 {
+            lowp_lerp_span(data, o, rw, r, g, b, a, cov)
+          } else {
+            lowp_over_span(data, o, rw, r, g, b, a)
+          }
+          break
+        }
+        if !store {
+          if tail_mode == 2 {
+            lowp_lerp_span(data, o, 1, r, g, b, a, cov)
+            o += 4
+            continue
+          }
+          if a != 255 {
+            lowp_over_pixel(data, o, r, g, b, a)
+            o += 4
+            continue
+          }
         }
       }
+      data[o] = (r & 255).to_byte()
+      data[o + 1] = (g & 255).to_byte()
+      data[o + 2] = (b & 255).to_byte()
+      data[o + 3] = (a & 255).to_byte()
       o += 4
-      x += 1
     }
-    y += 1
   }
   true
 }
@@ -381,6 +360,15 @@ fn lowp_lerp_span(data : FixedArray[Byte], start : Int, width : Int, r : Int, g 
     data[o + 3] = div255(mul16(data[o + 3].to_int(), ic) + ac).to_byte()
     o += 4
   }
+}
+
+///|
+fn lowp_over_pixel(data : FixedArray[Byte], o : Int, r : Int, g : Int, b : Int, a : Int) -> Unit {
+  let ia = inv255(a)
+  data[o] = ((r + div255(mul16(data[o].to_int(), ia))) & 255).to_byte()
+  data[o + 1] = ((g + div255(mul16(data[o + 1].to_int(), ia))) & 255).to_byte()
+  data[o + 2] = ((b + div255(mul16(data[o + 2].to_int(), ia))) & 255).to_byte()
+  data[o + 3] = ((a + div255(mul16(data[o + 3].to_int(), ia))) & 255).to_byte()
 }
 
 ///|
@@ -569,12 +557,7 @@ fn lowp_start_xywh(stages : Array[Stage], rx : Int, ry : Int, rw : Int, rh : Int
                 let sg = div255(mul16(g, c))
                 let sb = div255(mul16(b, c))
                 let sa = div255(mul16(a, c))
-                let ia = inv255(sa)
-                let p = o + i * 4
-                data[p] = (w16(sr + div255(mul16(data[p].to_int(), ia))) & 0xFF).to_byte()
-                data[p + 1] = (w16(sg + div255(mul16(data[p + 1].to_int(), ia))) & 0xFF).to_byte()
-                data[p + 2] = (w16(sb + div255(mul16(data[p + 2].to_int(), ia))) & 0xFF).to_byte()
-                data[p + 3] = (w16(sa + div255(mul16(data[p + 3].to_int(), ia))) & 0xFF).to_byte()
+                lowp_over_pixel(data, o + i * 4, sr, sg, sb, sa)
               }
               i += 1
             }
@@ -1040,10 +1023,16 @@ fn LowP::stage(self : LowP, s : Stage) -> Bool {
 }
 
 ///|
+// lnormalize maps NaN to zero, so the rounded input is finite in [0.5, 255.5].
+fn lowp_rgb(x : Float) -> Int {
+  (lnormalize(x) * 255.0 + 0.5).to_int()
+}
+
+///|
 fn LowP::round_to_u16(self : LowP, i : Int, rf : Float, gf : Float, bf : Float, af : Float) -> Unit {
-  self.r[i] = f2u16(lnormalize(rf) * 255.0 + 0.5)
-  self.g[i] = f2u16(lnormalize(gf) * 255.0 + 0.5)
-  self.b[i] = f2u16(lnormalize(bf) * 255.0 + 0.5)
+  self.r[i] = lowp_rgb(rf)
+  self.g[i] = lowp_rgb(gf)
+  self.b[i] = lowp_rgb(bf)
   self.a[i] = f2u16(af * 255.0 + 0.5)
 }
 
