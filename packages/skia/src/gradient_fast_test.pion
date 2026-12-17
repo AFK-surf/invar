@@ -1,0 +1,96 @@
+fn gradient_test_context(count : Int, translucent : Bool) -> Context {
+  let stops : Array[GradientStop] = []
+  for i in 0..<count {
+    let alpha = if translucent { 31 + i * 33 } else { 255 }
+    stops.push(GradientStop::new(fi(i) / fi(count - 1), Color::from_rgba8(231 - i * 37, 11 + i * 41, 137, alpha)))
+  }
+  let id = Transform::identity()
+  let gradient = Gradient::new(stops, .Pad, id, id)
+  let builder = RasterPipelineBuilder::new()
+  if !gradient.push_stages(builder, .Linear, fn(_) { () }, fn(_) { () }) {
+    panic("gradient setup failed")
+  }
+  builder.ctx
+}
+
+fn gradient_test_span(stages : Array[Stage], ctx : Context, width : Int, scratch : LowPScratch) -> Unit {
+  let actual = unwrap_opt(Pixmap::new(width + 5, 4), "gradient target")
+  let expected = unwrap_opt(Pixmap::new(width + 5, 4), "gradient reference")
+  for i in 0..<actual.data.length() {
+    let v = if (i & 3) == 3 { 211 } else { 1 + (i * 71) % 209 }
+    actual.data[i] = v.to_byte()
+    expected.data[i] = v.to_byte()
+  }
+  if !lowp_try_gradient_xywh(stages, 2, 1, width, 2, ctx, actual.as_subpixmap()) {
+    panic("gradient fast path declined")
+  }
+  lowp_start_generic_xywh(stages, 2, 1, width, 2, aa_mask_none, mask_none, ctx, expected.as_subpixmap(), scratch)
+  for i in 0..<actual.data.length() {
+    if actual.data[i] != expected.data[i] {
+      panic("gradient mismatch at byte \{i}, width \{width}")
+    }
+  }
+}
+
+test "gradient scanlines match generic stages across stops, spreads, coverage and tails" {
+  let scratch = LowPScratch::new()
+  // With x starting at 2, the horizontal case hits t = 0 and 1 exactly.
+  let transforms = [
+    Transform::identity(),
+    Transform::from_row(0.125, 0.0, 0.0, 1.0, -0.5625, 0.0),
+    Transform::from_row(0.0, 0.0, 0.375, 1.0, -0.625, 0.0),
+    Transform::from_row(-0.071, 0.023, 0.37, -0.53, 0.59, 0.87),
+    Transform::from_translate(Float::from_bits(0x7fc00000), 0.0),
+    Transform::from_translate(Float::from_bits(0x7f800000), 0.0),
+  ]
+  for count in [2, 3, 6] {
+    for translucent in [false, true] {
+      let ctx = gradient_test_context(count, translucent)
+      for index, ts in transforms {
+        ctx.transform = ts
+        for radial in [false, true] {
+          for spread in 0..<4 {
+            for premul in [false, true] {
+              for mode in 0..<4 {
+                let stages : Array[Stage] = [.SeedShader]
+                if index != 0 { stages.push(.StTransform) }
+                if radial { stages.push(.XYToRadius) }
+                if spread == 1 { stages.push(.PadX1) }
+                if spread == 2 { stages.push(.ReflectX1) }
+                if spread == 3 { stages.push(.RepeatX1) }
+                if count == 2 { stages.push(.EvenlySpaced2StopGradient) } else { stages.push(.StGradient) }
+                if premul { stages.push(.Premultiply) }
+                if mode == 3 { stages.push(.Scale1Float) }
+                if mode >= 2 { stages.push(.LoadDestination) }
+                if mode == 2 { stages.push(.Lerp1Float) }
+                if mode == 3 { stages.push(.StSourceOver) }
+                if mode == 1 { stages.push(.SourceOverRgba) } else { stages.push(.Store) }
+                for coverage in [0.0f, 0.37f, 1.0f] {
+                  ctx.current_coverage = coverage
+                  for width in [1, 3, 15, 16, 17, 33, 513] {
+                    gradient_test_span(stages, ctx, width, scratch)
+                  }
+                  if mode < 2 { break }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+test "gradient interval cache counts equal and unordered boundaries" {
+  let ctx = gradient_test_context(6, false)
+  let stops = ctx.gradient.t_values
+  stops[1] = 0.5
+  stops[2] = 0.25
+  stops[3] = 0.5
+  stops[4] = 0.5
+  let scratch = LowPScratch::new()
+  for sx in [0.125f, -0.125f] {
+    ctx.transform = Transform::from_row(sx, 0.0, 0.0, 1.0, 0.5 - sx * 6.5, 0.0)
+    gradient_test_span([.SeedShader, .StTransform, .RepeatX1, .StGradient, .SourceOverRgba], ctx, 33, scratch)
+  }
+}
