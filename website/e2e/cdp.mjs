@@ -75,7 +75,8 @@ export async function openBrowser({ dist, name, chromeArgs = [], timeoutMs = 600
     server.close();
     try { fs.rmSync(userDir, { recursive: true, force: true }); } catch {}
   };
-  const fail = (msg) => { console.error(`FAIL: ${msg}`); cleanup(); process.exit(1); };
+  const progress = { phase: 'launch', backendInfo: null, navToFirstFrameMs: null };
+  const fail = (msg) => { console.error(`FAIL: ${msg} [${name}] ${JSON.stringify(progress)}`); cleanup(); process.exit(1); };
   timer = setTimeout(() => fail(`timed out\n${stderr.slice(-800)}`), timeoutMs);
   process.on('uncaughtException', (e) => fail(e && e.stack ? e.stack : String(e)));
   process.on('unhandledRejection', (e) => fail(e && e.stack ? e.stack : String(e)));
@@ -129,6 +130,37 @@ export async function openBrowser({ dist, name, chromeArgs = [], timeoutMs = 600
     if (r.exceptionDetails) throw new Error(`${expression}: ${JSON.stringify(r.exceptionDetails)}`);
     return r.result.value;
   };
+  // Subscribe before navigating. A previous document may still have a ready canvas.
+  async function waitAppSettled(url, timeout) {
+    Object.assign(progress, { url, ready: false, phase: 'navigate', backendInfo: null, navToFirstFrameMs: null });
+    const committed = next('Page.frameNavigated');
+    const { frameId, errorText } = await send('Page.navigate', { url });
+    if (errorText) fail(errorText);
+    const { frame } = await committed;
+    if (frame.parentId || frame.id !== frameId || frame.url !== url) fail('unexpected navigation to ' + frame.url);
+    progress.phase = 'first frame';
+    const deadline = Date.now() + timeout;
+    do {
+      const state = await evaluate(`({
+        error: window.__bootError,
+        backendInfo: window.__mbhost?.backendInfo() ?? null,
+        navToFirstFrameMs: window.__perf?.navToFirstFrameMs ?? null,
+        ready: window.__invarReady === true && !!window.__mbhost &&
+          !window.__mbhost.isShaderWaiting() && document.getElementById('c')?.width > 0
+      })`);
+      Object.assign(progress, state);
+      if (state.error) fail('app boot failed: ' + state.error);
+      if (state.ready) {
+        progress.phase = 'present';
+        await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        progress.phase = 'settled';
+        console.log(`[${name}] ${JSON.stringify(progress)}`);
+        return state;
+      }
+      await sleep(100);
+    } while (Date.now() < deadline);
+    fail('app did not reach first frame (window.__invarReady / shader wait)');
+  }
   const pass = (msg) => { console.log(`PASS: ${msg}`); cleanup(); process.exit(0); };
-  return { origin, send, next, on, evaluate, fail, pass, cleanup };
+  return { origin, send, next, on, evaluate, fail, pass, cleanup, waitAppSettled, progress };
 }

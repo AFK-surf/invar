@@ -294,6 +294,7 @@ pub fn build_site(root : view::View, cfg : SiteConfig) -> Site {
   lg::page_shell_node(
     root,
     fn(body : view::View) {
+      site.anchor("body", body)
       body.width_share(1.0).ground(ground)
       hero(site, body)
       // (what is under the hero made one part a frame after the first: the first frame is the bar's and the
@@ -556,22 +557,32 @@ pub fn Site::settle_pending(self : Site, at : view::View) -> Unit {
     at.at_moment(at.cause_at() + 1.0, fn() { if !moved() { self.go_to(key) } }) |> ignore
     return
   }
-  // (where the page is expected to be: where it was asked, then where each put left it; a hand moving it from there,
-  // or on it, gives up every put after)
-  let expected : signals::Ref[Double] = signals::ref_new(from)
-  let cancelled = signals::ref_new(false)
-  let put = fn() {
-    if cancelled.v || self.scroll.in_hand() || (self.scroll.at(self.root.tree) - expected.v).abs() > 1.0 {
-      cancelled.v = true
-      return
-    }
-    self.jump(key)
-    expected.v = self.scroll.at(self.root.tree)
+  at.at_moment(at.cause_at() + 1.0, fn() { self.place_chapter(at, key, from, 0) }) |> ignore
+}
+
+///|
+/// Arm each correction only after the last put. A late host frame can otherwise exhaust
+/// all three deadlines before the next layout. Stop as soon as the hand takes over.
+fn Site::place_chapter(self : Site, at : view::View, key : String, expected : Double, step : Int) -> Unit {
+  if self.scroll.in_hand() || (self.scroll.at(self.root.tree) - expected).abs() > 1.0 {
+    return
   }
-  let t = at.cause_at()
-  at.at_moment(t + 1.0, put) |> ignore
-  at.at_moment(t + 200.0, put) |> ignore
-  at.at_moment(t + 600.0, put) |> ignore
+  self.jump(key)
+  if step < 2 {
+    let left = self.scroll.at(self.root.tree)
+    let delay = if step == 0 { 200.0 } else { 400.0 }
+    at.at_moment(at.cause_at() + delay, fn() { self.place_chapter(at, key, left, step + 1) }) |> ignore
+  }
+}
+
+///|
+/// Measure both ends in the same layout, independent of any scroll just requested.
+fn Site::chapter_offset(self : Site, key : String) -> Option[Double] {
+  guard self.node("body") is Some(body) else { return None }
+  guard self.node(key) is Some(v) else { return None }
+  let (_, by, _, _) = body.laid_window_now()
+  let (_, y, _, _) = v.laid_window_now()
+  Some(y - by - anchor_top)
 }
 
 ///|
@@ -579,12 +590,8 @@ pub fn Site::settle_pending(self : Site, at : view::View) -> Unit {
 pub fn Site::jump(self : Site, key : String) -> Unit {
   self.glides.v = self.glides.v + 1
   self.glide.v = None
-  match self.node(key) {
-    Some(v) => {
-      let (_, y, _, _) = v.laid_window_now()
-      self.scroll.put(self.scroll.at(self.root.tree) + y - anchor_top)
-    }
-    None => ()
+  if self.chapter_offset(key) is Some(to) {
+    self.scroll.put(to)
   }
 }
 
@@ -596,14 +603,7 @@ pub fn Site::go_to(self : Site, key : String) -> Unit {
     self.pending.v = Some((key, true, self.scroll.at(self.root.tree)))
     return
   }
-  let to = match self.node(key) {
-    Some(v) => {
-      let (_, y, _, _) = v.laid_window_now()
-      self.scroll.at(self.root.tree) + y - anchor_top
-    }
-    None => 0.0
-  }
-  self.glide_to(to)
+  self.glide_to(self.chapter_offset(key).unwrap_or(0.0))
 }
 
 ///|

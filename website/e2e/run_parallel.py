@@ -3,10 +3,11 @@
 <log dir>/<name>.log.
 
 A task name may append `@dep1,dep2` to start only once every named dependency has exited 0; tasks without `@` start
-immediately. The first to fail (or not start) stops the rest at once (each whole group: SIGTERM, SIGKILL 2 s later),
+as soon as their pool has a free slot. The first to fail (or not start) stops the rest at once (each whole group: SIGTERM, SIGKILL 2 s later),
 as does a SIGTERM or SIGINT to this one (then 143 or 130); once every one is gone, each log is shown in the order given
 (a failed or stopped one's on stderr, marked) and the first failure's exit code returned.
-  python3 website/e2e/run_parallel.py <log dir> <name[@dep,...]> <command...> [:: <name[@dep,...]> <command...>]...
+Prefix a task with pool/ to share a concurrency limit. Ready tasks take slots in declaration order.
+  python3 website/e2e/run_parallel.py <log dir> [--pool name=limit]... <name[@dep,...]> <command...> [:: <name[@dep,...]> <command...>]...
 """
 import os
 import signal
@@ -32,6 +33,17 @@ def kill_groups(procs, sig):
 
 
 def parse_specs(args):
+    limits, pools = {}, {}
+    while args[:1] == ['--pool']:
+        if len(args) < 2:
+            raise ValueError('expected --pool name=limit')
+        pool, _, limit = args[1].partition('=')
+        if not pool or pool in limits or not limit.isdecimal() or int(limit) < 1:
+            raise ValueError(f'invalid pool {args[1]!r}')
+        limits[pool] = int(limit)
+        args = args[2:]
+    if not args:
+        raise ValueError('no tasks')
     specs, cur = [], []
     for a in args + ['::']:
         if a != '::':
@@ -45,6 +57,11 @@ def parse_specs(args):
                 deps = [d for d in dep_str.split(',') if d]
             else:
                 name, deps = raw_name, []
+            if '/' in name:
+                pool, name = name.split('/', 1)
+                if pool not in limits:
+                    raise ValueError(f'unknown pool {pool!r}')
+                pools[name] = pool
             if not name:
                 raise ValueError(f'empty task name in {raw_name!r}')
             specs.append((name, deps, cmd))
@@ -71,16 +88,16 @@ def parse_specs(args):
         state[n] = 2
     for name in names:
         visit(name)
-    return specs
+    return specs, pools, limits
 
 
 def main(argv):
     if len(argv) < 3:
-        print('usage: run_parallel.py <log dir> <name[@dep,...]> <cmd...> [:: ...]', file=sys.stderr)
+        print('usage: run_parallel.py <log dir> [--pool name=limit]... <[pool/]name[@dep,...]> <cmd...> [:: ...]', file=sys.stderr)
         return 2
     logs = argv[0]
     try:
-        specs = parse_specs(argv[1:])
+        specs, pools, slots = parse_specs(argv[1:])
     except ValueError as e:
         print(f'FAIL: {e}', file=sys.stderr)
         return 2
@@ -96,7 +113,8 @@ def main(argv):
             progressed = False
             still_pending = []
             for name, deps, cmd in pending:
-                if stop_code or code:
+                pool = pools.get(name)
+                if stop_code or code or (pool and not slots[pool]):
                     still_pending.append((name, deps, cmd))
                     continue
                 if all(d in succeeded for d in deps):
@@ -105,6 +123,8 @@ def main(argv):
                             p = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
                             running.append((name, p, time.monotonic()))
                             started.append((name, p))
+                            if pool:
+                                slots[pool] -= 1
                             progressed = True
                         except OSError as e:
                             log.write(f'could not start {cmd[0]}: {e}\n'.encode())
@@ -123,6 +143,8 @@ def main(argv):
                 else:
                     progressed = True
                     said[name] = rc
+                    if name in pools:
+                        slots[pools[name]] += 1
                     dur[name] = time.monotonic() - t0
                     if rc == 0:
                         succeeded.add(name)

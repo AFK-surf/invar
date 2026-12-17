@@ -14,7 +14,7 @@ if (!dist || !fs.existsSync(path.join(dist, 'index.html'))) {
   console.error('usage: node website/e2e/slider_hand.mjs <lg_web web dist>');
   process.exit(2);
 }
-const { origin, send, next, evaluate, fail, pass } = await openBrowser({
+const { origin, send, waitAppSettled, progress, fail, pass } = await openBrowser({
   dist, name: 'slider-hand', timeoutMs: Number(process.env.SLIDER_HAND_TIMEOUT_MS || 60000),
   chromeArgs: ['--use-gl=angle', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
     '--enable-webgl', '--ignore-gpu-blocklist'],
@@ -30,24 +30,7 @@ await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints
 await send('Emulation.setEmulatedMedia', { features: [
   { name: 'prefers-reduced-transparency', value: 'reduce' }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
 await send('Page.enable');
-const committed = next('Page.frameNavigated');
-await send('Page.navigate', { url });
-await committed;
-// The canvas is sized before the GPU backend is ready. Wait for the app to draw.
-let ready = false;
-for (let i = 0; i < 300; i++) {
-  const state = await evaluate(`({
-    error: window.__bootError,
-    ready: window.__invarReady === true && globalThis.__mbhost &&
-      !globalThis.__mbhost.isShaderWaiting?.() && document.getElementById("c")?.width > 0
-  })`).catch(() => ({}));
-  if (state.error) fail(`app boot failed: ${state.error}`);
-  if (state.ready) { ready = true; break; }
-  await sleep(100);
-}
-if (!ready) fail('app did not reach first frame (window.__invarReady / shader wait)');
-// Let the browser present the frame before sampling the readout.
-await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+await waitAppSettled(url, 30000);
 
 // The Studio's Controls page on a 1280 x 1000 window: the "Bezel Depth" slider (4-40, at 22) and its readout, where
 // the app lays them out (as a ui::Tester of lg_pages::gallery at that size finds them).
@@ -65,16 +48,19 @@ const touchTap = async (x, y) => {
 const mouse = (type, x, y) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, pointerType: 'mouse' });
 
 if (process.env.SLIDER_HAND_DUMP) fs.writeFileSync(process.env.SLIDER_HAND_DUMP, Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+progress.phase = 'still';
 const start = await shot();
 // (the page still: nothing but the presses below may change what is read)
 await settle();
 if ((await shot()) !== start) fail('the readout changed with nothing pressed: the page is not still, so it cannot tell a press');
 // 1. A finger's tap on the track's left end (the thumb is at 74%): nothing moves.
+progress.phase = 'touch';
 await touchTap(track.x + track.w * 0.05, cy);
 await settle();
 const afterTouch = await shot();
 if (afterTouch !== start) fail("a finger's tap on the Bezel Depth track moved it (the value shown changed)");
 // 2. Then the mouse: a click on the track's left end jumps the value there.
+progress.phase = 'click';
 await mouse('mousePressed', track.x + track.w * 0.08, cy);
 await sleep(60);
 await mouse('mouseReleased', track.x + track.w * 0.08, cy);
@@ -82,6 +68,7 @@ await settle();
 const afterClick = await shot();
 if (afterClick === afterTouch) fail("after a finger, a mouse's click on the Bezel Depth track did not move it (the host still took the mouse for a finger)");
 // 3. A mouse press on the track's right end, dragged on to the middle: it jumps, then follows.
+progress.phase = 'drag';
 await mouse('mousePressed', track.x + track.w * 0.9, cy);
 await sleep(200);
 const jumped = await shot();

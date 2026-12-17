@@ -49,11 +49,11 @@ step "fmt"
 #     on `site_bundler`: `shell_check` (--shell-only positive & negative checks)
 #     on `lg_web`: `slider_hand` (lg::Slider touch/mouse E2E in Studio)
 #     on `app_build,site_bundler,lg_web`: `bundle_page` (dist bundle + check_page.mjs)
-#     on `bundle_page`: `site_p1`, `site_p2`, `site_p3` (3-way balanced browser E2E)
-# - Off-critical-path unit tests & static audits (nice -n 5, started at T=0, never blocking browser launch):
+#     on `bundle_page`: `site_p3`, `site_p2`, `site_p1` (share two browser slots with the slider)
+# - Off-critical-path unit tests & static audits (nice -n 5, two at a time on a four-core runner):
 #     `test_site`, `test_app`, `test_phone`, `audit_app`, `audit_phone`
 # (pionc's CAS takes writers at once: CI's jobs share one already; the whole repository's audit runs in linux-x86_64.)
-together \
+together --pool browser=2 --pool background=2 \
   app_build sh -c 'PIONC="$1" python3 scripts/invar web build --pkg website/app --out "$2/app" --json > "$2/app_build.json" || { [ ! -s "$2/app_build.json" ] || { echo "== app_build.json" >&2; cat "$2/app_build.json" >&2; }; exit 1; }' sh "$PIONC" "$TMPD" :: \
   site_bundler "$PIONC" build website -o "$TMPD/invar_site" :: \
   lg_web sh -c '
@@ -96,7 +96,7 @@ together \
       exit 1
     fi
   ' sh "$TMPD" "$ROOT_DIR" :: \
-  slider_hand@lg_web node website/e2e/slider_hand.mjs "$TMPD/lg_web" :: \
+  browser/slider_hand@lg_web node website/e2e/slider_hand.mjs "$TMPD/lg_web" :: \
   bundle_page@app_build,site_bundler,lg_web sh -c '
     set -eu
     TMPD="$1"; ROOT_DIR="$2"
@@ -104,14 +104,14 @@ together \
     (cd "$TMPD" && "$TMPD/invar_site" "$TMPD/dist" --app-dir "$TMPD/app" --studio-dir "$TMPD/lg_web" --pion-url https://pion.run --src "$ROOT_DIR/website") >/dev/null
     node website/check_page.mjs "$TMPD/dist" website
   ' sh "$TMPD" "$ROOT_DIR" :: \
-  site_p1@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p1 :: \
-  site_p2@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p2 :: \
-  site_p3@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p3 :: \
-  test_site nice -n 5 "$PIONC" test website :: \
-  test_app nice -n 5 "$PIONC" test website/app :: \
-  test_phone nice -n 5 sh -c '"$1" check website/phone_demo && "$1" test website/phone_demo' sh "$PIONC" :: \
-  audit_app nice -n 5 sh -c 'out=$(PIONC="$1" python3 scripts/invar audit --json --require-reactive website/app) || { printf "%s\n" "$out"; exit 1; }' sh "$PIONC" :: \
-  audit_phone nice -n 5 sh -c 'out=$(PIONC="$1" python3 scripts/invar audit --json --require-reactive website/phone_demo) || { printf "%s\n" "$out"; exit 1; }' sh "$PIONC"
+  browser/site_p3@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p3 :: \
+  browser/site_p2@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p2 :: \
+  browser/site_p1@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p1 :: \
+  background/test_site nice -n 5 "$PIONC" test website :: \
+  background/test_app nice -n 5 "$PIONC" test website/app :: \
+  background/test_phone nice -n 5 sh -c '"$1" check website/phone_demo && "$1" test website/phone_demo' sh "$PIONC" :: \
+  background/audit_app nice -n 5 sh -c 'out=$(PIONC="$1" python3 scripts/invar audit --json --require-reactive website/app) || { printf "%s\n" "$out"; exit 1; }' sh "$PIONC" :: \
+  background/audit_phone nice -n 5 sh -c 'out=$(PIONC="$1" python3 scripts/invar audit --json --require-reactive website/phone_demo) || { printf "%s\n" "$out"; exit 1; }' sh "$PIONC"
 step "pipeline (builds, page checks, browser E2E, unit tests & audits)"
 
 echo "PASS: invar website (pure-Invar app + bundler + phone_demo tests, audits, page checks and browser E2E)"

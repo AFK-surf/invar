@@ -33,7 +33,7 @@ if (!VALID_PARTS.includes(part)) {
 // (each step's time since the start, in the log: what a slow run spent where)
 const T0 = Date.now();
 const mark = (what) => console.log(`[site${part === 'all' ? '' : `-${part}`} +${((Date.now() - T0) / 1000).toFixed(1)}s] ${what}`);
-const { origin, send, next, on, evaluate, fail, pass } = await openBrowser({
+const { origin, send, next, on, evaluate, fail, pass, waitAppSettled, progress } = await openBrowser({
   dist, name: part === 'all' ? 'site' : `site-${part}`, timeoutMs: Number(process.env.CHECK_SITE_TIMEOUT_MS || 120000),
   chromeArgs: ['--use-gl=angle', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
     '--enable-webgl', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
@@ -43,7 +43,11 @@ const { origin, send, next, on, evaluate, fail, pass } = await openBrowser({
 const BENTO = ['invar-arc-light', 'invar-shadcn-light', 'pinshot-markup', 'screenreplay-', 'kitebar-', 'mujica-daw', 'kozo-editor', 'prismvr-', 'droppass-agents', 'glance-popup'];
 // Every request the page sends, as it sends it (not only those that finished), since the last load.
 let asked = [];
-on('Network.requestWillBeSent', (p) => asked.push(p.request.url.split('/').pop()));
+on('Network.requestWillBeSent', (p) => {
+  const file = p.request.url.split('/').pop();
+  asked.push(file);
+  if (BENTO.some(b => file.startsWith(b)) || file.endsWith('.mp4')) progress.media?.push(file);
+});
 const askedFor = (pre) => asked.some((r) => r.startsWith(pre));
 // Requests held back by `Fetch` (step 3) or refused (step 5).
 let hold = null, refuse = null;
@@ -125,23 +129,21 @@ async function leave() {
 async function start(query = '') {
   await leave();
   asked = [];
-  const committed = next('Page.frameNavigated');
-  await send('Page.navigate', { url: `${origin}/index.html${query}` });
-  await committed;
-  for (let i = 0; i < 400; i++) {
-    const v = await evaluate('({ r: window.__invarReady === true, e: window.__bootError || null })').catch(() => ({}));
-    if (v.e) fail(`the app did not start: ${v.e}`);
-    if (v.r) {
-      await evaluate('window.__fatal = 0; addEventListener("invar:fatal", () => { window.__fatal = 1 }); true');
-      return;
-    }
-    await sleep(100);
-  }
-  fail('no first frame (window.__invarReady never true)');
+  progress.media = [];
+  progress.wheelY = 0;
+  delete progress.openingTrace;
+  return waitAppSettled(`${origin}/index.html${query}`, 40000);
 }
 async function firstScreen(w, h, mobile) {
   await size(w, h, mobile);
-  await start();
+  const { backendInfo, navToFirstFrameMs } = await start();
+  // A desktop URL without an override requests WebGPU. Software adapters may fall back.
+  if (!mobile && (backendInfo.requested !== 'webgpu' ||
+      !(backendInfo.backend === 'webgpu' ? backendInfo.fallbackReason === null :
+        backendInfo.backend === 'webgl2' && backendInfo.fallbackReason?.startsWith('wgpu-')) ||
+      !Number.isFinite(navToFirstFrameMs) || navToFirstFrameMs <= 0 || navToFirstFrameMs > 40000)) {
+    fail('invalid default desktop backend or first frame time');
+  }
   // (a software GPU shared with other browsers can still be fading the scene in at 1.5 s: the screen taken again every
   // 250 ms until it is drawn, for at most 6 s in all, the bars themselves never lowered)
   await sleep(1500);
@@ -169,6 +171,7 @@ const click = async (x, y) => {
 const wheel = async (n, dy = 400) => {
   for (let i = 0; i < n; i++) {
     await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 720, y: 600, deltaX: 0, deltaY: dy });
+    progress.wheelY += dy;
     await sleep(80);
   }
 };
@@ -176,6 +179,9 @@ const until = async (cond, ms = 12000) => { for (let t = 0; t < ms; t += 150) { 
 
 await send('Page.enable');
 await send('Runtime.enable');
+await send('Page.addScriptToEvaluateOnNewDocument', {
+  source: 'window.__fatal = 0; addEventListener("invar:fatal", () => { window.__fatal = 1 });',
+});
 await send('Network.enable');
 // (each load from the server: what the steps hold back or refuse is never served from a cache)
 await send('Network.setCacheDisabled', { cacheDisabled: true });
@@ -219,6 +225,7 @@ async function playersAndFailures() {
   // 3. players let go with their cards: the clips' bytes held back, the bento made again at three widths, twice
   hold = /\.mp4$/;
   await start('?at=apps');
+  progress.phase = 'held clips';
   if (!await until(async () => held.length > 0, 30000)) fail('no clip request was held back: the players were never made');
   const before = await evaluate('document.querySelectorAll("video").length');
   if (before < 1) fail('no player was made for the clips held back');
@@ -239,14 +246,17 @@ async function playersAndFailures() {
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await size(1440, 900, false);
   await start('?at=apps&reduced=1');
+  progress.phase = 'first poster';
   // (a slow software GPU makes the page's parts a frame at a time: the bento's first row waited for, then its second
   // scrolled in and waited for, however long that takes)
   if (!await until(async () => askedFor('screenreplay-clips-en'), 30000)) fail('with reduced motion the ScreenReplay poster was not shown');
+  mark('first poster requested');
+  progress.phase = 'second poster';
   await wheel(2, 300);
   if (!await until(async () => askedFor('kitebar-poster'), 30000)) fail('with reduced motion the Kitebar poster was not shown');
   await sleep(800);
   if (asked.some((r) => r.endsWith('.mp4'))) fail(`with reduced motion a clip was fetched: ${asked.filter((r) => r.endsWith('.mp4')).join(', ')}`);
-  mark('4. reduced motion');
+  mark('4. reduced motion ' + JSON.stringify({ wheelY: progress.wheelY, media: progress.media }));
 
   // 5. a runtime module that does not load: its error and a Reload, not a stuck bar
   refuse = /^pion_host_bridge\.[0-9a-f]{8}\.mjs$/;
@@ -254,6 +264,7 @@ async function playersAndFailures() {
   await leave();
   await send('Emulation.setEmulatedMedia', { features: [] });
   asked = [];
+  progress.phase = 'broken';
   await send('Page.navigate', { url: `${origin}/index.html?broken=1` });
   const shown = await until(() => evaluate(`(() => { const b = document.getElementById("boot"), e = document.getElementById("boot-e"), r = b && b.querySelector("button");
   return !!(b && b.classList.contains("err") && e && e.textContent.trim().length > 10 && r && getComputedStyle(r).display !== "none"); })()`), 10000);
@@ -266,6 +277,7 @@ async function playersAndFailures() {
   const noWasm = await send('Page.addScriptToEvaluateOnNewDocument', { source: 'try { Object.defineProperty(window, "WebAssembly", { value: undefined, configurable: true }) } catch (e) {}' });
   await leave();
   asked = [];
+  progress.phase = 'nowasm';
   await send('Page.navigate', { url: `${origin}/index.html?nowasm=1` });
   const shownNoWasm = await until(() => evaluate(`(() => { const b = document.getElementById("boot"), e = document.getElementById("boot-e"), r = b && b.querySelector("button");
   return !!(b && b.classList.contains("err") && e && /WebAssembly/.test(e.textContent) && r && getComputedStyle(r).display !== "none"); })()`), 10000);
@@ -291,7 +303,7 @@ async function openingAfterShaderWait() {
     Object.defineProperty(window, '__mbhost', { configurable: true, set(H) {
       Object.defineProperty(window, '__mbhost', { configurable: true, writable: true, value: H });
       const present = H.present, waiting = H.isShaderWaiting, post = H.post;
-      const trace = window.openingTrace = { visibility: [], deferred: 0, drift: 0 };
+      const trace = window.openingTrace = { frames: 0, visibility: [], deferred: 0, drift: 0 };
       let cached;
       H.isShaderWaiting = () => !!cached || waiting();
       H.post = (channel, value, bytes) => {
@@ -306,6 +318,8 @@ async function openingAfterShaderWait() {
           if (buf[i + 5] === 6 && Math.abs(buf[i] + buf[i + 2] / 2 - 720) < 2 &&
               Math.abs(buf[i + 1] + buf[i + 3] / 2 - 300) < 5) width = buf[i + 2];
         }
+        trace.frames++;
+        if (width > 0) trace.firstSeenWidth ??= width;
         if (!trace.start && width > 0 && width < 168) {
           trace.start = performance.now();
           trace.first = width;
@@ -336,12 +350,16 @@ async function openingAfterShaderWait() {
   await start('?lang=en');
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: hook.identifier });
   // Cold shader compilation, the simulated wait and the spring each get a fresh deadline.
-  let t = await evaluate('window.openingTrace');
+  const readTrace = async () => {
+    progress.openingTrace = await evaluate('window.openingTrace');
+    return progress.openingTrace;
+  };
+  let t = await readTrace();
   const waitFor = async (match, message) => {
     // Keep a matching snapshot: the next CDP read can see the drop bounce away from 168.
     if (t && match(t)) return;
     if (!await until(async () => {
-      t = await evaluate('window.openingTrace');
+      t = await readTrace();
       return t && match(t);
     }, 20000)) fail(message + ': ' + JSON.stringify(t));
   };
