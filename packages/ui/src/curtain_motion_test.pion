@@ -109,6 +109,7 @@ test "drawer motion with a blur and a zoom draws its section out of focus and sm
         row.box(fn(b : view::View) {
           b.height(30.0)
           if k > 0 && k < 5 { b.bg(0x224466FFL) |> ignore }
+          if k == 5 { b.bg(0x664422FFL) |> ignore }
         }) |> ignore
       }, est=30.0, place=place, flips=false, at_once=false) |> ignore
     }) |> ignore
@@ -138,6 +139,20 @@ test "drawer motion with a blur and a zoom draws its section out of focus and sm
       debug_assert(blur >= 0.0 && blur <= 6.0, "blur \{blur}, step \{step}")
       debug_assert(if opening { blur <= last + 0.001 } else { blur >= last - 0.001 }, "blur goes one way: \{last} to \{blur}, opening=\{opening}")
       last = blur
+      // (drawn as one section: each row's ground that begins within what is open, over the row under the section,
+      // begins where the one over it ends, whatever is cut of either)
+      let rows : Array[(Double, Double, Double)] = []
+      let mut under = 0.0
+      for d in t.drawn() {
+        if d.ground == 0x224466FFL && d.h > 0.0 { rows.push((d.y, d.h, d.w / 240.0)) }
+        if d.ground == 0x664422FFL { under = d.y }
+      }
+      for i in 1..<rows.length() {
+        // (the section's top is at 30, under its heading; what is open of it reaches the row under it)
+        if (rows[i].0 - 30.0) / rows[i].2 >= under - 30.0 - 0.5 { continue }
+        let gap = rows[i].0 - (rows[i - 1].0 + rows[i - 1].1)
+        debug_assert(gap.abs() < 0.35, "rows meet: \{gap} between \{rows[i - 1].0}+\{rows[i - 1].1} and \{rows[i].0}, step \{step}, opening=\{opening}")
+      }
       if blur > 1.0 && blur < 5.0 {
         middle = true
         debug_assert(w > 216.0 - 0.001 && w < 240.0, "smaller while out of focus: \{w}")
