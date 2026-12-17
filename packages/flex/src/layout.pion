@@ -611,6 +611,8 @@ struct LayoutFrame {
   reuse : Bool
   grid : Double
   absolute : Bool
+  abs_auto_w : Bool
+  abs_auto_h : Bool
   first_asked : Int
   first_wanted : Int
   first_out : Double
@@ -697,6 +699,8 @@ fn start_layout() -> Option[LayoutFrame] {
       reuse: st.reusing,
       grid: st.placing_grid,
       absolute: st.absolute_seen,
+      abs_auto_w: st.abs_auto_w,
+      abs_auto_h: st.abs_auto_h,
       first_asked: st.first_asked,
       first_wanted: st.first_wanted,
       first_out: st.first_out,
@@ -705,6 +709,8 @@ fn start_layout() -> Option[LayoutFrame] {
       cap_w: st.measure_cap_w,
       capped_hit: st.measure_capped_hit,
     }
+    st.abs_auto_w = false
+    st.abs_auto_h = false
     st.first_asked = 0
     st.first_wanted = 0
     st.first_told_base = undef
@@ -737,6 +743,8 @@ fn finish_layout(outer : Option[LayoutFrame]) -> Unit {
     st.reusing = frame.reuse
     st.placing_grid = frame.grid
     st.absolute_seen = frame.absolute
+    st.abs_auto_w = frame.abs_auto_w
+    st.abs_auto_h = frame.abs_auto_h
     st.first_asked = frame.first_asked
     st.first_wanted = frame.first_wanted
     st.first_out = frame.first_out
@@ -1832,7 +1840,14 @@ fn size_uncached_raw(node : Node, s : Style, kw : Double, kh : Double, aw : Doub
       b.max_h = undef
     }
   }
+  // A definite size breaks the chain of boxes sized by the animated child.
+  let stop_w = st.abs_auto_w && (known(b.w) || b.min_w == b.max_w)
+  let stop_h = st.abs_auto_h && (known(b.h) || b.min_h == b.max_h)
+  if stop_w { st.abs_auto_w = false }
+  if stop_h { st.abs_auto_h = false }
   let width = size_with_box(node, s, b, kw, kh, aw, ah, perform)
+  if stop_w { st.abs_auto_w = true }
+  if stop_h { st.abs_auto_h = true }
   st.box_depth = d
   width
 }
@@ -2831,6 +2846,14 @@ fn layout_flex(node : Node, b : Box, w0 : Double, h0 : Double, aw : Double, ah :
           kc = fmax(inner_cross - margin_cross, 0.0)
         }
         let avail_m = if known(held_main) { held_main - margin_main } else { undef }
+        // An auto-sized absolute box was measured with this item's animated extent.
+        // Its second pass must still measure the item at its full size, even through
+        // auto-sized wrappers, or come_height applies the same animation twice.
+        let avail_m = if !no_come && (if row { st.abs_auto_w } else { st.abs_auto_h }) &&
+        known(cs.extra_dims.come_style.come_now) && cs.extra_dims.come_style.come_across == row &&
+        cs.extra_dims.come_style.come_whole > avail_m {
+          cs.extra_dims.come_style.come_whole
+        } else { avail_m }
         let avail_c = if known(avail_cross) { avail_cross - margin_cross } else { undef }
         // (in a compute that reuses, one touched above in this one and nothing kept: touch as size_node has it does
         // nothing more, and what it is measured to comes out as there)
@@ -5419,9 +5442,18 @@ fn place_absolute(cb : Node, parent : Node, c : Node, ox : Double, oy : Double) 
   if known(h) {
     h = clamp_size(h, b.min_h, b.max_h)
   }
+  let was_w = st.abs_auto_w
+  let was_h = st.abs_auto_h
+  // Measure under the containing block's constraints, independent of any outer pass.
+  st.abs_auto_w = false
+  st.abs_auto_h = false
   let fw = size_node(c, w, h, if known(w) { w } else { cw }, if known(h) { h } else { ch }, cw, ch, false)
   let fh = st.out_h
+  st.abs_auto_w = !known(w)
+  st.abs_auto_h = !known(h)
   let rw = size_node(c, fw, fh, fw, fh, cw, ch, true)
+  st.abs_auto_w = was_w
+  st.abs_auto_h = was_h
   let rh = st.out_h
   c.width = rw
   c.height = rh

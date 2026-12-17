@@ -2591,10 +2591,18 @@ pub fn View::scrolls(self : View, s : Scroll, build : (View) -> Unit, slop? : Do
     // (across: its start and its end, as wide as it is)
     // (down, less what is pinned over its foot: what is brought comes to rest over that, not under it; and under what
     // floats over its top (`top_covered`, what its page says lies there))
+    // While growing, flex lays the content out at the full size and clips it.
+    // Reveal against that same size (also the content's right edge in RTL), so
+    // the focus does not scroll past its destination and snap back as we grow.
+    let n = self.tree.nodes[self.at]
+    let cur = if across { n.flex.width } else { n.flex.height }
+    let room = if n.coming() && n.flex.style.come_across() == across && n.flex.style.come_goal() > cur {
+      n.flex.style.come_goal()
+    } else { cur }
     let vh = if across {
-      self.tree.nodes[self.at].flex.width
+      room
     } else {
-      self.tree.nodes[self.at].flex.height -
+      room -
       dmax(dmax(0.0, signals::untracked(s.foot_covered)), signals::untracked(fn() { self.keyboard_cover() }))
     }
     let tc = if across { 0.0 } else { dmax(0.0, signals::untracked(fn() { (s.top_cover)() })) }
