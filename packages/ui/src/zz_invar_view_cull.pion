@@ -346,23 +346,76 @@ fn view_glass_groups(s : FixedArray[Float], n0 : Int, n : Int, tags : Array[Floa
 ///|
 /// Whether instance `b` of `s`, belonging to no glass capture and kept in no head's room, draws nothing but where it
 /// lies, so that wholly off the window it draws nothing at all: a plain rect, glyph, shadow, picture, shape or line
-/// (kind 0, 1, 2, 3, 4, 10, 11, 16 or 18), nothing inked by a capture, turned, faded apart or cut out of (slots 23, 32,
-/// 53-59), no texture but a decoded picture's and no cycle's tag (slot 20), in a clip of its own reaching past the
-/// window's edge (in one within it, cut by that clip as ever).
-fn view_plain_inst_off_window(s : FixedArray[Float], b : Int, w : Double, h : Double) -> Bool {
+/// (kind 0, 1, 2, 3, 4, 10, 11, 16 or 18), nothing inked by a capture nor turned (slots 23, 32), no texture but a
+/// decoded picture's and no cycle's tag (slot 20): one drawing nothing in what of its own clip lies in the window
+/// (view_inst_off_clip_window), in a clip said on every side (view_clip_said). Faded towards a cut or not (slots 52-59:
+/// a fade only takes from what it draws).
+fn view_plain_inst_off_window(s : FixedArray[Float], b : Int, w : Double, h : Double, scale : Double) -> Bool {
+  view_plain_inst(s, b) &&
+  // (in a clip said on every side: one said unclipped on any (an overlay hung over the window, a sheet below a window
+  // grown short for the keyboard) may be moved into it after the frame is drawn, kept as ever)
+  view_clip_said(s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double()) &&
+  view_inst_off_clip_window(s, b, w, h, scale)
+}
+
+///|
+/// Whether instance `b` of `s` is one view_plain_inst_off_window may leave out by where it lies: a plain rect, glyph,
+/// shadow, picture, shape or line (kind 0, 1, 2, 3, 4, 10, 11, 16 or 18), nothing inked by a capture nor turned (slots
+/// 23, 32), no texture but a decoded picture's and no cycle's tag (slot 20).
+fn view_plain_inst(s : FixedArray[Float], b : Int) -> Bool {
   let kind = s[b + 5]
   guard kind == 0.0f || kind == 1.0f || kind == 2.0f || kind == 3.0f || kind == 4.0f || kind == 10.0f ||
   kind == 11.0f || kind == 16.0f || kind == 18.0f else { return false }
   guard !view_inked_by_capture(s, b) &&
   (s[b + 23] == 0.0f || (kind == 0.0f && inst_tail_pad(s, b) > 0.0)) &&
-  s[b + 32] == 0.0f &&
-  s[b + 53] == 0.0f && s[b + 55] == 0.0f && s[b + 57] == 0.0f && s[b + 59] == 0.0f else { return false }
+  s[b + 32] == 0.0f else { return false }
   let tex = s[b + 20]
-  guard tex == 0.0f || (kind == 4.0f && tex > 0.0f && tex < 1000000.0f && s[b + 7] >= 0.0f) else { return false }
-  guard view_box_past_window(s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double(), w, h) else {
+  tex == 0.0f || (kind == 4.0f && tex > 0.0f && tex < 1000000.0f && s[b + 7] >= 0.0f)
+}
+
+///|
+/// How far past its square cut (slots 16-19) an instance may yet show, in points, as the renderers cut it: its edge
+/// quantized to a 64th of a pixel (mb_qpx) and the vertex shader's leeway round it, at any scale the renderers cull at
+/// (groups.h mb_inst_clip_box_out's 3 pt).
+let view_clip_edge_room : Double = 3.0
+
+///|
+/// Whether unturned instance `b` of `s` draws nothing in the window `(0, 0, w, h)` cut to its own square cut (slots
+/// 16-19): its quad, grown as view_inst_off_window grows it (2 points, its border, blur's reach three times, a bubble's
+/// tail), wholly off the window, or wholly outside its cut by view_clip_edge_room more, or that cut wholly off the
+/// window (a cut is hard on every renderer: nothing outside it drawn; one turned inside out cuts all). Each pair asked
+/// apart, across and down: boxes along a line meet all three where each two meet. An edge said unclipped (±1e9) cuts
+/// nothing within the window, as no edge. Never drawn at a scale below a quarter (or none said): there a clip's edge
+/// quantized to a 64th of a pixel moves by more than view_clip_edge_room, and the renderers cull nothing by their clips
+/// (groups.h mb_groups_cull_at).
+fn view_inst_off_clip_window(s : FixedArray[Float], b : Int, w : Double, h : Double, scale : Double) -> Bool {
+  if s[b + 32] != 0.0f || !(scale >= 0.25) {
     return false
   }
-  view_inst_off_window(s, b, w, h)
+  let c0 = s[b + 16].to_double()
+  let c1 = s[b + 17].to_double()
+  let c2 = s[b + 18].to_double()
+  let c3 = s[b + 19].to_double()
+  // (turned inside out: cuts all, mb_inst_clipped_out)
+  if c2 < c0 || c3 < c1 {
+    return true
+  }
+  let pad = 2.0 + s[b + 6].to_double().abs() + s[b + 7].to_double().abs() * 3.0 + inst_tail_pad(s, b)
+  let x = s[b].to_double()
+  let y = s[b + 1].to_double()
+  let x1 = x + s[b + 2].to_double()
+  let y1 = y + s[b + 3].to_double()
+  let lx = dmin(x, x1) - pad
+  let hx = dmax(x, x1) + pad
+  let ly = dmin(y, y1) - pad
+  let hy = dmax(y, y1) + pad
+  // (its quad off the window: view_inst_off_window's)
+  if hx < 0.0 || hy < 0.0 || lx > w || ly > h {
+    return true
+  }
+  let m = view_clip_edge_room
+  // (its quad outside its cut; its cut off the window)
+  hx + m < c0 || hy + m < c1 || lx - m > c2 || ly - m > c3 || c2 + m < 0.0 || c3 + m < 0.0 || c0 - m > w || c1 - m > h
 }
 
 ///|
@@ -371,7 +424,8 @@ fn view_plain_inst_off_window(s : FixedArray[Float], b : Int, w : Double, h : Do
 /// - a glass capture (its tag, slot 20) only where every glass taking it, rim, tail and merge with it, and all it inks
 ///   after it lie off the window (view_glass_inst_off_window, view_inst_off_window); one with any of it in the window,
 ///   shared or merged across its edge, kept to the bit;
-/// - what else draws nothing but where it lies, in a clip reaching past the window's edge (view_plain_inst_off_window).
+/// - what else draws nothing but where it lies, drawing nothing in what of its own clip lies in the window
+///   (view_plain_inst_off_window).
 /// A head's room is kept whole (view_inst_span). The rest moved down in its order, who drew each and where each head is
 /// with it (view_inst_remap). Never in a frame where anything names its instances by their place (view_compact_held_n),
 /// a cover is kept (zz_invar_overlay_occlude.pion), or a lens or blur scopes them.
@@ -387,6 +441,19 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double)
     return
   }
   let shown = Array::make(tags.length(), false)
+  // (what a list's header names by its place, its loose rows among them: moved into the window by its looks alone the
+  // frames after (list_looks), kept as a head's room is; a glass of a capture so named keeps that capture whole)
+  for j in 0..<list_heads.length() {
+    let at = list_heads[j].at
+    if at >= n0 && at < n {
+      let g = groups[at - n0]
+      if g >= 0 {
+        shown[g] = true
+      } else {
+        groups[at - n0] = -2
+      }
+    }
+  }
   for i in n0..<n {
     let g = groups[i - n0]
     if g < 0 || shown[g] {
@@ -410,7 +477,7 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double)
   for i in n0..<n {
     let g = groups[i - n0]
     let b = i * inst_size
-    let drop = if g >= 0 { !shown[g] } else { g == -1 && view_plain_inst_off_window(s, b, w, h) }
+    let drop = if g >= 0 { !shown[g] } else { g == -1 && view_plain_inst_off_window(s, b, w, h, self.scale) }
     if drop && remap.is_empty() {
       // (the first left out: what was kept before it stays where it was)
       remap = Array::make(n - n0, 0)
@@ -486,8 +553,15 @@ fn view_clip_past_window(k : Int, w : Double, h : Double) -> Bool {
 }
 
 ///|
+/// Whether the clip `x0..x1` by `y0..y1` is one said on every side: each edge within a hundred million points (not the
+/// unclipped's).
+fn view_clip_said(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  x0 > -1.0e8 && y0 > -1.0e8 && x1 < 1.0e8 && y1 < 1.0e8
+}
+
+///|
 /// Whether the clip `x0..x1` by `y0..y1` is one said (each edge within a hundred million points: not the unclipped's)
 /// reaching past the window `(0, 0, w, h)`.
 fn view_box_past_window(x0 : Double, y0 : Double, x1 : Double, y1 : Double, w : Double, h : Double) -> Bool {
-  x0 > -1.0e8 && y0 > -1.0e8 && x1 < 1.0e8 && y1 < 1.0e8 && (x0 < 0.0 || y0 < 0.0 || x1 > w || y1 > h)
+  view_clip_said(x0, y0, x1, y1) && (x0 < 0.0 || y0 < 0.0 || x1 > w || y1 > h)
 }
