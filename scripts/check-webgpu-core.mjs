@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * Real-GPU Chromium verification for the WebGPU core rendering backend and
- * F1-F5 WebGL2 fallback paths (zero external npm dependencies).
+ * Real-GPU Chromium verification for the WebGPU core rendering backend,
+ * F1-F5 WebGL2 fallback paths, and custom fragment shaders drawn from the WGSL
+ * `ShaderSource::portable` makes (zero external npm dependencies).
  *
  * Usage:
  *   node scripts/check-webgpu-core.mjs [--json]
  *   CHROME_BIN=/path/to/chrome-headless-shell node scripts/check-webgpu-core.mjs
+ *   PIONC=/path/to/pionc node scripts/check-webgpu-core.mjs   (pionc translates the shaders' GLSL to WGSL)
  */
 
 import fs from 'node:fs';
@@ -21,6 +23,112 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const HOST_JS_PATH = path.join(REPO_ROOT, 'web', 'host.js');
 const HOST_WEBGPU_JS_PATH = path.join(REPO_ROOT, 'web', 'host_webgpu.js');
 const JSON_MODE = process.argv.includes('--json');
+
+// ---- custom shaders: the real GLSL bodies, translated to WGSL by `ShaderSource::portable` (run through pionc) ----
+
+// A Pion `let NAME : String = "..." + "..."` literal's value (the shaders hold no interpolation).
+function pionStringConst(file, decl) {
+  const src = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8');
+  const at = src.indexOf(decl);
+  if (at < 0) throw new Error(`${decl} not found in ${file}`);
+  let i = at + decl.length;
+  let out = '';
+  for (;;) {
+    while (/\s/.test(src[i])) i++;
+    if (src[i] !== '"') throw new Error(`expected a string literal in ${file} at ${i}`);
+    i++;
+    while (src[i] !== '"') {
+      if (src[i] === '\\') {
+        const c = src[i + 1];
+        out += c === 'n' ? '\n' : c === 't' ? '\t' : c;
+        i += 2;
+      } else {
+        out += src[i++];
+      }
+    }
+    i++;
+    let j = i;
+    while (/\s/.test(src[j])) j++;
+    if (src[j] !== '+') break;
+    i = j + 1;
+  }
+  return out;
+}
+
+const CUSTOM_GLSL = {
+  field: pionStringConst('website/app/src/shaders.pion', 'pub let field_shader : String = '),
+  wallpaper: pionStringConst('packages/lg_pages/src/pages.pion', 'let wallpaper_shader_src : String = '),
+  // where (0, 0) is: red grows right, green grows down
+  orient: 'vec4 invar_frag(vec2 uv) { return vec4(uv.x, uv.y, 0.25, 1.0); }\n',
+  // a source with detail at every mip level (4 stripes across, a vertical ramp), drawn RGBA16F with mips
+  stripes: 'vec4 invar_frag(vec2 uv) {\n  float s = step(0.5, fract(uv.x * 4.0));\n  return vec4(s, uv.y, 1.0 - s * 0.5, 1.0);\n}\n',
+  probe: 'vec4 lod_mix(vec2 uv) {\n  return mix(invar_tex0_lod(uv, 2.0), invar_tex0_lod(uv, 0.0), 0.5);\n}\n' +
+    'vec4 invar_frag(vec2 uv) {\n  vec4 a = invar_tex0(uv);\n  vec4 img = invar_tex1(uv);\n  vec4 c = uv.x < 0.5 ? a : lod_mix(uv);\n' +
+    '  return vec4(c.r, c.g, img.r * img.a, 1.0);\n}\n',
+  solid: 'vec4 invar_frag(vec2 uv) { return vec4(0.2, 0.6, 0.9, 1.0); }\n',
+  // derivative signs: WebGL2 is bottom-up, WebGPU top-down, and GLSL's dFdy must come out the same on both
+  derivs: 'vec4 invar_frag(vec2 uv) {\n  float dy = dFdy(uv.y) * invar_res.y;\n  float dx = dFdx(uv.x) * invar_res.x;\n' +
+    '  return vec4(step(0.0, dFdy(uv.y)), step(0.0, -dFdy(uv.y)), 0.5 + dx * 0.25, 0.5 + dy * 0.25);\n}\n',
+  // a translucent result, stored as drawn (no blending into the cleared target)
+  translucent: 'vec4 invar_frag(vec2 uv) { return vec4(uv.x * 0.5, uv.y * 0.5, 0.2, 0.25 + uv.x * 0.5); }\n',
+};
+
+function resolvePionc() {
+  const cands = [
+    process.env.PIONC,
+    path.join(os.homedir(), '.pion', 'bin', 'pionc'),
+    path.join(REPO_ROOT, '.pion', 'out', 'pionc2'),
+  ];
+  for (const c of cands) if (c && isExecutable(c)) return c;
+  const res = spawnSync('which', ['pionc'], { encoding: 'utf8' });
+  if (res.status === 0 && isExecutable(res.stdout.trim())) return res.stdout.trim();
+  throw new Error('pionc not found: set PIONC to translate the custom shaders to WGSL');
+}
+
+function translateCustomShaders() {
+  const pionc = resolvePionc();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'invar-wgsl-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'src'));
+    fs.writeFileSync(path.join(dir, 'pion.toml'),
+      `[package]\nname = "wgsl_dump"\nversion = "0.1.0"\n\n[dependencies]\nshader_source = { path = ${JSON.stringify(path.join(REPO_ROOT, 'packages', 'shader_source'))} }\n`);
+    fs.writeFileSync(path.join(dir, 'src', 'main.pion'), [
+      'import "shader_source"',
+      '',
+      'pub fn main(world : World) -> Int {',
+      '  for i = 1; i < world_argc(world); i = i + 1 {',
+      '    match fs_read(world, world_argv(world, i)) {',
+      '      Ok(body) => io_println(world, "@@WGSL\\n" + shader_source::ShaderSource::portable(body).wgsl() + "@@END")',
+      '      Err(e) => {',
+      '        io_eprintln(world, e)',
+      '        return 1',
+      '      }',
+      '    }',
+      '  }',
+      '  0',
+      '}',
+      '',
+    ].join('\n'));
+    const names = Object.keys(CUSTOM_GLSL);
+    const files = names.map((n) => {
+      const f = path.join(dir, n + '.glsl');
+      fs.writeFileSync(f, CUSTOM_GLSL[n]);
+      return f;
+    });
+    const res = spawnSync(pionc, ['run', dir, '--', ...files], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    if (res.status !== 0) throw new Error('pionc run failed: ' + (res.stderr || res.stdout));
+    const outs = [...res.stdout.matchAll(/@@WGSL\n([\s\S]*?)@@END/g)].map((m) => m[1]);
+    if (outs.length !== names.length) throw new Error('unexpected pionc output: ' + res.stdout.slice(0, 400));
+    const wgsl = {};
+    names.forEach((n, i) => {
+      if (!outs[i]) throw new Error(`ShaderSource::portable gave no WGSL for ${n}`);
+      wgsl[n] = outs[i];
+    });
+    return { glsl: CUSTOM_GLSL, wgsl, pionc };
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+}
 
 function isExecutable(p) {
   if (!p) return false;
@@ -141,6 +249,35 @@ function buildIframeHtml(mode) {
           return ad;
         };
       }
+    `;
+  } else if (mode === 'oldabi') {
+    // a WebGPU module of ABI 3 from before custom shaders: its backend has no shaderCreate / shaderRun
+    prelude = `
+      const wrapFactory = (factory) => (B) => {
+        const m = factory(B);
+        const make = m.createWebGPUBackend;
+        m.createWebGPUBackend = (p) => {
+          const b = make(p);
+          delete b.shaderCreate; delete b.shaderRun; delete b.shaderDestroy;
+          return b;
+        };
+        return m;
+      };
+      let pend = null, host = null;
+      Object.defineProperty(window, '__invarPendingWebGPU', {
+        configurable: true,
+        get: () => pend,
+        set: (v) => { pend = v && v.factory ? { abi: v.abi, factory: wrapFactory(v.factory) } : v; },
+      });
+      Object.defineProperty(window, '__mbhost', {
+        configurable: true,
+        get: () => host,
+        set: (v) => {
+          host = v;
+          const reg = v && v._registerWebGPUFactory;
+          if (reg) v._registerWebGPUFactory = (abi, factory) => reg(abi, wrapFactory(factory));
+        },
+      });
     `;
   } else if (mode === 'f5') {
     prelude = `
@@ -477,6 +614,231 @@ function buildScrollFrame(scrollY) {
   return pack(...items);
 }
 
+
+const LAYER_TEX_C = 12582912;
+
+async function customPair() {
+  const fG = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgpu');
+  const fL = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgl2');
+  const Hg = fG.contentWindow.__mbhost, Hl = fL.contentWindow.__mbhost;
+  await Hg.renderInitAsync(256, 192, 2);
+  Hl.renderInit(256, 192, 2);
+  const uncaptured = [];
+  const logs = [];
+  const origLog = Hg.log;
+  Hg.log = (s) => {
+    const t = String(s);
+    logs.push(t);
+    if (t.includes('uncapturederror') || t.includes('custom shader')) uncaptured.push(t);
+    if (origLog) origLog(s);
+  };
+  return { fG, fL, Hg, Hl, uncaptured, logs };
+}
+
+async function readLayerPair(Hg, Hl, id, w, h) {
+  const g = await Hg.layerReadRgbaAsync(id);
+  const buf = new Uint8Array(w * h * 4);
+  const n = Hl.layerReadRgba(id, buf);
+  return { g, l: n > 0 ? { w, h, px: buf } : null };
+}
+
+function pxAt(img, x, y) {
+  if (!img) return null;
+  const o = (y * img.w + x) * 4;
+  return Array.from(img.px.slice(o, o + 4));
+}
+
+const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function runCustomShaderChecks(report) {
+  report.customShaders = [];
+  const fx = await (await fetch('/custom-shaders.json')).json();
+  report.customShaderPionc = fx.pionc;
+  const push = (r) => {
+    report.customShaders.push(r);
+    if (!r.pass) {
+      report.ok = false;
+      report.errors.push('custom shader ' + r.name + ' failed: ' + JSON.stringify(r));
+    }
+  };
+
+  // 1-2. hero field + studio wallpaper: WGSL on WebGPU vs GLSL on WebGL2, pixel for pixel; orientation probe
+  {
+    const { fG, fL, Hg, Hl, uncaptured } = await customPair();
+    const cases = [
+      { name: 'field_shader_parity', src: 'field', id: 301, layer: 61, w: 320, h: 200,
+        u: [160, 100, 2, 64, 3, -2, 0.62, 0.38] },
+      { name: 'wallpaper_shader_parity_light', src: 'wallpaper', id: 302, layer: 62, w: 300, h: 200,
+        u: [1200, 800, 0, 1.0] },
+      { name: 'wallpaper_shader_parity_dark_boost', src: 'wallpaper', id: 303, layer: 63, w: 300, h: 200,
+        u: [1200, 800, 1, 1.32] },
+      { name: 'orientation_top_left_uv', src: 'orient', id: 304, layer: 64, w: 64, h: 32, u: [] },
+      { name: 'dfdx_dfdy_signs', src: 'derivs', id: 305, layer: 65, w: 64, h: 48, u: [] },
+      { name: 'translucent_alpha', src: 'translucent', id: 306, layer: 66, w: 64, h: 48, u: [] },
+    ];
+    for (const c of cases) {
+      const cg = Hg.shaderCreate(c.id, fx.glsl[c.src], fx.wgsl[c.src]);
+      const cl = Hl.shaderCreate(c.id, fx.glsl[c.src]);
+      const u = new Float64Array(c.u);
+      const rg = Hg.shaderRun(c.id, c.layer, c.w, c.h, u, u.length, new Int32Array(0), 0, 0);
+      const rl = Hl.shaderRun(c.id, c.layer, c.w, c.h, u, u.length, new Int32Array(0), 0, 0);
+      await settle(60);
+      const { g, l } = await readLayerPair(Hg, Hl, c.layer, c.w, c.h);
+      const d = diffPixels(g, l);
+      let nonBlack = 0;
+      if (g) for (let i = 0; i < g.px.length; i += 4) if (g.px[i] + g.px[i + 1] + g.px[i + 2] > 0) nonBlack++;
+      const r = { name: c.name, backend: Hg.backendKind(), created: [cg, cl], ran: [rg, rl], nonBlack, ...d };
+      let pass = cg === 1 && cl === 1 && rg === 1 && rl === 1 && r.backend === 'webgpu' && d.diffPixels >= 0 && d.maxDiff <= 2 &&
+        nonBlack > (c.w * c.h) / 2;
+      if (c.src === 'derivs') {
+        // dFdy(uv.y) < 0 in GLSL (uv.y falls as window y rises): R 0, G 255, B = A = 0.75 everywhere
+        r.sample = pxAt(g, 10, 10);
+        pass = pass && r.sample && r.sample[0] === 0 && r.sample[1] === 255 && Math.abs(r.sample[2] - 191) <= 1 &&
+          Math.abs(r.sample[3] - 64) <= 1;
+      }
+      if (c.src === 'orient') {
+        // top-left pixel centre is uv (0.5/w, 0.5/h): ~0 red, ~0 green; bottom-right ~255 both
+        r.topLeft = pxAt(g, 0, 0);
+        r.bottomLeft = pxAt(g, 0, c.h - 1);
+        r.bottomRight = pxAt(g, c.w - 1, c.h - 1);
+        pass = pass && r.topLeft && r.topLeft[0] <= 3 && r.topLeft[1] <= 5 && r.bottomLeft[1] >= 250 && r.bottomLeft[0] <= 3 &&
+          r.bottomRight[0] >= 250 && r.bottomRight[1] >= 250;
+      }
+      r.pass = pass;
+      push(r);
+    }
+    if (uncaptured.length > 0 || Hg.backendKind() !== 'webgpu') {
+      push({ name: 'parity_no_webgpu_errors', pass: false, backend: Hg.backendKind(), uncaptured });
+    }
+    Hg.stop(); Hl.stop(); fG.remove(); fL.remove();
+  }
+
+  // 3. textures: an RGBA16F + mipmapped source drawn by one custom shader, sampled with invar_tex0 / invar_tex0_lod
+  //    beside an image on invar_tex1; self-sampling refused; destroy leaves the device clean
+  {
+    const { fG, fL, Hg, Hl, uncaptured } = await customPair();
+    const gw = fG.contentWindow;
+    const made = [];
+    const origCreateTex = gw.GPUDevice.prototype.createTexture;
+    gw.GPUDevice.prototype.createTexture = function(desc) {
+      made.push({ format: desc && desc.format, mips: (desc && desc.mipLevelCount) || 1, size: desc && desc.size });
+      return origCreateTex.call(this, desc);
+    };
+    const raw = makeRawPremulImage(40, 32);
+    const imG = Hg.imageLoadBytes(raw, 0), imL = Hl.imageLoadBytes(raw, 0);
+    await Promise.all([waitImageReady(Hg, imG), waitImageReady(Hl, imL)]);
+    const ok = [];
+    for (const [H, glsl, wgsl] of [[Hg, fx.glsl.stripes, fx.wgsl.stripes], [Hl, fx.glsl.stripes, undefined]]) {
+      ok.push(H.shaderCreate(311, glsl, wgsl));
+    }
+    ok.push(Hg.shaderCreate(312, fx.glsl.probe, fx.wgsl.probe), Hl.shaderCreate(312, fx.glsl.probe));
+    const none = new Float64Array(0);
+    // source: 64x64 RGBA16F with mips (flags float16 | mipmaps)
+    const srcG = Hg.shaderRun(311, 71, 64, 64, none, 0, new Int32Array(0), 0, 3);
+    const srcL = Hl.shaderRun(311, 71, 64, 64, none, 0, new Int32Array(0), 0, 3);
+    const f16Made = made.some((m) => m.format === 'rgba16float' && m.mips === 7);
+    await settle(60);
+    const probeG = Hg.shaderRun(312, 72, 96, 64, none, 0, new Int32Array([LAYER_TEX_C + 71, imG]), 2, 0);
+    const probeL = Hl.shaderRun(312, 72, 96, 64, none, 0, new Int32Array([LAYER_TEX_C + 71, imL]), 2, 0);
+    await settle(60);
+    const { g, l } = await readLayerPair(Hg, Hl, 72, 96, 64);
+    const d = diffPixels(g, l);
+    // the source read back from its RGBA16F layer as well
+    const s = await readLayerPair(Hg, Hl, 71, 64, 64);
+    const ds = diffPixels(s.g, s.l);
+    const selfG = Hg.shaderRun(312, 72, 96, 64, none, 0, new Int32Array([LAYER_TEX_C + 72]), 1, 0);
+    Hg.shaderDestroy(311);
+    Hg.shaderDestroy(312);
+    const afterDestroy = Hg.shaderRun(312, 73, 16, 16, none, 0, new Int32Array(0), 0, 0);
+    Hg.layerDestroy(71); Hg.layerDestroy(72);
+    await settle(80);
+    gw.GPUDevice.prototype.createTexture = origCreateTex;
+    const r = {
+      name: 'textures_f16_mipmaps_destroy',
+      backend: Hg.backendKind(),
+      created: ok, ran: [srcG, srcL, probeG, probeL], f16Made, selfG, afterDestroy,
+      source: ds, uncaptured, ...d,
+    };
+    r.pass = ok.every((v) => v === 1) && srcG === 1 && srcL === 1 && probeG === 1 && probeL === 1 && f16Made &&
+      selfG === 0 && afterDestroy === 0 && r.backend === 'webgpu' && uncaptured.length === 0 &&
+      ds.diffPixels >= 0 && ds.maxDiff <= 1 && d.diffPixels >= 0 && d.maxDiff <= 2;
+    push(r);
+    Hg.stop(); Hl.stop(); fG.remove(); fL.remove();
+  }
+
+  const expectSolid0 = (px) => px && Math.abs(px[0] - 51) <= 1 && Math.abs(px[1] - 153) <= 1 && Math.abs(px[2] - 230) <= 1 && px[3] === 255;
+
+  // 5. made while the backend is pending, then at its first draw on WebGPU: a module without custom shaders (an older
+  //    ABI 3 one), or a pipeline WebGPU will not make, falls back to WebGL2 and draws from the kept GLSL at once
+  for (const [name, mode] of [
+    ['pending_then_old_abi3_module_falls_back', 'oldabi'],
+    ['pending_then_first_pipeline_fails_falls_back', 'core'],
+  ]) {
+    const f = await loadIframe('/iframe?mode=' + mode + '&INVAR_WEB_BACKEND=webgpu');
+    const w = f.contentWindow, H = w.__mbhost;
+    // (made while the WebGPU probe is in flight, as an app's first frame may)
+    const init = H.renderInitAsync(64, 64, 1);
+    const pendingKind = H.backendKind();
+    const created = H.shaderCreate(331, fx.glsl.solid, fx.wgsl.solid);
+    await init;
+    const before = H.backendKind();
+    if (mode === 'core') {
+      const orig = w.GPUDevice.prototype.createRenderPipeline;
+      w.GPUDevice.prototype.createRenderPipeline = function(desc) {
+        if (desc && String(desc.label || '').startsWith('invar-custom')) throw new Error('injected-custom-pipeline-failure');
+        return orig.call(this, desc);
+      };
+    }
+    const ran = H.shaderRun(331, 91, 32, 32, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+    const buf = new Uint8Array(32 * 32 * 4);
+    const n = H.layerReadRgba(91, buf);
+    const center = pxAt({ w: 32, h: 32, px: buf }, 16, 16);
+    const r = { name, pendingKind, before, backend: H.backendKind(), reason: H.backendInfo().fallbackReason, created, ran, read: n, center };
+    r.pass = pendingKind === 'pending' && created === 1 && before === 'webgpu' && r.backend === 'webgl2' &&
+      r.reason === 'wgpu-custom-shader' && ran === 1 && n > 0 && expectSolid0(center);
+    push(r);
+    H.stop(); f.remove();
+  }
+
+  // 4. no WGSL, and WGSL the device rejects: one-way fallback to WebGL2 that draws the GLSL (never black)
+  const expectSolid = (px) => px && Math.abs(px[0] - 51) <= 1 && Math.abs(px[1] - 153) <= 1 && Math.abs(px[2] - 230) <= 1 && px[3] === 255;
+  for (const [name, wgsl] of [
+    ['empty_wgsl_falls_back_to_webgl2', ''],
+    ['invalid_wgsl_falls_back_to_webgl2', 'fn invar_frag(a_uv: vec2<f32>) -> vec4<f32> { return not_defined_here; }'],
+  ]) {
+    const f = await loadIframe('/iframe?mode=core&INVAR_WEB_BACKEND=webgpu');
+    const w = f.contentWindow, H = w.__mbhost;
+    await H.renderInitAsync(64, 64, 1);
+    const before = H.backendKind();
+    const resets = [];
+    H.setOutside((k) => { if (k === 22) resets.push(H.backendKind()); });
+    const fellBack = new Promise((resolve) => {
+      w.addEventListener('invar:backend', (ev) => { if (ev.detail && ev.detail.backend === 'webgl2') resolve(true); });
+      setTimeout(() => resolve(false), 3000);
+    });
+    const created = H.shaderCreate(321, fx.glsl.solid, wgsl);
+    // the invalid module is found asynchronously; a draw before that may still be tried on WebGPU
+    H.shaderRun(321, 81, 32, 32, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+    const didFall = H.backendKind() === 'webgl2' || await fellBack;
+    await settle(30);
+    // what a GpuCanvas does on the GPU reset: draw again, now on WebGL2 from the kept GLSL
+    const ran = H.shaderRun(321, 81, 32, 32, new Float64Array(0), 0, new Int32Array(0), 0, 0);
+    const buf = new Uint8Array(32 * 32 * 4);
+    const n = H.layerReadRgba(81, buf);
+    const img = { w: 32, h: 32, px: buf };
+    const center = pxAt(img, 16, 16), corner = pxAt(img, 0, 0);
+    const info = H.backendInfo();
+    const r = {
+      name, before, backend: H.backendKind(), reason: info.fallbackReason, created, ran, read: n, center, corner,
+      resets,
+    };
+    r.pass = before === 'webgpu' && didFall && r.backend === 'webgl2' && r.reason === 'wgpu-custom-shader' && created === 1 &&
+      ran === 1 && n > 0 && expectSolid(center) && expectSolid(corner);
+    push(r);
+    H.stop(); f.remove();
+  }
+}
+
 async function run() {
   const report = {
     ok: true,
@@ -716,6 +1078,10 @@ async function run() {
       report.ok = false;
       report.errors.push('Post-scroll WebGPU check failed: ' + JSON.stringify({ backend: Hgpu.backendKind(), wgpuUncaptured }));
     }
+
+    // Custom fragment shaders on real WebGPU (WGSL from ShaderSource::portable) vs WebGL2 (the same GLSL):
+    // the hero field and studio wallpaper, orientation, textures + RGBA16F + mips + destroy, and the WebGL2 fallback.
+    await runCustomShaderChecks(report);
 
     // Real Chrome E2E fallback tests F1-F5
     const checkFallback = async (name, mode, query, expectBackend, expectCanvasReplaced, triggerAfterFrame1 = false) => {
@@ -1147,6 +1513,7 @@ async function main() {
   const chromeBin = findChromeBinary();
   const hostJs = fs.readFileSync(HOST_JS_PATH, 'utf8');
   const hostWebgpuJs = fs.readFileSync(HOST_WEBGPU_JS_PATH, 'utf8');
+  const customShaders = translateCustomShaders();
 
   let resolveResult, rejectResult;
   const resultPromise = new Promise((res, rej) => { resolveResult = res; rejectResult = rej; });
@@ -1167,6 +1534,11 @@ async function main() {
     if (u.pathname === '/host.js') {
       res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' });
       res.end(hostJs);
+      return;
+    }
+    if (u.pathname === '/custom-shaders.json') {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(customShaders));
       return;
     }
     if (u.pathname === '/host_webgpu.js') {
@@ -1213,7 +1585,7 @@ async function main() {
   const child = spawn(chromeBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const stderrChunks = [];
   child.stderr.on('data', (d) => stderrChunks.push(d));
-  const timer = setTimeout(() => rejectResult(new Error('Timeout waiting for Chrome WebGPU test')), 60000);
+  const timer = setTimeout(() => rejectResult(new Error('Timeout waiting for Chrome WebGPU test')), 120000);
 
   let report;
   try {
@@ -1244,6 +1616,12 @@ async function main() {
     console.log('\nReal Chrome E2E Fallbacks (F1-F5):');
     for (const f of report.fallbacks) {
       console.log(`  ${f.pass ? 'PASS' : 'FAIL'} ${f.name}: backend=${f.backend}, replaced=${f.replaced}, #c=${f.canvasCount}, frames=${f.frameCount}`);
+    }
+    console.log('\nCustom Shaders (WGSL from ShaderSource::portable on WebGPU vs GLSL on WebGL2, target: maxDiff <= 2):');
+    for (const r of report.customShaders || []) {
+      const diff = r.diffPixels !== undefined ? `, diffPixels=${r.diffPixels}/${r.totalPixels}, maxDiff=${r.maxDiff}` : '';
+      const extra = r.reason !== undefined ? `, reason=${r.reason}, center=${JSON.stringify(r.center)}` : '';
+      console.log(`  ${r.pass ? 'PASS' : 'FAIL'} ${r.name}: backend=${r.backend}${diff}${extra}`);
     }
     if (report.errors.length) {
       console.error('\nErrors:\n  ' + report.errors.join('\n  '));

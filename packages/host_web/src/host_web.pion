@@ -279,6 +279,13 @@ extern "C" fn web_layer_read_rgba_async(id : Int) -> Int = "mb_web_layer_read_rg
 extern "C" fn web_layer_read_rgba_take(req_id : Int, out : Ptr, max_len : Int) -> Int = "mb_web_layer_read_rgba_take"
 extern "C" fn web_layer_read_rgba_cancel(req_id : Int) -> Unit = "mb_web_layer_read_rgba_cancel"
 extern "C" fn web_shader_create(id : Int, glsl : Ptr, glsl_len : Int64) -> Int = "mb_web_shader_create"
+extern "C" fn web_shader_create_wgsl(
+  id : Int,
+  glsl : Ptr,
+  glsl_len : Int64,
+  wgsl : Ptr,
+  wgsl_len : Int64,
+) -> Int = "mb_web_shader_create_wgsl"
 extern "C" fn web_shader_destroy(id : Int) -> Unit = "mb_web_shader_destroy"
 extern "C" fn web_shader_run(
   shader_id : Int,
@@ -1325,6 +1332,11 @@ pub fn install() -> Unit {
       web_shader_run(shader_id, target_layer_id, phys_w, phys_h, up, n_uniforms, tp, n_tex, flags) != 0
     },
   )
+  // GLSL and WGSL both: WebGPU draws the WGSL, and the GLSL is kept for a WebGL2 fallback (an empty WGSL body, or
+  // one the device rejects) without compiling again.
+  hostapi::set_shader_wgsl_hook(fn(id : Int, _msl : String, glsl : String, _hlsl : String, wgsl : String) -> Bool {
+    web_shader_create_wgsl(id, str_data_ptr(glsl), glsl.length().to_int64(), str_data_ptr(wgsl), wgsl.length().to_int64()) != 0
+  })
   hostapi::set_mesh_hook(fn(
     target_layer_id : Int,
     phys_w : Int,

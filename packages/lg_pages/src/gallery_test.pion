@@ -451,6 +451,10 @@ test "lg_pages_wallpaper_shader_is_portable" {
   if errs.length() > 0 {
     panic("wallpaper_shader_src failed portable lint: \{errs[0]}")
   }
+  // desktop WebGPU draws it from WGSL instead of falling back to WebGL2
+  if !ui::ShaderSource::portable(wallpaper_shader_src).wgsl().contains("fn invar_frag(a_uv: vec2<f32>) -> vec4<f32>") {
+    panic("wallpaper_shader_src has no WGSL")
+  }
 }
 
 test "lg_pages_respects_tree_scoped_dark_ctx_without_mutating_global" {

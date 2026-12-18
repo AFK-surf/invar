@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+// (custom shader tests for the WebGPU backend, run with these in CI)
+import './test-host-custom-shader-wgsl.mjs';
 import { readFileSync, existsSync, accessSync, constants as fsConstants, statSync, mkdtempSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';

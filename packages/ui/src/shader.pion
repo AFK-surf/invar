@@ -679,7 +679,7 @@ pub fn CustomShader::compile(src : shader_source::ShaderSource) -> Option[Custom
   if id <= 0 {
     return Option::None
   }
-  if !hostapi::shader_create(id, src.msl_src, src.glsl_src, src.hlsl_src) {
+  if !hostapi::shader_create_with_wgsl(id, src.msl_src, src.glsl_src, src.hlsl_src, src.wgsl_src) {
     return Option::None
   }
   shader_live_progs.set(id, 1)

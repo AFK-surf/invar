@@ -44,7 +44,7 @@ test "shader_source: portable translator rewrites GLSL to MSL and HLSL safely" {
   ss_check(hlsl.contains("ddx(p) + ddy(p)"), "HLSL rewrites dFdx/dFdy -> ddx/ddy")
 }
 
-test "shader_source: lint_portable and try_portable catch cross-backend hazards and keep 3-field literal" {
+test "shader_source: lint_portable and try_portable catch cross-backend hazards and keep the struct literal" {
   let bad = "vec4 invar_frag(vec2 uv) {\n  float cast = uv.x;\n  return vec4(cast, 0.0, 0.0, 1.0);\n}\n"
   let diags = ShaderSource::lint_portable(bad)
   ss_check(diags.length() == 2 && diags[0].contains("line 2:") && diags[0].contains("'cast'"), "cast hazard detected")
@@ -54,8 +54,8 @@ test "shader_source: lint_portable and try_portable catch cross-backend hazards 
   ss_check(ShaderSource::lint_portable(ok_body).is_empty(), "clean shader passes lint")
   ss_check(ShaderSource::try_portable(ok_body) is Ok(_), "try_portable returns Ok on clean shader")
 
-  let lit = ShaderSource::{ msl_src: "m", glsl_src: "g", hlsl_src: "h" }
-  ss_check(lit.msl() == "m" && lit.glsl() == "g" && lit.hlsl() == "h", "3-field struct literal preserved")
+  let lit = ShaderSource::{ msl_src: "m", glsl_src: "g", hlsl_src: "h", wgsl_src: "w" }
+  ss_check(lit.msl() == "m" && lit.glsl() == "g" && lit.hlsl() == "h" && lit.wgsl() == "w", "4-field struct literal")
 }
 
 test "explicit mip level helpers keep slot and scalar expression" {

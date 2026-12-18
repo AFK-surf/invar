@@ -724,6 +724,53 @@ test "shader_hooks_validation_self_aliasing_and_reset" {
   }
 }
 
+test "shader_create_with_wgsl reaches the WGSL hook, else the four-source hook" {
+  let prev = host_ext()
+  let four : Array[String] = []
+  let five : Array[String] = []
+  let noop_run = fn(_ : Int, _ : Int, _ : Int, _ : Int, _ : FixedArray[Double], _ : Int, _ : FixedArray[Int], _ : Int, _ : Int) -> Bool {
+    false
+  }
+  set_shader_hooks(fn(id, m, g, h) { four.push("\{id}:\{m}\{g}\{h}"); true }, fn(_) { () }, noop_run)
+  // no WGSL hook: the WGSL body is dropped and the 4-source hook compiles
+  if !shader_create_with_wgsl(2, "m", "g", "h", "w") || four.length() != 1 || four[0] != "2:mgh" {
+    panic("without a WGSL hook shader_create_with_wgsl must forward to the 4-source hook")
+  }
+  set_shader_wgsl_hook(fn(id, m, g, h, w) { five.push("\{id}:\{m}\{g}\{h}\{w}"); w != "" })
+  if !shader_create_with_wgsl(3, "m", "g", "h", "w") || five.length() != 1 || five[0] != "3:mghw" || four.length() != 1 {
+    panic("the WGSL hook must get all five sources")
+  }
+  // the hook decides what an empty WGSL body means (the Web host draws GLSL with WebGL2)
+  if shader_create_with_wgsl(4, "m", "g", "h", "") || five.length() != 2 {
+    panic("empty WGSL must still reach the WGSL hook")
+  }
+  // shader_create keeps the 4-source hook; invalid ids never reach a hook
+  if !shader_create(5, "m", "g", "h") || four.length() != 2 || shader_create_with_wgsl(0, "m", "g", "h", "w") || five.length() != 2 {
+    panic("shader_create keeps its hook and id <= 0 is rejected")
+  }
+  // save / reset / restore carry the WGSL hook
+  save_shader_hooks()
+  reset_shader_hooks()
+  if shader_create_with_wgsl(6, "m", "g", "h", "w") || five.length() != 2 || four.length() != 2 {
+    panic("reset_shader_hooks must clear the WGSL hook")
+  }
+  restore_shader_hooks()
+  if !shader_create_with_wgsl(7, "m", "g", "h", "w") || five.length() != 3 {
+    panic("restore_shader_hooks must restore the WGSL hook")
+  }
+  // a later set_shader_hooks (another host) clears a WGSL hook it did not install
+  set_shader_hooks(fn(_, _, _, _) { true }, fn(_) { () }, noop_run)
+  if !shader_create_with_wgsl(8, "m", "g", "h", "w") || five.length() != 3 {
+    panic("set_shader_hooks must clear the WGSL hook")
+  }
+  set_shader_wgsl_hook(fn(_, _, _, _, _) { true })
+  // set_host_ext resets all shader hooks
+  set_host_ext(prev)
+  if shader_create_with_wgsl(9, "m", "g", "h", "w") {
+    panic("set_host_ext must reset the WGSL hook")
+  }
+}
+
 test "mic hooks clamp bands, validate poll bounds, and reset/restore around set_host_ext" {
   let prev = host_ext()
   let last_bands = [0]

@@ -40,6 +40,7 @@
       captureKeys,
       closeGlassParts,
       computeDonorPlan,
+      customShaders,
       cut,
       damageBounds,
       damageHits,
@@ -4787,6 +4788,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
     for (const L of layers.values()) {
       if (L && L.wgpuTex) { try { L.wgpuTex.destroy(); } catch {} L.wgpuTex = null; L.wgpuView = null; L.wgpuView0 = null; }
     }
+    // (custom shaders keep their sources: compiled again for the next device, or from glsl on WebGL2)
+    if (customShaders) for (const sh of customShaders.values()) sh.wgpu = null;
     for (const im of images.values()) {
       if (im && im.wgpuTex) { try { im.wgpuTex.destroy(); } catch {} im.wgpuTex = null; im.wgpuView = null; im.wgpuView0 = null; }
     }
@@ -10832,6 +10835,288 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return 1;
     }
 
+    // ---- custom fragment shaders (`ui::GpuPass` / `CustomShader`): WGSL from `ShaderSource::wgsl` ----
+    // The body defines `fn invar_frag(a_uv: vec2<f32>) -> vec4<f32>`; this wraps it like CUSTOM_FS_PRE/SUF in host.js:
+    // 16 vec4 uniforms (`invar_u`), the target's physical size (`invar_res`), four textures sampled at an explicit
+    // level (`invar_tex0..3`, `invar_tex0_lod..3_lod`), and top-left UVs at pixel centres (WebGL2 flips its
+    // bottom-up layers to the same UVs; every WebGPU texture is top-down already, so none is flipped here).
+    const CUSTOM_PRE = `diagnostic(off, derivative_uniformity);
+struct InvarShaderU { d: array<vec4<f32>, 16>, res: vec4<f32> }
+@group(0) @binding(0) var<uniform> invar_ub: InvarShaderU;
+@group(0) @binding(1) var invar_t0: texture_2d<f32>;
+@group(0) @binding(2) var invar_t1: texture_2d<f32>;
+@group(0) @binding(3) var invar_t2: texture_2d<f32>;
+@group(0) @binding(4) var invar_t3: texture_2d<f32>;
+@group(0) @binding(5) var invar_smp: sampler;
+var<private> invar_res: vec2<f32>;
+fn invar_u(i: i32) -> vec4<f32> { return invar_ub.d[clamp(i, 0, 15)]; }
+fn invar_tex0(uv: vec2<f32>) -> vec4<f32> { return textureSampleLevel(invar_t0, invar_smp, uv, 0.0); }
+fn invar_tex0_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLevel(invar_t0, invar_smp, uv, lod); }
+fn invar_tex1(uv: vec2<f32>) -> vec4<f32> { return textureSampleLevel(invar_t1, invar_smp, uv, 0.0); }
+fn invar_tex1_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLevel(invar_t1, invar_smp, uv, lod); }
+fn invar_tex2(uv: vec2<f32>) -> vec4<f32> { return textureSampleLevel(invar_t2, invar_smp, uv, 0.0); }
+fn invar_tex2_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLevel(invar_t2, invar_smp, uv, lod); }
+fn invar_tex3(uv: vec2<f32>) -> vec4<f32> { return textureSampleLevel(invar_t3, invar_smp, uv, 0.0); }
+fn invar_tex3_lod(uv: vec2<f32>, lod: f32) -> vec4<f32> { return textureSampleLevel(invar_t3, invar_smp, uv, lod); }
+`;
+    const CUSTOM_SUF = `
+@vertex fn invar_custom_vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+  return vec4<f32>(select(-1.0, 3.0, vi == 1u), select(1.0, -3.0, vi == 2u), 0.0, 1.0);
+}
+@fragment fn invar_custom_fs(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+  invar_res = invar_ub.res.xy;
+  return invar_frag(fc.xy / invar_res);
+}
+`;
+    const CUSTOM_UBO_BYTES = 272;
+    let customBgl = null, customLayout = null;
+    const customUbo = new Float32Array(CUSTOM_UBO_BYTES / 4);
+
+    // A custom shader WebGPU rejected (WGSL compile, pipeline or draw validation, found late as these are async):
+    // the whole app falls back to WebGL2, which draws it from its glsl (`OUTSIDE_GPU_RESET` has every GpuCanvas draw
+    // again), so it never stays black.
+    // (only while that shader is still the one live under its id on this device: an error from one destroyed or
+    // replaced since, or from an earlier device, drops nothing)
+    function customShaderFailed(sh, w, why) {
+      if (w.failed) return;
+      w.failed = true;
+      if (B.stopped || st.lost || B.deviceGen !== w.gen || B.activeBackendKind !== 'webgpu') return;
+      if (sh.wgpu !== w || (customShaders && customShaders.get(sh.id) !== sh)) return;
+      H.log('invar webgpu custom shader ' + sh.id + ' failed, falling back to WebGL2: ' + why);
+      inWin(0, () => fallbackToWebGL2('wgpu-custom-shader', true));
+    }
+
+    const customScopes = typeof device.pushErrorScope === 'function' && typeof device.popErrorScope === 'function';
+    function pushScopes() {
+      if (!customScopes) return;
+      device.pushErrorScope('validation');
+      device.pushErrorScope('internal');
+    }
+    function watchScopes(sh, w, label) {
+      if (!customScopes) return;
+      Promise.all([device.popErrorScope(), device.popErrorScope()]).then((errs) => {
+        const hit = errs.find(Boolean);
+        if (hit) customShaderFailed(sh, w, label + ': ' + (hit.message || hit));
+      }, () => {});
+    }
+
+    function customPipeline(sh, format) {
+      let w = sh.wgpu;
+      if (!w || w.st !== st) {
+        if (!customBgl) {
+          customBgl = device.createBindGroupLayout({
+            entries: [
+              { binding: 0, visibility: 0x2 /* FRAGMENT */, buffer: { type: 'uniform', minBindingSize: CUSTOM_UBO_BYTES } },
+              { binding: 1, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+              { binding: 2, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+              { binding: 3, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+              { binding: 4, visibility: 0x2, texture: { sampleType: 'float', viewDimension: '2d' } },
+              { binding: 5, visibility: 0x2, sampler: { type: 'filtering' } },
+            ],
+          });
+          customLayout = device.createPipelineLayout({ bindGroupLayouts: [customBgl] });
+        }
+        w = { st, gen: B.deviceGen, mod: null, ubuf: null, pipes: new Map(), failed: false };
+        sh.wgpu = w;
+        pushScopes();
+        try {
+          w.mod = device.createShaderModule({ label: 'invar-custom-' + sh.id, code: CUSTOM_PRE + sh.wgsl + CUSTOM_SUF });
+          w.ubuf = device.createBuffer({ size: CUSTOM_UBO_BYTES, usage: WGPU_BUF_UNIFORM | WGPU_BUF_COPY_DST });
+        } finally {
+          watchScopes(sh, w, 'module');
+        }
+        if (typeof w.mod.getCompilationInfo === 'function') {
+          w.mod.getCompilationInfo().then((info) => {
+            const errs = info && Array.isArray(info.messages) ? info.messages.filter((m) => m && m.type === 'error') : [];
+            if (errs.length > 0) {
+              customShaderFailed(sh, w, errs.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; '));
+            }
+          }, () => {});
+        }
+      }
+      if (w.failed) return null;
+      let pipe = w.pipes.get(format);
+      if (!pipe) {
+        pushScopes();
+        try {
+          pipe = device.createRenderPipeline({
+            label: 'invar-custom-' + sh.id + ':' + format,
+            layout: customLayout,
+            vertex: { module: w.mod, entryPoint: 'invar_custom_vs' },
+            fragment: { module: w.mod, entryPoint: 'invar_custom_fs', targets: [{ format }] },
+            primitive: { topology: 'triangle-list' },
+          });
+        } finally {
+          watchScopes(sh, w, 'pipeline ' + format);
+        }
+        w.pipes.set(format, pipe);
+      }
+      return pipe;
+    }
+
+    function wgpuShaderCreate(sh) {
+      if (st.lost || !sh || !sh.wgsl) return false;
+      try {
+        // (the 8-bit pipeline now, so a WGSL error is found before the first draw where it can be)
+        return !!customPipeline(sh, 'rgba8unorm');
+      } catch (err) {
+        H.log('invar webgpu custom shader create error: ' + err);
+        if (sh.wgpu && sh.wgpu.ubuf) { try { sh.wgpu.ubuf.destroy(); } catch {} }
+        sh.wgpu = null;
+        return false;
+      }
+    }
+
+    function wgpuShaderDestroy(sh) {
+      const w = sh && sh.wgpu;
+      if (!w) return;
+      sh.wgpu = null;
+      if (w.ubuf && w.st === st) { try { w.ubuf.destroy(); } catch {} }
+    }
+
+    function wgpuShaderRun(sh, targetLayerId, physW, physH, uniforms, nUniforms, texIds, nTex, flags) {
+      if (st.lost || !sh || !sh.wgsl || targetLayerId <= 0 || physW <= 0 || physH <= 0) return 0;
+      const maxDim = (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192;
+      if (physW > maxDim || physH > maxDim) return 0;
+      const nt = Math.min(4, Math.max(0, nTex | 0));
+      const targetTid = LAYER_TEX + targetLayerId;
+      for (let i = 0; i < nt; i++) {
+        const tid = texIds[i] | 0;
+        if (tid === targetTid) return 0;
+        if (tid >= LAYER_TEX) {
+          const srcL = layers.get(tid - LAYER_TEX);
+          if (!srcL || !srcL.wgpuTex) return 0;
+        }
+      }
+      // RGBA16F where asked (rgba16float renders, filters and blends in core WebGPU: no feature needed; a device that
+      // cannot make one gets RGBA8 from then on, like WebGL2 without EXT_color_buffer_float)
+      const wantF16 = (flags & 1) !== 0 && st.customF16Ok !== false;
+      const mipmaps = (flags & 2) !== 0;
+      let pipe;
+      try {
+        pipe = customPipeline(sh, wantF16 ? 'rgba16float' : 'rgba8unorm');
+      } catch (err) {
+        // (a module or pipeline WebGPU would not even make, found at the first draw: WebGL2 draws it instead)
+        H.log('invar webgpu custom shader pipeline error, falling back to WebGL2: ' + err);
+        return fallbackToWebGL2('wgpu-custom-shader', true, true) ? -1 : 0;
+      }
+      if (!pipe) return 0;
+      const prevL = layers.get(targetLayerId);
+      let L = prevL;
+      if (!L || L.w !== physW || L.h !== physH || !L.wgpuTex || !!L.isF16 !== wantF16 || !!L.mipmaps !== mipmaps) {
+        const mips = mipmaps ? mipCount(physW, physH) : 1;
+        const usage = WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST;
+        let created = null, isF16 = wantF16;
+        if (isF16) {
+          try {
+            created = device.createTexture({ size: [physW, physH, 1], mipLevelCount: mips, format: 'rgba16float', usage });
+          } catch {
+            created = null;
+            st.customF16Ok = false;
+            isF16 = false;
+          }
+        }
+        if (!created) {
+          try {
+            created = device.createTexture({ size: [physW, physH, 1], mipLevelCount: mips, format: 'rgba8unorm', usage });
+          } catch {
+            return 0;
+          }
+        }
+        if (prevL && prevL.wgpuTex) {
+          st.cancelPendingMipmap(prevL.wgpuTex);
+          try { prevL.wgpuTex.destroy(); } catch {}
+        }
+        const view = created.createView();
+        L = {
+          tex: null, fb: null,
+          wgpuTex: created,
+          wgpuView: view,
+          wgpuRenderView: mips > 1 ? created.createView({ baseMipLevel: 0, mipLevelCount: 1 }) : view,
+          w: physW, h: physH,
+          isF16, mipmaps, mips,
+          layerGen: ++B.wgpuLayerGen,
+        };
+        layers.set(targetLayerId, L);
+      }
+      const format = L.isF16 ? 'rgba16float' : 'rgba8unorm';
+      if (format !== (wantF16 ? 'rgba16float' : 'rgba8unorm')) {
+        try {
+          pipe = customPipeline(sh, format);
+        } catch (err) {
+          H.log('invar webgpu custom shader pipeline error, falling back to WebGL2: ' + err);
+          return fallbackToWebGL2('wgpu-custom-shader', true, true) ? -1 : 0;
+        }
+        if (!pipe) return 0;
+      }
+      const w = sh.wgpu;
+      customUbo.fill(0);
+      const nu = Math.min(64, Math.max(0, nUniforms | 0));
+      for (let i = 0; i < nu; i++) customUbo[i] = uniforms[i];
+      customUbo[64] = physW;
+      customUbo[65] = physH;
+
+      const enc = device.createCommandEncoder();
+      let mipBatch = null;
+      const mipFailed = [];
+      const mipEncoded = [];
+      let mipEncodedSet = null;
+      if (st.pendingMipmaps && st.pendingMipmaps.length > 0) {
+        mipBatch = st.pendingMipmaps.splice(0);
+        encodeMipmapList(st, enc, mipBatch, mipFailed, mipEncoded);
+        if (mipEncoded.length > 0) mipEncodedSet = new Set(mipEncoded.map((x) => x.tex));
+      }
+      pushScopes();
+      try {
+        const views = [st.standView, st.standView, st.standView, st.standView];
+        for (let i = 0; i < nt; i++) {
+          const tid = texIds[i] | 0;
+          if (tid <= 0) continue;
+          const r = resolveSampledTex(texSourceOf(tid), 1, mipEncodedSet);
+          if (r && r.view) views[i] = r.view;
+        }
+        const bg = device.createBindGroup({
+          layout: customBgl,
+          entries: [
+            { binding: 0, resource: { buffer: w.ubuf, offset: 0, size: CUSTOM_UBO_BYTES } },
+            { binding: 1, resource: views[0] },
+            { binding: 2, resource: views[1] },
+            { binding: 3, resource: views[2] },
+            { binding: 4, resource: views[3] },
+            { binding: 5, resource: linearClamp },
+          ],
+        });
+        queue.writeBuffer(w.ubuf, 0, customUbo);
+        const pass = enc.beginRenderPass({
+          colorAttachments: [{
+            view: L.wgpuRenderView || L.wgpuView,
+            loadOp: 'clear',
+            storeOp: 'store',
+            clearValue: { r: 0, g: 0, b: 0, a: 0 },
+          }],
+        });
+        pass.setPipeline(pipe);
+        pass.setBindGroup(0, bg);
+        pass.draw(3, 1, 0, 0);
+        pass.end();
+        queue.submit([enc.finish()]);
+        mipBatch = null;
+      } catch (err) {
+        if (mipBatch) requeueFailedMipmaps(st, mipBatch);
+        H.log('invar webgpu custom shader run error: ' + err);
+        watchScopes(sh, w, 'run');
+        return 0;
+      }
+      watchScopes(sh, w, 'run');
+      if (mipEncoded.length > 0) markMipmapsReady(st, mipEncoded);
+      if (mipFailed.length > 0) requeueFailedMipmaps(st, mipFailed);
+      if (L.mipmaps && L.mips > 1) wgpuGenerateMipmaps(L.wgpuTex, physW, physH, L.mips, format);
+      slotsForget(targetTid);
+      slotsInvalidateLayer(targetTid);
+      invalidateWgpuSurfaces(true);
+      return 1;
+    }
+
     function wgpuRenderInfo() {
       try {
         const info = adapter && adapter.info;
@@ -10881,6 +11166,9 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       layerRender: wgpuLayerRenderImpl,
       meshDrawBatch: wgpuMeshDrawBatch,
       layerUploadRgba: wgpuLayerUploadRgba,
+      shaderCreate: wgpuShaderCreate,
+      shaderRun: wgpuShaderRun,
+      shaderDestroy: wgpuShaderDestroy,
     };
     st.backend = backend;
     return backend;

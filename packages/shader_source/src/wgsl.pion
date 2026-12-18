@@ -1,0 +1,1889 @@
+// Portable GLSL ES 3.00 fragment body -> WGSL (desktop WebGPU), with type inference.
+//
+// GLSL and the other backends' translators differ only by token renames; WGSL does not: declarations read
+// `var name: T`, functions `fn name(p: T) -> R`, parameters are immutable, there is no ternary, no implicit
+// scalar broadcast in `min`/`max`/`clamp`/`step`/`smoothstep`/`mix`, no multi-component swizzle assignment, no
+// `float`-typed `++`, and `%` truncates where GLSL `mod` floors. So this is a small recursive-descent parser over the
+// portable subset that infers every expression's type and emits WGSL. Every user identifier is renamed `iv_<name>`
+// (parameters `a_<name>`, copied into a mutable `var`) so no GLSL name collides with a WGSL keyword or builtin; the
+// host-provided names (`invar_frag`, `invar_u`, `invar_res`, `invar_tex0..3`, `invar_tex0_lod..3_lod`) keep theirs.
+// Anything outside the subset (preprocessor, structs, `out`/`inout`, samplers, `switch`, ...) yields `Err`, and
+// `ShaderSource::portable` then leaves `wgsl` empty so the Web host draws the shader with WebGL2 from `glsl`.
+
+// ---- types ----
+
+// base: 0 f32, 1 i32, 2 u32, 3 bool, -1 void; n: vector size (rows for a matrix; 1 scalar); cols: matrix
+// columns (0 when not a matrix); arr: array length (0 when not an array).
+struct WTy {
+  base : Int
+  n : Int
+  cols : Int
+  arr : Int
+}
+
+fn wty(base : Int, n : Int) -> WTy {
+  WTy::{ base, n, cols: 0, arr: 0 }
+}
+
+fn wty_void() -> WTy {
+  WTy::{ base: -1, n: 0, cols: 0, arr: 0 }
+}
+
+fn wty_eq(a : WTy, b : WTy) -> Bool {
+  a.base == b.base && a.n == b.n && a.cols == b.cols && a.arr == b.arr
+}
+
+fn wty_scalar(t : WTy) -> Bool {
+  t.base >= 0 && t.n == 1 && t.cols == 0 && t.arr == 0
+}
+
+fn wty_vec(t : WTy) -> Bool {
+  t.base >= 0 && t.n > 1 && t.cols == 0 && t.arr == 0
+}
+
+fn wty_mat(t : WTy) -> Bool {
+  t.cols > 0 && t.arr == 0
+}
+
+fn wty_elem(t : WTy) -> WTy {
+  WTy::{ base: t.base, n: t.n, cols: t.cols, arr: 0 }
+}
+
+fn wbase_name(base : Int) -> String {
+  match base {
+    0 => "f32"
+    1 => "i32"
+    2 => "u32"
+    _ => "bool"
+  }
+}
+
+fn wty_name(t : WTy) -> String {
+  if t.arr > 0 {
+    return "array<" + wty_name(wty_elem(t)) + ", " + t.arr.to_string() + ">"
+  }
+  if t.base < 0 {
+    ""
+  } else if t.cols > 0 {
+    "mat" + t.cols.to_string() + "x" + t.n.to_string() + "<f32>"
+  } else if t.n > 1 {
+    "vec" + t.n.to_string() + "<" + wbase_name(t.base) + ">"
+  } else {
+    wbase_name(t.base)
+  }
+}
+
+fn glsl_type(name : String) -> Option[WTy] {
+  match name {
+    "void" => Some(wty_void())
+    "float" => Some(wty(0, 1))
+    "int" => Some(wty(1, 1))
+    "uint" => Some(wty(2, 1))
+    "bool" => Some(wty(3, 1))
+    "vec2" => Some(wty(0, 2))
+    "vec3" => Some(wty(0, 3))
+    "vec4" => Some(wty(0, 4))
+    "ivec2" => Some(wty(1, 2))
+    "ivec3" => Some(wty(1, 3))
+    "ivec4" => Some(wty(1, 4))
+    "uvec2" => Some(wty(2, 2))
+    "uvec3" => Some(wty(2, 3))
+    "uvec4" => Some(wty(2, 4))
+    "bvec2" => Some(wty(3, 2))
+    "bvec3" => Some(wty(3, 3))
+    "bvec4" => Some(wty(3, 4))
+    "mat2" | "mat2x2" => Some(WTy::{ base: 0, n: 2, cols: 2, arr: 0 })
+    "mat3" | "mat3x3" => Some(WTy::{ base: 0, n: 3, cols: 3, arr: 0 })
+    "mat4" | "mat4x4" => Some(WTy::{ base: 0, n: 4, cols: 4, arr: 0 })
+    "mat2x3" => Some(WTy::{ base: 0, n: 3, cols: 2, arr: 0 })
+    "mat2x4" => Some(WTy::{ base: 0, n: 4, cols: 2, arr: 0 })
+    "mat3x2" => Some(WTy::{ base: 0, n: 2, cols: 3, arr: 0 })
+    "mat3x4" => Some(WTy::{ base: 0, n: 4, cols: 3, arr: 0 })
+    "mat4x2" => Some(WTy::{ base: 0, n: 2, cols: 4, arr: 0 })
+    "mat4x3" => Some(WTy::{ base: 0, n: 3, cols: 4, arr: 0 })
+    _ => Option::None
+  }
+}
+
+// ---- lexer ----
+
+// Token kinds: 0 identifier, 1 integer literal, 2 float literal, 3 punctuation, 4 end.
+struct WTok {
+  kind : Int
+  text : String
+  // integer literals: 0 int, 1 uint
+  suffix : Int
+}
+
+fn wl_digit(c : Int) -> Bool {
+  c >= 48 && c <= 57
+}
+
+fn wl_hex(c : Int) -> Bool {
+  wl_digit(c) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+}
+
+fn wl_punct3(s : String) -> Bool {
+  s == "<<=" || s == ">>="
+}
+
+fn wl_punct2(s : String) -> Bool {
+  match s {
+    "++" | "--" | "<<" | ">>" | "<=" | ">=" | "==" | "!=" | "&&" | "||" | "^^" | "+=" | "-=" | "*=" | "/=" | "%=" |
+    "&=" | "|=" | "^=" => true
+    _ => false
+  }
+}
+
+// Decimal integer text to its value (-1 when not plain decimal or too large).
+fn wl_dec(text : String) -> Int {
+  let b = text.to_bytes()
+  if b.length() == 0 || b.length() > 9 {
+    return -1
+  }
+  let mut v = 0
+  let mut i = 0
+  while i < b.length() {
+    let c = b[i].to_int()
+    if !wl_digit(c) {
+      return -1
+    }
+    v = v * 10 + (c - 48)
+    i = i + 1
+  }
+  v
+}
+
+// Octal GLSL integer literal (`017`) to decimal text (WGSL has no octal and forbids leading zeros).
+fn wl_octal(text : String) -> Option[String] {
+  let b = text.to_bytes()
+  let mut v = 0
+  let mut i = 1
+  while i < b.length() {
+    let c = b[i].to_int()
+    if c < 48 || c > 55 {
+      return Option::None
+    }
+    v = v * 8 + (c - 48)
+    i = i + 1
+  }
+  Some(v.to_string())
+}
+
+fn wgsl_lex(body : String) -> Result[Array[WTok], String] {
+  let b = body.to_bytes()
+  let n = b.length()
+  let out : Array[WTok] = []
+  let mut i = 0
+  let mut line_start = true
+  while i < n {
+    let c = b[i].to_int()
+    if c == 10 {
+      line_start = true
+      i = i + 1
+      continue
+    }
+    if sh_is_space(c) {
+      i = i + 1
+      continue
+    }
+    if c == 47 && i + 1 < n && b[i + 1].to_int() == 47 {
+      while i < n && b[i].to_int() != 10 {
+        i = i + 1
+      }
+      continue
+    }
+    if c == 47 && i + 1 < n && b[i + 1].to_int() == 42 {
+      i = i + 2
+      while i + 1 < n && !(b[i].to_int() == 42 && b[i + 1].to_int() == 47) {
+        i = i + 1
+      }
+      i = if i + 1 < n { i + 2 } else { n }
+      continue
+    }
+    if c == 35 {
+      return Err("preprocessor directives are not translated to WGSL")
+    }
+    line_start = false
+    if sh_is_ident_start(c) {
+      let s = i
+      while i < n && sh_is_ident_cont(b[i].to_int()) {
+        i = i + 1
+      }
+      out.push(WTok::{ kind: 0, text: body.slice(s, i), suffix: 0 })
+      continue
+    }
+    if wl_digit(c) || (c == 46 && i + 1 < n && wl_digit(b[i + 1].to_int())) {
+      let s = i
+      if c == 48 && i + 1 < n && (b[i + 1].to_int() == 120 || b[i + 1].to_int() == 88) {
+        i = i + 2
+        while i < n && wl_hex(b[i].to_int()) {
+          i = i + 1
+        }
+        let digits = body.slice(s, i)
+        let mut suffix = 0
+        if i < n && (b[i].to_int() == 117 || b[i].to_int() == 85) {
+          suffix = 1
+          i = i + 1
+        }
+        out.push(WTok::{ kind: 1, text: digits, suffix })
+        continue
+      }
+      let mut is_float = false
+      while i < n && wl_digit(b[i].to_int()) {
+        i = i + 1
+      }
+      if i < n && b[i].to_int() == 46 {
+        is_float = true
+        i = i + 1
+        while i < n && wl_digit(b[i].to_int()) {
+          i = i + 1
+        }
+      }
+      if i < n && (b[i].to_int() == 101 || b[i].to_int() == 69) {
+        let mut j = i + 1
+        if j < n && (b[j].to_int() == 43 || b[j].to_int() == 45) {
+          j = j + 1
+        }
+        if j < n && wl_digit(b[j].to_int()) {
+          is_float = true
+          i = j
+          while i < n && wl_digit(b[i].to_int()) {
+            i = i + 1
+          }
+        }
+      }
+      let digits = body.slice(s, i)
+      if is_float {
+        if i < n && (b[i].to_int() == 102 || b[i].to_int() == 70) {
+          i = i + 1
+        }
+        let db = digits.to_bytes()
+        let mut t = digits
+        if db[0].to_int() == 46 {
+          t = "0" + t
+        }
+        if db[db.length() - 1].to_int() == 46 {
+          t = t + "0"
+        }
+        // a concrete f32 (`f`): GLSL folds constants in 32 bits, WGSL's abstract floats would in 64
+        out.push(WTok::{ kind: 2, text: t + "f", suffix: 0 })
+      } else {
+        let mut suffix = 0
+        if i < n && (b[i].to_int() == 117 || b[i].to_int() == 85) {
+          suffix = 1
+          i = i + 1
+        } else if i < n && (b[i].to_int() == 102 || b[i].to_int() == 70) {
+          // `1f` is not GLSL ES; leave it to the WebGL2 path.
+          return Err("float suffix on an integer literal")
+        }
+        let mut t = digits
+        if digits.length() > 1 && digits.to_bytes()[0].to_int() == 48 {
+          match wl_octal(digits) {
+            Some(d) => t = d
+            Option::None => return Err("bad octal literal '\{digits}'")
+          }
+        }
+        out.push(WTok::{ kind: 1, text: t, suffix })
+      }
+      if i < n && sh_is_ident_cont(b[i].to_int()) {
+        return Err("bad numeric literal")
+      }
+      continue
+    }
+    if c == 34 {
+      return Err("string literals are not GLSL")
+    }
+    if i + 3 <= n && wl_punct3(body.slice(i, i + 3)) {
+      out.push(WTok::{ kind: 3, text: body.slice(i, i + 3), suffix: 0 })
+      i = i + 3
+      continue
+    }
+    if i + 2 <= n && wl_punct2(body.slice(i, i + 2)) {
+      out.push(WTok::{ kind: 3, text: body.slice(i, i + 2), suffix: 0 })
+      i = i + 2
+      continue
+    }
+    out.push(WTok::{ kind: 3, text: body.slice(i, i + 1), suffix: 0 })
+    i = i + 1
+  }
+  let _ = line_start
+  out.push(WTok::{ kind: 4, text: "", suffix: 0 })
+  Ok(out)
+}
+
+// ---- parser / emitter state ----
+
+struct WVar {
+  name : String
+  wname : String
+  ty : WTy
+  mutable : Bool
+  global : Bool
+}
+
+// `impure`: writes a global itself (calls are followed after the first pass), so a ternary branch calling it cannot
+// become an eager `select`; `callees` (WGSL names) also to refuse recursion, which WGSL forbids.
+struct WFn {
+  name : String
+  wname : String
+  params : Array[WTy]
+  ret : WTy
+  mut defined : Bool
+  mut impure : Bool
+  callees : Array[String]
+}
+
+// An emitted expression: WGSL code, its type, whether it is a bare literal (abstract in WGSL, so it converts
+// freely), whether it names storage (assignable), and for a swizzle of storage its base code and components.
+struct WE {
+  code : String
+  ty : WTy
+  lit : Bool
+  lval : Bool
+  swz_base : String
+  swz : String
+}
+
+fn we(code : String, ty : WTy) -> WE {
+  WE::{ code, ty, lit: false, lval: false, swz_base: "", swz: "" }
+}
+
+struct WP {
+  toks : Array[WTok]
+  mut pos : Int
+  mut err : String
+  vars : Array[WVar]
+  scopes : Array[Int]
+  funcs : Array[WFn]
+  mut tmp : Int
+  mut ret : WTy
+  mut depth : Int
+  // the function being translated (index in `funcs`, -1 outside one) and calls emitted to impure functions so far
+  mut cur : Int
+  mut impure_calls : Int
+  // inside a `const` initializer: WGSL `const` may not call the helpers, and a constant expression has no side effect
+  // to evaluate twice, so they are written out inline
+  mut in_const : Bool
+  // the first of two passes finds which functions are impure (WGSL names in `impure`) for the second to emit with
+  first_pass : Bool
+  impure : Array[String]
+  // helper functions some translations need so their arguments are evaluated once (`md_*` mod, `dg_*` diagonal and
+  // `mk_*` flattened matrix constructors), by name
+  helpers : Array[String]
+  helper_src : StringBuilder
+}
+
+fn wp_peek(p : WP) -> String {
+  p.toks[p.pos].text
+}
+
+fn wp_peek_at(p : WP, k : Int) -> WTok {
+  let i = p.pos + k
+  if i < p.toks.length() {
+    p.toks[i]
+  } else {
+    p.toks[p.toks.length() - 1]
+  }
+}
+
+fn wp_kind(p : WP) -> Int {
+  p.toks[p.pos].kind
+}
+
+fn wp_next(p : WP) -> WTok {
+  let t = p.toks[p.pos]
+  if p.pos < p.toks.length() - 1 {
+    p.pos = p.pos + 1
+  }
+  t
+}
+
+fn wp_fail(p : WP, msg : String) -> Unit {
+  if p.err == "" {
+    p.err = msg
+  }
+}
+
+fn wp_ok(p : WP) -> Bool {
+  p.err == ""
+}
+
+fn wp_accept(p : WP, s : String) -> Bool {
+  if wp_kind(p) != 4 && wp_kind(p) != 1 && wp_kind(p) != 2 && wp_peek(p) == s {
+    let _ = wp_next(p)
+    true
+  } else {
+    false
+  }
+}
+
+fn wp_expect(p : WP, s : String) -> Unit {
+  if !wp_accept(p, s) {
+    wp_fail(p, "expected '\{s}' but found '\{wp_peek(p)}'")
+  }
+}
+
+fn wp_ident(p : WP) -> String {
+  if wp_kind(p) != 0 {
+    wp_fail(p, "expected an identifier but found '\{wp_peek(p)}'")
+    return "_"
+  }
+  wp_next(p).text
+}
+
+fn wp_indent(p : WP) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < p.depth {
+    sb.write_string("  ")
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+fn wp_helper(p : WP, name : String, src : String) -> Unit {
+  for i = 0; i < p.helpers.length(); i = i + 1 {
+    if p.helpers[i] == name {
+      return
+    }
+  }
+  p.helpers.push(name)
+  p.helper_src.write_string(src)
+}
+
+fn wp_push_scope(p : WP) -> Unit {
+  p.scopes.push(p.vars.length())
+}
+
+fn wp_pop_scope(p : WP) -> Unit {
+  match p.scopes.pop() {
+    Some(start) => {
+      while p.vars.length() > start {
+        let _ = p.vars.pop()
+      }
+    }
+    Option::None => ()
+  }
+}
+
+fn wp_lookup(p : WP, name : String) -> Option[WVar] {
+  let mut i = p.vars.length() - 1
+  while i >= 0 {
+    if p.vars[i].name == name {
+      return Some(p.vars[i])
+    }
+    i = i - 1
+  }
+  Option::None
+}
+
+fn wp_declare(p : WP, name : String, ty : WTy, mutable : Bool) -> String {
+  let start = if p.scopes.is_empty() { 0 } else { p.scopes[p.scopes.length() - 1] }
+  let mut i = start
+  while i < p.vars.length() {
+    if p.vars[i].name == name {
+      wp_fail(p, "redeclaration of '\{name}'")
+    }
+    i = i + 1
+  }
+  let wname = "iv_" + name
+  p.vars.push(WVar::{ name, wname, ty, mutable, global: p.scopes.is_empty() })
+  wname
+}
+
+fn w_is_qualifier(s : String) -> Bool {
+  s == "highp" || s == "mediump" || s == "lowp"
+}
+
+fn wp_skip_precision(p : WP) -> Unit {
+  while wp_kind(p) == 0 && w_is_qualifier(wp_peek(p)) {
+    let _ = wp_next(p)
+  }
+}
+
+fn wp_at_type(p : WP) -> Bool {
+  if wp_kind(p) != 0 {
+    return false
+  }
+  let mut k = 0
+  while w_is_qualifier(wp_peek_at(p, k).text) {
+    k = k + 1
+  }
+  let t = wp_peek_at(p, k)
+  t.kind == 0 && glsl_type(t.text) is Some(_)
+}
+
+// `T`, `T[N]` (array sizes must be integer literals).
+fn wp_type(p : WP) -> WTy {
+  wp_skip_precision(p)
+  let name = wp_ident(p)
+  match glsl_type(name) {
+    Some(t) => wp_array_suffix(p, t)
+    Option::None => {
+      wp_fail(p, "unsupported type '\{name}'")
+      wty_void()
+    }
+  }
+}
+
+fn wp_array_suffix(p : WP, t : WTy) -> WTy {
+  if wp_peek(p) != "[" || wp_kind(p) != 3 {
+    return t
+  }
+  let _ = wp_next(p)
+  if wp_accept(p, "]") {
+    // size taken from the initializer (`float[] a = float[](...)`)
+    return WTy::{ base: t.base, n: t.n, cols: t.cols, arr: -1 }
+  }
+  let tok = wp_next(p)
+  if tok.kind != 1 {
+    wp_fail(p, "array sizes must be integer literals")
+    return t
+  }
+  wp_expect(p, "]")
+  let v = wl_dec(tok.text)
+  if v <= 0 {
+    wp_fail(p, "bad array size '\{tok.text}'")
+    return t
+  }
+  WTy::{ base: t.base, n: t.n, cols: t.cols, arr: v }
+}
+
+// ---- conversions ----
+
+// A bare literal WGSL turns into `base` by itself (abstract int -> any number, abstract float -> f32).
+fn w_lit_fits(e : WE, base : Int) -> Bool {
+  e.lit && ((e.ty.base == 1 && base >= 0 && base <= 2) || (e.ty.base == 0 && base == 0))
+}
+
+fn w_as_scalar(e : WE, base : Int) -> String {
+  if e.ty.base == base || w_lit_fits(e, base) {
+    e.code
+  } else {
+    wbase_name(base) + "(" + e.code + ")"
+  }
+}
+
+// `e` as type `t` (same shape, possibly another base), or broadcast from a scalar.
+fn w_as(e : WE, t : WTy) -> String {
+  if wty_eq(e.ty, t) {
+    return e.code
+  }
+  if wty_scalar(t) {
+    return w_as_scalar(e, t.base)
+  }
+  if wty_scalar(e.ty) {
+    return wty_name(t) + "(" + w_as_scalar(e, t.base) + ")"
+  }
+  wty_name(t) + "(" + e.code + ")"
+}
+
+fn w_swz_comp(i : Int) -> String {
+  match i {
+    0 => "x"
+    1 => "y"
+    2 => "z"
+    _ => "w"
+  }
+}
+
+fn w_one(t : WTy) -> String {
+  let s = match t.base {
+    0 => "1.0f"
+    2 => "1u"
+    _ => "1"
+  }
+  if wty_scalar(t) {
+    s
+  } else {
+    wty_name(t) + "(" + s + ")"
+  }
+}
+
+// ---- expressions ----
+
+fn wp_bin_prec(op : String) -> Int {
+  match op {
+    "||" => 1
+    "^^" => 2
+    "&&" => 3
+    "|" => 4
+    "^" => 5
+    "&" => 6
+    "==" | "!=" => 7
+    "<" | ">" | "<=" | ">=" => 8
+    "<<" | ">>" => 9
+    "+" | "-" => 10
+    "*" | "/" | "%" => 11
+    _ => 0
+  }
+}
+
+fn wp_expr(p : WP) -> WE {
+  let calls_before = p.impure_calls
+  let c = wp_bin(p, 1)
+  if wp_kind(p) == 3 && wp_peek(p) == "?" {
+    let _ = wp_next(p)
+    let a = wp_expr(p)
+    wp_expect(p, ":")
+    let b = wp_expr(p)
+    // `select` evaluates both branches, and its condition after them: only when no part can have a side effect
+    // (a global write or `discard`, also through calls)
+    if p.impure_calls != calls_before && !p.first_pass {
+      wp_fail(p, "a ternary calls a function with side effects")
+    }
+    if !(wty_scalar(c.ty) && c.ty.base == 3) {
+      wp_fail(p, "a ternary condition must be a bool")
+    }
+    if a.ty.arr != 0 || b.ty.arr != 0 {
+      wp_fail(p, "ternaries over arrays are not translated")
+    }
+    let t = if a.lit && !b.lit { b.ty } else { a.ty }
+    return we("select(" + w_as(b, t) + ", " + w_as(a, t) + ", " + c.code + ")", t)
+  }
+  c
+}
+
+fn wp_bin(p : WP, min_prec : Int) -> WE {
+  let mut lhs = wp_unary(p)
+  while wp_ok(p) {
+    if wp_kind(p) != 3 {
+      break
+    }
+    let op = wp_peek(p)
+    let pr = wp_bin_prec(op)
+    if pr == 0 || pr < min_prec {
+      break
+    }
+    let _ = wp_next(p)
+    let rhs = wp_bin(p, pr + 1)
+    lhs = wp_combine(p, op, lhs, rhs)
+  }
+  lhs
+}
+
+// Result type of `a op b` for arithmetic operators, GLSL rules.
+fn w_arith(op : String, a : WTy, b : WTy) -> Option[WTy] {
+  if a.arr != 0 || b.arr != 0 || a.base < 0 || b.base < 0 {
+    return Option::None
+  }
+  if op == "*" && wty_mat(a) && wty_mat(b) {
+    return if a.cols == b.n { Some(WTy::{ base: 0, n: a.n, cols: b.cols, arr: 0 }) } else { Option::None }
+  }
+  if op == "*" && wty_mat(a) && wty_vec(b) {
+    return if a.cols == b.n { Some(wty(0, a.n)) } else { Option::None }
+  }
+  if op == "*" && wty_vec(a) && wty_mat(b) {
+    return if a.n == b.n { Some(wty(0, b.cols)) } else { Option::None }
+  }
+  if wty_eq(a, b) {
+    return Some(a)
+  }
+  if wty_scalar(a) && !wty_scalar(b) {
+    return Some(b)
+  }
+  if !wty_scalar(a) && wty_scalar(b) {
+    return Some(a)
+  }
+  Option::None
+}
+
+fn wp_combine(p : WP, op : String, a : WE, b : WE) -> WE {
+  let bool_t = wty(3, 1)
+  match op {
+    "||" | "&&" => we("(" + a.code + " " + op + " " + b.code + ")", bool_t)
+    "^^" => we("(" + a.code + " != " + b.code + ")", bool_t)
+    "==" | "!=" => {
+      if wty_mat(a.ty) || a.ty.arr != 0 {
+        wp_fail(p, "matrix or array comparison is not translated")
+      }
+      let t = if a.lit && !b.lit { b.ty } else { a.ty }
+      let inner = "(" + w_as(a, t) + " " + op + " " + w_as(b, t) + ")"
+      if wty_vec(t) {
+        we((if op == "==" { "all" } else { "any" }) + inner, bool_t)
+      } else {
+        we(inner, bool_t)
+      }
+    }
+    "<" | ">" | "<=" | ">=" => {
+      let t = if a.lit && !b.lit { b.ty } else { a.ty }
+      we("(" + w_as(a, t) + " " + op + " " + w_as(b, t) + ")", bool_t)
+    }
+    "<<" | ">>" => {
+      let sh = if wty_scalar(b.ty) { w_as_scalar(b, 2) } else { wty_name(wty(2, b.ty.n)) + "(" + b.code + ")" }
+      we("(" + a.code + " " + op + " " + sh + ")", a.ty)
+    }
+    _ =>
+    match w_arith(op, a.ty, b.ty) {
+      Some(t) => {
+        // a bare literal beside a scalar of another base keeps the other's base
+        let ac = if wty_scalar(a.ty) && a.lit && !b.lit { w_as_scalar(a, b.ty.base) } else { a.code }
+        let bc = if wty_scalar(b.ty) && b.lit && !a.lit { w_as_scalar(b, a.ty.base) } else { b.code }
+        let rt = if wty_scalar(t) && a.lit && !b.lit { b.ty } else { t }
+        let e = we("(" + ac + " " + op + " " + bc + ")", rt)
+        WE::{ code: e.code, ty: e.ty, lit: a.lit && b.lit && a.ty.base == b.ty.base, lval: false, swz_base: "", swz: "" }
+      }
+      Option::None => {
+        wp_fail(p, "operands of '\{op}' do not combine")
+        we("0", a.ty)
+      }
+    }
+  }
+}
+
+fn wp_unary(p : WP) -> WE {
+  if wp_kind(p) == 3 {
+    let op = wp_peek(p)
+    if op == "-" || op == "!" || op == "~" || op == "+" {
+      let _ = wp_next(p)
+      let e = wp_unary(p)
+      if op == "+" {
+        return e
+      }
+      return WE::{ code: "(" + op + e.code + ")", ty: e.ty, lit: e.lit, lval: false, swz_base: "", swz: "" }
+    }
+    if op == "++" || op == "--" {
+      wp_fail(p, "'\{op}' inside an expression is not translated")
+    }
+  }
+  wp_postfix(p, wp_primary(p))
+}
+
+fn w_swizzle_index(c : Int) -> Int {
+  match c {
+    120 | 114 | 115 => 0 // x r s
+    121 | 103 | 116 => 1 // y g t
+    122 | 98 | 112 => 2 // z b p
+    119 | 97 | 113 => 3 // w a q
+    _ => -1
+  }
+}
+
+fn wp_postfix(p : WP, e0 : WE) -> WE {
+  let mut e = e0
+  while wp_ok(p) && wp_kind(p) == 3 {
+    let op = wp_peek(p)
+    if op == "." {
+      let _ = wp_next(p)
+      let field = wp_ident(p)
+      if field == "length" && e.ty.arr > 0 && wp_accept(p, "(") {
+        wp_expect(p, ")")
+        e = WE::{ code: e.ty.arr.to_string(), ty: wty(1, 1), lit: true, lval: false, swz_base: "", swz: "" }
+        continue
+      }
+      if !wty_vec(e.ty) {
+        wp_fail(p, "field '.\{field}' on a non-vector")
+        return e
+      }
+      let fb = field.to_bytes()
+      if fb.length() > 4 {
+        wp_fail(p, "bad swizzle '.\{field}'")
+        return e
+      }
+      let sb = StringBuilder::new()
+      let mut repeats = false
+      let mut i = 0
+      while i < fb.length() {
+        let k = w_swizzle_index(fb[i].to_int())
+        if k < 0 || k >= e.ty.n {
+          wp_fail(p, "bad swizzle '.\{field}'")
+          return e
+        }
+        let mut j = 0
+        while j < i {
+          if w_swizzle_index(fb[j].to_int()) == k {
+            repeats = true
+          }
+          j = j + 1
+        }
+        sb.write_string(w_swz_comp(k))
+        i = i + 1
+      }
+      let swz = sb.to_string()
+      let t = if fb.length() == 1 { wty(e.ty.base, 1) } else { wty(e.ty.base, fb.length()) }
+      let lv = e.lval && !repeats
+      e = WE::{ code: e.code + "." + swz, ty: t, lit: false, lval: lv, swz_base: if lv { e.code } else { "" }, swz: if lv { swz } else { "" } }
+      continue
+    }
+    if op == "[" {
+      let _ = wp_next(p)
+      let idx = wp_expr(p)
+      wp_expect(p, "]")
+      if !(wty_scalar(idx.ty) && (idx.ty.base == 1 || idx.ty.base == 2)) {
+        wp_fail(p, "index must be an integer")
+      }
+      let t = if e.ty.arr != 0 {
+        wty_elem(e.ty)
+      } else if wty_mat(e.ty) {
+        wty(0, e.ty.n)
+      } else if wty_vec(e.ty) {
+        wty(e.ty.base, 1)
+      } else {
+        wp_fail(p, "indexing a scalar")
+        e.ty
+      }
+      e = WE::{ code: e.code + "[" + idx.code + "]", ty: t, lit: false, lval: e.lval, swz_base: "", swz: "" }
+      continue
+    }
+    break
+  }
+  e
+}
+
+fn wp_args(p : WP) -> Array[WE] {
+  let out : Array[WE] = []
+  wp_expect(p, "(")
+  if wp_accept(p, ")") {
+    return out
+  }
+  if wp_kind(p) == 0 && wp_peek(p) == "void" && wp_peek_at(p, 1).text == ")" {
+    let _ = wp_next(p)
+    let _ = wp_next(p)
+    return out
+  }
+  while wp_ok(p) {
+    out.push(wp_expr(p))
+    if wp_accept(p, ",") {
+      continue
+    }
+    wp_expect(p, ")")
+    break
+  }
+  out
+}
+
+fn wp_primary(p : WP) -> WE {
+  let t = wp_next(p)
+  if t.kind == 1 {
+    let ty = if t.suffix == 1 { wty(2, 1) } else { wty(1, 1) }
+    let code = if t.suffix == 1 { t.text + "u" } else { t.text }
+    return WE::{ code, ty, lit: t.suffix == 0, lval: false, swz_base: "", swz: "" }
+  }
+  if t.kind == 2 {
+    return WE::{ code: t.text, ty: wty(0, 1), lit: true, lval: false, swz_base: "", swz: "" }
+  }
+  if t.kind == 3 && t.text == "(" {
+    let e = wp_expr(p)
+    wp_expect(p, ")")
+    return WE::{ code: "(" + e.code + ")", ty: e.ty, lit: e.lit, lval: false, swz_base: "", swz: "" }
+  }
+  if t.kind != 0 {
+    wp_fail(p, "unexpected '\{t.text}'")
+    return we("0", wty(0, 1))
+  }
+  let name = t.text
+  if name == "true" || name == "false" {
+    return we(name, wty(3, 1))
+  }
+  // array constructor `float[3](...)` / `float[](...)`
+  if glsl_type(name) is Some(bt) && wp_peek(p) == "[" && wp_kind(p) == 3 {
+    let at = wp_array_suffix(p, bt)
+    let args = wp_args(p)
+    let n = if at.arr < 0 { args.length() } else { at.arr }
+    if n != args.length() || n == 0 {
+      wp_fail(p, "array constructor size mismatch")
+    }
+    let full = WTy::{ base: at.base, n: at.n, cols: at.cols, arr: n }
+    let el = wty_elem(full)
+    let parts : Array[String] = []
+    for i = 0; i < args.length(); i = i + 1 {
+      parts.push(w_as(args[i], el))
+    }
+    return we(wty_name(full) + "(" + parts.join(", ") + ")", full)
+  }
+  if wp_kind(p) == 3 && wp_peek(p) == "(" {
+    let args = wp_args(p)
+    return wp_call(p, name, args)
+  }
+  if name == "invar_res" {
+    return we("invar_res", wty(0, 2))
+  }
+  match wp_lookup(p, name) {
+    Some(v) => WE::{ code: v.wname, ty: v.ty, lit: false, lval: v.mutable, swz_base: "", swz: "" }
+    Option::None => {
+      wp_fail(p, "unknown identifier '\{name}'")
+      we("0", wty(0, 1))
+    }
+  }
+}
+
+// ---- calls ----
+
+fn wp_construct(p : WP, t : WTy, args : Array[WE]) -> WE {
+  if args.is_empty() {
+    wp_fail(p, "empty constructor")
+    return we("0", t)
+  }
+  if wty_scalar(t) {
+    let a = args[0]
+    let src = if wty_scalar(a.ty) { a } else if wty_vec(a.ty) { we(a.code + ".x", wty(a.ty.base, 1)) } else {
+      wp_fail(p, "scalar constructor from a matrix")
+      a
+    }
+    if src.ty.base == t.base {
+      return we(if src.lit { wbase_name(t.base) + "(" + src.code + ")" } else { src.code }, t)
+    }
+    return we(wbase_name(t.base) + "(" + src.code + ")", t)
+  }
+  if wty_vec(t) {
+    if args.length() == 1 && wty_scalar(args[0].ty) {
+      return we(wty_name(t) + "(" + w_as_scalar(args[0], t.base) + ")", t)
+    }
+    let parts : Array[String] = []
+    let mut have = 0
+    for i = 0; i < args.length(); i = i + 1 {
+      let a = args[i]
+      if have >= t.n {
+        wp_fail(p, "too many constructor arguments")
+        break
+      }
+      if wty_scalar(a.ty) {
+        parts.push(w_as_scalar(a, t.base))
+        have = have + 1
+      } else if wty_vec(a.ty) {
+        let need = t.n - have
+        let mut code = a.code
+        let mut k = a.ty.n
+        if k > need {
+          if i != args.length() - 1 {
+            wp_fail(p, "too many constructor arguments")
+          }
+          let sb = StringBuilder::new()
+          for j = 0; j < need; j = j + 1 {
+            sb.write_string(w_swz_comp(j))
+          }
+          code = a.code + "." + sb.to_string()
+          k = need
+        }
+        if a.ty.base != t.base {
+          code = (if k == 1 { wbase_name(t.base) } else { wty_name(wty(t.base, k)) }) + "(" + code + ")"
+        }
+        parts.push(code)
+        have = have + k
+      } else {
+        wp_fail(p, "vector constructor from a matrix or array")
+      }
+    }
+    if have < t.n {
+      wp_fail(p, "too few constructor arguments")
+    }
+    return we(wty_name(t) + "(" + parts.join(", ") + ")", t)
+  }
+  if wty_mat(t) {
+    if args.length() == 1 && wty_scalar(args[0].ty) {
+      // a helper takes the scalar once
+      let h = "dg_" + t.cols.to_string() + "x" + t.n.to_string()
+      let parts : Array[String] = []
+      for c = 0; c < t.cols; c = c + 1 {
+        for r = 0; r < t.n; r = r + 1 {
+          parts.push(if c == r { "s" } else { "0.0f" })
+        }
+      }
+      if p.in_const {
+        let sv = w_as_scalar(args[0], 0)
+        let inl : Array[String] = []
+        for i = 0; i < parts.length(); i = i + 1 {
+          inl.push(if parts[i] == "s" { sv } else { parts[i] })
+        }
+        return we(wty_name(t) + "(" + inl.join(", ") + ")", t)
+      }
+      wp_helper(p, h, "fn " + h + "(s: f32) -> " + wty_name(t) + " { return " + wty_name(t) + "(" + parts.join(", ") + "); }\n")
+      return we(h + "(" + w_as_scalar(args[0], 0) + ")", t)
+    }
+    if args.length() == 1 && wty_mat(args[0].ty) {
+      if !wty_eq(args[0].ty, t) {
+        wp_fail(p, "matrix resize constructors are not translated")
+      }
+      return we(args[0].code, t)
+    }
+    // all columns, or flattened scalars
+    let mut all_cols = args.length() == t.cols
+    for i = 0; i < args.length(); i = i + 1 {
+      if !(wty_vec(args[i].ty) && args[i].ty.n == t.n && args[i].ty.base == 0) {
+        all_cols = false
+      }
+    }
+    if all_cols {
+      let parts : Array[String] = []
+      for i = 0; i < args.length(); i = i + 1 {
+        parts.push(args[i].code)
+      }
+      return we(wty_name(t) + "(" + parts.join(", ") + ")", t)
+    }
+    // scalars and vectors mixed: flattened in a helper, so each argument is evaluated once
+    let parts : Array[String] = []
+    let params : Array[String] = []
+    let codes : Array[String] = []
+    for i = 0; i < args.length(); i = i + 1 {
+      let a = args[i]
+      // (in a `const` initializer the argument itself, which may be repeated)
+      let pn = if p.in_const { "(" + a.code + ")" } else { "a" + i.to_string() }
+      params.push(pn + ": " + wty_name(a.ty))
+      codes.push(a.code)
+      if wty_scalar(a.ty) {
+        parts.push(w_as_scalar(we(pn, a.ty), 0))
+      } else if wty_vec(a.ty) {
+        for j = 0; j < a.ty.n; j = j + 1 {
+          parts.push(w_as_scalar(we(pn + "." + w_swz_comp(j), wty(a.ty.base, 1)), 0))
+        }
+      } else {
+        wp_fail(p, "matrix constructor argument")
+      }
+    }
+    if parts.length() != t.cols * t.n {
+      wp_fail(p, "matrix constructor needs \{t.cols * t.n} components")
+    }
+    if p.in_const {
+      return we(wty_name(t) + "(" + parts.join(", ") + ")", t)
+    }
+    let h = "mk_" + p.helpers.length().to_string()
+    wp_helper(p, h, "fn " + h + "(" + params.join(", ") + ") -> " + wty_name(t) + " { return " + wty_name(t) + "(" + parts.join(", ") + "); }\n")
+    return we(h + "(" + codes.join(", ") + ")", t)
+  }
+  wp_fail(p, "unsupported constructor")
+  we("0", t)
+}
+
+// Common shape of builtin arguments that GLSL lets mix scalars into (`min(v, 0.0)`): the widest one.
+fn w_common(args : Array[WE]) -> WTy {
+  let mut t = args[0].ty
+  for i = 0; i < args.length(); i = i + 1 {
+    let a = args[i]
+    if !wty_scalar(a.ty) && wty_scalar(t) {
+      t = a.ty
+    } else if wty_scalar(t) && wty_scalar(a.ty) && t.base != a.ty.base && args[0].lit {
+      t = a.ty
+    }
+  }
+  t
+}
+
+fn w_call_code(name : String, args : Array[WE], t : WTy) -> String {
+  let parts : Array[String] = []
+  for i = 0; i < args.length(); i = i + 1 {
+    parts.push(w_as(args[i], t))
+  }
+  name + "(" + parts.join(", ") + ")"
+}
+
+fn w_raw_call(name : String, args : Array[WE]) -> String {
+  let parts : Array[String] = []
+  for i = 0; i < args.length(); i = i + 1 {
+    parts.push(args[i].code)
+  }
+  name + "(" + parts.join(", ") + ")"
+}
+
+fn wp_arity(p : WP, name : String, args : Array[WE], n : Int) -> Bool {
+  if args.length() != n {
+    wp_fail(p, "'\{name}' takes \{n} argument(s)")
+    return false
+  }
+  true
+}
+
+fn wp_call(p : WP, name : String, args : Array[WE]) -> WE {
+  // user functions first (GLSL ES 3.00 forbids redefining builtins, so this only finds user names): an overload
+  // whose parameter types are exactly the arguments' wins, else one a bare literal converts into
+  let mut cand : Option[WFn] = Option::None
+  let mut same_arity : Option[WFn] = Option::None
+  for pass = 0; pass < 2; pass = pass + 1 {
+    for i = 0; i < p.funcs.length(); i = i + 1 {
+      let f = p.funcs[i]
+      if f.name != name || f.params.length() != args.length() {
+        continue
+      }
+      let mut ok = true
+      for j = 0; j < args.length(); j = j + 1 {
+        let exact = wty_eq(f.params[j], args[j].ty)
+        if !exact && !(pass == 1 && wty_scalar(f.params[j]) && w_lit_fits(args[j], f.params[j].base)) {
+          ok = false
+        }
+      }
+      if ok && cand is Option::None {
+        cand = Some(f)
+      }
+      if same_arity is Option::None {
+        same_arity = Some(f)
+      }
+    }
+  }
+  match cand {
+    Some(f) => {
+      if p.cur >= 0 {
+        p.funcs[p.cur].callees.push(f.wname)
+      }
+      if p.impure.contains(f.wname) {
+        p.impure_calls = p.impure_calls + 1
+      }
+      return we(w_raw_call(f.wname, args), f.ret)
+    }
+    Option::None => ()
+  }
+  if same_arity is Some(f) {
+    wp_fail(p, "no overload of '\{name}' takes these argument types")
+    return we("0", f.ret)
+  }
+  match glsl_type(name) {
+    Some(t) => return wp_construct(p, t, args)
+    Option::None => ()
+  }
+  if args.is_empty() {
+    wp_fail(p, "unknown function '\{name}'")
+    return we("0", wty(0, 1))
+  }
+  let a0 = args[0]
+  let v4 = wty(0, 4)
+  match name {
+    "invar_u" => {
+      if !wp_arity(p, name, args, 1) {
+        return we("0", v4)
+      }
+      we("invar_u(" + w_as_scalar(a0, 1) + ")", v4)
+    }
+    "invar_tex0" | "invar_tex1" | "invar_tex2" | "invar_tex3" => {
+      if !wp_arity(p, name, args, 1) || !wty_eq(a0.ty, wty(0, 2)) {
+        wp_fail(p, "'\{name}' takes a vec2")
+      }
+      we(name + "(" + a0.code + ")", v4)
+    }
+    "invar_tex0_lod" | "invar_tex1_lod" | "invar_tex2_lod" | "invar_tex3_lod" => {
+      if !wp_arity(p, name, args, 2) || !wty_eq(a0.ty, wty(0, 2)) {
+        wp_fail(p, "'\{name}' takes a vec2 and a float")
+        return we("0", v4)
+      }
+      we(name + "(" + a0.code + ", " + w_as_scalar(args[1], 0) + ")", v4)
+    }
+    "radians" | "degrees" | "sin" | "cos" | "tan" | "asin" | "acos" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" |
+    "atanh" | "exp" | "log" | "exp2" | "log2" | "sqrt" | "abs" | "sign" | "floor" | "trunc" | "round" | "ceil" |
+    "fract" | "normalize" | "fwidth" | "transpose" | "determinant" => {
+      let _ = wp_arity(p, name, args, 1)
+      let rt = if name == "determinant" {
+        wty(0, 1)
+      } else if name == "transpose" {
+        WTy::{ base: 0, n: a0.ty.cols, cols: a0.ty.n, arr: 0 }
+      } else {
+        a0.ty
+      }
+      we(name + "(" + a0.code + ")", rt)
+    }
+    "roundEven" => {
+      let _ = wp_arity(p, name, args, 1)
+      we("round(" + a0.code + ")", a0.ty)
+    }
+    "inversesqrt" => {
+      let _ = wp_arity(p, name, args, 1)
+      we("inverseSqrt(" + a0.code + ")", a0.ty)
+    }
+    "dFdx" | "dFdy" => {
+      let _ = wp_arity(p, name, args, 1)
+      // WebGL2 draws bottom-up (window y up), WebGPU top-down: GLSL's y derivative is WGSL's negated
+      we((if name == "dFdx" { "dpdx(" } else { "(-dpdy(" }) + a0.code + (if name == "dFdx" { ")" } else { "))" }), a0.ty)
+    }
+    "atan" => {
+      if args.length() == 1 {
+        return we("atan(" + a0.code + ")", a0.ty)
+      }
+      let _ = wp_arity(p, name, args, 2)
+      let t = w_common(args)
+      we(w_call_code("atan2", args, t), t)
+    }
+    "pow" | "min" | "max" | "step" | "clamp" | "smoothstep" => {
+      let _ = wp_arity(p, name, args, if name == "clamp" || name == "smoothstep" { 3 } else { 2 })
+      let t = w_common(args)
+      we(w_call_code(name, args, t), t)
+    }
+    "mix" => {
+      if !wp_arity(p, name, args, 3) {
+        return we("0", a0.ty)
+      }
+      if args[2].ty.base == 3 {
+        return we("select(" + args[0].code + ", " + args[1].code + ", " + args[2].code + ")", a0.ty)
+      }
+      let t = w_common(args)
+      we(w_call_code("mix", args, t), t)
+    }
+    "mod" => {
+      if !wp_arity(p, name, args, 2) {
+        return we("0", a0.ty)
+      }
+      // GLSL mod floors (x - y * floor(x / y)); WGSL `%` truncates. A helper, so each argument is evaluated once.
+      let t = w_common(args)
+      if t.base != 0 || wty_mat(t) {
+        wp_fail(p, "mod takes floats")
+      }
+      if p.in_const {
+        let x = w_as(args[0], t)
+        let y = w_as(args[1], t)
+        return we("((" + x + ") - (" + y + ") * floor((" + x + ") / (" + y + ")))", t)
+      }
+      let h = "md_" + (if t.n == 1 { "f" } else { "v" + t.n.to_string() })
+      wp_helper(p, h, "fn " + h + "(x: " + wty_name(t) + ", y: " + wty_name(t) + ") -> " + wty_name(t) + " { return x - y * floor(x / y); }\n")
+      we(h + "(" + w_as(args[0], t) + ", " + w_as(args[1], t) + ")", t)
+    }
+    "length" => {
+      let _ = wp_arity(p, name, args, 1)
+      we("length(" + a0.code + ")", wty(0, 1))
+    }
+    "distance" | "dot" => {
+      let _ = wp_arity(p, name, args, 2)
+      let t = w_common(args)
+      we(w_call_code(name, args, t), wty(t.base, 1))
+    }
+    "cross" | "reflect" => {
+      let _ = wp_arity(p, name, args, 2)
+      we(w_raw_call(name, args), a0.ty)
+    }
+    "faceforward" => {
+      let _ = wp_arity(p, name, args, 3)
+      we(w_raw_call(name, args), a0.ty)
+    }
+    "refract" => {
+      if !wp_arity(p, name, args, 3) {
+        return we("0", a0.ty)
+      }
+      we("refract(" + args[0].code + ", " + args[1].code + ", " + w_as_scalar(args[2], 0) + ")", a0.ty)
+    }
+    "lessThan" | "lessThanEqual" | "greaterThan" | "greaterThanEqual" | "equal" | "notEqual" => {
+      if !wp_arity(p, name, args, 2) {
+        return we("false", wty(3, 1))
+      }
+      let op = match name {
+        "lessThan" => "<"
+        "lessThanEqual" => "<="
+        "greaterThan" => ">"
+        "greaterThanEqual" => ">="
+        "equal" => "=="
+        _ => "!="
+      }
+      we("(" + args[0].code + " " + op + " " + args[1].code + ")", wty(3, a0.ty.n))
+    }
+    "any" | "all" => {
+      let _ = wp_arity(p, name, args, 1)
+      we(name + "(" + a0.code + ")", wty(3, 1))
+    }
+    "not" => {
+      let _ = wp_arity(p, name, args, 1)
+      we("(!" + a0.code + ")", a0.ty)
+    }
+    "floatBitsToInt" | "floatBitsToUint" | "intBitsToFloat" | "uintBitsToFloat" => {
+      let _ = wp_arity(p, name, args, 1)
+      let base = match name {
+        "floatBitsToInt" => 1
+        "floatBitsToUint" => 2
+        _ => 0
+      }
+      let rt = wty(base, a0.ty.n)
+      we("bitcast<" + wty_name(rt) + ">(" + a0.code + ")", rt)
+    }
+    "packHalf2x16" | "packUnorm2x16" | "packSnorm2x16" => {
+      let _ = wp_arity(p, name, args, 1)
+      let w = match name {
+        "packHalf2x16" => "pack2x16float"
+        "packUnorm2x16" => "pack2x16unorm"
+        _ => "pack2x16snorm"
+      }
+      we(w + "(" + a0.code + ")", wty(2, 1))
+    }
+    "unpackHalf2x16" | "unpackUnorm2x16" | "unpackSnorm2x16" => {
+      let _ = wp_arity(p, name, args, 1)
+      let w = match name {
+        "unpackHalf2x16" => "unpack2x16float"
+        "unpackUnorm2x16" => "unpack2x16unorm"
+        _ => "unpack2x16snorm"
+      }
+      we(w + "(" + a0.code + ")", wty(0, 2))
+    }
+    _ => {
+      wp_fail(p, "function '\{name}' is not translated to WGSL")
+      we("0", wty(0, 1))
+    }
+  }
+}
+
+// ---- statements ----
+
+fn w_is_assign(op : String) -> Bool {
+  match op {
+    "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" => true
+    _ => false
+  }
+}
+
+// `lhs op= rhs` (op "" for plain `=`) as WGSL's own compound assignment (the target evaluated once), splitting
+// multi-component swizzle stores WGSL cannot take through a pointer to their base.
+fn wp_store(p : WP, lhs : WE, op : String, rhs : WE) -> String {
+  if !lhs.lval {
+    wp_fail(p, "assignment to a non-assignable expression")
+    return ""
+  }
+  // a store to a global makes the function impure
+  let root = lhs.code.to_bytes()
+  let mut k = 0
+  while k < root.length() && sh_is_ident_cont(root[k].to_int()) {
+    k = k + 1
+  }
+  let root_name = lhs.code.slice(0, k)
+  if root_name.starts_with("iv_") && p.cur >= 0 {
+    match wp_lookup(p, root_name.slice(3, root_name.length())) {
+      Some(v) => if v.global { p.funcs[p.cur].impure = true }
+      Option::None => ()
+    }
+  }
+  let rhs_code = if op == "" {
+    w_as(rhs, lhs.ty)
+  } else if op == "<<" || op == ">>" {
+    // WGSL shifts by u32 (a vector by a vector of them)
+    if wty_scalar(rhs.ty) && !wty_scalar(lhs.ty) {
+      wty_name(wty(2, lhs.ty.n)) + "(" + w_as_scalar(rhs, 2) + ")"
+    } else if wty_scalar(rhs.ty) {
+      w_as_scalar(rhs, 2)
+    } else {
+      wty_name(wty(2, rhs.ty.n)) + "(" + rhs.code + ")"
+    }
+  } else {
+    match w_arith(op, lhs.ty, rhs.ty) {
+      Some(rt) => {
+        if !wty_eq(rt, lhs.ty) && !(wty_scalar(lhs.ty) && wty_scalar(rt)) {
+          wp_fail(p, "'\{op}=' changes the target's type")
+        }
+        if wty_scalar(rhs.ty) && rhs.lit { w_as_scalar(rhs, lhs.ty.base) } else { rhs.code }
+      }
+      Option::None => {
+        wp_fail(p, "operands of '\{op}=' do not combine")
+        ""
+      }
+    }
+  }
+  let sb = lhs.swz.to_bytes()
+  if sb.length() > 1 {
+    p.tmp = p.tmp + 1
+    let ptr = "sw_p" + p.tmp.to_string()
+    let t = "sw_" + p.tmp.to_string()
+    let out = StringBuilder::new()
+    out.write_string("{ let " + ptr + " = &(" + lhs.swz_base + ");")
+    let cur = "(*" + ptr + ")." + lhs.swz
+    out.write_string(" let " + t + " = " + (if op == "" { rhs_code } else { "(" + cur + " " + op + " " + rhs_code + ")" }) + ";")
+    for i = 0; i < sb.length(); i = i + 1 {
+      out.write_string(" (*" + ptr + ")." + lhs.swz.slice(i, i + 1) + " = " + t + "." + w_swz_comp(i) + ";")
+    }
+    out.write_string(" }")
+    return out.to_string()
+  }
+  lhs.code + " " + op + "= " + rhs_code
+}
+
+// An assignment, `++`/`--`, or a call; no trailing `;`.
+fn wp_simple(p : WP) -> String {
+  if wp_kind(p) == 3 && (wp_peek(p) == "++" || wp_peek(p) == "--") {
+    let op = wp_next(p).text
+    let lhs = wp_unary(p)
+    return wp_store(p, lhs, if op == "++" { "+" } else { "-" }, we(w_one(lhs.ty), lhs.ty))
+  }
+  let lhs = wp_expr(p)
+  if !wp_ok(p) {
+    return ""
+  }
+  if wp_kind(p) == 3 && w_is_assign(wp_peek(p)) {
+    let op = wp_next(p).text
+    let rhs = wp_expr(p)
+    if wp_kind(p) == 3 && w_is_assign(wp_peek(p)) {
+      wp_fail(p, "chained assignment is not translated")
+    }
+    return wp_store(p, lhs, if op == "=" { "" } else { op.slice(0, op.length() - 1) }, rhs)
+  }
+  if wp_kind(p) == 3 && (wp_peek(p) == "++" || wp_peek(p) == "--") {
+    let op = wp_next(p).text
+    return wp_store(p, lhs, if op == "++" { "+" } else { "-" }, we(w_one(lhs.ty), lhs.ty))
+  }
+  if lhs.ty.base < 0 {
+    lhs.code
+  } else {
+    "_ = " + lhs.code
+  }
+}
+
+// Declarators after the type: `a = e, b[2], c` (local unless `global`).
+fn wp_decl(p : WP, sb : StringBuilder, base_t : WTy, is_const : Bool, global : Bool) -> Unit {
+  if base_t.base < 0 {
+    wp_fail(p, "void variable")
+    return
+  }
+  while wp_ok(p) {
+    let name = wp_ident(p)
+    let mut t = wp_array_suffix(p, base_t)
+    let mut init = ""
+    if wp_accept(p, "=") {
+      p.in_const = is_const
+      let e = wp_expr(p)
+      p.in_const = false
+      if t.arr < 0 {
+        t = WTy::{ base: t.base, n: t.n, cols: t.cols, arr: e.ty.arr }
+      }
+      if t.arr != 0 && !wty_eq(t, e.ty) {
+        wp_fail(p, "array initializer type")
+      }
+      init = w_as(e, t)
+    } else if is_const {
+      wp_fail(p, "const without initializer")
+    }
+    if t.arr < 0 {
+      wp_fail(p, "unsized array")
+    }
+    let wname = wp_declare(p, name, t, !is_const)
+    let kw = if global { if is_const { "const " } else { "var<private> " } } else if is_const { "let " } else { "var " }
+    sb.write_string(wp_indent(p) + kw + wname + ": " + wty_name(t) + (if init == "" { "" } else { " = " + init }) + ";\n")
+    if wp_accept(p, ",") {
+      continue
+    }
+    break
+  }
+  wp_expect(p, ";")
+}
+
+// A statement as a braced body (`if`/`for`/`while` bodies must be compound in WGSL).
+fn wp_body(p : WP, sb : StringBuilder) -> Unit {
+  if wp_kind(p) == 3 && wp_peek(p) == "{" {
+    wp_stmt(p, sb)
+    return
+  }
+  sb.write_string(wp_indent(p) + "{\n")
+  p.depth = p.depth + 1
+  wp_push_scope(p)
+  wp_stmt(p, sb)
+  wp_pop_scope(p)
+  p.depth = p.depth - 1
+  sb.write_string(wp_indent(p) + "}\n")
+}
+
+fn wp_cond(p : WP) -> String {
+  wp_expect(p, "(")
+  let c = wp_expr(p)
+  wp_expect(p, ")")
+  if !(wty_scalar(c.ty) && c.ty.base == 3) {
+    wp_fail(p, "condition must be a bool")
+  }
+  c.code
+}
+
+fn wp_stmt(p : WP, sb : StringBuilder) -> Unit {
+  if !wp_ok(p) {
+    return
+  }
+  let ind = wp_indent(p)
+  let kind = wp_kind(p)
+  let t = wp_peek(p)
+  if kind == 3 && t == "{" {
+    let _ = wp_next(p)
+    sb.write_string(ind + "{\n")
+    p.depth = p.depth + 1
+    wp_push_scope(p)
+    while wp_ok(p) && !(wp_kind(p) == 3 && wp_peek(p) == "}") {
+      if wp_kind(p) == 4 {
+        wp_fail(p, "unterminated block")
+        return
+      }
+      wp_stmt(p, sb)
+    }
+    wp_expect(p, "}")
+    wp_pop_scope(p)
+    p.depth = p.depth - 1
+    sb.write_string(ind + "}\n")
+    return
+  }
+  if kind == 3 && t == ";" {
+    let _ = wp_next(p)
+    return
+  }
+  if kind == 0 {
+    match t {
+      "if" => {
+        let _ = wp_next(p)
+        let c = wp_cond(p)
+        sb.write_string(ind + "if (" + c + ")\n")
+        wp_body(p, sb)
+        if wp_accept(p, "else") {
+          sb.write_string(ind + "else\n")
+          wp_body(p, sb)
+        }
+        return
+      }
+      "while" => {
+        let _ = wp_next(p)
+        let c = wp_cond(p)
+        sb.write_string(ind + "while (" + c + ")\n")
+        wp_body(p, sb)
+        return
+      }
+      "do" => {
+        let _ = wp_next(p)
+        sb.write_string(ind + "loop {\n")
+        p.depth = p.depth + 1
+        wp_body(p, sb)
+        if !wp_accept(p, "while") {
+          wp_fail(p, "expected 'while' after a do body")
+          return
+        }
+        let c = wp_cond(p)
+        wp_expect(p, ";")
+        sb.write_string(wp_indent(p) + "continuing {\n" + wp_indent(p) + "  break if !(" + c + ");\n" + wp_indent(p) + "}\n")
+        p.depth = p.depth - 1
+        sb.write_string(ind + "}\n")
+        return
+      }
+      "for" => {
+        let _ = wp_next(p)
+        wp_expect(p, "(")
+        wp_push_scope(p)
+        let mut init = ""
+        if !wp_accept(p, ";") {
+          if wp_at_type(p) || wp_peek(p) == "const" {
+            let is_const = wp_accept(p, "const")
+            let bt = wp_type(p)
+            let name = wp_ident(p)
+            let t = wp_array_suffix(p, bt)
+            if t.arr != 0 || bt.base < 0 {
+              wp_fail(p, "for initializer must declare one non-array variable")
+            }
+            wp_expect(p, "=")
+            p.in_const = is_const
+            let e = wp_expr(p)
+            p.in_const = false
+            if wp_kind(p) == 3 && wp_peek(p) == "," {
+              wp_fail(p, "one declaration only in a for initializer")
+            }
+            wp_expect(p, ";")
+            let wname = wp_declare(p, name, t, !is_const)
+            init = (if is_const { "let " } else { "var " }) + wname + ": " + wty_name(t) + " = " + w_as(e, t)
+          } else {
+            init = wp_simple(p)
+            wp_expect(p, ";")
+          }
+        }
+        let mut cond = ""
+        if !wp_accept(p, ";") {
+          let c = wp_expr(p)
+          if !(wty_scalar(c.ty) && c.ty.base == 3) {
+            wp_fail(p, "condition must be a bool")
+          }
+          cond = c.code
+          wp_expect(p, ";")
+        }
+        let mut step = ""
+        if !(wp_kind(p) == 3 && wp_peek(p) == ")") {
+          step = wp_simple(p)
+          if step.starts_with("{") || step.starts_with("_ = ") {
+            wp_fail(p, "for update must be a plain assignment")
+          }
+        }
+        wp_expect(p, ")")
+        sb.write_string(ind + "for (" + init + "; " + cond + "; " + step + ")\n")
+        wp_body(p, sb)
+        wp_pop_scope(p)
+        return
+      }
+      "return" => {
+        let _ = wp_next(p)
+        if wp_accept(p, ";") {
+          sb.write_string(ind + "return;\n")
+          return
+        }
+        let e = wp_expr(p)
+        wp_expect(p, ";")
+        sb.write_string(ind + "return " + w_as(e, p.ret) + ";\n")
+        return
+      }
+      "break" | "continue" | "discard" => {
+        let _ = wp_next(p)
+        // `discard` is a side effect a ternary may not evaluate eagerly
+        if t == "discard" && p.cur >= 0 {
+          p.funcs[p.cur].impure = true
+        }
+        wp_expect(p, ";")
+        sb.write_string(ind + t + ";\n")
+        return
+      }
+      "switch" | "struct" | "case" | "default" => {
+        wp_fail(p, "'\{t}' is not translated to WGSL")
+        return
+      }
+      _ => ()
+    }
+    if t == "const" || (wp_at_type(p) && wp_peek_at(p, 1).kind != 3) || (wp_at_type(p) && w_is_qualifier(t)) {
+      let is_const = wp_accept(p, "const")
+      let bt = wp_type(p)
+      wp_decl(p, sb, bt, is_const, false)
+      return
+    }
+    if wp_at_type(p) && wp_peek_at(p, 1).text == "[" && wp_peek_at(p, 2).text == "]" && wp_peek_at(p, 3).kind == 0 {
+      let bt = wp_type(p)
+      wp_decl(p, sb, bt, false, false)
+      return
+    }
+  }
+  let s = wp_simple(p)
+  wp_expect(p, ";")
+  sb.write_string(ind + s + ";\n")
+}
+
+// ---- translation unit ----
+
+fn wp_function(p : WP, out : StringBuilder, ret : WTy, name : String) -> Unit {
+  wp_expect(p, "(")
+  let ptys : Array[WTy] = []
+  let pnames : Array[String] = []
+  if wp_kind(p) == 0 && wp_peek(p) == "void" && wp_peek_at(p, 1).text == ")" {
+    let _ = wp_next(p)
+  }
+  if !wp_accept(p, ")") {
+    while wp_ok(p) {
+      let _ = wp_accept(p, "const")
+      if wp_peek(p) == "out" || wp_peek(p) == "inout" {
+        wp_fail(p, "out/inout parameters are not translated")
+        return
+      }
+      let _ = wp_accept(p, "in")
+      let t = wp_type(p)
+      let pname = if wp_kind(p) == 0 { wp_next(p).text } else { "" }
+      let t2 = wp_array_suffix(p, t)
+      ptys.push(t2)
+      pnames.push(pname)
+      if wp_accept(p, ",") {
+        continue
+      }
+      wp_expect(p, ")")
+      break
+    }
+  }
+  if !wp_ok(p) {
+    return
+  }
+  // signature: reuse a prototype's name, or give an overload its own
+  let mut idx = -1
+  let mut overloads = 0
+  for i = 0; i < p.funcs.length(); i = i + 1 {
+    let f = p.funcs[i]
+    if f.name == name {
+      overloads = overloads + 1
+      let mut same = f.params.length() == ptys.length()
+      if same {
+        for j = 0; j < ptys.length(); j = j + 1 {
+          if !wty_eq(f.params[j], ptys[j]) {
+            same = false
+          }
+        }
+      }
+      if same {
+        idx = i
+      }
+    }
+  }
+  if idx < 0 {
+    let wname = if name == "invar_frag" {
+      "invar_frag"
+    } else if overloads == 0 {
+      "iv_" + name
+    } else {
+      // (`ov` names cannot meet a user's `iv_` ones)
+      "ov" + overloads.to_string() + "_" + name
+    }
+    p.funcs.push(WFn::{ name, wname, params: ptys, ret, defined: false, impure: false, callees: [] })
+    idx = p.funcs.length() - 1
+  }
+  let f = p.funcs[idx]
+  if !wty_eq(f.ret, ret) {
+    wp_fail(p, "'\{name}' redeclared with another return type")
+    return
+  }
+  if wp_accept(p, ";") {
+    return
+  }
+  if f.defined {
+    wp_fail(p, "'\{name}' defined twice")
+    return
+  }
+  f.defined = true
+  if name == "invar_frag" && !(wty_eq(ret, wty(0, 4)) && ptys.length() == 1 && wty_eq(ptys[0], wty(0, 2))) {
+    wp_fail(p, "invar_frag must be 'vec4 invar_frag(vec2 uv)'")
+    return
+  }
+  if !(wp_kind(p) == 3 && wp_peek(p) == "{") {
+    wp_fail(p, "expected a function body")
+    return
+  }
+  let params : Array[String] = []
+  wp_push_scope(p)
+  let copies = StringBuilder::new()
+  for i = 0; i < ptys.length(); i = i + 1 {
+    if pnames[i] == "" {
+      wp_fail(p, "unnamed parameter in a definition")
+      continue
+    }
+    let wname = wp_declare(p, pnames[i], ptys[i], true)
+    params.push("a_" + pnames[i] + ": " + wty_name(ptys[i]))
+    copies.write_string("  var " + wname + ": " + wty_name(ptys[i]) + " = a_" + pnames[i] + ";\n")
+  }
+  out.write_string("fn " + f.wname + "(" + params.join(", ") + ")" + (if ret.base < 0 { "" } else { " -> " + wty_name(ret) }) + " {\n")
+  out.write_string(copies.to_string())
+  p.ret = ret
+  p.cur = idx
+  let _ = wp_next(p)
+  p.depth = 1
+  while wp_ok(p) && !(wp_kind(p) == 3 && wp_peek(p) == "}") {
+    if wp_kind(p) == 4 {
+      wp_fail(p, "unterminated function body")
+      return
+    }
+    wp_stmt(p, out)
+  }
+  wp_expect(p, "}")
+  p.depth = 0
+  p.cur = -1
+  wp_pop_scope(p)
+  out.write_string("}\n")
+}
+
+/// Translate a portable GLSL ES 3.00 fragment body to the WGSL the Web WebGPU host wraps (entry `invar_frag`),
+/// or `Err(reason)` when it uses something outside the translated subset.
+fn sh_to_wgsl(body : String) -> Result[String, String] {
+  let toks = match wgsl_lex(body) {
+    Ok(t) => t
+    Err(e) => return Err(e)
+  }
+  // pass 1: which functions write globals, directly or through what they call
+  let funcs = match wgsl_pass(toks, true, []) {
+    Err(e) => return Err(e)
+    Ok((_, fs)) => fs
+  }
+  let impure : Array[String] = []
+  let mut changed = true
+  while changed {
+    changed = false
+    for i = 0; i < funcs.length(); i = i + 1 {
+      let f = funcs[i]
+      if f.impure {
+        continue
+      }
+      for c = 0; c < f.callees.length(); c = c + 1 {
+        for j = 0; j < funcs.length(); j = j + 1 {
+          if funcs[j].wname == f.callees[c] && funcs[j].impure {
+            f.impure = true
+          }
+        }
+      }
+      if f.impure {
+        changed = true
+      }
+    }
+  }
+  for i = 0; i < funcs.length(); i = i + 1 {
+    if funcs[i].impure {
+      impure.push(funcs[i].wname)
+    }
+  }
+  match wgsl_pass(toks, false, impure) {
+    Ok((w, _)) => Ok(w)
+    Err(e) => Err(e)
+  }
+}
+
+fn wgsl_pass(toks : Array[WTok], first_pass : Bool, impure : Array[String]) -> Result[(String, Array[WFn]), String] {
+  let p = WP::{
+    toks,
+    pos: 0,
+    err: "",
+    vars: [],
+    scopes: [],
+    funcs: [],
+    tmp: 0,
+    ret: wty_void(),
+    depth: 0,
+    cur: -1,
+    impure_calls: 0,
+    in_const: false,
+    first_pass,
+    impure,
+    helpers: [],
+    helper_src: StringBuilder::new(),
+  }
+  let out = StringBuilder::new()
+  while wp_ok(p) && wp_kind(p) != 4 {
+    if wp_accept(p, ";") {
+      continue
+    }
+    if wp_peek(p) == "precision" {
+      while wp_kind(p) != 4 && !wp_accept(p, ";") {
+        let _ = wp_next(p)
+      }
+      continue
+    }
+    let is_const = wp_accept(p, "const")
+    if !wp_at_type(p) {
+      wp_fail(p, "'\{wp_peek(p)}' is not translated to WGSL")
+      break
+    }
+    let t = wp_type(p)
+    if !is_const && wp_kind(p) == 0 && wp_peek_at(p, 1).text == "(" {
+      let name = wp_next(p).text
+      wp_function(p, out, t, name)
+      continue
+    }
+    wp_decl(p, out, t, is_const, true)
+  }
+  if p.err == "" {
+    let mut has_entry = false
+    for i = 0; i < p.funcs.length(); i = i + 1 {
+      if p.funcs[i].name == "invar_frag" && p.funcs[i].defined {
+        has_entry = true
+      }
+      if !p.funcs[i].defined {
+        wp_fail(p, "'\{p.funcs[i].name}' declared but never defined")
+      }
+    }
+    if !has_entry {
+      wp_fail(p, "missing 'vec4 invar_frag(vec2 uv)'")
+    }
+    if wp_recursive(p) {
+      wp_fail(p, "recursion is not allowed in WGSL")
+    }
+  }
+  if p.err != "" {
+    return Err(p.err)
+  }
+  Ok((p.helper_src.to_string() + out.to_string(), p.funcs))
+}
+
+// Whether any function reaches itself through calls (GLSL ES forbids it too, but a shader may still try).
+fn wp_recursive(p : WP) -> Bool {
+  let n = p.funcs.length()
+  for start = 0; start < n; start = start + 1 {
+    // every function reachable from `start`; a cycle through `start` reaches `start` again
+    let seen : Array[Bool] = []
+    for i = 0; i < n; i = i + 1 {
+      seen.push(false)
+    }
+    let stack : Array[Int] = [start]
+    while !stack.is_empty() {
+      let f = match stack.pop() {
+        Some(v) => v
+        Option::None => break
+      }
+      let callees = p.funcs[f].callees
+      for c = 0; c < callees.length(); c = c + 1 {
+        for j = 0; j < n; j = j + 1 {
+          if p.funcs[j].wname == callees[c] {
+            if j == start {
+              return true
+            }
+            if !seen[j] {
+              seen[j] = true
+              stack.push(j)
+            }
+          }
+        }
+      }
+    }
+  }
+  false
+}
