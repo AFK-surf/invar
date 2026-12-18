@@ -18,8 +18,8 @@ subdir = "packages/dmath"
 [[package]]
 name = "flate"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:flate-v0.1.6"
-rev = "033920c87506b6c24305a72b11fdb1d91a8f894a"
+ref = "tag:flate-v0.1.13"
+rev = "3da708fbb861c642cf05ab3abe7ec4d5dbece458"
 subdir = "packages/flate"
 
 [[package]]

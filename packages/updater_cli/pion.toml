@@ -7,7 +7,7 @@ license = "MIT"
 collections = { path = "../collections" }
 codec = { path = "../codec" }
 zip = { path = "../zip" }
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.6", subdir = "packages/flate" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.13", subdir = "packages/flate" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.4", subdir = "packages/crypto" }
 updater_sys = { path = "../updater_sys" }
 updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.3.6", subdir = "packages/updater" }

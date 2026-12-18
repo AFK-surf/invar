@@ -131,6 +131,11 @@ test "the deflate pipeline keeps stream order on any worker count and ends on a 
       }
     }
   }
+  let expected : Array[Bytes] = []
+  let ref_ctx = flate::DeflateContext::new()
+  for k in 0..<raws.length() {
+    expected.push(ref_ctx.deflate_compress(raws[k], 6).unwrap_or(Bytes::new(0)))
+  }
   let workers = [-1, 0, 1, 2, 3, 8, 32]
   for wi in 0..<workers.length() {
     match compress_parallel(w, workers[wi], produce, 6) {
@@ -139,7 +144,7 @@ test "the deflate pipeline keeps stream order on any worker count and ends on a 
         for k in 0..<raws.length() {
           let (n, packed) = got[k]
           debug_assert(n == raws[k].length(), "raw length in order")
-          debug_assert(packed == flate::deflate_compress(raws[k], 6).unwrap_or(Bytes::new(0)), "chunk " + k.to_string() + " in order")
+          debug_assert(packed == expected[k], "chunk " + k.to_string() + " in order")
         }
       }
       Err(e) => debug_assert(false, "pipeline: " + e.to_string())
