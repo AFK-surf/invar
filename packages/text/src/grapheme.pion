@@ -223,6 +223,7 @@ pub fn prev_grapheme(s : String, i : Int) -> Int {
 ///|
 /// Single-pass UAX #29 grapheme cluster scan over UTF-8 bytes of `s`.
 /// Emits UTF-16 code-unit offsets when `utf16_offsets` is true, else UTF-8 byte offsets.
+/// The property table is published only on the first code point `grapheme_fast` does not know.
 fn graphemes_scan(s : String, utf16_offsets : Bool) -> Array[Int] {
   let n_bytes = s.length()
   if n_bytes == 0 {
@@ -230,46 +231,19 @@ fn graphemes_scan(s : String, utf16_offsets : Bool) -> Array[Int] {
   }
   let out : Array[Int] = Array::with_capacity((n_bytes >> 1) + 2)
   out.push(0)
-  let b0 = s.code_unit_at(0)
-  let mut c0 = b0
-  let mut bi = 1
-  let mut u = 1
-  if b0 >= 0x80 {
-    let packed = utf8_decode_nonascii(s, 0, n_bytes, b0)
-    bi = packed & 7
-    c0 = packed >> 3
-    u = if bi == 4 { 2 } else { 1 }
-  }
-  let mut p = grapheme_fast(c0)
-  while p >= 0 && bi < n_bytes {
-    let byte = s.code_unit_at(bi)
-    let mut c = byte
-    let mut blen = 1
-    let mut ulen = 1
-    if byte >= 0x80 {
-      let packed = utf8_decode_nonascii(s, bi, n_bytes, byte)
-      blen = packed & 7
-      c = packed >> 3
-      ulen = if blen == 4 { 2 } else { 1 }
-    }
-    let q = grapheme_fast(c)
-    if q < 0 { break }
-    if (p | q) == 0 || pair_breaks(gcb(p), gcb(q)) {
-      out.push(if utf16_offsets { u } else { bi })
-    }
-    p = q
-    bi += blen
-    u += ulen
-  }
-  if bi == n_bytes && p >= 0 {
-    out.push(if utf16_offsets { u } else { n_bytes })
-    return out
-  }
-  let t = grapheme_table()
-  if p < 0 { p = grapheme_with(t, c0) }
-  let mut ri = gcb(p) == G_RI
-  let mut emoji = if is_xpict(p) { 1 } else { 0 }
-  let mut linker = incb(p) == INCB_LINKER
+  // (a stand-in, never read, until the first code point `grapheme_fast` does not know)
+  let mut table = RangeTable::{ starts: class_sets, low: class_sets }
+  let mut published = false
+  // the code point before (-1 before the first: no boundary there), and the
+  // context for GB12/13 (regional indicators so far, odd or even), GB11
+  // (0: none, 1: ExtPict Extend*, 2: ExtPict Extend* ZWJ) and GB9c
+  // (Linker InCB_Extend* just before)
+  let mut p = -1
+  let mut ri = false
+  let mut emoji = 0
+  let mut linker = false
+  let mut bi = 0
+  let mut u = 0
   while bi < n_bytes {
     let byte = s.code_unit_at(bi)
     let mut c = byte
@@ -281,7 +255,14 @@ fn graphemes_scan(s : String, utf16_offsets : Bool) -> Array[Int] {
       c = packed >> 3
       ulen = if blen == 4 { 2 } else { 1 }
     }
-    let q = grapheme_with(t, c)
+    let mut q = if byte >= 32 && byte < 127 { 0 } else { grapheme_fast(c) }
+    if q < 0 {
+      if !published {
+        table = grapheme_table()
+        published = true
+      }
+      q = if c < 256 { table.low[c] } else { table.search(c) }
+    }
     if (p | q) == 0 {
       // Both code points have GCB=Other, ExtPict=false, InCB=None (ASCII printable, CJK Han, etc.):
       // invariant guarantees ri=false, emoji=0, linker=false and unconditional break.
@@ -289,7 +270,9 @@ fn graphemes_scan(s : String, utf16_offsets : Bool) -> Array[Int] {
     } else {
       let a = gcb(p)
       let b = gcb(q)
-      let brk = if pair_breaks(a, b) {
+      let brk = if bi == 0 {
+        true
+      } else if pair_breaks(a, b) {
         if linker && incb(q) == INCB_CONSONANT && !is_ctl(a) {
           false
         } else if emoji == 2 && is_xpict(q) && a == G_ZWJ {
@@ -301,7 +284,7 @@ fn graphemes_scan(s : String, utf16_offsets : Bool) -> Array[Int] {
         false
       }
       if brk {
-        out.push(if utf16_offsets { u } else { bi })
+        if bi > 0 { out.push(if utf16_offsets { u } else { bi }) }
         ri = b == G_RI
         emoji = if is_xpict(q) { 1 } else { 0 }
         linker = incb(q) == INCB_LINKER
@@ -318,8 +301,8 @@ fn graphemes_scan(s : String, utf16_offsets : Bool) -> Array[Int] {
         }
         linker = incb(q) == INCB_LINKER || (linker && incb(q) == INCB_EXTEND)
       }
-      p = q
     }
+    p = q
     bi = bi + blen
     u = u + ulen
   }

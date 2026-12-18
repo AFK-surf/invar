@@ -125,12 +125,15 @@ fn RangeTable::get(self : RangeTable, c : Int) -> Int {
 /// Returns `(scalar << 3) | byte_len` (fits in 24 bits of `Int`, zero allocation).
 fn utf8_decode_nonascii(s : String, i : Int, n : Int, b0 : Int) -> Int {
   if (b0 & 0xF0) == 0xE0 && i + 3 <= n {
-    let b1 = s.code_unit_at(i + 1)
-    let b2 = s.code_unit_at(i + 2)
-    if (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 &&
-    !(b0 == 0xE0 && b1 < 0xA0) && !(b0 == 0xED && b1 >= 0xA0) {
-      let c = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)
-      return (c << 3) | 3
+    // Continuation bytes are 0x80..0xBF: exactly those whose x ^ 0x80 < 0x40.
+    let x1 = s.code_unit_at(i + 1) ^ 0x80
+    let x2 = s.code_unit_at(i + 2) ^ 0x80
+    if (x1 | x2) < 0x40 {
+      let c = ((b0 & 15) << 12) | (x1 << 6) | x2
+      // Not overlong (E0 80..9F) and not a surrogate (ED A0..BF).
+      if c >= 0x800 && (c & 0xF800) != 0xD800 {
+        return (c << 3) | 3
+      }
     }
   } else if b0 >= 0xC2 && b0 <= 0xDF {
     if i + 2 <= n {

@@ -75,22 +75,26 @@ fn has(set : Int, k : Int) -> Bool {
 ///|
 /// The text as LB9 sees it: a unit is a code point with the combining marks
 /// and ZWJs that it absorbs (LB9), or a lone mark treated as AL (LB10).
+/// `meta[k]` packs unit k's class (low 6 bits) and its flags (`u_*`, and 64
+/// for an odd regional indicator) shifted left by 6; `len` units are used.
 struct Units {
-  start : Array[Int]
-  cls : Array[Int]
-  flags : Array[Int]
+  start : FixedArray[Int]
+  meta : FixedArray[Int]
+  len : Int
   u16_len : Int
 }
 
 ///|
 fn Units::make(s : String) -> Units {
   let n_bytes = s.length()
-  let start = Array::with_capacity(n_bytes)
-  let cls = Array::with_capacity(n_bytes)
-  let flags = Array::with_capacity(n_bytes)
+  let start = FixedArray::make(n_bytes, 0)
+  let meta = FixedArray::make(n_bytes, 0)
+  let mut m = 0
   let mut bi = 0
   let mut u = 0
-  let mut table : Option[RangeTable] = None
+  // (a stand-in, never read, until the first miss publishes the table)
+  let mut table = RangeTable::{ starts: class_sets, low: class_sets }
+  let mut published = false
   while bi < n_bytes {
     let b0 = s.code_unit_at(bi)
     let mut c = b0
@@ -108,51 +112,45 @@ fn Units::make(s : String) -> Units {
         fast
       } else {
         // Publish once, only on the first miss in this scan.
-        let t = match table {
-          Some(t) => t
-          None => {
-            let t = line_table()
-            table = Some(t)
-            t
-          }
+        if !published {
+          table = line_table()
+          published = true
         }
-        if c < 256 { t.low[c] } else { t.search(c) }
+        if c < 256 { table.low[c] } else { table.search(c) }
       }
     }
     let k = p & 63
-    let m = cls.length()
-    if (k == CM || k == ZWJ) && m > 0 && !has(NO_BASE, cls[m - 1]) {
-      // LB9: X (CM | ZWJ)* is X
-      let f = (flags[m - 1] | u_zwj_end) ^ u_zwj_end
-      flags[m - 1] = if k == ZWJ { f | u_zwj_end } else { f }
-    } else {
-      let (c_cls, c_flags) = if k == CM || k == ZWJ {
-        (AL, 0) // LB10
+    if k == CM || k == ZWJ {
+      if m > 0 && (class_sets[meta[m - 1] & 63] & NO_BASE) == 0 {
+        // LB9: X (CM | ZWJ)* is X
+        let f = (meta[m - 1] | (u_zwj_end << 6)) ^ (u_zwj_end << 6)
+        meta[m - 1] = if k == ZWJ { f | (u_zwj_end << 6) } else { f }
       } else {
-        (k, (p >> 6) | (if c == 0x25CC { u_dotted } else { 0 }))
+        // LB10
+        start[m] = u
+        meta[m] = if k == ZWJ { AL | (u_zwj_end << 6) } else { AL }
+        m += 1
       }
-      start.push(u)
-      cls.push(c_cls)
+    } else {
+      start[m] = u
       // LB30a needs only the parity of the RI run. LB9 preserves it.
-      let odd = c_cls == RI && (m == 0 || (flags[m - 1] & 64) == 0)
-      flags.push(if odd { c_flags | 64 } else if k == ZWJ { c_flags | u_zwj_end } else { c_flags })
+      let odd = k == RI && (m == 0 || (meta[m - 1] & (64 << 6)) == 0)
+      meta[m] = p |
+      (if c == 0x25CC { u_dotted << 6 } else { 0 }) |
+      (if odd { 64 << 6 } else { 0 })
+      m += 1
     }
     bi = bi + blen
     u = u + ulen
   }
-  Units::{ start: start, cls: cls, flags: flags, u16_len: u }
-}
-
-///|
-fn Units::flag(self : Units, k : Int, f : Int) -> Bool {
-  k >= 0 && k < self.flags.length() && (self.flags[k] & f) != 0
+  Units::{ start, meta, len: m, u16_len: u }
 }
 
 ///|
 /// The class of unit k, or -1 before the start or after the end of text.
 fn Units::at(self : Units, k : Int) -> Int {
-  if k >= 0 && k < self.cls.length() {
-    self.cls[k]
+  if k >= 0 && k < self.len {
+    self.meta[k] & 63
   } else {
     -1
   }
@@ -162,7 +160,7 @@ fn Units::at(self : Units, k : Int) -> Int {
 /// The last unit at or before k that is not a space.
 fn Units::skip_sp(self : Units, k : Int) -> Int {
   let mut j = k
-  while j >= 0 && self.cls[j] == SP {
+  while j >= 0 && (self.meta[j] & 63) == SP {
     j = j - 1
   }
   j
@@ -171,24 +169,56 @@ fn Units::skip_sp(self : Units, k : Int) -> Int {
 ///|
 fn Units::brahmic(self : Units, k : Int) -> Bool {
   let c = self.at(k)
-  c == AK || c == AS || self.flag(k, u_dotted)
+  c == AK || c == AS || (c >= 0 && (self.meta[k] & (u_dotted << 6)) != 0)
 }
 
 ///|
 /// Before unit u (0 < u < count): 0 no break, 1 break allowed, 2 mandatory.
 fn Units::decide(self : Units, u : Int) -> Int {
-  let a = self.cls[u - 1]
-  let b = self.cls[u]
-  // Fast exits for dominant ASCII/CJK transitions (exact under LB4..LB31):
-  if a == ID && b == ID {
-    return if (self.flags[u - 1] & u_zwj_end) != 0 { 0 } else { 1 }
+  let meta = self.meta
+  let ma = meta[u - 1]
+  let a = ma & 63
+  let b = meta[u] & 63
+  let zwj = (ma & (u_zwj_end << 6)) != 0
+  // Fast exits for dominant ASCII/CJK transitions (exact under LB4..LB31;
+  // LB8a, a ZWJ ending the unit before, keeps any of them together):
+  if a == ID {
+    if b == ID || b == AL || b == NU || b == OP {
+      return if zwj { 0 } else { 1 }
+    }
+  } else if a == AL || a == NU {
+    if b == AL || b == NU {
+      return 0
+    }
+    if b == ID {
+      return if zwj { 0 } else { 1 }
+    }
   }
-  if a == AL && (b == AL || b == NU) {
-    return 0
+  if a > ZW {
+    // Not after BK, CR, LF, NL, SP or ZW (LB4, LB5, LB8, LB15c, LB18): LB6,
+    // LB7, LB13, LB14, LB15d and LB21 keep these together.
+    if b <= ZW || a == OP || (b >= CL && b <= SY) || b == IS {
+      return 0
+    }
+    if a != CB && (b == NS || b == BA || b == HY || b == HH) {
+      return 0
+    }
+    // LB31 after closing punctuation, ideographs, infix separators and
+    // nonstarters: no rule from LB9 to LB30b applies but LB8a.
+    if (b == ID || b == OP) && (a == ID || (a >= CL && a <= SY) || a == IS || a == NS) {
+      return if zwj { 0 } else { 1 }
+    }
   }
-  if a == NU && (b == NU || b == AL) {
-    return 0
-  }
+  self.rules(u, ma, a, b, zwj)
+}
+
+///|
+/// `decide` past its fast exits: LB4 to LB31 for unit `u`, after unit `u - 1` (`ma` its packed class and flags, `a`
+/// its class, `zwj` whether a ZWJ ends it) and of class `b`.
+fn Units::rules(self : Units, u : Int, ma : Int, a : Int, b : Int, zwj : Bool) -> Int {
+  let meta = self.meta
+  let ca = class_sets[a]
+  let cb = class_sets[b]
   // LB4, LB5: hard line breaks
   if a == BK {
     return 2
@@ -200,46 +230,46 @@ fn Units::decide(self : Units, u : Int) -> Int {
     return 2
   }
   // LB6, LB7
-  if b == SP || b == ZW || has(HARD, b) {
+  if b == SP || b == ZW || (cb & HARD) != 0 {
     return 0
   }
   // Single skip_sp for LB8, LB14, LB15a, LB16, LB17 (no scan when `a != SP`).
   let before_sp = if a == SP { self.skip_sp(u - 2) } else { u - 1 }
-  let bs = self.at(before_sp)
+  let bs = if before_sp >= 0 { meta[before_sp] & 63 } else { -1 }
   // LB8: ZW SP* ÷
   if bs == ZW {
     return 1
   }
   // LB8a: ZWJ ×
-  if (self.flags[u - 1] & u_zwj_end) != 0 {
+  if zwj {
     return 0
   }
   // LB11, LB12, LB12a
   if a == WJ || b == WJ || a == GL {
     return 0
   }
-  if b == GL && a != SP && !has(HY_HH, a) {
+  if b == GL && a != SP && (ca & HY_HH) == 0 {
     return 0
   }
   // LB13
-  if has(LB13, b) {
+  if (cb & LB13) != 0 {
     return 0
   }
   // LB14: OP SP* ×
   if bs == OP {
     return 0
   }
-  let nb = self.at(u + 1)
+  let nb = if u + 1 < self.len { meta[u + 1] & 63 } else { -1 }
   // LB15a: (sot | BK | CR | LF | NL | OP | QU | GL | SP | ZW) [Pi&QU] SP* ×
-  if bs == QU && self.flag(before_sp, u_pi) {
+  if bs == QU && (meta[before_sp] & (u_pi << 6)) != 0 {
     let k = self.at(before_sp - 1)
-    if k < 0 || has(LB15A_BEFORE, k) {
+    if k < 0 || (class_sets[k] & LB15A_BEFORE) != 0 {
       return 0
     }
   }
   // LB15b: × [Pf&QU] (SP | GL | WJ | CL | QU | CP | EX | IS | SY | BK | CR
   //   | LF | NL | ZW | eot)
-  if b == QU && self.flag(u, u_pf) && (nb < 0 || has(LB15B_AFTER, nb)) {
+  if b == QU && (meta[u] & (u_pf << 6)) != 0 && (nb < 0 || (class_sets[nb] & LB15B_AFTER) != 0) {
     return 0
   }
   // LB15c, LB15d
@@ -250,7 +280,7 @@ fn Units::decide(self : Units, u : Int) -> Int {
     return 0
   }
   // LB16, LB17
-  if has(CL_CP, bs) && b == NS {
+  if bs >= 0 && (class_sets[bs] & CL_CP) != 0 && b == NS {
     return 0
   }
   if bs == B2 && b == B2 {
@@ -261,17 +291,17 @@ fn Units::decide(self : Units, u : Int) -> Int {
     return 1
   }
   // LB19
-  if b == QU && !self.flag(u, u_pi) {
+  if b == QU && (meta[u] & (u_pi << 6)) == 0 {
     return 0
   }
-  if a == QU && !self.flag(u - 1, u_pf) {
+  if a == QU && (ma & (u_pf << 6)) == 0 {
     return 0
   }
   // LB19a
-  if b == QU && (!self.flag(u - 1, u_ea) || nb < 0 || !self.flag(u + 1, u_ea)) {
+  if b == QU && ((ma & (u_ea << 6)) == 0 || nb < 0 || (meta[u + 1] & (u_ea << 6)) == 0) {
     return 0
   }
-  if a == QU && (!self.flag(u, u_ea) || u < 2 || !self.flag(u - 2, u_ea)) {
+  if a == QU && ((meta[u] & (u_ea << 6)) == 0 || u < 2 || (meta[u - 2] & (u_ea << 6)) == 0) {
     return 0
   }
   // LB20
@@ -279,46 +309,46 @@ fn Units::decide(self : Units, u : Int) -> Int {
     return 1
   }
   // LB20a: (sot | BK | CR | LF | NL | SP | ZW | CB | GL) (HY | HH) × (AL | HL)
-  if has(HY_HH, a) && has(AL_HL, b) {
+  if (ca & HY_HH) != 0 && (cb & AL_HL) != 0 {
     let k = self.at(u - 2)
-    if k < 0 || has(LB20A_BEFORE, k) {
+    if k < 0 || (class_sets[k] & LB20A_BEFORE) != 0 {
       return 0
     }
   }
   // LB21, LB21a, LB21b, LB22
-  if has(LB21, b) || a == BB {
+  if (cb & LB21) != 0 || a == BB {
     return 0
   }
-  if has(HY_HH, a) && self.at(u - 2) == HL && b != HL {
+  if (ca & HY_HH) != 0 && self.at(u - 2) == HL && b != HL {
     return 0
   }
   if (a == SY && b == HL) || b == IN {
     return 0
   }
   // LB23, LB23a, LB24
-  if (has(AL_HL, a) && b == NU) || (a == NU && has(AL_HL, b)) {
+  if ((ca & AL_HL) != 0 && b == NU) || (a == NU && (cb & AL_HL) != 0) {
     return 0
   }
-  if (a == PR && has(ID_EB_EM, b)) || (has(ID_EB_EM, a) && b == PO) {
+  if (a == PR && (cb & ID_EB_EM) != 0) || ((ca & ID_EB_EM) != 0 && b == PO) {
     return 0
   }
-  if (has(PR_PO, a) && has(AL_HL, b)) || (has(AL_HL, a) && has(PR_PO, b)) {
+  if ((ca & PR_PO) != 0 && (cb & AL_HL) != 0) || ((ca & AL_HL) != 0 && (cb & PR_PO) != 0) {
     return 0
   }
   // LB25: numbers
-  if has(PR_PO, b) {
+  if (cb & PR_PO) != 0 {
     let mut j = u - 1
-    if has(CL_CP, self.cls[j]) {
+    if (ca & CL_CP) != 0 {
       j = j - 1
     }
-    while j >= 0 && has(SY_IS, self.cls[j]) {
+    while j >= 0 && (class_sets[meta[j] & 63] & SY_IS) != 0 {
       j = j - 1
     }
-    if self.at(j) == NU {
+    if j >= 0 && (meta[j] & 63) == NU {
       return 0
     }
   }
-  if has(PR_PO, a) &&
+  if (ca & PR_PO) != 0 &&
   (b == NU || (b == OP && (nb == NU || (nb == IS && self.at(u + 2) == NU)))) {
     return 0
   }
@@ -327,10 +357,10 @@ fn Units::decide(self : Units, u : Int) -> Int {
   }
   if b == NU {
     let mut j = u - 1
-    while j >= 0 && has(SY_IS, self.cls[j]) {
+    while j >= 0 && (class_sets[meta[j] & 63] & SY_IS) != 0 {
       j = j - 1
     }
-    if self.at(j) == NU {
+    if j >= 0 && (meta[j] & 63) == NU {
       return 0
     }
   }
@@ -344,11 +374,11 @@ fn Units::decide(self : Units, u : Int) -> Int {
   if (a == JT || a == H3) && b == JT {
     return 0
   }
-  if (has(JAMO, a) && b == PO) || (a == PR && has(JAMO, b)) {
+  if ((ca & JAMO) != 0 && b == PO) || (a == PR && (cb & JAMO) != 0) {
     return 0
   }
   // LB28
-  if has(AL_HL, a) && has(AL_HL, b) {
+  if (ca & AL_HL) != 0 && (cb & AL_HL) != 0 {
     return 0
   }
   // LB28a: Brahmic orthographic syllables
@@ -360,28 +390,28 @@ fn Units::decide(self : Units, u : Int) -> Int {
   }
   if a == VI &&
   self.brahmic(u - 2) &&
-  (b == AK || self.flag(u, u_dotted)) {
+  (b == AK || (meta[u] & (u_dotted << 6)) != 0) {
     return 0
   }
   if self.brahmic(u - 1) && self.brahmic(u) && nb == VF {
     return 0
   }
   // LB29, LB30
-  if a == IS && has(AL_HL, b) {
+  if a == IS && (cb & AL_HL) != 0 {
     return 0
   }
-  if has(AL_HL_NU, a) && b == OP && !self.flag(u, u_ea) {
+  if (ca & AL_HL_NU) != 0 && b == OP && (meta[u] & (u_ea << 6)) == 0 {
     return 0
   }
-  if a == CP && !self.flag(u - 1, u_ea) && has(AL_HL_NU, b) {
+  if a == CP && (ma & (u_ea << 6)) == 0 && (cb & AL_HL_NU) != 0 {
     return 0
   }
   // LB30a: regional indicator pairs
-  if a == RI && b == RI && (self.flags[u - 1] & 64) != 0 {
+  if a == RI && b == RI && (ma & (64 << 6)) != 0 {
     return 0
   }
   // LB30b
-  if b == EM && (a == EB || self.flag(u - 1, u_xpcn)) {
+  if b == EM && (a == EB || (ma & (u_xpcn << 6)) != 0) {
     return 0
   }
   // LB31
@@ -400,7 +430,7 @@ pub fn line_breaks(s : String) -> FixedArray[Int] {
   let u = Units::make(s)
   let n = u.u16_len
   let out = FixedArray::make(n + 1, 0)
-  for k in 1..<u.cls.length() {
+  for k in 1..<u.len {
     out[u.start[k]] = u.decide(k)
   }
   out[n] = 2
@@ -416,7 +446,7 @@ pub fn break_opportunities(s : String) -> Array[(Int, Bool)] {
   }
   let u = Units::make(s)
   let out : Array[(Int, Bool)] = []
-  for k in 1..<u.cls.length() {
+  for k in 1..<u.len {
     let d = u.decide(k)
     if d != 0 {
       out.push((u.start[k], d == 2))
