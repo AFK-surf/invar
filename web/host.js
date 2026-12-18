@@ -13800,17 +13800,111 @@ void main() {
     return faces.has(1) ? 1 : 0;
   };
   // style: 1 slanted, 2 the code face; 64 a CJK face's marks narrow among Latin letters (hostapi's 00_init_order.pion
-  // style_proportional): the face loaded again with pwid (a canvas has no font-feature-settings), once asked for
+  // style_proportional): the face loaded again with pwid (a canvas has no font-feature-settings), once asked for;
+  // 32 digits all one width (style_tabular): the face loaded again with tnum (with pwid too where both are asked,
+  // tabCopy), ahead of the rest, once asked for (what it has not, the CJK companions' marks, from the ones after it)
   const font = (size, weight, style) => {
     const own = style & 2 ? MONO : style & 4 ? SERIF : FAMILY;
     const f = faceOf(style);
+    const tab = f && style & 32 ? tabCopy(style) : null;
+    const tnum = tab && tabFace(f, tab) ? `"mbface${f}${tab.suffix}", ` : '';
     const narrow = f && style & 64 && narrowFace(f) ? `"mbface${f}n", ` : '';
-    return `${style & 1 ? 'italic ' : ''}${weight} ${size}px ${f ? `${narrow}"mbface${f}", ${own}` : own}`;
+    return `${style & 1 ? 'italic ' : ''}${weight} ${size}px ${f ? `${tnum}${narrow}"mbface${f}", ${own}` : own}`;
   };
-  // each face's registered entries ({ src, weight, reg, regLigGen, narrow, narrowLigGen }) in registration order,
-  // and which faces are loaded with pwid (true) or being
+  // each face's registered entries ({ src, weight, reg, narrow, tnum, tnumN: each a FontFace and its ligature
+  // generation, *LigGen }) in registration order, and which faces are loaded with pwid (true) or being
   const faceFiles = new Map();
   const narrowFaces = new Map();
+  // A face's tabular copies: its whole files with tnum (style & 32), or with tnum and pwid (style & 96, so neither the
+  // narrow copy's marks nor the tabular digits are lost to the other where a face has both). Whole files, not the
+  // digits alone (a unicode-range): a face's tnum also sets its punctuation round figures (Inter's , . : ; ( ) + - =
+  // and more, 28 of printable ASCII, as Core Text sets them), and kerning and contextual alternates stay within a run.
+  // `faces`: which faces are loaded so (true: drawn with; false: being loaded; null: none of its files would load so,
+  // its digits kept one width by hand, tabShift).
+  const TAB_COPIES = [
+    { suffix: 't', feats: '"tnum" 1', kind: 2, faces: new Map() },
+    { suffix: 'tn', feats: '"tnum" 1, "pwid" 1', kind: 3, faces: new Map() },
+  ];
+  const tabCopy = (style) => TAB_COPIES[style & 64 ? 1 : 0];
+  // whether a style is set in its face's tabular copy: else its digits made one width by hand (shape's tabW,
+  // rasterize's tabShift), as in the page's own font. A face with no tnum of its own then sets its digits as they are,
+  // as Core Text, Pango and DirectWrite do with the feature asked of it.
+  const tnumDrawn = (style) => {
+    if (!(style & 32)) return false;
+    const f = faceOf(style);
+    return f !== 0 && tabCopy(style).faces.get(f) === true;
+  };
+  const tabDescriptors = (face, weight, tab) => {
+    const d = faceDescriptors(face, weight);
+    d.featureSettings = d.featureSettings ? `${d.featureSettings}, ${tab.feats}` : tab.feats;
+    return d;
+  };
+  const tabFontFace = (face, entry, tab) => {
+    try {
+      return new FontFace(`mbface${face}${tab.suffix}`, entry.src, tabDescriptors(face, entry.weight, tab));
+    } catch {
+      return null;
+    }
+  };
+  // a face's file loaded as a tabular copy onto its entry (resolves whether it was put in place)
+  const tabEntry = (face, entry, tab, gen, ligGen) => {
+    const ff = tabFontFace(face, entry, tab);
+    if (!ff) return Promise.resolve(false);
+    return ff.load().then(() => installEntryFace(face, entry, tab.kind, ff, gen, ligGen), () => false);
+  };
+  // A batch of a face's tabular copy settled: drawn with once any of its files was put in place (`took`), and the
+  // words shaped again whenever any of them or of its CJK companions' (`more`) was, though another batch (a weight
+  // that loaded first, faceLoad) made it drawn with before; none of a first batch's: kept by hand (null)
+  const publishTab = (face, tab, gen, took, more) => {
+    if ((faceCancelGen.get(face) || 0) !== gen) return;
+    if (took) {
+      if (tab.faces.get(face) !== true) tab.faces.set(face, true);
+    } else if (tab.faces.get(face) === false) {
+      tab.faces.set(face, null);
+    }
+    if (took || more) {
+      repinOrder(face);
+      textChanged();
+      H.requestFrame();
+    }
+  };
+  // a face's CJK companions (setCjkFace) in a tabular copy's family too, with its features (their own ranges and
+  // weights kept): else, a face of its own having CJK marks, the copy's would stand before them
+  const tabCjk = (face, tab, gen) => {
+    const cjk = cjkFiles.get(face);
+    return (cjk || []).map(([src, , desc]) => {
+      const d = { ...desc };
+      d.featureSettings = d.featureSettings ? `${d.featureSettings}, ${tab.feats}` : tab.feats;
+      let ff;
+      try {
+        ff = new FontFace(`mbface${face}${tab.suffix}`, src, d);
+      } catch {
+        return Promise.resolve(false);
+      }
+      return ff.load().then(() => {
+        if ((faceCancelGen.get(face) || 0) !== gen || cjkFiles.get(face) !== cjk) return false;
+        cjkLoaded.get(face).push(ff);
+        document.fonts.add(ff);
+        return true;
+      }, () => false);
+    });
+  };
+  // drawn with once any of its files loaded so; a file of the face loaded later (faceLoad) is added as it comes
+  const tabFace = (face, tab) => {
+    const had = tab.faces.get(face);
+    if (had !== undefined) return had === true;
+    tab.faces.set(face, false);
+    const gen = faceCancelGen.get(face) || 0;
+    const ligGen = faceLigGen.get(face) || 0;
+    const entries = [...(faceFiles.get(face) || [])];
+    Promise.all([
+      Promise.all(entries.map((entry) => tabEntry(face, entry, tab, gen, ligGen))),
+      Promise.all(tabCjk(face, tab, gen)),
+    ]).then(([took, more]) => {
+      publishTab(face, tab, gen, took.some(Boolean), more.some(Boolean));
+    }, () => {});
+    return false;
+  };
   const narrowFace = (face) => {
     const had = narrowFaces.get(face);
     if (had !== undefined) return had;
@@ -13825,7 +13919,7 @@ void main() {
       d.featureSettings = d.featureSettings ? `${d.featureSettings}, "pwid" 1` : '"pwid" 1';
       const ff = new FontFace(`mbface${face}n`, entry.src, d);
       return ff.load().then(() => {
-        if (installEntryFace(face, entry, true, ff, gen, ligGen)) {
+        if (installEntryFace(face, entry, 1, ff, gen, ligGen)) {
           repinOrder(face);
           added = true;
         }
@@ -13862,7 +13956,10 @@ void main() {
   };
   const faceFile = (face, src, weight) => {
     if (!faceFiles.has(face)) faceFiles.set(face, []);
-    const entry = { src, weight, reg: null, regLigGen: -1, narrow: null, narrowLigGen: -1, settled: false, settle: null };
+    const entry = {
+      src, weight, reg: null, regLigGen: -1, narrow: null, narrowLigGen: -1, tnum: null, tnumLigGen: -1,
+      tnumN: null, tnumNLigGen: -1, settled: false, settle: null,
+    };
     faceFiles.get(face).push(entry);
     return entry;
   };
@@ -13947,19 +14044,25 @@ void main() {
     for (const e of faceFiles.get(face) || []) {
       pin(e.reg);
       pin(e.narrow);
+      pin(e.tnum);
+      pin(e.tnumN);
     }
     for (const cf of cjkLoaded.get(face) || []) pin(cf);
   };
   // Monotonically install a FontFace onto its registration entry (rejecting only after faceClear or when a newer
-  // ligature generation is already installed on that entry).
-  const installEntryFace = (face, entry, narrow, ff, cancelGen, ligGen) => {
+  // ligature generation is already installed on that entry). kind: 0 the face, 1 narrow (pwid), 2 tabular (tnum),
+  // 3 tabular and narrow (TAB_COPIES).
+  const ENTRY_SLOTS = [
+    ['reg', 'regLigGen'], ['narrow', 'narrowLigGen'], ['tnum', 'tnumLigGen'], ['tnumN', 'tnumNLigGen'],
+  ];
+  const installEntryFace = (face, entry, kind, ff, cancelGen, ligGen) => {
     if ((faceCancelGen.get(face) || 0) !== cancelGen) return false;
-    const cur = narrow ? entry.narrow : entry.reg;
-    const curGen = narrow ? entry.narrowLigGen : entry.regLigGen;
-    if (cur && curGen >= ligGen) return false;
+    const [slot, genSlot] = ENTRY_SLOTS[kind];
+    const cur = entry[slot];
+    if (cur && entry[genSlot] >= ligGen) return false;
     if (cur) document.fonts.delete(cur);
-    if (narrow) { entry.narrow = ff; entry.narrowLigGen = ligGen; }
-    else { entry.reg = ff; entry.regLigGen = ligGen; }
+    entry[slot] = ff;
+    entry[genSlot] = ligGen;
     document.fonts.add(ff);
     return true;
   };
@@ -14008,7 +14111,7 @@ void main() {
         return;
       }
       if ((faceLigGen.get(face) || 0) !== ligGen) return;
-      if (!installEntryFace(face, entry, false, ff, gen, ligGen)) {
+      if (!installEntryFace(face, entry, 0, ff, gen, ligGen)) {
         entry.settle(false);
         return;
       }
@@ -14018,6 +14121,15 @@ void main() {
       textChanged();
       H.requestFrame();
       entry.settle(true);
+      // (let go of as it was told: faceClear from an invar:face listener)
+      if ((faceCancelGen.get(face) || 0) !== gen) return;
+      // (its tabular copies too where the face is drawn so: else this weight's figures would be another weight's)
+      for (const tab of TAB_COPIES) {
+        if (!tab.faces.has(face)) continue;
+        tabEntry(face, entry, tab, gen, ligGen).then((took) => {
+          if (took) publishTab(face, tab, gen, true, false);
+        });
+      }
     }, (error) => {
       if ((faceCancelGen.get(face) || 0) !== gen) {
         entry.settle(false);
@@ -14061,6 +14173,7 @@ void main() {
     const gen = faceCancelGen.get(face) || 0;
     const ligGen = nextFaceLigGen(face);
     const hasNarrow = narrowFaces.has(face);
+    const tabs = TAB_COPIES.filter((tab) => tab.faces.has(face));
     const snap = [...files];
     const ready = [];
     const loads = [];
@@ -14077,7 +14190,7 @@ void main() {
       if (pending) {
         ff.load().then(() => {
           if (!liveLig()) return;
-          if (!installEntryFace(face, entry, false, ff, gen, ligGen)) return;
+          if (!installEntryFace(face, entry, 0, ff, gen, ligGen)) return;
           faces.add(face);
           repinOrder(face);
           nextFaceKeyGen(face);
@@ -14089,7 +14202,7 @@ void main() {
           if (!entry.settled && entry.settle) entry.settle(false, error);
         });
       } else {
-        loads.push(ff.load().then(() => { ready.push({ entry, narrow: false, ff }); }, () => {}));
+        loads.push(ff.load().then(() => { ready.push({ entry, kind: 0, ff }); }, () => {}));
       }
     }
     if (hasNarrow) {
@@ -14102,20 +14215,34 @@ void main() {
         } catch {
           continue;
         }
-        loads.push(ff.load().then(() => { ready.push({ entry, narrow: true, ff }); }, () => {}));
+        loads.push(ff.load().then(() => { ready.push({ entry, kind: 1, ff }); }, () => {}));
+      }
+    }
+    for (const tab of tabs) {
+      for (const entry of snap) {
+        const ff = tabFontFace(face, entry, tab);
+        if (!ff) continue;
+        loads.push(ff.load().then(() => { ready.push({ entry, kind: tab.kind, ff }); }, () => {}));
       }
     }
     if (!loads.length) return;
     Promise.all(loads).then(() => {
       if (!liveLig()) return;
       let swapped = 0;
-      for (const { entry, narrow, ff } of ready) {
-        if (installEntryFace(face, entry, narrow, ff, gen, ligGen)) swapped++;
+      const tabSwapped = new Set();
+      for (const { entry, kind, ff } of ready) {
+        if (installEntryFace(face, entry, kind, ff, gen, ligGen)) {
+          swapped++;
+          tabSwapped.add(kind);
+        }
       }
       if (!swapped) return;
       faces.add(face);
       repinOrder(face);
       if (hasNarrow && narrowFaces.get(face) === false) narrowFaces.set(face, true);
+      for (const tab of tabs) {
+        if (tabSwapped.has(tab.kind) && tab.faces.get(face) !== true) tab.faces.set(face, true);
+      }
       nextFaceKeyGen(face);
       textChanged();
       H.requestFrame();
@@ -14171,8 +14298,9 @@ void main() {
     cjkFiles.set(face, files);
     const loaded = [];
     cjkLoaded.set(face, loaded);
-    // (narrow already asked of the face: its CJK narrow too)
+    // (narrow or tabular already asked of the face: its CJK so too)
     const narrow = narrowFaces.has(face);
+    const tabs = TAB_COPIES.filter((tab) => tab.faces.has(face));
     const load = (family, [src, , desc], more) => {
       const ff = new FontFace(family, src, { ...desc, ...more });
       return ff.load().then(() => {
@@ -14185,6 +14313,7 @@ void main() {
     Promise.all([
       ...files.map((f) => load(`mbface${face}`, f, {})),
       ...(narrow ? files.map((f) => load(`mbface${face}n`, f, { featureSettings: '"pwid" 1' })) : []),
+      ...tabs.flatMap((tab) => files.map((f) => load(`mbface${face}${tab.suffix}`, f, { featureSettings: tab.feats }))),
     ]).then((took) => {
       if (cjkFiles.get(face) !== files || !took.some((t) => t)) return;
       faces.add(face);
@@ -14207,10 +14336,11 @@ void main() {
     }
     cjkForget(face);
     narrowFaces.delete(face);
+    for (const tab of TAB_COPIES) tab.faces.delete(face);
     if (!faces.delete(face)) return;
+    const families = [`mbface${face}`, `mbface${face}n`, ...TAB_COPIES.map((tab) => `mbface${face}${tab.suffix}`)];
     for (const ff of [...document.fonts]) {
-      const fam = ff.family.replace(/"/g, '');
-      if (fam === `mbface${face}` || fam === `mbface${face}n`) document.fonts.delete(ff);
+      if (families.includes(ff.family.replace(/"/g, ''))) document.fonts.delete(ff);
     }
     textChangedFor(face);
   };
@@ -14399,7 +14529,8 @@ void main() {
     return w;
   };
 
-  // digits all one width (style & 32, style_tabular): a canvas has no font-variant-numeric, so each digit
+  // digits all one width (style & 32, style_tabular) where no face's tabular copy is drawn (tnumDrawn: the page's
+  // font, or a face whose copy has not loaded): a canvas has no font-variant-numeric, so each digit
   // advances as the widest of the ten and is drawn centred in it (rasterize)
   // (diagonal fractions, style & 128, hostapi style_diagonal_fractions: nothing a canvas can ask for, so its digits are
   // set as they are; its keys (textKey, with the whole style) stay apart from the same words' without it)
@@ -14554,7 +14685,8 @@ void main() {
     const sk = getStyleKeys(size, weight, style);
     const cap = out.length / 4;
     const noLig = (style & 8) !== 0;
-    const tab = (style & 32) !== 0;
+    // (a face's tabular copy drawn: its figures' widths as the canvas measures them)
+    const tab = (style & 32) !== 0 && !tnumDrawn(style);
     const tabW = tab ? tabWidth(fs) : 0;
 
     let allSafe = true;
@@ -14785,7 +14917,7 @@ void main() {
       e.br = m.actualBoundingBoxRight;
       e.ba = m.actualBoundingBoxAscent;
       e.bd = m.actualBoundingBoxDescent;
-      if (e.style & 32 && isDigit(e.c)) {
+      if (e.style & 32 && isDigit(e.c) && !tnumDrawn(e.style)) {
         const fs = getFontState(f);
         e.tabShift = (tabWidth(fs) - asciiWidth(fs, e.c.charCodeAt(0))) / 2;
       } else {
