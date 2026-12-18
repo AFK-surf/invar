@@ -880,6 +880,7 @@ test "p0-1b: reactive secondary-window field registers to its owning tree and ac
   window_frame(wid_b, 600.0, 400.0, 1.0, 30.0)
   let id_b = match fid.v { Some(id) => id; None => { debug_assert(false, "fid"); return } }
   debug_assert(field_display_or_hint(id_b) is None, "window 0 must not see secondary-window field")
+  t.fake.ime_active = false
   in_window(wid_b, fn() {
     debug_assert(opt_str_is(field_display_or_hint(id_b), "SecondaryHint"), "window B must see its reactively mounted field")
     view_pointer(0, 20.0, 10.0, 0)
@@ -889,8 +890,6 @@ test "p0-1b: reactive secondary-window field registers to its owning tree and ac
   let foc = ref_new(false)
   in_window(wid_b, fn() { foc.v = fld.focused() })
   debug_assert(foc.v, "clicking reactively mounted field in window B must focus it")
-  t.fake.ime_active = false
-  window_frame(wid_b, 600.0, 400.0, 1.0, 70.0)
   debug_assert(t.fake.ime_active, "focused reactively mounted field in window B must activate IME")
   t.dispose()
 }

@@ -4119,8 +4119,13 @@ test "a secret Field tells the host its kind before every set_ime, a plain one s
   debug_assert(ime_first_on(focus_tr) == "ime:1:4:s3cr3t", "first set_ime already a secret's: \{ime_trace_str(focus_tr)}")
   debug_assert(!ime_trace_has(t.fake.ime_trace, "ime:1:0:s3cr3t"), "never told as a plain field's: \{ime_trace_str(t.fake.ime_trace)}")
 
-  // 2. the per-frame sync keeps it a secret's
+  // 2. a steady idle frame keeps it a secret's without redundant set_ime, and a caret change re-syncs as secret
   let n1 = t.fake.ime_trace.length()
+  t.frame()
+  let idle_tr = ime_trace_from(t.fake.ime_trace, n1)
+  debug_assert(t.fake.ime_kind == hostapi::ime_action_secret, "secret kind after an idle frame")
+  debug_assert(idle_tr.is_empty(), "idle frame skips redundant set_ime: \{ime_trace_str(idle_tr)}")
+  on_key(key_left, 0)
   t.frame()
   let frame_tr = ime_trace_from(t.fake.ime_trace, n1)
   debug_assert(t.fake.ime_kind == hostapi::ime_action_secret, "secret kind after a frame")

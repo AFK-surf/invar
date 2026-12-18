@@ -23,20 +23,31 @@ void mb_host_ime_field_session(int32_t session) {
 void mb_host_set_ime(int32_t active, double x, double y, double w, double h, moonbit_string_t text,
                      int32_t a, int32_t b) {
   MBView *v = the_view;
+  if (!v) return;
+  BOOL nowActive = active != 0;
+  BOOL wasActive = v.imeActive;
   // Try once per activation or new field. A host can intentionally resign
   // its responder while the same field continues drawing.
-  BOOL recoverFocus = active && (!v.imeActive || v.imeFocusRecoveryPending);
+  BOOL recoverFocus = nowActive && (!wasActive || v.imeFocusRecoveryPending);
   v.imeFocusRecoveryPending = NO;
-  v.imeActive = active != 0;
-  v.caretRect = NSMakeRect(x, y, w, h);
-  v.mirror = mb_ns_from_string(text);
-  v.sel = NSMakeRange(a, b - a);
+  NSRect newCaret = NSMakeRect(x, y, w, h);
+  NSRange newSel = NSMakeRange(a, b - a);
+  NSString *newMirror = mb_ns_from_string(text) ?: @"";
+  NSString *oldMirror = v.mirror ?: @"";
+  BOOL changed = (wasActive != nowActive) || !NSEqualRects(v.caretRect, newCaret) ||
+                 !NSEqualRanges(v.sel, newSel) || ![oldMirror isEqualToString:newMirror];
+  v.imeActive = nowActive;
+  v.caretRect = newCaret;
+  v.mirror = newMirror;
+  v.sel = newSel;
   NSWindow *window = v.window;
   // Native controls and embedded pages keep focus until they release it.
   if (recoverFocus && window.isKeyWindow &&
       (!window.firstResponder || window.firstResponder == window) && mac_slot_may_focus(win_slot_of(win_active))) {
     [window makeFirstResponder:v];
   }
-  if (!active) mb_host_ime_let_go();
-  if (mac_ime_owns_context(v)) [v.inputContext invalidateCharacterCoordinates];
+  if (!nowActive && (wasActive || [v hasMarkedText])) mb_host_ime_let_go();
+  if ((changed || recoverFocus) && mac_ime_owns_context(v)) {
+    [v.inputContext invalidateCharacterCoordinates];
+  }
 }

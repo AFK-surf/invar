@@ -3020,7 +3020,7 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
     }
     let (x, y, h) = collections::opt_unwrap(self.dev.catchers.get(focus)).place.unwrap_or((0.0, self.height, 1.0))
     let tag = if catch_mode == 2 { "catch2" } else { "catch" }
-    let sig = "\{tag} \{focus} \{x.to_string()} \{y.to_string()} \{h.to_string()}"
+    let sig = "\{tag} \{focus} \{x.to_string()} \{y.to_string()} \{h.to_string()} \{window_zoom_drawn.v.to_string()}"
     if sig != self.ime_sig || need_new_epoch || action_changed {
       self.ime_sig = sig
       h_set_ime(true, x, y, 1.0, h, "", 0, 0)
@@ -3067,8 +3067,8 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
         // (where it is drawn, as big)
         let (x, y, w, h) = st.drawn_box(x, y, 2.0, tl.line_h)
         let (a, b) = st.sel()
-        let sig = "\{x.to_int()},\{y.to_int()},\{w.to_string()},\{h.to_string()},\{a},\{b},\{utf16::len(st.text)},\{stable_hash(st.text)}"
-        if sig != self.ime_sig || st.retell || st.let_go || in_frame.v || need_new_epoch || action_changed {
+        let sig = "\{x.to_int()},\{y.to_int()},\{w.to_string()},\{h.to_string()},\{window_zoom_drawn.v.to_string()},\{a},\{b},\{utf16::len(st.text)},\{stable_hash(st.text)}"
+        if sig != self.ime_sig || st.retell || st.let_go || need_new_epoch || action_changed {
           self.ime_sig = sig
           st.retell = false
           if st.let_go {

@@ -700,3 +700,59 @@ test "ime focus sync: looks-only frame reconciles IME desync after view_focus_lo
   debug_assert(!t.fake.ime_active, "looks_frame reconciles stale active IME to false after view_focus_lost")
   t.dispose()
 }
+
+test "ime focus sync: focused field skips redundant set_ime on idle full frames and re-emits on edit, caret, selection, or zoom change" {
+  let f = Field::new(text="hello")
+  let tick = signals::signal(0)
+  let t = Tester::tree(fn(r : view::View) {
+    r.box(fn(col : view::View) {
+      col.width(240.0).height(100.0)
+      let tf = field(col, f, label="Input", max_lines=1)
+      tf.width(200.0).height(32.0) |> ignore
+      col.box(fn(w : view::View) { w.words(fn() { "tick \{tick.get()}" }) |> ignore })
+    })
+  })
+  t.frame()
+  f.focus()
+  t.frame()
+  debug_assert(t.fake.ime_active, "IME active while field focused")
+
+  // Multiple full frames with unrelated UI updates must NOT re-emit set_ime.
+  let calls_idle = t.fake.ime_trace.length()
+  for i in 1..<6 {
+    tick.set(i)
+    t.draw()
+  }
+  debug_assert(
+    t.fake.ime_trace.length() == calls_idle,
+    "steady full frames must not re-emit set_ime: got \{t.fake.ime_trace.length() - calls_idle} extra calls",
+  )
+
+  // Editing text immediately re-emits set_ime.
+  let calls_edit = t.fake.ime_trace.length()
+  t.type_text("!")
+  t.draw()
+  debug_assert(t.fake.ime_trace.length() > calls_edit && t.fake.ime_text == "hello!", "text edit re-emits set_ime")
+
+  // Moving caret re-emits set_ime.
+  let calls_caret = t.fake.ime_trace.length()
+  on_key(key_left, 0)
+  t.draw()
+  debug_assert(t.fake.ime_trace.length() > calls_caret, "caret move re-emits set_ime")
+
+  // Changing selection re-emits set_ime.
+  let calls_sel = t.fake.ime_trace.length()
+  f.pick(0, 3)
+  t.draw()
+  debug_assert(t.fake.ime_trace.length() > calls_sel && t.fake.ime_sel == (0, 3), "selection change re-emits set_ime")
+
+  // Changing window zoom re-emits set_ime with updated scaled coordinates.
+  let calls_zoom = t.fake.ime_trace.length()
+  let prev_x = t.fake.ime_rect.0
+  window_zoom_wanted.v.set(1.5)
+  t.draw()
+  debug_assert(t.fake.ime_trace.length() > calls_zoom && t.fake.ime_rect.0 != prev_x, "window zoom change re-emits set_ime")
+  window_zoom_wanted.v.set(1.0)
+  t.draw()
+  t.dispose()
+}
