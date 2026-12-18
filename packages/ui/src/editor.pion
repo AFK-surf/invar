@@ -3022,6 +3022,14 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
   self.ime_orphans_told()
 }
 
+///| Compare at 1/64 pt so the last fraction of a scroll reaches the IME.
+/// The host still receives the unrounded rectangle.
+fn ime_sig_coord(v : Double) -> Int64 {
+  let scaled = v * 64.0
+  if !scaled.is_finite() || scaled.abs() >= 9223372036854775808.0 { return 0L }
+  scaled.round().to_int64()
+}
+
 ///|
 /// Ctx::sync_ime's work, what a session's end let go of not told yet (Ctx::ime_orphans_told).
 fn Ctx::sync_ime_now(self : Ctx) -> Unit {
@@ -3153,7 +3161,7 @@ fn Ctx::sync_ime_now(self : Ctx) -> Unit {
         // (where it is drawn, as big)
         let (x, y, w, h) = st.drawn_box(x, y, 2.0, tl.line_h)
         let (a, b) = st.sel()
-        let sig = "\{x.to_int()},\{y.to_int()},\{w.to_string()},\{h.to_string()},\{window_zoom_drawn.v.to_string()},\{a},\{b},\{utf16::len(st.text)},\{stable_hash(st.text)}"
+        let sig = "\{ime_sig_coord(x)},\{ime_sig_coord(y)},\{w.to_string()},\{h.to_string()},\{window_zoom_drawn.v.to_string()},\{a},\{b},\{utf16::len(st.text)},\{stable_hash(st.text)}"
         if sig != self.ime_sig || st.retell || st.let_go || need_new_epoch || action_changed {
           self.ime_sig = sig
           st.retell = false

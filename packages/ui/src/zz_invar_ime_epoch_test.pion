@@ -703,10 +703,11 @@ test "ime focus sync: looks-only frame reconciles IME desync after view_focus_lo
 
 test "ime focus sync: focused field skips redundant set_ime on idle full frames and re-emits on edit, caret, selection, or zoom change" {
   let f = Field::new(text="hello")
+  let top = signals::signal(16.0)
   let tick = signals::signal(0)
   let t = Tester::tree(fn(r : view::View) {
     r.box(fn(col : view::View) {
-      col.width(240.0).height(100.0)
+      col.width(240.0).height(100.0).padding(fn() { (0.0, top.get(), 0.0, 0.0) })
       let tf = field(col, f, label="Input", max_lines=1)
       tf.width(200.0).height(32.0) |> ignore
       col.box(fn(w : view::View) { w.words(fn() { "tick \{tick.get()}" }) |> ignore })
@@ -716,6 +717,18 @@ test "ime focus sync: focused field skips redundant set_ime on idle full frames 
   f.focus()
   t.frame()
   debug_assert(t.fake.ime_active, "IME active while field focused")
+
+  // Move within one point even if the initial caret sits on a fractional baseline.
+  let (_, y, _, _) = t.ime_rect()
+  let base = 16.0 - (y - y.floor())
+  top.set(base + 0.2)
+  t.draw()
+  let calls_move = t.fake.ime_trace.length()
+  top.set(base + 0.8)
+  t.draw()
+  let (_, moved, _, _) = t.ime_rect()
+  debug_assert(t.fake.ime_trace.length() > calls_move, "subpixel motion re-emits set_ime")
+  debug_assert((moved - (y.floor() + 0.8)).abs() < 0.02, "IME follows the caret within a point")
 
   // Multiple full frames with unrelated UI updates must NOT re-emit set_ime.
   let calls_idle = t.fake.ime_trace.length()
