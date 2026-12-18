@@ -47,7 +47,8 @@ final class PresentTracker {
     /** Gaps this long or longer are a rest, not a motion's stale refreshes. */
     static final long GAP_MOST_NS = 2_000_000_000L;
     /** The fields of {@link #take}: counts, then the worst GPU time and miss (ms), then the display's top rate (Hz). */
-    static final int FIELDS = 15;
+    static final int FIELDS = 19;
+    static final long HZ_60_PERIOD_NS = (long) (1e9 / 65.0); // ThermalState.LOW
 
     // the frames in flight, a ring oldest first (head, count)
     private final long[] id = new long[SLOTS];
@@ -62,6 +63,8 @@ final class PresentTracker {
     private final boolean[] paced = new boolean[SLOTS];
     private final boolean[] gpuPaced = new boolean[SLOTS];
     private final boolean[] active = new boolean[SLOTS];
+    private final boolean[] voteTop = new boolean[SLOTS];
+    private final boolean[] settling = new boolean[SLOTS];
     private final boolean[] askedNext = new boolean[SLOTS];
     private final boolean[] following = new boolean[SLOTS];
     private final boolean[] afterQuiet = new boolean[SLOTS];
@@ -82,6 +85,7 @@ final class PresentTracker {
     private double trueGpuWorstMs, worstMissMs, topHz;
     private double trueGpuMs, timedTrueGpuMs;
     private int timedTrueGpuFrames;
+    private int activeHz60, activeVoteTop, activeSettling, settlingRedraws;
     private boolean changed;
 
     /**
@@ -108,6 +112,14 @@ final class PresentTracker {
     void submit(long frameId, long drawStartNs, long drawEndNs, long cpuDeltaNs, long showsNs, long framePeriodNs,
                 float top, long continuityGen, boolean isPaced, boolean isGpuPaced, boolean isActive,
                 boolean isAskedNext, boolean isFollowing, boolean isAfterQuiet, long submittedNs) {
+        submit(frameId, drawStartNs, drawEndNs, cpuDeltaNs, showsNs, framePeriodNs, top, continuityGen, isPaced,
+                isGpuPaced, isActive, isAskedNext, isFollowing, isAfterQuiet, submittedNs, false, false);
+    }
+
+    void submit(long frameId, long drawStartNs, long drawEndNs, long cpuDeltaNs, long showsNs, long framePeriodNs,
+                float top, long continuityGen, boolean isPaced, boolean isGpuPaced, boolean isActive,
+                boolean isAskedNext, boolean isFollowing, boolean isAfterQuiet, long submittedNs,
+                boolean votedTop, boolean wasSettling) {
         if (frameId < 0) return;
         int i;
         boolean again = false;
@@ -137,6 +149,8 @@ final class PresentTracker {
         paced[i] = isPaced;
         gpuPaced[i] = isGpuPaced;
         active[i] = isActive;
+        voteTop[i] = votedTop;
+        settling[i] = wasSettling;
         askedNext[i] = isAskedNext;
         following[i] = isFollowing;
         // (the same frame said again keeps that frames were let go before it)
@@ -184,6 +198,14 @@ final class PresentTracker {
         prevPresentNs = 0L;
         prevAskedNext = false;
         sawPresent = false;
+        // presentPoll takes present counts after each poll, but a redraw can arrive between polls.
+        if (presentFrames == 0 && trueGpuFrames == 0) changed = false;
+        activeHz60 = activeVoteTop = activeSettling = settlingRedraws = 0;
+    }
+
+    void noteSettlingRedraw() {
+        settlingRedraws++;
+        changed = true;
     }
 
     /**
@@ -198,8 +220,8 @@ final class PresentTracker {
      * What settled since the last read into {@code out} ({@link #FIELDS} long): present frames, jank, missed beats,
      * active frames, active jank, active at a low rate, true GPU frames, over 8.3 ms, over 16.7 ms, the worst true GPU
      * time (ms), the worst miss (ms), the display's top rate (Hz, 0 not known), the true GPU time summed (ms), that of
-     * the frames timed by stage summed (ms) and how many; then put back to none. Whether
-     * anything settled.
+     * the frames timed by stage summed (ms) and how many, active frames at 65 Hz or less, with a top vote,
+     * or with glass settling, and settling-only redraws. Returns true for a new delta and clears it.
      */
     boolean take(double[] out) {
         if (!changed) return false;
@@ -218,6 +240,11 @@ final class PresentTracker {
         out[12] = trueGpuMs;
         out[13] = timedTrueGpuMs;
         out[14] = timedTrueGpuFrames;
+        out[15] = activeHz60;
+        out[16] = activeVoteTop;
+        out[17] = activeSettling;
+        out[18] = settlingRedraws;
+        activeHz60 = activeVoteTop = activeSettling = settlingRedraws = 0;
         presentFrames = presentJank = presentMissedBeats = activeFrames = activeJank = activeLowHz = 0;
         trueGpuFrames = trueGpuOver8 = trueGpuOver16 = 0;
         trueGpuWorstMs = worstMissMs = topHz = 0;
@@ -293,6 +320,9 @@ final class PresentTracker {
         if (active[i]) {
             activeFrames++;
             if (topRate[i] > 0 && p > (long) (1.25e9 / topRate[i])) activeLowHz++;
+            if (p >= HZ_60_PERIOD_NS) activeHz60++;
+            if (voteTop[i]) activeVoteTop++;
+            if (settling[i]) activeSettling++;
         }
         long missed = 0;
         double missMs = 0;

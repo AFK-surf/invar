@@ -51,6 +51,7 @@ fn ps_sample(frames : Int, jank : Int, beats : Int, gpu_worst? : Double, miss? :
     timed_true_gpu_ms: -1.0,
     timed_true_gpu_frames: -1,
     surface_part: hostapi::SurfacePart::unknown(),
+    rate_diag: hostapi::RateDiag::unknown(),
   }
 }
 
@@ -60,6 +61,46 @@ fn ps_json_present(s : HangSummary) -> Option[codec::Json] {
     codec::Json::Object(o) => o.get("present")
     _ => None
   }
+}
+
+test "present_stats: rate diagnostics sum within one window and omit unknown settings" {
+  let tick = signals::signal(0)
+  let t = ps_tree(tick)
+  t.draw()
+  journal_reset()
+  let r = hostapi::RateDiag::{ active_hz_60: 1, active_vote_top: 2, active_settling: 3, settling_redraws: 4, thermal_flags: 1, peak_rate_setting: 120.0 }
+  let push = fn(d : hostapi::RateDiag) {
+    t.push_present_sample({ ..ps_sample(4, 0, 0), rate_diag: d })
+  }
+  let check = fn(expected : String) {
+    match present_window_take() {
+      Some(p) => {
+        match p.json() {
+          codec::Json::Object(o) => {
+            match o.get("rate_diag") {
+              Some(j) => ps_check(j.stringify() == expected, "rate diagnostics: " + j.stringify())
+              None => ps_check(expected == "" && !p.rate_diag.known(), "unknown rate diagnostics")
+            }
+          }
+          _ => ps_check(false, "present object")
+        }
+      }
+      None => ps_check(false, "missing sample")
+    }
+  }
+  push(r)
+  push(r)
+  ps_step(t, tick)
+  push({ ..r, thermal_flags: 2, peak_rate_setting: 90.0 })
+  check("{\"active_hz_60\":3,\"active_vote_top\":6,\"active_settling\":9,\"settling_redraws\":12,\"thermal_flags\":3,\"peak_rate_setting\":90}")
+  push({ ..r, thermal_flags: -1, peak_rate_setting: -1.0 })
+  check("{\"active_hz_60\":1,\"active_vote_top\":2,\"active_settling\":3,\"settling_redraws\":4}")
+  push(r)
+  ps_step(t, tick)
+  present_window_reset()
+  push(hostapi::RateDiag::unknown())
+  check("")
+  t.dispose()
 }
 
 test "present_stats: samples summed into the window shown, the worsts the most, the window begun again" {
@@ -667,6 +708,7 @@ test "present_stats: a host saying GPU times alone (paced frames, no frame's sho
     timed_true_gpu_ms: -1.0,
     timed_true_gpu_frames: -1,
     surface_part: hostapi::SurfacePart::unknown(),
+    rate_diag: hostapi::RateDiag::unknown(),
   })
   ps_step(t, tick)
   journal_said_shown(t.fake.time + 1.0)

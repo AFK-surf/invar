@@ -143,7 +143,7 @@ public final class Host {
     static final ThermalState thermal = new ThermalState((cause, hotChanged) -> main.post(() -> {
         Native.thermal(cause);
         if (hotChanged) requestFrame();
-    }));
+    }), Native::thermalDiag);
 
     // the focused field's active flag (read by MBView.typing and MainActivity) and main-thread IME state machine
     static volatile boolean imeActive;

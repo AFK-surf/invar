@@ -99,12 +99,19 @@ final class FrameMail<G> {
      * its continuity, and the display's frame (ns) and top rate as it was made.
      */
     static final class Motion {
-        final boolean active, askedNext, following, paced;
+        final boolean active, askedNext, following, paced, voteTop, settling;
         final long continuityGen, periodNs;
         final float topRate;
 
         Motion(boolean active, boolean askedNext, boolean following, boolean paced, long continuityGen, long periodNs,
                float topRate) {
+            this(active, askedNext, following, paced, continuityGen, periodNs, topRate, false, false);
+        }
+
+        Motion(boolean active, boolean askedNext, boolean following, boolean paced, long continuityGen, long periodNs,
+               float topRate, boolean voteTop, boolean settling) {
+            this.voteTop = voteTop;
+            this.settling = settling;
             this.active = active;
             this.askedNext = askedNext;
             this.following = following;

@@ -48,7 +48,15 @@ final class ThermalState {
     /** Frames further apart than this (nothing drawn between) start the low stretch again. */
     static final long LOW_GAP_NS = 500_000_000L;
 
+    interface DiagSink {
+        void changed(int flags, float peakRate);
+    }
+
     private final Sink sink;
+    private final DiagSink diagSink;
+    private boolean peakObserved, peakReadOk;
+    private float peakRateVal = -1f, lastPeak = -1f;
+    private int lastFlags = -1;
 
     private boolean statusHot, headroomHot, stepDown;
     /** The mask the sink was last told (zero before any: Native's own start). */
@@ -72,7 +80,21 @@ final class ThermalState {
     }
 
     ThermalState(Sink sink) {
+        this(sink, null);
+    }
+
+    ThermalState(Sink sink, DiagSink diagSink) {
         this.sink = sink;
+        this.diagSink = diagSink;
+    }
+
+    synchronized int diagFlags() {
+        return (armed ? 1 : 0) | (powerSave ? 2 : 0) | (userLockedLow ? 4 : 0)
+                | (peakObserved ? 8 : 0) | (peakReadOk ? 16 : 0);
+    }
+
+    synchronized float peakRateSetting() {
+        return peakRateVal;
     }
 
     synchronized boolean isHot() {
@@ -138,6 +160,9 @@ final class ThermalState {
      * no step-down then.
      */
     synchronized void userRateSetting(boolean observed, boolean readOk, float peak) {
+        peakObserved = observed;
+        peakReadOk = readOk;
+        peakRateVal = readOk && Float.isFinite(peak) && peak >= 0f ? peak : -1f;
         userLockedLow(!observed || !readOk || (Float.isFinite(peak) && peak > 0f && peak <= LOW));
     }
 
@@ -196,6 +221,14 @@ final class ThermalState {
     }
 
     private void tell() {
+        if (diagSink != null) {
+            int flags = diagFlags();
+            if (flags != lastFlags || peakRateVal != lastPeak) {
+                lastFlags = flags;
+                lastPeak = peakRateVal;
+                diagSink.changed(flags, peakRateVal);
+            }
+        }
         int mask = cause();
         if (mask == said) return;
         boolean hotChanged = (mask != 0) != (said != 0);

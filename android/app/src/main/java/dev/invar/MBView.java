@@ -876,7 +876,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             // (how it was made, for what the screen does with it: PresentTracker; a finger down is an interaction even where
             // nothing asks for the next vsync, its moves late by their own shows)
             FrameMail.Motion motion = new FrameMail.Motion(more || later || driving || b.following || pacer.touching,
-                    more || later || driving, b.following, pacedNow, tk.continuityGen, pacer.framePeriod, pacer.topRate);
+                    more || later || driving, b.following, pacedNow, tk.continuityGen, pacer.framePeriod, pacer.topRate,
+                    pacer.topRate > 0 && pacer.rateSaid() >= pacer.topRate - 0.5f, glSettling);
             // (one a native view's picture came with is drawn whatever the app said of it: the picture is put on the surface
             // only as a frame is drawn, NativeViews.latch)
             handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced, motion,
@@ -1149,8 +1150,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             presentResetAsked = false;
             present.reset();
         }
-        if (present.inFlight() == 0) return;
-        present.poll(presentTimes, System.nanoTime());
+        // A settling redraw can have a delta even without a frame id.
+        if (present.inFlight() > 0) present.poll(presentTimes, System.nanoTime());
         if (present.take(presentDelta)) glPresentDelta(presentDelta);
         if (present.inFlight() > 0 && presentPollPosted.compareAndSet(false, true)) {
             Host.main.postDelayed(() -> {
@@ -1218,6 +1219,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // the native views' pictures come since the last frame, for this one to draw where it shows them
         boolean nativeLatched = NativeViews.latch();
         long driveShows = 0L;
+        boolean onlySettling = false;
         if (t.took) {
             MBText.upload(t.glyphs);
             Native.draw(t.redraw ? 0 : viewGen);
@@ -1251,7 +1253,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 // (glyphs handed over alone: an atlas's pages given back, the frame kept drawing none of them)
                 java.util.ArrayList<MBText.Placed> glyphs = mail.takeGlyphs();
                 // Upload consumes the list and can replace an entire atlas.
-                boolean onlySettling = !t.redraw && !nativeLatched && glyphs.isEmpty();
+                onlySettling = !t.redraw && !nativeLatched && glyphs.isEmpty();
                 MBText.upload(glyphs);
                 Native.redraw(onlySettling ? viewGen : 0);
             }
@@ -1261,6 +1263,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         int mailDropped = mail.takeDropped();
         gpuErrors();
         boolean settlingNow = Native.adaptiveSettling();
+        if (onlySettling && (settlingNow || glSettling)) present.noteSettlingRedraw();
         glSettling = settlingNow;
         if (settlingNow && pacer.isPacedActive() && liftPending.compareAndSet(false, true)) {
             postToApp(() -> {
@@ -1294,7 +1297,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             // swap timed as paced left out, framePaced, as the GL's work is)
             present.submit(frameId, d0, swapEnd, FramePacer.cpuDeltaNanos(cpu0, swapCpuEnd), t.shows, mo.periodNs,
                     mo.topRate, mo.continuityGen, mo.paced, framePaced, mo.active, mo.askedNext, mo.following,
-                    t.afterQuiet, swapEnd);
+                    t.afterQuiet, swapEnd, mo.voteTop, mo.settling);
             present.timedLast(Native.gpuStagesTimedLast());
         }
         swapDropped = mailDropped;

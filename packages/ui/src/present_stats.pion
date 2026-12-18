@@ -36,6 +36,7 @@ pub struct PresentStats {
   /// (hostapi::SurfacePart, summed as SurfacePart::add sums them: unknown where the host never said: every host but
   /// Android's)
   pub surface_part : hostapi::SurfacePart
+  pub rate_diag : hostapi::RateDiag
 }
 
 ///|
@@ -68,6 +69,10 @@ let present_win_gpu : signals::Ref[hostapi::GpuStages] = signals::ref_new(hostap
 /// The window's surface's part (hostapi::SurfacePart, summed as SurfacePart::add sums it: unknown till a host says any).
 // invar-process-global: process-wide frame/present telemetry
 let present_win_part : signals::Ref[hostapi::SurfacePart] = signals::ref_new(hostapi::SurfacePart::unknown())
+
+///|
+// invar-process-global: process-wide frame/present telemetry
+let present_win_rate : signals::Ref[hostapi::RateDiag] = signals::ref_new(hostapi::RateDiag::unknown())
 
 ///|
 /// Whether the host ever said a frame's showing (a present frame settled): what a window's digest says of frames late
@@ -128,6 +133,7 @@ fn present_win_add(s : hostapi::PresentSample) -> Unit {
   present_win_stages.v = present_win_stages.v.add(s.stages)
   present_win_gpu.v = present_win_gpu.v.add(s.gpu)
   present_win_part.v = present_win_part.v.add(s.surface_part)
+  present_win_rate.v = present_win_rate.v.add(s.rate_diag)
   if s.true_gpu_ms >= 0.0 {
     let t = present_win_true
     let had = t[0] >= 0.0
@@ -165,12 +171,14 @@ fn present_window_take() -> Option[PresentStats] {
     timed_true_gpu_ms: present_win_true[1],
     timed_true_gpu_frames: present_win_true[2].to_int(),
     surface_part: present_win_part.v,
+    rate_diag: present_win_rate.v,
   }
   a.fill(0.0)
   present_win_true.fill(-1.0)
   present_win_stages.v = hostapi::PresentStages::unknown()
   present_win_gpu.v = hostapi::GpuStages::unknown()
   present_win_part.v = hostapi::SurfacePart::unknown()
+  present_win_rate.v = hostapi::RateDiag::unknown()
   Some(s)
 }
 
@@ -182,6 +190,7 @@ fn present_window_reset() -> Unit {
   present_win_stages.v = hostapi::PresentStages::unknown()
   present_win_gpu.v = hostapi::GpuStages::unknown()
   present_win_part.v = hostapi::SurfacePart::unknown()
+  present_win_rate.v = hostapi::RateDiag::unknown()
   present_said.v = false
   present_display_said.v = false
   hostapi::present_sample() |> ignore
@@ -276,6 +285,22 @@ pub fn PresentStats::json(self : PresentStats) -> codec::Json {
       sp.set("ab_mask", n(p.ab_mask))
     }
     o.set("surface_part", codec::Json::object(sp))
+  }
+  let r = self.rate_diag
+  if r.known() {
+    let diag = collections::ordered_map_from_array([
+      ("active_hz_60", n(r.active_hz_60)),
+      ("active_vote_top", n(r.active_vote_top)),
+      ("active_settling", n(r.active_settling)),
+      ("settling_redraws", n(r.settling_redraws)),
+    ])
+    if r.thermal_flags >= 0 {
+      diag.set("thermal_flags", n(r.thermal_flags))
+    }
+    if r.peak_rate_setting >= 0.0 {
+      diag.set("peak_rate_setting", codec::Json::number(r.peak_rate_setting))
+    }
+    o.set("rate_diag", codec::Json::object(diag))
   }
   codec::Json::object(o)
 }
