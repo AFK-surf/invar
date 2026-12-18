@@ -713,3 +713,37 @@ test "nav page layer: a row's group in a page is read through, what it holds hel
   debug_assert(!npl_scan_of(head).0, "a header naming no kept group is not held")
   t.dispose()
 }
+
+test "nav page layer: gpu reset invalidates layers, re-renders on next frame, settles, and pairs destroys" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let t = npl_tree(nav, bar, npl_no_extra)
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  nav.push("detail")
+  debug_assert(t.frame_as_host() && t.frame_as_host(), "the slide began")
+  debug_assert(h.renders.length() == 2 && nav_page_layer_live_count() == 2, "both pages baked before reset: \{h.renders.length()} / \{nav_page_layer_live_count()}")
+  debug_assert(h.destroys.length() == 0, "no destroys before reset")
+  let owed_before = frame_owed_count.v
+  let looks_before = t.looks_alone()
+  on_outside(outside_gpu_reset, 0, 0)
+  debug_assert(nav_page_layer_live_count() == 0, "gpu reset must clear all live page layers: \{nav_page_layer_live_count()}")
+  debug_assert(h.destroys.length() == 2, "gpu reset must destroy both page layers: \{h.destroys.length()}")
+  debug_assert(paint_watch_of().is_stale(), "gpu reset with live page layers must mark paint watch stale")
+  debug_assert(frame_owed_count.v > owed_before, "gpu reset with live page layers must owe a frame")
+  debug_assert(t.frame_as_host(), "next frame after gpu reset runs")
+  debug_assert(t.looks_alone() == looks_before, "next frame after gpu reset must paint, not looks_alone")
+  debug_assert(h.renders.length() == 4, "each sliding page must re-render once after gpu reset: \{h.renders.length()}")
+  debug_assert(nav_page_layer_live_count() == 2, "both pages live again after re-render: \{nav_page_layer_live_count()}")
+  let (_, quads, _) = npl_counts(t)
+  debug_assert(quads == 2, "both quads drawn after re-render: \{quads}")
+  npl_run(t, nav, fn(_) { }) |> ignore
+  debug_assert(h.renders.length() == 4, "no extra layer renders after recovery through settle: \{h.renders.length()}")
+  debug_assert(nav_page_layer_live_count() == 0, "live page layers return to baseline after slide ends: \{nav_page_layer_live_count()}")
+  t.frames(2, ms=16.0)
+  npl_paired(h, "gpu reset mid-slide")
+  t.dispose()
+  set_reduced_motion(None)
+}

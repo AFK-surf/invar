@@ -301,6 +301,22 @@ fn nav_page_layer_clear_all() -> Unit {
 }
 
 ///|
+/// Invalidate all retained sliding-page layers on GPU reset and owe a repaint on every affected window.
+fn nav_page_layer_on_gpu_reset() -> Unit {
+  if nav_page_layers.is_empty() {
+    return
+  }
+  let wids : Array[Int] = []
+  for e in nav_page_layers {
+    if !wids.contains(e.wid) {
+      wids.push(e.wid)
+    }
+  }
+  nav_page_layer_clear_all()
+  owe_repaint_windows(wids)
+}
+
+///|
 /// The paint's own walk of a window's tree begins: the number it stamps the pages it draws as pictures with.
 fn nav_page_layer_walk_begin() -> Int {
   nav_page_layer_page.v = None

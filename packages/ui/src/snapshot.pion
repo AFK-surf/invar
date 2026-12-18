@@ -40,6 +40,8 @@ let snapshot_layer_ids : collections::OrderedMap[String, Int] = collections::ord
 // invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let snapshot_window_ids : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 // invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
+let snapshot_live_handles : collections::OrderedMap[String, FrameSnapshot] = collections::ordered_map_new()
+// invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let snapshot_next_id : signals::Ref[Int] = signals::ref_new(1048576)
 // invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let view_snapshot_next_id : signals::Ref[Int] = signals::ref_new(1572864)
@@ -252,9 +254,9 @@ fn snapshot_notify_gone(key : String) -> Unit {
   }
 }
 
-/// Destroy all retained frame snapshot GPU layers (called on `reset_globals`, `Tester::end_run`, and `images_reset`).
-fn snapshot_clear_all() -> Unit {
-  snapshot_cancel_all_layer_reads()
+/// Clear all live retained snapshot registries, mark handles released, cancel per-snapshot readbacks,
+/// destroy each layer ID once, and notify image observers (does not cancel unrelated `ShaderTarget` readbacks).
+fn snapshot_clear_live() -> Unit {
   if snapshot_entries.is_empty() {
     return
   }
@@ -270,9 +272,16 @@ fn snapshot_clear_all() -> Unit {
       None => break
     }
   }
+  for k in keys {
+    match snapshot_live_handles.get(k) {
+      Some(s) => s.released = true
+      Option::None => ()
+    }
+  }
   snapshot_entries.clear()
   snapshot_layer_ids.clear()
   snapshot_window_ids.clear()
+  snapshot_live_handles.clear()
   for id in ids {
     snapshot_cancel_layer_reads_for(id)
     hostapi::layer_destroy(id)
@@ -280,6 +289,33 @@ fn snapshot_clear_all() -> Unit {
   for k in keys {
     snapshot_notify_gone(k)
   }
+}
+
+/// Destroy all retained frame snapshot GPU layers (called on `reset_globals`, `Tester::end_run`, and `images_reset`).
+fn snapshot_clear_all() -> Unit {
+  snapshot_cancel_all_layer_reads()
+  snapshot_clear_live()
+}
+
+/// Invalidate all live retained frame/node/subtree snapshots on GPU reset, releasing each layer ID once
+/// and owing a repaint on every affected window so non-signal callers (e.g. `PerspectiveSource::Snapshot`)
+/// re-render without stale textures. Intentionally avoids `snapshot_cancel_all_layer_reads()` because
+/// `hostcall.pion` only cancels all readbacks on `id == 0`, preserving same-stack `ShaderTarget` async
+/// readbacks across `id != 0` fallback resets.
+fn snapshot_on_gpu_reset() -> Unit {
+  if snapshot_entries.is_empty() {
+    return
+  }
+  let wids : Array[Int] = []
+  let it = collections::ordered_map_iter_lazy(snapshot_window_ids)
+  while true {
+    match (it.next)() {
+      Some((_, w)) => if !wids.contains(w) { wids.push(w) }
+      None => break
+    }
+  }
+  snapshot_clear_live()
+  owe_repaint_windows(wids)
 }
 
 /// Destroy only the retained frame snapshot GPU layers captured on window `wid` (called on `window_gone`).
@@ -308,9 +344,14 @@ fn snapshot_clear_window(wid : Int) -> Unit {
     return
   }
   for k in keys {
+    match snapshot_live_handles.get(k) {
+      Some(s) => s.released = true
+      Option::None => ()
+    }
     snapshot_entries.remove(k)
     snapshot_layer_ids.remove(k)
     snapshot_window_ids.remove(k)
+    snapshot_live_handles.remove(k)
   }
   for id in ids {
     snapshot_cancel_layer_reads_for(id)
@@ -331,6 +372,8 @@ pub fn snapshot_live_count() -> Int {
 /// Display it with `View::image(view::Live::Is(Some((snap.src(), "", 0))))` (instant render, zero fade-in,
 /// zero CPU readback) and mask or animate it with `View::clip_out`, `View::clips`, `View::dx`/`dy`,
 /// `View::scale`, or `View::alpha`. Release with `snap.release()` or auto-release on unmount with `snap.bind(v)`.
+/// After a GPU reset (`outside_gpu_reset`), snapshots are invalidated (`is_live() == false`, `texture_id() == 0`,
+/// `src() == ""`); callers that still need a snapshot must re-capture one.
 pub struct FrameSnapshot {
   layer_id : Int
   key : String
@@ -375,7 +418,9 @@ fn register_snapshot_layer(
       "[invar] frame snapshot leak warning: \{snapshot_entries.length()} live GPU snapshots; call release() or bind(view)",
     )
   }
-  FrameSnapshot::{ layer_id, key, width: w, height: h, phys_w, phys_h, scale, complete, released: false }
+  let snap = FrameSnapshot::{ layer_id, key, width: w, height: h, phys_w, phys_h, scale, complete, released: false }
+  snapshot_live_handles.set(key, snap)
+  snap
 }
 
 /// Capture the previously presented frame of the active window into a retained GPU texture synchronously
@@ -711,7 +756,8 @@ pub fn FrameSnapshot::complete(self : FrameSnapshot) -> Bool {
   self.complete
 }
 
-/// Whether this snapshot's GPU texture is still live (not yet released or cleared on run reset).
+/// Whether this snapshot's GPU texture is still live (becomes `false` after `release()`,
+/// a GPU reset (`outside_gpu_reset`), owning-window close, or run reset; re-capture if still needed).
 pub fn FrameSnapshot::is_live(self : FrameSnapshot) -> Bool {
   !self.released && snapshot_entries.contains(self.key)
 }
@@ -740,6 +786,7 @@ pub fn FrameSnapshot::release(self : FrameSnapshot) -> Unit {
   snapshot_entries.remove(self.key)
   snapshot_layer_ids.remove(self.key)
   snapshot_window_ids.remove(self.key)
+  snapshot_live_handles.remove(self.key)
   if was_live {
     snapshot_cancel_layer_reads_for(self.layer_id)
     hostapi::layer_destroy(self.layer_id)

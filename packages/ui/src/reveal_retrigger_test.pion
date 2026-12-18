@@ -1299,3 +1299,42 @@ test "reveal: only the feather extends clip_out beyond its bounding rect" {
     rr_check(hit == (sm == -0.20), "outside the core at smoothness \{sm}")
   }
 }
+
+test "reveal_from: gpu reset during snapshot reveal drops dead snapshot and paints current content" {
+  let dark = signals::ref_new(false)
+  let (t, _log) = rr_snap_tester(dark)
+  t.check_looks(false)
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  let n1 = rr_ninst()
+  rr_pick(t, dark, 20.0, 20.0)
+  t.frame_at(32.0)
+  rr_check(reveal_spreading() && snapshot_live_count() == 1, "snapshot reveal spreading before reset")
+  let snap = rr_snap()
+  rr_check(rr_last_is_snap(snap), "snapshot quad emitted before reset")
+
+  let owed0 = frame_owed_count.v
+  on_outside(outside_gpu_reset, 0, 0)
+  rr_check(!snap.is_live() && snapshot_live_count() == 0, "snapshot invalidated on gpu reset")
+  rr_check(paint_watch_of().is_stale() && frame_owed_count.v > owed0, "gpu reset with live reveal snapshot owes a paint frame")
+
+  rr_check(t.frame_as_host(), "next host frame runs after gpu reset")
+  rr_check(!reveal_spreading() && !g().reveal.on, "reveal drops cleanly once snapshot dies")
+  rr_check(rr_ninst() == n1, "falls back to current content instance count (\{rr_ninst()} vs \{n1})")
+  let c = g()
+  let mut has_snap_quad = false
+  let mut has_dark_ground = false
+  for q in 0..<c.ninst {
+    let b = q * inst_size
+    let k = c.inst[b + 5]
+    if k == 4.0f && (c.inst[b + 20] == 0.0f || c.inst[b + 20] == (hostapi::layer_tex_base + snap.layer_id()).to_float()) {
+      has_snap_quad = true
+    }
+    if k == 0.0f && c.inst[b + 2] >= 299.0f && c.inst[b + 3] >= 199.0f && c.inst[b + 8] < 0.1f && c.inst[b + 11] == 1.0f {
+      has_dark_ground = true
+    }
+  }
+  rr_check(!has_snap_quad, "must not emit dead or blank snapshot quad after gpu reset")
+  rr_check(has_dark_ground, "must paint current dark theme content after gpu reset")
+  t.dispose()
+}
