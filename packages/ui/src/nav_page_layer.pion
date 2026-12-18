@@ -59,6 +59,9 @@ struct NavPageLayer {
   // again from the layer: a picture decoded since, evicted, or standing in for another changes nothing its node says,
   // Ctx::list_pictures_same)
   mut pictures : Array[RideSpot]
+  // (its idle fields as they were drawn then, and the blocks raised in its own lists: either changed, it is gone through)
+  mut fields : Array[NavPageField]
+  mut raised : Array[(view::NodeId, view::NodeId)]
   mut replay_ok : Bool
   // (the walk of its tree that last drew it: one not drawn by the last walk is let go, nav_page_layer_sweep)
   mut walk : Int
@@ -126,6 +129,97 @@ pub fn nav_page_layer_live_count() -> Int {
 /// How many layer renders the sliding pages asked for since the run began (for tests and diagnostics).
 // invar-process-global: counter
 let nav_page_layer_renders : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// Whether a Tester's paint may hold sliding pages as their pictures though it keeps the words drawn a line at a time
+/// (Tester::set_layer_host): the words of a page drawn from its picture are then not among them.
+// invar-process-global: test-only, set by Tester::set_layer_host, put back by reset_globals and end_active_tester_run
+let nav_page_layer_tester_host : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// Whether why a sliding page is not held as its picture is noted (Tester::nav_page_why): off, nothing noted nor asked.
+// invar-process-global: test-only, see nav_page_layer_tester_host
+let nav_page_why_on : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+// invar-process-global: test-only, see nav_page_why_on
+let nav_page_why : Array[String] = []
+
+///|
+/// Why sliding page `id` is not held as its picture, noted once (nav_page_why_on: asked only where it is on).
+fn nav_page_why_say(id : view::NodeId, why : String) -> Unit {
+  let line = "page \{id.at}: " + why
+  if !nav_page_why.contains(line) {
+    nav_page_why.push(line)
+  }
+}
+
+///|
+/// What a Tester said of the sliding pages' layers let go (reset_globals, end_active_tester_run).
+fn nav_page_layer_tester_reset() -> Unit {
+  nav_page_layer_tester_host.v = false
+  nav_page_why_on.v = false
+  nav_page_why.clear()
+  nav_page_layer_renders.v = 0
+}
+
+///|
+/// Whether this Tester's paint holds the sliding pages of a layered stack (`NavTransition::layered()`) as their
+/// pictures, as a GPU host's does (off by default: its words are kept a line at a time, Tester::text_runs, which a page
+/// drawn from its picture leaves out). On, its fake host keeps their layers (or the live host it is run over, where that
+/// keeps them) and the words of a page drawn from its picture are not among the words it reads; put back off as the
+/// run ends.
+pub fn Tester::set_layer_host(self : Tester, on : Bool) -> Unit {
+  ignore(self)
+  nav_page_layer_tester_host.v = on
+}
+
+///|
+/// How many times the sliding pages' layers were rendered since the Tester began (each page once as its slide begins,
+/// again only where what it draws changed).
+pub fn Tester::nav_page_renders(self : Tester) -> Int {
+  ignore(self)
+  nav_page_layer_renders.v
+}
+
+///|
+/// Why each sliding page the frames `action` draws was not held as its picture (or drawn again from it), one line each
+/// (`page <node>: <stage>:<cause>`, e.g. `admit:text_runs`, `forces:active_field`, `whole:raise_escapes`,
+/// `scan:ad_glass_k6`, `scan:cycle_tag`, `replay:field_changed`), each said once. Nothing noted outside it.
+pub fn Tester::nav_page_why(self : Tester, action : () -> Unit) -> Array[String] {
+  ignore(self)
+  nav_page_why.clear()
+  nav_page_why_on.v = true
+  action()
+  nav_page_why_on.v = false
+  let out = nav_page_why.copy()
+  nav_page_why.clear()
+  out
+}
+
+///|
+/// An idle field of a sliding page as it was drawn into its picture: its node, its own count of redraws and of
+/// measures, its words, whether they are hidden, its hint and how much of it is shown, its ink and hint colours.
+#derive(Eq)
+struct NavPageField {
+  id : view::NodeId
+  drawn_rev : Int
+  measured_rev : Int
+  text : String
+  secret : Bool
+  hint : String
+  ph_shown : Int64
+  ink : Int64
+  hint_color : Int64
+}
+
+///|
+// invar-process-global: immutable empty sentinel
+let nav_page_no_fields : Array[NavPageField] = []
+
+///|
+// invar-process-global: immutable empty sentinel
+let nav_page_no_raised : Array[(view::NodeId, view::NodeId)] = []
 
 ///|
 fn nav_page_layer_find(tree : Int, id : view::NodeId) -> Int {
@@ -233,21 +327,272 @@ fn nav_page_layer_sweep(tree : Int, walk : Int) -> Unit {
 /// Whether this paint may draw a page as its picture at all: a host that keeps layers, the window's own paint (no
 /// hit walk, shot or dry run, nor the words drawn kept a line at a time: a Tester's), no cover passing over nodes.
 fn Ctx::nav_page_layer_admits(self : Ctx) -> Bool {
-  dr.mode == 0 && !shooting.v && !dry_run_glyphs.v && !text_runs.on && occlude_ord.v < 0 && self.scale > 0.0 &&
+  dr.mode == 0 &&
+  !shooting.v &&
+  !dry_run_glyphs.v &&
+  (!text_runs.on || nav_page_layer_tester_host.v) &&
+  occlude_ord.v < 0 &&
+  self.scale > 0.0 &&
   hostapi::layer_supported()
+}
+
+///|
+/// Why this paint may not draw a page as its picture at all (Ctx::nav_page_layer_admits), for nav_page_why.
+fn Ctx::nav_page_admit_why(self : Ctx) -> String {
+  if dr.mode != 0 || shooting.v || dry_run_glyphs.v {
+    "admit:not_the_window_paint"
+  } else if text_runs.on && !nav_page_layer_tester_host.v {
+    "admit:text_runs"
+  } else if occlude_ord.v >= 0 {
+    "admit:occluded"
+  } else if !(self.scale > 0.0) {
+    "admit:scale"
+  } else if !hostapi::layer_supported() {
+    "admit:layer_unsupported"
+  } else {
+    ""
+  }
+}
+
+///|
+/// Whether field `tf` (node `id`) draws as it will stay while nothing it is told changes: not focused nor kept for the
+/// focus, not pressed, dragged, scrolled or flung, nothing composed, no menu nor handle, laid out once. Such a field
+/// draws its words as its paint_cache keeps them, nothing by the clock: a sliding page holding it may be held as its
+/// picture (its redraws, words and hint compared before that is drawn again, NavPageField).
+fn Ctx::nav_page_field_idle(self : Ctx, id : view::NodeId, tf : TreeField) -> Bool {
+  let st = tf.st
+  guard tree_said_of.get(id) is Some(said) else { return false }
+  if tf.editing || tf.down is Some(_) || tf.word_drag || tf.scrolling || tf.bar || tf.strayed || tf.measured_rev <= 0 {
+    return false
+  }
+  if st.marked != "" || st.floating is Some(_) || st.menu || st.handle || st.sel_handles || st.scroll != 0.0 ||
+  st.scroll_x != 0.0 {
+    return false
+  }
+  // (words of their own by a callback (inlines_fn) not kept in its paint_cache, as tree_field's cache_eligible: nor
+  // taken as staying here; none made of no words or a secret's, EditorState::inlines_shown, its hint drawn alone)
+  if st.inlines_fn is Some(_) && st.text != "" && !st.secret {
+    return false
+  }
+  match sideways.get(said) {
+    Some(sw) => if sw.max > 1.0 || sw.rest >= 0.0 || sw.x != 0.0 { return false }
+    None => ()
+  }
+  !self.has_focus(said) && !self.focus_parked(said)
+}
+
+///|
+/// The fields sliding page `id` holds as they are drawn now, all idle (Ctx::nav_page_field_idle): none where any is not.
+fn Ctx::nav_page_fields(self : Ctx, tree : view::Tree, id : view::NodeId) -> Option[Array[NavPageField]] {
+  if tree_fields.is_empty() {
+    return Some(nav_page_no_fields)
+  }
+  let out : Array[NavPageField] = []
+  for eid in tree_fields.keys() {
+    if tree.holds(id, eid) {
+      guard tree_fields.get(eid) is Some(tf) && self.nav_page_field_idle(eid, tf) else { return None }
+      // (read so: a paint drawing it from the picture is told as it is drawn again, as one going through it is)
+      tf.drawn.get() |> ignore
+      let st = tf.st
+      // (its colours as this frame's paint reads them, `colors_by`, paint_tree_field)
+      let (ink, hint_color) = match tf.view.lent(tree_field_colors_lent) {
+        Some(colors) => {
+          let (ink, hint_c, _) = colors()
+          (ink, hint_c)
+        }
+        None => (st.color, st.ph_color)
+      }
+      out.push(NavPageField::{
+        id: eid,
+        drawn_rev: tf.drawn_rev,
+        measured_rev: tf.measured_rev,
+        text: st.text,
+        secret: st.secret,
+        hint: if st.text == "" { (tf.hint)() } else { "" },
+        ph_shown: if st.text == "" { st.ph_shown() } else { 0L },
+        ink,
+        hint_color,
+      })
+    }
+  }
+  Some(out)
+}
+
+///|
+/// Why sliding page `id` cannot be held as its picture by where what it holds is (ListRiding's list_needs_coordinates,
+/// less the fields: a field at rest draws as it will stay, Ctx::nav_page_field_idle), "" where nothing.
+fn Ctx::nav_page_needs_coordinates(self : Ctx, tree : view::Tree, id : view::NodeId) -> String {
+  if !dr.tops.is_empty() {
+    return "forces:tops"
+  }
+  if !tree_over_scrim.is_empty() {
+    return "forces:over_scrim"
+  }
+  if !tree_fields.is_empty() && self.nav_page_fields(tree, id) is None {
+    return "forces:active_field"
+  }
+  if !tree_doc_surfaces.is_empty() {
+    for eid in tree_doc_surfaces.keys() {
+      if tree.holds(id, eid) {
+        return "forces:doc_surface"
+      }
+    }
+  }
+  ""
+}
+
+///|
+/// Whether field `tf` (node `id`) is drawn now into the list of a sliding page that may be held as its picture, at rest
+/// (Ctx::nav_page_field_idle): that list then not drawn anew for it (list_drawn_anew), the page compared as it ends.
+fn Ctx::nav_page_field_held(self : Ctx, id : view::NodeId, tf : TreeField) -> Bool {
+  nav_page_layer_page.v is Some((pid, _, _)) &&
+  list_riding.v is Some(l) &&
+  l.id == pid &&
+  l.cycle_marks &&
+  self.nav_page_field_idle(id, tf)
+}
+
+///|
+/// The blocks raised in their lists (Tree::raised_blocks) that page `id` holds.
+fn nav_page_raised_in(tree : view::Tree, raised : Array[(view::NodeId, view::NodeId)], id : view::NodeId) -> Array[(view::NodeId, view::NodeId)] {
+  if raised.is_empty() {
+    return nav_page_no_raised
+  }
+  let out : Array[(view::NodeId, view::NodeId)] = []
+  for r in raised {
+    if r.1 == id || tree.holds_in_order(id, r.1) {
+      out.push(r)
+    }
+  }
+  out
+}
+
+///|
+/// Whether each block raised in its list that page `id` holds is raised in a list of its own (one it holds, not it):
+/// moved to after all that list draws as the walk leaves it (paint_walk_lift_close), within what the page draws, before
+/// its veil.
+fn nav_page_raise_inside(tree : view::Tree, raised : Array[(view::NodeId, view::NodeId)], id : view::NodeId) -> Bool {
+  for r in raised {
+    if r.1 == id || tree.holds_in_order(id, r.1) {
+      if r.0 == id || !tree.holds_in_order(id, r.0) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
+/// Whether page `id`, holding a block raised in its list, is drawn whole as one all the same (`offsets`), to be held
+/// as its picture: a sliding page this paint may hold so, every such block raised in a list of its own.
+fn Ctx::nav_page_raise_admits(self : Ctx, tree : view::Tree, raised : Array[(view::NodeId, view::NodeId)], id : view::NodeId) -> Bool {
+  if nav_veil_looks.is_empty() {
+    return false
+  }
+  guard nav_veil_looks.get(id) is Some(look) && look(self.clock) is Some(_) else { return false }
+  if !self.nav_page_layer_admits() {
+    if nav_page_why_on.v {
+      nav_page_why_say(id, self.nav_page_admit_why())
+    }
+    return false
+  }
+  if !nav_page_raise_inside(tree, raised, id) {
+    if nav_page_why_on.v {
+      nav_page_why_say(id, "whole:raise_escapes")
+    }
+    return false
+  }
+  true
+}
+
+///|
+/// Whether list `list`, a block of which is raised, lies within the sliding page whose list is being drawn whole as one
+/// (`l`), to be held as its picture: the page's list then not spoiled for it, the block moved within it
+/// (paint_walk_lift_to).
+fn nav_page_lift_within(tree : view::Tree, l : ListRiding, list : view::NodeId) -> Bool {
+  nav_page_layer_page.v is Some((pid, _, _)) &&
+  pid == l.id &&
+  l.cycle_marks &&
+  l.id != list &&
+  tree.holds_in_order(l.id, list)
+}
+
+///|
+/// Index `i` of the frame's `n` instances as Ctx::raise_ranges moves them, `ranges` (in order, apart) after the rest.
+fn raise_moved_at(i : Int, ranges : Array[(Int, Int)], n : Int) -> Int {
+  if ranges.is_empty() || i < ranges[0].0 {
+    return i
+  }
+  let mut total = 0
+  for r in ranges {
+    total += r.1 - r.0
+  }
+  let mut off = 0
+  let mut shift = 0
+  for r in ranges {
+    if i >= r.0 && i < r.1 {
+      return n - total + off + (i - r.0)
+    }
+    off += r.1 - r.0
+    if r.1 <= i {
+      shift += r.1 - r.0
+    }
+  }
+  i - shift
+}
+
+///|
+/// The pictures of the list being drawn whole as one (ListRiding's) where Ctx::raise_ranges moved them: one split by it
+/// lies nowhere (the page then gone through each time, Ctx::nav_page_bake).
+fn list_pictures_raised(ranges : Array[(Int, Int)], n : Int) -> Unit {
+  guard list_riding.v is Some(l) && !l.pictures.is_empty() && !ranges.is_empty() else { return }
+  let from = ranges[0].0
+  for i in 0..<l.pictures.length() {
+    let sp = l.pictures[i]
+    if sp.end - sp.at > 0 && sp.end > from {
+      let a = raise_moved_at(sp.at, ranges, n)
+      let z = raise_moved_at(sp.end - 1, ranges, n)
+      l.pictures[i] = if z - a == sp.end - 1 - sp.at {
+        RideSpot::{ ..sp, at: a, end: z + 1 }
+      } else {
+        RideSpot::{ ..sp, at: -1, end: 0 }
+      }
+    }
+  }
 }
 
 ///|
 /// Whether sliding page `id`, which list_draw_flat leaves flat for the glass, backdrop or content lens it holds alone, is
 /// drawn whole as one all the same, to be held as its picture: its glass then drawn into its layer once.
 fn Ctx::nav_page_forces(self : Ctx, tree : view::Tree, id : view::NodeId) -> Bool {
-  if nav_veil_looks.is_empty() || !self.nav_page_layer_admits() {
+  if nav_veil_looks.is_empty() {
     return false
   }
   guard nav_veil_looks.get(id) is Some(look) && look(self.clock) is Some(_) else { return false }
-  // (none of what keeps a list flat but its glass: an old view, bones, what is worked on as the frame ends, a field,
-  // a document, what is raised, a stream, a native view)
-  if (tree.subtree_list_flat_detail(id) & 2) != 0 || list_needs_coordinates(tree, id) || list_has_source(tree, id) {
+  if !self.nav_page_layer_admits() {
+    if nav_page_why_on.v {
+      nav_page_why_say(id, self.nav_page_admit_why())
+    }
+    return false
+  }
+  // (none of what keeps a list flat but its glass: an old view, bones, what is worked on as the frame ends, a field
+  // in use (one at rest drawn as it will stay), a document, what is raised, a stream, a native view)
+  let why = if (tree.subtree_list_flat_detail(id) & 2) != 0 {
+    "forces:old_view_or_bones"
+  } else {
+    let need = self.nav_page_needs_coordinates(tree, id)
+    if need != "" {
+      need
+    } else if list_has_source(tree, id) {
+      "forces:source"
+    } else {
+      ""
+    }
+  }
+  if why != "" {
+    if nav_page_why_on.v {
+      nav_page_why_say(id, why)
+    }
     return false
   }
   nav_page_layer_forced.v = Some(id)
@@ -334,6 +679,8 @@ struct NavPageScan {
   mut drawn : Int
   mut heavy : Bool
   mut ground : Bool
+  // (why one could not be held, as it was found: nav_page_why)
+  mut why : String
   // (one instance moved and cut as its header draws it, to be read)
   moved : FixedArray[Float]
 }
@@ -360,9 +707,13 @@ fn nav_page_scan_inst(
   let kind = a[b + 5]
   if kind == 13.0f {
     if depth >= 8 || a[b + 11] != 0.0f {
+      scan.why = "scan:row_fade_or_depth"
       return false
     }
-    guard ride_groups.get(a[b + 12].to_double().to_int()) is Some(k) else { return false }
+    guard ride_groups.get(a[b + 12].to_double().to_int()) is Some(k) else {
+      scan.why = "scan:group_gone"
+      return false
+    }
     let g = k.inst
     let m = g.length() / inst_size
     let (i0, i1) = if k.heads() {
@@ -372,6 +723,7 @@ fn nav_page_scan_inst(
       (f, f + a[b + 14].to_double().to_int())
     }
     if i0 < 0 || i1 > m || i1 < i0 {
+      scan.why = "scan:group_span"
       return false
     }
     // (its own cut, all four 0 none, where its header is (moved as what holds it is), within the one round it)
@@ -409,39 +761,49 @@ fn nav_page_scan_inst(
   }
   let k = (kind + 0.5f).to_int()
   if k == 7 || k == 9 || k == 12 || k == 14 || k == 15 {
+    scan.why = "scan:kind_\{k}"
     return false
   }
   // (adaptive ink, drawn by the window's state over time: never frozen into a picture)
   if (k == 10 || k == 11 || k == 18) && a[b + 23] != 0.0f {
+    scan.why = "scan:adaptive_ink"
     return false
   }
   if (k == 0 || k == 2) && a[b + 23] < 0.0f {
     let tail = k == 0 && a[b + 23] < -0.5f && a[b + 23] > -2.5f && a[b + 21] == 0.0f && a[b + 22] == 0.0f
     if !tail {
+      scan.why = "scan:adaptive_ink"
       return false
     }
   }
   // (adaptive glass, its tint the window's state over time (groups.h MB_SCAN_AD): a layer draws it stateless)
   if k == 6 && a[b + 14] < -0.5f && !(a[b + 7] <= 0.1f && a[b + 11] < 0.12f) {
+    scan.why = "scan:ad_glass_k6"
     return false
   }
+  // (a look's tag first: in slot 20 of most kinds, where it is read as nothing else)
+  if cycle_tag_of(a, b) > 0 {
+    scan.why = "scan:cycle_tag"
+    return false
+  }
+  // (slot 20: glass's capture (k5, k6, k8), a texture's image (k4, k17, a stream's above stream_f), a gradient's
+  // start (any sign, is_gradient_shape_inst))
   let t = a[b + 20]
   if t < 0.0f {
-    if k != 5 && k != 6 && k != 8 {
+    if k == 5 || k == 6 || k == 8 {
+      if !scan.glass_tags.contains(t) {
+        scan.glass_tags.push(t)
+      }
+    } else if !is_gradient_shape_inst(a, b) {
+      scan.why = "scan:capture_kind"
       return false
     }
-    if !scan.glass_tags.contains(t) {
-      scan.glass_tags.push(t)
-    }
-    scan.heavy = true
-  } else if t >= scan.stream_f {
+  } else if (k == 4 || k == 17) && t >= scan.stream_f {
+    scan.why = "scan:stream"
     return false
   }
   if k == 5 || k == 6 || k == 8 {
     scan.heavy = true
-  }
-  if cycle_tag_of(a, b) > 0 {
-    return false
   }
   // (where it is drawn: moved and cut as its headers draw it out)
   let mv = scan.moved
@@ -456,6 +818,7 @@ fn nav_page_scan_inst(
     mv[19] = dmin(mv[19].to_double(), c3).to_float()
   }
   if !nav_page_inst_inside(mv, 0, k, scan.x0, scan.y0, scan.x1, scan.y1) {
+    scan.why = "scan:past_page"
     return false
   }
   if !scan.ground && nav_page_ground_at(mv, 0, scan.x0, scan.y0, scan.x1, scan.y1) {
@@ -493,22 +856,28 @@ fn Ctx::nav_page_bake(self : Ctx, l : ListRiding, layered : Bool) -> Bool {
   nav_page_layer_page.v = None
   guard view_app.v is Some(tree) else { return false }
   let tree_id = tree.phys_id()
-  let fail = fn() {
+  let fail = fn(why : String) {
+    if nav_page_why_on.v {
+      nav_page_why_say(l.id, why)
+    }
     nav_page_layer_drop(tree_id, l.id)
     false
   }
-  if layered || !self.nav_page_layer_admits() || l.a != 1.0 || l.s != 1.0 || l.anew {
-    return fail()
+  if !self.nav_page_layer_admits() {
+    return fail(if nav_page_why_on.v { self.nav_page_admit_why() } else { "" })
+  }
+  if layered || l.a != 1.0 || l.s != 1.0 || l.anew {
+    return fail(if layered { "bake:layered" } else if l.anew { "bake:drawn_anew" } else { "bake:faded_or_scaled" })
   }
   // (drawn in no rounded clip of its holder's: push_unclipped, not push_unclipped_with_round)
   let e = l.clip
   if e.length() < clip_n || e[16] != 0.0 || e[17] != 0.0 || e[18] != 0.0 || e[19] != 0.0 {
-    return fail()
+    return fail("bake:round_clip")
   }
   let k0 = l.k0
   let n = self.ninst - k0
   if n < 2 {
-    return fail()
+    return fail("bake:empty")
   }
   let vi = self.ninst - 1
   // (its veil the last of it, the one look in it; nothing else naming its instances by their place)
@@ -518,44 +887,46 @@ fn Ctx::nav_page_bake(self : Ctx, l : ListRiding, layered : Bool) -> Bool {
       if h.is_nav_veil && h.id == l.id && h.at == vi && veil_look is None {
         veil_look = Some(h)
       } else {
-        return fail()
+        return fail("bake:look_inside")
       }
     }
   }
-  guard veil_look is Some(vh) else { return fail() }
+  guard veil_look is Some(vh) else { return fail("bake:no_veil") }
   for h in node_turns {
     if h.at >= k0 {
-      return fail()
+      return fail("bake:turn_inside")
     }
   }
   for r in dr.tops {
     if r.1 > k0 {
-      return fail()
+      return fail("bake:tops")
     }
   }
   for r in dr.raised_tops {
     if r.1 > k0 {
-      return fail()
+      return fail("bake:raised_tops")
     }
   }
   for r in tree_over_scrim {
     if r.0 >= k0 || r.1 >= k0 {
-      return fail()
+      return fail("bake:over_scrim")
     }
   }
   if !bone_insts.is_empty() {
-    return fail()
+    return fail("bake:bones")
   }
   match glyph_color_locks.v {
     Some(locks) => {
       for at in locks {
         if at >= k0 {
-          return fail()
+          return fail("bake:glyph_color_lock")
         }
       }
     }
     None => ()
   }
+  // (its fields all at rest, as they are drawn now: compared before it is drawn again from its picture)
+  guard self.nav_page_fields(tree, l.id) is Some(fields) else { return fail("bake:active_field") }
   let sc = self.scale
   let px = l.x + l.ax
   let py = l.y + l.ay
@@ -564,18 +935,18 @@ fn Ctx::nav_page_bake(self : Ctx, l : ListRiding, layered : Bool) -> Bool {
   !nav_page_whole_px(py, sc) ||
   !nav_page_whole_px(pwl, sc) ||
   !nav_page_whole_px(phl, sc) {
-    return fail()
+    return fail("bake:subpixel")
   }
   let pw = (pwl * sc).round().to_int()
   let ph = (phl * sc).round().to_int()
   if pw < 1 || ph < 1 || pw > 4096 || ph > 4096 {
-    return fail()
+    return fail("bake:size")
   }
   let x1 = px + pwl
   let y1 = py + phl
   // (a picture still decoding, standing in for another or fading in: drawn otherwise each frame, never held)
   if nav_page_layer_unsettled.v {
-    return fail()
+    return fail("bake:picture_unsettled")
   }
   // (what it draws, read once: what a layer cannot hold, what reaches past the page, whether its ground is opaque)
   let s = self.inst
@@ -589,6 +960,7 @@ fn Ctx::nav_page_bake(self : Ctx, l : ListRiding, layered : Bool) -> Bool {
     drawn: 0,
     heavy: false,
     ground: false,
+    why: "",
     moved: FixedArray::make(inst_size, 0.0f),
   }
   let mut q = k0
@@ -601,13 +973,13 @@ fn Ctx::nav_page_bake(self : Ctx, l : ListRiding, layered : Bool) -> Bool {
       1
     }
     if q + span > vi || !nav_page_scan_inst(s, b, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, 0, scan) {
-      return fail()
+      return fail(if scan.why == "" { "scan:span" } else { scan.why })
     }
     q += span
   }
   let glass_tags = scan.glass_tags
   if !scan.ground || (scan.drawn < 4 && !scan.heavy) {
-    return fail()
+    return fail(if !scan.ground { "scan:no_ground" } else { "scan:too_light" })
   }
   // (a capture its glass shares with glass drawn before the page: the layer would take it otherwise)
   if !glass_tags.is_empty() {
@@ -615,7 +987,7 @@ fn Ctx::nav_page_bake(self : Ctx, l : ListRiding, layered : Bool) -> Bool {
       let b = j * inst_size
       let kj = s[b + 5]
       if (kj == 5.0f || kj == 6.0f || kj == 8.0f) && s[b + 20] < 0.0f && glass_tags.contains(s[b + 20]) {
-        return fail()
+        return fail("scan:shared_capture")
       }
     }
   }
@@ -779,6 +1151,8 @@ fn Ctx::nav_page_bake(self : Ctx, l : ListRiding, layered : Bool) -> Bool {
     glass_material: paint_glass_material(),
     glass_contrast: paint_glass_contrast(),
     pictures,
+    fields,
+    raised: nav_page_raised_in(tree, tree.raised_blocks_for_paint(), l.id),
     replay_ok: veil_rect is Some(_) && pictures_ok,
     walk: nav_page_layer_walks.v,
   }
@@ -823,6 +1197,10 @@ fn Ctx::nav_page_replay(
   if !e.replay_ok || !self.nav_page_layer_admits() {
     return false
   }
+  // (a flight begun since it was rendered drawn where it flies, not as the old picture has it)
+  if tree.flies_now() {
+    return false
+  }
   let ax = list_anchor(sdx)
   let ay = list_anchor(sdy)
   let k = clip_top()
@@ -855,6 +1233,22 @@ fn Ctx::nav_page_replay(
     }
   }
   guard nav_veil_looks.get(cid) is Some(look) && look(self.clock) is Some(_) else { return false }
+  // (its fields as they were drawn into it, all at rest; the blocks raised in its lists the same)
+  if !tree_fields.is_empty() || !e.fields.is_empty() {
+    let now = self.nav_page_fields(tree, cid)
+    guard now is Some(fields) && fields == e.fields else {
+      if nav_page_why_on.v {
+        nav_page_why_say(cid, if now is None { "replay:active_field" } else { "replay:field_changed" })
+      }
+      return false
+    }
+  }
+  if nav_page_raised_in(tree, tree.raised_blocks_for_paint(), cid) != e.raised {
+    if nav_page_why_on.v {
+      nav_page_why_say(cid, "replay:raised_changed")
+    }
+    return false
+  }
   guard nav_veils.get(cid) is Some(veil_of) && veil_of(x + ax, y + ay, w, h, self.clock) is Some(vr) && vr == e.veil_rect else {
     return false
   }

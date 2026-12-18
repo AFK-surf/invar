@@ -3573,6 +3573,34 @@ fn paint_walk_raise_holds(tree : view::Tree, raised : Array[(view::NodeId, view:
 // whole is moved, in that order, once the walk leaves the list (design invariant, 2026-11-14: two
 // sent close together, the first still on its way))
 fn paint_walk_lift_to(self : Ctx, st : ViewPaintScratch, tree : view::Tree, raised : Array[(view::NodeId, view::NodeId)], next : Option[view::NodeId]) -> Unit {
+  paint_walk_lift_close(self, st, tree, next)
+  match next {
+    Some(n) if !raised.is_empty() && !(st.lifting is Some((_, _, Some(_)))) =>
+    match arr_find_first(raised, fn(r) { r.1 == n || tree.holds_in_order(r.1, n) }) {
+      Some((list, b)) => {
+        ride_spoil()
+        match list_riding.v {
+          // (a sliding page's list held as its picture keeps a block raised in a list of its own: moved within it,
+          // paint_walk_close_list_riding)
+          Some(l) => if !nav_page_lift_within(tree, l, list) { l.spoiled = true }
+          Option::None => ()
+        }
+        match st.lifting {
+          Some((l, ranges, None)) if l == list => st.lifting = Some((l, ranges, Some((b, self.ninst))))
+          Option::None => st.lifting = Some((list, [], Some((b, self.ninst))))
+          _ => ()
+        }
+      }
+      Option::None => ()
+    }
+    _ => ()
+  }
+}
+
+///|
+/// What paint_walk_lift_to closes as the walk comes to `next` (none: the walk's end): the raised block being gone through
+/// that does not hold it ended, and the list's blocks moved after all it draws once the list does not hold it either.
+fn paint_walk_lift_close(self : Ctx, st : ViewPaintScratch, tree : view::Tree, next : Option[view::NodeId]) -> Unit {
   let held_by = fn(outer : view::NodeId) {
     match next {
       Some(n) => tree.holds_in_order(outer, n)
@@ -3593,6 +3621,8 @@ fn paint_walk_lift_to(self : Ctx, st : ViewPaintScratch, tree : view::Tree, rais
       if open is None && !held_by(list) {
         if ranges.length() > 1 || (ranges.length() == 1 && self.ninst > ranges[0].1) {
           paint_walk_saturating_flush(self, st)
+          // (the pictures of a sliding page's list it moved, where they lie now: Ctx::nav_page_bake)
+          list_pictures_raised(ranges, self.ninst)
           self.raise_ranges(ranges)
           paint_walk_saturating_resume(self, st)
         }
@@ -3602,25 +3632,6 @@ fn paint_walk_lift_to(self : Ctx, st : ViewPaintScratch, tree : view::Tree, rais
       }
     }
     Option::None => ()
-  }
-  match next {
-    Some(n) if !raised.is_empty() && !(st.lifting is Some((_, _, Some(_)))) =>
-    match arr_find_first(raised, fn(r) { r.1 == n || tree.holds_in_order(r.1, n) }) {
-      Some((list, b)) => {
-        ride_spoil()
-        match list_riding.v {
-          Some(l) => l.spoiled = true
-          Option::None => ()
-        }
-        match st.lifting {
-          Some((l, ranges, None)) if l == list => st.lifting = Some((l, ranges, Some((b, self.ninst))))
-          Option::None => st.lifting = Some((list, [], Some((b, self.ninst))))
-          _ => ()
-        }
-      }
-      Option::None => ()
-    }
-    _ => ()
   }
 }
 
@@ -3664,6 +3675,13 @@ fn alpha_zero_let_go(phys : Int) -> Unit {
 
 ///|
 fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::Tree, l : ListRiding, next : Option[view::NodeId]) -> Unit {
+  // (a block raised in a list within it (a sliding page's, nav_page_lift_within) moved after all that list draws before
+  // the list's own edges and veil are put back: within what it draws, under its veil, as the walk leaving that list
+  // inside it would have)
+  let lift_inside = match st.lifting {
+    Some((list, _, _)) => list != l.id && tree.holds_in_order(l.id, list)
+    Option::None => false
+  }
   let clipping = st.clipping
   let clipping_out = st.clipping_out
   let glass_slots = st.glass_slots
@@ -3686,6 +3704,15 @@ fn paint_walk_close_list_riding(self : Ctx, st : ViewPaintScratch, tree : view::
   }
   let keep_c = if clipping.length() > l.clips0 { l.clips0 + 1 } else { l.clips0 }
   let keep_r = if ring_buf.ids.length() > l.rings0 && ring_buf.ids[l.rings0] == l.id { l.rings0 + 1 } else { l.rings0 }
+  if lift_inside {
+    // (all it holds closed first, every edge of its own (its veil among them) left to be put back after the block)
+    let mut own_r = l.rings0
+    while own_r < ring_buf.ids.length() && ring_buf.ids[own_r] == l.id {
+      own_r += 1
+    }
+    paint_walk_close_down(self, st, tree, l.id, keep_c, own_r)
+    paint_walk_lift_close(self, st, tree, next)
+  }
   paint_walk_close_down(self, st, tree, l.id, keep_c, keep_r)
   while clipping_out.length() > 0 && tree.holds_in_order(l.id, clipping_out[clipping_out.length() - 1]) {
     clipping_out.truncate(clipping_out.length() - 1)
@@ -4060,7 +4087,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     st.grouping is Option::None &&
     // Layer bounds and particle transforms need each instance in place, moved and clipped.
     (st.rare_open & (rm_fading | rm_stretching | rm_unveiling | rm_raising | rm_blurring | rm_particling | rm_saturating)) == 0 &&
-    !paint_walk_raise_holds(tree, raised, c.id) &&
+    // (a sliding page to be held as its picture whose raised blocks are raised in lists of its own: moved within it)
+    (!paint_walk_raise_holds(tree, raised, c.id) || self.nav_page_raise_admits(tree, raised, c.id)) &&
     !paint_walk_unsteady(self, tree, sticks, reveals, c.id) &&
     !tree.is_section_sticky_scroll(c.id) &&
     dr.mode == 0 &&
@@ -6775,7 +6803,11 @@ fn Ctx::view_drawn_at(self : Ctx, tree : view::Tree, p : view::PaintNode, x : Do
     match tree_fields.get_at(cat, cgen) {
       Some(tf) if bones == 0L && physical_equal(tf.view.tree, tree) => {
         ride_spoil()
-        list_drawn_anew()
+        // (one at rest in a sliding page's list, which may be held as its picture: compared as that ends, its redraws
+        // and words compared before it is drawn again from it, nav_page_layer.pion)
+        if !self.nav_page_field_held(cid, tf) {
+          list_drawn_anew()
+        }
         self.paint_tree_field(cid, tf, x, y, cw, ch, s, a, laid=(ux, uy))
       }
       _ => ()

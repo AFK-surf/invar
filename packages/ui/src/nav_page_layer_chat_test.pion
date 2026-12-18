@@ -1,0 +1,527 @@
+// A chat's page slid in a layered stack (NavTransition::layered()): a composer field at rest, a block raised in a list of
+// its own, a progressive bar blur and a picture held as one picture of the page; a field in use, a block raised past the
+// page and a moving raised block never frozen (nav_page_layer.pion).
+
+import "view"
+import "signals"
+import "paint"
+import "hostapi"
+
+///| The tree's raised blocks (Tree::raised_blocks), as the paint reads them.
+fn nplc_raised() -> Int {
+  guard view_tree() is Some(tree) else { abort("missing tree") }
+  tree.raised_blocks().length()
+}
+
+///| Whether any of `why` says `what`.
+fn nplc_says(why : Array[String], what : String) -> Bool {
+  for w in why {
+    if w.contains(what) {
+      return true
+    }
+  }
+  false
+}
+
+///| The 60pt-tall rects of a layer's instances, by where they lie among them: their tops.
+fn nplc_blocks(buf : FixedArray[Float], n : Int) -> Array[Float] {
+  let out : Array[Float] = []
+  for q in 0..<n {
+    let b = q * inst_size
+    if buf[b + 5] == 0.0f && buf[b + 3] == 60.0f && buf[b + 2] == 200.0f {
+      out.push(buf[b + 1])
+    }
+  }
+  out
+}
+
+///| Tops as words.
+fn nplc_tops(a : Array[Float]) -> String {
+  let parts : Array[String] = []
+  for v in a {
+    parts.push(v.to_double().to_string())
+  }
+  parts.join(", ")
+}
+
+///| A list of two 60pt blocks, the first raised in it (View::drawn_over_in) while `on` holds, or in `over` where given;
+/// `inner` drawn within the second (after the raised one in the list, moved as it is raised).
+fn nplc_list(
+  m : view::View,
+  on : signals::Signal[Bool],
+  over? : view::View,
+  tick? : signals::Signal[Int],
+  inner? : (view::View) -> Unit,
+) -> Unit {
+  m.box(fn(list) {
+    list.height(120.0).shrink(0.0)
+    list.box(fn(a) {
+      a.width(200.0).height(60.0).ground(0x3366CCFFL).drawn_over_in(over.unwrap_or(list), view::Live::By(fn() { on.get() }))
+      match tick {
+        Some(k) => a.words(fn() { "tick \{k.get()}" }) |> ignore
+        None => ()
+      }
+    })
+    |> ignore
+    list.box(fn(b) {
+      b.width(200.0).height(60.0).ground(0xCC6633FFL)
+      match inner {
+        Some(f) => f(b)
+        None => ()
+      }
+    })
+    |> ignore
+  })
+  |> ignore
+}
+
+test "nav page layer chat: a page holding a field at rest is held as its picture, one in use drawn out" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let f = Field::new(text="draft")
+  let g = Field::new(text="reply")
+  let t = npl_tree(nav, bar, fn(p, m) {
+    m.box(fn(b) {
+      b.height(44.0).shrink(0.0)
+      field(b, if p == "root" { f } else { g }, font_size=15.0, label="Composer") |> ignore
+    })
+    |> ignore
+  })
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  nav.push("detail")
+  // (both pages' fields at rest: each page held, rendered once)
+  for i in 0..<3 {
+    debug_assert(t.frame_as_host(), "slide frame \{i}")
+    let (_, quads, _) = npl_counts(t)
+    debug_assert(quads == 2 && h.renders.length() == 2, "frame \{i}: \{quads} quads, \{h.renders.length()} renders")
+  }
+  let mut words = false
+  for k in 0..<h.renders.length() {
+    let (_, n) = h.renders[k]
+    for q in 0..<n {
+      let kind = h.bufs[k][q * inst_size + 5]
+      if kind == 1.0f || kind == 3.0f {
+        words = true
+      }
+    }
+  }
+  debug_assert(words, "the layers hold words")
+  // (the coming page's field focused mid-slide: that page drawn out each frame from then on, never from its picture)
+  let why = t.nav_page_why(fn() {
+    g.focus()
+    let mut n = 0
+    npl_run(t, nav, fn(i) {
+      if nav.mode != 0 {
+        let (_, quads, _) = npl_counts(t)
+        debug_assert(quads <= 1, "focused frame \{i}: \{quads} quads (focused \{g.focused()})")
+        n += 1
+      }
+    })
+    |> ignore
+    debug_assert(n > 2, "slid on focused: \{n} frames")
+  })
+  debug_assert(g.focused(), "still focused")
+  debug_assert(h.renders.length() == 2, "nothing rendered for the page in use: \{h.renders.length()}")
+  debug_assert(nplc_says(why, "active_field") || nplc_says(why, "drawn_anew"), "said why: \{why.join(" | ")}")
+  t.frames(2, ms=16.0)
+  npl_paired(h, "field in use")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "nav page layer chat: a field at rest told new words mid-slide renders its page again, then is drawn from it" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let f = Field::new(text="draft")
+  let t = npl_tree(nav, bar, fn(p, m) {
+    if p == "root" {
+      m.box(fn(b) {
+        b.height(44.0).shrink(0.0)
+        field(b, f, font_size=15.0, label="Composer") |> ignore
+      })
+      |> ignore
+    }
+  })
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  nav.push("detail")
+  debug_assert(t.frame_as_host() && t.frame_as_host(), "the slide began")
+  debug_assert(h.renders.length() == 2, "both pages baked: \{h.renders.length()}")
+  // (the sibling bar changes: both drawn again from their layers, the pages not gone through)
+  bar.set("bar 1")
+  let walked = paint_nodes_walked.v
+  debug_assert(t.frame_as_host(), "the bar asks for a frame")
+  let (_, q0, _) = npl_counts(t)
+  debug_assert(q0 == 2 && h.renders.length() == 2, "replayed: \{q0} quads, \{h.renders.length()} renders")
+  debug_assert(paint_nodes_walked.v - walked < 12, "the pages not gone through: \{paint_nodes_walked.v - walked}")
+  // (its words set from outside: never drawn from the old picture)
+  f.set("draft two")
+  debug_assert(t.frame_as_host(), "the field asks for a frame")
+  let (_, q1, _) = npl_counts(t)
+  debug_assert(q1 == 2 && h.renders.length() == 3, "rendered again once: \{q1} quads, \{h.renders.length()} renders")
+  bar.set("bar 2")
+  debug_assert(t.frame_as_host(), "the bar asks for a frame")
+  debug_assert(h.renders.length() == 3, "then drawn from it again: \{h.renders.length()} renders")
+  npl_run(t, nav, fn(_) { }) |> ignore
+  t.frames(2, ms=16.0)
+  npl_paired(h, "field told mid-slide")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "nav page layer chat: a block raised in a list of the page's own is held in its picture, under its veil" {
+  set_reduced_motion(Some(false))
+  let runs : Array[Array[NplFrame]] = [[], []]
+  for layered in [false, true] {
+    let nav = Nav::new("root", from_left=fn(_, _) { false })
+    let bar = signals::signal("bar")
+    let on = signals::signal(true)
+    let t = npl_tree(nav, bar, fn(p, m) { if p == "root" { nplc_list(m, on) } })
+    t.check_looks(false)
+    t.frames(5, ms=16.0)
+    debug_assert(nplc_raised() == 1, "raised")
+    let h = if layered { Some(npl_host()) } else { None }
+    let frames = runs[if layered { 1 } else { 0 }]
+    let why = t.nav_page_why(fn() {
+      nav.push("detail")
+      npl_run(t, nav, fn(i) {
+        frames.push(npl_frame(t, 794.0f))
+        let (_, quads, _) = npl_counts(t)
+        if layered && nav.mode != 0 {
+          debug_assert(quads == 2, "frame \{i}: both pages held: \{quads} quads")
+        }
+      })
+      |> ignore
+    })
+    match h {
+      Some(h) => {
+        debug_assert(h.renders.length() == 2, "each page rendered once: \{h.renders.length()} (\{why.join(" | ")})")
+        // (the root page's layer: the raised block after the one below it in its list)
+        let mut seen = false
+        for k in 0..<h.renders.length() {
+          let blocks = nplc_blocks(h.bufs[k], h.renders[k].1)
+          if blocks.length() == 2 {
+            seen = true
+            debug_assert(blocks[0] > blocks[1], "the raised block drawn last: tops \{nplc_tops(blocks)}")
+          }
+        }
+        debug_assert(seen, "the list in a layer")
+        debug_assert(!nplc_says(why, "raise"), "nothing said of the raise: \{why.join(" | ")}")
+      }
+      None => ()
+    }
+    t.frames(2, ms=16.0)
+    match h {
+      Some(h) => npl_paired(h, "raised inside")
+      None => ()
+    }
+    t.dispose()
+  }
+  let flat = runs[0]
+  let quads = runs[1]
+  debug_assert(flat.length() == quads.length(), "same frames: \{flat.length()} vs \{quads.length()}")
+  for i, f in flat {
+    debug_assert(f.veils == quads[i].veils, "veils at \{i}")
+    for j, p in f.pages {
+      let q = quads[i].pages[j]
+      debug_assert(p.x == q.x && p.y == q.y && p.w == q.w && p.h == q.h && p.clip == q.clip, "page \{j} at frame \{i}")
+    }
+  }
+  set_reduced_motion(None)
+}
+
+test "nav page layer chat: a block raised past the page leaves it drawn as it was, said so" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let on = signals::signal(true)
+  let outer : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    outer.v = Some(root)
+    nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, transition=NavTransition::layered(), keeps_made=true, made=fn(p) {
+      Some(("page", fn(m, _, _, _, _) {
+        for i = 0; i < 8; i = i + 1 {
+          m.box(fn(row) { row.height(44.0).words(p + " row \{i}") }) |> ignore
+        }
+        if p == "root" {
+          match outer.v {
+            Some(r) => nplc_list(m, on, over=r)
+            None => ()
+          }
+        }
+      }))
+    })
+    |> ignore
+    root.box(fn(b) { b.height(50.0).shrink(0.0).words(bar) }) |> ignore
+  }, w=390.0, h=844.0, platform=2, scale=3.0)
+  text_runs.on = false
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  debug_assert(nplc_raised() == 1, "raised")
+  let h = npl_host()
+  let why = t.nav_page_why(fn() {
+    nav.push("detail")
+    npl_run(t, nav, fn(i) {
+      let (_, quads, _) = npl_counts(t)
+      if nav.mode != 0 {
+        debug_assert(quads <= 1, "frame \{i}: the page it escapes drawn out: \{quads} quads")
+      }
+    })
+    |> ignore
+  })
+  debug_assert(h.renders.length() == 1, "only the other page held: \{h.renders.length()}")
+  debug_assert(nplc_says(why, "whole:raise_escapes"), "said why: \{why.join(" | ")}")
+  t.frames(2, ms=16.0)
+  npl_paired(h, "raised past the page")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "nav page layer chat: a raised block that changes renders its page again, never drawn from the old picture" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let on = signals::signal(true)
+  let tick = signals::signal(0)
+  let t = npl_tree(nav, bar, fn(p, m) { if p == "root" { nplc_list(m, on, tick~) } })
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  nav.push("detail")
+  debug_assert(t.frame_as_host() && t.frame_as_host(), "the slide began")
+  debug_assert(h.renders.length() == 2, "both pages baked: \{h.renders.length()}")
+  // (what the raised block draws changes each frame: the page rendered again each time, its words the new ones)
+  for i in 1..<4 {
+    tick.set(i)
+    debug_assert(t.frame_as_host(), "the block asks for a frame")
+    debug_assert(h.renders.length() == 2 + i, "rendered again: \{h.renders.length()}")
+  }
+  // (let down: drawn in its list's order again, the page rendered again for it, then drawn from its picture)
+  on.set(false)
+  debug_assert(t.frame_as_host(), "the block asks for a frame")
+  debug_assert(nplc_raised() == 0 && h.renders.length() == 6, "let down, rendered again: \{h.renders.length()}")
+  let last = h.renders.length() - 1
+  let blocks = nplc_blocks(h.bufs[last], h.renders[last].1)
+  debug_assert(blocks.length() == 2 && blocks[0] < blocks[1], "in its list's order: \{nplc_tops(blocks)}")
+  bar.set("bar 1")
+  debug_assert(t.frame_as_host(), "the bar asks for a frame")
+  debug_assert(h.renders.length() == 6, "then drawn from it: \{h.renders.length()}")
+  npl_run(t, nav, fn(_) { }) |> ignore
+  t.frames(2, ms=16.0)
+  npl_paired(h, "raised block changing")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "nav page layer chat: a chat's page (bar blur, composer at rest, raised block, picture) held whole through the slide" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let on = signals::signal(true)
+  let f = Field::new(text="draft")
+  let src = signals::signal("nplc/avatar.png")
+  let t = npl_tree(nav, bar, fn(p, m) {
+    if p == "root" {
+      // (a top bar's progressive blur, k5)
+      m.box(fn(b) {
+        b.height(60.0).shrink(0.0)
+        b.glass(paint::Glass::frosted(blur=20.0, tint=0xF2F2F7B0L, solid=0xF2F2F7FFL, progressive=true))
+      })
+      |> ignore
+      // (an avatar, and one more in the list after its raised block: moved with it, list_pictures_raised)
+      m.box(fn(b) { b.width(40.0).height(40.0).shrink(0.0).image(fn() { Some((src.get(), "", 0)) }) |> ignore }) |> ignore
+      nplc_list(m, on, inner=fn(b) {
+        b.box(fn(c) { c.width(40.0).height(40.0).image(fn() { Some((src.get(), "", 0)) }) |> ignore }) |> ignore
+      })
+      // (the composer at rest)
+      m.box(fn(b) {
+        b.height(44.0).shrink(0.0)
+        field(b, f, font_size=15.0, label="Composer") |> ignore
+      })
+      |> ignore
+    }
+  }, images=[("nplc/avatar.png", 40, 40)])
+  t.finish_all()
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  debug_assert(nplc_raised() == 1, "raised")
+  let h = npl_host()
+  let mut sliding = 0
+  let why = t.nav_page_why(fn() {
+    nav.push("detail")
+    npl_run(t, nav, fn(i) {
+      let (all, quads, glyphs) = npl_counts(t)
+      if nav.mode != 0 {
+        sliding += 1
+        debug_assert(quads == 2 && glyphs <= 3 && all <= 8, "frame \{i}: \{all} instances, \{quads} quads, \{glyphs} glyphs")
+      }
+    })
+    |> ignore
+  })
+  debug_assert(sliding > 4 && h.renders.length() == 2, "\{sliding} frames, \{h.renders.length()} renders (\{why.join(" | ")})")
+  // (both avatars in the page's picture, the one moved with the raised block too)
+  let mut pictures = 0
+  for k in 0..<h.renders.length() {
+    let (_, n) = h.renders[k]
+    for q in 0..<n {
+      if h.bufs[k][q * inst_size + 5] == 4.0f {
+        pictures += 1
+      }
+    }
+  }
+  debug_assert(pictures == 2, "pictures in the layers: \{pictures}")
+  t.frames(2, ms=16.0)
+  npl_paired(h, "chat page")
+  // (and back: popped, both held again)
+  let h2 = npl_host()
+  nav.pop()
+  npl_run(t, nav, fn(i) {
+    let (_, quads, _) = npl_counts(t)
+    if nav.mode != 0 {
+      debug_assert(quads == 2, "pop frame \{i}: \{quads} quads")
+    }
+  })
+  |> ignore
+  debug_assert(h2.renders.length() == 2, "pop: \{h2.renders.length()} renders")
+  t.frames(2, ms=16.0)
+  npl_paired(h2, "chat page pop")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "nav page layer chat: a Tester holds sliding pages as their pictures only where set to, put back as it ends" {
+  set_reduced_motion(Some(false))
+  for on in [false, true] {
+    let nav = Nav::new("root", from_left=fn(_, _) { false })
+    let bar = signals::signal("bar")
+    let t = npl_tree(nav, bar, npl_no_extra)
+    // (as a Tester has it: its words kept a line at a time)
+    text_runs.on = true
+    t.set_layer_host(on)
+    t.check_looks(false)
+    t.frames(5, ms=16.0)
+    let why = t.nav_page_why(fn() {
+      nav.push("detail")
+      npl_run(t, nav, fn(i) {
+        let (_, quads, _) = npl_counts(t)
+        if nav.mode != 0 {
+          debug_assert(quads == (if on { 2 } else { 0 }), "frame \{i}: \{quads} quads")
+        }
+      })
+      |> ignore
+    })
+    if on {
+      debug_assert(t.nav_page_renders() == 2, "each page rendered once: \{t.nav_page_renders()}")
+      debug_assert(why.is_empty(), "nothing said: \{why.join(" | ")}")
+    } else {
+      debug_assert(t.nav_page_renders() == 0, "none rendered: \{t.nav_page_renders()}")
+      debug_assert(nplc_says(why, "admit:text_runs"), "said why: \{why.join(" | ")}")
+    }
+    t.frames(2, ms=16.0)
+    t.dispose()
+    debug_assert(!nav_page_layer_tester_host.v && !nav_page_why_on.v && nav_page_why.is_empty(), "put back")
+  }
+  set_reduced_motion(None)
+}
+
+test "nav page layer chat: a field drawing words of its own (Field::inlines) is held at rest only while it shows none" {
+  set_reduced_motion(Some(false))
+  for text in ["", "draft"] {
+    let nav = Nav::new("root", from_left=fn(_, _) { false })
+    let bar = signals::signal("bar")
+    let f = Field::new(text~)
+    f.inlines(fn(_s) { [fi_inline(0, 1, [fi_icon()])] })
+    let t = npl_tree(nav, bar, fn(p, m) {
+      if p == "root" {
+        // (a top bar's progressive blur: the page drawn whole only where nothing it holds needs it apart)
+        m.box(fn(b) {
+          b.height(60.0).shrink(0.0)
+          b.glass(paint::Glass::frosted(blur=20.0, tint=0xF2F2F7B0L, solid=0xF2F2F7FFL, progressive=true))
+        })
+        |> ignore
+        m.box(fn(b) {
+          b.height(44.0).shrink(0.0)
+          field(b, f, font_size=15.0, label="Composer", placeholder="Message") |> ignore
+        })
+        |> ignore
+      }
+    })
+    t.check_looks(false)
+    t.frames(5, ms=16.0)
+    let h = npl_host()
+    let why = t.nav_page_why(fn() {
+      nav.push("detail")
+      npl_run(t, nav, fn(_) { }) |> ignore
+    })
+    if text == "" {
+      // (no words: nothing made of them, its hint drawn alone, as it stays)
+      debug_assert(h.renders.length() == 2 && !nplc_says(why, "active_field"), "empty: \{h.renders.length()} renders (\{why.join(" | ")})")
+    } else {
+      debug_assert(nplc_says(why, "forces:active_field"), "words: said why: \{why.join(" | ")}")
+      debug_assert(h.renders.length() < 2, "words: its page not held: \{h.renders.length()} renders")
+    }
+    t.frames(2, ms=16.0)
+    npl_paired(h, "inlines \{text}")
+    t.dispose()
+  }
+  set_reduced_motion(None)
+}
+
+///| A scan of a 400pt page at the origin.
+fn nplc_scan() -> NavPageScan {
+  NavPageScan::{
+    x0: 0.0,
+    y0: 0.0,
+    x1: 400.0,
+    y1: 400.0,
+    stream_f: hostapi::stream_tex_base.to_float(),
+    glass_tags: [],
+    drawn: 0,
+    heavy: false,
+    ground: false,
+    why: "",
+    moved: FixedArray::make(inst_size, 0.0f),
+  }
+}
+
+///| One instance of `kind` at (10, 10), 50pt square, cut to the page, slot 20 `t`.
+fn nplc_inst(kind : Float, t : Float) -> FixedArray[Float] {
+  let a = FixedArray::make(inst_size, 0.0f)
+  a[0] = 10.0f
+  a[1] = 10.0f
+  a[2] = 50.0f
+  a[3] = 50.0f
+  a[5] = kind
+  a[11] = 1.0f
+  a[18] = 400.0f
+  a[19] = 400.0f
+  a[20] = t
+  a
+}
+
+test "nav page layer chat: a gradient's start below 0 is held in the picture, a look's tag said as one" {
+  // (a linear gradient shape (kind 11): slot 20 its start, below 0 where it begins before the shape)
+  let g = nplc_inst(11.0f, -0.3f)
+  g[21] = 0.01f
+  let s0 = nplc_scan()
+  debug_assert(nav_page_scan_inst(g, 0, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, 0, s0), "gradient held: \{s0.why}")
+  debug_assert(s0.why == "" && s0.drawn == 1 && s0.glass_tags.is_empty(), "gradient: \{s0.why} \{s0.drawn}")
+  // (a cycle look's tag in slot 20 of a kind 10: said as the tag, not as a capture)
+  let c = nplc_inst(10.0f, -Float::from_bits(0x3f800001))
+  let s1 = nplc_scan()
+  debug_assert(!nav_page_scan_inst(c, 0, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, 0, s1), "tagged not held")
+  debug_assert(s1.why == "scan:cycle_tag", "tagged: \{s1.why}")
+  // (anything else below 0 there, no glass's capture: refused as before)
+  let o = nplc_inst(17.0f, -2.0f)
+  let s2 = nplc_scan()
+  debug_assert(!nav_page_scan_inst(o, 0, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, 0, s2) && s2.why == "scan:capture_kind", "other: \{s2.why}")
+  // (a picture of a stream: refused)
+  let p = nplc_inst(4.0f, (hostapi::stream_tex_base + 1).to_float())
+  let s3 = nplc_scan()
+  debug_assert(!nav_page_scan_inst(p, 0, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, 0, s3) && s3.why == "scan:stream", "stream: \{s3.why}")
+}
