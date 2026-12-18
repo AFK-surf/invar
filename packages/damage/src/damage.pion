@@ -1108,8 +1108,12 @@ fn Damage::unit_for_raw(self : Damage, k : Int) -> Int {
 
 /// As far as any pixel of unit `k` of `a` reaches; `old`: its groups as the kept frame was drawn.
 fn Damage::reach_of(self : Damage, a : FixedArray[Float], k : Int, into : Rect, old~ : Bool = false) -> Unit {
-  if kind_at(a, k) != 13 {
-    reach(a, k, into)
+  self.reach_kind(a, k, kind_at(a, k), into, old)
+}
+
+fn Damage::reach_kind(self : Damage, a : FixedArray[Float], k : Int, kind : Int, into : Rect, old : Bool) -> Unit {
+  if kind != 13 {
+    reach_kind(a, k, kind, into, true)
     return
   }
   // (as Damage::each_group walks it, from the header's own numbers: no header, rect, path nor closure made for it)
@@ -1470,10 +1474,7 @@ fn Damage::pair_step_from(
   }
   // Chunk 8 (slots 8..15)
   if first_diff <= 8 {
-    if a[oa + 8] != b[ob + 8] ||
-    a[oa + 9] != b[ob + 9] ||
-    a[oa + 10] != b[ob + 10] ||
-    a[oa + 11] != b[ob + 11] {
+    if slots_differ(a, oa + 8, b, ob + 8, 4) {
       any = true
       for j in 8..<12 {
         let u = a[oa + j].to_double()
@@ -1483,10 +1484,7 @@ fn Damage::pair_step_from(
         }
       }
     }
-    if a[oa + 12] != b[ob + 12] ||
-    a[oa + 13] != b[ob + 13] ||
-    a[oa + 14] != b[ob + 14] ||
-    a[oa + 15] != b[ob + 15] {
+    if slots_differ(a, oa + 12, b, ob + 12, 4) {
       any = true
       if kind == 0 {
         for j in 12..<16 {
@@ -1546,10 +1544,7 @@ fn Damage::pair_step_from(
   }
   // Chunk 16 (slots 16..23)
   if first_diff <= 16 {
-    if a[oa + 16] != b[ob + 16] ||
-    a[oa + 17] != b[ob + 17] ||
-    a[oa + 18] != b[ob + 18] ||
-    a[oa + 19] != b[ob + 19] {
+    if slots_differ(a, oa + 16, b, ob + 16, 4) {
       any = true
       for j in 16..<20 {
         let u = a[oa + j].to_double()
@@ -1563,10 +1558,7 @@ fn Damage::pair_step_from(
         }
       }
     }
-    if a[oa + 20] != b[ob + 20] ||
-    a[oa + 21] != b[ob + 21] ||
-    a[oa + 22] != b[ob + 22] ||
-    a[oa + 23] != b[ob + 23] {
+    if slots_differ(a, oa + 20, b, ob + 20, 4) {
       if a[oa + 20] != b[ob + 20] {
         self.step_known = false
         return
@@ -1607,14 +1599,7 @@ fn Damage::pair_step_from(
   }
   // Chunk 24 (slots 24..31)
   if first_diff <= 24 {
-    if a[oa + 24] != b[ob + 24] ||
-    a[oa + 25] != b[ob + 25] ||
-    a[oa + 26] != b[ob + 26] ||
-    a[oa + 27] != b[ob + 27] ||
-    a[oa + 28] != b[ob + 28] ||
-    a[oa + 29] != b[ob + 29] ||
-    a[oa + 30] != b[ob + 30] ||
-    a[oa + 31] != b[ob + 31] {
+    if slots_differ(a, oa + 24, b, ob + 24, 8) {
       any = true
       for j in 24..<28 {
         let u = a[oa + j].to_double()
@@ -1654,13 +1639,7 @@ fn Damage::pair_step_from(
         any = true
         turn = (b32 - a32).abs()
       }
-      if a[oa + 33] != b[ob + 33] ||
-      a[oa + 34] != b[ob + 34] ||
-      a[oa + 35] != b[ob + 35] ||
-      a[oa + 36] != b[ob + 36] ||
-      a[oa + 37] != b[ob + 37] ||
-      a[oa + 38] != b[ob + 38] ||
-      a[oa + 39] != b[ob + 39] {
+      if slots_differ(a, oa + 33, b, ob + 33, 7) {
         if a[oa + 35] != b[ob + 35] {
           self.step_known = false
           return
@@ -1688,14 +1667,7 @@ fn Damage::pair_step_from(
   }
   // Chunk 40 (slots 40..47): all length/place (0).
   if first_diff <= 40 {
-    if a[oa + 40] != b[ob + 40] ||
-    a[oa + 41] != b[ob + 41] ||
-    a[oa + 42] != b[ob + 42] ||
-    a[oa + 43] != b[ob + 43] ||
-    a[oa + 44] != b[ob + 44] ||
-    a[oa + 45] != b[ob + 45] ||
-    a[oa + 46] != b[ob + 46] ||
-    a[oa + 47] != b[ob + 47] {
+    if slots_differ(a, oa + 40, b, ob + 40, 8) {
       any = true
       for j in 40..<48 {
         let u = a[oa + j].to_double()
@@ -1712,14 +1684,7 @@ fn Damage::pair_step_from(
   }
   // Chunk 48 (slots 48..55): 48..51 are ink (1), 52..55 are length/place (0).
   if first_diff <= 48 {
-    if a[oa + 48] != b[ob + 48] ||
-    a[oa + 49] != b[ob + 49] ||
-    a[oa + 50] != b[ob + 50] ||
-    a[oa + 51] != b[ob + 51] ||
-    a[oa + 52] != b[ob + 52] ||
-    a[oa + 53] != b[ob + 53] ||
-    a[oa + 54] != b[ob + 54] ||
-    a[oa + 55] != b[ob + 55] {
+    if slots_differ(a, oa + 48, b, ob + 48, 8) {
       any = true
       for j in 48..<52 {
         let u = a[oa + j].to_double()
@@ -1742,14 +1707,7 @@ fn Damage::pair_step_from(
     }
   }
   // Chunk 56 (slots 56..63): all length/place (0): 56..59 where it fades across, 60..63 its first rounded shape's rect.
-  if a[oa + 56] != b[ob + 56] ||
-  a[oa + 57] != b[ob + 57] ||
-  a[oa + 58] != b[ob + 58] ||
-  a[oa + 59] != b[ob + 59] ||
-  a[oa + 60] != b[ob + 60] ||
-  a[oa + 61] != b[ob + 61] ||
-  a[oa + 62] != b[ob + 62] ||
-  a[oa + 63] != b[ob + 63] {
+  if slots_differ(a, oa + 56, b, ob + 56, 8) {
     any = true
     for j in 56..<64 {
       let u = a[oa + j].to_double()
@@ -1807,6 +1765,13 @@ fn Damage::pair_step_from(
   self.step_ink = dmax(self.step_ink, ink)
 }
 
+fn slots_differ(a : FixedArray[Float], ia : Int, b : FixedArray[Float], ib : Int, count : Int) -> Bool {
+  for j in 0..<count {
+    if a[ia + j] != b[ib + j] { return true }
+  }
+  false
+}
+
 /// How far any corner of the `kind 18` convex quad at float offset `oa` of `a` went by `ob` of `b` (points): each
 /// corner placed in its box (`x + u * w`, `y + v * h`, its `(u, v)` in slots 12..15 and 36..39), so a quad turned,
 /// grown or bent a little steps by what its corners moved; -1 where a corner is past any frame (above 1e6).
@@ -1849,6 +1814,16 @@ fn same_pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : I
 fn pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Int {
   let oa = ka * inst_size
   let ob = kb * inst_size
+  // Multiplication intentionally wraps to the historical slot offset. Comparing
+  // whole-instance capacity before forming byte addresses also handles empty frames.
+  if oa >= 0 && ob >= 0 && oa / inst_size < a.length() / inst_size && ob / inst_size < b.length() / inst_size {
+    if a[oa] != b[ob] {
+      return 0
+    }
+    let pa = ptr_offset(fixed_array_data_ptr(a), oa.to_int64() * 4L)
+    let pb = ptr_offset(fixed_array_data_ptr(b), ob.to_int64() * 4L)
+    return pair_diff_bytes(pa, pb, 0L)
+  }
   let end_a = oa + inst_size
   let end_b = ob + inst_size
   guard oa >= 0 && ob >= 0 && end_a <= a.length() && end_b <= b.length() else {
@@ -1857,8 +1832,7 @@ fn pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -
   if end_a < oa {
     return -1
   }
-  // A wrapped end passed the original length check. Keep checked four-slot
-  // reads here as well, so an earlier difference still precedes a bounds trap.
+  // Only the second end wrapped. Checked reads preserve the order of mismatches and traps.
   if end_b < ob {
     for quad in 0..<16 {
       let slot = quad * 4
@@ -1866,38 +1840,39 @@ fn pair_diff(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -
         return slot & -8
       }
     }
-    return -1
   }
-  // Four adjacent Float slots occupy two 64-bit words. Each lane's magnitude
-  // plus 0x007fffff sets its sign bit exactly for NaN, without carrying into
-  // the other lane. The borrowed fixed arrays stay live throughout this scan.
-  let pa = fixed_array_data_ptr(a)
-  let pb = fixed_array_data_ptr(b)
-  let mut slot = 0
-  while slot < inst_size {
-    let ia = (oa + slot).to_int64() * 4L
-    let ib = (ob + slot).to_int64() * 4L
+  -1
+}
+
+// Both complete instances were checked by the caller. Compare sixteen quads,
+// then resolve signed zeros and NaNs numerically from the first suspect quad.
+fn pair_diff_bytes(pa : Ptr, pb : Ptr, start : Int64) -> Int {
+  let end = start + 256L
+  let mut ia = start
+  while ia < end {
     let lo = ptr_read_i64(pa, ia)
     let hi = ptr_read_i64(pa, ia + 8L)
     let nan = ((lo & 0x7fffffff7fffffffL) + 0x007fffff007fffffL) |
     ((hi & 0x7fffffff7fffffffL) + 0x007fffff007fffffL)
-    if ((lo ^ ptr_read_i64(pb, ib)) | (hi ^ ptr_read_i64(pb, ib + 8L)) | (nan & 0x8000000080000000L)) != 0L {
-      break
+    let bits = (lo ^ ptr_read_i64(pb, ia)) | (hi ^ ptr_read_i64(pb, ia + 8L))
+    let nan_signs = nan & 0x8000000080000000L
+    if (bits | nan_signs) != 0L {
+      // All four lanes belong to the same reported chunk. Only a sign-only change
+      // can still compare equal as numbers and require inspection of later slots.
+      if ((bits & 0x7fffffff7fffffffL) | nan_signs) != 0L {
+        return ((ia - start).to_int() >> 2) & -8
+      }
+      while ia < end {
+        if Float::from_bits(ptr_read_i32(pa, ia)) != Float::from_bits(ptr_read_i32(pb, ia)) {
+          return ((ia - start).to_int() >> 2) & -8
+        }
+        ia += 4L
+      }
+      return -3
     }
-    slot += 4
+    ia += 16L
   }
-  if slot == inst_size {
-    return -1
-  }
-  // Before this group every bit matched. From here a numeric difference wins
-  // over signed zeros, including a NaN with identical payload bits.
-  while slot < inst_size {
-    if a[oa + slot] != b[ob + slot] {
-      return slot & -8
-    }
-    slot += 1
-  }
-  -3
+  -1
 }
 
 fn same_pair(a : FixedArray[Float], ka : Int, b : FixedArray[Float], kb : Int) -> Bool {
@@ -2010,8 +1985,7 @@ let fnv_seed3 : Int64 = fnv_offset_val ^ ((0x2545.to_int64() << 48) | (0xF491.to
 /// instead of dropping as unmatched, and every matched pair `(ko, kn)` is still unconditionally verified across all 64
 /// slots (and band pieces) by `same_diff(ko, kn)` so damage coverage stays sound.
 fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
-  let o = k * inst_size
-  guard k >= 0 && o + inst_size <= a.length() else {
+  guard k >= 0 && k < a.length() / inst_size else {
     halt::saying("damage: an instance past its frame", loc="damage.pion:inst_hash")
   }
   let prime = fnv_prime_val
@@ -2019,12 +1993,15 @@ fn inst_hash(a : FixedArray[Float], k : Int) -> Int64 {
   let mut h1 = fnv_seed1
   let mut h2 = fnv_seed2
   let mut h3 = fnv_seed3
-  for quad in 0..<6 {
-    let off = o + quad * 4
-    h0 = (h0 ^ a[off].reinterpret_as_int().to_int64()) * prime
-    h1 = (h1 ^ a[off + 1].reinterpret_as_int().to_int64()) * prime
-    h2 = (h2 ^ a[off + 2].reinterpret_as_int().to_int64()) * prime
-    h3 = (h3 ^ a[off + 3].reinterpret_as_int().to_int64()) * prime
+  let p = fixed_array_data_ptr(a)
+  let mut off = k.to_int64() * 256L
+  let end = off + 96L
+  while off < end {
+    h0 = (h0 ^ ptr_read_i32(p, off).to_int64()) * prime
+    h1 = (h1 ^ ptr_read_i32(p, off + 4L).to_int64()) * prime
+    h2 = (h2 ^ ptr_read_i32(p, off + 8L).to_int64()) * prime
+    h3 = (h3 ^ ptr_read_i32(p, off + 12L).to_int64()) * prime
+    off += 16L
   }
   let mut h = (h0 ^ h1) * prime
   h = (h ^ h2) * prime
@@ -2293,8 +2270,11 @@ fn reach_grow(a : FixedArray[Float], o : Int, kind : Int) -> Double {
 }
 
 fn reach(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) -> Unit {
+  reach_kind(a, k, kind_at(a, k), into, cut)
+}
+
+fn reach_kind(a : FixedArray[Float], k : Int, kind : Int, into : Rect, cut : Bool) -> Unit {
   let o = k * inst_size
-  let kind = kind_at(a, k)
   if kind == 12 {
     return
   } else if is_glass(kind) {
@@ -2346,25 +2326,15 @@ fn reach(a : FixedArray[Float], k : Int, into : Rect, cut~ : Bool = true) -> Uni
       y1 = if y1 < r3 { y1 } else { r3 }
     }
   }
-  if x1 <= x0 || y1 <= y0 {
-    return
-  }
-  if x0 < into.x0 {
-    into.x0 = x0
-  }
-  if y0 < into.y0 {
-    into.y0 = y0
-  }
-  if x1 > into.x1 {
-    into.x1 = x1
-  }
-  if y1 > into.y1 {
-    into.y1 = y1
-  }
+  into.add(x0, y0, x1, y1)
+}
+
+fn frame_fits(count : Int, slots : Int) -> Bool {
+  count <= slots / inst_size
 }
 
 fn pieces_from(a : FixedArray[Float], count : Int) -> Int {
-  guard count >= 0 && count * inst_size <= a.length() else {
+  guard count >= 0 && frame_fits(count, a.length()) else {
     halt::saying("damage: pieces_from out of bounds", loc="damage.pion:pieces_from")
   }
   let mut d = count
@@ -2940,6 +2910,10 @@ fn Damage::changed(
   let mut span_moves = 0
   let mut spanned = false
   if seg == seg_old {
+    let complete = seg > 0 && seg <= prev.length() / inst_size && seg <= inst.length() / inst_size
+    let pa = fixed_array_data_ptr(prev)
+    let pb = fixed_array_data_ptr(inst)
+    let mut off = 0L
     let mut o = 0
     for k in 0..<seg {
       if self.scratch_whole {
@@ -2952,7 +2926,12 @@ fn Damage::changed(
       (tf < f_view_tex_base || (has_dirty_tids && is_dirty_tex(dirty_tids, tf.to_double()))) {
         0
       } else {
-        let d = pair_diff(prev, k, inst, k)
+        let d = if complete { pair_diff_bytes(pa, pb, off) } else { pair_diff(prev, k, inst, k) }
+        if d == -1 && kv < f4_5 {
+          o += inst_size
+          off += 256L
+          continue
+        }
         if d >= 0 {
           d
         } else {
@@ -3055,6 +3034,7 @@ fn Damage::changed(
         }
       }
       o += inst_size
+      off += 256L
     }
   } else {
     let least = if seg < seg_old { seg } else { seg_old }
