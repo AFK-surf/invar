@@ -66,6 +66,8 @@ let tw_last_ok : signals::Ref[Int] = signals::ref_new(0)
 let tw_raw_rejected : signals::Ref[Int] = signals::ref_new(0)
 let tw_big_rejected : signals::Ref[Int] = signals::ref_new(0)
 let tw_tick : signals::Ref[Int] = signals::ref_new(0)
+let tw_auto_recover : signals::Ref[Bool] = signals::ref_new(false)
+let tw_last_ep : signals::Ref[Int] = signals::ref_new(-1)
 
 pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
   host_remote::install()
@@ -170,6 +172,19 @@ pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
         .image(fn() {
           if tw_on.get() {
             let _ = tw_ver.get()
+            let ep = ui::gpu_surface_epoch()
+            if tw_auto_recover.v && ep != tw_last_ep.v {
+              tw_last_ep.v = ep
+              match (tw_src_sh.v, tw_src_tgt.v, tw_warp16.v) {
+                (Some(sh), Some(src_t), Some(w)) => {
+                  let _ = sh.run(src_t)
+                  let src = ui::TextureSource::of_target(src_t, scale=2.0)
+                  let ok = w.set(src, ui::WarpFrame::new(ui::WarpGrid::identity(16, 16)))
+                  tw_last_ok.v = if ok { 1 } else { 0 }
+                }
+                _ => ()
+              }
+            }
             match tw_warp16.v {
               Some(w) => Some((w.target().src(), "", 2))
               None => None
@@ -882,12 +897,28 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
     }
     if which == 77 {
       // Cleanup all TextureWarp resources.
+      tw_auto_recover.v = false
       tw_on.set(false)
       match tw_warp16.v { Some(w) => { w.release(); tw_warp16.v = None }; None => () }
       match tw_warp32.v { Some(w) => { w.release(); tw_warp32.v = None }; None => () }
       match tw_src_tgt.v { Some(t) => { t.destroy(); tw_src_tgt.v = None }; None => () }
       match tw_src_sh.v { Some(s) => { s.destroy(); tw_src_sh.v = None }; None => () }
       tw_ver.set(tw_ver.untracked() + 1)
+    }
+    if which == 78 {
+      // Read a missing layer id (4000998) in TextureWarp::set -> device emits real IV_OP_FAIL_LAYER_INPUT_MISSING!
+      // Arm reset-driven auto-recovery so the next OUTSIDE_GPU_RESET redraws source + warp automatically.
+      tw_last_ep.v = ui::gpu_surface_epoch()
+      tw_auto_recover.v = true
+      match tw_warp16.v {
+        Some(w) => {
+          let miss_src = ui::TextureSource::raw(hostapi::layer_tex_base + 4000998, 128, 128, scale=2.0)
+          let ok = w.set(miss_src, ui::WarpFrame::new(ui::WarpGrid::identity(16, 16)))
+          tw_last_ok.v = if ok { 1 } else { 0 }
+          tw_ver.set(tw_ver.untracked() + 1)
+        }
+        None => { tw_last_ok.v = 0 }
+      }
     }
   })
 }

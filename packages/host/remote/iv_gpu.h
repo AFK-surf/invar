@@ -74,8 +74,11 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // Source textures are restricted to 0 or service-scoped target layers; missing
 // source layers bind the 1x1 transparent stand-in texture (matching standalone
 // Metal: shader_mode == 1 produces opaque white on transparent input) and do
-// not fail the op. Target allocation, budget, pending, and internal failures
-// remove the existing target, report IV_OP_FAIL_MESH_*, and do not fail the
+// not fail the op, but emit a soft IV_OP_FAIL_LAYER_INPUT_MISSING record (reading
+// a never-written layer is an application error and may trigger throttled resets).
+// Target allocation, budget, pending, and internal failures across SHADER_RUN,
+// LAYER_RENDER, and MESH_DRAW remove the existing target, report unified
+// IV_OP_FAIL_LAYER_* records with the op's sequence number, and do not fail the
 // packet.
 // Shader programs (IV_MAX_PROGRAMS = 256) and target layers
 // (IV_MAX_LAYERS = 256) are service-scoped (epoch-scoped), shared across bound
@@ -103,10 +106,14 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 iv_result iv_gpu_encode(iv_gpu *gpu, const iv_gpu_pass *pass, const uint8_t *packet,
                         size_t length, iv_gpu_lease *out);
 
-// Take the pending opaque GPU ops report (at most IV_REPORT_MAX bytes) to forward
-// in take order to the guest's iv_remote_ops_report. Call after iv_gpu_encode
-// returns IV_OK (after committing the command buffer) and after each iv_gpu_retire.
-// Returns 0 when nothing new is pending or capacity is insufficient.
+// Take the pending opaque GPU ops report (at most IV_REPORT_MAX = 8192 bytes;
+// report v2: 56-byte header + 16-byte records) to forward in take order to the
+// guest's iv_remote_ops_report. Call after iv_gpu_encode returns IV_OK (after
+// committing the command buffer) and after each iv_gpu_retire. If capacity is
+// at least IV_REPORT_HEADER_BYTES (56) but cannot hold all pending records,
+// writes as many records as fit, sets IV_REPORT_FLAG_OVERFLOW, clears the
+// pending backlog, and still advances ops_applied acknowledgment. Returns 0
+// when nothing new is pending or capacity < IV_REPORT_HEADER_BYTES.
 size_t iv_gpu_take_report(iv_gpu *gpu, uint8_t *dst, size_t capacity);
 
 // Retire after GPU and consumer release, including hidden frames. Never a receipt.

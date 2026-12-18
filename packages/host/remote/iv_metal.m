@@ -49,8 +49,9 @@ typedef NSHashTable<id<MTLResource>> IVUses;
 @interface IVOpFailure : NSObject {
 @public
   iv_op_fail_reason reason;
-  uint32_t program_id;
+  uint32_t seq_lo;
   uint32_t layer_id;
+  uint32_t aux;
 }
 @end
 @implementation IVOpFailure
@@ -96,9 +97,9 @@ struct iv_gpu {
   NSHashTable<id<MTLTexture>> *intermediates;
   uint64_t epoch, instance;
   uint32_t abi_version, capabilities;
-  uint64_t ops_applied, content_lost, redraw_gen;
+  uint64_t ops_applied, content_lost, redraw_gen, fail_total;
   uint64_t last_reported_ops, last_reported_lost;
-  BOOL report_dirty;
+  BOOL report_dirty, report_overflow;
   NSMutableArray<IVOpFailure *> *report_fails;
   IVTextures *layers;
   IVPrograms *programs;
@@ -110,6 +111,7 @@ struct iv_gpu {
 
 #ifdef IV_METAL_TEST_STATS
 static BOOL test_force_retire_error;
+static BOOL test_poison_fresh_mesh_dst;
 static uint32_t test_quota_stops;
 #endif
 
@@ -405,18 +407,21 @@ static int sampled(id<MTLTexture> t) {
 }
 
 static void record_op_failure(NSMutableArray<IVOpFailure *> *out, iv_op_fail_reason reason,
-                              uint32_t program_id, uint32_t layer_id) {
+                              uint32_t seq_lo, uint32_t layer_id, uint32_t aux) {
   IVOpFailure *f = [IVOpFailure new];
   f->reason = reason;
-  f->program_id = program_id;
+  f->seq_lo = seq_lo;
   f->layer_id = layer_id;
+  f->aux = aux;
   [out addObject:f];
 }
 
 static void flush_slot_report(iv_gpu *gpu, IVSlot *slot) {
   if (slot->pending_fails.count) {
     for (IVOpFailure *fail in slot->pending_fails) {
-      if (gpu->report_fails.count < IV_MAX_OPS) [gpu->report_fails addObject:fail];
+      ++gpu->fail_total;
+      if (gpu->report_fails.count < IV_REPORT_MAX_RECORDS) [gpu->report_fails addObject:fail];
+      else gpu->report_overflow = YES;
     }
     slot->pending_fails = nil;
   }
@@ -480,6 +485,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
   iv_op op;
   for (uint32_t idx = 0; iv_wire_op_read(f->ops_wire, f->ops_bytes, &off, &op); ++idx) {
     uint64_t seq = f->ops_first_seq + idx;
+    uint32_t seq_lo = (uint32_t)seq;
     if (seq <= *ops_applied) continue;
     if (op.kind == IV_OP_PROGRAM) {
       NSNumber *key = @(op.u.program.id);
@@ -489,7 +495,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
                                                  encoding:NSUTF8StringEncoding];
       if (!src_str) {
         [programs removeObjectForKey:key];
-        record_op_failure(op_failures, IV_OP_FAIL_COMPILE, op.u.program.id, 0);
+        record_op_failure(op_failures, IV_OP_FAIL_COMPILE, seq_lo, 0, op.u.program.id);
         *ops_applied = seq;
         continue;
       }
@@ -502,7 +508,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         break;
       }
       if (!existing && programs.count >= MAX_PROGRAMS) {
-        record_op_failure(op_failures, IV_OP_FAIL_PROGRAM_LIMIT, op.u.program.id, 0);
+        record_op_failure(op_failures, IV_OP_FAIL_PROGRAM_LIMIT, seq_lo, 0, op.u.program.id);
         *ops_applied = seq;
         continue;
       }
@@ -513,7 +519,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         programs[key] = sh;
       } else {
         [programs removeObjectForKey:key];
-        record_op_failure(op_failures, IV_OP_FAIL_COMPILE, op.u.program.id, 0);
+        record_op_failure(op_failures, IV_OP_FAIL_COMPILE, seq_lo, 0, op.u.program.id);
       }
       *ops_applied = seq;
     } else if (op.kind == IV_OP_PROGRAM_DROP) {
@@ -527,7 +533,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       uint32_t target_tid = MB_LAYER_TEX + layer_id;
       IVCustomShader *sh = programs[@(op.u.shader_run.program)];
       if (!sh) {
-        record_op_failure(op_failures, IV_OP_FAIL_PROGRAM_MISSING, op.u.shader_run.program, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_PROGRAM_MISSING, seq_lo, layer_id, op.u.shader_run.program);
         *ops_applied = seq;
         continue;
       }
@@ -543,7 +549,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       if (!dst || dst.width != op.u.shader_run.width || dst.height != op.u.shader_run.height ||
           dst.pixelFormat != fmt || (dst.mipmapLevelCount > 1) != mips) {
         if (!dst && layers.count >= IV_MAX_LAYERS) {
-          record_op_failure(op_failures, IV_OP_FAIL_LAYER_LIMIT, op.u.shader_run.program, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_LIMIT, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
@@ -554,7 +560,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         size_t room = MAX_BYTES > used ? MAX_BYTES - used : 0;
         if (est > room) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-          record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, op.u.shader_run.program, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
@@ -568,32 +574,33 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         id<MTLTexture> next = [dev newTextureWithDescriptor:td];
         if (!next) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-          record_op_failure(op_failures, IV_OP_FAIL_INTERNAL, op.u.shader_run.program, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
         next_actual = cost(next);
         if (!next_actual || next_actual > room) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-          record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, op.u.shader_run.program, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
         if (!track(pending, next)) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-          record_op_failure(op_failures, IV_OP_FAIL_PENDING_BUDGET, op.u.shader_run.program, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
         next_dst = next;
       } else if (!track(pending, dst)) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_PENDING_BUDGET, op.u.shader_run.program, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
       }
       id<MTLTexture> in_tex[4] = {stand_tex, stand_tex, stand_tex, stand_tex};
       BOOL inputs_ok = YES;
+      BOOL missing_input = NO;
       for (int i = 0; i < IV_MAX_SHADER_INPUTS; ++i) {
         uint32_t tid = op.u.shader_run.inputs[i];
         if (!tid) continue;
@@ -604,11 +611,13 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
             break;
           }
           in_tex[i] = t;
+        } else {
+          missing_input = YES;
         }
       }
       if (!inputs_ok) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_PENDING_BUDGET, op.u.shader_run.program, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
       }
@@ -623,29 +632,31 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
                                 in_tex, want_f16, mips)) {
         if (pass_error != IV_OK) return pass_error;
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_INTERNAL, op.u.shader_run.program, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
+      }
+      if (missing_input) {
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_INPUT_MISSING, seq_lo, layer_id, 0);
       }
       [touched_layers addObject:@(layer_id)];
       *ops_applied = seq;
     } else if (op.kind == IV_OP_LAYER_RENDER) {
       uint32_t layer_id = op.u.layer_render.layer;
-      uint32_t seq_lo = (uint32_t)seq;
       uint32_t icount = op.u.layer_render.instance_count;
       uint32_t target_tid = IV_LAYER_TEX_BASE + layer_id;
       NSNumber *tkey = @(target_tid);
       size_t buf_bytes = (size_t)(icount ? icount : 1) * MB_INST * sizeof(float);
       if (buf_bytes > MAX_BYTES - pending->bytes) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_PENDING, seq_lo, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
       }
       id<MTLBuffer> buf = mb_new_buf(buf_bytes, MTLResourceStorageModeShared);
       if (!buf || !buf.contents) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_INTERNAL, seq_lo, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
       }
@@ -656,7 +667,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
                                              op.u.layer_render.atlas_generation, f->atlas_generation,
                                              f->backdrop, textures, layers) != IV_OK) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_LAYER_CONTENT, seq_lo, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_CONTENT, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
       }
@@ -668,7 +679,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       if (!dst || dst.width != op.u.layer_render.width || dst.height != op.u.layer_render.height ||
           dst.pixelFormat != MTLPixelFormatBGRA8Unorm || dst.mipmapLevelCount > 1) {
         if (!dst && layers.count >= IV_MAX_LAYERS) {
-          record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_LIMIT, seq_lo, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_LIMIT, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
@@ -678,7 +689,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         size_t room = MAX_BYTES > used ? MAX_BYTES - used : 0;
         if (est > room) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-          record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_BUDGET, seq_lo, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
@@ -692,43 +703,48 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         id<MTLTexture> next = [dev newTextureWithDescriptor:td];
         if (!next) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-          record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_INTERNAL, seq_lo, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
         next_actual = cost(next);
         if (!next_actual || next_actual > room) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-          record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_BUDGET, seq_lo, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
         if (!track(pending, next)) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-          record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_PENDING, seq_lo, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
         next_dst = next;
       } else if (!track(pending, dst)) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_PENDING, seq_lo, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
       }
 
       BOOL tracked_ok = track(pending, buf) != 0;
+      BOOL missing_input = NO;
       const float *iv = buf.contents;
-      for (uint32_t i = 0; tracked_ok && i < icount; ++i, iv += MB_INST) {
+      for (uint32_t i = 0; i < icount; ++i, iv += MB_INST) {
         int tid = (int)iv[20];
         if (tid > 0) {
           id<MTLTexture> t = tid > MB_LAYER_TEX ? layers[@(tid)] : textures[@(tid)];
-          if (t && !track(pending, t)) tracked_ok = NO;
+          if (t) {
+            if (tracked_ok && !track(pending, t)) tracked_ok = NO;
+          } else if (tid > MB_LAYER_TEX) {
+            missing_input = YES;
+          }
         }
       }
       if (!tracked_ok) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_PENDING, seq_lo, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
       }
@@ -771,12 +787,15 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
 
       if (perr != IV_OK || deg || miss) {
         if (perr == IV_LIMIT) glass_free_shared();
-        iv_op_fail_reason reason = (perr == IV_LIMIT) ? IV_OP_FAIL_LAYER_RENDER_PENDING
-                                   : miss ? IV_OP_FAIL_LAYER_CONTENT : IV_OP_FAIL_LAYER_RENDER_INTERNAL;
+        iv_op_fail_reason reason = (perr == IV_LIMIT) ? IV_OP_FAIL_LAYER_PENDING
+                                   : miss ? IV_OP_FAIL_LAYER_CONTENT : IV_OP_FAIL_LAYER_INTERNAL;
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, reason, seq_lo, layer_id);
+        record_op_failure(op_failures, reason, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
+      }
+      if (missing_input) {
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_INPUT_MISSING, seq_lo, layer_id, 0);
       }
       [touched_layers addObject:@(layer_id)];
       *layer_rendered_any = YES;
@@ -792,7 +811,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       NSNumber *tkey = @(target_tid);
       if (!apple_mesh_ensure_pipes()) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_MESH_INTERNAL, 0, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
       }
@@ -800,7 +819,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       size_t ibytes = (size_t)ic * sizeof(uint32_t);
       if (vbytes > MAX_BYTES - pending->bytes || ibytes > MAX_BYTES - pending->bytes - vbytes) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_MESH_PENDING, 0, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
       }
@@ -812,7 +831,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
                                            options:MTLResourceStorageModeShared];
       if (!vbuf || !ibuf) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_MESH_INTERNAL, 0, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
       }
@@ -828,7 +847,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
           dst.pixelFormat != MTLPixelFormatBGRA8Unorm || dst.mipmapLevelCount > 1) {
         fresh = YES;
         if (!dst && layers.count >= IV_MAX_LAYERS) {
-          record_op_failure(op_failures, IV_OP_FAIL_MESH_LIMIT, 0, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_LIMIT, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
@@ -838,7 +857,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         size_t room = MAX_BYTES > used ? MAX_BYTES - used : 0;
         if (est > room) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-          record_op_failure(op_failures, IV_OP_FAIL_MESH_BUDGET, 0, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
@@ -852,32 +871,33 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         id<MTLTexture> next = [dev newTextureWithDescriptor:td];
         if (!next) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-          record_op_failure(op_failures, IV_OP_FAIL_MESH_INTERNAL, 0, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
         next_actual = cost(next);
         if (!next_actual || next_actual > room) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-          record_op_failure(op_failures, IV_OP_FAIL_MESH_BUDGET, 0, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
         if (!track(pending, next)) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-          record_op_failure(op_failures, IV_OP_FAIL_MESH_PENDING, 0, layer_id);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
           *ops_applied = seq;
           continue;
         }
         next_dst = next;
       } else if (!track(pending, dst)) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_MESH_PENDING, 0, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
       }
 
       BOOL tracked_ok = track(pending, vbuf) != 0 && track(pending, ibuf) != 0;
+      BOOL missing_input = NO;
       __unsafe_unretained id<MTLTexture> tex0s[IV_MAX_MESH_CMDS];
       __unsafe_unretained id<MTLTexture> tex1s[IV_MAX_MESH_CMDS];
       for (uint32_t i = 0; i < cc; ++i) {
@@ -885,15 +905,17 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         uint32_t t0 = (uint32_t)c[3];
         uint32_t t1 = (uint32_t)c[4];
         id<MTLTexture> tx0 = t0 ? layers[@(t0)] : nil;
+        if (t0 && !tx0) missing_input = YES;
         if (tx0 && tracked_ok && !track(pending, tx0)) tracked_ok = NO;
         tex0s[i] = tx0 ?: stand_tex;
         id<MTLTexture> tx1 = t1 ? layers[@(t1)] : nil;
+        if (t1 && !tx1) missing_input = YES;
         if (tx1 && tracked_ok && !track(pending, tx1)) tracked_ok = NO;
         tex1s[i] = tx1 ?: stand_tex;
       }
       if (!tracked_ok) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_MESH_PENDING, 0, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
       }
@@ -902,15 +924,30 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         *layer_bytes = *layer_bytes - old_cost + next_actual;
         layers[tkey] = dst = next_dst;
       }
+#ifdef IV_METAL_TEST_STATS
+      if (fresh && test_poison_fresh_mesh_dst) {
+        test_poison_fresh_mesh_dst = NO;
+        MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
+        pd.colorAttachments[0].texture = dst;
+        pd.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pd.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pd.colorAttachments[0].clearColor = MTLClearColorMake(1.0, 0.0, 1.0, 1.0);
+        id<MTLRenderCommandEncoder> pe = [cb renderCommandEncoderWithDescriptor:pd];
+        [pe endEncoding];
+      }
+#endif
       pass_error = IV_OK;
       if (!mesh_batch_encode(cb, dst, (int)w, (int)h, (clear_flag || fresh),
                              vbuf, (int32_t)vc, ibuf, (int32_t)ic,
                              cmds_local, (int32_t)cc, tex0s, tex1s)) {
         if (pass_error != IV_OK) return pass_error;
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
-        record_op_failure(op_failures, IV_OP_FAIL_MESH_INTERNAL, 0, layer_id);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_INTERNAL, seq_lo, layer_id, 0);
         *ops_applied = seq;
         continue;
+      }
+      if (missing_input) {
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_INPUT_MISSING, seq_lo, layer_id, 0);
       }
       [touched_layers addObject:@(layer_id)];
       *ops_applied = seq;
@@ -1173,7 +1210,7 @@ static void put64_le(uint8_t *p, uint64_t v) {
 }
 
 size_t iv_gpu_take_report(iv_gpu *gpu, uint8_t *dst, size_t capacity) {
-  if (!gpu || gpu != service || !dst) return 0;
+  if (!gpu || gpu != service || !dst || capacity < IV_REPORT_HEADER_BYTES) return 0;
   uint64_t committed_ops = gpu->ops_applied;
   for (int i = 0; i < MB_WINS; ++i) {
     IVSurface *s = &gpu->surfaces[i];
@@ -1189,27 +1226,35 @@ size_t iv_gpu_take_report(iv_gpu *gpu, uint8_t *dst, size_t capacity) {
     }
   }
   uint32_t count = (uint32_t)gpu->report_fails.count;
-  if (!gpu->report_dirty && !count &&
+  if (!gpu->report_dirty && !gpu->report_overflow && !count &&
       committed_ops == gpu->last_reported_ops &&
       gpu->content_lost == gpu->last_reported_lost) {
     return 0;
   }
-  size_t total = 40U + 12U * (size_t)count;
-  if (total > IV_REPORT_MAX || total > capacity) return 0;
-  put32_le(dst, IV_REPORT_V1);
-  put32_le(dst + 4, count);
-  put64_le(dst + 8, gpu->epoch);
-  put64_le(dst + 16, gpu->instance);
-  put64_le(dst + 24, committed_ops);
-  put64_le(dst + 32, gpu->content_lost);
-  for (uint32_t i = 0; i < count; ++i) {
+  size_t max_fit = (capacity - IV_REPORT_HEADER_BYTES) / IV_REPORT_RECORD_BYTES;
+  if (max_fit > IV_REPORT_MAX_RECORDS) max_fit = IV_REPORT_MAX_RECORDS;
+  uint32_t emit = count > (uint32_t)max_fit ? (uint32_t)max_fit : count;
+  uint32_t flags = (gpu->report_overflow || emit < count) ? IV_REPORT_FLAG_OVERFLOW : 0;
+  size_t total = IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)emit;
+  put32_le(dst + 0, IV_REPORT_V2);
+  put32_le(dst + 4, emit);
+  put32_le(dst + 8, flags);
+  put32_le(dst + 12, 0);
+  put64_le(dst + 16, gpu->epoch);
+  put64_le(dst + 24, gpu->instance);
+  put64_le(dst + 32, committed_ops);
+  put64_le(dst + 40, gpu->content_lost);
+  put64_le(dst + 48, gpu->fail_total);
+  for (uint32_t i = 0; i < emit; ++i) {
     IVOpFailure *fail = gpu->report_fails[i];
-    uint8_t *p = dst + 40U + 12U * (size_t)i;
-    put32_le(p, (uint32_t)fail->reason);
-    put32_le(p + 4, fail->program_id);
+    uint8_t *p = dst + IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)i;
+    put32_le(p + 0, (uint32_t)fail->reason);
+    put32_le(p + 4, fail->seq_lo);
     put32_le(p + 8, fail->layer_id);
+    put32_le(p + 12, fail->aux);
   }
   [gpu->report_fails removeAllObjects];
+  gpu->report_overflow = NO;
   gpu->report_dirty = NO;
   gpu->last_reported_ops = committed_ops;
   gpu->last_reported_lost = gpu->content_lost;
@@ -1322,6 +1367,7 @@ int iv_gpu_test_glass_valid_for_layer(uint32_t layer_id) {
   return count;
 }
 void iv_gpu_test_force_next_retire_error(void) { test_force_retire_error = YES; }
+void iv_gpu_test_poison_next_mesh_dst(void) { test_poison_fresh_mesh_dst = YES; }
 uint32_t iv_gpu_test_quota_stops(void) { return test_quota_stops; }
 void iv_gpu_test_reset_quota_stops(void) { test_quota_stops = 0; }
 #endif

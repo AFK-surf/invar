@@ -73,6 +73,20 @@ enum { MaxScanoutFrames = 64, MaxUnackedOps = 1024, MaxQueuedOpBytes = 16 * 1024
 @implementation IVSurface
 @end
 
+@interface IVBlockedLayer : NSObject {
+ @public
+  BOOL persistent;
+  BOOL owed_reset;
+  double until_ms;
+  double settle_at_ms;
+  double cooldown_ms;
+  double last_fail_ms;
+  uint64_t blocked_at_seq;
+}
+@end
+@implementation IVBlockedLayer
+@end
+
 // iv_gpu_bind has 32 surface slots per device.
 enum { MaxSurfaces = 32 };
 static iv_remote_sink sink;
@@ -83,14 +97,16 @@ static NSMutableDictionary<NSNumber *, NSData *> *shader_programs;
 static NSMutableSet<NSNumber *> *enqueued_programs;
 static NSMutableSet<NSNumber *> *failed_programs;
 static NSMutableSet<NSNumber *> *layers_sent;
-static NSMutableSet<NSNumber *> *rejected_layers;
+static NSMutableDictionary<NSNumber *, IVBlockedLayer *> *blocked_layers;
 static NSMutableArray<IVQueuedOp *> *unacked_ops;
 static NSMutableSet<NSNumber *> *owed_surfaces;
 static BOOL owed_timer_armed;
 static uint64_t owed_timer_gen, owed_last_acked_seq, owed_timer_fires;
 static uint32_t owed_idle_fires;
-static BOOL layer_blocked, layer_drop_unblocks;
-static double layer_blocked_until_ms, layer_cooldown_ms, layer_last_fail_ms;
+static double reset_cooldown_ms, reset_cooldown_until_ms, reset_last_sent_ms;
+static double reset_delayed_at_ms, reset_timer_target_ms;
+static BOOL reset_pending_tail;
+static uint64_t reset_timer_gen;
 static uint64_t layer_event_seq;
 static double layer_cooldown_base_ms = 2000.0;
 static double layer_cooldown_max_ms = 64000.0;
@@ -100,19 +116,22 @@ static void iv_remote_set_layer_cooldown_for_test(double base_ms, double max_ms,
   layer_cooldown_base_ms = base_ms;
   layer_cooldown_max_ms = max_ms;
   layer_test_now_ms = now_ms;
-  layer_cooldown_ms = base_ms;
-  layer_blocked = NO;
-  layer_drop_unblocks = NO;
-  layer_blocked_until_ms = 0;
-  layer_last_fail_ms = 0;
+  reset_cooldown_ms = base_ms;
+  reset_cooldown_until_ms = 0;
+  reset_last_sent_ms = 0;
+  reset_delayed_at_ms = 0;
+  reset_timer_target_ms = 0;
+  reset_pending_tail = NO;
+  ++reset_timer_gen;
   layer_event_seq = 0;
+  [blocked_layers removeAllObjects];
 }
 #endif
 static int32_t last_frame_lost, last_frame_text_gen;
 static uint32_t last_frame_atlas_gen;
 static size_t unacked_op_bytes;
 static uint64_t next_op_seq, acked_op_seq, sent_op_seq;
-static uint64_t dev_instance, dev_content_lost;
+static uint64_t dev_instance, dev_content_lost, dev_fail_total;
 static IVSurface *current, *drawing;
 static iv_frame frame;
 static int32_t frame_lost, frame_text_gen;
@@ -204,14 +223,201 @@ static BOOL mesh_enabled(void) {
   return sink.abi_version >= IV_WIRE_V2 && (sink_caps & IV_CAP_SHADER) != 0 && (sink_caps & IV_CAP_MESH) != 0;
 }
 
-static BOOL layer_render_is_blocked(void) {
-  if (!layer_blocked) return NO;
-  if (layer_now_ms() >= layer_blocked_until_ms) {
-    layer_blocked = NO;
-    layer_drop_unblocks = NO;
+static BOOL is_layer_write_op(const iv_op *op, uint32_t *target_layer_out, BOOL *overwrites_out) {
+  if (!op) return NO;
+  uint32_t layer = 0;
+  BOOL overwrites = YES;
+  if (op->kind == IV_OP_SHADER_RUN) layer = op->u.shader_run.layer;
+  else if (op->kind == IV_OP_LAYER_RENDER) layer = op->u.layer_render.layer;
+  else if (op->kind == IV_OP_MESH_DRAW) {
+    layer = op->u.mesh_draw.layer;
+    overwrites = (op->u.mesh_draw.flags & IV_MESH_FLAG_CLEAR) != 0;
+  } else return NO;
+  if (target_layer_out) *target_layer_out = layer;
+  if (overwrites_out) *overwrites_out = overwrites;
+  return YES;
+}
+
+static BOOL is_object_def_op(const iv_op *op, uint32_t *obj_id_out) {
+  if (!op) return NO;
+  if (op->kind == IV_OP_PROGRAM) {
+    if (obj_id_out) *obj_id_out = op->u.program.id;
+    return YES;
+  }
+  return NO;
+}
+
+static double layer_refusal_grace_ms(void) {
+  return layer_cooldown_base_ms >= 250.0 ? 50.0 : fmin(50.0, 0.2 * layer_cooldown_base_ms);
+}
+
+static BOOL is_layer_blocked(int layer_id) {
+  IVBlockedLayer *b = blocked_layers[@(layer_id)];
+  if (!b || b->until_ms == 0) return NO;
+  if (layer_now_ms() >= b->until_ms) {
+    b->until_ms = 0;
     return NO;
   }
   return YES;
+}
+
+static BOOL flush_reset_tail(void);
+static void request_reset(double not_before);
+
+static void recompute_delayed_reset(void) {
+  double earliest = 0;
+  for (IVBlockedLayer *b in blocked_layers.allValues) {
+    if (b->owed_reset && (earliest == 0 || b->settle_at_ms < earliest)) {
+      earliest = b->settle_at_ms;
+    }
+  }
+  reset_delayed_at_ms = earliest;
+}
+
+static void schedule_reset_timer(void) {
+#ifdef IV_REMOTE_TEST_COOLDOWN
+  if (layer_test_now_ms > 0) return;
+#endif
+  double due = reset_cooldown_until_ms;
+  if (reset_delayed_at_ms > 0 && (due == 0 || reset_delayed_at_ms < due)) {
+    due = reset_delayed_at_ms;
+  }
+  if (due == 0) {
+    reset_timer_target_ms = 0;
+    return;
+  }
+  if (reset_timer_target_ms > 0 && reset_timer_target_ms <= due) return;
+  reset_timer_target_ms = due;
+  uint64_t gen = ++reset_timer_gen;
+  double delay_ms = due - layer_now_ms();
+  int64_t delay_ns = (int64_t)(fmin(fmax(delay_ms, 1.0), 86400000.0) * NSEC_PER_MSEC);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay_ns), dispatch_get_main_queue(), ^{
+    if (gen != reset_timer_gen) return;
+    reset_timer_target_ms = 0;
+    flush_reset_tail();
+  });
+}
+
+static BOOL emit_reset_now(double now, BOOL is_tail) {
+  if (!shader_enabled()) return NO;
+  if (is_tail) {
+    reset_cooldown_ms = fmin(2.0 * reset_cooldown_ms, layer_cooldown_max_ms);
+  } else if (reset_last_sent_ms == 0 || now - reset_last_sent_ms >= 2.0 * reset_cooldown_ms) {
+    reset_cooldown_ms = layer_cooldown_base_ms;
+  }
+  reset_last_sent_ms = now;
+  reset_cooldown_until_ms = now + reset_cooldown_ms;
+  reset_pending_tail = NO;
+  layer_event_seq = next_op_seq;
+  ivr_outside(22, 0, 0);
+  return YES;
+}
+
+static BOOL flush_reset_tail(void) {
+  double now = layer_now_ms();
+  // Expire any elapsed per-layer blocks first so redraws triggered by a reset below succeed.
+  for (IVBlockedLayer *b in blocked_layers.allValues) {
+    if (b->until_ms > 0 && now >= b->until_ms) b->until_ms = 0;
+  }
+  // Settle due owed resets before emitting so any write refused during the synchronous reset
+  // re-marks owed_reset rather than being cleared afterwards; re-blocked targets keep owed_reset.
+  BOOL any_delayed_ready = NO;
+  for (IVBlockedLayer *b in blocked_layers.allValues) {
+    if (b->owed_reset && now >= b->settle_at_ms) {
+      if (b->until_ms > 0) {
+        b->settle_at_ms = b->until_ms + layer_refusal_grace_ms();
+      } else {
+        b->owed_reset = NO;
+        b->settle_at_ms = 0;
+        any_delayed_ready = YES;
+      }
+    }
+  }
+  BOOL sent = NO;
+  if (reset_cooldown_until_ms > 0 && now >= reset_cooldown_until_ms) {
+    if (reset_pending_tail) {
+      sent = emit_reset_now(now, YES);
+    } else {
+      reset_cooldown_until_ms = 0;
+    }
+  }
+  if (any_delayed_ready && !sent) {
+    if (reset_cooldown_until_ms == 0) {
+      sent = emit_reset_now(now, NO);
+    } else {
+      reset_pending_tail = YES;
+    }
+  }
+  recompute_delayed_reset();
+  schedule_reset_timer();
+  return sent;
+}
+
+static void request_reset(double not_before) {
+  if (!shader_enabled()) return;
+  double now = layer_now_ms();
+  if (not_before > now) {
+    if (reset_delayed_at_ms == 0 || not_before < reset_delayed_at_ms) {
+      reset_delayed_at_ms = not_before;
+    }
+    schedule_reset_timer();
+    return;
+  }
+  if (flush_reset_tail()) return;
+  if (reset_cooldown_until_ms == 0) {
+    emit_reset_now(now, NO);
+  } else {
+    reset_pending_tail = YES;
+  }
+  recompute_delayed_reset();
+  schedule_reset_timer();
+}
+
+static IVBlockedLayer *block_layer(uint32_t layer_id, BOOL persistent) {
+  if (!layer_id) return nil;
+  if (!blocked_layers) blocked_layers = [NSMutableDictionary new];
+  double now = layer_now_ms();
+  NSNumber *lkey = @(layer_id);
+  IVBlockedLayer *b = blocked_layers[lkey];
+  if (!b) {
+    b = [IVBlockedLayer new];
+    b->cooldown_ms = layer_cooldown_base_ms;
+    blocked_layers[lkey] = b;
+  } else if (b->until_ms > now) {
+    if (persistent) b->persistent = YES;
+    return b;
+  } else if (b->last_fail_ms > 0 && now - b->last_fail_ms >= 2.0 * b->cooldown_ms) {
+    b->cooldown_ms = layer_cooldown_base_ms;
+  }
+  b->persistent = persistent;
+  b->until_ms = now + b->cooldown_ms;
+  b->cooldown_ms = fmin(2.0 * b->cooldown_ms, layer_cooldown_max_ms);
+  b->last_fail_ms = now;
+  b->blocked_at_seq = next_op_seq;
+  return b;
+}
+
+static BOOL layer_refuses_write(int layer_id) {
+  IVBlockedLayer *b = blocked_layers[@(layer_id)];
+  if (!b) return NO;
+  if (is_layer_blocked(layer_id)) {
+    if (!b->owed_reset) {
+      b->owed_reset = YES;
+      b->settle_at_ms = b->until_ms + layer_refusal_grace_ms();
+      request_reset(b->settle_at_ms);
+    }
+    return YES;
+  }
+  return NO;
+}
+
+static void clear_layer_owed_reset(int layer_id) {
+  IVBlockedLayer *b = blocked_layers[@(layer_id)];
+  if (b && b->owed_reset) {
+    b->owed_reset = NO;
+    b->settle_at_ms = 0;
+    recompute_delayed_reset();
+  }
 }
 
 static size_t op_wire_size(const iv_op *op) {
@@ -254,9 +460,8 @@ static BOOL queue_op(const iv_op *op, NSData *source) {
       } else {
         if (prev->op.kind == IV_OP_LAYER_DROP && prev->op.u.layer_drop.layer == op->u.layer_drop.layer)
           return YES;
-        if ((prev->op.kind == IV_OP_SHADER_RUN && prev->op.u.shader_run.layer == op->u.layer_drop.layer) ||
-            (prev->op.kind == IV_OP_LAYER_RENDER && prev->op.u.layer_render.layer == op->u.layer_drop.layer) ||
-            (prev->op.kind == IV_OP_MESH_DRAW && prev->op.u.mesh_draw.layer == op->u.layer_drop.layer))
+        uint32_t prev_target = 0;
+        if (is_layer_write_op(&prev->op, &prev_target, NULL) && prev_target == op->u.layer_drop.layer)
           break;
       }
     }
@@ -321,9 +526,10 @@ static void arm_owed_timer(void) {
 }
 
 static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applied,
-                                  uint64_t new_content_lost, BOOL only_if_had_gpu) {
+                                  uint64_t new_content_lost, uint64_t new_fail_total,
+                                  BOOL only_if_had_gpu) {
   BOOL had_gpu = enqueued_programs.count > 0 || layers_sent.count > 0 ||
-                 rejected_layers.count > 0 || failed_programs.count > 0 ||
+                 blocked_layers.count > 0 || failed_programs.count > 0 ||
                  unacked_ops.count > 0 || acked_op_seq > 0 || shader_programs.count > 0;
   [unacked_ops removeAllObjects];
   [owed_surfaces removeAllObjects];
@@ -331,20 +537,23 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
   ++owed_timer_gen;
   owed_idle_fires = 0;
   owed_last_acked_seq = new_ops_applied;
-  layer_blocked = NO;
-  layer_drop_unblocks = NO;
-  layer_blocked_until_ms = 0;
-  layer_cooldown_ms = layer_cooldown_base_ms;
-  layer_last_fail_ms = 0;
+  reset_cooldown_ms = layer_cooldown_base_ms;
+  reset_cooldown_until_ms = 0;
+  reset_last_sent_ms = 0;
+  reset_delayed_at_ms = 0;
+  reset_timer_target_ms = 0;
+  reset_pending_tail = NO;
+  ++reset_timer_gen;
   layer_event_seq = 0;
   unacked_op_bytes = 0;
   acked_op_seq = sent_op_seq = next_op_seq = new_ops_applied;
   dev_instance = new_instance;
   dev_content_lost = new_content_lost;
+  dev_fail_total = new_fail_total;
   [enqueued_programs removeAllObjects];
   [failed_programs removeAllObjects];
   [layers_sent removeAllObjects];
-  [rejected_layers removeAllObjects];
+  [blocked_layers removeAllObjects];
   if (shader_enabled() && shader_programs.count) {
     NSArray<NSNumber *> *keys = [shader_programs.allKeys sortedArrayUsingSelector:@selector(compare:)];
     for (NSNumber *pkey in keys) {
@@ -387,25 +596,27 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   enqueued_programs = [NSMutableSet new];
   failed_programs = [NSMutableSet new];
   layers_sent = [NSMutableSet new];
-  rejected_layers = [NSMutableSet new];
+  blocked_layers = [NSMutableDictionary new];
   unacked_ops = [NSMutableArray new];
   owed_surfaces = [NSMutableSet new];
   owed_timer_armed = NO;
   ++owed_timer_gen;
   owed_idle_fires = 0;
   owed_last_acked_seq = 0;
-  layer_blocked = NO;
-  layer_drop_unblocks = NO;
-  layer_blocked_until_ms = 0;
-  layer_cooldown_ms = layer_cooldown_base_ms;
-  layer_last_fail_ms = 0;
+  reset_cooldown_ms = layer_cooldown_base_ms;
+  reset_cooldown_until_ms = 0;
+  reset_last_sent_ms = 0;
+  reset_delayed_at_ms = 0;
+  reset_timer_target_ms = 0;
+  reset_pending_tail = NO;
+  ++reset_timer_gen;
   layer_event_seq = 0;
   last_frame_lost = mb_render_atlas_lost_bumps();
   last_frame_text_gen = mb_text_generation_now();
   last_frame_atlas_gen = (uint32_t)(last_frame_text_gen + last_frame_lost);
   unacked_op_bytes = 0;
   next_op_seq = acked_op_seq = sent_op_seq = 0;
-  dev_instance = dev_content_lost = 0;
+  dev_instance = dev_content_lost = dev_fail_total = 0;
   iv_mac_frame_callback(wake, NULL);
   ivr_mesh_sync(mesh_enabled() ? 1 : 0);
   return IV_OK;
@@ -457,12 +668,13 @@ void ivr_shader_destroy(int id) {
   if (queue_op(&op, nil)) schedule_any(0);
 }
 
-static BOOL is_layer_render_fail_reason(iv_op_fail_reason reason) {
-  return reason == IV_OP_FAIL_LAYER_CONTENT ||
-         reason == IV_OP_FAIL_LAYER_RENDER_LIMIT ||
-         reason == IV_OP_FAIL_LAYER_RENDER_BUDGET ||
-         reason == IV_OP_FAIL_LAYER_RENDER_PENDING ||
-         reason == IV_OP_FAIL_LAYER_RENDER_INTERNAL;
+static BOOL is_layer_write_reason(iv_op_fail_reason reason) {
+  return reason == IV_OP_FAIL_LAYER_LIMIT ||
+         reason == IV_OP_FAIL_LAYER_BUDGET ||
+         reason == IV_OP_FAIL_LAYER_PENDING ||
+         reason == IV_OP_FAIL_LAYER_INTERNAL ||
+         reason == IV_OP_FAIL_LAYER_CONTENT ||
+         reason == IV_OP_FAIL_LAYER_INPUT_MISSING;
 }
 
 static uint32_t rd32_le(const uint8_t *p) {
@@ -471,24 +683,32 @@ static uint32_t rd32_le(const uint8_t *p) {
 static uint64_t rd64_le(const uint8_t *p) { return (uint64_t)rd32_le(p) | ((uint64_t)rd32_le(p + 4) << 32); }
 
 void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
-  if (!bytes || length < 40U || length > IV_REPORT_MAX) return;
-  uint32_t ver = rd32_le(bytes);
+  BOOL tail_sent = flush_reset_tail();
+  if (!bytes || length < IV_REPORT_HEADER_BYTES || length > IV_REPORT_MAX) return;
+  uint32_t ver = rd32_le(bytes + 0);
   uint32_t count = rd32_le(bytes + 4);
-  if (ver != IV_REPORT_V1 || count > IV_MAX_OPS || length != 40U + 12U * (size_t)count) return;
-  uint64_t rep_epoch = rd64_le(bytes + 8);
-  uint64_t rep_inst = rd64_le(bytes + 16);
-  uint64_t rep_ops = rd64_le(bytes + 24);
-  uint64_t rep_lost = rd64_le(bytes + 32);
+  uint32_t rep_flags = rd32_le(bytes + 8);
+  uint32_t rep_rsv = rd32_le(bytes + 12);
+  if (ver != IV_REPORT_V2 || rep_rsv != 0 || (rep_flags & ~(uint32_t)IV_REPORT_FLAG_OVERFLOW) != 0 ||
+      count > IV_REPORT_MAX_RECORDS ||
+      length != IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)count)
+    return;
+  uint64_t rep_epoch = rd64_le(bytes + 16);
+  uint64_t rep_inst = rd64_le(bytes + 24);
+  uint64_t rep_ops = rd64_le(bytes + 32);
+  uint64_t rep_lost = rd64_le(bytes + 40);
+  uint64_t rep_fail_total = rd64_le(bytes + 48);
   if (!rep_inst || rep_epoch != epoch) return;
   if (!dev_instance || (rep_inst != dev_instance && acked_op_seq == 0)) {
     dev_instance = rep_inst;
     dev_content_lost = rep_lost;
+    dev_fail_total = 0;
   } else if (rep_inst != dev_instance) {
-    handle_device_restart(rep_inst, rep_ops, rep_lost, NO);
+    handle_device_restart(rep_inst, rep_ops, rep_lost, rep_fail_total, NO);
     return;
   }
   if (rep_ops > next_op_seq) {
-    handle_device_restart(rep_inst, rep_ops, rep_lost, NO);
+    handle_device_restart(rep_inst, rep_ops, rep_lost, rep_fail_total, NO);
     return;
   }
   uint64_t prev_acked = acked_op_seq;
@@ -505,67 +725,100 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
       [unacked_ops removeObjectsInRange:NSMakeRange(0, prune)];
     }
   }
-  BOOL reset_sent = NO;
+  BOOL need_reset_event = NO;
   if (rep_lost > dev_content_lost) {
     dev_content_lost = rep_lost;
-    if (shader_enabled()) {
-      ivr_outside(22, 0, 0);
-      reset_sent = YES;
-    }
+    need_reset_event = YES;
   }
-  // Identify which acked LAYER_RENDER ops failed in this report by reason code.
-  NSMutableSet<NSNumber *> *failed_lr_seqs = nil;
+  uint64_t fail_delta = rep_fail_total >= dev_fail_total ? (rep_fail_total - dev_fail_total) : 0;
+  if (rep_fail_total > dev_fail_total) dev_fail_total = rep_fail_total;
+  if ((rep_flags & IV_REPORT_FLAG_OVERFLOW) != 0 || fail_delta > (uint64_t)count) {
+    need_reset_event = YES;
+  }
+  // Collect all failed/soft layer-write seq_lo values in this report for coverage checks.
+  NSMutableSet<NSNumber *> *failed_write_seqs = nil;
   for (uint32_t i = 0; i < count; ++i) {
-    const uint8_t *p = bytes + 40U + 12U * (size_t)i;
-    iv_op_fail_reason reason = (iv_op_fail_reason)rd32_le(p);
+    const uint8_t *p = bytes + IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)i;
+    iv_op_fail_reason reason = (iv_op_fail_reason)rd32_le(p + 0);
     uint32_t seq_lo = rd32_le(p + 4);
-    uint32_t layer_id = rd32_le(p + 8);
-    if (is_layer_render_fail_reason(reason) && layer_id) {
-      if (!failed_lr_seqs) failed_lr_seqs = [NSMutableSet new];
-      [failed_lr_seqs addObject:@(seq_lo)];
+    if (is_layer_write_reason(reason)) {
+      if (!failed_write_seqs) failed_write_seqs = [NSMutableSet new];
+      [failed_write_seqs addObject:@(seq_lo)];
     }
   }
-  // Check acked batch for LAYER_DROP: only unblocks on the first failure after a quiet period.
-  for (IVQueuedOp *it in acked_batch) {
-    if (it->op.kind == IV_OP_LAYER_DROP && layer_blocked && layer_drop_unblocks) {
-      layer_blocked = NO;
-      layer_drop_unblocks = NO;
-    }
-  }
-  BOOL need_layer_block_reset = NO;
-  for (uint32_t i = 0; i < count; ++i) {
-    const uint8_t *p = bytes + 40U + 12U * (size_t)i;
-    iv_op_fail_reason reason = (iv_op_fail_reason)rd32_le(p);
-    uint32_t field1 = rd32_le(p + 4);
-    uint32_t layer_id = rd32_le(p + 8);
-    if (reason == IV_OP_FAIL_COMPILE || reason == IV_OP_FAIL_PROGRAM_LIMIT ||
-        reason == IV_OP_FAIL_PROGRAM_MISSING) {
-      if (field1) {
-        if (!failed_programs) failed_programs = [NSMutableSet new];
-        [failed_programs addObject:@(field1)];
-      }
-    } else if (layer_id && is_layer_render_fail_reason(reason)) {
-      // field1 is the low 32 bits of the failed LAYER_RENDER op's sequence number.
-      uint64_t fail_seq = 0;
+  // A LAYER_DROP acknowledged for another layer, queued after a persistent block began,
+  // unblocks that persistent layer early (without resetting cooldown) and promotes any
+  // owed delayed reset by moving settle_at_ms to now (handled by flush_reset_tail so an
+  // entry tail_sent cannot swallow it).
+  BOOL any_promoted = NO;
+  if (acked_batch.count && blocked_layers.count) {
+    double now = layer_now_ms();
+    BOOL any_unblocked = NO;
+    for (NSNumber *lkey in blocked_layers) {
+      IVBlockedLayer *b = blocked_layers[lkey];
+      if (!b->persistent || b->until_ms <= 0) continue;
+      uint32_t blid = lkey.unsignedIntValue;
       for (IVQueuedOp *it in acked_batch) {
-        if (it->op.kind == IV_OP_LAYER_RENDER && it->op.u.layer_render.layer == layer_id &&
-            (uint32_t)it->seq == field1) {
-          fail_seq = it->seq;
+        if (it->op.kind == IV_OP_LAYER_DROP && it->op.u.layer_drop.layer != blid &&
+            it->seq > b->blocked_at_seq) {
+          b->until_ms = 0;
+          any_unblocked = YES;
+          if (b->owed_reset) {
+            b->settle_at_ms = now;
+            any_promoted = YES;
+          }
           break;
         }
       }
+    }
+    if (any_unblocked) recompute_delayed_reset();
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t *p = bytes + IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)i;
+    iv_op_fail_reason reason = (iv_op_fail_reason)rd32_le(p + 0);
+    uint32_t seq_lo = rd32_le(p + 4);
+    uint32_t rec_layer = rd32_le(p + 8);
+    uint32_t aux = rd32_le(p + 12);
+    if (reason == IV_OP_FAIL_COMPILE || reason == IV_OP_FAIL_PROGRAM_LIMIT ||
+        reason == IV_OP_FAIL_PROGRAM_MISSING) {
+      uint32_t obj_id = aux;
+      if (!obj_id) {
+        for (IVQueuedOp *it in acked_batch) {
+          uint32_t oid = 0;
+          if ((uint32_t)it->seq == seq_lo && is_object_def_op(&it->op, &oid)) {
+            obj_id = oid;
+            break;
+          }
+        }
+      }
+      if (obj_id) {
+        if (!failed_programs) failed_programs = [NSMutableSet new];
+        [failed_programs addObject:@(obj_id)];
+      }
+    } else if (is_layer_write_reason(reason)) {
+      uint64_t fail_seq = 0;
+      uint32_t target_layer = rec_layer;
+      for (IVQueuedOp *it in acked_batch) {
+        uint32_t tgt = 0;
+        if ((uint32_t)it->seq == seq_lo && is_layer_write_op(&it->op, &tgt, NULL)) {
+          fail_seq = it->seq;
+          target_layer = tgt;
+          break;
+        }
+      }
+      if (!target_layer) continue;
       BOOL covered = NO;
-      // Covered iff a strictly newer non-failed LAYER_RENDER(layer_id) or LAYER_DROP(layer_id)
-      // exists in either acked_batch (with fail_seq known) or still in unacked_ops.
       if (fail_seq) {
         for (IVQueuedOp *it in acked_batch) {
           if (it->seq <= fail_seq) continue;
-          if (it->op.kind == IV_OP_LAYER_DROP && it->op.u.layer_drop.layer == layer_id) {
+          if (it->op.kind == IV_OP_LAYER_DROP && it->op.u.layer_drop.layer == target_layer) {
             covered = YES;
             break;
           }
-          if (it->op.kind == IV_OP_LAYER_RENDER && it->op.u.layer_render.layer == layer_id &&
-              ![failed_lr_seqs containsObject:@((uint32_t)it->seq)]) {
+          uint32_t tgt = 0;
+          BOOL overwrites = NO;
+          if (is_layer_write_op(&it->op, &tgt, &overwrites) && overwrites && tgt == target_layer &&
+              ![failed_write_seqs containsObject:@((uint32_t)it->seq)]) {
             covered = YES;
             break;
           }
@@ -574,30 +827,32 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
       for (IVQueuedOp *it in unacked_ops) {
         if (covered) break;
         if (fail_seq && it->seq <= fail_seq) continue;
-        if ((it->op.kind == IV_OP_LAYER_DROP && it->op.u.layer_drop.layer == layer_id) ||
-            (it->op.kind == IV_OP_LAYER_RENDER && it->op.u.layer_render.layer == layer_id)) {
+        uint32_t tgt = 0;
+        BOOL overwrites = NO;
+        if ((it->op.kind == IV_OP_LAYER_DROP && it->op.u.layer_drop.layer == target_layer) ||
+            (is_layer_write_op(&it->op, &tgt, &overwrites) && overwrites && tgt == target_layer)) {
           covered = YES;
           break;
         }
       }
-      if (!covered && (!fail_seq || fail_seq > layer_event_seq)) need_layer_block_reset = YES;
-    } else if (layer_id) {
-      if (!rejected_layers) rejected_layers = [NSMutableSet new];
-      [rejected_layers addObject:@(layer_id)];
+      if (covered) continue;
+      if (reason != IV_OP_FAIL_LAYER_INPUT_MISSING) {
+        BOOL persistent = (reason == IV_OP_FAIL_LAYER_LIMIT || reason == IV_OP_FAIL_LAYER_BUDGET);
+        IVBlockedLayer *b = block_layer(target_layer, persistent);
+        if (b && (!fail_seq || fail_seq > layer_event_seq)) {
+          b->owed_reset = YES;
+          b->settle_at_ms = b->until_ms + layer_refusal_grace_ms();
+          request_reset(b->settle_at_ms);
+        }
+      } else if (!fail_seq || fail_seq > layer_event_seq) {
+        need_reset_event = YES;
+      }
     }
   }
-  if (need_layer_block_reset) {
-    double now_ms = layer_now_ms();
-    if (layer_last_fail_ms == 0 || now_ms - layer_last_fail_ms >= 2.0 * layer_cooldown_ms) {
-      layer_cooldown_ms = layer_cooldown_base_ms;
-    }
-    layer_drop_unblocks = (layer_cooldown_ms == layer_cooldown_base_ms);
-    layer_blocked = YES;
-    layer_blocked_until_ms = now_ms + layer_cooldown_ms;
-    layer_cooldown_ms = fmin(2.0 * layer_cooldown_ms, layer_cooldown_max_ms);
-    layer_last_fail_ms = now_ms;
-    layer_event_seq = next_op_seq;
-    if (!reset_sent && shader_enabled()) ivr_outside(22, 0, 0);
+  if (need_reset_event && !tail_sent) {
+    request_reset(0);
+  } else if (any_promoted) {
+    flush_reset_tail();
   }
   if (rep_ops > prev_acked && owed_surfaces.count > 0) {
     NSMutableArray<NSNumber *> *stale = nil;
@@ -628,7 +883,7 @@ int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const doubl
   NSData *src = shader_programs[pkey];
   if (!src) return 0;
   NSNumber *lkey = @(layer_id);
-  if ([rejected_layers containsObject:lkey]) return 0;
+  if (layer_refuses_write(layer_id)) return 0;
 
   // Hard limits without estimation: count and raw pixel bytes <= IV_GPU_LIVE_BYTES.
   if (![layers_sent containsObject:lkey] && layers_sent.count >= IV_MAX_LAYERS) return 0;
@@ -675,6 +930,7 @@ int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const doubl
     [enqueued_programs addObject:pkey];
   }
   queue_op(&run, nil);
+  clear_layer_owed_reset(layer_id);
   [layers_sent addObject:lkey];
   schedule_any(wid);
   return 1;
@@ -683,7 +939,8 @@ int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const doubl
 void ivr_layer_destroy(int wid, int layer_id) {
   if (layer_id <= 0) return;
   NSNumber *lkey = @(layer_id);
-  [rejected_layers removeObject:lkey];
+  [blocked_layers removeObjectForKey:lkey];
+  recompute_delayed_reset();
   if (![layers_sent containsObject:lkey]) return;
   [layers_sent removeObject:lkey];
   iv_op drop = {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = (uint32_t)layer_id}};
@@ -710,7 +967,7 @@ iv_result iv_remote_restart(uint64_t next) {
     s->due = 0;
   }
   epoch = next;
-  handle_device_restart(0, 0, 0, YES);
+  handle_device_restart(0, 0, 0, 0, YES);
   return IV_OK;
 }
 
@@ -918,12 +1175,13 @@ static iv_result expand_rows(const float **rows, int *count, float **storage) {
 }
 
 int ivr_layer_render(int wid, int layer_id, int pw, int ph, double scale, const float *inst, int count) {
-  if (!layer_render_enabled() || layer_render_is_blocked()) return 0;
+  if (!layer_render_enabled()) return 0;
   if (layer_id <= 0 || layer_id > (int)(0xffffffU - IV_LAYER_TEX_BASE) ||
       pw <= 0 || pw > IV_MAX_SIDE || ph <= 0 || ph > IV_MAX_SIDE ||
       !isfinite(scale) || !(scale > 0.0 && scale <= 16.0) || count < 0 || count > IV_MAX_INSTANCES ||
       (count > 0 && !inst))
     return 0;
+  if (layer_refuses_write(layer_id)) return 0;
   if (iv_host_atlas_refused()) return 0;
   int32_t cur_lost = mb_render_atlas_lost_bumps();
   int32_t cur_text_gen = mb_text_generation_now();
@@ -966,6 +1224,7 @@ int ivr_layer_render(int wid, int layer_id, int pw, int ph, double scale, const 
       },
   };
   if (!queue_op(&op, inst_data)) return 0;
+  clear_layer_owed_reset(layer_id);
   [layers_sent addObject:lkey];
   schedule_any(wid);
   return 1;
@@ -983,7 +1242,7 @@ int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, in
       !verts || !indices || !cmds)
     return 0;
   NSNumber *lkey = @(target_layer_id);
-  if ([rejected_layers containsObject:lkey]) return 0;
+  if (layer_refuses_write(target_layer_id)) return 0;
   if (![layers_sent containsObject:lkey] && layers_sent.count >= IV_MAX_LAYERS) return 0;
   if ((size_t)phys_w * (size_t)phys_h * 4U > (size_t)IV_GPU_LIVE_BYTES) return 0;
   if ((uint32_t)n_verts > IV_MAX_MESH_DRAW_BYTES / (4U * IV_MESH_VERT_FLOATS) ||
@@ -1020,6 +1279,7 @@ int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, in
   };
   if (iv_wire_op_check(&op) != IV_OK) return 0;
   if (!queue_op(&op, packed)) return 0;
+  if (clear) clear_layer_owed_reset(target_layer_id);
   [layers_sent addObject:lkey];
   schedule_any(wid);
   return 1;
@@ -1099,6 +1359,31 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
     }
     if (result != IV_LIMIT) break;
     if (frame.op_count > 0) {
+      if (frame.op_count == 1 && unacked_ops.count > 0) {
+        IVQueuedOp *head = unacked_ops[0];
+        uint32_t hol_layer = 0;
+        size_t head_scene_bytes = 168U + (size_t)frame.damage_count * 16U +
+                                  (size_t)frame.instance_count * IV_INSTANCE_FLOATS * 4U +
+                                  head->wire_bytes;
+        if (head_scene_bytes > (size_t)IV_MAX_BYTES &&
+            head->seq > sent_op_seq && is_layer_write_op(&head->op, &hol_layer, NULL)) {
+          iv_op drop = {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = hol_layer}};
+          size_t dbytes = op_wire_size(&drop);
+          unacked_op_bytes = unacked_op_bytes - head->wire_bytes + dbytes;
+          head->op = drop;
+          head->source = nil;
+          head->wire_bytes = dbytes;
+          ops_buf[0] = drop;
+          IVBlockedLayer *b = block_layer(hol_layer, NO);
+          if (b && head->seq > layer_event_seq) {
+            b->owed_reset = YES;
+            b->settle_at_ms = b->until_ms + layer_refusal_grace_ms();
+            request_reset(b->settle_at_ms);
+          }
+          retrying = YES;
+          continue;
+        }
+      }
       frame.op_count /= 2;
       if (!frame.op_count) {
         frame.ops_first_seq = 0;
@@ -1179,6 +1464,7 @@ static void recover_atlas(IVSurface *s) {
 iv_result iv_remote_tick(double ms) {
   if (ticking || current) return IV_NO_SPACE;
   if (!surfaces || !isfinite(ms)) return IV_INVALID;
+  flush_reset_tail();
   ticking = YES;
   scheduled = NO;
   iv_result rc = IV_OK;

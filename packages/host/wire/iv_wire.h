@@ -37,8 +37,13 @@ enum {
   IV_LAYER_TEX_BASE = 12582912,
   IV_MAX_SIDE = 16384,
   IV_SLOTS = 3,
-  IV_REPORT_MAX = 4096,
+  IV_REPORT_MAX = 8192,
   IV_REPORT_V1 = 1,
+  IV_REPORT_V2 = 2,
+  IV_REPORT_HEADER_BYTES = 56,
+  IV_REPORT_RECORD_BYTES = 16,
+  IV_REPORT_MAX_RECORDS = (IV_REPORT_MAX - IV_REPORT_HEADER_BYTES) / IV_REPORT_RECORD_BYTES,
+  IV_REPORT_FLAG_OVERFLOW = 1,
   IV_INSTANCE_FLOATS = 256 / sizeof(float)  // v1/v2 fix the expanded record at 256 bytes
 };
 
@@ -57,26 +62,20 @@ enum { IV_SHADER_LANG_MSL = 1 };
 enum { IV_SHADER_FLAG_FLOAT16 = 1, IV_SHADER_FLAG_MIPMAPS = 2 };
 enum { IV_MESH_FLAG_CLEAR = 1 };
 
-// Op-level failure reasons carried in the opaque device report (iv_gpu_take_report).
-// For IV_OP_FAIL_LAYER_CONTENT and IV_OP_FAIL_LAYER_RENDER_*, the report record's
-// second u32 field carries the failed LAYER_RENDER op's low-32 sequence number.
+// Op-level failure and diagnostic reasons carried in the opaque device report (iv_gpu_take_report).
+// Report v2 record layout: {u32 reason, u32 seq_lo, u32 layer_id, u32 aux}.
+// Program-class records put program_id in aux; layer-write records put target layer_id in layer_id
+// and 0 in aux. All records carry the low 32 bits of the op's sequence number in seq_lo.
 typedef enum {
   IV_OP_FAIL_COMPILE = 1,               // invalid UTF-8 or shader compile failed; old program removed
   IV_OP_FAIL_PROGRAM_LIMIT = 2,         // service reached IV_MAX_PROGRAMS
   IV_OP_FAIL_PROGRAM_MISSING = 3,       // SHADER_RUN referenced an unknown or failed program
-  IV_OP_FAIL_LAYER_LIMIT = 4,           // SHADER_RUN: service reached IV_MAX_LAYERS; existing layer removed
-  IV_OP_FAIL_LAYER_BUDGET = 5,          // SHADER_RUN: service live bytes exceeded IV_GPU_LIVE_BYTES; existing layer removed
-  IV_OP_FAIL_PENDING_BUDGET = 6,        // SHADER_RUN: per-packet pending budget exceeded; existing layer removed
-  IV_OP_FAIL_INTERNAL = 7,              // SHADER_RUN: device allocation or pipeline creation failed; existing layer removed
-  IV_OP_FAIL_LAYER_CONTENT = 8,         // LAYER_RENDER: carrier validation or atlas_generation check failed
-  IV_OP_FAIL_LAYER_RENDER_LIMIT = 9,    // LAYER_RENDER: service reached IV_MAX_LAYERS; existing layer removed
-  IV_OP_FAIL_LAYER_RENDER_BUDGET = 10,  // LAYER_RENDER: service live bytes exceeded IV_GPU_LIVE_BYTES; existing layer removed
-  IV_OP_FAIL_LAYER_RENDER_PENDING = 11, // LAYER_RENDER: per-packet pending budget / pass_error IV_LIMIT exceeded; existing layer removed
-  IV_OP_FAIL_LAYER_RENDER_INTERNAL = 12,// LAYER_RENDER: device allocation or encode degraded failed; existing layer removed
-  IV_OP_FAIL_MESH_LIMIT = 13,           // MESH_DRAW: service reached IV_MAX_LAYERS; existing layer removed
-  IV_OP_FAIL_MESH_BUDGET = 14,          // MESH_DRAW: service live bytes exceeded IV_GPU_LIVE_BYTES; existing layer removed
-  IV_OP_FAIL_MESH_PENDING = 15,         // MESH_DRAW: per-packet pending budget exceeded; existing layer removed
-  IV_OP_FAIL_MESH_INTERNAL = 16,        // MESH_DRAW: device allocation or pipeline creation failed; existing layer removed
+  IV_OP_FAIL_LAYER_LIMIT = 4,           // persistent: service reached IV_MAX_LAYERS; existing target removed
+  IV_OP_FAIL_LAYER_BUDGET = 5,          // persistent: service live bytes exceeded IV_GPU_LIVE_BYTES; existing target removed
+  IV_OP_FAIL_LAYER_PENDING = 6,         // transient: per-packet pending budget / scratch IV_LIMIT exceeded; existing target removed
+  IV_OP_FAIL_LAYER_INTERNAL = 7,        // transient: device allocation, pipeline, or encode failure; existing target removed
+  IV_OP_FAIL_LAYER_CONTENT = 8,         // transient: carrier validation or atlas_generation check failed; existing target removed
+  IV_OP_FAIL_LAYER_INPUT_MISSING = 9,   // soft: op executed with stand-in / skipped missing input layer (target NOT removed)
 } iv_op_fail_reason;
 
 typedef enum {
