@@ -1945,6 +1945,22 @@ fn head_drive_hand_over() -> Unit {
 }
 
 ///|
+/// The frame kept to hand the host (head_drive) let go where a header in it names a group no longer kept
+/// (ride_groups): a frame built whole again after it (the looks check's, tester_looks.pion) gathered that group's list
+/// anew, the old one told dropped as the frame is presented, so the host would draw out a group it holds no more. The
+/// app draws the frames after it (head_drive_admits: no frame kept to hand over).
+fn head_drive_keep_live() -> Unit {
+  for at in head_drive.spans {
+    let b = at * inst_size
+    if head_drive.inst[b + 5] == 13.0f && !ride_groups.contains(head_drive.inst[b + 12].to_double().to_int()) {
+      head_drive.n = 0
+      head_drive.spans = []
+      return
+    }
+  }
+}
+
+///|
 /// What a frame handed the host (head_drive) let go: none, its frame's instances dropped.
 fn head_drive_reset() -> Unit {
   head_drive.ways = []

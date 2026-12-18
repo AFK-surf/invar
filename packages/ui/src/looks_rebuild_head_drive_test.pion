@@ -1,0 +1,59 @@
+// A frame drawn of its looks alone is kept to hand the host (head_drive) as it is drawn; where the Tester's looks check
+// builds that frame whole again after it (tester_looks.pion) and gathers a list anew, the group the kept frame names is
+// let go and told dropped as the frame is presented: the host is never handed that frame to draw alone.
+
+import "view"
+
+///|
+fn lrhd_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("looks_rebuild_head_drive_test: " + msg, loc="looks_rebuild_head_drive_test.pion")
+  }
+}
+
+///|
+/// A card of rows sliding up from the window's foot to its top by a path over `dur` ms from when it is built.
+fn lrhd_card(o : view::View, h : Double, dur : Double) -> Unit {
+  o.box(fn(v : view::View) {
+    v.width(180.0).height(600.0).ground(0xFFFFFFFFL) |> ignore
+    let way = view::HeadPath::new(
+      view::HeadPathKind::Tween(dur, ease_number(Ease::Linear)),
+      delay=0.0,
+      from=h,
+      to=0.0,
+      v0=0.0,
+      start=v.cause_at(),
+      dur~,
+    )
+    v.slides(fn(at) { head_path_at(way, at) }, fn() { way.end() }, path=fn() { Some(way) }) |> ignore
+    for i in 0..<10 {
+      v.box(fn(r : view::View) { r.height(44.0).words("row \{i}") |> ignore }) |> ignore
+    }
+  }) |> ignore
+}
+
+///|
+test "looks rebuild: a slide ending while another glides on, the frame kept for the host names no group let go" {
+  for h in [844.0, 1600.0] {
+    let open = signals::signal(false)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(p : view::View) {
+        p.width(390.0).height(h).ground(0xFFEEEEEEL) |> ignore
+        p.show(fn() { open.get() }, fn(o : view::View) {
+          lrhd_card(o, h, 100.0)
+          lrhd_card(o, h, 600.0)
+        }) |> ignore
+      }) |> ignore
+    }, w=390.0, h~)
+    let _ = t.frame(ms=16.0)
+    open.set(true)
+    // (the host draws both slides alone till the short one ends; the app draws that frame of its looks alone, the
+    // looks check builds it whole again, the short one's list gathered anew where it came to rest)
+    for _ in 0..<60 {
+      let _ = t.frame_as_host()
+    }
+    let alone = t.self_driven_frames()
+    lrhd_check(alone >= 1, "at \{h}: the host drew the slides alone: \{alone}, why not: \{t.self_drive_why()}")
+    t.dispose()
+  }
+}
