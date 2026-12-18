@@ -77,11 +77,12 @@ test "paint walk closes blur, perspective and particle within a raised subtree b
   for id in [ids[0], ids[2]] {
     st.blurring.push((id, 0.0, 0.0, 40.0, 20.0, 0.0, 1.0, -1, 1.0, 1.0))
   }
-  let state = PerspectiveNodeState::{ wid: 0, layer_id: 0, current: Perspective3D::of(rotate_y=0.4, perspective=500.0), last_pw: 0, last_ph: 0, last_scale: 0.0, last_total: 0, last_buf: FixedArray::make(0, 0.0f), last_tex_revs: [] }
+  let state = PerspectiveNodeState::new(0, false)
+  state.current = Perspective3D::of(rotate_y=0.4, perspective=500.0)
   let clip = FixedArray::make(clip_n, 0.0)
   let depth = clip_stack.length()
   push_unclipped()
-  st.perspectiving.push(PerspectiveAt::{ id: ids[2], state, k0: c.ninst, x: 0.0, y: 0.0, w: 40.0, h: 20.0, a: 1.0, node_radius: 0.0, node_corners: Option::None, outer_clip: clip, outer_clip_out: Option::None })
+  st.perspectiving.push(PerspectiveAt::{ id: ids[2], state, is_effect: false, k0: c.ninst, x: 0.0, y: 0.0, w: 40.0, h: 20.0, lx: 0.0, ly: 0.0, lw: 40.0, lh: 20.0, phys_w: 40, phys_h: 20, a: 1.0, node_radius: 0.0, node_corners: Option::None, outer_clip: clip, outer_clip_out: Option::None })
   let pf = view::LiftParticle::{ from_x: 0.0, from_y: 0.0, from_w: 40.0, from_h: 20.0, to_x: 0.0, to_y: 0.0, to_w: 40.0, to_h: 20.0, to_r: 0.0, t_lin: 0.5, p: 0.5, bare: false, old: false, shared_box: false, has_old: false, seed: 1 }
   st.particling.push(ParticleAt::{ id: ids[1], pf, k0: c.ninst, outer_clip: clip, base_x: 0.0, base_y: 0.0, base_s: 1.0, fast_fade: [] })
   st.rare_open = rm_nested_effects

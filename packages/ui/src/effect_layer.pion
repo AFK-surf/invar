@@ -1,0 +1,414 @@
+// General-purpose reactive offscreen subtree effect pass (`ui::effect_layer`).
+//
+// Reuses `perspective.pion`'s retained subtree-to-layer capture mechanism (`PerspectiveNodeState`
+// and `hostapi::layer_render`), then runs a custom GPU fragment shader (`hostapi::shader_run`)
+// into an owned 8-bit output texture and composites the result 1:1 in-place (or hides it so
+// callers can sample `EffectLayer::texture_id()` elsewhere). Zero CPU readback, zero native code.
+
+import "collections"
+import "hostapi"
+import "signals"
+import "view"
+
+/// Declarative per-frame effect specification for `ui::effect_layer`.
+/// The framework compares each frame's `Effect` with the previous frame and skips GPU work
+/// whenever the subtree, shader, uniforms, and GPU surface epoch are unchanged.
+pub struct Effect {
+  priv kind : Int
+  priv shader : Option[CustomShader]
+  priv uniforms : Array[Double]
+  priv is_hidden : Bool
+}
+
+/// No effect: paint the subtree directly in-place with zero offscreen overhead.
+pub fn Effect::none() -> Effect {
+  Effect::{ kind: 0, shader: Option::None, uniforms: [], is_hidden: false }
+}
+
+/// Capture the subtree into a retained offscreen layer bound as `invar_tex0` (input 0),
+/// and run `shader` into an owned 8-bit output texture of matching physical dimensions.
+///
+/// A `.hidden()` output is current for the same frame only on display paths that sample
+/// `EffectLayer::texture_id()` by texture ID during paint. App-owned `CustomShader::run` is not
+/// supported for chaining effects: the framework has no post-paint hook, so calling it from
+/// `on_before_frame` sees the previous paint's output and nothing schedules a follow-up frame.
+/// Declarative inter-effect inputs (executed in dependency order within the same frame) are left
+/// for a follow-up change.
+pub fn Effect::shader(
+  shader : CustomShader,
+  uniforms~ : Array[Double] = [],
+) -> Effect {
+  let nu = if uniforms.length() > hostapi::shader_max_uniforms {
+    hostapi::shader_max_uniforms
+  } else {
+    uniforms.length()
+  }
+  let u_copy : Array[Double] = Array::with_capacity(nu)
+  for i in 0..<nu {
+    u_copy.push(uniforms[i])
+  }
+  Effect::{ kind: 1, shader: Some(shader), uniforms: u_copy, is_hidden: false }
+}
+
+/// Compute the effect output as usual without drawing the in-place quad, so a display path
+/// that samples by texture ID during paint can consume `EffectLayer::texture_id()` directly.
+pub fn Effect::hidden(self : Effect) -> Effect {
+  Effect::{ ..self, is_hidden: true }
+}
+
+/// Whether this `Effect` is a no-op (`Effect::none()`).
+pub fn Effect::is_none(self : Effect) -> Bool {
+  self.kind == 0
+}
+
+/// Handle returned by `ui::effect_layer` for querying the latest completed window paint's
+/// offscreen output.
+///
+/// All query methods (`is_active`, `texture_id`, `source_texture_id`, `phys_size`, `scale`, `rect`,
+/// `rev`) are non-reactive snapshots of the latest completed paint — they do not subscribe to
+/// signals. A `.hidden()` output is current for the same frame only on display paths that sample
+/// `texture_id()` by texture ID during paint; app-owned `CustomShader::run` is not supported for
+/// chaining because the framework has no post-paint hook (calling from `on_before_frame` sees the
+/// previous paint's output and schedules no follow-up frame).
+pub struct EffectLayer {
+  priv state : PerspectiveNodeState
+}
+
+/// Whether the previous frame actually executed offscreen (false when `Effect::none()`,
+/// unsupported by the host, layer/shader allocation or execution failed, box is empty, or
+/// cleared by `images_reset`). Non-reactive snapshot.
+pub fn EffectLayer::is_active(self : EffectLayer) -> Bool {
+  self.state.effect_active
+}
+
+/// Output GPU texture ID (`hostapi::layer_tex_base + out_layer_id`), or `0` when inactive.
+/// Current for the same frame only on display paths that sample by texture ID during paint.
+/// Non-reactive snapshot.
+pub fn EffectLayer::texture_id(self : EffectLayer) -> Int {
+  if self.state.effect_active && self.state.out_layer_id > 0 {
+    hostapi::layer_tex_base + self.state.out_layer_id
+  } else {
+    0
+  }
+}
+
+/// Retained subtree source GPU texture ID (`hostapi::layer_tex_base + layer_id`), or `0` when inactive.
+/// Non-reactive snapshot.
+pub fn EffectLayer::source_texture_id(self : EffectLayer) -> Int {
+  if self.state.effect_active && self.state.layer_id > 0 {
+    hostapi::layer_tex_base + self.state.layer_id
+  } else {
+    0
+  }
+}
+
+/// Physical pixel dimensions `(phys_w, phys_h)` of the previous frame's layer, or `(0, 0)` when inactive.
+/// Non-reactive snapshot.
+pub fn EffectLayer::phys_size(self : EffectLayer) -> (Int, Int) {
+  if self.state.effect_active {
+    (self.state.effect_pw, self.state.effect_ph)
+  } else {
+    (0, 0)
+  }
+}
+
+/// Pixel scale factor of the previous frame's layer, or `0.0` when inactive.
+/// Non-reactive snapshot.
+pub fn EffectLayer::scale(self : EffectLayer) -> Double {
+  if self.state.effect_active {
+    self.state.effect_scale
+  } else {
+    0.0
+  }
+}
+
+/// Previous frame's physical-pixel-aligned layer rect `(x, y, w, h)` in window logical points,
+/// or `(0.0, 0.0, 0.0, 0.0)` when inactive. Non-reactive snapshot.
+pub fn EffectLayer::rect(self : EffectLayer) -> (Double, Double, Double, Double) {
+  if self.state.effect_active {
+    (self.state.effect_rx, self.state.effect_ry, self.state.effect_rw, self.state.effect_rh)
+  } else {
+    (0.0, 0.0, 0.0, 0.0)
+  }
+}
+
+/// Monotonic revision of the output GPU texture, or `0` when inactive.
+/// Untracked (non-reactive) read that advances whenever the output texture is re-rendered
+/// (including uniform-only shader re-runs).
+pub fn EffectLayer::rev(self : EffectLayer) -> Int {
+  if self.state.effect_active && self.state.out_layer_id > 0 {
+    layer_tex_rev(hostapi::layer_tex_base + self.state.out_layer_id)
+  } else {
+    0
+  }
+}
+
+/// Whether the active host supports GPU offscreen layers required by `ui::effect_layer`.
+pub fn effect_layer_supported() -> Bool {
+  hostapi::layer_supported()
+}
+
+// invar-process-global: live offscreen source layers owned by `ui::effect_layer` (disjoint from `perspective_live_layers`)
+let effect_live_layers : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+// invar-process-global: live offscreen output layers owned by `ui::effect_layer` in `[shader_layer_id_min, shader_layer_id_max]`
+let effect_live_out_layers : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+// invar-process-global: scratch uniform/texture arrays for `hostapi::shader_run` inside `perspective_apply`
+let effect_run_ubuf : FixedArray[Double] = FixedArray::make(hostapi::shader_max_uniforms, 0.0)
+// invar-process-global: scratch texture-id array for `hostapi::shader_run` inside `perspective_apply`
+let effect_run_tbuf : FixedArray[Int] = FixedArray::make(hostapi::shader_max_textures, 0)
+
+/// Total number of currently allocated offscreen GPU textures (source + output layers) held by
+/// `ui::effect_layer` (for leak tests; tracked separately from `perspective_live_count()` and
+/// `shader_target_live_count()`). Each active effect node holds 2 layers (1 source + 1 output).
+pub fn effect_layer_live_count() -> Int {
+  effect_live_layers.length() + effect_live_out_layers.length()
+}
+
+fn alloc_effect_out_layer_id(wid : Int) -> Option[Int] {
+  match alloc_shader_layer_id() {
+    Some(id) => {
+      effect_live_out_layers.set(id, wid)
+      Some(id)
+    }
+    Option::None => Option::None
+  }
+}
+
+fn free_effect_out_layer_id(id : Int) -> Unit {
+  if id > 0 && effect_live_out_layers.contains(id) {
+    effect_live_out_layers.remove(id)
+    clear_layer_tex_rev(hostapi::layer_tex_base + id)
+    hostapi::layer_destroy(id)
+  }
+}
+
+/// Outward physical-pixel snap of logical rect `(x, y, w, h)` at pixel scale `sc`.
+/// Shared by window paint (`view_host.pion`) and snapshot reuse (`emit_effect_shot_quad`).
+fn effect_layer_snap_rect(
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  sc : Double,
+) -> (Double, Double, Double, Double, Int, Int) {
+  let s = if sc > 0.0 { sc } else { 1.0 }
+  let px0 = (x * s).floor().to_int()
+  let py0 = (y * s).floor().to_int()
+  let px1 = ((x + w) * s).ceil().to_int()
+  let py1 = ((y + h) * s).ceil().to_int()
+  let phys_w = if px1 > px0 { px1 - px0 } else { 1 }
+  let phys_h = if py1 > py0 { py1 - py0 } else { 1 }
+  let lx = px0.to_double() / s
+  let ly = py0.to_double() / s
+  let lw = phys_w.to_double() / s
+  let lh = phys_h.to_double() / s
+  (lx, ly, lw, lh, phys_w, phys_h)
+}
+
+fn effect_doubles_eq(a : Array[Double], n : Int, b : Array[Double]) -> Bool {
+  if b.length() != n {
+    return false
+  }
+  for i in 0..<n {
+    if a[i] != b[i] {
+      return false
+    }
+  }
+  true
+}
+
+/// Write a 1:1 pixel-aligned `kind == 4` textured quad sampling `tex_id` over `(lx, ly, lw, lh)`.
+fn write_effect_quad_inst(
+  buf : FixedArray[Float],
+  b : Int,
+  lx : Double,
+  ly : Double,
+  lw : Double,
+  lh : Double,
+  tex_id : Int,
+) -> Unit {
+  for j in 0..<inst_size {
+    buf[b + j] = 0.0f
+  }
+  buf[b + 0] = lx.to_float()
+  buf[b + 1] = ly.to_float()
+  buf[b + 2] = lw.to_float()
+  buf[b + 3] = lh.to_float()
+  buf[b + 5] = 4.0f
+  buf[b + 8] = 1.0f
+  buf[b + 9] = 1.0f
+  buf[b + 10] = 1.0f
+  buf[b + 11] = 1.0f
+  buf[b + 14] = 1.0f
+  buf[b + 15] = 1.0f
+  buf[b + 20] = tex_id.to_float()
+}
+
+/// Shared snapshot/shooting path for `perspective_apply` (`shooting.v`) and `Ctx::tree_shot_paint`.
+/// Reuses the previous window frame's output texture at the CURRENT traversal's physical-pixel-snapped
+/// rect `(x, y, w, h)` (scaled-sampling when snapshot scale or box size differs), without re-rendering
+/// or mutating cache keys. Returns `false` when no prior output exists so the caller falls back to flat.
+fn Ctx::emit_effect_shot_quad(
+  self : Ctx,
+  id : view::NodeId,
+  st : PerspectiveNodeState,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  outer_clip : FixedArray[Double],
+  outer_clip_out : Option[FixedArray[Double]],
+  record_owner~ : Bool = false,
+) -> Bool {
+  if !st.effect_active || st.out_layer_id <= 0 {
+    return false
+  }
+  if !st.effect.is_hidden {
+    let (lx, ly, lw, lh, _, _) = effect_layer_snap_rect(x, y, w, h, self.scale)
+    let idx = self.ninst
+    if (idx + 1) * inst_size > self.inst.length() {
+      self.grow()
+    }
+    let b = idx * inst_size
+    write_effect_quad_inst(
+      self.inst,
+      b,
+      lx,
+      ly,
+      lw,
+      lh,
+      hostapi::layer_tex_base + st.out_layer_id,
+    )
+    apply_saved_clips_to_inst(self.inst, b, outer_clip, outer_clip_out)
+    if record_owner {
+      push_inst_owner_node(idx, id)
+    }
+    self.ninst = idx + 1
+  }
+  true
+}
+
+/// Attach a reactive offscreen subtree effect pass to `v`.
+///
+/// Whenever `spec()` evaluates to a non-none `Effect` (such as `Effect::shader(...)`), `v` and
+/// its entire subtree are rendered into a retained GPU offscreen layer covering `v`'s physical-pixel-
+/// aligned layout box, processed by the custom shader into an owned 8-bit output texture (zero CPU
+/// readback), and drawn in-place as a 1:1 pixel-aligned textured quad (or hidden when `.hidden()`
+/// is set). When `spec().is_none()`, `v` paints directly in-place with zero offscreen overhead.
+/// All GPU layers are destroyed automatically when `v` unmounts or its window closes.
+///
+/// Alpha & opacity contract:
+/// - Both the source layer (`invar_tex0`) and output layer are premultiplied-alpha 8-bit RGBA
+///   textures.
+/// - `v`'s own opacity and ancestor opacities are already multiplied into the instances rendered
+///   into the source layer, and the output quad is composited back at opacity 1. Nonlinear shaders
+///   (such as color inversion) therefore produce "fade-then-effect", and ancestor fade animations
+///   re-render the source layer and re-run the shader each frame.
+///
+/// Snapshots & handle queries:
+/// - In `capture_node_snapshot` / shooting traversals, the effect quad reuses the most recent
+///   window paint's output texture (content updates on the next window frame) at the node's current
+///   laid position and size snapped to the snapshot's pixel grid; if no output exists yet, the
+///   subtree paints flat.
+/// - All `EffectLayer` query methods (`is_active`, `texture_id`, `source_texture_id`, `phys_size`,
+///   `scale`, `rect`, `rev`) are non-reactive snapshots of the previous paint.
+///
+/// Limitations:
+/// - Hit-testing and visibility culling operate on `v`'s flat 2D layout bounds (`hidden` nodes
+///   remain hit-testable unless pointer interaction is gated by the caller).
+/// - Offscreen capture covers `v`'s own physical-pixel-aligned layout box: shadows and descendants
+///   overflowing the box are clipped to the layer.
+/// - Active effect subtrees disable ride caching, whole-group list reuse, and window-bounds
+///   culling; attaching `effect_layer` to the window root re-emits and re-renders the whole tree
+///   whenever any content inside it changes.
+/// - Native view holes (`kind == 9`) cannot be captured into an offscreen texture.
+/// - Subtrees containing video streams or native view holes re-render every frame.
+/// - Backdrop glass inside the subtree samples the layer's own contents rather than the window
+///   behind the node, so toggling the effect on a page with glass can visibly shift glass sampling
+///   on that frame.
+/// - Each active node holds two full-size RGBA8 textures (source + output, e.g. ~2 x 59 MiB at
+///   5120x2880); avoid attaching `effect_layer` to nodes larger than the viewport (such as a scroll
+///   list's inner content node) — attach it to the fixed-size outer viewport node instead.
+/// - `.hidden()` output is current for the same frame only on display paths that sample
+///   `texture_id()` by texture ID during paint. App-owned `CustomShader::run` is not supported
+///   for chaining: there is no post-paint hook, so `on_before_frame` sees the previous paint's
+///   output and nothing schedules a follow-up frame. Declarative inter-effect inputs (same-frame
+///   dependency-ordered execution) are left for a follow-up change.
+/// - `images_reset` clears the retained node table and resets handle states (existing framework
+///   behavior).
+pub fn effect_layer(v : view::View, spec : () -> Effect) -> EffectLayer {
+  let wid = reactive_window_id()
+  let st = PerspectiveNodeState::new(wid, true)
+  if !v.alive() {
+    return EffectLayer::{ state: st }
+  }
+  let tid = v.tree_id()
+  let nid = v.id()
+  let bucket = match perspective_nodes.get(tid) {
+    Some(m) => m
+    Option::None => {
+      let m : collections::OrderedMap[view::NodeId, PerspectiveNodeState] = collections::ordered_map_new()
+      perspective_nodes.set(tid, m)
+      m
+    }
+  }
+  match bucket.get(nid) {
+    Some(old) => {
+      free_perspective_layer_id(old.layer_id)
+      old.layer_id = 0
+      free_effect_out_layer_id(old.out_layer_id)
+      old.out_layer_id = 0
+      old.effect_active = false
+      old.last_total = -1
+    }
+    Option::None => ()
+  }
+  bucket.set(nid, st)
+  v.reacts_by(spec, fn(_, _) { false }, fn(next) {
+    let was_none = st.effect.is_none()
+    st.effect = next
+    let now_none = next.is_none()
+    if now_none {
+      if st.layer_id > 0 {
+        free_perspective_layer_id(st.layer_id)
+        st.layer_id = 0
+      }
+      if st.out_layer_id > 0 {
+        free_effect_out_layer_id(st.out_layer_id)
+        st.out_layer_id = 0
+      }
+      st.last_total = -1
+      st.effect_active = false
+    }
+    if was_none != now_none {
+      ride_let_go_all()
+    }
+    paint_watch_of().touch()
+    h_frame_owed()
+  })
+  let _ = v.owns(fn() {
+    match perspective_nodes.get(tid) {
+      Some(b) => {
+        match b.get(nid) {
+          Some(cur) if physical_equal(cur, st) => b.remove(nid)
+          _ => ()
+        }
+        if b.is_empty() {
+          perspective_nodes.remove(tid)
+        }
+      }
+      Option::None => ()
+    }
+    if st.layer_id > 0 {
+      free_perspective_layer_id(st.layer_id)
+      st.layer_id = 0
+    }
+    if st.out_layer_id > 0 {
+      free_effect_out_layer_id(st.out_layer_id)
+      st.out_layer_id = 0
+    }
+    st.last_total = -1
+    st.effect_active = false
+  })
+  EffectLayer::{ state: st }
+}

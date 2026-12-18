@@ -692,12 +692,38 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
     close_inner(open)
   }
   let has_nav_veils = !nav_veils.is_empty() && view_app.v is Some(app) && app.root().tree_id() == tree.root().tree_id()
+  let tree_phys_id = tree.phys_id()
+  let has_effects = perspective_has_tree(tree_phys_id)
+  let effect_skip : signals::Ref[Option[view::NodeId]] = signals::ref_new(Option::None)
   tree.each_drawn_laid(fn(c, x, y, a, s, ux, uy) {
     match only_under {
       Some(rid) => if !tree.holds_in_order(rid, c.id) { return }
       Option::None => ()
     }
+    match effect_skip.v {
+      Some(eid) => if tree.holds_in_order(eid, c.id) { return } else { effect_skip.v = Option::None }
+      Option::None => ()
+    }
     close_to(Some(c.id))
+    if has_effects && c.id.at != 0 {
+      match perspective_node_get(tree_phys_id, c.id) {
+        Some(est) if !est.effect.is_none() => {
+          let ck = clip_top()
+          let outer_clip = collections::fixed_array_makei(clip_n, fn(j) { clip_stack[ck + j] })
+          let co_top = clip_out_top()
+          let outer_clip_out = if co_top >= 0 {
+            Some(collections::fixed_array_makei(12, fn(j) { clip_out_stack[co_top + j] }))
+          } else {
+            Option::None
+          }
+          if self.emit_effect_shot_quad(c.id, est, x, y, c.w * s, c.h * s, outer_clip, outer_clip_out) {
+            effect_skip.v = Some(c.id)
+            return
+          }
+        }
+        _ => ()
+      }
+    }
     // (the root draws nothing of its own, but can start a saturation scope for its descendants)
     if c.id.at == 0 {
       let csat = tree.saturation_of(c.id)

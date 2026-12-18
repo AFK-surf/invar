@@ -704,6 +704,24 @@ fn push_unclipped() -> Unit {
 }
 
 ///|
+/// Fresh square clip `(x0, y0, x1, y1)` independent of outer ancestor clips/rounded shapes/clip_out,
+/// used by `ui::effect_layer` to clip and cull its offscreen subtree to exact physical-pixel layer bounds.
+fn push_layer_clip(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
+  clip_stack.push(x0)
+  clip_stack.push(y0)
+  clip_stack.push(x1)
+  clip_stack.push(y1)
+  for _ in 0..<24 {
+    clip_stack.push(0.0)
+  }
+  clip_say_apart(false)
+  clip_say_window(false)
+  if !clip_out_depths.is_empty() {
+    clip_out_suspend.push(clip_stack.length())
+  }
+}
+
+///|
 /// As `push_unclipped`, the rounded shape of the clip at `k` (its first: rect 24-27, radii 4-7, smoothness 8-11) kept
 /// as this level's second, apart (clip_apart): where what is painted till it is popped is drawn, never where it is laid
 /// out, so never measured against it nor moved with it (a list drawn whole as one in a rounded card: what it holds
