@@ -2076,6 +2076,25 @@ static void ahead_sleep_ms(int ms) {
   nanosleep(&ts, NULL);
 }
 
+typedef struct {
+  GLuint program;
+  int reset, started;
+} ahead_link_probe;
+
+static void *ahead_link_probe_run(void *arg) {
+  ahead_link_probe *probe = arg;
+  pthread_mutex_lock(&ahead_mu);
+  unsigned gen = ahead_gen;
+  ahead_compiling |= 1u << MB_PROG_LIQUID_SINGLE;
+  probe->started = 1;
+  pthread_cond_broadcast(&ahead_cv);
+  pthread_mutex_unlock(&ahead_mu);
+  ahead_sleep_ms(20);
+  if (probe->reset) ahead_reset();
+  else ahead_finish(gen, MB_PROG_LIQUID_SINGLE, probe->program);
+  return NULL;
+}
+
 // Regression test for gl_progs_ahead_order and the CLOCK_MONOTONIC foreground-frame / active-animation gate.
 static void progs_ahead_gate_test(void) {
   int f0 = failed;
@@ -2142,8 +2161,9 @@ static void progs_ahead_gate_test(void) {
   pthread_mutex_unlock(&ahead_mu);
 
   unsigned essential = 0;
-  for (int i = 0; i < 6; i++) essential |= 1u << gl_progs_ahead_order[i];
+  for (int i = 0; i < 7; i++) essential |= 1u << gl_progs_ahead_order[i];
   CHECK(essential == MB_AHEAD_ESSENTIAL_MASK);
+  CHECK(MB_AHEAD_ESSENTIAL_MASK & (1u << MB_PROG_LIQUID_SINGLE));
   CHECK(MB_AHEAD_LIGHT_YIELD_NS == 1500000ull);
   CHECK(ahead_light_frame(1999999, 64, 0, 0));
   CHECK(!ahead_light_frame(2000000, 5, 0, 0));
@@ -2157,15 +2177,16 @@ static void progs_ahead_gate_test(void) {
   ahead_reset();
   ahead_take(MB_PROG_UI);
   uint64_t end = t0;
-  for (int i = 0; i <= 6; i++, end += 8333333ull) {
+  for (int i = 0; i <= 7; i++, end += 8333333ull) {
     if (i >= 2) ahead_progs[gl_progs_ahead_order[i - 1]] = 1;
     gl_progs_ahead_frame_begin();
     gl_progs_ahead_frame_end_at(end, ahead_light_frame(500000, 5, 0, 0));
-    uint64_t expected = i < 6 ? MB_AHEAD_LIGHT_YIELD_NS : MB_AHEAD_ANIM_COOLDOWN_NS;
+    uint64_t expected = i < 7 ? MB_AHEAD_LIGHT_YIELD_NS : MB_AHEAD_ANIM_COOLDOWN_NS;
     if (!i) expected = MB_AHEAD_IDLE_YIELD_NS;
     CHECK(ahead_busy_until_ns == end + expected);
     CHECK(ahead_slot_deadline(MB_SLOT_POST) == end + expected);
-    if (i) CHECK(ahead_slot_deadline(MB_PROG_LIQUID_SINGLE) == end + MB_AHEAD_ANIM_COOLDOWN_NS);
+    CHECK(ahead_slot_deadline(MB_PROG_LIQUID_SINGLE) == end + expected);
+    if (i) CHECK(ahead_slot_deadline(MB_SLOT_VEIL) == end + MB_AHEAD_ANIM_COOLDOWN_NS);
     if (i == 5) CHECK(gl_progs_ahead_wait_quiet(ahead_gen, MB_SLOT_POST) == 1);
   }
 
@@ -2254,6 +2275,50 @@ static void progs_ahead_gate_test(void) {
   pthread_mutex_lock(&ahead_mu);
   CHECK(ahead_in_frame == 0);
   pthread_mutex_unlock(&ahead_mu);
+
+  // 4) First use joins a link, waking on success, failure or context reset.
+  const int slot = MB_PROG_LIQUID_SINGLE;
+  const unsigned bit = 1u << slot;
+  for (int i = 0; i < 3; i++) {
+    ahead_reset();
+    ahead_link_probe link = {.program = i == 0 ? 1234u : 0, .reset = i == 2};
+    int rc = pthread_create(&th, NULL, ahead_link_probe_run, &link);
+    CHECK(rc == 0);
+    if (rc) return;
+    pthread_mutex_lock(&ahead_mu);
+    while (!link.started) pthread_cond_wait(&ahead_cv, &ahead_mu);
+    pthread_mutex_unlock(&ahead_mu);
+    uint64_t start = ahead_monotonic_ns();
+    GLuint p = ahead_take_wait(slot);
+    uint64_t elapsed = ahead_monotonic_ns() - start;
+    CHECK(pthread_join(th, NULL) == 0);
+    CHECK(p == link.program);
+    CHECK(elapsed < 200000000ull);
+    pthread_mutex_lock(&ahead_mu);
+    CHECK(!(ahead_compiling & bit) && (ahead_claimed & bit) && !ahead_progs[slot]);
+    pthread_mutex_unlock(&ahead_mu);
+  }
+
+  // 5) A late completion cannot release a new link. A cache hit claims it without waiting.
+  ahead_reset();
+  pthread_mutex_lock(&ahead_mu);
+  gen = ahead_gen;
+  ahead_compiling |= bit;
+  pthread_mutex_unlock(&ahead_mu);
+  gl_progs_ahead_fence();
+  pthread_mutex_lock(&ahead_mu);
+  CHECK(!(ahead_compiling & bit));
+  ahead_compiling |= bit;
+  pthread_mutex_unlock(&ahead_mu);
+  CHECK(!ahead_finish(gen, slot, 1234));
+  uint64_t start = ahead_monotonic_ns();
+  CHECK(ahead_take(slot) == 0);
+  CHECK(ahead_monotonic_ns() - start < 20000000ull);
+  pthread_mutex_lock(&ahead_mu);
+  CHECK((ahead_compiling & bit) && (ahead_claimed & bit));
+  pthread_mutex_unlock(&ahead_mu);
+  CHECK(!ahead_finish(ahead_gen, slot, 1234));
+  ahead_reset();
 
   if (failed == f0) printf("gles_render: progs_ahead_gate ok\n");
 }
