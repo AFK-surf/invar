@@ -1,0 +1,1268 @@
+// End-to-end Effects Showcase: six switchable scenes exercising live-subtree shaders,
+// in-place mesh warps, FrameSnapshot -> TextureWarp (transparent out-of-bounds),
+// 3D pass -> ShaderTarget -> 2D post-effect, macOS desktop BackdropWarp, and a live
+// host capability panel.
+
+import "dmath"
+import "hostapi"
+import "pixels"
+import "signals"
+import "ui"
+import "view"
+
+pub let showcase_w : Double = 720.0
+pub let showcase_h : Double = 480.0
+pub let stage_x : Double = 24.0
+pub let stage_y : Double = 96.0
+pub let stage_w : Double = 672.0
+pub let stage_h : Double = 326.0
+
+let active_frame_hooks : signals::Ref[Int] = signals::ref_new(0)
+let frame_hook_invocations : signals::Ref[Int] = signals::ref_new(0)
+
+pub fn showcase_active_before_frame_hooks() -> Int {
+  active_frame_hooks.v
+}
+
+pub fn showcase_before_frame_invocations() -> Int {
+  frame_hook_invocations.v
+}
+
+pub fn showcase_reset_before_frame_invocations() -> Unit {
+  frame_hook_invocations.v = 0
+}
+
+fn bind_before_frame(owner : view::View, cb : () -> Unit) -> Unit {
+  let id = ui::on_before_frame(fn() {
+    frame_hook_invocations.v = frame_hook_invocations.v + 1
+    cb()
+  })
+  active_frame_hooks.v = active_frame_hooks.v + 1
+  owner.owns(fn() {
+    ui::remove_before_frame(id)
+    active_frame_hooks.v = active_frame_hooks.v - 1
+  })
+}
+
+let ripple_glsl : String =
+"vec4 invar_frag(vec2 uv) {\n" +
+"  float t = invar_u(0).x;\n" +
+"  vec2 c = vec2(0.5, 0.5);\n" +
+"  vec2 d = uv - c;\n" +
+"  float r = length(d);\n" +
+"  float env = smoothstep(0.48, 0.12, r);\n" +
+"  float wave = sin(r * 44.0 - t * 6.0) * 0.015 * env;\n" +
+"  vec2 dir = r > 0.0001 ? d / r : vec2(0.0, 0.0);\n" +
+"  vec2 suv = clamp(uv + dir * wave, vec2(0.0), vec2(1.0));\n" +
+"  vec4 col = invar_tex0(suv);\n" +
+"  float spec = max(0.0, cos(r * 44.0 - t * 6.0)) * 0.10 * env;\n" +
+"  return vec4(min(col.rgb + vec3(spec) * col.a, vec3(col.a)), col.a);\n" +
+"}"
+
+let post3d_glsl : String =
+"vec4 invar_frag(vec2 uv) {\n" +
+"  float t = invar_u(0).x;\n" +
+"  vec2 c = vec2(0.5, 0.5);\n" +
+"  vec2 d = uv - c;\n" +
+"  float r = length(d);\n" +
+"  float wave = sin(r * 28.0 - t * 5.0) * 0.014 * smoothstep(0.55, 0.05, r);\n" +
+"  vec2 dir = r > 0.0001 ? d / r : vec2(0.0, 0.0);\n" +
+"  vec2 uvr = clamp(uv + dir * (wave * 1.4), vec2(0.0), vec2(1.0));\n" +
+"  vec2 uvg = clamp(uv + dir * wave, vec2(0.0), vec2(1.0));\n" +
+"  vec2 uvb = clamp(uv + dir * (wave * 0.6), vec2(0.0), vec2(1.0));\n" +
+"  float cr = invar_tex0(uvr).r;\n" +
+"  float cg = invar_tex0(uvg).g;\n" +
+"  float cb = invar_tex0(uvb).b;\n" +
+"  float ca = invar_tex0(uvg).a;\n" +
+"  float glow = smoothstep(0.55, 0.10, r) * 0.12;\n" +
+"  vec3 tint = vec3(cr * 1.06 + glow * 0.55, cg * 1.02 + glow * 0.35, cb * 1.12 + glow * 0.85);\n" +
+"  float vig = mix(1.0, 0.72, smoothstep(0.32, 0.74, r));\n" +
+"  vec3 out_rgb = clamp(tint * vig, vec3(0.0), vec3(1.0)) * ca;\n" +
+"  return vec4(out_rgb, ca);\n" +
+"}"
+
+let hair_msl : String =
+"#include <metal_stdlib>\n" +
+"using namespace metal;\n" +
+"struct Uniforms { float4 params; };\n" +
+"struct VIn {\n" +
+"  float2 seg_side [[attribute(0)]];\n" +
+"  float4 root_len [[attribute(1)]];\n" +
+"  float4 dir_phase [[attribute(2)]];\n" +
+"};\n" +
+"struct VOut {\n" +
+"  float4 pos [[position]];\n" +
+"  float t;\n" +
+"  float shade;\n" +
+"  float hue;\n" +
+"};\n" +
+"vertex VOut hair_vs(VIn in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {\n" +
+"  float t = in.seg_side.x;\n" +
+"  float side = in.seg_side.y;\n" +
+"  float3 root = in.root_len.xyz;\n" +
+"  float len = in.root_len.w;\n" +
+"  float3 dir = normalize(in.dir_phase.xyz);\n" +
+"  float phase = in.dir_phase.w;\n" +
+"  float time = u.params.x;\n" +
+"  float aspect = u.params.y;\n" +
+"  float bend = t * t;\n" +
+"  float sway_x = sin(time * 2.4 + phase + root.x * 3.1) * 0.16 * bend;\n" +
+"  float sway_y = cos(time * 1.9 + phase * 1.3 + root.z * 2.7) * 0.07 * bend;\n" +
+"  float3 p = root + dir * (len * t) + float3(sway_x, sway_y - 0.16 * bend, 0.0);\n" +
+"  float3 view_pos = p - float3(0.0, 0.0, 2.25);\n" +
+"  float inv_z = 1.0 / max(0.35, -view_pos.z);\n" +
+"  float2 ndc = float2(view_pos.x * 1.75 * inv_z / aspect, view_pos.y * 1.75 * inv_z);\n" +
+"  float width = (0.0085 * (1.0 - 0.65 * t)) * inv_z;\n" +
+"  float2 perp = normalize(float2(-dir.y, dir.x + 0.001));\n" +
+"  ndc += perp * (side * width / float2(aspect, 1.0));\n" +
+"  float depth = clamp((-view_pos.z - 0.5) / 4.0, 0.0, 1.0);\n" +
+"  VOut o;\n" +
+"  o.pos = float4(ndc, depth, 1.0);\n" +
+"  o.t = t;\n" +
+"  o.shade = clamp(0.45 + 0.55 * dot(normalize(dir + float3(0.2, 0.6, 0.8)), float3(0.3, 0.7, 0.65)), 0.18, 1.0);\n" +
+"  o.hue = fract(phase * 0.15915494);\n" +
+"  return o;\n" +
+"}\n" +
+"fragment float4 hair_fs(VOut in [[stage_in]]) {\n" +
+"  float3 root_col = float3(0.18, 0.11, 0.08);\n" +
+"  float3 tip_col = mix(float3(0.84, 0.56, 0.30), float3(0.96, 0.80, 0.50), in.hue);\n" +
+"  float spec = pow(max(0.0, 1.0 - abs(in.t - 0.55) * 2.4), 3.0) * 0.30;\n" +
+"  float3 c = mix(root_col, tip_col, in.t) * in.shade + float3(spec);\n" +
+"  return float4(c, 1.0);\n" +
+"}\n"
+
+pub struct CapabilityRow {
+  pub name : String
+  pub value : String
+}
+
+pub fn query_capabilities() -> Array[CapabilityRow] {
+  let caps = ui::gpu3d_caps()
+  let bstr = fn(b : Bool) -> String { if b { "true" } else { "false" } }
+  [
+    CapabilityRow::{ name: "shader_supported", value: bstr(hostapi::shader_supported()) },
+    CapabilityRow::{ name: "layer_supported", value: bstr(hostapi::layer_supported()) },
+    CapabilityRow::{ name: "mesh_supported", value: bstr(hostapi::mesh_supported()) },
+    CapabilityRow::{ name: "texture_warp_supported", value: bstr(ui::texture_warp_supported()) },
+    CapabilityRow::{ name: "effect_layer_supported", value: bstr(ui::effect_layer_supported()) },
+    CapabilityRow::{ name: "gpu3d_supported", value: bstr(ui::gpu3d_supported()) },
+    CapabilityRow::{ name: "gpu3d_caps.msaa_4x", value: bstr(caps.msaa_4x) },
+    CapabilityRow::{ name: "gpu3d_caps.float_targets", value: bstr(caps.float_targets) },
+    CapabilityRow::{ name: "gpu3d_caps.float_msaa", value: bstr(caps.float_msaa) },
+    CapabilityRow::{ name: "backdrop_warp_supported", value: bstr(ui::backdrop_warp_supported()) },
+    CapabilityRow::{ name: "backdrop_texture_supported", value: bstr(ui::backdrop_texture_supported()) },
+    CapabilityRow::{ name: "window_level_supported", value: bstr(ui::window_level_supported()) },
+    CapabilityRow::{ name: "display_capture_stream", value: "no query (returns 0 on refusal)" },
+  ]
+}
+
+pub fn scene_supported(scene : Int) -> Bool {
+  match scene {
+    1 => ui::effect_layer_supported() && hostapi::shader_supported()
+    2 => ui::effect_layer_supported() && ui::texture_warp_supported()
+    3 => ui::texture_warp_supported()
+    4 => ui::gpu3d_supported() && hostapi::shader_supported()
+    5 => ui::backdrop_warp_supported()
+    _ => true
+  }
+}
+
+pub fn scene_short_label(scene : Int) -> String {
+  match scene {
+    1 => "1 Shader"
+    2 => "2 Warp"
+    3 => "3 Corner"
+    4 => "4 3D+2D"
+    5 => "5 Desktop"
+    _ => "6 Caps"
+  }
+}
+
+pub fn scene_description(scene : Int) -> String {
+  match scene {
+    1 => "Live scrollable subtree distorted in-place via effect_layer + Effect::shader."
+    2 => "Live scrollable subtree warped, blurred and dimmed in-place via Effect::warp."
+    3 => "Whole window root captured via FrameSnapshot and shrunk toward bottom-right."
+    4 => "Instanced 3D hair pass rendered into ShaderTarget and post-processed by a 2D CustomShader."
+    5 => "Live desktop backdrop mesh wave via BackdropWarp::fullscreen (macOS standalone/remote)."
+    _ => "Runtime capability query values reported by the active host."
+  }
+}
+
+fn register_showcase_badges() -> Unit {
+  let palettes = [
+    (59, 130, 246, 191, 219, 254),
+    (16, 185, 129, 167, 243, 208),
+    (245, 158, 11, 253, 230, 138),
+    (236, 72, 153, 251, 207, 232),
+  ]
+  let sz = 64
+  for idx in 0..<4 {
+    let (br, bg, bb, ar, ag, ab) = palettes[idx]
+    let rgba = FixedArray::make(sz * sz * 4, (255).to_byte())
+    for y in 0..<sz {
+      for x in 0..<sz {
+        let dx = x - sz / 2
+        let dy = y - sz / 2
+        let d2 = dx * dx + dy * dy
+        let o = (y * sz + x) * 4
+        if d2 <= 14 * 14 {
+          rgba[o] = ar.to_byte()
+          rgba[o + 1] = ag.to_byte()
+          rgba[o + 2] = ab.to_byte()
+        } else if ((x + y) / 8) % 2 == 0 {
+          rgba[o] = br.to_byte()
+          rgba[o + 1] = bg.to_byte()
+          rgba[o + 2] = bb.to_byte()
+        } else {
+          rgba[o] = ((br * 3) / 4).to_byte()
+          rgba[o + 1] = ((bg * 3) / 4).to_byte()
+          rgba[o + 2] = ((bb * 3) / 4).to_byte()
+        }
+        rgba[o + 3] = (255).to_byte()
+      }
+    }
+    ui::add_image("mem:showcase-badge-" + idx.to_string(), pixels::png(sz, sz, rgba))
+  }
+  // Crisp checkerboard backdrop image so Scene 3's WarpEdge::Transparent out-of-bounds area is visibly transparent.
+  let cw = 336
+  let ch = 163
+  let tile = 14
+  let checker = FixedArray::make(cw * ch * 4, (255).to_byte())
+  for y in 0..<ch {
+    for x in 0..<cw {
+      let o = (y * cw + x) * 4
+      let light = ((x / tile) + (y / tile)) % 2 == 0
+      if light {
+        checker[o] = (54).to_byte()
+        checker[o + 1] = (72).to_byte()
+        checker[o + 2] = (102).to_byte()
+      } else {
+        checker[o] = (24).to_byte()
+        checker[o + 1] = (34).to_byte()
+        checker[o + 2] = (52).to_byte()
+      }
+      checker[o + 3] = (255).to_byte()
+    }
+  }
+  ui::add_image("mem:showcase-checker", pixels::png(cw, ch, checker))
+}
+
+fn badge_key(idx : Int) -> String {
+  "mem:showcase-badge-" + (idx % 4).to_string()
+}
+
+pub fn warp_subtree_frame(t : Double, blur_scale~ : Double = 1.0) -> ui::WarpFrame {
+  let grid = ui::WarpGrid::from_displacement(16, 12, fn(u, v) {
+    let dx = u - 0.5
+    let dy = v - 0.5
+    let r = dmath::sqrt(dx * dx + dy * dy)
+    let env = if r < 0.48 { (0.48 - r) / 0.48 } else { 0.0 }
+    let env2 = env * env * (3.0 - 2.0 * env)
+    let wave = dmath::sin(r * 26.0 - t * 5.5) * 0.032 * env2
+    if r > 0.0001 {
+      (dx / r * wave, dy / r * wave)
+    } else {
+      (0.0, 0.0)
+    }
+  })
+  let pulse = 0.5 + 0.5 * dmath::sin(t * 2.4)
+  // Keep default blur strictly > 0 so blur scratch targets remain stably allocated across frames;
+  // pass blur_scale=0.0 to exercise blur crossing zero.
+  ui::WarpFrame::new(grid, blur=(0.8 + pulse * 0.9) * blur_scale, dim=0.10 + pulse * 0.16)
+}
+
+pub fn shrink_corner_frame(t : Double) -> ui::WarpFrame {
+  let p = 0.78 * (0.5 - 0.5 * dmath::cos(t * 2.2))
+  let x0 = 0.42 * p
+  let y0 = 0.42 * p
+  let grid = ui::WarpGrid::from_displacement(16, 12, fn(u, v) {
+    let pinch = 0.14 * p * (1.0 - v) * (1.0 - v)
+    let left = x0 + pinch
+    let denom_x = if 1.0 - left > 0.08 { 1.0 - left } else { 0.08 }
+    let denom_y = if 1.0 - y0 > 0.08 { 1.0 - y0 } else { 0.08 }
+    let su = (u - left) / denom_x
+    let sv = (v - y0) / denom_y
+    (su - u, sv - v)
+  })
+  ui::WarpFrame::new(grid, blur=0.0, dim=0.0, opacity=1.0)
+}
+
+fn desktop_wave_frame(t : Double) -> ui::WarpFrame {
+  let grid = ui::WarpGrid::from_displacement(16, 12, fn(u, v) {
+    let du = dmath::sin(v * 6.2831853 + t * 3.0) * 0.012
+    let dv = dmath::cos(u * 6.2831853 + t * 2.4) * 0.010
+    (du, dv)
+  })
+  ui::WarpFrame::new(grid, blur=1.2, dim=0.08, opacity=1.0)
+}
+
+fn build_card_list(parent : view::View, sc : view::Scroll, label_prefix : String) -> Unit {
+  let item_title = view::WordsLook::{ ..view::words_plain, size: 13.0, weight: 600, line: 17.0 }
+  let item_sub = view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 400, line: 15.0 }
+  let tag_look = view::WordsLook::{ ..view::words_plain, size: 10.0, weight: 600, line: 14.0 }
+  parent.box(fn(scroll_host : view::View) {
+    scroll_host.fill().scrolls(
+      sc,
+      fn(list : view::View) {
+        list.padding((12.0, 12.0, 12.0, 12.0)).gap(8.0)
+        for i in 0..<10 {
+          let idx = i
+          list.box(fn(row : view::View) {
+            row
+            .row(true)
+            .height(58.0)
+            .padding((10.0, 8.0, 10.0, 8.0))
+            .gap(10.0)
+            .radius(10.0)
+            .align_items(.Middle)
+            .ground(ui::rgba(32, 42, 60, 255))
+            row.box(fn(img : view::View) {
+              img.width(40.0).height(40.0).radius(8.0).image_fades(false).image((badge_key(idx), "", 0))
+            })
+            row.box(fn(col : view::View) {
+              col.grow(1.0).gap(2.0)
+              col.box(fn(t1 : view::View) {
+                t1
+                .words(label_prefix + " Card #" + (idx + 1).to_string(), look=item_title)
+                .ink(ui::rgba(241, 245, 249, 255))
+              })
+              col.box(fn(t2 : view::View) {
+                t2
+                .words("Interactive retained subtree with badges, text and scrolling.", look=item_sub)
+                .ink(ui::rgba(148, 163, 184, 255))
+              })
+            })
+            row.box(fn(tag : view::View) {
+              tag
+              .padding((8.0, 3.0, 8.0, 3.0))
+              .radius(6.0)
+              .ground(ui::rgba(46, 62, 88, 255))
+              tag.box(fn(tl : view::View) {
+                tl.words("ITEM " + (idx + 1).to_string(), look=tag_look).ink(ui::rgba(191, 219, 254, 255))
+              })
+            })
+          })
+        }
+      },
+      fades=false,
+    )
+  })
+}
+
+fn build_snapshot_dashboard(parent : view::View) -> Unit {
+  let h_look = view::WordsLook::{ ..view::words_plain, size: 15.0, weight: 600, line: 20.0 }
+  let c_look = view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0 }
+  let s_look = view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 400, line: 15.0 }
+  parent.fill().padding((16.0, 14.0, 16.0, 14.0)).gap(12.0).ground(ui::rgba(26, 36, 54, 255))
+  parent.box(fn(top : view::View) {
+    top
+    .row(true)
+    .height(44.0)
+    .padding((12.0, 8.0, 12.0, 8.0))
+    .radius(10.0)
+    .align_items(.Middle)
+    .gap(10.0)
+    .ground(ui::rgba(37, 99, 235, 255))
+    top.box(fn(b : view::View) {
+      b.width(26.0).height(26.0).radius(6.0).image_fades(false).image((badge_key(0), "", 0))
+    })
+    top.box(fn(t : view::View) {
+      t.grow(1.0).words("Captured Window Surface · Ready for Corner Shrink", look=h_look).ink(ui::rgba(255, 255, 255, 255))
+    })
+  })
+  parent.box(fn(grid_row : view::View) {
+    grid_row.row(true).grow(1.0).gap(12.0)
+    for col_i in 0..<2 {
+      let ci = col_i
+      grid_row.box(fn(card : view::View) {
+        card
+        .grow(1.0)
+        .shrink(1.0)
+        .basis(0.0)
+        .min_width(0.0)
+        .padding((12.0, 12.0, 12.0, 12.0))
+        .gap(8.0)
+        .radius(10.0)
+        .ground(if ci == 0 { ui::rgba(36, 48, 70, 255) } else { ui::rgba(42, 38, 66, 255) })
+        card.box(fn(r : view::View) {
+          r.row(true).align_items(.Middle).gap(10.0)
+          r.box(fn(im : view::View) {
+            im.width(38.0).height(38.0).radius(8.0).image_fades(false).image((badge_key(ci + 1), "", 0))
+          })
+          r.box(fn(tl : view::View) {
+            tl
+            .words(if ci == 0 { "FrameSnapshot Source" } else { "Transparent Out-of-Bounds" }, look=c_look)
+            .ink(ui::rgba(241, 245, 249, 255))
+          })
+        })
+        card.box(fn(desc : view::View) {
+          desc
+          .words(
+            if ci == 0 {
+              "Zero-readback GPU snapshot feeds TextureWarp."
+            } else {
+              "Outside the shrunk mesh, WarpEdge::Transparent gives alpha = 0."
+            },
+            look=s_look,
+          )
+          .ink(ui::rgba(148, 163, 184, 255))
+        })
+        card.box(fn(bar : view::View) {
+          bar.height(14.0).radius(7.0).ground(if ci == 0 { ui::rgba(16, 185, 129, 255) } else { ui::rgba(245, 158, 11, 255) })
+        })
+      })
+    }
+  })
+  parent.box(fn(bot : view::View) {
+    bot
+    .height(32.0)
+    .padding((12.0, 6.0, 12.0, 6.0))
+    .radius(8.0)
+    .ground(ui::rgba(30, 41, 59, 255))
+    bot.box(fn(bl : view::View) {
+      bl.words("Bottom-right anchor target · whole window root captured via FrameSnapshot.", look=s_look).ink(ui::rgba(203, 213, 225, 255))
+    })
+  })
+}
+
+struct Hair3dState {
+  mut pipe : Option[ui::Gpu3dPipeline]
+  mut vb0 : Option[ui::Gpu3dBuffer]
+  mut vb1 : Option[ui::Gpu3dBuffer]
+  mut ib : Option[ui::Gpu3dBuffer]
+  mut ub : Option[ui::Gpu3dBuffer]
+  mut ub_bytes : Bytes
+  mut built_strands : Int
+  mut built_epoch : Int
+}
+
+fn hair3d_release_resources(st : Hair3dState) -> Unit {
+  match st.vb0 {
+    Some(b) => b.release()
+    Option::None => ()
+  }
+  match st.vb1 {
+    Some(b) => b.release()
+    Option::None => ()
+  }
+  match st.ib {
+    Some(b) => b.release()
+    Option::None => ()
+  }
+  match st.ub {
+    Some(b) => b.release()
+    Option::None => ()
+  }
+  match st.pipe {
+    Some(p) => p.release()
+    Option::None => ()
+  }
+  st.vb0 = Option::None
+  st.vb1 = Option::None
+  st.ib = Option::None
+  st.ub = Option::None
+  st.pipe = Option::None
+  st.built_strands = 0
+}
+
+fn hair3d_ensure_built(st : Hair3dState, n_strands : Int, width : Int, height : Int) -> Bool {
+  if !ui::gpu3d_supported() || n_strands <= 0 {
+    return false
+  }
+  let ep = ui::gpu_surface_epoch()
+  let alive = match st.pipe {
+    Some(p) => p.is_alive()
+    Option::None => false
+  }
+  if alive && st.built_strands == n_strands && st.built_epoch == ep {
+    return true
+  }
+  hair3d_release_resources(st)
+  let n_segs = 4
+  let n_verts = (n_segs + 1) * 2
+  let n_indices = n_segs * 6
+
+  let rib_bytes = Bytes::new(n_verts * 8)
+  for s in 0..<(n_segs + 1) {
+    let t = s.to_double() / n_segs.to_double()
+    let base = s * 16
+    rib_bytes.write_f32_le(base + 0, t.to_float())
+    rib_bytes.write_f32_le(base + 4, -1.0f)
+    rib_bytes.write_f32_le(base + 8, t.to_float())
+    rib_bytes.write_f32_le(base + 12, 1.0f)
+  }
+
+  let idx_bytes = Bytes::new(n_indices * 2)
+  for s in 0..<n_segs {
+    let v0 = s * 2
+    let v1 = v0 + 1
+    let v2 = v0 + 2
+    let v3 = v0 + 3
+    let off = s * 12
+    idx_bytes.write_u16_le(off + 0, v0)
+    idx_bytes.write_u16_le(off + 2, v1)
+    idx_bytes.write_u16_le(off + 4, v2)
+    idx_bytes.write_u16_le(off + 6, v2)
+    idx_bytes.write_u16_le(off + 8, v1)
+    idx_bytes.write_u16_le(off + 10, v3)
+  }
+
+  let inst_bytes = Bytes::new(n_strands * 32)
+  let mut seed : Int64 = 0x123456789ABCDEF1L
+  let golden = 2.399963229728653
+  for i in 0..<n_strands {
+    seed = seed * 6364136223846793005L + 1442695040888963407L
+    let r1 = ((seed >> 33) & 0xFFFFL).to_double() / 65535.0
+    seed = seed * 6364136223846793005L + 1442695040888963407L
+    let r2 = ((seed >> 33) & 0xFFFFL).to_double() / 65535.0
+
+    let u = (i.to_double() + 0.5) / n_strands.to_double()
+    let y = 1.0 - 1.65 * u
+    let rad = dmath::sqrt(1.0 - y * y)
+    let theta = i.to_double() * golden
+    let nx = dmath::cos(theta) * rad
+    let nz = dmath::sin(theta) * rad
+    let ny = y
+    let rx = nx * 0.62
+    let ry = ny * 0.62 + 0.05
+    let rz = nz * 0.62
+    let len = 0.24 + 0.14 * r1
+    let ph = r2 * 6.2831853
+    let off = i * 32
+    inst_bytes.write_f32_le(off + 0, rx.to_float())
+    inst_bytes.write_f32_le(off + 4, ry.to_float())
+    inst_bytes.write_f32_le(off + 8, rz.to_float())
+    inst_bytes.write_f32_le(off + 12, len.to_float())
+    inst_bytes.write_f32_le(off + 16, nx.to_float())
+    inst_bytes.write_f32_le(off + 20, ny.to_float())
+    inst_bytes.write_f32_le(off + 24, nz.to_float())
+    inst_bytes.write_f32_le(off + 28, ph.to_float())
+  }
+
+  st.ub_bytes.write_f32_le(0, 0.0f)
+  st.ub_bytes.write_f32_le(4, (width.to_double() / height.to_double()).to_float())
+  st.ub_bytes.write_f32_le(8, 0.0f)
+  st.ub_bytes.write_f32_le(12, 0.0f)
+
+  let vb0 = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, rib_bytes) {
+    Some(b) => b
+    Option::None => return false
+  }
+  let vb1 = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, inst_bytes) {
+    Some(b) => b
+    Option::None => {
+      vb0.release()
+      return false
+    }
+  }
+  let ib = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Index16, idx_bytes) {
+    Some(b) => b
+    Option::None => {
+      vb0.release()
+      vb1.release()
+      return false
+    }
+  }
+  let ub = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Uniform, st.ub_bytes) {
+    Some(b) => b
+    Option::None => {
+      vb0.release()
+      vb1.release()
+      ib.release()
+      return false
+    }
+  }
+  let caps = ui::gpu3d_caps()
+  let samples = if caps.msaa_4x { 4 } else { 1 }
+  let pipe = match ui::Gpu3dPipeline::new(
+    ui::Gpu3dPipelineDesc::{
+      ..ui::Gpu3dPipelineDesc::default(),
+      shader: ui::Gpu3dShaderSource::per_backend(
+        msl=hair_msl,
+        msl_vertex_entry="hair_vs",
+        msl_fragment_entry="hair_fs",
+      ),
+      uniform_blocks: [(0, "Uniforms")],
+      has_depth: true,
+      sample_count: samples,
+      depth_state: ui::Gpu3dDepthState::less(),
+    },
+    options=Some(ui::Gpu3dPipelineOptions::{
+      ..ui::Gpu3dPipelineOptions::default(),
+      vertex_streams: [
+        ui::Gpu3dVertexStream::{
+          stride: 8,
+          step_mode: ui::Gpu3dVertexStepMode::Vertex,
+          attrs: [ui::Gpu3dVertexAttr::{ location: 0, format: ui::Gpu3dVertexFormat::Float32x2, offset: 0 }],
+        },
+        ui::Gpu3dVertexStream::{
+          stride: 32,
+          step_mode: ui::Gpu3dVertexStepMode::Instance,
+          attrs: [
+            ui::Gpu3dVertexAttr::{ location: 1, format: ui::Gpu3dVertexFormat::Float32x4, offset: 0 },
+            ui::Gpu3dVertexAttr::{ location: 2, format: ui::Gpu3dVertexFormat::Float32x4, offset: 16 },
+          ],
+        },
+      ],
+    }),
+  ) {
+    Some(p) => p
+    Option::None => {
+      vb0.release()
+      vb1.release()
+      ib.release()
+      ub.release()
+      return false
+    }
+  }
+  st.vb0 = Some(vb0)
+  st.vb1 = Some(vb1)
+  st.ib = Some(ib)
+  st.ub = Some(ub)
+  st.pipe = Some(pipe)
+  st.built_strands = n_strands
+  st.built_epoch = ep
+  true
+}
+
+fn hair3d_render(st : Hair3dState, target : ui::ShaderTarget, phase : Double, n_strands : Int) -> Bool {
+  if !hair3d_ensure_built(st, n_strands, target.width(), target.height()) {
+    return false
+  }
+  guard st.pipe is Some(pipe) else { return false }
+  guard st.vb0 is Some(vb0) else { return false }
+  guard st.vb1 is Some(vb1) else { return false }
+  guard st.ib is Some(ib) else { return false }
+  guard st.ub is Some(ub) else { return false }
+  st.ub_bytes.write_f32_le(0, phase.to_float())
+  st.ub_bytes.write_f32_le(4, (target.width().to_double() / target.height().to_double()).to_float())
+  let _ = ub.update(0, st.ub_bytes)
+  let caps = ui::gpu3d_caps()
+  let samples = if caps.msaa_4x { 4 } else { 1 }
+  let pass = ui::Gpu3dPassDesc::{
+    ..ui::Gpu3dPassDesc::default(),
+    has_depth: true,
+    sample_count: samples,
+    clear_color: Some((0.06, 0.08, 0.12, 1.0)),
+    clear_depth: Some(1.0),
+    draws: [ui::Gpu3dDrawCall::{
+      ..ui::Gpu3dDrawCall::default(),
+      pipeline: pipe,
+      vertex_buffers: [vb0, vb1],
+      index_buffer: Some(ib),
+      count: 24,
+      instance_count: n_strands,
+      uniforms: [(0, ub)],
+    }],
+  }
+  target.draw_3d(pass)
+}
+
+fn build_unsupported_fallback(parent : view::View, title : String, detail : String) -> Unit {
+  let h_look = view::WordsLook::{ ..view::words_plain, size: 15.0, weight: 600, line: 20.0 }
+  let d_look = view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 17.0 }
+  parent.fill().padding((24.0, 24.0, 24.0, 24.0)).gap(10.0).ground(ui::rgba(24, 30, 44, 255))
+  parent.box(fn(badge : view::View) {
+    badge.padding((10.0, 4.0, 10.0, 4.0)).radius(999.0).ground(ui::rgba(146, 64, 14, 255))
+    badge.box(fn(bl : view::View) {
+      bl.words("UNSUPPORTED ON THIS HOST · STATIC FALLBACK", look=d_look).ink(ui::rgba(254, 243, 199, 255))
+    })
+  })
+  parent.box(fn(t : view::View) {
+    t.words(title, look=h_look).ink(ui::rgba(241, 245, 249, 255))
+  })
+  parent.box(fn(d : view::View) {
+    d.words(detail, look=d_look).ink(ui::rgba(148, 163, 184, 255))
+  })
+}
+
+pub fn build_scene1_stage(
+  stage : view::View,
+  phase : signals::Signal[Double],
+  enabled : signals::Signal[Bool],
+) -> Unit {
+  let ripple_pass = ui::GpuPass::portable(ripple_glsl)
+  let sc = view::Scroll::plain()
+  let _ = ui::effect_layer(stage, fn() {
+    if !enabled.get() || !scene_supported(1) {
+      return ui::Effect::none()
+    }
+    match ripple_pass.get(stage) {
+      Some(sh) => ui::Effect::shader(sh, uniforms=[phase.get()])
+      Option::None => ui::Effect::none()
+    }
+  })
+  build_card_list(stage, sc, "Shader Layer")
+}
+
+pub fn build_scene2_stage(
+  stage : view::View,
+  phase : signals::Signal[Double],
+  enabled : signals::Signal[Bool],
+  blur_scale? : signals::Signal[Double],
+) -> Unit {
+  let sc = view::Scroll::plain()
+  let _ = ui::effect_layer(stage, fn() {
+    if !enabled.get() || !scene_supported(2) {
+      return ui::Effect::none()
+    }
+    let bs = match blur_scale {
+      Some(sig) => sig.get()
+      Option::None => 1.0
+    }
+    ui::Effect::warp(warp_subtree_frame(phase.get(), blur_scale=bs), dim=ui::WarpDim::Content)
+  })
+  build_card_list(stage, sc, "Warp Layer")
+}
+
+pub fn build_scene3_stage(
+  stage : view::View,
+  capture_root : view::View,
+  phase : signals::Signal[Double],
+  enabled : signals::Signal[Bool],
+  warp_out? : signals::Ref[Option[ui::TextureWarp]],
+  snap_out? : signals::Ref[Option[ui::FrameSnapshot]],
+) -> Unit {
+  let snap_ref : signals::Ref[Option[ui::FrameSnapshot]] = signals::ref_new(Option::None)
+  let tw_ref : signals::Ref[Option[ui::TextureWarp]] = signals::ref_new(Option::None)
+  let out_tgt_ref : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(Option::None)
+  let out_tgt_gen : signals::Signal[Int] = signals::signal(0)
+
+  stage.box(fn(content : view::View) {
+    build_snapshot_dashboard(content)
+  })
+
+  stage.show(
+    fn() { enabled.get() && scene_supported(3) && out_tgt_gen.get() > 0 },
+    fn(overlay : view::View) {
+      overlay.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+      overlay.box(fn(bg : view::View) {
+        bg
+        .over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+        .image_fades(false)
+        .image(("mem:showcase-checker", "", 0))
+      })
+      overlay.pick(
+        fn() { out_tgt_gen.get() },
+        fn(sv : view::View, gen : Int) {
+          sv.over(true, edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+          if gen > 0 {
+            match out_tgt_ref.v {
+              Some(tgt) => {
+                let _ = ui::shader_view(sv, tgt)
+              }
+              Option::None => ()
+            }
+          }
+        },
+      )
+    },
+  )
+
+  let update_warp = fn() -> Unit {
+    if !enabled.untracked() || !scene_supported(3) || !capture_root.alive() {
+      return
+    }
+    let (_, _, rw, rh) = capture_root.rect()
+    let size_changed = match snap_ref.v {
+      Some(s) => rw > 0.0 && rh > 0.0 && (s.width() != rw || s.height() != rh)
+      Option::None => false
+    }
+    let need_snap = size_changed || match snap_ref.v {
+      Some(s) => !s.is_live() || !s.complete()
+      Option::None => true
+    }
+    if need_snap {
+      if out_tgt_gen.untracked() > 0 {
+        // Hide the overlay for one frame so `capture_node_snapshot(capture_root)` captures the clean root.
+        out_tgt_gen.set(0)
+        return
+      }
+      match snap_ref.v {
+        Some(old) => old.release()
+        Option::None => ()
+      }
+      let next_snap = ui::capture_node_snapshot(
+        capture_root,
+        bg=(14.0 / 255.0, 19.0 / 255.0, 28.0 / 255.0, 1.0),
+      )
+      snap_ref.v = next_snap
+      match snap_out {
+        Some(r) => r.v = next_snap
+        Option::None => ()
+      }
+    }
+    guard snap_ref.v is Some(snap) else { return }
+    if !snap.is_live() {
+      return
+    }
+    let (pw, ph) = snap.phys_size()
+    if pw <= 0 || ph <= 0 {
+      return
+    }
+    let need_tw = match tw_ref.v {
+      Some(tw) => !tw.is_live() || tw.target().width() != pw || tw.target().height() != ph
+      Option::None => true
+    }
+    if need_tw {
+      match tw_ref.v {
+        Some(old) => old.release()
+        Option::None => ()
+      }
+      match ui::TextureWarp::new(pw, ph, cols=16, rows=12, edge=ui::WarpEdge::Transparent) {
+        Some(tw) => {
+          tw_ref.v = Some(tw)
+          match warp_out {
+            Some(r) => r.v = Some(tw)
+            Option::None => ()
+          }
+          out_tgt_ref.v = Some(tw.target())
+          out_tgt_gen.set(out_tgt_gen.untracked() + 1)
+        }
+        Option::None => return
+      }
+    } else if out_tgt_gen.untracked() == 0 {
+      out_tgt_gen.set(1)
+    }
+    guard tw_ref.v is Some(tw) else { return }
+    let _ = tw.set(ui::TextureSource::of_snapshot(snap), shrink_corner_frame(phase.untracked()))
+  }
+
+  bind_before_frame(stage, update_warp)
+  stage.owns(fn() {
+    match tw_ref.v {
+      Some(tw) => tw.release()
+      Option::None => ()
+    }
+    tw_ref.v = Option::None
+    match snap_ref.v {
+      Some(s) => s.release()
+      Option::None => ()
+    }
+    snap_ref.v = Option::None
+    match warp_out {
+      Some(r) => r.v = Option::None
+      Option::None => ()
+    }
+    match snap_out {
+      Some(r) => r.v = Option::None
+      Option::None => ()
+    }
+  })
+}
+
+pub fn build_scene4_stage(
+  stage : view::View,
+  phase : signals::Signal[Double],
+  enabled : signals::Signal[Bool],
+  hair_strands : signals::Signal[Int],
+  width~ : Int = 672,
+  height~ : Int = 326,
+) -> Unit {
+  if !scene_supported(4) {
+    build_unsupported_fallback(
+      stage,
+      "3D Pass -> ShaderTarget -> 2D Effect",
+      "Requires ui::gpu3d_supported() (install host_gpu3d on a supported Metal host) and custom shaders.",
+    )
+    return
+  }
+  let hair_tgt = ui::ShaderTarget::new(width, height)
+  let post_tgt = ui::ShaderTarget::new(width, height)
+  hair_tgt.bind(stage)
+  post_tgt.bind(stage)
+  let post_pass = ui::GpuPass::portable(post3d_glsl)
+  let st = Hair3dState::{
+    pipe: Option::None,
+    vb0: Option::None,
+    vb1: Option::None,
+    ib: Option::None,
+    ub: Option::None,
+    ub_bytes: Bytes::new(16),
+    built_strands: 0,
+    built_epoch: -1,
+  }
+  let render_step = fn() -> Unit {
+    if !hair_tgt.is_alive() || !post_tgt.is_alive() {
+      return
+    }
+    let t = phase.untracked()
+    let strands = hair_strands.untracked()
+    let ok3d = hair3d_render(st, hair_tgt, t, strands)
+    if ok3d && enabled.untracked() {
+      match post_pass.get(stage) {
+        Some(sh) => {
+          let _ = sh.run(post_tgt, uniforms=[t], inputs=[hair_tgt.texture_id()])
+        }
+        Option::None => ()
+      }
+    }
+  }
+
+  // Render once on mount (untracked) so the first displayed frame is never empty even when this
+  // subtree is mounted from inside another `on_before_frame` hook (`run_before_frame_hooks()`
+  // snapshots `before_frame_hooks` before iterating, so hooks registered mid-pass start on the
+  // next frame; mounts between frames run their hook on the very next frame).
+  signals::untracked(render_step)
+  bind_before_frame(stage, render_step)
+  stage.owns(fn() {
+    hair3d_release_resources(st)
+  })
+
+  stage.show(
+    fn() { enabled.get() },
+    fn(v : view::View) {
+      v.fill()
+      let _ = ui::shader_view(v, post_tgt)
+    },
+  )
+  stage.show(
+    fn() { !enabled.get() },
+    fn(v : view::View) {
+      v.fill()
+      let _ = ui::shader_view(v, hair_tgt)
+    },
+  )
+}
+
+pub fn build_scene5_stage(
+  stage : view::View,
+  phase : signals::Signal[Double],
+  enabled : signals::Signal[Bool],
+) -> Unit {
+  if !scene_supported(5) {
+    build_unsupported_fallback(
+      stage,
+      "Desktop Backdrop Mesh Warp",
+      "BackdropWarp::fullscreen is currently supported on macOS standalone and remote hosts only.",
+    )
+    return
+  }
+  let bw_ref : signals::Ref[Option[ui::BackdropWarp]] = signals::ref_new(Option::None)
+  let bw_failed : signals::Ref[Bool] = signals::ref_new(false)
+  let h_look = view::WordsLook::{ ..view::words_plain, size: 15.0, weight: 600, line: 20.0 }
+  let d_look = view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 17.0 }
+  let btn_look = view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0 }
+
+  let close_bw = fn() -> Unit {
+    match bw_ref.v {
+      Some(bw) => bw.release()
+      Option::None => ()
+    }
+    bw_ref.v = Option::None
+  }
+
+  bind_before_frame(stage, fn() {
+    if !enabled.untracked() {
+      bw_failed.v = false
+      close_bw()
+      return
+    }
+    if bw_ref.v is Option::None && !bw_failed.v {
+      match ui::BackdropWarp::fullscreen(at_window=0, cols=16, rows=12, below=0, sample_scale=0.5) {
+        Some(bw) => bw_ref.v = Some(bw)
+        Option::None => bw_failed.v = true
+      }
+    }
+    match bw_ref.v {
+      Some(bw) => {
+        let _ = bw.set(desktop_wave_frame(phase.untracked()))
+      }
+      Option::None => ()
+    }
+  })
+
+  stage.owns(fn() {
+    close_bw()
+  })
+
+  stage.fill().padding((24.0, 24.0, 24.0, 24.0)).gap(12.0).ground(ui::rgba(20, 28, 42, 255))
+  stage.box(fn(t : view::View) {
+    t.words("Desktop Backdrop Mesh Wave (macOS)", look=h_look).ink(ui::rgba(241, 245, 249, 255))
+  })
+  stage.box(fn(d : view::View) {
+    d
+    .words("Opens a WindowServer CABackdropLayer + CAMeshTransform overlay below this window without screen-recording permission, and releases cleanly on stop or scene switch.", look=d_look)
+    .ink(ui::rgba(148, 163, 184, 255))
+  })
+  stage.box(fn(btn : view::View) {
+    btn
+    .padding((14.0, 8.0, 14.0, 8.0))
+    .radius(8.0)
+    .ground(fn() { if enabled.get() { ui::rgba(220, 38, 38, 255) } else { ui::rgba(37, 99, 235, 255) } })
+    .on_press(fn() { enabled.toggle() })
+    btn.box(fn(bl : view::View) {
+      bl
+      .words(fn() { if enabled.get() { "Stop & Release Desktop Wave" } else { "Start Desktop Wave" } }, look=btn_look)
+      .ink(ui::rgba(255, 255, 255, 255))
+    })
+  })
+}
+
+pub fn build_scene6_stage(stage : view::View) -> Unit {
+  let rows = query_capabilities()
+  let sc = view::Scroll::plain()
+  let k_look = view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0 }
+  let v_look = view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 500, line: 16.0 }
+  stage.box(fn(scroll_host : view::View) {
+    scroll_host.fill().scrolls(
+      sc,
+      fn(list : view::View) {
+        list.padding((12.0, 10.0, 12.0, 10.0)).gap(6.0)
+        for row in rows {
+          let r = row
+          list.box(fn(item : view::View) {
+            item
+            .row(true)
+            .height(28.0)
+            .padding((10.0, 4.0, 10.0, 4.0))
+            .radius(6.0)
+            .align_items(.Middle)
+            .ground(ui::rgba(30, 40, 58, 255))
+            item.box(fn(k : view::View) {
+              k.grow(1.0).words(r.name, look=k_look).ink(ui::rgba(226, 232, 240, 255))
+            })
+            item.box(fn(v : view::View) {
+              let col = if r.value == "true" {
+                ui::rgba(52, 211, 153, 255)
+              } else if r.value == "false" {
+                ui::rgba(248, 113, 113, 255)
+              } else {
+                ui::rgba(251, 191, 36, 255)
+              }
+              v.words(r.value, look=v_look).ink(col)
+            })
+          })
+        }
+      },
+      fades=false,
+    )
+  })
+}
+
+/// Combined stage mounting Scenes 1, 2, and 4 simultaneously in one tree (for 120-frame leak/stability verification).
+pub fn build_combined_124(
+  root : view::View,
+  phase : signals::Signal[Double],
+  enabled : signals::Signal[Bool],
+  hair_strands : signals::Signal[Int],
+  blur_scale? : signals::Signal[Double],
+) -> Unit {
+  register_showcase_badges()
+  root.fill().ground(ui::rgba(15, 20, 28, 255)).padding((12.0, 12.0, 12.0, 12.0)).gap(10.0)
+  root.box(fn(row : view::View) {
+    row.row(true).fill().gap(10.0)
+    row.box(fn(p1 : view::View) {
+      p1.width(220.0).height(300.0).radius(10.0).clips(true).ground(ui::rgba(22, 30, 44, 255))
+      build_scene1_stage(p1, phase, enabled)
+    })
+    row.box(fn(p2 : view::View) {
+      p2.width(220.0).height(300.0).radius(10.0).clips(true).ground(ui::rgba(22, 30, 44, 255))
+      build_scene2_stage(p2, phase, enabled, blur_scale?=blur_scale)
+    })
+    row.box(fn(p4 : view::View) {
+      p4.width(220.0).height(300.0).radius(10.0).clips(true).ground(ui::rgba(22, 30, 44, 255))
+      build_scene4_stage(p4, phase, enabled, hair_strands, width=220, height=300)
+    })
+  })
+}
+
+/// Full interactive showcase tree builder (also used directly by offscreen film tests).
+pub fn build_showcase(
+  root : view::View,
+  scene : signals::Signal[Int],
+  phase : signals::Signal[Double],
+  enabled : signals::Signal[Bool],
+  hair_strands : signals::Signal[Int],
+  animate~ : Bool = false,
+  static_chrome~ : Bool = false,
+  scene3_warp_out? : signals::Ref[Option[ui::TextureWarp]],
+  scene3_snap_out? : signals::Ref[Option[ui::FrameSnapshot]],
+) -> Unit {
+  register_showcase_badges()
+  if animate {
+    bind_before_frame(root, fn() {
+      phase.set(phase.untracked() + 1.0 / 60.0)
+    })
+  }
+
+  let _ = root.on_key(fn(ev : view::Key) -> Bool {
+    if ev.code == ui::key_of_char('1') {
+      scene.set(1)
+      return true
+    } else if ev.code == ui::key_of_char('2') {
+      scene.set(2)
+      return true
+    } else if ev.code == ui::key_of_char('3') {
+      scene.set(3)
+      return true
+    } else if ev.code == ui::key_of_char('4') {
+      scene.set(4)
+      return true
+    } else if ev.code == ui::key_of_char('5') {
+      scene.set(5)
+      return true
+    } else if ev.code == ui::key_of_char('6') {
+      scene.set(6)
+      return true
+    } else if ev.code == ui::key_code_left {
+      let cur = scene.untracked()
+      scene.set(if cur <= 1 { 6 } else { cur - 1 })
+      return true
+    } else if ev.code == ui::key_code_right {
+      let cur = scene.untracked()
+      scene.set(if cur >= 6 { 1 } else { cur + 1 })
+      return true
+    } else if ev.code == ui::key_space {
+      enabled.toggle()
+      return true
+    }
+    false
+  })
+
+  let title_look = view::WordsLook::{ ..view::words_plain, size: 16.0, weight: 700, line: 22.0 }
+  let tab_look = view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 600, line: 15.0 }
+  let desc_look = view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0 }
+  let foot_look = view::WordsLook::{ ..view::words_plain, size: 11.0, weight: 400, line: 15.0 }
+
+  root
+  .fill()
+  .ground(ui::rgba(14, 19, 28, 255))
+  .padding((24.0, 18.0, 24.0, 18.0))
+  .gap(10.0)
+
+  // Header bar (strictly outside stage bounds).
+  root.box(fn(hdr : view::View) {
+    hdr.row(true).height(34.0).align_items(.Middle).gap(6.0)
+    hdr.box(fn(title : view::View) {
+      title.width(142.0).words("Effects Showcase", look=title_look).ink(ui::rgba(241, 245, 249, 255))
+    })
+    hdr.box(fn(tabs : view::View) {
+      tabs.row(true).grow(1.0).align_items(.Middle).gap(4.0)
+      for s in 1..<7 {
+        let sid = s
+        tabs.box(fn(btn : view::View) {
+          btn
+          .padding((8.0, 5.0, 8.0, 5.0))
+          .radius(8.0)
+          .ground(fn() {
+            if scene.get() == sid {
+              ui::rgba(37, 99, 235, 255)
+            } else {
+              ui::rgba(30, 41, 59, 255)
+            }
+          })
+          .on_press(fn() { scene.set(sid) })
+          btn.box(fn(bl : view::View) {
+            bl.words(scene_short_label(sid), look=tab_look).ink(ui::rgba(241, 245, 249, 255))
+          })
+        })
+      }
+    })
+    hdr.box(fn(toggle : view::View) {
+      toggle
+      .padding((10.0, 5.0, 10.0, 5.0))
+      .radius(999.0)
+      .ground(fn() {
+        if static_chrome || enabled.get() {
+          ui::rgba(16, 185, 129, 255)
+        } else {
+          ui::rgba(71, 85, 105, 255)
+        }
+      })
+      .on_press(fn() { enabled.toggle() })
+      toggle.box(fn(tl : view::View) {
+        tl
+        .words(
+          fn() {
+            if static_chrome {
+              "Effect"
+            } else if enabled.get() {
+              "FX: ON"
+            } else {
+              "FX: OFF"
+            }
+          },
+          look=tab_look,
+        )
+        .ink(ui::rgba(255, 255, 255, 255))
+      })
+    })
+  })
+
+  // Description + host support row (strictly outside stage bounds).
+  root.box(fn(info : view::View) {
+    info.row(true).height(24.0).align_items(.Middle).gap(10.0)
+    info.box(fn(desc : view::View) {
+      desc
+      .grow(1.0)
+      .shrink(1.0)
+      .basis(0.0)
+      .min_width(0.0)
+      .words(fn() { scene_description(scene.get()) }, look=desc_look)
+      .ink(ui::rgba(148, 163, 184, 255))
+    })
+    info.box(fn(pill : view::View) {
+      pill
+      .width(126.0)
+      .padding((8.0, 3.0, 8.0, 3.0))
+      .radius(999.0)
+      .align_items(.Middle)
+      .justify(.Middle)
+      .ground(fn() {
+        if scene_supported(scene.get()) {
+          ui::rgba(6, 95, 70, 255)
+        } else {
+          ui::rgba(146, 64, 14, 255)
+        }
+      })
+      pill.box(fn(pl : view::View) {
+        pl
+        .words(
+          fn() {
+            if scene_supported(scene.get()) {
+              "Host: Supported"
+            } else {
+              "Host: Unsupported"
+            }
+          },
+          look=tab_look,
+        )
+        .ink(ui::rgba(241, 245, 249, 255))
+      })
+    })
+  })
+
+  // Main effect stage viewport (`672 x 326`).
+  root.box(fn(stage_wrap : view::View) {
+    stage_wrap
+    .width(stage_w)
+    .height(stage_h)
+    .radius(14.0)
+    .clips(true)
+    .ground(ui::rgba(20, 27, 40, 255))
+    stage_wrap.pick(
+      fn() { scene.get() },
+      fn(slot : view::View, cur : Int) {
+        slot.fill()
+        match cur {
+          1 => build_scene1_stage(slot, phase, enabled)
+          2 => build_scene2_stage(slot, phase, enabled)
+          3 => build_scene3_stage(slot, root, phase, enabled, warp_out?=scene3_warp_out, snap_out?=scene3_snap_out)
+          4 => build_scene4_stage(slot, phase, enabled, hair_strands)
+          5 => build_scene5_stage(slot, phase, enabled)
+          _ => build_scene6_stage(slot)
+        }
+      },
+    )
+  })
+
+  // Footer bar (strictly outside stage bounds).
+  root.box(fn(ftr : view::View) {
+    ftr.height(20.0)
+    ftr
+    .words("Keys 1-6 or Left/Right switch scenes · Space toggles effect · Chrome outside stage stays untouched.", look=foot_look)
+    .ink(ui::rgba(148, 163, 184, 255))
+  })
+}

@@ -1,0 +1,23 @@
+// Interactive entry point for the Effects Showcase example.
+//
+// Run interactively on macOS:
+//   pionc run examples/effects_showcase
+
+import "host"
+import "host_gpu3d"
+import "signals"
+import "ui"
+import "view"
+
+pub fn main(_world : World) -> Int {
+  host::install()
+  let _ = host_gpu3d::install()
+  let scene = signals::signal(1)
+  let phase = signals::signal(0.0)
+  let enabled = signals::signal(true)
+  let hair_strands = signals::signal(2000)
+  ui::run("Invar Effects Showcase", fn(root : view::View) {
+    build_showcase(root, scene, phase, enabled, hair_strands, animate=true)
+  })
+  0
+}

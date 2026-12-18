@@ -1,0 +1,1270 @@
+// End-to-end Metal / GLES3 offscreen GPU pixel tests for `examples/effects_showcase`.
+//
+// Exercises the exact same tree builder (`build_showcase` and `build_combined_124`) across:
+// - Scenes 1-4: effect active inside stage, zero overflow outside stage, Scene 3 out-of-bounds
+//   alpha == 0, Scene 4 non-empty output that varies with instance count.
+// - Combined 120-frame stability & unmount cleanup across Scenes 1, 2, and 4 simultaneously.
+// - Mid-run `outside_gpu_reset` recovery for Scenes 1, 2, and 3 (pixel-identical to uninterrupted).
+// - Scene 6 capability panel fake-host unit test verifying UI matches live capability queries.
+
+import "film"
+import "host"
+import "host_gpu3d"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+fn es_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("effects_showcase_film_test: " + msg)
+  }
+}
+
+fn es_patch_native_host(cur : hostapi::Host) -> Unit {
+  let native = host::native_host()
+  cur.font_metrics = native.font_metrics
+  cur.font_metrics_base = native.font_metrics_base
+  cur.font_cap_height = native.font_cap_height
+  cur.rows_on_pixels = native.rows_on_pixels
+  cur.lines_on_pixels = native.lines_on_pixels
+  cur.shape = native.shape
+  cur.text_key = native.text_key
+  cur.glyph = native.glyph
+  cur.glyph_put = native.glyph_put
+  cur.glyph_picture = native.glyph_picture
+  cur.atlas_put_cover = native.atlas_put_cover
+  cur.atlas_size = native.atlas_size
+  cur.atlas_generation = native.atlas_generation
+  cur.glyphs_ahead = native.glyphs_ahead
+  cur.face_add = native.face_add
+  cur.face_add_bytes = native.face_add_bytes
+  cur.face_clear = native.face_clear
+  cur.face_add_family = native.face_add_family
+  cur.face_set_ligatures = native.face_set_ligatures
+  cur.set_host_autospace = native.set_host_autospace
+  cur.word_at = native.word_at
+  cur.image_load = native.image_load
+  cur.image_load_bytes = native.image_load_bytes
+  cur.image_info = native.image_info
+  cur.image_free = native.image_free
+  cur.image_pixels = native.image_pixels
+  cur.drawn_pixels = native.drawn_pixels
+  cur.drawn_pixels_of = native.drawn_pixels_of
+  cur.groups_here = native.groups_here
+  cur.group_set = native.group_set
+  cur.group_drop = native.group_drop
+  let ext = hostapi::host_ext()
+  let native_ext = host::native_host_ext()
+  ext.atlas_pages_most = native_ext.atlas_pages_most
+  ext.atlas_pages_now = native_ext.atlas_pages_now
+  ext.atlas_pages = native_ext.atlas_pages
+  ext.atlas_initial_size = native_ext.atlas_initial_size
+  ext.layer_supported = native_ext.layer_supported
+  ext.layer_render = native_ext.layer_render
+  ext.layer_destroy = native_ext.layer_destroy
+  hostapi::set_shader_hooks(host::shader_create, host::shader_destroy, host::shader_run)
+  hostapi::set_gpu3d_hooks(
+    host::gpu3d_caps,
+    host::gpu3d_buffer_create,
+    host::gpu3d_buffer_update,
+    host::gpu3d_buffer_destroy,
+    host::gpu3d_sampler_create,
+    host::gpu3d_sampler_destroy,
+    host::gpu3d_pipeline_create,
+    host::gpu3d_pipeline_destroy,
+    host::gpu3d_pass_run,
+    host::gpu3d_reset,
+  )
+  hostapi::set_mesh_hook(host::mesh_draw_batch)
+  hostapi::set_layer_read_hook(host::layer_read_rgba)
+  hostapi::set_layer_upload_hook(host::layer_upload_rgba)
+  ui::images_reset()
+  let native_now = native.now
+  ui::set_image_wait_hook(
+    Some(fn() -> ((() -> Bool) -> Unit) {
+      let deadline = native_now() + 2000.0
+      let tries = ui::ref_new(0)
+      fn(poll_done : () -> Bool) -> Unit {
+        while tries.v < 200 {
+          if poll_done() {
+            return
+          }
+          if native_now() >= deadline {
+            return
+          }
+          host::pump_main_loop(10.0)
+          tries.v = tries.v + 1
+        }
+        let _ = poll_done()
+      }
+    }),
+  )
+}
+
+fn es_dispose(t : ui::Tester) -> Unit {
+  ui::set_image_wait_hook(None)
+  t.dispose()
+}
+
+fn es_native_tester(tree : (view::View) -> Unit, w : Double, h : Double, scale : Double) -> ui::Tester {
+  ui::Tester::tree(
+    tree,
+    w=w,
+    h=h,
+    scale=scale,
+    dark=true,
+    corners_held=false,
+    unnamed_press_held=false,
+    unseen_press_held=false,
+    effect_in_view_held=false,
+    untracked_read_held=false,
+    fanout_limit=0,
+    begun=fn() { es_patch_native_host(hostapi::host()) },
+  )
+}
+
+fn es_snapshot_tester(t : ui::Tester, path : String) -> Bool {
+  let (inst, count) = film::prepare_metal_instances(t.scene())
+  film::save_snapshot_inst(inst, count, 0.08, 0.09, 0.11, path)
+}
+
+fn es_tmp_path(name : String) -> String {
+  let dir = film::run_dir()
+  if dir != "" { dir + "/" + name } else { "/tmp/" + name }
+}
+
+fn es_decode_png_rgba(path : String, w : Int, h : Int) -> FixedArray[Byte] {
+  host::install()
+  let img_id = hostapi::image_load(path, 2048)
+  es_check(img_id > 0, "image_load failed for \{path}")
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 200 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  es_check(st == 1, "decoded PNG must reach ready state for \{path}")
+  let px = FixedArray::make(w * h * 4, 0.to_byte())
+  es_check(hostapi::image_pixels(img_id, px), "image_pixels failed for \{path}")
+  hostapi::image_free(img_id)
+  px
+}
+
+fn es_stage_rect_px(scale : Double) -> (Int, Int, Int, Int) {
+  let sx = (stage_x * scale).round().to_int()
+  let sy = (stage_y * scale).round().to_int()
+  let sw = (stage_w * scale).round().to_int()
+  let sh = (stage_h * scale).round().to_int()
+  (sx, sy, sx + sw, sy + sh)
+}
+
+fn es_diff_regions(
+  a : FixedArray[Byte],
+  b : FixedArray[Byte],
+  pw : Int,
+  ph : Int,
+  sx0 : Int,
+  sy0 : Int,
+  sx1 : Int,
+  sy1 : Int,
+) -> (Int, Int, Int, Int) {
+  es_check(a.length() == pw * ph * 4 && b.length() == pw * ph * 4, "buffer length mismatch")
+  let mut in_diff_px = 0
+  let mut in_max_ch = 0
+  let mut out_diff_px = 0
+  let mut out_max_ch = 0
+  for y in 0..<ph {
+    for x in 0..<pw {
+      let o = (y * pw + x) * 4
+      let dr = (a[o].to_int() - b[o].to_int()).abs()
+      let dg = (a[o + 1].to_int() - b[o + 1].to_int()).abs()
+      let db = (a[o + 2].to_int() - b[o + 2].to_int()).abs()
+      let da = (a[o + 3].to_int() - b[o + 3].to_int()).abs()
+      let m = dr.max(dg).max(db).max(da)
+      let inside = x >= sx0 && x < sx1 && y >= sy0 && y < sy1
+      if inside {
+        if m > 0 {
+          in_diff_px += 1
+          if m > in_max_ch {
+            in_max_ch = m
+          }
+        }
+      } else {
+        if m > 0 {
+          out_diff_px += 1
+          if m > out_max_ch {
+            out_max_ch = m
+          }
+        }
+      }
+    }
+  }
+  (in_diff_px, in_max_ch, out_diff_px, out_max_ch)
+}
+
+fn es_max_diff_all(a : FixedArray[Byte], b : FixedArray[Byte]) -> (Int, Int) {
+  es_check(a.length() == b.length(), "all-diff length mismatch")
+  let mut diff_bytes = 0
+  let mut max_ch = 0
+  for i in 0..<a.length() {
+    let d = (a[i].to_int() - b[i].to_int()).abs()
+    if d > 0 {
+      diff_bytes += 1
+      if d > max_ch {
+        max_ch = d
+      }
+    }
+  }
+  (diff_bytes, max_ch)
+}
+
+fn es_render_scene(
+  scene_id : Int,
+  enabled_val : Bool,
+  phase_val : Double,
+  strands_val : Int,
+  frames : Int,
+  tag : String,
+  scene3_warp_out? : signals::Ref[Option[ui::TextureWarp]],
+  scene3_snap_out? : signals::Ref[Option[ui::FrameSnapshot]],
+  on_before_dispose? : () -> Unit,
+) -> FixedArray[Byte] {
+  let w = showcase_w
+  let h = showcase_h
+  let scale = 2.0
+  let pw = (w * scale).to_int()
+  let ph = (h * scale).to_int()
+  es_check(film::init_offscreen(w, h, scale), "init_offscreen \{tag}")
+  let scene = signals::signal(scene_id)
+  let phase = signals::signal(phase_val)
+  let enabled = signals::signal(enabled_val)
+  let hair_strands = signals::signal(strands_val)
+  let t = es_native_tester(
+    fn(root : view::View) {
+      build_showcase(
+        root,
+        scene,
+        phase,
+        enabled,
+        hair_strands,
+        animate=false,
+        static_chrome=true,
+        scene3_warp_out?=scene3_warp_out,
+        scene3_snap_out?=scene3_snap_out,
+      )
+    },
+    w,
+    h,
+    scale,
+  )
+  for _ in 0..<frames {
+    t.frame(ms=16.0)
+  }
+  let path = es_tmp_path("invar_effects_showcase_\{tag}_\{film::process_id()}.png")
+  es_check(es_snapshot_tester(t, path), "snapshot \{tag}")
+  match on_before_dispose {
+    Some(f) => f()
+    Option::None => ()
+  }
+  es_dispose(t)
+  let px = es_decode_png_rgba(path, pw, ph)
+  let _ = film::remove_file(path)
+  px
+}
+
+test "film_effects_showcase_scene1_subtree_shader_isolated" {
+  if !film::is_supported() {
+    return
+  }
+  let scale = 2.0
+  let pw = (showcase_w * scale).to_int()
+  let ph = (showcase_h * scale).to_int()
+  let (sx0, sy0, sx1, sy1) = es_stage_rect_px(scale)
+
+  let px_off = es_render_scene(1, false, 1.2, 2000, 2, "s1_off")
+  let px_on = es_render_scene(1, true, 1.2, 2000, 2, "s1_on")
+  let (in_px, in_max, out_px, out_max) = es_diff_regions(px_off, px_on, pw, ph, sx0, sy0, sx1, sy1)
+  es_check(
+    in_px > 5000 && in_max >= 16,
+    "scene 1 shader must visibly alter stage pixels (in_px=\{in_px}, in_max=\{in_max})",
+  )
+  es_check(
+    out_px == 0 && out_max == 0,
+    "scene 1 shader must not overflow outside stage (out_px=\{out_px}, out_max=\{out_max})",
+  )
+}
+
+test "film_effects_showcase_scene2_subtree_warp_isolated" {
+  if !film::is_supported() {
+    return
+  }
+  let scale = 2.0
+  let pw = (showcase_w * scale).to_int()
+  let ph = (showcase_h * scale).to_int()
+  let (sx0, sy0, sx1, sy1) = es_stage_rect_px(scale)
+  let base_tw = ui::texture_warp_live_count()
+  let tw_when_off = signals::ref_new(-1)
+  let tw_when_on = signals::ref_new(-1)
+
+  let px_off = es_render_scene(
+    2,
+    false,
+    1.1,
+    2000,
+    2,
+    "s2_off",
+    on_before_dispose=fn() { tw_when_off.v = ui::texture_warp_live_count() },
+  )
+  let px_on = es_render_scene(
+    2,
+    true,
+    1.1,
+    2000,
+    2,
+    "s2_on",
+    on_before_dispose=fn() { tw_when_on.v = ui::texture_warp_live_count() },
+  )
+  // Pin that Scene 2 actually executes `Effect::warp` (allocating a live TextureWarp) rather than a plain shader.
+  es_check(
+    tw_when_off.v == base_tw,
+    "scene 2 with effect off must not allocate TextureWarp (got=\{tw_when_off.v}, base=\{base_tw})",
+  )
+  es_check(
+    tw_when_on.v > base_tw,
+    "scene 2 with Effect::warp on must allocate a live TextureWarp (got=\{tw_when_on.v}, base=\{base_tw})",
+  )
+  es_check(
+    ui::texture_warp_live_count() == base_tw,
+    "scene 2 TextureWarp must return to baseline after dispose (got=\{ui::texture_warp_live_count()}, base=\{base_tw})",
+  )
+  let (in_px, in_max, out_px, out_max) = es_diff_regions(px_off, px_on, pw, ph, sx0, sy0, sx1, sy1)
+  es_check(
+    in_px > 5000 && in_max >= 16,
+    "scene 2 Effect::warp must visibly alter stage pixels (in_px=\{in_px}, in_max=\{in_max})",
+  )
+  es_check(
+    out_px == 0 && out_max == 0,
+    "scene 2 Effect::warp must not overflow outside stage (out_px=\{out_px}, out_max=\{out_max})",
+  )
+}
+
+test "film_effects_showcase_scene3_snapshot_corner_shrink_transparent_edge" {
+  if !film::is_supported() {
+    return
+  }
+  let scale = 2.0
+  let pw = (showcase_w * scale).to_int()
+  let ph = (showcase_h * scale).to_int()
+  let (sx0, sy0, sx1, sy1) = es_stage_rect_px(scale)
+
+  let px_off = es_render_scene(3, false, 1.0, 2000, 3, "s3_off")
+  let warp_ref : signals::Ref[Option[ui::TextureWarp]] = signals::ref_new(Option::None)
+  let snap_ref : signals::Ref[Option[ui::FrameSnapshot]] = signals::ref_new(Option::None)
+  let checked_alpha = signals::ref_new(false)
+  let px_on = es_render_scene(
+    3,
+    true,
+    1.0,
+    2000,
+    4,
+    "s3_on",
+    scene3_warp_out=warp_ref,
+    scene3_snap_out=snap_ref,
+    on_before_dispose=fn() {
+      match snap_ref.v {
+        Some(snap) => es_check(snap.complete(), "scene 3 snapshot must be complete once images settle")
+        Option::None => panic("scene 3 FrameSnapshot handle not created")
+      }
+      match warp_ref.v {
+        Some(tw) =>
+        match tw.target().read_rgba() {
+          Some((tw_w, tw_h, rgba)) => {
+            es_check(tw_w > 100 && tw_h > 100, "scene 3 warp target size too small: \{tw_w}x\{tw_h}")
+            // Top-left out-of-bounds region must have alpha == 0 (WarpEdge::Transparent).
+            let mut zero_alpha = 0
+            for y in 0..<24 {
+              for x in 0..<24 {
+                let a = rgba[(y * tw_w + x) * 4 + 3].to_int()
+                es_check(a == 0, "scene 3 out-of-bounds pixel (\{x},\{y}) alpha must be 0, got \{a}")
+                zero_alpha += 1
+              }
+            }
+            // Bottom-right corner inside the shrunk silhouette must be opaque (alpha == 255).
+            let br_x = tw_w - 16
+            let br_y = tw_h - 16
+            let br_a = rgba[(br_y * tw_w + br_x) * 4 + 3].to_int()
+            es_check(br_a == 255, "scene 3 bottom-right shrunk pixel alpha must be 255, got \{br_a}")
+            // Shrunk interior must contain decoded badge pixels (green/amber badges present, not missing).
+            let mut badge_px = 0
+            for y in (tw_h / 2)..<tw_h {
+              for x in (tw_w / 3)..<tw_w {
+                let o = (y * tw_w + x) * 4
+                let r = rgba[o].to_int()
+                let g = rgba[o + 1].to_int()
+                let b = rgba[o + 2].to_int()
+                let a = rgba[o + 3].to_int()
+                if a == 255 && ((g > 160 && g - r > 50) || (r > 200 && g > 130 && b < 80)) {
+                  badge_px += 1
+                }
+              }
+            }
+            es_check(badge_px > 200, "scene 3 shrunk snapshot must contain decoded badge pixels (badge_px=\{badge_px})")
+            es_check(zero_alpha == 24 * 24, "verified 24x24 out-of-bounds alpha block")
+            checked_alpha.v = true
+          }
+          Option::None => panic("scene 3 TextureWarp target read_rgba failed")
+        }
+        Option::None => panic("scene 3 TextureWarp handle not created")
+      }
+    },
+  )
+  es_check(checked_alpha.v, "scene 3 transparent edge check did not execute")
+  let (in_px, in_max, out_px, out_max) = es_diff_regions(px_off, px_on, pw, ph, sx0, sy0, sx1, sy1)
+  es_check(
+    in_px > 20000 && in_max >= 20,
+    "scene 3 corner shrink must visibly alter stage pixels (in_px=\{in_px}, in_max=\{in_max})",
+  )
+  es_check(
+    out_px == 0 && out_max == 0,
+    "scene 3 corner shrink must not overflow outside stage (out_px=\{out_px}, out_max=\{out_max})",
+  )
+}
+
+test "film_effects_showcase_scene4_gpu3d_to_2d_effect_and_instance_count" {
+  if !film::is_supported() {
+    return
+  }
+  host::install()
+  let scale = 2.0
+  let w = showcase_w
+  let h = showcase_h
+  es_check(film::init_offscreen(w, h, scale), "init_offscreen s4 probe")
+  if !host_gpu3d::install() || !ui::gpu3d_supported() {
+    // Software GLES3 / hosts without gpu3d skip 3D pixel assertions (matching host_gpu3d_test.pion).
+    return
+  }
+  let pw = (w * scale).to_int()
+  let ph = (h * scale).to_int()
+  let (sx0, sy0, sx1, sy1) = es_stage_rect_px(scale)
+
+  let px_raw_2000 = es_render_scene(4, false, 0.8, 2000, 2, "s4_raw_2000")
+  let px_fx_2000 = es_render_scene(4, true, 0.8, 2000, 2, "s4_fx_2000")
+  let px_fx_300 = es_render_scene(4, true, 0.8, 300, 2, "s4_fx_300")
+
+  // 2D post-effect over 3D ShaderTarget must alter stage pixels and never overflow chrome.
+  let (in_px, in_max, out_px, out_max) = es_diff_regions(px_raw_2000, px_fx_2000, pw, ph, sx0, sy0, sx1, sy1)
+  es_check(
+    in_px > 5000 && in_max >= 12,
+    "scene 4 2D post-effect must alter 3D stage pixels (in_px=\{in_px}, in_max=\{in_max})",
+  )
+  es_check(
+    out_px == 0 && out_max == 0,
+    "scene 4 2D post-effect must not overflow outside stage (out_px=\{out_px}, out_max=\{out_max})",
+  )
+
+  // Output must be non-empty (bright hair pixels above clear background).
+  let mut bright_px = 0
+  for y in sy0..<sy1 {
+    for x in sx0..<sx1 {
+      let o = (y * pw + x) * 4
+      let r = px_fx_2000[o].to_int()
+      let g = px_fx_2000[o + 1].to_int()
+      let b = px_fx_2000[o + 2].to_int()
+      if r > 70 || g > 60 || b > 70 {
+        bright_px += 1
+      }
+    }
+  }
+  es_check(bright_px > 2000, "scene 4 3D hair output must be non-empty (bright_px=\{bright_px})")
+
+  // Output must vary with instance count (300 vs 2000 strands).
+  let (inst_diff_px, inst_max, inst_out_px, _) = es_diff_regions(px_fx_300, px_fx_2000, pw, ph, sx0, sy0, sx1, sy1)
+  es_check(
+    inst_diff_px > 2000 && inst_max >= 20,
+    "scene 4 output must change with strand count (diff_px=\{inst_diff_px}, max=\{inst_max})",
+  )
+  es_check(inst_out_px == 0, "scene 4 strand count change must not affect chrome outside stage")
+}
+
+test "film_effects_showcase_scene4_dynamic_switch_first_frame_non_empty" {
+  if !film::is_supported() {
+    return
+  }
+  host::install()
+  let scale = 2.0
+  let w = showcase_w
+  let h = showcase_h
+  es_check(film::init_offscreen(w, h, scale), "init_offscreen s4 dyn probe")
+  if !host_gpu3d::install() || !ui::gpu3d_supported() {
+    return
+  }
+  let pw = (w * scale).to_int()
+  let ph = (h * scale).to_int()
+  let (sx0, sy0, sx1, sy1) = es_stage_rect_px(scale)
+
+  let scene = signals::signal(1)
+  let phase = signals::signal(0.8)
+  let enabled = signals::signal(true)
+  let hair_strands = signals::signal(2000)
+  let t = es_native_tester(
+    fn(root : view::View) {
+      build_showcase(root, scene, phase, enabled, hair_strands, animate=false, static_chrome=true)
+    },
+    w,
+    h,
+    scale,
+  )
+  // Switch from Scene 1 to Scene 4 from inside an outer `on_before_frame` hook (the same path
+  // used by animation/script-driven scene transitions). Because `run_before_frame_hooks()`
+  // snapshots the hook list before iterating, Scene 4's newly registered `render_step` does not
+  // run until the following frame; the mount-time `signals::untracked(render_step)` keeps frame 1
+  // non-empty and pixel-identical to steady frame 2.
+  let frame_n = signals::ref_new(0)
+  let switch_hook = ui::on_before_frame(fn() {
+    frame_n.v = frame_n.v + 1
+    if frame_n.v == 3 {
+      scene.set(4)
+    }
+  })
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let path_f1 = es_tmp_path("invar_effects_showcase_s4_dyn_f1_\{film::process_id()}.png")
+  es_check(es_snapshot_tester(t, path_f1), "snapshot s4 dyn f1")
+  // Capture frame 2 (after Scene 4's own on_before_frame has also run) for exact parity check.
+  t.frame(ms=16.0)
+  let path_f2 = es_tmp_path("invar_effects_showcase_s4_dyn_f2_\{film::process_id()}.png")
+  es_check(es_snapshot_tester(t, path_f2), "snapshot s4 dyn f2")
+  ui::remove_before_frame(switch_hook)
+  es_dispose(t)
+
+  let px_f1 = es_decode_png_rgba(path_f1, pw, ph)
+  let px_f2 = es_decode_png_rgba(path_f2, pw, ph)
+  let _ = film::remove_file(path_f1)
+  let _ = film::remove_file(path_f2)
+
+  // Blank stage background is rgba(20, 27, 40) -> 0 pixels with r>70 || g>60 || b>70;
+  // 2000 hair strands produce >2000 bright pixels on frame 1 (matching frame 2 pixel-for-pixel).
+  let mut bright_f1 = 0
+  for y in sy0..<sy1 {
+    for x in sx0..<sx1 {
+      let o = (y * pw + x) * 4
+      let r = px_f1[o].to_int()
+      let g = px_f1[o + 1].to_int()
+      let b = px_f1[o + 2].to_int()
+      if r > 70 || g > 60 || b > 70 {
+        bright_f1 += 1
+      }
+    }
+  }
+  es_check(
+    bright_f1 > 2000,
+    "scene 4 first frame after dynamic switch must be non-empty (bright_f1=\{bright_f1})",
+  )
+  let (diff_bytes, max_ch) = es_max_diff_all(px_f1, px_f2)
+  es_check(
+    diff_bytes == 0,
+    "scene 4 first frame after dynamic switch must match steady frame 2 (diff_bytes=\{diff_bytes}, max_ch=\{max_ch})",
+  )
+}
+
+test "effects_showcase_scene3_recaptures_on_window_resize" {
+  hostapi::save_shader_hooks()
+  hostapi::save_mesh_hook()
+  let snap_ref : signals::Ref[Option[ui::FrameSnapshot]] = signals::ref_new(Option::None)
+  let scene = signals::signal(3)
+  let phase = signals::signal(1.0)
+  let enabled = signals::signal(true)
+  let hair_strands = signals::signal(400)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      build_showcase(
+        root,
+        scene,
+        phase,
+        enabled,
+        hair_strands,
+        animate=false,
+        static_chrome=true,
+        scene3_snap_out=snap_ref,
+      )
+    },
+    w=showcase_w,
+    h=showcase_h,
+    corners_held=false,
+    unnamed_press_held=false,
+    unseen_press_held=false,
+    effect_in_view_held=false,
+    untracked_read_held=false,
+    fanout_limit=0,
+    begun=fn() {
+      let cur = hostapi::host()
+      cur.image_load_bytes = fn(_, _) { 101 }
+      cur.image_info = fn(_, out) {
+        out[0] = 64.0
+        out[1] = 64.0
+        out[2] = 0.0
+        out[3] = 0.0
+        1
+      }
+      hostapi::set_host(cur)
+      let ext = hostapi::host_ext()
+      ext.layer_supported = fn() { true }
+      ext.layer_render = fn(_, _, _, _, _, _) { true }
+      ext.layer_destroy = fn(_) { () }
+      hostapi::set_host_ext(ext)
+      hostapi::set_shader_hooks(fn(_, _, _, _) { true }, fn(_) { () }, fn(_, _, _, _, _, _, _, _, _) { true })
+      hostapi::set_mesh_hook(fn(_, _, _, _, _, _, _, _, _, _) { true })
+      ui::images_reset()
+    },
+  )
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  let (w0, h0) = match snap_ref.v {
+    Some(s) => (s.width(), s.height())
+    Option::None => (-1.0, -1.0)
+  }
+  es_check(
+    w0 == showcase_w && h0 == showcase_h,
+    "scene 3 initial snapshot size must match window (got=\{w0}x\{h0}, want=\{showcase_w}x\{showcase_h})",
+  )
+  let next_w = showcase_w + 120.0
+  let next_h = showcase_h + 60.0
+  t.resize(next_w, next_h)
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  let (w1, h1) = match snap_ref.v {
+    Some(s) => (s.width(), s.height())
+    Option::None => (-1.0, -1.0)
+  }
+  t.dispose()
+  hostapi::restore_shader_hooks()
+  hostapi::restore_mesh_hook()
+  es_check(
+    w1 == next_w && h1 == next_h,
+    "scene 3 snapshot must recapture after window resize (got=\{w1}x\{h1}, want=\{next_w}x\{next_h})",
+  )
+}
+
+test "effects_showcase_scene5_failed_open_does_not_retry_each_frame" {
+  hostapi::save_backdrop_warp_hooks()
+  let open_calls = signals::ref_new(0)
+  let scene = signals::signal(5)
+  let phase = signals::signal(0.5)
+  let enabled = signals::signal(true)
+  let hair_strands = signals::signal(400)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      build_showcase(root, scene, phase, enabled, hair_strands, animate=false, static_chrome=true)
+    },
+    w=showcase_w,
+    h=showcase_h,
+    corners_held=false,
+    unnamed_press_held=false,
+    unseen_press_held=false,
+    effect_in_view_held=false,
+    untracked_read_held=false,
+    fanout_limit=0,
+    begun=fn() {
+      hostapi::set_backdrop_warp_hooks(
+        fn() { true },
+        fn(_, _, _, _, _) {
+          open_calls.v = open_calls.v + 1
+          0
+        },
+        fn(_, _, _, _, _) { () },
+        fn(_, _, _, _, _, _, _) { false },
+        fn(_, _, _, _, _, _, _) { false },
+        fn(_) { () },
+        fn(_) { () },
+      )
+    },
+  )
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  let calls_after_5 = open_calls.v
+  // Toggling enabled off then back on should permit one fresh open attempt.
+  enabled.set(false)
+  t.frame(ms=16.0)
+  enabled.set(true)
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  let calls_after_toggle = open_calls.v
+  t.dispose()
+  hostapi::restore_backdrop_warp_hooks()
+  es_check(
+    calls_after_5 == 1,
+    "scene 5 failed BackdropWarp open must not retry every frame (calls_after_5=\{calls_after_5})",
+  )
+  es_check(
+    calls_after_toggle == 2,
+    "scene 5 must retry BackdropWarp open once after toggling enabled (calls_after_toggle=\{calls_after_toggle})",
+  )
+}
+
+test "film_effects_showcase_combined_120_frames_live_counts_stable_and_cleanup" {
+  if !film::is_supported() {
+    return
+  }
+  host::install()
+  let w = 700.0
+  let h = 340.0
+  let scale = 1.0
+  es_check(film::init_offscreen(w, h, scale), "init_offscreen combined")
+  let _ = host_gpu3d::install()
+
+  let base_el = ui::effect_layer_live_count()
+  let base_tw = ui::texture_warp_live_count()
+  let base_st = ui::shader_target_live_count()
+
+  let phase = signals::signal(0.0)
+  let enabled = signals::signal(true)
+  let hair_strands = signals::signal(1200)
+  let blur_scale = signals::signal(1.0)
+  let t = es_native_tester(
+    fn(root : view::View) { build_combined_124(root, phase, enabled, hair_strands, blur_scale=blur_scale) },
+    w,
+    h,
+    scale,
+  )
+
+  // Warmup 2 frames so lazy shader/blur scratch targets allocate once.
+  // Note: by existing design (`packages/ui/src/effect_layer.pion:217-220` and
+  // `packages/ui/src/texture_warp.pion` `release_blur_scratch()`), `Effect::warp` releases its
+  // blur scratch `ShaderTarget`s whenever `blur` returns to `0.0` (which changes
+  // `shader_target_live_count()`). `warp_subtree_frame` keeps `blur` strictly positive (`[0.8, 1.7]`)
+  // while `blur_scale == 1.0` so exact steady-state count equality holds across all 120 frames below,
+  // and the follow-up loop explicitly exercises `blur` crossing `0.0` >= 10 times.
+  t.frame(ms=16.0)
+  phase.set(1.0 / 60.0)
+  t.frame(ms=16.0)
+
+  let steady_el = ui::effect_layer_live_count()
+  let steady_tw = ui::texture_warp_live_count()
+  let steady_st = ui::shader_target_live_count()
+  es_check(steady_el > base_el, "combined scene must hold live effect layers (steady=\{steady_el}, base=\{base_el})")
+  es_check(steady_tw > base_tw, "combined scene must hold live texture warps (steady=\{steady_tw}, base=\{base_tw})")
+  es_check(steady_st > base_st, "combined scene must hold live shader targets (steady=\{steady_st}, base=\{base_st})")
+
+  for f in 0..<120 {
+    phase.set((f + 2).to_double() / 60.0)
+    t.frame(ms=16.0)
+    let cur_el = ui::effect_layer_live_count()
+    let cur_tw = ui::texture_warp_live_count()
+    let cur_st = ui::shader_target_live_count()
+    es_check(
+      cur_el == steady_el && cur_tw == steady_tw && cur_st == steady_st,
+      "frame \{f}: live counts drifted (el=\{cur_el}/\{steady_el}, tw=\{cur_tw}/\{steady_tw}, st=\{cur_st}/\{steady_st})",
+    )
+  }
+
+  // Exercise blur crossing 0.0 <-> positive 12 times: counts must oscillate strictly between two
+  // fixed states (`blur == 0` vs `blur > 0`) with zero monotonic growth.
+  blur_scale.set(0.0)
+  t.frame(ms=16.0)
+  let zero_el = ui::effect_layer_live_count()
+  let zero_tw = ui::texture_warp_live_count()
+  let zero_st = ui::shader_target_live_count()
+  es_check(
+    zero_st <= steady_st && zero_tw == steady_tw,
+    "blur==0 state must not exceed blur>0 targets (zero_st=\{zero_st}, steady_st=\{steady_st})",
+  )
+  for c in 0..<12 {
+    blur_scale.set(1.0)
+    phase.set((122 + c * 2).to_double() / 60.0)
+    t.frame(ms=16.0)
+    es_check(
+      ui::effect_layer_live_count() == steady_el &&
+      ui::texture_warp_live_count() == steady_tw &&
+      ui::shader_target_live_count() == steady_st,
+      "blur>0 cycle \{c} drifted from steady counts",
+    )
+    blur_scale.set(0.0)
+    phase.set((123 + c * 2).to_double() / 60.0)
+    t.frame(ms=16.0)
+    es_check(
+      ui::effect_layer_live_count() == zero_el &&
+      ui::texture_warp_live_count() == zero_tw &&
+      ui::shader_target_live_count() == zero_st,
+      "blur==0 cycle \{c} drifted from zero-blur counts",
+    )
+  }
+
+  es_dispose(t)
+  let end_el = ui::effect_layer_live_count()
+  let end_tw = ui::texture_warp_live_count()
+  let end_st = ui::shader_target_live_count()
+  es_check(end_el == base_el, "effect_layer_live_count did not return to baseline (end=\{end_el}, base=\{base_el})")
+  es_check(end_tw == base_tw, "texture_warp_live_count did not return to baseline (end=\{end_tw}, base=\{base_tw})")
+  es_check(end_st == base_st, "shader_target_live_count did not return to baseline (end=\{end_st}, base=\{base_st})")
+}
+
+fn es_run_reset_case(scene_id : Int, with_reset : Bool, tag : String) -> String {
+  let w = showcase_w
+  let h = showcase_h
+  let scale = 2.0
+  es_check(film::init_offscreen(w, h, scale), "init_offscreen reset \{tag}")
+  let scene = signals::signal(scene_id)
+  let phase = signals::signal(1.15)
+  let enabled = signals::signal(true)
+  let hair_strands = signals::signal(2000)
+  let t = es_native_tester(
+    fn(root : view::View) {
+      build_showcase(root, scene, phase, enabled, hair_strands, animate=false, static_chrome=true)
+    },
+    w,
+    h,
+    scale,
+  )
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  if with_reset {
+    if scene_id == 3 {
+      es_check(ui::snapshot_live_count() > 0, "scene 3 must hold a live snapshot before gpu reset")
+    }
+    ui::view_outside_event(22, 0, 0)
+    if scene_id == 3 {
+      es_check(ui::snapshot_live_count() == 0, "gpu reset must invalidate scene 3 snapshot")
+    }
+  }
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  if with_reset && scene_id == 3 {
+    es_check(ui::snapshot_live_count() > 0, "scene 3 must re-capture snapshot after gpu reset")
+  }
+  let path = es_tmp_path("invar_effects_showcase_reset_\{tag}_\{film::process_id()}.png")
+  es_check(es_snapshot_tester(t, path), "snapshot reset \{tag}")
+  es_dispose(t)
+  path
+}
+
+test "film_effects_showcase_gpu_reset_recovers_scenes_1_2_3_pixel_identical" {
+  if !film::is_supported() {
+    return
+  }
+  host::install()
+  let scale = 2.0
+  let pw = (showcase_w * scale).to_int()
+  let ph = (showcase_h * scale).to_int()
+  // Work around an existing Metal host behavior: offscreen `mb_host_layer_render` does not wait
+  // for the async specialized pipelines the way `read_of` does, so the first layer render uses the
+  // generic pipeline and subsequent renders switch to the specialized pipeline (up to 19/255 diff
+  // on image instances). One warmup pass ensures both compared runs use the same pipeline.
+  let _ = film::remove_file(es_run_reset_case(1, false, "warmup"))
+  for scene_id in 1..<4 {
+    // Capture both PNGs before decoding so `es_decode_png_rgba`'s `image_load` does not perturb
+    // the native image atlas between the uninterrupted and post-reset runs.
+    let path_base = es_run_reset_case(scene_id, false, "s\{scene_id}_base")
+    let path_reset = es_run_reset_case(scene_id, true, "s\{scene_id}_reset")
+    let base = es_decode_png_rgba(path_base, pw, ph)
+    let after_reset = es_decode_png_rgba(path_reset, pw, ph)
+    let _ = film::remove_file(path_base)
+    let _ = film::remove_file(path_reset)
+    let (diff_bytes, max_ch) = es_max_diff_all(base, after_reset)
+    es_check(
+      diff_bytes == 0,
+      "scene \{scene_id} after outside_gpu_reset must be pixel-identical to uninterrupted (diff_bytes=\{diff_bytes}, max_ch=\{max_ch})",
+    )
+  }
+}
+
+test "unit_effects_showcase_scene6_capability_panel_matches_fake_host" {
+  hostapi::save_shader_hooks()
+  hostapi::save_mesh_hook()
+
+  let run_check = fn(
+    label : String,
+    layer_on : Bool,
+    shader_on : Bool,
+    mesh_on : Bool,
+    gpu3d_bits : Int,
+    bw_on : Bool,
+    level_on : Bool,
+  ) -> Unit {
+    let ext = hostapi::HostExt::noop()
+    ext.layer_supported = fn() { layer_on }
+    hostapi::set_host_ext(ext)
+    if shader_on {
+      hostapi::set_shader_hooks(
+        fn(_, _, _, _) { true },
+        fn(_) { () },
+        fn(_, _, _, _, _, _, _, _, _) { true },
+      )
+    } else {
+      hostapi::reset_shader_hooks()
+    }
+    if mesh_on {
+      hostapi::set_mesh_hook(fn(_, _, _, _, _, _, _, _, _, _) { true })
+    } else {
+      hostapi::reset_mesh_hook()
+    }
+    hostapi::set_gpu3d_hooks(
+      fn() { gpu3d_bits },
+      fn(_, _, _) { false },
+      fn(_, _, _) { false },
+      fn(_) { () },
+      fn(_, _, _, _, _, _) { false },
+      fn(_) { () },
+      fn(_, _) { false },
+      fn(_) { () },
+      fn(_, _, _, _, _) { false },
+      fn() { () },
+    )
+    hostapi::set_backdrop_warp_hooks(
+      fn() { bw_on },
+      fn(_, _, _, _, _) { 0 },
+      fn(_, _, _, _, _) { () },
+      fn(_, _, _, _, _, _, _) { false },
+      fn(_, _, _, _, _, _, _) { false },
+      fn(_) { () },
+      fn(_) { () },
+    )
+    hostapi::set_window_overlay_hooks(
+      fn(_) { (0.0, 0.0, 0.0, 0.0) },
+      fn(_, _) { () },
+      level_supported=fn() { level_on },
+    )
+
+    let scene = signals::signal(6)
+    let phase = signals::signal(0.0)
+    let enabled = signals::signal(true)
+    let hair_strands = signals::signal(500)
+    let t = ui::Tester::tree(
+      fn(root : view::View) { build_showcase(root, scene, phase, enabled, hair_strands, animate=false) },
+      w=showcase_w,
+      h=showcase_h,
+    )
+    t.frame(ms=16.0)
+
+    let rows = query_capabilities()
+    es_check(rows.length() == 13, "\{label}: expected 13 capability rows, got \{rows.length()}")
+    let bstr = fn(b : Bool) -> String { if b { "true" } else { "false" } }
+    let expect_map : Array[(String, String)] = [
+      ("shader_supported", bstr(hostapi::shader_supported())),
+      ("layer_supported", bstr(hostapi::layer_supported())),
+      ("mesh_supported", bstr(hostapi::mesh_supported())),
+      ("texture_warp_supported", bstr(ui::texture_warp_supported())),
+      ("effect_layer_supported", bstr(ui::effect_layer_supported())),
+      ("gpu3d_supported", bstr(ui::gpu3d_supported())),
+      ("gpu3d_caps.msaa_4x", bstr(ui::gpu3d_caps().msaa_4x)),
+      ("gpu3d_caps.float_targets", bstr(ui::gpu3d_caps().float_targets)),
+      ("gpu3d_caps.float_msaa", bstr(ui::gpu3d_caps().float_msaa)),
+      ("backdrop_warp_supported", bstr(ui::backdrop_warp_supported())),
+      ("backdrop_texture_supported", bstr(ui::backdrop_texture_supported())),
+      ("window_level_supported", bstr(ui::window_level_supported())),
+      ("display_capture_stream", "no query (returns 0 on refusal)"),
+    ]
+    for i in 0..<expect_map.length() {
+      let (ek, ev) = expect_map[i]
+      es_check(
+        rows[i].name == ek && rows[i].value == ev,
+        "\{label}: row \{i} mismatch got=(\{rows[i].name}, \{rows[i].value}) exp=(\{ek}, \{ev})",
+      )
+    }
+    // Pair each rendered capability key with the rendered value on the exact same row (same y, value to the right).
+    let drawn = t.drawn_words_found()
+    for i in 0..<rows.length() {
+      let mut key_y = -1.0
+      let mut key_x = -1.0
+      for item in drawn {
+        let (d, _, _, w_txt, _) = item
+        if w_txt == rows[i].name {
+          key_y = d.y
+          key_x = d.x
+          break
+        }
+      }
+      es_check(key_y >= 0.0, "\{label}: capability key '\{rows[i].name}' not rendered in scene 6")
+      let mut row_val = ""
+      for item in drawn {
+        let (d, _, _, w_txt, _) = item
+        if (d.y - key_y).abs() <= 4.0 && d.x > key_x + 10.0 {
+          row_val = w_txt
+          break
+        }
+      }
+      es_check(
+        row_val == rows[i].value,
+        "\{label}: row '\{rows[i].name}' rendered value '\{row_val}', expected '\{rows[i].value}'",
+      )
+    }
+    t.dispose()
+  }
+
+  run_check("all_false", false, false, false, 0, false, false)
+  run_check("selective_true", true, true, true, 1 | 2 | 4, true, true)
+  run_check("remote_like", true, true, false, 0, true, false)
+
+  hostapi::restore_shader_hooks()
+  hostapi::restore_mesh_hook()
+  host::install()
+  let _ = host_gpu3d::install()
+}
+
+test "film_effects_showcase_switch_all_6_scenes_no_crash" {
+  if !film::is_supported() {
+    return
+  }
+  host::install()
+  let w = showcase_w
+  let h = showcase_h
+  let scale = 1.0
+  es_check(film::init_offscreen(w, h, scale), "init_offscreen switch6")
+  let _ = host_gpu3d::install()
+  let scene = signals::signal(1)
+  let phase = signals::signal(0.5)
+  let enabled = signals::signal(true)
+  let hair_strands = signals::signal(600)
+  let t = es_native_tester(
+    fn(root : view::View) { build_showcase(root, scene, phase, enabled, hair_strands, animate=false) },
+    w,
+    h,
+    scale,
+  )
+  for s in 1..<7 {
+    scene.set(s)
+    // Keep BackdropWarp closed in offscreen mode for scene 5.
+    enabled.set(s != 5)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+  }
+  es_dispose(t)
+}
+
+test "film_effects_showcase_scene_switches_remove_before_frame_hooks" {
+  if !film::is_supported() {
+    return
+  }
+  host::install()
+  let w = showcase_w
+  let h = showcase_h
+  let scale = 1.0
+  es_check(film::init_offscreen(w, h, scale), "init_offscreen hooks")
+  let _ = host_gpu3d::install()
+  let base_hooks = showcase_active_before_frame_hooks()
+  let scene = signals::signal(1)
+  let phase = signals::signal(0.4)
+  let enabled = signals::signal(true)
+  let hair_strands = signals::signal(400)
+  let t = es_native_tester(
+    fn(root : view::View) { build_showcase(root, scene, phase, enabled, hair_strands, animate=false) },
+    w,
+    h,
+    scale,
+  )
+  // Switch back and forth across all 6 scenes multiple times (exercising scenes 3, 4, 5 hooks).
+  for _ in 0..<5 {
+    for s in 1..<7 {
+      scene.set(s)
+      enabled.set(s != 5)
+      t.frame(ms=16.0)
+    }
+  }
+  // Return to Scene 1 (which registers no on_before_frame hook): active count and invocations must be 0.
+  scene.set(1)
+  enabled.set(true)
+  t.frame(ms=16.0)
+  es_check(
+    showcase_active_before_frame_hooks() == base_hooks,
+    "stale before_frame hooks remained after scene switches (got=\{showcase_active_before_frame_hooks()}, base=\{base_hooks})",
+  )
+  showcase_reset_before_frame_invocations()
+  t.frame(ms=16.0)
+  es_check(
+    showcase_before_frame_invocations() == 0,
+    "removed before_frame hooks still fired (invocations=\{showcase_before_frame_invocations()})",
+  )
+  es_dispose(t)
+  // Also verify animate=true hook is removed on dispose.
+  let t_anim = es_native_tester(
+    fn(root : view::View) { build_showcase(root, scene, phase, enabled, hair_strands, animate=true) },
+    w,
+    h,
+    scale,
+  )
+  t_anim.frame(ms=16.0)
+  es_check(
+    showcase_active_before_frame_hooks() == base_hooks + 1,
+    "animate=true must register 1 before_frame hook",
+  )
+  es_dispose(t_anim)
+  es_check(
+    showcase_active_before_frame_hooks() == base_hooks,
+    "animate=true before_frame hook must be removed on dispose",
+  )
+}
+
+test "unit_effects_showcase_scene3_recaptures_until_snapshot_complete" {
+  // Deterministic fake-host regression test for `!snap.complete()` recapture:
+  // image decode stays pending (`state == 0`) on initial frames so the first snapshot has
+  // `complete() == false`, then transitions to ready (`state == 1`); Scene 3 must recapture
+  // until `snap.complete() == true` instead of sticking on the incomplete snapshot.
+  hostapi::save_shader_hooks()
+  hostapi::save_mesh_hook()
+  let img_ready = signals::ref_new(false)
+  let snap_ref : signals::Ref[Option[ui::FrameSnapshot]] = signals::ref_new(Option::None)
+  let scene = signals::signal(3)
+  let phase = signals::signal(1.0)
+  let enabled = signals::signal(true)
+  let hair_strands = signals::signal(400)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      build_showcase(
+        root,
+        scene,
+        phase,
+        enabled,
+        hair_strands,
+        animate=false,
+        static_chrome=true,
+        scene3_snap_out=snap_ref,
+      )
+    },
+    w=showcase_w,
+    h=showcase_h,
+    corners_held=false,
+    unnamed_press_held=false,
+    unseen_press_held=false,
+    effect_in_view_held=false,
+    untracked_read_held=false,
+    fanout_limit=0,
+    begun=fn() {
+      let cur = hostapi::host()
+      cur.image_load_bytes = fn(_, _) { 101 }
+      cur.image_info = fn(_, out) {
+        if img_ready.v {
+          out[0] = 64.0
+          out[1] = 64.0
+          out[2] = 0.0
+          out[3] = 0.0
+          1
+        } else {
+          0
+        }
+      }
+      hostapi::set_host(cur)
+      let ext = hostapi::host_ext()
+      ext.layer_supported = fn() { true }
+      ext.layer_render = fn(_, _, _, _, _, _) { true }
+      ext.layer_destroy = fn(_) { () }
+      hostapi::set_host_ext(ext)
+      hostapi::set_shader_hooks(
+        fn(_, _, _, _) { true },
+        fn(_) { () },
+        fn(_, _, _, _, _, _, _, _, _) { true },
+      )
+      hostapi::set_mesh_hook(fn(_, _, _, _, _, _, _, _, _, _) { true })
+      ui::images_reset()
+    },
+  )
+  // Frames 1-2: images are still pending, so the initial snapshot must be incomplete.
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  match snap_ref.v {
+    Some(s) => es_check(!s.complete(), "initial snapshot while images pending must report complete()==false")
+    Option::None => panic("expected initial incomplete snapshot on frame 2")
+  }
+  // Images finish decoding: Scene 3 must recapture until `snap.complete() == true`.
+  img_ready.v = true
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  match snap_ref.v {
+    Some(s) => es_check(s.complete(), "scene 3 must recapture snapshot once images decode (complete()==true)")
+    Option::None => panic("expected complete snapshot after images ready")
+  }
+  t.dispose()
+  hostapi::restore_shader_hooks()
+  hostapi::restore_mesh_hook()
+  host::install()
+  let _ = host_gpu3d::install()
+}
+
+test "film_effects_showcase_optional_capture_evidence" {
+  host::install()
+  let out_dir = hostapi::env("INVAR_EFFECTS_SHOWCASE_CAPTURE_DIR")
+  if out_dir == "" || !film::is_supported() {
+    return
+  }
+  let w = showcase_w
+  let h = showcase_h
+  let scale = 2.0
+  es_check(film::init_offscreen(w, h, scale), "init_offscreen capture")
+  let _ = host_gpu3d::install()
+
+  // Before / after PNG pairs for Scenes 1-4 (same size, same phase, static chrome).
+  let phases = [1.2, 1.1, 1.0, 0.8]
+  for sid in 1..<5 {
+    let ph_val = phases[sid - 1]
+    for on_i in 0..<2 {
+      let is_on = on_i == 1
+      let tag = if is_on { "after" } else { "before" }
+      let path = out_dir + "/scene" + sid.to_string() + "_" + tag + ".png"
+      es_check(film::init_offscreen(w, h, scale), "init_offscreen s\{sid} \{tag}")
+      let scene = signals::signal(sid)
+      let phase = signals::signal(ph_val)
+      let enabled = signals::signal(is_on)
+      let hair_strands = signals::signal(2400)
+      let t = es_native_tester(
+        fn(root : view::View) {
+          build_showcase(root, scene, phase, enabled, hair_strands, animate=false, static_chrome=true)
+        },
+        w,
+        h,
+        scale,
+      )
+      t.frame(ms=16.0)
+      t.frame(ms=16.0)
+      t.frame(ms=16.0)
+      es_check(es_snapshot_tester(t, path), "capture \{path}")
+      es_dispose(t)
+    }
+  }
+
+  // 60fps real-speed video stitching Scenes 1-4 (2 seconds per scene = 8 seconds total).
+  let video_path = out_dir + "/effects_showcase_s1_to_s4.mp4"
+  let ok_video = film::film(
+    fn(root : view::View) {
+      let scene = signals::signal(1)
+      let phase = signals::signal(0.0)
+      let enabled = signals::signal(true)
+      let hair_strands = signals::signal(2400)
+      let frame_idx = signals::ref_new(0)
+      ui::on_before_frame(fn() {
+        let f = frame_idx.v
+        frame_idx.v = f + 1
+        let target_scene = if f < 120 {
+          1
+        } else if f < 240 {
+          2
+        } else if f < 360 {
+          3
+        } else {
+          4
+        }
+        if scene.untracked() != target_scene {
+          scene.set(target_scene)
+        }
+        phase.set((f % 120).to_double() / 60.0)
+      })
+      build_showcase(root, scene, phase, enabled, hair_strands, animate=false)
+    },
+    script="wait 8000",
+    out=video_path,
+    w=w,
+    h=h,
+    scale=scale,
+    dark=true,
+    fps=60,
+    scrolls_held=false,
+  )
+  es_check(ok_video, "capture 60fps video failed")
+}
