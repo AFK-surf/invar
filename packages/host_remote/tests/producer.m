@@ -318,5 +318,39 @@ int main(int argc, char **argv) {
     iv_remote_detach(1);
     assert(!v.superview && !iv_remote_view(1));
     graphics();
+    // Attach a live surface inside a real NSWindow so at_window=1 resolves to a valid NSWindow.
+    NSWindow *warpWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200)
+                                                    styleMask:NSWindowStyleMaskBorderless
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+    warpWin.releasedWhenClosed = NO;
+    NSView *warpParent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 200, 200)];
+    warpWin.contentView = warpParent;
+    int warpWid = iv_remote_attach((__bridge void *)warpParent, "warp", 0);
+    assert(warpWid == 1);
+    assert(guest_status(12) == 1);
+    guest_change(6);
+    assert(guest_status(13) == 1);
+    int warp_panels = 0;
+    for (NSWindow *win in [NSApp windows]) {
+      if ([NSStringFromClass([win class]) isEqualToString:@"MBRemoteBackdropWarpPanel"]) {
+        assert(win.ignoresMouseEvents == YES);
+        assert(!win.canBecomeKeyWindow && !win.canBecomeMainWindow);
+        warp_panels++;
+      }
+    }
+    assert(warp_panels == 1);
+    guest_change(7);
+    warp_panels = 0;
+    for (NSWindow *win in [NSApp windows]) {
+      if ([NSStringFromClass([win class]) isEqualToString:@"MBRemoteBackdropWarpPanel"] && win.isVisible) {
+        warp_panels++;
+      }
+    }
+    assert(warp_panels == 0);
+    iv_remote_detach(warpWid);
+    warpWin.contentView = nil;
+    [warpWin close];
+    puts("remote backdrop warp panel ok");
   }
 }

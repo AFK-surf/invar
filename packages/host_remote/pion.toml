@@ -24,7 +24,7 @@ c_sources = [
 ]
 cc_flags = ["-fobjc-arc", "-fno-autolink", "-fvisibility=hidden", "-O2", "-I../host/compat", "-I../host/native"]
 flags = ["-Wl,-dead_strip"]
-frameworks = ["Foundation", "AppKit", "CoreText", "CoreGraphics", "ImageIO", "CoreFoundation"]
+frameworks = ["Foundation", "AppKit", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "CoreFoundation"]
 
 [link.test.macos]
 c_sources = ["tests/contract.m"]

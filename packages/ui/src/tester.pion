@@ -93,6 +93,7 @@ fn end_active_tester_run(restore : hostapi::Host) -> Unit {
   mic_clear_all()
   tilt_clear_all()
   midi_clear_all()
+  backdrop_warp_clear_all()
   let mut had_faces = false
   for face in 1..<faces_given.length() {
     if faces_given[face] {
@@ -262,6 +263,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   mic_clear_all()
   tilt_clear_all()
   midi_clear_all()
+  backdrop_warp_clear_all()
   views_told_text.clear()
   views_told_info.clear()
   sites_told_state.clear()
@@ -855,6 +857,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     hostapi::save_browser_cookie_hooks()
     hostapi::save_display_capture_hook()
     hostapi::save_render_log_hook()
+    hostapi::save_backdrop_warp_hooks()
     hostapi::save_native_bridges()
   }
   fake.v = Some(f)

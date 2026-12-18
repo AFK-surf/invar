@@ -1,0 +1,83 @@
+import "dmath"
+import "host"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+fn wave_frames(cols : Int, rows : Int, steps : Int) -> Array[ui::WarpFrame] {
+  let out : Array[ui::WarpFrame] = []
+  let denom = if steps > 1 { (steps - 1).to_double() } else { 1.0 }
+  for i in 0..<steps {
+    let t = i.to_double() / denom
+    let env = dmath::sin(t * 3.141592653589793)
+    let amp = 0.045 * env
+    let radius = 0.15 + 0.85 * t
+    let grid = ui::WarpGrid::from_displacement(cols, rows, fn(u, v) {
+      let dx = u - 0.5
+      let dy = v - 0.5
+      let dist = dmath::sqrt(dx * dx + dy * dy)
+      let band = dist - radius
+      let falloff = dmath::exp(-band * band * 28.0)
+      let push = amp * falloff
+      if dist > 0.0001 {
+        ((dx / dist) * push, (dy / dist) * push)
+      } else {
+        (0.0, 0.0)
+      }
+    })
+    out.push(ui::WarpFrame::new(grid, blur=14.0 * env, dim=0.32 * env, opacity=env))
+  }
+  out
+}
+
+pub fn main(_world : World) -> Int {
+  host::install()
+  let auto_exit = hostapi::env("INVAR_DEMO_AUTO_EXIT") == "1"
+  let status = signals::signal("Ready")
+  let active : signals::Ref[Option[ui::BackdropWarp]] = signals::ref_new(None)
+  let started : signals::Ref[Bool] = signals::ref_new(false)
+  let frames = wave_frames(16, 16, 16)
+
+  let trigger = fn() {
+    match active.v {
+      Some(prev) => prev.release()
+      Option::None => ()
+    }
+    match ui::BackdropWarp::fullscreen(at_window=0, cols=16, rows=16, below=0) {
+      Some(w) => {
+        active.v = Some(w)
+        let ok = w.play(frames, 1200.0)
+        status.set(if ok { "Playing desktop ripple (1.2s)" } else { "play() failed" })
+      }
+      Option::None => status.set("BackdropWarp unsupported on this host")
+    }
+  }
+
+  hostapi::window_setup(320.0, 140.0, 360.0, 160.0)
+  ui::run("Backdrop Warp Demo", fn(root : view::View) {
+    root.ground(0x16161affL).pad(20.0).gap(12.0)
+    root.words(status, look=view::words_plain, ink=0xf4f4f6ffL)
+    root.box(fn(btn) {
+      btn.pad_xy(14.0, 8.0).radius(8.0).ground(0x3b82f6ffL).on_press(fn() { trigger() })
+      btn.words("Play Desktop Wave", look=view::words_plain, ink=0xffffffffL)
+    })
+    if !started.v {
+      started.v = true
+      root.at_moment(root.cause_at() + 120.0, fn() { trigger() })
+      if auto_exit {
+        root.at_moment(root.cause_at() + 1600.0, fn() {
+          match active.v {
+            Some(w) => {
+              w.release()
+              active.v = None
+            }
+            Option::None => ()
+          }
+          hostapi::window_act(3)
+        })
+      }
+    }
+  })
+  0
+}

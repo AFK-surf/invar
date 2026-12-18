@@ -1089,6 +1089,7 @@ fn restore_outer_host_ext() -> Unit {
       hostapi::restore_browser_cookie_hooks()
       hostapi::restore_display_capture_hook()
       hostapi::restore_render_log_hook()
+      hostapi::restore_backdrop_warp_hooks()
       hostapi::restore_native_bridges()
     }
     Option::None => ()

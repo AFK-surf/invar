@@ -454,6 +454,19 @@ pub fn install() -> Unit {
   hostapi::set_display_capture_stream_hooks(fn(w, l, f, d, m) { c_capture_stream_start(w, l, f, d, m) }, fn(h) { c_capture_stream_stop(h) })
   hostapi::set_display_capture_hook(display_capture)
   hostapi::set_display_capture_cursor_hook(display_capture_at_cursor)
+  hostapi::set_backdrop_warp_hooks(
+    fn() { c_backdrop_warp_supported() != 0 },
+    fn(at_win, cols, rows, below, scale) { c_backdrop_warp_open_fullscreen(at_win, cols, rows, below, scale) },
+    fn(id, x, y, w, h) { c_backdrop_warp_set_rect(id, x, y, w, h) },
+    fn(id, cols, rows, src, blur, dim, opacity) {
+      c_backdrop_warp_set_frame(id, cols, rows, array_data_ptr(src), blur, dim, opacity) != 0
+    },
+    fn(id, cols, rows, count, src, bdo, dur) {
+      c_backdrop_warp_play(id, cols, rows, count, array_data_ptr(src), array_data_ptr(bdo), dur) != 0
+    },
+    fn(id) { c_backdrop_warp_stop(id) },
+    fn(id) { c_backdrop_warp_close(id) },
+  )
   hostapi::set_native_wake(wake_now_ptr())
   hostapi::set_native_log(log_ptr())
   hostapi::set_render_log_hook(fn(s : String) -> Unit { hostapi::log(s) })

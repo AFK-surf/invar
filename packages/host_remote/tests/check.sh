@@ -67,6 +67,6 @@ echo iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8o
     -framework ImageIO -framework CoreText -framework CoreFoundation -lz -o "$out/target"
 "$out/target"
 "$CC" "${flags[@]}" -Wl,-dead_strip -Wno-unused-function reliability.m "$host"/remote/{iv_host.c,iv_mac.m} \
-    "$host"/{wire/iv_wire.c,native/apple_text.m} -framework AppKit -framework Foundation \
+    "$host"/{wire/iv_wire.c,native/apple_text.m} -framework AppKit -framework Foundation -framework QuartzCore \
     -framework CoreGraphics -framework ImageIO -framework CoreText -framework CoreFoundation -o "$out/reliability"
 "$out/reliability"

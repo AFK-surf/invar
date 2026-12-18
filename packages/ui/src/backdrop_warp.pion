@@ -1,0 +1,347 @@
+// Cross-platform desktop backdrop mesh-warp primitive (`WarpGrid`, `WarpFrame`, `BackdropWarp`).
+//
+// Backed by `hostapi::backdrop_warp_*` hooks so macOS can composite via WindowServer (`CABackdropLayer` +
+// `CAMeshTransform` + `CAFilter`, zero screen-recording permission) and future backends can drive GPU mesh
+// warps through the same Pion API. Zero `view` ABI drift (`Node` / `Bound` / `NodeLife` / `ViewBlock` untouched).
+//
+// Notes:
+// - To warp only the desktop region directly behind a specific window, open
+//   `BackdropWarp::fullscreen(at_window=wid, below=wid)` and restrict its bounds with `set_rect(x, y, w, h)`.
+// - Stacking multiple fullscreen warps on the same display causes upper overlays to sample the already-warped
+//   output of lower overlays.
+// - For frame-by-frame driving via `set`, grids of 16x16 to 32x32 are recommended (256x256 takes ~7-8 ms per
+//   `set` on Apple Silicon). `play` enforces a total vertex budget of `frames * (cols + 1) * (rows + 1) <= 1_000_000`.
+// - Must be called on the UI / render thread (not from background `ui::Worker` threads).
+
+import "collections"
+import "hostapi"
+import "view"
+
+struct BackdropWarpLive {
+  at_wid : Int
+  below_wid : Int
+  close : (Int) -> Unit
+}
+
+// invar-process-global: live backdrop warp handles keyed by host id -> window ownership & captured close hook
+let backdrop_warp_live : collections::OrderedMap[Int, BackdropWarpLive] = collections::ordered_map_new()
+
+/// Whether the active host can mesh-warp the desktop behind a window without screen-recording permission.
+pub fn backdrop_warp_supported() -> Bool {
+  hostapi::backdrop_warp_supported()
+}
+
+/// Whether the active host can expose the desktop behind a window as a custom shader input texture.
+pub fn backdrop_texture_supported() -> Bool {
+  hostapi::backdrop_texture_supported()
+}
+
+/// Displacement sampling grid (`cols` x `rows` quads, `(cols + 1) * (rows + 1)` vertices).
+/// `src` stores row-major `(u, v)` pairs in normalized `0..1` top-left coordinates: each regular grid
+/// vertex displays the backdrop sampled at its `(u, v)` source coordinate. Sampling coordinates outside
+/// `0..1` are clamped to the edges.
+pub struct WarpGrid {
+  cols : Int
+  rows : Int
+  src : FixedArray[Float]
+}
+
+/// Constructs an identity sampling grid of `cols` x `rows` quads (`cols >= 1`, `rows >= 1`).
+pub fn WarpGrid::identity(cols : Int, rows : Int) -> WarpGrid {
+  let c = if cols < 1 { 1 } else { cols }
+  let r = if rows < 1 { 1 } else { rows }
+  let stride = c + 1
+  let verts = stride * (r + 1)
+  let src = FixedArray::make(verts * 2, 0.0.to_float())
+  let fc = c.to_double()
+  let fr = r.to_double()
+  for row in 0..<(r + 1) {
+    let v = (row.to_double() / fr).to_float()
+    for col in 0..<(c + 1) {
+      let idx = (row * stride + col) * 2
+      src[idx] = (col.to_double() / fc).to_float()
+      src[idx + 1] = v
+    }
+  }
+  WarpGrid::{ cols: c, rows: r, src: src }
+}
+
+/// Constructs a sampling grid by adding `displace(u, v) -> (du, dv)` to each regular grid vertex `(u, v)`.
+pub fn WarpGrid::from_displacement(
+  cols : Int,
+  rows : Int,
+  displace : (Double, Double) -> (Double, Double),
+) -> WarpGrid {
+  let c = if cols < 1 { 1 } else { cols }
+  let r = if rows < 1 { 1 } else { rows }
+  let stride = c + 1
+  let verts = stride * (r + 1)
+  let src = FixedArray::make(verts * 2, 0.0.to_float())
+  let fc = c.to_double()
+  let fr = r.to_double()
+  for row in 0..<(r + 1) {
+    let v = row.to_double() / fr
+    for col in 0..<(c + 1) {
+      let u = col.to_double() / fc
+      let (du, dv) = displace(u, v)
+      let idx = (row * stride + col) * 2
+      src[idx] = (u + du).to_float()
+      src[idx + 1] = (v + dv).to_float()
+    }
+  }
+  WarpGrid::{ cols: c, rows: r, src: src }
+}
+
+/// Number of vertices `(cols + 1) * (rows + 1)` in this grid.
+pub fn WarpGrid::vertex_count(self : WarpGrid) -> Int {
+  (self.cols + 1) * (self.rows + 1)
+}
+
+/// Whether `cols >= 1`, `rows >= 1`, and `src` has exact length `(cols + 1) * (rows + 1) * 2`.
+pub fn WarpGrid::is_valid(self : WarpGrid) -> Bool {
+  self.cols >= 1 && self.rows >= 1 && self.src.length() == (self.cols + 1) * (self.rows + 1) * 2
+}
+
+/// A single mesh warp state: sampling grid, Gaussian blur radius (under `BackdropWarp` on macOS,
+/// `CAFilter` `inputRadius` yields measured effective sigma ~0.9-1.0x `blur` in logical points at both
+/// `sample_scale = 1.0` and `0.5`), dim scrim (`0..1`), and overall visibility opacity (`0..1`).
+pub struct WarpFrame {
+  grid : WarpGrid
+  blur : Double
+  dim : Double
+  opacity : Double
+}
+
+pub fn WarpFrame::new(
+  grid : WarpGrid,
+  blur~ : Double = 0.0,
+  dim~ : Double = 0.0,
+  opacity~ : Double = 1.0,
+) -> WarpFrame {
+  WarpFrame::{ grid: grid, blur: blur, dim: dim, opacity: opacity }
+}
+
+fn clamp_unit(x : Double) -> Double {
+  if !(x == x) {
+    return 0.0
+  }
+  if x < 0.0 {
+    0.0
+  } else if x > 1.0 {
+    1.0
+  } else {
+    x
+  }
+}
+
+fn sanitize_blur(x : Double) -> Double {
+  if !(x == x) || x < 0.0 {
+    0.0
+  } else {
+    x
+  }
+}
+
+/// Live handle to a fullscreen desktop backdrop mesh warp overlay.
+pub struct BackdropWarp {
+  id : Int
+  cols : Int
+  rows : Int
+  wid : Int
+  below_wid : Int
+  close : (Int) -> Unit
+  mut released : Bool
+}
+
+let backdrop_warp_max_grid : Int = 256
+let backdrop_warp_max_frames : Int = 1024
+let backdrop_warp_max_total_vertices : Int64 = 1000000L
+
+/// Opens a transparent, click-through, non-activating fullscreen overlay covering `at_window`'s display.
+/// - `at_window`: target window id; defaults to the current window (`reactive_window_id()`, which falls
+///   back to `current_window_id()` outside reactive closures). Returns `None` if invalid.
+/// - `below`: when provided, orders the overlay directly below that window (returns `None` if invalid)
+///   and releases the overlay if either `at_window` or `below` closes. Note that `below` z-order and
+///   visibility are established at open time and do not follow subsequent window re-ordering, minimize,
+///   or hide; release and reopen if the referenced window is re-ordered or hidden/restored. Otherwise
+///   places at popup-menu level.
+/// - `sample_scale`: backdrop sampling resolution ratio clamped to `[0.25, 1.0]` (default `1.0` for crisp
+///   unblurred content; pass `0.5` for blur-heavy effects to reduce compositor cost).
+/// - Grid dimensions must satisfy `1 <= cols, rows <= 256`.
+pub fn BackdropWarp::fullscreen(
+  at_window? : Int,
+  cols~ : Int = 16,
+  rows~ : Int = 16,
+  below? : Int,
+  sample_scale~ : Double = 1.0,
+) -> Option[BackdropWarp] {
+  if cols < 1 || cols > backdrop_warp_max_grid || rows < 1 || rows > backdrop_warp_max_grid || !hostapi::backdrop_warp_supported() {
+    return Option::None
+  }
+  let target_wid = match at_window {
+    Some(w) => w
+    Option::None => reactive_window_id()
+  }
+  let below_wid = match below {
+    Some(w) => w
+    Option::None => -1
+  }
+  let close_fn = hostapi::backdrop_warp_close_hook()
+  let id = hostapi::backdrop_warp_open_fullscreen(target_wid, cols, rows, below_wid, sample_scale=sample_scale)
+  if id <= 0 {
+    return Option::None
+  }
+  backdrop_warp_live.set(id, BackdropWarpLive::{ at_wid: target_wid, below_wid: below_wid, close: close_fn })
+  Some(BackdropWarp::{ id: id, cols: cols, rows: rows, wid: target_wid, below_wid: below_wid, close: close_fn, released: false })
+}
+
+pub fn BackdropWarp::id(self : BackdropWarp) -> Int {
+  self.id
+}
+
+pub fn BackdropWarp::cols(self : BackdropWarp) -> Int {
+  self.cols
+}
+
+pub fn BackdropWarp::rows(self : BackdropWarp) -> Int {
+  self.rows
+}
+
+pub fn BackdropWarp::is_live(self : BackdropWarp) -> Bool {
+  !self.released && backdrop_warp_live.contains(self.id)
+}
+
+/// Sets the active sub-rectangle (logical points, top-left origin) within the overlay.
+pub fn BackdropWarp::set_rect(self : BackdropWarp, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  if !self.is_live() {
+    return
+  }
+  hostapi::backdrop_warp_set_rect(self.id, x, y, w, h)
+}
+
+/// Applies `frame` immediately (for frame-by-frame driving). Returns `false` if released or grid dims mismatch.
+pub fn BackdropWarp::set(self : BackdropWarp, frame : WarpFrame) -> Bool {
+  if !self.is_live() {
+    return false
+  }
+  if frame.grid.cols != self.cols || frame.grid.rows != self.rows || !frame.grid.is_valid() {
+    return false
+  }
+  hostapi::backdrop_warp_set_frame(
+    self.id,
+    self.cols,
+    self.rows,
+    frame.grid.src,
+    sanitize_blur(frame.blur),
+    clamp_unit(frame.dim),
+    clamp_unit(frame.opacity),
+  )
+}
+
+/// Hands evenly spaced keyframes to the compositor to interpolate over `duration_ms`, holding the final frame.
+/// Enforces `1 <= frames <= 1024` and `frames * (cols + 1) * (rows + 1) <= 1_000_000`.
+/// All frames must match this handle's `cols` and `rows`; otherwise returns `false`.
+pub fn BackdropWarp::play(self : BackdropWarp, frames : Array[WarpFrame], duration_ms : Double) -> Bool {
+  if !self.is_live() || frames.is_empty() || frames.length() > backdrop_warp_max_frames || !(duration_ms > 0.0) {
+    return false
+  }
+  let n = frames.length()
+  let verts_per_frame = (self.cols + 1).to_int64() * (self.rows + 1).to_int64()
+  if n.to_int64() * verts_per_frame > backdrop_warp_max_total_vertices {
+    return false
+  }
+  let vert_floats = (self.cols + 1) * (self.rows + 1) * 2
+  for f in frames {
+    if f.grid.cols != self.cols || f.grid.rows != self.rows || f.grid.src.length() != vert_floats {
+      return false
+    }
+  }
+  let packed_src = FixedArray::make(n * vert_floats, 0.0.to_float())
+  let packed_bdo = FixedArray::make(n * 3, 0.0)
+  for i in 0..<n {
+    let f = frames[i]
+    let base = i * vert_floats
+    for j in 0..<vert_floats {
+      packed_src[base + j] = f.grid.src[j]
+    }
+    let b = i * 3
+    packed_bdo[b] = sanitize_blur(f.blur)
+    packed_bdo[b + 1] = clamp_unit(f.dim)
+    packed_bdo[b + 2] = clamp_unit(f.opacity)
+  }
+  hostapi::backdrop_warp_play(self.id, self.cols, self.rows, n, packed_src, packed_bdo, duration_ms)
+}
+
+/// Stops any active compositor animation, holding the current interpolated state.
+pub fn BackdropWarp::stop(self : BackdropWarp) -> Unit {
+  if !self.is_live() {
+    return
+  }
+  hostapi::backdrop_warp_stop(self.id)
+}
+
+/// Releases the underlying host overlay immediately (idempotent).
+/// Always invokes the close hook captured when the warp was opened, even if host hooks were later swapped.
+pub fn BackdropWarp::release(self : BackdropWarp) -> Unit {
+  if self.released {
+    return
+  }
+  self.released = true
+  let was_live = backdrop_warp_live.contains(self.id)
+  backdrop_warp_live.remove(self.id)
+  if was_live {
+    (self.close)(self.id)
+  }
+}
+
+/// Binds this warp's lifetime to `v`: releases automatically when `v` unmounts (`View::owns`).
+/// If `v` is already unmounted, releases immediately to prevent leaks.
+pub fn BackdropWarp::bind(self : BackdropWarp, v : view::View) -> BackdropWarp {
+  if self.released {
+    return self
+  }
+  if !v.alive() {
+    self.release()
+    return self
+  }
+  v.owns(fn() { self.release() })
+  self
+}
+
+/// Releases all live backdrop warp handles (called on `reset_globals` and `Tester::end_run`).
+pub fn backdrop_warp_clear_all() -> Unit {
+  if backdrop_warp_live.is_empty() {
+    return
+  }
+  let entries : Array[(Int, (Int) -> Unit)] = Array::with_capacity(backdrop_warp_live.length())
+  for i in 0..<backdrop_warp_live.slot_len() {
+    if backdrop_warp_live.slot_live(i) {
+      entries.push((backdrop_warp_live.slot_key(i), backdrop_warp_live.slot_val(i).close))
+    }
+  }
+  backdrop_warp_live.clear()
+  for entry in entries {
+    (entry.1)(entry.0)
+  }
+}
+
+/// Releases live backdrop warp handles associated with window `wid` (either `at_window == wid` or `below == wid`),
+/// called on `window_gone` / `window_close_inner`.
+fn backdrop_warp_clear_window(wid : Int) -> Unit {
+  if backdrop_warp_live.is_empty() {
+    return
+  }
+  let entries : Array[(Int, (Int) -> Unit)] = Array::with_capacity(backdrop_warp_live.length())
+  for i in 0..<backdrop_warp_live.slot_len() {
+    if backdrop_warp_live.slot_live(i) {
+      let v = backdrop_warp_live.slot_val(i)
+      if v.at_wid == wid || (v.below_wid >= 0 && v.below_wid == wid) {
+        entries.push((backdrop_warp_live.slot_key(i), v.close))
+      }
+    }
+  }
+  for entry in entries {
+    backdrop_warp_live.remove(entry.0)
+    (entry.1)(entry.0)
+  }
+}

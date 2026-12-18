@@ -1,0 +1,289 @@
+import "collections"
+import "hostapi"
+import "signals"
+import "view"
+
+struct FakeWarpLog {
+  mut next_id : Int
+  live : collections::OrderedSet[Int]
+  opens : Array[(Int, Int, Int, Int, Double)]
+  rects : Array[(Int, Double, Double, Double, Double)]
+  sets : Array[(Int, Int, Int, Int, Double, Double, Double)]
+  plays : Array[(Int, Int, Int, Int, Int, Double)]
+  stops : Array[Int]
+  closes : Array[Int]
+}
+
+fn fake_warp_install(supported : Bool) -> FakeWarpLog {
+  let log = FakeWarpLog::{
+    next_id: 1,
+    live: collections::ordered_set_new(),
+    opens: [],
+    rects: [],
+    sets: [],
+    plays: [],
+    stops: [],
+    closes: [],
+  }
+  hostapi::set_backdrop_warp_hooks(
+    fn() { supported },
+    fn(at_win, cols, rows, below, scale) {
+      if !supported {
+        return 0
+      }
+      let id = log.next_id
+      log.next_id = id + 1
+      log.live.insert(id)
+      log.opens.push((at_win, cols, rows, below, scale))
+      id
+    },
+    fn(id, x, y, w, h) {
+      log.rects.push((id, x, y, w, h))
+    },
+    fn(id, cols, rows, src, blur, dim, opacity) {
+      if !log.live.contains(id) {
+        return false
+      }
+      log.sets.push((id, cols, rows, src.length(), blur, dim, opacity))
+      true
+    },
+    fn(id, cols, rows, frame_count, src, bdo, duration_ms) {
+      if !log.live.contains(id) {
+        return false
+      }
+      if bdo.length() != frame_count * 3 {
+        return false
+      }
+      log.plays.push((id, cols, rows, frame_count, src.length(), duration_ms))
+      true
+    },
+    fn(id) {
+      log.stops.push(id)
+    },
+    fn(id) {
+      log.closes.push(id)
+      log.live.remove(id)
+    },
+  )
+  log
+}
+
+test "backdrop_warp: unsupported host returns None and false capabilities" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let _ = fake_warp_install(false)
+  debug_assert(!backdrop_warp_supported(), "backdrop_warp_supported is false when host does not support it")
+  debug_assert(!backdrop_texture_supported(), "backdrop_texture_supported is false by default")
+  debug_assert(BackdropWarp::fullscreen() is Option::None, "fullscreen returns None when unsupported")
+  t.dispose()
+}
+
+test "backdrop_warp: WarpGrid identity and displacement geometry" {
+  let id_grid = WarpGrid::identity(2, 2)
+  debug_assert(id_grid.vertex_count() == 9, "2x2 grid has 9 vertices")
+  debug_assert(id_grid.src.length() == 18, "9 vertices * 2 floats = 18")
+  debug_assert(id_grid.src[0].to_double() == 0.0 && id_grid.src[1].to_double() == 0.0, "top-left vertex is (0, 0)")
+  debug_assert(id_grid.src[8].to_double() == 0.5 && id_grid.src[9].to_double() == 0.5, "center vertex is (0.5, 0.5)")
+  debug_assert(id_grid.src[16].to_double() == 1.0 && id_grid.src[17].to_double() == 1.0, "bottom-right vertex is (1, 1)")
+
+  let disp = WarpGrid::from_displacement(2, 1, fn(u, v) { (0.1 * u, -0.05 * v) })
+  debug_assert(disp.vertex_count() == 6, "2x1 grid has 6 vertices")
+  debug_assert(disp.src.length() == 12, "6 vertices * 2 floats = 12")
+  let du_ok = (disp.src[10].to_double() - 1.1).abs() < 0.001
+  let dv_ok = (disp.src[11].to_double() - 0.95).abs() < 0.001
+  debug_assert(du_ok && dv_ok, "from_displacement adds (du, dv) to (u, v)")
+}
+
+test "backdrop_warp: set, play, stop, set_rect, sample_scale, budgets, idempotent release" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let log = fake_warp_install(true)
+  debug_assert(backdrop_warp_supported(), "supported is true when host hook returns true")
+  debug_assert(!backdrop_texture_supported(), "texture_supported stays false")
+
+  let w = match BackdropWarp::fullscreen(at_window=0, cols=4, rows=3, below=2, sample_scale=0.5) {
+    Some(h) => h
+    None => {
+      debug_assert(false, "fullscreen should succeed")
+      return
+    }
+  }
+  debug_assert(w.is_live(), "warp is live after open")
+  debug_assert(log.opens.length() == 1 && log.opens[0] == (0, 4, 3, 2, 0.5), "fullscreen args and sample_scale forwarded")
+
+  // Default sample_scale is 1.0, out-of-range clamped to [0.25, 1.0]
+  let w_def = match BackdropWarp::fullscreen(at_window=0, cols=2, rows=2) {
+    Some(h) => h
+    None => {
+      debug_assert(false, "default fullscreen should succeed")
+      return
+    }
+  }
+  debug_assert(log.opens[1] == (0, 2, 2, -1, 1.0), "default sample_scale is 1.0")
+  w_def.release()
+
+  let w_clamp = match BackdropWarp::fullscreen(at_window=0, cols=2, rows=2, sample_scale=0.1) {
+    Some(h) => h
+    None => {
+      debug_assert(false, "clamped fullscreen should succeed")
+      return
+    }
+  }
+  debug_assert(log.opens[2] == (0, 2, 2, -1, 0.25), "sample_scale < 0.25 clamped to 0.25")
+  w_clamp.release()
+
+  w.set_rect(10.0, 20.0, 300.0, 200.0)
+  debug_assert(log.rects.length() == 1 && log.rects[0] == (w.id(), 10.0, 20.0, 300.0, 200.0), "set_rect forwarded")
+
+  let g1 = WarpGrid::identity(4, 3)
+  let f1 = WarpFrame::new(g1, blur=12.0, dim=0.35, opacity=0.9)
+  debug_assert(w.set(f1), "set succeeds with matching grid")
+  debug_assert(
+    log.sets.length() == 1 && log.sets[0] == (w.id(), 4, 3, 40, 12.0, 0.35, 0.9),
+    "set forwards vertex floats (5*4*2=40) and blur/dim/opacity",
+  )
+
+  let g_bad = WarpGrid::identity(3, 3)
+  let f_bad = WarpFrame::new(g_bad, blur=4.0, dim=0.1, opacity=1.0)
+  debug_assert(!w.set(f_bad), "set rejects mismatched grid dimensions")
+  debug_assert(log.sets.length() == 1, "rejected set does not reach host")
+
+  let g2 = WarpGrid::from_displacement(4, 3, fn(_u, _v) { (0.02, -0.02) })
+  let f2 = WarpFrame::new(g2, blur=24.0, dim=0.5, opacity=1.0)
+  debug_assert(!w.play([f1, f_bad], 400.0), "play rejects frames with mismatched grid dims")
+  debug_assert(log.plays.length() == 0, "rejected play does not reach host")
+  debug_assert(!w.play([], 400.0), "play rejects empty frame list")
+  debug_assert(!w.play([f1, f2], 0.0), "play rejects non-positive duration")
+  debug_assert(BackdropWarp::fullscreen(cols=257, rows=4) is Option::None, "fullscreen rejects cols > 256")
+  debug_assert(BackdropWarp::fullscreen(cols=4, rows=257) is Option::None, "fullscreen rejects rows > 256")
+  let too_many : Array[WarpFrame] = Array::with_capacity(1025)
+  for _ in 0..<1025 {
+    too_many.push(f1)
+  }
+  debug_assert(!w.play(too_many, 400.0), "play rejects frame count > 1024")
+
+  // Total vertex budget: 64x64 grid has 4225 verts; 240 frames = 1,014,000 > 1,000,000 -> rejected
+  let w_big = match BackdropWarp::fullscreen(at_window=0, cols=64, rows=64) {
+    Some(h) => h
+    None => {
+      debug_assert(false, "64x64 fullscreen should succeed")
+      return
+    }
+  }
+  let g_big = WarpGrid::identity(64, 64)
+  let f_big = WarpFrame::new(g_big)
+  let over_budget : Array[WarpFrame] = Array::with_capacity(240)
+  for _ in 0..<240 {
+    over_budget.push(f_big)
+  }
+  debug_assert(!w_big.play(over_budget, 500.0), "play rejects total vertices > 1,000,000")
+  w_big.release()
+
+  debug_assert(w.play([f1, f2], 600.0), "play succeeds with consistent frames")
+  debug_assert(
+    log.plays.length() == 1 && log.plays[0] == (w.id(), 4, 3, 2, 80, 600.0),
+    "play forwards frame_count=2, packed floats=80, duration=600",
+  )
+
+  w.stop()
+  debug_assert(log.stops.length() == 1 && log.stops[0] == w.id(), "stop forwarded")
+
+  w.release()
+  w.release()
+  debug_assert(!w.is_live(), "warp is not live after release")
+  debug_assert(log.live.is_empty(), "release is idempotent and closes host handle once")
+  debug_assert(!w.set(f1), "set returns false after release")
+  debug_assert(!w.play([f1, f2], 300.0), "play returns false after release")
+
+  t.dispose()
+}
+
+test "backdrop_warp: bind(view), window_gone, reset_globals, Tester::end_run cleanup" {
+  let show = signals::signal(false)
+  let bound_handle : signals::Ref[Option[BackdropWarp]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { show.get() }, fn(v) {
+      match BackdropWarp::fullscreen(at_window=0, cols=2, rows=2) {
+        Some(h) => {
+          let _ = h.bind(v)
+          bound_handle.v = Some(h)
+        }
+        None => ()
+      }
+    })
+  })
+  let log = fake_warp_install(true)
+  show.set(true)
+  t.frame()
+  debug_assert(log.live.length() == 1, "fullscreen handle live while view mounted")
+  show.set(false)
+  t.frame()
+  debug_assert(log.live.is_empty(), "bind(view) releases handle on view unmount")
+
+  // Secondary window cleanup via window_gone(wid)
+  let _ = BackdropWarp::fullscreen(at_window=2, cols=2, rows=2)
+  let w0 = BackdropWarp::fullscreen(at_window=0, cols=2, rows=2)
+  debug_assert(w0 is Some(_), "window 0 warp opened")
+  debug_assert(log.live.length() == 2, "two warps open across window 0 and 2")
+  windows_beside.set(2, "")
+  window_gone(2)
+  debug_assert(log.live.length() == 1, "window_gone(2) closes only window 2 warp")
+
+  // Tester::end_run cleans remaining live warps
+  t.end_run(hostapi::Host::noop())
+  debug_assert(log.live.is_empty(), "Tester::end_run closes all remaining warps")
+
+  // reset_globals cleans live warps
+  let t2 = Tester::tree(fn(_root : view::View) { () })
+  let log2 = fake_warp_install(true)
+  let _ = BackdropWarp::fullscreen(at_window=0, cols=2, rows=2)
+  debug_assert(log2.live.length() == 1, "one warp open before reset_globals")
+  reset_globals()
+  debug_assert(log2.live.is_empty(), "reset_globals closes all live warps")
+  t2.dispose()
+}
+
+test "backdrop_warp: Tester hook swap still closes outer host warp (no native leak)" {
+  let outer_log = fake_warp_install(true)
+  let w = match BackdropWarp::fullscreen(at_window=0, cols=2, rows=2) {
+    Some(h) => h
+    None => {
+      debug_assert(false, "outer warp should open")
+      return
+    }
+  }
+  debug_assert(outer_log.live.length() == 1, "outer warp live before Tester")
+  let t = Tester::tree(fn(_root : view::View) { () })
+  w.release()
+  debug_assert(outer_log.live.is_empty(), "outer host warp must be closed even after Tester swaps hooks")
+  t.dispose()
+}
+
+test "backdrop_warp: below window close cleans up overlay" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let log = fake_warp_install(true)
+  let w = match BackdropWarp::fullscreen(at_window=0, cols=2, rows=2, below=3) {
+    Some(h) => h
+    None => {
+      debug_assert(false, "fullscreen below=3 should open")
+      return
+    }
+  }
+  debug_assert(log.live.length() == 1, "warp live before window 3 closes")
+  windows_beside.set(3, "")
+  window_gone(3)
+  debug_assert(log.live.is_empty() && !w.is_live(), "window_gone(3) must close overlay ordered below=3")
+  t.dispose()
+}
+
+test "backdrop_warp: fullscreen() omits at_window and uses current window context" {
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let log = fake_warp_install(true)
+  windows_beside.set(5, "")
+  as_window(5, fn() {
+    let w = BackdropWarp::fullscreen(cols=2, rows=2)
+    debug_assert(w is Some(_), "default fullscreen() opens inside window 5 context")
+  })
+  debug_assert(log.opens.length() == 1 && log.opens[0].0 == 5, "default at_window resolves to active window 5")
+  window_gone(5)
+  debug_assert(log.live.is_empty(), "window_gone(5) cleans up default-anchored overlay")
+  t.dispose()
+}
