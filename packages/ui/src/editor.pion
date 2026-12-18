@@ -879,6 +879,13 @@ fn EditorState::move_by(self : EditorState, r : Reach, widen : Bool, up : Bool) 
 /// reach that comes to the caret itself (⌘⌫ at a line's start) takes the character that way, as a Mac's fields do.
 fn EditorState::erase(self : EditorState, r : Reach, up : Bool, removed : Array[AtomicSpan]) -> Unit {
   self.pref_x = -1.0
+  // (something still shown as composed that the key comes to: an input method composing takes its own Backspace and
+  // Delete, so none composes it any more. What is composed goes, as an input method's Backspace takes it, never the
+  // words before it: the next key deletes those.)
+  if self.marked != "" {
+    self.drop_composing_keep_committed() |> ignore
+    return
+  }
   if self.delete_selection_into(removed) {
     return
   }
@@ -995,6 +1002,39 @@ pub fn words_changed(was : String, now : String) -> (Int, Int, Int) {
     end += 1
   }
   (start, utf16::len(was) - end, utf16::len(now) - end)
+}
+
+///|
+/// What it shows as composed let go where its host's session ended or another (Ctx::ime_session_leaving): none shown,
+/// the words it had committed in it kept (drop_composing_keep_committed). The host is not told to let go again (its
+/// own session change did); what reads it is told later (EditorState::orphan_composing_told).
+fn EditorState::drop_orphan_composing(self : EditorState) -> Unit {
+  guard self.marked != "" else { return }
+  let owed = self.let_go
+  self.drop_composing_keep_committed() |> ignore
+  self.let_go = owed
+  self.typed = Option::None
+}
+
+///|
+/// What reads it told that what it composed was let go (EditorState::drop_orphan_composing), and it drawn so.
+fn EditorState::orphan_composing_told(self : EditorState) -> Unit {
+  self.words_told()
+  tree_field_redraw_st(self)
+  field_written()
+}
+
+///|
+/// The fields whose composing a session's end let go of (Ctx::ime_session_leaving) told so, once all the session's
+/// state is kept and the host told: what reads them (an effect that moves the focus, Field::focus) syncs the input
+/// method anew from there, never under a sync still under way that would then tell the host what it had.
+fn Ctx::ime_orphans_told(self : Ctx) -> Unit {
+  guard !self.ime_orphans_owed.is_empty() else { return }
+  let owed = self.ime_orphans_owed
+  self.ime_orphans_owed = []
+  for st in owed {
+    st.orphan_composing_told()
+  }
 }
 
 ///|
@@ -2919,8 +2959,11 @@ fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
     Some(st) => st.retell = true
     Option::None => ()
   }
-  self.sync_ime()
+  self.sync_ime_now()
   if !standalone_encode.v && self.ime_sig == "-" {
+    if self.ime_session_told != 0 {
+      self.ime_session_leaving(Option::None, false)
+    }
     self.ime_session_focus = 0
     self.ime_session_editor = Option::None
     self.ime_session_editor_rev = 0
@@ -2932,6 +2975,7 @@ fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
     self.ime_sig = ""
     h_set_ime(false, 0.0, 0.0, 0.0, 0.0, "", 0, 0)
   }
+  self.ime_orphans_told()
   if self.menu_sig != "" {
     self.menu_sig = ""
   }
@@ -2939,9 +2983,48 @@ fn Ctx::sync_ime_resync(self : Ctx) -> Unit {
 }
 
 ///|
+/// The field of the input method's session (`st`, of `is_secret`) come to focus `focus` with nothing else of it changed
+/// (the same EditorState, no edit of the app's, its secret alike: an app moving a Field onto another node of its tree
+/// as it builds): the session followed to its new node, not begun anew, so that the host does not cancel what its input
+/// method is composing there (h_ime_field_session lets go of it) while the field goes on showing it.
+fn Ctx::ime_session_follow(self : Ctx, focus : Int, st : EditorState, editor_changed : Bool, is_secret : Bool) -> Unit {
+  if !editor_changed &&
+  self.ime_session_told > 0 &&
+  focus != self.ime_session_focus &&
+  st.app_edit_rev == self.ime_session_editor_rev &&
+  self.ime_session_was_secret == is_secret {
+    self.ime_session_focus = focus
+  }
+}
+
+///|
+/// The input method's session about to be told the host as ended or another (h_ime_field_session: the host cancels
+/// what its input method was composing and never tells it back): what the field of the session still shows as composed
+/// let go with it (EditorState::drop_orphan_composing), unless that field goes on into the next session as it was
+/// (`next`, of `next_secret`: an edit of the app's own, Field::compose's what it composes included). Without this a
+/// field left (the focus elsewhere, gone, a key catcher's or a document's, its secret changed) kept showing words
+/// composed that no input method will finish, and a Backspace there deleted the words before them.
+fn Ctx::ime_session_leaving(self : Ctx, next : Option[EditorState], next_secret : Bool) -> Unit {
+  guard self.ime_session_editor is Some(prev) && prev.marked != "" else { return }
+  match next {
+    Some(st) if physical_equal(prev, st) && self.ime_session_was_secret == next_secret => return
+    _ => ()
+  }
+  prev.drop_orphan_composing()
+  self.ime_orphans_owed.push(prev)
+}
+
+///|
 /// Tells the host where the caret is, so the input method's candidate
 /// window follows it, and what text surrounds it.
 fn Ctx::sync_ime(self : Ctx) -> Unit {
+  self.sync_ime_now()
+  self.ime_orphans_told()
+}
+
+///|
+/// Ctx::sync_ime's work, what a session's end let go of not told yet (Ctx::ime_orphans_told).
+fn Ctx::sync_ime_now(self : Ctx) -> Unit {
   if standalone_encode.v {
     return
   }
@@ -3010,6 +3093,7 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
       action_changed = true
     }
     if need_new_epoch {
+      self.ime_session_leaving(Option::None, false)
       let next_sess = -next_ime_seq()
       self.ime_session_told = next_sess
       self.ime_session_focus = focus
@@ -3047,12 +3131,14 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
           Some(prev) => !physical_equal(prev, st)
           Option::None => true
         }
+        self.ime_session_follow(focus, st, editor_changed, is_secret)
         let need_new_epoch = self.ime_session_told <= 0 ||
         focus != self.ime_session_focus ||
         editor_changed ||
         st.app_edit_rev != self.ime_session_editor_rev ||
         self.ime_session_was_secret != is_secret
         if need_new_epoch {
+          self.ime_session_leaving(Some(st), is_secret)
           let next_sess = next_ime_seq()
           self.ime_session_told = next_sess
           self.ime_session_focus = focus
@@ -3085,12 +3171,14 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
           Some(prev) => !physical_equal(prev, st)
           Option::None => true
         }
+        self.ime_session_follow(focus, st, editor_changed, is_secret)
         let stale_epoch = self.ime_session_told < 0 ||
         focus != self.ime_session_focus ||
         editor_changed ||
         st.app_edit_rev != self.ime_session_editor_rev ||
         self.ime_session_was_secret != is_secret
         if self.ime_session_told != 0 && stale_epoch {
+          self.ime_session_leaving(Some(st), is_secret)
           self.ime_session_told = 0
           self.ime_session_focus = 0
           self.ime_session_editor = Option::None
@@ -3102,6 +3190,9 @@ fn Ctx::sync_ime(self : Ctx) -> Unit {
     }
     Option::None =>
     if self.ime_sig != "" || self.ime_session_told != 0 || self.ime_action_told != 0 {
+      if self.ime_session_told != 0 {
+        self.ime_session_leaving(Option::None, false)
+      }
       self.ime_session_focus = 0
       self.ime_session_editor = Option::None
       self.ime_session_editor_rev = 0
