@@ -288,13 +288,12 @@ static void mb_damage_trim_strips(double rects[][4], int n) {
 // Rectangles are x, y, width, height in points. Updates *pn after clipping empty rectangles and merging overlapping
 // dirty rectangles. Returns 0 on allocation failure so the caller can redraw the whole frame. Bounds conservatively
 // contain grab_of's captures, with padding for host rounding.
-// With fixed scratch, require an exact cached capture for every visible group, even outside the damage.
-// Invisible groups (where probe(..., box) returns 0, e.g. offscreen or empty-area glass that neither captures
-// nor draws) are skipped. A direct surface pass cannot grow its repair rectangle or rebuild a capture from an old buffer.
-static int mb_glass_damage_plan_in(const float *f, int32_t count, double rects[][4], int *pn,
+// A fixed scratch buffer bounds the number of visible groups. Callers that cannot
+// expand damage require all visible captures to be cached, even outside damage.
+static int mb_glass_damage_plan_ex(const float *f, int32_t count, double rects[][4], int *pn,
                                 double width, double height, double scale, const int *donor_of,
                                 MBGlassDamageProbe probe, const double *key, int (*host_backdrop)(int, int),
-                                MBGlassDamage *scratch, int capacity) {
+                                MBGlassDamage *scratch, int capacity, int require_cached) {
   int n = pn ? *pn : 0;
   if (n <= 0) {
     if (pn) *pn = 0;
@@ -316,6 +315,7 @@ static int mb_glass_damage_plan_in(const float *f, int32_t count, double rects[]
   int total = 0;
   for (int32_t i = 0; i < count; i++) if (f[(size_t)i * MB_INST + 20] < 0.0f) total++;
   if (!total) return 1;
+  if (require_cached && !scratch) return 0;
   if (scratch && (!probe || capacity <= 0)) return 0;
   MBGlassDamage *groups = scratch ? scratch : (MBGlassDamage *)malloc((size_t)total * sizeof(*groups));
   if (!groups) return 0;
@@ -361,7 +361,7 @@ static int mb_glass_damage_plan_in(const float *f, int32_t count, double rects[]
           g->x1 = fmin(width, box[2] + pad); g->y1 = fmin(height, box[3] + pad);
           g->start = start; g->end = end; g->cached = -1;
           g->can_probe = !depth && (kind == 5 || kind == 6);
-          if (scratch) {
+          if (require_cached) {
             if (!g->can_probe || !probe(f, start, end, count, pieces, key, NULL)) return 0;
             g->cached = 1;
           }
@@ -430,6 +430,14 @@ static int mb_glass_damage_plan_in(const float *f, int32_t count, double rects[]
   *pn = n;
   if (!scratch) free(groups);
   return 1;
+}
+
+static int mb_glass_damage_plan_in(const float *f, int32_t count, double rects[][4], int *pn,
+                                double width, double height, double scale, const int *donor_of,
+                                MBGlassDamageProbe probe, const double *key, int (*host_backdrop)(int, int),
+                                MBGlassDamage *scratch, int capacity) {
+  return mb_glass_damage_plan_ex(f, count, rects, pn, width, height, scale, donor_of, probe, key, host_backdrop,
+                                 scratch, capacity, scratch != NULL);
 }
 
 static int mb_glass_damage_plan(const float *f, int32_t count, double rects[][4], int *pn,
