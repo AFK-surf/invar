@@ -21,12 +21,8 @@ if grep -E 'MTLCreateSystemDefaultDevice|newCommandQueue|CAMetalLayer|(^|[^[:aln
 else
   [[ $? == 1 ]] || exit 1
 fi
-gpu_rev="$(awk '/name = "gpu"/{f=1} f && /rev =/{gsub(/"/,"",$3); print $3; exit}' ../../../pion.lock)"
-gpu_dir="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$gpu_rev/packages/gpu/native"
-if [[ ! -f "$gpu_dir/pion_gpu.c" ]]; then
-  echo "missing cached pion-native gpu at $gpu_dir (run pionc check packages/host_gpu3d)" >&2
-  exit 1
-fi
+source ./gpu_native.sh
+gpu_dir="$(iv_resolve_gpu_native_dir ../../..)"
 cc -std=c11 -O2 -I"$gpu_dir" -c "$gpu_dir/pion_gpu.c" -o "$out/pion_gpu.o"
 cc -fobjc-arc -O2 -I"$gpu_dir" -c "$gpu_dir/pion_gpu_metal.m" -o "$out/pion_gpu_metal.o"
 cc "${flags[@]}" -DIV_METAL_TEST_STATS -I"$gpu_dir" iv_metal_test.m iv_metal_budget_test.m ../wire/iv_wire.c "$out/pion_gpu.o" "$out/pion_gpu_metal.o" "${libs[@]}" -o "$out/test"

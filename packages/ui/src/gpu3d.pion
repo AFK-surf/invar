@@ -464,8 +464,18 @@ pub fn Gpu3dDepthState::less() -> Gpu3dDepthState {
 /// Fields are private; construct with `Gpu3dShaderSource::per_backend(...)` using named arguments
 /// so adding future backend fields never breaks callers.
 ///
-/// NOTE: `hlsl*` (Direct3D 11) and `wgsl*` (WebGPU) are reserved for upcoming backends and are
-/// not serialized in the current v0.2 wire format (ignored by the current host).
+/// **Direct3D 11 (`hlsl*`) binding contract and limits**:
+/// - Shaders compile as `vs_4_0` / `ps_4_0` with column-major matrix packing (`mul(M, v)` matches
+///   GLSL/MSL `M * v`; only `float4` / `float4x4` / `float4[N]` share identical layout across all
+///   three backends).
+/// - Vertex attributes use `ATTR<location>` (`SemanticName = "ATTR"`, `SemanticIndex = location`),
+///   uniform buffers use `cbuffer ... : register(b<slot>)` (slots `0..13`), textures use
+///   `Texture2D ... : register(t<slot>)`, and samplers use `SamplerState ... : register(s<slot>)`.
+/// - `Gpu3dTopology::PointList` is unsupported on Direct3D 11 (use instanced `TriangleList` quads).
+/// - `B8G8R8X8` host image textures (e.g. 32-bit BMP) cannot be sampled as 3D pass inputs.
+/// - If `d3dcompiler_47.dll` is unavailable at runtime, `gpu3d_supported()` may still report `true`
+///   while `Gpu3dPipeline::new` returns `None`.
+/// - `wgsl*` (WebGPU) is reserved and not yet serialized.
 pub struct Gpu3dShaderSource {
   msl_src : String
   msl_vs : String
@@ -481,8 +491,7 @@ pub struct Gpu3dShaderSource {
 }
 
 /// Constructs a `Gpu3dShaderSource` from explicit per-backend sources and entry points.
-/// All arguments are named with defaults; `hlsl*` and `wgsl*` are ignored by the current host
-/// until their backends land.
+/// All arguments are named with defaults; `wgsl*` is reserved for future WebGPU support.
 pub fn Gpu3dShaderSource::per_backend(
   msl~ : String = "",
   msl_vertex_entry~ : String = "vs_main",
@@ -794,7 +803,13 @@ fn Gpu3dEnc::finish(self : Gpu3dEnc) -> Bytes {
 
 fn encode_gpu3d_pipeline(d : Gpu3dPipelineDesc, opts : Option[Gpu3dPipelineOptions]) -> Bytes {
   let s = d.shader
-  let e = Gpu3dEnc::new(256 + s.glsl_vs.length() + s.glsl_fs.length() + s.msl_src.length())
+  let has_hlsl = s.hlsl_src.length() > 0
+  let hlsl_extra = if has_hlsl {
+    s.hlsl_src.length() + s.hlsl_vs.length() + s.hlsl_fs.length() + 12
+  } else {
+    0
+  }
+  let e = Gpu3dEnc::new(256 + s.glsl_vs.length() + s.glsl_fs.length() + s.msl_src.length() + hlsl_extra)
   e.str(s.glsl_vs)
   e.str(s.glsl_fs)
   e.str(s.msl_src)
@@ -881,7 +896,25 @@ fn encode_gpu3d_pipeline(d : Gpu3dPipelineDesc, opts : Option[Gpu3dPipelineOptio
         }
       }
     }
-    None => ()
+    None => {
+      if has_hlsl {
+        // v0.4 HLSL tail sits after the v0.2 extension: emit default v0.2 tail first.
+        e.bool(false)
+        e.f32(0.0)
+        e.f32(0.0)
+        e.i32(1)
+        e.i32(d.vertex_layout.stride)
+        e.i32(0)
+        for _a in d.vertex_layout.attrs {
+          e.i32(0)
+        }
+      }
+    }
+  }
+  if has_hlsl {
+    e.str(s.hlsl_src)
+    e.str(s.hlsl_vs)
+    e.str(s.hlsl_fs)
   }
   e.finish()
 }

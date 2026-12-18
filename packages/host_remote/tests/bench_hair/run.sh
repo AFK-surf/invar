@@ -7,12 +7,8 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 W="${1:-1280}"
 H="${2:-720}"
 
-gpu_rev="$(awk '/name = "gpu"/{f=1} f && /rev =/{gsub(/"/,"",$3); print $3; exit}' "$ROOT/pion.lock")"
-gpu_dir="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$gpu_rev/packages/gpu/native"
-if [[ ! -f "$gpu_dir/pion_gpu.c" ]]; then
-  echo "missing cached pion-native gpu at $gpu_dir (run pionc check packages/host_gpu3d)" >&2
-  exit 1
-fi
+source "$ROOT/packages/host/remote/gpu_native.sh"
+gpu_dir="$(iv_resolve_gpu_native_dir "$ROOT")"
 
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT

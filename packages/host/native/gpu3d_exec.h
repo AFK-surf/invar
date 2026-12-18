@@ -785,6 +785,10 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
   size_t wpos = 0;
   size_t tmp_tex_n = 0;
   int ok = 0;
+  int32_t target_tid = ex->layer_tex_base + target_layer_id;
+  int64_t rt = 0;
+  char *err = NULL;
+  int rc = 0;
   if (!mb_gpu3d_put_i32(ex, &wpos, has_cc)) goto done;
   for (int i = 0; i < 4; i++) {
     if (!mb_gpu3d_put_f32(ex, &wpos, cc[i])) goto done;
@@ -794,8 +798,6 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
       !mb_gpu3d_put_i32(ex, &wpos, vh) || !mb_gpu3d_put_i32(ex, &wpos, n_draws)) {
     goto done;
   }
-
-  int32_t target_tid = ex->layer_tex_base + target_layer_id;
 
   for (int32_t d = 0; d < n_draws; d++) {
     int32_t pipe_id = 0, n_vb = 0;
@@ -913,11 +915,11 @@ static inline int mb_gpu3d_exec_pass(mb_gpu3d_exec *ex, int32_t target_layer_id,
     }
   }
 
-  int64_t rt = mb_gpu3d_exec_get_or_wrap_rt(ex, target_layer_id, target, depth_fmt, samples);
+  rt = mb_gpu3d_exec_get_or_wrap_rt(ex, target_layer_id, target, depth_fmt, samples);
   if (rt <= 0) goto done;
 
-  char *err = NULL;
-  int rc = ex->api->render_pass_host(ex->dev, rt, ex->pass_buf, (int64_t)wpos, host_cmd, &err);
+  err = NULL;
+  rc = ex->api->render_pass_host(ex->dev, rt, ex->pass_buf, (int64_t)wpos, host_cmd, &err);
   if (err && ex->api->free_fn) ex->api->free_fn(err);
   ok = (rc == MB_GPU3D_OK) ? 1 : 0;
 

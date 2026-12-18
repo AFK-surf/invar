@@ -316,15 +316,12 @@ test "ui: gpu3d pipeline encoding ignores hlsl and wgsl in v0.2" {
     ),
     vertex_layout: layout,
   }
-  let desc_with_hlsl_wgsl = Gpu3dPipelineDesc::{
+  let desc_with_wgsl = Gpu3dPipelineDesc::{
     ..Gpu3dPipelineDesc::default(),
     shader: Gpu3dShaderSource::per_backend(
       msl="vertex float4 vs_main() { return float4(0); }",
       msl_vertex_entry="vs_main",
       msl_fragment_entry="fs_main",
-      hlsl="float4 vs_main() : SV_Position { return float4(0,0,0,1); }",
-      hlsl_vertex_entry="vs_hlsl",
-      hlsl_fragment_entry="ps_hlsl",
       wgsl="@vertex fn vs_wgsl() -> @builtin(position) vec4<f32> { return vec4(0.0); }",
       wgsl_vertex_entry="vs_wgsl",
       wgsl_fragment_entry="fs_wgsl",
@@ -332,10 +329,10 @@ test "ui: gpu3d pipeline encoding ignores hlsl and wgsl in v0.2" {
     vertex_layout: layout,
   }
   let bytes_base = encode_gpu3d_pipeline(desc_base, Some(Gpu3dPipelineOptions::default()))
-  let bytes_extra = encode_gpu3d_pipeline(desc_with_hlsl_wgsl, Some(Gpu3dPipelineOptions::default()))
+  let bytes_wgsl = encode_gpu3d_pipeline(desc_with_wgsl, Some(Gpu3dPipelineOptions::default()))
   g3d_check(
-    bytes_base == bytes_extra,
-    "hlsl and wgsl shader fields must not alter v0.2 serialized pipeline bytes",
+    bytes_base == bytes_wgsl,
+    "wgsl shader fields must not alter serialized pipeline bytes",
   )
 }
 
@@ -498,4 +495,86 @@ test "ui: gpu3d draw_3d advances layer_tex_rev before rev_sig notifies" {
   stop()
   tgt.destroy()
   t.dispose()
+}
+
+test "ui: gpu3d pipeline encoding preserves bytes when hlsl is empty and appends v0.4 tail when non-empty" {
+  let layout = Gpu3dVertexLayout::{
+    stride: 12,
+    attrs: [Gpu3dVertexAttr::{ location: 0, format: Gpu3dVertexFormat::Float32x3, offset: 0 }],
+  }
+  let base_no_hlsl = Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(
+      msl="vertex void v() {}",
+      msl_vertex_entry="v",
+      msl_fragment_entry="f",
+    ),
+    uniform_blocks: [(0, "U")],
+    vertex_layout: layout,
+  }
+  let explicit_empty_hlsl = Gpu3dPipelineDesc::{
+    ..base_no_hlsl,
+    shader: Gpu3dShaderSource::per_backend(
+      msl="vertex void v() {}",
+      msl_vertex_entry="v",
+      msl_fragment_entry="f",
+      hlsl="",
+      hlsl_vertex_entry="vs_main",
+      hlsl_fragment_entry="ps_main",
+    ),
+  }
+  let b0 = encode_gpu3d_pipeline(base_no_hlsl, None)
+  let b1 = encode_gpu3d_pipeline(explicit_empty_hlsl, None)
+  g3d_check(b0 == b1, "empty hlsl must produce byte-identical v0.1 descriptor")
+
+  let default_opts = Gpu3dPipelineOptions::default()
+  let b_def_opts = encode_gpu3d_pipeline(base_no_hlsl, Some(default_opts))
+  g3d_check(b_def_opts.length() > b0.length(), "v0.2 options extend descriptor")
+
+  let hlsl_src = "float4 vs_main(float3 p : ATTR0) : SV_Position { return float4(p, 1.0); }\nfloat4 ps_main() : SV_Target { return float4(1, 0, 0, 1); }\n"
+  let with_hlsl = Gpu3dPipelineDesc::{
+    ..base_no_hlsl,
+    shader: Gpu3dShaderSource::per_backend(
+      msl="vertex void v() {}",
+      msl_vertex_entry="v",
+      msl_fragment_entry="f",
+      hlsl=hlsl_src,
+      hlsl_vertex_entry="vs_main",
+      hlsl_fragment_entry="ps_main",
+    ),
+  }
+  let b_hlsl_none = encode_gpu3d_pipeline(with_hlsl, None)
+  let b_hlsl_def = encode_gpu3d_pipeline(with_hlsl, Some(default_opts))
+  g3d_check(b_hlsl_none == b_hlsl_def, "hlsl with None options must emit default v0.2 tail + v0.4 hlsl tail")
+  let expected_tail_len = 4 + hlsl_src.length() + 4 + 7 + 4 + 7
+  g3d_check(
+    b_hlsl_none.length() == b_def_opts.length() + expected_tail_len,
+    "v0.4 hlsl tail byte length must match three length-prefixed strings",
+  )
+  // Prefix before v0.4 tail must match b_def_opts byte-for-byte.
+  for i in 0..<b_def_opts.length() {
+    g3d_check(b_hlsl_none[i] == b_def_opts[i], "prefix before hlsl tail must match v0.2 bytes")
+  }
+}
+
+test "ui: gpu3d pipeline golden bytes match D3D11 host test" {
+  // Golden bytes shared verbatim with `GOLDEN_PIPE_HEX` in `packages/host/tests/win_gpu3d_test.cpp`.
+  let hlsl = "float4 vs(float2 p:ATTR0):SV_Position{return float4(p,0.5,1);}\nfloat4 ps():SV_Target{return float4(0,1,1,1);}"
+  let desc = Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(hlsl=hlsl, hlsl_vertex_entry="vs", hlsl_fragment_entry="ps"),
+    vertex_layout: Gpu3dVertexLayout::{
+      stride: 8,
+      attrs: [Gpu3dVertexAttr::{ location: 0, format: Gpu3dVertexFormat::Float32x2, offset: 0 }],
+    },
+  }
+  let got = encode_gpu3d_pipeline(desc, None)
+  let golden_hex =
+    "0000000000000000000000000700000076735f6d61696e0700000066735f6d61696e0000000000000000080000000100000000000000010000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000010000000000000000000000010000000000000000000000000000000000000000000000010000000800000000000000000000006d000000666c6f61743420767328666c6f61743220703a4154545230293a53565f506f736974696f6e7b72657475726e20666c6f61743428702c302e352c31293b7d0a666c6f61743420707328293a53565f5461726765747b72657475726e20666c6f61743428302c312c312c31293b7d020000007673020000007073"
+  g3d_check(got.length() * 2 == golden_hex.length(), "golden byte length")
+  let hex_digit = fn(c : Int) -> Int { if c >= 97 { c - 87 } else { c - 48 } }
+  for i in 0..<got.length() {
+    let want = (hex_digit(golden_hex.code_unit_at(i * 2)) << 4) | hex_digit(golden_hex.code_unit_at(i * 2 + 1))
+    g3d_check(got[i].to_int() == want, "golden byte mismatch at \{i}")
+  }
 }

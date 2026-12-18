@@ -114,6 +114,54 @@ let hair_msl : String =
 "  return float4(c, 1.0);\n" +
 "}\n"
 
+let hair_hlsl : String =
+"cbuffer Uniforms : register(b0) { float4 params; };\n" +
+"struct VIn {\n" +
+"  float2 seg_side : ATTR0;\n" +
+"  float4 root_len : ATTR1;\n" +
+"  float4 dir_phase : ATTR2;\n" +
+"};\n" +
+"struct VOut {\n" +
+"  float4 pos : SV_Position;\n" +
+"  float t : TEXCOORD0;\n" +
+"  float shade : TEXCOORD1;\n" +
+"  float hue : TEXCOORD2;\n" +
+"};\n" +
+"VOut hair_vs(VIn v) {\n" +
+"  float t = v.seg_side.x;\n" +
+"  float side = v.seg_side.y;\n" +
+"  float3 root = v.root_len.xyz;\n" +
+"  float len = v.root_len.w;\n" +
+"  float3 dir = normalize(v.dir_phase.xyz);\n" +
+"  float phase = v.dir_phase.w;\n" +
+"  float time = params.x;\n" +
+"  float aspect = params.y;\n" +
+"  float bend = t * t;\n" +
+"  float sway_x = sin(time * 2.4 + phase + root.x * 3.1) * 0.14 * bend;\n" +
+"  float sway_y = cos(time * 1.9 + phase * 1.3 + root.z * 2.7) * 0.06 * bend;\n" +
+"  float3 p = root + dir * (len * t) + float3(sway_x, sway_y - 0.18 * bend, 0.0);\n" +
+"  float3 view_pos = p - float3(0.0, 0.0, 2.35);\n" +
+"  float inv_z = 1.0 / max(0.35, -view_pos.z);\n" +
+"  float2 ndc = float2(view_pos.x * 1.65 * inv_z / aspect, view_pos.y * 1.65 * inv_z);\n" +
+"  float width = (0.0042 * (1.0 - 0.72 * t)) * inv_z;\n" +
+"  float2 perp = normalize(float2(-dir.y, dir.x + 0.001));\n" +
+"  ndc += perp * (side * width / float2(aspect, 1.0));\n" +
+"  float depth = saturate((-view_pos.z - 0.5) / 4.0);\n" +
+"  VOut o;\n" +
+"  o.pos = float4(ndc, depth, 1.0);\n" +
+"  o.t = t;\n" +
+"  o.shade = clamp(0.45 + 0.55 * dot(normalize(dir + float3(0.2, 0.6, 0.8)), float3(0.3, 0.7, 0.65)), 0.15, 1.0);\n" +
+"  o.hue = frac(phase * 0.15915494);\n" +
+"  return o;\n" +
+"}\n" +
+"float4 hair_fs(VOut v) : SV_Target {\n" +
+"  float3 root_col = float3(0.16, 0.10, 0.07);\n" +
+"  float3 tip_col = lerp(float3(0.76, 0.50, 0.28), float3(0.92, 0.74, 0.48), v.hue);\n" +
+"  float spec = pow(max(0.0, 1.0 - abs(v.t - 0.55) * 2.4), 3.0) * 0.28;\n" +
+"  float3 c = lerp(root_col, tip_col, v.t) * v.shade + float3(spec, spec, spec);\n" +
+"  return float4(c, 1.0);\n" +
+"}\n"
+
 fn make_hair_pipeline() -> ui::Gpu3dPipeline {
   match ui::Gpu3dPipeline::new(
     ui::Gpu3dPipelineDesc::{
@@ -122,6 +170,9 @@ fn make_hair_pipeline() -> ui::Gpu3dPipeline {
         msl=hair_msl,
         msl_vertex_entry="hair_vs",
         msl_fragment_entry="hair_fs",
+        hlsl=hair_hlsl,
+        hlsl_vertex_entry="hair_vs",
+        hlsl_fragment_entry="hair_fs",
       ),
       uniform_blocks: [(0, "Uniforms")],
       has_depth: true,

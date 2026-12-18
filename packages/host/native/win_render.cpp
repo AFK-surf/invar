@@ -45,6 +45,7 @@ extern "C" size_t invar_test_array_length(const void *p);
 #include "atlas_pages.h"
 #include "win_embed_sched.h"
 #include "win_shared_tex.h"
+#include "gpu3d_exec.h"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -7039,6 +7040,12 @@ static size_t win_mesh_ib_cap;
 static ID3D11RasterizerState *win_mesh_rs;
 static ID3D11BlendState *win_mesh_blend[7];
 
+static mb_gpu3d_exec win_gpu3d_exec;
+static void win_gpu3d_teardown(void);
+static inline void win_layer_tex_dropped(int32_t id) {
+  if (win_gpu3d_exec.dev > 0) mb_gpu3d_exec_invalidate_layer(&win_gpu3d_exec, id);
+}
+
 static ID3D11ShaderResourceView *mb_layer_srv(int id) {
   for (int i = 0; i < win_layers_n; i++)
     if (win_layers[i].id == id) return win_layers[i].srv;
@@ -7056,6 +7063,7 @@ static void win_layers_release(void) {
     ctx->VSSetShaderResources(0, 3, none);
   }
   for (int i = 0; i < win_layers_n; i++) {
+    win_layer_tex_dropped(win_layers[i].id);
     if (win_layers[i].srv) win_layers[i].srv->Release();
     if (win_layers[i].rt) win_layers[i].rt->Release();
     if (win_layers[i].t) win_layers[i].t->Release();
@@ -9448,7 +9456,10 @@ static double win_gpu_query_ms(const D3D11_QUERY_DATA_TIMESTAMP_DISJOINT *dj, UI
   return ms;
 }
 
+static int gpu_q_active = 0;
+
 static void gpu_q_free(void) {
+  gpu_q_active = 0;
   for (int i = 0; i < MB_GPU_Q_SLOTS; i++) {
     if (gpu_q[i].disjoint) {
       gpu_q[i].disjoint->Release();
@@ -9533,10 +9544,12 @@ static int gpu_q_begin(void) {
   if (gpu_q[idx].in_flight) return -1;
   ctx->Begin(gpu_q[idx].disjoint);
   ctx->End(gpu_q[idx].ts_begin);
+  gpu_q_active = 1;
   return idx;
 }
 
 static void gpu_q_end(int idx) {
+  gpu_q_active = 0;
   if (idx < 0 || idx >= MB_GPU_Q_SLOTS || !ctx || !gpu_q_ok) return;
   ctx->End(gpu_q[idx].ts_end);
   ctx->End(gpu_q[idx].disjoint);
@@ -11271,6 +11284,7 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
     glass_free();
     blur_layers_release();
     win_layers_release();
+    win_gpu3d_teardown();
     release_pipeline();
     AcquireSRWLockExclusive(&dev_lock);
     ID3D11DeviceContext *old_ctx = ctx;
@@ -11382,6 +11396,7 @@ static void win_device_teardown(void) {
   mb_stream_device_lost();
   if (capture_device_changed) capture_device_changed(0);
   mb_atlas_lost();
+  win_gpu3d_teardown();
   win_layers_release();
   blur_layers_release();
   glass_free();
@@ -12366,6 +12381,7 @@ extern "C" void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) {
 
 extern "C" void mb_host_layer_destroy(int32_t id) {
   if (id <= 0) return;
+  win_layer_tex_dropped(id);
   if (win_layer_destroy_hook) win_layer_destroy_hook(id);
   for (int i = 0; i < win_layers_n; i++) {
     if (win_layers[i].id != id) continue;
@@ -12463,6 +12479,7 @@ static MBWinLayer *win_layer_ensure_bgra(int32_t id, int32_t pw, int32_t ph) {
   ID3D11ShaderResourceView *none[4] = {NULL, NULL, NULL, NULL};
   ctx->PSSetShaderResources(0, 4, none);
   if (!L->t || L->pw != pw || L->ph != ph || L->is_f16 != 0 || L->mipmaps) {
+    win_layer_tex_dropped(id);
     if (L->srv) L->srv->Release();
     if (L->rt) L->rt->Release();
     if (L->t) L->t->Release();
@@ -12608,6 +12625,7 @@ extern "C" int32_t mb_host_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph,
     }
     ID3D11ShaderResourceView *none[4] = {NULL, NULL, NULL, NULL};
     ctx->PSSetShaderResources(0, 4, none);
+    win_layer_tex_dropped(id);
     if (L->srv) L->srv->Release();
     if (L->rt) L->rt->Release();
     if (L->t) L->t->Release();
@@ -12862,6 +12880,7 @@ static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32
 
   int mips = (flags & 2) != 0;
   if (!L->t || L->pw != pw || L->ph != ph || L->is_f16 != want_f16 || L->mipmaps != mips) {
+    win_layer_tex_dropped(target_layer_id);
     if (L->srv) L->srv->Release();
     if (L->rt) L->rt->Release();
     if (L->t) L->t->Release();
@@ -13183,6 +13202,7 @@ extern "C" int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t pw, 
   int fresh = 0;
   if (!L->t || L->pw != pw || L->ph != ph) {
     fresh = 1;
+    win_layer_tex_dropped(target_layer_id);
     if (L->srv) L->srv->Release();
     if (L->rt) L->rt->Release();
     if (L->t) L->t->Release();
@@ -13362,4 +13382,579 @@ int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
   atlas_pages_n = n;
   return 1;
 }
+}
+
+// ---- 3D GPU passes into ShaderTarget (`mb_gpu3d_exec` over D3D11 host adoption) ----
+
+static const mb_gpu3d_host_api *win_gpu3d_api = NULL;
+static LONGLONG win_gpu3d_dev_gen = -1;
+static LONGLONG win_gpu3d_adopt_failed_gen = -1;
+static LONGLONG win_gpu3d_caps_gen = -1;
+static int32_t win_gpu3d_caps_cached = 0;
+static int win_gpu3d_timing_on = 0;
+static double win_gpu3d_last_cpu_ms = 0.0;
+static double win_gpu3d_last_gpu_ms = 0.0;
+#ifdef MB_NO_MOONBIT_H
+static int win_gpu3d_test_fail_device_lost = 0;
+#endif
+
+#define MB_GPU3D_Q_SLOTS 4
+static GpuQuerySlot gpu3d_q[MB_GPU3D_Q_SLOTS];
+static int gpu3d_q_head = 0, gpu3d_q_tail = 0, gpu3d_q_init_done = 0, gpu3d_q_ok = 0;
+
+static void gpu3d_q_free(void) {
+  for (int i = 0; i < MB_GPU3D_Q_SLOTS; i++) {
+    if (gpu3d_q[i].disjoint) {
+      gpu3d_q[i].disjoint->Release();
+      gpu3d_q[i].disjoint = NULL;
+    }
+    if (gpu3d_q[i].ts_begin) {
+      gpu3d_q[i].ts_begin->Release();
+      gpu3d_q[i].ts_begin = NULL;
+    }
+    if (gpu3d_q[i].ts_end) {
+      gpu3d_q[i].ts_end->Release();
+      gpu3d_q[i].ts_end = NULL;
+    }
+    gpu3d_q[i].in_flight = 0;
+  }
+  gpu3d_q_head = 0;
+  gpu3d_q_tail = 0;
+  gpu3d_q_init_done = 0;
+  gpu3d_q_ok = 0;
+  win_gpu3d_last_gpu_ms = 0.0;
+}
+
+static int gpu3d_q_ensure(void) {
+  if (gpu3d_q_init_done) return gpu3d_q_ok;
+  gpu3d_q_init_done = 1;
+  gpu3d_q_ok = 0;
+  // Never allocate timestamp queries on a software adapter (GetData stalls the render thread).
+  if (!dev || !ctx || win_device_is_software(dev)) return 0;
+  D3D11_QUERY_DESC dq = {};
+  dq.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+  D3D11_QUERY_DESC tq = {};
+  tq.Query = D3D11_QUERY_TIMESTAMP;
+  for (int i = 0; i < MB_GPU3D_Q_SLOTS; i++) {
+    if (FAILED(dev->CreateQuery(&dq, &gpu3d_q[i].disjoint)) || !gpu3d_q[i].disjoint ||
+        FAILED(dev->CreateQuery(&tq, &gpu3d_q[i].ts_begin)) || !gpu3d_q[i].ts_begin ||
+        FAILED(dev->CreateQuery(&tq, &gpu3d_q[i].ts_end)) || !gpu3d_q[i].ts_end) {
+      gpu3d_q_free();
+      gpu3d_q_init_done = 1;
+      gpu3d_q_ok = 0;
+      return 0;
+    }
+    gpu3d_q[i].in_flight = 0;
+  }
+  gpu3d_q_head = 0;
+  gpu3d_q_tail = 0;
+  gpu3d_q_ok = 1;
+  return 1;
+}
+
+static void gpu3d_q_poll(void) {
+  if (!gpu3d_q_ok || !ctx) return;
+  for (int n = 0; n < MB_GPU3D_Q_SLOTS; n++) {
+    GpuQuerySlot *s = &gpu3d_q[gpu3d_q_head];
+    if (!s->in_flight) break;
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj = {};
+    UINT64 t0 = 0, t1 = 0;
+    HRESULT hr_d = ctx->GetData(s->disjoint, &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (hr_d == S_FALSE) break;
+    if (FAILED(hr_d)) {
+      s->in_flight = 0;
+      gpu3d_q_head = (gpu3d_q_head + 1) % MB_GPU3D_Q_SLOTS;
+      continue;
+    }
+    HRESULT hr_0 = ctx->GetData(s->ts_begin, &t0, sizeof t0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (hr_0 == S_FALSE) break;
+    HRESULT hr_1 = ctx->GetData(s->ts_end, &t1, sizeof t1, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+    if (hr_1 == S_FALSE) break;
+    if (hr_0 == S_OK && hr_1 == S_OK) {
+      double ms = win_gpu_query_ms(&dj, t0, t1);
+      if (ms >= 0.0) win_gpu3d_last_gpu_ms = ms;
+    }
+    s->in_flight = 0;
+    gpu3d_q_head = (gpu3d_q_head + 1) % MB_GPU3D_Q_SLOTS;
+  }
+}
+
+static int gpu3d_q_begin(void) {
+  if (!win_gpu3d_timing_on || gpu_q_active || !gpu3d_q_ensure()) return -1;
+  gpu3d_q_poll();
+  int idx = gpu3d_q_tail;
+  if (gpu3d_q[idx].in_flight) return -1;
+  ctx->Begin(gpu3d_q[idx].disjoint);
+  ctx->End(gpu3d_q[idx].ts_begin);
+  return idx;
+}
+
+static void gpu3d_q_end(int idx) {
+  if (idx < 0 || idx >= MB_GPU3D_Q_SLOTS || !ctx || !gpu3d_q_ok) return;
+  ctx->End(gpu3d_q[idx].ts_end);
+  ctx->End(gpu3d_q[idx].disjoint);
+  gpu3d_q[idx].in_flight = 1;
+  gpu3d_q_tail = (idx + 1) % MB_GPU3D_Q_SLOTS;
+}
+
+static void win_gpu3d_teardown(void) {
+  gpu3d_q_free();
+  mb_gpu3d_exec_reset(&win_gpu3d_exec);
+  win_gpu3d_dev_gen = -1;
+  win_gpu3d_adopt_failed_gen = -1;
+  win_gpu3d_caps_gen = -1;
+  win_gpu3d_caps_cached = 0;
+}
+
+static int win_gpu3d_fmt_from_dxgi(DXGI_FORMAT fmt) {
+  switch (fmt) {
+    case DXGI_FORMAT_B8G8R8A8_UNORM: return MB_GPU3D_FMT_BGRA8_UNORM;
+    case DXGI_FORMAT_R8G8B8A8_UNORM: return MB_GPU3D_FMT_RGBA8_UNORM;
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: return MB_GPU3D_FMT_RGBA8_UNORM_SRGB;
+    case DXGI_FORMAT_R16G16_FLOAT: return MB_GPU3D_FMT_RG16_FLOAT;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: return MB_GPU3D_FMT_RGBA16_FLOAT;
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: return MB_GPU3D_FMT_RGBA32_FLOAT;
+    default: return MB_GPU3D_FMT_NONE;
+  }
+}
+
+// Note: `mb_stream_srv` may lazily allocate/release stream textures or run a video processor blit
+// on `ctx`, so this lookup callback has side effects and must only run on the render thread.
+static int win_gpu3d_lookup_tex(void *u, int32_t tid, mb_gpu3d_host_texture *out) {
+  (void)u;
+  if (tid <= 0 || !out) return 0;
+  ID3D11ShaderResourceView *srv =
+      tid > MB_LAYER_TEX    ? mb_layer_srv(tid - MB_LAYER_TEX)
+      : tid > MB_STREAM_TEX ? (ID3D11ShaderResourceView *)mb_stream_srv(tid - MB_STREAM_TEX)
+                            : (ID3D11ShaderResourceView *)mb_image_srv(tid);
+  if (!srv) return 0;
+  ID3D11Resource *res = NULL;
+  srv->GetResource(&res);
+  if (!res) return 0;
+  ID3D11Texture2D *tex = NULL;
+  HRESULT hr = res->QueryInterface(__uuidof(ID3D11Texture2D), (void **)&tex);
+  res->Release();
+  if (FAILED(hr) || !tex) return 0;
+  D3D11_TEXTURE2D_DESC td = {};
+  tex->GetDesc(&td);
+  int fmt = win_gpu3d_fmt_from_dxgi(td.Format);
+  if (fmt == MB_GPU3D_FMT_NONE || td.ArraySize != 1 || td.SampleDesc.Count != 1) {
+    tex->Release();
+    return 0;
+  }
+  out->struct_size = (uint32_t)sizeof(*out);
+  out->texture = (void *)tex;
+  out->w = (int)td.Width;
+  out->h = (int)td.Height;
+  out->fmt = fmt;
+  out->levels = (int)td.MipLevels;
+  tex->Release();
+  return 1;
+}
+
+static int win_gpu3d_ensure_ready(void) {
+  if (warm_thread || !win_gpu3d_api || !dev || !ctx) return 0;
+  LONGLONG cur_gen = InterlockedCompareExchange64(&g_device_gen, 0, 0);
+  if (win_gpu3d_exec.dev > 0 && win_gpu3d_dev_gen == cur_gen) return 1;
+  if (win_gpu3d_adopt_failed_gen == cur_gen) return 0;
+  // Device generation changed (teardown/rebuild or offscreen re-init): reset before adopting.
+  gpu3d_q_free();
+  mb_gpu3d_exec_reset(&win_gpu3d_exec);
+  win_gpu3d_dev_gen = -1;
+  win_gpu3d_caps_gen = -1;
+  win_gpu3d_caps_cached = 0;
+  if (!mb_gpu3d_exec_init(&win_gpu3d_exec, win_gpu3d_api, MB_GPU3D_HOST_D3D11, (void *)dev, (void *)ctx,
+                          MB_GPU3D_FMT_BGRA8_UNORM, MB_LAYER_TEX)) {
+    win_gpu3d_adopt_failed_gen = cur_gen;
+    return 0;
+  }
+  win_gpu3d_dev_gen = cur_gen;
+  return 1;
+}
+
+// Allocates a fresh D3D11 layer texture + RTV + SRV for a 3D pass without mutating `win_layers`
+// yet, so a failed or device-lost pass never leaves a half-built layer entry behind.
+static int win_layer_alloc_3d(int pw, int ph, int want_f16, int mips, ID3D11Texture2D **out_t,
+                              ID3D11RenderTargetView **out_rt, ID3D11ShaderResourceView **out_srv) {
+  *out_t = NULL;
+  *out_rt = NULL;
+  *out_srv = NULL;
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = (UINT)pw;
+  td.Height = (UINT)ph;
+  td.ArraySize = 1;
+  td.MipLevels = mips ? 0 : 1;
+  if (mips) td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+  td.Format = want_f16 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_B8G8R8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_DEFAULT;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  ID3D11Texture2D *nt = NULL;
+  HRESULT hr = dev->CreateTexture2D(&td, NULL, &nt);
+  if (FAILED(hr) || !nt) {
+    if (is_device_lost_hr(hr)) win_handle_device_lost();
+    return 0;
+  }
+  ID3D11RenderTargetView *nrt = NULL;
+  hr = dev->CreateRenderTargetView(nt, NULL, &nrt);
+  if (FAILED(hr) || !nrt) {
+    nt->Release();
+    if (is_device_lost_hr(hr)) win_handle_device_lost();
+    return 0;
+  }
+  ID3D11ShaderResourceView *nsrv = NULL;
+  hr = dev->CreateShaderResourceView(nt, NULL, &nsrv);
+  if (FAILED(hr) || !nsrv) {
+    nrt->Release();
+    nt->Release();
+    if (is_device_lost_hr(hr)) win_handle_device_lost();
+    return 0;
+  }
+  *out_t = nt;
+  *out_rt = nrt;
+  *out_srv = nsrv;
+  return 1;
+}
+
+// Commits a newly allocated 3D target texture into `win_layers` (never called after device loss).
+static int win_layer_commit_3d(int32_t id, int pw, int ph, int want_f16, int mips, ID3D11Texture2D *nt,
+                               ID3D11RenderTargetView *nrt, ID3D11ShaderResourceView *nsrv) {
+  MBWinLayer *L = NULL;
+  for (int i = 0; i < win_layers_n; i++) {
+    if (win_layers[i].id == id) {
+      L = &win_layers[i];
+      break;
+    }
+  }
+  if (!L) {
+    if (win_layers_n == win_layers_cap) {
+      int ncap = win_layers_cap ? win_layers_cap * 2 : 16;
+      MBWinLayer *grown = (MBWinLayer *)realloc(win_layers, (size_t)ncap * sizeof *win_layers);
+      if (!grown) return 0;
+      win_layers = grown;
+      win_layers_cap = ncap;
+    }
+    L = &win_layers[win_layers_n++];
+    memset(L, 0, sizeof *L);
+    L->id = id;
+  } else {
+    if (ctx) {
+      ID3D11ShaderResourceView *none[4] = {NULL, NULL, NULL, NULL};
+      ctx->PSSetShaderResources(0, 4, none);
+    }
+    if (L->srv) L->srv->Release();
+    if (L->rt) L->rt->Release();
+    if (L->t) L->t->Release();
+  }
+  L->t = nt;
+  L->rt = nrt;
+  L->srv = nsrv;
+  L->pw = pw;
+  L->ph = ph;
+  L->is_f16 = want_f16;
+  L->mipmaps = mips;
+  return 1;
+}
+
+extern "C" {
+int32_t mb_host_gpu3d_set_api(const void *api_ptr) {
+  if (!api_ptr) {
+    win_gpu3d_teardown();
+    win_gpu3d_api = NULL;
+    return 1;
+  }
+  const mb_gpu3d_host_api *api = (const mb_gpu3d_host_api *)api_ptr;
+  if (win_gpu3d_api == api) {
+    (void)win_gpu3d_ensure_ready();
+    return 1;
+  }
+  // Refuse swapping to a different function table while one is already installed.
+  if (win_gpu3d_api != NULL) return 0;
+  if (!mb_gpu3d_api_valid(api)) return 0;
+  win_gpu3d_teardown();
+  win_gpu3d_api = api;
+  (void)win_gpu3d_ensure_ready();
+  return 1;
+}
+
+int32_t mb_host_gpu3d_caps(void) {
+  if (!win_gpu3d_ensure_ready()) return 0;
+  LONGLONG cur_gen = InterlockedCompareExchange64(&g_device_gen, 0, 0);
+  if (win_gpu3d_caps_gen == cur_gen) return win_gpu3d_caps_cached;
+  int32_t caps = mb_gpu3d_exec_caps_bits(&win_gpu3d_exec);
+  if ((caps & MB_GPU3D_CAP_MSAA_4X) != 0) {
+    UINT q = 0;
+    HRESULT hr = dev->CheckMultisampleQualityLevels(DXGI_FORMAT_B8G8R8A8_UNORM, 4, &q);
+    if (FAILED(hr) || q == 0) caps &= ~MB_GPU3D_CAP_MSAA_4X;
+  }
+  win_gpu3d_caps_cached = caps;
+  win_gpu3d_caps_gen = cur_gen;
+  return caps;
+}
+
+int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len) {
+  if (!win_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_buffer_create(&win_gpu3d_exec, id, usage, data, len);
+}
+
+int32_t mb_host_gpu3d_buffer_update(int32_t id, int64_t offset, const uint8_t *data, int64_t len) {
+  if (!win_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_buffer_update(&win_gpu3d_exec, id, offset, data, len);
+}
+
+void mb_host_gpu3d_buffer_destroy(int32_t id) {
+  if (win_gpu3d_exec.dev <= 0) return;
+  mb_gpu3d_exec_buffer_destroy(&win_gpu3d_exec, id);
+}
+
+int32_t mb_host_gpu3d_sampler_create(int32_t id, int32_t wrap_s, int32_t wrap_t, int32_t mag_f, int32_t min_f,
+                                     int32_t cmp_f) {
+  if (!win_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_sampler_create(&win_gpu3d_exec, id, wrap_s, wrap_t, mag_f, min_f, cmp_f);
+}
+
+void mb_host_gpu3d_sampler_destroy(int32_t id) {
+  if (win_gpu3d_exec.dev <= 0) return;
+  mb_gpu3d_exec_sampler_destroy(&win_gpu3d_exec, id);
+}
+
+int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t len) {
+  if (!win_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_pipeline_create(&win_gpu3d_exec, id, desc, len);
+}
+
+void mb_host_gpu3d_pipeline_destroy(int32_t id) {
+  if (win_gpu3d_exec.dev <= 0) return;
+  mb_gpu3d_exec_pipeline_destroy(&win_gpu3d_exec, id);
+}
+
+int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
+                               const uint8_t *pass_bytes, int64_t pass_len) {
+  if (target_layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || !pass_bytes || pass_len <= 0) return 0;
+  if (!win_gpu3d_ensure_ready()) return 0;
+
+  int want_f16 = (target_flags & MB_GPU3D_TARGET_FLOAT16) != 0 ? 1 : 0;
+  int has_depth = (target_flags & MB_GPU3D_TARGET_DEPTH) != 0 ? 1 : 0;
+  int samples = (target_flags & MB_GPU3D_TARGET_MSAA_4X) ? 4 : 1;
+  int mips = ((target_flags & MB_GPU3D_TARGET_MIPMAPS) != 0 && (phys_w > 1 || phys_h > 1)) ? 1 : 0;
+  int gpu_fmt = want_f16 ? MB_GPU3D_FMT_RGBA16_FLOAT : MB_GPU3D_FMT_BGRA8_UNORM;
+  int depth_fmt = has_depth ? MB_GPU3D_FMT_DEPTH24_STENCIL8 : MB_GPU3D_FMT_NONE;
+
+  // Check if an existing layer texture matches; never hold `MBWinLayer *` across alloc/loss.
+  ID3D11Texture2D *dst = NULL;
+  ID3D11RenderTargetView *new_rt = NULL;
+  ID3D11ShaderResourceView *dst_srv = NULL;
+  int allocated_new = 0;
+  for (int i = 0; i < win_layers_n; i++) {
+    if (win_layers[i].id == target_layer_id) {
+      if (win_layers[i].t && win_layers[i].pw == phys_w && win_layers[i].ph == phys_h &&
+          win_layers[i].is_f16 == want_f16 && win_layers[i].mipmaps == mips) {
+        dst = win_layers[i].t;
+        dst_srv = win_layers[i].srv;
+      }
+      break;
+    }
+  }
+  if (!dst) {
+    if (!win_layer_alloc_3d(phys_w, phys_h, want_f16, mips, &dst, &new_rt, &dst_srv)) return 0;
+    allocated_new = 1;
+  }
+
+  D3D11_TEXTURE2D_DESC td = {};
+  dst->GetDesc(&td);
+  mb_gpu3d_host_texture target_htex;
+  memset(&target_htex, 0, sizeof(target_htex));
+  target_htex.struct_size = (uint32_t)sizeof(target_htex);
+  target_htex.texture = (void *)dst;
+  target_htex.w = phys_w;
+  target_htex.h = phys_h;
+  target_htex.fmt = gpu_fmt;
+  target_htex.levels = (int)td.MipLevels;
+
+  LARGE_INTEGER qf = {}, q0 = {}, q1 = {};
+  QueryPerformanceFrequency(&qf);
+  QueryPerformanceCounter(&q0);
+  int qslot = gpu3d_q_begin();
+
+  int ok = mb_gpu3d_exec_pass(&win_gpu3d_exec, target_layer_id, &target_htex, allocated_new, depth_fmt, samples,
+                              pass_bytes, pass_len, win_gpu3d_lookup_tex, NULL, (void *)ctx);
+
+  int sim_lost = 0;
+#ifdef MB_NO_MOONBIT_H
+  sim_lost = win_gpu3d_test_fail_device_lost;
+  win_gpu3d_test_fail_device_lost = 0;
+#endif
+  HRESULT removed_hr = (!ok && dev) ? dev->GetDeviceRemovedReason() : S_OK;
+  if (sim_lost || is_device_lost_hr(removed_hr)) {
+    // Hard rule: on device loss, drop any uncommitted local texture, handle loss, and return 0
+    // immediately without touching `win_layers`, `win_gpu3d_exec`, old `ctx`, or `GenerateMips`.
+    if (allocated_new) {
+      if (dst_srv) dst_srv->Release();
+      if (new_rt) new_rt->Release();
+      if (dst) dst->Release();
+    }
+    win_handle_device_lost();
+    return 0;
+  }
+
+  if (ok && mips && dst_srv) {
+    ctx->GenerateMips(dst_srv);
+  }
+  gpu3d_q_end(qslot);
+  QueryPerformanceCounter(&q1);
+  if (qf.QuadPart > 0) {
+    win_gpu3d_last_cpu_ms = (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
+  }
+
+  if (!ok) {
+    if (allocated_new) {
+      win_layer_tex_dropped(target_layer_id);
+      if (dst_srv) dst_srv->Release();
+      if (new_rt) new_rt->Release();
+      if (dst) dst->Release();
+    }
+    return 0;
+  }
+
+  if (allocated_new) {
+    if (!win_layer_commit_3d(target_layer_id, phys_w, phys_h, want_f16, mips, dst, new_rt, dst_srv)) {
+      win_layer_tex_dropped(target_layer_id);
+      if (dst_srv) dst_srv->Release();
+      if (new_rt) new_rt->Release();
+      if (dst) dst->Release();
+      return 0;
+    }
+  }
+  slots_invalidate_layer(target_layer_id);
+  for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+  off_ok = 0;
+  return 1;
+}
+
+void mb_host_gpu3d_reset(void) {
+  win_gpu3d_teardown();
+}
+
+uint64_t mb_host_gpu3d_rt_mem_bytes(void) {
+  return mb_gpu3d_exec_rt_mem_bytes(&win_gpu3d_exec);
+}
+
+void mb_host_gpu3d_live_counts(int32_t *out5) {
+  if (!out5) return;
+  mb_gpu3d_live_counts c = mb_gpu3d_exec_live_counts(&win_gpu3d_exec);
+  out5[0] = c.buffers;
+  out5[1] = c.samplers;
+  out5[2] = c.pipelines;
+  out5[3] = c.rts;
+  out5[4] = c.texs;
+}
+
+void mb_host_gpu3d_set_timing(int32_t on) {
+  win_gpu3d_timing_on = on ? 1 : 0;
+  if (!win_gpu3d_timing_on) win_gpu3d_last_gpu_ms = 0.0;
+}
+
+void mb_host_gpu3d_last_timing(double *out2) {
+  if (!out2) return;
+  gpu3d_q_poll();
+  out2[0] = win_gpu3d_last_cpu_ms;
+  out2[1] = win_gpu3d_last_gpu_ms;
+}
+
+#ifdef MB_NO_MOONBIT_H
+// Test & benchmark helpers for `win_gpu3d_test.cpp`.
+void mb_test_win_gpu3d_fail_next_pass_device_lost(void) {
+  win_gpu3d_test_fail_device_lost = 1;
+}
+
+int32_t mb_test_win_gpu3d_queries_created(void) {
+  return gpu3d_q_ok ? 1 : 0;
+}
+
+int32_t mb_test_win_gpu3d_adapter_info(char *buf, int32_t cap, int32_t *is_sw_out) {
+  int sw = dev ? win_device_is_software(dev) : 1;
+  if (is_sw_out) *is_sw_out = sw ? 1 : 0;
+  if (!buf || cap <= 0 || !dev) return 0;
+  char name[256] = "?";
+  DXGI_ADAPTER_DESC desc = {};
+  IDXGIDevice *xd = NULL;
+  if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&xd)) && xd) {
+    IDXGIAdapter *ad = NULL;
+    if (SUCCEEDED(xd->GetAdapter(&ad)) && ad) {
+      if (SUCCEEDED(ad->GetDesc(&desc))) {
+        WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, name, (int)sizeof name, NULL, NULL);
+      }
+      ad->Release();
+    }
+    xd->Release();
+  }
+  D3D_FEATURE_LEVEL fl = dev->GetFeatureLevel();
+  const char *fl_str = fl == D3D_FEATURE_LEVEL_11_1   ? "11_1"
+                       : fl == D3D_FEATURE_LEVEL_11_0 ? "11_0"
+                       : fl == D3D_FEATURE_LEVEL_10_1 ? "10_1"
+                       : fl == D3D_FEATURE_LEVEL_10_0 ? "10_0"
+                                                      : "other";
+  snprintf(buf, (size_t)cap, "adapter \"%s\" vendor=0x%04x device=0x%04x driver=%s fl=%s", name,
+           (unsigned)desc.VendorId, (unsigned)desc.DeviceId, sw ? "software" : "hardware", fl_str);
+  return 1;
+}
+
+// Read back a single mip level of a layer texture (used by win_gpu3d_test to verify GenerateMips).
+int32_t mb_test_win_layer_read_mip_rgba(int32_t id, int32_t mip, uint8_t *out, int32_t max_len) {
+  if (!dev || !ctx || id <= 0 || mip < 0 || !out || max_len <= 0) return 0;
+  MBWinLayer *L = NULL;
+  for (int i = 0; i < win_layers_n; i++) {
+    if (win_layers[i].id == id) {
+      L = &win_layers[i];
+      break;
+    }
+  }
+  if (!L || !L->t) return 0;
+  D3D11_TEXTURE2D_DESC td = {};
+  L->t->GetDesc(&td);
+  if ((UINT)mip >= td.MipLevels) return 0;
+  UINT mw = td.Width >> mip;
+  UINT mh = td.Height >> mip;
+  if (mw < 1) mw = 1;
+  if (mh < 1) mh = 1;
+  int bpp = (td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) ? 8 : 4;
+  int32_t need = (int32_t)(mw * mh * (UINT)bpp);
+  if (max_len < need) return 0;
+  D3D11_TEXTURE2D_DESC sd = {};
+  sd.Width = mw;
+  sd.Height = mh;
+  sd.MipLevels = 1;
+  sd.ArraySize = 1;
+  sd.Format = td.Format;
+  sd.SampleDesc.Count = 1;
+  sd.Usage = D3D11_USAGE_STAGING;
+  sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ID3D11Texture2D *stg = NULL;
+  if (FAILED(dev->CreateTexture2D(&sd, NULL, &stg)) || !stg) return 0;
+  ctx->CopySubresourceRegion(stg, 0, 0, 0, 0, L->t, (UINT)mip, NULL);
+  D3D11_MAPPED_SUBRESOURCE mr = {};
+  if (FAILED(ctx->Map(stg, 0, D3D11_MAP_READ, 0, &mr))) {
+    stg->Release();
+    return 0;
+  }
+  const uint8_t *src = (const uint8_t *)mr.pData;
+  for (UINT y = 0; y < mh; y++) {
+    const uint8_t *row = src + y * mr.RowPitch;
+    uint8_t *dst_row = out + y * mw * (UINT)bpp;
+    if (td.Format == DXGI_FORMAT_B8G8R8A8_UNORM) {
+      for (UINT x = 0; x < mw; x++) {
+        dst_row[x * 4 + 0] = row[x * 4 + 2];
+        dst_row[x * 4 + 1] = row[x * 4 + 1];
+        dst_row[x * 4 + 2] = row[x * 4 + 0];
+        dst_row[x * 4 + 3] = row[x * 4 + 3];
+      }
+    } else {
+      memcpy(dst_row, row, mw * (UINT)bpp);
+    }
+  }
+  ctx->Unmap(stg, 0);
+  stg->Release();
+  return need;
+}
+#endif
 }

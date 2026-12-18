@@ -447,6 +447,7 @@ test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanc
       },
     },
     gpu::PipelineOptions::{
+      ..gpu::PipelineOptions::default(),
       polygon_offset_enabled: false,
       polygon_offset_factor: 0.0,
       polygon_offset_units: 0.0,
@@ -1769,4 +1770,130 @@ test "host_gpu3d: film two-frame draw_3d clear-color change repaints bound shade
   h3d_check(png_red != png_blue, "second draw_3d clear color must change rendered shader_view output")
   h3d_check(png_blue == png_blue_ref, "second frame after draw_3d must match fresh blue frame byte-for-byte")
   ui::shader_clear_all()
+}
+
+test "host_gpu3d: ui::gpu3d HLSL pipeline descriptor matches gpu v0.4 wire format" {
+  let captured : Array[Bytes] = []
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, desc) {
+      captured.push(desc)
+      true
+    },
+    fn(_) { () },
+    fn(_, _, _, _, _) { true },
+    fn() { () },
+  )
+  let glsl_vs = "#version 300 es\nlayout(location=0) in vec2 p;\nvoid main(){ gl_Position = vec4(p, 0.0, 1.0); }\n"
+  let glsl_fs = "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main(){ o = vec4(1.0, 0.0, 0.0, 1.0); }\n"
+  let hlsl_src = "float4 vs_main(float2 p : ATTR0) : SV_Position { return float4(p, 0.0, 1.0); }\nfloat4 ps_main() : SV_Target { return float4(1, 0, 0, 1); }\n"
+  let layout = ui::Gpu3dVertexLayout::{
+    stride: 8,
+    attrs: [ui::Gpu3dVertexAttr::{ location: 0, format: ui::Gpu3dVertexFormat::Float32x2, offset: 0 }],
+  }
+  let base_no_hlsl = ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(glsl_vertex=glsl_vs, glsl_fragment=glsl_fs),
+    vertex_layout: layout,
+  }
+  let base_hlsl = ui::Gpu3dPipelineDesc::{
+    ..base_no_hlsl,
+    shader: ui::Gpu3dShaderSource::per_backend(
+      glsl_vertex=glsl_vs,
+      glsl_fragment=glsl_fs,
+      hlsl=hlsl_src,
+      hlsl_vertex_entry="vs_main",
+      hlsl_fragment_entry="ps_main",
+    ),
+  }
+  let custom_opts = ui::Gpu3dPipelineOptions::{
+    polygon_offset_enabled: true,
+    polygon_offset_factor: 1.5,
+    polygon_offset_units: 2.0,
+    vertex_streams: [
+      ui::Gpu3dVertexStream::{
+        stride: 8,
+        step_mode: ui::Gpu3dVertexStepMode::Vertex,
+        attrs: layout.attrs,
+      },
+    ],
+  }
+  let p1 = ui::Gpu3dPipeline::new(base_no_hlsl)
+  let p2 = ui::Gpu3dPipeline::new(base_no_hlsl, options=Some(ui::Gpu3dPipelineOptions::default()))
+  let p3 = ui::Gpu3dPipeline::new(base_hlsl)
+  let p4 = ui::Gpu3dPipeline::new(base_hlsl, options=Some(ui::Gpu3dPipelineOptions::default()))
+  let p5 = ui::Gpu3dPipeline::new(base_no_hlsl, options=Some(custom_opts))
+  let p6 = ui::Gpu3dPipeline::new(base_hlsl, options=Some(custom_opts))
+  h3d_check(p1 is Some(_) && p2 is Some(_) && p3 is Some(_) && p4 is Some(_) && p5 is Some(_) && p6 is Some(_), "all 6 captures must succeed")
+  h3d_check(captured.length() == 6, "6 pipeline descriptors captured")
+  let b_no_hlsl_none = captured[0]
+  let b_no_hlsl_def = captured[1]
+  let b_hlsl_none = captured[2]
+  let b_hlsl_def = captured[3]
+  let b_no_hlsl_opts = captured[4]
+  let b_hlsl_opts = captured[5]
+  // 1. HLSL with None options must match HLSL with default options byte-for-byte.
+  h3d_check(b_hlsl_none == b_hlsl_def, "hlsl + None opts must equal hlsl + default opts")
+  // 2. HLSL tail appended after v0.2 tail must be identical whether opts is None/default or custom.
+  let tail_len = 4 + hlsl_src.length() + 4 + 7 + 4 + 7
+  h3d_check(b_hlsl_none.length() == b_no_hlsl_def.length() + tail_len, "default opts hlsl tail len")
+  h3d_check(b_hlsl_opts.length() == b_no_hlsl_opts.length() + tail_len, "custom opts hlsl tail len")
+  for i in 0..<b_no_hlsl_def.length() {
+    h3d_check(b_hlsl_none[i] == b_no_hlsl_def[i], "default opts prefix mismatch")
+  }
+  for i in 0..<b_no_hlsl_opts.length() {
+    h3d_check(b_hlsl_opts[i] == b_no_hlsl_opts[i], "custom opts prefix mismatch")
+  }
+  // 3. Also verify gpu::Device accepts the same descriptor + PipelineOptions with hlsl when a device is available.
+  let msl_min = "#include <metal_stdlib>\nusing namespace metal;\nstruct VIn { float2 pos [[attribute(0)]]; };\nvertex float4 vs_main(VIn in [[stage_in]]) { return float4(in.pos, 0.0, 1.0); }\nfragment float4 fs_main() { return float4(1.0, 0.0, 0.0, 1.0); }\n"
+  match gpu::Device::new_headless() {
+    Ok(dev) => {
+      let gdesc = gpu::PipelineDesc::{
+        glsl_vertex: glsl_vs,
+        glsl_fragment: glsl_fs,
+        msl_source: msl_min,
+        msl_vertex_entry: "vs_main",
+        msl_fragment_entry: "fs_main",
+        uniform_blocks: [],
+        texture_bindings: [],
+        vertex_layout: gpu::VertexBufferLayout::{
+          stride: 8,
+          attrs: [gpu::VertexAttr::{ location: 0, format: gpu::VertexFormat::Float32x2, offset: 0 }],
+        },
+        color_format: gpu::TextureFormat::Rgba8Unorm,
+        has_depth: false,
+        sample_count: 1,
+        topology: gpu::PrimitiveTopology::TriangleList,
+        cull_mode: gpu::CullMode::None,
+        front_face: gpu::FrontFace::Ccw,
+        depth_state: gpu::DepthState::{ test_enabled: false, write_enabled: false, compare: gpu::CompareFunc::Always },
+        blend_state: gpu::BlendState::{
+          enabled: false,
+          src_rgb: gpu::BlendFactor::One,
+          dst_rgb: gpu::BlendFactor::Zero,
+          op_rgb: gpu::BlendOp::Add,
+          src_alpha: gpu::BlendFactor::One,
+          dst_alpha: gpu::BlendFactor::Zero,
+          op_alpha: gpu::BlendOp::Add,
+        },
+      }
+      let gopts = gpu::PipelineOptions::{
+        ..gpu::PipelineOptions::default(),
+        hlsl: Some(gpu::HlslShader::{ source: hlsl_src, vertex_entry: "vs_main", fragment_entry: "ps_main" }),
+      }
+      match dev.create_pipeline_with(gdesc, gopts) {
+        Ok(gp) => dev.destroy_pipeline(gp)
+        Err(e) => panic("gpu create_pipeline_with hlsl failed: " + e.message())
+      }
+      dev.close()
+    }
+    Err(_) => ()
+  }
+  h3d_check(b_no_hlsl_none.length() < b_no_hlsl_def.length(), "no-hlsl None opts omits v0.2 tail")
+  hostapi::reset_gpu3d_hooks()
 }
