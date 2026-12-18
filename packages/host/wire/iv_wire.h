@@ -34,12 +34,24 @@ enum {
   IV_MAX_MESH_CMDS = 64,
   IV_MESH_VERT_FLOATS = 4,
   IV_MESH_CMD_FLOATS = 24,
+  IV_MAX_G3D_BUFFERS = 1024,
+  IV_MAX_G3D_SAMPLERS = 64,
+  IV_MAX_G3D_PIPELINES = 256,
+  IV_G3D_BUFFER_MAX = 8 * 1024 * 1024,
+  IV_G3D_CHUNK_MAX = 256 * 1024,
+  IV_G3D_SHADOW_MAX = 1 * 1024 * 1024,
+  IV_G3D_PIPELINE_MAX = 512 * 1024,
+  IV_G3D_PASS_MAX = 1 * 1024 * 1024,
+  IV_GPU3D_LIVE_BYTES = 128 * 1024 * 1024,
+  IV_GPU3D_STAGING_BYTES = 16 * 1024 * 1024,
+  IV_G3D_PIPELINE_COMPILE_UNITS = 2,
   IV_LAYER_TEX_BASE = 12582912,
   IV_MAX_SIDE = 16384,
   IV_SLOTS = 3,
   IV_REPORT_MAX = 8192,
   IV_REPORT_V1 = 1,
   IV_REPORT_V2 = 2,
+  IV_REPORT_V3 = 3,
   IV_REPORT_HEADER_BYTES = 56,
   IV_REPORT_RECORD_BYTES = 16,
   IV_REPORT_MAX_RECORDS = (IV_REPORT_MAX - IV_REPORT_HEADER_BYTES) / IV_REPORT_RECORD_BYTES,
@@ -48,7 +60,7 @@ enum {
 };
 
 enum { IV_FULL_FRAME = 1, IV_FULL_RESOURCES = 2 };
-enum { IV_CAP_BACKDROP = 1, IV_CAP_SHADER = 2, IV_CAP_LAYER = 4, IV_CAP_MESH = 8 };
+enum { IV_CAP_BACKDROP = 1, IV_CAP_SHADER = 2, IV_CAP_LAYER = 4, IV_CAP_MESH = 8, IV_CAP_GPU3D = 16 };
 enum { IV_DROP = 0, IV_R8 = 1, IV_BGRA8_PREMUL = 2 };
 enum {
   IV_OP_PROGRAM = 1,
@@ -56,16 +68,28 @@ enum {
   IV_OP_SHADER_RUN = 3,
   IV_OP_LAYER_DROP = 4,
   IV_OP_LAYER_RENDER = 5,
-  IV_OP_MESH_DRAW = 6
+  IV_OP_MESH_DRAW = 6,
+  IV_OP_G3D_BUFFER = 7,
+  IV_OP_G3D_BUFFER_DROP = 8,
+  IV_OP_G3D_SAMPLER = 9,
+  IV_OP_G3D_SAMPLER_DROP = 10,
+  IV_OP_G3D_PIPELINE = 11,
+  IV_OP_G3D_PIPELINE_DROP = 12,
+  IV_OP_G3D_PASS = 13,
+  IV_OP_G3D_RESET = 14
 };
 enum { IV_SHADER_LANG_MSL = 1 };
 enum { IV_SHADER_FLAG_FLOAT16 = 1, IV_SHADER_FLAG_MIPMAPS = 2 };
 enum { IV_MESH_FLAG_CLEAR = 1 };
+enum { IV_G3D_OBJ_BUFFER = 1, IV_G3D_OBJ_SAMPLER = 2, IV_G3D_OBJ_PIPELINE = 3 };
 
 // Op-level failure and diagnostic reasons carried in the opaque device report (iv_gpu_take_report).
-// Report v2 record layout: {u32 reason, u32 seq_lo, u32 layer_id, u32 aux}.
+// Report v3 header (56 bytes): {u32 version (3), u32 count, u32 flags, u32 gpu3d_caps,
+//   u64 epoch, u64 instance, u64 ops_applied, u64 content_lost, u64 fail_total}.
+// Report v3 record layout (16 bytes): {u32 reason, u32 seq_lo, u32 layer_id, u32 aux}.
 // Program-class records put program_id in aux; layer-write records put target layer_id in layer_id
-// and 0 in aux. All records carry the low 32 bits of the op's sequence number in seq_lo.
+// and 0 in aux; 3D resource records put IV_G3D_OBJ_* in layer_id and object id in aux.
+// All records carry the low 32 bits of the op's sequence number in seq_lo.
 typedef enum {
   IV_OP_FAIL_COMPILE = 1,               // invalid UTF-8 or shader compile failed; old program removed
   IV_OP_FAIL_PROGRAM_LIMIT = 2,         // service reached IV_MAX_PROGRAMS
@@ -76,6 +100,8 @@ typedef enum {
   IV_OP_FAIL_LAYER_INTERNAL = 7,        // transient: device allocation, pipeline, or encode failure; existing target removed
   IV_OP_FAIL_LAYER_CONTENT = 8,         // transient: carrier validation or atlas_generation check failed; existing target removed
   IV_OP_FAIL_LAYER_INPUT_MISSING = 9,   // soft: op executed with stand-in / skipped missing input layer (target NOT removed)
+  IV_OP_FAIL_G3D_OBJECT_CONTENT = 10,   // deterministic 3D resource failure (compile, descriptor, chunk order); old object removed, no reset
+  IV_OP_FAIL_G3D_OBJECT_INTERNAL = 11,  // transient 3D resource failure (OOM, device lost, limit/budget mismatch); old object removed, throttled reset
 } iv_op_fail_reason;
 
 typedef enum {
@@ -130,6 +156,33 @@ typedef struct {
       const uint8_t *indices_wire;   // borrowed unaligned wire bytes on iv_wire_op_read
       const uint8_t *cmds_wire;      // borrowed unaligned wire bytes on iv_wire_op_read
     } mesh_draw;
+    struct {
+      uint32_t id, usage, total_length, offset, length;
+      const uint8_t *data;           // structured input for iv_wire_encode
+      const uint8_t *data_wire;      // borrowed wire bytes on iv_wire_op_read
+    } g3d_buffer;
+    struct {
+      uint32_t id;
+    } g3d_buffer_drop;
+    struct {
+      uint32_t id, wrap_s, wrap_t, mag_f, min_f, cmp_f;
+    } g3d_sampler;
+    struct {
+      uint32_t id;
+    } g3d_sampler_drop;
+    struct {
+      uint32_t id, length;
+      const uint8_t *data;           // structured input for iv_wire_encode
+      const uint8_t *data_wire;      // borrowed wire bytes on iv_wire_op_read
+    } g3d_pipeline;
+    struct {
+      uint32_t id;
+    } g3d_pipeline_drop;
+    struct {
+      uint32_t layer, width, height, flags, length;
+      const uint8_t *data;           // structured input for iv_wire_encode
+      const uint8_t *data_wire;      // borrowed wire bytes on iv_wire_op_read
+    } g3d_pass;
   } u;
 } iv_op;
 
@@ -171,7 +224,7 @@ iv_result iv_wire_encode(const iv_frame *frame, const float *instances, size_t f
 iv_result iv_wire_decode(const uint8_t *src, size_t length, const iv_base *base,
                          iv_frame *out, float *instances, size_t capacity);
 
-// Validate a single GPU op using the exact same rules as iv_wire_encode (assuming SHADER | LAYER | MESH).
+// Validate a single GPU op using the exact same rules as iv_wire_encode (assuming SHADER | LAYER | MESH | GPU3D).
 iv_result iv_wire_op_check(const iv_op *op);
 
 // Decode the next validated op from out->ops_wire[0..out->ops_bytes). Start with *offset = 0.

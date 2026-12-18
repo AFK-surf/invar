@@ -2,6 +2,7 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <assert.h>
 #include "../../host/remote/iv_gpu.h"
+#include "pion_gpu_host.h"
 #ifdef IV_METAL_TEST_STATS
 extern void iv_gpu_test_shader_stats(iv_gpu *gpu, uint32_t *programs, uint32_t *layers, uint64_t *layer_bytes);
 extern uint64_t iv_gpu_test_ops_applied(iv_gpu *gpu);
@@ -20,16 +21,20 @@ static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | ((uint64_t)r
 int main(int argc, char **argv) {
   @autoreleasepool {
     assert(argc == 3 || argc == 4);
+    int v2gpu3d_noapi = argc == 4 && strcmp(argv[3], "v2gpu3d_noapi") == 0;
+    int v2gpu3d = v2gpu3d_noapi || (argc == 4 && strcmp(argv[3], "v2gpu3d") == 0);
     int v2mesh = argc == 4 && strcmp(argv[3], "v2mesh") == 0;
-    int v2layer = v2mesh || (argc == 4 && strcmp(argv[3], "v2layer") == 0);
+    int v2layer = v2gpu3d || v2mesh || (argc == 4 && strcmp(argv[3], "v2layer") == 0);
     int v2 = v2layer || (argc == 4 && strcmp(argv[3], "v2") == 0);
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue = [device newCommandQueue];
-    uint32_t caps = v2mesh ? (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH)
-                           : (v2layer ? (IV_CAP_SHADER | IV_CAP_LAYER) : (v2 ? IV_CAP_SHADER : 0));
+    uint32_t caps = v2gpu3d ? (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D)
+                            : (v2mesh ? (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH)
+                                      : (v2layer ? (IV_CAP_SHADER | IV_CAP_LAYER) : (v2 ? IV_CAP_SHADER : 0)));
     iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = v2 ? IV_WIRE_V2 : IV_WIRE_V1,
       .capabilities = caps, .backend = IV_GPU_METAL,
-      .epoch = strtoull(argv[1], NULL, 10), .native.metal = {(__bridge void *)device, (__bridge void *)queue}};
+      .epoch = strtoull(argv[1], NULL, 10), .native.metal = {(__bridge void *)device, (__bridge void *)queue},
+      .gpu3d_api = (v2gpu3d && !v2gpu3d_noapi) ? pion_gpu_host_api_v1() : NULL};
     iv_gpu *gpu;
     assert(iv_gpu_create(&d, &gpu) == IV_OK);
     uint64_t bound_gen[8] = {0};

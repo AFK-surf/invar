@@ -28,8 +28,25 @@ extern void ivr_text(int, int, const char *, int, int, int);
 extern void ivr_outside(int, int, int);
 extern void ivr_state(int);
 extern void ivr_mesh_sync(int);
+extern void ivr_gpu3d_sync(int);
 
-enum { MaxScanoutFrames = 64, MaxUnackedOps = 1024, MaxQueuedOpBytes = 16 * 1024 * 1024 };
+#include "../../host/native/gpu3d_exec.h"
+
+enum {
+  MaxScanoutFrames = 64,
+  MaxUnackedOps = 1024,
+  MaxQueuedOpBytes = 16 * 1024 * 1024,
+  MaxQueuedG3dUploadBytes = 12 * 1024 * 1024
+};
+@interface IVG3dBufferInfo : NSObject {
+ @public
+  uint32_t usage;
+  uint32_t total_length;
+  NSMutableData *shadow;
+}
+@end
+@implementation IVG3dBufferInfo
+@end
 @interface IVQueuedOp : NSObject {
  @public
   uint64_t seq;
@@ -98,6 +115,16 @@ static NSMutableSet<NSNumber *> *enqueued_programs;
 static NSMutableSet<NSNumber *> *failed_programs;
 static NSMutableSet<NSNumber *> *layers_sent;
 static NSMutableDictionary<NSNumber *, IVBlockedLayer *> *blocked_layers;
+static NSMutableDictionary<NSNumber *, IVG3dBufferInfo *> *g3d_buffers;
+static NSMutableSet<NSNumber *> *g3d_samplers;
+static NSMutableSet<NSNumber *> *g3d_pipelines;
+static NSMutableSet<NSNumber *> *g3d_failed_buffers;
+static NSMutableSet<NSNumber *> *g3d_failed_samplers;
+static NSMutableSet<NSNumber *> *g3d_failed_pipelines;
+static size_t g3d_live_buffer_bytes;
+static size_t unacked_g3d_upload_bytes;
+static uint64_t g3d_reset_seq;
+static uint32_t g3d_runtime_caps;
 static NSMutableArray<IVQueuedOp *> *unacked_ops;
 static NSMutableSet<NSNumber *> *owed_surfaces;
 static BOOL owed_timer_armed;
@@ -223,6 +250,14 @@ static BOOL mesh_enabled(void) {
   return sink.abi_version >= IV_WIRE_V2 && (sink_caps & IV_CAP_SHADER) != 0 && (sink_caps & IV_CAP_MESH) != 0;
 }
 
+static BOOL gpu3d_enabled(void) {
+  return sink.abi_version >= IV_WIRE_V2 &&
+         (sink_caps & (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D)) ==
+             (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D);
+}
+
+static uint32_t rd32_le(const uint8_t *p);
+
 static BOOL is_layer_write_op(const iv_op *op, uint32_t *target_layer_out, BOOL *overwrites_out) {
   if (!op) return NO;
   uint32_t layer = 0;
@@ -232,10 +267,18 @@ static BOOL is_layer_write_op(const iv_op *op, uint32_t *target_layer_out, BOOL 
   else if (op->kind == IV_OP_MESH_DRAW) {
     layer = op->u.mesh_draw.layer;
     overwrites = (op->u.mesh_draw.flags & IV_MESH_FLAG_CLEAR) != 0;
+  } else if (op->kind == IV_OP_G3D_PASS) {
+    layer = op->u.g3d_pass.layer;
+    overwrites = (op->u.g3d_pass.data != NULL && op->u.g3d_pass.length >= 4U &&
+                  rd32_le(op->u.g3d_pass.data) != 0);
   } else return NO;
   if (target_layer_out) *target_layer_out = layer;
   if (overwrites_out) *overwrites_out = overwrites;
   return YES;
+}
+
+static BOOL is_g3d_upload_op(uint32_t kind) {
+  return kind == IV_OP_G3D_BUFFER || kind == IV_OP_G3D_PIPELINE;
 }
 
 static BOOL is_object_def_op(const iv_op *op, uint32_t *obj_id_out) {
@@ -309,6 +352,7 @@ static BOOL emit_reset_now(double now, BOOL is_tail) {
   reset_cooldown_until_ms = now + reset_cooldown_ms;
   reset_pending_tail = NO;
   layer_event_seq = next_op_seq;
+  if (next_op_seq > g3d_reset_seq) g3d_reset_seq = next_op_seq;
   ivr_outside(22, 0, 0);
   return YES;
 }
@@ -430,6 +474,14 @@ static size_t op_wire_size(const iv_op *op) {
     return 8U + 28U + (size_t)op->u.mesh_draw.vertex_count * (4U * IV_MESH_VERT_FLOATS) +
            (size_t)op->u.mesh_draw.index_count * 4U +
            (size_t)op->u.mesh_draw.command_count * (4U * IV_MESH_CMD_FLOATS);
+  if (op->kind == IV_OP_G3D_BUFFER) return 8U + 20U + op->u.g3d_buffer.length;
+  if (op->kind == IV_OP_G3D_BUFFER_DROP) return 8U + 4U;
+  if (op->kind == IV_OP_G3D_SAMPLER) return 8U + 24U;
+  if (op->kind == IV_OP_G3D_SAMPLER_DROP) return 8U + 4U;
+  if (op->kind == IV_OP_G3D_PIPELINE) return 8U + 8U + op->u.g3d_pipeline.length;
+  if (op->kind == IV_OP_G3D_PIPELINE_DROP) return 8U + 4U;
+  if (op->kind == IV_OP_G3D_PASS) return 8U + 20U + op->u.g3d_pass.length;
+  if (op->kind == IV_OP_G3D_RESET) return 8U;
   return 0;
 }
 
@@ -448,26 +500,61 @@ static BOOL queue_op(const iv_op *op, NSData *source) {
   if (!unacked_ops) unacked_ops = [NSMutableArray new];
   size_t bytes = op_wire_size(op);
   if (!bytes) return NO;
-  BOOL is_drop = (op->kind == IV_OP_PROGRAM_DROP || op->kind == IV_OP_LAYER_DROP);
+  BOOL is_drop = (op->kind == IV_OP_PROGRAM_DROP || op->kind == IV_OP_LAYER_DROP ||
+                  op->kind == IV_OP_G3D_BUFFER_DROP || op->kind == IV_OP_G3D_SAMPLER_DROP ||
+                  op->kind == IV_OP_G3D_PIPELINE_DROP || op->kind == IV_OP_G3D_RESET);
   if (is_drop) {
-    for (NSInteger i = (NSInteger)unacked_ops.count - 1; i >= 0; --i) {
-      IVQueuedOp *prev = unacked_ops[(NSUInteger)i];
-      if (op->kind == IV_OP_PROGRAM_DROP) {
-        if (prev->op.kind == IV_OP_PROGRAM_DROP && prev->op.u.program_drop.id == op->u.program_drop.id)
-          return YES;
-        if (prev->op.kind == IV_OP_PROGRAM && prev->op.u.program.id == op->u.program_drop.id)
-          break;
-      } else {
-        if (prev->op.kind == IV_OP_LAYER_DROP && prev->op.u.layer_drop.layer == op->u.layer_drop.layer)
-          return YES;
-        uint32_t prev_target = 0;
-        if (is_layer_write_op(&prev->op, &prev_target, NULL) && prev_target == op->u.layer_drop.layer)
-          break;
+    if (op->kind == IV_OP_G3D_RESET) {
+      if (unacked_ops.count > 0 && unacked_ops.lastObject->op.kind == IV_OP_G3D_RESET)
+        return YES;
+    } else {
+      for (NSInteger i = (NSInteger)unacked_ops.count - 1; i >= 0; --i) {
+        IVQueuedOp *prev = unacked_ops[(NSUInteger)i];
+        if (op->kind == IV_OP_PROGRAM_DROP) {
+          if (prev->op.kind == IV_OP_PROGRAM_DROP && prev->op.u.program_drop.id == op->u.program_drop.id)
+            return YES;
+          if (prev->op.kind == IV_OP_PROGRAM && prev->op.u.program.id == op->u.program_drop.id)
+            break;
+        } else if (op->kind == IV_OP_LAYER_DROP) {
+          if (prev->op.kind == IV_OP_LAYER_DROP && prev->op.u.layer_drop.layer == op->u.layer_drop.layer)
+            return YES;
+          uint32_t prev_target = 0;
+          if (is_layer_write_op(&prev->op, &prev_target, NULL) && prev_target == op->u.layer_drop.layer)
+            break;
+        } else if (op->kind == IV_OP_G3D_BUFFER_DROP) {
+          if (prev->op.kind == IV_OP_G3D_RESET) break;
+          if (prev->op.kind == IV_OP_G3D_BUFFER_DROP &&
+              prev->op.u.g3d_buffer_drop.id == op->u.g3d_buffer_drop.id)
+            return YES;
+          if (prev->op.kind == IV_OP_G3D_BUFFER &&
+              prev->op.u.g3d_buffer.id == op->u.g3d_buffer_drop.id)
+            break;
+        } else if (op->kind == IV_OP_G3D_SAMPLER_DROP) {
+          if (prev->op.kind == IV_OP_G3D_RESET) break;
+          if (prev->op.kind == IV_OP_G3D_SAMPLER_DROP &&
+              prev->op.u.g3d_sampler_drop.id == op->u.g3d_sampler_drop.id)
+            return YES;
+          if (prev->op.kind == IV_OP_G3D_SAMPLER &&
+              prev->op.u.g3d_sampler.id == op->u.g3d_sampler_drop.id)
+            break;
+        } else if (op->kind == IV_OP_G3D_PIPELINE_DROP) {
+          if (prev->op.kind == IV_OP_G3D_RESET) break;
+          if (prev->op.kind == IV_OP_G3D_PIPELINE_DROP &&
+              prev->op.u.g3d_pipeline_drop.id == op->u.g3d_pipeline_drop.id)
+            return YES;
+          if (prev->op.kind == IV_OP_G3D_PIPELINE &&
+              prev->op.u.g3d_pipeline.id == op->u.g3d_pipeline_drop.id)
+            break;
+        }
       }
     }
   } else {
     if (unacked_ops.count >= MaxUnackedOps) return NO;
     if (unacked_op_bytes >= MaxQueuedOpBytes || bytes > MaxQueuedOpBytes - unacked_op_bytes) return NO;
+    if (is_g3d_upload_op(op->kind) &&
+        (unacked_g3d_upload_bytes >= MaxQueuedG3dUploadBytes ||
+         bytes > MaxQueuedG3dUploadBytes - unacked_g3d_upload_bytes))
+      return NO;
   }
   IVQueuedOp *item = [IVQueuedOp new];
   item->seq = ++next_op_seq;
@@ -483,9 +570,13 @@ static BOOL queue_op(const iv_op *op, NSData *source) {
     item->op.u.mesh_draw.indices = (const uint32_t *)(base + vbytes);
     item->op.u.mesh_draw.cmds = (const float *)(base + vbytes + ibytes);
   }
+  if (op->kind == IV_OP_G3D_BUFFER && source) item->op.u.g3d_buffer.data = source.bytes;
+  if (op->kind == IV_OP_G3D_PIPELINE && source) item->op.u.g3d_pipeline.data = source.bytes;
+  if (op->kind == IV_OP_G3D_PASS && source) item->op.u.g3d_pass.data = source.bytes;
   item->wire_bytes = bytes;
   [unacked_ops addObject:item];
   unacked_op_bytes += bytes;
+  if (is_g3d_upload_op(op->kind)) unacked_g3d_upload_bytes += bytes;
   return YES;
 }
 
@@ -530,6 +621,7 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
                                   BOOL only_if_had_gpu) {
   BOOL had_gpu = enqueued_programs.count > 0 || layers_sent.count > 0 ||
                  blocked_layers.count > 0 || failed_programs.count > 0 ||
+                 g3d_buffers.count > 0 || g3d_samplers.count > 0 || g3d_pipelines.count > 0 ||
                  unacked_ops.count > 0 || acked_op_seq > 0 || shader_programs.count > 0;
   [unacked_ops removeAllObjects];
   [owed_surfaces removeAllObjects];
@@ -545,7 +637,9 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
   reset_pending_tail = NO;
   ++reset_timer_gen;
   layer_event_seq = 0;
+  g3d_reset_seq = new_ops_applied;
   unacked_op_bytes = 0;
+  unacked_g3d_upload_bytes = 0;
   acked_op_seq = sent_op_seq = next_op_seq = new_ops_applied;
   dev_instance = new_instance;
   dev_content_lost = new_content_lost;
@@ -554,6 +648,13 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
   [failed_programs removeAllObjects];
   [layers_sent removeAllObjects];
   [blocked_layers removeAllObjects];
+  [g3d_buffers removeAllObjects];
+  g3d_live_buffer_bytes = 0;
+  [g3d_samplers removeAllObjects];
+  [g3d_pipelines removeAllObjects];
+  [g3d_failed_buffers removeAllObjects];
+  [g3d_failed_samplers removeAllObjects];
+  [g3d_failed_pipelines removeAllObjects];
   if (shader_enabled() && shader_programs.count) {
     NSArray<NSNumber *> *keys = [shader_programs.allKeys sortedArrayUsingSelector:@selector(compare:)];
     for (NSNumber *pkey in keys) {
@@ -582,14 +683,21 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   if (config->abi_version != IV_WIRE_V1 && config->abi_version != IV_WIRE_V2) return IV_UNSUPPORTED;
   uint32_t caps = config->struct_size >= offsetof(iv_remote_sink, capabilities) + sizeof(uint32_t)
                       ? config->capabilities : 0;
+  uint32_t init_g3d_caps = config->struct_size >= offsetof(iv_remote_sink, gpu3d_caps) + sizeof(uint32_t)
+                               ? config->gpu3d_caps : 0;
   uint32_t allowed = config->abi_version == IV_WIRE_V2
-                         ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH) : IV_CAP_BACKDROP;
+                         ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D)
+                         : IV_CAP_BACKDROP;
   if (caps & ~allowed) return IV_UNSUPPORTED;
   if ((caps & (IV_CAP_LAYER | IV_CAP_MESH)) && !(caps & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+  if ((caps & IV_CAP_GPU3D) &&
+      (caps & (IV_CAP_SHADER | IV_CAP_LAYER)) != (IV_CAP_SHADER | IV_CAP_LAYER))
+    return IV_UNSUPPORTED;
   if (start < epoch) return IV_STALE;
   memset(&sink, 0, sizeof(sink));
   memcpy(&sink, config, config->struct_size < sizeof(sink) ? config->struct_size : sizeof(sink));
   sink_caps = caps;
+  g3d_runtime_caps = (caps & IV_CAP_GPU3D) ? init_g3d_caps : 0;
   epoch = start;
   surfaces = [NSMutableDictionary new];
   shader_programs = [NSMutableDictionary new];
@@ -597,6 +705,15 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   failed_programs = [NSMutableSet new];
   layers_sent = [NSMutableSet new];
   blocked_layers = [NSMutableDictionary new];
+  g3d_buffers = [NSMutableDictionary new];
+  g3d_samplers = [NSMutableSet new];
+  g3d_pipelines = [NSMutableSet new];
+  g3d_failed_buffers = [NSMutableSet new];
+  g3d_failed_samplers = [NSMutableSet new];
+  g3d_failed_pipelines = [NSMutableSet new];
+  g3d_live_buffer_bytes = 0;
+  unacked_g3d_upload_bytes = 0;
+  g3d_reset_seq = 0;
   unacked_ops = [NSMutableArray new];
   owed_surfaces = [NSMutableSet new];
   owed_timer_armed = NO;
@@ -619,6 +736,7 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   dev_instance = dev_content_lost = dev_fail_total = 0;
   iv_mac_frame_callback(wake, NULL);
   ivr_mesh_sync(mesh_enabled() ? 1 : 0);
+  ivr_gpu3d_sync(gpu3d_enabled() ? 1 : 0);
   return IV_OK;
 }
 
@@ -688,8 +806,8 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
   uint32_t ver = rd32_le(bytes + 0);
   uint32_t count = rd32_le(bytes + 4);
   uint32_t rep_flags = rd32_le(bytes + 8);
-  uint32_t rep_rsv = rd32_le(bytes + 12);
-  if (ver != IV_REPORT_V2 || rep_rsv != 0 || (rep_flags & ~(uint32_t)IV_REPORT_FLAG_OVERFLOW) != 0 ||
+  uint32_t rep_g3d_caps = rd32_le(bytes + 12);
+  if (ver != IV_REPORT_V3 || (rep_flags & ~(uint32_t)IV_REPORT_FLAG_OVERFLOW) != 0 ||
       count > IV_REPORT_MAX_RECORDS ||
       length != IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)count)
     return;
@@ -704,10 +822,12 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
     dev_content_lost = rep_lost;
     dev_fail_total = 0;
   } else if (rep_inst != dev_instance) {
+    g3d_runtime_caps = gpu3d_enabled() ? rep_g3d_caps : 0;
     handle_device_restart(rep_inst, rep_ops, rep_lost, rep_fail_total, NO);
     return;
   }
   if (rep_ops > next_op_seq) {
+    g3d_runtime_caps = gpu3d_enabled() ? rep_g3d_caps : 0;
     handle_device_restart(rep_inst, rep_ops, rep_lost, rep_fail_total, NO);
     return;
   }
@@ -718,6 +838,9 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
     NSUInteger prune = 0;
     while (prune < unacked_ops.count && unacked_ops[prune]->seq <= acked_op_seq) {
       unacked_op_bytes -= unacked_ops[prune]->wire_bytes;
+      if (is_g3d_upload_op(unacked_ops[prune]->op.kind)) {
+        unacked_g3d_upload_bytes -= unacked_ops[prune]->wire_bytes;
+      }
       ++prune;
     }
     if (prune) {
@@ -726,6 +849,11 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
     }
   }
   BOOL need_reset_event = NO;
+  if (gpu3d_enabled() && rep_g3d_caps != g3d_runtime_caps) {
+    g3d_runtime_caps = rep_g3d_caps;
+    if (next_op_seq > g3d_reset_seq) g3d_reset_seq = next_op_seq;
+    need_reset_event = YES;
+  }
   if (rep_lost > dev_content_lost) {
     dev_content_lost = rep_lost;
     need_reset_event = YES;
@@ -735,8 +863,9 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
   if ((rep_flags & IV_REPORT_FLAG_OVERFLOW) != 0 || fail_delta > (uint64_t)count) {
     need_reset_event = YES;
   }
-  // Collect all failed/soft layer-write seq_lo values in this report for coverage checks.
+  // Collect all failed/soft layer-write and 3D-object seq_lo values in this report for coverage checks.
   NSMutableSet<NSNumber *> *failed_write_seqs = nil;
+  NSMutableSet<NSNumber *> *failed_g3d_seqs = nil;
   for (uint32_t i = 0; i < count; ++i) {
     const uint8_t *p = bytes + IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)i;
     iv_op_fail_reason reason = (iv_op_fail_reason)rd32_le(p + 0);
@@ -744,6 +873,9 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
     if (is_layer_write_reason(reason)) {
       if (!failed_write_seqs) failed_write_seqs = [NSMutableSet new];
       [failed_write_seqs addObject:@(seq_lo)];
+    } else if (reason == IV_OP_FAIL_G3D_OBJECT_CONTENT || reason == IV_OP_FAIL_G3D_OBJECT_INTERNAL) {
+      if (!failed_g3d_seqs) failed_g3d_seqs = [NSMutableSet new];
+      [failed_g3d_seqs addObject:@(seq_lo)];
     }
   }
   // A LAYER_DROP acknowledged for another layer, queued after a persistent block began,
@@ -845,6 +977,85 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
           request_reset(b->settle_at_ms);
         }
       } else if (!fail_seq || fail_seq > layer_event_seq) {
+        need_reset_event = YES;
+      }
+    } else if (reason == IV_OP_FAIL_G3D_OBJECT_CONTENT || reason == IV_OP_FAIL_G3D_OBJECT_INTERNAL) {
+      uint32_t obj_kind = rec_layer;
+      uint32_t obj_id = aux;
+      if (!obj_id || (obj_kind != IV_G3D_OBJ_BUFFER && obj_kind != IV_G3D_OBJ_SAMPLER &&
+                      obj_kind != IV_G3D_OBJ_PIPELINE))
+        continue;
+      uint32_t def_op_kind = obj_kind == IV_G3D_OBJ_BUFFER ? IV_OP_G3D_BUFFER :
+                             obj_kind == IV_G3D_OBJ_SAMPLER ? IV_OP_G3D_SAMPLER : IV_OP_G3D_PIPELINE;
+      uint32_t drop_op_kind = obj_kind == IV_G3D_OBJ_BUFFER ? IV_OP_G3D_BUFFER_DROP :
+                              obj_kind == IV_G3D_OBJ_SAMPLER ? IV_OP_G3D_SAMPLER_DROP : IV_OP_G3D_PIPELINE_DROP;
+      uint64_t fail_seq = 0;
+      for (IVQueuedOp *it in acked_batch) {
+        if ((uint32_t)it->seq == seq_lo && it->op.kind == def_op_kind) {
+          uint32_t iid = def_op_kind == IV_OP_G3D_BUFFER ? it->op.u.g3d_buffer.id :
+                         def_op_kind == IV_OP_G3D_SAMPLER ? it->op.u.g3d_sampler.id : it->op.u.g3d_pipeline.id;
+          if (iid == obj_id) {
+            fail_seq = it->seq;
+            break;
+          }
+        }
+      }
+      if (fail_seq && fail_seq <= g3d_reset_seq) continue;
+      BOOL live_now = (obj_kind == IV_G3D_OBJ_BUFFER && g3d_buffers[@(obj_id)] != nil) ||
+                      (obj_kind == IV_G3D_OBJ_SAMPLER && [g3d_samplers containsObject:@(obj_id)]) ||
+                      (obj_kind == IV_G3D_OBJ_PIPELINE && [g3d_pipelines containsObject:@(obj_id)]);
+      if (!live_now) continue;
+      BOOL covered = NO;
+      if (fail_seq) {
+        for (IVQueuedOp *it in acked_batch) {
+          if (it->seq <= fail_seq) continue;
+          if (it->op.kind == IV_OP_G3D_RESET) { covered = YES; break; }
+          if (it->op.kind == drop_op_kind) {
+            uint32_t did = drop_op_kind == IV_OP_G3D_BUFFER_DROP ? it->op.u.g3d_buffer_drop.id :
+                           drop_op_kind == IV_OP_G3D_SAMPLER_DROP ? it->op.u.g3d_sampler_drop.id :
+                           it->op.u.g3d_pipeline_drop.id;
+            if (did == obj_id) { covered = YES; break; }
+          } else if (it->op.kind == def_op_kind &&
+                     ![failed_g3d_seqs containsObject:@((uint32_t)it->seq)]) {
+            uint32_t did = def_op_kind == IV_OP_G3D_BUFFER ? it->op.u.g3d_buffer.id :
+                           def_op_kind == IV_OP_G3D_SAMPLER ? it->op.u.g3d_sampler.id :
+                           it->op.u.g3d_pipeline.id;
+            // For multi-chunk buffer replacement, only the final chunk completes the replacement.
+            BOOL completes = (def_op_kind != IV_OP_G3D_BUFFER) ||
+                             (it->op.u.g3d_buffer.offset + it->op.u.g3d_buffer.length ==
+                              it->op.u.g3d_buffer.total_length);
+            if (did == obj_id && completes) { covered = YES; break; }
+          }
+        }
+      }
+      for (IVQueuedOp *it in unacked_ops) {
+        if (covered) break;
+        if (fail_seq && it->seq <= fail_seq) continue;
+        if (it->op.kind == IV_OP_G3D_RESET) { covered = YES; break; }
+        if (it->op.kind == drop_op_kind) {
+          uint32_t did = drop_op_kind == IV_OP_G3D_BUFFER_DROP ? it->op.u.g3d_buffer_drop.id :
+                         drop_op_kind == IV_OP_G3D_SAMPLER_DROP ? it->op.u.g3d_sampler_drop.id :
+                         it->op.u.g3d_pipeline_drop.id;
+          if (did == obj_id) { covered = YES; break; }
+        } else if (it->op.kind == def_op_kind) {
+          uint32_t did = def_op_kind == IV_OP_G3D_BUFFER ? it->op.u.g3d_buffer.id :
+                         def_op_kind == IV_OP_G3D_SAMPLER ? it->op.u.g3d_sampler.id :
+                         it->op.u.g3d_pipeline.id;
+          if (did == obj_id) { covered = YES; break; }
+        }
+      }
+      if (covered) continue;
+      if (obj_kind == IV_G3D_OBJ_BUFFER) {
+        if (!g3d_failed_buffers) g3d_failed_buffers = [NSMutableSet new];
+        [g3d_failed_buffers addObject:@(obj_id)];
+      } else if (obj_kind == IV_G3D_OBJ_SAMPLER) {
+        if (!g3d_failed_samplers) g3d_failed_samplers = [NSMutableSet new];
+        [g3d_failed_samplers addObject:@(obj_id)];
+      } else {
+        if (!g3d_failed_pipelines) g3d_failed_pipelines = [NSMutableSet new];
+        [g3d_failed_pipelines addObject:@(obj_id)];
+      }
+      if (reason == IV_OP_FAIL_G3D_OBJECT_INTERNAL && (!fail_seq || fail_seq > g3d_reset_seq)) {
         need_reset_event = YES;
       }
     }
@@ -1010,7 +1221,8 @@ int ivr_attach(void *parent, int clear, int flags) {
   s->held = [NSMutableDictionary new];
   if (iv_host_create(epoch, wid, ++generation, &s->host) != IV_OK) return -1;
   if (sink.abi_version >= IV_WIRE_V2) {
-    if (iv_host_set_abi(s->host, IV_WIRE_V2, sink_caps & (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH)) != IV_OK) {
+    if (iv_host_set_abi(s->host, IV_WIRE_V2,
+                        sink_caps & (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D)) != IV_OK) {
       iv_host_destroy(s->host);
       return -1;
     }
@@ -1285,6 +1497,242 @@ int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, in
   return 1;
 }
 
+static BOOL g3d_enqueue_buffer_chunks(uint32_t id, uint32_t usage, const uint8_t *data, uint32_t total_len) {
+  size_t n_chunks = ((size_t)total_len + IV_G3D_CHUNK_MAX - 1U) / IV_G3D_CHUNK_MAX;
+  size_t total_wire = n_chunks * (8U + 20U) + (size_t)total_len;
+  if (!unacked_ops) unacked_ops = [NSMutableArray new];
+  if (unacked_ops.count >= MaxUnackedOps || n_chunks > MaxUnackedOps - unacked_ops.count ||
+      unacked_op_bytes >= MaxQueuedOpBytes || total_wire > MaxQueuedOpBytes - unacked_op_bytes ||
+      unacked_g3d_upload_bytes >= MaxQueuedG3dUploadBytes ||
+      total_wire > MaxQueuedG3dUploadBytes - unacked_g3d_upload_bytes)
+    return NO;
+  NSMutableArray<NSData *> *chunks = [NSMutableArray arrayWithCapacity:n_chunks];
+  for (uint32_t off = 0; off < total_len; ) {
+    uint32_t clen = total_len - off > IV_G3D_CHUNK_MAX ? IV_G3D_CHUNK_MAX : (total_len - off);
+    NSData *cd = [NSData dataWithBytes:data + off length:clen];
+    if (!cd) return NO;
+    [chunks addObject:cd];
+    off += clen;
+  }
+  // Capacity checks above mirror queue_op()'s limits for IV_OP_G3D_BUFFER (MaxUnackedOps,
+  // MaxQueuedOpBytes, MaxQueuedG3dUploadBytes), and callers validate id/usage/total_len/chunk
+  // bounds beforehand, so queue_op() cannot fail mid-loop and leave partial chunks in unacked_ops.
+  uint32_t off = 0;
+  for (NSData *cd in chunks) {
+    uint32_t clen = (uint32_t)cd.length;
+    iv_op op = {
+        .kind = IV_OP_G3D_BUFFER,
+        .u.g3d_buffer = {
+            .id = id, .usage = usage, .total_length = total_len,
+            .offset = off, .length = clen, .data = cd.bytes,
+        },
+    };
+    if (!queue_op(&op, cd)) return NO;
+    off += clen;
+  }
+  return YES;
+}
+
+int ivr_gpu3d_enabled(void) {
+  return gpu3d_enabled() ? 1 : 0;
+}
+
+int ivr_gpu3d_caps(void) {
+  return gpu3d_enabled() ? (int)g3d_runtime_caps : 0;
+}
+
+int ivr_gpu3d_buffer_create(int wid, int id, int usage, const uint8_t *data, int len) {
+  if (!gpu3d_enabled() || id <= 0 || usage < 0 || usage > 3 || !data || len <= 0 || len > IV_G3D_BUFFER_MAX)
+    return 0;
+  if ((usage == 1 && (len % 2) != 0) || (usage == 2 && (len % 4) != 0)) return 0;
+  if (!g3d_buffers) g3d_buffers = [NSMutableDictionary new];
+  if (!g3d_failed_buffers) g3d_failed_buffers = [NSMutableSet new];
+  NSNumber *key = @(id);
+  IVG3dBufferInfo *old = g3d_buffers[key];
+  if (!old && g3d_buffers.count >= IV_MAX_G3D_BUFFERS) return 0;
+  size_t old_len = old ? old->total_length : 0;
+  if ((size_t)len > (size_t)IV_GPU3D_LIVE_BYTES - (g3d_live_buffer_bytes - old_len)) return 0;
+  NSMutableData *shadow = nil;
+  if (len <= IV_G3D_SHADOW_MAX) {
+    shadow = [NSMutableData dataWithBytes:data length:(size_t)len];
+    if (!shadow) return 0;
+  }
+  if (!g3d_enqueue_buffer_chunks((uint32_t)id, (uint32_t)usage, data, (uint32_t)len)) return 0;
+  IVG3dBufferInfo *info = [IVG3dBufferInfo new];
+  info->usage = (uint32_t)usage;
+  info->total_length = (uint32_t)len;
+  info->shadow = shadow;
+  g3d_buffers[key] = info;
+  g3d_live_buffer_bytes = g3d_live_buffer_bytes - old_len + (size_t)len;
+  [g3d_failed_buffers removeObject:key];
+  schedule_any(wid);
+  return 1;
+}
+
+int ivr_gpu3d_buffer_update(int wid, int id, int offset, const uint8_t *data, int len) {
+  if (!gpu3d_enabled() || id <= 0 || offset < 0 || !data || len <= 0) return 0;
+  NSNumber *key = @(id);
+  IVG3dBufferInfo *info = g3d_buffers[key];
+  if (!info || !info->shadow) return 0;
+  if ((size_t)offset > info->total_length || (size_t)len > info->total_length - (size_t)offset) return 0;
+  size_t n_chunks = ((size_t)info->total_length + IV_G3D_CHUNK_MAX - 1U) / IV_G3D_CHUNK_MAX;
+  size_t total_wire = n_chunks * (8U + 20U) + (size_t)info->total_length;
+  if (!unacked_ops) unacked_ops = [NSMutableArray new];
+  if (unacked_ops.count >= MaxUnackedOps || n_chunks > MaxUnackedOps - unacked_ops.count ||
+      unacked_op_bytes >= MaxQueuedOpBytes || total_wire > MaxQueuedOpBytes - unacked_op_bytes ||
+      unacked_g3d_upload_bytes >= MaxQueuedG3dUploadBytes ||
+      total_wire > MaxQueuedG3dUploadBytes - unacked_g3d_upload_bytes)
+    return 0;
+  NSMutableData *next_shadow = [info->shadow mutableCopy];
+  if (!next_shadow) return 0;
+  memcpy((uint8_t *)next_shadow.mutableBytes + (size_t)offset, data, (size_t)len);
+  if (!g3d_enqueue_buffer_chunks((uint32_t)id, info->usage, next_shadow.bytes, info->total_length))
+    return 0;
+  info->shadow = next_shadow;
+  [g3d_failed_buffers removeObject:key];
+  schedule_any(wid);
+  return 1;
+}
+
+void ivr_gpu3d_buffer_destroy(int wid, int id) {
+  if (id <= 0) return;
+  NSNumber *key = @(id);
+  [g3d_failed_buffers removeObject:key];
+  IVG3dBufferInfo *info = g3d_buffers[key];
+  if (!info) return;
+  g3d_live_buffer_bytes -= info->total_length;
+  [g3d_buffers removeObjectForKey:key];
+  iv_op drop = {.kind = IV_OP_G3D_BUFFER_DROP, .u.g3d_buffer_drop = {.id = (uint32_t)id}};
+  if (queue_op(&drop, nil)) schedule_any(wid);
+}
+
+int ivr_gpu3d_sampler_create(int wid, int id, int wrap_s, int wrap_t, int mag_f, int min_f, int cmp_f) {
+  if (!gpu3d_enabled() || id <= 0 || wrap_s < 0 || wrap_s > 2 || wrap_t < 0 || wrap_t > 2 ||
+      mag_f < 0 || mag_f > 5 || min_f < 0 || min_f > 5 || cmp_f < 0 || cmp_f > 8)
+    return 0;
+  if (!g3d_samplers) g3d_samplers = [NSMutableSet new];
+  if (!g3d_failed_samplers) g3d_failed_samplers = [NSMutableSet new];
+  NSNumber *key = @(id);
+  if (![g3d_samplers containsObject:key] && g3d_samplers.count >= IV_MAX_G3D_SAMPLERS) return 0;
+  iv_op op = {
+      .kind = IV_OP_G3D_SAMPLER,
+      .u.g3d_sampler = {
+          .id = (uint32_t)id, .wrap_s = (uint32_t)wrap_s, .wrap_t = (uint32_t)wrap_t,
+          .mag_f = (uint32_t)mag_f, .min_f = (uint32_t)min_f, .cmp_f = (uint32_t)cmp_f,
+      },
+  };
+  if (!queue_op(&op, nil)) return 0;
+  [g3d_samplers addObject:key];
+  [g3d_failed_samplers removeObject:key];
+  schedule_any(wid);
+  return 1;
+}
+
+void ivr_gpu3d_sampler_destroy(int wid, int id) {
+  if (id <= 0) return;
+  NSNumber *key = @(id);
+  [g3d_failed_samplers removeObject:key];
+  if (![g3d_samplers containsObject:key]) return;
+  [g3d_samplers removeObject:key];
+  iv_op drop = {.kind = IV_OP_G3D_SAMPLER_DROP, .u.g3d_sampler_drop = {.id = (uint32_t)id}};
+  if (queue_op(&drop, nil)) schedule_any(wid);
+}
+
+int ivr_gpu3d_pipeline_create(int wid, int id, const uint8_t *desc, int desc_len) {
+  if (!gpu3d_enabled() || id <= 0 || !desc || desc_len <= 0 || desc_len > IV_G3D_PIPELINE_MAX) return 0;
+  if (!g3d_pipelines) g3d_pipelines = [NSMutableSet new];
+  if (!g3d_failed_pipelines) g3d_failed_pipelines = [NSMutableSet new];
+  NSNumber *key = @(id);
+  if (![g3d_pipelines containsObject:key] && g3d_pipelines.count >= IV_MAX_G3D_PIPELINES) return 0;
+  NSData *blob = [NSData dataWithBytes:desc length:(size_t)desc_len];
+  if (!blob) return 0;
+  iv_op op = {
+      .kind = IV_OP_G3D_PIPELINE,
+      .u.g3d_pipeline = {.id = (uint32_t)id, .length = (uint32_t)desc_len, .data = blob.bytes},
+  };
+  if (!queue_op(&op, blob)) return 0;
+  [g3d_pipelines addObject:key];
+  [g3d_failed_pipelines removeObject:key];
+  schedule_any(wid);
+  return 1;
+}
+
+void ivr_gpu3d_pipeline_destroy(int wid, int id) {
+  if (id <= 0) return;
+  NSNumber *key = @(id);
+  [g3d_failed_pipelines removeObject:key];
+  if (![g3d_pipelines containsObject:key]) return;
+  [g3d_pipelines removeObject:key];
+  iv_op drop = {.kind = IV_OP_G3D_PIPELINE_DROP, .u.g3d_pipeline_drop = {.id = (uint32_t)id}};
+  if (queue_op(&drop, nil)) schedule_any(wid);
+}
+
+static int guest_g3d_pass_scan_cb(void *ctx, int kind, int32_t id) {
+  (void)ctx;
+  if (id <= 0) return 0;
+  NSNumber *key = @(id);
+  if (kind == MB_GPU3D_SCAN_PIPELINE) {
+    return [g3d_pipelines containsObject:key] && ![g3d_failed_pipelines containsObject:key];
+  }
+  if (kind == MB_GPU3D_SCAN_BUFFER) {
+    return g3d_buffers[key] != nil && ![g3d_failed_buffers containsObject:key];
+  }
+  if (kind == MB_GPU3D_SCAN_SAMPLER) {
+    return [g3d_samplers containsObject:key] && ![g3d_failed_samplers containsObject:key];
+  }
+  if (kind == MB_GPU3D_SCAN_TEXTURE) {
+    return id > (int32_t)IV_LAYER_TEX_BASE && id <= 0xffffff;
+  }
+  return 0;
+}
+
+int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int flags,
+                       const uint8_t *pass_bytes, int pass_len) {
+  if (!gpu3d_enabled() || target_layer_id <= 0 || target_layer_id > (int)(0xffffffU - IV_LAYER_TEX_BASE) ||
+      phys_w <= 0 || phys_w > IV_MAX_SIDE || phys_h <= 0 || phys_h > IV_MAX_SIDE ||
+      flags != 0 || !pass_bytes || pass_len <= 0 || pass_len > IV_G3D_PASS_MAX)
+    return 0;
+  if (layer_refuses_write(target_layer_id)) return 0;
+  NSNumber *lkey = @(target_layer_id);
+  if (![layers_sent containsObject:lkey] && layers_sent.count >= IV_MAX_LAYERS) return 0;
+  if ((size_t)phys_w * (size_t)phys_h * 4U > (size_t)IV_GPU_LIVE_BYTES) return 0;
+  int has_cc = 0;
+  if (!mb_gpu3d_pass_scan(pass_bytes, (int64_t)pass_len, phys_w, phys_h,
+                          MB_GPU3D_FMT_NONE, 1, (int32_t)(IV_LAYER_TEX_BASE + target_layer_id),
+                          &has_cc, guest_g3d_pass_scan_cb, NULL))
+    return 0;
+  NSData *blob = [NSData dataWithBytes:pass_bytes length:(size_t)pass_len];
+  if (!blob) return 0;
+  iv_op op = {
+      .kind = IV_OP_G3D_PASS,
+      .u.g3d_pass = {
+          .layer = (uint32_t)target_layer_id, .width = (uint32_t)phys_w, .height = (uint32_t)phys_h,
+          .flags = 0, .length = (uint32_t)pass_len, .data = blob.bytes,
+      },
+  };
+  if (!queue_op(&op, blob)) return 0;
+  if (has_cc) clear_layer_owed_reset(target_layer_id);
+  [layers_sent addObject:lkey];
+  schedule_any(wid);
+  return 1;
+}
+
+void ivr_gpu3d_reset(int wid) {
+  if (!gpu3d_enabled()) return;
+  [g3d_buffers removeAllObjects];
+  g3d_live_buffer_bytes = 0;
+  [g3d_samplers removeAllObjects];
+  [g3d_pipelines removeAllObjects];
+  [g3d_failed_buffers removeAllObjects];
+  [g3d_failed_samplers removeAllObjects];
+  [g3d_failed_pipelines removeAllObjects];
+  iv_op op = {.kind = IV_OP_G3D_RESET};
+  if (queue_op(&op, nil)) {
+    if (next_op_seq > g3d_reset_seq) g3d_reset_seq = next_op_seq;
+    schedule_any(wid);
+  }
+}
+
 void ivr_present(const float *data, int count, double r, double g, double b) {
   IVSurface *s = drawing;
   if (!s || s != current) return;
@@ -1304,14 +1752,14 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
   uint32_t op_count = 0;
   uint64_t ops_first_seq = 0;
   if (shader_enabled() && unacked_ops.count) {
-    unsigned prog_count = 0;
+    unsigned compile_units = 0;
     ops_first_seq = unacked_ops[0]->seq;
     for (IVQueuedOp *item in unacked_ops) {
       if (op_count >= IV_MAX_OPS) break;
-      if (item->op.kind == IV_OP_PROGRAM) {
-        if (prog_count >= IV_MAX_COMPILE_PER_PACKET) break;
-        ++prog_count;
-      }
+      unsigned units = (item->op.kind == IV_OP_PROGRAM) ? 1U :
+                       (item->op.kind == IV_OP_G3D_PIPELINE) ? (unsigned)IV_G3D_PIPELINE_COMPILE_UNITS : 0U;
+      if (units && compile_units + units > IV_MAX_COMPILE_PER_PACKET) break;
+      compile_units += units;
       ops_buf[op_count++] = item->op;
     }
   }

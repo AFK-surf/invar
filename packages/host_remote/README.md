@@ -154,6 +154,26 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    `iv_remote_abort` abandons an open frame before submission.
 6. Close with `ui::embed_detach` or `iv_remote_detach`, then release the
    parent. Keep the guest loaded for the life of the process.
+7. **3D passes (`IV_CAP_GPU3D`, requires `IV_WIRE_V2 | IV_CAP_SHADER | IV_CAP_LAYER`)**:
+   - Pass `pion_gpu_host_api_v1()` in `iv_gpu_device.gpu3d_api` (older embedders passing
+     `struct_size == offsetof(iv_gpu_device, gpu3d_api)` are accepted with runtime 3D
+     capability 0) and seed `iv_remote_sink.gpu3d_caps` from `iv_gpu_gpu3d_caps()`.
+   - Device-side 3D objects are immutable: updates are full replacements, destroys are
+     deferred until slot commit/retire, and uncommitted (`NotEnqueued`) slots roll back
+     id tables, staging buffers, and pipeline side-tables cleanly.
+   - Report v3 carries runtime `gpu3d_caps` at header offset 12 (masked in this phase to
+     `MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_BGRA8_TARGETS`; `IV_OP_G3D_PASS.flags` must
+     be 0 — 8-bit BGRA color targets only, no depth/MSAA/float16/mipmaps yet). Do not
+     grant `IV_CAP_GPU3D` in downstream embedders that require depth or MSAA until follow-up
+     attachment support lands.
+   - Guest mirrors resource counts (`1024` buffers, `64` samplers, `256` pipelines) and
+     `128 MiB` live buffer bytes synchronously, reserves a `12 MiB` 3D upload sub-quota
+     within the `16 MiB` unacknowledged op window (`4 MiB` headroom for 2D layer writes),
+     shadows buffers `<= 1 MiB` for `Gpu3dBuffer::update` (larger buffers return `false`),
+     and routes `IV_OP_G3D_PASS` (clear-only coverage) and `IV_OP_FAIL_G3D_OBJECT_*`
+     through the unified recovery throttle (`CONTENT` failures mark the resource failed
+     without emitting a reset; `INTERNAL` failures emit a throttled `OUTSIDE_GPU_RESET(0)`,
+     which marks all `ui` 3D handles dead).
 
 See [the C interface](native/iv_remote.h), [Pion guest](tests/guest/src/guest.pion)
 and [offscreen host](tests/producer.m). The workspace test exercises slot

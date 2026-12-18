@@ -68,6 +68,12 @@ let tw_big_rejected : signals::Ref[Int] = signals::ref_new(0)
 let tw_tick : signals::Ref[Int] = signals::ref_new(0)
 let tw_auto_recover : signals::Ref[Bool] = signals::ref_new(false)
 let tw_last_ep : signals::Ref[Int] = signals::ref_new(-1)
+let g3d_vb : signals::Ref[Option[ui::Gpu3dBuffer]] = signals::ref_new(None)
+let g3d_ib : signals::Ref[Option[ui::Gpu3dBuffer]] = signals::ref_new(None)
+let g3d_ub : signals::Ref[Option[ui::Gpu3dBuffer]] = signals::ref_new(None)
+let g3d_inst_b : signals::Ref[Option[ui::Gpu3dBuffer]] = signals::ref_new(None)
+let g3d_pipe : signals::Ref[Option[ui::Gpu3dPipeline]] = signals::ref_new(None)
+let g3d_last_ok : signals::Ref[Int] = signals::ref_new(0)
 
 pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
   host_remote::install()
@@ -270,6 +276,9 @@ pub extern "C" fn guest_status(which : Int) -> Int {
     28 => match tw_warp16.v { Some(w) => w.target().layer_id(); None => 0 }
     29 => tw_raw_rejected.v
     30 => tw_big_rejected.v
+    31 => if ui::gpu3d_supported() { 1 } else { 0 }
+    32 => g3d_last_ok.v
+    33 => hostapi::gpu3d_caps()
     _ => 0
   }
 }
@@ -919,6 +928,155 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
         }
         None => { tw_last_ok.v = 0 }
       }
+    }
+    if which == 80 {
+      let f32_bytes = fn(vals : Array[Float]) -> Bytes {
+        let out = Bytes::new(vals.length() * 4)
+        for i = 0; i < vals.length(); i += 1 {
+          let u = vals[i].reinterpret_as_int()
+          out[i * 4 + 0] = (u & 0xFF).to_byte()
+          out[i * 4 + 1] = ((u >> 8) & 0xFF).to_byte()
+          out[i * 4 + 2] = ((u >> 16) & 0xFF).to_byte()
+          out[i * 4 + 3] = ((u >> 24) & 0xFF).to_byte()
+        }
+        out
+      }
+      let u16_bytes = fn(vals : Array[Int]) -> Bytes {
+        let out = Bytes::new(vals.length() * 2)
+        for i = 0; i < vals.length(); i += 1 {
+          let v = vals[i]
+          out[i * 2 + 0] = (v & 0xFF).to_byte()
+          out[i * 2 + 1] = ((v >> 8) & 0xFF).to_byte()
+        }
+        out
+      }
+      let verts : Array[Float] = [
+        -1.0,  1.0, 0.0, 0.0,
+         1.0,  1.0, 1.0, 0.0,
+         1.0, -1.0, 1.0, 1.0,
+        -1.0, -1.0, 0.0, 1.0,
+      ]
+      let msl =
+        "#include <metal_stdlib>\n" +
+        "using namespace metal;\n" +
+        "struct VIn { float2 pos [[attribute(0)]]; float2 uv [[attribute(1)]]; };\n" +
+        "struct VOut { float4 pos [[position]]; float2 uv; };\n" +
+        "struct U { float4 color; };\n" +
+        "vertex VOut vs_main(VIn in [[stage_in]]) { VOut o; o.pos = float4(in.pos, 0.0, 1.0); o.uv = in.uv; return o; }\n" +
+        "fragment float4 fs_main(VOut in [[stage_in]], constant U& u [[buffer(0)]]) { return u.color; }\n"
+      g3d_vb.v = ui::Gpu3dBuffer::new(.Vertex, f32_bytes(verts))
+      g3d_ib.v = ui::Gpu3dBuffer::new(.Index16, u16_bytes([0, 1, 2, 0, 2, 3]))
+      g3d_ub.v = ui::Gpu3dBuffer::new(.Uniform, f32_bytes([1.0, 0.0, 0.0, 1.0]))
+      let pdesc = ui::Gpu3dPipelineDesc::{
+        ..ui::Gpu3dPipelineDesc::default(),
+        shader: ui::Gpu3dShaderSource::per_backend(msl=msl, msl_vertex_entry="vs_main", msl_fragment_entry="fs_main"),
+        uniform_blocks: [(0, "U")],
+        vertex_layout: ui::Gpu3dVertexLayout::{
+          stride: 16,
+          attrs: [
+            ui::Gpu3dVertexAttr::{ location: 0, format: .Float32x2, offset: 0 },
+            ui::Gpu3dVertexAttr::{ location: 1, format: .Float32x2, offset: 8 },
+          ],
+        },
+      }
+      g3d_pipe.v = ui::Gpu3dPipeline::new(pdesc)
+      match box3_tgt.v { Some(old) => old.destroy(); None => () }
+      let tgt = ui::ShaderTarget::new(40, 40)
+      box3_tgt.v = Some(tgt)
+      match (g3d_pipe.v, g3d_vb.v, g3d_ib.v, g3d_ub.v) {
+        (Some(p), Some(vb), Some(ib), Some(ub)) => {
+          let pass = ui::Gpu3dPassDesc::{
+            ..ui::Gpu3dPassDesc::default(),
+            clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+            draws: [ui::Gpu3dDrawCall::{
+              ..ui::Gpu3dDrawCall::default(),
+              pipeline: p,
+              vertex_buffers: [vb],
+              index_buffer: Some(ib),
+              count: 6,
+              uniforms: [(0, ub)],
+            }],
+          }
+          g3d_last_ok.v = if tgt.draw_3d(pass) { 1 } else { 0 }
+        }
+        _ => { g3d_last_ok.v = 0 }
+      }
+      box3_ver.set(box3_ver.untracked() + 1)
+    }
+    if which == 81 {
+      let out = Bytes::new(16)
+      let vals : Array[Float] = [0.0, 0.0, 1.0, 1.0]
+      for i = 0; i < 4; i += 1 {
+        let u = vals[i].reinterpret_as_int()
+        out[i * 4 + 0] = (u & 0xFF).to_byte()
+        out[i * 4 + 1] = ((u >> 8) & 0xFF).to_byte()
+        out[i * 4 + 2] = ((u >> 16) & 0xFF).to_byte()
+        out[i * 4 + 3] = ((u >> 24) & 0xFF).to_byte()
+      }
+      match (box3_tgt.v, g3d_pipe.v, g3d_vb.v, g3d_ib.v, g3d_ub.v) {
+        (Some(tgt), Some(p), Some(vb), Some(ib), Some(ub)) => {
+          let upd_ok = ub.update(0, out)
+          let pass = ui::Gpu3dPassDesc::{
+            ..ui::Gpu3dPassDesc::default(),
+            clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+            draws: [ui::Gpu3dDrawCall::{
+              ..ui::Gpu3dDrawCall::default(),
+              pipeline: p,
+              vertex_buffers: [vb],
+              index_buffer: Some(ib),
+              count: 6,
+              uniforms: [(0, ub)],
+            }],
+          }
+          g3d_last_ok.v = if upd_ok && tgt.draw_3d(pass) { 1 } else { 0 }
+        }
+        _ => { g3d_last_ok.v = 0 }
+      }
+      box3_ver.set(box3_ver.untracked() + 1)
+    }
+    if which == 82 {
+      if g3d_inst_b.v is None {
+        g3d_inst_b.v = ui::Gpu3dBuffer::new(.Vertex, Bytes::new(1000 * 32))
+      }
+      match (box3_tgt.v, g3d_pipe.v, g3d_vb.v, g3d_ib.v, g3d_ub.v) {
+        (Some(tgt), Some(p), Some(vb), Some(ib), Some(ub)) => {
+          let out = Bytes::new(16)
+          let vals : Array[Float] = [0.0, 1.0, 0.0, 1.0]
+          for i = 0; i < 4; i += 1 {
+            let u = vals[i].reinterpret_as_int()
+            out[i * 4 + 0] = (u & 0xFF).to_byte()
+            out[i * 4 + 1] = ((u >> 8) & 0xFF).to_byte()
+            out[i * 4 + 2] = ((u >> 16) & 0xFF).to_byte()
+            out[i * 4 + 3] = ((u >> 24) & 0xFF).to_byte()
+          }
+          let upd_ok = ub.update(0, out)
+          let pass = ui::Gpu3dPassDesc::{
+            ..ui::Gpu3dPassDesc::default(),
+            clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+            draws: [ui::Gpu3dDrawCall::{
+              ..ui::Gpu3dDrawCall::default(),
+              pipeline: p,
+              vertex_buffers: [vb],
+              index_buffer: Some(ib),
+              count: 6,
+              instance_count: 1000,
+              uniforms: [(0, ub)],
+            }],
+          }
+          g3d_last_ok.v = if upd_ok && tgt.draw_3d(pass) { 1 } else { 0 }
+        }
+        _ => { g3d_last_ok.v = 0 }
+      }
+      box3_ver.set(box3_ver.untracked() + 1)
+    }
+    if which == 83 {
+      match g3d_vb.v { Some(b) => { b.release(); g3d_vb.v = None }; None => () }
+      match g3d_ib.v { Some(b) => { b.release(); g3d_ib.v = None }; None => () }
+      match g3d_ub.v { Some(b) => { b.release(); g3d_ub.v = None }; None => () }
+      match g3d_inst_b.v { Some(b) => { b.release(); g3d_inst_b.v = None }; None => () }
+      match g3d_pipe.v { Some(p) => { p.release(); g3d_pipe.v = None }; None => () }
+      match box3_tgt.v { Some(t) => { t.destroy(); box3_tgt.v = None }; None => () }
+      box3_ver.set(box3_ver.untracked() + 1)
     }
   })
 }

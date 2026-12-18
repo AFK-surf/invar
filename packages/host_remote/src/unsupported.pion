@@ -6,5 +6,9 @@
 /// - `IV_CAP_MESH` (requires `IV_CAP_SHADER`): enables `mesh_supported()` and `mesh_draw_batch`
 ///   (<= 2 MiB / ~228x228 grid, 1..64 commands, `index_count >= 3` and `% 3 == 0`, sum of command index counts <= `n_indices`,
 ///   `n_verts >= 1`, finite floats, reserved `c[23] == 0`, layer-only sources so image/stream `TextureSource::raw` returns `false`).
+/// - `IV_CAP_GPU3D` (requires `IV_CAP_SHADER | IV_CAP_LAYER`): enables `ui::gpu3d_*` buffers (<= 8 MiB, 256 KiB chunks,
+///   <= 1 MiB shadow for `update`), samplers, pipelines (<= 512 KiB, 2 compile units each), and 8-bit BGRA color-target
+///   passes (`flags == 0`, <= 1 MiB, layer-only texture inputs), with report v3 runtime capability propagation and
+///   deferred-destroy transaction rollback.
 pub fn available() -> Bool { false }
 pub fn install() -> Unit { () }

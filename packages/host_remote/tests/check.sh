@@ -19,7 +19,16 @@ fi
 "$pion" build --jobs "${INVAR_PION_BUILD_JOBS:-2}" --no-main --emit-cdylib "$out/remote.dylib" ..
 "$pion" build --jobs "${INVAR_PION_BUILD_JOBS:-2}" --no-main --emit-cdylib "$out/guest.dylib" guest
 "$CC" "${flags[@]}" producer.m "$host/wire/iv_wire.c" "$out/guest.dylib" -framework AppKit -framework Foundation -o "$out/producer"
-"$CC" "${flags[@]}" -DIV_METAL_TEST_STATS consumer.m "$host/remote/iv_metal.m" "$host/wire/iv_wire.c" \
+gpu_rev="$(awk '/name = "gpu"/{f=1} f && /rev =/{gsub(/"/,"",$3); print $3; exit}' ../../../pion.lock)"
+gpu_dir="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$gpu_rev/packages/gpu/native"
+if [[ ! -f "$gpu_dir/pion_gpu.c" ]]; then
+  echo "missing cached pion-native gpu at $gpu_dir (run pionc check packages/host_gpu3d)" >&2
+  exit 1
+fi
+"$CC" -std=c11 -O2 -I"$gpu_dir" -c "$gpu_dir/pion_gpu.c" -o "$out/pion_gpu.o"
+"$CC" -fobjc-arc -O2 -I"$gpu_dir" -c "$gpu_dir/pion_gpu_metal.m" -o "$out/pion_gpu_metal.o"
+"$CC" "${flags[@]}" -DIV_METAL_TEST_STATS -I"$gpu_dir" consumer.m "$host/remote/iv_metal.m" "$host/wire/iv_wire.c" \
+    "$out/pion_gpu.o" "$out/pion_gpu_metal.o" \
     -framework Foundation -framework Metal -framework QuartzCore -framework CoreGraphics -framework ImageIO -lz -o "$out/consumer"
 for binary in "$out"/{remote.dylib,guest.dylib,producer}; do
   nm "$binary" >"$out/names"

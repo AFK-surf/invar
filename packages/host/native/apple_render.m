@@ -4173,32 +4173,11 @@ int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
 
 // ---- 3D render pass into ShaderTarget via runtime-supplied `pion_gpu_host_api` v1 ----
 
-static int apple_gpu3d_fmt_from_mtl(MTLPixelFormat fmt) {
-  switch (fmt) {
-    case MTLPixelFormatRGBA8Unorm: return MB_GPU3D_FMT_RGBA8_UNORM;
-    case MTLPixelFormatRGBA8Unorm_sRGB: return MB_GPU3D_FMT_RGBA8_UNORM_SRGB;
-    case MTLPixelFormatRG16Float: return MB_GPU3D_FMT_RG16_FLOAT;
-    case MTLPixelFormatRGBA16Float: return MB_GPU3D_FMT_RGBA16_FLOAT;
-    case MTLPixelFormatRGBA32Float: return MB_GPU3D_FMT_RGBA32_FLOAT;
-    case MTLPixelFormatBGRA8Unorm: return MB_GPU3D_FMT_BGRA8_UNORM;
-    default: return MB_GPU3D_FMT_NONE;
-  }
-}
-
 static int apple_gpu3d_lookup_tex(void *ctx, int32_t tid, mb_gpu3d_host_texture *out) {
   (void)ctx;
   if (tid <= 0 || !out) return 0;
   id<MTLTexture> t = live_tex(tid);
-  if (!t) return 0;
-  int fmt = apple_gpu3d_fmt_from_mtl(t.pixelFormat);
-  if (fmt == MB_GPU3D_FMT_NONE) return 0;
-  out->struct_size = (uint32_t)sizeof(*out);
-  out->texture = (__bridge void *)t;
-  out->w = (int)t.width;
-  out->h = (int)t.height;
-  out->fmt = fmt;
-  out->levels = (int)t.mipmapLevelCount;
-  return 1;
+  return apple_gpu3d_fill_host_tex(t, out);
 }
 
 static int apple_gpu3d_ensure_ready(void) {
@@ -4287,7 +4266,6 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
     int samples = (target_flags & MB_GPU3D_TARGET_MSAA_4X) ? 4 : 1;
     BOOL mips = ((target_flags & MB_GPU3D_TARGET_MIPMAPS) != 0) && (phys_w > 1 || phys_h > 1);
     MTLPixelFormat fmt = want_f16 ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
-    int gpu_fmt = want_f16 ? MB_GPU3D_FMT_RGBA16_FLOAT : MB_GPU3D_FMT_BGRA8_UNORM;
     int depth_fmt = has_depth ? MB_GPU3D_FMT_DEPTH32_FLOAT : MB_GPU3D_FMT_NONE;
 
     id<MTLTexture> prev_dst = layer_tex_of(target_layer_id);
@@ -4306,27 +4284,12 @@ int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t 
       allocated_new = 1;
     }
 
-    mb_gpu3d_host_texture target_htex;
-    memset(&target_htex, 0, sizeof(target_htex));
-    target_htex.struct_size = (uint32_t)sizeof(target_htex);
-    target_htex.texture = (__bridge void *)dst;
-    target_htex.w = phys_w;
-    target_htex.h = phys_h;
-    target_htex.fmt = gpu_fmt;
-    target_htex.levels = (int)dst.mipmapLevelCount;
-
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     if (!cb) return 0;
 
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
-    ok = mb_gpu3d_exec_pass(&gpu3d_exec, target_layer_id, &target_htex, allocated_new, depth_fmt, samples, pass_bytes,
-                            pass_len, apple_gpu3d_lookup_tex, NULL, (__bridge void *)cb);
-    if (ok && mips) {
-      id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-      if (!blit) return 0;
-      [blit generateMipmapsForTexture:dst];
-      [blit endEncoding];
-    }
+    ok = apple_gpu3d_pass_encode(&gpu3d_exec, target_layer_id, dst, allocated_new, depth_fmt, samples, mips,
+                                 pass_bytes, pass_len, apple_gpu3d_lookup_tex, NULL, cb);
     CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
     if (!ok) return 0;
 

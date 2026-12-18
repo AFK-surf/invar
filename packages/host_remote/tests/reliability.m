@@ -11,6 +11,7 @@ extern void mb_text_set_scale(double);
 static int glyphs;
 static int outside_resets;
 static int mesh_sync_val = -1;
+static int gpu3d_sync_val = -1;
 static int lr_frame_mode;  // 0=off, 1=happy in-frame, 2=in-frame upload refused
 static int lr_frame_rc;
 static uint64_t lr_frame_resets_delta, lr_frame_gen_calls_delta;
@@ -20,6 +21,7 @@ static int packets[3], reject, n;
 static float scene[IV_MAX_UPDATES + 1][IV_INSTANCE_FLOATS];
 static iv_frame received[3];
 static iv_base bases[3];
+static NSData *last_raw_pkt[3];
 
 void ivr_pointer(int a, int b, double x, double y, int c) {}
 void ivr_wheel(int a, double x, double y, double u, double v, int c) {}
@@ -27,6 +29,7 @@ void ivr_key(int a, int b, int c) {}
 void ivr_text(int a, int b, const char *p, int c, int d, int e) {}
 void ivr_state(int a) {}
 void ivr_mesh_sync(int enabled) { mesh_sync_val = enabled; }
+void ivr_gpu3d_sync(int enabled) { gpu3d_sync_val = enabled; }
 static int oneshot_layer = 0, oneshot_retry_ok = -1, oneshot_calls = 0;
 static float oneshot_rect[IV_INSTANCE_FLOATS];
 void ivr_outside(int kind, int b, int c) {
@@ -76,6 +79,7 @@ static int receive_packet(void *ctx, const iv_gpu_lease *l, const uint8_t *data,
   base->atlas_generation = f->atlas_generation;
   packets[i]++;
   last[i] = *l;
+  last_raw_pkt[i] = [NSData dataWithBytes:data length:len];
   return 1;
 }
 
@@ -346,16 +350,18 @@ static void put64_le(uint8_t *p, uint64_t v) {
 
 static uint64_t test_fail_total = 0;
 
+static uint32_t test_rep_g3d_caps = 0;
+
 static void feed_report_ex(uint64_t rep_epoch, uint64_t rep_inst, uint64_t rep_ops, uint64_t rep_lost,
                            uint32_t flags, uint64_t fail_total,
                            uint32_t count, const uint32_t *reasons, const uint32_t *seqs,
                            const uint32_t *layers, const uint32_t *auxs) {
   uint8_t buf[IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * 16];
   assert(count <= 16);
-  put32_le(buf + 0, IV_REPORT_V2);
+  put32_le(buf + 0, IV_REPORT_V3);
   put32_le(buf + 4, count);
   put32_le(buf + 8, flags);
-  put32_le(buf + 12, 0);
+  put32_le(buf + 12, test_rep_g3d_caps);
   put64_le(buf + 16, rep_epoch);
   put64_le(buf + 24, rep_inst);
   put64_le(buf + 32, rep_ops);
@@ -611,7 +617,7 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
     feed_report_ex(ep, 2, next_op_seq, 0, IV_REPORT_FLAG_OVERFLOW, test_fail_total, 0, NULL, NULL, NULL, NULL);
     assert(outside_resets == r0_cnt + 1);
 
-    // Old IV_REPORT_V1 packet and v2 packet with non-zero reserved field are ignored cleanly.
+    // Old IV_REPORT_V1 and IV_REPORT_V2 packets are ignored cleanly.
     uint8_t old_v1[40] = {0};
     put32_le(old_v1, IV_REPORT_V1);
     put64_le(old_v1 + 8, ep);
@@ -619,12 +625,11 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
     r0_cnt = outside_resets;
     iv_remote_ops_report(old_v1, sizeof(old_v1));
     assert(outside_resets == r0_cnt && dev_instance == 2);
-    uint8_t bad_rsv[IV_REPORT_HEADER_BYTES] = {0};
-    put32_le(bad_rsv + 0, IV_REPORT_V2);
-    put32_le(bad_rsv + 12, 1);  // non-zero reserved!
-    put64_le(bad_rsv + 16, ep);
-    put64_le(bad_rsv + 24, 999);
-    iv_remote_ops_report(bad_rsv, sizeof(bad_rsv));
+    uint8_t old_v2[IV_REPORT_HEADER_BYTES] = {0};
+    put32_le(old_v2 + 0, IV_REPORT_V2);
+    put64_le(old_v2 + 16, ep);
+    put64_le(old_v2 + 24, 999);
+    iv_remote_ops_report(old_v2, sizeof(old_v2));
     assert(outside_resets == r0_cnt && dev_instance == 2);
 
     // Device restart clears blocked_layers!
@@ -1371,6 +1376,359 @@ static void mesh_draw_guest_tests(NSView *parent) {
   ivr_detach(1);
 }
 
+static void g3d_put_i32(uint8_t *buf, size_t *pos, int32_t v) {
+  uint32_t u = (uint32_t)v;
+  buf[(*pos)++] = (uint8_t)u;
+  buf[(*pos)++] = (uint8_t)(u >> 8);
+  buf[(*pos)++] = (uint8_t)(u >> 16);
+  buf[(*pos)++] = (uint8_t)(u >> 24);
+}
+static void g3d_put_f32(uint8_t *buf, size_t *pos, float f) {
+  uint32_t u = 0; memcpy(&u, &f, 4); g3d_put_i32(buf, pos, (int32_t)u);
+}
+static size_t g3d_build_pass(uint8_t *buf, int has_cc, int pipe_id, int vb_id, int tex_id, int samp_id) {
+  size_t pos = 0;
+  g3d_put_i32(buf, &pos, has_cc);
+  g3d_put_f32(buf, &pos, 0.0f); g3d_put_f32(buf, &pos, 0.0f); g3d_put_f32(buf, &pos, 0.0f); g3d_put_f32(buf, &pos, 1.0f);
+  g3d_put_i32(buf, &pos, 0); g3d_put_f32(buf, &pos, 1.0f);
+  g3d_put_i32(buf, &pos, 0); g3d_put_i32(buf, &pos, 0); g3d_put_i32(buf, &pos, 16); g3d_put_i32(buf, &pos, 16);
+  g3d_put_i32(buf, &pos, 1);  // n_draws
+  g3d_put_i32(buf, &pos, pipe_id);
+  g3d_put_i32(buf, &pos, 1); g3d_put_i32(buf, &pos, vb_id);
+  g3d_put_i32(buf, &pos, 0); g3d_put_i32(buf, &pos, 0); g3d_put_i32(buf, &pos, 3); g3d_put_i32(buf, &pos, 0); g3d_put_i32(buf, &pos, 1);
+  g3d_put_i32(buf, &pos, 0);  // n_u
+  if (tex_id) {
+    g3d_put_i32(buf, &pos, 1); g3d_put_i32(buf, &pos, 0); g3d_put_i32(buf, &pos, 0);
+    g3d_put_i32(buf, &pos, tex_id); g3d_put_i32(buf, &pos, samp_id);
+  } else {
+    g3d_put_i32(buf, &pos, 0);
+  }
+  g3d_put_i32(buf, &pos, 0); g3d_put_i32(buf, &pos, 0); g3d_put_i32(buf, &pos, 0); g3d_put_i32(buf, &pos, 0); g3d_put_i32(buf, &pos, 0);
+  return pos;
+}
+
+static void gpu3d_guest_tests(NSView *parent) {
+  uint64_t ep = epoch + 1;
+  uint32_t init_caps = (uint32_t)(MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_BGRA8_TARGETS);
+  // 0) §10.7 byte-for-byte parity when IV_CAP_GPU3D is NOT negotiated: calling every ivr_gpu3d_* hook
+  //    must be a no-op and produce an identical wire packet (aside from monotonic serial/slot) to
+  //    the baseline without any 3D calls, with IV_CAP_GPU3D clear in the wire header.
+  {
+    iv_remote_sink base_cfg = {sizeof(base_cfg), IV_WIRE_V2, NULL, notify, receive_packet, NULL,
+                               IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER, 0};
+    assert(iv_remote_configure(&base_cfg, ep) == IV_OK);
+    assert(ivr_gpu3d_enabled() == 0 && ivr_gpu3d_caps() == 0);
+    assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(1000.0) == IV_OK);
+    NSMutableData *pkt_base = [last_raw_pkt[1] mutableCopy];
+    assert(pkt_base != nil && pkt_base.length >= 168);
+    assert((rd32_le((const uint8_t *)pkt_base.bytes + 12) & IV_CAP_GPU3D) == 0);
+    uint64_t ser_base = rd64_le((const uint8_t *)pkt_base.bytes + 48);
+    iv_remote_retire(&last[1], IV_CANCELED);
+
+    uint8_t dummy_b[16] = {1, 2, 3, 4};
+    uint8_t dummy_pass[256];
+    size_t dplen = g3d_build_pass(dummy_pass, 1, 1, 1, 0, 0);
+    assert(ivr_gpu3d_buffer_create(1, 1, 0, dummy_b, 16) == 0);
+    assert(ivr_gpu3d_buffer_update(1, 1, 0, dummy_b, 4) == 0);
+    assert(ivr_gpu3d_sampler_create(1, 1, 0, 0, 1, 1, 0) == 0);
+    assert(ivr_gpu3d_pipeline_create(1, 1, dummy_b, 16) == 0);
+    assert(ivr_gpu3d_pass_run(1, 301, 16, 16, 0, dummy_pass, (int)dplen) == 0);
+    ivr_gpu3d_buffer_destroy(1, 1);
+    ivr_gpu3d_sampler_destroy(1, 1);
+    ivr_gpu3d_pipeline_destroy(1, 1);
+    ivr_gpu3d_reset(1);
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(1000.0) == IV_OK);
+    NSMutableData *pkt_after = [last_raw_pkt[1] mutableCopy];
+    assert(pkt_after.length == pkt_base.length);
+    assert(rd64_le((const uint8_t *)pkt_after.bytes + 48) == ser_base + 1);
+    // Normalize only slot (36..40) and serial (48..56) so every other header & payload byte matches.
+    memset((uint8_t *)pkt_base.mutableBytes + 36, 0, 4);
+    memset((uint8_t *)pkt_after.mutableBytes + 36, 0, 4);
+    memset((uint8_t *)pkt_base.mutableBytes + 48, 0, 8);
+    memset((uint8_t *)pkt_after.mutableBytes + 48, 0, 8);
+    assert([pkt_after isEqualToData:pkt_base]);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    ivr_detach(1);
+    ++ep;
+  }
+  // 1) IV_CAP_GPU3D requires both SHADER and LAYER.
+  {
+    iv_remote_sink bad = {sizeof(bad), IV_WIRE_V2, NULL, notify, receive_packet, NULL,
+                          IV_CAP_SHADER | IV_CAP_GPU3D, init_caps};
+    assert(iv_remote_configure(&bad, ep) == IV_UNSUPPORTED);
+  }
+  // 2) Configure with IV_CAP_GPU3D + initial runtime caps.
+  iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V2, NULL, notify, receive_packet, NULL,
+                        IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D, init_caps};
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  assert(gpu3d_sync_val == 1);
+  assert((uint32_t)ivr_gpu3d_caps() == init_caps);
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  test_fail_total = 0;
+  test_rep_g3d_caps = init_caps;
+  iv_remote_set_layer_cooldown_for_test(50.0, 200.0, 1000.0);
+
+  // 3) ASan pointer-fixup test: create buffer, immediately overwrite source bytes, verify queued copy intact.
+  uint8_t src_b[32];
+  for (int i = 0; i < 32; ++i) src_b[i] = (uint8_t)(0x40 + i);
+  assert(ivr_gpu3d_buffer_create(1, 1, 0, src_b, 32) == 1);
+  memset(src_b, 0xff, sizeof(src_b));
+  assert(unacked_ops.count == 1 && unacked_ops[0]->op.kind == IV_OP_G3D_BUFFER);
+  assert(unacked_ops[0]->op.u.g3d_buffer.data[0] == 0x40 && unacked_ops[0]->op.u.g3d_buffer.data[31] == 0x5f);
+  // Direct queue_op pointer fixup check: stack pointer must be repointed to owned NSData.
+  {
+    uint8_t stack_buf[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    NSData *owned = [NSData dataWithBytes:stack_buf length:sizeof(stack_buf)];
+    iv_op qop = {0};
+    qop.kind = IV_OP_G3D_BUFFER;
+    qop.u.g3d_buffer.id = 999;
+    qop.u.g3d_buffer.total_length = 8;
+    qop.u.g3d_buffer.length = 8;
+    qop.u.g3d_buffer.data = stack_buf;
+    assert(queue_op(&qop, owned));
+    memset(stack_buf, 0xee, sizeof(stack_buf));
+    assert(unacked_ops.lastObject->op.u.g3d_buffer.data == owned.bytes);
+    assert(unacked_ops.lastObject->op.u.g3d_buffer.data[0] == 1);
+    unacked_op_bytes -= unacked_ops.lastObject->wire_bytes;
+    unacked_g3d_upload_bytes -= unacked_ops.lastObject->wire_bytes;
+    [unacked_ops removeLastObject];
+    next_op_seq -= 1;
+  }
+
+  // 4) buffer_update: small (<= 1 MiB) updates shadow and enqueues full replacement; > 1 MiB returns 0.
+  uint8_t patch_b[4] = {0xaa, 0xbb, 0xcc, 0xdd};
+  assert(ivr_gpu3d_buffer_update(1, 1, 4, patch_b, 4) == 1);
+  assert(unacked_ops.count == 2);
+  assert(unacked_ops[1]->op.u.g3d_buffer.offset == 0 && unacked_ops[1]->op.u.g3d_buffer.length == 32);
+  assert(unacked_ops[1]->op.u.g3d_buffer.data[0] == 0x40 && unacked_ops[1]->op.u.g3d_buffer.data[4] == 0xaa);
+  // Ack those 2 ops.
+  feed_report(ep, 10, next_op_seq, 0, 0, NULL, NULL, NULL);
+  assert(unacked_ops.count == 0 && unacked_g3d_upload_bytes == 0);
+
+  // Large buffer (> 1 MiB shadow cap): create succeeds, update returns 0!
+  uint8_t *big2m = calloc(1, 2 * 1024 * 1024);
+  assert(big2m != NULL);
+  assert(ivr_gpu3d_buffer_create(1, 2, 0, big2m, 2 * 1024 * 1024) == 1);
+  assert(ivr_gpu3d_buffer_update(1, 2, 0, patch_b, 4) == 0);
+  feed_report(ep, 10, next_op_seq, 0, 0, NULL, NULL, NULL);
+
+  // 5) Atomic chunk admission & 12 MiB 3D upload sub-quota:
+  //    Fill 9 MiB in 3D upload window -> 3 MiB left of 12 MiB sub-quota -> 6 MiB create returns 0 and enqueues ZERO chunks!
+  //    Meanwhile, a 2D SHADER_RUN still succeeds because 4 MiB headroom is reserved!
+  uint8_t *buf6m = calloc(1, 6 * 1024 * 1024);
+  uint8_t *buf3m = calloc(1, 3 * 1024 * 1024);
+  assert(buf6m && buf3m);
+  assert(ivr_gpu3d_buffer_create(1, 3, 0, buf6m, 6 * 1024 * 1024) == 1);
+  assert(ivr_gpu3d_buffer_create(1, 4, 0, buf3m, 3 * 1024 * 1024) == 1);
+  NSUInteger before_fail_cnt = unacked_ops.count;
+  assert(ivr_gpu3d_buffer_create(1, 5, 0, buf6m, 6 * 1024 * 1024) == 0);
+  assert(unacked_ops.count == before_fail_cnt);  // zero partial chunks enqueued!
+  assert(g3d_buffers[@(5)] == nil);
+  // 2D shader create + run still succeeds in the reserved 4 MiB headroom!
+  const char *msl = "float4 invar_frag(float2 uv) { return float4(1,0,0,1); }";
+  assert(ivr_shader_create(1, 50, msl, (int)strlen(msl)) == 1);
+  assert(ivr_shader_run(1, 50, 300, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+  // Drop & reset bypass window caps even when total window reaches MaxUnackedOps!
+  ivr_gpu3d_buffer_destroy(1, 4);
+  assert(unacked_ops.lastObject->op.kind == IV_OP_G3D_BUFFER_DROP);
+  while (unacked_ops.count < MaxUnackedOps) {
+    assert(ivr_shader_run(1, 50, 300, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+  }
+  assert(unacked_ops.count == MaxUnackedOps);
+  ivr_gpu3d_reset(1);
+  assert(unacked_ops.lastObject->op.kind == IV_OP_G3D_RESET);
+  feed_report(ep, 10, next_op_seq, 0, 0, NULL, NULL, NULL);
+  free(big2m); free(buf6m); free(buf3m);
+
+  // 6) Pre-scan & LAYER_DROP coalescing with G3D_PASS.
+  uint8_t pass_cc[256], pass_nocc[256], pass_badtex[256];
+  size_t len_cc = g3d_build_pass(pass_cc, 1, 10, 10, 0, 0);
+  size_t len_nocc = g3d_build_pass(pass_nocc, 0, 10, 10, 0, 0);
+  size_t len_badtex = g3d_build_pass(pass_badtex, 1, 10, 10, 42, 10);  // non-layer texture id 42!
+  // Missing pipeline/buffer -> pre-scan rejects synchronously!
+  assert(ivr_gpu3d_pass_run(1, 310, 16, 16, 0, pass_cc, (int)len_cc) == 0);
+  uint8_t dummy_p[16] = {1, 2, 3};
+  assert(ivr_gpu3d_buffer_create(1, 10, 0, src_b, 16) == 1);
+  assert(ivr_gpu3d_sampler_create(1, 10, 0, 0, 1, 1, 0) == 1);
+  assert(ivr_gpu3d_pipeline_create(1, 10, dummy_p, sizeof(dummy_p)) == 1);
+  // Non-layer texture input -> pre-scan rejects synchronously!
+  assert(ivr_gpu3d_pass_run(1, 310, 16, 16, 0, pass_badtex, (int)len_badtex) == 0);
+  // Valid pass succeeds; LAYER_DROP -> G3D_PASS -> LAYER_DROP does NOT coalesce away 2nd LAYER_DROP!
+  assert(ivr_gpu3d_pass_run(1, 310, 16, 16, 0, pass_cc, (int)len_cc) == 1);
+  ivr_layer_destroy(1, 310);
+  assert(ivr_gpu3d_pass_run(1, 310, 16, 16, 0, pass_cc, (int)len_cc) == 1);
+  NSUInteger before_ld2 = unacked_ops.count;
+  ivr_layer_destroy(1, 310);
+  assert(unacked_ops.count == before_ld2 + 1 && unacked_ops.lastObject->op.kind == IV_OP_LAYER_DROP);
+  feed_report(ep, 10, next_op_seq, 0, 0, NULL, NULL, NULL);
+
+  // 7) Compile quota in ivr_present: 3 pipelines (2 units each) -> first packet carries at most 2 pipelines (4 units)!
+  assert(ivr_gpu3d_pipeline_create(1, 11, dummy_p, sizeof(dummy_p)) == 1);
+  assert(ivr_gpu3d_pipeline_create(1, 12, dummy_p, sizeof(dummy_p)) == 1);
+  assert(ivr_gpu3d_pipeline_create(1, 13, dummy_p, sizeof(dummy_p)) == 1);
+  iv_remote_invalidate(1);
+  assert(iv_remote_tick(1000.0) == IV_OK);
+  assert(received[1].op_count == 2);  // 2 pipelines = 4 compile units!
+  iv_remote_retire(&last[1], IV_RELEASED);
+  feed_report(ep, 10, next_op_seq, 0, 0, NULL, NULL, NULL);
+
+  // 8) Resource failure recovery:
+  //    (a) CONTENT failure -> adds to failed_pipelines, NO reset (0 resets), pass referencing it returns 0!
+  int r_before = outside_resets;
+  assert(ivr_gpu3d_pipeline_create(1, 14, dummy_p, sizeof(dummy_p)) == 1);
+  uint64_t seq14 = next_op_seq;
+  uint32_t rc_r[1] = {IV_OP_FAIL_G3D_OBJECT_CONTENT}, rc_s[1] = {(uint32_t)seq14}, rc_k[1] = {IV_G3D_OBJ_PIPELINE}, rc_id[1] = {14};
+  test_fail_total += 1;
+  feed_report_ex(ep, 10, seq14, 0, 0, test_fail_total, 1, rc_r, rc_s, rc_k, rc_id);
+  assert(outside_resets == r_before);  // NO reset on CONTENT failure!
+  uint8_t pass14[256];
+  size_t len14 = g3d_build_pass(pass14, 1, 14, 10, 0, 0);
+  assert(ivr_gpu3d_pass_run(1, 311, 16, 16, 0, pass14, (int)len14) == 0);  // blocked by failed_pipelines!
+
+  //    (b) INTERNAL failure -> emits 1 throttled reset!
+  layer_test_now_ms = 2000.0;
+  flush_reset_tail();
+  r_before = outside_resets;
+  assert(ivr_gpu3d_pipeline_create(1, 15, dummy_p, sizeof(dummy_p)) == 1);
+  uint64_t seq15 = next_op_seq;
+  uint32_t ri_r[1] = {IV_OP_FAIL_G3D_OBJECT_INTERNAL}, ri_s[1] = {(uint32_t)seq15}, ri_k[1] = {IV_G3D_OBJ_PIPELINE}, ri_id[1] = {15};
+  test_fail_total += 1;
+  feed_report_ex(ep, 10, seq15, 0, 0, test_fail_total, 1, ri_r, ri_s, ri_k, ri_id);
+  assert(outside_resets == r_before + 1);
+
+  //    (c) Covered INTERNAL failure (replace k fails, replace k+1 succeeds) -> NO reset AND NOT in failed_buffers!
+  layer_test_now_ms = 3000.0;
+  flush_reset_tail();
+  r_before = outside_resets;
+  assert(ivr_gpu3d_buffer_create(1, 16, 0, src_b, 16) == 1);
+  uint64_t seq16a = next_op_seq;
+  assert(ivr_gpu3d_buffer_create(1, 16, 0, src_b, 16) == 1);
+  uint64_t seq16b = next_op_seq;
+  uint32_t cv_r[1] = {IV_OP_FAIL_G3D_OBJECT_INTERNAL}, cv_s[1] = {(uint32_t)seq16a}, cv_k[1] = {IV_G3D_OBJ_BUFFER}, cv_id[1] = {16};
+  test_fail_total += 1;
+  feed_report_ex(ep, 10, seq16b, 0, 0, test_fail_total, 1, cv_r, cv_s, cv_k, cv_id);
+  assert(outside_resets == r_before);  // covered -> no reset!
+  assert(![g3d_failed_buffers containsObject:@(16)]);  // covered failure must not be left in failed_buffers
+
+  //    (d) Failure queued BEFORE an emitted reset (watermark g3d_reset_seq), reported AFTER -> ignored (0 resets, not marked failed)!
+  layer_test_now_ms = 4000.0;
+  flush_reset_tail();
+  assert(ivr_gpu3d_buffer_create(1, 17, 0, src_b, 16) == 1);
+  uint64_t seq17 = next_op_seq;
+  request_reset(0);  // emits reset immediately -> advances g3d_reset_seq >= seq17 without queuing G3D_RESET
+  layer_test_now_ms = 4200.0;
+  flush_reset_tail();
+  r_before = outside_resets;
+  uint32_t wm_r[1] = {IV_OP_FAIL_G3D_OBJECT_INTERNAL}, wm_s[1] = {(uint32_t)seq17}, wm_k[1] = {IV_G3D_OBJ_BUFFER}, wm_id[1] = {17};
+  test_fail_total += 1;
+  feed_report_ex(ep, 10, seq17, 0, 0, test_fail_total, 1, wm_r, wm_s, wm_k, wm_id);
+  assert(outside_resets == r_before && ![g3d_failed_buffers containsObject:@(17)]);
+  ivr_gpu3d_reset(1);
+  feed_report_ex(ep, 10, next_op_seq, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+
+  //    (e) G3D_PASS coverage: pass1 (with clear) fails, pass2 (without clear) succeeds -> NOT covered (blocks target)!
+  assert(ivr_gpu3d_buffer_create(1, 10, 0, src_b, 16) == 1);
+  assert(ivr_gpu3d_pipeline_create(1, 10, dummy_p, sizeof(dummy_p)) == 1);
+  assert(ivr_gpu3d_pass_run(1, 320, 16, 16, 0, pass_cc, (int)len_cc) == 1);
+  uint64_t seq_p1 = next_op_seq;
+  assert(ivr_gpu3d_pass_run(1, 320, 16, 16, 0, pass_nocc, (int)len_nocc) == 1);
+  uint64_t seq_p2 = next_op_seq;
+  uint32_t pr[1] = {IV_OP_FAIL_LAYER_BUDGET}, ps[1] = {(uint32_t)seq_p1}, pl[1] = {320};
+  test_fail_total += 1;
+  feed_report_ex(ep, 10, seq_p2, 0, 0, test_fail_total, 1, pr, ps, pl, NULL);
+  assert(is_layer_blocked(320));
+
+  //    (e2) [g1] Clearing G3D_PASS covers an earlier failure on the same target (does NOT block).
+  {
+    assert(ivr_gpu3d_pass_run(1, 323, 16, 16, 0, pass_cc, (int)len_cc) == 1);
+    uint64_t s_a = next_op_seq;
+    assert(ivr_gpu3d_pass_run(1, 323, 16, 16, 0, pass_cc, (int)len_cc) == 1);
+    uint64_t s_b = next_op_seq;
+    uint32_t g1r[1] = {IV_OP_FAIL_LAYER_BUDGET}, g1s[1] = {(uint32_t)s_a}, g1l[1] = {323};
+    test_fail_total += 1;
+    feed_report_ex(ep, 10, s_b, 0, 0, test_fail_total, 1, g1r, g1s, g1l, NULL);
+    assert(!is_layer_blocked(323));
+    ivr_layer_destroy(1, 323);
+    feed_report_ex(ep, 10, next_op_seq, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  }
+
+  //    (e3) [has_cc owed-reset] After unblock inside grace: non-clear G3D_PASS does NOT cancel owed
+  //         reset (owed reset still fires); clearing G3D_PASS DOES cancel owed reset (0 resets).
+  {
+    iv_remote_set_layer_cooldown_for_test(250.0, 2000.0, 40000.0);  // grace = 50 ms
+    assert(ivr_gpu3d_pass_run(1, 321, 16, 16, 0, pass_cc, (int)len_cc) == 1);
+    uint32_t h1r[1] = {IV_OP_FAIL_LAYER_PENDING}, h1s[1] = {(uint32_t)next_op_seq}, h1l[1] = {321};
+    int rr = outside_resets;
+    test_fail_total += 1;
+    feed_report_ex(ep, 10, next_op_seq, 0, 0, test_fail_total, 1, h1r, h1s, h1l, NULL);
+    assert(is_layer_blocked(321) && outside_resets == rr);
+    layer_test_now_ms = 40260.0;  // unblocked, inside grace
+    assert(ivr_gpu3d_pass_run(1, 321, 16, 16, 0, pass_nocc, (int)len_nocc) == 1);  // non-clear!
+    layer_test_now_ms = 40400.0;
+    flush_reset_tail();
+    assert(outside_resets == rr + 1);  // owed full redraw still fired!
+
+    iv_remote_set_layer_cooldown_for_test(250.0, 2000.0, 42000.0);  // grace = 50 ms
+    assert(ivr_gpu3d_pass_run(1, 322, 16, 16, 0, pass_cc, (int)len_cc) == 1);
+    uint32_t h2r[1] = {IV_OP_FAIL_LAYER_PENDING}, h2s[1] = {(uint32_t)next_op_seq}, h2l[1] = {322};
+    rr = outside_resets;
+    test_fail_total += 1;
+    feed_report_ex(ep, 10, next_op_seq, 0, 0, test_fail_total, 1, h2r, h2s, h2l, NULL);
+    assert(is_layer_blocked(322) && outside_resets == rr);
+    layer_test_now_ms = 42260.0;  // unblocked, inside grace
+    assert(ivr_gpu3d_pass_run(1, 322, 16, 16, 0, pass_cc, (int)len_cc) == 1);  // clearing!
+    layer_test_now_ms = 42400.0;
+    flush_reset_tail();
+    assert(outside_resets == rr);  // clearing pass canceled owed reset!
+    ivr_layer_destroy(1, 321);
+    ivr_layer_destroy(1, 322);
+    feed_report_ex(ep, 10, next_op_seq, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+    iv_remote_set_layer_cooldown_for_test(50.0, 200.0, 4500.0);
+  }
+
+  //    (e4) [g2] Failure reported for an object already destroyed by the app is ignored.
+  {
+    layer_test_now_ms = 4600.0;
+    flush_reset_tail();
+    assert(ivr_gpu3d_buffer_create(1, 21, 0, src_b, 16) == 1);
+    uint64_t s21 = next_op_seq;
+    feed_report_ex(ep, 10, s21, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+    ivr_gpu3d_buffer_destroy(1, 21);
+    feed_report_ex(ep, 10, next_op_seq, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+    int rr = outside_resets;
+    uint32_t g2r[1] = {IV_OP_FAIL_G3D_OBJECT_INTERNAL}, g2s[1] = {(uint32_t)s21}, g2k[1] = {IV_G3D_OBJ_BUFFER}, g2id[1] = {21};
+    test_fail_total += 1;
+    feed_report_ex(ep, 10, next_op_seq, 0, 0, test_fail_total, 1, g2r, g2s, g2k, g2id);
+    assert(outside_resets == rr && ![g3d_failed_buffers containsObject:@(21)]);
+  }
+
+  //    (e5) [g3] ivr_gpu3d_reset() advances g3d_reset_seq watermark itself (without request_reset).
+  {
+    assert(ivr_gpu3d_buffer_create(1, 22, 0, src_b, 16) == 1);
+    uint64_t wm_before = g3d_reset_seq;
+    ivr_gpu3d_reset(1);
+    assert(g3d_reset_seq == next_op_seq && g3d_reset_seq > wm_before);
+    feed_report_ex(ep, 10, next_op_seq, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  }
+
+  //    (f) Runtime gpu3d_caps change in report v3 -> updates ivr_gpu3d_caps() and triggers 1 reset!
+  layer_test_now_ms = 5000.0;
+  flush_reset_tail();  // settles layer 320's owed delayed reset and starts [5000, 5050) cooldown
+  layer_test_now_ms = 5200.0;
+  flush_reset_tail();  // exits cooldown
+  r_before = outside_resets;
+  test_rep_g3d_caps = 0;
+  feed_report_ex(ep, 10, next_op_seq, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  assert(ivr_gpu3d_caps() == 0 && outside_resets == r_before + 1);
+
+  test_rep_g3d_caps = 0;
+  iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+  ivr_detach(1);
+}
+
 int main(void) {
   @autoreleasepool {
     iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V1, NULL, notify, receive_packet};
@@ -1386,6 +1744,7 @@ int main(void) {
     ivr_detach(1);
     layer_render_atlas_and_reasons(parent);
     mesh_draw_guest_tests(parent);
-    puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity and idle wake ok");
+    gpu3d_guest_tests(parent);
+    puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity, gpu3d guest/recovery and idle wake ok");
   }
 }

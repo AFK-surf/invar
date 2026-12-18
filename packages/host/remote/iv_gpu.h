@@ -13,6 +13,8 @@ enum { IV_GPU_METAL = 1, IV_GPU_D3D11 = 2 };
 #define IV_ATLAS_COLOR UINT32_C(0x80000001)
 
 // Device creation descriptor. Native objects are borrowed locally.
+// Older embedders passing struct_size == offsetof(iv_gpu_device, gpu3d_api) are accepted
+// with gpu3d_api == NULL (runtime 3D capability 0).
 typedef struct {
   uint32_t struct_size, abi_version, capabilities, backend;
   uint64_t epoch;
@@ -20,6 +22,7 @@ typedef struct {
     struct { void *device, *queue; } metal;
     struct { void *device, *context; } d3d11;
   } native;
+  const void *gpu3d_api;  // optional const mb_gpu3d_host_api *; checked via struct_size
 } iv_gpu_device;
 
 typedef struct {
@@ -43,6 +46,10 @@ typedef struct {
 // it in place without clearing service-scoped GPU objects (use this on resize).
 // Create off the frame thread: this builds the pipelines for the supplied device.
 iv_result iv_gpu_create(const iv_gpu_device *device, iv_gpu **out);
+// Runtime 3D capability bitmask supported by this device (0 if IV_CAP_GPU3D was not
+// granted, gpu3d_api was NULL, or 3D executor initialization failed). Use this to
+// populate iv_remote_sink.gpu3d_caps before the first report arrives.
+uint32_t iv_gpu_gpu3d_caps(const iv_gpu *gpu);
 iv_result iv_gpu_bind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 
@@ -107,9 +114,9 @@ iv_result iv_gpu_encode(iv_gpu *gpu, const iv_gpu_pass *pass, const uint8_t *pac
                         size_t length, iv_gpu_lease *out);
 
 // Take the pending opaque GPU ops report (at most IV_REPORT_MAX = 8192 bytes;
-// report v2: 56-byte header + 16-byte records) to forward in take order to the
-// guest's iv_remote_ops_report. Call after iv_gpu_encode returns IV_OK (after
-// committing the command buffer) and after each iv_gpu_retire. If capacity is
+// report v3: 56-byte header carrying runtime gpu3d_caps at offset 12 + 16-byte records)
+// to forward in take order to the guest's iv_remote_ops_report. Call after iv_gpu_encode
+// returns IV_OK (after committing the command buffer) and after each iv_gpu_retire. If capacity is
 // at least IV_REPORT_HEADER_BYTES (56) but cannot hold all pending records,
 // writes as many records as fit, sets IV_REPORT_FLAG_OVERFLOW, clears the
 // pending backlog, and still advances ops_applied acknowledgment. Returns 0
