@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Web host glyphs drawn ahead in idle time (H.glyphsAhead, hostapi's glyphs_ahead): what H.glyph takes from them is
 // byte for byte what it draws cold; never drawn without requestIdleCallback; let go of as text, the scale or the atlas's
-// generation changes and as the host stops; never drawn while the page is busy; never asks for a frame; bounded.
+// generation changes and as the host stops; never drawn while the page is busy; never asks for a frame; bounded, in
+// count and bytes kept and in glyphs and milliseconds a slice.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -19,7 +20,7 @@ const hash = (s) => {
   return h >>> 0;
 };
 
-async function makeHost({ idle = true, dpr = 2, big = false, red = '' } = {}) {
+async function makeHost({ idle = true, dpr = 2, big = false, red = '', fillMs = 0 } = {}) {
   const element = () => ({
     style: {}, listeners: new Map(), setAttribute() {}, removeAttribute() {}, appendChild() {}, remove() {},
     addEventListener(name, f) { this.listeners.set(name, [...(this.listeners.get(name) || []), f]); },
@@ -47,7 +48,8 @@ async function makeHost({ idle = true, dpr = 2, big = false, red = '' } = {}) {
         actualBoundingBoxAscent: big ? 200 : 11, actualBoundingBoxDescent: 3 };
     },
     clearRect() {},
-    fillText(s, x, y) { counts.fillText++; last = { s, x, y, font: this.font }; },
+    // (fillMs: what each glyph's drawing takes on the page's clock)
+    fillText(s, x, y) { counts.fillText++; last = { s, x, y, font: this.font }; clock.now += fillMs; },
     getImageData(x, y, w, h) {
       counts.getImageData++;
       const data = new Uint8ClampedArray(w * h * 4);
@@ -276,7 +278,7 @@ test('text, a face, the scale, the atlas generation and stopping let go of what 
 
 test('busy pages draw nothing ahead, and the whole lifecycle never asks for a frame', async () => {
   const b = await makeHost();
-  const keys = Int32Array.from(keysOf(b.H, 'abcdefghijkl'));
+  const keys = Int32Array.from(keysOf(b.H, Array.from({ length: 40 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('')));
   // (what drawing ahead does asks for no frame: counted round each of its steps)
   const noFrame = (what, f) => {
     const rf = b.counts.requestFrame, rafs = b.counts.rafs;
@@ -319,7 +321,7 @@ test('busy pages draw nothing ahead, and the whole lifecycle never asks for a fr
   b.setOnFrame(null);
   assert.equal(b.counts.fillText, 0, 'in a frame: nothing drawn');
   noFrame('after the frame', () => b.runTimers());
-  // quiet: drawn, six a slice at most, and only with 3 ms of idle time left
+  // quiet: drawn, 32 a slice at most, and only with 3 ms of idle time left
   noFrame('short idle', () => b.runIdle(2));
   assert.equal(b.counts.fillText, 0, 'under 3 ms of idle time: nothing drawn');
   assert.equal(b.idleQ.length, 0, 'short idle time: not asked again at once');
@@ -327,37 +329,41 @@ test('busy pages draw nothing ahead, and the whole lifecycle never asks for a fr
   assert.equal(b.timers[0].ms, 120);
   noFrame('after the wait', () => b.runTimers());
   noFrame('idle', () => b.runIdle());
-  assert.equal(b.counts.fillText, 6, 'six glyphs a slice');
+  assert.equal(b.counts.fillText, 32, '32 glyphs a slice');
   assert.equal(b.idleQ.length, 1, 'drawn some: the next idle time asked at once');
   assert.equal(b.timers.length, 0);
   noFrame('idle', () => b.runIdle());
-  assert.equal(b.counts.fillText, 12);
+  assert.equal(b.counts.fillText, 40);
   assert.equal(b.idleQ.length + b.timers.length, 0, 'nothing more asked once all are drawn');
   // taken, the last one too: still no frame asked
   noFrame('taken', () => { for (const k of keys) b.H.glyph(k, new Float64Array(8)); });
-  assert.equal(b.counts.fillText, 12, 'all taken');
+  assert.equal(b.counts.fillText, 40, 'all taken');
 });
 
-test('bounded: 256 glyphs and 4 MB at most, the oldest let go of first, none drawn twice', async () => {
+test('bounded: 512 glyphs and 4 MB at most, the oldest let go of first, none drawn twice', async () => {
   const b = await makeHost();
-  const chars = Array.from({ length: 300 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('');
+  const chars = Array.from({ length: 560 }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('');
   const keys = keysOf(b.H, chars);
-  b.H.glyphsAhead(Int32Array.from(keys), keys.length);
+  // (asked in two goes: the queue holds 512 at most)
   b.clock.now += 1000;
   b.resetCounts();
+  b.H.glyphsAhead(Int32Array.from(keys.slice(0, 300)), 300);
+  while (b.runIdle()) {}
+  b.H.glyphsAhead(Int32Array.from(keys.slice(300)), keys.length - 300);
   while (b.runIdle()) {}
   let s = stats(b.H);
-  assert.equal(b.counts.fillText, 300, 'never stalls: every glyph asked is drawn');
-  assert.equal(s.entries, 256, 'at most 256 kept');
+  assert.equal(b.counts.fillText, 560, 'never stalls: every glyph asked is drawn');
+  assert.equal(b.counts.requestFrame + b.counts.rafs, 0, 'no frame asked');
+  assert.equal(s.entries, 512, 'at most 512 kept');
   assert.equal(s.queued, 0);
   assert.equal(s.idle || s.timer, false, 'nothing more asked once all are drawn');
-  // the oldest 44 let go of: drawn again when asked; the newest taken with no drawing
+  // the oldest 48 let go of: drawn again when asked; the newest taken with no drawing
   const out = new Float64Array(8);
   b.resetCounts();
-  for (let i = 0; i < 44; i++) b.H.glyph(keys[i], out);
-  assert.equal(b.counts.fillText, 44, 'the oldest were let go of');
-  for (let i = 44; i < 300; i++) b.H.glyph(keys[i], out);
-  assert.equal(b.counts.fillText, 44, 'the newest 256 kept');
+  for (let i = 0; i < 48; i++) b.H.glyph(keys[i], out);
+  assert.equal(b.counts.fillText, 48, 'the oldest were let go of');
+  for (let i = 48; i < 560; i++) b.H.glyph(keys[i], out);
+  assert.equal(b.counts.fillText, 48, 'the newest 512 kept');
   assert.equal(stats(b.H).entries, 0);
   assert.equal(b.idleQ.length + b.timers.length, 0, 'let go of, not asked again: none drawn twice');
 
@@ -474,4 +480,74 @@ test('keys with bits no glyph key has are not asked for', async () => {
   const k = keysOf(b.H, 'a')[0];
   b.H.glyphsAhead(Int32Array.of(k | (1 << 28), k | (1 << 30), k | (1 << 31), -1, k), 5);
   assert.equal(stats(b.H).queued, 1, 'only the key itself');
+});
+
+test('a slice begins no glyph once 5 ms have gone, however much idle time is left; the one being drawn may run past', async () => {
+  const han = (n) => Array.from({ length: n }, (_, i) => String.fromCodePoint(0x4e00 + i)).join('');
+  // 2 ms a glyph: 3 drawn (6 ms) of the 32 a slice may, with 50 ms of idle time left, and the next asked at once
+  {
+    const b = await makeHost({ fillMs: 2 });
+    const keys = Int32Array.from(keysOf(b.H, han(40)));
+    b.clock.now += 1000;
+    b.resetCounts();
+    b.H.glyphsAhead(keys, keys.length);
+    assert.equal(b.runIdle(50), true);
+    assert.equal(b.counts.fillText, 3, '5 ms reached after the third');
+    assert.equal(stats(b.H).entries, 3);
+    assert.equal(stats(b.H).queued, 37);
+    assert.equal(b.idleQ.length, 1, 'the next idle time asked at once');
+    assert.equal(b.timers.length, 0, 'no wait');
+    while (b.runIdle(50)) {}
+    assert.equal(b.counts.fillText, 40, 'all drawn, slice by slice');
+    assert.equal(b.counts.idleAsked, 14, '3 a slice: 14 slices');
+    assert.equal(b.counts.requestFrame + b.counts.rafs, 0, 'no frame asked');
+  }
+  // 6 ms a glyph, over the slice's 5 alone: one drawn each slice, never stuck, the next asked at once
+  {
+    const b = await makeHost({ fillMs: 6 });
+    const keys = Int32Array.from(keysOf(b.H, han(5)));
+    b.clock.now += 1000;
+    b.resetCounts();
+    b.H.glyphsAhead(keys, keys.length);
+    assert.equal(b.runIdle(50), true);
+    assert.equal(b.counts.fillText, 1, 'one drawn, however long it takes');
+    assert.equal(b.idleQ.length, 1, 'the next idle time asked at once');
+    assert.equal(b.timers.length, 0, 'no wait');
+    let slices = 1;
+    while (b.runIdle(50)) slices++;
+    assert.equal(slices, 5, 'one a slice');
+    assert.equal(b.counts.fillText, 5);
+    assert.deepEqual(stats(b.H), { entries: 5, bytes: stats(b.H).bytes, queued: 0, idle: false, timer: false });
+    assert.equal(b.counts.requestFrame + b.counts.rafs, 0, 'no frame asked');
+  }
+  // exactly 5 ms a glyph: 5 ms gone is the limit reached (<, not <=), one a slice, the next asked at once
+  {
+    const b = await makeHost({ fillMs: 5 });
+    const keys = Int32Array.from(keysOf(b.H, han(4)));
+    b.clock.now += 1000;
+    b.resetCounts();
+    b.H.glyphsAhead(keys, keys.length);
+    assert.equal(b.runIdle(50), true);
+    assert.equal(b.counts.fillText, 1, 'one drawn: 5 ms gone, no second begun');
+    assert.equal(b.idleQ.length, 1, 'the next idle time asked at once');
+    assert.equal(b.timers.length, 0, 'no wait');
+    while (b.runIdle(50)) {}
+    assert.equal(b.counts.fillText, 4);
+    assert.equal(b.counts.requestFrame + b.counts.rafs, 0, 'no frame asked');
+  }
+  // the idle time left falling from 3 ms to 2 within a slice: it stops there, and asks the next at once (drew one)
+  {
+    const b = await makeHost();
+    const keys = Int32Array.from(keysOf(b.H, han(4)));
+    b.clock.now += 1000;
+    b.resetCounts();
+    b.H.glyphsAhead(keys, keys.length);
+    const t = b.idleQ.shift();
+    t.fn({ didTimeout: false, timeRemaining: () => (b.counts.fillText === 0 ? 3 : 2) });
+    assert.equal(b.counts.fillText, 1, 'one drawn with 3 ms left, none with 2');
+    assert.equal(stats(b.H).queued, 3);
+    assert.equal(b.idleQ.length, 1, 'the next idle time asked at once');
+    assert.equal(b.timers.length, 0, 'no wait');
+    assert.equal(b.counts.requestFrame + b.counts.rafs, 0, 'no frame asked');
+  }
 });
