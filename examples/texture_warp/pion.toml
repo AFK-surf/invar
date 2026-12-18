@@ -1,0 +1,28 @@
+[package]
+name = "texture_warp"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }
+host = { path = "../../packages/host" }
+hostapi = { path = "../../packages/hostapi" }
+pixels = { path = "../../packages/pixels" }
+signals = { path = "../../packages/signals" }
+ui = { path = "../../packages/ui" }
+view = { path = "../../packages/view" }
+
+[link.macos]
+frameworks = [
+  "Foundation",
+  "Cocoa",
+  "Metal",
+  "QuartzCore",
+  "CoreText",
+  "CoreGraphics",
+  "ImageIO",
+  "AVFoundation",
+  "CoreMedia",
+  "CoreVideo",
+  "WebKit",
+]

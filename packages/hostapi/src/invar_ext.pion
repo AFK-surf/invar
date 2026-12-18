@@ -245,10 +245,12 @@ struct ShaderHooks {
   mut run : (Int, Int, Int, Int, FixedArray[Double], Int, FixedArray[Int], Int, Int) -> Bool
   // a host that also compiles WGSL (desktop Web WebGPU); `None` sends every create to `create`
   mut create_wgsl : Option[(Int, String, String, String, String) -> Bool]
+  mut installed : Bool
 }
 
 struct MeshHooks {
   mut draw_batch : (Int, Int, Int, Bool, FixedArray[Float], Int, FixedArray[Int], Int, FixedArray[Float], Int) -> Bool
+  mut installed : Bool
 }
 
 struct Gpu3dHooks {
@@ -419,12 +421,14 @@ fn shader_hooks_noop() -> ShaderHooks {
     destroy: noop_unit_int,
     run: noop_shader_run,
     create_wgsl: None,
+    installed: false,
   }
 }
 
 fn mesh_hooks_noop() -> MeshHooks {
   MeshHooks::{
     draw_batch: noop_draw_batch,
+    installed: false,
   }
 }
 
@@ -657,6 +661,12 @@ pub fn set_shader_hooks(
   shader_hooks.destroy = destroy
   shader_hooks.run = run
   shader_hooks.create_wgsl = None
+  shader_hooks.installed = true
+}
+
+/// Whether custom fragment shader hooks are currently installed by the active host.
+pub fn shader_supported() -> Bool {
+  shader_hooks.installed
 }
 
 /// Installs the optional WGSL-aware create hook `(id, msl, glsl, hlsl, wgsl)` of a host that compiles WGSL (the
@@ -672,6 +682,7 @@ pub fn reset_shader_hooks() -> Unit {
   shader_hooks.destroy = noop_unit_int
   shader_hooks.run = noop_shader_run
   shader_hooks.create_wgsl = None
+  shader_hooks.installed = false
 }
 
 /// Saves the currently installed shader hooks so a test harness can restore them after `set_host_ext`.
@@ -681,6 +692,7 @@ pub fn save_shader_hooks() -> Unit {
     destroy: shader_hooks.destroy,
     run: shader_hooks.run,
     create_wgsl: shader_hooks.create_wgsl,
+    installed: shader_hooks.installed,
   })
 }
 
@@ -692,6 +704,7 @@ pub fn restore_shader_hooks() -> Unit {
   shader_hooks.destroy = saved_shader_hooks.destroy
   shader_hooks.run = saved_shader_hooks.run
   shader_hooks.create_wgsl = saved_shader_hooks.create_wgsl
+  shader_hooks.installed = saved_shader_hooks.installed
 }
 
 /// Installs the active 2D indexed textured mesh batch renderer hook alongside `HostExt`.
@@ -699,16 +712,23 @@ pub fn set_mesh_hook(
   draw_batch : (Int, Int, Int, Bool, FixedArray[Float], Int, FixedArray[Int], Int, FixedArray[Float], Int) -> Bool,
 ) -> Unit {
   mesh_hooks.draw_batch = draw_batch
+  mesh_hooks.installed = true
+}
+
+/// Whether a 2D indexed textured mesh batch hook is currently installed by the active host.
+pub fn mesh_supported() -> Bool {
+  mesh_hooks.installed
 }
 
 /// Resets the 2D mesh batch hook to a no-op (also called automatically by `set_host_ext`).
 pub fn reset_mesh_hook() -> Unit {
   mesh_hooks.draw_batch = noop_draw_batch
+  mesh_hooks.installed = false
 }
 
 /// Saves the currently installed 2D mesh batch hook so a test harness can restore it after `set_host_ext`.
 pub fn save_mesh_hook() -> Unit {
-  saved_ext.mesh_hook = Some(MeshHooks::{ draw_batch: mesh_hooks.draw_batch })
+  saved_ext.mesh_hook = Some(MeshHooks::{ draw_batch: mesh_hooks.draw_batch, installed: mesh_hooks.installed })
 }
 
 /// Restores the 2D mesh batch hook previously captured by `save_mesh_hook` (if any).
@@ -716,6 +736,7 @@ pub fn restore_mesh_hook() -> Unit {
   guard saved_ext.mesh_hook is Some(saved_mesh_hooks) else { return }
   saved_ext.mesh_hook = None
   mesh_hooks.draw_batch = saved_mesh_hooks.draw_batch
+  mesh_hooks.installed = saved_mesh_hooks.installed
 }
 
 /// Installs the active 3D pass GPU hooks alongside `HostExt`.

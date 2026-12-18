@@ -1253,6 +1253,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   tilt_clear_window(wid)
   midi_clear_window(wid)
   backdrop_warp_clear_window(wid)
+  texture_warp_clear_window(wid)
   if tree_opt is Some(_) && !frame_running.v {
     runtime_trim()
   }

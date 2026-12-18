@@ -8,6 +8,9 @@ test "remote embed preserves demand under back pressure and ignores stale receip
   if !available() || !hostapi::groups_here() || hostapi::atlas_pages_now(false) < 1 {
     panic("missing remote host")
   }
+  if ui::texture_warp_supported() || !(ui::TextureWarp::new(32, 32) is None) {
+    panic("remote host must not report texture_warp_supported or construct TextureWarp")
+  }
   ui::embed_start(fn(_, label) {
     fn(root) {
       if label == "Second" {

@@ -1,0 +1,133 @@
+// Demo: capture a rich page (text + generated gradient/checker card image) into a GPU snapshot,
+// then drive `ui::TextureWarp` through a ripple phase followed by a collapse-to-bottom-right phase
+// with Gaussian blur and dimming.
+
+import "dmath"
+import "host"
+import "hostapi"
+import "pixels"
+import "signals"
+import "ui"
+import "view"
+
+fn make_demo_image_png() -> Bytes {
+  let w = 160
+  let h = 100
+  let buf = FixedArray::make(w * h * 4, 0.to_byte())
+  for y = 0; y < h; y = y + 1 {
+    for x = 0; x < w; x = x + 1 {
+      let cell = ((x / 16) + (y / 16)) % 2
+      let r = if cell == 0 { 40 + x } else { 230 }
+      let g = if cell == 0 { 110 + y } else { 150 + y / 2 }
+      let b = if cell == 0 { 220 } else { 70 + x / 2 }
+      let i = (y * w + x) * 4
+      buf[i] = (if r > 255 { 255 } else { r }).to_byte()
+      buf[i + 1] = (if g > 255 { 255 } else { g }).to_byte()
+      buf[i + 2] = (if b > 255 { 255 } else { b }).to_byte()
+      buf[i + 3] = 255.to_byte()
+    }
+  }
+  pixels::png(w, h, buf)
+}
+
+fn demo_page(root : view::View) -> Unit {
+  root.fill().ground(0x161922ffL).pad(24.0).gap(14.0)
+  root.box(fn(t) { t.words("TextureWarp Demo", look=view::words_plain.with_size(22.0), ink=0xf4f6fbffL) |> ignore }) |> ignore
+  root.box(fn(s) {
+    s.words(
+      "Snapshot a page, then ripple and pull toward the bottom-right corner with blur and dim.",
+      look=view::words_plain.with_size(13.0),
+      ink=0xb2bacbffL,
+    ) |> ignore
+  }) |> ignore
+  root.box(fn(card) {
+    card.radius(12.0).ground(0x232836ffL).pad(12.0).gap(10.0)
+    card.box(fn(img) {
+      img.width(160.0).height(100.0).radius(8.0).clips(true)
+      .image(Some(("mem:tw_card", "", 2)))
+      .image_fades(false)
+    }) |> ignore
+    card.box(fn(cap) {
+      cap.words("Crisp text & geometric tile pattern", look=view::words_plain.with_size(12.0), ink=0xe2e8f0ffL) |> ignore
+    }) |> ignore
+  }) |> ignore
+}
+
+fn warp_frame_at(t : Double) -> ui::WarpFrame {
+  // Phase 1 [0.0, 0.5]: expanding radial ripple + soft blur & dim.
+  // Phase 2 [0.5, 1.0]: pull toward bottom-right corner (1, 1) + stronger blur & dim.
+  if t <= 0.5 {
+    let p = t / 0.5
+    let env = dmath::sin(p * 3.141592653589793)
+    let radius = 0.12 + 0.78 * p
+    let grid = ui::WarpGrid::from_displacement(16, 16, fn(u, v) {
+      let dx = u - 0.5
+      let dy = v - 0.5
+      let dist = (dx * dx + dy * dy).sqrt()
+      let band = dist - radius
+      let wave = dmath::sin(band * 24.0) * dmath::exp(-band * band * 26.0)
+      let push = 0.04 * env * wave
+      if dist > 0.0001 {
+        ((dx / dist) * push, (dy / dist) * push)
+      } else {
+        (0.0, 0.0)
+      }
+    })
+    ui::WarpFrame::new(grid, blur=6.0 * env, dim=0.18 * env, opacity=1.0)
+  } else {
+    let p = (t - 0.5) / 0.5
+    let ease = p * p * (3.0 - 2.0 * p)
+    let grid = ui::WarpGrid::from_displacement(16, 16, fn(u, v) {
+      let pull = ease * (0.2 + 0.55 * v)
+      let su = u - pull * (1.0 - u) * 0.45
+      let sv = v - pull * (1.0 - v) * 0.45
+      (su - u, sv - v)
+    })
+    ui::WarpFrame::new(grid, blur=12.0 * ease, dim=0.38 * ease, opacity=1.0)
+  }
+}
+
+pub fn main(_world : World) -> Int {
+  host::install()
+  ui::add_image("mem:tw_card", make_demo_image_png())
+  let phase = signals::signal(0.0)
+  let warp_ref : signals::Ref[Option[ui::TextureWarp]] = signals::ref_new(None)
+  let snap_ref : signals::Ref[Option[ui::FrameSnapshot]] = signals::ref_new(None)
+
+  let w = 480.0
+  let h = 320.0
+  hostapi::window_setup(w, h, w, h)
+  ui::run("TextureWarp Demo", fn(root : view::View) {
+    root.fill()
+    if ui::texture_warp_supported() {
+      match (ui::capture_subtree_snapshot(w, h, demo_page, scale=2.0), ui::TextureWarp::new(960, 640, scale=2.0, cols=16, rows=16)) {
+        (Some(snap), Some(tw)) => {
+          let bound_snap = snap.bind(root)
+          let bound_tw = tw.bind(root)
+          let _ = bound_tw.set(ui::TextureSource::of_snapshot(bound_snap), warp_frame_at(0.0))
+          snap_ref.v = Some(bound_snap)
+          warp_ref.v = Some(bound_tw)
+          ui::shader_view(root, bound_tw.target()) |> ignore
+        }
+        _ => demo_page(root)
+      }
+    } else {
+      demo_page(root)
+    }
+    let rec = signals::ref_new(fn() { () })
+    rec.v = fn() {
+      let next = phase.untracked() + 1.0 / 120.0
+      let wrapped = if next > 1.0 { 0.0 } else { next }
+      phase.set(wrapped)
+      match (snap_ref.v, warp_ref.v) {
+        (Some(s), Some(tw)) => {
+          let _ = tw.set(ui::TextureSource::of_snapshot(s), warp_frame_at(wrapped))
+        }
+        _ => ()
+      }
+      root.at_moment(root.cause_at() + 16.0, rec.v)
+    }
+    root.at_moment(root.cause_at() + 16.0, rec.v)
+  })
+  0
+}

@@ -1,0 +1,614 @@
+import "host"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+fn tw_px(buf : FixedArray[Byte], w : Int, x : Int, y : Int) -> (Int, Int, Int, Int) {
+  let i = (y * w + x) * 4
+  (buf[i].to_int(), buf[i + 1].to_int(), buf[i + 2].to_int(), buf[i + 3].to_int())
+}
+
+fn tw_make_target_bytes(w : Int, h : Int, fill : (Int, Int) -> (Int, Int, Int, Int)) -> ui::ShaderTarget {
+  let arr = Bytes::new(w * h * 4)
+  for y = 0; y < h; y = y + 1 {
+    for x = 0; x < w; x = x + 1 {
+      let (r, g, b, a) = fill(x, y)
+      let i = (y * w + x) * 4
+      arr[i] = r.to_byte()
+      arr[i + 1] = g.to_byte()
+      arr[i + 2] = b.to_byte()
+      arr[i + 3] = a.to_byte()
+    }
+  }
+  let t = ui::ShaderTarget::new(w, h)
+  let ok = t.upload_rgba(arr, w, h)
+  film_check(ok, "upload_rgba failed")
+  t
+}
+
+test "texture_warp_film: identity is pixel-exact" {
+  host::install()
+  film_check(init_offscreen(128.0, 128.0, 1.0), "init_offscreen")
+  film_check(ui::texture_warp_supported(), "texture_warp_supported on Metal")
+
+  let w = 64
+  let h = 64
+  let src_t = tw_make_target_bytes(w, h, fn(x, y) {
+    ((x * 4) % 256, (y * 4) % 256, ((x + y) * 2) % 256, 255)
+  })
+  guard src_t.read_rgba() is Some((_, _, src_px)) else { panic("read src") }
+  guard ui::TextureWarp::new(w, h, cols=8, rows=8) is Some(tw) else { panic("new tw") }
+  let grid = ui::WarpGrid::identity(8, 8)
+  film_check(tw.set(ui::TextureSource::of_target(src_t), ui::WarpFrame::new(grid)), "set identity")
+  guard tw.target().read_rgba() is Some((ow, oh, out_px)) else { panic("read out") }
+  film_check(ow == w && oh == h, "size matches")
+  let mut max_diff = 0
+  for i = 0; i < w * h * 4; i = i + 1 {
+    let d = (src_px[i].to_int() - out_px[i].to_int()).abs()
+    if d > max_diff { max_diff = d }
+  }
+  film_check(max_diff == 0, "identity must be pixel-exact, max_diff=\{max_diff}")
+  tw.release()
+  src_t.destroy()
+  ui::texture_warp_clear_all()
+}
+
+test "texture_warp_film: du/dv displacement direction and quadrant isolation" {
+  host::install()
+  film_check(init_offscreen(128.0, 128.0, 1.0), "init_offscreen")
+  let w = 100
+  let h = 100
+  // Vertical white stripe at x in [50, 52), horizontal green stripe at y in [50, 52).
+  let src_t = tw_make_target_bytes(w, h, fn(x, y) {
+    let r = if x == 50 { 255 } else { 0 }
+    let g = if y == 50 { 255 } else { 0 }
+    let b = if x >= 60 && y >= 60 { 200 } else { 0 }
+    (r, g, b, 255)
+  })
+  guard ui::TextureWarp::new(w, h, cols=10, rows=10) is Some(tw) else { panic("new tw") }
+
+  // du = +0.1 shifts content left by 10 px (x=50 -> x=40).
+  let g_left = ui::WarpGrid::from_displacement(10, 10, fn(_, _) { (0.1, 0.0) })
+  film_check(tw.set(ui::TextureSource::of_target(src_t), ui::WarpFrame::new(g_left)), "set du=+0.1")
+  guard tw.target().read_rgba() is Some((_, _, px_l)) else { panic("read left") }
+  let mut sum_wx = 0.0
+  let mut sum_w = 0.0
+  for x = 0; x < w; x = x + 1 {
+    let (r, _, _, _) = tw_px(px_l, w, x, 20)
+    sum_wx += x.to_double() * r.to_double()
+    sum_w += r.to_double()
+  }
+  let cx = sum_wx / sum_w
+  film_check((cx - 40.0).abs() <= 0.5, "du=+0.1 must shift stripe to x=40 ± 0.5, got \{cx}")
+
+  // dv = +0.1 shifts content up by 10 px (y=50 -> y=40).
+  let g_up = ui::WarpGrid::from_displacement(10, 10, fn(_, _) { (0.0, 0.1) })
+  film_check(tw.set(ui::TextureSource::of_target(src_t), ui::WarpFrame::new(g_up)), "set dv=+0.1")
+  guard tw.target().read_rgba() is Some((_, _, px_u)) else { panic("read up") }
+  let mut sum_wy = 0.0
+  let mut sum_wy_w = 0.0
+  for y = 0; y < h; y = y + 1 {
+    let (_, g, _, _) = tw_px(px_u, w, 20, y)
+    sum_wy += y.to_double() * g.to_double()
+    sum_wy_w += g.to_double()
+  }
+  let cy = sum_wy / sum_wy_w
+  film_check((cy - 40.0).abs() <= 0.5, "dv=+0.1 must shift stripe to y=40 ± 0.5, got \{cy}")
+
+  // Displace only top-left quadrant (u < 0.4 && v < 0.4): bottom-right (x >= 50 && y >= 50) must be untouched.
+  let g_tl = ui::WarpGrid::from_displacement(10, 10, fn(u, v) {
+    if u < 0.4 && v < 0.4 { (0.15, 0.15) } else { (0.0, 0.0) }
+  })
+  film_check(tw.set(ui::TextureSource::of_target(src_t), ui::WarpFrame::new(g_tl)), "set tl")
+  guard tw.target().read_rgba() is Some((_, _, px_tl)) else { panic("read tl") }
+  guard src_t.read_rgba() is Some((_, _, src_px)) else { panic("read src") }
+  for y = 55; y < h; y = y + 1 {
+    for x = 55; x < w; x = x + 1 {
+      let i = (y * w + x) * 4
+      film_check(
+        px_tl[i] == src_px[i] && px_tl[i + 1] == src_px[i + 1] && px_tl[i + 2] == src_px[i + 2] && px_tl[i + 3] == src_px[i + 3],
+        "bottom-right pixel (\{x},\{y}) changed",
+      )
+    }
+  }
+  tw.release()
+  src_t.destroy()
+  ui::texture_warp_clear_all()
+}
+
+test "texture_warp_film: dim Content vs Scrim and opacity" {
+  host::install()
+  film_check(init_offscreen(128.0, 128.0, 1.0), "init_offscreen")
+  let w = 32
+  let h = 32
+  // Left half opaque white, right half fully transparent.
+  let src_t = tw_make_target_bytes(w, h, fn(x, _) {
+    if x < 16 { (200, 200, 200, 255) } else { (0, 0, 0, 0) }
+  })
+  let grid = ui::WarpGrid::identity(2, 2)
+
+  // Content mode: dim=0.5 -> rgb halved, alpha unchanged; transparent stays transparent.
+  guard ui::TextureWarp::new(w, h, cols=2, rows=2, dim=ui::WarpDim::Content) is Some(tw_c) else { panic("tw_c") }
+  film_check(tw_c.set(ui::TextureSource::of_target(src_t), ui::WarpFrame::new(grid, dim=0.5, opacity=1.0)), "content dim=0.5")
+  guard tw_c.target().read_rgba() is Some((_, _, pc)) else { panic("pc") }
+  let (r, _, _, a) = tw_px(pc, w, 4, 16)
+  let ratio = r.to_double() / 200.0
+  film_check((ratio - 0.5).abs() <= 0.01, "Content dim=0.5 brightness ratio=\{ratio}")
+  film_check(a == 255, "Content dim=0.5 preserves alpha, got \{a}")
+  let (_, _, _, ta) = tw_px(pc, w, 24, 16)
+  film_check(ta == 0, "Content dim=0.5 keeps transparent pixel transparent, got \{ta}")
+
+  // opacity=0.5 halves alpha.
+  film_check(tw_c.set(ui::TextureSource::of_target(src_t), ui::WarpFrame::new(grid, dim=0.0, opacity=0.5)), "opacity=0.5")
+  guard tw_c.target().read_rgba() is Some((_, _, po)) else { panic("po") }
+  let (ro, _, _, ao) = tw_px(po, w, 4, 16)
+  film_check((ao.to_double() / 255.0 - 0.5).abs() <= 0.01, "opacity=0.5 alpha=\{ao}")
+  film_check((ro.to_double() / 200.0 - 0.5).abs() <= 0.01, "opacity=0.5 premul rgb=\{ro}")
+  tw_c.release()
+
+  // Scrim mode: dim=0.5 -> transparent pixel becomes black with alpha 0.5 (~128).
+  guard ui::TextureWarp::new(w, h, cols=2, rows=2, dim=ui::WarpDim::Scrim) is Some(tw_s) else { panic("tw_s") }
+  film_check(tw_s.set(ui::TextureSource::of_target(src_t), ui::WarpFrame::new(grid, dim=0.5, opacity=1.0)), "scrim dim=0.5")
+  guard tw_s.target().read_rgba() is Some((_, _, ps)) else { panic("ps") }
+  let (sr, sg, sb, sa) = tw_px(ps, w, 24, 16)
+  film_check(sr == 0 && sg == 0 && sb == 0, "Scrim transparent pixel stays black, got (\{sr},\{sg},\{sb})")
+  film_check((sa.to_double() / 255.0 - 0.5).abs() <= 0.01, "Scrim transparent pixel alpha=0.5, got \{sa}")
+  // Scrim mode: dim=0.5, opacity=0.5 -> opaque (75,75,75,159..160), transparent (0,0,0,64) ±1.
+  film_check(tw_s.set(ui::TextureSource::of_target(src_t), ui::WarpFrame::new(grid, dim=0.5, opacity=0.5)), "scrim dim=0.5 op=0.5")
+  guard tw_s.target().read_rgba() is Some((_, _, ps2)) else { panic("ps2") }
+  let (or2, og2, ob2, oa2) = tw_px(ps2, w, 4, 16)
+  film_check((or2 - 75).abs() <= 1 && (og2 - 75).abs() <= 1 && (ob2 - 75).abs() <= 1 && (oa2 - 160).abs() <= 1, "Scrim dim=.5 op=.5 opaque=(\{or2},\{og2},\{ob2},\{oa2})")
+  let (tr2, tg2, tb2, ta2) = tw_px(ps2, w, 24, 16)
+  film_check(tr2 == 0 && tg2 == 0 && tb2 == 0 && (ta2 - 64).abs() <= 1, "Scrim dim=.5 op=.5 transparent=(\{tr2},\{tg2},\{tb2},\{ta2})")
+  tw_s.release()
+  src_t.destroy()
+  ui::texture_warp_clear_all()
+}
+
+test "texture_warp_film: out-of-bounds clamps to edge texel without leaking transparency" {
+  host::install()
+  film_check(init_offscreen(128.0, 128.0, 1.0), "init_offscreen")
+  let w = 32
+  let h = 32
+  let src_t = tw_make_target_bytes(w, h, fn(x, _) {
+    if x == 0 { (255, 0, 0, 255) } else if x == w - 1 { (0, 0, 255, 255) } else { (0, 255, 0, 255) }
+  })
+  guard ui::TextureWarp::new(w, h, cols=4, rows=4) is Some(tw) else { panic("tw") }
+  let g = ui::WarpGrid::from_displacement(4, 4, fn(_, _) { (-0.5, 0.0) })
+  film_check(tw.set(ui::TextureSource::of_target(src_t), ui::WarpFrame::new(g)), "oob left")
+  guard tw.target().read_rgba() is Some((_, _, p)) else { panic("read") }
+  let (r, _, _, a) = tw_px(p, w, 0, 16)
+  film_check(a == 255 && r == 255, "oob left clamps to red edge texel, got r=\{r} a=\{a}")
+
+  // Verify released snapshot does not overwrite output.
+  let snap = ui::capture_subtree_snapshot(32.0, 32.0, fn(v) { v.fill().ground(ui::rgba(10, 20, 30, 255)) |> ignore })
+  guard snap is Some(s) else { panic("snap") }
+  let ss = ui::TextureSource::of_snapshot(s)
+  s.release()
+  film_check(!tw.set(ss, ui::WarpFrame::new(ui::WarpGrid::identity(4, 4))), "released snapshot returns false")
+  guard tw.target().read_rgba() is Some((_, _, p2)) else { panic("read2") }
+  let (r2, _, _, a2) = tw_px(p2, w, 0, 16)
+  film_check(a2 == 255 && r2 == 255, "output unchanged after failed set")
+
+  tw.release()
+  src_t.destroy()
+  ui::texture_warp_clear_all()
+}
+
+fn measure_step_sigma(blur : Double, scale : Double) -> Double {
+  let w = 512
+  let h = 64
+  // Step edge at x = w / 2: 0 on left, 255 on right.
+  let src_t = tw_make_target_bytes(w, h, fn(x, _) {
+    if x < w / 2 { (0, 0, 0, 255) } else { (255, 255, 255, 255) }
+  })
+  guard ui::TextureWarp::new(w, h, scale=scale, cols=2, rows=2) is Some(tw) else { panic("tw") }
+  let ok = tw.set(ui::TextureSource::of_target(src_t, scale=scale), ui::WarpFrame::new(ui::WarpGrid::identity(2, 2), blur=blur))
+  film_check(ok, "blur set ok")
+  guard tw.target().read_rgba() is Some((_, _, px)) else { panic("read blur") }
+  // Derivative of step edge is Gaussian G(x) with std = sigma_px.
+  // Compute second central moment of derivative row y = h / 2.
+  let y = h / 2
+  let mut sum_w = 0.0
+  let mut sum_x = 0.0
+  for x = 1; x < w; x = x + 1 {
+    let (r1, _, _, _) = tw_px(px, w, x, y)
+    let (r0, _, _, _) = tw_px(px, w, x - 1, y)
+    let d = (r1 - r0).to_double() / 255.0
+    sum_w += d
+    sum_x += (x.to_double() - 0.5) * d
+  }
+  let mean = sum_x / sum_w
+  let mut sum_v = 0.0
+  for x = 1; x < w; x = x + 1 {
+    let (r1, _, _, _) = tw_px(px, w, x, y)
+    let (r0, _, _, _) = tw_px(px, w, x - 1, y)
+    let d = (r1 - r0).to_double() / 255.0
+    let dx = (x.to_double() - 0.5) - mean
+    sum_v += dx * dx * d
+  }
+  tw.release()
+  src_t.destroy()
+  (sum_v / sum_w).sqrt()
+}
+
+test "texture_warp_film: blur effective sigma 0.9-1.1x and checkerboard anti-aliasing" {
+  host::install()
+  film_check(init_offscreen(256.0, 256.0, 1.0), "init_offscreen")
+
+  let cases = [(1.0, 1.0), (2.5, 1.0), (6.0, 1.0), (12.0, 1.0), (24.0, 1.0), (6.0, 2.0), (12.0, 2.0), (24.0, 2.0)]
+  for c in cases {
+    let (blur, sc) = c
+    let nominal = blur * sc
+    let measured = measure_step_sigma(blur, sc)
+    let ratio = measured / nominal
+    film_check(
+      ratio >= 0.9 && ratio <= 1.1,
+      "blur=\{blur} scale=\{sc}: measured sigma=\{measured}, nominal=\{nominal}, ratio=\{ratio}",
+    )
+  }
+
+  // 1 px checkerboard blurred must be uniform gray ± 2/255.
+  let w = 128
+  let h = 128
+  let chk = tw_make_target_bytes(w, h, fn(x, y) {
+    let v = if (x + y) % 2 == 0 { 0 } else { 255 }
+    (v, v, v, 255)
+  })
+  guard ui::TextureWarp::new(w, h, cols=2, rows=2) is Some(tw) else { panic("tw chk") }
+  for blur in [6.0, 12.0, 24.0] {
+    film_check(tw.set(ui::TextureSource::of_target(chk), ui::WarpFrame::new(ui::WarpGrid::identity(2, 2), blur=blur)), "chk blur")
+    guard tw.target().read_rgba() is Some((_, _, px)) else { panic("read chk") }
+    let mut lo = 255
+    let mut hi = 0
+    for y = 16; y < h - 16; y = y + 1 {
+      for x = 16; x < w - 16; x = x + 1 {
+        let (r, _, _, _) = tw_px(px, w, x, y)
+        if r < lo { lo = r }
+        if r > hi { hi = r }
+      }
+    }
+    film_check(lo >= 125 && hi <= 130 && hi - lo <= 4, "checkerboard blur=\{blur}: range [\{lo}, \{hi}]")
+  }
+  tw.release()
+  chk.destroy()
+  ui::texture_warp_clear_all()
+}
+
+fn tw_measure_step_with(tw : ui::TextureWarp, src : ui::TextureSource, w : Int, h : Int, blur : Double) -> Double {
+  let ok = tw.set(src, ui::WarpFrame::new(ui::WarpGrid::identity(2, 2), blur=blur))
+  film_check(ok, "sweep set ok blur=\{blur}")
+  guard tw.target().read_rgba() is Some((_, _, px)) else { panic("sweep read") }
+  let y = h / 2
+  let mut sw = 0.0
+  let mut sx = 0.0
+  for x = 1; x < w; x = x + 1 {
+    let (r1, _, _, _) = tw_px(px, w, x, y)
+    let (r0, _, _, _) = tw_px(px, w, x - 1, y)
+    let d = (r1 - r0).to_double() / 255.0
+    sw += d
+    sx += (x.to_double() - 0.5) * d
+  }
+  let mean = sx / sw
+  let mut sv = 0.0
+  for x = 1; x < w; x = x + 1 {
+    let (r1, _, _, _) = tw_px(px, w, x, y)
+    let (r0, _, _, _) = tw_px(px, w, x - 1, y)
+    let d = (r1 - r0).to_double() / 255.0
+    let dx = (x.to_double() - 0.5) - mean
+    sv += dx * dx * d
+  }
+  (sv / sw).sqrt()
+}
+
+fn tw_sweep_points() -> Array[Double] {
+  let pts : Array[Double] = []
+  let mut b = 0.05
+  while b < 60.0 {
+    pts.push(b)
+    b = b * 1.07
+  }
+  pts.push(60.0)
+  // Tight brackets on both sides of old & new downsample thresholds (in logical points for scale 1 & 2).
+  let extras = [
+    1.19, 1.21, 1.3, 1.49, 1.5, 1.51, 2.99, 3.01, 3.49, 3.51, 5.99, 6.01,
+    11.99, 12.01, 23.99, 24.01, 47.99, 48.01,
+  ]
+  for e in extras {
+    pts.push(e)
+  }
+  // Simple insertion sort + dedup.
+  for i = 1; i < pts.length(); i = i + 1 {
+    let key = pts[i]
+    let mut j = i - 1
+    while j >= 0 && pts[j] > key {
+      pts[j + 1] = pts[j]
+      j -= 1
+    }
+    pts[j + 1] = key
+  }
+  let out : Array[Double] = []
+  for v in pts {
+    if out.is_empty() || (v - out[out.length() - 1]).abs() > 1.0e-5 {
+      out.push(v)
+    }
+  }
+  out
+}
+
+test "texture_warp_film: blur fine sweep 0.05..60 accuracy, monotonicity, and continuity" {
+  host::install()
+  film_check(init_offscreen(256.0, 256.0, 1.0), "init_offscreen")
+  let w = 1024
+  let h = 8
+  let src_t = tw_make_target_bytes(w, h, fn(x, _) {
+    if x < 512 { (0, 0, 0, 255) } else { (255, 255, 255, 255) }
+  })
+  let pts = tw_sweep_points()
+  let mut failures = 0
+  let mut first_err = ""
+  let log_raw = hostapi::env("INVAR_TEXTURE_WARP_SWEEP_LOG") == "1"
+
+  for sc in [1.0, 2.0] {
+    guard ui::TextureWarp::new(w, h, scale=sc, cols=2, rows=2) is Some(tw) else { panic("tw sweep") }
+    let src = ui::TextureSource::of_target(src_t, scale=sc)
+    let mut prev_s = -1.0
+    for b in pts {
+      let nom = b * sc
+      let s = tw_measure_step_with(tw, src, w, h, b)
+      let ratio = s / nom
+      if log_raw {
+        say("SWEEP sc=\{sc} blur=\{b} nom=\{nom} sigma=\{s} ratio=\{ratio}")
+      }
+      if nom >= 0.5 {
+        if ratio < 0.97 || ratio > 1.06 {
+          failures += 1
+          say("FAIL sc=\{sc} blur=\{b} nom=\{nom} sigma=\{s} ratio=\{ratio} (range)")
+        }
+      } else {
+        // Below sqrt(1/255) ~= 0.0626 px, a 3-point kernel's side weight 0.5*sigma^2 < 0.5/255 rounds to 0 in RGBA8.
+        let tol = if nom < 0.065 { 0.065 } else { 0.05 }
+        if (s - nom).abs() > tol {
+          failures += 1
+          say("FAIL sc=\{sc} blur=\{b} nom=\{nom} sigma=\{s} (abs err)")
+        }
+      }
+      if prev_s >= 0.0 && s < prev_s * 0.99 - 0.005 {
+        failures += 1
+        say("FAIL sc=\{sc} blur=\{b} nom=\{nom} prev=\{prev_s} cur=\{s} (mono)")
+      }
+      prev_s = s
+    }
+    // Continuity at blur=0.02 vs blur=0.0: max channel diff <= 1/255.
+    film_check(tw.set(src, ui::WarpFrame::new(ui::WarpGrid::identity(2, 2), blur=0.0)), "cont 0")
+    guard tw.target().read_rgba() is Some((_, _, p0)) else { panic("p0") }
+    film_check(tw.set(src, ui::WarpFrame::new(ui::WarpGrid::identity(2, 2), blur=0.02)), "cont 0.02")
+    guard tw.target().read_rgba() is Some((_, _, p1)) else { panic("p1") }
+    let mut max_d = 0
+    for i = 0; i < w * h * 4; i = i + 1 {
+      let d = (p0[i].to_int() - p1[i].to_int()).abs()
+      if d > max_d { max_d = d }
+    }
+    if max_d > 1 {
+      failures += 1
+      if first_err == "" {
+        first_err = "sc=\{sc} continuity blur=0.02 vs 0 max_diff=\{max_d} > 1"
+      }
+    }
+    tw.release()
+  }
+  src_t.destroy()
+
+  // 16-phase edge check (edge = 512..527) at tier starts stays within [0.9, 1.1].
+  for b in [3.02, 6.02, 12.02, 24.02] {
+    for j = 0; j < 16; j = j + 1 {
+      let edge = 512 + j
+      let pt = tw_make_target_bytes(w, h, fn(x, _) {
+        if x < edge { (0, 0, 0, 255) } else { (255, 255, 255, 255) }
+      })
+      guard ui::TextureWarp::new(w, h, scale=1.0, cols=2, rows=2) is Some(tw) else { panic("tw phase") }
+      let s = tw_measure_step_with(tw, ui::TextureSource::of_target(pt, scale=1.0), w, h, b)
+      let ratio = s / b
+      if ratio < 0.9 || ratio > 1.1 {
+        failures += 1
+        say("FAIL phase blur=\{b} j=\{j} sigma=\{s} ratio=\{ratio}")
+      }
+      tw.release()
+      pt.destroy()
+    }
+  }
+  ui::texture_warp_clear_all()
+  film_check(failures == 0, "fine sweep had \{failures} failure(s), first: \{first_err}")
+}
+
+fn tw_demo_sin(x : Double) -> Double {
+  let pi = 3.141592653589793
+  let two_pi = 6.283185307179586
+  let mut a = x
+  while a > pi { a -= two_pi }
+  while a < -pi { a += two_pi }
+  let a2 = a * a
+  a * (1.0 - a2 / 6.0 * (1.0 - a2 / 20.0 * (1.0 - a2 / 42.0)))
+}
+
+fn tw_demo_exp_neg(x : Double) -> Double {
+  if x >= 12.0 { return 0.0 }
+  let t = 1.0 + x * 0.25
+  let t2 = t * t
+  let t4 = t2 * t2
+  1.0 / (t4 * t4)
+}
+
+fn tw_demo_ripple_grid(t : Double) -> ui::WarpGrid {
+  let p = t / 0.5
+  let env = tw_demo_sin(p * 3.141592653589793)
+  let radius = 0.12 + 0.78 * p
+  ui::WarpGrid::from_displacement(16, 16, fn(u, v) {
+    let dx = u - 0.5
+    let dy = v - 0.5
+    let dist = (dx * dx + dy * dy).sqrt()
+    let band = dist - radius
+    let wave = tw_demo_sin(band * 24.0) * tw_demo_exp_neg(band * band * 26.0)
+    let push = 0.045 * env * wave
+    if dist > 0.0001 {
+      ((dx / dist) * push, (dy / dist) * push)
+    } else {
+      (0.0, 0.0)
+    }
+  })
+}
+
+fn tw_demo_frame_at(t : Double) -> ui::WarpFrame {
+  if t <= 0.5 {
+    let p = t / 0.5
+    let env = tw_demo_sin(p * 3.141592653589793)
+    ui::WarpFrame::new(tw_demo_ripple_grid(t), blur=6.0 * env, dim=0.18 * env, opacity=1.0)
+  } else {
+    let p = (t - 0.5) / 0.5
+    let ease = p * p * (3.0 - 2.0 * p)
+    let grid = ui::WarpGrid::from_displacement(16, 16, fn(u, v) {
+      let pull = ease * (0.25 + 0.6 * v)
+      let su = u - pull * (1.0 - u) * 0.48
+      let sv = v - pull * (1.0 - v) * 0.48
+      (su - u, sv - v)
+    })
+    ui::WarpFrame::new(grid, blur=12.0 * ease, dim=0.38 * ease, opacity=1.0)
+  }
+}
+
+fn tw_demo_build_tree(phase : Double, animate : Bool, clear_fx~ : Bool = false) -> (view::View) -> Unit {
+  let w = 480.0
+  let h = 320.0
+  fn(root : view::View) {
+    root.fill().ground(ui::rgba(14, 17, 24, 255))
+    let tile = tw_make_target_bytes(160, 100, fn(x, y) {
+      let cell = ((x / 16) + (y / 16)) % 2
+      if cell == 0 {
+        (40 + x, 110 + y, 220, 255)
+      } else {
+        (230, 150 + y / 2, 70 + x / 2, 255)
+      }
+    })
+    tile.bind(root)
+    let page = fn(p : view::View) -> Unit {
+      p.fill().ground(ui::rgba(22, 25, 34, 255)).pad(24.0).gap(14.0)
+      p.box(fn(t) { t.words("TextureWarp Demo", look=view::words_plain.with_size(22.0), ink=ui::rgba(244, 246, 251, 255)) |> ignore }) |> ignore
+      p.box(fn(s) {
+        s.words(
+          "Snapshot a page, then ripple and pull toward the bottom-right corner with blur and dim.",
+          look=view::words_plain.with_size(13.0),
+          ink=ui::rgba(178, 186, 203, 255),
+        ) |> ignore
+      }) |> ignore
+      p.box(fn(card) {
+        card.radius(12.0).ground(ui::rgba(35, 40, 54, 255)).pad(12.0).gap(10.0)
+        card.box(fn(img) {
+          img.width(160.0).height(100.0).radius(8.0).clips(true)
+          ui::shader_view(img, tile) |> ignore
+        }) |> ignore
+        card.box(fn(cap) {
+          cap.words("Crisp text & geometric tile pattern", look=view::words_plain.with_size(12.0), ink=ui::rgba(226, 232, 240, 255)) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }
+    if phase <= 0.0 && !animate {
+      page(root)
+      return
+    }
+    guard ui::capture_subtree_snapshot(w, h, page, scale=2.0) is Some(snap) else {
+      panic("tw_demo_build_tree: capture_subtree_snapshot failed")
+    }
+    guard ui::TextureWarp::new(960, 640, scale=2.0, cols=16, rows=16) is Some(tw) else {
+      panic("tw_demo_build_tree: TextureWarp::new failed")
+    }
+    let bs = snap.bind(root)
+    let bt = tw.bind(root)
+    let frame = if clear_fx {
+      ui::WarpFrame::new(tw_demo_ripple_grid(phase), blur=0.0, dim=0.0, opacity=1.0)
+    } else {
+      tw_demo_frame_at(phase)
+    }
+    film_check(bt.set(ui::TextureSource::of_snapshot(bs), frame), "tw demo set")
+    root.box(fn(holder) {
+      holder.fill()
+      ui::shader_view(holder, bt.target()) |> ignore
+    })
+    if animate {
+      let step = signals::ref_new(0)
+      let rec = signals::ref_new(fn() { () })
+      rec.v = fn() {
+        let s = step.v + 1
+        step.v = s
+        if s <= 120 {
+          let t = s.to_double() / 120.0
+          let _ = bt.set(ui::TextureSource::of_snapshot(bs), tw_demo_frame_at(t))
+          root.at_moment(root.cause_at() + 16.0, rec.v)
+        }
+      }
+      root.at_moment(root.cause_at() + 16.0, rec.v)
+    }
+  }
+}
+
+fn tw_demo_build_edge_clamp_tree() -> (view::View) -> Unit {
+  let pw = 960
+  let ph = 640
+  let border = 8
+  fn(root : view::View) {
+    // High-contrast magenta backdrop so any leaked transparency shows immediately.
+    root.fill().ground(ui::rgba(255, 0, 255, 255))
+    let src_t = tw_make_target_bytes(pw, ph, fn(x, y) {
+      if y < border {
+        (235, 30, 30, 255)
+      } else if y >= ph - border {
+        (30, 210, 60, 255)
+      } else if x < border {
+        (30, 90, 240, 255)
+      } else if x >= pw - border {
+        (245, 220, 30, 255)
+      } else {
+        let cell = (x / 32 + y / 32) % 2
+        if cell == 0 {
+          (230, 234, 240, 255)
+        } else {
+          (55, 62, 74, 255)
+        }
+      }
+    })
+    src_t.bind(root)
+    guard ui::TextureWarp::new(pw, ph, scale=2.0, cols=16, rows=16) is Some(tw) else {
+      panic("tw_demo_build_edge_clamp_tree: TextureWarp::new failed")
+    }
+    let bt = tw.bind(root)
+    // Push all four corners 15% outside [0, 1] (-0.15..1.15).
+    let grid = ui::WarpGrid::from_displacement(16, 16, fn(u, v) { (-0.15 + 0.30 * u, -0.15 + 0.30 * v) })
+    film_check(
+      bt.set(ui::TextureSource::of_target(src_t, scale=2.0), ui::WarpFrame::new(grid, blur=0.0, dim=0.0, opacity=1.0)),
+      "edge clamp set",
+    )
+    root.box(fn(holder) {
+      holder.fill()
+      ui::shader_view(holder, bt.target()) |> ignore
+    })
+  }
+}
+
+test "texture_warp_film: demo snapshot renders via film::picture and optional film::film" {
+  host::install()
+  let out_dir = hostapi::env("INVAR_TEXTURE_WARP_SHOT_DIR")
+  if out_dir == "" {
+    let b = picture_bytes(tw_demo_build_tree(0.25, false), w=480.0, h=320.0, scale=1.0)
+    film_check(b is Some(_), "picture_bytes for warped snapshot must succeed")
+    return
+  }
+  film_check(picture(tw_demo_build_tree(0.0, false), path="\{out_dir}/before.png", w=480.0, h=320.0, scale=2.0), "before.png")
+  film_check(picture(tw_demo_build_tree(0.25, false), path="\{out_dir}/after_ripple.png", w=480.0, h=320.0, scale=2.0), "after_ripple.png")
+  film_check(picture(tw_demo_build_tree(0.25, false, clear_fx=true), path="\{out_dir}/after_ripple_blur0.png", w=480.0, h=320.0, scale=2.0), "after_ripple_blur0.png")
+  film_check(picture(tw_demo_build_edge_clamp_tree(), path="\{out_dir}/after_edge_clamp.png", w=480.0, h=320.0, scale=2.0), "after_edge_clamp.png")
+  film_check(picture(tw_demo_build_tree(0.85, false), path="\{out_dir}/after_collapse.png", w=480.0, h=320.0, scale=2.0), "after_collapse.png")
+  film_check(
+    film(tw_demo_build_tree(0.0, true), script="wait 2000", out="\{out_dir}/demo.mp4", w=480.0, h=320.0, scale=2.0, fps=60, max=200),
+    "demo.mp4",
+  )
+}

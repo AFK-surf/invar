@@ -87,6 +87,7 @@ members = [
   "examples/worker_app/mt_stress",
   "examples/atlas_pages_check",
   "examples/backdrop_warp",
+  "examples/texture_warp",
   "examples/embed_host/guest",
   "examples/gpu3d_hair_bench",
 
