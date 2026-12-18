@@ -1,4 +1,4 @@
-// Cross-platform GPU mesh-warp + blur + dim primitive (`TextureSource`, `WarpDim`, `TextureWarp`).
+// Cross-platform GPU mesh-warp + blur + dim primitive (`TextureSource`, `WarpDim`, `WarpEdge`, `TextureWarp`).
 //
 // Layered purely on existing host primitives (`hostapi::shader_run`, `hostapi::mesh_draw_batch`, and
 // 8-bit `MB_LAYER_TEX` offscreen layers) with zero CPU readback and zero native/web renderer changes.
@@ -16,14 +16,39 @@
 //   Keeping `sigma_d in [1.5, 3.0)` for `k >= 1` stays monotonic within 1% across tier boundaries and
 //   keeps all 16 sub-cell phases inside `[0.9, 1.1]`. Each blur pass takes at most 17 taps (8 bilinear
 //   pairs + center; `<= 11` taps for `sigma_px < 384`); approximate total texture fetches per source
-//   pixel: `k = 0` (`sigma_px < 3.0`) `<= 22x` (2 full-res passes of up to 11 taps), `k = 1` `<= 5.75x`
-//   (`0.25` downsample + `2 * 11 / 4`), `k >= 2` `<= 1.69x`. At `k = 0`, two full-res RGBA8 scratch
-//   targets are allocated (`~29.5 MB` for `2560x1440`); all scratch targets are released once `blur`
-//   returns to `0`, and excess downsample targets are trimmed when `k` shrinks. Blur saturates near
-//   `sigma_px ~ 1497 px` (`k = 8`, `D = 256`, `r = 16`, `sigma_d ~ 5.85`).
-// - Out-of-bounds UVs are clamped per vertex to half a texel inside `[0, 1]` (matching `BackdropWarp`);
-//   grid quads straddling the boundary are compressed. A transparent out-of-bounds mode is not yet
-//   supported.
+//   pixel (`WarpEdge::Clamp`): `k = 0` (`sigma_px < 3.0`) `<= 22x` (2 full-res passes of up to 11 taps),
+//   `k = 1` `<= 5.75x` (`0.25` downsample + `2 * 11 / 4`), `k >= 2` `<= 1.69x`. At `k = 0`, two full-res
+//   RGBA8 scratch targets are allocated (`~29.5 MB` for `2560x1440`); in `Clamp` mode all scratch targets
+//   are released once `blur` returns to `0`, and excess downsample targets are trimmed when `k` shrinks.
+//   Blur saturates near `sigma_px ~ 1497 px` (`k = 8`, `D = 256`, `r = 16`, `sigma_d ~ 5.85`).
+// - Out-of-bounds UV handling (`WarpEdge`, fixed at construction):
+//   - `WarpEdge::Clamp` (default): UVs are clamped per vertex to half a texel inside `[0, 1]` (matching
+//     `BackdropWarp`); grid quads straddling the boundary are compressed.
+//   - `WarpEdge::Transparent`: adds a fixed symmetric transparent-black border of `m_b = 2 * max_pairs + 2`
+//     (`18`) texels around the **sampling level** (after downsampling, before the separable Gaussian
+//     passes) so `blur_a`/`blur_b` are `(cur_w + 2 * m_b) x (cur_h + 2 * m_b)` and never resize as
+//     `sigma` varies within a tier. The downsample shader applies an affine UV remap and returns `0`
+//     outside `[0, 1]` (covering the final downsample into `blur_a` for `k >= 1`, the `k = 0` copy into
+//     `blur_a`, and the `blur == 0` copy into `blur_a`, which is kept resident while `blur_b` and
+//     `down_chain` are released when `blur` returns to `0`). Blur step sizes use the padded dimensions
+//     `1 / (cur_w + 2 * m_b)` and `1 / (cur_h + 2 * m_b)`. Mesh UVs are NOT clamped to `[0, 1]`; finite
+//     UVs are clamped to `[-1024, 1025]` to preserve fp32 vertex precision, non-finite UVs fall back to
+//     the regular grid coordinate first, and both are mapped via `(m_b + u * cur_w) / (cur_w + 2 * m_b)`
+//     so all 5 backends' `clamp_to_edge` linear mesh samplers read the outer transparent ring. Top and
+//     bottom padding must stay equal for y-flipped backends (GLES3 / WebGL2).
+//   - `WarpEdge::Transparent` memory & limitations: at `blur == 0`, one `(w + 2 * m_b) x (h + 2 * m_b)`
+//     RGBA8 target stays resident (`~15.3 MB` for `2560x1440`, `2596x1476`), plus one full-res copy
+//     whenever the source changes. The `blur == 0` copy does not preserve source mipmaps, so strong
+//     minification can alias more than `Clamp`. Toggling `blur` back and forth between `0` and
+//     positive values resizes `blur_a` between `(src + 2 * m_b)` and `(cur + 2 * m_b)` (recreating
+//     the backend texture) and reallocates `blur_b` and `down_chain`. With `WarpDim::Scrim`, dimming
+//     still covers the entire output rectangle (including out-of-bounds transparent pixels, yielding
+//     alpha `dim * opacity`); use `WarpDim::Content` to dim only the warped content.
+// - Sample-stage reuse (both modes): for exact-revision sources (`tw_has_exact_rev`: `ShaderTarget` and
+//   `FrameSnapshot`), the prepared intermediate target (`blur_a` / `blur_b`) is reused whenever
+//   `(tid, rev, src_w, src_h, src_scale, blur, epoch)` all match and the target `is_alive()`, so
+//   grid-only updates skip the blur chain / padded copy and run only `mesh_draw_batch`. Raw images,
+//   capture streams, and manual layers without exact revisions always rerun the sample stage.
 // - Output target is always 8-bit premultiplied RGBA8 (`float16` targets are rejected by
 //   `mesh_draw_batch`). Large minification without mipmaps on the output or source may alias.
 // - Sampleable `TextureSource::raw` texture ID bands in `mesh_draw_batch` by backend:
@@ -44,20 +69,28 @@ import "view"
 let texture_warp_max_grid : Int = 256
 let texture_warp_max_blur_pairs : Int = 8
 let texture_warp_max_blur_levels : Int = 8
+let texture_warp_pad : Int = 2 * texture_warp_max_blur_pairs + 2
+let texture_warp_uv_far_lo : Double = -1024.0
+let texture_warp_uv_far_hi : Double = 1025.0
 
 let texture_warp_down_body : String =
 "vec4 invar_frag(vec2 uv) {\n" +
 "  vec4 p = invar_u(0);\n" +
+"  vec4 p1 = invar_u(1);\n" +
+"  vec2 suv = uv * p1.xy + p1.zw;\n" +
+"  if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) {\n" +
+"    return vec4(0.0, 0.0, 0.0, 0.0);\n" +
+"  }\n" +
 "  if (p.z > 0.5) {\n" +
 "    vec2 d = p.xy;\n" +
 "    return 0.25 * (\n" +
-"      invar_tex0(uv + vec2(-d.x, -d.y)) +\n" +
-"      invar_tex0(uv + vec2( d.x, -d.y)) +\n" +
-"      invar_tex0(uv + vec2(-d.x,  d.y)) +\n" +
-"      invar_tex0(uv + vec2( d.x,  d.y))\n" +
+"      invar_tex0(suv + vec2(-d.x, -d.y)) +\n" +
+"      invar_tex0(suv + vec2( d.x, -d.y)) +\n" +
+"      invar_tex0(suv + vec2(-d.x,  d.y)) +\n" +
+"      invar_tex0(suv + vec2( d.x,  d.y))\n" +
 "    );\n" +
 "  }\n" +
-"  return invar_tex0(uv);\n" +
+"  return invar_tex0(suv);\n" +
 "}\n"
 
 let texture_warp_blur_body : String =
@@ -130,34 +163,39 @@ fn tw_destroy_prog_if_live(slot : signals::Ref[Option[CustomShader]]) -> Unit {
   }
 }
 
-fn tw_ensure_blur_progs(epoch : Int) -> Option[(CustomShader, CustomShader)] {
+fn tw_ensure_down_prog(epoch : Int) -> Option[CustomShader] {
   if texture_warp_prog_epoch.v != epoch {
     tw_destroy_prog_if_live(texture_warp_down_prog)
     tw_destroy_prog_if_live(texture_warp_blur_prog)
     texture_warp_prog_epoch.v = -1
   }
-  match (texture_warp_down_prog.v, texture_warp_blur_prog.v) {
-    (Some(dp), Some(bp)) if dp.is_alive() && bp.is_alive() && shader_live_progs.contains(dp.id()) && shader_live_progs.contains(bp.id()) =>
-    return Some((dp, bp))
-    _ => {
-      tw_destroy_prog_if_live(texture_warp_down_prog)
-      tw_destroy_prog_if_live(texture_warp_blur_prog)
-    }
+  match texture_warp_down_prog.v {
+    Some(dp) if dp.is_alive() && shader_live_progs.contains(dp.id()) => return Some(dp)
+    _ => tw_destroy_prog_if_live(texture_warp_down_prog)
   }
   let dp = match CustomShader::compile_portable(texture_warp_down_body) {
     Ok(s) => s
     Err(_) => return Option::None
   }
+  texture_warp_down_prog.v = Some(dp)
+  texture_warp_prog_epoch.v = epoch
+  Some(dp)
+}
+
+fn tw_ensure_blur_progs(epoch : Int) -> Option[(CustomShader, CustomShader)] {
+  let dp = match tw_ensure_down_prog(epoch) {
+    Some(s) => s
+    Option::None => return Option::None
+  }
+  match texture_warp_blur_prog.v {
+    Some(bp) if bp.is_alive() && shader_live_progs.contains(bp.id()) => return Some((dp, bp))
+    _ => tw_destroy_prog_if_live(texture_warp_blur_prog)
+  }
   let bp = match CustomShader::compile_portable(texture_warp_blur_body) {
     Ok(s) => s
-    Err(_) => {
-      dp.destroy()
-      return Option::None
-    }
+    Err(_) => return Option::None
   }
-  texture_warp_down_prog.v = Some(dp)
   texture_warp_blur_prog.v = Some(bp)
-  texture_warp_prog_epoch.v = epoch
   Some((dp, bp))
 }
 
@@ -345,8 +383,19 @@ pub enum WarpDim {
   /// Default: `rgb * (1 - dim) * opacity`, `a * opacity`. Transparent pixels stay transparent.
   Content
   /// Draws the warped texture at `opacity`, then overlays a full-frame unwarped black quad with
-  /// alpha `dim * opacity` (matches `BackdropWarp` compositor dimming).
+  /// alpha `dim * opacity` (matches `BackdropWarp` compositor dimming). In `WarpEdge::Transparent`
+  /// mode, this covers the entire output rectangle including out-of-bounds transparent regions;
+  /// use `Content` to dim only the warped content.
   Scrim
+}
+
+/// How `TextureWarp` handles mesh UVs outside `[0, 1]`.
+pub enum WarpEdge {
+  /// Default: clamp UVs per vertex to half a texel inside `[0, 1]`, stretching edge pixels.
+  Clamp
+  /// Sample through a symmetric transparent-black padded intermediate target so regions outside
+  /// `[0, 1]` are transparent (and softly fade to transparent when blurred).
+  Transparent
 }
 
 /// Linearly interpolates between two `WarpFrame`s with matching grid dimensions.
@@ -392,6 +441,7 @@ pub struct TextureWarp {
   cols : Int
   rows : Int
   dim : WarpDim
+  edge : WarpEdge
   mut scale : Double
   out : ShaderTarget
   mut blur_a : Option[ShaderTarget]
@@ -415,12 +465,28 @@ pub struct TextureWarp {
   mut last_dim : Double
   mut last_opacity : Double
   last_grid_src : FixedArray[Float]
+  mut has_sample : Bool
+  mut sample_tid : Int
+  mut sample_w : Int
+  mut sample_h : Int
+  mut sample_src_tid : Int
+  mut sample_src_rev : Int
+  mut sample_src_w : Int
+  mut sample_src_h : Int
+  mut sample_src_scale : Double
+  mut sample_blur : Double
+  mut sample_epoch : Int
   mut last_source : Option[TextureSource]
   mut reset_follow_pending : Bool
   mut reset_follow_stop : () -> Unit
 }
 
 /// Allocates a new `TextureWarp` targeting an 8-bit `phys_w x phys_h` `ShaderTarget`.
+/// `edge` selects whether out-of-bounds UVs clamp to edge texels (`WarpEdge::Clamp`, default) or
+/// sample transparent black via a padded intermediate target (`WarpEdge::Transparent`, which keeps
+/// one `(w + 36) x (h + 36)` RGBA8 target resident even at `blur == 0`, ~15.3 MB at `2560x1440`,
+/// and does not preserve source mipmaps). With `WarpDim::Scrim`, dimming covers the whole output
+/// rectangle including out-of-bounds transparent areas.
 /// Returns `None` if dimensions are invalid, `cols`/`rows` are outside `1..256`, the active host
 /// lacks required hooks, or target allocation fails.
 pub fn TextureWarp::new(
@@ -430,6 +496,7 @@ pub fn TextureWarp::new(
   cols~ : Int = 16,
   rows~ : Int = 16,
   dim~ : WarpDim = WarpDim::Content,
+  edge~ : WarpEdge = WarpEdge::Clamp,
 ) -> Option[TextureWarp] {
   if phys_w <= 0 || phys_h <= 0 || cols < 1 || cols > texture_warp_max_grid || rows < 1 || rows > texture_warp_max_grid {
     return Option::None
@@ -498,6 +565,7 @@ pub fn TextureWarp::new(
     cols,
     rows,
     dim,
+    edge,
     scale: tw_sanitize_scale(scale),
     out,
     blur_a: Option::None,
@@ -521,6 +589,17 @@ pub fn TextureWarp::new(
     last_dim: 0.0,
     last_opacity: 0.0,
     last_grid_src: FixedArray::make(gv * 2, 0.0f),
+    has_sample: false,
+    sample_tid: 0,
+    sample_w: 0,
+    sample_h: 0,
+    sample_src_tid: 0,
+    sample_src_rev: 0,
+    sample_src_w: 0,
+    sample_src_h: 0,
+    sample_src_scale: 0.0,
+    sample_blur: 0.0,
+    sample_epoch: -1,
     last_source: Option::None,
     reset_follow_pending: false,
     reset_follow_stop: fn() { () },
@@ -532,6 +611,11 @@ pub fn TextureWarp::new(
 /// Whether this warp handle and its output target are still live.
 pub fn TextureWarp::is_live(self : TextureWarp) -> Bool {
   !self.released && self.out.is_alive() && texture_warp_live.contains(self.id)
+}
+
+/// The out-of-bounds UV handling mode configured at construction.
+pub fn TextureWarp::edge(self : TextureWarp) -> WarpEdge {
+  self.edge
 }
 
 /// The underlying 8-bit output `ShaderTarget` (for display via `ui::shader_view`).
@@ -582,11 +666,11 @@ fn TextureWarp::is_own_tid(self : TextureWarp, tid : Int) -> Bool {
   false
 }
 
-fn TextureWarp::ensure_blur_pair(self : TextureWarp, w : Int, h : Int) -> Option[(ShaderTarget, ShaderTarget)] {
-  let a = match self.blur_a {
+fn TextureWarp::ensure_blur_a(self : TextureWarp, w : Int, h : Int) -> Option[ShaderTarget] {
+  match self.blur_a {
     Some(t) if t.is_alive() => {
       t.resize(w, h)
-      t
+      Some(t)
     }
     _ => {
       let t = ShaderTarget::new(w, h, float16=false)
@@ -594,8 +678,15 @@ fn TextureWarp::ensure_blur_pair(self : TextureWarp, w : Int, h : Int) -> Option
         return Option::None
       }
       self.blur_a = Some(t)
-      t
+      Some(t)
     }
+  }
+}
+
+fn TextureWarp::ensure_blur_pair(self : TextureWarp, w : Int, h : Int) -> Option[(ShaderTarget, ShaderTarget)] {
+  let a = match self.ensure_blur_a(w, h) {
+    Some(t) => t
+    Option::None => return Option::None
   }
   let b = match self.blur_b {
     Some(t) if t.is_alive() => {
@@ -614,17 +705,7 @@ fn TextureWarp::ensure_blur_pair(self : TextureWarp, w : Int, h : Int) -> Option
   Some((a, b))
 }
 
-/// Destroys all lazily allocated blur scratch targets.
-/// Note for paint-traversal callers (`set_silent`): `ShaderTarget::destroy` calls
-/// `snapshot_notify_gone`, which writes reactive signals ONLY if a view is currently displaying
-/// that scratch target's URI (never true for private internal targets; unsafe during paint
-/// traversal if a scratch target is ever exposed and mounted in a view).
-fn TextureWarp::release_blur_scratch(self : TextureWarp) -> Unit {
-  match self.blur_a {
-    Some(t) => t.destroy()
-    Option::None => ()
-  }
-  self.blur_a = Option::None
+fn TextureWarp::release_blur_aux(self : TextureWarp) -> Unit {
   match self.blur_b {
     Some(t) => t.destroy()
     Option::None => ()
@@ -634,6 +715,21 @@ fn TextureWarp::release_blur_scratch(self : TextureWarp) -> Unit {
     t.destroy()
   }
   self.down_chain.clear()
+}
+
+/// Destroys all lazily allocated blur scratch targets.
+/// Note for paint-traversal callers (`set_silent`): `ShaderTarget::destroy` calls
+/// `snapshot_notify_gone`, which writes reactive signals ONLY if a view is currently displaying
+/// that scratch target's URI (never true for private internal targets; unsafe during paint
+/// traversal if a scratch target is ever exposed and mounted in a view).
+fn TextureWarp::release_blur_scratch(self : TextureWarp) -> Unit {
+  self.has_sample = false
+  match self.blur_a {
+    Some(t) => t.destroy()
+    Option::None => ()
+  }
+  self.blur_a = Option::None
+  self.release_blur_aux()
 }
 
 fn TextureWarp::ensure_down_target(self : TextureWarp, idx : Int, w : Int, h : Int) -> Option[ShaderTarget] {
@@ -657,6 +753,50 @@ fn TextureWarp::ensure_down_target(self : TextureWarp, idx : Int, w : Int, h : I
   Some(t)
 }
 
+fn tw_set_pad_remap(content_w : Int, content_h : Int, pad : Int) -> Unit {
+  if pad <= 0 {
+    texture_warp_ubuf[4] = 1.0
+    texture_warp_ubuf[5] = 1.0
+    texture_warp_ubuf[6] = 0.0
+    texture_warp_ubuf[7] = 0.0
+  } else {
+    let cw = content_w.to_double()
+    let ch = content_h.to_double()
+    let pd = pad.to_double()
+    texture_warp_ubuf[4] = (cw + 2.0 * pd) / cw
+    texture_warp_ubuf[5] = (ch + 2.0 * pd) / ch
+    texture_warp_ubuf[6] = -pd / cw
+    texture_warp_ubuf[7] = -pd / ch
+  }
+}
+
+fn TextureWarp::run_pad_copy_silent(
+  self : TextureWarp,
+  src_tid : Int,
+  src_w : Int,
+  src_h : Int,
+  epoch : Int,
+) -> Option[(Int, Int, Int)] {
+  let down_prog = match tw_ensure_down_prog(epoch) {
+    Some(p) => p
+    Option::None => return Option::None
+  }
+  let pad = texture_warp_pad
+  let ba = match self.ensure_blur_a(src_w + 2 * pad, src_h + 2 * pad) {
+    Some(t) => t
+    Option::None => return Option::None
+  }
+  texture_warp_ubuf[0] = 0.0
+  texture_warp_ubuf[1] = 0.0
+  texture_warp_ubuf[2] = 0.0
+  texture_warp_ubuf[3] = 0.0
+  tw_set_pad_remap(src_w, src_h, pad)
+  if !tw_run_shader_silent(down_prog, ba, src_tid, 8) {
+    return Option::None
+  }
+  Some((ba.texture_id(), src_w, src_h))
+}
+
 fn TextureWarp::run_blur_silent(
   self : TextureWarp,
   src_tid : Int,
@@ -669,6 +809,11 @@ fn TextureWarp::run_blur_silent(
     Some(p) => p
     Option::None => return Option::None
   }
+  let is_transparent = match self.edge {
+    WarpEdge::Transparent => true
+    WarpEdge::Clamp => false
+  }
+  let pad = if is_transparent { texture_warp_pad } else { 0 }
   // Choose the largest downsample level k (D = 2^k) such that in-level sigma_d = sigma_px / D >= 1.5
   // (sigma_px^2 >= 2.25 * D^2). Keeps sigma_d in [1.5, 3.0) for k >= 1 so transitions are monotonic
   // and all 16 sub-cell phases stay within [0.9, 1.1].
@@ -688,7 +833,9 @@ fn TextureWarp::run_blur_silent(
     cur_h = if cur_h > 1 { (cur_h + 1) / 2 } else { 1 }
   }
 
-  let (ba, bb) = match self.ensure_blur_pair(cur_w, cur_h) {
+  let pad_w = cur_w + 2 * pad
+  let pad_h = cur_h + 2 * pad
+  let (ba, bb) = match self.ensure_blur_pair(pad_w, pad_h) {
     Some(p) => p
     Option::None => return Option::None
   }
@@ -707,7 +854,8 @@ fn TextureWarp::run_blur_silent(
   for lvl = 0; lvl < k; lvl = lvl + 1 {
     let nw = if in_w > 1 { (in_w + 1) / 2 } else { 1 }
     let nh = if in_h > 1 { (in_h + 1) / 2 } else { 1 }
-    let dst = if lvl == k - 1 {
+    let is_last = lvl == k - 1
+    let dst = if is_last {
       ba
     } else {
       match self.ensure_down_target(lvl, nw, nh) {
@@ -720,7 +868,8 @@ fn TextureWarp::run_blur_silent(
     texture_warp_ubuf[1] = 0.5 / in_h.to_double()
     texture_warp_ubuf[2] = if exact_half { 0.0 } else { 1.0 }
     texture_warp_ubuf[3] = 0.0
-    if !tw_run_shader_silent(down_prog, dst, in_tid, 4) {
+    tw_set_pad_remap(nw, nh, if is_transparent && is_last { pad } else { 0 })
+    if !tw_run_shader_silent(down_prog, dst, in_tid, 8) {
       return Option::None
     }
     in_tid = dst.texture_id()
@@ -728,27 +877,41 @@ fn TextureWarp::run_blur_silent(
     in_h = nh
   }
 
+  if is_transparent && k == 0 {
+    // Copy source into padded `ba` before separable Gaussian passes.
+    texture_warp_ubuf[0] = 0.0
+    texture_warp_ubuf[1] = 0.0
+    texture_warp_ubuf[2] = 0.0
+    texture_warp_ubuf[3] = 0.0
+    tw_set_pad_remap(cur_w, cur_h, pad)
+    if !tw_run_shader_silent(down_prog, ba, in_tid, 8) {
+      return Option::None
+    }
+    in_tid = ba.texture_id()
+  }
+
   let dx = src_w.to_double() / cur_w.to_double()
   let dy = src_h.to_double() / cur_h.to_double()
   let sigma_dx = sigma_px / dx
   let sigma_dy = sigma_px / dy
-  let need_h = cur_w > 1 && sigma_dx * sigma_dx >= texture_warp_min_blur_var
-  let need_v = cur_h > 1 && sigma_dy * sigma_dy >= texture_warp_min_blur_var
+  let need_h = (cur_w > 1 || is_transparent) && sigma_dx * sigma_dx >= texture_warp_min_blur_var
+  let need_v = (cur_h > 1 || is_transparent) && sigma_dy * sigma_dy >= texture_warp_min_blur_var
 
   // Horizontal pass -> bb
   if need_h {
-    let nu_h = tw_fill_gaussian_uniforms(sigma_dx, 1.0 / cur_w.to_double(), 0.0)
+    let nu_h = tw_fill_gaussian_uniforms(sigma_dx, 1.0 / pad_w.to_double(), 0.0)
     if !tw_run_shader_silent(blur_prog, bb, in_tid, nu_h) {
       return Option::None
     }
     in_tid = bb.texture_id()
-  } else if k == 0 && need_v {
+  } else if !is_transparent && k == 0 && need_v {
     // Copy into bb so vertical pass reads bb and writes ba cleanly without aliasing src.
     texture_warp_ubuf[0] = 0.0
     texture_warp_ubuf[1] = 0.0
     texture_warp_ubuf[2] = 0.0
     texture_warp_ubuf[3] = 0.0
-    if !tw_run_shader_silent(down_prog, bb, in_tid, 4) {
+    tw_set_pad_remap(cur_w, cur_h, 0)
+    if !tw_run_shader_silent(down_prog, bb, in_tid, 8) {
       return Option::None
     }
     in_tid = bb.texture_id()
@@ -757,7 +920,7 @@ fn TextureWarp::run_blur_silent(
   // Vertical pass -> ba (or bb if in_tid == ba)
   if need_v {
     let v_dst = if in_tid == ba.texture_id() { bb } else { ba }
-    let nu_v = tw_fill_gaussian_uniforms(sigma_dy, 0.0, 1.0 / cur_h.to_double())
+    let nu_v = tw_fill_gaussian_uniforms(sigma_dy, 0.0, 1.0 / pad_h.to_double())
     if !tw_run_shader_silent(blur_prog, v_dst, in_tid, nu_v) {
       return Option::None
     }
@@ -810,44 +973,116 @@ fn TextureWarp::set_silent_status(self : TextureWarp, source : TextureSource, fr
     }
   }
 
+  let is_transparent = match self.edge {
+    WarpEdge::Transparent => true
+    WarpEdge::Clamp => false
+  }
   let sigma_px = blur * src_scale
   let use_blur = sigma_px * sigma_px >= texture_warp_min_blur_var
-  let (sample_tid, sample_w, sample_h) = if use_blur {
-    match self.run_blur_silent(tid, src_w, src_h, sigma_px, epoch) {
-      Some(res) => res
-      Option::None => return 0
+  let need_sample_stage = use_blur || is_transparent
+  let mut sample_hit = false
+  let (sample_tid, sample_w, sample_h) = if need_sample_stage {
+    let sample_alive = match self.blur_a {
+      Some(t) if t.is_alive() && t.texture_id() == self.sample_tid => true
+      _ =>
+      match self.blur_b {
+        Some(t) if t.is_alive() && t.texture_id() == self.sample_tid => true
+        _ => false
+      }
+    }
+    if exact_rev && self.has_sample && sample_alive &&
+    self.sample_src_tid == tid && self.sample_src_rev == src_rev &&
+    self.sample_src_w == src_w && self.sample_src_h == src_h &&
+    self.sample_src_scale == src_scale &&
+    self.sample_blur == blur &&
+    self.sample_epoch == epoch {
+      sample_hit = true
+      (self.sample_tid, self.sample_w, self.sample_h)
+    } else {
+      self.has_sample = false
+      let res = if use_blur {
+        self.run_blur_silent(tid, src_w, src_h, sigma_px, epoch)
+      } else {
+        self.run_pad_copy_silent(tid, src_w, src_h, epoch)
+      }
+      match res {
+        Some(r) => r
+        Option::None => return 0
+      }
     }
   } else {
     (tid, src_w, src_h)
   }
 
-  // Clamp out-of-bounds UVs per vertex to half a texel inside [0, 1] (matching BackdropWarp).
-  let eps_x = 0.5 / dmax(2.0, sample_w.to_double())
-  let eps_y = 0.5 / dmax(2.0, sample_h.to_double())
   let gv = (self.cols + 1) * (self.rows + 1)
   let stride = self.cols + 1
   let fc = self.cols.to_double()
   let fr = self.rows.to_double()
-  for r = 0; r <= self.rows; r = r + 1 {
-    let ty = r.to_double() / fr
-    for c = 0; c <= self.cols; c = c + 1 {
-      let idx = (r * stride + c) * 2
-      let raw_u = frame.grid.src[idx].to_double()
-      let raw_v = frame.grid.src[idx + 1].to_double()
-      let tx = c.to_double() / fc
-      let u = if tw_is_finite(raw_u) {
-        if raw_u < 0.0 { eps_x } else if raw_u > 1.0 { 1.0 - eps_x } else { raw_u }
-      } else {
-        tx
+  if is_transparent {
+    let pad_d = texture_warp_pad.to_double()
+    let sw = sample_w.to_double()
+    let sh = sample_h.to_double()
+    let pw = sw + 2.0 * pad_d
+    let ph = sh + 2.0 * pad_d
+    for r = 0; r <= self.rows; r = r + 1 {
+      let ty = r.to_double() / fr
+      for c = 0; c <= self.cols; c = c + 1 {
+        let idx = (r * stride + c) * 2
+        let raw_u = frame.grid.src[idx].to_double()
+        let raw_v = frame.grid.src[idx + 1].to_double()
+        let tx = c.to_double() / fc
+        let u0 = if tw_is_finite(raw_u) {
+          if raw_u < texture_warp_uv_far_lo {
+            texture_warp_uv_far_lo
+          } else if raw_u > texture_warp_uv_far_hi {
+            texture_warp_uv_far_hi
+          } else {
+            raw_u
+          }
+        } else {
+          tx
+        }
+        let v0 = if tw_is_finite(raw_v) {
+          if raw_v < texture_warp_uv_far_lo {
+            texture_warp_uv_far_lo
+          } else if raw_v > texture_warp_uv_far_hi {
+            texture_warp_uv_far_hi
+          } else {
+            raw_v
+          }
+        } else {
+          ty
+        }
+        let vi = (r * stride + c) * 4
+        self.verts[vi + 2] = ((pad_d + u0 * sw) / pw).to_float()
+        self.verts[vi + 3] = ((pad_d + v0 * sh) / ph).to_float()
       }
-      let v = if tw_is_finite(raw_v) {
-        if raw_v < 0.0 { eps_y } else if raw_v > 1.0 { 1.0 - eps_y } else { raw_v }
-      } else {
-        ty
+    }
+  } else {
+    // Clamp out-of-bounds UVs per vertex to half a texel inside [0, 1] (matching BackdropWarp).
+    let eps_x = 0.5 / dmax(2.0, sample_w.to_double())
+    let eps_y = 0.5 / dmax(2.0, sample_h.to_double())
+    for r = 0; r <= self.rows; r = r + 1 {
+      let ty = r.to_double() / fr
+      for c = 0; c <= self.cols; c = c + 1 {
+        let idx = (r * stride + c) * 2
+        let raw_u = frame.grid.src[idx].to_double()
+        let raw_v = frame.grid.src[idx + 1].to_double()
+        let tx = c.to_double() / fc
+        let u = if tw_is_finite(raw_u) {
+          if raw_u < 0.0 { eps_x } else if raw_u > 1.0 { 1.0 - eps_x } else { raw_u }
+        } else {
+          tx
+        }
+        let v = if tw_is_finite(raw_v) {
+          if raw_v < 0.0 { eps_y } else if raw_v > 1.0 { 1.0 - eps_y } else { raw_v }
+        } else {
+          ty
+        }
+        let vi = (r * stride + c) * 4
+        self.verts[vi + 2] = u.to_float()
+        self.verts[vi + 3] = v.to_float()
       }
-      let vi = (r * stride + c) * 4
-      self.verts[vi + 2] = u.to_float()
-      self.verts[vi + 3] = v.to_float()
     }
   }
 
@@ -940,7 +1175,28 @@ fn TextureWarp::set_silent_status(self : TextureWarp, source : TextureSource, fr
   self.out.rendered_w = out_w
   self.out.rendered_h = out_h
   if !use_blur {
-    self.release_blur_scratch()
+    if is_transparent {
+      self.release_blur_aux()
+    } else {
+      self.release_blur_scratch()
+    }
+  }
+  if need_sample_stage {
+    if !sample_hit {
+      self.has_sample = exact_rev
+      self.sample_tid = sample_tid
+      self.sample_w = sample_w
+      self.sample_h = sample_h
+      self.sample_src_tid = tid
+      self.sample_src_rev = src_rev
+      self.sample_src_w = src_w
+      self.sample_src_h = src_h
+      self.sample_src_scale = src_scale
+      self.sample_blur = blur
+      self.sample_epoch = epoch
+    }
+  } else {
+    self.has_sample = false
   }
   bump_layer_tex_rev(hostapi::layer_tex_base + self.out.layer_id())
 

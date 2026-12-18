@@ -14,6 +14,10 @@ struct FakeTwLog {
   mut fail_mesh : Bool
   mut fail_shader : Bool
   mut last_verts : Array[Float]
+  mut run_u0 : Array[Double]
+  mut run_u1 : Array[Double]
+  mut run_u2 : Array[Double]
+  mut run_nu : Array[Int]
 }
 
 fn fake_tw_install() -> FakeTwLog {
@@ -28,6 +32,10 @@ fn fake_tw_install() -> FakeTwLog {
     fail_mesh: false,
     fail_shader: false,
     last_verts: [],
+    run_u0: [],
+    run_u1: [],
+    run_u2: [],
+    run_nu: [],
   }
   let ext = hostapi::host_ext()
   ext.layer_supported = fn() { true }
@@ -42,11 +50,15 @@ fn fake_tw_install() -> FakeTwLog {
       true
     },
     fn(_id) { log.shader_destroys += 1 },
-    fn(_sid, _tid, _w, _h, _u, _nu, _tex, _nt, _flags) {
+    fn(_sid, _tid, _w, _h, u, nu, _tex, _nt, _flags) {
       if log.fail_shader {
         return false
       }
       log.shader_runs += 1
+      log.run_u0.push(if nu > 0 { u[0] } else { 0.0 })
+      log.run_u1.push(if nu > 1 { u[1] } else { 0.0 })
+      log.run_u2.push(if nu > 2 { u[2] } else { 0.0 })
+      log.run_nu.push(nu)
       true
     },
   )
@@ -513,4 +525,274 @@ test "texture_warp: rev_sig effect with unchanged frame redraws after real draw_
   tw.release()
   src_t.destroy()
   t.dispose()
+}
+
+test "texture_warp: transparent edge API, UV mapping, NaN fallback, and far clamp" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  let log = fake_tw_install()
+  let src_t = ShaderTarget::new(100, 50)
+  guard TextureWarp::new(100, 50, cols=2, rows=2) is Some(tw_c) else { panic("tw_c") }
+  debug_assert(tw_c.edge() is WarpEdge::Clamp, "default edge is Clamp")
+  guard TextureWarp::new(100, 50, cols=2, rows=2, edge=WarpEdge::Transparent) is Some(tw_t) else { panic("tw_t") }
+  debug_assert(tw_t.edge() is WarpEdge::Transparent, "edge getter returns Transparent")
+
+  let m = texture_warp_pad.to_double()
+  let sw = 100.0
+  let sh = 50.0
+  let pw = sw + 2.0 * m
+  let ph = sh + 2.0 * m
+
+  // Grid with out-of-range finite UVs (-0.5, 1.5), huge UVs (-1e6, 1e6), and NaN.
+  let nan = 0.0 / 0.0
+  let g = WarpGrid::identity(2, 2)
+  // (0, 0): (-0.5, 1.5)
+  g.src[0] = (-0.5).to_float()
+  g.src[1] = (1.5).to_float()
+  // (1, 0): tx = 0.5, ty = 0.0 -> NaN fallback must map through (m + tx*w)/(w + 2*m)
+  g.src[2] = nan.to_float()
+  g.src[3] = nan.to_float()
+  // (2, 0): huge finite UVs clamped to [-1024, 1025] then mapped
+  g.src[4] = (-1.0e6).to_float()
+  g.src[5] = (1.0e6).to_float()
+
+  debug_assert(tw_t.set(TextureSource::of_target(src_t), WarpFrame::new(g)), "transparent set")
+  let exp_u0 = (m + (-0.5) * sw) / pw
+  let exp_v0 = (m + 1.5 * sh) / ph
+  let got_u0 = log.last_verts[2].to_double()
+  let got_v0 = log.last_verts[3].to_double()
+  debug_assert((got_u0 - exp_u0).abs() < 1.0e-5, "oob u0 not clamped: exp=\{exp_u0} got=\{got_u0}")
+  debug_assert((got_v0 - exp_v0).abs() < 1.0e-5, "oob v0 not clamped: exp=\{exp_v0} got=\{got_v0}")
+
+  // Vertex (1, 0) at vi = 4
+  let exp_u1 = (m + 0.5 * sw) / pw
+  let exp_v1 = (m + 0.0 * sh) / ph
+  let got_u1 = log.last_verts[6].to_double()
+  let got_v1 = log.last_verts[7].to_double()
+  debug_assert((got_u1 - exp_u1).abs() < 1.0e-5, "NaN u1 fallback mapped: exp=\{exp_u1} got=\{got_u1}")
+  debug_assert((got_v1 - exp_v1).abs() < 1.0e-5, "NaN v1 fallback mapped: exp=\{exp_v1} got=\{got_v1}")
+
+  // Vertex (2, 0) at vi = 8
+  let exp_u2 = (m + (-1024.0) * sw) / pw
+  let exp_v2 = (m + 1025.0 * sh) / ph
+  let got_u2 = log.last_verts[10].to_double()
+  let got_v2 = log.last_verts[11].to_double()
+  debug_assert((got_u2 - exp_u2).abs() < 1.0e-3, "huge u2 far-clamped: exp=\{exp_u2} got=\{got_u2}")
+  debug_assert((got_v2 - exp_v2).abs() < 1.0e-3, "huge v2 far-clamped: exp=\{exp_v2} got=\{got_v2}")
+
+  // Verify shader failure returns false without breaking handle.
+  log.fail_shader = true
+  bump_layer_tex_rev(src_t.texture_id())
+  debug_assert(!tw_t.set(TextureSource::of_target(src_t), WarpFrame::new(g)), "shader failure returns false")
+  log.fail_shader = false
+
+  tw_t.release()
+  tw_c.release()
+  src_t.destroy()
+  t.dispose()
+}
+
+test "texture_warp: sample-stage reuse key (raw, epoch, size, rev, clamp blur)" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  let log = fake_tw_install()
+  let g0 = WarpGrid::identity(2, 2)
+  let g1 = WarpGrid::from_displacement(2, 2, fn(_, _) { (0.05, 0.0) })
+
+  guard TextureWarp::new(64, 64, cols=2, rows=2, edge=WarpEdge::Transparent) is Some(tw_t) else { panic("tw_t") }
+  // 1. Raw source without exact rev -> consecutive set runs padded copy twice.
+  let raw_src = TextureSource::raw(42, 64, 64)
+  debug_assert(tw_t.set(raw_src, WarpFrame::new(g0)), "raw 1")
+  debug_assert(tw_t.set(raw_src, WarpFrame::new(g1)), "raw 2")
+  debug_assert(log.shader_runs == 2, "raw source must rerun copy twice, got \{log.shader_runs}")
+
+  // Exact-rev source: first set copies, grid-only change reuses ba (0 extra shader_runs).
+  let src_t = ShaderTarget::new(64, 64)
+  let src = TextureSource::of_target(src_t)
+  let r0 = log.shader_runs
+  debug_assert(tw_t.set(src, WarpFrame::new(g0)), "exact 1")
+  debug_assert(log.shader_runs == r0 + 1, "exact first set runs copy")
+  debug_assert(tw_t.set(src, WarpFrame::new(g1)), "exact grid change")
+  debug_assert(log.shader_runs == r0 + 1, "grid-only change reuses padded copy")
+
+  // 2. Advancing gpu_surface_epoch -> copy count +1.
+  let r_ep = log.shader_runs
+  on_outside(outside_gpu_reset, 0, 0)
+  debug_assert(tw_t.set(src, WarpFrame::new(g0)), "after epoch bump")
+  debug_assert(log.shader_runs == r_ep + 1, "epoch bump must recopy, got \{log.shader_runs - r_ep}")
+
+  // 3. Source size changes with same rev -> copy count +1.
+  let r_sz = log.shader_runs
+  src_t.resize(80, 64)
+  debug_assert(tw_t.set(src, WarpFrame::new(g1)), "after size change")
+  debug_assert(log.shader_runs == r_sz + 1, "size change must recopy, got \{log.shader_runs - r_sz}")
+
+  // External destruction of blur_a -> re-allocates and recopies.
+  let r_kill = log.shader_runs
+  match tw_t.blur_a {
+    Some(ba) => ba.destroy()
+    None => panic("expected live blur_a")
+  }
+  debug_assert(tw_t.set(src, WarpFrame::new(g0)), "after blur_a destroyed")
+  debug_assert(log.shader_runs == r_kill + 1, "destroyed blur_a must recopy")
+
+  // 7. Clamp: grid-only change, blur > 0, exact-rev unchanged -> 0 shader_runs, 1 mesh draw; rev bump -> rerun.
+  guard TextureWarp::new(64, 64, cols=2, rows=2, edge=WarpEdge::Clamp) is Some(tw_c) else { panic("tw_c") }
+  let rc0 = log.shader_runs
+  let mc0 = log.mesh_draws
+  debug_assert(tw_c.set(src, WarpFrame::new(g0, blur=6.0)), "clamp blur 1")
+  let rc1 = log.shader_runs
+  debug_assert(rc1 > rc0 && log.mesh_draws == mc0 + 1, "clamp blur 1 ran blur + mesh")
+  debug_assert(tw_c.set(src, WarpFrame::new(g1, blur=6.0)), "clamp blur grid change")
+  debug_assert(log.shader_runs == rc1 && log.mesh_draws == mc0 + 2, "clamp blur grid-only skips shader_run")
+  bump_layer_tex_rev(src_t.texture_id())
+  debug_assert(tw_c.set(src, WarpFrame::new(g0, blur=6.0)), "clamp blur rev change")
+  debug_assert(log.shader_runs > rc1 && log.mesh_draws == mc0 + 3, "clamp blur rev change reruns blur")
+
+  // Changing TextureSource.scale (1.0 -> 2.0) with same rev and blur > 0 must rerun blur.
+  let rc_sc = log.shader_runs
+  let src_sc2 = TextureSource::of_target(src_t, scale=2.0)
+  debug_assert(tw_c.set(src_sc2, WarpFrame::new(g1, blur=6.0)), "clamp blur scale change")
+  debug_assert(log.shader_runs > rc_sc, "scale change 1->2 with blur > 0 must rerun blur")
+
+  tw_c.release()
+  tw_t.release()
+  src_t.destroy()
+  t.dispose()
+}
+
+test "texture_warp: transparent blur step uses padded size and scratch target counts" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  let log = fake_tw_install()
+  let base_st = shader_target_live_count()
+  let src_t = ShaderTarget::new(64, 48)
+  let src = TextureSource::of_target(src_t)
+  let g = WarpGrid::identity(2, 2)
+
+  guard TextureWarp::new(64, 48, cols=2, rows=2, edge=WarpEdge::Transparent) is Some(tw_t) else { panic("tw_t") }
+  guard TextureWarp::new(64, 48, cols=2, rows=2, edge=WarpEdge::Clamp) is Some(tw_c) else { panic("tw_c") }
+
+  // 5. Blur step uniform at k=1 (blur=4.0, cur_w=32, cur_h=24, pad=18 -> pad_w=68, pad_h=60).
+  debug_assert(tw_t.set(src, WarpFrame::new(g, blur=4.0)), "transparent blur 4.0")
+  // Runs: [0]=downsample to ba (nu=8), [1]=horiz blur (nu=4+2*pairs), [2]=vert blur.
+  let n = log.run_u0.length()
+  debug_assert(n >= 3, "expected at least 3 shader runs, got \{n}")
+  let pad = texture_warp_pad
+  let exp_dx = 1.0 / (32 + 2 * pad).to_double()
+  let exp_dy = 1.0 / (24 + 2 * pad).to_double()
+  let got_dx = log.run_u0[n - 2]
+  let got_dy = log.run_u1[n - 1]
+  debug_assert((got_dx - exp_dx).abs() < 1.0e-9, "horiz step exp=\{exp_dx} got=\{got_dx}")
+  debug_assert((got_dy - exp_dy).abs() < 1.0e-9, "vert step exp=\{exp_dy} got=\{got_dy}")
+
+  // 6. Scratch target counts: transparent+blur == clamp+blur; blur 0 -> >0 -> 0 leaves 1 scratch; release -> baseline.
+  let st_after_t_blur = shader_target_live_count()
+  let t_blur_scratch = st_after_t_blur - (base_st + 3) // src_t + tw_t.out + tw_c.out
+  debug_assert(tw_c.set(src, WarpFrame::new(g, blur=4.0)), "clamp blur 4.0")
+  let c_blur_scratch = shader_target_live_count() - st_after_t_blur
+  debug_assert(t_blur_scratch == c_blur_scratch, "transparent blur scratch (\{t_blur_scratch}) must equal clamp (\{c_blur_scratch})")
+
+  // Also check deeper blur (k >= 2) and return to 0.
+  debug_assert(tw_t.set(src, WarpFrame::new(g, blur=12.0)), "transparent blur 12.0")
+  debug_assert(tw_t.set(src, WarpFrame::new(g, blur=0.0)), "transparent blur 0.0")
+  debug_assert(tw_c.set(src, WarpFrame::new(g, blur=0.0)), "clamp blur 0.0")
+  // Now tw_t has 1 resident scratch (blur_a), tw_c has 0.
+  let st_b0 = shader_target_live_count()
+  debug_assert(st_b0 == base_st + 4, "transparent blur=0 keeps exactly 1 scratch target, got \{st_b0 - base_st - 3}")
+
+  tw_t.release()
+  tw_c.release()
+  src_t.destroy()
+  debug_assert(shader_target_live_count() == base_st, "all shader targets back to baseline after release")
+  t.dispose()
+}
+
+test "texture_warp: real draw_mesh_batch rev_sig effect re-samples (clamp blur and transparent)" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  let log = fake_tw_install()
+  let verts = FixedArray::make(16, 0.0f)
+  let idx = FixedArray::make(6, 0)
+  let cmds = FixedArray::make(24, 0.0f)
+  cmds[1] = 6.0f
+
+  for mode_idx = 0; mode_idx < 2; mode_idx = mode_idx + 1 {
+    let is_trans = mode_idx == 1
+    let edge = if is_trans { WarpEdge::Transparent } else { WarpEdge::Clamp }
+    let blur = if is_trans { 0.0 } else { 6.0 }
+    let src_t = ShaderTarget::new(64, 64)
+    let src = TextureSource::of_target(src_t)
+    guard TextureWarp::new(64, 64, cols=2, rows=2, edge=edge) is Some(tw) else { panic("tw") }
+    let n = signals::ref_new(0)
+    let deltas : Array[Int] = []
+    let stop = signals::effect(fn() {
+      let _ = src_t.rev_sig.get()
+      signals::untracked(fn() {
+        n.v = n.v + 1
+        let k = n.v.to_double()
+        let g = WarpGrid::from_displacement(2, 2, fn(_, _) { (0.01 * k, 0.0) })
+        let before = log.shader_runs
+        let ok = tw.set(src, WarpFrame::new(g, blur=blur))
+        deltas.push(if ok { log.shader_runs - before } else { -1 })
+      })
+    })
+    debug_assert(src_t.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "redraw source 1")
+    debug_assert(src_t.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "redraw source 2")
+    debug_assert(deltas.length() == 3, "mode=\{mode_idx}: effect ran \{deltas.length()} times")
+    debug_assert(
+      deltas[0] > 0 && deltas[1] > 0 && deltas[2] > 0,
+      "mode=\{mode_idx}: source redraw must rerun sample stage: deltas=[\{deltas[0]},\{deltas[1]},\{deltas[2]}]",
+    )
+    stop()
+    tw.release()
+    src_t.destroy()
+  }
+  t.dispose()
+}
+
+test "texture_warp: GPU reset follow re-samples blur and transparent without bind workaround" {
+  for mode_idx = 0; mode_idx < 2; mode_idx = mode_idx + 1 {
+    let is_trans = mode_idx == 1
+    let edge = if is_trans { WarpEdge::Transparent } else { WarpEdge::Clamp }
+    let blur = if is_trans { 0.0 } else { 6.0 }
+    let show = signals::signal(false)
+    let src_ref : signals::Ref[Option[ShaderTarget]] = signals::ref_new(None)
+    let t = Tester::tree(fn(root : view::View) {
+      root.show(fn() { show.get() }, fn(v : view::View) {
+        match src_ref.v {
+          Some(st) =>
+          match TextureWarp::new(64, 64, cols=2, rows=2, edge=edge) {
+            Some(tw) => {
+              let bound = tw.bind(v)
+              let _ = bound.set(TextureSource::of_target(st), WarpFrame::new(WarpGrid::identity(2, 2), blur=blur))
+            }
+            None => ()
+          }
+          None => ()
+        }
+      })
+    }, w=100.0, h=100.0)
+    let log = fake_tw_install()
+    let src_t = ShaderTarget::new(64, 64)
+    src_ref.v = Some(src_t)
+    show.set(true)
+    t.frame()
+
+    let sr0 = log.shader_runs
+    debug_assert(sr0 > 0, "mode=\{mode_idx}: initial sample stage ran")
+
+    on_outside(outside_gpu_reset, 0, 0)
+    t.frame()
+    let sr_reset = log.shader_runs
+    debug_assert(sr_reset > sr0, "mode=\{mode_idx}: reset redraw re-ran sample stage")
+
+    // Source redraws after reset via mark_updated_and_notify -> follow must re-run sample stage.
+    src_t.mark_updated_and_notify()
+    t.frame()
+    let sr_follow = log.shader_runs
+    debug_assert(
+      sr_follow > sr_reset,
+      "mode=\{mode_idx}: follow after reset must re-run sample stage (reset=\{sr_reset}, follow=\{sr_follow})",
+    )
+
+    src_t.destroy()
+    t.dispose()
+  }
 }
