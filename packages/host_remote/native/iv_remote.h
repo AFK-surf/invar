@@ -68,6 +68,8 @@ void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
 // shader_create / shader_run return false transiently and may be retried on a
 // later frame.
 void iv_remote_ops_report(const uint8_t *bytes, size_t length);
+// Main-thread test probe for fallback wakes independent of other UI activity.
+uint64_t iv_remote_owed_timer_fires_for_test(void);
 #pragma GCC visibility pop
 
 #ifdef __cplusplus

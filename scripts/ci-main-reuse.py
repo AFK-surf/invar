@@ -10,7 +10,8 @@ Path A — identical-tree same-repo PR reuse (all workflows/jobs):
      Fork PR runs are never trusted.
   3. In that PR run, the target job's status is `completed` and its
      conclusion is strictly `success` (`skipped` never qualifies), and a job
-     that a pull request may run in part (macos-native skips apple-native and
+     that a pull request may run in part (macos-smoke skips host_remote,
+     macos-native skips apple-native and
      web-shaders-metal, linux-native skips linux-host or gles_render_test,
      linux-static-js-java skips wire, web-js, or android-static/java when no
      input of theirs changed) carries its
@@ -240,6 +241,7 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
 # Jobs a pull request run may cover only in part: such a run stands in for main's only when this step of the job
 # succeeded (ci.yml runs it only when every sub-task ran). Keep the names identical to ci.yml's step names.
 FULL_COVERAGE_STEPS: dict[str, str] = {
+    "macos-smoke": "Full macOS smoke coverage",
     "macos-native": "Full macOS native coverage (apple-native and web-shaders-metal ran)",
     "linux-native": "Full Linux coverage (linux-host and gles_render_test ran)",
     "linux-static-js-java": "Full Linux static coverage (wire, web-js, and android-static/java ran)",
@@ -1100,6 +1102,23 @@ def self_test() -> int:
         ),
         {"win-shaders": False, "win-host-tests": False, "win-embed-smoke": False},
     )
+
+    # A matching smoke job covers main only if the dual-process test also ran.
+    for label, steps, rerun in (
+        ("full", full_steps("macos-smoke"), False),
+        ("skipped", full_steps("macos-smoke", "skipped"), True),
+        ("missing", [], True),
+    ):
+        smoke = {"name": "macos-smoke", "status": "completed", "conclusion": "success",
+                 "completed_at": iso_recent, "steps": steps}
+        expect(
+            f"pr-macos-smoke-{label}",
+            evaluate_reuse(
+                repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree,
+                jobs=["macos-smoke"], fetcher=make_mock(pr_jobs={"jobs": [smoke]}), now_epoch=now,
+            ),
+            {"macos-smoke": rerun},
+        )
 
     # 1b. A PR macos-native run that skipped apple-native or web-shaders-metal (its full-coverage step skipped or
     # absent) must NOT stand in for main's; other jobs of the same run still may.
@@ -2368,7 +2387,7 @@ def self_test() -> int:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
         return 1
-    print(f"OK: ci-main-reuse.py self-test passed ({len(invalidation_cases) + 54} scenarios)")
+    print(f"OK: ci-main-reuse.py self-test passed ({len(invalidation_cases) + 57} scenarios)")
     return 0
 
 

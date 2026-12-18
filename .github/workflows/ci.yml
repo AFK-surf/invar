@@ -34,6 +34,7 @@ jobs:
       # Native checks are scoped by PR inputs independently of the ci:macos label.
       run_apple_native: ${{ steps.decide.outputs.run_apple_native }}
       run_web_shaders: ${{ steps.decide.outputs.run_web_shaders }}
+      run_host_remote: ${{ steps.decide.outputs.run_host_remote }}
     steps:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -59,10 +60,14 @@ jobs:
         run: |
           python3 scripts/ci-macos-relevant.py --self-test
           python3 scripts/ci-main-reuse.py --self-test
+          # Follow smoke on main and on unreadable PRs. A label never widens the remote scope.
+          host_remote=true
           decide() {
             local smoke=${3:-$1}
             printf 'run=%s\nrun_smoke=%s\n' "$1" "$smoke" >> "$GITHUB_OUTPUT"
-            echo "macos-arm64: $1, macos-smoke: $smoke ($2)"
+            if [ "$smoke" = false ]; then host_remote=false; fi
+            echo "run_host_remote=$host_remote" >> "$GITHUB_OUTPUT"
+            echo "macos-arm64: $1, macos-smoke: $smoke, host-remote: $host_remote ($2)"
           }
           field() { printf '%s\n' "$res" | awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }'; }
           # Default to running both checks. Only explicit negative decisions can skip work.
@@ -106,6 +111,7 @@ jobs:
             scopes true true "labels unreadable"
             decide true "labels unreadable"; exit 0
           fi
+          if [ "$(field host_remote)" = false ]; then host_remote=false; fi
           case "$(field apple_native):$(field web_shaders)" in
             true:true|true:false|false:true|false:false)
               scopes "$(field apple_native)" "$(field web_shaders)" "$(field count) changed files" ;;
@@ -1147,7 +1153,7 @@ jobs:
           ) > "${{ runner.temp }}/ci-logs/metal-remote-check.log" 2>&1 &
           PID_METAL_REMOTE=$!
 
-          # Warm the non-test CAS first. Release all three consumers even if the build fails.
+          # Warm the non-test CAS first. Release all consumers even if the build fails.
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; touch "$CI_JSON_DIR/build_cas.ready" || true; cpu_s; echo "jsx-build ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done jsx-build (${SECONDS}s, rc=$rc)"' EXIT
@@ -1171,6 +1177,20 @@ jobs:
             INVAR_EMBED_SKIP_METAL_CHECK=1 INVAR_PION_BUILD_JOBS=1 INVAR_EMBED_HOST_BIN="${{ runner.temp }}/embed_host" bash examples/embed_host/run_smoke.sh
           ) > "${{ runner.temp }}/ci-logs/embed-host.log" 2>&1 &
           PID_EMBED=$!
+
+          if [ "${{ needs.macos-gate.outputs.run_host_remote }}" = true ]; then
+            (
+              set -euo pipefail
+              SECONDS=0
+              while [ ! -f "$CI_JSON_DIR/build_cas.ready" ] && [ "$SECONDS" -lt 170 ]; do
+                sleep 0.2
+              done
+              echo "host-remote-wait-cas ${SECONDS}s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+              SECONDS=0; trap 'rc=$?; cpu_s; echo "host-remote ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done host-remote (${SECONDS}s, rc=$rc)"' EXIT
+              INVAR_PION_BUILD_JOBS=1 bash packages/host_remote/tests/check.sh
+            ) > "${{ runner.temp }}/ci-logs/host-remote.log" 2>&1 &
+            PID_HOST_REMOTE=$!
+          fi
 
           (
             set -euo pipefail
@@ -1200,6 +1220,11 @@ jobs:
           wait "$PID_JSX" || { echo "::error::JSX example build failed"; FAIL=1; }
           wait "$PID_EMBED" || { echo "::error::Embedded host smoke test failed"; FAIL=1; }
 
+          if [ -n "${PID_HOST_REMOTE:-}" ]; then
+            wait "$PID_HOST_REMOTE" || { echo "::error::Dual-process Metal host check failed"; FAIL=1; }
+            echo "=== Dual-process Metal host ==="
+            cat "${{ runner.temp }}/ci-logs/host-remote.log"
+          fi
           echo "=== Metal remote host check ==="
           cat "${{ runner.temp }}/ci-logs/metal-remote-check.log"
           echo "=== MT stress ==="
@@ -1212,6 +1237,11 @@ jobs:
           cat "${{ runner.temp }}/ci-logs/embed-host.log"
           exec 3>&-
           exit "$FAIL"
+
+      - name: Full macOS smoke coverage
+        # Only a smoke run that included the dual-process check can stand in for main.
+        if: ${{ success() && needs.macos-gate.outputs.run_host_remote == 'true' }}
+        run: echo "host_remote ran and passed"
 
       - name: Check pion cdylib cstub cache save budget
         id: cstub-cdylib-save-budget

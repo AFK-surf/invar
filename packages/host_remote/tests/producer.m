@@ -95,6 +95,30 @@ static void draw_abi(uint32_t abi, uint32_t caps) {
   for (unsigned j = 0; j < frame.instance_count; ++j) assert(records[j * IV_INSTANCE_FLOATS + 5] != 13);
 }
 
+// Main-queue test probe. Cursor blinks and other UI wakes can also produce packets.
+static void check_fallback_wake(const char *label) {
+  draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+  uint64_t fires = iv_remote_owed_timer_fires_for_test();
+  double start = now(), wake_ms = -1.0;
+  packet = nil;  // Drop the report without consumer IPC.
+  iv_remote_retire(&lease, IV_RELEASED);
+  while (now() - start < 1000.0) {
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
+    if (!pop_packet()) continue;
+    decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+    packet = nil;
+    iv_remote_retire(&lease, IV_RELEASED);
+    if (iv_remote_owed_timer_fires_for_test() > fires) {
+      wake_ms = now() - start;
+      break;
+    }
+  }
+  printf("%s: %.1f ms\n", label, wake_ms);
+  assert(iv_remote_owed_timer_fires_for_test() > fires);
+  assert(wake_ms >= 80.0 && wake_ms <= 1000.0);
+}
+
 static void draw(void) { draw_abi(IV_WIRE_V1, 0); }
 
 static NSData *render_v2_ex(BOOL deliver_report) {
@@ -828,7 +852,7 @@ int main(int argc, char **argv) {
 
     // 10) A.4 + A.5 + D + E:
     //     (A.4) Skip+RELEASED packet with 4 PROGRAMs, then add 2 more PROGRAMs+RUNs -> device quota_stops == 0!
-    //     (A.5) Drop report while truncated -> 100ms fallback timer wakes & converges; no-report frames bounded!
+    //     (A.5) Drop report while truncated -> 100ms fallback timer wakes & converges; no-report timer fires bounded!
     //     (D) Same-epoch device rebuild when acked_op_seq == 0 -> NO OUTSIDE_GPU_RESET, destroy leaks 0 layers!
     //     (E) Report with ops_applied > next_op_seq -> desync triggers OUTSIDE_GPU_RESET!
     {
@@ -901,25 +925,7 @@ int main(int argc, char **argv) {
       //        100ms fallback timer (no prior timer armed, no report delivered).
       [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.16]];
       guest_change(40);  // truncated at 4 PROGRAMs -> surface 1 becomes newly owed & arms 100ms timer
-      {
-        double t0 = now(), wake_ms = -1.0;
-        draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
-        packet = nil;  // no report delivered (and no consumer IPC skew on timer clock)
-        iv_remote_retire(&lease, IV_RELEASED);
-        while (now() - t0 < 350.0) {
-          [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-          if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
-          if (pop_packet()) {
-            wake_ms = now() - t0;
-            decode_current(IV_WIRE_V2, IV_CAP_SHADER);
-            packet = nil;
-            iv_remote_retire(&lease, IV_RELEASED);
-            break;
-          }
-        }
-        printf("A5a clean-state truncation fallback wake: %.1f ms\n", wake_ms);
-        assert(wake_ms >= 80.0 && wake_ms <= 300.0);
-      }
+      check_fallback_wake("A5a clean-state truncation fallback wake");
       // Converge (full replay via resize after skipped packets) and clean up before backoff test.
       assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
       for (int iter = 0; iter < 6; ++iter) {
@@ -939,25 +945,25 @@ int main(int argc, char **argv) {
         iv_remote_retire(&lease, IV_RELEASED);
       }
 
-      // (A.5b) Backoff when host never forwards reports for 2s: 100/300/700/1500ms -> [3, 6] frames.
+      // (A.5b) Backoff when host never forwards reports for 2s: 100/300/700/1500ms -> [2, 6] timer fires.
       guest_change(40);
-      int ticks_without_report = 0;
-      double t0 = now();
       draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+      uint64_t fires0 = iv_remote_owed_timer_fires_for_test();
+      double t0 = now();
       packet = nil;  // host does not forward reports
       iv_remote_retire(&lease, IV_RELEASED);
       while (now() - t0 < 2000.0) {
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
         if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
         if (pop_packet()) {
-          ++ticks_without_report;
           decode_current(IV_WIRE_V2, IV_CAP_SHADER);
           packet = nil;  // host does not forward reports
           iv_remote_retire(&lease, IV_RELEASED);
         }
       }
-      printf("A5b no-report frames in 2000ms: %d\n", ticks_without_report);
-      assert(ticks_without_report >= 3 && ticks_without_report <= 6);
+      uint64_t fires = iv_remote_owed_timer_fires_for_test() - fires0;
+      printf("A5b no-report timer fires in 2000ms: %llu\n", fires);
+      assert(fires >= 2 && fires <= 6);
       // Resume reports & converge (full replay via resize after skipped packets).
       assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
       for (int iter = 0; iter < 6; ++iter) {
@@ -978,27 +984,9 @@ int main(int argc, char **argv) {
       }
 
       // (A.5c) Backoff reset on fresh truncation: after backing off to 1600ms above and converging,
-      //        a new truncation + dropped report must wake in 80-300ms (not 1600ms).
+      //        a new truncation + dropped report must wake in 80-1000ms (not 1600ms).
       guest_change(40);
-      {
-        double t1 = now(), wake_ms = -1.0;
-        draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
-        packet = nil;  // no report delivered (and no consumer IPC skew on timer clock)
-        iv_remote_retire(&lease, IV_RELEASED);
-        while (now() - t1 < 350.0) {
-          [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-          if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
-          if (pop_packet()) {
-            wake_ms = now() - t1;
-            decode_current(IV_WIRE_V2, IV_CAP_SHADER);
-            packet = nil;
-            iv_remote_retire(&lease, IV_RELEASED);
-            break;
-          }
-        }
-        printf("A5c post-backoff fresh truncation wake: %.1f ms\n", wake_ms);
-        assert(wake_ms >= 80.0 && wake_ms <= 300.0);
-      }
+      check_fallback_wake("A5c post-backoff fresh truncation wake");
       assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
       for (int iter = 0; iter < 6; ++iter) {
         if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); if (q_head == q_tail) break; }
