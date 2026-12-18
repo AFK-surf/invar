@@ -3292,6 +3292,9 @@ int mb_render_init_offscreen(double w, double h, double scale) {
   mb_render_init(nil);
   if (!dev) return 0;
   // (with every kind's pipeline: what is drawn here is what a window draws once they are made)
+  for (int k = 0; k < MB_KINDS; k++) {
+    if (has_own_pipe(k)) kind_pipe_ask(k);
+  }
   dispatch_group_wait(kinds_made, DISPATCH_TIME_FOREVER);
   mb_render_set_size(w, h, scale);
   mb_text_set_scale(scale);
