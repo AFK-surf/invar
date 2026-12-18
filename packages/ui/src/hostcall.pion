@@ -726,6 +726,47 @@ let present_step_skip_buf : Array[Int] = []
 let present_moved_at_buf : Array[Int] = []
 
 ///|
+/// Which instances present_moved_at_buf holds now (present_moved_put): the mark each was last put with, at its place;
+/// a new mark each time it is emptied, so nothing is cleared in between.
+// invar-process-global: render-thread scratch, grown to the frame's count and never held past h_present
+let present_moved_seen : signals::Ref[FixedArray[Int]] = signals::ref_new(FixedArray::make(0, 0))
+
+///|
+/// The mark present_moved_put puts now (present_moved_begin).
+// invar-process-global: render-thread scratch mark, renewed before each use
+let present_moved_mark : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// present_moved_at_buf emptied for a frame of `count` instances: a new mark (the marks reset where they would run
+/// out), the marks grown to hold `count`.
+fn present_moved_begin(count : Int) -> Unit {
+  present_moved_at_buf.clear()
+  if present_moved_seen.v.length() < count {
+    present_moved_seen.v = FixedArray::make(count + count / 2 + 16, 0)
+    present_moved_mark.v = 0
+  }
+  if present_moved_mark.v >= 1073741823 {
+    present_moved_seen.v = FixedArray::make(present_moved_seen.v.length(), 0)
+    present_moved_mark.v = 0
+  }
+  present_moved_mark.v = present_moved_mark.v + 1
+}
+
+///|
+/// Instance `at` said among present_moved_at_buf once, however often it is put (one past the frame's `count` put as
+/// it is: Damage::moved refuses it).
+fn present_moved_put(at : Int, count : Int) -> Unit {
+  if at >= 0 && at < count {
+    let seen = present_moved_seen.v
+    if seen[at] == present_moved_mark.v {
+      return
+    }
+    seen[at] = present_moved_mark.v
+  }
+  present_moved_at_buf.push(at)
+}
+
+///|
 fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) -> Unit {
   let c = g()
   let (r, gg, b) = c.clear
@@ -757,20 +798,20 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
   // (a frame of its looks alone with only list headers and/or single-rect NodeLooks written anew among the last
   // frame's instances (looks_frame): those units compared alone)
   // (in an array kept from frame to frame, emptied first: Damage::moved and Damage::occlude_moved only read it)
+  // (each said once, in the order first said: present_moved_put, linear in what is said)
   let moved_at = present_moved_at_buf
   moved_at.clear()
   if looks_heads_only.v {
+    present_moved_begin(count)
     for h in list_heads {
-      if !moved_at.contains(h.at) {
-        moved_at.push(h.at)
-      }
+      present_moved_put(h.at, count)
     }
     for h in node_looks {
       if h.at >= 0 && h.at < count {
         let b = h.at * inst_size
         let k = buf[b + 5]
-        if (k == 0.0f || k == 2.0f) && buf[b + 20] == 0.0f && !moved_at.contains(h.at) {
-          moved_at.push(h.at)
+        if (k == 0.0f || k == 2.0f) && buf[b + 20] == 0.0f {
+          present_moved_put(h.at, count)
         }
       }
     }
@@ -778,8 +819,8 @@ fn h_present(buf : FixedArray[Float], count : Int, track_step~ : Bool = true) ->
       if h.at >= 0 && h.at < count {
         let b = h.at * inst_size
         let k = buf[b + 5]
-        if (k == 0.0f || k == 2.0f) && buf[b + 20] == 0.0f && !moved_at.contains(h.at) {
-          moved_at.push(h.at)
+        if (k == 0.0f || k == 2.0f) && buf[b + 20] == 0.0f {
+          present_moved_put(h.at, count)
         }
       }
     }

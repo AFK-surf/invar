@@ -3693,6 +3693,10 @@ let tree_glide_movers : collections::OrderedMap[Int, (Mover, () -> Option[Double
 
 let list_heads : Array[ListHead] = []
 
+// kept across runs: as the window's last paint left them, emptied as it paints again (view_paint) and as a run begins
+// (looks_reset); each window's its own (window_kept)
+let list_cull_bands : Array[ListCullBand] = []
+
 // invar-process-global: headers let go by every window and held by none, kept for reuse
 let list_heads_spare : Array[ListHead] = []
 

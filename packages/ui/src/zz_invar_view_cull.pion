@@ -351,11 +351,32 @@ fn view_glass_groups(s : FixedArray[Float], n0 : Int, n : Int, tags : Array[Floa
 /// (view_inst_off_clip_window), in a clip said on every side (view_clip_said). Faded towards a cut or not (slots 52-59:
 /// a fade only takes from what it draws).
 fn view_plain_inst_off_window(s : FixedArray[Float], b : Int, w : Double, h : Double, scale : Double) -> Bool {
+  !view_inst_meets_cut_window(s, b, w, h) &&
   view_plain_inst(s, b) &&
   // (in a clip said on every side: one said unclipped on any (an overlay hung over the window, a sheet below a window
   // grown short for the keyboard) may be moved into it after the frame is drawn, kept as ever)
   view_clip_said(s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double()) &&
   view_inst_off_clip_window(s, b, w, h, scale)
+}
+
+///|
+/// Whether instance `b` of `s`, its quad as it is said (slots 0-3, nothing grown round it), meets the window `(0, 0, w,
+/// h)` and its own square cut (slots 16-19) where they meet: then, whatever grows round it, it draws something in the
+/// window (view_inst_off_clip_window never so): asked first, as most of a frame is so.
+fn view_inst_meets_cut_window(s : FixedArray[Float], b : Int, w : Double, h : Double) -> Bool {
+  let x = s[b].to_double()
+  let y = s[b + 1].to_double()
+  let x1 = x + s[b + 2].to_double()
+  let y1 = y + s[b + 3].to_double()
+  let lx = dmin(x, x1)
+  let hx = dmax(x, x1)
+  let ly = dmin(y, y1)
+  let hy = dmax(y, y1)
+  let c0 = dmax(s[b + 16].to_double(), 0.0)
+  let c1 = dmax(s[b + 17].to_double(), 0.0)
+  let c2 = dmin(s[b + 18].to_double(), w)
+  let c3 = dmin(s[b + 19].to_double(), h)
+  c2 >= c0 && c3 >= c1 && hx >= c0 && lx <= c2 && hy >= c1 && ly <= c3
 }
 
 ///|
@@ -419,6 +440,202 @@ fn view_inst_off_clip_window(s : FixedArray[Float], b : Int, w : Double, h : Dou
 }
 
 ///|
+/// Whether loose instance `b` of `s` of a list moved by its column one way alone (`across`: across, else down; its
+/// offset the other way always 0, @view.Tree::scroll_off_across) lies off the window `(0, 0, w, h)` or outside its own
+/// cut the other way, so that no offset of that column moves it into either: a plain instance (view_plain_inst) in a
+/// cut said on every side, drawn at a scale of a quarter or more, as view_inst_off_clip_window asks it, that way alone.
+/// That way its column never moves it, its cut that way only ever narrowed (list_put's inst_cut_to, a strip's cut):
+/// what lies off there now lies off there at every offset till it is painted again.
+fn view_loose_off_across(s : FixedArray[Float], b : Int, w : Double, h : Double, scale : Double, across : Bool) -> Bool {
+  if !(scale >= 0.25) || !view_plain_inst(s, b) {
+    return false
+  }
+  let c0 = s[b + 16].to_double()
+  let c1 = s[b + 17].to_double()
+  let c2 = s[b + 18].to_double()
+  let c3 = s[b + 19].to_double()
+  if !view_clip_said(c0, c1, c2, c3) {
+    return false
+  }
+  let pad = 2.0 + s[b + 6].to_double().abs() + s[b + 7].to_double().abs() * 3.0 + inst_tail_pad(s, b)
+  // (the way it stays: down for one moved across, across for one moved down)
+  let (lo, hi, k0, k1, room) = if across {
+    let y = s[b + 1].to_double()
+    let y1 = y + s[b + 3].to_double()
+    (dmin(y, y1) - pad, dmax(y, y1) + pad, c1, c3, h)
+  } else {
+    let x = s[b].to_double()
+    let x1 = x + s[b + 2].to_double()
+    (dmin(x, x1) - pad, dmax(x, x1) + pad, c0, c2, w)
+  }
+  let m = view_clip_edge_room
+  k1 < k0 || hi < 0.0 || lo > room || hi + m < k0 || lo - m > k1 || k1 + m < 0.0 || k0 - m > room
+}
+
+///|
+/// A column scrolled by its offset alone (a column's scroll, @view.Tree::scroll_off_slides said false) whose loose
+/// instances lying past the band kept round what it shows the way it scrolls were left out of the window's last paint
+/// (view_drop_off_window_insts): how its loose headers have it moved (as list_looks moves them: `s` times its offset,
+/// less `ax` or `ay`, less what was applied as painted, `bx` or `by`), and how far it may scroll from as it was painted
+/// before any of those may show, `min_shift` below 0 to `max_shift` above it (open: as far as it likes). Past them,
+/// painted anew (list_cull_band_rode_off).
+struct ListCullBand {
+  id : view::NodeId
+  across : Bool
+  s : Double
+  ax : Double
+  ay : Double
+  bx : Double
+  by : Double
+  mut min_shift : Double
+  mut max_shift : Double
+  mut held : Bool
+}
+
+///|
+/// Whether loose header `lh` is moved as band `self` has its column's moved (list_looks: the same scale, anchor and
+/// what was applied as painted).
+fn ListCullBand::same_as(self : ListCullBand, lh : ListHead) -> Bool {
+  self.s == lh.s && self.ax == lh.ax && self.ay == lh.ay && self.bx == lh.bx && self.by == lh.by
+}
+
+///|
+/// Band `self` told an instance left out may show once its column has scrolled `need` from as it was painted (below
+/// 0: scrolled back so far; above it, on so far): how far it may scroll narrowed to it.
+fn ListCullBand::hold(self : ListCullBand, need : Double) -> Unit {
+  if need < 0.0 {
+    self.min_shift = dmax(self.min_shift, need)
+  } else {
+    self.max_shift = dmin(self.max_shift, need)
+  }
+  self.held = true
+}
+
+///|
+/// The place in list_cull_bands of the band of loose header `lh`'s column, its column scrolled `across` or down: made
+/// open where there is none; -1 where the one there moves its headers otherwise (a column painted twice: kept as it
+/// was, none of this one's left out by it).
+fn list_cull_band_for(lh : ListHead, across : Bool) -> Int {
+  for k in 0..<list_cull_bands.length() {
+    let b = list_cull_bands[k]
+    if b.id == lh.id {
+      return if b.across == across && b.same_as(lh) { k } else { -1 }
+    }
+  }
+  list_cull_bands.push(ListCullBand::{
+    id: lh.id,
+    across,
+    s: lh.s,
+    ax: lh.ax,
+    ay: lh.ay,
+    bx: lh.bx,
+    by: lh.by,
+    min_shift: -1.0e30,
+    max_shift: 1.0e30,
+    held: false,
+  })
+  list_cull_bands.length() - 1
+}
+
+///|
+/// The bands none of whose column's instances was left out let go (none to watch for it).
+fn list_cull_bands_trim() -> Unit {
+  let mut keep = 0
+  for k in 0..<list_cull_bands.length() {
+    let b = list_cull_bands[k]
+    if b.held {
+      if keep != k {
+        list_cull_bands[keep] = b
+      }
+      keep += 1
+    }
+  }
+  list_cull_bands.truncate(keep)
+}
+
+///|
+/// The place in list_cull_bands of column `id`'s band: -1 none.
+fn list_cull_band_of(id : view::NodeId) -> Int {
+  for k in 0..<list_cull_bands.length() {
+    if list_cull_bands[k].id == id {
+      return k
+    }
+  }
+  -1
+}
+
+///|
+/// Whether a column whose loose instances were left out past its band (ListCullBand) has scrolled at `t` so far from
+/// where it was painted that one of them may show, or is no longer scrolled so (let go, said otherwise): painted anew,
+/// its band found again round where it is then. None kept: no.
+fn list_cull_band_rode_off(t : Double) -> Bool {
+  if list_cull_bands.is_empty() {
+    return false
+  }
+  guard view_app.v is Some(tree) else { return true }
+  for b in list_cull_bands {
+    guard tree.scroll_off_of(b.id, t) is Some((ox, oy)) else { return true }
+    let shift = if b.across { b.s * ox - b.ax - b.bx } else { b.s * oy - b.ay - b.by }
+    // (not a number: as past it)
+    if !(shift > b.min_shift && shift < b.max_shift) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// How much less than the room the band kept round what a column shows is: at least this many points a side.
+let view_band_min : Double = 128.0
+
+///|
+/// Whether loose instance `b` of `s` of a column's scroll moved `across` or down (list_looks), its column cut to
+/// `lc` (its loose header's clip: where the column is cut, never moved as it scrolls; none said, the window `(0, 0, w,
+/// h)`), lies past the band kept round what of that cut lies in the window that way, a quarter of it a side and at least
+/// view_band_min: how far the column may scroll from as painted before it may show (below 0 back, above 0 on). A plain
+/// instance (view_plain_inst) in a cut said on every side, drawn at a scale of a quarter or more; else, or within the
+/// band, none.
+fn view_loose_past_band(s : FixedArray[Float], b : Int, w : Double, h : Double, scale : Double, across : Bool, lc : FixedArray[Double]) -> Option[Double] {
+  if !(scale >= 0.25) || !view_plain_inst(s, b) ||
+  !view_clip_said(s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double()) {
+    return Option::None
+  }
+  let m = view_clip_edge_room
+  let room = if across { w } else { h }
+  let cut = lc.length() >= 4 &&
+  !(lc[0] == 0.0 && lc[1] == 0.0 && lc[2] == 0.0 && lc[3] == 0.0) &&
+  view_clip_said(lc[0], lc[1], lc[2], lc[3])
+  let (vis_lo, vis_hi) = if !cut {
+    (-m, room + m)
+  } else if across {
+    (dmax(0.0, lc[0]) - m, dmin(room, lc[2]) + m)
+  } else {
+    (dmax(0.0, lc[1]) - m, dmin(room, lc[3]) + m)
+  }
+  if !(vis_hi > vis_lo) {
+    return Option::None
+  }
+  let band = dmax(view_band_min, (vis_hi - vis_lo) * 0.25)
+  let pad = 2.0 + s[b + 6].to_double().abs() + s[b + 7].to_double().abs() * 3.0 + inst_tail_pad(s, b)
+  let (a0, a1) = if across {
+    let x = s[b].to_double()
+    (x, x + s[b + 2].to_double())
+  } else {
+    let y = s[b + 1].to_double()
+    (y, y + s[b + 3].to_double())
+  }
+  let lo = dmin(a0, a1) - pad
+  let hi = dmax(a0, a1) + pad
+  if hi < vis_lo - band {
+    Some(vis_lo - hi)
+  } else if lo > vis_hi + band {
+    Some(vis_hi - lo)
+  } else {
+    Option::None
+  }
+}
+
+///|
 /// What the frame drew from instance `n0` on lying wholly off the window `(0, 0, w, h)`, every instance where it is
 /// drawn, every glass capture and merge found, left out once the frame is drawn:
 /// - a glass capture (its tag, slot 20) only where every glass taking it, rim, tail and merge with it, and all it inks
@@ -434,27 +651,125 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double)
   if !(w > 0.0 && h > 0.0) || n <= n0 || view_compact_held_n(self) != 0 || occlude_ord.v >= 0 {
     return
   }
+  view_drop_passes.v = view_drop_passes.v + 1
   let s = self.inst
-  let tags : Array[Float] = []
-  let groups : Array[Int] = []
-  if !view_glass_groups(s, n0, n, tags, groups) {
+  // (looked through once first: never where a lens or blur scopes what is drawn (view_glass_groups'); where no glass
+  // is drawn and no list's header names any of them, only what is plain and off the window is left out
+  // (view_plain_inst_off_window): looked for, and all from the first so found on worked through, nothing where none is)
+  let heads_here = view_list_heads_in(n0, n)
+  let mut glassy = false
+  let mut first = -1
+  let mut q = n0
+  while q < n {
+    let b = q * inst_size
+    let kind = s[b + 5]
+    if kind == 8.0f || kind == 14.0f || kind == 15.0f {
+      return
+    }
+    if kind == 5.0f || kind == 6.0f {
+      glassy = true
+    }
+    let span = view_inst_span(s, b, q, n)
+    if first < 0 && span == 1 && view_plain_inst_off_window(s, b, w, h, self.scale) {
+      first = q
+    }
+    q += span
+  }
+  let n0 = if glassy || heads_here {
+    n0
+  } else if first >= 0 {
+    first
+  } else {
     return
   }
-  let shown = Array::make(tags.length(), false)
+  // (kept from pass to pass, emptied first: none of them read once it ends)
+  let tags = view_drop_tags
+  let groups = view_drop_groups
+  tags.clear()
+  groups.clear()
+  view_glass_groups(s, n0, n, tags, groups) |> ignore
+  let shown = view_drop_shown
+  shown.clear()
+  for _ in 0..<tags.length() {
+    shown.push(false)
+  }
   // (what a list's header names by its place, its loose rows among them: moved into the window by its looks alone the
-  // frames after (list_looks), kept as a head's room is; a glass of a capture so named keeps that capture whole)
+  // frames after (list_looks), kept as a head's room is; a glass of a capture so named keeps that capture whole. A loose
+  // one its column moves one way alone, lying off the window or its cut the other way, never moved into it so: -3, left
+  // out with its header (view_loose_off_across). One of a column's scroll (no page sliding, no strip of a stack's) lying
+  // past the band kept round what its column shows, the way it scrolls: -3 as well, its column's band told how far it
+  // may scroll before what was left out may show (ListCullBand, `band_of`). Named again by another header that would
+  // keep it, kept)
+  let mut last = view::NodeId::{ at: -1, gen: -1 }
+  let mut way : Option[Bool] = Option::None
+  // (the band of the column last asked of: its place in list_cull_bands, -1 none may be kept for it)
+  let mut band_at = -1
+  let band_of = view_drop_band_of
+  let band_need = view_drop_band_need
+  band_of.clear()
+  band_need.clear()
   for j in 0..<list_heads.length() {
-    let at = list_heads[j].at
+    let lh = list_heads[j]
+    let at = lh.at
     if at >= n0 && at < n {
       let g = groups[at - n0]
       if g >= 0 {
         shown[g] = true
+      } else if g == -1 && lh.loose_moves >= 0 {
+        if last != lh.id {
+          last = lh.id
+          way = Option::None
+          band_at = -1
+          match view_app.v {
+            Some(tree) => {
+              way = tree.scroll_off_across(lh.id)
+              if way is Some(across) && tree.scroll_off_slides(lh.id) == Some(false) && nav_clips.get(lh.id) is None {
+                band_at = list_cull_band_for(lh, across)
+              }
+            }
+            Option::None => ()
+          }
+        }
+        let b = at * inst_size
+        groups[at - n0] = match way {
+          Some(across) if view_loose_off_across(s, b, w, h, self.scale, across) => -3
+          Some(across) if band_at >= 0 && list_cull_bands[band_at].same_as(lh) =>
+          match view_loose_past_band(s, b, w, h, self.scale, across, lh.loose_clip) {
+            Some(need) => {
+              if band_of.is_empty() {
+                for _ in n0..<n {
+                  band_of.push(-1)
+                  band_need.push(0.0)
+                }
+              }
+              band_of[at - n0] = band_at
+              band_need[at - n0] = need
+              -3
+            }
+            Option::None => -2
+          }
+          _ => -2
+        }
       } else {
         groups[at - n0] = -2
       }
     }
   }
+  // (each left out past its band, left out still (named again by none that keeps it): its column's band told how far
+  // it may scroll before it may show; a band none was so left out for let go)
+  if !band_of.is_empty() {
+    for i in 0..<(n - n0) {
+      let k = band_of[i]
+      if k >= 0 && groups[i] == -3 {
+        list_cull_bands[k].hold(band_need[i])
+      }
+    }
+  }
+  list_cull_bands_trim()
   for i in n0..<n {
+    if !glassy {
+      break
+    }
     let g = groups[i - n0]
     if g < 0 || shown[g] {
       continue
@@ -472,22 +787,34 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double)
   }
   let o = inst_owners
   let owned = inst_owners_kept()
-  let mut remap : Array[Int] = []
+  let remap = view_drop_remap
+  remap.clear()
+  let mut remapping = false
   let mut out = n0
+  let mut heads_out = 0
   for i in n0..<n {
     let g = groups[i - n0]
     let b = i * inst_size
-    let drop = if g >= 0 { !shown[g] } else { g == -1 && view_plain_inst_off_window(s, b, w, h, self.scale) }
-    if drop && remap.is_empty() {
+    let drop = if g >= 0 {
+      !shown[g]
+    } else {
+      g == -3 || (g == -1 && view_plain_inst_off_window(s, b, w, h, self.scale))
+    }
+    if drop && g == -3 {
+      // (a loose header's instance left out: its header let go with it below)
+      groups[i - n0] = -4
+      heads_out += 1
+    }
+    if drop && !remapping {
       // (the first left out: what was kept before it stays where it was)
-      remap = Array::make(n - n0, 0)
+      remapping = true
       for q in n0..<i {
-        remap[q - n0] = q
+        remap.push(q)
       }
       if owned { o.pad_to(n) }
     }
-    if !remap.is_empty() {
-      remap[i - n0] = out
+    if remapping {
+      remap.push(out)
     }
     if drop {
       continue
@@ -507,9 +834,63 @@ fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double)
   glass_run_break()
   if owned { o.truncate(out) }
   self.ninst = out
+  if heads_out > 0 {
+    // (the headers of loose instances left out let go, the rest kept in their order)
+    let mut keep = 0
+    for j in 0..<list_heads.length() {
+      let lh = list_heads[j]
+      if lh.at >= n0 && lh.at < n && groups[lh.at - n0] == -4 {
+        list_head_spare(lh)
+      } else {
+        if keep != j {
+          list_heads[keep] = lh
+        }
+        keep += 1
+      }
+    }
+    list_heads.truncate(keep)
+  }
   view_inst_remap(n0, n, remap)
   view_insts_dropped.v = view_insts_dropped.v + (n - out)
 }
+
+///|
+/// Whether any of list_heads names an instance from `n0` up to `n`.
+fn view_list_heads_in(n0 : Int, n : Int) -> Bool {
+  for lh in list_heads {
+    if lh.at >= n0 && lh.at < n {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// What view_drop_off_window_insts works in, kept from pass to pass so that none is made anew each frame: emptied as
+/// each pass begins, never read after it ends (the render thread's alone, no pass within another).
+// invar-process-global: render-thread scratch of view_drop_off_window_insts, emptied before each use
+let view_drop_groups : Array[Int] = []
+
+// invar-process-global: render-thread scratch of view_drop_off_window_insts, emptied before each use
+let view_drop_tags : Array[Float] = []
+
+// invar-process-global: render-thread scratch of view_drop_off_window_insts, emptied before each use
+let view_drop_shown : Array[Bool] = []
+
+// invar-process-global: render-thread scratch of view_drop_off_window_insts, emptied before each use
+let view_drop_band_of : Array[Int] = []
+
+// invar-process-global: render-thread scratch of view_drop_off_window_insts, emptied before each use
+let view_drop_band_need : Array[Double] = []
+
+// invar-process-global: render-thread scratch of view_drop_off_window_insts, emptied before each use
+let view_drop_remap : Array[Int] = []
+
+///|
+/// How many times view_drop_off_window_insts looked through a frame's instances (tests: a frame drawing nothing off the
+/// window never asks it).
+// invar-process-global: test-only count of the window's edge's passes over a frame
+let view_drop_passes : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
 /// How many instances view_drop_off_window_insts left out since the trees were last let go (tests).
@@ -546,22 +927,56 @@ fn view_inst_remap(n0 : Int, n : Int, remap : Array[Int]) -> Unit {
 }
 
 ///|
-/// Whether the clip at `k` is one said reaching past the window `(0, 0, w, h)` (view_box_past_window; no clip, or the
-/// unclipped's: none).
-fn view_clip_past_window(k : Int, w : Double, h : Double) -> Bool {
-  k >= 0 && view_box_past_window(clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3], w, h)
+/// Whether node `p` drawn as big as `s` over `x0..x1` by `y0..y1` (its box, or as far as a line it places ahead of time
+/// hangs past it) in the clip `c0..c2` by `c1..c3`, one said on every side (view_clip_said) within the window `(0, 0, w,
+/// h)`, may draw what lies wholly outside what of that clip lies in the window, its drop shadow's halo and a glass's edge
+/// with it (as view_box_off_window grows it): its box wholly so; or, where it draws past its box or what it holds may
+/// lie apart within it (`reach`: words, lines of them, rects of its own, a drop shadow), its box reaching past it at all. What of it
+/// lies there is left out once the frame is drawn (view_drop_off_window_insts), as for one in a clip reaching past the
+/// window's edge (one said with an edge past it). A clip as big as the window, on its edges, says no edge past it, its nodes
+/// reaching past it all the same (a column as tall as the window scrolled).
+fn view_box_past_clip_window(p : view::PaintNode, x0 : Double, y0 : Double, x1 : Double, y1 : Double, s : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double, w : Double, h : Double, reach : Bool) -> Bool {
+  let mut lx = x0
+  let mut ly = y0
+  let mut hx = x1
+  let mut hy = y1
+  if p.has_shadow {
+    let pad = p.shadow_blur.abs() * 3.0 * s + 2.0
+    let sdy = p.shadow_dy * s
+    lx = lx - pad
+    hx = hx + pad
+    ly = dmin(ly, y0 + sdy - pad)
+    hy = dmax(hy, y1 + sdy + pad)
+  }
+  if p.has_glass {
+    let m = dmax(view_glass_edge_room, view_glass_edge_room * s) + view_glass_tail_room
+    lx = lx - m
+    hx = hx + m
+    ly = ly - m
+    hy = hy + m
+  }
+  let v0 = dmax(0.0, c0)
+  let v1 = dmax(0.0, c1)
+  let v2 = dmin(w, c2)
+  let v3 = dmin(h, c3)
+  if reach {
+    lx < v0 || ly < v1 || hx > v2 || hy > v3
+  } else {
+    hx <= v0 || lx >= v2 || hy <= v1 || ly >= v3
+  }
 }
+
+///|
+/// Whether a list drawn whole as one ended this paint with what it drew left in the frame, moved where its column has
+/// it, uncut to the window (drawn out without being cut so, or kept loose by its headers: Ctx::list_ride_end): what of it
+/// lies off the window, or off it at every offset its column may take, is left out once the frame is drawn
+/// (view_drop_off_window_insts). Set false as each paint begins.
+// invar-process-global: what a paint's lists left uncut, read as that paint ends
+let view_list_left_past : signals::Ref[Bool] = signals::ref_new(false)
 
 ///|
 /// Whether the clip `x0..x1` by `y0..y1` is one said on every side: each edge within a hundred million points (not the
 /// unclipped's).
 fn view_clip_said(x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
   x0 > -1.0e8 && y0 > -1.0e8 && x1 < 1.0e8 && y1 < 1.0e8
-}
-
-///|
-/// Whether the clip `x0..x1` by `y0..y1` is one said (each edge within a hundred million points: not the unclipped's)
-/// reaching past the window `(0, 0, w, h)`.
-fn view_box_past_window(x0 : Double, y0 : Double, x1 : Double, y1 : Double, w : Double, h : Double) -> Bool {
-  view_clip_said(x0, y0, x1, y1) && (x0 < 0.0 || y0 < 0.0 || x1 > w || y1 > h)
 }
