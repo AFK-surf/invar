@@ -144,11 +144,15 @@ async function firstScreen(w, h, mobile) {
       !Number.isFinite(navToFirstFrameMs) || navToFirstFrameMs <= 0 || navToFirstFrameMs > 40000)) {
     fail('invalid default desktop backend or first frame time');
   }
-  // (a software GPU shared with other browsers can still be fading the scene in at 1.5 s: the screen taken again every
-  // 250 ms until it is drawn, for at most 6 s in all, the bars themselves never lowered)
-  await sleep(1500);
+  // On desktop wait for the 1.2s opening drop condensation before capturing the reference shot used by the language check;
+  // on mobile `waitAppSettled` already waited two rAFs and no follow-up diff depends on the opening animation.
+  let waited = 0;
+  if (!mobile) {
+    await sleep(1500);
+    waited = 1500;
+  }
   let shot, n, share;
-  for (let waited = 1500; ; waited += 250) {
+  for (; ; waited += 250) {
     shot = (await send('Page.captureScreenshot', { format: 'png' })).data;
     n = colours(shot);
     // (the field's glow and the drop drawn: a good part of the band round it lit, not the bare ground)
@@ -192,8 +196,11 @@ async function desktopAndLanguage() {
   const desk = await firstScreen(1440, 900, false);
   mark('1. the desktop\'s first screen');
   await click(1190, 30); // "中文": its button's middle at 1440 wide, in the language island 8 points left of GitHub (site_test pins it)
-  await sleep(900);
-  const zh = (await send('Page.captureScreenshot', { format: 'png' })).data;
+  let zh = desk.shot;
+  await until(async () => {
+    zh = (await send('Page.captureScreenshot', { format: 'png' })).data;
+    return zh !== desk.shot;
+  }, 3000);
   if (zh === desk.shot) fail('a click on the language switch changed nothing');
   // (the wall is under the hero and the two dark parts: scrolled down till its pictures are asked for)
   await wheel(7);

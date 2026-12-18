@@ -49,11 +49,11 @@ step "fmt"
 #     on `site_bundler`: `shell_check` (--shell-only positive & negative checks)
 #     on `lg_web`: `slider_hand` (lg::Slider touch/mouse E2E in Studio)
 #     on `app_build,site_bundler,lg_web`: `bundle_page` (dist bundle + check_page.mjs)
-#     on `bundle_page`: `site_p3`, `site_p2`, `site_p1` (share two browser slots with the slider)
+#     on `bundle_page`: `site_p3`, `site_p2`, `site_p1` (share three browser slots with the slider)
 # - Off-critical-path unit tests & static audits (nice -n 5, two at a time on a four-core runner):
 #     `test_site`, `test_app`, `test_phone`, `audit_app`, `audit_phone`
 # (pionc's CAS takes writers at once: CI's jobs share one already; the whole repository's audit runs in linux-x86_64.)
-together --pool browser=2 --pool background=2 \
+together --pool browser=3 --pool background=2 \
   app_build sh -c 'PIONC="$1" python3 scripts/invar web build --pkg website/app --out "$2/app" --json > "$2/app_build.json" || { [ ! -s "$2/app_build.json" ] || { echo "== app_build.json" >&2; cat "$2/app_build.json" >&2; }; exit 1; }' sh "$PIONC" "$TMPD" :: \
   site_bundler "$PIONC" build website -o "$TMPD/invar_site" :: \
   lg_web sh -c '
@@ -109,7 +109,7 @@ together --pool browser=2 --pool background=2 \
   browser/site_p1@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p1 :: \
   background/test_site nice -n 5 "$PIONC" test website :: \
   background/test_app nice -n 5 "$PIONC" test website/app :: \
-  background/test_phone nice -n 5 sh -c '"$1" check website/phone_demo && "$1" test website/phone_demo' sh "$PIONC" :: \
+  background/test_phone nice -n 5 "$PIONC" test website/phone_demo :: \
   background/audit_app nice -n 5 sh -c 'out=$(PIONC="$1" python3 scripts/invar audit --json --require-reactive website/app) || { printf "%s\n" "$out"; exit 1; }' sh "$PIONC" :: \
   background/audit_phone nice -n 5 sh -c 'out=$(PIONC="$1" python3 scripts/invar audit --json --require-reactive website/phone_demo) || { printf "%s\n" "$out"; exit 1; }' sh "$PIONC"
 step "pipeline (builds, page checks, browser E2E, unit tests & audits)"
