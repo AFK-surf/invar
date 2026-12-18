@@ -11,6 +11,9 @@
 //             shaders via D3DCompile -> writes <key>.cso to <gen_dir> & runs a 1-frame sanity draw.
 //   --pass2 : expects INVAR_IGNORE_BAKED unset + empty INVAR_SHADERS=<verify_dir>; asserts
 //             baked_hits == 24, disk_hits == 0, runtime_compiles == 0 & runs full WARP numerical smoke.
+//   --pass2-atlas : same setup and baked-shader assertions as --pass2 (meant for a small INVAR_ATLAS_SIZE, e.g.
+//             1024), but runs only the atlas-bound checks (V-text-gamma atlas upload + V18-GlassOverlayDamage);
+//             the rest of the numerical suite does not depend on the atlas size and runs once under --pass2.
 
 #ifndef MB_NO_MOONBIT_H
 #define MB_NO_MOONBIT_H
@@ -1010,6 +1013,389 @@ static int run_v8_v9_2d_roi(void) {
   }
 
   return ok;
+}
+
+// V-text-gamma + V-text-gamma-tuned: the glyph-atlas upload (mb_atlas_upload) and text gamma checks.
+// Returns 1 pass, 0 fail, -1 when a render itself failed (run_warp_smoke then stops, as before).
+static int run_text_gamma_atlas_tests(void) {
+  int ok = 1;
+  // V-text-gamma: without Windows text tuning (the default), kind == 1 polarity-aware gamma under 125% DPI (1.0x) vs
+  // exact linear blend at 1.25x and 1.5x, and kind == 7 linear.
+  {
+    uint8_t patch[4 * 4 * 4];
+    const uint8_t col_cov[4] = {0, 128, 128, 255};
+    for (int y = 0; y < 4; y++) {
+      for (int x = 0; x < 4; x++) {
+        uint8_t c = col_cov[x];
+        uint8_t *p = patch + (y * 4 + x) * 4;
+        p[0] = p[1] = p[2] = p[3] = c;
+      }
+    }
+    mb_atlas_upload(16, 16, 4, 4, patch);
+
+    const int GW = 64, GH = 64;
+    uint8_t grgba[GW * GH * 4];
+    float g_inst[INST_SIZE * 2];
+    int tg_ok = 1;
+
+    // 1.0x dark ink on white: cov=0 -> 255, cov=128/255 -> ~173 (lighter than linear 127), cov=255 -> 0
+    {
+      int n = 0;
+      push_inst(g_inst, &n, 12.0, 12.0, 4.0, 4.0, 0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(g_inst, n, 1.0, 1.0, 1.0, 1.0, GW, GH, grgba)) return -1;
+      int p0 = grgba[(13 * GW + 12) * 4 + 0];
+      int pm = grgba[(13 * GW + 13) * 4 + 0];
+      int p1 = grgba[(13 * GW + 15) * 4 + 0];
+      int ok1 = (p0 >= 254) && (pm >= 165 && pm <= 182) && (p1 <= 1);
+      printf("  [%s] V-text-gamma 1.0x dark-on-light: p0=%d pm=%d(want ~173) p1=%d\n",
+             ok1 ? "PASS" : "FAIL", p0, pm, p1);
+      tg_ok &= ok1;
+    }
+
+    // 1.0x light ink on black: cov=0 -> 0, cov=128/255 -> ~174 (brighter than linear 128), cov=255 -> 255
+    {
+      int n = 0;
+      push_inst(g_inst, &n, 12.0, 12.0, 4.0, 4.0, 0.0, 1.0, 0.0, 0.0,
+                1.0, 1.0, 1.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(g_inst, n, 0.0, 0.0, 0.0, 1.0, GW, GH, grgba)) return -1;
+      int p0 = grgba[(13 * GW + 12) * 4 + 0];
+      int pm = grgba[(13 * GW + 13) * 4 + 0];
+      int p1 = grgba[(13 * GW + 15) * 4 + 0];
+      int ok2 = (p0 <= 1) && (pm >= 165 && pm <= 182) && (p1 >= 254);
+      printf("  [%s] V-text-gamma 1.0x light-on-dark: p0=%d pm=%d(want ~174) p1=%d\n",
+             ok2 ? "PASS" : "FAIL", p0, pm, p1);
+      tg_ok &= ok2;
+    }
+
+    // 1.25x & 1.5x: exact linear blend untouched (128/255 -> ~127 dark-on-light, ~128 light-on-dark)
+    const double hi_scales[2] = {1.25, 1.5};
+    for (int si = 0; si < 2; si++) {
+      double sc = hi_scales[si];
+      int px0 = (int)(12.0 * sc + 0.5);
+      int py0 = (int)(12.0 * sc + 0.5);
+      int n = 0;
+      push_inst(g_inst, &n, 12.0, 12.0, 4.0 / sc, 4.0 / sc, 0.0, 1.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(g_inst, n, 1.0, 1.0, 1.0, sc, GW, GH, grgba)) return -1;
+      int d_pm = grgba[((py0 + 1) * GW + (px0 + 1)) * 4 + 0];
+      n = 0;
+      push_inst(g_inst, &n, 12.0, 12.0, 4.0 / sc, 4.0 / sc, 0.0, 1.0, 0.0, 0.0,
+                1.0, 1.0, 1.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(g_inst, n, 0.0, 0.0, 0.0, sc, GW, GH, grgba)) return -1;
+      int l_pm = grgba[((py0 + 1) * GW + (px0 + 1)) * 4 + 0];
+      int okh = (d_pm >= 124 && d_pm <= 130) && (l_pm >= 125 && l_pm <= 131);
+      printf("  [%s] V-text-gamma %.2fx linear untouched: dark_pm=%d(want 127) light_pm=%d(want 128)\n",
+             okh ? "PASS" : "FAIL", sc, d_pm, l_pm);
+      tg_ok &= okh;
+    }
+
+    // kind 7 (glass text) without text tuning: the linear blend at 1.0x too (128/255 -> ~127 / ~128)
+    {
+      int n = 0;
+      push_inst(g_inst, &n, 12.0, 12.0, 4.0, 4.0, 0.0, 7.0, 0.0, 0.0,
+                0.0, 0.0, 0.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(g_inst, n, 1.0, 1.0, 1.0, 1.0, GW, GH, grgba)) return -1;
+      int d_pm = grgba[(13 * GW + 13) * 4 + 0];
+      n = 0;
+      push_inst(g_inst, &n, 12.0, 12.0, 4.0, 4.0, 0.0, 7.0, 0.0, 0.0,
+                1.0, 1.0, 1.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+      if (!render_rgba(g_inst, n, 0.0, 0.0, 0.0, 1.0, GW, GH, grgba)) return -1;
+      int l_pm = grgba[(13 * GW + 13) * 4 + 0];
+      int ok7 = (d_pm >= 124 && d_pm <= 130) && (l_pm >= 125 && l_pm <= 131);
+      printf("  [%s] V-text-gamma kind 7 1.00x linear untouched: dark_pm=%d(want 127) light_pm=%d(want 128)\n",
+             ok7 ? "PASS" : "FAIL", d_pm, l_pm);
+      tg_ok &= ok7;
+    }
+    ok &= tg_ok;
+  }
+
+  // V-text-gamma-tuned: with Windows text tuning on (mb_render_set_win_text_tuning), kind == 1 and kind == 7 (glass
+  // text) polarity-aware gamma at every scale: g = 1 + 0.45 * clamp(2 - scale, 0, 1), a dark ink's half cover lighter
+  // and a light ink's brighter than the linear blend by the same, nothing at 2x; cover 0 and 1 exactly the ground and
+  // the ink at every scale. Off again after.
+  {
+    mb_render_set_win_text_tuning(1);
+    uint8_t patch[4 * 4 * 4];
+    const uint8_t col_cov[4] = {0, 128, 128, 255};
+    for (int y = 0; y < 4; y++) {
+      for (int x = 0; x < 4; x++) {
+        uint8_t c = col_cov[x];
+        uint8_t *p = patch + (y * 4 + x) * 4;
+        p[0] = p[1] = p[2] = p[3] = c;
+      }
+    }
+    mb_atlas_upload(16, 16, 4, 4, patch);
+
+    const int GW = 64, GH = 64;
+    uint8_t grgba[GW * GH * 4];
+    float g_inst[INST_SIZE * 2];
+    int tg_ok = 1;
+    const double scales[5] = {1.0, 1.25, 1.5, 1.75, 2.0};
+    const int kinds[2] = {1, 7};
+    int prev_dark[2] = {-1, -1}, prev_light[2] = {-1, -1};
+    for (int ki = 0; ki < 2; ki++) {
+      for (int si = 0; si < 5; si++) {
+        double sc = scales[si];
+        double g = 1.0 + 0.45 * (2.0 - sc > 1.0 ? 1.0 : 2.0 - sc);
+        double c = 128.0 / 255.0;
+        int want_dark = (int)floor(255.0 * pow(1.0 - c, 1.0 / g) + 0.5);
+        int want_light = (int)floor(255.0 * pow(c, 1.0 / g) + 0.5);
+        int px0 = (int)floor(12.0 * sc + 0.5), py0 = (int)floor(12.0 * sc + 0.5);
+        // (dark ink on white, then light ink on black)
+        int got[2][3];
+        for (int pol = 0; pol < 2; pol++) {
+          double ink = pol ? 1.0 : 0.0, ground = pol ? 0.0 : 1.0;
+          int n = 0;
+          push_inst(g_inst, &n, px0 / sc, py0 / sc, 4.0 / sc, 4.0 / sc, 0.0, (double)kinds[ki], 0.0, 0.0,
+                    ink, ink, ink, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
+          if (!render_rgba(g_inst, n, ground, ground, ground, sc, GW, GH, grgba)) return -1;
+          got[pol][0] = grgba[((py0 + 1) * GW + px0) * 4 + 0];
+          got[pol][1] = grgba[((py0 + 1) * GW + px0 + 1) * 4 + 0];
+          got[pol][2] = grgba[((py0 + 1) * GW + px0 + 3) * 4 + 0];
+        }
+        int ends = got[0][0] == 255 && got[0][2] == 0 && got[1][0] == 0 && got[1][2] == 255;
+        int mids = abs(got[0][1] - want_dark) <= 2 && abs(got[1][1] - want_light) <= 2;
+        // (the correction falls as the scale rises: on white a dark ink's half cover darker each step, on black a light
+        // ink's dimmer)
+        int mono = (prev_dark[ki] < 0 || got[0][1] <= prev_dark[ki]) && (prev_light[ki] < 0 || got[1][1] <= prev_light[ki]);
+        prev_dark[ki] = got[0][1];
+        prev_light[ki] = got[1][1];
+        int okv = ends && mids && mono;
+        printf("  [%s] V-text-gamma-tuned kind %d %.2fx (g %.3f): dark-on-light %d/%d(want %d)/%d light-on-dark %d/%d(want %d)/%d\n",
+               okv ? "PASS" : "FAIL", kinds[ki], sc, g, got[0][0], got[0][1], want_dark, got[0][2], got[1][0],
+               got[1][1], want_light, got[1][2]);
+        tg_ok &= okv;
+      }
+    }
+    mb_render_set_win_text_tuning(0);
+    ok &= tg_ok;
+  }
+  return ok;
+}
+
+  // V18-GlassOverlayDamage: partial-frame vs cold-start whole-frame pixel parity on D3D11 WARP
+  // across warm hit, cold cache, eviction-pressure mixed miss+hit, and shared frosted glass with
+  // middle kind-4 picture, kind-8 lens, kind-14/15 blur layer, capture-only backdrop stream, and kind-9 hole.
+  // Run once on pass=2 with the tightest atlas (1024) to exercise baked shaders + max atlas_flush pressure within +3s.
+static int run_v18_glass_overlay_damage(void) {
+  int v18_ok = 1;
+  const double W = 320.0, H = 230.0, SC = 2.0;
+  const int PW = 640, PH = 460;
+  const int NBYTES = PW * PH * 4;
+  LARGE_INTEGER freq = {}, t0 = {}, t1 = {};
+  QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&t0);
+
+  uint8_t *part_px = (uint8_t *)malloc((size_t)NBYTES);
+  uint8_t *cold_px = (uint8_t *)malloc((size_t)NBYTES);
+  if (!part_px || !cold_px || !invar_win_offscreen_resize(W, H, SC)) {
+    v18_ok = 0;
+  } else {
+    auto add_sc = [&](float *buf, int *n, double x, double y, double w, double h, int kind,
+                      double r, double g, double b, double tid) -> float * {
+      float *o = buf + (size_t)(*n) * INST_SIZE;
+      memset(o, 0, sizeof(float) * INST_SIZE);
+      o[0] = (float)x; o[1] = (float)y; o[2] = (float)w; o[3] = (float)h;
+      o[5] = (float)kind;
+      o[8] = (float)r; o[9] = (float)g; o[10] = (float)b; o[11] = 1.0f;
+      o[18] = (float)W; o[19] = (float)H;
+      o[20] = (float)tid;
+      (*n)++;
+      return o;
+    };
+    // Right semicircle, with both round caps on the vertical diameter.
+    {
+      float buf[INST_SIZE];
+      int count = 0;
+      float *arc = add_sc(buf, &count, 0, 0, 64, 64, 10, 1, 1, 1, 0);
+      arc[4] = 2.0f; arc[6] = 2.0f;
+      arc[12] = arc[14] = 1.0f;
+      arc[36] = arc[37] = 32.0f; arc[38] = 20.0f;
+      invar_win_reset_canvas_kept();
+      mb_host_render_dirty(0, 0, -1, -1);
+      mb_render_present(buf, count, 0, 0, 0);
+      int arc_ok = invar_win_offscreen_read_rgba(part_px, NBYTES) &&
+                   part_px[4 * (64 * PW + 104)] == 255 &&
+                   part_px[4 * (64 * PW + 24)] == 0 &&
+                   part_px[4 * (24 * PW + 62)] == 255 &&
+                   part_px[4 * (64 * PW + 64)] == 0;
+      printf("  [%s] analytic semicircle and caps\n", arc_ok ? "PASS" : "FAIL");
+      v18_ok &= arc_ok;
+    }
+    auto build_page = [&](float *buf, int *n) {
+      add_sc(buf, n, 0, 0, W, H, 0, 0.96, 0.96, 0.96, 0);
+      for (int i = 0; i < 24; i++) {
+        double yy = 8.0 + i * 34.0;
+        if (yy > H + 40.0 || yy < -40.0) continue;
+        int me = (i % 3 == 0);
+        double bw = 90.0 + (i * 41) % (int)(W * 0.5);
+        float *d = add_sc(buf, n, me ? W - bw - 10.0 : 10.0, yy, bw, 26.0, 0,
+                          me ? 0.1 : 0.85, me ? 0.45 : 0.85, me ? 0.95 : 0.9, 0);
+        d[4] = d[36] = d[37] = d[38] = d[39] = 12.0f;
+      }
+    };
+
+    // 1-3: Warm hit, cold cache, and eviction-pressure mixed miss+hit
+    float sc[48 * INST_SIZE];
+    int sn = 0;
+    build_page(sc, &sn);
+    float *band = add_sc(sc, &sn, 0, 158, W, 60, 5, 0.9, 0.9, 0.95, -31);
+    band[4] = band[36] = band[37] = band[38] = band[39] = 10.0f;
+    band[6] = 1.0f; band[7] = 5.0f; band[11] = 0.35f; band[15] = 1.0f;
+    band[22] = -1.0f; band[52] = 158.0f; band[53] = 60.0f;
+    float *cap = add_sc(sc, &sn, 55, 145, 190, 40, 6, 1.0, 1.0, 1.0, -32);
+    cap[4] = cap[36] = cap[37] = cap[38] = cap[39] = 20.0f;
+    cap[6] = 1.0f; cap[7] = 3.0f; cap[11] = 0.404f; cap[14] = -1.0f; cap[15] = 1.0f; cap[21] = 4.0f;
+    float *cursor = add_sc(sc, &sn, 90, 154, 2, 18, 0, 0.06, 0.18, 0.92, 0);
+
+    for (int mode = 0; mode < 3; mode++) {
+      invar_win_glass_forget();
+      invar_win_reset_canvas_kept();
+      mb_host_render_dirty(0, 0, -1, -1);
+      mb_render_present(sc, sn, 0.96, 0.96, 0.96);
+      if (mode == 1) invar_win_glass_forget();
+      if (mode == 2) invar_win_glass_force_mixed_pressure(-31, -32);
+
+      cursor[8] = 1.0f - cursor[8];
+      int b0 = invar_win_glass_blurs();
+      mb_host_render_dirty(88, 152, 6, 22);
+      mb_render_present(sc, sn, 0.96, 0.96, 0.96);
+      int blurred = invar_win_glass_blurs() - b0;
+      int sc_w = 0, sc_h = 0;
+      int np = invar_win_last_part_rect(&sc_w, &sc_h);
+      int r1 = invar_win_offscreen_read_rgba(part_px, NBYTES);
+
+      invar_win_glass_forget();
+      invar_win_reset_canvas_kept();
+      mb_host_render_dirty(0, 0, -1, -1);
+      mb_render_present(sc, sn, 0.96, 0.96, 0.96);
+      int r2 = invar_win_offscreen_read_rgba(cold_px, NBYTES);
+
+      int diff_px = 0;
+      if (r1 && r2) {
+        for (int p = 0; p < PW * PH; p++) {
+          if (memcmp(part_px + 4 * p, cold_px + 4 * p, 4) != 0) diff_px++;
+        }
+      }
+      int m_ok = r1 && r2 && np == 1 && blurred == (mode == 0 ? 0 : mode == 1 ? 2 : 1) &&
+                 (mode == 0 ? (sc_w == 14 && sc_h == 46) : sc_w == PW) && diff_px == 0;
+      printf("  [%s] V18-GlassOverlay-%s: np=%d scissor=%dx%d blurs=%d diff=%d/%d\n",
+             m_ok ? "PASS" : "FAIL", mode == 0 ? "hit" : mode == 1 ? "cold" : "mixed",
+             np, sc_w, sc_h, blurred, diff_px, PW * PH);
+      v18_ok &= m_ok;
+    }
+
+    // 4: Shared frosted glass (-1) with middle picture (kind 4), lens (kind 8), blur layer (kind 14/15),
+    //    ready capture-only backdrop stream (kind 4, MB_STREAM_TEX+1), and kind-9 hole (MB_STREAM_TEX+1).
+    ID3D11Device *dev_ptr = (ID3D11Device *)mb_render_device();
+    ID3D11Texture2D *pic_tex = NULL;
+    ID3D11ShaderResourceView *pic_srv = NULL;
+    if (dev_ptr) {
+      static const uint8_t pic_data[16] = {
+        40, 180, 90, 255,  220, 110, 40, 255,
+        220, 110, 40, 255, 40, 180, 90, 255,
+      };
+      D3D11_TEXTURE2D_DESC td = {};
+      td.Width = 2; td.Height = 2; td.MipLevels = 1; td.ArraySize = 1;
+      td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+      td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+      D3D11_SUBRESOURCE_DATA init = { pic_data, 8, 0 };
+      if (SUCCEEDED(dev_ptr->CreateTexture2D(&td, &init, &pic_tex)) && pic_tex) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+        sd.Format = td.Format; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MipLevels = 1;
+        dev_ptr->CreateShaderResourceView(pic_tex, &sd, &pic_srv);
+      }
+    }
+    if (!pic_srv) {
+      v18_ok = 0;
+    } else {
+      g_test_pic_srv = pic_srv;
+      g_test_stream_srv = pic_srv;
+      // case 0: kind 4 pic, 1: kind 8 lens, 2: kind 14/15 layer, 3: kind 4 backdrop stream, 4: kind 9 hole stream
+      const char *names[5] = { "pic", "lens", "layer", "backdrop-stream", "hole-stream" };
+      for (int ci = 0; ci < 5; ci++) {
+        g_test_stream_backdrop = (ci >= 3) ? 1 : 0;
+        float sh[48 * INST_SIZE];
+        int n = 0;
+        build_page(sh, &n);
+        float *g1 = add_sc(sh, &n, 55, 145, 190, 40, 5, 0.9, 0.9, 0.95, -1);
+        g1[4] = g1[36] = g1[37] = g1[38] = g1[39] = 10.0f;
+        g1[6] = 1.0f; g1[7] = 3.0f; g1[11] = 0.35f; g1[15] = 1.0f;
+        if (ci == 0) {
+          float *m = add_sc(sh, &n, 50, 50, 2, 2, 4, 1, 1, 1, 1);
+          m[12] = 0.0f; m[13] = 0.0f; m[14] = 1.0f; m[15] = 1.0f;
+        } else if (ci == 1) {
+          float *m = add_sc(sh, &n, 50, 50, 2, 2, 8, 1, 1, 1, 0);
+          m[12] = 1.0f;
+          add_sc(sh, &n, 50, 50, 2, 2, 0, 1, 1, 1, 0);
+        } else if (ci == 2) {
+          float *m = add_sc(sh, &n, 50, 50, 2, 2, 14, 1, 1, 1, 0);
+          m[6] = 1.0f;
+          add_sc(sh, &n, 50, 50, 2, 2, 15, 1, 1, 1, 0);
+        } else if (ci == 3) {
+          float *m = add_sc(sh, &n, 90, 155, 80, 20, 4, 1, 1, 1, (double)(4194304 + 1));
+          m[12] = 0.0f; m[13] = 0.0f; m[14] = 1.0f; m[15] = 1.0f;
+        } else {
+          add_sc(sh, &n, 50, 50, 2, 2, 9, 0, 0, 0, (double)(4194304 + 1));
+        }
+        float *cur = add_sc(sh, &n, 90, 154, 2, 18, 0, 0.1, 0.2, 0.4, 0);
+        float *g2 = add_sc(sh, &n, 90, 155, 80, 20, 5, 0.9, 0.9, 0.95, -1);
+        g2[4] = g2[36] = g2[37] = g2[38] = g2[39] = 10.0f;
+        g2[6] = 1.0f; g2[7] = 3.0f; g2[11] = 0.35f; g2[15] = 1.0f;
+
+        invar_win_glass_forget();
+        invar_win_reset_canvas_kept();
+        int b0 = invar_win_glass_blurs();
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(sh, n, 0.96, 0.96, 0.96);
+        int warm_blurs = invar_win_glass_blurs() - b0;
+
+        cur[8] = 0.95f;
+        int b1 = invar_win_glass_blurs();
+        mb_host_render_dirty(88, 152, 6, 22);
+        mb_render_present(sh, n, 0.96, 0.96, 0.96);
+        int part_blurs = invar_win_glass_blurs() - b1;
+        int sc_w = 0, sc_h = 0;
+        int np = invar_win_last_part_rect(&sc_w, &sc_h);
+        int r1 = invar_win_offscreen_read_rgba(part_px, NBYTES);
+
+        invar_win_glass_forget();
+        invar_win_reset_canvas_kept();
+        mb_host_render_dirty(0, 0, -1, -1);
+        mb_render_present(sh, n, 0.96, 0.96, 0.96);
+        int r2 = invar_win_offscreen_read_rgba(cold_px, NBYTES);
+
+        int diff_px = 0;
+        if (r1 && r2) {
+          for (int p = 0; p < PW * PH; p++) {
+            if (memcmp(part_px + 4 * p, cold_px + 4 * p, 4) != 0) diff_px++;
+          }
+        }
+        int resets = (ci == 1 || ci == 2 || ci == 3);
+        int c_ok = r1 && r2 && np == 1 && warm_blurs == (resets ? 2 : 1) &&
+                   part_blurs == (resets ? 1 : 0) &&
+                   (resets ? (sc_w == 210 && sc_h == 90) : (sc_w == 14 && sc_h == 46)) &&
+                   diff_px == 0;
+        printf("  [%s] V18-SharedGlass-%s: warm=%d part=%d scissor=%dx%d diff=%d/%d\n",
+               c_ok ? "PASS" : "FAIL", names[ci], warm_blurs, part_blurs, sc_w, sc_h, diff_px, PW * PH);
+        v18_ok &= c_ok;
+      }
+      g_test_stream_backdrop = 0;
+      g_test_stream_srv = NULL;
+      g_test_pic_srv = NULL;
+      pic_srv->Release();
+    }
+    if (pic_tex) pic_tex->Release();
+    invar_win_offscreen_resize(160.0, 120.0, 2.0);
+  }
+  free(part_px);
+  free(cold_px);
+  QueryPerformanceCounter(&t1);
+  double ms = freq.QuadPart > 0 ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart : 0.0;
+  printf("  [%s] V18-GlassOverlayDamage total: %.1f ms\n", v18_ok ? "PASS" : "FAIL", ms);
+  return v18_ok;
 }
 
 static int run_warp_smoke(int pass) {
@@ -2250,157 +2636,10 @@ static int run_warp_smoke(int pass) {
            v23_ok ? "PASS" : "FAIL", pre_hook_ok, up_ok, rb_ok, post_hook_ok);
     ok &= v23_ok;
   }
-  // V-text-gamma: without Windows text tuning (the default), kind == 1 polarity-aware gamma under 125% DPI (1.0x) vs
-  // exact linear blend at 1.25x and 1.5x, and kind == 7 linear.
   {
-    uint8_t patch[4 * 4 * 4];
-    const uint8_t col_cov[4] = {0, 128, 128, 255};
-    for (int y = 0; y < 4; y++) {
-      for (int x = 0; x < 4; x++) {
-        uint8_t c = col_cov[x];
-        uint8_t *p = patch + (y * 4 + x) * 4;
-        p[0] = p[1] = p[2] = p[3] = c;
-      }
-    }
-    mb_atlas_upload(16, 16, 4, 4, patch);
-
-    const int GW = 64, GH = 64;
-    uint8_t grgba[GW * GH * 4];
-    float g_inst[INST_SIZE * 2];
-    int tg_ok = 1;
-
-    // 1.0x dark ink on white: cov=0 -> 255, cov=128/255 -> ~173 (lighter than linear 127), cov=255 -> 0
-    {
-      int n = 0;
-      push_inst(g_inst, &n, 12.0, 12.0, 4.0, 4.0, 0.0, 1.0, 0.0, 0.0,
-                0.0, 0.0, 0.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
-      if (!render_rgba(g_inst, n, 1.0, 1.0, 1.0, 1.0, GW, GH, grgba)) return 0;
-      int p0 = grgba[(13 * GW + 12) * 4 + 0];
-      int pm = grgba[(13 * GW + 13) * 4 + 0];
-      int p1 = grgba[(13 * GW + 15) * 4 + 0];
-      int ok1 = (p0 >= 254) && (pm >= 165 && pm <= 182) && (p1 <= 1);
-      printf("  [%s] V-text-gamma 1.0x dark-on-light: p0=%d pm=%d(want ~173) p1=%d\n",
-             ok1 ? "PASS" : "FAIL", p0, pm, p1);
-      tg_ok &= ok1;
-    }
-
-    // 1.0x light ink on black: cov=0 -> 0, cov=128/255 -> ~174 (brighter than linear 128), cov=255 -> 255
-    {
-      int n = 0;
-      push_inst(g_inst, &n, 12.0, 12.0, 4.0, 4.0, 0.0, 1.0, 0.0, 0.0,
-                1.0, 1.0, 1.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
-      if (!render_rgba(g_inst, n, 0.0, 0.0, 0.0, 1.0, GW, GH, grgba)) return 0;
-      int p0 = grgba[(13 * GW + 12) * 4 + 0];
-      int pm = grgba[(13 * GW + 13) * 4 + 0];
-      int p1 = grgba[(13 * GW + 15) * 4 + 0];
-      int ok2 = (p0 <= 1) && (pm >= 165 && pm <= 182) && (p1 >= 254);
-      printf("  [%s] V-text-gamma 1.0x light-on-dark: p0=%d pm=%d(want ~174) p1=%d\n",
-             ok2 ? "PASS" : "FAIL", p0, pm, p1);
-      tg_ok &= ok2;
-    }
-
-    // 1.25x & 1.5x: exact linear blend untouched (128/255 -> ~127 dark-on-light, ~128 light-on-dark)
-    const double hi_scales[2] = {1.25, 1.5};
-    for (int si = 0; si < 2; si++) {
-      double sc = hi_scales[si];
-      int px0 = (int)(12.0 * sc + 0.5);
-      int py0 = (int)(12.0 * sc + 0.5);
-      int n = 0;
-      push_inst(g_inst, &n, 12.0, 12.0, 4.0 / sc, 4.0 / sc, 0.0, 1.0, 0.0, 0.0,
-                0.0, 0.0, 0.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
-      if (!render_rgba(g_inst, n, 1.0, 1.0, 1.0, sc, GW, GH, grgba)) return 0;
-      int d_pm = grgba[((py0 + 1) * GW + (px0 + 1)) * 4 + 0];
-      n = 0;
-      push_inst(g_inst, &n, 12.0, 12.0, 4.0 / sc, 4.0 / sc, 0.0, 1.0, 0.0, 0.0,
-                1.0, 1.0, 1.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
-      if (!render_rgba(g_inst, n, 0.0, 0.0, 0.0, sc, GW, GH, grgba)) return 0;
-      int l_pm = grgba[((py0 + 1) * GW + (px0 + 1)) * 4 + 0];
-      int okh = (d_pm >= 124 && d_pm <= 130) && (l_pm >= 125 && l_pm <= 131);
-      printf("  [%s] V-text-gamma %.2fx linear untouched: dark_pm=%d(want 127) light_pm=%d(want 128)\n",
-             okh ? "PASS" : "FAIL", sc, d_pm, l_pm);
-      tg_ok &= okh;
-    }
-
-    // kind 7 (glass text) without text tuning: the linear blend at 1.0x too (128/255 -> ~127 / ~128)
-    {
-      int n = 0;
-      push_inst(g_inst, &n, 12.0, 12.0, 4.0, 4.0, 0.0, 7.0, 0.0, 0.0,
-                0.0, 0.0, 0.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
-      if (!render_rgba(g_inst, n, 1.0, 1.0, 1.0, 1.0, GW, GH, grgba)) return 0;
-      int d_pm = grgba[(13 * GW + 13) * 4 + 0];
-      n = 0;
-      push_inst(g_inst, &n, 12.0, 12.0, 4.0, 4.0, 0.0, 7.0, 0.0, 0.0,
-                1.0, 1.0, 1.0, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
-      if (!render_rgba(g_inst, n, 0.0, 0.0, 0.0, 1.0, GW, GH, grgba)) return 0;
-      int l_pm = grgba[(13 * GW + 13) * 4 + 0];
-      int ok7 = (d_pm >= 124 && d_pm <= 130) && (l_pm >= 125 && l_pm <= 131);
-      printf("  [%s] V-text-gamma kind 7 1.00x linear untouched: dark_pm=%d(want 127) light_pm=%d(want 128)\n",
-             ok7 ? "PASS" : "FAIL", d_pm, l_pm);
-      tg_ok &= ok7;
-    }
-    ok &= tg_ok;
-  }
-
-  // V-text-gamma-tuned: with Windows text tuning on (mb_render_set_win_text_tuning), kind == 1 and kind == 7 (glass
-  // text) polarity-aware gamma at every scale: g = 1 + 0.45 * clamp(2 - scale, 0, 1), a dark ink's half cover lighter
-  // and a light ink's brighter than the linear blend by the same, nothing at 2x; cover 0 and 1 exactly the ground and
-  // the ink at every scale. Off again after.
-  {
-    mb_render_set_win_text_tuning(1);
-    uint8_t patch[4 * 4 * 4];
-    const uint8_t col_cov[4] = {0, 128, 128, 255};
-    for (int y = 0; y < 4; y++) {
-      for (int x = 0; x < 4; x++) {
-        uint8_t c = col_cov[x];
-        uint8_t *p = patch + (y * 4 + x) * 4;
-        p[0] = p[1] = p[2] = p[3] = c;
-      }
-    }
-    mb_atlas_upload(16, 16, 4, 4, patch);
-
-    const int GW = 64, GH = 64;
-    uint8_t grgba[GW * GH * 4];
-    float g_inst[INST_SIZE * 2];
-    int tg_ok = 1;
-    const double scales[5] = {1.0, 1.25, 1.5, 1.75, 2.0};
-    const int kinds[2] = {1, 7};
-    int prev_dark[2] = {-1, -1}, prev_light[2] = {-1, -1};
-    for (int ki = 0; ki < 2; ki++) {
-      for (int si = 0; si < 5; si++) {
-        double sc = scales[si];
-        double g = 1.0 + 0.45 * (2.0 - sc > 1.0 ? 1.0 : 2.0 - sc);
-        double c = 128.0 / 255.0;
-        int want_dark = (int)floor(255.0 * pow(1.0 - c, 1.0 / g) + 0.5);
-        int want_light = (int)floor(255.0 * pow(c, 1.0 / g) + 0.5);
-        int px0 = (int)floor(12.0 * sc + 0.5), py0 = (int)floor(12.0 * sc + 0.5);
-        // (dark ink on white, then light ink on black)
-        int got[2][3];
-        for (int pol = 0; pol < 2; pol++) {
-          double ink = pol ? 1.0 : 0.0, ground = pol ? 0.0 : 1.0;
-          int n = 0;
-          push_inst(g_inst, &n, px0 / sc, py0 / sc, 4.0 / sc, 4.0 / sc, 0.0, (double)kinds[ki], 0.0, 0.0,
-                    ink, ink, ink, 1.0, 16.0, 16.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.0);
-          if (!render_rgba(g_inst, n, ground, ground, ground, sc, GW, GH, grgba)) return 0;
-          got[pol][0] = grgba[((py0 + 1) * GW + px0) * 4 + 0];
-          got[pol][1] = grgba[((py0 + 1) * GW + px0 + 1) * 4 + 0];
-          got[pol][2] = grgba[((py0 + 1) * GW + px0 + 3) * 4 + 0];
-        }
-        int ends = got[0][0] == 255 && got[0][2] == 0 && got[1][0] == 0 && got[1][2] == 255;
-        int mids = abs(got[0][1] - want_dark) <= 2 && abs(got[1][1] - want_light) <= 2;
-        // (the correction falls as the scale rises: on white a dark ink's half cover darker each step, on black a light
-        // ink's dimmer)
-        int mono = (prev_dark[ki] < 0 || got[0][1] <= prev_dark[ki]) && (prev_light[ki] < 0 || got[1][1] <= prev_light[ki]);
-        prev_dark[ki] = got[0][1];
-        prev_light[ki] = got[1][1];
-        int okv = ends && mids && mono;
-        printf("  [%s] V-text-gamma-tuned kind %d %.2fx (g %.3f): dark-on-light %d/%d(want %d)/%d light-on-dark %d/%d(want %d)/%d\n",
-               okv ? "PASS" : "FAIL", kinds[ki], sc, g, got[0][0], got[0][1], want_dark, got[0][2], got[1][0],
-               got[1][1], want_light, got[1][2]);
-        tg_ok &= okv;
-      }
-    }
-    mb_render_set_win_text_tuning(0);
-    ok &= tg_ok;
+    int tg = run_text_gamma_atlas_tests();
+    if (tg < 0) return 0;
+    ok &= tg;
   }
 
   // V17: 2D indexed mesh batch pass (mask_r MAX clipping + premul draw + multiply darkening)
@@ -2457,229 +2696,8 @@ static int run_warp_smoke(int pass) {
     ok &= v17_ok;
   }
 
-  // V18-GlassOverlayDamage: partial-frame vs cold-start whole-frame pixel parity on D3D11 WARP
-  // across warm hit, cold cache, eviction-pressure mixed miss+hit, and shared frosted glass with
-  // middle kind-4 picture, kind-8 lens, kind-14/15 blur layer, capture-only backdrop stream, and kind-9 hole.
-  // Run once on pass=2 with the tightest atlas (1024) to exercise baked shaders + max atlas_flush pressure within +3s.
-  if (pass == 2 && mb_atlas_size == 1024) {
-    int v18_ok = 1;
-    const double W = 320.0, H = 230.0, SC = 2.0;
-    const int PW = 640, PH = 460;
-    const int NBYTES = PW * PH * 4;
-    LARGE_INTEGER freq = {}, t0 = {}, t1 = {};
-    QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&t0);
-
-    uint8_t *part_px = (uint8_t *)malloc((size_t)NBYTES);
-    uint8_t *cold_px = (uint8_t *)malloc((size_t)NBYTES);
-    if (!part_px || !cold_px || !invar_win_offscreen_resize(W, H, SC)) {
-      v18_ok = 0;
-    } else {
-      auto add_sc = [&](float *buf, int *n, double x, double y, double w, double h, int kind,
-                        double r, double g, double b, double tid) -> float * {
-        float *o = buf + (size_t)(*n) * INST_SIZE;
-        memset(o, 0, sizeof(float) * INST_SIZE);
-        o[0] = (float)x; o[1] = (float)y; o[2] = (float)w; o[3] = (float)h;
-        o[5] = (float)kind;
-        o[8] = (float)r; o[9] = (float)g; o[10] = (float)b; o[11] = 1.0f;
-        o[18] = (float)W; o[19] = (float)H;
-        o[20] = (float)tid;
-        (*n)++;
-        return o;
-      };
-      // Right semicircle, with both round caps on the vertical diameter.
-      {
-        float buf[INST_SIZE];
-        int count = 0;
-        float *arc = add_sc(buf, &count, 0, 0, 64, 64, 10, 1, 1, 1, 0);
-        arc[4] = 2.0f; arc[6] = 2.0f;
-        arc[12] = arc[14] = 1.0f;
-        arc[36] = arc[37] = 32.0f; arc[38] = 20.0f;
-        invar_win_reset_canvas_kept();
-        mb_host_render_dirty(0, 0, -1, -1);
-        mb_render_present(buf, count, 0, 0, 0);
-        int arc_ok = invar_win_offscreen_read_rgba(part_px, NBYTES) &&
-                     part_px[4 * (64 * PW + 104)] == 255 &&
-                     part_px[4 * (64 * PW + 24)] == 0 &&
-                     part_px[4 * (24 * PW + 62)] == 255 &&
-                     part_px[4 * (64 * PW + 64)] == 0;
-        printf("  [%s] analytic semicircle and caps\n", arc_ok ? "PASS" : "FAIL");
-        v18_ok &= arc_ok;
-      }
-      auto build_page = [&](float *buf, int *n) {
-        add_sc(buf, n, 0, 0, W, H, 0, 0.96, 0.96, 0.96, 0);
-        for (int i = 0; i < 24; i++) {
-          double yy = 8.0 + i * 34.0;
-          if (yy > H + 40.0 || yy < -40.0) continue;
-          int me = (i % 3 == 0);
-          double bw = 90.0 + (i * 41) % (int)(W * 0.5);
-          float *d = add_sc(buf, n, me ? W - bw - 10.0 : 10.0, yy, bw, 26.0, 0,
-                            me ? 0.1 : 0.85, me ? 0.45 : 0.85, me ? 0.95 : 0.9, 0);
-          d[4] = d[36] = d[37] = d[38] = d[39] = 12.0f;
-        }
-      };
-
-      // 1-3: Warm hit, cold cache, and eviction-pressure mixed miss+hit
-      float sc[48 * INST_SIZE];
-      int sn = 0;
-      build_page(sc, &sn);
-      float *band = add_sc(sc, &sn, 0, 158, W, 60, 5, 0.9, 0.9, 0.95, -31);
-      band[4] = band[36] = band[37] = band[38] = band[39] = 10.0f;
-      band[6] = 1.0f; band[7] = 5.0f; band[11] = 0.35f; band[15] = 1.0f;
-      band[22] = -1.0f; band[52] = 158.0f; band[53] = 60.0f;
-      float *cap = add_sc(sc, &sn, 55, 145, 190, 40, 6, 1.0, 1.0, 1.0, -32);
-      cap[4] = cap[36] = cap[37] = cap[38] = cap[39] = 20.0f;
-      cap[6] = 1.0f; cap[7] = 3.0f; cap[11] = 0.404f; cap[14] = -1.0f; cap[15] = 1.0f; cap[21] = 4.0f;
-      float *cursor = add_sc(sc, &sn, 90, 154, 2, 18, 0, 0.06, 0.18, 0.92, 0);
-
-      for (int mode = 0; mode < 3; mode++) {
-        invar_win_glass_forget();
-        invar_win_reset_canvas_kept();
-        mb_host_render_dirty(0, 0, -1, -1);
-        mb_render_present(sc, sn, 0.96, 0.96, 0.96);
-        if (mode == 1) invar_win_glass_forget();
-        if (mode == 2) invar_win_glass_force_mixed_pressure(-31, -32);
-
-        cursor[8] = 1.0f - cursor[8];
-        int b0 = invar_win_glass_blurs();
-        mb_host_render_dirty(88, 152, 6, 22);
-        mb_render_present(sc, sn, 0.96, 0.96, 0.96);
-        int blurred = invar_win_glass_blurs() - b0;
-        int sc_w = 0, sc_h = 0;
-        int np = invar_win_last_part_rect(&sc_w, &sc_h);
-        int r1 = invar_win_offscreen_read_rgba(part_px, NBYTES);
-
-        invar_win_glass_forget();
-        invar_win_reset_canvas_kept();
-        mb_host_render_dirty(0, 0, -1, -1);
-        mb_render_present(sc, sn, 0.96, 0.96, 0.96);
-        int r2 = invar_win_offscreen_read_rgba(cold_px, NBYTES);
-
-        int diff_px = 0;
-        if (r1 && r2) {
-          for (int p = 0; p < PW * PH; p++) {
-            if (memcmp(part_px + 4 * p, cold_px + 4 * p, 4) != 0) diff_px++;
-          }
-        }
-        int m_ok = r1 && r2 && np == 1 && blurred == (mode == 0 ? 0 : mode == 1 ? 2 : 1) &&
-                   (mode == 0 ? (sc_w == 14 && sc_h == 46) : sc_w == PW) && diff_px == 0;
-        printf("  [%s] V18-GlassOverlay-%s: np=%d scissor=%dx%d blurs=%d diff=%d/%d\n",
-               m_ok ? "PASS" : "FAIL", mode == 0 ? "hit" : mode == 1 ? "cold" : "mixed",
-               np, sc_w, sc_h, blurred, diff_px, PW * PH);
-        v18_ok &= m_ok;
-      }
-
-      // 4: Shared frosted glass (-1) with middle picture (kind 4), lens (kind 8), blur layer (kind 14/15),
-      //    ready capture-only backdrop stream (kind 4, MB_STREAM_TEX+1), and kind-9 hole (MB_STREAM_TEX+1).
-      ID3D11Device *dev_ptr = (ID3D11Device *)mb_render_device();
-      ID3D11Texture2D *pic_tex = NULL;
-      ID3D11ShaderResourceView *pic_srv = NULL;
-      if (dev_ptr) {
-        static const uint8_t pic_data[16] = {
-          40, 180, 90, 255,  220, 110, 40, 255,
-          220, 110, 40, 255, 40, 180, 90, 255,
-        };
-        D3D11_TEXTURE2D_DESC td = {};
-        td.Width = 2; td.Height = 2; td.MipLevels = 1; td.ArraySize = 1;
-        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
-        td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        D3D11_SUBRESOURCE_DATA init = { pic_data, 8, 0 };
-        if (SUCCEEDED(dev_ptr->CreateTexture2D(&td, &init, &pic_tex)) && pic_tex) {
-          D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
-          sd.Format = td.Format; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-          sd.Texture2D.MipLevels = 1;
-          dev_ptr->CreateShaderResourceView(pic_tex, &sd, &pic_srv);
-        }
-      }
-      if (!pic_srv) {
-        v18_ok = 0;
-      } else {
-        g_test_pic_srv = pic_srv;
-        g_test_stream_srv = pic_srv;
-        // case 0: kind 4 pic, 1: kind 8 lens, 2: kind 14/15 layer, 3: kind 4 backdrop stream, 4: kind 9 hole stream
-        const char *names[5] = { "pic", "lens", "layer", "backdrop-stream", "hole-stream" };
-        for (int ci = 0; ci < 5; ci++) {
-          g_test_stream_backdrop = (ci >= 3) ? 1 : 0;
-          float sh[48 * INST_SIZE];
-          int n = 0;
-          build_page(sh, &n);
-          float *g1 = add_sc(sh, &n, 55, 145, 190, 40, 5, 0.9, 0.9, 0.95, -1);
-          g1[4] = g1[36] = g1[37] = g1[38] = g1[39] = 10.0f;
-          g1[6] = 1.0f; g1[7] = 3.0f; g1[11] = 0.35f; g1[15] = 1.0f;
-          if (ci == 0) {
-            float *m = add_sc(sh, &n, 50, 50, 2, 2, 4, 1, 1, 1, 1);
-            m[12] = 0.0f; m[13] = 0.0f; m[14] = 1.0f; m[15] = 1.0f;
-          } else if (ci == 1) {
-            float *m = add_sc(sh, &n, 50, 50, 2, 2, 8, 1, 1, 1, 0);
-            m[12] = 1.0f;
-            add_sc(sh, &n, 50, 50, 2, 2, 0, 1, 1, 1, 0);
-          } else if (ci == 2) {
-            float *m = add_sc(sh, &n, 50, 50, 2, 2, 14, 1, 1, 1, 0);
-            m[6] = 1.0f;
-            add_sc(sh, &n, 50, 50, 2, 2, 15, 1, 1, 1, 0);
-          } else if (ci == 3) {
-            float *m = add_sc(sh, &n, 90, 155, 80, 20, 4, 1, 1, 1, (double)(4194304 + 1));
-            m[12] = 0.0f; m[13] = 0.0f; m[14] = 1.0f; m[15] = 1.0f;
-          } else {
-            add_sc(sh, &n, 50, 50, 2, 2, 9, 0, 0, 0, (double)(4194304 + 1));
-          }
-          float *cur = add_sc(sh, &n, 90, 154, 2, 18, 0, 0.1, 0.2, 0.4, 0);
-          float *g2 = add_sc(sh, &n, 90, 155, 80, 20, 5, 0.9, 0.9, 0.95, -1);
-          g2[4] = g2[36] = g2[37] = g2[38] = g2[39] = 10.0f;
-          g2[6] = 1.0f; g2[7] = 3.0f; g2[11] = 0.35f; g2[15] = 1.0f;
-
-          invar_win_glass_forget();
-          invar_win_reset_canvas_kept();
-          int b0 = invar_win_glass_blurs();
-          mb_host_render_dirty(0, 0, -1, -1);
-          mb_render_present(sh, n, 0.96, 0.96, 0.96);
-          int warm_blurs = invar_win_glass_blurs() - b0;
-
-          cur[8] = 0.95f;
-          int b1 = invar_win_glass_blurs();
-          mb_host_render_dirty(88, 152, 6, 22);
-          mb_render_present(sh, n, 0.96, 0.96, 0.96);
-          int part_blurs = invar_win_glass_blurs() - b1;
-          int sc_w = 0, sc_h = 0;
-          int np = invar_win_last_part_rect(&sc_w, &sc_h);
-          int r1 = invar_win_offscreen_read_rgba(part_px, NBYTES);
-
-          invar_win_glass_forget();
-          invar_win_reset_canvas_kept();
-          mb_host_render_dirty(0, 0, -1, -1);
-          mb_render_present(sh, n, 0.96, 0.96, 0.96);
-          int r2 = invar_win_offscreen_read_rgba(cold_px, NBYTES);
-
-          int diff_px = 0;
-          if (r1 && r2) {
-            for (int p = 0; p < PW * PH; p++) {
-              if (memcmp(part_px + 4 * p, cold_px + 4 * p, 4) != 0) diff_px++;
-            }
-          }
-          int resets = (ci == 1 || ci == 2 || ci == 3);
-          int c_ok = r1 && r2 && np == 1 && warm_blurs == (resets ? 2 : 1) &&
-                     part_blurs == (resets ? 1 : 0) &&
-                     (resets ? (sc_w == 210 && sc_h == 90) : (sc_w == 14 && sc_h == 46)) &&
-                     diff_px == 0;
-          printf("  [%s] V18-SharedGlass-%s: warm=%d part=%d scissor=%dx%d diff=%d/%d\n",
-                 c_ok ? "PASS" : "FAIL", names[ci], warm_blurs, part_blurs, sc_w, sc_h, diff_px, PW * PH);
-          v18_ok &= c_ok;
-        }
-        g_test_stream_backdrop = 0;
-        g_test_stream_srv = NULL;
-        g_test_pic_srv = NULL;
-        pic_srv->Release();
-      }
-      if (pic_tex) pic_tex->Release();
-      invar_win_offscreen_resize(160.0, 120.0, 2.0);
-    }
-    free(part_px);
-    free(cold_px);
-    QueryPerformanceCounter(&t1);
-    double ms = freq.QuadPart > 0 ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)freq.QuadPart : 0.0;
-    printf("  [%s] V18-GlassOverlayDamage total: %.1f ms\n", v18_ok ? "PASS" : "FAIL", ms);
-    ok &= v18_ok;
-  }
+  // V18-GlassOverlayDamage: once on pass=2 with the tightest atlas (1024).
+  if (pass == 2 && mb_atlas_size == 1024) ok &= run_v18_glass_overlay_damage();
   return ok;
 }
 
@@ -3004,10 +3022,12 @@ static int run_liquid_specialization_parity(void) {
 
 int main(int argc, char **argv) {
   int pass = 0;
+  int atlas_only = 0;
   if (argc >= 2 && strcmp(argv[1], "--pass1") == 0) pass = 1;
   else if (argc >= 2 && strcmp(argv[1], "--pass2") == 0) pass = 2;
+  else if (argc >= 2 && strcmp(argv[1], "--pass2-atlas") == 0) { pass = 2; atlas_only = 1; }
   else {
-    fprintf(stderr, "usage: win_render_test --pass1 | --pass2\n");
+    fprintf(stderr, "usage: win_render_test --pass1 | --pass2 | --pass2-atlas\n");
     return 2;
   }
 
@@ -3019,8 +3039,8 @@ int main(int argc, char **argv) {
 
   int baked = 0, disk = 0, compiled = 0;
   invar_win_shader_stats(&baked, &disk, &compiled);
-  printf("win_render_test pass=%d atlas=%d stats: baked_hits=%d disk_hits=%d runtime_compiles=%d (expected=%d)\n",
-         pass, mb_atlas_size, baked, disk, compiled, EXPECTED_SHADER_KEYS);
+  printf("win_render_test pass=%d%s atlas=%d stats: baked_hits=%d disk_hits=%d runtime_compiles=%d (expected=%d)\n",
+         pass, atlas_only ? " (atlas-only)" : "", mb_atlas_size, baked, disk, compiled, EXPECTED_SHADER_KEYS);
 
   int ok = 1;
   const wchar_t *env_atlas = mb_win_env(L"INVAR_ATLAS_SIZE");
@@ -3048,6 +3068,20 @@ int main(int argc, char **argv) {
       fprintf(stderr, "FAIL: pass1 sanity smoke failed\n");
       ok = 0;
     }
+  } else if (atlas_only) {
+    // (--pass2 under the default atlas runs everything else; here only what the atlas size can change)
+    int tg = run_text_gamma_atlas_tests();
+    if (tg <= 0) {
+      fprintf(stderr, "FAIL: WARP text gamma (atlas upload) tests failed\n");
+      ok = 0;
+    }
+    if (!run_v18_glass_overlay_damage()) {
+      fprintf(stderr, "FAIL: WARP V18 glass overlay damage failed\n");
+      ok = 0;
+    }
+    if (!ok) return 1;
+    printf("win_render_test pass=2 (atlas-only): ALL PASSED\n");
+    return 0;
   } else if (!run_warp_smoke(pass)) {
     fprintf(stderr, "FAIL: WARP numerical smoke tests failed\n");
     ok = 0;
