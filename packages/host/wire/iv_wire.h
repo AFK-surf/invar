@@ -30,6 +30,10 @@ enum {
   IV_MAX_SHADER_INPUTS = 4,
   IV_MAX_LAYER_RENDER_BYTES = 2 * 1024 * 1024,
   IV_MAX_LAYER_RENDER_INSTANCES = (IV_MAX_LAYER_RENDER_BYTES - 8 - 24) / 256,
+  IV_MAX_MESH_DRAW_BYTES = 2 * 1024 * 1024,
+  IV_MAX_MESH_CMDS = 64,
+  IV_MESH_VERT_FLOATS = 4,
+  IV_MESH_CMD_FLOATS = 24,
   IV_LAYER_TEX_BASE = 12582912,
   IV_MAX_SIDE = 16384,
   IV_SLOTS = 3,
@@ -39,17 +43,19 @@ enum {
 };
 
 enum { IV_FULL_FRAME = 1, IV_FULL_RESOURCES = 2 };
-enum { IV_CAP_BACKDROP = 1, IV_CAP_SHADER = 2, IV_CAP_LAYER = 4 };
+enum { IV_CAP_BACKDROP = 1, IV_CAP_SHADER = 2, IV_CAP_LAYER = 4, IV_CAP_MESH = 8 };
 enum { IV_DROP = 0, IV_R8 = 1, IV_BGRA8_PREMUL = 2 };
 enum {
   IV_OP_PROGRAM = 1,
   IV_OP_PROGRAM_DROP = 2,
   IV_OP_SHADER_RUN = 3,
   IV_OP_LAYER_DROP = 4,
-  IV_OP_LAYER_RENDER = 5
+  IV_OP_LAYER_RENDER = 5,
+  IV_OP_MESH_DRAW = 6
 };
 enum { IV_SHADER_LANG_MSL = 1 };
 enum { IV_SHADER_FLAG_FLOAT16 = 1, IV_SHADER_FLAG_MIPMAPS = 2 };
+enum { IV_MESH_FLAG_CLEAR = 1 };
 
 // Op-level failure reasons carried in the opaque device report (iv_gpu_take_report).
 // For IV_OP_FAIL_LAYER_CONTENT and IV_OP_FAIL_LAYER_RENDER_*, the report record's
@@ -67,6 +73,10 @@ typedef enum {
   IV_OP_FAIL_LAYER_RENDER_BUDGET = 10,  // LAYER_RENDER: service live bytes exceeded IV_GPU_LIVE_BYTES; existing layer removed
   IV_OP_FAIL_LAYER_RENDER_PENDING = 11, // LAYER_RENDER: per-packet pending budget / pass_error IV_LIMIT exceeded; existing layer removed
   IV_OP_FAIL_LAYER_RENDER_INTERNAL = 12,// LAYER_RENDER: device allocation or encode degraded failed; existing layer removed
+  IV_OP_FAIL_MESH_LIMIT = 13,           // MESH_DRAW: service reached IV_MAX_LAYERS; existing layer removed
+  IV_OP_FAIL_MESH_BUDGET = 14,          // MESH_DRAW: service live bytes exceeded IV_GPU_LIVE_BYTES; existing layer removed
+  IV_OP_FAIL_MESH_PENDING = 15,         // MESH_DRAW: per-packet pending budget exceeded; existing layer removed
+  IV_OP_FAIL_MESH_INTERNAL = 16,        // MESH_DRAW: device allocation or pipeline creation failed; existing layer removed
 } iv_op_fail_reason;
 
 typedef enum {
@@ -111,6 +121,16 @@ typedef struct {
       const float *instances;        // structured input for iv_wire_encode (instance_count * IV_INSTANCE_FLOATS)
       const uint8_t *instances_wire; // borrowed unaligned wire bytes on iv_wire_op_read
     } layer_render;
+    struct {
+      uint32_t layer, width, height, flags;
+      uint32_t vertex_count, index_count, command_count;
+      const float *verts;            // structured input for iv_wire_encode (vertex_count * IV_MESH_VERT_FLOATS)
+      const uint32_t *indices;       // structured input for iv_wire_encode (index_count)
+      const float *cmds;             // structured input for iv_wire_encode (command_count * IV_MESH_CMD_FLOATS)
+      const uint8_t *verts_wire;     // borrowed unaligned wire bytes on iv_wire_op_read
+      const uint8_t *indices_wire;   // borrowed unaligned wire bytes on iv_wire_op_read
+      const uint8_t *cmds_wire;      // borrowed unaligned wire bytes on iv_wire_op_read
+    } mesh_draw;
   } u;
 } iv_op;
 
@@ -152,7 +172,7 @@ iv_result iv_wire_encode(const iv_frame *frame, const float *instances, size_t f
 iv_result iv_wire_decode(const uint8_t *src, size_t length, const iv_base *base,
                          iv_frame *out, float *instances, size_t capacity);
 
-// Validate a single GPU op using the exact same rules as iv_wire_encode (assuming IV_CAP_SHADER).
+// Validate a single GPU op using the exact same rules as iv_wire_encode (assuming SHADER | LAYER | MESH).
 iv_result iv_wire_op_check(const iv_op *op);
 
 // Decode the next validated op from out->ops_wire[0..out->ops_bytes). Start with *offset = 0.

@@ -214,6 +214,7 @@ iv_result iv_gpu_destroy(iv_gpu *gpu) {
   mpipe = rpipe_off = rpipe_rect = rpipe_rect_off = rpipe_ui = rpipe_ui_off = nil;
   hpipe = hopipe = fpipe = ppipe = ppipe_deep = cpipe = csub_bgra = csub_rgba = csub_deep = nil;
   csub_mask = adpipe = adpeakpipe = veilpipe = nil;
+  apple_mesh_reset_pipes();
   atlas = catlas = stand_tex = stand_catlas = nil;
   kinds_made = nil;
   shader_lib = nil;
@@ -229,9 +230,9 @@ iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
   if (d->backend != IV_GPU_METAL || (d->abi_version != IV_WIRE_V1 && d->abi_version != IV_WIRE_V2))
     return IV_UNSUPPORTED;
   uint32_t allowed_caps = d->abi_version == IV_WIRE_V2
-                              ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER) : IV_CAP_BACKDROP;
+                              ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH) : IV_CAP_BACKDROP;
   if (d->capabilities & ~allowed_caps) return IV_UNSUPPORTED;
-  if ((d->capabilities & IV_CAP_LAYER) && !(d->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+  if ((d->capabilities & (IV_CAP_LAYER | IV_CAP_MESH)) && !(d->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
   if (service) return IV_NO_SPACE;
   id<MTLDevice> device = (__bridge id<MTLDevice>)d->native.metal.device;
   id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)d->native.metal.queue;
@@ -780,6 +781,139 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       [touched_layers addObject:@(layer_id)];
       *layer_rendered_any = YES;
       *ops_applied = seq;
+    } else if (op.kind == IV_OP_MESH_DRAW) {
+      uint32_t layer_id = op.u.mesh_draw.layer;
+      uint32_t w = op.u.mesh_draw.width, h = op.u.mesh_draw.height;
+      uint32_t vc = op.u.mesh_draw.vertex_count;
+      uint32_t ic = op.u.mesh_draw.index_count;
+      uint32_t cc = op.u.mesh_draw.command_count;
+      BOOL clear_flag = (op.u.mesh_draw.flags & IV_MESH_FLAG_CLEAR) != 0;
+      uint32_t target_tid = MB_LAYER_TEX + layer_id;
+      NSNumber *tkey = @(target_tid);
+      if (!apple_mesh_ensure_pipes()) {
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_MESH_INTERNAL, 0, layer_id);
+        *ops_applied = seq;
+        continue;
+      }
+      size_t vbytes = (size_t)vc * IV_MESH_VERT_FLOATS * sizeof(float);
+      size_t ibytes = (size_t)ic * sizeof(uint32_t);
+      if (vbytes > MAX_BYTES - pending->bytes || ibytes > MAX_BYTES - pending->bytes - vbytes) {
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_MESH_PENDING, 0, layer_id);
+        *ops_applied = seq;
+        continue;
+      }
+      id<MTLBuffer> vbuf = [dev newBufferWithBytes:op.u.mesh_draw.verts_wire
+                                            length:vbytes
+                                           options:MTLResourceStorageModeShared];
+      id<MTLBuffer> ibuf = [dev newBufferWithBytes:op.u.mesh_draw.indices_wire
+                                            length:ibytes
+                                           options:MTLResourceStorageModeShared];
+      if (!vbuf || !ibuf) {
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_MESH_INTERNAL, 0, layer_id);
+        *ops_applied = seq;
+        continue;
+      }
+      float cmds_local[IV_MAX_MESH_CMDS * IV_MESH_CMD_FLOATS];
+      memcpy(cmds_local, op.u.mesh_draw.cmds_wire, (size_t)cc * IV_MESH_CMD_FLOATS * sizeof(float));
+
+      id<MTLTexture> dst = layers[tkey];
+      size_t old_cost = cost(dst);
+      id<MTLTexture> next_dst = nil;
+      size_t next_actual = 0;
+      BOOL fresh = NO;
+      if (!dst || dst.width != w || dst.height != h ||
+          dst.pixelFormat != MTLPixelFormatBGRA8Unorm || dst.mipmapLevelCount > 1) {
+        fresh = YES;
+        if (!dst && layers.count >= IV_MAX_LAYERS) {
+          record_op_failure(op_failures, IV_OP_FAIL_MESH_LIMIT, 0, layer_id);
+          *ops_applied = seq;
+          continue;
+        }
+        size_t est = (size_t)w * (size_t)h * 4U;
+        size_t live = *total - old_cost;
+        size_t used = MAX(pending->bytes, live);
+        size_t room = MAX_BYTES > used ? MAX_BYTES - used : 0;
+        if (est > room) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_MESH_BUDGET, 0, layer_id);
+          *ops_applied = seq;
+          continue;
+        }
+        MTLTextureDescriptor *td = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                         width:w
+                                        height:h
+                                     mipmapped:NO];
+        td.storageMode = MTLStorageModePrivate;
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> next = [dev newTextureWithDescriptor:td];
+        if (!next) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_MESH_INTERNAL, 0, layer_id);
+          *ops_applied = seq;
+          continue;
+        }
+        next_actual = cost(next);
+        if (!next_actual || next_actual > room) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_MESH_BUDGET, 0, layer_id);
+          *ops_applied = seq;
+          continue;
+        }
+        if (!track(pending, next)) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_MESH_PENDING, 0, layer_id);
+          *ops_applied = seq;
+          continue;
+        }
+        next_dst = next;
+      } else if (!track(pending, dst)) {
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_MESH_PENDING, 0, layer_id);
+        *ops_applied = seq;
+        continue;
+      }
+
+      BOOL tracked_ok = track(pending, vbuf) != 0 && track(pending, ibuf) != 0;
+      __unsafe_unretained id<MTLTexture> tex0s[IV_MAX_MESH_CMDS];
+      __unsafe_unretained id<MTLTexture> tex1s[IV_MAX_MESH_CMDS];
+      for (uint32_t i = 0; i < cc; ++i) {
+        const float *c = cmds_local + (size_t)i * IV_MESH_CMD_FLOATS;
+        uint32_t t0 = (uint32_t)c[3];
+        uint32_t t1 = (uint32_t)c[4];
+        id<MTLTexture> tx0 = t0 ? layers[@(t0)] : nil;
+        if (tx0 && tracked_ok && !track(pending, tx0)) tracked_ok = NO;
+        tex0s[i] = tx0 ?: stand_tex;
+        id<MTLTexture> tx1 = t1 ? layers[@(t1)] : nil;
+        if (tx1 && tracked_ok && !track(pending, tx1)) tracked_ok = NO;
+        tex1s[i] = tx1 ?: stand_tex;
+      }
+      if (!tracked_ok) {
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_MESH_PENDING, 0, layer_id);
+        *ops_applied = seq;
+        continue;
+      }
+      if (next_dst) {
+        *total = *total - old_cost + next_actual;
+        *layer_bytes = *layer_bytes - old_cost + next_actual;
+        layers[tkey] = dst = next_dst;
+      }
+      pass_error = IV_OK;
+      if (!mesh_batch_encode(cb, dst, (int)w, (int)h, (clear_flag || fresh),
+                             vbuf, (int32_t)vc, ibuf, (int32_t)ic,
+                             cmds_local, (int32_t)cc, tex0s, tex1s)) {
+        if (pass_error != IV_OK) return pass_error;
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_MESH_INTERNAL, 0, layer_id);
+        *ops_applied = seq;
+        continue;
+      }
+      [touched_layers addObject:@(layer_id)];
+      *ops_applied = seq;
     }
   }
   return IV_OK;
@@ -1171,6 +1305,14 @@ uint64_t iv_gpu_test_ops_applied(iv_gpu *gpu) { return gpu ? gpu->ops_applied : 
 size_t iv_gpu_test_total_bytes(iv_gpu *gpu) { return gpu ? gpu->bytes : 0; }
 int iv_gpu_test_has_program(iv_gpu *gpu, uint32_t id) { return gpu && gpu->programs[@(id)] != nil; }
 int iv_gpu_test_has_layer(iv_gpu *gpu, uint32_t id) { return gpu && gpu->layers[@(MB_LAYER_TEX + id)] != nil; }
+int iv_gpu_test_layer_info(iv_gpu *gpu, uint32_t layer_id, uint32_t *fmt_is_bgra8, uint32_t *mip_levels) {
+  id<MTLTexture> t = gpu ? gpu->layers[@(MB_LAYER_TEX + layer_id)] : nil;
+  if (!t) return 0;
+  if (fmt_is_bgra8) *fmt_is_bgra8 = (t.pixelFormat == MTLPixelFormatBGRA8Unorm) ? 1 : 0;
+  if (mip_levels) *mip_levels = (uint32_t)t.mipmapLevelCount;
+  return 1;
+}
+int iv_gpu_test_mesh_ready(void) { return apple_mesh_ready; }
 int iv_gpu_test_glass_valid_for_layer(uint32_t layer_id) {
   int count = 0;
   int32_t tid = (int32_t)(MB_LAYER_TEX + layer_id);

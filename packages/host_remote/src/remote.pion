@@ -10,6 +10,7 @@ struct Callbacks {
   mut outside : (Int, Int, Int) -> Unit
   mut state : (Int) -> Unit
   mut started : Bool
+  mut installed : Bool
 }
 
 let cb : Callbacks = Callbacks::{
@@ -21,6 +22,7 @@ let cb : Callbacks = Callbacks::{
   outside: fn(_, _, _) { () },
   state: fn(_) { () },
   started: false,
+  installed: false,
 }
 
 extern "C" fn frame(id : Int, w : Double, h : Double, s : Double, t : Double) -> Unit = "ivr_frame" {
@@ -43,6 +45,9 @@ extern "C" fn text(id : Int, k : Int, p : Ptr, n : Int, a : Int, b : Int) -> Uni
 
 extern "C" fn outside(k : Int, id : Int, st : Int) -> Unit = "ivr_outside" { (cb.outside)(k, id, st) }
 extern "C" fn state(st : Int) -> Unit = "ivr_state" { (cb.state)(st) }
+extern "C" fn mesh_sync(enabled : Int) -> Unit = "ivr_mesh_sync" {
+  if cb.installed { sync_mesh_hook(enabled != 0) }
+}
 
 pub fn available() -> Bool { true }
 
@@ -89,7 +94,21 @@ extern "C" fn image_info(id : Int, p : Ptr) -> Int = "ivr_image_info"
 extern "C" fn image_free(id : Int) -> Unit = "ivr_image_free"
 extern "C" fn image_pixels(id : Int, p : Ptr, n : Int) -> Int = "ivr_image_pixels"
 extern "C" fn layer_supported() -> Int = "ivr_layer_supported"
+extern "C" fn mesh_supported() -> Int = "ivr_mesh_supported"
 extern "C" fn layer_render(wid : Int, id : Int, pw : Int, ph : Int, scale : Double, inst : Ptr, count : Int) -> Int = "ivr_layer_render"
+extern "C" fn mesh_draw_batch(
+  wid : Int,
+  target_layer_id : Int,
+  phys_w : Int,
+  phys_h : Int,
+  clear : Int,
+  verts : Ptr,
+  n_verts : Int,
+  indices : Ptr,
+  n_indices : Int,
+  cmds : Ptr,
+  n_cmds : Int,
+) -> Int = "ivr_mesh_draw_batch"
 extern "C" fn layer_destroy(wid : Int, id : Int) -> Unit = "ivr_layer_destroy"
 extern "C" fn shader_create(wid : Int, id : Int, msl : Ptr, msl_len : Int) -> Int = "ivr_shader_create"
 extern "C" fn shader_destroy(id : Int) -> Unit = "ivr_shader_destroy"
@@ -132,6 +151,36 @@ fn bit(value : Bool) -> Int { if value { 1 } else { 0 } }
 
 fn attach(parent : Ptr, clear : Int, bits : Int) -> Int {
   if cb.started { attach_native(parent, clear, bits) } else { -1 }
+}
+
+fn sync_mesh_hook(enabled : Bool) -> Unit {
+  if enabled {
+    hostapi::set_mesh_hook(fn(target_layer_id, phys_w, phys_h, clear, verts, n_verts, indices, n_indices, cmds, n_cmds) {
+      if n_verts < 0 || n_indices < 0 || n_cmds < 0 ||
+      n_verts > verts.length() / 4 || n_indices > indices.length() || n_cmds > cmds.length() / 24 {
+        false
+      } else {
+        let vp = if n_verts == 0 { ptr_null() } else { array_data_ptr(verts) }
+        let ip = if n_indices == 0 { ptr_null() } else { array_data_ptr(indices) }
+        let cp = if n_cmds == 0 { ptr_null() } else { array_data_ptr(cmds) }
+        mesh_draw_batch(
+          ui::current_window_id(),
+          target_layer_id,
+          phys_w,
+          phys_h,
+          bit(clear),
+          vp,
+          n_verts,
+          ip,
+          n_indices,
+          cp,
+          n_cmds,
+        ) != 0
+      }
+    })
+  } else {
+    hostapi::reset_mesh_hook()
+  }
 }
 
 pub fn install() -> Unit {
@@ -254,6 +303,8 @@ pub fn install() -> Unit {
   hostapi::set_native_shape(detached())
   hostapi::set_native_glyph_ink_bbox(bbox_detached())
   install_backdrop_warp_hooks()
+  cb.installed = true
+  sync_mesh_hook(mesh_supported() != 0)
 }
 
 pub extern "C" fn iv_remote_attach(parent : Ptr, label : Ptr, clear : Int) -> Int {

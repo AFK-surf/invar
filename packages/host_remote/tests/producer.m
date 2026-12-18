@@ -122,13 +122,14 @@ static void check_fallback_wake(const char *label) {
 static void draw(void) { draw_abi(IV_WIRE_V1, 0); }
 
 static BOOL v2_use_layer = NO;
+static BOOL v2_use_mesh = NO;
 
 static NSData *render_v2_ex(BOOL deliver_report) {
   if (!task) {
     task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@(consumer)];
     task.arguments = @[@(lease.epoch).stringValue, @(lease.generation).stringValue,
-                       v2_use_layer ? @"v2layer" : @"v2"];
+                       v2_use_mesh ? @"v2mesh" : (v2_use_layer ? @"v2layer" : @"v2")];
     task.standardInput = requests = [NSPipe pipe];
     task.standardOutput = answers = [NSPipe pipe];
     assert([task launchAndReturnError:NULL]);
@@ -1146,7 +1147,9 @@ int main(int argc, char **argv) {
       render_v2();
       iv_remote_retire(&lease, IV_RELEASED);
 
-      // (12a) > 2 MiB single LAYER_RENDER (8192 instances) rejected by guest hook.
+      // (12a) > 2 MiB single LAYER_RENDER (8192 instances) rejected by guest hook;
+      //       and without IV_CAP_MESH, mesh_supported() and texture_warp_supported() are both false.
+      assert(guest_status(25) == 0 && guest_status(26) == 0);
       guest_change(59);
       assert(guest_status(23) == 0);
 
@@ -1286,6 +1289,173 @@ int main(int argc, char **argv) {
       iv_remote_detach(1);
       graphics();
       puts("v2layer two-process layer_render (p3d, snapshot, N3, covered, backoff, 1000-inst) ok");
+    }
+
+    // 13) Wire v2 with IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH: two-process TextureWarp
+    //     (identity, warped, blurred, raw image rejected, 256x256 >2MiB rejected, target rejection,
+    //      chaos drop/delay final pixel match, 16x16 & 32x32 bandwidth measurement).
+    {
+      uint32_t mcaps = IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH;
+      iv_remote_sink bad_msink = {sizeof(bad_msink), IV_WIRE_V2, NULL, wake, enqueue, hit, IV_CAP_MESH};
+      assert(iv_remote_configure(&bad_msink, 13) == IV_UNSUPPORTED);
+
+      iv_remote_sink sink_mesh = {sizeof(sink_mesh), IV_WIRE_V2, NULL, wake, enqueue, hit, mcaps};
+      assert(iv_remote_configure(&sink_mesh, 13) == IV_OK);
+      assert(guest_status(25) == 1 && guest_status(26) == 1);
+      assert(iv_remote_attach((__bridge void *)parent, "v2mesh", 0) == 1);
+      assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
+      v2_use_mesh = YES;
+
+      // Initial warm-up frame
+      draw_abi(IV_WIRE_V2, mcaps);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+
+      // (13a) TextureWarp: identity (70), non-identity warp (71), non-identity + blur (72).
+      NSData *sha_id = nil, *sha_warp = nil, *sha_blur = nil;
+      int modes[3] = {70, 71, 72};
+      for (int m = 0; m < 3; ++m) {
+        guest_change(modes[m]);
+        assert(guest_status(27) == 1);
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        NSData *ans = render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        // Drain any remaining queued ops if truncated.
+        while (q_head < q_tail) {
+          if (pop_packet()) {
+            decode_current(IV_WIRE_V2, mcaps);
+            ans = render_v2();
+            iv_remote_retire(&lease, IV_RELEASED);
+          }
+        }
+        NSData *h = [ans subdataWithRange:NSMakeRange(0, 32)];
+        if (m == 0) sha_id = h;
+        else if (m == 1) sha_warp = h;
+        else sha_blur = h;
+      }
+      assert(![sha_id isEqualToData:sha_warp]);
+      assert(![sha_warp isEqualToData:sha_blur]);
+      assert(![sha_id isEqualToData:sha_blur]);
+
+      // (13b) TextureSource::raw(image_id) rejected & 256x256 grid (> 2 MiB) rejected.
+      guest_change(73);
+      assert(guest_status(29) == 1);
+      guest_change(76);
+      assert(guest_status(30) == 1);
+
+      // (13c) Chaos test: drop packets & delay reports across alternating warps, then settle on identity ->
+      //       final frame SHA-256 MUST equal clean sha_id!
+      {
+        for (int step = 0; step < 6; ++step) {
+          guest_change((step & 1) ? 71 : 70);
+          assert(guest_status(27) == 1);
+          iv_remote_invalidate(1);
+          draw_abi(IV_WIRE_V2, mcaps);
+          if (step == 1 || step == 3) {
+            // Simulate dropped packet (cancel lease without sending to consumer).
+            iv_remote_retire(&lease, IV_CANCELED);
+          } else {
+            // Delay report on even steps, deliver on odd.
+            render_v2_ex((step & 1) != 0);
+            iv_remote_retire(&lease, IV_RELEASED);
+          }
+        }
+        // Final clean identity frame with ack delivery:
+        guest_change(70);
+        assert(guest_status(27) == 1);
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        NSData *ans = render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        // One more frame if needed to flush any trailing acked state:
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        ans = render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        assert([[ans subdataWithRange:NSMakeRange(0, 32)] isEqualToData:sha_id]);
+      }
+
+      // (13d) Bandwidth measurement: 16x16 & 32x32 per-frame set (R=1 immediate ack & R=2 1-frame delayed ack).
+      {
+        size_t op16_r1 = 0, op16_r2 = 0, op32_r1 = 0, op32_r2 = 0;
+        // 16x16 R=1
+        guest_change(74);
+        assert(guest_status(27) == 1);
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        op16_r1 = frame.ops_bytes;
+        render_v2_ex(NO);  // delay ack for R=2
+        iv_remote_retire(&lease, IV_RELEASED);
+        // 16x16 R=2 (carries frame 1 + frame 2)
+        guest_change(74);
+        assert(guest_status(27) == 1);
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        op16_r2 = frame.ops_bytes;
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+
+        // 32x32 R=1
+        guest_change(75);
+        assert(guest_status(27) == 1);
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        op32_r1 = frame.ops_bytes;
+        render_v2_ex(NO);  // delay ack for R=2
+        iv_remote_retire(&lease, IV_RELEASED);
+        // 32x32 R=2 (carries frame 1 + frame 2)
+        guest_change(75);
+        assert(guest_status(27) == 1);
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        op32_r2 = frame.ops_bytes;
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+
+        printf("v2mesh bandwidth: 16x16 R1=%zu B R2=%zu B | 32x32 R1=%zu B R2=%zu B\n",
+               op16_r1, op16_r2, op32_r1, op32_r2);
+        assert(op16_r1 > 10000 && op16_r2 >= 2 * op16_r1);
+        assert(op32_r1 > 40000 && op32_r2 >= 2 * op32_r1);
+      }
+
+      // (13e) Target rejected via IV_OP_FAIL_MESH_BUDGET -> TextureWarp::set returns false,
+      //       NO gpu_surface_epoch bump!
+      {
+        uint32_t lid = (uint32_t)guest_status(28);
+        assert(lid > 0);
+        int ep_before = guest_status(113);
+        uint8_t fake_rep[40 + 12];
+        memset(fake_rep, 0, sizeof(fake_rep));
+        uint32_t ver = IV_REPORT_V1, cnt = 1;
+        uint64_t rep_ep = 13, rep_ops = last_dev_ops_applied;
+        uint32_t reason = IV_OP_FAIL_MESH_BUDGET, f1 = 0;
+        memcpy(fake_rep + 0, &ver, 4);
+        memcpy(fake_rep + 4, &cnt, 4);
+        memcpy(fake_rep + 8, &rep_ep, 8);
+        memcpy(fake_rep + 16, last_rep_buf + 16, 8);
+        memcpy(fake_rep + 24, &rep_ops, 8);
+        memcpy(fake_rep + 40, &reason, 4);
+        memcpy(fake_rep + 44, &f1, 4);
+        memcpy(fake_rep + 48, &lid, 4);
+        iv_remote_ops_report(fake_rep, sizeof(fake_rep));
+        assert(guest_status(113) == ep_before);  // NO reset!
+        guest_change(70);
+        assert(guest_status(27) == 0);  // TextureWarp::set returns false!
+      }
+
+      // Cleanup
+      guest_change(77);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, mcaps);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      assert(last_dev_layers == 0);
+      v2_use_mesh = NO;
+      stop();
+      iv_remote_detach(1);
+      graphics();
+      puts("v2mesh two-process TextureWarp (identity/warp/blur, raw/256 reject, chaos, bw, target-reject) ok");
     }
 
     // Attach a live surface inside a real NSWindow so at_window=1 resolves to a valid NSWindow.

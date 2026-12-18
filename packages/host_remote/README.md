@@ -10,9 +10,12 @@ On macOS the application owns the main loop. The UI runs on the main thread.
 1. Register an `iv_remote_sink` with `iv_remote_configure(&sink, epoch)`.
    Use a positive epoch, `sizeof(sink)`, `IV_WIRE_V1` (or `IV_WIRE_V2`), and
    `capabilities` (`0` by default; set `IV_CAP_SHADER` on `IV_WIRE_V2` to enable
-   custom shaders and shader targets, and `IV_CAP_SHADER | IV_CAP_LAYER` to also
-   enable `hostapi::layer_render` over the wire; older sinks without
-   `capabilities` or v1 sinks report `layer_supported() == false`). Enabling
+   custom shaders and shader targets, `IV_CAP_SHADER | IV_CAP_LAYER` to also
+   enable `hostapi::layer_render`, and `IV_CAP_MESH` (requires `IV_CAP_SHADER`)
+   to enable `hostapi::mesh_supported()` and `hostapi::mesh_draw_batch` over the
+   wire; older sinks without
+   `capabilities` or v1 sinks report `layer_supported() == false` and
+   `mesh_supported() == false`). Enabling
    `IV_CAP_SHADER` allows
    the guest to compile and execute fragment shaders on the device GPU (up to
    `IV_MAX_COMPILE_PER_PACKET` (4) new-source programs compile synchronously on
@@ -52,7 +55,19 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    event after a quiet period of `>= 2 * cooldown` allows early unblock on
    `LAYER_DROP` ack (so persistent failures cause at most two back-to-back
    events before exponential backoff), and successful `LAYER_RENDER` acks do
-   not reset cooldown. Readback (`ShaderTarget::read_rgba`) and
+   not reset cooldown. Granting `IV_CAP_MESH` (requires `IV_WIRE_V2` and
+   `IV_CAP_SHADER`) enables `IV_OP_MESH_DRAW` (single op `<= 2 MiB`, which fits
+   up to a ~228×228 `TextureWarp` grid; `1..64` commands, `vertex_count >= 1`,
+   per-command `index_count >= 3` and `% 3 == 0`, sum of command index counts
+   `<= n_indices`, all floats finite, reserved `c[23] == 0`, and source textures
+   restricted to `0` or target layers — image/stream `TextureSource::raw` returns
+   `false` even when `texture_warp_supported()` is true). Missing source layers
+   on the device bind the 1×1 transparent stand-in texture without failing the
+   op (`shader_mode == 1` produces opaque white on transparent input, matching
+   the standalone host). Existing non-BGRA8 or mipmapped targets are rebuilt as
+   BGRA8 without mipmaps and cleared. `IV_OP_FAIL_MESH_*` failures mark the
+   target layer rejected (same path as `SHADER_RUN`) and do not trigger
+   `LAYER_RENDER` cooldown or `OUTSIDE_GPU_RESET`. Readback (`ShaderTarget::read_rgba`) and
    `layer_upload_rgba` are unsupported over the remote wire. The record is copied.
    Keep the context alive until the last surface detaches. A null hit callback
    accepts the view bounds. A custom hit callback receives local points.

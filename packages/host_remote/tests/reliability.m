@@ -9,6 +9,7 @@ extern uint64_t iv_host_atlas_reset_count_for_test(void);
 extern void mb_text_set_scale(double);
 static int glyphs;
 static int outside_resets;
+static int mesh_sync_val = -1;
 static int lr_frame_mode;  // 0=off, 1=happy in-frame, 2=in-frame upload refused
 static int lr_frame_rc;
 static uint64_t lr_frame_resets_delta, lr_frame_gen_calls_delta;
@@ -24,6 +25,7 @@ void ivr_wheel(int a, double x, double y, double u, double v, int c) {}
 void ivr_key(int a, int b, int c) {}
 void ivr_text(int a, int b, const char *p, int c, int d, int e) {}
 void ivr_state(int a) {}
+void ivr_mesh_sync(int enabled) { mesh_sync_val = enabled; }
 void ivr_outside(int kind, int b, int c) {
   if (kind == 22) outside_resets++;
 }
@@ -61,8 +63,8 @@ static int receive_packet(void *ctx, const iv_gpu_lease *l, const uint8_t *data,
   }
   iv_frame *f = &received[i];
   f->struct_size = sizeof(*f);
-  static float rows[sizeof(scene) / sizeof(float)];
-  assert(iv_wire_decode(data, len, base, f, rows, sizeof(rows) / sizeof(float)) == IV_OK);
+  static float rows[IV_MAX_INSTANCES * IV_INSTANCE_FLOATS];
+  assert(iv_wire_decode(data, len, base, f, rows, IV_MAX_INSTANCES * IV_INSTANCE_FLOATS) == IV_OK);
   base->serial = f->serial;
   base->atlas_generation = f->atlas_generation;
   packets[i]++;
@@ -604,6 +606,221 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
   ivr_detach(1);
 }
 
+// Standalone apple_render.m:4085-4106 validation mirror for hook parity table.
+static int standalone_f32_exact_int(float f, int32_t *out) {
+  if (!(f == f) || f < -16777216.0f || f > 16777216.0f) return 0;
+  int32_t v = (int32_t)f;
+  if ((float)v != f) return 0;
+  *out = v;
+  return 1;
+}
+
+static int standalone_mesh_valid(int32_t target_layer_id, int32_t phys_w, int32_t phys_h,
+                                 const float *verts, int32_t n_verts,
+                                 const int32_t *indices, int32_t n_indices,
+                                 const float *cmds, int32_t n_cmds) {
+  if (target_layer_id <= 0 || phys_w <= 0 || phys_h <= 0) return 0;
+  if (n_verts < 0 || n_indices < 0 || n_cmds < 0) return 0;
+  if (n_verts > 0 && !verts) return 0;
+  if (n_indices > 0 && !indices) return 0;
+  if (n_cmds > 0 && !cmds) return 0;
+  int32_t target_tid = IV_LAYER_TEX_BASE + target_layer_id;
+  for (int32_t i = 0; i < n_cmds; i++) {
+    const float *c = cmds + (size_t)i * 24;
+    int32_t io = 0, ic = 0, bv = 0, t0 = 0, t1 = 0, bm = 0, sm = 0;
+    if (!standalone_f32_exact_int(c[0], &io) || !standalone_f32_exact_int(c[1], &ic) ||
+        !standalone_f32_exact_int(c[2], &bv) || !standalone_f32_exact_int(c[3], &t0) ||
+        !standalone_f32_exact_int(c[4], &t1) || !standalone_f32_exact_int(c[5], &bm) ||
+        !standalone_f32_exact_int(c[6], &sm)) return 0;
+    if (t0 == target_tid || t1 == target_tid) return 0;
+    if (bm < 0 || bm > 6 || sm < 0 || sm > 2) return 0;
+    if (ic < 3 || io < 0 || ic > n_indices - io || bv < 0 || bv >= n_verts) return 0;
+    int32_t max_rel = n_verts - bv;
+    for (int32_t k = 0; k < ic; k++) {
+      int32_t idx = indices[io + k];
+      if (idx < 0 || idx >= max_rel) return 0;
+    }
+  }
+  return 1;
+}
+
+static void mesh_draw_guest_tests(NSView *parent) {
+  const float verts[4 * 4] = {
+      0, 0, 0, 0,  16, 0, 1, 0,  16, 16, 1, 1,  0, 16, 0, 1,
+  };
+  const int32_t indices[6] = {0, 1, 2, 0, 2, 3};
+  float cmd[24] = {0};
+  cmd[0] = 0; cmd[1] = 6; cmd[2] = 0;
+  cmd[3] = (float)(IV_LAYER_TEX_BASE + 501);
+  cmd[7] = 1.0f; cmd[8] = 8; cmd[9] = 8; cmd[10] = 0.125f; cmd[11] = 0.125f;
+  cmd[20] = 1; cmd[21] = 1; cmd[22] = 1;
+
+  // (1) IV_CAP_MESH without IV_CAP_SHADER must be rejected by iv_remote_configure.
+  iv_remote_sink bad = {.struct_size = sizeof(bad), .abi_version = IV_WIRE_V2,
+                        .wake = notify, .packet = receive_packet, .capabilities = IV_CAP_MESH};
+  assert(iv_remote_configure(&bad, epoch + 1) == IV_UNSUPPORTED);
+
+  // (2) Without IV_CAP_MESH: ivr_mesh_supported()==0, sync==0, hook returns 0 and enqueues nothing!
+  uint64_t ep_nomesh = epoch + 1;
+  iv_remote_sink nomesh = {.struct_size = sizeof(nomesh), .abi_version = IV_WIRE_V2,
+                           .wake = notify, .packet = receive_packet,
+                           .capabilities = IV_CAP_SHADER | IV_CAP_LAYER};
+  assert(iv_remote_configure(&nomesh, ep_nomesh) == IV_OK);
+  assert(ivr_mesh_supported() == 0 && mesh_sync_val == 0);
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(ivr_mesh_draw_batch(1, 201, 16, 16, 1, verts, 4, indices, 6, cmd, 1) == 0);
+  assert(unacked_ops.count == 0);
+  ivr_detach(1);
+
+  // (3) With IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH:
+  uint64_t ep = epoch + 1;
+  iv_remote_sink cfg = {.struct_size = sizeof(cfg), .abi_version = IV_WIRE_V2,
+                        .wake = notify, .packet = receive_packet,
+                        .capabilities = IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH};
+  assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  assert(ivr_mesh_supported() == 1 && mesh_sync_val == 1);
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+
+  // (4) LAYER_DROP coalescing must stop at MESH_DRAW(L): [MESH(L), DROP(L), MESH(L), DROP(L)] all kept.
+  assert(ivr_mesh_draw_batch(1, 210, 16, 16, 1, verts, 4, indices, 6, cmd, 1) == 1);
+  ivr_layer_destroy(1, 210);
+  assert(ivr_mesh_draw_batch(1, 210, 16, 16, 1, verts, 4, indices, 6, cmd, 1) == 1);
+  ivr_layer_destroy(1, 210);
+  assert(unacked_ops.count == 4);
+  assert(unacked_ops[0]->op.kind == IV_OP_MESH_DRAW && unacked_ops[1]->op.kind == IV_OP_LAYER_DROP &&
+         unacked_ops[2]->op.kind == IV_OP_MESH_DRAW && unacked_ops[3]->op.kind == IV_OP_LAYER_DROP);
+  // Ack those 4 ops so window is clean.
+  feed_report(ep, 3, next_op_seq, 0, 0, NULL, NULL, NULL);
+  assert(unacked_ops.count == 0);
+
+  // (5) All 4 IV_OP_FAIL_MESH_* reason codes (13..16) -> rejected_layers, NO layer_blocked, NO OUTSIDE_GPU_RESET!
+  const uint32_t mesh_reasons[4] = {
+      IV_OP_FAIL_MESH_LIMIT, IV_OP_FAIL_MESH_BUDGET,
+      IV_OP_FAIL_MESH_PENDING, IV_OP_FAIL_MESH_INTERNAL,
+  };
+  for (int i = 0; i < 4; ++i) {
+    uint32_t lid = (uint32_t)(220 + i);
+    assert(ivr_mesh_draw_batch(1, (int)lid, 16, 16, 1, verts, 4, indices, 6, cmd, 1) == 1);
+    uint64_t qs = next_op_seq;
+    int resets0 = outside_resets;
+    uint32_t r[1] = {mesh_reasons[i]}, f1[1] = {0}, l1[1] = {lid};
+    feed_report(ep, 3, qs, 0, 1, r, f1, l1);
+    assert([rejected_layers containsObject:@(lid)]);
+    assert(!layer_blocked && outside_resets == resets0);
+    // Subsequent mesh_draw_batch on rejected layer returns 0.
+    assert(ivr_mesh_draw_batch(1, (int)lid, 16, 16, 1, verts, 4, indices, 6, cmd, 1) == 0);
+    // Destroy clears rejection.
+    ivr_layer_destroy(1, (int)lid);
+    assert(![rejected_layers containsObject:@(lid)]);
+    assert(ivr_mesh_draw_batch(1, (int)lid, 16, 16, 1, verts, 4, indices, 6, cmd, 1) == 1);
+    ivr_layer_destroy(1, (int)lid);
+    feed_report(ep, 3, next_op_seq, 0, 0, NULL, NULL, NULL);
+  }
+
+  // (6) Hook return-value parity table: standalone validation vs remote guest hook.
+  {
+    float nan_verts[16];
+    memcpy(nan_verts, verts, sizeof(verts));
+    nan_verts[0] = NAN;
+    int32_t neg_idx[6] = {0, 1, -1, 0, 2, 3};
+    int32_t oob_idx[6] = {0, 1, 4, 0, 2, 3};
+    float c_ic0[24], c_ic1[24], c_ic2[24], c_ic4[24], c_img[24], c_self[24], c_res[24];
+    float c_oob_io[24], c_bm7[24], c_sm3[24], c_overlap[48], c_65[65 * 24];
+    memcpy(c_ic0, cmd, sizeof(cmd)); c_ic0[1] = 0;
+    memcpy(c_ic1, cmd, sizeof(cmd)); c_ic1[1] = 1;
+    memcpy(c_ic2, cmd, sizeof(cmd)); c_ic2[1] = 2;
+    memcpy(c_ic4, cmd, sizeof(cmd)); c_ic4[1] = 4;
+    memcpy(c_img, cmd, sizeof(cmd)); c_img[3] = 7;
+    memcpy(c_self, cmd, sizeof(cmd)); c_self[3] = (float)(IV_LAYER_TEX_BASE + 240);
+    memcpy(c_res, cmd, sizeof(cmd)); c_res[23] = 1.0f;
+    memcpy(c_oob_io, cmd, sizeof(cmd)); c_oob_io[0] = 4; c_oob_io[1] = 3;
+    memcpy(c_bm7, cmd, sizeof(cmd)); c_bm7[5] = 7;
+    memcpy(c_sm3, cmd, sizeof(cmd)); c_sm3[6] = 3;
+    memcpy(c_overlap, cmd, sizeof(cmd)); memcpy(c_overlap + 24, cmd, sizeof(cmd));
+    for (int i = 0; i < 65; ++i) {
+      memcpy(c_65 + i * 24, cmd, sizeof(cmd));
+      c_65[i * 24 + 1] = 3;
+    }
+    struct {
+      const char *name;
+      const float *v; int nv;
+      const int32_t *idx; int ni;
+      const float *c; int nc;
+      int expect_standalone;
+      int expect_remote;
+    } tbl[] = {
+      {"valid",            verts,     4, indices, 6, cmd,       1,  1, 1},
+      {"ic=0",             verts,     4, indices, 6, c_ic0,     1,  0, 0},
+      {"ic=1",             verts,     4, indices, 6, c_ic1,     1,  0, 0},
+      {"ic=2",             verts,     4, indices, 6, c_ic2,     1,  0, 0},
+      {"ic=4_non_mult3",   verts,     4, indices, 6, c_ic4,     1,  1, 0},
+      {"n_cmds=0",         verts,     4, indices, 6, cmd,       0,  1, 0},
+      {"n_verts=0",        verts,     0, indices, 0, cmd,       0,  1, 0},
+      {"n_cmds=65",        verts,     4, indices, 6, c_65,      65, 1, 0},
+      {"nan_vert",         nan_verts, 4, indices, 6, cmd,       1,  1, 0},
+      {"image_tex0",       verts,     4, indices, 6, c_img,     1,  1, 0},
+      {"self_ref_tex0",    verts,     4, indices, 6, c_self,    1,  0, 0},
+      {"reserved_c23!=0",  verts,     4, indices, 6, c_res,     1,  1, 0},
+      {"io+ic_oob",        verts,     4, indices, 6, c_oob_io,  1,  0, 0},
+      {"idx_oob",          verts,     4, oob_idx, 6, cmd,       1,  0, 0},
+      {"neg_idx",          verts,     4, neg_idx, 6, cmd,       1,  0, 0},
+      {"bm=7",             verts,     4, indices, 6, c_bm7,     1,  0, 0},
+      {"sm=3",             verts,     4, indices, 6, c_sm3,     1,  0, 0},
+      {"sum_ic_exceeds",   verts,     4, indices, 6, c_overlap, 2,  1, 0},
+    };
+    for (size_t i = 0; i < sizeof(tbl) / sizeof(tbl[0]); ++i) {
+      int sa = standalone_mesh_valid(240, 16, 16, tbl[i].v, tbl[i].nv, tbl[i].idx, tbl[i].ni, tbl[i].c, tbl[i].nc);
+      int rm = ivr_mesh_draw_batch(1, 240, 16, 16, 1, tbl[i].v, tbl[i].nv, tbl[i].idx, tbl[i].ni, tbl[i].c, tbl[i].nc);
+      assert(sa == tbl[i].expect_standalone);
+      assert(rm == tbl[i].expect_remote);
+    }
+    ivr_layer_destroy(1, 240);
+    feed_report(ep, 3, next_op_seq, 0, 0, NULL, NULL, NULL);
+  }
+
+  // (7) Known limitation pinned: large scene (~6.2 MiB) + large ~1.9 MiB MESH_DRAW exceeds 8 MiB packet ->
+  //     op_count halves to 0, frame still succeeds, op stays at head of unacked_ops (HOL) until scene shrinks!
+  {
+    const uint32_t big_vc = 131060;  // 2,097,116 B (36 B under 2 MiB op cap)
+    float *big_v = calloc(big_vc * 4, sizeof(float));
+    assert(big_v);
+    assert(ivr_mesh_draw_batch(1, 250, 16, 16, 1, big_v, (int)big_vc, indices, 6, cmd, 1) == 1);
+    free(big_v);
+    assert(unacked_ops.count == 1);
+    // Max scene (24576 instances = 6.291 MB) + ~2.097 MB op + 168 B header > 8 MiB packet cap!
+    static float huge_scene[IV_MAX_INSTANCES][IV_INSTANCE_FLOATS];
+    memset(huge_scene, 0, sizeof(huge_scene));
+    for (int i = 0; i < IV_MAX_INSTANCES; ++i) {
+      huge_scene[i][2] = 2; huge_scene[i][3] = 2; huge_scene[i][11] = 1;
+      huge_scene[i][18] = 100; huge_scene[i][19] = 100;
+    }
+    IVSurface *s = surfaces[@(1)];
+    assert(s && s->host);
+    assert(iv_host_begin(s->host, 0, &s->target_bounds, &frame) == IV_OK);
+    current = drawing = s;
+    s->full = s->pending = 0;
+    frame_lost = mb_render_atlas_lost_bumps();
+    frame_text_gen = mb_text_generation_now();
+    ivr_present(*huge_scene, IV_MAX_INSTANCES, 0, 0, 0);
+    current = nil;
+    assert(result == IV_OK);
+    // Packet succeeded with 0 ops (op_count halved to 0); MESH_DRAW remains at head of unacked_ops (HOL)!
+    assert(received[1].instance_count == IV_MAX_INSTANCES && received[1].op_count == 0);
+    assert(unacked_ops.count == 1 && unacked_ops[0]->op.kind == IV_OP_MESH_DRAW);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    // Once scene shrinks to 0 instances, the ~1.92 MiB MESH_DRAW ships cleanly!
+    n = 0;
+    iv_remote_invalidate(1);
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    assert(received[1].op_count == 1);
+    iv_remote_retire(&last[1], IV_RELEASED);
+    ivr_layer_destroy(1, 250);
+    feed_report(ep, 3, next_op_seq, 0, 0, NULL, NULL, NULL);
+  }
+
+  ivr_detach(1);
+}
+
 int main(void) {
   @autoreleasepool {
     iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V1, NULL, notify, receive_packet};
@@ -618,6 +835,7 @@ int main(void) {
     iv_remote_set_diagnostic(NULL, NULL);
     ivr_detach(1);
     layer_render_atlas_and_reasons(parent);
-    puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons and idle wake ok");
+    mesh_draw_guest_tests(parent);
+    puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity and idle wake ok");
   }
 }

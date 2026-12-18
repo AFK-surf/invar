@@ -674,17 +674,20 @@ static void v2_ops(void) {
   {
     static char rsrc[64];
     static float rinst[2 * IV_INSTANCE_FLOATS];
+    static float rverts[4 * IV_MESH_VERT_FLOATS];
+    static uint32_t ridx[6];
+    static float rcmds[IV_MESH_CMD_FLOATS];
     uint32_t rng = 0x12345678U;
     iv_frame rf = f;
-    rf.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER;
+    rf.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH;
     rf.update_count = 0;
     rf.instance_count = 0;
     rf.op_count = 1;
     rf.ops_first_seq = 1;
-    for (int iter = 0; iter < 500; ++iter) {
+    for (int iter = 0; iter < 600; ++iter) {
       rng = rng * 1664525U + 1013904223U;
       iv_op rop = {0};
-      uint32_t kind = rng % 7;
+      uint32_t kind = rng % 8;
       rop.kind = kind;
       if (kind == IV_OP_PROGRAM) {
         rop.u.program.id = (rng >> 4) % 5;
@@ -727,6 +730,25 @@ static void v2_ops(void) {
         memset(rinst, 0, sizeof(rinst));
         if (((rng >> 20) & 7) == 0) rinst[0] = NAN;
         rop.u.layer_render.instances = ((rng >> 23) & 7) == 0 ? NULL : rinst;
+      } else if (kind == IV_OP_MESH_DRAW) {
+        uint32_t lsel = (rng >> 4) % 4;
+        rop.u.mesh_draw.layer = lsel == 0 ? 0 : (lsel == 3 ? 0xffffffU - IV_LAYER_TEX_BASE + 1 : lsel);
+        rop.u.mesh_draw.width = ((rng >> 6) % 5) == 0 ? 0 : (((rng >> 8) % 7) == 0 ? IV_MAX_SIDE + 1 : 16);
+        rop.u.mesh_draw.height = ((rng >> 10) % 5) == 0 ? 0 : 16;
+        rop.u.mesh_draw.flags = (rng >> 12) % 3;
+        rop.u.mesh_draw.vertex_count = ((rng >> 14) % 5) == 0 ? 0 : 4;
+        rop.u.mesh_draw.index_count = ((rng >> 16) % 5) == 0 ? 2 : 6;
+        rop.u.mesh_draw.command_count = ((rng >> 18) % 5) == 0 ? 0 : 1;
+        memset(rverts, 0, sizeof(rverts));
+        if (((rng >> 20) & 7) == 0) rverts[0] = NAN;
+        for (uint32_t k = 0; k < 6; ++k) ridx[k] = k % 4;
+        if (((rng >> 23) & 7) == 0) ridx[5] = 9;
+        memset(rcmds, 0, sizeof(rcmds));
+        rcmds[1] = 6.0f;
+        if (((rng >> 26) & 7) == 0) rcmds[23] = 1.0f;
+        rop.u.mesh_draw.verts = rverts;
+        rop.u.mesh_draw.indices = ridx;
+        rop.u.mesh_draw.cmds = rcmds;
       }
       iv_result chk = iv_wire_op_check(&rop);
       rf.ops = &rop;
@@ -851,6 +873,260 @@ static void v2_ops(void) {
     memcpy(copy, lp, ln);
     put(copy + lr_wire_off + 8 + 24, 0x7fc00000U);  // NaN in first float
     reject(copy, ln, &live_layer, IV_INVALID);
+  }
+  // 27) IV_OP_MESH_DRAW & IV_CAP_MESH: round-trip, unaligned read, byte truncation,
+  //     multiplication overflows, non-finite floats, non-integer fields, ic/io/bv/idx bounds,
+  //     sum_ic scan budget, c[23] reserved, self-ref, non-layer tex, flags reserved, cap gating.
+  {
+    const float verts[4 * IV_MESH_VERT_FLOATS] = {
+        0.0f, 0.0f, 0.0f, 0.0f,
+        16.0f, 0.0f, 1.0f, 0.0f,
+        16.0f, 16.0f, 1.0f, 1.0f,
+        0.0f, 16.0f, 0.0f, 1.0f,
+    };
+    const uint32_t indices[6] = {0, 1, 2, 0, 2, 3};
+    float cmd[IV_MESH_CMD_FLOATS] = {0};
+    cmd[0] = 0.0f;  // index_offset
+    cmd[1] = 6.0f;  // index_count
+    cmd[2] = 0.0f;  // base_vertex
+    cmd[3] = (float)(IV_LAYER_TEX_BASE + 501);  // tex0
+    cmd[4] = (float)(IV_LAYER_TEX_BASE + 502);  // tex1
+    cmd[5] = 0.0f;  // blend_mode
+    cmd[6] = 0.0f;  // shader_mode
+    cmd[7] = 1.0f;  // alpha
+    cmd[8] = 8.0f; cmd[9] = 8.0f; cmd[10] = 0.125f; cmd[11] = 0.125f;
+    cmd[20] = 1.0f; cmd[21] = 1.0f; cmd[22] = 1.0f;
+    cmd[23] = 0.0f;
+
+    iv_op mesh_op = {
+        .kind = IV_OP_MESH_DRAW,
+        .u.mesh_draw = {
+            .layer = 500, .width = 64, .height = 48, .flags = IV_MESH_FLAG_CLEAR,
+            .vertex_count = 4, .index_count = 6, .command_count = 1,
+            .verts = verts, .indices = indices, .cmds = cmd,
+        },
+    };
+    assert(iv_wire_op_check(&mesh_op) == IV_OK);
+
+    // IV_CAP_MESH without IV_CAP_SHADER must be rejected.
+    iv_frame bad_cap = f;
+    bad_cap.capabilities = IV_CAP_MESH;
+    bad_cap.op_count = 0;
+    bad_cap.ops_first_seq = 0;
+    bad_cap.ops = NULL;
+    assert(iv_wire_encode(&bad_cap, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
+
+    // IV_OP_MESH_DRAW without IV_CAP_MESH must be rejected.
+    iv_frame no_mcap = f;
+    no_mcap.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER;
+    no_mcap.op_count = 1;
+    no_mcap.ops_first_seq = 1;
+    no_mcap.ops = &mesh_op;
+    assert(iv_wire_encode(&no_mcap, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
+
+    // Round-trip with IV_CAP_SHADER | IV_CAP_MESH preceded by 1-byte-unaligned PROGRAM op.
+    const char *odd_src = "x";
+    iv_op pair[2] = {
+        {.kind = IV_OP_PROGRAM, .u.program = {.id = 9, .lang = IV_SHADER_LANG_MSL, .length = 1, .source = odd_src}},
+        mesh_op,
+    };
+    iv_frame mf = f;
+    mf.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_MESH;
+    mf.op_count = 2;
+    mf.ops_first_seq = 20;
+    mf.ops = pair;
+    uint8_t mp[4096];
+    size_t mn = 0;
+    assert(iv_wire_encode(&mf, quad, IV_INSTANCE_FLOATS, mp, sizeof(mp), &mn) == IV_OK);
+
+    // Receiver without IV_CAP_MESH rejects packet with IV_UNSUPPORTED (both header cap mismatch
+    // AND forged packet with header IV_CAP_MESH cleared carrying IV_OP_MESH_DRAW).
+    iv_base live_no_mesh = live2;
+    live_no_mesh.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER;
+    reject(mp, mn, &live_no_mesh, IV_UNSUPPORTED);
+    memcpy(copy, mp, mn);
+    put(copy + 12, IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER);
+    reject(copy, mn, &live_no_mesh, IV_UNSUPPORTED);
+
+    iv_base live_mesh = live2;
+    live_mesh.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_MESH;
+    iv_frame mout = {.struct_size = sizeof(mout)};
+    float minst[IV_INSTANCE_FLOATS];
+    assert(iv_wire_decode(mp, mn, &live_mesh, &mout, minst, IV_INSTANCE_FLOATS) == IV_OK);
+    assert(mout.op_count == 2 && mout.ops_first_seq == 20);
+    size_t moff = 0;
+    iv_op dec = {0};
+    assert(iv_wire_op_read(mout.ops_wire, mout.ops_bytes, &moff, &dec) == 1 && dec.kind == IV_OP_PROGRAM);
+    assert(iv_wire_op_read(mout.ops_wire, mout.ops_bytes, &moff, &dec) == 1 && dec.kind == IV_OP_MESH_DRAW);
+    assert(dec.u.mesh_draw.layer == 500 && dec.u.mesh_draw.width == 64 && dec.u.mesh_draw.height == 48 &&
+           dec.u.mesh_draw.flags == IV_MESH_FLAG_CLEAR && dec.u.mesh_draw.vertex_count == 4 &&
+           dec.u.mesh_draw.index_count == 6 && dec.u.mesh_draw.command_count == 1);
+    assert(((uintptr_t)dec.u.mesh_draw.verts_wire & 3U) != 0);
+    float dec_v[4 * IV_MESH_VERT_FLOATS];
+    uint32_t dec_i[6];
+    float dec_c[IV_MESH_CMD_FLOATS];
+    memcpy(dec_v, dec.u.mesh_draw.verts_wire, sizeof(dec_v));
+    memcpy(dec_i, dec.u.mesh_draw.indices_wire, sizeof(dec_i));
+    memcpy(dec_c, dec.u.mesh_draw.cmds_wire, sizeof(dec_c));
+    assert(memcmp(dec_v, verts, sizeof(dec_v)) == 0);
+    assert(memcmp(dec_i, indices, sizeof(dec_i)) == 0);
+    assert(memcmp(dec_c, cmd, sizeof(dec_c)) == 0);
+    assert(iv_wire_op_read(mout.ops_wire, mout.ops_bytes, &moff, &dec) == 0);
+
+    // Every byte truncation fails cleanly under ASan/UBSan.
+    for (size_t cut = 0; cut < mn; ++cut) reject(mp, cut, &live_mesh, IV_INVALID);
+
+    // Struct-level invalid/limit checks.
+    iv_op bad = mesh_op;
+    bad.u.mesh_draw.flags = 2;
+    assert(iv_wire_op_check(&bad) == IV_UNSUPPORTED);
+    bad = mesh_op; bad.u.mesh_draw.layer = 0;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    bad = mesh_op; bad.u.mesh_draw.layer = 0xffffffU - IV_LAYER_TEX_BASE + 1;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    bad = mesh_op; bad.u.mesh_draw.width = 0;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    bad = mesh_op; bad.u.mesh_draw.width = IV_MAX_SIDE + 1;
+    assert(iv_wire_op_check(&bad) == IV_LIMIT);
+    bad = mesh_op; bad.u.mesh_draw.vertex_count = 0;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    bad = mesh_op; bad.u.mesh_draw.command_count = 0;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    bad = mesh_op; bad.u.mesh_draw.command_count = IV_MAX_MESH_CMDS + 1;
+    assert(iv_wire_op_check(&bad) == IV_LIMIT);
+    bad = mesh_op; bad.u.mesh_draw.vertex_count = 1U << 28;  // vc * 16 wraps u32 to 0
+    assert(iv_wire_op_check(&bad) == IV_LIMIT);
+    bad = mesh_op; bad.u.mesh_draw.index_count = 1U << 30;   // ic * 4 wraps u32 to 0
+    assert(iv_wire_op_check(&bad) == IV_LIMIT);
+    bad = mesh_op; bad.u.mesh_draw.vertex_count = IV_MAX_MESH_DRAW_BYTES / 16U;
+    bad.u.mesh_draw.index_count = 6;
+    assert(iv_wire_op_check(&bad) == IV_LIMIT);
+
+    // Non-finite vertex float.
+    float nan_v[4 * IV_MESH_VERT_FLOATS];
+    memcpy(nan_v, verts, sizeof(nan_v));
+    nan_v[3] = NAN;
+    bad = mesh_op; bad.u.mesh_draw.verts = nan_v;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    nan_v[3] = INFINITY;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+
+    // Command field checks: non-finite, c[23] != 0, non-integer, negative, out-of-range bm/sm,
+    // self-ref, non-layer tex, ic=0/1/2/4, io+ic>index_count, bv>=vc, idx+bv>=vc.
+    float bc[IV_MESH_CMD_FLOATS];
+    memcpy(bc, cmd, sizeof(bc)); bc[7] = NAN;
+    bad = mesh_op; bad.u.mesh_draw.cmds = bc;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    memcpy(bc, cmd, sizeof(bc)); bc[23] = 1.0f;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    memcpy(bc, cmd, sizeof(bc)); bc[0] = 0.5f;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    memcpy(bc, cmd, sizeof(bc)); bc[2] = -1.0f;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    memcpy(bc, cmd, sizeof(bc)); bc[5] = 7.0f;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    memcpy(bc, cmd, sizeof(bc)); bc[6] = 3.0f;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    memcpy(bc, cmd, sizeof(bc)); bc[3] = (float)(IV_LAYER_TEX_BASE + 500);  // self-ref t0
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    memcpy(bc, cmd, sizeof(bc)); bc[4] = (float)(IV_LAYER_TEX_BASE + 500);  // self-ref t1
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    memcpy(bc, cmd, sizeof(bc)); bc[3] = 7.0f;  // image tex id rejected
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    memcpy(bc, cmd, sizeof(bc)); bc[4] = (float)IV_LAYER_TEX_BASE;  // boundary <= BASE rejected
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    memcpy(bc, cmd, sizeof(bc)); bc[3] = (float)(0xffffffU + 1U);  // > 0xffffff rejected
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    for (int bad_ic = 0; bad_ic <= 4; ++bad_ic) {
+      if (bad_ic == 3) continue;
+      memcpy(bc, cmd, sizeof(bc)); bc[1] = (float)bad_ic;
+      assert(iv_wire_op_check(&bad) == IV_INVALID);
+    }
+    memcpy(bc, cmd, sizeof(bc)); bc[0] = 4.0f; bc[1] = 3.0f;  // io+ic = 7 > 6
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    memcpy(bc, cmd, sizeof(bc)); bc[2] = 4.0f;  // bv == vc
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    memcpy(bc, cmd, sizeof(bc)); bc[2] = 1.0f;  // bv=1, max idx=3 -> 1+3 >= 4
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    uint32_t bad_idx[6] = {0, 1, 2, 0, 2, 4};
+    bad = mesh_op; bad.u.mesh_draw.indices = bad_idx;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    bad_idx[5] = UINT32_MAX;  // idx + bv u32 wraparound check
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+
+    // Sum of command index_count > total index_count (e.g. 64 cmds x full range) rejected.
+    float cmds64[IV_MAX_MESH_CMDS * IV_MESH_CMD_FLOATS];
+    for (int i = 0; i < IV_MAX_MESH_CMDS; ++i) memcpy(cmds64 + i * IV_MESH_CMD_FLOATS, cmd, sizeof(cmd));
+    bad = mesh_op; bad.u.mesh_draw.command_count = IV_MAX_MESH_CMDS; bad.u.mesh_draw.cmds = cmds64;
+    assert(iv_wire_op_check(&bad) == IV_LIMIT);
+
+    // Wire-level multiplication overflow & corrupted c[23] & out-of-range index.
+    uint32_t mops_off = (uint32_t)mp[156] | ((uint32_t)mp[157] << 8) |
+                        ((uint32_t)mp[158] << 16) | ((uint32_t)mp[159] << 24);
+    uint32_t mesh_wire_off = mops_off + 8 + 13;  // after odd PROGRAM op
+    memcpy(copy, mp, mn);
+    put(copy + mesh_wire_off + 8 + 16, 0x10000004U);  // vc * 16 wraps u32 to 64!
+    reject(copy, mn, &live_mesh, IV_LIMIT);
+    memcpy(copy, mp, mn);
+    put(copy + mesh_wire_off + 8 + 20, 0x40000006U);  // ic * 4 wraps u32 to 24!
+    reject(copy, mn, &live_mesh, IV_LIMIT);
+    // Corrupt c[23] on wire to 1.0f (0x3f800000).
+    uint32_t cmd_off = mesh_wire_off + 8 + 28 + 4 * 16 + 6 * 4;
+    memcpy(copy, mp, mn);
+    put(copy + cmd_off + 23 * 4, 0x3f800000U);
+    reject(copy, mn, &live_mesh, IV_INVALID);
+    // Corrupt last index on wire to 99.
+    memcpy(copy, mp, mn);
+    put(copy + mesh_wire_off + 8 + 28 + 4 * 16 + 5 * 4, 99U);
+    reject(copy, mn, &live_mesh, IV_INVALID);
+
+    // Wire-path multi-command (cc=2, cmd 1 has io=3 > 0) and overlong payload checks.
+    float cmds2[2 * IV_MESH_CMD_FLOATS];
+    memcpy(cmds2, cmd, sizeof(cmd));
+    memcpy(cmds2 + IV_MESH_CMD_FLOATS, cmd, sizeof(cmd));
+    cmds2[0] = 0.0f; cmds2[1] = 3.0f;
+    cmds2[IV_MESH_CMD_FLOATS + 0] = 3.0f; cmds2[IV_MESH_CMD_FLOATS + 1] = 3.0f;
+    iv_op mesh_op2 = mesh_op;
+    mesh_op2.u.mesh_draw.command_count = 2;
+    mesh_op2.u.mesh_draw.cmds = cmds2;
+    iv_frame mf2 = mf;
+    mf2.update_count = 0;
+    mf2.op_count = 1;
+    mf2.ops_first_seq = 22;
+    mf2.ops = &mesh_op2;
+    uint8_t mp2[2048];
+    size_t mn2 = 0;
+    assert(iv_wire_encode(&mf2, quad, IV_INSTANCE_FLOATS, mp2, sizeof(mp2), &mn2) == IV_OK);
+    assert(iv_wire_decode(mp2, mn2, &live_mesh, &mout, minst, IV_INSTANCE_FLOATS) == IV_OK);
+    uint32_t ops_off2 = (uint32_t)mp2[156] | ((uint32_t)mp2[157] << 8) |
+                        ((uint32_t)mp2[158] << 16) | ((uint32_t)mp2[159] << 24);
+    uint32_t idx_off2 = ops_off2 + 8 + 28 + 4 * 16;
+    uint32_t cmd1_off2 = idx_off2 + 6 * 4 + IV_MESH_CMD_FLOATS * 4;
+    // Out-of-range index inside command 1's [io..io+cnt) range (indices[3]).
+    memcpy(copy, mp2, mn2);
+    put(copy + idx_off2 + 3 * 4, 99U);
+    assert(iv_wire_decode(copy, mn2, &live_mesh, &mout, minst, IV_INSTANCE_FLOATS) == IV_INVALID);
+    // Invalid blend_mode (7.0f = 0x40e00000) in command 1.
+    memcpy(copy, mp2, mn2);
+    put(copy + cmd1_off2 + 5 * 4, 0x40e00000U);
+    assert(iv_wire_decode(copy, mn2, &live_mesh, &mout, minst, IV_INSTANCE_FLOATS) == IV_INVALID);
+    // Non-zero reserved slot c[23] (1.0f = 0x3f800000) in command 1.
+    memcpy(copy, mp2, mn2);
+    put(copy + cmd1_off2 + 23 * 4, 0x3f800000U);
+    assert(iv_wire_decode(copy, mn2, &live_mesh, &mout, minst, IV_INSTANCE_FLOATS) == IV_INVALID);
+    // Overlong op payload (+4 trailing zero bytes; packet size and l.pixels at offset 148 extended).
+    assert(mn2 + 4 <= sizeof(copy));
+    memcpy(copy, mp2, mn2);
+    memset(copy + mn2, 0, 4);
+    uint32_t op_pay2 = (uint32_t)mp2[ops_off2 + 4] | ((uint32_t)mp2[ops_off2 + 5] << 8) |
+                       ((uint32_t)mp2[ops_off2 + 6] << 16) | ((uint32_t)mp2[ops_off2 + 7] << 24);
+    uint32_t pix_off2 = (uint32_t)mp2[148] | ((uint32_t)mp2[149] << 8) |
+                        ((uint32_t)mp2[150] << 16) | ((uint32_t)mp2[151] << 24);
+    assert(pix_off2 == mn2);
+    put(copy + 16, (uint32_t)(mn2 + 4));
+    put(copy + ops_off2 + 4, op_pay2 + 4);
+    put(copy + 148, pix_off2 + 4);
+    assert(iv_wire_decode(copy, mn2 + 4, &live_mesh, &mout, minst, IV_INSTANCE_FLOATS) == IV_INVALID);
   }
 }
 
