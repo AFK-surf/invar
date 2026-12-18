@@ -1,0 +1,1202 @@
+// Unit tests for `ui::effect_layer` (FakeHost GPU operation counting, caching, nesting,
+// GPU reset, picture decode invalidation, snapshot reuse, scroll invariance, lifecycle cleanup,
+// host fallback, and mutual replacement with `perspective_3d`).
+
+import "hostapi"
+import "shader_source"
+import "signals"
+import "view"
+
+fn el_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    abort("effect_layer_test: " + msg)
+  }
+}
+
+fn el_dummy_shader() -> CustomShader {
+  let src = shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }")
+  match CustomShader::compile(src) {
+    Some(sh) => sh
+    Option::None => abort("effect_layer_test: failed to compile dummy shader")
+  }
+}
+
+fn el_count_kind4_with_tex(sc : Scene, tid : Int) -> Int {
+  let mut n = 0
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if (sc.inst[b + 5] - 4.0f).abs() < 0.01f && ((sc.inst[b + 20].to_double() + 0.5).to_int() == tid) {
+      n += 1
+    }
+  }
+  n
+}
+
+fn el_find_kind4_with_tex(sc : Scene, tid : Int) -> Int {
+  for i in 0..<sc.ninst {
+    let b = i * inst_size
+    if (sc.inst[b + 5] - 4.0f).abs() < 0.01f && ((sc.inst[b + 20].to_double() + 0.5).to_int() == tid) {
+      return b
+    }
+  }
+  -1
+}
+
+test "ui: effect_layer none, uniform-only vs content-only caching, settle, and hidden handle" {
+  let layer_renders = [0]
+  let shader_runs = [0]
+  let last_inputs : Array[Int] = []
+  let last_uniforms : Array[Double] = []
+  let active = signals::signal(false)
+  let hidden = signals::signal(false)
+  let u0 = signals::signal(1.0)
+  let hot = signals::signal(false)
+  let handle_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(20.0, 30.0).width(100.0).height(60.0).ground(rgba(200, 60, 60, 255))
+        let h = effect_layer(card, fn() {
+          if !active.get() {
+            return Effect::none()
+          }
+          match sh_ref.v {
+            Some(sh) => {
+              let eff = Effect::shader(sh, uniforms=[u0.get()])
+              if hidden.get() { eff.hidden() } else { eff }
+            }
+            Option::None => Effect::none()
+          }
+        })
+        handle_ref.v = Some(h)
+        card.box(fn(inner : view::View) -> Unit {
+          inner
+          .over_xy(10.0, 10.0)
+          .width(30.0)
+          .height(20.0)
+          .ground(fn() { if hot.get() { rgba(40, 220, 100, 255) } else { rgba(255, 255, 255, 255) } })
+        })
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) -> Bool {
+    layer_renders[0] = layer_renders[0] + 1
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(
+      _pid : Int,
+      _out : Int,
+      _pw : Int,
+      _ph : Int,
+      ubuf : FixedArray[Double],
+      nu : Int,
+      tbuf : FixedArray[Int],
+      nt : Int,
+      _flags : Int,
+    ) -> Bool {
+      shader_runs[0] = shader_runs[0] + 1
+      last_inputs.clear()
+      for i in 0..<nt {
+        last_inputs.push(tbuf[i])
+      }
+      last_uniforms.clear()
+      for i in 0..<nu {
+        last_uniforms.push(ubuf[i])
+      }
+      true
+    },
+  )
+  let sh = el_dummy_shader()
+  sh_ref.v = Some(sh)
+  let el = match handle_ref.v {
+    Some(h) => h
+    Option::None => abort("missing handle")
+  }
+
+  // 1. Effect::none(): zero offscreen work, live counts 0.
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 0 && shader_runs[0] == 0, "Effect::none must do 0 GPU ops")
+  el_check(!el.is_active() && el.texture_id() == 0 && el.source_texture_id() == 0, "inactive handle must report 0")
+  el_check(effect_layer_live_count() == 0 && perspective_live_count() == 0 && shader_target_live_count() == 0, "0 live layers when none")
+
+  // 2. Activate shader: 1 layer_render + 1 shader_run, handle populated, kind==4 emitted.
+  active.set(true)
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 1 && shader_runs[0] == 1, "first active frame: 1 layer_render + 1 shader_run (got \{layer_renders[0]}/\{shader_runs[0]})")
+  el_check(el.is_active(), "handle must be active")
+  el_check(el.texture_id() > hostapi::layer_tex_base && el.source_texture_id() > hostapi::layer_tex_base, "handle texture ids must be valid")
+  el_check(el.texture_id() != el.source_texture_id(), "output and source texture ids must differ")
+  el_check(last_inputs.length() == 1 && last_inputs[0] == el.source_texture_id(), "invar_tex0 must be source_texture_id")
+  let (pw, ph) = el.phys_size()
+  let (rx, ry, rw, rh) = el.rect()
+  el_check(pw == 200 && ph == 120 && el.scale() == 2.0, "phys_size/scale mismatch: \{pw}x\{ph} @ \{el.scale()}")
+  el_check(rx == 20.0 && ry == 30.0 && rw == 100.0 && rh == 60.0, "rect mismatch: \{rx},\{ry},\{rw},\{rh}")
+  el_check(effect_layer_live_count() == 2 && perspective_live_count() == 0 && shader_target_live_count() == 0, "live counts: eff=2 (src+out) persp=0 st=0")
+  el_check(el_count_kind4_with_tex(t.scene(), el.texture_id()) == 1, "must emit 1 kind==4 quad sampling output texture")
+
+  // 3. Stationary: no extra host frame requested, assert_idle succeeds, and subsequent frames do 0 GPU ops.
+  el_check(!t.frame_as_host(), "stationary active effect must not request an unasked host frame")
+  t.assert_idle()
+  let lr_s = layer_renders[0]
+  let sr_s = shader_runs[0]
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == lr_s && shader_runs[0] == sr_s, "stationary frames must not re-render or re-run shader")
+
+  // 4. Uniform-only change: 0 layer_render, +1 shader_run.
+  u0.set(2.5)
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == lr_s && shader_runs[0] == sr_s + 1, "uniform-only change: 0 layer_render + 1 shader_run (got +\{layer_renders[0] - lr_s}/+\{shader_runs[0] - sr_s})")
+  el_check(last_uniforms.length() == 1 && last_uniforms[0] == 2.5, "uniform value forwarded")
+
+  // 5. Content-only change: +1 layer_render, +1 shader_run.
+  let lr_c = layer_renders[0]
+  let sr_c = shader_runs[0]
+  hot.set(true)
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == lr_c + 1 && shader_runs[0] == sr_c + 1, "content change: +1 layer_render +1 shader_run")
+
+  // 6. Hidden mode: still active, handle valid, but 0 in-place kind==4 emitted.
+  hidden.set(true)
+  t.frame(ms=16.0)
+  el_check(el.is_active() && el.texture_id() > hostapi::layer_tex_base, "hidden effect stays active with valid texture_id")
+  el_check(el_count_kind4_with_tex(t.scene(), el.texture_id()) == 0, "hidden effect must not emit in-place kind==4 quad")
+
+  // 7. Return to Effect::none(): releases layers cleanly.
+  active.set(false)
+  t.frame(ms=16.0)
+  el_check(!el.is_active() && effect_layer_live_count() == 0, "Effect::none releases effect layer")
+
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer rebuilds on resize, scale change, and outside_gpu_reset" {
+  let layer_renders = [0]
+  let shader_runs = [0]
+  let box_w = signals::signal(80.0)
+  let active = signals::signal(false)
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let handle_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(10.0, 10.0).width(fn() { Some(box_w.get()) }).height(50.0).ground(rgba(120, 180, 240, 255))
+        handle_ref.v = Some(
+          effect_layer(card, fn() {
+            if !active.get() { return Effect::none() }
+            match sh_ref.v {
+              Some(sh) => Effect::shader(sh)
+              Option::None => Effect::none()
+            }
+          }),
+        )
+      })
+    },
+    w=220.0,
+    h=120.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) -> Bool {
+    layer_renders[0] = layer_renders[0] + 1
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _t : FixedArray[Int], _nt : Int, _f : Int) -> Bool {
+      shader_runs[0] = shader_runs[0] + 1
+      true
+    },
+  )
+  let sh = el_dummy_shader()
+  sh_ref.v = Some(sh)
+  active.set(true)
+  box_w.set(81.0)
+  t.frame(ms=16.0)
+  let el = match handle_ref.v {
+    Some(h) => h
+    Option::None => abort("missing handle")
+  }
+  el_check(layer_renders[0] == 1 && shader_runs[0] == 1 && el.phys_size() == (81, 50), "initial build")
+
+  // Resize box -> rebuilds.
+  box_w.set(120.0)
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 2 && shader_runs[0] == 2 && el.phys_size() == (120, 50), "resize rebuilds")
+
+  // Scale change -> rebuilds.
+  t.set_scale(2.0)
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 3 && shader_runs[0] == 3 && el.phys_size() == (240, 100) && el.scale() == 2.0, "scale change rebuilds")
+
+  // Idle frame -> 0 GPU ops.
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 3 && shader_runs[0] == 3, "idle reuses cache")
+
+  // GPU reset -> wakes host frame and re-renders + re-runs shader.
+  on_outside(outside_gpu_reset, 0, 0)
+  let drew = t.frame_as_host()
+  el_check(drew, "outside_gpu_reset must request a host frame")
+  el_check(layer_renders[0] == 4 && shader_runs[0] == 4, "outside_gpu_reset must re-render and re-run shader (got \{layer_renders[0]}/\{shader_runs[0]})")
+
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer re-renders when subtree image finishes decoding or reloads under same tex_id" {
+  let layer_renders = [0]
+  let shader_runs = [0]
+  let seen_img_tid = [0]
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let active = signals::signal(false)
+  let src = "test/effect-layer-pic.png"
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(10.0, 10.0).width(80.0).height(80.0).ground(rgba(30, 30, 30, 255))
+        let _ = effect_layer(card, fn() {
+          if !active.get() {
+            return Effect::none()
+          }
+          match sh_ref.v {
+            Some(sh) => Effect::shader(sh)
+            Option::None => Effect::none()
+          }
+        })
+        card.box(fn(img : view::View) -> Unit {
+          img.over_xy(10.0, 10.0).width(40.0).height(40.0).image((src, "", 0))
+        })
+      })
+    },
+    w=140.0,
+    h=140.0,
+    scale=1.0,
+    images=[(src, 40, 40)],
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, inst, cnt) -> Bool {
+    layer_renders[0] = layer_renders[0] + 1
+    seen_img_tid[0] = 0
+    for i in 0..<cnt {
+      let b = i * inst_size
+      if (inst[b + 5] - 4.0f).abs() < 0.01f {
+        seen_img_tid[0] = (inst[b + 20].to_double() + 0.5).to_int()
+      }
+    }
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _t : FixedArray[Int], _nt : Int, _f : Int) -> Bool {
+      shader_runs[0] = shader_runs[0] + 1
+      true
+    },
+  )
+  // 1. Seed a pending (state = 0) image decode: frame 1 renders without the decoded quad.
+  let pending = ImageEntry::{
+    id: 777,
+    px: 256,
+    state: 0,
+    w: 40.0,
+    h: 40.0,
+    ow: 40.0,
+    oh: 40.0,
+    used: g().frame_no,
+    ready_at: -1.0e9,
+    follows: Option::None,
+    mover: Mover::new(),
+    fade_told: true,
+  }
+  image_cache.set(src, [pending])
+  image_by_id.set(777, (src, pending))
+
+  let sh = el_dummy_shader()
+  sh_ref.v = Some(sh)
+  active.set(true)
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 1 && shader_runs[0] == 1, "frame 1 renders with pending image")
+  el_check(seen_img_tid[0] == 0, "pending image has not emitted kind==4 yet")
+
+  // 2. Image finishes decoding after frame 1 (state 0 -> 1): layer must re-render.
+  let ready = ImageEntry::{ ..pending, state: 1 }
+  image_cache.set(src, [ready])
+  image_by_id.set(777, (src, ready))
+  paint_watch_of().touch()
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 2 && shader_runs[0] == 2 && seen_img_tid[0] == 777, "decoded image must trigger layer re-render (renders=\{layer_renders[0]}, tid=\{seen_img_tid[0]})")
+
+  // 3. Idle frame with unchanged decoded image: 0 extra renders.
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 2 && shader_runs[0] == 2, "idle frame reuses layer")
+
+  // 4. Image re-decode / eviction reload under the SAME tex_id (instance bytes identical!): must still re-render!
+  let entry2 = ImageEntry::{ ..ready, ready_at: -5.0e8 }
+  image_cache.set(src, [entry2])
+  image_by_id.set(777, (src, entry2))
+  paint_watch_of().touch()
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 3 && shader_runs[0] == 3, "same-id image reload with identical instances must re-render layer (got \{layer_renders[0]}/\{shader_runs[0]})")
+
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: nested effect_layer executes inner then outer in the same frame" {
+  let order : Array[Int] = []
+  let active = signals::signal(false)
+  let inner_hot = signals::signal(false)
+  let sh_in_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let sh_out_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let h_in_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let h_out_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(outer : view::View) -> Unit {
+        outer.over_xy(10.0, 10.0).width(140.0).height(100.0).ground(rgba(40, 40, 60, 255))
+        h_out_ref.v = Some(
+          effect_layer(outer, fn() {
+            if !active.get() { return Effect::none() }
+            match sh_out_ref.v {
+              Some(sh) => Effect::shader(sh)
+              Option::None => Effect::none()
+            }
+          }),
+        )
+        outer.box(fn(inner : view::View) -> Unit {
+          inner
+          .over_xy(20.0, 20.0)
+          .width(80.0)
+          .height(50.0)
+          .ground(fn() { if inner_hot.get() { rgba(240, 200, 40, 255) } else { rgba(80, 200, 240, 255) } })
+          h_in_ref.v = Some(
+            effect_layer(inner, fn() {
+              if !active.get() { return Effect::none() }
+              match sh_in_ref.v {
+                Some(sh) => Effect::shader(sh)
+                Option::None => Effect::none()
+              }
+            }),
+          )
+        })
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) -> Bool { true }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _t : FixedArray[Int], _nt : Int, _f : Int) -> Bool {
+      order.push(pid)
+      true
+    },
+  )
+  let sh_in = el_dummy_shader()
+  let sh_out = el_dummy_shader()
+  sh_in_ref.v = Some(sh_in)
+  sh_out_ref.v = Some(sh_out)
+  active.set(true)
+  t.frame(ms=16.0)
+  el_check(order.length() == 2 && order[0] == sh_in.id() && order[1] == sh_out.id(), "frame 1 must run inner then outer shader (len=\{order.length()})")
+
+  // Mutating inner content must re-run inner THEN outer in the SAME frame (0-frame latency).
+  order.clear()
+  inner_hot.set(true)
+  t.frame(ms=16.0)
+  el_check(order.length() == 2 && order[0] == sh_in.id() && order[1] == sh_out.id(), "inner content change must re-run inner then outer in same frame (len=\{order.length()})")
+
+  sh_in.destroy()
+  sh_out.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer snapshot reuse, whole-pixel scroll invariance, and offscreen scroll roundtrip" {
+  let layer_renders = [0]
+  let shader_runs = [0]
+  let active = signals::signal(false)
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let handle_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let root_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let sc = view::Scroll::list()
+  let snap_seen_out = [false]
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root_ref.v = Some(root)
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(vp : view::View) -> Unit {
+        vp.fill().scrolls(
+          sc,
+          fn(content : view::View) -> Unit {
+            content.box(fn(sp : view::View) -> Unit { sp.width(1.0).height(40.0) })
+            content.box(fn(card : view::View) -> Unit {
+              card
+              .width(80.0)
+              .height(40.0)
+              .ground(rgba(100, 200, 140, 255))
+              handle_ref.v = Some(
+                effect_layer(card, fn() {
+                  if !active.get() { return Effect::none() }
+                  match sh_ref.v {
+                    Some(sh) => Effect::shader(sh)
+                    Option::None => Effect::none()
+                  }
+                }),
+              )
+            })
+            content.box(fn(tail : view::View) -> Unit { tail.width(1.0).height(800.0) })
+          },
+          fades=false,
+        )
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  let last_lr_info : Array[String] = []
+  let prev_inst : Array[Float] = []
+  ext.layer_render = fn(id, pw, ph, _sc, inst, cnt) -> Bool {
+    if id >= perspective_id_min && id <= perspective_id_max {
+      layer_renders[0] = layer_renders[0] + 1
+      let mut diff = ""
+      if !prev_inst.is_empty() && cnt * inst_size == prev_inst.length() {
+        for j in 0..<(cnt * inst_size) {
+          if inst[j] != prev_inst[j] {
+            diff = diff + " [\{j}:\{prev_inst[j].to_double()}->\{inst[j].to_double()}]"
+          }
+        }
+      }
+      prev_inst.clear()
+      for j in 0..<(cnt * inst_size) {
+        prev_inst.push(inst[j])
+      }
+      last_lr_info.push("\{pw}x\{ph} cnt=\{cnt}\{diff}")
+    } else if id >= snapshot_id_min && id < perspective_id_min {
+      // Snapshot capture of ancestor: verify it contains the effect output quad!
+      match handle_ref.v {
+        Some(el) => {
+          let tid = el.texture_id()
+          for i in 0..<cnt {
+            let b = i * inst_size
+            if (inst[b + 5] - 4.0f).abs() < 0.01f && ((inst[b + 20].to_double() + 0.5).to_int() == tid) {
+              snap_seen_out[0] = true
+            }
+          }
+        }
+        Option::None => ()
+      }
+    }
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _t : FixedArray[Int], _nt : Int, _f : Int) -> Bool {
+      shader_runs[0] = shader_runs[0] + 1
+      true
+    },
+  )
+  let sh = el_dummy_shader()
+  sh_ref.v = Some(sh)
+  active.set(true)
+  t.frame(ms=16.0)
+  let el = match handle_ref.v {
+    Some(h) => h
+    Option::None => abort("missing handle")
+  }
+  el_check(layer_renders[0] == 1 && shader_runs[0] == 1, "initial frame")
+
+  // 1. capture_node_snapshot on ancestor: contains effect output quad, does NOT bump window counts or bust cache!
+  let root_v = match root_ref.v {
+    Some(rv) => rv
+    Option::None => abort("missing root")
+  }
+  match capture_node_snapshot(root_v, scale=1.0) {
+    Some(snap) => snap.release()
+    Option::None => abort("capture_node_snapshot returned None")
+  }
+  el_check(snap_seen_out[0], "ancestor capture_node_snapshot must include effect output quad")
+  el_check(layer_renders[0] == 1 && shader_runs[0] == 1, "snapshot must not re-render effect layer or re-run shader")
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 1 && shader_runs[0] == 1, "window frame after snapshot must still hit cache")
+
+  // 2. Ancestor whole-pixel scroll: 0 extra GPU ops, quad moves with scroll!
+  sc.put(20.0)
+  t.frame(ms=16.0)
+  let info_s = last_lr_info.join("; ")
+  el_check(layer_renders[0] == 1 && shader_runs[0] == 1, "whole-pixel scroll must not re-render or re-run shader (got \{layer_renders[0]}/\{shader_runs[0]}, info=\{info_s})")
+  let q_idx = el_find_kind4_with_tex(t.scene(), el.texture_id())
+  el_check(q_idx >= 0 && (t.scene().inst[q_idx + 1].to_double() - 20.0).abs() < 0.01, "quad must follow scroll to y=20")
+
+  // 3. Scroll completely off window and back: returns cleanly.
+  sc.put(500.0)
+  t.frame(ms=16.0)
+  sc.put(10.0)
+  t.frame(ms=16.0)
+  let q_back = el_find_kind4_with_tex(t.scene(), el.texture_id())
+  el_check(q_back >= 0 && (t.scene().inst[q_back + 1].to_double() - 30.0).abs() < 0.01, "quad must reappear at y=30 after scrolling back")
+
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer lifecycle cleanup, replacement with perspective_3d, and host fallback" {
+  let allow_layer = signals::signal(false)
+  let fail_render = signals::signal(false)
+  let show_card = signals::signal(true)
+  let active = signals::signal(false)
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let handle_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let card_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(clip_p : view::View) -> Unit {
+        clip_p.over_xy(5.0, 5.0).width(70.0).height(65.0).clips(true)
+        clip_p.show(fn() { show_card.get() }, fn(card : view::View) -> Unit {
+          card_ref.v = Some(card)
+          card.over_xy(5.0, 5.0).width(80.0).height(60.0).ground(rgba(220, 80, 60, 255))
+          handle_ref.v = Some(
+            effect_layer(card, fn() {
+              if !active.get() { return Effect::none() }
+              match sh_ref.v {
+                Some(sh) => Effect::shader(sh)
+                Option::None => Effect::none()
+              }
+            }),
+          )
+        })
+      })
+    },
+    w=160.0,
+    h=120.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { allow_layer.get() }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) -> Bool { !fail_render.get() }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _t : FixedArray[Int], _nt : Int, _f : Int) -> Bool { true },
+  )
+  let sh = el_dummy_shader()
+  sh_ref.v = Some(sh)
+  active.set(true)
+
+  // 1. Host lacks layer hook: effect_layer_supported() == false, is_active() == false, flat fallback.
+  el_check(!effect_layer_supported(), "effect_layer_supported must be false when host lacks layer hook")
+  t.frame(ms=16.0)
+  let el = match handle_ref.v {
+    Some(h) => h
+    Option::None => abort("missing handle")
+  }
+  el_check(!el.is_active() && effect_layer_live_count() == 0, "no layer support -> inactive and 0 live layers")
+
+  // 2. Host layer_render fails (e.g. box exceeds host max texture limit): flat fallback, is_active() == false,
+  // and ancestor clip (x1=75) must be restored onto the flat-rendered card instance (kills M6).
+  allow_layer.set(true)
+  fail_render.set(true)
+  paint_watch_of().touch()
+  t.frame(ms=16.0)
+  el_check(effect_layer_supported() && !el.is_active(), "layer_render failure -> inactive flat fallback")
+  let mut fallback_clipped = false
+  let sc_fb = t.scene()
+  for i in 0..<sc_fb.ninst {
+    let b = i * inst_size
+    if (sc_fb.inst[b + 0].to_double() - 10.0).abs() < 0.5 && (sc_fb.inst[b + 2].to_double() - 80.0).abs() < 0.5 {
+      if (sc_fb.inst[b + 18].to_double() - 75.0).abs() < 1.0 {
+        fallback_clipped = true
+      }
+    }
+  }
+  el_check(fallback_clipped, "M6: layer_render failure must restore ancestor clip (x1=75) on flat subtree")
+
+  // 3. Host succeeds -> active; then replace with perspective_3d on same node -> releases effect layer.
+  fail_render.set(false)
+  paint_watch_of().touch()
+  t.frame(ms=16.0)
+  el_check(el.is_active() && effect_layer_live_count() == 2 && perspective_live_count() == 0, "effect active")
+
+  let cv = match card_ref.v {
+    Some(v) => v
+    Option::None => abort("missing card")
+  }
+  perspective_3d(cv, fn() { Perspective3D::of(rotate_y=0.3, perspective=500.0) })
+  t.frame(ms=16.0)
+  el_check(!el.is_active() && effect_layer_live_count() == 0 && perspective_live_count() == 1, "perspective_3d replaces effect_layer cleanly")
+
+  // 4. Replace back with effect_layer on same node -> releases perspective layer.
+  let el2 = effect_layer(cv, fn() { Effect::shader(sh) })
+  t.frame(ms=16.0)
+  el_check(el2.is_active() && effect_layer_live_count() == 2 && perspective_live_count() == 0, "effect_layer replaces perspective_3d cleanly")
+
+  // 5. Unmount -> counts return to 0.
+  show_card.set(false)
+  t.frame(ms=16.0)
+  el_check(effect_layer_live_count() == 0 && perspective_live_count() == 0 && shader_target_live_count() == 0, "unmount returns all counts to 0")
+
+  // 6. Repeated effect_layer on same node + perspective_clear_window / reset_globals / Tester::end_run cleanup.
+  show_card.set(true)
+  t.frame(ms=16.0)
+  let cv2 = match card_ref.v {
+    Some(v) => v
+    Option::None => abort("missing card2")
+  }
+  let el_a = effect_layer(cv2, fn() { Effect::shader(sh) })
+  t.frame(ms=16.0)
+  el_check(el_a.is_active() && effect_layer_live_count() == 2, "first effect_layer active")
+  let el_b = effect_layer(cv2, fn() { Effect::shader(sh) })
+  t.frame(ms=16.0)
+  el_check(!el_a.is_active() && el_b.is_active() && effect_layer_live_count() == 2, "repeated effect_layer replaces previous cleanly")
+  perspective_clear_window(window_now.now)
+  el_check(effect_layer_live_count() == 0 && perspective_live_count() == 0 && shader_target_live_count() == 0, "window_gone clears all live counts")
+
+  let el_c = effect_layer(cv2, fn() { Effect::shader(sh) })
+  t.frame(ms=16.0)
+  el_check(el_c.is_active() && effect_layer_live_count() == 2 && el_c.rev() > 0, "re-activated before images_reset")
+  images_reset()
+  el_check(!el_c.is_active() && el_c.texture_id() == 0 && el_c.rev() == 0 && effect_layer_live_count() == 0, "images_reset clears handle state and live count")
+  sh.destroy()
+  t.dispose()
+  el_check(effect_layer_live_count() == 0 && perspective_live_count() == 0 && shader_target_live_count() == 0, "Tester::dispose returns all counts to 0")
+}
+
+test "ui: effect_layer clips subtree to layer bounds without rm_cull_block" {
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let captured_cnt = [0]
+  let active = signals::signal(false)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(20.0, 20.0).width(60.0).height(40.0).ground(rgba(40, 80, 120, 255))
+        let _ = effect_layer(card, fn() {
+          if !active.get() { return Effect::none() }
+          match sh_ref.v {
+            Some(sh) => Effect::shader(sh)
+            Option::None => Effect::none()
+          }
+        })
+        // Child placed far outside the card's 60x40 bounds: must be culled by the layer clip!
+        card.box(fn(far : view::View) -> Unit {
+          far.over_xy(500.0, 500.0).width(30.0).height(30.0).ground(rgba(255, 0, 0, 255))
+        })
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, cnt) -> Bool {
+    captured_cnt[0] = cnt
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _t : FixedArray[Int], _nt : Int, _f : Int) -> Bool { true },
+  )
+  let sh = el_dummy_shader()
+  sh_ref.v = Some(sh)
+  active.set(true)
+  t.frame(ms=16.0)
+  // Only the card's own background rect (1 instance) should be captured; the far-away child at (500, 500) must be culled!
+  el_check(captured_cnt[0] == 1, "child outside layer clip must be culled (captured_cnt=\{captured_cnt[0]})")
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer snapshot uses current laid rect, snaps fractional pos, handles scale diff and no-output fallback" {
+  let active = signals::signal(false)
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let handle_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let root_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let sc = view::Scroll::list()
+  let snap_quads : Array[(Double, Double, Double, Double)] = []
+  let snap_cnt = [0]
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root_ref.v = Some(root)
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(vp : view::View) -> Unit {
+        vp.fill().scrolls(
+          sc,
+          fn(content : view::View) -> Unit {
+            content.padding((10.3, 0.0, 0.0, 0.0))
+            content.box(fn(sp : view::View) -> Unit { sp.width(1.0).height(40.0) })
+            content.box(fn(card : view::View) -> Unit {
+              card.width(80.0).height(40.0).ground(rgba(100, 200, 140, 255))
+              handle_ref.v = Some(
+                effect_layer(card, fn() {
+                  if !active.get() { return Effect::none() }
+                  match sh_ref.v {
+                    Some(sh) => Effect::shader(sh)
+                    Option::None => Effect::none()
+                  }
+                }),
+              )
+            })
+            content.box(fn(tail : view::View) -> Unit { tail.width(1.0).height(800.0) })
+          },
+          fades=false,
+        )
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(id, _pw, _ph, _sc, inst, cnt) -> Bool {
+    if id >= snapshot_id_min && id < perspective_id_min {
+      snap_cnt[0] = cnt
+      snap_quads.clear()
+      match handle_ref.v {
+        Some(el) => {
+          let tid = el.texture_id()
+          if tid > 0 {
+            for i in 0..<cnt {
+              let b = i * inst_size
+              if (inst[b + 5] - 4.0f).abs() < 0.01f && ((inst[b + 20].to_double() + 0.5).to_int() == tid) {
+                snap_quads.push(
+                  (
+                    inst[b + 0].to_double(),
+                    inst[b + 1].to_double(),
+                    inst[b + 2].to_double(),
+                    inst[b + 3].to_double(),
+                  ),
+                )
+              }
+            }
+          }
+        }
+        Option::None => ()
+      }
+    }
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _t : FixedArray[Int], _nt : Int, _f : Int) -> Bool { true },
+  )
+  let sh = el_dummy_shader()
+  sh_ref.v = Some(sh)
+  let root_v = match root_ref.v {
+    Some(rv) => rv
+    Option::None => abort("missing root")
+  }
+
+  // 1. No previous output yet (active set but no window frame yet): snapshot falls back to flat painting.
+  active.set(true)
+  match capture_node_snapshot(root_v, scale=2.0) {
+    Some(s) => s.release()
+    Option::None => abort("snap0")
+  }
+  el_check(snap_quads.is_empty() && snap_cnt[0] > 0, "snapshot with no prior output must fall back to flat")
+
+  // 2. Render one window frame (card is at (10.3, 40.0) -> snapped (10.0, 40.0), kills M8),
+  // then scroll by 20 WITHOUT another window frame: snapshot must use current laid y=20 & snapped x=10.0 (kills N1)!
+  t.frame(ms=16.0)
+  let el_win = match handle_ref.v {
+    Some(h) => h
+    Option::None => abort("missing handle")
+  }
+  let w_idx = el_find_kind4_with_tex(t.scene(), el_win.texture_id())
+  el_check(w_idx >= 0 && (t.scene().inst[w_idx + 0].to_double() - 10.0).abs() < 0.01, "M8: window quad must snap x=10.3 -> 10.0")
+  sc.put(20.0)
+  match capture_node_snapshot(root_v, scale=2.0) {
+    Some(s) => s.release()
+    Option::None => abort("snap1")
+  }
+  el_check(snap_quads.length() == 1, "snapshot after scroll must emit effect quad")
+  let (qx, qy, qw, qh) = snap_quads[0]
+  el_check((qx - 10.0).abs() < 0.01 && (qy - 20.0).abs() < 0.01, "N1: snapshot quad after scroll must be at snapped (10.0, 20.0), got (\{qx}, \{qy})")
+  el_check((qw - 80.5).abs() < 0.01 && (qh - 40.0).abs() < 0.01, "snapshot quad size must be outward-snapped (80.5, 40.0), got (\{qw}, \{qh})")
+
+  // 3. Snapshot at different scale (1.0 vs window 2.0): still reuses output quad snapped to snapshot scale (10.0, 20.0, 81.0, 40.0).
+  match capture_node_snapshot(root_v, scale=1.0) {
+    Some(s) => s.release()
+    Option::None => abort("snap2")
+  }
+  el_check(snap_quads.length() == 1, "different-scale snapshot must still emit effect quad")
+  let (qx2, qy2, qw2, _) = snap_quads[0]
+  el_check((qx2 - 10.0).abs() < 0.01 && (qy2 - 20.0).abs() < 0.01 && (qw2 - 81.0).abs() < 0.01, "1x snapshot quad snapped to (10,20,81), got (\{qx2},\{qy2},\{qw2})")
+
+  // 4. Direct shooting.v traversal (via view_paint) also uses outward-snapped layer rect (kills R6).
+  let prev_shooting = shooting.v
+  shooting.v = true
+  t.frame(ms=16.0)
+  shooting.v = prev_shooting
+  let el = match handle_ref.v {
+    Some(h) => h
+    Option::None => abort("missing handle")
+  }
+  let s_idx = el_find_kind4_with_tex(t.scene(), el.texture_id())
+  el_check(s_idx >= 0 && (t.scene().inst[s_idx + 0].to_double() - 10.0).abs() < 0.01, "shooting.v path must snap x=10.3 -> 10.0")
+
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer R1 ancestor clip, R8 off-window capture, and damage reporting" {
+  let layer_renders = [0]
+  let shader_runs = [0]
+  let captured_cnt = [0]
+  let active = signals::signal(false)
+  let inner_hot = signals::signal(false)
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let handle_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let off_handle_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let off_lid = [0]
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      // R1: clipped rounded ancestor containing effect_layer
+      root.box(fn(clip_box : view::View) -> Unit {
+        clip_box.over_xy(15.0, 15.0).width(70.0).height(60.0).radius(12.0).clips(true)
+        clip_box.box(fn(card : view::View) -> Unit {
+          card.over_xy(0.0, 0.0).width(90.0).height(80.0).ground(fn() {
+            if inner_hot.get() { rgba(40, 220, 120, 255) } else { rgba(220, 80, 60, 255) }
+          })
+          handle_ref.v = Some(
+            effect_layer(card, fn() {
+              if !active.get() { return Effect::none() }
+              match sh_ref.v {
+                Some(sh) => Effect::shader(sh)
+                Option::None => Effect::none()
+              }
+            }),
+          )
+        })
+      })
+      // R8: node extending past the right edge of the 200pt window, with child wholly off-window at x=210
+      root.box(fn(off : view::View) -> Unit {
+        off.over_xy(160.0, 15.0).width(80.0).height(50.0).ground(rgba(40, 40, 60, 255))
+        off_handle_ref.v = Some(
+          effect_layer(off, fn() {
+            if !active.get() { return Effect::none() }
+            match sh_ref.v {
+              Some(sh) => Effect::shader(sh)
+              Option::None => Effect::none()
+            }
+          }),
+        )
+        off.box(fn(outside_child : view::View) -> Unit {
+          outside_child.over_xy(50.0, 10.0).width(20.0).height(20.0).ground(rgba(255, 220, 40, 255))
+        })
+      })
+    },
+    w=200.0,
+    h=120.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(id, pw, _ph, _sc, _inst, cnt) -> Bool {
+    if pw == 80 {
+      off_lid[0] = id
+      captured_cnt[0] = cnt
+    } else {
+      layer_renders[0] = layer_renders[0] + 1
+    }
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, _out : Int, pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _t : FixedArray[Int], _nt : Int, _f : Int) -> Bool {
+      if pw == 90 {
+        shader_runs[0] = shader_runs[0] + 1
+      }
+      true
+    },
+  )
+  let sh = el_dummy_shader()
+  sh_ref.v = Some(sh)
+  active.set(true)
+  t.frame(ms=16.0)
+  let el = match handle_ref.v { Some(h) => h, Option::None => abort("missing handle") }
+
+  // R1: in-place kind==4 quad must carry ancestor's square & rounded clip (15..85, 15..75, radius 12).
+  let q_idx = el_find_kind4_with_tex(t.scene(), el.texture_id())
+  el_check(q_idx >= 0, "R1: kind==4 quad present")
+  let inst = t.scene().inst
+  el_check(
+    (inst[q_idx + 16].to_double() - 15.0).abs() < 1.5 &&
+    (inst[q_idx + 18].to_double() - 85.0).abs() < 1.5 &&
+    inst[q_idx + 24].to_double() > 11.0,
+    "R1: ancestor rounded clip must be applied to effect quad (got clip=[\{inst[q_idx + 16].to_double()},\{inst[q_idx + 18].to_double()}], r=\{inst[q_idx + 24].to_double()})",
+  )
+
+  // R8: off-window child at world x=210 (inside 160..240 layer) must NOT be window-culled (cnt == 2).
+  el_check(captured_cnt[0] == 2, "R8: off-window child inside effect layer must be captured (cnt=\{captured_cnt[0]})")
+
+  // Damage reporting: idle frame has 0 dirty rects; mutating ONLY content inside the effect box
+  // (instance slots of the effect quad unchanged) must still report damage via mark_window_tex_dirty!
+  t.frame(ms=16.0)
+  el_check(presented_parts.v == 0, "idle frame must have 0 dirty rects (got \{presented_parts.v})")
+  inner_hot.set(true)
+  t.frame(ms=16.0)
+  el_check(presented_parts.v > 0, "mark_window_tex_dirty must report damage when effect output updates (parts=\{presented_parts.v})")
+
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer R9 scrolling list inside effect subtree re-renders all visible rows on every scroll" {
+  let lr = [0]
+  let last_y : Array[Double] = []
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let on = signals::signal(false)
+  let sc = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(vp : view::View) -> Unit {
+        vp.over_xy(10.0, 10.0).width(160.0).height(100.0).ground(rgba(30, 30, 40, 255))
+        let _ = effect_layer(vp, fn() {
+          if !on.get() { return Effect::none() }
+          match sh_ref.v { Some(s) => Effect::shader(s), Option::None => Effect::none() }
+        })
+        vp.box(fn(inner : view::View) -> Unit {
+          inner.fill().scrolls(
+            sc,
+            fn(content : view::View) -> Unit {
+              for i in 0..<40 {
+                content.box(fn(row : view::View) -> Unit {
+                  row.height(20.0).ground(rgba(40 + i, 60, 80, 255))
+                  row.words("Row " + i.to_string(), look=view::words_plain)
+                })
+              }
+            },
+            fades=false,
+          )
+        })
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, inst, cnt) -> Bool {
+    lr[0] = lr[0] + 1
+    last_y.clear()
+    for i in 0..<cnt {
+      let b = i * inst_size
+      if (inst[b + 5] - 0.0f).abs() < 0.01f && (inst[b + 3] - 20.0f).abs() < 0.01f {
+        last_y.push(inst[b + 1].to_double())
+      }
+    }
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _t : FixedArray[Int], _nt : Int, _f : Int) -> Bool { true },
+  )
+  let sh = el_dummy_shader()
+  sh_ref.v = Some(sh)
+  on.set(true)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let lr0 = lr[0]
+  el_check(lr0 == 1 && last_y.length() >= 5, "R9 initial: 1 render and >=5 visible rows (lr=\{lr0}, rows=\{last_y.length()})")
+  for k in 1..<4 {
+    sc.put(k.to_double() * 13.0)
+    t.frame(ms=16.0)
+    el_check(last_y.length() >= 6, "R9 scroll step \{k}: must capture all 6 visible rows without ride corruption (got \{last_y.length()})")
+  }
+  el_check(lr[0] == lr0 + 3, "R9: each of 3 scroll steps re-renders once (got \{lr[0] - lr0})")
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer snapshot preserves ancestor rounded clip and hidden texture_id/rev track output layer" {
+  let active = signals::signal(false)
+  let tick = signals::signal(0)
+  let uniform_v = signals::signal(0.0)
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let ha : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let h_hid : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let root_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let snap_clip : Array[(Double, Double, Double)] = []
+  let prod_layer_renders = [0]
+  let consumer_runs = [0]
+  let last_consumer_in = [0]
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root_ref.v = Some(root)
+      root.fill().ground(rgba(16, 18, 24, 255))
+      // N-d: effect node inside a rounded-clipped ancestor
+      root.box(fn(clip_box : view::View) -> Unit {
+        clip_box.over_xy(12.0, 12.0).width(70.0).height(60.0).clips(true).radius(18.0)
+        clip_box.box(fn(a : view::View) -> Unit {
+          a.over_xy(0.0, 0.0).width(70.0).height(60.0).ground(rgba(20, 40, 60, 255))
+          ha.v = Some(
+            effect_layer(a, fn() {
+              if !active.get() { return Effect::none() }
+              match sh_ref.v {
+                Some(s) => Effect::shader(s)
+                Option::None => Effect::none()
+              }
+            }),
+          )
+        })
+      })
+      // Hidden effect_layer verifying that texture_id() identifies the output layer and rev()
+      // tracks the output texture's revision across content and uniform-only updates.
+      root.box(fn(prod : view::View) -> Unit {
+        prod.over_xy(100.0, 12.0).width(50.0).height(40.0).ground(fn() { rgba(100 + tick.get(), 40, 40, 255) })
+        h_hid.v = Some(
+          effect_layer(prod, fn() {
+            if !active.get() { return Effect::none() }
+            match sh_ref.v {
+              Some(s) => Effect::shader(s, uniforms=[uniform_v.get()]).hidden()
+              Option::None => Effect::none()
+            }
+          }),
+        )
+      })
+    },
+    w=180.0,
+    h=100.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(id, pw, ph, _sc, inst, cnt) -> Bool {
+    if pw == 100 && ph == 80 && id >= perspective_id_min {
+      prod_layer_renders[0] = prod_layer_renders[0] + 1
+    }
+    if id >= snapshot_id_min && id < perspective_id_min {
+      snap_clip.clear()
+      match ha.v {
+        Some(el) => {
+          let tid = el.texture_id()
+          if tid > 0 {
+            for i in 0..<cnt {
+              let b = i * inst_size
+              if (inst[b + 5] - 4.0f).abs() < 0.01f && ((inst[b + 20].to_double() + 0.5).to_int() == tid) {
+                snap_clip.push((inst[b + 16].to_double(), inst[b + 18].to_double(), inst[b + 24].to_double()))
+              }
+            }
+          }
+        }
+        Option::None => ()
+      }
+    }
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, _out : Int, pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, tbuf : FixedArray[Int], nt : Int, _f : Int) -> Bool {
+      if pw == 64 && nt == 1 {
+        consumer_runs[0] = consumer_runs[0] + 1
+        last_consumer_in[0] = tbuf[0]
+      }
+      true
+    },
+  )
+  let sh = el_dummy_shader()
+  let consumer_tgt = ShaderTarget::new(64, 64)
+  sh_ref.v = Some(sh)
+  active.set(true)
+  t.frame(ms=16.0)
+
+  // 1. N-d: Snapshot of root must preserve ancestor rounded clip (x0=12, x1=82, r=18) on effect quad.
+  let root_v = match root_ref.v { Some(rv) => rv, Option::None => abort("root") }
+  match capture_node_snapshot(root_v, scale=2.0) {
+    Some(s) => s.release()
+    Option::None => abort("snap_nd")
+  }
+  el_check(snap_clip.length() == 1, "N-d: snapshot must emit effect quad")
+  let (cx0, cx1, cr) = snap_clip[0]
+  el_check((cx0 - 12.0).abs() < 1.5 && (cx1 - 82.0).abs() < 1.5 && cr > 17.0, "N-d: snapshot quad must carry ancestor rounded clip (got cx0=\{cx0}, cx1=\{cx1}, r=\{cr})")
+
+  // 2. Hidden effect_layer: texture_id() is the output layer (distinct from source_texture_id()),
+  // and rev() tracks the output texture's revision (advancing on both content and uniform-only updates).
+  let prod = match h_hid.v { Some(h) => h, Option::None => abort("h_hid") }
+  el_check(prod.is_active() && prod.texture_id() > hostapi::layer_tex_base && prod.texture_id() != prod.source_texture_id(), "hidden handle exposes distinct output texture_id")
+  el_check(prod.rev() == 1 && prod_layer_renders[0] == 1, "initial frame sets output rev=1 and renders source once")
+  el_check(sh.run(consumer_tgt, inputs=[prod.texture_id()]), "output texture_id accepted by shader input")
+  el_check(consumer_runs[0] == 1 && last_consumer_in[0] == prod.texture_id(), "shader received output texture_id")
+
+  // Idle frame: rev() unchanged and stays idle.
+  t.frame(ms=16.0)
+  el_check(prod.rev() == 1 && prod_layer_renders[0] == 1, "idle frame must not bump rev or re-render source")
+  t.assert_idle()
+
+  // Content update on hidden layer: both source render and output rev advance.
+  tick.set(20)
+  t.frame(ms=16.0)
+  el_check(prod.rev() == 2 && prod_layer_renders[0] == 2, "content update bumps output rev to 2")
+
+  // Uniform-only update (content unchanged): source layer does NOT re-render, yet output rev() MUST advance.
+  // Kills the mutation where rev() reads source_texture_id's revision instead of output texture's revision.
+  uniform_v.set(1.5)
+  t.frame(ms=16.0)
+  el_check(prod_layer_renders[0] == 2, "uniform-only update must not re-render source layer")
+  el_check(prod.rev() == 3, "uniform-only update must advance output rev() to 3 (got \{prod.rev()})")
+
+  // Subsequent idle frame: rev() stays at 3 and remains idle.
+  t.frame(ms=16.0)
+  el_check(prod.rev() == 3, "subsequent idle frame keeps rev at 3")
+  t.assert_idle()
+
+  consumer_tgt.destroy()
+  sh.destroy()
+  t.dispose()
+}

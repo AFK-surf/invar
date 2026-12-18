@@ -1055,5 +1055,8 @@ pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   if want("texture_warp_2560x1440_b24") {
     out.push(bench_texture_warp("texture_warp_2560x1440_b24", 24.0))
   }
+  if want("effect_layer_2560x1440") {
+    out.push(bench_effect_layer_2560x1440())
+  }
   out
 }

@@ -1,0 +1,552 @@
+// Real Metal / GLES3 offscreen GPU pixel tests for `ui::effect_layer`.
+
+import "shader_source"
+import "signals"
+import "ui"
+import "view"
+
+fn el_max_channel_diff(a : FixedArray[Byte], b : FixedArray[Byte]) -> Int {
+  let mut md = 0
+  let n = a.length()
+  for i in 0..<n {
+    let d = (a[i].to_int() - b[i].to_int()).abs()
+    if d > md {
+      md = d
+    }
+  }
+  md
+}
+
+test "film_effect_layer_none_and_copy_shader_including_fractional_position" {
+  let w = 160.0
+  let h = 120.0
+  let scale = 2.0
+  let pw = 320
+  let ph = 240
+
+  let copy_handle : signals::Ref[Option[ui::EffectLayer]] = signals::ref_new(Option::None)
+  let build_scene = fn(mode : Int) -> (view::View) -> Unit {
+    fn(root : view::View) -> Unit {
+      root.fill().ground(ui::rgba(24, 32, 48, 255))
+      // Card placed at fractional logical coordinates (10.3, 12.7) to verify physical-pixel alignment.
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(10.3, 12.7).width(100.0).height(70.0).ground(ui::rgba(210, 80, 40, 255))
+        if mode == 1 {
+          let _ = ui::effect_layer(card, fn() { ui::Effect::none() })
+        } else if mode == 2 {
+          let pass = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }")
+          copy_handle.v = Some(
+            ui::effect_layer(card, fn() {
+              match pass.get(card) {
+                Some(sh) => ui::Effect::shader(sh)
+                Option::None => ui::Effect::none()
+              }
+            }),
+          )
+        }
+        card.box(fn(inner : view::View) -> Unit {
+          inner.over_xy(12.0, 10.0).width(44.0).height(28.0).ground(ui::rgba(40, 200, 130, 255))
+        })
+        card.box(fn(stripe : view::View) -> Unit {
+          stripe.over_xy(64.0, 16.0).width(24.0).height(40.0).ground(ui::rgba(240, 220, 60, 255))
+        })
+      })
+    }
+  }
+
+  let render_mode = fn(mode : Int, tag : String) -> FixedArray[Byte] {
+    film_check(init_offscreen(w, h, scale), "init_offscreen \{tag}")
+    let t = native_tester(build_scene(mode), w, h, scale, Option::None, false, -1, true, false, 0.0)
+    t.frame(ms=16.0)
+    if mode == 2 {
+      match copy_handle.v {
+        Some(el) => film_check(el.is_active(), "copy shader effect_layer must be active on Metal")
+        Option::None => abort("missing copy handle")
+      }
+    }
+    let path = film_test_tmp("invar_film_effect_layer_\{tag}_\{process_id()}.png")
+    film_check(snapshot_tester(t, w, h, scale, true, path, false, false), "snapshot \{tag}")
+    t.dispose()
+    let px = decode_png_rgba(path, pw, ph)
+    let _ = remove_file(path)
+    px
+  }
+
+  let px_plain = render_mode(0, "plain")
+  let px_none = render_mode(1, "none")
+  let px_copy = render_mode(2, "copy")
+
+  let diff_none = el_max_channel_diff(px_plain, px_none)
+  film_check(diff_none == 0, "Effect::none must be pixel-identical to plain (max_diff=\{diff_none})")
+
+  let diff_copy = el_max_channel_diff(px_plain, px_copy)
+  film_check(diff_copy <= 1, "copy shader at fractional x=10.3 must have max channel diff <= 1/255 (max_diff=\{diff_copy})")
+
+  // Integer-aligned opaque subtree must be bit-for-bit identical (max_diff == 0).
+  let build_int = fn(with_eff : Bool) -> (view::View) -> Unit {
+    fn(root : view::View) -> Unit {
+      root.fill().ground(ui::rgba(24, 32, 48, 255))
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(10.0, 12.0).width(100.0).height(70.0).ground(ui::rgba(210, 80, 40, 255))
+        if with_eff {
+          let pass = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }")
+          copy_handle.v = Some(
+            ui::effect_layer(card, fn() {
+              match pass.get(card) {
+                Some(sh) => ui::Effect::shader(sh)
+                Option::None => ui::Effect::none()
+              }
+            }),
+          )
+        }
+        card.box(fn(inner : view::View) -> Unit {
+          inner.over_xy(12.0, 10.0).width(44.0).height(28.0).ground(ui::rgba(40, 200, 130, 255))
+        })
+      })
+    }
+  }
+  let render_int = fn(with_eff : Bool, tag : String) -> FixedArray[Byte] {
+    film_check(init_offscreen(w, h, scale), "init_offscreen \{tag}")
+    let t = native_tester(build_int(with_eff), w, h, scale, Option::None, false, -1, true, false, 0.0)
+    t.frame(ms=16.0)
+    if with_eff {
+      match copy_handle.v {
+        Some(el) => film_check(el.is_active(), "integer copy shader must be active")
+        Option::None => abort("missing handle")
+      }
+    }
+    let path = film_test_tmp("invar_film_effect_layer_int_\{tag}_\{process_id()}.png")
+    film_check(snapshot_tester(t, w, h, scale, true, path, false, false), "snapshot \{tag}")
+    t.dispose()
+    let px = decode_png_rgba(path, pw, ph)
+    let _ = remove_file(path)
+    px
+  }
+  let diff_int = el_max_channel_diff(render_int(false, "plain"), render_int(true, "copy"))
+  film_check(diff_int == 0, "opaque integer-aligned copy shader must be pixel-identical (max_diff=\{diff_int})")
+}
+
+test "film_effect_layer_invert_same_frame_update_and_hidden_shader_view" {
+  let w = 220.0
+  let h = 120.0
+  let scale = 2.0
+  let pw = 440
+  let ph = 240
+  let hot = signals::signal(false)
+  let hidden = signals::signal(false)
+  let handle_ref : signals::Ref[Option[ui::EffectLayer]] = signals::ref_new(Option::None)
+  let copy_pass = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }")
+  let invert_pass = ui::GpuPass::portable(
+    "vec4 invar_frag(vec2 uv) { vec4 c = invar_tex0(uv); return vec4(vec3(c.a) - c.rgb, c.a); }",
+  )
+  let mirror_tgt_ref : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(Option::None)
+  let card_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+
+  let build = fn(root : view::View) -> Unit {
+    root.fill().ground(ui::rgba(20, 40, 60, 255))
+    root.box(fn(card : view::View) -> Unit {
+      card_ref.v = Some(card)
+      card
+      .over_xy(20.0, 20.0)
+      .width(80.0)
+      .height(80.0)
+      .ground(fn() { if hot.get() { ui::rgba(30, 210, 50, 255) } else { ui::rgba(220, 40, 60, 255) } })
+      handle_ref.v = Some(
+        ui::effect_layer(card, fn() {
+          match invert_pass.get(card) {
+            Some(sh) => {
+              let eff = ui::Effect::shader(sh)
+              if hidden.get() { eff.hidden() } else { eff }
+            }
+            Option::None => ui::Effect::none()
+          }
+        }),
+      )
+    })
+    let tgt = ui::ShaderTarget::new(160, 160)
+    tgt.bind(root)
+    mirror_tgt_ref.v = Some(tgt)
+    root.box(fn(mirror : view::View) -> Unit {
+      mirror.over_xy(120.0, 20.0).width(80.0).height(80.0)
+      let _ = ui::shader_view(mirror, tgt)
+    })
+  }
+
+  film_check(init_offscreen(w, h, scale), "init_offscreen invert")
+  let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+  t.frame(ms=16.0)
+
+  // Render all PNGs before calling decode_png_rgba (which calls host::install()).
+  let f1_path = film_test_tmp("invar_film_effect_layer_inv_f1_\{process_id()}.png")
+  film_check(snapshot_tester(t, w, h, scale, true, f1_path, false, false), "snapshot f1")
+
+  // 2. Mutate subtree color -> SAME frame immediately outputs new inverted color (225, 45, 205).
+  hot.set(true)
+  t.frame(ms=16.0)
+  let f2_path = film_test_tmp("invar_film_effect_layer_inv_f2_\{process_id()}.png")
+  film_check(snapshot_tester(t, w, h, scale, true, f2_path, false, false), "snapshot f2")
+
+  // 3. Hidden mode: in-place box is NOT drawn (shows background 20,40,60), while shader_view displays el.texture_id() at (120,20).
+  hidden.set(true)
+  t.frame(ms=16.0)
+  let el = match handle_ref.v {
+    Some(h) => h
+    Option::None => abort("missing handle")
+  }
+  let cv = match card_ref.v {
+    Some(v) => v
+    Option::None => abort("missing card")
+  }
+  let tgt = match mirror_tgt_ref.v {
+    Some(tg) => tg
+    Option::None => abort("missing target")
+  }
+  film_check(el.is_active() && el.texture_id() > 0 && el.phys_size() == (160, 160), "hidden handle valid")
+  match copy_pass.get(cv) {
+    Some(sh) => film_check(sh.run(tgt, inputs=[el.texture_id()]), "copy_pass.run from el.texture_id()")
+    Option::None => abort("copy_pass compile failed")
+  }
+  t.frame(ms=16.0)
+  let f3_path = film_test_tmp("invar_film_effect_layer_inv_f3_\{process_id()}.png")
+  film_check(snapshot_tester(t, w, h, scale, true, f3_path, false, false), "snapshot f3")
+
+  t.dispose()
+
+  let px_at = fn(px : FixedArray[Byte], xpt : Int, ypt : Int) -> (Int, Int, Int) {
+    let idx = (ypt * 2 * pw + xpt * 2) * 4
+    (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+  }
+  let p1 = decode_png_rgba(f1_path, pw, ph)
+  let p2 = decode_png_rgba(f2_path, pw, ph)
+  let p3 = decode_png_rgba(f3_path, pw, ph)
+  let _ = remove_file(f1_path)
+  let _ = remove_file(f2_path)
+  let _ = remove_file(f3_path)
+
+  // 1. Frame 1: card (220, 40, 60) inverted -> (35, 215, 195); outside stays background (20, 40, 60).
+  let (ir, ig, ib) = px_at(p1, 60, 60)
+  let (or_, og, ob) = px_at(p1, 5, 5)
+  film_check((ir - 35).abs() <= 2 && (ig - 215).abs() <= 2 && (ib - 195).abs() <= 2, "inside inverted expected ~(35,215,195), got (\{ir},\{ig},\{ib})")
+  film_check(or_ == 20 && og == 40 && ob == 60, "outside must be untouched (20,40,60), got (\{or_},\{og},\{ob})")
+
+  // 2. Frame 2: same-frame content update -> (225, 45, 205).
+  let (ir2, ig2, ib2) = px_at(p2, 60, 60)
+  film_check((ir2 - 225).abs() <= 2 && (ig2 - 45).abs() <= 2 && (ib2 - 205).abs() <= 2, "same-frame content update expected ~(225,45,205), got (\{ir2},\{ig2},\{ib2})")
+
+  // 3. Frame 3: hidden in-place shows background (20,40,60), shader_view mirror shows (225,45,205).
+  let (hr, hg, hb) = px_at(p3, 60, 60)
+  let (mr, mg, mb) = px_at(p3, 160, 60)
+  film_check(hr == 20 && hg == 40 && hb == 60, "hidden in-place box must show background (20,40,60), got (\{hr},\{hg},\{hb})")
+  film_check((mr - 225).abs() <= 2 && (mg - 45).abs() <= 2 && (mb - 205).abs() <= 2, "shader_view mirror must show inverted ~(225,45,205), got (\{mr},\{mg},\{mb})")
+}
+
+test "film_effect_layer_two_level_nesting_real_gpu" {
+  let w = 160.0
+  let h = 120.0
+  let scale = 2.0
+  let pw = 320
+  let ph = 240
+  let invert_pass_a = ui::GpuPass::portable(
+    "vec4 invar_frag(vec2 uv) { vec4 c = invar_tex0(uv); return vec4(vec3(c.a) - c.rgb, c.a); }",
+  )
+  let invert_pass_b = ui::GpuPass::portable(
+    "vec4 invar_frag(vec2 uv) { vec4 c = invar_tex0(uv); return vec4(vec3(c.a) - c.rgb, c.a); }",
+  )
+  let build = fn(root : view::View) -> Unit {
+    root.fill().ground(ui::rgba(10, 20, 30, 255))
+    root.box(fn(outer : view::View) -> Unit {
+      outer.over_xy(20.0, 20.0).width(120.0).height(80.0).ground(ui::rgba(200, 50, 40, 255))
+      let _ = ui::effect_layer(outer, fn() {
+        match invert_pass_a.get(outer) {
+          Some(sh) => ui::Effect::shader(sh)
+          Option::None => ui::Effect::none()
+        }
+      })
+      outer.box(fn(inner : view::View) -> Unit {
+        inner.over_xy(30.0, 20.0).width(60.0).height(40.0).ground(ui::rgba(60, 180, 90, 255))
+        let _ = ui::effect_layer(inner, fn() {
+          match invert_pass_b.get(inner) {
+            Some(sh) => ui::Effect::shader(sh)
+            Option::None => ui::Effect::none()
+          }
+        })
+      })
+    })
+  }
+  film_check(init_offscreen(w, h, scale), "init_offscreen nest")
+  let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+  t.frame(ms=16.0)
+  let path = film_test_tmp("invar_film_effect_layer_nest_\{process_id()}.png")
+  film_check(snapshot_tester(t, w, h, scale, true, path, false, false), "snapshot nest")
+  t.dispose()
+  let px = decode_png_rgba(path, pw, ph)
+  let _ = remove_file(path)
+  let px_at = fn(xpt : Int, ypt : Int) -> (Int, Int, Int) {
+    let idx = (ypt * 2 * pw + xpt * 2) * 4
+    (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+  }
+  // Outer ring (30, 30): inverted once -> (55, 205, 215).
+  let (or_, og, ob) = px_at(30, 30)
+  film_check((or_ - 55).abs() <= 2 && (og - 205).abs() <= 2 && (ob - 215).abs() <= 2, "outer ring expected ~(55,205,215), got (\{or_},\{og},\{ob})")
+  // Inner box (80, 60): inverted twice -> back to (60, 180, 90).
+  let (ir, ig, ib) = px_at(80, 60)
+  film_check((ir - 60).abs() <= 2 && (ig - 180).abs() <= 2 && (ib - 90).abs() <= 2, "inner box inverted twice expected ~(60,180,90), got (\{ir},\{ig},\{ib})")
+}
+
+test "film_effect_layer_device_scale_1_and_1_5_fractional" {
+  let w = 160.0
+  let h = 120.0
+  let scales = [1.0, 1.5]
+  for sc in scales {
+    let pw = (w * sc).to_int()
+    let ph = (h * sc).to_int()
+    let copy_handle : signals::Ref[Option[ui::EffectLayer]] = signals::ref_new(Option::None)
+    let build = fn(with_eff : Bool) -> (view::View) -> Unit {
+      fn(root : view::View) -> Unit {
+        root.fill().ground(ui::rgba(24, 32, 48, 255))
+        root.box(fn(card : view::View) -> Unit {
+          card.over_xy(10.3, 12.7).width(100.0).height(70.0).ground(ui::rgba(210, 80, 40, 255))
+          if with_eff {
+            let pass = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }")
+            copy_handle.v = Some(
+              ui::effect_layer(card, fn() {
+                match pass.get(card) {
+                  Some(sh) => ui::Effect::shader(sh)
+                  Option::None => ui::Effect::none()
+                }
+              }),
+            )
+          }
+          card.box(fn(inner : view::View) -> Unit {
+            inner.over_xy(12.0, 10.0).width(44.0).height(28.0).ground(ui::rgba(40, 200, 130, 255))
+          })
+        })
+      }
+    }
+    let render = fn(with_eff : Bool, tag : String) -> FixedArray[Byte] {
+      film_check(init_offscreen(w, h, sc), "init_offscreen scale=\{sc} \{tag}")
+      let t = native_tester(build(with_eff), w, h, sc, Option::None, false, -1, true, false, 0.0)
+      t.frame(ms=16.0)
+      if with_eff {
+        match copy_handle.v {
+          Some(el) => film_check(el.is_active(), "copy shader must be active at scale=\{sc}")
+          Option::None => abort("missing handle")
+        }
+      }
+      let path = film_test_tmp("invar_film_el_sc_\{pw}_\{tag}_\{process_id()}.png")
+      film_check(snapshot_tester(t, w, h, sc, true, path, false, false), "snapshot \{tag}")
+      t.dispose()
+      let px = decode_png_rgba(path, pw, ph)
+      let _ = remove_file(path)
+      px
+    }
+    let diff = el_max_channel_diff(render(false, "plain"), render(true, "copy"))
+    film_check(diff <= 1, "scale=\{sc} fractional copy shader max_diff=\{diff} (expected <= 1)")
+  }
+}
+
+test "film_effect_layer_ancestor_opacity_scale_and_rounded_clip" {
+  let w = 180.0
+  let h = 140.0
+  let scale = 2.0
+  let pw = 360
+  let ph = 280
+
+  // 1. Ancestor opacity 0.5: copy shader must match plain (fade-then-effect premultiplied alpha).
+  let build_alpha = fn(with_eff : Bool) -> (view::View) -> Unit {
+    fn(root : view::View) -> Unit {
+      root.fill().ground(ui::rgba(20, 40, 80, 255))
+      root.box(fn(wrap : view::View) -> Unit {
+        wrap.over_xy(20.0, 20.0).width(120.0).height(90.0).alpha_is(0.5)
+        wrap.box(fn(card : view::View) -> Unit {
+          card.over_xy(10.0, 10.0).width(100.0).height(70.0).ground(ui::rgba(220, 100, 40, 255))
+          if with_eff {
+            let pass = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }")
+            let _ = ui::effect_layer(card, fn() {
+              match pass.get(card) {
+                Some(sh) => ui::Effect::shader(sh)
+                Option::None => ui::Effect::none()
+              }
+            })
+          }
+          card.box(fn(inner : view::View) -> Unit {
+            inner.over_xy(14.0, 14.0).width(40.0).height(30.0).ground(ui::rgba(60, 220, 120, 255))
+          })
+        })
+      })
+    }
+  }
+  let render_scene = fn(build : (view::View) -> Unit, tag : String) -> FixedArray[Byte] {
+    film_check(init_offscreen(w, h, scale), "init_offscreen \{tag}")
+    let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+    t.frame(ms=16.0)
+    let path = film_test_tmp("invar_film_el_anc_\{tag}_\{process_id()}.png")
+    film_check(snapshot_tester(t, w, h, scale, true, path, false, false), "snapshot \{tag}")
+    t.dispose()
+    let px = decode_png_rgba(path, pw, ph)
+    let _ = remove_file(path)
+    px
+  }
+  let diff_alpha = el_max_channel_diff(render_scene(build_alpha(false), "a_plain"), render_scene(build_alpha(true), "a_copy"))
+  film_check(diff_alpha <= 1, "ancestor opacity 0.5 copy shader must match plain (max_diff=\{diff_alpha})")
+
+  // 2. Ancestor scale 1.5: copy shader must match plain.
+  let build_scale = fn(with_eff : Bool) -> (view::View) -> Unit {
+    fn(root : view::View) -> Unit {
+      root.fill().ground(ui::rgba(20, 30, 40, 255))
+      root.box(fn(wrap : view::View) -> Unit {
+        wrap.over_xy(30.0, 25.0).width(80.0).height(60.0).scale(1.5)
+        wrap.box(fn(card : view::View) -> Unit {
+          card.over_xy(8.0, 6.0).width(64.0).height(48.0).ground(ui::rgba(200, 70, 50, 255))
+          if with_eff {
+            let pass = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }")
+            let _ = ui::effect_layer(card, fn() {
+              match pass.get(card) {
+                Some(sh) => ui::Effect::shader(sh)
+                Option::None => ui::Effect::none()
+              }
+            })
+          }
+          card.box(fn(inner : view::View) -> Unit {
+            inner.over_xy(10.0, 8.0).width(30.0).height(24.0).ground(ui::rgba(50, 210, 140, 255))
+          })
+        })
+      })
+    }
+  }
+  let diff_scale = el_max_channel_diff(render_scene(build_scale(false), "s_plain"), render_scene(build_scale(true), "s_copy"))
+  film_check(diff_scale <= 2, "ancestor scale 1.5 copy shader must match plain (max_diff=\{diff_scale})")
+
+  // 3. Ancestor rounded clip (radius 24): corner outside rounded clip must stay background (kills R1 on Metal).
+  let build_clip = fn(root : view::View) -> Unit {
+    root.fill().ground(ui::rgba(20, 30, 40, 255))
+    root.box(fn(clip_box : view::View) -> Unit {
+      clip_box.over_xy(20.0, 20.0).width(100.0).height(100.0).clips(true).radius(24.0)
+      clip_box.box(fn(card : view::View) -> Unit {
+        card.over_xy(0.0, 0.0).width(100.0).height(100.0).ground(ui::rgba(220, 50, 60, 255))
+        let pass = ui::GpuPass::portable(
+          "vec4 invar_frag(vec2 uv) { vec4 c = invar_tex0(uv); return vec4(vec3(c.a) - c.rgb, c.a); }",
+        )
+        let _ = ui::effect_layer(card, fn() {
+          match pass.get(card) {
+            Some(sh) => ui::Effect::shader(sh)
+            Option::None => ui::Effect::none()
+          }
+        })
+      })
+    })
+  }
+  let px_clip = render_scene(build_clip, "rclip")
+  let px_at = fn(xpt : Int, ypt : Int) -> (Int, Int, Int) {
+    let idx = (ypt * 2 * pw + xpt * 2) * 4
+    (px_clip[idx].to_int(), px_clip[idx + 1].to_int(), px_clip[idx + 2].to_int())
+  }
+  // Top-left corner (22, 22) is outside radius-24 rounded rect -> background (20, 30, 40).
+  let (cr, cg, cb) = px_at(22, 22)
+  film_check(cr == 20 && cg == 30 && cb == 40, "R1 Metal: corner outside ancestor rounded clip must stay bg (20,30,40), got (\{cr},\{cg},\{cb})")
+  // Center (70, 70) is inside -> inverted (35, 205, 195).
+  let (ir, ig, ib) = px_at(70, 70)
+  film_check((ir - 35).abs() <= 2 && (ig - 205).abs() <= 2 && (ib - 195).abs() <= 2, "R1 Metal: center must be inverted ~(35,205,195), got (\{ir},\{ig},\{ib})")
+}
+
+test "film_effect_layer_off_window_uv_shift" {
+  let w = 160.0
+  let h = 100.0
+  let scale = 2.0
+  let pw = 320
+  let ph = 200
+  // Effect layer extends past right edge of window (x=120..200 in 160-wide window).
+  // Bright green child at local x=45..75 (world x=165..195, completely off-window) is shifted left by UV+0.5 into visible area.
+  let build = fn(root : view::View) -> Unit {
+    root.fill().ground(ui::rgba(16, 20, 28, 255))
+    root.box(fn(card : view::View) -> Unit {
+      card.over_xy(120.0, 10.0).width(80.0).height(80.0).ground(ui::rgba(200, 40, 40, 255))
+      let pass = ui::GpuPass::portable(
+        "vec4 invar_frag(vec2 uv) { return invar_tex0(vec2(clamp(uv.x + 0.5, 0.0, 1.0), uv.y)); }",
+      )
+      let _ = ui::effect_layer(card, fn() {
+        match pass.get(card) {
+          Some(sh) => ui::Effect::shader(sh)
+          Option::None => ui::Effect::none()
+        }
+      })
+      card.box(fn(off : view::View) -> Unit {
+        off.over_xy(45.0, 10.0).width(30.0).height(60.0).ground(ui::rgba(40, 220, 90, 255))
+      })
+    })
+  }
+  film_check(init_offscreen(w, h, scale), "init_offscreen off_win")
+  let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+  t.frame(ms=16.0)
+  let path = film_test_tmp("invar_film_el_offwin_\{process_id()}.png")
+  film_check(snapshot_tester(t, w, h, scale, true, path, false, false), "snapshot off_win")
+  t.dispose()
+  let px = decode_png_rgba(path, pw, ph)
+  let _ = remove_file(path)
+  // World (140, 50) -> local x=20 (uv.x=0.25) -> sampled at uv.x=0.75 (local x=60, inside off-window green box 45..75)!
+  let idx = (50 * 2 * pw + 140 * 2) * 4
+  let (r, g, b) = (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+  film_check((r - 40).abs() <= 2 && (g - 220).abs() <= 2 && (b - 90).abs() <= 2, "R8 Metal: UV-shifted off-window child expected ~(40,220,90), got (\{r},\{g},\{b})")
+}
+
+test "film_effect_layer_scrolling_list_nonzero_origin_and_half_clipped_row" {
+  let w = 220.0
+  let h = 160.0
+  let scale = 2.0
+  let pw = 440
+  let ph = 320
+
+  let build = fn(with_eff : Bool, sc : view::Scroll) -> (view::View) -> Unit {
+    fn(root : view::View) -> Unit {
+      root.fill().ground(ui::rgba(18, 22, 30, 255))
+      // Non-zero origin (20, 20) effect_layer directly hosting a scrollable list with half-clipped rows + text.
+      root.box(fn(vp : view::View) -> Unit {
+        vp.over_xy(20.0, 20.0).width(160.0).height(100.0).ground(ui::rgba(32, 36, 48, 255))
+        if with_eff {
+          let pass = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }")
+          let _ = ui::effect_layer(vp, fn() {
+            match pass.get(vp) {
+              Some(sh) => ui::Effect::shader(sh)
+              Option::None => ui::Effect::none()
+            }
+          })
+        }
+        vp.scrolls(
+          sc,
+          fn(content : view::View) -> Unit {
+            for i in 0..<12 {
+              let idx = i
+              content.box(fn(row : view::View) -> Unit {
+                let c = if idx % 2 == 0 { ui::rgba(70, 120, 200, 255) } else { ui::rgba(190, 90, 70, 255) }
+                row.width(160.0).height(30.0).ground(c).padding((6.0, 6.0, 6.0, 6.0))
+                row.box(fn(lbl : view::View) -> Unit {
+                  lbl.words("Row \{idx}").ink(ui::rgba(245, 248, 252, 255))
+                })
+              })
+            }
+          },
+          fades=false,
+        )
+      })
+    }
+  }
+
+  let render_scrolled = fn(with_eff : Bool, tag : String) -> FixedArray[Byte] {
+    let sc = view::Scroll::list()
+    film_check(init_offscreen(w, h, scale), "init_offscreen list \{tag}")
+    let t = native_tester(build(with_eff, sc), w, h, scale, Option::None, false, -1, true, false, 0.0)
+    t.frame(ms=16.0)
+    // Scroll by 15pt so both top row (Row 0) and bottom row (Row 3) are half-clipped by the 100pt viewport.
+    sc.put(15.0)
+    t.frame(ms=16.0)
+    let path = film_test_tmp("invar_film_el_list_\{tag}_\{process_id()}.png")
+    film_check(snapshot_tester(t, w, h, scale, true, path, false, false), "snapshot list \{tag}")
+    t.dispose()
+    let px = decode_png_rgba(path, pw, ph)
+    let _ = remove_file(path)
+    px
+  }
+
+  let diff = el_max_channel_diff(render_scrolled(false, "plain"), render_scrolled(true, "copy"))
+  film_check(diff <= 2, "scrolling list at (20,20) with half-clipped rows must match plain (max_diff=\{diff})")
+}

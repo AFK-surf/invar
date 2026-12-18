@@ -3975,9 +3975,10 @@ let rm_perspectiving : Int = 1024
 let rm_lifting : Int = 2048
 let rm_sticky_room : Int = 4096
 let rm_saturating : Int = 8192
-let rm_ride_block : Int = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving | rm_lifting | rm_saturating
+let rm_effecting : Int = 16384
+let rm_ride_block : Int = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving | rm_lifting | rm_saturating | rm_effecting
 let rm_cull_block : Int = rm_stretching | rm_particling | rm_perspectiving
-let rm_window_cull_block : Int = rm_raising | rm_lifting | rm_sticky_room
+let rm_window_cull_block : Int = rm_raising | rm_lifting | rm_sticky_room | rm_effecting
 // invar-process-global: test-only record of why a column was painted anew as it scrolled rather than moved by the
 // host (Tester::scroll_shift_count turns it on; Tester::assert_scroll_shift tells it)
 let flat_why_on : signals::Ref[Bool] = signals::ref_new(false)
@@ -3988,4 +3989,4 @@ let flat_why : Array[String] = []
 let clip_off_k : signals::Ref[Int] = signals::ref_new(-2)
 // invar-process-global: see clip_off_k
 let clip_off_v : signals::Ref[Bool] = signals::ref_new(false)
-let rm_nested_effects : Int = rm_blurring | rm_perspectiving | rm_particling | rm_saturating
+let rm_nested_effects : Int = rm_blurring | rm_perspectiving | rm_particling | rm_saturating | rm_effecting
