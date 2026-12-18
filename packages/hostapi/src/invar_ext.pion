@@ -332,6 +332,7 @@ struct BrowserCookieHooks {
 }
 
 struct DisplayCaptureHooks {
+  mut supported : () -> Bool
   mut start : (Int, Int, Int, Int, Int) -> Int
   mut stop : (Int) -> Unit
   mut capture : (Int, Int, Int) -> Int
@@ -1105,6 +1106,7 @@ pub fn restore_browser_cookie_hooks() -> Unit {
 
 fn display_capture_hooks_noop() -> DisplayCaptureHooks {
   DisplayCaptureHooks::{
+    supported: noop_false,
     start: noop_capture_start,
     stop: noop_unit_int,
     capture: noop_zero_int_int_int,
@@ -1113,6 +1115,11 @@ fn display_capture_hooks_noop() -> DisplayCaptureHooks {
 }
 
 let display_capture_hooks : DisplayCaptureHooks = display_capture_hooks_noop()
+
+/// Installs the display capture stream availability hook (`display_capture_stream_supported`).
+pub fn set_display_capture_stream_support_hook(supported : () -> Bool) -> Unit {
+  display_capture_hooks.supported = supported
+}
 
 /// A stream source of -1 selects the monitor under the cursor at start.
 pub fn set_display_capture_stream_hooks(start : (Int, Int, Int, Int, Int) -> Int, stop : (Int) -> Unit) -> Unit {
@@ -1132,6 +1139,7 @@ pub fn set_display_capture_cursor_hook(capture_at_cursor : (Int, Int) -> Int) ->
 
 /// Resets display capture hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_display_capture_hook() -> Unit {
+  display_capture_hooks.supported = noop_false
   display_capture_hooks.start = noop_capture_start
   display_capture_hooks.stop = noop_unit_int
   display_capture_hooks.capture = noop_zero_int_int_int
@@ -1141,6 +1149,7 @@ pub fn reset_display_capture_hook() -> Unit {
 /// Saves the currently installed display capture hook so a test harness can restore it after `set_host_ext`.
 pub fn save_display_capture_hook() -> Unit {
   saved_ext.display_capture_hook = Some(DisplayCaptureHooks::{
+    supported: display_capture_hooks.supported,
     start: display_capture_hooks.start,
     stop: display_capture_hooks.stop,
     capture: display_capture_hooks.capture,
@@ -1152,6 +1161,7 @@ pub fn save_display_capture_hook() -> Unit {
 pub fn restore_display_capture_hook() -> Unit {
   guard saved_ext.display_capture_hook is Some(saved_display_capture_hooks) else { return }
   saved_ext.display_capture_hook = None
+  display_capture_hooks.supported = saved_display_capture_hooks.supported
   display_capture_hooks.start = saved_display_capture_hooks.start
   display_capture_hooks.stop = saved_display_capture_hooks.stop
   display_capture_hooks.capture = saved_display_capture_hooks.capture
@@ -3457,6 +3467,13 @@ fn start_capture_stream(wid : Int, layer : Int, fps : Int, dim : Int, mips : Boo
   }
   let id = (display_capture_hooks.start)(wid, layer, fps, dim, if mips { 1 } else { 0 })
   if id > 0 { id } else { 0 }
+}
+
+/// Whether the active host has a display capture stream backend.
+/// Returning `true` only indicates the host supports this path; `display_capture_stream_start`
+/// may still return `0` (for example, if screen-recording permission is denied on macOS).
+pub fn display_capture_stream_supported() -> Bool {
+  (display_capture_hooks.supported)()
 }
 
 /// Stream the display containing window `wid` to a retained layer. Zero means unavailable.

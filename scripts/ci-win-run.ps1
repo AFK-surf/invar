@@ -206,6 +206,7 @@ if ($Suite -eq 'shaders') {
     @{ Name = 'win_stepdown_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_stepdown_test'); Env = @{}; Desktop = $true }
     @{ Name = 'win_handover_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_handover_test'); Env = @{}; Desktop = $true }
     @{ Name = 'win_occlusion_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_occlusion_test'); Env = @{}; Desktop = $true }
+    @{ Name = 'win_overlay_test'; Exe = "$binDir\small_tests_a.exe"; Args = @('win_overlay_test'); Env = @{}; Desktop = $true }
     @{ Name = 'win_round_panel_test'; Exe = "$binDir\win_round_panel_test.exe"; Args = @(); Env = @{ INVAR_REQUIRE_ROUND_PANEL = '1' }; Desktop = $true }
     @{ Name = 'win_film_bridge_test'; Exe = "$binDir\win_film_bridge_test.exe"; Args = @(); Env = @{} }
     @{ Name = 'win_embed_sched_test'; Exe = "$binDir\win_embed_sched_test.exe"; Args = @(); Env = @{} }

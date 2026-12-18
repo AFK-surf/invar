@@ -538,6 +538,13 @@ fn start_target_stream(wid : Int, target : ShaderTarget, fps : Int, dim : Int, m
   handle
 }
 
+/// Whether the active host has a display capture stream backend.
+/// Returning `true` only indicates the host supports this path; `display_capture_stream_start`
+/// may still return `0` (for example, if screen-recording permission is denied on macOS).
+pub fn display_capture_stream_supported() -> Bool {
+  hostapi::display_capture_stream_supported()
+}
+
 /// Stream the display containing window `wid` to a live 8-bit target. Returns zero on
 /// unsupported hosts or failure. The target follows frame size and revision until stopped.
 pub fn display_capture_stream_start(wid : Int, target : ShaderTarget, max_fps~ : Int = 60, max_dim~ : Int = 0, mipmaps~ : Bool = false) -> Int {
@@ -569,6 +576,7 @@ fn shader_target_stream_frame(res : hostapi::DisplayCaptureResult) -> Unit {
     t.apply_capture(res)
   } else {
     display_capture_stream_stop(res.id)
+    backdrop_warp_on_stream_end(res.id)
   }
 }
 

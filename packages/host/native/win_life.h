@@ -594,7 +594,7 @@ static void tell_state(void) {
   int shown = 0, front = 0;
   unsigned long long each = 0;
   for (int k = 0; k < MB_WINS; k++) {
-    if (!win_slot_live(&win_slots[k])) continue;
+    if (!win_slot_live(&win_slots[k]) || win_slots[k].is_overlay) continue;
     int b = win_state_bits_slot(&win_slots[k]);
     if (b & 1) shown = 1;
     if (b & 2) front = 1;
@@ -962,7 +962,7 @@ static int put_away(void) {
     int beside = 0;
     // (a window beside it on the screen: not a tray panel hidden till its icon is clicked)
     for (int k = 1; k < MB_WINS; k++)
-      if (win_slots[k].h && IsWindowVisible(win_slots[k].h)) beside = 1;
+      if (win_slots[k].h && !win_slots[k].is_overlay && IsWindowVisible(win_slots[k].h)) beside = 1;
     if (!beside) return 0;
     fprintf(stdout, "win: closed, hidden while a window beside it is open\n");
     fflush(stdout);

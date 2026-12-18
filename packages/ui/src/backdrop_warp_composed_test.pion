@@ -1,0 +1,536 @@
+import "hostapi"
+import "signals"
+import "view"
+
+struct BwFakeCapture {
+  starts : Array[(Int, Int, Int, Int, Int)]
+  stops : Array[Int]
+  mut next_id : Int
+  mut fail_start : Bool
+}
+
+fn bw_install_fake_capture() -> BwFakeCapture {
+  let cap = BwFakeCapture::{ starts: [], stops: [], next_id: 1, fail_start: false }
+  hostapi::host().platform = fn() { 3 }
+  hostapi::set_display_capture_stream_support_hook(fn() { true })
+  hostapi::set_display_capture_stream_hooks(
+    fn(wid, layer, fps, dim, mips) {
+      cap.starts.push((wid, layer, fps, dim, mips))
+      if cap.fail_start {
+        return 0
+      }
+      let id = cap.next_id
+      cap.next_id = id + 1
+      id
+    },
+    fn(h) { cap.stops.push(h) },
+  )
+  cap
+}
+
+fn bw_send_stream_event(t : Tester, id : Int, layer : Int, ok : Bool, w : Int, h : Int) -> Unit {
+  let ok_s = if ok { "true" } else { "false" }
+  let json =
+  "{\"display_capture_stream\":{\"id\":" +
+  id.to_string() +
+  ",\"layer\":" +
+  layer.to_string() +
+  ",\"ok\":" +
+  ok_s +
+  ",\"w\":" +
+  w.to_string() +
+  ",\"h\":" +
+  h.to_string() +
+  "}}"
+  t.post(hostapi::system_channel, json)
+  t.draw()
+}
+
+test "backdrop_warp_composed: first frame gating, follow each frame, source timing, and set before/after" {
+  let (t, draws) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let cap = bw_install_fake_capture()
+  debug_assert(display_capture_stream_supported(), "display_capture_stream_supported true")
+  debug_assert(backdrop_warp_supported(), "backdrop_warp_supported true via composed path")
+  debug_assert(backdrop_texture_supported(), "backdrop_texture_supported true via composed path")
+
+  let base_ow = overlay_warp_live_count()
+  let base_tw = texture_warp_live_count()
+  let base_st = shader_target_live_count()
+
+  guard BackdropWarp::fullscreen(at_window=0, cols=2, rows=2, sample_scale=0.5) is Some(bw) else {
+    panic("BackdropWarp::fullscreen composed should open")
+  }
+  debug_assert(bw.is_live(), "live")
+  debug_assert(cap.starts.length() == 1, "capture stream started once")
+  let (owner_wid, layer_id, fps, max_dim, _mips) = cap.starts[0]
+  debug_assert(owner_wid > 0, "capture owner is the overlay window id, not window 0")
+  debug_assert(fps == 30, "capture max_fps == 30")
+  debug_assert(max_dim > 0, "max_dim derived from sample_scale")
+
+  // Before first frame: source() is None, set() returns true and does not draw yet.
+  debug_assert(bw.source() is None, "source() is None before first frame")
+  let f0 = WarpFrame::new(WarpGrid::identity(2, 2), blur=4.0, dim=0.2, opacity=1.0)
+  debug_assert(bw.set(f0), "set before first frame returns true")
+  debug_assert(draws.v == 0, "overlay stays hidden / undrawn before first capture frame")
+
+  // First capture frame arrives -> source() becomes Some and overlay draws f0.
+  bw_send_stream_event(t, 1, layer_id, true, 400, 300)
+  t.frame()
+  debug_assert(bw.source() is Some(_), "source() is Some after first frame")
+  debug_assert(draws.v >= 1, "first capture frame triggers draw")
+  let d1 = draws.v
+
+  // Second capture frame with unchanged f0 -> reacts follows and redraws.
+  bw_send_stream_event(t, 1, layer_id, true, 400, 300)
+  t.frame()
+  debug_assert(draws.v > d1, "subsequent capture frame triggers follow redraw with unchanged frame")
+  let d2 = draws.v
+
+  // set() after first frame draws immediately.
+  let f1 = WarpFrame::new(WarpGrid::identity(2, 2), blur=8.0, dim=0.4, opacity=0.9)
+  debug_assert(bw.set(f1), "set after first frame returns true")
+  debug_assert(draws.v > d2, "set after first frame draws immediately")
+  let d3 = draws.v
+
+  // set_rect() after first frame replays with remapped UVs.
+  bw.set_rect(50.0, 40.0, 300.0, 200.0)
+  debug_assert(draws.v > d3, "set_rect after first frame replays draw")
+
+  // Release -> stops stream, destroys target, releases overlay; counts return to baseline.
+  bw.release()
+  debug_assert(!bw.is_live(), "not live after release")
+  debug_assert(bw.source() is None, "source() is None after release")
+  debug_assert(cap.stops.length() == 1 && cap.stops[0] == 1, "stream stopped once")
+  // Duplicate ok:false from host on overlay close after release must be harmless.
+  bw_send_stream_event(t, 1, layer_id, false, 0, 0)
+  t.frame()
+  debug_assert(overlay_warp_live_count() == base_ow, "overlay_warp_live_count back to baseline")
+  debug_assert(texture_warp_live_count() == base_tw, "texture_warp_live_count back to baseline")
+  debug_assert(shader_target_live_count() == base_st, "shader_target_live_count back to baseline")
+  t.end_run(hostapi::Host::noop())
+}
+
+test "backdrop_warp_composed: set_rect remaps and clamps UVs to rect bounds" {
+  // Unit test the exact remap + clamp formula directly.
+  let g = WarpGrid::from_displacement(1, 1, fn(u, v) {
+    if u < 0.5 && v < 0.5 { (-0.5, -0.5) } else { (0.5, 0.5) }
+  })
+  let fr = WarpFrame::new(g)
+  // Full overlay 400x200, sub-rect (100, 50, 200, 100) -> u in [0.25, 0.75], v in [0.25, 0.75].
+  let remapped = bw_remap_frame_for_rect(fr, 100.0, 50.0, 200.0, 100.0, 400.0, 200.0)
+  let s = remapped.grid.src
+  // (0,0) displaced by (-0.5,-0.5) -> clamped to (0.25, 0.25).
+  debug_assert((s[0].to_double() - 0.25).abs() < 0.001, "u0 clamped to x/W")
+  debug_assert((s[1].to_double() - 0.25).abs() < 0.001, "v0 clamped to y/H")
+  // (1,0) displaced by (+0.5,+0.5) -> u clamped to 0.75, v = (50 + 0.5*100)/200 = 0.50.
+  debug_assert((s[2].to_double() - 0.75).abs() < 0.001, "u1 clamped to (x+w)/W")
+  debug_assert((s[3].to_double() - 0.50).abs() < 0.001, "v1 mapped to 0.50")
+  // (1,1) displaced by (+0.5,+0.5) -> clamped to (0.75, 0.75).
+  debug_assert((s[6].to_double() - 0.75).abs() < 0.001, "u3 clamped to (x+w)/W")
+  debug_assert((s[7].to_double() - 0.75).abs() < 0.001, "v3 clamped to (y+h)/H")
+}
+
+test "backdrop_warp_composed: play starts on first frame, interpolates, stop holds, and end holds final frame" {
+  let (t, draws) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let cap = bw_install_fake_capture()
+
+  guard BackdropWarp::fullscreen(at_window=0, cols=1, rows=1) is Some(bw) else {
+    panic("open failed")
+  }
+  let layer_id = cap.starts[0].1
+  let f_start = WarpFrame::new(WarpGrid::identity(1, 1), blur=0.0, dim=0.0, opacity=0.2)
+  let f_end = WarpFrame::new(WarpGrid::identity(1, 1), blur=10.0, dim=0.8, opacity=1.0)
+  debug_assert(bw.play([f_start, f_end], 100.0), "play accepted before first frame")
+
+  // Advance time 200ms BEFORE first capture frame arrives: play must NOT finish or draw yet.
+  t.advance(200.0)
+  t.frame()
+  debug_assert(draws.v == 0, "play does not draw or expire before first capture frame")
+
+  // First capture frame arrives -> play starts now (t=0).
+  bw_send_stream_event(t, 1, layer_id, true, 400, 300)
+  t.frame()
+  let d_first = draws.v
+  debug_assert(d_first >= 1, "play draws initial frame on first capture arrival")
+  // While play() is actively ticking, an idle host must keep drawing (not enter idle).
+  debug_assert(t.frame_as_host(), "host must not be idle while composed play() is ticking")
+
+  // Advance 50ms -> mid-animation ticks advance and draw.
+  t.advance(50.0)
+  t.frame()
+  let d_mid = draws.v
+  debug_assert(d_mid > d_first, "play advances ticks after first frame")
+
+  // stop() freezes animation: further time steps without new capture frames do not draw.
+  bw.stop()
+  t.advance(100.0)
+  t.frame()
+  debug_assert(draws.v == d_mid, "stop() halts further animation draws")
+
+  // Play to completion: holds final frame and stops ticking.
+  debug_assert(bw.play([f_start, f_end], 60.0), "second play accepted")
+  let d_p2 = draws.v
+  t.advance(120.0)
+  t.frame()
+  let d_done = draws.v
+  debug_assert(d_done > d_p2, "second play ran to completion")
+  t.advance(100.0)
+  t.frame()
+  debug_assert(draws.v == d_done, "completed play stops scheduling ticks")
+
+  bw.release()
+  t.frame()
+  t.end_run(hostapi::Host::noop())
+}
+
+test "backdrop_warp_composed: stream error clears, set returns false and restarts once; gpu reset does NOT restart" {
+  let (t, draws) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let cap = bw_install_fake_capture()
+
+  guard BackdropWarp::fullscreen(at_window=0, cols=1, rows=1) is Some(bw) else {
+    panic("open failed")
+  }
+  let layer_id = cap.starts[0].1
+  let fr = WarpFrame::new(WarpGrid::identity(1, 1), blur=2.0, dim=0.1, opacity=1.0)
+  debug_assert(bw.set(fr), "initial set")
+  bw_send_stream_event(t, 1, layer_id, true, 400, 300)
+  t.frame()
+  debug_assert(bw.source() is Some(_), "source live")
+  debug_assert(cap.starts.length() == 1, "1 start so far")
+
+  // GPU reset: MUST NOT call display_capture_stream_start!
+  on_outside(outside_gpu_reset, 0, 0)
+  t.frame()
+  debug_assert(cap.starts.length() == 1, "outside_gpu_reset must NOT call display_capture_stream_start")
+
+  // Stream error (ok:false): clears overlay, source() becomes None.
+  guard backdrop_warp_composed_live.get(bw.id()) is Some(c_bw) else {
+    panic("expected composed entry")
+  }
+  debug_assert(c_bw.overlay.visible.get(), "overlay visible before stream error")
+  bw_send_stream_event(t, 1, layer_id, false, 0, 0)
+  t.frame()
+  debug_assert(bw.source() is None, "source() is None after stream error")
+  debug_assert(!c_bw.overlay.visible.get(), "overlay cleared after stream error")
+
+  // First set() after error when restart fails: returns false, calls start ONCE.
+  cap.fail_start = true
+  debug_assert(!bw.set(fr), "set returns false after stream error")
+  debug_assert(cap.starts.length() == 2, "first set after error retries start once")
+  // Second set() after failed restart: returns false and does NOT call start again!
+  debug_assert(!bw.set(fr), "second set still returns false")
+  debug_assert(cap.starts.length() == 2, "must not retry start a second time without another error")
+
+  // Bounded restart when host accepts start() but immediately errors before any ok:true frame:
+  // across 5 error+set cycles, total starts must stay capped at 2 (initial + 1 retry).
+  bw.release()
+  t.frame()
+
+  cap.fail_start = false
+  guard BackdropWarp::fullscreen(at_window=0, cols=1, rows=1) is Some(bw_loop) else {
+    panic("loop open failed")
+  }
+  let loop_base = cap.starts.length()
+  let loop_layer = cap.starts[loop_base - 1].1
+  for _ in 0..<5 {
+    let cur_sid = cap.next_id - 1
+    bw_send_stream_event(t, cur_sid, loop_layer, false, 0, 0)
+    t.frame()
+    debug_assert(!bw_loop.set(fr), "set returns false while stream keeps failing")
+  }
+  debug_assert(
+    cap.starts.length() == loop_base + 1,
+    "repeated start->error without any ok frame must retry at most once",
+  )
+  bw_loop.release()
+  t.frame()
+
+  // Recovery path: once a new ok:true frame arrives after retry, restart_tried resets so a later error can retry once again.
+  guard BackdropWarp::fullscreen(at_window=0, cols=1, rows=1) is Some(bw2) else {
+    panic("second open failed")
+  }
+  let starts_before = cap.starts.length()
+  let layer2 = cap.starts[starts_before - 1].1
+  let sid2 = cap.next_id - 1
+  debug_assert(bw2.set(fr), "set on bw2")
+  bw_send_stream_event(t, sid2, layer2, true, 400, 300)
+  t.frame()
+  bw_send_stream_event(t, sid2, layer2, false, 0, 0)
+  t.frame()
+  debug_assert(bw2.source() is None, "bw2 source None on error")
+  debug_assert(!bw2.set(fr), "set triggers restart and returns false until new frame arrives")
+  debug_assert(cap.starts.length() == starts_before + 1, "restarted once")
+  let sid3 = cap.next_id - 1
+  let d_before = draws.v
+  bw_send_stream_event(t, sid3, layer2, true, 400, 300)
+  t.frame()
+  debug_assert(bw2.source() is Some(_), "source restored after new frame")
+  debug_assert(draws.v > d_before, "replayed frame on restored stream")
+  debug_assert(bw2.set(fr), "subsequent set returns true once healthy")
+
+  // Second error after successful recovery re-arms single retry.
+  bw_send_stream_event(t, sid3, layer2, false, 0, 0)
+  t.frame()
+  debug_assert(!bw2.set(fr), "second error after recovery retries once")
+  debug_assert(cap.starts.length() == starts_before + 2, "successful frame re-armed restart_tried")
+
+  bw2.release()
+  t.frame()
+  t.end_run(hostapi::Host::noop())
+}
+
+test "backdrop_warp_composed: native backdrop_warp_supported takes priority over composed path" {
+  let (t, _draws) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let cap = bw_install_fake_capture()
+  let native_opens : signals::Ref[Int] = signals::ref_new(0)
+  let native_closes : signals::Ref[Int] = signals::ref_new(0)
+  hostapi::set_backdrop_warp_hooks(
+    fn() { true },
+    fn(_at, _c, _r, _b, _s) {
+      native_opens.v = native_opens.v + 1
+      42
+    },
+    fn(_id, _x, _y, _w, _h) { () },
+    fn(_id, _c, _r, _src, _bl, _dm, _op) { true },
+    fn(_id, _c, _r, _n, _src, _bdo, _dur) { true },
+    fn(_id) { () },
+    fn(_id) { native_closes.v = native_closes.v + 1 },
+    texture_supported=fn() { false },
+  )
+
+  guard BackdropWarp::fullscreen(at_window=0, cols=2, rows=2) is Some(bw) else {
+    panic("native open should succeed")
+  }
+  debug_assert(native_opens.v == 1, "native path used")
+  debug_assert(cap.starts.is_empty(), "composed capture stream NOT started when native supported")
+  debug_assert(bw.source() is None, "native path source() is always None")
+  bw.release()
+  debug_assert(native_closes.v == 1, "native close called")
+  t.end_run(hostapi::Host::noop())
+}
+
+test "backdrop_warp_composed: closing at_window or below releases capture, target, and overlay" {
+  let (t, _draws) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let cap = bw_install_fake_capture()
+  set_window_tree(fn(_wid, _what) { fn(root : view::View) { let _ = root.box(fn(_) { () }) } })
+
+  let base_ow = overlay_warp_live_count()
+  let base_tw = texture_warp_live_count()
+  let base_st = shader_target_live_count()
+
+  let app_w = window_open_here("app")
+  debug_assert(app_w > 0, "opened app window")
+  t.frame()
+
+  guard BackdropWarp::fullscreen(at_window=0, cols=2, rows=2, below=app_w) is Some(bw) else {
+    panic("open below app_w failed")
+  }
+  debug_assert(bw.is_live(), "live before below closes")
+  debug_assert(cap.starts.length() == 1, "stream started")
+
+  // Closing `below` window releases composed BackdropWarp, stops stream, destroys target, releases overlay.
+  window_gone(app_w)
+  t.frame()
+  debug_assert(!bw.is_live(), "not live after below closes")
+  debug_assert(cap.stops.length() == 1, "stream stopped on below close")
+  debug_assert(overlay_warp_live_count() == base_ow, "overlay_warp_live_count back to baseline")
+  debug_assert(texture_warp_live_count() == base_tw, "texture_warp_live_count back to baseline")
+  debug_assert(shader_target_live_count() == base_st, "shader_target_live_count back to baseline")
+
+  // Closing `at_window` also releases composed BackdropWarp, stops stream, destroys target, releases overlay.
+  let cover_w = window_open_here("cover")
+  debug_assert(cover_w > 0, "opened cover window")
+  t.frame()
+  guard BackdropWarp::fullscreen(at_window=cover_w, cols=2, rows=2) is Some(bw2) else {
+    panic("open at cover_w failed")
+  }
+  debug_assert(bw2.is_live(), "live before at_window closes")
+  debug_assert(cap.starts.length() == 2, "second stream started")
+  window_gone(cover_w)
+  t.frame()
+  debug_assert(!bw2.is_live(), "not live after at_window closes")
+  debug_assert(cap.stops.length() == 2, "stream stopped on at_window close")
+  debug_assert(overlay_warp_live_count() == base_ow, "overlay_warp_live_count back to baseline after at_window close")
+  debug_assert(texture_warp_live_count() == base_tw, "texture_warp_live_count back to baseline after at_window close")
+  debug_assert(shader_target_live_count() == base_st, "shader_target_live_count back to baseline after at_window close")
+  t.end_run(hostapi::Host::noop())
+}
+
+test "backdrop_warp_composed: macOS never enables composed path or backdrop_texture_supported" {
+  let (t, _draws) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let cap = bw_install_fake_capture()
+  // Simulate macOS (platform == 0): overlay + capture stream hooks are true.
+  hostapi::host().platform = fn() { 0 }
+
+  // Case 1: native macOS compositor supported -> backdrop_texture_supported() must stay false.
+  hostapi::set_backdrop_warp_hooks(
+    fn() { true },
+    fn(_at, _c, _r, _b, _s) { 7 },
+    fn(_id, _x, _y, _w, _h) { () },
+    fn(_id, _c, _r, _src, _bl, _dm, _op) { true },
+    fn(_id, _c, _r, _n, _src, _bdo, _dur) { true },
+    fn(_id) { () },
+    fn(_id) { () },
+    texture_supported=fn() { false },
+  )
+  debug_assert(backdrop_warp_supported(), "macOS native backdrop_warp_supported true")
+  debug_assert(!backdrop_texture_supported(), "macOS native backdrop_texture_supported must be false")
+
+  // Case 2: native macOS probe fails -> must return None, never fall back to ScreenCaptureKit.
+  hostapi::set_backdrop_warp_hooks(
+    fn() { false },
+    fn(_at, _c, _r, _b, _s) { 0 },
+    fn(_id, _x, _y, _w, _h) { () },
+    fn(_id, _c, _r, _src, _bl, _dm, _op) { false },
+    fn(_id, _c, _r, _n, _src, _bdo, _dur) { false },
+    fn(_id) { () },
+    fn(_id) { () },
+    texture_supported=fn() { false },
+  )
+  debug_assert(!backdrop_warp_supported(), "macOS native probe failure does not fall back to composed")
+  debug_assert(!backdrop_texture_supported(), "macOS native probe failure keeps texture_supported false")
+  debug_assert(BackdropWarp::fullscreen(at_window=0, cols=2, rows=2) is None, "macOS probe failure returns None")
+  debug_assert(cap.starts.is_empty(), "macOS probe failure must not start capture stream")
+  t.end_run(hostapi::Host::noop())
+}
+
+test "backdrop_warp_composed: capture stream unsupported returns None and false capabilities" {
+  let (t, _draws) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let cap = bw_install_fake_capture()
+  hostapi::set_display_capture_stream_support_hook(fn() { false })
+
+  debug_assert(!display_capture_stream_supported(), "capture stream unsupported")
+  debug_assert(!backdrop_warp_supported(), "backdrop_warp_supported false without capture stream")
+  debug_assert(!backdrop_texture_supported(), "backdrop_texture_supported false without capture stream")
+  debug_assert(BackdropWarp::fullscreen(at_window=0, cols=2, rows=2) is None, "fullscreen returns None without capture stream")
+  debug_assert(cap.starts.is_empty(), "no capture stream started when unsupported")
+  t.end_run(hostapi::Host::noop())
+}
+
+test "backdrop_warp_composed: capture target is owned by overlay window and survives caller close" {
+  let (t, _draws) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let cap = bw_install_fake_capture()
+  set_window_tree(fn(_wid, _what) { fn(root : view::View) { let _ = root.box(fn(_) { () }) } })
+
+  let caller_w = window_open_here("caller")
+  debug_assert(caller_w > 0, "opened secondary caller window")
+  t.frame()
+
+  let opened : signals::Ref[Option[BackdropWarp]] = signals::ref_new(Option::None)
+  t.in_window(caller_w, fn() {
+    opened.v = BackdropWarp::fullscreen(at_window=0, cols=2, rows=2)
+  })
+  guard opened.v is Some(bw) else {
+    panic("composed fullscreen opened from caller_w failed")
+  }
+  let (overlay_wid, layer_id, _, _, _) = cap.starts[0]
+  debug_assert(overlay_wid != caller_w && overlay_wid > 0, "overlay wid distinct from caller_w")
+
+  let key = shader_target_src_prefix + layer_id.to_string()
+  match shader_target_windows.get(key) {
+    Some(owner) => debug_assert(owner == overlay_wid, "capture target must be owned by overlay window, not caller_w")
+    Option::None => panic("capture target missing from shader_target_windows")
+  }
+
+  bw_send_stream_event(t, 1, layer_id, true, 400, 300)
+  t.frame()
+  debug_assert(bw.source() is Some(_), "source live before caller_w closes")
+
+  // Closing caller_w (neither at_window nor below) must NOT destroy cap_target.
+  window_close_here(caller_w)
+  t.frame()
+  debug_assert(bw.is_live(), "bw stays live after unrelated caller_w closes")
+  debug_assert(bw.source() is Some(_), "capture target survives unrelated caller_w close")
+
+  bw.release()
+  t.frame()
+  t.end_run(hostapi::Host::noop())
+}
+
+test "backdrop_warp_composed: max_dim and capture target follow overlay window scale (mixed DPI)" {
+  let t = Tester::tree(fn(root : view::View) { let _ = root.box(fn(_) { () }) }, w=400.0, h=300.0, scale=1.0)
+  let _draws = ow_test_install_gpu_hooks()
+  t.set_windows_in_process(true)
+  t.set_window_overlay_supported(true)
+  t.set_window_overlay_below_supported(true)
+  hostapi::set_window_overlay_ext_hooks(fn(_) { (0.0, 0.0, 400.0, 300.0) }, fn(_, _) { () })
+  let cap = bw_install_fake_capture()
+  t.frame()
+
+  let base_ow = overlay_warp_live_count()
+  let base_tw = texture_warp_live_count()
+  let base_st = shader_target_live_count()
+
+  guard BackdropWarp::fullscreen(at_window=0, cols=2, rows=2, sample_scale=0.5) is Some(bw) else {
+    panic("composed fullscreen open failed")
+  }
+  debug_assert(cap.starts.length() == 1, "initial capture stream started once")
+  let (overlay_wid, _lid0, _fps0, dim0, _m0) = cap.starts[0]
+  debug_assert(dim0 == 200, "initial max_dim at 1.0x * 0.5 == 200, got \{dim0}")
+
+  // Overlay window moves to / draws on a 2.0x display while caller window 0 stays at 1.0x.
+  t.set_window_beside_scale(overlay_wid, 2.0)
+  t.frame()
+  debug_assert(cap.stops.length() == 1 && cap.stops[0] == 1, "old 1x capture stream stopped on scale change")
+  debug_assert(cap.starts.length() == 2, "new 2x capture stream started on scale change")
+  let (_ow1, _lid1, _fps1, dim1, _m1) = cap.starts[1]
+  debug_assert(dim1 == 400, "updated max_dim at 2.0x * 0.5 == 400, got \{dim1}")
+  guard backdrop_warp_composed_live.get(bw.id()) is Some(c) else {
+    panic("expected live composed entry")
+  }
+  debug_assert(
+    c.cap_target.width() == 400 && c.cap_target.height() == 300,
+    "cap_target resized to overlay 2x dims 400x300, got \{c.cap_target.width()}x\{c.cap_target.height()}",
+  )
+
+  bw.release()
+  t.frame()
+  debug_assert(cap.stops.length() == 2 && cap.stops[1] == 2, "2x capture stream stopped on release")
+  debug_assert(overlay_warp_live_count() == base_ow, "overlay_warp_live_count back to baseline")
+  debug_assert(texture_warp_live_count() == base_tw, "texture_warp_live_count back to baseline")
+  debug_assert(shader_target_live_count() == base_st, "shader_target_live_count back to baseline")
+  t.end_run(hostapi::Host::noop())
+}
+
+test "backdrop_warp_composed: scale change restart failure clears overlay and retries once" {
+  let t = Tester::tree(fn(root : view::View) { let _ = root.box(fn(_) { () }) }, w=400.0, h=300.0, scale=1.0)
+  let _draws = ow_test_install_gpu_hooks()
+  t.set_windows_in_process(true)
+  t.set_window_overlay_supported(true)
+  t.set_window_overlay_below_supported(true)
+  hostapi::set_window_overlay_ext_hooks(fn(_) { (0.0, 0.0, 400.0, 300.0) }, fn(_, _) { () })
+  let cap = bw_install_fake_capture()
+  t.frame()
+
+  guard BackdropWarp::fullscreen(at_window=0, cols=2, rows=2, sample_scale=0.5) is Some(bw) else {
+    panic("composed fullscreen open failed")
+  }
+  let (overlay_wid, lid0, _, _, _) = cap.starts[0]
+  let fr = WarpFrame::new(WarpGrid::identity(2, 2))
+  debug_assert(bw.set(fr), "initial set before first frame")
+  bw_send_stream_event(t, 1, lid0, true, 200, 150)
+  t.frame()
+  guard backdrop_warp_composed_live.get(bw.id()) is Some(c) else {
+    panic("expected live composed entry")
+  }
+  debug_assert(c.overlay.visible.get(), "overlay visible before scale-change restart failure")
+
+  // Scale change triggers stop(old) + start(new), and start(new) fails (returns 0).
+  cap.fail_start = true
+  t.set_window_beside_scale(overlay_wid, 2.0)
+  t.frame()
+  debug_assert(cap.stops.length() == 1 && cap.stops[0] == 1, "old stream stopped on scale change")
+  debug_assert(cap.starts.length() == 2, "scale change attempted restart")
+  debug_assert(bw.source() is None, "source() is None after scale-change restart failure")
+  debug_assert(!c.overlay.visible.get(), "overlay cleared after scale-change restart failure")
+
+  // Subsequent set() returns false and retries start() at most once.
+  debug_assert(!bw.set(fr), "set() returns false after scale-change restart failure")
+  debug_assert(cap.starts.length() == 3, "first set() after failure retries start once")
+  debug_assert(!bw.set(fr), "second set() returns false")
+  debug_assert(cap.starts.length() == 3, "second set() does not retry start again")
+
+  bw.release()
+  t.frame()
+  t.end_run(hostapi::Host::noop())
+}

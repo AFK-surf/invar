@@ -452,8 +452,14 @@ pub fn install() -> Unit {
     os == 0 || os == 3 || (os == 5 && windows(18, 0, "") != 0)
   })
   hostapi::set_window_overlay_support_hooks(
-    fn() { platform() == 0 && windows(19, 0, "") != 0 },
-    fn() { platform() == 0 && windows(19, 0, "") != 0 },
+    fn() {
+      let os = platform()
+      (os == 0 || os == 3) && windows(19, 0, "") != 0
+    },
+    fn() {
+      let os = platform()
+      (os == 0 || os == 3) && windows(19, 0, "") != 0
+    },
   )
   hostapi::set_window_overlay_ext_hooks(screen_full_bounds, window_set_ignores_mouse)
   hostapi::set_window_overlay_hit_rects_hook(window_set_hit_rects)
@@ -468,6 +474,7 @@ pub fn install() -> Unit {
   hostapi::set_browser_cookie_hooks(browser_set_cookies)
   hostapi::set_browser_cookie_async_hooks(browser_get_cookies, browser_set_cookies_async)
   hostapi::set_display_capture_stream_hooks(fn(w, l, f, d, m) { c_capture_stream_start(w, l, f, d, m) }, fn(h) { c_capture_stream_stop(h) })
+  hostapi::set_display_capture_stream_support_hook(fn() { c_capture_stream_supported() != 0 })
   hostapi::set_display_capture_hook(display_capture)
   hostapi::set_display_capture_cursor_hook(display_capture_at_cursor)
   hostapi::set_backdrop_warp_hooks(
