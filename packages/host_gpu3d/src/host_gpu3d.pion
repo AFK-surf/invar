@@ -1,0 +1,15 @@
+// Optional bridge package wiring `gpu::host_api_v1()` into the standalone `host` renderer
+// at runtime so `packages/host` and `packages/ui` stay free of any link-time dependency on `gpu`.
+//
+// Applications that use 3D passes into `ShaderTarget` add this package and call
+// `host_gpu3d::install()` alongside `host::install()`. Raw function-table pointers stay
+// strictly inside the framework.
+
+import "gpu"
+import "host"
+
+/// Installs the native 3D GPU backend (`gpu::host_api_v1()`) into the active `host` renderer.
+/// Returns `true` when the function table was accepted by the host.
+pub fn install() -> Bool {
+  host::install_gpu3d_api(gpu::host_api_v1())
+}

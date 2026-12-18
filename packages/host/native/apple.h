@@ -155,6 +155,23 @@ int32_t mb_host_mesh_draw_batch(int32_t target_layer_id, int32_t phys_w, int32_t
                                 const float *verts, int32_t n_verts,
                                 const int32_t *indices, int32_t n_indices,
                                 const float *cmds, int32_t n_cmds);
+int32_t mb_host_gpu3d_set_api(const void *api_ptr);
+int32_t mb_host_gpu3d_caps(void);
+int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len);
+int32_t mb_host_gpu3d_buffer_update(int32_t id, int64_t offset, const uint8_t *data, int64_t len);
+void mb_host_gpu3d_buffer_destroy(int32_t id);
+int32_t mb_host_gpu3d_sampler_create(int32_t id, int32_t wrap_s, int32_t wrap_t, int32_t mag_f, int32_t min_f,
+                                     int32_t cmp_f);
+void mb_host_gpu3d_sampler_destroy(int32_t id);
+int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t len);
+void mb_host_gpu3d_pipeline_destroy(int32_t id);
+int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
+                               const uint8_t *pass_bytes, int64_t pass_len);
+void mb_host_gpu3d_reset(void);
+uint64_t mb_host_gpu3d_rt_mem_bytes(void);
+void mb_host_gpu3d_live_counts(int32_t *out5);
+void mb_host_gpu3d_set_timing(int32_t on);
+void mb_host_gpu3d_last_timing(double *out2);
 int32_t mb_host_mic_start(int32_t bands);
 void mb_host_mic_stop(void);
 int32_t mb_host_mic_poll(double *out, int32_t max_len);

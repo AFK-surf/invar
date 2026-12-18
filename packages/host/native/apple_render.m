@@ -10,6 +10,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #include <zlib.h>
 #include "present_settle.h"
+#include "gpu3d_exec.h"
 // Bounded timeouts (ms) for `inflight` semaphore waits so a wedged or saturated GPU never
 // deadlocks `present_q` or triggers iOS SpringBoard Watchdog (`0x8badf00d`) on the main thread.
 // Native tests define `MB_RENDER_TEST_HOOKS` to override timeouts/backoff and inject Metal OOM.
@@ -57,6 +58,11 @@ typedef struct {
 static id<MTLCommandQueue> queue;
 // offscreen physical-pixel tile layers (MB_LAYER_TEX + id)
 static MBFrameTexTable layer_texs;
+static const mb_gpu3d_host_api *gpu3d_api;
+static mb_gpu3d_exec gpu3d_exec;
+static int gpu3d_timing_on;
+static double gpu3d_last_cpu_ms;
+static double gpu3d_last_gpu_ms;
 // Destroy still invalidates slots after the last live layer has been removed.
 static int layer_table_used;
 @interface MBCustomShader : NSObject {
@@ -3821,6 +3827,7 @@ void mb_host_layer_destroy(int32_t layer_id) {
   if (layer_destroy_hook) layer_destroy_hook(layer_id);
   if (!layer_table_used) return;
   present_drain();
+  mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, layer_id);
   tex_set(&layer_texs, layer_id, nil);
   slots_invalidate_layer(layer_id);
   if (rw) shown_ok = 0;
@@ -4445,6 +4452,215 @@ int32_t mb_host_atlas_pages(int32_t colour, int32_t n) {
   if (n == atlas_pages_n[c]) return 1;
   if (n < 1 || n > mb_host_atlas_pages_most(colour)) return 0;
   return atlas_resize(c, n);
+}
+
+// ---- 3D render pass into ShaderTarget via runtime-supplied `pion_gpu_host_api` v1 ----
+
+static int apple_gpu3d_fmt_from_mtl(MTLPixelFormat fmt) {
+  switch (fmt) {
+    case MTLPixelFormatRGBA8Unorm: return MB_GPU3D_FMT_RGBA8_UNORM;
+    case MTLPixelFormatRGBA8Unorm_sRGB: return MB_GPU3D_FMT_RGBA8_UNORM_SRGB;
+    case MTLPixelFormatRG16Float: return MB_GPU3D_FMT_RG16_FLOAT;
+    case MTLPixelFormatRGBA16Float: return MB_GPU3D_FMT_RGBA16_FLOAT;
+    case MTLPixelFormatRGBA32Float: return MB_GPU3D_FMT_RGBA32_FLOAT;
+    case MTLPixelFormatBGRA8Unorm: return MB_GPU3D_FMT_BGRA8_UNORM;
+    default: return MB_GPU3D_FMT_NONE;
+  }
+}
+
+static int apple_gpu3d_lookup_tex(void *ctx, int32_t tid, mb_gpu3d_host_texture *out) {
+  (void)ctx;
+  if (tid <= 0 || !out) return 0;
+  id<MTLTexture> t = live_tex(tid);
+  if (!t) return 0;
+  int fmt = apple_gpu3d_fmt_from_mtl(t.pixelFormat);
+  if (fmt == MB_GPU3D_FMT_NONE) return 0;
+  out->struct_size = (uint32_t)sizeof(*out);
+  out->texture = (__bridge void *)t;
+  out->w = (int)t.width;
+  out->h = (int)t.height;
+  out->fmt = fmt;
+  out->levels = (int)t.mipmapLevelCount;
+  return 1;
+}
+
+static int apple_gpu3d_ensure_ready(void) {
+  if (!gpu3d_api) return 0;
+  if (prepared) dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
+  if (!dev) return 0;
+  if (gpu3d_exec.dev > 0) return 1;
+  return mb_gpu3d_exec_init(&gpu3d_exec, gpu3d_api, MB_GPU3D_HOST_METAL, (__bridge void *)dev, NULL,
+                            MB_GPU3D_FMT_BGRA8_UNORM, MB_LAYER_TEX);
+}
+
+int32_t mb_host_gpu3d_set_api(const void *api_ptr) {
+  if (!api_ptr) {
+    present_drain();
+    mb_gpu3d_exec_reset(&gpu3d_exec);
+    gpu3d_api = NULL;
+    return 1;
+  }
+  const mb_gpu3d_host_api *api = (const mb_gpu3d_host_api *)api_ptr;
+  if (gpu3d_api == api) {
+    if (dev && gpu3d_exec.dev <= 0) (void)apple_gpu3d_ensure_ready();
+    return 1;
+  }
+  // Refuse swapping to a different function table while one is already installed: replacing it
+  // silently would invalidate native resources without bumping `ui`'s GPU reset epoch. Callers
+  // must explicitly uninstall (NULL + GPU reset) first.
+  if (gpu3d_api != NULL) return 0;
+  if (!mb_gpu3d_api_valid(api)) return 0;
+  present_drain();
+  mb_gpu3d_exec_reset(&gpu3d_exec);
+  gpu3d_api = api;
+  if (dev) (void)apple_gpu3d_ensure_ready();
+  return 1;
+}
+
+int32_t mb_host_gpu3d_caps(void) {
+  if (!apple_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_caps_bits(&gpu3d_exec);
+}
+
+int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len) {
+  if (!apple_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_buffer_create(&gpu3d_exec, id, usage, data, len);
+}
+
+int32_t mb_host_gpu3d_buffer_update(int32_t id, int64_t offset, const uint8_t *data, int64_t len) {
+  if (!apple_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_buffer_update(&gpu3d_exec, id, offset, data, len);
+}
+
+void mb_host_gpu3d_buffer_destroy(int32_t id) {
+  if (gpu3d_exec.dev <= 0) return;
+  mb_gpu3d_exec_buffer_destroy(&gpu3d_exec, id);
+}
+
+int32_t mb_host_gpu3d_sampler_create(int32_t id, int32_t wrap_s, int32_t wrap_t, int32_t mag_f, int32_t min_f,
+                                     int32_t cmp_f) {
+  if (!apple_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_sampler_create(&gpu3d_exec, id, wrap_s, wrap_t, mag_f, min_f, cmp_f);
+}
+
+void mb_host_gpu3d_sampler_destroy(int32_t id) {
+  if (gpu3d_exec.dev <= 0) return;
+  mb_gpu3d_exec_sampler_destroy(&gpu3d_exec, id);
+}
+
+int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t len) {
+  if (!apple_gpu3d_ensure_ready()) return 0;
+  return mb_gpu3d_exec_pipeline_create(&gpu3d_exec, id, desc, len);
+}
+
+void mb_host_gpu3d_pipeline_destroy(int32_t id) {
+  if (gpu3d_exec.dev <= 0) return;
+  mb_gpu3d_exec_pipeline_destroy(&gpu3d_exec, id);
+}
+
+int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
+                               const uint8_t *pass_bytes, int64_t pass_len) {
+  if (target_layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || !pass_bytes || pass_len <= 0) return 0;
+  if (!apple_gpu3d_ensure_ready() || !queue) return 0;
+  int32_t ok = 0;
+  @autoreleasepool {
+    present_drain();
+    int want_f16 = (target_flags & MB_GPU3D_TARGET_FLOAT16) != 0;
+    int has_depth = (target_flags & MB_GPU3D_TARGET_DEPTH) != 0;
+    int samples = (target_flags & MB_GPU3D_TARGET_MSAA_4X) ? 4 : 1;
+    BOOL mips = ((target_flags & MB_GPU3D_TARGET_MIPMAPS) != 0) && (phys_w > 1 || phys_h > 1);
+    MTLPixelFormat fmt = want_f16 ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
+    int gpu_fmt = want_f16 ? MB_GPU3D_FMT_RGBA16_FLOAT : MB_GPU3D_FMT_BGRA8_UNORM;
+    int depth_fmt = has_depth ? MB_GPU3D_FMT_DEPTH32_FLOAT : MB_GPU3D_FMT_NONE;
+
+    id<MTLTexture> prev_dst = layer_tex_of(target_layer_id);
+    id<MTLTexture> dst = prev_dst;
+    int allocated_new = 0;
+    if (!dst || (int)dst.width != phys_w || (int)dst.height != phys_h || dst.pixelFormat != fmt ||
+        (dst.mipmapLevelCount > 1) != mips) {
+      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                                    width:(NSUInteger)phys_w
+                                                                                   height:(NSUInteger)phys_h
+                                                                                mipmapped:mips];
+      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      td.storageMode = MTLStorageModePrivate;
+      dst = mb_new_tex(td);
+      if (!dst) return 0;
+      allocated_new = 1;
+    }
+
+    mb_gpu3d_host_texture target_htex;
+    memset(&target_htex, 0, sizeof(target_htex));
+    target_htex.struct_size = (uint32_t)sizeof(target_htex);
+    target_htex.texture = (__bridge void *)dst;
+    target_htex.w = phys_w;
+    target_htex.h = phys_h;
+    target_htex.fmt = gpu_fmt;
+    target_htex.levels = (int)dst.mipmapLevelCount;
+
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    if (!cb) return 0;
+
+    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+    ok = mb_gpu3d_exec_pass(&gpu3d_exec, target_layer_id, &target_htex, allocated_new, depth_fmt, samples, pass_bytes,
+                            pass_len, apple_gpu3d_lookup_tex, NULL, (__bridge void *)cb);
+    if (ok && mips) {
+      id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+      if (!blit) return 0;
+      [blit generateMipmapsForTexture:dst];
+      [blit endEncoding];
+    }
+    CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
+    if (!ok) return 0;
+
+    if (allocated_new) {
+      layer_table_used = 1;
+      if (!tex_set(&layer_texs, target_layer_id, dst)) {
+        mb_gpu3d_exec_invalidate_layer(&gpu3d_exec, target_layer_id);
+        return 0;
+      }
+    }
+    [cb commit];
+    gpu3d_last_cpu_ms = (t1 - t0) * 1000.0;
+    if (gpu3d_timing_on) {
+      [cb waitUntilCompleted];
+      double gs = cb.GPUStartTime;
+      double ge = cb.GPUEndTime;
+      gpu3d_last_gpu_ms = (ge > gs && gs > 0.0) ? (ge - gs) * 1000.0 : 0.0;
+    }
+    slots_invalidate_layer(target_layer_id);
+    if (rw) shown_ok = 0;
+  }
+  return ok;
+}
+
+void mb_host_gpu3d_reset(void) {
+  present_drain();
+  mb_gpu3d_exec_reset(&gpu3d_exec);
+}
+
+uint64_t mb_host_gpu3d_rt_mem_bytes(void) {
+  return mb_gpu3d_exec_rt_mem_bytes(&gpu3d_exec);
+}
+
+void mb_host_gpu3d_live_counts(int32_t *out5) {
+  if (!out5) return;
+  mb_gpu3d_live_counts c = mb_gpu3d_exec_live_counts(&gpu3d_exec);
+  out5[0] = c.buffers;
+  out5[1] = c.samplers;
+  out5[2] = c.pipelines;
+  out5[3] = c.rts;
+  out5[4] = c.texs;
+}
+
+void mb_host_gpu3d_set_timing(int32_t on) {
+  gpu3d_timing_on = on ? 1 : 0;
+}
+
+void mb_host_gpu3d_last_timing(double *out2) {
+  if (!out2) return;
+  out2[0] = gpu3d_last_cpu_ms;
+  out2[1] = gpu3d_last_gpu_ms;
 }
 
 #if TARGET_OS_IOS

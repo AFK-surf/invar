@@ -1,0 +1,464 @@
+fn g3d_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("gpu3d_test failed: " + msg)
+  }
+}
+
+test "ui: gpu3d unsupported degrades cleanly on every entry point" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  hostapi::reset_gpu3d_hooks()
+  g3d_check(!gpu3d_supported(), "unsupported must return false")
+  let caps = gpu3d_caps()
+  g3d_check(!caps.supported, "caps.supported must be false")
+  g3d_check(!caps.msaa_4x, "caps.msaa_4x must be false")
+  g3d_check(!caps.float_targets, "caps.float_targets must be false")
+  g3d_check(!caps.float_msaa, "caps.float_msaa must be false")
+
+  let data = Bytes::new(16)
+  g3d_check(Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, data) is None, "Vertex buffer must fail when unsupported")
+  g3d_check(Gpu3dBuffer::new(Gpu3dBufferUsage::Index16, data) is None, "Index16 buffer must fail when unsupported")
+  g3d_check(Gpu3dBuffer::new(Gpu3dBufferUsage::Index32, data) is None, "Index32 buffer must fail when unsupported")
+  g3d_check(Gpu3dBuffer::new(Gpu3dBufferUsage::Uniform, data) is None, "Uniform buffer must fail when unsupported")
+  g3d_check(
+    Gpu3dSampler::new(Gpu3dSamplerDesc::{
+      wrap_s: Gpu3dAddressMode::ClampToEdge,
+      wrap_t: Gpu3dAddressMode::ClampToEdge,
+      mag_filter: Gpu3dFilterMode::Linear,
+      min_filter: Gpu3dFilterMode::Linear,
+      compare: Gpu3dCompareFunc::None,
+    }) is None,
+    "Sampler must fail when unsupported",
+  )
+  let pdesc = Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(
+      msl="vertex void v() {} fragment float4 f() { return float4(1); }",
+      msl_vertex_entry="v",
+      msl_fragment_entry="f",
+    ),
+    vertex_layout: Gpu3dVertexLayout::{ stride: 12, attrs: [Gpu3dVertexAttr::{ location: 0, format: Gpu3dVertexFormat::Float32x3, offset: 0 }] },
+  }
+  g3d_check(Gpu3dPipeline::new(pdesc) is None, "Pipeline must fail when unsupported")
+  let target = ShaderTarget::new(32, 32)
+  g3d_check(
+    !target.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+    }),
+    "draw_3d must fail when unsupported",
+  )
+  g3d_check(target.rev() == 0, "rev must stay 0 on failed draw_3d")
+  g3d_check(gpu3d_live_count() == 0, "live count must be 0")
+  target.destroy()
+  t.dispose()
+}
+
+test "ui: gpu3d FakeHost operation sequence, validation, and release-after-use" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let ops : Array[String] = []
+  let caps_val : signals::Ref[Int] = signals::ref_new(
+    hostapi::gpu3d_cap_supported | hostapi::gpu3d_cap_msaa_4x | hostapi::gpu3d_cap_float_targets | hostapi::gpu3d_cap_float_msaa,
+  )
+  hostapi::set_gpu3d_hooks(
+    fn() { caps_val.v },
+    fn(id, usage, data) { ops.push("buf_new:\{id}:\{usage}:\{data.length()}"); true },
+    fn(id, off, data) { ops.push("buf_upd:\{id}:\{off}:\{data.length()}"); true },
+    fn(id) { ops.push("buf_del:\{id}") },
+    fn(id, ws, wt, mag, min, cmp) { ops.push("samp_new:\{id}:\{ws}:\{wt}:\{mag}:\{min}:\{cmp}"); true },
+    fn(id) { ops.push("samp_del:\{id}") },
+    fn(id, desc) { ops.push("pipe_new:\{id}:\{desc.length()}"); true },
+    fn(id) { ops.push("pipe_del:\{id}") },
+    fn(lid, pw, ph, flags, pass) { ops.push("pass:\{lid}:\{pw}x\{ph}:\{flags}:\{pass.length()}"); true },
+    fn() { ops.push("reset") },
+  )
+  g3d_check(gpu3d_supported(), "must report supported")
+  let caps = gpu3d_caps()
+  g3d_check(caps.msaa_4x && caps.float_targets && caps.float_msaa, "caps flags")
+
+  let vb = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(36)) {
+    Some(b) => b
+    None => panic("vb create failed")
+  }
+  let ub = match Gpu3dBuffer::new(Gpu3dBufferUsage::Uniform, Bytes::new(64)) {
+    Some(b) => b
+    None => panic("ub create failed")
+  }
+  g3d_check(ub.update(0, Bytes::new(16)), "ub update must succeed")
+  let samp = match Gpu3dSampler::new(Gpu3dSamplerDesc::{
+    wrap_s: Gpu3dAddressMode::ClampToEdge,
+    wrap_t: Gpu3dAddressMode::Repeat,
+    mag_filter: Gpu3dFilterMode::Linear,
+    min_filter: Gpu3dFilterMode::Linear,
+    compare: Gpu3dCompareFunc::None,
+  }) {
+    Some(s) => s
+    None => panic("sampler create failed")
+  }
+  let pipe = match Gpu3dPipeline::new(
+    Gpu3dPipelineDesc::{
+      ..Gpu3dPipelineDesc::default(),
+      shader: Gpu3dShaderSource::per_backend(
+        msl="vertex void v() {} fragment float4 f() { return float4(1); }",
+        msl_vertex_entry="v",
+        msl_fragment_entry="f",
+      ),
+      uniform_blocks: [(0, "U")],
+      vertex_layout: Gpu3dVertexLayout::{ stride: 12, attrs: [Gpu3dVertexAttr::{ location: 0, format: Gpu3dVertexFormat::Float32x3, offset: 0 }] },
+      has_depth: true,
+      sample_count: 4,
+      cull_mode: Gpu3dCullMode::Back,
+      depth_state: Gpu3dDepthState::less(),
+    },
+  ) {
+    Some(p) => p
+    None => panic("pipeline create failed")
+  }
+  g3d_check(gpu3d_live_count() == 4, "4 live resources")
+
+  let target = ShaderTarget::new(64, 48)
+  let other = ShaderTarget::new(32, 32)
+  // Bind target to secondary window 9 so mark_window_tex_dirty deterministically queues into pending_window_dirty_tids[9] (guards U05)
+  let tgt_key = shader_target_src_prefix + target.layer_id().to_string()
+  shader_target_windows.set(tgt_key, 9)
+  pending_window_dirty_tids.remove(9)
+  let ok = target.draw_3d(Gpu3dPassDesc::{
+    ..Gpu3dPassDesc::default(),
+    has_depth: true,
+    sample_count: 4,
+    clear_color: Some((0.1, 0.2, 0.3, 1.0)),
+    clear_depth: Some(1.0),
+    draws: [Gpu3dDrawCall::{
+      ..Gpu3dDrawCall::default(),
+      pipeline: pipe,
+      vertex_buffers: [vb],
+      count: 3,
+      uniforms: [(0, ub)],
+      textures: [(0, 0, other.texture_id(), samp)],
+    }],
+  })
+  g3d_check(ok, "draw_3d must succeed")
+  g3d_check(target.rev() == 1, "target rev bumped")
+  let tid_target = hostapi::layer_tex_base + target.layer_id()
+  let mut saw_dirty_tid = false
+  match pending_window_dirty_tids.get(9) {
+    Some(arr) => {
+      for id in arr {
+        if id == tid_target {
+          saw_dirty_tid = true
+        }
+      }
+    }
+    None => ()
+  }
+  pending_window_dirty_tids.remove(9)
+  shader_target_windows.remove(tgt_key)
+  g3d_check(saw_dirty_tid, "draw_3d must mark owning window texture dirty")
+
+  // Self-sampling must be rejected before calling the host (even with valid clears)
+  let ops_before = ops.length()
+  g3d_check(
+    !target.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      has_depth: true,
+      sample_count: 4,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: Some(1.0),
+      draws: [Gpu3dDrawCall::{
+        ..Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        count: 3,
+        uniforms: [(0, ub)],
+        textures: [(0, 0, target.texture_id(), samp)],
+      }],
+    }),
+    "self-sampling must fail",
+  )
+  g3d_check(ops.length() == ops_before, "self-sampling must not call host")
+  g3d_check(target.rev() == 1, "failed draw must not bump rev")
+
+  // Out-of-bounds viewport must be rejected before calling the host
+  g3d_check(
+    !target.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      viewport: Some((10, 0, 60, 48)),
+    }),
+    "OOB viewport must fail",
+  )
+  g3d_check(ops.length() == ops_before, "OOB viewport must not call host")
+
+  // Using a released vertex buffer must fail cleanly before calling the host
+  vb.release()
+  let ops_after_vb = ops.length()
+  g3d_check(!vb.is_alive(), "vb must be dead")
+  g3d_check(!vb.update(0, Bytes::new(4)), "update on dead vb must fail")
+  g3d_check(
+    !target.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      has_depth: true,
+      sample_count: 4,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: Some(1.0),
+      draws: [Gpu3dDrawCall::{
+        ..Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        count: 3,
+        uniforms: [(0, ub)],
+      }],
+    }),
+    "draw with dead vb must fail",
+  )
+  g3d_check(ops.length() == ops_after_vb, "dead vb must not call host")
+
+  // Using a released pipeline (with live vb) must fail cleanly before calling the host
+  let vb2 = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(36)) {
+    Some(b) => b
+    None => panic("vb2 create failed")
+  }
+  let pipe2 = match Gpu3dPipeline::new(
+    Gpu3dPipelineDesc::{
+      ..Gpu3dPipelineDesc::default(),
+      shader: Gpu3dShaderSource::per_backend(msl="vertex void v() {}"),
+    },
+  ) {
+    Some(p) => p
+    None => panic("pipe2 create failed")
+  }
+  pipe2.release()
+  let ops_after_p2 = ops.length()
+  g3d_check(
+    !target.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      draws: [Gpu3dDrawCall::{
+        ..Gpu3dDrawCall::default(),
+        pipeline: pipe2,
+        vertex_buffers: [vb2],
+        count: 3,
+      }],
+    }),
+    "draw with dead pipeline must fail",
+  )
+  g3d_check(ops.length() == ops_after_p2, "dead pipeline must not call host")
+  vb2.release()
+
+  // 4x MSAA without clear_color or has_depth without clear_depth must be rejected
+  g3d_check(
+    !target.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      sample_count: 4,
+    }),
+    "4x pass without clear_color must fail",
+  )
+  g3d_check(
+    !target.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      has_depth: true,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+    }),
+    "depth pass without clear_depth must fail",
+  )
+
+  // Missing MSAA capability must refuse 4x pass
+  caps_val.v = hostapi::gpu3d_cap_supported
+  g3d_check(
+    !target.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      sample_count: 4,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+    }),
+    "4x pass without msaa_4x cap must fail",
+  )
+
+  // Missing float_targets capability must refuse float16 target (guards U10)
+  let f16_target = ShaderTarget::new(16, 16, float16=true)
+  g3d_check(
+    !f16_target.draw_3d(Gpu3dPassDesc::{
+      ..Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+    }),
+    "f16 target pass without float_targets cap must fail",
+  )
+  f16_target.destroy()
+
+  // GPU reset marks remaining handles dead and calls native reset
+  let ep0 = gpu_surface_epoch()
+  on_outside(outside_gpu_reset, 0, 0)
+  g3d_check(gpu_surface_epoch() == ep0 + 1, "gpu_surface_epoch must increment")
+  g3d_check(!ub.is_alive(), "ub dead after gpu reset")
+  g3d_check(!samp.is_alive(), "samp dead after gpu reset")
+  g3d_check(!pipe.is_alive(), "pipe dead after gpu reset")
+  g3d_check(gpu3d_live_count() == 0, "live count 0 after gpu reset")
+  g3d_check(ops[ops.length() - 1] == "reset", "native reset hook called")
+
+  target.destroy()
+  other.destroy()
+  t.dispose()
+}
+
+test "ui: gpu3d pipeline encoding ignores hlsl and wgsl in v0.2" {
+  let layout = Gpu3dVertexLayout::{
+    stride: 12,
+    attrs: [Gpu3dVertexAttr::{
+      location: 0,
+      format: Gpu3dVertexFormat::Float32x3,
+      offset: 0,
+    }],
+  }
+  let desc_base = Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(
+      msl="vertex float4 vs_main() { return float4(0); }",
+      msl_vertex_entry="vs_main",
+      msl_fragment_entry="fs_main",
+    ),
+    vertex_layout: layout,
+  }
+  let desc_with_hlsl_wgsl = Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(
+      msl="vertex float4 vs_main() { return float4(0); }",
+      msl_vertex_entry="vs_main",
+      msl_fragment_entry="fs_main",
+      hlsl="float4 vs_main() : SV_Position { return float4(0,0,0,1); }",
+      hlsl_vertex_entry="vs_hlsl",
+      hlsl_fragment_entry="ps_hlsl",
+      wgsl="@vertex fn vs_wgsl() -> @builtin(position) vec4<f32> { return vec4(0.0); }",
+      wgsl_vertex_entry="vs_wgsl",
+      wgsl_fragment_entry="fs_wgsl",
+    ),
+    vertex_layout: layout,
+  }
+  let bytes_base = encode_gpu3d_pipeline(desc_base, Some(Gpu3dPipelineOptions::default()))
+  let bytes_extra = encode_gpu3d_pipeline(desc_with_hlsl_wgsl, Some(Gpu3dPipelineOptions::default()))
+  g3d_check(
+    bytes_base == bytes_extra,
+    "hlsl and wgsl shader fields must not alter v0.2 serialized pipeline bytes",
+  )
+}
+
+test "ui: gpu3d window_gone releases only closing window resources" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  let destroyed : Array[String] = []
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(id) { destroyed.push("b:\{id}") },
+    fn(_, _, _, _, _, _) { true },
+    fn(id) { destroyed.push("s:\{id}") },
+    fn(_, _) { true },
+    fn(id) { destroyed.push("p:\{id}") },
+    fn(_, _, _, _, _) { true },
+    fn() { () },
+  )
+  let sdesc = Gpu3dSamplerDesc::{
+    wrap_s: Gpu3dAddressMode::ClampToEdge,
+    wrap_t: Gpu3dAddressMode::ClampToEdge,
+    mag_filter: Gpu3dFilterMode::Nearest,
+    min_filter: Gpu3dFilterMode::Nearest,
+    compare: Gpu3dCompareFunc::None,
+  }
+  let pdesc = Gpu3dPipelineDesc::{
+    ..Gpu3dPipelineDesc::default(),
+    shader: Gpu3dShaderSource::per_backend(msl="vertex void v() {}"),
+  }
+
+  // Primary window (window 0): create 3 resources
+  window_put_in(0)
+  let b0 = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(16)) {
+    Some(x) => x
+    None => panic("b0")
+  }
+  let s0 = match Gpu3dSampler::new(sdesc) {
+    Some(x) => x
+    None => panic("s0")
+  }
+  let p0 = match Gpu3dPipeline::new(pdesc) {
+    Some(x) => x
+    None => panic("p0")
+  }
+
+  // Secondary window (window 2): create 3 resources
+  windows_beside.set(2, "aux2")
+  window_put_in(2)
+  let b2 = match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(16)) {
+    Some(x) => x
+    None => panic("b2")
+  }
+  let s2 = match Gpu3dSampler::new(sdesc) {
+    Some(x) => x
+    None => panic("s2")
+  }
+  let p2 = match Gpu3dPipeline::new(pdesc) {
+    Some(x) => x
+    None => panic("p2")
+  }
+  g3d_check(gpu3d_live_count() == 6, "6 live resources across 2 windows")
+
+  // Close window 2: only window 2's resources are released; window 0's stay alive
+  window_put_in(0)
+  window_gone(2)
+  g3d_check(!b2.is_alive() && !s2.is_alive() && !p2.is_alive(), "window 2 resources must be dead after window_gone(2)")
+  g3d_check(b0.is_alive() && s0.is_alive() && p0.is_alive(), "window 0 resources must remain alive after window_gone(2)")
+  g3d_check(gpu3d_live_count() == 3, "3 live resources remaining for window 0")
+  g3d_check(destroyed.length() == 3, "3 native destroy calls for window 2")
+
+  t.dispose()
+  g3d_check(!b0.is_alive() && !s0.is_alive() && !p0.is_alive(), "window 0 resources dead after dispose")
+  g3d_check(gpu3d_live_count() == 0, "0 live resources after dispose")
+  g3d_check(destroyed.length() == 6, "6 total native destroy calls")
+}
+
+test "ui: gpu3d bind(view) and dispose cleanup release all resources" {
+  let destroyed : Array[String] = []
+  let show_sig = signals::signal(true)
+  let t = Tester::tree(fn(root) {
+    root.show(fn() { show_sig.get() }, fn(box) {
+      match Gpu3dBuffer::new(Gpu3dBufferUsage::Vertex, Bytes::new(16)) {
+        Some(b) => b.bind(box)
+        None => ()
+      }
+      match Gpu3dSampler::new(Gpu3dSamplerDesc::{
+        wrap_s: Gpu3dAddressMode::ClampToEdge,
+        wrap_t: Gpu3dAddressMode::ClampToEdge,
+        mag_filter: Gpu3dFilterMode::Nearest,
+        min_filter: Gpu3dFilterMode::Nearest,
+        compare: Gpu3dCompareFunc::None,
+      }) {
+        Some(s) => s.bind(box)
+        None => ()
+      }
+      box.width(100.0).height(100.0)
+    })
+  })
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(id) { destroyed.push("b:\{id}") },
+    fn(_, _, _, _, _, _) { true },
+    fn(id) { destroyed.push("s:\{id}") },
+    fn(_, _) { true },
+    fn(id) { destroyed.push("p:\{id}") },
+    fn(_, _, _, _, _) { true },
+    fn() { () },
+  )
+  show_sig.set(false)
+  t.frame()
+  show_sig.set(true)
+  t.frame()
+  g3d_check(gpu3d_live_count() == 2, "2 resources bound to mounted view")
+  show_sig.set(false)
+  t.frame()
+  g3d_check(gpu3d_live_count() == 0, "unmounting view releases bound resources")
+  g3d_check(destroyed.length() == 2, "both native destroy hooks called")
+
+  // Test dispose cleans up any remaining unbound resources
+  let _ = Gpu3dBuffer::new(Gpu3dBufferUsage::Uniform, Bytes::new(16))
+  g3d_check(gpu3d_live_count() == 1, "1 unbound resource")
+  t.dispose()
+  g3d_check(gpu3d_live_count() == 0, "dispose clears all remaining resources")
+}

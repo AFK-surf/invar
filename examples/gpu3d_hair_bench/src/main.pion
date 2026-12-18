@@ -1,0 +1,441 @@
+// Repeatable 3D pass benchmark: instanced hair strands (default 125,000; 4 segments = 8 triangles
+// per strand = 1,000,000 triangles/frame) with vertex-shader wind sway, 4x MSAA + depth, rendered
+// into an Invar `ShaderTarget` and optionally displayed via `ui::shader_view` + `film::picture`.
+//
+// Usage: pionc run examples/gpu3d_hair_bench -- [--strands N] [--out path.png]
+
+import "film"
+import "host"
+import "host_gpu3d"
+import "hostapi"
+import "ui"
+import "view"
+
+fn sort_doubles(a : Array[Double]) -> Unit {
+  let n = a.length()
+  if n <= 1 {
+    return
+  }
+  let mut gap = n / 2
+  while gap > 0 {
+    let mut i = gap
+    while i < n {
+      let key = a[i]
+      let mut j = i
+      while j >= gap && a[j - gap] > key {
+        a[j] = a[j - gap]
+        j = j - gap
+      }
+      a[j] = key
+      i = i + 1
+    }
+    gap = gap / 2
+  }
+}
+
+fn pct(sorted : Array[Double], p : Double) -> Double {
+  let n = sorted.length()
+  if n == 0 {
+    return 0.0
+  }
+  if n == 1 {
+    return sorted[0]
+  }
+  let pos = (p / 100.0) * (n - 1).to_double()
+  let lo = pos.floor().to_int()
+  let hi = if lo + 1 < n { lo + 1 } else { n - 1 }
+  let frac = pos - lo.to_double()
+  sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+}
+
+fn parse_pos_int(s : String) -> Int {
+  let bytes = s.to_bytes()
+  if bytes.length() == 0 {
+    return 0
+  }
+  let mut v = 0
+  for i in 0..<bytes.length() {
+    let c = bytes[i].to_int()
+    if c < 48 || c > 57 {
+      return 0
+    }
+    v = v * 10 + (c - 48)
+  }
+  v
+}
+
+let hair_msl : String =
+"#include <metal_stdlib>\n" +
+"using namespace metal;\n" +
+"struct Uniforms { float4 params; };\n" +
+"struct VIn {\n" +
+"  float2 seg_side [[attribute(0)]];\n" +
+"  float4 root_len [[attribute(1)]];\n" +
+"  float4 dir_phase [[attribute(2)]];\n" +
+"};\n" +
+"struct VOut {\n" +
+"  float4 pos [[position]];\n" +
+"  float t;\n" +
+"  float shade;\n" +
+"  float hue;\n" +
+"};\n" +
+"vertex VOut hair_vs(VIn in [[stage_in]], constant Uniforms &u [[buffer(0)]]) {\n" +
+"  float t = in.seg_side.x;\n" +
+"  float side = in.seg_side.y;\n" +
+"  float3 root = in.root_len.xyz;\n" +
+"  float len = in.root_len.w;\n" +
+"  float3 dir = normalize(in.dir_phase.xyz);\n" +
+"  float phase = in.dir_phase.w;\n" +
+"  float time = u.params.x;\n" +
+"  float aspect = u.params.y;\n" +
+"  float bend = t * t;\n" +
+"  float sway_x = sin(time * 2.4 + phase + root.x * 3.1) * 0.14 * bend;\n" +
+"  float sway_y = cos(time * 1.9 + phase * 1.3 + root.z * 2.7) * 0.06 * bend;\n" +
+"  float3 p = root + dir * (len * t) + float3(sway_x, sway_y - 0.18 * bend, 0.0);\n" +
+"  float3 view_pos = p - float3(0.0, 0.0, 2.35);\n" +
+"  float inv_z = 1.0 / max(0.35, -view_pos.z);\n" +
+"  float2 ndc = float2(view_pos.x * 1.65 * inv_z / aspect, view_pos.y * 1.65 * inv_z);\n" +
+"  float width = (0.0042 * (1.0 - 0.72 * t)) * inv_z;\n" +
+"  float2 perp = normalize(float2(-dir.y, dir.x + 0.001));\n" +
+"  ndc += perp * (side * width / float2(aspect, 1.0));\n" +
+"  float depth = clamp((-view_pos.z - 0.5) / 4.0, 0.0, 1.0);\n" +
+"  VOut o;\n" +
+"  o.pos = float4(ndc, depth, 1.0);\n" +
+"  o.t = t;\n" +
+"  o.shade = clamp(0.45 + 0.55 * dot(normalize(dir + float3(0.2, 0.6, 0.8)), float3(0.3, 0.7, 0.65)), 0.15, 1.0);\n" +
+"  o.hue = fract(phase * 0.15915494);\n" +
+"  return o;\n" +
+"}\n" +
+"fragment float4 hair_fs(VOut in [[stage_in]]) {\n" +
+"  float3 root_col = float3(0.16, 0.10, 0.07);\n" +
+"  float3 tip_col = mix(float3(0.76, 0.50, 0.28), float3(0.92, 0.74, 0.48), in.hue);\n" +
+"  float spec = pow(max(0.0, 1.0 - abs(in.t - 0.55) * 2.4), 3.0) * 0.28;\n" +
+"  float3 c = mix(root_col, tip_col, in.t) * in.shade + float3(spec);\n" +
+"  return float4(c, 1.0);\n" +
+"}\n"
+
+fn make_hair_pipeline() -> ui::Gpu3dPipeline {
+  match ui::Gpu3dPipeline::new(
+    ui::Gpu3dPipelineDesc::{
+      ..ui::Gpu3dPipelineDesc::default(),
+      shader: ui::Gpu3dShaderSource::per_backend(
+        msl=hair_msl,
+        msl_vertex_entry="hair_vs",
+        msl_fragment_entry="hair_fs",
+      ),
+      uniform_blocks: [(0, "Uniforms")],
+      has_depth: true,
+      sample_count: 4,
+      depth_state: ui::Gpu3dDepthState::less(),
+    },
+    options=Some(ui::Gpu3dPipelineOptions::{
+      ..ui::Gpu3dPipelineOptions::default(),
+      vertex_streams: [
+        ui::Gpu3dVertexStream::{
+          stride: 8,
+          step_mode: ui::Gpu3dVertexStepMode::Vertex,
+          attrs: [ui::Gpu3dVertexAttr::{ location: 0, format: ui::Gpu3dVertexFormat::Float32x2, offset: 0 }],
+        },
+        ui::Gpu3dVertexStream::{
+          stride: 32,
+          step_mode: ui::Gpu3dVertexStepMode::Instance,
+          attrs: [
+            ui::Gpu3dVertexAttr::{ location: 1, format: ui::Gpu3dVertexFormat::Float32x4, offset: 0 },
+            ui::Gpu3dVertexAttr::{ location: 2, format: ui::Gpu3dVertexFormat::Float32x4, offset: 16 },
+          ],
+        },
+      ],
+    }),
+  ) {
+    Some(p) => p
+    None => panic("hair pipeline failed")
+  }
+}
+
+pub fn main(world : World) -> Int {
+  let cli = world_args(world)
+  let mut n_strands = 125000
+  let mut width = 1280
+  let mut height = 720
+  let mut out_png = ""
+  let mut ai = 1
+  while ai < cli.length() {
+    let a = cli[ai]
+    if a == "--strands" && ai + 1 < cli.length() {
+      let n = parse_pos_int(cli[ai + 1])
+      if n > 0 {
+        n_strands = n
+      }
+      ai = ai + 2
+    } else if a == "--width" && ai + 1 < cli.length() {
+      let n = parse_pos_int(cli[ai + 1])
+      if n > 0 {
+        width = n
+      }
+      ai = ai + 2
+    } else if a == "--height" && ai + 1 < cli.length() {
+      let n = parse_pos_int(cli[ai + 1])
+      if n > 0 {
+        height = n
+      }
+      ai = ai + 2
+    } else if a == "--out" && ai + 1 < cli.length() {
+      out_png = cli[ai + 1]
+      ai = ai + 2
+    } else {
+      ai = ai + 1
+    }
+  }
+
+  host::install()
+  let _ = host::init_offscreen(width.to_double(), height.to_double(), 1.0)
+  if !host_gpu3d::install() {
+    panic("host_gpu3d::install() failed")
+  }
+  if !ui::gpu3d_supported() {
+    panic("gpu3d_supported() is false")
+  }
+
+  let n_segs = 4
+  let n_tris_per_strand = n_segs * 2
+  let n_verts_per_strand = (n_segs + 1) * 2
+  let n_indices_per_strand = n_tris_per_strand * 3
+
+  // Stream 0: ribbon strip vertices (t, side)
+  let rib_bytes = Bytes::new(n_verts_per_strand * 8)
+  for s in 0..<(n_segs + 1) {
+    let t = s.to_double() / n_segs.to_double()
+    let base = s * 16
+    rib_bytes.write_f32_le(base + 0, t.to_float())
+    rib_bytes.write_f32_le(base + 4, -1.0)
+    rib_bytes.write_f32_le(base + 8, t.to_float())
+    rib_bytes.write_f32_le(base + 12, 1.0)
+  }
+
+  // Index16 buffer for 4-segment ribbon (24 uint16 indices)
+  let idx_bytes = Bytes::new(n_indices_per_strand * 2)
+  for s in 0..<n_segs {
+    let v0 = s * 2
+    let v1 = v0 + 1
+    let v2 = v0 + 2
+    let v3 = v0 + 3
+    let off = s * 12
+    idx_bytes.write_u16_le(off + 0, v0)
+    idx_bytes.write_u16_le(off + 2, v1)
+    idx_bytes.write_u16_le(off + 4, v2)
+    idx_bytes.write_u16_le(off + 6, v2)
+    idx_bytes.write_u16_le(off + 8, v1)
+    idx_bytes.write_u16_le(off + 10, v3)
+  }
+
+  // Stream 1: static per-instance data (32 bytes/strand: float4 root_len, float4 dir_phase)
+  let inst_bytes = Bytes::new(n_strands * 32)
+  let mut seed : Int64 = 0x123456789ABCDEF1L
+  let golden = 2.399963229728653
+  for i in 0..<n_strands {
+    seed = seed * 6364136223846793005L + 1442695040888963407L
+    let r1 = ((seed >> 33) & 0xFFFFL).to_double() / 65535.0
+    seed = seed * 6364136223846793005L + 1442695040888963407L
+    let r2 = ((seed >> 33) & 0xFFFFL).to_double() / 65535.0
+
+    let u = (i.to_double() + 0.5) / n_strands.to_double()
+    let y = 1.0 - 1.65 * u
+    let rad = (1.0 - y * y).sqrt()
+    let theta = i.to_double() * golden
+    let nx = theta.cos() * rad
+    let nz = theta.sin() * rad
+    let ny = y
+    let rx = nx * 0.62
+    let ry = ny * 0.62 + 0.05
+    let rz = nz * 0.62
+    let len = 0.24 + 0.14 * r1
+    let phase = r2 * 6.2831853
+    let off = i * 32
+    inst_bytes.write_f32_le(off + 0, rx.to_float())
+    inst_bytes.write_f32_le(off + 4, ry.to_float())
+    inst_bytes.write_f32_le(off + 8, rz.to_float())
+    inst_bytes.write_f32_le(off + 12, len.to_float())
+    inst_bytes.write_f32_le(off + 16, nx.to_float())
+    inst_bytes.write_f32_le(off + 20, ny.to_float())
+    inst_bytes.write_f32_le(off + 24, nz.to_float())
+    inst_bytes.write_f32_le(off + 28, phase.to_float())
+  }
+
+  let ub_bytes = Bytes::new(16)
+  ub_bytes.write_f32_le(0, 0.0)
+  ub_bytes.write_f32_le(4, (width.to_double() / height.to_double()).to_float())
+  ub_bytes.write_f32_le(8, 0.0)
+  ub_bytes.write_f32_le(12, 0.0)
+
+  let vb0 = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, rib_bytes) {
+    Some(b) => b
+    None => panic("vb0 failed")
+  }
+  let vb1 = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, inst_bytes) {
+    Some(b) => b
+    None => panic("vb1 failed")
+  }
+  let ib = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Index16, idx_bytes) {
+    Some(b) => b
+    None => panic("ib failed")
+  }
+  let ub = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Uniform, ub_bytes) {
+    Some(b) => b
+    None => panic("ub failed")
+  }
+  let pipe = make_hair_pipeline()
+
+  let target = ui::ShaderTarget::new(width, height)
+  let pass = ui::Gpu3dPassDesc::{
+    ..ui::Gpu3dPassDesc::default(),
+    has_depth: true,
+    sample_count: 4,
+    clear_color: Some((0.06, 0.07, 0.10, 1.0)),
+    clear_depth: Some(1.0),
+    draws: [ui::Gpu3dDrawCall::{
+      ..ui::Gpu3dDrawCall::default(),
+      pipeline: pipe,
+      vertex_buffers: [vb0, vb1],
+      index_buffer: Some(ib),
+      count: n_indices_per_strand,
+      instance_count: n_strands,
+      uniforms: [(0, ub)],
+    }],
+  }
+
+  // Warmup (10 frames)
+  for f in 0..<10 {
+    ub_bytes.write_f32_le(0, (f.to_double() / 60.0).to_float())
+    let _ = ub.update(0, ub_bytes)
+    if !target.draw_3d(pass) {
+      panic("warmup draw_3d failed")
+    }
+  }
+
+  // Measure 300 frames:
+  // (a) Full `draw_3d` CPU call time (including Pion serialization + native encode, non-blocking commit)
+  let n_frames = 300
+  let call_cpu_ms : Array[Double] = Array::with_capacity(n_frames)
+  host::gpu3d_set_timing(false)
+  for f in 0..<n_frames {
+    ub_bytes.write_f32_le(0, ((f + 10).to_double() / 60.0).to_float())
+    let _ = ub.update(0, ub_bytes)
+    let t0 = hostapi::now()
+    if !target.draw_3d(pass) {
+      panic("cpu bench draw_3d failed at frame " + f.to_string())
+    }
+    let t1 = hostapi::now()
+    call_cpu_ms.push(t1 - t0)
+  }
+
+  // (b) Native encode CPU time & GPU execution time (`GPUStartTime`..`GPUEndTime`)
+  let cpu_ms : Array[Double] = Array::with_capacity(n_frames)
+  let gpu_ms : Array[Double] = Array::with_capacity(n_frames)
+  host::gpu3d_set_timing(true)
+  for f in 0..<n_frames {
+    ub_bytes.write_f32_le(0, ((f + 10 + n_frames).to_double() / 60.0).to_float())
+    let _ = ub.update(0, ub_bytes)
+    if !target.draw_3d(pass) {
+      panic("gpu bench draw_3d failed at frame " + f.to_string())
+    }
+    let (c, g) = host::gpu3d_last_timing()
+    cpu_ms.push(c)
+    gpu_ms.push(g)
+  }
+  host::gpu3d_set_timing(false)
+
+  let rt_mem = host::gpu3d_rt_mem_bytes()
+
+  // Tear down bench resources before optional `film::picture`
+  target.destroy()
+  vb0.release()
+  vb1.release()
+  ib.release()
+  ub.release()
+  pipe.release()
+  ui::shader_clear_all()
+
+  let mut ok_pic = false
+  if out_png != "" {
+    ok_pic = film::picture(
+      fn(root : view::View) {
+        let pic_target = ui::ShaderTarget::new(width, height)
+        pic_target.bind(root)
+        let drawn : Array[Bool] = [false]
+        let _ = ui::on_before_frame(fn() {
+          if drawn[0] {
+            return
+          }
+          drawn[0] = true
+          let pic_vb0 = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, rib_bytes) {
+            Some(b) => { b.bind(root); b }
+            None => panic("pic vb0")
+          }
+          let pic_vb1 = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, inst_bytes) {
+            Some(b) => { b.bind(root); b }
+            None => panic("pic vb1")
+          }
+          let pic_ib = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Index16, idx_bytes) {
+            Some(b) => { b.bind(root); b }
+            None => panic("pic ib")
+          }
+          ub_bytes.write_f32_le(0, 1.25)
+          let pic_ub = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Uniform, ub_bytes) {
+            Some(b) => { b.bind(root); b }
+            None => panic("pic ub")
+          }
+          let pic_pipe = make_hair_pipeline()
+          pic_pipe.bind(root)
+          let _ = pic_target.draw_3d(ui::Gpu3dPassDesc::{
+            ..ui::Gpu3dPassDesc::default(),
+            has_depth: true,
+            sample_count: 4,
+            clear_color: Some((0.06, 0.07, 0.10, 1.0)),
+            clear_depth: Some(1.0),
+            draws: [ui::Gpu3dDrawCall::{
+              ..ui::Gpu3dDrawCall::default(),
+              pipeline: pic_pipe,
+              vertex_buffers: [pic_vb0, pic_vb1],
+              index_buffer: Some(pic_ib),
+              count: n_indices_per_strand,
+              instance_count: n_strands,
+              uniforms: [(0, pic_ub)],
+            }],
+          })
+        })
+        root.box(fn(b) {
+          let _ = ui::shader_view(b.width(width.to_double()).height(height.to_double()), pic_target)
+        })
+      },
+      path=out_png,
+      w=width.to_double(),
+      h=height.to_double(),
+      scale=1.0,
+      at=16.0,
+    )
+  }
+
+  sort_doubles(call_cpu_ms)
+  sort_doubles(cpu_ms)
+  sort_doubles(gpu_ms)
+  let gpu_p50 = pct(gpu_ms, 50.0)
+  let gpu_p95 = pct(gpu_ms, 95.0)
+  let gpu_max = gpu_ms[n_frames - 1]
+  let cpu_p50 = pct(cpu_ms, 50.0)
+  let cpu_p95 = pct(cpu_ms, 95.0)
+  let call_p50 = pct(call_cpu_ms, 50.0)
+  let call_p95 = pct(call_cpu_ms, 95.0)
+  let mut hit60 = 0
+  for g in gpu_ms {
+    if g <= 16.6667 {
+      hit60 = hit60 + 1
+    }
+  }
+  io_println(world, "gpu3d_hair_bench: strands=\{n_strands} segs=\{n_segs} tris_per_strand=\{n_tris_per_strand} total_tris=\{n_strands * n_tris_per_strand} res=\{width}x\{height} msaa=4x depth=true frames=\{n_frames}")
+  io_println(world, "gpu3d_hair_bench: gpu_ms p50=\{gpu_p50} p95=\{gpu_p95} max=\{gpu_max}")
+  io_println(world, "gpu3d_hair_bench: cpu_encode_ms p50=\{cpu_p50} p95=\{cpu_p95}")
+  io_println(world, "gpu3d_hair_bench: draw_3d_call_ms p50=\{call_p50} p95=\{call_p95}")
+  io_println(world, "gpu3d_hair_bench: stable_60fps=\{gpu_p95 < 16.6667} under_16.67ms=\{hit60}/\{n_frames}")
+  io_println(world, "gpu3d_hair_bench: rt_mem_bytes=\{rt_mem} film_picture_ok=\{ok_pic} out_png=\{out_png}")
+  0
+}

@@ -255,6 +255,21 @@ extern "C" fn c_mesh_draw_batch(
   cmds : Ptr,
   n_cmds : Int,
 ) -> Int = "mb_host_mesh_draw_batch"
+extern "C" fn c_gpu3d_set_api(api : Ptr) -> Int = "mb_host_gpu3d_set_api"
+extern "C" fn c_gpu3d_caps() -> Int = "mb_host_gpu3d_caps"
+extern "C" fn c_gpu3d_buffer_create(id : Int, usage : Int, data : Ptr, len : Int64) -> Int = "mb_host_gpu3d_buffer_create"
+extern "C" fn c_gpu3d_buffer_update(id : Int, offset : Int64, data : Ptr, len : Int64) -> Int = "mb_host_gpu3d_buffer_update"
+extern "C" fn c_gpu3d_buffer_destroy(id : Int) -> Unit = "mb_host_gpu3d_buffer_destroy"
+extern "C" fn c_gpu3d_sampler_create(id : Int, ws : Int, wt : Int, mag : Int, min : Int, cmp : Int) -> Int = "mb_host_gpu3d_sampler_create"
+extern "C" fn c_gpu3d_sampler_destroy(id : Int) -> Unit = "mb_host_gpu3d_sampler_destroy"
+extern "C" fn c_gpu3d_pipeline_create(id : Int, desc : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pipeline_create"
+extern "C" fn c_gpu3d_pipeline_destroy(id : Int) -> Unit = "mb_host_gpu3d_pipeline_destroy"
+extern "C" fn c_gpu3d_pass_run(lid : Int, pw : Int, ph : Int, flags : Int, pass : Ptr, len : Int64) -> Int = "mb_host_gpu3d_pass_run"
+extern "C" fn c_gpu3d_reset() -> Unit = "mb_host_gpu3d_reset"
+extern "C" fn c_gpu3d_rt_mem_bytes() -> Int64 = "mb_host_gpu3d_rt_mem_bytes"
+extern "C" fn c_gpu3d_live_counts(out5 : Ptr) -> Unit = "mb_host_gpu3d_live_counts"
+extern "C" fn c_gpu3d_set_timing(on : Int) -> Unit = "mb_host_gpu3d_set_timing"
+extern "C" fn c_gpu3d_last_timing(out2 : Ptr) -> Unit = "mb_host_gpu3d_last_timing"
 extern "C" fn c_mic_start(bands : Int) -> Int = "mb_host_mic_start"
 extern "C" fn c_mic_stop() -> Unit = "mb_host_mic_stop"
 extern "C" fn c_mic_poll(out : Ptr, max_len : Int) -> Int = "mb_host_mic_poll"
@@ -1172,6 +1187,108 @@ pub fn mesh_draw_batch(
 
 pub fn mic_start(bands : Int) -> Bool {
   c_mic_start(bands) != 0
+}
+
+/// Framework-internal entry point: supplies the runtime `pion_gpu_host_api` v1 function table
+/// to the native host renderer (called by `host_gpu3d::install()`; applications must not call
+/// this directly).
+///
+/// Swapping to a different non-null table while one is already installed is refused (`false`).
+/// Passing a null pointer (`Ptr::null()`) is for teardown/tests only: it resets the native
+/// executor without bumping `ui`'s `gpu_surface_epoch()`, so existing `ui` handles remain marked
+/// `alive` until `ui::shader_clear_all()` or an `outside_gpu_reset` event runs.
+pub fn install_gpu3d_api(api : Ptr) -> Bool {
+  c_gpu3d_set_api(api) != 0
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::gpu3d_*`.
+pub fn gpu3d_caps() -> Int {
+  c_gpu3d_caps()
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dBuffer`.
+pub fn gpu3d_buffer_create(id : Int, usage : Int, data : Bytes) -> Bool {
+  let ok = c_gpu3d_buffer_create(id, usage, bytes_data_ptr(data), data.length().to_int64()) != 0
+  let _ = data.length()
+  ok
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dBuffer`.
+pub fn gpu3d_buffer_update(id : Int, offset : Int, data : Bytes) -> Bool {
+  let ok = c_gpu3d_buffer_update(id, offset.to_int64(), bytes_data_ptr(data), data.length().to_int64()) != 0
+  let _ = data.length()
+  ok
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dBuffer`.
+pub fn gpu3d_buffer_destroy(id : Int) -> Unit {
+  c_gpu3d_buffer_destroy(id)
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dSampler`.
+pub fn gpu3d_sampler_create(id : Int, ws : Int, wt : Int, mag : Int, min : Int, cmp : Int) -> Bool {
+  c_gpu3d_sampler_create(id, ws, wt, mag, min, cmp) != 0
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dSampler`.
+pub fn gpu3d_sampler_destroy(id : Int) -> Unit {
+  c_gpu3d_sampler_destroy(id)
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dPipeline`.
+pub fn gpu3d_pipeline_create(id : Int, desc : Bytes) -> Bool {
+  let ok = c_gpu3d_pipeline_create(id, bytes_data_ptr(desc), desc.length().to_int64()) != 0
+  let _ = desc.length()
+  ok
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::Gpu3dPipeline`.
+pub fn gpu3d_pipeline_destroy(id : Int) -> Unit {
+  c_gpu3d_pipeline_destroy(id)
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must use `ui::ShaderTarget::draw_3d`.
+pub fn gpu3d_pass_run(target_layer_id : Int, phys_w : Int, phys_h : Int, target_flags : Int, pass : Bytes) -> Bool {
+  let ok = c_gpu3d_pass_run(
+    target_layer_id,
+    phys_w,
+    phys_h,
+    target_flags,
+    bytes_data_ptr(pass),
+    pass.length().to_int64(),
+  ) != 0
+  let _ = pass.length()
+  ok
+}
+
+/// Framework-internal entry point (`hostapi` / `film` hook); applications must not call directly.
+pub fn gpu3d_reset() -> Unit {
+  c_gpu3d_reset()
+}
+
+/// Framework-internal diagnostic: total GPU memory (bytes) allocated for wrapped 3D render target attachments.
+pub fn gpu3d_rt_mem_bytes() -> Int64 {
+  c_gpu3d_rt_mem_bytes()
+}
+
+/// Framework-internal diagnostic: live object counts in the native 3D executor `(buffers, samplers, pipelines, rts, texs)`.
+pub fn gpu3d_live_counts() -> (Int, Int, Int, Int, Int) {
+  let out = FixedArray::make(5, 0)
+  c_gpu3d_live_counts(array_data_ptr(out))
+  (out[0], out[1], out[2], out[3], out[4])
+}
+
+/// Benchmarks only: enables/disables synchronous GPU timing (`GPUStartTime`/`GPUEndTime`) for 3D passes.
+/// WARNING: when enabled, every 3D pass blocks the render thread in `waitUntilCompleted`.
+pub fn gpu3d_set_timing(on : Bool) -> Unit {
+  c_gpu3d_set_timing(if on { 1 } else { 0 })
+}
+
+/// Benchmarks only: returns `(cpu_encode_ms, gpu_ms)` of the most recent 3D pass.
+pub fn gpu3d_last_timing() -> (Double, Double) {
+  let out = FixedArray::make(2, 0.0)
+  c_gpu3d_last_timing(array_data_ptr(out))
+  (out[0], out[1])
 }
 
 pub fn mic_stop() -> Unit {

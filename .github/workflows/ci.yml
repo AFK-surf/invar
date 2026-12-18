@@ -1323,7 +1323,7 @@ jobs:
       - name: Compute native host cache key
         id: native-env
         env:
-          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'scripts/check-ios-host.sh', 'scripts/native-fingerprint.py', 'scripts/native-build-one.sh', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/gles_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/tests/linux_*', '!packages/host/tests/gles_*', '!packages/host/tests/win_*') }}
+          NATIVE_HASH: ${{ hashFiles('packages/host/native/**', 'packages/host/compat/**', 'packages/host/tests/**', 'packages/hostapi/native/**', 'packages/host_gpu3d/pion.toml', 'scripts/check-ios-host.sh', 'scripts/native-fingerprint.py', 'scripts/native-build-one.sh', '!packages/host/native/linux.h', '!packages/host/native/linux_*', '!packages/host/native/gles_*', '!packages/host/native/win.h', '!packages/host/native/win_*', '!packages/host/native/android_*', '!packages/host/native/android/**', '!packages/host/tests/linux_*', '!packages/host/tests/gles_*', '!packages/host/tests/win_*') }}
         run: |
           cc --version 2>&1 | head -n 1 | tr -cs 'A-Za-z0-9._' '-' | cut -c1-36 > "${{ runner.temp }}/cc_fp.txt" &
           PID_CC_FP=$!
