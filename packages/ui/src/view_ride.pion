@@ -1188,7 +1188,7 @@ fn ride_draw_out(s : FixedArray[Float], at : Int) -> Unit {
         }
       }
     }
-    _ => { halt::saying("flat_from: group \{id} let go", loc="view_ride.pion:1158:12") }
+    _ => { halt::saying("flat_from: group \{id} let go", loc="view_ride.pion:ride_draw_out") }
   }
 }
 
@@ -1286,7 +1286,7 @@ fn ride_put_out(k : RideKept, s : FixedArray[Float], at : Int, dx : Double, dy :
         q = q + n
         i = i + 1
       }
-      _ => { halt::saying("ride_put_out: group let go", loc="view_ride.pion:421:65") }
+      _ => { halt::saying("ride_put_out: group let go", loc="view_ride.pion:ride_put_out") }
     }
   }
   q - at
@@ -1494,7 +1494,7 @@ fn ride_moves(a : FixedArray[Float], b : Int, e : FixedArray[Double]) -> Int {
   if b >= 0 && b + inst_size <= a.length() && e.length() >= clip_n {
     ride_moves_fast(a, b, e)
   } else {
-    halt::saying("ride_moves: an instance past its frame", loc="view_ride.pion:574:5")
+    halt::saying("ride_moves: an instance past its frame", loc="view_ride.pion:ride_moves")
   }
 }
 
@@ -2142,6 +2142,8 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
   // (what its list left out of it off its cut across: only in such a list, not moved across, its cut no wider)
   let ca = k.extra.cut_across
   guard ca.is_empty() || list_cull_row_fits(ca, dx, dy) else { return Option::None }
+  // (holding what its list's cut across now leaves out, kept where it showed whole: walked anew, ListCull)
+  guard !list_cull_row_holds_unseen(k, dx, dy) else { return Option::None }
   Some(k)
 }
 
@@ -3367,7 +3369,7 @@ fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
 /// since there were `clips` clips and `rings` edges open: view_paint's).
 /// Where it may leave out what lies far from what its column shows as it is walked (`cull`, its column scrolling `across`
 /// or down in a window `ww` by `wh`): ListCull.
-fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, ax : Double, ay : Double, clips : Int, rings : Int, cull~ : Bool = false, across~ : Bool = false, ww~ : Double = 0.0, wh~ : Double = 0.0) -> Unit {
+fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, ax : Double, ay : Double, clips : Int, rings : Int, cull~ : Bool = false, across~ : Bool = false, ww~ : Double = 0.0, wh~ : Double = 0.0, heading~ : Double = 0.0) -> Unit {
   let k = clip_top()
   let hc : FixedArray[Double] = [clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3]]
   // (a card's rounded corners it is in kept apart, where the window has them: none of what it holds moves them)
@@ -3402,7 +3404,7 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
     nodes: 0,
     kept: empty_ride_kept,
     pictures: empty_ride_spots,
-    cull: if cull { list_cull_new(hc, dx, dy, ww, wh, across) } else { list_cull_none },
+    cull: if cull { list_cull_new(hc, dx, dy, ww, wh, across, heading~) } else { list_cull_none },
   }))
 }
 
@@ -3623,7 +3625,7 @@ fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, layered : Bool, n : Int, e : 
   match view_app.v {
     Some(tree) =>
     match tree.glide_end_of(l.by) {
-      Some(end) => self.glide_flat_read(end, loc="view_ride.pion:1444")
+      Some(end) => self.glide_flat_read(end, loc="view_ride.pion:list_ride_flat")
       Option::None => ()
     }
     Option::None => ()
@@ -3950,6 +3952,8 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     moves_union~,
     clips_match_e~,
     cull_out=if l.cull.any { l.cull.out } else { empty_ride_doubles },
+    // (the cut across it was walked with, and which way that is: list_cull_list_narrowed)
+    cut_across=list_cull_kept_across(l.cull),
   )
   list_flat_notes.remove(l.id.at)
   if was is Some(_) {
@@ -4149,7 +4153,7 @@ fn Ctx::list_pictures_same(self : Ctx, k : RideKept) -> Bool {
                 break
               }
             }
-          } else { halt::saying("list_pictures_same: a picture past its list", loc="view_ride.pion:1774:56") }
+          } else { halt::saying("list_pictures_same: a picture past its list", loc="view_ride.pion:list_pictures_same") }
         }
         self.ninst = n0
         self.trim_shape_tile_spans()
@@ -4301,6 +4305,12 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
     !list_cull_clear(out, x - k.x - k.ax() + sdx, y - k.y - k.ay() + sdy, cs[at], cs[at + 1], cs[at + 2], cs[at + 3], list_cull_win[0], list_cull_win[1]) {
       return Option::None
     }
+  }
+  // (walked where its clip showed wider across than the window shows it now, holding what that would leave out: walked
+  // anew, ListCull)
+  if cull_ok &&
+  list_cull_list_narrowed(k, x - k.x - k.ax() + sdx, y - k.y - k.ay() + sdy, clip_stack, at, list_cull_win[0], list_cull_win[1]) {
+    return Option::None
   }
   // (its pictures drawing what they drew: Ctx::list_pictures_same)
   if k.pictures().is_empty() || self.list_pictures_same(k) {
