@@ -253,7 +253,7 @@ pub fn hero(site : Site, parent : view::View) -> Unit {
     // the foot line
     st.box(fn(foot : view::View) {
       foot.over(true, edges=(Some(0.0), None, Some(0.0), Some(28.0))).lies_along(view::Lies::Middle).row(true).points(false)
-      words(foot, site.tr("Drawn in WebGL2 by Invar.", "由 Invar 用 WebGL2 绘制。"), t_small, color=fn() { ink_3 }, lines=1) |> ignore
+      words(foot, site.tr("Drawn on the GPU by Invar.", "由 Invar 用 GPU 绘制。"), t_small, color=fn() { ink_3 }, lines=1) |> ignore
     })
   })
 }
