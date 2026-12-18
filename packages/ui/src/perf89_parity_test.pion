@@ -219,6 +219,7 @@ test "perf89: lazy Riding sentinels remain unmutated and ride_push_kept ignores 
     kept: empty_ride_kept,
     island: false,
     holder: true,
+    cut: empty_ride_doubles,
   }
   ride_push_kept(r, KeptGlyphs::new())
   u89_check(physical_equal(r.kept, empty_ride_kept), "empty glyph array must not allocate r.kept")

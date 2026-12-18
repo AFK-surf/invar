@@ -1,0 +1,468 @@
+// What a list drawn whole as one (ListRiding) leaves out as it is walked: its column's own clip is opened for what it
+// holds (push_unclipped, so that its instances move with the column's offset as one), so the clip cull and the window
+// cut never see what lies far down or far up the list, nor what lies off the window across. Each node it holds is
+// asked instead against the list's own cut moved into where the list draws it (ListCull):
+// - its column's clip (`hc`, square): what lies wholly outside it, as the clip cull has it for any clip;
+// - what of that clip lies in the window: what lies wholly outside it, for what draws nothing past its own box (as the
+//   window cut has it, off_view);
+// each widened the way the column scrolls by a band (as view_loose_past_band's), so the column may glide that far on its
+// header alone before what was left out may show. A node that clips what it holds, wholly so left out and not near
+// enough to what shows to ask its pictures ahead, is passed over with all it holds; a row kept wholly so left out where
+// it would be drawn again, as well (its pictures asked ahead from what it keeps, where it lies near what shows).
+// How far in what was left out reaches is kept with the list (RideKept's `cull_out`): drawn again by its header alone
+// only while none of it may show (list_cull_clear), its column's band told how far it may scroll till one may
+// (list_cull_band_hold). A row being kept round what is left out is not kept where that lay past the band (a row moves
+// down its list), and is kept with the cut across where that lay off it (Riding's `cut`), drawn again only where its
+// list's cut across is no wider (list_cull_row_fits). Besides, what is drawn in a clip said on every side and empty, a
+// picture's box asked for as ever, is left out wherever it is (list_cull_clip_void).
+
+import "signals"
+import "view"
+
+///|
+/// A list's cut as it is walked (ListRiding's `cull`): `cut` its column's clip (x0, x1, y0, y1) then what of it the window
+/// shows (the same), both in the list's own terms (where it is drawn before its column's offset moves it) and widened by
+/// the band the way it scrolls, then what the window shows unwidened (for pictures asked ahead); `out` how far in what was
+/// left out reaches, kept as it is left out (ListCull::note): for each way (across 0, down 1), each cut (its
+/// clip's 0, the window's 1), the furthest edge of what lay before its low side, the nearest of what lay past its high.
+/// `across_cut` its cut across the way it never scrolls (its clip's lo, hi, then what the window shows of it, lo, hi), as
+/// kept by a row that what lay off it left out of (Riding's `cut`).
+struct ListCull {
+  on : Bool
+  across : Bool
+  cut : FixedArray[Double]
+  out : Array[Double]
+  across_cut : Array[Double]
+  mut any : Bool
+}
+
+///|
+/// The cut of a list that leaves nothing out (none written).
+// invar-process-global: immutable shared sentinel
+let list_cull_none : ListCull = ListCull::{ on: false, across: false, cut: [], out: [], across_cut: [], any: false }
+
+///|
+/// How far past a cut a node's box may yet show, in points: the renderers' own (view_clip_edge_room) and one more for
+/// the offset written as a float.
+let list_cull_room : Double = 4.0
+
+///|
+/// None left out that way: `out`'s start for a low side and a high side.
+let list_cull_lo_none : Double = -1.0e300
+
+///|
+let list_cull_hi_none : Double = 1.0e300
+
+///|
+/// Whether lists leave out what lies far from what their columns show as they are walked, and what is drawn in an empty
+/// clip is left out (the cull's own switch, set_view_cull_enabled, turns these off too): off, as before (tests compare the
+/// two).
+// invar-process-global: a test's switch
+let list_tree_cull_enabled : signals::Ref[Bool] = signals::ref_new(true)
+
+///|
+/// The window lists may be cut to as the paint now going through the tree walks them, (0, 0) where none may be
+/// (Ctx::view_paint sets it as its walk begins, from what it may cut to the window then).
+// invar-process-global: set as `Ctx::view_paint` begins its walk
+let list_cull_win : FixedArray[Double] = FixedArray::make(2, 0.0)
+
+///|
+/// How many nodes, with all they held, lists passed over as they were walked; how many nodes' own drawing they left
+/// out (tests).
+// invar-process-global: only counts
+let list_cull_passed : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: only counts
+let list_cull_left : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// The box a list's cut asks of a node, written to its first four (x0, y0, x1, y1).
+// invar-process-global: scratch, written before each read
+let list_cull_box : FixedArray[Double] = FixedArray::make(4, 0.0)
+
+///|
+/// The cut of a list (ListRiding) whose column is clipped to `hc` (x0, y0, x1, y1), draws what it holds moved by (dx,
+/// dy) and scrolls `across` or down, in a window `ww` by `wh`: none where its clip is not said on every side or none of it
+/// lies in the window.
+fn list_cull_new(hc : FixedArray[Double], dx : Double, dy : Double, ww : Double, wh : Double, across : Bool) -> ListCull {
+  if !(ww > 0.0 && wh > 0.0) || hc.length() < 4 || !view_clip_said(hc[0], hc[1], hc[2], hc[3]) {
+    return list_cull_none
+  }
+  let sx0 = dmax(0.0, hc[0])
+  let sy0 = dmax(0.0, hc[1])
+  let sx1 = dmin(ww, hc[2])
+  let sy1 = dmin(wh, hc[3])
+  if !(sx1 > sx0 && sy1 > sy0) {
+    return list_cull_none
+  }
+  // (the band kept round what shows the way it scrolls, as view_loose_past_band keeps it for loose instances)
+  let band = if across { dmax(view_band_min, (sx1 - sx0) * 0.25) } else { dmax(view_band_min, (sy1 - sy0) * 0.25) }
+  let bx = if across { band } else { 0.0 }
+  let by = if across { 0.0 } else { band }
+  let cut : FixedArray[Double] = [
+    hc[0] - dx - bx, hc[2] - dx + bx, hc[1] - dy - by, hc[3] - dy + by,
+    sx0 - dx - bx, sx1 - dx + bx, sy0 - dy - by, sy1 - dy + by,
+    sx0 - dx, sx1 - dx, sy0 - dy, sy1 - dy,
+  ]
+  let out : Array[Double] = Array::with_capacity(8)
+  for _ in 0..<4 {
+    out.push(list_cull_lo_none)
+    out.push(list_cull_hi_none)
+  }
+  let ax = if across { 1 } else { 0 }
+  let across_cut = [cut[ax * 2], cut[ax * 2 + 1], cut[4 + ax * 2], cut[4 + ax * 2 + 1]]
+  ListCull::{ on: true, across, cut, out, across_cut, any: false }
+}
+
+///|
+/// Where box (x0, y0, x1, y1) in the list's terms lies wholly outside its cut (its clip's, or, `seen_ok`, also what of
+/// it the window shows): the place in `out` it is kept by (the way it is off: across the column first, as that never
+/// moves; its axis times 4, its cut (clip 0, window 1) times 2, its side (low 0, high 1)); -1 where it is not, or is not a
+/// number.
+fn ListCull::side(self : ListCull, x0 : Double, y0 : Double, x1 : Double, y1 : Double, seen_ok : Bool) -> Int {
+  let m = list_cull_room
+  let cross = if self.across { 1 } else { 0 }
+  let c = self.cut
+  let cuts = if seen_ok { 2 } else { 1 }
+  for step in 0..<2 {
+    let axis = if step == 0 { cross } else { 1 - cross }
+    let b0 = if axis == 0 { x0 } else { y0 }
+    let b1 = if axis == 0 { x1 } else { y1 }
+    for w in 0..<cuts {
+      let lo = c[w * 4 + axis * 2]
+      let hi = c[w * 4 + axis * 2 + 1]
+      if b1 + m < lo {
+        return axis * 4 + w * 2
+      }
+      if b0 - m > hi {
+        return axis * 4 + w * 2 + 1
+      }
+    }
+  }
+  -1
+}
+
+///|
+/// Whether what lies outside the cut as `at` says (ListCull::side) lies off it across the column, the way it never
+/// scrolls.
+fn ListCull::across_at(self : ListCull, at : Int) -> Bool {
+  at / 4 == (if self.across { 1 } else { 0 })
+}
+
+///|
+/// What is left out as `at` says (ListCull::side) told the rows being kept round it: one past the band the way the
+/// column scrolls leaves the innermost not kept (ride_spoil: a row moves that way within its list); one off the cut
+/// across leaves each of them kept with that cut (Riding's `cut`), drawn again only within one no wider
+/// (list_cull_row_fits), as nothing moves it across.
+fn ListCull::leave(self : ListCull, at : Int) -> Unit {
+  if !self.across_at(at) {
+    ride_spoil()
+    return
+  }
+  for r in ridings {
+    if !r.spoiled {
+      ride_cut_into(r, self.across_cut)
+    }
+  }
+}
+
+///|
+/// Row `r` being kept told it holds what was left out off cut across `cut` (Riding's `cut`): kept with what lies within
+/// that and what it held so already.
+fn ride_cut_into(r : Riding, cut : Array[Double]) -> Unit {
+  if cut.is_empty() {
+    return
+  }
+  if r.cut.is_empty() {
+    r.cut = cut
+    return
+  }
+  let c = r.cut
+  if c[0] >= cut[0] && c[1] <= cut[1] && c[2] >= cut[2] && c[3] <= cut[3] {
+    return
+  }
+  r.cut = [dmax(c[0], cut[0]), dmin(c[1], cut[1]), dmax(c[2], cut[2]), dmin(c[3], cut[3])]
+}
+
+///|
+/// Whether a row kept with what lay off cut across `cut` left out of it (RideKept's `cut_across`) may be drawn again
+/// moved by (dx, dy): in a list leaving out what lies off its cut, not moved across, that cut across lying within `cut`.
+fn list_cull_row_fits(cut : Array[Double], dx : Double, dy : Double) -> Bool {
+  guard list_riding.v is Some(l) && l.cull.on else { return false }
+  let c = l.cull.across_cut
+  let e = 1.0e-6
+  (if l.cull.across { dy == 0.0 } else { dx == 0.0 }) &&
+  c[0] >= cut[0] - e &&
+  c[1] <= cut[1] + e &&
+  c[2] >= cut[2] - e &&
+  c[3] <= cut[3] + e
+}
+
+///|
+/// A row kept with what lay off cut across `cut` left out of it (RideKept's `cut_across`) drawn again in the list being
+/// drawn: the rows being kept round it told so (ride_cut_into), and the list kept no longer than that cut across stays
+/// (as were what lay off it left out by the list itself, list_cull_clear).
+fn list_cull_row_again(cut : Array[Double]) -> Unit {
+  if cut.is_empty() {
+    return
+  }
+  for r in ridings {
+    if !r.spoiled {
+      ride_cut_into(r, cut)
+    }
+  }
+  guard list_riding.v is Some(l) && l.cull.on else { return }
+  let c = l.cull
+  let ax = if c.across { 1 } else { 0 }
+  let m = list_cull_room + 1.0e-3
+  let b = ax * 4
+  c.out[b] = dmax(c.out[b], cut[0] - m)
+  c.out[b + 1] = dmin(c.out[b + 1], cut[1] + m)
+  c.out[b + 2] = dmax(c.out[b + 2], cut[2] - m)
+  c.out[b + 3] = dmin(c.out[b + 3], cut[3] + m)
+  c.any = true
+}
+
+///|
+/// Box (x0, y0, x1, y1) in the list's terms, lying outside its cut as `at` says (ListCull::side), left out: how far in
+/// it reaches kept.
+fn ListCull::note(self : ListCull, at : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
+  let axis = at / 4
+  if at % 2 == 0 {
+    let e = if axis == 0 { x1 } else { y1 }
+    if e > self.out[at] {
+      self.out[at] = e
+    }
+  } else {
+    let e = if axis == 0 { x0 } else { y0 }
+    if e < self.out[at] {
+      self.out[at] = e
+    }
+  }
+  self.any = true
+}
+
+///|
+/// Whether box (x0, y0, x1, y1) in the list's terms lies within the prefetch margin of what the window shows of it
+/// (view_near_box's), drawn as big as `s`: what it holds may have pictures and words to ask ahead.
+fn ListCull::near(self : ListCull, x0 : Double, y0 : Double, x1 : Double, y1 : Double, s : Double) -> Bool {
+  let c = self.cut
+  view_near_box(x0, y0, x1 - x0, y1 - y0, c[8], c[10], c[9], c[11], s)
+}
+
+///|
+/// The box the cull asks of node `p` drawn at (x, y) as big as `s`, reaching across from `ax0` to `ax1` where that is
+/// further (view_placed_x), and where it clips what it holds as far down as `clip_h` (none: 0): as view_box_off_window
+/// grows it (its shadow's halo, a glass's edge), written to list_cull_box. False where it is no box (drawn at no size,
+/// flipped, not a number).
+fn list_cull_box_of(p : view::PaintNode, x : Double, y : Double, s : Double, ax0 : Double, ax1 : Double, clip_h : Double) -> Bool {
+  if !(s > 0.0) {
+    return false
+  }
+  let mut x0 = dmin(x, ax0)
+  let mut y0 = y
+  let mut x1 = dmax(x + p.w * s, ax1)
+  let mut y1 = dmax(y + p.h * s, y + clip_h)
+  if !(x1 >= x0 && y1 >= y0) {
+    return false
+  }
+  if p.has_shadow {
+    let pad = p.shadow_blur.abs() * 3.0 * s + 2.0
+    let sdy = p.shadow_dy * s
+    x0 = x0 - pad
+    x1 = x1 + pad
+    y0 = dmin(y0, y + sdy - pad)
+    y1 = dmax(y1, y + p.h * s + sdy + pad)
+  }
+  if p.has_glass {
+    let m = dmax(view_glass_edge_room, view_glass_edge_room * s) + view_glass_tail_room
+    x0 = x0 - m
+    x1 = x1 + m
+    y0 = y0 - m
+    y1 = y1 + m
+  }
+  let b = list_cull_box
+  b[0] = x0
+  b[1] = y0
+  b[2] = x1
+  b[3] = y1
+  true
+}
+
+///|
+/// How far row kept `k`, drawn again moved by (dx, dy), reaches: each of its instances' quads grown as
+/// view_loose_past_band grows one, each of its pictures cut to the clip it was drawn in; written to list_cull_box.
+/// False where that is not known from what it keeps: a header among them (what it holds kept elsewhere), an
+/// instance turned, of glass, a lens, a shape's pieces or of a kind drawing other than its quad, a picture drawn in a
+/// clip not said on every side.
+fn list_cull_kept_box(k : RideKept, dx : Double, dy : Double) -> Bool {
+  let s = k.inst
+  let n = s.length() / inst_size
+  let mut x0 = 1.0e300
+  let mut y0 = 1.0e300
+  let mut x1 = -1.0e300
+  let mut y1 = -1.0e300
+  for i in 0..<n {
+    let b = i * inst_size
+    let kind = s[b + 5]
+    if s[b + 32] != 0.0f ||
+    !(kind == 0.0f || kind == 1.0f || kind == 2.0f || kind == 3.0f || kind == 4.0f || kind == 7.0f || kind == 10.0f ||
+      kind == 11.0f || kind == 16.0f || kind == 18.0f) {
+      return false
+    }
+    let pad = 2.0 + s[b + 6].to_double().abs() + s[b + 7].to_double().abs() * 3.0 + inst_tail_pad(s, b)
+    let ax = s[b].to_double()
+    let ay = s[b + 1].to_double()
+    let bx = ax + s[b + 2].to_double()
+    let by = ay + s[b + 3].to_double()
+    x0 = dmin(x0, dmin(ax, bx) - pad)
+    y0 = dmin(y0, dmin(ay, by) - pad)
+    x1 = dmax(x1, dmax(ax, bx) + pad)
+    y1 = dmax(y1, dmax(ay, by) + pad)
+  }
+  for sp in k.spots() {
+    match sp.clip {
+      Some(cl) => {
+        if !view_clip_said(cl[0], cl[1], cl[2], cl[3]) {
+          return false
+        }
+        // (its clip moved where it is not the row's own, kept where it is: as far as either reaches)
+        x0 = dmin(x0, cl[0] - dx - 1.0)
+        y0 = dmin(y0, cl[1] - dy - 1.0)
+        x1 = dmax(x1, cl[2] + 1.0)
+        y1 = dmax(y1, cl[3] + 1.0)
+        x0 = dmin(x0, cl[0] - 1.0)
+        y0 = dmin(y0, cl[1] - 1.0)
+        x1 = dmax(x1, cl[2] - dx + 1.0)
+        y1 = dmax(y1, cl[3] - dy + 1.0)
+      }
+      // (one not seen draws nothing)
+      Option::None => ()
+    }
+  }
+  if !(x1 >= x0 && y1 >= y0) {
+    return false
+  }
+  let b = list_cull_box
+  b[0] = x0 + dx
+  b[1] = y0 + dy
+  b[2] = x1 + dx
+  b[3] = y1 + dy
+  true
+}
+
+///|
+/// Row kept `k`, left out where it would be drawn again moved by (dx, dy) (list_cull_kept_box): its pictures asked
+/// for as one not seen is (Ctx::ride_spot), as were it walked near what shows.
+fn Ctx::list_cull_kept_spots(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
+  for sp in k.spots() {
+    self.ride_spot(sp.c, sp.x + dx, sp.y + dy, sp.s, sp.a, false, ux=sp.ux + dx, uy=sp.uy + dy)
+  }
+}
+
+///|
+/// Whether all a list left out (`out`, ListCull's) stays unseen where it is drawn moved by (dx, dy) now, its column's
+/// clip (h0, h1, h2, h3), in a window `ww` by `wh`: each lying outside the cut it was left out by, past its edge by
+/// list_cull_room. None where none was left out.
+fn list_cull_clear(out : Array[Double], dx : Double, dy : Double, h0 : Double, h1 : Double, h2 : Double, h3 : Double, ww : Double, wh : Double) -> Bool {
+  if out.is_empty() {
+    return true
+  }
+  if !(ww > 0.0 && wh > 0.0) || !view_clip_said(h0, h1, h2, h3) {
+    return false
+  }
+  let m = list_cull_room
+  for i in 0..<8 {
+    let e = out[i]
+    let lo_side = i % 2 == 0
+    if (lo_side && e <= list_cull_lo_none) || (!lo_side && e >= list_cull_hi_none) {
+      continue
+    }
+    let axis = i / 4
+    let seen = (i / 2) % 2 == 1
+    let d = if axis == 0 { dx } else { dy }
+    let win = if axis == 0 { ww } else { wh }
+    let c_lo = if axis == 0 { h0 } else { h1 }
+    let c_hi = if axis == 0 { h2 } else { h3 }
+    let lo = if seen { dmax(0.0, c_lo) } else { c_lo }
+    let hi = if seen { dmin(win, c_hi) } else { c_hi }
+    let ok = if lo_side { e + d + m < lo } else { e + d - m > hi }
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// The band of the column a list's group header `lh` moves (the last of list_heads) told how far it may scroll before
+/// any of what the list left out (`out`) may show: its header moving what it holds by `d` the way it scrolls (`across`
+/// or down) as painted, `sd` its column's offset then, its clip `hc` (x0, y0, x1, y1), in a window `ww` by `wh`. False
+/// where the column has a band moving its headers otherwise (drawn some other way in this paint: the caller paints it
+/// anew as it scrolls instead).
+fn list_cull_band_hold(lh : ListHead, across : Bool, out : Array[Double], d : Double, sd : Double, hc : FixedArray[Double], ww : Double, wh : Double) -> Bool {
+  let m = list_cull_room
+  let axis = if across { 0 } else { 1 }
+  let win = if across { ww } else { wh }
+  let mut d_max = 1.0e30
+  let mut d_min = -1.0e30
+  for w in 0..<2 {
+    let lo_at = axis * 4 + w * 2
+    let lo = if w == 1 { dmax(0.0, hc[axis]) } else { hc[axis] }
+    let hi = if w == 1 { dmin(win, hc[axis + 2]) } else { hc[axis + 2] }
+    if out[lo_at] > list_cull_lo_none {
+      d_max = dmin(d_max, lo - m - out[lo_at])
+    }
+    if out[lo_at + 1] < list_cull_hi_none {
+      d_min = dmax(d_min, hi + m - out[lo_at + 1])
+    }
+  }
+  if d_max >= 1.0e30 && d_min <= -1.0e30 {
+    return true
+  }
+  let k = list_cull_band_for(lh, across)
+  if k < 0 {
+    return false
+  }
+  // (its band's shift (list_cull_band_rode_off's) less where its header moves what it holds)
+  let c = if across { d - (sd - lh.ax - lh.bx) } else { d - (sd - lh.ay - lh.by) }
+  let b = list_cull_bands[k]
+  if d_max < 1.0e30 {
+    b.max_shift = dmin(b.max_shift, d_max - c)
+  }
+  if d_min > -1.0e30 {
+    b.min_shift = dmax(b.min_shift, d_min - c)
+  }
+  b.held = true
+  true
+}
+
+///|
+/// Whether the clip at `k` is said on every side and empty (turned inside out or of no size: nothing in it shows), and
+/// stays so as what is drawn in it is moved: none of its edges one of a row's being kept (moved apart from the row's
+/// own as it is drawn again, ride_moves).
+fn list_cull_clip_void(k : Int) -> Bool {
+  if k < 0 {
+    return false
+  }
+  let cs = clip_stack
+  let c0 = cs[k]
+  let c1 = cs[k + 1]
+  let c2 = cs[k + 2]
+  let c3 = cs[k + 3]
+  if !(view_clip_said(c0, c1, c2, c3) && (c2 <= c0 || c3 <= c1)) {
+    return false
+  }
+  // (the empty clip an empty meeting of clips is pushed as (push_clip_intersect): no edge of its own a row's moves
+  // keep apart from that row's, so none told empty in one being kept)
+  if !ridings.is_empty() && c0 == 0.0 && c1 == 0.0 && c2 == -1.0 && c3 == -1.0 {
+    return false
+  }
+  for r in ridings {
+    let e = r.clip_at
+    if e >= 0 && e + 3 < cs.length() && (cs[e] == c0 || cs[e + 1] == c1 || cs[e + 2] == c2 || cs[e + 3] == c3) {
+      return false
+    }
+  }
+  true
+}
