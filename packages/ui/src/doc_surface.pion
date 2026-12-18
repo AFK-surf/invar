@@ -2241,7 +2241,7 @@ fn doc_surface_sync_ime(c : Ctx, focus : Int, ds : DocSurface, next_ime_seq : ()
     }
     Option::None => ("", 0, 0, ds.last_ime_x, ds.last_ime_y, dmax(ds.last_ime_h, 20.0))
   }
-  let sig = "doc:\{focus},\{ix.to_int()},\{iy.to_int()},\{ih.to_int()},\{window_zoom_drawn.v.to_string()},\{a},\{b},\{utf16::len(blk_text)},\{stable_hash(blk_text)}"
+  let sig = "doc:\{focus},\{ime_sig_coord(ix)},\{ime_sig_coord(iy)},\{ime_sig_coord(ih)},\{window_zoom_drawn.v.to_string()},\{a},\{b},\{utf16::len(blk_text)},\{stable_hash(blk_text)}"
   if sig != c.ime_sig || ds.retell || ds.let_go || need_new_epoch || action_changed {
     c.ime_sig = sig
     ds.retell = false

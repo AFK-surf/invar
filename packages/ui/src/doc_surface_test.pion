@@ -3066,10 +3066,11 @@ test "doc_surface_android_recompose_region_sync_key_epoch_and_post_commit_enter"
 test "doc_surface_idle_full_frames_skip_redundant_set_ime_and_resync_on_change" {
   let h = TestDocHarness::new([("b0", "Hello world"), ("b1", "Second line")])
   let ds = DocSurface::new(h.make_model())
+  let top = signals::signal(16.0)
   let tick = signals::signal(0)
   let t = Tester::tree(
     fn(root : view::View) -> Unit {
-      root.padding((16.0, 16.0, 16.0, 16.0)).gap(8.0)
+      root.padding(fn() { (16.0, top.get(), 16.0, 16.0) }).gap(8.0)
       root.box(fn(w : view::View) -> Unit { w.words(fn() { "tick \{tick.get()}" }) |> ignore })
       root.box(fn(doc : view::View) -> Unit {
         doc_surface(doc, ds, label=fn() { "Editor" }) |> ignore
@@ -3087,6 +3088,18 @@ test "doc_surface_idle_full_frames_skip_redundant_set_ime_and_resync_on_change" 
   t.tap(b0x + 20.0, b0y + b0h / 2.0)
   t.draw()
   debug_assert(ds.focused() && t.fake.ime_active, "DocSurface focused and IME active")
+
+  // Move within one point even if the initial caret sits on a fractional baseline.
+  let (_, y, _, _) = t.ime_rect()
+  let base = 16.0 - (y - y.floor())
+  top.set(base + 0.2)
+  t.draw()
+  let calls_move = t.fake.ime_trace.length()
+  top.set(base + 0.8)
+  t.draw()
+  let (_, moved, _, _) = t.ime_rect()
+  debug_assert(t.fake.ime_trace.length() > calls_move, "subpixel motion re-emits set_ime")
+  debug_assert((moved - (y.floor() + 0.8)).abs() < 0.02, "IME follows the caret within a point")
 
   // Repeated full frames with unrelated UI updates must NOT re-emit set_ime.
   let calls_idle = t.fake.ime_trace.length()
