@@ -408,6 +408,9 @@ struct RenderWin {
   int swap_needs_full;
   int commit_owed;
   int present_pending;
+  // its last present refused for the device or compositor being busy (WAS_STILL_DRAWING, or held back by the backoff),
+  // its next try already asked by mb_host_wake_after: mb_render_present_backed_off
+  int present_backed_off;
   int present_drop_streak;
   double present_backoff_until_ms;
   double present_last_drop_ms;
@@ -10161,38 +10164,95 @@ static void win_track_stream_glass(RenderWin *w, const float *f, int32_t count) 
   w->stream_glass_n = out_n;
 }
 
-// The last present's call itself (Present / Present1, its retries included), in ms: what of a slow present was the
-// swap chain's, told apart from the rest of it (mb_render_present_opts).
-static double present_slow_call_ms;
+// A present's parts, in ms (mb_render_present_opts, mb_render_adaptive_step), each call's own on its stack (a present
+// begun inside another's, by a callback on the same thread, never writes the outer one's): its frame drawn (`submit`:
+// the GPU's work encoded, the vertex buffer mapped, the canvas copied; 0 for a refused frame presented again), its call
+// to the swap chain (Present / Present1, its retries included) and its composition committed (the visual's content put
+// back, DirectComposition's Commit, the stats' own top offset commit); with the Present's must_present, flags, sync
+// interval and result. `valid`: the frame went through them.
+struct WinPresentStages {
+  double submit_ms, call_ms, commit_ms;
+  int mp;
+  UINT pflags, si;
+  HRESULT hr;
+  int valid;
+};
 
-static int render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present);
+// The last frame's parts, once its present (and every callback in it) has returned, read once by the app's journal
+// (mb_host_present_stages).
+static WinPresentStages present_told;
+
+static inline double present_qpc_ms(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER f) {
+  return f.QuadPart > 0 ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart : 0.0;
+}
+
+// A frame's present begun elsewhere (win_app.c mb_host_present) that never reaches the renderer: nothing of the frame
+// before read as this one's.
+extern "C" void mb_render_clear_present_stages(void) { present_told.valid = 0; }
+
+// The parts of the frame just presented (out[0] submit, out[1] call, out[2] commit, ms): 1 where one went through
+// them since it was last asked (each frame's read once), 0 otherwise (nothing presented, a frame let go as the one
+// shown, one held back by the backoff).
+extern "C" int32_t mb_host_present_stages(double *out) {
+  if (!out || !present_told.valid) return 0;
+  out[0] = present_told.submit_ms;
+  out[1] = present_told.call_ms;
+  out[2] = present_told.commit_ms;
+  present_told.valid = 0;
+  return 1;
+}
+
+int mb_render_present_backed_off(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  return render_wins[wid].present_backed_off;
+}
+
+double mb_render_present_backoff_rem_ms(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return 0.0;
+  const RenderWin *w = &render_wins[wid];
+  if (!w->present_backed_off || w->present_backoff_until_ms <= 0.0) return 0.0;
+  double rem = w->present_backoff_until_ms - win_now_qpc_ms();
+  return rem > 0.0 ? rem : 0.0;
+}
+
+static int render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present,
+                               WinPresentStages *st);
 
 // A present that held the thread past MB_WIN_SLOW_SAY_MS said on the log (stderr, as the renderer's other lines: the
 // log file takes it, a GUI program's stdout going nowhere): which window's, what kind (`what`: a frame's, an adaptive
-// step's), how long in all, and its call to the swap chain apart from the rest.
-static void present_slow_say(const char *what, int wid, LARGE_INTEGER t0) {
+// step's), how long in all, and its own parts (`st`) apart from the rest.
+static void present_slow_say(const char *what, int wid, LARGE_INTEGER t0, const WinPresentStages *st) {
   LARGE_INTEGER t1, f;
   QueryPerformanceFrequency(&f);
   QueryPerformanceCounter(&t1);
-  double total = f.QuadPart > 0 ? (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart : 0.0;
+  double total = present_qpc_ms(t0, t1, f);
   if (total < MB_WIN_SLOW_SAY_MS) return;
-  fprintf(stderr, "win: present slow wid=%d what=%s ms=%.0f call=%.0f other=%.0f\n", wid, what, total,
-          present_slow_call_ms, total - present_slow_call_ms);
+  fprintf(stderr,
+          "win: present slow wid=%d what=%s ms=%.0f call=%.0f other=%.0f submit=%.0f commit=%.0f mp=%d pf=%u si=%u "
+          "hr=0x%08lx\n",
+          wid, what, total, st->call_ms, total - st->call_ms, st->submit_ms, st->commit_ms, st->mp,
+          (unsigned)st->pflags, (unsigned)st->si, (unsigned long)st->hr);
   fflush(stderr);
 }
 
 int mb_render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present) {
   LARGE_INTEGER t0;
   QueryPerformanceCounter(&t0);
-  present_slow_call_ms = 0.0;
+  WinPresentStages st = {};
+  st.mp = must_present;
+  present_told.valid = 0;
   int wid = (int)(rw - render_wins);
-  int ok = render_present_opts(inst, count, r, g, b, must_present);
+  rw->present_backed_off = 0;
+  int ok = render_present_opts(inst, count, r, g, b, must_present, &st);
   if (ok == 1 && rw->own_held && dtarget) win_own_held_release(rw);
-  present_slow_say("frame", wid, t0);
+  present_slow_say("frame", wid, t0, &st);
+  // (told the journal only now, every callback of this present returned)
+  present_told = st;
   return ok;
 }
 
-static int render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present) {
+static int render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present,
+                               WinPresentStages *st) {
   // Frame painting is complete: exit active-paint mode and flush any deferred foreground subpixel prewarm
   // before GPU submit / same_as_shown early return so workers run during present & inter-frame idle.
   mb_text_flush_ahead();
@@ -10264,6 +10324,12 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   // shown_image_gen == img_gen is included in the predicate so any newly decoded or freed image falls through.
   int can_noop_skip = (((flip_chain && dcomp && render_win_composed(rw)) || rw->external_tex) && !rw->swap_needs_full && !rw->top_offset_dirty);
   int can_pending_retry = (!rw->external_tex && rw->present_pending && canvas_ok && (flip_chain || dcomp) && rw->shown_stream_n == 0);
+  // A frame that must be presented (a held window's, must_present 1) is never let go as the one shown, but its own
+  // refused frame is presented again as any other is (its backbuffer already holds it); only one presented at once
+  // (must_present 2, the app's present_now) is drawn and presented whatever is pending.
+  // (a commit owed, a view placed since, needs a frame presented to go with it: a refused one presented again does)
+  int skip_ok = can_noop_skip && !must_present && !rw->commit_owed;
+  int retry_ok = can_pending_retry && must_present < 2;
   int shown_streams_same = !rw->shown_streams;
   if (shown_streams_same) {
     for (int j = 0; j < rw->shown_stream_n; j++) {
@@ -10273,8 +10339,8 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       }
     }
   }
-  if ((can_noop_skip || can_pending_retry) && ((chain && rtv) || rw->external_tex) && dev && ctx && count >= 0 &&
-      !must_present && !rw->ad_settling && !rw->commit_owed && !pictures_missing &&
+  if ((skip_ok || retry_ok) && ((chain && rtv) || rw->external_tex) && dev && ctx && count >= 0 &&
+      !rw->ad_settling && !pictures_missing &&
       !stream_glass_damage &&
       rw->shown_ok && shown_streams_same &&
       vw == rw->shown_w && vh == rw->shown_h && vscale == rw->shown_scale &&
@@ -10311,10 +10377,10 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       }
     }
     // (the frame shown asked to be presented again, a receipt's: drawn as any other, never one held back as a retry)
-    if (same && unskipped && !can_pending_retry) same = 0;
+    if (same && unskipped && !retry_ok) same = 0;
     if (same) {
       dirty_told = dirty_whole = dirty_n = 0;
-      if (!can_pending_retry) {
+      if (!retry_ok) {
         // glass_idle_tick() is intentionally not advanced on skipped no-op frames so shared glass caches stay warm.
         rw->last_presented = 0;
         return 0;
@@ -10326,6 +10392,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       if (rw->present_drop_streak >= 2 && rw->present_backoff_until_ms > 0.0 && now_ms < rw->present_backoff_until_ms) {
         double rem = rw->present_backoff_until_ms - now_ms;
         rw->last_presented = 0;
+        rw->present_backed_off = 1;
         pace_owed = 0;
         mb_host_wake_after(rem >= 1.0 ? rem : 1.0);
         return 0;
@@ -10336,10 +10403,12 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       QueryPerformanceCounter(&call_t0);
       HRESULT hr = chain->Present(sync_interval, DXGI_PRESENT_DO_NOT_WAIT);
       QueryPerformanceCounter(&call_t1);
-      double present_call_ms = pres_freq.QuadPart > 0
-                                   ? (double)(call_t1.QuadPart - call_t0.QuadPart) * 1000.0 / (double)pres_freq.QuadPart
-                                   : 0.0;
-      present_slow_call_ms = present_call_ms;
+      double present_call_ms = present_qpc_ms(call_t0, call_t1, pres_freq);
+      st->call_ms = present_call_ms;
+      st->pflags = DXGI_PRESENT_DO_NOT_WAIT;
+      st->si = sync_interval;
+      st->hr = hr;
+      st->valid = 1;
       if (is_device_lost_hr(hr)) {
         InterlockedIncrement(&win_frames_dropped);
         rw->last_presented = 0;
@@ -10358,11 +10427,15 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
         int retry_gpu_busy = win_fence_poll(rw) > 0;
         rw->last_presented = 0;
         double wake_ms = win_present_record_drop(rw, drop_now, retry_gpu_busy);
+        rw->present_backed_off = 1;
         pace_owed = 0;
         mb_host_wake_after(wake_ms);
         return 0;
       }
       // (the frame drawn after a clear and refused then, now presented: the visual's content back with it)
+      // (its commit timed with the stats' own, where the top offset moved: win_record_present_stats)
+      LARGE_INTEGER commit_t0 = {}, commit_t1 = {};
+      QueryPerformanceCounter(&commit_t0);
       win_visual_reattach(hr);
       commit_presented();
       rw->commit_owed = 0;
@@ -10370,13 +10443,19 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       // (nothing drawn for it: the frame's own work was fenced as it was refused)
       flight_presented++, flight_presented_w[rw - render_wins]++;
       int visible_ok = win_record_present_stats(hr);
+      QueryPerformanceCounter(&commit_t1);
+      st->commit_ms = present_qpc_ms(commit_t0, commit_t1, pres_freq);
       if (visible_ok) {
         rw->swap_needs_full = 0;
       } else {
         rw->shown_ok = 0;
         rw->swap_needs_full = 1;
       }
-      if (present_call_ms >= win_refresh_period_ms()) {
+      if (must_present && hr != DXGI_STATUS_OCCLUDED) {
+        // (a held window's frame, presented at last: the compositor's beat waited for before it is uncloaked, as below)
+        pace_owed = 1;
+        pace_must_flush = 1;
+      } else if (present_call_ms >= win_refresh_period_ms()) {
         pace_owed = 0;
       } else {
         pace_owed = hr != DXGI_STATUS_OCCLUDED ? 1 : pace_owed ? pace_owed : 2;
@@ -10389,8 +10468,10 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   // exponential cooldown), do not pile another submit()/CopyResource onto ctx. Keep `canvas_ok`, `shown_*`, and
   // `last_inst` intact so partial dirty rects accumulate across gated frames and recovery only shades their union
   // instead of forcing a full-window re-encode storm.
+  // (a held window's frame as well, now that it is refused rather than waited for: it stays cloaked till the device
+  // drains, never piling a submit a beat onto it; only one presented at once, must_present 2, goes ahead)
   int pre_gpu_busy = 0;
-  if (!must_present && (flip_chain || dcomp) && chain && rw->present_drop_streak > 0) {
+  if (must_present < 2 && (flip_chain || dcomp) && chain && rw->present_drop_streak > 0) {
     // (what the frame before drew still in flight on the device: win_fence_poll)
     pre_gpu_busy = win_fence_poll(rw) > 0;
     double now_ms = win_now_qpc_ms();
@@ -10406,6 +10487,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
       rw->last_presented = 0;
       rw->swap_needs_full = 1;
       rw->present_pending = 0;
+      rw->present_backed_off = 1;
       pace_owed = 0;
       mb_host_wake_after(wake_ms);
       return 0;
@@ -10457,6 +10539,12 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   int measure_pres = rw_is_resizing(rw);
   if (measure_pres) last_present_ms_val = 0.0;
   int drawn = submit(inst, count, r, g, b, &n, parts, extra_damage, preconverted, preconverted_count);
+  {
+    LARGE_INTEGER sub_t1;
+    QueryPerformanceCounter(&sub_t1);
+    st->submit_ms = present_qpc_ms(pres_t0, sub_t1, pres_freq);
+    st->valid = 1;
+  }
   if (device_lost_pending) {
     device_lost_pending = 0;
     InterlockedIncrement(&win_frames_dropped);
@@ -10537,6 +10625,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
     pace_owed = 0;
     mb_embed_tex_ready_fn cb = ext_tex_ready_cb;
     if (published && cb) {
+      // (a present the callback begins on this thread keeps its parts on its own stack: this one's `st` untouched)
       cb((int32_t)wid_now, (int32_t)pub_slot, pub_handle, pub_gen,
          (int32_t)pub_pw, (int32_t)pub_ph, pub_serial);
     }
@@ -10545,7 +10634,11 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   if (!drawn || !chain) {
     rw->last_presented = 0;
     // (nothing presented: a cleared visual stays cleared, win_visual_reattach not asked)
+    LARGE_INTEGER commit_t0 = {}, commit_t1 = {};
+    QueryPerformanceCounter(&commit_t0);
     commit_presented();
+    QueryPerformanceCounter(&commit_t1);
+    st->commit_ms = present_qpc_ms(commit_t0, commit_t1, pres_freq);
     if (drawn) rw->commit_owed = 0;
     return 0;
   }
@@ -10563,9 +10656,10 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
     pp.DirtyRectsCount = (UINT)n;
     pp.pDirtyRects = dr;
   }
-  UINT pflags = (((must_present < 2) && (!must_present || embed_mode_render)) && (flip_chain || dcomp))
-                    ? DXGI_PRESENT_DO_NOT_WAIT
-                    : 0;
+  // A held window's frame (must_present 1) too: one refused is kept (present_pending) and presented again while the
+  // window stays cloaked (win_reveal.h), never the window's thread held in Present for seconds as the compositor
+  // takes its first frame; only one the app asked presented at once (must_present 2) waits in it.
+  UINT pflags = ((must_present < 2) && (flip_chain || dcomp)) ? DXGI_PRESENT_DO_NOT_WAIT : 0;
   int max_attempts = win_present_max_attempts(pflags, rw->present_drop_streak);
   // (the frame's fence, its last work: submitted by the Present, or flushed below where the Present is refused)
   win_fence_mark(rw, 0);
@@ -10578,10 +10672,11 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
     win_sleep_short_ms(2);
   }
   QueryPerformanceCounter(&call_t1);
-  double present_call_ms = pres_freq.QuadPart > 0
-                               ? (double)(call_t1.QuadPart - call_t0.QuadPart) * 1000.0 / (double)pres_freq.QuadPart
-                               : 0.0;
-  present_slow_call_ms = present_call_ms;
+  double present_call_ms = present_qpc_ms(call_t0, call_t1, pres_freq);
+  st->call_ms = present_call_ms;
+  st->pflags = pflags;
+  st->si = sync_interval;
+  st->hr = hr;
   if (is_device_lost_hr(hr)) {
     InterlockedIncrement(&win_frames_dropped);
     rw->last_presented = 0;
@@ -10601,6 +10696,7 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
     rw->last_presented = 0;
     rw->swap_needs_full = 1;
     rw->present_pending = canvas_ok ? 1 : 0;
+    rw->present_backed_off = 1;
     double wake_ms = win_present_record_drop(rw, drop_now, pre_gpu_busy);
     // (its drawing in flight all the same, its fence with it: submitted now, no Present to do it)
     flight_refused++, flight_refused_w[rw - render_wins]++;
@@ -10634,8 +10730,12 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
   }
   // (a Present failed otherwise: the frame's fence submitted all the same)
   if (FAILED(hr)) ctx->Flush();
+  LARGE_INTEGER commit_t0 = {}, commit_t1 = {};
+  QueryPerformanceCounter(&commit_t0);
   win_visual_reattach(hr);
   commit_presented();
+  QueryPerformanceCounter(&commit_t1);
+  st->commit_ms = present_qpc_ms(commit_t0, commit_t1, pres_freq);
   rw->commit_owed = 0;
   win_present_retry_reset(rw);
   if (SUCCEEDED(hr)) flight_presented++, flight_presented_w[rw - render_wins]++;
@@ -10644,7 +10744,11 @@ static int render_present_opts(const float *inst, int32_t count, double r, doubl
     QueryPerformanceCounter(&pres_t1);
     last_present_ms_val = (double)(pres_t1.QuadPart - pres_t0.QuadPart) * 1000.0 / (double)pres_freq.QuadPart;
   }
+  // (the stats' own commit, where the top offset moved, counted with the frame's: win_record_present_stats)
+  QueryPerformanceCounter(&commit_t0);
   int visible_ok = win_record_present_stats(hr);
+  QueryPerformanceCounter(&commit_t1);
+  st->commit_ms += present_qpc_ms(commit_t0, commit_t1, pres_freq);
   if (visible_ok) {
     rw->shown_ok = 1;
     rw->swap_needs_full = 0;
@@ -10698,19 +10802,20 @@ int mb_render_adaptive_settling(int wid) {
   return (w->ad_settling || win_stream_glass_dirty_bits(w) != 0) ? 1 : 0;
 }
 
-static int render_adaptive_step(int wid);
+static int render_adaptive_step(int wid, WinPresentStages *st);
 
 // An adaptive step presents on its own (not through mb_render_present_opts): timed and said the same way.
 int mb_render_adaptive_step(int wid) {
   LARGE_INTEGER t0;
   QueryPerformanceCounter(&t0);
-  present_slow_call_ms = 0.0;
-  int res = render_adaptive_step(wid);
-  present_slow_say("adaptive", wid, t0);
+  // (its own parts, never told the journal: a present its texture callback begins keeps its own)
+  WinPresentStages st = {};
+  int res = render_adaptive_step(wid, &st);
+  present_slow_say("adaptive", wid, t0, &st);
   return res;
 }
 
-static int render_adaptive_step(int wid) {
+static int render_adaptive_step(int wid, WinPresentStages *st) {
   if (wid < 0 || wid >= MB_WINS) return 0;
   RenderWin *back = rw;
   rw = &render_wins[wid];
@@ -10810,6 +10915,9 @@ static int render_adaptive_step(int wid) {
   rw->ad_frame_serial++;
   // (its slots seen in this frame too, as last_inst holds them: none let go)
   veil_assign(rw, last_inst, last_count, rw->ad_frame_serial);
+  LARGE_INTEGER step_sub_t0, step_sub_t1, step_sub_f;
+  QueryPerformanceFrequency(&step_sub_f);
+  QueryPerformanceCounter(&step_sub_t0);
   int direct_rtv = !rw->external_tex && ((rw_is_resizing(rw) && !canvas_ok) || chain_overallocated(rw));
   if (!direct_rtv) ensure_canvas(fb_w, fb_h);
   if (rw->external_tex && !canvas_rtv) {
@@ -10848,6 +10956,9 @@ static int render_adaptive_step(int wid) {
     }
   }
   ad_finalize_frame(rw, np < 0, rw->ad_frame_serial);
+  // (the step's drawing: encoded and copied, timed for the log as a frame's submit is; never told the journal)
+  QueryPerformanceCounter(&step_sub_t1);
+  st->submit_ms = present_qpc_ms(step_sub_t0, step_sub_t1, step_sub_f);
   if (rw->external_tex) {
     int pub_slot = 0, pub_pw = 0, pub_ph = 0;
     void *pub_handle = NULL;
@@ -10892,9 +11003,10 @@ static int render_adaptive_step(int wid) {
     win_sleep_short_ms(2);
   }
   QueryPerformanceCounter(&step_call_t1);
-  present_slow_call_ms = step_freq.QuadPart > 0 ? (double)(step_call_t1.QuadPart - step_call_t0.QuadPart) * 1000.0 /
-                                                      (double)step_freq.QuadPart
-                                                : 0.0;
+  st->call_ms = present_qpc_ms(step_call_t0, step_call_t1, step_freq);
+  st->pflags = pflags;
+  st->si = sync_interval;
+  st->hr = hr;
   if (is_device_lost_hr(hr)) {
     InterlockedIncrement(&win_frames_dropped);
     rw->last_presented = 0;
@@ -10924,11 +11036,15 @@ static int render_adaptive_step(int wid) {
   }
   // (a Present failed otherwise: the step's fence submitted all the same)
   if (FAILED(hr)) ctx->Flush();
+  LARGE_INTEGER step_commit_t0, step_commit_t1;
+  QueryPerformanceCounter(&step_commit_t0);
   commit_presented();
   rw->commit_owed = 0;
   win_present_retry_reset(rw);
   if (SUCCEEDED(hr)) flight_presented++, flight_presented_w[rw - render_wins]++;
   int visible_ok = win_record_present_stats(hr);
+  QueryPerformanceCounter(&step_commit_t1);
+  st->commit_ms = present_qpc_ms(step_commit_t0, step_commit_t1, step_freq);
   if (visible_ok) {
     rw->swap_needs_full = 0;
   } else {

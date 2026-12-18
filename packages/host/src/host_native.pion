@@ -308,6 +308,7 @@ extern "C" fn c_frames_dropped() -> Int = "mb_host_frames_dropped"
 extern "C" fn c_gpu_sample(out : Ptr) -> Int = "mb_host_gpu_sample"
 extern "C" fn c_present_classes(out : Ptr, n : Int) -> Int = "mb_host_present_classes"
 extern "C" fn c_present_sample(out : Ptr) -> Int = "mb_host_present_sample"
+extern "C" fn c_present_stages(out : Ptr) -> Int = "mb_host_present_stages"
 extern "C" fn c_cpu_ms() -> Double = "mb_host_cpu_ms"
 extern "C" fn c_thread_cpu_ms() -> Double = "mb_host_thread_cpu_ms"
 extern "C" fn c_thread_rusage(out : Ptr) -> Int = "mb_host_thread_rusage"
@@ -963,8 +964,31 @@ pub fn set_atlas_max_pages(n : Int) -> Unit { c_set_atlas_max_pages(n) }
 /// to give back are no longer held): for tests.
 pub fn atlas_pages_held(colour : Bool) -> Int { c_atlas_pages_held(if colour { 1 } else { 0 }) }
 
+///|
+/// The parts of a slow present read into (the host's submit, call and commit, ms): made once, never per frame.
+let present_stages_buf : FixedArray[Double] = FixedArray::make(3, 0.0)
+
+///|
+/// The shortest present whose parts the journal is told of (ms).
+let present_stages_from_ms : Double = 4.0
+
 fn present(buf : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Unit {
+  let t0 = hostapi::work_began()
   c_present(array_data_ptr(buf), count, r, g, b)
+  // (a journal listening: this present's parts taken from the host at once, before the journal's clock is asked again
+  // (what it does as it is asked may present again, into the same slot), and told it where the present was slow: what
+  // of it was the host's drawing, its swap chain's call and its composition's commit; hosts that do not time them say
+  // none)
+  if t0 >= 0.0 && c_present_stages(array_data_ptr(present_stages_buf)) != 0 {
+    let submit_ms = present_stages_buf[0]
+    let call_ms = present_stages_buf[1]
+    let commit_ms = present_stages_buf[2]
+    if hostapi::work_began() - t0 >= present_stages_from_ms {
+      hostapi::work_took("present/submit", submit_ms)
+      hostapi::work_took("present/call", call_ms)
+      hostapi::work_took("present/commit", commit_ms)
+    }
+  }
 }
 
 fn groups_here() -> Bool { c_groups_here() != 0 }
