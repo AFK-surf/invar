@@ -50,6 +50,7 @@ int32_t mb_render_layer_upload_bgra(int32_t id, int32_t pw, int32_t ph, const ui
 int mb_render_capture_frame(int layer, int w, int h, int mipmaps, double gain, void *view);
 void mb_render_set_capture_device_hook(void (*fn)(int restored));
 void mb_render_set_layer_destroy_hook(void (*fn)(int32_t));
+void mb_render_set_gpu_reset_cb(void (*fn)(void));
 // optional startup knobs (call before mb_render_init, or set INVAR_ATLAS_SIZE / INVAR_NO_VIDEO)
 void mb_render_set_atlas_size(int size);
 void mb_render_set_video_support(int on);

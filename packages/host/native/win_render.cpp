@@ -4272,6 +4272,27 @@ static int win_finish_device_and_surface(void *hwnd, bool warm) {
   return 1;
 }
 
+// Notifies `ui` (outside_gpu_reset) once a replacement D3D11 device is ready after a live device
+// was released; emitting on teardown would let `ui` try to recreate shaders/targets while `!dev`
+// during rebuild backoff (Linux and Android also emit on recovery).
+// 0: no device has stood yet; 1: one stands; 2: one stood and was let go of (the app is owed a word once the next stands)
+static void (*win_gpu_reset_cb)(void) = NULL;
+static int gpu_reset_state = 0;
+
+extern "C" void mb_render_set_gpu_reset_cb(void (*fn)(void)) {
+  win_gpu_reset_cb = fn;
+}
+
+static void win_gpu_reset_mark_lost(void) {
+  if (gpu_reset_state == 1) gpu_reset_state = 2;
+}
+
+static void win_gpu_reset_on_device_ready(void) {
+  int owed = gpu_reset_state == 2;
+  gpu_reset_state = 1;
+  if (owed && win_gpu_reset_cb) win_gpu_reset_cb();
+}
+
 int mb_render_init(void *hwnd) {
   is_offscreen_mode = 0;
   using_warp_fallback = 0;
@@ -4427,6 +4448,7 @@ int mb_render_init(void *hwnd) {
     mb_stream_device_restored();
     mb_image_device_restored();
   }
+  if (ok) win_gpu_reset_on_device_ready();
   return ok;
 }
 
@@ -11204,6 +11226,7 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
     if (old_ctx) old_ctx->Release();
     if (old_dev) old_dev->Release();
   }
+  win_gpu_reset_mark_lost();
   if (FAILED(make_device(D3D_DRIVER_TYPE_WARP, 0))) {
     fprintf(stderr, "no Direct3D 11 WARP device\n");
     return 0;
@@ -11283,6 +11306,7 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
   }
   mb_text_set_scale(scale);
   if (rw) ad_forget(rw);
+  win_gpu_reset_on_device_ready();
   return 1;
 }
 
@@ -11296,6 +11320,7 @@ static void win_device_teardown(void) {
   InterlockedExchange(&dev_dying, 1);
   InterlockedIncrement64(&g_device_gen);
   ReleaseSRWLockExclusive(&dev_lock);
+  win_gpu_reset_mark_lost();
   mb_views_device_lost();
   mb_image_device_lost();
   mb_stream_device_lost();
@@ -11683,6 +11708,7 @@ static int win_device_rebuild_ex(bool force_warp) {
   mb_stream_device_restored();
   if (capture_device_changed) capture_device_changed(1);
   mb_image_device_restored();
+  win_gpu_reset_on_device_ready();
   mb_host_request_frame();
   return 1;
 }

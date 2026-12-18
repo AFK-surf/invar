@@ -3404,6 +3404,8 @@ static void run_script_step(int step) {
 
 static void roles_begin(void);
 static HMONITOR win_monitor_at_cursor(void);
+static void win_on_gpu_reset(void) { mb_app_told(MB_OUTSIDE_GPU_RESET, 0); }
+
 void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointer_fn,
                  mb_wheel_fn wheel_fn, mb_key_fn key, mb_text_fn text) {
   mb_cb = (mb_callbacks){frame, pointer_fn, wheel_fn, key, text};
@@ -3503,6 +3505,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   // (what the app said of where it is before it was made, in the order said: first_said_done)
   show = first_said_done(0, show);
   mb_start_mark("window made");
+  mb_render_set_gpu_reset_cb(win_on_gpu_reset);
   if (!mb_render_init(hwnd)) exit(1);
   if (win_refresh_top_inset(ws) > 0 && !place_put_back_done && !startup_custom_frame &&
       !ws->full_screen && !IsZoomed(hwnd)) {
@@ -3778,6 +3781,7 @@ void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer_fn, mb_wheel_fn whe
     embed_msg_hwnd = CreateWindowExW(0, cls, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, GetModuleHandleW(NULL), NULL);
     pre_hand_on(embed_msg_hwnd);
   }
+  mb_render_set_gpu_reset_cb(win_on_gpu_reset);
   if (!render_ready && mb_render_init(NULL)) {
     render_ready = 1;
   }

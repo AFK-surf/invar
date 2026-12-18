@@ -3879,6 +3879,142 @@ static void test_reshow_after_trim(void) {
   if (failed == f0) printf("win_vbuf: reshow_after_trim ok\n");
 }
 
+static int g_test_gpu_reset_count = 0;
+static void test_gpu_reset_probe(void) { g_test_gpu_reset_count++; }
+
+static void test_gpu_reset_notify(void) {
+  int f0 = failed;
+  auto reset_fresh = [&]() {
+    win_device_teardown();
+    gpu_reset_state = 0;
+    mb_render_set_preferred_adapter_luid(0, 0);
+    test_treat_adapter_as_hardware = 0;
+    test_fail_pipeline_count = 0;
+    test_fail_default_hardware_device = 0;
+    test_fail_preferred_create_device = 0;
+    test_force_default_luid_mismatch = 0;
+    test_force_warm_luid_mismatch = 0;
+    is_offscreen_mode = 0;
+    initial_device_is_warp = 0;
+    using_warp_fallback = 0;
+    dev_lost_until_ms = 0;
+    dev_lost_streak = 0;
+    hw_rebuild_fails = 0;
+  };
+
+  // 1. Fresh process state + attach probe callback.
+  g_test_gpu_reset_count = 0;
+  mb_render_set_gpu_reset_cb(test_gpu_reset_probe);
+  reset_fresh();
+
+  // 2. Property (1): startup first device creation must not fire, even if an earlier adapter
+  //    attempt fails pipeline creation and tears down inside the same mb_render_init call.
+  CHECK(mb_render_init(NULL) == 1);
+  CHECK(g_test_gpu_reset_count == 0);
+
+  reset_fresh();
+  test_fail_pipeline_count = 1;
+  CHECK(mb_render_init(NULL) == 1);
+  test_fail_pipeline_count = 0;
+  CHECK(g_test_gpu_reset_count == 0);
+
+  // 3. Properties (2) & (5): teardown + real failed rebuild (entering !rebuilt backoff) +
+  //    backoff-window call must keep count == 0; eventual successful rebuild fires exactly once;
+  //    calling win_device_rebuild() while device is already live does not fire again.
+  win_device_teardown();
+  CHECK(g_test_gpu_reset_count == 0);
+  dev_lost_until_ms = 0;
+  dev_lost_streak = 0;
+  hw_rebuild_fails = 0;
+  test_fail_pipeline_count = 4;
+  CHECK(win_device_rebuild() == 0);
+  CHECK(dev == NULL);
+  CHECK(g_test_gpu_reset_count == 0);
+  // Still inside backoff window -> returns 0 immediately, count stays 0.
+  CHECK(win_device_rebuild() == 0);
+  CHECK(g_test_gpu_reset_count == 0);
+  test_fail_pipeline_count = 0;
+  dev_lost_until_ms = 0;
+  dev_lost_streak = 0;
+  hw_rebuild_fails = 0;
+  CHECK(win_device_rebuild() == 1);
+  CHECK(g_test_gpu_reset_count == 1);
+  CHECK(win_device_rebuild() == 1);
+  CHECK(g_test_gpu_reset_count == 1);
+
+  // 4. Property (3): real frame-time loss path (win_handle_device_lost) fires once more.
+  win_handle_device_lost();
+  CHECK(dev != NULL);
+  CHECK(g_test_gpu_reset_count == 2);
+
+  // 5. A rebuild that falls from the preferred adapter to the default one inside one call (a teardown between the
+  //    two attempts) tells once. As test_preferred_adapter_luid's 4d: a runner without a GPU has software adapters only.
+  {
+    LUID luid0 = {0, 0};
+    bool have_luid0 = false;
+    IDXGIFactory1 *factory = NULL;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&factory)) && factory) {
+      IDXGIAdapter1 *cand = NULL;
+      if (SUCCEEDED(factory->EnumAdapters1(0, &cand)) && cand) {
+        DXGI_ADAPTER_DESC1 desc = {};
+        if (SUCCEEDED(cand->GetDesc1(&desc))) {
+          luid0 = desc.AdapterLuid;
+          have_luid0 = true;
+        }
+        cand->Release();
+      }
+      factory->Release();
+    }
+    CHECK(have_luid0);
+    if (have_luid0) {
+      test_treat_adapter_as_hardware = 1;
+      mb_render_set_preferred_adapter_luid(luid0.LowPart, luid0.HighPart);
+      win_device_teardown();
+      CHECK(g_test_gpu_reset_count == 2);
+      dev_lost_until_ms = 0;
+      dev_lost_streak = 0;
+      hw_rebuild_fails = 0;
+      initial_device_is_warp = 0;
+      using_warp_fallback = 0;
+      is_offscreen_mode = 0;
+      test_fail_pipeline_count = 1;
+      test_force_default_luid_mismatch = 1;
+      CHECK(win_device_rebuild() == 1);
+      CHECK(test_fail_pipeline_count == 0);  // (the preferred attempt is the one that failed)
+      test_force_default_luid_mismatch = 0;
+      test_fail_pipeline_count = 0;
+      test_treat_adapter_as_hardware = 0;
+      CHECK(g_test_gpu_reset_count == 3);
+      mb_render_set_preferred_adapter_luid(0, 0);
+    }
+  }
+
+  // 6. Property (4a): mb_render_init_offscreen replacing an already-live device fires once.
+  CHECK(mb_render_init_offscreen(128.0, 128.0, 1.0) == 1);
+  CHECK(g_test_gpu_reset_count == 4);
+
+  // 7. Property (4b, F1): discarding an unused warm-start device on first offscreen init must NOT fire.
+  reset_fresh();
+  warm_made = false;
+  warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
+  CHECK(warm_thread != NULL);
+  CHECK(warm_thread && WaitForSingleObject(warm_thread, 5000) == WAIT_OBJECT_0);
+  int before_warm = g_test_gpu_reset_count;
+  CHECK(mb_render_init_offscreen(128.0, 128.0, 1.0) == 1);
+  CHECK(g_test_gpu_reset_count == before_warm);
+
+  // 8. Cleanup.
+  mb_render_set_gpu_reset_cb(NULL);
+  test_treat_adapter_as_hardware = 0;
+  test_fail_pipeline_count = 0;
+  test_fail_default_hardware_device = 0;
+  test_fail_preferred_create_device = 0;
+  test_force_default_luid_mismatch = 0;
+  test_force_warm_luid_mismatch = 0;
+  mb_render_set_preferred_adapter_luid(0, 0);
+  if (failed == f0) printf("win_vbuf: gpu_reset_notify ok\n");
+}
+
 int main(void) {
   CHECK(mb_host_frames_dropped() == 0);
   test_pack_rs_ors();
@@ -7305,6 +7441,7 @@ int main(void) {
   test_hit_rects_and_ignores_style();
   test_win_display_change_filter();
   test_reshow_after_trim();
+  test_gpu_reset_notify();
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");
