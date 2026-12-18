@@ -583,6 +583,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
   let ring_folds : Array[(Int, Int, Int, Float)] = []
   picture_last[0] = -1
   let blurring : Array[(view::NodeId, Double, Double, Double, Double, Double, Double, Int, Double, Double)] = []
+  let saturating : Array[(view::NodeId, Int, Double)] = []
   let max_gpu_layers = 4
   let gpu_layers : signals::Ref[Int] = signals::ref_new(0)
   let emit_shot_blur = fn(kind : Double, bx : Double, by : Double, bw : Double, bh : Double, sigma : Double, alpha : Double) {
@@ -669,13 +670,23 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
         Option::None => false
       }
     }
-    while blurring.length() > 0 && !open(blurring[blurring.length() - 1].0) {
-      let (bid, bx, by, bw, bh, sigma, ba, push_idx, _, _) = collections::opt_unwrap(blurring.pop())
-      close_inner(fn(id) { !tree.holds_in_order(bid, id) })
-      if push_idx >= 0 {
-        gpu_layers.v -= 1
-        let (ux, uy, uw, uh) = self.blur_patch_bbox(push_idx, bx, by, bw, bh)
-        emit_shot_blur(15.0, ux, uy, uw, uh, sigma, ba)
+    while !blurring.is_empty() || !saturating.is_empty() {
+      let has_b = !blurring.is_empty() && !open(blurring[blurring.length() - 1].0)
+      let has_s = !saturating.is_empty() && !open(saturating[saturating.length() - 1].0)
+      if !has_b && !has_s { break }
+      let close_s = has_s && (!has_b || tree.holds_in_order(blurring[blurring.length() - 1].0, saturating[saturating.length() - 1].0))
+      if close_s {
+        let (sid, sk0, sat) = collections::opt_unwrap(saturating.pop())
+        close_inner(fn(id) { !tree.holds_in_order(sid, id) })
+        apply_saturation_range(self.inst, sk0, self.ninst, sat)
+      } else {
+        let (bid, bx, by, bw, bh, sigma, ba, push_idx, _, _) = collections::opt_unwrap(blurring.pop())
+        close_inner(fn(id) { !tree.holds_in_order(bid, id) })
+        if push_idx >= 0 {
+          gpu_layers.v -= 1
+          let (ux, uy, uw, uh) = self.blur_patch_bbox(push_idx, bx, by, bw, bh)
+          emit_shot_blur(15.0, ux, uy, uw, uh, sigma, ba)
+        }
       }
     }
     close_inner(open)
@@ -687,8 +698,12 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       Option::None => ()
     }
     close_to(Some(c.id))
-    // (the root draws nothing of its own)
+    // (the root draws nothing of its own, but can start a saturation scope for its descendants)
     if c.id.at == 0 {
+      let csat = tree.saturation_of(c.id)
+      if csat < 1.0 {
+        saturating.push((c.id, self.ninst, csat))
+      }
       return
     }
     if tree.is_section_slot_id(c.id) {
@@ -725,6 +740,10 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : view::Tree, only_under~ : Option[view
       // Push a zero-alpha sentinel so descendants inside `each_drawn_laid` also get a_eff = 0.0.
       blurring.push((c.id, x, y, 0.0, 0.0, 0.0, 0.0, -1, 0.0, 0.0))
       return
+    }
+    let csat = tree.saturation_of(c.id)
+    if csat < 1.0 {
+      saturating.push((c.id, self.ninst, csat))
     }
     if c.blur > 0.0 || ga < 0.9999 {
       let need_fallback = gpu_layers.v >= max_gpu_layers || (c.blur <= 0.0 && tree.subtree_has_backdrop(c.id))

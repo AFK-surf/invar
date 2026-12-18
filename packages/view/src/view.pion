@@ -199,6 +199,7 @@ fn look_draws_any(l : Look, words : String, hosted : Bool, ring : (Double, Doubl
     l.extra_part.picture is Some(_) ||
     l.extra_part.glass is Some(_) ||
     l.extra_part.rare.blur > 0.0 ||
+    l.extra_part.rare.saturation < 1.0 ||
     l.extra_part.group_alpha < 1.0 ||
     l.extra_part.shadow.0 > 0.0 ||
     !l.extra_part.runs.is_empty() ||
@@ -4844,6 +4845,7 @@ enum Prop {
   JoinedMember // View::joined_member
   LineBeforeInset // View::line_before_inset
   MarginAuto // View::margin_auto
+  Saturation // View::saturation
 }
 
 ///|
@@ -4990,6 +4992,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .Dir => "Dir"
       .WordsDir => "WordsDir"
       .BoxDir => "BoxDir"
+      .Saturation => "Saturation" // View::saturation
     })
   }
   show_run()
@@ -5199,6 +5202,7 @@ fn Prop::ord(self : Prop) -> Int {
     .WordsFace => 132 // View::words_face's, on what has words (past the masks too)
     .WordsTrim => 133 // View::words_trim
     .WordsOpticalInk => 134 // View::words_optical_ink
+    .Saturation => 135 // View::saturation
   }
 }
 

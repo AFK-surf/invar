@@ -133,6 +133,7 @@ fn occlude_plain(tree : view::Tree, p : view::PaintNode, pflags : Int, flags : I
   !p.adaptive_ink &&
   !p.clips_self &&
   ((pflags & view::PAINT_GROUP_ALPHA) == 0 || tree.group_alpha_of(p.id) >= 1.0) &&
+  ((pflags & view::PAINT_SATURATION) == 0 || tree.saturation_of(p.id) >= 1.0) &&
   ((pflags & view::PAINT_TURN) == 0 || tree.turn_angle_of(p.id) == 0.0) &&
   !tree.has_node_look(p.at) &&
   tree.scroll_off_by(p.id) < 0 &&

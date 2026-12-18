@@ -614,6 +614,25 @@ pub fn View::blur(self : View, into radius : Live[Double], loc~ : String = "") -
   self
 }
 
+/// Color saturation multiplier in `[0.0, 1.0]` applied to this node and its subtree (Rec. 709 luma).
+/// At default `1.0`, emitted instance bytes are unchanged and no color mixing runs (with a per-frame
+/// scratch reset check and one slot read/compare on textured shader branches); `0.0` renders in
+/// grayscale. Nested ancestors compose multiplicatively (`s_child = s_parent * s_node`). Paint-only
+/// (never triggers layout).
+///
+/// Unaffected: backdrop-sampling glass (`View::glass`, kinds 5/6) and content lenses
+/// (`View::content_lens`, kind 8); native views and system video layers (`NativeView` and
+/// `stream_layers`, kind 9 hole/native compositing); and `ui::perspective_strips` (kind 17 strips
+/// sampling a source layer directly). `ui::perspective_3d` subtrees ARE affected (desaturated before
+/// offscreen capture), as are `ui::shader_view` and canvas-texture video streams (both emit kind 4).
+pub fn View::saturation(self : View, into s : Live[Double], loc~ : String = "") -> View {
+  self.bind(loc=loc, .Saturation, s, .Paint, fn(tree, at, v) {
+    let clamped = if v <= 0.0 { 0.0 } else if v >= 1.0 || v != v { 1.0 } else { v }
+    tree.nodes[at].set_look_saturation(tree, at, clamped)
+  })
+  self
+}
+
 /// Offscreen group opacity in `[0.0, 1.0]` applied once to this node and its flattened subtree (CSS `opacity` /
 /// CoreAnimation `allowsGroupOpacity` semantics: overlapping opaque children do not bleed through each other).
 /// `1.0` (default) takes the zero-overhead fast path with no offscreen layer. Subtrees containing live
@@ -742,7 +761,7 @@ fn Tree::list_flags_at(self : Tree, cur : Int, n : Node, cuts : Bool, flags : In
     if ext.glass is Some(_) || ext.rare.content_lens.blur > 0.05 || ext.rare.content_lens.refraction > 0.05 {
       found = found | 1
     }
-    if ext.rare.blur > 0.0 || ext.group_alpha < 0.9999 { found = found | 2 }
+    if ext.rare.blur > 0.0 || ext.rare.saturation < 1.0 || ext.group_alpha < 0.9999 { found = found | 2 }
   }
   if (found & 2) == 0 {
     if n.hosted() || n.interact.input.extra.bones != 0L {
@@ -907,6 +926,13 @@ pub fn Tree::group_alpha_of(self : Tree, id : NodeId) -> Double {
   guard id.at >= 0 && id.at < self.nodes.length() else { return 1.0 }
   let n = self.nodes[id.at]
   if n.is_live() && n.gen() == id.gen { n.look.extra_part.group_alpha } else { 1.0 }
+}
+
+/// Node `id`'s color saturation multiplier (`View::saturation`; `1.0` = default fast path).
+pub fn Tree::saturation_of(self : Tree, id : NodeId) -> Double {
+  guard id.at >= 0 && id.at < self.nodes.length() else { return 1.0 }
+  let n = self.nodes[id.at]
+  if n.is_live() && n.gen() == id.gen { n.look.extra_part.rare.saturation } else { 1.0 }
 }
 
 ///|
@@ -2188,6 +2214,7 @@ pub let PAINT_WORDS_EDGE : Int = 1024
 pub let PAINT_RIDES_SCROLL : Int = 2048
 pub let PAINT_GROUP_ALPHA : Int = 4096
 pub let PAINT_CORNERS_ROUND : Int = 8192
+pub let PAINT_SATURATION : Int = 16384
 
 ///|
 /// Whether the live node at this slot and generation draws its corners as circular arcs (View::circular_corners).
@@ -2268,7 +2295,7 @@ pub fn Tree::plain_paint_leaf_at(self : Tree, at : Int, gen : Int) -> Bool {
   physical_equal(extra, default_look_extra) ||
   (extra.shadow.0 == 0.0 && extra.ring.0 == 0.0 && extra.rare.focus_ring is None &&
     extra.rare.halo.0 == 0.0 && extra.glass is None && !extra.rare.adaptive_ink &&
-    extra.rare.blur == 0.0 && extra.group_alpha >= 1.0 && extra.picture is None && extra.runs.is_empty())
+    extra.rare.blur == 0.0 && extra.rare.saturation >= 1.0 && extra.group_alpha >= 1.0 && extra.picture is None && extra.runs.is_empty())
 }
 
 ///|

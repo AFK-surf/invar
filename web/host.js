@@ -2227,6 +2227,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         return;
       }
       #endif
+      if (kind == 3 && v_p.w > 0.0) t.rgb = mix(t.rgb, vec3(dot(t.rgb, vec3(0.2126, 0.7152, 0.0722))), v_p.w);
       o = (kind == 1 || kind == 7 || kind == 11) ? vec4(col.rgb, 1.0) * (t.a * col.a) : t * col.a;
       return;
     }
@@ -3404,6 +3405,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       } else {
         pic.rgb *= col.rgb;
       }
+      if (v_p.w > 0.0) pic.rgb = mix(pic.rgb, vec3(dot(pic.rgb, vec3(0.2126, 0.7152, 0.0722))), v_p.w);
       o = pic * (col.a * edge);
       return;
     }

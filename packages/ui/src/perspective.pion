@@ -1127,7 +1127,7 @@ fn push_inst_owner_node(idx : Int, nid : view::NodeId) -> Unit {
 
 /// Close a `perspectiving` subtree frame: render `[k0 .. end)` into a retained GPU layer (`MB_LAYER_TEX`),
 /// rewind the main scene buffer, and replace it with a single hardware perspective-correct `kind == 17` quad.
-fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
+fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~ : Array[(Int, Double)] = []) -> Unit {
   pop_clip()
   let sub_n = end - at.k0
   let spec = at.state.current
@@ -1184,7 +1184,20 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int) -> Unit {
         tex_revs.push((tid, layer_tex_rev(tid)))
       }
     }
+    if ik == 4 && buf[dst_b + 7] < 0.0f {
+      let tag = cycle_tag_of(buf, dst_b)
+      if tag > 0 {
+        buf[dst_b + 7] = cycle_tag_restored_slot(4.0f, tag)
+      }
+    }
     shift_layer_inst(buf, dst_b, dx, dy)
+  }
+  for entry in outer_sats {
+    let (sk0, osat) = entry
+    let start = if sk0 > at.k0 { sk0 - at.k0 } else { 0 }
+    if start < total && osat < 1.0 {
+      apply_saturation_range(buf, start, total, osat, track_cycle_tags=false)
+    }
   }
   // Exact-match subtree texture cache: when only the 3D angle/transform animates while the card's
   // own local instances and any nested layer/shader revisions are unchanged (and there are no video

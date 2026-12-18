@@ -26,6 +26,7 @@ void mb_render_adaptive_reset(void);
 int mb_render_adaptive_settling(void);
 int mb_render_snapshot(const char *path);
 int mb_render_snapshot_transparent(const char *path);
+int mb_render_snapshot_drawn(const char *path);
 uint8_t *mb_render_read_snapshot_inst(const float *inst, int32_t count, double r, double g, double b, int transparent,
                                       int *pw, int *ph);
 int mb_render_snapshot_px(uint8_t *px, int w, int h, const char *path);
@@ -354,6 +355,21 @@ int32_t mbf_snapshot(moonbit_string_t path) {
 // A picture for compositing: the last frame over a transparent ground.
 int32_t mbf_snapshot_transparent(moonbit_string_t path) {
   @autoreleasepool { return snapshot_to(path, 1); }
+}
+
+// Read back the retained offscreen canvas as drawn (no full-frame redraw) to `path` as a PNG: 1, or 0.
+int32_t mbf_snapshot_drawn(moonbit_string_t path) {
+  @autoreleasepool {
+    snap_drain();
+    NSURL *destination = [NSURL fileURLWithPath:ns(path)];
+    NSString *name = [NSString stringWithFormat:@".%@.%@.tmp.png", destination.lastPathComponent, NSUUID.UUID.UUIDString];
+    NSURL *temporary = [[destination URLByDeletingLastPathComponent] URLByAppendingPathComponent:name];
+    const char *temp_path = temporary.fileSystemRepresentation;
+    int ok = mb_render_snapshot_drawn(temp_path);
+    if (ok && rename(temp_path, destination.fileSystemRepresentation) != 0) ok = 0;
+    if (!ok) [[NSFileManager defaultManager] removeItemAtURL:temporary error:nil];
+    return ok;
+  }
 }
 
 // The frame `inst` (as mb_render_present takes them) drawn offscreen as a snapshot draws the last frame and written

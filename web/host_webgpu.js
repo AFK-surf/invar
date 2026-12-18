@@ -2009,7 +2009,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       o = vec4<f32>(gfrgb, gf.a) * t.a;
       return o * cover;
     }
-    o = select(t * col.a, vec4<f32>(col.rgb, 1.0) * (t.a * col.a), kind == 1 || kind == 11);
+    var tc = t;
+    if (kind == 3 && v_p.w > 0.0) {
+      tc = vec4<f32>(mix(tc.rgb, vec3<f32>(dot(tc.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), v_p.w), tc.a);
+    }
+    o = select(tc * col.a, vec4<f32>(col.rgb, 1.0) * (t.a * col.a), kind == 1 || kind == 11);
     return o * cover;
   }
 
@@ -2066,6 +2070,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       pic = mix(bc + pic * (1.0 - bc.a), pic, inner);
     } else {
       pic = vec4<f32>(pic.rgb * col.rgb, pic.a);
+    }
+    if (v_p.w > 0.0) {
+      pic = vec4<f32>(mix(pic.rgb, vec3<f32>(dot(pic.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), v_p.w), pic.a);
     }
     o = pic * (col.a * edge);
     return o * cover;
@@ -3350,7 +3357,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       o = vec4<f32>(gfrgb, gf.a) * t.a;
       return o * cover;
     }
-    o = select(t * col.a, vec4<f32>(col.rgb, 1.0) * (t.a * col.a), kind == 1 || kind == 7 || kind == 11);
+    var tc = t;
+    if (kind == 3 && v_p.w > 0.0) {
+      tc = vec4<f32>(mix(tc.rgb, vec3<f32>(dot(tc.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), v_p.w), tc.a);
+    }
+    o = select(tc * col.a, vec4<f32>(col.rgb, 1.0) * (t.a * col.a), kind == 1 || kind == 7 || kind == 11);
     return o * cover;
   }
 
@@ -4347,6 +4358,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       pic = mix(bc + pic * (1.0 - bc.a), pic, inner);
     } else {
       pic = vec4<f32>(pic.rgb * col.rgb, pic.a);
+    }
+    if (v_p.w > 0.0) {
+      pic = vec4<f32>(mix(pic.rgb, vec3<f32>(dot(pic.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), v_p.w), pic.a);
     }
     o = pic * (col.a * edge);
     return o * cover;

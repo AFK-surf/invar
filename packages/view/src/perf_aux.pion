@@ -1195,6 +1195,9 @@ fn Tree::node_paint_flags_fast(
       if rare.cut_soft || rare.fades.0 > 0.0 || rare.fades.1 > 0.0 || rare.fades.2 > 0.0 || rare.fades.3 > 0.0 {
         flags = flags | PAINT_FADES_OR_SOFT
       }
+      if rare.saturation < 1.0 {
+        flags = flags | PAINT_SATURATION
+      }
     }
     if ext.group_alpha < 1.0 {
       flags = flags | PAINT_GROUP_ALPHA

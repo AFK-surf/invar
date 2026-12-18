@@ -190,6 +190,21 @@ fn cycle_looks_begin() -> Unit {
   if cycle_pass.v.last != 0 {
     cycle_pass.v = CyclePass::{ last: 0 }
     cycle_frame.clear()
+    cycle_tag_sat.clear()
+  }
+}
+
+///|
+/// Value to restore into `cycle_tag_slot(kind)` when clearing a `cycle_tag`: for `kind == 4`
+/// (pictures), writes the composed `desat = 1 - s` recorded in `cycle_tag_sat` (or `0.0f` if none).
+fn cycle_tag_restored_slot(kind : Float, tag : Int) -> Float {
+  if kind == 4.0f && !cycle_tag_sat.is_empty() {
+    match cycle_tag_sat.get(tag) {
+      Some(s) => dclamp(1.0 - s, 0.0, 1.0).to_float()
+      Option::None => 0.0f
+    }
+  } else {
+    0.0f
   }
 }
 
@@ -592,7 +607,7 @@ fn Ctx::cycle_looks_apply(self : Ctx, boxes : collections::OrderedMap[Int, Cycle
     if tag == 0 || cands.contains(tag) != of_cands {
       continue
     }
-    a[b + cycle_tag_slot(a[b + 5])] = 0.0f
+    a[b + cycle_tag_slot(a[b + 5])] = cycle_tag_restored_slot(a[b + 5], tag)
     if turned.contains(tag) {
       // (drawn by the compositor, over all of it: nothing of it here, where it is, as it was)
       look_inst(a, b, look(alpha=0.0), 0.0, 0.0)

@@ -161,7 +161,7 @@ fn Ctx::spin_look(self : Ctx, tag : Int, cy : CycleLook, bounds : CycleBounds, l
       pic[d + j] = 0.0f
     }
     // (its tag let go: a picture's texture, in its slot 20, kept, so what it names is part of what the picture is)
-    pic[d + cycle_tag_slot(pic[d + 5])] = 0.0f
+    pic[d + cycle_tag_slot(pic[d + 5])] = cycle_tag_restored_slot(pic[d + 5], tag)
     for j in 52..<60 {
       pic[d + j] = 0.0f
     }

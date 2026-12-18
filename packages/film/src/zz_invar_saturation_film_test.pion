@@ -1,0 +1,306 @@
+// End-to-end 3x native GPU offscreen test for View::saturation (Apple Metal + Linux EGL/GLES3):
+// 1. Same-frame comparison of solid color block (kind 0), colored text (kind 1), color emoji (kind 3),
+//    and colorful image (kind 4) at saturation 1.0 / 0.5 / 0.0 in both light and dark themes.
+// 2. Parent 0.5 * child 0.5 = 0.25 multiplicative nesting verified on solid block + image.
+// 3. Partial-dirty redraw vs cold full frame pixel-for-pixel equality.
+
+import "host"
+import "hostapi"
+import "pixels"
+import "signals"
+import "ui"
+import "view"
+
+fn sat_film_png_quad() -> Bytes {
+  let buf = FixedArray::make(64 * 64 * 4, 0 as Byte)
+  for y in 0..<64 {
+    for x in 0..<64 {
+      let o = (y * 64 + x) * 4
+      if y < 32 && x < 32 {
+        buf[o] = 235 as Byte; buf[o + 1] = 45 as Byte; buf[o + 2] = 45 as Byte; buf[o + 3] = 255 as Byte
+      } else if y < 32 {
+        buf[o] = 40 as Byte; buf[o + 1] = 195 as Byte; buf[o + 2] = 75 as Byte; buf[o + 3] = 255 as Byte
+      } else if x < 32 {
+        buf[o] = 45 as Byte; buf[o + 1] = 110 as Byte; buf[o + 2] = 245 as Byte; buf[o + 3] = 255 as Byte
+      } else {
+        buf[o] = 245 as Byte; buf[o + 1] = 185 as Byte; buf[o + 2] = 30 as Byte; buf[o + 3] = 255 as Byte
+      }
+    }
+  }
+  pixels::png(64, 64, buf)
+}
+
+fn sat_film_px(px : FixedArray[Byte], pw : Int, x : Int, y : Int) -> (Int, Int, Int) {
+  let o = (y * pw + x) * 4
+  (px[o].to_int(), px[o + 1].to_int(), px[o + 2].to_int())
+}
+
+fn sat_film_chroma(rgb : (Int, Int, Int)) -> Int {
+  let (r, g, b) = rgb
+  let hi = if r > g { if r > b { r } else { b } } else { if g > b { g } else { b } }
+  let lo = if r < g { if r < b { r } else { b } } else { if g < b { g } else { b } }
+  hi - lo
+}
+
+fn sat_film_build_triad(root : view::View, dark : Bool, img_key : String, png : Bytes) -> Unit {
+  ui::add_image(img_key, png)
+  let bg = if dark { 0x16181DFFL } else { 0xF4F6FAFFL }
+  let card_bg = if dark { 0x22262EFFL } else { 0xFFFFFFFFL }
+  let border = if dark { 0x323844FFL } else { 0xDFE4EEFFL }
+  let label_ink = if dark { 0xE5E9F0FFL } else { 0x1F2937FFL }
+  let hdr_look = view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600 }
+  let txt_look = view::WordsLook::{ ..view::words_plain, size: 15.0, weight: 700 }
+  let emo_look = view::WordsLook::{ ..view::words_plain, size: 28.0, weight: 400 }
+
+  let _ = root.as_col().size(600.0, 220.0).bg(bg).pad_all(20.0).gap(14.0)
+  let _ = root.box(fn(title : view::View) {
+    let t = if dark { "View::saturation — Dark (1.0 / 0.5 / 0.0)" } else { "View::saturation — Light (1.0 / 0.5 / 0.0)" }
+    let _ = title.size(560.0, 20.0).words(t, look=hdr_look).ink(label_ink)
+  })
+  let _ = root.box(fn(row : view::View) {
+    let _ = row.as_row().size(560.0, 146.0).gap(16.0)
+    let levels : Array[(String, Double)] = [("s = 1.0", 1.0), ("s = 0.5", 0.5), ("s = 0.0", 0.0)]
+    for item in levels {
+      let (lbl, sat) = item
+      let _ = row.box(fn(col : view::View) {
+        let _ = col.as_col().size(176.0, 146.0).bg(card_bg).r(12.0).border(border, 1.0).pad_all(12.0).gap(8.0)
+        let _ = col.box(fn(cap : view::View) {
+          let _ = cap.size(152.0, 16.0).words(lbl, look=hdr_look).ink(label_ink)
+        })
+        let _ = col.box(fn(body : view::View) {
+          let _ = body.as_col().size(152.0, 98.0).gap(8.0).saturation_is(sat)
+          let _ = body.box(fn(top : view::View) {
+            let _ = top.as_row().size(152.0, 56.0).gap(10.0)
+            // Colorful 4-quadrant image (kind 4)
+            let _ = top.box(fn(im : view::View) {
+              let _ = im.size(56.0, 56.0).r(8.0).clips(true).image(Some((img_key, "", 128))).image_fades(false)
+            })
+            // Solid red swatch (kind 0)
+            let _ = top.box(fn(sw : view::View) {
+              let _ = sw.size(34.0, 56.0).r(6.0).bg(0xEB2D2DFFL)
+            })
+            // Color emoji (kind 3)
+            let _ = top.box(fn(em : view::View) {
+              let _ = em.size(42.0, 56.0).words("🌈", look=emo_look).ink(0x000000FFL)
+            })
+          })
+          // Colored text (kind 1)
+          let _ = body.box(fn(tx : view::View) {
+            let _ = tx.size(152.0, 24.0).words("Vivid Blue", look=txt_look).ink(0x1E64F0FFL)
+          })
+        })
+      })
+    }
+  })
+}
+
+test "saturation_3x_gpu_offscreen_light_dark_and_nested" {
+  if !is_supported() {
+    return
+  }
+  let out_dir = hostapi::process_env("INVAR_SATURATION_SHOT_DIR")
+  let png = sat_film_png_quad()
+  let img_key = "mem:sat-film-quad"
+
+  let light_path = if out_dir != "" { out_dir + "/saturation_light_3x.png" } else { film_test_tmp("invar_sat_light_\{process_id()}.png") }
+  let dark_path = if out_dir != "" { out_dir + "/saturation_dark_3x.png" } else { film_test_tmp("invar_sat_dark_\{process_id()}.png") }
+  let nested_path = if out_dir != "" { out_dir + "/saturation_nested_3x.png" } else { film_test_tmp("invar_sat_nested_\{process_id()}.png") }
+
+  debug_assert(picture(fn(r) { sat_film_build_triad(r, false, img_key, png) }, path=light_path, w=600.0, h=220.0, scale=3.0), "light 3x render")
+  debug_assert(picture(fn(r) { sat_film_build_triad(r, true, img_key, png) }, path=dark_path, w=600.0, h=220.0, scale=3.0), "dark 3x render")
+
+  // Verify light render pixel chroma decreases monotonically: s=1.0 > s=0.5 > s=0.0 (== 0).
+  // Card i starts at x = 20 + i * (176 + 16), body at +12, y = 20 + 20 + 14 + 12 + 16 + 8 = 90pt.
+  // Image TL red quadrant center: (x + 12 + 14, 90 + 14)pt. Swatch center: (x + 12 + 56 + 10 + 17, 90 + 28)pt.
+  let (pw, _, px) = halo_load_rgba(light_path)
+  let card_x = [20, 212, 404]
+  let img_c = [
+    sat_film_chroma(sat_film_px(px, pw, (card_x[0] + 26) * 3, 104 * 3)),
+    sat_film_chroma(sat_film_px(px, pw, (card_x[1] + 26) * 3, 104 * 3)),
+    sat_film_chroma(sat_film_px(px, pw, (card_x[2] + 26) * 3, 104 * 3)),
+  ]
+  let sw_c = [
+    sat_film_chroma(sat_film_px(px, pw, (card_x[0] + 95) * 3, 118 * 3)),
+    sat_film_chroma(sat_film_px(px, pw, (card_x[1] + 95) * 3, 118 * 3)),
+    sat_film_chroma(sat_film_px(px, pw, (card_x[2] + 95) * 3, 118 * 3)),
+  ]
+  let box_max_chroma = fn(x0 : Int, y0 : Int, x1 : Int, y1 : Int) -> Int {
+    let mut best = 0
+    for py in y0..<y1 {
+      for pxx in x0..<x1 {
+        let c = sat_film_chroma(sat_film_px(px, pw, pxx, py))
+        if c > best { best = c }
+      }
+    }
+    best
+  }
+  let emo_c = [
+    box_max_chroma((card_x[0] + 122) * 3, 90 * 3, (card_x[0] + 164) * 3, 146 * 3),
+    box_max_chroma((card_x[1] + 122) * 3, 90 * 3, (card_x[1] + 164) * 3, 146 * 3),
+    box_max_chroma((card_x[2] + 122) * 3, 90 * 3, (card_x[2] + 164) * 3, 146 * 3),
+  ]
+  debug_assert(img_c[0] > 150 && img_c[1] > 60 && img_c[1] < img_c[0] - 40 && img_c[2] <= 2,
+    "kind=4 image chroma must drop monotonically: 1.0=\{img_c[0]}, 0.5=\{img_c[1]}, 0.0=\{img_c[2]}")
+  debug_assert(sw_c[0] > 150 && sw_c[1] > 60 && sw_c[1] < sw_c[0] - 40 && sw_c[2] <= 2,
+    "kind=0 swatch chroma must drop monotonically: 1.0=\{sw_c[0]}, 0.5=\{sw_c[1]}, 0.0=\{sw_c[2]}")
+  debug_assert(emo_c[0] > 60 && emo_c[1] > 15 && emo_c[1] < emo_c[0] - 20 && emo_c[2] <= 2,
+    "kind=3 color glyph chroma must drop monotonically: 1.0=\{emo_c[0]}, 0.5=\{emo_c[1]}, 0.0=\{emo_c[2]}")
+  // Image and swatch have the exact same red (235, 45, 45): GPU shader and CPU Rec. 709 must match within 2/255!
+  let img50 = sat_film_px(px, pw, (card_x[1] + 26) * 3, 104 * 3)
+  let sw50 = sat_film_px(px, pw, (card_x[1] + 95) * 3, 118 * 3)
+  debug_assert((img50.0 - sw50.0).abs() <= 2 && (img50.1 - sw50.1).abs() <= 2 && (img50.2 - sw50.2).abs() <= 2,
+    "GPU kind=4 and CPU kind=0 Rec.709 s=0.5 must match: img=(\{img50.0},\{img50.1},\{img50.2}), sw=(\{sw50.0},\{sw50.1},\{sw50.2})")
+
+  // Nested 0.5 * 0.5 = 0.25 vs direct 0.25 visual render + pixel parity.
+  let hdr_look = view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600 }
+  let emo_look = view::WordsLook::{ ..view::words_plain, size: 28.0, weight: 400 }
+  let nested_ok = picture(fn(root : view::View) {
+    ui::add_image(img_key, png)
+    let _ = root.as_col().size(440.0, 170.0).bg(0xF4F6FAFFL).pad_all(20.0).gap(12.0)
+    let _ = root.box(fn(t : view::View) {
+      let _ = t.size(400.0, 18.0).words("Nested saturation: 0.5 x 0.5 vs direct 0.25", look=hdr_look).ink(0x1F2937FFL)
+    })
+    let _ = root.box(fn(row : view::View) {
+      let _ = row.as_row().size(400.0, 100.0).gap(20.0)
+      // Left: parent 0.5 * child 0.5
+      let _ = row.box(fn(p : view::View) {
+        let _ = p.as_col().size(190.0, 100.0).bg(0xFFFFFFFFL).r(12.0).pad_all(12.0).gap(8.0)
+        let _ = p.box(fn(l : view::View) { let _ = l.size(166.0, 16.0).words("parent 0.5 x child 0.5", look=hdr_look).ink(0x1F2937FFL) })
+        let _ = p.box(fn(outer : view::View) {
+          let _ = outer.as_row().size(166.0, 52.0).saturation_is(0.5)
+          let _ = outer.box(fn(inner : view::View) {
+            let _ = inner.as_row().size(166.0, 52.0).gap(10.0).saturation_is(0.5)
+            let _ = inner.box(fn(im : view::View) { let _ = im.size(52.0, 52.0).r(8.0).clips(true).image(Some((img_key, "", 128))).image_fades(false) })
+            let _ = inner.box(fn(sw : view::View) { let _ = sw.size(40.0, 52.0).r(6.0).bg(0xEB2D2DFFL) })
+            let _ = inner.box(fn(em : view::View) { let _ = em.size(44.0, 52.0).words("🌈", look=emo_look).ink(0x000000FFL) })
+          })
+        })
+      })
+      // Right: direct 0.25
+      let _ = row.box(fn(p : view::View) {
+        let _ = p.as_col().size(190.0, 100.0).bg(0xFFFFFFFFL).r(12.0).pad_all(12.0).gap(8.0)
+        let _ = p.box(fn(l : view::View) { let _ = l.size(166.0, 16.0).words("direct 0.25", look=hdr_look).ink(0x1F2937FFL) })
+        let _ = p.box(fn(direct : view::View) {
+          let _ = direct.as_row().size(166.0, 52.0).gap(10.0).saturation_is(0.25)
+          let _ = direct.box(fn(im : view::View) { let _ = im.size(52.0, 52.0).r(8.0).clips(true).image(Some((img_key, "", 128))).image_fades(false) })
+          let _ = direct.box(fn(sw : view::View) { let _ = sw.size(40.0, 52.0).r(6.0).bg(0xEB2D2DFFL) })
+          let _ = direct.box(fn(em : view::View) { let _ = em.size(44.0, 52.0).words("🌈", look=emo_look).ink(0x000000FFL) })
+        })
+      })
+    })
+  }, path=nested_path, w=440.0, h=170.0, scale=3.0)
+  debug_assert(nested_ok, "nested 3x render")
+  let (npw, _, npx) = halo_load_rgba(nested_path)
+  // Left image TL red at (20+12+12, 20+18+12+12+16+8+12) = (44, 98); Right at (20+190+20+12+12, 98) = (254, 98).
+  let n_left = sat_film_px(npx, npw, 44 * 3, 98 * 3)
+  let n_right = sat_film_px(npx, npw, 254 * 3, 98 * 3)
+  debug_assert((n_left.0 - n_right.0).abs() <= 1 && (n_left.1 - n_right.1).abs() <= 1 && (n_left.2 - n_right.2).abs() <= 1,
+    "nested 0.5*0.5 must match direct 0.25 pixel-for-pixel: left=(\{n_left.0},\{n_left.1},\{n_left.2}), right=(\{n_right.0},\{n_right.1},\{n_right.2})")
+
+  // True host partial-dirty frame vs cold full frame pixel-for-pixel identity on reactive saturation change.
+  // Reads back the retained offscreen canvas via `save_snapshot_drawn` (`mb_render_snapshot_drawn`, no full redraw).
+  // Because the offscreen host receives its dirty rect via `c_film_dirty`, we derive the exact dirty bounding box
+  // directly from the changed instances between frame 0 (s=1.0) and frame 1 (s=0.35), and assert it is strictly
+  // smaller than the full viewport.
+  let before_path = film_test_tmp("invar_sat_before_\{process_id()}.png")
+  let partial_path = film_test_tmp("invar_sat_partial_\{process_id()}.png")
+  let cold_path = film_test_tmp("invar_sat_cold_\{process_id()}.png")
+  let sat_sig = signals::signal(1.0)
+  let prev_host = hostapi::host()
+  let native_h = offscreen_native_host(prev_host)
+  debug_assert(init_offscreen(200.0, 80.0, 2.0), "init offscreen for partial saturation test")
+  let tdyn = ui::Tester::tree(fn(root : view::View) {
+    ui::add_image(img_key, png)
+    let _ = root.as_row().size(200.0, 80.0).bg(0xF4F6FAFFL).pad_all(12.0).gap(10.0)
+    let _ = root.box(fn(b : view::View) {
+      let _ = b.as_row().size(116.0, 56.0).gap(8.0).saturation(view::Live::By(fn() { sat_sig.get() }))
+      let _ = b.box(fn(im : view::View) { let _ = im.size(56.0, 56.0).r(8.0).clips(true).image(Some((img_key, "", 128))).image_fades(false) })
+      let _ = b.box(fn(sw : view::View) { let _ = sw.size(40.0, 56.0).r(6.0).bg(0xEB2D2DFFL) })
+    })
+    let _ = root.box(fn(btn : view::View) {
+      let _ = btn.size(50.0, 32.0).bg(0xE2E8F0FFL).r(6.0).words("Set").ink(0x1F2937FFL)
+    })
+  }, w=200.0, h=80.0, scale=2.0)
+  tdyn.check_looks(false)
+  tdyn.frame()
+  let (inst0, count0) = prepare_metal_instances(tdyn.scene())
+  sat_sig.set(0.35)
+  tdyn.frame()
+  let (inst1, count1) = prepare_metal_instances(tdyn.scene())
+  tdyn.dispose()
+  debug_assert(count0 == count1, "saturation change keeps instance count identical")
+  let mut dx0 = 1.0e9
+  let mut dy0 = 1.0e9
+  let mut dx1 = -1.0e9
+  let mut dy1 = -1.0e9
+  let mut changed_insts = 0
+  for q in 0..<count1 {
+    let base = q * 64
+    let mut diff = false
+    for j in 0..<64 {
+      if inst0[base + j] != inst1[base + j] {
+        diff = true
+        break
+      }
+    }
+    if diff {
+      changed_insts += 1
+      let x = inst1[base].to_double()
+      let y = inst1[base + 1].to_double()
+      let w = inst1[base + 2].to_double()
+      let h = inst1[base + 3].to_double()
+      if x - 2.0 < dx0 { dx0 = x - 2.0 }
+      if y - 2.0 < dy0 { dy0 = y - 2.0 }
+      if x + w + 2.0 > dx1 { dx1 = x + w + 2.0 }
+      if y + h + 2.0 > dy1 { dy1 = y + h + 2.0 }
+    }
+  }
+  let dw = dx1 - dx0
+  let dh = dy1 - dy0
+  debug_assert(changed_insts >= 2 && dw > 0.0 && dw < 140.0 && dh > 0.0 && dh < 72.0,
+    "saturation dirty rect must be strictly partial: changed=\{changed_insts} rect=(\{dx0},\{dy0},\{dw},\{dh})")
+  hostapi::set_host(native_h)
+  let (cr, cg, cb) = clear_rgb_from_theme(false)
+  // Present frame 0 (s=1.0) full into retained offscreen target, read back.
+  mark_dirty_full()
+  debug_assert(draw_offscreen(inst0, count0, cr, cg, cb), "draw frame 0 into offscreen target")
+  debug_assert(save_snapshot_drawn(before_path), "read retained canvas after frame 0")
+  // Same-frame negative control: in the EXACT same submission as `s = 1.0 -> 0.35`, also mutate the untouched
+  // right-side button strictly outside the saturation dirty rect to bright green. Presenting with ONLY the
+  // saturation dirty rect must update the dirty rect pixel-identically to the cold full frame while leaving
+  // the outside button completely unchanged (a full-frame fallback would turn the outside button green and fail).
+  let inst1_probe = FixedArray::make(inst1.length(), 0.0f)
+  inst1.blit_to(inst1_probe, len=inst1.length(), src_offset=0, dst_offset=0)
+  let mut mut_btn = false
+  for q in 0..<count1 {
+    let base = q * 64
+    if inst1_probe[base + 5] == 0.0f && inst1_probe[base].to_double() > dx1 + 2.0 && inst1_probe[base + 2].to_double() >= 45.0 {
+      inst1_probe[base + 8] = 0.0f
+      inst1_probe[base + 9] = 1.0f
+      inst1_probe[base + 10] = 0.0f
+      mut_btn = true
+    }
+  }
+  debug_assert(mut_btn, "must find untouched button rect outside partial dirty rect")
+  c_film_dirty(dx0, dy0, dw, dh)
+  debug_assert(draw_offscreen(inst1_probe, count1, cr, cg, cb), "draw same-frame partial saturation + outside probe")
+  debug_assert(save_snapshot_drawn(partial_path), "read retained canvas after same-frame partial draw")
+  // Cold full frame of clean `inst1` (s=0.35, original button color) on a fresh offscreen target.
+  debug_assert(init_offscreen(200.0, 80.0, 2.0), "re-init offscreen for cold full saturation frame")
+  mark_dirty_full()
+  debug_assert(draw_offscreen(inst1, count1, cr, cg, cb), "draw cold full frame into offscreen target")
+  debug_assert(save_snapshot_drawn(cold_path), "read retained canvas after cold full frame")
+  hostapi::set_host(prev_host)
+  let (changed_px, _) = png_diff(before_path, partial_path)
+  debug_assert(changed_px > 0, "partial-dirty frame must actually update saturated pixels")
+  // Compare full image: inside the dirty rect `partial_path` updated to `s=0.35`, outside the dirty rect
+  // `partial_path` kept the frame-0 button (NOT the bright green probe!), so `partial_path == cold_path` everywhere!
+  let (diff_px, _) = png_diff(partial_path, cold_path)
+  debug_assert(diff_px == 0, "same-frame partial saturation (with outside green probe) vs clean cold full frame must be pixel-identical (diff_px=\{diff_px})")
+
+  // Bounds checks on `draw_offscreen`: negative, overflowing, or 32-bit-wrapping `count` must return false without invoking the host.
+  let small_buf = FixedArray::make(64, 0.0f)
+  debug_assert(!draw_offscreen(small_buf, -1, 0.0, 0.0, 0.0), "draw_offscreen rejects negative count")
+  debug_assert(!draw_offscreen(small_buf, 2, 0.0, 0.0, 0.0), "draw_offscreen rejects out-of-bounds count")
+  debug_assert(!draw_offscreen(small_buf, 0x40000000, 0.0, 0.0, 0.0), "draw_offscreen rejects wrapping count 0x40000000")
+}
