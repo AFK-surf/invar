@@ -1,0 +1,109 @@
+import "signals"
+
+// What is under the pointer is told once, by the outermost layout pass as it ends (Tree::laid_out's pointer_tail), not
+// by each pass run again inside it: a hover that moves its own box, under passes nested one inside another, would have
+// each run its own pointer passes and every outer one all of its own again as it ends.
+
+test "nested layout passes leave what is under the pointer to the outermost one" {
+  let depth = 12
+  let left = ref_new(0)
+  let h = signals::signal(20.0)
+  let hovers = ref_new(0)
+  let within = ref_new(false)
+  let cycling = signals::signal_by(false, same=fn(a, b) { a == b })
+  let t = Tree::new(fn(root : View) {
+    root.lines_up(Is(Some(Along::Start)))
+    let _ = root.box(fn(n : View) {
+      n.reacts(fn() { n.pointer_within() }, fn(v : Bool) {
+        hovers.v = hovers.v + 1
+        within.v = v
+      })
+      // (a piece read as laid out where it is asked, as a link's is (View::laid_size): each pass nested deeper sees it
+      // otherwise, so what stopped the hover in one no longer holds in the one around it)
+      n.reacts(fn() { n.pointer_piece(fn(_, _) { n.tree.laid_depth }) }, fn(_) { })
+      let _ = n
+      .width(By(fn() { Some(if cycling.get() && n.pointer_within() { 20.0 } else { 40.0 }) }))
+      .height(By(fn() { Some(h.get()) }))
+    })
+  }, takes_changes=true)
+  t.frame(300.0, 300.0)
+  t.point_at(30.0, 10.0)
+  t.frame(300.0, 300.0)
+  debug_assert(within.v, "the pointer is over the box")
+  // (a chain of passes, one inside another (what waited on all of it laid out), each growing the box under the pointer
+  // while its hover moves it: what is under the pointer changes as each is placed)
+  let again : signals::Ref[() -> Unit] = ref_new(fn() { })
+  again.v = fn() {
+    t.once_laid_out(fn() {
+      if left.v > 0 {
+        left.v = left.v - 1
+        h.set(h.untracked() + 1.0)
+        (again.v)()
+      }
+    })
+  }
+  left.v = depth
+  cycling.set(true)
+  (again.v)()
+  let was = t.work.again.copy()
+  t.frame(300.0, 300.0)
+  let waits = t.work.again[3] - was[3]
+  let withins = t.work.again[6] - was[6]
+  debug_assert(waits >= depth, "the passes ran one inside another: \{waits}")
+  // (one run of pointer passes: a hover that flips stops as its state comes round again past pointer_passes_check;
+  // each nested pass running its own made it one run per pass, 13 of them here)
+  debug_assert(
+    withins < 2 * pointer_passes_check,
+    "what is under the pointer told by the outermost pass alone: \{withins} passes for it, \{waits} nested",
+  )
+  debug_assert(t.laid_depth == 0 && t.pointer_tail == 0, "no pass left under way")
+  // (the hover the nested passes placed is still told, once, as the outermost ends)
+  cycling.set(false)
+  t.frame(300.0, 300.0)
+  debug_assert(within.v, "the hover is told where it stands as the cycle ends")
+  t.point_at(200.0, 200.0)
+  t.frame(300.0, 300.0)
+  debug_assert(!within.v && !t.due, "the pointer moved away is told and nothing is left due")
+  t.dispose()
+}
+
+test "a pass inside another still tells the outermost what it placed under the pointer" {
+  let left = ref_new(0)
+  let x = signals::signal(200.0)
+  let within = ref_new(false)
+  let t = Tree::new(fn(root : View) {
+    root.lines_up(Is(Some(Along::Start)))
+    let _ = root.box(fn(n : View) {
+      n.reacts(fn() { n.pointer_within() }, fn(v : Bool) { within.v = v })
+      let _ = n
+      .over(Is(true))
+      .offset(By(fn() { (x.get(), 0.0) }))
+      .width(Is(Some(40.0)))
+      .height(Is(Some(20.0)))
+    })
+  }, takes_changes=true)
+  t.frame(300.0, 300.0)
+  t.point_at(10.0, 10.0)
+  t.frame(300.0, 300.0)
+  debug_assert(!within.v, "the box starts away from the pointer")
+  // (moved under the pointer only by the innermost of a few passes, one inside another)
+  let again : signals::Ref[() -> Unit] = ref_new(fn() { })
+  again.v = fn() {
+    t.once_laid_out(fn() {
+      if left.v > 0 {
+        left.v = left.v - 1
+        if left.v == 0 {
+          x.set(0.0)
+        } else {
+          x.set(x.untracked() + 1.0)
+        }
+        (again.v)()
+      }
+    })
+  }
+  left.v = 4
+  (again.v)()
+  t.frame(300.0, 300.0)
+  debug_assert(within.v, "what the innermost pass placed under the pointer is told in that same frame")
+  t.dispose()
+}

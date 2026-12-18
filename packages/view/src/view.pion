@@ -455,6 +455,9 @@ pub struct Tree {
   after_bindings : Array[() -> Unit]
   mut told_passes : Int
   mut laid_depth : Int
+  // (the depth of the layout pass whose end tells what is under the pointer, Tree::laid_out: 0 none under way; passes
+  // run inside it before its end leave that to it)
+  mut pointer_tail : Int
   mut laid_passes : Int
   pass_log : Array[PassSaid]
   mut pass_again : Int
@@ -1210,6 +1213,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     after_bindings: [],
     told_passes: 0,
     laid_depth: 0,
+    pointer_tail: 0,
     laid_passes: 0,
     pass_log: [],
     pass_again: -1,
@@ -19033,7 +19037,17 @@ fn Tree::laid_out(self : Tree, upto : Double) -> Unit {
   }
   self.laid_depth = self.laid_depth + 1
   self.meter.enter()
+  // (the outermost pass still to reach its end tells what is under the pointer, once, as all inside it is laid out: a
+  // pass run again inside it (bindings told, what waited, sizes followed) leaves that to it, or each one inside another
+  // would run its own pointer passes and the outer ones all of theirs again as they end)
+  let tail = self.pointer_tail == 0
+  if tail {
+    self.pointer_tail = self.laid_depth
+  }
   self.laid_out_inner(upto)
+  if tail {
+    self.pointer_tail = 0
+  }
   // (what follows where nodes are laid out and whether they are seen, told once all of it is, in the outermost pass:
   // what that lays out again counted with its passes, observe.pion)
   if self.laid_depth == 1 && self.observe is Some(_) {
@@ -19277,6 +19291,18 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
   // (what is under the pointer as it is placed now, View::pointer_within: told once all of it is placed, and what that
   // told marked done in this same pass, again till nothing it tells is told otherwise: what it marked all done, as one
   // change's whole)
+  // (inside a pass that tells it as it ends: what this one placed or saw change left for that one, nothing told here)
+  if !self.withins_passing && self.pointer_tail != self.laid_depth {
+    if placing {
+      self.pointer_again = true
+    }
+    if self.bar_cols.length() > 0 && (ordered || self.changed.length() > 0) {
+      self.bars_due = true
+    }
+    self.scrolls_shown_at(self.clock.untracked())
+    self.clear_unsettled()
+    return
+  }
   let pointer_needed = if self.withins_passing {
     false
   } else {
