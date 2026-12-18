@@ -96,7 +96,7 @@ members = [
 collections = { path = "packages/collections" }
 utf16 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.1", subdir = "packages/utf16" }
 halt = { path = "packages/halt" }
-dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.0", subdir = "packages/dmath" }
+dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }
 color = { path = "packages/color" }
 codec = { path = "packages/codec" }
 zip = { path = "packages/zip" }
@@ -153,7 +153,7 @@ jpeg = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "jpeg-v0.1
 thumbhash = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "thumbhash-v0.1.1", subdir = "packages/thumbhash" }
 webp = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "webp-v0.2.3", subdir = "packages/webp" }
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.2", subdir = "packages/base64" }
-url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.4", subdir = "packages/url" }
-dmath_pkg = { package = "dmath", git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.0", subdir = "packages/dmath" }
-ordered_collections = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "ordered_collections-v0.1.1", subdir = "packages/ordered_collections" }
+url = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "url-v0.1.5", subdir = "packages/url" }
+dmath_pkg = { package = "dmath", git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }
+ordered_collections = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "ordered_collections-v0.4.4", subdir = "packages/ordered_collections" }
 utf16_pkg = { package = "utf16", git = "https://github.com/AFK-surf/pion-packages.git", tag = "utf16-v0.1.1", subdir = "packages/utf16" }

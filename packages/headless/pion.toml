@@ -12,4 +12,4 @@ signals = { path = "../signals" }
 view = { path = "../view" }
 
 [dev-dependencies]
-dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.0", subdir = "packages/dmath" }
+dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }

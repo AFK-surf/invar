@@ -5,4 +5,4 @@ version = "0.1.0"
 license = "MIT"
 
 [dependencies]
-dmath_pkg = { package = "dmath", git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.0", subdir = "packages/dmath" }
+dmath_pkg = { package = "dmath", git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }

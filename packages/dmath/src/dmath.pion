@@ -1,4 +1,4 @@
-// Deterministic IEEE-754 math: zero-wrapper re-exports of official `AFK-surf/pion-packages` `dmath` (`dmath-v0.1.0`).
+// Deterministic IEEE-754 math: zero-wrapper re-exports of official `AFK-surf/pion-packages` `dmath` (`dmath-v0.1.1`).
 // Every public symbol is the upstream one (same type, no wrapper); methods and impls come with their types.
 
 import "dmath_pkg"
