@@ -93,7 +93,7 @@ fn alloc_shader_layer_id() -> Option[Int] {
     let id = shader_next_layer_id.v
     shader_next_layer_id.v = if id >= shader_layer_id_max { shader_layer_id_min } else { id + 1 }
     let key = shader_target_src_prefix + id.to_string()
-    if !shader_target_entries.contains(key) {
+    if !shader_target_entries.contains(key) && !effect_live_out_layers.contains(id) {
       return Some(id)
     }
     tries = tries + 1

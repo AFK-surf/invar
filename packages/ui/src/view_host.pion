@@ -3496,7 +3496,24 @@ fn paint_walk_close_nested_effects(self : Ctx, st : ViewPaintScratch, tree : vie
     st.rare_open = st.rare_open & rm_blurring.lnot()
   }
   if perspectiving.is_empty() {
-    st.rare_open = st.rare_open & rm_perspectiving.lnot()
+    st.rare_open = st.rare_open & (rm_perspectiving | rm_effecting).lnot()
+  } else {
+    let mut has_p_open = false
+    let mut has_e_open = false
+    for p_at in perspectiving {
+      if p_at.is_effect {
+        has_e_open = true
+      } else {
+        has_p_open = true
+      }
+    }
+    st.rare_open = st.rare_open & (rm_perspectiving | rm_effecting).lnot()
+    if has_p_open {
+      st.rare_open = st.rare_open | rm_perspectiving
+    }
+    if has_e_open {
+      st.rare_open = st.rare_open | rm_effecting
+    }
   }
   if particling.is_empty() {
     st.rare_open = st.rare_open & rm_particling.lnot()
@@ -3872,6 +3889,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let lifting_flights = st.lifting_flights
   let tree_phys_id = tree.phys_id()
   let has_perspectives = dr.mode != mode_hits && perspective_has_tree(tree_phys_id)
+  if has_perspectives && !shooting.v && dr.mode == 0 {
+    effect_frame_begin(window_now.now, frame_serial.v)
+  }
   let tree_has_perspective_strips = perspective_strips_has_tree(tree_phys_id)
   let has_perspective_strips = dr.mode != mode_hits && tree_has_perspective_strips
   let perspectiving = st.perspectiving
@@ -4086,7 +4106,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     tree.alpha_own(c.id) > 0.002 &&
     st.grouping is Option::None &&
     // Layer bounds and particle transforms need each instance in place, moved and clipped.
-    (st.rare_open & (rm_fading | rm_stretching | rm_unveiling | rm_raising | rm_blurring | rm_particling | rm_saturating)) == 0 &&
+    (st.rare_open & (rm_fading | rm_stretching | rm_unveiling | rm_raising | rm_blurring | rm_particling | rm_saturating | rm_effecting)) == 0 &&
     // (a sliding page to be held as its picture whose raised blocks are raised in lists of its own: moved within it)
     (!paint_walk_raise_holds(tree, raised, c.id) || self.nav_page_raise_admits(tree, raised, c.id)) &&
     !paint_walk_unsteady(self, tree, sticks, reveals, c.id) &&
@@ -5090,7 +5110,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if has_perspectives {
       match perspective_node_get(tree_phys_id, cid) {
         Some(pst) => {
-          if !pst.current.is_identity() {
+          let is_eff = !pst.effect.is_none()
+          let is_persp = !is_eff && !pst.current.is_identity()
+          if is_eff || is_persp {
             ride_spoil()
             match list_now {
               Some(l) => l.spoiled = true
@@ -5104,16 +5126,42 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             } else {
               Option::None
             }
-            push_unclipped()
+            let bw = cw * s
+            let bh = ch * s
+            let mut lx = x
+            let mut ly = y
+            let mut lw = bw
+            let mut lh = bh
+            let mut phys_w = 0
+            let mut phys_h = 0
+            if is_eff {
+              let (slx, sly, slw, slh, spw, sph) = effect_layer_snap_rect(x, y, bw, bh, self.scale)
+              lx = slx
+              ly = sly
+              lw = slw
+              lh = slh
+              phys_w = spw
+              phys_h = sph
+              push_layer_clip(lx, ly, lx + lw, ly + lh)
+            } else {
+              push_unclipped()
+            }
             if perspectiving.length() >= 1024 { st.oversized = true }
             perspectiving.push(PerspectiveAt::{
               id: cid,
               state: pst,
+              is_effect: is_eff,
               k0: self.ninst,
               x,
               y,
-              w: cw * s,
-              h: ch * s,
+              w: bw,
+              h: bh,
+              lx,
+              ly,
+              lw,
+              lh,
+              phys_w,
+              phys_h,
               a,
               node_radius: p.radius * s,
               node_corners: match p.corners {
@@ -5123,7 +5171,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               outer_clip,
               outer_clip_out,
             })
-            st.rare_open = st.rare_open | rm_perspectiving
+            st.rare_open = st.rare_open | (if is_eff { rm_effecting } else { rm_perspectiving })
           }
         }
         Option::None => ()

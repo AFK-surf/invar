@@ -964,5 +964,8 @@ pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   if want("motion_springs_50x120f") {
     out.push(bench_motion_springs_50x120f().result)
   }
+  if want("effect_layer_2560x1440") {
+    out.push(bench_effect_layer_2560x1440())
+  }
   out
 }

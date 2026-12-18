@@ -1,0 +1,266 @@
+// Scrollable list inside a fixed-height viewport with a time-varying local water-ripple
+// distortion shader applied via `ui::effect_layer`.
+//
+// Run interactively:
+//   pionc run examples/effect_layer
+// Capture offscreen before/after PNGs + original-speed ripple MP4:
+//   pionc run examples/effect_layer -- --capture <out_dir>
+
+import "film"
+import "host"
+import "pixels"
+import "signals"
+import "ui"
+import "view"
+
+let ripple_glsl : String =
+"vec4 invar_frag(vec2 uv) {\n" +
+"  float t = invar_u(0).x;\n" +
+"  vec2 c = vec2(0.5, 0.5);\n" +
+"  vec2 d = uv - c;\n" +
+"  float r = length(d);\n" +
+"  float env = smoothstep(0.46, 0.14, r);\n" +
+"  float wave = sin(r * 46.0 - t * 6.0) * 0.012 * env;\n" +
+"  vec2 dir = r > 0.0001 ? d / r : vec2(0.0, 0.0);\n" +
+"  vec2 suv = clamp(uv + dir * wave, vec2(0.0), vec2(1.0));\n" +
+"  vec4 col = invar_tex0(suv);\n" +
+"  float spec = max(0.0, cos(r * 46.0 - t * 6.0)) * 0.08 * env;\n" +
+"  return vec4(min(col.rgb + vec3(spec) * col.a, vec3(col.a)), col.a);\n" +
+"}"
+
+fn register_badge_images() -> Unit {
+  let palettes = [
+    (59, 130, 246, 191, 219, 254),
+    (16, 185, 129, 167, 243, 208),
+    (245, 158, 11, 253, 230, 138),
+    (236, 72, 153, 251, 207, 232),
+  ]
+  let sz = 88
+  for idx in 0..<4 {
+    let (br, bg, bb, ar, ag, ab) = palettes[idx]
+    let rgba = FixedArray::make(sz * sz * 4, (255).to_byte())
+    for y in 0..<sz {
+      for x in 0..<sz {
+        let dx = x - sz / 2
+        let dy = y - sz / 2
+        let d2 = dx * dx + dy * dy
+        let o = (y * sz + x) * 4
+        if d2 <= 18 * 18 {
+          rgba[o] = ar.to_byte()
+          rgba[o + 1] = ag.to_byte()
+          rgba[o + 2] = ab.to_byte()
+        } else if ((x + y) / 10) % 2 == 0 {
+          rgba[o] = br.to_byte()
+          rgba[o + 1] = bg.to_byte()
+          rgba[o + 2] = bb.to_byte()
+        } else {
+          rgba[o] = ((br * 3) / 4).to_byte()
+          rgba[o + 1] = ((bg * 3) / 4).to_byte()
+          rgba[o + 2] = ((bb * 3) / 4).to_byte()
+        }
+        rgba[o + 3] = (255).to_byte()
+      }
+    }
+    ui::add_image("mem:effect-badge-" + idx.to_string(), pixels::png(sz, sz, rgba))
+  }
+}
+
+fn row_badge_key(idx : Int) -> String {
+  "mem:effect-badge-" + (idx % 4).to_string()
+}
+
+pub fn build_demo(
+  root : view::View,
+  phase : signals::Signal[Double],
+  enabled : signals::Signal[Bool],
+  animate~ : Bool = false,
+  static_chrome~ : Bool = false,
+) -> Unit {
+  register_badge_images()
+  let ripple_pass = ui::GpuPass::portable(ripple_glsl)
+  let sc = view::Scroll::plain()
+  if animate {
+    ui::on_before_frame(fn() {
+      phase.set(phase.untracked() + 1.0 / 60.0)
+    })
+  }
+  root
+  .fill()
+  .ground(ui::rgba(15, 20, 28, 255))
+  .padding((24.0, 20.0, 24.0, 20.0))
+  .gap(14.0)
+  let title_look = view::WordsLook::{ ..view::words_plain, size: 18.0, weight: 600, line: 24.0 }
+  let item_title_look = view::WordsLook::{ ..view::words_plain, size: 14.0, weight: 600, line: 18.0 }
+  let sub_look = view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 400, line: 16.0 }
+  let pill_look = view::WordsLook::{ ..view::words_plain, size: 12.0, weight: 600, line: 16.0 }
+  // Crisp header OUTSIDE the effect_layer viewport (must stay 100% untouched).
+  root.box(fn(hdr : view::View) {
+    hdr.row(true).height(34.0).align_items(.Middle).gap(12.0)
+    hdr.box(fn(title : view::View) {
+      title.grow(1.0).words("Effect Layer · Water Ripple Viewport", look=title_look).ink(ui::rgba(240, 245, 252, 255))
+    })
+    hdr.box(fn(pill : view::View) {
+      pill
+      .padding((10.0, 5.0, 10.0, 5.0))
+      .radius(999.0)
+      .ground(fn() {
+        if static_chrome || enabled.get() {
+          ui::rgba(37, 99, 235, 255)
+        } else {
+          ui::rgba(51, 65, 85, 255)
+        }
+      })
+      .on_press(fn() { enabled.set(!enabled.untracked()) })
+      pill.box(fn(lbl : view::View) {
+        lbl
+        .words(
+          fn() {
+            if static_chrome {
+              "Viewport Effect"
+            } else if enabled.get() {
+              "Ripple: ON"
+            } else {
+              "Ripple: OFF"
+            }
+          },
+          look=pill_look,
+        )
+        .ink(ui::rgba(255, 255, 255, 255))
+      })
+    })
+  })
+  // Fixed-height scrollable viewport carrying `ui::effect_layer`.
+  root.box(fn(viewport : view::View) {
+    viewport
+    .width(552.0)
+    .height(312.0)
+    .radius(14.0)
+    .clips(true)
+    .ground(ui::rgba(24, 32, 46, 255))
+    let _ = ui::effect_layer(viewport, fn() {
+      if !enabled.get() {
+        return ui::Effect::none()
+      }
+      match ripple_pass.get(viewport) {
+        Some(sh) => ui::Effect::shader(sh, uniforms=[phase.get()])
+        Option::None => ui::Effect::none()
+      }
+    })
+    viewport.box(fn(scroll_host : view::View) {
+      scroll_host.fill().scrolls(
+        sc,
+        fn(list : view::View) {
+          list.padding((14.0, 14.0, 14.0, 14.0)).gap(10.0)
+          for i in 0..<14 {
+            let idx = i
+            list.box(fn(row : view::View) {
+              row
+              .row(true)
+              .height(64.0)
+              .padding((12.0, 8.0, 12.0, 8.0))
+              .gap(12.0)
+              .radius(10.0)
+              .align_items(.Middle)
+              .ground(ui::rgba(34, 44, 62, 255))
+              row.box(fn(img : view::View) {
+                img.width(44.0).height(44.0).radius(8.0).image_fades(false).image((row_badge_key(idx), "", 0))
+              })
+              row.box(fn(col : view::View) {
+                col.grow(1.0).gap(3.0)
+                col.box(fn(t1 : view::View) {
+                  t1
+                  .words("Surface Layer Item #" + (idx + 1).to_string(), look=item_title_look)
+                  .ink(ui::rgba(241, 245, 249, 255))
+                })
+                col.box(fn(t2 : view::View) {
+                  t2
+                  .words("Live subtree captured into retained GPU layer and distorted in-place.", look=sub_look)
+                  .ink(ui::rgba(148, 163, 184, 255))
+                })
+              })
+            })
+          }
+        },
+        fades=false,
+      )
+    })
+  })
+  // Crisp footer OUTSIDE the effect_layer viewport (must stay 100% untouched).
+  root.box(fn(ftr : view::View) {
+    ftr.height(22.0)
+    ftr
+    .words("Header and footer sit outside the viewport and remain pixel-identical.", look=sub_look)
+    .ink(ui::rgba(148, 163, 184, 255))
+  })
+}
+
+fn capture_evidence(world : World, out_dir : String) -> Int {
+  let w = 600.0
+  let h = 420.0
+  let scale = 2.0
+  let before_path = out_dir + "/before.png"
+  let after_path = out_dir + "/after.png"
+  let video_path = out_dir + "/ripple.mp4"
+
+  let ok_before = film::picture(
+    fn(root : view::View) {
+      let ph = signals::signal(1.2)
+      let en = signals::signal(false)
+      build_demo(root, ph, en, animate=false, static_chrome=true)
+    },
+    path=before_path,
+    w=w,
+    h=h,
+    scale=scale,
+    dark=true,
+    scrolls_held=false,
+  )
+  let ok_after = film::picture(
+    fn(root : view::View) {
+      let ph = signals::signal(1.2)
+      let en = signals::signal(true)
+      build_demo(root, ph, en, animate=false, static_chrome=true)
+    },
+    path=after_path,
+    w=w,
+    h=h,
+    scale=scale,
+    dark=true,
+    scrolls_held=false,
+  )
+  let ok_film = film::film(
+    fn(root : view::View) {
+      let ph = signals::signal(0.0)
+      let en = signals::signal(true)
+      build_demo(root, ph, en, animate=true)
+    },
+    script="wait 1800",
+    out=video_path,
+    w=w,
+    h=h,
+    scale=scale,
+    dark=true,
+    fps=60,
+    scrolls_held=false,
+  )
+  io_println(world, "capture_evidence: before=\{ok_before} after=\{ok_after} film=\{ok_film}")
+  if ok_before && ok_after && ok_film { 0 } else { 1 }
+}
+
+pub fn main(world : World) -> Int {
+  let args = world_args(world)
+  let mut i = 1
+  while i < args.length() {
+    if args[i] == "--capture" && i + 1 < args.length() {
+      return capture_evidence(world, args[i + 1])
+    }
+    i += 1
+  }
+  host::install()
+  let phase = signals::signal(0.0)
+  let enabled = signals::signal(true)
+  ui::run("Invar Effect Layer", fn(root : view::View) {
+    build_demo(root, phase, enabled, animate=true)
+  })
+  0
+}

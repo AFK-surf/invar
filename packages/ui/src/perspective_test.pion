@@ -640,3 +640,39 @@ test "ui: perspective_3d treats manual Scene::emit_layer IDs below snapshot_id_m
   p3d_check(after_f2 > after_f1, "frame 2 must re-render outer perspective_3d when inner manual Layer(42) is present")
   t.dispose()
 }
+
+test "ui: perspective_3d re-renders retained layer after outside_gpu_reset" {
+  let layer_renders = [0]
+  let ry = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(20.0, 20.0).width(120.0).height(80.0).ground(rgba(220, 80, 60, 255))
+        perspective_3d(card, fn() { Perspective3D::of(rotate_y=ry.get(), perspective=500.0) })
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) {
+    layer_renders[0] = layer_renders[0] + 1
+    true
+  }
+  ry.set(0.35)
+  t.frame(ms=16.0)
+  p3d_check(layer_renders[0] == 1, "initial frame renders perspective layer once (got \{layer_renders[0]})")
+  // Settled frame must reuse cached layer.
+  t.frame(ms=16.0)
+  p3d_check(layer_renders[0] == 1, "idle frame reuses perspective layer (got \{layer_renders[0]})")
+  // GPU reset must wake a host frame and re-render the retained layer.
+  on_outside(outside_gpu_reset, 0, 0)
+  let drew = t.frame_as_host()
+  p3d_check(drew, "outside_gpu_reset must request a host frame for perspective_3d")
+  p3d_check(layer_renders[0] == 2, "outside_gpu_reset must re-render perspective layer (got \{layer_renders[0]})")
+  t.dispose()
+}

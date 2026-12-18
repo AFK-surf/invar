@@ -82,6 +82,7 @@ members = [
   "packages/lg_shots",
 
   # Flagship examples
+  "examples/effect_layer",
   "examples/jsx_app",
   "examples/worker_app",
   "examples/worker_app/mt_stress",

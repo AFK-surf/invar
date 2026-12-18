@@ -454,17 +454,71 @@ pub fn PerspectiveStrip::of(
   PerspectiveStrip::{ quad, source, uv, radius, radii, smooth, tint, alpha }
 }
 
-/// Internal per-node retained state for `ui::perspective_3d`.
+/// Internal per-node retained state for `ui::perspective_3d` and `ui::effect_layer`.
 struct PerspectiveNodeState {
   wid : Int
+  is_effect_node : Bool
   mut layer_id : Int
+  mut out_layer_id : Int
   mut current : Perspective3D
+  mut effect : Effect
   mut last_pw : Int
   mut last_ph : Int
   mut last_scale : Double
   mut last_total : Int
+  mut last_gpu_epoch : Int
   mut last_buf : FixedArray[Float]
   mut last_tex_revs : Array[(Int, Int)]
+  mut last_pic_sigs : Array[(Int, Int, Int, Double)]
+  mut last_eff_shader_id : Int
+  mut last_eff_uniforms : Array[Double]
+  mut last_eff_inputs : Array[Int]
+  mut last_eff_input_revs : Array[(Int, Int)]
+  mut last_eff_epoch : Int
+  mut last_eff_pw : Int
+  mut last_eff_ph : Int
+  mut effect_active : Bool
+  mut effect_pw : Int
+  mut effect_ph : Int
+  mut effect_scale : Double
+  mut effect_rx : Double
+  mut effect_ry : Double
+  mut effect_rw : Double
+  mut effect_rh : Double
+}
+
+fn PerspectiveNodeState::new(wid : Int, is_effect_node : Bool) -> PerspectiveNodeState {
+  PerspectiveNodeState::{
+    wid,
+    is_effect_node,
+    layer_id: 0,
+    out_layer_id: 0,
+    current: Perspective3D::of(),
+    effect: Effect::none(),
+    last_pw: 0,
+    last_ph: 0,
+    last_scale: 0.0,
+    last_total: -1,
+    last_gpu_epoch: -1,
+    last_buf: FixedArray::make(0, 0.0f),
+    last_tex_revs: [],
+    last_pic_sigs: [],
+    last_eff_shader_id: 0,
+    last_eff_uniforms: [],
+    last_eff_inputs: [],
+    last_eff_input_revs: [],
+    last_eff_epoch: -1,
+    last_eff_pw: 0,
+    last_eff_ph: 0,
+    effect_active: false,
+    effect_pw: 0,
+    effect_ph: 0,
+    effect_scale: 0.0,
+    effect_rx: 0.0,
+    effect_ry: 0.0,
+    effect_rw: 0.0,
+    effect_rh: 0.0,
+  }
 }
 
 /// Internal per-node state for `ui::perspective_strips`.
@@ -477,11 +531,18 @@ struct PerspectiveStripsState {
 struct PerspectiveAt {
   id : view::NodeId
   state : PerspectiveNodeState
+  is_effect : Bool
   k0 : Int
   x : Double
   y : Double
   w : Double
   h : Double
+  lx : Double
+  ly : Double
+  lw : Double
+  lh : Double
+  phys_w : Int
+  phys_h : Int
   a : Double
   node_radius : Double
   node_corners : Option[(Double, Double, Double, Double)]
@@ -582,7 +643,7 @@ fn perspective_node_get(tree_id : Int, nid : view::NodeId) -> Option[Perspective
 
 fn perspective_node_active(tree_id : Int, nid : view::NodeId) -> Bool {
   match perspective_node_get(tree_id, nid) {
-    Some(st) => !st.current.is_identity()
+    Some(st) => !st.current.is_identity() || !st.effect.is_none()
     Option::None => false
   }
 }
@@ -594,14 +655,18 @@ fn perspective_strip_has(tree_id : Int, nid : view::NodeId) -> Bool {
   }
 }
 
-fn alloc_perspective_layer_id(wid : Int) -> Option[Int] {
+fn alloc_perspective_layer_id(wid : Int, is_effect~ : Bool = false) -> Option[Int] {
   let span = perspective_id_max - perspective_id_min + 1
   let mut tries = 0
   while tries < span {
     let id = perspective_next_id.v
     perspective_next_id.v = if id >= perspective_id_max { perspective_id_min } else { id + 1 }
-    if !perspective_live_layers.contains(id) {
-      perspective_live_layers.set(id, wid)
+    if !perspective_live_layers.contains(id) && !effect_live_layers.contains(id) {
+      if is_effect {
+        effect_live_layers.set(id, wid)
+      } else {
+        perspective_live_layers.set(id, wid)
+      }
       return Some(id)
     }
     tries += 1
@@ -610,8 +675,19 @@ fn alloc_perspective_layer_id(wid : Int) -> Option[Int] {
 }
 
 fn free_perspective_layer_id(id : Int) -> Unit {
-  if id > 0 && perspective_live_layers.contains(id) {
+  if id <= 0 {
+    return
+  }
+  let mut freed = false
+  if perspective_live_layers.contains(id) {
     perspective_live_layers.remove(id)
+    freed = true
+  }
+  if effect_live_layers.contains(id) {
+    effect_live_layers.remove(id)
+    freed = true
+  }
+  if freed {
     clear_layer_tex_rev(hostapi::layer_tex_base + id)
     hostapi::layer_destroy(id)
   }
@@ -625,30 +701,74 @@ pub fn perspective_live_count() -> Int {
 /// Clear all `ui::perspective_3d` / `ui::perspective_strips` state and destroy their GPU layers
 /// (called on `reset_globals`, `Tester::end_run`, and `images_reset`).
 fn perspective_clear_all() -> Unit {
+  if !perspective_nodes.is_empty() {
+    for ti in 0..<perspective_nodes.slot_len() {
+      guard perspective_nodes.slot_live(ti) else { continue }
+      let bucket = perspective_nodes.slot_val(ti)
+      for ni in 0..<bucket.slot_len() {
+        guard bucket.slot_live(ni) else { continue }
+        let st = bucket.slot_val(ni)
+        st.layer_id = 0
+        st.out_layer_id = 0
+        st.last_total = -1
+        st.effect_active = false
+        st.effect_pw = 0
+        st.effect_ph = 0
+        st.effect_scale = 0.0
+        st.effect_rx = 0.0
+        st.effect_ry = 0.0
+        st.effect_rw = 0.0
+        st.effect_rh = 0.0
+      }
+    }
+  }
   perspective_nodes.clear()
+  effect_frame_clear_all()
   layer_tex_revs.clear()
   pending_window_dirty_tids.clear()
   if !perspective_strip_nodes.is_empty() {
     perspective_strip_nodes.clear()
     perspective_strips_rev.v = perspective_strips_rev.v + 1
   }
-  if perspective_live_layers.is_empty() {
-    return
+  if !perspective_live_layers.is_empty() {
+    let ids : Array[Int] = Array::with_capacity(perspective_live_layers.length())
+    for slot_index in 0..<perspective_live_layers.slot_len() {
+      guard perspective_live_layers.slot_live(slot_index) else { continue }
+      ids.push(perspective_live_layers.slot_key(slot_index))
+    }
+    perspective_live_layers.clear()
+    for id in ids {
+      hostapi::layer_destroy(id)
+    }
   }
-  let ids : Array[Int] = Array::with_capacity(perspective_live_layers.length())
-  for slot_index in 0..<perspective_live_layers.slot_len() {
-    guard perspective_live_layers.slot_live(slot_index) else { continue }
-    ids.push(perspective_live_layers.slot_key(slot_index))
+  if !effect_live_layers.is_empty() {
+    let ids : Array[Int] = Array::with_capacity(effect_live_layers.length())
+    for slot_index in 0..<effect_live_layers.slot_len() {
+      guard effect_live_layers.slot_live(slot_index) else { continue }
+      ids.push(effect_live_layers.slot_key(slot_index))
+    }
+    effect_live_layers.clear()
+    for id in ids {
+      hostapi::layer_destroy(id)
+    }
   }
-  perspective_live_layers.clear()
-  for id in ids {
-    hostapi::layer_destroy(id)
+  if !effect_live_out_layers.is_empty() {
+    let ids : Array[Int] = Array::with_capacity(effect_live_out_layers.length())
+    for slot_index in 0..<effect_live_out_layers.slot_len() {
+      guard effect_live_out_layers.slot_live(slot_index) else { continue }
+      ids.push(effect_live_out_layers.slot_key(slot_index))
+    }
+    effect_live_out_layers.clear()
+    for id in ids {
+      hostapi::layer_destroy(id)
+    }
   }
 }
 
 /// Clear only `ui::perspective_3d` / `ui::perspective_strips` state owned by window `wid`
 /// (called on `window_gone` / `window_close_inner`).
 fn perspective_clear_window(wid : Int) -> Unit {
+  effect_frame_clear_window(wid)
   if !perspective_nodes.is_empty() {
     let empty_trees : Array[Int] = Array::with_capacity(perspective_nodes.length())
     let trees : Array[Int] = Array::with_capacity(perspective_nodes.length())
@@ -668,6 +788,9 @@ fn perspective_clear_window(wid : Int) -> Unit {
           Some(st) => {
             free_perspective_layer_id(st.layer_id)
             st.layer_id = 0
+            free_effect_out_layer_id(st.out_layer_id)
+            st.out_layer_id = 0
+            st.effect_active = false
           }
           Option::None => ()
         }
@@ -714,6 +837,31 @@ fn perspective_clear_window(wid : Int) -> Unit {
     }
     for id in ids {
       perspective_live_layers.remove(id)
+      clear_layer_tex_rev(hostapi::layer_tex_base + id)
+      hostapi::layer_destroy(id)
+    }
+  }
+  if !effect_live_layers.is_empty() {
+    let ids : Array[Int] = Array::with_capacity(effect_live_layers.length())
+    for slot_index in 0..<effect_live_layers.slot_len() {
+      guard effect_live_layers.slot_live(slot_index) else { continue }
+      if effect_live_layers.slot_val(slot_index) == wid { ids.push(effect_live_layers.slot_key(slot_index)) }
+    }
+    for id in ids {
+      effect_live_layers.remove(id)
+      clear_layer_tex_rev(hostapi::layer_tex_base + id)
+      hostapi::layer_destroy(id)
+    }
+  }
+  if !effect_live_out_layers.is_empty() {
+    let ids : Array[Int] = Array::with_capacity(effect_live_out_layers.length())
+    for slot_index in 0..<effect_live_out_layers.slot_len() {
+      guard effect_live_out_layers.slot_live(slot_index) else { continue }
+      if effect_live_out_layers.slot_val(slot_index) == wid { ids.push(effect_live_out_layers.slot_key(slot_index)) }
+    }
+    for id in ids {
+      effect_live_out_layers.remove(id)
+      clear_layer_tex_rev(hostapi::layer_tex_base + id)
       hostapi::layer_destroy(id)
     }
   }
@@ -753,20 +901,13 @@ pub fn perspective_3d(v : view::View, spec : () -> Perspective3D) -> Unit {
     Some(old) => {
       free_perspective_layer_id(old.layer_id)
       old.layer_id = 0
+      free_effect_out_layer_id(old.out_layer_id)
+      old.out_layer_id = 0
+      old.effect_active = false
     }
     Option::None => ()
   }
-  let st = PerspectiveNodeState::{
-    wid,
-    layer_id: 0,
-    current: Perspective3D::of(),
-    last_pw: 0,
-    last_ph: 0,
-    last_scale: 0.0,
-    last_total: -1,
-    last_buf: FixedArray::make(0, 0.0f),
-    last_tex_revs: [],
-  }
+  let st = PerspectiveNodeState::new(wid, false)
   bucket.set(nid, st)
   v.reacts_by(spec, fn(_, _) { false }, fn(next) {
     let was_id = st.current.is_identity()
@@ -1137,34 +1278,82 @@ fn push_inst_owner_node(idx : Int, nid : view::NodeId) -> Unit {
 }
 
 /// Close a `perspectiving` subtree frame: render `[k0 .. end)` into a retained GPU layer (`MB_LAYER_TEX`),
-/// rewind the main scene buffer, and replace it with a single hardware perspective-correct `kind == 17` quad.
+/// rewind the main scene buffer, and replace it with either a 1:1 `kind == 4` effect quad (`ui::effect_layer`)
+/// or a hardware perspective-correct `kind == 17` quad (`ui::perspective_3d`).
 fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~ : Array[(Int, Double)] = []) -> Unit {
   pop_clip()
   let sub_n = end - at.k0
-  let spec = at.state.current
-  if sub_n <= 0 || at.w <= 0.0 || at.h <= 0.0 {
+  if at.is_effect && shooting.v {
+    if at.state.effect_active && at.state.out_layer_id > 0 {
+      self.ninst = at.k0
+      self.trim_shape_tile_spans()
+      trim_inst_owners_to(at.k0)
+      let _ = self.emit_effect_shot_quad(
+        at.id,
+        at.state,
+        at.x,
+        at.y,
+        at.w,
+        at.h,
+        at.outer_clip,
+        at.outer_clip_out,
+        record_owner=true,
+      )
+      return
+    }
+    restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
     return
   }
-  let quad = spec.project(at.x, at.y, at.w, at.h)
-  if !quad.valid || (!spec.backface_visible && !quad.front_facing) {
-    self.ninst = at.k0
-    self.trim_shape_tile_spans()
-    trim_inst_owners_to(at.k0)
+  if sub_n <= 0 || at.w <= 0.0 || at.h <= 0.0 {
+    if at.is_effect {
+      at.state.effect_active = false
+    }
     return
+  }
+  let spec = at.state.current
+  let quad = if at.is_effect {
+    perspective_invalid()
+  } else {
+    let q = spec.project(at.x, at.y, at.w, at.h)
+    if !q.valid || (!spec.backface_visible && !q.front_facing) {
+      self.ninst = at.k0
+      self.trim_shape_tile_spans()
+      trim_inst_owners_to(at.k0)
+      return
+    }
+    q
   }
   let sc = if self.scale > 0.0 { self.scale } else { 1.0 }
-  let phys_w = dmax(1.0, (at.w * sc).round()).to_int()
-  let phys_h = dmax(1.0, (at.h * sc).round()).to_int()
+  let (phys_w, phys_h, ox, oy) = if at.is_effect {
+    (at.phys_w, at.phys_h, at.lx, at.ly)
+  } else {
+    (dmax(1.0, (at.w * sc).round()).to_int(), dmax(1.0, (at.h * sc).round()).to_int(), at.x, at.y)
+  }
+  if at.is_effect &&
+  (!hostapi::layer_supported() ||
+    phys_w < 1 ||
+    phys_h < 1 ||
+    phys_w > hostapi::layer_upload_max_edge ||
+    phys_h > hostapi::layer_upload_max_edge) {
+    at.state.effect_active = false
+    restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
+    return
+  }
+  // Track GPU surface epoch so `outside_gpu_reset` wakes a frame and forces offscreen re-render.
+  let gpu_epoch = if shooting.v { gpu_surface_epoch_sig.untracked() } else { gpu_surface_epoch() }
   let reused_layer = at.state.layer_id > 0
   let layer_id = if reused_layer {
     at.state.layer_id
   } else {
-    match alloc_perspective_layer_id(at.state.wid) {
+    match alloc_perspective_layer_id(at.state.wid, is_effect=at.is_effect) {
       Some(id) => {
         at.state.layer_id = id
         id
       }
       Option::None => {
+        if at.is_effect {
+          at.state.effect_active = false
+        }
         restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
         return
       }
@@ -1172,10 +1361,11 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
   }
   let total = sub_n
   let buf = FixedArray::make(total * inst_size, 0.0f)
-  let dx = -at.x
-  let dy = -at.y
+  let dx = -ox
+  let dy = -oy
   let mut has_dynamic_tex = false
   let tex_revs : Array[(Int, Int)] = []
+  let pic_sigs : Array[(Int, Int, Int, Double)] = []
   for i in 0..<sub_n {
     let src_b = (at.k0 + i) * inst_size
     let dst_b = i * inst_size
@@ -1194,6 +1384,18 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
       } else {
         tex_revs.push((tid, layer_tex_rev(tid)))
       }
+    } else if (ik == 4 || ik == 17 || ik == 9) && tid > 0 {
+      // Regular decoded images: track decode/eviction state even when tex_id and instance floats stay identical.
+      match image_by_id.get(tid) {
+        Some((src, e)) => {
+          let dec = match images_said.get(src) {
+            Some(said) => said.decodes.untracked()
+            Option::None => 0
+          }
+          pic_sigs.push((tid, e.state, dec, e.ready_at))
+        }
+        Option::None => pic_sigs.push((tid, -99, 0, 0.0))
+      }
     }
     if ik == 4 && buf[dst_b + 7] < 0.0f {
       let tag = cycle_tag_of(buf, dst_b)
@@ -1210,22 +1412,33 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
       apply_saturation_range(buf, start, total, osat, track_cycle_tags=false)
     }
   }
-  // Exact-match subtree texture cache: when only the 3D angle/transform animates while the card's
-  // own local instances and any nested layer/shader revisions are unchanged (and there are no video
-  // streams or native view holes whose contents mutate externally), reuse the retained GPU layer.
+  // Exact-match subtree texture cache: reuse the retained GPU layer when local instances,
+  // nested layer/shader revisions, picture decode states, and GPU surface epoch are unchanged.
   let mut same_layer = reused_layer &&
   !has_dynamic_tex &&
+  at.state.last_gpu_epoch == gpu_epoch &&
   at.state.last_pw == phys_w &&
   at.state.last_ph == phys_h &&
   at.state.last_scale == sc &&
   at.state.last_total == total &&
   at.state.last_buf.length() == buf.length() &&
-  at.state.last_tex_revs.length() == tex_revs.length()
+  at.state.last_tex_revs.length() == tex_revs.length() &&
+  at.state.last_pic_sigs.length() == pic_sigs.length()
   if same_layer {
     for i in 0..<tex_revs.length() {
       let a = tex_revs[i]
       let b = at.state.last_tex_revs[i]
       if a.0 != b.0 || a.1 != b.1 {
+        same_layer = false
+        break
+      }
+    }
+  }
+  if same_layer {
+    for i in 0..<pic_sigs.length() {
+      let a = pic_sigs[i]
+      let b = at.state.last_pic_sigs[i]
+      if a.0 != b.0 || a.1 != b.1 || a.2 != b.2 || a.3 != b.3 {
         same_layer = false
         break
       }
@@ -1243,10 +1456,13 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
   }
   if !same_layer {
     if !hostapi::layer_render(layer_id, phys_w, phys_h, sc, buf, total) {
-      // Graceful degradation when host lacks offscreen layer support: restore ancestor clips on flat subtree.
+      // Graceful degradation when host lacks offscreen layer support or rejects size: restore ancestor clips on flat subtree.
       if !reused_layer {
         free_perspective_layer_id(layer_id)
         at.state.layer_id = 0
+      }
+      if at.is_effect {
+        at.state.effect_active = false
       }
       restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
       return
@@ -1260,8 +1476,159 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
     at.state.last_ph = phys_h
     at.state.last_scale = sc
     at.state.last_total = total
+    at.state.last_gpu_epoch = gpu_epoch
     at.state.last_buf = buf
     at.state.last_tex_revs = tex_revs
+    at.state.last_pic_sigs = pic_sigs
+  }
+  if at.is_effect {
+    let eff = at.state.effect
+    let sh = match eff.shader {
+      Some(s) if s.is_alive() && s.id() > 0 => s
+      _ => {
+        at.state.effect_active = false
+        restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
+        return
+      }
+    }
+    let sh_id = sh.id()
+    let nu = eff.uniforms.length()
+    let extra_n = eff.inputs.length()
+    let src_tid = hostapi::layer_tex_base + layer_id
+    let self_out_tid = if at.state.out_layer_id > 0 { hostapi::layer_tex_base + at.state.out_layer_id } else { 0 }
+    // Reject self-input (sampling this node's own source or output texture is undefined on GPU).
+    for i in 0..<extra_n {
+      let in_tid = eff.inputs[i]
+      if in_tid == src_tid || (self_out_tid > 0 && in_tid == self_out_tid) {
+        at.state.effect_active = false
+        restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
+        return
+      }
+    }
+    let wf = effect_frame_state_for(at.state.wid)
+    wf.executed_count = wf.executed_count + 1
+    let mut has_dyn_input = false
+    let input_revs : Array[(Int, Int)] = []
+    for i in 0..<extra_n {
+      let in_tid = eff.inputs[i]
+      if in_tid > 0 {
+        wf.consumed_inputs.add(in_tid)
+      }
+      if in_tid >= hostapi::layer_tex_base + snapshot_id_min {
+        input_revs.push((in_tid, layer_tex_rev(in_tid)))
+      } else {
+        has_dyn_input = true
+      }
+    }
+    let reused_out = at.state.out_layer_id > 0
+    let need_shader = !reused_out ||
+    !same_layer ||
+    !at.state.effect_active ||
+    has_dyn_input ||
+    at.state.last_eff_epoch != gpu_epoch ||
+    at.state.last_eff_pw != phys_w ||
+    at.state.last_eff_ph != phys_h ||
+    at.state.last_eff_shader_id != sh_id ||
+    !effect_doubles_eq(eff.uniforms, nu, at.state.last_eff_uniforms) ||
+    !effect_ints_eq(eff.inputs, extra_n, at.state.last_eff_inputs) ||
+    !effect_pairs_eq(input_revs, at.state.last_eff_input_revs)
+    let out_id = if reused_out {
+      at.state.out_layer_id
+    } else {
+      match alloc_effect_out_layer_id(at.state.wid) {
+        Some(id) => {
+          at.state.out_layer_id = id
+          id
+        }
+        Option::None => {
+          at.state.effect_active = false
+          restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
+          return
+        }
+      }
+    }
+    if need_shader {
+      for i in 0..<nu {
+        effect_run_ubuf[i] = eff.uniforms[i]
+      }
+      effect_run_tbuf[0] = hostapi::layer_tex_base + layer_id
+      for i in 0..<extra_n {
+        effect_run_tbuf[1 + i] = eff.inputs[i]
+      }
+      if !hostapi::shader_run(sh_id, out_id, phys_w, phys_h, effect_run_ubuf, nu, effect_run_tbuf, 1 + extra_n, 0) {
+        if !reused_out {
+          free_effect_out_layer_id(out_id)
+          at.state.out_layer_id = 0
+        }
+        at.state.effect_active = false
+        restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
+        return
+      }
+      let out_tid = hostapi::layer_tex_base + out_id
+      bump_layer_tex_rev(out_tid)
+      mark_window_tex_dirty(at.state.wid, out_tid)
+      if wf.consumed_inputs.contains(out_tid) {
+        let cap = wf.executed_count
+        if wf.owed_this_frame {
+          // Already owed a catch-up frame for this window+frame.
+          ()
+        } else if wf.consecutive_owed < cap {
+          wf.consecutive_owed = wf.consecutive_owed + 1
+          wf.owed_this_frame = true
+          if paint_said.v == "" {
+            paint_said.v = "effect_layer input texture updated after consumer painted"
+          }
+          h_frame_owed()
+        } else {
+          let msg = "effect_layer: input cycle cap (\{cap}) reached; stopping follow-up frames"
+          effect_cycle_cap_diag.v = msg
+          h_log(msg)
+        }
+      }
+      at.state.last_eff_shader_id = sh_id
+      at.state.last_eff_uniforms = eff.uniforms
+      at.state.last_eff_inputs = eff.inputs
+      at.state.last_eff_input_revs = input_revs
+      at.state.last_eff_epoch = gpu_epoch
+      at.state.last_eff_pw = phys_w
+      at.state.last_eff_ph = phys_h
+    }
+    at.state.effect_active = true
+    at.state.effect_pw = phys_w
+    at.state.effect_ph = phys_h
+    at.state.effect_scale = sc
+    at.state.effect_rx = at.lx
+    at.state.effect_ry = at.ly
+    at.state.effect_rw = at.lw
+    at.state.effect_rh = at.lh
+    self.ninst = at.k0
+    self.trim_shape_tile_spans()
+    trim_inst_owners_to(at.k0)
+    glass_paint.frost_run = 0
+    glass_paint.frost_first = -1
+    glass_paint.liquid_run = 0
+    glass_paint.liquid_first = -1
+    glass_run_break()
+    if !eff.is_hidden {
+      let idx = self.ninst
+      if (idx + 1) * inst_size > self.inst.length() {
+        self.grow()
+      }
+      let b = idx * inst_size
+      write_effect_quad_inst(
+        self.inst,
+        b,
+        at.lx,
+        at.ly,
+        at.lw,
+        at.lh,
+        hostapi::layer_tex_base + out_id,
+      )
+      apply_saved_clips_to_inst(self.inst, b, at.outer_clip, at.outer_clip_out)
+      push_inst_owner_node(idx, at.id)
+      self.ninst = idx + 1
+    }
+    return
   }
   self.ninst = at.k0
   self.trim_shape_tile_spans()
