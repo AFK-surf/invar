@@ -1,0 +1,1135 @@
+// Cross-platform GPU mesh-warp + blur + dim primitive (`TextureSource`, `WarpDim`, `TextureWarp`).
+//
+// Layered purely on existing host primitives (`hostapi::shader_run`, `hostapi::mesh_draw_batch`, and
+// 8-bit `MB_LAYER_TEX` offscreen layers) with zero CPU readback and zero native/web renderer changes.
+// Shares `WarpGrid` and `WarpFrame` with `BackdropWarp` so snapshots, `ShaderTarget`s, decoded images,
+// and capture streams can be warped with the same displacement-grid API.
+//
+// Notes:
+// - Pipeline per `set`: when `frame.blur * source.scale()` is large enough to affect 8-bit pixels
+//   (`sigma_px^2 >= 1/1024`), blur in **source space** (progressive 2x downsample + separable
+//   bilinear-tapped Gaussian using portable shaders), then draw the mesh into the output
+//   `ShaderTarget` via `mesh_draw_batch` (`clear = true`) with dim & opacity applied in the same batch.
+//   Downsample level `k` (`D = 2^k`) is chosen as the largest `k <= 8` keeping in-level `sigma_d >= 1.5`
+//   (`sigma_px^2 >= 2.25 * D^2`, i.e. `k = 1` starts at `sigma_px = 3.0`, `k = 2` at `6.0`, `k = 3` at
+//   `12.0`, `k = 4` at `24.0`, `k = 5` at `48.0`, ..., `k = 8` at `384.0`), with `sigma_d = sigma_px / D`.
+//   Keeping `sigma_d in [1.5, 3.0)` for `k >= 1` stays monotonic within 1% across tier boundaries and
+//   keeps all 16 sub-cell phases inside `[0.9, 1.1]`. Each blur pass takes at most 17 taps (8 bilinear
+//   pairs + center; `<= 11` taps for `sigma_px < 384`); approximate total texture fetches per source
+//   pixel: `k = 0` (`sigma_px < 3.0`) `<= 22x` (2 full-res passes of up to 11 taps), `k = 1` `<= 5.75x`
+//   (`0.25` downsample + `2 * 11 / 4`), `k >= 2` `<= 1.69x`. At `k = 0`, two full-res RGBA8 scratch
+//   targets are allocated (`~29.5 MB` for `2560x1440`); all scratch targets are released once `blur`
+//   returns to `0`, and excess downsample targets are trimmed when `k` shrinks. Blur saturates near
+//   `sigma_px ~ 1497 px` (`k = 8`, `D = 256`, `r = 16`, `sigma_d ~ 5.85`).
+// - Out-of-bounds UVs are clamped per vertex to half a texel inside `[0, 1]` (matching `BackdropWarp`);
+//   grid quads straddling the boundary are compressed. A transparent out-of-bounds mode is not yet
+//   supported.
+// - Output target is always 8-bit premultiplied RGBA8 (`float16` targets are rejected by
+//   `mesh_draw_batch`). Large minification without mipmaps on the output or source may alias.
+// - Sampleable `TextureSource::raw` texture ID bands in `mesh_draw_batch` by backend:
+//   - Metal (`apple_render.m`): layers (`> layer_tex_base`), streams (`> stream_tex_base`), images (`1..stream_tex_base`).
+//   - D3D11 (`win_render.cpp`): layers (`> layer_tex_base`), streams (`> stream_tex_base`), images (`1..stream_tex_base`).
+//   - GLES3 (`gles_render.h`): layers (`> layer_tex_base`) and images (`> 0`); stream IDs are NOT resolved.
+//   - WebGL2 (`web/host.js`): layers, views, streams, and images via `texSourceOf`.
+//   - WebGPU (`web/host_webgpu.js`): layers, views, streams, and images via `texSourceOf` (note: custom
+//     GLSL-only shaders fall back to WebGL2; portable shaders emit WGSL for WebGPU).
+// - Must be called on the UI / render thread (not from background `ui::Worker` threads).
+
+import "collections"
+import "dmath"
+import "hostapi"
+import "signals"
+import "view"
+
+let texture_warp_max_grid : Int = 256
+let texture_warp_max_blur_pairs : Int = 8
+let texture_warp_max_blur_levels : Int = 8
+
+let texture_warp_down_body : String =
+"vec4 invar_frag(vec2 uv) {\n" +
+"  vec4 p = invar_u(0);\n" +
+"  if (p.z > 0.5) {\n" +
+"    vec2 d = p.xy;\n" +
+"    return 0.25 * (\n" +
+"      invar_tex0(uv + vec2(-d.x, -d.y)) +\n" +
+"      invar_tex0(uv + vec2( d.x, -d.y)) +\n" +
+"      invar_tex0(uv + vec2(-d.x,  d.y)) +\n" +
+"      invar_tex0(uv + vec2( d.x,  d.y))\n" +
+"    );\n" +
+"  }\n" +
+"  return invar_tex0(uv);\n" +
+"}\n"
+
+let texture_warp_blur_body : String =
+"vec4 invar_frag(vec2 uv) {\n" +
+"  vec4 p = invar_u(0);\n" +
+"  vec2 dir = p.xy;\n" +
+"  float n = p.w;\n" +
+"  vec4 acc = invar_tex0(uv) * p.z;\n" +
+"  if (n > 0.5) {\n" +
+"    vec4 u1 = invar_u(1);\n" +
+"    acc += (invar_tex0(uv + dir * u1.x) + invar_tex0(uv - dir * u1.x)) * u1.y;\n" +
+"    if (n > 1.5) { acc += (invar_tex0(uv + dir * u1.z) + invar_tex0(uv - dir * u1.z)) * u1.w; }\n" +
+"  }\n" +
+"  if (n > 2.5) {\n" +
+"    vec4 u2 = invar_u(2);\n" +
+"    acc += (invar_tex0(uv + dir * u2.x) + invar_tex0(uv - dir * u2.x)) * u2.y;\n" +
+"    if (n > 3.5) { acc += (invar_tex0(uv + dir * u2.z) + invar_tex0(uv - dir * u2.z)) * u2.w; }\n" +
+"  }\n" +
+"  if (n > 4.5) {\n" +
+"    vec4 u3 = invar_u(3);\n" +
+"    acc += (invar_tex0(uv + dir * u3.x) + invar_tex0(uv - dir * u3.x)) * u3.y;\n" +
+"    if (n > 5.5) { acc += (invar_tex0(uv + dir * u3.z) + invar_tex0(uv - dir * u3.z)) * u3.w; }\n" +
+"  }\n" +
+"  if (n > 6.5) {\n" +
+"    vec4 u4 = invar_u(4);\n" +
+"    acc += (invar_tex0(uv + dir * u4.x) + invar_tex0(uv - dir * u4.x)) * u4.y;\n" +
+"    if (n > 7.5) { acc += (invar_tex0(uv + dir * u4.z) + invar_tex0(uv - dir * u4.z)) * u4.w; }\n" +
+"  }\n" +
+"  return acc;\n" +
+"}\n"
+
+// invar-process-global: monotonic id generator for live TextureWarp handles
+let texture_warp_next_id : signals::Ref[Int] = signals::ref_new(1)
+// invar-process-global: live TextureWarp handles keyed by id for window/reset cleanup
+let texture_warp_live : collections::OrderedMap[Int, TextureWarp] = collections::ordered_map_new()
+// invar-process-global: shared compiled downsample shader cached per gpu_surface_epoch
+let texture_warp_down_prog : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+// invar-process-global: shared compiled separable Gaussian shader cached per gpu_surface_epoch
+let texture_warp_blur_prog : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+// invar-process-global: gpu_surface_epoch at which the cached blur shaders were compiled
+let texture_warp_prog_epoch : signals::Ref[Int] = signals::ref_new(-1)
+// invar-process-global: scratch uniform buffer reused by TextureWarp blur passes on the UI thread
+let texture_warp_ubuf : FixedArray[Double] = FixedArray::make(hostapi::shader_max_uniforms, 0.0)
+// invar-process-global: scratch texture-id buffer reused by TextureWarp blur passes on the UI thread
+let texture_warp_tbuf : FixedArray[Int] = FixedArray::make(hostapi::shader_max_textures, 0)
+// invar-process-global: scratch 1D Gaussian discrete weight buffer (radius <= 16)
+let texture_warp_weights : FixedArray[Double] = FixedArray::make(17, 0.0)
+
+fn tw_is_finite(x : Double) -> Bool {
+  !dmath::is_nan(x) && !dmath::is_inf(x)
+}
+
+fn tw_sanitize_scale(scale : Double) -> Double {
+  if tw_is_finite(scale) && scale > 0.0 {
+    scale
+  } else {
+    1.0
+  }
+}
+
+fn tw_destroy_prog_if_live(slot : signals::Ref[Option[CustomShader]]) -> Unit {
+  match slot.v {
+    Some(sh) => {
+      slot.v = Option::None
+      if sh.is_alive() && shader_live_progs.contains(sh.id()) {
+        sh.destroy()
+      }
+    }
+    Option::None => ()
+  }
+}
+
+fn tw_ensure_blur_progs(epoch : Int) -> Option[(CustomShader, CustomShader)] {
+  if texture_warp_prog_epoch.v != epoch {
+    tw_destroy_prog_if_live(texture_warp_down_prog)
+    tw_destroy_prog_if_live(texture_warp_blur_prog)
+    texture_warp_prog_epoch.v = -1
+  }
+  match (texture_warp_down_prog.v, texture_warp_blur_prog.v) {
+    (Some(dp), Some(bp)) if dp.is_alive() && bp.is_alive() && shader_live_progs.contains(dp.id()) && shader_live_progs.contains(bp.id()) =>
+    return Some((dp, bp))
+    _ => {
+      tw_destroy_prog_if_live(texture_warp_down_prog)
+      tw_destroy_prog_if_live(texture_warp_blur_prog)
+    }
+  }
+  let dp = match CustomShader::compile_portable(texture_warp_down_body) {
+    Ok(s) => s
+    Err(_) => return Option::None
+  }
+  let bp = match CustomShader::compile_portable(texture_warp_blur_body) {
+    Ok(s) => s
+    Err(_) => {
+      dp.destroy()
+      return Option::None
+    }
+  }
+  texture_warp_down_prog.v = Some(dp)
+  texture_warp_blur_prog.v = Some(bp)
+  texture_warp_prog_epoch.v = epoch
+  Some((dp, bp))
+}
+
+fn tw_run_shader_silent(prog : CustomShader, dst : ShaderTarget, src_tid : Int, n_uniforms : Int) -> Bool {
+  if !prog.is_alive() || !dst.is_alive() || src_tid <= 0 {
+    return false
+  }
+  texture_warp_tbuf[0] = src_tid
+  let ok = hostapi::shader_run(
+    prog.id(),
+    dst.layer_id(),
+    dst.width(),
+    dst.height(),
+    texture_warp_ubuf,
+    n_uniforms,
+    texture_warp_tbuf,
+    1,
+    0,
+  )
+  if ok {
+    dst.rendered_w = dst.pw
+    dst.rendered_h = dst.ph
+  }
+  ok
+}
+
+let texture_warp_min_blur_var : Double = 1.0 / 1024.0
+let texture_warp_max_gauss_s : Double = 6.0
+
+fn tw_gauss_radius(s : Double) -> Int {
+  let max_r = texture_warp_max_blur_pairs * 2
+  let raw_r = (s * 3.0).ceil().to_int()
+  let mut r = if raw_r < 2 { 2 } else if raw_r > max_r { max_r } else { raw_r }
+  if r % 2 == 1 {
+    r = if r + 1 <= max_r { r + 1 } else { r - 1 }
+  }
+  r
+}
+
+fn tw_discrete_gauss_var(s : Double) -> Double {
+  let r = tw_gauss_radius(s)
+  let inv_2s2 = -0.5 / (s * s)
+  let mut sum_w = 1.0
+  let mut sum_wi2 = 0.0
+  for i = 1; i <= r; i = i + 1 {
+    let fi = i.to_double()
+    let w = dmath::exp(fi * fi * inv_2s2)
+    sum_w += 2.0 * w
+    sum_wi2 += 2.0 * w * fi * fi
+  }
+  sum_wi2 / sum_w
+}
+
+fn tw_solve_gauss_s(target_var : Double) -> Double {
+  let mut lo = 0.3
+  let mut hi = texture_warp_max_gauss_s
+  if target_var >= tw_discrete_gauss_var(hi) {
+    return hi
+  }
+  for _iter = 0; _iter < 24; _iter = _iter + 1 {
+    let mid = (lo + hi) * 0.5
+    if tw_discrete_gauss_var(mid) < target_var {
+      lo = mid
+    } else {
+      hi = mid
+    }
+  }
+  (lo + hi) * 0.5
+}
+
+fn tw_fill_gaussian_uniforms(sigma_d : Double, dir_x : Double, dir_y : Double) -> Int {
+  let v = sigma_d * sigma_d
+  if v <= 0.5 {
+    // Exact 3-point kernel [a, 1 - 2a, a] with variance 2a = v; smoothly degrades to identity as v -> 0.
+    let a = if v < 0.0 { 0.0 } else { v * 0.5 }
+    texture_warp_ubuf[0] = dir_x
+    texture_warp_ubuf[1] = dir_y
+    texture_warp_ubuf[2] = 1.0 - 2.0 * a
+    texture_warp_ubuf[3] = 1.0
+    texture_warp_ubuf[4] = 1.0
+    texture_warp_ubuf[5] = a
+    return 6
+  }
+  let s = tw_solve_gauss_s(v)
+  let r = tw_gauss_radius(s)
+  let inv_2s2 = -0.5 / (s * s)
+  let mut sum = 1.0
+  texture_warp_weights[0] = 1.0
+  for i = 1; i <= r; i = i + 1 {
+    let fi = i.to_double()
+    let w = dmath::exp(fi * fi * inv_2s2)
+    texture_warp_weights[i] = w
+    sum += 2.0 * w
+  }
+  let inv_sum = 1.0 / sum
+  let w0 = texture_warp_weights[0] * inv_sum
+  let pairs = r / 2
+  texture_warp_ubuf[0] = dir_x
+  texture_warp_ubuf[1] = dir_y
+  texture_warp_ubuf[2] = w0
+  texture_warp_ubuf[3] = pairs.to_double()
+  for m = 0; m < pairs; m = m + 1 {
+    let i1 = m * 2 + 1
+    let i2 = i1 + 1
+    let w1 = texture_warp_weights[i1] * inv_sum
+    let w2 = texture_warp_weights[i2] * inv_sum
+    let wp = w1 + w2
+    let off = if wp > 0.0 { (i1.to_double() * w1 + i2.to_double() * w2) / wp } else { i1.to_double() }
+    texture_warp_ubuf[4 + m * 2] = off
+    texture_warp_ubuf[4 + m * 2 + 1] = wp
+  }
+  4 + pairs * 2
+}
+
+enum TextureSourceKind {
+  Target(ShaderTarget)
+  Snapshot(FrameSnapshot)
+  Raw(Int)
+}
+
+/// A GPU texture that can be fed into `TextureWarp::set`: texture id, physical pixel size, and scale.
+pub struct TextureSource {
+  kind : TextureSourceKind
+  pw : Int
+  ph : Int
+  sc : Double
+}
+
+/// Wraps a `ShaderTarget` as a warp input. Tracks its live state and current physical dimensions.
+pub fn TextureSource::of_target(t : ShaderTarget, scale~ : Double = 1.0) -> TextureSource {
+  TextureSource::{ kind: TextureSourceKind::Target(t), pw: t.width(), ph: t.height(), sc: tw_sanitize_scale(scale) }
+}
+
+/// Wraps a `FrameSnapshot` as a warp input. Tracks its live state and physical dimensions.
+pub fn TextureSource::of_snapshot(s : FrameSnapshot) -> TextureSource {
+  let (pw, ph) = s.phys_size()
+  TextureSource::{ kind: TextureSourceKind::Snapshot(s), pw, ph, sc: tw_sanitize_scale(s.scale()) }
+}
+
+/// Wraps a raw GPU texture ID (decoded image, capture stream, or manual offscreen layer).
+/// Does NOT verify existence of the underlying GPU texture at `set` time; see the file-level
+/// backend notes for which ID ranges each backend resolves in `mesh_draw_batch`.
+pub fn TextureSource::raw(texture_id : Int, phys_w : Int, phys_h : Int, scale~ : Double = 1.0) -> TextureSource {
+  let pw = if phys_w > 0 { phys_w } else { 0 }
+  let ph = if phys_h > 0 { phys_h } else { 0 }
+  TextureSource::{ kind: TextureSourceKind::Raw(texture_id), pw, ph, sc: tw_sanitize_scale(scale) }
+}
+
+/// The underlying GPU texture ID, or `0` if a wrapped target/snapshot has been destroyed/released.
+pub fn TextureSource::texture_id(self : TextureSource) -> Int {
+  match self.kind {
+    TextureSourceKind::Target(t) => t.texture_id()
+    TextureSourceKind::Snapshot(s) => s.texture_id()
+    TextureSourceKind::Raw(id) => if id > 0 { id } else { 0 }
+  }
+}
+
+/// Physical pixel dimensions `(phys_w, phys_h)` of this texture source.
+pub fn TextureSource::phys_size(self : TextureSource) -> (Int, Int) {
+  match self.kind {
+    TextureSourceKind::Target(t) => (t.width(), t.height())
+    TextureSourceKind::Snapshot(s) => s.phys_size()
+    TextureSourceKind::Raw(_) => (self.pw, self.ph)
+  }
+}
+
+/// Logical-to-physical scale factor used to convert `WarpFrame.blur` (logical points) to source pixels.
+pub fn TextureSource::scale(self : TextureSource) -> Double {
+  self.sc
+}
+
+fn tw_has_exact_rev(source : TextureSource, tid : Int) -> Bool {
+  match source.kind {
+    TextureSourceKind::Target(_) => true
+    TextureSourceKind::Snapshot(_) => true
+    TextureSourceKind::Raw(_) => {
+      let lid = tid - hostapi::layer_tex_base
+      lid >= snapshot_id_min && lid <= shader_layer_id_max
+    }
+  }
+}
+
+/// How `WarpFrame.dim` and `WarpFrame.opacity` are applied to the warped texture (premultiplied alpha).
+pub enum WarpDim {
+  /// Default: `rgb * (1 - dim) * opacity`, `a * opacity`. Transparent pixels stay transparent.
+  Content
+  /// Draws the warped texture at `opacity`, then overlays a full-frame unwarped black quad with
+  /// alpha `dim * opacity` (matches `BackdropWarp` compositor dimming).
+  Scrim
+}
+
+/// Linearly interpolates between two `WarpFrame`s with matching grid dimensions.
+/// Returns `None` if either grid is invalid, their dimensions differ, or `t` is NaN.
+pub fn WarpFrame::lerp(a : WarpFrame, b : WarpFrame, t : Double) -> Option[WarpFrame] {
+  if !tw_is_finite(t) || !a.grid.is_valid() || !b.grid.is_valid() {
+    return Option::None
+  }
+  if a.grid.cols != b.grid.cols || a.grid.rows != b.grid.rows {
+    return Option::None
+  }
+  let n = a.grid.src.length()
+  let src = FixedArray::make(n, 0.0f)
+  let s = 1.0 - t
+  for i = 0; i < n; i = i + 1 {
+    let av = a.grid.src[i].to_double()
+    let bv = b.grid.src[i].to_double()
+    src[i] = (av * s + bv * t).to_float()
+  }
+  let grid = WarpGrid::{ cols: a.grid.cols, rows: a.grid.rows, src }
+  let blur = sanitize_blur(sanitize_blur(a.blur) * s + sanitize_blur(b.blur) * t)
+  let dim = clamp_unit(clamp_unit(a.dim) * s + clamp_unit(b.dim) * t)
+  let opacity = clamp_unit(clamp_unit(a.opacity) * s + clamp_unit(b.opacity) * t)
+  Some(WarpFrame::{ grid, blur, dim, opacity })
+}
+
+/// Whether the active host supports `TextureWarp` (offscreen layers + custom shaders + mesh batches).
+/// Note: a `true` result means the host installed the required hooks; individual calls may still fail
+/// at runtime (e.g. OOM or missing backend support), in which case `new` returns `None` / `set` returns `false`.
+pub fn texture_warp_supported() -> Bool {
+  hostapi::layer_supported() && hostapi::shader_supported() && hostapi::mesh_supported()
+}
+
+/// Number of currently live `TextureWarp` handles (for leak checks and diagnostics).
+pub fn texture_warp_live_count() -> Int {
+  texture_warp_live.length()
+}
+
+/// Offscreen GPU displacement-mesh warp handle for texture sources.
+pub struct TextureWarp {
+  id : Int
+  wid : Int
+  cols : Int
+  rows : Int
+  dim : WarpDim
+  mut scale : Double
+  out : ShaderTarget
+  mut blur_a : Option[ShaderTarget]
+  mut blur_b : Option[ShaderTarget]
+  down_chain : Array[ShaderTarget]
+  verts : FixedArray[Float]
+  indices : FixedArray[Int]
+  cmds : FixedArray[Float]
+  mut released : Bool
+  mut has_last : Bool
+  mut last_exact_rev : Bool
+  mut last_tid : Int
+  mut last_rev : Int
+  mut last_src_w : Int
+  mut last_src_h : Int
+  mut last_src_scale : Double
+  mut last_out_w : Int
+  mut last_out_h : Int
+  mut last_epoch : Int
+  mut last_blur : Double
+  mut last_dim : Double
+  mut last_opacity : Double
+  last_grid_src : FixedArray[Float]
+  mut last_source : Option[TextureSource]
+  mut reset_follow_pending : Bool
+  mut reset_follow_stop : () -> Unit
+}
+
+/// Allocates a new `TextureWarp` targeting an 8-bit `phys_w x phys_h` `ShaderTarget`.
+/// Returns `None` if dimensions are invalid, `cols`/`rows` are outside `1..256`, the active host
+/// lacks required hooks, or target allocation fails.
+pub fn TextureWarp::new(
+  phys_w : Int,
+  phys_h : Int,
+  scale~ : Double = 1.0,
+  cols~ : Int = 16,
+  rows~ : Int = 16,
+  dim~ : WarpDim = WarpDim::Content,
+) -> Option[TextureWarp] {
+  if phys_w <= 0 || phys_h <= 0 || cols < 1 || cols > texture_warp_max_grid || rows < 1 || rows > texture_warp_max_grid {
+    return Option::None
+  }
+  if !texture_warp_supported() {
+    return Option::None
+  }
+  let out = ShaderTarget::new(phys_w, phys_h, float16=false)
+  if !out.is_alive() {
+    return Option::None
+  }
+  let id = texture_warp_next_id.v
+  texture_warp_next_id.v = id + 1
+  let gv = (cols + 1) * (rows + 1)
+  let gi = cols * rows * 6
+  let verts = FixedArray::make((gv + 4) * hostapi::mesh_vert_stride, 0.0f)
+  let fc = cols.to_double()
+  let fr = rows.to_double()
+  for r = 0; r <= rows; r = r + 1 {
+    let ty = (r.to_double() / fr).to_float()
+    for c = 0; c <= cols; c = c + 1 {
+      let vi = (r * (cols + 1) + c) * 4
+      verts[vi] = (c.to_double() / fc).to_float()
+      verts[vi + 1] = ty
+    }
+  }
+  // Trailing full-frame unwarped quad used by `WarpDim::Scrim`.
+  let sv = gv * 4
+  verts[sv + 0] = 0.0f
+  verts[sv + 1] = 0.0f
+  verts[sv + 4] = 1.0f
+  verts[sv + 5] = 0.0f
+  verts[sv + 8] = 1.0f
+  verts[sv + 9] = 1.0f
+  verts[sv + 12] = 0.0f
+  verts[sv + 13] = 1.0f
+
+  let indices = FixedArray::make(gi + 6, 0)
+  let stride = cols + 1
+  let mut ii = 0
+  for r = 0; r < rows; r = r + 1 {
+    for c = 0; c < cols; c = c + 1 {
+      let i0 = r * stride + c
+      let i1 = i0 + 1
+      let i2 = i0 + stride + 1
+      let i3 = i0 + stride
+      indices[ii + 0] = i0
+      indices[ii + 1] = i1
+      indices[ii + 2] = i2
+      indices[ii + 3] = i0
+      indices[ii + 4] = i2
+      indices[ii + 5] = i3
+      ii += 6
+    }
+  }
+  indices[gi + 0] = gv
+  indices[gi + 1] = gv + 1
+  indices[gi + 2] = gv + 2
+  indices[gi + 3] = gv
+  indices[gi + 4] = gv + 2
+  indices[gi + 5] = gv + 3
+
+  let tw = TextureWarp::{
+    id,
+    wid: window_now.now,
+    cols,
+    rows,
+    dim,
+    scale: tw_sanitize_scale(scale),
+    out,
+    blur_a: Option::None,
+    blur_b: Option::None,
+    down_chain: [],
+    verts,
+    indices,
+    cmds: FixedArray::make(2 * hostapi::mesh_cmd_stride, 0.0f),
+    released: false,
+    has_last: false,
+    last_exact_rev: false,
+    last_tid: 0,
+    last_rev: 0,
+    last_src_w: 0,
+    last_src_h: 0,
+    last_src_scale: 0.0,
+    last_out_w: 0,
+    last_out_h: 0,
+    last_epoch: -1,
+    last_blur: 0.0,
+    last_dim: 0.0,
+    last_opacity: 0.0,
+    last_grid_src: FixedArray::make(gv * 2, 0.0f),
+    last_source: Option::None,
+    reset_follow_pending: false,
+    reset_follow_stop: fn() { () },
+  }
+  texture_warp_live.set(id, tw)
+  Some(tw)
+}
+
+/// Whether this warp handle and its output target are still live.
+pub fn TextureWarp::is_live(self : TextureWarp) -> Bool {
+  !self.released && self.out.is_alive() && texture_warp_live.contains(self.id)
+}
+
+/// The underlying 8-bit output `ShaderTarget` (for display via `ui::shader_view`).
+pub fn TextureWarp::target(self : TextureWarp) -> ShaderTarget {
+  self.out
+}
+
+/// Wraps this warp's output `ShaderTarget` as a `TextureSource` for chaining into another stage.
+pub fn TextureWarp::output(self : TextureWarp) -> TextureSource {
+  TextureSource::of_target(self.out, scale=self.scale)
+}
+
+/// Resizes the output target's physical dimensions (clamped to `>= 1`).
+/// When `scale` is omitted, the existing scale is preserved.
+pub fn TextureWarp::resize(self : TextureWarp, phys_w : Int, phys_h : Int, scale? : Double) -> Unit {
+  if !self.is_live() {
+    return
+  }
+  let w = if phys_w > 0 { phys_w } else { 1 }
+  let h = if phys_h > 0 { phys_h } else { 1 }
+  self.out.resize(w, h)
+  match scale {
+    Some(s) => self.scale = tw_sanitize_scale(s)
+    Option::None => ()
+  }
+}
+
+fn TextureWarp::is_own_tid(self : TextureWarp, tid : Int) -> Bool {
+  if tid <= 0 {
+    return false
+  }
+  if tid == self.out.texture_id() {
+    return true
+  }
+  match self.blur_a {
+    Some(t) if tid == t.texture_id() => return true
+    _ => ()
+  }
+  match self.blur_b {
+    Some(t) if tid == t.texture_id() => return true
+    _ => ()
+  }
+  for t in self.down_chain {
+    if tid == t.texture_id() {
+      return true
+    }
+  }
+  false
+}
+
+fn TextureWarp::ensure_blur_pair(self : TextureWarp, w : Int, h : Int) -> Option[(ShaderTarget, ShaderTarget)] {
+  let a = match self.blur_a {
+    Some(t) if t.is_alive() => {
+      t.resize(w, h)
+      t
+    }
+    _ => {
+      let t = ShaderTarget::new(w, h, float16=false)
+      if !t.is_alive() {
+        return Option::None
+      }
+      self.blur_a = Some(t)
+      t
+    }
+  }
+  let b = match self.blur_b {
+    Some(t) if t.is_alive() => {
+      t.resize(w, h)
+      t
+    }
+    _ => {
+      let t = ShaderTarget::new(w, h, float16=false)
+      if !t.is_alive() {
+        return Option::None
+      }
+      self.blur_b = Some(t)
+      t
+    }
+  }
+  Some((a, b))
+}
+
+/// Destroys all lazily allocated blur scratch targets.
+/// Note for paint-traversal callers (`set_silent`): `ShaderTarget::destroy` calls
+/// `snapshot_notify_gone`, which writes reactive signals ONLY if a view is currently displaying
+/// that scratch target's URI (never true for private internal targets; unsafe during paint
+/// traversal if a scratch target is ever exposed and mounted in a view).
+fn TextureWarp::release_blur_scratch(self : TextureWarp) -> Unit {
+  match self.blur_a {
+    Some(t) => t.destroy()
+    Option::None => ()
+  }
+  self.blur_a = Option::None
+  match self.blur_b {
+    Some(t) => t.destroy()
+    Option::None => ()
+  }
+  self.blur_b = Option::None
+  for t in self.down_chain {
+    t.destroy()
+  }
+  self.down_chain.clear()
+}
+
+fn TextureWarp::ensure_down_target(self : TextureWarp, idx : Int, w : Int, h : Int) -> Option[ShaderTarget] {
+  while self.down_chain.length() <= idx {
+    let t = ShaderTarget::new(w, h, float16=false)
+    if !t.is_alive() {
+      return Option::None
+    }
+    self.down_chain.push(t)
+  }
+  let t = self.down_chain[idx]
+  if !t.is_alive() {
+    let nt = ShaderTarget::new(w, h, float16=false)
+    if !nt.is_alive() {
+      return Option::None
+    }
+    self.down_chain[idx] = nt
+    return Some(nt)
+  }
+  t.resize(w, h)
+  Some(t)
+}
+
+fn TextureWarp::run_blur_silent(
+  self : TextureWarp,
+  src_tid : Int,
+  src_w : Int,
+  src_h : Int,
+  sigma_px : Double,
+  epoch : Int,
+) -> Option[(Int, Int, Int)] {
+  let (down_prog, blur_prog) = match tw_ensure_blur_progs(epoch) {
+    Some(p) => p
+    Option::None => return Option::None
+  }
+  // Choose the largest downsample level k (D = 2^k) such that in-level sigma_d = sigma_px / D >= 1.5
+  // (sigma_px^2 >= 2.25 * D^2). Keeps sigma_d in [1.5, 3.0) for k >= 1 so transitions are monotonic
+  // and all 16 sub-cell phases stay within [0.9, 1.1].
+  let sigma_px2 = sigma_px * sigma_px
+  let mut k = 0
+  let mut d = 1
+  let mut cur_w = src_w
+  let mut cur_h = src_h
+  while k < texture_warp_max_blur_levels && (cur_w > 2 || cur_h > 2) {
+    let next_d = (d * 2).to_double()
+    if sigma_px2 < 2.25 * next_d * next_d {
+      break
+    }
+    k += 1
+    d *= 2
+    cur_w = if cur_w > 1 { (cur_w + 1) / 2 } else { 1 }
+    cur_h = if cur_h > 1 { (cur_h + 1) / 2 } else { 1 }
+  }
+
+  let (ba, bb) = match self.ensure_blur_pair(cur_w, cur_h) {
+    Some(p) => p
+    Option::None => return Option::None
+  }
+  // Trim excess downsample targets when blur shrinks to a shallower level.
+  let need_down = if k > 1 { k - 1 } else { 0 }
+  while self.down_chain.length() > need_down {
+    match self.down_chain.pop() {
+      Some(t) => t.destroy()
+      Option::None => break
+    }
+  }
+
+  let mut in_tid = src_tid
+  let mut in_w = src_w
+  let mut in_h = src_h
+  for lvl = 0; lvl < k; lvl = lvl + 1 {
+    let nw = if in_w > 1 { (in_w + 1) / 2 } else { 1 }
+    let nh = if in_h > 1 { (in_h + 1) / 2 } else { 1 }
+    let dst = if lvl == k - 1 {
+      ba
+    } else {
+      match self.ensure_down_target(lvl, nw, nh) {
+        Some(t) => t
+        Option::None => return Option::None
+      }
+    }
+    let exact_half = in_w == nw * 2 && in_h == nh * 2
+    texture_warp_ubuf[0] = 0.5 / in_w.to_double()
+    texture_warp_ubuf[1] = 0.5 / in_h.to_double()
+    texture_warp_ubuf[2] = if exact_half { 0.0 } else { 1.0 }
+    texture_warp_ubuf[3] = 0.0
+    if !tw_run_shader_silent(down_prog, dst, in_tid, 4) {
+      return Option::None
+    }
+    in_tid = dst.texture_id()
+    in_w = nw
+    in_h = nh
+  }
+
+  let dx = src_w.to_double() / cur_w.to_double()
+  let dy = src_h.to_double() / cur_h.to_double()
+  let sigma_dx = sigma_px / dx
+  let sigma_dy = sigma_px / dy
+  let need_h = cur_w > 1 && sigma_dx * sigma_dx >= texture_warp_min_blur_var
+  let need_v = cur_h > 1 && sigma_dy * sigma_dy >= texture_warp_min_blur_var
+
+  // Horizontal pass -> bb
+  if need_h {
+    let nu_h = tw_fill_gaussian_uniforms(sigma_dx, 1.0 / cur_w.to_double(), 0.0)
+    if !tw_run_shader_silent(blur_prog, bb, in_tid, nu_h) {
+      return Option::None
+    }
+    in_tid = bb.texture_id()
+  } else if k == 0 && need_v {
+    // Copy into bb so vertical pass reads bb and writes ba cleanly without aliasing src.
+    texture_warp_ubuf[0] = 0.0
+    texture_warp_ubuf[1] = 0.0
+    texture_warp_ubuf[2] = 0.0
+    texture_warp_ubuf[3] = 0.0
+    if !tw_run_shader_silent(down_prog, bb, in_tid, 4) {
+      return Option::None
+    }
+    in_tid = bb.texture_id()
+  }
+
+  // Vertical pass -> ba (or bb if in_tid == ba)
+  if need_v {
+    let v_dst = if in_tid == ba.texture_id() { bb } else { ba }
+    let nu_v = tw_fill_gaussian_uniforms(sigma_dy, 0.0, 1.0 / cur_h.to_double())
+    if !tw_run_shader_silent(blur_prog, v_dst, in_tid, nu_v) {
+      return Option::None
+    }
+    in_tid = v_dst.texture_id()
+  }
+
+  Some((in_tid, cur_w, cur_h))
+}
+
+/// Returns: `0` = failed (output unchanged), `1` = rendered new frame, `2` = dedup-skipped (no GPU work).
+fn TextureWarp::set_silent_status(self : TextureWarp, source : TextureSource, frame : WarpFrame) -> Int {
+  if !self.is_live() {
+    return 0
+  }
+  if frame.grid.cols != self.cols || frame.grid.rows != self.rows || !frame.grid.is_valid() {
+    return 0
+  }
+  let tid = source.texture_id()
+  let (src_w, src_h) = source.phys_size()
+  if tid <= 0 || src_w <= 0 || src_h <= 0 || self.is_own_tid(tid) {
+    return 0
+  }
+  let src_scale = source.scale()
+  let blur = sanitize_blur(frame.blur)
+  let dim = clamp_unit(frame.dim)
+  let opacity = clamp_unit(frame.opacity)
+  let out_w = self.out.width()
+  let out_h = self.out.height()
+  let epoch = gpu_surface_epoch_sig.untracked()
+  let exact_rev = tw_has_exact_rev(source, tid)
+  let src_rev = if exact_rev { layer_tex_rev(tid) } else { 0 }
+  let n_uv = frame.grid.src.length()
+
+  if self.has_last && exact_rev && self.last_exact_rev &&
+  self.last_tid == tid && self.last_rev == src_rev &&
+  self.last_src_w == src_w && self.last_src_h == src_h &&
+  self.last_src_scale == src_scale &&
+  self.last_out_w == out_w && self.last_out_h == out_h &&
+  self.last_epoch == epoch &&
+  self.last_blur == blur && self.last_dim == dim && self.last_opacity == opacity {
+    let mut same = true
+    for i = 0; i < n_uv; i = i + 1 {
+      if frame.grid.src[i] != self.last_grid_src[i] {
+        same = false
+        break
+      }
+    }
+    if same {
+      return 2
+    }
+  }
+
+  let sigma_px = blur * src_scale
+  let use_blur = sigma_px * sigma_px >= texture_warp_min_blur_var
+  let (sample_tid, sample_w, sample_h) = if use_blur {
+    match self.run_blur_silent(tid, src_w, src_h, sigma_px, epoch) {
+      Some(res) => res
+      Option::None => return 0
+    }
+  } else {
+    (tid, src_w, src_h)
+  }
+
+  // Clamp out-of-bounds UVs per vertex to half a texel inside [0, 1] (matching BackdropWarp).
+  let eps_x = 0.5 / dmax(2.0, sample_w.to_double())
+  let eps_y = 0.5 / dmax(2.0, sample_h.to_double())
+  let gv = (self.cols + 1) * (self.rows + 1)
+  let stride = self.cols + 1
+  let fc = self.cols.to_double()
+  let fr = self.rows.to_double()
+  for r = 0; r <= self.rows; r = r + 1 {
+    let ty = r.to_double() / fr
+    for c = 0; c <= self.cols; c = c + 1 {
+      let idx = (r * stride + c) * 2
+      let raw_u = frame.grid.src[idx].to_double()
+      let raw_v = frame.grid.src[idx + 1].to_double()
+      let tx = c.to_double() / fc
+      let u = if tw_is_finite(raw_u) {
+        if raw_u < 0.0 { eps_x } else if raw_u > 1.0 { 1.0 - eps_x } else { raw_u }
+      } else {
+        tx
+      }
+      let v = if tw_is_finite(raw_v) {
+        if raw_v < 0.0 { eps_y } else if raw_v > 1.0 { 1.0 - eps_y } else { raw_v }
+      } else {
+        ty
+      }
+      let vi = (r * stride + c) * 4
+      self.verts[vi + 2] = u.to_float()
+      self.verts[vi + 3] = v.to_float()
+    }
+  }
+
+  let gi = self.cols * self.rows * 6
+  let mut n_cmds = 1
+  match self.dim {
+    WarpDim::Content => {
+      let k_rgb = 1.0 - dim
+      let _ = hostapi::mesh_write_cmd(
+        self.cmds,
+        0,
+        0,
+        gi,
+        0,
+        sample_tid,
+        0,
+        hostapi::mesh_blend_premul,
+        hostapi::mesh_mode_normal,
+        opacity,
+        0.5,
+        0.5,
+        2.0,
+        2.0,
+        tint_r=k_rgb,
+        tint_g=k_rgb,
+        tint_b=k_rgb,
+      )
+    }
+    WarpDim::Scrim => {
+      let _ = hostapi::mesh_write_cmd(
+        self.cmds,
+        0,
+        0,
+        gi,
+        0,
+        sample_tid,
+        0,
+        hostapi::mesh_blend_premul,
+        hostapi::mesh_mode_normal,
+        opacity,
+        0.5,
+        0.5,
+        2.0,
+        2.0,
+      )
+      let scrim_a = dim * opacity
+      if scrim_a > 0.0 {
+        let _ = hostapi::mesh_write_cmd(
+          self.cmds,
+          1,
+          gi,
+          6,
+          0,
+          0,
+          0,
+          hostapi::mesh_blend_premul,
+          hostapi::mesh_mode_normal,
+          scrim_a,
+          0.5,
+          0.5,
+          2.0,
+          2.0,
+          tint_r=0.0,
+          tint_g=0.0,
+          tint_b=0.0,
+        )
+        n_cmds = 2
+      }
+    }
+  }
+
+  let use_verts = if n_cmds == 2 { gv + 4 } else { gv }
+  let use_indices = if n_cmds == 2 { gi + 6 } else { gi }
+  let ok = hostapi::mesh_draw_batch(
+    self.out.layer_id(),
+    out_w,
+    out_h,
+    true,
+    self.verts,
+    use_verts,
+    self.indices,
+    use_indices,
+    self.cmds,
+    n_cmds,
+  )
+  if !ok {
+    return 0
+  }
+
+  self.out.rendered_w = out_w
+  self.out.rendered_h = out_h
+  if !use_blur {
+    self.release_blur_scratch()
+  }
+  bump_layer_tex_rev(hostapi::layer_tex_base + self.out.layer_id())
+
+  for i = 0; i < n_uv; i = i + 1 {
+    self.last_grid_src[i] = frame.grid.src[i]
+  }
+  self.has_last = true
+  self.last_exact_rev = exact_rev
+  self.last_tid = tid
+  self.last_rev = src_rev
+  self.last_src_w = src_w
+  self.last_src_h = src_h
+  self.last_src_scale = src_scale
+  self.last_out_w = out_w
+  self.last_out_h = out_h
+  self.last_epoch = epoch
+  self.last_blur = blur
+  self.last_dim = dim
+  self.last_opacity = opacity
+  self.last_source = Some(source)
+  1
+}
+
+fn TextureWarp::rebuild_last_frame(self : TextureWarp) -> WarpFrame {
+  let n = self.last_grid_src.length()
+  let src = FixedArray::make(n, 0.0f)
+  for i = 0; i < n; i = i + 1 {
+    src[i] = self.last_grid_src[i]
+  }
+  WarpFrame::{
+    grid: WarpGrid::{ cols: self.cols, rows: self.rows, src },
+    blur: self.last_blur,
+    dim: self.last_dim,
+    opacity: self.last_opacity,
+  }
+}
+
+/// Package-internal silent core: executes blur + mesh draw and bumps `layer_tex_rev`, without
+/// writing any reactive signals or requesting a frame (safe to invoke during paint traversal).
+fn TextureWarp::set_silent(self : TextureWarp, source : TextureSource, frame : WarpFrame) -> Bool {
+  self.set_silent_status(source, frame) != 0
+}
+
+fn TextureWarp::clear_reset_follow(self : TextureWarp) -> Unit {
+  if self.reset_follow_pending {
+    self.reset_follow_pending = false
+    let stop = self.reset_follow_stop
+    self.reset_follow_stop = fn() { () }
+    stop()
+  }
+}
+
+/// Warps `source` according to `frame` into this handle's output target.
+/// Skips GPU work (returning `true`) when the source lies in the exact-revision band and the source id,
+/// revision, dimensions, frame values, and GPU epoch all match the previous successful `set`.
+/// Note: the dedup key uses `(tid, rev)` without a separate object generation, so destroying a source
+/// and wrapping the cyclic layer ID allocator back to the same ID at revision 0 could theoretically
+/// alias (band lengths are ~194k for `ShaderTarget` and ~524k for `FrameSnapshot`).
+/// Returns `false` without modifying the output on invalid/released sources, self-aliasing, grid
+/// dimension mismatch, or host failure.
+pub fn TextureWarp::set(self : TextureWarp, source : TextureSource, frame : WarpFrame) -> Bool {
+  self.clear_reset_follow()
+  let status = self.set_silent_status(source, frame)
+  if status == 0 {
+    return false
+  }
+  if status == 1 {
+    let lid = self.out.layer_id()
+    self.out.rev_n = self.out.rev_n + 1
+    self.out.rev_sig.set(self.out.rev_n)
+    let key = shader_target_src_prefix + lid.to_string()
+    shader_target_notify_changed(key)
+    let tid = hostapi::layer_tex_base + lid
+    let owner_wid = match shader_target_windows.get(key) {
+      Some(w) => w
+      Option::None => window_now.now
+    }
+    mark_window_tex_dirty(owner_wid, tid)
+    hostapi::request_frame()
+  }
+  true
+}
+
+/// Binds this warp's lifetime to `v`: releases automatically on unmount and automatically redraws
+/// the last `(source, frame)` after a GPU surface reset (`outside_gpu_reset`).
+/// When the last source is a `ShaderTarget`, after a reset redraw it follows the source's revision
+/// once (so a source that redraws after this warp still propagates), and does not track the source
+/// revision during normal frames.
+/// If `v` is already unmounted, releases immediately to prevent leaks.
+pub fn TextureWarp::bind(self : TextureWarp, v : view::View) -> TextureWarp {
+  if self.released {
+    return self
+  }
+  if !v.alive() {
+    self.release()
+    return self
+  }
+  v.reacts(
+    fn() { gpu_surface_epoch() },
+    fn(ep) {
+      if !self.is_live() || !self.has_last {
+        self.clear_reset_follow()
+        return
+      }
+      if ep != self.last_epoch {
+        match self.last_source {
+          Some(src) => {
+            let _ = self.set(src, self.rebuild_last_frame())
+            if self.last_exact_rev && v.alive() {
+              match src.kind {
+                TextureSourceKind::Target(t) => {
+                  let base_rev = t.rev()
+                  self.reset_follow_pending = true
+                  self.reset_follow_stop = signals::effect(fn() {
+                    let rv = t.rev_sig.get()
+                    if rv > base_rev && self.reset_follow_pending && self.is_live() {
+                      signals::untracked(fn() {
+                        // Invalidate last_rev because ShaderTarget notifies rev_sig before bump_layer_tex_rev.
+                        // Calls public `set` (writes `rev_sig` and calls `request_frame`); must only fire
+                        // outside paint traversal.
+                        self.last_rev = -1
+                        let _ = self.set(src, self.rebuild_last_frame())
+                      })
+                    }
+                  })
+                }
+                _ => ()
+              }
+            }
+          }
+          Option::None => ()
+        }
+      }
+    },
+    at_start=false,
+  )
+  v.owns(fn() { self.release() })
+  self
+}
+
+/// Releases the output target and any lazily allocated blur scratch targets immediately (idempotent).
+pub fn TextureWarp::release(self : TextureWarp) -> Unit {
+  if self.released {
+    return
+  }
+  self.released = true
+  texture_warp_live.remove(self.id)
+  self.last_source = Option::None
+  self.has_last = false
+  self.clear_reset_follow()
+  self.out.destroy()
+  self.release_blur_scratch()
+}
+
+/// Releases all live `TextureWarp` handles and cached blur shaders (called on `reset_globals` / `Tester::end_run`).
+pub fn texture_warp_clear_all() -> Unit {
+  tw_destroy_prog_if_live(texture_warp_down_prog)
+  tw_destroy_prog_if_live(texture_warp_blur_prog)
+  texture_warp_prog_epoch.v = -1
+  if texture_warp_live.is_empty() {
+    return
+  }
+  let items : Array[TextureWarp] = Array::with_capacity(texture_warp_live.length())
+  for i in 0..<texture_warp_live.slot_len() {
+    if texture_warp_live.slot_live(i) {
+      items.push(texture_warp_live.slot_val(i))
+    }
+  }
+  texture_warp_live.clear()
+  for tw in items {
+    tw.release()
+  }
+}
+
+/// Releases all live `TextureWarp` handles created on window `wid` (called on `window_gone`).
+fn texture_warp_clear_window(wid : Int) -> Unit {
+  if texture_warp_live.is_empty() {
+    return
+  }
+  let items : Array[TextureWarp] = Array::with_capacity(texture_warp_live.length())
+  for i in 0..<texture_warp_live.slot_len() {
+    if texture_warp_live.slot_live(i) {
+      let tw = texture_warp_live.slot_val(i)
+      if tw.wid == wid {
+        items.push(tw)
+      }
+    }
+  }
+  for tw in items {
+    tw.release()
+  }
+}

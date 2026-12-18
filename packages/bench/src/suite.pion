@@ -913,6 +913,65 @@ pub fn bench_motion_springs_50x120f(warmup~ : Int = 10, iters~ : Int = 100) -> M
   }
 }
 
+// ── texture_warp_2560x1440 ─────────────────────────────────────────────
+
+pub fn bench_texture_warp(name : String, blur : Double, warmup~ : Int = 20, iters~ : Int = 200) -> BenchResult {
+  let t = ui::Tester::tree(fn(_r : view::View) { () })
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _w, _h, _sc, _inst, _n) { true }
+  ext.layer_destroy = fn(_id) { () }
+  let gpu_calls = ui::ref_new(0)
+  hostapi::set_shader_hooks(
+    fn(_id, _m, _g, _h) { true },
+    fn(_id) { () },
+    fn(_sid, _tid, _w, _h, _u, _nu, _tex, _nt, _flags) {
+      gpu_calls.v = gpu_calls.v + 1
+      true
+    },
+  )
+  hostapi::set_mesh_hook(fn(_lid, _w, _h, _clr, _v, _nv, _idx, _ni, _cmds, _nc) {
+    gpu_calls.v = gpu_calls.v + 1
+    true
+  })
+  let src_t = ui::ShaderTarget::new(2560, 1440)
+  let src = ui::TextureSource::of_target(src_t, scale=1.0)
+  let tw = match ui::TextureWarp::new(2560, 1440, cols=16, rows=16) {
+    Some(w) => w
+    None => panic("bench_texture_warp: TextureWarp::new failed")
+  }
+  let g0 = ui::WarpGrid::from_displacement(16, 16, fn(u, v) { (0.01 * u, -0.01 * v) })
+  let g1 = ui::WarpGrid::from_displacement(16, 16, fn(u, v) { (-0.01 * u, 0.01 * v) })
+  let f0 = ui::WarpFrame::new(g0, blur=blur, dim=0.25, opacity=0.95)
+  let f1 = ui::WarpFrame::new(g1, blur=blur, dim=0.25, opacity=0.95)
+  for i = 0; i < warmup; i = i + 1 {
+    let _ = tw.set(src, if i % 2 == 0 { f0 } else { f1 })
+  }
+  let samples : Array[Double] = []
+  let mut checksum : Int64 = 1469598103934665603L
+  let hw = hw_sampler()
+  for i = 0; i < iters; i = i + 1 {
+    let fr = if i % 2 == 0 { f0 } else { f1 }
+    hw.begin()
+    let t0 = now_ms()
+    let ok = tw.set(src, fr)
+    let t1 = now_ms()
+    hw.end()
+    samples.push(t1 - t0)
+    checksum = mix_hash(checksum, if ok { gpu_calls.v.to_int64() } else { 0L })
+  }
+  tw.release()
+  src_t.destroy()
+  t.dispose()
+  let counters = [
+    counter_int("width", 2560),
+    counter_int("height", 1440),
+    counter_int("grid", 16),
+    counter_f("blur", blur, digits=1),
+  ]
+  summarize_samples(name, samples, checksum, hw.with_counters(counters))
+}
+
 pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   ui::set_work_clock(Some(now_ms))
   let out : Array[BenchResult] = []
@@ -963,6 +1022,15 @@ pub fn run_all_cpu(filter : String) -> Array[BenchResult] {
   }
   if want("motion_springs_50x120f") {
     out.push(bench_motion_springs_50x120f().result)
+  }
+  if want("texture_warp_2560x1440_b0") {
+    out.push(bench_texture_warp("texture_warp_2560x1440_b0", 0.0))
+  }
+  if want("texture_warp_2560x1440_b12") {
+    out.push(bench_texture_warp("texture_warp_2560x1440_b12", 12.0))
+  }
+  if want("texture_warp_2560x1440_b24") {
+    out.push(bench_texture_warp("texture_warp_2560x1440_b24", 24.0))
   }
   out
 }

@@ -658,6 +658,7 @@ fn window_gone(wid : Int) -> Unit {
   tilt_clear_window(wid)
   midi_clear_window(wid)
   backdrop_warp_clear_window(wid)
+  texture_warp_clear_window(wid)
   // (a scripted run acting in it acts in the first from now on)
   match driver.v {
     Some(d) if d.wid == wid => d.wid = 0

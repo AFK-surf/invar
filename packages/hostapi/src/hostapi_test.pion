@@ -1920,11 +1920,14 @@ test "mesh_draw_batch_validation_self_aliasing_and_save_restore" {
     panic("valid mesh_draw_batch must forward to hook")
   }
   save_mesh_hook()
+  debug_assert(mesh_supported(), "mesh_supported must be true after set_mesh_hook")
   set_host_ext(prev)
+  debug_assert(!mesh_supported(), "mesh_supported must be false after set_host_ext reset")
   if mesh_draw_batch(7, 64, 64, true, verts, 4, idx, 6, cmds, 1) {
     panic("set_host_ext must reset mesh hook")
   }
   restore_mesh_hook()
+  debug_assert(mesh_supported(), "mesh_supported must be restored to true")
   if !mesh_draw_batch(7, 64, 64, true, verts, 4, idx, 6, cmds, 1) || calls[0] != 2 {
     panic("restore_mesh_hook must restore saved hook")
   }

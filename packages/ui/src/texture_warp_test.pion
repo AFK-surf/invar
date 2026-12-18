@@ -1,0 +1,488 @@
+import "hostapi"
+import "shader_source"
+import "signals"
+import "view"
+
+struct FakeTwLog {
+  mut shader_creates : Int
+  mut shader_destroys : Int
+  mut shader_runs : Int
+  mut mesh_draws : Int
+  mut last_mesh_cmds : Int
+  mut last_mesh_tex0 : Int
+  mut last_mesh_tex1_cmd1 : Int
+  mut fail_mesh : Bool
+  mut fail_shader : Bool
+  mut last_verts : Array[Float]
+}
+
+fn fake_tw_install() -> FakeTwLog {
+  let log = FakeTwLog::{
+    shader_creates: 0,
+    shader_destroys: 0,
+    shader_runs: 0,
+    mesh_draws: 0,
+    last_mesh_cmds: 0,
+    last_mesh_tex0: -1,
+    last_mesh_tex1_cmd1: -1,
+    fail_mesh: false,
+    fail_shader: false,
+    last_verts: [],
+  }
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _w, _h, _sc, _inst, _n) { true }
+  ext.layer_destroy = fn(_id) { () }
+  hostapi::set_shader_hooks(
+    fn(_id, _m, _g, _h) {
+      if log.fail_shader {
+        return false
+      }
+      log.shader_creates += 1
+      true
+    },
+    fn(_id) { log.shader_destroys += 1 },
+    fn(_sid, _tid, _w, _h, _u, _nu, _tex, _nt, _flags) {
+      if log.fail_shader {
+        return false
+      }
+      log.shader_runs += 1
+      true
+    },
+  )
+  hostapi::set_mesh_hook(fn(_lid, _w, _h, _clr, verts, n_verts, _idx, _ni, cmds, n_cmds) {
+    if log.fail_mesh {
+      return false
+    }
+    log.mesh_draws += 1
+    log.last_mesh_cmds = n_cmds
+    if n_cmds >= 1 {
+      log.last_mesh_tex0 = cmds[3].to_double().to_int()
+    }
+    if n_cmds >= 2 {
+      log.last_mesh_tex1_cmd1 = cmds[24 + 3].to_double().to_int()
+    } else {
+      log.last_mesh_tex1_cmd1 = -1
+    }
+    log.last_verts = []
+    for i = 0; i < n_verts * 4; i = i + 1 {
+      log.last_verts.push(verts[i])
+    }
+    true
+  })
+  log
+}
+
+test "texture_warp: capability query requires layer + shader + mesh hooks" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  // Default FakeHost has no shader/mesh hooks installed (same as remote host without those hooks).
+  debug_assert(!texture_warp_supported(), "default tester host must report texture_warp_supported == false")
+  debug_assert(TextureWarp::new(64, 64).is_none(), "TextureWarp::new must return None when unsupported")
+
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  debug_assert(!texture_warp_supported(), "layer alone is insufficient")
+
+  hostapi::set_shader_hooks(fn(_, _, _, _) { true }, fn(_) { () }, fn(_, _, _, _, _, _, _, _, _) { true })
+  debug_assert(hostapi::shader_supported(), "shader_supported must be true after set_shader_hooks")
+  debug_assert(!texture_warp_supported(), "layer + shader without mesh is insufficient")
+
+  hostapi::set_mesh_hook(fn(_, _, _, _, _, _, _, _, _, _) { true })
+  debug_assert(hostapi::mesh_supported(), "mesh_supported must be true after set_mesh_hook")
+  debug_assert(texture_warp_supported(), "layer + shader + mesh enables texture_warp_supported")
+
+  ext.layer_supported = fn() { false }
+  debug_assert(!texture_warp_supported(), "missing layer disables texture_warp_supported")
+
+  t.dispose()
+}
+
+test "texture_warp: WarpFrame::lerp endpoints, midpoint, and mismatch" {
+  let ga = WarpGrid::identity(2, 2)
+  let gb = WarpGrid::from_displacement(2, 2, fn(_, _) { (0.2, -0.4) })
+  let fa = WarpFrame::new(ga, blur=0.0, dim=0.1, opacity=1.0)
+  let fb = WarpFrame::new(gb, blur=12.0, dim=0.5, opacity=0.2)
+
+  let mismatch = WarpGrid::identity(3, 2)
+  debug_assert(WarpFrame::lerp(fa, WarpFrame::new(mismatch), 0.5).is_none(), "mismatched dims must return None")
+
+  guard WarpFrame::lerp(fa, fb, 0.0) is Some(f0) else { panic("lerp t=0") }
+  debug_assert((f0.blur - 0.0).abs() < 1.0e-6, "t=0 blur")
+  debug_assert((f0.dim - 0.1).abs() < 1.0e-6, "t=0 dim")
+  debug_assert((f0.opacity - 1.0).abs() < 1.0e-6, "t=0 opacity")
+  debug_assert((f0.grid.src[0].to_double() - 0.0).abs() < 1.0e-6, "t=0 u0")
+
+  guard WarpFrame::lerp(fa, fb, 1.0) is Some(f1) else { panic("lerp t=1") }
+  debug_assert((f1.blur - 12.0).abs() < 1.0e-6, "t=1 blur")
+  debug_assert((f1.dim - 0.5).abs() < 1.0e-6, "t=1 dim")
+  debug_assert((f1.opacity - 0.2).abs() < 1.0e-6, "t=1 opacity")
+  debug_assert((f1.grid.src[0].to_double() - 0.2).abs() < 1.0e-5, "t=1 u0")
+
+  guard WarpFrame::lerp(fa, fb, 0.5) is Some(fm) else { panic("lerp t=0.5") }
+  debug_assert((fm.blur - 6.0).abs() < 1.0e-6, "t=0.5 blur")
+  debug_assert((fm.dim - 0.3).abs() < 1.0e-6, "t=0.5 dim")
+  debug_assert((fm.opacity - 0.6).abs() < 1.0e-6, "t=0.5 opacity")
+  debug_assert((fm.grid.src[0].to_double() - 0.1).abs() < 1.0e-5, "t=0.5 u0")
+  debug_assert((fm.grid.src[1].to_double() - (-0.2)).abs() < 1.0e-5, "t=0.5 v0")
+}
+
+test "texture_warp: grid mismatch, source validation, self-aliasing, and zero-blur target count" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  let log = fake_tw_install()
+  let base_tw = texture_warp_live_count()
+  let base_st = shader_target_live_count()
+
+  let src_target = ShaderTarget::new(64, 64)
+  guard TextureWarp::new(64, 64, cols=4, rows=4) is Some(tw) else { panic("new failed") }
+  debug_assert(texture_warp_live_count() == base_tw + 1, "live count +1")
+  debug_assert(shader_target_live_count() == base_st + 2, "only output target allocated (plus src_target)")
+
+  let src = TextureSource::of_target(src_target, scale=1.0)
+  // Grid dimension mismatch returns false.
+  debug_assert(!tw.set(src, WarpFrame::new(WarpGrid::identity(3, 4))), "cols mismatch must return false")
+  debug_assert(!tw.set(src, WarpFrame::new(WarpGrid::identity(4, 5))), "rows mismatch must return false")
+  debug_assert(log.mesh_draws == 0, "no GPU draw on mismatch")
+
+  // Self-aliasing returns false (including with blur > 0 where blur scratch would mask mesh_draw_batch's check).
+  debug_assert(!tw.set(tw.output(), WarpFrame::new(WarpGrid::identity(4, 4))), "self-aliasing output must return false")
+  debug_assert(!tw.set(tw.output(), WarpFrame::new(WarpGrid::identity(4, 4), blur=6.0)), "self-aliasing output with blur must return false")
+  debug_assert(log.shader_runs == 0, "self-aliasing with blur must not run blur shaders")
+  debug_assert(!tw.set(TextureSource::of_target(tw.target()), WarpFrame::new(WarpGrid::identity(4, 4))), "self-aliasing target must return false")
+
+  // Valid set with blur=0 does not allocate intermediate targets or shaders.
+  debug_assert(tw.set(src, WarpFrame::new(WarpGrid::identity(4, 4), blur=0.0)), "valid set must succeed")
+  debug_assert(log.mesh_draws == 1 && log.shader_creates == 0, "blur=0 must not compile blur shaders")
+  debug_assert(shader_target_live_count() == base_st + 2, "blur=0 must not allocate scratch targets")
+
+  // Destroyed target source returns false.
+  src_target.destroy()
+  debug_assert(!tw.set(src, WarpFrame::new(WarpGrid::identity(4, 4))), "destroyed target source must return false")
+  debug_assert(log.mesh_draws == 1, "no GPU draw on destroyed source")
+
+  // Out-of-bounds vertex UV clamping check.
+  let raw_src = TextureSource::raw(100, 100, 50)
+  let oob = WarpGrid::from_displacement(4, 4, fn(_, _) { (-0.5, 2.0) })
+  debug_assert(tw.set(raw_src, WarpFrame::new(oob)), "oob set must succeed")
+  let u0 = log.last_verts[2].to_double()
+  let v0 = log.last_verts[3].to_double()
+  debug_assert((u0 - 0.005).abs() < 1.0e-5, "u < 0 must clamp to 0.5/100=0.005, got \{u0}")
+  debug_assert((v0 - 0.99).abs() < 1.0e-5, "v > 1 must clamp to 1-0.5/50=0.99, got \{v0}")
+
+  tw.release()
+  tw.release() // idempotent
+  debug_assert(!tw.is_live(), "is_live false after release")
+  debug_assert(texture_warp_live_count() == base_tw, "live count restored")
+  debug_assert(shader_target_live_count() == base_st, "shader target count restored")
+  t.dispose()
+}
+
+test "texture_warp: dedup on exact-rev source and silent core avoids signal writes" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  let log = fake_tw_install()
+  let src_target = ShaderTarget::new(64, 64)
+  guard TextureWarp::new(64, 64, cols=2, rows=2) is Some(tw) else { panic("new failed") }
+  let src = TextureSource::of_target(src_target)
+  let frame = WarpFrame::new(WarpGrid::identity(2, 2))
+
+  let rev_before = tw.target().rev()
+  debug_assert(tw.set(src, frame), "first set succeeds")
+  debug_assert(log.mesh_draws == 1, "first set draws")
+  debug_assert(tw.target().rev() == rev_before + 1, "public set bumps target rev")
+
+  // Identical source + rev + frame + epoch -> dedup skip.
+  debug_assert(tw.set(src, frame), "dedup set returns true")
+  debug_assert(log.mesh_draws == 1, "dedup set issues no GPU draw")
+  debug_assert(tw.target().rev() == rev_before + 1, "dedup set does not bump rev")
+
+  // Bump source layer rev -> must redraw.
+  bump_layer_tex_rev(src_target.texture_id())
+  debug_assert(tw.set(src, frame), "changed rev redraws")
+  debug_assert(log.mesh_draws == 2, "changed rev issues GPU draw")
+
+  // Raw source outside exact-rev band -> must NOT dedup.
+  let raw_src = TextureSource::raw(42, 64, 64)
+  debug_assert(tw.set(raw_src, frame), "raw 1")
+  debug_assert(tw.set(raw_src, frame), "raw 2")
+  debug_assert(log.mesh_draws == 4, "raw source outside exact-rev band must not dedup")
+
+  // Silent core does GPU work and bumps layer_tex_rev, but does NOT bump rev_sig / rev_n.
+  let lrev_before = layer_tex_rev(tw.target().texture_id())
+  let trev_before = tw.target().rev()
+  bump_layer_tex_rev(src_target.texture_id())
+  debug_assert(tw.set_silent(src, frame), "set_silent succeeds")
+  debug_assert(log.mesh_draws == 5, "set_silent issues GPU draw")
+  debug_assert(layer_tex_rev(tw.target().texture_id()) == lrev_before + 1, "set_silent bumps layer_tex_rev")
+  debug_assert(tw.target().rev() == trev_before, "set_silent must NOT bump public rev")
+
+  tw.release()
+  src_target.destroy()
+  t.dispose()
+}
+
+test "texture_warp: GPU reset recompiles blur shaders and redraws bound warp" {
+  let show = signals::signal(false)
+  let tw_ref : signals::Ref[Option[TextureWarp]] = signals::ref_new(None)
+  let src_ref : signals::Ref[Option[ShaderTarget]] = signals::ref_new(None)
+  let log_ref : signals::Ref[Option[FakeTwLog]] = signals::ref_new(None)
+
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { show.get() }, fn(v : view::View) {
+      match TextureWarp::new(64, 64, cols=2, rows=2) {
+        Some(tw) => {
+          let bound = tw.bind(v)
+          match src_ref.v {
+            Some(src_t) => {
+              let _ = bound.set(TextureSource::of_target(src_t), WarpFrame::new(WarpGrid::identity(2, 2), blur=6.0))
+            }
+            None => ()
+          }
+          tw_ref.v = Some(bound)
+        }
+        None => ()
+      }
+    })
+  }, w=100.0, h=100.0)
+  let log = fake_tw_install()
+  log_ref.v = Some(log)
+  let src_t = ShaderTarget::new(64, 64)
+  src_ref.v = Some(src_t)
+  show.set(true)
+  t.frame()
+
+  guard log_ref.v is Some(log) else { panic("missing log") }
+  guard tw_ref.v is Some(tw) else { panic("missing tw") }
+  let creates_before = log.shader_creates
+  let draws_before = log.mesh_draws
+  debug_assert(creates_before >= 1 && draws_before == 1, "initial blurred draw compiled shaders")
+  debug_assert(tw.is_live(), "live before reset")
+
+  // Trigger GPU reset.
+  on_outside(outside_gpu_reset, 0, 0)
+  let _ = t.frame(ms=16.0)
+  debug_assert(tw.is_live(), "must stay live after GPU reset")
+  debug_assert(log.shader_creates > creates_before, "blur shaders must recompile after GPU reset")
+  debug_assert(log.mesh_draws > draws_before, "bound warp must redraw after GPU reset")
+
+  // Unmount bound view -> releases warp and scratch targets.
+  show.set(false)
+  let _ = t.frame(ms=16.0)
+  debug_assert(!tw.is_live(), "released when bound view unmounts")
+  debug_assert(texture_warp_live_count() == 0, "live count 0 after unmount")
+  match src_ref.v {
+    Some(s) => s.destroy()
+    None => ()
+  }
+  debug_assert(shader_target_live_count() == 0, "all shader targets cleaned up after unmount")
+  t.dispose()
+}
+
+test "texture_warp: window_gone, reset_globals, and Tester::end_run cleanup" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  let _ = fake_tw_install()
+  // Real window_gone(2) wiring (kills MA_no_window_gone): window 2 warp cleared, window 0 survives.
+  let saved_wid = window_now.now
+  window_now.now = 2
+  guard TextureWarp::new(32, 32) is Some(tw_sec) else { panic("tw_sec") }
+  window_now.now = saved_wid
+  guard TextureWarp::new(32, 32) is Some(tw1) else { panic("tw1") }
+  debug_assert(texture_warp_live_count() == 2, "2 live across win 0 and 2")
+  windows_beside.set(2, "")
+  window_gone(2)
+  debug_assert(!tw_sec.is_live() && tw1.is_live() && texture_warp_live_count() == 1, "window_gone(2) clears only win 2")
+  tw1.release()
+  debug_assert(texture_warp_live_count() == 0 && shader_target_live_count() == 0, "cleared after tw1 release")
+
+  guard TextureWarp::new(32, 32) is Some(tw2) else { panic("tw2") }
+  let _ = tw2.set(TextureSource::raw(1, 32, 32), WarpFrame::new(WarpGrid::identity(16, 16), blur=6.0))
+  debug_assert(texture_warp_live_count() == 1, "tw2 live")
+  reset_globals()
+  debug_assert(!tw2.is_live() && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "cleared on reset_globals")
+
+  let _ = fake_tw_install()
+  guard TextureWarp::new(32, 32) is Some(tw3) else { panic("tw3") }
+  let _ = tw3
+  t.end_run(hostapi::Host::noop())
+  debug_assert(texture_warp_live_count() == 0 && shader_target_live_count() == 0, "cleared on end_run")
+}
+
+test "texture_warp: portable blur shaders pass lint and emit WGSL" {
+  match shader_source::ShaderSource::try_portable(texture_warp_down_body) {
+    Ok(s) => debug_assert(s.wgsl() != "" && s.msl() != "" && s.hlsl() != "", "down shader emits all backends")
+    Err(es) => panic("down shader lint failed: " + es.join("; "))
+  }
+  match shader_source::ShaderSource::try_portable(texture_warp_blur_body) {
+    Ok(s) => debug_assert(s.wgsl() != "" && s.msl() != "" && s.hlsl() != "", "blur shader emits all backends")
+    Err(es) => panic("blur shader lint failed: " + es.join("; "))
+  }
+}
+
+test "texture_warp: public set notifies, dedup stays quiet, set_silent writes no signals or request_frame" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  let _ = fake_tw_install()
+  let req_frames = signals::ref_new(0)
+  let h = hostapi::host()
+  let prev_rf = h.request_frame
+  h.request_frame = fn() {
+    req_frames.v += 1
+    prev_rf()
+  }
+  let src_t = ShaderTarget::new(64, 64)
+  guard TextureWarp::new(64, 64, cols=2, rows=2) is Some(tw) else { panic("tw") }
+  let out_tid = tw.target().texture_id()
+  let out_key = shader_target_src_prefix + tw.target().layer_id().to_string()
+  shader_target_windows.set(out_key, 9)
+  pending_window_dirty_tids.remove(9)
+
+  let sig_fires = signals::ref_new(0)
+  let disp = signals::effect(fn() {
+    let _ = tw.target().rev_sig.get()
+    sig_fires.v += 1
+  })
+  let sf0 = sig_fires.v
+  let rf0 = req_frames.v
+
+  let src = TextureSource::of_target(src_t)
+  let frame = WarpFrame::new(WarpGrid::identity(2, 2))
+  debug_assert(tw.set(src, frame), "public set succeeds")
+  debug_assert(req_frames.v == rf0 + 1, "public set calls request_frame once")
+  debug_assert(sig_fires.v == sf0 + 1, "public set fires rev_sig subscriber once")
+  let mut saw_dirty = false
+  match pending_window_dirty_tids.get(9) {
+    Some(arr) => {
+      for id in arr {
+        if id == out_tid {
+          saw_dirty = true
+        }
+      }
+    }
+    None => ()
+  }
+  debug_assert(saw_dirty, "public set marks output tid dirty on owning window")
+  pending_window_dirty_tids.remove(9)
+
+  // Dedup skip: none of the three notifications fire.
+  let rf1 = req_frames.v
+  let sf1 = sig_fires.v
+  debug_assert(tw.set(src, frame), "dedup set returns true")
+  debug_assert(req_frames.v == rf1, "dedup must not request_frame")
+  debug_assert(sig_fires.v == sf1, "dedup must not fire rev_sig")
+  debug_assert(pending_window_dirty_tids.get(9) is None, "dedup must not mark dirty")
+
+  // Silent core: bumps layer_tex_rev, fires NO rev_sig subscriber and NO request_frame.
+  let lrev0 = layer_tex_rev(out_tid)
+  bump_layer_tex_rev(src_t.texture_id())
+  debug_assert(tw.set_silent(src, frame), "set_silent succeeds")
+  debug_assert(layer_tex_rev(out_tid) == lrev0 + 1, "set_silent bumps layer_tex_rev")
+  debug_assert(req_frames.v == rf1, "set_silent must NOT request_frame")
+  debug_assert(sig_fires.v == sf1, "set_silent must NOT write rev_sig")
+  debug_assert(pending_window_dirty_tids.get(9) is None, "set_silent must NOT mark dirty")
+
+  disp()
+  pending_window_dirty_tids.remove(9)
+  shader_target_windows.remove(out_key)
+  tw.release()
+  src_t.destroy()
+  t.dispose()
+}
+
+test "texture_warp: resize preserves scale when omitted and blur=0 releases scratch" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  let _ = fake_tw_install()
+  let base_st = shader_target_live_count()
+  let src_t = ShaderTarget::new(256, 256)
+  guard TextureWarp::new(128, 128, scale=2.0, cols=2, rows=2) is Some(tw) else { panic("tw") }
+  debug_assert((tw.output().scale() - 2.0).abs() < 1.0e-9, "initial scale 2.0")
+
+  // Omit scale -> preserves 2.0.
+  tw.resize(64, 64)
+  debug_assert(tw.target().width() == 64 && tw.target().height() == 64, "resized dims")
+  debug_assert((tw.output().scale() - 2.0).abs() < 1.0e-9, "omitted scale must preserve 2.0")
+
+  // Explicit scale -> updates.
+  tw.resize(64, 64, scale=3.0)
+  debug_assert((tw.output().scale() - 3.0).abs() < 1.0e-9, "explicit scale updates to 3.0")
+
+  // Blur=24 allocates blur_a/blur_b + down_chain; blur=4 trims down_chain; blur=0 frees all scratch.
+  let src = TextureSource::of_target(src_t)
+  let g = WarpGrid::identity(2, 2)
+  debug_assert(tw.set(src, WarpFrame::new(g, blur=24.0)), "blur 24")
+  let st_24 = shader_target_live_count()
+  debug_assert(st_24 > base_st + 2, "blur 24 allocated scratch targets")
+
+  debug_assert(tw.set(src, WarpFrame::new(g, blur=4.0)), "blur 4")
+  let st_4 = shader_target_live_count()
+  debug_assert(st_4 < st_24, "shrinking blur trims excess down_chain targets")
+
+  debug_assert(tw.set(src, WarpFrame::new(g, blur=0.0)), "blur 0")
+  debug_assert(shader_target_live_count() == base_st + 2, "blur=0 releases all scratch targets")
+
+  tw.release()
+  src_t.destroy()
+  t.dispose()
+}
+
+test "texture_warp: GPU reset follows chained ShaderTarget source once only" {
+  let show = signals::signal(false)
+  let src_ref : signals::Ref[Option[ShaderTarget]] = signals::ref_new(None)
+  let tw_ref : signals::Ref[Option[TextureWarp]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { show.get() }, fn(v : view::View) {
+      match src_ref.v {
+        Some(st) =>
+        match TextureWarp::new(64, 64, cols=2, rows=2) {
+          Some(tw) => {
+            let bound = tw.bind(v)
+            let _ = bound.set(TextureSource::of_target(st), WarpFrame::new(WarpGrid::identity(2, 2)))
+            tw_ref.v = Some(bound)
+          }
+          None => ()
+        }
+        None => ()
+      }
+    })
+  }, w=100.0, h=100.0)
+  let log = fake_tw_install()
+  let src_t = ShaderTarget::new(64, 64)
+  src_ref.v = Some(src_t)
+  show.set(true)
+  t.frame()
+
+  let draws0 = log.mesh_draws
+  debug_assert(draws0 == 1, "initial draw")
+
+  // Normal frame: updating source rev must NOT trigger bound warp automatically.
+  src_t.rev_n += 1
+  src_t.rev_sig.set(src_t.rev_n)
+  bump_layer_tex_rev(src_t.texture_id())
+  t.frame()
+  debug_assert(log.mesh_draws == draws0, "normal source rev change must NOT trigger bound warp")
+
+  // GPU reset: warp redraws first (before source).
+  on_outside(outside_gpu_reset, 0, 0)
+  t.frame()
+  let draws_after_reset = log.mesh_draws
+  debug_assert(draws_after_reset == draws0 + 1, "reset triggers initial warp redraw")
+
+  // Source redraws after reset -> warp follows ONCE.
+  src_t.rev_n += 1
+  src_t.rev_sig.set(src_t.rev_n)
+  bump_layer_tex_rev(src_t.texture_id())
+  t.frame()
+  let draws_after_follow = log.mesh_draws
+  let pending_str = match tw_ref.v {
+    Some(w) => "\{w.reset_follow_pending}"
+    None => "none"
+  }
+  debug_assert(draws_after_follow == draws_after_reset + 1, "warp follows source rev once after reset: draws0=\{draws0} reset=\{draws_after_reset} follow=\{draws_after_follow} pending=\{pending_str} src_rev=\{src_t.rev()}")
+
+  // Second source redraw -> must NOT trigger warp again.
+  src_t.rev_n += 1
+  src_t.rev_sig.set(src_t.rev_n)
+  bump_layer_tex_rev(src_t.texture_id())
+  t.frame()
+  debug_assert(log.mesh_draws == draws_after_follow, "warp stops following source after one redraw")
+
+  let _ = tw_ref
+  src_t.destroy()
+  t.dispose()
+}

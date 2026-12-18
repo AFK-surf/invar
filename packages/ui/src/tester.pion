@@ -94,6 +94,7 @@ fn end_active_tester_run(restore : hostapi::Host) -> Unit {
   tilt_clear_all()
   midi_clear_all()
   backdrop_warp_clear_all()
+  texture_warp_clear_all()
   let mut had_faces = false
   for face in 1..<faces_given.length() {
     if faces_given[face] {
@@ -264,6 +265,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   tilt_clear_all()
   midi_clear_all()
   backdrop_warp_clear_all()
+  texture_warp_clear_all()
   views_told_text.clear()
   views_told_info.clear()
   sites_told_state.clear()
