@@ -3692,6 +3692,10 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
   let white = (255.0 / 255.0).to_float()
   let white_a = (255.0 / 255.0 * a_eff).to_float()
   let k = clip_top()
+  // (glyphs wholly past the clip across left out, as lines wholly above or below it are: glyphs_cut_across)
+  let cut = glyphs_cut_across(k, unplaced is Some(_))
+  let cut_x0 = if cut { clip_stack[k] } else { 0.0 }
+  let cut_x1 = if cut { clip_stack[k + 2] } else { 0.0 }
   self.ensure_inst((self.ninst + rn) * inst_size)
   let a = self.inst
   // (what the loop reads of the layout, read once: an inset, a run and a line for each cluster only where it has more
@@ -3770,6 +3774,9 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
       (gx, gy, g.gw, g.gh)
     } else {
       mono_fit_rect(gy, g.gw, g.gh, pen, cell, sx)
+    }
+    if cut && (fx + fw < cut_x0 - 1.0 || fx > cut_x1 + 1.0) {
+      continue
     }
     let i = self.ninst
     match unplaced {
@@ -3854,6 +3861,11 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
   let xs = lay.xs
   let advs = lay.adv
   let keys = lay.keys
+  // (glyphs wholly past the clip across left out, as lines wholly above or below it are: glyphs_cut_across)
+  let ck = clip_top()
+  let cut = glyphs_cut_across(ck, unplaced is Some(_) || unplaced_shapes is Some(_))
+  let cut_x0 = if cut { clip_stack[ck] } else { 0.0 }
+  let cut_x1 = if cut { clip_stack[ck + 2] } else { 0.0 }
   for c in 0..<rn {
     let rk = if multi_run { run_of[c] } else { 0 }
     let pre_c = if has_pre { pre[c] } else { 0.0 }
@@ -3972,6 +3984,10 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
         (x + gl.dx, gy + gh * (1.0 - gl.scale) / 2.0 + gl.dy, gw * gl.scale * gl.sx, gh * gl.scale, alpha * gl.alpha, gl.turn, gl.color, gl.color_right)
       }
       Option::None => (gx, gy, gw, gh, alpha, 0.0, Option::None, Option::None)
+    }
+    // (its ink wholly past the clip across: nothing of it shows)
+    if cut && (gx + gw < cut_x0 - 1.0 || gx > cut_x1 + 1.0) {
+      continue
     }
     // (where it is before it is set on the pixels, for what places it again elsewhere (view_blit), and what its own
     // look moves it by after that)

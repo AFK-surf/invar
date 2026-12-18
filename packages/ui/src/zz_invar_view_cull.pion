@@ -1,5 +1,6 @@
 // Invar-specific culling and offscreen image prefetch helpers for `view_host.pion`.
 
+import "signals"
 import "view"
 
 /// Minimum distance in logical points outside the active clip rect within which culled or
@@ -36,6 +37,62 @@ fn view_near_box(x : Double, y : Double, w : Double, h : Double, cx0 : Double, c
   let mx = dclamp((cx1 - cx0) * 0.5, min_m, view_unseen_prefetch_max_x * sc)
   let my = dclamp(cy1 - cy0, min_m, view_unseen_prefetch_max_y * sc)
   !(x > cx1 + mx || y > cy1 + my || x + w < cx0 - mx || y + h < cy0 - my)
+}
+
+///|
+/// Whether node `p` drawn at `(x, y)` as big as `s`, reaching across from `ax0` to `ax1` where that is further than its
+/// box (view_placed_x), lies wholly outside the window `(0, 0, ww, wh)`: its box grown by its drop shadow's halo (as
+/// view_box_outside_clip_at's) and, where it has glass, by `view_glass_edge_room` a side (its rim and a bubble's tail
+/// drawn at its edge). Never for a window of no size, nor a node drawn at no size or flipped.
+fn view_box_off_window(p : view::PaintNode, x : Double, y : Double, s : Double, ax0 : Double, ax1 : Double, ww : Double, wh : Double) -> Bool {
+  if !(ww > 0.0 && wh > 0.0 && s > 0.0) {
+    return false
+  }
+  let mut x0 = dmin(x, ax0)
+  let mut y0 = y
+  let mut x1 = dmax(x + p.w * s, ax1)
+  let mut y1 = y + p.h * s
+  if !(x1 >= x0 && y1 >= y0) {
+    return false
+  }
+  if p.has_shadow {
+    let pad = p.shadow_blur.abs() * 3.0 * s + 2.0
+    let sdy = p.shadow_dy * s
+    x0 = x0 - pad
+    x1 = x1 + pad
+    y0 = dmin(y0, y + sdy - pad)
+    y1 = dmax(y1, y + p.h * s + sdy + pad)
+  }
+  if p.has_glass {
+    // (as far as it reaches on the screen, whatever it is drawn as big as: a bubble's tail drawn its own size there)
+    let m = dmax(view_glass_edge_room, view_glass_edge_room * s) + view_glass_tail_room
+    x0 = x0 - m
+    x1 = x1 + m
+    y0 = y0 - m
+    y1 = y1 + m
+  }
+  x0 >= ww || y0 >= wh || x1 <= 0.0 || y1 <= 0.0
+}
+
+///|
+/// How far past its box glass may draw a side, in points (view_box_off_window): its rim and a bubble's tail.
+let view_glass_edge_room : Double = 10.0
+
+///|
+/// How far a bubble's tail reaches past its glass on the screen, in points (inst_tail_pad's).
+let view_glass_tail_room : Double = 8.0
+
+///|
+/// Whether what node `id` draws may be moved or shown elsewhere than where it is drawn, by what is not its box: each
+/// glyph by its own look (View::glyphs_by), a look of its own (View::visual_look), a native view or stream it holds (a
+/// host's view told shown or hidden by where it is): never left out as off the window as it is walked
+/// (off_view).
+/// `words`: whether it may draw words at all (a node said to draw none is asked no look of its glyphs').
+fn view_off_window_held(tree : view::Tree, id : view::NodeId, words : Bool) -> Bool {
+  (tree.node_looks_n > 0 && tree.has_node_look(id.at)) ||
+  (words && tree.glyphs_of(id) is Some(_)) ||
+  (!tree_natives.is_empty() && tree_natives.get(id) is Some(_)) ||
+  (!tree_streams.is_empty() && tree_streams.get_at(id.at, id.gen) is Some(_))
 }
 
 /// Returns whether node `p` at `(x, y)` scaled by `s` — expanded by its drop shadow halo
@@ -124,4 +181,312 @@ fn clip_top_off_window(w : Double, h : Double) -> Bool {
 fn clip_off_forget() -> Unit {
   clip_changed()
   clip_off_k.v = -2
+}
+
+///|
+/// Whether a box drawn at `(x, y)`, `w` by `h`, reaches across the edge of the window `(0, 0, ww, wh)` (in it and past
+/// it), the window not being cut to where `ww` or `wh` is not above 0; never a cover over all of it (as big as the
+/// window or bigger: zz_invar_overlay_occlude.pion keeps where its instances begin).
+fn view_box_across_window(x : Double, y : Double, w : Double, h : Double, ww : Double, wh : Double) -> Bool {
+  if !(ww > 0.0 && wh > 0.0 && w >= 0.0 && h >= 0.0) {
+    return false
+  }
+  let x1 = x + w
+  let y1 = y + h
+  if x >= ww || y >= wh || x1 <= 0.0 || y1 <= 0.0 {
+    return false
+  }
+  if x <= 0.0 && y <= 0.0 && x1 >= ww && y1 >= wh {
+    return false
+  }
+  x < 0.0 || y < 0.0 || x1 > ww || y1 > wh
+}
+
+///|
+/// How many entries the frame's records that name its instances by their place hold now (turned, looks, bones,
+/// shapes drawn in tiles, raised tops, over a scrim, glyphs of a colour of their own): a node drawing none of them
+/// leaves this as it was (view_drop_off_window_insts asks none).
+fn view_compact_held_n(c : Ctx) -> Int {
+  node_turns.length() +
+  node_looks.length() +
+  bone_insts.length() +
+  c.shape_tile_spans.length() +
+  dr.tops.length() +
+  dr.raised_tops.length() +
+  tree_over_scrim.length() +
+  // (an old view's layers drawn after the tree, over it or among its layers: they read what it drew as it is)
+  dr.overlay.length() +
+  dr.raised.length() +
+  dr.over_cover.length() +
+  dr.over_layers.length() +
+  (match glyph_color_locks.v {
+    Some(l) => l.length()
+    Option::None => 0
+  })
+}
+
+///|
+/// Whether the paint cuts to the window besides each node's clip at all (win_cut: view_box_off_window,
+/// view_drop_off_window_insts): off, only clips are cut to, as before (tests that read where what lies off the window is
+/// drawn).
+// invar-process-global: test switch for the window cut, on outside tests
+let view_window_cut_enabled : signals::Ref[Bool] = signals::ref_new(true)
+
+///|
+/// Whether glass instance `b` of `s` (kind 5 or 6) lies wholly off the window `(0, 0, w, h)`, its rim and a bubble's
+/// tail with it (view_glass_edge_room, inst_tail_pad), on the screen.
+fn view_glass_inst_off_window(s : FixedArray[Float], b : Int, w : Double, h : Double) -> Bool {
+  // (turned: where it reaches is not its rect's)
+  if s[b + 32] != 0.0f {
+    return false
+  }
+  // (and as far as its merge reaches out of it to join another: slot 23 above 0, its shape grown so as it is drawn)
+  let m = view_glass_edge_room + inst_tail_pad(s, b) + dmax(s[b + 23].to_double(), 0.0)
+  let x = s[b].to_double()
+  let y = s[b + 1].to_double()
+  let x1 = x + s[b + 2].to_double()
+  let y1 = y + s[b + 3].to_double()
+  dmin(x, x1) - m >= w || dmin(y, y1) - m >= h || dmax(x, x1) + m <= 0.0 || dmax(y, y1) + m <= 0.0
+}
+
+///|
+/// Whether instance `b` of `s` reads the glass capture before it as it is drawn (the hosts' adaptive inks): adaptive
+/// words (kind 7, always); shapes inked by the glass under them or bare (kind 10, 11 or 18, slot 23 not 0); a bare
+/// adaptive icon (kind 2, slot 23 below 0); an adaptive ground (kind 0, slot 23 below 0, not a bubble's tail).
+fn view_inked_by_capture(s : FixedArray[Float], b : Int) -> Bool {
+  let kind = s[b + 5]
+  let ink = s[b + 23]
+  kind == 7.0f ||
+  ((kind == 10.0f || kind == 11.0f || kind == 18.0f) && ink != 0.0f) ||
+  (kind == 2.0f && ink < 0.0f) ||
+  (kind == 0.0f && ink < 0.0f && !(s[b + 21] == 0.0f && s[b + 22] == 0.0f && ink < -0.5f && ink > -2.5f))
+}
+
+///|
+/// Whether instance `b` of `s` lies wholly off the window `(0, 0, w, h)` by more than 2 points, its border (slot 6),
+/// blur's reach (slot 7, three times) and a bubble's tail with it; never one turned (slot 32).
+fn view_inst_off_window(s : FixedArray[Float], b : Int, w : Double, h : Double) -> Bool {
+  if s[b + 32] != 0.0f {
+    return false
+  }
+  let pad = 2.0 + s[b + 6].to_double().abs() + s[b + 7].to_double().abs() * 3.0 + inst_tail_pad(s, b)
+  let x = s[b].to_double()
+  let y = s[b + 1].to_double()
+  let x1 = x + s[b + 2].to_double()
+  let y1 = y + s[b + 3].to_double()
+  dmax(x, x1) + pad < 0.0 || dmax(y, y1) + pad < 0.0 || dmin(x, x1) - pad > w || dmin(y, y1) - pad > h
+}
+
+///|
+/// How many instances from `i` on (below `n`) a row's or list's head at `b` of `s` keeps as one (kind 13: its span,
+/// slot 14, the rest room kept for it, whatever was left there): 1 for any other instance.
+fn view_inst_span(s : FixedArray[Float], b : Int, i : Int, n : Int) -> Int {
+  if s[b + 5] != 13.0f {
+    return 1
+  }
+  let span = s[b + 14].to_double()
+  if span > 1.0 && span < 2147483647.0 {
+    let k = span.to_int()
+    if k < n - i { k } else { n - i }
+  } else {
+    1
+  }
+}
+
+///|
+/// The capture each instance of the frame from `n0` on belongs to (`groups`, an index into `tags`; -1 none, -2 in the
+/// room a row's or list's head keeps, view_inst_span): a glass's
+/// its own (slot 20 below 0: one tag, one capture, whatever it shares or merges with), and what its capture inks after
+/// it (view_inked_by_capture) that of the glass last before it. Whether the frame is one this may be told of at all:
+/// nothing in it found by its place among the rest (a lens's or a blur's scope).
+fn view_glass_groups(s : FixedArray[Float], n0 : Int, n : Int, tags : Array[Float], groups : Array[Int]) -> Bool {
+  let mut cur = -1
+  let mut i = n0
+  while i < n {
+    let b = i * inst_size
+    let kind = s[b + 5]
+    if kind == 8.0f || kind == 14.0f || kind == 15.0f {
+      return false
+    }
+    // (a head and the room kept after it, kept whole: none of it any capture's)
+    let span = view_inst_span(s, b, i, n)
+    if span > 1 {
+      for _ in 0..<span {
+        groups.push(-2)
+      }
+      i += span
+      continue
+    }
+    if kind == 5.0f || kind == 6.0f {
+      let t = s[b + 20]
+      if t < 0.0f {
+        let mut j = 0
+        while j < tags.length() && tags[j] != t {
+          j += 1
+        }
+        if j == tags.length() {
+          tags.push(t)
+        }
+        cur = j
+      } else {
+        cur = -1
+      }
+      groups.push(cur)
+    } else if cur >= 0 && view_inked_by_capture(s, b) {
+      groups.push(cur)
+    } else {
+      groups.push(-1)
+    }
+    i += 1
+  }
+  true
+}
+
+///|
+/// Whether instance `b` of `s`, belonging to no glass capture and kept in no head's room, draws nothing but where it
+/// lies, so that wholly off the window it draws nothing at all: a plain rect, glyph, shadow, picture, shape or line
+/// (kind 0, 1, 2, 3, 4, 10, 11, 16 or 18), nothing inked by a capture, turned, faded apart or cut out of (slots 23, 32,
+/// 53-59), no texture but a decoded picture's and no cycle's tag (slot 20), in a clip of its own reaching past the
+/// window's edge (in one within it, cut by that clip as ever).
+fn view_plain_inst_off_window(s : FixedArray[Float], b : Int, w : Double, h : Double) -> Bool {
+  let kind = s[b + 5]
+  guard kind == 0.0f || kind == 1.0f || kind == 2.0f || kind == 3.0f || kind == 4.0f || kind == 10.0f ||
+  kind == 11.0f || kind == 16.0f || kind == 18.0f else { return false }
+  guard !view_inked_by_capture(s, b) &&
+  (s[b + 23] == 0.0f || (kind == 0.0f && inst_tail_pad(s, b) > 0.0)) &&
+  s[b + 32] == 0.0f &&
+  s[b + 53] == 0.0f && s[b + 55] == 0.0f && s[b + 57] == 0.0f && s[b + 59] == 0.0f else { return false }
+  let tex = s[b + 20]
+  guard tex == 0.0f || (kind == 4.0f && tex > 0.0f && tex < 1000000.0f && s[b + 7] >= 0.0f) else { return false }
+  guard view_box_past_window(s[b + 16].to_double(), s[b + 17].to_double(), s[b + 18].to_double(), s[b + 19].to_double(), w, h) else {
+    return false
+  }
+  view_inst_off_window(s, b, w, h)
+}
+
+///|
+/// What the frame drew from instance `n0` on lying wholly off the window `(0, 0, w, h)`, every instance where it is
+/// drawn, every glass capture and merge found, left out once the frame is drawn:
+/// - a glass capture (its tag, slot 20) only where every glass taking it, rim, tail and merge with it, and all it inks
+///   after it lie off the window (view_glass_inst_off_window, view_inst_off_window); one with any of it in the window,
+///   shared or merged across its edge, kept to the bit;
+/// - what else draws nothing but where it lies, in a clip reaching past the window's edge (view_plain_inst_off_window).
+/// A head's room is kept whole (view_inst_span). The rest moved down in its order, who drew each and where each head is
+/// with it (view_inst_remap). Never in a frame where anything names its instances by their place (view_compact_held_n),
+/// a cover is kept (zz_invar_overlay_occlude.pion), or a lens or blur scopes them.
+fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double) -> Unit {
+  let n = self.ninst
+  if !(w > 0.0 && h > 0.0) || n <= n0 || view_compact_held_n(self) != 0 || occlude_ord.v >= 0 {
+    return
+  }
+  let s = self.inst
+  let tags : Array[Float] = []
+  let groups : Array[Int] = []
+  if !view_glass_groups(s, n0, n, tags, groups) {
+    return
+  }
+  let shown = Array::make(tags.length(), false)
+  for i in n0..<n {
+    let g = groups[i - n0]
+    if g < 0 || shown[g] {
+      continue
+    }
+    let b = i * inst_size
+    let kind = s[b + 5]
+    let off = if kind == 5.0f || kind == 6.0f {
+      view_glass_inst_off_window(s, b, w, h)
+    } else {
+      view_inst_off_window(s, b, w, h)
+    }
+    if !off {
+      shown[g] = true
+    }
+  }
+  let o = inst_owners
+  let owned = inst_owners_kept()
+  let mut remap : Array[Int] = []
+  let mut out = n0
+  for i in n0..<n {
+    let g = groups[i - n0]
+    let b = i * inst_size
+    let drop = if g >= 0 { !shown[g] } else { g == -1 && view_plain_inst_off_window(s, b, w, h) }
+    if drop && remap.is_empty() {
+      // (the first left out: what was kept before it stays where it was)
+      remap = Array::make(n - n0, 0)
+      for q in n0..<i {
+        remap[q - n0] = q
+      }
+      if owned { o.pad_to(n) }
+    }
+    if !remap.is_empty() {
+      remap[i - n0] = out
+    }
+    if drop {
+      continue
+    }
+    if i != out {
+      s.blit_to(s, len=inst_size, src_offset=b, dst_offset=out * inst_size)
+      if owned { o.set_entry(out, o.owner[i], o.cell_x0[i], o.cell_x1[i], o.tree_at[i], o.tree_gen[i], o.mark[i]) }
+    }
+    out += 1
+  }
+  if out == n {
+    return
+  }
+  for i in out..<n {
+    ride_head_blank.blit_to(s, len=inst_size, dst_offset=i * inst_size)
+  }
+  glass_run_break()
+  if owned { o.truncate(out) }
+  self.ninst = out
+  view_inst_remap(n0, n, remap)
+  view_insts_dropped.v = view_insts_dropped.v + (n - out)
+}
+
+///|
+/// How many instances view_drop_off_window_insts left out since the trees were last let go (tests).
+// invar-process-global: test-only count of what the window's edge left out once the frame was drawn
+let view_insts_dropped : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// Whether any glass of the frame may yet take what is drawn next as its own (a run of glass one capture, a frosted or
+/// liquid capture others share, Ctx::glass_capture, glass_local_share_ok): while so, nothing is left out as it is
+/// walked, so each sees what is drawn between as ever; what lies off the window then is left out once the frame is
+/// drawn (view_drop_off_window_insts).
+fn glass_share_open() -> Bool {
+  glass_paint.run_start >= 0 || glass_paint.frost_first >= 0 || glass_paint.liquid_first >= 0
+}
+
+///|
+/// The frame's records that name its instances by their place (each row's or list's head among them: ride_spans,
+/// list_heads; what moves or turns them by their place is never there where instances are left out:
+/// view_compact_held_n) told where each of those from `n0` up to `n` went once some were left out: `remap[i - n0]`,
+/// where the instance at `i` now is (one left out: where the next kept now is), as merge_liquid_layers tells them.
+fn view_inst_remap(n0 : Int, n : Int, remap : Array[Int]) -> Unit {
+  for j in 0..<ride_spans.length() {
+    let idx = ride_spans[j]
+    if idx >= n0 && idx < n {
+      ride_spans[j] = remap[idx - n0]
+    }
+  }
+  for j in 0..<list_heads.length() {
+    let idx = list_heads[j].at
+    if idx >= n0 && idx < n {
+      list_heads[j].at = remap[idx - n0]
+    }
+  }
+}
+
+///|
+/// Whether the clip at `k` is one said reaching past the window `(0, 0, w, h)` (view_box_past_window; no clip, or the
+/// unclipped's: none).
+fn view_clip_past_window(k : Int, w : Double, h : Double) -> Bool {
+  k >= 0 && view_box_past_window(clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3], w, h)
+}
+
+///|
+/// Whether the clip `x0..x1` by `y0..y1` is one said (each edge within a hundred million points: not the unclipped's)
+/// reaching past the window `(0, 0, w, h)`.
+fn view_box_past_window(x0 : Double, y0 : Double, x1 : Double, y1 : Double, w : Double, h : Double) -> Bool {
+  x0 > -1.0e8 && y0 > -1.0e8 && x1 < 1.0e8 && y1 < 1.0e8 && (x0 < 0.0 || y0 < 0.0 || x1 > w || y1 > h)
 }

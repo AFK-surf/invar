@@ -1225,10 +1225,13 @@ test "overlay occlude: a node look still for good under the cover is passed over
     t.frames(3, ms=16.0)
     let (whole, _, _) = occ_frame(t, false)
     occ_frame(t, true)
+    let skip0 = view_skip_passed.v + view_skip_plain_passed.v
     let (skipped, walked, passed) = occ_frame(t, true)
+    let far = view_skip_passed.v + view_skip_plain_passed.v - skip0
     debug_assert(occ_kept(dot.v), "a look not still kept (\{which})")
-    // (the box holding the rows gone through to the dot, each other row passed over)
-    debug_assert(passed >= 59, "the other rows passed over (\{passed})")
+    // (the box holding the rows gone through to the dot, each other row passed over: under the cover, or wholly off
+    // the window below it, zz_invar_view_skip.pion)
+    debug_assert(passed + far >= 59, "the other rows passed over (\{passed} under the cover, \{far} off the window)")
     debug_assert(walked > still_walked, "the dot's way walked: \{walked} vs \{still_walked} still")
     debug_assert(occ_same_shown(whole, skipped, occ_w, occ_h), "the same shown over the cover (\{which})")
     covered.set(false)

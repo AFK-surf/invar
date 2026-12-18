@@ -473,6 +473,9 @@ test "a sheet slid by a closed-form way in its layout keeps sliding every frame 
   // (a sheet set going by a way read as it is laid out (View::drawn_while, a place's offset): each frame laid out and
   // placed at its moment. Words drawn at their last phase owe the next frame a paint, as a wake: never as what the
   // paint read changed, which would take that frame for one painted alone, the sheet left where its last layout put it)
+  // (the window not cut to: its words read where they are drawn from its first frames on, past the window's left edge)
+  let cut_was = view_window_cut_enabled.v
+  view_window_cut_enabled.v = false
   let t = Tester::new(fn(_c) { () }, w=900.0, h=640.0, scale=1.5)
   let go_at = signals::signal(-1.0)
   let ms = 400.0
@@ -531,6 +534,7 @@ test "a sheet slid by a closed-form way in its layout keeps sliding every frame 
   debug_assert(slide_pending() == 0, "expected the words at their phase once the sheet rests")
   t.frame(ms=16.0)
   debug_assert(t.at_rest(), "expected rest: \{t.rest_why()}")
+  view_window_cut_enabled.v = cut_was
 }
 
 test "words moved in a frame nothing moves on from take their phase in that frame, no frame owed after it" {

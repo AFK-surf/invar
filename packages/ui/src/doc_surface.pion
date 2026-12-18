@@ -1628,7 +1628,28 @@ fn Ctx::emit_doc_sel_handle(
 // ── painting: doc_block (with paint_cache fast path) & doc_atom ────────────────────────────────────────────────
 
 ///|
+/// A document's block drawn this frame, its glyphs never left out across by its clip (glyphs_cut_across): what it paints
+/// is kept and drawn again as painted (its paint_cache), the same whether kept or not.
 fn Ctx::paint_doc_block(
+  self : Ctx,
+  id : view::NodeId,
+  blk : DocBlock,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  s : Double,
+  alpha : Double,
+  laid~ : (Double, Double),
+) -> Unit {
+  glyphs_cut_held.v = glyphs_cut_held.v + 1
+  self.paint_doc_block_held(id, blk, x, y, w, h, s, alpha, laid~)
+  glyphs_cut_held.v = glyphs_cut_held.v - 1
+}
+
+///|
+/// Ctx::paint_doc_block's, its glyphs never left out across.
+fn Ctx::paint_doc_block_held(
   self : Ctx,
   id : view::NodeId,
   blk : DocBlock,

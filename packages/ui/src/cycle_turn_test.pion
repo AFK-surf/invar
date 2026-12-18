@@ -73,7 +73,9 @@ test "cycle turn replaces and clears without constraining an arbitrary continuou
   debug_assert(turn_mark(t)[32] == 0.5 && t.wanted_after() == inf, "replacement sleeps")
   cycle_look_clear(mark)
   t.draw()
-  debug_assert(turn_mark(t)[32] == 0.0 && t.cycles().is_empty() && t.wanted_after() == inf, "decoration removed")
+  // (no look of its own left to bring it in, wholly off the window: not drawn at all, as nothing of it shows)
+  let cleared = arr_find_first(t.drawn_instances(), fn(row) { row[2] == 20.0 && row[8] == 1.0 })
+  debug_assert(cleared is None && t.cycles().is_empty() && t.wanted_after() == inf, "decoration removed")
   t.dispose()
 }
 

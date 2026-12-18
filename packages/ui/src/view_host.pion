@@ -4121,6 +4121,25 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // (as the cull: none under what moves instances after they are drawn (stretched, scattered, in perspective), nor
   // under a reveal on its way; a fade, blur or scrim over what emits nothing changes nothing)
   let skip_block = rm_cull_block | rm_unveiling
+  // (the window the cull cuts to besides each node's clip, where it may: the paint's own walk, no shot, dry run nor
+  // reveal; (0, 0) where it may not. A node wholly off it is drawn nowhere it shows, its clip reaching past the window's
+  // edge or not: view_box_off_window. Never written into a clip: what is drawn is cut as ever)
+  // (none while a magnifier is kept: it draws what lies under it from the frame's instances, view::magnifiers_kept)
+  let win_cut = view_cull_enabled.v &&
+  view_window_cut_enabled.v &&
+  view::magnifiers_kept().is_empty() &&
+  dr.mode == 0 &&
+  !shooting.v &&
+  !dry_run_glyphs.v &&
+  revealing is Option::None &&
+  self.width > 0.0 &&
+  self.height > 0.0
+  let win_w = if win_cut { self.width } else { 0.0 }
+  let win_h = if win_cut { self.height } else { 0.0 }
+  // (the glass captures made before the walk, and whether any node was drawn in a clip reaching past the window's
+  // edge: either, and what lies wholly off the window is left out once the frame is drawn, view_drop_off_window_insts)
+  let glass_run_at = glass_paint.run
+  let saw_past : FixedArray[Bool] = FixedArray::make(1, false)
   let cycle_nodes = view_cycle_looks.get(tree_phys_id)
   // full-window cover occlusion (zz_invar_overlay_occlude.pion): what is drawn before a cover the frame before drew,
   // found still one, passed over whole; only the paint's own walk, never where anything may be drawn apart from its
@@ -4446,6 +4465,45 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     (st.rare_open & rm_window_cull_block) == 0 &&
     !shooting.v &&
     revealing is Option::None
+    // (its own box (its shadow's halo, a glass's edge with it) wholly off the window, in a clip reaching past the
+    // window's edge or not (a panel half out of it): culled below as well, where the window may be cut to (win_w) and
+    // it is not in a list drawn whole as one; nor begun as kept itself. In a row or holder being kept, that row not kept
+    // (as off_window: a row kept with a hole the window's edge cut would show it as the window grows or the row moves;
+    // a warm holder culls what a cold one culls))
+    let win_here = win_w > 0.0 &&
+    list_now is Option::None &&
+    st.grouping is Option::None &&
+    (st.rare_open & rm_window_cull_block) == 0
+    let off_view_geom = !off_window &&
+    win_here &&
+    !cycle_mark &&
+    // (never glass: a glass off the window may yet share its capture or merge with one in it, glass_layer.pion; one
+    // wholly off it, with all it shares, is left out once the frame is drawn, view_drop_off_window_insts)
+    !p.has_glass &&
+    // (nor what draws of its own past its box: View::rects, shapes, lines; nor words not cut to its own box both ways,
+    // which may stand above, below or beside it (View::words_middle, a large size, lines past its height; cut across
+    // alone as it grows, View::resizes across: clips_way): left out by where each glyph is drawn, once the frame is
+    // drawn, view_drop_off_window_insts)
+    !p.has_extra_draw &&
+    ((p.clips_self && p.clips_way == 0) || (!p.has_words_or_runs && !p.has_words_drawn)) &&
+    view_box_off_window(p, x, y, s, px0, px0 + pw, win_w, win_h) &&
+    // (nothing moving or showing what it draws elsewhere: view_off_window_held)
+    !view_off_window_held(tree, cid, p.has_words_or_runs || p.has_words_drawn) &&
+    // (one wholly outside its clip too culled by that as ever, a row begun and kept for it as ever: kept by that clip)
+    (cs.length() - clip_n < 0 || !view_box_outside_clip_across(p, x, y, s, cs.length() - clip_n, px0, px0 + pw))
+    // (left out as it is walked only while no glass of the frame may yet take what is drawn next as its own: after it,
+    // drawn as ever, its instances left out once the frame is drawn, view_drop_off_window_insts)
+    let off_view = off_view_geom && !glass_share_open()
+    // (in a clip reaching past the window's edge, reaching past that edge itself or drawing past its box: what of it
+    // lies off the window may be left out once the frame is drawn; never kept in a row, nor kept itself, as a row is
+    // drawn again whole: a warm frame draws what a cold one does)
+    let clip_past = win_here && view_clip_past_window(cs.length() - clip_n, win_w, win_h)
+    if clip_past {
+      saw_past[0] = true
+    }
+    let win_spoils = off_window ||
+    off_view_geom ||
+    (clip_past && view_box_across_window(dmin(x, px0), y, dmax(x + cw * s, px0 + pw) - dmin(x, px0), ch * s, win_w, win_h))
     // (hidden by an opacity of its own, said and still (View::alpha 0, no look of its own nor cycle changing it, no
     // reveal under way): nothing of it is drawn, nor pressed, till that opacity changes, which is told and painted
     // again. Walked once all of it, its unseen words and pictures asked ahead, then passed over whole, none of what it
@@ -4481,13 +4539,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       alpha_zero_written.push(key)
     }
     // A warm holder must cull the same nodes as a cold one. Never replay a row with a window-sized hole.
-    if off_window && !no_rides {
+    if win_spoils && !no_rides {
       ride_spoil()
     }
     // (one hidden by its opacity is never kept as drawn: nothing of it is drawn, what it asks ahead asked as it is walked)
     if (st.rare_open & rm_ride_block) == 0 &&
     a > 0.002 &&
-    !off_window &&
+    !win_spoils &&
     clip_out_top() < 0 &&
     (!has_clip_outs || tree.clip_out_of(cid) is Option::None) &&
     lens_open.is_empty() &&
@@ -4978,6 +5036,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         // them)
         self.paint_held(self.nodes[root], 1.0, but=fn(ch) { self.nodes[ch].layer || self.nodes[ch].portal })
       } else {
+        // (what moves it after it is drawn (turned, stretched, scattered, tilted, unveiled, lifted): its glyphs never
+        // left out across by its clip as it is painted, glyphs_cut_across)
+        let cut_held = turn != 0.0 || reveals ||
+        (st.rare_open & (rm_cull_block | rm_unveiling | rm_lifting | rm_raising)) != 0
+        if cut_held {
+          glyphs_cut_held.v = glyphs_cut_held.v + 1
+        }
         match old_box_of.get(cid) {
           // (in a node that clips: cut by it, as what else it holds is; else by the window)
           // (in a node that clips: cut by it, as what else it holds is; else by the window)
@@ -5010,6 +5075,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           }
           Option::None => ()
         }
+        if cut_held {
+          glyphs_cut_held.v = glyphs_cut_held.v - 1
+        }
       }
     } else if view_cull_enabled.v && !cycle_mark &&
     // when adding effects before this cull, keep skip_at eligibility in sync.
@@ -5018,7 +5086,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       (if placed_here { view_box_outside_clip_across(p, x, y, s, k, px0, px0 + pw) } else { view_box_outside_clip_at(p, x, y, s, k) }) ||
       // (asked again of the clip it is drawn in now: its own lift, scrim or root stack may have opened since
       // off_window was found, letting it out of that clip or raising it over the window)
-      (off_window && (st.rare_open & rm_window_cull_block) == 0 && node_off_window(px0, y, pw, ch * s, self.width, self.height))
+      (off_window && (st.rare_open & rm_window_cull_block) == 0 && node_off_window(px0, y, pw, ch * s, self.width, self.height)) ||
+      // (wholly off the window though its clip reaches into it, asked again so: view_box_off_window)
+      (off_view && (st.rare_open & rm_window_cull_block) == 0 && view_box_off_window(p, x, y, s, px0, px0 + pw, win_w, win_h))
     ) &&
     (st.rare_open & rm_cull_block) == 0 &&
     lens_open.is_empty() &&
@@ -5142,6 +5212,16 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       let k_block = self.ninst
       let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(st.rare_open & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam)
+      // (what it drew that the frame's end leaves out as off the window (its words run past the edge, a rect of its own
+      // drawn there): the row it is kept in not kept, a warm frame drawing what a cold one does)
+      if !no_rides && clip_past && self.ninst > k_block {
+        for q in k_block..<self.ninst {
+          if view_plain_inst_off_window(self.inst, q * inst_size, win_w, win_h) {
+            ride_spoil()
+            break
+          }
+        }
+      }
       // (a cover drawn, nothing open round it: kept for the next frame, zz_invar_overlay_occlude.pion)
       if occlude_live.v && (p.ground & 0xFFL) == 0xFFL && x <= 0.0 && y <= 0.0 && x + cw * s >= self.width &&
       y + ch * s >= self.height {
@@ -5776,6 +5856,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   view_slide_ahead_flush()
   if !view_slide_lost.is_empty() {
     view_slide_lost.clear()
+  }
+  // (what lies wholly off the window, every glass capture and merge found, every instance where it is drawn: left out
+  // of the frame as drawn, view_drop_off_window_insts)
+  if win_w > 0.0 && (saw_past[0] || glass_paint.run != glass_run_at) {
+    self.view_drop_off_window_insts(n0, win_w, win_h)
   }
   view_paint_work.handed = view_paint_work.handed + (self.ninst - n0)
   view_paint_return(st)

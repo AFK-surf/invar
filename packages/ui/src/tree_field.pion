@@ -1882,6 +1882,16 @@ fn Ctx::paint_tree_field_clip(
 /// placed there, laid out and drawn as an old view's field is (Ctx::lay_out_field, Ctx::paint_field), then drawn as big
 /// as it is about that place, as what its block draws is.
 fn Ctx::paint_tree_field(self : Ctx, id : view::NodeId, tf : TreeField, x : Double, y : Double, w : Double, h : Double, s : Double, alpha : Double, laid~ : (Double, Double)) -> Unit {
+  // (its glyphs never left out across by its clip, glyphs_cut_across: what it paints is kept and drawn again as painted
+  // (its paint_cache), the same whether kept or not)
+  glyphs_cut_held.v = glyphs_cut_held.v + 1
+  self.paint_tree_field_held(id, tf, x, y, w, h, s, alpha, laid~)
+  glyphs_cut_held.v = glyphs_cut_held.v - 1
+}
+
+///|
+/// Ctx::paint_tree_field's, its glyphs never left out across.
+fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x : Double, y : Double, w : Double, h : Double, s : Double, alpha : Double, laid~ : (Double, Double)) -> Unit {
   // (painted where its node is laid out (`laid`), its words set on the pixels by their lines there, then moved to where
   // it is drawn and made as big there: as the tree's own words are, view_blit; not placed on the pixels as a whole, as
   // an old view's field is with its old view, old_place)
