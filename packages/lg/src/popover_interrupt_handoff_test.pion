@@ -1,0 +1,441 @@
+// Rapid open / close reversals of a liquid menu: the reopened panel keeps its size while it turns back, and a
+// re-close hands the panel into its trigger's capsule with nothing of it left outside before it retires.
+
+/// How far a rounded rect `a` (x, y, w, h, r) reaches past a rounded rect `b`: the most, over every direction, of
+/// their support functions' difference (zero or less where `b` covers `a`).
+fn ih_protrusion(a : (Double, Double, Double, Double, Double), b : (Double, Double, Double, Double, Double)) -> Double {
+  let (ax, ay, aw, ah, ar0) = a
+  let (bx, by, bw, bh, br0) = b
+  let ar = dmin(ar0.abs(), dmin(aw, ah) * 0.5)
+  let br = dmin(br0.abs(), dmin(bw, bh) * 0.5)
+  let qx = (ax + aw * 0.5 - bx - bw * 0.5).abs() + (aw * 0.5 - ar) - (bw * 0.5 - br)
+  let qy = (ay + ah * 0.5 - by - bh * 0.5).abs() + (ah * 0.5 - ar) - (bh * 0.5 - br)
+  let reach = if qx > 0.0 && qy > 0.0 {
+    (qx * qx + qy * qy).sqrt()
+  } else if qx > 0.0 || qy > 0.0 {
+    dmax(qx, qy)
+  } else {
+    dmax(qx, qy)
+  }
+  reach + ar - br
+}
+
+/// The liquid glass drawn this frame, in the order drawn (the trigger's capsule first, the panel over it).
+fn ih_glass(t : ui::Tester) -> Array[(Double, Double, Double, Double, Double)] {
+  let out : Array[(Double, Double, Double, Double, Double)] = []
+  for a in t.drawn_instances() {
+    if a[5] == 6.0 {
+      out.push((a[0], a[1], a[2], a[3], a[4]))
+    }
+  }
+  out
+}
+
+/// How far each liquid glass drawn this frame is merged into others of its layer (its smooth union's reach, 0 where
+/// it stands apart), in the order drawn.
+fn ih_merged(t : ui::Tester) -> Array[Double] {
+  let out : Array[Double] = []
+  for a in t.drawn_instances() {
+    if a[5] == 6.0 {
+      out.push(a[23])
+    }
+  }
+  out
+}
+
+struct IhRun {
+  frames : Array[IhFrame]
+  reopen_at : Double
+  reclose_at : Double
+  // (when the menu was opened a third time, past `reclose_at`; 0 where it was not)
+  again_at : Double
+  // (what a run counting motion said of how it moved, `INVAR_TEST_MOTION=count`; a judging run fails on the first)
+  motion : Array[String]
+}
+
+struct IhFrame {
+  at : Double
+  glass : Array[(Double, Double, Double, Double, Double)]
+  merged : Array[Double]
+  words_over : Int
+  // (how much of the most visible word shows: its opacity times the content lens over it, if any)
+  ink : Double
+}
+
+/// The most any word drawn this frame shows: each glyph run as drawn (kinds 1, 3, 7) at its own opacity times that
+/// of the content lens (kind 8) whose scope it is drawn in, if any, and only where some of it is left inside its
+/// clip; a word is judged by the node that draws it, never by a lens it merely lies under.
+fn ih_ink(t : ui::Tester) -> Double {
+  let mut lens_end = -1
+  let mut lens_alpha = 1.0
+  let mut most = 0.0
+  for k, a in t.drawn_instances() {
+    let kind = a[5]
+    if kind == 8.0 {
+      let n = a[12].to_int()
+      if n > 0 {
+        lens_end = k + 1 + n
+        lens_alpha = a[11]
+      }
+      continue
+    }
+    if kind != 1.0 && kind != 3.0 && kind != 7.0 {
+      continue
+    }
+    let x0 = dmax(a[0], a[16])
+    let y0 = dmax(a[1], a[17])
+    let x1 = dmin(a[0] + a[2], a[18])
+    let y1 = dmin(a[1] + a[3], a[19])
+    if x1 - x0 <= 0.75 || y1 - y0 <= 0.75 {
+      continue
+    }
+    most = dmax(most, if k < lens_end { a[11] * lens_alpha } else { a[11] })
+  }
+  most
+}
+
+/// FNV-1a over every drawn instance's numbers, every word's box and where the keyboard's focus is: one frame whole.
+fn ih_digest(t : ui::Tester, h0 : Int64) -> Int64 {
+  let mut h = h0
+  let mix = fn(h : Int64, v : Double) -> Int64 { (h ^ v.to_bits()) * 1099511628211L }
+  for a in t.drawn_instances() {
+    for v in a {
+      h = mix(h, v)
+    }
+  }
+  for w in t.words() {
+    h = mix(h, w.1)
+    h = mix(h, w.2)
+    h = mix(h, w.3)
+    h = mix(h, w.4)
+    h = mix(h, w.5)
+  }
+  match t.focused() {
+    Some(n) => {
+      h = mix(h, n.rect.0)
+      h = mix(h, n.rect.1)
+      h = mix(h, n.label.length().to_double())
+    }
+    None => h = mix(h, -1.0)
+  }
+  h
+}
+
+fn ih_menu(open : signals::Signal[Bool], label : String, low : Bool, loc~ : String = "") -> ui::Tester {
+  ui::Tester::tree(fn(root : view::View) {
+    root.fill()
+    root.box(fn(slot : view::View) {
+      slot.over(true, edges=(None, Some(if low { 338.0 } else { 32.0 }), Some(30.0), None))
+      liquid_menu_button_node(slot, root, fn() { open.get() }, fn(v) { open.set(v) }, fn() { label }, fn() {
+        [
+          LiquidMenuEntry::item(label="Name", on_select=fn() { () }),
+          LiquidMenuEntry::item(label="Date modified", on_select=fn() { () }),
+          LiquidMenuEntry::item(label="Size", on_select=fn() { () }),
+        ]
+      }, height=32.0, min_width=212.0, placement=.BelowEnd, chevron=true)
+    })
+  }, w=360.0, h=400.0, theme=ui_theme, loc~)
+}
+
+/// Opens, closes, reopens `reopen_ms` into the close and closes again `reclose_ms` later; with `again_ms`, opens once
+/// more that long after that and lets it open. Each frame at `rate` times 60 a second: its glass and words.
+fn ih_run(
+  label : String,
+  low : Bool,
+  rate : Int,
+  reopen_ms : Double,
+  reclose_ms : Double,
+  again_ms~ : Double = 0.0,
+  loc~ : String = "",
+) -> IhRun {
+  let dt = 1000.0 / (60.0 * rate.to_double())
+  let open = signals::signal(false)
+  let t = ih_menu(open, label, low, loc~)
+  t.check_looks(false)
+  t.set_frame_period(dt)
+  t.run_shown(800.0)
+  t.by_hand(fn() { open.set(true) })
+  t.run_shown(800.0)
+  let frames : Array[IhFrame] = []
+  let shot = fn() {
+    frames.push(IhFrame::{ at: t.time(), glass: ih_glass(t), merged: ih_merged(t), words_over: t.words_over_now().length(), ink: ih_ink(t) })
+  }
+  // (frames on the display's beat up to `until`, the last of them at it)
+  let run_to = fn(until : Double) {
+    while t.next_frame_time() <= until + 0.001 {
+      t.come_to(t.next_frame_time())
+      shot()
+    }
+  }
+  t.by_hand(fn() { open.set(false) })
+  run_to(t.time() + reopen_ms)
+  let reopen_at = t.time()
+  t.by_hand(fn() { open.set(true) })
+  run_to(reopen_at + reclose_ms)
+  let reclose_at = t.time()
+  t.by_hand(fn() { open.set(false) })
+  let mut again_at = 0.0
+  if again_ms > 0.0 {
+    run_to(reclose_at + again_ms)
+    again_at = t.time()
+    t.by_hand(fn() { open.set(true) })
+  }
+  run_to(t.time() + 700.0)
+  t.run_shown(900.0)
+  t.assert_idle()
+  let motion : Array[String] = []
+  for l in t.diag_lines() {
+    if l.starts_with("MOTION ") && l.contains(": ") && !l.starts_with("MOTION known") {
+      motion.push(l)
+    }
+  }
+  // (closed or opened for good, it still opens and closes whole afterwards)
+  t.by_hand(fn() { open.set(!open.get()) })
+  t.run_shown(900.0)
+  if open.get() {
+    debug_assert(ih_glass(t).length() == 1, "\{label}: the reopened menu must stand alone")
+    t.by_hand(fn() { open.set(false) })
+    t.run_shown(900.0)
+  }
+  t.assert_idle()
+  assert_apple_ui(t, label="interrupted menu \{label}")
+  t.dispose()
+  IhRun::{ frames, reopen_at, reclose_at, again_at, motion }
+}
+
+struct IhSeen {
+  // (how far below its width and height when it turned back the reopened panel went, each in pt; those sizes)
+  fold_w : Double
+  fold_h : Double
+  w0 : Double
+  h0 : Double
+  // (the same for the panel opened a third time, past the second close; zero where it was not)
+  fold_w2 : Double
+  fold_h2 : Double
+  w2 : Double
+  h2 : Double
+  // (the last frame both layers are drawn after the second close: how far its panel reaches past its own capsule
+  // and past the next frame's; none, -1e9, where the menu is opened again before it retires)
+  same : Double
+  next : Double
+  words : Int
+  // (after the second close, till the menu opens again: the most the trigger's capsule reaches past the panel on a
+  // frame the two are drawn apart, unmerged, and how often the trigger's glass, gone, came back; from the second
+  // close on, opened again or not: the longest the menu showed no word, in ms, and the most its words faded in one
+  // frame)
+  apart : Double
+  blinks : Int
+  blank_ms : Double
+  ink_drop : Double
+}
+
+/// How far below the size it had as it turned back (`from`, the last frame at or before it) the panel goes over the
+/// frames from it up to `until`: in width, in height, and that size.
+fn ih_fold(frames : Array[IhFrame], from : Double, until : Double) -> (Double, Double, Double, Double) {
+  let mut at : Option[(Double, Double, Double, Double, Double)] = None
+  let mut least_w = 1.0e9
+  let mut least_h = 1.0e9
+  for f in frames {
+    // (the panel is drawn last: over the capsule while both are, alone where the capsule is inside it)
+    let n = f.glass.length()
+    if n > 0 {
+      let p = f.glass[n - 1]
+      if f.at <= from {
+        at = Some(p)
+      } else if f.at <= until {
+        least_w = dmin(least_w, p.2)
+        least_h = dmin(least_h, p.3)
+      }
+    }
+  }
+  match at {
+    Some((_, _, w, h, _)) => (if least_w > 1.0e8 { 0.0 } else { w - least_w }, if least_h > 1.0e8 { 0.0 } else { h - least_h }, w, h)
+    None => (0.0, 0.0, 0.0, 0.0)
+  }
+}
+
+fn ih_seen(run : IhRun) -> IhSeen {
+  let frames = run.frames
+  let mut words = 0
+  for f in frames {
+    words += f.words_over
+  }
+  let (fold_w, fold_h, w0, h0) = ih_fold(frames, run.reopen_at, run.reclose_at)
+  let (fold_w2, fold_h2, w2, h2) = if run.again_at > 0.0 {
+    ih_fold(frames, run.again_at, run.again_at + 300.0)
+  } else {
+    (0.0, 0.0, 0.0, 0.0)
+  }
+  let mut last = -1
+  for i, f in frames {
+    if f.glass.length() == 2 && f.at > run.reclose_at && (run.again_at == 0.0 || f.at <= run.again_at) {
+      last = i
+    }
+  }
+  let retires = last >= 0 && last + 1 < frames.length() && frames[last + 1].glass.length() == 1
+  let (same, next) = if retires {
+    let p = frames[last].glass[1]
+    (ih_protrusion(p, frames[last].glass[0]), ih_protrusion(p, frames[last + 1].glass[0]))
+  } else {
+    (-1.0e9, -1.0e9)
+  }
+  let mut apart = -1.0e9
+  let mut blinks = 0
+  let mut was = 0
+  let mut blank_ms = 0.0
+  let mut blank_from = -1.0
+  let mut prev_at = run.reclose_at
+  let mut ink_drop = 0.0
+  let mut prev_ink = -1.0
+  for f in frames {
+    if f.at <= run.reclose_at {
+      prev_ink = f.ink
+      continue
+    }
+    if prev_ink >= 0.0 {
+      ink_drop = dmax(ink_drop, prev_ink - f.ink)
+    }
+    prev_ink = f.ink
+    if f.ink < 0.05 {
+      if blank_from < 0.0 {
+        blank_from = prev_at
+      }
+      blank_ms = dmax(blank_ms, f.at - blank_from)
+    } else {
+      blank_from = -1.0
+    }
+    prev_at = f.at
+    if run.again_at > 0.0 && f.at > run.again_at {
+      continue
+    }
+    let n = f.glass.length()
+    if n == 2 {
+      if f.merged[0] <= 0.01 || f.merged[1] <= 0.01 {
+        apart = dmax(apart, ih_protrusion(f.glass[0], f.glass[1]))
+      }
+      if was == 1 {
+        blinks += 1
+      }
+    }
+    if n > 0 {
+      was = n
+    }
+  }
+  IhSeen::{ fold_w, fold_h, w0, h0, fold_w2, fold_h2, w2, h2, same, next, words, apart, blinks, blank_ms, ink_drop }
+}
+
+/// A reopened panel may give no more than `reopen_size_give` (4%) of a side, and half a point, under its closing
+/// momentum before it turns back.
+fn ih_folds_within(fold : Double, side : Double) -> Bool {
+  fold <= 0.04 * side + 0.5
+}
+
+fn ih_check(name : String, run : IhRun, retires~ : Bool) -> Unit {
+  let s = ih_seen(run)
+  debug_assert(ih_folds_within(s.fold_w, s.w0) && ih_folds_within(s.fold_h, s.h0), "\{name}: the reopened panel folds \{s.fold_w}×\{s.fold_h}pt below its \{s.w0}×\{s.h0}")
+  debug_assert(ih_folds_within(s.fold_w2, s.w2) && ih_folds_within(s.fold_h2, s.h2), "\{name}: the panel opened again folds \{s.fold_w2}×\{s.fold_h2}pt below its \{s.w2}×\{s.h2}")
+  if retires {
+    debug_assert(s.same > -1.0e8, "\{name}: the panel never retires into one capsule")
+    debug_assert(s.same <= 0.05, "\{name}: the last panel reaches \{s.same}pt past its capsule")
+    debug_assert(s.next <= 0.05, "\{name}: the last panel reaches \{s.next}pt past the next frame's capsule")
+  }
+  debug_assert(s.words == 0, "\{name}: \{s.words} frames draw words over words")
+  debug_assert(s.apart <= 0.5, "\{name}: the trigger's capsule reaches \{s.apart}pt past the panel, the two unmerged")
+  debug_assert(s.blinks == 0, "\{name}: the trigger's glass goes and comes back \{s.blinks} times")
+  debug_assert(s.blank_ms <= 34.0, "\{name}: the menu shows no word for \{s.blank_ms}ms")
+  debug_assert(s.ink_drop <= 0.5, "\{name}: the menu's words fade \{s.ink_drop} in one frame")
+}
+
+test "lg_menu_reopen_late_in_close_then_reclose_hands_off_inside_capsule" {
+  // Opened, closed, reopened 300 ms into the close (its droplet all but tucked into the trigger) and closed again
+  // 66⅔ ms later: the panel turns back without folding, and closes from where it is into its capsule, every frame
+  // judged for how it moves (sizes_steady, words over words) below and above, narrow and wide, at 60 and 120 Hz.
+  ui::set_glass_solid(Some(false))
+  ui::set_reduced_motion(Some(false))
+  for label in ["Name", "Date modified"] {
+    for low in [false, true] {
+      for rate in [1, 2] {
+        let name = "\{label} \{if low { "up" } else { "down" }} \{60 * rate}Hz"
+        ih_check(name, ih_run(label, low, rate, 300.0, 66.0 + 2.0 / 3.0), retires=true)
+      }
+    }
+  }
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}
+
+test "lg_menu_reopen_reclose_and_reopen_again_turns_back_smoothly" {
+  // The same, opened a third time 33⅓ ms into the second close (taken from where that close is): it turns back
+  // again without folding, every frame judged as above, and opens whole.
+  ui::set_glass_solid(Some(false))
+  ui::set_reduced_motion(Some(false))
+  for label in ["Name", "Date modified"] {
+    for low in [false, true] {
+      for rate in [1, 2] {
+        let name = "\{label} \{if low { "up" } else { "down" }} \{60 * rate}Hz"
+        ih_check(name, ih_run(label, low, rate, 300.0, 66.0 + 2.0 / 3.0, again_ms=33.0 + 1.0 / 3.0), retires=false)
+      }
+    }
+  }
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}
+
+test "lg_menu_reopen_reclose_and_reopen_again_late_keeps_the_trigger_face" {
+  // The same, opened a third time 100 ms into the second close, its trigger's face back by then: the reopen takes
+  // the face from how it shows, fading it out without a jump, every frame judged as above.
+  ui::set_glass_solid(Some(false))
+  ui::set_reduced_motion(Some(false))
+  for label in ["Name", "Date modified"] {
+    for low in [false, true] {
+      for rate in [1, 2] {
+        let name = "\{label} \{if low { "up" } else { "down" }} \{60 * rate}Hz"
+        ih_check(name, ih_run(label, low, rate, 300.0, 66.0 + 2.0 / 3.0, again_ms=100.0), retires=false)
+      }
+    }
+  }
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+}
+
+test "lg_menu_untouched_open_and_close_draw_as_before" {
+  // Every frame of an untouched open and close (instances, words, the keyboard's focus): the morph, solid glass and
+  // reduced motion, by hand, by taps and by the keyboard, below and above, at 60 and 120 Hz. Handling reversals
+  // leaves these frames bit for bit as they were.
+  let mut h = -3750763034362895579L
+  for mode in 0..<3 {
+    ui::set_glass_solid(Some(mode == 1))
+    ui::set_reduced_motion(Some(mode == 2))
+    for low in [false, true] {
+      for rate in [1, 2] {
+        for way in 0..<3 {
+          let dt = 1000.0 / (60.0 * rate.to_double())
+          let open = signals::signal(false)
+          let t = ih_menu(open, "Name", low)
+          t.check_looks(false)
+          t.set_frame_period(dt)
+          t.set_a11y(true)
+          t.run_shown(800.0)
+          let (x, y) = (261.0 + 34.5, (if low { 338.0 } else { 32.0 }) + 16.0)
+          for v in [true, false] {
+            match way {
+              0 => t.by_hand(fn() { open.set(v) })
+              1 => if v { t.tap(x, y) } else { t.tap(8.0, if low { 8.0 } else { 392.0 }) }
+              _ => if v { t.key(ui::key_tab); t.key(ui::key_enter) } else { t.key(ui::key_escape) }
+            }
+            for _ in 0..<(48 * rate) {
+              t.frame(ms=dt)
+              h = ih_digest(t, h)
+            }
+            debug_assert(open.get() == v, "mode \{mode} way \{way}: the menu must follow")
+          }
+          t.assert_idle()
+          t.dispose()
+        }
+      }
+    }
+  }
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  debug_assert(h == 485287386157486860L, "untouched frames digest \{h}")
+}
