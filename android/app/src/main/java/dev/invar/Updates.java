@@ -52,6 +52,8 @@ import java.util.Set;
  * before: the person never sees a delta fail. It is kept with what was asked for, so a later run takes the same way.
  */
 final class Updates {
+    static final int INSTALL_CONFIRM_REQUEST = 0x4000;
+    private static final InstallConfirmGate CONFIRM = new InstallConfirmGate();
     /** How long the app is out of sight before a build ready is put in place. */
     static final long AWAY_MS = 10 * 60_000L;
     static final int FETCH_JOB = 7201, AWAY_JOB = 7202;
@@ -313,6 +315,61 @@ final class Updates {
      */
     static void resumed() {
         Q.resumed(app());
+        Host.main.post(Updates::flushPendingConfirmOnUi);
+    }
+
+    private static MainActivity foregroundActivity() {
+        MainActivity a = Host.activity;
+        return a != null && Host.resumed && !a.isFinishing() && !a.isDestroyed() ? a : null;
+    }
+
+    static boolean installConfirmAnswered(int request) {
+        // The installer's broadcast carries the outcome.
+        return request == INSTALL_CONFIRM_REQUEST;
+    }
+
+    private static void offerConfirmOnUi(int sessionId, boolean self, String name, Intent confirm) {
+        MainActivity a = foregroundActivity();
+        InstallConfirmGate.Pending p = CONFIRM.offer(sessionId, self, name, confirm, a != null);
+        if (p != null) launchConfirmNow(p, a);
+    }
+
+    private static void flushPendingConfirmOnUi() {
+        MainActivity a = foregroundActivity();
+        if (a == null) return;
+        InstallConfirmGate.Pending p = CONFIRM.takePending(true);
+        if (p != null) launchConfirmNow(p, a);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void launchConfirmNow(InstallConfirmGate.Pending p, MainActivity a) {
+        try {
+            Intent launch = new Intent((Intent) p.confirmIntent);
+            launch.setFlags(InstallConfirmGate.stripNewTaskFlag(launch.getFlags(), Intent.FLAG_ACTIVITY_NEW_TASK));
+            a.startActivityForResult(launch, INSTALL_CONFIRM_REQUEST);
+        } catch (RuntimeException e) {
+            String err = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            if (p.self) {
+                Host.log("update: cannot open install confirmation: " + err);
+                Q.installStatus(p.sessionId, UpdatesQueue.INSTALL_FAILURE, err);
+            } else {
+                installFailed(p.name, err);
+            }
+        }
+    }
+
+    private static void openUnknownSourcesPage(Context fallback) {
+        Host.main.post(() -> {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + fallback.getPackageName()));
+            MainActivity a = foregroundActivity();
+            try {
+                if (a != null) a.startActivity(intent);
+                else fallback.startActivity(new Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException e) {
+                Host.log("install: cannot open unknown sources settings: " + e);
+            }
+        });
     }
 
     /** The build ready handed to the installer's session `id` (made by `session`), as this app's own newer one. */
@@ -396,8 +453,7 @@ final class Updates {
         public void openUnknownSources(Object ctx) {
             Context c = (Context) ctx;
             if (!asksToInstall(c)) return;
-            c.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            openUnknownSourcesPage(c);
         }
 
         @Override
@@ -633,8 +689,7 @@ final class Updates {
             return;
         }
         if (!c.getPackageManager().canRequestPackageInstalls()) {
-            c.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + c.getPackageName()))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            openUnknownSourcesPage(c);
             installSaid(name, "allow", Boolean.TRUE);
             return;
         }
@@ -680,6 +735,16 @@ final class Updates {
         if (self) {
             params.setAppPackageName(c.getPackageName());
             if (Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        } else {
+            try {
+                @SuppressWarnings("deprecation")
+                PackageInfo archive = c.getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(), 0);
+                if (archive != null && archive.packageName != null && !archive.packageName.isEmpty()) {
+                    params.setAppPackageName(archive.packageName);
+                }
+            } catch (RuntimeException ignored) {
+                // The installer can still read the package name from the APK.
+            }
         }
         long size = apk.length();
         if (Build.VERSION.SDK_INT >= 31) {
@@ -742,8 +807,15 @@ final class Updates {
                     return;
                 }
                 Host.log("update: the installer asks the person to confirm");
-                context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } else if (!self) {
+                int sid = session(intent);
+                String pkgName = intent.getStringExtra(NAME);
+                // Record it before a later terminal broadcast can clear it on the main thread.
+                if (Host.main.getLooper().isCurrentThread()) offerConfirmOnUi(sid, self, pkgName, confirm);
+                else Host.main.post(() -> offerConfirmOnUi(sid, self, pkgName, confirm));
+                return;
+            }
+            CONFIRM.onSessionFinished(session(intent));
+            if (!self) {
                 if (status != PackageInstaller.STATUS_SUCCESS && status != PackageInstaller.STATUS_FAILURE_ABORTED) {
                     installFailed(intent.getStringExtra(NAME), m == null ? "install failed" : m);
                 }
