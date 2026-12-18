@@ -597,6 +597,10 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     build_one ios_open_tab_test "$OUT_DIR/ios_open_tab_test" \
       cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/ios_open_tab_test.c \
       -o "$OUT_DIR/ios_open_tab_test"
+    build_one gpu3d_exec_test "$OUT_DIR/gpu3d_exec_test" \
+      cc -std=c11 -Wall -Wextra -Werror -O2 -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+      -Ipackages/host/native packages/host/tests/gpu3d_exec_test.c \
+      -lm -o "$OUT_DIR/gpu3d_exec_test"
     build_one compat_int32_stride_compat "$OUT_DIR/compat_int32_stride_compat.o" \
       cc -O1 -ffunction-sections -Ipackages/host/compat -Ipackages/host/native \
       -c packages/host/compat/pion_mb_compat.c -o "$OUT_DIR/compat_int32_stride_compat.o"
@@ -616,6 +620,92 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/present_settle_test"
     run_t "$OUT_DIR/ios_wake_test"
     run_t "$OUT_DIR/ios_open_tab_test"
+    run_t "$OUT_DIR/gpu3d_exec_test"
+    GPU_NATIVE_DIR="$(python3 - "$OUT_DIR" <<'PY'
+import os, pathlib, re, subprocess, sys
+out_dir = pathlib.Path(sys.argv[1])
+s = pathlib.Path("packages/host_gpu3d/pion.toml").read_text()
+m_path = re.search(r'gpu\s*=\s*\{[^}]*path\s*=\s*"([^"]+)"', s)
+if m_path:
+    p = (pathlib.Path("packages/host_gpu3d") / m_path.group(1) / "native").resolve()
+    if (p / "pion_gpu_host.h").is_file():
+        print(p)
+        raise SystemExit(0)
+m_git = re.search(r'gpu\s*=\s*\{[^}]*git\s*=\s*"([^"]+)"', s)
+m_rev = re.search(r'gpu\s*=\s*\{[^}]*rev\s*=\s*"([0-9a-fA-F]+)"', s)
+m_tag = re.search(r'gpu\s*=\s*\{[^}]*tag\s*=\s*"([^"]+)"', s)
+m_sub = re.search(r'gpu\s*=\s*\{[^}]*subdir\s*=\s*"([^"]+)"', s)
+sub = m_sub.group(1) if m_sub else ""
+cache = pathlib.Path(os.environ.get("PION_CACHE_DIR", os.path.expanduser("~/.cache/pion")))
+
+def try_cached_rev(rev):
+    p = cache / "git" / "checkouts" / rev / sub / "native"
+    return p if (p / "pion_gpu_host.h").is_file() else None
+
+if m_rev:
+    rev = m_rev.group(1)
+    p = try_cached_rev(rev)
+    if p:
+        print(p)
+        raise SystemExit(0)
+    if m_git:
+        dst = out_dir / f"gpu-dep-{rev[:12]}"
+        p2 = dst / sub / "native"
+        if not (p2 / "pion_gpu_host.h").is_file():
+            dst.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "-C", str(dst), "init", "-q"], check=True)
+            subprocess.run(["git", "-C", str(dst), "fetch", "-q", "--depth", "1", m_git.group(1), rev], check=True)
+            subprocess.run(["git", "-C", str(dst), "checkout", "-q", "FETCH_HEAD"], check=True)
+        if (p2 / "pion_gpu_host.h").is_file():
+            print(p2)
+            raise SystemExit(0)
+elif m_tag and m_git:
+    tag = m_tag.group(1)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", tag)
+    lock_rev = None
+    lock = pathlib.Path("pion.lock")
+    if lock.is_file():
+        m_lock = re.search(r'name\s*=\s*"gpu"[^\[]*?rev\s*=\s*"([0-9a-fA-F]{40})"', lock.read_text(), re.S)
+        if m_lock:
+            lock_rev = m_lock.group(1).lower()
+            p = try_cached_rev(lock_rev)
+            if p:
+                print(p)
+                raise SystemExit(0)
+    dst = out_dir / f"gpu-dep-tag-{safe}"
+    p2 = dst / sub / "native"
+    if not (p2 / "pion_gpu_host.h").is_file():
+        dst.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "-C", str(dst), "init", "-q"], check=True)
+        subprocess.run(
+            ["git", "-C", str(dst), "fetch", "-q", "--depth", "1", m_git.group(1), f"refs/tags/{tag}:refs/tags/{tag}"],
+            check=True,
+        )
+        subprocess.run(["git", "-C", str(dst), "checkout", "-q", "FETCH_HEAD"], check=True)
+    if (p2 / "pion_gpu_host.h").is_file():
+        if lock_rev:
+            head_rev = subprocess.check_output(["git", "-C", str(dst), "rev-parse", "HEAD"], text=True).strip().lower()
+            if head_rev != lock_rev:
+                print(
+                    f"ERROR: gpu tag {tag!r} checked out {head_rev}, expected pion.lock rev {lock_rev}",
+                    file=sys.stderr,
+                )
+                raise SystemExit(1)
+        print(p2)
+        raise SystemExit(0)
+PY
+)"
+    if [ -n "$GPU_NATIVE_DIR" ] && [ -f "$GPU_NATIVE_DIR/pion_gpu_host.h" ]; then
+      build_one gpu3d_tex_lifetime_test "$OUT_DIR/gpu3d_tex_lifetime_test" \
+        cc -O2 -fobjc-arc -Wall -Werror -Ipackages/host/native -I"$GPU_NATIVE_DIR" \
+        packages/host/tests/gpu3d_tex_lifetime_test.m \
+        "$GPU_NATIVE_DIR/pion_gpu.c" "$GPU_NATIVE_DIR/pion_gpu_metal.m" \
+        -framework Metal -framework Foundation -lm -o "$OUT_DIR/gpu3d_tex_lifetime_test"
+      run_t "$OUT_DIR/gpu3d_tex_lifetime_test"
+    else
+      echo "ERROR: could not locate pion_gpu_host.h for gpu3d_tex_lifetime_test (run pionc check packages/host_gpu3d first)" >&2
+      exit 1
+    fi
     run_t "$OUT_DIR/compat_int32_stride_test"
   ) > "$TEST_LOG_DIR/raw-premul.log" 2>&1 &
   PID_PREMUL=$!

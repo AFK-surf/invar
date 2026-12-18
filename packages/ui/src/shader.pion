@@ -138,10 +138,12 @@ pub fn shader_clear_all() -> Unit {
     }
   }
   pending_window_dirty_tids.clear()
+  gpu3d_clear_all()
 }
 
 /// Destroy live shader targets bound to window `wid` (called on `window_gone`).
 fn shader_clear_window(wid : Int) -> Unit {
+  gpu3d_clear_window(wid)
   if !capture_streams.is_empty() {
     let handles : Array[Int] = Array::with_capacity(capture_streams.length())
     for i in 0..<capture_streams.slot_len() {
@@ -958,6 +960,7 @@ pub fn gpu_surface_epoch() -> Int {
 }
 
 fn gpu_surface_reset() -> Unit {
+  gpu3d_on_gpu_reset()
   gpu_surface_epoch_sig.set(gpu_surface_epoch_sig.untracked() + 1)
 }
 

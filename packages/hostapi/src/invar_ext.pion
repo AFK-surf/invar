@@ -251,6 +251,19 @@ struct MeshHooks {
   mut draw_batch : (Int, Int, Int, Bool, FixedArray[Float], Int, FixedArray[Int], Int, FixedArray[Float], Int) -> Bool
 }
 
+struct Gpu3dHooks {
+  mut caps : () -> Int
+  mut buffer_create : (Int, Int, Bytes) -> Bool
+  mut buffer_update : (Int, Int, Bytes) -> Bool
+  mut buffer_destroy : (Int) -> Unit
+  mut sampler_create : (Int, Int, Int, Int, Int, Int) -> Bool
+  mut sampler_destroy : (Int) -> Unit
+  mut pipeline_create : (Int, Bytes) -> Bool
+  mut pipeline_destroy : (Int) -> Unit
+  mut pass_run : (Int, Int, Int, Int, Bytes) -> Bool
+  mut reset : () -> Unit
+}
+
 struct MicHooks {
   mut start : (Int) -> Bool
   mut stop : () -> Unit
@@ -415,11 +428,27 @@ fn mesh_hooks_noop() -> MeshHooks {
   }
 }
 
+fn gpu3d_hooks_noop() -> Gpu3dHooks {
+  Gpu3dHooks::{
+    caps: fn() { 0 },
+    buffer_create: fn(_, _, _) { false },
+    buffer_update: fn(_, _, _) { false },
+    buffer_destroy: noop_unit_int,
+    sampler_create: fn(_, _, _, _, _, _) { false },
+    sampler_destroy: noop_unit_int,
+    pipeline_create: fn(_, _) { false },
+    pipeline_destroy: noop_unit_int,
+    pass_run: fn(_, _, _, _, _) { false },
+    reset: noop_unit,
+  }
+}
+
 // Snapshot live fields only on save. A restore consumes the snapshot and releases its callbacks.
 struct SavedExtHooks {
   mut mic_hooks : Option[(MicHooks, MicPcmHook)]
   mut shader_hooks : Option[ShaderHooks]
   mut mesh_hook : Option[MeshHooks]
+  mut gpu3d_hooks : Option[Gpu3dHooks]
   mut layer_read_hook : Option[(LayerReadHooks, LayerReadAsyncHooks)]
   mut window_overlay_hooks : Option[WindowOverlayHooks]
   mut desktop_system_hooks : Option[DesktopSystemHooks]
@@ -435,6 +464,7 @@ let saved_ext : SavedExtHooks = SavedExtHooks::{
   mic_hooks: None,
   shader_hooks: None,
   mesh_hook: None,
+  gpu3d_hooks: None,
   layer_read_hook: None,
   window_overlay_hooks: None,
   desktop_system_hooks: None,
@@ -478,6 +508,7 @@ let native_bridge_hooks : NativeBridgeHooks = native_bridge_hooks_noop()
 let render_log_hook : RenderLogHook = render_log_hook_noop()
 let shader_hooks : ShaderHooks = shader_hooks_noop()
 let mesh_hooks : MeshHooks = mesh_hooks_noop()
+let gpu3d_hooks : Gpu3dHooks = gpu3d_hooks_noop()
 let mic_hooks : MicHooks = mic_hooks_noop()
 let mic_pcm_hook : MicPcmHook = mic_pcm_hook_noop()
 let layer_read_hooks : LayerReadHooks = layer_read_hooks_noop()
@@ -501,6 +532,18 @@ pub let shader_max_uniforms : Int = 64
 
 /// Maximum input texture bindings accepted by `shader_run` (`invar_tex0`..`invar_tex3`).
 pub let shader_max_textures : Int = 4
+
+/// Capability bitmask flags returned by `gpu3d_caps()`.
+pub let gpu3d_cap_supported : Int = 1
+pub let gpu3d_cap_msaa_4x : Int = 2
+pub let gpu3d_cap_float_targets : Int = 4
+pub let gpu3d_cap_float_msaa : Int = 8
+
+/// Target attachment flags passed to `gpu3d_pass_run`.
+pub let gpu3d_target_float16 : Int = 1
+pub let gpu3d_target_depth : Int = 2
+pub let gpu3d_target_msaa_4x : Int = 4
+pub let gpu3d_target_mipmaps : Int = 8
 
 /// Blend & single-channel write-mask modes for `mesh_draw_batch`.
 pub let mesh_blend_premul : Int = 0
@@ -673,6 +716,78 @@ pub fn restore_mesh_hook() -> Unit {
   guard saved_ext.mesh_hook is Some(saved_mesh_hooks) else { return }
   saved_ext.mesh_hook = None
   mesh_hooks.draw_batch = saved_mesh_hooks.draw_batch
+}
+
+/// Installs the active 3D pass GPU hooks alongside `HostExt`.
+pub fn set_gpu3d_hooks(
+  caps : () -> Int,
+  buffer_create : (Int, Int, Bytes) -> Bool,
+  buffer_update : (Int, Int, Bytes) -> Bool,
+  buffer_destroy : (Int) -> Unit,
+  sampler_create : (Int, Int, Int, Int, Int, Int) -> Bool,
+  sampler_destroy : (Int) -> Unit,
+  pipeline_create : (Int, Bytes) -> Bool,
+  pipeline_destroy : (Int) -> Unit,
+  pass_run : (Int, Int, Int, Int, Bytes) -> Bool,
+  reset : () -> Unit,
+) -> Unit {
+  gpu3d_hooks.caps = caps
+  gpu3d_hooks.buffer_create = buffer_create
+  gpu3d_hooks.buffer_update = buffer_update
+  gpu3d_hooks.buffer_destroy = buffer_destroy
+  gpu3d_hooks.sampler_create = sampler_create
+  gpu3d_hooks.sampler_destroy = sampler_destroy
+  gpu3d_hooks.pipeline_create = pipeline_create
+  gpu3d_hooks.pipeline_destroy = pipeline_destroy
+  gpu3d_hooks.pass_run = pass_run
+  gpu3d_hooks.reset = reset
+}
+
+/// Resets 3D pass GPU hooks to no-ops (also called automatically by `set_host_ext`).
+pub fn reset_gpu3d_hooks() -> Unit {
+  let n = gpu3d_hooks_noop()
+  gpu3d_hooks.caps = n.caps
+  gpu3d_hooks.buffer_create = n.buffer_create
+  gpu3d_hooks.buffer_update = n.buffer_update
+  gpu3d_hooks.buffer_destroy = n.buffer_destroy
+  gpu3d_hooks.sampler_create = n.sampler_create
+  gpu3d_hooks.sampler_destroy = n.sampler_destroy
+  gpu3d_hooks.pipeline_create = n.pipeline_create
+  gpu3d_hooks.pipeline_destroy = n.pipeline_destroy
+  gpu3d_hooks.pass_run = n.pass_run
+  gpu3d_hooks.reset = n.reset
+}
+
+/// Saves the currently installed 3D pass GPU hooks so a test harness can restore them after `set_host_ext`.
+pub fn save_gpu3d_hooks() -> Unit {
+  saved_ext.gpu3d_hooks = Some(Gpu3dHooks::{
+    caps: gpu3d_hooks.caps,
+    buffer_create: gpu3d_hooks.buffer_create,
+    buffer_update: gpu3d_hooks.buffer_update,
+    buffer_destroy: gpu3d_hooks.buffer_destroy,
+    sampler_create: gpu3d_hooks.sampler_create,
+    sampler_destroy: gpu3d_hooks.sampler_destroy,
+    pipeline_create: gpu3d_hooks.pipeline_create,
+    pipeline_destroy: gpu3d_hooks.pipeline_destroy,
+    pass_run: gpu3d_hooks.pass_run,
+    reset: gpu3d_hooks.reset,
+  })
+}
+
+/// Restores 3D pass GPU hooks previously captured by `save_gpu3d_hooks` (if any).
+pub fn restore_gpu3d_hooks() -> Unit {
+  guard saved_ext.gpu3d_hooks is Some(saved) else { return }
+  saved_ext.gpu3d_hooks = None
+  gpu3d_hooks.caps = saved.caps
+  gpu3d_hooks.buffer_create = saved.buffer_create
+  gpu3d_hooks.buffer_update = saved.buffer_update
+  gpu3d_hooks.buffer_destroy = saved.buffer_destroy
+  gpu3d_hooks.sampler_create = saved.sampler_create
+  gpu3d_hooks.sampler_destroy = saved.sampler_destroy
+  gpu3d_hooks.pipeline_create = saved.pipeline_create
+  gpu3d_hooks.pipeline_destroy = saved.pipeline_destroy
+  gpu3d_hooks.pass_run = saved.pass_run
+  gpu3d_hooks.reset = saved.reset
 }
 
 /// Installs the active on-demand GPU layer RGBA readback hook alongside `HostExt`.
@@ -1973,6 +2088,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   (native_bridge_hooks.clear_bridges)()
   reset_shader_hooks()
   reset_mesh_hook()
+  reset_gpu3d_hooks()
   reset_mic_hooks()
   reset_layer_read_hook()
   reset_tilt_hooks()
@@ -3797,4 +3913,89 @@ pub fn backdrop_warp_close(id : Int) -> Unit {
   if id > 0 {
     (backdrop_warp_hooks.close)(id)
   }
+}
+
+/// Queries the active host's 3D pass capability bitmask (`gpu3d_cap_*`, `0` when unsupported).
+pub fn gpu3d_caps() -> Int {
+  (gpu3d_hooks.caps)()
+}
+
+/// Creates or replaces a 3D GPU buffer under `id` (`> 0`) with `usage` (`0..3`) and initial `data`.
+pub fn gpu3d_buffer_create(id : Int, usage : Int, data : Bytes) -> Bool {
+  if id <= 0 || usage < 0 || usage > 3 || data.length() <= 0 {
+    return false
+  }
+  (gpu3d_hooks.buffer_create)(id, usage, data)
+}
+
+/// Updates bytes `[offset, offset + data.length())` of 3D GPU buffer `id` (`> 0`).
+pub fn gpu3d_buffer_update(id : Int, offset : Int, data : Bytes) -> Bool {
+  if id <= 0 || offset < 0 || data.length() <= 0 {
+    return false
+  }
+  (gpu3d_hooks.buffer_update)(id, offset, data)
+}
+
+/// Releases 3D GPU buffer `id` (`> 0`), if any.
+pub fn gpu3d_buffer_destroy(id : Int) -> Unit {
+  if id > 0 {
+    (gpu3d_hooks.buffer_destroy)(id)
+  }
+}
+
+/// Creates or replaces a 3D GPU sampler under `id` (`> 0`).
+pub fn gpu3d_sampler_create(
+  id : Int,
+  wrap_s : Int,
+  wrap_t : Int,
+  mag : Int,
+  min : Int,
+  compare : Int,
+) -> Bool {
+  if id <= 0 {
+    return false
+  }
+  (gpu3d_hooks.sampler_create)(id, wrap_s, wrap_t, mag, min, compare)
+}
+
+/// Releases 3D GPU sampler `id` (`> 0`), if any.
+pub fn gpu3d_sampler_destroy(id : Int) -> Unit {
+  if id > 0 {
+    (gpu3d_hooks.sampler_destroy)(id)
+  }
+}
+
+/// Creates or replaces a 3D GPU pipeline under `id` (`> 0`) from serialized `PipelineDesc` bytes.
+pub fn gpu3d_pipeline_create(id : Int, desc : Bytes) -> Bool {
+  if id <= 0 || desc.length() <= 0 {
+    return false
+  }
+  (gpu3d_hooks.pipeline_create)(id, desc)
+}
+
+/// Releases 3D GPU pipeline `id` (`> 0`), if any.
+pub fn gpu3d_pipeline_destroy(id : Int) -> Unit {
+  if id > 0 {
+    (gpu3d_hooks.pipeline_destroy)(id)
+  }
+}
+
+/// Executes a serialized 3D render pass into offscreen layer `target_layer_id` (`> 0`) of physical
+/// dimensions `phys_w x phys_h` with `target_flags` (`gpu3d_target_*`).
+pub fn gpu3d_pass_run(
+  target_layer_id : Int,
+  phys_w : Int,
+  phys_h : Int,
+  target_flags : Int,
+  pass : Bytes,
+) -> Bool {
+  if target_layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || pass.length() <= 0 {
+    return false
+  }
+  (gpu3d_hooks.pass_run)(target_layer_id, phys_w, phys_h, target_flags, pass)
+}
+
+/// Releases all native 3D GPU resources on the active host (called on GPU reset / teardown).
+pub fn gpu3d_reset() -> Unit {
+  (gpu3d_hooks.reset)()
 }

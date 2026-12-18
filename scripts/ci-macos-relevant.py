@@ -99,6 +99,7 @@ APPLE_NATIVE = (
     "packages/film/native/**",
     "packages/film/pion.toml",
     "packages/film/src/film_native.pion",
+    "packages/host_gpu3d/pion.toml",
     "scripts/check-ios-host.sh",
     "scripts/native-fingerprint.py",
     "scripts/native-build-one.sh",

@@ -4883,6 +4883,212 @@ static void test_stale_gpu_record(CAMetalLayer *layer, CAMetalLayer *layer2) {
   if (failed == f0) printf("apple_render_batch_test: stale_gpu_record ok\n");
 }
 
+// ---- GPU 3D set_api (swap refusal + NULL uninstall) & post-pass composite-cache invalidation ----
+static const char *g3d_t_bn(void) { return "test-mock"; }
+static void g3d_t_free(void *p) { free(p); }
+static int64_t g3d_t_adopt(const mb_gpu3d_host_device *h, char **e) {
+  (void)h;
+  (void)e;
+  return 77;
+}
+static int g3d_t_caps(int64_t d, mb_gpu3d_host_caps *o, char **e) {
+  (void)d;
+  (void)e;
+  o->max_texture_dim = 8192;
+  o->msaa_4x = 1;
+  o->float_targets = 1;
+  o->float_msaa = 1;
+  o->depth_resolve_4x = 1;
+  o->bgra8_targets = 1;
+  return 0;
+}
+static void g3d_t_close(int64_t d) { (void)d; }
+static int64_t g3d_t_bnew(int64_t d, int u, const void *p, int64_t l, char **e) {
+  (void)d;
+  (void)u;
+  (void)p;
+  (void)l;
+  (void)e;
+  return 1;
+}
+static int g3d_t_bupd(int64_t d, int64_t b, int64_t o, const void *p, int64_t l, char **e) {
+  (void)d;
+  (void)b;
+  (void)o;
+  (void)p;
+  (void)l;
+  (void)e;
+  return 0;
+}
+static void g3d_t_bdel(int64_t d, int64_t b) {
+  (void)d;
+  (void)b;
+}
+static int64_t g3d_t_twrap(int64_t d, const mb_gpu3d_host_texture *t, char **e) {
+  (void)d;
+  (void)t;
+  (void)e;
+  return 2;
+}
+static void g3d_t_tdel(int64_t d, int64_t t) {
+  (void)d;
+  (void)t;
+}
+static int64_t g3d_t_snew(int64_t d, int a, int b, int c, int f, int g, char **e) {
+  (void)d;
+  (void)a;
+  (void)b;
+  (void)c;
+  (void)f;
+  (void)g;
+  (void)e;
+  return 3;
+}
+static void g3d_t_sdel(int64_t d, int64_t s) {
+  (void)d;
+  (void)s;
+}
+static int64_t g3d_t_rwrap(int64_t d, const mb_gpu3d_host_texture *t, int df, int s, char **e) {
+  (void)d;
+  (void)t;
+  (void)df;
+  (void)s;
+  (void)e;
+  return 4;
+}
+static void g3d_t_rdel(int64_t d, int64_t r) {
+  (void)d;
+  (void)r;
+}
+static int64_t g3d_t_pnew(int64_t d, const void *p, int64_t l, char **e) {
+  (void)d;
+  (void)p;
+  (void)l;
+  (void)e;
+  return 5;
+}
+static void g3d_t_pdel(int64_t d, int64_t p) {
+  (void)d;
+  (void)p;
+}
+static int g3d_t_pass(int64_t d, int64_t rt, const void *p, int64_t l, void *cmd, char **e) {
+  (void)d;
+  (void)rt;
+  (void)p;
+  (void)l;
+  (void)cmd;
+  (void)e;
+  return 0;
+}
+
+static void test_gpu3d_set_api_and_slot_invalidation(void) {
+  int f0 = failed;
+  // Two distinct, 100% valid function tables (verifies N05: swapping tables is refused by guard,
+  // not by mb_gpu3d_api_valid rejecting a zeroed struct).
+  mb_gpu3d_host_api api_a = {
+      .struct_size = sizeof(mb_gpu3d_host_api),
+      .version = 1,
+      .backend_name = g3d_t_bn,
+      .free_fn = g3d_t_free,
+      .device_adopt = g3d_t_adopt,
+      .device_caps = g3d_t_caps,
+      .device_close = g3d_t_close,
+      .buffer_new = g3d_t_bnew,
+      .buffer_update = g3d_t_bupd,
+      .buffer_destroy = g3d_t_bdel,
+      .texture_wrap = g3d_t_twrap,
+      .texture_destroy = g3d_t_tdel,
+      .sampler_new = g3d_t_snew,
+      .sampler_destroy = g3d_t_sdel,
+      .rt_wrap = g3d_t_rwrap,
+      .rt_destroy = g3d_t_rdel,
+      .pipeline_new = g3d_t_pnew,
+      .pipeline_destroy = g3d_t_pdel,
+      .render_pass_host = g3d_t_pass,
+  };
+  mb_gpu3d_host_api api_b = api_a;
+
+  if (!mb_host_gpu3d_set_api(&api_a)) {
+    fprintf(stderr, "gpu3d_set_api: initial install failed\n");
+    failed++;
+    return;
+  }
+  if (!mb_host_gpu3d_set_api(&api_a)) {
+    fprintf(stderr, "gpu3d_set_api: idempotent install failed\n");
+    failed++;
+  }
+  // Create a live buffer on api_a, then attempt to swap to valid api_b -> MUST be refused.
+  uint8_t bdata[4] = {1, 2, 3, 4};
+  if (!mb_host_gpu3d_buffer_create(1, 0, bdata, 4)) {
+    fprintf(stderr, "gpu3d_set_api: buffer_create failed\n");
+    failed++;
+  }
+  if (mb_host_gpu3d_set_api(&api_b) != 0) {
+    fprintf(stderr, "gpu3d_set_api: swapping to a different valid table must be refused\n");
+    failed++;
+  }
+  int32_t counts[5] = {0};
+  mb_host_gpu3d_live_counts(counts);
+  if (counts[0] != 1) {
+    fprintf(stderr, "gpu3d_set_api: live buffer must remain after refused swap (got %d)\n", counts[0]);
+    failed++;
+  }
+
+  // Verify A05: a successful mb_host_gpu3d_pass_run invalidates cached glass slots referencing
+  // target_layer_id, clears kept_ok, and clears shown_ok when rw is active.
+  int32_t test_lid = 4000099;
+  float under_inst[MB_INST];
+  memset(under_inst, 0, sizeof(under_inst));
+  under_inst[20] = (float)(MB_LAYER_TEX + test_lid);
+  GlassSlot saved_slot = slots[0];
+  int saved_kept = kept_ok;
+  int saved_shown = shown_ok;
+  slots[0].valid = 1;
+  slots[0].under = under_inst;
+  slots[0].picked = 1;
+  kept_ok = 1;
+  shown_ok = 1;
+
+  // Minimal valid 0-draw pass blob (12 i32s = 48 bytes)
+  int32_t pass_words[12] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 16, 16, 0};
+  float f1 = 1.0f;
+  memcpy(&pass_words[4], &f1, 4);
+  memcpy(&pass_words[6], &f1, 4);
+  int pass_ok = mb_host_gpu3d_pass_run(test_lid, 16, 16, 0, (const uint8_t *)pass_words, sizeof(pass_words));
+  if (!pass_ok) {
+    fprintf(stderr, "gpu3d_slot_inval: pass_run failed\n");
+    failed++;
+  }
+  if (slots[0].valid != 0 || kept_ok != 0 || (rw && shown_ok != 0)) {
+    fprintf(stderr, "gpu3d_slot_inval: expected slot invalidation (valid=%d kept_ok=%d shown_ok=%d rw=%p)\n",
+            slots[0].valid, kept_ok, shown_ok, (void *)rw);
+    failed++;
+  }
+  slots[0] = saved_slot;
+  kept_ok = saved_kept;
+  shown_ok = saved_shown;
+  mb_host_layer_destroy(test_lid);
+
+  // NULL uninstall clears native tables and allows installing api_b cleanly.
+  if (!mb_host_gpu3d_set_api(NULL)) {
+    fprintf(stderr, "gpu3d_set_api: NULL uninstall failed\n");
+    failed++;
+  }
+  mb_host_gpu3d_live_counts(counts);
+  if (counts[0] != 0 || counts[3] != 0) {
+    fprintf(stderr, "gpu3d_set_api: NULL uninstall left live objects (%d, %d)\n", counts[0], counts[3]);
+    failed++;
+  }
+  if (!mb_host_gpu3d_set_api(&api_b)) {
+    fprintf(stderr, "gpu3d_set_api: reinstall after NULL uninstall failed\n");
+    failed++;
+  }
+  (void)mb_host_gpu3d_set_api(NULL);
+  if (failed == f0) {
+    printf("apple_render_batch_test: gpu3d_set_api_and_slot_invalidation ok\n");
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -4947,6 +5153,7 @@ int main(void) {
     test_single_cb_partial_and_rp_reuse(layer);
     test_fused_scan();
     test_inst_buf_zero_copy(layer);
+    test_gpu3d_set_api_and_slot_invalidation();
   }
   if (failed) {
     fprintf(stderr, "apple_render_batch_test: %d failed\n", failed);

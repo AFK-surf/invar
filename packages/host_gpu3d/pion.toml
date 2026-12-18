@@ -1,0 +1,14 @@
+[package]
+name = "host_gpu3d"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+host = { path = "../host" }
+gpu = { git = "https://github.com/AFK-surf/pion-native.git", tag = "gpu-v0.3.0", subdir = "packages/gpu" }
+
+[dev-dependencies]
+film = { path = "../film" }
+hostapi = { path = "../hostapi" }
+ui = { path = "../ui" }
+view = { path = "../view" }

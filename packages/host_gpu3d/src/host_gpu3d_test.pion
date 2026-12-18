@@ -1,0 +1,1772 @@
+import "film"
+import "gpu"
+import "host"
+import "hostapi"
+import "ui"
+import "view"
+
+fn quad_uv_layout() -> ui::Gpu3dVertexLayout {
+  ui::Gpu3dVertexLayout::{
+    stride: 16,
+    attrs: [
+      ui::Gpu3dVertexAttr::{ location: 0, format: ui::Gpu3dVertexFormat::Float32x2, offset: 0 },
+      ui::Gpu3dVertexAttr::{ location: 1, format: ui::Gpu3dVertexFormat::Float32x2, offset: 8 },
+    ],
+  }
+}
+
+fn h3d_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("host_gpu3d_test failed: " + msg)
+  }
+}
+
+fn pack_f32s(vals : Array[Float]) -> Bytes {
+  let b = Bytes::new(vals.length() * 4)
+  for i, v in vals {
+    b.write_f32_le(i * 4, v)
+  }
+  b
+}
+
+fn half_to_u8(h : Int) -> Int {
+  let sign = (h >> 15) & 1
+  let exp = (h >> 10) & 31
+  let mant = h & 1023
+  if sign != 0 {
+    return 0
+  }
+  if exp == 31 {
+    return if mant != 0 { 0 } else { 255 }
+  }
+  let mut f = 0.0
+  if exp == 0 {
+    f = mant.to_double() / 16777216.0
+  } else {
+    let mut scale = 1.0
+    let shift = exp - 15
+    if shift >= 0 {
+      for _ in 0..<shift {
+        scale = scale * 2.0
+      }
+    } else {
+      for _ in 0..<(-shift) {
+        scale = scale * 0.5
+      }
+    }
+    f = (1.0 + mant.to_double() / 1024.0) * scale
+  }
+  if f <= 0.0 {
+    0
+  } else if f >= 1.0 {
+    255
+  } else {
+    (f * 255.0 + 0.5).floor().to_int()
+  }
+}
+
+fn assert_rgba_exact(got : FixedArray[Byte], expected : Bytes, label : String) -> Unit {
+  h3d_check(got.length() == expected.length(), label + ": length mismatch")
+  for i in 0..<got.length() {
+    let a = got[i].to_int()
+    let b = expected[i].to_int()
+    if a != b {
+      panic(label + ": byte mismatch at " + i.to_string() + " got=" + a.to_string() + " exp=" + b.to_string())
+    }
+  }
+}
+
+fn assert_f16_rgba_exact(got : FixedArray[Byte], expected_f16 : Bytes, label : String) -> Unit {
+  h3d_check(got.length() * 2 == expected_f16.length(), label + ": f16 length mismatch")
+  for i in 0..<got.length() {
+    let lo = expected_f16[i * 2].to_int() & 255
+    let hi = expected_f16[i * 2 + 1].to_int() & 255
+    let exp_u8 = half_to_u8(lo | (hi << 8))
+    let got_u8 = got[i].to_int() & 255
+    if got_u8 != exp_u8 {
+      panic(label + ": f16 byte mismatch at " + i.to_string() + " got=" + got_u8.to_string() + " exp=" + exp_u8.to_string())
+    }
+  }
+}
+
+// Returns `false` on platforms without host-adopted 3D support (e.g. Linux CI) so tests skip cleanly.
+fn setup_host_metal() -> Bool {
+  host::install()
+  let _ = host::init_offscreen(128.0, 128.0, 1.0)
+  if !install() {
+    return false
+  }
+  ui::gpu3d_supported()
+}
+
+let msl_color_3d : String =
+"#include <metal_stdlib>\n" +
+"using namespace metal;\n" +
+"struct VIn { float3 pos [[attribute(0)]]; float4 col [[attribute(1)]]; };\n" +
+"struct VOut { float4 pos [[position]]; float4 col; };\n" +
+"vertex VOut vs_main(VIn in [[stage_in]]) {\n" +
+"  VOut o; o.pos = float4(in.pos, 1.0); o.col = in.col; return o;\n" +
+"}\n" +
+"fragment float4 fs_main(VOut in [[stage_in]]) { return in.col; }\n"
+
+let msl_instanced_mat4 : String =
+"#include <metal_stdlib>\n" +
+"using namespace metal;\n" +
+"struct VIn {\n" +
+"  float3 pos [[attribute(0)]];\n" +
+"  float4 c0 [[attribute(1)]];\n" +
+"  float4 c1 [[attribute(2)]];\n" +
+"  float4 c2 [[attribute(3)]];\n" +
+"  float4 c3 [[attribute(4)]];\n" +
+"  float4 col [[attribute(5)]];\n" +
+"};\n" +
+"struct VOut { float4 pos [[position]]; float4 col; };\n" +
+"vertex VOut vs_main(VIn in [[stage_in]]) {\n" +
+"  float4x4 m = float4x4(in.c0, in.c1, in.c2, in.c3);\n" +
+"  VOut o; o.pos = m * float4(in.pos, 1.0); o.col = in.col; return o;\n" +
+"}\n" +
+"fragment float4 fs_main(VOut in [[stage_in]]) { return in.col; }\n"
+
+let msl_sample_tex : String =
+"#include <metal_stdlib>\n" +
+"using namespace metal;\n" +
+"struct VIn { float2 pos [[attribute(0)]]; float2 uv [[attribute(1)]]; };\n" +
+"struct VOut { float4 pos [[position]]; float2 uv; };\n" +
+"vertex VOut vs_main(VIn in [[stage_in]]) {\n" +
+"  VOut o; o.pos = float4(in.pos, 0.0, 1.0); o.uv = in.uv; return o;\n" +
+"}\n" +
+"fragment float4 fs_main(VOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n" +
+"  return t.sample(s, in.uv);\n" +
+"}\n"
+
+fn color_3d_layout() -> ui::Gpu3dVertexLayout {
+  ui::Gpu3dVertexLayout::{
+    stride: 28,
+    attrs: [
+      ui::Gpu3dVertexAttr::{ location: 0, format: ui::Gpu3dVertexFormat::Float32x3, offset: 0 },
+      ui::Gpu3dVertexAttr::{ location: 1, format: ui::Gpu3dVertexFormat::Float32x4, offset: 12 },
+    ],
+  }
+}
+
+test "host_gpu3d: byte-exact parity with standalone gpu (depth, 4x MSAA, instanced mat4, sample ShaderTarget, float16, blend)" {
+  host::install()
+  let _ = host::init_offscreen(128.0, 128.0, 1.0)
+  let _ = host::install_gpu3d_api(ptr_null())
+  h3d_check(!ui::gpu3d_supported(), "must be unsupported before host_gpu3d::install()")
+
+  if !setup_host_metal() {
+    return
+  }
+  let dev = match gpu::Device::new_headless() {
+    Ok(d) => d
+    Err(e) => panic("gpu Device::new_headless failed: " + e.message())
+  }
+  let w = 64
+  let h = 64
+
+  // --- 1. Depth-tested overlapping triangles (1x RGBA8) ---
+  let depth_verts = pack_f32s([
+    -0.8, -0.8, 0.8, 1.0, 0.0, 0.0, 1.0,
+    0.8, -0.8, 0.8, 1.0, 0.0, 0.0, 1.0,
+    0.0, 0.8, 0.8, 1.0, 0.0, 0.0, 1.0,
+    -0.6, 0.6, 0.2, 0.0, 1.0, 0.0, 1.0,
+    0.6, 0.6, 0.2, 0.0, 1.0, 0.0, 1.0,
+    0.0, -0.6, 0.2, 0.0, 1.0, 0.0, 1.0,
+    -0.9, -0.9, 0.9, 0.0, 0.0, 1.0, 1.0,
+    0.9, -0.9, 0.9, 0.0, 0.0, 1.0, 1.0,
+    0.0, 0.9, 0.9, 0.0, 0.0, 1.0, 1.0,
+  ])
+  let g_rt1 = match dev.create_render_target(w, h, gpu::TextureFormat::Rgba8Unorm, true, 1) {
+    Ok(r) => r
+    Err(e) => panic(e.message())
+  }
+  let g_vb1 = match dev.create_buffer(gpu::BufferUsage::Vertex, depth_verts) {
+    Ok(b) => b
+    Err(e) => panic(e.message())
+  }
+  let g_pipe1 = match dev.create_pipeline(gpu::PipelineDesc::{
+    glsl_vertex: "",
+    glsl_fragment: "",
+    msl_source: msl_color_3d,
+    msl_vertex_entry: "vs_main",
+    msl_fragment_entry: "fs_main",
+    uniform_blocks: [],
+    texture_bindings: [],
+    vertex_layout: gpu::VertexBufferLayout::{
+      stride: 28,
+      attrs: [
+        gpu::VertexAttr::{ location: 0, format: gpu::VertexFormat::Float32x3, offset: 0 },
+        gpu::VertexAttr::{ location: 1, format: gpu::VertexFormat::Float32x4, offset: 12 },
+      ],
+    },
+    color_format: gpu::TextureFormat::Rgba8Unorm,
+    has_depth: true,
+    sample_count: 1,
+    topology: gpu::PrimitiveTopology::TriangleList,
+    cull_mode: gpu::CullMode::None,
+    front_face: gpu::FrontFace::Ccw,
+    depth_state: gpu::DepthState::{ test_enabled: true, write_enabled: true, compare: gpu::CompareFunc::Less },
+    blend_state: gpu::BlendState::{
+      enabled: false,
+      src_rgb: gpu::BlendFactor::One,
+      dst_rgb: gpu::BlendFactor::Zero,
+      op_rgb: gpu::BlendOp::Add,
+      src_alpha: gpu::BlendFactor::One,
+      dst_alpha: gpu::BlendFactor::Zero,
+      op_alpha: gpu::BlendOp::Add,
+    },
+  }) {
+    Ok(p) => p
+    Err(e) => panic(e.message())
+  }
+  let _ = match dev.render_pass(
+    g_rt1,
+    gpu::RenderPassDesc::{
+      clear_color: Some((0.05, 0.1, 0.15, 1.0)),
+      clear_depth: Some(1.0),
+      viewport_x: 0,
+      viewport_y: 0,
+      viewport_w: w,
+      viewport_h: h,
+    },
+    [gpu::DrawCall::{
+      pipeline: g_pipe1,
+      vertex_buffer: g_vb1,
+      index_buffer: None,
+      index_is_u32: false,
+      count: 9,
+      first: 0,
+      uniforms: [],
+      textures: [],
+      scissor: None,
+    }],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message())
+  }
+  let exp1 = match dev.read_rgba8(g_rt1) {
+    Ok(b) => b
+    Err(e) => panic(e.message())
+  }
+
+  let u_t1 = ui::ShaderTarget::new(w, h)
+  let u_vb1 = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, depth_verts) {
+    Some(b) => b
+    None => panic("u_vb1")
+  }
+  let u_pipe1 = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    vertex_layout: color_3d_layout(),
+    has_depth: true,
+    depth_state: ui::Gpu3dDepthState::less(),
+  }) {
+    Some(p) => p
+    None => panic("u_pipe1")
+  }
+  h3d_check(
+    u_t1.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: true,
+      sample_count: 1,
+      clear_color: Some((0.05, 0.1, 0.15, 1.0)),
+      clear_depth: Some(1.0),
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: u_pipe1,
+        vertex_buffers: [u_vb1],
+        index_buffer: None,
+        count: 9,
+        first: 0,
+        instance_count: 1,
+        uniforms: [],
+        textures: [],
+        scissor: None,
+      }],
+    }),
+    "depth draw_3d failed",
+  )
+  match u_t1.read_rgba() {
+    Some((_, _, got1)) => assert_rgba_exact(got1, exp1, "parity_depth_1x")
+    None => panic("read_rgba 1 failed")
+  }
+
+  // --- 2. 4x MSAA + depth ---
+  let g_rt4 = match dev.create_render_target(w, h, gpu::TextureFormat::Rgba8Unorm, true, 4) {
+    Ok(r) => r
+    Err(e) => panic(e.message())
+  }
+  let g_pipe4 = match dev.create_pipeline(gpu::PipelineDesc::{
+    glsl_vertex: "",
+    glsl_fragment: "",
+    msl_source: msl_color_3d,
+    msl_vertex_entry: "vs_main",
+    msl_fragment_entry: "fs_main",
+    uniform_blocks: [],
+    texture_bindings: [],
+    vertex_layout: gpu::VertexBufferLayout::{
+      stride: 28,
+      attrs: [
+        gpu::VertexAttr::{ location: 0, format: gpu::VertexFormat::Float32x3, offset: 0 },
+        gpu::VertexAttr::{ location: 1, format: gpu::VertexFormat::Float32x4, offset: 12 },
+      ],
+    },
+    color_format: gpu::TextureFormat::Rgba8Unorm,
+    has_depth: true,
+    sample_count: 4,
+    topology: gpu::PrimitiveTopology::TriangleList,
+    cull_mode: gpu::CullMode::None,
+    front_face: gpu::FrontFace::Ccw,
+    depth_state: gpu::DepthState::{ test_enabled: true, write_enabled: true, compare: gpu::CompareFunc::Less },
+    blend_state: gpu::BlendState::{
+      enabled: false,
+      src_rgb: gpu::BlendFactor::One,
+      dst_rgb: gpu::BlendFactor::Zero,
+      op_rgb: gpu::BlendOp::Add,
+      src_alpha: gpu::BlendFactor::One,
+      dst_alpha: gpu::BlendFactor::Zero,
+      op_alpha: gpu::BlendOp::Add,
+    },
+  }) {
+    Ok(p) => p
+    Err(e) => panic(e.message())
+  }
+  let _ = match dev.render_pass(
+    g_rt4,
+    gpu::RenderPassDesc::{
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: Some(1.0),
+      viewport_x: 0,
+      viewport_y: 0,
+      viewport_w: w,
+      viewport_h: h,
+    },
+    [gpu::DrawCall::{
+      pipeline: g_pipe4,
+      vertex_buffer: g_vb1,
+      index_buffer: None,
+      index_is_u32: false,
+      count: 9,
+      first: 0,
+      uniforms: [],
+      textures: [],
+      scissor: None,
+    }],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message())
+  }
+  let exp4 = match dev.read_rgba8(g_rt4) {
+    Ok(b) => b
+    Err(e) => panic(e.message())
+  }
+
+  let u_t4 = ui::ShaderTarget::new(w, h)
+  let u_pipe4 = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    vertex_layout: color_3d_layout(),
+    has_depth: true,
+    sample_count: 4,
+    depth_state: ui::Gpu3dDepthState::less(),
+  }) {
+    Some(p) => p
+    None => panic("u_pipe4")
+  }
+  h3d_check(
+    u_t4.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: true,
+      sample_count: 4,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: Some(1.0),
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: u_pipe4,
+        vertex_buffers: [u_vb1],
+        index_buffer: None,
+        count: 9,
+        first: 0,
+        instance_count: 1,
+        uniforms: [],
+        textures: [],
+        scissor: None,
+      }],
+    }),
+    "msaa4 draw_3d failed",
+  )
+  match u_t4.read_rgba() {
+    Some((_, _, got4)) => assert_rgba_exact(got4, exp4, "parity_msaa_4x")
+    None => panic("read_rgba 4 failed")
+  }
+
+  // --- 3. Multi-stream instancing (per-instance mat4 + color) ---
+  let unit_tri = pack_f32s([-0.3, -0.3, 0.5, 0.3, -0.3, 0.5, 0.0, 0.3, 0.5])
+  let inst_data = pack_f32s([
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -0.45, -0.45, 0.0, 1.0, 1.0, 0.2, 0.1, 1.0,
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.45, -0.45, 0.0, 1.0, 0.1, 0.9, 0.2, 1.0,
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -0.45, 0.45, 0.0, 1.0, 0.2, 0.3, 1.0, 1.0,
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.45, 0.45, 0.0, 1.0, 1.0, 0.9, 0.1, 1.0,
+  ])
+  let g_vb_tri = match dev.create_buffer(gpu::BufferUsage::Vertex, unit_tri) {
+    Ok(b) => b
+    Err(e) => panic(e.message())
+  }
+  let g_vb_inst = match dev.create_buffer(gpu::BufferUsage::Vertex, inst_data) {
+    Ok(b) => b
+    Err(e) => panic(e.message())
+  }
+  let g_pipe_inst = match dev.create_pipeline_with(
+    gpu::PipelineDesc::{
+      glsl_vertex: "",
+      glsl_fragment: "",
+      msl_source: msl_instanced_mat4,
+      msl_vertex_entry: "vs_main",
+      msl_fragment_entry: "fs_main",
+      uniform_blocks: [],
+      texture_bindings: [],
+      vertex_layout: gpu::VertexBufferLayout::{ stride: 12, attrs: [] },
+      color_format: gpu::TextureFormat::Rgba8Unorm,
+      has_depth: false,
+      sample_count: 1,
+      topology: gpu::PrimitiveTopology::TriangleList,
+      cull_mode: gpu::CullMode::None,
+      front_face: gpu::FrontFace::Ccw,
+      depth_state: gpu::DepthState::{ test_enabled: false, write_enabled: false, compare: gpu::CompareFunc::None },
+      blend_state: gpu::BlendState::{
+        enabled: false,
+        src_rgb: gpu::BlendFactor::One,
+        dst_rgb: gpu::BlendFactor::Zero,
+        op_rgb: gpu::BlendOp::Add,
+        src_alpha: gpu::BlendFactor::One,
+        dst_alpha: gpu::BlendFactor::Zero,
+        op_alpha: gpu::BlendOp::Add,
+      },
+    },
+    gpu::PipelineOptions::{
+      polygon_offset_enabled: false,
+      polygon_offset_factor: 0.0,
+      polygon_offset_units: 0.0,
+      vertex_streams: [
+        gpu::VertexStream::{
+          stride: 12,
+          step_mode: gpu::VertexStepMode::Vertex,
+          attrs: [gpu::VertexAttr::{ location: 0, format: gpu::VertexFormat::Float32x3, offset: 0 }],
+        },
+        gpu::VertexStream::{
+          stride: 80,
+          step_mode: gpu::VertexStepMode::Instance,
+          attrs: [
+            gpu::VertexAttr::{ location: 1, format: gpu::VertexFormat::Float32x4, offset: 0 },
+            gpu::VertexAttr::{ location: 2, format: gpu::VertexFormat::Float32x4, offset: 16 },
+            gpu::VertexAttr::{ location: 3, format: gpu::VertexFormat::Float32x4, offset: 32 },
+            gpu::VertexAttr::{ location: 4, format: gpu::VertexFormat::Float32x4, offset: 48 },
+            gpu::VertexAttr::{ location: 5, format: gpu::VertexFormat::Float32x4, offset: 64 },
+          ],
+        },
+      ],
+    },
+  ) {
+    Ok(p) => p
+    Err(e) => panic(e.message())
+  }
+  let g_rt_inst = match dev.create_render_target(w, h, gpu::TextureFormat::Rgba8Unorm, false, 1) {
+    Ok(r) => r
+    Err(e) => panic(e.message())
+  }
+  let _ = match dev.render_pass_instanced(
+    g_rt_inst,
+    gpu::RenderPassDesc::{
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: None,
+      viewport_x: 0,
+      viewport_y: 0,
+      viewport_w: w,
+      viewport_h: h,
+    },
+    [gpu::InstancedDraw::{
+      call: gpu::DrawCall::{
+        pipeline: g_pipe_inst,
+        vertex_buffer: g_vb_tri,
+        index_buffer: None,
+        index_is_u32: false,
+        count: 3,
+        first: 0,
+        uniforms: [],
+        textures: [],
+        scissor: None,
+      },
+      extra_vertex_buffers: [g_vb_inst],
+      instance_count: 4,
+    }],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message())
+  }
+  let exp_inst = match dev.read_rgba8(g_rt_inst) {
+    Ok(b) => b
+    Err(e) => panic(e.message())
+  }
+
+  let u_vb_tri = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, unit_tri) {
+    Some(b) => b
+    None => panic("u_vb_tri")
+  }
+  let u_vb_inst = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, inst_data) {
+    Some(b) => b
+    None => panic("u_vb_inst")
+  }
+  let u_pipe_inst = match ui::Gpu3dPipeline::new(
+    ui::Gpu3dPipelineDesc::{
+      ..ui::Gpu3dPipelineDesc::default(),
+      shader: ui::Gpu3dShaderSource::per_backend(msl=msl_instanced_mat4),
+      vertex_layout: ui::Gpu3dVertexLayout::{ stride: 12, attrs: [] },
+    },
+    options=Some(ui::Gpu3dPipelineOptions::{
+      ..ui::Gpu3dPipelineOptions::default(),
+      vertex_streams: [
+        ui::Gpu3dVertexStream::{
+          stride: 12,
+          step_mode: ui::Gpu3dVertexStepMode::Vertex,
+          attrs: [ui::Gpu3dVertexAttr::{ location: 0, format: ui::Gpu3dVertexFormat::Float32x3, offset: 0 }],
+        },
+        ui::Gpu3dVertexStream::{
+          stride: 80,
+          step_mode: ui::Gpu3dVertexStepMode::Instance,
+          attrs: [
+            ui::Gpu3dVertexAttr::{ location: 1, format: ui::Gpu3dVertexFormat::Float32x4, offset: 0 },
+            ui::Gpu3dVertexAttr::{ location: 2, format: ui::Gpu3dVertexFormat::Float32x4, offset: 16 },
+            ui::Gpu3dVertexAttr::{ location: 3, format: ui::Gpu3dVertexFormat::Float32x4, offset: 32 },
+            ui::Gpu3dVertexAttr::{ location: 4, format: ui::Gpu3dVertexFormat::Float32x4, offset: 48 },
+            ui::Gpu3dVertexAttr::{ location: 5, format: ui::Gpu3dVertexFormat::Float32x4, offset: 64 },
+          ],
+        },
+      ],
+    }),
+  ) {
+    Some(p) => p
+    None => panic("u_pipe_inst")
+  }
+  let u_t_inst = ui::ShaderTarget::new(w, h)
+  h3d_check(
+    u_t_inst.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: false,
+      sample_count: 1,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: None,
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: u_pipe_inst,
+        vertex_buffers: [u_vb_tri, u_vb_inst],
+        index_buffer: None,
+        count: 3,
+        first: 0,
+        instance_count: 4,
+        uniforms: [],
+        textures: [],
+        scissor: None,
+      }],
+    }),
+    "instanced draw_3d failed",
+  )
+  match u_t_inst.read_rgba() {
+    Some((_, _, got_inst)) => assert_rgba_exact(got_inst, exp_inst, "parity_instanced_mat4")
+    None => panic("read_rgba inst failed")
+  }
+
+  // --- 4. Sampling another ShaderTarget (also verify input texture is not retained across passes) ---
+  let quad = pack_f32s([
+    -1.0, -1.0, 0.0, 1.0,
+    1.0, -1.0, 1.0, 1.0,
+    -1.0, 1.0, 0.0, 0.0,
+    -1.0, 1.0, 0.0, 0.0,
+    1.0, -1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 0.0,
+  ])
+  let g_vb_quad = match dev.create_buffer(gpu::BufferUsage::Vertex, quad) {
+    Ok(b) => b
+    Err(e) => panic(e.message())
+  }
+  let g_samp = match dev.create_sampler(gpu::SamplerDesc::{
+    wrap_s: gpu::AddressMode::ClampToEdge,
+    wrap_t: gpu::AddressMode::ClampToEdge,
+    mag_filter: gpu::FilterMode::Nearest,
+    min_filter: gpu::FilterMode::Nearest,
+    compare: gpu::CompareFunc::None,
+  }) {
+    Ok(s) => s
+    Err(e) => panic(e.message())
+  }
+  let g_pipe_tex = match dev.create_pipeline(gpu::PipelineDesc::{
+    glsl_vertex: "",
+    glsl_fragment: "",
+    msl_source: msl_sample_tex,
+    msl_vertex_entry: "vs_main",
+    msl_fragment_entry: "fs_main",
+    uniform_blocks: [],
+    texture_bindings: [(0, 0, "t")],
+    vertex_layout: gpu::VertexBufferLayout::{
+      stride: 16,
+      attrs: [
+        gpu::VertexAttr::{ location: 0, format: gpu::VertexFormat::Float32x2, offset: 0 },
+        gpu::VertexAttr::{ location: 1, format: gpu::VertexFormat::Float32x2, offset: 8 },
+      ],
+    },
+    color_format: gpu::TextureFormat::Rgba8Unorm,
+    has_depth: false,
+    sample_count: 1,
+    topology: gpu::PrimitiveTopology::TriangleList,
+    cull_mode: gpu::CullMode::None,
+    front_face: gpu::FrontFace::Ccw,
+    depth_state: gpu::DepthState::{ test_enabled: false, write_enabled: false, compare: gpu::CompareFunc::None },
+    blend_state: gpu::BlendState::{
+      enabled: false,
+      src_rgb: gpu::BlendFactor::One,
+      dst_rgb: gpu::BlendFactor::Zero,
+      op_rgb: gpu::BlendOp::Add,
+      src_alpha: gpu::BlendFactor::One,
+      dst_alpha: gpu::BlendFactor::Zero,
+      op_alpha: gpu::BlendOp::Add,
+    },
+  }) {
+    Ok(p) => p
+    Err(e) => panic(e.message())
+  }
+  let g_rt_dst = match dev.create_render_target(w, h, gpu::TextureFormat::Rgba8Unorm, false, 1) {
+    Ok(r) => r
+    Err(e) => panic(e.message())
+  }
+  let g_src_tex = match dev.render_target_texture(g_rt_inst) {
+    Ok(t) => t
+    Err(e) => panic(e.message())
+  }
+  let _ = match dev.render_pass(
+    g_rt_dst,
+    gpu::RenderPassDesc::{
+      clear_color: Some((0.0, 0.0, 0.0, 0.0)),
+      clear_depth: None,
+      viewport_x: 0,
+      viewport_y: 0,
+      viewport_w: w,
+      viewport_h: h,
+    },
+    [gpu::DrawCall::{
+      pipeline: g_pipe_tex,
+      vertex_buffer: g_vb_quad,
+      index_buffer: None,
+      index_is_u32: false,
+      count: 6,
+      first: 0,
+      uniforms: [],
+      textures: [(0, 0, g_src_tex, g_samp)],
+      scissor: None,
+    }],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message())
+  }
+  let exp_tex = match dev.read_rgba8(g_rt_dst) {
+    Ok(b) => b
+    Err(e) => panic(e.message())
+  }
+
+  let u_vb_quad = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, quad) {
+    Some(b) => b
+    None => panic("u_vb_quad")
+  }
+  let u_samp = match ui::Gpu3dSampler::new(ui::Gpu3dSamplerDesc::{
+    wrap_s: ui::Gpu3dAddressMode::ClampToEdge,
+    wrap_t: ui::Gpu3dAddressMode::ClampToEdge,
+    mag_filter: ui::Gpu3dFilterMode::Nearest,
+    min_filter: ui::Gpu3dFilterMode::Nearest,
+    compare: ui::Gpu3dCompareFunc::None,
+  }) {
+    Some(s) => s
+    None => panic("u_samp")
+  }
+  let u_pipe_tex = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_sample_tex),
+    texture_bindings: [(0, 0, "t")],
+    vertex_layout: ui::Gpu3dVertexLayout::{
+      stride: 16,
+      attrs: [
+        ui::Gpu3dVertexAttr::{ location: 0, format: ui::Gpu3dVertexFormat::Float32x2, offset: 0 },
+        ui::Gpu3dVertexAttr::{ location: 1, format: ui::Gpu3dVertexFormat::Float32x2, offset: 8 },
+      ],
+    },
+  }) {
+    Some(p) => p
+    None => panic("u_pipe_tex")
+  }
+  let u_t_dst = ui::ShaderTarget::new(w, h)
+  h3d_check(
+    u_t_dst.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: false,
+      sample_count: 1,
+      clear_color: Some((0.0, 0.0, 0.0, 0.0)),
+      clear_depth: None,
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: u_pipe_tex,
+        vertex_buffers: [u_vb_quad],
+        index_buffer: None,
+        count: 6,
+        first: 0,
+        instance_count: 1,
+        uniforms: [],
+        textures: [(0, 0, u_t_inst.texture_id(), u_samp)],
+        scissor: None,
+      }],
+    }),
+    "sample ShaderTarget draw_3d failed",
+  )
+  let (_, _, _, _, live_texs_after_sample) = host::gpu3d_live_counts()
+  h3d_check(live_texs_after_sample == 0, "input texture wrappers must not be retained across passes")
+  match u_t_dst.read_rgba() {
+    Some((_, _, got_tex)) => assert_rgba_exact(got_tex, exp_tex, "parity_sample_shader_target")
+    None => panic("read_rgba tex failed")
+  }
+
+  // --- 5. Float16 target (HDR > 1.0 and negative values, raw f16 byte-exact parity) ---
+  let hdr_verts = pack_f32s([
+    -0.8, -0.8, 0.0, 2.5, -0.75, 12.25, 1.0,
+    0.8, -0.8, 0.0, -1.5, 3.25, 0.5, 1.0,
+    0.0, 0.8, 0.0, 0.25, 1.75, -2.5, 1.0,
+  ])
+  let g_vb_hdr = match dev.create_buffer(gpu::BufferUsage::Vertex, hdr_verts) {
+    Ok(b) => b
+    Err(e) => panic(e.message())
+  }
+  let u_vb_hdr = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, hdr_verts) {
+    Some(b) => b
+    None => panic("u_vb_hdr")
+  }
+  let g_rt_f16 = match dev.create_render_target(w, h, gpu::TextureFormat::Rgba16Float, false, 1) {
+    Ok(r) => r
+    Err(e) => panic(e.message())
+  }
+  let g_pipe_f16 = match dev.create_pipeline(gpu::PipelineDesc::{
+    glsl_vertex: "",
+    glsl_fragment: "",
+    msl_source: msl_color_3d,
+    msl_vertex_entry: "vs_main",
+    msl_fragment_entry: "fs_main",
+    uniform_blocks: [],
+    texture_bindings: [],
+    vertex_layout: gpu::VertexBufferLayout::{
+      stride: 28,
+      attrs: [
+        gpu::VertexAttr::{ location: 0, format: gpu::VertexFormat::Float32x3, offset: 0 },
+        gpu::VertexAttr::{ location: 1, format: gpu::VertexFormat::Float32x4, offset: 12 },
+      ],
+    },
+    color_format: gpu::TextureFormat::Rgba16Float,
+    has_depth: false,
+    sample_count: 1,
+    topology: gpu::PrimitiveTopology::TriangleList,
+    cull_mode: gpu::CullMode::None,
+    front_face: gpu::FrontFace::Ccw,
+    depth_state: gpu::DepthState::{ test_enabled: false, write_enabled: false, compare: gpu::CompareFunc::None },
+    blend_state: gpu::BlendState::{
+      enabled: false,
+      src_rgb: gpu::BlendFactor::One,
+      dst_rgb: gpu::BlendFactor::Zero,
+      op_rgb: gpu::BlendOp::Add,
+      src_alpha: gpu::BlendFactor::One,
+      dst_alpha: gpu::BlendFactor::Zero,
+      op_alpha: gpu::BlendOp::Add,
+    },
+  }) {
+    Ok(p) => p
+    Err(e) => panic(e.message())
+  }
+  let _ = match dev.render_pass(
+    g_rt_f16,
+    gpu::RenderPassDesc::{
+      clear_color: Some((-0.5, 2.25, 0.75, 1.5)),
+      clear_depth: None,
+      viewport_x: 0,
+      viewport_y: 0,
+      viewport_w: w,
+      viewport_h: h,
+    },
+    [gpu::DrawCall::{
+      pipeline: g_pipe_f16,
+      vertex_buffer: g_vb_hdr,
+      index_buffer: None,
+      index_is_u32: false,
+      count: 3,
+      first: 0,
+      uniforms: [],
+      textures: [],
+      scissor: None,
+    }],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message())
+  }
+  let exp_f16 = match dev.read_rgba16f(g_rt_f16) {
+    Ok(b) => b
+    Err(e) => panic(e.message())
+  }
+
+  let u_t_f16 = ui::ShaderTarget::new(w, h, float16=true)
+  let u_pipe_f16 = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    vertex_layout: color_3d_layout(),
+    color_format: ui::Gpu3dTargetFormat::Rgba16Float,
+  }) {
+    Some(p) => p
+    None => panic("u_pipe_f16")
+  }
+  h3d_check(
+    u_t_f16.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      clear_color: Some((-0.5, 2.25, 0.75, 1.5)),
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: u_pipe_f16,
+        vertex_buffers: [u_vb_hdr],
+        count: 3,
+      }],
+    }),
+    "f16 draw_3d failed",
+  )
+  // Unpack exact raw IEEE 754 binary16 bytes (R,G in pass A; B,A in pass B) into RGBA8
+  // so every single f16 bit (including HDR > 1.0 and negative values) is verified byte-for-byte.
+  let msl_unpack_rg : String =
+  "#include <metal_stdlib>\n" +
+  "using namespace metal;\n" +
+  "struct VIn { float2 pos [[attribute(0)]]; float2 uv [[attribute(1)]]; };\n" +
+  "struct VOut { float4 pos [[position]]; float2 uv; };\n" +
+  "vertex VOut vs_main(VIn in [[stage_in]]) { VOut o; o.pos = float4(in.pos, 0.0, 1.0); o.uv = in.uv; return o; }\n" +
+  "fragment float4 fs_main(VOut in [[stage_in]], texture2d<half> t [[texture(0)]], sampler s [[sampler(0)]]) {\n" +
+  "  uint2 xy = uint2(in.pos.xy);\n" +
+  "  half4 v = t.read(xy);\n" +
+  "  ushort r = as_type<ushort>(v.r); ushort g = as_type<ushort>(v.g);\n" +
+  "  return float4(float(r & 0xFFu)/255.0, float((r >> 8) & 0xFFu)/255.0, float(g & 0xFFu)/255.0, float((g >> 8) & 0xFFu)/255.0);\n" +
+  "}\n"
+  let msl_unpack_ba : String =
+  "#include <metal_stdlib>\n" +
+  "using namespace metal;\n" +
+  "struct VIn { float2 pos [[attribute(0)]]; float2 uv [[attribute(1)]]; };\n" +
+  "struct VOut { float4 pos [[position]]; float2 uv; };\n" +
+  "vertex VOut vs_main(VIn in [[stage_in]]) { VOut o; o.pos = float4(in.pos, 0.0, 1.0); o.uv = in.uv; return o; }\n" +
+  "fragment float4 fs_main(VOut in [[stage_in]], texture2d<half> t [[texture(0)]], sampler s [[sampler(0)]]) {\n" +
+  "  uint2 xy = uint2(in.pos.xy);\n" +
+  "  half4 v = t.read(xy);\n" +
+  "  ushort b = as_type<ushort>(v.b); ushort a = as_type<ushort>(v.a);\n" +
+  "  return float4(float(b & 0xFFu)/255.0, float((b >> 8) & 0xFFu)/255.0, float(a & 0xFFu)/255.0, float((a >> 8) & 0xFFu)/255.0);\n" +
+  "}\n"
+  let u_pipe_rg = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_unpack_rg),
+    texture_bindings: [(0, 0, "u_tex")],
+    vertex_layout: quad_uv_layout(),
+  }) {
+    Some(p) => p
+    None => panic("u_pipe_rg")
+  }
+  let u_pipe_ba = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_unpack_ba),
+    texture_bindings: [(0, 0, "u_tex")],
+    vertex_layout: quad_uv_layout(),
+  }) {
+    Some(p) => p
+    None => panic("u_pipe_ba")
+  }
+  let u_t_rg = ui::ShaderTarget::new(w, h)
+  let u_t_ba = ui::ShaderTarget::new(w, h)
+  h3d_check(
+    u_t_rg.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 0.0, 0.0)),
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: u_pipe_rg,
+        vertex_buffers: [u_vb_quad],
+        count: 6,
+        textures: [(0, 0, u_t_f16.texture_id(), u_samp)],
+      }],
+    }),
+    "f16 unpack rg failed",
+  )
+  h3d_check(
+    u_t_ba.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 0.0, 0.0)),
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: u_pipe_ba,
+        vertex_buffers: [u_vb_quad],
+        count: 6,
+        textures: [(0, 0, u_t_f16.texture_id(), u_samp)],
+      }],
+    }),
+    "f16 unpack ba failed",
+  )
+  match (u_t_rg.read_rgba(), u_t_ba.read_rgba()) {
+    (Some((_, _, rg_bytes)), Some((_, _, ba_bytes))) => {
+      h3d_check(rg_bytes.length() == w * h * 4 && ba_bytes.length() == w * h * 4, "f16 unpack lengths")
+      h3d_check(exp_f16.length() == w * h * 8, "exp_f16 length")
+      for px in 0..<(w * h) {
+        for c in 0..<4 {
+          let got_b = rg_bytes[px * 4 + c].to_int() & 255
+          let exp_b = exp_f16[px * 8 + c].to_int() & 255
+          if got_b != exp_b {
+            panic("parity_float16_raw_rg mismatch at px=" + px.to_string() + " c=" + c.to_string() + " got=" + got_b.to_string() + " exp=" + exp_b.to_string())
+          }
+        }
+        for c in 0..<4 {
+          let got_b = ba_bytes[px * 4 + c].to_int() & 255
+          let exp_b = exp_f16[px * 8 + 4 + c].to_int() & 255
+          if got_b != exp_b {
+            panic("parity_float16_raw_ba mismatch at px=" + px.to_string() + " c=" + c.to_string() + " got=" + got_b.to_string() + " exp=" + exp_b.to_string())
+          }
+        }
+      }
+    }
+    _ => panic("f16 unpack read_rgba failed")
+  }
+  u_t_rg.destroy()
+  u_t_ba.destroy()
+  u_pipe_rg.release()
+  u_pipe_ba.release()
+  u_vb_hdr.release()
+
+  // --- 6. Premultiplied alpha blending ---
+  let blend_verts = pack_f32s([
+    -0.8, -0.8, 0.0, 0.5, 0.0, 0.0, 0.5,
+    0.8, -0.8, 0.0, 0.5, 0.0, 0.0, 0.5,
+    0.0, 0.8, 0.0, 0.5, 0.0, 0.0, 0.5,
+    -0.6, 0.6, 0.0, 0.0, 0.0, 0.4, 0.4,
+    0.6, 0.6, 0.0, 0.0, 0.0, 0.4, 0.4,
+    0.0, -0.6, 0.0, 0.0, 0.0, 0.4, 0.4,
+  ])
+  let g_vb_bl = match dev.create_buffer(gpu::BufferUsage::Vertex, blend_verts) {
+    Ok(b) => b
+    Err(e) => panic(e.message())
+  }
+  let g_pipe_bl = match dev.create_pipeline(gpu::PipelineDesc::{
+    glsl_vertex: "",
+    glsl_fragment: "",
+    msl_source: msl_color_3d,
+    msl_vertex_entry: "vs_main",
+    msl_fragment_entry: "fs_main",
+    uniform_blocks: [],
+    texture_bindings: [],
+    vertex_layout: gpu::VertexBufferLayout::{
+      stride: 28,
+      attrs: [
+        gpu::VertexAttr::{ location: 0, format: gpu::VertexFormat::Float32x3, offset: 0 },
+        gpu::VertexAttr::{ location: 1, format: gpu::VertexFormat::Float32x4, offset: 12 },
+      ],
+    },
+    color_format: gpu::TextureFormat::Rgba8Unorm,
+    has_depth: false,
+    sample_count: 1,
+    topology: gpu::PrimitiveTopology::TriangleList,
+    cull_mode: gpu::CullMode::None,
+    front_face: gpu::FrontFace::Ccw,
+    depth_state: gpu::DepthState::{ test_enabled: false, write_enabled: false, compare: gpu::CompareFunc::None },
+    blend_state: gpu::BlendState::{
+      enabled: true,
+      src_rgb: gpu::BlendFactor::One,
+      dst_rgb: gpu::BlendFactor::OneMinusSrcAlpha,
+      op_rgb: gpu::BlendOp::Add,
+      src_alpha: gpu::BlendFactor::One,
+      dst_alpha: gpu::BlendFactor::OneMinusSrcAlpha,
+      op_alpha: gpu::BlendOp::Add,
+    },
+  }) {
+    Ok(p) => p
+    Err(e) => panic(e.message())
+  }
+  let g_rt_bl = match dev.create_render_target(w, h, gpu::TextureFormat::Rgba8Unorm, false, 1) {
+    Ok(r) => r
+    Err(e) => panic(e.message())
+  }
+  let _ = match dev.render_pass(
+    g_rt_bl,
+    gpu::RenderPassDesc::{
+      clear_color: Some((0.1, 0.2, 0.1, 1.0)),
+      clear_depth: None,
+      viewport_x: 0,
+      viewport_y: 0,
+      viewport_w: w,
+      viewport_h: h,
+    },
+    [gpu::DrawCall::{
+      pipeline: g_pipe_bl,
+      vertex_buffer: g_vb_bl,
+      index_buffer: None,
+      index_is_u32: false,
+      count: 6,
+      first: 0,
+      uniforms: [],
+      textures: [],
+      scissor: None,
+    }],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message())
+  }
+  let exp_bl = match dev.read_rgba8(g_rt_bl) {
+    Ok(b) => b
+    Err(e) => panic(e.message())
+  }
+
+  let u_vb_bl = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, blend_verts) {
+    Some(b) => b
+    None => panic("u_vb_bl")
+  }
+  let u_pipe_bl = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    vertex_layout: color_3d_layout(),
+    blend_state: ui::Gpu3dBlendState::premul_alpha(),
+  }) {
+    Some(p) => p
+    None => panic("u_pipe_bl")
+  }
+  let u_t_bl = ui::ShaderTarget::new(w, h)
+  h3d_check(
+    u_t_bl.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: false,
+      sample_count: 1,
+      clear_color: Some((0.1, 0.2, 0.1, 1.0)),
+      clear_depth: None,
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: u_pipe_bl,
+        vertex_buffers: [u_vb_bl],
+        index_buffer: None,
+        count: 6,
+        first: 0,
+        instance_count: 1,
+        uniforms: [],
+        textures: [],
+        scissor: None,
+      }],
+    }),
+    "blend draw_3d failed",
+  )
+  match u_t_bl.read_rgba() {
+    Some((_, _, got_bl)) => assert_rgba_exact(got_bl, exp_bl, "parity_blend")
+    None => panic("read_rgba bl failed")
+  }
+
+  dev.close()
+  ui::shader_clear_all()
+  let (nb, ns, np, nrt, nt) = host::gpu3d_live_counts()
+  h3d_check(nb == 0 && ns == 0 && np == 0 && nrt == 0 && nt == 0, "all native tables empty after shader_clear_all")
+  h3d_check(host::gpu3d_rt_mem_bytes() == 0L, "rt_mem_bytes == 0 after shader_clear_all")
+}
+
+test "host_gpu3d: fresh target without clear_color clears outside geometry to transparent black" {
+  if !setup_host_metal() {
+    return
+  }
+  let w = 32
+  let h = 32
+  // Small white triangle near the center [-0.25, 0.25]; corners must be exact (0, 0, 0, 0)
+  let small_tri = pack_f32s([
+    -0.2, -0.2, 0.0, 1.0, 1.0, 1.0, 1.0,
+    0.2, -0.2, 0.0, 1.0, 1.0, 1.0, 1.0,
+    0.0, 0.2, 0.0, 1.0, 1.0, 1.0, 1.0,
+  ])
+  let vb = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, small_tri) {
+    Some(b) => b
+    None => panic("vb")
+  }
+  let pipe = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    vertex_layout: color_3d_layout(),
+  }) {
+    Some(p) => p
+    None => panic("pipe")
+  }
+  let target = ui::ShaderTarget::new(w, h)
+  h3d_check(
+    target.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: false,
+      sample_count: 1,
+      clear_color: None,
+      clear_depth: None,
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        index_buffer: None,
+        count: 3,
+        first: 0,
+        instance_count: 1,
+        uniforms: [],
+        textures: [],
+        scissor: None,
+      }],
+    }),
+    "fresh target no-clear draw_3d failed",
+  )
+  match target.read_rgba() {
+    Some((_, _, px)) => {
+      // Top row (y = 0) and bottom row (y = 31) lie strictly outside [-0.2, 0.2]: must be all zero
+      for x in 0..<w {
+        let top = x * 4
+        let bot = ((h - 1) * w + x) * 4
+        for c in 0..<4 {
+          h3d_check(px[top + c].to_int() == 0, "top border must be 0")
+          h3d_check(px[bot + c].to_int() == 0, "bottom border must be 0")
+        }
+      }
+      // Center pixel (16, 16) is inside the white triangle: must be (255, 255, 255, 255)
+      let mid = (16 * w + 16) * 4
+      h3d_check((px[mid].to_int() & 255) == 255 && (px[mid + 3].to_int() & 255) == 255, "center triangle pixel")
+    }
+    None => panic("read_rgba failed")
+  }
+  ui::shader_clear_all()
+}
+
+test "host_gpu3d: mipmap ShaderTarget keeps mip levels and generates level 1+" {
+  if !setup_host_metal() {
+    return
+  }
+  let verts = pack_f32s([
+    // Left half red
+    -1.0, -1.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+    0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+    -1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+    -1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+    0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+    0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+    // Right half green
+    0.0, -1.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+    1.0, -1.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+    0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+    0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+    1.0, -1.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+    1.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0,
+  ])
+  let vb = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, verts) {
+    Some(b) => b
+    None => panic("vb")
+  }
+  let pipe = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    vertex_layout: color_3d_layout(),
+  }) {
+    Some(p) => p
+    None => panic("pipe")
+  }
+  let mip_target = ui::ShaderTarget::new(4, 4, mipmaps=true)
+  h3d_check(
+    mip_target.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: false,
+      sample_count: 1,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: None,
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        index_buffer: None,
+        count: 12,
+        first: 0,
+        instance_count: 1,
+        uniforms: [],
+        textures: [],
+        scissor: None,
+      }],
+    }),
+    "mip_target draw_3d failed",
+  )
+
+  let sh = match ui::CustomShader::compile(ui::ShaderSource::portable(
+    "vec4 invar_frag(vec2 uv) { return invar_tex0_lod(vec2(0.25, 0.5), 2.0); }\n",
+  )) {
+    Some(s) => s
+    None => panic("compile lod shader")
+  }
+  let probe = ui::ShaderTarget::new(2, 2)
+  h3d_check(sh.run(probe, inputs=[mip_target.texture_id()]), "lod shader run failed")
+  match probe.read_rgba() {
+    Some((_, _, px)) => {
+      let r = px[0].to_int() & 255
+      let g = px[1].to_int() & 255
+      let b = px[2].to_int() & 255
+      let a = px[3].to_int() & 255
+      // 4x4 box average of half-red + half-green: (128, 128, 0, 255), tolerance +-2
+      h3d_check(
+        r >= 126 && r <= 130 && g >= 126 && g <= 130 && b <= 2 && a == 255,
+        "mipmap level 2 mismatch: got=(" + r.to_string() + "," + g.to_string() + "," + b.to_string() + "," + a.to_string() + ")",
+      )
+    }
+    None => panic("probe read_rgba failed")
+  }
+  ui::shader_clear_all()
+}
+
+test "host_gpu3d: failure leaves target untouched (missing pipe, OOB buffer, self-sample, bad id, destroyed target)" {
+  if !setup_host_metal() {
+    return
+  }
+  let w = 32
+  let h = 32
+  let verts = pack_f32s([
+    -0.5, -0.5, 0.0, 0.8, 0.4, 0.2, 1.0,
+    0.5, -0.5, 0.0, 0.8, 0.4, 0.2, 1.0,
+    0.0, 0.5, 0.0, 0.8, 0.4, 0.2, 1.0,
+  ])
+  let vb = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, verts) {
+    Some(b) => b
+    None => panic("vb")
+  }
+  let pipe = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    vertex_layout: color_3d_layout(),
+  }) {
+    Some(p) => p
+    None => panic("pipe")
+  }
+  let target = ui::ShaderTarget::new(w, h)
+  h3d_check(
+    target.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: false,
+      sample_count: 1,
+      clear_color: Some((0.2, 0.6, 0.9, 1.0)),
+      clear_depth: None,
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        index_buffer: None,
+        count: 3,
+        first: 0,
+        instance_count: 1,
+        uniforms: [],
+        textures: [],
+        scissor: None,
+      }],
+    }),
+    "baseline draw_3d failed",
+  )
+  let baseline = match target.read_rgba() {
+    Some((_, _, px)) => {
+      let b = Bytes::new(px.length())
+      for i in 0..<px.length() {
+        b[i] = px[i]
+      }
+      b
+    }
+    None => panic("baseline read_rgba failed")
+  }
+
+  // 1. Out-of-bounds vertex count (100 > 3) with a different clear color must fail and NOT clear target
+  h3d_check(
+    !target.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: false,
+      sample_count: 1,
+      clear_color: Some((1.0, 0.0, 1.0, 1.0)),
+      clear_depth: None,
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        index_buffer: None,
+        count: 100,
+        first: 0,
+        instance_count: 1,
+        uniforms: [],
+        textures: [],
+        scissor: None,
+      }],
+    }),
+    "OOB vertex draw must return false",
+  )
+  match target.read_rgba() {
+    Some((_, _, after)) => assert_rgba_exact(after, baseline, "oob_unchanged")
+    None => panic("read after oob")
+  }
+
+  // 2. Self-sampling
+  let samp = match ui::Gpu3dSampler::new(ui::Gpu3dSamplerDesc::{
+    wrap_s: ui::Gpu3dAddressMode::ClampToEdge,
+    wrap_t: ui::Gpu3dAddressMode::ClampToEdge,
+    mag_filter: ui::Gpu3dFilterMode::Nearest,
+    min_filter: ui::Gpu3dFilterMode::Nearest,
+    compare: ui::Gpu3dCompareFunc::None,
+  }) {
+    Some(s) => s
+    None => panic("samp")
+  }
+  h3d_check(
+    !target.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: false,
+      sample_count: 1,
+      clear_color: Some((1.0, 1.0, 0.0, 1.0)),
+      clear_depth: None,
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        index_buffer: None,
+        count: 3,
+        first: 0,
+        instance_count: 1,
+        uniforms: [],
+        textures: [(0, 0, target.texture_id(), samp)],
+        scissor: None,
+      }],
+    }),
+    "self-sample must fail",
+  )
+  match target.read_rgba() {
+    Some((_, _, after)) => assert_rgba_exact(after, baseline, "self_sample_unchanged")
+    None => panic("read after self-sample")
+  }
+
+  // 3. Raw native executor rejection: missing pipeline id (999999)
+  let bad_pass = Bytes::new(48 + 44)
+  bad_pass.write_i32_le(0, 1)
+  bad_pass.write_f32_le(4, 1.0)
+  bad_pass.write_f32_le(8, 0.0)
+  bad_pass.write_f32_le(12, 0.0)
+  bad_pass.write_f32_le(16, 1.0)
+  bad_pass.write_i32_le(20, 0)
+  bad_pass.write_f32_le(24, 1.0)
+  bad_pass.write_i32_le(28, 0)
+  bad_pass.write_i32_le(32, 0)
+  bad_pass.write_i32_le(36, w)
+  bad_pass.write_i32_le(40, h)
+  bad_pass.write_i32_le(44, 1)
+  bad_pass.write_i32_le(48, 999999)
+  bad_pass.write_i32_le(52, 1)
+  bad_pass.write_i32_le(56, vb.id())
+  bad_pass.write_i32_le(60, 0)
+  bad_pass.write_i32_le(64, 0)
+  bad_pass.write_i32_le(68, 3)
+  bad_pass.write_i32_le(72, 0)
+  bad_pass.write_i32_le(76, 1)
+  bad_pass.write_i32_le(80, 0)
+  bad_pass.write_i32_le(84, 0)
+  bad_pass.write_i32_le(88, 0)
+  h3d_check(!hostapi::gpu3d_pass_run(target.layer_id(), w, h, 0, bad_pass), "missing pipeline id must fail")
+  match target.read_rgba() {
+    Some((_, _, after)) => assert_rgba_exact(after, baseline, "missing_pipe_unchanged")
+    None => panic("read after missing pipe")
+  }
+
+  // 4. Destroyed pipeline handle
+  pipe.release()
+  h3d_check(
+    !target.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: false,
+      sample_count: 1,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: None,
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        index_buffer: None,
+        count: 3,
+        first: 0,
+        instance_count: 1,
+        uniforms: [],
+        textures: [],
+        scissor: None,
+      }],
+    }),
+    "released pipeline must fail",
+  )
+  match target.read_rgba() {
+    Some((_, _, after)) => assert_rgba_exact(after, baseline, "released_pipe_unchanged")
+    None => panic("read after released pipe")
+  }
+
+  // 5. Destroyed target
+  target.destroy()
+  h3d_check(
+    !target.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: false,
+      sample_count: 1,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: None,
+      viewport: None,
+      draws: [],
+    }),
+    "destroyed target must return false",
+  )
+
+  ui::shader_clear_all()
+}
+
+test "host_gpu3d: target resize drops old RT wrapper and tracks attachment memory accurately" {
+  if !setup_host_metal() {
+    return
+  }
+  let t = ui::ShaderTarget::new(64, 64)
+  h3d_check(
+    t.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: true,
+      sample_count: 4,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: Some(1.0),
+      viewport: None,
+      draws: [],
+    }),
+    "initial 64x64 4x+depth pass failed",
+  )
+  let has_depth_resolve = (host::gpu3d_caps() & 32) != 0
+  let exp64 : Int64 = (64L * 64L * 16L) + (64L * 64L * 16L) + (if has_depth_resolve { 64L * 64L * 4L } else { 0L })
+  let (_, _, _, rts1, _) = host::gpu3d_live_counts()
+  h3d_check(rts1 == 1, "expected 1 wrapped RT")
+  h3d_check(host::gpu3d_rt_mem_bytes() == exp64, "64x64 attachment memory mismatch")
+
+  // Resize to 128x64: old 64x64 wrapper must be dropped, rts stays 1, memory updates to 128x64
+  t.resize(128, 64)
+  h3d_check(
+    t.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: true,
+      sample_count: 4,
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      clear_depth: Some(1.0),
+      viewport: None,
+      draws: [],
+    }),
+    "resized 128x64 4x+depth pass failed",
+  )
+  let exp128 : Int64 = (128L * 64L * 16L) + (128L * 64L * 16L) + (if has_depth_resolve { 128L * 64L * 4L } else { 0L })
+  let (_, _, _, rts2, _) = host::gpu3d_live_counts()
+  h3d_check(rts2 == 1, "old RT wrapper must be dropped on resize")
+  h3d_check(host::gpu3d_rt_mem_bytes() == exp128, "128x64 attachment memory mismatch")
+
+  // Destroy target -> rts == 0, mem == 0
+  t.destroy()
+  let (_, _, _, rts3, _) = host::gpu3d_live_counts()
+  h3d_check(rts3 == 0, "rts must be 0 after target.destroy()")
+  h3d_check(host::gpu3d_rt_mem_bytes() == 0L, "rt_mem_bytes must be 0 after target.destroy()")
+  ui::shader_clear_all()
+}
+
+test "host_gpu3d: native GPU reset clears native tables and rebuild renders byte-identically" {
+  if !setup_host_metal() {
+    return
+  }
+  let w = 32
+  let h = 32
+  let verts = pack_f32s([
+    -0.7, -0.7, 0.0, 0.9, 0.3, 0.1, 1.0,
+    0.7, -0.7, 0.0, 0.1, 0.8, 0.3, 1.0,
+    0.0, 0.7, 0.0, 0.2, 0.4, 0.9, 1.0,
+  ])
+  let vb1 = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, verts) {
+    Some(b) => b
+    None => panic("vb1")
+  }
+  let pipe1 = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    vertex_layout: color_3d_layout(),
+    has_depth: true,
+    sample_count: 4,
+    depth_state: ui::Gpu3dDepthState::less(),
+  }) {
+    Some(p) => p
+    None => panic("pipe1")
+  }
+  let t1 = ui::ShaderTarget::new(w, h)
+  h3d_check(
+    t1.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: true,
+      sample_count: 4,
+      clear_color: Some((0.05, 0.05, 0.1, 1.0)),
+      clear_depth: Some(1.0),
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: pipe1,
+        vertex_buffers: [vb1],
+        index_buffer: None,
+        count: 3,
+        first: 0,
+        instance_count: 1,
+        uniforms: [],
+        textures: [],
+        scissor: None,
+      }],
+    }),
+    "pre-reset draw_3d failed",
+  )
+  let baseline = match t1.read_rgba() {
+    Some((_, _, px)) => {
+      let b = Bytes::new(px.length())
+      for i in 0..<px.length() {
+        b[i] = px[i]
+      }
+      b
+    }
+    None => panic("pre-reset read_rgba failed")
+  }
+  h3d_check(host::gpu3d_rt_mem_bytes() > 0L, "rt_mem_bytes must be > 0 before reset")
+
+  // Trigger native GPU reset (the `ui` `outside_gpu_reset` -> `gpu_surface_epoch` / handle
+  // invalidation path is covered directly in `packages/ui/src/gpu3d_test.pion`).
+  host::gpu3d_reset()
+  let (nb, ns, np, nrt, nt) = host::gpu3d_live_counts()
+  h3d_check(nb == 0 && ns == 0 && np == 0 && nrt == 0 && nt == 0, "native tables must be empty after GPU reset")
+  h3d_check(host::gpu3d_rt_mem_bytes() == 0L, "rt_mem_bytes must be 0 after GPU reset")
+  // Release old `ui`-side handles before recreating post-reset resources
+  vb1.release()
+  pipe1.release()
+
+  // Recreate resources after reset and verify byte-exact output
+  let vb2 = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, verts) {
+    Some(b) => b
+    None => panic("vb2 after reset")
+  }
+  let pipe2 = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_color_3d),
+    vertex_layout: color_3d_layout(),
+    has_depth: true,
+    sample_count: 4,
+    depth_state: ui::Gpu3dDepthState::less(),
+  }) {
+    Some(p) => p
+    None => panic("pipe2 after reset")
+  }
+  h3d_check(
+    t1.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      has_depth: true,
+      sample_count: 4,
+      clear_color: Some((0.05, 0.05, 0.1, 1.0)),
+      clear_depth: Some(1.0),
+      viewport: None,
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: pipe2,
+        vertex_buffers: [vb2],
+        index_buffer: None,
+        count: 3,
+        first: 0,
+        instance_count: 1,
+        uniforms: [],
+        textures: [],
+        scissor: None,
+      }],
+    }),
+    "post-reset draw_3d failed",
+  )
+  match t1.read_rgba() {
+    Some((_, _, after)) => assert_rgba_exact(after, baseline, "post_reset_parity")
+    None => panic("post-reset read_rgba failed")
+  }
+  ui::shader_clear_all()
+}
+
+test "host_gpu3d: input texture replaced under same tid samples new texture content" {
+  if !setup_host_metal() {
+    return
+  }
+  ui::shader_clear_all()
+  let src = ui::ShaderTarget::new(16, 16)
+  let dst = ui::ShaderTarget::new(16, 16)
+  let quad = pack_f32s([
+    -1.0, -1.0, 0.0, 1.0,
+    1.0, -1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0, 0.0,
+    -1.0, -1.0, 0.0, 1.0,
+    1.0, 1.0, 1.0, 0.0,
+    -1.0, 1.0, 0.0, 0.0,
+  ])
+  let vb = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, quad) {
+    Some(b) => b
+    None => panic("vb")
+  }
+  let samp = match ui::Gpu3dSampler::new(ui::Gpu3dSamplerDesc::{
+    wrap_s: ui::Gpu3dAddressMode::ClampToEdge,
+    wrap_t: ui::Gpu3dAddressMode::ClampToEdge,
+    mag_filter: ui::Gpu3dFilterMode::Nearest,
+    min_filter: ui::Gpu3dFilterMode::Nearest,
+    compare: ui::Gpu3dCompareFunc::None,
+  }) {
+    Some(s) => s
+    None => panic("samp")
+  }
+  let pipe = match ui::Gpu3dPipeline::new(ui::Gpu3dPipelineDesc::{
+    ..ui::Gpu3dPipelineDesc::default(),
+    shader: ui::Gpu3dShaderSource::per_backend(msl=msl_sample_tex),
+    texture_bindings: [(0, 0, "u_tex")],
+    vertex_layout: quad_uv_layout(),
+  }) {
+    Some(p) => p
+    None => panic("pipe")
+  }
+
+  // Pass 1: src is 16x16 pure red -> dst samples pure red
+  h3d_check(
+    src.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      clear_color: Some((1.0, 0.0, 0.0, 1.0)),
+    }),
+    "src red failed",
+  )
+  h3d_check(
+    dst.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        count: 6,
+        textures: [(0, 0, src.texture_id(), samp)],
+      }],
+    }),
+    "dst sample red failed",
+  )
+  match dst.read_rgba() {
+    Some((_, _, px)) => {
+      h3d_check(px[0].to_int() == 255 && px[1].to_int() == 0 && px[2].to_int() == 0, "first sample must be red")
+    }
+    None => panic("dst read 1 failed")
+  }
+
+  // Resize src (allocates a brand new MTLTexture under the exact same texture_id()) and clear to blue
+  let tid_before = src.texture_id()
+  src.resize(32, 32)
+  h3d_check(src.texture_id() == tid_before, "resize must preserve texture_id")
+  h3d_check(
+    src.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 1.0, 1.0)),
+    }),
+    "src blue failed",
+  )
+  h3d_check(
+    dst.draw_3d(ui::Gpu3dPassDesc::{
+      ..ui::Gpu3dPassDesc::default(),
+      clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+      draws: [ui::Gpu3dDrawCall::{
+        ..ui::Gpu3dDrawCall::default(),
+        pipeline: pipe,
+        vertex_buffers: [vb],
+        count: 6,
+        textures: [(0, 0, src.texture_id(), samp)],
+      }],
+    }),
+    "dst sample blue failed",
+  )
+  match dst.read_rgba() {
+    Some((_, _, px)) => {
+      h3d_check(px[0].to_int() == 0 && px[1].to_int() == 0 && px[2].to_int() == 255, "second sample after replace must be blue")
+    }
+    None => panic("dst read 2 failed")
+  }
+  ui::shader_clear_all()
+}
+
+test "host_gpu3d: film two-frame draw_3d clear-color change repaints bound shader_view" {
+  if !setup_host_metal() {
+    return
+  }
+  ui::shader_clear_all()
+  let make_scene = fn(root : view::View) {
+    let tgt = ui::ShaderTarget::new(32, 32)
+    tgt.bind(root)
+    let init_drawn : Array[Bool] = [false]
+    let _ = ui::on_before_frame(fn() {
+      if !init_drawn[0] {
+        init_drawn[0] = true
+        let _ = tgt.draw_3d(ui::Gpu3dPassDesc::{
+          ..ui::Gpu3dPassDesc::default(),
+          clear_color: Some((1.0, 0.0, 0.0, 1.0)),
+        })
+      }
+    })
+    let _ = root.box(fn(b) {
+      let _ = ui::shader_view(
+        b.width(32.0).height(32.0).on_press(fn() {
+          let _ = tgt.draw_3d(ui::Gpu3dPassDesc::{
+            ..ui::Gpu3dPassDesc::default(),
+            clear_color: Some((0.0, 0.0, 1.0, 1.0)),
+          })
+        }),
+        tgt,
+      )
+    })
+  }
+  let png_red = match film::picture_bytes(make_scene, w=32.0, h=32.0, scale=1.0, at=16.0) {
+    Some(b) => b
+    None => panic("film frame 1 failed")
+  }
+  let png_blue = match film::picture_bytes(
+    make_scene,
+    w=32.0,
+    h=32.0,
+    scale=1.0,
+    prepare="wait 16",
+    script="tapxy 16 16\nwait 32",
+  ) {
+    Some(b) => b
+    None => panic("film frame 2 failed")
+  }
+  let make_blue_ref = fn(root : view::View) {
+    let tgt = ui::ShaderTarget::new(32, 32)
+    tgt.bind(root)
+    let drawn : Array[Bool] = [false]
+    let _ = ui::on_before_frame(fn() {
+      if !drawn[0] {
+        drawn[0] = true
+        let _ = tgt.draw_3d(ui::Gpu3dPassDesc::{
+          ..ui::Gpu3dPassDesc::default(),
+          clear_color: Some((0.0, 0.0, 1.0, 1.0)),
+        })
+      }
+    })
+    let _ = root.box(fn(b) {
+      let _ = ui::shader_view(b.width(32.0).height(32.0), tgt)
+    })
+  }
+  let png_blue_ref = match film::picture_bytes(make_blue_ref, w=32.0, h=32.0, scale=1.0, at=16.0) {
+    Some(b) => b
+    None => panic("film blue ref failed")
+  }
+  h3d_check(png_red != png_blue, "second draw_3d clear color must change rendered shader_view output")
+  h3d_check(png_blue == png_blue_ref, "second frame after draw_3d must match fresh blue frame byte-for-byte")
+  ui::shader_clear_all()
+}

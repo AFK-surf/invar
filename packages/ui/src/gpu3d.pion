@@ -1,0 +1,1204 @@
+// Cross-platform 3D render pass API (`Gpu3dCaps`, `Gpu3dBuffer`, `Gpu3dSampler`, `Gpu3dPipeline`,
+// `Gpu3dPassDesc`, `Gpu3dDrawCall`, `ShaderTarget::draw_3d`).
+//
+// Pure Pion: no `extern "C"` dependency. All operations dispatch through `hostapi::gpu3d_*` hooks
+// installed by the active host backend (zero link-time dependency on the 3D GPU backend in `ui` or
+// `host`; apps opt in by calling the 3D bridge package's `install()`).
+//
+// Conventions (identical across backends):
+// - Framebuffer origin is top-left (row 0 is the top of the image; viewport & scissor are measured
+//   from the top-left; sampled `ShaderTarget` / snapshot / image textures have v = 0 at the top).
+// - Clip space NDC y points up (+1 is the top); depth range is 0..1; `front_face` is clip-space
+//   winding.
+// - 8-bit `ShaderTarget` outputs are composited by `ui::shader_view` as **premultiplied alpha**
+//   (`src + dst * (1 - src.a)`), matching `CustomShader::run` and `draw_mesh_batch`.
+// - Wrapped targets' internal MSAA color (`sample_count == 4`) and depth (`has_depth == true`)
+//   attachments are NOT preserved across passes (enforced by validation): every pass with
+//   `sample_count == 4` MUST provide `clear_color: Some(...)`, and every pass with `has_depth == true`
+//   MUST provide `clear_depth: Some(...)`. To issue multiple draws into the same 4x or depth target,
+//   put them in `draws` of the same pass. Single-sample targets without depth have no internal
+//   attachments and may omit `clear_color` to draw over existing pixels (a freshly allocated target
+//   is automatically cleared to transparent black `(0, 0, 0, 0)` on its first pass).
+// - Targets created with `mipmaps=true` keep their full mip chain and regenerate mip levels after
+//   each `draw_3d` pass (matching `CustomShader::run`).
+// - After a GPU reset (`outside_gpu_reset`), all 3D resource handles become dead (`is_alive() == false`);
+//   apps observe `gpu_surface_epoch()` and recreate their buffers, samplers and pipelines.
+
+import "hostapi"
+import "collections"
+import "signals"
+import "view"
+
+enum Gpu3dResKind {
+  Buffer
+  Sampler
+  Pipeline
+}
+
+struct Gpu3dLiveEntry {
+  kind : Gpu3dResKind
+  owner_wid : Int
+  mark_dead : () -> Unit
+}
+
+// invar-process-global: process-wide 3D GPU resource registry (disjoint from layer ids)
+let gpu3d_next_id : signals::Ref[Int] = signals::ref_new(1)
+// invar-process-global: process-wide 3D GPU resource registry keyed by resource id
+let gpu3d_live : collections::OrderedMap[Int, Gpu3dLiveEntry] = collections::ordered_map_new()
+
+fn alloc_gpu3d_id() -> Int {
+  let mut tries = 0
+  while tries < 1000000 {
+    let id = gpu3d_next_id.v
+    gpu3d_next_id.v = if id >= 2000000000 { 1 } else { id + 1 }
+    if !gpu3d_live.contains(id) {
+      return id
+    }
+    tries = tries + 1
+  }
+  0
+}
+
+fn gpu3d_destroy_native(kind : Gpu3dResKind, id : Int) -> Unit {
+  match kind {
+    Buffer => hostapi::gpu3d_buffer_destroy(id)
+    Sampler => hostapi::gpu3d_sampler_destroy(id)
+    Pipeline => hostapi::gpu3d_pipeline_destroy(id)
+  }
+}
+
+/// 3D pass capability flags reported by the active host backend.
+#derive(Eq)
+pub struct Gpu3dCaps {
+  pub supported : Bool
+  pub msaa_4x : Bool
+  pub float_targets : Bool
+  pub float_msaa : Bool
+}
+
+/// Whether the active host backend supports 3D render passes into `ShaderTarget`.
+pub fn gpu3d_supported() -> Bool {
+  (hostapi::gpu3d_caps() & hostapi::gpu3d_cap_supported) != 0
+}
+
+/// Queries fine-grained 3D pass capabilities of the active host backend.
+pub fn gpu3d_caps() -> Gpu3dCaps {
+  let c = hostapi::gpu3d_caps()
+  let sup = (c & hostapi::gpu3d_cap_supported) != 0
+  Gpu3dCaps::{
+    supported: sup,
+    msaa_4x: sup && (c & hostapi::gpu3d_cap_msaa_4x) != 0,
+    float_targets: sup && (c & hostapi::gpu3d_cap_float_targets) != 0,
+    float_msaa: sup && (c & hostapi::gpu3d_cap_float_msaa) != 0,
+  }
+}
+
+/// Total number of currently live 3D GPU buffers, samplers and pipelines (for leak checks).
+pub fn gpu3d_live_count() -> Int {
+  gpu3d_live.length()
+}
+
+/// Destroy all live 3D GPU resources (called on `reset_globals` / `Tester::end_run`).
+pub fn gpu3d_clear_all() -> Unit {
+  if gpu3d_live.is_empty() {
+    return
+  }
+  let gone : Array[(Gpu3dResKind, Int)] = Array::with_capacity(gpu3d_live.length())
+  for i in 0..<gpu3d_live.slot_len() {
+    if gpu3d_live.slot_live(i) {
+      let id = gpu3d_live.slot_key(i)
+      let e = gpu3d_live.slot_val(i)
+      (e.mark_dead)()
+      gone.push((e.kind, id))
+    }
+  }
+  gpu3d_live.clear()
+  for item in gone {
+    let (kind, id) = item
+    gpu3d_destroy_native(kind, id)
+  }
+}
+
+/// Destroy live 3D GPU resources created while window `wid` was active (called on `window_gone`).
+fn gpu3d_clear_window(wid : Int) -> Unit {
+  if gpu3d_live.is_empty() {
+    return
+  }
+  let gone : Array[(Gpu3dResKind, Int)] = []
+  for i in 0..<gpu3d_live.slot_len() {
+    if gpu3d_live.slot_live(i) {
+      let e = gpu3d_live.slot_val(i)
+      if e.owner_wid == wid {
+        (e.mark_dead)()
+        gone.push((e.kind, gpu3d_live.slot_key(i)))
+      }
+    }
+  }
+  for item in gone {
+    let (kind, id) = item
+    gpu3d_live.remove(id)
+    gpu3d_destroy_native(kind, id)
+  }
+}
+
+/// Mark all 3D GPU resources dead on GPU reset (`outside_gpu_reset`) and tear down native state.
+fn gpu3d_on_gpu_reset() -> Unit {
+  if !gpu3d_live.is_empty() {
+    for i in 0..<gpu3d_live.slot_len() {
+      if gpu3d_live.slot_live(i) {
+        let e = gpu3d_live.slot_val(i)
+        (e.mark_dead)()
+      }
+    }
+    gpu3d_live.clear()
+  }
+  hostapi::gpu3d_reset()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Enums & descriptors (1:1 with the `gpu` host ABI)
+// ---------------------------------------------------------------------------------------------
+
+#derive(Eq)
+pub enum Gpu3dBufferUsage {
+  Vertex
+  Index16
+  Index32
+  Uniform
+}
+
+fn gpu3d_usage_code(u : Gpu3dBufferUsage) -> Int {
+  match u {
+    Vertex => 0
+    Index16 => 1
+    Index32 => 2
+    Uniform => 3
+  }
+}
+
+#derive(Eq)
+pub enum Gpu3dTargetFormat {
+  /// 8-bit normalized color target (`ShaderTarget::new(..., float16=false)`).
+  Rgba8
+  /// 16-bit half-float color target (`ShaderTarget::new(..., float16=true)`).
+  Rgba16Float
+}
+
+fn gpu3d_target_format_code(f : Gpu3dTargetFormat) -> Int {
+  match f {
+    Rgba8 => 0
+    Rgba16Float => 3
+  }
+}
+
+#derive(Eq)
+pub enum Gpu3dAddressMode {
+  ClampToEdge
+  Repeat
+  MirroredRepeat
+}
+
+fn gpu3d_address_code(a : Gpu3dAddressMode) -> Int {
+  match a {
+    ClampToEdge => 0
+    Repeat => 1
+    MirroredRepeat => 2
+  }
+}
+
+#derive(Eq)
+pub enum Gpu3dFilterMode {
+  Nearest
+  Linear
+  LinearMipmapLinear
+  NearestMipmapNearest
+  LinearMipmapNearest
+  NearestMipmapLinear
+}
+
+fn gpu3d_filter_code(f : Gpu3dFilterMode) -> Int {
+  match f {
+    Nearest => 0
+    Linear => 1
+    LinearMipmapLinear => 2
+    NearestMipmapNearest => 3
+    LinearMipmapNearest => 4
+    NearestMipmapLinear => 5
+  }
+}
+
+#derive(Eq)
+pub enum Gpu3dCompareFunc {
+  None
+  Never
+  Less
+  Equal
+  LessEqual
+  Greater
+  NotEqual
+  GreaterEqual
+  Always
+}
+
+fn gpu3d_compare_code(c : Gpu3dCompareFunc) -> Int {
+  match c {
+    None => 0
+    Never => 1
+    Less => 2
+    Equal => 3
+    LessEqual => 4
+    Greater => 5
+    NotEqual => 6
+    GreaterEqual => 7
+    Always => 8
+  }
+}
+
+#derive(Eq)
+pub enum Gpu3dVertexFormat {
+  Float32
+  Float32x2
+  Float32x3
+  Float32x4
+  Uint32
+}
+
+fn gpu3d_vertex_format_code(f : Gpu3dVertexFormat) -> Int {
+  match f {
+    Float32 => 0
+    Float32x2 => 1
+    Float32x3 => 2
+    Float32x4 => 3
+    Uint32 => 4
+  }
+}
+
+#derive(Eq)
+pub enum Gpu3dVertexStepMode {
+  Vertex
+  Instance
+}
+
+fn gpu3d_step_code(m : Gpu3dVertexStepMode) -> Int {
+  match m {
+    Vertex => 0
+    Instance => 1
+  }
+}
+
+#derive(Eq)
+pub enum Gpu3dTopology {
+  TriangleList
+  LineList
+  PointList
+}
+
+fn gpu3d_topology_code(t : Gpu3dTopology) -> Int {
+  match t {
+    TriangleList => 0
+    LineList => 1
+    PointList => 2
+  }
+}
+
+#derive(Eq)
+pub enum Gpu3dCullMode {
+  None
+  Front
+  Back
+}
+
+fn gpu3d_cull_code(c : Gpu3dCullMode) -> Int {
+  match c {
+    None => 0
+    Front => 1
+    Back => 2
+  }
+}
+
+#derive(Eq)
+pub enum Gpu3dFrontFace {
+  Ccw
+  Cw
+}
+
+fn gpu3d_front_code(f : Gpu3dFrontFace) -> Int {
+  match f {
+    Ccw => 0
+    Cw => 1
+  }
+}
+
+#derive(Eq)
+pub enum Gpu3dBlendFactor {
+  Zero
+  One
+  SrcColor
+  OneMinusSrcColor
+  SrcAlpha
+  OneMinusSrcAlpha
+  DstColor
+  OneMinusDstColor
+  DstAlpha
+  OneMinusDstAlpha
+}
+
+fn gpu3d_blend_code(f : Gpu3dBlendFactor) -> Int {
+  match f {
+    Zero => 0
+    One => 1
+    SrcColor => 2
+    OneMinusSrcColor => 3
+    SrcAlpha => 4
+    OneMinusSrcAlpha => 5
+    DstColor => 6
+    OneMinusDstColor => 7
+    DstAlpha => 8
+    OneMinusDstAlpha => 9
+  }
+}
+
+#derive(Eq)
+pub enum Gpu3dBlendOp {
+  Add
+  Subtract
+  ReverseSubtract
+  Min
+  Max
+}
+
+fn gpu3d_blend_op_code(o : Gpu3dBlendOp) -> Int {
+  match o {
+    Add => 0
+    Subtract => 1
+    ReverseSubtract => 2
+    Min => 3
+    Max => 4
+  }
+}
+
+pub struct Gpu3dSamplerDesc {
+  pub wrap_s : Gpu3dAddressMode
+  pub wrap_t : Gpu3dAddressMode
+  pub mag_filter : Gpu3dFilterMode
+  pub min_filter : Gpu3dFilterMode
+  pub compare : Gpu3dCompareFunc
+}
+
+pub struct Gpu3dVertexAttr {
+  pub location : Int
+  pub format : Gpu3dVertexFormat
+  pub offset : Int
+}
+
+pub struct Gpu3dVertexStream {
+  pub stride : Int
+  pub step_mode : Gpu3dVertexStepMode
+  pub attrs : Array[Gpu3dVertexAttr]
+}
+
+pub struct Gpu3dVertexLayout {
+  pub stride : Int
+  pub attrs : Array[Gpu3dVertexAttr]
+}
+
+pub struct Gpu3dBlendState {
+  pub enabled : Bool
+  pub src_rgb : Gpu3dBlendFactor
+  pub dst_rgb : Gpu3dBlendFactor
+  pub op_rgb : Gpu3dBlendOp
+  pub src_alpha : Gpu3dBlendFactor
+  pub dst_alpha : Gpu3dBlendFactor
+  pub op_alpha : Gpu3dBlendOp
+}
+
+pub fn Gpu3dBlendState::disabled() -> Gpu3dBlendState {
+  Gpu3dBlendState::{
+    enabled: false,
+    src_rgb: Gpu3dBlendFactor::One,
+    dst_rgb: Gpu3dBlendFactor::Zero,
+    op_rgb: Gpu3dBlendOp::Add,
+    src_alpha: Gpu3dBlendFactor::One,
+    dst_alpha: Gpu3dBlendFactor::Zero,
+    op_alpha: Gpu3dBlendOp::Add,
+  }
+}
+
+/// Standard premultiplied-alpha blending (`src + dst * (1 - src.a)`), matching `ui::shader_view`.
+pub fn Gpu3dBlendState::premul_alpha() -> Gpu3dBlendState {
+  Gpu3dBlendState::{
+    enabled: true,
+    src_rgb: Gpu3dBlendFactor::One,
+    dst_rgb: Gpu3dBlendFactor::OneMinusSrcAlpha,
+    op_rgb: Gpu3dBlendOp::Add,
+    src_alpha: Gpu3dBlendFactor::One,
+    dst_alpha: Gpu3dBlendFactor::OneMinusSrcAlpha,
+    op_alpha: Gpu3dBlendOp::Add,
+  }
+}
+
+pub struct Gpu3dDepthState {
+  pub test_enabled : Bool
+  pub write_enabled : Bool
+  pub compare : Gpu3dCompareFunc
+}
+
+pub fn Gpu3dDepthState::disabled() -> Gpu3dDepthState {
+  Gpu3dDepthState::{
+    test_enabled: false,
+    write_enabled: false,
+    compare: Gpu3dCompareFunc::None,
+  }
+}
+
+pub fn Gpu3dDepthState::less() -> Gpu3dDepthState {
+  Gpu3dDepthState::{
+    test_enabled: true,
+    write_enabled: true,
+    compare: Gpu3dCompareFunc::Less,
+  }
+}
+
+/// Multi-backend shader source bundle for 3D render pipelines (`msl`, `glsl`, `hlsl`, `wgsl`).
+///
+/// Fields are private; construct with `Gpu3dShaderSource::per_backend(...)` using named arguments
+/// so adding future backend fields never breaks callers.
+///
+/// NOTE: `hlsl*` (Direct3D 11) and `wgsl*` (WebGPU) are reserved for upcoming backends and are
+/// not serialized in the current v0.2 wire format (ignored by the current host).
+pub struct Gpu3dShaderSource {
+  msl_src : String
+  msl_vs : String
+  msl_fs : String
+  glsl_vs : String
+  glsl_fs : String
+  hlsl_src : String
+  hlsl_vs : String
+  hlsl_fs : String
+  wgsl_src : String
+  wgsl_vs : String
+  wgsl_fs : String
+}
+
+/// Constructs a `Gpu3dShaderSource` from explicit per-backend sources and entry points.
+/// All arguments are named with defaults; `hlsl*` and `wgsl*` are ignored by the current host
+/// until their backends land.
+pub fn Gpu3dShaderSource::per_backend(
+  msl~ : String = "",
+  msl_vertex_entry~ : String = "vs_main",
+  msl_fragment_entry~ : String = "fs_main",
+  glsl_vertex~ : String = "",
+  glsl_fragment~ : String = "",
+  hlsl~ : String = "",
+  hlsl_vertex_entry~ : String = "vs_main",
+  hlsl_fragment_entry~ : String = "ps_main",
+  wgsl~ : String = "",
+  wgsl_vertex_entry~ : String = "vs_main",
+  wgsl_fragment_entry~ : String = "fs_main",
+) -> Gpu3dShaderSource {
+  Gpu3dShaderSource::{
+    msl_src: msl,
+    msl_vs: msl_vertex_entry,
+    msl_fs: msl_fragment_entry,
+    glsl_vs: glsl_vertex,
+    glsl_fs: glsl_fragment,
+    hlsl_src: hlsl,
+    hlsl_vs: hlsl_vertex_entry,
+    hlsl_fs: hlsl_fragment_entry,
+    wgsl_src: wgsl,
+    wgsl_vs: wgsl_vertex_entry,
+    wgsl_fs: wgsl_fragment_entry,
+  }
+}
+
+/// Empty `Gpu3dShaderSource` (used by `Gpu3dPipelineDesc::default()`).
+pub fn Gpu3dShaderSource::empty() -> Gpu3dShaderSource {
+  Gpu3dShaderSource::per_backend()
+}
+
+/// 3D render pipeline descriptor (maps 1:1 to `gpu` `PipelineDesc`).
+/// Construct with `..Gpu3dPipelineDesc::default()` so future fields remain source-compatible.
+pub struct Gpu3dPipelineDesc {
+  pub shader : Gpu3dShaderSource
+  pub uniform_blocks : Array[(Int, String)]
+  pub texture_bindings : Array[(Int, Int, String)]
+  pub vertex_layout : Gpu3dVertexLayout
+  pub color_format : Gpu3dTargetFormat
+  pub has_depth : Bool
+  pub sample_count : Int
+  pub topology : Gpu3dTopology
+  pub cull_mode : Gpu3dCullMode
+  pub front_face : Gpu3dFrontFace
+  pub depth_state : Gpu3dDepthState
+  pub blend_state : Gpu3dBlendState
+}
+
+pub fn Gpu3dPipelineDesc::default() -> Gpu3dPipelineDesc {
+  Gpu3dPipelineDesc::{
+    shader: Gpu3dShaderSource::empty(),
+    uniform_blocks: [],
+    texture_bindings: [],
+    vertex_layout: Gpu3dVertexLayout::{ stride: 0, attrs: [] },
+    color_format: Gpu3dTargetFormat::Rgba8,
+    has_depth: false,
+    sample_count: 1,
+    topology: Gpu3dTopology::TriangleList,
+    cull_mode: Gpu3dCullMode::None,
+    front_face: Gpu3dFrontFace::Ccw,
+    depth_state: Gpu3dDepthState::disabled(),
+    blend_state: Gpu3dBlendState::disabled(),
+  }
+}
+
+/// Optional v0.2 pipeline extensions (polygon offset and up to 8 vertex/instance buffer streams).
+/// Construct with `..Gpu3dPipelineOptions::default()` so future fields remain source-compatible.
+pub struct Gpu3dPipelineOptions {
+  pub polygon_offset_enabled : Bool
+  pub polygon_offset_factor : Float
+  pub polygon_offset_units : Float
+  pub vertex_streams : Array[Gpu3dVertexStream]
+}
+
+pub fn Gpu3dPipelineOptions::default() -> Gpu3dPipelineOptions {
+  Gpu3dPipelineOptions::{
+    polygon_offset_enabled: false,
+    polygon_offset_factor: 0.0,
+    polygon_offset_units: 0.0,
+    vertex_streams: [],
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Resource handles
+// ---------------------------------------------------------------------------------------------
+
+/// 3D GPU buffer handle (vertex, index16, index32, or uniform).
+///
+/// Window ownership: every buffer is owned by the window active when `Gpu3dBuffer::new` is called
+/// and is automatically released when that window closes. Do not share a buffer across windows
+/// whose lifetimes outlive its creating window.
+pub struct Gpu3dBuffer {
+  priv mut rid : Int
+  priv kind : Gpu3dBufferUsage
+  priv mut alive : Bool
+}
+
+/// Allocate a 3D GPU buffer with initial `data` (1 byte .. 256 MiB).
+/// Returns `None` if 3D passes are unsupported, `data` is empty, or allocation fails.
+///
+/// Remote/async host note: on asynchronous remote hosts, `Some(buf)` means the request was
+/// accepted; asynchronous backend failures surface later as `is_alive() == false` or subsequent
+/// calls returning `false`. Applications must not depend on synchronous completion.
+pub fn Gpu3dBuffer::new(usage : Gpu3dBufferUsage, data : Bytes) -> Option[Gpu3dBuffer] {
+  if !gpu3d_supported() || data.length() <= 0 {
+    return Option::None
+  }
+  let id = alloc_gpu3d_id()
+  if id <= 0 {
+    return Option::None
+  }
+  if !hostapi::gpu3d_buffer_create(id, gpu3d_usage_code(usage), data) {
+    return Option::None
+  }
+  let buf = Gpu3dBuffer::{ rid: id, kind: usage, alive: true }
+  gpu3d_live.set(
+    id,
+    Gpu3dLiveEntry::{
+      kind: Gpu3dResKind::Buffer,
+      owner_wid: window_now.now,
+      mark_dead: fn() {
+        buf.alive = false
+        buf.rid = 0
+      },
+    },
+  )
+  Some(buf)
+}
+
+/// Overwrite bytes `[offset, offset + data.length())` of this buffer.
+pub fn Gpu3dBuffer::update(self : Gpu3dBuffer, offset : Int, data : Bytes) -> Bool {
+  if !self.alive || self.rid <= 0 || offset < 0 || data.length() <= 0 {
+    return false
+  }
+  hostapi::gpu3d_buffer_update(self.rid, offset, data)
+}
+
+pub fn Gpu3dBuffer::id(self : Gpu3dBuffer) -> Int {
+  if self.alive { self.rid } else { 0 }
+}
+
+pub fn Gpu3dBuffer::usage(self : Gpu3dBuffer) -> Gpu3dBufferUsage {
+  self.kind
+}
+
+pub fn Gpu3dBuffer::is_alive(self : Gpu3dBuffer) -> Bool {
+  self.alive
+}
+
+/// Bind this buffer's lifetime to `v` so it is released automatically when `v` unmounts.
+pub fn Gpu3dBuffer::bind(self : Gpu3dBuffer, v : view::View) -> Unit {
+  v.owns(fn() { self.release() })
+}
+
+/// Release the underlying GPU buffer immediately (idempotent).
+pub fn Gpu3dBuffer::release(self : Gpu3dBuffer) -> Unit {
+  if !self.alive {
+    return
+  }
+  let id = self.rid
+  self.alive = false
+  self.rid = 0
+  if id > 0 {
+    gpu3d_live.remove(id)
+    hostapi::gpu3d_buffer_destroy(id)
+  }
+}
+
+/// 3D GPU texture sampler handle.
+pub struct Gpu3dSampler {
+  priv mut rid : Int
+  priv mut alive : Bool
+}
+
+/// Create a 3D GPU sampler. Returns `None` if 3D passes are unsupported or creation fails.
+pub fn Gpu3dSampler::new(desc : Gpu3dSamplerDesc) -> Option[Gpu3dSampler] {
+  if !gpu3d_supported() {
+    return Option::None
+  }
+  let id = alloc_gpu3d_id()
+  if id <= 0 {
+    return Option::None
+  }
+  let ok = hostapi::gpu3d_sampler_create(
+    id,
+    gpu3d_address_code(desc.wrap_s),
+    gpu3d_address_code(desc.wrap_t),
+    gpu3d_filter_code(desc.mag_filter),
+    gpu3d_filter_code(desc.min_filter),
+    gpu3d_compare_code(desc.compare),
+  )
+  if !ok {
+    return Option::None
+  }
+  let s = Gpu3dSampler::{ rid: id, alive: true }
+  gpu3d_live.set(
+    id,
+    Gpu3dLiveEntry::{
+      kind: Gpu3dResKind::Sampler,
+      owner_wid: window_now.now,
+      mark_dead: fn() {
+        s.alive = false
+        s.rid = 0
+      },
+    },
+  )
+  Some(s)
+}
+
+pub fn Gpu3dSampler::id(self : Gpu3dSampler) -> Int {
+  if self.alive { self.rid } else { 0 }
+}
+
+pub fn Gpu3dSampler::is_alive(self : Gpu3dSampler) -> Bool {
+  self.alive
+}
+
+/// Bind this sampler's lifetime to `v` so it is released automatically when `v` unmounts.
+pub fn Gpu3dSampler::bind(self : Gpu3dSampler, v : view::View) -> Unit {
+  v.owns(fn() { self.release() })
+}
+
+/// Release the underlying GPU sampler immediately (idempotent).
+pub fn Gpu3dSampler::release(self : Gpu3dSampler) -> Unit {
+  if !self.alive {
+    return
+  }
+  let id = self.rid
+  self.alive = false
+  self.rid = 0
+  if id > 0 {
+    gpu3d_live.remove(id)
+    hostapi::gpu3d_sampler_destroy(id)
+  }
+}
+
+/// Compiled 3D GPU render pipeline handle.
+///
+/// Window ownership: every pipeline is owned by the window active when `Gpu3dPipeline::new` is
+/// called and is automatically released when that window closes. A pipeline shared across windows
+/// becomes dead (`is_alive() == false`) once its creating window closes.
+pub struct Gpu3dPipeline {
+  priv mut rid : Int
+  priv mut alive : Bool
+}
+
+fn Gpu3dPipeline::invalid() -> Gpu3dPipeline {
+  Gpu3dPipeline::{ rid: 0, alive: false }
+}
+
+// Little-endian binary encoder matching `pion_gpu_host.h`.
+struct Gpu3dEnc {
+  mut buf : Bytes
+  mut len : Int
+}
+
+fn Gpu3dEnc::new(cap : Int) -> Gpu3dEnc {
+  Gpu3dEnc::{ buf: Bytes::new(cap), len: 0 }
+}
+
+fn Gpu3dEnc::reserve(self : Gpu3dEnc, n : Int) -> Unit {
+  let need = self.len + n
+  if need <= self.buf.length() {
+    return
+  }
+  let mut cap = self.buf.length() * 2
+  if cap < need {
+    cap = need
+  }
+  let nb = Bytes::new(cap)
+  self.buf.blit_to(nb, 0, 0, self.len)
+  self.buf = nb
+}
+
+fn Gpu3dEnc::i32(self : Gpu3dEnc, v : Int) -> Unit {
+  self.reserve(4)
+  self.buf.write_i32_le(self.len, v)
+  self.len = self.len + 4
+}
+
+fn Gpu3dEnc::f32(self : Gpu3dEnc, v : Float) -> Unit {
+  self.reserve(4)
+  self.buf.write_f32_le(self.len, v)
+  self.len = self.len + 4
+}
+
+fn Gpu3dEnc::bool(self : Gpu3dEnc, v : Bool) -> Unit {
+  self.i32(if v { 1 } else { 0 })
+}
+
+fn Gpu3dEnc::str(self : Gpu3dEnc, s : String) -> Unit {
+  let n = s.length()
+  self.i32(n)
+  self.reserve(n)
+  if n > 0 {
+    self.buf.copy_from_string(self.len, s, 0, n)
+  }
+  self.len = self.len + n
+}
+
+fn Gpu3dEnc::finish(self : Gpu3dEnc) -> Bytes {
+  let out = Bytes::new(self.len)
+  self.buf.blit_to(out, 0, 0, self.len)
+  out
+}
+
+fn encode_gpu3d_pipeline(d : Gpu3dPipelineDesc, opts : Option[Gpu3dPipelineOptions]) -> Bytes {
+  let s = d.shader
+  let e = Gpu3dEnc::new(256 + s.glsl_vs.length() + s.glsl_fs.length() + s.msl_src.length())
+  e.str(s.glsl_vs)
+  e.str(s.glsl_fs)
+  e.str(s.msl_src)
+  e.str(s.msl_vs)
+  e.str(s.msl_fs)
+  e.i32(d.uniform_blocks.length())
+  for ub in d.uniform_blocks {
+    let (slot, name) = ub
+    e.i32(slot)
+    e.str(name)
+  }
+  e.i32(d.texture_bindings.length())
+  for tb in d.texture_bindings {
+    let (tex_slot, samp_slot, name) = tb
+    e.i32(tex_slot)
+    e.i32(samp_slot)
+    e.str(name)
+  }
+  let streams : Array[Gpu3dVertexStream] = match opts {
+    Some(o) => o.vertex_streams
+    None => []
+  }
+  if streams.length() == 0 {
+    e.i32(d.vertex_layout.stride)
+    e.i32(d.vertex_layout.attrs.length())
+    for a in d.vertex_layout.attrs {
+      e.i32(a.location)
+      e.i32(gpu3d_vertex_format_code(a.format))
+      e.i32(a.offset)
+    }
+  } else {
+    let mut n = 0
+    for st in streams {
+      n = n + st.attrs.length()
+    }
+    e.i32(streams[0].stride)
+    e.i32(n)
+    for st in streams {
+      for a in st.attrs {
+        e.i32(a.location)
+        e.i32(gpu3d_vertex_format_code(a.format))
+        e.i32(a.offset)
+      }
+    }
+  }
+  e.i32(gpu3d_target_format_code(d.color_format))
+  e.bool(d.has_depth)
+  e.i32(d.sample_count)
+  e.i32(gpu3d_topology_code(d.topology))
+  e.i32(gpu3d_cull_code(d.cull_mode))
+  e.i32(gpu3d_front_code(d.front_face))
+  e.bool(d.depth_state.test_enabled)
+  e.bool(d.depth_state.write_enabled)
+  e.i32(gpu3d_compare_code(d.depth_state.compare))
+  e.bool(d.blend_state.enabled)
+  e.i32(gpu3d_blend_code(d.blend_state.src_rgb))
+  e.i32(gpu3d_blend_code(d.blend_state.dst_rgb))
+  e.i32(gpu3d_blend_op_code(d.blend_state.op_rgb))
+  e.i32(gpu3d_blend_code(d.blend_state.src_alpha))
+  e.i32(gpu3d_blend_code(d.blend_state.dst_alpha))
+  e.i32(gpu3d_blend_op_code(d.blend_state.op_alpha))
+  match opts {
+    Some(o) => {
+      e.bool(o.polygon_offset_enabled)
+      e.f32(o.polygon_offset_factor)
+      e.f32(o.polygon_offset_units)
+      if streams.length() == 0 {
+        e.i32(1)
+        e.i32(d.vertex_layout.stride)
+        e.i32(0)
+        for _a in d.vertex_layout.attrs {
+          e.i32(0)
+        }
+      } else {
+        e.i32(streams.length())
+        for st in streams {
+          e.i32(st.stride)
+          e.i32(gpu3d_step_code(st.step_mode))
+        }
+        for k, st in streams {
+          for _a in st.attrs {
+            e.i32(k)
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  e.finish()
+}
+
+/// Compile and create a 3D GPU pipeline. Returns `None` if 3D passes are unsupported or creation fails.
+///
+/// Remote/async host note: on asynchronous remote hosts, `Some(pipe)` means the request was
+/// accepted; asynchronous compile/validation failures surface later as `is_alive() == false` or
+/// subsequent `draw_3d` returning `false`. Applications must not depend on synchronous completion.
+pub fn Gpu3dPipeline::new(
+  desc : Gpu3dPipelineDesc,
+  options~ : Option[Gpu3dPipelineOptions] = Option::None,
+) -> Option[Gpu3dPipeline] {
+  if !gpu3d_supported() {
+    return Option::None
+  }
+  let id = alloc_gpu3d_id()
+  if id <= 0 {
+    return Option::None
+  }
+  let blob = encode_gpu3d_pipeline(desc, options)
+  if !hostapi::gpu3d_pipeline_create(id, blob) {
+    return Option::None
+  }
+  let p = Gpu3dPipeline::{ rid: id, alive: true }
+  gpu3d_live.set(
+    id,
+    Gpu3dLiveEntry::{
+      kind: Gpu3dResKind::Pipeline,
+      owner_wid: window_now.now,
+      mark_dead: fn() {
+        p.alive = false
+        p.rid = 0
+      },
+    },
+  )
+  Some(p)
+}
+
+pub fn Gpu3dPipeline::id(self : Gpu3dPipeline) -> Int {
+  if self.alive { self.rid } else { 0 }
+}
+
+pub fn Gpu3dPipeline::is_alive(self : Gpu3dPipeline) -> Bool {
+  self.alive
+}
+
+/// Bind this pipeline's lifetime to `v` so it is released automatically when `v` unmounts.
+pub fn Gpu3dPipeline::bind(self : Gpu3dPipeline, v : view::View) -> Unit {
+  v.owns(fn() { self.release() })
+}
+
+/// Release the underlying GPU pipeline immediately (idempotent).
+pub fn Gpu3dPipeline::release(self : Gpu3dPipeline) -> Unit {
+  if !self.alive {
+    return
+  }
+  let id = self.rid
+  self.alive = false
+  self.rid = 0
+  if id > 0 {
+    gpu3d_live.remove(id)
+    hostapi::gpu3d_pipeline_destroy(id)
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Draw calls & render pass
+// ---------------------------------------------------------------------------------------------
+
+/// One draw call inside a `Gpu3dPassDesc`.
+/// Construct with `..Gpu3dDrawCall::default()` so future fields remain source-compatible.
+/// `vertex_buffers` feeds streams `0..n-1` (1..8 buffers). `textures` entries are
+/// `(tex_slot, samp_slot, tex_id, sampler)` where `tex_id` is a `ShaderTarget::texture_id()`,
+/// snapshot texture id, or loaded image texture id.
+pub struct Gpu3dDrawCall {
+  pub pipeline : Gpu3dPipeline
+  pub vertex_buffers : Array[Gpu3dBuffer]
+  pub index_buffer : Option[Gpu3dBuffer]
+  pub count : Int
+  pub first : Int
+  pub instance_count : Int
+  pub uniforms : Array[(Int, Gpu3dBuffer)]
+  pub textures : Array[(Int, Int, Int, Gpu3dSampler)]
+  pub scissor : Option[(Int, Int, Int, Int)]
+}
+
+/// Default draw call (invalid sentinel `pipeline`, `instance_count: 1`, empty bindings).
+/// Callers must supply a live `pipeline`, `vertex_buffers`, and `count`.
+pub fn Gpu3dDrawCall::default() -> Gpu3dDrawCall {
+  Gpu3dDrawCall::{
+    pipeline: Gpu3dPipeline::invalid(),
+    vertex_buffers: [],
+    index_buffer: Option::None,
+    count: 0,
+    first: 0,
+    instance_count: 1,
+    uniforms: [],
+    textures: [],
+    scissor: Option::None,
+  }
+}
+
+/// 3D render pass into a `ShaderTarget`.
+/// Construct with `..Gpu3dPassDesc::default()` so future fields remain source-compatible.
+/// `sample_count` must be `1` or `4`. `viewport` defaults (`None`) to the whole target `(0, 0, pw, ph)`.
+pub struct Gpu3dPassDesc {
+  pub has_depth : Bool
+  pub sample_count : Int
+  pub clear_color : Option[(Float, Float, Float, Float)]
+  pub clear_depth : Option[Float]
+  pub viewport : Option[(Int, Int, Int, Int)]
+  pub draws : Array[Gpu3dDrawCall]
+}
+
+pub fn Gpu3dPassDesc::default() -> Gpu3dPassDesc {
+  Gpu3dPassDesc::{
+    has_depth: false,
+    sample_count: 1,
+    clear_color: Option::None,
+    clear_depth: Option::None,
+    viewport: Option::None,
+    draws: [],
+  }
+}
+
+fn encode_gpu3d_pass(pass : Gpu3dPassDesc, pw : Int, ph : Int, target_tid : Int) -> Option[Bytes] {
+  let (vx, vy, vw, vh) = match pass.viewport {
+    Some(v) => v
+    None => (0, 0, pw, ph)
+  }
+  if vx < 0 || vy < 0 || vw <= 0 || vh <= 0 || vx > pw - vw || vy > ph - vh {
+    return Option::None
+  }
+  let e = Gpu3dEnc::new(64 + pass.draws.length() * 96)
+  match pass.clear_color {
+    Some((r, g, b, a)) => {
+      e.i32(1)
+      e.f32(r)
+      e.f32(g)
+      e.f32(b)
+      e.f32(a)
+    }
+    None => {
+      e.i32(0)
+      e.f32(0.0)
+      e.f32(0.0)
+      e.f32(0.0)
+      e.f32(0.0)
+    }
+  }
+  match pass.clear_depth {
+    Some(z) => {
+      e.i32(1)
+      e.f32(z)
+    }
+    None => {
+      e.i32(0)
+      e.f32(1.0)
+    }
+  }
+  e.i32(vx)
+  e.i32(vy)
+  e.i32(vw)
+  e.i32(vh)
+  e.i32(pass.draws.length())
+  for d in pass.draws {
+    if !d.pipeline.alive || d.pipeline.rid <= 0 {
+      return Option::None
+    }
+    let nvb = d.vertex_buffers.length()
+    if nvb < 1 || nvb > 8 {
+      return Option::None
+    }
+    if d.count < 0 || d.first < 0 || d.instance_count < 0 || d.instance_count > 16777216 {
+      return Option::None
+    }
+    e.i32(d.pipeline.rid)
+    e.i32(nvb)
+    for vb in d.vertex_buffers {
+      if !vb.alive || vb.rid <= 0 {
+        return Option::None
+      }
+      e.i32(vb.rid)
+    }
+    match d.index_buffer {
+      Some(ib) => {
+        if !ib.alive || ib.rid <= 0 {
+          return Option::None
+        }
+        let is_u32 = match ib.kind {
+          Index32 => 1
+          Index16 => 0
+          _ => return Option::None
+        }
+        e.i32(ib.rid)
+        e.i32(is_u32)
+      }
+      None => {
+        e.i32(0)
+        e.i32(0)
+      }
+    }
+    e.i32(d.count)
+    e.i32(d.first)
+    e.i32(d.instance_count)
+    e.i32(d.uniforms.length())
+    for u in d.uniforms {
+      let (slot, buf) = u
+      if slot < 0 || slot > 15 || !buf.alive || buf.rid <= 0 {
+        return Option::None
+      }
+      e.i32(slot)
+      e.i32(buf.rid)
+    }
+    e.i32(d.textures.length())
+    for t in d.textures {
+      let (tslot, sslot, tid, samp) = t
+      if tslot < 0 || tslot > 15 || sslot < 0 || sslot > 15 || tid <= 0 || tid == target_tid || !samp.alive || samp.rid <= 0 {
+        return Option::None
+      }
+      e.i32(tslot)
+      e.i32(sslot)
+      e.i32(tid)
+      e.i32(samp.rid)
+    }
+    match d.scissor {
+      Some((sx, sy, sw, sh)) => {
+        if sw < 0 || sh < 0 {
+          return Option::None
+        }
+        e.i32(1)
+        e.i32(sx)
+        e.i32(sy)
+        e.i32(sw)
+        e.i32(sh)
+      }
+      None => {
+        e.i32(0)
+        e.i32(0)
+        e.i32(0)
+        e.i32(0)
+        e.i32(0)
+      }
+    }
+  }
+  Some(e.finish())
+}
+
+/// Executes a 3D render pass directly into this `ShaderTarget` without CPU readback.
+/// On success, increments the target's reactive revision, bumps layer texture revision, marks the
+/// owning window's texture dirty, and requests a frame so bound `ui::shader_view` nodes repaint.
+/// Returns `false` without drawing if the target is destroyed, 3D passes (or requested MSAA/float16)
+/// are unsupported, any handle is dead, a pass samples its own target, or validation fails.
+///
+/// Remote/async host note: on asynchronous remote hosts, `true` means the pass was accepted for
+/// execution; asynchronous backend failures surface later as dead handles or subsequent calls
+/// returning `false`. Applications must not rely on synchronous completion.
+pub fn ShaderTarget::draw_3d(self : ShaderTarget, pass : Gpu3dPassDesc) -> Bool {
+  if !self.alive || self.lid <= 0 {
+    return false
+  }
+  let caps = gpu3d_caps()
+  if !caps.supported {
+    return false
+  }
+  if pass.sample_count != 1 && pass.sample_count != 4 {
+    return false
+  }
+  if pass.sample_count == 4 && pass.clear_color is None {
+    return false
+  }
+  if pass.has_depth && pass.clear_depth is None {
+    return false
+  }
+  if pass.sample_count == 4 && !caps.msaa_4x {
+    return false
+  }
+  if self.f16 && !caps.float_targets {
+    return false
+  }
+  if self.f16 && pass.sample_count == 4 && !caps.float_msaa {
+    return false
+  }
+  let tid = hostapi::layer_tex_base + self.lid
+  let blob = match encode_gpu3d_pass(pass, self.pw, self.ph, tid) {
+    Some(b) => b
+    None => return false
+  }
+  let mut flags = 0
+  if self.f16 {
+    flags = flags | hostapi::gpu3d_target_float16
+  }
+  if pass.has_depth {
+    flags = flags | hostapi::gpu3d_target_depth
+  }
+  if pass.sample_count == 4 {
+    flags = flags | hostapi::gpu3d_target_msaa_4x
+  }
+  if self.mipmaps {
+    flags = flags | hostapi::gpu3d_target_mipmaps
+  }
+  let ok = hostapi::gpu3d_pass_run(self.lid, self.pw, self.ph, flags, blob)
+  if ok {
+    self.rendered_w = self.pw
+    self.rendered_h = self.ph
+    self.rev_n = self.rev_n + 1
+    self.rev_sig.set(self.rev_n)
+    let key = shader_target_src_prefix + self.lid.to_string()
+    shader_target_notify_changed(key)
+    bump_layer_tex_rev(tid)
+    let owner_wid = match shader_target_windows.get(key) {
+      Some(w) => w
+      Option::None => window_now.now
+    }
+    mark_window_tex_dirty(owner_wid, tid)
+    hostapi::request_frame()
+  }
+  ok
+}

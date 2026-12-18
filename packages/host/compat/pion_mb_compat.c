@@ -2066,3 +2066,47 @@ int32_t mb_backdrop_warp_play(
 void mb_backdrop_warp_stop(int32_t handle) { (void)handle; }
 void mb_backdrop_warp_close(int32_t handle) { (void)handle; }
 #endif
+
+// 3D pass into ShaderTarget: implemented on Apple Metal (`apple_render.m`); other native
+// backends return unsupported / no-op stubs without modifying their renderers.
+#if !defined(__APPLE__)
+int32_t mb_host_gpu3d_set_api(const void *api_ptr) { (void)api_ptr; return 0; }
+int32_t mb_host_gpu3d_caps(void) { return 0; }
+int32_t mb_host_gpu3d_buffer_create(int32_t id, int32_t usage, const uint8_t *data, int64_t len) {
+  (void)id; (void)usage; (void)data; (void)len;
+  return 0;
+}
+int32_t mb_host_gpu3d_buffer_update(int32_t id, int64_t offset, const uint8_t *data, int64_t len) {
+  (void)id; (void)offset; (void)data; (void)len;
+  return 0;
+}
+void mb_host_gpu3d_buffer_destroy(int32_t id) { (void)id; }
+int32_t mb_host_gpu3d_sampler_create(int32_t id, int32_t wrap_s, int32_t wrap_t, int32_t mag_f, int32_t min_f,
+                                     int32_t cmp_f) {
+  (void)id; (void)wrap_s; (void)wrap_t; (void)mag_f; (void)min_f; (void)cmp_f;
+  return 0;
+}
+void mb_host_gpu3d_sampler_destroy(int32_t id) { (void)id; }
+int32_t mb_host_gpu3d_pipeline_create(int32_t id, const uint8_t *desc, int64_t len) {
+  (void)id; (void)desc; (void)len;
+  return 0;
+}
+void mb_host_gpu3d_pipeline_destroy(int32_t id) { (void)id; }
+int32_t mb_host_gpu3d_pass_run(int32_t target_layer_id, int32_t phys_w, int32_t phys_h, int32_t target_flags,
+                               const uint8_t *pass_bytes, int64_t pass_len) {
+  (void)target_layer_id; (void)phys_w; (void)phys_h; (void)target_flags; (void)pass_bytes; (void)pass_len;
+  return 0;
+}
+void mb_host_gpu3d_reset(void) {}
+uint64_t mb_host_gpu3d_rt_mem_bytes(void) { return 0; }
+void mb_host_gpu3d_live_counts(int32_t *out5) {
+  if (!out5) return;
+  for (int i = 0; i < 5; i++) out5[i] = 0;
+}
+void mb_host_gpu3d_set_timing(int32_t on) { (void)on; }
+void mb_host_gpu3d_last_timing(double *out2) {
+  if (!out2) return;
+  out2[0] = 0.0;
+  out2[1] = 0.0;
+}
+#endif

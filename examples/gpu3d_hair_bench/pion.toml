@@ -1,0 +1,12 @@
+[package]
+name = "gpu3d_hair_bench"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+host = { path = "../../packages/host" }
+host_gpu3d = { path = "../../packages/host_gpu3d" }
+hostapi = { path = "../../packages/hostapi" }
+film = { path = "../../packages/film" }
+ui = { path = "../../packages/ui" }
+view = { path = "../../packages/view" }
