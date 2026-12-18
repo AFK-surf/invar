@@ -1,0 +1,197 @@
+import "host"
+import "hostapi"
+import "signals"
+import "ui"
+import "view"
+
+fn ow_pattern_color(x : Int, y : Int, w : Int, h : Int) -> (Int, Int, Int, Int) {
+  let half_w = w / 2
+  let half_h = h / 2
+  // Distinct four-quadrant pattern with crisp inner border so orientation and warp are unambiguous.
+  if x < 4 || x >= w - 4 || y < 4 || y >= h - 4 {
+    (245, 245, 245, 255)
+  } else if x < half_w && y < half_h {
+    (230, 50, 50, 255)
+  } else if x >= half_w && y < half_h {
+    (40, 200, 70, 255)
+  } else if x < half_w && y >= half_h {
+    (45, 110, 240, 255)
+  } else {
+    (245, 205, 40, 255)
+  }
+}
+
+fn ow_make_pattern_target(w : Int, h : Int) -> ui::ShaderTarget {
+  let arr = Bytes::new(w * h * 4)
+  for y = 0; y < h; y = y + 1 {
+    for x = 0; x < w; x = x + 1 {
+      let (r, g, b, a) = ow_pattern_color(x, y, w, h)
+      let i = (y * w + x) * 4
+      arr[i] = r.to_byte()
+      arr[i + 1] = g.to_byte()
+      arr[i + 2] = b.to_byte()
+      arr[i + 3] = a.to_byte()
+    }
+  }
+  let t = ui::ShaderTarget::new(w, h)
+  film_check(t.upload_rgba(arr, w, h), "overlay_warp_film: upload_rgba failed")
+  t
+}
+
+fn ow_decode_png_rgba(path : String, w : Int, h : Int) -> FixedArray[Byte] {
+  host::install()
+  let img_id = hostapi::image_load(path, if w > h { w } else { h })
+  film_check(img_id > 0, "image_load failed for \{path}")
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 100 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries = tries + 1
+  }
+  film_check(st == 1, "decoded PNG did not reach ready state for \{path}")
+  let px = FixedArray::make(w * h * 4, 0 as Byte)
+  film_check(hostapi::image_pixels(img_id, px), "image_pixels failed for \{path}")
+  hostapi::image_free(img_id)
+  px
+}
+
+fn ow_film_tree(
+  rx : Double,
+  ry : Double,
+  rw : Int,
+  rh : Int,
+  mode : Int,
+) -> (view::View) -> Unit {
+  // mode: 0 = direct source pattern, 1 = identity TextureWarp, 2 = warped grid TextureWarp
+  fn(root : view::View) {
+    let src_t = ow_make_pattern_target(rw, rh)
+    let _ = src_t.bind(root)
+    let rect_sig = signals::signal((rx, ry, rw.to_double(), rh.to_double()))
+    let vis_sig = signals::signal(true)
+    if mode == 0 {
+      ui::overlay_warp_build_tree(root, src_t, rect_sig, vis_sig)
+      return
+    }
+    guard ui::TextureWarp::new(rw, rh, scale=1.0, cols=16, rows=16) is Some(tw) else {
+      panic("overlay_warp_film: TextureWarp::new failed")
+    }
+    let bt = tw.bind(root)
+    let grid = if mode == 1 {
+      ui::WarpGrid::identity(16, 16)
+    } else {
+      ui::WarpGrid::from_displacement(16, 16, fn(u, v) {
+        let dx = 0.14 * (v - 0.5) * (1.0 - (2.0 * u - 1.0) * (2.0 * u - 1.0))
+        let dy = 0.14 * (u - 0.5) * (1.0 - (2.0 * v - 1.0) * (2.0 * v - 1.0))
+        (dx, dy)
+      })
+    }
+    film_check(
+      bt.set(ui::TextureSource::of_target(src_t, scale=1.0), ui::WarpFrame::new(grid)),
+      "overlay_warp_film: warp set failed",
+    )
+    ui::overlay_warp_build_tree(root, bt.target(), rect_sig, vis_sig)
+  }
+}
+
+test "overlay_warp_film: identity matches pattern inside rect, alpha == 0 outside, warped differs" {
+  host::install()
+  let canvas_w = 160
+  let canvas_h = 128
+  let rx = 40
+  let ry = 24
+  let rw = 80
+  let rh = 80
+
+  let env_dir = hostapi::env("INVAR_OVERLAY_WARP_SHOT_DIR")
+  let out_dir = if env_dir != "" { env_dir } else { run_dir() }
+  film_check(out_dir != "", "run_dir must be non-empty")
+
+  let p_src = "\{out_dir}/overlay_warp_source.png"
+  let p_id = "\{out_dir}/overlay_warp_identity.png"
+  let p_warp = "\{out_dir}/overlay_warp_warped.png"
+
+  film_check(
+    picture(
+      ow_film_tree(rx.to_double(), ry.to_double(), rw, rh, 0),
+      path=p_src,
+      w=canvas_w.to_double(),
+      h=canvas_h.to_double(),
+      scale=1.0,
+      transparent=true,
+    ),
+    "render source pattern",
+  )
+  film_check(
+    picture(
+      ow_film_tree(rx.to_double(), ry.to_double(), rw, rh, 1),
+      path=p_id,
+      w=canvas_w.to_double(),
+      h=canvas_h.to_double(),
+      scale=1.0,
+      transparent=true,
+    ),
+    "render identity overlay",
+  )
+  film_check(
+    picture(
+      ow_film_tree(rx.to_double(), ry.to_double(), rw, rh, 2),
+      path=p_warp,
+      w=canvas_w.to_double(),
+      h=canvas_h.to_double(),
+      scale=1.0,
+      transparent=true,
+    ),
+    "render warped overlay",
+  )
+
+  let px_id = ow_decode_png_rgba(p_id, canvas_w, canvas_h)
+  let px_warp = ow_decode_png_rgba(p_warp, canvas_w, canvas_h)
+
+  // Verify identity: inside rect matches pattern pixel-for-pixel, outside rect alpha == 0.
+  let mut max_inside_diff = 0
+  let mut outside_nonzero_id = 0
+  let mut outside_nonzero_warp = 0
+  let mut warp_diff_pixels = 0
+  for y = 0; y < canvas_h; y = y + 1 {
+    for x = 0; x < canvas_w; x = x + 1 {
+      let i = (y * canvas_w + x) * 4
+      let ir = px_id[i].to_int()
+      let ig = px_id[i + 1].to_int()
+      let ib = px_id[i + 2].to_int()
+      let ia = px_id[i + 3].to_int()
+      let wr = px_warp[i].to_int()
+      let wg = px_warp[i + 1].to_int()
+      let wb = px_warp[i + 2].to_int()
+      let wa = px_warp[i + 3].to_int()
+      if x >= rx && x < rx + rw && y >= ry && y < ry + rh {
+        let (er, eg, eb, ea) = ow_pattern_color(x - rx, y - ry, rw, rh)
+        let dr = (ir - er).abs()
+        let dg = (ig - eg).abs()
+        let db = (ib - eb).abs()
+        let da = (ia - ea).abs()
+        if dr > max_inside_diff { max_inside_diff = dr }
+        if dg > max_inside_diff { max_inside_diff = dg }
+        if db > max_inside_diff { max_inside_diff = db }
+        if da > max_inside_diff { max_inside_diff = da }
+        if (wr - ir).abs() > 8 || (wg - ig).abs() > 8 || (wb - ib).abs() > 8 {
+          warp_diff_pixels = warp_diff_pixels + 1
+        }
+      } else {
+        if ia != 0 { outside_nonzero_id = outside_nonzero_id + 1 }
+        if wa != 0 { outside_nonzero_warp = outside_nonzero_warp + 1 }
+      }
+    }
+  }
+  film_check(max_inside_diff <= 1, "identity overlay inside rect must match pattern (max_diff=\{max_inside_diff})")
+  film_check(outside_nonzero_id == 0, "identity overlay outside rect must have alpha == 0 (found \{outside_nonzero_id})")
+  film_check(outside_nonzero_warp == 0, "warped overlay outside rect must have alpha == 0 (found \{outside_nonzero_warp})")
+  film_check(warp_diff_pixels > 200, "warped overlay must visibly displace pixels inside rect (diff=\{warp_diff_pixels})")
+
+  if env_dir == "" {
+    let _ = remove_file(p_src)
+    let _ = remove_file(p_id)
+    let _ = remove_file(p_warp)
+  }
+}

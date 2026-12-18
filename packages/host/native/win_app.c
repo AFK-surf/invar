@@ -5194,6 +5194,12 @@ static int win_open(moonbit_string_t what) {
     jv_free(&spec);
     memset(&spec, 0, sizeof spec);
   }
+  const jv *overlay_v = jget(&spec, "overlay");
+  if (overlay_v && overlay_v->kind == 't') {
+    jv_free(&spec);
+    free(u);
+    return 0;
+  }
   const jv *panel_v = jget(&spec, "panel");
   int panel = panel_v && panel_v->kind == 't';
   const jv *borderless_v = jget(&spec, "borderless");

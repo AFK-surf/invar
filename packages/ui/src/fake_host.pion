@@ -109,6 +109,10 @@ fn FakeHost::install_window_overlay_hooks(self : FakeHost, work_w : Double, work
     },
     level_supported=fn() { self.level_supported },
   )
+  hostapi::set_window_overlay_support_hooks(
+    fn() { self.overlay_supported },
+    fn() { self.overlay_below_supported },
+  )
   hostapi::set_window_overlay_ext_hooks(
     screen_rect,
     fn(wid : Int, ignores : Bool) -> Unit {
@@ -3421,16 +3425,65 @@ fn FakeHost::windows_in_process(self : FakeHost) -> Bool {
 /// them, its buttons in its top row as its "inset" says (else the first window's).
 fn FakeHost::window_open_id(self : FakeHost, what : String) -> Int {
   guard self.windows_in_process else { return 0 }
+  self.window_open_jsons.push(what)
+  let parsed = match codec::parse_json(what) { Ok(v) => v, Err(_) => codec::Json::null() }
+  let said : collections::OrderedMap[String, codec::Json] = match parsed {
+    .Object(m) => m
+    _ => collections::ordered_map_new()
+  }
+  let is_overlay = said.get("overlay") is Some(.True)
+  let mut cover_wid = 0
+  if is_overlay {
+    if !self.overlay_supported {
+      return 0
+    }
+    if self.overlay_fail_next {
+      self.overlay_fail_next = false
+      return 0
+    }
+    let cover_ok = match said.get("coverOf") {
+      Some(.Number(n, _)) => {
+        let cid = n.to_int()
+        cover_wid = cid
+        cid.to_double() == n &&
+        (cid == 0 || (cid > 0 && cid <= self.window_ids && !self.window_ids_closed.contains(cid)))
+      }
+      _ => false
+    }
+    if !cover_ok {
+      return 0
+    }
+    match said.get("below") {
+      Some(.Null) | None => ()
+      Some(.Number(n, _)) => {
+        if !self.overlay_below_supported {
+          return 0
+        }
+        let bid = n.to_int()
+        let below_ok = bid.to_double() == n &&
+        (bid == 0 || (bid > 0 && bid <= self.window_ids && !self.window_ids_closed.contains(bid)))
+        if !below_ok {
+          return 0
+        }
+      }
+      _ => return 0
+    }
+  }
   self.window_ids = self.window_ids + 1
   let wid = self.window_ids
   match self.window_opening {
     Some(f) => f()
     None => ()
   }
-  let parsed = match codec::parse_json(what) { Ok(v) => v, Err(_) => codec::Json::null() }
-  let said : collections::OrderedMap[String, codec::Json] = match parsed {
-    .Object(m) => m
-    _ => collections::ordered_map_new()
+  if is_overlay {
+    if !self.window_sizes.contains(wid) {
+      let (_, _, bw, bh) = hostapi::screen_full_bounds(cover_wid)
+      let sw = if bw > 0.0 { bw } else { 480.0 }
+      let sh = if bh > 0.0 { bh } else { 720.0 }
+      self.window_sizes.set(wid, (sw, sh))
+    }
+    self.wants = true
+    return wid
   }
   if !self.window_sizes.contains(wid) {
     match (said.get("w"), said.get("h")) {

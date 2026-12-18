@@ -110,6 +110,7 @@ fn end_active_tester_run(restore : hostapi::Host) -> Unit {
   midi_clear_all()
   backdrop_warp_clear_all()
   texture_warp_clear_all()
+  overlay_warp_clear_all()
   let mut had_faces = false
   for face in 1..<faces_given.length() {
     if faces_given[face] {
@@ -279,6 +280,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   midi_clear_all()
   backdrop_warp_clear_all()
   texture_warp_clear_all()
+  overlay_warp_clear_all()
   views_told_text.clear()
   views_told_info.clear()
   sites_told_state.clear()
@@ -692,6 +694,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     window_current_asks: 0,
     window_opening: None,
     window_sizes: collections::ordered_map_new(),
+    window_scales: collections::ordered_map_new(),
     window_insets: collections::ordered_map_new(),
     window_zooms: collections::ordered_map_new(),
     window_hit_rects: collections::ordered_map_new(),
@@ -714,6 +717,10 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     display_corners: display_corners,
     backdrop_supported: false,
     level_supported: false,
+    overlay_supported: false,
+    overlay_below_supported: false,
+    overlay_fail_next: false,
+    window_open_jsons: [],
     backdrop: 0,
     font_scale: 1.0,
     utc_offset: 0,
@@ -1428,8 +1435,7 @@ fn Tester::frame_unasked(self : Tester, at : Double) -> Bool {
         return false
       }
     }
-    for w in windows_open_here() {
-      let wid = w.0
+    for wid in windows_all_beside_ids() {
       if wid == cur {
         continue
       }

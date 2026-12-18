@@ -33,6 +33,7 @@ static BOOL relaunch_asked, mac_quitting, update_reopens;
 #import <mach/mach.h>
 #include <pwd.h>
 #import "apple.h"
+#include "apple_overlay_panel.h"
 #include "mac_embed.h"
 #import "apple_share_pick.h"
 #import "url_parts.h"
@@ -223,6 +224,7 @@ static NSView *the_box;
 @property(nonatomic) int backOn;
 @property(nonatomic) BOOL panel;
 @property(nonatomic) BOOL borderless;
+@property(nonatomic) BOOL overlay;
 // a rounded panel or borderless window (its spec's "cornerRadius", points; 0 square, negative or not finite counted
 // as 0): its layers cut to it with the continuous corner curve (mac_apply_slot_round), the backdrop material too
 @property(nonatomic) double cornerRadius;
@@ -1365,7 +1367,7 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
 - (BOOL)isAccessibilityElement { return NO; }
 - (NSAccessibilityRole)accessibilityRole { return NSAccessibilityGroupRole; }
 - (NSArray *)accessibilityChildren {
-  if (win_slots && win_slot_of(self.wid).view != self) return @[];
+  if (win_slots && (win_slot_of(self.wid).view != self || win_slot_of(self.wid).overlay)) return @[];
   int back = win_active;
   win_use(self.wid);
   NSArray *out = a11y_children_of_view();
@@ -1373,7 +1375,7 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
   return out;
 }
 - (id)accessibilityHitTest:(NSPoint)p {
-  if (win_slots && win_slot_of(self.wid).view != self) return nil;
+  if (win_slots && (win_slot_of(self.wid).view != self || win_slot_of(self.wid).overlay)) return nil;
   int back = win_active;
   win_use(self.wid);
   id out = a11y_hit(p) ?: self;
@@ -1381,7 +1383,7 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
   return out;
 }
 - (id)accessibilityFocusedUIElement {
-  if (win_slots && win_slot_of(self.wid).view != self) return nil;
+  if (win_slots && (win_slot_of(self.wid).view != self || win_slot_of(self.wid).overlay)) return nil;
   int back = win_active;
   win_use(self.wid);
   // (what asks for the focus reads the widgets: they are told from the next frame on, as when it asks for them)
@@ -3149,6 +3151,21 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
 }
 @end
 
+// Framework fullscreen overlay panel (`window_open_id` with `"overlay": true`):
+// non-activating, click-through, invisible to accessibility, shares recipe with `apple_backdrop_warp.h`.
+@interface MBOverlayPanel : NSPanel
+@end
+@implementation MBOverlayPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+- (BOOL)isAccessibilityElement { return NO; }
+- (NSArray *)accessibilityChildren { return @[]; }
+- (NSRect)constrainFrameRect:(NSRect)r toScreen:(NSScreen *)s {
+  (void)s;
+  return r;
+}
+@end
+
 // Unified top-left logical screen coordinates <-> Cocoa bottom-left screen coordinates.
 // Always anchored to NSScreen.screens[0] (the primary display with Cocoa origin (0, 0))
 // so multi-monitor coordinates stay continuous across displays.
@@ -3197,7 +3214,7 @@ void mb_host_window_setup(double min_w, double min_h, double w, double h, int32_
 static int mac_apply_backdrop(int wid, int kind) {
   if (kind < 0 || kind > 5) return 0;
   MBWinSlot *slot = win_slot_of(wid);
-  if (!slot || !slot.win || !slot.box || !slot.view) return 0;
+  if (!slot || !slot.win || !slot.box || !slot.view || slot.overlay) return 0;
   // (a transparent window takes none, but a rounded one: the material cut to its corners as its ground is)
   if (slot.clearWindow && !mac_slot_rounded(slot)) return kind == 0 ? 1 : 0;
   if (kind == 0) {
@@ -3379,7 +3396,7 @@ static int parse_window_level(id v, int fallback) {
 }
 
 static void mac_apply_slot_level(MBWinSlot *slot) {
-  if (!slot || !slot.win || slot.embedded) return;
+  if (!slot || !slot.win || slot.embedded || slot.overlay) return;
   int eff = (slot.stepDownOnResign && !MB_APP_IS_ACTIVE()) ? 0 : slot.desiredLevel;
   slot.win.level = mac_ns_level(eff);
 }
@@ -3410,7 +3427,7 @@ static void mac_ensure_resign_observers(void) {
 void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
   if (!isfinite(x) || !isfinite(y) || !isfinite(w) || !isfinite(h) || w <= 0 || h <= 0) return;
   MBWinSlot *slot = win_slot_of(wid);
-  if (!slot || !slot.win) return;
+  if (!slot || !slot.win || slot.overlay) return;
   [slot.win setFrame:top_left_to_cocoa(x, y, w, h) display:YES];
   if (!slot.embedded && slot->hitRects.active) mac_apply_slot_mouse_passthrough(slot, [NSEvent mouseLocation]);
   [slot.view requestFrame];
@@ -3482,7 +3499,7 @@ int32_t mb_host_screen_full_bounds_at_cursor(double *out4) {
 void mb_host_window_set_level(int32_t wid, int32_t level) {
   if (wid < 0 || level < 0 || level > 3 || !win_slots) return;
   MBWinSlot *slot = win_slot_of(wid);
-  if (!slot || !slot.win || slot.embedded) return;
+  if (!slot || !slot.win || slot.embedded || slot.overlay) return;
   slot.desiredLevel = level;
   mac_apply_slot_level(slot);
 }
@@ -3497,6 +3514,10 @@ static BOOL mac_slot_held_hidden(MBWinSlot *slot) {
 
 static void mac_apply_slot_mouse_passthrough(MBWinSlot *slot, NSPoint screenPt) {
   if (!slot || !slot.win || slot.embedded) return;
+  if (slot.overlay) {
+    slot.win.ignoresMouseEvents = YES;
+    return;
+  }
   if (mac_slot_held_hidden(slot)) {
     slot.win.ignoresMouseEvents = YES;
     return;
@@ -3610,7 +3631,7 @@ static void mac_hit_rects_sync_monitors(void) {
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
   if (wid < 0 || !win_slots) return;
   MBWinSlot *slot = win_slot_of(wid);
-  if (!slot || !slot.win || slot.embedded) return;
+  if (!slot || !slot.win || slot.embedded || slot.overlay) return;
   slot.ignoresMouseEvents = ignores ? YES : NO;
   if (slot.ignoresMouseEvents) slot.hitDragActive = NO;
   mac_apply_slot_mouse_passthrough(slot, [NSEvent mouseLocation]);
@@ -3781,7 +3802,7 @@ int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
     return 1;
   }
   MBWinSlot *slot = win_slots ? win_slot_of(wid) : nil;
-  if (!slot || !slot.win || slot.embedded) return 0;
+  if (!slot || !slot.win || slot.embedded || slot.overlay) return 0;
   mac_apply_exclude_capture(slot, exclude ? YES : NO);
   return 1;
 }
@@ -3789,7 +3810,7 @@ int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
 void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
   if (wid < 0 || !win_slots) return;
   MBWinSlot *slot = win_slot_of(wid);
-  if (!slot || !slot.win || slot.embedded) return;
+  if (!slot || !slot.win || slot.embedded || slot.overlay) return;
   (void)mb_hit_rects_set(&slot->hitRects, rects, count);
   if (!slot->hitRects.active) slot.hitDragActive = NO;
   mac_apply_slot_mouse_passthrough(slot, [NSEvent mouseLocation]);
@@ -4085,7 +4106,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     return;
   }
   MBWinSlot *slot = win_slot_of(wid);
-  if (!slot || !slot.win) return;
+  if (!slot || !slot.win || slot.overlay) return;
   if (!visible) {
     slot.hiddenByApp = YES;
     slot.revealing = NO;
@@ -4260,7 +4281,7 @@ void mb_host_window_buttons_down(double by, double ms) { buttons_down_of(slot_no
 void mb_host_window_buttons_down_for(int32_t wid, double by, double ms) { buttons_down_of(win_slot_of(wid), by, ms); }
 
 static void buttons_down_of(MBWinSlot *slot, double by, double ms) {
-  if (!slot) return;
+  if (!slot || slot.overlay) return;
   if (by == slot.buttonsTo && (slot.buttonsLink || slot.buttonsDown == by)) return;
   NSWindow *w = slot.win;
   [slot.buttonsLink invalidate];
@@ -4412,7 +4433,7 @@ void mb_host_window_drag(void) {
 void mb_host_window_act(int32_t what) {
   MBWinSlot *slot = win_slot_of(win_active);
   NSWindow *w = slot ? slot.win : the_view.window;
-  if (!w || (slot && slot.embedded) || what < 1 || what > 3) return;
+  if (!w || (slot && (slot.embedded || slot.overlay)) || what < 1 || what > 3) return;
   // (done after the frame or the handler the app asked it in, as window op 3's close: never in the middle of drawing it)
   __weak NSWindow *ww = w;
   dispatch_async(dispatch_get_main_queue(), ^{
@@ -4670,7 +4691,7 @@ static MBWinSlot *role_same_on(NSString *role, NSScreen *screen, MBWinSlot *exce
 static BOOL mac_place_anchor_ok(MBWinSlot *slot) {
   NSWindow *w = slot.win;
   return w && w.isVisible && !w.isMiniaturized && w.screen != nil && !mac_slot_held_hidden(slot) &&
-         !slot.hiddenByApp && !slot.closing;
+         !slot.hiddenByApp && !slot.closing && !slot.overlay;
 }
 
 // The window a new one opens beside (window_place.h mb_place_pick_anchor_from): the one the app acts from (the one it
@@ -4736,10 +4757,19 @@ static void mac_center_on(NSWindow *w, NSScreen *screen) {
   [w setFrame:NSMakeRect(round(r.x), round(r.y), r.w, r.h) display:NO];
 }
 
+static int mac_non_overlay_win_count(void) {
+  int n = 0;
+  for (NSNumber *k in win_slots) {
+    if (!win_slots[k].overlay) n++;
+  }
+  return n;
+}
+
 // Window closed by the person or the app. Tell the app between frames unless it asked for the close.
 static void win_closed(int wid) {
   MBWinSlot *slot = win_slot_of(wid);
   if (!slot || wid == 0) return;
+  BOOL was_overlay = slot.overlay;
   mac_pointer_lock_release_window(wid, slot.win);
   double trace_t0 = mac_frame_trace_on() ? CACurrentMediaTime() : 0;
   mb_spin_drop(wid);
@@ -4772,7 +4802,7 @@ static void win_closed(int wid) {
   wake_rearm();
   mb_views_forget(wid);
   mb_render_forget(wid);
-  if (!embed_mode && !in_bundle() && !window_run() && win_slots.count == 1 && !win_slot_of(0).win.visible) exit(0);
+  if (!was_overlay && !embed_mode && !in_bundle() && !window_run() && mac_non_overlay_win_count() == 1 && !win_slot_of(0).win.visible) exit(0);
   if (wid > 0 && wid < MB_WINS && mb_win_close_should_tell(was_app_closing ? 1 : 0)) {
     unsigned cgen = mb_win_gen_next(&win_close_gen_next);
     win_close_pending[wid] = 1;
@@ -4809,6 +4839,143 @@ static double spec_num(NSDictionary *spec, NSString *key) {
 // but for what the spec says. One of a role (an app's bundle, a run nobody stands for aside) is where the last of the
 // role was left (its frame kept under the role, AppKit's autosave); a second of a role open beside the first of it,
 // down and to the right of the last one opened, never over it.
+static BOOL spec_exact_wid(id v, int *out_wid) {
+  if (![v isKindOfClass:NSNumber.class] || [v isKindOfClass:[@YES class]]) return NO;
+  double d = [v doubleValue];
+  if (!isfinite(d) || d < 0.0 || d >= (double)MB_WINS) return NO;
+  int w = (int)d;
+  if ((double)w != d) return NO;
+  *out_wid = w;
+  return YES;
+}
+
+static int win_open_overlay(NSDictionary *spec) {
+  if (embed_mode) return 0;
+  int cover_wid = -1;
+  if (!spec_exact_wid(spec[@"coverOf"], &cover_wid)) return 0;
+  MBWinSlot *coverSlot = win_slot_of(cover_wid);
+  if (!coverSlot || !coverSlot.win || coverSlot.embedded || coverSlot.closing || coverSlot.overlay) return 0;
+  NSWindow *belowWin = nil;
+  id belowVal = spec[@"below"];
+  if (belowVal && belowVal != [NSNull null]) {
+    int below_wid = -1;
+    if (!spec_exact_wid(belowVal, &below_wid)) return 0;
+    MBWinSlot *belowSlot = win_slot_of(below_wid);
+    if (!belowSlot || !belowSlot.win || belowSlot.embedded || belowSlot.closing || belowSlot.overlay) return 0;
+    if (!belowSlot.win.isVisible || belowSlot.win.isMiniaturized || mac_slot_held_hidden(belowSlot) || belowSlot.hiddenByApp) return 0;
+    belowWin = belowSlot.win;
+  }
+  int wid = 0;
+  for (int k = 1; k < MB_WINS; k++) {
+    if (mb_win_slot_can_open(win_slot_of(k) != nil ? 1 : 0, win_close_pending[k])) {
+      wid = k;
+      break;
+    }
+  }
+  if (!wid) return 0;
+
+  NSRect frame = mb_apple_overlay_screen_frame(coverSlot.win);
+  NSRect r = NSMakeRect(0, 0, frame.size.width, frame.size.height);
+  NSWindowStyleMask style = NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel;
+  MBOverlayPanel *p = [[MBOverlayPanel alloc] initWithContentRect:frame
+                                                        styleMask:style
+                                                          backing:NSBackingStoreBuffered
+                                                            defer:NO];
+  if (!p) return 0;
+  mb_apple_overlay_configure_panel(p, belowWin != nil);
+  p.sharingType = NSWindowSharingNone;
+  p.accessibilityElement = NO;
+
+  NSView *box = [[NSView alloc] initWithFrame:r];
+  box.wantsLayer = YES;
+  box.layer.backgroundColor = NULL;
+  box.layer.opaque = NO;
+  NSView *under = mb_views_root_of(wid, NSRectToCGRect(r));
+  under.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [box addSubview:under];
+  win_making = wid;
+  MBView *v = [[MBView alloc] initWithFrame:r];
+  win_making = 0;
+  [v unregisterDraggedTypes];
+  v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [box addSubview:v];
+  p.contentView = box;
+  mb_render_set_clear(wid, 1);
+  mac_apply_clear_surface(p, box, under, v, YES);
+
+  MBWinSlot *slot = [MBWinSlot new];
+  slot.wid = wid;
+  slot.win = p;
+  slot.box = box;
+  slot.view = v;
+  slot.a11yNodes = [NSMutableDictionary new];
+  slot.a11yElements = [NSMutableDictionary new];
+  slot.overlay = YES;
+  slot.panel = YES;
+  slot.keepWarm = YES;
+  slot.clearWindow = YES;
+  slot.noActivate = YES;
+  slot.ignoresMouseEvents = YES;
+  slot.excludeFromCapture = YES;
+  slot.outsideDismiss = 0;
+  slot.hiddenByApp = NO;
+  static int overlay_opened;
+  slot.opened = ++overlay_opened;
+  win_slot_set(wid, slot);
+  mac_streams_refilter();
+  p.delegate = (id<NSWindowDelegate>)NSApp.delegate;
+
+  slot.observers = [NSMutableArray new];
+  [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification
+                                                                              object:p queue:nil
+                                                                          usingBlock:^(NSNotification *n) { (void)n; win_closed(wid); }]];
+  __weak MBView *seen = v;
+  __weak NSWindow *weak_win = p;
+  for (NSNotificationName name in @[ NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
+                                     NSWindowDidMiniaturizeNotification ])
+    [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:name object:p queue:nil
+                                                                            usingBlock:^(NSNotification *n) {
+                                                                              NSWindow *ww = weak_win;
+                                                                              if (ww) mb_views_set_window_visible(wid, ww.isVisible && !ww.isMiniaturized ? 1 : 0);
+                                                                              BOOL isOcc = [n.name isEqualToString:NSWindowDidChangeOcclusionStateNotification];
+                                                                              BOOL occVisible = isOcc && (ww.occlusionState & NSWindowOcclusionStateVisible) != 0;
+                                                                              MBWinSlot *oslot = win_slot_of(wid);
+                                                                              if (oslot) {
+                                                                                if (isOcc) {
+                                                                                  oslot.cachedOccVisible = occVisible ? 1 : 0;
+                                                                                  oslot.revealing = NO;
+                                                                                  oslot.revealUntil = 0;
+                                                                                } else {
+                                                                                  oslot.cachedOccVisible = -1;
+                                                                                }
+                                                                              }
+                                                                              if (occVisible) clear_stale_sleep_if_active(ww);
+                                                                              if ([n.name isEqualToString:NSWindowDidDeminiaturizeNotification] || occVisible)
+                                                                                [seen requestFrame];
+                                                                              tell_state();
+                                                                            }]];
+  slot.hasOccObserver = YES;
+  [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeScreenNotification
+                                                                              object:p queue:nil
+                                                                          usingBlock:^(NSNotification *n) {
+                                                                            (void)n;
+                                                                            screen_changed(weak_win);
+                                                                          }]];
+  [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowDidChangeScreenProfileNotification
+                                                                              object:p queue:nil
+                                                                          usingBlock:^(NSNotification *n) {
+                                                                            (void)n;
+                                                                            if (seen) seen.cachedScreenMaxHz = -1;
+                                                                            invalidate_screen_max_hz_for_window(weak_win);
+                                                                          }]];
+  v.held = YES;
+  p.alphaValue = 0;
+  p.ignoresMouseEvents = YES;
+  mb_apple_overlay_order_panel(p, frame, belowWin);
+  request_held_frame(v);
+  return wid;
+}
+
 static int win_open(NSString *what) {
   if (!win_slots || win_slots.count >= MB_WINS) return 0;
   NSDictionary *spec = nil;
@@ -4816,6 +4983,11 @@ static int win_open(NSString *what) {
     id j = [NSJSONSerialization JSONObjectWithData:[what dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
     if ([j isKindOfClass:NSDictionary.class]) spec = j;
   }
+  id ovVal = spec[@"overlay"];
+  if ([ovVal isKindOfClass:NSNumber.class] &&
+      CFGetTypeID((__bridge CFTypeRef)ovVal) == CFBooleanGetTypeID() &&
+      [ovVal boolValue])
+    return win_open_overlay(spec);
   NSString *role = spec_text(spec, @"role") ?: @"", *given_title = spec_text(spec, @"title");
   double spec_w = spec_num(spec, @"w"), spec_h = spec_num(spec, @"h");
   double min_w = spec_num(spec, @"minW") > 0 ? spec_num(spec, @"minW") : setup_min_w;
@@ -5082,6 +5254,16 @@ static void held_shown(MBView *v) {
   BOOL activate = slot.activateOnReveal;
   slot.activateOnReveal = NO;
   v.held = NO;
+  if (slot && slot.overlay) {
+    v.held = NO;
+    w.ignoresMouseEvents = YES;
+    w.alphaValue = 1;
+    slot_revealed(slot);
+    mb_views_set_window_visible(slot.wid, 1);
+    mac_streams_refilter();
+    tell_state();
+    return;
+  }
   if (slot && slot.hiddenByApp) {
     slot.cachedOccVisible = -1;
     [w orderOut:nil];
@@ -5204,7 +5386,7 @@ static int32_t mac_focus_window_no_activate(MBWinSlot *slot) {
 // closed by the app, 4 the window in place now, 5 a window's title set to `what` (`wid` -1: the window in place's).
 // 2 with `wid` 0 brings the first back (put away or hidden: bring_back). 6 a frame of the window in place, 7 whether
 // its frame is hidden, 8 what window `wid` is now (8 | window_state_bits; 0: none such), 9 order front + panel keyboard
-// focus without activating the app.
+// focus without activating the app, 19 whether framework overlay windows are supported (1 standalone, 0 embedded).
 static BOOL mac_scripted_input(void) {
   return invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64");
 }
@@ -5227,18 +5409,19 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
         return 1;
       }
       MBWinSlot *slot = wid > 0 ? win_slot_of(wid) : nil;
-      if (!slot) return 0;
+      if (!slot || slot.overlay) return 0;
       notice_front_seq++;
       bring_slot_front(slot);
       return 1;
     }
     case 9: {
       MBWinSlot *slot = wid > 0 ? win_slot_of(wid) : nil;
+      if (!slot || slot.overlay) return 0;
       return mac_focus_window_no_activate(slot);
     }
     case 10: {
       MBWinSlot *slot = wid > 0 ? win_slot_of(wid) : nil;
-      if (!slot || !slot.win || slot.embedded) return 0;
+      if (!slot || !slot.win || slot.embedded || slot.overlay) return 0;
       NSScreen *scr = mac_screen_at_cursor();
       if (!scr) return 0;
       if (slot.win.screen != scr) {
@@ -5273,7 +5456,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 4: return win_active;
     case 5: {
       MBWinSlot *slot = win_slot_of(wid < 0 ? win_active : wid);
-      if (!slot.win || slot.embedded) return 0;
+      if (!slot.win || slot.embedded || slot.overlay) return 0;
       slot.win.title = mb_ns_from_string(what) ?: @"";
       return 1;
     }
@@ -5313,6 +5496,8 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     // (the app run again: @hostapi.relaunch, below)
     case 14:
       return mac_relaunch();
+    case 19:
+      return embed_mode ? 0 : 1;
     default: return 0;
   }
 }
@@ -5565,7 +5750,7 @@ static void finish_window_hide(NSWindow *w, MBWinSlot *slot, BOOL record_put_awa
     slot.revealUntil = 0;
     slot.cachedOccVisible = -1;
   }
-  if (wid == 0 && !in_bundle() && !window_run() && win_slots.count <= 1 && !window_hidden) {
+  if (wid == 0 && !in_bundle() && !window_run() && mac_non_overlay_win_count() <= 1 && !window_hidden) {
     [w close];
     return;
   }
@@ -5792,7 +5977,7 @@ static void bring_back(void) {
     hide_window_safely(w, win_slot_of(0), YES);
     return NO;
   }
-  if (win_slots.count > 1) {
+  if (mac_non_overlay_win_count() > 1) {
     hide_window_safely(w, win_slot_of(0), NO);
     return NO;
   }
@@ -8999,7 +9184,9 @@ static void tell_state_with_rebind(BOOL already_rebound) {
   int shown = 0, key = 0;
   if (!displays_off())
     for (NSNumber *k in win_slots) {
-      NSWindow *w = win_slots[k].win;
+      MBWinSlot *slot = win_slots[k];
+      if (slot.overlay) continue;
+      NSWindow *w = slot.win;
       if (!w.isVisible || w.isMiniaturized || (w.occlusionState & NSWindowOcclusionStateVisible) == 0) continue;
       shown = 1;
       if (w.isKeyWindow) key = 1;
@@ -9024,8 +9211,11 @@ static void tell_state_with_rebind(BOOL already_rebound) {
   // as a whole still in front, is told too, the same said again)
   int s = (shown ? 1 : 0) | (front ? 2 : 0);
   uint64_t each = 0;
-  for (NSNumber *k in win_slots)
-    if (k.intValue >= 0 && k.intValue < MB_WINS) each |= (uint64_t)window_state_bits(win_slots[k].win) << (2 * k.intValue);
+  for (NSNumber *k in win_slots) {
+    MBWinSlot *slot = win_slots[k];
+    if (slot.overlay) continue;
+    if (k.intValue >= 0 && k.intValue < MB_WINS) each |= (uint64_t)window_state_bits(slot.win) << (2 * k.intValue);
+  }
   // (and the first put away or brought back, op 8's | 4: seen shown again by any way, it is out)
   if (first_put_away && !first_putting_away && win_slot_of(0) && (window_state_bits(win_slot_of(0).win) & 1))
     first_put_away = 0;
@@ -11914,7 +12104,7 @@ void mb_host_picked_release(int32_t file) { (void)file; }
 // ---- desktop backdrop mesh warp (shared with host_remote via apple_backdrop_warp.h) ----
 static NSWindow *mb_bw_host_window(int32_t wid) {
   MBWinSlot *slot = win_slot_of(wid);
-  return slot ? slot.win : nil;
+  return (slot && !slot.overlay) ? slot.win : nil;
 }
 
 #define MB_BW_CLASS_PREFIX MBHost

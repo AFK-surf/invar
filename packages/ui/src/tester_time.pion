@@ -369,8 +369,7 @@ fn Tester::asks_frames(self : Tester) -> Bool {
         return true
       }
     }
-    for w in windows_open_here() {
-      let wid = w.0
+    for wid in windows_all_beside_ids() {
       if wid == cur {
         continue
       }
@@ -561,8 +560,7 @@ fn Tester::next_due(self : Tester) -> Double {
     if cur != 0 {
       as_window(0, fn() { due = window_due_here(now, due) })
     }
-    for w in windows_open_here() {
-      let wid = w.0
+    for wid in windows_all_beside_ids() {
       if wid != cur && window_slots.contains(wid) {
         as_window(wid, fn() { due = window_due_here(now, due) })
       }

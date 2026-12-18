@@ -122,6 +122,7 @@ pub struct FakeHost {
   // run as a window opens, its number given it, before window_open_id answers (a test's: the context let go of then)
   priv mut window_opening : Option[() -> Unit]
   priv window_sizes : collections::OrderedMap[Int, (Double, Double)]
+  priv window_scales : collections::OrderedMap[Int, Double]
   priv window_insets : collections::OrderedMap[Int, Bool]
   priv window_zooms : collections::OrderedMap[Int, Bool]
   priv window_hit_rects : collections::OrderedMap[Int, Array[(Double, Double, Double, Double)]]
@@ -160,6 +161,10 @@ pub struct FakeHost {
   priv display_corners : Option[FixedArray[Double]]
   priv mut backdrop_supported : Bool
   priv mut level_supported : Bool
+  priv mut overlay_supported : Bool
+  priv mut overlay_below_supported : Bool
+  priv mut overlay_fail_next : Bool
+  priv window_open_jsons : Array[String]
   priv mut backdrop : Int
   priv mut font_scale : Double
   priv mut utc_offset : Int

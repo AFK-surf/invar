@@ -8744,6 +8744,334 @@ static void test_main_reveal(MBView *v) {
   mb_cb.frame = saved;
 }
 
+@interface MockOverlayScreen : NSScreen
+@property(nonatomic) NSRect mockFrame;
+@end
+@implementation MockOverlayScreen
+- (NSRect)frame { return self.mockFrame; }
+@end
+
+@interface MockOverlayCoverWindow : NSWindow
+@property(nonatomic, strong) NSScreen *mockScreen;
+@end
+@implementation MockOverlayCoverWindow
+- (NSScreen *)screen { return self.mockScreen; }
+@end
+
+static int overlay_drawn_frames = 0;
+static void overlay_count_frame(int32_t kind, double w, double h, double s, double t) {
+  (void)kind; (void)w; (void)h; (void)s; (void)t;
+  overlay_drawn_frames++;
+}
+static void overlay_noop_state_cb(int32_t s) { (void)s; }
+
+static void test_mac_framework_overlay_window(void) {
+  MBWinSlot *s0 = win_slot_of(0);
+  CHECK(s0 != nil && s0.win != nil);
+  NSUInteger slots_before = win_slots.count;
+
+  // 0. Capability query (op 19): true in standalone mode, false in embedded mode.
+  CHECK(mb_host_windows(19, 0, NULL) == 1);
+  {
+    BOOL saved_embed = embed_mode;
+    embed_mode = YES;
+    CHECK(mb_host_windows(19, 0, NULL) == 0);
+    CHECK(mb_host_windows(1, 0, mb_string_from_ns(@"{\"overlay\":true,\"coverOf\":0}")) == 0);
+    embed_mode = saved_embed;
+  }
+
+  // 1. Open overlay without `below`: extra keys ignored, recipe matches `apple_overlay_panel.h`.
+  NSRect expected_s0_frame = (s0.win.screen ?: [NSScreen mainScreen] ?: NSScreen.screens.firstObject).frame;
+  int ov1 = mb_host_windows(
+      1, 0,
+      mb_string_from_ns(@"{\"overlay\":true,\"coverOf\":0,\"title\":\"ignored\",\"w\":10,\"h\":10,\"ignoresMouseEvents\":false,\"excludeFromCapture\":false}"));
+  CHECK(ov1 > 0);
+  MBWinSlot *ov1s = win_slot_of(ov1);
+  CHECK(ov1s != nil && ov1s.overlay && ov1s.panel && ov1s.excludeFromCapture && ov1s.win != nil);
+  CHECK([ov1s.win isKindOfClass:[MBOverlayPanel class]]);
+  CHECK([ov1s.win isKindOfClass:[NSPanel class]]);
+  CHECK(!ov1s.win.canBecomeKeyWindow);
+  CHECK(!ov1s.win.canBecomeMainWindow);
+  CHECK(ov1s.win.level == NSPopUpMenuWindowLevel);
+  CHECK((ov1s.win.collectionBehavior & NSWindowCollectionBehaviorStationary) != 0);
+  CHECK((ov1s.win.collectionBehavior & NSWindowCollectionBehaviorIgnoresCycle) != 0);
+  CHECK((ov1s.win.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary) != 0);
+  CHECK((ov1s.win.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces) != 0);
+  CHECK(NSEqualRects(ov1s.win.frame, expected_s0_frame));
+  CHECK(ov1s.win.ignoresMouseEvents == YES);
+  CHECK(ov1s.win.sharingType == NSWindowSharingNone);
+  CHECK(![mac_stream_kept_windows(0) containsObject:@(ov1s.win.windowNumber)]);
+  CHECK(ov1s.view.registeredDraggedTypes.count == 0);
+  CHECK(!ov1s.win.isAccessibilityElement);
+  CHECK([ov1s.win accessibilityChildren].count == 0);
+  CHECK(ov1s.win.alphaValue == 0.0);
+
+  // Populate an AX tree on the overlay slot; MBView must still short-circuit accessibility queries (m08).
+  {
+    int saved_active = win_active;
+    win_use(ov1);
+    NSString *ovWire =
+        @"T\x1f" "1\x1f" "0\n"
+        @"N\x1f" "0\x1f" "Group\x1f" "\x1f" "0\x1f" "0\x1f" "400\x1f" "300\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "0\x1f" "1\n"
+        @"N\x1f" "1\x1f" "Button\x1f" "\x1f" "10\x1f" "10\x1f" "100\x1f" "32\x1f" "OverlayBtn\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "\x1f" "a\x1f" "301\x1f" "";
+    mb_host_a11y_tree(mb_string_from_ns(ovWire));
+    win_use(saved_active);
+    CHECK(ov1s.a11yNodes.count > 0);
+    CHECK([ov1s.view accessibilityChildren].count == 0);
+    CHECK([ov1s.view accessibilityHitTest:NSMakePoint(20, 20)] == nil);
+    CHECK([ov1s.view accessibilityFocusedUIElement] == nil);
+  }
+
+  // First-frame reveal must set alphaValue = 1 (m01) and preserve click-through & level.
+  held_shown(ov1s.view);
+  CHECK(fabs(ov1s.win.alphaValue - 1.0) < 1e-6);
+  CHECK(ov1s.win.ignoresMouseEvents == YES);
+  CHECK(ov1s.win.level == NSPopUpMenuWindowLevel);
+
+  // Level guard (m04) and click-through guard (m10) must hold against direct helpers and generic window APIs.
+  mac_apply_slot_level(ov1s);
+  CHECK(ov1s.win.level == NSPopUpMenuWindowLevel);
+  ov1s.ignoresMouseEvents = NO;
+  mac_apply_slot_mouse_passthrough(ov1s, NSZeroPoint);
+  CHECK(ov1s.win.ignoresMouseEvents == YES);
+  ov1s.ignoresMouseEvents = YES;
+
+  // Generic window mutation APIs must be no-ops on overlay window IDs.
+  CHECK(mb_host_window_set_exclude_from_capture(ov1, 0) == 0);
+  CHECK(ov1s.excludeFromCapture == YES && ov1s.win.sharingType == NSWindowSharingNone);
+  CHECK(mb_host_windows(2, ov1, NULL) == 0);
+  CHECK(mb_host_windows(5, ov1, mb_string_from_ns(@"MutatedTitle")) == 0);
+  CHECK(mb_host_windows(9, ov1, NULL) == 0);
+  CHECK(mb_host_windows(10, ov1, NULL) == 0);
+  mb_host_window_set_level(ov1, 0);
+  CHECK(ov1s.win.level == NSPopUpMenuWindowLevel);
+  mb_host_window_set_ignores_mouse(ov1, 0);
+  CHECK(ov1s.ignoresMouseEvents == YES && ov1s.win.ignoresMouseEvents == YES);
+  double hitRect[4] = {0, 0, 100, 100};
+  mb_host_window_set_hit_rects(ov1, hitRect, 1);
+  CHECK(ov1s->hitRects.active == 0);
+  mb_host_window_set_frame(ov1, 10, 10, 100, 100);
+  CHECK(NSEqualRects(ov1s.win.frame, expected_s0_frame));
+  mb_host_window_set_visible(ov1, 0);
+  CHECK(!ov1s.hiddenByApp && ov1s.win.isVisible);
+
+  // Placement anchor & app-level visibility/each/trim state:
+  // Substitute a visible, unoccluded MockStateWindow for `ov1s.win` so these checks distinguish pass/fail
+  // even when the macOS screen is locked (kills m11, m12, and keepWarm trim mutant).
+  CHECK(!mac_place_anchor_ok(ov1s));
+  CHECK(mb_bw_host_window(ov1) == nil);
+  CHECK(ov1s.keepWarm == YES);
+  {
+    void (*saved_state_cb)(int32_t) = state_cb;
+    int saved_told_state = told_state;
+    uint64_t saved_told_windows = told_windows;
+    NSWindow *saved_w0 = s0.win;
+    NSWindow *saved_ov1_win = ov1s.win;
+    double saved_rev0 = s0.revealUntil, saved_rev1 = ov1s.revealUntil;
+    BOOL saved_reving0 = s0.revealing, saved_reving1 = ov1s.revealing;
+    MockStateWindow *hidden_w0 = [[MockStateWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200)
+                                                                    styleMask:NSWindowStyleMaskTitled
+                                                                      backing:NSBackingStoreBuffered
+                                                                        defer:NO];
+    hidden_w0.mockVisible = NO;
+    MockStateWindow *vis_ov = [[MockStateWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                                                 styleMask:NSWindowStyleMaskBorderless
+                                                                   backing:NSBackingStoreBuffered
+                                                                     defer:NO];
+    vis_ov.mockVisible = YES;
+    vis_ov.mockCovered = NO;
+    s0.win = hidden_w0;
+    ov1s.win = vis_ov;
+    s0.revealUntil = ov1s.revealUntil = 0;
+    s0.revealing = ov1s.revealing = NO;
+    state_cb = overlay_noop_state_cb;
+    told_state = -1;
+    told_windows = ~(uint64_t)0;
+    unsigned trims0_before = trims_by_window[0];
+    unsigned trims_ov_before = trims_by_window[ov1];
+    tell_state();
+    // App-level visibility & per-window bits must exclude the visible overlay (kills m11, m12).
+    CHECK(window_seen == 0);
+    CHECK((told_windows & (3ULL << (2 * ov1))) == 0);
+    // Global trim_hidden() trims window 0, but keeps the still-visible overlay warm (kills keepWarm mutant).
+    CHECK(trims_by_window[0] > trims0_before && trims_by_window[ov1] == trims_ov_before);
+    // The overlay must still be able to draw a frame after trim_hidden().
+    mb_frame_fn saved_frame_cb = mb_cb.frame;
+    overlay_drawn_frames = 0;
+    mb_cb.frame = overlay_count_frame;
+    [ov1s.view drawFrame];
+    mb_cb.frame = saved_frame_cb;
+    CHECK(overlay_drawn_frames > 0);
+    s0.win = saved_w0;
+    ov1s.win = saved_ov1_win;
+    s0.revealUntil = saved_rev0;
+    ov1s.revealUntil = saved_rev1;
+    s0.revealing = saved_reving0;
+    ov1s.revealing = saved_reving1;
+    state_cb = saved_state_cb;
+    told_state = saved_told_state;
+    told_windows = saved_told_windows;
+    tell_state();
+  }
+
+  // Another overlay cannot be used as coverOf or below.
+  CHECK(mb_host_windows(1, 0, mb_string_from_ns([NSString stringWithFormat:@"{\"overlay\":true,\"coverOf\":%d}", ov1])) == 0);
+  CHECK(mb_host_windows(1, 0, mb_string_from_ns([NSString stringWithFormat:@"{\"overlay\":true,\"coverOf\":0,\"below\":%d}", ov1])) == 0);
+
+  // Numeric `"overlay": 1` must NOT be treated as boolean `true` (must open a non-overlay window, never silently skip).
+  {
+    int num_ov = mb_host_windows(1, 0, mb_string_from_ns(@"{\"overlay\":1,\"coverOf\":0,\"visible\":false,\"w\":120,\"h\":80}"));
+    CHECK(num_ov > 0);
+    CHECK(win_slot_of(num_ov) != nil && !win_slot_of(num_ov).overlay);
+    mb_host_windows(3, num_ov, NULL);
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    CHECK(win_slot_of(num_ov) == nil);
+  }
+
+  mb_host_windows(3, ov1, NULL);
+  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  CHECK(win_slot_of(ov1) == nil);
+
+  // 2. Open overlay WITH `below` on BOTH a normal-level window (m05) and a floating-level window.
+  int norm_wid = mb_host_windows(
+      1, 0,
+      mb_string_from_ns(@"{\"title\":\"OverlayNormRef\",\"level\":\"normal\",\"visible\":true,\"w\":320,\"h\":240}"));
+  CHECK(norm_wid > 0);
+  MBWinSlot *norm_refs = win_slot_of(norm_wid);
+  CHECK(norm_refs != nil && norm_refs.win != nil);
+  // While `below` is still held (before first frame), opening overlay below it must return 0.
+  NSString *spec_norm_below = [NSString stringWithFormat:@"{\"overlay\":true,\"coverOf\":0,\"below\":%d}", norm_wid];
+  CHECK(mb_host_windows(1, 0, mb_string_from_ns(spec_norm_below)) == 0);
+  held_shown(norm_refs.view);
+  [norm_refs.win orderFrontRegardless];
+  CHECK(norm_refs.win.level == NSNormalWindowLevel);
+
+  int ov_norm = mb_host_windows(1, 0, mb_string_from_ns(spec_norm_below));
+  CHECK(ov_norm > 0);
+  MBWinSlot *ov_norm_s = win_slot_of(ov_norm);
+  CHECK(ov_norm_s != nil && ov_norm_s.overlay && ov_norm_s.win.level == NSNormalWindowLevel);
+  CHECK((ov_norm_s.win.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces) == 0);
+  mb_host_windows(3, ov_norm, NULL);
+  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  CHECK(win_slot_of(ov_norm) == nil);
+
+  int ref_wid = mb_host_windows(
+      1, 0,
+      mb_string_from_ns(@"{\"title\":\"OverlayRef\",\"level\":\"floating\",\"visible\":true,\"w\":320,\"h\":240}"));
+  CHECK(ref_wid > 0);
+  MBWinSlot *refs = win_slot_of(ref_wid);
+  CHECK(refs != nil && refs.win != nil);
+  held_shown(refs.view);
+  [refs.win orderFrontRegardless];
+  CHECK(refs.win.isVisible && !refs.win.isMiniaturized);
+
+  NSString *spec_below = [NSString stringWithFormat:@"{\"overlay\":true,\"coverOf\":0,\"below\":%d}", ref_wid];
+  int ov2 = mb_host_windows(1, 0, mb_string_from_ns(spec_below));
+  CHECK(ov2 > 0);
+  MBWinSlot *ov2s = win_slot_of(ov2);
+  CHECK(ov2s != nil && ov2s.overlay && ov2s.win != nil);
+  CHECK(ov2s.win.level == refs.win.level);
+  CHECK((ov2s.win.collectionBehavior & NSWindowCollectionBehaviorStationary) != 0);
+  CHECK((ov2s.win.collectionBehavior & NSWindowCollectionBehaviorIgnoresCycle) != 0);
+  CHECK((ov2s.win.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary) != 0);
+  CHECK((ov2s.win.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces) == 0);
+  NSMutableArray<NSWindow *> *ordered = [NSMutableArray new];
+  [NSApp enumerateWindowsWithOptions:NSWindowListOrderedFrontToBack
+                          usingBlock:^(NSWindow *w, BOOL *stop) {
+                            (void)stop;
+                            [ordered addObject:w];
+                          }];
+  NSUInteger ref_idx = [ordered indexOfObjectIdenticalTo:refs.win];
+  NSUInteger ov2_idx = [ordered indexOfObjectIdenticalTo:ov2s.win];
+  if (ref_idx == NSNotFound || ov2_idx == NSNotFound || ov2_idx != ref_idx + 1) {
+    fprintf(stderr, "overlay order diag1: ref_idx=%lu ov2_idx=%lu count=%lu\n",
+            (unsigned long)ref_idx, (unsigned long)ov2_idx, (unsigned long)ordered.count);
+  }
+  CHECK(ref_idx != NSNotFound && ov2_idx != NSNotFound && ov2_idx == ref_idx + 1);
+  // First-frame reveal must preserve alphaValue == 1, level, and Z-order directly behind `below`.
+  held_shown(ov2s.view);
+  CHECK(fabs(ov2s.win.alphaValue - 1.0) < 1e-6);
+  CHECK(ov2s.win.level == refs.win.level);
+  NSMutableArray<NSWindow *> *ordered2 = [NSMutableArray new];
+  [NSApp enumerateWindowsWithOptions:NSWindowListOrderedFrontToBack
+                          usingBlock:^(NSWindow *w, BOOL *stop) {
+                            (void)stop;
+                            [ordered2 addObject:w];
+                          }];
+  NSUInteger ref_idx2 = [ordered2 indexOfObjectIdenticalTo:refs.win];
+  NSUInteger ov2_idx2 = [ordered2 indexOfObjectIdenticalTo:ov2s.win];
+  if (ref_idx2 == NSNotFound || ov2_idx2 == NSNotFound || ov2_idx2 != ref_idx2 + 1) {
+    fprintf(stderr, "overlay order diag2: ref_idx2=%lu ov2_idx2=%lu count=%lu\n",
+            (unsigned long)ref_idx2, (unsigned long)ov2_idx2, (unsigned long)ordered2.count);
+  }
+  CHECK(ref_idx2 != NSNotFound && ov2_idx2 != NSNotFound && ov2_idx2 == ref_idx2 + 1);
+  mb_host_windows(3, ov2, NULL);
+  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  CHECK(win_slot_of(ov2) == nil);
+
+  // 3. Frame must use `coverOf`'s screen independently of `[NSScreen mainScreen]` (m09).
+  {
+    NSWindow *saved_norm_win = norm_refs.win;
+    MockOverlayScreen *alt_scr = [MockOverlayScreen new];
+    NSRect alt_frame = NSMakeRect(2400, 100, 1440, 900);
+    alt_scr.mockFrame = alt_frame;
+    MockOverlayCoverWindow *alt_cover = [[MockOverlayCoverWindow alloc] initWithContentRect:NSMakeRect(2450, 150, 300, 200)
+                                                                                  styleMask:NSWindowStyleMaskTitled
+                                                                                    backing:NSBackingStoreBuffered
+                                                                                      defer:NO];
+    alt_cover.mockScreen = alt_scr;
+    norm_refs.win = alt_cover;
+    NSString *spec_alt = [NSString stringWithFormat:@"{\"overlay\":true,\"coverOf\":%d}", norm_wid];
+    int ov_alt = mb_host_windows(1, 0, mb_string_from_ns(spec_alt));
+    CHECK(ov_alt > 0);
+    MBWinSlot *ov_alt_s = win_slot_of(ov_alt);
+    CHECK(ov_alt_s != nil && NSEqualRects(ov_alt_s.win.frame, alt_frame));
+    mb_host_windows(3, ov_alt, NULL);
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    CHECK(win_slot_of(ov_alt) == nil);
+    norm_refs.win = saved_norm_win;
+  }
+
+  // 4. Invalid `coverOf` / `below`, hidden `below`, `hiddenByApp`, miniaturized `below` (m06), and `closing` (m07) return 0 without leaking slots.
+  NSUInteger slots_before_rejects = win_slots.count;
+  CHECK(mb_host_windows(1, 0, mb_string_from_ns(@"{\"overlay\":true}")) == 0);
+  CHECK(mb_host_windows(1, 0, mb_string_from_ns(@"{\"overlay\":true,\"coverOf\":99}")) == 0);
+  CHECK(mb_host_windows(1, 0, mb_string_from_ns(@"{\"overlay\":true,\"coverOf\":true}")) == 0);
+  CHECK(mb_host_windows(1, 0, mb_string_from_ns(@"{\"overlay\":true,\"coverOf\":0,\"below\":99}")) == 0);
+  [refs.win orderOut:nil];
+  CHECK(!refs.win.isVisible);
+  CHECK(mb_host_windows(1, 0, mb_string_from_ns(spec_below)) == 0);
+  [refs.win orderFrontRegardless];
+  refs.hiddenByApp = YES;
+  CHECK(mb_host_windows(1, 0, mb_string_from_ns(spec_below)) == 0);
+  refs.hiddenByApp = NO;
+  // Deterministic miniaturized `below` check (works even when the macOS screen is locked; kills m06).
+  {
+    NSWindow *saved_ref_win = refs.win;
+    MockStateWindow *mini_win = [[MockStateWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200)
+                                                                   styleMask:NSWindowStyleMaskTitled
+                                                                     backing:NSBackingStoreBuffered
+                                                                       defer:NO];
+    mini_win.mockVisible = YES;
+    mini_win.mockMini = YES;
+    refs.win = mini_win;
+    CHECK(mb_host_windows(1, 0, mb_string_from_ns(spec_below)) == 0);
+    refs.win = saved_ref_win;
+  }
+  // Closing `coverOf` and `below` must return 0 (kills m07).
+  refs.closing = YES;
+  CHECK(mb_host_windows(1, 0, mb_string_from_ns([NSString stringWithFormat:@"{\"overlay\":true,\"coverOf\":%d}", ref_wid])) == 0);
+  CHECK(mb_host_windows(1, 0, mb_string_from_ns(spec_below)) == 0);
+  refs.closing = NO;
+  CHECK(win_slots.count == slots_before_rejects);
+
+  mb_host_windows(3, ref_wid, NULL);
+  mb_host_windows(3, norm_wid, NULL);
+  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+  CHECK(win_slots.count == slots_before);
+  printf("mac_tray_panel: framework overlay window checks ok\n");
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);
   g_self_exe_path = (argc > 0 && argv && argv[0]) ? argv[0] : NULL;
@@ -9766,6 +10094,7 @@ int main(int argc, char **argv) {
       test_mac_tray_custom_icon();
       test_mac_panel_outside_click();
       test_mac_stream_kept_windows();
+      test_mac_framework_overlay_window();
       // (last: its second on the run loop would age the frames the windows of the tests before asked for past the
       // 0.25 s watchdog, which those after it do not expect)
       test_mac_embed_paced_real_link();

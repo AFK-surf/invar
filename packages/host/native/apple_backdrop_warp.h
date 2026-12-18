@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "apple_overlay_panel.h"
 
 #ifndef MB_BW_CLASS_PREFIX
 #define MB_BW_CLASS_PREFIX MBHost
@@ -350,8 +351,7 @@ int32_t mb_backdrop_warp_open_fullscreen(
     belowWin = mb_bw_host_window(below_wid);
     if (!belowWin) return 0;
   }
-  NSScreen *screen = anchor.screen ?: [NSScreen mainScreen] ?: NSScreen.screens.firstObject;
-  NSRect frame = screen ? screen.frame : NSMakeRect(0, 0, 1280, 800);
+  NSRect frame = mb_apple_overlay_screen_frame(anchor);
 
   NSWindowStyleMask style = NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel;
   MB_BW_PANEL_CLS *panel = [[MB_BW_PANEL_CLS alloc] initWithContentRect:frame
@@ -359,24 +359,7 @@ int32_t mb_backdrop_warp_open_fullscreen(
                                                                 backing:NSBackingStoreBuffered
                                                                   defer:NO];
   if (!panel) return 0;
-  panel.opaque = NO;
-  panel.backgroundColor = [NSColor clearColor];
-  panel.hasShadow = NO;
-  panel.ignoresMouseEvents = YES;
-  panel.hidesOnDeactivate = NO;
-  panel.releasedWhenClosed = NO;
-  panel.animationBehavior = NSWindowAnimationBehaviorNone;
-  if (belowWin) {
-    // Stay on the referenced window's Space instead of following across all Spaces.
-    panel.collectionBehavior = NSWindowCollectionBehaviorFullScreenAuxiliary |
-                               NSWindowCollectionBehaviorStationary |
-                               NSWindowCollectionBehaviorIgnoresCycle;
-  } else {
-    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
-                               NSWindowCollectionBehaviorFullScreenAuxiliary |
-                               NSWindowCollectionBehaviorStationary |
-                               NSWindowCollectionBehaviorIgnoresCycle;
-  }
+  mb_apple_overlay_configure_panel(panel, belowWin != nil);
   ((void (*)(id, SEL, BOOL))objc_msgSend)(panel, NSSelectorFromString(@"setCanHostLayersInWindowServer:"), YES);
 
   NSRect bounds = NSMakeRect(0, 0, frame.size.width, frame.size.height);
@@ -404,14 +387,7 @@ int32_t mb_backdrop_warp_open_fullscreen(
     return 0;
   }
 
-  [panel setFrame:frame display:NO];
-  if (belowWin) {
-    panel.level = belowWin.level;
-    [panel orderWindow:NSWindowBelow relativeTo:belowWin.windowNumber];
-  } else {
-    panel.level = NSPopUpMenuWindowLevel;
-    [panel orderFrontRegardless];
-  }
+  mb_apple_overlay_order_panel(panel, frame, belowWin);
 
   if (!mb_bw_slots) mb_bw_slots = [NSMutableDictionary new];
   mb_bw_slots[@(slot->handle)] = slot;

@@ -36,6 +36,8 @@ fn check_saved_callbacks(installed : Bool) -> Unit {
   debug_assert((layer_read_hooks.read_rgba)(1, bytes, 0) == code, "layer")
   debug_assert((layer_read_async_hooks.request)(1) == code, "async layer")
   debug_assert((window_overlay_hooks.window_level_supported)() == installed, "overlay")
+  debug_assert((window_overlay_hooks.window_overlay_supported)() == installed, "overlay_window")
+  debug_assert((window_overlay_hooks.window_overlay_below_supported)() == installed, "overlay_below")
   debug_assert((desktop_system_hooks.permission_status)(0, "") == code, "desktop")
   debug_assert((browser_cookie_hooks.get_cookies)("", false) == code, "cookie")
   debug_assert((display_capture_hooks.start)(0, 0, 0, 0, 0) == code, "capture")
@@ -55,6 +57,8 @@ test "all hook snapshots survive reset and can only be restored once" {
   layer_read_hooks.read_rgba = fn(_, _, _) { 7 }
   layer_read_async_hooks.request = fn(_) { 7 }
   window_overlay_hooks.window_level_supported = fn() { true }
+  window_overlay_hooks.window_overlay_supported = fn() { true }
+  window_overlay_hooks.window_overlay_below_supported = fn() { true }
   desktop_system_hooks.permission_status = fn(_, _) { 7 }
   browser_cookie_hooks.get_cookies = fn(_, _) { 7 }
   display_capture_hooks.start = fn(_, _, _, _, _) { 7 }

@@ -1,0 +1,660 @@
+import "codec"
+import "hostapi"
+import "signals"
+import "view"
+
+fn ow_test_install_gpu_hooks() -> signals::Ref[Int] {
+  let mesh_draws : signals::Ref[Int] = signals::ref_new(0)
+  hostapi::set_mesh_hook(fn(
+    _lid, _w, _h, _clear, _verts, _vn, _idx, _in_, _cmds, _cn,
+  ) {
+    mesh_draws.v = mesh_draws.v + 1
+    true
+  })
+  hostapi::set_shader_hooks(
+    fn(_id, _v, _f, _l) { true },
+    fn(_id) { () },
+    fn(_id, _lid, _w, _h, _p, _pn, _in_, _inc, _out) { true },
+  )
+  mesh_draws
+}
+
+fn ow_test_setup_tester(
+  build : (view::View) -> Unit,
+  below_supported~ : Bool = true,
+) -> (Tester, signals::Ref[Int]) {
+  let t = Tester::tree(build, w=400.0, h=300.0)
+  let draws = ow_test_install_gpu_hooks()
+  t.set_windows_in_process(true)
+  t.set_window_overlay_supported(true)
+  t.set_window_overlay_below_supported(below_supported)
+  t.frame()
+  (t, draws)
+}
+
+test "overlay_warp: default tester capabilities and open JSON keys without set_window_tree" {
+  let t = Tester::tree(fn(root : view::View) { let _ = root.box(fn(_) { () }) }, w=400.0, h=300.0)
+  // Default Tester has windows_in_process == false and overlay support == false.
+  debug_assert(!hostapi::windows_in_process(), "default windows_in_process is false")
+  debug_assert(!hostapi::window_overlay_supported(), "default window_overlay_supported is false")
+  debug_assert(!hostapi::window_overlay_below_supported(), "default window_overlay_below_supported is false")
+  debug_assert(!overlay_warp_supported(), "default overlay_warp_supported is false")
+  debug_assert(!overlay_warp_below_supported(), "default overlay_warp_below_supported is false")
+  debug_assert(OverlayWarp::fullscreen() is None, "unsupported returns None")
+
+  let _ = ow_test_install_gpu_hooks()
+  t.set_windows_in_process(true)
+  t.set_window_overlay_supported(true)
+  t.set_window_overlay_below_supported(true)
+  t.frame()
+
+  // App has NOT called set_window_tree (`windows_here() == false`), yet OverlayWarp still opens.
+  debug_assert(!windows_here(), "windows_here must remain false without set_window_tree")
+  debug_assert(overlay_warp_supported(), "overlay_warp_supported is true")
+  debug_assert(overlay_warp_below_supported(), "overlay_warp_below_supported is true")
+
+  guard OverlayWarp::fullscreen(at_window=0, cols=4, rows=4) is Some(ow) else {
+    panic("OverlayWarp::fullscreen should open without set_window_tree")
+  }
+  debug_assert(ow.is_live(), "overlay is live")
+  debug_assert(ow.cols() == 4 && ow.rows() == 4, "dims match")
+  debug_assert(overlay_warp_live_count() == 1, "live count == 1")
+
+  // Verify open JSON has ONLY `overlay` and `coverOf`.
+  let jsons = t.window_open_jsons()
+  debug_assert(jsons.length() == 1, "one open call")
+  match codec::parse_json(jsons[0]) {
+    Ok(.Object(o)) => {
+      debug_assert(o.length() == 2, "open JSON without below has exactly 2 keys")
+      debug_assert(o.get("overlay") is Some(.True), "overlay == true")
+      match o.get("coverOf") {
+        Some(.Number(n, _)) => debug_assert(n == 0.0, "coverOf == 0")
+        _ => panic("missing coverOf")
+      }
+    }
+    _ => panic("open JSON must be object")
+  }
+
+  // Open with `below=0`: verify open JSON has ONLY `overlay`, `coverOf`, `below`.
+  guard OverlayWarp::fullscreen(at_window=0, cols=4, rows=4, below=0) is Some(ow2) else {
+    panic("OverlayWarp::fullscreen with below should open")
+  }
+  let jsons2 = t.window_open_jsons()
+  debug_assert(jsons2.length() == 2, "two open calls")
+  match codec::parse_json(jsons2[1]) {
+    Ok(.Object(o)) => {
+      debug_assert(o.length() == 3, "open JSON with below has exactly 3 keys")
+      debug_assert(o.get("overlay") is Some(.True), "overlay == true")
+      match o.get("coverOf") {
+        Some(.Number(n, _)) => debug_assert(n == 0.0, "coverOf == 0")
+        _ => panic("missing coverOf")
+      }
+      match o.get("below") {
+        Some(.Number(n, _)) => debug_assert(n == 0.0, "below == 0")
+        _ => panic("missing below")
+      }
+    }
+    _ => panic("open JSON with below must be object")
+  }
+
+  ow.release()
+  ow2.release()
+  t.frame()
+  debug_assert(overlay_warp_live_count() == 0, "all released")
+  debug_assert(t.windows_framework().is_empty(), "framework windows closed after frame")
+  t.dispose()
+}
+
+test "overlay_warp: invisible to app surfaces, around probe untouched, window_use consistent" {
+  let (t, _) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let around_calls : signals::Ref[Int] = signals::ref_new(0)
+  let closed_ids : Array[Int] = []
+  set_window_tree(
+    fn(_wid, _what) { fn(root : view::View) { let _ = root.box(fn(_) { () }) } },
+    around=fn(_ctx) { around_calls.v = around_calls.v + 1 },
+  )
+  when_window_closed(fn(wid) { closed_ids.push(wid) })
+
+  guard OverlayWarp::fullscreen(at_window=0, cols=4, rows=4) is Some(ow) else {
+    panic("open overlay failed")
+  }
+  let fw_wid = ow.window_id()
+  debug_assert(fw_wid > 0, "valid fw_wid")
+  debug_assert(around_calls.v == 0, "overlay tree build must NOT invoke window_tree_around")
+  debug_assert(windows_open_here().is_empty(), "windows_open_here must filter framework window")
+  debug_assert(t.windows_beside().is_empty(), "Tester::windows_beside must filter framework window")
+  debug_assert(t.windows_framework().length() == 1 && t.windows_framework()[0] == (fw_wid, "overlay_warp"), "Tester::windows_framework lists overlay")
+  debug_assert(window_shows(fw_wid) is None, "window_shows returns None for framework window")
+  debug_assert(window_tree_of(fw_wid) is None, "window_tree_of returns None for framework window")
+
+  // Open a normal secondary window for contrast.
+  let app_wid = window_open_here("normal_doc")
+  debug_assert(app_wid > 0 && app_wid != fw_wid, "normal secondary window opened")
+  t.frame()
+  debug_assert(around_calls.v == 1, "normal secondary window DOES invoke window_tree_around")
+  debug_assert(windows_open_here().length() == 1 && windows_open_here()[0].0 == app_wid, "windows_open_here lists only normal window")
+  debug_assert(t.windows_beside().length() == 1 && t.windows_beside()[0].0 == app_wid, "Tester::windows_beside lists only normal window")
+  debug_assert(window_shows(app_wid) == Some("normal_doc"), "window_shows returns Some for normal window")
+  debug_assert(window_tree_of(app_wid) is Some(_), "window_tree_of returns Some for normal window")
+
+  // Verify `window_use` legacy path also builds framework windows without `around` or `window_tree_maker`.
+  let fw_built : signals::Ref[Bool] = signals::ref_new(false)
+  let fw_gone : signals::Ref[Int] = signals::ref_new(0)
+  let fw2_wid = window_open_framework(
+    "{\"overlay\":true,\"coverOf\":0}",
+    FrameworkWindow::{
+      kind: "test_fw_use",
+      make: fn(root : view::View) {
+        fw_built.v = true
+        let _ = root.fill().hides(true)
+      },
+      on_gone: fn() { fw_gone.v = fw_gone.v + 1 },
+    },
+  )
+  debug_assert(fw2_wid > 0, "fw2 opened")
+  window_use(fw2_wid)
+  window_use(0)
+  debug_assert(fw_built.v, "window_use built framework window tree")
+  debug_assert(around_calls.v == 1, "window_use for framework window must NOT invoke around")
+  window_gone(fw2_wid)
+  debug_assert(fw_gone.v == 1, "window_gone invokes on_gone once")
+  debug_assert(closed_ids.is_empty(), "framework window_gone does not invoke when_window_closed")
+
+  // Close overlay via release + frame end: when_window_closed must NOT fire.
+  ow.release()
+  t.frame()
+  debug_assert(closed_ids.is_empty(), "overlay release close must not invoke when_window_closed")
+  debug_assert(t.windows_framework().is_empty(), "no framework windows remain")
+
+  // Close normal window: when_window_closed MUST fire.
+  window_close_here(app_wid)
+  debug_assert(closed_ids.length() == 1 && closed_ids[0] == app_wid, "normal window close invokes when_window_closed")
+
+  t.dispose()
+}
+
+test "overlay_warp: set, show, clear, set_rect resize replay, blur scratch ownership, and zero caller damage" {
+  let (t, draws) = ow_test_setup_tester(fn(root : view::View) {
+    let _ = root.box(fn(b) { let _ = b.words("main") })
+  })
+  set_window_tree(fn(_wid, _what) { fn(root : view::View) { let _ = root.box(fn(b) { let _ = b.words("caller") }) } })
+  let caller_wid = window_open_here("caller")
+  debug_assert(caller_wid > 0, "caller window opened")
+  t.frame()
+
+  let src = ShaderTarget::new(64, 64)
+  debug_assert(src.is_alive(), "source target alive")
+  let base_targets = shader_target_live_count()
+
+  guard OverlayWarp::fullscreen(at_window=0, cols=4, rows=4) is Some(ow) else {
+    panic("open overlay failed")
+  }
+  let fw_wid = ow.window_id()
+  debug_assert(shader_target_live_count() == base_targets + 1, "overlay created 1 output target")
+
+  // Call `set` with blur FROM `caller_wid` so lazy blur scratch targets are created during `set`.
+  let draws_before = draws.v
+  let mut set_ok = false
+  t.in_window(caller_wid, fn() {
+    set_ok = ow.set(
+      TextureSource::of_target(src),
+      WarpFrame::new(WarpGrid::identity(4, 4), blur=4.0),
+    )
+  })
+  debug_assert(set_ok, "set with blur succeeded")
+  debug_assert(draws.v > draws_before, "mesh draw ran")
+  let targets_with_blur = shader_target_live_count()
+  debug_assert(targets_with_blur > base_targets + 1, "blur scratch targets lazily created")
+
+  // Every target owned by the overlay (output + blur scratch) must be registered to `fw_wid`, NOT `caller_wid`.
+  let mut owner_is_caller = 0
+  let mut owner_is_fw = 0
+  for i in 0..<shader_target_windows.slot_len() {
+    if shader_target_windows.slot_live(i) {
+      let w = shader_target_windows.slot_val(i)
+      if w == caller_wid {
+        owner_is_caller = owner_is_caller + 1
+      } else if w == fw_wid {
+        owner_is_fw = owner_is_fw + 1
+      }
+    }
+  }
+  debug_assert(owner_is_caller == 0, "no overlay target may be owned by caller window")
+  debug_assert(owner_is_fw == targets_with_blur - base_targets, "all overlay targets owned by overlay window")
+
+  // Closing `caller_wid` while blur scratch targets are live must NOT destroy them.
+  window_close_here(caller_wid)
+  debug_assert(shader_target_live_count() == targets_with_blur, "closing caller window preserves overlay blur scratch targets")
+
+  // Advance frames: overlay draws, and main window has 0 damage once settled.
+  t.frame()
+  t.frame()
+  let mut set_ok2 = false
+  t.in_window(0, fn() {
+    set_ok2 = ow.show(TextureSource::of_target(src))
+  })
+  debug_assert(set_ok2, "show succeeded")
+  t.frame()
+  debug_assert(presented_parts.v == 0, "caller window 0 has zero damage after overlay show")
+
+  // `set_rect` changing size resizes output target and replays last frame.
+  let draws_before_rect = draws.v
+  ow.set_rect(10.0, 20.0, 120.0, 80.0)
+  debug_assert(draws.v > draws_before_rect, "set_rect size change replays last frame")
+
+  // Mismatched grid returns false and keeps handle live.
+  debug_assert(!ow.set(TextureSource::of_target(src), WarpFrame::new(WarpGrid::identity(2, 2))), "grid mismatch returns false")
+  debug_assert(ow.is_live(), "handle stays live after failed set")
+
+  // `clear` keeps handle live and hides overlay box.
+  ow.clear()
+  t.frame()
+  debug_assert(ow.is_live(), "clear keeps handle live")
+
+  // Overlay root is accessibility-hidden.
+  let mut a11y_count = -1
+  t.in_window(fw_wid, fn() {
+    a11y_count = t.said().length()
+  })
+  debug_assert(a11y_count == 0, "overlay window has empty accessibility tree")
+
+  // Release + frame drains everything back to baseline.
+  ow.release()
+  debug_assert(!ow.is_live(), "is_live false immediately on release")
+  debug_assert(overlay_warp_live_count() == 0, "overlay_warp_live_count == 0")
+  debug_assert(texture_warp_live_count() == 0, "texture_warp_live_count == 0")
+  debug_assert(shader_target_live_count() == base_targets, "shader targets back to baseline")
+  t.frame()
+  debug_assert(t.windows_framework().is_empty(), "framework window closed at frame end")
+
+  src.destroy()
+  t.dispose()
+}
+
+test "overlay_warp: bind unmount defers close without halting during tree teardown" {
+  let mount = signals::signal(true)
+  let ow_ref : signals::Ref[Option[OverlayWarp]] = signals::ref_new(Option::None)
+  let (t, _) = ow_test_setup_tester(fn(root : view::View) {
+    let _ = root.show(fn() { mount.get() }, fn(v : view::View) {
+      match ow_ref.v {
+        Some(ow) => {
+          let _ = ow.bind(v)
+        }
+        Option::None => ()
+      }
+    })
+  })
+
+  guard OverlayWarp::fullscreen(at_window=0, cols=4, rows=4) is Some(ow) else {
+    panic("open overlay failed")
+  }
+  ow_ref.v = Some(ow)
+  // Remount to bind `ow` to the child view.
+  mount.set(false)
+  t.frame()
+  mount.set(true)
+  t.frame()
+  debug_assert(ow.is_live(), "overlay live while bound view mounted")
+
+  // Unmount the bound view: must NOT halt during tree teardown; closes overlay at frame end.
+  mount.set(false)
+  t.frame()
+  debug_assert(!ow.is_live(), "overlay released on bound view unmount")
+  debug_assert(overlay_warp_live_count() == 0, "overlay live count == 0")
+  debug_assert(texture_warp_live_count() == 0, "texture_warp live count == 0")
+  // Deferred close runs at frame end (or next frame flush).
+  t.frame()
+  debug_assert(t.windows_framework().is_empty(), "overlay window closed at frame end")
+  t.dispose()
+}
+
+test "overlay_warp: at_window and below close cascade, below unsupported/fail returns None" {
+  let (t, _) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) }, below_supported=false)
+  set_window_tree(fn(_wid, _what) { fn(root : view::View) { let _ = root.box(fn(_) { () }) } })
+
+  // `below` unsupported -> returns None and leaves no window.
+  debug_assert(!overlay_warp_below_supported(), "below unsupported")
+  debug_assert(OverlayWarp::fullscreen(at_window=0, below=0) is None, "below unsupported returns None")
+  debug_assert(t.windows_framework().is_empty(), "no leaked framework window")
+
+  // Host open failure -> returns None and leaves no window.
+  t.set_window_overlay_below_supported(true)
+  t.set_next_overlay_open_fail(true)
+  debug_assert(OverlayWarp::fullscreen(at_window=0) is None, "host return 0 -> None")
+  debug_assert(t.windows_framework().is_empty(), "no leaked framework window after host fail")
+
+  // `at_window` close cascades release.
+  let w_at = window_open_here("at_win")
+  let w_below = window_open_here("below_win")
+  t.frame()
+  guard OverlayWarp::fullscreen(at_window=w_at, cols=4, rows=4) is Some(ow_at) else {
+    panic("open ow_at failed")
+  }
+  guard OverlayWarp::fullscreen(at_window=0, cols=4, rows=4, below=w_below) is Some(ow_below) else {
+    panic("open ow_below failed")
+  }
+  debug_assert(overlay_warp_live_count() == 2, "2 live overlays")
+
+  window_close_here(w_at)
+  debug_assert(!ow_at.is_live(), "ow_at released when at_window closes")
+  debug_assert(ow_below.is_live(), "ow_below still live")
+
+  window_close_here(w_below)
+  debug_assert(!ow_below.is_live(), "ow_below released when below window closes")
+  debug_assert(overlay_warp_live_count() == 0, "all overlays released")
+  t.frame()
+  debug_assert(t.windows_framework().is_empty(), "all overlay windows closed at frame end")
+  debug_assert(texture_warp_live_count() == 0, "no leaked TextureWarp")
+  t.dispose()
+}
+
+test "overlay_warp: on_gone fires exactly once across host close + release, deferred close + reset, and build failure" {
+  // 1. Host close + deferred release -> on_gone once.
+  let (t1, _) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let gone1 : signals::Ref[Int] = signals::ref_new(0)
+  let fw1 = window_open_framework(
+    "{\"overlay\":true,\"coverOf\":0}",
+    FrameworkWindow::{
+      kind: "test_gone_1",
+      make: fn(root : view::View) { let _ = root.fill().hides(true) },
+      on_gone: fn() { gone1.v = gone1.v + 1 },
+    },
+  )
+  debug_assert(fw1 > 0, "fw1 opened")
+  t1.frame()
+  // Host closes fw1 while a deferred close is also scheduled.
+  window_close_deferred(fw1)
+  t1.close_window_beside(fw1)
+  t1.frame()
+  debug_assert(gone1.v == 1, "host close + deferred release fires on_gone exactly once")
+
+  // 2. Build failure (closed during make) -> on_gone once, no residual framework window.
+  let gone2 : signals::Ref[Int] = signals::ref_new(0)
+  let fw2_box : signals::Ref[Int] = signals::ref_new(0)
+  let fw2 = window_open_framework(
+    "{\"overlay\":true,\"coverOf\":0}",
+    FrameworkWindow::{
+      kind: "test_build_fail",
+      make: fn(_root : view::View) {
+        // Simulate window closed during tree build.
+        window_close_inner(fw2_box.v, false, "test_close_during_build")
+      },
+      on_gone: fn() { gone2.v = gone2.v + 1 },
+    },
+  )
+  fw2_box.v = fw2
+  debug_assert(fw2 > 0, "fw2 opened")
+  let body_ran : signals::Ref[Bool] = signals::ref_new(false)
+  as_window(fw2, fn() { body_ran.v = true })
+  debug_assert(!body_ran.v, "body must not run when build failed")
+  debug_assert(gone2.v == 1, "build failure fires on_gone exactly once")
+  debug_assert(!windows_framework.contains(fw2), "failed build leaves no framework entry")
+
+  // 3. at_window close + windows_reset_checked -> on_gone once.
+  let gone3 : signals::Ref[Int] = signals::ref_new(0)
+  let fw3 = window_open_framework(
+    "{\"overlay\":true,\"coverOf\":0}",
+    FrameworkWindow::{
+      kind: "test_reset_gone",
+      make: fn(root : view::View) { let _ = root.fill().hides(true) },
+      on_gone: fn() { gone3.v = gone3.v + 1 },
+    },
+  )
+  debug_assert(fw3 > 0, "fw3 opened")
+  t1.frame()
+  window_close_deferred(fw3)
+  // Dispose triggers windows_reset_checked before frame end runs the deferred close.
+  t1.dispose()
+  debug_assert(gone3.v == 1, "deferred close + windows_reset fires on_gone exactly once")
+}
+
+test "overlay_warp: GPU reset replays last frame on overlay window" {
+  let (t, draws) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let src = ShaderTarget::new(64, 64)
+  guard OverlayWarp::fullscreen(at_window=0, cols=4, rows=4) is Some(ow) else {
+    panic("open overlay failed")
+  }
+  debug_assert(ow.show(TextureSource::of_target(src)), "initial show succeeded")
+  t.frame()
+  let draws_before_reset = draws.v
+  on_outside(outside_gpu_reset, 0, 0)
+  t.frame()
+  debug_assert(draws.v > draws_before_reset, "GPU reset replays last frame via TextureWarp::bind")
+  debug_assert(ow.is_live(), "overlay remains live after GPU reset")
+  ow.release()
+  t.frame()
+  src.destroy()
+  t.dispose()
+}
+
+test "overlay_warp: host close of overlay window marks handle dead and cleans up" {
+  let (t, _) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  guard OverlayWarp::fullscreen(at_window=0, cols=4, rows=4) is Some(ow) else {
+    panic("open overlay failed")
+  }
+  let fw_wid = ow.window_id()
+  t.frame()
+  t.close_window_beside(fw_wid)
+  t.frame()
+  debug_assert(!ow.is_live(), "host close marks handle dead")
+  debug_assert(overlay_warp_live_count() == 0, "overlay_warp_live_count == 0")
+  debug_assert(texture_warp_live_count() == 0, "texture_warp_live_count == 0")
+  debug_assert(t.windows_framework().is_empty(), "no framework windows remain")
+  // Calling release() after host close is idempotent.
+  ow.release()
+  t.frame()
+  t.dispose()
+}
+
+test "overlay_warp: output target follows overlay window scale without set_rect and replays on scale change" {
+  // Primary window at scale=1.0 (400x300); overlay window will draw at scale=2.0, then 3.0.
+  let t = Tester::tree(fn(root : view::View) { let _ = root.box(fn(_) { () }) }, w=400.0, h=300.0, scale=1.0)
+  let draws = ow_test_install_gpu_hooks()
+  t.set_windows_in_process(true)
+  t.set_window_overlay_supported(true)
+  t.set_window_overlay_below_supported(true)
+  t.frame()
+
+  let src = ShaderTarget::new(64, 64)
+  guard OverlayWarp::fullscreen(at_window=0, cols=4, rows=4, sample_scale=0.5) is Some(ow) else {
+    panic("open overlay failed")
+  }
+  let fw_wid = ow.window_id()
+  // Configure overlay window to scale=2.0 (mixed-DPI display relative to caller window 0 at 1.0).
+  t.set_window_beside_scale(fw_wid, 2.0)
+  t.frame()
+
+  // Call `set` directly without `set_rect`: physical target must use overlay's 2.0 scale (400*2*0.5=400, 300*2*0.5=300).
+  debug_assert(ow.show(TextureSource::of_target(src)), "show succeeded")
+  debug_assert(
+    ow.warp.target().width() == 400 && ow.warp.target().height() == 300,
+    "target dims must reflect overlay scale 2.0 * sample_scale 0.5, got \{ow.warp.target().width()}x\{ow.warp.target().height()}",
+  )
+
+  // Mid-flight scale change to 3.0 must resize target to 600x450 and replay the last frame.
+  let draws_before_scale = draws.v
+  t.set_window_beside_scale(fw_wid, 3.0)
+  t.frame()
+  debug_assert(
+    ow.warp.target().width() == 600 && ow.warp.target().height() == 450,
+    "target dims must resize on scale change to 3.0, got \{ow.warp.target().width()}x\{ow.warp.target().height()}",
+  )
+  debug_assert(draws.v > draws_before_scale, "scale change must replay last frame")
+
+  ow.release()
+  t.frame()
+  src.destroy()
+  t.dispose()
+}
+
+test "overlay_warp: show before first overlay frame resizes target on first frame" {
+  // Primary window at scale=1.0 (400x300); overlay window has scale=2.0 before its first frame.
+  let t = Tester::tree(fn(root : view::View) { let _ = root.box(fn(_) { () }) }, w=400.0, h=300.0, scale=1.0)
+  let draws = ow_test_install_gpu_hooks()
+  t.set_windows_in_process(true)
+  t.set_window_overlay_supported(true)
+  t.set_window_overlay_below_supported(true)
+  t.frame()
+
+  let src = ShaderTarget::new(64, 64)
+  guard OverlayWarp::fullscreen(at_window=0, cols=4, rows=4, sample_scale=0.5) is Some(ow) else {
+    panic("open overlay failed")
+  }
+  let fw_wid = ow.window_id()
+  t.set_window_beside_scale(fw_wid, 2.0)
+
+  // Call show() BEFORE the overlay window has drawn its first frame (frame_no == 0).
+  let draws_before_show = draws.v
+  debug_assert(ow.show(TextureSource::of_target(src)), "pre-first-frame show succeeded")
+  let draws_after_show = draws.v
+  debug_assert(draws_after_show > draws_before_show, "initial show drew once")
+
+  // First overlay frame updates tree_window_size_sig & scale_sig, resizing target to 400x300 and replaying once.
+  t.frame()
+  debug_assert(
+    ow.warp.target().width() == 400 && ow.warp.target().height() == 300,
+    "target dims after first overlay frame must reflect scale 2.0 * sample_scale 0.5, got \{ow.warp.target().width()}x\{ow.warp.target().height()}",
+  )
+  debug_assert(
+    draws.v == draws_after_show + 1,
+    "first overlay frame must replay exactly once, got \{draws.v - draws_after_show}",
+  )
+
+  ow.release()
+  t.frame()
+  src.destroy()
+  t.dispose()
+}
+
+test "overlay_warp: build failure with reused wid does not clobber newer framework window" {
+  let (t, _) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let gone_old : signals::Ref[Int] = signals::ref_new(0)
+  let gone_new : signals::Ref[Int] = signals::ref_new(0)
+  let wid_box : signals::Ref[Int] = signals::ref_new(0)
+
+  let fw_wid = window_open_framework(
+    "{\"overlay\":true,\"coverOf\":0}",
+    FrameworkWindow::{
+      kind: "test_old",
+      make: fn(_root : view::View) {
+        let w = wid_box.v
+        // Simulate old instance closed and the same wid immediately reused by a newer framework window.
+        window_close_inner(w, false, "test_old_close")
+        window_open_seq.v = window_open_seq.v + 1
+        window_live_gen[w] = window_open_seq.v
+        windows_beside.set(w, "")
+        windows_framework.set(
+          w,
+          FrameworkWindow::{
+            kind: "test_new",
+            make: fn(r : view::View) { let _ = r.fill().hides(true) },
+            on_gone: fn() { gone_new.v = gone_new.v + 1 },
+          },
+        )
+      },
+      on_gone: fn() { gone_old.v = gone_old.v + 1 },
+    },
+  )
+  wid_box.v = fw_wid
+  debug_assert(fw_wid > 0, "fw_wid opened")
+
+  let body_ran : signals::Ref[Bool] = signals::ref_new(false)
+  as_window(fw_wid, fn() { body_ran.v = true })
+  debug_assert(!body_ran.v, "old failed build must not run body")
+  debug_assert(gone_old.v == 1, "old on_gone fired once")
+  debug_assert(gone_new.v == 0, "reused wid's newer framework window must NOT have on_gone fired")
+  debug_assert(windows_framework.contains(fw_wid), "newer framework window stays in windows_framework")
+  debug_assert(windows_open_here().is_empty(), "newer framework window stays hidden from windows_open_here")
+
+  t.dispose()
+  debug_assert(gone_new.v == 1, "newer framework window on_gone fires once on reset")
+}
+
+test "overlay_warp: release hides shader_view before deferred frame-end close" {
+  let (t, _) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  let src = ShaderTarget::new(64, 64)
+  guard OverlayWarp::fullscreen(at_window=0, cols=4, rows=4) is Some(ow) else {
+    panic("open overlay failed")
+  }
+  let fw_wid = ow.window_id()
+  let out_tid = ow.warp.target().texture_id()
+  debug_assert(ow.show(TextureSource::of_target(src)), "show succeeded")
+  t.frame()
+
+  // Before release: overlay draws its shader_view.
+  let mut inst_before = 0
+  t.in_window(fw_wid, fn() {
+    inst_before = t.presented_instances().length()
+  })
+  debug_assert(inst_before > 0, "overlay drew instances while visible")
+
+  // Release inside an active frame (`frame_running.v == true`) so `window_close_deferred` genuinely defers
+  // closing until frame end; any overlay frame drawn before then must not reference the destroyed target.
+  let prev_running = frame_running.v
+  frame_running.v = true
+  ow.release()
+  frame_running.v = prev_running
+  debug_assert(!signals::untracked(fn() { ow.visible.get() }), "release synchronously sets visible to false")
+  debug_assert(windows_framework.contains(fw_wid), "window still open until deferred close runs")
+  // Draw an overlay frame BEFORE frame-end deferred close drains.
+  debug_assert(window_frame(fw_wid, 400.0, 300.0, 1.0, 100.0), "pre-close frame ran")
+  let mut inst_after = -1
+  let mut has_destroyed_tid = false
+  t.in_window(fw_wid, fn() {
+    let insts = t.presented_instances()
+    inst_after = insts.length()
+    let tid_f = out_tid.to_double().to_float()
+    for v in insts {
+      if v == tid_f {
+        has_destroyed_tid = true
+      }
+    }
+  })
+  debug_assert(inst_after == 0 && !has_destroyed_tid, "pre-close frame must not draw destroyed target (inst_after=\{inst_after})")
+
+  // Frame drains the deferred close cleanly.
+  t.frame()
+  debug_assert(t.windows_framework().is_empty(), "deferred close completed")
+  src.destroy()
+  t.dispose()
+}
+
+test "overlay_warp: at_window close followed by windows_reset_checked fires on_gone once" {
+  let (t, _) = ow_test_setup_tester(fn(root : view::View) { let _ = root.box(fn(_) { () }) })
+  set_window_tree(fn(_wid, _what) { fn(root : view::View) { let _ = root.box(fn(_) { () }) } })
+  let w_at = window_open_here("at_win_reset")
+  t.frame()
+
+  guard OverlayWarp::fullscreen(at_window=w_at, cols=4, rows=4) is Some(ow) else {
+    panic("open ow failed")
+  }
+  let fw_wid = ow.window_id()
+  let gone_count : signals::Ref[Int] = signals::ref_new(0)
+  // Wrap the framework window's on_gone to count invocations.
+  match windows_framework.get(fw_wid) {
+    Some(fw) => {
+      let orig = fw.on_gone
+      windows_framework.set(
+        fw_wid,
+        FrameworkWindow::{
+          kind: fw.kind,
+          make: fw.make,
+          on_gone: fn() {
+            gone_count.v = gone_count.v + 1
+            orig()
+          },
+        },
+      )
+    }
+    Option::None => panic("missing framework window entry")
+  }
+
+  // Closing `w_at` cascades `ow.release()` (deferred close of `fw_wid`).
+  window_close_here(w_at)
+  debug_assert(!ow.is_live(), "ow released on at_window close")
+  debug_assert(overlay_warp_live_count() == 0, "live count == 0")
+
+  // Reset before frame end drains the deferred close.
+  t.dispose()
+  debug_assert(gone_count.v == 1, "at_window close + windows_reset fires on_gone exactly once, got \{gone_count.v}")
+}

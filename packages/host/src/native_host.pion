@@ -451,6 +451,10 @@ pub fn install() -> Unit {
     let os = platform()
     os == 0 || os == 3 || (os == 5 && windows(18, 0, "") != 0)
   })
+  hostapi::set_window_overlay_support_hooks(
+    fn() { platform() == 0 && windows(19, 0, "") != 0 },
+    fn() { platform() == 0 && windows(19, 0, "") != 0 },
+  )
   hostapi::set_window_overlay_ext_hooks(screen_full_bounds, window_set_ignores_mouse)
   hostapi::set_window_overlay_hit_rects_hook(window_set_hit_rects)
   hostapi::set_window_overlay_cursor_hooks(
