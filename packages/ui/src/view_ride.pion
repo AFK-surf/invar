@@ -3394,8 +3394,11 @@ fn list_draw_flat(tree : view::Tree, id : view::NodeId, rev : Int) -> Bool {
   // registries have their own lifetime, independent of drawn_rev.
   if ride_kept.get(id) is Some(k) && k.group() >= 0 && tree.drawn_rev(id) <= k.rev() &&
   !tree.flies_now() && !tree.reveals_any() && !list_has_source(tree, id) { return false }
-  let flags = tree.subtree_list_flat_flags(id)
-  let backdrop = (flags & 1) != 0 && !(paint_glass_solid() && paint_glass_edge_solid())
+  let flags = tree.subtree_list_flat_detail(id)
+  // (a progressive scroll edge stays blurred where only the material makes glass solid: glass_drawn_solid; a
+  // content lens draws nothing over solid glass and bends nothing over frosted: material_lens)
+  let backdrop = ((flags & 1) != 0 && !paint_glass_solid()) || ((flags & 4) != 0 && !paint_glass_edge_solid()) ||
+  ((flags & 8) != 0 && !paint_glass_solid() && paint_glass_material() != Frosted)
   let why = if backdrop {
     "it holds a backdrop or content lens"
   } else if list_needs_coordinates(tree, id) {

@@ -754,12 +754,26 @@ pub fn Tree::holds_visible(self : Tree, parent : NodeId, child : NodeId) -> Bool
 }
 
 ///|
+/// Every bit subtree_list_flat_detail reports: nothing more to find.
+let list_flat_all : Int = 15
+
+///|
 fn Tree::list_flags_at(self : Tree, cur : Int, n : Node, cuts : Bool, flags : Int) -> Int {
   let ext = n.look.extra_part
   let mut found = flags
   if !physical_equal(ext, default_look_extra) {
-    if ext.glass is Some(_) || ext.rare.content_lens.blur > 0.05 || ext.rare.content_lens.refraction > 0.05 {
+    // (glass drawn as its solid ground alone, or too faint to be drawn, samples nothing)
+    match ext.glass {
+      Some(g) if g.ground_only || g.strength <= 0.001 => ()
+      Some(g) if !g.liquid && g.progressive => found = found | 4
+      Some(_) => found = found | 1
+      _ => ()
+    }
+    let lens = ext.rare.content_lens
+    if lens.blur > 0.05 {
       found = found | 1
+    } else if lens.refraction > 0.05 {
+      found = found | 8
     }
     if ext.rare.blur > 0.0 || ext.rare.saturation < 1.0 || ext.group_alpha < 0.9999 { found = found | 2 }
   }
@@ -792,8 +806,22 @@ fn Tree::list_candidate_flags(self : Tree, i : Int, at : Int) -> Int {
 
 ///|
 /// Visible list contents requiring screen coordinates. Bit 1 marks backdrop
-/// sampling, bit 2 marks hosted content, bones or deferred effects.
+/// sampling, bit 2 marks hosted content, bones or deferred effects
+/// (subtree_list_flat_detail tells the backdrop's kinds apart).
 pub fn Tree::subtree_list_flat_flags(self : Tree, id : NodeId) -> Int {
+  let d = self.subtree_list_flat_detail(id)
+  (d & 2) | (if (d & 13) != 0 { 1 } else { 0 })
+}
+
+///|
+/// Visible list contents requiring screen coordinates, by what draws them. Bit
+/// 1: glass or a defocusing content lens, sampling the backdrop unless glass is
+/// drawn solid. Bit 4: a progressive scroll edge (`!liquid && progressive`),
+/// sampling it unless such edges are drawn solid. Bit 8: a content lens that
+/// only bends, sampling it unless glass is drawn solid or frosted. Bit 2: hosted content, bones
+/// or deferred effects. Glass drawn as its ground alone or at no strength sets
+/// none.
+pub fn Tree::subtree_list_flat_detail(self : Tree, id : NodeId) -> Int {
   guard self.alive_id(id) else { return 0 }
   let root = self.nodes[id.at]
   if root.out() || root.draw_flag(node_spare_hidden) { return 0 }
@@ -855,7 +883,7 @@ pub fn Tree::subtree_list_flat_flags(self : Tree, id : NodeId) -> Int {
       let at = if start >= 0 { self.order[pos] } else { pos }
       if at == id.at {
         flags = flags | nf
-        if flags == 3 { return flags }
+        if flags == list_flat_all { return flags }
         break
       }
       if budget <= 0 { return self.scan_list_flat_flags(id) }
@@ -887,7 +915,7 @@ fn Tree::scan_list_flat_flags(self : Tree, id : NodeId) -> Int {
           continue
         }
         flags = self.list_flags_at(cur, n, cuts, flags)
-        if flags == 3 { return flags }
+        if flags == list_flat_all { return flags }
         i += 1
       }
       return flags
@@ -901,7 +929,7 @@ fn Tree::scan_list_flat_flags(self : Tree, id : NodeId) -> Int {
     let n = nodes[cur]
     if !n.is_live() || n.out() || n.draw_flag(node_spare_hidden) { continue }
     flags = self.list_flags_at(cur, n, cuts, flags)
-    if flags == 3 { return flags }
+    if flags == list_flat_all { return flags }
     for i in 0..<self.kid_count(cur) { stack.push(self.kid_at(cur, i)) }
   }
   flags

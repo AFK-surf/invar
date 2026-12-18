@@ -35,7 +35,11 @@ fn flat_reference(t : Tree, at : Int) -> Int {
   let extra = n.look.extra_part
   let lens = extra.rare.content_lens
   let mut result = 0
-  if extra.glass is Some(_) || lens.blur > 0.05 || lens.refraction > 0.05 { result = 1 }
+  if extra.glass is Some(g) && !g.ground_only && g.strength > 0.001 {
+    result = if !g.liquid && g.progressive { 4 } else { 1 }
+  }
+  if lens.blur > 0.05 { result = result | 1 }
+  if lens.blur <= 0.05 && lens.refraction > 0.05 { result = result | 8 }
   if extra.rare.blur > 0.0 || extra.group_alpha < 0.9999 || n.hosted() || n.interact.input.extra.bones != 0L {
     result = result | 2
   }
@@ -48,12 +52,15 @@ fn flat_reference(t : Tree, at : Int) -> Int {
   result
 }
 
+// Checks the detail and its two-bit fold (subtree_list_flat_flags) against
+// the walk. `expected` is in the old two bits where it has neither 4 nor 8.
 fn flat_check(list : View, expected : Int, label : String) -> Unit {
   let t = list.tree
-  let actual = t.subtree_list_flat_flags(list.id())
+  let actual = t.subtree_list_flat_detail(list.id())
   let reference = flat_reference(t, list.at)
-  if reference != expected || actual != reference {
-    panic("\{label}: sparse \{actual}, walk \{reference}, expected \{expected}")
+  let folded = (reference & 2) | (if (reference & 13) != 0 { 1 } else { 0 })
+  if reference != expected || actual != reference || t.subtree_list_flat_flags(list.id()) != folded {
+    panic("\{label}: sparse \{actual}, walk \{reference}, expected \{expected}, two bits \{t.subtree_list_flat_flags(list.id())}")
   }
 }
 
@@ -104,7 +111,7 @@ test "list flat sparse matches full walk across writes, visibility and slot reus
   v.content_lens(lens)
   flat_check(list, 0, "threshold")
   v.content_lens(paint::ContentLens::{ ..lens, refraction: 0.06 })
-  flat_check(list, 1, "lens refraction")
+  flat_check(list, 8, "lens refraction")
   v.content_lens(default_look_rare.content_lens)
   flat_check(list, 0, "no lens")
   v.group_alpha(0.7)
@@ -146,5 +153,105 @@ test "list flat sparse recovers after dense effects clear" {
   for i in 0..<40 { t.handle(t.kid_at(list.at, i)).blur(0.0) }
   for i in 0..<42 { flat_check(row, 0, "dense cleanup") }
   if !t.perf.list_flat_nodes.is_empty() { panic("dense fallback retained stale entries") }
+  t.dispose()
+}
+
+test "list flat sparse tells a progressive scroll edge from other glass and finds every bit" {
+  let (t, list) = flat_tree(0)
+  let frost = paint::Glass::frosted(blur=4.0, tint=0xFFFFFF40L, solid=0xEEEEEEFFL)
+  let edge = paint::Glass::frosted(blur=6.0, tint=0xFFFFFFCCL, solid=0xFFFFFFFFL, progressive=true)
+  let lens = paint::ContentLens::{ blur: 0.06, refraction: 0.0, bezel: 0.0, alpha: 1.0 }
+  let bend = paint::ContentLens::{ blur: 0.0, refraction: 0.2, bezel: 2.0, alpha: 1.0 }
+  let a = t.handle(t.kid_at(list.at, 10))
+  let b = t.handle(t.kid_at(list.at, 20))
+  let c = t.handle(t.kid_at(list.at, 30))
+  let d = t.handle(t.kid_at(list.at, 40))
+  let pane_a : signals::Signal[Option[paint::Glass]] = signals::signal(Some(edge))
+  let pane_b : signals::Signal[Option[paint::Glass]] = signals::signal(None)
+  a.glass(pane_a)
+  b.glass(pane_b)
+  let mut now = 1.0
+  let set = fn(pane : signals::Signal[Option[paint::Glass]], g : Option[paint::Glass]) {
+    pane.set(g)
+    now += 1.0
+    t.frame(400.0, 800.0, now~)
+  }
+  t.frame(400.0, 800.0, now~)
+  flat_check(list, 4, "edge")
+  flat_check(a, 4, "edge subtree")
+  set(pane_a, Some(paint::Glass::liquid(blur=2.0)))
+  flat_check(list, 1, "liquid")
+  set(pane_a, Some(paint::Glass::{ ..paint::Glass::liquid(blur=2.0), progressive: true }))
+  flat_check(list, 1, "liquid progressive")
+  set(pane_a, Some(frost))
+  flat_check(list, 1, "frosted")
+  set(pane_a, Some(paint::Glass::ground(solid=0xEEEEEEFFL)))
+  flat_check(list, 0, "ground")
+  set(pane_a, Some(paint::Glass::frosted(blur=4.0, tint=0xFFFFFF40L, solid=0xEEEEEEFFL, strength=0.0)))
+  flat_check(list, 0, "no strength")
+  set(pane_a, Some(paint::Glass::{ ..edge, strength: 0.001 }))
+  flat_check(list, 0, "edge without strength")
+  set(pane_a, None)
+  a.content_lens(lens)
+  flat_check(list, 1, "lens")
+  a.content_lens(bend)
+  flat_check(list, 8, "bending lens")
+  set(pane_a, Some(edge))
+  flat_check(list, 12, "edge and bending lens on one node")
+  a.content_lens(default_look_rare.content_lens)
+  set(pane_b, Some(frost))
+  flat_check(list, 5, "edge and glass")
+  c.blur(2.0)
+  d.content_lens(bend)
+  flat_check(list, 15, "every bit")
+  flat_check(c, 2, "blur only")
+  for i in 0..<40 { t.handle(t.kid_at(list.at, 100 + i)).blur(1.0) }
+  flat_check(list, 15, "many effects every bit")
+  flat_check(a, 4, "dense edge")
+  flat_check(d, 8, "dense bending lens")
+  for i in 0..<40 { t.handle(t.kid_at(list.at, 100 + i)).blur(0.0) }
+  c.blur(0.0)
+  d.content_lens(default_look_rare.content_lens)
+  set(pane_b, None)
+  flat_check(list, 4, "edge again")
+  set(pane_a, None)
+  flat_check(list, 0, "clear")
+  t.dispose()
+}
+
+// The two old bits (1 | 2) found first must not end a walk that has yet to
+// find an edge or a bending lens: sparse, dense and while the order rebuilds.
+test "list flat finds an edge and a bending lens after both old bits" {
+  let (t, list) = flat_tree(0)
+  let frost = paint::Glass::frosted(blur=4.0, tint=0xFFFFFF40L, solid=0xEEEEEEFFL)
+  let edge = paint::Glass::frosted(blur=6.0, tint=0xFFFFFFCCL, solid=0xFFFFFFFFL, progressive=true)
+  let bend = paint::ContentLens::{ blur: 0.0, refraction: 0.2, bezel: 2.0, alpha: 1.0 }
+  let row = t.handle(t.kid_at(list.at, 0))
+  row.box(fn(v) { v.glass(frost) |> ignore })
+  row.box(fn(v) { v.blur(2.0) |> ignore })
+  row.box(fn(v) { v.glass(edge) |> ignore })
+  row.box(fn(v) { v.content_lens(bend) |> ignore })
+  // (the same reversed: the logical walk's stack meets the old bits first)
+  let back = t.handle(t.kid_at(list.at, 1))
+  back.box(fn(v) { v.content_lens(bend) |> ignore })
+  back.box(fn(v) { v.glass(edge) |> ignore })
+  back.box(fn(v) { v.blur(2.0) |> ignore })
+  back.box(fn(v) { v.glass(frost) |> ignore })
+  t.frame(400.0, 800.0, now=1.0)
+  flat_check(list, 15, "sparse")
+  flat_check(row, 15, "sparse row")
+  flat_check(back, 15, "sparse reversed row")
+  if t.subtree_list_flat_flags(list.id()) != 3 { panic("two bits") }
+  for i in 0..<40 { t.handle(t.kid_at(list.at, 100 + i)).blur(1.0) }
+  // (a row's subtree smaller than the candidates: the ordered dense walk)
+  flat_check(row, 15, "dense row")
+  flat_check(back, 15, "dense reversed row")
+  t.order_marked()
+  // (no order: the logical dense walk)
+  flat_check(list, 15, "pending order")
+  flat_check(row, 15, "pending order row")
+  flat_check(back, 15, "pending order reversed row")
+  t.frame(400.0, 800.0, now=2.0)
+  flat_check(list, 15, "restored")
   t.dispose()
 }
