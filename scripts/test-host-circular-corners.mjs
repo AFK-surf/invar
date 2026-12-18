@@ -132,4 +132,42 @@ const source = fs.readFileSync(path.join(root, 'web/host.js'), 'utf8');
   assert.deepEqual(evalPlace(120, 96, 0, 0, 0, 0, 1, 1), { rs: [0, 0, 0, 0], borderRadius: '', overflow: '' });
 }
 
+// 4: a picture square to the rounded clip it fills (kind 4, no own radii, the clip rounded) keeps its edge hard
+// only where that rounded clip (floats 60..63, rclip) lies inside it, never by the square scissor (16..19, clip);
+// the same test as apple_metal_core.h:2081, gles_render.h:2018 and win_render.cpp:2674.
+{
+  const edgeGuards = (src) => {
+    const lines = src.split('\n');
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (!/\bedge = 1\.0\b/.test(lines[i])) continue;
+      const guard = lines.slice(Math.max(0, i - 3), i + 1).join('\n');
+      if (/max\(max\((?:in\.)?v_rc\.x/.test(guard)) out.push({ line: i + 1, guard });
+    }
+    return out;
+  };
+  const gpuSource = fs.readFileSync(path.join(root, 'web/host_webgpu.js'), 'utf8');
+  for (const [file, src, count, want] of [
+    ['web/host.js', source, 1, /greaterThanEqual\(v_rclip\.xy, v_rect\.xy\)\) && all\(lessThanEqual\(v_rclip\.zw,/],
+    ['web/host_webgpu.js', gpuSource, 2, /all\(in\.v_rclip\.xy >= in\.v_rect\.xy\) && all\(in\.v_rclip\.zw <=/],
+  ]) {
+    const found = edgeGuards(src);
+    assert.equal(found.length, count, `${file}: expected ${count} picture edge guard(s), found ${found.length}`);
+    for (const { line, guard } of found) {
+      assert.match(guard, want, `${file}:${line}: picture edge must test the rounded clip (rclip)`);
+      assert.doesNotMatch(guard, /\b(?:in\.)?v_clip\./, `${file}:${line}: picture edge reads the square clip`);
+    }
+  }
+  assert.match(source, /a_rclip = texelFetch\(u_inst, inst_at \+ ivec2\(15, 0\), 0\);/, 'WebGL2: a_rclip must be texel 15 (floats 60..63)');
+  assert.match(source, /flat out vec4 v_rclip;/, 'WebGL2: v_rclip vertex output missing');
+  assert.match(source, /flat in vec4 v_rclip;/, 'WebGL2: v_rclip fragment input missing');
+  assert.match(source, /v_rclip = a_rclip;/, 'WebGL2: v_rclip must be fed from a_rclip');
+  const n = (re) => (gpuSource.match(re) || []).length;
+  const decl = n(/@location\(\d+\) @interpolate\(flat\) v_rclip: vec4<f32>,/g);
+  const feed = n(/out\.v_rclip = a_rclip;/g);
+  const load = n(/let a_rclip = inst\.rclip;/g);
+  assert.ok(decl >= 2 && feed >= 2 && load >= 2,
+    `WebGPU: both picture shaders must declare and feed v_rclip (decl ${decl}, feed ${feed}, load ${load})`);
+}
+
 console.log('test-host-circular-corners: PASS');

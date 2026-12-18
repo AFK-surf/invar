@@ -2020,7 +2020,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       pic = pic + vec4<f32>(col.rgb * in.v_pad.y, in.v_pad.y) * (1.0 - pic.a);
       if (in.v_pad.x < 0.5 && max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) <= 0.0 &&
           max(max(in.v_rc.x, in.v_rc.y), max(in.v_rc.z, in.v_rc.w)) > 0.0 &&
-          all(in.v_clip.xy >= in.v_rect.xy) && all(in.v_clip.zw <= in.v_rect.xy + in.v_rect.zw)) {
+          all(in.v_rclip.xy >= in.v_rect.xy) && all(in.v_rclip.zw <= in.v_rect.xy + in.v_rect.zw)) {
         edge = 1.0;
       }
     } else if (in.v_pad.z < -0.5) {
@@ -4267,7 +4267,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       pic = pic + vec4<f32>(col.rgb * in.v_pad.y, in.v_pad.y) * (1.0 - pic.a);
       if (in.v_pad.x < 0.5 && max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) <= 0.0 &&
           max(max(in.v_rc.x, in.v_rc.y), max(in.v_rc.z, in.v_rc.w)) > 0.0 &&
-          all(in.v_clip.xy >= in.v_rect.xy) && all(in.v_clip.zw <= in.v_rect.xy + in.v_rect.zw)) {
+          all(in.v_rclip.xy >= in.v_rect.xy) && all(in.v_rclip.zw <= in.v_rect.xy + in.v_rect.zw)) {
         edge = 1.0;
       }
     } else if (in.v_pad.z < -0.5) {
