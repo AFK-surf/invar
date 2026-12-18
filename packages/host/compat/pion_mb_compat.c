@@ -2041,3 +2041,28 @@ int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t
 }
 void mb_host_display_capture_stream_stop(int32_t handle) { (void)handle; }
 #endif
+
+#if !(defined(__APPLE__) && TARGET_OS_OSX)
+// Desktop backdrop mesh warp is currently implemented on macOS only.
+int32_t mb_backdrop_warp_supported(void) { return 0; }
+int32_t mb_backdrop_warp_open_fullscreen(int32_t at_window, int32_t cols, int32_t rows, int32_t below_wid, double sample_scale) {
+  (void)at_window; (void)cols; (void)rows; (void)below_wid; (void)sample_scale;
+  return 0;
+}
+void mb_backdrop_warp_set_rect(int32_t handle, double x, double y, double w, double h) {
+  (void)handle; (void)x; (void)y; (void)w; (void)h;
+}
+int32_t mb_backdrop_warp_set_frame(
+    int32_t handle, int32_t cols, int32_t rows, const float *src_uvs, double blur, double dim, double opacity) {
+  (void)handle; (void)cols; (void)rows; (void)src_uvs; (void)blur; (void)dim; (void)opacity;
+  return 0;
+}
+int32_t mb_backdrop_warp_play(
+    int32_t handle, int32_t cols, int32_t rows, int32_t frame_count,
+    const float *src_uvs, const double *bdo, double duration_ms) {
+  (void)handle; (void)cols; (void)rows; (void)frame_count; (void)src_uvs; (void)bdo; (void)duration_ms;
+  return 0;
+}
+void mb_backdrop_warp_stop(int32_t handle) { (void)handle; }
+void mb_backdrop_warp_close(int32_t handle) { (void)handle; }
+#endif

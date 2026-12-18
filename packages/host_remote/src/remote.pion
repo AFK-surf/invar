@@ -210,6 +210,7 @@ pub fn install() -> Unit {
   hostapi::set_native_wake(wake_ptr())
   hostapi::set_native_shape(detached())
   hostapi::set_native_glyph_ink_bbox(bbox_detached())
+  install_backdrop_warp_hooks()
 }
 
 pub extern "C" fn iv_remote_attach(parent : Ptr, label : Ptr, clear : Int) -> Int {
@@ -219,4 +220,28 @@ pub extern "C" fn iv_remote_attach(parent : Ptr, label : Ptr, clear : Int) -> In
 
 pub extern "C" fn iv_remote_detach(id : Int) -> Unit {
   ui::embed_detach(id)
+}
+
+extern "C" fn bw_supported() -> Int = "mb_backdrop_warp_supported"
+extern "C" fn bw_open_fullscreen(at_win : Int, cols : Int, rows : Int, below : Int, sample_scale : Double) -> Int = "mb_backdrop_warp_open_fullscreen"
+extern "C" fn bw_set_rect(handle : Int, x : Double, y : Double, w : Double, h : Double) -> Unit = "mb_backdrop_warp_set_rect"
+extern "C" fn bw_set_frame(handle : Int, cols : Int, rows : Int, src : Ptr, blur : Double, dim : Double, opacity : Double) -> Int = "mb_backdrop_warp_set_frame"
+extern "C" fn bw_play(handle : Int, cols : Int, rows : Int, frame_count : Int, src : Ptr, bdo : Ptr, duration_ms : Double) -> Int = "mb_backdrop_warp_play"
+extern "C" fn bw_stop(handle : Int) -> Unit = "mb_backdrop_warp_stop"
+extern "C" fn bw_close(handle : Int) -> Unit = "mb_backdrop_warp_close"
+
+fn install_backdrop_warp_hooks() -> Unit {
+  hostapi::set_backdrop_warp_hooks(
+    fn() { bw_supported() != 0 },
+    fn(at_win, cols, rows, below, scale) { bw_open_fullscreen(at_win, cols, rows, below, scale) },
+    fn(id, x, y, w, h) { bw_set_rect(id, x, y, w, h) },
+    fn(id, cols, rows, src, blur, dim, opacity) {
+      bw_set_frame(id, cols, rows, array_data_ptr(src), blur, dim, opacity) != 0
+    },
+    fn(id, cols, rows, count, src, bdo, dur) {
+      bw_play(id, cols, rows, count, array_data_ptr(src), array_data_ptr(bdo), dur) != 0
+    },
+    fn(id) { bw_stop(id) },
+    fn(id) { bw_close(id) },
+  )
 }

@@ -11871,4 +11871,13 @@ int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out,
 }
 
 void mb_host_picked_release(int32_t file) { (void)file; }
+
+// ---- desktop backdrop mesh warp (shared with host_remote via apple_backdrop_warp.h) ----
+static NSWindow *mb_bw_host_window(int32_t wid) {
+  MBWinSlot *slot = win_slot_of(wid);
+  return slot ? slot.win : nil;
+}
+
+#define MB_BW_CLASS_PREFIX MBHost
+#include "apple_backdrop_warp.h"
 #endif

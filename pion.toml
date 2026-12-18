@@ -85,6 +85,7 @@ members = [
   "examples/worker_app",
   "examples/worker_app/mt_stress",
   "examples/atlas_pages_check",
+  "examples/backdrop_warp",
   "examples/embed_host/guest",
 
   # Scaffold templates: `invar new` copies their src/* (examples/templates/README.md)

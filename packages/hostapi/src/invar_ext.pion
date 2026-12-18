@@ -321,6 +321,17 @@ struct DisplayCaptureHooks {
   mut capture_at_cursor : (Int, Int) -> Int
 }
 
+struct BackdropWarpHooks {
+  mut supported : () -> Bool
+  mut texture_supported : () -> Bool
+  mut open_fullscreen : (Int, Int, Int, Int, Double) -> Int
+  mut set_rect : (Int, Double, Double, Double, Double) -> Unit
+  mut set_frame : (Int, Int, Int, FixedArray[Float], Double, Double, Double) -> Bool
+  mut play : (Int, Int, Int, Int, FixedArray[Float], FixedArray[Double], Double) -> Bool
+  mut stop : (Int) -> Unit
+  mut close : (Int) -> Unit
+}
+
 struct RenderLogHook {
   mut log : (String) -> Unit
   mut custom : Bool
@@ -417,6 +428,7 @@ struct SavedExtHooks {
   mut midi_hooks : Option[MidiHooks]
   mut tilt_hooks : Option[TiltHooks]
   mut render_log_hook : Option[RenderLogHook]
+  mut backdrop_warp_hooks : Option[BackdropWarpHooks]
 }
 
 let saved_ext : SavedExtHooks = SavedExtHooks::{
@@ -431,6 +443,7 @@ let saved_ext : SavedExtHooks = SavedExtHooks::{
   midi_hooks: None,
   tilt_hooks: None,
   render_log_hook: None,
+  backdrop_warp_hooks: None,
 }
 
 let current_host_ext : HostExtBox = HostExtBox::{ ext: HostExt::noop() }
@@ -1969,6 +1982,7 @@ pub fn set_host_ext(ext : HostExt) -> Unit {
   reset_browser_cookie_hooks()
   reset_display_capture_hook()
   reset_render_log_hook()
+  reset_backdrop_warp_hooks()
   current_host_ext.ext = ext
 }
 
@@ -3579,4 +3593,208 @@ pub fn gallery_dims_clear() -> Unit {
 /// when available before the first thumbnail decode runs.
 pub fn gallery_photo_dims(src : String) -> Option[(Int, Int)] {
   match host_caches.gallery_dims { Some(m) => m.get(src), None => None }
+}
+
+fn noop_backdrop_warp_open_fullscreen(_at_win : Int, _cols : Int, _rows : Int, _below : Int, _scale : Double) -> Int { 0 }
+fn noop_backdrop_warp_set_rect(_id : Int, _x : Double, _y : Double, _w : Double, _h : Double) -> Unit { () }
+fn noop_backdrop_warp_set_frame(
+  _id : Int,
+  _cols : Int,
+  _rows : Int,
+  _src : FixedArray[Float],
+  _blur : Double,
+  _dim : Double,
+  _opacity : Double,
+) -> Bool {
+  false
+}
+fn noop_backdrop_warp_play(
+  _id : Int,
+  _cols : Int,
+  _rows : Int,
+  _frames : Int,
+  _src : FixedArray[Float],
+  _bdo : FixedArray[Double],
+  _duration_ms : Double,
+) -> Bool {
+  false
+}
+
+fn backdrop_warp_hooks_noop() -> BackdropWarpHooks {
+  BackdropWarpHooks::{
+    supported: noop_false,
+    texture_supported: noop_false,
+    open_fullscreen: noop_backdrop_warp_open_fullscreen,
+    set_rect: noop_backdrop_warp_set_rect,
+    set_frame: noop_backdrop_warp_set_frame,
+    play: noop_backdrop_warp_play,
+    stop: noop_unit_int,
+    close: noop_unit_int,
+  }
+}
+
+let backdrop_warp_hooks : BackdropWarpHooks = backdrop_warp_hooks_noop()
+
+/// Installs desktop backdrop warp hooks alongside `HostExt`.
+pub fn set_backdrop_warp_hooks(
+  supported : () -> Bool,
+  open_fullscreen : (Int, Int, Int, Int, Double) -> Int,
+  set_rect : (Int, Double, Double, Double, Double) -> Unit,
+  set_frame : (Int, Int, Int, FixedArray[Float], Double, Double, Double) -> Bool,
+  play : (Int, Int, Int, Int, FixedArray[Float], FixedArray[Double], Double) -> Bool,
+  stop : (Int) -> Unit,
+  close : (Int) -> Unit,
+  texture_supported~ : () -> Bool = noop_false,
+) -> Unit {
+  backdrop_warp_hooks.supported = supported
+  backdrop_warp_hooks.texture_supported = texture_supported
+  backdrop_warp_hooks.open_fullscreen = open_fullscreen
+  backdrop_warp_hooks.set_rect = set_rect
+  backdrop_warp_hooks.set_frame = set_frame
+  backdrop_warp_hooks.play = play
+  backdrop_warp_hooks.stop = stop
+  backdrop_warp_hooks.close = close
+}
+
+/// Resets desktop backdrop warp hooks to no-ops (called automatically by `set_host_ext`).
+pub fn reset_backdrop_warp_hooks() -> Unit {
+  backdrop_warp_hooks.supported = noop_false
+  backdrop_warp_hooks.texture_supported = noop_false
+  backdrop_warp_hooks.open_fullscreen = noop_backdrop_warp_open_fullscreen
+  backdrop_warp_hooks.set_rect = noop_backdrop_warp_set_rect
+  backdrop_warp_hooks.set_frame = noop_backdrop_warp_set_frame
+  backdrop_warp_hooks.play = noop_backdrop_warp_play
+  backdrop_warp_hooks.stop = noop_unit_int
+  backdrop_warp_hooks.close = noop_unit_int
+}
+
+/// Saves the currently installed desktop backdrop warp hooks so a test harness can restore them after `set_host_ext`.
+pub fn save_backdrop_warp_hooks() -> Unit {
+  saved_ext.backdrop_warp_hooks = Some(BackdropWarpHooks::{
+    supported: backdrop_warp_hooks.supported,
+    texture_supported: backdrop_warp_hooks.texture_supported,
+    open_fullscreen: backdrop_warp_hooks.open_fullscreen,
+    set_rect: backdrop_warp_hooks.set_rect,
+    set_frame: backdrop_warp_hooks.set_frame,
+    play: backdrop_warp_hooks.play,
+    stop: backdrop_warp_hooks.stop,
+    close: backdrop_warp_hooks.close,
+  })
+}
+
+/// Restores desktop backdrop warp hooks previously captured by `save_backdrop_warp_hooks` (if any).
+pub fn restore_backdrop_warp_hooks() -> Unit {
+  guard saved_ext.backdrop_warp_hooks is Some(saved) else { return }
+  saved_ext.backdrop_warp_hooks = None
+  backdrop_warp_hooks.supported = saved.supported
+  backdrop_warp_hooks.texture_supported = saved.texture_supported
+  backdrop_warp_hooks.open_fullscreen = saved.open_fullscreen
+  backdrop_warp_hooks.set_rect = saved.set_rect
+  backdrop_warp_hooks.set_frame = saved.set_frame
+  backdrop_warp_hooks.play = saved.play
+  backdrop_warp_hooks.stop = saved.stop
+  backdrop_warp_hooks.close = saved.close
+}
+
+/// Returns the currently installed close hook so callers can capture it at open time and still close native
+/// handles cleanly even if a test harness later swaps host hooks.
+pub fn backdrop_warp_close_hook() -> (Int) -> Unit {
+  backdrop_warp_hooks.close
+}
+
+/// Whether the active host can mesh-warp the desktop behind a window without screen-recording permission.
+pub fn backdrop_warp_supported() -> Bool {
+  (backdrop_warp_hooks.supported)()
+}
+
+/// Whether the active host can expose the desktop behind a window as a custom shader input texture.
+pub fn backdrop_texture_supported() -> Bool {
+  (backdrop_warp_hooks.texture_supported)()
+}
+
+/// Opens a click-through, non-activating fullscreen backdrop warp overlay covering `at_window`'s display.
+/// Pass `below >= 0` to order the overlay immediately below that window; pass `-1` to place it at popup-menu level.
+/// `sample_scale` is clamped to `[0.25, 1.0]` (`1.0` default for full-resolution sampling).
+pub fn backdrop_warp_open_fullscreen(
+  at_window : Int,
+  cols : Int,
+  rows : Int,
+  below : Int,
+  sample_scale~ : Double = 1.0,
+) -> Int {
+  if cols <= 0 || cols > 256 || rows <= 0 || rows > 256 {
+    return 0
+  }
+  let sc = if !(sample_scale == sample_scale) {
+    1.0
+  } else if sample_scale < 0.25 {
+    0.25
+  } else if sample_scale > 1.0 {
+    1.0
+  } else {
+    sample_scale
+  }
+  (backdrop_warp_hooks.open_fullscreen)(at_window, cols, rows, below, sc)
+}
+
+/// Sets the active sub-rect (logical points, top-left origin) of backdrop warp handle `id`.
+pub fn backdrop_warp_set_rect(id : Int, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  if id > 0 {
+    (backdrop_warp_hooks.set_rect)(id, x, y, w, h)
+  }
+}
+
+/// Applies a single backdrop warp frame immediately to handle `id`.
+pub fn backdrop_warp_set_frame(
+  id : Int,
+  cols : Int,
+  rows : Int,
+  src : FixedArray[Float],
+  blur : Double,
+  dim : Double,
+  opacity : Double,
+) -> Bool {
+  let need = (cols + 1) * (rows + 1) * 2
+  if id <= 0 || cols <= 0 || cols > 256 || rows <= 0 || rows > 256 || src.length() != need {
+    return false
+  }
+  (backdrop_warp_hooks.set_frame)(id, cols, rows, src, blur, dim, opacity)
+}
+
+/// Plays a sequence of evenly spaced keyframes on the compositor for `duration_ms` milliseconds.
+pub fn backdrop_warp_play(
+  id : Int,
+  cols : Int,
+  rows : Int,
+  frame_count : Int,
+  src : FixedArray[Float],
+  bdo : FixedArray[Double],
+  duration_ms : Double,
+) -> Bool {
+  if id <= 0 || cols <= 0 || cols > 256 || rows <= 0 || rows > 256 || frame_count <= 0 || frame_count > 1024 || !(duration_ms > 0.0) {
+    return false
+  }
+  let verts_per_frame = (cols + 1).to_int64() * (rows + 1).to_int64()
+  if frame_count.to_int64() * verts_per_frame > 1000000L {
+    return false
+  }
+  let vert_floats = (cols + 1) * (rows + 1) * 2
+  if src.length() != frame_count * vert_floats || bdo.length() != frame_count * 3 {
+    return false
+  }
+  (backdrop_warp_hooks.play)(id, cols, rows, frame_count, src, bdo, duration_ms)
+}
+
+/// Stops any active keyframe animation on handle `id`, holding its current interpolated values.
+pub fn backdrop_warp_stop(id : Int) -> Unit {
+  if id > 0 {
+    (backdrop_warp_hooks.stop)(id)
+  }
+}
+
+/// Releases backdrop warp handle `id` on the host.
+pub fn backdrop_warp_close(id : Int) -> Unit {
+  if id > 0 {
+    (backdrop_warp_hooks.close)(id)
+  }
 }

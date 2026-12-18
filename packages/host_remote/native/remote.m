@@ -495,3 +495,10 @@ iv_result iv_remote_tick(double ms) {
   ticking = NO;
   return rc;
 }
+
+static NSWindow *mb_bw_host_window(int32_t wid) {
+  NSView *v = (__bridge NSView *)iv_remote_view(wid);
+  return v ? v.window : nil;
+}
+#define MB_BW_CLASS_PREFIX MBRemote
+#include "../../host/native/apple_backdrop_warp.h"

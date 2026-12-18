@@ -16,6 +16,8 @@ let field : ui::Field = ui::Field::new()
 let title : signals::Signal[String] = signals::signal("Remote")
 let scroll : view::Scroll = view::Scroll::list()
 let picture : signals::Signal[Bool] = signals::signal(true)
+let warp_handle : signals::Ref[Option[ui::BackdropWarp]] = signals::ref_new(None)
+let warp_invalid_none : signals::Ref[Bool] = signals::ref_new(false)
 
 pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
   host_remote::install()
@@ -94,6 +96,8 @@ pub extern "C" fn guest_status(which : Int) -> Int {
       hostapi::clipboard_set_then("", fn(ok) { took.v = ok })
       if took.v { 1 } else { 0 }
     }
+    12 => if ui::backdrop_warp_supported() && !ui::backdrop_texture_supported() { 1 } else { 0 }
+    13 => if warp_invalid_none.v { 1 } else { 0 }
     _ => 0
   }
 }
@@ -107,6 +111,26 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
     if which == 3 {
       picture.set(false)
       ui::forget_image("mem:red")
+    }
+    if which == 6 {
+      warp_invalid_none.v = ui::BackdropWarp::fullscreen(at_window=99, cols=2, rows=2) is Option::None
+      match ui::BackdropWarp::fullscreen(at_window=1, cols=2, rows=2) {
+        Some(w) => {
+          let g = ui::WarpGrid::identity(2, 2)
+          let _ = w.set(ui::WarpFrame::new(g, blur=6.0, dim=0.2, opacity=1.0))
+          warp_handle.v = Some(w)
+        }
+        Option::None => ()
+      }
+    }
+    if which == 7 {
+      match warp_handle.v {
+        Some(w) => {
+          w.release()
+          warp_handle.v = None
+        }
+        Option::None => ()
+      }
     }
   })
 }

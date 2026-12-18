@@ -1415,6 +1415,8 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     if id == 0 {
       snapshot_cancel_all_layer_reads()
     }
+    // BackdropWarp runs in the OS compositor (Core Animation / WindowServer on macOS), not on the
+    // app GPU device, so it is unaffected by outside_gpu_reset.
     gpu_surface_reset()
     return
   }
