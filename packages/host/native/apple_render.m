@@ -3714,27 +3714,61 @@ void mb_render_set_layer_destroy_hook(void (*fn)(int32_t)) {
   layer_destroy_hook = fn;
 }
 
-int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t phys_h, const uint8_t *bgra,
-                                    int32_t row_bytes) {
-  if (layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || phys_w > 8192 || phys_h > 8192 || !bgra || row_bytes < phys_w * 4)
-    return 0;
+// Copies `phys_w` x `phys_h` top-down 8-bit pixels (`row_bytes` apart) into layer `layer_id` as BGRA8, swapping
+// channels 0 and 2 when `swap_rb` (RGBA in); alpha is copied as given. A float16 layer is refused when `keep_f16_out`.
+// An 8-bit layer of the same size with a mip chain keeps it, made again from the pixels (`keep_mips`).
+static int32_t layer_upload_px(int32_t layer_id, int32_t phys_w, int32_t phys_h, const uint8_t *px, int32_t row_bytes,
+                               int swap_rb, int keep_mips, int keep_f16_out) {
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
   if (!dev || !queue) return 0;
   @autoreleasepool {
     present_drain();
-    id<MTLTexture> tex = layer_bgra(layer_id, phys_w, phys_h, NO);
+    id<MTLTexture> cur = layer_table_used ? layer_tex_of(layer_id) : nil;
+    if (keep_f16_out && cur && cur.pixelFormat == MTLPixelFormatRGBA16Float) return 0;
+    BOOL mips = keep_mips && cur && (int)cur.width == phys_w && (int)cur.height == phys_h && cur.mipmapLevelCount > 1;
+    mips = mips && (phys_w > 1 || phys_h > 1);
+    // (the pixels, the texture and the command buffer are all made before the layer's table entry changes: a refused
+    // one leaves the layer as it was)
+    id<MTLTexture> tex = nil;
+    BOOL made = NO;
+    if (cur && (int)cur.width == phys_w && (int)cur.height == phys_h && cur.pixelFormat == MTLPixelFormatBGRA8Unorm &&
+        (cur.mipmapLevelCount > 1) == mips) {
+      tex = cur;
+    } else {
+      NSUInteger max_dim =
+          ([dev supportsFamily:MTLGPUFamilyApple3] || [dev supportsFamily:MTLGPUFamilyMac2]) ? 16384 : 8192;
+      if ((NSUInteger)phys_w > max_dim || (NSUInteger)phys_h > max_dim) return 0;
+      MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                  width:phys_w height:phys_h
+                                                                              mipmapped:mips];
+      td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      td.storageMode = MTLStorageModePrivate;
+      tex = mb_new_tex(td);
+      made = YES;
+    }
     if (!tex) return 0;
     size_t dst_bpr = (size_t)phys_w * 4u;
     size_t total_bytes = dst_bpr * (size_t)phys_h;
     id<MTLBuffer> staging = nil;
-    if ((size_t)row_bytes == dst_bpr) {
-      staging = mb_new_buf_bytes(bgra, total_bytes, MTLResourceStorageModeShared);
+    if ((size_t)row_bytes == dst_bpr && !swap_rb) {
+      staging = mb_new_buf_bytes(px, total_bytes, MTLResourceStorageModeShared);
     } else {
       staging = mb_new_buf(total_bytes, MTLResourceStorageModeShared);
       if (staging) {
         uint8_t *dst = (uint8_t *)staging.contents;
         for (int32_t y = 0; y < phys_h; y++) {
-          memcpy(dst + (size_t)y * dst_bpr, bgra + (size_t)y * (size_t)row_bytes, dst_bpr);
+          const uint8_t *s = px + (size_t)y * (size_t)row_bytes;
+          uint8_t *d = dst + (size_t)y * dst_bpr;
+          if (!swap_rb) {
+            memcpy(d, s, dst_bpr);
+            continue;
+          }
+          for (int32_t x = 0; x < phys_w; x++) {
+            d[4 * x] = s[4 * x + 2];
+            d[4 * x + 1] = s[4 * x + 1];
+            d[4 * x + 2] = s[4 * x];
+            d[4 * x + 3] = s[4 * x + 3];
+          }
         }
       }
     }
@@ -3742,6 +3776,13 @@ int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t ph
     if (!staging || !cb) return 0;
     id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
     if (!bl) return 0;
+    if (made) {
+      layer_table_used = 1;
+      if (!tex_set(&layer_texs, layer_id, tex)) {
+        [bl endEncoding];
+        return 0;
+      }
+    }
     [bl copyFromBuffer:staging
              sourceOffset:0
         sourceBytesPerRow:dst_bpr
@@ -3751,12 +3792,28 @@ int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t ph
          destinationSlice:0
          destinationLevel:0
         destinationOrigin:MTLOriginMake(0, 0, 0)];
+    if (tex.mipmapLevelCount > 1) [bl generateMipmapsForTexture:tex];
     [bl endEncoding];
     [cb commit];
     slots_invalidate_layer(layer_id);
     if (rw) shown_ok = 0;
   }
   return 1;
+}
+
+int32_t mb_render_layer_upload_bgra(int32_t layer_id, int32_t phys_w, int32_t phys_h, const uint8_t *bgra,
+                                    int32_t row_bytes) {
+  if (layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || phys_w > 8192 || phys_h > 8192 || !bgra || row_bytes < phys_w * 4)
+    return 0;
+  return layer_upload_px(layer_id, phys_w, phys_h, bgra, row_bytes, 0, 0, 0);
+}
+
+// Uploads `phys_w` x `phys_h` top-down, tightly packed RGBA8 pixels (premultiplied alpha, as layers are sampled and
+// read back by mb_host_layer_read_rgba) into layer `layer_id`; a float16 layer is refused.
+int32_t mb_host_layer_upload_rgba(int32_t layer_id, int32_t phys_w, int32_t phys_h, const uint8_t *rgba, int32_t len) {
+  if (layer_id <= 0 || phys_w <= 0 || phys_h <= 0 || phys_w > 16384 || phys_h > 16384 || !rgba || len <= 0) return 0;
+  if ((size_t)len < (size_t)phys_w * (size_t)phys_h * 4u) return 0;
+  return layer_upload_px(layer_id, phys_w, phys_h, rgba, phys_w * 4, 1, 1, 1);
 }
 
 void mb_host_layer_destroy(int32_t layer_id) {

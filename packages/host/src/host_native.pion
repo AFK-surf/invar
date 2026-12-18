@@ -215,6 +215,7 @@ extern "C" fn c_spin_layers_put(key : Int, hash : Int64, geo : Ptr, clockwise : 
 extern "C" fn c_spin_layers_end() -> Unit = "pion_host_spin_layers_end"
 extern "C" fn c_layer_destroy(id : Int) -> Unit = "mb_host_layer_destroy"
 extern "C" fn c_layer_read_rgba(id : Int, out : Ptr, max_len : Int) -> Int = "mb_host_layer_read_rgba"
+extern "C" fn c_layer_upload_rgba(id : Int, pw : Int, ph : Int, rgba : Ptr, len : Int) -> Int = "mb_host_layer_upload_rgba"
 extern "C" fn c_shader_create(
   id : Int,
   msl : Ptr,
@@ -1045,6 +1046,19 @@ pub fn layer_read_rgba(id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
     return 0
   }
   c_layer_read_rgba(id, array_data_ptr(out), max_len)
+}
+
+/// Uploads `width x height` top-down, tightly packed, premultiplied-alpha RGBA8 pixels into GPU layer `id`
+/// (`hostapi::layer_upload_rgba`'s native hook).
+pub fn layer_upload_rgba(id : Int, width : Int, height : Int, rgba : Bytes) -> Bool {
+  if id <= 0 || width <= 0 || height <= 0 || width > 16384 || height > 16384 {
+    return false
+  }
+  let need = width.to_int64() * height.to_int64() * 4L
+  if rgba.length().to_int64() < need {
+    return false
+  }
+  c_layer_upload_rgba(id, width, height, bytes_data_ptr(rgba), need.to_int()) != 0
 }
 
 pub fn shader_create(id : Int, msl : String, glsl : String, hlsl : String) -> Bool {

@@ -9699,6 +9699,136 @@ static int32_t gl_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
   return ok ? (int32_t)need : 0;
 }
 
+#ifdef MB_GLES_TEST_HOOKS
+// (gl_layer_upload_rgba's next `n` new layer textures refused, as a driver out of memory would)
+static int gl_test_fail_layer_alloc;
+#endif
+// Uploads `pw` x `ph` top-down, tightly packed RGBA8 pixels (premultiplied alpha, as the layer's samplers and
+// gl_layer_read_rgba take them) into layer `id`, made or remade as a GL_RGBA8 texture + FBO of that size; a float16
+// layer is refused. A layer of the same size with a mip chain keeps it, made again from the pixels. GL keeps row 0 at
+// the bottom (as a layer drawn into its FBO has it), so the rows go in bottom-up; gl_layer_read_rgba flips them back.
+static int32_t gl_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const uint8_t *rgba, int32_t len) {
+  if (id <= 0 || pw <= 0 || ph <= 0 || pw > 16384 || ph > 16384 || !rgba || len <= 0) return 0;
+  size_t row_bytes = (size_t)pw * 4u;
+  size_t need = row_bytes * (size_t)ph;
+  if ((size_t)len < need) return 0;
+  MBOffLayer *L = NULL;
+  for (int i = 0; i < gl_layers_n; i++) {
+    if (gl_layers[i].id == id) {
+      L = &gl_layers[i];
+      break;
+    }
+  }
+  if (L && L->tex && L->is_f16) return 0;
+  int same = L && L->fb && L->tex && L->pw == pw && L->ph == ph;
+  if (!same) {
+    GLint max_tex = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
+    if (max_tex <= 0 || pw > max_tex || ph > max_tex) return 0;
+  }
+  uint8_t *flipped = (uint8_t *)malloc(need);
+  if (!flipped) return 0;
+  for (int32_t y = 0; y < ph; y++) {
+    memcpy(flipped + (size_t)y * row_bytes, rgba + (size_t)(ph - 1 - y) * row_bytes, row_bytes);
+  }
+  GLint prev_draw_fb = 0, prev_tex = 0, prev_unpack_buf = 0, prev_align = 4, prev_row_len = 0, prev_skip_rows = 0,
+        prev_skip_px = 0;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw_fb);
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+  glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &prev_unpack_buf);
+  glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_align);
+  glGetIntegerv(GL_UNPACK_ROW_LENGTH, &prev_row_len);
+  glGetIntegerv(GL_UNPACK_SKIP_ROWS, &prev_skip_rows);
+  glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &prev_skip_px);
+  gl_drain_errors();
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  int ok = 1;
+  GLuint ntex = 0, nfb = 0;
+  if (same) {
+    glBindTexture(GL_TEXTURE_2D, L->tex);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pw, ph, GL_RGBA, GL_UNSIGNED_BYTE, flipped);
+    if (L->mipmaps) glGenerateMipmap(GL_TEXTURE_2D);
+  } else {
+    // (the new texture + FBO are made, filled and checked before the layer's entry changes: a refused one leaves the
+    // layer as it was)
+#ifdef MB_GLES_TEST_HOOKS
+    if (gl_test_fail_layer_alloc > 0) {
+      gl_test_fail_layer_alloc--;
+      ok = 0;
+    }
+#endif
+    if (ok) {
+      glGenTextures(1, &ntex);
+      glBindTexture(GL_TEXTURE_2D, ntex);
+      glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, pw, ph);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, pw, ph, GL_RGBA, GL_UNSIGNED_BYTE, flipped);
+      glGenFramebuffers(1, &nfb);
+      gl_bind_fb(GL_DRAW_FRAMEBUFFER, nfb);
+      glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, ntex, 0);
+      if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) ok = 0;
+      gl_bind_fb(GL_DRAW_FRAMEBUFFER, (GLuint)prev_draw_fb);
+    }
+  }
+  GLenum err = glGetError();
+  if (err != GL_NO_ERROR) {
+    if (err == GL_OUT_OF_MEMORY) gl_record_oom();
+    gl_drain_errors();
+    ok = 0;
+  }
+  glPixelStorei(GL_UNPACK_ALIGNMENT, prev_align > 0 ? prev_align : 4);
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, prev_row_len);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, prev_skip_rows);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, prev_skip_px);
+  glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)prev_unpack_buf);
+  free(flipped);
+  if (!same) {
+    if (ok && !L) {
+      if (gl_layers_n == gl_layers_cap) {
+        int ncap = gl_layers_cap ? gl_layers_cap * 2 : 16;
+        MBOffLayer *grown = (MBOffLayer *)realloc(gl_layers, (size_t)ncap * sizeof(MBOffLayer));
+        if (grown) {
+          gl_layers = grown;
+          gl_layers_cap = ncap;
+        } else {
+          ok = 0;
+        }
+      }
+      if (ok) {
+        L = &gl_layers[gl_layers_n++];
+        memset(L, 0, sizeof *L);
+        L->id = id;
+      }
+    }
+    if (!ok) {
+      if (nfb) glDeleteFramebuffers(1, &nfb);
+      if (ntex) glDeleteTextures(1, &ntex);
+      if ((GLuint)prev_tex == ntex) prev_tex = 0;
+    } else {
+      if ((GLuint)prev_tex == L->tex) prev_tex = 0;
+      if (L->fb) glDeleteFramebuffers(1, &L->fb);
+      if (L->tex) glDeleteTextures(1, &L->tex);
+      L->fb = nfb;
+      L->tex = ntex;
+      L->pw = pw;
+      L->ph = ph;
+      L->is_f16 = L->mipmaps = 0;
+    }
+  }
+  glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+  if (!ok) return 0;
+  slots_invalidate_layer(id);
+  canvas_invalidate();
+  return 1;
+}
+
 // GLES3 FBOs have Y=0 at the bottom, whereas callers supply top-down UV coordinates for kind == 4 / 17 layer samples.
 static void flip_layer_uvs(float *buf, int32_t count) {
   if (!gl_layers_n) return;

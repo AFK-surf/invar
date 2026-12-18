@@ -206,6 +206,7 @@ struct MicPcmHook {
 
 struct LayerReadHooks {
   mut read_rgba : (Int, FixedArray[Byte], Int) -> Int
+  mut upload_rgba : (Int, Int, Int, Bytes) -> Bool
 }
 
 struct LayerReadAsyncHooks {
@@ -308,7 +309,7 @@ fn midi_hooks_noop() -> MidiHooks {
 }
 
 fn layer_read_hooks_noop() -> LayerReadHooks {
-  LayerReadHooks::{ read_rgba: noop_zero_int_fixedarray_byte_int }
+  LayerReadHooks::{ read_rgba: noop_zero_int_fixedarray_byte_int, upload_rgba: noop_layer_upload }
 }
 
 fn layer_read_async_hooks_noop() -> LayerReadAsyncHooks {
@@ -586,6 +587,13 @@ pub fn set_layer_read_hook(read_rgba : (Int, FixedArray[Byte], Int) -> Int) -> U
   layer_read_hooks.read_rgba = read_rgba
 }
 
+/// Installs the active GPU layer RGBA8 upload hook alongside `HostExt` (the inverse of
+/// `set_layer_read_hook`). It is reset by `set_host_ext` and saved/restored together with the
+/// readback hook by `save_layer_read_hook` / `restore_layer_read_hook`.
+pub fn set_layer_upload_hook(upload_rgba : (Int, Int, Int, Bytes) -> Bool) -> Unit {
+  layer_read_hooks.upload_rgba = upload_rgba
+}
+
 /// Installs asynchronous GPU layer RGBA readback hooks (`request`, `take`, `cancel`) alongside `HostExt`.
 pub fn set_layer_read_async_hooks(
   request : (Int) -> Int,
@@ -600,6 +608,7 @@ pub fn set_layer_read_async_hooks(
 /// Resets the GPU layer readback hook to a no-op (also called automatically by `set_host_ext`).
 pub fn reset_layer_read_hook() -> Unit {
   layer_read_hooks.read_rgba = noop_zero_int_fixedarray_byte_int
+  layer_read_hooks.upload_rgba = noop_layer_upload
   layer_read_async_hooks.request = noop_zero_int
   layer_read_async_hooks.take = noop_zero_int_fixedarray_byte_int
   layer_read_async_hooks.cancel = noop_unit_int
@@ -607,7 +616,10 @@ pub fn reset_layer_read_hook() -> Unit {
 
 /// Saves the currently installed layer readback hook so a test harness can restore it after `set_host_ext`.
 pub fn save_layer_read_hook() -> Unit {
-  saved_ext.layer_read_hook = Some((LayerReadHooks::{ read_rgba: layer_read_hooks.read_rgba }, LayerReadAsyncHooks::{
+  saved_ext.layer_read_hook = Some((LayerReadHooks::{
+    read_rgba: layer_read_hooks.read_rgba,
+    upload_rgba: layer_read_hooks.upload_rgba,
+  }, LayerReadAsyncHooks::{
     request: layer_read_async_hooks.request,
     take: layer_read_async_hooks.take,
     cancel: layer_read_async_hooks.cancel,
@@ -619,6 +631,7 @@ pub fn restore_layer_read_hook() -> Unit {
   guard saved_ext.layer_read_hook is Some((saved_layer_read_hooks, saved_layer_read_async_hooks)) else { return }
   saved_ext.layer_read_hook = None
   layer_read_hooks.read_rgba = saved_layer_read_hooks.read_rgba
+  layer_read_hooks.upload_rgba = saved_layer_read_hooks.upload_rgba
   layer_read_async_hooks.request = saved_layer_read_async_hooks.request
   layer_read_async_hooks.take = saved_layer_read_async_hooks.take
   layer_read_async_hooks.cancel = saved_layer_read_async_hooks.cancel
@@ -1623,6 +1636,33 @@ pub fn layer_read_rgba(layer_id : Int, out : FixedArray[Byte], max_len : Int) ->
     return 0
   }
   (layer_read_hooks.read_rgba)(layer_id, out, max_len)
+}
+
+/// Largest edge (in physical pixels) accepted by `layer_upload_rgba`.
+pub let layer_upload_max_edge : Int = 16384
+
+/// Uploads `width * height` top-down (row 0 = top), tightly packed, premultiplied-alpha RGBA8 pixels
+/// (the convention every offscreen layer is sampled and composited with) from `rgba` into the 8-bit
+/// offscreen GPU layer or custom shader target `layer_id`, creating or resizing its texture to
+/// `width x height` as needed. This is the inverse of `layer_read_rgba`: uploading and then reading
+/// back the same layer returns the same bytes in the same order (on WebGPU, read back asynchronously
+/// through the layer read start / take calls behind `ui::ShaderTarget::read_rgba_async`: its synchronous
+/// `layer_read_rgba` returns nothing there).
+///
+/// Returns `false` without calling the host when `layer_id <= 0`, either edge is `<= 0` or above
+/// `layer_upload_max_edge`, or `rgba` holds fewer than `width * height * 4` bytes; otherwise returns
+/// whether the host accepted the upload (`false` when no upload hook is installed, or when the host
+/// synchronously fails to make or fill a texture of that size: then the layer keeps its previous
+/// pixels and size; a GPU error reported later, asynchronously, is not covered by the result).
+pub fn layer_upload_rgba(layer_id : Int, width : Int, height : Int, rgba : Bytes) -> Bool {
+  if layer_id <= 0 || width <= 0 || height <= 0 || width > layer_upload_max_edge || height > layer_upload_max_edge {
+    return false
+  }
+  let need = width.to_int64() * height.to_int64() * 4L
+  if rgba.length().to_int64() < need {
+    return false
+  }
+  (layer_read_hooks.upload_rgba)(layer_id, width, height, rgba)
 }
 
 /// Starts an asynchronous RGBA8 readback of offscreen GPU layer `layer_id`.

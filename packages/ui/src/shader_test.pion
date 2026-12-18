@@ -798,3 +798,123 @@ test "shader_target_draw_mesh_batch_bumps_rev_and_forwards" {
   sh_check(!tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "destroyed target returns false")
   hostapi::set_host_ext(prev)
 }
+
+test "shader_target_upload_rgba_bumps_rev_resizes_and_guards" {
+  shader_clear_all()
+  let t0 = Tester::tree(fn(_r : view::View) { () }, w=64.0, h=64.0)
+  t0.dispose()
+  let prev = hostapi::host_ext()
+  let calls = [0]
+  let seen = [0, 0, 0, 0]
+  hostapi::set_layer_upload_hook(fn(id : Int, w : Int, h : Int, rgba : Bytes) -> Bool {
+    calls[0] = calls[0] + 1
+    seen[0] = id
+    seen[1] = w
+    seen[2] = h
+    seen[3] = rgba[3].to_int()
+    true
+  })
+  let tgt = ShaderTarget::new(2, 2)
+  let px = Bytes::new(16)
+  px[3] = 128.to_byte()
+  let src0 = tgt.src()
+  sh_check(tgt.rev() == 0, "initial rev 0")
+  sh_check(tgt.upload_rgba(px, 2, 2), "upload_rgba forwards")
+  sh_check(calls[0] == 1 && seen[0] == tgt.layer_id() && seen[1] == 2 && seen[2] == 2 && seen[3] == 128, "hook receives layer id, size and bytes (alpha kept)")
+  sh_check(tgt.rev() == 1 && tgt.width() == 2 && tgt.height() == 2, "rev bumped on success")
+  sh_check(tgt.src() == src0, "src stays stable across uploads")
+  // Dynamic resize: a 3x1 upload resizes the target and its image entry
+  let wide = Bytes::new(12)
+  sh_check(tgt.upload_rgba(wide, 3, 1), "resizing upload forwards")
+  sh_check(calls[0] == 2 && seen[1] == 3 && seen[2] == 1 && tgt.rev() == 2, "resizing upload bumps rev")
+  sh_check(tgt.width() == 3 && tgt.height() == 1, "target takes the uploaded size")
+  match shader_target_entries.get(shader_target_src_prefix + tgt.layer_id().to_string()) {
+    Some(e) => sh_check(e.px == 3 && e.w == 3.0 && e.h == 1.0 && e.ow == 3.0 && e.oh == 1.0, "image entry takes the uploaded size")
+    Option::None => sh_check(false, "image entry must exist")
+  }
+  // read_rgba reads back the uploaded size
+  let read_max = [0]
+  hostapi::set_layer_read_hook(fn(_id : Int, _out : FixedArray[Byte], max_len : Int) -> Int {
+    read_max[0] = max_len
+    max_len
+  })
+  match tgt.read_rgba() {
+    Some((w, h, _)) => sh_check(w == 3 && h == 1 && read_max[0] == 12, "read_rgba follows the uploaded size")
+    Option::None => sh_check(false, "read_rgba after upload must succeed")
+  }
+  // Invalid arguments: nothing forwarded, nothing changed
+  sh_check(!tgt.upload_rgba(px, 0, 2) && !tgt.upload_rgba(px, 2, -1) && !tgt.upload_rgba(Bytes::new(15), 2, 2), "invalid size or short bytes rejected")
+  sh_check(!tgt.upload_rgba(px, hostapi::layer_upload_max_edge + 1, 1), "oversized edge rejected")
+  sh_check(calls[0] == 2 && tgt.rev() == 2 && tgt.width() == 3, "rejected uploads leave hook, rev and size untouched")
+  // Host refusal leaves the target untouched
+  hostapi::set_layer_upload_hook(fn(_id : Int, _w : Int, _h : Int, _rgba : Bytes) -> Bool { false })
+  sh_check(!tgt.upload_rgba(px, 2, 2) && tgt.rev() == 2 && tgt.width() == 3, "host refusal leaves target untouched")
+  hostapi::set_layer_upload_hook(fn(_id : Int, _w : Int, _h : Int, _rgba : Bytes) -> Bool {
+    calls[0] = calls[0] + 1
+    true
+  })
+  // float16 target rejected
+  let f16_tgt = ShaderTarget::new(2, 2, float16=true)
+  sh_check(!f16_tgt.upload_rgba(px, 2, 2) && f16_tgt.rev() == 0 && calls[0] == 2, "f16 target rejected")
+  f16_tgt.destroy()
+  // destroyed target rejected
+  tgt.destroy()
+  sh_check(!tgt.upload_rgba(px, 2, 2) && calls[0] == 2, "destroyed target rejected")
+  // Tester::dispose restores a pre-existing upload hook
+  let restored = [0]
+  hostapi::set_layer_upload_hook(fn(_id : Int, _w : Int, _h : Int, _rgba : Bytes) -> Bool {
+    restored[0] = restored[0] + 1
+    true
+  })
+  let t2 = Tester::tree(fn(_r : view::View) { () }, w=64.0, h=64.0)
+  t2.dispose()
+  sh_check(hostapi::layer_upload_rgba(1, 2, 2, px) && restored[0] == 1, "Tester::dispose restores pre-existing layer_upload_hook")
+  hostapi::reset_layer_read_hook()
+  hostapi::set_host_ext(prev)
+}
+
+test "shader_target_upload_rgba_emits_scoped_damage_for_bound_view" {
+  shader_clear_all()
+  let ready = signals::signal(false)
+  let tgt_ref : Array[Option[ShaderTarget]] = [None]
+  let hidden_ref : Array[Option[ShaderTarget]] = [None]
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.width(800.0).height(600.0).show(fn() { ready.get() }, fn(p : view::View) {
+        p.width(800.0).height(600.0).box(fn(card : view::View) {
+          let tgt = ShaderTarget::new(100, 80)
+          let hidden = ShaderTarget::new(100, 80)
+          tgt.bind(card)
+          hidden.bind(card)
+          tgt_ref[0] = Some(tgt)
+          hidden_ref[0] = Some(hidden)
+          let _ = shader_view(card.width(100.0).height(80.0), tgt)
+        })
+      })
+      |> ignore
+    },
+    w=800.0,
+    h=600.0,
+  )
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  hostapi::set_host_ext(ext)
+  hostapi::set_layer_upload_hook(fn(_id : Int, _w : Int, _h : Int, _rgba : Bytes) -> Bool { true })
+  ready.set(true)
+  t.frame()
+  t.frame()
+  sh_check(presented_share.v == 0.0, "steady idle frame must have 0 damage share")
+  let tgt = match tgt_ref[0] { Some(x) => x, None => panic("missing target") }
+  let hidden = match hidden_ref[0] { Some(x) => x, None => panic("missing hidden target") }
+  let px = Bytes::new(100 * 80 * 4)
+  sh_check(tgt.upload_rgba(px, 100, 80), "visible upload succeeds")
+  t.frame()
+  sh_check(
+    presented_share.v > 0.0 && presented_share.v < 0.1,
+    "expected scoped partial damage for an upload into a bound 100x80 target, got \{presented_share.v}",
+  )
+  sh_check(hidden.upload_rgba(px, 100, 80), "unbound upload succeeds")
+  t.frame()
+  sh_check(presented_share.v == 0.0, "expected 0 damage share for an upload into an unshown target, got \{presented_share.v}")
+  t.dispose()
+}

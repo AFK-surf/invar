@@ -8891,3 +8891,61 @@ test('Desktop default WebGPU + mobile auto-fallback + software fallback adapter 
     process.off('unhandledRejection', onUnhandled);
   }
 });
+
+test('layerUploadRgba: past the device texture limit refused before the layer is touched', async () => {
+  const made = [];
+  const writes = [];
+  let failWrite = false;
+  const gpu = makeMockGpu({ deviceLimits: { maxTextureDimension2D: 8192 } });
+  const origReq = gpu.gpu.requestAdapter.bind(gpu.gpu);
+  gpu.gpu.requestAdapter = async () => {
+    const a = await origReq();
+    const origDev = a.requestDevice.bind(a);
+    a.requestDevice = async () => {
+      const d = await origDev();
+      const origTex = d.createTexture.bind(d);
+      d.createTexture = (desc) => {
+        const t = origTex(desc);
+        const rec = { size: desc.size, destroyed: false };
+        made.push(rec);
+        return { ...t, destroy() { rec.destroyed = true; } };
+      };
+      const origWrite = d.queue.writeTexture.bind(d.queue);
+      d.queue.writeTexture = (dst, data, layout, size) => {
+        if (failWrite) throw new Error('injected writeTexture failure');
+        writes.push({ size, bytes: Array.from(data.subarray(0, 16)) });
+        return origWrite(dst, data, layout, size);
+      };
+      return d;
+    };
+    return a;
+  };
+  const env = createEnv({ search: '?INVAR_WEB_BACKEND=webgpu', mockGpu: gpu });
+  await env.H.renderInitAsync(32, 32, 1);
+  assert.equal(env.H.backendKind(), 'webgpu');
+  const quad = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
+  assert.equal(env.H.layerUploadRgba(9, 2, 2, quad), 1);
+  const layerTexs = made.filter((m) => m.size[0] === 2 && m.size[1] === 2);
+  assert.equal(layerTexs.length, 1, 'one 2x2 layer texture made');
+  const madeBefore = made.length, writesBefore = writes.length;
+  assert.equal(env.H.layerUploadRgba(9, 8193, 1, new Uint8Array(8193 * 4)), 0, '8193 x 1 refused on an 8192 device');
+  assert.equal(made.length, madeBefore, 'no texture made for the refused upload');
+  assert.equal(writes.length, writesBefore, 'nothing written for the refused upload');
+  assert.equal(layerTexs[0].destroyed, false, 'the 2x2 layer is kept');
+  // the kept layer still takes a same-size upload into the same texture
+  assert.equal(env.H.layerUploadRgba(9, 2, 2, quad), 1);
+  assert.equal(made.length, madeBefore);
+  assert.deepEqual(writes[writes.length - 1].bytes, Array.from(quad));
+  // a resize whose write throws: the candidate texture destroyed, the 2x2 layer kept and still used
+  failWrite = true;
+  assert.equal(env.H.layerUploadRgba(9, 3, 1, new Uint8Array(12).fill(5)), 0, 'a throwing write refuses the upload');
+  failWrite = false;
+  const cand = made.filter((m) => m.size[0] === 3 && m.size[1] === 1);
+  assert.equal(cand.length, 1, 'one 3x1 candidate texture made');
+  assert.equal(cand[0].destroyed, true, 'the candidate texture is destroyed');
+  assert.equal(layerTexs[0].destroyed, false, 'the 2x2 layer texture is not destroyed');
+  const madeAfter = made.length;
+  assert.equal(env.H.layerUploadRgba(9, 2, 2, quad), 1);
+  assert.equal(made.length, madeAfter, 'the same-size upload reuses the 2x2 layer');
+  env.H.stop();
+});

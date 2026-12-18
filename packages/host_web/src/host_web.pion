@@ -274,6 +274,7 @@ extern "C" fn web_layer_supported() -> Int = "mb_web_layer_supported"
 extern "C" fn web_layer_render(id : Int, phys_w : Int, phys_h : Int, scale : Double, inst : Ptr, count : Int) -> Int = "mb_web_layer_render"
 extern "C" fn web_layer_destroy(id : Int) -> Unit = "mb_web_layer_destroy"
 extern "C" fn web_layer_read_rgba(id : Int, out : Ptr, max_len : Int) -> Int = "mb_web_layer_read_rgba"
+extern "C" fn web_layer_upload_rgba(id : Int, pw : Int, ph : Int, rgba : Ptr, len : Int) -> Int = "mb_web_layer_upload_rgba"
 extern "C" fn web_layer_read_rgba_async(id : Int) -> Int = "mb_web_layer_read_rgba_async"
 extern "C" fn web_layer_read_rgba_take(req_id : Int, out : Ptr, max_len : Int) -> Int = "mb_web_layer_read_rgba_take"
 extern "C" fn web_layer_read_rgba_cancel(req_id : Int) -> Unit = "mb_web_layer_read_rgba_cancel"
@@ -1376,6 +1377,16 @@ pub fn install() -> Unit {
       return 0
     }
     web_layer_read_rgba(id, array_data_ptr(out), max_len)
+  })
+  hostapi::set_layer_upload_hook(fn(id : Int, width : Int, height : Int, rgba : Bytes) -> Bool {
+    if id <= 0 || width <= 0 || height <= 0 || width > hostapi::layer_upload_max_edge || height > hostapi::layer_upload_max_edge {
+      return false
+    }
+    let need = width.to_int64() * height.to_int64() * 4L
+    if rgba.length().to_int64() < need {
+      return false
+    }
+    web_layer_upload_rgba(id, width, height, bytes_data_ptr(rgba), need.to_int()) != 0
   })
   hostapi::set_layer_read_async_hooks(
     fn(id : Int) -> Int {

@@ -819,6 +819,60 @@ test "layer_read_hook_validation_save_restore_and_reset" {
   set_host_ext(prev)
 }
 
+test "layer_upload_hook_validation_save_restore_and_reset" {
+  let prev = host_ext()
+  let px = Bytes::new(16)
+  if layer_upload_rgba(1, 2, 2, px) {
+    panic("default noop layer_upload_rgba must return false")
+  }
+  let calls = [0]
+  let seen = [0, 0, 0, 0]
+  set_layer_upload_hook(fn(id : Int, w : Int, h : Int, rgba : Bytes) -> Bool {
+    calls[0] = calls[0] + 1
+    seen[0] = id
+    seen[1] = w
+    seen[2] = h
+    seen[3] = rgba.length()
+    true
+  })
+  // Invalid arguments rejected before reaching hook
+  if layer_upload_rgba(0, 2, 2, px) || layer_upload_rgba(-1, 2, 2, px) || layer_upload_rgba(7, 0, 2, px) || layer_upload_rgba(7, 2, 0, px) || layer_upload_rgba(7, -2, 2, px) || layer_upload_rgba(7, 2, -2, px) {
+    panic("layer_upload_rgba must reject invalid id or size")
+  }
+  // Truncated pixel data
+  if layer_upload_rgba(7, 2, 2, Bytes::new(15)) || layer_upload_rgba(7, 3, 2, px) {
+    panic("layer_upload_rgba must reject truncated pixels")
+  }
+  // Edges above the limit, and products that overflow 32-bit `w * h * 4`
+  if layer_upload_rgba(7, layer_upload_max_edge + 1, 1, px) || layer_upload_rgba(7, 1, layer_upload_max_edge + 1, px) || layer_upload_rgba(7, 65536, 16384, px) || layer_upload_rgba(7, 16384, 16384, px) {
+    panic("layer_upload_rgba must reject oversized or overflowing sizes")
+  }
+  if calls[0] != 0 {
+    panic("invalid layer_upload_rgba args must not invoke hook")
+  }
+  if !layer_upload_rgba(7, 2, 2, px) || calls[0] != 1 || seen[0] != 7 || seen[1] != 2 || seen[2] != 2 || seen[3] != 16 {
+    panic("valid layer_upload_rgba must forward id, size and bytes")
+  }
+  // Longer buffers than needed are accepted (the host reads only `w * h * 4` bytes).
+  if !layer_upload_rgba(7, 1, 2, px) || calls[0] != 2 {
+    panic("layer_upload_rgba must accept buffers longer than needed")
+  }
+  save_layer_read_hook()
+  set_host_ext(prev)
+  if layer_upload_rgba(7, 2, 2, px) || calls[0] != 2 {
+    panic("set_host_ext must reset layer_upload_hook")
+  }
+  restore_layer_read_hook()
+  if !layer_upload_rgba(7, 2, 2, px) || calls[0] != 3 {
+    panic("restore_layer_read_hook must restore saved upload hook")
+  }
+  reset_layer_read_hook()
+  if layer_upload_rgba(7, 2, 2, px) || calls[0] != 3 {
+    panic("reset_layer_read_hook must reset upload hook")
+  }
+  set_host_ext(prev)
+}
+
 test "layer_read_async_hooks_validation_save_restore_and_reset" {
   let prev = host_ext()
   if outside_layer_read != 26 {

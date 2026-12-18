@@ -3728,6 +3728,9 @@ static int test_force_default_luid_mismatch = 0;
 static int test_treat_adapter_as_hardware = 0;
 static int test_force_adapter_software = 0;
 static int test_fail_pipeline_count = 0;
+// (mb_host_layer_upload_rgba's next `n` new layer textures refused, as a device out of memory would)
+static int test_fail_layer_alloc = 0;
+extern "C" void mb_test_fail_layer_alloc(int n) { test_fail_layer_alloc = n; }
 static void (*test_probe_log_fn)(int is_preferred, int ok) = NULL;
 #endif
 
@@ -12314,6 +12317,109 @@ extern "C" int32_t mb_render_layer_upload_bgra(int32_t id, int32_t pw, int32_t p
   MBWinLayer *L = win_layer_ensure_bgra(id, pw, ph);
   if (!L || !L->t) return 0;
   ctx->UpdateSubresource(L->t, 0, NULL, bgra, (UINT)row_bytes, 0);
+  slots_invalidate_layer(id);
+  for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
+  off_ok = 0;
+  return 1;
+}
+
+// Uploads `pw` x `ph` top-down, tightly packed RGBA8 pixels (premultiplied alpha, as layers are sampled and read back
+// by mb_host_layer_read_rgba) into layer `id` as BGRA8, alpha as given; a float16 layer is refused. An 8-bit layer of
+// the same size with a mip chain keeps it, made again from the pixels.
+extern "C" int32_t mb_host_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const uint8_t *rgba, int32_t len) {
+  if (!dev || !ctx || id <= 0 || pw <= 0 || ph <= 0 || pw > 16384 || ph > 16384 || !rgba || len <= 0) return 0;
+  size_t row_bytes = (size_t)pw * 4u;
+  size_t need = row_bytes * (size_t)ph;
+  if ((size_t)len < need) return 0;
+  MBWinLayer *L = NULL;
+  for (int i = 0; i < win_layers_n; i++) {
+    if (win_layers[i].id == id) {
+      L = &win_layers[i];
+      break;
+    }
+  }
+  if (L && L->t && L->is_f16) return 0;
+  uint8_t *bgra = (uint8_t *)malloc(need);
+  if (!bgra) return 0;
+  for (size_t i = 0; i < need; i += 4) {
+    bgra[i] = rgba[i + 2];
+    bgra[i + 1] = rgba[i + 1];
+    bgra[i + 2] = rgba[i];
+    bgra[i + 3] = rgba[i + 3];
+  }
+  int same = L && L->t && L->srv && !L->is_f16 && L->pw == pw && L->ph == ph;
+  if (same) {
+    ctx->UpdateSubresource(L->t, 0, NULL, bgra, (UINT)row_bytes, 0);
+    free(bgra);
+    if (L->mipmaps) ctx->GenerateMips(L->srv);
+  } else {
+    // (the new texture and its views are made, filled from the pixels, before the layer's entry changes: a refused
+    // one leaves the layer as it was)
+    UINT max_dim = dev->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 ? 16384u : 8192u;
+    ID3D11Texture2D *nt = NULL;
+    ID3D11RenderTargetView *nrt = NULL;
+    ID3D11ShaderResourceView *nsrv = NULL;
+    HRESULT hr = E_FAIL;
+    if ((UINT)pw <= max_dim && (UINT)ph <= max_dim) {
+#ifdef MB_NO_MOONBIT_H
+      if (test_fail_layer_alloc > 0) {
+        test_fail_layer_alloc--;
+      } else
+#endif
+      {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = (UINT)pw;
+        td.Height = (UINT)ph;
+        td.MipLevels = td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA init = {};
+        init.pSysMem = bgra;
+        init.SysMemPitch = (UINT)row_bytes;
+        hr = dev->CreateTexture2D(&td, &init, &nt);
+        if (SUCCEEDED(hr) && nt) hr = dev->CreateRenderTargetView(nt, NULL, &nrt);
+        if (SUCCEEDED(hr) && nrt) hr = dev->CreateShaderResourceView(nt, NULL, &nsrv);
+      }
+    }
+    free(bgra);
+    if (FAILED(hr) || !nt || !nrt || !nsrv) {
+      if (nsrv) nsrv->Release();
+      if (nrt) nrt->Release();
+      if (nt) nt->Release();
+      if (is_device_lost_hr(hr)) win_handle_device_lost();
+      return 0;
+    }
+    if (!L) {
+      if (win_layers_n == win_layers_cap) {
+        int ncap = win_layers_cap ? win_layers_cap * 2 : 16;
+        MBWinLayer *grown = (MBWinLayer *)realloc(win_layers, (size_t)ncap * sizeof(MBWinLayer));
+        if (!grown) {
+          nsrv->Release();
+          nrt->Release();
+          nt->Release();
+          return 0;
+        }
+        win_layers = grown;
+        win_layers_cap = ncap;
+      }
+      L = &win_layers[win_layers_n++];
+      memset(L, 0, sizeof *L);
+      L->id = id;
+    }
+    ID3D11ShaderResourceView *none[4] = {NULL, NULL, NULL, NULL};
+    ctx->PSSetShaderResources(0, 4, none);
+    if (L->srv) L->srv->Release();
+    if (L->rt) L->rt->Release();
+    if (L->t) L->t->Release();
+    L->t = nt;
+    L->rt = nrt;
+    L->srv = nsrv;
+    L->pw = pw;
+    L->ph = ph;
+    L->is_f16 = L->mipmaps = 0;
+  }
   slots_invalidate_layer(id);
   for (int k = 0; k < MB_WINS; k++) render_win_invalidate_layer(&render_wins[k]);
   off_ok = 0;
