@@ -14,7 +14,7 @@ permissions:
 
 env:
   CAS_LOCKS: packages/host_remote/tests/guest/pion.lock,packages/host_web/pion.lock,packages/lg_web/pion.lock,pion.lock,scripts/web_fail_stop_probe/pion.lock,website/app/pion.lock
-  PION_SHA: ce7262240902d3053ec07587c801d3a716a9db2c
+  PION_SHA: 8ae636cf0ed57fc158bce031ab671d1fab803cde
 
 jobs:
   macos-gate:
@@ -634,6 +634,7 @@ jobs:
         env:
           PION_CAS_TRIM_DROP_SSA: "1"
           PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_DROP_TESTBIN: "1"
           PION_CAS_TRIM_USED_SINCE: ${{ env.JOB_START_EPOCH }}
           PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
           PION_CAS_TRIM_MAX_MB: 800
@@ -726,6 +727,7 @@ jobs:
         env:
           PION_CAS_TRIM_DROP_SSA: "1"
           PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_DROP_TESTBIN: "1"
           PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
           PION_CAS_TRIM_MAX_MB: 800
         run: python3 scripts/ci-prepare-partial-cas.py
@@ -1750,6 +1752,7 @@ jobs:
         env:
           PION_CAS_TRIM_DROP_SSA: "1"
           PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_DROP_TESTBIN: "1"
           # Even a full seed runs only ws-test --no-run. Filtering by last use
           # would evict cstubs and objects for cli-macos-native, embed-host,
           # jsx-build and mt-stress. Keep orphan cleanup and the size cap.
@@ -2682,6 +2685,7 @@ jobs:
         env:
           PION_CAS_TRIM_DROP_SSA: "1"
           PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_DROP_TESTBIN: "1"
           PION_CAS_TRIM_USED_SINCE: ${{ env.JOB_START_EPOCH }}
           PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
           PION_CAS_TRIM_MAX_MB: 800
@@ -2757,6 +2761,7 @@ jobs:
         env:
           PION_CAS_TRIM_DROP_SSA: "1"
           PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_DROP_TESTBIN: "1"
           PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
           PION_CAS_TRIM_MAX_MB: 800
         run: python3 scripts/ci-prepare-partial-cas.py
@@ -2955,6 +2960,7 @@ jobs:
         env:
           PION_CAS_TRIM_DROP_SSA: "1"
           PION_CAS_TRIM_DROP_BIN: "1"
+          PION_CAS_TRIM_DROP_TESTBIN: "1"
           PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
           PION_CAS_TRIM_MAX_MB: 800
         run: |
