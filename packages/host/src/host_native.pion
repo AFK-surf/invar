@@ -150,6 +150,12 @@ extern "C" fn c_log_ptr() -> Ptr = "mb_host_log_ptr"
 extern "C" fn c_system_idle_ptr() -> Ptr = "mb_host_system_idle_ptr"
 extern "C" fn c_picked_read_ptr() -> Ptr = "mb_host_picked_read_ptr"
 extern "C" fn c_picked_release_ptr() -> Ptr = "mb_host_picked_release_ptr"
+extern "C" fn c_keep_begin_ptr() -> Ptr = "mb_host_keep_begin_ptr"
+extern "C" fn c_keep_append_ptr() -> Ptr = "mb_host_keep_append_ptr"
+extern "C" fn c_keep_finish_ptr() -> Ptr = "mb_host_keep_finish_ptr"
+extern "C" fn c_keep_state_ptr() -> Ptr = "mb_host_keep_state_ptr"
+extern "C" fn c_keep_where_ptr() -> Ptr = "mb_host_keep_where_ptr"
+extern "C" fn c_keep_end_ptr() -> Ptr = "mb_host_keep_end_ptr"
 extern "C" fn c_shape_detached_ptr() -> Ptr = "mb_host_shape_detached_ptr"
 extern "C" fn c_glyph_ink_bbox_detached_ptr() -> Ptr = "mb_host_glyph_ink_bbox_detached_ptr"
 extern "C" fn c_frames_paced(hz : Double) -> Unit = "mb_host_frames_paced"
@@ -854,6 +860,12 @@ pub fn log_ptr() -> Ptr { c_log_ptr() }
 pub fn system_idle_ptr() -> Ptr { c_system_idle_ptr() }
 pub fn picked_read_ptr() -> Ptr { c_picked_read_ptr() }
 pub fn picked_release_ptr() -> Ptr { c_picked_release_ptr() }
+pub fn keep_begin_ptr() -> Ptr { c_keep_begin_ptr() }
+pub fn keep_append_ptr() -> Ptr { c_keep_append_ptr() }
+pub fn keep_finish_ptr() -> Ptr { c_keep_finish_ptr() }
+pub fn keep_state_ptr() -> Ptr { c_keep_state_ptr() }
+pub fn keep_where_ptr() -> Ptr { c_keep_where_ptr() }
+pub fn keep_end_ptr() -> Ptr { c_keep_end_ptr() }
 /// The host's shaper off its UI thread for `hostapi::set_native_shape` (null where it shapes on the UI thread alone).
 pub fn shape_detached_ptr() -> Ptr { c_shape_detached_ptr() }
 pub fn glyph_ink_bbox_detached_ptr() -> Ptr { c_glyph_ink_bbox_detached_ptr() }
@@ -1524,8 +1536,6 @@ fn pk_photo(src : String) -> Int { c_pk_photo(str_data_ptr(src), src.length().to
 fn kp_begin(name : String, mime : String, way : Int) -> Int {
   c_kp_begin(str_data_ptr(name), name.length().to_int64(), str_data_ptr(mime), mime.length().to_int64(), way)
 }
-fn kp_append(id : Int, data : Bytes) -> Int { c_kp_append(id, bytes_data_ptr(data), data.length().to_int64()) }
-fn kp_finish(id : Int) -> Unit { c_kp_finish(id) }
 fn kp_state(id : Int) -> Int { c_kp_state(id) }
 fn kp_where(id : Int) -> String { take_c_str(c_kp_where(id)) }
 fn kp_end(id : Int) -> Unit { c_kp_end(id) }

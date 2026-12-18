@@ -724,47 +724,19 @@ fn FakeHost::pk_end(self : FakeHost, id : Int) -> Unit {
 }
 
 ///|
-/// A file to keep (its id, from 1).
+/// A save-path ask (`pick_save_path`, way 4) on `FakeHost`. Regular `keep_begin`/`Keep::*` (ways 1-3)
+/// route through the `Send`-clean synchronized per-`Tester` test keep store in `hostapi`.
 fn FakeHost::kp_begin(self : FakeHost, name : String, mime : String, way : Int) -> Int {
-  let save = way == 4
-  let way : hostapi::KeepWay = match way {
-    2 => .Choose
-    3 => .Photos
-    _ => .Downloads
+  if way != 4 {
+    return 0
   }
-  self.keeps.push(FakeKeep::{ name: name, mime: mime, way: way, data: [], finished: -1, ended: false, save: save, asked: g().frame_no, answer: Option::None })
-  if save {
-    self.wants = true
-  }
+  self.keeps.push(FakeKeep::{ name: name, mime: mime, way: .Downloads, data: [], finished: -1, ended: false, save: true, asked: g().frame_no, answer: Option::None })
+  self.wants = true
   self.keeps.length()
 }
 
 ///|
-fn FakeHost::kp_append(self : FakeHost, id : Int, data : Bytes) -> Int {
-  match collections::arr_get(self.keeps, id - 1) {
-    Some(k) if k.finished < 0 && !k.ended && !k.save => {
-      { let buf_1 = data; let mut byte_next = 0; while byte_next < buf_1.length() { let byte_at = byte_next; byte_next = byte_next + 1; let b = buf_1[byte_at];
-        k.data.push(b)
-      } }
-      1
-    }
-    _ => 0
-  }
-}
-
-///|
-fn FakeHost::kp_finish(self : FakeHost, id : Int) -> Unit {
-  match collections::arr_get(self.keeps, id - 1) {
-    Some(k) if k.finished < 0 && !k.save => {
-      k.finished = g().frame_no
-      self.wants = true
-    }
-    _ => ()
-  }
-}
-
-///|
-/// How a keep stands: kept from the frame after it was finished (1), called off (2), keeping (0), none (-1).
+/// How a save-path ask stands: picked (1), called off (2), picking (0), failed/none (-1).
 fn FakeHost::kp_state(self : FakeHost, id : Int) -> Int {
   match collections::arr_get(self.keeps, id - 1) {
     Some(k) if k.save =>
@@ -776,25 +748,21 @@ fn FakeHost::kp_state(self : FakeHost, id : Int) -> Int {
       (false, Some(hostapi::SavePathResult::Failed)) => -1
       (false, Option::None) => if g().frame_no > k.asked { 1 } else { 0 }
     }
-    Some(k) if k.ended && k.finished < 0 => 2
-    Some(k) if k.finished >= 0 && g().frame_no > k.finished => 1
-    Some(_) => 0
-    Option::None => -1
+    _ => -1
   }
 }
 
 ///|
-/// Where it was kept: where the system keeps downloads ("Download/" and its name; in INVAR_DOWNLOADS_DIR, as a
-/// scripted run's host keeps there, its path).
+/// Where a save-path ask was answered (or in INVAR_DOWNLOADS_DIR / Download/).
 fn FakeHost::kp_where(self : FakeHost, id : Int) -> String {
   match collections::arr_get(self.keeps, id - 1) {
     Some(k) if k.save && k.answer is Some(hostapi::SavePathResult::Picked(p)) => p
-    Some(k) =>
+    Some(k) if k.save =>
     match self.env_said("INVAR_DOWNLOADS_DIR") {
       "" => "Download/" + k.name
       dir => dir + "/" + k.name
     }
-    Option::None => ""
+    _ => ""
   }
 }
 
@@ -3871,6 +3839,7 @@ fn FakeHost::clipboard_set_image_then(self : FakeHost, data : Bytes, done : (Boo
 /// cannot be seen (h_present, @damage's Damage::occlude), which draws the same.
 fn FakeHost::present(self : FakeHost, _ : FixedArray[Float], _ : Int, _ : Double, _ : Double, _ : Double) -> Unit {
   let c = g()
+  hostapi::set_test_keep_frame(self.keep_session, c.frame_no)
   // (the app drew: its own frames, and the paths said for them, end; the frame kept as handed, its headers not drawn
   // out, where it may hand the frames to come over to it: head_drive)
   self.drive_stop()
@@ -5127,11 +5096,10 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.pk_info = fn(a0, a1) { self.pk_info(a0, a1) }
   h.pk_end = fn(a0) { self.pk_end(a0) }
   h.kp_begin = fn(a0, a1, a2) { self.kp_begin(a0, a1, a2) }
-  h.kp_append = fn(a0, a1) { self.kp_append(a0, a1) }
-  h.kp_finish = fn(a0) { self.kp_finish(a0) }
   h.kp_state = fn(a0) { self.kp_state(a0) }
   h.kp_where = fn(a0) { self.kp_where(a0) }
   h.kp_end = fn(a0) { self.kp_end(a0) }
+  h.test_keep_session = self.keep_session
   h.now = fn() { self.now() }
   h.wall_ms = fn() { self.wall_ms() }
   h.clock_at_wall = Some(fn(a0) { self.clock_at_wall(a0) })

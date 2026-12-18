@@ -59,15 +59,20 @@ pub struct Keep {
 
 ///|
 /// A file named `name` (`mime`, "" when unknown) to keep on the device, its bytes to come: None when this host keeps
-/// none.
+/// none. `Send`-clean and safe to call from background `ui::Worker` threads: dispatches through `set_native_keep`
+/// (native hosts and `web/pion_host_bridge.mjs`) without touching `!Send` host globals, falling back to the
+/// synchronized per-`Tester` test keep store when no bridge is installed.
 pub fn keep_begin(name : String, mime : String, way? : KeepWay) -> Option[Keep] {
   let way = match way { Some(v) => v, None => KeepWay::Downloads }
-
-  let id = kp_begin(name, mime, match way {
+  let way_code = match way {
     KeepWay::Downloads => 1
     KeepWay::Choose => 2
     KeepWay::Photos => 3
-  })
+  }
+  let id = match native_kp_begin(name, mime, way_code) {
+    Some(v) => v
+    Option::None => test_kp_begin(name, mime, way_code)
+  }
   if id == 0 {
     Option::None
   } else {
@@ -77,22 +82,41 @@ pub fn keep_begin(name : String, mime : String, way? : KeepWay) -> Option[Keep] 
 
 ///|
 /// The next of its bytes; false when they could not be written (it has failed then).
+/// `Send`-clean and safe to call from background `ui::Worker` threads on native hosts.
 pub fn Keep::append(self : Keep, data : Bytes) -> Bool {
-  kp_append(self.id, data) != 0
+  let ok = match native_kp_append(self.id, data) {
+    Some(v) => v
+    Option::None => test_kp_append(self.id, data)
+  }
+  ok != 0
 }
 
 ///|
 /// All of it is here: the host puts it in its place (or asks where first).
+/// `Send`-clean and safe to call from background `ui::Worker` threads on native hosts (UI sheets/panels dispatch to
+/// the main thread asynchronously without blocking the worker).
 pub fn Keep::finish(self : Keep) -> Unit {
-  kp_finish(self.id)
+  if !native_kp_finish(self.id) {
+    test_kp_finish(self.id)
+  }
 }
 
 ///|
-/// How it stands.
+/// How it stands. `Send`-clean and safe to call from background `ui::Worker` threads on native hosts.
 pub fn Keep::kept(self : Keep) -> Kept {
-  match kp_state(self.id) {
+  let st = match native_kp_state(self.id) {
+    Some(v) => v
+    Option::None => test_kp_state(self.id)
+  }
+  match st {
     0 => Kept::Keeping
-    1 => Kept::KeptAt(kp_where(self.id))
+    1 => {
+      let path = match native_kp_where(self.id) {
+        Some(p) => p
+        Option::None => test_kp_where(self.id)
+      }
+      Kept::KeptAt(path)
+    }
     2 => Kept::CalledOff
     _ => Kept::Failed
   }
@@ -100,8 +124,11 @@ pub fn Keep::kept(self : Keep) -> Kept {
 
 ///|
 /// Let go of: forgotten by the host; one not finished is called off and what came of it removed.
+/// `Send`-clean and safe to call from background `ui::Worker` threads on native hosts.
 pub fn Keep::end(self : Keep) -> Unit {
-  kp_end(self.id)
+  if !native_kp_end(self.id) {
+    test_kp_end(self.id)
+  }
 }
 
 ///|
