@@ -618,6 +618,10 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/mac_ime_test.m \
       -framework AppKit -framework Foundation -o "$OUT_DIR/mac_ime_test"
     run_t "$OUT_DIR/mac_ime_test"
+    build_one mac_pointer_lock_test "$OUT_DIR/mac_pointer_lock_test" \
+      cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/mac_pointer_lock_test.m \
+      -framework AppKit -framework Foundation -o "$OUT_DIR/mac_pointer_lock_test"
+    run_t "$OUT_DIR/mac_pointer_lock_test"
   ) > "$TEST_LOG_DIR/ios-ime.log" 2>&1 &
   PID_IME=$!
 
