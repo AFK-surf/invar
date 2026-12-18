@@ -21,6 +21,6 @@ if grep -E 'MTLCreateSystemDefaultDevice|newCommandQueue|CAMetalLayer|(^|[^[:aln
 else
   [[ $? == 1 ]] || exit 1
 fi
-cc "${flags[@]}" iv_metal_test.m iv_metal_budget_test.m ../wire/iv_wire.c "${libs[@]}" -o "$out/test"
+cc "${flags[@]}" -DIV_METAL_TEST_STATS iv_metal_test.m iv_metal_budget_test.m ../wire/iv_wire.c "${libs[@]}" -o "$out/test"
 "$out/test"
 bash check_host.sh "$out/test"

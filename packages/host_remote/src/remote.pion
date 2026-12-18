@@ -88,6 +88,22 @@ extern "C" fn image_load(p : Ptr, n : Int, max_px : Int) -> Int = "ivr_image_loa
 extern "C" fn image_info(id : Int, p : Ptr) -> Int = "ivr_image_info"
 extern "C" fn image_free(id : Int) -> Unit = "ivr_image_free"
 extern "C" fn image_pixels(id : Int, p : Ptr, n : Int) -> Int = "ivr_image_pixels"
+extern "C" fn layer_supported() -> Int = "ivr_layer_supported"
+extern "C" fn layer_destroy(wid : Int, id : Int) -> Unit = "ivr_layer_destroy"
+extern "C" fn shader_create(wid : Int, id : Int, msl : Ptr, msl_len : Int) -> Int = "ivr_shader_create"
+extern "C" fn shader_destroy(id : Int) -> Unit = "ivr_shader_destroy"
+extern "C" fn shader_run(
+  wid : Int,
+  prog : Int,
+  layer : Int,
+  w : Int,
+  h : Int,
+  u : Ptr,
+  nu : Int,
+  t : Ptr,
+  nt : Int,
+  flags : Int,
+) -> Int = "ivr_shader_run"
 
 extern "C" fn metrics(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_host_font_metrics"
 extern "C" fn base(size : Double, weight : Int, style : Int, out : Ptr) -> Unit = "mb_host_font_metrics_base"
@@ -178,6 +194,8 @@ pub fn install() -> Unit {
   ext.atlas_pages_most = ext.atlas_pages_now
   ext.atlas_pages = fn(c, n) { n > 0 && n <= pages(bit(c)) }
   ext.atlas_initial_size = h.atlas_size
+  ext.layer_supported = fn() { layer_supported() != 0 }
+  ext.layer_destroy = fn(id) { layer_destroy(ui::current_window_id(), id) }
   h.rn_dirty = dirty
   h.present = fn(buf, n, r, g, b) {
     if n >= 0 && n <= buf.length() / 64 { present(array_data_ptr(buf), n, r, g, b) }
@@ -207,6 +225,15 @@ pub fn install() -> Unit {
   }
   hostapi::set_host(h)
   hostapi::set_host_ext(ext)
+  hostapi::set_shader_hooks(
+    fn(id, msl, _glsl, _hlsl) { shader_create(ui::current_window_id(), id, str_data_ptr(msl), msl.length()) != 0 },
+    shader_destroy,
+    fn(prog, layer, w, h, u, nu, t, nt, flags) {
+      let safe_nu = if nu < 0 { 0 } else if nu > u.length() { u.length() } else { nu }
+      let safe_nt = if nt < 0 { 0 } else if nt > t.length() { t.length() } else { nt }
+      shader_run(ui::current_window_id(), prog, layer, w, h, array_data_ptr(u), safe_nu, array_data_ptr(t), safe_nt, flags) != 0
+    },
+  )
   hostapi::set_native_wake(wake_ptr())
   hostapi::set_native_shape(detached())
   hostapi::set_native_glyph_ink_bbox(bbox_detached())

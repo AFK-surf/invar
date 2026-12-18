@@ -65,16 +65,6 @@ static double gpu3d_last_cpu_ms;
 static double gpu3d_last_gpu_ms;
 // Destroy still invalidates slots after the last live layer has been removed.
 static int layer_table_used;
-@interface MBCustomShader : NSObject {
- @public
-  id<MTLFunction> vert;
-  id<MTLFunction> frag;
-  id<MTLRenderPipelineState> pipe_u8;
-  id<MTLRenderPipelineState> pipe_f16;
-}
-@end
-@implementation MBCustomShader
-@end
 static MBFrameTexTable custom_shaders;
 
 static const MBTexEntry *tex_find(const MBFrameTexTable *t, int key) {
@@ -1018,27 +1008,6 @@ static int glass_through(const float *f, int32_t count) {
   if (!mb_views_frost(n, frosts)) through_n = 0;
   if (rw) rw->had_frost = n > 0;
   return has_hole;
-}
-
-static int slot_uses_tid(const GlassSlot *s, int32_t target_tid) {
-  if (!s->valid || !s->under || s->picked <= 0) return 0;
-  float target = (float)target_tid;
-  for (int32_t p = 0; p < s->picked; p++) {
-    if (s->under[(size_t)p * MB_INST + 20] == target) return 1;
-  }
-  return 0;
-}
-
-static void slots_invalidate_layer(int32_t layer_id) {
-  int32_t target_tid = MB_LAYER_TEX + layer_id;
-  int any = 0;
-  for (int i = 0; i < MB_GLASS_SLOTS; i++) {
-    if (slot_uses_tid(&slots[i], target_tid)) {
-      slots[i].valid = 0;
-      any = 1;
-    }
-  }
-  if (any) kept_ok = 0;
 }
 
 // (on the presenting queue too, as a frame of another window is drawn (glass_idle_tick, drop_frame): each window's part
@@ -3917,18 +3886,6 @@ int32_t mb_host_layer_read_rgba(int32_t layer_id, uint8_t *out, int32_t max_len)
   return written;
 }
 
-static id<MTLRenderPipelineState> custom_shader_pipe(MBCustomShader *sh, MTLPixelFormat fmt) {
-  MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-  pd.vertexFunction = sh->vert;
-  pd.fragmentFunction = sh->frag;
-  pd.colorAttachments[0].pixelFormat = fmt;
-  pd.colorAttachments[0].blendingEnabled = NO;
-  NSError *err = nil;
-  id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
-  if (!p) NSLog(@"custom shader pipeline: %@", err);
-  return p;
-}
-
 int32_t mb_host_shader_create(int32_t shader_id, const char *msl, const char *glsl, const char *hlsl) {
   (void)glsl;
   (void)hlsl;
@@ -3936,68 +3893,12 @@ int32_t mb_host_shader_create(int32_t shader_id, const char *msl, const char *gl
   dispatch_group_wait(prepared, DISPATCH_TIME_FOREVER);
   if (!dev) return 0;
   @autoreleasepool {
-    static NSString *const kPrefix =
-        @"#include <metal_stdlib>\n"
-        @"using namespace metal;\n"
-        @"struct _InvarU { float4 res; float4 u[16]; };\n"
-        @"vertex float4 _invar_vs(uint vid [[vertex_id]]) {\n"
-        @"  float2 c = float2(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0);\n"
-        @"  return float4(c, 0.0, 1.0);\n"
-        @"}\n"
-        @"struct _InvarCtx {\n"
-        @"  float2 invar_res;\n"
-        @"  constant float4 *_u;\n"
-        @"  texture2d<float> _t0;\n"
-        @"  texture2d<float> _t1;\n"
-        @"  texture2d<float> _t2;\n"
-        @"  texture2d<float> _t3;\n"
-        @"  sampler _s, _s_lod;\n"
-        @"  float4 invar_u(int i) { return _u[clamp(i, 0, 15)]; }\n"
-        @"  float4 invar_tex0(float2 uv) { return _t0.sample(_s, uv, level(0.0)); }\n"
-        @"  float4 invar_tex0_lod(float2 uv, float lod) { return _t0.sample(_s_lod, uv, level(lod)); }\n"
-        @"  float4 invar_tex1(float2 uv) { return _t1.sample(_s, uv, level(0.0)); }\n"
-        @"  float4 invar_tex1_lod(float2 uv, float lod) { return _t1.sample(_s_lod, uv, level(lod)); }\n"
-        @"  float4 invar_tex2(float2 uv) { return _t2.sample(_s, uv, level(0.0)); }\n"
-        @"  float4 invar_tex2_lod(float2 uv, float lod) { return _t2.sample(_s_lod, uv, level(lod)); }\n"
-        @"  float4 invar_tex3(float2 uv) { return _t3.sample(_s, uv, level(0.0)); }\n"
-        @"  float4 invar_tex3_lod(float2 uv, float lod) { return _t3.sample(_s_lod, uv, level(lod)); }\n"
-        @"  float invar_mod(float x, float y) { return x - y * floor(x / y); }\n"
-        @"  float2 invar_mod(float2 x, float y) { return x - y * floor(x / y); }\n"
-        @"  float2 invar_mod(float2 x, float2 y) { return x - y * floor(x / y); }\n"
-        @"  float3 invar_mod(float3 x, float y) { return x - y * floor(x / y); }\n"
-        @"  float3 invar_mod(float3 x, float3 y) { return x - y * floor(x / y); }\n"
-        @"  float4 invar_mod(float4 x, float y) { return x - y * floor(x / y); }\n"
-        @"  float4 invar_mod(float4 x, float4 y) { return x - y * floor(x / y); }\n";
-    static NSString *const kSuffix =
-        @"\n};\n"
-        @"fragment float4 _invar_fs(float4 pos [[position]],\n"
-        @"    constant _InvarU &_iu [[buffer(0)]],\n"
-        @"    texture2d<float> _t0 [[texture(0)]],\n"
-        @"    texture2d<float> _t1 [[texture(1)]],\n"
-        @"    texture2d<float> _t2 [[texture(2)]],\n"
-        @"    texture2d<float> _t3 [[texture(3)]]) {\n"
-        @"  constexpr sampler _s(filter::linear, address::clamp_to_edge);\n"
-        @"  constexpr sampler _s_lod(filter::linear, mip_filter::linear, address::clamp_to_edge);\n"
-        @"  _InvarCtx _ctx { _iu.res.xy, _iu.u, _t0, _t1, _t2, _t3, _s, _s_lod };\n"
-        @"  return _ctx.invar_frag(pos.xy / _iu.res.xy);\n"
-        @"}\n";
-    NSString *body = [NSString stringWithUTF8String:msl];
-    if (!body) return 0;
-    NSString *src = [NSString stringWithFormat:@"%@%@%@", kPrefix, body, kSuffix];
     NSError *err = nil;
-    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&err];
-    if (!lib) {
-      NSLog(@"custom shader compile failed (id=%d): %@", shader_id, err);
+    MBCustomShader *sh = custom_shader_compile(msl, strlen(msl), &err);
+    if (!sh) {
+      if (err) NSLog(@"custom shader compile failed (id=%d): %@", shader_id, err);
       return 0;
     }
-    id<MTLFunction> vf = [lib newFunctionWithName:@"_invar_vs"];
-    id<MTLFunction> ff = [lib newFunctionWithName:@"_invar_fs"];
-    if (!vf || !ff) return 0;
-    MBCustomShader *sh = [MBCustomShader new];
-    sh->vert = vf;
-    sh->frag = ff;
-    sh->pipe_u8 = custom_shader_pipe(sh, MTLPixelFormatBGRA8Unorm);
-    if (!sh->pipe_u8) return 0;
     present_drain();
     if (!tex_set(&custom_shaders, shader_id, sh)) return 0;
   }
@@ -4026,14 +3927,16 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
   @autoreleasepool {
     MBCustomShader *sh = tex_get(&custom_shaders, shader_id);
     if (!sh) return 0;
-    int want_f16 = (flags & 1) != 0;
+    BOOL want_f16 = (flags & 1) != 0;
     MTLPixelFormat fmt = want_f16 ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
-    id<MTLRenderPipelineState> pipe = want_f16 ? sh->pipe_f16 : sh->pipe_u8;
-    if (!pipe && want_f16) {
-      sh->pipe_f16 = custom_shader_pipe(sh, MTLPixelFormatRGBA16Float);
-      pipe = sh->pipe_f16;
+    if (want_f16 && !sh->pipe_f16) {
+      NSError *err = nil;
+      sh->pipe_f16 = custom_shader_pipe(sh, MTLPixelFormatRGBA16Float, &err);
+      if (!sh->pipe_f16) {
+        if (err) NSLog(@"custom shader pipeline: %@", err);
+        return 0;
+      }
     }
-    if (!pipe) return 0;
 
     present_drain();
     layer_table_used = 1;
@@ -4053,12 +3956,9 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
       if (!tex_set(&layer_texs, target_layer_id, dst)) return 0;
     }
 
-    float ubuf[4 + 64];
-    memset(ubuf, 0, sizeof ubuf);
-    ubuf[0] = (float)phys_w;
-    ubuf[1] = (float)phys_h;
+    float ubuf[64];
     int32_t nu = n_uniforms > 64 ? 64 : n_uniforms;
-    for (int32_t i = 0; i < nu; i++) ubuf[4 + i] = (float)uniforms[i];
+    for (int32_t i = 0; i < nu; i++) ubuf[i] = (float)uniforms[i];
 
     id<MTLTexture> in_tex[4] = {stand_tex, stand_tex, stand_tex, stand_tex};
     for (int32_t i = 0; i < nt; i++) {
@@ -4070,28 +3970,9 @@ int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id, int32_t p
       if (t) in_tex[i] = t;
     }
 
-    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.colorAttachments[0].texture = dst;
-    rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     if (!cb) return 0;
-    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-    [enc setViewport:(MTLViewport){0.0, 0.0, (double)phys_w, (double)phys_h, 0.0, 1.0}];
-    [enc setRenderPipelineState:pipe];
-    [enc setFragmentBytes:ubuf length:sizeof ubuf atIndex:0];
-    for (int i = 0; i < 4; i++) {
-      [enc setFragmentTexture:in_tex[i] atIndex:(NSUInteger)i];
-    }
-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [enc endEncoding];
-    if (mips) {
-      id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-      if (!blit) return 0;
-      [blit generateMipmapsForTexture:dst];
-      [blit endEncoding];
-    }
+    if (!custom_shader_encode(cb, sh, dst, phys_w, phys_h, ubuf, nu, in_tex, want_f16, mips)) return 0;
     [cb commit];
     slots_invalidate_layer(target_layer_id);
     if (rw) shown_ok = 0;

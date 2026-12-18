@@ -27,7 +27,18 @@ extern void ivr_text(int, int, const char *, int, int, int);
 extern void ivr_outside(int, int, int);
 extern void ivr_state(int);
 
-enum { MaxScanoutFrames = 64 };
+enum { MaxScanoutFrames = 64, MaxUnackedOps = 1024, MaxQueuedOpBytes = 512 * 1024, MaxPacketOpBytes = 64 * 1024 };
+@interface IVQueuedOp : NSObject {
+ @public
+  uint64_t seq;
+  iv_op op;
+  NSData *source;
+  size_t wire_bytes;
+}
+@end
+@implementation IVQueuedOp
+@end
+
 @class IVElement;
 @interface IVSurface : NSObject {
  @public
@@ -63,8 +74,22 @@ enum { MaxScanoutFrames = 64 };
 // iv_gpu_bind has 32 surface slots per device.
 enum { MaxSurfaces = 32 };
 static iv_remote_sink sink;
+static uint32_t sink_caps;
 static uint64_t epoch, generation;
 static NSMutableDictionary<NSNumber *, IVSurface *> *surfaces;
+static NSMutableDictionary<NSNumber *, NSData *> *shader_programs;
+static NSMutableSet<NSNumber *> *enqueued_programs;
+static NSMutableSet<NSNumber *> *failed_programs;
+static NSMutableSet<NSNumber *> *layers_sent;
+static NSMutableSet<NSNumber *> *rejected_layers;
+static NSMutableArray<IVQueuedOp *> *unacked_ops;
+static NSMutableSet<NSNumber *> *owed_surfaces;
+static BOOL owed_timer_armed;
+static uint64_t owed_timer_gen, owed_last_acked_seq;
+static uint32_t owed_idle_fires;
+static size_t unacked_op_bytes;
+static uint64_t next_op_seq, acked_op_seq, sent_op_seq;
+static uint64_t dev_instance, dev_content_lost;
 static IVSurface *current, *drawing;
 static iv_frame frame;
 static int32_t frame_lost;
@@ -139,20 +164,356 @@ void ivr_wake_after(double ms) {
                  dispatch_get_main_queue(), ^{ ivr_request_all(); });
 }
 
+static BOOL shader_enabled(void) {
+  return sink.abi_version >= IV_WIRE_V2 && (sink_caps & IV_CAP_SHADER) != 0;
+}
+
+static size_t op_wire_size(const iv_op *op) {
+  if (op->kind == IV_OP_PROGRAM) return 8 + 12 + op->u.program.length;
+  if (op->kind == IV_OP_PROGRAM_DROP) return 8 + 4;
+  if (op->kind == IV_OP_LAYER_DROP) return 8 + 4;
+  if (op->kind == IV_OP_SHADER_RUN) return 8 + 40 + 4 * op->u.shader_run.uniform_count;
+  return 0;
+}
+
+static IVSurface *pick_surface(int wid) {
+  IVSurface *s = current ?: (wid > 0 ? surfaces[@(wid)] : nil) ?: surfaces.allValues.firstObject;
+  return (s && s->host) ? s : nil;
+}
+
+static void schedule_any(int wid) {
+  IVSurface *s = pick_surface(wid);
+  if (s && s != drawing) schedule(s);
+}
+
+static BOOL queue_op(const iv_op *op, NSData *source) {
+  if (iv_wire_op_check(op) != IV_OK) return NO;
+  if (!unacked_ops) unacked_ops = [NSMutableArray new];
+  size_t bytes = op_wire_size(op);
+  if (!bytes) return NO;
+  BOOL is_drop = (op->kind == IV_OP_PROGRAM_DROP || op->kind == IV_OP_LAYER_DROP);
+  if (is_drop) {
+    for (NSInteger i = (NSInteger)unacked_ops.count - 1; i >= 0; --i) {
+      IVQueuedOp *prev = unacked_ops[(NSUInteger)i];
+      if (op->kind == IV_OP_PROGRAM_DROP) {
+        if (prev->op.kind == IV_OP_PROGRAM_DROP && prev->op.u.program_drop.id == op->u.program_drop.id)
+          return YES;
+        if (prev->op.kind == IV_OP_PROGRAM && prev->op.u.program.id == op->u.program_drop.id)
+          break;
+      } else {
+        if (prev->op.kind == IV_OP_LAYER_DROP && prev->op.u.layer_drop.layer == op->u.layer_drop.layer)
+          return YES;
+        if (prev->op.kind == IV_OP_SHADER_RUN && prev->op.u.shader_run.layer == op->u.layer_drop.layer)
+          break;
+      }
+    }
+  } else {
+    if (unacked_ops.count >= MaxUnackedOps) return NO;
+    if (unacked_op_bytes >= MaxQueuedOpBytes || bytes > MaxQueuedOpBytes - unacked_op_bytes) return NO;
+  }
+  IVQueuedOp *item = [IVQueuedOp new];
+  item->seq = ++next_op_seq;
+  item->op = *op;
+  item->source = source;
+  if (op->kind == IV_OP_PROGRAM && source) item->op.u.program.source = source.bytes;
+  item->wire_bytes = bytes;
+  [unacked_ops addObject:item];
+  unacked_op_bytes += bytes;
+  return YES;
+}
+
+static void arm_owed_timer(void) {
+  if (owed_timer_armed || !owed_surfaces.count) return;
+  owed_timer_armed = YES;
+  uint64_t gen = owed_timer_gen;
+  uint32_t shift = owed_idle_fires < 6 ? owed_idle_fires : 6;
+  int64_t delay_ns = (int64_t)(100ULL << shift) * NSEC_PER_MSEC;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay_ns), dispatch_get_main_queue(), ^{
+    if (gen != owed_timer_gen) return;
+    owed_timer_armed = NO;
+    if (!owed_surfaces.count) return;
+    if (acked_op_seq == owed_last_acked_seq) {
+      if (owed_idle_fires < 6) ++owed_idle_fires;
+    } else {
+      owed_idle_fires = 0;
+      owed_last_acked_seq = acked_op_seq;
+    }
+    NSMutableArray<NSNumber *> *stale = nil;
+    BOOL any_live = NO;
+    for (NSNumber *wkey in owed_surfaces) {
+      IVSurface *s = surfaces[wkey];
+      if (s && s->host) {
+        schedule(s);
+        any_live = YES;
+      } else {
+        if (!stale) stale = [NSMutableArray new];
+        [stale addObject:wkey];
+      }
+    }
+    for (NSNumber *wkey in stale) [owed_surfaces removeObject:wkey];
+    if (any_live && unacked_ops.count > 0) arm_owed_timer();
+  });
+}
+
+static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applied,
+                                  uint64_t new_content_lost, BOOL only_if_had_gpu) {
+  BOOL had_gpu = enqueued_programs.count > 0 || layers_sent.count > 0 ||
+                 rejected_layers.count > 0 || failed_programs.count > 0 ||
+                 unacked_ops.count > 0 || acked_op_seq > 0 || shader_programs.count > 0;
+  [unacked_ops removeAllObjects];
+  [owed_surfaces removeAllObjects];
+  owed_timer_armed = NO;
+  ++owed_timer_gen;
+  owed_idle_fires = 0;
+  owed_last_acked_seq = new_ops_applied;
+  unacked_op_bytes = 0;
+  acked_op_seq = sent_op_seq = next_op_seq = new_ops_applied;
+  dev_instance = new_instance;
+  dev_content_lost = new_content_lost;
+  [enqueued_programs removeAllObjects];
+  [failed_programs removeAllObjects];
+  [layers_sent removeAllObjects];
+  [rejected_layers removeAllObjects];
+  if (shader_enabled() && shader_programs.count) {
+    NSArray<NSNumber *> *keys = [shader_programs.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    for (NSNumber *pkey in keys) {
+      NSData *src = shader_programs[pkey];
+      iv_op op = {.kind = IV_OP_PROGRAM,
+                  .u.program = {.id = pkey.unsignedIntValue, .lang = IV_SHADER_LANG_MSL,
+                                .length = (uint32_t)src.length, .source = src.bytes}};
+      if (queue_op(&op, src)) [enqueued_programs addObject:pkey];
+    }
+  }
+  if (shader_enabled() && (!only_if_had_gpu || had_gpu)) {
+    // 22 = outside_gpu_reset in packages/ui/src/hostcall.pion (id 0 = full GPU reset)
+    ivr_outside(22, 0, 0);
+  }
+  if (unacked_ops.count > 0) schedule_any(0);
+}
+
 #include "accessibility.h"
 #include "input.h"
 #include "images.h"
 
 iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   if (surfaces.count || ticking) return IV_NO_SPACE;
-  if (!config || config->struct_size < sizeof(sink) || !config->packet || !config->wake || !start) return IV_INVALID;
-  if (config->abi_version != IV_WIRE_V1) return IV_UNSUPPORTED;
+  if (!config || config->struct_size < offsetof(iv_remote_sink, capabilities) ||
+      !config->packet || !config->wake || !start) return IV_INVALID;
+  if (config->abi_version != IV_WIRE_V1 && config->abi_version != IV_WIRE_V2) return IV_UNSUPPORTED;
+  uint32_t caps = config->struct_size >= offsetof(iv_remote_sink, capabilities) + sizeof(uint32_t)
+                      ? config->capabilities : 0;
+  uint32_t allowed = config->abi_version == IV_WIRE_V2 ? (IV_CAP_BACKDROP | IV_CAP_SHADER) : IV_CAP_BACKDROP;
+  if (caps & ~allowed) return IV_UNSUPPORTED;
   if (start < epoch) return IV_STALE;
-  sink = *config;
+  memset(&sink, 0, sizeof(sink));
+  memcpy(&sink, config, config->struct_size < sizeof(sink) ? config->struct_size : sizeof(sink));
+  sink_caps = caps;
   epoch = start;
   surfaces = [NSMutableDictionary new];
+  shader_programs = [NSMutableDictionary new];
+  enqueued_programs = [NSMutableSet new];
+  failed_programs = [NSMutableSet new];
+  layers_sent = [NSMutableSet new];
+  rejected_layers = [NSMutableSet new];
+  unacked_ops = [NSMutableArray new];
+  owed_surfaces = [NSMutableSet new];
+  owed_timer_armed = NO;
+  ++owed_timer_gen;
+  owed_idle_fires = 0;
+  owed_last_acked_seq = 0;
+  unacked_op_bytes = 0;
+  next_op_seq = acked_op_seq = sent_op_seq = 0;
+  dev_instance = dev_content_lost = 0;
   iv_mac_frame_callback(wake, NULL);
   return IV_OK;
+}
+
+int ivr_layer_supported(void) {
+  return shader_enabled() ? 1 : 0;
+}
+
+int ivr_shader_create(int wid, int id, const char *msl, int msl_len) {
+  if (!shader_enabled() || id <= 0 || !msl || msl_len <= 0 || msl_len > IV_MAX_SHADER_SOURCE) return 0;
+  if (memchr(msl, 0, (size_t)msl_len) != NULL) return 0;
+  NSString *utf8 = [[NSString alloc] initWithBytes:msl length:(size_t)msl_len encoding:NSUTF8StringEncoding];
+  if (!utf8) return 0;
+  if (!shader_programs) shader_programs = [NSMutableDictionary new];
+  if (!enqueued_programs) enqueued_programs = [NSMutableSet new];
+  if (!failed_programs) failed_programs = [NSMutableSet new];
+  NSData *src = [NSData dataWithBytes:msl length:(size_t)msl_len];
+  if (!src) return 0;
+  NSNumber *pkey = @(id);
+  if ([enqueued_programs containsObject:pkey] && ![failed_programs containsObject:pkey] &&
+      [shader_programs[pkey] isEqualToData:src]) {
+    return 1;
+  }
+  if (![enqueued_programs containsObject:pkey] && enqueued_programs.count >= IV_MAX_PROGRAMS) return 0;
+  iv_op op = {.kind = IV_OP_PROGRAM,
+              .u.program = {.id = (uint32_t)id, .lang = IV_SHADER_LANG_MSL,
+                            .length = (uint32_t)msl_len, .source = src.bytes}};
+  if (!queue_op(&op, src)) return 0;
+  shader_programs[pkey] = src;
+  [failed_programs removeObject:pkey];
+  [enqueued_programs addObject:pkey];
+  schedule_any(wid);
+  return 1;
+}
+
+void ivr_shader_destroy(int id) {
+  if (id <= 0) return;
+  NSNumber *key = @(id);
+  [shader_programs removeObjectForKey:key];
+  [failed_programs removeObject:key];
+  if (![enqueued_programs containsObject:key]) return;
+  [enqueued_programs removeObject:key];
+  iv_op op = {.kind = IV_OP_PROGRAM_DROP, .u.program_drop = {.id = (uint32_t)id}};
+  if (queue_op(&op, nil)) schedule_any(0);
+}
+
+static uint32_t rd32_le(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static uint64_t rd64_le(const uint8_t *p) { return (uint64_t)rd32_le(p) | ((uint64_t)rd32_le(p + 4) << 32); }
+
+void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
+  if (!bytes || length < 40U || length > IV_REPORT_MAX) return;
+  uint32_t ver = rd32_le(bytes);
+  uint32_t count = rd32_le(bytes + 4);
+  if (ver != IV_REPORT_V1 || count > IV_MAX_OPS || length != 40U + 12U * (size_t)count) return;
+  uint64_t rep_epoch = rd64_le(bytes + 8);
+  uint64_t rep_inst = rd64_le(bytes + 16);
+  uint64_t rep_ops = rd64_le(bytes + 24);
+  uint64_t rep_lost = rd64_le(bytes + 32);
+  if (!rep_inst || rep_epoch != epoch) return;
+  if (!dev_instance || (rep_inst != dev_instance && acked_op_seq == 0)) {
+    dev_instance = rep_inst;
+    dev_content_lost = rep_lost;
+  } else if (rep_inst != dev_instance) {
+    handle_device_restart(rep_inst, rep_ops, rep_lost, NO);
+    return;
+  }
+  if (rep_ops > next_op_seq) {
+    handle_device_restart(rep_inst, rep_ops, rep_lost, NO);
+    return;
+  }
+  if (rep_ops > acked_op_seq) {
+    acked_op_seq = rep_ops;
+    NSUInteger prune = 0;
+    while (prune < unacked_ops.count && unacked_ops[prune]->seq <= acked_op_seq) {
+      unacked_op_bytes -= unacked_ops[prune]->wire_bytes;
+      ++prune;
+    }
+    if (prune) [unacked_ops removeObjectsInRange:NSMakeRange(0, prune)];
+  }
+  if (rep_lost > dev_content_lost) {
+    dev_content_lost = rep_lost;
+    if (shader_enabled()) ivr_outside(22, 0, 0);
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t *p = bytes + 40U + 12U * (size_t)i;
+    iv_op_fail_reason reason = (iv_op_fail_reason)rd32_le(p);
+    uint32_t prog_id = rd32_le(p + 4);
+    uint32_t layer_id = rd32_le(p + 8);
+    if (reason == IV_OP_FAIL_COMPILE || reason == IV_OP_FAIL_PROGRAM_LIMIT ||
+        reason == IV_OP_FAIL_PROGRAM_MISSING) {
+      if (prog_id) {
+        if (!failed_programs) failed_programs = [NSMutableSet new];
+        [failed_programs addObject:@(prog_id)];
+      }
+    } else if (layer_id) {
+      if (!rejected_layers) rejected_layers = [NSMutableSet new];
+      [rejected_layers addObject:@(layer_id)];
+    }
+  }
+  if (owed_surfaces.count > 0) {
+    NSMutableArray<NSNumber *> *stale = nil;
+    for (NSNumber *wkey in owed_surfaces) {
+      IVSurface *s = surfaces[wkey];
+      if (s && s->host) schedule(s);
+      else {
+        if (!stale) stale = [NSMutableArray new];
+        [stale addObject:wkey];
+      }
+    }
+    for (NSNumber *wkey in stale) [owed_surfaces removeObject:wkey];
+    if (owed_surfaces.count > 0 && unacked_ops.count > 0) arm_owed_timer();
+  } else if (unacked_ops.count > 0) {
+    schedule_any(0);
+  }
+}
+
+int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const double *uniforms, int n_uniforms,
+                   const int *tex_ids, int n_tex, int flags) {
+  if (!shader_enabled() || prog_id <= 0 || layer_id <= 0 ||
+      layer_id > (int)(0xffffffU - IV_LAYER_TEX_BASE) || w <= 0 || w > IV_MAX_SIDE || h <= 0 || h > IV_MAX_SIDE)
+    return 0;
+  if (flags & ~(IV_SHADER_FLAG_FLOAT16 | IV_SHADER_FLAG_MIPMAPS)) return 0;
+  if (n_uniforms < 0 || (n_uniforms > 0 && !uniforms) || n_tex < 0 || (n_tex > 0 && !tex_ids)) return 0;
+  NSNumber *pkey = @(prog_id);
+  if ([failed_programs containsObject:pkey]) return 0;
+  NSData *src = shader_programs[pkey];
+  if (!src) return 0;
+  NSNumber *lkey = @(layer_id);
+  if ([rejected_layers containsObject:lkey]) return 0;
+
+  // Hard limits without estimation: count and raw pixel bytes <= IV_GPU_LIVE_BYTES.
+  if (![layers_sent containsObject:lkey] && layers_sent.count >= IV_MAX_LAYERS) return 0;
+  size_t bpp = (flags & IV_SHADER_FLAG_FLOAT16) ? 8U : 4U;
+  if ((size_t)w * (size_t)h * bpp > (size_t)IV_GPU_LIVE_BYTES) return 0;
+
+  iv_op run = {.kind = IV_OP_SHADER_RUN};
+  run.u.shader_run.program = (uint32_t)prog_id;
+  run.u.shader_run.layer = (uint32_t)layer_id;
+  run.u.shader_run.width = (uint32_t)w;
+  run.u.shader_run.height = (uint32_t)h;
+  run.u.shader_run.flags = (uint32_t)flags;
+  int nt = n_tex > IV_MAX_SHADER_INPUTS ? IV_MAX_SHADER_INPUTS : n_tex;
+  uint32_t target_tid = (uint32_t)(IV_LAYER_TEX_BASE + layer_id);
+  for (int i = 0; i < nt; ++i) {
+    if (tex_ids[i] < 0) return 0;
+    uint32_t tid = (uint32_t)tex_ids[i];
+    // Shader inputs are restricted to 0 or target layers (> IV_LAYER_TEX_BASE) != target.
+    if (tid != 0 && (tid <= IV_LAYER_TEX_BASE || tid > 0xffffffU || tid == target_tid)) return 0;
+    run.u.shader_run.inputs[i] = tid;
+  }
+  int nu = n_uniforms > IV_MAX_SHADER_UNIFORMS ? IV_MAX_SHADER_UNIFORMS : n_uniforms;
+  run.u.shader_run.uniform_count = (uint32_t)nu;
+  for (int i = 0; i < nu; ++i) {
+    float fv = (float)uniforms[i];
+    if (!isfinite(fv)) return 0;
+    run.u.shader_run.uniforms[i] = fv;
+  }
+  if (iv_wire_op_check(&run) != IV_OK) return 0;
+
+  BOOL need_prog = ![enqueued_programs containsObject:pkey];
+  if (need_prog && enqueued_programs.count >= IV_MAX_PROGRAMS) return 0;
+  iv_op prog_op = {.kind = IV_OP_PROGRAM,
+                   .u.program = {.id = (uint32_t)prog_id, .lang = IV_SHADER_LANG_MSL,
+                                 .length = (uint32_t)src.length, .source = src.bytes}};
+  if (need_prog && iv_wire_op_check(&prog_op) != IV_OK) return 0;
+  size_t need_count = need_prog ? 2 : 1;
+  size_t need_bytes = op_wire_size(&run) + (need_prog ? op_wire_size(&prog_op) : 0);
+  if (unacked_ops.count >= MaxUnackedOps || need_count > MaxUnackedOps - unacked_ops.count ||
+      unacked_op_bytes >= MaxQueuedOpBytes || need_bytes > MaxQueuedOpBytes - unacked_op_bytes)
+    return 0;
+  if (need_prog) {
+    queue_op(&prog_op, src);
+    [enqueued_programs addObject:pkey];
+  }
+  queue_op(&run, nil);
+  [layers_sent addObject:lkey];
+  schedule_any(wid);
+  return 1;
+}
+
+void ivr_layer_destroy(int wid, int layer_id) {
+  if (layer_id <= 0) return;
+  NSNumber *lkey = @(layer_id);
+  [rejected_layers removeObject:lkey];
+  if (![layers_sent containsObject:lkey]) return;
+  [layers_sent removeObject:lkey];
+  iv_op drop = {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = (uint32_t)layer_id}};
+  if (queue_op(&drop, nil)) schedule_any(wid);
 }
 
 static iv_result rebind(IVSurface *s, uint64_t e) {
@@ -175,6 +536,7 @@ iv_result iv_remote_restart(uint64_t next) {
     s->due = 0;
   }
   epoch = next;
+  handle_device_restart(0, 0, 0, YES);
   return IV_OK;
 }
 
@@ -216,6 +578,12 @@ int ivr_attach(void *parent, int clear, int flags) {
   s->clear = clear;
   s->held = [NSMutableDictionary new];
   if (iv_host_create(epoch, wid, ++generation, &s->host) != IV_OK) return -1;
+  if (sink.abi_version >= IV_WIRE_V2) {
+    if (iv_host_set_abi(s->host, IV_WIRE_V2, sink_caps & IV_CAP_SHADER) != IV_OK) {
+      iv_host_destroy(s->host);
+      return -1;
+    }
+  }
   iv_mac_input input = {sizeof(input), IV_WIRE_V1, (__bridge void *)s, hit, event, text, focus,
                         ax_children, ax_focus, ax_hit};
   s->bound_images = [NSMutableDictionary new];
@@ -408,6 +776,34 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
     frame.clear[2] = b;
     frame.clear[3] = 1;
   }
+  iv_op ops_buf[IV_MAX_OPS];
+  uint32_t op_count = 0;
+  uint64_t ops_first_seq = 0;
+  if (shader_enabled() && unacked_ops.count) {
+    unsigned prog_count = 0;
+    size_t slice_bytes = 0;
+    ops_first_seq = unacked_ops[0]->seq;
+    for (IVQueuedOp *item in unacked_ops) {
+      if (op_count >= IV_MAX_OPS) break;
+      if (op_count > 0 && slice_bytes + item->wire_bytes > MaxPacketOpBytes) break;
+      if (item->op.kind == IV_OP_PROGRAM) {
+        if (prog_count >= IV_MAX_COMPILE_PER_PACKET) break;
+        ++prog_count;
+      }
+      slice_bytes += item->wire_bytes;
+      ops_buf[op_count++] = item->op;
+    }
+  }
+  if ([owed_surfaces containsObject:@(s->wid)]) {
+    frame.damage_count = 0;
+  }
+  if (sink.abi_version >= IV_WIRE_V2) {
+    frame.op_count = op_count;
+    frame.ops_first_seq = op_count ? ops_first_seq : 0;
+    frame.ops = op_count ? ops_buf : NULL;
+    frame.ops_bytes = 0;
+    frame.ops_wire = NULL;
+  }
   size_t floats = (size_t)count * IV_INSTANCE_FLOATS;
   // Resource admission cannot account for the instance payload yet.
   BOOL retrying = NO;
@@ -422,6 +818,15 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
       break;
     }
     if (result != IV_LIMIT) break;
+    if (frame.op_count > 0) {
+      frame.op_count /= 2;
+      if (!frame.op_count) {
+        frame.ops_first_seq = 0;
+        frame.ops = NULL;
+      }
+      retrying = YES;
+      continue;
+    }
     retrying = YES;
     iv_result eviction = evict_image(s);
     if (eviction == IV_LIMIT) break;
@@ -430,6 +835,10 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
       break;
     }
   } while (1);
+  uint32_t sent_ops = frame.op_count;
+  frame.ops = NULL;
+  frame.op_count = 0;
+  frame.ops_first_seq = 0;
   free(storage);
   if (result != IV_OK) {
     diagnose(s, IV_DIAG_ENCODE_FAILED, result, 0);
@@ -444,7 +853,27 @@ void ivr_present(const float *data, int count, double r, double g, double b) {
     iv_remote_retire(&lease, IV_CANCELED);
     result = IV_NO_SPACE;
     diagnose(s, IV_DIAG_ENCODE_FAILED, result, 0);
-  } else s->atlas_retry = NO;
+  } else {
+    s->atlas_retry = NO;
+    if (sent_ops > 0 && unacked_ops.count >= sent_ops) {
+      uint64_t last_sent = unacked_ops[sent_ops - 1]->seq;
+      if (last_sent > sent_op_seq) sent_op_seq = last_sent;
+    }
+    if (sent_ops < unacked_ops.count) {
+      NSNumber *wkey = @(s->wid);
+      BOOL newly_owed = ![owed_surfaces containsObject:wkey];
+      [owed_surfaces addObject:wkey];
+      if (newly_owed) {
+        owed_idle_fires = 0;
+        owed_last_acked_seq = acked_op_seq;
+        owed_timer_armed = NO;
+        ++owed_timer_gen;
+      }
+      arm_owed_timer();
+    } else {
+      [owed_surfaces removeObject:@(s->wid)];
+    }
+  }
 }
 
 // The atlas is process-wide. A different surface's cached images may

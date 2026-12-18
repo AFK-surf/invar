@@ -18,6 +18,36 @@ let scroll : view::Scroll = view::Scroll::list()
 let picture : signals::Signal[Bool] = signals::signal(true)
 let warp_handle : signals::Ref[Option[ui::BackdropWarp]] = signals::ref_new(None)
 let warp_invalid_none : signals::Ref[Bool] = signals::ref_new(false)
+let shader_on : signals::Signal[Bool] = signals::signal(false)
+let shader_pass : ui::GpuPass = ui::GpuPass::portable("vec4 invar_frag(vec2 uv) { return vec4(0.25, 0.85, 0.65, 1.0); }")
+let extra_sh_a : signals::Ref[Option[ui::CustomShader]] = signals::ref_new(None)
+let extra_sh_b : signals::Ref[Option[ui::CustomShader]] = signals::ref_new(None)
+let precompile_sh : signals::Ref[Option[ui::CustomShader]] = signals::ref_new(None)
+let precompile_tgt : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(None)
+let budget_ok : signals::Ref[Int] = signals::ref_new(0)
+let oneshot_tgt : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(None)
+let oneshot_on : signals::Signal[Bool] = signals::signal(false)
+let box3_tgt : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(None)
+let box3_ver : signals::Signal[Int] = signals::signal(0)
+let copy_sh : signals::Ref[Option[ui::CustomShader]] = signals::ref_new(None)
+let bad_sh : signals::Ref[Option[ui::CustomShader]] = signals::ref_new(None)
+let bad_run_failed : signals::Ref[Int] = signals::ref_new(0)
+let shader_only_id : signals::Ref[Int] = signals::ref_new(0)
+let shader_only_bytes : signals::Ref[Bytes] = signals::ref_new(Bytes::new(0))
+let reject_tgt : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(None)
+let reject_run_failed : signals::Ref[Int] = signals::ref_new(0)
+let order_shs : Array[ui::CustomShader] = []
+let queue_full_ok : signals::Ref[Int] = signals::ref_new(0)
+let img_input_rejected : signals::Ref[Int] = signals::ref_new(0)
+let acc_zero_sh : signals::Ref[Option[ui::CustomShader]] = signals::ref_new(None)
+let acc_step_sh : signals::Ref[Option[ui::CustomShader]] = signals::ref_new(None)
+let acc_a : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(None)
+let acc_b : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(None)
+let acc_turn : signals::Ref[Int] = signals::ref_new(0)
+let a0_tgts : signals::Ref[Array[ui::ShaderTarget]] = signals::ref_new([])
+let a0_shs : Array[ui::CustomShader] = []
+let a0_ver : signals::Signal[Int] = signals::signal(0)
+let a0_tick : signals::Signal[String] = signals::signal("0")
 
 pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
   host_remote::install()
@@ -38,7 +68,9 @@ pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
     groups.v += 1
     put(id, inst, moves, count)
   }
-  ui::add_image("mem:red", bytes_from_ptr(p, n))
+  let red_bytes = bytes_from_ptr(p, n)
+  ui::add_image("mem:red", red_bytes)
+  shader_only_bytes.v = red_bytes
   ui::embed_start(fn(_wid, _what) {
     fn(root : view::View) {
       root.ground(0x000000ffL)
@@ -65,6 +97,58 @@ pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
         b.over_xy(96.0, 88.0).width(48.0).height(26.0).radius(6.0)
         .glass(paint::Glass::frosted(blur=3.0, tint=0xffffff50L, solid=0xddddddffL))
       })
+      root.box(fn(b) {
+        b.over_xy(168.0, 8.0).width(20.0).height(20.0).image_fades(false)
+        let canvas = ui::GpuCanvas::new(b, cap=2.0)
+        let _ = canvas.show_in(b)
+        b.reacts(fn() { shader_on.get() }, fn(on) {
+          if on { let _ = canvas.draw(shader_pass, 20.0, 20.0) }
+          else { canvas.drop() }
+        })
+      })
+      root.box(fn(b) {
+        b.over_xy(168.0, 44.0).width(20.0).height(20.0).image_fades(false)
+        .image(fn() {
+          if oneshot_on.get() {
+            match oneshot_tgt.v {
+              Some(t) => Some((t.src(), "", 2))
+              None => None
+            }
+          } else {
+            None
+          }
+        })
+      })
+      root.box(fn(b) {
+        b.over_xy(168.0, 84.0).width(20.0).height(20.0).image_fades(false)
+        .image(fn() {
+          let _ = box3_ver.get()
+          match box3_tgt.v {
+            Some(t) => Some((t.src(), "", 2))
+            None => None
+          }
+        })
+      })
+      root.box(fn(b) {
+        b.over_xy(135.0, 105.0).width(24.0).height(16.0)
+        .words(a0_tick, ink=0xffffffffL)
+      })
+      for idx = 0; idx < 6; idx += 1 {
+        let i = idx
+        root.box(fn(b) {
+          b.over_xy(10.0 + i.to_double() * 20.0, 105.0).width(12.0).height(12.0).image_fades(false)
+          .image(fn() {
+            let _ = a0_ver.get()
+            let arr = a0_tgts.v
+            if i < arr.length() {
+              let s = arr[i].src()
+              if s == "" { None } else { Some((s, "", 2)) }
+            } else {
+              None
+            }
+          })
+        })
+      }
       root.on_key(fn(ev) {
         if ev.code == ui::key_space { keys.v += 1; return true }
         false
@@ -98,6 +182,25 @@ pub extern "C" fn guest_status(which : Int) -> Int {
     }
     12 => if ui::backdrop_warp_supported() && !ui::backdrop_texture_supported() { 1 } else { 0 }
     13 => if warp_invalid_none.v { 1 } else { 0 }
+    112 => if hostapi::layer_supported() { 1 } else { 0 }
+    113 => ui::gpu_surface_epoch()
+    14 => {
+      match ui::CustomShader::compile(shader_pass.source()) {
+        Some(s) => { s.destroy(); 1 }
+        None => 0
+      }
+    }
+    15 => budget_ok.v
+    16 => {
+      let id = shader_only_id.v
+      if id > 0 && hostapi::image_info(id, FixedArray::make(4, 0.0)) == 1 { 1 } else { 0 }
+    }
+    17 => bad_run_failed.v
+    18 => match reject_tgt.v { Some(t) => t.layer_id(); None => 0 }
+    19 => reject_run_failed.v
+    20 => match precompile_sh.v { Some(s) => s.id(); None => 0 }
+    21 => queue_full_ok.v
+    22 => img_input_rejected.v
     _ => 0
   }
 }
@@ -130,6 +233,381 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
           warp_handle.v = None
         }
         Option::None => ()
+      }
+    }
+    if which == 106 {
+      shader_on.set(true)
+    }
+    if which == 107 {
+      shader_on.set(false)
+      oneshot_on.set(false)
+      match oneshot_tgt.v { Some(t) => { t.destroy(); oneshot_tgt.v = None }; None => () }
+      match box3_tgt.v { Some(t) => { t.destroy(); box3_tgt.v = None }; None => () }
+      box3_ver.set(box3_ver.untracked() + 1)
+      match copy_sh.v { Some(s) => { s.destroy(); copy_sh.v = None }; None => () }
+      match bad_sh.v { Some(s) => { s.destroy(); bad_sh.v = None }; None => () }
+      match reject_tgt.v { Some(t) => { t.destroy(); reject_tgt.v = None }; None => () }
+      match extra_sh_a.v { Some(s) => { s.destroy(); extra_sh_a.v = None }; None => () }
+      match extra_sh_b.v { Some(s) => { s.destroy(); extra_sh_b.v = None }; None => () }
+      match precompile_tgt.v { Some(t) => { t.destroy(); precompile_tgt.v = None }; None => () }
+      match precompile_sh.v { Some(s) => { s.destroy(); precompile_sh.v = None }; None => () }
+      for s in order_shs { s.destroy() }
+      order_shs.clear()
+    }
+    if which == 12 {
+      // One-shot manual shader target (magenta: B=204, G=51, R=230, A=255).
+      match ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.9, 0.2, 0.8, 1.0); }")) {
+        Some(sh) => {
+          let t = ui::ShaderTarget::new(40, 40)
+          let _ = sh.run(t)
+          sh.destroy()
+          oneshot_tgt.v = Some(t)
+          oneshot_on.set(true)
+        }
+        None => ()
+      }
+    }
+    if which == 13 {
+      // Order A: read previously rendered oneshot_tgt into box3_tgt, then destroy oneshot_tgt in the same frame.
+      let csh = match copy_sh.v {
+        Some(s) => Some(s)
+        None => {
+          let s = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }"))
+          copy_sh.v = s
+          s
+        }
+      }
+      match (csh, oneshot_tgt.v) {
+        (Some(sh), Some(src_t)) => {
+          let dst = ui::ShaderTarget::new(40, 40)
+          let _ = sh.run(dst, inputs=[src_t.texture_id()])
+          oneshot_on.set(false)
+          src_t.destroy()
+          oneshot_tgt.v = None
+          match box3_tgt.v { Some(old) => old.destroy(); None => () }
+          box3_tgt.v = Some(dst)
+          box3_ver.set(box3_ver.untracked() + 1)
+        }
+        _ => ()
+      }
+    }
+    if which == 14 {
+      // Order B: same-frame create temp target T (yellow: B=26, G=230, R=230), read T into box3_tgt, then destroy T.
+      match (
+        ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.9, 0.9, 0.1, 1.0); }")),
+        copy_sh.v,
+      ) {
+        (Some(fill_sh), Some(sh)) => {
+          let tmp = ui::ShaderTarget::new(40, 40)
+          let dst = ui::ShaderTarget::new(40, 40)
+          let _ = fill_sh.run(tmp)
+          let _ = sh.run(dst, inputs=[tmp.texture_id()])
+          tmp.destroy()
+          fill_sh.destroy()
+          match box3_tgt.v { Some(old) => old.destroy(); None => () }
+          box3_tgt.v = Some(dst)
+          box3_ver.set(box3_ver.untracked() + 1)
+        }
+        _ => ()
+      }
+    }
+    if which == 15 {
+      // Kick off async decode of raw image bytes (never drawn in scene instances).
+      if shader_only_id.v == 0 {
+        shader_only_id.v = hostapi::image_load_bytes(shader_only_bytes.v, 32)
+      }
+    }
+    if which == 21 {
+      // (L) / A1: image id as shader input must return false; freeing image immediately must not stall frames.
+      img_input_rejected.v = 0
+      let id = shader_only_id.v
+      match copy_sh.v {
+        Some(sh) if id > 0 => {
+          let dst = ui::ShaderTarget::new(40, 40)
+          let ok = sh.run(dst, inputs=[id])
+          dst.destroy()
+          hostapi::image_free(id)
+          shader_only_id.v = 0
+          if !ok { img_input_rejected.v = 1 }
+        }
+        _ => ()
+      }
+    }
+    if which == 16 {
+      // Compile invalid MSL and queue a run; consumer op_failed -> iv_remote_op_failed marks it dead.
+      bad_run_failed.v = 0
+      bad_sh.v = ui::CustomShader::compile(ui::ShaderSource::per_backend(msl="float4 invar_frag(float2 uv) { return INVALID_SYM; }", glsl="", hlsl=""))
+      match bad_sh.v {
+        Some(sh) => {
+          let t = ui::ShaderTarget::new(16, 16)
+          let _ = sh.run(t)
+          t.destroy()
+        }
+        None => ()
+      }
+    }
+    if which == 17 {
+      // Subsequent run on failed shader must return false.
+      match bad_sh.v {
+        Some(sh) => {
+          let t = ui::ShaderTarget::new(16, 16)
+          if !sh.run(t) { bad_run_failed.v = 1 }
+          t.destroy()
+        }
+        None => ()
+      }
+    }
+    if which == 18 {
+      // Canceled-packet op replay: render orange (B=26, G=128, R=242) into box3_tgt.
+      match ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.95, 0.5, 0.1, 1.0); }")) {
+        Some(sh) => {
+          let dst = ui::ShaderTarget::new(40, 40)
+          let _ = sh.run(dst)
+          sh.destroy()
+          match box3_tgt.v { Some(old) => old.destroy(); None => () }
+          box3_tgt.v = Some(dst)
+          box3_ver.set(box3_ver.untracked() + 1)
+        }
+        None => ()
+      }
+    }
+    if which == 19 {
+      // Prepare reject_tgt for device-rejected layer callback test.
+      reject_run_failed.v = 0
+      match ui::CustomShader::compile(shader_pass.source()) {
+        Some(sh) => {
+          let t = ui::ShaderTarget::new(32, 32)
+          let _ = sh.run(t)
+          sh.destroy()
+          reject_tgt.v = Some(t)
+        }
+        None => ()
+      }
+    }
+    if which == 20 {
+      // After iv_remote_op_failed(IV_OP_SHADER_RUN, lid, IV_LIMIT), running on reject_tgt must return false;
+      // destroying it clears rejection.
+      match (reject_tgt.v, ui::CustomShader::compile(shader_pass.source())) {
+        (Some(t), Some(sh)) => {
+          let blocked = !sh.run(t)
+          t.destroy()
+          reject_tgt.v = None
+          let t2 = ui::ShaderTarget::new(32, 32)
+          let ok = sh.run(t2)
+          t2.destroy()
+          sh.destroy()
+          if blocked && ok { reject_run_failed.v = 1 }
+        }
+        _ => ()
+      }
+    }
+    if which == 22 || which == 23 || which == 24 || which == 25 || which == 26 {
+      let src = if which == 22 {
+        "vec4 invar_frag(vec2 uv) { return vec4(1.0, 0.0, 0.0, 1.0); }"
+      } else if which == 23 {
+        "vec4 invar_frag(vec2 uv) { return vec4(0.0, 0.0, 1.0, 1.0); }"
+      } else if which == 24 {
+        "vec4 invar_frag(vec2 uv) { return vec4(0.0, 1.0, 0.0, 1.0); }"
+      } else if which == 25 {
+        "vec4 invar_frag(vec2 uv) { return vec4(1.0, 1.0, 0.0, 1.0); }"
+      } else {
+        "vec4 invar_frag(vec2 uv) { return vec4(0.0, 0.9, 0.9, 1.0); }"
+      }
+      match ui::CustomShader::compile(ui::ShaderSource::portable(src)) {
+        Some(sh) => {
+          order_shs.push(sh)
+          let dst = match box3_tgt.v {
+            Some(t) => t
+            None => {
+              let t = ui::ShaderTarget::new(40, 40)
+              box3_tgt.v = Some(t)
+              box3_ver.set(box3_ver.untracked() + 1)
+              t
+            }
+          }
+          let _ = sh.run(dst)
+        }
+        None => ()
+      }
+    }
+    if which == 27 {
+      // Destroy oneshot_tgt while window 2 is current (queues IV_OP_LAYER_DROP before surface 2 detaches).
+      oneshot_on.set(false)
+      ui::as_window(2, fn() {
+        match oneshot_tgt.v {
+          Some(t) => { t.destroy(); oneshot_tgt.v = None }
+          None => ()
+        }
+      })
+    }
+    if which == 28 {
+      // Re-run precompile_sh after iv_remote_op_failed cleared sent_programs.
+      match (precompile_sh.v, precompile_tgt.v) {
+        (Some(sh), Some(t)) => { let _ = sh.run(t) }
+        _ => ()
+      }
+    }
+    if which == 29 {
+      // Fill unacked_ops to MaxUnackedOps (1024), confirm next run returns false, then destroy all 3 targets & 3 programs while full.
+      queue_full_ok.v = 0
+      let s0 = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.1, 0.0, 0.0, 1.0); }"))
+      let s1 = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.0, 0.1, 0.0, 1.0); }"))
+      let s2 = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.0, 0.0, 0.1, 1.0); }"))
+      match (s0, s1, s2) {
+        (Some(p0), Some(p1), Some(p2)) => {
+          let t0 = ui::ShaderTarget::new(16, 16)
+          let t1 = ui::ShaderTarget::new(16, 16)
+          let t2 = ui::ShaderTarget::new(16, 16)
+          let mut ok = p0.run(t0) && p1.run(t1) && p2.run(t2)
+          let mut i = 0
+          while i < 1018 {
+            ok = ok && p0.run(t0)
+            i += 1
+          }
+          // Window now has 3 PROGRAM + 1021 SHADER_RUN = 1024 ops; 1025th run must fail.
+          let extra = p0.run(t0)
+          if ok && !extra { queue_full_ok.v = 1 }
+          t0.destroy()
+          t1.destroy()
+          t2.destroy()
+          p0.destroy()
+          p1.destroy()
+          p2.destroy()
+        }
+        _ => ()
+      }
+    }
+    if which == 34 {
+      // Init ping-pong accumulator shaders (each step adds 1/255 to R) and targets.
+      acc_zero_sh.v = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.0, 0.0, 0.0, 1.0); }"))
+      acc_step_sh.v = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { vec4 p = invar_tex0(uv); return vec4(p.r + 1.0 / 255.0, 0.0, 0.0, 1.0); }"))
+      let ta = ui::ShaderTarget::new(40, 40)
+      let tb = ui::ShaderTarget::new(40, 40)
+      match acc_zero_sh.v {
+        Some(z) => { let _ = z.run(ta) }
+        None => ()
+      }
+      acc_a.v = Some(ta)
+      acc_b.v = Some(tb)
+      acc_turn.v = 0
+      match box3_tgt.v { Some(old) => old.destroy(); None => () }
+      box3_tgt.v = Some(ta)
+      box3_ver.set(box3_ver.untracked() + 1)
+    }
+    if which == 35 {
+      // Step accumulator once: ping-pong between acc_a and acc_b, display newest in box3.
+      match (acc_step_sh.v, acc_a.v, acc_b.v) {
+        (Some(sh), Some(ta), Some(tb)) => {
+          if (acc_turn.v & 1) == 0 {
+            let _ = sh.run(tb, inputs=[ta.texture_id()])
+            box3_tgt.v = Some(tb)
+          } else {
+            let _ = sh.run(ta, inputs=[tb.texture_id()])
+            box3_tgt.v = Some(ta)
+          }
+          acc_turn.v += 1
+          box3_ver.set(box3_ver.untracked() + 1)
+        }
+        _ => ()
+      }
+    }
+    if which == 36 {
+      // Destroy accumulator shaders & targets cleanly (box3_tgt aliases acc_a or acc_b).
+      box3_tgt.v = None
+      box3_ver.set(box3_ver.untracked() + 1)
+      match acc_a.v { Some(t) => t.destroy(); None => () }
+      match acc_b.v { Some(t) => t.destroy(); None => () }
+      match acc_zero_sh.v { Some(s) => s.destroy(); None => () }
+      match acc_step_sh.v { Some(s) => s.destroy(); None => () }
+      acc_a.v = None
+      acc_b.v = None
+      acc_zero_sh.v = None
+      acc_step_sh.v = None
+    }
+    if which == 40 {
+      // A0: create 6 distinct programs + 6 targets + run all 6 in ONE frame.
+      let srcs : Array[String] = [
+        "vec4 invar_frag(vec2 uv) { return vec4(1.0, 0.0, 0.0, 1.0); }",
+        "vec4 invar_frag(vec2 uv) { return vec4(0.0, 1.0, 0.0, 1.0); }",
+        "vec4 invar_frag(vec2 uv) { return vec4(0.0, 0.0, 1.0, 1.0); }",
+        "vec4 invar_frag(vec2 uv) { return vec4(1.0, 1.0, 0.0, 1.0); }",
+        "vec4 invar_frag(vec2 uv) { return vec4(0.0, 1.0, 1.0, 1.0); }",
+        "vec4 invar_frag(vec2 uv) { return vec4(1.0, 0.0, 1.0, 1.0); }",
+      ]
+      let next : Array[ui::ShaderTarget] = []
+      for i = 0; i < 6; i += 1 {
+        match ui::CustomShader::compile(ui::ShaderSource::portable(srcs[i])) {
+          Some(sh) => {
+            a0_shs.push(sh)
+            let t = ui::ShaderTarget::new(24, 24)
+            let _ = sh.run(t)
+            next.push(t)
+          }
+          None => ()
+        }
+      }
+      a0_tgts.v = next
+      a0_ver.set(a0_ver.untracked() + 1)
+    }
+    if which == 41 {
+      let arr = a0_tgts.v
+      for i = 0; i < arr.length(); i += 1 { arr[i].destroy() }
+      a0_tgts.v = []
+      for i = 0; i < a0_shs.length(); i += 1 { a0_shs[i].destroy() }
+      a0_shs.clear()
+      a0_ver.set(a0_ver.untracked() + 1)
+    }
+    if which == 42 {
+      // Dirty an unrelated box on every frame during A0 so damage_count == 1 (stays kept=1).
+      a0_tick.set(if a0_tick.untracked() == "0" { "1" } else { "0" })
+    }
+    if which == 10 {
+      // Precompile without running yet.
+      precompile_sh.v = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.1, 0.2, 0.3, 1.0); }"))
+    }
+    if which == 11 {
+      // First run of precompiled shader (should emit only SHADER_RUN, no PROGRAM).
+      match precompile_sh.v {
+        Some(sh) => {
+          let t = ui::ShaderTarget::new(16, 16)
+          let _ = sh.run(t)
+          precompile_tgt.v = Some(t)
+        }
+        None => ()
+      }
+    }
+    if which == 8 {
+      // Compile 2 extra unused shaders + trigger real atlas reset (full replay).
+      extra_sh_a.v = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(1.0, 0.0, 0.0, 1.0); }"))
+      extra_sh_b.v = ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(0.0, 1.0, 0.0, 1.0); }"))
+      let _ = hostapi::face_add_family(1, "Helvetica")
+      hostapi::face_clear(1)
+    }
+    if which == 9 {
+      // Guest-side layer admission rejects over-budget run cleanly; destroying one allows recovery.
+      budget_ok.v = 0
+      match ui::CustomShader::compile(shader_pass.source()) {
+        Some(sh) => {
+          let t1 = ui::ShaderTarget::new(2048, 2048, float16=true)
+          let t2 = ui::ShaderTarget::new(2048, 2048, float16=true)
+          let t3 = ui::ShaderTarget::new(2048, 2048, float16=true)
+          let t4 = ui::ShaderTarget::new(2048, 2048, float16=true)
+          let ok1 = sh.run(t1)
+          let ok2 = sh.run(t2)
+          let ok3 = sh.run(t3)
+          let ok4 = sh.run(t4)
+          let overflowed = ok1 && ok2 && (!ok3 || !ok4)
+          t1.destroy()
+          let t5 = ui::ShaderTarget::new(2048, 2048, float16=true)
+          let recovered = sh.run(t5)
+          t2.destroy()
+          t3.destroy()
+          t4.destroy()
+          t5.destroy()
+          sh.destroy()
+          if overflowed && recovered { budget_ok.v = 1 }
+        }
+        None => ()
       }
     }
   })

@@ -19,6 +19,7 @@ enum { IV_RELEASED, IV_HIDDEN, IV_CANCELED };
 // Rebinding a surface in the same epoch preserves an earned, untaken receipt.
 // Use a new generation and discard old mappings at disconnect.
 iv_result iv_host_create(uint64_t epoch, uint32_t surface, uint64_t generation, iv_host **out);
+iv_result iv_host_set_abi(iv_host *host, uint32_t abi_version, uint32_t capabilities);
 iv_result iv_host_bind(iv_host *host, uint64_t epoch, uint64_t generation);
 void iv_host_destroy(iv_host *host);
 

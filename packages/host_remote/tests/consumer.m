@@ -2,20 +2,35 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <assert.h>
 #include "../../host/remote/iv_gpu.h"
+#ifdef IV_METAL_TEST_STATS
+extern void iv_gpu_test_shader_stats(iv_gpu *gpu, uint32_t *programs, uint32_t *layers, uint64_t *layer_bytes);
+extern uint64_t iv_gpu_test_ops_applied(iv_gpu *gpu);
+extern void iv_gpu_test_force_next_retire_error(void);
+extern uint32_t iv_gpu_test_quota_stops(void);
+#endif
 
 enum { W = 384, H = 256 };
-static uint8_t packet[IV_MAX_BYTES], pixels[H][W][4];
+static uint8_t packet[IV_MAX_BYTES], pixels[H][W][4], report_buf[IV_REPORT_MAX];
+
+static uint32_t rd32(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32); }
 
 int main(int argc, char **argv) {
   @autoreleasepool {
-    assert(argc == 3);
+    assert(argc == 3 || argc == 4);
+    int v2 = argc == 4 && strcmp(argv[3], "v2") == 0;
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue = [device newCommandQueue];
-    iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = IV_WIRE_V1, .backend = IV_GPU_METAL,
+    iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = v2 ? IV_WIRE_V2 : IV_WIRE_V1,
+      .capabilities = v2 ? IV_CAP_SHADER : 0, .backend = IV_GPU_METAL,
       .epoch = strtoull(argv[1], NULL, 10), .native.metal = {(__bridge void *)device, (__bridge void *)queue}};
     iv_gpu *gpu;
     assert(iv_gpu_create(&d, &gpu) == IV_OK);
-    assert(iv_gpu_bind(gpu, 1, strtoull(argv[2], NULL, 10)) == IV_OK);
+    uint64_t bound_gen[8] = {0};
+    bound_gen[1] = strtoull(argv[2], NULL, 10);
+    assert(iv_gpu_bind(gpu, 1, bound_gen[1]) == IV_OK);
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
         width:W height:H mipmapped:NO];
     desc.storageMode = MTLStorageModeShared;
@@ -24,33 +39,97 @@ int main(int argc, char **argv) {
     uint32_t n;
     int after_drop = 0;
     while (fread(&n, sizeof(n), 1, stdin)) @autoreleasepool {
+      int force_err = v2 && ((n & 0x80000000U) != 0);
+      n &= 0x7fffffffU;
       assert(n <= sizeof(packet) && fread(packet, 1, n, stdin) == n);
+      uint32_t surf = rd32(packet + 32);
+      uint64_t gen = rd64(packet + 40);
+      assert(surf > 0 && surf < 8);
+      if (bound_gen[surf] != gen) {
+        if (bound_gen[surf]) assert(iv_gpu_unbind(gpu, surf, bound_gen[surf]) == IV_OK);
+        assert(iv_gpu_bind(gpu, surf, gen) == IV_OK);
+        bound_gen[surf] = gen;
+      }
+      uint32_t pw = rd32(packet + 76), ph = rd32(packet + 80);
+      if (target.width != pw || target.height != ph) {
+        desc.width = pw;
+        desc.height = ph;
+        target = [device newTextureWithDescriptor:desc];
+      }
       id<MTLCommandBuffer> cb = [queue commandBuffer];
-      iv_gpu_pass pass = {.struct_size = sizeof(pass), .backend = IV_GPU_METAL, .surface = 1,
+      iv_gpu_pass pass = {.struct_size = sizeof(pass), .backend = IV_GPU_METAL, .surface = surf,
                           .native.metal = {(__bridge void *)cb, (__bridge void *)target, NULL}};
       iv_gpu_lease lease;
       iv_result rc = iv_gpu_encode(gpu, &pass, packet, n, &lease);
+      if (v2 && rc == IV_NEED_FULL) {
+        uint8_t status = 0;
+        assert(fwrite(&status, 1, 1, stdout) == 1);
+        fflush(stdout);
+        continue;
+      }
       if (rc != IV_OK) fprintf(stderr, "GPU encode rc=%d\n", rc);
       assert(rc == IV_OK);
       [cb commit];
       [cb waitUntilCompleted];
       assert(cb.status == MTLCommandBufferStatusCompleted);
-      [target getBytes:pixels bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
-      int ink = 0;
-      for (int y = 0; y < 88; y++) for (int x = 0; x < 240; x++)
-        ink += pixels[y][x][0] > 64 && pixels[y][x][1] > 64 && pixels[y][x][2] > 64;
-      fprintf(stderr, "pixels ink=%d red=%d green=%d blue=%d\n", ink, pixels[46][290][2],
-              pixels[180][40][1], pixels[218][40][0]);
-      fprintf(stderr, "glass red=%d outside clip green=%d\n", pixels[190][220][2], pixels[248][40][1]);
-      int moved = after_drop;
-      assert(ink > 80 && pixels[180][40][!moved] > 200 && pixels[218][40][moved] > 200);
-      assert(pixels[190][220][2] > 20 && pixels[248][40][1] == 0);
-      if (lease.epoch == 2 && pixels[46][290][2] == 0) after_drop = 1;
-      uint8_t reply[33];
+      assert(pw <= W && ph <= H);
+      memset(pixels, 0, sizeof(pixels));
+      [target getBytes:pixels bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, pw, ph) mipmapLevel:0];
+#ifdef IV_METAL_TEST_STATS
+      if (force_err) iv_gpu_test_force_next_retire_error();
+#endif
+      assert(iv_gpu_retire(gpu, &lease) == IV_OK);
+      uint32_t rep_len = v2 ? (uint32_t)iv_gpu_take_report(gpu, report_buf, sizeof(report_buf)) : 0;
+      if (!v2) {
+        int ink = 0;
+        for (int y = 0; y < 88; y++) for (int x = 0; x < 240; x++)
+          ink += pixels[y][x][0] > 64 && pixels[y][x][1] > 64 && pixels[y][x][2] > 64;
+        fprintf(stderr, "pixels ink=%d red=%d green=%d blue=%d\n", ink, pixels[46][290][2],
+                pixels[180][40][1], pixels[218][40][0]);
+        fprintf(stderr, "glass red=%d outside clip green=%d\n", pixels[190][220][2], pixels[248][40][1]);
+        int moved = after_drop;
+        assert(ink > 80 && pixels[180][40][!moved] > 200 && pixels[218][40][moved] > 200);
+        assert(pixels[190][220][2] > 20 && pixels[248][40][1] == 0);
+        if (lease.epoch == 2 && pixels[46][290][2] == 0) after_drop = 1;
+      } else {
+        fprintf(stderr, "v2 surf=%u shader(356,36)=(%u,%u,%u,%u) box2(356,112)=(%u,%u,%u,%u) box3(356,192)=(%u,%u,%u,%u) rep=%u\n",
+                surf,
+                pixels[36][356][0], pixels[36][356][1], pixels[36][356][2], pixels[36][356][3],
+                pixels[112][356][0], pixels[112][356][1], pixels[112][356][2], pixels[112][356][3],
+                pixels[192][356][0], pixels[192][356][1], pixels[192][356][2], pixels[192][356][3],
+                rep_len);
+      }
+      uint8_t reply[45];
       CC_SHA256(pixels, sizeof(pixels), reply);
       reply[32] = pixels[46][290][2];
-      assert(iv_gpu_retire(gpu, &lease) == IV_OK);
-      assert(fwrite(reply, 1, sizeof(reply), stdout) == sizeof(reply));
+      memcpy(reply + 33, pixels[36][356], 4);
+      memcpy(reply + 37, pixels[112][356], 4);
+      memcpy(reply + 41, pixels[192][356], 4);
+      if (v2) {
+        uint8_t status = 1;
+        assert(fwrite(&status, 1, 1, stdout) == 1);
+      }
+      size_t out_len = v2 ? 45 : 33;
+      assert(fwrite(reply, 1, out_len, stdout) == out_len);
+      if (v2) {
+        assert(fwrite(&rep_len, sizeof(rep_len), 1, stdout) == 1);
+        if (rep_len) assert(fwrite(report_buf, 1, rep_len, stdout) == rep_len);
+        uint32_t prog_n = 0, layer_n = 0, q_stops = 0;
+        uint64_t layer_b = 0, ops_app = 0;
+#ifdef IV_METAL_TEST_STATS
+        iv_gpu_test_shader_stats(gpu, &prog_n, &layer_n, &layer_b);
+        ops_app = iv_gpu_test_ops_applied(gpu);
+        q_stops = iv_gpu_test_quota_stops();
+#endif
+        assert(fwrite(&prog_n, sizeof(prog_n), 1, stdout) == 1);
+        assert(fwrite(&layer_n, sizeof(layer_n), 1, stdout) == 1);
+        assert(fwrite(&layer_b, sizeof(layer_b), 1, stdout) == 1);
+        assert(fwrite(&ops_app, sizeof(ops_app), 1, stdout) == 1);
+        assert(fwrite(&q_stops, sizeof(q_stops), 1, stdout) == 1);
+        uint8_t a0_px[6][4];
+        for (int k = 0; k < 6; ++k) memcpy(a0_px[k], pixels[222][32 + k * 40], 4);
+        assert(fwrite(a0_px, 1, sizeof(a0_px), stdout) == sizeof(a0_px));
+      }
       fflush(stdout);
     }
     assert(feof(stdin) && iv_gpu_destroy(gpu) == IV_OK);

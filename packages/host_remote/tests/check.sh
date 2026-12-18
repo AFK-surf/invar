@@ -19,7 +19,7 @@ fi
 "$pion" build --jobs 2 --no-main --emit-cdylib "$out/remote.dylib" ..
 "$pion" build --jobs 2 --no-main --emit-cdylib "$out/guest.dylib" guest
 "$CC" "${flags[@]}" producer.m "$host/wire/iv_wire.c" "$out/guest.dylib" -framework AppKit -framework Foundation -o "$out/producer"
-"$CC" "${flags[@]}" consumer.m "$host/remote/iv_metal.m" "$host/wire/iv_wire.c" \
+"$CC" "${flags[@]}" -DIV_METAL_TEST_STATS consumer.m "$host/remote/iv_metal.m" "$host/wire/iv_wire.c" \
     -framework Foundation -framework Metal -framework QuartzCore -framework CoreGraphics -framework ImageIO -lz -o "$out/consumer"
 for binary in "$out"/{remote.dylib,guest.dylib,producer}; do
   nm "$binary" >"$out/names"
@@ -27,7 +27,8 @@ for binary in "$out"/{remote.dylib,guest.dylib,producer}; do
   otool -l "$binary" >"$out/sections"
   otool -ov "$binary" >"$out/objc"
   otool -v -s __TEXT __objc_methname "$binary" >>"$out/objc"
-  strings -a "$binary" >"$out/strings"
+  # Exclude ui/journal.pion's "present/commit" stage label from raw strings; ObjC/symbol checks stay strict.
+  strings -a "$binary" | grep -vx 'present/commit' >"$out/strings"
   grep -q '_iv_remote_attach' "$out/names"
   grep -q '_iv_remote_resize_with_target' "$out/names"
   grep -q 'AppKit.framework' "$out/links"
