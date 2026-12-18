@@ -14,12 +14,12 @@ let glyph_off_pad : Double = 2.0
 let occ_all : Rect = Rect::none()
 let occ_r : Rect = Rect::none()
 
-// kept across runs: non-reentrant 8-double / 16-double scratch arrays overwritten by cross_into / meet_into
+// kept across runs: non-reentrant scratch arrays overwritten by cross_into / meet_into
 let occ_box : FixedArray[Double] = FixedArray::make(8, 0.0)
 let occ_clip : FixedArray[Double] = FixedArray::make(8, 0.0)
-let occ_out : FixedArray[Double] = FixedArray::make(8, 0.0)
 let occ_res : FixedArray[Double] = FixedArray::make(8, 0.0)
-let occ_cand : FixedArray[Double] = FixedArray::make(16, 0.0)
+let occ_cand : FixedArray[Double] = FixedArray::make(20, 0.0)
+let occ_order : FixedArray[Int] = FixedArray::make(4, 0)
 // kept across runs: non-reentrant scratch buffers for cover subtraction (at most cover_most * 4 pieces)
 let occ_sub : FixedArray[Double] = FixedArray::make(cover_most * 4 * 4, 0.0)
 let occ_sub_area : FixedArray[Double] = FixedArray::make(cover_most * 4, 0.0)
@@ -39,6 +39,9 @@ pub fn Damage::occlude(
   w : Double,
   h : Double,
 ) -> (FixedArray[Float], Int) {
+  guard frame_fits(count, inst.length()) else {
+    halt::saying("damage: an instance past its frame", loc="occlude.pion:occlude")
+  }
   if self.unit_at.length() < count {
     self.unit_at = make_ints(count * 2, 0)
     self.hidden = make_bools(count * 2, false)
@@ -88,10 +91,21 @@ pub fn Damage::occlude(
   walk.lens_end = 0
   walk.floor = 0
   walk.crossed = false
+  if count <= 0 {
+    self.occ_units = 0
+    self.occ_pieces = count
+    self.occ_ok = true
+    return (inst, count)
+  }
+  let ip = fixed_array_data_ptr(inst)
   let mut k = 0
   let mut o = 0
   while k < count {
-    let kv = inst[o + 5]
+    guard k >= 0 else {
+      halt::saying("damage: invalid instance span", loc="occlude.pion:occlude")
+    }
+    let bytes = k.to_int64() * 256L
+    let kv = Float::from_bits(ptr_read_i32(ip, bytes + 20L))
     let kind = (kv + f_half).to_int()
     if kind == 12 {
       break
@@ -102,24 +116,20 @@ pub fn Damage::occlude(
     let at = units
     units += 1
     if kind < 8 || (kind != 8 && kind != 13 && kind != 14 && kind != 15) {
-      if !open && kind == 0 && inst[o + 11] == f1 && inst[o + 2].to_double() * inst[o + 3].to_double() >= least {
+      if !open && kind == 0 && Float::from_bits(ptr_read_i32(ip, bytes + 44L)) == f1 && Float::from_bits(ptr_read_i32(ip, bytes + 8L)).to_double() * Float::from_bits(ptr_read_i32(ip, bytes + 12L)).to_double() >= least {
         last = at
       } else if kind == 1 && !open && glyphs_off && !glass_met {
         // (where it is asked first: most glyphs are in the window)
-        let x = inst[o]
-        let y = inst[o + 1]
-        let gw = inst[o + 2]
-        let gh = inst[o + 3]
+        let x = Float::from_bits(ptr_read_i32(ip, bytes))
+        let y = Float::from_bits(ptr_read_i32(ip, bytes + 4L))
+        let gw = Float::from_bits(ptr_read_i32(ip, bytes + 8L))
+        let gh = Float::from_bits(ptr_read_i32(ip, bytes + 12L))
         if x > off_x || y > off_y || x + gw < off_lo || y + gh < off_lo {
           // (drawn within its rect alone: not turned (32), tagged or adaptive (20..23: reading or read by what is
           // under it), its size not negative nor not a number; on every renderer kind 1 has no grow (apple_render.m,
           // gles_render.h, win_render.cpp, web/host.js), its clip (16..19) and fades (52..59) only taking from it)
-          let marks = inst[o + 20].reinterpret_as_int() |
-          inst[o + 21].reinterpret_as_int() |
-          inst[o + 22].reinterpret_as_int() |
-          inst[o + 23].reinterpret_as_int() |
-          inst[o + 32].reinterpret_as_int()
-          if marks == 0 && gw >= f0 && gh >= f0 {
+          let marks = ptr_read_i64(ip, bytes + 80L) | ptr_read_i64(ip, bytes + 88L)
+          if marks == 0L && ptr_read_i32(ip, bytes + 128L) == 0 && gw >= f0 && gh >= f0 {
             hidden[at] = true
             off += 1
           }
@@ -149,20 +159,17 @@ pub fn Damage::occlude(
         let is_layered = open || walk.crossed || walk.depth != walk.floor || walk.lens_end > k
         layered_at[at] = is_layered
         if !is_layered && glyphs_off && !glass_met && !reads && self.hideable(inst, k, 13) &&
-        !self.group_has_layers_or_lens(gid, 0) && !self.group_has_inked(gid, 0) && !self.group_has_unhideable(gid, 0) {
+        !self.group_has(gid, 0, group_shape | group_ink) {
           let rr = occ_r
           rr.clear()
           self.reach_of(inst, k, rr)
-          rr.x0 = dmax(rr.x0, 0.0)
-          rr.y0 = dmax(rr.y0, 0.0)
-          rr.x1 = dmin(rr.x1, w)
-          rr.y1 = dmin(rr.y1, h)
+          rr.clip_window(w, h)
           if rr.empty() {
             hidden[at] = true
             off += step
           }
         }
-        if !hidden[at] && !is_layered && inst[o + 11] == f0 && !reads && self.group_has_large_cover(gid, least, 0) {
+        if !hidden[at] && !is_layered && Float::from_bits(ptr_read_i32(ip, bytes + 44L)) == f0 && !reads && self.group_has_large_cover(gid, least, 0) {
           last = at
         }
         k += step
@@ -214,10 +221,8 @@ pub fn Damage::occlude(
   let mut covers = 0
   let mut hid = off
   let mut inked_above = false
-  let mut all_x0 = 1.0e18
-  let mut all_y0 = 1.0e18
-  let mut all_x1 = -1.0e18
-  let mut all_y1 = -1.0e18
+  let all = occ_all
+  all.clear()
   let r = occ_r
   r.clear()
   let mut u = last
@@ -229,7 +234,8 @@ pub fn Damage::occlude(
     }
     let k = unit_at[u]
     let o = k * inst_size
-    let kind = (inst[o + 5] + f_half).to_int()
+    let bytes = k.to_int64() * 256L
+    let kind = (Float::from_bits(ptr_read_i32(ip, bytes + 20L)) + f_half).to_int()
     if kind == 14 || kind == 15 {
       u -= 1
       continue
@@ -241,22 +247,19 @@ pub fn Damage::occlude(
       let in_bounds = if kind == 13 {
         true
       } else {
-        let ix = inst[o].to_double()
-        let iy = inst[o + 1].to_double()
-        ix >= all_x0 && iy >= all_y0 && ix + inst[o + 2].to_double() <= all_x1 && iy + inst[o + 3].to_double() <= all_y1
+        let ix = Float::from_bits(ptr_read_i32(ip, bytes)).to_double()
+        let iy = Float::from_bits(ptr_read_i32(ip, bytes + 4L)).to_double()
+        ix >= all.x0 && iy >= all.y0 && ix + Float::from_bits(ptr_read_i32(ip, bytes + 8L)).to_double() <= all.x1 && iy + Float::from_bits(ptr_read_i32(ip, bytes + 12L)).to_double() <= all.y1
       }
       if in_bounds && (kind == 0 || kind == 1 || (self.hideable(inst, k, kind) && !(is_glass(kind) && inked_above))) {
         r.clear()
         if is_glass(kind) {
           glass_write_reach(inst, k, r)
         } else {
-          self.reach_of(inst, k, r)
+          self.reach_kind(inst, k, kind, r, false)
         }
-        r.x0 = dmax(r.x0, 0.0)
-        r.y0 = dmax(r.y0, 0.0)
-        r.x1 = dmin(r.x1, w)
-        r.y1 = dmin(r.y1, h)
-        if !r.empty() && self.covered(covers, r) {
+        r.clip_window(w, h)
+        if !r.empty() && covered_in(self.covers, covers, r) {
           hidden[u] = true
           hid += 1
           u -= 1
@@ -264,110 +267,61 @@ pub fn Damage::occlude(
         }
         if kind == 13 && !r.empty() && !inked_above {
           let gid = inst[o + 12].to_int()
-          if !self.reads_under(gid, 0) && !self.group_has_layers_or_lens(gid, 0) && !self.group_has_unhideable(gid, 0) &&
-          !self.group_has_local_rot(gid, 0) {
-            let has_cut = !(inst[o + 16] == f0 && inst[o + 17] == f0 && inst[o + 18] == f0 && inst[o + 19] == f0)
-            let bx0 = if has_cut { dmax(inst[o + 16].to_double(), 0.0) } else { 0.0 }
-            let by0 = if has_cut { dmax(inst[o + 17].to_double(), 0.0) } else { 0.0 }
-            let bx1 = if has_cut { dmin(inst[o + 18].to_double(), w) } else { w }
-            let by1 = if has_cut { dmin(inst[o + 19].to_double(), h) } else { h }
-            let mut ex0 = bx0
-            let mut ey0 = by0
-            let mut ex1 = bx1
-            let mut ey1 = by1
-            let c = self.covers
-            for j in 0..<covers {
-              let co = j * 4
-              let cx0 = c[co]
-              let cy0 = c[co + 1]
-              let cx1 = c[co + 2]
-              let cy1 = c[co + 3]
-              if cy0 <= ey0 && cy1 >= ey1 {
-                if cx0 <= ex0 && cx1 > ex0 { ex0 = dmin(ex1, cx1) }
-                if cx1 >= ex1 && cx0 < ex1 { ex1 = dmax(ex0, cx0) }
-              }
-              if cx0 <= ex0 && cx1 >= ex1 {
-                if cy0 <= ey0 && cy1 > ey0 { ey0 = dmin(ey1, cy1) }
-                if cy1 >= ey1 && cy0 < ey1 { ey1 = dmax(ey0, cy0) }
-              }
-            }
-            if ex1 <= ex0 || ey1 <= ey0 {
+          if !self.group_has(gid, 0, group_backdrop | group_shape | group_rotation) {
+            let exposed = occ_glass
+            exposed_bounds(inst, o, self.covers, covers, w, h, exposed)
+            if exposed.x1 <= exposed.x0 || exposed.y1 <= exposed.y0 {
               hidden[u] = true
               hid += 1
               u -= 1
               continue
             }
-            if (ex0 > r.x0 || ey0 > r.y0 || ex1 < r.x1 || ey1 < r.y1) && span_of(inst, k) >= 8 {
+            if (exposed.x0 > r.x0 || exposed.y0 > r.y0 || exposed.x1 < r.x1 || exposed.y1 < r.y1) && span_of(inst, k) >= 8 {
               self.occ_clip_u.push(u)
-              self.occ_clip_r.push(ex0.to_float())
-              self.occ_clip_r.push(ey0.to_float())
-              self.occ_clip_r.push(ex1.to_float())
-              self.occ_clip_r.push(ey1.to_float())
+              self.occ_clip_r.push(exposed.x0.to_float())
+              self.occ_clip_r.push(exposed.y0.to_float())
+              self.occ_clip_r.push(exposed.x1.to_float())
+              self.occ_clip_r.push(exposed.y1.to_float())
               self.occ_clipped += 1
             }
           }
         }
       }
     }
-    if (kind == 5 || kind == 6) && inst[o + 20] < f0 {
+    if (kind == 5 || kind == 6) && Float::from_bits(ptr_read_i32(ip, bytes + 80L)) < f0 {
       inked_above = false
-    } else if inst_inked(inst, o, kind) {
-      inked_above = true
-    } else if (kind == 13 && self.group_has_inked(inst[o + 12].to_int(), 0)) ||
-    (kind == 8 && self.lens_has_inked(inst, k, pieces)) {
-      inked_above = true
+    } else if !inked_above {
+      inked_above = kind == 7 || (Float::from_bits(ptr_read_i32(ip, bytes + 92L)) != f0 && inst_inked(inst, o, kind)) ||
+      (kind == 13 && self.group_has(inst[o + 12].to_int(), 0, group_ink)) ||
+      (kind == 8 && self.lens_has_inked(inst, k, pieces))
+    }
+    if kind == 1 {
+      u -= 1
+      continue
     }
     if kind == 0 {
-      if !layered && inst[o + 11] == f1 && !(inst[o + 2].to_double() * inst[o + 3].to_double() < least) {
+      if !layered && Float::from_bits(ptr_read_i32(ip, bytes + 44L)) == f1 && !(Float::from_bits(ptr_read_i32(ip, bytes + 8L)).to_double() * Float::from_bits(ptr_read_i32(ip, bytes + 12L)).to_double() < least) {
         let was = self.cover_log.length()
         covers = self.cover_add(inst, k, w, h, covers)
         if self.cover_log.length() != was {
-          let all = occ_all
-          all.clear()
-          for j in 0..<covers {
-            let c = j * 4
-            all.add(self.covers[c], self.covers[c + 1], self.covers[c + 2], self.covers[c + 3])
-          }
-          all_x0 = all.x0
-          all_y0 = all.y0
-          all_x1 = all.x1
-          all_y1 = all.y1
+          refresh_cover_bounds(all, self.covers, covers)
         }
       }
-    } else if is_glass(kind) || ((kind == 2 || kind == 10 || kind == 11 || kind == 18) && inst[o + 23] < f0) {
+    } else if is_glass(kind) || ((kind == 2 || kind == 10 || kind == 11 || kind == 18) && Float::from_bits(ptr_read_i32(ip, bytes + 92L)) < f0) {
       if covers > 0 {
         let g = occ_glass
         g.clear()
         if glass_capture_box(inst, k, g) {
-          if !g.empty() && g.x0 < all_x1 && all_x0 < g.x1 && g.y0 < all_y1 && all_y0 < g.y1 {
+          if !g.empty() && g.x0 < all.x1 && all.x0 < g.x1 && g.y0 < all.y1 && all.y0 < g.y1 {
             let was = self.cover_log.length()
             covers = self.cover_sub(covers, g, w, h)
             if self.cover_log.length() != was {
-              if covers == 0 {
-                all_x0 = 1.0e18
-                all_y0 = 1.0e18
-                all_x1 = -1.0e18
-                all_y1 = -1.0e18
-              } else {
-                let all = occ_all
-                all.clear()
-                for j in 0..<covers {
-                  let c = j * 4
-                  all.add(self.covers[c], self.covers[c + 1], self.covers[c + 2], self.covers[c + 3])
-                }
-                all_x0 = all.x0
-                all_y0 = all.y0
-                all_x1 = all.x1
-                all_y1 = all.y1
-              }
+              refresh_cover_bounds(all, self.covers, covers)
             }
           }
         } else {
           covers = 0
-          all_x0 = 1.0e18
-          all_y0 = 1.0e18
-          all_x1 = -1.0e18
-          all_y1 = -1.0e18
+          all.clear()
           self.cover_logged_clear()
         }
       }
@@ -376,13 +330,10 @@ pub fn Damage::occlude(
       inked_above = true
       if covers > 0 {
         covers = 0
-        all_x0 = 1.0e18
-        all_y0 = 1.0e18
-        all_x1 = -1.0e18
-        all_y1 = -1.0e18
+        all.clear()
         self.cover_logged_clear()
       }
-    } else if kind == 13 && !layered && inst[o + 11] == f0 {
+    } else if kind == 13 && !layered && Float::from_bits(ptr_read_i32(ip, bytes + 44L)) == f0 {
       let gid = inst[o + 12].to_int()
       if self.group_has_large_cover(gid, least, 0) {
         let h0 = inst[o + 16].to_double()
@@ -398,8 +349,8 @@ pub fn Damage::occlude(
           gid,
           inst[o + 13].to_int(),
           eff_span,
-          inst[o].to_double(),
-          inst[o + 1].to_double(),
+          Float::from_bits(ptr_read_i32(ip, bytes)).to_double(),
+          Float::from_bits(ptr_read_i32(ip, bytes + 4L)).to_double(),
           has_cut,
           h0,
           h1,
@@ -411,16 +362,7 @@ pub fn Damage::occlude(
           0,
         )
         if self.cover_log.length() != was {
-          let all = occ_all
-          all.clear()
-          for j in 0..<covers {
-            let c = j * 4
-            all.add(self.covers[c], self.covers[c + 1], self.covers[c + 2], self.covers[c + 3])
-          }
-          all_x0 = all.x0
-          all_y0 = all.y0
-          all_x1 = all.x1
-          all_y1 = all.y1
+          refresh_cover_bounds(all, self.covers, covers)
         }
       }
     }
@@ -477,24 +419,13 @@ pub fn Damage::occlude_moved(
       if inst[k * inst_size + 11] == f0 && self.group_has_large_cover(gid, w * h * cover_least, 0) {
         return None
       }
-      let log = self.cover_log
-      let mut e = 0
-      while e + 5 < log.length() {
-        if log[e].to_int() == u && log[e + 1].to_int() >= 0 {
-          return None
-        }
-        e += 6
-      }
+      if self.logged_cover(u) { return None }
       let mut hide = false
       if !self.layered[u] && self.hideable(inst, k, 13) {
         r.clear()
         self.reach_of(inst, k, r)
-        r.x0 = dmax(r.x0, 0.0)
-        r.y0 = dmax(r.y0, 0.0)
-        r.x1 = dmin(r.x1, w)
-        r.y1 = dmin(r.y1, h)
-        if r.empty() && !self.reads_under(gid, 0) && !self.group_has_layers_or_lens(gid, 0) &&
-        !self.group_has_inked(gid, 0) && !self.group_has_unhideable(gid, 0) {
+        r.clip_window(w, h)
+        if r.empty() && !self.group_has(gid, 0, group_backdrop | group_shape | group_ink) {
           return None
         }
         if u <= self.occ_last {
@@ -502,35 +433,10 @@ pub fn Damage::occlude_moved(
           if n > 0 && !r.empty() {
             if covered_in(self.replay, n, r) {
               hide = true
-            } else if !self.reads_under(gid, 0) && !self.group_has_layers_or_lens(gid, 0) && !self.group_has_unhideable(gid, 0) &&
-            !self.group_has_local_rot(gid, 0) {
-              let ko = k * inst_size
-              let has_cut = !(inst[ko + 16] == f0 && inst[ko + 17] == f0 && inst[ko + 18] == f0 && inst[ko + 19] == f0)
-              let bx0 = if has_cut { dmax(inst[ko + 16].to_double(), 0.0) } else { 0.0 }
-              let by0 = if has_cut { dmax(inst[ko + 17].to_double(), 0.0) } else { 0.0 }
-              let bx1 = if has_cut { dmin(inst[ko + 18].to_double(), w) } else { w }
-              let by1 = if has_cut { dmin(inst[ko + 19].to_double(), h) } else { h }
-              let mut ex0 = bx0
-              let mut ey0 = by0
-              let mut ex1 = bx1
-              let mut ey1 = by1
-              let c = self.replay
-              for j in 0..<n {
-                let co = j * 4
-                let cx0 = c[co]
-                let cy0 = c[co + 1]
-                let cx1 = c[co + 2]
-                let cy1 = c[co + 3]
-                if cy0 <= ey0 && cy1 >= ey1 {
-                  if cx0 <= ex0 && cx1 > ex0 { ex0 = dmin(ex1, cx1) }
-                  if cx1 >= ex1 && cx0 < ex1 { ex1 = dmax(ex0, cx0) }
-                }
-                if cx0 <= ex0 && cx1 >= ex1 {
-                  if cy0 <= ey0 && cy1 > ey0 { ey0 = dmin(ey1, cy1) }
-                  if cy1 >= ey1 && cy0 < ey1 { ey1 = dmax(ey0, cy0) }
-                }
-              }
-              if ex1 <= ex0 || ey1 <= ey0 || ((ex0 > r.x0 || ey0 > r.y0 || ex1 < r.x1 || ey1 < r.y1) && span_of(inst, k) >= 8) {
+            } else if !self.group_has(gid, 0, group_backdrop | group_shape | group_rotation) {
+              let exposed = occ_glass
+              exposed_bounds(inst, k * inst_size, self.replay, n, w, h, exposed)
+              if exposed.x1 <= exposed.x0 || exposed.y1 <= exposed.y0 || ((exposed.x0 > r.x0 || exposed.y0 > r.y0 || exposed.x1 < r.x1 || exposed.y1 < r.y1) && span_of(inst, k) >= 8) {
                 return None
               }
             }
@@ -539,7 +445,7 @@ pub fn Damage::occlude_moved(
       }
       if hide != hidden[u] {
         let gid = inst[k * inst_size + 12].to_int()
-        if self.reads_under(gid, 0) || self.group_has_inked(gid, 0) {
+        if self.group_has(gid, 0, group_backdrop | group_ink) {
           return None
         }
         hidden[u] = hide
@@ -558,24 +464,14 @@ pub fn Damage::occlude_moved(
         Some(v) => v
         None => return None
       }
-      let log = self.cover_log
-      let mut e = 0
-      while e + 5 < log.length() {
-        if log[e].to_int() == u && log[e + 1].to_int() >= 0 {
-          return None
-        }
-        e += 6
-      }
+      if self.logged_cover(u) { return None }
       let mut hide = false
       if u <= self.occ_last && !self.layered[u] && self.hideable(inst, k, kind) {
         let n = self.covers_at(u)
         if n > 0 {
           r.clear()
           self.reach_of(inst, k, r)
-          r.x0 = dmax(r.x0, 0.0)
-          r.y0 = dmax(r.y0, 0.0)
-          r.x1 = dmin(r.x1, w)
-          r.y1 = dmin(r.y1, h)
+          r.clip_window(w, h)
           if !r.empty() && covered_in(self.replay, n, r) {
             hide = true
           }
@@ -661,6 +557,18 @@ fn Damage::covers_at(self : Damage, u : Int) -> Int {
     e += 6
   }
   n
+}
+
+fn Damage::logged_cover(self : Damage, u : Int) -> Bool {
+  let log = self.cover_log
+  let mut e = 0
+  while e + 5 < log.length() {
+    if log[e].to_int() == u && log[e + 1].to_int() >= 0 {
+      return true
+    }
+    e += 6
+  }
+  false
 }
 
 fn covered_in(c : FixedArray[Double], n : Int, r : Rect) -> Bool {
@@ -1001,84 +909,31 @@ fn Damage::cover_sub(self : Damage, n : Int, g : Rect, w : Double, h : Double) -
   keep
 }
 
+let group_backdrop : Int = 1
+let group_ink : Int = 2
+let group_shape : Int = 4
+let group_rotation : Int = 8
+
 fn Damage::reads_under(self : Damage, id : Int, depth : Int) -> Bool {
-  match self.groups.get(id) {
-    Some(g) => {
-      if g.is_glass || g.has_bare_adaptive || depth > group_depth {
-        return true
-      }
-      for h in g.heads {
-        if self.reads_under(h.id, depth + 1) {
-          return true
-        }
-      }
-      false
-    }
-    None => true
-  }
+  self.group_has(id, depth, group_backdrop)
 }
 
-fn Damage::group_has_inked(self : Damage, id : Int, depth : Int) -> Bool {
-  match self.groups.get(id) {
-    Some(g) => {
-      if g.has_inked || g.is_glass || depth > group_depth {
-        return true
-      }
-      for h in g.heads {
-        if self.group_has_inked(h.id, depth + 1) {
-          return true
-        }
-      }
-      false
-    }
-    None => true
+// Check the properties needed by this occlusion decision in one walk.
+// Geometry queries stop at the depth limit; backdrop and ink include that level.
+fn Damage::group_has(self : Damage, id : Int, depth : Int, flags : Int) -> Bool {
+  if depth > group_depth || (depth == group_depth && (flags & (group_shape | group_rotation)) != 0) {
+    return true
   }
-}
-
-fn Damage::group_has_layers_or_lens(self : Damage, id : Int, depth : Int) -> Bool {
   match self.groups.get(id) {
     Some(g) => {
-      if !g.layers.is_empty() || depth >= group_depth {
+      if ((flags & group_backdrop) != 0 && (g.is_glass || g.has_bare_adaptive)) ||
+      ((flags & group_ink) != 0 && (g.is_glass || g.has_inked)) ||
+      ((flags & group_shape) != 0 && (g.has_unhideable || !g.layers.is_empty())) ||
+      ((flags & group_rotation) != 0 && g.has_local_rot) {
         return true
       }
       for h in g.heads {
-        if self.group_has_layers_or_lens(h.id, depth + 1) {
-          return true
-        }
-      }
-      false
-    }
-    None => true
-  }
-}
-
-fn Damage::group_has_unhideable(self : Damage, id : Int, depth : Int) -> Bool {
-  match self.groups.get(id) {
-    Some(g) => {
-      if g.has_unhideable || depth >= group_depth {
-        return true
-      }
-      for h in g.heads {
-        if self.group_has_unhideable(h.id, depth + 1) {
-          return true
-        }
-      }
-      false
-    }
-    None => true
-  }
-}
-
-fn Damage::group_has_local_rot(self : Damage, id : Int, depth : Int) -> Bool {
-  match self.groups.get(id) {
-    Some(g) => {
-      if g.has_local_rot || depth >= group_depth {
-        return true
-      }
-      for h in g.heads {
-        if self.group_has_local_rot(h.id, depth + 1) {
-          return true
-        }
+        if self.group_has(h.id, depth + 1, flags) { return true }
       }
       false
     }
@@ -1111,6 +966,13 @@ fn Damage::group_has_large_cover(self : Damage, id : Int, least : Double, depth 
   }
 }
 
+fn move_clip_edges(a : FixedArray[Float], o : Int, mask : Int, dx : Float, dy : Float) -> Unit {
+  if (mask & 1) != 0 { a[o] += dx }
+  if (mask & 2) != 0 { a[o + 1] += dy }
+  if (mask & 4) != 0 { a[o + 2] += dx }
+  if (mask & 8) != 0 { a[o + 3] += dy }
+}
+
 fn Damage::emit_group_cover(
   self : Damage,
   cov : GroupCover,
@@ -1133,18 +995,9 @@ fn Damage::emit_group_cover(
   tmp[1] = tmp[1] + dyf
   let m = cov.moves
   if m != 0 {
-    if (m & 1) != 0 { tmp[16] = tmp[16] + dxf }
-    if (m & 2) != 0 { tmp[17] = tmp[17] + dyf }
-    if (m & 4) != 0 { tmp[18] = tmp[18] + dxf }
-    if (m & 8) != 0 { tmp[19] = tmp[19] + dyf }
-    if (m & 16) != 0 { tmp[40] = tmp[40] + dxf }
-    if (m & 32) != 0 { tmp[41] = tmp[41] + dyf }
-    if (m & 64) != 0 { tmp[42] = tmp[42] + dxf }
-    if (m & 128) != 0 { tmp[43] = tmp[43] + dyf }
-    if (m & 16384) != 0 { tmp[60] = tmp[60] + dxf }
-    if (m & 32768) != 0 { tmp[61] = tmp[61] + dyf }
-    if (m & 65536) != 0 { tmp[62] = tmp[62] + dxf }
-    if (m & 131072) != 0 { tmp[63] = tmp[63] + dyf }
+    move_clip_edges(tmp, 16, m, dxf, dyf)
+    move_clip_edges(tmp, 40, m >> 4, dxf, dyf)
+    move_clip_edges(tmp, 60, m >> 14, dxf, dyf)
   }
   if has_cut {
     let h0f = h0.to_float()
@@ -1276,7 +1129,7 @@ fn Damage::lens_has_inked(self : Damage, a : FixedArray[Float], k : Int, pieces 
   while c < end && c < pieces {
     let co = c * inst_size
     let kind = (a[co + 5] + f_half).to_int()
-    if inst_inked(a, co, kind) || (kind == 13 && self.group_has_inked(a[co + 12].to_int(), 0)) {
+    if inst_inked(a, co, kind) || (kind == 13 && self.group_has(a[co + 12].to_int(), 0, group_ink)) {
       return true
     }
     c += if kind == 13 { dmax(a[co + 14].to_double(), 1.0).to_int() } else { 1 }
@@ -1284,29 +1137,70 @@ fn Damage::lens_has_inked(self : Damage, a : FixedArray[Float], k : Int, pieces 
   false
 }
 
-fn Damage::covered(self : Damage, n : Int, r : Rect) -> Bool {
-  let c = self.covers
-  for j in 0..<n {
-    let o = j * 4
-    if r.x0 >= c[o] && r.y0 >= c[o + 1] && r.x1 <= c[o + 2] && r.y1 <= c[o + 3] {
-      return true
+fn Rect::clip_window(self : Rect, w : Double, h : Double) -> Unit {
+  self.x0 = dmax(self.x0, 0.0)
+  self.y0 = dmax(self.y0, 0.0)
+  self.x1 = dmin(self.x1, w)
+  self.y1 = dmin(self.y1, h)
+}
+
+// Trim the header clip in the same cover order for live and replayed occlusion.
+fn exposed_bounds(inst : FixedArray[Float], o : Int, c : FixedArray[Double], covers : Int, w : Double, h : Double, into : Rect) -> Unit {
+  let has_cut = !(inst[o + 16] == f0 && inst[o + 17] == f0 && inst[o + 18] == f0 && inst[o + 19] == f0)
+  let mut ex0 = if has_cut { dmax(inst[o + 16].to_double(), 0.0) } else { 0.0 }
+  let mut ey0 = if has_cut { dmax(inst[o + 17].to_double(), 0.0) } else { 0.0 }
+  let mut ex1 = if has_cut { dmin(inst[o + 18].to_double(), w) } else { w }
+  let mut ey1 = if has_cut { dmin(inst[o + 19].to_double(), h) } else { h }
+  for j in 0..<covers {
+    let co = j * 4
+    let cx0 = c[co]
+    let cy0 = c[co + 1]
+    let cx1 = c[co + 2]
+    let cy1 = c[co + 3]
+    if cy0 <= ey0 && cy1 >= ey1 {
+      if cx0 <= ex0 && cx1 > ex0 { ex0 = dmin(ex1, cx1) }
+      if cx1 >= ex1 && cx0 < ex1 { ex1 = dmax(ex0, cx0) }
+    }
+    if cx0 <= ex0 && cx1 >= ex1 {
+      if cy0 <= ey0 && cy1 > ey0 { ey0 = dmin(ey1, cy1) }
+      if cy1 >= ey1 && cy0 < ey1 { ey1 = dmax(ey0, cy0) }
     }
   }
-  false
+  into.x0 = ex0
+  into.y0 = ey0
+  into.x1 = ex1
+  into.y1 = ey1
+}
+
+fn refresh_cover_bounds(all : Rect, covers : FixedArray[Double], n : Int) -> Unit {
+  all.clear()
+  for j in 0..<n {
+    let c = j * 4
+    all.add(covers[c], covers[c + 1], covers[c + 2], covers[c + 3])
+  }
+}
+
+// Float compares both signs of zero equal. Mask the signs after combining the marks.
+fn zero_quad(p : Ptr, off : Int64) -> Bool {
+  ((ptr_read_i64(p, off) | ptr_read_i64(p, off + 8L)) & 0x7fffffff7fffffffL) == 0L
+}
+
+fn solid_cover(p : Ptr, off : Int64) -> Bool {
+  if ptr_read_i32(p, off + 44L) != 0x3f800000 { return false }
+  let marks = ptr_read_i32(p, off + 28L) | ptr_read_i32(p, off + 128L) |
+  ptr_read_i32(p, off + 84L) | ptr_read_i32(p, off + 88L) | ptr_read_i32(p, off + 92L) |
+  ptr_read_i32(p, off + 212L) | ptr_read_i32(p, off + 220L) | ptr_read_i32(p, off + 228L) | ptr_read_i32(p, off + 236L)
+  (marks & 0x7fffffff) == 0
 }
 
 fn Damage::cover_add(self : Damage, a : FixedArray[Float], k : Int, w : Double, h : Double, n : Int) -> Int {
+  guard k >= 0 && k < a.length() / inst_size else {
+    halt::saying("damage: an instance past its frame", loc="occlude.pion:cover_add")
+  }
   let o = k * inst_size
-  let solid = a[o + 11] == f1 &&
-  a[o + 7] == f0 &&
-  a[o + 32] == f0 &&
-  a[o + 21] == f0 &&
-  a[o + 22] == f0 &&
-  a[o + 23] == f0 &&
-  a[o + 53] == f0 &&
-  a[o + 55] == f0 &&
-  a[o + 57] == f0 &&
-  a[o + 59] == f0
+  let ip = fixed_array_data_ptr(a)
+  let bytes = k.to_int64() * 256L
+  let solid = solid_cover(ip, bytes)
   let aw = a[o + 2].to_double()
   let ah = a[o + 3].to_double()
   if !solid || aw * ah < w * h * cover_least {
@@ -1332,50 +1226,20 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Float], k : Int, w : Double, 
   // (its square cut, hard; then its first rounded shape, whole, where it has one: 60-63, its corners 24-27)
   cross_into(occ_clip, a[o + 16].to_double(), a[o + 17].to_double(), a[o + 18].to_double(), a[o + 19].to_double(), 0.0, 0.0, 0.0, 0.0, 0.0, w, h)
   meet_into(occ_res, occ_box, occ_clip)
-  if a[o + 24] > f0 || a[o + 25] > f0 || a[o + 26] > f0 || a[o + 27] > f0 {
-    cross_into(
-      occ_clip,
-      a[o + 60].to_double(),
-      a[o + 61].to_double(),
-      a[o + 62].to_double(),
-      a[o + 63].to_double(),
-      a[o + 24].to_double(),
-      a[o + 25].to_double(),
-      a[o + 26].to_double(),
-      a[o + 27].to_double(),
-      reach_pad,
-      w,
-      h,
-    )
-    meet_into(occ_box, occ_res, occ_clip)
-    for j in 0..<8 {
-      occ_res[j] = occ_box[j]
-    }
-  }
-  // An instance carrying a negative-radius exclusion clip (`View::clip_out`) has a hole punched through it:
-  // conservatively never treat it as a solid occluder.
+  // A negative outer radius is an exclusion clip: the hole cannot cover anything.
   if a[o + 44] < f0 || a[o + 45] < f0 || a[o + 46] < f0 || a[o + 47] < f0 {
     return n
   }
-  let cores = if a[o + 44] > f0 || a[o + 45] > f0 || a[o + 46] > f0 || a[o + 47] > f0 {
-    cross_into(
-      occ_out,
-      a[o + 40].to_double(),
-      a[o + 41].to_double(),
-      a[o + 42].to_double(),
-      a[o + 43].to_double(),
-      a[o + 44].to_double(),
-      a[o + 45].to_double(),
-      a[o + 46].to_double(),
-      a[o + 47].to_double(),
-      reach_pad,
-      w,
-      h,
-    )
-    meet_into(occ_box, occ_res, occ_out)
-    occ_box
-  } else {
-    occ_res
+  let cores = occ_res
+  for pass in 0..<2 {
+    let radii = o + (if pass == 0 { 24 } else { 44 })
+    if a[radii] > f0 || a[radii + 1] > f0 || a[radii + 2] > f0 || a[radii + 3] > f0 {
+      let box = o + (if pass == 0 { 60 } else { 40 })
+      cross_into(occ_clip, a[box].to_double(), a[box + 1].to_double(), a[box + 2].to_double(), a[box + 3].to_double(),
+        a[radii].to_double(), a[radii + 1].to_double(), a[radii + 2].to_double(), a[radii + 3].to_double(), reach_pad, w, h)
+      // meet_into finishes all intersections in occ_cand before writing the result.
+      meet_into(cores, cores, occ_clip)
+    }
   }
   let mut n = n
   for idx in 0..<2 {
@@ -1422,33 +1286,10 @@ pub fn inst_covers_window(a : FixedArray[Float], k : Int, w : Double, h : Double
   if (a[o + 5] + f_half).to_int() != 0 {
     return false
   }
-  let solid = a[o + 11] == f1 &&
-  a[o + 7] == f0 &&
-  a[o + 32] == f0 &&
-  a[o + 21] == f0 &&
-  a[o + 22] == f0 &&
-  a[o + 23] == f0 &&
-  a[o + 53] == f0 &&
-  a[o + 55] == f0 &&
-  a[o + 57] == f0 &&
-  a[o + 59] == f0
-  if !solid {
+  let ip = fixed_array_data_ptr(a)
+  let bytes = k.to_int64() * 256L
+  if !solid_cover(ip, bytes) || !zero_quad(ip, bytes + 96L) || !zero_quad(ip, bytes + 144L) || !zero_quad(ip, bytes + 176L) {
     return false
-  }
-  for j in 24..<28 {
-    if a[o + j] != f0 {
-      return false
-    }
-  }
-  for j in 36..<40 {
-    if a[o + j] != f0 {
-      return false
-    }
-  }
-  for j in 44..<48 {
-    if a[o + j] != f0 {
-      return false
-    }
   }
   let ax = a[o].to_double()
   let ay = a[o + 1].to_double()
@@ -1465,7 +1306,7 @@ pub fn inst_covers_window(a : FixedArray[Float], k : Int, w : Double, h : Double
   a[o + 19].to_double() >= h &&
   // (its outer clip, where it has one, over the whole window too)
   (
-    (a[o + 40] == f0 && a[o + 41] == f0 && a[o + 42] == f0 && a[o + 43] == f0) ||
+    zero_quad(ip, bytes + 160L) ||
     (
       a[o + 40].to_double() <= 0.0 &&
       a[o + 41].to_double() <= 0.0 &&
@@ -1529,10 +1370,7 @@ fn cross_into(
 /// ties select the exact same cover pair bit-for-bit.
 fn meet_into(out : FixedArray[Double], a : FixedArray[Double], b : FixedArray[Double]) -> Unit {
   let c = occ_cand
-  let mut a0 = 0.0
-  let mut a1 = 0.0
-  let mut a2 = 0.0
-  let mut a3 = 0.0
+  let order = occ_order
   for p in 0..<4 {
     let ai = (p >> 1) * 4
     let bi = (p & 1) * 4
@@ -1540,56 +1378,29 @@ fn meet_into(out : FixedArray[Double], a : FixedArray[Double], b : FixedArray[Do
     let y0 = dmax(a[ai + 1], b[bi + 1])
     let x1 = dmin(a[ai + 2], b[bi + 2])
     let y1 = dmin(a[ai + 3], b[bi + 3])
-    let co = p * 4
+    let co = p * 5
+    order[p] = co
     c[co] = x0
     c[co + 1] = y0
     c[co + 2] = x1
     c[co + 3] = y1
-    let area = if x1 <= x0 || y1 <= y0 { 0.0 } else { (x1 - x0) * (y1 - y0) }
-    if p == 0 {
-      a0 = area
-    } else if p == 1 {
-      a1 = area
-    } else if p == 2 {
-      a2 = area
-    } else {
-      a3 = area
+    c[co + 4] = if x1 <= x0 || y1 <= y0 { 0.0 } else { (x1 - x0) * (y1 - y0) }
+  }
+  for i in 0..<2 {
+    let mut best = order[i]
+    for j in (i + 1)..<4 {
+      let next = order[j]
+      if c[next + 4] > c[best + 4] {
+        order[j] = best
+        best = next
+      }
     }
+    order[i] = best
   }
-  let mut i0 = 0
-  let mut i1 = 1
-  let mut i2 = 2
-  let mut i3 = 3
-  // Pass i = 0
-  if a1 > a0 {
-    let ti = i0; i0 = i1; i1 = ti
-    let ta = a0; a0 = a1; a1 = ta
+  let o0 = order[0]
+  let o1 = order[1]
+  for q in 0..<4 {
+    out[q] = c[o0 + q]
+    out[4 + q] = c[o1 + q]
   }
-  if a2 > a0 {
-    let ti = i0; i0 = i2; i2 = ti
-    let ta = a0; a0 = a2; a2 = ta
-  }
-  if a3 > a0 {
-    let ti = i0; i0 = i3; i3 = ti
-    let ta = a0; a0 = a3; a3 = ta
-  }
-  // Pass i = 1
-  if a2 > a1 {
-    let ti = i1; i1 = i2; i2 = ti
-    let ta = a1; a1 = a2; a2 = ta
-  }
-  if a3 > a1 {
-    let ti = i1; i1 = i3; i3 = ti
-    let ta = a1; a1 = a3; a3 = ta
-  }
-  let o0 = i0 * 4
-  let o1 = i1 * 4
-  out[0] = c[o0]
-  out[1] = c[o0 + 1]
-  out[2] = c[o0 + 2]
-  out[3] = c[o0 + 3]
-  out[4] = c[o1]
-  out[5] = c[o1 + 1]
-  out[6] = c[o1 + 2]
-  out[7] = c[o1 + 3]
 }

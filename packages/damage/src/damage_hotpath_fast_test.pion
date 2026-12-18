@@ -92,3 +92,84 @@ test "incremental frame keeps signed zero when another instance repaints" {
     abort("retained bits must compare cleanly on the next frame")
   }
 }
+
+test "offscreen glyph marks preserve signed zeros and an empty frame clears visibility" {
+  let frame = make_floats(64, f0)
+  let d = Damage::new()
+  frame[0] = 500.0
+  frame[2] = f1
+  frame[3] = f1
+  frame[5] = f1
+  for slot in [20, 21, 22, 23, 32] {
+    frame[slot] = -0.0
+    let (_, shown) = d.occlude(frame, 1, 100.0, 100.0)
+    if shown != 1 { abort("signed glyph mark must be retained") }
+    frame[slot] = f0
+  }
+  let (_, shown) = d.occlude(frame, 1, 100.0, 100.0)
+  if shown != 0 { abort("unmarked offscreen glyph must be hidden") }
+  let empty = make_floats(0, f0)
+  let (_, n) = d.occlude(empty, 0, 100.0, 100.0)
+  if n != 0 || d.occ_units != 0 || d.occ_pieces != 0 || d.occ_hid != 0 || !d.occ_ok || pieces_from(empty, 0) != 0 {
+    abort("empty frame retained visibility from its predecessor")
+  }
+}
+
+test "common instance byte offset matches the scalar comparison" {
+  let a = make_floats(128, f0)
+  let b = make_floats(128, f0)
+  for slot in 0..<64 {
+    for bits in [0, 0x80000000, 0x7f800001, 0x7fc01234, 0xff800000] {
+      b[64 + slot] = Float::from_bits(bits)
+      let got = pair_diff_bytes(fixed_array_data_ptr(a), fixed_array_data_ptr(b), 256L)
+      if got != d94_pair_diff_ref(a, 1, b, 1) { abort("common byte offset disagrees with scalar scan") }
+      b[64 + slot] = f0
+    }
+  }
+}
+
+test "an inked glyph keeps its donor visible until the negative texture clears it" {
+  let a = make_floats(5 * inst_size, f0)
+  for i in 0..<2 {
+    og_set_inst(a, i, 40.0 + i.to_double() * 140.0, 60.0, 24.0, 32.0, 5, 400.0, 220.0)
+    a[i * inst_size + 20] = -1.0
+  }
+  og_set_inst(a, 2, 345.0, 80.0, 20.0, 20.0, 1, 400.0, 220.0)
+  og_set_inst(a, 3, 345.0, 40.0, 20.0, 20.0, 1, 400.0, 220.0)
+  a[3 * inst_size + 23] = f1
+  og_set_inst(a, 4, 0.0, 0.0, 300.0, 220.0, 0, 400.0, 220.0)
+  let d = Damage::new()
+  let _ = d.occlude(a, 5, 400.0, 220.0)
+  if !d.hidden[0] || d.hidden[1] { abort("glass binding must be preserved across the plain glyph and cleared by its donor") }
+}
+
+test "rounded clip and rotation use the same reach when occluding a glyph" {
+  let a = make_floats(128, f0)
+  og_set_inst(a, 0, 80.0, 40.0, 40.0, 30.0, 1, 400.0, 220.0)
+  og_set_inst(a, 1, 0.0, 0.0, 200.0, 220.0, 0, 400.0, 220.0)
+  for angle in [f0, 0.5f, -0.75f] {
+    a[32] = angle
+    a[33] = 85.0
+    a[34] = 45.0
+    for radius in [f0, 8.0f] {
+      a[24] = radius
+      a[60] = 62.0
+      a[61] = 15.0
+      a[62] = 170.0
+      a[63] = 110.0
+      let r = Rect::none()
+      reach(a, 0, r)
+      let d = Damage::new()
+      let _ = d.occlude(a, 2, 400.0, 220.0)
+      let want = !r.empty() && covered_in(d.covers, 2, r)
+      if d.hidden[0] != want { abort("occlusion differs from clipped glyph reach") }
+    }
+  }
+}
+
+test "frame capacity rejects a count whose slot product wraps to zero" {
+  if !frame_fits(0, 0) || !frame_fits(1, 65) || frame_fits(2, 127) || frame_fits(67108864, 0) ||
+  frame_fits(33554432, 2147483647) || !frame_fits(33554431, 2147483647) {
+    abort("frame capacity must compare whole instances before multiplying")
+  }
+}
