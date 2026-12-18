@@ -84,15 +84,16 @@ let view_glass_tail_room : Double = 8.0
 
 ///|
 /// Whether what node `id` draws may be moved or shown elsewhere than where it is drawn, by what is not its box: each
-/// glyph by its own look (View::glyphs_by), a look of its own (View::visual_look), a native view or stream it holds (a
-/// host's view told shown or hidden by where it is): never left out as off the window as it is walked
-/// (off_view).
+/// glyph by its own look (View::glyphs_by), a look of its own (View::visual_look), or anything the tree draws over it
+/// (tree_draws_overlay_at: a field, a document's block or atom, a native view, a stream, a terminal), whose paint runs
+/// what must go on off the window as well (a caret's next blink asked of the clock, a host's view told shown or hidden
+/// by where it is, what is composed placed): never left out as off the window as it is walked (off_view); what of it
+/// lies wholly off the window is left out once the frame is drawn (view_drop_off_window_insts).
 /// `words`: whether it may draw words at all (a node said to draw none is asked no look of its glyphs').
 fn view_off_window_held(tree : view::Tree, id : view::NodeId, words : Bool) -> Bool {
   (tree.node_looks_n > 0 && tree.has_node_look(id.at)) ||
   (words && tree.glyphs_of(id) is Some(_)) ||
-  (!tree_natives.is_empty() && tree_natives.get(id) is Some(_)) ||
-  (!tree_streams.is_empty() && tree_streams.get_at(id.at, id.gen) is Some(_))
+  tree_draws_overlay_at(id.at, id.gen)
 }
 
 /// Returns whether node `p` at `(x, y)` scaled by `s` — expanded by its drop shadow halo
