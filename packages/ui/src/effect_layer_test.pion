@@ -1200,3 +1200,579 @@ test "ui: effect_layer snapshot preserves ancestor rounded clip and hidden textu
   sh.destroy()
   t.dispose()
 }
+
+test "ui: effect_layer Effect::warp caching, damage, settle, rev(), blur scratch counts, and hidden" {
+  let active = signals::signal(false)
+  let hidden = signals::signal(false)
+  let tick = signals::signal(0)
+  let blur_v = signals::signal(0.0)
+  let dim_v = signals::signal(0.0)
+  let shift_v = signals::signal(0.0)
+  let handle : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+
+  let layer_renders = [0]
+  let mesh_draws = [0]
+  let last_mesh_out = [0]
+  let last_mesh_wh = [(0, 0)]
+  let last_mesh_in = [0]
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(10.0, 12.0).width(80.0).height(60.0).ground(fn() { rgba(40 + tick.get(), 80, 140, 255) })
+        handle.v = Some(
+          effect_layer(card, fn() {
+            if !active.get() {
+              return Effect::none()
+            }
+            let du = shift_v.get()
+            let g = WarpGrid::from_displacement(4, 4, fn(_u, _v) { (du, 0.0) })
+            let f = WarpFrame::new(g, blur=blur_v.get(), dim=dim_v.get())
+            let eff = Effect::warp(f)
+            if hidden.get() { eff.hidden() } else { eff }
+          }),
+        )
+      })
+    },
+    w=160.0,
+    h=120.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) -> Bool {
+    layer_renders[0] = layer_renders[0] + 1
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tbuf : FixedArray[Int], _nt : Int, _f : Int) -> Bool { true },
+  )
+  hostapi::set_mesh_hook(fn(out_lid, out_w, out_h, _clear, _verts, _nv, _idxs, _ni, cmds, nc) -> Bool {
+    mesh_draws[0] = mesh_draws[0] + 1
+    last_mesh_out[0] = out_lid
+    last_mesh_wh[0] = (out_w, out_h)
+    if nc > 0 {
+      last_mesh_in[0] = (cmds[3].to_double() + 0.5).to_int()
+    }
+    true
+  })
+
+  // 1. Effect::none() -> zero offscreen work and zero counts.
+  t.frame(ms=16.0)
+  let el = match handle.v { Some(h) => h, Option::None => abort("warp handle") }
+  el_check(!el.is_active() && el.texture_id() == 0 && el.rev() == 0, "none warp inactive")
+  el_check(layer_renders[0] == 0 && mesh_draws[0] == 0, "none warp does zero GPU work")
+  el_check(effect_layer_live_count() == 0 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "none warp counts 0")
+
+  // 2. Activate Effect::warp (blur=0): 1 layer_render, 1 mesh_draw, exact counts (2 = 1 src + 1 warp out, NOT 3).
+  active.set(true)
+  t.frame(ms=16.0)
+  el_check(el.is_active() && el.texture_id() == hostapi::layer_tex_base + last_mesh_out[0], "texture_id points to warp output")
+  el_check(el.texture_id() != el.source_texture_id() && last_mesh_in[0] == el.source_texture_id(), "warp reads source layer and writes distinct output")
+  el_check(last_mesh_wh[0] == (160, 120) && el.phys_size() == (160, 120), "warp output matches physical size")
+  el_check(layer_renders[0] == 1 && mesh_draws[0] == 1 && el.rev() == 1, "initial warp 1 lr, 1 mesh, rev=1")
+  el_check(effect_layer_live_count() == 2 && texture_warp_live_count() == 1 && shader_target_live_count() == 1, "active blur=0 counts: el=2 (no extra effect_live_out_layers), tw=1, st=1")
+  el_check(el_count_kind4_with_tex(t.scene(), el.texture_id()) == 1, "in-place quad samples warp output")
+
+  // 3. Stationary frame: dedup skip -> 0 layer_render, 0 mesh_draw, rev() unchanged, stays idle.
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 1 && mesh_draws[0] == 1 && el.rev() == 1, "stationary frame skips both and does not bump rev")
+  el_check(!t.frame_as_host(), "warp must settle (no spurious request_frame from paint)")
+  t.assert_idle()
+
+  // 4. Frame-only update (shift/dim): 0 layer_render, +1 mesh_draw, rev() -> 2, presented_parts > 0 (D1!).
+  shift_v.set(0.05)
+  dim_v.set(0.25)
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 1 && mesh_draws[0] == 2 && el.rev() == 2, "frame-only update: 0 lr, +1 mesh, rev=2")
+  el_check(presented_parts.v > 0, "D1: frame-only warp update must mark window texture dirty (presented_parts > 0)")
+  el_check(!t.frame_as_host(), "frame-only update settles cleanly")
+  t.assert_idle()
+
+  // 5. Content-only update: +1 layer_render, +1 mesh_draw, rev() -> 3.
+  tick.set(30)
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 2 && mesh_draws[0] == 3 && el.rev() == 3, "content-only update: +1 lr, +1 mesh, rev=3")
+  el_check(presented_parts.v > 0, "content-only update reports damage")
+
+  // 6. Blur > 0 allocates scratch targets counted in effect_layer_live_count(); returning blur -> 0 releases them.
+  blur_v.set(4.0)
+  t.frame(ms=16.0)
+  el_check(layer_renders[0] == 2 && mesh_draws[0] == 4 && el.rev() == 4, "blur update: 0 lr, +1 mesh, rev=4")
+  el_check(effect_layer_live_count() > 2 && shader_target_live_count() > 1, "blur > 0 scratch targets counted in effect_layer_live_count")
+  blur_v.set(0.0)
+  t.frame(ms=16.0)
+  el_check(effect_layer_live_count() == 2 && shader_target_live_count() == 1 && texture_warp_live_count() == 1, "blur == 0 releases scratch targets cleanly")
+
+  // 7. .hidden() stays active with valid texture_id() and emits 0 in-place quads.
+  hidden.set(true)
+  t.frame(ms=16.0)
+  el_check(el.is_active() && el.texture_id() == hostapi::layer_tex_base + last_mesh_out[0], "hidden warp stays active")
+  el_check(el_count_kind4_with_tex(t.scene(), el.texture_id()) == 0, "hidden warp emits no in-place quad")
+
+  t.dispose()
+  el_check(effect_layer_live_count() == 0 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "dispose frees all warp layers")
+}
+
+test "ui: effect_layer Effect::warp resize, scale change, cols/rows/dim rebuild, and kind switching" {
+  let mode = signals::signal(2) // 0=none, 1=shader, 2=warp
+  let box_w = signals::signal(60.0)
+  let box_h = signals::signal(40.0)
+  let grid_n = signals::signal(4)
+  let use_scrim = signals::signal(false)
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let handle : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+
+  let last_mesh_wh = [(0, 0)]
+  let last_mesh_out = [0]
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(12, 14, 18, 255))
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(8.0, 8.0).width(box_w).height(box_h).ground(rgba(90, 140, 210, 255))
+        handle.v = Some(
+          effect_layer(card, fn() {
+            let m = mode.get()
+            if m == 0 {
+              return Effect::none()
+            }
+            if m == 1 {
+              return match sh_ref.v {
+                Some(s) => Effect::shader(s)
+                Option::None => Effect::none()
+              }
+            }
+            let n = grid_n.get()
+            let dim_mode = if use_scrim.get() { WarpDim::Scrim } else { WarpDim::Content }
+            Effect::warp(WarpFrame::new(WarpGrid::identity(n, n), dim=0.2), dim=dim_mode)
+          }),
+        )
+      })
+    },
+    w=200.0,
+    h=160.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) -> Bool { true }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tbuf : FixedArray[Int], _nt : Int, _f : Int) -> Bool { true },
+  )
+  hostapi::set_mesh_hook(fn(out_lid, out_w, out_h, _clear, _verts, _nv, _idxs, _ni, _cmds, _nc) -> Bool {
+    last_mesh_out[0] = out_lid
+    last_mesh_wh[0] = (out_w, out_h)
+    true
+  })
+  let sh = el_dummy_shader()
+  sh_ref.v = Some(sh)
+
+  // 1. Initial warp at 1x (60x40).
+  t.frame(ms=16.0)
+  let el = match handle.v { Some(h) => h, Option::None => abort("el") }
+  let initial_out = last_mesh_out[0]
+  el_check(el.is_active() && last_mesh_wh[0] == (60, 40), "initial 1x warp 60x40")
+  el_check(effect_layer_live_count() == 2 && texture_warp_live_count() == 1 && shader_target_live_count() == 1, "initial counts")
+
+  // 2. Resize node (60x40 -> 90x50): resizes in place (same out lid), marks dirty, settles cleanly.
+  box_w.set(90.0)
+  box_h.set(50.0)
+  t.frame(ms=16.0)
+  el_check(last_mesh_out[0] == initial_out && last_mesh_wh[0] == (90, 50), "D2: resize reuses TextureWarp and updates output size")
+  el_check(presented_parts.v > 0, "resize frame reports damage")
+  el_check(!t.frame_as_host(), "resize in paint writes no signals / settles")
+  t.assert_idle()
+
+  // 3. Scale change 1.0 -> 2.0: resizes in place to 180x100, marks dirty.
+  t.set_scale(2.0)
+  t.frame(ms=16.0)
+  el_check(last_mesh_out[0] == initial_out && last_mesh_wh[0] == (180, 100), "D2: scale 1->2 resizes output to 180x100")
+  el_check(presented_parts.v > 0, "scale change frame reports damage")
+  el_check(!t.frame_as_host(), "scale resize settles")
+  t.assert_idle()
+
+  // 4. cols/rows change (4x4 -> 8x8): releases old TextureWarp and allocates new one, zero leaks, no signal writes.
+  grid_n.set(8)
+  t.frame(ms=16.0)
+  let rebuilt_out = last_mesh_out[0]
+  el_check(rebuilt_out != initial_out && el.texture_id() == hostapi::layer_tex_base + rebuilt_out, "D4: cols/rows change rebuilds TextureWarp")
+  el_check(effect_layer_live_count() == 2 && texture_warp_live_count() == 1 && shader_target_live_count() == 1, "no leak after cols/rows rebuild")
+  el_check(!t.frame_as_host(), "cols/rows rebuild in paint does not write signals")
+  t.assert_idle()
+
+  // 5. dim change (Content -> Scrim): releases old TextureWarp and rebuilds cleanly.
+  use_scrim.set(true)
+  t.frame(ms=16.0)
+  let scrim_out = last_mesh_out[0]
+  el_check(scrim_out != rebuilt_out && el.texture_id() == hostapi::layer_tex_base + scrim_out, "D4: dim change rebuilds TextureWarp")
+  el_check(effect_layer_live_count() == 2 && texture_warp_live_count() == 1 && shader_target_live_count() == 1, "no leak after dim rebuild")
+  el_check(!t.frame_as_host(), "dim rebuild settles")
+  t.assert_idle()
+
+  // 5b. Simultaneous node resize + cols/rows change in the same frame: rebuilds at new size, counts unchanged.
+  box_w.set(110.0)
+  box_h.set(70.0)
+  grid_n.set(6)
+  t.frame(ms=16.0)
+  let both_out = last_mesh_out[0]
+  el_check(both_out != scrim_out && last_mesh_wh[0] == (220, 140), "simultaneous resize + cols/rows rebuilds at new physical size 220x140")
+  el_check(effect_layer_live_count() == 2 && texture_warp_live_count() == 1 && shader_target_live_count() == 1, "no leak after simultaneous resize + cols/rows rebuild")
+
+  // 6. Kind switch: warp -> shader (reacts_by releases warp BEFORE next frame; then frame allocates shader output).
+  mode.set(1)
+  el_check(effect_layer_live_count() == 1 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "warp -> shader releases warp immediately before next frame")
+  t.frame(ms=16.0)
+  el_check(el.is_active(), "warp -> shader active")
+  el_check(effect_layer_live_count() == 2 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "warp -> shader counts: el=2, tw=0, st=0")
+
+  // 7. Kind switch: shader -> warp (reacts_by frees shader output BEFORE next frame; then frame allocates warp).
+  mode.set(2)
+  el_check(effect_layer_live_count() == 1 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "shader -> warp frees shader output immediately before next frame")
+  t.frame(ms=16.0)
+  el_check(el.is_active(), "shader -> warp active")
+  el_check(effect_layer_live_count() == 2 && texture_warp_live_count() == 1 && shader_target_live_count() == 1, "shader -> warp counts: el=2, tw=1, st=1")
+
+  // 8. Kind switch: warp -> none (reacts_by frees source + warp BEFORE next frame).
+  mode.set(0)
+  el_check(effect_layer_live_count() == 0 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "warp -> none zeros all counts immediately before next frame")
+  t.frame(ms=16.0)
+  el_check(!el.is_active() && effect_layer_live_count() == 0 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "warp -> none stays zero after frame")
+
+  sh.destroy()
+  t.dispose()
+}
+
+test "ui: effect_layer Effect::warp lifecycle resets, failure retry, unsupported fallback, GPU reset blur, and nested shader+warp" {
+  // Part A: unsupported mesh_supported() == false -> flat fallback, is_active() == false, zero warp leaks.
+  {
+    let handle : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.fill().ground(rgba(10, 10, 14, 255))
+        root.box(fn(clip_box : view::View) -> Unit {
+          clip_box.over_xy(10.0, 10.0).width(60.0).height(50.0).clips(true).radius(12.0)
+          clip_box.box(fn(card : view::View) -> Unit {
+            card.over_xy(0.0, 0.0).width(60.0).height(50.0).ground(rgba(180, 60, 60, 255))
+            handle.v = Some(effect_layer(card, fn() { Effect::warp(WarpFrame::new(WarpGrid::identity(2, 2))) }))
+          })
+        })
+      },
+      w=120.0,
+      h=100.0,
+    )
+    t.check_looks(false)
+    let ext = hostapi::host_ext()
+    ext.layer_supported = fn() -> Bool { true }
+    ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) -> Bool { true }
+    hostapi::set_shader_hooks(
+      fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+      fn(_id : Int) -> Unit { () },
+      fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tbuf : FixedArray[Int], _nt : Int, _f : Int) -> Bool { true },
+    )
+    // Intentionally do NOT install mesh hook -> effect_layer_supported() == true, texture_warp_supported() == false.
+    el_check(effect_layer_supported() && !texture_warp_supported(), "capability split setup")
+    t.frame(ms=16.0)
+    let el = match handle.v { Some(h) => h, Option::None => abort("unsup") }
+    el_check(!el.is_active() && el.texture_id() == 0 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "unsupported mesh degrades flat with 0 warp allocations")
+    t.dispose()
+    el_check(effect_layer_live_count() == 0, "unsupported dispose clean")
+  }
+
+  // Part B: transient mesh_draw_batch failure keeps TextureWarp for retry; images_reset / texture_warp_clear_all / GPU reset + blur > 0 / perspective_3d replace.
+  {
+    let fail_mesh = [false]
+    let mesh_draws = [0]
+    let last_mesh_out = [0]
+    let shader_compiles = [0]
+    let blur_v = signals::signal(0.0)
+    let tick = signals::signal(0)
+    let card_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let handle : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.fill().ground(rgba(10, 12, 16, 255))
+        root.box(fn(card : view::View) -> Unit {
+          card_ref.v = Some(card)
+          card.over_xy(10.0, 10.0).width(60.0).height(40.0).ground(fn() { rgba(50 + tick.get(), 100, 150, 255) })
+          handle.v = Some(effect_layer(card, fn() { Effect::warp(WarpFrame::new(WarpGrid::identity(2, 2), blur=blur_v.get())) }))
+        })
+      },
+      w=120.0,
+      h=100.0,
+    )
+    t.check_looks(false)
+    let ext = hostapi::host_ext()
+    ext.layer_supported = fn() -> Bool { true }
+    ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) -> Bool { true }
+    hostapi::set_shader_hooks(
+      fn(_id : Int, _m : String, _g : String, _h : String) -> Bool {
+        shader_compiles[0] = shader_compiles[0] + 1
+        true
+      },
+      fn(_id : Int) -> Unit { () },
+      fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tbuf : FixedArray[Int], _nt : Int, _f : Int) -> Bool { true },
+    )
+    hostapi::set_mesh_hook(fn(out_lid, _ow, _oh, _cl, _v, _nv, _i, _ni, _c, _nc) -> Bool {
+      mesh_draws[0] = mesh_draws[0] + 1
+      last_mesh_out[0] = out_lid
+      !fail_mesh[0]
+    })
+
+    t.frame(ms=16.0)
+    let el = match handle.v { Some(h) => h, Option::None => abort("part_b") }
+    let first_out = last_mesh_out[0]
+    el_check(el.is_active() && mesh_draws[0] == 1, "initial ok")
+
+    // Fail mesh_draw_batch for 1 frame: degrades flat, keeps TextureWarp (no reallocation).
+    fail_mesh[0] = true
+    tick.set(10)
+    t.frame(ms=16.0)
+    el_check(!el.is_active() && texture_warp_live_count() == 1 && shader_target_live_count() == 1, "transient failure degrades flat and retains TextureWarp")
+
+    // Recover next frame: reuses exact same out layer ID (no extra allocation).
+    fail_mesh[0] = false
+    tick.set(20)
+    t.frame(ms=16.0)
+    el_check(el.is_active() && last_mesh_out[0] == first_out && texture_warp_live_count() == 1, "recovery reuses retained TextureWarp without reallocation")
+
+    // External texture_warp_clear_all (simulating reset_globals):
+    // BEFORE next frame, handle must immediately report inactive (texture_id == 0, rev == 0)
+    // and snapshots must fall back flat instead of referencing the destroyed layer ID.
+    let stale_tid = el.texture_id()
+    texture_warp_clear_all()
+    el_check(texture_warp_live_count() == 0 && shader_target_live_count() == 0, "texture_warp_clear_all clears warp")
+    el_check(!el.is_active() && el.texture_id() == 0 && el.rev() == 0, "stale handle immediately reports inactive/0 before next frame")
+    let cv_snap = match card_ref.v { Some(v) => v, Option::None => abort("cv_snap") }
+    let saw_stale_tid = [false]
+    let prev_lr = ext.layer_render
+    ext.layer_render = fn(id, _pw, _ph, _sc, inst, cnt) -> Bool {
+      if id >= snapshot_id_min && id < perspective_id_min {
+        for i in 0..<cnt {
+          let b = i * inst_size
+          if (inst[b + 5] - 4.0f).abs() < 0.01f && ((inst[b + 20].to_double() + 0.5).to_int() == stale_tid) {
+            saw_stale_tid[0] = true
+          }
+        }
+      }
+      true
+    }
+    match capture_node_snapshot(cv_snap) {
+      Some(s) => s.release()
+      Option::None => abort("snap_stale")
+    }
+    ext.layer_render = prev_lr
+    el_check(!saw_stale_tid[0], "snapshot after texture_warp_clear_all must fall back flat, not emit destroyed texture_id")
+    tick.set(30)
+    t.frame(ms=16.0)
+    el_check(el.is_active() && el.texture_id() > hostapi::layer_tex_base && texture_warp_live_count() == 1 && shader_target_live_count() == 1 && effect_layer_live_count() == 2, "D3: auto-rebuilds after texture_warp_clear_all")
+
+    // GPU reset with blur > 0: blur shaders recompile and warp redraws cleanly.
+    blur_v.set(6.0)
+    t.frame(ms=16.0)
+    let compiles_before_reset = shader_compiles[0]
+    let draws_before_reset = mesh_draws[0]
+    on_outside(outside_gpu_reset, 0, 0)
+    t.frame(ms=16.0)
+    el_check(el.is_active() && shader_compiles[0] > compiles_before_reset && mesh_draws[0] > draws_before_reset, "GPU reset with blur > 0 recompiles blur shaders and redraws")
+
+    // Replacing effect_layer(warp) with perspective_3d releases TextureWarp cleanly.
+    let cv = match card_ref.v { Some(v) => v, Option::None => abort("cv") }
+    perspective_3d(cv, fn() { Perspective3D::of(rotate_y=0.2) })
+    el_check(texture_warp_live_count() == 0 && shader_target_live_count() == 0 && effect_layer_live_count() == 0, "perspective_3d replacement releases warp")
+
+    // images_reset clears everything cleanly.
+    images_reset()
+    el_check(effect_layer_live_count() == 0 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "images_reset clean")
+    t.dispose()
+  }
+
+  // Part C: Nested inner Effect::shader + outer Effect::warp executes inner then outer in same frame.
+  {
+    let inner_u = signals::signal(0.0)
+    let order : Array[String] = []
+    let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+    let h_in : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+    let h_out : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.fill().ground(rgba(10, 10, 14, 255))
+        root.box(fn(outer : view::View) -> Unit {
+          outer.over_xy(10.0, 10.0).width(100.0).height(80.0).ground(rgba(20, 24, 30, 255))
+          h_out.v = Some(effect_layer(outer, fn() { Effect::warp(WarpFrame::new(WarpGrid::identity(2, 2))) }))
+          outer.box(fn(inner : view::View) -> Unit {
+            inner.over_xy(10.0, 10.0).width(50.0).height(40.0).ground(rgba(60, 180, 90, 255))
+            h_in.v = Some(
+              effect_layer(inner, fn() {
+                let u = inner_u.get()
+                match sh_ref.v {
+                  Some(s) if u > 0.0 => Effect::shader(s, uniforms=[u])
+                  _ => Effect::none()
+                }
+              }),
+            )
+          })
+        })
+      },
+      w=140.0,
+      h=120.0,
+    )
+    t.check_looks(false)
+    let ext = hostapi::host_ext()
+    ext.layer_supported = fn() -> Bool { true }
+    ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) -> Bool { true }
+    hostapi::set_shader_hooks(
+      fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+      fn(_id : Int) -> Unit { () },
+      fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tbuf : FixedArray[Int], _nt : Int, _f : Int) -> Bool {
+        order.push("shader")
+        true
+      },
+    )
+    hostapi::set_mesh_hook(fn(_out, _ow, _oh, _cl, _v, _nv, _i, _ni, _c, _nc) -> Bool {
+      order.push("warp")
+      true
+    })
+    let sh = el_dummy_shader()
+    sh_ref.v = Some(sh)
+    inner_u.set(1.0)
+
+    t.frame(ms=16.0)
+    el_check(order.length() == 2 && order[0] == "shader" && order[1] == "warp", "nested initial frame runs inner shader then outer warp")
+    let out_h = match h_out.v { Some(h) => h, Option::None => abort("out_h") }
+    el_check(out_h.rev() == 1, "outer warp rev=1")
+
+    // Mutate inner shader uniform only: inner shader runs, bumps its output rev, outer warp sees it and re-runs in the SAME frame.
+    order.clear()
+    inner_u.set(2.0)
+    t.frame(ms=16.0)
+    el_check(order.length() == 2 && order[0] == "shader" && order[1] == "warp", "inner uniform change drives outer warp in same frame")
+    el_check(out_h.rev() == 2, "outer warp rev=2 in same frame")
+
+    sh.destroy()
+    t.dispose()
+    el_check(effect_layer_live_count() == 0 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "nested dispose clean")
+  }
+
+  // Part D: Unmount (v.owns) and images_reset (perspective_clear_all) while warp is active must zero all 3 counts.
+  {
+    let mounted = signals::signal(true)
+    let h_u : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.fill().ground(rgba(10, 12, 16, 255))
+        root.show(fn() { mounted.get() }, fn(card : view::View) -> Unit {
+          card.over_xy(8.0, 8.0).width(60.0).height(40.0).ground(rgba(80, 120, 190, 255))
+          h_u.v = Some(effect_layer(card, fn() { Effect::warp(WarpFrame::new(WarpGrid::identity(2, 2))) }))
+        })
+      },
+      w=120.0,
+      h=100.0,
+    )
+    t.check_looks(false)
+    let ext = hostapi::host_ext()
+    ext.layer_supported = fn() -> Bool { true }
+    ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) -> Bool { true }
+    hostapi::set_shader_hooks(
+      fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+      fn(_id : Int) -> Unit { () },
+      fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tbuf : FixedArray[Int], _nt : Int, _f : Int) -> Bool { true },
+    )
+    hostapi::set_mesh_hook(fn(_out, _ow, _oh, _cl, _v, _nv, _i, _ni, _c, _nc) -> Bool { true })
+
+    t.frame(ms=16.0)
+    el_check(effect_layer_live_count() == 2 && texture_warp_live_count() == 1 && shader_target_live_count() == 1, "mounted warp active counts")
+
+    // Unmount node while Tester stays alive -> v.owns must release TextureWarp (all 3 counts == 0).
+    mounted.set(false)
+    t.frame(ms=16.0)
+    el_check(effect_layer_live_count() == 0 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "unmount (v.owns) must release warp and zero all 3 counts")
+
+    // Re-mount, render active, then call perspective_clear_all() (images_reset path) while warp is active.
+    mounted.set(true)
+    t.frame(ms=16.0)
+    el_check(effect_layer_live_count() == 2 && texture_warp_live_count() == 1 && shader_target_live_count() == 1, "remounted warp active before perspective_clear_all")
+    perspective_clear_all()
+    el_check(effect_layer_live_count() == 0 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "perspective_clear_all (images_reset) must release warp and zero all 3 counts")
+    t.dispose()
+  }
+
+  // Part E: Nested inner Effect::warp + outer Effect::shader executes inner then outer in same frame.
+  {
+    let inner_shift = signals::signal(0.0)
+    let order : Array[String] = []
+    let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+    let outer_on = signals::signal(false)
+    let h_out : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+
+    let t = Tester::tree(
+      fn(root : view::View) -> Unit {
+        root.fill().ground(rgba(10, 10, 14, 255))
+        root.box(fn(outer : view::View) -> Unit {
+          outer.over_xy(10.0, 10.0).width(100.0).height(80.0).ground(rgba(20, 24, 30, 255))
+          h_out.v = Some(
+            effect_layer(outer, fn() {
+              if !outer_on.get() { return Effect::none() }
+              match sh_ref.v {
+                Some(s) => Effect::shader(s)
+                Option::None => Effect::none()
+              }
+            }),
+          )
+          outer.box(fn(inner : view::View) -> Unit {
+            inner.over_xy(10.0, 10.0).width(50.0).height(40.0).ground(rgba(60, 180, 90, 255))
+            let _ = effect_layer(inner, fn() {
+              let du = inner_shift.get()
+              Effect::warp(WarpFrame::new(WarpGrid::from_displacement(2, 2, fn(_u, _v) { (du, 0.0) })))
+            })
+          })
+        })
+      },
+      w=140.0,
+      h=120.0,
+    )
+    t.check_looks(false)
+    let ext = hostapi::host_ext()
+    ext.layer_supported = fn() -> Bool { true }
+    ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) -> Bool { true }
+    hostapi::set_shader_hooks(
+      fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+      fn(_id : Int) -> Unit { () },
+      fn(_pid : Int, _out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tbuf : FixedArray[Int], _nt : Int, _f : Int) -> Bool {
+        order.push("shader")
+        true
+      },
+    )
+    hostapi::set_mesh_hook(fn(_out, _ow, _oh, _cl, _v, _nv, _i, _ni, _c, _nc) -> Bool {
+      order.push("warp")
+      true
+    })
+    let sh = el_dummy_shader()
+    sh_ref.v = Some(sh)
+    outer_on.set(true)
+
+    t.frame(ms=16.0)
+    el_check(order.length() == 2 && order[0] == "warp" && order[1] == "shader", "nested inner warp + outer shader runs inner warp then outer shader")
+    let out_h = match h_out.v { Some(h) => h, Option::None => abort("out_h_e") }
+    el_check(out_h.rev() == 1, "outer shader rev=1")
+
+    order.clear()
+    inner_shift.set(0.1)
+    t.frame(ms=16.0)
+    el_check(order.length() == 2 && order[0] == "warp" && order[1] == "shader", "inner warp frame change drives outer shader in same frame")
+    el_check(out_h.rev() == 2, "outer shader rev=2 in same frame")
+
+    sh.destroy()
+    t.dispose()
+    el_check(effect_layer_live_count() == 0 && texture_warp_live_count() == 0 && shader_target_live_count() == 0, "nested inner warp + outer shader dispose clean")
+  }
+}

@@ -17,12 +17,21 @@ pub struct Effect {
   priv kind : Int
   priv shader : Option[CustomShader]
   priv uniforms : Array[Double]
+  priv warp_frame : Option[WarpFrame]
+  priv warp_dim : WarpDim
   priv is_hidden : Bool
 }
 
 /// No effect: paint the subtree directly in-place with zero offscreen overhead.
 pub fn Effect::none() -> Effect {
-  Effect::{ kind: 0, shader: Option::None, uniforms: [], is_hidden: false }
+  Effect::{
+    kind: 0,
+    shader: Option::None,
+    uniforms: [],
+    warp_frame: Option::None,
+    warp_dim: WarpDim::Content,
+    is_hidden: false,
+  }
 }
 
 /// Capture the subtree into a retained offscreen layer bound as `invar_tex0` (input 0),
@@ -47,7 +56,39 @@ pub fn Effect::shader(
   for i in 0..<nu {
     u_copy.push(uniforms[i])
   }
-  Effect::{ kind: 1, shader: Some(shader), uniforms: u_copy, is_hidden: false }
+  Effect::{
+    kind: 1,
+    shader: Some(shader),
+    uniforms: u_copy,
+    warp_frame: Option::None,
+    warp_dim: WarpDim::Content,
+    is_hidden: false,
+  }
+}
+
+/// Capture the subtree into a retained offscreen layer and mesh-warp, blur, and dim it in place
+/// using `TextureWarp` (zero CPU readback, zero renderer changes).
+///
+/// `frame.grid` UVs are relative to the outward physical-pixel-snapped layer rect (`EffectLayer::rect()`),
+/// which can differ from the node's logical layout box by up to 1 physical pixel.
+/// Switching `frame.grid` dimensions (`cols`/`rows`) or `dim` reallocates the underlying `TextureWarp`
+/// output target; resizing the node or changing device scale resizes it in place.
+///
+/// Requires `texture_warp_supported()` (offscreen layers + custom shaders + mesh batches);
+/// when `effect_layer_supported()` is true but `texture_warp_supported()` is false, the node falls
+/// back to flat in-place painting with `EffectLayer::is_active() == false`.
+pub fn Effect::warp(
+  frame : WarpFrame,
+  dim~ : WarpDim = WarpDim::Content,
+) -> Effect {
+  Effect::{
+    kind: 2,
+    shader: Option::None,
+    uniforms: [],
+    warp_frame: Some(frame),
+    warp_dim: dim,
+    is_hidden: false,
+  }
 }
 
 /// Compute the effect output as usual without drawing the in-place quad, so a display path
@@ -74,18 +115,30 @@ pub struct EffectLayer {
   priv state : PerspectiveNodeState
 }
 
-/// Whether the previous frame actually executed offscreen (false when `Effect::none()`,
-/// unsupported by the host, layer/shader allocation or execution failed, box is empty, or
-/// cleared by `images_reset`). Non-reactive snapshot.
-pub fn EffectLayer::is_active(self : EffectLayer) -> Bool {
-  self.state.effect_active
+fn effect_state_is_active(st : PerspectiveNodeState) -> Bool {
+  if !st.effect_active {
+    return false
+  }
+  match st.warp {
+    Some(tw) => tw.is_live()
+    Option::None => true
+  }
 }
 
-/// Output GPU texture ID (`hostapi::layer_tex_base + out_layer_id`), or `0` when inactive.
+/// Whether the previous frame actually executed offscreen (false when `Effect::none()`,
+/// unsupported by the host, layer/shader allocation or execution failed, box is empty,
+/// cleared by `images_reset`, or its underlying `TextureWarp` was externally cleared via
+/// `texture_warp_clear_all()`). Non-reactive snapshot.
+pub fn EffectLayer::is_active(self : EffectLayer) -> Bool {
+  effect_state_is_active(self.state)
+}
+
+/// Output GPU texture ID (`hostapi::layer_tex_base + out_layer_id`), or `0` when inactive
+/// (including when an `Effect::warp` output was externally cleared before the next paint).
 /// Current for the same frame only on display paths that sample by texture ID during paint.
 /// Non-reactive snapshot.
 pub fn EffectLayer::texture_id(self : EffectLayer) -> Int {
-  if self.state.effect_active && self.state.out_layer_id > 0 {
+  if effect_state_is_active(self.state) && self.state.out_layer_id > 0 {
     hostapi::layer_tex_base + self.state.out_layer_id
   } else {
     0
@@ -95,7 +148,7 @@ pub fn EffectLayer::texture_id(self : EffectLayer) -> Int {
 /// Retained subtree source GPU texture ID (`hostapi::layer_tex_base + layer_id`), or `0` when inactive.
 /// Non-reactive snapshot.
 pub fn EffectLayer::source_texture_id(self : EffectLayer) -> Int {
-  if self.state.effect_active && self.state.layer_id > 0 {
+  if effect_state_is_active(self.state) && self.state.layer_id > 0 {
     hostapi::layer_tex_base + self.state.layer_id
   } else {
     0
@@ -105,7 +158,7 @@ pub fn EffectLayer::source_texture_id(self : EffectLayer) -> Int {
 /// Physical pixel dimensions `(phys_w, phys_h)` of the previous frame's layer, or `(0, 0)` when inactive.
 /// Non-reactive snapshot.
 pub fn EffectLayer::phys_size(self : EffectLayer) -> (Int, Int) {
-  if self.state.effect_active {
+  if effect_state_is_active(self.state) {
     (self.state.effect_pw, self.state.effect_ph)
   } else {
     (0, 0)
@@ -115,7 +168,7 @@ pub fn EffectLayer::phys_size(self : EffectLayer) -> (Int, Int) {
 /// Pixel scale factor of the previous frame's layer, or `0.0` when inactive.
 /// Non-reactive snapshot.
 pub fn EffectLayer::scale(self : EffectLayer) -> Double {
-  if self.state.effect_active {
+  if effect_state_is_active(self.state) {
     self.state.effect_scale
   } else {
     0.0
@@ -125,7 +178,7 @@ pub fn EffectLayer::scale(self : EffectLayer) -> Double {
 /// Previous frame's physical-pixel-aligned layer rect `(x, y, w, h)` in window logical points,
 /// or `(0.0, 0.0, 0.0, 0.0)` when inactive. Non-reactive snapshot.
 pub fn EffectLayer::rect(self : EffectLayer) -> (Double, Double, Double, Double) {
-  if self.state.effect_active {
+  if effect_state_is_active(self.state) {
     (self.state.effect_rx, self.state.effect_ry, self.state.effect_rw, self.state.effect_rh)
   } else {
     (0.0, 0.0, 0.0, 0.0)
@@ -134,9 +187,9 @@ pub fn EffectLayer::rect(self : EffectLayer) -> (Double, Double, Double, Double)
 
 /// Monotonic revision of the output GPU texture, or `0` when inactive.
 /// Untracked (non-reactive) read that advances whenever the output texture is re-rendered
-/// (including uniform-only shader re-runs).
+/// (including uniform-only shader re-runs and frame-only warp updates).
 pub fn EffectLayer::rev(self : EffectLayer) -> Int {
-  if self.state.effect_active && self.state.out_layer_id > 0 {
+  if effect_state_is_active(self.state) && self.state.out_layer_id > 0 {
     layer_tex_rev(hostapi::layer_tex_base + self.state.out_layer_id)
   } else {
     0
@@ -157,11 +210,52 @@ let effect_run_ubuf : FixedArray[Double] = FixedArray::make(hostapi::shader_max_
 // invar-process-global: scratch texture-id array for `hostapi::shader_run` inside `perspective_apply`
 let effect_run_tbuf : FixedArray[Int] = FixedArray::make(hostapi::shader_max_textures, 0)
 
-/// Total number of currently allocated offscreen GPU textures (source + output layers) held by
-/// `ui::effect_layer` (for leak tests; tracked separately from `perspective_live_count()` and
-/// `shader_target_live_count()`). Each active effect node holds 2 layers (1 source + 1 output).
+/// Total number of currently allocated offscreen GPU textures held by `ui::effect_layer`
+/// (for leak tests; tracked separately from `perspective_live_count()`).
+///
+/// - Each active `Effect::shader` node holds 2 layers (1 source + 1 shader output).
+/// - Each active `Effect::warp` node holds 1 source layer plus its `TextureWarp` output target and
+///   any currently live blur scratch targets (which are released when `blur` returns to `0`; note
+///   that warp output and blur scratch targets are backed by `ShaderTarget` and also count toward
+///   `shader_target_live_count()` and `texture_warp_live_count()`).
 pub fn effect_layer_live_count() -> Int {
-  effect_live_layers.length() + effect_live_out_layers.length()
+  let mut n = effect_live_layers.length() + effect_live_out_layers.length()
+  if !perspective_nodes.is_empty() {
+    for ti in 0..<perspective_nodes.slot_len() {
+      guard perspective_nodes.slot_live(ti) else { continue }
+      let bucket = perspective_nodes.slot_val(ti)
+      for ni in 0..<bucket.slot_len() {
+        guard bucket.slot_live(ni) else { continue }
+        match bucket.slot_val(ni).warp {
+          Some(tw) => n += tw.live_layer_count()
+          Option::None => ()
+        }
+      }
+    }
+  }
+  n
+}
+
+fn warp_dim_eq(a : WarpDim, b : WarpDim) -> Bool {
+  match (a, b) {
+    (WarpDim::Content, WarpDim::Content) => true
+    (WarpDim::Scrim, WarpDim::Scrim) => true
+    _ => false
+  }
+}
+
+fn release_effect_warp(st : PerspectiveNodeState) -> Unit {
+  match st.warp {
+    Some(tw) => {
+      let lid = tw.out.layer_id()
+      st.warp = Option::None
+      if st.out_layer_id == lid {
+        st.out_layer_id = 0
+      }
+      tw.release()
+    }
+    Option::None => ()
+  }
 }
 
 fn alloc_effect_out_layer_id(wid : Int) -> Option[Int] {
@@ -260,7 +354,7 @@ fn Ctx::emit_effect_shot_quad(
   outer_clip_out : Option[FixedArray[Double]],
   record_owner~ : Bool = false,
 ) -> Bool {
-  if !st.effect_active || st.out_layer_id <= 0 {
+  if !effect_state_is_active(st) || st.out_layer_id <= 0 {
     return false
   }
   if !st.effect.is_hidden {
@@ -334,6 +428,27 @@ fn Ctx::emit_effect_shot_quad(
 ///   for chaining: there is no post-paint hook, so `on_before_frame` sees the previous paint's
 ///   output and nothing schedules a follow-up frame. Declarative inter-effect inputs (same-frame
 ///   dependency-ordered execution) are left for a follow-up change.
+/// - For `Effect::warp`:
+///   - In-place warp output is clipped to `v`'s physical-pixel-aligned layout box; content displaced
+///     past the box boundary is clipped (drawing outside window bounds requires an overlay window).
+///   - Hit-testing remains in `v`'s unwarped 2D layout bounds.
+///   - `frame.grid` UVs are relative to the snapped layer rect (`EffectLayer::rect()`), which can
+///     differ from `v`'s layout box by up to 1 physical pixel.
+///   - Changing `frame.grid` dimensions (`cols`/`rows`) or `dim` reallocates the underlying warp
+///     output target. Blur scratch memory follows `TextureWarp` (at small `sigma`, a full-window
+///     node allocates two extra full-size RGBA8 scratch targets until `blur` returns to `0`).
+///   - Nesting two `effect_layer` passes (e.g. inner `Effect::shader` + outer `Effect::warp`) runs
+///     in the same frame LIFO, at the cost of the outer pass re-rendering the inner quad via
+///     `layer_render` (~2 full-size textures for the inner pass plus the outer source, warp output,
+///     and any blur scratch).
+///   - After a GPU surface reset, `Effect::warp` blur shaders recompile lazily during paint, which
+///     may cause a one-frame compilation hitch.
+///   - When `effect_layer_supported()` is true but `texture_warp_supported()` is false, `Effect::warp`
+///     falls back to flat in-place painting (`is_active() == false`); check `texture_warp_supported()`
+///     when gating warp effects.
+///   - Calling `texture_warp_clear_all()` externally between frames invalidates the warp handle
+///     immediately (`is_active() == false`, `texture_id() == 0`, `rev() == 0`, snapshots fall back
+///     flat) so handles never reference destroyed or reused texture IDs; the next paint rebuilds.
 /// - `images_reset` clears the retained node table and resets handle states (existing framework
 ///   behavior).
 pub fn effect_layer(v : view::View, spec : () -> Effect) -> EffectLayer {
@@ -358,6 +473,7 @@ pub fn effect_layer(v : view::View, spec : () -> Effect) -> EffectLayer {
       old.layer_id = 0
       free_effect_out_layer_id(old.out_layer_id)
       old.out_layer_id = 0
+      release_effect_warp(old)
       old.effect_active = false
       old.last_total = -1
     }
@@ -365,8 +481,10 @@ pub fn effect_layer(v : view::View, spec : () -> Effect) -> EffectLayer {
   }
   bucket.set(nid, st)
   v.reacts_by(spec, fn(_, _) { false }, fn(next) {
+    let was_kind = st.effect.kind
     let was_none = st.effect.is_none()
     st.effect = next
+    let now_kind = next.kind
     let now_none = next.is_none()
     if now_none {
       if st.layer_id > 0 {
@@ -377,7 +495,16 @@ pub fn effect_layer(v : view::View, spec : () -> Effect) -> EffectLayer {
         free_effect_out_layer_id(st.out_layer_id)
         st.out_layer_id = 0
       }
+      release_effect_warp(st)
       st.last_total = -1
+      st.effect_active = false
+    } else if was_kind != now_kind {
+      if was_kind == 2 {
+        release_effect_warp(st)
+      } else if was_kind == 1 && st.out_layer_id > 0 {
+        free_effect_out_layer_id(st.out_layer_id)
+        st.out_layer_id = 0
+      }
       st.effect_active = false
     }
     if was_none != now_none {
@@ -407,6 +534,7 @@ pub fn effect_layer(v : view::View, spec : () -> Effect) -> EffectLayer {
       free_effect_out_layer_id(st.out_layer_id)
       st.out_layer_id = 0
     }
+    release_effect_warp(st)
     st.last_total = -1
     st.effect_active = false
   })

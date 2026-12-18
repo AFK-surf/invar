@@ -618,6 +618,27 @@ pub fn TextureWarp::edge(self : TextureWarp) -> WarpEdge {
   self.edge
 }
 
+fn TextureWarp::live_layer_count(self : TextureWarp) -> Int {
+  if !self.is_live() {
+    return 0
+  }
+  let mut n = 1
+  match self.blur_a {
+    Some(t) if t.is_alive() => n += 1
+    _ => ()
+  }
+  match self.blur_b {
+    Some(t) if t.is_alive() => n += 1
+    _ => ()
+  }
+  for t in self.down_chain {
+    if t.is_alive() {
+      n += 1
+    }
+  }
+  n
+}
+
 /// The underlying 8-bit output `ShaderTarget` (for display via `ui::shader_view`).
 pub fn TextureWarp::target(self : TextureWarp) -> ShaderTarget {
   self.out

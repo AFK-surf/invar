@@ -4,6 +4,7 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
+dmath = { path = "../../packages/dmath" }
 host = { path = "../../packages/host" }
 film = { path = "../../packages/film" }
 pixels = { path = "../../packages/pixels" }
