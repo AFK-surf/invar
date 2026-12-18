@@ -782,6 +782,9 @@ pub struct Tree {
   mut moves_causes : Int
   mut unsettled_at : Double
   mut batch_owed_at : Double
+  // (the moment settled now, where things stand worked out as of it (Tree::settle_bindings_at, Tree::settle_layout_at):
+  // what Tree::logic_said says while it is under way, no cause told; -1 when none)
+  priv mut settling_at : Double
   priv mut defer_event_settle : Bool
   // (a burst of continuous wheel samples at one point whose settlement waits for the next frame: Tree::wheel_burst_mark)
   priv mut wheel_burst_on : Bool
@@ -1497,6 +1500,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     moves_causes: 0,
     unsettled_at: -1.0,
     batch_owed_at: -1.0,
+    settling_at: -1.0,
     defer_event_settle: false,
     wheel_burst_on: false,
     wheel_burst_x: 0.0,
@@ -1994,6 +1998,10 @@ pub fn Tree::logic_at(self : Tree) -> Double {
 fn Tree::logic_said(self : Tree) -> Double {
   if self.cause_at >= 0.0 {
     self.cause_at
+  } else if self.settling_at > self.logic {
+    // (where things stand settled as of a moment the logic is not yet closed at (Tree::advance_loop's, its last change
+    // told): what is worked out reads that moment, the logic itself left where it stands till the advance ends)
+    self.settling_at
   } else {
     self.logic
   }
@@ -2873,6 +2881,7 @@ pub fn Tree::dispose(self : Tree) -> Unit {
   // nothing wrote into what nodes share until they write their own (zz_invar_node_parts.pion)
   debug_assert(shared_defaults_untouched(), "a value shared by every node (default_look, no_node_input, no_kids, ...) was written")
   self.gone = true
+  self.settling_at = -1.0
   // (what follows the pointer held by nothing of the tree's nodes: let go with it, told nothing more)
   self.point_stopped()
   if self.nodes.length() > 0 && self.nodes[0].is_live() {
@@ -18003,6 +18012,8 @@ fn Tree::settle_bindings_at(self : Tree, at : Double) -> Unit {
   }
   if !self.bindings_due.is_empty() || !self.pulls_marked.is_empty() || !self.after_bindings.is_empty() {
     self.standing = true
+    let settling_was = self.settling_at
+    self.settling_at = at
     signals::untracked(fn() {
       let t_bound = if self.bindings_timing == 0 { self.part_began() } else { -1.0 }
       self.bindings_timing += 1
@@ -18019,6 +18030,7 @@ fn Tree::settle_bindings_at(self : Tree, at : Double) -> Unit {
         self.drawn_due = true
       }
     })
+    self.settling_at = settling_was
     self.standing = false
     self.change_ended()
   } else if self.order_due {
@@ -18049,6 +18061,8 @@ fn Tree::settle_layout_at(self : Tree, at : Double) -> Unit {
     return
   }
   self.standing = true
+  let settling_was = self.settling_at
+  self.settling_at = at
   self.work.settles = self.work.settles + 1
   let passes_was = self.work.passes
   let shown = self.clock.untracked()
@@ -18070,6 +18084,7 @@ fn Tree::settle_layout_at(self : Tree, at : Double) -> Unit {
     })
   }
   self.measuring_bound = bound_was
+  self.settling_at = settling_was
   self.standing = false
   self.clear_unsettled()
   if self.work.passes > passes_was {

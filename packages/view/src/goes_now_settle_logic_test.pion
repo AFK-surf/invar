@@ -1,0 +1,123 @@
+import "signals"
+
+///|
+/// A binding that asks whether something goes (View::goes_now) told at that thing's declared end (View::at_moment),
+/// with a sibling laying out before moves (View::laid_before_moves): the settle at the end's moment reads that
+/// moment, not the last frame's, so the binding lands on its rest value.
+fn goes_now_end_lands(only_transitions : Bool, sibling : Bool) -> Unit {
+  let ended = signals::signal(0)
+  let held : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    if only_transitions {
+      root.transitions_only() |> ignore
+    }
+    root.width(200.0).height(200.0)
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(40.0).height(fn() {
+        ended.get() |> ignore
+        Some(if b.goes_now(fn(at) { at < 100.0 }) { 10.0 } else { 20.0 })
+      })
+      b.at_moment(100.0, fn() { ended.set(ended.untracked() + 1) }) |> ignore
+    })
+    root.box(fn(s : View) {
+      if sibling {
+        s.laid_before_moves()
+      }
+      s.width(10.0).height(10.0) |> ignore
+    })
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  tree.frame(200.0, 200.0, now=50.0) |> ignore
+  debug_assert(held[0].rect().3 == 10.0, "goes before its end: \{held[0].rect().3}")
+  tree.frame(200.0, 200.0, now=100.0) |> ignore
+  debug_assert(ended.untracked() == 1, "end told once: \{ended.untracked()}")
+  debug_assert(held[0].rect().3 == 20.0, "at rest at its end (transitions_only=\{only_transitions}, sibling=\{sibling}): \{held[0].rect().3}")
+  tree.frame(200.0, 200.0, now=150.0) |> ignore
+  debug_assert(held[0].rect().3 == 20.0, "stays at rest after its end: \{held[0].rect().3}")
+  tree.dispose()
+}
+
+test "goes_now told at its end lands at rest with no laid_before_moves" {
+  goes_now_end_lands(false, false)
+  goes_now_end_lands(true, false)
+}
+
+test "goes_now told at its end lands at rest beside laid_before_moves (eager settle)" {
+  goes_now_end_lands(false, true)
+}
+
+test "goes_now told at its end lands at rest beside laid_before_moves (transitions_only)" {
+  goes_now_end_lands(true, true)
+}
+
+test "a second change at a moment's end still waits for the hand there, the binding at rest beside laid_before_moves" {
+  let ended = signals::signal(0)
+  let handed : Array[Double] = []
+  let held : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    root.width(200.0).height(200.0)
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(40.0).height(fn() {
+        ended.get() |> ignore
+        Some(if b.goes_now(fn(at) { at < 100.0 }) { 10.0 } else { 20.0 })
+      })
+    })
+    root.box(fn(s : View) {
+      s.laid_before_moves()
+      s.width(10.0).height(10.0) |> ignore
+    })
+    root.at_moment(100.0, fn() { ended.set(ended.untracked() + 1) }) |> ignore
+    root.at_moment(100.0, fn() { root.tree.hand_at_end(100.0) }) |> ignore
+  })
+  tree.on_hand(fn(at) { handed.push(at) })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  tree.frame(200.0, 200.0, now=50.0) |> ignore
+  handed.clear()
+  tree.frame(200.0, 200.0, now=100.0) |> ignore
+  debug_assert(ended.untracked() == 1, "end told once: \{ended.untracked()}")
+  debug_assert(handed.length() == 1 && handed[0] == 100.0, "the hand told once at 100: \{handed.length()} \{if handed.length() > 0 { handed[0] } else { -1.0 }}")
+  debug_assert(held[0].rect().3 == 20.0, "at rest at its end: \{held[0].rect().3}")
+  tree.dispose()
+}
+
+test "a change of a moment's end added as its last one ends still waits for the hand there, the binding at rest" {
+  let ended = signals::signal(0)
+  let handed : Array[Double] = []
+  let held : Array[View] = []
+  let roots : Array[View] = []
+  let tree = Tree::new(fn(root : View) {
+    roots.push(root)
+    root.width(200.0).height(200.0)
+    root.box(fn(b : View) {
+      held.push(b)
+      b.width(40.0).height(fn() {
+        ended.get() |> ignore
+        Some(if b.goes_now(fn(at) { at < 100.0 }) { 10.0 } else { 20.0 })
+      })
+    })
+    root.box(fn(s : View) {
+      s.laid_before_moves()
+      s.width(10.0).height(10.0) |> ignore
+    })
+    root.at_moment(100.0, fn() {
+      ended.set(ended.untracked() + 1)
+      root.image_ask("probe", 1.0)
+    }) |> ignore
+  })
+  // (what hosts the tree, asked for a picture as that change ends: a change of the same moment of its own)
+  tree.drawn_by(image_ask=fn(_, _) { roots[0].at_moment(100.0, fn() { roots[0].tree.hand_at_end(100.0) }) |> ignore })
+  tree.on_hand(fn(at) { handed.push(at) })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  tree.frame(200.0, 200.0, now=50.0) |> ignore
+  handed.clear()
+  tree.frame(200.0, 200.0, now=100.0) |> ignore
+  debug_assert(ended.untracked() == 1, "end told once: \{ended.untracked()}")
+  debug_assert(
+    handed.length() == 1 && handed[0] == 100.0,
+    "the hand told once at 100: \{handed.length()} \{if handed.length() > 0 { handed[0] } else { -1.0 }}",
+  )
+  debug_assert(held[0].rect().3 == 20.0, "at rest at its end: \{held[0].rect().3}")
+  tree.dispose()
+}
