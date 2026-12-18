@@ -652,6 +652,7 @@ fn window_gone(wid : Int) -> Unit {
   window_clear_ids.remove(wid)
   hostapi::window_backdrop_forget(wid)
   perspective_clear_window(wid)
+  nav_page_layer_clear_window(wid)
   shader_clear_window(wid)
   mic_clear_window(wid)
   tilt_clear_window(wid)

@@ -1,0 +1,981 @@
+import "hostapi"
+import "signals"
+import "view"
+
+// A sliding page of a layered stack (`NavTransition::layered()`, `View::slides`) drawn as one picture of itself while
+// it slides: its instances (all but its veil) rendered once into an offscreen layer (`hostapi::layer_render`,
+// `MB_LAYER_TEX`) and the frame given one `kind == 4` quad sampling it, its veil after it as ever. Both pages of a
+// slide are then two quads and two veils, each moved by its list header (list_looks) and its veil faded by its look
+// (node_looks_apply), the progressive blurs and glass in them drawn once into their layers, never again per frame.
+// A paint while the page still slides draws the quad again without going through the page (nav_page_replay) where
+// nothing in it changed since; else it goes through it and renders the layer again only where what it drew differs.
+// Anything a layer cannot hold as it is (a native view, a stream, a picture or look that changes as the frame ends,
+// adaptive ink, a translucent page, what reaches past the page) leaves the page drawn as it was (fail-open).
+
+///|
+/// Layer ids of the pictures of sliding pages: below the snapshots' band (`snapshot.pion`, from `1_048_576`) and above
+/// the ids left to `Scene::emit_layer` callers (`1..1_000_000`), so never one of theirs; drawn stateless by the hosts as
+/// any subtree's layer.
+let nav_page_layer_id_min : Int = 1040384
+
+///|
+let nav_page_layer_id_max : Int = 1048575
+
+///|
+/// The sliding page's picture kept (one per page node of a tree, while it slides).
+struct NavPageLayer {
+  layer_id : Int
+  wid : Int
+  tree : Int
+  id : view::NodeId
+  // (as the page was drawn: what a paint compares to draw the quad again without going through it)
+  mut rev : Int
+  mut x : Double
+  mut y : Double
+  mut ax : Double
+  mut ay : Double
+  mut a : Double
+  mut scale : Double
+  mut zoom : Double
+  mut scrims : Int
+  mut w : Double
+  mut h : Double
+  mut veil_rect : (Double, Double, Double, Double, Int64)
+  // (the layer as rendered: its size in pixels, its scale and the page's instances moved to its corner)
+  mut pw : Int
+  mut ph : Int
+  mut sc : Double
+  mut body : FixedArray[Float]
+  // (the quad and the veil as the paint wrote them, before the list moved and cut them)
+  mut quad : FixedArray[Float]
+  mut veil : FixedArray[Float]
+  mut veil_s : Double
+  // (the glass as it was drawn then: solid or not, its material, its contrast, as a kept block compares it)
+  mut glass_solid : Bool
+  mut glass_edge_solid : Bool
+  mut glass_material : GlassMaterial
+  mut glass_contrast : Bool
+  // (its pictures where they lie among its instances (from its first), drawn again and compared before it is drawn
+  // again from the layer: a picture decoded since, evicted, or standing in for another changes nothing its node says,
+  // Ctx::list_pictures_same)
+  mut pictures : Array[RideSpot]
+  mut replay_ok : Bool
+  // (the walk of its tree that last drew it: one not drawn by the last walk is let go, nav_page_layer_sweep)
+  mut walk : Int
+}
+
+///|
+// invar-process-global: process-wide GPU layer registry keyed by tree phys id, node and window id
+let nav_page_layers : Array[NavPageLayer] = []
+
+///|
+// invar-process-global: next id tried in the nav page layer band
+let nav_page_layer_next : signals::Ref[Int] = signals::ref_new(1040384)
+
+///|
+/// The page whose list ride was just begun by the paint (its node and size), as the list ends (Ctx::nav_page_bake).
+// invar-process-global: set by the paint's walk as a sliding page's list ride begins, taken as it ends
+let nav_page_layer_page : signals::Ref[Option[(view::NodeId, Double, Double)]] = signals::ref_new(None)
+
+///|
+/// The sliding page whose list is drawn whole though it holds glass, a backdrop or a content lens (Ctx::nav_page_forces):
+/// held as its picture, or drawn out flat as it ends (Ctx::list_ride_flat), never kept loose.
+// invar-process-global: set by the paint's walk as such a page's list is chosen, taken as it ends
+let nav_page_layer_forced : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
+
+///|
+/// Whether a picture of the page being drawn (nav_page_layer_page) is not drawn as it will stay: still decoding, a
+/// stand-in shown for it, or fading in (nav_page_picture_unsettled). Such a page is never held as its picture.
+// invar-process-global: cleared as a sliding page's list ride begins, set by its pictures as they are drawn
+let nav_page_layer_unsettled : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// List `id` ended: what was noted of it as a sliding page's let go, whether it was held as its picture or not.
+fn nav_page_layer_page_done(id : view::NodeId) -> Unit {
+  if nav_page_layer_page.v is Some((pid, _, _)) && pid == id {
+    nav_page_layer_page.v = None
+  }
+}
+
+///|
+/// A picture drawn now is not as it will stay (Ctx::draw_image, Ctx::view_picture): the sliding page whose list is being
+/// drawn is not held as its picture this paint.
+fn nav_page_picture_unsettled() -> Unit {
+  if nav_page_layer_page.v is Some((pid, _, _)) && list_riding.v is Some(l) && l.id == pid {
+    nav_page_layer_unsettled.v = true
+  }
+}
+
+///|
+/// Whether the list now ending was drawn again from its kept quad (nav_page_replay): nothing to bake.
+// invar-process-global: set only around one Ctx::list_ride_end call
+let nav_page_layer_replaying : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// How many walks of a window's tree have begun (nav_page_layer_walk_begin).
+// invar-process-global: counter
+let nav_page_layer_walks : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// Number of live sliding-page layers (for leak tests and diagnostics).
+pub fn nav_page_layer_live_count() -> Int {
+  nav_page_layers.length()
+}
+
+///|
+/// How many layer renders the sliding pages asked for since the run began (for tests and diagnostics).
+// invar-process-global: counter
+let nav_page_layer_renders : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+fn nav_page_layer_find(tree : Int, id : view::NodeId) -> Int {
+  for i, e in nav_page_layers {
+    if e.tree == tree && e.id == id {
+      return i
+    }
+  }
+  -1
+}
+
+///|
+fn nav_page_layer_alloc() -> Option[Int] {
+  let span = nav_page_layer_id_max - nav_page_layer_id_min + 1
+  let mut tries = 0
+  while tries < span {
+    let id = if nav_page_layer_next.v < nav_page_layer_id_min || nav_page_layer_next.v > nav_page_layer_id_max {
+      nav_page_layer_id_min
+    } else {
+      nav_page_layer_next.v
+    }
+    nav_page_layer_next.v = if id >= nav_page_layer_id_max { nav_page_layer_id_min } else { id + 1 }
+    let mut taken = false
+    for e in nav_page_layers {
+      if e.layer_id == id {
+        taken = true
+        break
+      }
+    }
+    if !taken {
+      return Some(id)
+    }
+    tries += 1
+  }
+  None
+}
+
+///|
+fn nav_page_layer_remove_at(i : Int) -> Unit {
+  let e = nav_page_layers[i]
+  nav_page_layers.remove(i) |> ignore
+  clear_layer_tex_rev(hostapi::layer_tex_base + e.layer_id)
+  hostapi::layer_destroy(e.layer_id)
+}
+
+///|
+/// Page `id` of tree `tree` no longer drawn as its picture: its layer let go (none: nothing).
+fn nav_page_layer_drop(tree : Int, id : view::NodeId) -> Unit {
+  if nav_page_layers.is_empty() {
+    return
+  }
+  let i = nav_page_layer_find(tree, id)
+  if i >= 0 {
+    nav_page_layer_remove_at(i)
+  }
+}
+
+///|
+/// The layers of the pages of window `wid` let go (window_gone).
+fn nav_page_layer_clear_window(wid : Int) -> Unit {
+  let mut i = nav_page_layers.length() - 1
+  while i >= 0 {
+    if nav_page_layers[i].wid == wid {
+      nav_page_layer_remove_at(i)
+    }
+    i -= 1
+  }
+}
+
+///|
+/// Every sliding page's layer let go (reset_globals, Tester::end_run, images_reset).
+fn nav_page_layer_clear_all() -> Unit {
+  while !nav_page_layers.is_empty() {
+    nav_page_layer_remove_at(nav_page_layers.length() - 1)
+  }
+  nav_page_layer_page.v = None
+  nav_page_layer_forced.v = None
+  nav_page_layer_replaying.v = false
+}
+
+///|
+/// The paint's own walk of a window's tree begins: the number it stamps the pages it draws as pictures with.
+fn nav_page_layer_walk_begin() -> Int {
+  nav_page_layer_page.v = None
+  nav_page_layer_forced.v = None
+  nav_page_layer_walks.v = nav_page_layer_walks.v + 1
+  nav_page_layer_walks.v
+}
+
+///|
+/// The paint's own walk `walk` of tree `tree` ended: each page of it it did not draw as its picture let go (its slide
+/// over, the page drawn otherwise or parked out of sight).
+fn nav_page_layer_sweep(tree : Int, walk : Int) -> Unit {
+  let mut i = nav_page_layers.length() - 1
+  while i >= 0 {
+    let e = nav_page_layers[i]
+    if e.tree == tree && e.walk != walk {
+      nav_page_layer_remove_at(i)
+    }
+    i -= 1
+  }
+}
+
+///|
+/// Whether this paint may draw a page as its picture at all: a host that keeps layers, the window's own paint (no
+/// hit walk, shot or dry run, nor the words drawn kept a line at a time: a Tester's), no cover passing over nodes.
+fn Ctx::nav_page_layer_admits(self : Ctx) -> Bool {
+  dr.mode == 0 && !shooting.v && !dry_run_glyphs.v && !text_runs.on && occlude_ord.v < 0 && self.scale > 0.0 &&
+  hostapi::layer_supported()
+}
+
+///|
+/// Whether sliding page `id`, which list_draw_flat leaves flat for the glass, backdrop or content lens it holds alone, is
+/// drawn whole as one all the same, to be held as its picture: its glass then drawn into its layer once.
+fn Ctx::nav_page_forces(self : Ctx, tree : view::Tree, id : view::NodeId) -> Bool {
+  if nav_veil_looks.is_empty() || !self.nav_page_layer_admits() {
+    return false
+  }
+  guard nav_veil_looks.get(id) is Some(look) && look(self.clock) is Some(_) else { return false }
+  // (none of what keeps a list flat but its glass: an old view, bones, what is worked on as the frame ends, a field,
+  // a document, what is raised, a stream, a native view)
+  if (tree.subtree_list_flat_detail(id) & 2) != 0 || list_needs_coordinates(tree, id) || list_has_source(tree, id) {
+    return false
+  }
+  nav_page_layer_forced.v = Some(id)
+  true
+}
+
+///|
+fn nav_page_whole_px(v : Double, sc : Double) -> Bool {
+  let p = v * sc
+  (p - p.round()).abs() < 0.001
+}
+
+///|
+/// Kind 0 instance at `b` of `s` an opaque square rect over all of (x0, y0)-(x1, y1), in a clip that holds it.
+fn nav_page_ground_at(s : FixedArray[Float], b : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  let eps = 0.01
+  if s[b + 5] != 0.0f || s[b + 11] < 0.999f || s[b + 4] != 0.0f || s[b + 23] < 0.0f || s[b + 32] != 0.0f {
+    return false
+  }
+  for j in 36..<40 {
+    if s[b + j] != 0.0f {
+      return false
+    }
+  }
+  for j in 24..<28 {
+    if s[b + j] != 0.0f {
+      return false
+    }
+  }
+  for j in 40..<52 {
+    if s[b + j] != 0.0f {
+      return false
+    }
+  }
+  if s[b + 53] != 0.0f || s[b + 55] != 0.0f || s[b + 57] != 0.0f || s[b + 59] != 0.0f {
+    return false
+  }
+  let rx = s[b].to_double()
+  let ry = s[b + 1].to_double()
+  let rw = s[b + 2].to_double()
+  let rh = s[b + 3].to_double()
+  if rx > x0 + eps || ry > y0 + eps || rx + rw < x1 - eps || ry + rh < y1 - eps {
+    return false
+  }
+  s[b + 16].to_double() <= x0 + eps && s[b + 17].to_double() <= y0 + eps && s[b + 18].to_double() >= x1 - eps &&
+  s[b + 19].to_double() >= y1 - eps
+}
+
+///|
+/// Whether instance `b` of `s` (of kind `k`) draws nothing past (x0, y0)-(x1, y1), give or take a point: its rect, grown
+/// as far as its kind may draw past it, cut to its clip; turned, or a shadow, by its clip alone.
+fn nav_page_inst_inside(s : FixedArray[Float], b : Int, k : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  let tol = 1.0
+  let tail = (k == 0 || k == 5) && s[b + 23] < -0.5f && s[b + 23] > -2.5f
+  let loose = k == 2 || s[b + 32] != 0.0f || k == 17
+  let grow = if tail { 10.0 } else { 1.0 }
+  let mut l = s[b + 16].to_double()
+  let mut t = s[b + 17].to_double()
+  let mut r = s[b + 18].to_double()
+  let mut bt = s[b + 19].to_double()
+  if !loose {
+    l = dmax(l, s[b].to_double() - grow)
+    t = dmax(t, s[b + 1].to_double() - grow)
+    r = dmin(r, s[b].to_double() + s[b + 2].to_double() + grow)
+    bt = dmin(bt, s[b + 1].to_double() + s[b + 3].to_double() + grow)
+  }
+  if r <= l || bt <= t {
+    // (cut to nothing: draws nothing)
+    return true
+  }
+  l >= x0 - tol && t >= y0 - tol && r <= x1 + tol && bt <= y1 + tol
+}
+
+///|
+/// What a sliding page draws, read once before it is held as its picture (nav_page_scan_inst): its glass's captures,
+/// how many instances it draws, whether any is glass, whether its ground is opaque.
+struct NavPageScan {
+  x0 : Double
+  y0 : Double
+  x1 : Double
+  y1 : Double
+  stream_f : Float
+  glass_tags : Array[Float]
+  mut drawn : Int
+  mut heavy : Bool
+  mut ground : Bool
+  // (one instance moved and cut as its header draws it, to be read)
+  moved : FixedArray[Float]
+}
+
+///|
+/// Whether instance `b` of `a`, moved by (ox, oy) and, where `cut`, cut to (c0, c1, c2, c3) as the headers it is drawn
+/// out by have it, can be held in a picture of the page as it is (`scan` told of it); a row's header (kind 13) read
+/// through its group as the host draws it out, at most 8 deep. False where any of it cannot: a kind a layer draws
+/// otherwise or not at all, adaptive ink or glass (the window's state over time), a stream or native view, a look's
+/// tag, what reaches past the page, a header fading its rows or naming a group none keeps.
+fn nav_page_scan_inst(
+  a : FixedArray[Float],
+  b : Int,
+  ox : Double,
+  oy : Double,
+  cut : Bool,
+  c0 : Double,
+  c1 : Double,
+  c2 : Double,
+  c3 : Double,
+  depth : Int,
+  scan : NavPageScan,
+) -> Bool {
+  let kind = a[b + 5]
+  if kind == 13.0f {
+    if depth >= 8 || a[b + 11] != 0.0f {
+      return false
+    }
+    guard ride_groups.get(a[b + 12].to_double().to_int()) is Some(k) else { return false }
+    let g = k.inst
+    let m = g.length() / inst_size
+    let (i0, i1) = if k.heads() {
+      (0, m)
+    } else {
+      let f = a[b + 13].to_double().to_int()
+      (f, f + a[b + 14].to_double().to_int())
+    }
+    if i0 < 0 || i1 > m || i1 < i0 {
+      return false
+    }
+    // (its own cut, all four 0 none, where its header is (moved as what holds it is), within the one round it)
+    let mut n0 = c0
+    let mut n1 = c1
+    let mut n2 = c2
+    let mut n3 = c3
+    let mut ncut = cut
+    if !(a[b + 16] == 0.0f && a[b + 17] == 0.0f && a[b + 18] == 0.0f && a[b + 19] == 0.0f) {
+      let h0 = a[b + 16].to_double() + ox
+      let h1 = a[b + 17].to_double() + oy
+      let h2 = a[b + 18].to_double() + ox
+      let h3 = a[b + 19].to_double() + oy
+      if ncut {
+        n0 = dmax(n0, h0)
+        n1 = dmax(n1, h1)
+        n2 = dmin(n2, h2)
+        n3 = dmin(n3, h3)
+      } else {
+        n0 = h0
+        n1 = h1
+        n2 = h2
+        n3 = h3
+        ncut = true
+      }
+    }
+    let dx = ox + a[b].to_double()
+    let dy = oy + a[b + 1].to_double()
+    for i in i0..<i1 {
+      if !nav_page_scan_inst(g, i * inst_size, dx, dy, ncut, n0, n1, n2, n3, depth + 1, scan) {
+        return false
+      }
+    }
+    return true
+  }
+  let k = (kind + 0.5f).to_int()
+  if k == 7 || k == 9 || k == 12 || k == 14 || k == 15 {
+    return false
+  }
+  // (adaptive ink, drawn by the window's state over time: never frozen into a picture)
+  if (k == 10 || k == 11 || k == 18) && a[b + 23] != 0.0f {
+    return false
+  }
+  if (k == 0 || k == 2) && a[b + 23] < 0.0f {
+    let tail = k == 0 && a[b + 23] < -0.5f && a[b + 23] > -2.5f && a[b + 21] == 0.0f && a[b + 22] == 0.0f
+    if !tail {
+      return false
+    }
+  }
+  // (adaptive glass, its tint the window's state over time (groups.h MB_SCAN_AD): a layer draws it stateless)
+  if k == 6 && a[b + 14] < -0.5f && !(a[b + 7] <= 0.1f && a[b + 11] < 0.12f) {
+    return false
+  }
+  let t = a[b + 20]
+  if t < 0.0f {
+    if k != 5 && k != 6 && k != 8 {
+      return false
+    }
+    if !scan.glass_tags.contains(t) {
+      scan.glass_tags.push(t)
+    }
+    scan.heavy = true
+  } else if t >= scan.stream_f {
+    return false
+  }
+  if k == 5 || k == 6 || k == 8 {
+    scan.heavy = true
+  }
+  if cycle_tag_of(a, b) > 0 {
+    return false
+  }
+  // (where it is drawn: moved and cut as its headers draw it out)
+  let mv = scan.moved
+  a.blit_to(mv, len=inst_size, src_offset=b)
+  if ox != 0.0 || oy != 0.0 {
+    shift_layer_inst(mv, 0, ox, oy)
+  }
+  if cut {
+    mv[16] = dmax(mv[16].to_double(), c0).to_float()
+    mv[17] = dmax(mv[17].to_double(), c1).to_float()
+    mv[18] = dmin(mv[18].to_double(), c2).to_float()
+    mv[19] = dmin(mv[19].to_double(), c3).to_float()
+  }
+  if !nav_page_inst_inside(mv, 0, k, scan.x0, scan.y0, scan.x1, scan.y1) {
+    return false
+  }
+  if !scan.ground && nav_page_ground_at(mv, 0, scan.x0, scan.y0, scan.x1, scan.y1) {
+    scan.ground = true
+  }
+  scan.drawn += 1
+  true
+}
+
+///|
+/// Whether layer `e` holds what `body` draws at `pw` by `ph` pixels, `sc` times as big: rendered again only where not.
+fn nav_page_layer_same(e : NavPageLayer, pw : Int, ph : Int, sc : Double, body : FixedArray[Float]) -> Bool {
+  if e.pw != pw || e.ph != ph || e.sc != sc || e.body.length() != body.length() {
+    return false
+  }
+  let ob = e.body
+  for j in 0..<body.length() {
+    if ob[j] != body[j] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// The list now ending (`l`, ListRiding's, its instances from `l.k0` on, the last its veil) a sliding page's: its
+/// instances but the veil rendered into the page's layer (again only where they differ from what it holds), put back as
+/// one quad sampling it and the veil after it; true where so, the frame's instances then those two. False, nothing
+/// changed and the page's layer let go, where any of it cannot be held as a picture as it is.
+fn Ctx::nav_page_bake(self : Ctx, l : ListRiding, layered : Bool) -> Bool {
+  if nav_page_layer_replaying.v {
+    return true
+  }
+  guard nav_page_layer_page.v is Some((pid, pwl, phl)) && pid == l.id else { return false }
+  nav_page_layer_page.v = None
+  guard view_app.v is Some(tree) else { return false }
+  let tree_id = tree.phys_id()
+  let fail = fn() {
+    nav_page_layer_drop(tree_id, l.id)
+    false
+  }
+  if layered || !self.nav_page_layer_admits() || l.a != 1.0 || l.s != 1.0 || l.anew {
+    return fail()
+  }
+  // (drawn in no rounded clip of its holder's: push_unclipped, not push_unclipped_with_round)
+  let e = l.clip
+  if e.length() < clip_n || e[16] != 0.0 || e[17] != 0.0 || e[18] != 0.0 || e[19] != 0.0 {
+    return fail()
+  }
+  let k0 = l.k0
+  let n = self.ninst - k0
+  if n < 2 {
+    return fail()
+  }
+  let vi = self.ninst - 1
+  // (its veil the last of it, the one look in it; nothing else naming its instances by their place)
+  let mut veil_look : Option[NodeLookHead] = None
+  for h in node_looks {
+    if h.at >= k0 && h.at < self.ninst {
+      if h.is_nav_veil && h.id == l.id && h.at == vi && veil_look is None {
+        veil_look = Some(h)
+      } else {
+        return fail()
+      }
+    }
+  }
+  guard veil_look is Some(vh) else { return fail() }
+  for h in node_turns {
+    if h.at >= k0 {
+      return fail()
+    }
+  }
+  for r in dr.tops {
+    if r.1 > k0 {
+      return fail()
+    }
+  }
+  for r in dr.raised_tops {
+    if r.1 > k0 {
+      return fail()
+    }
+  }
+  for r in tree_over_scrim {
+    if r.0 >= k0 || r.1 >= k0 {
+      return fail()
+    }
+  }
+  if !bone_insts.is_empty() {
+    return fail()
+  }
+  match glyph_color_locks.v {
+    Some(locks) => {
+      for at in locks {
+        if at >= k0 {
+          return fail()
+        }
+      }
+    }
+    None => ()
+  }
+  let sc = self.scale
+  let px = l.x + l.ax
+  let py = l.y + l.ay
+  if !(pwl > 0.0 && phl > 0.0) ||
+  !nav_page_whole_px(px, sc) ||
+  !nav_page_whole_px(py, sc) ||
+  !nav_page_whole_px(pwl, sc) ||
+  !nav_page_whole_px(phl, sc) {
+    return fail()
+  }
+  let pw = (pwl * sc).round().to_int()
+  let ph = (phl * sc).round().to_int()
+  if pw < 1 || ph < 1 || pw > 4096 || ph > 4096 {
+    return fail()
+  }
+  let x1 = px + pwl
+  let y1 = py + phl
+  // (a picture still decoding, standing in for another or fading in: drawn otherwise each frame, never held)
+  if nav_page_layer_unsettled.v {
+    return fail()
+  }
+  // (what it draws, read once: what a layer cannot hold, what reaches past the page, whether its ground is opaque)
+  let s = self.inst
+  let scan = NavPageScan::{
+    x0: px,
+    y0: py,
+    x1,
+    y1,
+    stream_f: hostapi::stream_tex_base.to_float(),
+    glass_tags: [],
+    drawn: 0,
+    heavy: false,
+    ground: false,
+    moved: FixedArray::make(inst_size, 0.0f),
+  }
+  let mut q = k0
+  while q < vi {
+    let b = q * inst_size
+    let span = if s[b + 5] == 13.0f {
+      let c = s[b + 14].to_double().to_int()
+      if c < 1 { 1 } else { c }
+    } else {
+      1
+    }
+    if q + span > vi || !nav_page_scan_inst(s, b, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, 0, scan) {
+      return fail()
+    }
+    q += span
+  }
+  let glass_tags = scan.glass_tags
+  if !scan.ground || (scan.drawn < 4 && !scan.heavy) {
+    return fail()
+  }
+  // (a capture its glass shares with glass drawn before the page: the layer would take it otherwise)
+  if !glass_tags.is_empty() {
+    for j in 0..<k0 {
+      let b = j * inst_size
+      let kj = s[b + 5]
+      if (kj == 5.0f || kj == 6.0f || kj == 8.0f) && s[b + 20] < 0.0f && glass_tags.contains(s[b + 20]) {
+        return fail()
+      }
+    }
+  }
+  // (its instances but the veil, moved to the layer's corner: a row's room after its header as it is)
+  let body_n = vi - k0
+  let body = FixedArray::make(body_n * inst_size, 0.0f)
+  s.blit_to(body, len=body_n * inst_size, src_offset=k0 * inst_size)
+  let mut i = 0
+  while i < body_n {
+    let b = i * inst_size
+    if body[b + 5] == 13.0f {
+      // (a row's header, its room after it as it is: the host draws its group there)
+      let c = body[b + 14].to_double().to_int()
+      shift_layer_inst(body, b, -px, -py)
+      i += if c < 1 { 1 } else { c }
+    } else {
+      shift_layer_inst(body, b, -px, -py)
+      i += 1
+    }
+  }
+  let wid = window_now.now
+  let at = nav_page_layer_find(tree_id, l.id)
+  let same = at >= 0 && nav_page_layer_same(nav_page_layers[at], pw, ph, sc, body)
+  let layer_id = if at >= 0 {
+    nav_page_layers[at].layer_id
+  } else {
+    match nav_page_layer_alloc() {
+      Some(id) => id
+      None => return false
+    }
+  }
+  if !same {
+    nav_page_layer_renders.v = nav_page_layer_renders.v + 1
+    if !hostapi::layer_render(layer_id, pw, ph, sc, body, body_n) {
+      // (what a host made of it before it failed let go: none left behind under an id no page holds)
+      if at >= 0 {
+        nav_page_layer_remove_at(at)
+      } else {
+        hostapi::layer_destroy(layer_id)
+      }
+      return false
+    }
+    let tid = hostapi::layer_tex_base + layer_id
+    bump_layer_tex_rev(tid)
+    mark_window_tex_dirty(wid, tid)
+  }
+  // (the quad: the page's rect sampling the whole layer, in the clip the veil was drawn in)
+  let quad = FixedArray::make(inst_size, 0.0f)
+  quad[0] = px.to_float()
+  quad[1] = py.to_float()
+  quad[2] = pwl.to_float()
+  quad[3] = phl.to_float()
+  quad[5] = 4.0f
+  quad[8] = 1.0f
+  quad[9] = 1.0f
+  quad[10] = 1.0f
+  quad[11] = 1.0f
+  quad[14] = 1.0f
+  quad[15] = 1.0f
+  quad[20] = (hostapi::layer_tex_base + layer_id).to_float()
+  let vb = vi * inst_size
+  for j in 16..<20 {
+    quad[j] = s[vb + j]
+  }
+  for j in 24..<32 {
+    quad[j] = s[vb + j]
+  }
+  for j in 40..<52 {
+    quad[j] = s[vb + j]
+  }
+  for j in 60..<64 {
+    quad[j] = s[vb + j]
+  }
+  let veil = FixedArray::make(inst_size, 0.0f)
+  s.blit_to(veil, len=inst_size, src_offset=vb)
+  // (as drawn before its look is applied: what node_looks_apply scales by the look's opacity)
+  veil[11] = vh.base_a
+  // (who drew the veil, kept where who drew what is: inst_owned's)
+  let owned = inst_owners_kept() && vi < inst_owners.owner.length()
+  let (o_owner, o_x0, o_x1, o_tat, o_tgen, o_mk) = if owned {
+    (
+      inst_owners.owner[vi],
+      inst_owners.cell_x0[vi],
+      inst_owners.cell_x1[vi],
+      inst_owners.tree_at[vi],
+      inst_owners.tree_gen[vi],
+      inst_owners.mark[vi],
+    )
+  } else {
+    (-1, 0.0, 1.0, -1, 0, 0)
+  }
+  quad.blit_to(s, len=inst_size, dst_offset=k0 * inst_size)
+  veil.blit_to(s, len=inst_size, dst_offset=(k0 + 1) * inst_size)
+  self.ninst = k0 + 2
+  vh.at = k0 + 1
+  while !self.shape_tile_spans.is_empty() && self.shape_tile_spans[self.shape_tile_spans.length() - 1].1 > k0 {
+    self.shape_tile_spans.pop() |> ignore
+  }
+  while ride_spans.length() > 0 && ride_spans[ride_spans.length() - 1] >= k0 {
+    ride_spans.pop() |> ignore
+  }
+  while list_heads.length() > 0 && list_heads[list_heads.length() - 1].at >= k0 {
+    match list_heads.pop() {
+      Some(h) => list_head_spare(h)
+      None => ()
+    }
+  }
+  if inst_owners_kept() {
+    trim_inst_owners_to(k0)
+    push_inst_owner_node(k0, l.id)
+    inst_owners.set_entry(k0 + 1, o_owner, o_x0, o_x1, o_tat, o_tgen, o_mk)
+  }
+  // (glass drawn after it takes a capture of its own: what it would share is in the layer now)
+  glass_paint.frost_run = 0
+  glass_paint.frost_first = -1
+  glass_paint.liquid_run = 0
+  glass_paint.liquid_first = -1
+  glass_run_break()
+  // (its pictures where they lie among its instances, from its first: one lying elsewhere leaves it gone through)
+  let pictures : Array[RideSpot] = []
+  let mut pictures_ok = true
+  for sp in l.pictures {
+    if sp.end - sp.at <= 0 {
+      pictures.push(RideSpot::{ ..sp, at: 0, end: 0 })
+    } else if sp.at >= k0 && sp.end <= vi {
+      pictures.push(RideSpot::{ ..sp, at: sp.at - k0, end: sp.end - k0 })
+    } else {
+      pictures_ok = false
+    }
+  }
+  let veil_rect = match nav_veils.get(l.id) {
+    Some(f) => f(px, py, pwl, phl, self.clock)
+    None => None
+  }
+  let entry = NavPageLayer::{
+    layer_id,
+    wid,
+    tree: tree_id,
+    id: l.id,
+    rev: l.rev,
+    x: l.x,
+    y: l.y,
+    ax: l.ax,
+    ay: l.ay,
+    a: l.a,
+    scale: sc * l.s,
+    zoom: words_zoom.v,
+    scrims: ride_scrims(),
+    w: pwl,
+    h: phl,
+    veil_rect: veil_rect.unwrap_or((0.0, 0.0, 0.0, 0.0, 0L)),
+    pw,
+    ph,
+    sc,
+    body,
+    quad,
+    veil,
+    veil_s: vh.s,
+    glass_solid: paint_glass_solid(),
+    glass_edge_solid: paint_glass_edge_solid(),
+    glass_material: paint_glass_material(),
+    glass_contrast: paint_glass_contrast(),
+    pictures,
+    replay_ok: veil_rect is Some(_) && pictures_ok,
+    walk: nav_page_layer_walks.v,
+  }
+  if at >= 0 {
+    nav_page_layers[at] = entry
+  } else {
+    nav_page_layers.push(entry)
+  }
+  true
+}
+
+///|
+/// Sliding page `cid` (at (x, y) `s` times as big, `w` by `h`, as opaque as `a`, its column's offset (sdx, sdy)) drawn
+/// again from its picture where nothing it draws changed since it was baked: its list begun and ended with the quad and
+/// its veil alone, none of it gone through. False, nothing drawn, where it must be gone through.
+fn Ctx::nav_page_replay(
+  self : Ctx,
+  tree : view::Tree,
+  cid : view::NodeId,
+  rev : Int,
+  x : Double,
+  y : Double,
+  a : Double,
+  ux : Double,
+  uy : Double,
+  s : Double,
+  sdx : Double,
+  sdy : Double,
+  w : Double,
+  h : Double,
+  clips : Int,
+  rings : Int,
+) -> Bool {
+  if nav_page_layers.is_empty() {
+    return false
+  }
+  let at = nav_page_layer_find(tree.phys_id(), cid)
+  if at < 0 {
+    return false
+  }
+  let e = nav_page_layers[at]
+  if !e.replay_ok || !self.nav_page_layer_admits() {
+    return false
+  }
+  let ax = list_anchor(sdx)
+  let ay = list_anchor(sdy)
+  let k = clip_top()
+  if tree.drawn_rev(cid) > e.rev ||
+  a != e.a ||
+  s != 1.0 ||
+  self.scale * s != e.scale ||
+  self.scale != e.sc ||
+  words_zoom.v != e.zoom ||
+  ride_scrims() != e.scrims ||
+  x != e.x ||
+  y != e.y ||
+  ax != e.ax ||
+  ay != e.ay ||
+  w != e.w ||
+  h != e.h ||
+  paint_glass_solid() != e.glass_solid ||
+  paint_glass_edge_solid() != e.glass_edge_solid ||
+  paint_glass_material() != e.glass_material ||
+  paint_glass_contrast() != e.glass_contrast ||
+  clip_has_round(k) ||
+  clip_has_outer(k) ||
+  clip_is_apart(k) ||
+  clip_out_top() >= 0 {
+    return false
+  }
+  for f in list_folded_node_looks {
+    if f.ride_ids.contains(cid) {
+      return false
+    }
+  }
+  guard nav_veil_looks.get(cid) is Some(look) && look(self.clock) is Some(_) else { return false }
+  guard nav_veils.get(cid) is Some(veil_of) && veil_of(x + ax, y + ay, w, h, self.clock) is Some(vr) && vr == e.veil_rect else {
+    return false
+  }
+  if !e.pictures.is_empty() && !self.nav_page_pictures_same(e) {
+    return false
+  }
+  self.list_ride_begin_at(cid, tree.scroll_off_by(cid), rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, clips, rings)
+  guard list_riding.v is Some(l) else { return false }
+  l.cycle_marks = true
+  let k0 = self.ninst
+  while (k0 + 2) * inst_size > self.inst.length() {
+    self.grow()
+  }
+  e.quad.blit_to(self.inst, len=inst_size, dst_offset=k0 * inst_size)
+  e.veil.blit_to(self.inst, len=inst_size, dst_offset=(k0 + 1) * inst_size)
+  self.ninst = k0 + 2
+  if inst_owners_kept() {
+    trim_inst_owners_to(k0)
+    push_inst_owner_node(k0, cid)
+    push_inst_owner_node(k0 + 1, cid)
+  }
+  node_looks.push(NodeLookHead::{
+    is_nav_veil: true,
+    at: k0 + 1,
+    base_a: e.veil[11],
+    id: cid,
+    s: e.veil_s,
+    alpha_only: true,
+    pace_hz: 0.0,
+    anchor_valid: false,
+    anchor_x: 0.0,
+    anchor_y: 0.0,
+    anchor_px: 0.0,
+    anchor_py: 0.0,
+    anchor_quad: None,
+    applied_a: 1.0,
+    applied_x: 0.0,
+    applied_y: 0.0,
+  })
+  if !nav_clips.is_empty() {
+    nav_group_strip(cid, self.clock) |> ignore
+  }
+  glass_paint.frost_run = 0
+  glass_paint.frost_first = -1
+  glass_paint.liquid_run = 0
+  glass_paint.liquid_first = -1
+  glass_run_break()
+  // (the clip the list opened as it began, closed before it ends: what holds it closes nothing of it)
+  pop_clip()
+  nav_page_layer_replaying.v = true
+  self.list_ride_end()
+  nav_page_layer_replaying.v = false
+  e.walk = nav_page_layer_walks.v
+  true
+}
+
+///|
+/// Whether each picture of page layer `e` draws now what it drew as the layer was rendered (Ctx::list_pictures_same):
+/// each drawn once more in the clip it was drawn in, after the frame's (what drawing it asks, its decode, its being
+/// drawn this frame (ImageEntry's `used`), done so), moved to the layer's corner, compared with what the layer holds of
+/// it and taken off again; one not seen asked for again.
+fn Ctx::nav_page_pictures_same(self : Ctx, e : NavPageLayer) -> Bool {
+  let n0 = self.ninst
+  let px = e.quad[0].to_double()
+  let py = e.quad[1].to_double()
+  let body = e.body
+  let mut same = true
+  for sp in e.pictures {
+    match sp.clip {
+      None => self.view_unseen(sp.c, sp.s)
+      Some(cl) => {
+        for j in 0..<clip_n {
+          clip_stack.push(cl[j])
+        }
+        clip_say_apart(sp.apart)
+        clip_say_window(sp.window)
+        let at = self.ninst
+        self.view_picture(sp.c, sp.x, sp.y, sp.s, sp.a, ux=sp.ux, uy=sp.uy, allow_snap=true)
+        let n = self.ninst - at
+        pop_clip()
+        if sp.fuse.length() > 0 && sp.fuse_clip.length() >= clip_n {
+          for j in 0..<clip_n {
+            clip_stack.push(sp.fuse_clip[j])
+          }
+          clip_say_apart(sp.fuse_apart)
+          clip_say_window(sp.fuse_window)
+          if picture_fuse_apply(self.inst, at, self.ninst, sp.fuse, 0.0, 0.0) {
+            inst_clip_from_top(self.inst, at * inst_size)
+            strip_identical_rclip(self.inst, at * inst_size)
+          }
+          pop_clip()
+        }
+        if n != sp.end - sp.at || (sp.at + n) * inst_size > body.length() {
+          same = false
+        } else {
+          let a = self.inst
+          for q in 0..<n {
+            let b = (at + q) * inst_size
+            shift_layer_inst(a, b, -px, -py)
+            let o = (sp.at + q) * inst_size
+            for j in 0..<inst_size {
+              if a[b + j] != body[o + j] {
+                same = false
+                break
+              }
+            }
+            if !same {
+              break
+            }
+          }
+        }
+        self.ninst = n0
+        self.trim_shape_tile_spans()
+      }
+    }
+    if !same {
+      break
+    }
+  }
+  self.ninst = n0
+  self.trim_shape_tile_spans()
+  trim_inst_owners_to(n0)
+  same
+}

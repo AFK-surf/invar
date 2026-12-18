@@ -448,6 +448,7 @@ pub fn nav_view[P](v : view::View, nav : Nav[P], page : (Ctx, P) -> Unit, bg? : 
           })
         }
         pv.owns(fn() {
+          nav_page_layer_drop(pv.tree.phys_id(), pv_id)
           nav_veils.remove(pv_id)
           nav_veil_looks.remove(pv_id)
           nav_clips.remove(pv_id)
