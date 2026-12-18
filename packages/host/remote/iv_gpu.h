@@ -12,6 +12,7 @@ enum { IV_GPU_METAL = 1, IV_GPU_D3D11 = 2 };
 #define IV_ATLAS_MASK UINT32_C(0x80000000)
 #define IV_ATLAS_COLOR UINT32_C(0x80000001)
 
+// Device creation descriptor. Native objects are borrowed locally.
 typedef struct {
   uint32_t struct_size, abi_version, capabilities, backend;
   uint64_t epoch;
@@ -34,9 +35,12 @@ typedef struct {
   uint32_t surface, slot;
 } iv_gpu_lease;
 
-// One service per process, called serially. Native objects are borrowed locally.
+// One service per process, called serially, serving a single guest (op sequence
+// numbers are not shared across guests). Native objects are borrowed locally.
 // The host owns queue order, retained command buffers, fences and presentation.
 // Use a fresh epoch after a restart and a new generation on each rebind.
+// Calling iv_gpu_bind with a newer generation on an already-bound surface rebinds
+// it in place without clearing service-scoped GPU objects (use this on resize).
 // Create off the frame thread: this builds the pipelines for the supplied device.
 iv_result iv_gpu_create(const iv_gpu_device *device, iv_gpu **out);
 iv_result iv_gpu_bind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
@@ -47,7 +51,31 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // the result at the frame origin. An authorized backdrop is a sampled image
 // with the frame's backdrop ID. Glyph page p starts at y = p * atlas side.
 // The first image patch defines its extent. Drop before resizing. Each surface
-// has at most 512 resources. Service-wide limits by Metal allocatedSize:
+// has at most IV_MAX_TEXTURES (512) replayable resources (atlases and images).
+// IV_CAP_SHADER is off by default: enabling it authorizes the guest to compile
+// and run guest-provided fragment shaders on the device GPU (which can occupy
+// the GPU until command-buffer timeout; up to IV_MAX_COMPILE_PER_PACKET (4)
+// new-source programs compile synchronously on the encode thread per packet).
+// Grant IV_CAP_SHADER only to guests trusted to that extent. When IV_CAP_SHADER
+// is granted, backdrop IDs must be <= IV_LAYER_TEX_BASE (disjoint from shader
+// target layers), and shader inputs are restricted to 0 or target layers.
+// Shader programs (IV_MAX_PROGRAMS = 256) and shader target layers
+// (IV_MAX_LAYERS = 256) are service-scoped (epoch-scoped), shared across bound
+// surfaces, preserved across IV_FULL_RESOURCES and any surface bind/unbind
+// sequence, and released only by IV_OP_PROGRAM_DROP / IV_OP_LAYER_DROP or
+// iv_gpu_destroy. Ordered GPU ops are deduplicated and applied exactly once in
+// sequence order by the device; no extra packet delivery ordering is required.
+// Ops piggyback on frames: a truncated surface (whose packet could not carry
+// the full unacknowledged window) reschedules itself on the next report, or via
+// a 100 ms fallback timer backing off to 6.4 s if reports stop arriving; if the
+// host accepts a packet without delivering it to the device, the protocol does
+// not retransmit it on its own, relying on the host to later drive a full
+// replay on that surface (as already required for frames) or a subsequent frame
+// to carry the remaining unacknowledged prefix. Every command buffer for which iv_gpu_encode returns IV_OK
+// must eventually be passed to iv_gpu_retire even if never committed, otherwise
+// the uncommitted slot blocks subsequent encodes with IV_NO_SPACE.
+// Shader target layers count toward the service-wide
+// IV_GPU_LIVE_BYTES (128 MiB) live/pending limits by Metal allocatedSize:
 // 128 MiB live resources, 128 MiB pending (each resource counted once until
 // its last referencing lease retires, including copy sources), and 128 MiB
 // shared intermediates (including uploads, captures, blur and adaptive state). Borrowed
@@ -56,6 +84,12 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // the unsubmitted buffer and replay both FULL flags on the next frame.
 iv_result iv_gpu_encode(iv_gpu *gpu, const iv_gpu_pass *pass, const uint8_t *packet,
                         size_t length, iv_gpu_lease *out);
+
+// Take the pending opaque GPU ops report (at most IV_REPORT_MAX bytes) to forward
+// in take order to the guest's iv_remote_ops_report. Call after iv_gpu_encode
+// returns IV_OK (after committing the command buffer) and after each iv_gpu_retire.
+// Returns 0 when nothing new is pending or capacity is insufficient.
+size_t iv_gpu_take_report(iv_gpu *gpu, uint8_t *dst, size_t capacity);
 
 // Retire after GPU and consumer release, including hidden frames. Never a receipt.
 // IV_NO_SPACE means still in use. A failed buffer needs a full replay.

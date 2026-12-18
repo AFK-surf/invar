@@ -16,7 +16,6 @@ static NSTask *task;
 static NSPipe *requests, *answers;
 static const char *consumer;
 static int wakes, reject;
-static iv_base base;
 static iv_frame frame;
 static float records[IV_INSTANCE_FLOATS * IV_MAX_INSTANCES];
 
@@ -29,13 +28,18 @@ static void graphics(void) {
   assert(!info.ledger_tag_graphics_footprint);
 }
 
+static NSData *queued_pkts[8];
+static iv_gpu_lease queued_leases[8];
+static unsigned q_head, q_tail;
+
 static int enqueue(void *ctx, const iv_gpu_lease *l, const uint8_t *bytes, size_t size) {
   guest_ax(testTree);
   if (reject) return 0;
-  assert(!packet);
+  assert(q_tail - q_head < 8);
   graphics();
-  lease = *l;
-  packet = [NSData dataWithBytes:bytes length:size];
+  queued_leases[q_tail & 7] = *l;
+  queued_pkts[q_tail & 7] = [NSData dataWithBytes:bytes length:size];
+  ++q_tail;
   return 1;
 }
 static void wake(void *ctx) { ++wakes; }
@@ -49,21 +53,102 @@ static void stop(void) {
   task = nil;
 }
 
-static void draw(void) {
-  iv_result rc = iv_remote_tick(now());
-  if (rc || !packet) printf("tick rc=%d packet=%lu wakes=%d\n", rc, packet.length, wakes);
-  assert(rc == IV_OK && packet);
-  if (base.epoch != lease.epoch || base.generation != lease.generation)
-    base = (iv_base){lease.epoch, lease.generation, 0, lease.surface, 0, 0};
+static iv_base bases[8];
+static uint32_t last_rep_len, last_rep_fails;
+static uint32_t last_dev_programs, last_dev_layers, last_dev_quota_stops;
+static uint64_t last_dev_layer_bytes, last_dev_ops_applied;
+static uint8_t last_rep_buf[IV_REPORT_MAX];
+static uint8_t last_a0_px[6][4];
+static BOOL next_render_force_err;
+
+static int pop_packet(void) {
+  if (q_head == q_tail) return 0;
+  lease = queued_leases[q_head & 7];
+  packet = queued_pkts[q_head & 7];
+  queued_pkts[q_head & 7] = nil;
+  ++q_head;
+  return 1;
+}
+
+static void decode_current(uint32_t abi, uint32_t caps) {
+  assert(lease.surface > 0 && lease.surface < 8);
+  iv_base *b = &bases[lease.surface];
+  if (b->epoch != lease.epoch || b->generation != lease.generation || b->abi_version != abi)
+    *b = (iv_base){lease.epoch, lease.generation, 0, lease.surface, 0, caps, abi};
   frame.struct_size = sizeof(frame);
-  assert(iv_wire_decode(packet.bytes, packet.length, &base, &frame, records, sizeof(records) / sizeof(float)) == IV_OK);
-  base.serial = frame.serial;
-  base.atlas_generation = frame.atlas_generation;
-  printf("epoch=%llu serial=%llu generation=%llu atlas=%u flags=%u updates=%u damage=%u instances=%u groups=%d\n",
-    frame.epoch, frame.serial, frame.generation, frame.atlas_generation, frame.flags, frame.update_count,
-    frame.damage_count, frame.instance_count, guest_status(4));
+  assert(iv_wire_decode(packet.bytes, packet.length, b, &frame, records, sizeof(records) / sizeof(float)) == IV_OK);
+  b->serial = frame.serial;
+  b->atlas_generation = frame.atlas_generation;
+}
+
+static void draw_abi(uint32_t abi, uint32_t caps) {
+  if (q_head == q_tail) {
+    iv_result rc = iv_remote_tick(now());
+    if (rc || q_head == q_tail) printf("tick rc=%d q=%u wakes=%d\n", rc, q_tail - q_head, wakes);
+    assert(rc == IV_OK && q_head != q_tail);
+  }
+  assert(pop_packet());
+  decode_current(abi, caps);
+  printf("surf=%u epoch=%llu serial=%llu generation=%llu atlas=%u flags=%u updates=%u ops=%u damage=%u instances=%u groups=%d\n",
+    frame.surface, frame.epoch, frame.serial, frame.generation, frame.atlas_generation, frame.flags, frame.update_count,
+    frame.op_count, frame.damage_count, frame.instance_count, guest_status(4));
   for (unsigned j = 0; j < frame.instance_count; ++j) assert(records[j * IV_INSTANCE_FLOATS + 5] != 13);
 }
+
+static void draw(void) { draw_abi(IV_WIRE_V1, 0); }
+
+static NSData *render_v2_ex(BOOL deliver_report) {
+  if (!task) {
+    task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:@(consumer)];
+    task.arguments = @[@(lease.epoch).stringValue, @(lease.generation).stringValue, @"v2"];
+    task.standardInput = requests = [NSPipe pipe];
+    task.standardOutput = answers = [NSPipe pipe];
+    assert([task launchAndReturnError:NULL]);
+    printf("consumer(v2) pid=%d\n", task.processIdentifier);
+  }
+  uint32_t n = (uint32_t)packet.length;
+  uint32_t wire_n = next_render_force_err ? (n | 0x80000000U) : n;
+  next_render_force_err = NO;
+  [requests.fileHandleForWriting writeData:[NSData dataWithBytes:&wire_n length:sizeof(wire_n)]];
+  [requests.fileHandleForWriting writeData:packet];
+  packet = nil;
+  NSData *st_data = [answers.fileHandleForReading readDataOfLength:1];
+  assert(st_data.length == 1);
+  if (((const uint8_t *)st_data.bytes)[0] == 0) return nil;  // IV_NEED_FULL
+  NSData *reply = [answers.fileHandleForReading readDataOfLength:45];
+  assert(reply.length == 45);
+  NSData *rl_data = [answers.fileHandleForReading readDataOfLength:sizeof(uint32_t)];
+  assert(rl_data.length == sizeof(uint32_t));
+  uint32_t rl = 0;
+  memcpy(&rl, rl_data.bytes, sizeof(rl));
+  assert(rl <= sizeof(last_rep_buf));
+  last_rep_len = rl;
+  last_rep_fails = 0;
+  if (rl) {
+    NSData *r_data = [answers.fileHandleForReading readDataOfLength:rl];
+    assert(r_data.length == rl);
+    memcpy(last_rep_buf, r_data.bytes, rl);
+    if (rl >= 8) {
+      last_rep_fails = (uint32_t)last_rep_buf[4] | ((uint32_t)last_rep_buf[5] << 8) |
+                       ((uint32_t)last_rep_buf[6] << 16) | ((uint32_t)last_rep_buf[7] << 24);
+    }
+    if (deliver_report) iv_remote_ops_report(last_rep_buf, rl);
+  }
+  NSData *stats = [answers.fileHandleForReading readDataOfLength:28];
+  assert(stats.length == 28);
+  memcpy(&last_dev_programs, (const uint8_t *)stats.bytes, 4);
+  memcpy(&last_dev_layers, (const uint8_t *)stats.bytes + 4, 4);
+  memcpy(&last_dev_layer_bytes, (const uint8_t *)stats.bytes + 8, 8);
+  memcpy(&last_dev_ops_applied, (const uint8_t *)stats.bytes + 16, 8);
+  memcpy(&last_dev_quota_stops, (const uint8_t *)stats.bytes + 24, 4);
+  NSData *a0_data = [answers.fileHandleForReading readDataOfLength:24];
+  assert(a0_data.length == 24);
+  memcpy(last_a0_px, a0_data.bytes, 24);
+  return reply;
+}
+
+static NSData *render_v2(void) { return render_v2_ex(YES); }
 
 static NSData *render(int red) {
   if (!task) {
@@ -76,7 +161,9 @@ static NSData *render(int red) {
     printf("consumer pid=%d\n", task.processIdentifier);
   }
   uint32_t n = (uint32_t)packet.length;
-  [requests.fileHandleForWriting writeData:[NSData dataWithBytes:&n length:sizeof(n)]];
+  uint32_t wire_n = next_render_force_err ? (n | 0x80000000U) : n;
+  next_render_force_err = NO;
+  [requests.fileHandleForWriting writeData:[NSData dataWithBytes:&wire_n length:sizeof(wire_n)]];
   [requests.fileHandleForWriting writeData:packet];
   packet = nil;
   NSData *reply = [answers.fileHandleForReading readDataOfLength:33];
@@ -241,6 +328,8 @@ int main(int argc, char **argv) {
     iv_remote_sink sink = {sizeof(sink), IV_WIRE_V1, NULL, wake, enqueue, hit};
     assert(iv_remote_configure(&sink, 1) == IV_OK);
     guest_start(png.bytes, (int)png.length);
+    // v1 sink must report layer_supported() == false and CustomShader::compile() == None.
+    assert(guest_status(112) == 0 && guest_status(14) == 0);
     NSView *parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 192, 128)];
     assert(iv_remote_attach((__bridge void *)parent, "test", 0) == 1 && wakes);
     NSView *v = (__bridge NSView *)iv_remote_view(1);
@@ -318,6 +407,658 @@ int main(int argc, char **argv) {
     iv_remote_detach(1);
     assert(!v.superview && !iv_remote_view(1));
     graphics();
+    // Wire v2 without IV_CAP_SHADER must report layer_supported() == false.
+    testTree = nil;
+    // Old-size sink (pre-capabilities struct_size = offsetof(capabilities)) must default capabilities to 0.
+    iv_remote_sink sink2_old = {offsetof(iv_remote_sink, capabilities), IV_WIRE_V2, NULL, wake, enqueue, hit, IV_CAP_SHADER};
+    assert(iv_remote_configure(&sink2_old, 3) == IV_OK);
+    assert(guest_status(112) == 0 && guest_status(14) == 0);
+
+    iv_remote_sink sink2_nocap = {sizeof(sink2_nocap), IV_WIRE_V2, NULL, wake, enqueue, hit, 0};
+    assert(iv_remote_configure(&sink2_nocap, 3) == IV_OK);
+    assert(guest_status(112) == 0 && guest_status(14) == 0);
+
+    // Wire v2 with IV_CAP_SHADER: two-process custom shaders, persistence, replay, ordering, callbacks.
+    iv_remote_sink sink2 = {sizeof(sink2), IV_WIRE_V2, NULL, wake, enqueue, hit, IV_CAP_SHADER};
+    assert(iv_remote_configure(&sink2, 3) == IV_OK);
+    assert(guest_status(112) == 1);
+    assert(iv_remote_attach((__bridge void *)parent, "v2", 0) == 1);
+    assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
+    guest_change(106);
+    iv_remote_request(1);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    assert(frame.abi_version == IV_WIRE_V2 && frame.op_count >= 2);
+    NSData *shader_ref = render_v2();
+    const uint8_t *px = (const uint8_t *)shader_ref.bytes + 33;
+    // Expected vec4(0.25, 0.85, 0.65, 1.0) in BGRA8: B~166, G~217, R~64, A=255.
+    assert(abs((int)px[0] - 166) <= 2 && abs((int)px[1] - 217) <= 2 &&
+           abs((int)px[2] - 64) <= 2 && px[3] == 255);
+    iv_remote_retire(&lease, IV_RELEASED);
+
+    // 1) One-shot shader target survives resize and atlas reset, with gpu_surface_epoch unchanged.
+    guest_change(12);
+    iv_remote_invalidate(1);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    NSData *oneshot_ref = render_v2();
+    iv_remote_retire(&lease, IV_RELEASED);
+    {
+      const uint8_t *p2 = (const uint8_t *)oneshot_ref.bytes + 37;
+      // Magenta (0.9, 0.2, 0.8, 1.0) in BGRA8: B~204, G~51, R~230, A=255.
+      assert(abs((int)p2[0] - 204) <= 2 && abs((int)p2[1] - 51) <= 2 &&
+             abs((int)p2[2] - 230) <= 2 && p2[3] == 255);
+    }
+    int ep_stable = guest_status(113);
+    assert(iv_remote_resize(1, 188, 128, 2) == IV_OK);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    assert(frame.flags == 3 && guest_status(113) == ep_stable);
+    {
+      NSData *resized = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      const uint8_t *p2 = (const uint8_t *)resized.bytes + 37;
+      assert(abs((int)p2[0] - 204) <= 2 && abs((int)p2[1] - 51) <= 2 &&
+             abs((int)p2[2] - 230) <= 2 && p2[3] == 255);
+    }
+    assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    render_v2();
+    iv_remote_retire(&lease, IV_RELEASED);
+
+    // Atlas reset (full replay): gpu_surface_epoch must NOT increment, one-shot target must still show magenta.
+    guest_change(8);
+    iv_remote_invalidate(1);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    assert(frame.flags == 3 && guest_status(113) == ep_stable);
+    {
+      NSData *after_atlas = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      const uint8_t *p2 = (const uint8_t *)after_atlas.bytes + 37;
+      assert(abs((int)p2[0] - 204) <= 2 && abs((int)p2[1] - 51) <= 2 &&
+             abs((int)p2[2] - 230) <= 2 && p2[3] == 255);
+    }
+
+    // A0) Single surface: 6 distinct new programs + 6 targets + 6 runs in ONE frame (guest truncates at 4 new PROGRAMs).
+    //     After convergence, all 6 non-overlapping views must show their own colors (5th=cyan, 6th=magenta).
+    {
+      // Warm up "0" and "1" glyphs before A0 so toggling a0_tick produces a pure delta (flags=0, damage=1, updates=0).
+      guest_change(42);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      guest_change(42);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+
+      guest_change(40);
+      for (int iter = 0; iter < 6; ++iter) {
+        if (iter > 0) guest_change(42);  // unrelated dirty box on subsequent frames -> keeps kept=1!
+        if (q_head == q_tail) {
+          assert(iv_remote_tick(now()) == IV_OK);
+          if (q_head == q_tail) break;
+        }
+        assert(pop_packet());
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        printf("A0 iter=%d serial=%llu base=%llu flags=%u updates=%u ops=%u damage=%u\n",
+               iter, frame.serial, frame.base_serial, frame.flags, frame.update_count, frame.op_count, frame.damage_count);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        if (iter > 0 && frame.op_count == 0) break;
+      }
+      printf("A0 pixels BGRA: 0=(%u,%u,%u) 1=(%u,%u,%u) 2=(%u,%u,%u) 3=(%u,%u,%u) 4=(%u,%u,%u) 5=(%u,%u,%u)\n",
+             last_a0_px[0][0], last_a0_px[0][1], last_a0_px[0][2],
+             last_a0_px[1][0], last_a0_px[1][1], last_a0_px[1][2],
+             last_a0_px[2][0], last_a0_px[2][1], last_a0_px[2][2],
+             last_a0_px[3][0], last_a0_px[3][1], last_a0_px[3][2],
+             last_a0_px[4][0], last_a0_px[4][1], last_a0_px[4][2],
+             last_a0_px[5][0], last_a0_px[5][1], last_a0_px[5][2]);
+      // 0: red, 1: green, 2: blue, 3: yellow, 4: cyan (B>200,G>200,R<30), 5: magenta (B>200,G<30,R>200)
+      assert(last_a0_px[0][2] > 200 && last_a0_px[0][1] < 30 && last_a0_px[0][0] < 30);
+      assert(last_a0_px[1][1] > 200 && last_a0_px[1][2] < 30 && last_a0_px[1][0] < 30);
+      assert(last_a0_px[2][0] > 200 && last_a0_px[2][1] < 30 && last_a0_px[2][2] < 30);
+      assert(last_a0_px[3][2] > 200 && last_a0_px[3][1] > 200 && last_a0_px[3][0] < 30);
+      assert(last_a0_px[4][0] > 200 && last_a0_px[4][1] > 200 && last_a0_px[4][2] < 30);
+      assert(last_a0_px[5][0] > 200 && last_a0_px[5][1] < 30 && last_a0_px[5][2] > 200);
+      guest_change(41);
+      for (int iter = 0; iter < 4; ++iter) {
+        if (q_head == q_tail) {
+          assert(iv_remote_tick(now()) == IV_OK);
+          if (q_head == q_tail) break;
+        }
+        assert(pop_packet());
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+    }
+
+    // 2) Cross-surface sharing: attach surface 2 and display the layer rendered on surface 1.
+    NSView *parent2 = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 192, 128)];
+    assert(iv_remote_attach((__bridge void *)parent2, "v2-s2", 0) == 2);
+    assert(iv_remote_resize(2, 192, 128, 2) == IV_OK);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    assert(frame.surface == 2);
+    {
+      NSData *s2_f = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      const uint8_t *p2 = (const uint8_t *)s2_f.bytes + 37;
+      assert(abs((int)p2[0] - 204) <= 2 && abs((int)p2[1] - 51) <= 2 &&
+             abs((int)p2[2] - 230) <= 2 && p2[3] == 255);
+    }
+    iv_remote_detach(2);
+
+    // 3) Ordered drop Order A: read previously rendered oneshot_tgt into box3_tgt, then destroy oneshot_tgt in same frame.
+    guest_change(13);
+    iv_remote_invalidate(1);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    {
+      NSData *ord_a = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      const uint8_t *p3 = (const uint8_t *)ord_a.bytes + 41;
+      assert(abs((int)p3[0] - 204) <= 2 && abs((int)p3[1] - 51) <= 2 &&
+             abs((int)p3[2] - 230) <= 2 && p3[3] == 255);
+    }
+
+    // 4) Ordered drop Order B: same-frame create temp T (yellow), read T into box3_tgt, then destroy T.
+    guest_change(14);
+    iv_remote_invalidate(1);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    {
+      NSData *ord_b = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      const uint8_t *p3 = (const uint8_t *)ord_b.bytes + 41;
+      // Yellow (0.9, 0.9, 0.1, 1.0) in BGRA8: B~26, G~230, R~230, A=255.
+      assert(abs((int)p3[0] - 26) <= 2 && abs((int)p3[1] - 230) <= 2 &&
+             abs((int)p3[2] - 230) <= 2 && p3[3] == 255);
+    }
+
+    // 5) (L) / A1: Image ID as shader input returns false; freeing image immediately does not stall frames.
+    guest_change(15);
+    for (int i = 0; i < 100 && !guest_status(16); ++i)
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+    assert(guest_status(16) == 1);
+    guest_change(21);
+    assert(guest_status(22) == 1);
+    iv_remote_invalidate(1);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    render_v2();
+    iv_remote_retire(&lease, IV_RELEASED);
+
+    // 6) Canceled packet keeps ops in unacked window and delivers on next frame without GPU reset.
+    guest_change(18);
+    iv_remote_invalidate(1);
+    reject = 1;
+    assert(iv_remote_tick(now()) == IV_NO_SPACE);
+    assert(guest_status(113) == ep_stable);
+    reject = 0;
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    assert(frame.flags == 3 && frame.op_count >= 2 && guest_status(113) == ep_stable);
+    {
+      NSData *replayed = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      const uint8_t *p3 = (const uint8_t *)replayed.bytes + 41;
+      assert(abs((int)p3[0] - 26) <= 2 && abs((int)p3[1] - 128) <= 2 &&
+             abs((int)p3[2] - 242) <= 2 && p3[3] == 255);
+    }
+
+    // 7) Report chain: compile failure -> iv_gpu_take_report -> iv_remote_ops_report -> subsequent run returns false.
+    guest_change(16);
+    iv_remote_invalidate(1);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    render_v2();
+    iv_remote_retire(&lease, IV_RELEASED);
+    assert(last_rep_fails >= 1);
+    guest_change(17);
+    assert(guest_status(17) == 1);
+
+    // Precompile check: compile() emits PROGRAM without RUN; after ack, first run emits only SHADER_RUN.
+    guest_change(10);
+    iv_remote_invalidate(1);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    {
+      unsigned progs = 0, runs = 0;
+      size_t off = 0;
+      iv_op item;
+      while (iv_wire_op_read(frame.ops_wire, frame.ops_bytes, &off, &item)) {
+        if (item.kind == IV_OP_PROGRAM) ++progs;
+        if (item.kind == IV_OP_SHADER_RUN) ++runs;
+      }
+      assert(progs == 1 && runs == 0);
+    }
+    render_v2();
+    iv_remote_retire(&lease, IV_RELEASED);
+    guest_change(11);
+    iv_remote_invalidate(1);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    {
+      unsigned progs = 0, runs = 0;
+      size_t off = 0;
+      iv_op item;
+      while (iv_wire_op_read(frame.ops_wire, frame.ops_bytes, &off, &item)) {
+        if (item.kind == IV_OP_PROGRAM) ++progs;
+        if (item.kind == IV_OP_SHADER_RUN) ++runs;
+      }
+      assert(progs == 0 && runs == 1);
+    }
+    render_v2();
+    iv_remote_retire(&lease, IV_RELEASED);
+
+    // 7b) Simulated realistic embedding host chaos test (O):
+    //     Two surfaces, random skip-and-retire-RELEASED (never reaches device!), drop-and-retire-CANCELED,
+    //     interleaved surface delivery, same-epoch device restart, plus exact-once accumulator shader proof!
+    {
+      guest_change(107);  // turn off shader_on
+      stop();
+      assert(iv_remote_restart(5) == IV_OK);
+      // Reattach surface 2 so both surfaces are live.
+      assert(iv_remote_attach((__bridge void *)parent2, "v2-chaos2", 0) == 2);
+      assert(iv_remote_resize(2, 192, 128, 2) == IV_OK);
+      // Establish clean baseline on epoch 5 (surface 1 & 2).
+      for (int s_id = 1; s_id <= 2; ++s_id) {
+        iv_remote_invalidate(s_id);
+        draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+
+      // Phase A: same-epoch device restart detection!
+      // Start accumulator (R=0), step 3 times, then kill consumer and restart with SAME epoch 5.
+      guest_change(34);
+      for (int k = 0; k < 3; ++k) guest_change(35);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      // Drain any queued packet from surface 2 before killing consumer.
+      while (pop_packet()) {
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+      int ep_before_same_epoch_restart = guest_status(113);
+      stop();  // consumer dies and will respawn with SAME epoch 5 (new random instance!)
+      // Rebind surfaces on same epoch 5 so the fresh consumer gets a FULL frame; ops_first_seq > 1 hits gap ->
+      // device emits report with new instance -> guest detects instance change, emits OUTSIDE_GPU_RESET,
+      // re-enqueues live programs, realigns seq!
+      assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
+      assert(iv_remote_resize(2, 192, 128, 2) == IV_OK);
+      guest_change(35);
+      draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      assert(guest_status(113) > ep_before_same_epoch_restart);
+      while (pop_packet()) {
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+      guest_change(36);
+      // Drain drops from Phase A.
+      for (int iter = 0; iter < 8; ++iter) {
+        if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
+        if (!pop_packet()) break;
+        iv_base *b = &bases[lease.surface];
+        if (b->epoch != lease.epoch || b->generation != lease.generation || b->abi_version != IV_WIRE_V2)
+          *b = (iv_base){lease.epoch, lease.generation, 0, lease.surface, 0, IV_CAP_SHADER, IV_WIRE_V2};
+        frame.struct_size = sizeof(frame);
+        assert(iv_wire_decode(packet.bytes, packet.length, b, &frame, records, sizeof(records) / sizeof(float)) == IV_OK);
+        b->serial = frame.serial;
+        b->atlas_generation = frame.atlas_generation;
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+
+      // Phase B: Exact-once accumulator under realistic host chaos (N = 12 steps).
+      // Every step adds +1/255 to R. Randomly skip+RELEASED, drop+CANCELED, interleave surfaces 1 & 2,
+      // and drop some reports; final pixel R MUST be exactly 12!
+      guest_change(34);  // R = 0
+      const int N_STEPS = 12;
+      uint32_t rng = 0xCAFEBABEU;
+      for (int step = 0; step < N_STEPS; ++step) {
+        guest_change(35);  // R += 1/255
+        rng = rng * 1664525U + 1013904223U;
+        int surf_pick = (rng & 1) ? 2 : 1;
+        iv_remote_invalidate(surf_pick);
+        draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+        uint32_t action = (rng >> 8) % 4;
+        if (action == 0) {
+          // Real host behavior: accept packet, DO NOT send to device, retire IV_RELEASED!
+          packet = nil;
+          iv_remote_retire(&lease, IV_RELEASED);
+        } else if (action == 1) {
+          // Drop queued packet, retire IV_CANCELED!
+          packet = nil;
+          iv_remote_retire(&lease, IV_CANCELED);
+        } else if (action == 2) {
+          // Deliver to device, but DROP the report (guest will resend prefix on next frame, device deduplicates!).
+          NSData *r = render_v2_ex(NO);
+          iv_remote_retire(&lease, r ? IV_RELEASED : IV_CANCELED);
+        } else {
+          // Normal delivery + report.
+          NSData *r = render_v2_ex(YES);
+          iv_remote_retire(&lease, r ? IV_RELEASED : IV_CANCELED);
+        }
+      }
+      // Deliver remaining unacked ops and read box3 pixel on surface 1.
+      NSData *acc_final = nil;
+      for (int iter = 0; iter < 12; ++iter) {
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+        NSData *r = render_v2();
+        if (!r) {
+          iv_remote_retire(&lease, IV_CANCELED);
+          continue;
+        }
+        iv_remote_retire(&lease, IV_RELEASED);
+        if (lease.surface == 1) acc_final = r;
+        if (lease.surface == 1 && frame.op_count == 0) break;
+      }
+      assert(acc_final != nil);
+      const uint8_t *pacc = (const uint8_t *)acc_final.bytes + 41;
+      // Exact-once proof: R MUST be exactly N_STEPS (12)!
+      assert(pacc[2] == N_STEPS && pacc[3] == 255);
+
+      // Destroy accumulator objects and detach surface 2 -> drain and assert zero device leaks.
+      guest_change(36);
+      iv_remote_detach(2);
+      while (pop_packet()) {
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        NSData *r = render_v2();
+        iv_remote_retire(&lease, r ? IV_RELEASED : IV_CANCELED);
+      }
+      for (int iter = 0; iter < 8; ++iter) {
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+        NSData *r = render_v2();
+        iv_remote_retire(&lease, r ? IV_RELEASED : IV_CANCELED);
+        if (r && frame.op_count == 0) break;
+      }
+      assert(last_dev_layers == 0 && last_dev_layer_bytes == 0);
+    }
+
+    // 8) Queue full with 1024 RUNs (backpressure) -> DROPs still enqueue and drain so device programs/layers/bytes reach 0.
+    {
+      guest_change(107);
+      stop();
+      assert(iv_remote_restart(6) == IV_OK);
+      draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+
+      guest_change(29);  // fills 1024 ops, confirms 1025th fails, then destroys all 3 targets + 3 programs
+      assert(guest_status(21) == 1);
+      for (int iter = 0; iter < 16; ++iter) {
+        if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
+        if (!pop_packet()) break;
+        iv_base *b = &bases[lease.surface];
+        if (b->epoch != lease.epoch || b->generation != lease.generation || b->abi_version != IV_WIRE_V2)
+          *b = (iv_base){lease.epoch, lease.generation, 0, lease.surface, 0, IV_CAP_SHADER, IV_WIRE_V2};
+        frame.struct_size = sizeof(frame);
+        assert(iv_wire_decode(packet.bytes, packet.length, b, &frame, records, sizeof(records) / sizeof(float)) == IV_OK);
+        b->serial = frame.serial;
+        b->atlas_generation = frame.atlas_generation;
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+      assert(last_dev_layers == 0 && last_dev_layer_bytes == 0);
+    }
+
+    // 9) C / P1-2: GPU Error -> content_lost -> OUTSIDE_GPU_RESET -> GpuCanvas redraws identically (kills O6 & G2).
+    {
+      guest_change(106);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      int ep_before_err = guest_status(113);
+      next_render_force_err = YES;
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+      render_v2();
+      iv_remote_retire(&lease, IV_CANCELED);
+      assert(guest_status(113) > ep_before_err);
+      draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+      NSData *after_err = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      const uint8_t *p1 = (const uint8_t *)after_err.bytes + 33;
+      assert(abs((int)p1[0] - 166) <= 2 && abs((int)p1[1] - 217) <= 2 &&
+             abs((int)p1[2] - 64) <= 2 && p1[3] == 255);
+    }
+
+    // 10) A.4 + A.5 + D + E:
+    //     (A.4) Skip+RELEASED packet with 4 PROGRAMs, then add 2 more PROGRAMs+RUNs -> device quota_stops == 0!
+    //     (A.5) Drop report while truncated -> 100ms fallback timer wakes & converges; no-report frames bounded!
+    //     (D) Same-epoch device rebuild when acked_op_seq == 0 -> NO OUTSIDE_GPU_RESET, destroy leaks 0 layers!
+    //     (E) Report with ops_applied > next_op_seq -> desync triggers OUTSIDE_GPU_RESET!
+    {
+      guest_change(107);
+      stop();
+      assert(iv_remote_restart(7) == IV_OK);
+      // Warm up surface 1 with 0 ops (acked_op_seq == 0) so we can test (D) first!
+      draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      // (D) Now dev_instance is known (from an empty-ops report? Send a synthetic 0-ack report for old instance,
+      //     then rebuild consumer on same epoch 7 -> acked_op_seq is still 0 -> must NOT emit OUTSIDE_GPU_RESET!).
+      {
+        uint8_t syn0[40] = {0};
+        syn0[0] = IV_REPORT_V1;
+        uint64_t ep7 = 7, old_inst = 0x1122334455667788ULL;
+        memcpy(syn0 + 8, &ep7, 8);
+        memcpy(syn0 + 16, &old_inst, 8);
+        iv_remote_ops_report(syn0, sizeof(syn0));
+        int ep_before_d = guest_status(113);
+        guest_change(12);  // one-shot target + program (seqs 1..2, acked_op_seq == 0)
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();  // real consumer has different instance != old_inst, executes seqs 1..2
+        iv_remote_retire(&lease, IV_RELEASED);
+        // Must NOT have triggered OUTSIDE_GPU_RESET!
+        assert(guest_status(113) == ep_before_d);
+        // Destroy one-shot target: because layers_sent was NOT cleared, DROP is sent and device layers == 0!
+        guest_change(107);
+        for (int iter = 0; iter < 4; ++iter) {
+          if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); if (q_head == q_tail) break; }
+          assert(pop_packet());
+          decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+          render_v2();
+          iv_remote_retire(&lease, IV_RELEASED);
+        }
+        assert(last_dev_layers == 0 && last_dev_layer_bytes == 0);
+      }
+
+      // (A.4) Skip+RELEASED a packet carrying 4 PROGRAMs, then add 2 more -> device quota_stops stays 0!
+      uint32_t qstops_before = last_dev_quota_stops;
+      guest_change(40);  // 6 programs + 6 runs in one frame
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+      // Real host skips first packet (4 PROGRAMs) and retires IV_RELEASED!
+      packet = nil;
+      iv_remote_retire(&lease, IV_RELEASED);
+      // Host drives full replay (via resize) and delivers all packets normally:
+      assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
+      for (int iter = 0; iter < 6; ++iter) {
+        if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); if (q_head == q_tail) break; }
+        assert(pop_packet());
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+      assert(last_dev_quota_stops == qstops_before);
+      assert(last_a0_px[4][0] > 200 && last_a0_px[4][1] > 200 && last_a0_px[4][2] < 30);
+      assert(last_a0_px[5][0] > 200 && last_a0_px[5][1] < 30 && last_a0_px[5][2] > 200);
+      guest_change(41);
+      for (int iter = 0; iter < 4; ++iter) {
+        if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); if (q_head == q_tail) break; }
+        assert(pop_packet());
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+
+      // (A.5a) Clean-state truncation + dropped report: ivr_present itself must arm the
+      //        100ms fallback timer (no prior timer armed, no report delivered).
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.16]];
+      guest_change(40);  // truncated at 4 PROGRAMs -> surface 1 becomes newly owed & arms 100ms timer
+      {
+        double t0 = now(), wake_ms = -1.0;
+        draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+        packet = nil;  // no report delivered (and no consumer IPC skew on timer clock)
+        iv_remote_retire(&lease, IV_RELEASED);
+        while (now() - t0 < 350.0) {
+          [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+          if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
+          if (pop_packet()) {
+            wake_ms = now() - t0;
+            decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+            packet = nil;
+            iv_remote_retire(&lease, IV_RELEASED);
+            break;
+          }
+        }
+        printf("A5a clean-state truncation fallback wake: %.1f ms\n", wake_ms);
+        assert(wake_ms >= 80.0 && wake_ms <= 300.0);
+      }
+      // Converge (full replay via resize after skipped packets) and clean up before backoff test.
+      assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
+      for (int iter = 0; iter < 6; ++iter) {
+        if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); if (q_head == q_tail) break; }
+        assert(pop_packet());
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+      assert(last_a0_px[5][0] > 200 && last_a0_px[5][2] > 200);
+      guest_change(41);
+      for (int iter = 0; iter < 4; ++iter) {
+        if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); if (q_head == q_tail) break; }
+        assert(pop_packet());
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+
+      // (A.5b) Backoff when host never forwards reports for 2s: 100/300/700/1500ms -> [3, 6] frames.
+      guest_change(40);
+      int ticks_without_report = 0;
+      double t0 = now();
+      draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+      packet = nil;  // host does not forward reports
+      iv_remote_retire(&lease, IV_RELEASED);
+      while (now() - t0 < 2000.0) {
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+        if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
+        if (pop_packet()) {
+          ++ticks_without_report;
+          decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+          packet = nil;  // host does not forward reports
+          iv_remote_retire(&lease, IV_RELEASED);
+        }
+      }
+      printf("A5b no-report frames in 2000ms: %d\n", ticks_without_report);
+      assert(ticks_without_report >= 3 && ticks_without_report <= 6);
+      // Resume reports & converge (full replay via resize after skipped packets).
+      assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
+      for (int iter = 0; iter < 6; ++iter) {
+        if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); if (q_head == q_tail) break; }
+        assert(pop_packet());
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+      assert(last_a0_px[5][0] > 200 && last_a0_px[5][2] > 200);
+      guest_change(41);
+      for (int iter = 0; iter < 4; ++iter) {
+        if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); if (q_head == q_tail) break; }
+        assert(pop_packet());
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+
+      // (A.5c) Backoff reset on fresh truncation: after backing off to 1600ms above and converging,
+      //        a new truncation + dropped report must wake in 80-300ms (not 1600ms).
+      guest_change(40);
+      {
+        double t1 = now(), wake_ms = -1.0;
+        draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+        packet = nil;  // no report delivered (and no consumer IPC skew on timer clock)
+        iv_remote_retire(&lease, IV_RELEASED);
+        while (now() - t1 < 350.0) {
+          [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+          if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
+          if (pop_packet()) {
+            wake_ms = now() - t1;
+            decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+            packet = nil;
+            iv_remote_retire(&lease, IV_RELEASED);
+            break;
+          }
+        }
+        printf("A5c post-backoff fresh truncation wake: %.1f ms\n", wake_ms);
+        assert(wake_ms >= 80.0 && wake_ms <= 300.0);
+      }
+      assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
+      for (int iter = 0; iter < 6; ++iter) {
+        if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); if (q_head == q_tail) break; }
+        assert(pop_packet());
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+      assert(last_a0_px[5][0] > 200 && last_a0_px[5][2] > 200);
+      guest_change(41);
+      for (int iter = 0; iter < 4; ++iter) {
+        if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); if (q_head == q_tail) break; }
+        assert(pop_packet());
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+
+      // (E) Report claiming ops_applied > next_op_seq triggers desync restart (OUTSIDE_GPU_RESET).
+      {
+        int ep_before_e = guest_status(113);
+        uint8_t syn_hi[40] = {0};
+        syn_hi[0] = IV_REPORT_V1;
+        uint64_t ep7 = 7, huge_ops = 999999ULL;
+        memcpy(syn_hi + 8, &ep7, 8);
+        memcpy(syn_hi + 16, last_rep_buf + 16, 8);  // same instance!
+        memcpy(syn_hi + 24, &huge_ops, 8);
+        iv_remote_ops_report(syn_hi, sizeof(syn_hi));
+        assert(guest_status(113) > ep_before_e);
+      }
+    }
+
+    // 11) iv_remote_restart (new epoch) emits OUTSIDE_GPU_RESET and GpuCanvas redraws identically.
+    stop();
+    assert(iv_remote_restart(8) == IV_OK);
+    guest_change(106);
+    iv_remote_invalidate(1);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    render_v2();
+    iv_remote_retire(&lease, IV_RELEASED);
+    stop();
+    int ep_before_restart = guest_status(113);
+    assert(iv_remote_restart(9) == IV_OK);
+    assert(guest_status(113) > ep_before_restart);
+    draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+    assert(frame.flags == 3 && frame.op_count >= 2);
+    {
+      NSData *after_restart = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      const uint8_t *p1 = (const uint8_t *)after_restart.bytes + 33;
+      assert(abs((int)p1[0] - 166) <= 2 && abs((int)p1[1] - 217) <= 2 &&
+             abs((int)p1[2] - 64) <= 2 && p1[3] == 255);
+    }
+
+    guest_change(107);
+    stop();
+    iv_remote_detach(1);
+    graphics();
+    puts("v2 two-process custom shader, seq-ack, chaos exact-once, same-epoch restart, A1, backpressure ok");
+
     // Attach a live surface inside a real NSWindow so at_window=1 resolves to a valid NSWindow.
     NSWindow *warpWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200)
                                                     styleMask:NSWindowStyleMaskBorderless

@@ -471,6 +471,1283 @@ static void consume(unsigned epoch) {
   assert(feof(stdin) && iv_gpu_destroy(gpu) == IV_OK);
 }
 
+typedef struct {
+  uint32_t version, count;
+  uint64_t epoch, instance, ops_applied, content_lost;
+  uint32_t reason[IV_MAX_OPS], prog[IV_MAX_OPS], layer[IV_MAX_OPS];
+} ParsedReport;
+
+static uint32_t r32_le(const uint8_t *p) {
+  return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static uint64_t r64_le(const uint8_t *p) { return (uint64_t)r32_le(p) | ((uint64_t)r32_le(p + 4) << 32); }
+
+static int take_report(iv_gpu *g, ParsedReport *out) {
+  uint8_t buf[IV_REPORT_MAX];
+  size_t n = iv_gpu_take_report(g, buf, sizeof(buf));
+  if (!n) return 0;
+  assert(n >= 40 && n <= IV_REPORT_MAX);
+  out->version = r32_le(buf);
+  out->count = r32_le(buf + 4);
+  out->epoch = r64_le(buf + 8);
+  out->instance = r64_le(buf + 16);
+  out->ops_applied = r64_le(buf + 24);
+  out->content_lost = r64_le(buf + 32);
+  assert(out->version == IV_REPORT_V1 && out->count <= IV_MAX_OPS && n == 40U + 12U * out->count);
+  for (uint32_t i = 0; i < out->count; ++i) {
+    const uint8_t *p = buf + 40U + 12U * i;
+    out->reason[i] = r32_le(p);
+    out->prog[i] = r32_le(p + 4);
+    out->layer[i] = r32_le(p + 8);
+  }
+  return 1;
+}
+
+extern int iv_gpu_test_check_invariants(iv_gpu *gpu);
+extern uint64_t iv_gpu_test_ops_applied(iv_gpu *gpu);
+extern size_t iv_gpu_test_total_bytes(iv_gpu *gpu);
+extern int iv_gpu_test_has_program(iv_gpu *gpu, uint32_t id);
+extern int iv_gpu_test_has_layer(iv_gpu *gpu, uint32_t id);
+extern int iv_gpu_test_glass_valid_for_layer(uint32_t layer_id);
+extern void iv_gpu_test_force_next_retire_error(void);
+
+static void check_invariants(iv_gpu *g) {
+  assert(iv_gpu_test_check_invariants(g));
+}
+
+static void test_shaders_v2(void) {
+  iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = IV_WIRE_V2,
+                     .capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER,
+                     .backend = IV_GPU_METAL, .epoch = 100,
+                     .native.metal = {(__bridge void *)dev, (__bridge void *)injected}};
+  assert(iv_gpu_create(&d, &gpu) == IV_OK);
+  assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
+  check_invariants(gpu);
+
+  static const char msl_u8[] =
+      "float4 invar_frag(float2 uv) {\n"
+      "  float4 u0 = invar_u(0);\n"
+      "  return float4(saturate(uv.x * u0.x + 0.1), saturate(uv.y * u0.z), u0.y, 1.0);\n"
+      "}";
+  static const char msl_f16_write[] =
+      "float4 invar_frag(float2 uv) {\n"
+      "  return float4(uv.x * 2.0 - 0.5, uv.y * 1.5 - 0.25, 0.25, 1.0);\n"
+      "}";
+  static const char msl_f16_read[] =
+      "float4 invar_frag(float2 uv) {\n"
+      "  float4 s = invar_tex0(uv);\n"
+      "  return float4(saturate(s.r * 0.5 + 0.25), saturate(s.g * 0.5 + 0.25), s.b, 1.0);\n"
+      "}";
+  static const char msl_checker[] =
+      "float4 invar_frag(float2 uv) {\n"
+      "  int cx = int(floor(uv.x * 32.0));\n"
+      "  int cy = int(floor(uv.y * 32.0));\n"
+      "  float c = ((cx + cy) & 1) ? 1.0 : 0.0;\n"
+      "  return float4(c, 1.0 - c, 0.5, 1.0);\n"
+      "}";
+  static const char msl_lod[] =
+      "float4 invar_frag(float2 uv) {\n"
+      "  return invar_tex0_lod(uv, 2.0);\n"
+      "}";
+  static const char msl_bad[] = "float4 invar_frag(float2 uv) { return THIS_DOES_NOT_COMPILE; }";
+
+  for (int i = 0; i < (int)sizeof(image); ++i) image[i] = (i % 4 == 3) ? 255 : (uint8_t)(i * 19 + 7);
+  photo = texture(32, 32, image);
+  id<MTLTexture> target = texture(W, H, NULL);
+  uint64_t next_seq = 1;
+  ParsedReport rep = {0};
+
+  // 1) Remote BGRA8 shader + uniforms vs standalone mb_host_shader_run (pixel-exact).
+  const double u_d[3] = {0.6, 0.4, 0.9};
+  assert(mb_host_shader_create(1, msl_u8, "", "") == 1);
+  assert(mb_host_shader_run(1, 4000001, 128, 96, u_d, 3, NULL, 0, 0) == 1);
+
+  iv_op ops_u8[2] = {
+      {.kind = IV_OP_PROGRAM,
+       .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_u8) - 1), .source = msl_u8}},
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 1, .layer = 4000001, .width = 128, .height = 96, .flags = 0,
+                        .uniform_count = 3, .uniforms = {0.6f, 0.4f, 0.9f}}},
+  };
+  f = (iv_frame){.struct_size = sizeof(f), .abi_version = IV_WIRE_V2,
+                 .capabilities = IV_CAP_SHADER, .flags = FULL,
+                 .epoch = 100, .surface = 1, .generation = 1, .serial = 1, .atlas_generation = 1,
+                 .width = W, .height = H, .logical_width = W / 2, .logical_height = H / 2, .scale = 2,
+                 .clear = {0.1f, 0.1f, 0.1f, 1}, .update_count = 1,
+                 .updates = {{42, IV_BGRA8_PREMUL, {0, 0, 32, 32}, sizeof(image), image}},
+                 .op_count = 2, .ops_first_seq = next_seq, .ops = ops_u8};
+  next_seq += 2;
+  float *p = quad(4, 10, 10, 64, 48, 1, 1, 1);
+  p[14] = p[15] = 1;
+  p[20] = (float)(MB_LAYER_TEX + 4000001);
+  draw("remote-shader-u8", target);
+  assert(take_report(gpu, &rep) && rep.ops_applied == 2 && rep.count == 0 && rep.instance != 0);
+  uint64_t dev_instance = rep.instance;
+  (void)dev_instance;
+  assert(!take_report(gpu, &rep));
+  check_invariants(gpu);
+
+  // 2) Float16 intermediate target (negative/HDR values preserved) vs standalone.
+  assert(mb_host_shader_create(2, msl_f16_write, "", "") == 1);
+  assert(mb_host_shader_create(3, msl_f16_read, "", "") == 1);
+  assert(mb_host_shader_run(2, 4000002, 64, 64, NULL, 0, NULL, 0, 1) == 1);
+  const int32_t in_f16[1] = {MB_LAYER_TEX + 4000002};
+  assert(mb_host_shader_run(3, 4000003, 64, 64, NULL, 0, in_f16, 1, 0) == 1);
+
+  iv_op ops_f16[4] = {
+      {.kind = IV_OP_PROGRAM,
+       .u.program = {.id = 2, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_f16_write) - 1), .source = msl_f16_write}},
+      {.kind = IV_OP_PROGRAM,
+       .u.program = {.id = 3, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_f16_read) - 1), .source = msl_f16_read}},
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 2, .layer = 4000002, .width = 64, .height = 64, .flags = IV_SHADER_FLAG_FLOAT16}},
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 3, .layer = 4000003, .width = 64, .height = 64, .flags = 0,
+                        .inputs = {MB_LAYER_TEX + 4000002, 0, 0, 0}}},
+  };
+  f.flags = IV_FULL_FRAME;
+  ++f.serial;
+  f.update_count = 0;
+  f.op_count = 4;
+  f.ops_first_seq = next_seq;
+  next_seq += 4;
+  f.ops = ops_f16;
+  f.instance_count = 0;
+  p = quad(4, 20, 20, 64, 64, 1, 1, 1);
+  p[14] = p[15] = 1;
+  p[20] = (float)(MB_LAYER_TEX + 4000003);
+  draw("remote-shader-f16", target);
+  assert(take_report(gpu, &rep) && rep.ops_applied == 6 && rep.count == 0);
+  check_invariants(gpu);
+
+  // 3) Mipmaps target sampled at LOD 2.0 vs standalone (first create without mipmaps to verify mipmap-mismatch rebuild).
+  assert(mb_host_shader_create(4, msl_checker, "", "") == 1);
+  assert(mb_host_shader_create(5, msl_lod, "", "") == 1);
+  assert(mb_host_shader_run(4, 4000004, 64, 64, NULL, 0, NULL, 0, 2) == 1);
+  const int32_t in_mip[1] = {MB_LAYER_TEX + 4000004};
+  assert(mb_host_shader_run(5, 4000005, 64, 64, NULL, 0, in_mip, 1, 0) == 1);
+
+  iv_op ops_nomip_first[3] = {
+      {.kind = IV_OP_PROGRAM,
+       .u.program = {.id = 4, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_checker) - 1), .source = msl_checker}},
+      {.kind = IV_OP_PROGRAM,
+       .u.program = {.id = 5, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_lod) - 1), .source = msl_lod}},
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 4, .layer = 4000004, .width = 64, .height = 64, .flags = 0}},
+  };
+  ++f.serial;
+  f.op_count = 3;
+  f.ops_first_seq = next_seq;
+  next_seq += 3;
+  f.ops = ops_nomip_first;
+  f.instance_count = 0;
+  iv_gpu_lease pre_mip = {0};
+  id<MTLCommandBuffer> pre_cb = [injected commandBuffer];
+  assert(submit(pre_cb, target, nil, &pre_mip) == IV_OK);
+  [pre_cb commit];
+  [pre_cb waitUntilCompleted];
+  assert(iv_gpu_retire(gpu, &pre_mip) == IV_OK);
+  assert(take_report(gpu, &rep) && rep.ops_applied == 9 && rep.count == 0);
+  check_invariants(gpu);
+
+  iv_op ops_mips[2] = {
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 4, .layer = 4000004, .width = 64, .height = 64, .flags = IV_SHADER_FLAG_MIPMAPS}},
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 5, .layer = 4000005, .width = 64, .height = 64, .flags = 0,
+                        .inputs = {MB_LAYER_TEX + 4000004, 0, 0, 0}}},
+  };
+  ++f.serial;
+  f.op_count = 2;
+  f.ops_first_seq = next_seq;
+  next_seq += 2;
+  f.ops = ops_mips;
+  f.instance_count = 0;
+  p = quad(4, 30, 30, 64, 64, 1, 1, 1);
+  p[14] = p[15] = 1;
+  p[20] = (float)(MB_LAYER_TEX + 4000005);
+  draw("remote-shader-mips", target);
+  assert(take_report(gpu, &rep) && rep.ops_applied == 11 && rep.count == 0);
+  check_invariants(gpu);
+
+  // 4) Compile failure (including invalid UTF-8 and replacing an existing program) does not fail packet;
+  //    old program is removed (kills D15); report records failures; missing layer draws nothing.
+  static const char msl_bad_utf8[] = "\xff\xfe\xfd";
+  iv_op ops_bad[4] = {
+      {.kind = IV_OP_PROGRAM,
+       .u.program = {.id = 99, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_bad) - 1), .source = msl_bad}},
+      {.kind = IV_OP_PROGRAM,
+       .u.program = {.id = 98, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_bad_utf8) - 1), .source = msl_bad_utf8}},
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 99, .layer = 4000006, .width = 32, .height = 32}},
+      // Replace existing valid program 5 with bad source -> must remove program 5!
+      {.kind = IV_OP_PROGRAM,
+       .u.program = {.id = 5, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_bad) - 1), .source = msl_bad}},
+  };
+  ++f.serial;
+  f.op_count = 4;
+  f.ops_first_seq = next_seq;
+  next_seq += 4;
+  f.ops = ops_bad;
+  f.instance_count = 0;
+  p = quad(4, 10, 10, 32, 32, 1, 1, 1);
+  p[14] = p[15] = 1;
+  p[20] = (float)(MB_LAYER_TEX + 4000006);
+  draw("remote-shader-compile-fail", target);
+  assert(take_report(gpu, &rep) && rep.ops_applied == 15 && rep.count == 4);
+  assert(rep.reason[0] == IV_OP_FAIL_COMPILE && rep.prog[0] == 99);
+  assert(rep.reason[1] == IV_OP_FAIL_COMPILE && rep.prog[1] == 98);
+  assert(rep.reason[2] == IV_OP_FAIL_PROGRAM_MISSING && rep.prog[2] == 99 && rep.layer[2] == 4000006);
+  assert(rep.reason[3] == IV_OP_FAIL_COMPILE && rep.prog[3] == 5);
+  // Running program 5 now must report PROGRAM_MISSING (proving old program 5 was removed).
+  {
+    iv_op run5 = {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 5, .layer = 4000006, .width = 16, .height = 16}};
+    ++f.serial;
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &run5;
+    f.instance_count = 0;
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    iv_gpu_lease l = {0};
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == 16 && rep.count == 1 &&
+           rep.reason[0] == IV_OP_FAIL_PROGRAM_MISSING && rep.prog[0] == 5);
+  }
+  check_invariants(gpu);
+
+  // 5) Failed packet does not pollute program/layer tables OR advance ops_applied (kills D6 & D6b).
+  iv_op ops_pollute[2] = {
+      {.kind = IV_OP_PROGRAM,
+       .u.program = {.id = 50, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_u8) - 1), .source = msl_u8}},
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 50, .layer = 4000001, .width = 32, .height = 32,
+                        .uniform_count = 3, .uniforms = {0.0f, 0.0f, 0.0f}}},
+  };
+  ++f.serial;
+  f.op_count = 2;
+  f.ops_first_seq = next_seq;
+  f.ops = ops_pollute;
+  f.instance_count = 0;
+  p = quad(4, 10, 10, 32, 32, 1, 1, 1);
+  p[14] = p[15] = 1;
+  p[20] = 999;  // non-existent image -> validate_draw returns IV_INVALID
+  iv_gpu_lease ignored = {0};
+  assert(submit([injected commandBuffer], target, nil, &ignored) == IV_INVALID);
+  assert(iv_gpu_test_ops_applied(gpu) == next_seq - 1 && !iv_gpu_test_has_program(gpu, 50));
+  check_invariants(gpu);
+  // Sample layer 4000001 with 0 ops: if pollution occurred, layer 4000001 would be black/32x32.
+  f.op_count = 0;
+  f.ops_first_seq = 0;
+  f.ops = NULL;
+  f.instance_count = 0;
+  p = quad(4, 10, 10, 64, 48, 1, 1, 1);
+  p[14] = p[15] = 1;
+  p[20] = (float)(MB_LAYER_TEX + 4000001);
+  draw("remote-shader-unpolluted", target);
+
+  // 6) Service-scoped persistence: IV_FULL_RESOURCES keeps layer 4000001 intact with 0 ops,
+  //    and a second bound surface (surface 2) can sample layer 4000001 directly.
+  ++f.serial;
+  f.flags = FULL;
+  f.update_count = 1;
+  f.updates[0] = (iv_update){42, IV_BGRA8_PREMUL, {0, 0, 32, 32}, sizeof(image), image};
+  f.op_count = 0;
+  f.ops_first_seq = 0;
+  f.ops = NULL;
+  draw("remote-shader-full-persists", target);
+  check_invariants(gpu);
+
+  assert(iv_gpu_bind(gpu, 2, 1) == IV_OK);
+  {
+    iv_frame saved_f = f;
+    f.surface = 2;
+    f.serial = 1;
+    f.flags = FULL;
+    f.update_count = 0;
+    f.op_count = 0;
+    f.ops_first_seq = 0;
+    f.ops = NULL;
+    draw("remote-shader-cross-surface", target);
+    f = saved_f;
+  }
+  check_invariants(gpu);
+
+  // 7) Ordered IV_OP_LAYER_DROP: read layer 4000001 into 4000007 then drop 4000001 in the same packet.
+  iv_op ops_read_then_drop[2] = {
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 3, .layer = 4000007, .width = 128, .height = 96, .flags = 0,
+                        .inputs = {MB_LAYER_TEX + 4000001, 0, 0, 0}}},
+      {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000001}},
+  };
+  const int32_t in_4001[1] = {MB_LAYER_TEX + 4000001};
+  assert(mb_host_shader_run(3, 4000007, 128, 96, NULL, 0, in_4001, 1, 0) == 1);
+  ++f.serial;
+  f.flags = IV_FULL_FRAME;
+  f.update_count = 0;
+  f.op_count = 2;
+  f.ops_first_seq = next_seq;
+  next_seq += 2;
+  f.ops = ops_read_then_drop;
+  f.instance_count = 0;
+  p = quad(4, 10, 10, 64, 48, 1, 1, 1);
+  p[14] = p[15] = 1;
+  p[20] = (float)(MB_LAYER_TEX + 4000007);
+  draw("remote-shader-read-then-drop", target);
+  assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
+  check_invariants(gpu);
+  mb_host_layer_destroy(4000007);
+
+  // 8) Per-packet compile quota (IV_MAX_COMPILE_PER_PACKET = 4): flow-control stop at 5th new program
+  //    (0 failures, ops_applied stops after 4th); resending the same batch resumes at 5th cleanly.
+  static const char msl_q1[] = "float4 invar_frag(float2 uv) { return float4(0.1, 0.0, 0.0, 1.0); }";
+  static const char msl_q2[] = "float4 invar_frag(float2 uv) { return float4(0.2, 0.0, 0.0, 1.0); }";
+  static const char msl_q3[] = "float4 invar_frag(float2 uv) { return float4(0.3, 0.0, 0.0, 1.0); }";
+  static const char msl_q4[] = "float4 invar_frag(float2 uv) { return float4(0.4, 0.0, 0.0, 1.0); }";
+  static const char msl_q5[] = "float4 invar_frag(float2 uv) { return float4(0.5, 0.0, 0.0, 1.0); }";
+  iv_op ops_quota[5] = {
+      {.kind = IV_OP_PROGRAM, .u.program = {.id = 61, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q1) - 1, .source = msl_q1}},
+      {.kind = IV_OP_PROGRAM, .u.program = {.id = 62, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q2) - 1, .source = msl_q2}},
+      {.kind = IV_OP_PROGRAM, .u.program = {.id = 63, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q3) - 1, .source = msl_q3}},
+      {.kind = IV_OP_PROGRAM, .u.program = {.id = 64, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q4) - 1, .source = msl_q4}},
+      {.kind = IV_OP_PROGRAM, .u.program = {.id = 65, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q5) - 1, .source = msl_q5}},
+  };
+  uint64_t quota_base = next_seq;
+  ++f.serial;
+  f.op_count = 5;
+  f.ops_first_seq = quota_base;
+  f.ops = ops_quota;
+  f.instance_count = 0;
+  {
+    id<MTLCommandBuffer> qcb = [injected commandBuffer];
+    iv_gpu_lease ql = {0};
+    assert(submit(qcb, target, nil, &ql) == IV_OK);
+    [qcb commit];
+    [qcb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &ql) == IV_OK);
+  }
+  assert(take_report(gpu, &rep) && rep.ops_applied == quota_base + 3 && rep.count == 0);
+  // Resending the same 5 ops (with ops_first_seq = quota_base): first 4 skipped by seq, 5th compiles cleanly.
+  ++f.serial;
+  {
+    id<MTLCommandBuffer> qcb = [injected commandBuffer];
+    iv_gpu_lease ql = {0};
+    assert(submit(qcb, target, nil, &ql) == IV_OK);
+    [qcb commit];
+    [qcb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &ql) == IV_OK);
+  }
+  assert(take_report(gpu, &rep) && rep.ops_applied == quota_base + 4 && rep.count == 0);
+  next_seq = quota_base + 5;
+  // Duplicate packet (all seq <= ops_applied) is skipped without re-executing and still emits report.
+  ++f.serial;
+  {
+    id<MTLCommandBuffer> qcb = [injected commandBuffer];
+    iv_gpu_lease ql = {0};
+    assert(submit(qcb, target, nil, &ql) == IV_OK);
+    [qcb commit];
+    [qcb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &ql) == IV_OK);
+  }
+  assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
+  // Gap packet (ops_first_seq > ops_applied + 1): whole section skipped, frame draws, report emits current ops_applied.
+  ++f.serial;
+  f.op_count = 1;
+  f.ops_first_seq = next_seq + 10;
+  f.ops = &ops_quota[0];
+  {
+    id<MTLCommandBuffer> qcb = [injected commandBuffer];
+    iv_gpu_lease ql = {0};
+    assert(submit(qcb, target, nil, &ql) == IV_OK);
+    [qcb commit];
+    [qcb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &ql) == IV_OK);
+  }
+  assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
+  check_invariants(gpu);
+
+  // 8b) (O) Encode-then-cancel (NotEnqueued): rolls back layers/programs/bytes/ops_applied (also kills D6b);
+  //     take_report before cancel does NOT include uncommitted ops; at most one unsubmitted buffer (IV_NO_SPACE).
+  {
+    uint64_t before_ops = iv_gpu_test_ops_applied(gpu);
+    size_t before_bytes = iv_gpu_test_total_bytes(gpu);
+    iv_op cancel_ops[2] = {
+        {.kind = IV_OP_PROGRAM,
+         .u.program = {.id = 51, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q1) - 1, .source = msl_q1}},
+        {.kind = IV_OP_SHADER_RUN,
+         .u.shader_run = {.program = 51, .layer = 4000019, .width = 64, .height = 64}},
+    };
+    ++f.serial;
+    f.op_count = 2;
+    f.ops_first_seq = next_seq;
+    f.ops = cancel_ops;
+    f.instance_count = 0;
+    id<MTLCommandBuffer> unsub_cb = [injected commandBuffer];
+    iv_gpu_lease unsub_l = {0};
+    assert(submit(unsub_cb, target, nil, &unsub_l) == IV_OK);
+    // While unsub_cb is NotEnqueued: report must NOT include next_seq!
+    assert(!take_report(gpu, &rep));
+    // Another encode on surface 2 must be rejected with IV_NO_SPACE (at most one unsubmitted buffer).
+    {
+      iv_frame saved_f = f;
+      f.surface = 2;
+      f.serial = 2;
+      f.slot = 1;
+      f.op_count = 0;
+      f.ops_first_seq = 0;
+      f.ops = NULL;
+      iv_gpu_lease other_l = {0};
+      assert(submit([injected commandBuffer], texture(W, H, NULL), nil, &other_l) == IV_NO_SPACE);
+      f = saved_f;
+    }
+    // Cancel by retiring the unsubmitted buffer: exact rollback of layers, programs, bytes, ops_applied!
+    assert(iv_gpu_retire(gpu, &unsub_l) == IV_OK);
+    assert(iv_gpu_test_ops_applied(gpu) == before_ops);
+    assert(!iv_gpu_test_has_layer(gpu, 4000019));
+    assert(!iv_gpu_test_has_program(gpu, 51));
+    assert(iv_gpu_test_total_bytes(gpu) <= before_bytes);  // surface 1 was reset too
+    assert(!take_report(gpu, &rep));
+    check_invariants(gpu);
+    // Replay surface 1 full frame cleanly.
+    ++f.serial;
+    f.flags = FULL;
+    f.op_count = 0;
+    f.ops_first_seq = 0;
+    f.ops = NULL;
+    id<MTLCommandBuffer> rcb = [injected commandBuffer];
+    iv_gpu_lease rl = {0};
+    assert(submit(rcb, target, nil, &rl) == IV_OK);
+    [rcb commit];
+    [rcb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &rl) == IV_OK);
+    f.flags = IV_FULL_FRAME;
+    check_invariants(gpu);
+  }
+
+  // 8c) (L) probe_v4 pending isolation: lease A holds ~96 MiB pending; packet B drops 11, runs 20 (~29.7 MiB),
+  //     and draws existing layer 4 (~8 MiB) -> iv_gpu_encode == IV_OK, report has PENDING_BUDGET for layer 20!
+  {
+    iv_op mk4 = {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000070, .width = 1448, .height = 1448}};
+    ++f.serial;
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &mk4;
+    f.instance_count = 0;
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    iv_gpu_lease l = {0};
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.count == 0);
+
+    iv_op big3[3];
+    for (int i = 0; i < 3; ++i)
+      big3[i] = (iv_op){.kind = IV_OP_SHADER_RUN,
+                        .u.shader_run = {.program = 61, .layer = (uint32_t)(4000071 + i),
+                                         .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}};
+    ++f.serial;
+    f.slot = 0;
+    f.op_count = 3;
+    f.ops_first_seq = next_seq;
+    next_seq += 3;
+    f.ops = big3;
+    f.instance_count = 0;
+    id<MTLCommandBuffer> cbA = [injected commandBuffer];
+    iv_gpu_lease lA = {0};
+    assert(submit(cbA, target, nil, &lA) == IV_OK);
+    [cbA commit];
+    [cbA waitUntilCompleted];  // NOT retired yet: ~96 MiB pending
+
+    iv_op b_ops[2] = {
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000071}},
+        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000075, .width = 2048, .height = 3800}},
+    };
+    id<MTLTexture> tB = texture(W, H, NULL);
+    ++f.serial;
+    f.slot = 1;
+    f.op_count = 2;
+    f.ops_first_seq = next_seq;
+    next_seq += 2;
+    f.ops = b_ops;
+    f.instance_count = 0;
+    p = quad(4, 10, 10, 32, 32, 1, 1, 1);
+    p[14] = p[15] = 1;
+    p[20] = (float)(MB_LAYER_TEX + 4000070);
+    id<MTLCommandBuffer> cbB = [injected commandBuffer];
+    iv_gpu_lease lB = {0};
+    assert(submit(cbB, tB, nil, &lB) == IV_OK);
+    [cbB commit];
+    [cbB waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &lB) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 1 &&
+           (rep.reason[0] == IV_OP_FAIL_PENDING_BUDGET || rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET) &&
+           rep.layer[0] == 4000075);
+    assert(iv_gpu_retire(gpu, &lA) == IV_OK);
+    f.slot = 0;
+    iv_op drop_v4[4] = {
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000070}},
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000072}},
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000073}},
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000075}},
+    };
+    ++f.serial;
+    f.op_count = 4;
+    f.ops_first_seq = next_seq;
+    next_seq += 4;
+    f.ops = drop_v4;
+    f.instance_count = 0;
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    take_report(gpu, &rep);
+    check_invariants(gpu);
+  }
+
+  // 8d) (D) Display freshness:
+  //     (i) Normal path: RUN + damage in the SAME packet stays kept (does not degrade to full redraw).
+  //     (ii) Quota-delayed RUN: packet 1 stops at quota before RUN; packet 2 runs it with unrelated damage ->
+  //          forced full redraw shows the new color!
+  {
+    id<MTLTexture> dtgt = texture(W, H, NULL);
+    // Initial full frame on surface 1 drawing layer 4000080 (msl_q1: R~0.1) at (10,10,32,32) and a red rect at (100,10,20,20).
+    iv_op init80 = {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000080, .width = 32, .height = 32}};
+    ++f.serial;
+    f.flags = IV_FULL_FRAME;
+    f.damage_count = 0;
+    f.base_serial = 0;
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &init80;
+    f.instance_count = 0;
+    p = quad(4, 10, 10, 32, 32, 1, 1, 1);
+    p[14] = p[15] = 1;
+    p[20] = (float)(MB_LAYER_TEX + 4000080);
+    quad(0, 100, 10, 20, 20, 0.9f, 0.1f, 0.1f);
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    iv_gpu_lease l = {0};
+    assert(submit(cb, dtgt, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    take_report(gpu, &rep);
+
+    // (i) Normal path: update layer 4000080 (msl_q5: R~0.5) AND change rect at (100,10) to green,
+    //     but damage ONLY covers (10,10,32,32) (in pixels: 20,20,64,64). If kept=1, (100,10) stays RED!
+    iv_op upd80 = {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 65, .layer = 4000080, .width = 32, .height = 32}};
+    f.base_serial = f.serial;
+    ++f.serial;
+    f.flags = 0;
+    f.damage_count = 1;
+    f.damage[0] = (iv_rect){20, 20, 64, 64};
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &upd80;
+    f.instance_count = 0;
+    p = quad(4, 10, 10, 32, 32, 1, 1, 1);
+    p[14] = p[15] = 1;
+    p[20] = (float)(MB_LAYER_TEX + 4000080);
+    quad(0, 100, 10, 20, 20, 0.1f, 0.9f, 0.1f);  // changed to green outside damage!
+    cb = [injected commandBuffer];
+    assert(submit(cb, dtgt, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    take_report(gpu, &rep);
+    uint8_t px_layer[4] = {0}, px_outside[4] = {0};
+    [dtgt getBytes:px_layer bytesPerRow:4 fromRegion:MTLRegionMake2D(40, 40, 1, 1) mipmapLevel:0];
+    [dtgt getBytes:px_outside bytesPerRow:4 fromRegion:MTLRegionMake2D(210, 30, 1, 1) mipmapLevel:0];
+    // Layer updated to R~128, and pixel outside damage stayed RED (proving kept=1 did NOT degrade!).
+    assert(px_layer[2] > 100 && px_outside[2] > 180 && px_outside[1] < 60);
+
+    // (ii) Quota-delayed RUN: 4 new programs + 5th new program (blue) + RUN(5th -> 4000080).
+    //      Packet 1 stops after 4 compiles; packet 2 compiles 5th and runs 4000080 with damage ONLY at (0,0,4,4).
+    //      Forced full redraw must show BLUE at (40,40)!
+    static const char msl_blue[] = "float4 invar_frag(float2 uv) { return float4(0.0, 0.0, 0.9, 1.0); }";
+    iv_op qops[6] = {
+        {.kind = IV_OP_PROGRAM, .u.program = {.id = 71, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q1) - 1, .source = msl_q1}},
+        {.kind = IV_OP_PROGRAM, .u.program = {.id = 72, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q2) - 1, .source = msl_q2}},
+        {.kind = IV_OP_PROGRAM, .u.program = {.id = 73, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q3) - 1, .source = msl_q3}},
+        {.kind = IV_OP_PROGRAM, .u.program = {.id = 74, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_q4) - 1, .source = msl_q4}},
+        {.kind = IV_OP_PROGRAM, .u.program = {.id = 75, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_blue) - 1, .source = msl_blue}},
+        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 75, .layer = 4000080, .width = 32, .height = 32}},
+    };
+    uint64_t qbase = next_seq;
+    f.base_serial = f.serial;
+    ++f.serial;
+    f.flags = 0;
+    f.damage_count = 1;
+    f.damage[0] = (iv_rect){0, 0, 4, 4};
+    f.op_count = 6;
+    f.ops_first_seq = qbase;
+    f.ops = qops;
+    cb = [injected commandBuffer];
+    assert(submit(cb, dtgt, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == qbase + 3);
+    // Packet 2 resumes from qbase + 4 with unrelated damage (0,0,4,4) -> forced full redraw!
+    f.base_serial = f.serial;
+    ++f.serial;
+    f.op_count = 2;
+    f.ops_first_seq = qbase + 4;
+    f.ops = &qops[4];
+    cb = [injected commandBuffer];
+    assert(submit(cb, dtgt, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == qbase + 5);
+    next_seq = qbase + 6;
+    [dtgt getBytes:px_layer bytesPerRow:4 fromRegion:MTLRegionMake2D(40, 40, 1, 1) mipmapLevel:0];
+    assert(px_layer[0] > 200 && px_layer[2] < 30);  // BLUE!
+    f.flags = IV_FULL_FRAME;
+    f.damage_count = 0;
+    f.base_serial = 0;
+
+    // (iii) A1 / P2-2: surface 1 executes a RUN (no quota stop); surface 2 (which does NOT display that layer
+    //       and only has an unrelated tiny damage rect) MUST stay kept=1 (pixel outside damage stays old color!).
+    {
+      id<MTLTexture> dtgt2 = texture(W, H, NULL);
+      iv_frame saved_f = f;
+      // Establish surface 2 baseline with a RED rect at (100, 10, 20, 20).
+      f.surface = 2;
+      f.generation = 1;
+      f.serial = 2;
+      f.flags = FULL;
+      f.damage_count = 0;
+      f.base_serial = 0;
+      f.op_count = 0;
+      f.ops_first_seq = 0;
+      f.ops = NULL;
+      f.instance_count = 0;
+      quad(0, 100, 10, 20, 20, 0.9f, 0.1f, 0.1f);
+      id<MTLCommandBuffer> cb2 = [injected commandBuffer];
+      iv_gpu_lease l2 = {0};
+      assert(submit(cb2, dtgt2, nil, &l2) == IV_OK);
+      [cb2 commit];
+      [cb2 waitUntilCompleted];
+      assert(iv_gpu_retire(gpu, &l2) == IV_OK);
+      uint64_t s2_ser = f.serial;
+      f = saved_f;
+
+      // Now surface 1 runs a normal SHADER_RUN (no quota stop).
+      iv_op run_s1 = {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 65, .layer = 4000080, .width = 32, .height = 32}};
+      ++f.serial;
+      f.flags = IV_FULL_FRAME;
+      f.op_count = 1;
+      f.ops_first_seq = next_seq++;
+      f.ops = &run_s1;
+      f.instance_count = 0;
+      cb = [injected commandBuffer];
+      assert(submit(cb, dtgt, nil, &l) == IV_OK);
+      [cb commit];
+      [cb waitUntilCompleted];
+      assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      take_report(gpu, &rep);
+
+      // Now surface 2 draws a delta frame changing (100,10) to GREEN, with damage ONLY at (0,0,4,4).
+      // Because surface 1's normal RUN must NOT force surface 2 out of kept=1, (100,10) MUST stay RED!
+      saved_f = f;
+      f.surface = 2;
+      f.generation = 1;
+      f.base_serial = s2_ser;
+      f.serial = s2_ser + 1;
+      f.flags = 0;
+      f.damage_count = 1;
+      f.damage[0] = (iv_rect){0, 0, 4, 4};
+      f.op_count = 0;
+      f.ops_first_seq = 0;
+      f.ops = NULL;
+      f.instance_count = 0;
+      quad(0, 100, 10, 20, 20, 0.1f, 0.9f, 0.1f);
+      cb2 = [injected commandBuffer];
+      assert(submit(cb2, dtgt2, nil, &l2) == IV_OK);
+      [cb2 commit];
+      [cb2 waitUntilCompleted];
+      assert(iv_gpu_retire(gpu, &l2) == IV_OK);
+      uint8_t px_s2[4] = {0};
+      [dtgt2 getBytes:px_s2 bytesPerRow:4 fromRegion:MTLRegionMake2D(210, 30, 1, 1) mipmapLevel:0];
+      assert(px_s2[2] > 180 && px_s2[1] < 60);  // stayed RED (kept=1)!
+      f = saved_f;
+    }
+
+    // (iv) B / P1-1: CI-guarded seq dedup with accumulator shader (+10/255 per execution):
+    //      send the same RUN twice on surface 1 and once on surface 2 with the same seq ->
+    //      pixel R must be incremented ONCE (~10), not 20 or 30 (kills O1 in check_metal.sh)!
+    {
+      static const char msl_zero[] = "float4 invar_frag(float2 uv) { return float4(0.0, 0.0, 0.0, 1.0); }";
+      static const char msl_inc[] =
+          "float4 invar_frag(float2 uv) {\n"
+          "  float4 s = invar_tex0(uv);\n"
+          "  return float4(s.r + 10.0 / 255.0, 0.0, 0.0, 1.0);\n"
+          "}";
+      iv_op setup_acc[4] = {
+          {.kind = IV_OP_PROGRAM, .u.program = {.id = 81, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_zero) - 1, .source = msl_zero}},
+          {.kind = IV_OP_PROGRAM, .u.program = {.id = 82, .lang = IV_SHADER_LANG_MSL, .length = sizeof(msl_inc) - 1, .source = msl_inc}},
+          {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 81, .layer = 4000081, .width = 32, .height = 32}},
+          {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 82, .layer = 4000082, .width = 32, .height = 32,
+                                                      .inputs = {MB_LAYER_TEX + 4000081, 0, 0, 0}}},
+      };
+      uint64_t acc_base = next_seq;
+      ++f.serial;
+      f.flags = IV_FULL_FRAME;
+      f.op_count = 4;
+      f.ops_first_seq = acc_base;
+      f.ops = setup_acc;
+      f.instance_count = 0;
+      p = quad(4, 10, 10, 32, 32, 1, 1, 1);
+      p[14] = p[15] = 1;
+      p[20] = (float)(MB_LAYER_TEX + 4000082);
+      cb = [injected commandBuffer];
+      assert(submit(cb, dtgt, nil, &l) == IV_OK);
+      [cb commit];
+      [cb waitUntilCompleted];
+      assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      assert(take_report(gpu, &rep) && rep.ops_applied == acc_base + 3);
+      next_seq = acc_base + 4;
+
+      // Now run a 2-op ping-pong increment batch [4000081 = 4000082 + 10/255,
+      // 4000082 = 4000081 + 10/255] (adds +20/255 total -> R becomes 30/255),
+      // and replay the EXACT same 2-op batch on surface 1 again, then on surface 2.
+      // If dedup is broken, replaying the 2-op batch twice makes R=70 instead of 30!
+      iv_op dup_inc[2] = {
+          {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 82, .layer = 4000081, .width = 32, .height = 32,
+                                                      .inputs = {MB_LAYER_TEX + 4000082, 0, 0, 0}}},
+          {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 82, .layer = 4000082, .width = 32, .height = 32,
+                                                      .inputs = {MB_LAYER_TEX + 4000081, 0, 0, 0}}},
+      };
+      uint64_t dup_seq = next_seq;
+      next_seq += 2;
+      for (int rep_i = 0; rep_i < 2; ++rep_i) {
+        ++f.serial;
+        f.op_count = 2;
+        f.ops_first_seq = dup_seq;
+        f.ops = dup_inc;
+        cb = [injected commandBuffer];
+        assert(submit(cb, dtgt, nil, &l) == IV_OK);
+        [cb commit];
+        [cb waitUntilCompleted];
+        assert(iv_gpu_retire(gpu, &l) == IV_OK);
+        assert(take_report(gpu, &rep) && rep.ops_applied == dup_seq + 1);
+      }
+      // Also send the exact same seq on surface 2!
+      {
+        iv_frame saved_f = f;
+        f.surface = 2;
+        f.generation = 1;
+        f.serial = 4;
+        f.flags = IV_FULL_FRAME;
+        f.damage_count = 0;
+        f.base_serial = 0;
+        f.op_count = 2;
+        f.ops_first_seq = dup_seq;
+        f.ops = dup_inc;
+        id<MTLCommandBuffer> cb2 = [injected commandBuffer];
+        iv_gpu_lease l2 = {0};
+        assert(submit(cb2, texture(W, H, NULL), nil, &l2) == IV_OK);
+        [cb2 commit];
+        [cb2 waitUntilCompleted];
+        assert(iv_gpu_retire(gpu, &l2) == IV_OK);
+        assert(take_report(gpu, &rep) && rep.ops_applied == dup_seq + 1);
+        f = saved_f;
+      }
+      // Redraw layer 4000082 on surface 1 and verify R == 30 (exact-once: 10 + 20 = 30, NOT 50 or 70!).
+      ++f.serial;
+      f.op_count = 0;
+      f.ops_first_seq = 0;
+      f.ops = NULL;
+      cb = [injected commandBuffer];
+      assert(submit(cb, dtgt, nil, &l) == IV_OK);
+      [cb commit];
+      [cb waitUntilCompleted];
+      assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      uint8_t px_acc[4] = {0};
+      [dtgt getBytes:px_acc bytesPerRow:4 fromRegion:MTLRegionMake2D(40, 40, 1, 1) mipmapLevel:0];
+      assert(abs((int)px_acc[2] - 30) <= 2);
+    }
+
+    // (v) C / P1-2: GPU Error on retire increments content_lost and reports it (kills O6 in check_metal.sh)!
+    {
+      ++f.serial;
+      f.flags = IV_FULL_FRAME;
+      f.op_count = 0;
+      f.ops_first_seq = 0;
+      f.ops = NULL;
+      cb = [injected commandBuffer];
+      assert(submit(cb, dtgt, nil, &l) == IV_OK);
+      [cb commit];
+      [cb waitUntilCompleted];
+      iv_gpu_test_force_next_retire_error();
+      assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      assert(take_report(gpu, &rep) && rep.content_lost == 1);
+      // Replay surface 1 full frame after simulated GPU error reset.
+      ++f.serial;
+      f.flags = FULL;
+      cb = [injected commandBuffer];
+      assert(submit(cb, dtgt, nil, &l) == IV_OK);
+      [cb commit];
+      [cb waitUntilCompleted];
+      assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      f.flags = IV_FULL_FRAME;
+    }
+    check_invariants(gpu);
+  }
+
+  // 9) Backdrop > IV_LAYER_TEX_BASE when IV_CAP_SHADER is enabled must be rejected with IV_INVALID.
+  {
+    ++f.serial;
+    f.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER;
+    f.backdrop = MB_LAYER_TEX + 5;
+    f.op_count = 0;
+    f.ops_first_seq = 0;
+    f.ops = NULL;
+    f.instance_count = 0;
+    size_t sz = 0;
+    assert(iv_wire_encode(&f, scene, sizeof(scene) / sizeof(float), packet, sizeof(packet), &sz) == IV_INVALID);
+    // Also verify wire-tampered packet (encoded without IV_CAP_SHADER, then bit flipped) is rejected by iv_gpu_encode.
+    f.capabilities = IV_CAP_BACKDROP;
+    assert(iv_wire_encode(&f, scene, sizeof(scene) / sizeof(float), packet, sizeof(packet), &sz) == IV_OK);
+    packet[12] |= IV_CAP_SHADER;
+    id<MTLTexture> bd = texture(32, 32, image);
+    id<MTLCommandBuffer> bcb = [injected commandBuffer];
+    iv_gpu_pass pass = {.struct_size = sizeof(pass), .backend = IV_GPU_METAL, .surface = f.surface,
+                        .slot = f.slot, .backdrop_id = f.backdrop,
+                        .native.metal = {(__bridge void *)bcb, (__bridge void *)target, (__bridge void *)bd}};
+    assert(iv_gpu_encode(gpu, &pass, packet, sz, &ignored) == IV_INVALID);
+    f.backdrop = 0;
+    f.capabilities = IV_CAP_SHADER;
+  }
+
+  // 10) (A3) Live byte budget across separate retired packets (not pending-limited):
+  //     six 32 MiB f16 layers in separate retired packets -> 4th+ hits IV_OP_FAIL_LAYER_BUDGET, live <= 128 MiB!
+  {
+    int budget_fails = 0;
+    for (int i = 0; i < 6; ++i) {
+      iv_op big = {.kind = IV_OP_SHADER_RUN,
+                   .u.shader_run = {.program = 61, .layer = (uint32_t)(4000020 + i),
+                                    .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}};
+      ++f.serial;
+      f.op_count = 1;
+      f.ops_first_seq = next_seq++;
+      f.ops = &big;
+      f.instance_count = 0;
+      id<MTLCommandBuffer> bcb = [injected commandBuffer];
+      iv_gpu_lease bl = {0};
+      assert(submit(bcb, target, nil, &bl) == IV_OK);
+      [bcb commit];
+      [bcb waitUntilCompleted];
+      assert(iv_gpu_retire(gpu, &bl) == IV_OK);
+      if (take_report(gpu, &rep)) {
+        for (uint32_t k = 0; k < rep.count; ++k)
+          if (rep.reason[k] == IV_OP_FAIL_LAYER_BUDGET) ++budget_fails;
+      }
+      check_invariants(gpu);
+    }
+    assert(budget_fails >= 2);
+    iv_op drops[6];
+    for (int i = 0; i < 6; ++i) drops[i] = (iv_op){.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = (uint32_t)(4000020 + i)}};
+    ++f.serial;
+    f.op_count = 6;
+    f.ops_first_seq = next_seq;
+    next_seq += 6;
+    f.ops = drops;
+    id<MTLCommandBuffer> dcb = [injected commandBuffer];
+    iv_gpu_lease dl = {0};
+    assert(submit(dcb, target, nil, &dl) == IV_OK);
+    [dcb commit];
+    [dcb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &dl) == IV_OK);
+    take_report(gpu, &rep);
+    check_invariants(gpu);
+  }
+
+  // 10b) Input texture lease tracking: holding an unretired lease whose SHADER_RUN read two 32 MiB f16 layers
+  //      keeps their allocatedSize in pending bytes even after IV_OP_LAYER_DROP until the lease retires.
+  {
+    iv_op mk[2] = {
+        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000040, .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}},
+        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000041, .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}},
+    };
+    ++f.serial;
+    f.op_count = 2;
+    f.ops_first_seq = next_seq;
+    next_seq += 2;
+    f.ops = mk;
+    f.instance_count = 0;
+    id<MTLCommandBuffer> cb0 = [injected commandBuffer];
+    iv_gpu_lease l0 = {0};
+    assert(submit(cb0, target, nil, &l0) == IV_OK);
+    [cb0 commit];
+    [cb0 waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l0) == IV_OK);
+    take_report(gpu, &rep);
+
+    iv_op read_drop[3] = {
+        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 3, .layer = 4000042, .width = 16, .height = 16,
+                                                    .inputs = {MB_LAYER_TEX + 4000040, MB_LAYER_TEX + 4000041, 0, 0}}},
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000040}},
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000041}},
+    };
+    ++f.serial;
+    f.op_count = 3;
+    f.ops_first_seq = next_seq;
+    next_seq += 3;
+    f.ops = read_drop;
+    id<MTLCommandBuffer> cb1 = [injected commandBuffer];
+    iv_gpu_lease l1 = {0};
+    assert(submit(cb1, target, nil, &l1) == IV_OK);
+    [cb1 commit];
+    [cb1 waitUntilCompleted];
+    take_report(gpu, &rep);
+
+    iv_op more[2] = {
+        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000043, .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}},
+        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000044, .width = 2048, .height = 2048, .flags = IV_SHADER_FLAG_FLOAT16}},
+    };
+    id<MTLTexture> target2 = texture(W, H, NULL);
+    ++f.serial;
+    f.slot = 1;
+    f.op_count = 2;
+    f.ops_first_seq = next_seq;
+    next_seq += 2;
+    f.ops = more;
+    id<MTLCommandBuffer> cb2 = [injected commandBuffer];
+    iv_gpu_lease l2 = {0};
+    assert(submit(cb2, target2, nil, &l2) == IV_OK);
+    [cb2 commit];
+    [cb2 waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l2) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.count >= 1 &&
+           (rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET || rep.reason[0] == IV_OP_FAIL_PENDING_BUDGET));
+    f.slot = 0;
+
+    assert(iv_gpu_retire(gpu, &l1) == IV_OK);
+    iv_op clean[3] = {
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000042}},
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000043}},
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000044}},
+    };
+    ++f.serial;
+    f.op_count = 3;
+    f.ops_first_seq = next_seq;
+    next_seq += 3;
+    f.ops = clean;
+    id<MTLCommandBuffer> cb3 = [injected commandBuffer];
+    iv_gpu_lease l3 = {0};
+    assert(submit(cb3, target, nil, &l3) == IV_OK);
+    [cb3 commit];
+    [cb3 waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l3) == IV_OK);
+    take_report(gpu, &rep);
+    check_invariants(gpu);
+  }
+
+  // 11) Layer count cap (IV_MAX_LAYERS = 256): allocating past 256 skips with LAYER_LIMIT, packet stays IV_OK.
+  {
+    iv_op runs[64];
+    int got_layer_limit = 0;
+    for (int batch = 0; batch < 5; ++batch) {
+      int cnt = batch < 4 ? 64 : 8;
+      for (int j = 0; j < cnt; ++j) {
+        runs[j] = (iv_op){.kind = IV_OP_SHADER_RUN,
+                          .u.shader_run = {.program = 61, .layer = (uint32_t)(4001000 + batch * 64 + j),
+                                           .width = 4, .height = 4}};
+      }
+      ++f.serial;
+      f.op_count = (uint32_t)cnt;
+      f.ops_first_seq = next_seq;
+      next_seq += (uint64_t)cnt;
+      f.ops = runs;
+      f.instance_count = 0;
+      id<MTLCommandBuffer> lcb = [injected commandBuffer];
+      iv_gpu_lease ll = {0};
+      assert(submit(lcb, target, nil, &ll) == IV_OK);
+      [lcb commit];
+      [lcb waitUntilCompleted];
+      assert(iv_gpu_retire(gpu, &ll) == IV_OK);
+      if (take_report(gpu, &rep))
+        for (uint32_t k = 0; k < rep.count; ++k)
+          if (rep.reason[k] == IV_OP_FAIL_LAYER_LIMIT) ++got_layer_limit;
+    }
+    assert(got_layer_limit >= 1);
+    for (int batch = 0; batch < 5; ++batch) {
+      int cnt = batch < 4 ? 64 : 8;
+      for (int j = 0; j < cnt; ++j)
+        runs[j] = (iv_op){.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = (uint32_t)(4001000 + batch * 64 + j)}};
+      ++f.serial;
+      f.op_count = (uint32_t)cnt;
+      f.ops_first_seq = next_seq;
+      next_seq += (uint64_t)cnt;
+      f.ops = runs;
+      id<MTLCommandBuffer> lcb = [injected commandBuffer];
+      iv_gpu_lease ll = {0};
+      assert(submit(lcb, target, nil, &ll) == IV_OK);
+      [lcb commit];
+      [lcb waitUntilCompleted];
+      assert(iv_gpu_retire(gpu, &ll) == IV_OK);
+      take_report(gpu, &rep);
+    }
+    check_invariants(gpu);
+  }
+
+  // 11b) Program count cap (IV_MAX_PROGRAMS = 256) + PROGRAM_DROP actually removes program (kills D18).
+  {
+    iv_op progs[IV_MAX_COMPILE_PER_PACKET];
+    int got_prog_limit = 0;
+    for (int batch = 0; batch < 65; ++batch) {
+      for (int j = 0; j < IV_MAX_COMPILE_PER_PACKET; ++j) {
+        progs[j] = (iv_op){.kind = IV_OP_PROGRAM,
+                           .u.program = {.id = (uint32_t)(1000 + batch * IV_MAX_COMPILE_PER_PACKET + j),
+                                         .lang = IV_SHADER_LANG_MSL,
+                                         .length = sizeof(msl_q1) - 1,
+                                         .source = msl_q1}};
+      }
+      ++f.serial;
+      f.op_count = IV_MAX_COMPILE_PER_PACKET;
+      f.ops_first_seq = next_seq;
+      next_seq += IV_MAX_COMPILE_PER_PACKET;
+      f.ops = progs;
+      f.instance_count = 0;
+      id<MTLCommandBuffer> pcb = [injected commandBuffer];
+      iv_gpu_lease pl = {0};
+      assert(submit(pcb, target, nil, &pl) == IV_OK);
+      [pcb commit];
+      [pcb waitUntilCompleted];
+      assert(iv_gpu_retire(gpu, &pl) == IV_OK);
+      if (take_report(gpu, &rep))
+        for (uint32_t k = 0; k < rep.count; ++k)
+          if (rep.reason[k] == IV_OP_FAIL_PROGRAM_LIMIT) ++got_prog_limit;
+    }
+    assert(got_prog_limit >= 1);
+    iv_op pdrops[64];
+    for (int batch = 0; batch < 5; ++batch) {
+      int cnt = batch < 4 ? 64 : 4;
+      for (int j = 0; j < cnt; ++j)
+        pdrops[j] = (iv_op){.kind = IV_OP_PROGRAM_DROP, .u.program_drop = {.id = (uint32_t)(1000 + batch * 64 + j)}};
+      ++f.serial;
+      f.op_count = (uint32_t)cnt;
+      f.ops_first_seq = next_seq;
+      next_seq += (uint64_t)cnt;
+      f.ops = pdrops;
+      id<MTLCommandBuffer> pcb = [injected commandBuffer];
+      iv_gpu_lease pl = {0};
+      assert(submit(pcb, target, nil, &pl) == IV_OK);
+      [pcb commit];
+      [pcb waitUntilCompleted];
+      assert(iv_gpu_retire(gpu, &pl) == IV_OK);
+      take_report(gpu, &rep);
+    }
+    // Running dropped program 1000 must report PROGRAM_MISSING (kills D18).
+    iv_op run_dropped = {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 1000, .layer = 4000090, .width = 16, .height = 16}};
+    ++f.serial;
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &run_dropped;
+    id<MTLCommandBuffer> pcb = [injected commandBuffer];
+    iv_gpu_lease pl = {0};
+    assert(submit(pcb, target, nil, &pl) == IV_OK);
+    [pcb commit];
+    [pcb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &pl) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_PROGRAM_MISSING && rep.prog[0] == 1000);
+    check_invariants(gpu);
+  }
+
+  // 12) Per-layer glass capture invalidation (kills BOTH D9 and D9b):
+  //     glass over layer A stays valid when unrelated layer B updates, and invalidates when layer A updates.
+  {
+    iv_op init_ab[2] = {
+        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 61, .layer = 4000030, .width = 64, .height = 64}},
+        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 62, .layer = 4000031, .width = 64, .height = 64}},
+    };
+    ++f.serial;
+    f.flags = IV_FULL_FRAME;
+    f.update_count = 0;
+    f.op_count = 2;
+    f.ops_first_seq = next_seq;
+    next_seq += 2;
+    f.ops = init_ab;
+    f.instance_count = 0;
+    p = quad(4, 10, 10, 64, 64, 1, 1, 1);
+    p[14] = p[15] = 1;
+    p[20] = (float)(MB_LAYER_TEX + 4000030);
+    float *g = quad(5, 14, 14, 48, 48, 1, 1, 1);
+    g[11] = 0.25f; g[20] = -1; g[21] = 3;
+    id<MTLCommandBuffer> gcb = [injected commandBuffer];
+    iv_gpu_lease gl = {0};
+    assert(submit(gcb, target, nil, &gl) == IV_OK);
+    [gcb commit];
+    [gcb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &gl) == IV_OK);
+    take_report(gpu, &rep);
+    // Verify glass slot over layer A (4000030) is cached.
+    assert(iv_gpu_test_glass_valid_for_layer(4000030) >= 1);
+    // Update unrelated layer B (4000031) with NO glass drawn in this frame -> glass slot over A must STAY valid (kills D9b)!
+    iv_op upd_b = {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 63, .layer = 4000031, .width = 64, .height = 64}};
+    ++f.serial;
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &upd_b;
+    f.instance_count = 0;
+    gcb = [injected commandBuffer];
+    assert(submit(gcb, target, nil, &gl) == IV_OK);
+    [gcb commit];
+    [gcb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &gl) == IV_OK);
+    take_report(gpu, &rep);
+    assert(iv_gpu_test_glass_valid_for_layer(4000030) >= 1);
+    // Now update layer A (4000030) with NO glass drawn -> glass slot over A MUST be invalidated (kills D9)!
+    iv_op upd_a_inv = {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 65, .layer = 4000030, .width = 64, .height = 64}};
+    ++f.serial;
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &upd_a_inv;
+    gcb = [injected commandBuffer];
+    assert(submit(gcb, target, nil, &gl) == IV_OK);
+    [gcb commit];
+    [gcb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &gl) == IV_OK);
+    take_report(gpu, &rep);
+    assert(iv_gpu_test_glass_valid_for_layer(4000030) == 0);
+    // Redraw glass over updated layer A and compare pixel-exact against standalone.
+    assert(mb_host_shader_create(65, msl_q5, "", "") == 1);
+    assert(mb_host_shader_run(65, 4000030, 64, 64, NULL, 0, NULL, 0, 0) == 1);
+    ++f.serial;
+    f.op_count = 0;
+    f.ops_first_seq = 0;
+    f.ops = NULL;
+    f.instance_count = 0;
+    p = quad(4, 10, 10, 64, 64, 1, 1, 1);
+    p[14] = p[15] = 1;
+    p[20] = (float)(MB_LAYER_TEX + 4000030);
+    g = quad(5, 14, 14, 48, 48, 1, 1, 1);
+    g[11] = 0.25f; g[20] = -1; g[21] = 3;
+    draw("remote-shader-glass-invalidate", target);
+    take_report(gpu, &rep);
+    mb_host_shader_destroy(65);
+    mb_host_layer_destroy(4000030);
+    check_invariants(gpu);
+  }
+
+  // 13) Missing layer texture in v[20] must not bypass kind 1/3/7/11 atlas bounds or kind 6 limits.
+  ++f.serial;
+  f.flags = IV_FULL_FRAME;
+  f.update_count = 0;
+  f.op_count = 0;
+  f.ops_first_seq = 0;
+  f.ops = NULL;
+  f.instance_count = 0;
+  p = quad(1, 10, 10, 8, 8, 1, 1, 1);
+  p[12] = 0; p[13] = 0; p[14] = 99999; p[15] = 16;  // out-of-bounds atlas rect
+  p[20] = (float)(MB_LAYER_TEX + 4000099);          // missing layer id
+  assert(submit([injected commandBuffer], target, nil, &ignored) == IV_INVALID);
+  f.instance_count = 0;
+  p = quad(6, 10, 10, 40, 20, 0.1f, 0.1f, 0.1f);
+  p[20] = (float)(MB_LAYER_TEX + 4000099);          // missing layer id
+  p[22] = 17;                                       // exceeds kind 6 limit (<= 16)
+  assert(submit([injected commandBuffer], target, nil, &ignored) == IV_INVALID);
+
+  // 14) Existing layer rejected on budget limit is removed from the device (not left stale).
+  {
+    iv_op mk_small = {.kind = IV_OP_SHADER_RUN,
+                      .u.shader_run = {.program = 65, .layer = 4000060, .width = 32, .height = 32}};
+    ++f.serial;
+    f.flags = IV_FULL_FRAME;
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &mk_small;
+    f.instance_count = 0;
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    iv_gpu_lease l = {0};
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    take_report(gpu, &rep);
+    iv_op resize_huge = {.kind = IV_OP_SHADER_RUN,
+                         .u.shader_run = {.program = 65, .layer = 4000060, .width = 8192, .height = 8192,
+                                          .flags = IV_SHADER_FLAG_FLOAT16}};
+    ++f.serial;
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &resize_huge;
+    f.instance_count = 0;
+    p = quad(4, 10, 10, 32, 32, 1, 1, 1);
+    p[14] = p[15] = 1;
+    p[20] = (float)(MB_LAYER_TEX + 4000060);
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET);
+    uint8_t px_after[4] = {0};
+    [target getBytes:px_after bytesPerRow:4 fromRegion:MTLRegionMake2D(40, 40, 1, 1) mipmapLevel:0];
+    assert(px_after[2] < 50);
+    check_invariants(gpu);
+  }
+
+  // 15) In-place rebind (kills D12 & D13) + old-style unbind/bind on sole surface both preserve service pool.
+  {
+    assert(iv_gpu_unbind(gpu, 2, 1) == IV_OK);
+    iv_op mk_keep = {.kind = IV_OP_SHADER_RUN,
+                     .u.shader_run = {.program = 65, .layer = 4000061, .width = 32, .height = 32}};
+    ++f.serial;
+    f.flags = IV_FULL_FRAME;
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &mk_keep;
+    f.instance_count = 0;
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    iv_gpu_lease l = {0};
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    // In-place rebind while busy MUST return IV_NO_SPACE (kills D12)!
+    assert(iv_gpu_bind(gpu, 1, 2) == IV_NO_SPACE);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    take_report(gpu, &rep);
+    // In-place rebind with newer generation succeeds (kills D13); older returns IV_STALE.
+    assert(iv_gpu_bind(gpu, 1, 2) == IV_OK);
+    assert(iv_gpu_bind(gpu, 1, 1) == IV_STALE);
+    check_invariants(gpu);
+    // Also test sole-surface unbind + bind.
+    assert(iv_gpu_unbind(gpu, 1, 2) == IV_OK);
+    assert(iv_gpu_bind(gpu, 1, 3) == IV_OK);
+    f.generation = 3;
+    f.serial = 1;
+    f.flags = FULL;
+    f.op_count = 0;
+    f.ops_first_seq = 0;
+    f.ops = NULL;
+    f.instance_count = 0;
+    p = quad(4, 10, 10, 32, 32, 1, 1, 1);
+    p[14] = p[15] = 1;
+    p[20] = (float)(MB_LAYER_TEX + 4000061);
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    uint8_t px_kept[4] = {0};
+    [target getBytes:px_kept bytesPerRow:4 fromRegion:MTLRegionMake2D(40, 40, 1, 1) mipmapLevel:0];
+    assert(px_kept[2] > 100);
+    assert(iv_gpu_unbind(gpu, 1, 3) == IV_OK);
+    check_invariants(gpu);
+  }
+
+  for (int i = 1; i <= 5; ++i) mb_host_shader_destroy(i);
+  for (int l = 4000001; l <= 4000005; ++l) mb_host_layer_destroy(l);
+  assert(iv_gpu_destroy(gpu) == IV_OK);
+  puts("remote shaders v2 (u8, f16, mipmaps, seq-ack, rollback, pending-iso, freshness, budget, invariants): ok");
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     setbuf(stdout, NULL);
@@ -489,6 +1766,7 @@ int main(int argc, char **argv) {
     test_limits();
     iv_test_budget(gpu);
     assert(iv_gpu_destroy(gpu) == IV_OK);
+    test_shaders_v2();
     puts("iv_metal_test: ok");
   }
   return 0;

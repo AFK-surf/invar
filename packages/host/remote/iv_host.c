@@ -15,7 +15,7 @@ typedef struct {
 struct iv_host {
   iv_host *next;
   uint64_t epoch, generation, serial;
-  uint32_t surface, atlas;
+  uint32_t surface, atlas, abi_version, capabilities;
   MbReceipt receipt;
   struct { uint64_t serial, ticket; } slots[IV_SLOTS];
   int replay;
@@ -49,12 +49,13 @@ static void replay_resources(iv_host *h) {
   }
 }
 
-// Wire v1 full replay has no damage. Instances are known only at encode time.
+// Wire full replay has no damage. Instances are known only at encode time.
 static int fits_replay(const iv_host *h, size_t extra) {
-  enum { V1_HEADER = 152, V1_UPDATE = 32 };
+  enum { V1_UPDATE = 32 };
+  unsigned header = h->abi_version == IV_WIRE_V2 ? IV_WIRE_V2_HEADER_BYTES : IV_WIRE_V1_HEADER_BYTES;
   unsigned count = tile_count + h->image_count + (extra != 0);
   return count <= IV_MAX_UPDATES &&
-         V1_HEADER + count * V1_UPDATE + tile_bytes + h->bytes + extra <= IV_MAX_BYTES;
+         header + count * V1_UPDATE + tile_bytes + h->bytes + extra <= IV_MAX_BYTES;
 }
 
 void mb_render_atlas_reset(void) {
@@ -162,8 +163,21 @@ iv_result iv_host_create(uint64_t epoch, uint32_t surface, uint64_t generation, 
     return rc;
   }
   h->surface = surface;
+  h->abi_version = IV_WIRE_V1;
+  h->capabilities = 0;
   h->next = hosts;
   *out = hosts = h;
+  return IV_OK;
+}
+
+iv_result iv_host_set_abi(iv_host *h, uint32_t abi_version, uint32_t capabilities) {
+  if (!live(h)) return IV_STALE;
+  if (drawing) return IV_NO_SPACE;
+  if (abi_version != IV_WIRE_V1 && abi_version != IV_WIRE_V2) return IV_UNSUPPORTED;
+  uint32_t allowed = abi_version == IV_WIRE_V2 ? (IV_CAP_BACKDROP | IV_CAP_SHADER) : IV_CAP_BACKDROP;
+  if (capabilities & ~allowed) return IV_UNSUPPORTED;
+  h->abi_version = abi_version;
+  h->capabilities = capabilities;
   return IV_OK;
 }
 
@@ -245,8 +259,8 @@ iv_result iv_host_begin(iv_host *h, uint32_t slot, const iv_bounds *b, iv_frame 
   mb_text_set_scale(b->scale);
   uint32_t atlas = mb_host_atlas_generation();
   int full = h->replay || atlas != h->atlas;
-  begun = (iv_frame){.struct_size = sizeof(*f), .abi_version = IV_WIRE_V1, .surface = h->surface,
-    .epoch = h->epoch, .generation = h->generation, .serial = h->serial + 1, .slot = slot,
+  begun = (iv_frame){.struct_size = sizeof(*f), .abi_version = h->abi_version, .capabilities = h->capabilities,
+    .surface = h->surface, .epoch = h->epoch, .generation = h->generation, .serial = h->serial + 1, .slot = slot,
     .atlas_generation = atlas, .flags = full ? FULL : 0, .base_serial = full ? 0 : h->serial,
     .ticket = mb_receipt_frame_ticket(&h->receipt), .width = e.pixels_w, .height = e.pixels_h, .scale = b->scale,
     .origin_x = e.x, .origin_y = e.y, .logical_width = e.width, .logical_height = e.height};
@@ -314,7 +328,7 @@ static iv_result encode(iv_host *h, const iv_frame *in, const float *data, size_
   if (!written) return IV_INVALID;
   *written = 0;
   if (!live(h) || drawing != h) return IV_STALE;
-  if (!in || !out || in->struct_size != sizeof(*in) || in->abi_version != IV_WIRE_V1 ||
+  if (!in || !out || in->struct_size != sizeof(*in) || in->abi_version != h->abi_version ||
       in->update_count || (in->instance_count && !data)) return IV_INVALID;
   if (in->surface != h->surface || in->epoch != h->epoch || in->generation != h->generation ||
       in->serial != begun.serial || in->slot != begun.slot) return IV_STALE;
@@ -342,7 +356,16 @@ static iv_result encode(iv_host *h, const iv_frame *in, const float *data, size_
   iv_frame f = begun;
   f.ticket = mb_receipt_frame_ticket(&h->receipt);
   f.backdrop = in->backdrop;
-  if (f.backdrop) f.capabilities = IV_CAP_BACKDROP;
+  if (f.backdrop) f.capabilities |= IV_CAP_BACKDROP;
+  if (h->abi_version == IV_WIRE_V2 && (h->capabilities & IV_CAP_SHADER)) f.capabilities |= IV_CAP_SHADER;
+  if (in->op_count) {
+    if (h->abi_version != IV_WIRE_V2 || !(h->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+    f.op_count = in->op_count;
+    f.ops_first_seq = in->ops_first_seq;
+    f.ops = in->ops;
+    f.ops_bytes = in->ops_bytes;
+    f.ops_wire = in->ops_wire;
+  }
   memcpy(f.clear, in->clear, sizeof(f.clear));
   if (!in->damage_count || f.flags == FULL) {
     f.flags |= IV_FULL_FRAME;

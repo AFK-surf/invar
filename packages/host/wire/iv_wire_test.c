@@ -299,6 +299,428 @@ static void limits(void) {
   free(p);
 }
 
+static void v2_ops(void) {
+  static const char msl[] = "float4 invar_frag(float2 uv){return float4(uv,invar_u(0).x,1.0);}";
+  static const iv_base live2 = {
+      .epoch = UINT64_C(0x123456789abcdef0), .generation = 45, .serial = 71,
+      .surface = 2, .atlas_generation = 7,
+      .capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER, .abi_version = IV_WIRE_V2};
+  iv_op ops[4] = {
+      {.kind = IV_OP_PROGRAM,
+       .u.program = {.id = 7, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl) - 1), .source = msl}},
+      {.kind = IV_OP_SHADER_RUN,
+       .u.shader_run = {.program = 7, .layer = 4000001, .width = 64, .height = 32,
+                        .flags = IV_SHADER_FLAG_FLOAT16 | IV_SHADER_FLAG_MIPMAPS,
+                        .inputs = {0, IV_LAYER_TEX_BASE + 4000002, 0, 0},
+                        .uniform_count = 3, .uniforms = {0.25f, -1.5f, 42.0f}}},
+      {.kind = IV_OP_PROGRAM_DROP, .u.program_drop = {.id = 7}},
+      {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000001}},
+  };
+  uint8_t raw[2048], copy[2048];
+  uint8_t *p = raw + 1;  // unaligned buffer check
+  iv_frame f = frame(), out = {.struct_size = sizeof(out)};
+  f.abi_version = IV_WIRE_V2;
+  f.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER;
+  f.op_count = 4;
+  f.ops_first_seq = 10;
+  f.ops = ops;
+  size_t n = 0;
+  assert(iv_wire_encode(&f, quad, IV_INSTANCE_FLOATS, p, 2047, &n) == IV_OK);
+  // v2 header is 168 bytes; ops sit between instances and pixels.
+  assert(n > 527 && !memcmp(p, "IVFR", 4));
+  // v1 device rejects v2 packet.
+  reject(p, n, &live, IV_UNSUPPORTED);
+  // v2 device without IV_CAP_SHADER rejects packet with IV_CAP_SHADER.
+  iv_base no_shader = live2;
+  no_shader.capabilities = IV_CAP_BACKDROP;
+  reject(p, n, &no_shader, IV_UNSUPPORTED);
+  // v2 decoder accepts v1 packet unchanged.
+  {
+    uint8_t v1p[1024];
+    iv_frame f1 = frame(), out1 = {.struct_size = sizeof(out1)};
+    size_t n1 = encode(&f1, v1p);
+    float d1[IV_INSTANCE_FLOATS];
+    assert(n1 == 527 && iv_wire_decode(v1p, n1, &live2, &out1, d1, IV_INSTANCE_FLOATS) == IV_OK);
+    assert(out1.abi_version == IV_WIRE_V1 && out1.op_count == 0 && out1.ops_bytes == 0 && !out1.ops_wire);
+  }
+  // v2 round trip.
+  float data[IV_INSTANCE_FLOATS];
+  assert(iv_wire_decode(p, n, &live2, &out, data, IV_INSTANCE_FLOATS) == IV_OK);
+  assert(out.abi_version == IV_WIRE_V2 && out.op_count == 4 && out.ops_first_seq == 10 &&
+         out.ops_bytes > 0 && out.ops_wire != NULL);
+  assert(!memcmp(quad, data, sizeof(quad)));
+  assert(!memcmp(out.updates[0].pixels, mask, sizeof(mask)));
+  assert(!memcmp(out.updates[1].pixels, image, sizeof(image)));
+  size_t off = 0;
+  iv_op got;
+  assert(iv_wire_op_read(out.ops_wire, out.ops_bytes, &off, &got) == 1);
+  assert(got.kind == IV_OP_PROGRAM && got.u.program.id == 7 && got.u.program.lang == IV_SHADER_LANG_MSL &&
+         got.u.program.length == sizeof(msl) - 1 && !memcmp(got.u.program.source, msl, sizeof(msl) - 1));
+  assert(iv_wire_op_read(out.ops_wire, out.ops_bytes, &off, &got) == 1);
+  assert(got.kind == IV_OP_SHADER_RUN && got.u.shader_run.program == 7 && got.u.shader_run.layer == 4000001 &&
+         got.u.shader_run.width == 64 && got.u.shader_run.height == 32 &&
+         got.u.shader_run.flags == (IV_SHADER_FLAG_FLOAT16 | IV_SHADER_FLAG_MIPMAPS) &&
+         got.u.shader_run.inputs[0] == 0 && got.u.shader_run.inputs[1] == IV_LAYER_TEX_BASE + 4000002 &&
+         got.u.shader_run.uniform_count == 3 && got.u.shader_run.uniforms[0] == 0.25f &&
+         got.u.shader_run.uniforms[1] == -1.5f && got.u.shader_run.uniforms[2] == 42.0f);
+  assert(iv_wire_op_read(out.ops_wire, out.ops_bytes, &off, &got) == 1);
+  assert(got.kind == IV_OP_PROGRAM_DROP && got.u.program_drop.id == 7);
+  assert(iv_wire_op_read(out.ops_wire, out.ops_bytes, &off, &got) == 1);
+  assert(got.kind == IV_OP_LAYER_DROP && got.u.layer_drop.layer == 4000001);
+  assert(iv_wire_op_read(out.ops_wire, out.ops_bytes, &off, &got) == 0 && off == out.ops_bytes);
+  // Re-encode decoded frame via ops_wire produces identical bytes.
+  size_t used = 0;
+  assert(iv_wire_encode(&out, data, IV_INSTANCE_FLOATS, copy, n, &used) == IV_OK);
+  assert(used == n && !memcmp(copy, p, n));
+
+  // Truncation of v2 packet at every byte boundary (ASan/UBSan safe).
+  for (size_t i = 0; i < n; ++i) {
+    uint8_t *short_pkt = malloc(i ? i : 1);
+    assert(short_pkt);
+    memcpy(short_pkt, p, i);
+    reject(short_pkt, i, &live2, IV_INVALID);
+    if (i >= 168) {
+      put(short_pkt + 16, (uint32_t)i);
+      reject(short_pkt, i, &live2, IV_INVALID);
+    }
+    free(short_pkt);
+  }
+
+  // Malformed ops at encode time.
+  iv_op bad_op;
+  iv_frame bf = f;
+  bf.op_count = 1;
+  bf.ops = &bad_op;
+  // Unknown op kind.
+  bad_op = (iv_op){.kind = 99};
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
+  // Missing capability bit.
+  bf.capabilities = IV_CAP_BACKDROP;
+  bad_op = ops[2];
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
+  bf.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER;
+  // Source with embedded NUL.
+  char nul_src[8] = "abc\0def";
+  bad_op = (iv_op){.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = 7, .source = nul_src}};
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_INVALID);
+  // Source too long (> IV_MAX_SHADER_SOURCE).
+  bad_op = (iv_op){.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = IV_MAX_SHADER_SOURCE + 1, .source = msl}};
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_LIMIT);
+  // Unknown shader lang.
+  bad_op = (iv_op){.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = 2, .length = 4, .source = "abcd"}};
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
+  // Self-aliasing: input equals target layer texture id.
+  bad_op = ops[1];
+  bad_op.u.shader_run.inputs[2] = IV_LAYER_TEX_BASE + bad_op.u.shader_run.layer;
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_INVALID);
+  // Non-finite uniform (NaN and +Inf).
+  bad_op = ops[1];
+  bad_op.u.shader_run.uniforms[1] = NAN;
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_INVALID);
+  bad_op.u.shader_run.uniforms[1] = INFINITY;
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_INVALID);
+  // Unknown shader flags.
+  bad_op = ops[1];
+  bad_op.u.shader_run.flags = 4;
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
+  // Too many uniforms.
+  bad_op = ops[1];
+  bad_op.u.shader_run.uniform_count = IV_MAX_SHADER_UNIFORMS + 1;
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_LIMIT);
+  // v1 frame with ops rejected.
+  bf = frame();
+  bf.op_count = 1;
+  bf.ops = &ops[2];
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
+
+  // Wire-level corruption: length wrap-around, count*size overflow, offset past end, unknown kind.
+  uint32_t ops_off = (uint32_t)(out.ops_wire - p);
+  // 1) payload_bytes = UINT32_MAX (addition wrap-around: pos + payload_bytes would wrap in 32-bit).
+  memcpy(copy, p, n);
+  put(copy + ops_off + 4, UINT32_MAX);
+  reject(copy, n, &live2, IV_INVALID);
+  // 2) payload_bytes = ops_bytes + 1 (just past end of ops section).
+  memcpy(copy, p, n);
+  put(copy + ops_off + 4, out.ops_bytes + 1);
+  reject(copy, n, &live2, IV_INVALID);
+  // 3) op_count = UINT32_MAX (count * record size overflow).
+  memcpy(copy, p, n);
+  put(copy + 152, UINT32_MAX);
+  reject(copy, n, &live2, IV_LIMIT);
+  // 4) ops_offset past end of packet.
+  memcpy(copy, p, n);
+  put(copy + 156, (uint32_t)n + 4);
+  reject(copy, n, &live2, IV_INVALID);
+  // 5) pixels_offset < ops_offset (underflow in ops_bytes = pixels_offset - ops_offset).
+  memcpy(copy, p, n);
+  put(copy + 148, ops_off - 4);
+  reject(copy, n, &live2, IV_INVALID);
+  // 6) pixels_offset past end of packet.
+  memcpy(copy, p, n);
+  put(copy + 148, (uint32_t)n + 1);
+  reject(copy, n, &live2, IV_INVALID);
+  // 7) Unknown op kind on the wire -> IV_UNSUPPORTED.
+  memcpy(copy, p, n);
+  put(copy + ops_off, 77);
+  reject(copy, n, &live2, IV_UNSUPPORTED);
+  // 8) Embedded NUL inside PROGRAM source on the wire -> IV_INVALID.
+  memcpy(copy, p, n);
+  copy[ops_off + 8 + 12 + 3] = 0;
+  reject(copy, n, &live2, IV_INVALID);
+  // 9) SHADER_RUN uniform_count = 0x40000000 (ucount * 4 overflow on wire) -> IV_LIMIT.
+  uint32_t run_off = ops_off + 8 + 12 + (uint32_t)(sizeof(msl) - 1);
+  memcpy(copy, p, n);
+  put(copy + run_off + 8 + 36, 0x40000000U);
+  reject(copy, n, &live2, IV_LIMIT);
+  // 10) SHADER_RUN self-alias on the wire -> IV_INVALID.
+  memcpy(copy, p, n);
+  put(copy + run_off + 8 + 20, IV_LAYER_TEX_BASE + 4000001);
+  reject(copy, n, &live2, IV_INVALID);
+  // 11) SHADER_RUN NaN uniform on the wire -> IV_INVALID.
+  memcpy(copy, p, n);
+  put(copy + run_off + 8 + 40, 0x7fc00000U);
+  reject(copy, n, &live2, IV_INVALID);
+  // 12) SHADER_RUN payload - 40 != uniform_count * 4 (with uniform_count <= 64) -> IV_INVALID.
+  memcpy(copy, p, n);
+  put(copy + run_off + 8 + 36, 2);
+  reject(copy, n, &live2, IV_INVALID);
+  // 13) SHADER_RUN input texture id > 0xffffff on the wire -> IV_INVALID.
+  memcpy(copy, p, n);
+  put(copy + run_off + 8 + 20, 0x01000000U);
+  reject(copy, n, &live2, IV_INVALID);
+  // 14) SHADER_RUN layer id out of range (0 and > 0xffffff - IV_LAYER_TEX_BASE) -> IV_INVALID.
+  memcpy(copy, p, n);
+  put(copy + run_off + 8 + 4, 0);
+  reject(copy, n, &live2, IV_INVALID);
+  memcpy(copy, p, n);
+  put(copy + run_off + 8 + 4, 0xffffffU - IV_LAYER_TEX_BASE + 1);
+  reject(copy, n, &live2, IV_INVALID);
+  // 15) SHADER_RUN width / height > IV_MAX_SIDE -> IV_LIMIT.
+  memcpy(copy, p, n);
+  put(copy + run_off + 8 + 8, IV_MAX_SIDE + 1);
+  reject(copy, n, &live2, IV_LIMIT);
+  memcpy(copy, p, n);
+  put(copy + run_off + 8 + 12, IV_MAX_SIDE + 1);
+  reject(copy, n, &live2, IV_LIMIT);
+  // 16) PROGRAM id == 0 and PROGRAM_DROP id == 0 on the wire -> IV_INVALID.
+  memcpy(copy, p, n);
+  put(copy + ops_off + 8, 0);
+  reject(copy, n, &live2, IV_INVALID);
+  uint32_t drop_off = run_off + 8 + 40 + 12;
+  memcpy(copy, p, n);
+  put(copy + drop_off + 8, 0);
+  reject(copy, n, &live2, IV_INVALID);
+  // 17) LAYER_DROP id == 0 and > max on encode and wire -> IV_INVALID.
+  bf = f;
+  bf.op_count = 1;
+  bf.ops = &bad_op;
+  bad_op = (iv_op){.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 0}};
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_INVALID);
+  bad_op = (iv_op){.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 0xffffffU - IV_LAYER_TEX_BASE + 1}};
+  assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_INVALID);
+  uint32_t ldrop_off = drop_off + 8 + 4;
+  memcpy(copy, p, n);
+  put(copy + ldrop_off + 8, 0);
+  reject(copy, n, &live2, IV_INVALID);
+  memcpy(copy, p, n);
+  put(copy + ldrop_off + 8, 0xffffffU - IV_LAYER_TEX_BASE + 1);
+  reject(copy, n, &live2, IV_INVALID);
+  // 18) Wire packet with ops but missing IV_CAP_SHADER in frame capabilities -> IV_UNSUPPORTED.
+  memcpy(copy, p, n);
+  put(copy + 12, IV_CAP_BACKDROP);
+  reject(copy, n, &live2, IV_UNSUPPORTED);
+  // 19) Trailing bytes in ops section (op_count reduced by 1, leaving extra op bytes before pixels) -> IV_INVALID.
+  memcpy(copy, p, n);
+  put(copy + 152, 3);
+  reject(copy, n, &live2, IV_INVALID);
+  // 20) pixels_offset < ops_offset with 0 updates + huge PROGRAM payload (exact w7_oob construction) -> IV_INVALID, no OOB read.
+  {
+    iv_op prog_op = {.kind = IV_OP_PROGRAM,
+                     .u.program = {.id = 7, .lang = IV_SHADER_LANG_MSL,
+                                   .length = (uint32_t)(sizeof(msl) - 1), .source = msl}};
+    iv_frame f0 = f;
+    f0.update_count = 0;
+    f0.instance_count = 0;
+    f0.op_count = 1;
+    f0.ops_first_seq = 1;
+    f0.ops = &prog_op;
+    size_t n0 = 0;
+    assert(iv_wire_encode(&f0, quad, 0, copy, sizeof(copy), &n0) == IV_OK);
+    uint32_t ops0 = (uint32_t)copy[156] | ((uint32_t)copy[157] << 8) |
+                    ((uint32_t)copy[158] << 16) | ((uint32_t)copy[159] << 24);
+    uint8_t *exact = malloc(n0);
+    assert(exact);
+    memcpy(exact, copy, n0);
+    put(exact + 148, ops0 - 4);
+    put(exact + ops0 + 4, 12 + 200000);
+    put(exact + ops0 + 8 + 8, 200000);
+    reject(exact, n0, &live2, IV_INVALID);
+    free(exact);
+  }
+  // 21) v1 packet with non-zero ops_bytes or ops_first_seq rejected.
+  {
+    iv_frame f1 = frame();
+    f1.ops_bytes = 4;
+    assert(iv_wire_encode(&f1, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
+    f1 = frame();
+    f1.ops_first_seq = 1;
+    assert(iv_wire_encode(&f1, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
+  }
+  // 22) ops_first_seq invariants: op_count > 0 requires seq >= 1 and no u64 wraparound; op_count == 0 requires seq == 0.
+  {
+    iv_frame sf = f;
+    sf.ops_first_seq = 0;
+    assert(iv_wire_encode(&sf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_INVALID);
+    sf.ops_first_seq = UINT64_MAX;  // + 4 - 1 wraps
+    assert(iv_wire_encode(&sf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_INVALID);
+    sf.op_count = 0;
+    sf.ops = NULL;
+    sf.ops_first_seq = 1;
+    assert(iv_wire_encode(&sf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_INVALID);
+    // Wire-level ops_first_seq = 0 with op_count = 4 -> IV_INVALID.
+    memcpy(copy, p, n);
+    put(copy + 160, 0);
+    put(copy + 164, 0);
+    reject(copy, n, &live2, IV_INVALID);
+    // Wire-level ops_first_seq = UINT64_MAX with op_count = 4 -> IV_INVALID.
+    memcpy(copy, p, n);
+    put(copy + 160, UINT32_MAX);
+    put(copy + 164, UINT32_MAX);
+    reject(copy, n, &live2, IV_INVALID);
+  }
+  // 23) Non-layer (image) input id in SHADER_RUN rejected on both encode and wire.
+  {
+    bf = f;
+    bf.op_count = 1;
+    bf.ops_first_seq = 1;
+    bf.ops = &bad_op;
+    bad_op = ops[1];
+    bad_op.u.shader_run.inputs[0] = 42;
+    assert(iv_wire_op_check(&bad_op) == IV_INVALID);
+    assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_INVALID);
+    bad_op.u.shader_run.inputs[0] = IV_LAYER_TEX_BASE;
+    assert(iv_wire_op_check(&bad_op) == IV_INVALID);
+    assert(iv_wire_encode(&bf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_INVALID);
+    memcpy(copy, p, n);
+    put(copy + run_off + 8 + 20, 42);
+    reject(copy, n, &live2, IV_INVALID);
+  }
+  // 24) Backdrop > IV_LAYER_TEX_BASE rejected when IV_CAP_SHADER is set, allowed without it.
+  {
+    iv_frame bdf = f;
+    bdf.op_count = 0;
+    bdf.ops_first_seq = 0;
+    bdf.ops = NULL;
+    bdf.backdrop = IV_LAYER_TEX_BASE + 1;
+    assert(iv_wire_encode(&bdf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_INVALID);
+    bdf.capabilities = IV_CAP_BACKDROP;
+    assert(iv_wire_encode(&bdf, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_OK);
+    // Flip IV_CAP_SHADER on the wire -> decode rejects with IV_INVALID.
+    put(copy + 12, IV_CAP_BACKDROP | IV_CAP_SHADER);
+    reject(copy, used, &live2, IV_INVALID);
+  }
+  // 25) Wire-level checks for W15 (LAYER_DROP payload > 4), W17 (SHADER_RUN flags), W19 (PROGRAM lang),
+  //     W20 (PROGRAM payload > 12 + slen), W23 (unknown kind with zero flags / valid payload).
+  {
+    // W15: LAYER_DROP payload = 8 (4 extra trailing bytes inside payload).
+    iv_op ld = {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 5}};
+    iv_frame f1 = f;
+    f1.update_count = 0;
+    f1.instance_count = 0;
+    f1.op_count = 1;
+    f1.ops_first_seq = 1;
+    f1.ops = &ld;
+    size_t n1 = 0;
+    assert(iv_wire_encode(&f1, quad, 0, copy, sizeof(copy), &n1) == IV_OK);
+    uint32_t ops1 = (uint32_t)copy[156] | ((uint32_t)copy[157] << 8) |
+                    ((uint32_t)copy[158] << 16) | ((uint32_t)copy[159] << 24);
+    uint8_t ext[512];
+    memcpy(ext, copy, n1);
+    memset(ext + n1, 0, 4);
+    put(ext + 16, (uint32_t)(n1 + 4));   // total length
+    put(ext + 148, (uint32_t)(n1 + 4));  // pixels_off
+    put(ext + ops1 + 4, 8);              // payload = 8 > 4
+    reject(ext, n1 + 4, &live2, IV_INVALID);
+
+    // W23: unknown kind (99) on minimal op with valid payload=4 and zero payload bytes -> IV_UNSUPPORTED.
+    memcpy(ext, copy, n1);
+    put(ext + ops1, 99);
+    reject(ext, n1, &live2, IV_UNSUPPORTED);
+
+    // W17: invalid SHADER_RUN flags bit on the wire -> IV_UNSUPPORTED.
+    memcpy(copy, p, n);
+    put(copy + run_off + 8 + 16, 4);
+    reject(copy, n, &live2, IV_UNSUPPORTED);
+
+    // W19: invalid PROGRAM lang on the wire -> IV_UNSUPPORTED.
+    memcpy(copy, p, n);
+    put(copy + ops_off + 8 + 4, 2);
+    reject(copy, n, &live2, IV_UNSUPPORTED);
+
+    // W20: PROGRAM payload > 12 + slen on the wire -> IV_INVALID.
+    iv_op pr = {.kind = IV_OP_PROGRAM, .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = 4, .source = "abcd"}};
+    f1.ops = &pr;
+    assert(iv_wire_encode(&f1, quad, 0, copy, sizeof(copy), &n1) == IV_OK);
+    ops1 = (uint32_t)copy[156] | ((uint32_t)copy[157] << 8) |
+           ((uint32_t)copy[158] << 16) | ((uint32_t)copy[159] << 24);
+    memcpy(ext, copy, n1);
+    memset(ext + n1, 'x', 4);
+    put(ext + 16, (uint32_t)(n1 + 4));
+    put(ext + 148, (uint32_t)(n1 + 4));
+    put(ext + ops1 + 4, 12 + 4 + 4);  // payload = 20 while slen = 4
+    reject(ext, n1 + 4, &live2, IV_INVALID);
+  }
+  // 26) Randomized equivalence: iv_wire_op_check(op) == IV_OK iff iv_wire_encode with that op succeeds.
+  {
+    static char rsrc[64];
+    uint32_t rng = 0x12345678U;
+    iv_frame rf = f;
+    rf.update_count = 0;
+    rf.instance_count = 0;
+    rf.op_count = 1;
+    rf.ops_first_seq = 1;
+    for (int iter = 0; iter < 500; ++iter) {
+      rng = rng * 1664525U + 1013904223U;
+      iv_op rop = {0};
+      uint32_t kind = rng % 6;
+      rop.kind = kind;
+      if (kind == IV_OP_PROGRAM) {
+        rop.u.program.id = (rng >> 4) % 5;
+        rop.u.program.lang = (rng >> 8) % 3;
+        uint32_t slen = (rng >> 12) % 32;
+        for (uint32_t k = 0; k < slen; ++k) rsrc[k] = (char)('a' + ((rng + k) % 26));
+        if (((rng >> 20) & 7) == 0 && slen > 0) rsrc[slen / 2] = 0;
+        rop.u.program.length = ((rng >> 23) & 15) == 0 ? IV_MAX_SHADER_SOURCE + 1 : slen;
+        rop.u.program.source = ((rng >> 27) & 7) == 0 ? NULL : rsrc;
+      } else if (kind == IV_OP_PROGRAM_DROP) {
+        rop.u.program_drop.id = (rng >> 4) % 4;
+      } else if (kind == IV_OP_LAYER_DROP) {
+        uint32_t sel = (rng >> 4) % 4;
+        rop.u.layer_drop.layer = sel == 0 ? 0 : (sel == 3 ? 0xffffffU - IV_LAYER_TEX_BASE + 1 : sel);
+      } else if (kind == IV_OP_SHADER_RUN) {
+        rop.u.shader_run.program = (rng >> 4) % 4;
+        uint32_t lsel = (rng >> 6) % 4;
+        rop.u.shader_run.layer = lsel == 0 ? 0 : (lsel == 3 ? 0xffffffU - IV_LAYER_TEX_BASE + 1 : lsel);
+        rop.u.shader_run.width = ((rng >> 8) % 5) == 0 ? 0 : (((rng >> 10) % 7) == 0 ? IV_MAX_SIDE + 1 : 32);
+        rop.u.shader_run.height = ((rng >> 12) % 5) == 0 ? 0 : 16;
+        rop.u.shader_run.flags = (rng >> 14) % 6;
+        uint32_t isel = (rng >> 17) % 5;
+        rop.u.shader_run.inputs[0] = isel == 0 ? 0 :
+                                     (isel == 1 ? IV_LAYER_TEX_BASE + 99 :
+                                     (isel == 2 ? 42 :
+                                     (isel == 3 ? IV_LAYER_TEX_BASE + rop.u.shader_run.layer : 0x01000000U)));
+        rop.u.shader_run.uniform_count = ((rng >> 20) % 8) == 0 ? IV_MAX_SHADER_UNIFORMS + 1 : ((rng >> 22) % 4);
+        for (uint32_t k = 0; k < rop.u.shader_run.uniform_count && k < IV_MAX_SHADER_UNIFORMS; ++k)
+          rop.u.shader_run.uniforms[k] = ((rng >> 25) & 7) == 0 ? NAN : (float)k * 0.5f;
+      }
+      iv_result chk = iv_wire_op_check(&rop);
+      rf.ops = &rop;
+      iv_result enc = iv_wire_encode(&rf, quad, 0, copy, sizeof(copy), &used);
+      assert(chk == enc);
+    }
+  }
+}
+
 int main(void) {
   round_trip();
   malformed();
@@ -307,6 +729,7 @@ int main(void) {
   sequence();
   replay();
   limits();
+  v2_ops();
   puts("iv_wire_test: ok");
   return 0;
 }

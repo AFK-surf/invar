@@ -129,9 +129,10 @@ static iv_result drain_drops(IVSurface *s, uint8_t *packet) {
 static NSSet<NSNumber *> *pin_images(IVSurface *s, const float *data, int count, BOOL collect) {
   NSNumber *seq = @(++s->image_frame_seq);
   NSMutableSet<NSNumber *> *missing = nil;
+  float max_img = (float)(shader_enabled() ? IV_LAYER_TEX_BASE : 0xffffffU);
   for (int i = 0; i < count; i++, data += IV_INSTANCE_FLOATS) {
     float tid = data[20];
-    if (!(tid > 0 && tid <= 0xffffff && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
+    if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
     NSNumber *key = @((int)tid);
     if (s->bound_images[key]) s->bound_images[key] = seq;
     else if (collect) {

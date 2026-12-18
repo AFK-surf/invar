@@ -16,6 +16,7 @@ typedef struct {
   void (*wake)(void *);
   int (*packet)(void *, const iv_gpu_lease *, const uint8_t *, size_t);
   int (*hit)(void *, int id, double x, double y);
+  uint32_t capabilities;  // optional (checked via struct_size); older sinks default to 0
 } iv_remote_sink;
 
 enum {
@@ -58,6 +59,15 @@ uint64_t iv_remote_take(int id);
 // The compositor owns its scanout/overlay texture independently. IV_RELEASED
 // alone earns no receipt. Use IV_HIDDEN for unseen and IV_CANCELED for failed work.
 void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
+// Main thread only. Deliver an opaque GPU ops report taken from the device's
+// iv_gpu_take_report in take order. Reports may be delayed or dropped, but not
+// reordered. Failure records do not carry an object generation, so rapid ID
+// reuse right after destruction could attribute a late report to the new object
+// (the UI layer allocates IDs monotonically with wraparound and does not
+// immediately reuse them). When the unacknowledged op window is full,
+// shader_create / shader_run return false transiently and may be retried on a
+// later frame.
+void iv_remote_ops_report(const uint8_t *bytes, size_t length);
 #pragma GCC visibility pop
 
 #ifdef __cplusplus
