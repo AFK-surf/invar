@@ -2222,6 +2222,11 @@ fn FakeHost::view_open(self : FakeHost, kind : Int, arg : String) -> Int {
   // (a browser's first address, its settings past it (browser_settings) aside: refused as a host refuses it, none
   // opened)
   let (arg, settings) = if kind == 5 || kind == 3 { fake_browser_arg(arg) } else { (arg, "") }
+  // (a camera: none on a host without one (Tester::cameras_here), nor one facing neither way)
+  if kind == hostapi::view_kind_camera && (!self.cameras_here || hostapi::view_camera_facing(arg) is Option::None) {
+    self.views.push("refused open 6 \{arg}")
+    return 0
+  }
   if kind == 5 && !browser_url_allowed(arg) {
     self.views.push("refused open 5 \{arg}")
     return 0
@@ -2762,6 +2767,10 @@ fn FakeHost::view_close(self : FakeHost, id : Int) -> Unit {
 ///|
 fn FakeHost::view_control(self : FakeHost, id : Int, op : Int, value : Double) -> Unit {
   self.views.push("control \{id} \{op} \{value.to_string()}")
+  // (a camera turned to the other one: asking for it again, as a host does, until the test says how it stands)
+  if op == hostapi::view_op_camera_front && self.view_kinds.get(id) == Some(hostapi::view_kind_camera) {
+    self.view_infos.remove(id)
+  }
   // (a browser's history walked as a host walks it: back, forward, loaded again)
   match self.browsers.get(id) {
     Some(b) =>
@@ -2809,6 +2818,13 @@ fn fake_view_info(f : FakeHost, id : Int, out : FixedArray[Double]) -> Int {
       return state
     }
     Option::None => ()
+  }
+  // a camera: asking for it until the test says how it stands (Tester::set_camera)
+  if f.view_kinds.get(id) == Some(hostapi::view_kind_camera) {
+    for i in 0..<10 {
+      out[i] = 0.0
+    }
+    return 0
   }
   // a test that says when views are ready: not yet, until it does
   if !f.auto_finish && f.view_ready.get(id).unwrap_or(0) != 1 {

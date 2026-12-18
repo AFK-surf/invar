@@ -104,3 +104,474 @@ test('cancel is silent, grab_shown fails, and closing drops an unread grab', asy
   assert.equal(H.viewText(id, 2), '');
   assert.deepEqual(H.viewStill(id), new Uint8Array(0));
 });
+
+// ---- a camera's live preview (kind 6, ui's NativeView::camera) ----
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+const domError = (name) => Object.assign(new Error(name), { name });
+
+// (`facing`: what its video track's settings say it faces; none said where undefined)
+function fakeStream(label, facing) {
+  const tracks = [0, 1].map((i) => {
+    const heard = {};
+    return {
+      label: `${label}:${i}`, stops: 0, heard,
+      stop() { this.stops++; },
+      addEventListener(name, f) { (heard[name] ||= []).push(f); },
+      getSettings: () => (facing === undefined ? {} : { facingMode: facing }),
+    };
+  });
+  return { label, tracks, getTracks: () => tracks.slice(), getVideoTracks: () => tracks.slice(0, 1) };
+}
+
+function openCamera({ secure = true, media = true, arg = 'front', frameCallbacks = true } = {}) {
+  const element = () => ({
+    style: {}, setAttribute() {}, appendChild() {}, insertBefore() {}, remove() {}, addEventListener() {},
+  });
+  const gl = new Proxy({}, { get: (_, name) => {
+    if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
+    if (name === 'isContextLost') return () => false;
+    return () => ({});
+  } });
+  const canvas = { ...element(), getContext: () => gl,
+    getBoundingClientRect: () => ({ width: 200, height: 200, left: 0, top: 0 }) };
+  const asks = [];
+  const mediaDevices = {
+    getUserMedia(constraints) {
+      let resolve, reject;
+      const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+      asks.push({ constraints, resolve, reject });
+      return promise;
+    },
+  };
+  const heard = {};
+  const video = {
+    ...element(), tagName: 'VIDEO', readyState: 0, videoWidth: 0, videoHeight: 0, srcObject: null, plays: 0,
+    pauses: 0, frameAsks: 0, cancelled: [], attrs: {},
+    setAttribute(k, val) { this.attrs[k] = val; },
+    addEventListener(name, f) { (heard[name] ||= []).push(f); },
+    fire(name) { for (const f of heard[name] || []) f(); },
+    play() { this.plays++; return this.playWith ? this.playWith() : Promise.resolve(); },
+    pause() { this.pauses++; },
+    requestVideoFrameCallback() { this.frameAsks++; return 40 + this.frameAsks; },
+    cancelVideoFrameCallback(n) { this.cancelled.push(n); },
+  };
+  // (a browser with no requestVideoFrameCallback: its frames followed at the page's)
+  if (!frameCallbacks) {
+    delete video.requestVideoFrameCallback;
+    delete video.cancelVideoFrameCallback;
+  }
+  const rafs = { asked: [], cancelled: [] };
+  const ops = [];
+  const document = { body: element(), addEventListener() {},
+    getElementById: id => id === 'c' ? canvas : element(),
+    createElement: tag => {
+      if (tag === 'video') return video;
+      if (tag !== 'canvas') return { ...element(), getContext: () => ({}) };
+      return {
+        getContext: type => type === '2d' && {
+          translate: (...a) => ops.push(['translate', ...a]),
+          scale: (...a) => ops.push(['scale', ...a]),
+          drawImage: (...a) => ops.push(['drawImage', ...a]),
+        },
+        toDataURL: () => 'data:image/png;base64,' + Buffer.from(png).toString('base64'),
+      };
+    } };
+  const win = {
+    ...element(), document, navigator: media ? { platform: 'MacIntel', mediaDevices } : { platform: 'MacIntel' },
+    location: { search: '' }, isSecureContext: secure,
+    URLSearchParams, Intl, Blob, console, devicePixelRatio: 1, performance: { now: () => 0 },
+    requestAnimationFrame(f) { rafs.asked.push(f); return 900 + rafs.asked.length; },
+    cancelAnimationFrame(n) { rafs.cancelled.push(n); }, atob, queueMicrotask, Uint8Array,
+  };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  const events = [];
+  H.setOutside((...event) => events.push(event));
+  const id = H.viewOpen(6, arg);
+  const out = new Float64Array(10);
+  const info = () => [H.viewInfo(id, out), out[3], out[4], out[6]];
+  // the stream shown as a browser shows one: its size known, then its first frame
+  const show = (w = 1280, h = 720) => {
+    Object.assign(video, { videoWidth: w, videoHeight: h, readyState: 2 });
+    video.fire('loadedmetadata');
+    video.fire('loadeddata');
+  };
+  const mirror = () => { H.viewInfo(id, out); return out[7]; };
+  return { H, id, video, asks, ops, events, info, show, rafs, mirror };
+}
+
+test('camera: anything but front or back is refused, none opened', () => {
+  for (const arg of ['', 'Front', 'user', 'environment', 'front\n']) assert.equal(openCamera({ arg }).id, 0, arg);
+});
+
+test('camera: granted, it shows the front camera mirrored, covering its rect, its size told', async () => {
+  const { id, video, asks, events, info, show } = openCamera();
+  assert.ok(id > 0);
+  assert.deepEqual(info(), [0, 0, 0, 0], 'asking');
+  assert.equal(asks.length, 1);
+  assert.equal(JSON.stringify(asks[0].constraints), JSON.stringify({ video: { facingMode: 'user' }, audio: false }));
+  assert.ok(video.muted && video.playsInline && video.autoplay, 'muted, inline, autoplay');
+  assert.equal(video.style.transform, 'scaleX(-1)', 'front mirrored');
+  assert.match(video.style.cssText, /object-fit:cover/, 'never stretched');
+  const stream = fakeStream('front');
+  asks[0].resolve(stream);
+  await flush();
+  assert.equal(video.srcObject, stream);
+  assert.equal(video.plays, 1);
+  assert.deepEqual(info(), [0, 0, 0, 0], 'still asking until a frame comes');
+  show();
+  assert.deepEqual(info(), [1, 1280, 720, 1], 'ready, its size, a frame shown');
+  await flush();
+  assert.ok(events.some(([k, v, s]) => k === 2 && v === id && s === 1), 'told ready');
+  assert.ok(stream.tracks.every((t) => t.stops === 0), 'held while shown');
+});
+
+test('camera: refused by the person is denied; no camera, busy or none facing that way is unavailable', async () => {
+  for (const [errs, code, calls] of [
+    [['NotAllowedError'], -5, 1],
+    [['PermissionDeniedError'], -5, 1],
+    [['SecurityError'], -5, 1],
+    [['NotFoundError'], -6, 1],
+    [['DevicesNotFoundError'], -6, 1],
+    [['NotReadableError'], -6, 1],
+    [['OverconstrainedError', 'NotFoundError'], -6, 2],
+    [['OverconstrainedError', 'NotAllowedError'], -5, 2],
+  ]) {
+    const { id, video, asks, events, info } = openCamera();
+    for (const name of errs) {
+      asks[asks.length - 1].reject(domError(name));
+      await flush();
+    }
+    assert.equal(asks.length, calls, errs.join());
+    if (calls === 2) assert.equal(JSON.stringify(asks[1].constraints), JSON.stringify({ video: true, audio: false }));
+    assert.deepEqual(info(), [code, 0, 0, 0], errs.join());
+    assert.equal(video.srcObject, null);
+    assert.ok(events.some(([k, v, s]) => k === 2 && v === id && s === -1), 'its wait ended');
+  }
+});
+
+test('camera: none facing as asked falls back to any camera there is', async () => {
+  const { video, asks, info, show } = openCamera({ arg: 'back' });
+  assert.equal(JSON.stringify(asks[0].constraints), JSON.stringify({ video: { facingMode: 'environment' }, audio: false }));
+  assert.equal(video.style.transform, '', 'back not mirrored');
+  asks[0].reject(domError('OverconstrainedError'));
+  await flush();
+  const stream = fakeStream('any');
+  asks[1].resolve(stream);
+  await flush();
+  assert.equal(video.srcObject, stream);
+  show(640, 480);
+  assert.deepEqual(info(), [1, 640, 480, 1]);
+});
+
+test('camera: a page that may not ask (not secure, no getUserMedia) is unavailable at once, nothing asked', () => {
+  for (const opts of [{ secure: false }, { media: false }]) {
+    const { asks, info } = openCamera(opts);
+    assert.equal(asks.length, 0);
+    assert.deepEqual(info(), [-6, 0, 0, 0], JSON.stringify(opts));
+  }
+});
+
+test('camera: turned to the other camera, the one shown let go at once and the other asked for', async () => {
+  const { H, id, video, asks, info, show } = openCamera();
+  const front = fakeStream('front');
+  asks[0].resolve(front);
+  await flush();
+  show();
+  video.fire('playing');
+  assert.equal(video.frameAsks, 1, 'its frames followed');
+  H.viewControl(id, 30, 0);
+  assert.ok(front.tracks.every((t) => t.stops === 1), 'front tracks stopped');
+  assert.equal(video.srcObject, null);
+  assert.deepEqual(video.cancelled, [41], 'its frame callback called off');
+  assert.equal(video.style.transform, '', 'back not mirrored');
+  assert.equal(info()[0], 0, 'asking again');
+  assert.equal(JSON.stringify(asks[1].constraints), JSON.stringify({ video: { facingMode: 'environment' }, audio: false }));
+  H.viewControl(id, 30, 0);
+  assert.equal(asks.length, 2, 'the same camera again: nothing');
+  const back = fakeStream('back');
+  asks[1].resolve(back);
+  await flush();
+  assert.equal(video.srcObject, back);
+  show(1920, 1080);
+  assert.deepEqual(info(), [1, 1920, 1080, 1]);
+  // the back camera playing: its frames followed anew
+  video.fire('playing');
+  assert.equal(video.frameAsks, 2, 'its frames followed again after the turn');
+  H.viewControl(id, 30, 1);
+  assert.equal(video.style.transform, 'scaleX(-1)', 'front again: mirrored');
+  assert.deepEqual(video.cancelled, [41, 42], 'called off again');
+  assert.ok(back.tracks.every((t) => t.stops === 1));
+  assert.equal(asks.length, 3);
+  asks[2].resolve(fakeStream('front'));
+  await flush();
+  show();
+  video.fire('playing');
+  assert.equal(video.frameAsks, 3, 'and again after turning back');
+});
+
+test('camera: with no video frame callbacks its frames follow the page\'s, called off as it turns and closes', async () => {
+  const { H, id, video, asks, show, rafs } = openCamera({ frameCallbacks: false });
+  asks[0].resolve(fakeStream('front'));
+  await flush();
+  show();
+  const before = rafs.asked.length;
+  video.fire('playing');
+  assert.equal(rafs.asked.length, before + 1, 'asked at the next page frame');
+  const first = 900 + rafs.asked.length;
+  H.viewControl(id, 30, 0);
+  assert.ok(rafs.cancelled.includes(first), `the page frame asked called off: ${rafs.cancelled}`);
+  asks[1].resolve(fakeStream('back'));
+  await flush();
+  show();
+  video.fire('playing');
+  assert.equal(rafs.asked.length, before + 2, 'followed again after the turn');
+  const second = 900 + rafs.asked.length;
+  H.viewClose(id);
+  assert.ok(rafs.cancelled.includes(second), `called off as it closes: ${rafs.cancelled}`);
+});
+
+test('camera: a stream answered after close or after another turn is stopped at once, never shown', async () => {
+  {
+    const { H, id, video, asks } = openCamera();
+    H.viewClose(id);
+    const late = fakeStream('late');
+    asks[0].resolve(late);
+    await flush();
+    assert.ok(late.tracks.every((t) => t.stops === 1), 'closed: late tracks stopped');
+    assert.equal(video.srcObject, null);
+  }
+  {
+    const { H, id, video, asks, info, show } = openCamera();
+    H.viewControl(id, 30, 0);
+    H.viewControl(id, 30, 1);
+    assert.equal(asks.length, 3);
+    const [a, b, c] = [fakeStream('a'), fakeStream('b'), fakeStream('c')];
+    asks[2].resolve(c);
+    asks[0].resolve(a);
+    asks[1].resolve(b);
+    await flush();
+    assert.ok([a, b].every((s) => s.tracks.every((t) => t.stops === 1)), 'superseded asks stopped');
+    assert.ok(c.tracks.every((t) => t.stops === 0));
+    assert.equal(video.srcObject, c, 'the last asked shown');
+    show();
+    assert.equal(info()[0], 1);
+    H.viewClose(id);
+    assert.ok(c.tracks.every((t) => t.stops === 1), 'closed: its camera let go');
+  }
+  {
+    // a refusal of a superseded ask says nothing
+    const { H, id, asks, info } = openCamera();
+    H.viewControl(id, 30, 0);
+    asks[0].reject(domError('NotAllowedError'));
+    await flush();
+    assert.equal(info()[0], 0, 'still asking for the back camera');
+  }
+  {
+    // the overconstrained fallback answered after close
+    const { H, id, asks } = openCamera();
+    asks[0].reject(domError('OverconstrainedError'));
+    await flush();
+    assert.equal(asks.length, 2);
+    H.viewClose(id);
+    const late = fakeStream('late');
+    asks[1].resolve(late);
+    await flush();
+    assert.ok(late.tracks.every((t) => t.stops === 1));
+  }
+  {
+    // the app ended with an ask out
+    const { H, asks } = openCamera();
+    H.stop();
+    const late = fakeStream('late');
+    asks[0].resolve(late);
+    await flush();
+    assert.ok(late.tracks.every((t) => t.stops === 1), 'stopped: late tracks stopped');
+  }
+});
+
+test('camera: closed, its tracks stopped, its element emptied, its frames no longer followed', async () => {
+  const { H, id, video, asks, show } = openCamera();
+  const s = fakeStream('s');
+  asks[0].resolve(s);
+  await flush();
+  show();
+  video.fire('playing');
+  H.viewClose(id);
+  assert.ok(s.tracks.every((t) => t.stops === 1));
+  assert.equal(video.srcObject, null);
+  assert.deepEqual(video.cancelled, [41]);
+  assert.equal(H.viewInfo(id, new Float64Array(10)), -1, 'gone');
+});
+
+test('camera: a track ended under it (unplugged, taken) is unavailable', async () => {
+  const { video, asks, info, show } = openCamera();
+  const s = fakeStream('s');
+  asks[0].resolve(s);
+  await flush();
+  show();
+  for (const f of s.tracks[0].heard.ended) f();
+  assert.deepEqual(info(), [-6, 0, 0, 0]);
+  assert.ok(s.tracks.every((t) => t.stops === 1));
+  assert.equal(video.srcObject, null);
+});
+
+test('camera: a grab (op 21) is the frame as shown: the front one mirrored, the back one not', async () => {
+  const { H, id, video, asks, ops, show, events } = openCamera();
+  asks[0].resolve(fakeStream('front'));
+  await flush();
+  show(640, 360);
+  H.viewControl(id, 21, 0);
+  await flush();
+  assert.ok(events.some(([k, v, s]) => k === 6 && v === id && s === 1), 'grab told');
+  assert.equal(H.viewText(id, 2), '2');
+  assert.deepEqual(H.viewStill(id), png);
+  assert.deepEqual(ops, [['translate', 640, 0], ['scale', -1, 1], ['drawImage', video, 0, 0, 640, 360]]);
+  ops.length = 0;
+  H.viewControl(id, 30, 0);
+  asks[1].resolve(fakeStream('back'));
+  await flush();
+  show(640, 360);
+  H.viewControl(id, 21, 0);
+  await flush();
+  assert.equal(H.viewText(id, 2), '2');
+  assert.deepEqual(ops, [['drawImage', video, 0, 0, 640, 360]], 'back: as it is');
+  // asking, no frame: the grab fails
+  ops.length = 0;
+  H.viewControl(id, 30, 1);
+  Object.assign(video, { readyState: 0, videoWidth: 0, videoHeight: 0 });
+  H.viewControl(id, 21, 0);
+  assert.equal(H.viewText(id, 2), '-1');
+  assert.deepEqual(ops, []);
+});
+
+test('camera: a mirrored element keeps each round corner where the hole has it', async () => {
+  const { H, id, video } = openCamera();
+  H.viewPlace(id, 0, 0, 200, 200, 0, 0, 200, 200, true, -24, 0, 0, 0);
+  const [tl, tr, br, bl] = video.style.borderRadius.split(' ');
+  assert.equal(tl, '0px', 'its own top left turned to the top right');
+  assert.ok(parseFloat(tr) > 10, `the hole's top left corner, seen at its top left: ${video.style.borderRadius}`);
+  assert.equal(br, '0px');
+  assert.equal(bl, '0px');
+  // turned where it stands still (placed no more): its corners turned back by the turn alone
+  H.viewControl(id, 30, 0);
+  const back = video.style.borderRadius.split(' ');
+  assert.ok(parseFloat(back[0]) > 10, `back: as it is: ${video.style.borderRadius}`);
+  assert.deepEqual(back.slice(1), ['0px', '0px', '0px']);
+  H.viewControl(id, 30, 1);
+  assert.equal(video.style.borderRadius.split(' ')[0], '0px', 'front again: turned again');
+  assert.ok(parseFloat(video.style.borderRadius.split(' ')[1]) > 10);
+});
+
+test('camera: a stream that will not play is let go at once, the camera unavailable', async () => {
+  const { video, asks, info } = openCamera();
+  video.playWith = () => Promise.reject(domError('NotAllowedError'));
+  const stream = fakeStream('front');
+  asks[0].resolve(stream);
+  await flush();
+  assert.ok(stream.tracks.every((t) => t.stops === 1), 'every track stopped');
+  assert.equal(video.srcObject, null);
+  assert.deepEqual(info(), [-6, 0, 0, 0]);
+  // (a frame coming after shows nothing)
+  Object.assign(video, { videoWidth: 1280, videoHeight: 720, readyState: 2 });
+  video.fire('loadeddata');
+  assert.equal(info()[0], -6, 'never ready after');
+  // (play throwing at once: the same)
+  const b = openCamera();
+  b.video.playWith = () => { throw new Error('no'); };
+  const s2 = fakeStream('front');
+  b.asks[0].resolve(s2);
+  await flush();
+  assert.ok(s2.tracks.every((t) => t.stops === 1));
+  assert.equal(b.info()[0], -6);
+});
+
+test('camera: its picture failing (the video element\'s error) lets the camera go', async () => {
+  const { video, asks, info, show } = openCamera();
+  const stream = fakeStream('front');
+  asks[0].resolve(stream);
+  await flush();
+  show();
+  assert.equal(info()[0], 1);
+  video.error = { code: 3 };
+  video.fire('error');
+  assert.ok(stream.tracks.every((t) => t.stops === 1), 'every track stopped');
+  assert.deepEqual(info(), [-6, 0, 0, 0]);
+  video.fire('error');
+  assert.ok(stream.tracks.every((t) => t.stops === 1), 'once');
+});
+
+test('camera: a late refusal to play an old stream leaves the one shown now', async () => {
+  const { H, id, video, asks, info, show } = openCamera();
+  let refuse;
+  video.playWith = () => new Promise((_, rej) => { refuse = rej; });
+  const front = fakeStream('front');
+  asks[0].resolve(front);
+  await flush();
+  const refuseOld = refuse;
+  H.viewControl(id, 30, 0);
+  video.playWith = null;
+  const back = fakeStream('back');
+  asks[1].resolve(back);
+  await flush();
+  show();
+  refuseOld(domError('AbortError'));
+  await flush();
+  assert.equal(video.srcObject, back, 'the back camera still shown');
+  assert.ok(back.tracks.every((t) => t.stops === 0), 'its tracks held');
+  assert.deepEqual(info(), [1, 1280, 720, 1]);
+});
+
+test('camera: shown as it plays, though no loadeddata is said', async () => {
+  const { asks, video, info, events, id } = openCamera();
+  asks[0].resolve(fakeStream('front'));
+  await flush();
+  Object.assign(video, { videoWidth: 0, videoHeight: 0, readyState: 2 });
+  video.fire('playing');
+  assert.equal(info()[0], 0, 'no size yet: still asking');
+  Object.assign(video, { videoWidth: 640, videoHeight: 480, readyState: 3 });
+  video.fire('playing');
+  assert.deepEqual(info(), [1, 640, 480, 1]);
+  const told = events.filter(([k, v, st]) => k === 2 && v === id && st === 1).length;
+  video.fire('loadeddata');
+  assert.equal(events.filter(([k, v, st]) => k === 2 && v === id && st === 1).length, told, 'ready told once');
+});
+
+test('camera: mirrored as the camera it got faces, not as asked', async () => {
+  const { H, id, video, asks, ops, show, mirror } = openCamera({ arg: 'back' });
+  H.viewPlace(id, 0, 0, 200, 200, 0, 0, 200, 200, true, -24, 0, 0, 0);
+  assert.equal(video.style.transform, '', 'back asked: not mirrored');
+  assert.equal(mirror(), 0, 'not known yet');
+  asks[0].resolve(fakeStream('got', 'user'));
+  await flush();
+  assert.equal(video.style.transform, 'scaleX(-1)', 'a front camera got: mirrored');
+  assert.equal(mirror(), 1, 'said mirrored');
+  const corners = video.style.borderRadius.split(' ');
+  assert.equal(corners[0], '0px', `corners turned: ${video.style.borderRadius}`);
+  assert.ok(parseFloat(corners[1]) > 10);
+  show(640, 360);
+  H.viewControl(id, 21, 0);
+  await flush();
+  assert.deepEqual(ops, [['translate', 640, 0], ['scale', -1, 1], ['drawImage', video, 0, 0, 640, 360]], 'grabbed mirrored');
+  // the front asked, a back one got: not mirrored
+  ops.length = 0;
+  H.viewControl(id, 30, 1);
+  asks[1].resolve(fakeStream('got', 'environment'));
+  await flush();
+  assert.equal(video.style.transform, '');
+  assert.equal(mirror(), -1);
+  assert.ok(parseFloat(video.style.borderRadius.split(' ')[0]) > 10, 'corners as they are');
+  show(640, 360);
+  H.viewControl(id, 21, 0);
+  await flush();
+  assert.deepEqual(ops, [['drawImage', video, 0, 0, 640, 360]], 'grabbed as it is');
+  // nothing said of its facing: as asked
+  H.viewControl(id, 30, 0);
+  asks[2].resolve(fakeStream('got'));
+  await flush();
+  assert.equal(video.style.transform, '');
+  assert.equal(mirror(), -1);
+});

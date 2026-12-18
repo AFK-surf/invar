@@ -140,6 +140,20 @@ let turnable_now : signals::Signal[Bool] = signals::signal(false, same=eq_bool)
 
 pub let view_tex_base : Int = 8388608
 
+/// `view_open`'s kind of a live camera preview (`arg` "front" or "back": view_camera_arg).
+pub let view_kind_camera : Int = 6
+
+/// A camera view's `view_info` while the person, the system or the page's policy refused it the camera (the browser's
+/// NotAllowedError, or SecurityError from getUserMedia in a secure context).
+pub let view_camera_denied : Int = -5
+
+/// A camera view's `view_info` while no camera can be had: none there, held by another app, none facing as asked, or
+/// a page that may not ask for one (not a secure context, no `getUserMedia`).
+pub let view_camera_unavailable : Int = -6
+
+/// `view_control`'s op turning a camera view to its front camera (`value` > 0, mirrored) or its back one (<= 0).
+pub let view_op_camera_front : Int = 30
+
 let nav_said : collections::Cell[Option[(NavBar, Bool)]] = collections::cell(Option::None)
 
 // Keep the optional tables together. Reads and clears before the first write

@@ -1,0 +1,42 @@
+test "camera view codes stay clear of the other views' kinds, ops and states" {
+  debug_assert(view_kind_camera == 6, "kind 6 (5 is the browser's)")
+  debug_assert(view_camera_denied == -5 && view_camera_unavailable == -6, "past the players' -1..-4")
+  debug_assert(view_op_camera_front == 30, "past the players' and sites' ops (1..12, 20..23)")
+}
+
+test "camera view arg: front or back, anything else refused" {
+  debug_assert(view_camera_arg(true) == "front" && view_camera_arg(false) == "back", "args")
+  debug_assert(view_camera_facing(view_camera_arg(true)) == Some(true), "front round trip")
+  debug_assert(view_camera_facing(view_camera_arg(false)) == Some(false), "back round trip")
+  for bad in ["", "Front", "BACK", "user", "environment", "front\n", " back"] {
+    debug_assert(view_camera_facing(bad) is Option::None, "refused: \{bad}")
+  }
+}
+
+test "a host with no camera opens none: the app reads it as unsupported" {
+  let h = Host::noop()
+  set_host(h)
+  debug_assert(view_open(view_kind_camera, view_camera_arg(true)) == 0, "noop host opens no camera")
+  let out = FixedArray::make(10, 0.0)
+  debug_assert(view_info(0, out) == -1, "no view: failed")
+  let opened : Array[(Int, String)] = []
+  let controls : Array[(Int, Int, Double)] = []
+  let closed : Array[Int] = []
+  let cam = Host::noop()
+  cam.view_open = fn(kind, arg) {
+    opened.push((kind, arg))
+    if kind == view_kind_camera && view_camera_facing(arg) is Some(_) { 7 } else { 0 }
+  }
+  cam.view_control = fn(id, op, value) { controls.push((id, op, value)) }
+  cam.view_close = fn(id) { closed.push(id) }
+  set_host(cam)
+  debug_assert(view_open(view_kind_camera, "sideways") == 0, "a bad arg refused")
+  let id = view_open(view_kind_camera, view_camera_arg(false))
+  debug_assert(id == 7, "opened")
+  view_control(id, view_op_camera_front, 1.0)
+  view_close(id)
+  debug_assert(opened.length() == 2 && opened[1] == (6, "back"), "kind and arg passed through")
+  debug_assert(controls.length() == 1 && controls[0] == (7, 30, 1.0), "turned to the front")
+  debug_assert(closed == [7], "closed")
+  set_host(Host::noop())
+}

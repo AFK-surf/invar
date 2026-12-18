@@ -316,7 +316,9 @@
     // (clearLayerReadReqs(false)), unlike live-instance recovery in fallbackToWebGL2 /
     // contextLost which notifies waiters with -1 via clearLayerReadReqs(true).
     if (typeof clearLayerReadReqs === 'function') clearLayerReadReqs(false);
-    for (const v of views.values()) if (v.kind === 1) freeVideoPicture(v);
+    for (const v of views.values()) if (isVideo(v)) freeVideoPicture(v);
+    // (a camera let go as the app ends: none held after it, an ask still out answered into nothing)
+    for (const v of views.values()) if (v.kind === 6) { v.camGen++; camStop(v); }
     if (typeof destroyWgpuDevice === 'function') destroyWgpuDevice();
     if (!readySettled) markBackendReady('none', 'stopped');
     if (pendingRaf) cancelAnimationFrame(pendingRaf);
@@ -6704,7 +6706,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       trimRender();
     } else {
       resumeColdDraws();
-      for (const v of views.values()) if (v.kind === 1 && v.doc === document && v.videoDirty) videoChanged(v);
+      for (const v of views.values()) if (isVideo(v) && v.doc === document && v.videoDirty) videoChanged(v);
     }
   });
   document.addEventListener('freeze', () => {
@@ -11962,6 +11964,8 @@ void main() {
   // Only a hole sampled by a later capture needs a GPU picture. Use the picture
   // primitive in that exact draw position, including the hole's UVs and clips.
   const VIEW_TEX = 8388608;
+  // a view whose picture is a <video>'s: a player's (kind 1) or a camera's (kind 6)
+  const isVideo = (v) => v.kind === 1 || v.kind === 6;
   function freeVideoPicture(v) {
     if (v.inPicture && !stopped) inWin(v.wid, () => {
       uploadedFor = startNeededGen = -1;
@@ -12020,12 +12024,12 @@ void main() {
     curW = canvas.width; curH = canvas.height; curScale = dpr;
     const ix = frameIndex(n), promoted = [], arr = f32;
     for (const v of views.values()) {
-      if (v.kind === 1 && v.wid === winActive) v.sampled = false;
+      if (isVideo(v) && v.wid === winActive) v.sampled = false;
     }
     for (let q = 0; q < ix.holesN; q++) {
       const i = ix.holes[q], b = i * INST;
       const v = views.get(arr[b + 20] - VIEW_TEX);
-      if (!v || v.kind !== 1 || v.wid !== winActive || v.clip.style.display === 'none') continue;
+      if (!v || !isVideo(v) || v.wid !== winActive || v.clip.style.display === 'none') continue;
       const x = Math.max(0, arr[b], arr[b + 16]), y = Math.max(0, arr[b + 1], arr[b + 17]);
       const r = Math.min(curW / dpr, arr[b] + arr[b + 2], arr[b + 18]);
       const bot = Math.min(curH / dpr, arr[b + 1] + arr[b + 3], arr[b + 19]);
@@ -12078,6 +12082,135 @@ void main() {
         if (ix.f32 === arr) ix.kind[i] = 9;
       }
     }
+  }
+
+  // each frame of a <video>'s picture shown as it plays (a sound's: each of the page's frames), told: a player's, a
+  // camera's
+  // (whether they are followed, and the one asked next, kept on the view: stopFrames lets them go, so that its playing
+  // again (a camera turned to the other one) follows them anew)
+  function followFrames(id, v, el) {
+    v.frameGoing = false;
+    v.frameRequest = null;
+    v.frameRaf = null;
+    const frame = (_, meta) => {
+      v.frameRequest = null;
+      v.frameRaf = null;
+      if (stopped || !views.has(id)) { v.frameGoing = false; return; }
+      const stamp = meta ? meta.presentedFrames : el.getVideoPlaybackQuality?.().totalVideoFrames ?? el.currentTime;
+      if (stamp !== v.frameStamp) { v.frameStamp = stamp; videoChanged(v); }
+      stood(id);
+      if (!stopped && !el.paused && !el.ended && views.has(id)) go();
+      else v.frameGoing = false;
+    };
+    const go = () => {
+      if (stopped) { v.frameGoing = false; return; }
+      if (el.videoWidth && el.requestVideoFrameCallback) v.frameRequest = el.requestVideoFrameCallback(frame);
+      else v.frameRaf = requestAnimationFrame(frame);
+    };
+    el.addEventListener('playing', () => { if (!stopped && !v.frameGoing) { v.frameGoing = true; go(); } });
+  }
+  // its frames no longer followed: the one asked called off, whichever way it was asked
+  function stopFrames(v) {
+    if (v.frameRequest != null) v.el.cancelVideoFrameCallback?.(v.frameRequest);
+    if (v.frameRaf != null) cancelAnimationFrame(v.frameRaf);
+    v.frameRequest = v.frameRaf = null;
+    v.frameGoing = false;
+  }
+
+  // ---- a camera's live preview (kind 6, ui's NativeView::camera) ----
+  // A muted inline <video> of getUserMedia's stream, shown and sampled as a player's is; the front camera mirrored
+  // alike in its element, the picture sampled (ui mirrors the hole's c2) and a frame grabbed. Each ask is of a
+  // generation (camGen): one answered after the view closed or turned to the other camera has every track of its
+  // stream stopped at once, never shown, so no camera stays held.
+  const CAM_DENIED = -5, CAM_UNAVAILABLE = -6;
+  function camTracksStop(stream) {
+    let tracks = [];
+    try { tracks = stream && typeof stream.getTracks === 'function' ? stream.getTracks() : []; } catch (_) { tracks = []; }
+    for (const tr of tracks) {
+      try { tr.stop(); } catch (_) {}
+    }
+  }
+  // what the browser said refused or failed: refused by the person, the system or the page's policy; else none to be had
+  function camCode(err) {
+    const n = err && err.name;
+    return n === 'NotAllowedError' || n === 'PermissionDeniedError' || n === 'SecurityError' ? CAM_DENIED : CAM_UNAVAILABLE;
+  }
+  const camLive = (id, v, gen) => !stopped && views.get(id) === v && v.camGen === gen;
+  // the camera it shows let go of at once: its tracks stopped, its element emptied, its frames no longer followed,
+  // its picture freed
+  function camStop(v) {
+    const s = v.stream;
+    v.stream = null;
+    camTracksStop(s);
+    stopFrames(v);
+    try { v.el.pause?.(); } catch (_) {}
+    v.el.srcObject = null;
+    freeVideoPicture(v);
+  }
+  // mirrored as the camera it shows faces (v.mirrored: as asked until the camera got says otherwise), in its element
+  // and its corners where it is placed (in the window it is in, not the one in place: view_control 30 from another)
+  function camMirror(v) {
+    v.el.style.transform = v.mirrored ? 'scaleX(-1)' : '';
+    if (v.placed) inWin(v.wid || 0, () => H.viewPlace(v.id, ...v.placed));
+  }
+  function camFail(id, v, code) {
+    camStop(v);
+    v.state = code;
+    v.info[3] = v.info[4] = v.info[6] = v.info[7] = 0;
+    ready(id, v, -1);
+    stood(id);
+  }
+  // the camera asked for (again): the one shown before let go first
+  function camStart(id, v) {
+    const gen = ++v.camGen;
+    camStop(v);
+    v.state = 0;
+    v.info[3] = v.info[4] = v.info[6] = v.info[7] = 0;
+    v.mirrored = v.front;
+    camMirror(v);
+    stood(id);
+    const nav = hostWin.navigator || (typeof navigator !== 'undefined' ? navigator : null);
+    const md = nav ? nav.mediaDevices : null;
+    // (a page that may not ask: not a secure context, no getUserMedia)
+    if (hostWin.isSecureContext === false || !md || typeof md.getUserMedia !== 'function') {
+      camFail(id, v, CAM_UNAVAILABLE);
+      return;
+    }
+    const ask = (c) => {
+      try { return Promise.resolve(md.getUserMedia(c)); } catch (err) { return Promise.reject(err); }
+    };
+    ask({ video: { facingMode: v.front ? 'user' : 'environment' }, audio: false }).catch((err) => {
+      // (no camera facing that way: any camera there is, else the second refusal's word)
+      if (camLive(id, v, gen) && err && (err.name === 'OverconstrainedError' || err.name === 'ConstraintNotSatisfiedError')) {
+        return ask({ video: true, audio: false });
+      }
+      throw err;
+    }).then((stream) => {
+      if (!camLive(id, v, gen)) { camTracksStop(stream); return; }
+      v.stream = stream;
+      try {
+        for (const tr of stream.getTracks()) {
+          tr.addEventListener?.('ended', () => { if (camLive(id, v, gen) && v.stream === stream) camFail(id, v, CAM_UNAVAILABLE); });
+        }
+      } catch (_) {}
+      // (facingMode is only a wish, and any camera there is was taken where none faced as asked: mirrored as the one
+      // got faces, as its track says; as asked where it says nothing)
+      let facing;
+      try { facing = stream.getVideoTracks?.()[0]?.getSettings?.()?.facingMode; } catch (_) { facing = undefined; }
+      v.mirrored = facing === 'user' ? true : facing === 'environment' ? false : v.front;
+      v.info[7] = v.mirrored ? 1 : -1;
+      camMirror(v);
+      v.el.srcObject = stream;
+      // (one that will not play shows nothing: let go, the camera not to be had; a late refusal of a stream let go
+      // since touches nothing of the one shown now)
+      const unplayable = () => { if (camLive(id, v, gen) && v.stream === stream) camFail(id, v, CAM_UNAVAILABLE); };
+      let played;
+      try { played = v.el.play?.(); } catch (_) { unplayable(); return; }
+      if (played && typeof played.catch === 'function') played.catch(unplayable);
+      stood(id);
+    }, (err) => {
+      if (camLive(id, v, gen)) camFail(id, v, camCode(err));
+    });
   }
 
   let nextZ = 0;  // the z-index the next view raised takes (view_tell 5); one opened goes over those before it
@@ -12269,7 +12402,9 @@ void main() {
     // (a browser's view of the open web, kind 5: none here. An <iframe> of another site is refused by most of them
     // (X-Frame-Options, CSP frame-ancestors) and tells the app nothing of where it is, its title or its history (another
     // origin's): no view, so the app knows it cannot show one (NativeView::here false) rather than showing a blank frame)
-    if (kind !== 1 && kind !== 2 && !(kind === 3 && H.siteFrame)) return 0;
+    if (kind !== 1 && kind !== 2 && kind !== 6 && !(kind === 3 && H.siteFrame)) return 0;
+    // (a camera's: the front one or the back one, anything else refused)
+    if (kind === 6 && arg !== 'front' && arg !== 'back') return 0;
     // (a site's settings past its start and a line break, ui's NativeView::site: `media_ask` and `bridged` true or
     // false, read whole or refused as every host reads them; none asked of the app here: its frame, another origin's,
     // is given no camera or microphone, every request denied by the browser itself)
@@ -12291,7 +12426,7 @@ void main() {
     // (in the window in place: its own document's, under its canvas)
     const mk = (tag) => (doc || document).createElement(tag);
     const clip = mk('div');
-    clip.style.cssText = 'position:absolute;overflow:hidden;display:none;background:' + (kind === 1 ? '#000' : '#fff');
+    clip.style.cssText = 'position:absolute;overflow:hidden;display:none;background:' + (kind === 1 || kind === 6 ? '#000' : '#fff');
     const v = { kind, clip, wid: winActive, state: 0, reads: [], waiting: new Map(), nextRead: 0, parts: [], have: 0, total: -1 };
     info(v);
     if (kind === 1) {
@@ -12331,22 +12466,7 @@ void main() {
         }
         stood(id);
       });
-      let going = false;
-      const frame = (_, meta) => {
-        v.frameRequest = null;
-        if (stopped || !views.has(id)) { going = false; return; }
-        const stamp = meta ? meta.presentedFrames : el.getVideoPlaybackQuality?.().totalVideoFrames ?? el.currentTime;
-        if (stamp !== v.frameStamp) { v.frameStamp = stamp; videoChanged(v); }
-        stood(id);
-        if (!stopped && !el.paused && !el.ended && views.has(id)) go();
-        else going = false;
-      };
-      const go = () => {
-        if (stopped) { going = false; return; }
-        if (el.videoWidth && el.requestVideoFrameCallback) v.frameRequest = el.requestVideoFrameCallback(frame);
-        else requestAnimationFrame(frame);
-      };
-      el.addEventListener('playing', () => { if (!stopped && !going) { going = true; go(); } });
+      followFrames(id, v, el);
       v.el = el;
       v.type = arg;
       v.scrubbing = false;
@@ -12361,6 +12481,46 @@ void main() {
         H.requestFrame();
       };
       v.ask(0);
+    } else if (kind === 6) {
+      const el = mk('video');
+      el.muted = true;
+      el.playsInline = true;
+      el.autoplay = true;
+      el.setAttribute('muted', '');
+      el.setAttribute('playsinline', '');
+      // (its own proportions kept, covering its rect, centred: as ui's camera_cover_uv samples it)
+      el.style.cssText = 'position:absolute;object-fit:cover';
+      for (const event of ['loadeddata', 'emptied', 'resize']) el.addEventListener(event, () => videoChanged(v));
+      v.id = id;
+      // (its picture failing to play: the camera let go, none to be had)
+      el.addEventListener('error', () => { if (v.stream && views.get(id) === v) camFail(id, v, CAM_UNAVAILABLE); });
+      const sized = () => {
+        if (!v.stream || !el.videoWidth || !el.videoHeight) return;
+        v.info[3] = el.videoWidth;
+        v.info[4] = el.videoHeight;
+        stood(id);
+      };
+      el.addEventListener('loadedmetadata', sized);
+      el.addEventListener('resize', sized);
+      // its first frame can be shown (as it has loaded it, or plays, whichever a browser says first): showing the camera
+      const shows = () => {
+        if (!v.stream || el.error || v.state === 1) return;
+        if (!(el.readyState >= 2) || !(el.videoWidth > 0) || !(el.videoHeight > 0)) return;
+        v.state = 1;
+        v.info[3] = el.videoWidth;
+        v.info[4] = el.videoHeight;
+        v.info[6] = 1;
+        ready(id, v, 1);
+        stood(id);
+      };
+      el.addEventListener('loadeddata', shows);
+      el.addEventListener('playing', shows);
+      followFrames(id, v, el);
+      v.el = el;
+      v.front = arg === 'front';
+      v.mirrored = v.front;
+      v.camGen = 0;
+      v.stream = null;
     } else if (kind === 3) {
       const el = mk('iframe');
       el.style.cssText = 'position:absolute;border:0;background:#fff;pointer-events:auto;transform-origin:0 0';
@@ -12402,6 +12562,7 @@ void main() {
     v.doc = doc;
     v.layer.appendChild(clip);
     views.set(id, v);
+    if (kind === 6) camStart(id, v);
     return id;
   };
   H.viewPlace = (id, x, y, w, h, cx0, cy0, cx1, cy1, shown, r0 = 0, r1 = 0, r2 = 0, r3 = 0) => {
@@ -12413,7 +12574,7 @@ void main() {
     const here = layer();
     if (v.layer !== here) {
       const from = v.wid || 0;
-      if (v.kind === 1) freeVideoPicture(v);
+      if (isVideo(v)) freeVideoPicture(v);
       v.wid = winActive;
       v.layer = here;
       if (v.doc !== doc) {
@@ -12430,7 +12591,7 @@ void main() {
       here.appendChild(v.clip);
       if (from !== winActive) siteFor(from);
     }
-    if (v.kind === 1 && !shown && v.inPicture) videoChanged(v);
+    if (isVideo(v) && !shown && v.inPicture) videoChanged(v);
     Object.assign(v.clip.style, { left: cx0 + 'px', top: cy0 + 'px', width: Math.max(0, cx1 - cx0) + 'px',
       height: Math.max(0, cy1 - cy0) + 'px', display: shown ? 'block' : 'none' });
     // (its corners round, each its own (top left, then round it), as the hole the app paints for it, but cut a little
@@ -12454,14 +12615,17 @@ void main() {
       return Math.max(0, Math.min(diag, r * (1 - 1.5 * Math.sqrt(gap / r))));
     };
     const rs = [r0, r1, r2, r3].map(inside), round = rs.some((k) => k > 0);
+    // (a mirrored camera's element turned about its middle: each corner where its mirror image shows)
+    if (v.kind === 6 && v.mirrored) rs.splice(0, 4, rs[1], rs[0], rs[3], rs[2]);
     // (a site laid out at its rect over its scale and drawn at it: view_control 8)
     const k = v.scale || 1;
     Object.assign(v.el.style, { left: x - cx0 + 'px', top: y - cy0 + 'px', width: w / k + 'px', height: h / k + 'px',
       borderRadius: round ? rs.map((r) => r / k + 'px').join(' ') : '', overflow: round ? 'hidden' : '' });
+    // (where it was placed kept, to place it again as its scale or its facing changes: view_control 8, 30)
+    if (v.kind === 3 || v.kind === 6) v.placed = [x, y, w, h, cx0, cy0, cx1, cy1, shown, r0, r1, r2, r3];
     if (v.kind === 3) {
       v.el.style.transform = k === 1 ? '' : `scale(${k})`;
       v.seen = shown && cx1 > cx0 && cy1 > cy0 ? [cx0, cy0, cx1, cy1] : null;
-      v.placed = [x, y, w, h, cx0, cy0, cx1, cy1, shown, r0, r1, r2, r3];
       placeSitePresses();
     }
     // where it is now, in device pixels, as the page laid it out (scripts/host_contract.sh web views: against VIEWTOLD)
@@ -12486,10 +12650,15 @@ void main() {
     v.still = null;
     v.grab = undefined;
     if (v.kind === 1) {
-      if (v.frameRequest != null) v.el.cancelVideoFrameCallback?.(v.frameRequest);
+      stopFrames(v);
       freeVideoPicture(v);
       v.el.pause();
       if (v.url) URL.revokeObjectURL(v.url);
+    }
+    // (a camera let go at once; an ask still out answered into nothing: camStart)
+    if (v.kind === 6) {
+      v.camGen++;
+      camStop(v);
     }
     if (v.kind === 3 && v.port) v.port.close();
     v.clip.remove();
@@ -12507,7 +12676,19 @@ void main() {
       }
       return;
     }
-    if (!v || v.kind !== 1) return;
+    if (v && v.kind === 6) {
+      // (turned to its front camera or its back one: the one it shows let go, the other asked for)
+      if (op === 30) {
+        const front = value > 0;
+        if (front !== v.front) {
+          v.front = front;
+          // (its corners turned with it where it stands still too: camMirror places it again)
+          camStart(id, v);
+        }
+        return;
+      }
+      if (op !== 21 && op !== 22 && op !== 23) return;
+    } else if (!v || v.kind !== 1) return;
     const doSeek = (ms, near) => {
       const t = Math.max(0, ms / 1000);
       if (near && typeof v.el.fastSeek === 'function') v.el.fastSeek(t);
@@ -12582,6 +12763,11 @@ void main() {
       c.height = h;
       const ctx = c.getContext('2d');
       if (!ctx) return new Uint8Array(0);
+      // (a front camera's frame as it shows: mirrored)
+      if (v.kind === 6 && v.mirrored) {
+        ctx.translate(w, 0);
+        ctx.scale(-1, 1);
+      }
       ctx.drawImage(el, 0, 0, w, h);
       const url = c.toDataURL('image/png');
       const idx = url.indexOf(',');
@@ -19149,7 +19335,7 @@ void main() {
     // one, H.viewPlace)
     for (const v of views.values()) {
       if (v.wid !== s.wid) continue;
-      if (v.kind === 1) freeVideoPicture(v);
+      if (isVideo(v)) freeVideoPicture(v);
       v.clip.remove();
       v.layer = null;
       v.seen = null;

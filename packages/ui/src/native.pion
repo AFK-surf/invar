@@ -111,6 +111,9 @@ pub struct NativeView {
   priv mut told_background : Int64
   priv mut find_told : String
   priv zones : Array[String]
+  // a camera's (kind 6): whether it shows the front camera (mirrored, as a selfie is) rather than the back one (a
+  // signal: its paint reads it, so a turn draws the hole's picture mirrored or not again where nothing else reads it)
+  priv front : signals::Signal[Bool]
 }
 
 ///|
@@ -295,6 +298,7 @@ fn NativeView::make(kind : Int, arg : String, read : Option[(Double, Int, (Bytes
     told_background: background,
     find_told: "",
     zones: [],
+    front: signals::signal(kind == hostapi::view_kind_camera && arg == hostapi::view_camera_arg(true)),
     id: if refused != "" { 0 } else { h_view_open(kind, arg) },
     kind: kind,
     said: said,
@@ -378,6 +382,118 @@ pub fn NativeView::video(type_ : String, read : (Double, Int, (Bytes, Double, Bo
     h_view_tell(v.id, 6, direct)
   }
   v
+}
+
+///|
+/// How a camera's preview stands (`NativeView::camera_state`).
+#derive(Eq)
+pub enum CameraState {
+  /// Asking for the camera (the person's permission, the system opening it), or turning to the other one.
+  Requesting
+  /// Showing it: its picture's own size in `natural`.
+  Ready
+  /// Refused it: by the person or the system.
+  Denied
+  /// No camera to be had: none there, held by another app, none facing as asked, a page that may not ask for one.
+  Unavailable
+  /// No camera view on this host (only the browser has one now; a Tester, until `Tester::cameras_here`).
+  Unsupported
+}
+
+///|
+/// A live preview of the device's front camera (`front`, the default: mirrored, as a selfie is) or its back one, shown
+/// as a video is (`Ctx::native`, a tree's native node): covering its rect at its own proportions, centred, never
+/// stretched, the front one mirrored alike in its hole, in the picture something drawn over it samples (frosted glass)
+/// and in a frame grabbed (`grab_frame`, `grabbed`: a PNG of the whole frame, mirrored as shown). How it stands:
+/// `camera_state`; its size: `natural`; `close` lets the camera go (its light off). @hostapi.view_open kind 6.
+pub fn NativeView::camera(front~ : Bool = true) -> NativeView {
+  NativeView::make(hostapi::view_kind_camera, hostapi::view_camera_arg(front), Option::None)
+}
+
+///|
+/// How a camera's preview stands (followed: a signal). `Unsupported` where the host opened none (and for a view that is
+/// no camera's).
+pub fn NativeView::camera_state(self : NativeView) -> CameraState {
+  if self.kind != hostapi::view_kind_camera || self.id == 0 {
+    return CameraState::Unsupported
+  }
+  camera_state_of(self.state.get())
+}
+
+///|
+/// A camera view's `view_info` state as a CameraState: any failure that is not a refusal is a camera not to be had.
+pub fn camera_state_of(state : Int) -> CameraState {
+  if state == 1 {
+    CameraState::Ready
+  } else if state == 0 || state == 2 {
+    CameraState::Requesting
+  } else if state == hostapi::view_camera_denied {
+    CameraState::Denied
+  } else {
+    CameraState::Unavailable
+  }
+}
+
+///|
+/// Whether a camera's preview shows its front camera (mirrored; followed: a signal); false for a view that is no
+/// camera's.
+pub fn NativeView::camera_front(self : NativeView) -> Bool {
+  self.kind == hostapi::view_kind_camera && self.front.get()
+}
+
+///|
+/// Whether a camera's picture shows mirrored: as its host says the camera it got faces (`view_info` [7]: 1 mirrored,
+/// -1 not; a browser may give another camera than the one asked for), else as asked (`camera_front`). Followed.
+fn NativeView::camera_mirrored(self : NativeView) -> Bool {
+  let said = self.info[7].get()
+  if said > 0.0 {
+    true
+  } else if said < 0.0 {
+    false
+  } else {
+    self.front.get()
+  }
+}
+
+///|
+/// A camera's preview turned to its front camera (`front`, mirrored) or its back one: the camera it showed let go at
+/// once, the other asked for (`Requesting` until it shows). Nothing where it shows that one already, or is closed.
+pub fn NativeView::set_camera_front(self : NativeView, front : Bool) -> Unit {
+  if self.kind != hostapi::view_kind_camera || self.id == 0 || self.closed || self.front.untracked() == front {
+    return
+  }
+  self.front.set(front)
+  h_view_control(self.id, hostapi::view_op_camera_front, if front { 1.0 } else { 0.0 })
+  // (how it stands now, as its host says it: asking again)
+  self.stood()
+}
+
+///|
+/// The part (u0, v0, du, dv) of a camera's picture of `vw` × `vh` pixels shown at the part (u0, v0, du, dv) of a
+/// content rect of `cw` × `ch`: the picture covering the rect at its own proportions, centred (CSS's object-fit:
+/// cover), and mirrored where `mirror` (u running from right to left: du negative). The picture's size not known yet:
+/// the part as it is, mirrored alone.
+pub fn camera_cover_uv(u0 : Double, v0 : Double, du : Double, dv : Double, cw : Double, ch : Double, vw : Double, vh : Double, mirror : Bool) -> (Double, Double, Double, Double) {
+  let (su, sv) = if vw > 0.0 && vh > 0.0 && cw > 0.0 && ch > 0.0 {
+    let content = cw / ch
+    let picture = vw / vh
+    if picture > content {
+      (content / picture, 1.0)
+    } else {
+      (1.0, picture / content)
+    }
+  } else {
+    (1.0, 1.0)
+  }
+  let pu0 = (1.0 - su) * 0.5 + u0 * su
+  let pv0 = (1.0 - sv) * 0.5 + v0 * sv
+  let pdu = du * su
+  let pdv = dv * sv
+  if mirror {
+    (1.0 - pu0, pv0, -pdu, pdv)
+  } else {
+    (pu0, pv0, pdu, pdv)
+  }
 }
 
 ///|
@@ -1837,6 +1953,16 @@ pub fn NativeView::close(self : NativeView) -> Unit {
     stacked_views.truncate(ids)
     // a grab it was asked and had not answered is answered no more (a host tells a closed view's nothing)
     outside_end(outside_grab, self.id)
+    // (a camera let go shows nothing more: what reads how it stands sees it gone at once, not still showing)
+    if self.kind == hostapi::view_kind_camera {
+      signals::start_batch()
+      self.state.set(-1)
+      self.info[3].set(0.0)
+      self.info[4].set(0.0)
+      self.info[6].set(0.0)
+      self.info[7].set(0.0)
+      signals::end_batch()
+    }
     // drop the closed view's native instance on the next frame instead of keeping it across looks-only frames
     list_source_closed()
     if self.wid >= 0 && self.wid != window_now.now && (self.wid == 0 || windows_beside.contains(self.wid)) {
@@ -2099,7 +2225,8 @@ pub fn NativeView::host_done(self : NativeView) -> Bool {
 
 ///|
 pub fn NativeView::buffering(self : NativeView) -> Bool {
-  self.info[7].get() > 0.0
+  // (a camera's [7] says whether its picture is mirrored, never that it waits: camera_mirrored)
+  self.kind != hostapi::view_kind_camera && self.info[7].get() > 0.0
 }
 
 ///|
@@ -2218,8 +2345,15 @@ fn NativeView::paint_in(self : NativeView, c : Ctx, nx : Double, ny : Double, nw
     } else {
       (hx0, hy0, hx1 - hx0, hy1 - hy0)
     }
-    // (its image the view's, the part of its content there: a host that draws the view's picture draws that)
-    c.push_inst(sx, sy, sw, sh, radius, 9.0, 0.0, 0.0, 0xFFFFFFFFL, 1.0, (sx - cx) / cw, (sy - cy) / ch, sw / cw, sh / ch)
+    // (its image the view's, the part of its content there: a host that draws the view's picture draws that; a
+    // camera's, the part of its picture covering the content, mirrored as its hole shows it: camera_cover_uv. Its size
+    // and facing read as signals: the paint drawn again as they change, though nothing in the tree reads them)
+    let (u0, v0, du, dv) = if v.kind == hostapi::view_kind_camera {
+      camera_cover_uv((sx - cx) / cw, (sy - cy) / ch, sw / cw, sh / ch, cw, ch, v.info[3].get(), v.info[4].get(), v.camera_mirrored())
+    } else {
+      ((sx - cx) / cw, (sy - cy) / ch, sw / cw, sh / ch)
+    }
+    c.push_inst(sx, sy, sw, sh, radius, 9.0, 0.0, 0.0, 0xFFFFFFFFL, 1.0, u0, v0, du, dv)
     c.corners_last_each(radii[0], radii[1], radii[2], radii[3])
     c.inst[(c.ninst - 1) * inst_size + 20] = (hostapi::view_tex_base + v.id).to_float()
     v.hole[0] = sx

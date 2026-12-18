@@ -647,6 +647,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     view_ready: collections::ordered_map_new(),
     view_reads: 0,
     auto_finish: finish,
+    cameras_here: false,
     finished: [],
     site: [],
     cursor: 0,
