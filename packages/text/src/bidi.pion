@@ -134,62 +134,56 @@ fn first_strong(cls : FixedArray[Int], a : Int, b : Int) -> Int {
 }
 
 ///|
-/// Whether a character of Bidi_Class `t` makes a text's levels worth working out: right to left, an Arabic number, an
-/// embedding or override (LRE to PDF), an isolate's initiator. A text of none is all level 0.
-fn complex_class(t : Int) -> Bool {
-  t == B_R ||
-  t == B_AL ||
-  t == B_AN ||
-  (t >= B_LRE && t <= B_PDF) ||
-  t == B_LRI ||
-  t == B_RLI ||
-  t == B_FSI
-}
-
-///|
 /// The levels of `s`, a paragraph at each paragraph separator (B). `dir`: 0 left to right, 1 right to left, -1 each
 /// paragraph's own first strong character's (P2, P3).
 pub fn Bidi::new(s : String, dir? : Int) -> Bidi {
   let dir = dir.unwrap_or(-1)
 
   let n_bytes = s.length()
-  let cps : Array[Int] = Array::with_capacity(n_bytes)
+  let table = bidi_table()
+  let low = table.low
+  // Each UTF-16 unit as (scalar << 5) | Bidi_Class (a class fits in 5 bits). A low surrogate's unit is removed (BN)
+  // while the levels are resolved, so that X9 gives it its high surrogate's level, and marked with bit 26 (above any
+  // scalar << 5) to take its high surrogate's class after.
+  let cps = FixedArray::make(n_bytes, 0)
   let mut bi = 0
   let mut u = 0
+  let mut astral = false
   while bi < n_bytes {
     let b0 = s.code_unit_at(bi)
-    let mut c = b0
-    let mut blen = 1
-    let mut ulen = 1
-    if b0 >= 0x80 {
+    if b0 < 0x80 {
+      cps[u] = (b0 << 5) | low[b0]
+      bi += 1
+    } else {
       let packed = utf8_decode_nonascii(s, bi, n_bytes, b0)
-      blen = packed & 7
-      c = packed >> 3
-      ulen = if blen == 4 { 2 } else { 1 }
+      let c = packed >> 3
+      cps[u] = (c << 5) | table.get(c)
+      bi += packed & 7
+      if c >= 0x10000 {
+        u += 1
+        cps[u] = (1 << 26) | B_BN
+        astral = true
+      }
     }
-    cps.push(c)
-    bi = bi + blen
-    u = u + ulen
+    u += 1
   }
   let n = u
-  let m = cps.length()
-  // Resolve into the scalar prefix of the UTF-16 result, then expand
-  // backwards in place. BMP-only paragraphs need no offset map or copy.
   let cls = FixedArray::make(n, 0)
   let lv = FixedArray::make(n, 0)
   let pl = FixedArray::make(n, 0)
-  let table = bidi_table()
   let mut mixed = false
   let mut a = 0
-  while a < m {
+  while a < n {
     let mut b = a
     let mut para_complex = dir == 1
-    while b < m {
-      let t = table.get(cps[b])
+    while b < n {
+      let t = cps[b] & 31
       cls[b] = t
       b += 1
       if t == B_B { break }
-      if t != B_L && !para_complex && complex_class(t) {
+      // Whether the class makes the levels worth working out: R, AL, AN,
+      // an embedding or override (LRE to PDF), an isolate's initiator.
+      if ((0x3FC046 >> t) & 1) != 0 {
         para_complex = true
       }
     }
@@ -208,41 +202,20 @@ pub fn Bidi::new(s : String, dir? : Int) -> Bidi {
     }
     a = b
   }
-  let mut k = m
-  while u > k {
-    k -= 1
-    u -= 1
-    cls[u] = cls[k]
-    lv[u] = lv[k]
-    pl[u] = pl[k]
-    if cps[k] >= 0x10000 {
-      u -= 1
-      cls[u] = cls[k]
-      lv[u] = lv[k]
-      pl[u] = pl[k]
+  if astral {
+    for k in 1..<n {
+      if cps[k] >= (1 << 26) {
+        cls[k] = cls[k - 1]
+      }
     }
   }
   Bidi::{ levels: lv, classes: cls, para: pl, mixed }
 }
 
 ///|
-/// One paragraph [a, b) of code points: their levels into `lv`, the paragraph's into `pl`.
-fn resolve_paragraph(cps : Array[Int], cls : FixedArray[Int], a : Int, b : Int, dir : Int, lv : FixedArray[Int], pl : FixedArray[Int]) -> Unit {
+/// One paragraph [a, b) of UTF-16 units (`cps`: scalar << 5 | class): their levels into `lv`, the paragraph's into `pl`.
+fn resolve_paragraph(cps : FixedArray[Int], cls : FixedArray[Int], a : Int, b : Int, dir : Int, lv : FixedArray[Int], pl : FixedArray[Int]) -> Unit {
   let len = b - a
-  // BD9: each isolate initiator's matching PDI (b: none), and each PDI's initiator (-1: none)
-  let match_pdi = FixedArray::make(len, b)
-  let pdi_of = FixedArray::make(len, -1)
-  let open = []
-  for k in a..<b {
-    let t = cls[k]
-    if is_isolate_initiator(t) {
-      open.push(k)
-    } else if t == B_PDI && open.length() > 0 {
-      let o = collections::opt_unwrap(open.pop())
-      match_pdi[o - a] = k
-      pdi_of[k - a] = o
-    }
-  }
   // P2, P3
   let para_level = if dir == 0 {
     0
@@ -256,158 +229,200 @@ fn resolve_paragraph(cps : Array[Int], cls : FixedArray[Int], a : Int, b : Int, 
   if para_level != 0 {
     for k in a..<b { pl[k] = para_level }
   }
-  // X1–X8
-  let types = FixedArray::make(len, 0)
-  let removed = FixedArray::make(len, false)
-  let st_level = [para_level]
-  let st_override = [0]
-  let st_isolate = [false]
-  let mut overflow_isolate = 0
-  let mut overflow_embedding = 0
-  let mut valid_isolate = 0
-  let top = fn() {
-    st_level.length() - 1
-  }
-
-  let pop = fn() {
-    st_level.pop() |> ignore
-    st_override.pop() |> ignore
-    st_isolate.pop() |> ignore
-  }
-
-  let next_odd = fn(l : Int) {
-    (l + 1) | 1
-  }
-
-  let next_even = fn(l : Int) {
-    (l + 2) & -2
-  }
-
-  let overridden = fn(k : Int, t : Int) {
-    let o = st_override[top()]
-    types[k - a] = if o == 1 { B_L } else if o == 2 { B_R } else { t }
-  }
-
+  let mut explicit = false
   for k in a..<b {
-    let t = cls[k]
-    let j = k - a
-    if t == B_RLE || t == B_LRE || t == B_RLO || t == B_LRO {
-      let cur = st_level[top()]
-      let nl = if t == B_RLE || t == B_RLO { next_odd(cur) } else { next_even(cur) }
-      lv[k] = cur
-      if nl <= 125 && overflow_isolate == 0 && overflow_embedding == 0 {
-        st_level.push(nl)
-        st_override.push(if t == B_RLO { 2 } else if t == B_LRO { 1 } else { 0 })
-        st_isolate.push(false)
-      } else if overflow_isolate == 0 {
-        overflow_embedding = overflow_embedding + 1
+    // LRE, LRO, RLE, RLO, PDF and the isolates' controls are the classes from LRE on.
+    if cls[k] >= B_LRE {
+      explicit = true
+      break
+    }
+  }
+  let para_dir = if para_level % 2 == 1 { B_R } else { B_L }
+  if !explicit {
+    // X1–X10 leave every character at the paragraph's level (BN aside, which X9 removes): one isolating run sequence,
+    // sos and eos both the paragraph's direction.
+    let seq = FixedArray::make(len, 0)
+    let mut n = 0
+    for k in a..<b {
+      if cls[k] != B_BN {
+        seq[n] = k
+        n += 1
       }
-      removed[j] = true
+    }
+    if n > 0 {
+      resolve_sequence(cps, cls, cls, 0, lv, para_level, para_dir, para_dir, seq, n)
+    }
+  } else {
+    // BD9: each isolate initiator's matching PDI (b: none), and each PDI's initiator (-1: none)
+    let match_pdi = FixedArray::make(len, b)
+    let pdi_of = FixedArray::make(len, -1)
+    let open = []
+    for k in a..<b {
+      let t = cls[k]
+      if is_isolate_initiator(t) {
+        open.push(k)
+      } else if t == B_PDI && open.length() > 0 {
+        let o = collections::opt_unwrap(open.pop())
+        match_pdi[o - a] = k
+        pdi_of[k - a] = o
+      }
+    }
+    // X1–X8: the directional status stack, each entry a level | 256 for a left-to-right override, 512 for a
+    // right-to-left one, 1024 for an isolate's
+    let types = FixedArray::make(len, 0)
+    let st = [para_level]
+    let mut overflow_isolate = 0
+    let mut overflow_embedding = 0
+    let mut valid_isolate = 0
+    for k in a..<b {
+      let t = cls[k]
+      let j = k - a
+      let mut top = st[st.length() - 1]
       types[j] = t
-    } else if is_isolate_initiator(t) {
-      let cur = st_level[top()]
-      lv[k] = cur
-      overridden(k, t)
-      let rtl = t == B_RLI ||
-      (t == B_FSI && first_strong(cls, k + 1, match_pdi[j]) == 1)
-      let nl = if rtl { next_odd(cur) } else { next_even(cur) }
-      if nl <= 125 && overflow_isolate == 0 && overflow_embedding == 0 {
-        valid_isolate = valid_isolate + 1
-        st_level.push(nl)
-        st_override.push(0)
-        st_isolate.push(true)
-      } else {
-        overflow_isolate = overflow_isolate + 1
-      }
-    } else if t == B_PDI {
-      if overflow_isolate > 0 {
-        overflow_isolate = overflow_isolate - 1
-      } else if valid_isolate > 0 {
-        overflow_embedding = 0
-        while !st_isolate[top()] {
-          pop()
+      if t >= B_LRE && t <= B_RLO {
+        let cur = top & 255
+        let nl = if t == B_RLE || t == B_RLO { (cur + 1) | 1 } else { (cur + 2) & -2 }
+        lv[k] = cur
+        if nl <= 125 && overflow_isolate == 0 && overflow_embedding == 0 {
+          st.push(nl | (if t == B_RLO { 512 } else if t == B_LRO { 256 } else { 0 }))
+        } else if overflow_isolate == 0 {
+          overflow_embedding = overflow_embedding + 1
         }
-        pop()
-        valid_isolate = valid_isolate - 1
+        continue
       }
-      lv[k] = st_level[top()]
-      overridden(k, t)
-    } else if t == B_PDF {
-      if overflow_isolate > 0 {
-        ()
-      } else if overflow_embedding > 0 {
-        overflow_embedding = overflow_embedding - 1
-      } else if !st_isolate[top()] && st_level.length() >= 2 {
-        pop()
+      if t == B_PDF {
+        if overflow_isolate > 0 {
+          ()
+        } else if overflow_embedding > 0 {
+          overflow_embedding = overflow_embedding - 1
+        } else if top < 1024 && st.length() >= 2 {
+          st.pop() |> ignore
+        }
+        lv[k] = st[st.length() - 1] & 255
+        continue
       }
-      lv[k] = st_level[top()]
-      removed[j] = true
-      types[j] = t
-    } else if t == B_B {
-      lv[k] = para_level
-      types[j] = t
-    } else if t == B_BN {
-      lv[k] = st_level[top()]
-      removed[j] = true
-      types[j] = t
-    } else {
-      lv[k] = st_level[top()]
-      overridden(k, t)
-    }
-  }
-  // X10: level runs, chained into isolating run sequences across matched isolates
-  let seqs : Array[Array[Int]] = []
-  // PDI slots point back to initiators. Initiator slots are disjoint
-  // and still -1, so use them for the sequence index.
-  let seq_of_initiator = pdi_of
-  let run : Array[Int] = []
-  let close_run = fn() {
-    if run.length() == 0 {
-      return
-    }
-    let first = run[0]
-    let o = pdi_of[first - a]
-    let id = if cls[first] == B_PDI && o >= 0 && seq_of_initiator[o - a] >= 0 {
-      let s = seq_of_initiator[o - a]
-      for x in run {
-        seqs[s].push(x)
+      if t == B_B {
+        lv[k] = para_level
+        continue
       }
-      s
-    } else {
-      seqs.push(run.copy())
-      seqs.length() - 1
+      if t == B_PDI {
+        if overflow_isolate > 0 {
+          overflow_isolate = overflow_isolate - 1
+        } else if valid_isolate > 0 {
+          overflow_embedding = 0
+          while st[st.length() - 1] < 1024 {
+            st.pop() |> ignore
+          }
+          st.pop() |> ignore
+          valid_isolate = valid_isolate - 1
+        }
+        top = st[st.length() - 1]
+      }
+      lv[k] = top & 255
+      if t == B_BN {
+        continue
+      }
+      let o = (top >> 8) & 3
+      if o == 1 {
+        types[j] = B_L
+      } else if o == 2 {
+        types[j] = B_R
+      }
+      if is_isolate_initiator(t) {
+        let cur = top & 255
+        let rtl = t == B_RLI ||
+        (t == B_FSI && first_strong(cls, k + 1, match_pdi[j]) == 1)
+        let nl = if rtl { (cur + 1) | 1 } else { (cur + 2) & -2 }
+        if nl <= 125 && overflow_isolate == 0 && overflow_embedding == 0 {
+          valid_isolate = valid_isolate + 1
+          st.push(nl | 1024)
+        } else {
+          overflow_isolate = overflow_isolate + 1
+        }
+      }
     }
-    let last = run[run.length() - 1]
-    if is_isolate_initiator(cls[last]) && match_pdi[last - a] < b {
-      seq_of_initiator[last - a] = id
+    // X10: level runs, chained into isolating run sequences across matched isolates
+    let seqs : Array[Array[Int]] = []
+    // PDI slots point back to initiators. Initiator slots are disjoint
+    // and still -1, so use them for the sequence index.
+    let seq_of_initiator = pdi_of
+    let run : Array[Int] = []
+    for k in a..<(b + 1) {
+      if k < b && ((0x7C200 >> cls[k]) & 1) != 0 {
+        continue
+      }
+      // a level run ends at the end of the paragraph or where the level changes
+      if run.length() > 0 && (k == b || lv[run[run.length() - 1]] != lv[k]) {
+        let first = run[0]
+        let o = pdi_of[first - a]
+        let id = if cls[first] == B_PDI && o >= 0 && seq_of_initiator[o - a] >= 0 {
+          let s = seq_of_initiator[o - a]
+          for x in run {
+            seqs[s].push(x)
+          }
+          s
+        } else {
+          seqs.push(run.copy())
+          seqs.length() - 1
+        }
+        let last = run[run.length() - 1]
+        if is_isolate_initiator(cls[last]) && match_pdi[last - a] < b {
+          seq_of_initiator[last - a] = id
+        }
+        run.clear()
+      }
+      if k < b {
+        run.push(k)
+      }
     }
-    run.clear()
-  }
-
-  for k in a..<b {
-    if removed[k - a] {
-      continue
+    // the embedding levels, as X1–X8 left them (sos and eos are found from them, not from what I1–I2 make)
+    let emb = FixedArray::make(len, 0)
+    for k in a..<b {
+      emb[k - a] = lv[k]
     }
-    if run.length() > 0 && lv[run[run.length() - 1]] != lv[k] {
-      close_run()
+    for seq in seqs {
+      let n = seq.length()
+      let level = emb[seq[0] - a]
+      // sos, eos
+      let mut p = seq[0] - 1
+      while p >= a && ((0x7C200 >> cls[p]) & 1) != 0 {
+        p = p - 1
+      }
+      let before = if p >= a { emb[p - a] } else { para_level }
+      let last = seq[n - 1]
+      let after = if is_isolate_initiator(cls[last]) && match_pdi[last - a] >= b {
+        para_level
+      } else {
+        let mut q = last + 1
+        while q < b && ((0x7C200 >> cls[q]) & 1) != 0 {
+          q = q + 1
+        }
+        if q < b && !is_isolate_initiator(cls[last]) {
+          emb[q - a]
+        } else {
+          para_level
+        }
+      }
+      let sos = if (if before > level { before } else { level }) % 2 == 1 {
+        B_R
+      } else {
+        B_L
+      }
+      let eos = if (if after > level { after } else { level }) % 2 == 1 {
+        B_R
+      } else {
+        B_L
+      }
+      resolve_sequence(cps, cls, types, a, lv, level, sos, eos, FixedArray::from_array(seq), n)
     }
-    run.push(k)
   }
-  close_run()
-  // the embedding levels, as X1–X8 left them (sos and eos are found from them, not from what I1–I2 make)
-  let emb = FixedArray::make(len, 0)
-  for k in a..<b {
-    emb[k - a] = lv[k]
-  }
-  for seq in seqs {
-    resolve_sequence(cps, cls, types, removed, emb, lv, a, b, para_level, match_pdi, seq)
-  }
-  // what X9 removed: the level of what is before it (else after it), so it stays beside it in any order
+  // what X9 removed (LRE, LRO, RLE, RLO, PDF, BN: bits 0x7C200): the level of what is before it (else after it), so
+  // it stays beside it in any order
   let mut first = a
-  while first < b && removed[first - a] { first += 1 }
+  while first < b && ((0x7C200 >> cls[first]) & 1) != 0 { first += 1 }
   let mut previous = if first < b { lv[first] } else { para_level }
   for k in a..<b {
-    if removed[k - a] {
+    if ((0x7C200 >> cls[k]) & 1) != 0 {
       lv[k] = previous
     } else {
       previous = lv[k]
@@ -416,80 +431,37 @@ fn resolve_paragraph(cps : Array[Int], cls : FixedArray[Int], a : Int, b : Int, 
 }
 
 ///|
-/// W1–W7, N0–N2, I1–I2 over one isolating run sequence (code point indices, in order).
-fn resolve_sequence(cps : Array[Int], cls : FixedArray[Int], types : FixedArray[Int], removed : FixedArray[Bool], emb : FixedArray[Int], lv : FixedArray[Int], a : Int, b : Int, para_level : Int, match_pdi : FixedArray[Int], seq : Array[Int]) -> Unit {
-  let n = seq.length()
-  let level = emb[seq[0] - a]
-  // sos, eos
-  let mut p = seq[0] - 1
-  while p >= a && removed[p - a] {
-    p = p - 1
-  }
-  let before = if p >= a { emb[p - a] } else { para_level }
-  let last = seq[n - 1]
-  let after = if is_isolate_initiator(cls[last]) && match_pdi[last - a] >= b {
-    para_level
-  } else {
-    let mut q = last + 1
-    while q < b && removed[q - a] {
-      q = q + 1
-    }
-    if q < b && !is_isolate_initiator(cls[last]) {
-      emb[q - a]
-    } else {
-      para_level
-    }
-  }
-  let sos = if (if before > level { before } else { level }) % 2 == 1 {
-    B_R
-  } else {
-    B_L
-  }
-  let eos = if (if after > level { after } else { level }) % 2 == 1 {
-    B_R
-  } else {
-    B_L
-  }
+/// W1–W7, N0–N2, I1–I2 over one isolating run sequence (`seq[0..n)`, code point indices in order; `types[k - toff]`
+/// the type of code point k as X1–X8 left it) at embedding level `level`, between `sos` and `eos`.
+fn resolve_sequence(cps : FixedArray[Int], cls : FixedArray[Int], types : FixedArray[Int], toff : Int, lv : FixedArray[Int], level : Int, sos : Int, eos : Int, seq : FixedArray[Int], n : Int) -> Unit {
   let t = FixedArray::make(n, 0)
-  for j in 0..<n {
-    t[j] = types[seq[j] - a]
-  }
-  // W1
-  for j in 0..<n {
-    if t[j] == B_NSM {
-      t[j] = if j == 0 {
-        sos
-      } else if is_isolate_initiator(t[j - 1]) || t[j - 1] == B_PDI {
-        B_ON
-      } else {
-        t[j - 1]
-      }
-    }
-  }
-  // W2, W3
+  // W1 (NSM: the type before it, after W1, ON after an isolate's initiator or PDI, sos first), W2 and W3 in one pass
+  let mut prev = sos
   let mut strong = sos
   for j in 0..<n {
-    let x = t[j]
-    if x == B_L || x == B_R || x == B_AL {
+    let mut x = types[seq[j] - toff]
+    if x == B_NSM {
+      // LRI, RLI, FSI and PDI are the classes from LRI on.
+      x = if prev >= B_LRI { B_ON } else { prev }
+    }
+    prev = x
+    if x == B_L || x == B_R {
       strong = x
+    } else if x == B_AL {
+      strong = x
+      x = B_R
     } else if x == B_EN && strong == B_AL {
-      t[j] = B_AN
+      x = B_AN
     }
-  }
-  for j in 0..<n {
-    if t[j] == B_AL {
-      t[j] = B_R
-    }
+    t[j] = x
   }
   // W4
   for j in 1..<(n - 1) {
+    // (ES or CS between two ENs, CS between two ANs: their type)
     let x = t[j]
-    if x == B_ES && t[j - 1] == B_EN && t[j + 1] == B_EN {
-      t[j] = B_EN
-    } else if x == B_CS && t[j - 1] == B_EN && t[j + 1] == B_EN {
-      t[j] = B_EN
-    } else if x == B_CS && t[j - 1] == B_AN && t[j + 1] == B_AN {
-      t[j] = B_AN
+    let p = t[j - 1]
+    if (x == B_CS || (x == B_ES && p == B_EN)) && (p == B_EN || p == B_AN) && t[j + 1] == p {
+      t[j] = p
     }
   }
   // W5
@@ -509,25 +481,20 @@ fn resolve_sequence(cps : Array[Int], cls : FixedArray[Int], types : FixedArray[
       }
     }
   }
-  // W6
+  // W6, W7 (W6 makes no L or R: one pass)
+  strong = sos
   for k in 0..<n {
     let x = t[k]
     if x == B_ES || x == B_ET || x == B_CS {
       t[k] = B_ON
-    }
-  }
-  // W7
-  strong = sos
-  for k in 0..<n {
-    let x = t[k]
-    if x == B_L || x == B_R {
+    } else if x == B_L || x == B_R {
       strong = x
     } else if x == B_EN && strong == B_L {
       t[k] = B_L
     }
   }
   let e = if level % 2 == 1 { B_R } else { B_L }
-  let e_dir = if e == B_R { 1 } else { 0 }
+  let e_dir = level % 2
   // N0: paired brackets (BD16), in the order of their opening ones
   let pairs : Array[(Int, Int)] = []
   let stack_pair = []
@@ -537,7 +504,7 @@ fn resolve_sequence(cps : Array[Int], cls : FixedArray[Int], types : FixedArray[
     if overflow || t[k] != B_ON {
       continue
     }
-    let c = cps[seq[k]]
+    let c = cps[seq[k]] >> 5
     let (pair, kind) = bracket_of(c)
     if kind == 1 {
       if stack_pair.length() == 63 {
@@ -561,7 +528,9 @@ fn resolve_sequence(cps : Array[Int], cls : FixedArray[Int], types : FixedArray[
       }
     }
   }
-  collections::arr_sort_by(pairs, fn(x, y) { x.0 - y.0 })
+  if pairs.length() > 1 {
+    collections::arr_sort_by(pairs, fn(x, y) { x.0 - y.0 })
+  }
   for pr in pairs {
     let (o, c) = pr
     let mut found_e = false
@@ -612,57 +581,47 @@ fn resolve_sequence(cps : Array[Int], cls : FixedArray[Int], types : FixedArray[
       }
     }
   }
-  // N1, N2
-  let neutral = fn(x : Int) {
-    x == B_B ||
-    x == B_S ||
-    x == B_WS ||
-    x == B_ON ||
-    is_isolate_initiator(x) ||
-    x == B_PDI
-  }
-
+  // N1, N2 (neutrals: B, S, WS, ON, the isolates' initiators and PDI), then I1, I2 in the same pass: every type left
+  // is L, R, EN or AN.
+  let even = level % 2 == 0
+  let up_l = if even { level } else { level + 1 }
+  let up_r = if even { level + 1 } else { level }
+  let up_n = if even { level + 2 } else { level + 1 }
   j = 0
   while j < n {
-    if !neutral(t[j]) {
+    let x = t[j]
+    if ((0x783C00 >> x) & 1) == 0 {
+      lv[seq[j]] = if x == B_L {
+        up_l
+      } else if x == B_R {
+        up_r
+      } else if x == B_EN || x == B_AN {
+        up_n
+      } else {
+        level
+      }
       j = j + 1
       continue
     }
     let s = j
-    while j < n && neutral(t[j]) {
+    while j < n && ((0x783C00 >> t[j]) & 1) != 0 {
       j = j + 1
     }
     let lead = if s == 0 { strong_dir(sos) } else { strong_dir(t[s - 1]) }
     let trail = if j >= n { strong_dir(eos) } else { strong_dir(t[j]) }
     let to = if lead == trail && lead >= 0 {
       if lead == 1 {
-        B_R
+        up_r
       } else {
-        B_L
+        up_l
       }
+    } else if e == B_R {
+      up_r
     } else {
-      e
+      up_l
     }
     for k in s..<j {
-      t[k] = to
-    }
-  }
-  // I1, I2
-  for k in 0..<n {
-    let x = t[k]
-    let l = level
-    lv[seq[k]] = if l % 2 == 0 {
-      if x == B_R {
-        l + 1
-      } else if x == B_AN || x == B_EN {
-        l + 2
-      } else {
-        l
-      }
-    } else if x == B_L || x == B_EN || x == B_AN {
-      l + 1
-    } else {
-      l
+      lv[seq[k]] = to
     }
   }
 }

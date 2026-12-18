@@ -164,3 +164,326 @@ test "Unicode wrap corpus checksum" {
   for _ in 0..<40 { h = (h ^ v.to_int64()) * 0x100000001b3L }
   if !(h == 5077836703492035979L) { panic("Unicode wrap checksum") }
 }
+
+// A small deterministic generator for the randomized checks below.
+fn next_rand(state : Array[Int64]) -> Int {
+  let x = state[0] * 6364136223846793005L + 1442695040888963407L
+  state[0] = x
+  ((x >> 33) & 0x7FFFFFFFL).to_int()
+}
+
+test "UTF-8 decoding matches the oracle for every lead and continuation byte" {
+  let sb = StringBuilder::new()
+  // every three-byte lead with every pair of following bytes
+  for b0 in 0xE0..<0xF0 {
+    for b1 in 0..<256 {
+      for b2 in 0..<256 {
+        sb.write_byte(b0.to_byte())
+        sb.write_byte(b1.to_byte())
+        sb.write_byte(b2.to_byte())
+      }
+    }
+  }
+  // every other non-ASCII lead (continuations, C0/C1, two-byte, four-byte, F5..FF) with every next byte,
+  // and a four-byte sequence's last two from its boundary values
+  let edges = [0x00, 0x7F, 0x80, 0x8F, 0x90, 0xBF, 0xC0, 0xFF]
+  for b0 in 0x80..<0x100 {
+    if b0 >= 0xE0 && b0 < 0xF0 { continue }
+    for b1 in 0..<256 {
+      for b2 in edges {
+        for b3 in edges {
+          sb.write_byte(b0.to_byte())
+          sb.write_byte(b1.to_byte())
+          sb.write_byte(b2.to_byte())
+          sb.write_byte(b3.to_byte())
+        }
+      }
+    }
+  }
+  let s = sb.to_string()
+  let len = s.length()
+  let mut i = 0
+  let mut checked = 0
+  while i < len {
+    let b0 = s.code_unit_at(i)
+    // whole, and cut after one, two and three bytes
+    for n in [len, i + 1, i + 2, i + 3] {
+      if n <= len && !(utf8_decode_nonascii(s, i, n, b0) == reference_decode(s, i, n, b0)) {
+        panic("UTF-8 scalar or consumed length at lead " + b0.to_string())
+      }
+    }
+    checked += 1
+    i += if b0 >= 0xE0 && b0 < 0xF0 { 3 } else { 4 }
+  }
+  if !(checked == 16 * 65536 + 112 * 256 * 64) { panic("UTF-8 cases") }
+}
+
+test "line break fast exits agree with the full rules" {
+  // Units flag only U+25CC dotted, and it is AL.
+  if !((line_with(line_table(), 0x25CC) & 63) == AL) { panic("dotted circle class") }
+  let flags = [0, u_ea, u_xpcn, u_pi, u_pf, u_dotted, u_zwj_end, 64, u_ea | u_pf, u_pi | u_zwj_end]
+  let st : Array[Int64] = [0x2545F4914F6CDD1DL]
+  let mut fast = 0
+  for a in 0..<44 {
+    for b in 0..<44 {
+      if a == CM || a == ZWJ || b == CM || b == ZWJ { continue }
+      for fa in flags {
+        for fb in flags {
+          // (only a dotted circle, U+25CC of class AL, is dotted; only a regional indicator counts its run)
+          if (fa == u_dotted && a != AL) || (fb == u_dotted && b != AL) || (fa == 64 && a != RI) || (fb == 64 && b != RI) {
+            continue
+          }
+          // without neighbours, and with random ones before and after
+          for ctx in 0..<6 {
+            let meta = FixedArray::make(4, 0)
+            let mut n = 0
+            if ctx > 0 {
+              let x = next_rand(st) % 42
+              meta[n] = (if x >= ZWJ { x + 2 } else { x }) | (flags[next_rand(st) % 5] << 6)
+              n += 1
+            }
+            meta[n] = a | (fa << 6)
+            meta[n + 1] = b | (fb << 6)
+            let u = n + 1
+            n += 2
+            if ctx > 1 {
+              let y = next_rand(st) % 42
+              meta[n] = (if y >= ZWJ { y + 2 } else { y }) | (flags[next_rand(st) % 5] << 6)
+              n += 1
+            }
+            let units = Units::{ start: FixedArray::make(4, 0), meta, len: n, u16_len: n }
+            let ma = meta[u - 1]
+            let full = units.rules(u, ma, a, b, (ma & (u_zwj_end << 6)) != 0)
+            if !(units.decide(u) == full) {
+              panic("fast exit " + a.to_string() + " " + b.to_string())
+            }
+            fast += 1
+          }
+        }
+      }
+    }
+  }
+  if !(fast > 42 * 42 * 64 * 6) { panic("line break cases") }
+  // CJK beside Latin letters, digits and brackets, and a ZWJ keeping them together (LB8a)
+  for case in [
+    ("\xE4\xB8\xADa", [0, 1, 2]),
+    ("a\xE4\xB8\xAD", [0, 1, 2]),
+    ("1\xE4\xB8\xAD", [0, 1, 2]),
+    ("\xE4\xB8\xAD1", [0, 1, 2]),
+    ("\xE4\xB8\xAD\xEF\xBC\x88\xE6\x96\x87\xEF\xBC\x89", [0, 1, 0, 0, 2]),
+    ("\xE6\x96\x87\xEF\xBC\x89a", [0, 0, 1, 2]),
+    ("\xE3\x80\x81E", [0, 1, 2]),
+    ("\xE4\xB8\xAD\xE2\x80\x8Da", [0, 0, 0, 2]),
+    ("a\xE2\x80\x8D\xE4\xB8\xAD", [0, 0, 0, 2]),
+    ("\xE4\xB8\xAD\xE2\x80\x8D\xEF\xBC\x88", [0, 0, 0, 2]),
+    ("ab12", [0, 0, 0, 0, 2]),
+    ("a \xE4\xB8\xAD", [0, 0, 1, 2]),
+  ] {
+    let got = line_breaks(case.0)
+    let want = case.1
+    if !(got.length() == want.length()) { panic("line_breaks length " + case.0) }
+    for i in 0..<want.length() {
+      if !(got[i] == want[i]) { panic("line_breaks " + case.0 + " at " + i.to_string()) }
+    }
+  }
+}
+
+// The width runs as they were worked out before the single-pass version (the oracle for the randomized check).
+fn reference_width_class(c : Int) -> Int {
+  if is_hard_break(c) {
+    return 3
+  }
+  if c < 0x80 {
+    if (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A) {
+      return 1
+    }
+    return 2
+  }
+  if (c >= 0x1100 && c <= 0x11FF) ||
+  (c >= 0x2E80 && c <= 0x9FFF) ||
+  (c >= 0xA960 && c <= 0xA97F) ||
+  (c >= 0xAC00 && c <= 0xD7AF) ||
+  (c >= 0xF900 && c <= 0xFAFF) ||
+  (c >= 0xFE10 && c <= 0xFE1F) ||
+  (c >= 0xFE30 && c <= 0xFE4F) ||
+  (c >= 0xFF00 && c <= 0xFFEF) ||
+  (c >= 0xD840 && c <= 0xD8BF) {
+    return 0
+  }
+  if (c >= 0xA0 && c <= 0xBF) ||
+  c == 0xD7 ||
+  c == 0xF7 ||
+  (c >= 0x2000 && c <= 0x2BFF) ||
+  (c >= 0xFE50 && c <= 0xFE6F) ||
+  (c >= 0xD83C && c <= 0xD83E) {
+    return 2
+  }
+  1
+}
+
+fn reference_width_runs(s : String) -> Array[(Int, Int, Bool)] {
+  let n_bytes = s.length()
+  let units = FixedArray::make(n_bytes + 1, 0)
+  let mut n = 0
+  let mut has_mark = false
+  let mut any_cjk = false
+  let mut bi = 0
+  while bi < n_bytes {
+    let b0 = s.code_unit_at(bi)
+    let packed = if b0 < 128 { (b0 << 3) | 1 } else { reference_decode(s, bi, n_bytes, b0) }
+    bi += packed & 7
+    let c = packed >> 3
+    let hi = if c < 0x10000 { c } else { 0xD800 + ((c - 0x10000) >> 10) }
+    let wc = reference_width_class(hi)
+    units[n] = (hi << 2) | wc
+    n += 1
+    if c >= 0x10000 {
+      units[n] = ((0xDC00 + (c & 0x3FF)) << 2) | wc
+      n += 1
+    }
+    if wc == 0 { any_cjk = true }
+    if wc == 2 && c >= 128 { has_mark = true }
+  }
+  if !has_mark { return [(0, n, false)] }
+  if !any_cjk { return [(0, n, true)] }
+  let narrow = FixedArray::make(n, false)
+  let open_double : Array[Bool] = []
+  let open_single : Array[Bool] = []
+  let mut needs = false
+  let mut base = false
+  for k in 0..<n {
+    let wc = units[k] & 3
+    if wc < 2 {
+      base = wc == 1
+      narrow[k] = base
+    } else if wc == 3 {
+      narrow[k] = base
+      open_double.clear()
+      open_single.clear()
+    } else {
+      if k == 0 || (units[k - 1] & 3) != 2 {
+        let mut j = k + 1
+        while j < n && (units[j] & 3) == 2 { j += 1 }
+        base = (k == 0 || (units[k - 1] & 3) != 0) && (j == n || (units[j] & 3) != 0)
+      }
+      narrow[k] = base
+      let c = units[k] >> 2
+      let after_digit = k > 0 && (units[k - 1] >> 2) >= 0x30 && (units[k - 1] >> 2) <= 0x39
+      if c == 0x201C {
+        open_double.push(base)
+      } else if c == 0x2018 {
+        open_single.push(base)
+      } else if c == 0x201D {
+        if open_double.pop() is Some(w) { narrow[k] = w } else if after_digit { narrow[k] = true }
+      } else if c == 0x2019 {
+        if k > 0 && k + 1 < n && (units[k - 1] & 3) == 1 && (units[k + 1] & 3) == 1 {
+          narrow[k] = true
+        } else if open_single.pop() is Some(w) {
+          narrow[k] = w
+        } else if after_digit {
+          narrow[k] = true
+        }
+      }
+      if narrow[k] && c >= 128 { needs = true }
+    }
+  }
+  if !needs { return [(0, n, false)] }
+  let runs : Array[(Int, Int, Bool)] = []
+  let mut start = 0
+  for k in 1..<n {
+    if narrow[k] != narrow[start] {
+      runs.push((start, k, narrow[start]))
+      start = k
+    }
+  }
+  runs.push((start, n, narrow[start]))
+  runs
+}
+
+let MIXED_POOL : ImmArray[Int] = [
+  0x20, 0x41, 0x7A, 0x30, 0x39, 0x2E, 0x27, 0x22, 0x0A, 0x0D, 0x0B, 0x0C, 0x09, 0x80, 0x85, 0x9F, 0xA0, 0xB7, 0xBF,
+  0xC0, 0xD7, 0xF7, 0x2018, 0x2019, 0x201C, 0x201D, 0x2026, 0x2027, 0x2022, 0x2028, 0x2029, 0x2032, 0x2BFF, 0x2C00,
+  0x2E7F, 0x2E80, 0x3001, 0x300C, 0x3042, 0x30AB, 0x4E2D, 0x9FFF, 0xA000, 0x1100, 0x11FF, 0xA960, 0xAC00, 0xD7A3,
+  0xD7AF, 0xF900, 0xFE10, 0xFE30, 0xFE50, 0xFE6F, 0xFF01, 0xFF08, 0xFFEF, 0x20000, 0x2A6DF, 0x30000, 0x1F600,
+  0x1F469, 0x200D, 0x1F1E8, 0x1F1F3, 0x1F3FB, 0x0915, 0x094D, 0x0937, 0x0300, 0x05D0, 0x0627, 0x0661, 0x202B,
+  0x202C, 0x2066, 0x2069, 0x28, 0x29, 0x5B, 0x5D, 0xE0001, 0x10FFFD, 0xFFFD, 0x1F3F4, 0xE0067, 0xE007F,
+]
+
+fn mixed_string(st : Array[Int64]) -> String {
+  let sb = StringBuilder::new()
+  let len = next_rand(st) % 24
+  for _ in 0..<len {
+    if next_rand(st) % 16 == 0 {
+      // a stray or truncated byte
+      sb.write_byte((0x80 + next_rand(st) % 0x80).to_byte())
+    } else {
+      sb.write_char(MIXED_POOL[next_rand(st) % MIXED_POOL.length()].unsafe_to_char())
+    }
+  }
+  sb.to_string()
+}
+
+test "width runs and grapheme scans match their oracles on mixed text" {
+  if !runs_eq(width_runs("\xE4\xB8\xAD\xC2\x80\xE2\x80\xA6\xE6\x96\x87"), reference_width_runs("\xE4\xB8\xAD\xC2\x80\xE2\x80\xA6\xE6\x96\x87")) { panic("width runs sample 0") }
+  if !runs_eq(width_runs("\xE4\xB8\xAD\xE2\x80\x9CA\xE2\x80\x9D\xE6\x96\x87"), reference_width_runs("\xE4\xB8\xAD\xE2\x80\x9CA\xE2\x80\x9D\xE6\x96\x87")) { panic("width runs sample 1") }
+  if !runs_eq(width_runs("A\xC2\x85\xE2\x80\xA6\xE4\xB8\xAD"), reference_width_runs("A\xC2\x85\xE2\x80\xA6\xE4\xB8\xAD")) { panic("width runs sample 2") }
+  if !runs_eq(width_runs("\xE4\xB8\xAD\xE2\x80\xA8\xE2\x80\x9Cx\xE2\x80\x9D"), reference_width_runs("\xE4\xB8\xAD\xE2\x80\xA8\xE2\x80\x9Cx\xE2\x80\x9D")) { panic("width runs sample 3") }
+  if !runs_eq(width_runs("\xE4\xBB\x96\xE8\xAF\xB4\xE2\x80\x98I don\xE2\x80\x99t know\xE2\x80\x99\xE3\x80\x82"), reference_width_runs("\xE4\xBB\x96\xE8\xAF\xB4\xE2\x80\x98I don\xE2\x80\x99t know\xE2\x80\x99\xE3\x80\x82")) { panic("width runs sample 4") }
+  if !runs_eq(width_runs("\xE4\xB8\xAD5\xE2\x80\x9910\xE2\x80\x9D\xE6\x96\x87"), reference_width_runs("\xE4\xB8\xAD5\xE2\x80\x9910\xE2\x80\x9D\xE6\x96\x87")) { panic("width runs sample 5") }
+  let st : Array[Int64] = [0x9E3779B97F4A7C15L]
+  for _ in 0..<20000 {
+    let s = mixed_string(st)
+    if !runs_eq(width_runs(s), reference_width_runs(s)) { panic("width runs") }
+    // graphemes against the cluster-by-cluster walk, in UTF-16 and UTF-8 offsets
+    let gs = graphemes(s)
+    let n = utf16::len(s)
+    let walk : Array[Int] = if n == 0 { [] } else { [0] }
+    let mut b = 0
+    while b < n {
+      b = next_grapheme(s, b)
+      walk.push(b)
+    }
+    if !ints_eq(gs, walk) { panic("graphemes") }
+    let g8 = graphemes_utf8(s)
+    if !(g8.length() == gs.length() && (g8.length() == 0 || g8[g8.length() - 1] == s.length())) {
+      panic("graphemes_utf8")
+    }
+  }
+}
+
+test "Bidi with isolates, embeddings, brackets and astral characters" {
+  // FNV-1a over every class, level, paragraph and L1 level, as worked out before this wave.
+  let expected : Array[Int64] = [-4099323801449790377L, 8792092470573519532L, -2664070237842636925L, -7295459699233963945L, 4925818487911998331L, 899313018066979674L]
+  let got : Array[Int64] = []
+  let deep = StringBuilder::new()
+  for _ in 0..<130 { deep.write_string("\xE2\x80\xAB") }
+  deep.write_string("a(\xD8\xA8)\xF0\x9E\xA4\x80\xE2\x81\xA9\n")
+  for s in [
+    "a\xE2\x81\xA7\xD8\xA8(\xD8\xAC)\xE2\x81\xA9 [x] \xF0\x9E\xA4\x80\xE2\x81\xA6)(\xE2\x81\xA9",
+    "\xE2\x80\xAB\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D (\xD7\xA2\xD7\x95\xD7\x9C\xD7\x9D) 123\xE2\x80\xAC \xF0\x90\xA0\x80\xE2\x80\x8D\xF0\x90\xA0\x81",
+    "\xE2\x81\xA8\xD8\xB9\xE2\x81\xA9\xE2\x81\xA8a\xE2\x81\xA9 (1) [2] {3} \xD9\xA1\xD9\xA2.\xD9\xA3",
+    "\xF0\x90\xA4\x80\xCC\x81(\xD8\xA8\xCC\x80)\xD7\x90 \xE2\x8C\xA9x\xE2\x8C\xAA",
+    "\xE2\x80\xAEabc\xE2\x80\xAD(d)\xE2\x80\xAC\xE2\x81\xA9\xE2\x81\xA6\n\xD8\xA7 1 2 %3 $",
+    deep.to_string(),
+  ] {
+    let mut h = 0xcbf29ce484222325L
+    for dir in [-1, 0, 1] {
+      let b = Bidi::new(s, dir=dir)
+      for xs in [b.classes, b.levels, b.para, b.line_levels(0, b.levels.length())] {
+        for i in 0..<xs.length() {
+          h = (h ^ xs[i].to_int64()) * 0x100000001b3L
+        }
+      }
+      h = (h ^ (if b.is_mixed() { 1L } else { 0L })) * 0x100000001b3L
+    }
+    got.push(h)
+  }
+  if !(got.length() == expected.length()) {
+    let sb = StringBuilder::new()
+    for x in got { sb.write_string(x.to_string() + "L, ") }
+    panic("bidi digests " + sb.to_string())
+  }
+  for i in 0..<got.length() {
+    if !(got[i] == expected[i]) { panic("bidi levels changed in sample " + i.to_string()) }
+  }
+}
