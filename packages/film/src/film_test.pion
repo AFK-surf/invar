@@ -3996,3 +3996,163 @@ test "offscreen scroll faults block publication unless explicitly allowed" {
   let _ = remove_file(png)
   let _ = remove_file(mp4)
 }
+
+test "has_live_stream_instance_covers_gpu_layer_textures" {
+  // A `ui::ShaderTarget` (`layer_tex_base + lid`, ids from 4_000_001) or any other GPU layer can change its pixels
+  // while every instance stays the same, so `film` / `preview` must not reuse the last frame over one.
+  let one = fn(tid : Int, kind : Double) -> FixedArray[Float] {
+    let a = FixedArray::make(inst_size, 0.0f)
+    a[5] = kind.to_float()
+    a[20] = tid.to_float()
+    a
+  }
+  film_check(!has_live_stream_instance(one(0, 4.0), 1), "no texture is not live")
+  film_check(!has_live_stream_instance(one(hostapi::stream_tex_base, 4.0), 1), "static atlas ids are not live")
+  film_check(has_live_stream_instance(one(hostapi::stream_tex_base + 1, 4.0), 1), "a stream is live")
+  film_check(has_live_stream_instance(one(hostapi::layer_tex_base + 1, 4.0), 1), "a GPU layer is live")
+  film_check(has_live_stream_instance(one(hostapi::layer_tex_base + 4_000_001, 4.0), 1), "a shader target is live")
+  // A kind 13 head spanning two slots hides a stale layer id in its unwritten placeholder slot.
+  let g = FixedArray::make(2 * inst_size, 0.0f)
+  g[5] = 13.0f
+  g[14] = 2.0f
+  g[inst_size + 20] = (hostapi::layer_tex_base + 4_000_001).to_float()
+  film_check(!has_live_stream_instance(g, 2), "kind == 13 placeholder slots stay skipped")
+}
+
+fn shader_frame_colors() -> Array[(Double, Double, Double)] {
+  [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 1.0, 0.0), (1.0, 1.0, 1.0)]
+}
+
+fn solid_shader() -> ui::CustomShader {
+  match ui::CustomShader::compile(ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return vec4(invar_u(0).xyz, 1.0); }\n")) {
+    Some(s) => s
+    None => panic("solid shader compile failed")
+  }
+}
+
+fn center_rgb(path : String, pw : Int, ph : Int) -> (Int, Int, Int) {
+  let px = decode_png_rgba(path, pw, ph)
+  let _ = remove_file(path)
+  let idx = (ph / 2 * pw + pw / 2) * 4
+  (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+}
+
+fn rgb_near(got : (Int, Int, Int), want : (Double, Double, Double)) -> Bool {
+  let near = fn(a : Int, b : Double) -> Bool {
+    let d = a - (b * 255.0 + 0.5).to_int()
+    d >= -8 && d <= 8
+  }
+  near(got.0, want.0) && near(got.1, want.1) && near(got.2, want.2)
+}
+
+test "film_redraws_shader_target_each_frame_while_instances_stay" {
+  // The tree never changes; only the ShaderTarget's pixels do (one `CustomShader::run` per frame). Every frame's
+  // instances equal the last ones, so only `has_live_stream_instance` keeps `film` from reusing the first frame.
+  host::install()
+  let w = 40.0
+  let h = 40.0
+  let scale = 1.0
+  film_check(init_offscreen(w, h, scale), "init_offscreen")
+  let tgt_ref : signals::Ref[Option[ui::ShaderTarget]] = ui::ref_new(None)
+  let sh_ref : signals::Ref[Option[ui::CustomShader]] = ui::ref_new(None)
+  let build = fn(root : view::View) -> Unit {
+    let tgt = ui::ShaderTarget::new(40, 40)
+    tgt_ref.v = Some(tgt)
+    sh_ref.v = Some(solid_shader())
+    let _ = root.box(fn(img : view::View) -> Unit {
+      let _ = ui::shader_view(img.fill(), tgt)
+    })
+  }
+  let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+  let (tgt, sh) = match (tgt_ref.v, sh_ref.v) {
+    (Some(a), Some(b)) => (a, b)
+    _ => panic("shader target must be built")
+  }
+  let colors = shader_frame_colors()
+  let mut last : FixedArray[Float] = FixedArray::make(0, 0.0f)
+  let mut last_count = -1
+  for k in 0..<colors.length() {
+    let (r, g, b) = colors[k]
+    film_check(sh.run(tgt, uniforms=[r, g, b, 0.0]), "frame \{k} shader run must succeed")
+    t.frame(ms=16.0)
+    let (inst, count) = prepare_metal_instances(t.scene())
+    if k > 0 {
+      film_check(count == last_count && instances_equal(inst, last, count * inst_size), "frame \{k} instances must stay")
+    }
+    film_check(has_live_stream_instance(inst, count), "frame \{k} over a shader target must be drawn again")
+    let path = film_test_tmp("invar_film_shader_frame_\{process_id()}_\{k}.png")
+    film_check(save_snapshot_inst(inst, count, 0.0, 0.0, 0.0, path, transparent=false, async_write=false), "frame \{k} PNG")
+    let got = center_rgb(path, 40, 40)
+    film_check(rgb_near(got, colors[k]), "frame \{k} must show its upload: got (\{got.0},\{got.1},\{got.2})")
+    last = inst
+    last_count = count
+  }
+  t.dispose()
+}
+
+test "film_records_shader_target_updates_with_a_still_tree" {
+  // End to end: `film()` records a tree that never changes over a ShaderTarget repainted every frame. Each frame must
+  // be drawn again (when the reuse ignored GPU layers, only the first was and the film held red throughout).
+  host::install()
+  let colors = shader_frame_colors()
+  let tgt_ref : signals::Ref[Option[ui::ShaderTarget]] = ui::ref_new(None)
+  let sh_ref : signals::Ref[Option[ui::CustomShader]] = ui::ref_new(None)
+  // Red until `Go` is tapped (so the first frame drawn is red), then one colour per frame up to white.
+  let armed = ui::ref_new(false)
+  let frames = ui::ref_new(0)
+  let hook = ui::on_before_frame(fn() -> Unit {
+    match (tgt_ref.v, sh_ref.v) {
+      (Some(tgt), Some(sh)) => {
+        let k = frames.v
+        let (r, g, b) = colors[if k < colors.length() { k } else { colors.length() - 1 }]
+        let _ = sh.run(tgt, uniforms=[r, g, b, 0.0])
+        if armed.v {
+          frames.v = k + 1
+        }
+      }
+      _ => ()
+    }
+  })
+  let mp4_path = film_test_tmp("invar_film_shader_still_\{process_id()}.mp4")
+  let ok = film(
+    fn(root : view::View) -> Unit {
+      let tgt = ui::ShaderTarget::new(40, 40)
+      tgt_ref.v = Some(tgt)
+      sh_ref.v = Some(solid_shader())
+      let _ = root.box(fn(img : view::View) -> Unit {
+        let _ = ui::shader_view(img.fill(), tgt)
+      })
+      let _ = root.box(fn(btn : view::View) -> Unit {
+        let _ = btn
+          .over_xy(0.0, 0.0)
+          .width(40.0)
+          .height(10.0)
+          .words("Go")
+          .on_press(fn() -> Unit { armed.v = true })
+      })
+    },
+    out=mp4_path,
+    w=40.0,
+    h=40.0,
+    scale=1.0,
+    fps=60,
+    script="wait 50\ntap Go\nwait 200",
+  )
+  ui::remove_before_frame(hook)
+  let _ = remove_file(mp4_path)
+  film_check(ok, "film() over a shader target must succeed")
+  film_check(armed.v, "Go must be tapped")
+  film_check(frames.v >= colors.length(), "the hook must paint every colour: \{frames.v} frames")
+  // Every frame samples the shader target, so none may reuse the picture before (only the first was drawn).
+  let asked = film_frames_asked.v
+  let drawn = film_frames_drawn.v
+  film_check(asked >= frames.v && drawn == asked, "every frame must be drawn: \{drawn} of \{asked}")
+  let snap = film_test_tmp("invar_film_shader_still_\{process_id()}.png")
+  let prev_h = hostapi::host()
+  hostapi::set_host(offscreen_native_host(prev_h))
+  let ok_snap = save_snapshot(snap, transparent=false)
+  hostapi::set_host(prev_h)
+  film_check(ok_snap, "save_snapshot after film() must succeed")
+  let got = center_rgb(snap, 40, 40)
+  film_check(rgb_near(got, colors[colors.length() - 1]), "the last frame must show the last colour: got (\{got.0},\{got.1},\{got.2})")
+}
