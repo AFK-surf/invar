@@ -1,0 +1,588 @@
+// A list drawn whole as one (ListRiding) leaves out as it is walked what lies far from what its column shows
+// (zz_invar_list_tree_cull.pion): its group holds only what lies near what shows, the way it scrolls, and what lies in
+// what shows across; what the window shows is drawn instance for instance as with the cull off, as it glides within its
+// band on its header alone, as it is scrolled past it, jumped far, made taller.
+
+import "signals"
+import "view"
+
+let ltc_w : Double = 351.0
+
+let ltc_h : Double = 805.0
+
+fn ltc_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    halt::saying(msg, loc="zz_invar_list_tree_cull_test.pion")
+  }
+}
+
+// (what the last frame draws, its groups drawn out as the host draws them: every instance moved as its headers move it,
+// `all` each one's box (x0, y0, x1, y1); `shown` those meeting the window, their headers' clips and their own, each said
+// by its kind, place, size and colour, in order)
+struct LtcDrawn {
+  all : Array[(Double, Double, Double, Double)]
+  shown : Array[String]
+  // (how many are 40 by 20: a marker's)
+  mut marks : Int
+}
+
+fn ltc_drawn(ww : Double, wh : Double) -> LtcDrawn {
+  let c = g()
+  let d = LtcDrawn::{ all: [], shown: [], marks: 0 }
+  ltc_walk(c.inst, 0, c.ninst, true, 0.0, 0.0, 0.0, 0.0, ww, wh, d, 0)
+  d.shown.sort()
+  d
+}
+
+fn ltc_walk(s : FixedArray[Float], from : Int, count : Int, frame : Bool, ox : Double, oy : Double, c0 : Double, c1 : Double, c2 : Double, c3 : Double, d : LtcDrawn, depth : Int) -> Unit {
+  let len = s.length() / inst_size
+  let mut j = from
+  let mut used = 0
+  while j < len && used < count {
+    let b = j * inst_size
+    let kind = s[b + 5]
+    if kind == 13.0f {
+      let n = s[b + 14].to_double().to_int()
+      let n = if n < 1 { 1 } else { n }
+      let hx = ox + s[b].to_double()
+      let hy = oy + s[b + 1].to_double()
+      let h0 = s[b + 16].to_double()
+      let h1 = s[b + 17].to_double()
+      let h2 = s[b + 18].to_double()
+      let h3 = s[b + 19].to_double()
+      let cut = !(h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0)
+      match ride_groups.get(s[b + 12].to_double().to_int()) {
+        Some(rk) if depth < 8 =>
+        ltc_walk(
+          rk.inst,
+          s[b + 13].to_double().to_int(),
+          n,
+          false,
+          hx,
+          hy,
+          if cut { dmax(c0, h0) } else { c0 },
+          if cut { dmax(c1, h1) } else { c1 },
+          if cut { dmin(c2, h2) } else { c2 },
+          if cut { dmin(c3, h3) } else { c3 },
+          d,
+          depth + 1,
+        )
+        _ => ()
+      }
+      used = used + n
+      j = j + (if frame { n } else { 1 })
+      continue
+    }
+    if kind != 12.0f {
+      let x0 = ox + s[b].to_double()
+      let y0 = oy + s[b + 1].to_double()
+      let x1 = x0 + s[b + 2].to_double()
+      let y1 = y0 + s[b + 3].to_double()
+      d.all.push((dmin(x0, x1), dmin(y0, y1), dmax(x0, x1), dmax(y0, y1)))
+      if (s[b + 2].to_double() - 40.0).abs() < 0.01 && (s[b + 3].to_double() - 20.0).abs() < 0.01 {
+        d.marks = d.marks + 1
+      }
+      let i0 = s[b + 16].to_double()
+      let i1 = s[b + 17].to_double()
+      let i2 = s[b + 18].to_double()
+      let i3 = s[b + 19].to_double()
+      let own = view_clip_said(i0, i1, i2, i3) && !(i0 == 0.0 && i1 == 0.0 && i2 == 0.0 && i3 == 0.0)
+      let k0 = if own { dmax(c0, i0 + ox) } else { c0 }
+      let k1 = if own { dmax(c1, i1 + oy) } else { c1 }
+      let k2 = if own { dmin(c2, i2 + ox) } else { c2 }
+      let k3 = if own { dmin(c3, i3 + oy) } else { c3 }
+      if dmin(x0, x1) < k2 && dmax(x0, x1) > k0 && dmin(y0, y1) < k3 && dmax(y0, y1) > k1 {
+        let col = (s[b + 8].to_double() * 255.0).round().to_int() * 16777216 +
+        (s[b + 9].to_double() * 255.0).round().to_int() * 65536 +
+        (s[b + 10].to_double() * 255.0).round().to_int() * 256 +
+        (s[b + 11].to_double() * 255.0).round().to_int()
+        let r = fn(v : Double) { (v * 100.0).round().to_int() }
+        d.shown.push("\{kind} \{r(x0)} \{r(y0)} \{r(x1)} \{r(y1)} \{col} \{s[b + 20]}")
+      }
+    }
+    used = used + 1
+    j = j + 1
+  }
+}
+
+// (a long column of messages, each a rounded bubble of words, `rows` of them, `tall` points tall; `side`: every third
+// row holding a strip beside it laid out off the window to the left and to the right, each cut to itself; `void`: every
+// row holding a box cut to no height with words and a bar in it; `focus`: a field at its top)
+fn ltc_chat(root : view::View, scroll : view::Scroll, rows : Int, side : Bool, void : Bool, focus : Option[Field], tall : signals::Signal[Double]) -> Unit {
+  root.fill().ground(0xFFFFFFFFL)
+  root.box(fn(top : view::View) {
+    top.width(ltc_w).height(fn() { Some(tall.get()) }).shrink(0.0)
+    top.scrolls(scroll, fn(held : view::View) {
+      held.as_col().pad(8.0).gap(6.0)
+      match focus {
+        Some(f) => field(held, f, label="Note", max_lines=1) |> ignore
+        Option::None => ()
+      }
+      for i in 0..<rows {
+        held.box(fn(row : view::View) {
+          row.height(42.0).shrink(0.0).as_row()
+          row.box(fn(m : view::View) {
+            m.ground(if i % 2 == 0 { 0xF2F2F7FFL } else { 0x0A84FFFFL }).radius(14.0).pad(10.0).words("Message \{i} of the chat")
+          })
+          if side && i % 3 == 0 {
+            row.box(fn(l : view::View) {
+              l.over(true, edges=(Some(-700.0), Some(0.0), Option::None, Option::None)).width(300.0).height(40.0).clips(true)
+              l.box(fn(x : view::View) { x.size(280.0, 30.0).ground(0xFF3B30FFL).words("left \{i}") })
+            })
+            row.box(fn(r : view::View) {
+              r.over(true, edges=(Some(800.0), Some(0.0), Option::None, Option::None)).width(300.0).height(40.0).clips(true)
+              r.box(fn(x : view::View) { x.size(280.0, 30.0).ground(0x34C759FFL).words("right \{i}") })
+            })
+          }
+          if void {
+            row.box(fn(z : view::View) {
+              z.width(120.0).height(0.0).shrink(0.0).clips(true)
+              z.box(fn(x : view::View) { x.size(100.0, 20.0).ground(0xFF9500FFL).words("hidden \{i}") })
+            })
+          }
+        })
+      }
+    })
+  })
+}
+
+// (a long row of cards scrolled across, each a rounded card of words)
+fn ltc_row(root : view::View, scroll : view::Scroll) -> Unit {
+  root.fill().ground(0xFFFFFFFFL)
+  root.box(fn(top : view::View) {
+    top.width(ltc_w).height(200.0).shrink(0.0)
+    top.scrolls(scroll, fades=false, fn(held : view::View) {
+      held.as_row().pad(8.0).gap(6.0)
+      for i in 0..<60 {
+        held.box(fn(card : view::View) {
+          card.width(90.0).height(160.0).shrink(0.0).ground(if i % 2 == 0 { 0xF2F2F7FFL } else { 0x0A84FFFFL }).radius(14.0).pad(10.0)
+          card.words("Card \{i}")
+        })
+      }
+    })
+  })
+}
+
+struct LtcRun {
+  shown : Array[Array[String]]
+  all : Array[Array[(Double, Double, Double, Double)]]
+  walked : Array[Int]
+  left : Int
+  passed : Int
+}
+
+// (the chat, or the row of cards (`across`), put at each offset of `steps` in turn, a frame each; its column
+// `short` points tall first and the window's height from step `tall_at` on)
+fn ltc_run(cull : Bool, looks : Bool, steps : Array[Double], across~ : Bool = false, side~ : Bool = false, void~ : Bool = false, focus~ : Bool = false, short~ : Double = ltc_h, tall_at~ : Int = -1, list_only~ : Bool = false) -> LtcRun {
+  // (`list_only`: the cull on but the list's cut off, as before it; set once the Tester puts its switches back)
+  set_view_cull_enabled(cull || list_only)
+  let scroll = if across { view::Scroll::across() } else { view::Scroll::list() }
+  let tall = signals::signal(short)
+  let f = if focus { Some(Field::new(text="draft")) } else { Option::None }
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  list_tree_cull_enabled.v = !list_only
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(looks)
+  set_view_app(fn(root : view::View) {
+    if across {
+      ltc_row(root, scroll)
+    } else {
+      ltc_chat(root, scroll, 60, side, void, f, tall)
+    }
+  })
+  t.draw()
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  let left0 = list_cull_left.v
+  let passed0 = list_cull_passed.v
+  let run = LtcRun::{ shown: [], all: [], walked: [], left: 0, passed: 0 }
+  let mut at = 48.0
+  for i in 0..<steps.length() {
+    if i == tall_at {
+      tall.set(ltc_h)
+    }
+    scroll.put(steps[i])
+    let w0 = paint_nodes_walked.v
+    t.frame_at(at)
+    at = at + 16.0
+    run.walked.push(paint_nodes_walked.v - w0)
+    let d = ltc_drawn(ltc_w, ltc_h)
+    run.shown.push(d.shown)
+    run.all.push(d.all)
+  }
+  let run = LtcRun::{ ..run, left: list_cull_left.v - left0, passed: list_cull_passed.v - passed0 }
+  t.dispose()
+  set_view_cull_enabled(true)
+  list_tree_cull_enabled.v = true
+  run
+}
+
+fn ltc_ints(a : Array[Int]) -> String {
+  let mut out = ""
+  for v in a {
+    out = out + " \{v}"
+  }
+  out
+}
+
+// (what each step shows the same, instance for instance, culled and drawn whole)
+fn ltc_same(a : LtcRun, b : LtcRun, what : String) -> Unit {
+  ltc_check(a.shown.length() == b.shown.length(), "\{what}: as many steps")
+  for i in 0..<a.shown.length() {
+    let x = a.shown[i]
+    let y = b.shown[i]
+    if x != y {
+      let mut only_a = 0
+      let mut only_b = 0
+      let mut first = ""
+      for e in x {
+        if !y.contains(e) {
+          only_a = only_a + 1
+          if first == "" {
+            first = "culled draws " + e
+          }
+        }
+      }
+      for e in y {
+        if !x.contains(e) {
+          only_b = only_b + 1
+          if first == "" {
+            first = "culled misses " + e
+          }
+        }
+      }
+      ltc_check(false, "\{what}: step \{i} shows otherwise than drawn whole: \{x.length()} vs \{y.length()}, \{only_a} only culled, \{only_b} only whole; \{first}")
+    }
+  }
+}
+
+// (how many of what step `i` draws lie more than `past` points beyond the window, down or across)
+fn ltc_far(r : LtcRun, i : Int, past : Double, across : Bool) -> Int {
+  let mut n = 0
+  for q in r.all[i] {
+    let (x0, y0, x1, y1) = q
+    if (if across { x1 < -past || x0 > ltc_w + past } else { y1 < -past || y0 > ltc_h + past }) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+// (summed over the steps)
+fn ltc_far_all(r : LtcRun, past : Double, across : Bool) -> Int {
+  let mut n = 0
+  for i in 0..<r.all.length() {
+    n = n + ltc_far(r, i, past, across)
+  }
+  n
+}
+
+// (a jump, glides within the band, past it, a jump far down and back, to the top)
+let ltc_steps : Array[Double] = [0.0, 600.0, 612.0, 630.0, 660.0, 700.0, 760.0, 860.0, 1000.0, 1800.0, 1795.0, 300.0, 40.0, 0.0]
+
+// (the band kept round what shows a list's column 805 points tall: a quarter of it, a row and the cull's room more)
+let ltc_band : Double = 201.25 + 42.0 + 6.0 + 4.0
+
+test "list tree cull: a long chat column's group holds what lies near what shows, drawn as drawn whole" {
+  for looks in [false, true] {
+    let on = ltc_run(true, looks, ltc_steps)
+    let off = ltc_run(false, looks, ltc_steps)
+    ltc_same(on, off, "looks \{looks}")
+    ltc_same(on, ltc_run(false, looks, ltc_steps, list_only=true), "as before the list's cut, looks \{looks}")
+    ltc_check(on.left + on.passed > 0, "looks \{looks}: the list left out what lay far: \{on.left} nodes, \{on.passed} passed over")
+    for i in 0..<on.all.length() {
+      // (painted at this step: nothing past the band; glided on its header since: no further than the band again)
+      let painted = on.walked[i] > 20
+      let far = ltc_far(on, i, if painted { ltc_band } else { 2.0 * ltc_band }, false)
+      ltc_check(far == 0, "looks \{looks}: step \{i} (painted \{painted}) draws \{far} past its band; walked\{ltc_ints(on.walked)}")
+    }
+    ltc_check(ltc_far_all(off, ltc_band * 2.0, false) > 0, "looks \{looks}: drawn whole, what lies far is drawn")
+    if !looks {
+      // (612 to 760 glided on its header alone, its rows not walked again; 860 past its band painted anew)
+      ltc_check(on.walked[2] == 0 && on.walked[3] == 0 && on.walked[4] == 0 && on.walked[5] == 0 && on.walked[7] > 20, "glides within its band unpainted, painted past it: walked\{ltc_ints(on.walked)}")
+    }
+  }
+}
+
+test "list tree cull: a column made taller shows what it left out below as drawn whole" {
+  let steps = [0.0, 400.0, 410.0, 410.0, 420.0, 1200.0, 1210.0]
+  for looks in [false, true] {
+    let on = ltc_run(true, looks, steps, short=600.0, tall_at=3)
+    let off = ltc_run(false, looks, steps, short=600.0, tall_at=3)
+    ltc_same(on, off, "made taller, looks \{looks}")
+    ltc_check(on.left + on.passed > 0, "made taller: the list left out what lay far")
+  }
+}
+
+test "list tree cull: strips laid out beside a column off the window across draw nothing" {
+  let steps = [0.0, 300.0, 320.0, 900.0, 0.0]
+  for looks in [false, true] {
+    let on = ltc_run(true, looks, steps, side=true)
+    let off = ltc_run(false, looks, steps, side=true)
+    ltc_same(on, off, "side strips, looks \{looks}")
+    let mut on_across = 0
+    let mut off_across = 0
+    for i in 0..<steps.length() {
+      on_across = on_across + ltc_far(on, i, 4.0, true)
+      off_across = off_across + ltc_far(off, i, 4.0, true)
+    }
+    ltc_check(on_across == 0 && off_across > 0, "looks \{looks}: drawn off the window across, culled \{on_across}, whole \{off_across}")
+  }
+}
+
+test "list tree cull: a list's cut scrolled across keeps what lies near what shows across" {
+  // (only a column's scroll down moves by its offset alone now (a row's across is drawn anew); its cut the same turned:
+  // a row clipped to 20..331 by 0..200 in a 351 by 805 window, drawn moved left 900: its band the least, 128)
+  let c = list_cull_new([20.0, 0.0, 331.0, 200.0], -900.0, 0.0, 351.0, 805.0, true)
+  ltc_check(c.on && c.across, "made")
+  ltc_check(c.side(1000.0, 10.0, 1090.0, 170.0, true) < 0, "what shows kept")
+  ltc_check(c.side(1300.0, 10.0, 1390.0, 170.0, true) < 0, "within the band past its right kept")
+  let right = c.side(1400.0, 10.0, 1490.0, 170.0, true)
+  ltc_check(right == 1, "past the band right: across, the clip's, high side: \{right}")
+  let below = c.side(1000.0, 300.0, 1090.0, 400.0, true)
+  ltc_check(below == 5, "off its clip down: down first, the clip's, high side: \{below}")
+  c.note(right, 1400.0, 10.0, 1490.0, 170.0)
+  ltc_check(list_cull_clear(c.out, -900.0, 0.0, 20.0, 0.0, 331.0, 200.0, 351.0, 805.0), "unseen where drawn")
+  ltc_check(!list_cull_clear(c.out, -1070.0, 0.0, 20.0, 0.0, 331.0, 200.0, 351.0, 805.0), "scrolled on till it nears the clip's right")
+  // (the column's band told how far it may scroll: from a header moving it by -900, at an offset of -900)
+  list_cull_bands.clear()
+  let lh = ListHead::{ at: 0, head: FixedArray::make(inst_size, 0.0f), loose_moves: -1, loose_clip: [], id: view::NodeId::{ at: 7, gen: 1 }, bx: 0.0, by: 0.0, ax: 0.0, ay: 0.0, applied_x: 0.0, applied_y: 0.0, s: 1.0, lent: false }
+  ltc_check(list_cull_band_hold(lh, true, c.out, -900.0, -900.0, [20.0, 0.0, 331.0, 200.0], 351.0, 805.0), "held")
+  ltc_check(list_cull_bands.length() == 1 && list_cull_bands[0].across && list_cull_bands[0].min_shift == 331.0 + 4.0 - 1400.0 && list_cull_bands[0].max_shift >= 1.0e29, "its band: as far as what lay right may come to the clip's right")
+  list_cull_bands.clear()
+}
+
+// (instances of the last steps drawn in a clip said on every side and empty)
+fn ltc_void_drawn() -> Int {
+  let c = g()
+  let mut n = 0
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    let i0 = c.inst[b + 16].to_double()
+    let i1 = c.inst[b + 17].to_double()
+    let i2 = c.inst[b + 18].to_double()
+    let i3 = c.inst[b + 19].to_double()
+    if c.inst[b + 5] != 13.0f && view_clip_said(i0, i1, i2, i3) && (i2 <= i0 || i3 <= i1) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+test "list tree cull: what is drawn in a clip of no height leaves nothing in the list's group" {
+  let steps = [0.0, 200.0, 0.0]
+  for looks in [false, true] {
+    let on = ltc_run(true, looks, steps, void=true)
+    let off = ltc_run(false, looks, steps, void=true)
+    ltc_same(on, off, "void, looks \{looks}")
+    // (each step's groups drawn out: what lies in an empty clip counted by what shows nothing, so asked of the groups)
+    let mut on_void = 0
+    let mut off_void = 0
+    for i in 0..<steps.length() {
+      on_void = on_void + on.all[i].length()
+      off_void = off_void + off.all[i].length()
+    }
+    ltc_check(on_void < off_void, "looks \{looks}: fewer drawn with the cull: \{on_void} of \{off_void}")
+  }
+  // (outside any list: nothing drawn in it at all)
+  set_view_cull_enabled(true)
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(z : view::View) {
+      z.width(120.0).height(0.0).shrink(0.0).clips(true)
+      z.box(fn(x : view::View) { x.size(100.0, 20.0).ground(0xFF9500FFL).words("hidden") })
+    })
+  }, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  let void = ltc_void_drawn()
+  t.dispose()
+  ltc_check(void == 0, "nothing drawn in a clip of no height: \{void}")
+}
+
+// (pictures asked for, a picture in a box `h` high cut to itself at the top of a list)
+fn ltc_loads(h : Double, cull : Bool) -> Int {
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(top : view::View) {
+      top.fill()
+      top.scrolls(view::Scroll::list(), fn(held : view::View) {
+        held.as_col()
+        held.box(fn(b : view::View) {
+          b.width(200.0).height(h).shrink(0.0).clips(true)
+          b.box(fn(p : view::View) { p.width(180.0).height(120.0).image(Some(("ltc/grown.png", "", 0))) })
+        })
+        for i in 0..<40 {
+          held.box(fn(row : view::View) { row.height(44.0).shrink(0.0).words("Row \{i}") })
+        }
+      })
+    })
+  }, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  t.add_image("ltc/grown.png", 360, 240)
+  list_tree_cull_enabled.v = cull
+  t.check_looks(false)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  t.frame_at(48.0)
+  let asked = t.image_loads().length()
+  t.dispose()
+  list_tree_cull_enabled.v = true
+  asked
+}
+
+test "list tree cull: a picture in a box cut to no height in a list is asked for as before" {
+  for h in [0.0, 130.0] {
+    let on = ltc_loads(h, true)
+    let off = ltc_loads(h, false)
+    ltc_check(on == off, "a box \{h} high: asked \{on} times, \{off} without the list's cut")
+  }
+  ltc_check(ltc_loads(130.0, true) == 1, "one in sight asked for")
+}
+
+test "list tree cull: a list holding a field leaves nothing out" {
+  let steps = [0.0, 600.0, 0.0]
+  let on = ltc_run(true, false, steps, focus=true)
+  let off = ltc_run(false, false, steps, focus=true)
+  ltc_same(on, off, "a field")
+  ltc_check(on.left == 0 && on.passed == 0, "nothing left out: \{on.left} nodes, \{on.passed} passed over")
+}
+
+test "list tree cull: a list's cut keeps what lies near what shows and notes how far in what it leaves reaches" {
+  // (a column clipped to 0..351 by 100..700 in a 351 by 805 window, drawn moved up 1000: its band a quarter of 600)
+  let hc : FixedArray[Double] = [0.0, 100.0, 351.0, 700.0]
+  let c = list_cull_new(hc, 0.0, -1000.0, 351.0, 805.0, false)
+  ltc_check(c.on && !c.across, "made")
+  // (in what shows, in the band below it, past it below, past it above, off the window across)
+  ltc_check(c.side(10.0, 1200.0, 100.0, 1240.0, true) < 0, "what shows kept")
+  ltc_check(c.side(10.0, 1800.0, 100.0, 1840.0, true) < 0, "within the band below kept")
+  let below = c.side(10.0, 2000.0, 100.0, 2040.0, true)
+  ltc_check(below == 5, "past the band below: down, the clip's, high side: \{below}")
+  let above = c.side(10.0, 600.0, 100.0, 640.0, true)
+  ltc_check(above == 4, "past the band above: down, the clip's, low side: \{above}")
+  let right = c.side(400.0, 1200.0, 500.0, 1240.0, true)
+  ltc_check(right == 1, "off it across: across first, the clip's, high side: \{right}")
+  c.note(below, 10.0, 2000.0, 100.0, 2040.0)
+  c.note(above, 10.0, 600.0, 100.0, 640.0)
+  ltc_check(c.any && c.out[5] == 2000.0 && c.out[4] == 640.0, "how far in each reaches")
+  // (moved as drawn: clear; moved 1300 more down, what lay below shows... no, what lay above nears its clip's top)
+  ltc_check(list_cull_clear(c.out, 0.0, -1000.0, 0.0, 100.0, 351.0, 700.0, 351.0, 805.0), "unseen where drawn")
+  ltc_check(!list_cull_clear(c.out, 0.0, -540.0, 0.0, 100.0, 351.0, 700.0, 351.0, 805.0), "what lay above reaches its clip's top")
+  ltc_check(!list_cull_clear(c.out, 0.0, -1300.0, 0.0, 100.0, 351.0, 700.0, 351.0, 805.0), "what lay below reaches its clip's foot")
+  ltc_check(!list_cull_clear(c.out, 0.0, -1000.0, 0.0, 100.0, 351.0, 1.0e9, 351.0, 805.0), "a clip not said: not clear")
+  // (an empty clip that stays so as it moves)
+  push_clip(10.0, 10.0, -5.0, 20.0)
+  ltc_check(list_cull_clip_void(clip_top()), "a clip turned inside out is empty")
+  pop_clip()
+  push_clip(10.0, 10.0, 20.0, 20.0)
+  ltc_check(!list_cull_clip_void(clip_top()), "a clip of some size is not")
+  pop_clip()
+}
+
+// (a long column beside what makes the tree's paint careful elsewhere: a panel cut out of, a column of its own with a
+// header held at its top, a mark cycling; `inside`: the header held at the top of the long column itself)
+fn ltc_beside(inside : Bool) -> Int {
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  t.check_looks(false)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(cut : view::View) {
+      cut.over(true, edges=(Some(0.0), Some(700.0), Option::None, Option::None)).size(120.0, 60.0)
+      cut.clip_out(Some((10.0, 10.0, 40.0, 20.0, 6.0)))
+      cut.box(fn(x : view::View) { x.size(120.0, 60.0).ground(0x34C759FFL) })
+    })
+    root.box(fn(side : view::View) {
+      side.over(true, edges=(Some(200.0), Some(700.0), Option::None, Option::None)).size(140.0, 100.0)
+      side.scrolls(view::Scroll::new(), fn(held : view::View) {
+        held.as_col()
+        held.box(fn(h : view::View) { h.size(140.0, 24.0).shrink(0.0).ground(0xDDE3EAFFL).sticky(Some(0.0)) })
+        for i in 0..<10 {
+          held.box(fn(r : view::View) { r.size(140.0, 30.0).shrink(0.0).words("Side \{i}") })
+        }
+      })
+    })
+    root.box(fn(mark : view::View) {
+      mark.over(true, edges=(Some(330.0), Some(10.0), Option::None, Option::None)).size(16.0, 16.0).ground(0xFF8800FFL)
+      cycle_look(mark, 800.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true)
+    })
+    root.box(fn(top : view::View) {
+      top.width(ltc_w).height(600.0).shrink(0.0)
+      top.scrolls(scroll, fn(held : view::View) {
+        held.as_col().pad(8.0).gap(6.0)
+        if inside {
+          held.box(fn(h : view::View) { h.size(300.0, 24.0).shrink(0.0).ground(0xDDE3EAFFL).sticky(Some(0.0)) })
+        }
+        for i in 0..<60 {
+          held.box(fn(row : view::View) {
+            row.height(42.0).shrink(0.0).ground(0xF2F2F7FFL).radius(14.0).pad(10.0).words("Message \{i}")
+          })
+        }
+      })
+    })
+  })
+  t.draw()
+  t.frame_at(16.0)
+  let n0 = list_cull_left.v + list_cull_passed.v
+  let mut at = 32.0
+  for off in [0.0, 600.0, 1400.0, 0.0] {
+    scroll.put(off)
+    t.frame_at(at)
+    at = at + 16.0
+  }
+  let n = list_cull_left.v + list_cull_passed.v - n0
+  t.dispose()
+  n
+}
+
+test "list tree cull: what is cut out of, held at a top or cycling beside a list leaves it cut" {
+  let beside = ltc_beside(false)
+  ltc_check(beside > 0, "the list beside them left out what lay far: \{beside}")
+  let inside = ltc_beside(true)
+  ltc_check(inside == 0, "the list holding a header held at its top left out nothing: \{inside}")
+}
+
+// (a field and a node with a look of its own in a box cut to no height at the top of a list: how many instances the frame draws and how
+// many looks it works out, the list's cut on or off)
+fn ltc_held_void(cut : Bool, with_field : Bool) -> (Int, Int) {
+  let f = Field::new(text="draft")
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(top : view::View) {
+      top.fill()
+      top.scrolls(view::Scroll::list(), fn(held : view::View) {
+        held.as_col()
+        held.box(fn(z : view::View) {
+          z.width(200.0).height(0.0).shrink(0.0).clips(true)
+          if with_field {
+            field(z, f, label="Hidden note", max_lines=1) |> ignore
+          }
+          z.box(fn(m : view::View) {
+            m.size(40.0, 20.0).ground(0xFF8800FFL).visual_look(alpha_only=true, fn(now) { (0.5 + 0.25 * (now / 1000.0).sin(), 0.0, 0.0, -1.0) })
+            |> ignore
+          })
+        })
+        for i in 0..<20 {
+          held.box(fn(row : view::View) { row.height(44.0).shrink(0.0).words("Row \{i}") })
+        }
+      })
+    })
+  }, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  list_tree_cull_enabled.v = cut
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  let n = (ltc_drawn(ltc_w, ltc_h).marks, node_looks.length() + list_folded_node_looks.length())
+  t.dispose()
+  n
+}
+
+test "list tree cull: a field and a look in a clip of no height keep going" {
+  // (what goes on off the window (a field's caret, a look worked out each frame) never left out as drawn in an empty clip)
+  for with_field in [false, true] {
+    let on = ltc_held_void(true, with_field)
+    let off = ltc_held_void(false, with_field)
+    ltc_check(on.0 == off.0 && on.1 == off.1, "field \{with_field}: drawn and looked at as without the cut: \{on.0} vs \{off.0} marks, \{on.1} vs \{off.1} looks")
+  }
+}

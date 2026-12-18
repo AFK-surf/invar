@@ -69,6 +69,8 @@ fn vbr_sentinels_intact() -> Bool {
   r.nodes == 0 &&
   r.scrims == 0 &&
   r.moves_union == 0 &&
+  physical_equal(r.cull_out, empty_ride_doubles) &&
+  physical_equal(r.cut_across, empty_ride_doubles) &&
   empty_ride_ints.is_empty() &&
   empty_ride_doubles.is_empty() &&
   empty_ride_spots.is_empty()
@@ -183,8 +185,10 @@ test "view block ride compact: 13 words in ViewBlock, 17 in RideKept, every one 
     nodes: 0,
     scrims: 0,
     moves_union: 0,
+    cull_out: empty_ride_doubles,
+    cut_across: empty_ride_doubles,
   }
-  vbr_check(r.out == no_ride_kept_extra.out, "nineteen in a row kept's extra part")
+  vbr_check(r.out == no_ride_kept_extra.out, "twenty-one in a row kept's extra part")
   vbr_check(vbr_sentinels_intact(), "the shared parts hold their defaults")
 }
 

@@ -128,6 +128,8 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   let keep_glyph_atlas = keep_glyph_atlas.unwrap_or(false)
   // (the fake host's pointer and controllers of the run before: fake_host.pion)
   fake_pointer_reset()
+  // (lists' cut as they are walked on, as a run begins: zz_invar_list_tree_cull.pion)
+  list_tree_cull_enabled.v = true
   // (what the run before's last frame handed its host, let go: frame_watch.pion)
   head_drive_reset()
   // (the run before's idle work let go: when_idle.pion)

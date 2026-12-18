@@ -145,6 +145,23 @@ test "node_look_scrollbar_fade_in_hold_out_zero_view_paint" {
   t.dispose()
 }
 
+// (a wheel of `first`, then five of `step`, each checked to be the frame's looks alone, painting nothing)
+fn nl_scroll_fade_alone(t : Tester, first : Double, step : Double, what : String) -> Unit {
+  t.wheel(200.0, 160.0, first)
+  let mut looks_hits = 0
+  for _ in 0..<5 {
+    let before = t.looks_alone()
+    view_paint_work_reset()
+    t.wheel(200.0, 160.0, step)
+    let w = view_paint_work_now()
+    if t.looks_alone() > before {
+      looks_hits = looks_hits + 1
+    }
+    nl_check(w.made == 0 && w.copied == 0, "\{what}: concurrent scroll+fade must do 0 view_paint (made=\{w.made}, copied=\{w.copied})")
+  }
+  nl_check(looks_hits == 5, "\{what}: all 5 concurrent scroll+fade frames must use looks_alone (got \{looks_hits})")
+}
+
 test "node_look_scrollbar_concurrent_scroll_and_fade" {
   set_reduced_motion(Some(false))
   let s = view::Scroll::list()
@@ -155,19 +172,25 @@ test "node_look_scrollbar_concurrent_scroll_and_fade" {
 
   // Continuous wheel scrolling during fade-in: both list_looks (offset) and node_looks (alpha) run together.
   // Tester::check_looks(true) compares every looks_alone frame field-by-field against full repaint!
-  t.wheel(200.0, 160.0, 80.0)
-  let mut looks_hits = 0
-  for _ in 0..<5 {
-    let before = t.looks_alone()
-    view_paint_work_reset()
-    t.wheel(200.0, 160.0, 40.0)
-    let w = view_paint_work_now()
-    if t.looks_alone() > before {
-      looks_hits = looks_hits + 1
-    }
-    nl_check(w.made == 0 && w.copied == 0, "concurrent scroll+fade must do 0 view_paint (made=\{w.made}, copied=\{w.copied})")
-  }
-  nl_check(looks_hits == 5, "all 5 concurrent scroll+fade frames must use looks_alone (got \{looks_hits})")
+  // (120 points in all: within the band of 128 its list's cut keeps round what a column 320 points tall shows, past
+  // which what was left out is painted anew: zz_invar_list_tree_cull_test.pion)
+  nl_scroll_fade_alone(t, 40.0, 16.0, "within the band")
+  set_reduced_motion(None)
+  t.dispose()
+}
+
+test "node_look_scrollbar_concurrent_scroll_and_fade past the band" {
+  set_reduced_motion(Some(false))
+  let s = view::Scroll::list()
+  let t = nl_make_scroller(s)
+  t.check_looks(true)
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  // (on 400 points at once, past the band: painted anew once round where it is then; scrolled on within the new band,
+  // its looks alone again)
+  t.wheel(200.0, 160.0, 400.0)
+  t.frame(ms=16.0)
+  nl_scroll_fade_alone(t, 40.0, 16.0, "past the band, then within it")
   set_reduced_motion(None)
   t.dispose()
 }

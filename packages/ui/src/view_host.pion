@@ -4201,6 +4201,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let win_h = if win_cut { self.height } else { 0.0 }
   ride_win[0] = win_w
   ride_win[1] = win_h
+  // (lists left out far from what their columns show as they are walked, where the window may be cut to; what each
+  // list holds asked of it alone (lc_ok), each node as it is come to; zz_invar_list_tree_cull.pion)
+  let list_cull_ok = win_cut && list_tree_cull_enabled.v
+  list_cull_win[0] = if list_cull_ok { win_w } else { 0.0 }
+  list_cull_win[1] = if list_cull_ok { win_h } else { 0.0 }
+  // (and passed over with all it holds only where nothing in the tree flies, scatters or turns in perspective out of
+  // the clip that holds it)
+  let list_cull_sub_ok = !tree.flies_now() && !has_particles && !has_perspectives && !has_perspective_strips
   // (the glass captures made before the walk, and whether any node was drawn in a clip reaching past the window's
   // edge: either, and what lies wholly off the window is left out once the frame is drawn, view_drop_off_window_insts)
   let glass_run_at = glass_paint.run
@@ -4431,11 +4439,27 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         view_skip_spoil()
         return true
       }
-      match (if in_unsnapped_scope { Option::None } else { self.list_kept_for_at(tree, cid, x, y, a, ux, uy, s, sdx, sdy) }) {
+      // (one scrolled one way alone by its column's scroll, its clip and its rows' places told it alone: what lies far
+      // from what it shows left out as it is walked, ListCull)
+      let lc_across = tree.scroll_off_across(cid)
+      let lc_ok = !in_unsnapped_scope &&
+      list_cull_win[0] > 0.0 &&
+      occlude_ord.v < 0 &&
+      (st.rare_open & (rm_window_cull_block | rm_cull_block)) == 0 &&
+      lc_across is Some(_) &&
+      tree.scroll_off_slides(cid) == Some(false) &&
+      !(has_nav_clips && nav_clips.get(cid) is Some(_)) &&
+      !(has_nav_veils && nav_veil_looks.contains(cid)) &&
+      !list_needs_coordinates(tree, cid) &&
+      !list_has_source(tree, cid) &&
+      // (nothing held at a top in it: moved by its offset as it is drawn)
+      !(tree_sticks && tree.has_sticky_in(cid))
+      let lc_row = lc_across == Some(true)
+      match (if in_unsnapped_scope { Option::None } else { self.list_kept_for_at(tree, cid, x, y, a, ux, uy, s, sdx, sdy, cull_ok=lc_ok) }) {
         Some(k) => {
           let at = cs.length() - clip_n
           let hc = collections::fixed_array_makei(4, fn(j) { cs[at + j] })
-          self.list_again(k, cid, (x - k.x) - k.ax(), (y - k.y) - k.ay(), s, sdx, sdy, hc)
+          self.list_again(k, cid, (x - k.x) - k.ax(), (y - k.y) - k.ay(), s, sdx, sdy, hc, across=lc_row, col=tree.scroll_off_by(cid))
           view_paint_work.copied = view_paint_work.copied + k.nodes()
           // what it holds drawn as kept, its extent not measured (zz_invar_view_skip.pion)
           view_skip_spoil()
@@ -4446,7 +4470,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let ay = if in_unsnapped_scope { 0.0 } else { list_anchor(sdy) }
           let c0 = clipping.length()
           let r0 = ring_buf.ids.length()
-          self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, c0, r0)
+          self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, c0, r0, cull=lc_ok, across=lc_row, ww=win_w, wh=win_h)
           list_now = list_riding.v
           // (a sliding page's list: its size told to its end, where it may be held as its picture)
           if has_nav_veils && npl_walk >= 0 && !in_unsnapped_scope && nav_veil_looks.contains(cid) {
@@ -4542,6 +4566,78 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if s != 0.0 {
         pcw = pw / s
       }
+    }
+    // (in a list leaving out what lies far from what its column shows (ListCull): its box asked against the list's cut.
+    // One that clips all it holds, wholly outside it and not near enough to what shows for its pictures to be asked
+    // ahead, passed over with all it holds; else what it draws itself left out (`list_off`, the cull below). Never what
+    // moves or shows what it draws elsewhere (view_off_window_held), cycles, nor while a glass may yet take what is drawn
+    // next as its own)
+    let mut lc_here = false
+    let mut list_off = -1
+    let mut list_near = true
+    let mut lb0 = 0.0
+    let mut lb1 = 0.0
+    let mut lb2 = 0.0
+    let mut lb3 = 0.0
+    match list_now {
+      Some(l) if l.cull.on &&
+      !l.spoiled &&
+      cid != l.id &&
+      !cycle_mark &&
+      !hosted &&
+      bones == 0L &&
+      // (nor what is drawn elsewhere than where it is laid out: on a flight, scattered, turned in perspective)
+      (pflags & view::PAINT_LIFT) == 0 &&
+      !(has_particles && tree.lift_particle_of(cid) is Some(_)) &&
+      !(has_perspectives && perspective_node_active(tree_phys_id, cid)) &&
+      !(has_perspective_strips && perspective_strip_has(tree_phys_id, cid)) &&
+      (st.rare_open & (rm_window_cull_block | rm_cull_block)) == 0 &&
+      lens_open.is_empty() &&
+      !glass_share_open() &&
+      !view_off_window_held(tree, cid, p.has_words_or_runs || p.has_words_drawn) => {
+        lc_here = true
+        // (what draws nothing past its own box, as off_view has it: asked against what the window shows as well)
+        let seen_ok = !p.has_glass &&
+        !p.has_extra_draw &&
+        (pflags & view::PAINT_GROUND_DRAWN) == 0 &&
+        ((p.clips_self && p.clips_way == 0) || (!p.has_words_or_runs && !p.has_words_drawn))
+        // (what clips all it holds to its box both ways, drawing nothing of its own past it nor apart from the order)
+        let sub = list_cull_sub_ok &&
+        (p.clips || p.clips_self) &&
+        p.clips_way == 0 &&
+        (pflags & view_skip_flags) == 0 &&
+        !p.has_glass &&
+        !p.adaptive_ink &&
+        p.bones == 0L &&
+        p.blur <= 0.0 &&
+        p.ring_w == 0.0 &&
+        p.halo_w <= 0.0 &&
+        !(has_tree_scrims && tree.scrim_of(cid)) &&
+        nav_clip is None &&
+        nav_veil is None
+        let clip_h = if sub && p.clips && !p.clips_self { dmax(0.0, ch + tree.clips_past_of(cid)) * s } else { 0.0 }
+        if list_cull_box_of(p, x, y, s, px0, px0 + pw, clip_h) {
+          let b = list_cull_box
+          lb0 = b[0]
+          lb1 = b[1]
+          lb2 = b[2]
+          lb3 = b[3]
+          let at = l.cull.side(lb0, lb1, lb2, lb3, seen_ok)
+          if at >= 0 {
+            list_near = l.cull.near(lb0, lb1, lb2, lb3, s)
+            if sub && !list_near {
+              l.cull.note(at, lb0, lb1, lb2, lb3)
+              l.cull.leave(at)
+              // (what it holds not measured: zz_invar_view_skip.pion)
+              view_skip_spoil()
+              list_cull_passed.v = list_cull_passed.v + 1
+              return true
+            }
+            list_off = at
+          }
+        }
+      }
+      _ => ()
     }
     let off_window = node_off_window(px0, y, pw, ch * s, self.width, self.height) &&
     view_cull_enabled.v &&
@@ -4688,6 +4784,28 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       if row || holder {
         match self.ride_kept_for_at(tree, cid, hosted, x, y, a, s, ux, uy) {
           Some(k) => {
+            // (a row kept lying wholly outside its list's cut where it would be drawn again, and not near enough to what
+            // shows for its pictures to be asked ahead: passed over with all it holds, ListCull)
+            if lc_here && !hosted && list_cull_kept_box(k, x - k.x, y - k.y) {
+              match list_now {
+                Some(l) => {
+                  let b = list_cull_box
+                  let at = l.cull.side(b[0], b[1], b[2], b[3], true)
+                  if at >= 0 {
+                    l.cull.note(at, b[0], b[1], b[2], b[3])
+                    // (its pictures asked ahead where it lies near what shows, as were it walked)
+                    if l.cull.near(b[0], b[1], b[2], b[3], s) {
+                      self.list_cull_kept_spots(k, x - k.x, y - k.y)
+                    }
+                    l.cull.leave(at)
+                    view_skip_spoil()
+                    list_cull_passed.v = list_cull_passed.v + 1
+                    return true
+                  }
+                }
+                Option::None => ()
+              }
+            }
             if hosted {
               match list_now {
                 Some(l) => l.spoiled = true
@@ -5206,7 +5324,25 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // off_window was found, letting it out of that clip or raising it over the window)
       (off_window && (st.rare_open & rm_window_cull_block) == 0 && node_off_window(px0, y, pw, ch * s, self.width, self.height)) ||
       // (wholly off the window though its clip reaches into it, asked again so: view_box_off_window)
-      (off_view && (st.rare_open & rm_window_cull_block) == 0 && view_box_off_window(p, x, y, s, px0, px0 + pw, win_w, win_h))
+      (off_view && (st.rare_open & rm_window_cull_block) == 0 && view_box_off_window(p, x, y, s, px0, px0 + pw, win_w, win_h)) ||
+      // (wholly outside the cut of the list it is in, nothing raising, lifting or holding it at a top opened since: ListCull)
+      (list_off >= 0 && (st.rare_open & rm_window_cull_block) == 0) ||
+      // (in a clip said on every side and empty, which stays so as it is moved: nothing of it shows; a picture's still
+      // asked for as it is walked, a 0 high band about to open)
+      (
+        !has_image &&
+        !p.has_glass &&
+        list_tree_cull_enabled.v &&
+        dr.mode == 0 &&
+        !shooting.v &&
+        !dry_run_glyphs.v &&
+        occlude_ord.v < 0 &&
+        !glass_share_open() &&
+        // (nothing it holds or shows elsewhere going on off the window: a field's caret, a native view told hidden,
+        // a look of its own)
+        !view_off_window_held(tree, cid, p.has_words_or_runs || p.has_words_drawn) &&
+        list_cull_clip_void(k)
+      )
     ) &&
     (st.rare_open & rm_cull_block) == 0 &&
     lens_open.is_empty() &&
@@ -5226,13 +5362,25 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       // (its words shaped ahead only where it is drawn at its own size: drawn grown or shrunk (a `.scale(...)` spring
       // between its ends), its words are laid out at their own size of words and drawn scaled (Ctx::view_made's
       // glyph_scale), so glyphs shaped at a passing scale's size are ones no frame draws, each a size the host keeps)
-      if p.has_runs && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() {
+      // (left out by its list's cut: how far in it reaches kept with the list, a row being kept not kept with a hole in
+      // it; its words and picture asked ahead only near what shows, ListCull)
+      if list_off >= 0 && (st.rare_open & rm_window_cull_block) == 0 {
+        match list_now {
+          Some(l) => {
+            l.cull.note(list_off, lb0, lb1, lb2, lb3)
+            l.cull.leave(list_off)
+          }
+          Option::None => ()
+        }
+        list_cull_left.v = list_cull_left.v + 1
+      }
+      if p.has_runs && (s - 1.0).abs() <= 1.0e-4 && words_ahead_able() && list_near {
         view_words_ahead_at(tree, node_at, cid, cw, ch, x, s, false)
       }
       // only prefetch culled images within adaptive near-clip margin of the active clip. (Kept for a page wholly off the
       // window too, as are its words shaped ahead above: a page slid off is one a push is about to bring in, its
       // pictures and glyphs wanted in the frames that follow.)
-      if has_image && bones == 0L && view_near_clip(x, y, cw * s, ch * s, k, s) {
+      if has_image && bones == 0L && list_near && view_near_clip(x, y, cw * s, ch * s, k, s) {
         self.ride_spot(tree.paint_content_at(node_at), x, y, s, a, false)
       }
     } else if !view_draws_at(draws_any, cat, cgen) {

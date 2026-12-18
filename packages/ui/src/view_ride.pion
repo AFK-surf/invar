@@ -94,6 +94,11 @@ struct RideKeptExtra {
   nodes : Int
   scrims : Int
   moves_union : Int
+  // (a list's: how far in what it left out as it was walked reaches, ListCull's `out`; empty: none left out)
+  cull_out : Array[Double]
+  // (a row's: the cut across of the list it was drawn in that left out what of it lay off it (Riding's `cut`), drawn
+  // again only where that list's cut across lies within it; empty: none left out so)
+  cut_across : Array[Double]
 }
 
 ///|
@@ -256,6 +261,19 @@ fn RideKept::glass_ats(self : RideKept) -> Array[Int] {
 }
 
 ///|
+/// A list's: how far in what it left out as it was walked reaches (ListCull's `out`), empty where none was.
+fn RideKept::cull_out(self : RideKept) -> Array[Double] {
+  self.extra.cull_out
+}
+
+///|
+/// A row's: the cut across of the list it was drawn in that left out what of it lay off it (Riding's `cut`), empty
+/// where none was.
+fn RideKept::cut_across(self : RideKept) -> Array[Double] {
+  self.extra.cut_across
+}
+
+///|
 fn RideKept::reach(self : RideKept) -> (Double, Double, Double, Double) {
   (self.reach_x0, self.reach_y0, self.reach_x1, self.reach_y1)
 }
@@ -320,6 +338,8 @@ fn ride_kept_new(
   has_outer_clip~ : Bool = false,
   moves_union~ : Int = 0,
   clips_match_e~ : Bool = true,
+  cull_out~ : Array[Double] = empty_ride_doubles,
+  cut_across~ : Array[Double] = empty_ride_doubles,
 ) -> RideKept {
   let mut bits = 0L
   if owned {
@@ -369,6 +389,8 @@ fn ride_kept_new(
   zoom.to_bits() != rk_one_bits ||
   ax.to_bits() != 0L ||
   ay.to_bits() != 0L ||
+  !cull_out.is_empty() ||
+  !cut_across.is_empty() ||
   !spots.is_empty() ||
   !pictures.is_empty() ||
   !band_ats.is_empty() ||
@@ -399,6 +421,8 @@ fn ride_kept_new(
       nodes,
       scrims,
       moves_union,
+      cull_out: if cull_out.is_empty() { empty_ride_doubles } else { cull_out },
+      cut_across: if cut_across.is_empty() { empty_ride_doubles } else { cut_across },
     }
   } else {
     no_ride_kept_extra
@@ -479,6 +503,8 @@ fn RideKept::remade(
     has_outer_clip=has_outer_clip.unwrap_or(self.has_outer_clip()),
     moves_union=self.moves_union(),
     clips_match_e=clips_match_e.unwrap_or(self.clips_match_e()),
+    cull_out=e.cull_out,
+    cut_across=e.cut_across,
   )
 }
 
@@ -513,6 +539,8 @@ let no_ride_kept_extra : RideKeptExtra = RideKeptExtra::{
   nodes: 0,
   scrims: 0,
   moves_union: 0,
+  cull_out: empty_ride_doubles,
+  cut_across: empty_ride_doubles,
 }
 // (1.0's bits: RideKept's `a` and `zoom` where they are the usual)
 let rk_one_bits : Int64 = 0x3FF0000000000000L
@@ -557,6 +585,8 @@ struct ListRiding {
   mut nodes : Int
   mut kept : Array[KeptGlyphs]
   mut pictures : Array[RideSpot]
+  // (what it leaves out as it is walked: list_cull_none where it may leave out nothing, zz_invar_list_tree_cull.pion)
+  cull : ListCull
 }
 
 ///|
@@ -758,6 +788,9 @@ struct Riding {
   mut kept : Array[KeptGlyphs]
   island : Bool
   holder : Bool
+  // (what of it its list left out off its cut across (ListCull): that cut across, its clip's then what of it the window
+  // showed (lo, hi each), in the list's own terms; empty: none left out so)
+  mut cut : Array[Double]
 }
 
 ///|
@@ -1643,6 +1676,7 @@ fn Ctx::ride_begin_at(self : Ctx, id : view::NodeId, w : Double, h : Double, rev
     kept: empty_ride_kept,
     island: island,
     holder: holder,
+    cut: empty_ride_doubles,
   })
 }
 
@@ -1663,6 +1697,7 @@ fn ride_into_outer(r : Riding) -> Unit {
   p.y1 = dmax(p.y1, r.y1)
   ride_append_spots(p, r.spots)
   ride_append_kept(p, r.kept)
+  ride_cut_into(p, r.cut)
 }
 
 ///|
@@ -1857,6 +1892,7 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
   !spots.is_empty() ||
   !band_ats.is_empty() ||
   !glass_ats.is_empty() ||
+  !r.cut.is_empty() ||
   !owners_o.is_empty() ||
   !owners_x0.is_empty() ||
   !owners_x1.is_empty() ||
@@ -1883,6 +1919,8 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
       nodes,
       scrims,
       moves_union,
+      cull_out: empty_ride_doubles,
+      cut_across: r.cut,
     }
   } else {
     no_ride_kept_extra
@@ -2101,6 +2139,9 @@ fn Ctx::ride_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, hoste
   guard dx == 0.0 || ((kb & rk_inside_x) != 0L && ride_side(x0 + dx, x1 + dx, e[0], e[2]) == 0) else { return Option::None }
   guard dy == 0.0 || ((kb & rk_inside_y) != 0L && ride_side(y0 + dy, y1 + dy, e[1], e[3]) == 0) else { return Option::None }
   guard ride_clip_matches(clip_top(), e) else { return Option::None }
+  // (what its list left out of it off its cut across: only in such a list, not moved across, its cut no wider)
+  let ca = k.extra.cut_across
+  guard ca.is_empty() || list_cull_row_fits(ca, dx, dy) else { return Option::None }
   Some(k)
 }
 
@@ -2141,6 +2182,8 @@ fn Ctx::ride_again(self : Ctx, k : RideKept, dx : Double, dy : Double) -> Unit {
     ride_caps.clear()
   }
   let seg_by = 0.0
+  // (what its list left out of it off its cut across: told what holds it, ListCull)
+  list_cull_row_again(k.cut_across())
   // (in what is being drawn to be kept, all of it that one's as well, as were it drawn anew: ride_into_outer)
   let outer = match riding_now() {
     Some(r) if !r.spoiled => Some(r)
@@ -3322,7 +3365,9 @@ fn ride_glyphs_kept(kept : KeptGlyphs) -> Unit {
 /// window drawing it `s` times as big, (dx, dy) off that as the column has it scrolled now, the column's clip `hc` (the
 /// clip it is in now, square): what it holds drawn in a clip open from here (popped as it ends, with what it opened
 /// since there were `clips` clips and `rings` edges open: view_paint's).
-fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, ax : Double, ay : Double, clips : Int, rings : Int) -> Unit {
+/// Where it may leave out what lies far from what its column shows as it is walked (`cull`, its column scrolling `across`
+/// or down in a window `ww` by `wh`): ListCull.
+fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, dx : Double, dy : Double, ax : Double, ay : Double, clips : Int, rings : Int, cull~ : Bool = false, across~ : Bool = false, ww~ : Double = 0.0, wh~ : Double = 0.0) -> Unit {
   let k = clip_top()
   let hc : FixedArray[Double] = [clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3]]
   // (a card's rounded corners it is in kept apart, where the window has them: none of what it holds moves them)
@@ -3357,6 +3402,7 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
     nodes: 0,
     kept: empty_ride_kept,
     pictures: empty_ride_spots,
+    cull: if cull { list_cull_new(hc, dx, dy, ww, wh, across) } else { list_cull_none },
   }))
 }
 
@@ -3697,6 +3743,13 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     // window, or off it at every offset its column takes, left out once the frame is drawn)
     view_list_left_past.v = true
     if scroll_looks {
+      // (moved by its looks alone, by its headers: where it left out what lay far as it was walked, its column told how
+      // far it may scroll before any of that may show, by one of its own headers (a loose one first, as
+      // view_drop_off_window_insts keeps the band its loose ones are left out by); else painted anew as it scrolls;
+      // ListCull)
+      if l.cull.any && !self.list_cull_band_of_heads(l) {
+        offsets_flat.push(l.by)
+      }
       return
     }
     if flat_why_on.v {
@@ -3896,6 +3949,7 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     has_outer_clip~,
     moves_union~,
     clips_match_e~,
+    cull_out=if l.cull.any { l.cull.out } else { empty_ride_doubles },
   )
   list_flat_notes.remove(l.id.at)
   if was is Some(_) {
@@ -3918,6 +3972,36 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   ride_spans.push(l.k0)
   ride_heads.v = ride_heads.v + 1
   self.list_head_put(l.k0, group, 0, n, 0.0, -l.ax, -l.ay, l.id, l.s, l.dx + l.ax, l.dy + l.ay, l.hc)
+  // (what it left out as it was walked: its column told how far it may scroll on its header alone before any of it may
+  // show, else painted anew as it scrolls; ListCull)
+  if l.cull.any && !self.list_cull_band_of_heads(l) {
+    offsets_flat.push(l.by)
+  }
+}
+
+///|
+/// List `l` (ListRiding's), ending with what it left out as it was walked (ListCull), its headers said among the
+/// frame's (list_heads): its column's band told how far it may scroll before any of that may show, by its last header,
+/// a loose one where it has one (list_cull_band_hold). False where it has none, or the band moves its headers otherwise.
+fn Ctx::list_cull_band_of_heads(self : Ctx, l : ListRiding) -> Bool {
+  ignore(self)
+  let mut pick = -1
+  let mut j = list_heads.length() - 1
+  while j >= 0 && list_heads[j].id == l.id && list_heads[j].at >= l.k0 {
+    if pick < 0 || (list_heads[j].loose_moves >= 0 && list_heads[pick].loose_moves < 0) {
+      pick = j
+    }
+    j = j - 1
+  }
+  if pick < 0 {
+    return false
+  }
+  let c = l.cull
+  if c.across {
+    list_cull_band_hold(list_heads[pick], true, c.out, l.dx, l.dx + l.ax, l.hc, list_cull_win[0], list_cull_win[1])
+  } else {
+    list_cull_band_hold(list_heads[pick], false, c.out, l.dy, l.dy + l.ay, l.hc, list_cull_win[0], list_cull_win[1])
+  }
 }
 
 ///|
@@ -4176,7 +4260,9 @@ fn Ctx::island_in_list(self : Ctx, k0 : Int) -> Unit {
 /// more than what was kept's), nothing in it drawn anew each time but its pictures, each drawing what it drew, as
 /// opaque, laid out, as big, set on the pixels and its words as big as then, moved by whole pixels; the host keeping its
 /// group.
-fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, sdx : Double, sdy : Double) -> Option[RideKept] {
+/// One that left out what lay far from what its column showed as it was walked (RideKept's `cull_out`): only where it may
+/// leave out so now (`cull_ok`) and none of that may show where it is drawn now (list_cull_clear).
+fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : Double, y : Double, a : Double, ux : Double, uy : Double, s : Double, sdx : Double, sdy : Double, cull_ok~ : Bool = false) -> Option[RideKept] {
   guard ride_kept.get(id) is Option::Some(k) else { return Option::None }
   let fits = k.group() >= 0 &&
   !k.anew() &&
@@ -4207,6 +4293,15 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
   if round && !clip_shape_at(at + 24, at + 4, at + 8, k.clip, 12, 16, 20) {
     return Option::None
   }
+  // (what it left out as it was walked unseen still, moved where it is drawn now in its column's clip now: ListCull)
+  let out = k.cull_out()
+  if !out.is_empty() {
+    let cs = clip_stack
+    if !cull_ok ||
+    !list_cull_clear(out, x - k.x - k.ax() + sdx, y - k.y - k.ay() + sdy, cs[at], cs[at + 1], cs[at + 2], cs[at + 3], list_cull_win[0], list_cull_win[1]) {
+      return Option::None
+    }
+  }
   // (its pictures drawing what they drew: Ctx::list_pictures_same)
   if k.pictures().is_empty() || self.list_pictures_same(k) {
     Some(k)
@@ -4219,10 +4314,25 @@ fn Ctx::list_kept_for_at(self : Ctx, tree : view::Tree, id : view::NodeId, x : D
 /// List kept `k` (ListRiding's) drawn again by its header alone, moved by (bx, by) from where it was kept and (dx, dy)
 /// as its column has it now, `s` the window's scale of it, cut to `hc`: its shapes' pieces put among the frame's, who
 /// drew what as kept.
-fn Ctx::list_again(self : Ctx, k : RideKept, id : view::NodeId, bx : Double, by : Double, s : Double, dx : Double, dy : Double, hc : FixedArray[Double]) -> Unit {
+/// One that left out what lay far from what its column showed (RideKept's `cull_out`): its column (`col`, scrolled
+/// `across` or down) told how far it may scroll before any of that may show (list_cull_band_hold), else painted anew as it
+/// scrolls.
+fn Ctx::list_again(self : Ctx, k : RideKept, id : view::NodeId, bx : Double, by : Double, s : Double, dx : Double, dy : Double, hc : FixedArray[Double], across~ : Bool = false, col~ : Int = -1) -> Unit {
   let seg_by = 0.0
   let n = k.out()
   let at = self.ninst
   self.ride_copy(k, 0, n, 0.0, 0.0, seg_by)
   self.list_head_put(at, k.group(), 0, n, seg_by, bx, by, id, s, dx, dy, hc)
+  let out = k.cull_out()
+  if !out.is_empty() {
+    let lh = list_heads[list_heads.length() - 1]
+    let held = if across {
+      list_cull_band_hold(lh, true, out, bx + dx, dx, hc, list_cull_win[0], list_cull_win[1])
+    } else {
+      list_cull_band_hold(lh, false, out, by + dy, dy, hc, list_cull_win[0], list_cull_win[1])
+    }
+    if !held && col >= 0 {
+      offsets_flat.push(col)
+    }
+  }
 }
