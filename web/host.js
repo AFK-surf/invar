@@ -4990,8 +4990,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
 
   // Speculative idle prewarm uses KHR_parallel_shader_compile for the full plan; without KHR, only the main window
-  // on an explicit hardware GPU (confirmed once in detectColdDraws) may prewarm up to 3 glass-priority kinds (11/8/6)
-  // under genuine requestIdleCallback budget after glass has been seen.
+  // on an explicit hardware GPU (confirmed once in detectColdDraws) may prewarm up to 3 glass-priority kinds (11/8/6),
+  // then the full variants of short-clip kinds already drawn (nonKhrFollowUp), under genuine requestIdleCallback
+  // budget after glass has been seen.
   function canPrewarm() {
     return !!((hasParallelExt() || (hasFenceSync() && typeof requestIdleCallback === 'function')) &&
       shotAt < 0 && !globalThis.__mbrender && !(typeof navigator !== 'undefined' && navigator.webdriver));
@@ -5255,6 +5256,24 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     prewarmPolls = 0;
     dropPrewarmTarget(prewarmTarget, gl);
   }
+  // Past the glass cap, non-KHR prewarm warms the full variant of each short-clip kind the page already draws
+  // (its short program is linked): an outer or smooth clip of a kind already on screen (a menu, popover or
+  // clipped scroller) is that kind's likeliest next link. At most one per SHORT_KINDS entry.
+  function nonKhrFollowUp() {
+    for (const kind of SHORT_KINDS) {
+      if (progs[SHORT_INDEX[kind]] && !progs[kind] && !pendingProgs[kind]) return kind;
+    }
+    return -1;
+  }
+  function prewarmLeft(nonKhr, limit) {
+    return prewarmPlan.cursor < limit || (nonKhr && nonKhrFollowUp() >= 0);
+  }
+  // A non-KHR run with nothing left to start: free the 1x1 target and let a later present
+  // schedule again, so a short-clip kind first drawn after this still gets its follow-up.
+  function finishNonKhrPrewarm() {
+    dropPrewarmTarget(prewarmTarget, gl);
+    prewarmQueued = false;
+  }
   function stepPrewarm(wid, gen, deadline) {
     if (stopped || !gl || !prewarmPlan || glGen !== gen || !canPrewarm() || (gl.isContextLost && gl.isContextLost())) {
       cancelPrewarm();
@@ -5302,11 +5321,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         }
         prewarmInFlight = null;
         prewarmPolls = 0;
-        if (prewarmPlan.cursor < limit) {
+        if (prewarmLeft(nonKhr, limit)) {
           prewarmNeedIdle = typeof requestIdleCallback === 'function';
           armPrewarmStep(wid, gen, PREWARM_GAP_MS);
         } else {
-          dropPrewarmTarget(prewarmTarget, gl);
+          finishNonKhrPrewarm();
         }
         return;
       }
@@ -5353,9 +5372,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       }
       prewarmInFlight = null;
       prewarmPolls = 0;
-      if (prewarmPlan.cursor < limit) {
+      if (prewarmLeft(nonKhr, limit)) {
         prewarmNeedIdle = typeof requestIdleCallback === 'function';
         armPrewarmStep(wid, gen, PREWARM_GAP_MS);
+      } else if (nonKhr) {
+        finishNonKhrPrewarm();
       }
       return;
     }
@@ -5417,11 +5438,11 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (progs[idx] || !pendingProgs[idx] || pendingProgs[idx] !== pend) {
         prewarmInFlight = null;
         prewarmPolls = 0;
-        if (prewarmPlan.cursor < limit) {
+        if (prewarmLeft(nonKhr, limit)) {
           prewarmNeedIdle = typeof requestIdleCallback === 'function';
           armPrewarmStep(wid, gen, PREWARM_GAP_MS);
         } else {
-          dropPrewarmTarget(prewarmTarget, gl);
+          finishNonKhrPrewarm();
         }
         return;
       }
@@ -5454,13 +5475,15 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         try { gl.flush(); } catch (e) { /* leave the link for on-demand adoption */ }
       }
     };
-    while (prewarmPlan.cursor < limit) {
-      const item = prewarmPlan.items[prewarmPlan.cursor++];
+    for (;;) {
+      const followUp = prewarmPlan.cursor < limit ? -1 : nonKhr ? nonKhrFollowUp() : -1;
+      if (prewarmPlan.cursor >= limit && followUp < 0) break;
+      const item = followUp >= 0 ? { type: 'kind', idx: followUp } : prewarmPlan.items[prewarmPlan.cursor++];
       if (item.type === 'kind') {
         // Give the full box the first slot only after a plain box draw and
         // before either full variant has started. Otherwise keep kind 0 first.
         let idx = item.idx;
-        if (idx === 16 && (!progs[PLAIN_BOX] || progs[0] || pendingProgs[0] || progs[16] || pendingProgs[16])) idx = 0;
+        if (followUp < 0 && idx === 16 && (!progs[PLAIN_BOX] || progs[0] || pendingProgs[0] || progs[16] || pendingProgs[16])) idx = 0;
         if (progs[idx] || pendingProgs[idx]) continue;
         const pend = startProg(idx);
         pendingProgs[idx] = pend;
@@ -5499,12 +5522,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         return;
       }
     }
+    if (nonKhr) finishNonKhrPrewarm();
   }
 
   // A successful present can resume a paused plan. Keep only one program in flight.
   function schedulePrewarm() {
     if (stopped || !presentedOnce || !prewarmPlan || prewarmQueued || !canPrewarm()) return;
-    if (!hasParallelExt() && (!eligibleForGlassPrewarm(winActive) || shaderWaitRaf || shaderDeferred || (prewarmPlan.cursor >= NOKHR_GLASS_PREWARM_LIMIT && !prewarmInFlight))) return;
+    if (!hasParallelExt() && (!eligibleForGlassPrewarm(winActive) || shaderWaitRaf || shaderDeferred || (prewarmPlan.cursor >= NOKHR_GLASS_PREWARM_LIMIT && !prewarmInFlight && nonKhrFollowUp() < 0))) return;
     prewarmQueued = true;
     armPrewarmStep(winActive, glGen, PREWARM_DELAY_MS);
   }

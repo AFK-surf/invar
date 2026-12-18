@@ -3740,8 +3740,9 @@ test('non-KHR hardware idle prewarm warms full glass kinds 11/8/6 one at a time 
 
   ready = true;
   b.drainTasks(200);
-  assert.deepEqual(fullOneKindsSince(b.gl, preIdleOp), [11, 8, 6], 'non-KHR glass prewarm finishes exact full kinds 11/8/6');
-  assert.equal(b.pendingTasks().length, 0, 'stops cleanly after 3-item cap');
+  assert.deepEqual(fullOneKindsSince(b.gl, preIdleOp), [11, 8, 6, 20],
+    'non-KHR glass prewarm finishes exact full kinds 11/8/6, then full 20 behind the short regular liquid it draws');
+  assert.equal(b.pendingTasks().length, 0, 'stops cleanly after the 3-item cap and its one follow-up');
   assert.equal(renderReads, 1, 'prewarm adds zero extra H.renderInfo() reads');
 
   // Foreground frame using real full K6/K8/K11 needs zero new links and zero deferral.
@@ -3751,6 +3752,119 @@ test('non-KHR hardware idle prewarm warms full glass kinds 11/8/6 one at a time 
   assert.equal(b.H.isShaderWaiting(), false);
   assert.equal(b.gl.count('linkProgram'), linksBefore, 'foreground full K6/K8/K11 links zero new shaders');
   b.H.stop();
+});
+
+test('non-KHR idle prewarm follows the glass cap with the full variant of each short-clip kind already drawn', () => {
+  let ready = true;
+  const nowRef = { now: 100 };
+  const b = makeBrowser({
+    parallel: false,
+    fenceSync: true,
+    nowRef,
+    syncStatus: () => ready,
+    idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+  });
+  b.H.renderInfo = () => 'Apple M5 Max';
+  const { glass } = makeNonKhrGlassFrame();
+  // A rounded, bordered box (kind 0 kept by basicKind) under plain clips draws with the short kind 0 program.
+  const card = makeInst(0, 1);
+  assert.equal(b.H.present(frameOf(card, glass), 2, 1, 1, 1), 'presented');
+  const op = b.gl.ops.length;
+  nowRef.now = b.pendingTasks()[0].due;
+  b.drainTasks(300);
+  assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6, 0, 20],
+    'after full 11/8/6, warms full 0 and full 20 behind the short programs on screen, in SHORT_KINDS order');
+  assert.equal(b.pendingTasks().length, 0, 'stops once no drawn short-clip kind lacks its full program');
+
+  // A menu opening over the page: the same box under an outer clip needs full kind 0.
+  const menu = makeInst(0, 1);
+  menu[44] = 4;
+  const linksBefore = b.gl.count('linkProgram');
+  ready = false;
+  assert.equal(b.H.present(frameOf(card, glass, menu), 3, 1, 1, 1), 'presented', 'outer-clipped box never defers');
+  assert.equal(b.H.isShaderWaiting(), false);
+  assert.equal(b.gl.count('linkProgram'), linksBefore, 'outer-clipped box links zero new shaders');
+
+  // A later present schedules nothing more: every follow-up is done.
+  ready = true;
+  nowRef.now += 1000;
+  assert.equal(b.H.present(frameOf(card, glass, menu), 4, 1, 1, 1), 'presented');
+  assert.equal(b.pendingTasks().length, 0, 'nothing left to warm: a present schedules no task');
+  b.drainTasks(50);
+  assert.equal(b.gl.count('linkProgram'), linksBefore, 'no further speculative links');
+  b.H.stop();
+});
+
+test('non-KHR follow-up prewarm picks up a short-clip kind first drawn after the plan finished', () => {
+  const nowRef = { now: 100 };
+  const b = makeBrowser({
+    parallel: false, fenceSync: true, nowRef, syncStatus: () => true,
+    idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+  });
+  b.H.renderInfo = () => 'Apple M5 Max';
+  const { glass } = makeNonKhrGlassFrame();
+  assert.equal(b.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+  const op = b.gl.ops.length;
+  nowRef.now = b.pendingTasks()[0].due;
+  b.drainTasks(300);
+  assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6, 20]);
+  assert.equal(b.pendingTasks().length, 0);
+
+  // A bordered box arrives later: its short kind 0 links in the foreground, then the next present warms full 0.
+  nowRef.now += 1000;
+  assert.equal(b.H.present(frameOf(makeInst(0, 1), glass), 3, 1, 1, 1), 'presented');
+  assert.ok(b.pendingTasks().length >= 1, 'a present after the finished plan schedules the late follow-up');
+  const late = b.gl.ops.length;
+  nowRef.now = b.pendingTasks()[0].due;
+  b.drainTasks(300);
+  assert.deepEqual(fullOneKindsSince(b.gl, late), [0], 'only the late kind 0 gets its full variant');
+  assert.equal(b.pendingTasks().length, 0);
+  b.H.stop();
+});
+
+test('non-KHR prewarm frees its 1x1 target when the foreground takes the last follow-up', () => {
+  for (const when of ['k20-link-before-poll', 'after-k6-draw-before-next']) {
+    const nowRef = { now: 100 };
+    const b = makeBrowser({
+      parallel: false, fenceSync: true, nowRef, syncStatus: () => true,
+      idleDeadline: () => ({ didTimeout: false, timeRemaining: () => 20 }),
+    });
+    b.H.renderInfo = () => 'Adreno (TM) 740';
+    const { glass } = makeNonKhrGlassFrame();
+    assert.equal(b.H.present(frameOf(makeInst(0), glass), 2, 1, 1, 1), 'presented');
+    // 1x1 targets made by prewarm tasks (not by foreground glass passes).
+    let inTask = false;
+    const live = new Set();
+    const oC = b.gl.gl.createFramebuffer, oD = b.gl.gl.deleteFramebuffer;
+    b.gl.gl.createFramebuffer = (...args) => { const fb = oC(...args); if (inTask) live.add(fb); return fb; };
+    b.gl.gl.deleteFramebuffer = (fb, ...args) => { live.delete(fb); return oD(fb, ...args); };
+    const step = () => { inTask = true; try { return b.runNextTask(); } finally { inTask = false; } };
+    const taskDraws = () => b.gl.ops.filter((x) => x[0] === 'drawArraysInstanced').length;
+    const op = b.gl.ops.length;
+    nowRef.now = b.pendingTasks()[0].due;
+    if (when === 'k20-link-before-poll') {
+      for (let i = 0; i < 200 && !fullOneKindsSince(b.gl, op).includes(20); i++) { nowRef.now += 100; step(); }
+      assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6, 20], 'K20 follow-up link started, not yet polled');
+    } else {
+      const before = taskDraws();
+      for (let i = 0; i < 200 && taskDraws() - before < 3; i++) { nowRef.now += 100; step(); }
+      nowRef.now += 100;
+      step(); // K6 draw fence ready: arms the gap before the next item
+      assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6], 'K6 drawn, K20 not started');
+    }
+    assert.ok(live.size >= 1, `${when}: a 1x1 prewarm target is live`);
+    // The foreground draws an outer-clipped regular liquid glass: full K20.
+    const clipped = makeNonKhrGlassFrame().glass;
+    clipped[44] = 4;
+    nowRef.now += 100;
+    b.H.present(frameOf(makeInst(0), glass, clipped), 3, 1, 1, 1);
+    while (b.runNextRaf()) { /* finish any foreground wait */ }
+    for (let i = 0; i < 200 && b.pendingTasks().length; i++) { nowRef.now += 100; step(); }
+    assert.equal(b.pendingTasks().length, 0, `${when}: no task left`);
+    assert.equal(live.size, 0, `${when}: the 1x1 prewarm target is deleted`);
+    assert.equal(fullOneKindsSince(b.gl, op).filter((k) => k === 20).length, 1, `${when}: K20 linked once`);
+    b.H.stop();
+  }
 });
 
 test('non-KHR idle prewarm bounds hidden, no-budget, held touch retries and yields cleanly during foreground wait', () => {
@@ -3805,7 +3919,7 @@ test('non-KHR idle prewarm bounds hidden, no-budget, held touch retries and yiel
   assert.ok(b.pendingTasks().length >= 1, 'schedulePrewarm re-arms after foreground presentCached(true)');
   nowRef.now = b.pendingTasks()[0].due;
   b.drainTasks(200);
-  assert.deepEqual(fullOneKindsSince(b.gl, resumeOp), [11, 6], 'resumes remaining full kinds 11 and 6 without relinking 8');
+  assert.deepEqual(fullOneKindsSince(b.gl, resumeOp), [11, 6, 20], 'resumes remaining full kinds 11 and 6 and follow-up 20 without relinking 8');
   b.H.stop();
 });
 
@@ -3914,7 +4028,7 @@ test('non-KHR idle retries park during sustained input or draws and resume on a 
     assert.equal(b.pendingTasks().length, 1, mode);
     nowRef.now = b.pendingTasks()[0].due;
     b.drainTasks();
-    assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6], mode);
+    assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6, 20], mode);
     assert.equal(b.pendingTasks().length, 0, mode);
     b.H.stop();
   }
@@ -3952,7 +4066,7 @@ test('non-KHR glass links wait for 80 ms of quiet across a three-second animatio
     offerIdle();
     assert.deepEqual(fullOneKindsSince(b.gl, op), [11]);
     b.drainTasks();
-    assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6]);
+    assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6, 20]);
     b.H.stop();
   }
 });
@@ -4036,9 +4150,9 @@ test('non-KHR fence-backed idle prewarm flushes strictly once per link and once 
   b.runNextTask();
   nowRef.now += 80;
   b.drainTasks(100);
-  assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6]);
-  assert.equal(b.gl.count('drawArraysInstanced') - drawsBefore, 3, 'non-KHR prewarm issues one 1x1 first-use draw for each of K11/K8/K6');
-  assert.equal(b.gl.count('flush') - flushesBefore, 6, 'non-KHR prewarm flushes once per fenced link and once per fenced 1x1 draw without duplicating');
+  assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6, 20]);
+  assert.equal(b.gl.count('drawArraysInstanced') - drawsBefore, 4, 'non-KHR prewarm issues one 1x1 first-use draw for each of K11/K8/K6/K20');
+  assert.equal(b.gl.count('flush') - flushesBefore, 8, 'non-KHR prewarm flushes once per fenced link and once per fenced 1x1 draw without duplicating');
   b.H.stop();
 });
 
@@ -4090,13 +4204,13 @@ test('non-KHR hardware idle prewarm runs 1x1 drawFirstUse for K11/K8/K6 with reu
   b.runNextTask(); // idle slice sees sincePresent=16 < 80 -> yields
   assert.equal(b.gl.count('drawArraysInstanced'), drawsAfterAnim, '1x1 prewarm draw must not run during active animation');
 
-  // 3) After 80ms quiet with idle budget, all 3 programs (K11/K8/K6) complete link + 1x1 draw reusing a single 1x1 FBO.
+  // 3) After 80ms quiet with idle budget, K11/K8/K6 and follow-up K20 complete link + 1x1 draw reusing a single 1x1 FBO.
   nowRef.now += 100;
   b.drainTasks(200);
-  assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6]);
-  assert.equal(b.gl.count('drawArraysInstanced') - drawsAfterAnim, 3, 'exact 3 offscreen 1x1 draws for K11/K8/K6');
-  assert.equal(createdFbs, 1, 'reuses a single 1x1 offscreen FBO across all 3 draws');
-  assert.equal(deletedFbs, 1, 'frees the reused 1x1 FBO once the 3-item plan completes');
+  assert.deepEqual(fullOneKindsSince(b.gl, op), [11, 8, 6, 20]);
+  assert.equal(b.gl.count('drawArraysInstanced') - drawsAfterAnim, 4, 'exact 4 offscreen 1x1 draws for K11/K8/K6/K20');
+  assert.equal(createdFbs, 1, 'reuses a single 1x1 offscreen FBO across all 4 draws');
+  assert.equal(deletedFbs, 1, 'frees the reused 1x1 FBO once the plan and its follow-up complete');
 
   // Verify cv/main state was not corrupted: a follow-up partial dirty present succeeds cleanly.
   b.H.renderDirty(0, 0, 10, 10);
