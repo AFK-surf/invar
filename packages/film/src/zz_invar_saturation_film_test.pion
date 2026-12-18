@@ -208,26 +208,45 @@ test "saturation_3x_gpu_offscreen_light_dark_and_nested" {
   let sat_sig = signals::signal(1.0)
   let prev_host = hostapi::host()
   let native_h = offscreen_native_host(prev_host)
+  hostapi::set_host(native_h)
+  // Advance and free native image IDs so stale FakeHost ID 1 cannot collide with an earlier picture()'s texture.
+  ui::images_reset()
+  for _ in 0..<4 {
+    let churn_id = (native_h.image_load_bytes)(png, 64)
+    if churn_id > 0 {
+      (native_h.image_free)(churn_id)
+    }
+  }
   debug_assert(init_offscreen(200.0, 80.0, 2.0), "init offscreen for partial saturation test")
-  let tdyn = ui::Tester::tree(fn(root : view::View) {
-    ui::add_image(img_key, png)
-    let _ = root.as_row().size(200.0, 80.0).bg(0xF4F6FAFFL).pad_all(12.0).gap(10.0)
-    let _ = root.box(fn(b : view::View) {
-      let _ = b.as_row().size(116.0, 56.0).gap(8.0).saturation(view::Live::By(fn() { sat_sig.get() }))
-      let _ = b.box(fn(im : view::View) { let _ = im.size(56.0, 56.0).r(8.0).clips(true).image(Some((img_key, "", 128))).image_fades(false) })
-      let _ = b.box(fn(sw : view::View) { let _ = sw.size(40.0, 56.0).r(6.0).bg(0xEB2D2DFFL) })
-    })
-    let _ = root.box(fn(btn : view::View) {
-      let _ = btn.size(50.0, 32.0).bg(0xE2E8F0FFL).r(6.0).words("Set").ink(0x1F2937FFL)
-    })
-  }, w=200.0, h=80.0, scale=2.0)
-  tdyn.check_looks(false)
+  hostapi::set_host(prev_host)
+  let tdyn = native_tester(
+    fn(root : view::View) {
+      ui::add_image(img_key, png)
+      let _ = root.as_row().size(200.0, 80.0).bg(0xF4F6FAFFL).pad_all(12.0).gap(10.0)
+      let _ = root.box(fn(b : view::View) {
+        let _ = b.as_row().size(116.0, 56.0).gap(8.0).saturation(view::Live::By(fn() { sat_sig.get() }))
+        let _ = b.box(fn(im : view::View) { let _ = im.size(56.0, 56.0).r(8.0).clips(true).image(Some((img_key, "", 128))).image_fades(false) })
+        let _ = b.box(fn(sw : view::View) { let _ = sw.size(40.0, 56.0).r(6.0).bg(0xEB2D2DFFL) })
+      })
+      let _ = root.box(fn(btn : view::View) {
+        let _ = btn.size(50.0, 32.0).bg(0xE2E8F0FFL).r(6.0).words("Set").ink(0x1F2937FFL)
+      })
+    },
+    200.0,
+    80.0,
+    2.0,
+    None,
+    true,
+    0,
+    false,
+    false,
+    0.0,
+  )
   tdyn.frame()
-  let (inst0, count0) = prepare_metal_instances(tdyn.scene())
+  let (inst0, count0) = prepare_metal_instances(settle_images(tdyn, 200.0, 80.0, 2.0))
   sat_sig.set(0.35)
   tdyn.frame()
-  let (inst1, count1) = prepare_metal_instances(tdyn.scene())
-  tdyn.dispose()
+  let (inst1, count1) = prepare_metal_instances(settle_images(tdyn, 200.0, 80.0, 2.0))
   debug_assert(count0 == count1, "saturation change keeps instance count identical")
   let mut dx0 = 1.0e9
   let mut dy0 = 1.0e9
@@ -259,6 +278,7 @@ test "saturation_3x_gpu_offscreen_light_dark_and_nested" {
   let dh = dy1 - dy0
   debug_assert(changed_insts >= 2 && dw > 0.0 && dw < 140.0 && dh > 0.0 && dh < 72.0,
     "saturation dirty rect must be strictly partial: changed=\{changed_insts} rect=(\{dx0},\{dy0},\{dw},\{dh})")
+  let tester_h = hostapi::host()
   hostapi::set_host(native_h)
   let (cr, cg, cb) = clear_rgb_from_theme(false)
   // Present frame 0 (s=1.0) full into retained offscreen target, read back.
@@ -290,7 +310,18 @@ test "saturation_3x_gpu_offscreen_light_dark_and_nested" {
   mark_dirty_full()
   debug_assert(draw_offscreen(inst1, count1, cr, cg, cb), "draw cold full frame into offscreen target")
   debug_assert(save_snapshot_drawn(cold_path), "read retained canvas after cold full frame")
-  hostapi::set_host(prev_host)
+  hostapi::set_host(tester_h)
+  dispose_keeping_atlas(tdyn, 2.0)
+  // Verify the 4-quadrant image actually rendered decoded native texture pixels (not a transparent placeholder)
+  // in both frame 0 (`before_path`, s=1.0) and the partial redraw (`partial_path`, s=0.35).
+  let (bpw, _, bpx) = halo_load_rgba(before_path)
+  let (ppw, _, ppx) = halo_load_rgba(partial_path)
+  let before_img_c = sat_film_chroma(sat_film_px(bpx, bpw, 26 * 2, 26 * 2))
+  let partial_img_c = sat_film_chroma(sat_film_px(ppx, ppw, 26 * 2, 26 * 2))
+  debug_assert(
+    before_img_c > 150 && partial_img_c > 40 && partial_img_c < before_img_c - 80,
+    "partial saturation quad image must render decoded native pixels: before=\{before_img_c}, partial=\{partial_img_c}",
+  )
   let (changed_px, _) = png_diff(before_path, partial_path)
   debug_assert(changed_px > 0, "partial-dirty frame must actually update saturated pixels")
   // Compare full image: inside the dirty rect `partial_path` updated to `s=0.35`, outside the dirty rect
