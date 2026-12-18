@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# linux-native writes the cache that both Linux jobs restore.
+# linux-native and linux-x86_64 (main) both save the cache they restore when it grew, under one key family.
 set -eu
 mkdir -p "$RUNNER_TEMP/mesa-shader-cache"
 echo "MESA_SHADER_CACHE_DIR=$RUNNER_TEMP/mesa-shader-cache" >> "$GITHUB_ENV"

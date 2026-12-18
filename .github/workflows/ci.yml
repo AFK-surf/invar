@@ -2340,6 +2340,13 @@ jobs:
             ${{ steps.pion-env.outputs.mesa_shader_base }}-
             ${{ steps.pion-env.outputs.mesa_shader_prefix }}-
 
+      - name: Record Mesa shader cache size before run
+        if: github.ref == 'refs/heads/main'
+        id: mesa-cache-before
+        run: |
+          BYTES=$(du -sb "$MESA_SHADER_CACHE_DIR" 2>/dev/null | awk '{print $1}')
+          echo "bytes=${BYTES:-0}" >> "$GITHUB_OUTPUT"
+
       - name: Run apt deps, checks, audits, unit tests, MT stress & CLI E2E (pipelined)
         id: linux-ci
         env:
@@ -2639,6 +2646,34 @@ jobs:
           path: /tmp/apt-debs
           key: linux-apt-debs-v4-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache
 
+      # linux-native's gles_render_test seeds only its own llvmpipe variants; film tests, invar shot and the shot-preview
+      # E2E here JIT the rest cold on every run unless this job adds them. Both jobs restore the newest entry under the
+      # same prefix and save only when it grew, so the entry converges on the union of both jobs' shaders.
+      - name: Check if Mesa shader cache grew
+        id: mesa-cache-after
+        if: ${{ !failure() && github.ref == 'refs/heads/main' && steps.mesa-cache-before.outcome == 'success' }}
+        run: |
+          find "$MESA_SHADER_CACHE_DIR" -name '*.tmp' -delete 2>/dev/null || true
+          BEFORE="${{ steps.mesa-cache-before.outputs.bytes }}"
+          AFTER=$(du -sb "$MESA_SHADER_CACHE_DIR" 2>/dev/null | awk '{print $1}')
+          AFTER="${AFTER:-0}"
+          if [ "$AFTER" -gt "${BEFORE:-0}" ]; then
+            echo "save=true" >> "$GITHUB_OUTPUT"
+            echo "Mesa shader cache grew (${BEFORE:-0} -> ${AFTER} bytes); saving snapshot."
+          else
+            echo "save=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save Mesa shader cache
+        id: mesa-save
+        if: ${{ !failure() && github.ref == 'refs/heads/main' && steps.mesa-cache-after.outputs.save == 'true' }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/mesa-shader-cache
+          key: ${{ steps.pion-env.outputs.mesa_shader_base }}-${{ github.run_id }}-${{ github.run_attempt }}-x64
+
       - name: Trim pion CAS
         id: trim-cas
         if: ${{ github.ref == 'refs/heads/main' }}
@@ -2696,7 +2731,7 @@ jobs:
         # rolling prefix (restores read the newest; the second covers a run that restored it before this delete);
         # toolchain and apt caches are left alone. Pull requests only list (dry run) so the script runs
         # on this runner OS on every PR. Best effort, about a second, stopping 6s before the 180s cap.
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (steps.cstub-save.outcome == 'success' || steps.cas-save.outcome == 'success'))) }}
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (steps.cstub-save.outcome == 'success' || steps.cas-save.outcome == 'success' || steps.mesa-save.outcome == 'success'))) }}
         continue-on-error: true
         timeout-minutes: 1
         env:
@@ -2704,10 +2739,14 @@ jobs:
           PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
           CSTUB_SAVE: ${{ steps.cstub-save.outcome }}
           CAS_SAVE: ${{ steps.cas-save.outcome }}
+          MESA_SAVE: ${{ steps.mesa-save.outcome }}
+          MESA_PREFIX: ${{ steps.pion-env.outputs.mesa_shader_prefix }}
         run: |
           PREFIXES=()
           if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CAS_SAVE" = success ]; then PREFIXES+=(pion-cas-v6-linux-x86_64-); fi
           if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CSTUB_SAVE" = success ]; then PREFIXES+=(pion-cstub-v1-linux-x86_64-); fi
+          # Per CPU fingerprint, shared with linux-native: other runner SKUs' Mesa caches are not stale copies of this one.
+          if [ -n "$MESA_PREFIX" ] && [ "$MESA_SAVE" = success ]; then PREFIXES+=("${MESA_PREFIX}-"); fi
           bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 174 ))" 2 "${PREFIXES[@]}"
 
       - name: Prepare partial pion CAS cache on cancel
