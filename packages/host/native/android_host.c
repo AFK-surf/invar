@@ -34,6 +34,7 @@
 #include "mic_dsp.h"
 #include "egl_age.h"
 #include "gpu_tier.h"
+#include "layer_op_queue.h"
 #include "android_corners.h"
 #include "android_sp_present.h"
 #include "locale_parse.h"
@@ -446,12 +447,15 @@ static int images_lost(JNIEnv *env) {
   return 1;
 }
 
+static void discard_context_layer_ops(void);
 static void (*outside_cb)(int32_t, int32_t, int32_t);
 enum { MB_OUTSIDE_IMAGE = 1, MB_OUTSIDE_VIEW = 2, MB_OUTSIDE_POSTED = 11, MB_OUTSIDE_STREAMED = 12, MB_OUTSIDE_MIC = 20, MB_OUTSIDE_TILT = 21, MB_OUTSIDE_GPU_RESET = 22 };
 
 // (the app's thread) every image's decode to be told again as it is uploaded into the new context,
 // and offscreen GPU surfaces (e.g. GpuCanvas) notified to re-render after EGL context loss.
 JNIEXPORT void JNICALL Java_dev_invar_Native_imagesUntold(JNIEnv *env, jclass c) {
+  // Drop work made against the old atlas before notifying the app to rebuild.
+  discard_context_layer_ops();
   for (int i = 0; i < nimgs; i++) imgs[i].told = 0;
   if (outside_cb) outside_cb(MB_OUTSIDE_GPU_RESET, 0, 0);
 }
@@ -664,51 +668,69 @@ static void *gs_proc(const char *name) {
   return proc ? proc(name) : NULL;
 }
 
-// Asynchronous offscreen layer destruction queue for two-thread mode: logic thread enqueues layer ids
-// without blocking on gl_sync(), and the GL thread drains them in FIFO order before any subsequent
-// gl_sync() operation or trim, after presenting the current frame in Native_draw, and after context recreation.
-static pthread_mutex_t layer_destroy_mu = PTHREAD_MUTEX_INITIALIZER;
-static int32_t *layer_destroy_ids;
-static int layer_destroy_len;
-static int layer_destroy_cap;
+// Publish and take the layer boundary with the frame under MBView's lock.
+// Never hold layer_op_mu over JNI or GL work.
+static pthread_mutex_t layer_op_mu = PTHREAD_MUTEX_INITIALIZER;
+static MBLayerOpQueue layer_ops;
+static uint64_t fm_published_layer_seq, gl_taken_layer_seq;
+static atomic_int gl_max_tex_cached;
+// GL thread only. The kept buffer outlives the layers it samples.
+static int kept_layer_uvs_flipped;
 
-static void enqueue_layer_destroy(int32_t id) {
-  pthread_mutex_lock(&layer_destroy_mu);
-  int cur = layer_destroy_len;
-  if (cur == layer_destroy_cap) {
-    int ncap = layer_destroy_cap ? layer_destroy_cap * 2 : 16;
-    int32_t *grown = (int32_t *)realloc(layer_destroy_ids, (size_t)ncap * sizeof(int32_t));
-    if (!grown) {
-      pthread_mutex_unlock(&layer_destroy_mu);
-      return;
-    }
-    layer_destroy_ids = grown;
-    layer_destroy_cap = ncap;
-  }
-  layer_destroy_ids[cur] = id;
-  __atomic_store_n(&layer_destroy_len, cur + 1, __ATOMIC_RELEASE);
-  pthread_mutex_unlock(&layer_destroy_mu);
+static void discard_context_layer_ops(void) {
+  pthread_mutex_lock(&layer_op_mu);
+  mb_layer_op_discard_all(&layer_ops);
+  gl_taken_layer_seq = fm_published_layer_seq = layer_ops.next_seq;
+  pthread_mutex_unlock(&layer_op_mu);
 }
 
-static void drain_pending_layer_destroys(void) {
-  if (__atomic_load_n(&layer_destroy_len, __ATOMIC_ACQUIRE) == 0) return;
-  pthread_mutex_lock(&layer_destroy_mu);
-  int32_t *ids = layer_destroy_ids;
-  int n = layer_destroy_len;
-  layer_destroy_ids = NULL;
-  layer_destroy_cap = 0;
-  __atomic_store_n(&layer_destroy_len, 0, __ATOMIC_RELEASE);
-  pthread_mutex_unlock(&layer_destroy_mu);
-  for (int i = 0; i < n; i++) {
-    gl_layer_destroy(ids[i]);
+static uint64_t taken_layer_seq(void) {
+  pthread_mutex_lock(&layer_op_mu);
+  uint64_t seq = gl_taken_layer_seq;
+  pthread_mutex_unlock(&layer_op_mu);
+  return seq;
+}
+
+static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_on_render) {
+  MBLayerOp *ops;
+  size_t n;
+  pthread_mutex_lock(&layer_op_mu);
+  int ok = mb_layer_op_take_up_to(&layer_ops, max_seq, &ops, &n);
+  pthread_mutex_unlock(&layer_op_mu);
+  for (size_t i = 0; i < n; ++i) {
+    MBLayerOp *op = &ops[i];
+    if (op->kind == MB_LAYER_OP_DESTROY) {
+      gl_layer_destroy(op->id);
+      continue;
+    }
+    // Only glSync has the app waiting. draw already uploaded the taken glyphs.
+    if (flush_text_on_render && env && text_cls) {
+      (*env)->CallStaticVoidMethod(env, text_cls, m_flush);
+      flush_text_on_render = 0;
+    }
+    if (!gl_layer_render(op->id, op->pw, op->ph, op->scale, op->inst_copy, op->count) || encode_missing) ok = 0;
   }
-  free(ids);
+  mb_layer_op_free_batch(ops, n);
+  // fm_keep skips the flip when the first layer is still waiting to be created.
+  if (!kept_layer_uvs_flipped && gl_layers_n > 0 && fbuf && kept_count > 0 && (kept_scan_flags & MB_SCAN_POS_TEX)) {
+    flip_layer_uvs(fbuf, kept_count);
+    kept_layer_uvs_flipped = 1;
+  }
+  if (!ok) {
+    encode_missing = 1;
+    surface_forget();
+  }
+  return ok;
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jclass c) {
   __atomic_store_n(&solid_until_ns, 0, __ATOMIC_RELAXED);
   fm_shown(0);
   gl_setup();
+  GLint max_tex = 0;
+  glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
+  atomic_store(&gl_max_tex_cached, max_tex);
+  discard_context_layer_ops();
   const char *ren = (const char *)glGetString(GL_RENDERER);
   int low = mb_gles_renderer_is_low_end(ren) && !mb_glass_kept_on_low_end(invar_getenv("INVAR_GLASS"));
   __atomic_store_n(&low_end_gpu_solid, low, __ATOMIC_RELEASE);
@@ -716,7 +738,6 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jcl
   if (low && !__atomic_exchange_n(&logged_low_end, 1, __ATOMIC_RELAXED)) {
     LOG("android: low-end GPU (%s): glass drawn solid (set INVAR_GLASS=liquid to override)", ren ? ren : "");
   }
-  drain_pending_layer_destroys();
   // (a frame drawn in sixteen timed by stage, gles_render.h gl_gpu_stages_*: @hostapi.present_sample's GPU stages; one
   // in sixteen as what a timer query costs a tiler's driver is not known: a few a second are enough to read)
   gl_gpu_stages_enable(16, gs_proc);
@@ -926,13 +947,23 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
 }
 
 // (the app's thread, under MBView's lock, as a frame ends) the frame made handed over: whether there was one
-JNIEXPORT jboolean JNICALL Java_dev_invar_Native_publish(JNIEnv *env, jclass c) { return fm_publish() ? JNI_TRUE : JNI_FALSE; }
+JNIEXPORT jboolean JNICALL Java_dev_invar_Native_publish(JNIEnv *env, jclass c) {
+  if (!fm_publish()) return JNI_FALSE;
+  pthread_mutex_lock(&layer_op_mu);
+  fm_published_layer_seq = layer_ops.next_seq;
+  pthread_mutex_unlock(&layer_op_mu);
+  return JNI_TRUE;
+}
 
 // (the app's thread, under MBView's lock, as a frame ends) whether the frame made shows nothing new (frame_mail.h
 // fm_quiet): adaptive glass easing never is
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_quiet(JNIEnv *env, jclass c) {
   int64_t until = __atomic_load_n(&solid_until_ns, __ATOMIC_RELAXED);
   if (until && android_monotonic_ns() >= until) return JNI_FALSE;
+  pthread_mutex_lock(&layer_op_mu);
+  int pending = mb_layer_op_has_after(&layer_ops, fm_published_layer_seq);
+  pthread_mutex_unlock(&layer_op_mu);
+  if (pending) return JNI_FALSE;
   return fm_quiet(gl_adaptive_settling) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -944,13 +975,21 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_dropMade(JNIEnv *env, jclass c) { f
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_take(JNIEnv *env, jclass c, jboolean shown) {
   handed_frame got;
   if (!fm_take(&got)) return JNI_FALSE;
+  pthread_mutex_lock(&layer_op_mu);
+  gl_taken_layer_seq = fm_published_layer_seq;
+  pthread_mutex_unlock(&layer_op_mu);
+  int had_layers = gl_layers_n > 0;
   fm_keep(&got, shown ? 1 : 0);
+  kept_layer_uvs_flipped = had_layers;
   return JNI_TRUE;
 }
 
 // (under MBView's lock) the frame pending let go undrawn: made before the GL context it would be drawn in (MBView
 // contextMade), its glyphs' places in an atlas gone
-JNIEXPORT void JNICALL Java_dev_invar_Native_dropPending(JNIEnv *env, jclass c) { fm_drop_pending(); }
+JNIEXPORT void JNICALL Java_dev_invar_Native_dropPending(JNIEnv *env, jclass c) {
+  fm_drop_pending();
+  discard_context_layer_ops();
+}
 
 // (GL thread) the frame taken drawn (gl_present_kept: straight onto the surface or through the canvas)
 // (GL thread, MBView.finishSwap: right after the swap, the context current) a frame timed by stage has its swap stage
@@ -1025,12 +1064,17 @@ static void window_present_note(int can_age) {
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint view_gen) {
   android_retry_glass();
+  int layers_ok = drain_layer_ops_up_to(env, taken_layer_seq(), 0);
   int can_age = window_can_age();
   gl_present_window_damage(view_gen, can_age ? window_age : NULL,
                            can_age && window_egl.has_partial_update ? window_set_damage : NULL);
-  drain_pending_layer_destroys();
   window_present_note(can_age);
   // (shown whole, no picture missing in it: the frames after it that show nothing new let go, fm_quiet)
+  // The window encode resets encode_missing after the offscreen passes.
+  if (!layers_ok) {
+    encode_missing = 1;
+    surface_forget();
+  }
   fm_shown(!encode_missing);
 }
 
@@ -1120,7 +1164,9 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_drawDrive(JNIEnv *env, jclass c, jl
     }
   }
   kept_count = mb_groups_floats_scan(fbuf, drive_out, n, 1, &kept_scan_flags);
+  int had_layers = gl_layers_n > 0;
   if (kept_scan_flags & MB_SCAN_POS_TEX) flip_layer_uvs(fbuf, kept_count);
+  kept_layer_uvs_flipped = had_layers;
   kept_r = drive_r;
   kept_g = drive_g;
   kept_b = drive_b;
@@ -1135,7 +1181,6 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_drawDrive(JNIEnv *env, jclass c, jl
   int can_age = window_can_age();
   gl_present_window_damage(view_gen, can_age ? window_age : NULL,
                            can_age && window_egl.has_partial_update ? window_set_damage : NULL);
-  drain_pending_layer_destroys();
   window_present_note(can_age);
   fm_shown(!encode_missing);
   return 1;
@@ -1157,7 +1202,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_pollAdaptiveSettling(JNIEnv *en
 
 // (MBView.trim, GL thread, its context current: the view paused, the system short of memory)
 JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) {
-  drain_pending_layer_destroys();
+  drain_layer_ops_up_to(env, taken_layer_seq(), 0);
   mb_render_trim();
   fm_shown(0);
 }
@@ -1249,14 +1294,6 @@ static int32_t gl_sync_run(void) {
                             sync_ask.h, sync_ask.out);
     }
     case 3: return image_pixels_gl(sync_ask.id, sync_ask.w, sync_ask.h, sync_ask.out);
-    case 4: {
-      JNIEnv *env = env_();
-      if (env && text_cls) (*env)->CallStaticVoidMethod(env, text_cls, m_flush);
-      return gl_layer_render(sync_ask.id, sync_ask.w, sync_ask.h, sync_ask.scale, (const float *)sync_ask.in, sync_ask.count);
-    }
-    case 5:
-      gl_layer_destroy(sync_ask.id);
-      return 1;
     case 6:
       return gl_shader_create(sync_ask.id, (const char *)sync_ask.in);
     case 7:
@@ -1286,7 +1323,7 @@ static int32_t gl_sync_run(void) {
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_glSync(JNIEnv *env, jclass c) {
   surface_forget();
-  drain_pending_layer_destroys();
+  drain_layer_ops_up_to(env, UINT64_MAX, 1);
   sync_ask.result = gl_sync_run();
 }
 
@@ -4197,8 +4234,30 @@ void mb_host_stream_audio_volume(int32_t id, double v) { (void)id; (void)v; }
 int32_t mb_host_layer_supported(void) { return 1; }
 
 int32_t mb_host_layer_render(int32_t id, int32_t pw, int32_t ph, double scale, const float *inst, int32_t count) {
-  if (pw <= 0 || ph <= 0 || !(scale > 0.0)) return 0;
-  return gl_sync(4, id, inst, count, 0, 0, 0, scale, 0, 0, pw, ph, NULL);
+  int max_tex = atomic_load(&gl_max_tex_cached);
+  if (max_tex <= 0) max_tex = 16384;
+  if (id <= 0 || pw <= 0 || ph <= 0 || pw > max_tex || ph > max_tex || !(scale > 0.0) || !isfinite(scale) ||
+      count < 0 || (count && !inst) || (size_t)count > SIZE_MAX / MB_INST / sizeof(float)) return 0;
+  if (one_thread) {
+    JNIEnv *env = env_();
+    if (env && text_cls) (*env)->CallStaticVoidMethod(env, text_cls, m_flush);
+    return gl_layer_render(id, pw, ph, scale, inst, count);
+  }
+  // Resolve mutable groups and detect possible layer reads in one pass
+  // before locking. gl_frame_floats includes two extra scratch records.
+  MBLayerOp op = {.kind = MB_LAYER_OP_RENDER, .id = id, .pw = pw, .ph = ph, .scale = scale};
+  if (count) {
+    op.inst_copy = malloc((size_t)count * MB_INST * sizeof(float));
+    if (!op.inst_copy) return 0;
+    uint32_t sf = 0;
+    op.count = mb_groups_floats_scan(op.inst_copy, inst, count, 0, &sf);
+    op.reads_layers = (sf & MB_SCAN_POS_TEX) != 0;
+  }
+  pthread_mutex_lock(&layer_op_mu);
+  int ok = mb_layer_op_append(&layer_ops, op, fm_published_layer_seq);
+  pthread_mutex_unlock(&layer_op_mu);
+  if (!ok) free(op.inst_copy);
+  return ok;
 }
 
 void mb_host_layer_destroy(int32_t id) {
@@ -4206,7 +4265,10 @@ void mb_host_layer_destroy(int32_t id) {
     gl_layer_destroy(id);
     return;
   }
-  enqueue_layer_destroy(id);
+  pthread_mutex_lock(&layer_op_mu);
+  int ok = mb_layer_op_push_destroy(&layer_ops, id, fm_published_layer_seq);
+  pthread_mutex_unlock(&layer_op_mu);
+  if (!ok) LOG("layer destroy queue allocation failed: id=%d", id);
 }
 
 int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
