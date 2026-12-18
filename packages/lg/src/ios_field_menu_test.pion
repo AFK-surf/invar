@@ -506,7 +506,7 @@ test "ios field menu: a pointer's Shift press while composing commits it once an
   t.dispose()
 }
 
-test "ios field menu: a finger going down on the field while composing and scrolling the page ends nothing" {
+test "ios field menu: a finger going down on the field while composing and scrolling the page commits nothing" {
   let field = ui::Field::new(text="hello ")
   let id : signals::Ref[Option[view::NodeId]] = signals::ref_new(None)
   let (t, before) = ifm_composing(field, id)
@@ -514,7 +514,10 @@ test "ios field menu: a finger going down on the field while composing and scrol
   t.drag(x + w * 0.5, y + h * 0.5, x + w * 0.5, y + h * 0.5 - 200.0, steps=8)
   t.run_for(ui::long_press_ms + 100.0)
   ifm_check(y - ifm_bounds(id).1 > 100.0, "the page actually scrolled")
-  ifm_check(field.composing(), "still composing, got \{field.text()}")
+  // (nothing committed, nothing let go by the field; scrolled out of the window it loses the focus and its input
+  // method's session with it, which the host's input method lets go of: what it composed then shown no more)
+  ifm_check(field.text() == "hello ", "nothing committed, got \{field.text()}")
+  ifm_check(field.composing() == field.focused(), "composing exactly while it keeps its session, got \{field.composing()}")
   ifm_check(t.ime_let_go() == before, "nothing let go, \{t.ime_let_go() - before}")
   t.dispose()
 }

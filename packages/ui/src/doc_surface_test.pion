@@ -3120,3 +3120,32 @@ test "doc_surface_idle_full_frames_skip_redundant_set_ime_and_resync_on_change" 
 
   t.dispose()
 }
+
+test "doc_surface_entered_from_a_composing_field_lets_go_of_what_the_field_composed" {
+  let h = TestDocHarness::new([("b0", "Hello world")])
+  let ds = DocSurface::new(h.make_model())
+  let f = Field::new(text="甲")
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((16.0, 16.0, 16.0, 16.0)).gap(12.0)
+      field(root, f, label="Title", max_lines=1) |> ignore
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds, label=fn() { "Editor" }) |> ignore
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+      })
+    },
+    w=420.0,
+    h=300.0,
+  )
+  t.draw()
+  f.focus()
+  t.compose("yc")
+  let e1 = t.fake.dev.ime_field_session
+  debug_assert(f.st.marked == "yc", "the field composes yc")
+  let (bx, by, _, bh) = collections::opt_unwrap(ds.block_rect("b0"))
+  t.tap(bx + 20.0, by + bh / 2.0)
+  debug_assert(ds.focused(), "the document has the focus")
+  debug_assert(t.fake.dev.ime_field_session > e1, "the document's own session")
+  debug_assert(f.st.marked == "" && !f.composing() && f.text() == "甲", "the field left composing nothing: \{f.st.marked}")
+  t.dispose()
+}

@@ -756,3 +756,174 @@ test "ime focus sync: focused field skips redundant set_ime on idle full frames 
   t.draw()
   t.dispose()
 }
+
+test "ime causal epoch: a composing Field moved onto a new tree node keeps its session and what it composes" {
+  let f = Field::new(text="ab")
+  let k = signals::signal(0)
+  let t = Tester::tree(fn(r : view::View) {
+    r.pick(
+      fn() { k.get() },
+      fn(b : view::View, n : Int) {
+        b.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+        field(b, f, label="Moved", max_lines=1) |> ignore
+        // (the app gives it the focus again on its new node as it builds it)
+        if n > 0 {
+          f.focus()
+        }
+      },
+      at_once=true,
+    )
+  })
+  t.frame()
+  f.focus()
+  t.frame()
+  t.compose("yc")
+  t.frame()
+  let e1 = t.ime_field_session()
+  let fid1 = g().focus
+  debug_assert(e1 > 0 && f.st.marked == "yc", "composing yc in its first node")
+  let lg0 = t.ime_let_go()
+  k.set(1)
+  t.frame()
+  debug_assert(g().focus != fid1 && f.focused(), "the focus on its new node")
+  debug_assert(t.ime_field_session() == e1, "moving the same Field keeps its session: \{e1} then \{t.ime_field_session()}")
+  debug_assert(t.ime_let_go() == lg0, "the host not told to let go")
+  debug_assert(f.st.marked == "yc" && f.composing(), "what it composes kept: \{f.st.marked}")
+  // (the input method goes on and commits there)
+  t.compose("")
+  on_text_now(0, "鱼", 0, 0)
+  t.frame()
+  debug_assert(f.text() == "ab鱼" && f.st.marked == "", "committed after the move: \{f.text()}")
+  t.dispose()
+}
+
+test "ime causal epoch: a session ended or begun anew lets go of what the field left still shows as composed" {
+  let a = Field::new(text="甲")
+  let b = Field::new(text="乙")
+  let t = Tester::tree(fn(r : view::View) {
+    r.box(fn(col : view::View) {
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      field(col, a, label="A", max_lines=1) |> ignore
+      field(col, b, label="B", max_lines=1) |> ignore
+    })
+    |> ignore
+  })
+  t.frame()
+  // 1. to another field
+  a.focus()
+  t.compose("yc")
+  let e1 = t.ime_field_session()
+  debug_assert(a.st.marked == "yc", "A composes yc")
+  let composing_seen : Array[Bool] = []
+  let stop = signals::effect(fn() { composing_seen.push(a.composing()) })
+  b.focus()
+  debug_assert(t.ime_field_session() > e1, "B's session another")
+  debug_assert(a.st.marked == "" && !a.composing() && a.text() == "甲", "A left composing nothing: \{a.st.marked}")
+  debug_assert(composing_seen.length() == 2 && !composing_seen[1], "A's readers told it no longer composes")
+  stop()
+  t.frame()
+  debug_assert(!iet_drawn(t).contains("yc"), "yc no longer drawn: \{iet_drawn(t)}")
+  // 2. the focus let go
+  t.compose("zz")
+  debug_assert(b.st.marked == "zz", "B composes zz")
+  b.let_go()
+  debug_assert(t.ime_field_session() == 0, "session ended")
+  debug_assert(b.st.marked == "" && b.text() == "乙", "B left composing nothing: \{b.st.marked}")
+  // 3. to a key catcher
+  a.focus()
+  t.compose("kc")
+  g().catch_keys("term", true)
+  debug_assert(t.ime_field_session() < 0, "the catcher's session")
+  debug_assert(a.st.marked == "" && a.text() == "甲", "A left for the catcher composing nothing")
+  g().catch_keys("term", false)
+  // 4. its secret changed
+  a.focus()
+  t.compose("mm")
+  let e4 = t.ime_field_session()
+  a.st.secret = true
+  g().sync_ime()
+  debug_assert(t.ime_field_session() > e4, "secret begins another session")
+  debug_assert(a.st.marked == "" && a.text() == "甲", "nothing composed kept over the secret's session")
+  a.st.secret = false
+  g().sync_ime()
+  // 5. the app's own composing on the same field kept through the session its edit begins
+  let e5 = t.ime_field_session()
+  a.compose("ni")
+  debug_assert(t.ime_field_session() > e5, "the app's edit begins another session")
+  debug_assert(a.st.marked == "ni" && a.composing(), "the app's own composing kept")
+  t.dispose()
+}
+
+test "ime causal epoch: a reader of the field left composing that moves the focus is told after the session is kept" {
+  let a = Field::new(text="甲")
+  let c = Field::new(text="丙")
+  let k = signals::signal(0)
+  let t = Tester::tree(fn(r : view::View) {
+    r.pick(
+      fn() { k.get() },
+      fn(col : view::View, n : Int) {
+        col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+        if n == 0 {
+          field(col, a, label="A", max_lines=1) |> ignore
+        }
+        field(col, c, label="C", max_lines=1) |> ignore
+      },
+      at_once=true,
+    )
+  })
+  t.frame()
+  a.focus()
+  t.compose("yc")
+  debug_assert(a.st.marked == "yc", "A composes yc")
+  let was = signals::ref_new(true)
+  let stop = signals::effect(fn() {
+    let now = a.composing()
+    if was.v && !now {
+      c.focus()
+    }
+    was.v = now
+  })
+  // (A's node gone as the frame builds: its session ended as the frame ends, outside any batch, and what reads A gives
+  // C the focus as it is told A composes nothing)
+  k.set(1)
+  t.frame()
+  debug_assert(a.st.marked == "" && !a.composing(), "A left composing nothing")
+  debug_assert(c.focused(), "C has the focus")
+  debug_assert(t.ime_field_session() > 0, "C's session kept, got \{t.ime_field_session()}")
+  debug_assert(t.fake.ime_active, "the input method active for C")
+  stop()
+  t.dispose()
+}
+
+test "ime causal epoch: Backspace on a field still showing something composed lets go of it, not the words before it" {
+  let f = Field::new(text="你好")
+  let t = Tester::tree(fn(r : view::View) {
+    r.box(fn(col : view::View) {
+      col.width(view::Live::Is(Some(320.0))).height(view::Live::Is(Some(200.0)))
+      field(col, f, label="Orphan", max_lines=1) |> ignore
+    })
+    |> ignore
+  })
+  t.frame()
+  f.focus()
+  t.compose("yc")
+  debug_assert(f.st.marked == "yc", "composing yc")
+  // (the host's input method gone without a word, the key comes to the field)
+  let lg0 = t.ime_let_go()
+  t.key(key_backspace)
+  debug_assert(f.st.marked == "" && !f.composing(), "Backspace let go of what was composed")
+  debug_assert(f.text() == "你好", "the words before it kept: \{f.text()}")
+  debug_assert(t.ime_let_go() == lg0 + 1, "the host told to let go")
+  t.key(key_backspace)
+  debug_assert(f.text() == "你", "the next Backspace deletes as ever: \{f.text()}")
+  t.dispose()
+}
+
+///|
+fn iet_drawn(t : Tester) -> String {
+  let lines : Array[String] = []
+  for r in t.text_runs() {
+    lines.push(r.text)
+  }
+  lines.join("\n")
+}

@@ -471,6 +471,8 @@ pub struct Ctx {
   mut ime_session_told : Int
   mut ime_session_focus : Int
   mut ime_session_editor : Option[EditorState]
+  // fields whose composing a session's end let go of, their readers told once the host is told (Ctx::sync_ime)
+  mut ime_orphans_owed : Array[EditorState]
   mut ime_session_editor_rev : Int
   mut ime_session_was_secret : Bool
   mut t_build : Double
@@ -733,6 +735,7 @@ fn Ctx::new() -> Ctx {
     ime_session_told: 0,
     ime_session_focus: 0,
     ime_session_editor: Option::None,
+    ime_orphans_owed: [],
     ime_session_editor_rev: 0,
     ime_session_was_secret: false,
     t_build: 0.0,

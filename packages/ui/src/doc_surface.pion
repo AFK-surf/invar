@@ -2206,6 +2206,7 @@ fn doc_surface_sync_ime(c : Ctx, focus : Int, ds : DocSurface, next_ime_seq : ()
   ds.app_edit_rev != c.ime_session_editor_rev ||
   c.ime_session_was_secret
   if need_new_epoch {
+    c.ime_session_leaving(Option::None, false)
     let next_sess = next_ime_seq()
     c.ime_session_told = next_sess
     c.ime_session_focus = focus
