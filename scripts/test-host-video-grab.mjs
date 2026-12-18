@@ -575,3 +575,103 @@ test('camera: mirrored as the camera it got faces, not as asked', async () => {
   assert.equal(video.style.transform, '');
   assert.equal(mirror(), -1);
 });
+
+// A view opened before H.run: the layer made then, the canvas maybe not yet in the page.
+function coldHost({ mounted = true } = {}) {
+  const element = () => ({
+    style: {}, setAttribute() {}, appendChild() {}, insertBefore() {}, remove() {}, addEventListener() {},
+  });
+  const gl = new Proxy({}, { get: (_, name) => {
+    if (name === 'getShaderParameter' || name === 'getProgramParameter') return () => true;
+    if (name === 'isContextLost') return () => false;
+    return () => ({});
+  } });
+  const canvas = { ...element(), getContext: () => gl,
+    getBoundingClientRect: () => ({ width: 200, height: 200, left: 0, top: 0 }) };
+  const page = { c: mounted ? canvas : null };
+  const mediaDevices = { getUserMedia: () => new Promise(() => {}) };
+  const made = [];
+  const listened = () => {
+    const heard = [];
+    made.push(heard);
+    return { ...element(), heard, addEventListener(name) { heard.push(name); }, getContext: () => ({}), pause() {} };
+  };
+  const document = { body: element(), addEventListener() {},
+    getElementById: id => id === 'c' ? page.c : element(),
+    createElement: listened };
+  const win = {
+    ...element(), document, navigator: { platform: 'MacIntel', mediaDevices }, location: { search: '', href: 'https://app.test/' },
+    isSecureContext: true, crypto, URL, URLSearchParams, TextEncoder, Intl, Blob, console, devicePixelRatio: 1, performance: { now: () => 0 },
+    requestAnimationFrame() {}, cancelAnimationFrame() {}, atob, queueMicrotask, Uint8Array,
+  };
+  win.window = win;
+  vm.runInNewContext(source, win, { filename: 'host.js' });
+  const H = win.__mbhost;
+  const run = () => H.run('test', () => {}, () => {}, () => {}, () => {}, () => {});
+  H.siteFrame = 'https://site.test/frame.html';
+  return { H, canvas, run, made, mount: () => { page.c = canvas; } };
+}
+
+test('cold start: a view opened before H.run raises the canvas already in the page, then H.run starts', () => {
+  for (const [kind, arg] of [[6, 'front'], [1, 'video/mp4']]) {
+    const { H, canvas, run } = coldHost();
+    let id;
+    assert.doesNotThrow(() => { id = H.viewOpen(kind, arg); }, `kind ${kind}`);
+    assert.ok(id > 0, `kind ${kind} opened`);
+    assert.equal(canvas.style.zIndex, '1', `kind ${kind}: canvas over the layer`);
+    assert.doesNotThrow(run, `kind ${kind}: H.run after`);
+    assert.equal(canvas.style.zIndex, '1', `kind ${kind}: still over the layer`);
+  }
+});
+
+test('cold start: a view opened before the canvas is in the page; H.run raises it once mounted', () => {
+  const { H, canvas, run, mount } = coldHost({ mounted: false });
+  let id;
+  assert.doesNotThrow(() => { id = H.viewOpen(6, 'front'); });
+  assert.ok(id > 0);
+  assert.equal(canvas.style.zIndex, undefined, 'not in the page yet');
+  mount();
+  assert.doesNotThrow(run);
+  assert.equal(canvas.style.zIndex, '1');
+});
+
+test('cold start: a view opened and closed before H.run, the canvas in the page or not', () => {
+  for (const mounted of [true, false]) {
+    for (const [kind, arg] of [[6, 'front'], [1, 'video/mp4'], [3, '<p>hi</p>']]) {
+      const { H, canvas, run, mount } = coldHost({ mounted });
+      const id = H.viewOpen(kind, arg);
+      assert.ok(id > 0, `kind ${kind}`);
+      assert.doesNotThrow(() => H.viewClose(id), `kind ${kind} closed, mounted ${mounted}`);
+      assert.equal(H.viewInfo(id, new Float64Array(10)), -1, 'gone');
+      mount();
+      assert.doesNotThrow(run);
+      assert.notEqual(canvas.style.pointerEvents, 'none', 'no site: the canvas takes presses');
+    }
+  }
+});
+
+test('cold start: a site placed and covered before H.run takes its presses once H.run sets up input', () => {
+  const { H, canvas, run, made } = coldHost();
+  const id = H.viewOpen(3, '<p>hi</p>');
+  assert.doesNotThrow(() => H.viewPlace(id, 0, 0, 100, 100, 0, 0, 100, 100, true));
+  assert.doesNotThrow(() => H.viewTell(id, 4, '10 10 20 20'));
+  assert.equal(made.filter((heard) => heard.includes('pointerdown')).length, 0, 'no input before H.run');
+  run();
+  assert.equal(canvas.style.pointerEvents, 'none', 'presses go to the site');
+  const takers = made.filter((heard) => heard.includes('pointerdown'));
+  assert.equal(takers.length, 2, 'the box under the site and the one cover over it take presses');
+  for (const heard of takers) assert.equal(heard.filter((n) => n === 'pointerdown').length, 1, 'each listened to once');
+  // placed again after the start: nothing more bound
+  H.viewPlace(id, 0, 0, 100, 100, 0, 0, 100, 100, true);
+  assert.equal(made.filter((heard) => heard.includes('pointerdown')).length, takers.length);
+});
+
+test('cold start: a view opened before the canvas is in the page; an offscreen start raises it once mounted', async () => {
+  for (const start of ['renderInit', 'renderInitAsync']) {
+    const { H, canvas, mount } = coldHost({ mounted: false });
+    assert.ok(H.viewOpen(6, 'front') > 0);
+    mount();
+    try { await H[start](100, 100, 1); } catch (_) { /* a fake GPU: only the canvas is asked of here */ }
+    assert.equal(canvas.style.zIndex, '1', start);
+  }
+});
