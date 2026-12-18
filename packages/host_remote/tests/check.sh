@@ -16,8 +16,8 @@ EOF
 else
   export CC=clang
 fi
-"$pion" build --jobs 2 --no-main --emit-cdylib "$out/remote.dylib" ..
-"$pion" build --jobs 2 --no-main --emit-cdylib "$out/guest.dylib" guest
+"$pion" build --jobs "${INVAR_PION_BUILD_JOBS:-2}" --no-main --emit-cdylib "$out/remote.dylib" ..
+"$pion" build --jobs "${INVAR_PION_BUILD_JOBS:-2}" --no-main --emit-cdylib "$out/guest.dylib" guest
 "$CC" "${flags[@]}" producer.m "$host/wire/iv_wire.c" "$out/guest.dylib" -framework AppKit -framework Foundation -o "$out/producer"
 "$CC" "${flags[@]}" -DIV_METAL_TEST_STATS consumer.m "$host/remote/iv_metal.m" "$host/wire/iv_wire.c" \
     -framework Foundation -framework Metal -framework QuartzCore -framework CoreGraphics -framework ImageIO -lz -o "$out/consumer"

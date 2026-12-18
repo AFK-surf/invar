@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select macos-arm64 + macos-smoke and the two macos-native checks independently from pull request files.
+"""Select macos-arm64 + macos-smoke and their scoped checks independently from pull request files.
 
   ci-macos-relevant.py < changed-paths      prints the paths that need macOS; exit 0 when there are any, 1 when none
   ci-macos-relevant.py --pr-files < gh-output
@@ -13,6 +13,7 @@
                                                                   whether macos-native must run apple-native
                                                                   (check-ios-host.sh) and web-shaders-metal
                                                                   (check-web-shaders.mjs)
+                                              host_remote=true|false  whether macos-smoke must run host_remote tests
                                             A renamed file counts under its old name too. An empty list, one of 3000
                                             files or more (GitHub's cap: it may be cut) or a malformed record fails
                                             open: failopen is set and every value is true.
@@ -41,6 +42,7 @@ NEED = (
     "pion.lock",
     "packages/lg_shots/**",
     "packages/host/**",
+    "packages/host_remote/**",
     "packages/hostapi/**",
     "packages/film/**",
     "packages/shader_source/**",
@@ -123,6 +125,18 @@ APPLE_NATIVE_OTHER = (
     "packages/host/tests/win_*",
     "**/*.md",
 )
+# Dual-process Metal tests in macos-smoke.
+HOST_REMOTE = (
+    "packages/host_remote/**",
+    "packages/host/remote/**",
+    "packages/host/wire/**",
+    "packages/host/compat/**",
+    "packages/host/native/*.h",
+    "packages/host/native/apple_text.m",
+    "packages/hostapi/**",
+    ".github/workflows/ci.yml",
+    "scripts/ci-macos-relevant.py",
+)
 # The inputs of web-shaders-metal (scripts/check-web-shaders.mjs reads web/host.js alone; the rest of web/ is kept on
 # it so a new import is never missed).
 WEB_SHADERS = (
@@ -152,9 +166,14 @@ def needs_web_shaders(path):
     return match(path, WEB_SHADERS) and not match(path, ("**/*.md",))
 
 
+def needs_host_remote(path):
+    return match(path, HOST_REMOTE) and not match(path, OTHER_PLATFORM)
+
+
 def scopes(paths):
     return {
         "apple_native": any(needs_apple_native(p) for p in paths),
+        "host_remote": any(needs_host_remote(p) for p in paths),
         "web_shaders": any(needs_web_shaders(p) for p in paths),
     }
 
@@ -208,7 +227,8 @@ def pr_files_decision(text):
         else:
             failopen = ""
     if failopen:
-        return {"count": count, "failopen": failopen, "macos": True, "hits": [], "apple_native": True, "web_shaders": True}
+        return {"count": count, "failopen": failopen, "macos": True, "hits": [],
+                "apple_native": True, "web_shaders": True, "host_remote": True}
     sc = scopes(paths)
     hits = [p for p in paths if needs_macos(p)]
     return {"count": count, "failopen": "", "macos": bool(hits), "hits": hits, **sc}
@@ -223,6 +243,7 @@ def format_decision(d):
         f"macos={b(d['macos'])}",
         f"hits={hits}",
         f"apple_native={b(d['apple_native'])}",
+        f"host_remote={b(d['host_remote'])}",
         f"web_shaders={b(d['web_shaders'])}",
     ]) + "\n"
 
@@ -358,15 +379,41 @@ def main(argv):
             if (got := (needs_apple_native(p), needs_web_shaders(p))) != want
         ]
         both = scopes(["packages/ui/src/a.pion", "web/host.js", "packages/host/native/ios_app.m"])
-        if both != {"apple_native": True, "web_shaders": True}:
+        if both != {"apple_native": True, "web_shaders": True, "host_remote": False}:
             bad.append(f"scopes of a mixed change: {both}")
-        if scopes([]) != {"apple_native": False, "web_shaders": False}:
+        if scopes([]) != {"apple_native": False, "web_shaders": False, "host_remote": False}:
             bad.append("scopes of no change must be all false")
+        for path in (
+            "packages/host/compat/pion_mb_compat.c", "packages/host/compat/moonbit.h",
+            "packages/host/native/groups.h", "packages/host/native/apple.h",
+            "packages/host/native/apple_backdrop_warp.h",
+            "packages/host_remote/tests/check.sh", "packages/host/remote/iv_host.c",
+            "packages/host/wire/iv_wire.c", "packages/host/native/apple_metal_core.h",
+            "packages/host/native/apple_text.m", "packages/hostapi/src/host.pion",
+            ".github/workflows/ci.yml", "scripts/ci-macos-relevant.py",
+        ):
+            d = pr_files_decision(json.dumps([_rec(path)]))
+            if d["failopen"] or not d["macos"] or "host_remote=true" not in format_decision(d).splitlines():
+                bad.append(f"missing host_remote check for {path}")
+        renamed = pr_files_decision(json.dumps([_rec("old/check.sh", "packages/host_remote/tests/check.sh")]))
+        if renamed["failopen"] or not renamed["macos"] or not renamed["host_remote"]:
+            bad.append("renaming a host_remote file away must still run its tests")
+        for path in (
+            "packages/host_remote/README.md", "packages/host/wire/spec.md", "packages/host/compat/README.md",
+            "packages/host/native/gles_render.h", "packages/host/native/win.h", "packages/host/native/win_render.h",
+            "packages/host/native/linux.h", "packages/host/native/linux_idle.h", "packages/host/native/android_device.h",
+            "packages/host/native/apple_render.m", "packages/host/native/mac_app.m", "web/host.js",
+            "packages/ui/src/view_host.pion",
+        ):
+            if scopes([path])["host_remote"] or (path.endswith(".md") and needs_macos(path)):
+                bad.append(f"unexpected check for {path}")
         for name, (text, macos, apple, web, failopen) in PR_FILES_SELF_TEST.items():
             d = pr_files_decision(text)
             got = (d["macos"], d["apple_native"], d["web_shaders"], bool(d["failopen"]))
             if got != (macos, apple, web, failopen):
                 bad.append(f"pr-files {name}: {got} (want {(macos, apple, web, failopen)})")
+            if failopen and not d["host_remote"]:
+                bad.append(f"pr-files {name}: host_remote must fail open")
             if "\n" in d["failopen"]:
                 bad.append(f"pr-files {name}: failopen spans lines")
         for b in bad:

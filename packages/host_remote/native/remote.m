@@ -85,7 +85,7 @@ static NSMutableSet<NSNumber *> *rejected_layers;
 static NSMutableArray<IVQueuedOp *> *unacked_ops;
 static NSMutableSet<NSNumber *> *owed_surfaces;
 static BOOL owed_timer_armed;
-static uint64_t owed_timer_gen, owed_last_acked_seq;
+static uint64_t owed_timer_gen, owed_last_acked_seq, owed_timer_fires;
 static uint32_t owed_idle_fires;
 static size_t unacked_op_bytes;
 static uint64_t next_op_seq, acked_op_seq, sent_op_seq;
@@ -222,6 +222,8 @@ static BOOL queue_op(const iv_op *op, NSData *source) {
   return YES;
 }
 
+uint64_t iv_remote_owed_timer_fires_for_test(void) { return owed_timer_fires; }
+
 static void arm_owed_timer(void) {
   if (owed_timer_armed || !owed_surfaces.count) return;
   owed_timer_armed = YES;
@@ -232,6 +234,7 @@ static void arm_owed_timer(void) {
     if (gen != owed_timer_gen) return;
     owed_timer_armed = NO;
     if (!owed_surfaces.count) return;
+    ++owed_timer_fires;
     if (acked_op_seq == owed_last_acked_seq) {
       if (owed_idle_fires < 6) ++owed_idle_fires;
     } else {
