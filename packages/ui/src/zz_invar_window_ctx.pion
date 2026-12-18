@@ -277,7 +277,7 @@ fn host_said_detached_clone[T](src : HostSaid[T]) -> HostSaid[T] {
     Some(sig) => Some(signals::signal_ref(sig.untracked()))
     Option::None => Option::None
   }
-  HostSaid::{ said: said, first: src.first, ask: src.ask, told: src.told }
+  HostSaid::{ said: said, broadcast: false, first: src.first, ask: src.ask, told: src.told }
 }
 
 fn ensure_windows_kept_init() -> Unit {
