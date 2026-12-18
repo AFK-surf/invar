@@ -926,6 +926,7 @@ static double now_ms(void) {
   X(age_typing, 6552) \
   X(age_unasked, 3163) \
   X(age_large_change, 3442) \
+  X(surface_uncached, 180) \
   X(block_native_view, 167) \
   X(direct_slot_blur, 7) \
   X(slot_pinning, 95) \
@@ -3776,6 +3777,110 @@ static void tiler_redraw_test(const GLuint *fb) {
   if (!failed) printf("gles_render_test: tiler_redraw ok (3/5 buffers, tail, rotation, convergence, UI, generation)\n");
 }
 
+// Real default framebuffer, including the viewport above a keyboard. Rotate to a second
+// pbuffer for the intervening swap when repairing a buffer two frames old.
+static void surface_uncached_test(EGLDisplay dpy, EGLConfig cfg, EGLContext ctx) {
+  enum { TOP, BOTTOM, KEYBOARD, LIQUID, LARGE, HISTORY, MIXED };
+  const char *names[] = {"top", "bottom", "keyboard", "liquid", "large", "history", "mixed"};
+  int sw = fb_w, sh = fb_h, so = offscreen, sp = gl_parts_whole, saved_age = test_age;
+  double w = cur_w, h = cur_h, scale = cur_scale;
+  GLuint saved = target_fb;
+  const EGLint attrs[] = {EGL_WIDTH, 351, EGL_HEIGHT, 805, EGL_NONE};
+  EGLSurface pb[2];
+  for (int i = 0; i < 2; i++) {
+    pb[i] = eglCreatePbufferSurface(dpy, cfg, attrs);
+    CHECK(pb[i] != EGL_NO_SURFACE);
+  }
+  target_fb = 0;
+  offscreen = 0;
+  gl_parts_whole = 1;
+  fb_w = cur_w = 351;
+  fb_h = 805;
+  cur_scale = 1;
+  for (int c = TOP; c <= MIXED; c++) {
+    cur_h = c == KEYBOARD ? 575 : 805;
+    int last = c == HISTORY ? 2 : 1;
+    int bottom = c == BOTTOM || c == KEYBOARD;
+    int liquid = c == LIQUID || c == LARGE || c == MIXED;
+    double y = bottom ? cur_h - 28 : liquid ? 385 : 18;
+    surface_forget();
+    canvas_invalidate();
+    glass_forget();
+    for (int i = 0; i <= last; i++) {
+      EGLSurface surface = pb[c == HISTORY && i == 1];
+      CHECK(eglMakeCurrent(dpy, surface, surface, ctx));
+      float sc[8 * MB_INST];
+      int n = 0;
+      rect_at(sc + n++ * MB_INST, 0, 0, cur_w, cur_h, 0, 0.85, 0.8, 0.7, 0, cur_w, cur_h);
+      rect_at(sc + n++ * MB_INST, 86, y, 19, 12, 0, i && c != HISTORY ? 0.9 : 0.1, 0.3, 0.6, 0, cur_w, cur_h);
+      if (!liquid || c == MIXED) {
+        float *a = sc + n++ * MB_INST;
+        chain_progressive_at(a, bottom ? cur_h - 50 : 0, 50, !bottom, -1, 0);
+        a[2] = a[18] = cur_w;
+        a[19] = cur_h;
+      }
+      if (liquid)
+        liquid_at(sc + n++ * MB_INST, 50, 370, c == LARGE ? 290 : 96, c == LARGE ? 400 : 42,
+                  18, -2, cur_w, cur_h, 0);
+      // Changes above the first glass leave its capture reusable. Evict it only on
+      // the last history frame, whose own damage is far from the previous mark.
+      if (c == HISTORY || c == MIXED) {
+        rect_at(sc + n++ * MB_INST, 80, 16, 8, 8, 0, i ? 1 : 0, 0, 0, 0, cur_w, cur_h);
+        if (i == 1) gl_dirty_add(79, 15, 10, 10);
+      }
+      if (c == HISTORY && i == last) {
+        slots_invalidate();
+        rect_at(sc + n++ * MB_INST, 60, 510, 8, 8, 0, 0, 0, 1, 0, cur_w, cur_h);
+        gl_dirty_add(59, 509, 10, 10);
+      } else if (!i) gl_dirty_add(0, 0, -1, -1);
+      else if (c != HISTORY) gl_dirty_add(85, y - 1, 21, 14);
+      test_age = i == last ? last : 0;
+      gl_surface_part_diag_reset();
+      int before = blurs_made;
+      tiler_present(sc, n, 1, 1, 1);
+      if (i != last) continue;
+      MBGlSurfacePartDiag d;
+      gl_surface_part_diag_take(&d);
+      int made = blurs_made - before;
+      unsigned char *got = pixels_of_fb(0);
+      glass_forget();
+      gl_dirty_add(0, 0, -1, -1);
+      gl_present(sc, n, 1, 1, 1);
+      unsigned char *cold = pixels_of_fb(0);
+      int diff = max_pixel_diff(got, cold, (size_t)fb_w * fb_h * 4);
+      free(cold);
+      free(got);
+      printf("surface_uncached %s hits=%u glass_plan=%u age_range=%u cur_area=%u blurs=%d max_diff=%d/255\n",
+             names[c], d.hits, d.miss_by_reason[MB_SP_GLASS_PLAN], d.miss_by_reason[MB_SP_AGE_RANGE],
+             d.miss_by_reason[MB_SP_CUR_AREA], made, diff);
+      CHECK(diff == 0 && glGetError() == GL_NO_ERROR);
+      CHECK(!d.miss_by_reason[MB_SP_GLASS_PLAN] && !d.miss_by_reason[MB_SP_AGE_RANGE]);
+      if (c == LARGE) CHECK(!d.hits && d.miss_by_reason[MB_SP_CUR_AREA] == 1);
+      else {
+        CHECK(d.hits == 1 && dmg_calls == 1 && !dmg_bad && made == 1);
+        if (c == HISTORY || c == MIXED) {
+          CHECK(dmg_n == 2);
+          int top_width = 0;
+          for (int j = 0; j < dmg_n; j++)
+            if (dmg_rects[j][1] + dmg_rects[j][3] > fb_h - 16) top_width = dmg_rects[j][2];
+          CHECK(c == HISTORY ? top_width == fb_w : top_width == 12);
+        }
+        if (c == KEYBOARD) CHECK(dmg_rects[0][1] == 230);
+      }
+    }
+  }
+  CHECK(eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx));
+  for (int i = 0; i < 2; i++) eglDestroySurface(dpy, pb[i]);
+  surface_forget();
+  glass_forget();
+  canvas_invalidate();
+  test_age = saved_age;
+  fb_w = sw; fb_h = sh; offscreen = so; gl_parts_whole = sp;
+  cur_w = w; cur_h = h; cur_scale = scale;
+  target_fb = saved;
+  glBindFramebuffer(GL_FRAMEBUFFER, saved);
+}
+
 static void surface_age_test(void) {
   GLuint fb[AGE_BUFFERS], tex[AGE_BUFFERS], saved = target_fb;
   int saved_off = offscreen;
@@ -3811,17 +3916,17 @@ static void surface_age_test(void) {
     CHECK(!strcmp(age_range_at, "-RRRRRRR--------"));
     age_sequence(fb, "012345670123456701234567", NULL, "........++++++++++++++++", 1, 'm');
     // Nine buffers: an age of 9 is beyond the history kept, every frame drawn whole and counted as MB_SP_AGE_RANGE (the
-    // first, glass not yet planned, as MB_SP_GLASS_PLAN; the eight after it, of age 0, as MB_SP_AGE_RANGE too); the run
+    // first, uncached glass covering 38%, as MB_SP_CUR_AREA; the eight after it, of age 0, as MB_SP_AGE_RANGE too); the run
     // kept all along, so two buffers in turn after it repair in part at once.
     age_sequence(fb, "012345678012345678", NULL, "..................", 1, '.');
     CHECK(!strcmp(age_range_at, "-RRRRRRRRRRRRRRRRR"));
-    CHECK(age_seq_misses[MB_SP_AGE_RANGE] == 17 && age_seq_misses[MB_SP_GLASS_PLAN] == 1);
+    CHECK(age_seq_misses[MB_SP_AGE_RANGE] == 17 && age_seq_misses[MB_SP_CUR_AREA] == 1);
     for (int k = 0; k < 11; k++)
-      if (k != MB_SP_AGE_RANGE && k != MB_SP_GLASS_PLAN) CHECK(age_seq_misses[k] == 0);
+      if (k != MB_SP_AGE_RANGE && k != MB_SP_CUR_AREA) CHECK(age_seq_misses[k] == 0);
     age_sequence(fb, "01234567801234567878787878", NULL, "..................++++++++", 1, '.');
     CHECK(!strcmp(age_range_at, "-RRRRRRRRRRRRRRRRR--------"));
-    CHECK(age_seq_misses[MB_SP_AGE_RANGE] == 17 && age_seq_misses[MB_SP_GLASS_PLAN] == 1 &&
-          age_seq_misses[MB_SP_HIT] == 0);
+    CHECK(age_seq_misses[MB_SP_AGE_RANGE] == 17 && age_seq_misses[MB_SP_CUR_AREA] == 1 &&
+          age_seq_misses[MB_SP_GLASS_PLAN] == 0 && age_seq_misses[MB_SP_HIT] == 0);
   }
   SEG(age_events) {
     age_sequence(fb, "000000000000", "...0..-..G..", ".++.++..+.++", 1, '.');
@@ -5817,6 +5922,7 @@ int main(int argc, char **argv) {
     offscreen = saved_off;
   }
   surface_age_test();
+  SEG(surface_uncached) surface_uncached_test(dpy, cfg, ctx);
 
   // 4d) Intervening kind-9 native view cutout overlapping a later glass rect MUST block lookahead.
   SEG(block_native_view) {

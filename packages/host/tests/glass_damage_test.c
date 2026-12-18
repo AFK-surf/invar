@@ -70,6 +70,26 @@ static int probe_scratch_vis(const float *f, int32_t start, int32_t end, int32_t
   return scratch_cache_hit && mb_damage_pin(&pins, start, 4, 4);
 }
 
+static void test_scratch_expansion(void) {
+  float f[2 * MB_INST];
+  inst(f, 10, 10, 100, 40, 5, -1);
+  inst(f + MB_INST, 40, 200, 60, 30, 6, -2);
+  MBGlassDamage scratch[2];
+  double dirty[][4] = {{15, 20, 5, 5}, {50, 210, 5, 5}};
+  int n = 1;
+  pins.mask = 0;
+  CHECK(mb_glass_damage_plan_ex(f, 2, dirty, &n, 300, 600, 2, NULL, pin_first, NULL, NULL, scratch, 2, 0));
+  CHECK(n == 1 && dirty[0][0] == 15 && dirty[0][1] == 20 && dirty[0][2] == 5 && dirty[0][3] == 5);
+  CHECK(scratch[1].cached == -1 && mb_damage_slot(&pins, 0) == 3);
+  n = 2;
+  pins.mask = 0;
+  CHECK(mb_glass_damage_plan_ex(f, 2, dirty, &n, 300, 600, 2, NULL, pin_first, NULL, NULL, scratch, 2, 0));
+  CHECK(n == 2 && mb_damage_slot(&pins, 0) == 3 && scratch[1].cached == 0);
+  CHECK(dirty[0][2] == 5 && dirty[0][3] == 5);
+  CHECK(dirty[1][0] == 39 && dirty[1][1] == 199 && dirty[1][2] == 62 && dirty[1][3] == 32);
+  CHECK(!mb_glass_damage_plan_ex(f, 2, dirty, &n, 300, 600, 2, NULL, pin_first, NULL, NULL, scratch, 1, 0));
+}
+
 static void test_scratch_invisible_glass(void) {
   float f[2 * MB_INST];
   inst(f, -200, 0, 50, 40, 5, -1);          // offscreen invisible glass group
@@ -429,6 +449,7 @@ int main(void) {
   test_shared_capture(14, 0, 1);
   test_shared_capture(15, 0, 1);
   test_scratch_invisible_glass();
+  test_scratch_expansion();
   if (!failed) printf("glass_damage_test: OK\n");
   return failed;
 }
