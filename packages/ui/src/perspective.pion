@@ -483,6 +483,7 @@ struct PerspectiveNodeState {
   mut effect_ry : Double
   mut effect_rw : Double
   mut effect_rh : Double
+  mut warp : Option[TextureWarp]
 }
 
 fn PerspectiveNodeState::new(wid : Int, is_effect_node : Bool) -> PerspectiveNodeState {
@@ -514,6 +515,7 @@ fn PerspectiveNodeState::new(wid : Int, is_effect_node : Bool) -> PerspectiveNod
     effect_ry: 0.0,
     effect_rw: 0.0,
     effect_rh: 0.0,
+    warp: Option::None,
   }
 }
 
@@ -704,6 +706,7 @@ fn perspective_clear_all() -> Unit {
       for ni in 0..<bucket.slot_len() {
         guard bucket.slot_live(ni) else { continue }
         let st = bucket.slot_val(ni)
+        release_effect_warp(st)
         st.layer_id = 0
         st.out_layer_id = 0
         st.last_total = -1
@@ -784,6 +787,7 @@ fn perspective_clear_window(wid : Int) -> Unit {
             st.layer_id = 0
             free_effect_out_layer_id(st.out_layer_id)
             st.out_layer_id = 0
+            release_effect_warp(st)
             st.effect_active = false
           }
           Option::None => ()
@@ -897,6 +901,7 @@ pub fn perspective_3d(v : view::View, spec : () -> Perspective3D) -> Unit {
       old.layer_id = 0
       free_effect_out_layer_id(old.out_layer_id)
       old.out_layer_id = 0
+      release_effect_warp(old)
       old.effect_active = false
     }
     Option::None => ()
@@ -1477,6 +1482,104 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
   }
   if at.is_effect {
     let eff = at.state.effect
+    if eff.kind == 2 {
+      let frame = match eff.warp_frame {
+        Some(f) if texture_warp_supported() && f.grid.is_valid() => f
+        _ => {
+          if !texture_warp_supported() {
+            release_effect_warp(at.state)
+          }
+          at.state.effect_active = false
+          restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
+          return
+        }
+      }
+      if at.state.out_layer_id > 0 && effect_live_out_layers.contains(at.state.out_layer_id) {
+        free_effect_out_layer_id(at.state.out_layer_id)
+        at.state.out_layer_id = 0
+      }
+      let tw = match at.state.warp {
+        Some(existing) if existing.is_live() &&
+        existing.cols == frame.grid.cols &&
+        existing.rows == frame.grid.rows &&
+        warp_dim_eq(existing.dim, eff.warp_dim) => {
+          if existing.out.width() != phys_w || existing.out.height() != phys_h || existing.scale != sc {
+            existing.resize(phys_w, phys_h, scale=sc)
+          }
+          existing
+        }
+        _ => {
+          release_effect_warp(at.state)
+          match TextureWarp::new(
+            phys_w,
+            phys_h,
+            scale=sc,
+            cols=frame.grid.cols,
+            rows=frame.grid.rows,
+            dim=eff.warp_dim,
+          ) {
+            Some(nw) => {
+              at.state.warp = Some(nw)
+              nw
+            }
+            Option::None => {
+              at.state.effect_active = false
+              restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
+              return
+            }
+          }
+        }
+      }
+      let src = TextureSource::raw(hostapi::layer_tex_base + layer_id, phys_w, phys_h, scale=sc)
+      let status = tw.set_silent_status(src, frame)
+      if status == 0 {
+        at.state.effect_active = false
+        restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
+        return
+      }
+      let out_id = tw.out.layer_id()
+      if status == 1 {
+        mark_window_tex_dirty(at.state.wid, hostapi::layer_tex_base + out_id)
+      }
+      at.state.out_layer_id = out_id
+      at.state.effect_active = true
+      at.state.effect_pw = phys_w
+      at.state.effect_ph = phys_h
+      at.state.effect_scale = sc
+      at.state.effect_rx = at.lx
+      at.state.effect_ry = at.ly
+      at.state.effect_rw = at.lw
+      at.state.effect_rh = at.lh
+      self.ninst = at.k0
+      self.trim_shape_tile_spans()
+      trim_inst_owners_to(at.k0)
+      glass_paint.frost_run = 0
+      glass_paint.frost_first = -1
+      glass_paint.liquid_run = 0
+      glass_paint.liquid_first = -1
+      glass_run_break()
+      if !eff.is_hidden {
+        let idx = self.ninst
+        if (idx + 1) * inst_size > self.inst.length() {
+          self.grow()
+        }
+        let b = idx * inst_size
+        write_effect_quad_inst(
+          self.inst,
+          b,
+          at.lx,
+          at.ly,
+          at.lw,
+          at.lh,
+          hostapi::layer_tex_base + out_id,
+        )
+        apply_saved_clips_to_inst(self.inst, b, at.outer_clip, at.outer_clip_out)
+        push_inst_owner_node(idx, at.id)
+        self.ninst = idx + 1
+      }
+      return
+    }
+    release_effect_warp(at.state)
     let sh = match eff.shader {
       Some(s) if s.is_alive() && s.id() > 0 => s
       _ => {

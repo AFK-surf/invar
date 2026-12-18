@@ -550,3 +550,186 @@ test "film_effect_layer_scrolling_list_nonzero_origin_and_half_clipped_row" {
   let diff = el_max_channel_diff(render_scrolled(false, "plain"), render_scrolled(true, "copy"))
   film_check(diff <= 2, "scrolling list at (20,20) with half-clipped rows must match plain (max_diff=\{diff})")
 }
+
+test "film_effect_warp_identity_displacement_blur_and_dim" {
+  let w = 160.0
+  let h = 120.0
+  let scale = 2.0
+  let pw = 320
+  let ph = 240
+
+  // 1. Identity warp vs Effect::none() -> max_diff <= 1/255.
+  let render_scene = fn(mode : Int, tag : String) -> FixedArray[Byte] {
+    // mode: 0=none, 1=identity, 2=shift_uv(+0.25, 0), 3=blur(6.0), 4=Content dim 0.5, 5=Scrim dim 0.5
+    let build = fn(root : view::View) -> Unit {
+      root.fill().ground(ui::rgba(20, 30, 40, 255))
+      root.box(fn(card : view::View) -> Unit {
+        // For dim modes (4, 5), leave right half transparent so Content vs Scrim difference is visible.
+        card.over_xy(20.0, 20.0).width(120.0).height(80.0)
+        if mode < 4 {
+          card.ground(ui::rgba(30, 120, 210, 255))
+        }
+        let _ = ui::effect_layer(card, fn() {
+          if mode == 0 {
+            ui::Effect::none()
+          } else if mode == 1 {
+            ui::Effect::warp(ui::WarpFrame::new(ui::WarpGrid::identity(4, 4)))
+          } else if mode == 2 {
+            let g = ui::WarpGrid::from_displacement(4, 4, fn(_u, _v) { (0.25, 0.0) })
+            ui::Effect::warp(ui::WarpFrame::new(g))
+          } else if mode == 3 {
+            ui::Effect::warp(ui::WarpFrame::new(ui::WarpGrid::identity(4, 4), blur=6.0))
+          } else if mode == 4 {
+            ui::Effect::warp(ui::WarpFrame::new(ui::WarpGrid::identity(4, 4), dim=0.5), dim=ui::WarpDim::Content)
+          } else {
+            ui::Effect::warp(ui::WarpFrame::new(ui::WarpGrid::identity(4, 4), dim=0.5), dim=ui::WarpDim::Scrim)
+          }
+        })
+        // Left half red stripe, right half green (modes 0..3) or transparent (modes 4..5).
+        card.box(fn(left : view::View) -> Unit {
+          left.over_xy(0.0, 0.0).width(60.0).height(80.0).ground(ui::rgba(220, 40, 40, 255))
+        })
+        if mode < 4 {
+          card.box(fn(right : view::View) -> Unit {
+            right.over_xy(60.0, 0.0).width(60.0).height(80.0).ground(ui::rgba(40, 200, 80, 255))
+          })
+        }
+      })
+    }
+    film_check(init_offscreen(w, h, scale), "init_offscreen warp \{tag}")
+    let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+    t.frame(ms=16.0)
+    let path = film_test_tmp("invar_film_ew_\{tag}_\{process_id()}.png")
+    film_check(snapshot_tester(t, w, h, scale, true, path, false, false), "snapshot warp \{tag}")
+    t.dispose()
+    let px = decode_png_rgba(path, pw, ph)
+    let _ = remove_file(path)
+    px
+  }
+
+  let px_none = render_scene(0, "none")
+  let px_id = render_scene(1, "id")
+  let diff_id = el_max_channel_diff(px_none, px_id)
+  film_check(diff_id <= 1, "identity warp vs Effect::none() max_diff must be <= 1, got \{diff_id}")
+
+  // 2. UV displacement (+0.25, 0): card x=20..140 (width 120). At logical x=65 (local x=45, u=0.375),
+  //    sampled at u=0.625 (local x=75, right green half 60..120) -> must read green ~(40, 200, 80)!
+  let px_shift = render_scene(2, "shift")
+  let si = (60 * 2 * pw + 65 * 2) * 4
+  let (sr, sg, sb) = (px_shift[si].to_int(), px_shift[si + 1].to_int(), px_shift[si + 2].to_int())
+  film_check((sr - 40).abs() <= 3 && (sg - 200).abs() <= 3 && (sb - 80).abs() <= 3, "UV shift (+0.25,0) at x=65 expected green ~(40,200,80), got (\{sr},\{sg},\{sb})")
+  // Outside box (5, 5) untouched:
+  let oi = (5 * 2 * pw + 5 * 2) * 4
+  film_check(px_shift[oi] == px_none[oi] && px_shift[oi + 1] == px_none[oi + 1] && px_shift[oi + 2] == px_none[oi + 2], "outside box pixel-identical")
+
+  // 3. Blur (sigma=6pt): at boundary x=80 (local x=60), red(220,40,40) and green(40,200,80) blend to ~(130, 120, 60).
+  let px_blur = render_scene(3, "blur")
+  let bi = (60 * 2 * pw + 80 * 2) * 4
+  let (br, bg) = (px_blur[bi].to_int(), px_blur[bi + 1].to_int())
+  film_check(br > 90 && br < 170 && bg > 80 && bg < 160, "blur at red/green edge must blend, got r=\{br}, g=\{bg}")
+
+  // 4. Content dim 0.5 vs Scrim dim 0.5 on transparent right half (logical x=110, y=60):
+  //    Content keeps transparent right half showing root background (20, 30, 40);
+  //    Scrim darkens it by 0.5 to ~(10, 15, 20). Both darken red left half (50, 60) to ~(110, 20, 20).
+  let px_content = render_scene(4, "content_dim")
+  let px_scrim = render_scene(5, "scrim_dim")
+  let li = (60 * 2 * pw + 50 * 2) * 4
+  let ri = (60 * 2 * pw + 110 * 2) * 4
+  film_check((px_content[li].to_int() - 110).abs() <= 4, "Content dim halves red left half, got \{px_content[li].to_int()}")
+  film_check((px_scrim[li].to_int() - 110).abs() <= 4, "Scrim dim halves red left half, got \{px_scrim[li].to_int()}")
+  film_check((px_content[ri + 2].to_int() - 40).abs() <= 2, "Content dim leaves transparent right half at root bg b=40, got \{px_content[ri + 2].to_int()}")
+  film_check((px_scrim[ri + 2].to_int() - 20).abs() <= 3, "Scrim dim darkens transparent right half to b~20, got \{px_scrim[ri + 2].to_int()}")
+}
+
+test "film_effect_warp_resize_scale_and_nested_shader" {
+  // 1. Resize (60x50 -> 100x70) and scale 1 -> 2: identity warp matches Effect::none() within <= 1/255,
+  //    and resize / scale frames report presented_parts > 0.
+  let render_resized = fn(use_warp : Bool, tag : String) -> FixedArray[Byte] {
+    let bw = signals::signal(60.0)
+    let bh = signals::signal(50.0)
+    let h_ref : signals::Ref[Option[ui::EffectLayer]] = signals::ref_new(Option::None)
+    let build = fn(root : view::View) -> Unit {
+      root.fill().ground(ui::rgba(16, 20, 28, 255))
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(12.0, 12.0).width(bw).height(bh).ground(ui::rgba(45, 95, 165, 255))
+        if use_warp {
+          h_ref.v = Some(
+            ui::effect_layer(card, fn() { ui::Effect::warp(ui::WarpFrame::new(ui::WarpGrid::identity(4, 4))) }),
+          )
+        }
+        card.box(fn(stripe : view::View) -> Unit {
+          stripe.over_xy(10.0, 10.0).width(30.0).height(25.0).ground(ui::rgba(230, 150, 40, 255))
+        })
+      })
+    }
+    film_check(init_offscreen(140.0, 100.0, 1.0), "init_offscreen resize 1x \{tag}")
+    let t = native_tester(build, 140.0, 100.0, 1.0, Option::None, false, -1, true, false, 0.0)
+    t.frame(ms=16.0)
+    let rev0 = match h_ref.v { Some(h) => h.rev(), Option::None => 0 }
+    bw.set(100.0)
+    bh.set(70.0)
+    t.frame(ms=16.0)
+    let rev1 = match h_ref.v { Some(h) => h.rev(), Option::None => 0 }
+    if use_warp {
+      film_check(rev1 > rev0, "resize frame must redraw warp (rev \{rev0} -> \{rev1})")
+    }
+    film_check(init_offscreen(140.0, 100.0, 2.0), "init_offscreen resize 2x \{tag}")
+    t.set_scale(2.0)
+    t.frame(ms=16.0)
+    let rev2 = match h_ref.v { Some(h) => h.rev(), Option::None => 0 }
+    if use_warp {
+      film_check(rev2 > rev1, "scale 1->2 frame must redraw warp (rev \{rev1} -> \{rev2})")
+    }
+    let path = film_test_tmp("invar_film_ew_rs_\{tag}_\{process_id()}.png")
+    film_check(snapshot_tester(t, 140.0, 100.0, 2.0, true, path, false, false), "snapshot resize \{tag}")
+    t.dispose()
+    let px = decode_png_rgba(path, 280, 200)
+    let _ = remove_file(path)
+    px
+  }
+  let diff_rs = el_max_channel_diff(render_resized(false, "none"), render_resized(true, "warp"))
+  film_check(diff_rs <= 1, "after resize + scale 1->2, identity warp vs none must be <= 1/255, got \{diff_rs}")
+
+  // 2. Nested inner Effect::shader (invert) + outer Effect::warp (UV shift +0.25, 0) in same frame.
+  {
+    let w = 140.0
+    let h = 100.0
+    let scale = 2.0
+    let pw = 280
+    let ph = 200
+    let build = fn(root : view::View) -> Unit {
+      root.fill().ground(ui::rgba(14, 18, 24, 255))
+      root.box(fn(outer : view::View) -> Unit {
+        outer.over_xy(10.0, 10.0).width(120.0).height(80.0).ground(ui::rgba(30, 30, 30, 255))
+        let _ = ui::effect_layer(outer, fn() {
+          ui::Effect::warp(ui::WarpFrame::new(ui::WarpGrid::from_displacement(4, 4, fn(_u, _v) { (0.25, 0.0) })))
+        })
+        // Right half (local x=60..120) has inner invert shader over solid (30, 210, 50) -> inverted (225, 45, 205).
+        outer.box(fn(inner : view::View) -> Unit {
+          inner.over_xy(60.0, 0.0).width(60.0).height(80.0).ground(ui::rgba(30, 210, 50, 255))
+          let pass = ui::GpuPass::portable(
+            "vec4 invar_frag(vec2 uv) { vec4 c = invar_tex0(uv); return vec4(vec3(c.a) - c.rgb, c.a); }",
+          )
+          let _ = ui::effect_layer(inner, fn() {
+            match pass.get(inner) {
+              Some(sh) => ui::Effect::shader(sh)
+              Option::None => ui::Effect::none()
+            }
+          })
+        })
+      })
+    }
+    film_check(init_offscreen(w, h, scale), "init_offscreen nested")
+    let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+    t.frame(ms=16.0)
+    let path = film_test_tmp("invar_film_ew_nest_\{process_id()}.png")
+    film_check(snapshot_tester(t, w, h, scale, true, path, false, false), "snapshot nested")
+    t.dispose()
+    let px = decode_png_rgba(path, pw, ph)
+    let _ = remove_file(path)
+    // Logical x=55 (local x=45, u=0.375) -> shifted to u=0.625 (local x=75, inside inverted inner box) -> ~(225, 45, 205).
+    let idx = (50 * 2 * pw + 55 * 2) * 4
+    let (r, g, b) = (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+    film_check((r - 225).abs() <= 3 && (g - 45).abs() <= 3 && (b - 205).abs() <= 3, "nested inner invert + outer warp expected ~(225,45,205), got (\{r},\{g},\{b})")
+  }
+}

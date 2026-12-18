@@ -1,11 +1,15 @@
 // Scrollable list inside a fixed-height viewport with a time-varying local water-ripple
-// distortion shader applied via `ui::effect_layer`.
+// distortion shader (`Effect::shader`) or displacement-mesh warp (`Effect::warp`) applied via
+// `ui::effect_layer`.
 //
 // Run interactively:
 //   pionc run examples/effect_layer
 // Capture offscreen before/after PNGs + original-speed ripple MP4:
 //   pionc run examples/effect_layer -- --capture <out_dir>
+// Capture offscreen Effect::warp before/after PNGs + 60fps original-speed MP4:
+//   pionc run examples/effect_layer -- --capture-warp <out_dir>
 
+import "dmath"
 import "film"
 import "host"
 import "pixels"
@@ -69,12 +73,31 @@ fn row_badge_key(idx : Int) -> String {
   "mem:effect-badge-" + (idx % 4).to_string()
 }
 
+fn warp_ripple_frame(t : Double) -> ui::WarpFrame {
+  let grid = ui::WarpGrid::from_displacement(16, 12, fn(u, v) {
+    let dx = u - 0.5
+    let dy = v - 0.5
+    let r = dmath::sqrt(dx * dx + dy * dy)
+    let env = if r < 0.48 { (0.48 - r) / 0.48 } else { 0.0 }
+    let env2 = env * env * (3.0 - 2.0 * env)
+    let wave = dmath::sin(r * 28.0 - t * 6.0) * 0.028 * env2
+    if r > 0.0001 {
+      (dx / r * wave, dy / r * wave)
+    } else {
+      (0.0, 0.0)
+    }
+  })
+  let pulse = 0.5 + 0.5 * dmath::sin(t * 2.4)
+  ui::WarpFrame::new(grid, blur=pulse * 1.4, dim=pulse * 0.14)
+}
+
 pub fn build_demo(
   root : view::View,
   phase : signals::Signal[Double],
   enabled : signals::Signal[Bool],
   animate~ : Bool = false,
   static_chrome~ : Bool = false,
+  use_warp~ : Bool = false,
 ) -> Unit {
   register_badge_images()
   let ripple_pass = ui::GpuPass::portable(ripple_glsl)
@@ -97,7 +120,12 @@ pub fn build_demo(
   root.box(fn(hdr : view::View) {
     hdr.row(true).height(34.0).align_items(.Middle).gap(12.0)
     hdr.box(fn(title : view::View) {
-      title.grow(1.0).words("Effect Layer · Water Ripple Viewport", look=title_look).ink(ui::rgba(240, 245, 252, 255))
+      let heading = if use_warp {
+        "Effect Layer · Mesh Warp Viewport"
+      } else {
+        "Effect Layer · Water Ripple Viewport"
+      }
+      title.grow(1.0).words(heading, look=title_look).ink(ui::rgba(240, 245, 252, 255))
     })
     hdr.box(fn(pill : view::View) {
       pill
@@ -140,6 +168,9 @@ pub fn build_demo(
     let _ = ui::effect_layer(viewport, fn() {
       if !enabled.get() {
         return ui::Effect::none()
+      }
+      if use_warp {
+        return ui::Effect::warp(warp_ripple_frame(phase.get()))
       }
       match ripple_pass.get(viewport) {
         Some(sh) => ui::Effect::shader(sh, uniforms=[phase.get()])
@@ -247,12 +278,68 @@ fn capture_evidence(world : World, out_dir : String) -> Int {
   if ok_before && ok_after && ok_film { 0 } else { 1 }
 }
 
+fn capture_warp_evidence(world : World, out_dir : String) -> Int {
+  let w = 600.0
+  let h = 420.0
+  let scale = 2.0
+  let before_path = out_dir + "/warp_before.png"
+  let after_path = out_dir + "/warp_after.png"
+  let video_path = out_dir + "/warp_ripple.mp4"
+
+  let ok_before = film::picture(
+    fn(root : view::View) {
+      let ph = signals::signal(1.1)
+      let en = signals::signal(false)
+      build_demo(root, ph, en, animate=false, static_chrome=true, use_warp=true)
+    },
+    path=before_path,
+    w=w,
+    h=h,
+    scale=scale,
+    dark=true,
+    scrolls_held=false,
+  )
+  let ok_after = film::picture(
+    fn(root : view::View) {
+      let ph = signals::signal(1.1)
+      let en = signals::signal(true)
+      build_demo(root, ph, en, animate=false, static_chrome=true, use_warp=true)
+    },
+    path=after_path,
+    w=w,
+    h=h,
+    scale=scale,
+    dark=true,
+    scrolls_held=false,
+  )
+  let ok_film = film::film(
+    fn(root : view::View) {
+      let ph = signals::signal(0.0)
+      let en = signals::signal(true)
+      build_demo(root, ph, en, animate=true, use_warp=true)
+    },
+    script="wait 1800",
+    out=video_path,
+    w=w,
+    h=h,
+    scale=scale,
+    dark=true,
+    fps=60,
+    scrolls_held=false,
+  )
+  io_println(world, "capture_warp_evidence: before=\{ok_before} after=\{ok_after} film=\{ok_film}")
+  if ok_before && ok_after && ok_film { 0 } else { 1 }
+}
+
 pub fn main(world : World) -> Int {
   let args = world_args(world)
   let mut i = 1
   while i < args.length() {
     if args[i] == "--capture" && i + 1 < args.length() {
       return capture_evidence(world, args[i + 1])
+    }
+    if args[i] == "--capture-warp" && i + 1 < args.length() {
+      return capture_warp_evidence(world, args[i + 1])
     }
     i += 1
   }

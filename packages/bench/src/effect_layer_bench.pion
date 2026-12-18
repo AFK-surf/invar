@@ -1,26 +1,35 @@
 // ── effect_layer_2560x1440 ─────────────────────────────────────────────
-// CPU-only fake-host benchmark (no GPU encoding, shader execution, or present)
-// at 2560x1440 @ 1x measuring `ui::effect_layer` + copy shader frame walk cost:
+// CPU-only fake-host benchmark (no GPU encoding, shader/mesh execution, or present)
+// at 2560x1440 @ 1x measuring `ui::effect_layer` frame walk cost:
 //   1. `baseline_static`: same scene without `effect_layer`, stationary content
 //   2. `baseline_dirty`: same scene without `effect_layer`, 1 tile color mutating every frame
 //   3. `uniform_only`: `effect_layer` + copy shader, stationary content, uniform mutating every frame
 //      (0 `layer_render`, 1 `shader_run` per frame)
 //   4. `content_dirty`: `effect_layer` + copy shader, 1 tile color mutating every frame
 //      (1 `layer_render`, 1 `shader_run` per frame)
+//   5. `warp_frame_only`: `effect_layer` + `Effect::warp` (16x16), stationary content, frame mutating every frame
+//      (0 `layer_render`, 1 `mesh_draw_batch` per frame)
+//   6. `warp_content_dirty`: `effect_layer` + `Effect::warp` (16x16), 1 tile color mutating every frame
+//      (1 `layer_render`, 1 `mesh_draw_batch` per frame)
 
 fn effect_layer_bench_build(
   root : view::View,
-  use_effect : Bool,
+  eff_mode : Int, // 0=none, 1=shader, 2=warp
   u0 : signals::Signal[Double],
   tick : signals::Signal[Int],
   sh_ref : signals::Ref[Option[ui::CustomShader]],
   active : signals::Signal[Bool],
 ) -> Unit {
   root.fill().ground(ui::rgba(18, 22, 30, 255))
-  if use_effect {
+  if eff_mode > 0 {
     let _ = ui::effect_layer(root, fn() {
       if !active.get() {
         return ui::Effect::none()
+      }
+      if eff_mode == 2 {
+        let du = u0.get() * 0.01
+        let g = ui::WarpGrid::from_displacement(16, 16, fn(_u, _v) { (du, 0.0) })
+        return ui::Effect::warp(ui::WarpFrame::new(g))
       }
       match sh_ref.v {
         Some(sh) => ui::Effect::shader(sh, uniforms=[u0.get()])
@@ -55,22 +64,23 @@ fn effect_layer_bench_build(
 }
 
 fn run_effect_layer_mode(
-  use_effect : Bool,
+  eff_mode : Int, // 0=none, 1=shader, 2=warp
   mutate_content : Bool,
   mutate_uniform : Bool,
   warmup : Int,
   iters : Int,
-) -> (Array[Double], Int, Int, Int64, HwSampler) {
+) -> (Array[Double], Int, Int, Int, Int64, HwSampler) {
   let u0 = signals::signal(0.0)
   let tick = signals::signal(0)
   let active = signals::signal(false)
   let sh_ref : signals::Ref[Option[ui::CustomShader]] = signals::ref_new(Option::None)
   let layer_renders = [0]
   let shader_runs = [0]
+  let mesh_draws = [0]
 
   let t = ui::Tester::tree(
     fn(root : view::View) {
-      effect_layer_bench_build(root, use_effect, u0, tick, sh_ref, active)
+      effect_layer_bench_build(root, eff_mode, u0, tick, sh_ref, active)
     },
     w=2560.0,
     h=1440.0,
@@ -91,6 +101,10 @@ fn run_effect_layer_mode(
       true
     },
   )
+  hostapi::set_mesh_hook(fn(_out, _ow, _oh, _cl, _v, _nv, _i, _ni, _c, _nc) -> Bool {
+    mesh_draws[0] = mesh_draws[0] + 1
+    true
+  })
   let sh = match ui::CustomShader::compile(
     ui::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }"),
   ) {
@@ -98,7 +112,7 @@ fn run_effect_layer_mode(
     Option::None => abort("effect_layer_bench: failed to compile copy shader")
   }
   sh_ref.v = Some(sh)
-  if use_effect {
+  if eff_mode > 0 {
     active.set(true)
     t.frame(ms=16.0)
   }
@@ -111,6 +125,7 @@ fn run_effect_layer_mode(
 
   layer_renders[0] = 0
   shader_runs[0] = 0
+  mesh_draws[0] = 0
   let samples : Array[Double] = []
   let mut checksum : Int64 = 1469598103934665603L
   let hw = hw_sampler()
@@ -128,23 +143,28 @@ fn run_effect_layer_mode(
 
   let lr = layer_renders[0]
   let sr = shader_runs[0]
+  let md = mesh_draws[0]
   sh.destroy()
   t.dispose()
-  (samples, lr, sr, checksum, hw)
+  (samples, lr, sr, md, checksum, hw)
 }
 
 pub fn bench_effect_layer_2560x1440(warmup~ : Int = 15, iters~ : Int = 80) -> BenchResult {
   // Unmeasured pre-pass so global caches/glyphs are warm before the first measured mode.
-  let _ = run_effect_layer_mode(false, true, false, 5, 3)
-  let (base_static_s, _, _, c_bs, hw_bs) = run_effect_layer_mode(false, false, false, warmup, iters)
-  let (base_dirty_s, _, _, c_bd, hw_bd) = run_effect_layer_mode(false, true, false, warmup, iters)
-  let (unif_s, unif_lr, unif_sr, c_u, hw_u) = run_effect_layer_mode(true, false, true, warmup, iters)
-  let (dirty_s, dirty_lr, dirty_sr, c_d, hw_dirty) = run_effect_layer_mode(true, true, false, warmup, iters)
+  let _ = run_effect_layer_mode(0, true, false, 5, 3)
+  let (base_static_s, _, _, _, c_bs, hw_bs) = run_effect_layer_mode(0, false, false, warmup, iters)
+  let (base_dirty_s, _, _, _, c_bd, hw_bd) = run_effect_layer_mode(0, true, false, warmup, iters)
+  let (unif_s, unif_lr, unif_sr, _, c_u, hw_u) = run_effect_layer_mode(1, false, true, warmup, iters)
+  let (dirty_s, dirty_lr, dirty_sr, _, c_d, hw_dirty) = run_effect_layer_mode(1, true, false, warmup, iters)
+  let (wf_s, wf_lr, _, wf_md, c_wf, hw_wf) = run_effect_layer_mode(2, false, true, warmup, iters)
+  let (wd_s, wd_lr, _, wd_md, c_wd, hw_wd) = run_effect_layer_mode(2, true, false, warmup, iters)
 
   sort_doubles(base_static_s)
   sort_doubles(base_dirty_s)
   sort_doubles(unif_s)
   sort_doubles(dirty_s)
+  sort_doubles(wf_s)
+  sort_doubles(wd_s)
   let counters = [
     counter_f("baseline_static_p50_ms", percentile_sorted(base_static_s, 50.0)),
     counter_f("baseline_static_p95_ms", percentile_sorted(base_static_s, 95.0)),
@@ -161,7 +181,17 @@ pub fn bench_effect_layer_2560x1440(warmup~ : Int = 15, iters~ : Int = 80) -> Be
     counter_f("content_dirty_p95_ms", percentile_sorted(dirty_s, 95.0)),
     counter_int("content_dirty_layer_renders", dirty_lr),
     counter_int("content_dirty_shader_runs", dirty_sr),
+    counter_f("warp_frame_only_p50_ms", percentile_sorted(wf_s, 50.0)),
+    counter_f("warp_frame_only_p95_ms", percentile_sorted(wf_s, 95.0)),
+    counter_i64("warp_frame_only_p50_inst", p50_positive_i64(hw_wf.inst)),
+    counter_int("warp_frame_only_layer_renders", wf_lr),
+    counter_int("warp_frame_only_mesh_draws", wf_md),
+    counter_f("warp_content_dirty_p50_ms", percentile_sorted(wd_s, 50.0)),
+    counter_f("warp_content_dirty_p95_ms", percentile_sorted(wd_s, 95.0)),
+    counter_i64("warp_content_dirty_p50_inst", p50_positive_i64(hw_wd.inst)),
+    counter_int("warp_content_dirty_layer_renders", wd_lr),
+    counter_int("warp_content_dirty_mesh_draws", wd_md),
   ]
-  let checksum = mix_hash(mix_hash(c_bs, c_bd), mix_hash(c_u, c_d))
+  let checksum = mix_hash(mix_hash(mix_hash(c_bs, c_bd), mix_hash(c_u, c_d)), mix_hash(c_wf, c_wd))
   summarize_samples("effect_layer_2560x1440", dirty_s, checksum, hw_dirty.with_counters(counters))
 }
