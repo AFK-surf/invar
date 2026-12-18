@@ -1,0 +1,32 @@
+[package]
+name = "effects_showcase"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+dmath = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "dmath-v0.1.1", subdir = "packages/dmath" }
+host = { path = "../../packages/host" }
+host_gpu3d = { path = "../../packages/host_gpu3d" }
+hostapi = { path = "../../packages/hostapi" }
+pixels = { path = "../../packages/pixels" }
+signals = { path = "../../packages/signals" }
+ui = { path = "../../packages/ui" }
+view = { path = "../../packages/view" }
+
+[dev-dependencies]
+film = { path = "../../packages/film" }
+
+[link.macos]
+frameworks = [
+  "Foundation",
+  "Cocoa",
+  "Metal",
+  "QuartzCore",
+  "CoreText",
+  "CoreGraphics",
+  "ImageIO",
+  "AVFoundation",
+  "CoreMedia",
+  "CoreVideo",
+  "WebKit",
+]
