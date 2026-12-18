@@ -11,7 +11,7 @@ linux-x86_64 runs every testable workspace package across three disjoint stages:
   Stage 1 (`--stage1`): `ui`, `host`, `lg`, `film`, `lg_pages`, whose dependency closure (with `--pure`)
                         holds every package the `native_cas.ready` waiters build (examples/jsx_app,
                         lg_shots, examples/worker_app/mt_stress, damage, color, halt: the self-test proves it).
-                        Without an exact full cache hit, warm Stage 1 with --no-run before releasing waiters.
+                        Without an exact full cache hit, warm Stage 1 with a zero-match filter before releasing waiters.
                         Run all five suites in a shared three-worker pool alongside the Stage 2 worker.
   Stage 2 (`--rest`):   apt-dependent packages and damage/parity (reuse the Stage 1 ui build).
 
