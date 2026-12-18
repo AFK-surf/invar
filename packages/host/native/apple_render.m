@@ -25,6 +25,11 @@ static int mb_test_fail_alloc;
 static atomic_int mb_test_cb_fail;
 // (frames given no drawable, as nextDrawable's 1 s timeout leaves one on a loaded machine: counted down)
 static atomic_int mb_test_no_drawable;
+// (a frame's completed handler held once it found its window in its slot, before it records the frame's outcome there,
+// `done` 0; told again with `done` 1 once recorded where the call before returned 1)
+// (published atomically: installed and cleared on the main thread, read on Metal's)
+typedef int (*cb_gate_fn)(int wid, int done);
+static _Atomic(cb_gate_fn) cb_record_test_gate;
 #else
 static const int inflight_wait_frame_ms = 500;
 static const int inflight_wait_tx_ms = 150;
@@ -308,8 +313,8 @@ static void last_set(MBRenderWin *w, MBInstBuf *ib) {
   if (!ib) w->last_has_ext_tex = 0;
 }
 
-// Retry coalescing state kept outside `MBRenderWin` so `mb_render_forget()` can reset `*w` without ever
-// touching an `os_unfair_lock` or racing against an in-flight Metal completion handler.
+// Retry coalescing state kept outside `MBRenderWin` so `mb_render_forget()`'s reset of `*w` never splits it from a
+// retry another thread schedules (gpu_retry_mu guards it).
 typedef struct {
   uint64_t due_us;
   uint32_t gen;
@@ -317,7 +322,9 @@ typedef struct {
 static os_unfair_lock gpu_retry_mu = OS_UNFAIR_LOCK_INIT;
 static MBGpuRetryState gpu_retry_state[MB_WINS];
 // Monotonic per-slot close generation incremented ONLY by mb_render_forget() so Metal completion handlers can
-// distinguish a closed window slot from transient adaptive-readback resets (glass_free/memory_warning).
+// distinguish a closed window slot from transient adaptive-readback resets (glass_free/memory_warning). Bumped before
+// the slot's reset under present_mu, so a handler that finds it unchanged under present_mu (gpu_record_frame) writes
+// before that reset, never after it.
 static atomic_uint win_forget_epoch[MB_WINS];
 
 // The host's receipts of frames presented (mb_render_present_receipt): said by the frame's completed handler (its
@@ -1558,6 +1565,8 @@ void mb_render_forget(int wid) {
   // no slot holds any more, and gives nothing back; nor are its slots' serials taken for the next window's)
   for (int i = 0; i < MB_AD_RB_N; i++) atomic_store(&win_ad_rb_busy[wid][i], 0);
   for (int i = 0; i < MB_ADAPTIVE_MAX; i++) atomic_store(&win_ad_conv_serial[wid][i], 0);
+  // (before the reset of `*w` under present_mu and the retry's cancel under gpu_retry_mu: gpu_record_frame and
+  // gpu_schedule_retry_for look at it under those locks)
   atomic_fetch_add(&win_forget_epoch[wid], 1);
   os_unfair_lock_lock(&gpu_retry_mu);
   gpu_retry_state[wid].due_us = 0;
@@ -1873,16 +1882,21 @@ void mb_render_foreground(void) {
 // Schedule a host redraw on the main queue at or after `now + delay_ms`, clamped past any active backoff deadline.
 // `gpu_retry_mu` guards both `due_us` and `gen` in `gpu_retry_state[wid]` together so concurrent callers on
 // `present_q`, Metal completion handlers, and `mb_render_forget()` never split due-time and generation updates.
-static void gpu_schedule_retry(MBRenderWin *win, uint64_t delay_ms) {
+// Bound to the window that was in the slot at epoch `fep` (win_forget_epoch): mb_render_forget bumps the epoch before it
+// bumps `gen` under gpu_retry_mu, so a caller late for a window let go of either finds the epoch moved here or has its
+// retry cancelled by that bump; never one asked of the window given the slot since. `backoff_us` is the window's back-off
+// as the caller read it where it may (under present_mu off the main thread and present_q: never `*win` here, which
+// mb_render_forget may be resetting); `*win` is read only in the block on the main queue, after its gen and epoch.
+static void gpu_schedule_retry_for(MBRenderWin *win, uint64_t delay_ms, uint64_t backoff_us, unsigned fep) {
   if (!win || atomic_load(&render_bg)) return;
   ptrdiff_t wid = win - render_wins;
   if (wid < 0 || wid >= MB_WINS) return;
   uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
   uint64_t target_us = now_us + delay_ms * 1000ULL;
-  uint64_t backoff_us = atomic_load(&win->gpu_backoff_until_us);
   if (backoff_us > 0 && backoff_us + 1000ULL > target_us) target_us = backoff_us + 1000ULL;
   os_unfair_lock_lock(&gpu_retry_mu);
-  if (gpu_retry_state[wid].due_us != 0 && target_us <= gpu_retry_state[wid].due_us) {
+  if (atomic_load(&win_forget_epoch[wid]) != fep ||
+      (gpu_retry_state[wid].due_us != 0 && target_us <= gpu_retry_state[wid].due_us)) {
     os_unfair_lock_unlock(&gpu_retry_mu);
     return;
   }
@@ -1893,7 +1907,7 @@ static void gpu_schedule_retry(MBRenderWin *win, uint64_t delay_ms) {
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait_us * NSEC_PER_USEC)),
                  dispatch_get_main_queue(), ^{
     os_unfair_lock_lock(&gpu_retry_mu);
-    if (gpu_retry_state[wid].gen != gen) {
+    if (gpu_retry_state[wid].gen != gen || atomic_load(&win_forget_epoch[wid]) != fep) {
       os_unfair_lock_unlock(&gpu_retry_mu);
       return;
     }
@@ -1904,7 +1918,7 @@ static void gpu_schedule_retry(MBRenderWin *win, uint64_t delay_ms) {
     uint64_t b_us = atomic_load(&win->gpu_backoff_until_us);
     if (b_us > cur_us) {
       uint64_t rem_ms = (b_us - cur_us + 1999ULL) / 1000ULL;
-      gpu_schedule_retry(win, rem_ms);
+      gpu_schedule_retry_for(win, rem_ms, b_us, fep);
       return;
     }
     mb_host_gpu_failed();
@@ -1912,24 +1926,43 @@ static void gpu_schedule_retry(MBRenderWin *win, uint64_t delay_ms) {
   });
 }
 
-static void gpu_record_failure(MBRenderWin *win) {
-  atomic_store(&win->gpu_failed, 1);
-  atomic_store(&win->missed, 1);
-  int streak = atomic_fetch_add(&win->gpu_fail_streak, 1) + 1;
-  gpu_mark_unhealthy();
-  uint64_t delay_ms = gpu_backoff_delay_ms(streak);
-  uint64_t now_us = (uint64_t)(CACurrentMediaTime() * 1e6);
-  uint64_t until_us = now_us + delay_ms * 1000ULL;
-  uint64_t prev = atomic_load(&win->gpu_backoff_until_us);
-  while (until_us > prev && !atomic_compare_exchange_weak(&win->gpu_backoff_until_us, &prev, until_us)) {}
-  gpu_schedule_retry(win, delay_ms);
+// (the window in the slot now: the presenting queue's and the main thread's frames, of the window they draw)
+static void gpu_schedule_retry(MBRenderWin *win, uint64_t delay_ms) {
+  ptrdiff_t wid = win ? win - render_wins : -1;
+  if (wid < 0 || wid >= MB_WINS) return;
+  gpu_schedule_retry_for(win, delay_ms, atomic_load(&win->gpu_backoff_until_us), atomic_load(&win_forget_epoch[wid]));
 }
 
-static void gpu_record_success(MBRenderWin *win) {
-  // Keep gpu_unhealthy_until_us active until its bounded window expires naturally (avoiding 1-frame solid->glass->OOM
-  // oscillation when a solid fallback frame succeeds only because glass textures were skipped).
-  atomic_store(&win->gpu_fail_streak, 0);
-  atomic_store(&win->gpu_backoff_until_us, 0);
+// A frame's outcome (its completed handler's, on Metal's thread) recorded on window `wid` only while the window it was
+// made for (epoch `fep`) is still in its slot: the epoch looked at and the window's failure or back-off written in one
+// hold of present_mu, which mb_render_forget's reset of the slot takes after it bumps the epoch, so the outcome of a
+// window let go of is neither written over the reset nor carried into the window given the slot since. The unhealthy
+// mark and the retry (dispatch_after, the host's hooks) are asked after, outside the lock, the retry bound to `fep`.
+// Success keeps gpu_unhealthy_until_us active until its bounded window expires naturally (avoiding 1-frame
+// solid->glass->OOM oscillation when a solid fallback frame succeeds only because glass textures were skipped).
+static void gpu_record_frame(int wid, unsigned fep, int cb_failed) {
+  if (wid < 0 || wid >= MB_WINS) return;
+  MBRenderWin *win = &render_wins[wid];
+  uint64_t delay_ms = 0, backoff_us = 0;
+  os_unfair_lock_lock(&present_mu);
+  int alive = atomic_load_explicit(&win_forget_epoch[wid], memory_order_relaxed) == fep;
+  if (alive && cb_failed) {
+    atomic_store(&win->gpu_failed, 1);
+    atomic_store(&win->missed, 1);
+    int streak = atomic_fetch_add(&win->gpu_fail_streak, 1) + 1;
+    delay_ms = gpu_backoff_delay_ms(streak);
+    uint64_t until_us = (uint64_t)(CACurrentMediaTime() * 1e6) + delay_ms * 1000ULL;
+    uint64_t prev = atomic_load(&win->gpu_backoff_until_us);
+    while (until_us > prev && !atomic_compare_exchange_weak(&win->gpu_backoff_until_us, &prev, until_us)) {}
+    backoff_us = until_us > prev ? until_us : prev;
+  } else if (alive) {
+    atomic_store(&win->gpu_fail_streak, 0);
+    atomic_store(&win->gpu_backoff_until_us, 0);
+  }
+  os_unfair_lock_unlock(&present_mu);
+  if (!alive || !cb_failed) return;
+  gpu_mark_unhealthy();
+  gpu_schedule_retry_for(win, delay_ms, backoff_us, fep);
 }
 
 // Copies `src` into `dst` (a drawable's texture) with a render pass so `mlayer.framebufferOnly` stays YES.
@@ -2298,7 +2331,6 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   at_frame_no_glass = 0;
   at_frame_no_veil = 0;
   __block dispatch_semaphore_t sem = inflight;
-  MBRenderWin *win = w;
   // (the frame's number for what the screen does with it, its drawable put in the window's table before it is
   // presented: present_settle.h. Only on a display faster than 60 Hz, where frames are missed: Metal keeps each
   // presented handler in an allocation of its own (one malloc_type_malloc a call, measured with dtrace on macOS 27,
@@ -2314,7 +2346,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
   unsigned cb_fep = (cb_wid >= 0 && cb_wid < MB_WINS) ? atomic_load_explicit(&win_forget_epoch[cb_wid], memory_order_relaxed) : 0;
   // (the host's receipt of it: only a frame with a drawable, not degraded, made for the window still in its
   // slot (its epoch as the frame was made), and said only once its commands completed, the canvas's too; a failure
-  // says nothing, the frame after it (gpu_record_failure's retry) carrying the receipt again)
+  // says nothing, the frame after it (gpu_record_frame's retry) carrying the receipt again)
   uint64_t rc_ticket = fr->receipt && drawable && !frame_degraded ? fr->receipt : 0;
   unsigned rc_fep = fr->receipt_fep;
   [pcb addCompletedHandler:^(id<MTLCommandBuffer> done) {
@@ -2325,10 +2357,15 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
 #ifdef MB_RENDER_TEST_HOOKS
     if (!cb_failed && atomic_load(&mb_test_cb_fail) > 0) cb_failed = atomic_fetch_sub(&mb_test_cb_fail, 1) > 0;
 #endif
-    if (cb_failed) {
-      if (slot_alive) gpu_record_failure(win);
-    } else {
-      if (slot_alive) gpu_record_success(win);
+#ifdef MB_RENDER_TEST_HOOKS
+    cb_gate_fn test_gate = slot_alive ? atomic_load_explicit(&cb_record_test_gate, memory_order_acquire) : NULL;
+    int test_held = test_gate && test_gate(cb_wid, 0);
+#endif
+    if (slot_alive) gpu_record_frame(cb_wid, cb_fep, cb_failed);
+#ifdef MB_RENDER_TEST_HOOKS
+    if (test_held) test_gate(cb_wid, 1);
+#endif
+    if (!cb_failed) {
       if (slot_alive && rc_ticket) presented_say(cb_wid, rc_fep, rc_ticket);
       int bad = 0;
       double g_sec = apple_cb_gpu_sec(ccb, &bad) + apple_cb_gpu_sec(done, &bad);
