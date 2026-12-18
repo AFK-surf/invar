@@ -123,13 +123,16 @@ static void draw(void) { draw_abi(IV_WIRE_V1, 0); }
 
 static BOOL v2_use_layer = NO;
 static BOOL v2_use_mesh = NO;
+static int v2_use_gpu3d = 0;  // 0=off, 1=v2gpu3d, 2=v2gpu3d_noapi
 
 static NSData *render_v2_ex(BOOL deliver_report) {
   if (!task) {
     task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@(consumer)];
     task.arguments = @[@(lease.epoch).stringValue, @(lease.generation).stringValue,
-                       v2_use_mesh ? @"v2mesh" : (v2_use_layer ? @"v2layer" : @"v2")];
+                       v2_use_gpu3d == 2 ? @"v2gpu3d_noapi" :
+                       (v2_use_gpu3d == 1 ? @"v2gpu3d" :
+                       (v2_use_mesh ? @"v2mesh" : (v2_use_layer ? @"v2layer" : @"v2")))];
     task.standardInput = requests = [NSPipe pipe];
     task.standardOutput = answers = [NSPipe pipe];
     assert([task launchAndReturnError:NULL]);
@@ -871,7 +874,7 @@ int main(int argc, char **argv) {
       //     then rebuild consumer on same epoch 7 -> acked_op_seq is still 0 -> must NOT emit OUTSIDE_GPU_RESET!).
       {
         uint8_t syn0[IV_REPORT_HEADER_BYTES] = {0};
-        uint32_t v2r = IV_REPORT_V2;
+        uint32_t v2r = IV_REPORT_V3;
         uint64_t ep7 = 7, old_inst = 0x1122334455667788ULL;
         memcpy(syn0 + 0, &v2r, 4);
         memcpy(syn0 + 16, &ep7, 8);
@@ -1091,7 +1094,7 @@ int main(int argc, char **argv) {
       {
         int ep_before_e = guest_status(113);
         uint8_t syn_hi[IV_REPORT_HEADER_BYTES] = {0};
-        uint32_t v2r = IV_REPORT_V2;
+        uint32_t v2r = IV_REPORT_V3;
         uint64_t ep7 = 7, huge_ops = 999999ULL;
         memcpy(syn_hi + 0, &v2r, 4);
         memcpy(syn_hi + 16, &ep7, 8);
@@ -1487,7 +1490,7 @@ int main(int argc, char **argv) {
         uint64_t cur_ft = 0;
         memcpy(&cur_ft, last_rep_buf + 48, 8);
         uint8_t rep_hard[IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES] = {0};
-        uint32_t ver = IV_REPORT_V2, cnt = 1;
+        uint32_t ver = IV_REPORT_V3, cnt = 1;
         uint64_t rep_ep = 14, rep_ops = last_dev_ops_applied, rep_ft = cur_ft + 1;
         uint32_t reason = IV_OP_FAIL_LAYER_BUDGET, seq_lo = 0, aux = 0;
         memcpy(rep_hard + 0, &ver, 4);
@@ -1531,6 +1534,88 @@ int main(int argc, char **argv) {
       iv_remote_detach(1);
       graphics();
       puts("v2mesh two-process TextureWarp (identity/warp/blur, raw/256 reject, chaos, bw, target-reject) ok");
+    }
+
+    // 14) v2gpu3d two-process ui::Gpu3d* end-to-end:
+    {
+      assert(guest_status(31) == 0);
+      uint32_t gcaps = IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D;
+      uint32_t init_rt_caps = 1U | 64U;  // MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_BGRA8_TARGETS
+      iv_remote_sink gcfg = {sizeof(gcfg), IV_WIRE_V2, NULL, wake, enqueue, hit, gcaps, init_rt_caps};
+      assert(iv_remote_configure(&gcfg, 15) == IV_OK);
+      assert(guest_status(31) == 1 && (uint32_t)guest_status(33) == init_rt_caps);
+      assert(iv_remote_attach((__bridge void *)parent, "v2gpu3d", 0) == 1);
+      assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
+      v2_use_gpu3d = 1;
+
+      // Red 3D quad into box3 -> center pixel (356, 192) is RED (BGRA: B=0, G=0, R=255, A=255).
+      guest_change(80);
+      assert(guest_status(32) == 1);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, gcaps);
+      NSData *ans = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      const uint8_t *p3 = (const uint8_t *)ans.bytes + 41;
+      assert(p3[2] > 200 && p3[0] == 0 && p3[3] == 255);
+
+      // Uniform update to BLUE -> center pixel becomes BLUE (BGRA: B=255, G=0, R=0, A=255).
+      guest_change(81);
+      assert(guest_status(32) == 1);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, gcaps);
+      ans = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      p3 = (const uint8_t *)ans.bytes + 41;
+      assert(p3[0] > 200 && p3[2] == 0 && p3[3] == 255);
+
+      // Instanced no-depth/no-MSAA workload (1000x32B upload, then steady-state 16B uniform update).
+      guest_change(82);
+      assert(guest_status(32) == 1);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, gcaps);
+      size_t upload_pkt_bytes = packet.length;
+      ans = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      p3 = (const uint8_t *)ans.bytes + 41;
+      assert(p3[1] > 200 && p3[0] == 0 && p3[2] == 0);
+      guest_change(82);
+      assert(guest_status(32) == 1);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, gcaps);
+      size_t steady_pkt_bytes = packet.length;
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      printf("v2gpu3d instanced-1000 (no-depth/no-MSAA): upload_pkt=%zu B steady_pkt=%zu B\n",
+             upload_pkt_bytes, steady_pkt_bytes);
+
+      // Restart consumer with gpu3d_api == NULL (runtime caps drop to 0) -> guest updates gpu3d_caps() to 0 & emits OUTSIDE_GPU_RESET!
+      int ep_before_drop = guest_status(113);
+      stop();
+      v2_use_gpu3d = 2;
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, gcaps);
+      ans = render_v2();
+      if (!ans) {
+        iv_remote_retire(&lease, IV_CANCELED);
+        draw_abi(IV_WIRE_V2, gcaps);
+        ans = render_v2();
+      }
+      assert(ans != nil);
+      iv_remote_retire(&lease, IV_RELEASED);
+      assert(guest_status(33) == 0 && guest_status(31) == 0);
+      assert(guest_status(113) > ep_before_drop);
+
+      guest_change(83);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, gcaps);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      assert(last_dev_layers == 0);
+      v2_use_gpu3d = 0;
+      stop();
+      iv_remote_detach(1);
+      graphics();
+      puts("v2gpu3d two-process (ui::Gpu3d red/blue-update/instanced/caps-drop-restart) ok");
     }
 
     // Attach a live surface inside a real NSWindow so at_window=1 resolves to a valid NSWindow.

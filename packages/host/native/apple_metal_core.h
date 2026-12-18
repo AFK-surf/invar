@@ -7102,3 +7102,49 @@ static void layer_render_encode(id<MTLCommandBuffer> cb, id<MTLTexture> tex, id<
   at_through_n = saved_through_n;
   at_win = saved_win;
 }
+
+#include "gpu3d_exec.h"
+static int apple_gpu3d_fmt_from_mtl(MTLPixelFormat fmt) {
+  switch (fmt) {
+    case MTLPixelFormatRGBA8Unorm: return MB_GPU3D_FMT_RGBA8_UNORM;
+    case MTLPixelFormatRGBA8Unorm_sRGB: return MB_GPU3D_FMT_RGBA8_UNORM_SRGB;
+    case MTLPixelFormatRG16Float: return MB_GPU3D_FMT_RG16_FLOAT;
+    case MTLPixelFormatRGBA16Float: return MB_GPU3D_FMT_RGBA16_FLOAT;
+    case MTLPixelFormatRGBA32Float: return MB_GPU3D_FMT_RGBA32_FLOAT;
+    case MTLPixelFormatBGRA8Unorm: return MB_GPU3D_FMT_BGRA8_UNORM;
+    default: return MB_GPU3D_FMT_NONE;
+  }
+}
+
+static int apple_gpu3d_fill_host_tex(id<MTLTexture> t, mb_gpu3d_host_texture *out) {
+  if (!t || !out) return 0;
+  int fmt = apple_gpu3d_fmt_from_mtl(t.pixelFormat);
+  if (fmt == MB_GPU3D_FMT_NONE) return 0;
+  memset(out, 0, sizeof(*out));
+  out->struct_size = (uint32_t)sizeof(*out);
+  out->texture = (__bridge void *)t;
+  out->w = (int)t.width;
+  out->h = (int)t.height;
+  out->fmt = fmt;
+  out->levels = (int)t.mipmapLevelCount;
+  return 1;
+}
+
+static int32_t apple_gpu3d_pass_encode(mb_gpu3d_exec *ex, int32_t target_layer_id, id<MTLTexture> dst,
+                                       int target_is_new, int depth_fmt, int samples, BOOL mips,
+                                       const uint8_t *pass_bytes, int64_t pass_len,
+                                       mb_gpu3d_lookup_tex_fn lookup, void *lookup_ctx,
+                                       id<MTLCommandBuffer> cb) {
+  if (!ex || !dst || !cb || !pass_bytes || pass_len <= 0) return 0;
+  mb_gpu3d_host_texture target_htex;
+  if (!apple_gpu3d_fill_host_tex(dst, &target_htex)) return 0;
+  int32_t ok = mb_gpu3d_exec_pass(ex, target_layer_id, &target_htex, target_is_new, depth_fmt, samples,
+                                  pass_bytes, pass_len, lookup, lookup_ctx, (__bridge void *)cb);
+  if (ok && mips) {
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    if (!blit) return 0;
+    [blit generateMipmapsForTexture:dst];
+    [blit endEncoding];
+  }
+  return ok;
+}

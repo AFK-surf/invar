@@ -261,6 +261,63 @@ static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *pa
                         op->u.mesh_draw.verts, op->u.mesh_draw.indices, op->u.mesh_draw.cmds,
                         NULL, 0, payload_out);
     }
+    case IV_OP_G3D_BUFFER: {
+      if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
+      uint32_t id = op->u.g3d_buffer.id;
+      uint32_t usage = op->u.g3d_buffer.usage;
+      uint32_t total = op->u.g3d_buffer.total_length;
+      uint32_t off = op->u.g3d_buffer.offset;
+      uint32_t len = op->u.g3d_buffer.length;
+      if (total > IV_G3D_BUFFER_MAX || len > IV_G3D_CHUNK_MAX) return IV_LIMIT;
+      if (!id || usage > 3U || !total || !len || off > total || len > total - off || !op->u.g3d_buffer.data)
+        return IV_INVALID;
+      *payload_out = 20U + len;
+      return IV_OK;
+    }
+    case IV_OP_G3D_BUFFER_DROP:
+      if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
+      if (!op->u.g3d_buffer_drop.id) return IV_INVALID;
+      *payload_out = 4U;
+      return IV_OK;
+    case IV_OP_G3D_SAMPLER:
+      if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
+      if (!op->u.g3d_sampler.id || op->u.g3d_sampler.wrap_s > 2U || op->u.g3d_sampler.wrap_t > 2U ||
+          op->u.g3d_sampler.mag_f > 5U || op->u.g3d_sampler.min_f > 5U || op->u.g3d_sampler.cmp_f > 8U)
+        return IV_INVALID;
+      *payload_out = 24U;
+      return IV_OK;
+    case IV_OP_G3D_SAMPLER_DROP:
+      if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
+      if (!op->u.g3d_sampler_drop.id) return IV_INVALID;
+      *payload_out = 4U;
+      return IV_OK;
+    case IV_OP_G3D_PIPELINE:
+      if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
+      if (op->u.g3d_pipeline.length > IV_G3D_PIPELINE_MAX) return IV_LIMIT;
+      if (!op->u.g3d_pipeline.id || !op->u.g3d_pipeline.length || !op->u.g3d_pipeline.data)
+        return IV_INVALID;
+      *payload_out = 8U + op->u.g3d_pipeline.length;
+      return IV_OK;
+    case IV_OP_G3D_PIPELINE_DROP:
+      if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
+      if (!op->u.g3d_pipeline_drop.id) return IV_INVALID;
+      *payload_out = 4U;
+      return IV_OK;
+    case IV_OP_G3D_PASS:
+      if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
+      if (op->u.g3d_pass.flags != 0) return IV_UNSUPPORTED;
+      if (op->u.g3d_pass.width > IV_MAX_SIDE || op->u.g3d_pass.height > IV_MAX_SIDE ||
+          op->u.g3d_pass.length > IV_G3D_PASS_MAX)
+        return IV_LIMIT;
+      if (!op->u.g3d_pass.layer || op->u.g3d_pass.layer > 0xffffffU - IV_LAYER_TEX_BASE ||
+          !op->u.g3d_pass.width || !op->u.g3d_pass.height || !op->u.g3d_pass.length || !op->u.g3d_pass.data)
+        return IV_INVALID;
+      *payload_out = 20U + op->u.g3d_pass.length;
+      return IV_OK;
+    case IV_OP_G3D_RESET:
+      if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
+      *payload_out = 0U;
+      return IV_OK;
     default:
       return IV_UNSUPPORTED;
   }
@@ -269,10 +326,10 @@ static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *pa
 iv_result iv_wire_op_check(const iv_op *op) {
   if (!op) return IV_INVALID;
   uint32_t payload = 0;
-  return validate_op_struct(op, IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH, &payload);
+  return validate_op_struct(op, IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D, &payload);
 }
 
-static void write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
+static iv_result write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
   put32(dst, op->kind);
   put32(dst + 4, payload);
   uint8_t *p = dst + OP_HEADER;
@@ -282,13 +339,13 @@ static void write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
       put32(p + 4, op->u.program.lang);
       put32(p + 8, op->u.program.length);
       memcpy(p + 12, op->u.program.source, op->u.program.length);
-      break;
+      return IV_OK;
     case IV_OP_PROGRAM_DROP:
       put32(p, op->u.program_drop.id);
-      break;
+      return IV_OK;
     case IV_OP_LAYER_DROP:
       put32(p, op->u.layer_drop.layer);
-      break;
+      return IV_OK;
     case IV_OP_SHADER_RUN:
       put32(p, op->u.shader_run.program);
       put32(p + 4, op->u.shader_run.layer);
@@ -299,7 +356,7 @@ static void write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
       put32(p + 36, op->u.shader_run.uniform_count);
       for (uint32_t i = 0; i < op->u.shader_run.uniform_count; ++i)
         putf(p + 40 + 4 * i, op->u.shader_run.uniforms[i]);
-      break;
+      return IV_OK;
     case IV_OP_LAYER_RENDER: {
       put32(p, op->u.layer_render.layer);
       put32(p + 4, op->u.layer_render.width);
@@ -309,7 +366,7 @@ static void write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
       put32(p + 20, op->u.layer_render.instance_count);
       size_t nfloats = (size_t)op->u.layer_render.instance_count * IV_INSTANCE_FLOATS;
       for (size_t i = 0; i < nfloats; ++i) putf(p + 24 + 4 * i, op->u.layer_render.instances[i]);
-      break;
+      return IV_OK;
     }
     case IV_OP_MESH_DRAW: {
       uint32_t vc = op->u.mesh_draw.vertex_count;
@@ -330,8 +387,50 @@ static void write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
       q += (size_t)ic * 4;
       size_t ncf = (size_t)cc * IV_MESH_CMD_FLOATS;
       for (size_t i = 0; i < ncf; ++i) putf(q + 4 * i, op->u.mesh_draw.cmds[i]);
-      break;
+      return IV_OK;
     }
+    case IV_OP_G3D_BUFFER:
+      put32(p, op->u.g3d_buffer.id);
+      put32(p + 4, op->u.g3d_buffer.usage);
+      put32(p + 8, op->u.g3d_buffer.total_length);
+      put32(p + 12, op->u.g3d_buffer.offset);
+      put32(p + 16, op->u.g3d_buffer.length);
+      memcpy(p + 20, op->u.g3d_buffer.data, op->u.g3d_buffer.length);
+      return IV_OK;
+    case IV_OP_G3D_BUFFER_DROP:
+      put32(p, op->u.g3d_buffer_drop.id);
+      return IV_OK;
+    case IV_OP_G3D_SAMPLER:
+      put32(p, op->u.g3d_sampler.id);
+      put32(p + 4, op->u.g3d_sampler.wrap_s);
+      put32(p + 8, op->u.g3d_sampler.wrap_t);
+      put32(p + 12, op->u.g3d_sampler.mag_f);
+      put32(p + 16, op->u.g3d_sampler.min_f);
+      put32(p + 20, op->u.g3d_sampler.cmp_f);
+      return IV_OK;
+    case IV_OP_G3D_SAMPLER_DROP:
+      put32(p, op->u.g3d_sampler_drop.id);
+      return IV_OK;
+    case IV_OP_G3D_PIPELINE:
+      put32(p, op->u.g3d_pipeline.id);
+      put32(p + 4, op->u.g3d_pipeline.length);
+      memcpy(p + 8, op->u.g3d_pipeline.data, op->u.g3d_pipeline.length);
+      return IV_OK;
+    case IV_OP_G3D_PIPELINE_DROP:
+      put32(p, op->u.g3d_pipeline_drop.id);
+      return IV_OK;
+    case IV_OP_G3D_PASS:
+      put32(p, op->u.g3d_pass.layer);
+      put32(p + 4, op->u.g3d_pass.width);
+      put32(p + 8, op->u.g3d_pass.height);
+      put32(p + 12, op->u.g3d_pass.flags);
+      put32(p + 16, op->u.g3d_pass.length);
+      memcpy(p + 20, op->u.g3d_pass.data, op->u.g3d_pass.length);
+      return IV_OK;
+    case IV_OP_G3D_RESET:
+      return IV_OK;
+    default:
+      return IV_INVALID;
   }
 }
 
@@ -342,14 +441,16 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
     uint32_t kind = get32(wire + pos);
     uint32_t payload = get32(wire + pos + 4);
     pos += OP_HEADER;
-    if (kind != IV_OP_PROGRAM && kind != IV_OP_PROGRAM_DROP &&
-        kind != IV_OP_SHADER_RUN && kind != IV_OP_LAYER_DROP &&
-        kind != IV_OP_LAYER_RENDER && kind != IV_OP_MESH_DRAW) return IV_UNSUPPORTED;
-    if (kind == IV_OP_LAYER_RENDER) {
+    if (kind == IV_OP_PROGRAM || kind == IV_OP_PROGRAM_DROP ||
+        kind == IV_OP_SHADER_RUN || kind == IV_OP_LAYER_DROP) {
+      if (!(caps & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+    } else if (kind == IV_OP_LAYER_RENDER) {
       if (!(caps & IV_CAP_LAYER)) return IV_UNSUPPORTED;
     } else if (kind == IV_OP_MESH_DRAW) {
       if (!(caps & IV_CAP_MESH)) return IV_UNSUPPORTED;
-    } else if (!(caps & IV_CAP_SHADER)) {
+    } else if (kind >= IV_OP_G3D_BUFFER && kind <= IV_OP_G3D_RESET) {
+      if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
+    } else {
       return IV_UNSUPPORTED;
     }
     if (payload > bytes - pos) return IV_INVALID;
@@ -368,6 +469,22 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
       if (payload != 4U) return IV_INVALID;
       uint32_t lid = get32(p);
       if (!lid || lid > 0xffffffU - IV_LAYER_TEX_BASE) return IV_INVALID;
+    } else if (kind == IV_OP_SHADER_RUN) {
+      if (payload < 40U) return IV_INVALID;
+      uint32_t prog = get32(p), layer = get32(p + 4), w = get32(p + 8), h = get32(p + 12), flags = get32(p + 16);
+      uint32_t ucount = get32(p + 36);
+      if (flags & ~(uint32_t)(IV_SHADER_FLAG_FLOAT16 | IV_SHADER_FLAG_MIPMAPS)) return IV_UNSUPPORTED;
+      if (w > IV_MAX_SIDE || h > IV_MAX_SIDE || ucount > IV_MAX_SHADER_UNIFORMS) return IV_LIMIT;
+      if (!prog || !layer || layer > 0xffffffU - IV_LAYER_TEX_BASE || !w || !h) return IV_INVALID;
+      if (payload - 40U != ucount * 4U) return IV_INVALID;
+      uint32_t target_tid = IV_LAYER_TEX_BASE + layer;
+      for (int k = 0; k < IV_MAX_SHADER_INPUTS; ++k) {
+        uint32_t tid = get32(p + 20 + 4 * k);
+        if (tid != 0 && (tid <= IV_LAYER_TEX_BASE || tid > 0xffffffU || tid == target_tid))
+          return IV_INVALID;
+      }
+      for (uint32_t k = 0; k < ucount; ++k)
+        if (!finite_bits(get32(p + 40 + 4 * k))) return IV_INVALID;
     } else if (kind == IV_OP_LAYER_RENDER) {
       if (payload < 24U) return IV_INVALID;
       uint32_t layer = get32(p), w = get32(p + 4), h = get32(p + 8);
@@ -385,22 +502,36 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
                                 get32(p + 16), get32(p + 20), get32(p + 24),
                                 NULL, NULL, NULL, p, payload, NULL);
       if (mr != IV_OK) return mr;
+    } else if (kind == IV_OP_G3D_BUFFER) {
+      if (payload < 20U) return IV_INVALID;
+      uint32_t id = get32(p), usage = get32(p + 4), total = get32(p + 8), off = get32(p + 12), len = get32(p + 16);
+      if (total > IV_G3D_BUFFER_MAX || len > IV_G3D_CHUNK_MAX) return IV_LIMIT;
+      if (!id || usage > 3U || !total || !len || off > total || len > total - off) return IV_INVALID;
+      if (payload - 20U != len) return IV_INVALID;
+    } else if (kind == IV_OP_G3D_BUFFER_DROP || kind == IV_OP_G3D_SAMPLER_DROP ||
+               kind == IV_OP_G3D_PIPELINE_DROP) {
+      if (payload != 4U || !get32(p)) return IV_INVALID;
+    } else if (kind == IV_OP_G3D_SAMPLER) {
+      if (payload != 24U) return IV_INVALID;
+      uint32_t id = get32(p), ws = get32(p + 4), wt = get32(p + 8);
+      uint32_t mag = get32(p + 12), min = get32(p + 16), cmp = get32(p + 20);
+      if (!id || ws > 2U || wt > 2U || mag > 5U || min > 5U || cmp > 8U) return IV_INVALID;
+    } else if (kind == IV_OP_G3D_PIPELINE) {
+      if (payload < 8U) return IV_INVALID;
+      uint32_t id = get32(p), len = get32(p + 4);
+      if (len > IV_G3D_PIPELINE_MAX) return IV_LIMIT;
+      if (!id || !len || payload - 8U != len) return IV_INVALID;
+    } else if (kind == IV_OP_G3D_PASS) {
+      if (payload < 20U) return IV_INVALID;
+      uint32_t layer = get32(p), w = get32(p + 4), h = get32(p + 8), flags = get32(p + 12), len = get32(p + 16);
+      if (flags != 0) return IV_UNSUPPORTED;
+      if (w > IV_MAX_SIDE || h > IV_MAX_SIDE || len > IV_G3D_PASS_MAX) return IV_LIMIT;
+      if (!layer || layer > 0xffffffU - IV_LAYER_TEX_BASE || !w || !h || !len || payload - 20U != len)
+        return IV_INVALID;
+    } else if (kind == IV_OP_G3D_RESET) {
+      if (payload != 0U) return IV_INVALID;
     } else {
-      if (payload < 40U) return IV_INVALID;
-      uint32_t prog = get32(p), layer = get32(p + 4), w = get32(p + 8), h = get32(p + 12), flags = get32(p + 16);
-      uint32_t ucount = get32(p + 36);
-      if (flags & ~(uint32_t)(IV_SHADER_FLAG_FLOAT16 | IV_SHADER_FLAG_MIPMAPS)) return IV_UNSUPPORTED;
-      if (w > IV_MAX_SIDE || h > IV_MAX_SIDE || ucount > IV_MAX_SHADER_UNIFORMS) return IV_LIMIT;
-      if (!prog || !layer || layer > 0xffffffU - IV_LAYER_TEX_BASE || !w || !h) return IV_INVALID;
-      if (payload - 40U != ucount * 4U) return IV_INVALID;
-      uint32_t target_tid = IV_LAYER_TEX_BASE + layer;
-      for (int k = 0; k < IV_MAX_SHADER_INPUTS; ++k) {
-        uint32_t tid = get32(p + 20 + 4 * k);
-        if (tid != 0 && (tid <= IV_LAYER_TEX_BASE || tid > 0xffffffU || tid == target_tid))
-          return IV_INVALID;
-      }
-      for (uint32_t k = 0; k < ucount; ++k)
-        if (!finite_bits(get32(p + 40 + 4 * k))) return IV_INVALID;
+      return IV_UNSUPPORTED;
     }
     pos += payload;
   }
@@ -478,6 +609,55 @@ int iv_wire_op_read(const uint8_t *ops_wire, size_t ops_bytes, size_t *offset, i
     out->u.mesh_draw.verts_wire = p + 28U;
     out->u.mesh_draw.indices_wire = out->u.mesh_draw.verts_wire + (size_t)vc * (4U * IV_MESH_VERT_FLOATS);
     out->u.mesh_draw.cmds_wire = out->u.mesh_draw.indices_wire + (size_t)ic * 4U;
+  } else if (kind == IV_OP_G3D_BUFFER) {
+    if (payload < 20U) return 0;
+    uint32_t len = get32(p + 16);
+    if (len > IV_G3D_CHUNK_MAX || payload - 20U != len) return 0;
+    out->u.g3d_buffer.id = get32(p);
+    out->u.g3d_buffer.usage = get32(p + 4);
+    out->u.g3d_buffer.total_length = get32(p + 8);
+    out->u.g3d_buffer.offset = get32(p + 12);
+    out->u.g3d_buffer.length = len;
+    out->u.g3d_buffer.data = NULL;
+    out->u.g3d_buffer.data_wire = p + 20U;
+  } else if (kind == IV_OP_G3D_BUFFER_DROP) {
+    if (payload != 4U) return 0;
+    out->u.g3d_buffer_drop.id = get32(p);
+  } else if (kind == IV_OP_G3D_SAMPLER) {
+    if (payload != 24U) return 0;
+    out->u.g3d_sampler.id = get32(p);
+    out->u.g3d_sampler.wrap_s = get32(p + 4);
+    out->u.g3d_sampler.wrap_t = get32(p + 8);
+    out->u.g3d_sampler.mag_f = get32(p + 12);
+    out->u.g3d_sampler.min_f = get32(p + 16);
+    out->u.g3d_sampler.cmp_f = get32(p + 20);
+  } else if (kind == IV_OP_G3D_SAMPLER_DROP) {
+    if (payload != 4U) return 0;
+    out->u.g3d_sampler_drop.id = get32(p);
+  } else if (kind == IV_OP_G3D_PIPELINE) {
+    if (payload < 8U) return 0;
+    uint32_t len = get32(p + 4);
+    if (len > IV_G3D_PIPELINE_MAX || payload - 8U != len) return 0;
+    out->u.g3d_pipeline.id = get32(p);
+    out->u.g3d_pipeline.length = len;
+    out->u.g3d_pipeline.data = NULL;
+    out->u.g3d_pipeline.data_wire = p + 8U;
+  } else if (kind == IV_OP_G3D_PIPELINE_DROP) {
+    if (payload != 4U) return 0;
+    out->u.g3d_pipeline_drop.id = get32(p);
+  } else if (kind == IV_OP_G3D_PASS) {
+    if (payload < 20U) return 0;
+    uint32_t len = get32(p + 16);
+    if (len > IV_G3D_PASS_MAX || payload - 20U != len) return 0;
+    out->u.g3d_pass.layer = get32(p);
+    out->u.g3d_pass.width = get32(p + 4);
+    out->u.g3d_pass.height = get32(p + 8);
+    out->u.g3d_pass.flags = get32(p + 12);
+    out->u.g3d_pass.length = len;
+    out->u.g3d_pass.data = NULL;
+    out->u.g3d_pass.data_wire = p + 20U;
+  } else if (kind == IV_OP_G3D_RESET) {
+    if (payload != 0U) return 0;
   } else {
     return 0;
   }
@@ -492,9 +672,13 @@ typedef struct {
 static iv_result layout(const iv_frame *f, Layout *l) {
   if (f->abi_version != IV_WIRE_V1 && f->abi_version != IV_WIRE_V2) return IV_UNSUPPORTED;
   uint32_t allowed_caps = f->abi_version == IV_WIRE_V2
-                              ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH) : IV_CAP_BACKDROP;
+                              ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D)
+                              : IV_CAP_BACKDROP;
   if ((f->capabilities & ~allowed_caps) || (f->flags & ~(uint32_t)BOTH)) return IV_UNSUPPORTED;
   if ((f->capabilities & (IV_CAP_LAYER | IV_CAP_MESH)) && !(f->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+  if ((f->capabilities & IV_CAP_GPU3D) &&
+      (f->capabilities & (IV_CAP_SHADER | IV_CAP_LAYER)) != (IV_CAP_SHADER | IV_CAP_LAYER))
+    return IV_UNSUPPORTED;
   if (f->abi_version == IV_WIRE_V1 && (f->op_count || f->ops_bytes || f->ops_first_seq)) return IV_UNSUPPORTED;
   if (f->instance_count > IV_MAX_INSTANCES || f->damage_count > IV_MAX_DAMAGE ||
       f->update_count > IV_MAX_UPDATES || f->op_count > IV_MAX_OPS ||
@@ -646,7 +830,8 @@ iv_result iv_wire_encode(const iv_frame *f, const float *instances, size_t float
       for (uint32_t i = 0; i < f->op_count; ++i) {
         uint32_t payload = 0;
         validate_op_struct(&f->ops[i], f->capabilities, &payload);
-        write_op(dst + opos, &f->ops[i], payload);
+        result = write_op(dst + opos, &f->ops[i], payload);
+        if (result != IV_OK) return result;
         opos += OP_HEADER + payload;
       }
     } else if (ops_bytes) {

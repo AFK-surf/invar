@@ -677,17 +677,18 @@ static void v2_ops(void) {
     static float rverts[4 * IV_MESH_VERT_FLOATS];
     static uint32_t ridx[6];
     static float rcmds[IV_MESH_CMD_FLOATS];
+    static uint8_t rg3d[64];
     uint32_t rng = 0x12345678U;
     iv_frame rf = f;
-    rf.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH;
+    rf.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D;
     rf.update_count = 0;
     rf.instance_count = 0;
     rf.op_count = 1;
     rf.ops_first_seq = 1;
-    for (int iter = 0; iter < 600; ++iter) {
+    for (int iter = 0; iter < 1000; ++iter) {
       rng = rng * 1664525U + 1013904223U;
       iv_op rop = {0};
-      uint32_t kind = rng % 8;
+      uint32_t kind = rng % 16;
       rop.kind = kind;
       if (kind == IV_OP_PROGRAM) {
         rop.u.program.id = (rng >> 4) % 5;
@@ -749,6 +750,38 @@ static void v2_ops(void) {
         rop.u.mesh_draw.verts = rverts;
         rop.u.mesh_draw.indices = ridx;
         rop.u.mesh_draw.cmds = rcmds;
+      } else if (kind == IV_OP_G3D_BUFFER) {
+        rop.u.g3d_buffer.id = (rng >> 4) % 4;
+        rop.u.g3d_buffer.usage = (rng >> 6) % 5;
+        rop.u.g3d_buffer.total_length = ((rng >> 9) % 7) == 0 ? IV_G3D_BUFFER_MAX + 1 : (((rng >> 11) % 5) * 16);
+        rop.u.g3d_buffer.offset = ((rng >> 14) % 5) * 8;
+        rop.u.g3d_buffer.length = ((rng >> 17) % 7) == 0 ? IV_G3D_CHUNK_MAX + 1 : ((rng >> 19) % 32);
+        rop.u.g3d_buffer.data = ((rng >> 24) & 7) == 0 ? NULL : rg3d;
+      } else if (kind == IV_OP_G3D_BUFFER_DROP) {
+        rop.u.g3d_buffer_drop.id = (rng >> 4) % 4;
+      } else if (kind == IV_OP_G3D_SAMPLER) {
+        rop.u.g3d_sampler.id = (rng >> 4) % 4;
+        rop.u.g3d_sampler.wrap_s = (rng >> 6) % 4;
+        rop.u.g3d_sampler.wrap_t = (rng >> 8) % 4;
+        rop.u.g3d_sampler.mag_f = (rng >> 10) % 7;
+        rop.u.g3d_sampler.min_f = (rng >> 13) % 7;
+        rop.u.g3d_sampler.cmp_f = (rng >> 16) % 10;
+      } else if (kind == IV_OP_G3D_SAMPLER_DROP) {
+        rop.u.g3d_sampler_drop.id = (rng >> 4) % 4;
+      } else if (kind == IV_OP_G3D_PIPELINE) {
+        rop.u.g3d_pipeline.id = (rng >> 4) % 4;
+        rop.u.g3d_pipeline.length = ((rng >> 7) % 7) == 0 ? IV_G3D_PIPELINE_MAX + 1 : ((rng >> 10) % 32);
+        rop.u.g3d_pipeline.data = ((rng >> 16) & 7) == 0 ? NULL : rg3d;
+      } else if (kind == IV_OP_G3D_PIPELINE_DROP) {
+        rop.u.g3d_pipeline_drop.id = (rng >> 4) % 4;
+      } else if (kind == IV_OP_G3D_PASS) {
+        uint32_t lsel = (rng >> 4) % 4;
+        rop.u.g3d_pass.layer = lsel == 0 ? 0 : (lsel == 3 ? 0xffffffU - IV_LAYER_TEX_BASE + 1 : lsel);
+        rop.u.g3d_pass.width = ((rng >> 6) % 5) == 0 ? 0 : (((rng >> 8) % 7) == 0 ? IV_MAX_SIDE + 1 : 16);
+        rop.u.g3d_pass.height = ((rng >> 10) % 5) == 0 ? 0 : 16;
+        rop.u.g3d_pass.flags = (rng >> 12) % 3;
+        rop.u.g3d_pass.length = ((rng >> 14) % 7) == 0 ? IV_G3D_PASS_MAX + 1 : ((rng >> 17) % 32);
+        rop.u.g3d_pass.data = ((rng >> 23) & 7) == 0 ? NULL : rg3d;
       }
       iv_result chk = iv_wire_op_check(&rop);
       rf.ops = &rop;
@@ -1130,6 +1163,275 @@ static void v2_ops(void) {
   }
 }
 
+static void v2_gpu3d_ops(void) {
+  static uint8_t pkt[4096], copy[4096];
+  float inst[IV_INSTANCE_FLOATS] = {0};
+  float out_inst[IV_INSTANCE_FLOATS] = {0};
+  inst[2] = 10; inst[3] = 10; inst[5] = 0; inst[11] = 1;
+
+  uint8_t buf_bytes[17];
+  for (size_t i = 0; i < sizeof(buf_bytes); ++i) buf_bytes[i] = (uint8_t)(0x30 + i);
+  uint8_t pipe_bytes[23];
+  for (size_t i = 0; i < sizeof(pipe_bytes); ++i) pipe_bytes[i] = (uint8_t)(0x70 + i);
+  uint8_t pass_bytes[19];
+  for (size_t i = 0; i < sizeof(pass_bytes); ++i) pass_bytes[i] = (uint8_t)(0xa0 + i);
+
+  iv_op ops[8];
+  memset(ops, 0, sizeof(ops));
+  ops[0].kind = IV_OP_G3D_BUFFER;
+  ops[0].u.g3d_buffer.id = 11;
+  ops[0].u.g3d_buffer.usage = 3;
+  ops[0].u.g3d_buffer.total_length = 64;
+  ops[0].u.g3d_buffer.offset = 16;
+  ops[0].u.g3d_buffer.length = sizeof(buf_bytes);
+  ops[0].u.g3d_buffer.data = buf_bytes;
+
+  ops[1].kind = IV_OP_G3D_BUFFER_DROP;
+  ops[1].u.g3d_buffer_drop.id = 11;
+
+  ops[2].kind = IV_OP_G3D_SAMPLER;
+  ops[2].u.g3d_sampler.id = 22;
+  ops[2].u.g3d_sampler.wrap_s = 2;
+  ops[2].u.g3d_sampler.wrap_t = 1;
+  ops[2].u.g3d_sampler.mag_f = 5;
+  ops[2].u.g3d_sampler.min_f = 4;
+  ops[2].u.g3d_sampler.cmp_f = 8;
+
+  ops[3].kind = IV_OP_G3D_SAMPLER_DROP;
+  ops[3].u.g3d_sampler_drop.id = 22;
+
+  ops[4].kind = IV_OP_G3D_PIPELINE;
+  ops[4].u.g3d_pipeline.id = 33;
+  ops[4].u.g3d_pipeline.length = sizeof(pipe_bytes);
+  ops[4].u.g3d_pipeline.data = pipe_bytes;
+
+  ops[5].kind = IV_OP_G3D_PIPELINE_DROP;
+  ops[5].u.g3d_pipeline_drop.id = 33;
+
+  ops[6].kind = IV_OP_G3D_PASS;
+  ops[6].u.g3d_pass.layer = 77;
+  ops[6].u.g3d_pass.width = 64;
+  ops[6].u.g3d_pass.height = 48;
+  ops[6].u.g3d_pass.flags = 0;
+  ops[6].u.g3d_pass.length = sizeof(pass_bytes);
+  ops[6].u.g3d_pass.data = pass_bytes;
+
+  ops[7].kind = IV_OP_G3D_RESET;
+
+  for (int i = 0; i < 8; ++i) assert(iv_wire_op_check(&ops[i]) == IV_OK);
+
+  uint32_t all_caps = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D;
+  iv_frame f = frame();
+  f.abi_version = IV_WIRE_V2;
+  f.capabilities = all_caps;
+  f.update_count = 0;
+  f.instance_count = 1;
+  f.op_count = 8;
+  f.ops_first_seq = 100;
+  f.ops = ops;
+
+  size_t n = 0;
+  assert(iv_wire_encode(&f, inst, IV_INSTANCE_FLOATS, pkt, sizeof(pkt), &n) == IV_OK);
+  assert(n > IV_WIRE_V2_HEADER_BYTES);
+
+  // Capability dependency: IV_CAP_GPU3D requires both SHADER and LAYER.
+  {
+    iv_frame cf = f;
+    cf.backdrop = 0;
+    cf.op_count = 0;
+    cf.ops_first_seq = 0;
+    cf.ops = NULL;
+    size_t u = 0;
+    cf.capabilities = IV_CAP_GPU3D;
+    assert(iv_wire_encode(&cf, inst, IV_INSTANCE_FLOATS, copy, sizeof(copy), &u) == IV_UNSUPPORTED);
+    cf.capabilities = IV_CAP_SHADER | IV_CAP_GPU3D;
+    assert(iv_wire_encode(&cf, inst, IV_INSTANCE_FLOATS, copy, sizeof(copy), &u) == IV_UNSUPPORTED);
+    cf.capabilities = IV_CAP_LAYER | IV_CAP_GPU3D;
+    assert(iv_wire_encode(&cf, inst, IV_INSTANCE_FLOATS, copy, sizeof(copy), &u) == IV_UNSUPPORTED);
+    // Missing IV_CAP_GPU3D with any G3D op -> IV_UNSUPPORTED.
+    cf.capabilities = IV_CAP_SHADER | IV_CAP_LAYER;
+    cf.op_count = 1;
+    cf.ops_first_seq = 1;
+    for (int i = 0; i < 8; ++i) {
+      cf.ops = &ops[i];
+      assert(iv_wire_encode(&cf, inst, IV_INSTANCE_FLOATS, copy, sizeof(copy), &u) == IV_UNSUPPORTED);
+    }
+  }
+
+  iv_base b = live;
+  b.capabilities = all_caps;
+  b.abi_version = IV_WIRE_V2;
+  iv_frame out = {.struct_size = sizeof(out)};
+  assert(iv_wire_decode(pkt, n, &b, &out, out_inst, IV_INSTANCE_FLOATS) == IV_OK);
+  assert(out.op_count == 8 && out.ops_first_seq == 100 && out.ops_wire != NULL);
+
+  // Read back all 8 ops (including unaligned offsets from 17/23/19-byte payloads) and verify exact bytes.
+  size_t off = 0;
+  uint32_t op_offsets[8];
+  for (int i = 0; i < 8; ++i) {
+    op_offsets[i] = (uint32_t)off;
+    iv_op dec;
+    assert(iv_wire_op_read(out.ops_wire, out.ops_bytes, &off, &dec) == 1);
+    assert(dec.kind == ops[i].kind);
+    if (dec.kind == IV_OP_G3D_BUFFER) {
+      assert(dec.u.g3d_buffer.id == 11 && dec.u.g3d_buffer.usage == 3 &&
+             dec.u.g3d_buffer.total_length == 64 && dec.u.g3d_buffer.offset == 16 &&
+             dec.u.g3d_buffer.length == sizeof(buf_bytes));
+      assert(memcmp(dec.u.g3d_buffer.data_wire, buf_bytes, sizeof(buf_bytes)) == 0);
+    } else if (dec.kind == IV_OP_G3D_BUFFER_DROP) {
+      assert(dec.u.g3d_buffer_drop.id == 11);
+    } else if (dec.kind == IV_OP_G3D_SAMPLER) {
+      assert(dec.u.g3d_sampler.id == 22 && dec.u.g3d_sampler.wrap_s == 2 &&
+             dec.u.g3d_sampler.wrap_t == 1 && dec.u.g3d_sampler.mag_f == 5 &&
+             dec.u.g3d_sampler.min_f == 4 && dec.u.g3d_sampler.cmp_f == 8);
+    } else if (dec.kind == IV_OP_G3D_SAMPLER_DROP) {
+      assert(dec.u.g3d_sampler_drop.id == 22);
+    } else if (dec.kind == IV_OP_G3D_PIPELINE) {
+      assert(dec.u.g3d_pipeline.id == 33 && dec.u.g3d_pipeline.length == sizeof(pipe_bytes));
+      assert(memcmp(dec.u.g3d_pipeline.data_wire, pipe_bytes, sizeof(pipe_bytes)) == 0);
+    } else if (dec.kind == IV_OP_G3D_PIPELINE_DROP) {
+      assert(dec.u.g3d_pipeline_drop.id == 33);
+    } else if (dec.kind == IV_OP_G3D_PASS) {
+      assert(dec.u.g3d_pass.layer == 77 && dec.u.g3d_pass.width == 64 &&
+             dec.u.g3d_pass.height == 48 && dec.u.g3d_pass.flags == 0 &&
+             dec.u.g3d_pass.length == sizeof(pass_bytes));
+      assert(memcmp(dec.u.g3d_pass.data_wire, pass_bytes, sizeof(pass_bytes)) == 0);
+    }
+  }
+  assert(off == out.ops_bytes);
+  iv_op extra;
+  assert(iv_wire_op_read(out.ops_wire, out.ops_bytes, &off, &extra) == 0);
+
+  // Byte-by-byte truncation of the full 8-op packet -> every prefix rejected.
+  for (size_t cut = 0; cut < n; ++cut) {
+    assert(iv_wire_decode(pkt, cut, &b, &out, out_inst, IV_INSTANCE_FLOATS) != IV_OK);
+  }
+
+  // Wire-level corruptions on 1st AND 2nd+ ops (sampler, pipeline, pass, reset, drops).
+  uint32_t ops_off = (uint32_t)pkt[156] | ((uint32_t)pkt[157] << 8) |
+                     ((uint32_t)pkt[158] << 16) | ((uint32_t)pkt[159] << 24);
+  // 1) Op 0 (BUFFER): usage = 4 -> IV_INVALID; offset+length overflow -> IV_INVALID; total > 8 MiB -> IV_LIMIT.
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[0] + 8 + 4, 4U);
+  reject(copy, n, &b, IV_INVALID);
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[0] + 8 + 12, 60U);  // offset=60, len=17 > total=64
+  reject(copy, n, &b, IV_INVALID);
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[0] + 8 + 8, IV_G3D_BUFFER_MAX + 1U);
+  reject(copy, n, &b, IV_LIMIT);
+  // 2) Op 1 (BUFFER_DROP, 2nd op): id = 0 -> IV_INVALID.
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[1] + 8, 0U);
+  reject(copy, n, &b, IV_INVALID);
+  // 3) Op 2 (SAMPLER, 3rd op): wrap_s=3, wrap_t=3, mag=6, min=6, cmp=9 -> IV_INVALID.
+  const uint32_t bad_sampler[5][2] = {{4, 3}, {8, 3}, {12, 6}, {16, 6}, {20, 9}};
+  for (int k = 0; k < 5; ++k) {
+    memcpy(copy, pkt, n);
+    put(copy + ops_off + op_offsets[2] + 8 + bad_sampler[k][0], bad_sampler[k][1]);
+    reject(copy, n, &b, IV_INVALID);
+  }
+  // 4) Op 3 (SAMPLER_DROP, 4th op): id = 0 -> IV_INVALID.
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[3] + 8, 0U);
+  reject(copy, n, &b, IV_INVALID);
+  // 5) Op 4 (PIPELINE, 5th op): id = 0 -> IV_INVALID; length > 512 KiB -> IV_LIMIT; length mismatch -> IV_INVALID.
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[4] + 8, 0U);
+  reject(copy, n, &b, IV_INVALID);
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[4] + 8 + 4, IV_G3D_PIPELINE_MAX + 1U);
+  reject(copy, n, &b, IV_LIMIT);
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[4] + 8 + 4, sizeof(pipe_bytes) - 1U);
+  reject(copy, n, &b, IV_INVALID);
+  // 6) Op 5 (PIPELINE_DROP, 6th op): id = 0 -> IV_INVALID.
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[5] + 8, 0U);
+  reject(copy, n, &b, IV_INVALID);
+  // 7) Op 6 (PASS, 7th op): flags != 0 -> IV_UNSUPPORTED; layer=0 / >max -> IV_INVALID; w > MAX_SIDE -> IV_LIMIT; len mismatch -> IV_INVALID.
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[6] + 8 + 12, 1U);
+  reject(copy, n, &b, IV_UNSUPPORTED);
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[6] + 8 + 0, 0U);
+  reject(copy, n, &b, IV_INVALID);
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[6] + 8 + 0, 0xffffffU - IV_LAYER_TEX_BASE + 1U);
+  reject(copy, n, &b, IV_INVALID);
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[6] + 8 + 4, IV_MAX_SIDE + 1U);
+  reject(copy, n, &b, IV_LIMIT);
+  // Wire-only bounds: G3D_BUFFER offset > total_length (w1) and G3D_PASS width/height == 0 (w2).
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[0] + 8 + 12, 68U);  // offset=68 > total_length=64
+  reject(copy, n, &b, IV_INVALID);
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[6] + 8 + 4, 0U);  // pass width=0
+  reject(copy, n, &b, IV_INVALID);
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[6] + 8 + 8, 0U);  // pass height=0
+  reject(copy, n, &b, IV_INVALID);
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[6] + 8 + 16, sizeof(pass_bytes) - 1U);
+  reject(copy, n, &b, IV_INVALID);
+  // 8) Op 7 (RESET, 8th op): unknown kind (15) -> IV_UNSUPPORTED; non-zero payload -> IV_INVALID.
+  memcpy(copy, pkt, n);
+  put(copy + ops_off + op_offsets[7], 15U);
+  reject(copy, n, &b, IV_UNSUPPORTED);
+  assert(n + 4 <= sizeof(copy));
+  memcpy(copy, pkt, n);
+  memset(copy + n, 0, 4);
+  put(copy + 16, (uint32_t)(n + 4));
+  put(copy + 148, (uint32_t)(n + 4));
+  put(copy + ops_off + op_offsets[7] + 4, 4U);
+  reject(copy, n + 4, &b, IV_INVALID);
+  // 9) Missing IV_CAP_GPU3D on wire with 8 ops -> IV_UNSUPPORTED.
+  memcpy(copy, pkt, n);
+  put(copy + 12, IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER);
+  reject(copy, n, &b, IV_UNSUPPORTED);
+
+  // Struct-side validation for limits, enums, reserved flags, and NULL pointers.
+  {
+    iv_op bad = ops[0];
+    bad.u.g3d_buffer.usage = 4;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    bad = ops[0];
+    bad.u.g3d_buffer.total_length = IV_G3D_BUFFER_MAX + 1;
+    assert(iv_wire_op_check(&bad) == IV_LIMIT);
+    bad = ops[0];
+    bad.u.g3d_buffer.length = IV_G3D_CHUNK_MAX + 1;
+    assert(iv_wire_op_check(&bad) == IV_LIMIT);
+    bad = ops[0];
+    bad.u.g3d_buffer.data = NULL;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+    bad = ops[0];
+    bad.u.g3d_buffer.offset = 60;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+
+    bad = ops[2];
+    bad.u.g3d_sampler.cmp_f = 9;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+
+    bad = ops[4];
+    bad.u.g3d_pipeline.length = IV_G3D_PIPELINE_MAX + 1;
+    assert(iv_wire_op_check(&bad) == IV_LIMIT);
+    bad = ops[4];
+    bad.u.g3d_pipeline.data = NULL;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+
+    bad = ops[6];
+    bad.u.g3d_pass.flags = 1;
+    assert(iv_wire_op_check(&bad) == IV_UNSUPPORTED);
+    bad = ops[6];
+    bad.u.g3d_pass.length = IV_G3D_PASS_MAX + 1;
+    assert(iv_wire_op_check(&bad) == IV_LIMIT);
+    bad = ops[6];
+    bad.u.g3d_pass.data = NULL;
+    assert(iv_wire_op_check(&bad) == IV_INVALID);
+  }
+}
+
 int main(void) {
   round_trip();
   malformed();
@@ -1139,6 +1441,7 @@ int main(void) {
   replay();
   limits();
   v2_ops();
+  v2_gpu3d_ops();
   puts("iv_wire_test: ok");
   return 0;
 }
