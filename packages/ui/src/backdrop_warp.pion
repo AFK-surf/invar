@@ -1,8 +1,12 @@
 // Cross-platform desktop backdrop mesh-warp primitive (`WarpGrid`, `WarpFrame`, `BackdropWarp`).
 //
-// Backed by `hostapi::backdrop_warp_*` hooks so macOS can composite via WindowServer (`CABackdropLayer` +
-// `CAMeshTransform` + `CAFilter`, zero screen-recording permission) and future backends can drive GPU mesh
-// warps through the same Pion API. Zero `view` ABI drift (`Node` / `Bound` / `NodeLife` / `ViewBlock` untouched).
+// Two backends behind the same public Pion API:
+// 1. Native compositor path (`hostapi::backdrop_warp_supported()`, e.g. macOS WindowServer
+//    `CABackdropLayer` + `CAMeshTransform` + `CAFilter`, zero screen-recording permission).
+// 2. Composed capture-stream + `OverlayWarp` path (`overlay_warp_supported() &&
+//    hostapi::display_capture_stream_supported()`, e.g. Windows Graphics Capture into an 8-bit
+//    `ShaderTarget` owned by the overlay window, warped via `OverlayWarp` with `WarpDim::Scrim`).
+// Zero `view` ABI drift (`Node` / `Bound` / `NodeLife` / `ViewBlock` untouched).
 //
 // Notes:
 // - To warp only the desktop region directly behind a specific window, open
@@ -15,6 +19,7 @@
 
 import "collections"
 import "hostapi"
+import "signals"
 import "view"
 
 struct BackdropWarpLive {
@@ -23,17 +28,61 @@ struct BackdropWarpLive {
   close : (Int) -> Unit
 }
 
-// invar-process-global: live backdrop warp handles keyed by host id -> window ownership & captured close hook
-let backdrop_warp_live : collections::OrderedMap[Int, BackdropWarpLive] = collections::ordered_map_new()
-
-/// Whether the active host can mesh-warp the desktop behind a window without screen-recording permission.
-pub fn backdrop_warp_supported() -> Bool {
-  hostapi::backdrop_warp_supported()
+struct BackdropWarpComposed {
+  id : Int
+  at_wid : Int
+  below_wid : Int
+  overlay : OverlayWarp
+  cap_target : ShaderTarget
+  full_w : Double
+  full_h : Double
+  sample_scale : Double
+  mut scale : Double
+  mut max_dim : Int
+  mut stream_handle : Int
+  mut has_first_frame : Bool
+  mut stream_errored : Bool
+  mut restart_tried : Bool
+  mut has_rect : Bool
+  mut rect_x : Double
+  mut rect_y : Double
+  mut rect_w : Double
+  mut rect_h : Double
+  mut last_frame : Option[WarpFrame]
+  mut play_active : Bool
+  mut play_waiting_first_frame : Bool
+  mut play_gen : Int
+  mut play_frames : Array[WarpFrame]
+  mut play_duration_ms : Double
+  mut play_start_ms : Double
+  mut released : Bool
 }
 
-/// Whether the active host can expose the desktop behind a window as a custom shader input texture.
+// invar-process-global: live native backdrop warp handles keyed by host id -> window ownership & close hook
+let backdrop_warp_live : collections::OrderedMap[Int, BackdropWarpLive] = collections::ordered_map_new()
+// invar-process-global: live composed backdrop warp handles keyed by negative synthetic id
+let backdrop_warp_composed_live : collections::OrderedMap[Int, BackdropWarpComposed] = collections::ordered_map_new()
+// invar-process-global: monotonic negative id generator for composed handles (disjoint from positive host ids)
+let backdrop_warp_composed_next_id : signals::Ref[Int] = signals::ref_new(-1)
+
+fn backdrop_warp_composed_available() -> Bool {
+  hostapi::platform() != 0 &&
+  !hostapi::backdrop_warp_supported() &&
+  overlay_warp_supported() &&
+  hostapi::display_capture_stream_supported()
+}
+
+/// Whether the active host can mesh-warp the desktop behind a window (either natively via
+/// WindowServer on macOS or via display capture stream + `OverlayWarp` on non-macOS desktop hosts).
+pub fn backdrop_warp_supported() -> Bool {
+  hostapi::backdrop_warp_supported() || backdrop_warp_composed_available()
+}
+
+/// Whether the active host can expose the desktop behind a window as a custom shader input texture
+/// (`BackdropWarp::source()`). True on non-macOS hosts using the capture-backed composed path
+/// (Windows); false on macOS native compositor.
 pub fn backdrop_texture_supported() -> Bool {
-  hostapi::backdrop_texture_supported()
+  hostapi::backdrop_texture_supported() || backdrop_warp_composed_available()
 }
 
 /// Displacement sampling grid (`cols` x `rows` quads, `(cols + 1) * (rows + 1)` vertices).
@@ -134,11 +183,203 @@ fn clamp_unit(x : Double) -> Double {
   }
 }
 
+fn clamp_range(x : Double, lo : Double, hi : Double) -> Double {
+  if !(x == x) {
+    return lo
+  }
+  if x < lo {
+    lo
+  } else if x > hi {
+    hi
+  } else {
+    x
+  }
+}
+
 fn sanitize_blur(x : Double) -> Double {
   if !(x == x) || x < 0.0 {
     0.0
   } else {
     x
+  }
+}
+
+fn bw_remap_frame_for_rect(
+  frame : WarpFrame,
+  rect_x : Double,
+  rect_y : Double,
+  rect_w : Double,
+  rect_h : Double,
+  full_w : Double,
+  full_h : Double,
+) -> WarpFrame {
+  if full_w <= 0.0 || full_h <= 0.0 {
+    return frame
+  }
+  let cw = if rect_w < 0.0 { 0.0 } else { rect_w }
+  let ch = if rect_h < 0.0 { 0.0 } else { rect_h }
+  let u_lo = clamp_unit(rect_x / full_w)
+  let u_hi = clamp_unit((rect_x + cw) / full_w)
+  let v_lo = clamp_unit(rect_y / full_h)
+  let v_hi = clamp_unit((rect_y + ch) / full_h)
+  let n = frame.grid.src.length()
+  let out_src = FixedArray::make(n, 0.0.to_float())
+  let mut i = 0
+  while i + 1 < n {
+    let u = frame.grid.src[i].to_double()
+    let v = frame.grid.src[i + 1].to_double()
+    let mapped_u = clamp_range((rect_x + u * cw) / full_w, u_lo, u_hi)
+    let mapped_v = clamp_range((rect_y + v * ch) / full_h, v_lo, v_hi)
+    out_src[i] = mapped_u.to_float()
+    out_src[i + 1] = mapped_v.to_float()
+    i = i + 2
+  }
+  WarpFrame::{
+    grid: WarpGrid::{ cols: frame.grid.cols, rows: frame.grid.rows, src: out_src },
+    blur: sanitize_blur(frame.blur),
+    dim: clamp_unit(frame.dim),
+    opacity: clamp_unit(frame.opacity),
+  }
+}
+
+fn bw_composed_effective_frame(c : BackdropWarpComposed, frame : WarpFrame) -> WarpFrame {
+  if c.has_rect {
+    bw_remap_frame_for_rect(frame, c.rect_x, c.rect_y, c.rect_w, c.rect_h, c.full_w, c.full_h)
+  } else {
+    WarpFrame::{
+      grid: frame.grid,
+      blur: sanitize_blur(frame.blur),
+      dim: clamp_unit(frame.dim),
+      opacity: clamp_unit(frame.opacity),
+    }
+  }
+}
+
+fn bw_composed_apply(c : BackdropWarpComposed, frame : WarpFrame) -> Bool {
+  if c.released || !c.overlay.is_live() || c.stream_errored || !c.has_first_frame {
+    return false
+  }
+  let eff = bw_composed_effective_frame(c, frame)
+  c.overlay.set(TextureSource::of_target(c.cap_target), eff)
+}
+
+fn bw_composed_sample_play(frames : Array[WarpFrame], t : Double) -> WarpFrame {
+  let n = frames.length()
+  if n <= 1 || t <= 0.0 {
+    return frames[0]
+  }
+  if t >= 1.0 {
+    return frames[n - 1]
+  }
+  let scaled = t * (n - 1).to_double()
+  let idx0 = scaled.to_int()
+  let i0 = if idx0 < 0 { 0 } else if idx0 >= n - 1 { n - 2 } else { idx0 }
+  let frac = clamp_unit(scaled - i0.to_double())
+  match WarpFrame::lerp(frames[i0], frames[i0 + 1], frac) {
+    Some(f) => f
+    Option::None => frames[i0 + 1]
+  }
+}
+
+fn bw_composed_schedule_tick(c : BackdropWarpComposed, gen : Int) -> Unit {
+  if c.released || !c.play_active || c.play_gen != gen || !c.overlay.is_live() {
+    return
+  }
+  as_window(c.overlay.window_id(), fn() {
+    if c.released || !c.play_active || c.play_gen != gen || !c.overlay.is_live() {
+      return
+    }
+    match view_tree() {
+      Some(tree) => {
+        let root = tree.root()
+        let next_at = root.cause_at() + 16.0
+        let _ = root.at_moment(next_at, fn() {
+          if c.released || !c.play_active || c.play_gen != gen || !c.overlay.is_live() || c.stream_errored {
+            return
+          }
+          let now = root.cause_at()
+          let elapsed = now - c.play_start_ms
+          let t = if c.play_duration_ms > 0.0 {
+            clamp_unit(elapsed / c.play_duration_ms)
+          } else {
+            1.0
+          }
+          let fr = bw_composed_sample_play(c.play_frames, t)
+          c.last_frame = Some(fr)
+          let _ = bw_composed_apply(c, fr)
+          if t >= 1.0 {
+            c.play_active = false
+            c.play_waiting_first_frame = false
+          } else {
+            bw_composed_schedule_tick(c, gen)
+          }
+        })
+      }
+      Option::None => ()
+    }
+  })
+}
+
+fn bw_composed_start_play_now(c : BackdropWarpComposed, now_ms : Double) -> Unit {
+  if c.released || !c.play_active || c.play_frames.is_empty() {
+    return
+  }
+  c.play_waiting_first_frame = false
+  c.play_start_ms = now_ms
+  let fr0 = c.play_frames[0]
+  c.last_frame = Some(fr0)
+  let _ = bw_composed_apply(c, fr0)
+  let gen = c.play_gen
+  bw_composed_schedule_tick(c, gen)
+}
+
+fn bw_composed_release(c : BackdropWarpComposed) -> Unit {
+  if c.released {
+    return
+  }
+  c.released = true
+  c.play_active = false
+  c.play_waiting_first_frame = false
+  c.play_gen = c.play_gen + 1
+  c.play_frames = []
+  c.has_first_frame = false
+  c.last_frame = Option::None
+  backdrop_warp_composed_live.remove(c.id)
+  if c.stream_handle > 0 {
+    let sh = c.stream_handle
+    c.stream_handle = 0
+    display_capture_stream_stop(sh)
+  }
+  c.cap_target.destroy()
+  c.overlay.release()
+}
+
+fn backdrop_warp_on_stream_end(handle : Int) -> Unit {
+  if handle <= 0 || backdrop_warp_composed_live.is_empty() {
+    return
+  }
+  let matched : Array[BackdropWarpComposed] = []
+  for i in 0..<backdrop_warp_composed_live.slot_len() {
+    if backdrop_warp_composed_live.slot_live(i) {
+      let c = backdrop_warp_composed_live.slot_val(i)
+      if !c.released && c.stream_handle == handle {
+        matched.push(c)
+      }
+    }
+  }
+  for c in matched {
+    if c.released || c.stream_handle != handle {
+      continue
+    }
+    c.stream_handle = 0
+    c.stream_errored = true
+    c.has_first_frame = false
+    c.play_active = false
+    c.play_waiting_first_frame = false
+    c.play_gen = c.play_gen + 1
+    if c.overlay.is_live() {
+      c.overlay.clear()
+    }
   }
 }
 
@@ -150,6 +391,7 @@ pub struct BackdropWarp {
   wid : Int
   below_wid : Int
   close : (Int) -> Unit
+  priv composed : Option[BackdropWarpComposed]
   mut released : Bool
 }
 
@@ -164,7 +406,7 @@ let backdrop_warp_max_total_vertices : Int64 = 1000000L
 ///   and releases the overlay if either `at_window` or `below` closes. Note that `below` z-order and
 ///   visibility are established at open time and do not follow subsequent window re-ordering, minimize,
 ///   or hide; release and reopen if the referenced window is re-ordered or hidden/restored. Otherwise
-///   places at popup-menu level.
+///   places at popup-menu / topmost level.
 /// - `sample_scale`: backdrop sampling resolution ratio clamped to `[0.25, 1.0]` (default `1.0` for crisp
 ///   unblurred content; pass `0.5` for blur-heavy effects to reduce compositor cost).
 /// - Grid dimensions must satisfy `1 <= cols, rows <= 256`.
@@ -175,7 +417,7 @@ pub fn BackdropWarp::fullscreen(
   below? : Int,
   sample_scale~ : Double = 1.0,
 ) -> Option[BackdropWarp] {
-  if cols < 1 || cols > backdrop_warp_max_grid || rows < 1 || rows > backdrop_warp_max_grid || !hostapi::backdrop_warp_supported() {
+  if cols < 1 || cols > backdrop_warp_max_grid || rows < 1 || rows > backdrop_warp_max_grid {
     return Option::None
   }
   let target_wid = match at_window {
@@ -186,13 +428,220 @@ pub fn BackdropWarp::fullscreen(
     Some(w) => w
     Option::None => -1
   }
-  let close_fn = hostapi::backdrop_warp_close_hook()
-  let id = hostapi::backdrop_warp_open_fullscreen(target_wid, cols, rows, below_wid, sample_scale=sample_scale)
-  if id <= 0 {
+  // 1. Native compositor path (e.g. macOS WindowServer) always takes priority.
+  if hostapi::backdrop_warp_supported() {
+    let close_fn = hostapi::backdrop_warp_close_hook()
+    let id = hostapi::backdrop_warp_open_fullscreen(target_wid, cols, rows, below_wid, sample_scale=sample_scale)
+    if id <= 0 {
+      return Option::None
+    }
+    backdrop_warp_live.set(id, BackdropWarpLive::{ at_wid: target_wid, below_wid: below_wid, close: close_fn })
+    return Some(BackdropWarp::{
+      id: id,
+      cols: cols,
+      rows: rows,
+      wid: target_wid,
+      below_wid: below_wid,
+      close: close_fn,
+      composed: Option::None,
+      released: false,
+    })
+  }
+  // 2. Composed capture-stream + OverlayWarp path (e.g. Windows).
+  if !backdrop_warp_composed_available() {
     return Option::None
   }
-  backdrop_warp_live.set(id, BackdropWarpLive::{ at_wid: target_wid, below_wid: below_wid, close: close_fn })
-  Some(BackdropWarp::{ id: id, cols: cols, rows: rows, wid: target_wid, below_wid: below_wid, close: close_fn, released: false })
+  if below is Some(_) && !overlay_warp_below_supported() {
+    return Option::None
+  }
+  let clamped_scale = ow_clamp_sample_scale(sample_scale)
+  let overlay = match OverlayWarp::fullscreen(
+    at_window=target_wid,
+    cols=cols,
+    rows=rows,
+    below?=below,
+    sample_scale=clamped_scale,
+    dim=WarpDim::Scrim,
+  ) {
+    Some(ow) => ow
+    Option::None => return Option::None
+  }
+  let (_, _, raw_w, raw_h) = hostapi::screen_full_bounds(target_wid)
+  let full_w = if raw_w > 0.0 { raw_w } else { 800.0 }
+  let full_h = if raw_h > 0.0 { raw_h } else { 600.0 }
+  let caller_scale = if g().scale > 0.0 { g().scale } else { 1.0 }
+
+  let cap_ref : signals::Ref[Option[ShaderTarget]] = signals::ref_new(Option::None)
+  let root_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let scale_sig_ref : signals::Ref[Option[signals::Signal[Double]]] = signals::ref_new(Option::None)
+  let size_sig_ref : signals::Ref[Option[signals::Signal[(Double, Double)]]] = signals::ref_new(Option::None)
+  let init_scale_ref : signals::Ref[Double] = signals::ref_new(caller_scale)
+  let max_dim_ref : signals::Ref[Int] = signals::ref_new(1)
+  as_window(overlay.window_id(), fn() {
+    let init_scale = if g().frame_no > 0 && g().scale > 0.0 { g().scale } else { caller_scale }
+    let init_pw = ow_phys_dim(full_w, init_scale, clamped_scale)
+    let init_ph = ow_phys_dim(full_h, init_scale, clamped_scale)
+    let max_dim = if init_pw >= init_ph { init_pw } else { init_ph }
+    init_scale_ref.v = init_scale
+    max_dim_ref.v = max_dim
+    scale_sig_ref.v = Some(g().scale_sig)
+    size_sig_ref.v = Some(tree_window_size_sig.v)
+    cap_ref.v = Some(ShaderTarget::new(init_pw, init_ph, float16=false))
+    match view_tree() {
+      Some(tree) => root_ref.v = Some(tree.root())
+      Option::None => ()
+    }
+  })
+  let init_scale = init_scale_ref.v
+  let max_dim = max_dim_ref.v
+  let cap_target = match cap_ref.v {
+    Some(t) => t
+    Option::None => {
+      overlay.release()
+      return Option::None
+    }
+  }
+  let overlay_root = match root_ref.v {
+    Some(r) => r
+    Option::None => {
+      cap_target.destroy()
+      overlay.release()
+      return Option::None
+    }
+  }
+  let sh = display_capture_stream_start(overlay.window_id(), cap_target, max_fps=30, max_dim=max_dim)
+  if sh <= 0 {
+    cap_target.destroy()
+    overlay.release()
+    return Option::None
+  }
+  let cid = backdrop_warp_composed_next_id.v
+  backdrop_warp_composed_next_id.v = cid - 1
+  let c = BackdropWarpComposed::{
+    id: cid,
+    at_wid: target_wid,
+    below_wid: below_wid,
+    overlay: overlay,
+    cap_target: cap_target,
+    full_w: full_w,
+    full_h: full_h,
+    sample_scale: clamped_scale,
+    scale: init_scale,
+    max_dim: max_dim,
+    stream_handle: sh,
+    has_first_frame: false,
+    stream_errored: false,
+    restart_tried: false,
+    has_rect: false,
+    rect_x: 0.0,
+    rect_y: 0.0,
+    rect_w: full_w,
+    rect_h: full_h,
+    last_frame: Option::None,
+    play_active: false,
+    play_waiting_first_frame: false,
+    play_gen: 0,
+    play_frames: [],
+    play_duration_ms: 0.0,
+    play_start_ms: 0.0,
+    released: false,
+  }
+  backdrop_warp_composed_live.set(cid, c)
+  // Follow every capture frame on the overlay window's root via `reacts` (never bare `effect`).
+  as_window(overlay.window_id(), fn() {
+    overlay_root.reacts(
+      fn() { cap_target.rev_sig.get() },
+      fn(rev) {
+        if rev <= 0 || c.released || c.stream_errored || !c.overlay.is_live() {
+          return
+        }
+        let was_first = !c.has_first_frame
+        c.has_first_frame = true
+        c.restart_tried = false
+        if was_first && c.play_active && c.play_waiting_first_frame {
+          bw_composed_start_play_now(c, overlay_root.cause_at())
+          return
+        }
+        match c.last_frame {
+          Some(fr) => {
+            let _ = bw_composed_apply(c, fr)
+          }
+          Option::None => ()
+        }
+      },
+    )
+    match scale_sig_ref.v {
+      Some(scale_sig) =>
+      overlay_root.reacts(
+        fn() {
+          let sc = scale_sig.get()
+          let (sw, sh) = match size_sig_ref.v {
+            Some(s) => s.get()
+            Option::None => (0.0, 0.0)
+          }
+          (sc, sw, sh)
+        },
+        fn(cur) {
+          // `size_sig_ref` (`tree_window_size_sig`) is load-bearing and must not be removed: a newly created
+          // window's `scale_sig` starts at 2.0, so an overlay born on a 2x display sees no change in `scale_sig`
+          // alone and relies on the first frame's `(0, 0) -> actual size` transition to trigger this callback.
+          let (sc, _, _) = cur
+          if c.released || !c.overlay.is_live() || !(sc > 0.0) || (sc - c.scale).abs() <= 0.0001 {
+            return
+          }
+          as_window(c.overlay.window_id(), fn() {
+            if c.released || !c.overlay.is_live() || !(sc > 0.0) || (sc - c.scale).abs() <= 0.0001 {
+              return
+            }
+            c.scale = sc
+            let new_pw = ow_phys_dim(c.full_w, sc, c.sample_scale)
+            let new_ph = ow_phys_dim(c.full_h, sc, c.sample_scale)
+            let new_max = if new_pw >= new_ph { new_pw } else { new_ph }
+            if new_max == c.max_dim {
+              return
+            }
+            c.max_dim = new_max
+            c.cap_target.resize(new_pw, new_ph)
+            if !c.stream_errored && c.stream_handle > 0 {
+              let old_sh = c.stream_handle
+              c.stream_handle = 0
+              display_capture_stream_stop(old_sh)
+              let next_sh = display_capture_stream_start(
+                c.overlay.window_id(),
+                c.cap_target,
+                max_fps=30,
+                max_dim=new_max,
+              )
+              if next_sh > 0 {
+                c.stream_handle = next_sh
+              } else {
+                c.stream_errored = true
+                c.has_first_frame = false
+                c.play_active = false
+                c.play_waiting_first_frame = false
+                c.play_gen = c.play_gen + 1
+                if c.overlay.is_live() {
+                  c.overlay.clear()
+                }
+              }
+            }
+          })
+        },
+        at_start=false,
+      )
+      Option::None => ()
+    }
+  })
+  Some(BackdropWarp::{
+    id: cid,
+    cols: cols,
+    rows: rows,
+    wid: target_wid,
+    below_wid: below_wid,
+    close: fn(_) { () },
+    composed: Some(c),
+    released: false,
+  })
 }
 
 pub fn BackdropWarp::id(self : BackdropWarp) -> Int {
@@ -208,7 +657,32 @@ pub fn BackdropWarp::rows(self : BackdropWarp) -> Int {
 }
 
 pub fn BackdropWarp::is_live(self : BackdropWarp) -> Bool {
-  !self.released && backdrop_warp_live.contains(self.id)
+  if self.released {
+    return false
+  }
+  match self.composed {
+    Some(c) => !c.released && c.overlay.is_live() && backdrop_warp_composed_live.contains(c.id)
+    Option::None => backdrop_warp_live.contains(self.id)
+  }
+}
+
+/// Returns the live desktop capture texture source once the first capture frame has arrived
+/// (Windows composed path); returns `None` on macOS native compositor, before the first frame,
+/// while the capture stream is errored, or after release.
+pub fn BackdropWarp::source(self : BackdropWarp) -> Option[TextureSource] {
+  if !self.is_live() {
+    return Option::None
+  }
+  match self.composed {
+    Some(c) => {
+      if c.has_first_frame && !c.stream_errored && c.cap_target.is_alive() {
+        Some(TextureSource::of_target(c.cap_target))
+      } else {
+        Option::None
+      }
+    }
+    Option::None => Option::None
+  }
 }
 
 /// Sets the active sub-rectangle (logical points, top-left origin) within the overlay.
@@ -216,10 +690,34 @@ pub fn BackdropWarp::set_rect(self : BackdropWarp, x : Double, y : Double, w : D
   if !self.is_live() {
     return
   }
-  hostapi::backdrop_warp_set_rect(self.id, x, y, w, h)
+  match self.composed {
+    Some(c) => {
+      if !(x == x && y == y && w == w && h == h) {
+        return
+      }
+      let cw = if w < 0.0 { 0.0 } else { w }
+      let ch = if h < 0.0 { 0.0 } else { h }
+      c.has_rect = true
+      c.rect_x = x
+      c.rect_y = y
+      c.rect_w = cw
+      c.rect_h = ch
+      c.overlay.set_rect(x, y, cw, ch)
+      if c.has_first_frame && !c.stream_errored {
+        match c.last_frame {
+          Some(fr) => {
+            let _ = bw_composed_apply(c, fr)
+          }
+          Option::None => ()
+        }
+      }
+    }
+    Option::None => hostapi::backdrop_warp_set_rect(self.id, x, y, w, h)
+  }
 }
 
-/// Applies `frame` immediately (for frame-by-frame driving). Returns `false` if released or grid dims mismatch.
+/// Applies `frame` immediately (for frame-by-frame driving). Returns `false` if released,
+/// grid dims mismatch, or (on the composed path) the capture stream has errored.
 pub fn BackdropWarp::set(self : BackdropWarp, frame : WarpFrame) -> Bool {
   if !self.is_live() {
     return false
@@ -227,19 +725,52 @@ pub fn BackdropWarp::set(self : BackdropWarp, frame : WarpFrame) -> Bool {
   if frame.grid.cols != self.cols || frame.grid.rows != self.rows || !frame.grid.is_valid() {
     return false
   }
-  hostapi::backdrop_warp_set_frame(
-    self.id,
-    self.cols,
-    self.rows,
-    frame.grid.src,
-    sanitize_blur(frame.blur),
-    clamp_unit(frame.dim),
-    clamp_unit(frame.opacity),
-  )
+  match self.composed {
+    Some(c) => {
+      c.play_active = false
+      c.play_waiting_first_frame = false
+      c.play_gen = c.play_gen + 1
+      if c.stream_errored {
+        if !c.restart_tried {
+          c.restart_tried = true
+          let sh = display_capture_stream_start(
+            c.overlay.window_id(),
+            c.cap_target,
+            max_fps=30,
+            max_dim=c.max_dim,
+          )
+          if sh > 0 {
+            c.stream_handle = sh
+            c.stream_errored = false
+            c.has_first_frame = false
+            c.last_frame = Some(frame)
+          }
+        }
+        return false
+      }
+      c.last_frame = Some(frame)
+      if c.has_first_frame {
+        bw_composed_apply(c, frame)
+      } else {
+        true
+      }
+    }
+    Option::None =>
+    hostapi::backdrop_warp_set_frame(
+      self.id,
+      self.cols,
+      self.rows,
+      frame.grid.src,
+      sanitize_blur(frame.blur),
+      clamp_unit(frame.dim),
+      clamp_unit(frame.opacity),
+    )
+  }
 }
 
-/// Hands evenly spaced keyframes to the compositor to interpolate over `duration_ms`, holding the final frame.
-/// Enforces `1 <= frames <= 1024` and `frames * (cols + 1) * (rows + 1) <= 1_000_000`.
+/// Hands evenly spaced keyframes to the compositor (macOS) or overlay frame clock (Windows,
+/// timed from arrival of the first capture frame) to interpolate over `duration_ms`, holding
+/// the final frame. Enforces `1 <= frames <= 1024` and `frames * (cols + 1) * (rows + 1) <= 1_000_000`.
 /// All frames must match this handle's `cols` and `rows`; otherwise returns `false`.
 pub fn BackdropWarp::play(self : BackdropWarp, frames : Array[WarpFrame], duration_ms : Double) -> Bool {
   if !self.is_live() || frames.is_empty() || frames.length() > backdrop_warp_max_frames || !(duration_ms > 0.0) {
@@ -256,28 +787,66 @@ pub fn BackdropWarp::play(self : BackdropWarp, frames : Array[WarpFrame], durati
       return false
     }
   }
-  let packed_src = FixedArray::make(n * vert_floats, 0.0.to_float())
-  let packed_bdo = FixedArray::make(n * 3, 0.0)
-  for i in 0..<n {
-    let f = frames[i]
-    let base = i * vert_floats
-    for j in 0..<vert_floats {
-      packed_src[base + j] = f.grid.src[j]
+  match self.composed {
+    Some(c) => {
+      if c.stream_errored {
+        return false
+      }
+      let copy : Array[WarpFrame] = Array::with_capacity(n)
+      for f in frames {
+        copy.push(f)
+      }
+      c.play_frames = copy
+      c.play_duration_ms = duration_ms
+      c.play_gen = c.play_gen + 1
+      c.play_active = true
+      if c.has_first_frame {
+        let mut now_ms = 0.0
+        as_window(c.overlay.window_id(), fn() {
+          match view_tree() {
+            Some(tree) => now_ms = tree.root().cause_at()
+            Option::None => ()
+          }
+        })
+        bw_composed_start_play_now(c, now_ms)
+      } else {
+        c.play_waiting_first_frame = true
+        c.last_frame = Some(copy[0])
+      }
+      true
     }
-    let b = i * 3
-    packed_bdo[b] = sanitize_blur(f.blur)
-    packed_bdo[b + 1] = clamp_unit(f.dim)
-    packed_bdo[b + 2] = clamp_unit(f.opacity)
+    Option::None => {
+      let packed_src = FixedArray::make(n * vert_floats, 0.0.to_float())
+      let packed_bdo = FixedArray::make(n * 3, 0.0)
+      for i in 0..<n {
+        let f = frames[i]
+        let base = i * vert_floats
+        for j in 0..<vert_floats {
+          packed_src[base + j] = f.grid.src[j]
+        }
+        let b = i * 3
+        packed_bdo[b] = sanitize_blur(f.blur)
+        packed_bdo[b + 1] = clamp_unit(f.dim)
+        packed_bdo[b + 2] = clamp_unit(f.opacity)
+      }
+      hostapi::backdrop_warp_play(self.id, self.cols, self.rows, n, packed_src, packed_bdo, duration_ms)
+    }
   }
-  hostapi::backdrop_warp_play(self.id, self.cols, self.rows, n, packed_src, packed_bdo, duration_ms)
 }
 
-/// Stops any active compositor animation, holding the current interpolated state.
+/// Stops any active animation, holding the current interpolated state.
 pub fn BackdropWarp::stop(self : BackdropWarp) -> Unit {
   if !self.is_live() {
     return
   }
-  hostapi::backdrop_warp_stop(self.id)
+  match self.composed {
+    Some(c) => {
+      c.play_active = false
+      c.play_waiting_first_frame = false
+      c.play_gen = c.play_gen + 1
+    }
+    Option::None => hostapi::backdrop_warp_stop(self.id)
+  }
 }
 
 /// Releases the underlying host overlay immediately (idempotent).
@@ -287,10 +856,15 @@ pub fn BackdropWarp::release(self : BackdropWarp) -> Unit {
     return
   }
   self.released = true
-  let was_live = backdrop_warp_live.contains(self.id)
-  backdrop_warp_live.remove(self.id)
-  if was_live {
-    (self.close)(self.id)
+  match self.composed {
+    Some(c) => bw_composed_release(c)
+    Option::None => {
+      let was_live = backdrop_warp_live.contains(self.id)
+      backdrop_warp_live.remove(self.id)
+      if was_live {
+        (self.close)(self.id)
+      }
+    }
   }
 }
 
@@ -310,38 +884,62 @@ pub fn BackdropWarp::bind(self : BackdropWarp, v : view::View) -> BackdropWarp {
 
 /// Releases all live backdrop warp handles (called on `reset_globals` and `Tester::end_run`).
 pub fn backdrop_warp_clear_all() -> Unit {
-  if backdrop_warp_live.is_empty() {
-    return
-  }
-  let entries : Array[(Int, (Int) -> Unit)] = Array::with_capacity(backdrop_warp_live.length())
-  for i in 0..<backdrop_warp_live.slot_len() {
-    if backdrop_warp_live.slot_live(i) {
-      entries.push((backdrop_warp_live.slot_key(i), backdrop_warp_live.slot_val(i).close))
+  if !backdrop_warp_live.is_empty() {
+    let entries : Array[(Int, (Int) -> Unit)] = Array::with_capacity(backdrop_warp_live.length())
+    for i in 0..<backdrop_warp_live.slot_len() {
+      if backdrop_warp_live.slot_live(i) {
+        entries.push((backdrop_warp_live.slot_key(i), backdrop_warp_live.slot_val(i).close))
+      }
+    }
+    backdrop_warp_live.clear()
+    for entry in entries {
+      (entry.1)(entry.0)
     }
   }
-  backdrop_warp_live.clear()
-  for entry in entries {
-    (entry.1)(entry.0)
+  if !backdrop_warp_composed_live.is_empty() {
+    let items : Array[BackdropWarpComposed] = Array::with_capacity(backdrop_warp_composed_live.length())
+    for i in 0..<backdrop_warp_composed_live.slot_len() {
+      if backdrop_warp_composed_live.slot_live(i) {
+        items.push(backdrop_warp_composed_live.slot_val(i))
+      }
+    }
+    backdrop_warp_composed_live.clear()
+    for c in items {
+      bw_composed_release(c)
+    }
   }
 }
 
-/// Releases live backdrop warp handles associated with window `wid` (either `at_window == wid` or `below == wid`),
-/// called on `window_gone` / `window_close_inner`.
+/// Releases live backdrop warp handles associated with window `wid` (`at_window == wid`,
+/// `below == wid`, or the composed overlay window itself), called on `window_gone` / `window_close_inner`.
 fn backdrop_warp_clear_window(wid : Int) -> Unit {
-  if backdrop_warp_live.is_empty() {
-    return
-  }
-  let entries : Array[(Int, (Int) -> Unit)] = Array::with_capacity(backdrop_warp_live.length())
-  for i in 0..<backdrop_warp_live.slot_len() {
-    if backdrop_warp_live.slot_live(i) {
-      let v = backdrop_warp_live.slot_val(i)
-      if v.at_wid == wid || (v.below_wid >= 0 && v.below_wid == wid) {
-        entries.push((backdrop_warp_live.slot_key(i), v.close))
+  if !backdrop_warp_live.is_empty() {
+    let entries : Array[(Int, (Int) -> Unit)] = Array::with_capacity(backdrop_warp_live.length())
+    for i in 0..<backdrop_warp_live.slot_len() {
+      if backdrop_warp_live.slot_live(i) {
+        let v = backdrop_warp_live.slot_val(i)
+        if v.at_wid == wid || (v.below_wid >= 0 && v.below_wid == wid) {
+          entries.push((backdrop_warp_live.slot_key(i), v.close))
+        }
       }
     }
+    for entry in entries {
+      backdrop_warp_live.remove(entry.0)
+      (entry.1)(entry.0)
+    }
   }
-  for entry in entries {
-    backdrop_warp_live.remove(entry.0)
-    (entry.1)(entry.0)
+  if !backdrop_warp_composed_live.is_empty() {
+    let items : Array[BackdropWarpComposed] = Array::with_capacity(backdrop_warp_composed_live.length())
+    for i in 0..<backdrop_warp_composed_live.slot_len() {
+      if backdrop_warp_composed_live.slot_live(i) {
+        let c = backdrop_warp_composed_live.slot_val(i)
+        if c.at_wid == wid || (c.below_wid >= 0 && c.below_wid == wid) || c.overlay.window_id() == wid {
+          items.push(c)
+        }
+      }
+    }
+    for c in items {
+      bw_composed_release(c)
+    }
   }
 }

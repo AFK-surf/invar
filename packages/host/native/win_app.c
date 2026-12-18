@@ -73,6 +73,7 @@ static void win_pointer_kinds_reread(void);
 #include "url_parts.h"  // what the log says of an address (mb_url_said)
 #include "done_watch.h"
 #include "keep_stage.h"  // a keep's part file, made exclusively
+#include "win_overlay.h"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -324,6 +325,9 @@ typedef struct WinSlot {
   double present_backoff_until;
   // the system's own hover tip over it (@hostapi.system_tip: win_system_tip.h)
   MBWinTip tip;
+  // Framework-owned fullscreen overlay window (`{"overlay":true,"coverOf":wid,"below":wid?}`):
+  // excluded from front/focus, role-size memory, drop target registration, and accessibility.
+  int is_overlay;
   // what its frames asked for glyphs the atlas refused (mb_text_window)
   mb_text_refusals refusals;
 } WinSlot;
@@ -447,6 +451,8 @@ static WinSlot *win_slot_open(int wid) {
   WinSlot *s = &win_slots[wid];
   return s->h && !s->closing ? s : NULL;
 }
+// A framework overlay window (win_open_overlay): the app's generic window APIs act on none such (as macOS).
+static int win_slot_is_overlay(int wid) { return wid > 0 && wid < MB_WINS && win_slots[wid].is_overlay; }
 
 static int win_slot_away(const WinSlot *w) {
   if (!win_slot_live(w)) return 1;
@@ -1279,6 +1285,7 @@ static void center_hwnd(HWND h) {
     }
 }
 
+// (hold/center/hide/show act solely on the primary window slot 0 / `hwnd`, never on a framework overlay slot `wid > 0`)
 void mb_host_window_hold(void) { window_held = 1; }
 
 void mb_host_window_center(void) {
@@ -1341,7 +1348,7 @@ static void held_shown_now(void) {
                                            &w->paced_margin, cloak_v);
     // (uncloaked, or let go of: its clicks taken again where it takes them)
     if (uncloaked || was_through != win_slot_click_through(w)) win_hit_rects_refresh_slot(w);
-    if (mb_win_front_take_on_uncloak(uncloaked, w->closing, w->hidden_by_app, &w->front_on_uncloak)) {
+    if (!w->is_overlay && mb_win_front_take_on_uncloak(uncloaked, w->closing, w->hidden_by_app, &w->front_on_uncloak)) {
       win_front_top_level(w->h);
       tell_state();
     }
@@ -3085,8 +3092,10 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case WM_DPICHANGED: {
       RECT *r = (RECT *)lp;
-      SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
-                   SWP_NOZORDER | SWP_NOACTIVATE);
+      // (an overlay keeps its monitor's rcMonitor: the suggested rect keeps its logical size and spills over)
+      if (!ws->is_overlay)
+        SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
       win_sync_scale(h);
       win_sync_panel(win_active, ws);
       if (win_hit_region(ws)) win_hit_rects_refresh_slot(ws);
@@ -3114,7 +3123,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_GETOBJECT: {
       intptr_t r;
-      if ((h == hwnd || embed_mode) && mb_a11y_object(h, wp, lp, &r)) return (LRESULT)r;
+      if ((h == hwnd || embed_mode) && !(ws && ws->is_overlay) && mb_a11y_object(h, wp, lp, &r)) return (LRESULT)r;
       break;
     }
     case WM_POINTERDOWN:
@@ -4770,7 +4779,7 @@ static void win_closed(int wid) {
   // (a bare run whose first was hidden as it closed ends as the last window beside it closes: none is left to be seen)
   int beside = 0;
   for (int k = 1; k < MB_WINS; k++)
-    if (win_slots[k].h) beside = 1;
+    if (win_slots[k].h && !win_slots[k].is_overlay) beside = 1;
   if (first_hidden_bare && !beside && !IsWindowVisible(hwnd)) PostQuitMessage(0);
   if (mb_win_close_should_tell(was_app_closing)) {
     unsigned cgen = mb_win_gen_next(&win_close_gen_next);
@@ -5136,7 +5145,7 @@ static HMONITOR win_monitor_at_cursor(void);
 // not hidden by the app, not closing.
 static int win_place_anchor_ok(int k) {
   const WinSlot *s = &win_slots[k];
-  if (!s->h || s->closing || s->held || !IsWindowVisible(s->h) || IsIconic(s->h)) return 0;
+  if (!s->h || s->closing || s->held || s->is_overlay || !IsWindowVisible(s->h) || IsIconic(s->h)) return 0;
   return k == 0 ? !window_hidden && !(window_held && !window_shown) : !s->hidden_by_app;
 }
 
@@ -5175,6 +5184,95 @@ static void win_least_frame(const WinSlot *w, double pw, double ph, UINT dpi, in
   *out_h = ph > 0 ? (double)(r.bottom - r.top) : 0.0;
 }
 
+static int win_os_supports_exclude_from_capture(void) {
+  static int cached = -1;
+  if (cached >= 0) return cached;
+  typedef LONG(WINAPI * RtlGetVersionFn)(OSVERSIONINFOW *);
+  HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  if (!ntdll) return (cached = 0);
+  RtlGetVersionFn fn = (RtlGetVersionFn)GetProcAddress(ntdll, "RtlGetVersion");
+  if (!fn) return (cached = 0);
+  OSVERSIONINFOW vi = {sizeof vi};
+  if (fn(&vi) != 0) return (cached = 0);
+  cached = mb_win_overlay_build_supported((uint32_t)vi.dwMajorVersion, (uint32_t)vi.dwBuildNumber) ? 1 : 0;
+  return cached;
+}
+
+static HWND win_slot_real_hwnd(int slot_id) {
+  if (slot_id < 0 || slot_id >= MB_WINS) return NULL;
+  WinSlot *s = &win_slots[slot_id];
+  if (s->closing || s->is_embedded_texture || s->is_overlay) return NULL;
+  if (slot_id == 0) return hwnd;
+  return s->h;
+}
+
+static int win_open_overlay(int wid, const jv *spec) {
+  if (embed_mode || looked_at_run() || !win_os_supports_exclude_from_capture()) return 0;
+  const jv *cover_v = jget(spec, "coverOf");
+  if (!cover_v || cover_v->kind != 'n') return 0;
+  int cover_wid = (int)jnum(spec, "coverOf", -1.0);
+  HWND cover_h = win_slot_real_hwnd(cover_wid);
+  if (!cover_h) return 0;
+  const jv *below_v = jget(spec, "below");
+  int has_below = 0;
+  HWND below_h = NULL;
+  if (below_v) {
+    if (below_v->kind != 'n') return 0;
+    has_below = 1;
+    int below_wid = (int)jnum(spec, "below", -1.0);
+    below_h = win_slot_real_hwnd(below_wid);
+    if (!below_h) return 0;
+  }
+  RECT rc;
+  HWND below_root = NULL;
+  if (!mb_win_overlay_resolve_target(cover_h, below_h, has_below, &rc, &below_root)) return 0;
+
+  WinSlot *w = &win_slots[wid];
+  win_slot_fresh(w);
+  DWORD ex = mb_win_overlay_ex_style();
+  DWORD st = mb_win_overlay_style();
+  w->no_redir = 1;
+  win_making = wid;
+  HWND h = CreateWindowExW(ex, win_class, L"", st, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, NULL,
+                           NULL, GetModuleHandleW(NULL), NULL);
+  win_making = -1;
+  if (!h) {
+    win_slot_fresh(w);
+    return 0;
+  }
+  if (!mb_win_overlay_apply_exclude_from_capture(h)) {
+    win_slot_fresh(w);
+    DestroyWindow(h);
+    return 0;
+  }
+  w->h = h;
+  w->is_overlay = 1;
+  w->clear = 1;
+  w->no_activate = 1;
+  w->ignores_mouse = 1;
+  w->desired_level = has_below ? 0 : 3;
+  w->step_down_on_resign = 0;
+  w->hidden_by_app = 0;
+  w->scale = GetDpiForWindow(h) / 96.0;
+  ImmAssociateContextEx(h, NULL, 0);
+  if (!mb_render_open(wid, h)) {
+    win_slot_fresh(w);
+    DestroyWindow(h);
+    return 0;
+  }
+  mb_render_set_clear(wid, 1);
+  if (!mb_win_overlay_order(h, below_root)) {
+    mb_render_forget(wid);
+    win_slot_fresh(w);
+    DestroyWindow(h);
+    return 0;
+  }
+  w->held = cloak(h, TRUE) ? 1 : 0;
+  ShowWindow(h, SW_SHOWNOACTIVATE);
+  w->want_frame = 1;
+  return wid;
+}
+
 static int win_open(moonbit_string_t what) {
   int clear = next_win_clear;
   int no_activate = next_win_no_activate;
@@ -5200,9 +5298,10 @@ static int win_open(moonbit_string_t what) {
   }
   const jv *overlay_v = jget(&spec, "overlay");
   if (overlay_v && overlay_v->kind == 't') {
+    int ov_wid = win_open_overlay(wid, &spec);
     jv_free(&spec);
     free(u);
-    return 0;
+    return ov_wid;
   }
   const jv *panel_v = jget(&spec, "panel");
   int panel = panel_v && panel_v->kind == 't';
@@ -5425,6 +5524,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
         return 1;
       }
       if (!mb_win_front_op_result(h != NULL, open_slot ? open_slot->closing : 1)) return 0;
+      if (open_slot && open_slot->is_overlay) return 0;
       notice_front_seq++;
       if ((GetWindowLongW(h, GWL_STYLE) & WS_CHILD) != 0) {
         if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
@@ -5443,9 +5543,11 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 3:
       if (h) {
         WinSlot *s = &win_slots[wid];
-        win_restore_external_fg(s);
-        // (where it was, kept for the next of its role now: one opened as it closes goes there, not beside it)
-        role_keep(s, 0);
+        if (!s->is_overlay) {
+          win_restore_external_fg(s);
+          // (where it was, kept for the next of its role now: one opened as it closes goes there, not beside it)
+          role_keep(s, 0);
+        }
         s->closing = 1;
         mb_win_front_clear(&s->front_on_uncloak);
         s->want_frame = 0;
@@ -5462,7 +5564,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       }
       return 0;
     case 9: {
-      if (!h) return 0;
+      if (!h || win_slot_is_overlay(wid)) return 0;
       WinSlot *s = &win_slots[wid];
       s->hidden_by_app = 0;
       win_reshow_hold(s);
@@ -5482,7 +5584,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       return took;
     }
     case 10: {
-      if (!h || (GetWindowLongW(h, GWL_STYLE) & WS_CHILD) != 0) return 0;
+      if (!h || win_slot_is_overlay(wid) || (GetWindowLongW(h, GWL_STYLE) & WS_CHILD) != 0) return 0;
       WinSlot *s = &win_slots[wid];
       HMONITOR mon = win_monitor_at_cursor();
       MONITORINFO mi;
@@ -5501,6 +5603,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
     case 4: return win_active;
     case 5: {
       int target = wid < 0 ? win_active : wid;
+      if (win_slot_is_overlay(target)) return 0;
       HWND t = target == 0 ? win_slots[0].h : win_slot_open(target) ? win_slots[target].h : NULL;
       int n = what ? Moonbit_array_length(what) : 0;
       // (the first window's, said before it is made: its title as it is made, mb_host_run)
@@ -5558,11 +5661,14 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (wid < 0 || wid >= MB_WINS || !win_slot_live(&win_slots[wid])) return 0;
       if (win_slots[wid].is_embedded_texture) return 1;
       return mb_render_composed(wid);
+    case 19:
+      return (!embed_mode && !first_refused("window_overlay") && !looked_at_run() && win_os_supports_exclude_from_capture()) ? 1 : 0;
     default: return 0;
   }
 }
 
 void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {
+  if (win_slot_is_overlay(wid)) return;
   // (the first's, said before it is made: put there as it is shown)
   if (wid == 0 && first_held() && isfinite(x) && isfinite(y) && isfinite(w) && isfinite(h) && w > 0 && h > 0) {
     first_frame_box[0] = x, first_frame_box[1] = y, first_frame_box[2] = w, first_frame_box[3] = h;
@@ -5635,6 +5741,7 @@ int32_t mb_host_screen_full_bounds_at_cursor(double *out4) {
 }
 
 void mb_host_window_set_level(int32_t wid, int32_t level) {
+  if (win_slot_is_overlay(wid)) return;
   // (the first's, said before it is made: put as it is, before it is shown)
   if (wid == 0 && first_held() && level >= 0 && level <= 3) {
     first_level_said = level;
@@ -5648,6 +5755,7 @@ void mb_host_window_set_level(int32_t wid, int32_t level) {
 }
 
 void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
+  if (win_slot_is_overlay(wid)) return;
   // (the first's, said before it is made: put as it is, before it is shown)
   if (wid == 0 && first_held()) {
     first_ignores_said = ignores ? 1 : 0;
@@ -5670,6 +5778,7 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
 #define WDA_NONE 0x00000000u
 #endif
 int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
+  if (win_slot_is_overlay(wid)) return 0;
   if (wid == 0 && first_held()) {
     first_exclude_capture_said = exclude ? 1 : 0;
     mb_first_said_put(&first_said, MB_SAID_EXCLUDE_CAPTURE);
@@ -5685,6 +5794,7 @@ int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
 }
 
 void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {
+  if (win_slot_is_overlay(wid)) return;
   if (wid == 0 && first_held()) {
     free(first_hit_rects_said);
     first_hit_rects_said = NULL;
@@ -5739,6 +5849,12 @@ static void win_capture_init(void) {
     mb_render_set_layer_destroy_hook(win_display_capture_on_layer_destroy);
     win_captures_inited = 1;
   }
+}
+
+int32_t mb_host_display_capture_stream_supported(void) {
+  if (embed_mode || first_refused("a display capture stream") || looked_at_run() || !mb_host_layer_supported()) return 0;
+  if (!win_os_supports_exclude_from_capture()) return 0;
+  return mb_capture_wgc_supported() ? 1 : 0;
 }
 
 // -1 selects the pointer's monitor once. Its backdrop belongs to the active window.
@@ -5900,6 +6016,7 @@ int32_t mb_host_display_capture_at_cursor(int32_t layer_id, int32_t max_dim) {
 }
 
 void mb_host_window_set_visible(int32_t wid, int32_t visible) {
+  if (win_slot_is_overlay(wid)) return;
   if (wid == 0) {
     if (visible) mb_host_window_show();
     else mb_host_window_hide();
@@ -7021,6 +7138,7 @@ int32_t mb_host_window_backdrop_supported(void) {
 
 int32_t mb_host_set_window_backdrop(int32_t kind) {
   if (kind < 0 || kind > 5) return 0;
+  if (win_slot_is_overlay(win_active)) return 0;
   if (!render_ready || !win_slots[0].h) {
     if (kind == 0) {
       setup_backdrop = 0;
@@ -7049,6 +7167,7 @@ int32_t mb_host_full_screen(void) {
   if (first_held()) return first_full_screen_said && mb_first_said_has(&first_said, MB_SAID_FULL_SCREEN);
   return ws->h && ws->full_screen ? 1 : 0;
 }
+// (acts on `win_active`; app code never runs inside a framework overlay's tree, so no overlay guard is needed here)
 void mb_host_set_full_screen(int32_t on) {
   if (first_held()) {
     first_full_screen_said = on != 0;
@@ -7144,6 +7263,7 @@ int32_t mb_host_start_file_drag(const uint8_t *paths_nul, int32_t paths_len, int
 // The press under way moves the window (the app's top row), as the title bar's would (Windows' own move, its snapping
 // at the screen's edges among it); the second press of a double click there, the first one the window's too, what the
 // title bar's double click does: maximized, or back as it was.
+// (acts on `win_active` during a pointer press; framework overlays are click-through WS_EX_TRANSPARENT and never receive pointer presses)
 void mb_host_window_drag(void) {
   DWORD now = GetTickCount();
   POINT at;
@@ -7177,6 +7297,7 @@ void mb_host_window_drag(void) {
 // The window's own buttons, the app's in an inset window (@hostapi.window_act): minimized, maximized or back as it was,
 // closed as its close button closes it (put away to the notification area: win_life.h).
 void mb_host_window_act(int32_t what) {
+  if (win_slot_is_overlay(win_active)) return;
   if (first_held()) {
     mb_first_said_act(&first_said, what);
     return;

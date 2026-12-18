@@ -41,6 +41,7 @@ fn check_saved_callbacks(installed : Bool) -> Unit {
   debug_assert((desktop_system_hooks.permission_status)(0, "") == code, "desktop")
   debug_assert((browser_cookie_hooks.get_cookies)("", false) == code, "cookie")
   debug_assert((display_capture_hooks.start)(0, 0, 0, 0, 0) == code, "capture")
+  debug_assert((display_capture_hooks.supported)() == installed, "capture_supported")
   debug_assert((tilt_hooks.start)() == installed, "tilt")
   debug_assert((midi_hooks.start)() == installed, "MIDI")
   debug_assert(render_log_hook.custom == installed, "custom log")
@@ -62,6 +63,7 @@ test "all hook snapshots survive reset and can only be restored once" {
   desktop_system_hooks.permission_status = fn(_, _) { 7 }
   browser_cookie_hooks.get_cookies = fn(_, _) { 7 }
   display_capture_hooks.start = fn(_, _, _, _, _) { 7 }
+  display_capture_hooks.supported = fn() { true }
   tilt_hooks.start = fn() { true }
   midi_hooks.start = fn() { true }
   save_render_log_hook()

@@ -3881,6 +3881,11 @@ static NSSet<NSNumber *> *mac_stream_kept_windows(int32_t owner) {
              completionHandler:(void (^)(CGImageRef image, NSError *error))handler;
 @end
 
+int32_t mb_host_display_capture_stream_supported(void) {
+  if (looked_at_run() || invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 0;
+  return mb_host_layer_supported() ? 1 : 0;
+}
+
 int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
   if (wid < -1 || layer <= 0 || fps <= 0 || dim < 0) return 0;
   if (looked_at_run() || invar_getenv("INVAR_SCRIPT") || invar_getenv("INVAR_DRIVE") || invar_getenv("INVAR_DRIVE_B64")) return 0;

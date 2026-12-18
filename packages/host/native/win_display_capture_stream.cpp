@@ -329,6 +329,27 @@ extern "C" int32_t mb_capture_start(HWND owner, HMONITOR monitor, int32_t layer,
   return 0;
 }
 
+extern "C" int32_t mb_capture_wgc_supported(void) {
+  using namespace display_stream;
+  static volatile LONG cached = -1;
+  LONG prev = InterlockedCompareExchange(&cached, -1, -1);
+  if (prev >= 0) return (int32_t)prev;
+  HRESULT hr_ro = RoInitialize(RO_INIT_MULTITHREADED);
+  bool did_ro = SUCCEEDED(hr_ro);
+  int32_t ok = 0;
+  ComPtr<cap::IGraphicsCaptureSessionStatics> statics;
+  if (SUCCEEDED(wf::GetActivationFactory(
+          HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureSession).Get(), &statics)) &&
+      statics) {
+    boolean supported = FALSE;
+    if (SUCCEEDED(statics->IsSupported(&supported)) && supported) ok = 1;
+  }
+  statics.Reset();
+  if (did_ro) RoUninitialize();
+  InterlockedExchange(&cached, ok);
+  return ok;
+}
+
 extern "C" void mb_host_display_capture_stream_stop(int32_t handle) {
   if (handle > 0) for (auto &s : display_stream::streams) if (s.handle == handle) display_stream::finish(s);
 }
