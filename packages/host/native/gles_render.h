@@ -330,6 +330,15 @@ static const char *VS =
     "// how far each pixel is into its fades (scene.pion 52-59: from its left, top, right, foot; 1 and past: whole), worked\n"
     "// out where it is drawn at its corners and taken across it as it goes straight\n"
     "out vec4 v_ramp;\n"
+    "// A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,\n"
+    "// it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s\n"
+    "// where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).\n"
+    "// (highp: 64ths of 200000 px want all of Float32's 24 bits)\n"
+    "highp float mb_qpx(highp float c, highp float s) {\n"
+    "  highp float p = c * s;\n"
+    "  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;\n"
+    "  return floor(p * 64.0 + 0.5) / 64.0;\n"
+    "}\n"
     "void main() {\n"
     "  int inst_i = u_base_inst + gl_InstanceID;\n"
     "  ivec2 inst_at = ivec2((inst_i & 63) << 4, inst_i >> 6);\n"
@@ -361,8 +370,9 @@ static const char *VS =
     "  // turned (scene.pion 32-35): drawn turned about its point, everything of how in its own place (v_pos), its clip\n"
     "  // there too or (35: one from outside what turned) where it is drawn (v_cpos)\n"
     "  vec2 at = pos;\n"
-    "  // Without rotation, carry the rounded pixel origin in the unused pivot. The stage boundary prevents FMA.\n"
-    "  vec4 vrot = vec4(0.0, 0.0, a_rect.xy * u_scale);\n"
+    "  // Without rotation, carry the rounded pixel origin in the unused pivot (a 64th of a pixel, mb_qpx). The stage\n"
+    "  // boundary prevents FMA.\n"
+    "  vec4 vrot = vec4(0.0, 0.0, kind != 17 && !merged_liquid ? vec2(mb_qpx(a_rect.x, u_scale), mb_qpx(a_rect.y, u_scale)) : a_rect.xy * u_scale);\n"
     "  float pw = 1.0;\n"
     "  vec2 pq = vec2(0.0);\n"
     "  if (kind == 17) {\n"
@@ -387,7 +397,8 @@ static const char *VS =
     "    vec2 p1 = a_rect.xy + a_rect.zw + grow;\n"
     "    vec2 qlo = min(p0, p1);\n"
     "    vec2 qhi = max(p0, p1);\n"
-    "    float ep = 1.0 / max(u_scale, 0.25) + 0.5;\n"
+    "    // (in pixels at least 1.5, past the 1/128 px mb_qpx moves a clip's edge at any scale; 1 / scale + 0.5 points at 1x and up)\n"
+    "    float ep = max(1.5, 0.5 * u_scale + 1.0) / max(u_scale, 1.0e-6);\n"
     "    bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;\n"
     "    vec2 r_hi = max(a_rclip.zw, a_rclip.xy);\n"
     "    if (a_clip.z < a_clip.x || a_clip.w < a_clip.y ||\n"
@@ -797,6 +808,21 @@ static const char *FS =
     "float clip_cover(vec2 p, vec4 c, vec4 r, vec4 s, float scale) {\n"
     "  float d = mb_sd_clip(p, c, r, s, 1.0 + 2.0 / scale);\n"
     "  return clamp(0.5 - d * scale, 0.0, 1.0);\n"
+    "}\n"
+    "// A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,\n"
+    "// it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s\n"
+    "// where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).\n"
+    "// (highp: 64ths of 200000 px want all of Float32's 24 bits)\n"
+    "highp float mb_qpx(highp float c, highp float s) {\n"
+    "  highp float p = c * s;\n"
+    "  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;\n"
+    "  return floor(p * 64.0 + 0.5) / 64.0;\n"
+    "}\n"
+    "highp vec4 mb_qpx4(highp vec4 c, highp float s) { return vec4(mb_qpx(c.x, s), mb_qpx(c.y, s), mb_qpx(c.z, s), mb_qpx(c.w, s)); }\n"
+    "// clip_cover of the pixel whose middle is fp (pixels), the clip cq in pixels (mb_qpx4): worked out from fp - cq.xy, the\n"
+    "// same to the bit for a pixel and its clip moved whole pixels together\n"
+    "float clip_cover_px(vec2 fp, vec4 cq, vec4 r, vec4 s, float scale) {\n"
+    "  return clip_cover((fp - cq.xy) / scale, vec4(0.0, 0.0, (cq.zw - cq.xy) / scale), r, s, scale);\n"
     "}\n"
     "#if MB_HAS(10)\n"
     "float mb_sd_quad_bezier(vec2 pos, vec2 A, vec2 B, vec2 C) {\n"
@@ -2015,7 +2041,10 @@ static const char *FS =
     "      pic += vec4(col.rgb * v_pad.y, v_pad.y) * (1.0 - pic.a);\n"
     "      if (v_pad.x < 0.5 && max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) <= 0.0 &&\n"
     "          max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0 &&\n"
-    "          all(greaterThanEqual(v_rclip.xy, v_rect.xy)) && all(lessThanEqual(v_rclip.zw, v_rect.xy + v_rect.zw))) edge = 1.0;\n"
+    "          (axis_aligned\n"
+    "              // (in pixels as its rect_px, the clip quantized: damage span_shift.pion span_pic_inside)\n"
+    "              ? all(greaterThanEqual(mb_qpx4(v_rclip, u_scale).xy, v_rot.zw)) && all(lessThanEqual(mb_qpx4(v_rclip, u_scale).zw - v_rot.zw, size_px))\n"
+    "              : all(greaterThanEqual(v_rclip.xy, v_rect.xy)) && all(lessThanEqual(v_rclip.zw, v_rect.xy + v_rect.zw)))) edge = 1.0;\n"
     "    } else if (v_pad.z < -0.5) {\n"
     "      // Template alpha-mask tint (matches pixels::tinted / SwiftUI .renderingMode(.template)).\n"
     "      pic = vec4(col.rgb * pic.a, pic.a);\n"
@@ -2184,23 +2213,31 @@ static const char *FS =
     "    p = v_rot.zw + vec2(cs.x * d.x + cs.y * d.y, -cs.y * d.x + cs.x * d.y);\n"
     "    cp = rl > 2.0 ? at_p : p;\n"
     "  }\n"
+    "  // (where cp is the pixel itself: in pixels against the clips' edges quantized, mb_qpx, so a pixel moved whole pixels\n"
+    "  // with them is cut and covered the same)\n"
     "  float cover = 1.0;\n"
-    "  if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;\n"
+    "  bool px_clip = rl <= 0.5 || rl > 2.0;\n"
+    "  vec2 fpx = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y)) + u_origin * u_scale;\n"
+    "  if (px_clip) {\n"
+    "    vec4 cq = mb_qpx4(v_clip, u_scale);\n"
+    "    if (fpx.x < cq.x || fpx.y < cq.y || fpx.x > cq.z || fpx.y > cq.w) discard;\n"
+    "  } else if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;\n"
     "  if (max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0) {\n"
-    "    cover = clip_cover(cp, v_rclip, v_rc, v_rs, u_scale);\n"
+    "    cover = px_clip ? clip_cover_px(fpx, mb_qpx4(v_rclip, u_scale), v_rc, v_rs, u_scale) : clip_cover(cp, v_rclip, v_rc, v_rs, u_scale);\n"
     "    if (cover <= 0.0) discard;\n"
     "  }\n"
     "  // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)\n"
     "  if (max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0) {\n"
-    "    cover *= clip_cover(cp, v_oclip, v_orc, v_ors, u_scale);\n"
+    "    cover *= px_clip ? clip_cover_px(fpx, mb_qpx4(v_oclip, u_scale), v_orc, v_ors, u_scale) : clip_cover(cp, v_oclip, v_orc, v_ors, u_scale);\n"
     "    if (cover <= 0.0) discard;\n"
     "  } else if (min(min(v_orc.x, v_orc.y), min(v_orc.z, v_orc.w)) < 0.0) {\n"
     "#if ONE_KIND < 0 || ONE_KIND == 4\n"
     "    if (v_ors.x < 0.0 && v_ors.x > -0.5) {\n"
-    "      vec2 center = 0.5 * (v_oclip.xy + v_oclip.zw);\n"
+    "      vec4 oq = mb_qpx4(v_oclip, u_scale);\n"
+    "      vec2 from_c = px_clip ? (fpx - 0.5 * (oq.xy + oq.zw)) / u_scale : cp - 0.5 * (v_oclip.xy + v_oclip.zw);\n"
     "      float core_r = -v_orc.x;\n"
     "      float band_w = max(core_r * (-v_ors.x), 1.0 / u_scale);\n"
-    "      float t = clamp((length(cp - center) - core_r) / band_w, 0.0, 1.0);\n"
+    "      float t = clamp((length(from_c) - core_r) / band_w, 0.0, 1.0);\n"
     "      float cov = t * t * (3.0 - 2.0 * t);\n"
     "      if (t > 0.0 && t < 1.0) {\n"
     "        vec2 px = at_p * u_scale;\n"
@@ -2210,7 +2247,7 @@ static const char *FS =
     "      cover *= cov;\n"
     "    } else\n"
     "#endif\n"
-    "    cover *= 1.0 - clip_cover(cp, v_oclip, -v_orc, v_ors, u_scale);\n"
+    "    cover *= 1.0 - (px_clip ? clip_cover_px(fpx, mb_qpx4(v_oclip, u_scale), -v_orc, v_ors, u_scale) : clip_cover(cp, v_oclip, -v_orc, v_ors, u_scale));\n"
     "    if (cover <= 0.0) discard;\n"
     "  }\n"
     "  // and faded out towards a cut, each pixel by where it is (scene.pion 52-59)\n"
@@ -2274,9 +2311,20 @@ static const char *FS_RECT =
     "// (as the main programs': 0 but for a rect drawn off the surface by a lookahead chain)\n"
     "uniform vec3 u_fc; // xy: framebuffer offset, z: blur layer\n"
     "out vec4 o;\n"
+    "// A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,\n"
+    "// it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s\n"
+    "// where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).\n"
+    "// (highp: 64ths of 200000 px want all of Float32's 24 bits)\n"
+    "highp float mb_qpx(highp float c, highp float s) {\n"
+    "  highp float p = c * s;\n"
+    "  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;\n"
+    "  return floor(p * 64.0 + 0.5) / 64.0;\n"
+    "}\n"
     "void main() {\n"
-    "  vec2 p = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y)) / u_scale;\n"
-    "  if (p.x < v_clip.x || p.y < v_clip.y || p.x > v_clip.z || p.y > v_clip.w) discard;\n"
+    "  vec2 fp = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y));\n"
+    "  vec2 p = fp / u_scale;\n"
+    "  vec4 cq = vec4(mb_qpx(v_clip.x, u_scale), mb_qpx(v_clip.y, u_scale), mb_qpx(v_clip.z, u_scale), mb_qpx(v_clip.w, u_scale));\n"
+    "  if (fp.x < cq.x || fp.y < cq.y || fp.x > cq.z || fp.y > cq.w) discard;\n"
     "  vec2 hs = v_rect.zw * 0.5;\n"
     "  vec2 q = abs(u_fc.z > 0.0 ? (vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y)) - v_rot.zw) / u_scale - hs : p - (v_rect.xy + hs)) - hs;\n"
     "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
@@ -8651,6 +8699,8 @@ static int grab_in_any_rect(const Grab *m, const int (*rects)[4], int n_rects) {
 static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0, int rx1, int ry1) {
   int kind = (int)(b[5] + 0.5f);
   if (kind == 12) return 0;
+  // (a square clip turned inside out cuts all of it, on every host, before any edge is given room below)
+  if (b[18] < b[16] || b[19] < b[17]) return 0;
   if (kind != 17 && b[32] != 0.0f) return 1;
   int tail_05 = (kind == 0 || kind == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f;
   float grow = kind == 2 ? fabsf(b[7]) * 3.0f + 2.0f
@@ -8665,15 +8715,18 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   if (b[17] > y0) y0 = b[17];
   if (b[18] < x1) x1 = b[18];
   if (b[19] < y1) y1 = b[19];
-  mb_inst_round_box(b, &x0, &y0, &x1, &y1);
+  // (a rounded clip's covered edge reaches half a pixel past it, and a 128th more quantized, mb_qpx: a point or more)
+  const float rpad = fmaxf(1.0f, 0.5f / fmaxf(fminf(sx, sy), 1e-6f) + 1.0f / (64.0f * fmaxf(fminf(sx, sy), 1e-6f)));
+  mb_inst_round_box_pad(b, &x0, &y0, &x1, &y1, rpad);
   if (b[44] > 0.0f || b[45] > 0.0f || b[46] > 0.0f || b[47] > 0.0f) {
-    float ox0 = b[40] - 1.0f, oy0 = b[41] - 1.0f, ox1 = b[42] + 1.0f, oy1 = b[43] + 1.0f;
+    float ox0 = b[40] - rpad, oy0 = b[41] - rpad, ox1 = b[42] + rpad, oy1 = b[43] + rpad;
     if (ox0 > x0) x0 = ox0;
     if (oy0 > y0) y0 = oy0;
     if (ox1 < x1) x1 = ox1;
     if (oy1 < y1) y1 = oy1;
   }
-  if (x1 <= x0 || y1 <= y0) return 0;
+  // (a clip's edge drawn quantized to a 64th of a pixel, mb_qpx: up to a 128th past where it is in points)
+  if (x1 + 1.0f / (64.0f * sx) <= x0 || y1 + 1.0f / (64.0f * sy) <= y0) return 0;
   float px0 = x0 * sx - 2.0f, py0 = y0 * sy - 2.0f;
   float px1 = x1 * sx + 2.0f, py1 = y1 * sy + 2.0f;
   return px1 > (float)rx0 && px0 < (float)rx1 && py1 > (float)ry0 && py0 < (float)ry1;
@@ -9679,7 +9732,7 @@ static void gl_present(const float *buf, int32_t count, double r, double g, doub
     fcap = n * 2;
     fbuf = (float *)realloc(fbuf, fcap * sizeof(float));
   }
-  count = mb_groups_floats_scan(fbuf, buf, count, 1, &kept_scan_flags);
+  count = mb_groups_floats_scan(fbuf, buf, count, mb_groups_cull_at(cur_scale), &kept_scan_flags);
   if (kept_scan_flags & MB_SCAN_POS_TEX) flip_layer_uvs(fbuf, count);
   gl_present_kept(count, r, g, b);
 }
@@ -9744,7 +9797,7 @@ static int32_t gl_layer_render(int32_t id, int32_t pw, int32_t ph, double scale,
   }
   uint32_t layer_sf = 0;
   if (count > 0) {
-    count = mb_groups_floats_scan(lf, inst, count, 1, &layer_sf);
+    count = mb_groups_floats_scan(lf, inst, count, mb_groups_cull_at(scale), &layer_sf);
     if (layer_sf & MB_SCAN_POS_TEX) flip_layer_uvs(lf, count);
   }
   float *kf = fbuf;

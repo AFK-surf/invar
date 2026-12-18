@@ -127,13 +127,13 @@ fn span_placed_key(base_h : Int64, px : Int, py : Int) -> Int {
 
 /// Edge `at` of loose unit `ka` of `prev` (at `oa`) and of unit `kb` of `inst` (at `ob`) along a way moved `d` points
 /// (`d_px` pixels): where it was (the same to the bit), or moved with it to the pixel (`hard`: an edge, kept off the
-/// pixels' middles; shift_coord_fits, `clip`: a square clip's, held to the hosts' division bound).
-fn span_edge_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float], ob : Int, at : Int, d : Double, d_px : Double, scale : Double, exact : Bool, hard : Bool, clip~ : Bool = false) -> Int {
+/// pixels' middles; shift_coord_fits, `clip`: a square clip's, `round`: a rounded one's, each quantized as the hosts do).
+fn span_edge_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float], ob : Int, at : Int, d : Double, d_px : Double, scale : Double, exact : Bool, hard : Bool, clip~ : Bool = false, round~ : Bool = false) -> Int {
   let old = prev[oa + at]
   let now = inst[ob + at]
   if old.reinterpret_as_int() == now.reinterpret_as_int() {
     0
-  } else if d != 0.0 && shift_coord_fits(f0, old, now, d, d_px, scale, exact, hard, clip=clip) {
+  } else if d != 0.0 && shift_coord_fits(f0, old, now, d, d_px, scale, exact, hard, clip=clip, round=round) {
     1
   } else {
     2
@@ -168,9 +168,9 @@ fn span_clip_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float],
   for e in 0..<4 {
     let along_x = (e & 1) == 0
     let m = if along_x {
-      span_edge_moved(prev, oa, inst, ob, at + e, dx, dx_px, scale, exact, true, clip=square)
+      span_edge_moved(prev, oa, inst, ob, at + e, dx, dx_px, scale, exact, true, clip=square, round=whole)
     } else {
-      span_edge_moved(prev, oa, inst, ob, at + e, dy, dy_px, scale, exact, true, clip=square)
+      span_edge_moved(prev, oa, inst, ob, at + e, dy, dy_px, scale, exact, true, clip=square, round=whole)
     }
     let blocked = if m == 0 {
       let v = prev[oa + at + e].to_double()
@@ -209,15 +209,48 @@ fn span_round(a : FixedArray[Float], o : Int, at : Int) -> Double {
 }
 
 // Match the flat vertex output, then compare in Double so a small residual
-// cannot disappear when adding a much larger displacement in Float.
+// cannot disappear when adding a much larger displacement in Float. Where the hosts quantize that origin to a 64th of
+// a pixel (shift_q64), those 64ths alone decide, a residue of an ulp included.
 fn span_px_shift_exact(prev : FixedArray[Float], ka : Int, inst : FixedArray[Float], kb : Int, dx_px : Double, dy_px : Double, scale : Double) -> Bool {
   let a = ka * inst_size
   let b = kb * inst_size
+  let qx = shift_q64(prev[a], scale)
+  let qy = shift_q64(prev[a + 1], scale)
+  let nx = shift_q64(inst[b], scale)
+  let ny = shift_q64(inst[b + 1], scale)
+  if shift_q64_said(qx) && shift_q64_said(qy) && shift_q64_said(nx) && shift_q64_said(ny) {
+    return nx == qx + dx_px * 64.0 && ny == qy + dy_px * 64.0
+  }
+  // (quantized, but not every host to the same 64th)
+  if qx == shift_q64_split || qy == shift_q64_split || nx == shift_q64_split || ny == shift_q64_split { return false }
   let s = scale.to_float()
   let x = (prev[a] * s).to_double()
   let y = (prev[a + 1] * s).to_double()
   x - x == 0.0 && y - y == 0.0 &&
   x + dx_px == (inst[b] * s).to_double() && y + dy_px == (inst[b + 1] * s).to_double()
+}
+
+/// Whether a framed picture at `o` of `a` takes no edge of its own, its rounded clip (60..63) inside its rect as the
+/// hosts ask it at `scale`: in pixels, each point quantized (shift_q64) where they quantize it, its size in Float32.
+fn span_pic_inside(a : FixedArray[Float], o : Int, scale : Double) -> Bool {
+  if !(a[o + 22] > f_half && a[o + 35] < f_half) { return false }
+  for j in 36..<40 {
+    if a[o + j].abs() > f0 { return false }
+  }
+  if !(a[o + 24] > f0 || a[o + 25] > f0 || a[o + 26] > f0 || a[o + 27] > f0) { return false }
+  let sf = scale.to_float()
+  let x = span_qpx(a[o], scale)
+  let y = span_qpx(a[o + 1], scale)
+  span_qpx(a[o + 60], scale) >= x && span_qpx(a[o + 61], scale) >= y &&
+  span_qpx(a[o + 62], scale) - x <= a[o + 2] * sf && span_qpx(a[o + 63], scale) - y <= a[o + 3] * sf
+}
+
+// The hosts' qpx of `c` at `scale` (Float32 pixels): shift_q64's 64th, or `c * u_scale` where they leave it.
+fn span_qpx(c : Float, scale : Double) -> Float {
+  let sf = scale.to_float()
+  let p = c * sf
+  if !(sf >= f_q64_scale_lo && sf <= f_q64_scale_hi && p.abs() <= f_q64_reach) { return p }
+  (p * f_q64 + f_half).to_double().floor().to_float() / f_q64
 }
 
 /// Whether loose unit `kb` of `inst`, alike to unit `ka` of the kept frame `prev` (span_alike), moved `dx`, `dy` points
@@ -244,7 +277,13 @@ fn span_loose_fits(
   keep.reset()
   let oa = ka * inst_size
   let ob = kb * inst_size
-  if inst[ob + 5] == f4 && !span_px_shift_exact(prev, ka, inst, kb, dx_px, dy_px, scale) { return false }
+  if inst[ob + 5] == f4 &&
+  (
+    !span_px_shift_exact(prev, ka, inst, kb, dx_px, dy_px, scale) ||
+    span_pic_inside(prev, oa, scale) != span_pic_inside(inst, ob, scale)
+  ) {
+    return false
+  }
   // (where it is: moved with it along each way it moves, the same along one it does not)
   if span_edge_moved(prev, oa, inst, ob, 0, dx, dx_px, scale, exact, false) != (if dx == 0.0 { 0 } else { 1 }) ||
   span_edge_moved(prev, oa, inst, ob, 1, dy, dy_px, scale, exact, false) != (if dy == 0.0 { 0 } else { 1 }) {
@@ -278,6 +317,12 @@ fn span_loose_fits(
   let outer = prev[oa + 40] != f0 || prev[oa + 41] != f0 || prev[oa + 42] != f0 || prev[oa + 43] != f0 ||
   prev[oa + 44] != f0 || prev[oa + 45] != f0 || prev[oa + 46] != f0 || prev[oa + 47] != f0
   if outer {
+    // (a rounded exclusion revealed by a soft circle: its band dithered by the window's pixels; and one left where it
+    // is as the unit moves: the hole stays as the pixels moved carry it. Either drawn again)
+    if shift_reveal_dithered(prev, oa) || shift_reveal_dithered(inst, ob) ||
+    (quads_same(prev, oa, inst, ob, 40, 44) && (shift_outer_excludes(prev, oa) || shift_outer_excludes(inst, ob))) {
+      return false
+    }
     if !span_clip_moved(prev, oa, inst, ob, 40, true, clean, dx, dy, dx_px, dy_px, scale, exact) {
       return false
     }

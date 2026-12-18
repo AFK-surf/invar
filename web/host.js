@@ -936,6 +936,14 @@ ${makeVSBody('', '')}`;
   // how far each pixel is into its fades (scene.pion 52-59: from its left, top, right, foot; 1 and past: whole), worked
   // out where it is drawn at its corners and taken across it as it goes straight
   out vec4 v_ramp;
+  // A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,
+  // it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s
+  // where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).
+  highp float mb_qpx(highp float c, highp float s) {
+    highp float p = c * s;
+    if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;
+    return floor(p * 64.0 + 0.5) / 64.0;
+  }
   void main() {
     int inst_i = u_base_inst + gl_InstanceID;
     ivec2 inst_at = ivec2((inst_i & 63) << 4, inst_i >> 6);
@@ -969,8 +977,9 @@ ${makeVSBody('', '')}`;
     if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);
     // turned (scene.pion 32-35): drawn turned about its point; fragment recovers exact p/cp from gl_FragCoord
     vec2 at = pos;
-    // Without rotation, carry the rounded pixel origin in the unused pivot. The stage boundary prevents FMA.
-    vec4 vrot = vec4(0.0, 0.0, a_rect.xy * u_scale);
+    // Without rotation, carry the rounded pixel origin in the unused pivot (a 64th of a pixel, mb_qpx). The stage
+    // boundary prevents FMA.
+    vec4 vrot = vec4(0.0, 0.0, kind != 17 && !merged_liquid ? vec2(mb_qpx(a_rect.x, u_scale), mb_qpx(a_rect.y, u_scale)) : a_rect.xy * u_scale);
     float pw = 1.0;
     vec2 pq = vec2(0.0);
     if (kind == 17) {
@@ -995,7 +1004,8 @@ ${makeVSBody('', '')}`;
       vec2 p1 = a_rect.xy + a_rect.zw + grow;
       vec2 qlo = min(p0, p1);
       vec2 qhi = max(p0, p1);
-      float ep = 1.0 / max(u_scale, 0.25) + 0.5;
+      // (in pixels at least 1.5, past the 1/128 px mb_qpx moves a clip's edge at any scale; 1 / scale + 0.5 points at 1x and up)
+      float ep = max(1.5, 0.5 * u_scale + 1.0) / max(u_scale, 1.0e-6);
       bool rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;
       vec2 r_hi = max(a_rclip.zw, a_rclip.xy);
       if (a_clip.z < a_clip.x || a_clip.w < a_clip.y ||
@@ -2024,6 +2034,24 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   }
   float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
   #endif
+  // A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,
+  // it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s
+  // where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).
+  highp float mb_qpx(highp float c, highp float s) {
+    highp float p = c * s;
+    if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;
+    return floor(p * 64.0 + 0.5) / 64.0;
+  }
+  highp vec4 mb_qpx4(highp vec4 c, highp float s) { return vec4(mb_qpx(c.x, s), mb_qpx(c.y, s), mb_qpx(c.z, s), mb_qpx(c.w, s)); }
+  // The point and clip a rounded clip is worked out from: where cp is the pixel itself (px_clip), its middle fpx less the
+  // clip's corner, both in pixels and the clip quantized (mb_qpx4), so a pixel and its clip moved whole pixels together
+  // are covered the same to the bit.
+  vec4 mb_clip_at(vec4 c, vec2 cp, vec2 fpx, bool px_clip, out vec2 lp) {
+    if (!px_clip) { lp = cp; return c; }
+    vec4 cq = mb_qpx4(c, u_scale);
+    lp = (fpx - cq.xy) / u_scale;
+    return vec4(0.0, 0.0, (cq.zw - cq.xy) / u_scale);
+  }
   #ifndef MB_PLAIN_CLIP
   // how much of the pixel at p its rounded clip keeps (r: the corners' radii, top left, then clockwise; s: how smooth
   // each is), its edge covered as a box's own (0.5 - d * scale), so what it cuts meets the ground of the box that cuts it
@@ -3360,7 +3388,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         pic += vec4(col.rgb * v_pad.y, v_pad.y) * (1.0 - pic.a);
         if (v_pad.x < 0.5 && max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) <= 0.0 &&
             max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0 &&
-            all(greaterThanEqual(v_rclip.xy, v_rect.xy)) && all(lessThanEqual(v_rclip.zw, v_rect.xy + v_rect.zw))) edge = 1.0;
+            (axis_aligned
+                // (in pixels as its rect_px, the clip quantized: damage span_shift.pion span_pic_inside)
+                ? all(greaterThanEqual(mb_qpx4(v_rclip, u_scale).xy, v_rot.zw)) && all(lessThanEqual(mb_qpx4(v_rclip, u_scale).zw - v_rot.zw, size_px))
+                : all(greaterThanEqual(v_rclip.xy, v_rect.xy)) && all(lessThanEqual(v_rclip.zw, v_rect.xy + v_rect.zw)))) edge = 1.0;
       } else if (v_pad.z < -0.5) {
         // Template alpha-mask tint (matches pixels::tinted / SwiftUI .renderingMode(.template)).
         pic = vec4(col.rgb * pic.a, pic.a);
@@ -3493,11 +3524,12 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     #endif
   }
   #if (ONE_KIND < 0 || ONE_KIND == 4) && !defined(MB_PLAIN_CLIP) && !defined(MB_ROUND_CLIP)
-  float reveal_cover(vec2 cp, vec2 at_p) {
-    vec2 center = 0.5 * (v_oclip.xy + v_oclip.zw);
+  float reveal_cover(vec2 cp, vec2 at_p, vec2 fpx, bool px_clip) {
+    vec4 oq = mb_qpx4(v_oclip, u_scale);
+    vec2 from_c = px_clip ? (fpx - 0.5 * (oq.xy + oq.zw)) / u_scale : cp - 0.5 * (v_oclip.xy + v_oclip.zw);
     float core_r = -v_orc.x;
     float band_w = max(core_r * (-v_ors.x), 1.0 / u_scale);
-    float t = clamp((length(cp - center) - core_r) / band_w, 0.0, 1.0);
+    float t = clamp((length(from_c) - core_r) / band_w, 0.0, 1.0);
     float cov = t * t * (3.0 - 2.0 * t);
     if (t > 0.0 && t < 1.0) {
       vec2 px = at_p * u_scale;
@@ -3526,13 +3558,21 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       cp = rl > 2.0 ? at_p : p;
     }
     float cover = 1.0;
-    // cut to its square, hard; then to its rounded rects, covered as edges are
-    if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
+    // cut to its square, hard; then to its rounded rects, covered as edges are: where cp is the pixel itself, in pixels
+    // against the clips' edges quantized (mb_qpx), so a pixel moved whole pixels with them is cut and covered the same
+    bool px_clip = rl <= 0.5 || rl > 2.0;
+    vec2 fpx = vec2(gl_FragCoord.x, u_top - gl_FragCoord.y) + u_origin * u_scale;
+    vec2 lp;
+    if (px_clip) {
+      vec4 cq = mb_qpx4(v_clip, u_scale);
+      if (fpx.x < cq.x || fpx.y < cq.y || fpx.x > cq.z || fpx.y > cq.w) discard;
+    } else if (cp.x < v_clip.x || cp.y < v_clip.y || cp.x > v_clip.z || cp.y > v_clip.w) discard;
   #ifdef MB_PLAIN_CLIP
     bool rounded = max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0;
     // The VS may have cleared all four radii. Where one remains, even a straight side has coverage.
     if (rounded) {
-      float d = mb_sd_clip(cp, v_rclip, vec4(0.0), vec4(0.0), 1.0 + 2.0 / u_scale);
+      vec4 lc = mb_clip_at(v_rclip, cp, fpx, px_clip, lp);
+      float d = mb_sd_clip(lp, lc, vec4(0.0), vec4(0.0), 1.0 + 2.0 / u_scale);
       cover = clamp(0.5 - d * u_scale, 0.0, 1.0);
       if (cover <= 0.0) discard;
     }
@@ -3544,22 +3584,24 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       bool exclude = !inner && !positive && min(min(r.x, r.y), min(r.z, r.w)) < 0.0;
       #if ONE_KIND < 0 || ONE_KIND == 4
       if (exclude && v_ors.x < 0.0 && v_ors.x > -0.5) {
-        cover *= reveal_cover(cp, at_p);
+        cover *= reveal_cover(cp, at_p, fpx, px_clip);
         if (cover <= 0.0) discard;
       } else
       #endif
       if (positive || exclude) {
-        float a = clip_cover(cp, inner ? v_rclip : v_oclip, positive ? r : -r, inner ? v_rs : v_ors, u_scale);
+        vec4 lc = mb_clip_at(inner ? v_rclip : v_oclip, cp, fpx, px_clip, lp);
+        float a = clip_cover(lp, lc, positive ? r : -r, inner ? v_rs : v_ors, u_scale);
         cover *= exclude ? (1.0 - a) : a;
         if (cover <= 0.0) discard;
       }
     }
   #else
     if (max(max(v_rc.x, v_rc.y), max(v_rc.z, v_rc.w)) > 0.0) {
+      vec4 lc = mb_clip_at(v_rclip, cp, fpx, px_clip, lp);
     #ifdef MB_ROUND_CLIP
-      cover = clip_cover(cp, v_rclip, v_rc, vec4(0.0), u_scale);
+      cover = clip_cover(lp, lc, v_rc, vec4(0.0), u_scale);
     #else
-      cover = clip_cover(cp, v_rclip, v_rc, v_rs, u_scale);
+      cover = clip_cover(lp, lc, v_rc, v_rs, u_scale);
     #endif
       if (cover <= 0.0) discard;
     }
@@ -3569,12 +3611,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     bool orc_neg = !orc_pos && min(min(v_orc.x, v_orc.y), min(v_orc.z, v_orc.w)) < 0.0;
     #if ONE_KIND < 0 || ONE_KIND == 4
     if (orc_neg && v_ors.x < 0.0 && v_ors.x > -0.5) {
-      cover *= reveal_cover(cp, at_p);
+      cover *= reveal_cover(cp, at_p, fpx, px_clip);
       if (cover <= 0.0) discard;
     } else
     #endif
     if (orc_pos || orc_neg) {
-      float oc = clip_cover(cp, v_oclip, orc_pos ? v_orc : -v_orc, v_ors, u_scale);
+      vec4 olc = mb_clip_at(v_oclip, cp, fpx, px_clip, lp);
+      float oc = clip_cover(lp, olc, orc_pos ? v_orc : -v_orc, v_ors, u_scale);
       cover *= orc_pos ? oc : (1.0 - oc);
       if (cover <= 0.0) discard;
     }
@@ -3635,9 +3678,19 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   uniform bool u_blur_layer;
   uniform vec2 u_origin;
   out vec4 o;
+  // A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,
+  // it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s
+  // where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).
+  highp float mb_qpx(highp float c, highp float s) {
+    highp float p = c * s;
+    if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;
+    return floor(p * 64.0 + 0.5) / 64.0;
+  }
   void main() {
-    vec2 p = vec2(gl_FragCoord.x, u_top - gl_FragCoord.y) / u_scale;
-    if (p.x < v_clip.x || p.y < v_clip.y || p.x > v_clip.z || p.y > v_clip.w) discard;
+    vec2 fp = vec2(gl_FragCoord.x, u_top - gl_FragCoord.y);
+    vec2 p = fp / u_scale;
+    vec4 cq = vec4(mb_qpx(v_clip.x, u_scale), mb_qpx(v_clip.y, u_scale), mb_qpx(v_clip.z, u_scale), mb_qpx(v_clip.w, u_scale));
+    if (fp.x < cq.x || fp.y < cq.y || fp.x > cq.z || fp.y > cq.w) discard;
     vec2 hs = v_rect.zw * 0.5;
     vec2 q = abs(u_blur_layer ? (vec2(gl_FragCoord.x, u_top - gl_FragCoord.y) - v_rot.zw) / u_scale - hs : p - (v_rect.xy + hs)) - hs;
     float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);

@@ -2716,8 +2716,9 @@ test('five clip variants start once per kind, then draw with the same programs',
   for (const src of b.gl.shaderSrc.values()) {
     if (!src.includes('#define MB_ROUND_CLIP')) continue;
     const code = preprocess(src, {});
-    assert.match(code, /clip_cover\(cp, v_rclip, v_rc, vec4\(0\.0\), u_scale\)/);
-    assert.doesNotMatch(code, /clip_cover\(cp, v_oclip/);
+    assert.match(code, /vec4 lc = mb_clip_at\(v_rclip, cp, fpx, px_clip, lp\);/);
+    assert.match(code, /clip_cover\(lp, lc, v_rc, vec4\(0\.0\), u_scale\)/);
+    assert.doesNotMatch(code, /clip_cover\(cp, v_oclip|mb_clip_at\(v_oclip/);
   }
 });
 

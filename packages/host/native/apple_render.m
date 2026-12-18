@@ -1190,16 +1190,16 @@ static int omit_refused(float *f, int32_t count, int submit) {
   return emptied;
 }
 
-static int32_t frame_instances(float *f, const float *inst, int32_t count, int submit) {
-  count = mb_groups_floats(f, inst, count);
+static int32_t frame_instances(float *f, const float *inst, int32_t count, int submit, double scale) {
+  count = mb_groups_floats_as(f, inst, count, mb_groups_cull_at(scale), NULL);
   omit_refused(f, count, submit);
   return count;
 }
 
 // frame_instances with the MB_SCAN_* flags of what it made in `*sf`, found as its groups are drawn out (groups.h
 // mb_groups_floats_scan); gone over again only where glyphs refused were emptied after.
-static int32_t frame_instances_scan(float *f, const float *inst, int32_t count, int submit, uint32_t *sf) {
-  count = mb_groups_floats_scan(f, inst, count, 1, sf);
+static int32_t frame_instances_scan(float *f, const float *inst, int32_t count, int submit, uint32_t *sf, double scale) {
+  count = mb_groups_floats_scan(f, inst, count, mb_groups_cull_at(scale), sf);
   if (omit_refused(f, count, submit)) *sf = mb_scan_frame_flags(f, count);
   return count;
 }
@@ -1258,7 +1258,7 @@ static MBInstBuf *keep_last(int32_t count, double r, double g, double b, int has
 // Offscreen reads also replace the window's last buffer and may be followed by a settle step.
 static int32_t keep_offscreen(float *f, const float *inst, int32_t count, double r, double g, double b) {
   uint32_t sf = 0;
-  count = frame_instances_scan(f, inst, count, 1, &sf);
+  count = frame_instances_scan(f, inst, count, 1, &sf, vscale);
   int streams = 0, has_ext_tex = 0;
   if (sf & MB_SCAN_POS_TEX) mb_scan_frame_tex(f, count, &streams, &has_ext_tex);
   keep_last(count, r, g, b, has_ext_tex, sf);
@@ -2527,7 +2527,7 @@ int mb_render_present_frame(const float *inst, int32_t count, double r, double g
   // it shows a texture at all. The views' frost worked out only for a frame with a hole, one without letting go of the
   // frosts the last had (nothing asked of the views or Core Animation otherwise)
   uint32_t sf = 0;
-  count = frame_instances_scan(f, inst, count, 1, &sf);
+  count = frame_instances_scan(f, inst, count, 1, &sf, vscale);
   int glass = (sf & MB_SCAN_GLASS) != 0, has_ad = (sf & MB_SCAN_AD) != 0, has_veil = (sf & MB_SCAN_VEIL) != 0;
   int has_hole_inst = (sf & MB_SCAN_HOLE) != 0, streams = 0, has_ext_tex = 0;
   if (sf & MB_SCAN_POS_TEX) mb_scan_frame_tex(f, count, &streams, &has_ext_tex);
@@ -3568,7 +3568,7 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
       at_win = saved_win;
       return 0;
     }
-    if (count > 0) count = frame_instances(tmp, inst, count, 0);
+    if (count > 0) count = frame_instances(tmp, inst, count, 0, at_scale);
     else memset(tmp, 0, nfloats * sizeof(float));
     if (whole_window) veil_find(rw, tmp, count);
 
@@ -3658,7 +3658,7 @@ int32_t mb_render_spin_pixels(const float *inst, int32_t count, int32_t pw, int3
     at_texs = NULL;
     at_through_n = 0;
     at_win = NULL;
-    int n = frame_instances(tmp, inst, count, 0);
+    int n = frame_instances(tmp, inst, count, 0, at_scale);
     id<MTLBuffer> buf = mb_new_buf_bytes(tmp, (size_t)(n > 0 ? n : 1) * MB_INST * sizeof(float),
                                          MTLResourceStorageModeShared);
     free(tmp);

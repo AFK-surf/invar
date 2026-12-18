@@ -1416,7 +1416,8 @@ fn cull_is_visible(inst: CullInst) -> bool {
     qlo = min(min(c0, c1), min(c2, c3));
     qhi = max(max(c0, c1), max(c2, c3));
   }
-  let ep = 1.0 / max(u.scale, 0.25) + 2.0;
+  // (in pixels at least 1.5, past the 1/128 px mb_qpx moves a clip's edge at any scale; 1 / scale + 2 points at 1/4x and up)
+  let ep = max(1.5, 2.0 * u.scale + 1.0) / max(u.scale, 1.0e-6);
   let use_screen_clip = inst.rot.x != 0.0 && inst.rot.w > 0.5;
   let clip_lo = select(p0, qlo, use_screen_clip);
   let clip_hi = select(p1, qhi, use_screen_clip);
@@ -1615,8 +1616,8 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32
   }
   let pos = a_rect.xy - vec2<f32>(grow) + corner * (a_rect.zw + vec2<f32>(2.0 * grow));
   var at = pos;
-  // The unused pivot carries the pixel origin, rounded before fragment subtraction.
-  var vrot = vec4<f32>(0.0, 0.0, a_rect.xy * u.scale);
+  // The unused pivot carries the pixel origin (a 64th of a pixel, mb_qpx), rounded before fragment subtraction.
+  var vrot = vec4<f32>(0.0, 0.0, mb_qpx(a_rect.x, u.scale), mb_qpx(a_rect.y, u.scale));
   if (a_rot.x != 0.0) {
     let cs = cos(a_rot.x);
     let sn = sin(a_rot.x);
@@ -1635,7 +1636,8 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32
     let p1 = a_rect.xy + a_rect.zw + vec2<f32>(grow);
     let qlo = min(p0, p1);
     let qhi = max(p0, p1);
-    let ep = 1.0 / max(u.scale, 0.25) + 0.5;
+    // (in pixels at least 1.5, past the 1/128 px mb_qpx moves a clip's edge at any scale; 1 / scale + 0.5 points at 1x and up)
+    let ep = max(1.5, 0.5 * u.scale + 1.0) / max(u.scale, 1.0e-6);
     let rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;
     let r_hi = max(a_rclip.zw, a_rclip.xy);
     if (a_clip.z < a_clip.x || a_clip.w < a_clip.y ||
@@ -1710,6 +1712,25 @@ ${WGPU_CORNERS_WGSL}
 fn clip_cover(p: vec2<f32>, c: vec4<f32>, r: vec4<f32>, s: vec4<f32>, sc: f32) -> f32 {
   let d = mb_sd_clip(p, c, r, s, 1.0 + 2.0 / sc);
   return clamp(0.5 - d * sc, 0.0, 1.0);
+}
+
+// A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,
+// it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s
+// where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).
+fn mb_qpx(c: f32, s: f32) -> f32 {
+  let p = c * s;
+  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) { return p; }
+  return floor(p * 64.0 + 0.5) / 64.0;
+}
+
+fn mb_qpx4(c: vec4<f32>, s: f32) -> vec4<f32> {
+  return vec4<f32>(mb_qpx(c.x, s), mb_qpx(c.y, s), mb_qpx(c.z, s), mb_qpx(c.w, s));
+}
+
+// clip_cover of the pixel whose middle is fp (pixels), the clip cq in pixels (mb_qpx4): worked out from fp - cq.xy, the
+// same to the bit for a pixel and its clip moved whole pixels together
+fn clip_cover_px(fp: vec2<f32>, cq: vec4<f32>, r: vec4<f32>, s: vec4<f32>, sc: f32) -> f32 {
+  return clip_cover((fp - cq.xy) / sc, vec4<f32>(0.0, 0.0, (cq.zw - cq.xy) / sc), r, s, sc);
 }
 
 fn mb_dither(px: vec2<f32>) -> f32 {
@@ -1885,7 +1906,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
-  if (cp.x < in.v_clip.x || cp.y < in.v_clip.y || cp.x > in.v_clip.z || cp.y > in.v_clip.w) {
+  // Where cp is the pixel itself: in pixels against the clips' edges quantized (mb_qpx), so a pixel moved whole pixels
+  // with them is cut and covered the same.
+  let rl_c = dot(in.v_rot.xy, in.v_rot.xy);
+  let px_clip = SHORT_CLIP || rl_c <= 0.5 || rl_c > 2.0;
+  if (px_clip) {
+    let cq = mb_qpx4(in.v_clip, u.scale);
+    if (screen_px.x < cq.x || screen_px.y < cq.y || screen_px.x > cq.z || screen_px.y > cq.w) {
+      discard;
+    }
+  } else if (cp.x < in.v_clip.x || cp.y < in.v_clip.y || cp.x > in.v_clip.z || cp.y > in.v_clip.w) {
     discard;
   }
   var cover: f32 = 1.0;
@@ -1897,16 +1927,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let v_rs = vec4<f32>(sm0.x, sm1.x, sm2.x, sm3.x);
     let v_ors = vec4<f32>(sm0.y, sm1.y, sm2.y, sm3.y);
     if (max(max(in.v_rc.x, in.v_rc.y), max(in.v_rc.z, in.v_rc.w)) > 0.0) {
-      cover = clip_cover(cp, in.v_rclip, in.v_rc, v_rs, u.scale);
+      cover = select(clip_cover(cp, in.v_rclip, in.v_rc, v_rs, u.scale), clip_cover_px(screen_px, mb_qpx4(in.v_rclip, u.scale), in.v_rc, v_rs, u.scale), px_clip);
       if (cover <= 0.0) { discard; }
     }
     let orc_pos = max(max(in.v_orc.x, in.v_orc.y), max(in.v_orc.z, in.v_orc.w)) > 0.0;
     let orc_neg = !orc_pos && (min(min(in.v_orc.x, in.v_orc.y), min(in.v_orc.z, in.v_orc.w)) < 0.0);
     if ((ONE_KIND < 0 || ONE_KIND == 4) && orc_neg && v_ors.x < 0.0 && v_ors.x > -0.5) {
-      let center = 0.5 * (in.v_oclip.xy + in.v_oclip.zw);
+      let oq = mb_qpx4(in.v_oclip, u.scale);
+      let from_c = select(cp - 0.5 * (in.v_oclip.xy + in.v_oclip.zw), (screen_px - 0.5 * (oq.xy + oq.zw)) / u.scale, px_clip);
       let core_r = -in.v_orc.x;
       let band_w = max(core_r * (-v_ors.x), 1.0 / u.scale);
-      let t = clamp((length(cp - center) - core_r) / band_w, 0.0, 1.0);
+      let t = clamp((length(from_c) - core_r) / band_w, 0.0, 1.0);
       var cov = t * t * (3.0 - 2.0 * t);
       if (t > 0.0 && t < 1.0) {
         let px = at_p * u.scale;
@@ -1916,7 +1947,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       cover = cover * cov;
       if (cover <= 0.0) { discard; }
     } else if (orc_pos || orc_neg) {
-      let oc = clip_cover(cp, in.v_oclip, select(-in.v_orc, in.v_orc, orc_pos), v_ors, u.scale);
+      let oc = select(clip_cover(cp, in.v_oclip, select(-in.v_orc, in.v_orc, orc_pos), v_ors, u.scale),
+          clip_cover_px(screen_px, mb_qpx4(in.v_oclip, u.scale), select(-in.v_orc, in.v_orc, orc_pos), v_ors, u.scale), px_clip);
       cover = cover * select(1.0 - oc, oc, orc_pos);
       if (cover <= 0.0) { discard; }
     }
@@ -2020,7 +2052,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       pic = pic + vec4<f32>(col.rgb * in.v_pad.y, in.v_pad.y) * (1.0 - pic.a);
       if (in.v_pad.x < 0.5 && max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) <= 0.0 &&
           max(max(in.v_rc.x, in.v_rc.y), max(in.v_rc.z, in.v_rc.w)) > 0.0 &&
-          all(in.v_rclip.xy >= in.v_rect.xy) && all(in.v_rclip.zw <= in.v_rect.xy + in.v_rect.zw)) {
+          select(all(in.v_rclip.xy >= in.v_rect.xy) && all(in.v_rclip.zw <= in.v_rect.xy + in.v_rect.zw),
+              // (in pixels as its rect_px, the clip quantized: damage span_shift.pion span_pic_inside)
+              all(mb_qpx4(in.v_rclip, u.scale).xy >= in.v_rot.zw) && all(mb_qpx4(in.v_rclip, u.scale).zw - in.v_rot.zw <= size_px),
+              axis_aligned)) {
         edge = 1.0;
       }
     } else if (in.v_pad.z < -0.5) {
@@ -2427,8 +2462,8 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32
     pos = mix(u.gb.xy, u.gb.zw, corner);
   }
   var at = pos;
-  // The unused pivot carries the pixel origin, rounded before fragment subtraction.
-  var vrot = vec4<f32>(0.0, 0.0, a_rect.xy * u.scale);
+  // The unused pivot carries the pixel origin (a 64th of a pixel, mb_qpx), rounded before fragment subtraction.
+  var vrot = vec4<f32>(0.0, 0.0, select(a_rect.xy * u.scale, vec2<f32>(mb_qpx(a_rect.x, u.scale), mb_qpx(a_rect.y, u.scale)), kind != 17 && !merged_liquid));
   var pw: f32 = 1.0;
   var pq = vec2<f32>(0.0);
   if (kind == 17) {
@@ -2465,7 +2500,8 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32
     let p1 = a_rect.xy + a_rect.zw + vec2<f32>(grow);
     let qlo = min(p0, p1);
     let qhi = max(p0, p1);
-    let ep = 1.0 / max(u.scale, 0.25) + 0.5;
+    // (in pixels at least 1.5, past the 1/128 px mb_qpx moves a clip's edge at any scale; 1 / scale + 0.5 points at 1x and up)
+    let ep = max(1.5, 0.5 * u.scale + 1.0) / max(u.scale, 1.0e-6);
     let rc_pos = max(max(rc.x, rc.y), max(rc.z, rc.w)) > 0.0;
     let r_hi = max(a_rclip.zw, a_rclip.xy);
     if (a_clip.z < a_clip.x || a_clip.w < a_clip.y ||
@@ -2708,6 +2744,25 @@ fn mb_sd_box(p: vec2<f32>, hs: vec2<f32>, r: f32, band: f32) -> f32 {
 fn clip_cover(p: vec2<f32>, c: vec4<f32>, r: vec4<f32>, s: vec4<f32>, sc: f32) -> f32 {
   let d = mb_sd_clip(p, c, r, s, 1.0 + 2.0 / sc);
   return clamp(0.5 - d * sc, 0.0, 1.0);
+}
+
+// A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,
+// it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s
+// where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).
+fn mb_qpx(c: f32, s: f32) -> f32 {
+  let p = c * s;
+  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) { return p; }
+  return floor(p * 64.0 + 0.5) / 64.0;
+}
+
+fn mb_qpx4(c: vec4<f32>, s: f32) -> vec4<f32> {
+  return vec4<f32>(mb_qpx(c.x, s), mb_qpx(c.y, s), mb_qpx(c.z, s), mb_qpx(c.w, s));
+}
+
+// clip_cover of the pixel whose middle is fp (pixels), the clip cq in pixels (mb_qpx4): worked out from fp - cq.xy, the
+// same to the bit for a pixel and its clip moved whole pixels together
+fn clip_cover_px(fp: vec2<f32>, cq: vec4<f32>, r: vec4<f32>, s: vec4<f32>, sc: f32) -> f32 {
+  return clip_cover((fp - cq.xy) / sc, vec4<f32>(0.0, 0.0, (cq.zw - cq.xy) / sc), r, s, sc);
 }
 
 fn mb_dither(px: vec2<f32>) -> f32 {
@@ -3146,7 +3201,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
-  if (cp.x < in.v_clip.x || cp.y < in.v_clip.y || cp.x > in.v_clip.z || cp.y > in.v_clip.w) {
+  // Where cp is the pixel itself: in pixels against the clips' edges quantized (mb_qpx), so a pixel moved whole pixels
+  // with them is cut and covered the same.
+  let rl_c = dot(in.v_rot.xy, in.v_rot.xy);
+  let px_clip = SHORT_CLIP || rl_c <= 0.5 || rl_c > 2.0;
+  if (px_clip) {
+    let cq = mb_qpx4(in.v_clip, u.scale);
+    if (screen_px.x < cq.x || screen_px.y < cq.y || screen_px.x > cq.z || screen_px.y > cq.w) {
+      discard;
+    }
+  } else if (cp.x < in.v_clip.x || cp.y < in.v_clip.y || cp.x > in.v_clip.z || cp.y > in.v_clip.w) {
     discard;
   }
   var cover: f32 = 1.0;
@@ -3158,16 +3222,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let v_rs = vec4<f32>(sm0.x, sm1.x, sm2.x, sm3.x);
     let v_ors = vec4<f32>(sm0.y, sm1.y, sm2.y, sm3.y);
     if (max(max(in.v_rc.x, in.v_rc.y), max(in.v_rc.z, in.v_rc.w)) > 0.0) {
-      cover = clip_cover(cp, in.v_rclip, in.v_rc, v_rs, u.scale);
+      cover = select(clip_cover(cp, in.v_rclip, in.v_rc, v_rs, u.scale), clip_cover_px(screen_px, mb_qpx4(in.v_rclip, u.scale), in.v_rc, v_rs, u.scale), px_clip);
       if (cover <= 0.0) { discard; }
     }
     let orc_pos = max(max(in.v_orc.x, in.v_orc.y), max(in.v_orc.z, in.v_orc.w)) > 0.0;
     let orc_neg = !orc_pos && (min(min(in.v_orc.x, in.v_orc.y), min(in.v_orc.z, in.v_orc.w)) < 0.0);
     if ((ONE_KIND < 0 || ONE_KIND == 4) && orc_neg && v_ors.x < 0.0 && v_ors.x > -0.5) {
-      let center = 0.5 * (in.v_oclip.xy + in.v_oclip.zw);
+      let oq = mb_qpx4(in.v_oclip, u.scale);
+      let from_c = select(cp - 0.5 * (in.v_oclip.xy + in.v_oclip.zw), (screen_px - 0.5 * (oq.xy + oq.zw)) / u.scale, px_clip);
       let core_r = -in.v_orc.x;
       let band_w = max(core_r * (-v_ors.x), 1.0 / u.scale);
-      let t = clamp((length(cp - center) - core_r) / band_w, 0.0, 1.0);
+      let t = clamp((length(from_c) - core_r) / band_w, 0.0, 1.0);
       var cov = t * t * (3.0 - 2.0 * t);
       if (t > 0.0 && t < 1.0) {
         let px = at_p * u.scale;
@@ -3177,7 +3242,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       cover = cover * cov;
       if (cover <= 0.0) { discard; }
     } else if (orc_pos || orc_neg) {
-      let oc = clip_cover(cp, in.v_oclip, select(-in.v_orc, in.v_orc, orc_pos), v_ors, u.scale);
+      let oc = select(clip_cover(cp, in.v_oclip, select(-in.v_orc, in.v_orc, orc_pos), v_ors, u.scale),
+          clip_cover_px(screen_px, mb_qpx4(in.v_oclip, u.scale), select(-in.v_orc, in.v_orc, orc_pos), v_ors, u.scale), px_clip);
       cover = cover * select(1.0 - oc, oc, orc_pos);
       if (cover <= 0.0) { discard; }
     }
@@ -4267,7 +4333,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       pic = pic + vec4<f32>(col.rgb * in.v_pad.y, in.v_pad.y) * (1.0 - pic.a);
       if (in.v_pad.x < 0.5 && max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) <= 0.0 &&
           max(max(in.v_rc.x, in.v_rc.y), max(in.v_rc.z, in.v_rc.w)) > 0.0 &&
-          all(in.v_rclip.xy >= in.v_rect.xy) && all(in.v_rclip.zw <= in.v_rect.xy + in.v_rect.zw)) {
+          select(all(in.v_rclip.xy >= in.v_rect.xy) && all(in.v_rclip.zw <= in.v_rect.xy + in.v_rect.zw),
+              // (in pixels as its rect_px, the clip quantized: damage span_shift.pion span_pic_inside)
+              all(mb_qpx4(in.v_rclip, u.scale).xy >= in.v_rot.zw) && all(mb_qpx4(in.v_rclip, u.scale).zw - in.v_rot.zw <= size_px),
+              axis_aligned)) {
         edge = 1.0;
       }
     } else if (in.v_pad.z < -0.5) {
@@ -4404,6 +4473,19 @@ struct FastInst {
 
 ${WGPU_CORNERS_WGSL}
 
+// A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,
+// it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s
+// where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).
+fn mb_qpx(c: f32, s: f32) -> f32 {
+  let p = c * s;
+  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) { return p; }
+  return floor(p * 64.0 + 0.5) / 64.0;
+}
+
+fn mb_qpx4(c: vec4<f32>, s: f32) -> vec4<f32> {
+  return vec4<f32>(mb_qpx(c.x, s), mb_qpx(c.y, s), mb_qpx(c.z, s), mb_qpx(c.w, s));
+}
+
 struct RectOut {\n  @location(4) @interpolate(flat) rect_px: vec4<f32>,
   @builtin(position) pos: vec4<f32>,
   @location(0) @interpolate(flat) v_rect: vec4<f32>,
@@ -4429,14 +4511,15 @@ fn vs_rect(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32
   let p1 = a_rect.xy + a_rect.zw + vec2<f32>(1.0);
   let qlo = min(p0, p1);
   let qhi = max(p0, p1);
-  let ep = 1.0 / max(u.scale, 0.25) + 0.5;
+  // (in pixels at least 1.5, past the 1/128 px mb_qpx moves a clip's edge at any scale; 1 / scale + 0.5 points at 1x and up)
+  let ep = max(1.5, 0.5 * u.scale + 1.0) / max(u.scale, 1.0e-6);
   let off_clip = (a_clip.z < a_clip.x || a_clip.w < a_clip.y ||
       qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||
       qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep);
   let pos = p0 + corners[vid] * (a_rect.zw + vec2<f32>(2.0));
   let rel = pos - u.origin;
   let ndc = vec2<f32>(rel.x / u.vp.x * 2.0 - 1.0, 1.0 - rel.y / u.vp.y * 2.0);
-  var out: RectOut;\n  out.rect_px = a_rect * u.scale;
+  var out: RectOut;\n  out.rect_px = vec4<f32>(mb_qpx(a_rect.x, u.scale), mb_qpx(a_rect.y, u.scale), a_rect.zw * u.scale);
   out.pos = select(vec4<f32>(ndc, 0.0, 1.0), vec4<f32>(2.0, 2.0, 2.0, 1.0), off_clip);
   out.v_rect = a_rect;
   out.v_color = inst.color;
@@ -4448,7 +4531,9 @@ fn vs_rect(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32
 @fragment
 fn fs_rect(in: RectOut) -> @location(0) vec4<f32> {
   let p = in.pos.xy / u.scale + u.origin;
-  if (p.x < in.v_clip.x || p.y < in.v_clip.y || p.x > in.v_clip.z || p.y > in.v_clip.w) {
+  let fp = in.pos.xy + u.origin * u.scale;
+  let cq = mb_qpx4(in.v_clip, u.scale);
+  if (fp.x < cq.x || fp.y < cq.y || fp.x > cq.z || fp.y > cq.w) {
     discard;
   }
   let hs = in.v_rect.zw * 0.5;
@@ -4500,6 +4585,19 @@ struct FastInst {
 @group(0) @binding(3) var s_atlas: sampler;
 @group(0) @binding(4) var<storage, read> cull_idx: array<u32>;
 
+// A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,
+// it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s
+// where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).
+fn mb_qpx(c: f32, s: f32) -> f32 {
+  let p = c * s;
+  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) { return p; }
+  return floor(p * 64.0 + 0.5) / 64.0;
+}
+
+fn mb_qpx4(c: vec4<f32>, s: f32) -> vec4<f32> {
+  return vec4<f32>(mb_qpx(c.x, s), mb_qpx(c.y, s), mb_qpx(c.z, s), mb_qpx(c.w, s));
+}
+
 struct GlyphOut {\n  @location(4) @interpolate(flat) rect_px: vec4<f32>,
   @builtin(position) pos: vec4<f32>,
   @location(0) @interpolate(flat) v_rect: vec4<f32>,
@@ -4523,14 +4621,15 @@ fn vs_glyph(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u3
   let a_clip = inst.clip;
   let qlo = min(a_rect.xy, a_rect.xy + a_rect.zw);
   let qhi = max(a_rect.xy, a_rect.xy + a_rect.zw);
-  let ep = 1.0 / max(u.scale, 0.25) + 0.5;
+  // (in pixels at least 1.5, past the 1/128 px mb_qpx moves a clip's edge at any scale; 1 / scale + 0.5 points at 1x and up)
+  let ep = max(1.5, 0.5 * u.scale + 1.0) / max(u.scale, 1.0e-6);
   let off_clip = (a_clip.z < a_clip.x || a_clip.w < a_clip.y ||
       qhi.x < a_clip.x - ep || qlo.x > a_clip.z + ep ||
       qhi.y < a_clip.y - ep || qlo.y > a_clip.w + ep);
   let pos = a_rect.xy + corners[vid] * a_rect.zw;
   let rel = pos - u.origin;
   let ndc = vec2<f32>(rel.x / u.vp.x * 2.0 - 1.0, 1.0 - rel.y / u.vp.y * 2.0);
-  var out: GlyphOut;\n  out.rect_px = a_rect * u.scale;
+  var out: GlyphOut;\n  out.rect_px = vec4<f32>(mb_qpx(a_rect.x, u.scale), mb_qpx(a_rect.y, u.scale), a_rect.zw * u.scale);
   out.pos = select(vec4<f32>(ndc, 0.0, 1.0), vec4<f32>(2.0, 2.0, 2.0, 1.0), off_clip);
   out.v_rect = a_rect;
   out.v_color = inst.color;
@@ -4542,7 +4641,9 @@ fn vs_glyph(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u3
 @fragment
 fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
   let p = in.pos.xy / u.scale + u.origin;
-  if (p.x < in.v_clip.x || p.y < in.v_clip.y || p.x > in.v_clip.z || p.y > in.v_clip.w) {
+  let fp = in.pos.xy + u.origin * u.scale;
+  let cq = mb_qpx4(in.v_clip, u.scale);
+  if (fp.x < cq.x || fp.y < cq.y || fp.x > cq.z || fp.y > cq.w) {
     discard;
   }
   let off = abs(in.v_rect.zw * u.scale - in.v_c2.zw);

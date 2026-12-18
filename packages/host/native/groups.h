@@ -191,27 +191,33 @@ static inline int mb_inst_cull_grow(const float *e, double *grow_out) {
 }
 
 // The box (*x0 *y0 *x1 *y1) cut to the rect of instance `b`'s first rounded shape (60..63, where 24..27 has a radius),
-// a point round it for its covered edge: its square cut (16..19) cuts hard, by itself.
-static inline void mb_inst_round_box(const float *b, float *x0, float *y0, float *x1, float *y1) {
+// `rpad` points round it for its covered edge: its square cut (16..19) cuts hard, by itself.
+static inline void mb_inst_round_box_pad(const float *b, float *x0, float *y0, float *x1, float *y1, float rpad) {
   if (!(b[24] > 0.0f || b[25] > 0.0f || b[26] > 0.0f || b[27] > 0.0f)) return;
-  if (b[60] - 1.0f > *x0) *x0 = b[60] - 1.0f;
-  if (b[61] - 1.0f > *y0) *y0 = b[61] - 1.0f;
-  if (b[62] + 1.0f < *x1) *x1 = b[62] + 1.0f;
-  if (b[63] + 1.0f < *y1) *y1 = b[63] + 1.0f;
+  if (b[60] - rpad > *x0) *x0 = b[60] - rpad;
+  if (b[61] - rpad > *y0) *y0 = b[61] - rpad;
+  if (b[62] + rpad < *x1) *x1 = b[62] + rpad;
+  if (b[63] + rpad < *y1) *y1 = b[63] + rpad;
+}
+
+// mb_inst_round_box_pad a point round it.
+static inline void mb_inst_round_box(const float *b, float *x0, float *y0, float *x1, float *y1) {
+  mb_inst_round_box_pad(b, x0, y0, x1, y1, 1.0f);
 }
 
 // Whether an already-moved, cullable instance `t` (with vertex expansion `grow`) lies strictly outside its own clips: its
 // square cut (16..19, hard: an inverted one cuts all), then the rects of its rounded shapes (60..63 where 24..27 has a
-// radius, 40..43 where 44..47 has a positive one), each with a conservative 2 pt safety margin (covers the rounded-clip
-// AA half-pixel band 0.5/scale for all display scales >= 0.25, corner.sl mb_sd_clip).
+// radius, 40..43 where 44..47 has a positive one), each with a conservative 3 pt safety margin (covers the rounded-clip
+// AA half-pixel band 0.5/scale and the 1/128 px a clip's edge moves quantized to a 64th, mb_qpx, for all display
+// scales >= 0.25, corner.sl mb_sd_clip; below that the renderers cull nothing here: mb_groups_cull_at).
 static inline int mb_inst_clip_box_out(double *x0, double *y0, double *x1, double *y1, double c0, double c1, double c2,
                                        double c3) {
   if (c2 < c0) c2 = c0;
   if (c3 < c1) c3 = c1;
-  if (c0 - 2.0 > *x0) *x0 = c0 - 2.0;
-  if (c2 + 2.0 < *x1) *x1 = c2 + 2.0;
-  if (c1 - 2.0 > *y0) *y0 = c1 - 2.0;
-  if (c3 + 2.0 < *y1) *y1 = c3 + 2.0;
+  if (c0 - 3.0 > *x0) *x0 = c0 - 3.0;
+  if (c2 + 3.0 < *x1) *x1 = c2 + 3.0;
+  if (c1 - 3.0 > *y0) *y0 = c1 - 3.0;
+  if (c3 + 3.0 < *y1) *y1 = c3 + 3.0;
   return *x1 < *x0 || *y1 < *y0;
 }
 
@@ -643,6 +649,10 @@ static inline int32_t mb_groups_floats_as(float *f, const float *buf, int32_t co
 
 // The frame as the renderers draw it: off-clip geometry compacted out, the count returned the one every pass after it
 // (drawing, comparing with the last frame, drawing it again) takes.
+// Whether a frame drawn `scale` pixels a point may have its instances out of their clips culled here: only where the
+// 3 pt margin of mb_inst_clip_box_out covers a pixel and a half of what the GPU may still draw (scale >= 0.25).
+static inline int mb_groups_cull_at(double scale) { return scale >= 0.25; }
+
 static inline int32_t mb_groups_floats(float *f, const float *buf, int32_t count) {
   return mb_groups_floats_as(f, buf, count, 1, NULL);
 }

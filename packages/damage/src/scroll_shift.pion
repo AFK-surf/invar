@@ -57,14 +57,21 @@ struct ShiftNote {
   /// Leaf instance positions (x, y), checked for Float32 rounding drift.
   mut px : Array[Float]
   mut py : Array[Float]
-  /// Clip edges that move with the header (rounded boxes 40..43 and 60..63, narrow fades), checked for Float32 drift and
-  /// pixel-center proximity.
+  /// Narrow fades' edges that move with the header, checked for Float32 drift and pixel-center proximity.
   mut mx : Array[Float]
   mut my : Array[Float]
+  /// Rounded clip edges (40..43 and 60..63) that move with the header: the hosts cover their pixels by the distance from
+  /// the edge quantized to a 64th of a pixel (shift_q64), so they fit where that quantized edge moved by the pixels.
+  mut rx : Array[Float]
+  mut ry : Array[Float]
   /// Square clip edges (16..19) that move with the header: a fragment's discard alone, held to the pixel-center rule
   /// with the hosts' division bound (shift_clip_edge_clear) instead of the 0.05 px band.
   mut hx : Array[Float]
   mut hy : Array[Float]
+  /// Still pictures' (kind 4) origins: the hosts draw them from that origin quantized to a 64th of a pixel (qpx), so they
+  /// fit where those 64ths moved by the pixels (shift_q64_origin_fits), as a loose one's (span_px_shift_exact).
+  mut qx : Array[Float]
+  mut qy : Array[Float]
 }
 
 // Never write to this shared array. The first coordinate owns its storage.
@@ -173,8 +180,12 @@ fn ShiftNote::new() -> ShiftNote {
     py: empty_shift_floats,
     mx: empty_shift_floats,
     my: empty_shift_floats,
+    rx: empty_shift_floats,
+    ry: empty_shift_floats,
     hx: empty_shift_floats,
     hy: empty_shift_floats,
+    qx: empty_shift_floats,
+    qy: empty_shift_floats,
   }
 }
 
@@ -202,6 +213,16 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
   }
   if kind != 17 && a[o + 32] != f0 {
     self.has_rot = true
+  }
+  if kind == 4 {
+    self.qx = shift_push_coord(self.qx, a[o])
+    self.qy = shift_push_coord(self.qy, a[o + 1])
+  }
+  // (a rounded exclusion revealed by a soft circle: the hosts dither its band by the window's own pixels, so the pixels
+  // moved keep the dither of where they were; and one left where it is as what it cuts moves: the hole it cuts stays,
+  // the pixels moved carry it along. Either drawn again)
+  if shift_reveal_dithered(a, o) || (((m / 16) & 15) == 0 && shift_outer_excludes(a, o)) {
+    self.live = true
   }
   if kind == 17 || (is_glass(kind) && a[o + 32] != f0) {
     self.unsafe_reach = true
@@ -284,8 +305,9 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
   }
 }
 
-/// A clip at `at` of `a` (x0 y0 x1 y1), its edges moving by bits `m` (1 x0, 2 y0, 4 x1, 8 y1); `square`: the
-/// instance's own square clip (16..19), its moving edges noted apart in hx / hy (ShiftNote::square_edges).
+/// A clip at `at` of `a` (x0 y0 x1 y1), its edges moving by bits `m` (1 x0, 2 y0, 4 x1, 8 y1), moving rounded ones into
+/// rx / ry; `square`: the instance's own square clip (16..19), its moving edges noted apart in hx / hy
+/// (ShiftNote::square_edges).
 fn ShiftNote::edges(self : ShiftNote, a : FixedArray[Float], at : Int, m : Int, square~ : Bool = false) -> Unit {
   if (m & 15) == 0 {
     self.fx0 = dmax(self.fx0, a[at].to_double())
@@ -300,34 +322,34 @@ fn ShiftNote::edges(self : ShiftNote, a : FixedArray[Float], at : Int, m : Int, 
   }
   // Adjacent glyphs commonly share all four moving edges.
   if (m & 15) == 15 {
-    if self.mx.length() == 2 && self.my.length() == 2 &&
-    self.mx[0] == a[at] && self.my[0] == a[at + 1] &&
-    self.mx[1] == a[at + 2] && self.my[1] == a[at + 3] { return }
-    if self.mx.is_empty() && self.my.is_empty() && a[at] < a[at + 2] && a[at + 1] < a[at + 3] {
-      self.mx = [a[at], a[at + 2]]
-      self.my = [a[at + 1], a[at + 3]]
+    if self.rx.length() == 2 && self.ry.length() == 2 &&
+    self.rx[0] == a[at] && self.ry[0] == a[at + 1] &&
+    self.rx[1] == a[at + 2] && self.ry[1] == a[at + 3] { return }
+    if self.rx.is_empty() && self.ry.is_empty() && a[at] < a[at + 2] && a[at + 1] < a[at + 3] {
+      self.rx = [a[at], a[at + 2]]
+      self.ry = [a[at + 1], a[at + 3]]
       return
     }
   }
   if (m & 1) == 0 {
     self.fx0 = dmax(self.fx0, a[at].to_double())
   } else {
-    self.mx = shift_push_coord(self.mx, a[at])
+    self.rx = shift_push_coord(self.rx, a[at])
   }
   if (m & 2) == 0 {
     self.fy0 = dmax(self.fy0, a[at + 1].to_double())
   } else {
-    self.my = shift_push_coord(self.my, a[at + 1])
+    self.ry = shift_push_coord(self.ry, a[at + 1])
   }
   if (m & 4) == 0 {
     self.fx1 = dmin(self.fx1, a[at + 2].to_double())
   } else {
-    self.mx = shift_push_coord(self.mx, a[at + 2])
+    self.rx = shift_push_coord(self.rx, a[at + 2])
   }
   if (m & 8) == 0 {
     self.fy1 = dmin(self.fy1, a[at + 3].to_double())
   } else {
-    self.my = shift_push_coord(self.my, a[at + 3])
+    self.ry = shift_push_coord(self.ry, a[at + 3])
   }
 }
 
@@ -743,10 +765,23 @@ fn shift_delta_fits(old_off : Float, new_off : Float, delta : Double, pixels : D
 // Match the host's Float32 addition, including the rounding of every
 // intermediate header. Hard clip edges must also stay clear of pixel centers.
 // `clip`: the edge is a square clip's (a fragment's discard alone): one within the 0.05 px band still fits where
-// shift_clip_edge_exact proves every host keeps the same pixels on both sides of it.
-fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double, pixels : Double, scale : Double, exact_scale : Bool, hard : Bool, clip~ : Bool = false) -> Bool {
+// shift_clip_edge_exact proves every host keeps the same pixels on both sides of it. `clip` and `round` (a rounded
+// clip's edge): the hosts compare the pixel with the edge quantized to a 64th of a pixel (shift_q64) wherever they
+// can; there that alone decides (shift_q64_moved), even for a residue of an ulp or an edge on a pixel's middle.
+fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double, pixels : Double, scale : Double, exact_scale : Bool, hard : Bool, clip~ : Bool = false, round~ : Bool = false) -> Bool {
   let old_f = c + old_off
   let new_f = c + new_off
+  let mut bound = clip
+  if hard && (clip || round) {
+    let qa = shift_q64(old_f, scale)
+    let qb = shift_q64(new_f, scale)
+    if shift_q64_said(qa) && shift_q64_said(qb) { return shift_q64_moved(qa, qb, pixels, round) }
+    // (quantized one way or another: a rounded edge's cover may differ; a square one within a 64th keeps the band)
+    if qa != shift_q64_none || qb != shift_q64_none {
+      if round { return false }
+      bound = false
+    }
+  }
   let old_c = old_f.to_double()
   let new_c = new_f.to_double()
   if exact_scale {
@@ -759,7 +794,7 @@ fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double,
   if hard {
     if (b + 0.5).floor() - (a + 0.5).floor() != pixels { return false }
     if (a - a.floor() - 0.5).abs() > 0.05 && (b - b.floor() - 0.5).abs() > 0.05 { return true }
-    return clip && shift_clip_edge_exact(old_f, new_f, scale, pixels)
+    return bound && shift_clip_edge_exact(old_f, new_f, scale, pixels)
   }
   // Coverage is continuous at half pixels. Glyph sampling can still switch
   // to exact texels near an integer. Check both host and shader products.
@@ -787,6 +822,83 @@ fn shift_clip_edge_exact(old_f : Float, new_f : Float, scale : Double, pixels : 
   let b = new_f.to_double() * scale
   if !(a - a == 0.0 && b - b == 0.0) { return false }
   (b + 0.5).floor() - (a + 0.5).floor() == pixels && shift_clip_edge_clear(a) && shift_clip_edge_clear(b)
+}
+
+// shift_q64's marks for an edge the hosts leave unquantized, and for one they quantize but not all to the same 64th.
+let shift_q64_none : Double = -1.0e300
+
+let shift_q64_split : Double = -2.0e300
+
+fn shift_q64_said(q : Double) -> Bool {
+  q > -1.0e299
+}
+
+let f_q64 : Float = Float::from_double(64.0)
+
+let f_q64_scale_lo : Float = Float::from_double(1.0e-3)
+
+let f_q64_scale_hi : Float = Float::from_double(1.0e4)
+
+let f_q64_reach : Float = Float::from_double(200000.0)
+
+// Where the hosts work out a clip edge, a picture's origin (qpx: `floor(c * u_scale * 64 + 0.5) / 64`, in Float32):
+// that point in 64ths of a pixel; shift_q64_none where they leave it `c * u_scale` (u_scale outside [1e-3, 1e4],
+// |c * u_scale| over 200000 or not finite); shift_q64_split where a host fusing `c * u_scale * 64 + 0.5` (into one
+// rounding, or none) could floor it to another 64th than the one rounding each step as written: near a half 64th.
+fn shift_q64(c : Float, scale : Double) -> Double {
+  let sf = scale.to_float()
+  if !(sf >= f_q64_scale_lo && sf <= f_q64_scale_hi) { return shift_q64_none }
+  let p = c * sf
+  if !(p.abs() <= f_q64_reach) { return shift_q64_none }
+  // (as written, Float32 each step; then with the product kept, the sum kept, and all exact: 24 x 24 bits times 64)
+  let q = (p * f_q64 + f_half).to_double().floor()
+  let e = c.to_double() * sf.to_double() * 64.0
+  if q != (p.to_double() * 64.0 + 0.5).floor() || q != (e + 0.5).floor() { return shift_q64_split }
+  // (a product rounded in Float32: within a thousandth of a half 64th, or one Float32 rounding of the fused sum, up to
+  // half its ulp, of it, a host may take either 64th; an exact one is the same to the bit however it is fused)
+  let t = e - e.floor() - 0.5
+  if p.to_double() * 64.0 != e && t.abs() <= 1.0e-3 + (e.abs() + 0.5) * 1.1920928955078125e-7 { return shift_q64_split }
+  q
+}
+
+// Whether an edge quantized to `qa` (64ths of a pixel, shift_q64) in one frame and to `qb` in the next covers the
+// same pixels moved by `pixels`: a rounded one's cover is the pixel's distance from it, so it moved by exactly the
+// pixels; a square one (`round` false) discards the pixels whose middles lie outside it, so the pixel middles on each
+// side of it moved by the pixels (an edge on a middle keeps that pixel on both sides).
+fn shift_q64_moved(qa : Double, qb : Double, pixels : Double, round : Bool) -> Bool {
+  let k = pixels * 64.0
+  if round || qb == qa + k { return qb == qa + k }
+  let a = (qa - 32.0) / 64.0
+  let b = (qb - 32.0) / 64.0
+  b.ceil() - a.ceil() == pixels && b.floor() - a.floor() == pixels
+}
+
+// Whether instance `o` of `a` is cut by a rounded exclusion (an outer clip, 40..43, of negative radii 44..47).
+fn shift_outer_excludes(a : FixedArray[Float], o : Int) -> Bool {
+  a[o + 44] < f0 || a[o + 45] < f0 || a[o + 46] < f0 || a[o + 47] < f0
+}
+
+// Whether instance `o` of `a` is cut by a rounded exclusion (an outer clip of negative radii) revealed by a soft circle
+// (its smoothness `ors.x` in (-0.5, 0)): the hosts' reveal_cover, whose band they dither by the window's pixels.
+fn shift_reveal_dithered(a : FixedArray[Float], o : Int) -> Bool {
+  let neg = a[o + 44] < f0 || a[o + 45] < f0 || a[o + 46] < f0 || a[o + 47] < f0
+  let pos = a[o + 44] > f0 || a[o + 45] > f0 || a[o + 46] > f0 || a[o + 47] > f0
+  !pos && neg && a[o + 48] < f0 && a[o + 48].to_double() > -0.5
+}
+
+// Whether a picture's origin `c` (kind 4: its rect's corner, one axis) moved from `c + old_off` to `c + new_off` lands
+// `pixels` further as the hosts draw it: where they quantize it (shift_q64), its 64ths moved by exactly the pixels;
+// where they leave it `c * u_scale`, that Float32 product moved by them (span_px_shift_exact, one axis).
+fn shift_q64_origin_fits(c : Float, old_off : Float, new_off : Float, pixels : Double, scale : Double) -> Bool {
+  let old_f = c + old_off
+  let new_f = c + new_off
+  let qa = shift_q64(old_f, scale)
+  let qb = shift_q64(new_f, scale)
+  if shift_q64_said(qa) && shift_q64_said(qb) { return qb == qa + pixels * 64.0 }
+  if qa == shift_q64_split || qb == shift_q64_split { return false }
+  let s = scale.to_float()
+  let a = (old_f * s).to_double()
+  a - a == 0.0 && a + pixels == (new_f * s).to_double()
 }
 
 fn shift_clip_edge_normal(x : Float) -> Bool {
@@ -973,8 +1085,24 @@ fn shift_fits_scalars(
       }
     }
     if fit {
+      for c in f.rx {
+        if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, true, round=true) {
+          fit = false
+          break
+        }
+      }
+    }
+    if fit {
       for c in f.hx {
         if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, true, clip=true) {
+          fit = false
+          break
+        }
+      }
+    }
+    if fit {
+      for c in f.qx {
+        if !shift_q64_origin_fits(c, old_x, new_x, dx_px, scale) {
           fit = false
           break
         }
@@ -992,8 +1120,24 @@ fn shift_fits_scalars(
       }
     }
     if fit {
+      for c in f.ry {
+        if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true, round=true) {
+          fit = false
+          break
+        }
+      }
+    }
+    if fit {
       for c in f.hy {
         if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true, clip=true) {
+          fit = false
+          break
+        }
+      }
+    }
+    if fit {
+      for c in f.qy {
+        if !shift_q64_origin_fits(c, old_y, new_y, dy_px, scale) {
           fit = false
           break
         }
