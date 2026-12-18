@@ -1554,6 +1554,10 @@ void mb_render_forget(int wid) {
   dropped = nil;
   if (need_drain) present_drain();
   atomic_fetch_add(&win_ad_rb_epoch[wid], 1);
+  // (its read back ring slots free for the window given its place at once: a handler late for this one holds a token
+  // no slot holds any more, and gives nothing back; nor are its slots' serials taken for the next window's)
+  for (int i = 0; i < MB_AD_RB_N; i++) atomic_store(&win_ad_rb_busy[wid][i], 0);
+  for (int i = 0; i < MB_ADAPTIVE_MAX; i++) atomic_store(&win_ad_conv_serial[wid][i], 0);
   atomic_fetch_add(&win_forget_epoch[wid], 1);
   os_unfair_lock_lock(&gpu_retry_mu);
   gpu_retry_state[wid].due_us = 0;
@@ -1584,7 +1588,9 @@ void mb_render_forget(int wid) {
       gone[g++] = w->ad_rb_tex[i];
     }
     for (int i = 0; i < 2; i++) gone[g++] = w->veil_tex[i];
-    *w = (MBRenderWin){.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1};
+    // (its frames' serials go on: a read back late for this window, past its epoch check as the slot is let go of,
+    // writes a serial below any frame of the next one's, never taken for its settling ended)
+    *w = (MBRenderWin){.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1, .ad_frame_serial = w->ad_frame_serial};
     os_unfair_lock_unlock(&present_mu);
     for (int i = 0; i < g; i++) gone[i] = nil;
   }
