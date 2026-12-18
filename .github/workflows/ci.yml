@@ -3930,6 +3930,7 @@ jobs:
                 android/app/src/main/java/dev/invar/RawPremul.java android/mail/RawPremulTest.java \
                 android/app/src/main/java/dev/invar/FramePacer.java android/app/src/main/java/dev/invar/FrameScheduler.java android/app/src/main/java/dev/invar/RateVoter.java android/app/src/main/java/dev/invar/FrameTelemetry.java android/pacer/FramePacerTest.java android/pacer/FrameSchedulerPropertyTest.java android/app/src/main/java/dev/invar/ThermalState.java android/pacer/ThermalStateTest.java \
                 android/app/src/main/java/dev/invar/ImeRequest.java android/app/src/main/java/dev/invar/ImeSession.java android/ime/ImeRequestTest.java android/ime/ImeSessionTest.java \
+                android/app/src/main/java/dev/invar/GlyphTrim.java android/text/GlyphTrimTest.java \
                 android/app/src/main/java/dev/invar/GlyphsAhead.java android/app/src/main/java/dev/invar/TextPieces.java android/app/src/main/java/dev/invar/TextFaces.java android/text/GlyphsAheadTest.java android/text/TextPiecesTest.java android/text/TextFacesTest.java \
                 android/app/src/main/java/dev/invar/KeyTable.java android/app/src/main/java/dev/invar/ClusterKeys.java android/text/ClusterKeysTest.java \
                 android/app/src/main/java/dev/invar/UrlOpener.java android/url/UrlOpenerTest.java android/app/src/main/java/dev/invar/UrlParts.java android/app/src/main/java/dev/invar/BrowserSettings.java android/url/UrlPartsTest.java \
@@ -3958,6 +3959,7 @@ jobs:
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ThermalStateTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ImeRequestTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ImeSessionTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.GlyphTrimTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.GlyphsAheadTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.TextPiecesTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.TextFacesTest

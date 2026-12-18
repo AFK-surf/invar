@@ -290,12 +290,14 @@ final class MBText {
      * What drawing a glyph takes each time (draw), kept by each thread that draws (the app's: `mine`; each thread ahead
      * its own): a reusable canvas for oversized/colour bitmaps, two tiered persistently-bound ALPHA_8 scratch bitmaps
      * (48x64 for typical body/code glyphs and 96x96 for headings) to avoid per-glyph setBitmap JNI overhead and cut
-     * copyPixelsToBuffer bandwidth by 3x, and the pixel buffers.
+     * copyPixelsToBuffer bandwidth by 3x, and the pixel buffers. A lazy 96x96 ARGB_8888 bitmap and its canvas
+     * serve small potential colour glyphs. Only independently owned bitmaps can leave this thread.
      */
     static final class Scratch {
         static final int SMALL_W = 48;
         static final int SMALL_H = 64;
         static final int ALPHA_SIZE = 96;
+        static final int COLOR_SIZE = 96;
         final Canvas canvas = new Canvas();
         final int[] trimMetrics = new int[8];
         final Rect trimSrc = new Rect(), trimDst = new Rect();
@@ -309,6 +311,8 @@ final class MBText {
         Canvas alphaCanvas;
         ByteBuffer alphaBuf;
         int alphaStride;
+        Bitmap colorBmp;
+        Canvas colorCanvas;
         Paint clearPaint;
 
         private void ensureClear() {
@@ -334,6 +338,13 @@ final class MBText {
             alphaBuf = ByteBuffer.allocate(alphaStride * ALPHA_SIZE);
             alphaCanvas = new Canvas(bmp);
             alphaBmp = bmp;
+        }
+
+        void initColor() {
+            ensureClear();
+            Bitmap bmp = Bitmap.createBitmap(COLOR_SIZE, COLOR_SIZE, Bitmap.Config.ARGB_8888);
+            colorCanvas = new Canvas(bmp);
+            colorBmp = bmp;
         }
     }
 
@@ -1313,6 +1324,12 @@ final class MBText {
             pixels.clear();
             scratch.alphaBmp.copyPixelsToBuffer(pixels);
             d.bytes = GlyphTrim.trimAlphaFromStrided(pixels.array(), scratch.alphaStride, pw, ph, m);
+        } else if (e.mayColour && pw <= Scratch.COLOR_SIZE && ph <= Scratch.COLOR_SIZE) {
+            if (scratch.colorBmp == null) scratch.initColor();
+            scratch.colorCanvas.drawRect(0, 0, pw, ph, scratch.clearPaint);
+            scratch.colorCanvas.drawText(e.text, -x0 + subDx, pad - b.top, p);
+            trimArgb(d, scratch.colorBmp, pw, ph, scratch, true);
+            return d;
         } else {
             Bitmap bmp = Bitmap.createBitmap(pw, ph, e.mayColour ? Bitmap.Config.ARGB_8888 : Bitmap.Config.ALPHA_8);
             // (a canvas given the bitmap draws as one made for it, its matrix and clip put back; let go of it after, the
@@ -1325,7 +1342,7 @@ final class MBText {
                 c.setBitmap(null);
             }
             if (e.mayColour) {
-                trimArgb(d, bmp, pw, ph, scratch);
+                trimArgb(d, bmp, pw, ph, scratch, false);
                 return d;
             }
             int stride = bmp.getRowBytes();
@@ -1345,7 +1362,7 @@ final class MBText {
         return d;
     }
 
-    private static void trimArgb(Drawn d, Bitmap bmp, int pw, int ph, Scratch scratch) {
+    private static void trimArgb(Drawn d, Bitmap bmp, int pw, int ph, Scratch scratch, boolean borrowed) {
         int[] m = scratch.trimMetrics;
         if (scratch.px.length < pw * ph) scratch.px = new int[Math.max(pw * ph, scratch.px.length * 2)];
         bmp.getPixels(scratch.px, 0, pw, 0, 0, pw, ph);
@@ -1353,13 +1370,20 @@ final class MBText {
         d.color = m[0];
         d.w = m[1];
         d.h = m[2];
-        if (d.color == 0) bmp.recycle();
-        else d.bmp = bmp;
         int left = m[3], top = m[4], iw = m[5], ih = m[6];
-        if (d.w == 0 || !GlyphTrim.fits(iw, ih)) return;
-        d.x0 += left - 1;
-        d.y0 += top - 1;
-        if (d.color == 0 || (d.w == pw && d.h == ph && left == 1 && top == 1)) return;
+        if (d.w != 0 && GlyphTrim.fits(iw, ih)) {
+            d.x0 += left - 1;
+            d.y0 += top - 1;
+        }
+        GlyphTrim.ArgbOutput output = GlyphTrim.argbOutput(m, pw, ph, borrowed);
+        if (output == GlyphTrim.ArgbOutput.NONE) {
+            if (!borrowed) bmp.recycle();
+            return;
+        }
+        if (output == GlyphTrim.ArgbOutput.KEEP) {
+            d.bmp = bmp;
+            return;
+        }
 
         // Copy the original premultiplied pixels, avoiding a round trip through straight ARGB.
         d.bmp = Bitmap.createBitmap(d.w, d.h, Bitmap.Config.ARGB_8888);
@@ -1371,7 +1395,7 @@ final class MBText {
             c.drawBitmap(bmp, scratch.trimSrc, scratch.trimDst, null);
         } finally {
             c.setBitmap(null);
-            bmp.recycle();
+            if (!borrowed) bmp.recycle();
         }
     }
 

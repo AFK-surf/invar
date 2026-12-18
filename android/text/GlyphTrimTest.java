@@ -1,5 +1,6 @@
 package dev.invar;
 
+import dev.invar.GlyphTrim.ArgbOutput;
 import java.util.Arrays;
 import java.util.Random;
 
@@ -61,6 +62,12 @@ public final class GlyphTrimTest {
         byte[] mask = GlyphTrim.inspectAndTrimArgb(pixels, w, h, m);
         check(m[0] == (color ? 1 : 0) && m[1] == nw && m[2] == nh, "colour and dimensions");
         check(Arrays.equals(color ? null : expected, mask), "ARGB mask bytes");
+        boolean padded = b >= 0 && r - l + 3 <= 512 && b - t + 3 <= 512;
+        boolean unchanged = nw == w && nh == h && dx == 0 && dy == 0;
+        check(GlyphTrim.argbOutput(m, w, h, true) == (color && padded ? ArgbOutput.COPY : ArgbOutput.NONE),
+                "borrowed bitmap");
+        ArgbOutput owned = !color ? ArgbOutput.NONE : unchanged ? ArgbOutput.KEEP : ArgbOutput.COPY;
+        check(GlyphTrim.argbOutput(m, w, h, false) == owned, "owned bitmap");
         if (b >= 0) {
             check(m[3] == l && m[4] == t && m[5] == r - l + 1 && m[6] == b - t + 1, "ink rectangle");
             boolean fits = GlyphTrim.fits(m[5], m[6]);
@@ -69,6 +76,9 @@ public final class GlyphTrimTest {
     }
 
     public static void main(String[] args) {
+        int[] emptyColor = {1, 0, 0, 0, 0, 0, 0};
+        check(GlyphTrim.argbOutput(emptyColor, 4, 3, true) == ArgbOutput.NONE, "empty borrowed colour");
+        check(GlyphTrim.argbOutput(emptyColor, 4, 3, false) == ArgbOutput.KEEP, "empty owned colour");
         compare(new int[12], 4, 3, 8);
         for (int v : new int[] {0x00ffffff, 0x01000000, 0x40000000, 0x41dfffff, 0xffe0e0e0, 0xffffffff, 0xffff9900}) {
             compare(new int[] {v}, 1, 1, 4);
