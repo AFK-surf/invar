@@ -3559,6 +3559,12 @@ static int win_open(moonbit_string_t what) {
     jv_free(&spec);
     memset(&spec, 0, sizeof spec);
   }
+  const jv *overlay_v = jget(&spec, "overlay");
+  if (overlay_v && overlay_v->kind == 't') {
+    jv_free(&spec);
+    g_free(u);
+    return 0;
+  }
   const jv *inset_v = jget(&spec, "inset");
   int back = win_active;
   WinSlot *o = &win_slots[wid];

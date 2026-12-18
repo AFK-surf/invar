@@ -1263,6 +1263,8 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
   debug_assert(WindowLevel::MainMenu.to_int() == 2, "MainMenu == 2")
   debug_assert(WindowLevel::Status.to_int() == 3, "Status == 3")
   debug_assert(!window_level_supported(), "noop host has no window levels")
+  debug_assert(!window_overlay_supported(), "noop host has no overlay windows")
+  debug_assert(!window_overlay_below_supported(), "noop host has no overlay below ordering")
   debug_assert(screen_work_area(0) == (0.0, 0.0, 0.0, 0.0), "noop screen_work_area is zero")
   debug_assert(screen_full_bounds(0) == (0.0, 0.0, 0.0, 0.0), "noop screen_full_bounds is zero")
   let calls : Array[(Int, Int)] = []
@@ -1286,6 +1288,9 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
     fn(wid : Int, lvl : Int) -> Unit { calls.push((wid, lvl)) },
     level_supported=fn() { true },
   )
+  set_window_overlay_support_hooks(fn() { true }, fn() { true })
+  debug_assert(window_overlay_supported(), "overlay support hook active")
+  debug_assert(window_overlay_below_supported(), "overlay below support hook active")
   set_window_overlay_ext_hooks(
     fn(wid : Int) -> (Double, Double, Double, Double) {
       full_asked.push(wid)
@@ -1336,6 +1341,8 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
   set_host_ext(HostExt::noop())
   debug_assert(screen_work_area(0) == (0.0, 0.0, 0.0, 0.0), "set_host_ext resets overlay hooks")
   debug_assert(!window_level_supported(), "reset clears level support")
+  debug_assert(!window_overlay_supported(), "reset clears overlay support")
+  debug_assert(!window_overlay_below_supported(), "reset clears overlay below support")
   debug_assert(screen_full_bounds(0) == (0.0, 0.0, 0.0, 0.0), "set_host_ext resets full bounds hook")
   window_set_level(0, WindowLevel::MainMenu)
   window_set_ignores_mouse(0, true)
@@ -1344,6 +1351,8 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
   restore_window_overlay_hooks()
   debug_assert(screen_work_area(0) == (0.0, 25.0, 1440.0, 875.0), "restore_window_overlay_hooks restores hooks")
   debug_assert(window_level_supported(), "restore brings back level support")
+  debug_assert(window_overlay_supported(), "restore brings back overlay support")
+  debug_assert(window_overlay_below_supported(), "restore brings back overlay below support")
   debug_assert(screen_full_bounds(0) == (0.0, 0.0, 1440.0, 900.0), "restore_window_overlay_hooks restores full bounds")
   window_set_level(5, WindowLevel::MainMenu)
   window_set_ignores_mouse(5, true)

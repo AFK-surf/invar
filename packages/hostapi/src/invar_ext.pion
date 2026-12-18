@@ -306,6 +306,8 @@ struct WindowOverlayHooks {
   mut screen_work_area : (Int) -> (Double, Double, Double, Double)
   mut window_set_level : (Int, Int) -> Unit
   mut window_level_supported : () -> Bool
+  mut window_overlay_supported : () -> Bool
+  mut window_overlay_below_supported : () -> Bool
   mut screen_full_bounds : (Int) -> (Double, Double, Double, Double)
   mut window_set_ignores_mouse : (Int, Bool) -> Unit
   mut window_set_hit_rects : (Int, Array[(Double, Double, Double, Double)]) -> Unit
@@ -871,6 +873,8 @@ fn window_overlay_hooks_noop() -> WindowOverlayHooks {
     screen_work_area: noop_bounds_int,
     window_set_level: noop_unit_int_int,
     window_level_supported: noop_false,
+    window_overlay_supported: noop_false,
+    window_overlay_below_supported: noop_false,
     screen_full_bounds: noop_bounds_int,
     window_set_ignores_mouse: noop_unit_int_bool,
     window_set_hit_rects: noop_window_set_hit_rects,
@@ -926,11 +930,23 @@ pub fn set_window_overlay_cursor_hooks(
   window_overlay_hooks.window_move_to_cursor_screen = window_move_to_cursor_screen
 }
 
+/// Installs framework overlay window capability hooks (`window_overlay_supported`,
+/// `window_overlay_below_supported`).
+pub fn set_window_overlay_support_hooks(
+  overlay_supported : () -> Bool,
+  overlay_below_supported : () -> Bool,
+) -> Unit {
+  window_overlay_hooks.window_overlay_supported = overlay_supported
+  window_overlay_hooks.window_overlay_below_supported = overlay_below_supported
+}
+
 /// Resets desktop overlay window hooks to no-ops (called automatically by `set_host_ext`).
 pub fn reset_window_overlay_hooks() -> Unit {
   window_overlay_hooks.screen_work_area = noop_bounds_int
   window_overlay_hooks.window_set_level = noop_unit_int_int
   window_overlay_hooks.window_level_supported = noop_false
+  window_overlay_hooks.window_overlay_supported = noop_false
+  window_overlay_hooks.window_overlay_below_supported = noop_false
   window_overlay_hooks.screen_full_bounds = noop_bounds_int
   window_overlay_hooks.window_set_ignores_mouse = noop_unit_int_bool
   window_overlay_hooks.window_set_hit_rects = noop_window_set_hit_rects
@@ -946,6 +962,8 @@ pub fn save_window_overlay_hooks() -> Unit {
     screen_work_area: window_overlay_hooks.screen_work_area,
     window_set_level: window_overlay_hooks.window_set_level,
     window_level_supported: window_overlay_hooks.window_level_supported,
+    window_overlay_supported: window_overlay_hooks.window_overlay_supported,
+    window_overlay_below_supported: window_overlay_hooks.window_overlay_below_supported,
     screen_full_bounds: window_overlay_hooks.screen_full_bounds,
     window_set_ignores_mouse: window_overlay_hooks.window_set_ignores_mouse,
     window_set_hit_rects: window_overlay_hooks.window_set_hit_rects,
@@ -963,6 +981,8 @@ pub fn restore_window_overlay_hooks() -> Unit {
   window_overlay_hooks.screen_work_area = saved_window_overlay_hooks.screen_work_area
   window_overlay_hooks.window_set_level = saved_window_overlay_hooks.window_set_level
   window_overlay_hooks.window_level_supported = saved_window_overlay_hooks.window_level_supported
+  window_overlay_hooks.window_overlay_supported = saved_window_overlay_hooks.window_overlay_supported
+  window_overlay_hooks.window_overlay_below_supported = saved_window_overlay_hooks.window_overlay_below_supported
   window_overlay_hooks.screen_full_bounds = saved_window_overlay_hooks.screen_full_bounds
   window_overlay_hooks.window_set_ignores_mouse = saved_window_overlay_hooks.window_set_ignores_mouse
   window_overlay_hooks.window_set_hit_rects = saved_window_overlay_hooks.window_set_hit_rects
@@ -2618,6 +2638,18 @@ pub fn screen_work_area(wid : Int) -> (Double, Double, Double, Double) {
 /// after GTK opens the display. The X11 window manager decides whether to honor each request.
 pub fn window_level_supported() -> Bool {
   (window_overlay_hooks.window_level_supported)()
+}
+
+/// Whether this host supports opening framework overlay windows (`{"overlay": true, "coverOf": wid}`
+/// via `window_open_id`).
+pub fn window_overlay_supported() -> Bool {
+  (window_overlay_hooks.window_overlay_supported)()
+}
+
+/// Whether this host supports ordering framework overlay windows directly below another window
+/// (`"below": wid` in the `"overlay": true` spec).
+pub fn window_overlay_below_supported() -> Bool {
+  (window_overlay_hooks.window_overlay_below_supported)()
 }
 
 /// Updates the desired OS stacking level of window `wid` (`0` = primary window, `> 0` = secondary

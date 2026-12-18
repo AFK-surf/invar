@@ -119,6 +119,15 @@ int main(void) {
       assert(slot.panel.canBecomeKeyWindow == NO);
       assert(slot.panel.canBecomeMainWindow == NO);
       assert(slot.panel.opaque == NO);
+      assert(slot.panel.sharingType == NSWindowSharingReadOnly);
+      {
+        NSPanel *plainPanel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 10, 10)
+                                                         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                           backing:NSBackingStoreBuffered
+                                                             defer:NO];
+        assert(slot.panel.isAccessibilityElement == plainPanel.isAccessibilityElement);
+        [plainPanel close];
+      }
       assert(slot.hostView.isFlipped == NO);
 
       assert([slot.container isKindOfClass:[CATransformLayer class]]);

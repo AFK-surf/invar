@@ -1,0 +1,500 @@
+// Framework-owned transparent fullscreen overlay window displaying any `TextureSource`
+// through a GPU displacement mesh (`OverlayWarp`).
+//
+// Built on `window_open_framework` (`{"overlay":true,"coverOf":wid,"below":wid?}`) and an
+// internal `TextureWarp` owned by the overlay window so texture dirty marks, blur scratch
+// targets, and GPU reset recovery stay bound to the overlay window itself.
+
+import "collections"
+import "hostapi"
+import "signals"
+import "view"
+
+let overlay_warp_max_grid : Int = 256
+
+// invar-process-global: live `OverlayWarp` handles keyed by internal id
+let overlay_warp_live : collections::OrderedMap[Int, OverlayWarp] = collections::ordered_map_new()
+// invar-process-global: monotonic id generator for `OverlayWarp` handles
+let overlay_warp_next_id : signals::Ref[Int] = signals::ref_new(1)
+
+fn ow_clamp_sample_scale(s : Double) -> Double {
+  if !(s == s) {
+    return 1.0
+  }
+  if s < 0.25 {
+    0.25
+  } else if s > 1.0 {
+    1.0
+  } else {
+    s
+  }
+}
+
+fn ow_phys_dim(logical : Double, scale : Double, sample_scale : Double) -> Int {
+  let raw = (logical * scale * sample_scale + 0.5).to_int()
+  if raw > 0 { raw } else { 1 }
+}
+
+fn ow_open_json(cover_of : Int, below : Option[Int]) -> String {
+  match below {
+    Some(b) =>
+    "{\"overlay\":true,\"coverOf\":" + cover_of.to_string() + ",\"below\":" + b.to_string() + "}"
+    Option::None =>
+    "{\"overlay\":true,\"coverOf\":" + cover_of.to_string() + "}"
+  }
+}
+
+/// Builds the overlay window's view tree: a transparent, accessibility-hidden root containing
+/// an absolutely positioned `shader_view` driven by `rect` and `visible`.
+/// Exposed for offscreen GPU pixel verification (`packages/film`).
+pub fn overlay_warp_build_tree(
+  root : view::View,
+  target : ShaderTarget,
+  rect : signals::Signal[(Double, Double, Double, Double)],
+  visible : signals::Signal[Bool],
+) -> Unit {
+  let _ = root.fill().hides(true)
+  let _ = root.show(fn() { visible.get() }, fn(slot : view::View) {
+    let _ = shader_view(slot, target, fit=2)
+    .over_at(fn() {
+      let (x, y, _, _) = rect.get()
+      (Some(x), Some(y), Option::None, Option::None)
+    })
+    .width(fn() { Some(rect.get().2) })
+    .height(fn() { Some(rect.get().3) })
+  })
+}
+
+/// Whether the active host supports opening framework overlay windows and GPU texture mesh warps.
+///
+/// Returns `false` under `host_remote` (embedded surfaces): in that mode, the embedding host
+/// owns window creation and can display a `TextureWarp` + `shader_view` inside its own transparent
+/// surface.
+pub fn overlay_warp_supported() -> Bool {
+  hostapi::windows_in_process() && hostapi::window_overlay_supported() && texture_warp_supported()
+}
+
+/// Whether `OverlayWarp::fullscreen(..., below=...)` is supported on the active host.
+pub fn overlay_warp_below_supported() -> Bool {
+  overlay_warp_supported() && hostapi::window_overlay_below_supported()
+}
+
+/// Number of currently live `OverlayWarp` handles in this process.
+pub fn overlay_warp_live_count() -> Int {
+  overlay_warp_live.length()
+}
+
+/// Live handle to a framework-owned transparent fullscreen overlay window that warps any
+/// `TextureSource` via an internal `TextureWarp`.
+///
+/// Limitations:
+/// - The overlay window is excluded from display capture (invisible in OS screenshots, screen
+///   recordings, and screen sharing).
+/// - `below` z-order is established once at open time and does not follow later re-ordering,
+///   level changes (including `stepDownOnResign`), entering full screen, moving to another Space
+///   or display, minimization, or hiding of the referenced window.
+/// - The overlay window and application windows are separate OS windows with independent frame
+///   cadences; their displayed contents may differ by a frame. An overlay that is `clear()`ed but
+///   not `release()`d still ticks with the app-wide frame cadence; call `release()` when the
+///   effect ends.
+/// - Output targets are allocated at the active rectangle's physical size (`4K` full-screen 8-bit
+///   is ~33 MB plus blur scratch); pass `sample_scale=0.5` for blur-heavy effects.
+/// - Display topology changes (`display_changed`) do not move or resize an open overlay; release
+///   and reopen it instead.
+/// - Closing the overlay window is always deferred to the end of the current frame
+///   (`window_close_deferred`), including on `release()`, `bind()` unmount, and `at_window`/`below`
+///   close; `is_live()` turns `false` immediately on `release()`.
+/// - `set()`, `show()`, `clear()`, and `set_rect()` switch into the overlay window (`as_window`)
+///   and must not be called while another window switch or paint traversal is in progress.
+/// - Opening or closing an overlay window advances the process window-state revision once,
+///   causing reactive readers of window state (`window_focused_id`, `window_visible_of`, etc.)
+///   to re-evaluate once.
+pub struct OverlayWarp {
+  priv id : Int
+  priv wid : Int
+  priv at_wid : Int
+  priv below_wid : Int
+  priv cols : Int
+  priv rows : Int
+  priv sample_scale : Double
+  priv warp : TextureWarp
+  priv rect : signals::Signal[(Double, Double, Double, Double)]
+  priv visible : signals::Signal[Bool]
+  priv gone : signals::Ref[Bool]
+  priv mut phys_w : Int
+  priv mut phys_h : Int
+  priv mut scale : Double
+  priv mut released : Bool
+  priv mut last_source : Option[TextureSource]
+  priv mut last_frame : Option[WarpFrame]
+}
+
+/// Opens a transparent, click-through, non-activating, borderless, capture-excluded fullscreen
+/// overlay window covering `at_window`'s display.
+///
+/// The overlay window is framework-owned: it never appears in `windows_open_here()`,
+/// `window_shows(wid)` returns `None`, `window_tree_of(wid)` returns `None`, and closing it never
+/// invokes `when_window_closed` listeners. It works even when the app has not called
+/// `set_window_tree` (`windows_here() == false`).
+///
+/// Must not be called during paint traversal, window switching, or tree teardown.
+/// Returns `None` if `cols`/`rows` are outside `1..256`, the host lacks support, `below` is
+/// unsupported or invalid, the host refuses to open the overlay window, or tree/target creation
+/// fails.
+pub fn OverlayWarp::fullscreen(
+  at_window? : Int,
+  cols~ : Int = 16,
+  rows~ : Int = 16,
+  below? : Int,
+  sample_scale~ : Double = 1.0,
+  dim~ : WarpDim = WarpDim::Content,
+) -> Option[OverlayWarp] {
+  if cols < 1 || cols > overlay_warp_max_grid || rows < 1 || rows > overlay_warp_max_grid {
+    return Option::None
+  }
+  if !overlay_warp_supported() {
+    return Option::None
+  }
+  let below_wid = match below {
+    Some(b) => {
+      if b < 0 || !overlay_warp_below_supported() {
+        return Option::None
+      }
+      b
+    }
+    Option::None => -1
+  }
+  let target_wid = match at_window {
+    Some(w) => w
+    Option::None => reactive_window_id()
+  }
+  if target_wid < 0 {
+    return Option::None
+  }
+  let clamped_scale = ow_clamp_sample_scale(sample_scale)
+  let (_, _, raw_w, raw_h) = hostapi::screen_full_bounds(target_wid)
+  let init_w = if raw_w > 0.0 { raw_w } else { 800.0 }
+  let init_h = if raw_h > 0.0 { raw_h } else { 600.0 }
+  let host_scale = g().scale
+  let init_scale = if host_scale > 0.0 { host_scale } else { 1.0 }
+  let init_pw = ow_phys_dim(init_w, init_scale, clamped_scale)
+  let init_ph = ow_phys_dim(init_h, init_scale, clamped_scale)
+
+  let id = overlay_warp_next_id.v
+  overlay_warp_next_id.v = id + 1
+
+  let rect_sig : signals::Signal[(Double, Double, Double, Double)] = signals::signal(
+    (0.0, 0.0, init_w, init_h),
+  )
+  let visible_sig : signals::Signal[Bool] = signals::signal(false)
+  let gone_ref : signals::Ref[Bool] = signals::ref_new(false)
+  let warp_ref : signals::Ref[Option[TextureWarp]] = signals::ref_new(Option::None)
+  let ow_ref : signals::Ref[Option[OverlayWarp]] = signals::ref_new(Option::None)
+  let body_ran : signals::Ref[Bool] = signals::ref_new(false)
+
+  let open_json = ow_open_json(target_wid, below)
+  let wid = window_open_framework(
+    open_json,
+    FrameworkWindow::{
+      kind: "overlay_warp",
+      make: fn(root : view::View) {
+        match TextureWarp::new(
+          init_pw,
+          init_ph,
+          scale=init_scale * clamped_scale,
+          cols=cols,
+          rows=rows,
+          dim=dim,
+        ) {
+          Some(tw) => {
+            let bound = tw.bind(root)
+            warp_ref.v = Some(bound)
+            overlay_warp_build_tree(root, bound.target(), rect_sig, visible_sig)
+            let scale_sig = g().scale_sig
+            let size_sig = tree_window_size_sig.v
+            root.reacts(
+              fn() {
+                let sc = scale_sig.get()
+                let (sw, sh) = size_sig.get()
+                (sc, sw, sh)
+              },
+              fn(cur) {
+                let (sc, _, _) = cur
+                match ow_ref.v {
+                  Some(ow) =>
+                  as_window(ow.wid, fn() { ow.sync_scale_here(sc, replay=true) })
+                  Option::None => ()
+                }
+              },
+              at_start=false,
+            )
+          }
+          Option::None => {
+            let _ = root.fill().hides(true)
+          }
+        }
+      },
+      on_gone: fn() {
+        gone_ref.v = true
+        overlay_warp_live.remove(id)
+      },
+    },
+  )
+  if wid <= 0 {
+    return Option::None
+  }
+
+  as_window(wid, fn() { body_ran.v = true })
+
+  if !body_ran.v || gone_ref.v || !windows_framework.contains(wid) {
+    match warp_ref.v {
+      Some(tw) => tw.release()
+      Option::None => ()
+    }
+    overlay_warp_live.remove(id)
+    if windows_beside.contains(wid) {
+      window_close_deferred(wid)
+    }
+    return Option::None
+  }
+  let warp = match warp_ref.v {
+    Some(tw) if tw.is_live() => tw
+    Some(tw) => {
+      tw.release()
+      overlay_warp_live.remove(id)
+      window_close_deferred(wid)
+      return Option::None
+    }
+    Option::None => {
+      overlay_warp_live.remove(id)
+      window_close_deferred(wid)
+      return Option::None
+    }
+  }
+
+  let ow = OverlayWarp::{
+    id,
+    wid,
+    at_wid: target_wid,
+    below_wid,
+    cols,
+    rows,
+    sample_scale: clamped_scale,
+    warp,
+    rect: rect_sig,
+    visible: visible_sig,
+    gone: gone_ref,
+    phys_w: init_pw,
+    phys_h: init_ph,
+    scale: init_scale,
+    released: false,
+    last_source: Option::None,
+    last_frame: Option::None,
+  }
+  ow_ref.v = Some(ow)
+  overlay_warp_live.set(id, ow)
+  Some(ow)
+}
+
+/// The host window id of this overlay window.
+/// Intended only for read-only / capture host APIs that accept a window id (such as display
+/// capture stream ownership or screen bounds queries); this is a framework window, not an
+/// application window. Generic window mutation APIs (show/hide, move/resize, level, click-through,
+/// capture exclusion, front/focus, title) are no-ops on this id.
+pub fn OverlayWarp::window_id(self : OverlayWarp) -> Int {
+  self.wid
+}
+
+pub fn OverlayWarp::cols(self : OverlayWarp) -> Int {
+  self.cols
+}
+
+pub fn OverlayWarp::rows(self : OverlayWarp) -> Int {
+  self.rows
+}
+
+/// Whether the overlay window is still open in the framework window table and its internal
+/// `TextureWarp` is live.
+pub fn OverlayWarp::is_live(self : OverlayWarp) -> Bool {
+  !self.released &&
+  !self.gone.v &&
+  windows_framework.contains(self.wid) &&
+  self.warp.is_live() &&
+  overlay_warp_live.contains(self.id)
+}
+
+fn OverlayWarp::sync_scale_here(self : OverlayWarp, cur_scale : Double, replay~ : Bool = false) -> Unit {
+  if !self.is_live() {
+    return
+  }
+  let sc = if cur_scale > 0.0 { cur_scale } else { self.scale }
+  let (_, _, cw, ch) = signals::untracked(fn() { self.rect.get() })
+  let next_pw = ow_phys_dim(cw, sc, self.sample_scale)
+  let next_ph = ow_phys_dim(ch, sc, self.sample_scale)
+  if cw > 0.0 && ch > 0.0 && (next_pw != self.phys_w || next_ph != self.phys_h || sc != self.scale) {
+    self.scale = sc
+    self.phys_w = next_pw
+    self.phys_h = next_ph
+    self.warp.resize(next_pw, next_ph, scale=sc * self.sample_scale)
+    if replay {
+      let shown = signals::untracked(fn() { self.visible.get() })
+      if shown {
+        match (self.last_source, self.last_frame) {
+          (Some(src), Some(fr)) => {
+            let _ = self.warp.set(src, fr)
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+}
+
+/// Sets the active rectangle (logical points, top-left origin of the overlay window) where the
+/// warped output is displayed. When the physical target dimensions change, resizes the output
+/// target and replays the last frame if one was shown.
+/// Must not be called during another window switch.
+pub fn OverlayWarp::set_rect(
+  self : OverlayWarp,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+) -> Unit {
+  if !self.is_live() {
+    return
+  }
+  if !(x == x && y == y && w == w && h == h) {
+    return
+  }
+  let cw = if w < 0.0 { 0.0 } else { w }
+  let ch = if h < 0.0 { 0.0 } else { h }
+  as_window(self.wid, fn() {
+    if !self.is_live() {
+      return
+    }
+    self.rect.set((x, y, cw, ch))
+    let cur_scale = if g().frame_no > 0 && g().scale > 0.0 { g().scale } else { self.scale }
+    self.sync_scale_here(cur_scale, replay=true)
+    hostapi::request_frame()
+  })
+}
+
+/// Renders `source` through `frame` and displays it in the overlay window.
+/// Does not subscribe to `source`'s revision: call `set` again when `source` updates.
+/// Must not be called during paint traversal or another window switch.
+pub fn OverlayWarp::set(self : OverlayWarp, source : TextureSource, frame : WarpFrame) -> Bool {
+  if !self.is_live() {
+    return false
+  }
+  let mut ok = false
+  as_window(self.wid, fn() {
+    if !self.is_live() {
+      return
+    }
+    if g().frame_no > 0 && g().scale > 0.0 {
+      self.sync_scale_here(g().scale, replay=false)
+    }
+    if self.warp.set(source, frame) {
+      self.last_source = Some(source)
+      self.last_frame = Some(frame)
+      self.visible.set(true)
+      ok = true
+    }
+  })
+  ok
+}
+
+/// Displays `source` with an identity grid, zero blur, zero dim, and full opacity.
+pub fn OverlayWarp::show(self : OverlayWarp, source : TextureSource) -> Bool {
+  self.set(source, WarpFrame::new(WarpGrid::identity(self.cols, self.rows)))
+}
+
+/// Clears the overlay window to fully transparent without releasing the handle.
+pub fn OverlayWarp::clear(self : OverlayWarp) -> Unit {
+  if !self.is_live() {
+    return
+  }
+  as_window(self.wid, fn() {
+    if !self.is_live() {
+      return
+    }
+    self.visible.set(false)
+    self.last_source = Option::None
+    self.last_frame = Option::None
+    hostapi::request_frame()
+  })
+}
+
+/// Releases the internal `TextureWarp` synchronously, marks this handle dead, and schedules
+/// closing the overlay window at the end of the current frame (`window_close_deferred`).
+/// Idempotent.
+pub fn OverlayWarp::release(self : OverlayWarp) -> Unit {
+  if self.released {
+    return
+  }
+  self.released = true
+  overlay_warp_live.remove(self.id)
+  self.last_source = Option::None
+  self.last_frame = Option::None
+  self.visible.set(false)
+  self.warp.release()
+  window_close_deferred(self.wid)
+}
+
+/// Binds this overlay's lifetime to `v`: releases automatically when `v` unmounts (`View::owns`).
+/// If `v` is already unmounted, releases immediately.
+pub fn OverlayWarp::bind(self : OverlayWarp, v : view::View) -> OverlayWarp {
+  if self.released {
+    return self
+  }
+  if !v.alive() {
+    self.release()
+    return self
+  }
+  v.owns(fn() { self.release() })
+  self
+}
+
+/// Releases all live `OverlayWarp` handles (called on `reset_globals` and `Tester::end_run`).
+pub fn overlay_warp_clear_all() -> Unit {
+  if overlay_warp_live.is_empty() {
+    return
+  }
+  let items : Array[OverlayWarp] = Array::with_capacity(overlay_warp_live.length())
+  for i in 0..<overlay_warp_live.slot_len() {
+    if overlay_warp_live.slot_live(i) {
+      items.push(overlay_warp_live.slot_val(i))
+    }
+  }
+  overlay_warp_live.clear()
+  for ow in items {
+    if !ow.released {
+      ow.released = true
+      ow.last_source = Option::None
+      ow.last_frame = Option::None
+      ow.visible.set(false)
+      ow.warp.release()
+    }
+  }
+}
+
+/// Releases live `OverlayWarp` handles associated with window `wid` (`at_window == wid`,
+/// `below == wid`, or the overlay window itself), called on `window_gone` / `window_close_inner`.
+fn overlay_warp_clear_window(wid : Int) -> Unit {
+  if overlay_warp_live.is_empty() {
+    return
+  }
+  let items : Array[OverlayWarp] = Array::with_capacity(overlay_warp_live.length())
+  for i in 0..<overlay_warp_live.slot_len() {
+    if overlay_warp_live.slot_live(i) {
+      let ow = overlay_warp_live.slot_val(i)
+      if ow.at_wid == wid || ow.below_wid == wid || ow.wid == wid {
+        items.push(ow)
+      }
+    }
+  }
+  for ow in items {
+    ow.release()
+  }
+}

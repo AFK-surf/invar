@@ -3825,6 +3825,15 @@ let window_slots : collections::OrderedMap[Int, Array[() -> Unit]] = collections
 // invar-process-global: process-wide window registry and switcher state
 let windows_beside : collections::OrderedMap[Int, String] = collections::ordered_map_new()
 
+struct FrameworkWindow {
+  kind : String
+  make : (view::View) -> Unit
+  on_gone : () -> Unit
+}
+
+// invar-process-global: framework-owned secondary windows (filtered from app-visible APIs)
+let windows_framework : collections::OrderedMap[Int, FrameworkWindow] = collections::ordered_map_new()
+
 // Whether a window beside the first has been open in this run (window_slots.pion in_host_window): once one has, what
 // the host hands is always asked which window it is of, a window closed meanwhile no more taken for the first's.
 // invar-process-global: process-wide window registry and switcher state

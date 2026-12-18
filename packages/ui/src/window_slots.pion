@@ -103,15 +103,35 @@ pub fn windows_open_here() -> Array[(Int, String)] {
   let out : Array[(Int, String)] = Array::with_capacity(windows_beside.length())
   for slot_index in 0..<windows_beside.slot_len() {
     guard windows_beside.slot_live(slot_index) else { continue }
-    out.push((windows_beside.slot_key(slot_index), windows_beside.slot_val(slot_index)))
+    let wid = windows_beside.slot_key(slot_index)
+    if windows_framework.contains(wid) {
+      continue
+    }
+    out.push((wid, windows_beside.slot_val(slot_index)))
   }
   collections::arr_sort_by_key(out, fn(w) { w.0 })
   out
 }
 
 ///|
+/// All secondary window ids open beside the first (including framework-owned windows), oldest first.
+fn windows_all_beside_ids() -> Array[Int] {
+  if windows_beside.is_empty() { return [] }
+  let out : Array[Int] = Array::with_capacity(windows_beside.length())
+  for slot_index in 0..<windows_beside.slot_len() {
+    guard windows_beside.slot_live(slot_index) else { continue }
+    out.push(windows_beside.slot_key(slot_index))
+  }
+  collections::arr_sort_by_key(out, fn(id) { id })
+  out
+}
+
+///|
 /// What window `wid` beside the first shows, while it is open.
 pub fn window_shows(wid : Int) -> Option[String] {
+  if windows_framework.contains(wid) {
+    return Option::None
+  }
   windows_beside.get(wid)
 }
 
@@ -151,6 +171,48 @@ fn window_open_register(open_arg : String, shows : String, caller : String) -> I
     window_clear_ids.set(wid, true)
   }
   windows_beside.set(wid, shows)
+  windows_ever_beside.v = true
+  window_state_opened(wid)
+  wid
+}
+
+fn framework_window_notify_gone(wid : Int) -> Bool {
+  match windows_framework.get(wid) {
+    Some(fw) => {
+      windows_framework.remove(wid)
+      (fw.on_gone)()
+      true
+    }
+    None => false
+  }
+}
+
+fn window_open_framework(open_arg : String, fw : FrameworkWindow) -> Int {
+  match window_lifecycle_guard_error("window_open_framework") {
+    Some(msg) => {
+      let _ : Unit = halt::saying(msg)
+    }
+    None => ()
+  }
+  guard hostapi::windows_in_process() else { return 0 }
+  let open_epoch = ui_ctx_epoch.v
+  let wid = hostapi::window_open_id(open_arg)
+  if wid <= 0 {
+    return 0
+  }
+  if ui_ctx_epoch.v != open_epoch {
+    windows_ever_beside.v = true
+    hostapi::window_close_id(wid)
+    return 0
+  }
+  windows_framework.set(wid, fw)
+  window_open_seq.v = window_open_seq.v + 1
+  let open_gen = window_open_seq.v
+  window_live_gen[wid] = open_gen
+  if window_open_arg_clear(open_arg) {
+    window_clear_ids.set(wid, true)
+  }
+  windows_beside.set(wid, "")
   windows_ever_beside.v = true
   window_state_opened(wid)
   wid
@@ -295,6 +357,9 @@ fn window_open_arg_clear(open_arg : String) -> Bool {
   }
   match codec::parse_json(open_arg) {
     Ok(.Object(o)) => {
+      if o.get("overlay") is Some(.True) {
+        return true
+      }
       let clear = match o.get("clear") {
         Some(.True) => true
         Some(.False) => false
@@ -554,13 +619,16 @@ pub fn in_view_window(v : view::View, f : () -> Unit) -> Unit {
 /// The globals made to hold window `wid`'s state (window_put_in), its tree made where it is a window not met before.
 fn window_use(wid : Int) -> Unit {
   if window_put_in(wid) {
-    match (window_tree_maker.v, windows_beside.get(wid)) {
-      (Some(make), Some(what)) if wid > 0 =>
-      match window_tree_around.v {
-        Some(around) => set_view_app(make(wid, what), around=around)
-        Option::None => set_view_app(make(wid, what))
+    match windows_framework.get(wid) {
+      Some(fw) if wid > 0 => set_view_app(fw.make)
+      _ => match (window_tree_maker.v, windows_beside.get(wid)) {
+        (Some(make), Some(what)) if wid > 0 =>
+        match window_tree_around.v {
+          Some(around) => set_view_app(make(wid, what), around=around)
+          Option::None => set_view_app(make(wid, what))
+        }
+        _ => ()
       }
-      _ => ()
     }
     match view_app.v {
       Some(t) if wid > 0 => window_tree_register(wid, t)
@@ -617,6 +685,7 @@ fn window_put_in(wid : Int) -> Bool {
 /// the first window in place, and who asked told.
 fn window_gone(wid : Int) -> Unit {
   guard wid > 0 && windows_beside.contains(wid) else { return }
+  let is_framework = windows_framework.contains(wid)
   let back = window_now.now
   if window_slots.contains(wid) || back == wid {
     window_put_in(wid)
@@ -659,6 +728,7 @@ fn window_gone(wid : Int) -> Unit {
   midi_clear_window(wid)
   backdrop_warp_clear_window(wid)
   texture_warp_clear_window(wid)
+  overlay_warp_clear_window(wid)
   // (a scripted run acting in it acts in the first from now on)
   match driver.v {
     Some(d) if d.wid == wid => d.wid = 0
@@ -667,8 +737,11 @@ fn window_gone(wid : Int) -> Unit {
   if back != wid && back != 0 {
     window_put_in(back) |> ignore
   }
-  for f in window_closed_tell.copy() {
-    f(wid)
+  let _ = framework_window_notify_gone(wid)
+  if !is_framework {
+    for f in window_closed_tell.copy() {
+      f(wid)
+    }
   }
 }
 

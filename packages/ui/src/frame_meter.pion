@@ -322,6 +322,9 @@ fn frame_work_closed(t : Option[view::Tree]) -> Unit {
     return
   }
   let wid = window_now.now
+  if windows_framework.contains(wid) {
+    return
+  }
   let hz = hostapi::display_hz()
   let period = if hz > 0.0 { 1000.0 / hz } else { 0.0 }
   if period > 0.0 && fw_periods.get(wid) != Some(period) {

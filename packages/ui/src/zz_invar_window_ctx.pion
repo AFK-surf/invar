@@ -539,6 +539,7 @@ fn build_secondary_tree_here(
   open_gen : Int,
   make_for : (Int, String) -> (view::View) -> Unit,
   what : String,
+  around : Option[(Ctx) -> Unit],
 ) -> Bool {
   let open_epoch = ui_ctx_epoch.v
   let closed_during_open : signals::Ref[Bool] = signals::ref_new(false)
@@ -549,7 +550,7 @@ fn build_secondary_tree_here(
   let mut failed = false
   // (the first window's default theme, the system's light or dark, set before the app's maker runs: what it sets
   // itself (set_tree_theme) takes its place)
-  if window_tree_around.v is Option::None {
+  if around is Option::None {
     install_default_tree_theme_provider()
   }
   let builder = make_for(wid, what)
@@ -605,11 +606,11 @@ fn build_secondary_tree_here(
         if opening_off() {
           failed = true
         } else {
-          g_view.v = (match window_tree_around.v {
+          g_view.v = (match around {
             Some(f) => f
             Option::None => old_frame
           })
-          old_around.v = window_tree_around.v is Some(_)
+          old_around.v = around is Some(_)
         }
       }
     }
@@ -638,6 +639,8 @@ fn build_secondary_tree_here(
       windows_beside.remove(wid)
       window_state_closed(wid)
       collections::ordered_map_let_go(window_slots, wid)
+      // Unreachable today (closed_during_open writers end or invalidate window_live_gen), kept as a symmetric guard.
+      let _ = framework_window_notify_gone(wid)
     }
     if open_gen > 0 {
       evict_window_instance(open_gen)
@@ -774,13 +777,20 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
       window_switching.v = false
       let mut built_ok = true
       if wid > 0 && !target_is_disposing && window_trees.get(wid) is None && window_gen_is(wid, target_gen) {
-        match (window_tree_maker.v, windows_beside.get(wid)) {
-          (Some(make_for), Some(what)) => {
+        match windows_framework.get(wid) {
+          Some(fw) => {
             if !window_is_building(wid, target_gen) {
-              built_ok = build_secondary_tree_here(wid, target_gen, make_for, what)
+              built_ok = build_secondary_tree_here(wid, target_gen, fn(_w, _what) { fw.make }, "", Option::None)
             }
           }
-          _ => ()
+          None => match (window_tree_maker.v, windows_beside.get(wid)) {
+            (Some(make_for), Some(what)) => {
+              if !window_is_building(wid, target_gen) {
+                built_ok = build_secondary_tree_here(wid, target_gen, make_for, what, window_tree_around.v)
+              }
+            }
+            _ => ()
+          }
         }
       }
       if ui_ctx_epoch.v != entered_epoch {
@@ -1109,6 +1119,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   if wid <= 0 {
     return
   }
+  let is_framework = windows_framework.contains(wid)
   let mut caller_gen : Option[Int] = None
   match logical_window_now.v {
     Some((cw, cg, _)) => if cw == wid && cg > 0 { caller_gen = Some(cg) }
@@ -1254,6 +1265,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   midi_clear_window(wid)
   backdrop_warp_clear_window(wid)
   texture_warp_clear_window(wid)
+  overlay_warp_clear_window(wid)
   if tree_opt is Some(_) && !frame_running.v {
     runtime_trim()
   }
@@ -1261,9 +1273,12 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
     hostapi::window_close_id(wid)
   }
   if ui_ctx_epoch.v == close_epoch {
-    let listeners = window_closed_tell.copy()
-    for f in listeners {
-      f(wid)
+    let _ = framework_window_notify_gone(wid)
+    if !is_framework {
+      let listeners = window_closed_tell.copy()
+      for f in listeners {
+        f(wid)
+      }
     }
   }
 }
@@ -1379,6 +1394,13 @@ fn windows_reset_checked() -> Bool {
     window_switching.v = false
   }
   let restore0 = if was_secondary { window_slots.get(0) } else { None }
+  let fw_gone_cbs : Array[() -> Unit] = Array::with_capacity(windows_framework.length())
+  for i in 0..<windows_framework.slot_len() {
+    if windows_framework.slot_live(i) {
+      fw_gone_cbs.push(windows_framework.slot_val(i).on_gone)
+    }
+  }
+  windows_framework.clear()
   windows_beside.clear()
   window_id_by_tree.clear()
   match window_zero_tree.v {
@@ -1429,6 +1451,9 @@ fn windows_reset_checked() -> Bool {
   }
   window_title_said.v = ""
   tree_window_size_sig.v.set((0.0, 0.0))
+  for cb in fw_gone_cbs {
+    cb()
+  }
   if ui_ctx_epoch.v != my_epoch {
     return false
   }
@@ -1439,6 +1464,7 @@ fn windows_has_any_active_state() -> Bool {
   window_now.now != 0 ||
   window_active_gen.v != 0 ||
   windows_beside.length() > 0 ||
+  windows_framework.length() > 0 ||
   window_trees.length() > 0 ||
   window_slots.length() > 0 ||
   window_live_gen.length() > 0 ||
@@ -1449,6 +1475,8 @@ fn windows_has_any_active_state() -> Bool {
 pub fn window_tree_of(wid : Int) -> Option[view::Tree] {
   if wid == 0 {
     window_zero_tree.v
+  } else if windows_framework.contains(wid) {
+    Option::None
   } else {
     window_trees.get(wid)
   }

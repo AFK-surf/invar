@@ -547,6 +547,34 @@ pub fn Tester::set_window_level_supported(self : Tester, supported : Bool) -> Un
 }
 
 ///|
+/// Configure whether the fake host supports framework overlay windows (`hostapi::window_overlay_supported`).
+pub fn Tester::set_window_overlay_supported(self : Tester, supported : Bool) -> Unit {
+  self.fake.overlay_supported = supported
+  self.fake.wants = true
+}
+
+///|
+/// Configure whether the fake host supports ordering framework overlay windows below another window
+/// (`hostapi::window_overlay_below_supported`).
+pub fn Tester::set_window_overlay_below_supported(self : Tester, supported : Bool) -> Unit {
+  self.fake.overlay_below_supported = supported
+  self.fake.wants = true
+}
+
+///|
+/// Force the next overlay `window_open_id` call on the fake host to fail and return `0`.
+pub fn Tester::set_next_overlay_open_fail(self : Tester, fail : Bool) -> Unit {
+  self.fake.overlay_fail_next = fail
+  self.fake.wants = true
+}
+
+///|
+/// All raw JSON strings passed to `window_open_id` on this fake host, oldest first.
+pub fn Tester::window_open_jsons(self : Tester) -> Array[String] {
+  self.fake.window_open_jsons.copy()
+}
+
+///|
 /// Configure whether the fake host advertises native window backdrop material support (`hostapi::window_backdrop_supported`).
 pub fn Tester::set_window_backdrop_supported(self : Tester, supported : Bool) -> Unit {
   self.fake.backdrop_supported = supported

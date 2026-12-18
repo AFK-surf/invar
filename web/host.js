@@ -19445,6 +19445,7 @@ void main() {
         if (v && typeof v === 'object') spec = v;
       } catch (e) { /* not JSON: what it shows, said to the app alone */ }
     }
+    if (spec && spec.overlay === true) return 0;
     const num = (v) => (typeof v === 'number' && v > 0 && Number.isFinite(v) ? Math.round(v) : 0);
     const role = typeof spec.role === 'string' ? spec.role : '';
     const kept = role ? rolesKept.get(role) : null;

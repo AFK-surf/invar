@@ -20,10 +20,33 @@ pub fn Tester::set_window_beside_size(self : Tester, wid : Int, w : Double, h : 
 }
 
 ///|
+/// The backing scale factor window `wid` of the run is drawn at (the primary window's scale unless said), from its next frame.
+pub fn Tester::set_window_beside_scale(self : Tester, wid : Int, scale : Double) -> Unit {
+  if scale > 0.0 {
+    self.fake.window_scales.set(wid, scale)
+    self.fake.wants = true
+  }
+}
+
+///|
 /// The windows of the run open beside the first, by their ids, oldest first, and what each shows.
 pub fn Tester::windows_beside(self : Tester) -> Array[(Int, String)] {
   ignore(self)
   windows_open_here()
+}
+
+///|
+/// The framework-owned windows of the run open beside the first, by their ids, oldest first, and each window's kind.
+pub fn Tester::windows_framework(self : Tester) -> Array[(Int, String)] {
+  ignore(self)
+  if windows_framework.is_empty() { return [] }
+  let out : Array[(Int, String)] = Array::with_capacity(windows_framework.length())
+  for i in 0..<windows_framework.slot_len() {
+    guard windows_framework.slot_live(i) else { continue }
+    out.push((windows_framework.slot_key(i), windows_framework.slot_val(i).kind))
+  }
+  collections::arr_sort_by_key(out, fn(w) { w.0 })
+  out
 }
 
 ///|
@@ -66,12 +89,12 @@ pub fn Tester::window_ids_closed(self : Tester) -> Array[Int] {
 /// After the first window's frame of frame_shown_at's: each window of the run beside it drawn at the same moment, as
 /// the host draws it, its state in place for it.
 fn Tester::frames_beside(self : Tester, now : Double, shown : Double) -> Unit {
-  for w in windows_open_here() {
-    let (wid, _) = w
+  for wid in windows_all_beside_ids() {
     let (ww, wh) = self.fake.window_sizes.get(wid).unwrap_or((480.0, 720.0))
+    let sc = self.fake.window_scales.get(wid).unwrap_or(self.fake.scale)
     let back = self.fake.window_at
     self.fake.window_at = wid
-    as_window(wid, fn() { on_frame(ww, wh, self.fake.scale, if shown > now { shown } else { now }) })
+    as_window(wid, fn() { on_frame(ww, wh, sc, if shown > now { shown } else { now }) })
     self.fake.window_at = back
   }
 }
