@@ -1,0 +1,226 @@
+// Square clip edges inside the 0.05 px band: the division bound (shift_clip_edge_exact) against every host's
+// `(k + 0.5) / u_scale < clip` discard, on whole pixel moves at 1, 2, 2.75, 3, 3.25 and 3.5.
+
+let seh_scales : Array[Double] = [1.0, 2.0, 2.75, 3.0, 3.25, 3.5]
+
+fn seh_check(ok : Bool, msg : String) -> Unit {
+  if !ok { halt::saying(msg, loc="scroll_shift_exact_hard_test.pion") }
+}
+
+// A square clip edge moved from `old_f` to `new_f` by `pixels`, as shift_fits_scalars asks it (`clip`) or as a glyph's
+// quad edge is asked (span_shift: not `clip`).
+fn seh_fits(old_f : Float, new_f : Float, scale : Double, pixels : Double, clip~ : Bool = true) -> Bool {
+  let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+  shift_coord_fits(f0, old_f, new_f, pixels / scale, pixels, scale, exact, true, clip=clip)
+}
+
+// The Float32 point nearest `px` pixels at `scale`.
+fn seh_at(px : Double, scale : Double) -> Float {
+  (px / scale).to_float()
+}
+
+// `x` taken `n` Float32 steps away from zero (towards it for negative `n`).
+fn seh_step(x : Float, n : Int) -> Float {
+  Float::from_bits(x.reinterpret_as_int() + n)
+}
+
+fn seh_ulp(q : Double) -> Double {
+  let f = q.to_float()
+  (Float::from_bits(f.reinterpret_as_int() + 1).to_double() - f.to_double()).abs()
+}
+
+// Whether a host keeps pixel `j` against left edge `c` at `scale`, for any quotient within 2.5 ulp of
+// (j + 0.5) / scale: 1 kept, 0 discarded, -1 either.
+fn seh_kept(j : Int, c : Float, scale : Double) -> Int {
+  let q = (j.to_double() + 0.5) / scale
+  let err = 2.5 * seh_ulp(q) + q.abs() * 1.0e-15
+  let cc = c.to_double()
+  if q + err < cc { 0 } else if q - err >= cc { 1 } else { -1 }
+}
+
+test "scroll_shift exact hard: edges within the 0.05 px band but clear of the division bound shift" {
+  for scale in seh_scales {
+    for k in [-1201, -38, 0, 7, 423, 1999] {
+      // (dyadic offsets: Float32-exact at 1x and 2x, so the header's whole-pixel move adds no drift)
+      for d in [0.03125, 0.0078125, 0.0009765625, 0.0001220703125, -0.0001220703125, -0.0009765625, -0.0078125, -0.03125] {
+        for p in [1.0, 13.0, -13.0, 39.0] {
+          let base = k.to_double() + 0.5 + d
+          let old_f = seh_at(base, scale)
+          let new_f = (old_f.to_double() + p / scale).to_float()
+          let a = old_f.to_double() * scale
+          let b = new_f.to_double() * scale
+          // (Float32 rounding of the points may leave the edge on the other side of a middle or nearer it)
+          if (b + 0.5).floor() - (a + 0.5).floor() != p { continue }
+          let room = dmin((a - a.floor() - 0.5).abs() / (a.abs() + 1.0), (b - b.floor() - 0.5).abs() / (b.abs() + 1.0))
+          if room <= 2.0 * shift_div_slack { continue }
+          let msg = "scale=\{scale} k=\{k} d=\{d} p=\{p}"
+          seh_check(seh_fits(old_f, new_f, scale, p), "square clip edge clear of the bound must shift: " + msg)
+          // A glyph's or a tile's quad edge (span_shift) keeps the 0.05 px band: rasterizer snapping, not a division.
+          seh_check(!seh_fits(old_f, new_f, scale, p, clip=false), "quad edge inside the band must not shift: " + msg)
+        }
+      }
+    }
+  }
+}
+
+test "scroll_shift exact hard: edges on a middle, within 8 ulp of it, or past the bound reject" {
+  for scale in seh_scales {
+    for k in [-1677, -769, -1, 0, 11, 16, 423, 2499] {
+      for p in [1.0, 3.0, 13.0, -13.0, 40.0] {
+        let mid_old = seh_at(k.to_double() + 0.5, scale)
+        let mid_new = seh_at(k.to_double() + 0.5 + p, scale)
+        // (8 ulp of the point is at most half the bound: 16 x 2^-23 of |x| + 1 pixels)
+        for n in [0, 1, -1, 2, -2, 4, -4, 8, -8] {
+          let old_f = seh_step(mid_old, n)
+          for e in [0, 1, -1, n] {
+            let new_f = seh_step(mid_new, e)
+            seh_check(!seh_fits(old_f, new_f, scale, p), "scale=\{scale} k=\{k} p=\{p} ulp=\{n},\{e} must reject")
+          }
+        }
+      }
+    }
+  }
+  // Equal Float32 products, an exact Double shift and the rounding rule all hold, yet a correctly rounded quotient
+  // discards pixel 11 at 3.5384617 and keeps pixel 24 at 7.5384617.
+  let old_f = Float::from_bits(0x40627628)
+  let new_f = Float::from_bits(0x40f13b14)
+  let sf = 3.25f
+  seh_check((old_f * sf).to_double() + 13.0 == (new_f * sf).to_double(), "equal Float32 products")
+  seh_check(old_f.to_double() * 3.25 + 13.0 == new_f.to_double() * 3.25, "exact Double shift")
+  seh_check((11.5f / sf) < old_f && !(24.5f / sf < new_f), "pixel 11 cut, pixel 24 kept")
+  seh_check(!seh_fits(old_f, new_f, 3.25, 13.0), "3.25 counterexample must reject")
+  seh_check(!seh_fits(new_f, old_f, 3.25, -13.0), "3.25 counterexample reversed must reject")
+  // 0.01 px off a middle, but on the wrong side of the move
+  seh_check(!seh_fits(seh_at(423.51, 3.25), seh_at(435.49, 3.25), 3.25, 13.0), "12 px for 13 must reject")
+  // A scale the hosts cannot hold in Float32 never uses the bound
+  let odd = 3.077
+  seh_check(!seh_fits(seh_at(423.51, odd), seh_at(436.51, odd), odd, 13.0), "non-Float32 scale must reject")
+  // Far out the bound passes the band: 0.01 px at 2^22 px
+  seh_check(!seh_fits(seh_at(4194304.51, 1.0), seh_at(4194317.51, 1.0), 1.0, 13.0), "far edge must reject")
+}
+
+test "scroll_shift exact hard: non-finite edges and products never shift" {
+  let nan = Float::from_bits(0x7fc00000)
+  let inf = Float::from_bits(0x7f800000)
+  let big = Float::from_bits(0x7f7fffff)
+  for scale in seh_scales {
+    let ok = seh_at(423.51, scale)
+    for bad in [nan, inf, -inf] {
+      seh_check(!seh_fits(bad, ok, scale, 13.0) && !seh_fits(ok, bad, scale, 13.0) && !seh_fits(bad, bad, scale, 0.0), "non-finite edge at \{scale}")
+      seh_check(!shift_clip_edge_exact(bad, ok, scale, 13.0) && !shift_clip_edge_exact(ok, bad, scale, 13.0), "non-finite exact at \{scale}")
+    }
+    seh_check(!shift_clip_edge_exact(big, big, scale, 0.0), "largest Float32 at \{scale}")
+  }
+}
+
+test "scroll_shift exact hard: accepted edges keep the same pixels under any quotient within 2.5 ulp" {
+  let mut accepted = 0
+  let mut in_band = 0
+  for scale in seh_scales {
+    let mut k = -2101
+    while k < 4200 {
+      let mid = seh_at(k.to_double() + 0.5, scale)
+      for n in [1, -1, 17, -17, 64, -64, 300, -300, 3000, -3000, 30000, -30000] {
+        let old_f = seh_step(mid, n)
+        for p in [1, 13, -13, 40, 325] {
+          let shifted = (old_f.to_double() + p.to_double() / scale).to_float()
+          for e in [0, 1, -1, 5] {
+            let new_f = seh_step(shifted, e)
+            if !seh_fits(old_f, new_f, scale, p.to_double()) { continue }
+            accepted += 1
+            let a = old_f.to_double() * scale
+            if (a - a.floor() - 0.5).abs() <= 0.05 { in_band += 1 }
+            let mut j = k - 2
+            while j <= k + 2 {
+              let u = seh_kept(j, old_f, scale)
+              let v = seh_kept(j + p, new_f, scale)
+              seh_check(u >= 0 && u == v, "scale=\{scale} k=\{k} ulp=\{n} p=\{p} e=\{e} pixel \{j}: \{u} vs \{v}")
+              j += 1
+            }
+          }
+        }
+      }
+      k += 37
+    }
+  }
+  seh_check(in_band > 1000, "the bound must admit edges inside the band: \{in_band} of \{accepted}")
+}
+
+// A row whose own square clip's top (y0, moving with its header: moves bit 2) sits `off` px from a pixel's middle at
+// `scale`, its header moved up by `px` whole pixels.
+fn seh_row_shift(scale : Double, k : Int, off : Double, px : Double) -> Bool {
+  let d = Damage::new()
+  let row = FixedArray::make(64, Float::from_int(0))
+  ss_rect(row, 0, 10.0, 100.0, 65.0, 60.0)
+  row[18] = 100.0
+  row[19] = 200.0
+  row[17] = seh_at(k.to_double() + 0.5 + off, scale)
+  d.group_set(124, row, 1, moves=FixedArray::make(1, 2))
+  let f = FixedArray::make(64, Float::from_int(0))
+  ss_head(f, 0, 124, 1, 0.0, 0.0, 0.0, 0.0, 100.0, 200.0)
+  let _ = d.next(f, 1, 100.0, 200.0, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f[1] = (-px / scale).to_float()
+  let _ = d.next(f, 1, 100.0, 200.0, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  d.shift() is Some(_)
+}
+
+test "scroll_shift exact hard: a moving square clip 0.01 px off a middle shifts at 3.25, one on it does not" {
+  // 423.5 px at 3.25 is 130.31 pt; the header moves up 39 px (12 pt)
+  seh_check(seh_row_shift(3.25, 423, 0.06, 39.0), "control: outside the band shifts")
+  seh_check(seh_row_shift(3.25, 423, 0.01, 39.0), "0.01 px below the band edge shifts")
+  seh_check(seh_row_shift(3.25, 423, -0.01, 39.0), "0.01 px above the middle shifts")
+  seh_check(seh_row_shift(3.0, 390, 0.01, 36.0), "3x: 0.01 px off a middle shifts")
+  seh_check(seh_row_shift(2.75, 357, -0.002, 33.0), "2.75x: 0.002 px off a middle shifts")
+  seh_check(!seh_row_shift(3.25, 423, 0.0, 39.0), "on the middle never shifts")
+  seh_check(!seh_row_shift(3.0, 390, 0.0, 36.0), "3x on the middle never shifts")
+}
+
+// One loose unit of a span (a box, or `kind` 1 a glyph) at `y` points with its square clip's top at `clip_y0`, moved up
+// `px` whole pixels at `scale` (top and foot of the clip with it); `rounded`: its rounded inner clip (60..63, radii
+// 24..27) carries that top instead, the square clip's then at the unit's own top.
+fn seh_span_fits(scale : Double, y : Double, clip_y0 : Double, px : Double, kind~ : Int = 0, rounded~ : Bool = false) -> Bool {
+  let d = -px / scale
+  let prev = FixedArray::make(inst_size, f0)
+  let inst = FixedArray::make(inst_size, f0)
+  for a in [prev, inst] {
+    let moved = if physical_equal(a, inst) { d } else { 0.0 }
+    ss_rect(a, 0, 10.0, (y.to_float().to_double() + moved), 65.0, 60.0)
+    a[5] = Float::from_int(kind)
+    a[17] = if rounded { (y.to_float().to_double() + moved).to_float() } else { (clip_y0.to_float().to_double() + moved).to_float() }
+    a[19] = (500.0 + moved).to_float()
+    if rounded {
+      for j in 0..<4 { a[24 + j] = 4.0f }
+      a[60] = 0.0f
+      a[61] = (clip_y0.to_float().to_double() + moved).to_float()
+      a[62] = 400.0f
+      a[63] = (500.0 + moved).to_float()
+    }
+  }
+  let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+  let clean = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  span_loose_fits(prev, 0, inst, 0, clean, 0.0, d, 0.0, -px, scale, exact, ShiftKeep::new())
+}
+
+test "scroll_shift exact hard: a span unit's square clip 0.01 px off a middle shifts at 3.25, a rounded clip or glyph edge there does not" {
+  // 100 pt = 325 px; the clip's top 0.01 px off pixel 423's middle; moved up 39 px (12 pt)
+  let off = seh_at(423.51, 3.25).to_double()
+  let on = seh_at(423.5, 3.25).to_double()
+  seh_check(seh_span_fits(3.25, 100.0, seh_at(423.56, 3.25).to_double(), 39.0), "control: outside the band shifts")
+  seh_check(seh_span_fits(3.25, 100.0, off, 39.0), "square clip 0.01 px off a middle shifts")
+  seh_check(seh_span_fits(3.25, 100.0, seh_at(423.49, 3.25).to_double(), 39.0), "square clip 0.01 px before a middle shifts")
+  seh_check(!seh_span_fits(3.25, 100.0, on, 39.0), "square clip on a middle never shifts")
+  seh_check(!seh_span_fits(3.25, 100.0, off, 39.0, rounded=true), "rounded clip (60) 0.01 px off a middle keeps the band")
+  seh_check(seh_span_fits(3.25, 100.0, seh_at(423.56, 3.25).to_double(), 39.0, rounded=true), "control: rounded clip outside the band shifts")
+  // a glyph whose top is 0.01 px off a middle: its quad's edge keeps the band
+  seh_check(!seh_span_fits(3.25, off, 200.0, 39.0, kind=1), "glyph edge 0.01 px off a middle keeps the band")
+  seh_check(seh_span_fits(3.25, seh_at(423.56, 3.25).to_double(), 200.0, 39.0, kind=1), "control: glyph edge outside the band shifts")
+}
+
+test "scroll_shift exact hard: scales and edges outside normal Float32 range never take the bound" {
+  let big = 1.7014118346046923e38 // 2^127
+  seh_check(!shift_clip_edge_exact(1.0f, 2.0f, big, big), "2^127 scale")
+  seh_check(!shift_clip_edge_exact(1.0f, 2.0f, 1.0e-4, 1.0e-4), "tiny scale")
+  seh_check(!shift_clip_edge_exact(Float::from_bits(1), Float::from_bits(2), 1.0, 0.0), "subnormal edges")
+  seh_check(!shift_clip_edge_exact(Float::from_double(1.0e16), Float::from_double(1.0e16), 1.0, 0.0), "huge edges")
+  seh_check(shift_clip_edge_exact(seh_at(423.51, 3.25), (seh_at(423.51, 3.25).to_double() + 4.0).to_float(), 3.25, 13.0), "control")
+}

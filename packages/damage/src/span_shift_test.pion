@@ -953,7 +953,8 @@ test "span shift: an ambiguous shared clip is checked against each uncut footpri
     let frame = fn(off : Double) {
       let f = SpFrame::new()
       for x in [2.0, 8.0] { let _ = f.put(0, x, 40.0 + off, 4.0, 12.0, 0.2, win) }
-      let clip = (0.0, 0.0, 380.0, 694.484863 + (if scale == 2.0 { 0.0 } else { off }))
+      // (its foot on a pixel's middle at 1x and 3x: no moving edge proves it, only each footprint)
+      let clip = (0.0, 0.0, 380.0, 694.5 + (if scale == 2.0 { 0.0 } else { off }))
       let _ = f.put(0, 18.0, 140.67 + off, 344.0, 459.81, 0.25, clip)
       for h in [48.0, 34.0] {
         let _ = f.put(0, 18.0, 660.0 + off, 344.0, h, 0.5, clip)

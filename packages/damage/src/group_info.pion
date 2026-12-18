@@ -552,6 +552,8 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
   shift_dedup_sorted(fixed.py)
   shift_dedup_sorted(fixed.mx)
   shift_dedup_sorted(fixed.my)
+  shift_dedup_sorted(fixed.hx)
+  shift_dedup_sorted(fixed.hy)
   let mut band_nums = 0L
   for b in bands {
     band_nums += 4L * (if b.n > 0 { b.n } else { 0 }).to_int64()

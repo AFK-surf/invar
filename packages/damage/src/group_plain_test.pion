@@ -48,6 +48,8 @@ fn check_plain_group(inst : FixedArray[Float], n : Int, moves : FixedArray[Int])
   check_shift_coords(x.py, y.py)
   check_shift_coords(x.mx, y.mx)
   check_shift_coords(x.my, y.my)
+  check_shift_coords(x.hx, y.hx)
+  check_shift_coords(x.hy, y.hy)
 }
 
 test "plain group matches scalar notes across ordered and mixed coordinates" {
