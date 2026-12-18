@@ -885,6 +885,10 @@ fn Damage::span_find_cut(
   // where it went too)
   self.span_changes(prev, seg_old, n_old, head, lo_old, inst, seg, count, head, lo_new, true, clean, dx, dy, window)
   self.span_changes(prev, seg_old, n_old, hi_old, end_old, inst, seg, count, hi_new, end_new, false, clean, dx, dy, window)
+  let mut panel_old = -1
+  let mut panel_new = -1
+  // A single scan for the first isolated capture keeps this pass linear.
+  let mut tried_panel = false
   // (between them, those not carried: where the shift moved them to and where they are)
   for old in [true, false] {
     let a = if old { prev } else { inst }
@@ -895,7 +899,10 @@ fn Damage::span_find_cut(
     let mut p = 0
     let mut l = 0
     while i < hi {
-      let order = if old && !same_n { lo_new } else { i }
+      // Even when indices changed, paint after the carried panel cannot
+      // change its backdrop. As in close_captures, the host still expands
+      // any repaint over an uncached capture. Keep the earliest later order.
+      let order = if old && panel_old >= 0 && i > panel_old { panel_new + 1 } else if old && !same_n { lo_new } else { i }
       if l < layers.length() && layers[l].start == i {
         if !self.span_blur_left(a, layers[l], old, clean, dx, dy, window, order) { return miss }
         i = layers[l].end + 1
@@ -903,7 +910,26 @@ fn Damage::span_find_cut(
         continue
       }
       while p < n_run && run[p] < i { p += 1 }
-      if !(p < n_run && run[p] == i && carried[p] == 1) &&
+      if p < n_run && run[p] == i && carried[p] == 1 {
+        i += 1
+        continue
+      }
+      if old && !tried_panel && p > 0 && p < n_run && run[p] > i && kind_at(prev, i) == 6 {
+        tried_panel = true
+        let j = run_new[p] - 1
+        if run[p] == i + 1 && run[p - 1] == i - 1 && run_new[p - 1] == j - 1 &&
+        clean.holds(window) && dx_px == 0.0 && win_y % 8 == 0 && scale >= 1.0 && scale == scale.floor() &&
+        span_panel_moved(prev, i * inst_size, inst, j * inst_size, dy, dy_px, scale) &&
+        prev[i * inst_size] == inst[j * inst_size] &&
+        prev[i * inst_size + 2] == inst[j * inst_size + 2] && prev[i * inst_size + 3] == inst[j * inst_size + 3] &&
+        quads_same(prev, i * inst_size, inst, j * inst_size, 4, inst_size) &&
+        span_panel_clear(prev, i, seg_old, lo_old, run_old, carried, window) &&
+        span_panel_clear(inst, j, seg, lo_new, run_new, carried, window) {
+          panel_old = i
+          panel_new = j
+        }
+      }
+      if i != (if old { panel_old } else { panel_new }) &&
       !self.span_left(a, i, old, clean, dx, dy, window, list_scratch.glass, more, more_at, order) {
         return miss
       }
@@ -1185,4 +1211,62 @@ fn Damage::span_vote(self : Damage, prev : FixedArray[Float], ka : Int, inst : F
   list_scratch.pair_new.push(kb)
   list_scratch.pair_key.push(key)
   votes[key] += if inst[kb * inst_size + 5] == f13 { span_of(inst, kb) } else { 1 }
+}
+
+// Hosts round the capture outwards in surface pixels. Check both edges
+// with Float intermediates too, including a change of exponent mid-scroll.
+fn span_panel_moved(a : FixedArray[Float], o : Int, b : FixedArray[Float], n : Int, dy : Double, pixels : Double, scale : Double) -> Bool {
+  let y = a[o + 1]
+  let z = b[n + 1]
+  if z.to_double() - y.to_double() != dy { return false }
+  let margin = a[o + 7] * 3.0 + a[o + 21] * (f1 + a[o + 22].abs()) + 2.0
+  let s = scale.to_float()
+  ((y - margin) * s).to_double().floor() + pixels == ((z - margin) * s).to_double().floor() &&
+  ((y + a[o + 3] + margin) * s).to_double().ceil() + pixels == ((z + b[n + 3] + margin) * s).to_double().ceil()
+}
+
+// The first liquid panel can travel with a full-window vertical shift if its
+// entire capture travels too. A fixed horizontal crop is harmless. A vertical
+// crop changes the blur pyramid. The caller preserves the 8px dither phase.
+fn span_panel_clear(a : FixedArray[Float], k : Int, seg : Int, lo : Int, run : Array[Int], carried : Array[Int], window : Rect) -> Bool {
+  let o = k * inst_size
+  let id = a[o + 20]
+  if !(a[o + 5].to_double() == 6.0 && id < f0 && a[o + 2] > f0 && a[o + 3] > f0 && a[o + 7] >= f1 && a[o + 21] >= f0 && a[o + 23] == f0 && a[o + 32] == f0) ||
+  !place_told(a, o) || clip_rounds(a, o + 24) { return false }
+  for q in 40..<64 {
+    if a[o + q] != f0 { return false }
+  }
+  let box = Rect::none()
+  reach(a, k, box)
+  if !(box.y0 > window.y0 && box.y1 < window.y1 && a[o + 17].to_double() <= box.y0 && a[o + 19].to_double() >= box.y1) { return false }
+  // shift_ground_clean certified the same solid ground below lo. Only
+  // ordinary, carried paint may contribute to the capture above it.
+  let mut p = 0
+  let r = Rect::none()
+  for i in 0..<k {
+    let kind = kind_at(a, i)
+    if kind != 0 && kind != 1 && kind != 11 { return false }
+    if i < lo { continue }
+    // The panel lies strictly between two run members.
+    while run[p] < i { p += 1 }
+    let b = i * inst_size
+    if run[p] != i || carried[p] != 1 || kind == 11 || clip_rounds(a, b + 24) ||
+    a[b + 17].to_double() > box.y0 || a[b + 19].to_double() < box.y1 ||
+    a[b + 53] != f0 || a[b + 55] != f0 || a[b + 42] != f0 || a[b + 43] != f0 {
+      r.clear()
+      reach(a, i, r)
+      if r.meets(box) { return false }
+    }
+  }
+  // Another member or adaptive ink can enlarge the capture, including
+  // through a retained header. Leave those cases to ordinary repaint.
+  let mut bound = true
+  for i in (k + 1)..<seg {
+    let b = i * inst_size
+    let kind = kind_at(a, i)
+    if a[b + 20] == id || kind == 13 || is_layer(kind) { return false }
+    if (kind == 5 || kind == 6) && a[b + 20] < f0 { bound = false }
+    if bound && a[b + 23] < f0 { return false }
+  }
+  true
 }

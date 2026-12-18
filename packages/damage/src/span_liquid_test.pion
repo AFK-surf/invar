@@ -1,0 +1,65 @@
+// A separately captured panel between moving rows. A glyph can enter above
+// its backdrop while a mark after it still needs painting.
+fn liquid_rows(y : Double, extra : Bool) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let cut = (0.0, 0.0, sp_w, sp_h)
+  let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, cut)
+  if extra { let _ = f.put(1, 20.0, 6.0, 8.0, 8.0, 0.6, cut) }
+  for i in 0..<5 {
+    let _ = f.put(0, 12.0, 50.0 + y + i.to_double() * 48.0, 100.0, 25.0, 0.1 * i.to_double(), cut)
+  }
+  let k = f.put(6, 16.0, 210.0 + y, 328.0, 200.0, 0.7, cut)
+  f.set(k, 20, -1.0)
+  f.set(k, 7, 14.0)
+  f.set(k, 21, 20.0)
+  for i in 0..<6 {
+    let _ = f.put(0, 30.0, 310.0 + y + i.to_double() * 40.0, 90.0, 15.0, 0.12 * i.to_double(), cut)
+  }
+  if extra { let _ = f.put(0, 200.0, 588.0, 30.0, 8.0, 0.4, cut) }
+  f.done()
+}
+
+test "span liquid: an isolated moving capture keeps its backdrop through insertions and removals" {
+  let d = Damage::new()
+  let mut a = liquid_rows(0.0, false)
+  let _ = sp_next(d, a, 3.0)
+  for step in 1..<4 {
+    let b = liquid_rows(step.to_double() * 16.0, step == 1)
+    let parts = sp_next(d, b, 3.0)
+    debug_assert(d.shift() is Some(_) && !sp_whole(parts) && sp_share(parts) < 0.15, "carried capture")
+    debug_assert(sp_kept_differs(a, b, parts, d.shift(), 3.0, sp_group_map(0)) == 0, "shift matches full redraw")
+    a = b
+  }
+}
+
+test "span liquid: repaint when sampling, clip, phase or capture membership changes" {
+  for mode in 0..<8 {
+    let d = Damage::new()
+    let a = liquid_rows(0.0, false)
+    let b = liquid_rows(if mode == 0 { 15.0 } else { 16.0 }, false)
+    let o = 6 * inst_size
+    match mode {
+      0 => () // dither phase
+      1 => b[4 * inst_size + 8] = 0.93 // changed backdrop
+      2 => b[o + 17] = 240.0
+      3 => b[o + 7] = 15.0
+      4 => b[o + 40] = 20.0
+      5 => {
+        b[9 * inst_size + 5] = 6.0
+        b[9 * inst_size + 20] = -1.0
+      }
+      6 => {
+        a[o + 1] = 60.0
+        b[o + 1] = 76.0
+      }
+      _ => {
+        a[o + 53] = 20.0
+        b[o + 53] = 20.0
+      }
+    }
+    let _ = sp_next(d, a, 3.0)
+    let parts = sp_next(d, b, 3.0)
+    debug_assert(sp_whole(parts) || sp_covers(parts, 16.0, 230.0, 340.0, 270.0), "unsafe capture repainted in case \{mode}")
+    debug_assert(sp_kept_differs(a, b, parts, d.shift(), 3.0, sp_group_map(0)) == 0, "no stale pixels in case \{mode}")
+  }
+}
