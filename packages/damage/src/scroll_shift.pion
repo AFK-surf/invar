@@ -705,6 +705,15 @@ fn paints_one_colour_trim(a : FixedArray[Float], j : Int, clip : Rect) -> Rect {
   t
 }
 
+/// Whether the place (0 to 3) and the clip (16 to 19) of the unit at `o` of `a` are all finite: where one is not, its
+/// reach (reach_of, Damage::shift_reach) cannot be told, the hosts cutting it otherwise than it adds up.
+fn place_told(a : FixedArray[Float], o : Int) -> Bool {
+  // (an infinite or NaN number less itself is NaN)
+  let p = a[o] - a[o] + (a[o + 1] - a[o + 1]) + (a[o + 2] - a[o + 2]) + (a[o + 3] - a[o + 3])
+  let c = a[o + 16] - a[o + 16] + (a[o + 17] - a[o + 17]) + (a[o + 18] - a[o + 18]) + (a[o + 19] - a[o + 19])
+  p == f0 && c == f0
+}
+
 /// As far as the pixels of unit `j` of `a` reach, put in `into` (emptied first): an unshadowed, unrotated square box
 /// snapped to the physical pixels it actually covers at `scale`, a glyph of no shadow padded by one pixel (`1 / scale`),
 /// anything else as `Damage::reach_of` has it.
@@ -714,7 +723,7 @@ fn Damage::shift_reach(self : Damage, a : FixedArray[Float], j : Int, into : Rec
   into.clear()
   let o = j * inst_size
   let kind = kind_at(a, j)
-  if kind == 17 || (is_glass(kind) && a[o + 32] != f0) {
+  if kind == 17 || (is_glass(kind) && a[o + 32] != f0) || !place_told(a, o) {
     return false
   }
   if kind == 13 {

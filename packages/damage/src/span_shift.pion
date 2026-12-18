@@ -454,7 +454,7 @@ fn Damage::span_left(
   if kind == 12 {
     return true
   }
-  if is_layer(kind) || kind == 17 || (is_glass(kind) && a[k * inst_size + 32] != f0) {
+  if is_layer(kind) || kind == 17 || (is_glass(kind) && a[k * inst_size + 32] != f0) || !place_told(a, k * inst_size) {
     return false
   }
   if kind == 13 && self.row_untold(group_at(a, k), -1, old) {
@@ -475,6 +475,33 @@ fn Damage::span_left(
   true
 }
 
+/// Whether the clip (16 to 19) of the unit at `o` of `a` is one: not all 0, each edge finite, of some area.
+fn span_cut_box(a : FixedArray[Float], o : Int) -> Bool {
+  let x0 = a[o + 16].to_double()
+  let y0 = a[o + 17].to_double()
+  let x1 = a[o + 18].to_double()
+  let y1 = a[o + 19].to_double()
+  x0 - x0 == 0.0 && y0 - y0 == 0.0 && x1 - x1 == 0.0 && y1 - y1 == 0.0 && x1 > x0 && y1 > y0
+}
+
+/// Whether unit `i` of the kept frame `prev` and unit `j` of `inst` are cut each to a clip (16 to 19) that moved,
+/// each of its edges where it was or moved with them to the pixel (span_clip_moved, taken against itself): both places
+/// of it added to `bounds`.
+fn span_cut_moves(prev : FixedArray[Float], i : Int, inst : FixedArray[Float], j : Int, bounds : Rect, dx : Double, dy : Double, dx_px : Double, dy_px : Double, scale : Double, exact : Bool) -> Bool {
+  let op = i * inst_size
+  let oc = j * inst_size
+  if !span_cut_box(prev, op) || !span_cut_box(inst, oc) || quads_same(prev, op, inst, oc, 16, 20) {
+    return false
+  }
+  let box = Rect::{ x0: inst[oc + 16].to_double(), y0: inst[oc + 17].to_double(), x1: inst[oc + 18].to_double(), y1: inst[oc + 19].to_double() }
+  if !span_clip_moved(prev, op, inst, oc, 16, false, box, dx, dy, dx_px, dy_px, scale, exact) {
+    return false
+  }
+  bounds.add(box.x0, box.y0, box.x1, box.y1)
+  bounds.add(prev[op + 16].to_double(), prev[op + 17].to_double(), prev[op + 18].to_double(), prev[op + 19].to_double())
+  true
+}
+
 /// Whether the unit at `o` of `a` is cut (its 16 to 19, not all 0) to within `cut`.
 fn span_cut_within(a : FixedArray[Float], o : Int, cut : Rect) -> Bool {
   !(a[o + 16] == f0 && a[o + 17] == f0 && a[o + 18] == f0 && a[o + 19] == f0) &&
@@ -483,6 +510,10 @@ fn span_cut_within(a : FixedArray[Float], o : Int, cut : Rect) -> Bool {
   a[o + 18].to_double() <= cut.x1 &&
   a[o + 19].to_double() <= cut.y1
 }
+
+// The parts the bounds of moving cuts draw again, merged to tell their area (Damage::span_find_cut).
+let span_more_parts : Array[Rect] = []
+let span_more_orders : Array[Int] = []
 
 // One unit's corners and fades, set back for each unit a span's shift asks (Damage::span_shift_try).
 let span_unit_keep : ShiftKeep = ShiftKeep::new()
@@ -531,6 +562,36 @@ fn Damage::span_find(
   most_area : Double,
   step_skip : Option[Array[Int]],
 ) -> Bool {
+  // (the bounds of cuts each moving with its own units taken first; where they cannot be said so, the one cut that holds
+  // most, asked again from the start)
+  match self.span_find_cut(prev, seg_old, n_old, inst, seg, count, head, tail_in, scale, window, most_area, step_skip, true) {
+    1 => true
+    2 => {
+      list_scratch.reset()
+      self.span_find_cut(prev, seg_old, n_old, inst, seg, count, head, tail_in, scale, window, most_area, step_skip, false) == 1
+    }
+    _ => false
+  }
+}
+
+/// As Damage::span_find: 1 said, 0 not; 2 not, where the cut asked was the bounds of moving cuts (`bounds`), so that
+/// the one observed cut that holds most may be asked instead.
+fn Damage::span_find_cut(
+  self : Damage,
+  prev : FixedArray[Float],
+  seg_old : Int,
+  n_old : Int,
+  inst : FixedArray[Float],
+  seg : Int,
+  count : Int,
+  head : Int,
+  tail_in : Int,
+  scale : Double,
+  window : Rect,
+  most_area : Double,
+  step_skip : Option[Array[Int]],
+  bounds : Bool,
+) -> Int {
   let dirty_tids = self.dirty_tids
   let same_n = seg == seg_old
   let mut tail = tail_in
@@ -545,7 +606,7 @@ fn Damage::span_find(
   let end_old = seg_old - tail
   let end_new = seg - tail
   if end_old - head < 2 || end_new - head < 2 {
-    return false
+    return 0
   }
   let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
   // (each pair alike but for where it is: how far it moved, by whole pixels of the window, the move most of them share
@@ -564,7 +625,7 @@ fn Damage::span_find(
   }
   let (win_x, win_y) = match win {
     Some(w) => w
-    None => return false
+    None => return 0
   }
   let dx_px = win_x.to_double()
   let dy_px = win_y.to_double()
@@ -577,7 +638,7 @@ fn Damage::span_find(
   let votes = list_scratch.votes
   let n_run = run_old.length()
   if n_run < 2 {
-    return false
+    return 0
   }
   // Group equal pairs of cuts so each candidate can count a nested cut once.
   keys_x.clear()
@@ -586,6 +647,8 @@ fn Damage::span_find(
   // clip pairs share the winner's containment and square-edge checks.
   carried.clear()
   let mut overflow = false
+  // (all those cut, as many instances as they draw)
+  let mut total = 0
   for p in 0..<n_run {
     carried.push(8)
     let j = run_new[p]
@@ -594,6 +657,7 @@ fn Damage::span_find(
       continue
     }
     let w = if inst[o + 5] == f13 { span_of(inst, j) } else { 1 }
+    total += w
     let mut c = 0
     while c < keys_x.length() {
       let q = keys_x[c]
@@ -613,10 +677,9 @@ fn Damage::span_find(
     votes[c] += w
   }
   if keys_x.is_empty() {
-    return false
+    return 0
   }
-  // Only an observed cut can win. A union across siblings could move
-  // stationary pixels in the gap. Include both positions of a moving cut.
+  // The observed cut that holds most, both places of it where it moves.
   let mut best = 0
   let mut score = -1
   let mut cut = Rect::none()
@@ -649,11 +712,55 @@ fn Damage::span_find(
       cut = box
     }
   }
+  // Units each cut to a clip of their own that moves with them (cards down a column): no one cut holds the rest. The
+  // bounds of the moving cuts, both places of each, asked where they hold more. What lies between them is no unit's
+  // that moves: under the first it is the ground or trimmed clear of (shift_ground_clean), among those carried it is
+  // drawn again where it was moved to and where it is (span_left), over the last where it is and where moved to
+  // (shift_parts_from), as for any cut. A cut left where it is never widens them.
+  let mut miss = 0
+  if bounds && score < total && (overflow || keys_x.length() >= 2) {
+    let ub = Rect::none()
+    let mut n_moving = 0
+    for c in 0..<keys_x.length() {
+      if span_cut_moves(prev, run_old[keys_x[c]], inst, run_new[keys_x[c]], ub, dx, dy, dx_px, dy_px, scale, exact) {
+        n_moving += 1
+      }
+    }
+    if overflow {
+      for p in 0..<n_run {
+        if carried[p] == 8 && span_cut_moves(prev, run_old[p], inst, run_new[p], ub, dx, dy, dx_px, dy_px, scale, exact) {
+          n_moving += 1
+        }
+      }
+    }
+    if n_moving >= 2 {
+      let mut weight = 0
+      for k in 0..<keys_x.length() {
+        let q = keys_x[k]
+        if span_cut_within(prev, run_old[q] * inst_size, ub) && span_cut_within(inst, run_new[q] * inst_size, ub) {
+          weight += votes[k]
+        }
+      }
+      if overflow {
+        for p in 0..<n_run {
+          if carried[p] != 8 { continue }
+          let j = run_new[p]
+          if span_cut_within(prev, run_old[p] * inst_size, ub) && span_cut_within(inst, j * inst_size, ub) {
+            weight += if inst[j * inst_size + 5] == f13 { span_of(inst, j) } else { 1 }
+          }
+        }
+      }
+      if weight > score {
+        cut = ub
+        miss = 2
+      }
+    }
+  }
   let oc = run_new[keys_x[best]] * inst_size
   let op = run_old[keys_x[best]] * inst_size
   let clip = cut.within(shift_canvas_bounds(window, scale))
   if clip.empty() {
-    return false
+    return miss
   }
   // (what is cut to the clip above the first carried and changed, a row turning or gone past the clip's edge: among
   // what the shift moves, drawn again where it was moved to and where it is; never what is the same in both frames)
@@ -688,11 +795,11 @@ fn Damage::span_find(
   // (under the first: one colour in both frames, the clip trimmed clear of what is drawn under it where that can be told)
   let clean = match self.shift_ground_clean(prev, inst, lo_new, clip, scale, k_old=lo_old) {
     Some(c) => c
-    None => return false
+    None => return miss
   }
   let px_box = match shift_pixels(clean, scale, dx_px, dy_px) {
     Some(b) => b
-    None => return false
+    None => return miss
   }
   // (each pair: carried by the shift as a list moved whole has its rows, else drawn again where it was moved to and
   // where it is; one whose reach cannot be told, none said)
@@ -704,7 +811,7 @@ fn Damage::span_find(
   let old_layers : Array[SpanBlur] = []
   let new_layers : Array[SpanBlur] = []
   if !span_blurs(prev, lo_old, hi_old, run_old, old_layers) || !span_blurs(inst, lo_new, hi_new, run_new, new_layers) {
-    return false
+    return miss
   }
   // Block both sides of a pair if either belongs to a layer. Only matching
   // intervals in the ordered run can carry a layer without changing z order.
@@ -759,7 +866,7 @@ fn Damage::span_find(
       1
     }
     if verdict == 2 {
-      return false
+      return miss
     }
     carried[p] = if verdict == 0 { 1 } else { 0 }
     if verdict == 0 {
@@ -768,7 +875,7 @@ fn Damage::span_find(
     }
   }
   if n_carried < 2 {
-    return false
+    return miss
   }
   let more = self.scratch_shift_more
   more.clear()
@@ -790,7 +897,7 @@ fn Damage::span_find(
     while i < hi {
       let order = if old && !same_n { lo_new } else { i }
       if l < layers.length() && layers[l].start == i {
-        if !self.span_blur_left(a, layers[l], old, clean, dx, dy, window, order) { return false }
+        if !self.span_blur_left(a, layers[l], old, clean, dx, dy, window, order) { return miss }
         i = layers[l].end + 1
         l += 1
         continue
@@ -798,16 +905,28 @@ fn Damage::span_find(
       while p < n_run && run[p] < i { p += 1 }
       if !(p < n_run && run[p] == i && carried[p] == 1) &&
       !self.span_left(a, i, old, clean, dx, dy, window, list_scratch.glass, more, more_at, order) {
-        return false
+        return miss
       }
       i += 1
     }
   }
   // (the strips the move bares, the bands its corners and fades ask, and what is drawn over it, as over a list's header)
   if !self.shift_parts_from(prev, seg_old, inst, seg, hi_new - 1, inst, shift_no_swaps, shift_no_swaps, clean, px_box, dx, dy, dx_px, dy_px, scale, keep, more, more_at, k_old=hi_old - 1) {
-    return false
+    return miss
   }
   add_excluded_strips(clip, clean, more, more_at)
+  // (the bounds of moving cuts drawing more again than the window: the one cut that holds most asked instead)
+  // (their area as the parts said have it: merged as they are merged, each place counted once)
+  if miss == 2 {
+    let merged = span_more_parts
+    merged.clear()
+    let orders = span_more_orders
+    orders.clear()
+    add_parts_batch(merged, more, orders, more_at, limit=most_area)
+    if parts_area(merged) > most_area {
+      return miss
+    }
+  }
   // (said: the parts compared before set anew)
   let parts = self.scratch_parts
   parts.clear()
@@ -857,7 +976,7 @@ fn Damage::span_find(
     dx_px: win_x,
     dy_px: win_y,
   })
-  true
+  1
 }
 
 /// The pairs of the kept frame's units `[head, end_old)` of `prev` and this frame's `[head, end_new)` of `inst` alike but
