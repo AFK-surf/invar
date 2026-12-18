@@ -668,6 +668,7 @@ fn npl_scan_of(head : FixedArray[Float]) -> (Bool, Int) {
     glass_tags: [],
     drawn: 0,
     heavy: false,
+    why: "",
     ground: false,
     moved: FixedArray::make(inst_size, 0.0f),
   }
