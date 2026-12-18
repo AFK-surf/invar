@@ -2447,7 +2447,8 @@ test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
   let mut max_step = 0.0
   let mut max_ms = 0
   let mut k = 0
-  // Sweep at 1ms steps until the panel leaves the draw tree: must stay C^1 continuous and finish promptly.
+  // Sweep at 1ms steps until the panel leaves the draw tree: must stay C^1 continuous and finish promptly. A re-close
+  // closes the panel from where it is as an untouched close does, its platter retiring 300ms on.
   let mut left_ms = -1
   while k < 380 {
     td.frame(ms=1.0)
@@ -2465,12 +2466,13 @@ test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
     k += 1
   }
   debug_assert(max_step <= 3.5, "double reversal (close 200ms) panel dh must not snap (max_step=\{max_step} at \{max_ms}ms)")
-  debug_assert(left_ms > 0 && left_ms <= 260, "double reversal (close 200ms) must finish closing promptly (left_ms=\{left_ms})")
+  debug_assert(left_ms > 0 && left_ms <= 310, "double reversal (close 200ms) must finish closing promptly (left_ms=\{left_ms})")
   td.dispose()
 
   // 1b. Nearly-expanded double reversal (open 460ms -> close 20ms -> reopen 20ms -> close again):
-  // must immediately respond to the second close (no ~280ms freeze), shrink visibly by +100ms,
-  // stay continuous at 1ms steps, and leave the draw tree by <= 340ms.
+  // must immediately respond to the second close (no ~280ms freeze), shrink visibly by +100ms (at least the 18.2pt an
+  // untouched close from the open menu shrinks by then), stay continuous at 1ms steps, and leave the draw tree by
+  // <= 340ms.
   let opened_r = signals::signal(false)
   let tr_case = lg_case(fn(p : view::View) -> Unit {
     let _ = p.box(fn(host : view::View) -> Unit {
@@ -2539,7 +2541,7 @@ test "lg_pill_popover_double_reversal_and_reopen_lens_alpha_continuity" {
     rk += 1
   }
   debug_assert(
-    at100_rec < before_rec - 20.0,
+    at100_rec < before_rec - 18.0,
     "reclose +100ms must shrink responsively (dh_open=\{dh_open}, dh_c20=\{dh_c20}, dh_r20=\{dh_r20}, before=\{before_rec}, at100=\{at100_rec}, left=\{left_rec_ms}, max=\{max_rec_step}@\{max_rec_ms}ms)",
   )
   debug_assert(max_rec_step <= 3.5, "reclose (close 20ms) panel dh must stay continuous (max_step=\{max_rec_step} at \{max_rec_ms}ms)")

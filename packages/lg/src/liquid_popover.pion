@@ -22,15 +22,25 @@ let reopen_decay_omega : Double = 20.0
 
 let reopen_trig_width_omega : Double = 55.0
 
-/// Critically-damped additive error decay rate (`rad/s`) when a re-close interrupts an active `ReopenBlend`:
-/// `24.0` for the closing panel platter and a two-stage smooth phase (`6.5 -> 16.5 rad/s` across `[0.04, 0.30]s`)
-/// for the trigger pill, preserving gentle handoff during rapid multi-reversals while settling `< 0.2pt` before
-/// `restore_trig` clears overlays.
-let close_decay_omega : Double = 24.0
+/// A re-close that interrupts an active `ReopenBlend` closes the panel from the rect it has then, along the same
+/// close curve an untouched close of a menu that size takes (its droplet, its tuck into the trigger, its platter
+/// retiring `~303ms` on), so the last double-layer frame is the one the untouched close draws. Only what the reopen
+/// left moving on top of that fades: the panel's momentum over `close_blend_momentum_s`, the trigger's offset,
+/// scale and width by `close_blend_end_s`, before the platter retires.
+let close_blend_end_s : Double = 0.20
 
-let close_trig_decay_omega : Double = 6.5
+let close_blend_momentum_s : Double = 0.08
 
-let close_trig_settle_s : Double = 0.50
+/// The trigger's momentum (offset, scale, width) a re-close hands on is braked over this.
+let close_trig_momentum_s : Double = 0.08
+
+/// The span (s) over which a reversal reads the velocity it hands on, as drawn: half a 60Hz frame back, so a kink of
+/// the curve inside the last frame (the close's tuck into the trigger) is not read as the panel's speed.
+let reversal_velocity_span_s : Double = 0.008
+
+/// How far a reopened panel may still give inward under its closing momentum before it turns back, as a share of
+/// its size then: its contraction keeps its speed (C1) and is braked by a stiffer decay where it would fold further.
+let reopen_size_give : Double = 0.04
 
 /// Minimum decay window (seconds) after reopen; extended up to `reopen_max_decay_s` so even
 /// large panel displacements decay below 0.05pt before snapping to `ground_as_laid`.
@@ -94,6 +104,8 @@ struct ReopenBlend {
   vy0 : Double
   vw0 : Double
   vh0 : Double
+  omega_w : Double
+  omega_h : Double
   vr0 : Double
   push_dy0 : Double
   push_v0 : Double
@@ -101,8 +113,11 @@ struct ReopenBlend {
   scale_v0 : Double
   trig_wp0 : Double
   trig_wp_v0 : Double
+  dx_err0 : Double
   anchor_scale0 : Double
-  close_time : Double
+  face_a0 : Double
+  face_b0 : Double
+  face_fade_s : Double
   opacity0 : Double
   blur0 : Double
 }
@@ -121,41 +136,93 @@ fn reopen_decay_basis(t : Double, rb : ReopenBlend) -> Option[(Double, Double)] 
   Some((s, h10))
 }
 
-/// Captures initial position and clamped-tangent velocity error (`visible - base_close(t0)`) when closing
-/// interrupts an active `ReopenBlend`, decaying the additive error C^infty-smoothly via
-/// `(e0 + (ev0 + w * e0) * tau) * exp(-w * tau)` without wrong-way velocity overshoot or speed spikes.
+/// One channel's error against the base close curve when a re-close takes over (`visible - base`): its value,
+/// velocity and acceleration, so the handoff starts from the motion as drawn (C1, no acceleration of its own).
+#derive(Eq)
+struct CloseErr {
+  e : Double
+  v : Double
+  a : Double
+}
+
+/// The error `CloseErr` leaves under the weights `close_blend_basis` gives: its value under `settle`'s, its momentum
+/// (velocity and acceleration) under `momentum`'s, a shorter window that brakes it before it carries far.
+fn CloseErr::at(self : CloseErr, settle : (Double, Double, Double), momentum : (Double, Double, Double)) -> Double {
+  self.e * settle.0 + self.v * momentum.1 + self.a * momentum.2
+}
+
+/// The impulse weight `tau * exp(-omega * tau)` of a reopened panel's size velocity: the shared `h10` where its decay
+/// is the shared one, else stiffer (`ReopenBlend::omega_w` / `omega_h`).
+fn reopen_give(tau : Double, h10 : Double, omega : Double) -> Double {
+  if omega == reopen_decay_omega { h10 } else { tau * dmath::exp(-omega * tau) }
+}
+
+/// What a re-close interrupting an active `ReopenBlend` takes over: the rect `shell` (from the shell's origin) the
+/// panel closes from, as a menu that size would; how far the trigger's glass was merged into the panel's then
+/// (`anchor0`, the reopen's `open_anchor_scale`: the two stay one liquid, that merge let go once an untouched close
+/// merges them itself, `close_blend_anchor`); the panel's momentum on top of that close (`x`, `y`, `w`, `h`) braked over `dur`; the trigger's
+/// offset, scale and width (`dx`, `push`, `scale`, `wp`, their momentum braked over `dur_trig_momentum`), the panel's
+/// radius and blur and the trigger face's lens, all settled over `dur_trig`, before the platter retires. The rows'
+/// opacity scales by `op0`, as it was when the reopen turned back.
 #derive(Eq)
 struct CloseBlend {
-  t0 : Double
-  ex0 : Double
-  ey0 : Double
-  ew0 : Double
-  eh0 : Double
+  shell : (Double, Double, Double, Double)
+  anchor0 : Double
+  dur : Double
+  dur_trig : Double
+  dur_trig_momentum : Double
+  x : CloseErr
+  y : CloseErr
+  w : CloseErr
+  h : CloseErr
+  dx : CloseErr
+  push : CloseErr
+  scale : CloseErr
+  wp : CloseErr
   er0 : Double
-  evw0 : Double
-  evh0 : Double
-  e_op0 : Double
+  op0 : Double
   e_blur0 : Double
-  e_push0 : Double
-  e_scale0 : Double
-  e_wp0 : Double
-  ev_wp0 : Double
+  lens_a0 : Double
+  e_lens_b0 : Double
 }
 
-fn close_err_factor(tau : Double, w : Double) -> Double {
-  let decay = dmath::exp(-w * tau)
-  if decay <= 1.0e-7 { 0.0 } else { (1.0 + w * tau) * decay }
+/// Quintic Hermite weights `(H0(u), H1(u) * dur, H2(u) * dur^2)`, `u = tau / dur`, of an error, its velocity and its
+/// acceleration: `(1, 0, 0)` with unit first and second derivatives on the velocity and acceleration at `tau = 0`,
+/// `(0, 0, 0)` with zero first and second derivatives from `tau >= dur` on.
+fn close_blend_basis(tau : Double, dur : Double) -> (Double, Double, Double) {
+  if dur <= 0.0 || tau >= dur {
+    return (0.0, 0.0, 0.0)
+  }
+  let u = clamp(tau / dur, 0.0, 1.0)
+  let u3 = u * u * u
+  let h0 = 1.0 - u3 * (10.0 - 15.0 * u + 6.0 * u * u)
+  let h1 = u - u3 * (6.0 - 8.0 * u + 3.0 * u * u)
+  let h2 = 0.5 * u * u - u3 * (1.5 - 1.5 * u + 0.5 * u * u)
+  (h0, h1 * dur, h2 * dur * dur)
 }
 
-fn close_err_c1(e0 : Double, ev0 : Double, tau : Double, w : Double) -> Double {
-  let decay = dmath::exp(-w * tau)
-  if decay <= 1.0e-7 { 0.0 } else { (e0 + (ev0 + w * e0) * tau) * decay }
+/// Share of the merge a re-close's trigger and panel glass had when the reopen turned back still held `tau` into it:
+/// all of it till an untouched close starts merging them (`lm_close_blob_a_gate_s`), none once that is whole.
+fn close_blend_anchor(tau : Double) -> Double {
+  1.0 - lm_smoothstep(lm_close_blob_a_gate_s, 0.24, tau)
 }
 
-fn close_trig_decay(tau : Double) -> Double {
-  let phi = (close_trig_decay_omega + 10.0 * lm_smoothstep(0.04, 0.30, tau)) * tau
-  let decay = dmath::exp(-phi)
-  if decay <= 1.0e-7 { 0.0 } else { decay }
+/// When a re-close's panel rows, at `op0` of their opacity when the reopen turned back, are gone: faint rows go at
+/// once, full ones no sooner than an untouched close fades them.
+fn close_blend_rows_gone(op0 : Double) -> Double {
+  0.02 + 0.1 * clamp(op0, 0.0, 1.0)
+}
+
+/// Share of a re-close's panel rows still shown `tau` into it, over what the close of the panel's rect shows.
+fn close_blend_rows_left(tau : Double, op0 : Double) -> Double {
+  1.0 - lm_smoothstep(0.0, close_blend_rows_gone(op0), tau)
+}
+
+/// How far a re-close's trigger face has come back `tau` into it: from when its panel rows are nearly gone, all of it
+/// 40 ms after they are.
+fn close_blend_face_shown(tau : Double, op0 : Double) -> Double {
+  let gone = close_blend_rows_gone(op0)
+  lm_smoothstep(0.6 * gone, gone + 0.04, tau)
 }
 
 /// Foreground content lens for a morphing popover panel, driven directly by continuous morph
@@ -314,10 +381,14 @@ pub fn liquid_popover_surface_decorate(
                 // round/vertical droplet phase (`u in [0.10, 0.65]`), ramping to frosted panel above `0.65`.
                 let stage = 0.5 * lm_smoothstep(0.0, 0.10, f.raw_value) +
                 0.5 * lm_smoothstep(0.65, 0.98, f.raw_value)
-                if f.blob_a_emerge > 0.001 || t >= lm_close_blob_a_gate_s {
+                // (a closing frame carries `open_anchor_scale` only where a reopen's merge still holds)
+                if f.blob_a_emerge > 0.001 || t >= lm_close_blob_a_gate_s || f.open_anchor_scale > 0.001 {
                   let close_k = dmax(
-                    lm_close_blend(f.raw_value),
-                    24.0 * lm_smoothstep(lm_close_blob_a_gate_s + 0.005, 0.24, t) * lm_close_merge_tail(f.raw_value),
+                    dmax(
+                      lm_close_blend(f.raw_value),
+                      24.0 * lm_smoothstep(lm_close_blob_a_gate_s + 0.005, 0.24, t) * lm_close_merge_tail(f.raw_value),
+                    ),
+                    12.0 * f.open_anchor_scale,
                   )
                   Some(
                     liquid_popover_droplet_glass(
@@ -326,7 +397,8 @@ pub fn liquid_popover_surface_decorate(
                       dark=d,
                       merge=dmax(0.05, close_k),
                       layer=layer,
-                      break_gap=close_break_gap,
+                      // (while a reopen's merge holds, the trigger's gap, easing from the reopen's to this, decides)
+                      break_gap=if f.open_anchor_scale > 0.001 { break_gap } else { close_break_gap },
                     ),
                   )
                 } else {
@@ -822,31 +894,29 @@ fn popover_attach_pill_trigger_morph(
     if closing {
       match close_blend.untracked() {
         Some(cb) => {
-          let t_eff = dmax(t, cb.t0)
-          let f = eval_base_frame(px_win, py_win, mw, mh, true, t_eff)
-          let tau = t_eff - cb.t0
-          let k = close_err_factor(tau, close_decay_omega)
-          if k > 0.0 {
-            let cur_w = dmax(1.0, f.cur_w + close_err_c1(cb.ew0, cb.evw0, tau, close_decay_omega))
-            let cur_h = dmax(1.0, f.cur_h + close_err_c1(cb.eh0, cb.evh0, tau, close_decay_omega))
-            let r = clamp(f.radius + cb.er0 * k, 0.0, dmin(cur_w, cur_h) * 0.5)
-            return LiquidMorphFrame::{
-              mx: f.mx + cb.ex0 * k,
-              my: f.my + cb.ey0 * k,
-              cur_w: cur_w,
-              cur_h: cur_h,
-              radius: r,
-              raw_value: f.raw_value,
-              push_dy: f.push_dy,
-              platter_active: f.platter_active,
-              content_opacity: clamp(f.content_opacity + cb.e_op0 * k, 0.0, 1.0),
-              content_blur: dmax(0.0, f.content_blur + cb.e_blur0 * k),
-              final_dy: f.final_dy,
-              open_anchor_scale: f.open_anchor_scale,
-              blob_a_emerge: f.blob_a_emerge,
-            }
+          // (the close of a menu the size the panel had, from where it was, and what the reopen left moving)
+          let tau = dmax(0.0, t)
+          let (sx, sy, sw0, sh0) = cb.shell
+          let f = eval_base_frame(px_win + sx, py_win + sy, sw0, sh0, true, tau)
+          let kb = close_blend_basis(tau, cb.dur)
+          let kt = close_blend_basis(tau, cb.dur_trig)
+          let cur_w = dmax(1.0, f.cur_w + cb.w.at(kt, kb))
+          let cur_h = dmax(1.0, f.cur_h + cb.h.at(kt, kb))
+          return LiquidMorphFrame::{
+            mx: f.mx + sx + cb.x.at(kt, kb),
+            my: f.my + sy + cb.y.at(kt, kb),
+            cur_w: cur_w,
+            cur_h: cur_h,
+            radius: clamp(f.radius + cb.er0 * kt.0, 0.0, dmin(cur_w, cur_h) * 0.5),
+            raw_value: f.raw_value,
+            push_dy: f.push_dy,
+            platter_active: f.platter_active,
+            content_opacity: clamp(f.content_opacity * cb.op0 * close_blend_rows_left(tau, cb.op0), 0.0, 1.0),
+            content_blur: dmax(0.0, f.content_blur + cb.e_blur0 * kt.0),
+            final_dy: f.final_dy,
+            open_anchor_scale: cb.anchor0 * close_blend_anchor(tau),
+            blob_a_emerge: f.blob_a_emerge,
           }
-          return f
         }
         None => return eval_base_frame(px_win, py_win, mw, mh, true, t)
       }
@@ -860,10 +930,10 @@ fn popover_attach_pill_trigger_morph(
         Some((s, h10)) => {
           let bx = rb.bx_win - px_win
           let by = rb.by_win - py_win
-          let cur_w = dmax(1.0, lm_lerp(rb.bw, f.cur_w, s) + rb.vw0 * h10)
-          let cur_h = dmax(1.0, lm_lerp(rb.bh, f.cur_h, s) + rb.vh0 * h10)
-          let r = clamp(lm_lerp(rb.br, f.radius, s) + rb.vr0 * h10, 0.0, dmin(cur_w, cur_h) * 0.5)
           let tau = dmax(0.0, t - rb.t0)
+          let cur_w = dmax(1.0, lm_lerp(rb.bw, f.cur_w, s) + rb.vw0 * reopen_give(tau, h10, rb.omega_w))
+          let cur_h = dmax(1.0, lm_lerp(rb.bh, f.cur_h, s) + rb.vh0 * reopen_give(tau, h10, rb.omega_h))
+          let r = clamp(lm_lerp(rb.br, f.radius, s) + rb.vr0 * h10, 0.0, dmin(cur_w, cur_h) * 0.5)
           let reopen_anchor = if choice && rb.anchor_scale0 > 0.15 {
             // Once concentric, the panel's inscribed disk must cover the
             // whole scaled capsule before its separate glass can retire.
@@ -904,21 +974,35 @@ fn popover_attach_pill_trigger_morph(
   // (`0.105s`, when `lm_delayed_close_width` is still a compact `core`-sized pebble strictly inside the
   // closing droplet with `0pt` L/R/T protrusion across arbitrary pill widths), and stays on continuously
   // without blinking off as the capsule unfolds out of the droplet.
+  // (a re-close whose trigger glass was merged into the panel's keeps drawing it, still merged: `CloseBlend::anchor0`)
   let close_glass_ready = fn(t : Double, f : LiquidMorphFrame) -> Bool {
-    !f.platter_active || t >= lm_close_blob_a_gate_s || f.blob_a_emerge > 0.001
+    !f.platter_active || t >= lm_close_blob_a_gate_s || f.blob_a_emerge > 0.001 || f.open_anchor_scale > 0.001
   }
   let trig_lens_params = fn(t : Double, closing : Bool, f : LiquidMorphFrame, glass_ready : Bool) -> (Double, Double) {
     if closing {
-      if f.platter_active && !glass_ready {
-        return (0.0, 0.0)
+      match close_blend.get() {
+        Some(cb) => {
+          // A re-close's face comes back as the panel's rows it would show over go (`close_blend_face_shown`), on
+          // the droplet before its own glass parts from it, from the lens it had when the reopen turned back; the
+          // untouched close's lens takes over where it shows more.
+          let (a, b) = if f.platter_active && !glass_ready { (0.0, 0.0) } else { lm_close_face_lens(t, live_pill_geom().core) }
+          let (k, _, _) = close_blend_basis(dmax(0.0, t), cb.dur_trig)
+          let shown = lm_lerp(cb.lens_a0, 1.0, close_blend_face_shown(dmax(0.0, t), cb.op0))
+          (clamp(dmax(a, shown), 0.0, 1.0), dmax(0.0, lm_close_face_lens(t, live_pill_geom().core).1 + cb.e_lens_b0 * k))
+        }
+        None => {
+          if f.platter_active && !glass_ready {
+            return (0.0, 0.0)
+          }
+          lm_close_face_lens(t, live_pill_geom().core)
+        }
       }
-      lm_close_face_lens(t, live_pill_geom().core)
     } else {
       if choice {
         match reopen_blend.get() {
           Some(rb) if rb.blend_panel => {
-            let (alpha, blur) = lm_close_face_lens(rb.close_time, live_pill_geom().core)
-            let fade = lm_smoothstep(0.0, 0.046, t - rb.t0)
+            let (alpha, blur) = (rb.face_a0, rb.face_b0)
+            let fade = lm_smoothstep(0.0, rb.face_fade_s, t - rb.t0)
             return (alpha * (1.0 - fade), lm_lerp(blur, 1.15, fade))
           }
           _ => ()
@@ -935,24 +1019,17 @@ fn popover_attach_pill_trigger_morph(
     }
     let out = match close_blend.untracked() {
       Some(cb) => {
-        let t_eff = dmax(t, cb.t0)
+        let t_eff = dmax(0.0, t)
         let base_push = f.push_dy
         let base_scale = lm_impact_scale(t_eff, f.final_dy.abs())
         let base_wp = lm_delayed_close_width(t_eff)
-        let tau = t_eff - cb.t0
-        let decay = close_trig_decay(tau)
-        if decay > 0.0 {
-          let w0 = close_trig_decay_omega
-          let k = (1.0 + w0 * tau) * decay
-          let wp_err = (cb.e_wp0 + (cb.ev_wp0 + w0 * cb.e_wp0) * tau) * decay
-          (
-            base_push + cb.e_push0 * k,
-            clamp(base_scale + cb.e_scale0 * k, 0.90, 1.04),
-            clamp(base_wp + wp_err, 0.0, 1.05),
-          )
-        } else {
-          (base_push, base_scale, base_wp)
-        }
+        let kt = close_blend_basis(t_eff, cb.dur_trig)
+        let kb = close_blend_basis(t_eff, cb.dur_trig_momentum)
+        (
+          base_push + cb.push.at(kt, kb),
+          clamp(base_scale + cb.scale.at(kt, kb), 0.90, 1.04),
+          clamp(base_wp + cb.wp.at(kt, kb), 0.0, 1.05),
+        )
       }
       None => (f.push_dy, lm_impact_scale(t, f.final_dy.abs()), lm_delayed_close_width(t))
     }
@@ -982,11 +1059,7 @@ fn popover_attach_pill_trigger_morph(
       blob_a_emerge: f0.blob_a_emerge,
     }
     let trig_active = push0.abs() > 0.01 || (s0 - 1.0).abs() > 0.001 || (wp0 - 1.0).abs() > 0.001
-    let t_floor = match close_blend.untracked() {
-      Some(cb) => cb.t0
-      None => 0.0
-    }
-    let eps = dmin(0.001, dmax(0.0, t_cur - t_floor))
+    let eps = dmin(reversal_velocity_span_s, dmax(0.0, t_cur))
     let (vx0, vy0, vw0, vh0, vr0, push_v0, scale_v0, wp_v0) = if eps > 1.0e-6 {
       let fp = eval_frame(px_w, py_w, sw, sh, true, t_cur - eps)
       let (pushp, sp, wpp) = eval_close_trig(t_cur - eps, fp)
@@ -1079,6 +1152,14 @@ fn popover_attach_pill_trigger_morph(
         // without popping the rim, then ramp `break_gap` smoothly to `24.0` as the capsule unfolds.
         let neck_p = dmax(lm_smoothstep(0.0, 0.35, f.blob_a_emerge), lm_smoothstep(lm_close_blob_a_gate_s + 0.005, 0.24, t))
         let bg = dmax(0.025, 24.0 * neck_p)
+        // (a re-close's trigger, still merged into the panel, from the reopen's gap to the untouched close's)
+        let bg = match close_blend.get() {
+          Some(cb) if cb.anchor0 > 0.0 => {
+            let hold = close_blend_anchor(dmax(0.0, t))
+            32.0 * hold + bg * (1.0 - hold)
+          }
+          _ => bg
+        }
         Some(liquid_popover_droplet_glass(stage, dark=is_dark_in(trig_pill), layer=pill_layer, break_gap=bg))
       }
     } else {
@@ -1138,13 +1219,50 @@ fn popover_attach_pill_trigger_morph(
   }
   // A standalone choice emerges partway along the path from the menu
   // center. Its remaining travel vanishes with the missing aperture.
-  let choice_dx = fn(wp : Double) -> Double {
+  // (`rect`: the rect, `x` from the shell's and width, the panel closes from where it is not the menu's own)
+  let choice_dx_from = fn(wp : Double, rect : Option[(Double, Double)]) -> Double {
     if !choice { return 0.0 }
     let g = live_pill_geom()
     let (px, _, mw, _) = shell_bounds()
-    let distance = px + mw * 0.5 - g.pill_x - g.pill_w * 0.5
+    let (sx, sw) = match rect {
+      Some(r) => r
+      None => (0.0, mw)
+    }
+    let distance = px + sx + sw * 0.5 - g.pill_x - g.pill_w * 0.5
     let missing = clamp(1.0 - wp, 0.0, 1.0)
     clamp(distance, -2.0 * g.core, 2.0 * g.core) * 0.40 * missing * missing
+  }
+  let choice_dx = fn(wp : Double) -> Double { choice_dx_from(wp, None) }
+  // The trigger's horizontal offset closing: a standalone choice's along its width, plus the error a re-close
+  // carries from its reopen (`CloseBlend::dx`).
+  let choice_dx_closing = fn(t : Double, wp : Double) -> Double {
+    match close_blend.untracked() {
+      Some(cb) => {
+        let t_eff = dmax(0.0, t)
+        choice_dx_from(lm_delayed_close_width(t_eff), Some((cb.shell.0, cb.shell.2))) + cb.dx.at(close_blend_basis(t_eff, cb.dur_trig), close_blend_basis(t_eff, cb.dur_trig_momentum))
+      }
+      None => choice_dx(wp)
+    }
+  }
+  // The trigger's offset while a mid-close reopen blends: its recoil settling and, for a standalone choice, its
+  // pull toward the reopening panel's center.
+  let reopen_offset = fn(t : Double, rb : ReopenBlend, f : LiquidMorphFrame) -> (Double, Double) {
+    match reopen_decay_basis(t, rb) {
+      Some((s, h10)) => {
+        let dy = lm_lerp(rb.push_dy0, 0.0, s) + rb.push_v0 * h10
+        if choice && rb.blend_panel {
+          let g = live_pill_geom()
+          let (px, py, _, _) = shell_bounds()
+          let dx = choice_dx(open_width(t)) + lm_lerp(rb.dx_err0, 0.0, s)
+          let pull = lm_smoothstep(0.0, 0.60, s)
+          let target_x = px + f.mx + f.cur_w * 0.5 - g.pill_x - g.pill_w * 0.5
+          let target_y = py + f.my + f.cur_h * 0.5 - g.pill_y - g.pill_h_eff * 0.5
+          return (lm_lerp(dx, target_x, pull), lm_lerp(dy, target_y, pull))
+        }
+        (0.0, dy)
+      }
+      None => (0.0, 0.0)
+    }
   }
   let face_pose = fn() -> (Double, Double) {
     let (t, closing, f) = eval_trig()
@@ -1177,26 +1295,10 @@ fn popover_attach_pill_trigger_morph(
       let (t, closing, f) = eval_trig()
       if closing {
         let (push_dy, _, wp) = eval_close_trig(t, f)
-        (choice_dx(wp), push_dy)
+        (choice_dx_closing(t, wp), push_dy)
       } else {
         match reopen_blend.get() {
-          Some(rb) =>
-          match reopen_decay_basis(t, rb) {
-            Some((s, h10)) => {
-              let dy = lm_lerp(rb.push_dy0, 0.0, s) + rb.push_v0 * h10
-              if choice && rb.blend_panel {
-                let g = live_pill_geom()
-                let (px, py, _, _) = shell_bounds()
-                let dx = choice_dx(open_width(t))
-                let pull = lm_smoothstep(0.0, 0.60, s)
-                let target_x = px + f.mx + f.cur_w * 0.5 - g.pill_x - g.pill_w * 0.5
-                let target_y = py + f.my + f.cur_h * 0.5 - g.pill_y - g.pill_h_eff * 0.5
-                return (lm_lerp(dx, target_x, pull), lm_lerp(dy, target_y, pull))
-              }
-              (0.0, dy)
-            }
-            None => (0.0, 0.0)
-          }
+          Some(rb) => reopen_offset(t, rb, f)
           None => (0.0, 0.0)
         }
       }
@@ -1288,6 +1390,9 @@ fn popover_attach_pill_trigger_morph(
       } else if close_glass_ready(t, f) {
         // Keep `trig_pill` visible only once `morph_glass` is active inside the droplet so `sizes_across`
         // never observes an unclipped layout-box -> `ground_drawn` snap while `morph_glass` is `None`.
+        1.0
+      } else if close_blend.get() is Some(_) && trig_lens_params(t, true, f, false).0 > 0.01 {
+        // (a re-close's face shows on the droplet before the trigger's own glass parts from it)
         1.0
       } else {
         0.0
@@ -1412,10 +1517,7 @@ fn popover_attach_pill_trigger_morph(
     close_blend.set(next_cb)
     cur_morph_t.v = t_c0
     is_closing.set(true)
-    let close_end_s = match next_cb {
-      Some(_) => dmax(lm_close_duration_ms / 1000.0, t_c0 + close_trig_settle_s)
-      None => lm_close_duration_ms / 1000.0
-    }
+    let close_end_s = lm_close_duration_ms / 1000.0
     let close_rem_ms = dmax(1.0, (close_end_s - t_c0) * 1000.0)
     if trig.pill.alive() {
       trig.pill.note_way_reversed(at_ms)
@@ -1450,63 +1552,64 @@ fn popover_attach_pill_trigger_morph(
       let t_open = t_way.value_at(cause)
       match reopen_blend.untracked() {
         Some(rb) if rb.blend_panel => {
-          // Closing while a mid-close reopen is still blending: resume closing immediately from the
-          // current visible geometry via `CloseBlend` instead of delaying until `rb` settles.
+          // Closing while a mid-close reopen is still blending: close at once from the panel's rect as it is, as
+          // an untouched close of a menu that size would (`CloseBlend`), instead of waiting for `rb` to settle.
           let (px_w, py_w, sw, sh) = shell_bounds()
           let f0 = eval_frame(px_w, py_w, sw, sh, false, t_open)
-          let (push0, scale0, wp0) = eval_open_trig(t_open, rb)
-          let eps = dmin(0.001, dmax(0.0, t_open - rb.t0))
-          let (vw0, vh0, wp_v0) = if eps > 1.0e-6 {
-            let fp = eval_frame(px_w, py_w, sw, sh, false, t_open - eps)
-            let (_, _, wpp) = eval_open_trig(t_open - eps, rb)
-            ((f0.cur_w - fp.cur_w) / eps, (f0.cur_h - fp.cur_h) / eps, (wp0 - wpp) / eps)
-          } else {
-            (rb.vw0, rb.vh0, rb.trig_wp_v0)
+          let (sx, sy, sw0, sh0) = (f0.mx, f0.my, f0.cur_w, f0.cur_h)
+          // Every channel as drawn on the reopen's way at `t`: the panel's rect, the trigger's offset, scale and
+          // width; and the same along that close at `t` from its start.
+          let seen = fn(t : Double) -> Array[Double] {
+            let f = eval_frame(px_w, py_w, sw, sh, false, t)
+            let (_, scale, wp) = eval_open_trig(t, rb)
+            let (dx, dy) = reopen_offset(t, rb, f)
+            [f.mx, f.my, f.cur_w, f.cur_h, dx, dy, scale, wp]
           }
-          // Match close curve time `t_c0` to the panel's current visible height so closing continues
-          // monotonically inward without rebounding toward full height or pausing.
-          let t_c0 = if sh <= 0.0 || f0.cur_h >= sh - 0.05 {
-            0.0
-          } else {
-            let mut lo = 0.0
-            let mut hi = 0.24
-            let mut k = 0
-            while k < 16 {
-              let mid = (lo + hi) * 0.5
-              if eval_base_frame(px_w, py_w, sw, sh, true, mid).cur_h > f0.cur_h {
-                lo = mid
-              } else {
-                hi = mid
-              }
-              k += 1
+          let base = fn(t : Double) -> Array[Double] {
+            let f = eval_base_frame(px_w + sx, py_w + sy, sw0, sh0, true, t)
+            let wp = lm_delayed_close_width(t)
+            [f.mx + sx, f.my + sy, f.cur_w, f.cur_h, choice_dx_from(wp, Some((sx, sw0))), f.push_dy, lm_impact_scale(t, f.final_dy.abs()), wp]
+          }
+          // Each channel's value and velocity as drawn, over the last `reversal_velocity_span_s` of the reopen's way
+          // (no further back than it went), so a reopen too short to have turned the panel round hands on the motion
+          // it drew; against the base close's at its start. The handoff starts with no acceleration of its own.
+          let win = dmax(0.001, dmin(reversal_velocity_span_s, t_open - rb.t0))
+          let (s1, s2) = (seen(t_open - win), seen(t_open))
+          let eps = 0.001
+          let (b0, b1, b2) = (base(0.0), base(eps), base(2.0 * eps))
+          let err = fn(i : Int) -> CloseErr {
+            CloseErr::{
+              e: s2[i] - b0[i],
+              v: (s2[i] - s1[i]) / win - (b1[i] - b0[i]) / eps,
+              a: -(b2[i] - 2.0 * b1[i] + b0[i]) / (eps * eps),
             }
-            (lo + hi) * 0.5
           }
-          let base_c0 = eval_base_frame(px_w, py_w, sw, sh, true, t_c0)
-          let base_c1 = eval_base_frame(px_w, py_w, sw, sh, true, t_c0 + 0.001)
-          let base_scale0 = lm_impact_scale(t_c0, base_c0.final_dy.abs())
-          let base_wp0 = lm_delayed_close_width(t_c0)
-          let base_wp1 = lm_delayed_close_width(t_c0 + 0.001)
+          let base_c0 = eval_base_frame(px_w + sx, py_w + sy, sw0, sh0, true, 0.0)
+          let (lens_a0, lens_b0) = trig_lens_params(t_open, false, f0, true)
+          let (_, base_lens_b0) = lm_close_face_lens(0.0, live_pill_geom().core)
           let cb = CloseBlend::{
-            t0: t_c0,
-            ex0: f0.mx - base_c0.mx,
-            ey0: f0.my - base_c0.my,
-            ew0: f0.cur_w - base_c0.cur_w,
-            eh0: f0.cur_h - base_c0.cur_h,
+            shell: (sx, sy, sw0, sh0),
+            anchor0: if f0.open_anchor_scale > 0.15 { f0.open_anchor_scale } else { 0.0 },
+            dur: close_blend_momentum_s,
+            dur_trig: close_blend_end_s,
+            dur_trig_momentum: close_trig_momentum_s,
+            x: err(0),
+            y: err(1),
+            w: err(2),
+            h: err(3),
+            dx: err(4),
+            push: err(5),
+            scale: err(6),
+            wp: err(7),
             er0: f0.radius - base_c0.radius,
-            evw0: dmin(0.0, vw0) - (base_c1.cur_w - base_c0.cur_w) / 0.001,
-            evh0: dmin(0.0, vh0) - (base_c1.cur_h - base_c0.cur_h) / 0.001,
-            e_op0: f0.content_opacity - base_c0.content_opacity,
+            op0: f0.content_opacity,
             e_blur0: f0.content_blur - base_c0.content_blur,
-            e_push0: push0 - base_c0.push_dy,
-            e_scale0: scale0 - base_scale0,
-            e_wp0: wp0 - base_wp0,
-            ev_wp0: (if wp_v0 < 0.0 { wp_v0 * 0.60 } else { wp_v0 }) - (base_wp1 - base_wp0) / 0.001,
+            lens_a0: lens_a0,
+            e_lens_b0: lens_b0 - base_lens_b0,
           }
           v.note_way_reversed(cause)
-          let platter_rem_ms = dmax(1.0, 300.0 - t_c0 * 1000.0)
-          layer_leave_end.v = cause + platter_rem_ms
-          start_close(cause, t_c0, Some(cb))
+          layer_leave_end.v = cause + 300.0
+          start_close(cause, 0.0, Some(cb))
         }
         _ => {
           let settle_delay_ms = if t_open < 0.23 {
@@ -1543,6 +1646,18 @@ fn popover_attach_pill_trigger_morph(
       } else {
         None
       }
+      // (a re-close runs the close of the panel's own rect, its clock no measure of how open the menu is)
+      let reclosing = close_blend.untracked() is Some(_)
+      // (the trigger's offset as drawn, over what the reopen starts it from: a re-close's carries its own)
+      let dx_err0 = match interrupted_state {
+        Some(cs) => choice_dx_closing(t_cur, cs.wp0) - choice_dx(cs.wp0)
+        None => 0.0
+      }
+      // (the trigger face's lens as drawn as it turns back: a re-close's own, else the untouched close's at `t_cur`)
+      let (face_a0, face_b0) = match (interrupted_state, reclosing) {
+        (Some(cs), true) => trig_lens_params(t_cur, true, cs.f0, close_glass_ready(t_cur, cs.f0))
+        _ => lm_close_face_lens(t_cur, live_pill_geom().core)
+      }
       blend_gen.v += 1
       close_blend.set(None)
       match cancel_close_delay.v {
@@ -1565,7 +1680,28 @@ fn popover_attach_pill_trigger_morph(
         let (sp, _) = trig.fx.untracked()
         trig.fx.set((sp, pill_layer))
       }
-      let t_start = if was_closing {
+      let t_start = if was_closing && reclosing {
+        // Reopened from a re-close: resume the open curve where it is as tall as the panel is.
+        match interrupted_state {
+          Some(cs) if cs.f0.platter_active => {
+            let (px_w, py_w, sw, sh) = shell_bounds()
+            let mut lo = 0.0
+            let mut hi = open_end_s
+            let mut k = 0
+            while k < 18 {
+              let mid = (lo + hi) * 0.5
+              if eval_base_frame(px_w, py_w, sw, sh, false, mid).cur_h < cs.f0.cur_h {
+                lo = mid
+              } else {
+                hi = mid
+              }
+              k += 1
+            }
+            (lo + hi) * 0.5
+          }
+          _ => 0.0
+        }
+      } else if was_closing {
         let raw_close = clamp(lm_close_progress(t_cur), 0.0, 1.0)
         if !lm_close_platter_active(raw_close) || raw_close <= 0.001 {
           0.0
@@ -1594,6 +1730,14 @@ fn popover_attach_pill_trigger_morph(
       let next_blend : Option[ReopenBlend] = match interrupted_state {
         Some(cs) => {
           let f0 = cs.f0
+          // Brake the closing contraction as the panel turns back: its inward speed `v` decays as
+          // `v * tau * exp(-omega * tau)`, which gives at most `|v| / (omega * e)`, stiffened so that is no more
+          // than `reopen_size_give` of the panel's size.
+          let brake = fn(v : Double, size : Double) -> Double {
+            if v >= 0.0 { reopen_decay_omega } else {
+              dmax(reopen_decay_omega, -v / (dmath::exp(1.0) * dmax(0.25, reopen_size_give * size)))
+            }
+          }
           let blend_panel = f0.platter_active
           let (_, _, sw_now, sh_now) = shell_bounds()
           let panel_pos_err = if blend_panel {
@@ -1634,6 +1778,8 @@ fn popover_attach_pill_trigger_morph(
             vy0: cs.vy0,
             vw0: cs.vw0,
             vh0: cs.vh0,
+            omega_w: if blend_panel { brake(cs.vw0, f0.cur_w) } else { reopen_decay_omega },
+            omega_h: if blend_panel { brake(cs.vh0, f0.cur_h) } else { reopen_decay_omega },
             vr0: cs.vr0,
             push_dy0: f0.push_dy,
             push_v0: cs.push_v0,
@@ -1641,8 +1787,12 @@ fn popover_attach_pill_trigger_morph(
             scale_v0: cs.scale_v0,
             trig_wp0: cs.wp0,
             trig_wp_v0: cs.wp_v0,
+            dx_err0: dx_err0,
             anchor_scale0: if choice && blend_panel && close_glass_ready(t_cur, f0) { 1.0 } else if blend_panel { f0.blob_a_emerge } else { 0.0 },
-            close_time: t_cur,
+            face_a0: face_a0,
+            face_b0: face_b0,
+            // (a face a re-close brought back fades the slower the more of it shows, gone before the rows are read)
+            face_fade_s: if reclosing { 0.046 + 0.024 * face_a0 } else { 0.046 },
             opacity0: f0.content_opacity,
             blur0: f0.content_blur,
           })
@@ -1670,6 +1820,8 @@ fn popover_attach_pill_trigger_morph(
                 vy0: 0.0,
                 vw0: 0.0,
                 vh0: 0.0,
+                omega_w: reopen_decay_omega,
+                omega_h: reopen_decay_omega,
                 vr0: 0.0,
                 push_dy0: push_dy0,
                 push_v0: push_v0,
@@ -1677,8 +1829,11 @@ fn popover_attach_pill_trigger_morph(
                 scale_v0: scale_v0,
                 trig_wp0: trig_wp0,
                 trig_wp_v0: trig_wp_v0,
+                dx_err0: 0.0,
                 anchor_scale0: 0.0,
-                close_time: 0.0,
+                face_a0: 0.0,
+                face_b0: 0.0,
+                face_fade_s: 0.046,
                 opacity0: 0.0,
                 blur0: 0.0,
               })
