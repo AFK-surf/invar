@@ -217,6 +217,7 @@ fn slide_case(texts : Array[String], steps : Int, dir : Double, looks : Bool, of
   let d_after = view_slide_deferrals.v
   t.frame(ms=16.0)
   debug_assert(view_slide_deferrals.v == d_after, "expected no block drawn off its phase at rest")
+  t.dispose()
   // The same words laid out where they ended, drawn whole from nothing: the settled glyphs to the bit.
   let t2 = Tester::new(fn(_c) { () }, w=600.0, h=300.0, scale=1.5)
   let w2 = signals::signal(300.0 + dir * steps.to_double() * slide_px)
@@ -227,6 +228,7 @@ fn slide_case(texts : Array[String], steps : Int, dir : Double, looks : Bool, of
   for i in 0..<fresh.length() {
     debug_assert((fresh[i].0 - settled[i].0).abs() < 1.0e-4 && (fresh[i].1 - settled[i].1).abs() < 1.0e-4, "glyph \{i}: settled (\{settled[i].0}, \{settled[i].1}) vs fresh (\{fresh[i].0}, \{fresh[i].1})")
   }
+  t2.dispose()
 }
 
 test "sliding centred words at scale 1.5 draw no glyph on the host, settle at their exact phase, then rest" {
@@ -290,6 +292,7 @@ fn slide_fifty(looks : Bool) -> Unit {
   debug_assert(slide_glyph_count() - g0 >= 50 * 12 - 12, "expected the new phase of all of them drawn in the end")
   t.frame(ms=16.0)
   debug_assert(t.at_rest(), "expected rest once all settled: \{t.rest_why()}")
+  t.dispose()
 }
 
 test "fifty blocks coming to rest at once take their new phase over frames within the frame's share" {
@@ -318,6 +321,7 @@ test "a block of more glyphs than the frame's share is taken at its phase in the
   debug_assert(slide_glyph_count() - g0 >= 60, "expected all 60 at the new phase, got \{slide_glyph_count() - g0}")
   t.frame(ms=16.0)
   debug_assert(t.at_rest(), "expected rest: \{t.rest_why()}")
+  t.dispose()
 }
 
 ///|
@@ -366,6 +370,7 @@ fn slide_big_at_rest(platform : Int, looks : Bool) -> Unit {
   t.frame(ms=16.0)
   debug_assert(view_slide_deferrals.v == d1, "expected nothing drawn off its phase once taken")
   debug_assert(t.at_rest(), "expected rest: \{t.rest_why()}")
+  t.dispose()
   fake_ahead.v = prev_ahead
   paint_ahead_clear()
 }
@@ -405,6 +410,7 @@ test "a block hidden while owed its phase leaves nothing owed" {
   debug_assert(t.at_rest(), "expected rest with the block gone: \{t.rest_why()}")
   debug_assert(!t.frame_requested(), "expected no frame asked for with the block gone")
   debug_assert(view_slide_deferrals.v == d0, "expected nothing drawn off its phase once hidden")
+  t.dispose()
 }
 
 test "on a host drawing ahead nothing is asked while words slide, and blocks waiting their turn ask in one batch a frame" {
@@ -445,6 +451,7 @@ test "on a host drawing ahead nothing is asked while words slide, and blocks wai
   }
   debug_assert(slide_pending() == 0, "expected every block settled")
   debug_assert(waited >= 1, "expected the blocks waiting their turn asked ahead")
+  t.dispose()
   fake_ahead.v = prev_ahead
   paint_ahead_clear()
 }
@@ -467,6 +474,7 @@ test "a shot draws sliding words at their exact phase at once" {
   for b in slide_blocks_with_glyphs() {
     debug_assert(b.ux == b.want_ux(), "expected the block taken at its phase in a shot")
   }
+  t.dispose()
 }
 
 test "a sheet slid by a closed-form way in its layout keeps sliding every frame while its words are drawn off their phase" {
@@ -534,6 +542,7 @@ test "a sheet slid by a closed-form way in its layout keeps sliding every frame 
   debug_assert(slide_pending() == 0, "expected the words at their phase once the sheet rests")
   t.frame(ms=16.0)
   debug_assert(t.at_rest(), "expected rest: \{t.rest_why()}")
+  t.dispose()
   view_window_cut_enabled.v = cut_was
 }
 
@@ -554,6 +563,7 @@ test "words moved in a frame nothing moves on from take their phase in that fram
   debug_assert(slide_pending() == 0, "expected the block at its phase at once")
   debug_assert(slide_glyph_count() > g0, "expected the new phase drawn in that frame")
   debug_assert(t.at_rest() && !t.frame_requested() && g().wake_at < 0.0, "expected no frame owed after it: \{t.rest_why()}")
+  t.dispose()
 }
 
 test "words a drag slides draw no glyph on the host while the pointer is held, and take their phase as it lets go" {
@@ -598,6 +608,7 @@ test "words a drag slides draw no glyph on the host while the pointer is held, a
   debug_assert(slide_glyph_count() > g0, "expected the new phase drawn as it let go")
   t.frame(ms=16.0)
   debug_assert(t.at_rest(), "expected rest once let go: \{t.rest_why()}")
+  t.dispose()
 }
 
 ///|
@@ -652,6 +663,7 @@ test "words drawn off their phase as they slide hide none of the tree's moments:
   t.run_for(100.0)
   debug_assert(came.length() == 1, "expected the step to come once, came \{came.length()} times")
   debug_assert((came[0] - step_at).abs() < 1.0e-6, "expected the step at \{step_at}, came at \{came[0]}")
+  t.dispose()
 }
 
 test "words drawn off their phase as they slide, painted again at the same moment, are drawn as that moment's paint drew them" {
@@ -687,6 +699,7 @@ test "words drawn off their phase as they slide, painted again at the same momen
   debug_assert(slide_pending() == 0, "expected the words at their phase once at rest")
   t.frame(ms=16.0)
   debug_assert(t.at_rest(), "expected rest: \{t.rest_why()}")
+  t.dispose()
 }
 
 ///|
@@ -741,6 +754,7 @@ test "words a drag slid ask a frame for their phase however the hold ends, the h
     }
     t.frame(ms=16.0)
     debug_assert(t.at_rest(), "\{ending}: expected rest: \{t.rest_why()}")
+    t.dispose()
   }
 }
 
@@ -774,6 +788,7 @@ test "words moved while a press is held, or a hold called off, are not sliding: 
     t.frame(ms=16.0)
     t.frame(ms=16.0)
     debug_assert(t.at_rest(), "\{held}: expected rest: \{t.rest_why()}")
+    t.dispose()
   }
 }
 
@@ -806,6 +821,7 @@ test "blocks waiting their turn at rest while the clock still goes ask a frame e
   debug_assert(slide_pending() == 0, "expected every block settled with the clock still going")
   debug_assert(frames > 1, "expected the settling spread over frames")
   mv.set(false)
+  t.dispose()
 }
 
 // A card (its ground a colour of its own, a label and a line of words in it) laid out where `pos` says: what a sheet,
@@ -990,6 +1006,7 @@ fn rigid_case(scale : Double, from : (Double, Double), steps : Array[(Double, Do
   let d_after = view_slide_deferrals.v
   t.frame(ms=16.0)
   debug_assert(view_slide_deferrals.v == d_after, "expected nothing drawn off the pixels at rest")
+  t.dispose()
   // The card laid out where it ended, drawn whole from nothing: the settled glyphs to the bit.
   let t2 = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=scale)
   rigid_app(signals::signal(at), signals::signal(false), off=off, grow=grow, halo=halo)
@@ -999,6 +1016,7 @@ fn rigid_case(scale : Double, from : (Double, Double), steps : Array[(Double, Do
   for i in 0..<fresh.length() {
     debug_assert(fresh[i].0 == settled[i].0 && fresh[i].1 == settled[i].1, "\{scale}x glyph \{i}: settled (\{settled[i].0}, \{settled[i].1}) vs fresh (\{fresh[i].0}, \{fresh[i].1})")
   }
+  t2.dispose()
 }
 
 ///|
@@ -1047,7 +1065,7 @@ test "a card dragged across and down slides as one piece while held, and rests o
     let hand = signals::signal((0.0, 0.0))
     let x0 = 100.0
     rigid_app(pos, mv, drag=hand)
-    let _ = signals::effect(fn() {
+    let stop_drag = signals::effect(fn() {
       let (hx, hy) = hand.get()
       if hx > 0.0 {
         signals::untracked(fn() { pos.set((from.0 + (hx - x0) * 0.37, from.1 + (hy - 20.0) * 0.21)) })
@@ -1079,6 +1097,8 @@ test "a card dragged across and down slides as one piece while held, and rests o
     let at = pos.get()
     t.frame(ms=16.0)
     debug_assert(t.at_rest(), "\{scale}x: expected rest once let go: \{t.rest_why()}")
+    stop_drag()
+    t.dispose()
     let t2 = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=scale)
     rigid_app(signals::signal(at), signals::signal(false), drag=signals::signal((0.0, 0.0)))
     t2.draw()
@@ -1087,6 +1107,7 @@ test "a card dragged across and down slides as one piece while held, and rests o
     for i in 0..<fresh.length() {
       debug_assert(fresh[i].0 == settled[i].0 && fresh[i].1 == settled[i].1, "\{scale}x glyph \{i}: settled (\{settled[i].0}, \{settled[i].1}) vs fresh (\{fresh[i].0}, \{fresh[i].1})")
     }
+    t2.dispose()
   }
 }
 
@@ -1145,6 +1166,7 @@ test "blocks moved across and down waiting their turn at rest keep both where th
   debug_assert(waited > 0, "expected blocks waiting their turn")
   t.frame(ms=16.0)
   debug_assert(t.at_rest(), "expected rest: \{t.rest_why()}")
+  t.dispose()
 }
 
 test "a card grown 1.25x by its look slides as one piece, then rests on the pixels as drawn fresh" {
@@ -1183,6 +1205,7 @@ test "a card moved down alone after moving across asks nothing ahead while it sl
   t.frame(ms=16.0)
   debug_assert(slide_pending() >= 2, "expected the card's words still sliding")
   debug_assert(fake_ahead_paint_count.v == count, "expected nothing asked ahead while it slides, \{asked.length()} glyphs asked")
+  t.dispose()
   fake_ahead.v = prev
   paint_ahead_clear()
 }
@@ -1222,6 +1245,7 @@ test "words sliding whose glyphs leave the atlas mid-way are made again from whe
     let settled = t.drawn_glyphs()
     t.frame(ms=16.0)
     debug_assert(t.at_rest(), "halo \{halo}: expected rest: \{t.rest_why()}")
+    t.dispose()
     let t2 = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=2.0)
     rigid_app(signals::signal((40.26, 60.34)), signals::signal(false), halo=halo)
     t2.draw()
@@ -1230,6 +1254,7 @@ test "words sliding whose glyphs leave the atlas mid-way are made again from whe
     for i in 0..<fresh.length() {
       debug_assert(fresh[i].0 == settled[i].0 && fresh[i].1 == settled[i].1, "halo \{halo} glyph \{i}: settled vs fresh")
     }
+    t2.dispose()
   }
 }
 
@@ -1260,6 +1285,7 @@ test "words whose glyphs leave the atlas after sliding across a whole pixel are 
       let dy = (rows[r][0].1 - gy) - (rows0[r][0].1 - gy0)
       debug_assert(dx.abs() < 1.0e-3 && dy.abs() < 1.0e-3, "halo \{halo} line \{r}: expected as far from the card as it was, moved (\{dx}, \{dy}) pt")
     }
+    t.dispose()
   }
 }
 
@@ -1282,6 +1308,7 @@ test "words come to rest whose glyphs leave the atlas while the clock still goes
     t.frame(ms=16.0)
     debug_assert(slide_pending() == 0, "halo \{halo}: expected the words on the pixels, \{slide_pending()} owed")
     let settled = t.drawn_glyphs()
+    t.dispose()
     let t2 = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=2.0)
     rigid_app(signals::signal((40.13, 60.17)), signals::signal(false), halo=halo)
     t2.draw()
@@ -1290,6 +1317,7 @@ test "words come to rest whose glyphs leave the atlas while the clock still goes
     for i in 0..<fresh.length() {
       debug_assert(fresh[i].0 == settled[i].0 && fresh[i].1 == settled[i].1, "halo \{halo} glyph \{i}: settled (\{settled[i].0}, \{settled[i].1}) vs fresh (\{fresh[i].0}, \{fresh[i].1})")
     }
+    t2.dispose()
   }
 }
 
@@ -1329,6 +1357,7 @@ test "a grown card with a halo moved whole window pixels, not whole pixels of it
       t.frame(ms=16.0)
       debug_assert(slide_pending() == 0, "\{n} px, evicted \{evict}: expected the words on the pixels at rest")
       let settled = t.drawn_instances_keyed()
+      t.dispose()
       let t2 = Tester::new(fn(_c) { () }, w=640.0, h=360.0, scale=2.0)
       rigid_app(signals::signal(at), signals::signal(false), grow=1.25, halo=true)
       t2.draw()
@@ -1339,6 +1368,7 @@ test "a grown card with a halo moved whole window pixels, not whole pixels of it
           debug_assert(fresh[i][j] == settled[i][j], "\{n} px, evicted \{evict}: instance \{i} slot \{j} settled \{settled[i][j]} vs fresh \{fresh[i][j]}")
         }
       }
+      t2.dispose()
     }
   }
 }

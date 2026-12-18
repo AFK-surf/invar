@@ -157,6 +157,7 @@ test "perspective quad: row_replay moves its corners with the row, its weights a
   let before = pq_corners(d.inst, 0)
   let ok = c.row_replay(d, 0, 5.0, 7.0, clip_top())
   pop_clip()
+  d.watch.stop()
   pq_check(ok && c.ninst == 1, "replayed (\{ok}, \{c.ninst})")
   let want = collections::arr_makei(8, fn(j) { if j % 2 == 0 { before[j] + 5.0f } else { before[j] + 7.0f } })
   pq_corners_are(c.inst, 0, want, "replay")
@@ -240,6 +241,7 @@ test "perspective quad: node_looks_apply moves its corners as node_look_fold doe
   for h in saved {
     node_looks.push(h)
   }
+  tree.dispose()
 }
 
 test "perspective quad: reveal_insts raises its corners with it, leaves their x, weights and radii" {
