@@ -262,11 +262,19 @@ test "viewport cull: turned, shadowed, glass edges and a list's rows reaching in
   let (all, all_glyphs, all_glass) = runs[0]
   let (cut, cut_glyphs, cut_glass) = runs[1]
   vpc_check(cut_glass == all_glass && all_glass >= 1, "the glass at the edge drawn: \{cut_glass} of \{all_glass}")
-  vpc_check(cut_glyphs == all_glyphs, "a list's rows' glyphs as ever: \{cut_glyphs} of \{all_glyphs}")
-  vpc_check(cut.length() == all.length(), "as many drawn: \{cut.length()} vs \{all.length()}")
-  for i in 0..<all.length() {
-    vpc_check(vpc_same(all[i], cut[i]), "instance \{i} as ever")
+  // (a list's rows' glyphs wholly past the window's right edge left out as it is walked, Ctx::list_cull_own_glyphs:
+  // each left out a glyph showing nothing (vpc_hidden), the rest slot for slot as drawn whole, in order)
+  vpc_check(cut_glyphs <= all_glyphs && cut_glyphs > 0, "a list's rows' glyphs drawn: \{cut_glyphs} of \{all_glyphs}")
+  let mut j = 0
+  let mut hidden_ok = true
+  for one in all {
+    if j < cut.length() && vpc_same(one, cut[j]) {
+      j = j + 1
+    } else if !(one[5] == 1.0f && vpc_hidden(one)) {
+      hidden_ok = false
+    }
   }
+  vpc_check(j == cut.length() && hidden_ok, "what is left out shows nothing, the rest as ever: \{j} of \{cut.length()}")
 }
 
 // Glyphs drawn straight to the frame (an old view's words, a field's, a paragraph's: nothing placed again elsewhere)

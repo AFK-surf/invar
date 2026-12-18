@@ -4498,7 +4498,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let ay = if in_unsnapped_scope { 0.0 } else { list_anchor(sdy) }
           let c0 = clipping.length()
           let r0 = ring_buf.ids.length()
-          self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, c0, r0, cull=lc_ok, across=lc_row, ww=win_w, wh=win_h)
+          self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, c0, r0, cull=lc_ok, across=lc_row, ww=win_w, wh=win_h, heading=if lc_ok { tree.scroll_vel(tree.scroll_off_by(cid), self.clock) } else { 0.0 })
           list_now = list_riding.v
           // (a sliding page's list: its size told to its end, where it may be held as its picture)
           if has_nav_veils && npl_walk >= 0 && !in_unsnapped_scope && nav_veil_looks.contains(cid) {
@@ -4607,6 +4607,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let mut lb1 = 0.0
     let mut lb2 = 0.0
     let mut lb3 = 0.0
+    let mut lc_glyphs = false
     match list_now {
       Some(l) if l.cull.on &&
       !l.spoiled &&
@@ -4621,8 +4622,15 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       !(has_perspective_strips && perspective_strip_has(tree_phys_id, cid)) &&
       (st.rare_open & (rm_window_cull_block | rm_cull_block)) == 0 &&
       lens_open.is_empty() &&
-      !glass_share_open() &&
       !view_off_window_held(tree, cid, p.has_words_or_runs || p.has_words_drawn) => {
+        // (its own plain glyphs left out by the cut even while a glass may yet take what is drawn next as its own: one
+        // drawing nothing where the window has it gives no glass anything, Ctx::list_cull_own_glyphs)
+        lc_glyphs = true
+      }
+      _ => ()
+    }
+    match list_now {
+      Some(l) if lc_glyphs && !glass_share_open() => {
         lc_here = true
         // (what draws nothing past its own box, as off_view has it: asked against what the window shows as well)
         let seen_ok = !p.has_glass &&
@@ -5365,7 +5373,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         !shooting.v &&
         !dry_run_glyphs.v &&
         occlude_ord.v < 0 &&
-        !glass_share_open() &&
+        // (while a glass may yet take what is drawn next as its own too: drawing nothing on any renderer, it gives no
+        // capture anything, glass_local_share_ok)
         // (nothing it holds or shows elsewhere going on off the window: a field's caret, a native view told hidden,
         // a look of its own)
         !view_off_window_held(tree, cid, p.has_words_or_runs || p.has_words_drawn) &&
@@ -5506,6 +5515,35 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       let k_block = self.ninst
       let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(st.rare_open & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam)
+      // (its words' glyphs lying wholly outside the cut of the list it is in left out, as were each a node of its own:
+      // ListCull, Ctx::list_cull_own_glyphs; never where anything names its instances by their place in it (its glass's
+      // capture, its rings, a picture's spot, a cover it is, a fade's scope of what it drew), nor what is moved after it
+      // is drawn (turned, a look of its own))
+      // (nor where what drew it since spoiled its list, raised or blurred it (its glow past its glyphs), or a top opened
+      // since holds it over the window)
+      if lc_glyphs &&
+      cblur <= 0.0 &&
+      (st.rare_open & (rm_window_cull_block | rm_cull_block | rm_blurring)) == 0 &&
+      (match list_now {
+        Some(l) => !l.spoiled
+        Option::None => false
+      }) &&
+      (p.has_words_or_runs || p.has_words_drawn) &&
+      !has_glass &&
+      !has_image &&
+      bones == 0L &&
+      turn == 0.0 &&
+      ring_w == 0.0 &&
+      view_ring_count(r_at) == 0 &&
+      // (a cover found as drawn, kept by its instances: occlude_verify)
+      !(occlude_live.v && (p.ground & 0xFFL) == 0xFFL && x <= 0.0 && y <= 0.0 && x + cw * s >= self.width && y + ch * s >= self.height) &&
+      !(tree.node_looks_n > 0 && tree.has_node_look(cat)) &&
+      (st.rare_open & rm_particling) == 0 {
+        match list_now {
+          Some(l) => self.list_cull_own_glyphs(l, k_block)
+          Option::None => ()
+        }
+      }
       // (a cover drawn, nothing open round it: kept for the next frame, zz_invar_overlay_occlude.pion)
       if occlude_live.v && (p.ground & 0xFFL) == 0xFFL && x <= 0.0 && y <= 0.0 && x + cw * s >= self.width &&
       y + ch * s >= self.height {

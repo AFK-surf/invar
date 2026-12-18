@@ -33,13 +33,24 @@ struct ListCull {
   cut : FixedArray[Double]
   out : Array[Double]
   across_cut : Array[Double]
+  // (the window in the list's own terms, the way it never scrolls: lo, hi)
+  win_across : Array[Double]
   mut any : Bool
 }
 
 ///|
+/// How fast a column may scroll (points a ms, Tree::scroll_vel) and be taken as still: its band kept both ways.
+let list_cull_still : Double = 1.0e-3
+
+///|
+/// How wide the band is kept on the side a column scrolls away from (points): a finger's tremble taken back within it
+/// before it is walked anew, three frames of a drag at 120 Hz (16 points each).
+let list_cull_trail : Double = 48.0
+
+///|
 /// The cut of a list that leaves nothing out (none written).
 // invar-process-global: immutable shared sentinel
-let list_cull_none : ListCull = ListCull::{ on: false, across: false, cut: [], out: [], across_cut: [], any: false }
+let list_cull_none : ListCull = ListCull::{ on: false, across: false, cut: [], out: [], across_cut: [], win_across: [], any: false }
 
 ///|
 /// How far past a cut a node's box may yet show, in points: the renderers' own (view_clip_edge_room) and one more for
@@ -84,7 +95,7 @@ let list_cull_box : FixedArray[Double] = FixedArray::make(4, 0.0)
 /// The cut of a list (ListRiding) whose column is clipped to `hc` (x0, y0, x1, y1), draws what it holds moved by (dx,
 /// dy) and scrolls `across` or down, in a window `ww` by `wh`: none where its clip is not said on every side or none of it
 /// lies in the window.
-fn list_cull_new(hc : FixedArray[Double], dx : Double, dy : Double, ww : Double, wh : Double, across : Bool) -> ListCull {
+fn list_cull_new(hc : FixedArray[Double], dx : Double, dy : Double, ww : Double, wh : Double, across : Bool, heading~ : Double = 0.0) -> ListCull {
   if !(ww > 0.0 && wh > 0.0) || hc.length() < 4 || !view_clip_said(hc[0], hc[1], hc[2], hc[3]) {
     return list_cull_none
   }
@@ -97,11 +108,17 @@ fn list_cull_new(hc : FixedArray[Double], dx : Double, dy : Double, ww : Double,
   }
   // (the band kept round what shows the way it scrolls, as view_loose_past_band keeps it for loose instances)
   let band = if across { dmax(view_band_min, (sx1 - sx0) * 0.25) } else { dmax(view_band_min, (sy1 - sy0) * 0.25) }
-  let bx = if across { band } else { 0.0 }
-  let by = if across { 0.0 } else { band }
+  // (scrolling, the side what it scrolls away from leaves: as narrow as list_cull_trail, what comes in kept the whole
+  // band; that side's band held to it (list_cull_band_hold), the column turning back walks it anew. At rest, both)
+  let lo_band = if heading > list_cull_still { list_cull_trail } else { band }
+  let hi_band = if heading < -list_cull_still { list_cull_trail } else { band }
+  let bx0 = if across { lo_band } else { 0.0 }
+  let bx1 = if across { hi_band } else { 0.0 }
+  let by0 = if across { 0.0 } else { lo_band }
+  let by1 = if across { 0.0 } else { hi_band }
   let cut : FixedArray[Double] = [
-    hc[0] - dx - bx, hc[2] - dx + bx, hc[1] - dy - by, hc[3] - dy + by,
-    sx0 - dx - bx, sx1 - dx + bx, sy0 - dy - by, sy1 - dy + by,
+    hc[0] - dx - bx0, hc[2] - dx + bx1, hc[1] - dy - by0, hc[3] - dy + by1,
+    sx0 - dx - bx0, sx1 - dx + bx1, sy0 - dy - by0, sy1 - dy + by1,
     sx0 - dx, sx1 - dx, sy0 - dy, sy1 - dy,
   ]
   let out : Array[Double] = Array::with_capacity(8)
@@ -111,7 +128,8 @@ fn list_cull_new(hc : FixedArray[Double], dx : Double, dy : Double, ww : Double,
   }
   let ax = if across { 1 } else { 0 }
   let across_cut = [cut[ax * 2], cut[ax * 2 + 1], cut[4 + ax * 2], cut[4 + ax * 2 + 1]]
-  ListCull::{ on: true, across, cut, out, across_cut, any: false }
+  let win_across = if across { [-dy, wh - dy] } else { [-dx, ww - dx] }
+  ListCull::{ on: true, across, cut, out, across_cut, win_across, any: false }
 }
 
 ///|
@@ -137,6 +155,27 @@ fn ListCull::side(self : ListCull, x0 : Double, y0 : Double, x1 : Double, y1 : D
       if b0 - m > hi {
         return axis * 4 + w * 2 + 1
       }
+    }
+  }
+  -1
+}
+
+///|
+/// Where box (x0, y0, x1, y1) in the list's terms lies wholly outside its cut the way its column scrolls alone (its
+/// clip's, then what of it the window shows), as ListCull::side tells it; -1 where it does not.
+fn ListCull::side_along(self : ListCull, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Int {
+  let m = list_cull_room
+  let axis = if self.across { 0 } else { 1 }
+  let b0 = if axis == 0 { x0 } else { y0 }
+  let b1 = if axis == 0 { x1 } else { y1 }
+  for w in 0..<2 {
+    let lo = self.cut[w * 4 + axis * 2]
+    let hi = self.cut[w * 4 + axis * 2 + 1]
+    if b1 + m < lo {
+      return axis * 4 + w * 2
+    }
+    if b0 - m > hi {
+      return axis * 4 + w * 2 + 1
     }
   }
   -1
@@ -465,4 +504,230 @@ fn list_cull_clip_void(k : Int) -> Bool {
     }
   }
   true
+}
+
+///|
+/// What a node walked in the list drew of its own words (its block's glyphs, composed from `k0` on in the list's own
+/// terms), each glyph lying wholly outside the list's cut left out as a node so lying is (ListCull::side, as what draws
+/// nothing past its own quad: the window's cut too): how far in it reaches kept (ListCull::note), the rows being kept round
+/// it told (ListCull::leave). A tall run of words reaching far past the band (a long message) draws only the lines near
+/// what shows, as the window's clip has it outside a list (Ctx::emit_text's lines). Only plain glyphs (kind 1 drawn where
+/// they lie: no capture's ink, texture, turn, fade or cut out of them, list_leaf_outside's), moved down in their order
+/// with who drew each (as list_compact moves them); never where what else names the frame's instances by their place
+/// from `k0` on (a shape's pieces deferred, bones, a glass's run begun in it) may be told of them.
+fn Ctx::list_cull_own_glyphs(self : Ctx, l : ListRiding, k0 : Int) -> Unit {
+  let n = self.ninst
+  if n - k0 <= 0 || !l.cull.on || !bone_insts.is_empty() {
+    return
+  }
+  let spans = self.shape_tile_spans
+  if !spans.is_empty() && spans[spans.length() - 1].1 > k0 {
+    return
+  }
+  let s = self.inst
+  let c = l.cull
+  let o = inst_owners
+  let owned = inst_owners_kept()
+  if owned {
+    o.pad_to(n)
+  }
+  // (each way it was left out by: told the rows round it once, ListCull::leave)
+  let mut told = 0
+  let mut out = k0
+  for i in k0..<n {
+    let b = i * inst_size
+    let mut gone = false
+    if list_cull_plain_glyph(s, b) {
+      let x = s[b].to_double()
+      let y = s[b + 1].to_double()
+      let x1 = x + s[b + 2].to_double()
+      let y1 = y + s[b + 3].to_double()
+      let x0 = dmin(x, x1) - 2.0
+      let y0 = dmin(y, y1) - 2.0
+      let xe = dmax(x, x1) + 2.0
+      let ye = dmax(y, y1) + 2.0
+      let at0 = c.side(x0, y0, xe, ye, true)
+      // (across, only one wholly off the window: one off its clip within the window left as a node so lying is)
+      let at = if at0 >= 0 && c.across_at(at0) && !list_cull_off_window_across(c, x0, y0, xe, ye) {
+        // (left in across: asked again the way it scrolls alone)
+        c.side_along(x0, y0, xe, ye)
+      } else {
+        at0
+      }
+      if at >= 0 {
+        c.note(at, x0, y0, xe, ye)
+        if (told & (1 << at)) == 0 {
+          told = told | (1 << at)
+          c.leave(at)
+        }
+        gone = true
+      }
+    }
+    if gone {
+      continue
+    }
+    if i != out {
+      s.blit_to(s, len=inst_size, src_offset=b, dst_offset=out * inst_size)
+      if owned {
+        o.set_entry(out, o.owner[i], o.cell_x0[i], o.cell_x1[i], o.tree_at[i], o.tree_gen[i], o.mark[i])
+      }
+      if glass_paint.run_start == i {
+        glass_paint.run_start = out
+      }
+      if glass_paint.frost_first == i {
+        glass_paint.frost_first = out
+      }
+      if glass_paint.liquid_first == i {
+        glass_paint.liquid_first = out
+      }
+    }
+    out += 1
+  }
+  if out == n {
+    return
+  }
+  for i in out..<n {
+    ride_head_blank.blit_to(s, len=inst_size, dst_offset=i * inst_size)
+  }
+  glass_run_break()
+  if owned {
+    o.truncate(out)
+  }
+  list_cull_left.v = list_cull_left.v + (n - out)
+  self.ninst = out
+}
+
+///|
+/// Whether instance `b` of `s` is a plain glyph drawn where it lies (kind 1): no capture's ink, texture, turn, fade or cut
+/// out of it (list_leaf_outside's).
+fn list_cull_plain_glyph(s : FixedArray[Float], b : Int) -> Bool {
+  s[b + 5] == 1.0f &&
+  s[b + 20] == 0.0f &&
+  s[b + 23] == 0.0f &&
+  s[b + 32] == 0.0f &&
+  s[b + 53] == 0.0f &&
+  s[b + 55] == 0.0f &&
+  s[b + 57] == 0.0f &&
+  s[b + 59] == 0.0f
+}
+
+///|
+/// Whether row kept `k`, drawn again moved by (dx, dy) in the list being walked, holds a plain glyph (list_cull_plain_glyph)
+/// that list would leave out walking it anew (Ctx::list_cull_own_glyphs): where the list's clip reaches past the window
+/// across, one wholly off what the window shows of it across (a page slid half off the window since the row was kept
+/// whole), unless kept with a cut across already (list_cull_row_fits). Walked anew, it leaves those out and is kept with
+/// that cut across, drawn again from then on.
+fn list_cull_row_holds_unseen(k : RideKept, dx : Double, dy : Double) -> Bool {
+  guard list_riding.v is Some(l) && l.cull.on else { return false }
+  let c = l.cull
+  let m = list_cull_room
+  // (the way it never scrolls)
+  let ax = if c.across { 1 } else { 0 }
+  let lo = c.cut[4 + ax * 2]
+  let hi = c.cut[4 + ax * 2 + 1]
+  // (kept with a cut across already, one no narrower than its list's now (list_cull_row_fits), or what shows of its
+  // clip across no narrower than that clip: nothing more left out so)
+  if !k.extra.cut_across.is_empty() || !(lo > c.cut[ax * 2] + m || hi < c.cut[ax * 2 + 1] - m) {
+    return false
+  }
+  list_cull_glyph_off(k.inst, 0, k.out(), if c.across { dy } else { dx }, ax, lo - m, hi + m, 0)
+}
+
+///|
+/// What a list walked leaving out what lies far from what its column shows keeps of its cut across (RideKept's
+/// `cut_across`, a list's): ListCull's `across_cut` and which way that is (1 across, 0 down); none where it left out
+/// nothing so.
+fn list_cull_kept_across(c : ListCull) -> Array[Double] {
+  if !c.on || c.across_cut.length() < 4 {
+    return empty_ride_doubles
+  }
+  let a = c.across_cut
+  [a[0], a[1], a[2], a[3], if c.across { 1.0 } else { 0.0 }]
+}
+
+///|
+/// Whether list kept `k`, drawn again moved by (dx, dy) in the clip at `at` of a window `ww` by `wh`, shows less across
+/// than it was walked with (its kept cut across, list_cull_kept_across, the window's own where none was kept) and holds a
+/// plain glyph lying wholly off what shows now: a list walked whole (a page since slid half off the window) walked anew,
+/// leaving those out (Ctx::list_cull_own_glyphs). Once walked so it keeps that cut: never asked again till it narrows.
+fn list_cull_list_narrowed(k : RideKept, dx : Double, dy : Double, cs : Array[Double], at : Int, ww : Double, wh : Double) -> Bool {
+  if !(ww > 0.0 && wh > 0.0) || !view_clip_said(cs[at], cs[at + 1], cs[at + 2], cs[at + 3]) {
+    return false
+  }
+  let ka = k.extra.cut_across
+  let across = ka.length() >= 5 && ka[4] == 1.0
+  // (the way it never scrolls: across for a list scrolled down)
+  let ax = if across { 1 } else { 0 }
+  let d = if across { dy } else { dx }
+  let win = if across { wh } else { ww }
+  // (its clip within the window across: what shows of it is all of it, nothing left out so)
+  if !(cs[at + ax] < 0.0 || cs[at + ax + 2] > win) {
+    return false
+  }
+  let lo = dmax(0.0, cs[at + ax]) - d
+  let hi = dmin(win, cs[at + ax + 2]) - d
+  if !(hi > lo) {
+    return false
+  }
+  let m = list_cull_room
+  let (was_lo, was_hi) = if ka.length() >= 5 { (ka[2], ka[3]) } else { (-1.0e300, 1.0e300) }
+  if !(lo > was_lo + m || hi < was_hi - m) {
+    return false
+  }
+  list_cull_glyph_off(k.inst, 0, k.out(), 0.0, ax, lo - m, hi + m, 0)
+}
+
+///|
+/// Whether of the `count` instances of a kept group's own `s` from `from` on (RideKept's `inst`: a head among them one
+/// instance standing for the `n` its row keeps, as ltc_walk reads a group), moved by `by` the way `ax` says (0 across, 1
+/// down), a plain glyph (list_cull_plain_glyph) lies wholly outside `lo`..`hi` that way, grown as
+/// Ctx::list_cull_own_glyphs grows it; what a head holds (its row kept, ride_groups) asked where it moves it, a few deep.
+fn list_cull_glyph_off(s : FixedArray[Float], from : Int, count : Int, by : Double, ax : Int, lo : Double, hi : Double, depth : Int) -> Bool {
+  let len = s.length() / inst_size
+  let mut j = from
+  let mut used = 0
+  while j < len && used < count {
+    let b = j * inst_size
+    if s[b + 5] == 13.0f {
+      let n = dmax(1.0, s[b + 14].to_double()).to_int()
+      match ride_groups.get(s[b + 12].to_double().to_int()) {
+        Some(rk) if depth < 4 =>
+        if list_cull_glyph_off(rk.inst, s[b + 13].to_double().to_int(), n, by + s[b + ax].to_double(), ax, lo, hi, depth + 1) {
+          return true
+        }
+        _ => ()
+      }
+      used = used + n
+      j = j + 1
+      continue
+    }
+    if list_cull_plain_glyph(s, b) {
+      let p0 = s[b + ax].to_double() + by
+      let p1 = p0 + s[b + 2 + ax].to_double()
+      if dmax(p0, p1) + 2.0 < lo || dmin(p0, p1) - 2.0 > hi {
+        return true
+      }
+    }
+    used = used + 1
+    j = j + 1
+  }
+  false
+}
+
+///|
+/// Whether box (x0, y0, x1, y1) in a list's own terms lies wholly off the window the way the list never scrolls, by
+/// list_cull_room, where the list's clip reaches past the window that way (a page slid half off it).
+fn list_cull_off_window_across(c : ListCull, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  let w = c.win_across
+  if w.length() < 2 {
+    return false
+  }
+  let ax = if c.across { 1 } else { 0 }
+  // (its clip within the window that way: nothing of it lies off the window but what its clip cuts, drawing nothing,
+  // left as a node within it is)
+  if !(c.cut[ax * 2] < w[0] || c.cut[ax * 2 + 1] > w[1]) {
+    return false
+  }
+  let (lo, hi) = if c.across { (y0, y1) } else { (x0, x1) }
+  hi + list_cull_room < w[0] || lo - list_cull_room > w[1]
 }

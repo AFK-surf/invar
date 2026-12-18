@@ -24713,6 +24713,19 @@ fn Tree::turns_only_bump(self : Tree) -> Unit {
 }
 
 ///|
+/// How fast column `at` (View::scrolls) scrolls at moment `t`, in points a ms its offset grows by (below 0: toward its
+/// start): by the hand holding it (its tracked speed, as it would be flung were it let go now), else by its fling; 0 at
+/// rest, held still, on its way by a wheel's notches or what shows past an end going back, or where it scrolls nothing.
+/// Read only.
+pub fn Tree::scroll_vel(self : Tree, at : Int, t : Double) -> Double {
+  guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return 0.0 }
+  match collections::ordered_map_get_mapkey(self.scrolls_at, at) {
+    Some(s) => s.speed_now(self, at, t)
+    Option::None => 0.0
+  }
+}
+
+///|
 /// When what column `at` (View::scrolls) is on by itself ends as it is now (Scroll::glides_till: a fling, a wheel's
 /// notches easing in, what shows past an end going back), nothing followed: none at rest, held, or where it scrolls
 /// nothing.

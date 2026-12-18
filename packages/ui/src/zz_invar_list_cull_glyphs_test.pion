@@ -1,0 +1,317 @@
+// What a list drawn whole as one leaves out of its nodes' own words (Ctx::list_cull_own_glyphs), which way its band
+// lies as its column scrolls (list_cull_new's `heading`), and what a list or row kept where it showed whole leaves out
+// once its page slid half off the window across (list_cull_list_narrowed, list_cull_row_holds_unseen): each frame shows
+// what the same frame drawn with the cull off shows, instance for instance (zz_invar_list_tree_cull_test.pion's
+// ltc_drawn), and draws no glyph far past what it keeps.
+
+import "signals"
+import "view"
+
+// (a column of messages, one of them `long` lines tall, the column put `dx` across from the window's left)
+fn lcg_chat(root : view::View, scroll : view::Scroll, long : Int, dx : signals::Signal[Double]) -> Unit {
+  root.fill().ground(0xFFFFFFFFL)
+  root.box(fn(top : view::View) {
+    top.over(true).offset(view::Live::By(fn() { (dx.get(), 0.0) })).width(ltc_w).height(ltc_h).shrink(0.0)
+    top.scrolls(scroll, fn(held : view::View) {
+      held.as_col().pad(8.0).gap(6.0)
+      for i in 0..<40 {
+        held.box(fn(row : view::View) {
+          row.shrink(0.0).as_row()
+          row.box(fn(m : view::View) {
+            m.ground(if i % 2 == 0 { 0xF2F2F7FFL } else { 0x0A84FFFFL }).radius(14.0).pad(10.0)
+            if i == 6 {
+              let mut s = ""
+              for j in 0..<long {
+                s = s + "Line \{j} of a long message wrapping round and round the column. "
+              }
+              m.words(s)
+            } else {
+              m.words("Message \{i} of the chat, said in a line or two")
+            }
+          })
+        })
+      }
+    })
+  })
+}
+
+struct LcgRun {
+  shown : Array[Array[String]]
+  // (each frame's glyphs (kind 1) as the host draws them: each one's box)
+  glyphs : Array[Array[(Double, Double, Double, Double)]]
+  left : Int
+}
+
+// (the chat drawn, then each of `moves` in turn a frame: a finger down (kind 0), moved (1) or up (2) at the window's
+// middle across and that far down, the column put `v` across from the window's left (kind 3) or scrolled to `v` (kind
+// 4); frames then glide on
+// as long as `rest` frames more)
+fn lcg_run(cull : Bool, long : Int, moves : Array[(Int, Double)], rest~ : Int = 0) -> LcgRun {
+  set_view_cull_enabled(cull)
+  let scroll = view::Scroll::list()
+  let dx = signals::signal(0.0)
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  set_view_app(fn(root : view::View) { lcg_chat(root, scroll, long, dx) })
+  t.draw()
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  let left0 = list_cull_left.v
+  let run = LcgRun::{ shown: [], glyphs: [], left: 0 }
+  let period = 1000.0 / 120.0
+  let mut at = 48.0
+  let frame = fn(at : Double) {
+    t.frame_at(at)
+    let d = ltc_drawn(ltc_w, ltc_h)
+    run.shown.push(d.shown)
+    let gs : Array[(Double, Double, Double, Double)] = []
+    lcg_glyphs(gs)
+    run.glyphs.push(gs)
+  }
+  for m in moves {
+    let (kind, v) = m
+    if kind == 3 {
+      dx.set(v)
+    } else if kind == 4 {
+      scroll.put(v)
+    } else {
+      t.touch_at(kind, ltc_w / 2.0, v, at)
+    }
+    frame(at)
+    at = at + period
+  }
+  for _ in 0..<rest {
+    frame(at)
+    at = at + period
+  }
+  let run = LcgRun::{ ..run, left: list_cull_left.v - left0 }
+  t.dispose()
+  set_view_cull_enabled(true)
+  run
+}
+
+// (the last frame's glyphs (kind 1) as the host draws them, its groups drawn out as ltc_walk draws them out)
+fn lcg_glyphs(out : Array[(Double, Double, Double, Double)]) -> Unit {
+  let c = g()
+  lcg_glyph_boxes(c.inst, 0, c.ninst, true, 0.0, 0.0, out, 0)
+}
+
+fn lcg_glyph_boxes(s : FixedArray[Float], from : Int, count : Int, frame : Bool, ox : Double, oy : Double, out : Array[(Double, Double, Double, Double)], depth : Int) -> Unit {
+  let len = s.length() / inst_size
+  let mut j = from
+  let mut used = 0
+  while j < len && used < count {
+    let b = j * inst_size
+    let kind = s[b + 5]
+    if kind == 13.0f {
+      let n = dmax(1.0, s[b + 14].to_double()).to_int()
+      match ride_groups.get(s[b + 12].to_double().to_int()) {
+        Some(rk) if depth < 8 =>
+        lcg_glyph_boxes(rk.inst, s[b + 13].to_double().to_int(), n, false, ox + s[b].to_double(), oy + s[b + 1].to_double(), out, depth + 1)
+        _ => ()
+      }
+      used = used + n
+      j = j + (if frame { n } else { 1 })
+      continue
+    }
+    if kind == 1.0f {
+      let x0 = ox + s[b].to_double()
+      let y0 = oy + s[b + 1].to_double()
+      out.push((x0, y0, x0 + s[b + 2].to_double(), y0 + s[b + 3].to_double()))
+    }
+    used = used + 1
+    j = j + 1
+  }
+}
+
+// (how many of frame `i`'s glyphs lie wholly above the window by more than `above`, below it by more than `below`, or
+// right of it by more than `right`)
+fn lcg_far(r : LcgRun, i : Int, above : Double, below : Double, right : Double) -> Int {
+  let mut n = 0
+  for q in r.glyphs[i] {
+    let (x0, y0, x1, y1) = q
+    if y1 < -above || y0 > ltc_h + below || x0 > ltc_w + right {
+      n = n + 1
+    }
+  }
+  n
+}
+
+// (a drag from `y0` by `dy` a frame, `moves` frames, let go)
+fn lcg_drag(y0 : Double, dy : Double, moves : Int) -> Array[(Int, Double)] {
+  let out : Array[(Int, Double)] = [(0, y0)]
+  let mut y = y0
+  for _ in 0..<moves {
+    y = y + dy
+    out.push((1, y))
+  }
+  out.push((2, y))
+  out
+}
+
+test "list cull glyphs: a long message's lines far past the list's cut left out, drawn as drawn whole" {
+  // (scrolled into the long message and on through it, at rest each step: its band both ways)
+  let moves : Array[(Int, Double)] = [(4, 0.0), (4, 300.0), (4, 310.0), (4, 900.0), (4, 1500.0), (4, 1510.0), (4, 2400.0), (4, 0.0)]
+  let on = lcg_run(true, 120, moves)
+  let off = lcg_run(false, 120, moves)
+  ltc_same(LtcRun::{ shown: on.shown, all: [], walked: [], left: 0, passed: 0 }, LtcRun::{ shown: off.shown, all: [], walked: [], left: 0, passed: 0 }, "a long message")
+  ltc_check(on.left > 0, "the long message's lines left out: \{on.left}")
+  let mut far_on = 0
+  let mut far_off = 0
+  for i in 0..<on.glyphs.length() {
+    // (glyphs further than the band, a row and the cull's room more, past what it keeps, glided on since: fewer, its
+    // lines past the cut left out where the list walks it)
+    far_on = far_on + lcg_far(on, i, 2.0 * ltc_band, 2.0 * ltc_band, 1.0e9)
+    far_off = far_off + lcg_far(off, i, 2.0 * ltc_band, 2.0 * ltc_band, 1.0e9)
+  }
+  ltc_check(far_on < far_off, "glyphs far past the band: \{far_on} culled, \{far_off} drawn whole")
+}
+
+test "list cull glyphs: a column scrolling keeps its band ahead and little behind, turning back shows as drawn whole" {
+  // (dragged up (its offset growing: what comes in comes from below), then turned back down within the same hold, let
+  // go and flung down)
+  let moves : Array[(Int, Double)] = [(4, 1200.0), (0, 600.0)]
+  let mut y = 600.0
+  for _ in 0..<14 {
+    y = y - 16.0
+    moves.push((1, y))
+  }
+  for _ in 0..<10 {
+    y = y + 16.0
+    moves.push((1, y))
+  }
+  moves.push((2, y))
+  let on = lcg_run(true, 40, moves, rest=24)
+  let off = lcg_run(false, 40, moves, rest=24)
+  ltc_same(LtcRun::{ shown: on.shown, all: [], walked: [], left: 0, passed: 0 }, LtcRun::{ shown: off.shown, all: [], walked: [], left: 0, passed: 0 }, "dragged up and back down")
+  // (dragged up past the first frames: above the window, what it scrolls away from, kept no further than its trail,
+  // a row and the cull's room past what it keeps, glided since; below it the whole band)
+  let behind = list_cull_trail + 2.0 * (42.0 + 6.0 + 4.0) + 16.0 * 3.0
+  let mut above_on = 0
+  let mut above_off = 0
+  for i in 5..<15 {
+    above_on = above_on + lcg_far(on, i, behind, 1.0e9, 1.0e9)
+    above_off = above_off + lcg_far(off, i, behind, 1.0e9, 1.0e9)
+  }
+  ltc_check(above_on < above_off, "dragged up, glyphs far above: \{above_on} culled, \{above_off} drawn whole")
+}
+
+test "list cull glyphs: a page slid half off the window across draws none of its glyphs past the window's edge" {
+  // (drawn whole in the window, then slid 200 right: half of it past the window's right edge, at rest there)
+  let moves : Array[(Int, Double)] = [(3, 100.0), (3, 200.0), (3, 200.0), (3, 200.0)]
+  let on = lcg_run(true, 4, moves, rest=2)
+  let off = lcg_run(false, 4, moves, rest=2)
+  ltc_same(LtcRun::{ shown: on.shown, all: [], walked: [], left: 0, passed: 0 }, LtcRun::{ shown: off.shown, all: [], walked: [], left: 0, passed: 0 }, "slid half off the window")
+  let last = on.glyphs.length() - 1
+  let right_on = lcg_far(on, last, 1.0e9, 1.0e9, 8.0)
+  let right_off = lcg_far(off, last, 1.0e9, 1.0e9, 8.0)
+  ltc_check(right_on == 0 && right_off > 0, "at rest, glyphs past the window's right: \{right_on} culled, \{right_off} drawn whole")
+  // (and stays so: each frame at rest after drawn again as kept, not walked anew each frame)
+  ltc_check(lcg_far(on, last - 1, 1.0e9, 1.0e9, 8.0) == 0, "the frame before as well")
+}
+
+test "list cull glyphs: a column's band lies ahead of the way it scrolls, both ways at rest" {
+  // (a column clipped to the window 351 by 805, drawn moved up 1000: its band a quarter of it, 201.25)
+  let hc : FixedArray[Double] = [0.0, 0.0, 351.0, 805.0]
+  let still = list_cull_new(hc, 0.0, -1000.0, 351.0, 805.0, false)
+  let up = list_cull_new(hc, 0.0, -1000.0, 351.0, 805.0, false, heading=0.5)
+  let down = list_cull_new(hc, 0.0, -1000.0, 351.0, 805.0, false, heading=-0.5)
+  ltc_check(still.cut[2] == 1000.0 - 201.25 && still.cut[3] == 1805.0 + 201.25, "at rest both ways: \{still.cut[2]} \{still.cut[3]}")
+  ltc_check(up.cut[2] == 1000.0 - list_cull_trail && up.cut[3] == 1805.0 + 201.25, "its offset growing: ahead below")
+  ltc_check(down.cut[2] == 1000.0 - 201.25 && down.cut[3] == 1805.0 + list_cull_trail, "its offset shrinking: ahead above")
+  // (across: the same way along x)
+  let row = list_cull_new([20.0, 0.0, 331.0, 200.0], -900.0, 0.0, 351.0, 805.0, true, heading=0.5)
+  ltc_check(row.cut[0] == 920.0 - list_cull_trail && row.cut[1] == 1231.0 + 128.0, "across, its offset growing: ahead right")
+  // (a tremble below list_cull_still: at rest)
+  let tremble = list_cull_new(hc, 0.0, -1000.0, 351.0, 805.0, false, heading=1.0e-4)
+  ltc_check(tremble.cut[2] == still.cut[2] && tremble.cut[3] == still.cut[3], "a tremble kept both ways")
+}
+
+// (a kept group's own instances, `n` slots: each a glyph at x across `xs`, `heads` among them a head (kind 13) standing
+// for `holds` instances of group `group` from its first)
+fn lcg_group(xs : Array[Double], heads : Array[(Int, Int, Int)]) -> FixedArray[Float] {
+  let s = FixedArray::make(xs.length() * inst_size, 0.0f)
+  for i in 0..<xs.length() {
+    let b = i * inst_size
+    s[b] = xs[i].to_float()
+    s[b + 2] = 6.0f
+    s[b + 3] = 10.0f
+    s[b + 5] = 1.0f
+  }
+  for h in heads {
+    let (at, group, holds) = h
+    let b = at * inst_size
+    s[b] = 0.0f
+    s[b + 5] = 13.0f
+    s[b + 12] = group.to_float()
+    s[b + 13] = 0.0f
+    s[b + 14] = holds.to_float()
+  }
+  s
+}
+
+fn lcg_kept(inst : FixedArray[Float]) -> RideKept {
+  let n = inst.length() / inst_size
+  ride_kept_new(rev=0, x=0.0, y=0.0, a=1.0, ux=0.0, uy=0.0, scale=1.0, zoom=1.0, glyphs=0, owned=false, clip=FixedArray::make(clip_n, 0.0), inst~, moves=FixedArray::make(n, 0), inside_x=true, inside_y=true, nodes=0, kept=[], group=-1, out=n, scrims=0)
+}
+
+test "list cull glyphs: a kept group's rows each asked, its first holding nothing far and the next all of it" {
+  // (rows 1 and 2 kept, row 1 short words in the window, row 2 words far right of it; the list's group holding row 1's
+  // head, then row 2's, one slot each)
+  let g1 = 900001
+  let g2 = 900002
+  ride_groups.set(g1, lcg_kept(lcg_group([10.0, 20.0], [])))
+  ride_groups.set(g2, lcg_kept(lcg_group([500.0, 510.0, 520.0], [])))
+  let top = lcg_group([0.0, 0.0, 30.0], [(0, g1, 2), (1, g2, 3)])
+  let far = list_cull_glyph_off(top, 0, 3, 0.0, 0, -1.0e9, 351.0, 0)
+  let near = list_cull_glyph_off(lcg_group([0.0, 30.0], [(0, g1, 2)]), 0, 2, 0.0, 0, -1.0e9, 351.0, 0)
+  ride_groups.remove(g1)
+  ride_groups.remove(g2)
+  ltc_check(far, "the second row's head asked, its words far right found")
+  ltc_check(!near, "nothing far where none lies far")
+}
+
+// (glyphs a long message in a list left out as it was drawn and scrolled 400 down, drawn blurred or not)
+fn lcg_blurred_left(blur : Double) -> Int {
+  set_view_cull_enabled(true)
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  t.set_groups(true)
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(top : view::View) {
+      top.width(ltc_w).height(ltc_h).shrink(0.0)
+      top.scrolls(scroll, fn(held : view::View) {
+        held.as_col().pad(8.0)
+        held.box(fn(m : view::View) {
+          let mut s = ""
+          for j in 0..<120 {
+            s = s + "Line \{j} of a long message wrapping round and round the column. "
+          }
+          if blur > 0.0 {
+            m.blur(blur) |> ignore
+          }
+          m.words(s)
+        })
+      })
+    })
+  })
+  let left0 = list_cull_left.v
+  t.draw()
+  t.frame_at(16.0)
+  scroll.put(400.0)
+  t.frame_at(32.0)
+  t.frame_at(48.0)
+  let left = list_cull_left.v - left0
+  t.dispose()
+  left
+}
+
+test "list cull glyphs: a blurred run of words in a list keeps every glyph" {
+  // (its glow reaching past each glyph: none left out; drawn sharp, the same run's far lines are)
+  let sharp = lcg_blurred_left(0.0)
+  let blurred = lcg_blurred_left(2.0)
+  ltc_check(sharp > 0, "drawn sharp, its far lines left out: \{sharp}")
+  ltc_check(blurred == 0, "none of a blurred run's glyphs left out: \{blurred}")
+}

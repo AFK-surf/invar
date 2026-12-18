@@ -836,6 +836,19 @@ fn Scroll::at_held_top(self : Scroll, t : Double) -> Bool {
 }
 
 ///|
+/// How fast it scrolls at moment `t` in its tree at `at` (Tree::scroll_vel): held, the hand's tracked speed as its let go
+/// reads it (its offset's way, in its own points); else its fling's.
+fn Scroll::speed_now(self : Scroll, tree : Tree, at : Int, t : Double) -> Double {
+  if self.hand_on.untracked() {
+    let (_, _, sc) = tree.placed(at)
+    let scale = if sc > 0.0 { sc } else { 1.0 }
+    -self.hand_track.velocity_at(t) / scale
+  } else {
+    self.fling_speed_at(t)
+  }
+}
+
+///|
 /// Signed velocity (points a ms) of an active fling at moment `t`, or 0.0 if none is under way.
 fn Scroll::fling_speed_at(self : Scroll, t : Double) -> Double {
   match self.fling.untracked() {
