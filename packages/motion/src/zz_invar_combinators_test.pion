@@ -416,7 +416,7 @@ test "motion combinators: HoldDrive 80 idle instances cause zero blur fanout and
   t2.dispose()
 }
 
-test "ShaderSource cross-package 3-field struct literal compatibility" {
-  let s = ui::ShaderSource::{ msl_src: "", glsl_src: "", hlsl_src: "" }
-  mc_assert(s.glsl() == "", "cross-package 3-field literal compiles cleanly")
+test "ShaderSource cross-package 4-field struct literal" {
+  let s = ui::ShaderSource::{ msl_src: "", glsl_src: "", hlsl_src: "", wgsl_src: "" }
+  mc_assert(s.glsl() == "", "cross-package 4-field literal compiles cleanly")
 }

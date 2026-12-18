@@ -31,6 +31,7 @@ fn check_saved_callbacks(installed : Bool) -> Unit {
   debug_assert((mic_hooks.start)(1) == installed, "mic")
   debug_assert((mic_pcm_hook.read_pcm)(bytes, 0) == code, "PCM")
   debug_assert((shader_hooks.create)(1, "", "", "") == installed, "shader")
+  debug_assert(shader_create_with_wgsl(1, "", "", "", "w") == installed && (shader_hooks.create_wgsl is Some(_)) == installed, "WGSL shader")
   debug_assert((mesh_hooks.draw_batch)(1, 0, 0, false, floats, 0, ints, 0, floats, 0) == installed, "mesh")
   debug_assert((layer_read_hooks.read_rgba)(1, bytes, 0) == code, "layer")
   debug_assert((layer_read_async_hooks.request)(1) == code, "async layer")
@@ -49,6 +50,7 @@ test "all hook snapshots survive reset and can only be restored once" {
   mic_hooks.start = fn(_) { true }
   mic_pcm_hook.read_pcm = fn(_, _) { 7 }
   shader_hooks.create = fn(_, _, _, _) { true }
+  shader_hooks.create_wgsl = Some(fn(_, _, _, _, w) { w == "w" })
   mesh_hooks.draw_batch = fn(_, _, _, _, _, _, _, _, _, _) { true }
   layer_read_hooks.read_rgba = fn(_, _, _) { 7 }
   layer_read_async_hooks.request = fn(_) { 7 }

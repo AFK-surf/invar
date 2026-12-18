@@ -1,0 +1,381 @@
+// GLSL ES 3.00 -> WGSL translation (`ShaderSource::wgsl`), the desktop Web WebGPU host's source. The two real
+// shaders below are kept verbatim from `website/app/src/shaders.pion` (`field_shader`) and
+// `packages/lg_pages/src/pages.pion` (`wallpaper_shader_src`); their own packages' tests assert the live copies
+// translate too. Scripts `check-webgpu-core.mjs` compile and draw them on a real WebGPU device.
+
+let wg_field : String = "float gauss2(vec2 d, float r) {\n" +
+"  return exp(-dot(d, d) / (r * r));\n" +
+"}\n" +
+"float hash12(vec2 p) {\n" +
+"  vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);\n" +
+"  p3 += dot(p3, vec3(p3.y, p3.z, p3.x) + 33.33);\n" +
+"  return fract((p3.x + p3.y) * p3.z);\n" +
+"}\n" +
+"vec4 invar_frag(vec2 uv) {\n" +
+"  vec4 u0 = invar_u(0);\n" +
+"  vec4 u1 = invar_u(1);\n" +
+"  vec2 px = uv * u0.xy - u1.xy;\n" +
+"  float s = max(u0.x, u0.y);\n" +
+"  vec2 c = u1.zw * u0.xy;\n" +
+"  vec2 p = (px - c) / s;\n" +
+"  vec3 col = vec3(0.031, 0.035, 0.043);\n" +
+"  col += vec3(0.030, 0.034, 0.044) * gauss2(p - vec2(-0.10, -0.14), 0.36);\n" +
+"  col += vec3(0.006, 0.018, 0.056) * gauss2(p - vec2(0.24, 0.20), 0.42);\n" +
+"  float band = (p.x * 0.80 + p.y * 0.60) - 0.02;\n" +
+"  float lit = exp(-band * band / 0.0009) * gauss2(p, 0.42);\n" +
+"  col += vec3(0.040, 0.050, 0.068) * lit;\n" +
+"  col += vec3(0.010, 0.014, 0.026) * exp(-band * band / 0.012) * gauss2(p, 0.55);\n" +
+"  float m = max(max(col.r, col.g), col.b);\n" +
+"  col *= min(1.0, 0.09 / max(m, 0.0001));\n" +
+"  float side = max(u0.w, 1.0);\n" +
+"  vec2 q = (px - c) / side - vec2(0.40, -0.40);\n" +
+"  float glow = exp(-dot(q, q) / 0.22);\n" +
+"  vec3 hue = mix(vec3(0.62, 0.50, 1.0), vec3(0.40, 0.88, 1.0), clamp(0.5 + q.x * 0.5 - q.y * 0.5, 0.0, 1.0));\n" +
+"  col = mix(col, hue * 0.36, glow);\n" +
+"  vec2 g = uv * u0.xy - c;\n" +
+"  vec2 cell = (fract(g / 12.0 + 0.5) - 0.5) * 12.0;\n" +
+"  float aa = 0.6 / max(u0.z, 1.0);\n" +
+"  float dotx = 1.0 - smoothstep(1.25 - aa, 1.25 + aa, abs(cell.x));\n" +
+"  float doty = 1.0 - smoothstep(1.25 - aa, 1.25 + aa, abs(cell.y));\n" +
+"  float fade = clamp(1.0 - length(g) / 520.0, 0.0, 1.0);\n" +
+"  col += vec3(0.16) * dotx * doty * fade * fade;\n" +
+"  float n = hash12(uv * u0.xy * u0.z) - 0.5;\n" +
+"  col += n / 255.0;\n" +
+"  return vec4(col, 1.0);\n" +
+"}\n"
+
+let wg_wallpaper : String = "vec3 blot_layers(vec3 col, vec2 p, vec2 c, float d, vec3 bc, float gain) {\n" +
+"  float dist = length(p - c);\n" +
+"  for (int k = 0; k < 18; k++) {\n" +
+"    float t = float(k) / 17.0;\n" +
+"    float r = d * (1.76 - 1.60 * t) * 0.5;\n" +
+"    float cov = clamp(0.5 - (dist - r), 0.0, 1.0);\n" +
+"    float a = clamp((0.018 + 0.018 * t) * gain, 0.0, 0.12) * cov;\n" +
+"    col = mix(col, bc, a);\n" +
+"  }\n" +
+"  return col;\n" +
+"}\n" +
+"vec4 invar_frag(vec2 uv) {\n" +
+"  vec4 u0 = invar_u(0);\n" +
+"  vec2 p = uv * u0.xy;\n" +
+"  float dark = u0.z;\n" +
+"  float gain = u0.w;\n" +
+"  vec3 col = mix(vec3(0.95686275, 0.94509804, 0.91764706), vec3(0.03529412, 0.03921569, 0.05490196), dark);\n" +
+"  vec3 c0 = mix(vec3(1.00000000, 0.61960784, 0.47058824), vec3(0.72156863, 0.24313725, 0.09411765), dark);\n" +
+"  vec3 c1 = mix(vec3(0.48627451, 0.76862745, 0.98039216), vec3(0.11372549, 0.30588235, 0.84705882), dark);\n" +
+"  vec3 c2 = mix(vec3(0.49411765, 0.84705882, 0.69803922), vec3(0.06666667, 0.36862745, 0.34901961), dark);\n" +
+"  col = blot_layers(col, p, vec2(100.0, 120.0), 520.0, c0, gain);\n" +
+"  col = blot_layers(col, p, vec2(920.0, 100.0), 560.0, c1, gain);\n" +
+"  col = blot_layers(col, p, vec2(110.0, 650.0), 540.0, c2, gain);\n" +
+"  return vec4(col, 1.0);\n" +
+"}\n"
+
+fn wg_ok(body : String) -> String {
+  match sh_to_wgsl(body) {
+    Ok(w) => w
+    Err(e) => panic("WGSL translation failed: " + e)
+  }
+}
+
+fn wg_has(w : String, part : String) -> Unit {
+  if !w.contains(part) {
+    panic("WGSL lacks `" + part + "` in:\n" + w)
+  }
+}
+
+test "wgsl: the hero field shader translates" {
+  let w = wg_ok(wg_field)
+  wg_has(w, "fn iv_gauss2(a_d: vec2<f32>, a_r: f32) -> f32 {")
+  wg_has(w, "fn iv_hash12(a_p: vec2<f32>) -> f32 {")
+  wg_has(w, "fn invar_frag(a_uv: vec2<f32>) -> vec4<f32> {")
+  wg_has(w, "var iv_u0: vec4<f32> = invar_u(0);")
+  // `vec3 += float`, `vec3 *= float`, scalar-broadcast constructors
+  wg_has(w, "iv_p3 += dot(iv_p3, (vec3<f32>(iv_p3.y, iv_p3.z, iv_p3.x) + 33.33f));")
+  wg_has(w, "iv_col *= min(1.0f, (0.09f / max(iv_m, 0.0001f)));")
+  wg_has(w, "vec3<f32>(0.16f)")
+  wg_has(w, "smoothstep((1.25f - iv_aa), (1.25f + iv_aa), abs(iv_cell.x))")
+  // GLSL `mix(vec3, vec3, float)` with the float broadcast
+  wg_has(w, "mix(iv_col, (iv_hue * 0.36f), vec3<f32>(iv_glow))")
+  ss_check(ShaderSource::portable(wg_field).wgsl() == w, "portable carries the same WGSL")
+}
+
+test "wgsl: the studio wallpaper shader translates" {
+  let w = wg_ok(wg_wallpaper)
+  // parameters are immutable in WGSL: assigned ones are copied into vars
+  wg_has(w, "fn iv_blot_layers(a_col: vec3<f32>, a_p: vec2<f32>, a_c: vec2<f32>, a_d: f32, a_bc: vec3<f32>, a_gain: f32) -> vec3<f32> {")
+  wg_has(w, "var iv_col: vec3<f32> = a_col;")
+  wg_has(w, "for (var iv_k: i32 = 0; (iv_k < 18); iv_k += 1)")
+  wg_has(w, "var iv_t: f32 = (f32(iv_k) / 17.0f);")
+  wg_has(w, "iv_col = mix(iv_col, iv_bc, vec3<f32>(iv_a));")
+  wg_has(w, "iv_col = iv_blot_layers(iv_col, iv_p, vec2<f32>(100.0f, 120.0f), 520.0f, iv_c0, iv_gain);")
+}
+
+test "wgsl: builtins WGSL names or defines differently" {
+  let w = wg_ok(
+    "float ang(vec2 p) { return atan(p.y, p.x) + atan(p.x); }\n" +
+    "vec3 wrap3(vec3 v) { return mod(v, 1.0); }\n" +
+    "vec4 invar_frag(vec2 uv) {\n" +
+    "  float r = inversesqrt(max(dot(uv, uv), 1e-4f));\n" +
+    "  vec2 g = vec2(dFdx(uv.x), dFdy(uv.y)) + fwidth(uv);\n" +
+    "  vec3 c = clamp(wrap3(vec3(ang(uv))), 0.0f, 1.0f);\n" +
+    "  c = smoothstep(0.1f, 0.9f, c) + step(0.5f, c) + max(c, 0.25f) + pow(c, vec3(2.2f));\n" +
+    "  return vec4(c * r, g.x + g.y);\n" +
+    "}\n",
+  )
+  wg_has(w, "atan2(iv_p.y, iv_p.x) + atan(iv_p.x)")
+  // GLSL mod floors, WGSL % truncates: a helper, each argument evaluated once
+  wg_has(w, "fn md_v3(x: vec3<f32>, y: vec3<f32>) -> vec3<f32> { return x - y * floor(x / y); }")
+  wg_has(w, "return md_v3(iv_v, vec3<f32>(1.0f));")
+  wg_has(w, "inverseSqrt(max(dot(iv_uv, iv_uv), 1e-4f))")
+  wg_has(w, "vec2<f32>(dpdx(iv_uv.x), (-dpdy(iv_uv.y))) + fwidth(iv_uv)")
+  wg_has(w, "clamp(iv_wrap3(vec3<f32>(iv_ang(iv_uv))), vec3<f32>(0.0f), vec3<f32>(1.0f))")
+  wg_has(w, "smoothstep(vec3<f32>(0.1f), vec3<f32>(0.9f), iv_c)")
+  wg_has(w, "step(vec3<f32>(0.5f), iv_c)")
+  wg_has(w, "max(iv_c, vec3<f32>(0.25f))")
+  wg_has(w, "pow(iv_c, vec3<f32>(2.2f))")
+}
+
+test "wgsl: host helpers keep their names" {
+  let w = wg_ok(
+    "vec4 invar_frag(vec2 uv) {\n" +
+    "  vec2 px = uv * invar_res;\n" +
+    "  vec4 a = invar_tex0(uv) + invar_tex1(uv) + invar_tex2(uv) + invar_tex3(uv);\n" +
+    "  vec4 b = invar_tex0_lod(uv, 1.0f) + invar_tex1_lod(uv, 2.0f) + invar_tex2_lod(uv, px.x) + invar_tex3_lod(uv, invar_u(15).w);\n" +
+    "  return a * 0.25f + b * invar_u(2).x;\n" +
+    "}\n",
+  )
+  wg_has(w, "(iv_uv * invar_res)")
+  wg_has(w, "invar_tex0(iv_uv) + invar_tex1(iv_uv)")
+  wg_has(w, "invar_tex2_lod(iv_uv, iv_px.x)")
+  wg_has(w, "invar_tex3_lod(iv_uv, invar_u(15).w)")
+  wg_has(w, "invar_u(2).x")
+}
+
+test "wgsl: control flow, helpers, overloads and statements" {
+  let w = wg_ok(
+    "const float PI = 3.14159265;\n" +
+    "float g_scale = 2.0;\n" +
+    "int count_bits(int v) { int n = 0; int x = v; while (x != 0) { n += x & 1; x = x >> 1; } return n; }\n" +
+    "float f(float x) { return x * 2.0; }\n" +
+    "vec2 f(vec2 x) { return x * 3.0; }\n" +
+    "float later(float x);\n" +
+    "vec4 invar_frag(vec2 uv) {\n" +
+    "  float acc = 0.0f, z = 1.0f;\n" +
+    "  for (int i = 0; i < 8; ++i) { if (i == 3) continue; else if (i > 6) break; acc += float(count_bits(i)); }\n" +
+    "  int k = 0;\n" +
+    "  do { k++; } while (k < 4);\n" +
+    "  z++;\n" +
+    "  float t = acc > 0.5f ? (uv.x < 0.5f ? 1.0f : 0.5f) : later(PI * g_scale);\n" +
+    "  bool x2 = (uv.x > 0.5f) ^^ (uv.y > 0.5f);\n" +
+    "  vec4 o = vec4(f(uv) + f(uv.x), t, z);\n" +
+    "  o.xy = o.yx;\n" +
+    "  o.zw *= 0.5f;\n" +
+    "  if (uv == vec2(0.5f) || x2) discard;\n" +
+    "  return o;\n" +
+    "}\n" +
+    "float later(float x) { return x; }\n",
+  )
+  wg_has(w, "const iv_PI: f32 = 3.14159265f;")
+  wg_has(w, "var<private> iv_g_scale: f32 = 2.0f;")
+  wg_has(w, "var iv_acc: f32 = 0.0f;\n  var iv_z: f32 = 1.0f;")
+  wg_has(w, "while ((iv_x != 0))")
+  wg_has(w, "iv_x = (iv_x >> 1);")
+  wg_has(w, "fn iv_f(a_x: f32) -> f32")
+  wg_has(w, "fn ov1_f(a_x: vec2<f32>) -> vec2<f32>")
+  wg_has(w, "(ov1_f(iv_uv) + iv_f(iv_uv.x))")
+  wg_has(w, "for (var iv_i: i32 = 0; (iv_i < 8); iv_i += 1)")
+  wg_has(w, "continuing {\n      break if !((iv_k < 4));")
+  // float `++` (WGSL increments integers only)
+  wg_has(w, "iv_z += 1.0f;")
+  wg_has(w, "select(iv_later((iv_PI * iv_g_scale)), (select(0.5f, 1.0f, (iv_uv.x < 0.5f))), (iv_acc > 0.5f))")
+  wg_has(w, "(((iv_uv.x > 0.5f)) != ((iv_uv.y > 0.5f)))")
+  // multi-component swizzle stores go through a temporary
+  wg_has(w, "{ let sw_p1 = &(iv_o); let sw_1 = iv_o.yx; (*sw_p1).x = sw_1.x; (*sw_p1).y = sw_1.y; };")
+  wg_has(w, "{ let sw_p2 = &(iv_o); let sw_2 = ((*sw_p2).zw * 0.5f); (*sw_p2).z = sw_2.x; (*sw_p2).w = sw_2.y; };")
+  wg_has(w, "if ((all(iv_uv == vec2<f32>(0.5f)) || iv_x2))")
+  wg_has(w, "discard;")
+  wg_has(w, "fn iv_later(a_x: f32) -> f32")
+}
+
+test "wgsl: vectors, matrices, integers and arrays" {
+  let w = wg_ok(
+    "const int N = 4;\n" +
+    "uint hash(uint x) { x ^= x >> 16u; x *= 0x7feb352du; return x; }\n" +
+    "vec4 invar_frag(vec2 uv) {\n" +
+    "  vec4 v = vec4(uv, uv);\n" +
+    "  vec3 t3 = vec3(v);\n" +
+    "  ivec2 ip = ivec2(uv * 100.0f);\n" +
+    "  int i = int(uv.x * 10.0f) % N;\n" +
+    "  uint h = hash(uint(i) + 017u);\n" +
+    "  bvec2 lt = lessThan(uv, vec2(0.5f));\n" +
+    "  mat2 r = mat2(vec2(0.0f, 1.0f), vec2(-1.0f, 0.0f));\n" +
+    "  mat3 id = mat3(1.0f);\n" +
+    "  vec3 col = id * vec3(r * uv, float(ip.x + int(h & 1u)));\n" +
+    "  float arr[3];\n" +
+    "  arr[1] = 0.2f;\n" +
+    "  float k2[2] = float[2](1.0f, 2.0f);\n" +
+    "  for (int j = 0; j < arr.length(); j++) col.r += arr[j] * k2[1];\n" +
+    "  return any(lt) ? vec4(col, 1.0f) : vec4(t3, 1.0f);\n" +
+    "}\n",
+  )
+  wg_has(w, "const iv_N: i32 = 4;")
+  wg_has(w, "fn iv_hash(a_x: u32) -> u32")
+  wg_has(w, "iv_x ^= (iv_x >> 16u);")
+  wg_has(w, "iv_x *= 0x7feb352du;")
+  // GLSL `vec3(vec4)` keeps the first three
+  wg_has(w, "vec3<f32>(iv_v.xyz)")
+  wg_has(w, "vec2<i32>(vec2<i32>((iv_uv * 100.0f)))")
+  wg_has(w, "(i32((iv_uv.x * 10.0f)) % iv_N)")
+  // octal 017 is 15
+  wg_has(w, "(u32(iv_i) + 15u)")
+  wg_has(w, "var iv_lt: vec2<bool> = (iv_uv < vec2<f32>(0.5f));")
+  wg_has(w, "mat2x2<f32>(vec2<f32>(0.0f, 1.0f), vec2<f32>((-1.0f), 0.0f))")
+  wg_has(w, "fn dg_3x3(s: f32) -> mat3x3<f32> { return mat3x3<f32>(s, 0.0f, 0.0f, 0.0f, s, 0.0f, 0.0f, 0.0f, s); }")
+  wg_has(w, "var iv_id: mat3x3<f32> = dg_3x3(1.0f);")
+  wg_has(w, "var iv_arr: array<f32, 3>;")
+  wg_has(w, "var iv_k2: array<f32, 2> = array<f32, 2>(1.0f, 2.0f);")
+  wg_has(w, "(iv_j < 3)")
+  wg_has(w, "iv_col.x += (iv_arr[iv_j] * iv_k2[1]);")
+}
+
+test "wgsl: what it does not translate leaves wgsl empty for the WebGL2 path" {
+  let bad = [
+    "#define K 1.0\nvec4 invar_frag(vec2 uv) { return vec4(K); }",
+    "struct S { float a; };\nvec4 invar_frag(vec2 uv) { return vec4(1.0); }",
+    "void f(out float x) { x = 1.0; }\nvec4 invar_frag(vec2 uv) { float y; f(y); return vec4(y); }",
+    "vec4 invar_frag(vec2 uv) { int i = 1; switch (i) { default: break; } return vec4(1.0); }",
+    "vec4 invar_frag(vec2 uv) { int i = 0; int j = i++; return vec4(float(j)); }",
+    "vec4 invar_frag(vec2 uv) { return texture(foo, uv); }",
+    "vec4 main_frag(vec2 uv) { return vec4(1.0); }",
+    "vec4 invar_frag(vec3 uv) { return vec4(1.0); }",
+  ]
+  for i = 0; i < bad.length(); i = i + 1 {
+    ss_check(sh_to_wgsl(bad[i]) is Err(_), "must not translate: " + bad[i])
+    let src = ShaderSource::portable(bad[i])
+    ss_check(src.wgsl() == "" && src.glsl() == bad[i] && src.msl() != "" && src.hlsl() != "", "other backends unaffected: " + bad[i])
+  }
+}
+
+test "wgsl: per_backend carries wgsl only when given" {
+  let a = ShaderSource::per_backend(msl="m", glsl="g", hlsl="h")
+  ss_check(a.wgsl() == "" && a.glsl() == "g", "per_backend without wgsl leaves it empty")
+  let b = ShaderSource::per_backend(msl="m", glsl="g", hlsl="h", wgsl="fn invar_frag(a_uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(1.0); }")
+  ss_check(b.wgsl().contains("fn invar_frag") && b.msl() == "m" && b.hlsl() == "h", "per_backend keeps explicit wgsl")
+}
+
+test "wgsl: exact output of a small shader" {
+  let w = wg_ok("float k(float x) { x *= 2.0; return x; }\nvec4 invar_frag(vec2 uv) { vec3 c = vec3(k(uv.x)); return vec4(c, 1.0); }\n")
+  let want = "fn iv_k(a_x: f32) -> f32 {\n" +
+  "  var iv_x: f32 = a_x;\n" +
+  "  iv_x *= 2.0f;\n" +
+  "  return iv_x;\n" +
+  "}\n" +
+  "fn invar_frag(a_uv: vec2<f32>) -> vec4<f32> {\n" +
+  "  var iv_uv: vec2<f32> = a_uv;\n" +
+  "  var iv_c: vec3<f32> = vec3<f32>(iv_k(iv_uv.x));\n" +
+  "  return vec4<f32>(iv_c, 1.0f);\n" +
+  "}\n"
+  ss_check(w == want, "golden WGSL:\n" + w)
+}
+
+test "wgsl: an overload whose parameter types match exactly wins, and overload names never meet user names" {
+  let w = wg_ok(
+    "float f(float x) { return 0.0; }\n" +
+    "float f(int x) { return 1.0; }\n" +
+    "float f_1(float x) { return 2.0; }\n" +
+    "float ov1_f(float x) { return 3.0; }\n" +
+    "vec4 invar_frag(vec2 uv) { return vec4(f(1), f(1.0), f_1(0.0), ov1_f(0.0)); }\n",
+  )
+  wg_has(w, "fn iv_f(a_x: f32) -> f32")
+  wg_has(w, "fn ov1_f(a_x: i32) -> f32")
+  wg_has(w, "fn iv_f_1(a_x: f32) -> f32")
+  wg_has(w, "fn iv_ov1_f(a_x: f32) -> f32")
+  // `f(1)` is `f(int)`, not `f(float)` by the literal's conversion
+  wg_has(w, "vec4<f32>(ov1_f(1), iv_f(1.0f), iv_f_1(0.0f), iv_ov1_f(0.0f))")
+}
+
+test "wgsl: every argument is evaluated once and a ternary never evaluates a branch with side effects" {
+  let w = wg_ok(
+    "float g = 0.0;\n" +
+    "float bump() { g += 1.0; return g; }\n" +
+    "float twice() { return bump() * 2.0; }\n" +
+    "float pure_later(float x);\n" +
+    "vec4 invar_frag(vec2 uv) {\n" +
+    "  float x = mod(bump(), 3.0);\n" +
+    "  mat2 m = mat2(vec2(bump(), 0.0), bump(), 1.0);\n" +
+    "  mat3 d = mat3(bump());\n" +
+    "  vec2 a[2];\n" +
+    "  a[int(bump()) - 1].yx += vec2(1.0, 2.0);\n" +
+    "  float t = uv.x < 0.5 ? pure_later(uv.y) : 0.0;\n" +
+    "  return vec4(g, x, m[0].x + d[0].x + t, a[0].x);\n" +
+    "}\n" +
+    "float pure_later(float x) { return x * 0.5; }\n",
+  )
+  wg_has(w, "fn md_f(x: f32, y: f32) -> f32 { return x - y * floor(x / y); }")
+  wg_has(w, "var iv_x: f32 = md_f(iv_bump(), 3.0f);")
+  wg_has(w, "fn mk_1(a0: vec2<f32>, a1: f32, a2: f32) -> mat2x2<f32> { return mat2x2<f32>(a0.x, a0.y, a1, a2); }")
+  wg_has(w, "mk_1(vec2<f32>(iv_bump(), 0.0f), iv_bump(), 1.0f)")
+  wg_has(w, "var iv_d: mat3x3<f32> = dg_3x3(iv_bump());")
+  wg_has(w, "{ let sw_p1 = &(iv_a[(i32(iv_bump()) - 1)]); let sw_1 = ((*sw_p1).yx + vec2<f32>(1.0f, 2.0f)); (*sw_p1).y = sw_1.x; (*sw_p1).x = sw_1.y; };")
+  // a function defined later and without side effects may stay in a `select`
+  wg_has(w, "select(0.0f, iv_pure_later(iv_uv.y), (iv_uv.x < 0.5f))")
+  // a branch that writes a global, directly or through another function, may not
+  for body in [
+    "float g = 0.0;\nfloat bump() { g += 1.0; return g; }\nvec4 invar_frag(vec2 uv) { float x = uv.x < 0.5 ? bump() : 0.0; return vec4(g, x, 0.0, 1.0); }",
+    "float g = 0.0;\nfloat bump() { g += 1.0; return g; }\nfloat twice() { return bump() * 2.0; }\nvec4 invar_frag(vec2 uv) { return vec4(uv.x < 0.5 ? 0.0 : twice()); }",
+    "float g = 0.0;\nfloat later();\nvec4 invar_frag(vec2 uv) { return vec4(uv.x < 0.5 ? later() : 0.0); }\nfloat later() { g = 1.0; return g; }",
+  ] {
+    ss_check(sh_to_wgsl(body) is Err(_), "impure ternary branch must not translate: " + body)
+    ss_check(ShaderSource::portable(body).wgsl() == "", "impure ternary leaves wgsl empty")
+  }
+}
+
+test "wgsl: recursion is refused" {
+  ss_check(sh_to_wgsl("float f(float x) { return x < 1.0 ? x : f(x - 1.0); }\nvec4 invar_frag(vec2 uv) { return vec4(f(uv.x)); }") is Err(_), "direct recursion")
+  ss_check(
+    sh_to_wgsl("float b(float x);\nfloat a(float x) { return b(x); }\nfloat b(float x) { return a(x); }\nvec4 invar_frag(vec2 uv) { return vec4(a(uv.x)); }") is Err(_),
+    "indirect recursion",
+  )
+}
+
+test "wgsl: dFdy follows WebGL2's bottom-up y, shifts take u32, and constants fold in 32 bits" {
+  let w = wg_ok(
+    "vec4 invar_frag(vec2 uv) {\n" +
+    "  int x = 1; int n = 2; ivec2 v = ivec2(1, 2); uint u = 3u;\n" +
+    "  x <<= n; v <<= n; v >>= ivec2(1, 0); u >>= 1;\n" +
+    "  float same = float(16777216.0 + 1.0 == 16777216.0);\n" +
+    "  return vec4(step(0.0, dFdy(uv.y)), step(0.0, dFdx(uv.x)), same, float(x + v.x + int(u)));\n" +
+    "}\n",
+  )
+  wg_has(w, "step(0.0f, (-dpdy(iv_uv.y)))")
+  wg_has(w, "step(0.0f, dpdx(iv_uv.x))")
+  wg_has(w, "iv_x <<= u32(iv_n);")
+  wg_has(w, "iv_v <<= vec2<u32>(u32(iv_n));")
+  wg_has(w, "iv_v >>= vec2<u32>(vec2<i32>(1, 0));")
+  wg_has(w, "iv_u >>= 1;")
+  wg_has(w, "f32(((16777216.0f + 1.0f) == 16777216.0f))")
+}
+
+test "wgsl: discard and side effects in a ternary's condition keep it off select; const initializers inline" {
+  for body in [
+    // `discard` reached through a branch: a `select` would run it on every pixel
+    "float dropPixel() { discard; return 0.0; }\nvec4 invar_frag(vec2 uv) { return vec4(uv.x < 0.5 ? dropPixel() : 1.0); }",
+    "float dropPixel() { discard; return 0.0; }\nfloat relay() { return dropPixel(); }\nvec4 invar_frag(vec2 uv) { return vec4(uv.x < 0.5 ? 1.0 : relay()); }",
+    // a condition writing what a branch reads: `select` reads the branch first
+    "float g = 0.0;\nbool setG() { g = 1.0; return true; }\nvec4 invar_frag(vec2 uv) { return vec4(setG() ? g : 0.0); }",
+  ] {
+    ss_check(sh_to_wgsl(body) is Err(_), "must not translate: " + body)
+  }
+  let w = wg_ok(
+    "const float M = mod(3.0, 2.0);\n" +
+    "const mat2 I = mat2(1.0);\n" +
+    "const mat2 K = mat2(vec2(1.0, 2.0), 3.0, 4.0);\n" +
+    "vec4 invar_frag(vec2 uv) { const float L = mod(5.0, 4.0); return vec4(M + L + I[0].x + K[1].y + mod(uv.x, 0.5)); }\n",
+  )
+  wg_has(w, "const iv_M: f32 = ((3.0f) - (2.0f) * floor((3.0f) / (2.0f)));")
+  wg_has(w, "const iv_I: mat2x2<f32> = mat2x2<f32>(1.0f, 0.0f, 0.0f, 1.0f);")
+  wg_has(w, "const iv_K: mat2x2<f32> = mat2x2<f32>((vec2<f32>(1.0f, 2.0f)).x, (vec2<f32>(1.0f, 2.0f)).y, (3.0f), (4.0f));")
+  wg_has(w, "let iv_L: f32 = ((5.0f) - (4.0f) * floor((5.0f) / (4.0f)));")
+  // outside a const initializer the helper still evaluates once
+  wg_has(w, "md_f(iv_uv.x, 0.5f)")
+}

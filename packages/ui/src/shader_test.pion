@@ -179,9 +179,9 @@ test "shader_portable_lint_catches_cross_backend_reserved_words_and_blocks_compi
   let empty_portable = shader_source::ShaderSource::lint_portable("")
   sh_check(!empty_portable.is_empty(), "empty portable shader must fail lint")
 
-  // 8. 3-field ShaderSource struct literal construction stays source-compatible.
-  let lit = shader_source::ShaderSource::{ msl_src: "", glsl_src: "", hlsl_src: "" }
-  sh_check(lit.glsl() == "", "3-field literal stays source-compatible")
+  // 8. The full 4-field ShaderSource struct literal compiles.
+  let lit = shader_source::ShaderSource::{ msl_src: "", glsl_src: "", hlsl_src: "", wgsl_src: "" }
+  sh_check(lit.glsl() == "", "4-field literal compiles")
 
   shader_clear_all()
   hostapi::reset_shader_hooks()
@@ -917,4 +917,47 @@ test "shader_target_upload_rgba_emits_scoped_damage_for_bound_view" {
   t.frame()
   sh_check(presented_share.v == 0.0, "expected 0 damage share for an upload into an unshown target, got \{presented_share.v}")
   t.dispose()
+}
+
+test "CustomShader::compile hands a WGSL-compiling host the translated WGSL, others the three sources" {
+  shader_clear_all()
+  let ext = hostapi::HostExt::noop()
+  ext.layer_supported = fn() -> Bool { true }
+  hostapi::set_host_ext(ext)
+  let four : Array[String] = []
+  let wgsl : Array[String] = []
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, g : String, _h : String) -> Bool {
+      four.push(g)
+      true
+    },
+    fn(_id : Int) -> Unit { () },
+    fn(_sid : Int, _lid : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _tids : FixedArray[Int], _nt : Int, _flags : Int) -> Bool { true },
+  )
+  let body = "vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n"
+  // a host without a WGSL hook (native, or the Web host before it installs one) compiles as before
+  match CustomShader::compile(shader_source::ShaderSource::portable(body)) {
+    Some(sh) => sh.destroy()
+    Option::None => panic("compile without a WGSL hook")
+  }
+  sh_check(four.length() == 1 && four[0] == body, "4-source hook gets the GLSL")
+  hostapi::set_shader_wgsl_hook(fn(_id : Int, _m : String, g : String, _h : String, w : String) -> Bool {
+    wgsl.push(g + "|" + w)
+    true
+  })
+  match CustomShader::compile(shader_source::ShaderSource::portable(body)) {
+    Some(sh) => sh.destroy()
+    Option::None => panic("compile with a WGSL hook")
+  }
+  sh_check(four.length() == 1 && wgsl.length() == 1, "the WGSL hook takes the create")
+  sh_check(wgsl[0].starts_with(body + "|fn invar_frag(a_uv: vec2<f32>) -> vec4<f32> {"), "GLSL and translated WGSL both reach the host: " + wgsl[0])
+  // per_backend without WGSL still reaches the WGSL hook, with an empty body (the Web host then draws the GLSL)
+  match CustomShader::compile(shader_source::ShaderSource::per_backend(msl="m", glsl="g", hlsl="h")) {
+    Some(sh) => sh.destroy()
+    Option::None => panic("compile per_backend with a WGSL hook")
+  }
+  sh_check(wgsl.length() == 2 && wgsl[1] == "g|", "per_backend sends an empty WGSL body")
+  shader_clear_all()
+  hostapi::reset_shader_hooks()
+  hostapi::set_host_ext(hostapi::HostExt::noop())
 }

@@ -1,4 +1,4 @@
-// Portable GLSL ES 3.00 -> MSL / HLSL fragment shader translator, static cross-backend linter,
+// Portable GLSL ES 3.00 -> MSL / HLSL / WGSL fragment shader translator, static cross-backend linter,
 // and `ShaderSource` bundle (Layer 0, zero UI/host dependencies; re-exported as `ui::ShaderSource`).
 
 import "collections"
@@ -730,26 +730,32 @@ pub fn ShaderSource::lint_portable(body : String) -> Array[String] {
   out
 }
 
-/// Source bundle for a custom GPU fragment shader (`msl`, `glsl`, `hlsl`).
+/// Source bundle for a custom GPU fragment shader (`msl`, `glsl`, `hlsl`, `wgsl`).
 ///
-/// Every shader defines `vec4 invar_frag(vec2 uv)` (GLSL) / `float4 invar_frag(float2 uv)` (MSL/HLSL)
-/// using unified top-left `(0, 0) -> (1, 1)` UVs and the standard preamble helpers:
-/// `invar_res`, `invar_u(i)` (`0..15`), `invar_tex0(uv)`..`invar_tex3(uv)` and explicit mip levels via `invar_tex0_lod(uv, lod)`..`invar_tex3_lod(uv, lod)`.
+/// Every shader defines `vec4 invar_frag(vec2 uv)` (GLSL) / `float4 invar_frag(float2 uv)` (MSL/HLSL) /
+/// `fn invar_frag(a_uv: vec2<f32>) -> vec4<f32>` (WGSL) using unified top-left `(0, 0) -> (1, 1)` UVs and the
+/// standard preamble helpers: `invar_res`, `invar_u(i)` (`0..15`), `invar_tex0(uv)`..`invar_tex3(uv)` and explicit
+/// mip levels via `invar_tex0_lod(uv, lod)`..`invar_tex3_lod(uv, lod)`. An empty `wgsl` makes the Web host draw the
+/// shader with WebGL2 from `glsl`.
 pub struct ShaderSource {
   msl_src : String
   glsl_src : String
   hlsl_src : String
+  wgsl_src : String
 }
 
-/// Build a `ShaderSource` from explicit per-backend fragment bodies (sent straight to the GPU driver).
-pub fn ShaderSource::per_backend(msl~ : String, glsl~ : String, hlsl~ : String) -> ShaderSource {
-  ShaderSource::{ msl_src: msl, glsl_src: glsl, hlsl_src: hlsl }
+/// Build a `ShaderSource` from explicit per-backend fragment bodies (sent straight to the GPU driver). Without
+/// `wgsl` the desktop Web host falls back to WebGL2 and draws `glsl`.
+pub fn ShaderSource::per_backend(msl~ : String, glsl~ : String, hlsl~ : String, wgsl~ : String = "") -> ShaderSource {
+  ShaderSource::{ msl_src: msl, glsl_src: glsl, hlsl_src: hlsl, wgsl_src: wgsl }
 }
 
 /// Build a portable `ShaderSource` from a single GLSL ES 3.00-style fragment body defining
-/// `vec4 invar_frag(vec2 uv) { ... }`. Automatically emits valid MSL, GLSL ES 3.00, and HLSL SM 4.0
+/// `vec4 invar_frag(vec2 uv) { ... }`. Automatically emits valid MSL, GLSL ES 3.00, HLSL SM 4.0
 /// (translating `vec2/3/4`, float scalar broadcast constructors, top-level `const` -> HLSL `static const`,
-/// `mix`, `fract`, `mod`, 2-arg `atan(y, x)`, `inversesqrt`, `dFdx`/`dFdy`).
+/// `mix`, `fract`, `mod`, 2-arg `atan(y, x)`, `inversesqrt`, `dFdx`/`dFdy`) and WGSL (a typed translation of the
+/// same subset; empty when the body uses something it does not cover, such as preprocessor directives, so the Web
+/// host draws it with WebGL2 instead).
 /// For static cross-backend validation before compiling, call `ShaderSource::lint_portable`,
 /// `ShaderSource::try_portable`, or `CustomShader::compile_portable`.
 /// Shaders using `mat2/3/4`, `in`/`out`/`inout`, or backend-specific intrinsics should use `ShaderSource::per_backend`.
@@ -758,6 +764,10 @@ pub fn ShaderSource::portable(body : String) -> ShaderSource {
     msl_src: sh_translate(body, false),
     glsl_src: body,
     hlsl_src: sh_translate(body, true),
+    wgsl_src: match sh_to_wgsl(body) {
+      Ok(w) => w
+      Err(_) => ""
+    },
   }
 }
 
@@ -781,4 +791,9 @@ pub fn ShaderSource::glsl(self : ShaderSource) -> String {
 
 pub fn ShaderSource::hlsl(self : ShaderSource) -> String {
   self.hlsl_src
+}
+
+/// WGSL body for the desktop Web WebGPU host (empty: draw `glsl` with WebGL2).
+pub fn ShaderSource::wgsl(self : ShaderSource) -> String {
+  self.wgsl_src
 }

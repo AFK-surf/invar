@@ -82,6 +82,8 @@ let parts : Array[String] = ["hero", "controls", "signals", "apps", "start"]
 
 test "the field's shader lints clean on every backend" {
   debug_assert(ui::ShaderSource::lint_portable(field_shader).length() == 0, "field: " + ui::ShaderSource::lint_portable(field_shader).join("; "))
+  // desktop WebGPU draws it from WGSL instead of falling back to WebGL2
+  debug_assert(ui::ShaderSource::portable(field_shader).wgsl().contains("fn invar_frag(a_uv: vec2<f32>) -> vec4<f32>"), "field: no WGSL")
 }
 
 test "a desktop audits in every part in both languages, and its first screen fetches nothing" {

@@ -188,6 +188,8 @@ struct ShaderHooks {
   mut create : (Int, String, String, String) -> Bool
   mut destroy : (Int) -> Unit
   mut run : (Int, Int, Int, Int, FixedArray[Double], Int, FixedArray[Int], Int, Int) -> Bool
+  // a host that also compiles WGSL (desktop Web WebGPU); `None` sends every create to `create`
+  mut create_wgsl : Option[(Int, String, String, String, String) -> Bool]
 }
 
 struct MeshHooks {
@@ -337,6 +339,7 @@ fn shader_hooks_noop() -> ShaderHooks {
     create: noop_shader_create,
     destroy: noop_unit_int,
     run: noop_shader_run,
+    create_wgsl: None,
   }
 }
 
@@ -522,7 +525,8 @@ pub fn restore_mic_hooks() -> Unit {
   mic_pcm_hook.read_pcm = saved_mic_pcm_hook.read_pcm
 }
 
-/// Installs the active custom fragment shader hooks alongside `HostExt`.
+/// Installs the active custom fragment shader hooks alongside `HostExt` (clearing any WGSL create hook, which a
+/// host that compiles WGSL installs after this with `set_shader_wgsl_hook`).
 pub fn set_shader_hooks(
   create : (Int, String, String, String) -> Bool,
   destroy : (Int) -> Unit,
@@ -531,6 +535,14 @@ pub fn set_shader_hooks(
   shader_hooks.create = create
   shader_hooks.destroy = destroy
   shader_hooks.run = run
+  shader_hooks.create_wgsl = None
+}
+
+/// Installs the optional WGSL-aware create hook `(id, msl, glsl, hlsl, wgsl)` of a host that compiles WGSL (the
+/// desktop Web WebGPU host), used by `shader_create_with_wgsl`. Install it after `set_shader_hooks`; `destroy` and
+/// `run` stay those hooks'. Reset, saved and restored with the other shader hooks.
+pub fn set_shader_wgsl_hook(create : (Int, String, String, String, String) -> Bool) -> Unit {
+  shader_hooks.create_wgsl = Some(create)
 }
 
 /// Resets custom fragment shader hooks to no-ops (also called automatically by `set_host_ext`).
@@ -538,6 +550,7 @@ pub fn reset_shader_hooks() -> Unit {
   shader_hooks.create = noop_shader_create
   shader_hooks.destroy = noop_unit_int
   shader_hooks.run = noop_shader_run
+  shader_hooks.create_wgsl = None
 }
 
 /// Saves the currently installed shader hooks so a test harness can restore them after `set_host_ext`.
@@ -546,6 +559,7 @@ pub fn save_shader_hooks() -> Unit {
     create: shader_hooks.create,
     destroy: shader_hooks.destroy,
     run: shader_hooks.run,
+    create_wgsl: shader_hooks.create_wgsl,
   })
 }
 
@@ -556,6 +570,7 @@ pub fn restore_shader_hooks() -> Unit {
   shader_hooks.create = saved_shader_hooks.create
   shader_hooks.destroy = saved_shader_hooks.destroy
   shader_hooks.run = saved_shader_hooks.run
+  shader_hooks.create_wgsl = saved_shader_hooks.create_wgsl
 }
 
 /// Installs the active 2D indexed textured mesh batch renderer hook alongside `HostExt`.
@@ -1701,6 +1716,19 @@ pub fn shader_create(id : Int, msl : String, glsl : String, hlsl : String) -> Bo
     return false
   }
   (shader_hooks.create)(id, msl, glsl, hlsl)
+}
+
+/// `shader_create` with the WGSL body as well (`ShaderSource::wgsl`, empty when there is none): a host that
+/// installed `set_shader_wgsl_hook` gets all five sources, any other host the first four through `shader_create`'s
+/// hook. Returns `false` if `id <= 0`, shader hooks are not installed, or compilation fails.
+pub fn shader_create_with_wgsl(id : Int, msl : String, glsl : String, hlsl : String, wgsl : String) -> Bool {
+  if id <= 0 {
+    return false
+  }
+  match shader_hooks.create_wgsl {
+    Some(create) => create(id, msl, glsl, hlsl, wgsl)
+    None => (shader_hooks.create)(id, msl, glsl, hlsl)
+  }
 }
 
 /// Releases the cached custom fragment shader `id` (`> 0`), if any.

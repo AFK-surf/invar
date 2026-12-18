@@ -1855,6 +1855,13 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const glsl = rt.readUtf8(glslPtr, glslLen);
       return H.shaderCreate(id | 0, glsl) ? 1 : 0;
     },
+    mb_web_shader_create_wgsl(id, glslPtr, glslLen, wgslPtr, wgslLen) {
+      const H = host();
+      if (!H || !H.shaderCreate) return 0;
+      const glsl = rt.readUtf8(glslPtr, glslLen);
+      const wgsl = rt.readUtf8(wgslPtr, wgslLen);
+      return H.shaderCreate(id | 0, glsl, wgsl) ? 1 : 0;
+    },
     mb_web_shader_destroy(id) {
       const H = host();
       if (H && H.shaderDestroy) H.shaderDestroy(id | 0);

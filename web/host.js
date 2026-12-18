@@ -9283,32 +9283,63 @@ void main() {
     return true;
   }
 
-  H.shaderCreate = (id, glsl) => inWin(0, () => {
+  function wgpuCustomBackend() {
+    const b = wgpuState && !wgpuState.lost ? wgpuState.backend : null;
+    return b && typeof b.shaderCreate === 'function' && typeof b.shaderRun === 'function' ? b : null;
+  }
+  function dropCustomShader(sh) {
+    if (!sh) return;
+    if (gl && sh.prog) gl.deleteProgram(sh.prog);
+    sh.prog = null;
+    const b = wgpuCustomBackend();
+    if (sh.wgpu && b && typeof b.shaderDestroy === 'function') b.shaderDestroy(sh);
+    sh.wgpu = null;
+  }
+
+  // (glsl always kept: a shader WebGPU cannot draw, with no WGSL or WGSL the device rejects, falls back to WebGL2 and
+  // is drawn from it without the app compiling it again)
+  H.shaderCreate = (id, glsl, wgsl = '') => inWin(0, () => {
     if (stopped || !canvas || id <= 0 || typeof glsl !== 'string' || !glsl) return 0;
+    const sh = { id, src: glsl, wgsl: typeof wgsl === 'string' ? wgsl : '', prog: null, uRes: null, uData: null, uFlip: null, uTex: [], wgpu: null };
     if (activeBackendKind === 'webgpu' || activeBackendKind === 'pending') {
+      // (pending: compiled by WebGPU at its first run, or from glsl if the backend lands on WebGL2)
+      const b = activeBackendKind === 'webgpu' ? wgpuCustomBackend() : null;
+      if (sh.wgsl && (activeBackendKind === 'pending' || (b && b.shaderCreate(sh)))) {
+        dropCustomShader(customShaders.get(id));
+        customShaders.set(id, sh);
+        return 1;
+      }
+      sh.wgpu = null;
       if (!fallbackToWebGL2('wgpu-custom-shader', activeBackendKind === 'webgpu' || canvasContextAcquired, true)) return 0;
     }
     if (!gl) return 0;
-    const sh = { id, src: glsl, prog: null, uRes: null, uData: null, uFlip: null, uTex: [] };
     if (!buildCustomShader(sh)) return 0;
-    const prev = customShaders.get(id);
-    if (prev && prev.prog) gl.deleteProgram(prev.prog);
+    dropCustomShader(customShaders.get(id));
     customShaders.set(id, sh);
     return 1;
   }) || 0;
 
   H.shaderDestroy = (id) => {
-    if (activeBackendKind === 'webgpu' || activeBackendKind === 'pending') return;
     inWin(0, () => {
       const sh = customShaders.get(id);
       if (!sh) return;
       customShaders.delete(id);
-      if (gl && sh.prog) gl.deleteProgram(sh.prog);
+      dropCustomShader(sh);
     });
   };
 
   H.shaderRun = (shaderId, targetLayerId, physW, physH, uniforms, nUniforms, texIds, nTex, flags) => inWin(0, () => {
-    if (activeBackendKind === 'webgpu' || activeBackendKind === 'pending') return 0;
+    if (activeBackendKind === 'webgpu') {
+      const sh = customShaders.get(shaderId);
+      if (!sh || shaderId <= 0 || targetLayerId <= 0 || physW <= 0 || physH <= 0) return 0;
+      const b = wgpuCustomBackend();
+      // (-1: the backend fell back to WebGL2, which draws this from its glsl below)
+      const r = b && sh.wgsl ? b.shaderRun(sh, targetLayerId, physW, physH, uniforms, nUniforms, texIds, nTex, flags) : -1;
+      if (r !== -1) return r ? 1 : 0;
+      // no WGSL, a backend module without custom shaders (created while pending), or a pipeline it could not make
+      if (activeBackendKind === 'webgpu' && !fallbackToWebGL2('wgpu-custom-shader', true, true)) return 0;
+    }
+    if (activeBackendKind === 'pending') return 0;
     if (!gl || shaderId <= 0 || targetLayerId <= 0 || physW <= 0 || physH <= 0) return 0;
     const nt = Math.min(4, Math.max(0, nTex | 0));
     const targetTid = LAYER_TEX + targetLayerId;
@@ -18035,6 +18066,7 @@ void main() {
       captureKeys,
       closeGlassParts,
       computeDonorPlan,
+      customShaders,
       cut,
       damageBounds,
       damageHits,
@@ -18372,7 +18404,7 @@ void main() {
     if (wasRuntimeActive) {
       glassLost();
       layers.clear();
-      for (const sh of customShaders.values()) sh.prog = null;
+      for (const sh of customShaders.values()) { sh.prog = null; sh.wgpu = null; }
       shaderVao = null;
       shaderF16Ok = null;
       meshProg = null;
