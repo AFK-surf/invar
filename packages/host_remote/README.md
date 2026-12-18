@@ -48,14 +48,39 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    `false`: features built on `layer_render` (`capture_*_snapshot`,
    `perspective_3d`, `NavTransition::layered()`) attempt one call and fall back
    cleanly to their existing non-layer paths (cleanup `layer_destroy` calls on
-   unsent IDs are no-ops and emit no `IV_OP_LAYER_DROP`). Uncovered
-   `IV_OP_LAYER_RENDER` failure events enter an exponential cooldown
-   (`2 s -> 64 s`) and emit one `OUTSIDE_GPU_RESET(0)` per event (ops already
-   queued before that event do not re-trigger reset or backoff); only the first
-   event after a quiet period of `>= 2 * cooldown` allows early unblock on
-   `LAYER_DROP` ack (so persistent failures cause at most two back-to-back
-   events before exponential backoff), and successful `LAYER_RENDER` acks do
-   not reset cooldown. Granting `IV_CAP_MESH` (requires `IV_WIRE_V2` and
+   unsent IDs are no-ops and emit no `IV_OP_LAYER_DROP`). All three layer-write
+   ops (`SHADER_RUN`, `LAYER_RENDER`, `MESH_DRAW`) share unified failure
+   recovery via report v2 (`IV_REPORT_MAX = 8192`, 56 B header + 16 B records
+   carrying `seq_lo` and monotonic `fail_total`): covered failures (superseded
+   by a newer non-failed whole-target overwrite — `SHADER_RUN`, `LAYER_RENDER`,
+   `MESH_DRAW` with `IV_MESH_FLAG_CLEAR` — or `LAYER_DROP` to the same target)
+   are ignored; uncovered hard failures block only that target layer for an
+   exponential per-layer cooldown (`2 s -> 64 s`) and schedule a delayed reset
+   not before unblock plus a short ~50 ms grace (per-frame writers that rewrite
+   after unblock settle without an extra reset, while one-shot targets wait at
+   least one initial cooldown of 2 s before recovery so their redraw can
+   succeed). Persistent `LIMIT`/`BUDGET` failures unblock early on any
+   `LAYER_DROP` ack for another layer queued after the block began (without
+   resetting cooldown) and promote any owed delayed reset to immediate; under
+   workloads that drop temporary layers frequently, persistent blocks may
+   unblock on the next round-trip while rate limiting remains bounded by the
+   global reset throttle. Transient `PENDING`/`INTERNAL`/`CONTENT` wait out
+   cooldown. Soft `IV_OP_FAIL_LAYER_INPUT_MISSING` records (emitted when any
+   layer write reads a missing input layer), `content_lost`, and
+   dropped/overflowed reports do not block targets and request an immediate
+   reset. All `OUTSIDE_GPU_RESET(0)` notifications share a global throttle
+   (immediate when no cooldown is active, at most one tail reset at cooldown
+   expiry with `2 s -> 64 s` backoff and reset to `2 s` after quiet
+   `>= 2 * cooldown`, bounding resets to `<= 2` per global cooldown cycle
+   regardless of failing layer count). Reading a never-written layer is an
+   application error and may trigger throttled resets. If an unsent head layer
+   write plus the packet header and current scene instances alone exceed the
+   8 MiB packet cap, it is replaced in place at the same sequence number by
+   `LAYER_DROP(target)` and handled locally as a transient failure (image-upload
+   pressure evicts unused images first instead of sacrificing the head write). Grant the guest (`iv_remote_configure`)
+   only capabilities the device (`iv_gpu_create`) was created with; otherwise
+   `iv_wire_decode` rejects packets with `IV_UNSUPPORTED`. Granting
+   `IV_CAP_MESH` (requires `IV_WIRE_V2` and
    `IV_CAP_SHADER`) enables `IV_OP_MESH_DRAW` (single op `<= 2 MiB`, which fits
    up to a ~228×228 `TextureWarp` grid; `1..64` commands, `vertex_count >= 1`,
    per-command `index_count >= 3` and `% 3 == 0`, sum of command index counts
@@ -64,10 +89,9 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    `false` even when `texture_warp_supported()` is true). Missing source layers
    on the device bind the 1×1 transparent stand-in texture without failing the
    op (`shader_mode == 1` produces opaque white on transparent input, matching
-   the standalone host). Existing non-BGRA8 or mipmapped targets are rebuilt as
-   BGRA8 without mipmaps and cleared. `IV_OP_FAIL_MESH_*` failures mark the
-   target layer rejected (same path as `SHADER_RUN`) and do not trigger
-   `LAYER_RENDER` cooldown or `OUTSIDE_GPU_RESET`. Readback (`ShaderTarget::read_rgba`) and
+   the standalone host) and emit a soft `IV_OP_FAIL_LAYER_INPUT_MISSING` record.
+   Existing non-BGRA8 or mipmapped targets are rebuilt as BGRA8 without mipmaps
+   and cleared. Readback (`ShaderTarget::read_rgba`) and
    `layer_upload_rgba` are unsupported over the remote wire. The record is copied.
    Keep the context alive until the last surface detaches. A null hit callback
    accepts the view bounds. A custom hit callback receives local points.

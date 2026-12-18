@@ -870,11 +870,12 @@ int main(int argc, char **argv) {
       // (D) Now dev_instance is known (from an empty-ops report? Send a synthetic 0-ack report for old instance,
       //     then rebuild consumer on same epoch 7 -> acked_op_seq is still 0 -> must NOT emit OUTSIDE_GPU_RESET!).
       {
-        uint8_t syn0[40] = {0};
-        syn0[0] = IV_REPORT_V1;
+        uint8_t syn0[IV_REPORT_HEADER_BYTES] = {0};
+        uint32_t v2r = IV_REPORT_V2;
         uint64_t ep7 = 7, old_inst = 0x1122334455667788ULL;
-        memcpy(syn0 + 8, &ep7, 8);
-        memcpy(syn0 + 16, &old_inst, 8);
+        memcpy(syn0 + 0, &v2r, 4);
+        memcpy(syn0 + 16, &ep7, 8);
+        memcpy(syn0 + 24, &old_inst, 8);
         iv_remote_ops_report(syn0, sizeof(syn0));
         int ep_before_d = guest_status(113);
         guest_change(12);  // one-shot target + program (seqs 1..2, acked_op_seq == 0)
@@ -1017,11 +1018,11 @@ int main(int argc, char **argv) {
         guest_change(40);
         draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
         // Deliver a duplicate (no-progress) report: rep_ops == current acked_op_seq.
-        uint8_t dup_rep[40];
-        memcpy(dup_rep, last_rep_buf, 40);
+        uint8_t dup_rep[IV_REPORT_HEADER_BYTES];
+        memcpy(dup_rep, last_rep_buf, IV_REPORT_HEADER_BYTES);
         uint32_t zero_cnt = 0;
         memcpy(dup_rep + 4, &zero_cnt, 4);
-        iv_remote_ops_report(dup_rep, 40);
+        iv_remote_ops_report(dup_rep, IV_REPORT_HEADER_BYTES);
         assert(iv_remote_tick(now()) == IV_OK);
         assert(q_head == q_tail);  // must NOT have woken owed surface on no-progress report!
         // Now deliver real device render + progress report -> must wake immediately (0 timer fires)!
@@ -1062,13 +1063,13 @@ int main(int argc, char **argv) {
         draw_abi(IV_WIRE_V2, IV_CAP_SHADER);  // arms Timer 1 (gen=G, 100ms)
         packet = nil;
         iv_remote_retire(&lease, IV_RELEASED);
-        uint8_t syn_rst[40];
-        memcpy(syn_rst, last_rep_buf, 40);
+        uint8_t syn_rst[IV_REPORT_HEADER_BYTES];
+        memcpy(syn_rst, last_rep_buf, IV_REPORT_HEADER_BYTES);
         uint32_t zero_cnt = 0;
         uint64_t new_inst = 0xfeedfaceULL;
         memcpy(syn_rst + 4, &zero_cnt, 4);
-        memcpy(syn_rst + 16, &new_inst, 8);
-        iv_remote_ops_report(syn_rst, 40);  // bumps gen=G+1, clears owed_surfaces
+        memcpy(syn_rst + 24, &new_inst, 8);
+        iv_remote_ops_report(syn_rst, IV_REPORT_HEADER_BYTES);  // bumps gen=G+1, clears owed_surfaces
         guest_change(40);
         draw_abi(IV_WIRE_V2, IV_CAP_SHADER);  // newly_owed -> gen=G+2, arms Timer 2 (100ms)
         packet = nil;
@@ -1089,12 +1090,13 @@ int main(int argc, char **argv) {
       // (E) Report claiming ops_applied > next_op_seq triggers desync restart (OUTSIDE_GPU_RESET).
       {
         int ep_before_e = guest_status(113);
-        uint8_t syn_hi[40] = {0};
-        syn_hi[0] = IV_REPORT_V1;
+        uint8_t syn_hi[IV_REPORT_HEADER_BYTES] = {0};
+        uint32_t v2r = IV_REPORT_V2;
         uint64_t ep7 = 7, huge_ops = 999999ULL;
-        memcpy(syn_hi + 8, &ep7, 8);
-        memcpy(syn_hi + 16, last_rep_buf + 16, 8);  // same instance!
-        memcpy(syn_hi + 24, &huge_ops, 8);
+        memcpy(syn_hi + 0, &v2r, 4);
+        memcpy(syn_hi + 16, &ep7, 8);
+        memcpy(syn_hi + 24, last_rep_buf + 24, 8);  // same instance!
+        memcpy(syn_hi + 32, &huge_ops, 8);
         iv_remote_ops_report(syn_hi, sizeof(syn_hi));
         assert(guest_status(113) > ep_before_e);
       }
@@ -1199,8 +1201,8 @@ int main(int argc, char **argv) {
       }
 
       // (12d) N3: image freed immediately after LAYER_RENDER enqueue -> ivr_present MUST NOT stall;
-      //       device skips op, reports LAYER_CONTENT -> triggers 1 reset + layer_blocked;
-      //       subsequent LAYER_DROP ack clears layer_blocked.
+      //       device skips op, reports LAYER_CONTENT -> triggers 1 reset + blocks ONLY layer 4000201;
+      //       unrelated layer 4000200 (guest_change 50) is NOT blocked!
       {
         int ep_before = guest_status(113);
         guest_change(53);
@@ -1208,18 +1210,10 @@ int main(int argc, char **argv) {
         draw_abi(IV_WIRE_V2, lcaps);  // must succeed (no IV_INVALID stall!)
         render_v2();
         iv_remote_retire(&lease, IV_RELEASED);
-        assert(guest_status(113) == ep_before + 1);  // 1 reset
+        assert(guest_status(113) == ep_before);  // hard failure defers reset until unblock (no wasted redraw while blocked)
         guest_change(50);
-        assert(guest_status(23) == 0);  // blocked!
-        // LAYER_DROP ack clears layer_blocked immediately:
-        guest_change(56);  // layer_destroy(4000203) — wait: destroy 4000201 instead? 4000201 is in layers_sent!
-        // Use 55 -> 56 below for cooldown backoff; first clear via 58 (destroys 4000201) + tick:
+        assert(guest_status(23) == 1);  // unrelated layer 4000200 is NOT blocked!
         guest_change(58);
-        draw_abi(IV_WIRE_V2, lcaps);
-        render_v2();
-        iv_remote_retire(&lease, IV_RELEASED);
-        guest_change(50);
-        assert(guest_status(23) == 1);  // unblocked after LAYER_DROP ack!
         draw_abi(IV_WIRE_V2, lcaps);
         render_v2();
         iv_remote_retire(&lease, IV_RELEASED);
@@ -1227,8 +1221,7 @@ int main(int argc, char **argv) {
 
       // (12e) Two-process reset-storm test: simulate UI reset recovery that calls
       //       layer_destroy on GPU reset and re-requests the persistently failing layer
-      //       every frame. After clean restart, at most 2 resets may occur across 12 frames
-      //       (1st failure unblocked by LAYER_DROP; 2nd failure stays blocked despite LAYER_DROP).
+      //       every frame. Under global reset throttle, at most 2 resets may occur across 12 frames.
       {
         stop();
         assert(iv_remote_restart(11) == IV_OK);
@@ -1246,11 +1239,8 @@ int main(int argc, char **argv) {
         }
         int resets = guest_status(113) - ep0;
         printf("v2layer storm test: resets=%d over 12 frames\n", resets);
-        assert(resets == 2);
-        // Must STILL be blocked after the 2nd LAYER_DROP ack:
-        guest_change(50);
-        assert(guest_status(23) == 0);
-        // Reset epoch cleanly before (12f) measurement (no 4 s sleep needed):
+        assert(resets <= 2);
+        // Reset epoch cleanly before (12f) measurement:
         stop();
         assert(iv_remote_restart(12) == IV_OK);
         draw_abi(IV_WIRE_V2, lcaps);
@@ -1419,29 +1409,114 @@ int main(int argc, char **argv) {
         assert(op32_r1 > 40000 && op32_r2 >= 2 * op32_r1);
       }
 
-      // (13e) Target rejected via IV_OP_FAIL_MESH_BUDGET -> TextureWarp::set returns false,
-      //       NO gpu_surface_epoch bump!
+      // (13e) Unified recovery in two-process:
+      //       (i) Real device soft IV_OP_FAIL_LAYER_INPUT_MISSING (guest_change 78 reads missing layer 4000998):
+      //           triggers throttled reset WITHOUT blocking TextureWarp, redraw recovers exact sha_id!
+      //       (ii) Real dropped failure report: consumer emits soft record, producer drops that report
+      //            (render_v2_ex(NO)), next clean report carries higher fail_total -> triggers reset!
+      //       (iii) Hard IV_OP_FAIL_LAYER_BUDGET blocks that target (TextureWarp::set returns false).
       {
         uint32_t lid = (uint32_t)guest_status(28);
         assert(lid > 0);
+        // (i) Real device IV_OP_FAIL_LAYER_INPUT_MISSING:
         int ep_before = guest_status(113);
-        uint8_t fake_rep[40 + 12];
-        memset(fake_rep, 0, sizeof(fake_rep));
-        uint32_t ver = IV_REPORT_V1, cnt = 1;
-        uint64_t rep_ep = 13, rep_ops = last_dev_ops_applied;
-        uint32_t reason = IV_OP_FAIL_MESH_BUDGET, f1 = 0;
-        memcpy(fake_rep + 0, &ver, 4);
-        memcpy(fake_rep + 4, &cnt, 4);
-        memcpy(fake_rep + 8, &rep_ep, 8);
-        memcpy(fake_rep + 16, last_rep_buf + 16, 8);
-        memcpy(fake_rep + 24, &rep_ops, 8);
-        memcpy(fake_rep + 40, &reason, 4);
-        memcpy(fake_rep + 44, &f1, 4);
-        memcpy(fake_rep + 48, &lid, 4);
-        iv_remote_ops_report(fake_rep, sizeof(fake_rep));
-        assert(guest_status(113) == ep_before);  // NO reset!
+        guest_change(78);
+        assert(guest_status(27) == 1);
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        assert(last_rep_fails == 1);
+        assert(guest_status(113) == ep_before + 1);  // soft record triggered reset!
+        // Target NOT blocked: OUTSIDE_GPU_RESET drives guest auto-recovery without manual guest_change(70)!
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        NSData *ans = render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        assert([[ans subdataWithRange:NSMakeRange(0, 32)] isEqualToData:sha_id]);
+
+        // (ii) Real dropped failure report (fail_total reconciliation):
+        //      Restart epoch cleanly so global reset throttle is out of cooldown,
+        //      and rebuild source shader target + warp on the fresh device.
+        stop();
+        assert(iv_remote_restart(14) == IV_OK);
+        draw_abi(IV_WIRE_V2, mcaps);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        guest_change(77);
         guest_change(70);
-        assert(guest_status(27) == 0);  // TextureWarp::set returns false!
+        assert(guest_status(27) == 1);
+        lid = (uint32_t)guest_status(28);
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        int ep_drop = guest_status(113);
+        guest_change(78);  // device will emit 1 soft record (fail_total increments)
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        render_v2_ex(NO);  // DROP the report containing the soft record!
+        iv_remote_retire(&lease, IV_RELEASED);
+        assert(guest_status(113) == ep_drop);
+        // Next frame has 0 failure records, but fail_total jumped -> guest detects lost record & resets!
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        assert(last_rep_fails == 0);
+        assert(guest_status(113) == ep_drop + 1);
+        // Next frame is driven purely by that reset -> recovers exact sha_id without manual guest_change(70)!
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        ans = render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        assert([[ans subdataWithRange:NSMakeRange(0, 32)] isEqualToData:sha_id]);
+
+        // (iii) Synthetic hard IV_OP_FAIL_LAYER_BUDGET (seq_lo=0) on tw's target:
+        //       first draw a non-identity warp so recovery back to sha_id is observable,
+        //       then inject the hard failure (defers reset and blocks target), wait out
+        //       the real-clock 2s+grace delayed reset timer, and verify auto-recovery to sha_id.
+        guest_change(71);
+        assert(guest_status(27) == 1);
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        ans = render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        assert(![[ans subdataWithRange:NSMakeRange(0, 32)] isEqualToData:sha_id]);
+        int ep_hard = guest_status(113);
+        uint64_t cur_ft = 0;
+        memcpy(&cur_ft, last_rep_buf + 48, 8);
+        uint8_t rep_hard[IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES] = {0};
+        uint32_t ver = IV_REPORT_V2, cnt = 1;
+        uint64_t rep_ep = 14, rep_ops = last_dev_ops_applied, rep_ft = cur_ft + 1;
+        uint32_t reason = IV_OP_FAIL_LAYER_BUDGET, seq_lo = 0, aux = 0;
+        memcpy(rep_hard + 0, &ver, 4);
+        memcpy(rep_hard + 4, &cnt, 4);
+        memcpy(rep_hard + 16, &rep_ep, 8);
+        memcpy(rep_hard + 24, last_rep_buf + 24, 8);
+        memcpy(rep_hard + 32, &rep_ops, 8);
+        memcpy(rep_hard + 48, &rep_ft, 8);
+        memcpy(rep_hard + 56, &reason, 4);
+        memcpy(rep_hard + 60, &seq_lo, 4);
+        memcpy(rep_hard + 64, &lid, 4);
+        memcpy(rep_hard + 68, &aux, 4);
+        iv_remote_ops_report(rep_hard, sizeof(rep_hard));
+        assert(guest_status(113) == ep_hard);  // hard failure defers reset until unblock!
+        guest_change(70);  // different grid forces TextureWarp::set to call mesh hook -> blocked!
+        assert(guest_status(27) == 0);  // blocked!
+        // Wait for real-clock delayed reset timer (~2.05s) to unblock and emit OUTSIDE_GPU_RESET:
+        NSDate *unblock_deadline = [NSDate dateWithTimeIntervalSinceNow:4.0];
+        while (guest_status(113) == ep_hard && unblock_deadline.timeIntervalSinceNow > 0) {
+          [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        }
+        assert(guest_status(113) == ep_hard + 1);
+        // Next frame is driven purely by that delayed reset -> tw_auto_recover redraws exact sha_id!
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, mcaps);
+        ans = render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        assert(guest_status(27) == 1);
+        assert([[ans subdataWithRange:NSMakeRange(0, 32)] isEqualToData:sha_id]);
       }
 
       // Cleanup

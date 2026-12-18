@@ -59,24 +59,36 @@ uint64_t iv_remote_take(int id);
 // The compositor owns its scanout/overlay texture independently. IV_RELEASED
 // alone earns no receipt. Use IV_HIDDEN for unseen and IV_CANCELED for failed work.
 void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
-// Main thread only. Deliver an opaque GPU ops report taken from the device's
-// iv_gpu_take_report in take order. Reports may be delayed or dropped, but not
-// reordered. Failure records do not carry an object generation, so rapid ID
-// reuse right after destruction could attribute a late report to the new object
-// (the UI layer allocates IDs monotonically with wraparound and does not
-// immediately reuse them). When the unacknowledged op window is full,
-// shader_create / shader_run / layer_render / mesh_draw_batch return false
-// transiently and may be retried on a later frame; IV_CAP_MESH (requires
-// IV_WIRE_V2 and IV_CAP_SHADER) enables mesh_supported() and IV_OP_MESH_DRAW
-// (<= 2 MiB, 1..64 commands, layer-only sources; device failures mark the
-// target layer rejected without triggering LAYER_RENDER cooldown/reset).
-// Each uncovered LAYER_RENDER failure event enters
-// an exponential cooldown (2 s -> 64 s) and emits one OUTSIDE_GPU_RESET(0)
-// (ops already queued before that event do not re-trigger reset or backoff).
-// Only the first event after a quiet period of >= 2 * cooldown allows early
-// unblock on LAYER_DROP ack, so persistent failures cause at most two
-// back-to-back events before exponential backoff; successful LAYER_RENDER acks
-// do not reset cooldown.
+// Main thread only. Deliver an opaque GPU ops report (report v2, up to
+// IV_REPORT_MAX = 8192 bytes) taken from the device's iv_gpu_take_report in
+// take order. Reports may be delayed or dropped, but not reordered. Failure
+// records carry the failed op's low-32 sequence number; covered failures
+// (superseded by a newer non-failed whole-target overwrite — SHADER_RUN,
+// LAYER_RENDER, MESH_DRAW with IV_MESH_FLAG_CLEAR — or LAYER_DROP to the same
+// target) are ignored. Uncovered hard layer-write failures (SHADER_RUN,
+// LAYER_RENDER, MESH_DRAW) block only that target layer for an exponential
+// per-layer cooldown (2 s -> 64 s) and schedule a delayed reset not before
+// unblock + a short ~50 ms grace (so per-frame writers that rewrite right after
+// unblock settle without an extra reset, while one-shot writers are woken once
+// their redraw can succeed). Persistent failures (LIMIT/BUDGET) unblock early
+// when any LAYER_DROP is acknowledged without resetting cooldown, promoting any
+// owed delayed reset to immediate (only drops for another layer queued after
+// block start); transient failures (PENDING/INTERNAL/CONTENT) wait out
+// cooldown. Soft IV_OP_FAIL_LAYER_INPUT_MISSING records, content_lost, and
+// report-loss/overflow detections do not block targets and request an
+// immediate reset. All OUTSIDE_GPU_RESET(0) emissions share a single global
+// throttle (immediate when no cooldown is active, at most one tail reset at
+// cooldown expiry with 2 s -> 64 s doubling and reset to 2 s after quiet
+// >= 2 * cooldown; <= 2 resets per global cooldown cycle regardless of failing
+// layer count). When the unacknowledged op window is full, shader_create /
+// shader_run / layer_render / mesh_draw_batch return false transiently. If an
+// unsent head layer write plus the packet header and current scene instances
+// alone exceed the 8 MiB packet cap, it is replaced in place at the same
+// sequence number by LAYER_DROP(target) and handled locally as a transient
+// failure (image-upload pressure evicts images instead of replacing the head). IV_CAP_MESH (requires IV_WIRE_V2 and
+// IV_CAP_SHADER) enables mesh_supported() and IV_OP_MESH_DRAW (<= 2 MiB, 1..64
+// commands, layer-only sources). Reading a never-written layer is an
+// application error and may trigger throttled resets.
 void iv_remote_ops_report(const uint8_t *bytes, size_t length);
 // Main-thread test probe for fallback wakes independent of other UI activity.
 uint64_t iv_remote_owed_timer_fires_for_test(void);
