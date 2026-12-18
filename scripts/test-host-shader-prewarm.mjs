@@ -213,7 +213,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
   };
 }
 
-function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null } = {}) {
+function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null, ctx2d = null } = {}) {
   const element = () => ({
     style: {},
     attributes: [],
@@ -240,7 +240,7 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
     body: element(),
     head: element(),
     documentElement: element(),
-    createElement: () => ({ ...element(), getContext: () => ({ measureText: () => ({ width: 8 }) }) }),
+    createElement: () => ({ ...element(), getContext: () => ctx2d || ({ measureText: () => ({ width: 8 }) }) }),
     getElementById: (id) => (id === 'c' ? canvas : ime),
   };
   let nextTimerId = 1;
@@ -2319,6 +2319,86 @@ test('prewarm yields while frames are actively presenting and stops cleanly if C
   assert.ok(b2.scheduled.some((t) => t.kind === 'timeout' && t.delay === 200), 'backs off poll interval to 200ms for slow GPUs');
   assert.equal(b2.gl.count('linkProgram'), links2 + 1, 'a timed-out link is still in flight');
   assert.equal(b2.pendingTasks().length, 0);
+});
+
+test('glyphs drawn ahead wait while a prewarm link is in flight and are drawn once it is done', () => {
+  const nowRef = { now: 100 };
+  let fills = 0;
+  const ctx2d = {
+    font: '', fillStyle: '', textBaseline: '',
+    measureText: () => ({ width: 8, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 7, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 }),
+    clearRect() {},
+    fillText() { fills++; },
+    getImageData(x, y, w, h) {
+      // (ink a pixel in from every edge: already trimmed, glyphTrim keeps it as read)
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let yy = 1; yy < h - 1; yy++) for (let xx = 1; xx < w - 1; xx++) data[(yy * w + xx) * 4 + 3] = 255;
+      return { data, width: w, height: h };
+    },
+  };
+  let completeNow = true;
+  const b = makeBrowser({ parallel: true, completionStatus: () => completeNow, nowRef, ctx2d });
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  const links = b.gl.count('linkProgram');
+  completeNow = false;
+  nowRef.now = 1000;
+  b.runNextTask();
+  assert.equal(b.gl.count('linkProgram'), links + 1, 'a prewarm link in flight');
+  const k = b.H.textKey('a', 16, 400, 0);
+  b.H.glyphsAhead(Int32Array.of(k), 1);
+  assert.equal(b.H.glyphAheadStats().queued, 1);
+  b.drainTasks(12);
+  assert.equal(fills, 0, 'nothing drawn ahead while the link is in flight');
+  assert.equal(b.H.glyphAheadStats().entries, 0);
+  assert.equal(b.H.glyphAheadStats().queued, 1, 'still waiting');
+  completeNow = true;
+  b.drainTasks(600);
+  assert.equal(fills, 1, 'drawn once the prewarm is done');
+  assert.equal(b.H.glyphAheadStats().entries, 1);
+  assert.equal(b.mainRafs.length, 0, 'never asked for a frame');
+});
+
+test('glyphs drawn ahead wait while a window beside the page has just presented', async () => {
+  const nowRef = { now: 100 };
+  let fills = 0, popupWid = 0;
+  const ctx2d = {
+    font: '', fillStyle: '', textBaseline: '',
+    measureText: () => ({ width: 8, actualBoundingBoxLeft: 1, actualBoundingBoxRight: 7, actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 3 }),
+    clearRect() {},
+    fillText() { fills++; },
+    getImageData(x, y, w, h) {
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let yy = 1; yy < h - 1; yy++) for (let xx = 1; xx < w - 1; xx++) data[(yy * w + xx) * 4 + 3] = 255;
+      return { data, width: w, height: h };
+    },
+  };
+  const b = makeBrowser({
+    parallel: true, completionStatus: () => true, nowRef, ctx2d, useIdle: true,
+    onFrame(H) { if (popupWid && H.windows(4, 0, '') === popupWid) H.present(frameOf(makeInst(0)), 1, 1, 1, 1); },
+  });
+  await flushMicrotasks();
+  b.H.present(frameOf(makeInst(0)), 1, 1, 1, 1);
+  b.drainTasks(600);
+  popupWid = b.H.windows(1, 0, JSON.stringify({ title: 'aux', w: 200, h: 200 }));
+  assert.ok(popupWid > 0, 'a window opened beside the page');
+  b.drainTasks(600);
+  // the page quiet for long; the window beside it presents now
+  nowRef.now = 5000;
+  b.H.requestFrame();
+  const popup = b.popups[0];
+  while (popup.rafs.length) popup.rafs.shift()(nowRef.now);
+  nowRef.now += 60;
+  const k = b.H.textKey('a', 16, 400, 0);
+  b.H.glyphsAhead(Int32Array.of(k), 1);
+  const idle = b.pendingTasks().filter((t) => t.kind === 'idle');
+  assert.equal(idle.length, 1, 'idle time asked');
+  idle[0].ran = true;
+  idle[0].fn();
+  assert.equal(fills, 0, 'nothing drawn while the window beside the page has just presented');
+  assert.equal(b.H.glyphAheadStats().queued, 1);
+  nowRef.now += 200;
+  b.drainTasks(600);
+  assert.equal(fills, 1, 'drawn once every window is quiet');
 });
 
 // Get the actual vertex object attached to each instance program (including pending links).

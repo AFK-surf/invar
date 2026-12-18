@@ -1703,11 +1703,19 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       return H.atlasPut(x | 0, y | 0, w | 0, h | 0, u8Slice(pxPtr, pxLen)) ? 1 : 0;
     },
-    mb_web_glyphs_ahead(_keysPtr, _n) {
-      // Web has no background glyph rasterizer thread (`glyphs_ahead_able() == false`), and
-      // `H.glyph` only keeps a single transient `held` bitmap for an immediately following
-      // `H.glyphPut` without caching across calls. Keep the Wasm import as a no-op (matching
-      // `linux_text.c`) so calling it never runs wasted synchronous main-thread Canvas2D work.
+    mb_web_glyphs_ahead_able() {
+      const H = host();
+      return H && typeof H.glyphsAheadAble === 'function' && H.glyphsAheadAble() ? 1 : 0;
+    },
+    mb_web_glyphs_ahead(keysPtr, n) {
+      // Glyph keys to draw in the page's idle time (web/host.js H.glyphsAhead): read here, before this returns, as a
+      // later growth of the Wasm memory would leave a view of it empty. Nothing drawn now.
+      const H = host();
+      const mem = rt.getMemory();
+      const p = Number(keysPtr), c = n | 0;
+      if (!H || typeof H.glyphsAhead !== 'function' || !mem || !(p > 0) || c <= 0) return;
+      if (p % 4 !== 0 || p + c * 4 > mem.buffer.byteLength) return;
+      H.glyphsAhead(new Int32Array(mem.buffer, p, c), c);
     },
     mb_web_atlas_size(colour) {
       const H = host();

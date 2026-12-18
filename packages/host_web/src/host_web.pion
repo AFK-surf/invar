@@ -247,6 +247,8 @@ extern "C" fn mb_web_text_key(
 ) -> Int = "mb_web_text_key"
 extern "C" fn mb_web_glyph(key : Int, out : Ptr) -> Unit = "mb_web_glyph"
 extern "C" fn mb_web_glyph_put(key : Int, x : Int, y : Int) -> Unit = "mb_web_glyph_put"
+extern "C" fn mb_web_glyphs_ahead_able() -> Int = "mb_web_glyphs_ahead_able"
+extern "C" fn mb_web_glyphs_ahead(keys : Ptr, n : Int) -> Unit = "mb_web_glyphs_ahead"
 extern "C" fn mb_web_glyph_picture(key : Int, out : Ptr, out_len : Int) -> Int = "mb_web_glyph_picture"
 extern "C" fn mb_web_atlas_put(x : Int, y : Int, w : Int, h : Int, px : Ptr, px_len : Int) -> Int = "mb_web_atlas_put"
 extern "C" fn mb_web_atlas_size(colour : Int) -> Int = "mb_web_atlas_size"
@@ -735,8 +737,18 @@ pub fn web_host() -> hostapi::Host {
   h.atlas_put_cover = fn(x : Int, y : Int, w : Int, h : Int, px : FixedArray[Byte]) -> Bool {
     mb_web_atlas_put(x, y, w, h, array_data_ptr(px), px.length()) == 1
   }
-  // Web has no background glyph rasterizer thread (`glyphs_ahead_able` stays false); keep `h.glyphs_ahead`
-  // at hostapi's default no-op so direct callers do not cross the Wasm/JS boundary.
+  // Glyphs drawn ahead in the page's idle time (web/host.js H.glyphsAhead): only where it has `requestIdleCallback`
+  // (not Safari's), asked once here. Where not, hostapi's defaults stay (`glyphs_ahead_able` false, `glyphs_ahead` a
+  // no-op): text asks for none and nothing crosses to JS for them, then or ever.
+  if mb_web_glyphs_ahead_able() != 0 {
+    h.glyphs_ahead_able = fn() -> Bool { true }
+    h.glyphs_ahead = fn(keys : FixedArray[Int], n : Int) -> Unit {
+      let count = if n < keys.length() { n } else { keys.length() }
+      if count > 0 {
+        mb_web_glyphs_ahead(array_data_ptr(keys), count)
+      }
+    }
+  }
   h.atlas_size = fn(colour : Bool) -> Int {
     mb_web_atlas_size(if colour { 1 } else { 0 })
   }

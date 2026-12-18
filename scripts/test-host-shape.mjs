@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import { attachHostBridge } from '../web/pion_host_bridge.mjs';
+// (the glyphs drawn ahead in idle time, run with these: CI runs this file)
+import './test-host-glyph-ahead.mjs';
 
 const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 // (the browser's ImageData, as host.js makes a glyph's trimmed picture: glyphTrim)
