@@ -22,6 +22,8 @@ let onFrameCb = null;
 let gpuMsAnswer = null;
 let requestFrameCalls = 0;
 const glyphCalls = [];
+const aheadCalls = [];
+let aheadAble = false;
 const shaderRunCalls = [];
 const droppedChannels = [];
 let peekBytesAnswer = -1;
@@ -35,6 +37,11 @@ globalThis.__mbhost = {
   gpuMs: () => (gpuMsAnswer === null ? -1 : gpuMsAnswer),
   glyph(key, _out) {
     glyphCalls.push(key);
+  },
+  glyphsAheadAble: () => aheadAble,
+  glyphsAhead(keys, n) {
+    // (copied at once, as host.js does: the view is the Wasm memory's)
+    aheadCalls.push({ keys: Array.from(keys), n, isView: keys instanceof Int32Array });
   },
   postPeekBytes: () => peekBytesAnswer,
   postDrop(ch) {
@@ -103,10 +110,13 @@ try {
   assert.deepEqual(allFrames, [6, 6, 6, 6, 6], "onFrame recorded all 5 frames");
   assert.deepEqual(frameTimes, [6, 6, 6, 6, 6], "frameTimes kept all 5 durations");
 
-  // Web has no background glyph rasterizer thread and H.glyph overwrites its single transient `held`
-  // slot without caching, so `mb_web_glyphs_ahead` must be a strict no-op (never calling H.glyph
-  // synchronously on the main thread or reading memory).
+  // `mb_web_glyphs_ahead` hands the keys to H.glyphsAhead as they are (drawn later in idle time, never here: no
+  // H.glyph), and `mb_web_glyphs_ahead_able` says what H.glyphsAheadAble does (no requestIdleCallback: 0).
   {
+    assert.equal(bridge.mb_web_glyphs_ahead_able(), 0, "no idle time: glyphs ahead not able");
+    aheadAble = true;
+    assert.equal(bridge.mb_web_glyphs_ahead_able(), 1);
+    aheadAble = false;
     const keys = [0, 17, 42, (1 << 30) | 99, -1, 777];
     const ptr = mem.buffer.byteLength - keys.length * 4;
     const dv = new DataView(mem.buffer);
@@ -114,7 +124,13 @@ try {
     bridge.mb_web_glyphs_ahead(BigInt(ptr), keys.length);
     bridge.mb_web_glyphs_ahead(BigInt(ptr), 0);
     bridge.mb_web_glyphs_ahead(0n, 4);
-    assert.equal(glyphCalls.length, 0, "mb_web_glyphs_ahead must be a no-op and never call H.glyph");
+    // (a negative pointer, as a wrapped Int64 is: dropped, never thrown at the Wasm caller)
+    assert.doesNotThrow(() => bridge.mb_web_glyphs_ahead(-4n, 1));
+    bridge.mb_web_glyphs_ahead(BigInt(ptr + 2), 1);
+    bridge.mb_web_glyphs_ahead(BigInt(ptr), keys.length + 1);
+    assert.equal(glyphCalls.length, 0, "mb_web_glyphs_ahead never calls H.glyph");
+    assert.equal(aheadCalls.length, 1, "empty, null, unaligned and out-of-memory key lists are dropped");
+    assert.deepEqual(aheadCalls[0], { keys, n: keys.length, isView: true });
   }
   {
     const tids = [11, 22, 33, 44];

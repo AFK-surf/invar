@@ -304,6 +304,7 @@
   let stopped = false;
   H.stop = () => {
     stopped = true;
+    clearGlyphAhead();
     blPyCache = null;
     for (const s of wins) if (s) s.blPyCache = null;
     groups.clear();
@@ -13831,6 +13832,23 @@ void main() {
   let generation = 0;
   // the glyph drawn last (H.glyph), its picture until it is put in the atlas (H.glyphPut)
   let held = null;
+  // Glyphs the app asked to have drawn ahead (H.glyphsAhead, hostapi's glyphs_ahead): drawn in the page's idle time,
+  // between frames, never in one, and kept here till H.glyph takes them (each taken once) or text changes. Bounded in
+  // count and bytes: once full the oldest drawn is let go of for the next (not asked again: none drawn twice).
+  const GLYPH_AHEAD_MAX_ENTRIES = 256;
+  const GLYPH_AHEAD_MAX_BYTES = 4 * 1024 * 1024;
+  const GLYPH_AHEAD_QUEUE_MAX = 512;
+  const GLYPH_AHEAD_SLICE = 6;
+  const GLYPH_AHEAD_MIN_IDLE_MS = 3;
+  const GLYPH_AHEAD_RETRY_MS = 120;
+  const GLYPH_AHEAD_QUIET_MS = 120;
+  const GLYPH_AHEAD_WHEEL_MS = 150;
+  // key -> { e, r: rasterizeGlyph's, bgen, dpr, gen }: what it was drawn under, checked as it is taken
+  const aheadCache = new Map();
+  let aheadBytes = 0;
+  // keys still to draw, in the order asked (a Set: each once, and one drawn now forgotten here, H.glyph)
+  const aheadQueue = new Set();
+  let aheadIdle = 0, aheadTimer = 0, glyphAheadWheelUntil = 0, aheadVisible = null;
   // where a glyph is drawn to be read back: one canvas, grown and never shrunk, each glyph drawn in its top left
   // corner and only that much of it cleared and read. Sizing it to each glyph (as till 2026-11-17) gave the canvas a
   // new backing store per glyph: on a phone's CPU an issue's page of Han opened in one 300 ms frame, two thirds of it
@@ -14027,6 +14045,7 @@ void main() {
   let generationRead = false;
   const FACE_TRY = 7;
   const textChanged = () => {
+    clearGlyphAhead();
     mctxFont = rctxFont = '';
     fontStates.clear();
     fontMetricsCache.clear();
@@ -14040,6 +14059,7 @@ void main() {
   };
   const textChangedFor = (face) => {
     if (face >= FACE_TRY && face < 32) {
+      clearGlyphAhead();
       mctxFont = rctxFont = '';
       fontStates.clear();
       fontMetricsCache.clear();
@@ -14063,6 +14083,8 @@ void main() {
     if (inFrame) return;
     if (!keysStale && entries.length <= KEYS_MOST) return;
     if (!keysStale || generationRead) textChanged();
+    // (the keys given out again from 0: none drawn ahead is of the glyph its key will name)
+    clearGlyphAhead();
     styleKeys.clear();
     entries.length = 0;
     keysStale = false;
@@ -14960,8 +14982,11 @@ void main() {
   // digit of words whose digits are one width (style & 32) by as much again as centres it in the widest's room; the
   // picture's edges on whole pixels round the ink so moved, so where it lands is never a pixel's rounding of its place
   // added to that.
-  function rasterize(e, fullKey) {
-    held = null;
+  // What it draws and reads only, so a glyph drawn ahead (glyphAheadSlice) disturbs nothing H.glyph and H.glyphPut keep:
+  // its bounds (the same at every phase) kept in `e`, the rest returned, nothing held and none of `e`'s box written
+  // (applyGlyph does that as the glyph is taken). `{ empty: true }` where nothing is drawn.
+  const GLYPH_EMPTY = Object.freeze({ empty: true, bytes: 0, scanned: -1 });
+  function rasterizeGlyph(e, fullKey, ahead = false) {
     const sc = dpr;
     const sub = (fullKey >>> 26) & 7;
     if (e.bgen !== boundsGen) {
@@ -14988,9 +15013,8 @@ void main() {
     const x0 = Math.floor(-e.bl * sc + shiftPx) - pad, x1 = Math.ceil(e.br * sc + shiftPx) + pad;
     const a = Math.ceil(e.ba * sc), d = Math.ceil(e.bd * sc);
     const pw = x1 - x0, ph = a + d + 2 * pad;
-    e.w = 0;
     // (larger than 512 a side once trimmed: none, glyphTrim's; a picture of 512 drawn with its room before then)
-    if (pw <= 2 * pad || ph <= 2 * pad || pw > 512 + 2 * (pad - 1) || ph > 512 + 2 * (pad - 1)) return;
+    if (pw <= 2 * pad || ph <= 2 * pad || pw > 512 + 2 * (pad - 1) || ph > 512 + 2 * (pad - 1)) return GLYPH_EMPTY;
     if (pw > rc.width || ph > rc.height) {
       // (grown by 64 px steps, to the largest glyph yet: a canvas sized anew forgets its state, set again here)
       rc.width = Math.max(rc.width, Math.ceil(pw / 64) * 64);
@@ -15008,7 +15032,31 @@ void main() {
     rctx.fillText(e.c, -x0 + shiftPx, pad + a);
     // (read back always: its picture trimmed to its ink, glyphTrim, and put in the atlas as read)
     const img = rctx.getImageData(0, 0, pw, ph);
-    let color = 0;
+    // (drawn ahead: whether it has colours read wherever its face's state might ask, the state left as it is till
+    // the glyph is taken, glyphColour then, in the order the frames take them, as drawn now)
+    let color = 0, scanned = -1;
+    if (ahead) scanned = mayBeColour(e.c) || faceOf(e.style) > 0 ? scanColour(img) : 0;
+    else color = glyphColour(e, () => scanColour(img));
+    const t = glyphTrim(img);
+    if (!t || t.img.width > 512 || t.img.height > 512) return scanned < 0 ? GLYPH_EMPTY : { empty: true, bytes: 0, scanned };
+    const tw = t.img.width, th = t.img.height;
+    return {
+      empty: false, key: fullKey, img: t.img, pw: tw, ph: th, color, scanned,
+      w: tw / sc, h: th / sc, ox: (x0 + t.dx) / sc, oy: (t.dy - a - pad) / sc, bytes: tw * th * 4,
+    };
+  }
+  // drawn in black: a cluster with colours of its own (grey ones too: any pixel of some opacity not black) is an
+  // emoji's
+  const scanColour = (img) => {
+    const data = img.data;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] > 64 && (data[i] > 32 || data[i + 1] > 32 || data[i + 2] > 32)) return 1;
+    }
+    return 0;
+  };
+  // Whether `e`'s glyph is drawn in colours of its own: read (`scan`) where it may be (mayBeColour), or where its
+  // face is not yet known to have none of that kind of character, the face's state (faceColorState) kept by it.
+  function glyphColour(e, scan) {
     let needScan = mayBeColour(e.c);
     let colorFace = 0, colorBit = 0;
     if (!needScan) {
@@ -15021,29 +15069,28 @@ void main() {
         if ((st & 4) !== 0 || (st & (colorBit || 1)) === 0) needScan = true;
       }
     }
-    if (needScan) {
-      // drawn in black: a cluster with colours of its own (grey ones too: any pixel of some opacity not black) is an
-      // emoji's
-      const data = img.data;
-      for (let i = 0; i < data.length; i += 4) {
-        if (data[i + 3] > 64 && (data[i] > 32 || data[i + 1] > 32 || data[i + 2] > 32)) {
-          color = 1;
-          break;
-        }
-      }
-      if (colorFace > 0) {
-        const prev = faceColorState.get(colorFace) || 0;
-        faceColorState.set(colorFace, prev | colorBit | (color ? 4 : 0));
-      }
+    if (!needScan) return 0;
+    const color = scan();
+    if (colorFace > 0) {
+      const prev = faceColorState.get(colorFace) || 0;
+      faceColorState.set(colorFace, prev | colorBit | (color ? 4 : 0));
     }
-    const t = glyphTrim(img);
-    if (!t || t.img.width > 512 || t.img.height > 512) return;
-    held = { key: fullKey, img: t.img, pw: t.img.width, ph: t.img.height, color };
-    e.w = t.img.width / sc;
-    e.h = t.img.height / sc;
-    e.ox = (x0 + t.dx) / sc;
-    e.oy = (t.dy - a - pad) / sc;
-    e.color = color;
+    return color;
+  }
+  // A glyph drawn (rasterizeGlyph), now or ahead, made the one drawn last: its picture held for H.glyphPut and its box
+  // in `e`, as H.glyph says it. (None drawn: its width 0, the rest of its box left as it was.)
+  function applyGlyph(e, r) {
+    if (r.empty) {
+      held = null;
+      e.w = 0;
+      return;
+    }
+    held = { key: r.key, img: r.img, pw: r.pw, ph: r.ph, color: r.color };
+    e.w = r.w;
+    e.h = r.h;
+    e.ox = r.ox;
+    e.oy = r.oy;
+    e.color = r.color;
   }
 
   // A glyph's picture `img` trimmed to its ink with a pixel of room round it (packages/host/native/glyph_trim.h, the
@@ -15091,10 +15138,157 @@ void main() {
   H.glyph = (key, out) => {
     const e = key >= 0 ? entries[key & 0x03FFFFFF] : undefined;
     if (!e) { for (let i = 0; i < 8; i++) out[i] = 0; return; }
-    rasterize(e, key);
+    // (drawn ahead: taken, once, where what it was drawn under still holds; else drawn now, and not again ahead)
+    let r = null;
+    if (aheadCache.size !== 0) {
+      const c = aheadCache.get(key);
+      if (c !== undefined) {
+        aheadCache.delete(key);
+        aheadBytes -= c.r.bytes;
+        if (c.e === e && c.bgen === boundsGen && c.dpr === dpr && c.gen === generation) {
+          r = c.r;
+          // (its colour told now, by the face's state as this frame finds it: glyphColour)
+          if (r.scanned >= 0) {
+            const color = glyphColour(e, () => r.scanned);
+            r = r.empty ? GLYPH_EMPTY : { ...r, color, scanned: -1 };
+          }
+        }
+      }
+    }
+    if (r === null) {
+      if (aheadQueue.size !== 0) aheadQueue.delete(key);
+      r = rasterizeGlyph(e, key);
+    }
+    applyGlyph(e, r);
     out[0] = 0; out[1] = 0; out[2] = e.w || 0; out[3] = e.h || 0;
     out[4] = e.ox || 0; out[5] = e.oy || 0; out[6] = e.color || 0;
   };
+
+  // Glyphs drawn ahead (hostapi's glyphs_ahead): only where the page has idle time to give (requestIdleCallback: not
+  // Safari's), so a host without it is asked for none (host_web.pion asks glyphsAheadAble first).
+  H.glyphsAheadAble = () => !stopped && typeof requestIdleCallback === 'function';
+  // `n` keys (each a glyph key with its phase, as H.glyph takes it) to draw ahead. Never asks for a frame: what is drawn
+  // waits for H.glyph.
+  H.glyphsAhead = (keys, n) => {
+    if (!H.glyphsAheadAble()) return;
+    n = Math.min(n | 0, keys ? keys.length : 0);
+    for (let i = 0; i < n && aheadQueue.size < GLYPH_AHEAD_QUEUE_MAX; i++) {
+      const k = keys[i] | 0;
+      // (bits 28 and up are no glyph key's: text.pion's keys are an index and a phase, bits 26..27)
+      if ((k & ~0x0FFFFFFF) !== 0 || !entries[k & 0x03FFFFFF] || aheadCache.has(k)) continue;
+      aheadQueue.add(k);
+    }
+    scheduleGlyphAhead(0);
+  };
+  // One drawn ahead kept, the oldest let go of first as far as it needs room (one over 4 MB alone not kept at all).
+  const keepGlyphAhead = (key, e, r) => {
+    if (r.bytes > GLYPH_AHEAD_MAX_BYTES) return;
+    while (aheadCache.size !== 0
+      && (aheadCache.size >= GLYPH_AHEAD_MAX_ENTRIES || aheadBytes + r.bytes > GLYPH_AHEAD_MAX_BYTES)) {
+      const old = aheadCache.keys().next().value;
+      aheadBytes -= aheadCache.get(old).r.bytes;
+      aheadCache.delete(old);
+    }
+    aheadCache.set(key, { e, r, bgen: boundsGen, dpr, gen: generation });
+    aheadBytes += r.bytes;
+  };
+  // Every glyph drawn ahead and asked for let go of, and the idle time or wait asked for called off: text changed (a
+  // face, the scale, the keys given out anew), the atlas's generation moved on, or the host stopped.
+  function clearGlyphAhead() {
+    aheadCache.clear();
+    aheadBytes = 0;
+    aheadQueue.clear();
+    if (aheadIdle) {
+      if (typeof cancelIdleCallback === 'function') cancelIdleCallback(aheadIdle);
+      aheadIdle = 0;
+    }
+    if (aheadTimer) {
+      clearTimeout(aheadTimer);
+      aheadTimer = 0;
+    }
+    if (aheadVisible) {
+      document.removeEventListener('visibilitychange', aheadVisible);
+      aheadVisible = null;
+    }
+  }
+  // A hidden page draws nothing ahead: it waits to be seen again (one listener, gone as it is or as all is let go of).
+  function glyphAheadWhenVisible() {
+    if (aheadVisible) return;
+    aheadVisible = () => {
+      if (document.hidden) return;
+      document.removeEventListener('visibilitychange', aheadVisible);
+      aheadVisible = null;
+      scheduleGlyphAhead(0);
+    };
+    document.addEventListener('visibilitychange', aheadVisible);
+  }
+  // Whether drawing `e` would ask a face's tabular (tnum) or narrow (pwid) copy to load (font: tabFace, narrowFace),
+  // which shapes its words again and asks for a frame: left to the frame that draws it first.
+  const fontVariantPending = (e) => {
+    const f = faceOf(e.style);
+    if (!f) return false;
+    if ((e.style & 32) && tabCopy(e.style).faces.get(f) === undefined) return true;
+    return (e.style & 64) !== 0 && narrowFaces.get(f) === undefined;
+  };
+  // (idle time asked for with no timeout: one given while the page scrolls would be taken from its frames; a wait
+  // first where the page is busy, glyphAheadBusy)
+  function scheduleGlyphAhead(delay) {
+    if (stopped || aheadIdle || aheadTimer || aheadVisible || aheadQueue.size === 0) return;
+    if (typeof requestIdleCallback !== 'function') return;
+    if (delay > 0) {
+      aheadTimer = setTimeout(() => {
+        aheadTimer = 0;
+        scheduleGlyphAhead(0);
+      }, delay);
+      return;
+    }
+    aheadIdle = requestIdleCallback(glyphAheadSlice);
+  }
+  // The page busy with what glyphs drawn ahead must not slow: a frame, a finger or button down, a wheel turned or a
+  // frame shown in the last moments (a scroll, an animation), or the shaders being made ready.
+  // Every open window's (the one in place in these variables, the others' kept in their slots: winSave), and one not
+  // in place outside a frame of its own is busy too.
+  const glyphAheadBusy = (now) => {
+    if (stopped || inFrame || winActive !== 0 || now < glyphAheadWheelUntil) return true;
+    if (activePointers.size > 0 || now - lastPresentAt < GLYPH_AHEAD_QUIET_MS || prewarmInFlight || shaderWaitRaf
+      || shaderDeferred) return true;
+    if (!winsOpen) return false;
+    for (let i = 0; i < MB_WINS; i++) {
+      const s = wins[i];
+      if (i === winActive || !s || s.closed) continue;
+      if ((s.activePointers && s.activePointers.size > 0) || now - (s.lastPresentAt || 0) < GLYPH_AHEAD_QUIET_MS
+        || s.prewarmInFlight || s.shaderWaitRaf || s.shaderDeferred) return true;
+    }
+    return false;
+  };
+  function glyphAheadSlice(deadline) {
+    aheadIdle = 0;
+    if (stopped) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      glyphAheadWhenVisible();
+      return;
+    }
+    if (glyphAheadBusy(performance.now())) {
+      scheduleGlyphAhead(GLYPH_AHEAD_RETRY_MS);
+      return;
+    }
+    let drawn = 0;
+    while (drawn < GLYPH_AHEAD_SLICE && aheadQueue.size !== 0
+      && (!deadline || deadline.timeRemaining() >= GLYPH_AHEAD_MIN_IDLE_MS)) {
+      const key = aheadQueue.values().next().value;
+      aheadQueue.delete(key);
+      const e = entries[key & 0x03FFFFFF];
+      if (!e || aheadCache.has(key) || fontVariantPending(e)) continue;
+      keepGlyphAhead(key, e, rasterizeGlyph(e, key, true));
+      drawn++;
+    }
+    // (idle time too short to draw any: asked again after a wait, not at every frame's idle moment)
+    scheduleGlyphAhead(drawn === 0 ? GLYPH_AHEAD_RETRY_MS : 0);
+  }
+  // (what is drawn ahead and waits, for tests and the page's tools)
+  H.glyphAheadStats = () => ({
+    entries: aheadCache.size, bytes: aheadBytes, queued: aheadQueue.size, idle: aheadIdle !== 0, timer: aheadTimer !== 0,
+  });
 
   // the glyph drawn last put in the atlas, its top left at x, y (y: its page, ATLAS down for each, and where on it)
   // (the atlas is the run's, one for every window: put in each open window's texture of it, and how far each page is
@@ -15130,6 +15324,7 @@ void main() {
   // put_refused). Kept for each window (frameBegins: the one whose frame is drawn).
   const refusals = [];
   const putRefused = () => {
+    clearGlyphAhead();
     generation++;
     generationRead = false;
     const r = refusals[winActive] || (refusals[winActive] = { inFrame: 0, asked: false });
@@ -15718,6 +15913,7 @@ void main() {
         // ctrl with a mouse's wheel is the browser's zoom too: both a pinch, no list scrolls by it)
         const mods = (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 | 16 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
         if (prewarmPlan) prewarmPlan.wheelUntil = performance.now() + PREWARM_DELAY_MS;
+        glyphAheadWheelUntil = performance.now() + GLYPH_AHEAD_WHEEL_MS;
         H.wheelKept = true;
         cb.wheel(x, y, e.deltaX * k, e.deltaY * k, (e.deltaMode === 1 ? 4 : 0) | (mods << 4));
         // a pinch the app zoomed nothing by (@hostapi.wheel_kept: a picture, a remote screen) zooms the page
@@ -17822,7 +18018,7 @@ void main() {
       get dirtyWhole() { return dirtyWhole; }, set dirtyWhole(v) { dirtyWhole = v; },
       get donorOfBuf() { return donorOfBuf; }, set donorOfBuf(v) { donorOfBuf = v; },
       get donorPlanReady() { return donorPlanReady; }, set donorPlanReady(v) { donorPlanReady = v; },
-      get dpr() { return dpr; }, set dpr(v) { dpr = v; },
+      get dpr() { return dpr; }, set dpr(v) { if (v !== dpr) clearGlyphAhead(); dpr = v; },
       get drewMissing() { return drewMissing; }, set drewMissing(v) { drewMissing = v; },
       get f32() { return f32; }, set f32(v) { f32 = v; },
       get f32Gen() { return f32Gen; }, set f32Gen(v) { f32Gen = v; },
@@ -19154,6 +19350,7 @@ void main() {
     canvasConfigured = false;
     cssW = w;
     cssH = h;
+    if (dpr !== scale) clearGlyphAhead();
     dpr = scale;
     canvas.width = Math.round(w * scale);
     canvas.height = Math.round(h * scale);
@@ -19174,6 +19371,7 @@ void main() {
     canvas = document.getElementById('c');
     cssW = w;
     cssH = h;
+    if (dpr !== scale) clearGlyphAhead();
     dpr = scale;
     canvas.width = Math.round(w * scale);
     canvas.height = Math.round(h * scale);
