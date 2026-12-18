@@ -2295,7 +2295,10 @@ pub fn Tree::plain_paint_leaf_at(self : Tree, at : Int, gen : Int) -> Bool {
   physical_equal(extra, default_look_extra) ||
   (extra.shadow.0 == 0.0 && extra.ring.0 == 0.0 && extra.rare.focus_ring is None &&
     extra.rare.halo.0 == 0.0 && extra.glass is None && !extra.rare.adaptive_ink &&
-    extra.rare.blur == 0.0 && extra.rare.saturation >= 1.0 && extra.group_alpha >= 1.0 && extra.picture is None && extra.runs.is_empty())
+    extra.rare.blur == 0.0 && extra.rare.saturation >= 1.0 && extra.group_alpha >= 1.0 && extra.picture is None &&
+    extra.runs.is_empty() &&
+    // (nor what it draws of its own past its box: View::rects, shapes, lines)
+    extra.rects.is_empty() && extra.shapes.is_empty() && extra.lines.is_empty())
 }
 
 ///|

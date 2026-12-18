@@ -1720,6 +1720,44 @@ fn left_out() -> Unit {
 }
 
 ///|
+/// Whether glyphs drawn now in the clip at `k` may be left out where they lie wholly past it across, as each line wholly
+/// above or below it is (Ctx::emit_text, emit_text_line_core, emit_rich_glyphs): only where they are drawn straight to
+/// this frame alone. Never where they are placed again elsewhere (`track`: a node's words made to be composed where each
+/// frame says, view_blit), painted whole for a row, or kept to be drawn again (rec_whole, row_band, a list drawn whole as
+/// one, a row or holder being kept, anything keeping the glyphs it draws: glyphs_kept, as a field's or a document's
+/// block kept as painted, or an old view kept as painted, island_painted); nor where they are moved after they are drawn
+/// (a look of a glyph's or a node's own, dr; what a view tree moves after it draws, glyphs_cut_held), gathered for a
+/// halo, cut out of, dry-run or shot; nor in a clip of no size.
+fn glyphs_cut_across(k : Int, track : Bool) -> Bool {
+  if track ||
+  k < 0 ||
+  !view_cull_enabled.v ||
+  glyphs_cut_held.v > 0 ||
+  rec_whole.v ||
+  dry_run_glyphs.v ||
+  shooting.v ||
+  glyph_look.v is Some(_) ||
+  halos.gather is Some(_) ||
+  glyphs_kept.v is Some(_) ||
+  row_band.v is Some(_) ||
+  list_riding.v is Some(_) ||
+  !ridings.is_empty() ||
+  // (nor once glass of the frame may take what is drawn next as its own: glass_share_open)
+  glass_share_open() ||
+  dr.any ||
+  clip_out_top() >= 0 {
+    return false
+  }
+  clip_stack[k + 2] > clip_stack[k]
+}
+
+///|
+/// How many scopes of a view tree's paint now move what they hold after it is drawn (an old view hosted in what turns,
+/// stretches, scatters, tilts, unveils or lifts it): glyphs never left out across while any is open (glyphs_cut_across).
+// invar-process-global: per-paint scratch, 0 between paints, each scope that opens it closing it as it ends
+let glyphs_cut_held : signals::Ref[Int] = signals::ref_new(0)
+
+///|
 fn Ctx::push_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, radius : Double, kind : Double, bw : Double, blur : Double, color : Int64, alpha : Double, c2a : Double, c2b : Double, c2c : Double, c2d : Double) -> Unit {
   if (self.ninst + 1) * inst_size > self.inst.length() {
     self.grow()
@@ -2211,6 +2249,11 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
   }
   // (one line kept in no array: each cluster's x the advances before it, added up as it goes)
   let summed = tl.xs_raw.is_empty()
+  // (glyphs wholly past the clip across left out, as lines wholly above or below it are: glyphs_cut_across; asked of
+  // its ink where it is set, whatever its bearing, slant or the line's height)
+  let cut = n > 0 && glyphs_cut_across(k, !physical_equal(unplaced, empty_unplaced_glyphs))
+  let cut_x0 = if cut { clip_stack[k] } else { 0.0 }
+  let cut_x1 = if cut { clip_stack[k + 2] } else { 0.0 }
   // (TextLayout's readers, read in place: one line kept in no array (TextLayout::single), as wide as the words)
   let one = tl.lines.line_start.is_empty()
   let lines = if one { 1 } else { tl.lines.line_start.length() }
@@ -2316,6 +2359,10 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
         g_color_right = l.color_right
       }
       Option::None => ()
+    }
+    // (its ink wholly past the clip across: nothing of it shows)
+    if cut && (gx + gw < cut_x0 - 1.0 || gx > cut_x1 + 1.0) {
+      continue
     }
     // (where it is before it is set on the pixels, for what places it again elsewhere: a node's words, set on the
     // pixels where the scene composes them, view_blit; what its own look moves it by after that, as here)
@@ -2546,6 +2593,10 @@ fn Ctx::emit_text_line_core(
   let base = 0.0 * line_h + ascent
   let unplaced_base = top + ascent
   let track = !physical_equal(unplaced, empty_unplaced_glyphs)
+  // (glyphs wholly past the clip across left out: glyphs_cut_across, as Ctx::emit_text's)
+  let cut = glyphs_cut_across(k, track)
+  let cut_x0 = if cut { clip_stack[k] } else { 0.0 }
+  let cut_x1 = if cut { clip_stack[k + 2] } else { 0.0 }
   let keep_owners = inst_owners_kept()
   // (its ink as push_inst sets it for a glyph, kind 1: ink_now's where there is one; a colour glyph's white, kind 3)
   let ink = match ink_now.v {
@@ -2667,6 +2718,9 @@ fn Ctx::emit_text_line_core(
       gy = fy
       gw = fw
       gh = fh
+    }
+    if cut && (gx + gw < cut_x0 - 1.0 || gx > cut_x1 + 1.0) {
+      continue
     }
     let i = self.ninst
     if track {
