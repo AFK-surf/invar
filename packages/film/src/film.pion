@@ -340,9 +340,19 @@ fn instances_equal(a : FixedArray[Float], b : FixedArray[Float], n : Int) -> Boo
   true
 }
 
+// The frames the last `film()` was asked to draw, and those of them it drew rather than kept the one before (for
+// its tests).
+// invar-process-global: one offscreen film at a time
+let film_frames_asked : signals::Ref[Int] = ui::ref_new(0)
+// invar-process-global: one offscreen film at a time
+let film_frames_drawn : signals::Ref[Int] = ui::ref_new(0)
+
+/// Whether an instance samples a texture whose pixels can change while the instances stay the same, so the frame
+/// must be drawn again even when `inst` equals the last drawn one: a live stream (`stream_tex_base + id`) or a GPU
+/// layer (`layer_tex_base + id`: `ui::ShaderTarget` / `ui::CustomShader` output, perspective and snapshot layers).
+/// Ids up to `stream_tex_base` are the static atlases. Kind 13 group heads skip their unwritten span slots.
 fn has_live_stream_instance(inst : FixedArray[Float], count : Int) -> Bool {
   let lo = hostapi::stream_tex_base.to_float()
-  let hi = hostapi::layer_tex_base.to_float()
   let mut i = 0
   while i < count {
     let base = i * inst_size
@@ -354,7 +364,7 @@ fn has_live_stream_instance(inst : FixedArray[Float], count : Int) -> Bool {
         continue
       }
       let tid = inst[base + 20]
-      if tid > lo && tid <= hi {
+      if tid > lo {
         return true
       }
     }
@@ -733,7 +743,10 @@ pub fn film(
   let last_g = ui::ref_new(-1.0)
   let last_b = ui::ref_new(-1.0)
   let last_light_angle = ui::ref_new(0.0)
+  film_frames_asked.v = 0
+  film_frames_drawn.v = 0
   let draw_frame = fn(t : ui::Tester) -> Bool {
+    film_frames_asked.v = film_frames_asked.v + 1
     let (r, g, b) = clear_rgb_from_theme(dark)
     let scene = t.scene()
     let (inst, count) = prepare_metal_instances(scene)
@@ -753,6 +766,7 @@ pub fn film(
     } else {
       let drawn = film_draw(inst, count, r, g, b)
       if drawn {
+        film_frames_drawn.v = film_frames_drawn.v + 1
         has_drawn.v = true
         last_inst.v = inst
         last_count.v = count
