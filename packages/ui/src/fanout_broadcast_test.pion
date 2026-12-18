@@ -36,3 +36,40 @@ test "fan-out: a plain signal read by 70 is a [FAN_OUT] naming the broadcast mar
   t.frame()
   t.dispose()
 }
+
+test "fan-out: 80 text nodes follow font scale and dark mode independently" {
+  let scales : Array[Double] = []
+  let darks : Array[Bool] = []
+  let t = Tester::tree(fn(root : view::View) {
+    for i in 0..<80 {
+      let idx = i
+      scales.push(0.0)
+      darks.push(true)
+      root.box(fn(c : view::View) {
+        c.words(fn() {
+          scales[idx] = font_scale()
+          darks[idx] = system_dark()
+          "\{scales[idx]} \{darks[idx]}"
+        }, look=view::words_plain)
+      })
+    }
+  }, w=300.0, h=2400.0, dark=false)
+  let check = fn(scale : Double, dark : Bool) {
+    for i in 0..<80 {
+      fob_check(scales[i] == scale && darks[i] == dark, "reader \{i} expected scale \{scale}, dark \{dark}")
+    }
+    fob_check(t.fanout_faults().length() == 0, t.fanout_faults().join(" | "))
+  }
+  check(1.0, false)
+  t.set_font_scale(1.5)
+  t.frame()
+  check(1.5, false)
+  t.set_dark(true)
+  t.frame()
+  check(1.5, true)
+  t.set_font_scale(1.0)
+  t.set_dark(false)
+  t.frame()
+  check(1.0, false)
+  t.dispose()
+}

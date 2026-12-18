@@ -1393,17 +1393,17 @@ let zoomed_said : signals::Ref[HostSaid[Bool]] = signals::ref_new(zoomed_said_ne
 
 let snap_said : signals::Ref[HostSaid[Int]] = signals::ref_new(snap_said_new())
 
-let dark_said : HostSaid[Bool] = host_said(false, fn() { hostapi::system_dark() })
+let dark_said : HostSaid[Bool] = host_said(false, fn() { hostapi::system_dark() }, broadcast=true)
 
 let reads_out_said : HostSaid[Bool] = host_said(false, h_a11y_on)
 
 let screen_reader_said : HostSaid[Bool] = host_said(false, h_screen_reader_on)
 
-let motion_reduced_said : HostSaid[Bool] = host_said(false, motion_reduced_asked)
+let motion_reduced_said : HostSaid[Bool] = host_said(false, motion_reduced_asked, broadcast=true)
 
-let glass_solid_said : HostSaid[Bool] = host_said(false, h_glass_solid)
+let glass_solid_said : HostSaid[Bool] = host_said(false, h_glass_solid, broadcast=true)
 
-let contrast_said : HostSaid[Bool] = host_said(false, h_increase_contrast)
+let contrast_said : HostSaid[Bool] = host_said(false, h_increase_contrast, broadcast=true)
 let pointers_host_said : HostSaid[Pointers] = host_said(pointers_of(-1, -1, 0), fn() { pointers_said() })
 
 let h264_said : HostSaid[Bool] = host_said(false, fn() { hostapi::h264_here() })
@@ -1564,7 +1564,7 @@ let words_size_said : HostSaid[Double] = host_said(1.0, fn() {
   } else {
     1.0
   }
-}, told=view_words_rescaled)
+}, told=view_words_rescaled, broadcast=true)
 
 // invar-process-global: process-wide host bridge/service registry
 let host_settings_given : signals::Ref[String] = signals::ref_new("")

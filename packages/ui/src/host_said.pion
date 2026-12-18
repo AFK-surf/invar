@@ -18,16 +18,17 @@ import "signals"
 /// or any after.
 struct HostSaid[T] {
   mut said : Option[signals::Signal[T]]
+  broadcast : Bool
   first : T
   ask : () -> T
   told : () -> Unit
 }
 
 ///|
-fn host_said[T : Eq](first : T, ask : () -> T, told? : () -> Unit) -> HostSaid[T] {
+fn host_said[T : Eq](first : T, ask : () -> T, told? : () -> Unit, broadcast~ : Bool = false) -> HostSaid[T] {
   let told = match told { Some(v) => v, None => fn() { () } }
 
-  HostSaid::{ said: Option::None, first: first, ask: ask, told: told }
+  HostSaid::{ said: Option::None, broadcast: broadcast, first: first, ask: ask, told: told }
 }
 
 ///|
@@ -36,7 +37,7 @@ fn host_said[T : Eq](first : T, ask : () -> T, told? : () -> Unit) -> HostSaid[T
 /// effect's cleanup, a computed made there) has the window's as its last frame had it, the host not asked for another
 /// window's. Cheap to ask (the window's own flags), no probe of the system's.
 fn host_said_kept[T : Eq](first : T, ask : () -> T) -> HostSaid[T] {
-  HostSaid::{ said: Some(signals::signal_by(first, same=fn(a, b) { a == b })), first: first, ask: ask, told: fn() { () } }
+  HostSaid::{ broadcast: false, said: Some(signals::signal_by(first, same=fn(a, b) { a == b })), first: first, ask: ask, told: fn() { () } }
 }
 
 ///|
@@ -68,6 +69,9 @@ fn HostSaid::now[T : Eq](self : HostSaid[T]) -> T {
     Option::None => {
       let now = if host_said_detached.v { self.first } else { (self.ask)() }
       let sig = signals::signal_by(now, same=fn(a, b) { a == b })
+      if self.broadcast {
+        sig.set_broadcast(true)
+      }
       self.said = Some(sig)
       sig.get()
     }
