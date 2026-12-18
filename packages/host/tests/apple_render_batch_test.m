@@ -4739,6 +4739,150 @@ static void test_liquid_single_specialization_parity(void) {
   if (failed == f0) printf("apple_render_batch_test: liquid_single specialization parity ok (diff13=%d diffmp=%d)\n", max_d13, max_dmp);
 }
 
+// A frame's completed handler that found its window in its slot, then the window let go of (mb_render_forget) and
+// the slot given to a new window before it records the frame's outcome: it records nothing there (no failure, back-off
+// or retry of the window before carried into the new one, nor the new one's own back-off cleared by its success);
+// a window not let go of meanwhile has its failure recorded and its frame asked again as before.
+static dispatch_semaphore_t rec_gate_at, rec_gate_go, rec_gate_done;
+static atomic_int rec_gate_armed;
+static int rec_gate(int wid, int done) {
+  if (done) {
+    dispatch_semaphore_signal(rec_gate_done);
+    return 0;
+  }
+  if (wid != 1 || !atomic_exchange(&rec_gate_armed, 0)) return 0;
+  dispatch_semaphore_signal(rec_gate_at);
+  if (dispatch_semaphore_wait(rec_gate_go, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) != 0) {
+    fprintf(stderr, "apple_render_batch_test: stale_gpu_record: gate go timed out\n");
+    _exit(1);
+  }
+  return 1;
+}
+
+// (a gate not reached or not let go of in time: stopped here, so no handler late for it touches the next case's
+// semaphores)
+static void rec_wait(dispatch_semaphore_t sem, const char *what) {
+  if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0) return;
+  fprintf(stderr, "apple_render_batch_test: stale_gpu_record: %s timed out\n", what);
+  _exit(1);
+}
+
+static void rec_reopen(CAMetalLayer *layer2) {
+  mb_render_forget(1);
+  mb_render_use(1);
+  mb_render_init(layer2);
+  mb_render_set_size(400, 300, 2);
+}
+
+// (window 1's frame drawn, its completed handler held at the gate; `forget`: the window let go of there and the slot
+// given to a new window, `new_streak` > 0 a back-off of its own; then let go on)
+static void rec_frame(CAMetalLayer *layer2, Scene *s, int shade, int fail, int forget, int new_streak,
+                      uint64_t new_until) {
+  mb_render_use(1);
+  // (every frame's completed handler before it run first: one late for a window before takes no failure meant for it)
+  main_queue_run();
+  atomic_store(&mb_test_cb_fail, fail);
+  rec_gate_at = dispatch_semaphore_create(0);
+  rec_gate_go = dispatch_semaphore_create(0);
+  rec_gate_done = dispatch_semaphore_create(0);
+  atomic_store(&rec_gate_armed, 1);
+  plain_frame(s, shade);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s->d, s->n, 1, 1, 1);
+  rec_wait(rec_gate_at, "gate reached");
+  if (forget) {
+    rec_reopen(layer2);
+    if (new_streak > 0) {
+      atomic_store(&render_wins[1].gpu_fail_streak, new_streak);
+      atomic_store(&render_wins[1].gpu_backoff_until_us, new_until);
+    }
+  }
+  dispatch_semaphore_signal(rec_gate_go);
+  // (its outcome recorded, or not, before anything is looked at: however late Metal's thread wakes)
+  rec_wait(rec_gate_done, "outcome recorded");
+  main_queue_run();
+  atomic_store(&rec_gate_armed, 0);
+  atomic_store(&mb_test_cb_fail, 0);
+}
+
+static void rec_pump(double secs) {
+  double end = CACurrentMediaTime() + secs;
+  while (CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+}
+
+static void test_stale_gpu_record(CAMetalLayer *layer, CAMetalLayer *layer2) {
+  int f0 = failed;
+  Scene s = {.W = 400, .H = 300};
+  mb_render_use(0);
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  mb_render_use(1);
+  rec_reopen(layer2);
+  mb_render_set_retry_hook(retry_hook_count);
+  atomic_store_explicit(&cb_record_test_gate, rec_gate, memory_order_release);
+  MBRenderWin *w1 = &render_wins[1];
+  // 1. not let go of: its failure recorded, its frame asked again of it after the back-off
+  retry_hook_n = 0;
+  rec_frame(layer2, &s, 40, 1, 0, 0, 0);
+  CHECK(atomic_load(&w1->gpu_failed) == 1 && atomic_load(&w1->gpu_fail_streak) == 1);
+  CHECK(atomic_load(&w1->gpu_backoff_until_us) > 0);
+  {
+    double end = CACurrentMediaTime() + 5.0;
+    while (retry_hook_n == 0 && CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+  }
+  CHECK(retry_hook_n == 1 && retry_hook_wid == 1);
+  // 2. failed, the window let go of and the slot given to a new one before the failure is recorded: the new window
+  // starts clean, and no retry of the window before is asked of it
+  rec_reopen(layer2);
+  rec_pump(0.1);
+  retry_hook_n = 0;
+  rec_frame(layer2, &s, 80, 1, 1, 0, 0);
+  CHECK(atomic_load(&w1->gpu_failed) == 0 && atomic_load(&w1->missed) == 0);
+  CHECK(atomic_load(&w1->gpu_fail_streak) == 0 && atomic_load(&w1->gpu_backoff_until_us) == 0);
+  CHECK(gpu_retry_state[1].due_us == 0);
+  rec_pump(0.5);
+  CHECK(retry_hook_n == 0);
+  // 3. completed, the slot given to a new window in back-off of its own before the success is recorded: its back-off
+  // kept, not cleared by the window before's success
+  uint64_t until = (uint64_t)(CACurrentMediaTime() * 1e6) + 10000000ULL;
+  rec_frame(layer2, &s, 120, 0, 1, 2, until);
+  CHECK(atomic_load(&w1->gpu_fail_streak) == 2 && atomic_load(&w1->gpu_backoff_until_us) == until);
+  atomic_store_explicit(&cb_record_test_gate, NULL, memory_order_release);
+  // 4. a retry asked of the window before, the slot given to a new window before it comes due: it never comes to the
+  // new one, nor does one asked late for the window before (its epoch) take the new one's place; the new window's own
+  // comes as asked
+  rec_reopen(layer2);
+  rec_pump(0.1);
+  retry_hook_n = 0;
+  unsigned old_fep = atomic_load(&win_forget_epoch[1]);
+  gpu_schedule_retry(w1, 40);
+  CHECK(gpu_retry_state[1].due_us != 0);
+  rec_reopen(layer2);
+  os_unfair_lock_lock(&gpu_retry_mu);
+  uint64_t due0 = gpu_retry_state[1].due_us;
+  uint32_t gen0 = gpu_retry_state[1].gen;
+  os_unfair_lock_unlock(&gpu_retry_mu);
+  CHECK(due0 == 0);
+  gpu_schedule_retry_for(w1, 10, 0, old_fep);
+  os_unfair_lock_lock(&gpu_retry_mu);
+  CHECK(gpu_retry_state[1].due_us == due0 && gpu_retry_state[1].gen == gen0);
+  os_unfair_lock_unlock(&gpu_retry_mu);
+  rec_pump(0.15);
+  CHECK(retry_hook_n == 0);
+  gpu_schedule_retry(w1, 10);
+  {
+    double end = CACurrentMediaTime() + 5.0;
+    while (retry_hook_n == 0 && CACurrentMediaTime() < end) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, false);
+  }
+  CHECK(retry_hook_n == 1 && retry_hook_wid == 1);
+  mb_render_set_retry_hook(NULL);
+  rec_reopen(layer2);
+  present_drain();
+  mb_render_use(0);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: stale_gpu_record ok\n");
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -4771,6 +4915,7 @@ int main(void) {
       test_frame_trace_presented(layer);
       test_forget_busy_queue(layer, layer2);
       test_forget_stale_job(layer, layer2);
+      test_stale_gpu_record(layer, layer2);
     }
     test_ad_rb_stale_completion();
     test_ad_converge();

@@ -11,6 +11,12 @@
 #import "apple_render.m"
 #pragma clang diagnostic pop
 
+// (a frame's command buffer failed, as its completed handler records it for the window in its slot now)
+static void record_failure(MBRenderWin *w) {
+  int wid = (int)(w - render_wins);
+  gpu_record_frame(wid, atomic_load(&win_forget_epoch[wid]), 1);
+}
+
 static atomic_int gpu_retry_calls;
 void mb_host_gpu_failed(void) { atomic_fetch_add(&gpu_retry_calls, 1); }
 
@@ -581,7 +587,7 @@ int main(void) {
       gpu_backoff_base_ms = 60000;
       gpu_backoff_max_ms = 240000;
       uint64_t fail_at_us = (uint64_t)(CACurrentMediaTime() * 1e6);
-      gpu_record_failure(rw);
+      record_failure(rw);
       CHECK(atomic_load(&rw->gpu_failed) == 1);
       CHECK(atomic_load(&rw->gpu_fail_streak) == 1);
       CHECK(atomic_load(&rw->gpu_backoff_until_us) >= fail_at_us + 60000000ULL);
@@ -605,7 +611,7 @@ int main(void) {
       os_unfair_lock_lock(&gpu_retry_mu);
       uint64_t due1 = gpu_retry_state[0].due_us;
       os_unfair_lock_unlock(&gpu_retry_mu);
-      gpu_record_failure(rw);
+      record_failure(rw);
       CHECK(atomic_load(&rw->gpu_fail_streak) == 2);
       os_unfair_lock_lock(&gpu_retry_mu);
       uint64_t due2 = gpu_retry_state[0].due_us;
@@ -627,7 +633,7 @@ int main(void) {
       CHECK(canvas_as_whole());
 
       // Foreground resume clears any pending backoff and supersedes any queued retry timer immediately.
-      gpu_record_failure(rw);
+      record_failure(rw);
       CHECK(atomic_load(&rw->gpu_fail_streak) == 1);
       mb_render_background();
       mb_render_foreground();
@@ -746,9 +752,9 @@ int main(void) {
         pump_main_ms(80);
         int handled = atomic_load(&gpu_retry_calls);
         int drawn0 = present_drawn;
-        gpu_record_failure(rw);
+        record_failure(rw);
         pump_main_ms(5);
-        gpu_record_failure(rw);
+        record_failure(rw);
         double t0 = CACurrentMediaTime();
         // (as long as a loaded machine may take to run the retry: what it asserts is that one comes and draws)
         while (CACurrentMediaTime() - t0 < 3.0 && present_drawn == drawn0) {
