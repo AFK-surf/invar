@@ -4,7 +4,7 @@ version = "0.1.0"
 
 license = "MIT"
 [dependencies]
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.6", subdir = "packages/flate" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.13", subdir = "packages/flate" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.4", subdir = "packages/crypto" }
 
 [dev-dependencies]

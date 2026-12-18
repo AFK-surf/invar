@@ -148,7 +148,7 @@ textdiff = { path = "packages/textdiff" }
 runfs = { path = "packages/runfs" }
 
 # Official AFK-surf/pion-packages dependencies (pinned by exact tag)
-flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.6", subdir = "packages/flate" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.13", subdir = "packages/flate" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.4", subdir = "packages/crypto" }
 diff = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "diff-v0.2.0", subdir = "packages/diff" }
 updater_pkg = { package = "updater", git = "https://github.com/AFK-surf/pion-packages.git", tag = "updater-v0.3.6", subdir = "packages/updater" }

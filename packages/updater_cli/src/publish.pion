@@ -358,11 +358,12 @@ fn compress_parallel(
     for _ in 0..<workers {
       spawn(s, fn() -> Unit {
         let local_out : Array[(Int, Int, ImmBytes)] = []
+        let ctx = flate::DeflateContext::new()
         while true {
           match jobs.recv() {
             Some((seq, raw)) => {
               if failed.load() != 0 { break }
-              match flate::deflate_compress(raw.to_bytes(), level) {
+              match ctx.deflate_compress(raw.to_bytes(), level) {
                 Ok(packed) => local_out.push((seq, raw.length(), packed.take_imm()))
                 Err(_) => {
                   failed.fetch_add(1)
