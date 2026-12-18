@@ -332,7 +332,7 @@ fn CycleLook::at(self : CycleLook, now : Double) -> (Double, Double) {
     return (if n % 2 == 0 { 0.0 } else { 0.5 }, next)
   }
   match self.node {
-    Some(node) if !node.cycle_visible() || !app_visible() => return (0.0, Double::from_bits(0x7ff0000000000000L))
+    Some(node) if !node.cycle_visible() || !window_visible_here() => return (0.0, Double::from_bits(0x7ff0000000000000L))
     _ => ()
   }
   if self.resident {
@@ -588,7 +588,7 @@ fn Ctx::cycle_wake(self : Ctx, next : Double, min_hz~ : Double = 0.0) -> Unit {
     if min_hz > looks_own.node_pace_hz {
       looks_own.node_pace_hz = min_hz
     }
-  } else if next < Double::from_bits(0x7ff0000000000000L) && app_visible() {
+  } else if next < Double::from_bits(0x7ff0000000000000L) && window_visible_here() {
     // (a step nobody can see waits: the window shown again asks a frame, which draws the step it is at)
     self.wake_at_time(next, later=true)
   }

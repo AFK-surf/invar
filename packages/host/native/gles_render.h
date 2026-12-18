@@ -5984,7 +5984,18 @@ typedef struct {
   GLsync fence;
   uint32_t mask;
   uint64_t serial;
+  // (the window whose frame it was read back in, and that window's instance: gl_win_id, gl_win_gen as it was made)
+  int wid;
+  uint64_t gen;
 } gl_ad_rb;
+
+// The window whose frame is held now (a host of several windows in one context: linux_render.c's mb_render_use), and
+// its instance (made anew as a window of that id is let go): what a read back is said of. 0 and 0 where there is one.
+static int gl_win_id;
+static uint64_t gl_win_gen;
+// What a read back of another window's frame (or of one let go since) found settled: told to whoever keeps that
+// window's state while it is not in place (its slot `slot`, as of frame `serial`), dropped where none is told.
+static void (*gl_ad_conv_beside)(int wid, uint64_t gen, int slot, uint64_t serial);
 
 static GLuint ad_tex[2], ad_fb[2], ad_peak_tex, ad_peak_fb;
 static int ad_cur;
@@ -6006,7 +6017,9 @@ static int gad_n;
 static void ad_forget(void) {
   memset(ad_slots, 0, sizeof ad_slots);
   memset(ad_conv_serial, 0, sizeof ad_conv_serial);
-  for (int i = 0; i < MB_AD_RB_N; i++) ad_rb[i].mask = 0;
+  // (its own read backs alone: another window's waiting fence and what it reads are that window's)
+  for (int i = 0; i < MB_AD_RB_N; i++)
+    if (ad_rb[i].wid == gl_win_id && ad_rb[i].gen == gl_win_gen) ad_rb[i].mask = 0;
   ad_track_mask = 0;
   ad_rb_prev_copied = 0;
   ad_rb_cur = -1;
@@ -6076,12 +6089,19 @@ static void ad_poll_readbacks(void) {
         if (p) {
           const uint8_t *prev = p;
           const uint8_t *next = p + MB_ADAPTIVE_MAX * 4;
+          // (read in the frame of the window in place, this instance of it: its slots'; another window's told to
+          // whoever keeps that one's, gl_ad_conv_beside, never said of the slot of the same number here)
+          int here = ad_rb[i].wid == gl_win_id && ad_rb[i].gen == gl_win_gen;
           for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
             if (!(ad_rb[i].mask & (1u << s))) continue;
             int pt = prev[s * 4 + 0] * 256 + prev[s * 4 + 1];
             int nt = next[s * 4 + 0] * 256 + next[s * 4 + 1];
             if (abs(nt - pt) <= 1 && prev[s * 4 + 2] == next[s * 4 + 2]) {
-              if (ad_rb[i].serial > ad_conv_serial[s]) ad_conv_serial[s] = ad_rb[i].serial;
+              if (here) {
+                if (ad_rb[i].serial > ad_conv_serial[s]) ad_conv_serial[s] = ad_rb[i].serial;
+              } else if (gl_ad_conv_beside) {
+                gl_ad_conv_beside(ad_rb[i].wid, ad_rb[i].gen, s, ad_rb[i].serial);
+              }
             }
           }
           glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
@@ -6535,6 +6555,8 @@ static void ad_rb_finish(uint64_t serial) {
     ad_rb[ad_rb_cur].fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     ad_rb[ad_rb_cur].mask = ad_track_mask;
     ad_rb[ad_rb_cur].serial = serial;
+    ad_rb[ad_rb_cur].wid = gl_win_id;
+    ad_rb[ad_rb_cur].gen = gl_win_gen;
     ad_rb_i = (ad_rb_cur + 1) % MB_AD_RB_N;
     gl_bind_fb(GL_READ_FRAMEBUFFER, target_fb);
   }
@@ -6645,6 +6667,46 @@ static int veil_updates;
 static void veil_forget(void) {
   memset(veil_slots, 0, sizeof veil_slots);
   __atomic_store_n(&veil_settling, 0, __ATOMIC_RELEASE);
+}
+
+// What a window keeps of its glass's state over time while another window's frame is held (a host of several windows
+// in one context: linux_render.c's RenderWin): which of its adaptive slots a read back found settled, and its bare
+// words' state (its textures, which of them is now, its slots, whether any still eases). None of it one window's for
+// another's slot of the same number.
+typedef struct {
+  uint64_t ad_conv_serial[MB_ADAPTIVE_MAX];
+  GLuint veil_tex[2], veil_fb[2];
+  int veil_cur;
+  mb_veil_slot veil_slots[MB_VEIL_MAX];
+  int veil_settling;
+} gl_win_glass;
+
+static void gl_win_glass_take(gl_win_glass *w) {
+  memcpy(w->ad_conv_serial, ad_conv_serial, sizeof ad_conv_serial);
+  memcpy(w->veil_tex, veil_tex, sizeof veil_tex);
+  memcpy(w->veil_fb, veil_fb, sizeof veil_fb);
+  w->veil_cur = veil_cur;
+  memcpy(w->veil_slots, veil_slots, sizeof veil_slots);
+  w->veil_settling = __atomic_load_n(&veil_settling, __ATOMIC_ACQUIRE);
+}
+
+static void gl_win_glass_put(const gl_win_glass *w) {
+  memcpy(ad_conv_serial, w->ad_conv_serial, sizeof ad_conv_serial);
+  memcpy(veil_tex, w->veil_tex, sizeof veil_tex);
+  memcpy(veil_fb, w->veil_fb, sizeof veil_fb);
+  veil_cur = w->veil_cur;
+  memcpy(veil_slots, w->veil_slots, sizeof veil_slots);
+  __atomic_store_n(&veil_settling, w->veil_settling, __ATOMIC_RELEASE);
+}
+
+// The bare words' textures of the window in place given back (the context current), as that window is let go.
+static void gl_win_glass_free_here(void) {
+  for (int i = 0; i < 2; i++) {
+    if (veil_fb[i]) glDeleteFramebuffers(1, &veil_fb[i]);
+    if (veil_tex[i]) glDeleteTextures(1, &veil_tex[i]);
+    veil_fb[i] = veil_tex[i] = 0;
+  }
+  veil_cur = 0;
 }
 
 static void ensure_veil_tex(void) {

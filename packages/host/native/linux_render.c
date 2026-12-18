@@ -141,9 +141,14 @@ typedef struct {
   mb_ad_slot ad_slots[MB_ADAPTIVE_MAX];
   double ad_last_time;
   uint64_t ad_frame_serial;
+  // (its glass's state over time: which adaptive slots settled, its bare words' textures and slots)
+  gl_win_glass glass;
+  // (its instance: made anew as a window of its number is let go, mb_render_forget; what its read backs are said of)
+  uint64_t gen;
 } RenderWin;
 static RenderWin render_wins[MB_WINS];
 static int render_at;  // the window whose frame gles_render.h holds now
+static uint64_t render_gen_next = 1;
 static int kept_presented;
 
 // Only on the drawing thread. A context's programs and captures are shared, its windows' canvases are not.
@@ -176,6 +181,7 @@ static void render_take(RenderWin *w) {
   w->ad_cur = ad_cur, w->ad_settling = ad_settling;
   memcpy(w->ad_slots, ad_slots, sizeof ad_slots);
   w->ad_last_time = ad_last_time, w->ad_frame_serial = ad_frame_serial;
+  gl_win_glass_take(&w->glass);
 }
 
 static void render_put(const RenderWin *w) {
@@ -196,13 +202,26 @@ static void render_put(const RenderWin *w) {
   ad_cur = w->ad_cur, ad_settling = w->ad_settling;
   memcpy(ad_slots, w->ad_slots, sizeof ad_slots);
   ad_last_time = w->ad_last_time, ad_frame_serial = w->ad_frame_serial;
+  gl_win_glass_put(&w->glass);
+}
+
+// A read back of window `wid`'s frame found its adaptive slot `slot` settled while another window's is held: kept as
+// that window's, where it is that instance still (one let go since: dropped).
+static void render_ad_conv_beside(int wid, uint64_t gen, int slot, uint64_t serial) {
+  if (wid < 0 || wid >= MB_WINS || slot < 0 || slot >= MB_ADAPTIVE_MAX) return;
+  RenderWin *w = &render_wins[wid];
+  if (w->gen != gen) return;
+  if (serial > w->glass.ad_conv_serial[slot]) w->glass.ad_conv_serial[slot] = serial;
 }
 
 void mb_render_use(int wid) {
+  gl_ad_conv_beside = render_ad_conv_beside;
   if (wid < 0 || wid >= MB_WINS || wid == render_at) return;
   render_take(&render_wins[render_at]);
   render_put(&render_wins[wid]);
   render_at = wid;
+  gl_win_id = wid;
+  gl_win_gen = render_wins[wid].gen;
 }
 
 // What window `wid` kept let go of, as it closes (the context current): the next window given its number starts as
@@ -224,6 +243,7 @@ void mb_render_forget(int wid) {
       if (ad_fb[i]) glDeleteFramebuffers(1, &ad_fb[i]);
       if (ad_tex[i]) glDeleteTextures(1, &ad_tex[i]);
     }
+    gl_win_glass_free_here();
   }
   free(fbuf);
   RenderWin none = {0};
@@ -231,6 +251,8 @@ void mb_render_forget(int wid) {
   render_wins[wid] = none;
   mb_render_use(back);
   render_wins[wid] = none;
+  // (the next window given its number another instance: what is read back of this one's frames now, dropped)
+  render_wins[wid].gen = render_gen_next++;
 }
 
 void mb_render_setup(void) {
@@ -247,6 +269,8 @@ void mb_render_setup(void) {
     render_wins[k].ad_cur = 0;
     render_wins[k].ad_settling = 0;
     memset(render_wins[k].ad_slots, 0, sizeof render_wins[k].ad_slots);
+    // (its glass's state over time gone with the textures, as the one in place's: glass_lost)
+    memset(&render_wins[k].glass, 0, sizeof render_wins[k].glass);
   }
   int prev_side0 = gl_atlas_side_for(0), prev_side1 = gl_atlas_side_for(1);
   gl_setup();

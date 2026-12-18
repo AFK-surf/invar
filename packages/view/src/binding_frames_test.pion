@@ -1,5 +1,9 @@
 import "signals"
 
+fn bf_scope(at : Int) -> TransitionScope {
+  TransitionScope::{ tree: -2, at: at, gen: 0 }
+}
+
 test "nested binding runs restore the outer apply and transition scopes" {
   let outer_value = signals::signal(0)
   let inner_value = signals::signal(0)
@@ -14,7 +18,7 @@ test "nested binding runs restore the outer apply and transition scopes" {
       v.bind(Prop::Alpha, By(fn() { leaf_value.get() }), Phase::Paint, fn(t, _, x) {
         if x == 1 {
           gd_check(t.binding_running == 3 && t.binding_answered && !t.bound_by_clock, "third apply flags")
-          gd_check(t.cause_at == 11.0 && transition_scopes == [41, 42, 43], "third cause and scopes")
+          gd_check(t.cause_at == 11.0 && transition_scopes == [bf_scope(41), bf_scope(42), bf_scope(43)], "third cause and scopes")
           visits.v += 1
         }
       })
@@ -28,10 +32,10 @@ test "nested binding runs restore the outer apply and transition scopes" {
           leaf_value.set(1)
           leaf.told_at = 11.0
           leaf.set_answered(true)
-          leaf.moved = [43]
+          leaf.moved = [bf_scope(43)]
           (leaf.run)()
           gd_check(t.binding_running == 2 && !t.bound_by_clock && !t.binding_answered, "inner apply flags")
-          gd_check(t.cause_at == 7.0 && transition_scopes == [41, 42], "inner cause and scopes")
+          gd_check(t.cause_at == 7.0 && transition_scopes == [bf_scope(41), bf_scope(42)], "inner cause and scopes")
           visits.v += 1
         }
       })
@@ -44,12 +48,12 @@ test "nested binding runs restore the outer apply and transition scopes" {
           let node = gd_view(inner_node.v)
           guard gd_bound(t, node.at, Prop::Alpha.ord()) is Some(inner) else { abort("missing inner binding") }
           inner_value.set(1)
-          inner.moved = [42]
+          inner.moved = [bf_scope(42)]
           inner.told_at = 7.0
           (inner.run)()
           gd_check(physical_equal(room, current_tree_room_ref.v), "outer room restored")
           gd_check(t.binding_running == 1 && t.bound_by_clock && t.binding_answered, "outer apply flags restored")
-          gd_check(t.cause_at == 3.0 && transition_scopes == [41], "outer cause and scopes restored")
+          gd_check(t.cause_at == 3.0 && transition_scopes == [bf_scope(41)], "outer cause and scopes restored")
           visits.v += 1
         }
       })
@@ -63,7 +67,7 @@ test "nested binding runs restore the outer apply and transition scopes" {
   outer.told_at = 3.0
   outer.set_answered(true)
   outer.set_by_clock(true)
-  outer.moved = [41]
+  outer.moved = [bf_scope(41)]
   (outer.run)()
   gd_check(visits.v == 3 && physical_equal(room, current_tree_room_ref.v), "all apply callbacks returned")
   gd_check(tree.cause_at == cause && tree.binding_running == 0 && !tree.binding_answered && !tree.bound_by_clock, "tree flags restored")

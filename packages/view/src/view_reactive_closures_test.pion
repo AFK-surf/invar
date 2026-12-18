@@ -26,7 +26,7 @@ fn vrc_cached_is(t : Tree) -> Bool {
   }
 }
 
-test "view reactive closures: StructuredState is seven fields (a literal naming every one), its four flags apart" {
+test "view reactive closures: StructuredState is seven fields (a literal naming every one), its five flags apart" {
   let t = Tree::new(fn(root : View) { root.width(Is(Some(10.0))).height(Is(Some(10.0))) |> ignore })
   // (a field added fails to build here: a literal must name every field)
   let st : StructuredState = StructuredState::{
@@ -38,7 +38,7 @@ test "view reactive closures: StructuredState is seven fields (a literal naming 
     last_gen: pack_i32_pair(0, 0),
     flags_at: pack_i32_pair(0, -1),
   }
-  let all = [structured_live, structured_has_last, structured_queued, structured_draws]
+  let all = [structured_live, structured_has_last, structured_queued, structured_draws, structured_in_window]
   for i, f in all {
     vrc_check(f == 1 << i, "flag \{i} its own bit")
     st.set_flags(0)
@@ -46,7 +46,7 @@ test "view reactive closures: StructuredState is seven fields (a literal naming 
     for j, g in all {
       vrc_check(st.flag(g) == (i == j), "flag \{i} set alone: \{j}")
     }
-    st.set_flags(15)
+    st.set_flags(31)
     st.set_flag(f, false)
     for j, g in all {
       vrc_check(st.flag(g) == (i != j), "flag \{i} cleared alone: \{j}")

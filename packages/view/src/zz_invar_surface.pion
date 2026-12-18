@@ -1,13 +1,13 @@
 // Surface layers over a node's ground (View::gradient, View::inset_shadows): kept beside the tree as notches and
-// cutouts are (only a few nodes ever say them), each the window's own (ui's window_kept), drawn by the window's paint
+// cutouts are (only a few nodes ever say them), keyed by the tree and the node (SideKey), drawn by the window's paint
 // over the node's ground and inside its edge, under what it holds.
 
 import "collections"
 import "paint"
 
-let gradients : collections::OrderedMap[NodeId, paint::LinearGradient] = collections::ordered_map_new()
+let gradients : collections::OrderedMap[SideKey, paint::LinearGradient] = collections::ordered_map_new()
 
-let inset_shadow_sets : collections::OrderedMap[NodeId, Array[paint::InsetShadow]] = collections::ordered_map_new()
+let inset_shadow_sets : collections::OrderedMap[SideKey, Array[paint::InsetShadow]] = collections::ordered_map_new()
 
 let no_inset_shadows : Array[paint::InsetShadow] = []
 
@@ -19,19 +19,19 @@ pub fn View::gradient(self : View, into g : Live[Option[paint::LinearGradient]],
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    if gradients.contains(id) {
-      gradients.remove(id)
+    if gradients.contains(side_key(tree, id)) {
+      gradients.remove(side_key(tree, id))
       tree.paint_map_clear(id.at, paint_map_gradient)
     }
   })
   self.bind(loc=loc, .Gradient, g, .Paint, fn(tree, at, v) {
     match v {
       Some(v) => {
-        gradients.set(id, v)
+        gradients.set(side_key(tree, id), v)
         tree.paint_map_set(at, paint_map_gradient)
       }
       Option::None => {
-        gradients.remove(id)
+        gradients.remove(side_key(tree, id))
         tree.paint_map_clear(at, paint_map_gradient)
       }
     }
@@ -47,14 +47,14 @@ pub fn View::inset_shadows(self : View, into s : Live[Array[paint::InsetShadow]]
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    if inset_shadow_sets.contains(id) {
-      inset_shadow_sets.remove(id)
+    if inset_shadow_sets.contains(side_key(tree, id)) {
+      inset_shadow_sets.remove(side_key(tree, id))
       tree.paint_map_clear(id.at, paint_map_inset_shadows)
     }
   })
   self.bind(loc=loc, .InsetShadows, s, .Paint, fn(tree, at, v) {
     if v.is_empty() {
-      inset_shadow_sets.remove(id)
+      inset_shadow_sets.remove(side_key(tree, id))
       tree.paint_map_clear(at, paint_map_inset_shadows)
     } else {
       // (a copy of its own: what is kept beside the tree never shares the array it was given)
@@ -62,23 +62,11 @@ pub fn View::inset_shadows(self : View, into s : Live[Array[paint::InsetShadow]]
       for one in v {
         kept.push(one)
       }
-      inset_shadow_sets.set(id, kept)
+      inset_shadow_sets.set(side_key(tree, id), kept)
       tree.paint_map_set(at, paint_map_inset_shadows)
     }
   })
   self
-}
-
-///|
-/// The `View::gradient` side table, for per-window state swapping (ui's window_kept).
-pub fn gradients_kept() -> collections::OrderedMap[NodeId, paint::LinearGradient] {
-  gradients
-}
-
-///|
-/// The `View::inset_shadows` side table, for per-window state swapping (ui's window_kept).
-pub fn inset_shadows_kept() -> collections::OrderedMap[NodeId, Array[paint::InsetShadow]] {
-  inset_shadow_sets
 }
 
 ///|
@@ -87,7 +75,7 @@ pub fn Tree::gradient_of(self : Tree, id : NodeId) -> Option[paint::LinearGradie
   if gradients.is_empty() || !self.paint_map_has(id.at, paint_map_gradient) || !self.alive_id(id) {
     return Option::None
   }
-  gradients.get(id)
+  gradients.get(side_key(self, id))
 }
 
 ///|
@@ -96,5 +84,5 @@ pub fn Tree::inset_shadows_of(self : Tree, id : NodeId) -> Array[paint::InsetSha
   if inset_shadow_sets.is_empty() || !self.paint_map_has(id.at, paint_map_inset_shadows) || !self.alive_id(id) {
     return no_inset_shadows
   }
-  inset_shadow_sets.get(id).unwrap_or(no_inset_shadows)
+  inset_shadow_sets.get(side_key(self, id)).unwrap_or(no_inset_shadows)
 }

@@ -1,0 +1,511 @@
+import "signals"
+import "view"
+
+// Two windows of one run whose trees reuse the same node numbers, a change told in one window's frame reaching what
+// the other window's tree said: what it does is done in the window that tree is drawn in (its globals, its frame),
+// never in the one in place, and dropped once that window has closed.
+
+///|
+fn mwi_tree(wid : Int) -> view::Tree {
+  match window_tree_of(wid) {
+    Some(t) => t
+    None => abort("missing tree of window \{wid}")
+  }
+}
+
+///|
+fn mwi_ints(xs : Array[Int]) -> String {
+  let parts : Array[String] = []
+  for x in xs {
+    parts.push(x.to_string())
+  }
+  "[" + parts.join(",") + "]"
+}
+
+///|
+/// A run of two windows, `beside` the second's tree (the first's empty): the second's id.
+fn mwi_two(t : Tester, beside : (view::View) -> Unit) -> Int {
+  t.check_looks(false)
+  set_window_tree(fn(_wid : Int, _what : String) { beside })
+  let sec = window_open_here("sec")
+  debug_assert(sec > 0, "secondary window must open")
+  let _ = window_frame(sec, 320.0, 240.0, 2.0, 10.0)
+  t.frame()
+  sec
+}
+
+///|
+/// `f` done in the first window's next frame, as it begins.
+fn mwi_in_first_frame(t : Tester, f : () -> Unit) -> Unit {
+  let done = signals::ref_new(false)
+  let hook = on_before_frame(fn() {
+    if !done.v && current_window_id() == 0 {
+      done.v = true
+      f()
+    }
+  })
+  t.frame()
+  remove_before_frame(hook)
+}
+
+test "multiwindow: pick of the second window told in the first's frame makes its branch in the second" {
+  let shared = signals::signal(0)
+  let made : Array[Int] = []
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let sec = mwi_two(t, fn(root : view::View) {
+    root.pick(fn() { shared.get() }, fn(_b : view::View, k : Int) {
+      if k > 0 {
+        made.push(current_window_id())
+      }
+    })
+    root.show(fn() { shared.get() > 1 }, fn(_b : view::View) { made.push(current_window_id() + 100) })
+  })
+  mwi_in_first_frame(t, fn() { shared.set(1) })
+  debug_assert(made == [sec], "pick's branch made in window \{sec}: \{mwi_ints(made)}")
+  mwi_in_first_frame(t, fn() { shared.set(2) })
+  debug_assert(made.length() == 3 && made[1] == sec && made[2] == sec + 100, "pick and show again in \{sec}: \{mwi_ints(made)}")
+  t.dispose()
+}
+
+test "multiwindow: after_drawn_frame told for the second window runs at its frame's end, dropped once it closes" {
+  let shared = signals::signal(0)
+  let ran : Array[Int] = []
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  // (an effect of the second window's: re-run in the first window's frame, logically the second's, the first in place)
+  let sec = mwi_two(t, fn(root : view::View) {
+    let stop = signals::effect(fn() {
+      if shared.get() > 0 {
+        after_drawn_frame(fn() { ran.push(current_window_id()) })
+      }
+    })
+    root.owns(stop) |> ignore
+  })
+  // told in the first window's frame: run as the second's frame ends, never as the first's
+  let first_done = signals::ref_new(-1)
+  mwi_in_first_frame(t, fn() {
+    shared.set(1)
+    after_drawn_frame(fn() { first_done.v = ran.length() })
+  })
+  debug_assert(first_done.v == 0, "the first window's frame ends with none of the second's run (\{first_done.v})")
+  debug_assert(ran == [sec], "run at the second window's frame's end: \{mwi_ints(ran)}")
+  // told for it, then the second closed before any frame of it: dropped, never run in the first
+  let left = signals::ref_new(-1)
+  mwi_in_first_frame(t, fn() {
+    shared.set(2)
+    window_close_here(sec)
+    // (let go of as it closes, no frame of it to come)
+    left.v = drawn_frame_afters_beside.length()
+  })
+  debug_assert(left.v == 0, "let go as the window closed: \{left.v}")
+  t.frame()
+  debug_assert(ran == [sec], "dropped with its window: \{mwi_ints(ran)}")
+  debug_assert(drawn_frame_afters_beside.is_empty(), "nothing left waiting for a closed window")
+  t.dispose()
+}
+
+test "multiwindow: in_frame is the window's own, as_window into another in a frame draws none of its" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let sec = mwi_two(t, fn(_root : view::View) { () })
+  let seen : Array[Bool] = []
+  mwi_in_first_frame(t, fn() {
+    seen.push(in_frame.v)
+    as_window(sec, fn() {
+      seen.push(in_frame.v)
+      // (asked in it, between its frames: the host told, not left for a frame of its it never asked)
+      seen.push(frame_drawing_any())
+    })
+    seen.push(in_frame.v)
+  })
+  debug_assert(seen == [true, false, true, true], "first in its frame, second not, first again: \{seen.length()}")
+  t.dispose()
+}
+
+test "multiwindow: a node of the second window asking the focus from the first moves the second's focus" {
+  let node1 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let sec = mwi_two(t, fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(40.0).height(20.0).focusable(true) |> ignore
+      node1.v = Some(b)
+    })
+  })
+  let v = match node1.v {
+    Some(v) => v
+    None => abort("missing node")
+  }
+  let first_focus = g().focus
+  // asked between frames with the first window in place
+  debug_assert(current_window_id() == 0, "first in place")
+  debug_assert(v.ask_focus(), "the node has the focus")
+  debug_assert(g().focus == first_focus, "the first window's focus untouched")
+  let sec_focus = signals::ref_new(-1)
+  let want = signals::ref_new(-2)
+  as_window(sec, fn() {
+    sec_focus.v = g().focus
+    want.v = tree_said_id(v.id())
+  })
+  debug_assert(sec_focus.v == want.v, "the second window's focus on it: \{sec_focus.v} / \{want.v}")
+  t.dispose()
+}
+
+test "multiwindow: key_reaches_node asks the node's own window whether it is in front" {
+  let node1 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let sec = mwi_two(t, fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(40.0).height(20.0) |> ignore
+      node1.v = Some(b)
+    })
+  })
+  let v = match node1.v {
+    Some(v) => v
+    None => abort("missing node")
+  }
+  // the first in front, the second shown behind it: a key never reaches the second's node, asked from either
+  t.set_window_state(sec, true, false)
+  t.set_window_state(0, true, true)
+  debug_assert(!key_reaches_node(v, key_space, 0), "the second window not in front")
+  // the second in front: it reaches it, asked from the first window in place too
+  t.set_window_state(sec, true, true)
+  debug_assert(window_focused_of(sec) && !window_focused_of(0), "the second in front alone")
+  debug_assert(current_window_id() == 0, "first in place")
+  debug_assert(key_reaches_node(v, key_space, 0), "reaches the second's node while it is in front")
+  t.dispose()
+}
+
+test "multiwindow: one window's motion goes by its own being shown, not the app's" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let sec = mwi_two(t, fn(_root : view::View) { () })
+  t.set_window_state(0, true, true)
+  t.set_window_state(sec, false, false)
+  debug_assert(app_visible(), "the app shown (its first window)")
+  let here = signals::ref_new(true)
+  as_window(sec, fn() { here.v = window_visible_here() })
+  debug_assert(!here.v, "the second, minimized, sees itself hidden")
+  debug_assert(window_visible_here(), "the first sees itself shown")
+  t.dispose()
+}
+
+test "multiwindow: window_buttons_down_for says one window's buttons by its id" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let sec = mwi_two(t, fn(_root : view::View) { () })
+  window_buttons_down_for(sec, 6.0, 200.0)
+  debug_assert(t.window_buttons_down_of(sec) == (6.0, 200.0), "the second's")
+  debug_assert(t.window_buttons_down_of(0) == (0.0, 0.0), "the first's untouched")
+  window_buttons_down_for(0, 3.0, 0.0)
+  debug_assert(t.window_buttons_down_of(0) == (3.0, 0.0) && t.window_buttons_down() == (3.0, 0.0), "the first's")
+  // (none that is not a window of the run: never opened, or closed)
+  window_buttons_down_for(sec + 5, 9.0, 0.0)
+  debug_assert(t.window_buttons_down_of(sec + 5) == (0.0, 0.0), "never opened: nothing kept")
+  window_close_here(sec)
+  t.frame()
+  window_buttons_down_for(sec, 9.0, 0.0)
+  debug_assert(t.window_buttons_down_of(sec) == (6.0, 200.0), "closed: nothing more kept")
+  t.dispose()
+}
+
+test "multiwindow: side tables of the same node number in two trees are each tree's own" {
+  let on0 = signals::signal(false)
+  let on1 = signals::signal(false)
+  let n0 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let n1 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(40.0).height(20.0).edge_dashed(on0).clip_out(fn() { if on0.get() { Some((0.0, 0.0, 4.0, 4.0, 2.0)) } else { None } }) |> ignore
+      n0.v = Some(b)
+    })
+  }, windows_beside=true)
+  let _sec = mwi_two(t, fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.width(40.0).height(20.0).edge_dashed(on1).clip_out(fn() { if on1.get() { Some((0.0, 0.0, 6.0, 6.0, 3.0)) } else { None } }) |> ignore
+      n1.v = Some(b)
+    })
+  })
+  let v0 = match n0.v {
+    Some(v) => v
+    None => abort("missing n0")
+  }
+  let v1 = match n1.v {
+    Some(v) => v
+    None => abort("missing n1")
+  }
+  debug_assert(v0.id() == v1.id(), "the same node number in both trees")
+  let tr0 = mwi_tree(0)
+  let tr1 = mwi_tree(_sec)
+  // the second's said in the first window's frame: the second's alone, the first's left as it was
+  mwi_in_first_frame(t, fn() { on1.set(true) })
+  debug_assert(tr1.edge_dashed_of(v1.id()) && tr1.clip_out_of(v1.id()) == Some((0.0, 0.0, 6.0, 6.0, 3.0)), "the second's")
+  debug_assert(!tr0.edge_dashed_of(v0.id()) && tr0.clip_out_of(v0.id()) is None, "the first's none")
+  mwi_in_first_frame(t, fn() { on0.set(true) })
+  // the first's let go with the second window in place: the second's kept
+  as_window(_sec, fn() { on0.set(false) })
+  t.frame()
+  debug_assert(!tr0.edge_dashed_of(v0.id()) && tr0.clip_out_of(v0.id()) is None, "the first's let go")
+  debug_assert(tr1.edge_dashed_of(v1.id()) && tr1.clip_out_of(v1.id()) == Some((0.0, 0.0, 6.0, 6.0, 3.0)), "the second's kept")
+  t.dispose()
+}
+
+test "multiwindow: closing a window lets go of what is kept of it by its id beside every window's" {
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let sec = mwi_two(t, fn(_root : view::View) { () })
+  let tid = mwi_tree(sec).phys_id()
+  window_key_up_by_win.set(sec, [])
+  pending_window_dirty_tids.set(sec, [7])
+  window_close_here(sec)
+  debug_assert(!window_key_up_by_win.contains(sec), "its key-up hooks let go")
+  debug_assert(pending_window_dirty_tids.get(sec) is None, "its dirty layers let go")
+  debug_assert(!key_down_target_by_tree.contains(tid), "its keys held let go")
+  t.dispose()
+}
+
+test "multiwindow: the second window's list scrolled with the first in place moves the second's offsets alone" {
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.set_window_beside_size(1, 400.0, 320.0)
+  let sec = mwi_two(t, fn(root : view::View) { drag_list_page(root, scroll) })
+  let _ = window_frame(sec, 400.0, 320.0, 1.5, 30.0)
+  let first_rev = view_offset_rev.v
+  let sec_rev = signals::ref_new(-1)
+  as_window(sec, fn() { sec_rev.v = view_offset_rev.v })
+  debug_assert(current_window_id() == 0, "first in place")
+  scroll.put(400.0)
+  let sec_after = signals::ref_new(-1)
+  as_window(sec, fn() { sec_after.v = view_offset_rev.v })
+  debug_assert(view_offset_rev.v == first_rev, "the first window's offsets untouched (\{first_rev} -> \{view_offset_rev.v})")
+  debug_assert(sec_after.v > sec_rev.v, "the second window's offsets moved (\{sec_rev.v} -> \{sec_after.v})")
+  t.dispose()
+}
+
+test "multiwindow: after_drawn_frame of a window closed by one before it in the same frame's end runs no more" {
+  let ran : Array[String] = []
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let sec = mwi_two(t, fn(_root : view::View) { () })
+  as_window(sec, fn() {
+    after_drawn_frame(fn() {
+      ran.push("first")
+      window_close_here(sec)
+    })
+    after_drawn_frame(fn() { ran.push("second") })
+  })
+  t.fake.wants = true
+  t.frame()
+  debug_assert(ran == ["first"], "the one after the close not run: \{ran.join(",")}")
+  // (its number given again: nothing told for the instance before it runs in the new one)
+  let stale : Array[Int] = []
+  t.fake.window_ids = sec - 1
+  let shared = signals::signal(0)
+  set_window_tree(fn(_wid : Int, _what : String) {
+    fn(root : view::View) {
+      let stop = signals::effect(fn() {
+        if shared.get() > 0 {
+          after_drawn_frame(fn() { stale.push(current_window_id()) })
+        }
+      })
+      root.owns(stop) |> ignore
+    }
+  })
+  let again = window_open_here("again")
+  debug_assert(again == sec, "the same number again: \{again}")
+  let _ = window_frame(again, 320.0, 240.0, 2.0, 40.0)
+  // told for the new instance from the first's frame, then closed and its number given a third time
+  mwi_in_first_frame(t, fn() {
+    shared.set(1)
+    window_close_here(again)
+  })
+  // (the third's own effect tells none as it is made)
+  shared.set(0)
+  t.fake.window_ids = sec - 1
+  let third = window_open_here("third")
+  debug_assert(third == sec, "a third instance: \{third}")
+  let _ = window_frame(third, 320.0, 240.0, 2.0, 50.0)
+  t.frame()
+  debug_assert(stale.is_empty(), "nothing of an instance before runs in the third: \{mwi_ints(stale)}")
+  t.dispose()
+}
+
+test "multiwindow: after_drawn_frame of a window's own and told from beside it run in the order told" {
+  let order : Array[String] = []
+  let shared = signals::signal(0)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let sec = mwi_two(t, fn(root : view::View) {
+    let stop = signals::effect(fn() {
+      let n = shared.get()
+      if n > 0 {
+        after_drawn_frame(fn() { order.push("beside\{n}") })
+      }
+    })
+    root.owns(stop) |> ignore
+  })
+  as_window(sec, fn() { after_drawn_frame(fn() { order.push("own1") }) })
+  mwi_in_first_frame(t, fn() { shared.set(1) })
+  ignore(sec)
+  // (the second's own told first, then one from beside it: both at its frame's end, in that order)
+  debug_assert(order == ["own1", "beside1"], "in the order told: \{order.join(",")}")
+  t.dispose()
+}
+
+test "multiwindow: messages posted to the second window inside the first's frame wait for its end, in order" {
+  let seen : Array[String] = []
+  on_message("mwi_msg", fn(j, _) { seen.push(j) })
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let sec = mwi_two(t, fn(_root : view::View) { () })
+  let inside = signals::ref_new(-1)
+  mwi_in_first_frame(t, fn() {
+    t.post("mwi_msg", "a")
+    t.post("mwi_msg", "b")
+    as_window(sec, fn() { on_outside(outside_posted, 0, 0) })
+    inside.v = seen.length()
+  })
+  debug_assert(inside.v == 0, "none taken inside the first's frame: \{inside.v}")
+  t.frame()
+  t.frame()
+  debug_assert(seen == ["a", "b"], "all of them, in order, once it is over: \{seen.join(",")}")
+  t.dispose()
+}
+
+test "multiwindow: a tree's callbacks told while windows are being switched never run in the wrong window" {
+  let scroll = view::Scroll::new()
+  let node1 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let armed = signals::ref_new(false)
+  let fired = signals::ref_new(0)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let sec = mwi_two(t, fn(root : view::View) {
+    drag_list_page(root, scroll)
+    root.box(fn(b : view::View) {
+      b.width(40.0).height(20.0).focusable(true) |> ignore
+      node1.v = Some(b)
+    })
+  })
+  let v = match node1.v {
+    Some(v) => v
+    None => abort("missing node")
+  }
+  // (a window's state taken as windows are switched: the second's focus asked and its list scrolled from there)
+  window_kept(fn() {
+    if armed.v && window_switching.v && window_now.now == 0 {
+      armed.v = false
+      fired.v += 1
+      v.ask_focus() |> ignore
+      scroll.put(300.0)
+    }
+    fn() { () }
+  }, fn() { () })
+  let first_focus = g().focus
+  let first_rev = view_offset_rev.v
+  let sec_rev = signals::ref_new(-1)
+  as_window(sec, fn() { sec_rev.v = view_offset_rev.v })
+  armed.v = true
+  as_window(sec, fn() { () })
+  debug_assert(fired.v == 1, "told while switching")
+  debug_assert(g().focus == first_focus && view_offset_rev.v == first_rev, "the first window untouched")
+  t.frame()
+  let sec_after = signals::ref_new(-1)
+  as_window(sec, fn() { sec_after.v = view_offset_rev.v })
+  debug_assert(view_offset_rev.v == first_rev, "the first's offsets untouched after")
+  debug_assert(sec_after.v > sec_rev.v, "the second's offset told once switching was over")
+  // (its window closed and the number given again: the old tree's list scrolled touches the new one nothing)
+  window_close_here(sec)
+  t.fake.window_ids = sec - 1
+  set_window_tree(fn(_wid : Int, _what : String) { fn(_root : view::View) { () } })
+  let again = window_open_here("again")
+  let _ = window_frame(again, 320.0, 240.0, 2.0, 60.0)
+  let new_rev = signals::ref_new(-1)
+  as_window(again, fn() { new_rev.v = view_offset_rev.v })
+  scroll.put(10.0)
+  let new_after = signals::ref_new(-1)
+  as_window(again, fn() { new_after.v = view_offset_rev.v })
+  debug_assert(again == sec && new_after.v == new_rev.v, "the old tree's callback never reaches the new window")
+  t.dispose()
+}
+
+test "multiwindow: a closing window's tree, let go of but not yet disposed, never tells the first window's state" {
+  let scroll = view::Scroll::new()
+  let node1 : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  let sec = mwi_two(t, fn(root : view::View) {
+    drag_list_page(root, scroll)
+    root.box(fn(b : view::View) {
+      b.width(40.0).height(20.0).focusable(true) |> ignore
+      node1.v = Some(b)
+    })
+  })
+  let v = match node1.v {
+    Some(v) => v
+    None => abort("missing node")
+  }
+  t.set_window_state(sec, true, false)
+  t.frame()
+  // (the first window following whether the second shows: as it closes, its node asked the focus and its list scrolled)
+  let was = signals::ref_new(false)
+  let fired = signals::ref_new(0)
+  let closing = signals::ref_new(false)
+  let stop = signals::effect(fn() {
+    let vis = window_visible_of(sec)
+    if was.v && !vis {
+      fired.v += 1
+      closing.v = window_of_view(v) is None && v.tree.alive() > 0 && current_window_id() == 0
+      v.ask_focus() |> ignore
+      scroll.put(300.0)
+    }
+    was.v = vis
+  })
+  debug_assert(was.v, "the second shown")
+  let first_focus = g().focus
+  let first_rev = view_offset_rev.v
+  window_close_here(sec)
+  debug_assert(fired.v == 1, "told as it closed: \{fired.v}")
+  debug_assert(closing.v, "told with its tree let go of, not yet disposed, the first in place")
+  debug_assert(g().focus == first_focus, "the first window's focus untouched: \{g().focus} / \{first_focus}")
+  debug_assert(view_offset_rev.v == first_rev, "the first window's offsets untouched")
+  t.frame()
+  debug_assert(g().focus == first_focus && view_offset_rev.v == first_rev, "still untouched after its frame")
+  stop()
+  t.dispose()
+}
+
+test "multiwindow: a window closed by the focus its layer gives as it is first wired is let go of, its first frame never run" {
+  let slot = WindowSlot::new(fn() { 0 })
+  let inst = signals::ref_new(0)
+  let closes = signals::ref_new(0)
+  let t = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+  t.check_looks(false)
+  set_window_tree(fn(wid : Int, _what : String) {
+    fn(root : view::View) {
+      inst.v = current_window_inst_id()
+      slot.set(1)
+      root.box(fn(p : view::View) {
+        p.over(true).width(200.0).height(100.0) |> ignore
+        p.box(fn(b : view::View) {
+          b.width(80.0).height(44.0).focusable(true) |> ignore
+          p.focus_opens(b) |> ignore
+          let stop = signals::effect(fn() {
+            if b.focused() && closes.v == 0 {
+              closes.v += 1
+              window_close_here(wid)
+            }
+          })
+          b.owns(stop) |> ignore
+        })
+      })
+    }
+  })
+  let sec = window_open_here("sec")
+  debug_assert(sec > 0, "secondary window must open")
+  let framed = signals::ref_new(0)
+  let hook = on_before_frame(fn() {
+    if current_window_id() == sec {
+      framed.v += 1
+    }
+  })
+  let drew = window_frame(sec, 320.0, 240.0, 2.0, 10.0)
+  remove_before_frame(hook)
+  debug_assert(closes.v == 1, "closed by the focus given as it was wired: \{closes.v}")
+  debug_assert(!drew, "its first frame not drawn")
+  debug_assert(framed.v == 0, "its first frame's body never run: \{framed.v}")
+  debug_assert(inst.v > 0 && window_instance_cleanups.get(inst.v) is None, "its instance let go of")
+  debug_assert(window_trees.get(sec) is None && !windows_beside.contains(sec), "nothing of it kept")
+  debug_assert(view_app.v is Some(a) && a.alive() > 0, "the first window's tree in place: \{current_window_id()}")
+  t.frame()
+  debug_assert(current_window_id() == 0, "the first in place")
+  t.dispose()
+}

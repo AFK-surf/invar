@@ -208,9 +208,9 @@ let track_size : Int = 32
 
 let transition_depth : signals::Ref[Int] = signals::ref_new(0)
 
-let transition_scopes : Array[Int] = []
+let transition_scopes : Array[TransitionScope] = []
 
-let transition_held : signals::Ref[Array[Int]] = signals::ref_new([])
+let transition_held : signals::Ref[Array[TransitionScope]] = signals::ref_new([])
 
 // Perf-92 shared (at, gen) scratch stacks for handle-free Tree::let_go_at / Tree::retire_parked_at subtree
 // teardown (each frame pushes its kids above `base` and truncates back, so nested teardowns never allocate a View per
@@ -308,18 +308,18 @@ pub let ground_read_hand : Int = 1
 
 pub let ground_read_focus : Int = 2
 
-let dashed_edges : collections::OrderedMap[NodeId, Bool] = collections::ordered_map_new()
+let dashed_edges : collections::OrderedMap[SideKey, Bool] = collections::ordered_map_new()
 
-let notches : collections::OrderedMap[NodeId, (Double, Double, Double)] = collections::ordered_map_new()
+let notches : collections::OrderedMap[SideKey, (Double, Double, Double)] = collections::ordered_map_new()
 
-let shadows_out : collections::OrderedMap[NodeId, Bool] = collections::ordered_map_new()
+let shadows_out : collections::OrderedMap[SideKey, Bool] = collections::ordered_map_new()
 
-let cuts_across : collections::OrderedMap[NodeId, (Double, Double)] = collections::ordered_map_new()
+let cuts_across : collections::OrderedMap[SideKey, (Double, Double)] = collections::ordered_map_new()
 
 // rounded-rect exclusion clipping side table (View::clip_out)
-let clip_outs : collections::OrderedMap[NodeId, (Double, Double, Double, Double, Double)] = collections::ordered_map_new()
+let clip_outs : collections::OrderedMap[SideKey, (Double, Double, Double, Double, Double)] = collections::ordered_map_new()
 
-let magnifiers : collections::OrderedMap[NodeId, (Double, Double, Double)] = collections::ordered_map_new()
+let magnifiers : collections::OrderedMap[SideKey, (Double, Double, Double)] = collections::ordered_map_new()
 
 pub let ground_as_laid : GroundShape = GroundShape::{ dx: 0.0, dy: 0.0, dw: 0.0, dh: 0.0, corners: Option::None }
 

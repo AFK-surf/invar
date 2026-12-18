@@ -1,0 +1,49 @@
+import "signals"
+import "view"
+
+// Two windows' trees of one run, each with its own tooltip and a toaster of the default key: one's never another's.
+
+test "tooltip slot: each tree's own, a claim in one leaving the other's tip shown" {
+  tip_slot_reset()
+  let a = make_tree(fn(_root) { () })
+  let b = make_tree(fn(_root) { () })
+  let oa = tip_node_owner()
+  let ob = tip_node_owner()
+  assert(oa != ob, "identities never shared between windows")
+  tip_claim_in(a, oa)
+  tip_claim_in(b, ob)
+  assert(tip_owns_in(a, oa) && tip_owns_in(b, ob), "each tree's tip shown")
+  assert(!tip_owns_in(a, ob) && !tip_owns_in(b, oa), "neither the other's")
+  // (one tree let go: its slot with it, the other's kept)
+  a.dispose()
+  assert(!tip_slots_of.contains(a.phys_id()) && tip_owns_in(b, ob), "the other window's tip kept")
+  b.dispose()
+  assert(tip_slots_of.is_empty(), "none left")
+  // (a tree let go: none claimed, none owned, nothing kept for it)
+  tip_claim_in(a, oa)
+  assert(!tip_owns_in(a, oa) && tip_slots_of.is_empty(), "a tree let go keeps no slot")
+  tip_slot_reset()
+}
+
+test "toaster: two windows' toasters of the default key, each asked of alone, one let go leaving the other" {
+  let saved = toasters.v
+  toasters.v = None
+  let due_a = signals::signal(["a"])
+  let mount = fn(items : signals::Signal[Array[String]], ms : Double) {
+    make_tree(fn(root) {
+      toaster(root, fn() { items.get() }, fn(s) { s }, fn(s) { (s, "") }, fn(_) { ms }, fn(_) { () }, fn(_, _) { () }, fn(_) { () }, fn(_) { () })
+    })
+  }
+  let a = mount(due_a, 4000.0)
+  let b = mount(signals::signal([]), 0.0)
+  assert(toaster_due("toast", in_tree=b) == Some(-1.0), "the second window's own: none counting")
+  assert(toaster_due("toast", in_tree=a) != Some(-1.0) && toaster_due("toast", in_tree=a) is Some(_), "the first's counting")
+  assert(toaster_due("toast") == toaster_due("toast", in_tree=a), "asked of all: the soonest of either")
+  // the first window closed: the second's toaster still there, never removed with it
+  a.dispose()
+  assert(toaster_due("toast", in_tree=b) == Some(-1.0) && toaster_due("toast") == Some(-1.0), "the second's kept")
+  assert(toaster_due("toast", in_tree=a) is None, "the first's gone")
+  b.dispose()
+  assert(toaster_due("toast") is None, "none left")
+  toasters.v = saved
+}

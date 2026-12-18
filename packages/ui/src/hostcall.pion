@@ -151,6 +151,8 @@ pub struct FakeHost {
   priv mut inset : Bool
   priv mut full : Bool
   priv mut buttons_down : (Double, Double)
+  // (each window's, by its id: window_buttons_down_for, and window_buttons_down of the window in place)
+  priv buttons_down_by : collections::OrderedMap[Int, (Double, Double)]
   priv window_corner : Double
   priv window_corners : Option[FixedArray[Double]]
   priv display_corners : Option[FixedArray[Double]]
@@ -521,7 +523,7 @@ pub fn feel_as(platform : Int) -> Unit {
 fn h_request_frame() -> Unit {
   journal_wants()
   // (asked from outside a frame: what asked changed what the view is built from, frame_watch.pion)
-  if !in_frame.v && !frame_running.v {
+  if !frame_drawing_any() {
     outside_counted()
   }
   if outside_event_woke.v == 0 {

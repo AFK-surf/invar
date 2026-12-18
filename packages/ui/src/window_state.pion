@@ -113,6 +113,13 @@ pub fn window_visible_of(wid : Int) -> Bool {
 }
 
 ///|
+/// Whether the window in place is shown now (window_visible_of of current_window_id): what its own cycles and motion go
+/// by, not the app's as a whole (one window minimized or covered beside another shown).
+pub fn window_visible_here() -> Bool {
+  window_visible_of(window_now.now)
+}
+
+///|
 /// Whether window `wid` of the run was closed by its person and put away, the app going on (to the notification
 /// area's icon, the tray, the Dock, or minimized where Windows has none there), not brought back since: only the first
 /// ever is, never while it is shown (@hostapi.window_state_id's 4). A window minimized, covered or hidden by the app

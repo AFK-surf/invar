@@ -120,6 +120,9 @@ static int go_back(int wid);
 // the wake its window's frame last asked for (mb_host_wake_after, mb_now_ms's clock; -1 none): the run's (wake_for)
 // the earliest of its windows'
 @property(nonatomic) double wakeFor;
+// the latest time this window's frames were drawn for (ms, mb_now_ms's clock; -1 none): its own, never put back by a
+// frame drawn at once or a tick of its own, never held by another window's display (one at 60 Hz beside one at 120)
+@property(nonatomic) double drawnFor;
 // a window of the run beside the first, out of sight till its first frame is drawn (win_open: held_shown)
 @property(nonatomic) BOOL held;
 // whether the canvas currently owns pointer hover (cleared when moving onto an embedded native view,
@@ -1106,9 +1109,6 @@ static double frame_late;
 // The frame the app waits for (@hostapi.wake_after: a resident cycle's next step), by its time (ms, mb_now_ms's
 // clock), or -1; the time of the frame being built (what wake_after counts from).
 static double wake_for = -1, building_for = -1;
-// Windows have separate trees but share the app callback and wake deadline. A synchronous
-// draw or a tick from another screen must not rewind the time already given to the app.
-static double drawn_for = -1;
 // INVAR_MAC_FRAME_TRACE=1 (apple_render.m's, the same lines): each tick that wants a frame and each window closed, one
 // `invar.trace ...` line on stderr, ms. Unset, a cached int alone.
 static int mac_frame_trace = -1;
@@ -1262,6 +1262,7 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
   self.lastTick = -1.0;
   self.lastSettleMs = -1.0;
   self.wakeFor = -1;
+  self.drawnFor = -1;
   self.wantsLayer = YES;
   self.mirror = @"";
   [self registerForDraggedTypes:@[ NSPasteboardTypeFileURL, NSPasteboardTypeString ]];
@@ -1713,8 +1714,10 @@ static double record_t0 = -1;
   // on, as a paced cycle ends) has its link stopped as it ends, never left ticking at the cycle's rate till then)
   self.pacedHz = 0;
   double outer_building_for = building_for;
-  if (!settle) drawn_for = MAX(target, drawn_for);
-  building_for = settle ? -1 : drawn_for;
+  // (each window's frames' times its own, never put back: a frame drawn at once or a tick of its display; another
+  // window's display, at another rate, neither holds it back nor puts it on, its tree's clock its own)
+  if (!settle) self.drawnFor = MAX(target, self.drawnFor);
+  building_for = settle ? -1 : self.drawnFor;
   MBSpinFrame outer_spin = mb_spin_frame_begin(self.wid);
   mb_cb.frame(self.wid, s.width, s.height, scale, settle ? settle_clock : building_for);
   mb_spin_frame_end(outer_spin);
@@ -1892,12 +1895,12 @@ static void pump(void) {
   CFTimeInterval ts = l.timestamp;
   // Reject stale or far-future predictions before they can pin the shared clock.
   BOOL valid = valid_link_target(target, ts, now);
-  double tick_target_ms = MAX(valid ? target_ms : now * 1000.0, drawn_for);
+  double tick_target_ms = MAX(valid ? target_ms : now * 1000.0, self.drawnFor);
   double interval = valid && isfinite(ts) && ts > 0 && target > ts && target - ts <= 1.0 ? target - ts : 0;
   display_lead_ms = valid ? fmax(0.0, fmin(target_ms - now * 1000.0, 250.0)) : 0;
   if (self.wantFrame && mac_frame_trace_on())
     fprintf(stderr, "invar.trace tick wid=%d now=%.3f ts=%.3f target=%.3f tick=%.3f drawn_for=%.3f want=%d\n",
-            (int)self.wid, now * 1000.0, ts * 1000.0, target_ms, tick_target_ms, drawn_for, (int)self.wantFrame);
+            (int)self.wid, now * 1000.0, ts * 1000.0, target_ms, tick_target_ms, self.drawnFor, (int)self.wantFrame);
   if (self.drawnWithWindowTarget > 0) {
     if (valid && target == self.drawnWithWindowTarget) return;
   } else if (interval > 0 && self.drawnWithWindowAt >= ts && self.drawnWithWindowAt < target) {
@@ -4244,8 +4247,15 @@ static void finish_buttons_move(void) {
   });
 }
 
-void mb_host_window_buttons_down(double by, double ms) {
-  MBWinSlot *slot = slot_now();
+static void buttons_down_of(MBWinSlot *slot, double by, double ms);
+
+void mb_host_window_buttons_down(double by, double ms) { buttons_down_of(slot_now(), by, ms); }
+
+// The same of window `wid` of the run, by its id, whichever window is in place as it is told: nothing for one that is
+// none (closed, or never opened).
+void mb_host_window_buttons_down_for(int32_t wid, double by, double ms) { buttons_down_of(win_slot_of(wid), by, ms); }
+
+static void buttons_down_of(MBWinSlot *slot, double by, double ms) {
   if (!slot) return;
   if (by == slot.buttonsTo && (slot.buttonsLink || slot.buttonsDown == by)) return;
   NSWindow *w = slot.win;

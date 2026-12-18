@@ -130,14 +130,14 @@ test "perf87: Tree::transition_holds respects ancestor scope and transitions_onl
   v87_check(!tree.transition_holds(child_in_iso_at.v), "idle isolated child must not hold")
   // Active scope on `outer` reaches `inner` and `outer`, stops at `transitions_only` boundary `iso`, misses `other`.
   transition_depth.v += 1
-  transition_scopes.push(outer_at.v)
+  transition_scopes.push(TransitionScope::{ tree: tree.phys_id, at: outer_at.v, gen: tree.nodes[outer_at.v].gen() })
   v87_check(tree.transition_holds(outer_at.v), "outer holds itself")
   v87_check(tree.transition_holds(inner_at.v), "outer holds inner")
   v87_check(!tree.transition_holds(isolated_at.v), "outer must stop at transitions_only boundary")
   v87_check(!tree.transition_holds(child_in_iso_at.v), "outer must not reach past transitions_only")
   v87_check(!tree.transition_holds(other_at.v), "outer must not hold sibling")
   // Scope directly on `iso` reaches `iso` and `child_in_iso_at`.
-  transition_scopes.push(isolated_at.v)
+  transition_scopes.push(TransitionScope::{ tree: tree.phys_id, at: isolated_at.v, gen: tree.nodes[isolated_at.v].gen() })
   v87_check(tree.transition_holds(isolated_at.v), "iso holds itself")
   v87_check(tree.transition_holds(child_in_iso_at.v), "iso holds child inside iso")
   transition_scopes.pop()
@@ -145,7 +145,7 @@ test "perf87: Tree::transition_holds respects ancestor scope and transitions_onl
   transition_depth.v -= 1
   // Global scope (-1) in transition_held reaches every node.
   let prev_held = transition_held.v
-  transition_held.v = [-1]
+  transition_held.v = [transition_all]
   v87_check(tree.transition_holds(child_in_iso_at.v), "global scope reaches isolated child")
   v87_check(tree.transition_holds(other_at.v), "global scope reaches other")
   transition_held.v = prev_held

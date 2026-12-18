@@ -143,14 +143,13 @@ static BOOL test_listen_access(void) {
 
 // Synthetic media times must not leak into the next test's display link.
 typedef struct {
-  double media, drawn, lead, frame;
+  double media, lead, frame;
 } TestClock;
 static TestClock save_clock(void) {
-  return (TestClock){test_media_held, drawn_for, display_lead_ms, display_frame_ms};
+  return (TestClock){test_media_held, display_lead_ms, display_frame_ms};
 }
 static void restore_clock(TestClock clock) {
   test_media_held = clock.media;
-  drawn_for = clock.drawn;
   display_lead_ms = clock.lead;
   display_frame_ms = clock.frame;
 }
@@ -7020,8 +7019,8 @@ static void test_mac_embed_paced_wake(void) {
 
   // 4. A wake no window says again, a second on, and a surface's own 100 ms on: the surface's met at its time (its
   // link's tick drawing for it) leaves the later one the run's, armed, never lost with it
-  // Independent synthetic clocks below can start before the live display's last target.
-  drawn_for = -1;
+  // Independent synthetic clocks below can start before the window's last target.
+  a.drawnFor = b.drawnFor = -1;
   test_media_held = 10000.0;
   mb_host_wake_after(1000);
   double later = loose_wake;
@@ -7099,7 +7098,7 @@ static void test_mac_embed_paced_wake(void) {
 
   // 6. A paced cycle ended, the frame after it asking only a wake a minute on: the surface's rate back to none and
   // its link stopped as that frame ends, not left ticking at 20 Hz for the minute
-  drawn_for = -1;
+  a.drawnFor = b.drawnFor = -1;
   test_media_held = 30000.0;
   pw_hz[3] = 20.0;
   a.wantFrame = YES;
@@ -7116,8 +7115,9 @@ static void test_mac_embed_paced_wake(void) {
   pw_hz[3] = 0;
   wake_met();
 
-  // 7. Two frames of lead at 60 Hz. A synchronous draw and another window's older tick
-  // cannot rewind the app clock. A wake is due on the target tick even with the CPU still behind.
+  // 7. Two frames of lead at 60 Hz. A synchronous draw cannot rewind the window's clock; another window's tick draws
+  // for its own display's target, never held to this one's. A wake is due on the target tick even with the CPU still
+  // behind.
   a.cachedScreenMaxHz = 60;
   test_media_held = la.timestamp = 70000.0;
   la.targetTimestamp = la.timestamp + 0.033333;
@@ -7138,7 +7138,7 @@ static void test_mac_embed_paced_wake(void) {
   lb.targetTimestamp = lb.timestamp + 0.016667;
   b.wantFrame = YES;
   [b tick:lb];
-  CHECK(pw_time[4] == target);
+  CHECK(pw_time[4] == lb.targetTimestamp * 1000.0 && pw_time[4] < target && a.drawnFor == target);
   wake_after_due(a.wakeFor);
   int before = pw_frames[3];
   la.targetTimestamp = (target + 100) / 1000.0 - 1.0 / 60;
@@ -7221,6 +7221,66 @@ static void test_mac_embed_paced_wake(void) {
   la.targetTimestamp += 1.0 / 60;
   [a tick:la];
   CHECK(!a.wantFrame && pw_frames[3] == before + 1 && pw_time[3] == la.targetTimestamp * 1000.0);
+
+  // 8. Two windows on displays at different rates (120 Hz beside 59.94 Hz), their ticks coming in turn: each window's
+  // frames drawn for its own display's targets, never held to the other's later one (a 120 Hz window's frames 8.33 ms
+  // apart, none of them put on to the 60 Hz window's target); a window moved from a 60 Hz display to a 120 Hz one
+  // never draws for a time before one it drew for.
+  pw_hz[3] = pw_hz[4] = 0;
+  wake_met();
+  a.cachedScreenMaxHz = 120;
+  b.cachedScreenMaxHz = 60;
+  {
+    double fast = 1.0 / 120.0, slow = 1.0 / 59.94, base = 80000.0;
+    int ai = 0, bi = 0, a_clamped = 0, b_clamped = 0;
+    double prev_a = -1, prev_b = -1;
+    for (int k = 0; k < 36; k++) {
+      double ta = base + ai * fast, tb = base + 0.004 + bi * slow;
+      if (ta <= tb) {
+        test_media_held = la.timestamp = ta;
+        la.targetTimestamp = ta + fast;
+        la.paused = NO;
+        a.wantFrame = YES;
+        [a tick:la];
+        if (pw_time[3] != la.targetTimestamp * 1000.0) a_clamped++;
+        if (prev_a >= 0) CHECK(fabs(pw_time[3] - prev_a - fast * 1000.0) < 1e-5);
+        prev_a = pw_time[3];
+        ai++;
+      } else {
+        test_media_held = lb.timestamp = tb;
+        lb.targetTimestamp = tb + slow;
+        lb.paused = NO;
+        b.wantFrame = YES;
+        [b tick:lb];
+        if (pw_time[4] != lb.targetTimestamp * 1000.0) b_clamped++;
+        if (prev_b >= 0) CHECK(fabs(pw_time[4] - prev_b - slow * 1000.0) < 1e-5);
+        prev_b = pw_time[4];
+        bi++;
+      }
+    }
+    printf("two rates: 120 Hz frames %d (held back %d), 59.94 Hz frames %d (held back %d)\n", ai, a_clamped, bi,
+           b_clamped);
+    CHECK(ai >= 20 && bi >= 10 && a_clamped == 0 && b_clamped == 0);
+    // (window 3 moved to the 60 Hz display, two frames of lead, then back to the 120 Hz one: its own time never put back)
+    double t60 = base + 1.0;
+    test_media_held = la.timestamp = t60;
+    la.targetTimestamp = t60 + 2 * slow;
+    la.paused = NO;
+    a.wantFrame = YES;
+    [a tick:la];
+    double last = pw_time[3];
+    CHECK(last == la.targetTimestamp * 1000.0 && a.drawnFor == last);
+    test_media_held = la.timestamp = t60 + fast;
+    la.targetTimestamp = la.timestamp + fast;
+    la.paused = NO;
+    a.wantFrame = YES;
+    [a tick:la];
+    CHECK(pw_time[3] == last && a.drawnFor == last);
+    // (and window 4's own time where it was, never put on by window 3's)
+    CHECK(b.drawnFor == prev_b);
+  }
+  test_media_held = -1;
+  wake_met();
 
   mb_embed_detach(4);
   mb_embed_detach(3);
@@ -9507,12 +9567,14 @@ int main(int argc, char **argv) {
       test_mac_system_tip(v0, s0);
       // A fresh runner's clock can be younger than the 400 s reentry fixture.
       TestClock live = save_clock();
+      double live_drawn = v0.drawnFor;
       test_media_held = 60;
-      drawn_for = 60000;
+      v0.drawnFor = 60000;
       test_mac_reentrant_win_slots_close(v0, s0);
-      CHECK(drawn_for == 60000);
+      CHECK(v0.drawnFor == 60000);
       test_mac_embed_paced_wake();
-      CHECK(drawn_for == 60000);
+      CHECK(v0.drawnFor == 60000);
+      v0.drawnFor = live_drawn;
       restore_clock(live);
       test_mac_window_close_aba_guard();
       test_secondary_full_screen_behavior();

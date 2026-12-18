@@ -45,6 +45,7 @@ pub fn native_host() -> hostapi::Host {
   h.full_screen = full_screen
   h.set_full_screen = set_full_screen
   h.window_buttons_down = window_buttons_down
+  h.window_buttons_down_for = window_buttons_down_for
   h.window_corner = window_corner
   h.window_corner_at = Some(window_corner_at)
   h.display_corner_at = Some(display_corner_at)
