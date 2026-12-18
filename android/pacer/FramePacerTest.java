@@ -1058,6 +1058,188 @@ public final class FramePacerTest {
                         + ", genGuardNoMotion=" + genGuardHeldWithoutNewMotion);
     }
 
+    /** Rates said (successful Platform.setRate calls) from {@code from} on, as a string for the failure message. */
+    static String ratesFrom(Phone ph, int from) {
+        StringBuilder b = new StringBuilder("[");
+        for (int i = from; i < ph.rates.size(); i++) b.append(i > from ? ", " : "").append(ph.rates.get(i)[1]);
+        return b.append("]").toString();
+    }
+
+    /**
+     * displayChanged() run on {@code ph}'s drawing thread at {@code t} (as MBView posts it), and what it said there and then:
+     * {rates said by it, the rate said after it, paced after it (1/0)}, read before any frame after it runs.
+     */
+    static double[] displayChangedAt(Phone ph, long t, Runnable before) {
+        double[] got = {-1, -1, -1};
+        ph.at(t, () -> {
+            if (before != null) before.run();
+            ph.postDrawing(() -> {
+                int n = ph.rates.size();
+                ph.pacer.displayChanged();
+                got[0] = ph.rates.size() - n;
+                got[1] = ph.pacer.rateSaid();
+                got[2] = ph.pacer.isPacedActive() ? 1 : 0;
+            });
+        });
+        ph.runUntil(t + Math.round(40e6));
+        return got;
+    }
+
+    /**
+     * 6b. displayChanged() (a fold or unfold, another display, the phone turned, the surface kept) says the rate again:
+     * not cut short by the rate said being the same, at the display's highest as it is now, a failed attempt not taken
+     * as said and made good by the next frame, nothing said when nothing was, a paced rate said again as paced, the
+     * motion's countdown kept (unlike surfaceReset); and only a display, mode size or rotation change counts as one.
+     */
+    static void displayChangedRevotesCase() {
+        // (1) 120 Hz said during a motion, the display changed to another 120 Hz one: setRate(120) goes to the surface again.
+        Phone a = new Phone(120, 3, true, 200_000);
+        a.app = steady(1.0, 1.0, 2000);
+        a.main(Math.round(100e6), a.pacer::wantFrame);
+        a.runUntil(Math.round(300e6));
+        int aBefore = a.rates.size();
+        double[] aGot = displayChangedAt(a, Math.round(300e6) + 1, null);
+        check("displayChanged during a 120 Hz motion says setRate(120) again (not short-circuited)",
+                aGot[0] == 1 && aGot[1] == 120f && a.rates.get(aBefore)[1] == 120f && a.rate == 120f,
+                "said=" + aGot[0] + ", rateSaid=" + aGot[1] + ", rates=" + ratesFrom(a, aBefore));
+
+        // (2) The new display's highest differs: 120 -> 60 and 60 -> 120, the new highest said (in a motion and in its
+        // countdown, no frame coming).
+        boolean topFollowed = true;
+        String topSaid = "";
+        for (double untilMs : new double[] {2000, 250}) {
+            for (float[] hz : new float[][] {{120f, 60f}, {60f, 120f}}) {
+                Phone b = new Phone(hz[0], 3, true, 200_000);
+                b.app = steady(1.0, 1.0, untilMs);
+                b.main(Math.round(100e6), b.pacer::wantFrame);
+                b.runUntil(Math.round(500e6));
+                int bBefore = b.rates.size();
+                double[] got = displayChangedAt(b, Math.round(500e6) + 1, () -> b.pacer.topRate = hz[1]);
+                boolean ok = got[0] == 1 && got[1] == hz[1] && b.rates.get(bBefore)[1] == hz[1] && b.rate == hz[1];
+                topFollowed &= ok;
+                topSaid += (untilMs > 1000 ? "motion " : "countdown ") + hz[0] + "->" + hz[1] + ": said=" + got[0]
+                        + " " + ratesFrom(b, bBefore) + "; ";
+            }
+        }
+        check("displayChanged with a new highest rate (120->60, 60->120) says the new display's highest", topFollowed, topSaid);
+
+        // (3) setRate fails on the revote: rateSaid stays the last really said, and the next frame says it again, even
+        // when the new display's highest equals the old (not cut short by the rate said being the same).
+        boolean failOk = true;
+        String failSaid = "";
+        for (float newTop : new float[] {60f, 120f}) {
+            Phone c = new Phone(120, 3, true, 200_000);
+            c.app = steady(1.0, 1.0, 2000);
+            c.main(Math.round(100e6), c.pacer::wantFrame);
+            c.runUntil(Math.round(300e6));
+            int cBefore = c.rates.size();
+            double[] got = displayChangedAt(c, Math.round(300e6) + 1, () -> {
+                c.pacer.topRate = newTop;
+                c.failNextSetRate = 1;
+            });
+            boolean ok = got[0] == 0 && got[1] == 120f && c.failNextSetRate == 0
+                    && c.rates.size() == cBefore + 1 && c.rates.get(cBefore)[1] == newTop && c.pacer.rateSaid() == newTop;
+            failOk &= ok;
+            failSaid += "120->" + newTop + ": saidAtChange=" + got[0] + ", rateSaidAtChange=" + got[1] + ", then "
+                    + ratesFrom(c, cBefore) + "; ";
+        }
+        // and in the countdown (no frame coming): the release still goes to the surface after a failed revote
+        Phone c3 = new Phone(120, 3, true, 200_000);
+        c3.app = steady(1.0, 1.0, 250);
+        c3.main(Math.round(100e6), c3.pacer::wantFrame);
+        c3.runUntil(Math.round(600e6));
+        int c3Before = c3.rates.size();
+        double[] got3 = displayChangedAt(c3, Math.round(600e6) + 1, () -> c3.failNextSetRate = 1);
+        c3.runUntil(Math.round(1500e6));
+        boolean releasedAfterFail = got3[0] == 0 && got3[1] == 120f && c3.rates.size() == c3Before + 1
+                && c3.rates.get(c3Before)[1] == 0f && c3.pacer.rateSaid() == 0f;
+        failOk &= releasedAfterFail;
+        failSaid += "countdown: saidAtChange=" + got3[0] + ", then " + ratesFrom(c3, c3Before);
+        check("displayChanged whose setRate fails keeps rateSaid the last said and the next rate said reaches the surface",
+                failOk, failSaid);
+
+        // (4) Nothing said (still, the countdown done): displayChanged calls no setRate.
+        Phone d = new Phone(120, 3, true, 200_000);
+        d.app = steady(1.0, 1.0, 250);
+        d.main(Math.round(100e6), d.pacer::wantFrame);
+        d.runUntil(Math.round(1600e6));
+        int dBefore = d.rates.size();
+        float dSaid = d.pacer.rateSaid();
+        d.at(Math.round(1600e6) + 1, () -> {
+            d.pacer.topRate = 60f;
+            d.postDrawing(d.pacer::displayChanged);
+        });
+        d.runUntil(Math.round(2000e6));
+        check("displayChanged with nothing said calls no setRate", dSaid == 0f && d.rates.size() == dBefore && d.rate == 0f,
+                "saidBefore=" + dSaid + ", new=" + ratesFrom(d, dBefore));
+
+        // (5) Paced 20 Hz said: said again as 20 Hz, still paced, then released as before when the clock's motion ends.
+        boolean pacedOk = true;
+        String pacedSaid = "";
+        for (boolean ltpo : new boolean[] {false, true}) {
+            Phone e = new Phone(120, 3, true, 200_000);
+            e.ltpo = ltpo;
+            e.app = new App() {
+                @Override public double work(int f, double now) { return 1.0; }
+                @Override public double gpu(int f, double now) { return 1.0; }
+                @Override public boolean more(int f, double now) { return false; }
+                @Override public float paced(int f, double now) { return now < 800 ? 20f : 0f; }
+            };
+            e.main(Math.round(100e6), e.pacer::wantPacedFrame);
+            e.runUntil(Math.round(400e6));
+            int eBefore = e.rates.size();
+            boolean wasPaced = e.pacer.isPacedActive();
+            double[] got = displayChangedAt(e, Math.round(400e6) + 1, null);
+            boolean resaid = got[0] == 1 && got[1] == 20f && got[2] == 1 && e.rates.get(eBefore)[1] == 20f;
+            e.runUntil(Math.round(1200e6));
+            boolean ever120 = false;
+            for (double[] r : e.rates) if (r[1] == 120f) ever120 = true;
+            boolean ok = wasPaced && resaid && e.rate == 0f && !e.pacer.isPacedActive() && !ever120;
+            pacedOk &= ok;
+            pacedSaid += (ltpo ? "LTPO" : "fixed") + ": wasPaced=" + wasPaced + ", resaid=" + resaid + " "
+                    + ratesFrom(e, eBefore) + ", ever120=" + ever120 + "; ";
+        }
+        check("displayChanged while paced says the paced rate again, stays paced and releases as before", pacedOk, pacedSaid);
+
+        // (6) A motion's countdown under way is kept (surfaceReset would end it): released about a second after the motion.
+        Phone f = new Phone(120, 3, true, 200_000);
+        f.app = steady(1.0, 1.0, 250);
+        f.main(Math.round(100e6), f.pacer::wantFrame);
+        f.runUntil(Math.round(600e6));
+        int fBefore = f.rates.size();
+        f.at(Math.round(600e6) + 1, () -> f.postDrawing(f.pacer::displayChanged));
+        f.runUntil(Math.round(1100e6));
+        boolean heldInCountdown = f.rate == 120f && f.rates.size() == fBefore + 1;
+        f.runUntil(Math.round(1500e6));
+        check("displayChanged keeps the motion's countdown: 120 Hz said again then released about a second after the motion",
+                heldInCountdown && f.rate == 0f && f.pacer.rateSaid() == 0f,
+                "held=" + heldInCountdown + ", at1500=" + f.rate + " " + ratesFrom(f, fBefore));
+
+        // (7) A finger down kept across displayChanged (the gesture state is not cleared).
+        Phone g = new Phone(120, 3, true, 200_000);
+        g.app = steady(1.0, 1.0, 250);
+        g.main(Math.round(100e6), () -> {
+            g.pacer.touching = true;
+            g.pacer.wantFrame();
+        });
+        g.runUntil(Math.round(600e6));
+        g.at(Math.round(600e6) + 1, () -> g.postDrawing(g.pacer::displayChanged));
+        g.runUntil(Math.round(2000e6));
+        check("displayChanged keeps a finger's hold on the display's highest rate", g.rate == 120f && g.pacer.touching,
+                "rate=" + g.rate);
+
+        // (8) What counts as another display: id, physical mode size or rotation; not the refresh rate (LTPO) alone.
+        FramePacer.DisplayShape open = new FramePacer.DisplayShape(0, 2208, 1840, 0);
+        boolean shapes = !open.movedFrom(null)
+                && !new FramePacer.DisplayShape(0, 2208, 1840, 0).movedFrom(open)
+                && new FramePacer.DisplayShape(1, 2208, 1840, 0).movedFrom(open)
+                && new FramePacer.DisplayShape(0, 1080, 2376, 0).movedFrom(open)
+                && new FramePacer.DisplayShape(0, 2208, 1841, 0).movedFrom(open)
+                && new FramePacer.DisplayShape(0, 2208, 1840, 1).movedFrom(open);
+        check("DisplayShape: first read, and the refresh rate alone, are no display change; id, mode size, rotation are",
+                shapes, "");
+    }
+
     /** 7. setRate failure does not clear isPacedActive early, and stillFor retries a failed setRate(0) on next vsync. */
     static void setRateFailureRetryCase() {
         Phone ph = new Phone(120, 3, true, 200_000);
@@ -2931,6 +3113,7 @@ public final class FramePacerTest {
         motionRateReleasesWithNativeViewAnimatingCase();
         pacedStopExitsLowRateCase();
         surfaceResetInvalidatesStillForCase();
+        displayChangedRevotesCase();
         setRateFailureRetryCase();
         wakeReqAtomicMergeCase();
         wakeFrameNowSameVsyncNoDuplicateCase();

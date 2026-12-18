@@ -41,6 +41,12 @@ final class RateVoter {
 
     /** The rate this surface says of the display now (drawing thread; 0 none: a new surface says nothing). */
     private float rateSaid;
+    /**
+     * Whether {@link #rateSaid} may no longer hold on the display (drawing thread): the surface moved to another display,
+     * physical mode or rotation ({@link #displayChanged}) and saying it again has not yet gone through. While set, the
+     * next rate said goes to the surface even if it equals {@link #rateSaid}.
+     */
+    private boolean rateStale;
     /** Whether the current rate vote is a low-rate paced vote (drawing thread). */
     private boolean pacedSaid;
     /** Whether a low-rate paced vote was exited before the next frame handed over (drawing thread). */
@@ -152,12 +158,33 @@ final class RateVoter {
 
     /** The surface says the display's rate {@code rate} (drawing thread; 0 nothing). */
     private boolean sayRate(float rate) {
-        if (rate == rateSaid) return true;
+        if (rate == rateSaid && !rateStale) return true;
         if (p.setRate(rate)) {
             rateSaid = rate;
+            rateStale = false;
             return true;
         }
         return false;
+    }
+
+    /**
+     * The surface went over to another display, physical mode or rotation with the surface kept (a foldable folded or
+     * unfolded, the phone turned; MBView.readFramePeriod, drawing thread): the system may have dropped the rate it said on
+     * the display before, so a rate said is said again, the display's highest as it is now (or the paced rate). Nothing
+     * said stays nothing. Unlike {@link #surfaceReset} a gesture, typing or a motion's countdown under way is kept. If
+     * saying it again fails, {@link #rateSaid} stays what was last said and the next rate said (a frame's, the
+     * countdown's release) goes to the surface whatever it is. Not for the display's rate alone changing (LTPO).
+     */
+    void displayChanged() {
+        if (rateSaid == 0 && !rateStale) return;
+        rateStale = true;
+        if (pacedSaid) {
+            sayRate(rateSaid);
+        } else if (probe.topRate() > 0 && rateSaid != 0) {
+            sayRate(true);
+        } else {
+            sayRate(false);
+        }
     }
 
     /** Exits a low-rate paced vote immediately if non-paced work became active (drawing thread). */
@@ -189,6 +216,7 @@ final class RateVoter {
     void surfaceReset() {
         surfaceGen++;
         rateSaid = 0;
+        rateStale = false;
         pacedSaid = false;
         pacedExitPending = false;
         pacedActive = false;

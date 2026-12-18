@@ -1562,7 +1562,15 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 top = Math.max(top, o.getRefreshRate());
         }
         pacer.topRate = top;
+        FramePacer.DisplayShape shape = new FramePacer.DisplayShape(
+                d.getDisplayId(), m.getPhysicalWidth(), m.getPhysicalHeight(), d.getRotation());
+        // a fold, another display or the phone turned, the surface kept: the rate said may be dropped with the old one
+        if (shape.movedFrom(displayShape)) postToApp(pacer::displayChanged);
+        displayShape = shape;
     }
+
+    /** The display as last read (main thread; null till attached): readFramePeriod's DisplayShape. */
+    private FramePacer.DisplayShape displayShape;
 
     // ---- the display's rate ----
 
@@ -1646,6 +1654,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         }
         android.hardware.display.DisplayManager dm = getContext().getSystemService(android.hardware.display.DisplayManager.class);
         if (dm != null) dm.unregisterDisplayListener(displays);
+        displayShape = null;
         super.onDetachedFromWindow();
     }
 
