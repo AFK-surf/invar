@@ -57,7 +57,7 @@ typedef struct {
 #define MB_AD_TAU 0.070
 #define MB_AD_SETTLE_SEC 0.42
 #define MB_AD_MATCH_DIST 64.0
-// Settling ended early once the state stops easing (ad_conv_serial): a slot's update read back (blitted into a ring of
+// Settling ended early once the state stops easing (ad_conv): a slot's update read back (blitted into a ring of
 // small shared buffers, compared when its command buffer completes, no wait) only once what is behind it has held still
 // this long (ad_rb_wanted), and with a frame's dt at least MB_AD_RB_MIN_DT (an easing step under that might round to
 // no change in 16 bits before it is there: its texel then the same, taken for settled).
@@ -75,7 +75,7 @@ typedef struct {
   double settle_left;
   double since_change;     // seconds elapsed since the slot's backdrop/mode last changed
   uint64_t since_serial;   // frame serial whose dt was last added to since_change
-  uint64_t settle_serial;  // the frame its settling began (ad_conv_serial at or past it: settled)
+  uint64_t settle_serial;  // the frame its settling began (ad_conv at or past it: settled)
   uint64_t cap_gen;        // the blur it sampled last (slots' gen): another one, even one kept, is another backdrop
   uint64_t updated_serial;
   uint64_t seen_serial;
@@ -129,12 +129,12 @@ typedef struct {
   atomic_int ad_drawing;
   atomic_int ad_has_adaptive;
   MBDirty ad_settle_dirty;
-  // (each slot's last frame whose update left its state as it was: written as a command buffer completes)
-  _Atomic uint64_t ad_conv_serial[MB_ADAPTIVE_MAX];
+  // (the read back ring's buffers; which are busy, and each slot's last frame whose update left its state as it was,
+  // live outside the window: win_ad_rb_busy, win_ad_conv_serial)
   id<MTLBuffer> ad_rb[MB_AD_RB_N];
   id<MTLTexture> ad_rb_tex[MB_AD_RB_N];
-  atomic_int ad_rb_busy[MB_AD_RB_N];
   int ad_rb_i, ad_rb_cur;
+  unsigned ad_rb_cur_tok;  // the token ad_rb_cur's ring slot was taken with (win_ad_rb_busy)
   uint32_t ad_track_mask;
   int last_through_n, last_has_ext_tex;
   float last_through_tid[MB_THROUGH];
@@ -166,6 +166,29 @@ static os_unfair_lock present_mu = OS_UNFAIR_LOCK_INIT;
 // Adaptive readback epoch kept outside `MBRenderWin` so `mb_render_forget()` can reset `*w` without ever
 // non-atomically zeroing the epoch under an in-flight Metal completion handler.
 static atomic_uint win_ad_rb_epoch[MB_WINS];
+// What a read back's completion handler writes, kept outside `MBRenderWin` for the same reason: the handler never
+// touches `*w`, which `mb_render_forget()` resets (non-atomically) for the window given the slot next. A ring slot is
+// busy while it holds the nonzero token it was taken with (ad_rb_take); the handler gives it back only if it still
+// holds that token (ad_rb_give), so one late for a window let go of never frees the ring slot of the window given its
+// place. Each adaptive slot's last frame whose update left its state as it was (written as a command buffer completes);
+// a late write is never taken for the next window's, as its frames' serials go on from the last one's.
+static atomic_uint win_ad_rb_busy[MB_WINS][MB_AD_RB_N];
+static _Atomic uint64_t win_ad_conv_serial[MB_WINS][MB_ADAPTIVE_MAX];
+static atomic_uint ad_rb_tok_seq;
+static inline atomic_uint *ad_rb_busy_slot(const MBRenderWin *w, int idx) {
+  return &win_ad_rb_busy[w - render_wins][idx];
+}
+static inline _Atomic uint64_t *ad_conv(const MBRenderWin *w) { return win_ad_conv_serial[w - render_wins]; }
+static inline unsigned ad_rb_take(atomic_uint *slot) {
+  unsigned tok;
+  do tok = atomic_fetch_add_explicit(&ad_rb_tok_seq, 1, memory_order_relaxed) + 1;
+  while (!tok);
+  atomic_store(slot, tok);
+  return tok;
+}
+static inline void ad_rb_give(atomic_uint *slot, unsigned tok) {
+  if (tok) atomic_compare_exchange_strong(slot, &tok, 0);
+}
 static void dirty_add(MBDirty *d, double x, double y, double w, double h) {
   d->told = 1;
   if (w < 0 || h < 0) {
@@ -3536,8 +3559,9 @@ static void ad_forget_locked(MBRenderWin *w) {
   int wid = (int)(w - render_wins);
   memset(w->ad_slots, 0, sizeof w->ad_slots);
   if (wid >= 0 && wid < MB_WINS) atomic_fetch_add(&win_ad_rb_epoch[wid], 1);
-  for (int i = 0; i < MB_ADAPTIVE_MAX; i++) atomic_store(&w->ad_conv_serial[i], 0);
+  for (int i = 0; i < MB_ADAPTIVE_MAX; i++) atomic_store(&ad_conv(w)[i], 0);
   w->ad_rb_cur = -1;
+  w->ad_rb_cur_tok = 0;
   w->ad_track_mask = 0;
   w->ad_cur_mask = 0;
   w->ad_last_time = 0.0;
@@ -3783,7 +3807,7 @@ static int ad_collect_and_match(MBRenderWin *w, const float *f, int32_t start, i
     if (!is_new && slot_changed) s->since_change = 0.0;
     // (its state read back as left as it was since its settling began: settled, no update more)
     if (!is_new && !slot_changed && s->settle_left > 0.0 &&
-        atomic_load_explicit(&w->ad_conv_serial[sid], memory_order_acquire) >= s->settle_serial) {
+        atomic_load_explicit(&ad_conv(w)[sid], memory_order_acquire) >= s->settle_serial) {
       s->settle_left = 0.0;
     }
     int need = is_new || slot_changed || s->settle_left > 0.0;
@@ -3907,7 +3931,7 @@ static void ad_run_updates_batch(id<MTLCommandBuffer> cb, MBRenderWin *w, const 
     BOOL shared_tex = ad_rb_uses_shared_tex();
     for (int k = 0; k < MB_AD_RB_N; k++) {
       int idx = (w->ad_rb_i + k) % MB_AD_RB_N;
-      if (atomic_load(&w->ad_rb_busy[idx])) continue;
+      if (atomic_load(ad_rb_busy_slot(w, idx))) continue;
       if (shared_tex) {
         if (!w->ad_rb_tex[idx]) {
           MTLTextureDescriptor *rtd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
@@ -3919,12 +3943,12 @@ static void ad_run_updates_batch(id<MTLCommandBuffer> cb, MBRenderWin *w, const 
           w->ad_rb_tex[idx] = mb_new_tex(rtd);
         }
         if (!w->ad_rb_tex[idx]) break;
-        atomic_store(&w->ad_rb_busy[idx], 1);
+        w->ad_rb_cur_tok = ad_rb_take(ad_rb_busy_slot(w, idx));
         copy_rect_render(cb, w->ad_tex[cur], 0, 0, MB_ADAPTIVE_MAX, 1, w->ad_rb_tex[idx], 0, 0, NO, YES);
       } else {
         if (!w->ad_rb[idx]) w->ad_rb[idx] = mb_new_buf(MB_ADAPTIVE_MAX * 4 * 2, MTLResourceStorageModeShared);
         if (!w->ad_rb[idx]) break;
-        atomic_store(&w->ad_rb_busy[idx], 1);
+        w->ad_rb_cur_tok = ad_rb_take(ad_rb_busy_slot(w, idx));
         id<MTLBlitCommandEncoder> bl = MB_CORE_ENCODER([cb blitCommandEncoder]);
         [bl copyFromTexture:w->ad_tex[cur] sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
                  sourceSize:MTLSizeMake(MB_ADAPTIVE_MAX, 1, 1) toBuffer:w->ad_rb[idx] destinationOffset:0
@@ -3980,7 +4004,7 @@ static void ad_run_updates(id<MTLCommandBuffer> cb, MBRenderWin *w, const AdPend
 // The frame's adaptive state read back where an update of it was asked to be (ad_run_updates_batch), its slots' after
 // set beside before in the buffer and compared once `cb` (the frame's last command buffer, committed after every one its
 // updates are in; `ccb` the other one, nil none) completes: a slot whose 16-bit state and latch are as they were has
-// settled as of `serial` (ad_conv_serial, its settling ended at its next update or the frame's end). Nothing waits for
+// settled as of `serial` (ad_conv, its settling ended at its next update or the frame's end). Nothing waits for
 // it; the ring's buffer is the handler's till it is done.
 #ifdef MB_RENDER_TEST_HOOKS
 static _Atomic int ad_rb_test_hold;
@@ -3993,13 +4017,18 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRe
   if (!w || w->ad_rb_cur < 0) return;
   int idx = w->ad_rb_cur;
   uint32_t mask = w->ad_track_mask;
+  // (the handler's: the ring slot as its token says, the slots' serials, never `*w`, which a window let go of resets)
+  atomic_uint *busy = ad_rb_busy_slot(w, idx);
+  unsigned tok = w->ad_rb_cur_tok;
+  _Atomic uint64_t *conv = ad_conv(w);
   w->ad_rb_cur = -1;
+  w->ad_rb_cur_tok = 0;
   w->ad_track_mask = 0;
   BOOL shared_tex = ad_rb_uses_shared_tex();
   id<MTLTexture> rb_tex = shared_tex ? w->ad_rb_tex[idx] : nil;
   id<MTLBuffer> rb = shared_tex ? nil : w->ad_rb[idx];
   if (!cb || !mask || (!rb_tex && !rb) || !w->ad_tex[w->ad_cur]) {
-    atomic_store(&w->ad_rb_busy[idx], 0);
+    ad_rb_give(busy, tok);
     return;
   }
 #ifdef MB_RENDER_TEST_HOOKS
@@ -4053,14 +4082,14 @@ static void ad_rb_finish(id<MTLCommandBuffer> cb, id<MTLCommandBuffer> ccb, MBRe
 #endif
       for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
         if (!(conv_m & (1u << s))) continue;
-        uint64_t was = atomic_load_explicit(&w->ad_conv_serial[s], memory_order_relaxed);
+        uint64_t was = atomic_load_explicit(&conv[s], memory_order_relaxed);
         while (was < serial &&
-               !atomic_compare_exchange_weak_explicit(&w->ad_conv_serial[s], &was, serial, memory_order_release,
+               !atomic_compare_exchange_weak_explicit(&conv[s], &was, serial, memory_order_release,
                                                       memory_order_relaxed)) {
         }
       }
     }
-    atomic_store(&w->ad_rb_busy[idx], 0);
+    ad_rb_give(busy, tok);
   }];
 }
 
@@ -4284,7 +4313,7 @@ static void ad_finalize_frame(MBRenderWin *w, int whole_frame, uint64_t serial) 
       continue;
     }
     has_ad = 1;
-    if (s->settle_left > 0.0 && atomic_load_explicit(&w->ad_conv_serial[i], memory_order_acquire) >= s->settle_serial)
+    if (s->settle_left > 0.0 && atomic_load_explicit(&ad_conv(w)[i], memory_order_acquire) >= s->settle_serial)
       s->settle_left = 0.0;
     if (s->settle_left > 0.0) {
       settling = 1;
@@ -4318,12 +4347,12 @@ static void ad_finalize_frame(MBRenderWin *w, int whole_frame, uint64_t serial) 
 }
 
 // Whether nothing of window w's glass is settling any more, its adaptive slots' state read back as left as it was since
-// their settling began (ad_conv_serial) and its bare words' eased: their settling ended (present_q's, as the slots are).
+// their settling began (ad_conv) and its bare words' eased: their settling ended (present_q's, as the slots are).
 static int ad_settled(MBRenderWin *w) {
   for (int i = 0; i < MB_ADAPTIVE_MAX; i++) {
     MBAdSlot *s = &w->ad_slots[i];
     if (!s->active || s->settle_left <= 0.0) continue;
-    if (atomic_load_explicit(&w->ad_conv_serial[i], memory_order_acquire) < s->settle_serial) return 0;
+    if (atomic_load_explicit(&ad_conv(w)[i], memory_order_acquire) < s->settle_serial) return 0;
   }
   for (int k = 0; k < MB_VEIL_MAX; k++)
     if (w->veil_slots[k].who != 0.0f && w->veil_slots[k].settle_left > 0.0) return 0;

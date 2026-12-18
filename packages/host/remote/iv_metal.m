@@ -45,6 +45,7 @@ typedef struct {
   __weak id<MTLTexture> previous;
   IVUses *uses;
   int readback;
+  unsigned readback_tok;
 } IVSlot;
 
 typedef struct {
@@ -413,13 +414,14 @@ static iv_result render(IVSurface *s, IVSlot *slot, const iv_frame *f, id<MTLCom
   int parts = draw_parts(cb, target, slot->instances, count, c[0], c[1], c[2], c[3], kept, &d, dt, serial);
   ad_finalize_frame(w, parts < 0, serial);
   int rb = w->ad_rb_cur;
+  unsigned rb_tok = w->ad_rb_cur_tok;
   at_win = NULL;
   at_texs = nil;
   atlas = catlas = nil;
   if (!draw_parts_degraded && !pictures_missing && pass_error == IV_OK)
     ad_rb_finish(cb, nil, w, serial);
   if (draw_parts_degraded || pictures_missing || pass_error != IV_OK) {
-    if (rb >= 0) atomic_store(&w->ad_rb_busy[rb], 0);
+    if (rb >= 0) ad_rb_give(ad_rb_busy_slot(w, rb), rb_tok);
     reset_surface(s);
     if (pass_error == IV_LIMIT) glass_free_shared();
     return pass_error != IV_OK ? pass_error : IV_NEED_FULL;
@@ -438,6 +440,7 @@ static iv_result render(IVSurface *s, IVSlot *slot, const iv_frame *f, id<MTLCom
   slot->target = slot->previous = target;
   slot->buffer = cb;
   slot->readback = rb;
+  slot->readback_tok = rb_tok;
   return IV_OK;
 }
 
@@ -504,7 +507,7 @@ iv_result iv_gpu_retire(iv_gpu *gpu, const iv_gpu_lease *lease) {
   MTLCommandBufferStatus status = slot->buffer.status;
   if (status == MTLCommandBufferStatusNotEnqueued || status == MTLCommandBufferStatusError) {
     if (slot->readback >= 0 && status == MTLCommandBufferStatusNotEnqueued)
-      atomic_store(&state(s)->ad_rb_busy[slot->readback], 0);
+      ad_rb_give(ad_rb_busy_slot(state(s), slot->readback), slot->readback_tok);
     reset_surface(s);
   } else if (status != MTLCommandBufferStatusCompleted) {
     return IV_NO_SPACE;

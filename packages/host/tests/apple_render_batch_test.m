@@ -29,9 +29,9 @@ static void ad_rb_test_release(MBRenderWin *w) {
   if (!w || !m || !ser) return;
   for (int s = 0; s < MB_ADAPTIVE_MAX; s++) {
     if (!(m & (1u << s))) continue;
-    uint64_t was = atomic_load_explicit(&w->ad_conv_serial[s], memory_order_relaxed);
+    uint64_t was = atomic_load_explicit(&ad_conv(w)[s], memory_order_relaxed);
     while (was < ser &&
-           !atomic_compare_exchange_weak_explicit(&w->ad_conv_serial[s], &was, ser, memory_order_release,
+           !atomic_compare_exchange_weak_explicit(&ad_conv(w)[s], &was, ser, memory_order_release,
                                                   memory_order_relaxed)) {
     }
   }
@@ -911,7 +911,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
 // colour)
 static int ad_rb_busy_sum(void) {
   int sum = 0;
-  for (int i = 0; i < MB_AD_RB_N; i++) sum += atomic_load(&rw->ad_rb_busy[i]);
+  for (int i = 0; i < MB_AD_RB_N; i++) sum += atomic_load(ad_rb_busy_slot(rw, i)) != 0;
   return sum;
 }
 
@@ -926,6 +926,91 @@ static void wait_ad_rb_idle(void) {
     printf("apple_render_batch_test: read backs still busy after %.0f ms: %d\n", (CACurrentMediaTime() - start) * 1000.0, busy);
   }
   CHECK(busy == 0);
+}
+
+// A read back's completion handler late for a window let go of (mb_render_forget) never gives back the ring slot the
+// window given its place took since: it gives back only the token it was taken with. Window 1's ring slot `idx` is
+// taken and its read back's command buffer held uncommitted (its handler not yet run); the window is let go of and its
+// slot given to a new one, which takes the same ring slot; the old command buffer then completes. The new window's ring
+// slot is still busy till its own read back completes. A read back given up before it is encoded, glass_free's reset
+// and a token no longer held give back nothing but their own.
+static void ad_rb_test_arm(MBRenderWin *w, int idx) {
+  ensure_ad_tex(w);
+  if (ad_rb_uses_shared_tex()) {
+    MTLTextureDescriptor *rtd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                   width:MB_ADAPTIVE_MAX
+                                                                                  height:2
+                                                                               mipmapped:NO];
+    rtd.usage = MTLTextureUsageRenderTarget;
+    rtd.storageMode = MTLStorageModeShared;
+    w->ad_rb_tex[idx] = mb_new_tex(rtd);
+  } else {
+    w->ad_rb[idx] = mb_new_buf(MB_ADAPTIVE_MAX * 4 * 2, MTLResourceStorageModeShared);
+  }
+  w->ad_rb_cur = idx;
+  w->ad_rb_cur_tok = ad_rb_take(ad_rb_busy_slot(w, idx));
+  w->ad_track_mask = 1;
+}
+
+// (commits `cb` and waits for its handlers: one added last runs after those added before it)
+static void ad_rb_test_complete(id<MTLCommandBuffer> cb) {
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  [cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
+    (void)b;
+    dispatch_semaphore_signal(done);
+  }];
+  [cb commit];
+  CHECK(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC)) == 0);
+}
+
+static void test_ad_rb_stale_completion(void) {
+  int f0 = failed;
+  const int wid = 2, idx = 1;
+  MBRenderWin *w = &render_wins[wid];
+  atomic_uint *busy = ad_rb_busy_slot(w, idx);
+  // 1. the old window's read back encoded, its command buffer held
+  ad_rb_test_arm(w, idx);
+  unsigned old_tok = atomic_load(busy);
+  CHECK(old_tok != 0);
+  id<MTLCommandBuffer> old_cb = [queue commandBuffer];
+  ad_rb_finish(old_cb, nil, w, 7);
+  CHECK(w->ad_rb_cur == -1 && atomic_load(busy) == old_tok);
+  uint64_t old_serial = w->ad_frame_serial = 40;
+  // 2. let go of, the slot given to a new window that takes the same ring slot; its frames' serials go on
+  mb_render_forget(wid);
+  CHECK(atomic_load(busy) == 0);
+  CHECK(w->ad_frame_serial == old_serial);
+  ad_rb_test_arm(w, idx);
+  unsigned new_tok = atomic_load(busy);
+  CHECK(new_tok != 0 && new_tok != old_tok);
+  // 3. the old read back completes: the new window's ring slot still busy, no serial of its slots written
+  ad_rb_test_complete(old_cb);
+  CHECK(atomic_load(busy) == new_tok);
+  for (int s = 0; s < MB_ADAPTIVE_MAX; s++) CHECK(atomic_load(&ad_conv(w)[s]) == 0);
+  // 4. glass_free's reset (ad_forget_locked) while the new window's read back is in flight leaves the ring slot to
+  // its handler, which gives it back as its command buffer completes
+  id<MTLCommandBuffer> new_cb = [queue commandBuffer];
+  ad_rb_finish(new_cb, nil, w, ++w->ad_frame_serial);
+  os_unfair_lock_lock(&present_mu);
+  ad_forget_locked(w);
+  os_unfair_lock_unlock(&present_mu);
+  CHECK(atomic_load(busy) == new_tok);
+  ad_rb_test_complete(new_cb);
+  CHECK(atomic_load(busy) == 0);
+  // 5. a read back given up before it is encoded (no command buffer) gives back its own ring slot at once
+  ad_rb_test_arm(w, idx);
+  CHECK(atomic_load(busy) != 0);
+  ad_rb_finish(nil, nil, w, ++w->ad_frame_serial);
+  CHECK(atomic_load(busy) == 0 && w->ad_rb_cur == -1);
+  // 6. a token no longer held gives back nothing (iv_metal's degraded and never enqueued paths give theirs so too)
+  unsigned a = ad_rb_take(busy);
+  unsigned b = ad_rb_take(busy);
+  ad_rb_give(busy, a);
+  CHECK(atomic_load(busy) == b);
+  ad_rb_give(busy, b);
+  CHECK(atomic_load(busy) == 0);
+  mb_render_forget(wid);
+  if (failed == f0) printf("apple_render_batch_test: ad_rb_stale_completion ok\n");
 }
 
 static int settle_run(int readback, int ramp, int frames, uint8_t **px, int *settling, int *w, int *h) {
@@ -4635,6 +4720,7 @@ int main(void) {
       test_forget_busy_queue(layer, layer2);
       test_forget_stale_job(layer, layer2);
     }
+    test_ad_rb_stale_completion();
     test_ad_converge();
     test_backdrop_back();
     test_ad_settle_by_value(layer);
