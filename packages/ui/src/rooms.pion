@@ -274,8 +274,8 @@ fn rooms_parted(boxes : Array[(Double, Double, Double, Double)], cuts : Array[(D
 /// another and within it is pressed there first and as far round it as
 /// its room reaches, no neighbour the two parting the room between them, nor drawn over each other; where two rooms
 /// meet the nearer has it; what a press lands in cuts what reaches past it, whatever holds what in the tree (a check
-/// measures what a device does). A column's edge has no room to
-/// measure, pressed only where it is drawn (Tree::pressed_as_drawn), as the old view's (as_drawn). One that answers a
+/// measures what a device does). A column's edge and a scrollbar thumb already include their grab
+/// padding and need no extra room (Tree::pressed_as_drawn). One that answers a
 /// hold alone is measured by what a finger held there holds (Tree::hold_at). What a layer presented over all else
 /// covers (a hover card open under its trigger, a tip: View::over_all) is that layer's, no room what is under it lacks,
 /// as what a modal layer covers is not checked; what is in that layer is held to it as anything.

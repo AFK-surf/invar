@@ -299,10 +299,15 @@ pub fn Tree::over_all_of(self : Tree, id : NodeId) -> Int {
 }
 
 ///|
-/// Whether node `id` of the tree is pressed only where it is drawn (a column's edge: Node::as_drawn): what the hit test
-/// reaches from round it (Tree::near_said) and the room rules measure (ui's tree_room_faults) ask it alike.
+/// A resize edge or a scrollbar thumb is pressed only in its own box. The thumb already includes its grab padding.
+/// The hit test (Tree::near_said) and the room checks (ui's tree_room_faults) agree on these boxes.
 pub fn Tree::pressed_as_drawn(self : Tree, id : NodeId) -> Bool {
-  self.alive_id(id) && self.nodes[id.at].as_drawn()
+  self.alive_id(id) && self.pressed_as_drawn_at(self.nodes[id.at], id)
+}
+
+///|
+fn Tree::pressed_as_drawn_at(self : Tree, n : Node, id : NodeId) -> Bool {
+  n.as_drawn() || (!self.thumbs.is_empty() && self.is_thumb(id))
 }
 
 ///|
@@ -310,7 +315,7 @@ pub fn Tree::pressed_as_drawn(self : Tree, id : NodeId) -> Bool {
 /// there: kept in `out` (its place `order` in the walk) where it may be reached from round it, a press's room (`least`
 /// across) away at most. One that does something pressed or held as its own (View::on_press; View::on_drag, not one
 /// taking over holds), drawn smaller than its room, taking presses now; not one only pointed at (View::points), nor
-/// one pressed only where it is drawn: a column's edge (Node::as_drawn), one saying where it takes a finger
+/// one pressed only where it is drawn: a column's edge (Node::as_drawn), a scrollbar thumb, one saying where it takes a finger
 /// (View::takes), one hosting an old view (whose own are its). Only arithmetic on what the walk gives it, but for one that near.
 // the target made only for one kept (asked of every pressable node the walk passes, far from the point)
 fn Tree::near_said_at(self : Tree, n : Node, id : NodeId, cw : Double, ch : Double, cx : Double, cy : Double, s : Double, x : Double, y : Double, least : Double, order : Int, out : Array[Near]) -> Unit {
@@ -326,7 +331,7 @@ fn Tree::near_said_at(self : Tree, n : Node, id : NodeId, cw : Double, ch : Doub
   if x < x0 - least || x >= x1 + least || y < y0 - least || y >= y1 + least || !press_small(x0, y0, x1, y1, least) {
     return
   }
-  if n.hosted() || n.interact.input.extra.takes is Some(_) || n.as_drawn() {
+  if n.hosted() || n.interact.input.extra.takes is Some(_) || self.pressed_as_drawn_at(n, id) {
     return
   }
   if self.pressless_at(id.at) {
