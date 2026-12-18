@@ -457,7 +457,7 @@ test "list rows: no shift said over what it cannot carry" {
   }
 }
 
-test "list rows: Float32 drift and a moving hard edge on a pixel's centre refuse the shift at 1x, 2x and 3x" {
+test "list rows: Float32 drift refuses the shift at 1x, 2x and 3x, a moving square clip on a pixel's centre does not" {
   for scale in [1.0, 2.0, 3.0] {
     // (a step that is not whole pixels)
     let d = lr_eight(scale~)
@@ -480,7 +480,8 @@ test "list rows: Float32 drift and a moving hard edge on a pixel's centre refuse
     let m = lr_list(e, 101, lr_at(lr_ids(9, 9), gap=step))
     let _ = lr_next(e, lr_frame([(101, m, 0.0, -1234567.0, 0.0, 400.0)]), scale~)
     debug_assert(e.shift() is None, "Float32 drift at " + scale.to_string())
-    // (a clip's edge moving with the rows on a pixel's centre)
+    // (a clip's edge moving with the rows on a pixel's centre: the hosts compare the pixel's middle with its 64th, the
+    // same one in each frame)
     let f = Damage::new()
     for id in lr_ids(10, 8) {
       let r = lr_row(60.0, 0.5)
@@ -492,7 +493,7 @@ test "list rows: Float32 drift and a moving hard edge on a pixel's centre refuse
     lr_rows(f, [9])
     let m = lr_list(f, 101, lr_at(lr_ids(9, 9)))
     let _ = lr_next(f, lr_frame([(101, m, 0.0, 0.0, 0.0, 400.0)]), scale~)
-    debug_assert(f.shift() is None, "a hard edge on a pixel's centre at " + scale.to_string())
+    debug_assert(f.shift() is Some(_), "a square clip on a pixel's centre at " + scale.to_string())
     // (and whole pixels at each, as the rows move a row's height)
     let g = lr_eight(scale~)
     lr_rows(g, [9])

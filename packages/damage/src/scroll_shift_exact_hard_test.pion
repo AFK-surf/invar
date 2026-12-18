@@ -1,5 +1,6 @@
-// Square clip edges inside the 0.05 px band: the division bound (shift_clip_edge_exact) against every host's
-// `(k + 0.5) / u_scale < clip` discard, on whole pixel moves at 1, 2, 2.75, 3, 3.25 and 3.5.
+// Square clip edges inside the 0.05 px band, on whole pixel moves at 1, 2, 2.75, 3, 3.25 and 3.5: the hosts discard
+// pixel k where `k + 0.5 < qpx(clip)` (`>` on the far side), qpx the edge in pixels quantized to a 64th (shift_q64)
+// wherever they quantize it, `clip * u_scale` elsewhere, where the division bound (shift_clip_edge_exact) still holds.
 
 let seh_scales : Array[Double] = [1.0, 2.0, 2.75, 3.0, 3.25, 3.5]
 
@@ -9,9 +10,9 @@ fn seh_check(ok : Bool, msg : String) -> Unit {
 
 // A square clip edge moved from `old_f` to `new_f` by `pixels`, as shift_fits_scalars asks it (`clip`) or as a glyph's
 // quad edge is asked (span_shift: not `clip`).
-fn seh_fits(old_f : Float, new_f : Float, scale : Double, pixels : Double, clip~ : Bool = true) -> Bool {
+fn seh_fits(old_f : Float, new_f : Float, scale : Double, pixels : Double, clip~ : Bool = true, round~ : Bool = false) -> Bool {
   let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
-  shift_coord_fits(f0, old_f, new_f, pixels / scale, pixels, scale, exact, true, clip=clip)
+  shift_coord_fits(f0, old_f, new_f, pixels / scale, pixels, scale, exact, true, clip=clip && !round, round~)
 }
 
 // The Float32 point nearest `px` pixels at `scale`.
@@ -29,13 +30,23 @@ fn seh_ulp(q : Double) -> Double {
   (Float::from_bits(f.reinterpret_as_int() + 1).to_double() - f.to_double()).abs()
 }
 
-// Whether a host keeps pixel `j` against left edge `c` at `scale`, for any quotient within 2.5 ulp of
-// (j + 0.5) / scale: 1 kept, 0 discarded, -1 either.
-fn seh_kept(j : Int, c : Float, scale : Double) -> Int {
-  let q = (j.to_double() + 0.5) / scale
-  let err = 2.5 * seh_ulp(q) + q.abs() * 1.0e-15
-  let cc = c.to_double()
-  if q + err < cc { 0 } else if q - err >= cc { 1 } else { -1 }
+// Whether a host keeps pixel `j` against edge `c` at `scale` (`far`: a right or bottom edge), whichever way it rounds
+// `floor(c * u_scale * 64 + 0.5) / 64`: as written in Float32, its product kept whole, or all of it fused (1 kept, 0
+// discarded, -1 the ways disagree).
+fn seh_kept(j : Int, c : Float, scale : Double, far~ : Bool = false) -> Int {
+  let sf = scale.to_float()
+  let p = c * sf
+  let mid = j.to_double() + 0.5
+  let mut kept = -2
+  for q in [
+    (p * 64.0f + 0.5f).to_double().floor(),
+    (p.to_double() * 64.0 + 0.5).to_float().to_double().floor(),
+    (c.to_double() * sf.to_double() * 64.0 + 0.5).to_float().to_double().floor(),
+  ] {
+    let k = if far { if mid > q / 64.0 { 0 } else { 1 } } else if mid < q / 64.0 { 0 } else { 1 }
+    if kept == -2 { kept = k } else if kept != k { return -1 }
+  }
+  kept
 }
 
 test "scroll_shift exact hard: edges within the 0.05 px band but clear of the division bound shift" {
@@ -49,11 +60,16 @@ test "scroll_shift exact hard: edges within the 0.05 px band but clear of the di
           let new_f = (old_f.to_double() + p / scale).to_float()
           let a = old_f.to_double() * scale
           let b = new_f.to_double() * scale
+          let msg = "scale=\{scale} k=\{k} d=\{d} p=\{p}"
+          // (a 64th not every host takes alike: within the band, the edge keeps the band)
+          if shift_q64(old_f, scale) == shift_q64_split || shift_q64(new_f, scale) == shift_q64_split {
+            seh_check((a - a.floor() - 0.5).abs() > 0.05 || !seh_fits(old_f, new_f, scale, p), "split 64th keeps the band: " + msg)
+            continue
+          }
           // (Float32 rounding of the points may leave the edge on the other side of a middle or nearer it)
           if (b + 0.5).floor() - (a + 0.5).floor() != p { continue }
           let room = dmin((a - a.floor() - 0.5).abs() / (a.abs() + 1.0), (b - b.floor() - 0.5).abs() / (b.abs() + 1.0))
           if room <= 2.0 * shift_div_slack { continue }
-          let msg = "scale=\{scale} k=\{k} d=\{d} p=\{p}"
           seh_check(seh_fits(old_f, new_f, scale, p), "square clip edge clear of the bound must shift: " + msg)
           // A glyph's or a tile's quad edge (span_shift) keeps the 0.05 px band: rasterizer snapping, not a division.
           seh_check(!seh_fits(old_f, new_f, scale, p, clip=false), "quad edge inside the band must not shift: " + msg)
@@ -63,40 +79,100 @@ test "scroll_shift exact hard: edges within the 0.05 px band but clear of the di
   }
 }
 
-test "scroll_shift exact hard: edges on a middle, within 8 ulp of it, or past the bound reject" {
+test "scroll_shift exact hard: quantized edges on a middle or within 8 ulp of it shift where the 64ths move with it" {
+  let mut on_middle = 0
   for scale in seh_scales {
     for k in [-1677, -769, -1, 0, 11, 16, 423, 2499] {
       for p in [1.0, 3.0, 13.0, -13.0, 40.0] {
         let mid_old = seh_at(k.to_double() + 0.5, scale)
         let mid_new = seh_at(k.to_double() + 0.5 + p, scale)
-        // (8 ulp of the point is at most half the bound: 16 x 2^-23 of |x| + 1 pixels)
         for n in [0, 1, -1, 2, -2, 4, -4, 8, -8] {
           let old_f = seh_step(mid_old, n)
           for e in [0, 1, -1, n] {
             let new_f = seh_step(mid_new, e)
-            seh_check(!seh_fits(old_f, new_f, scale, p), "scale=\{scale} k=\{k} p=\{p} ulp=\{n},\{e} must reject")
+            let qa = shift_q64(old_f, scale)
+            let qb = shift_q64(new_f, scale)
+            seh_check(shift_q64_said(qa) && shift_q64_said(qb), "scale=\{scale} k=\{k}: a point this near a middle is quantized")
+            let msg = "scale=\{scale} k=\{k} p=\{p} ulp=\{n},\{e}"
+            // (8 ulp of these points is far under a 128th of a pixel: each lands on the middle's own 64th)
+            seh_check(qa == 64.0 * k.to_double() + 32.0 && qb == qa + 64.0 * p, msg + " lands on the middle")
+            seh_check(seh_fits(old_f, new_f, scale, p), msg + " must shift")
+            seh_check(seh_fits(old_f, new_f, scale, p, round=true), msg + " (rounded) must shift")
+            on_middle += 1
           }
         }
       }
     }
   }
-  // Equal Float32 products, an exact Double shift and the rounding rule all hold, yet a correctly rounded quotient
-  // discards pixel 11 at 3.5384617 and keeps pixel 24 at 7.5384617.
+  seh_check(on_middle > 8000, "edges on middles: \{on_middle}")
+  // Equal Float32 products and an exact Double shift, yet a correctly rounded quotient `(k + 0.5) / u_scale` discarded
+  // pixel 11 at 3.5384617 and kept pixel 24 at 7.5384617; quantized, both edges lie on their middles' 64ths.
   let old_f = Float::from_bits(0x40627628)
   let new_f = Float::from_bits(0x40f13b14)
-  let sf = 3.25f
-  seh_check((old_f * sf).to_double() + 13.0 == (new_f * sf).to_double(), "equal Float32 products")
-  seh_check(old_f.to_double() * 3.25 + 13.0 == new_f.to_double() * 3.25, "exact Double shift")
-  seh_check((11.5f / sf) < old_f && !(24.5f / sf < new_f), "pixel 11 cut, pixel 24 kept")
-  seh_check(!seh_fits(old_f, new_f, 3.25, 13.0), "3.25 counterexample must reject")
-  seh_check(!seh_fits(new_f, old_f, 3.25, -13.0), "3.25 counterexample reversed must reject")
+  seh_check(shift_q64(old_f, 3.25) == 736.0 && shift_q64(new_f, 3.25) == 1568.0, "11.5 and 24.5 pixels")
+  seh_check(seh_fits(old_f, new_f, 3.25, 13.0) && seh_fits(new_f, old_f, 3.25, -13.0), "3.25 former counterexample")
   // 0.01 px off a middle, but on the wrong side of the move
   seh_check(!seh_fits(seh_at(423.51, 3.25), seh_at(435.49, 3.25), 3.25, 13.0), "12 px for 13 must reject")
-  // A scale the hosts cannot hold in Float32 never uses the bound
-  let odd = 3.077
-  seh_check(!seh_fits(seh_at(423.51, odd), seh_at(436.51, odd), odd, 13.0), "non-Float32 scale must reject")
-  // Far out the bound passes the band: 0.01 px at 2^22 px
+  // On a middle, then a 128th of a pixel before the next: pixel 436 kept against a far edge at 436 + 31 / 64, not 423
+  let a = Float::from_double((423.5 - 1.0 / 256.0) / 3.25)
+  let b = Float::from_double((436.5 - 3.0 / 256.0) / 3.25)
+  seh_check(shift_q64(a, 3.25) == 27104.0 && shift_q64(b, 3.25) == 27935.0, "a 64th across")
+  seh_check(!seh_fits(a, b, 3.25, 13.0), "square edge crossing a 128th at a middle must reject")
+  seh_check(!seh_fits(a, b, 3.25, 13.0, round=true), "rounded edge a 64th off must reject")
+  // Far out the hosts leave it unquantized, and the bound passes the band: 0.01 px at 2^22 px
+  seh_check(shift_q64(seh_at(4194304.51, 1.0), 1.0) == shift_q64_none, "far edge unquantized")
   seh_check(!seh_fits(seh_at(4194304.51, 1.0), seh_at(4194317.51, 1.0), 1.0, 13.0), "far edge must reject")
+  seh_check(!seh_fits(seh_at(4194304.51, 1.0), seh_at(4194317.51, 1.0), 1.0, 13.0, round=true), "far rounded edge must reject")
+}
+
+test "scroll_shift exact hard: shift_q64 quantizes as every host rounds it, or not at all" {
+  // a 64th of a pixel past each point; the ±1e9 bounds of a side with no clip never quantized
+  seh_check(shift_q64(100.0f, 3.25) == 20800.0 && shift_q64(-100.0f, 3.25) == -20800.0, "whole points")
+  seh_check(shift_q64(1.0e9f, 3.25) == shift_q64_none && shift_q64(-1.0e9f, 1.0) == shift_q64_none, "no-clip bounds")
+  seh_check(shift_q64(61540.0f, 3.25) == shift_q64_none, "past 200000 px")
+  seh_check(shift_q64(1.0f, 2.0e4) == shift_q64_none && shift_q64(1.0f, 5.0e-4) == shift_q64_none, "scale out of range")
+  seh_check(shift_q64(Float::from_bits(0x7fc00000), 2.0) == shift_q64_none, "NaN")
+  // A product rounded in Float32 near a half 64th (fused or not, a host may take either 64th) is left unsaid; one a
+  // 64th of a 64th off it is said, and an exact product on it is the same 64th to the bit however a host fuses it.
+  let half = 5.0 + 1.0 / 128.0
+  seh_check(shift_q64(half.to_float(), 1.0) == 321.0, "an exact half 64th")
+  let sf = 3.25f
+  let mut near = 0
+  for n in [-3, -2, -1, 0, 1, 2, 3] {
+    let c = seh_step(Float::from_double((423.5 + 1.0 / 128.0) / 3.25), n)
+    let e = c.to_double() * 3.25 * 64.0
+    if (c * sf).to_double() * 64.0 != e && (e - e.floor() - 0.5).abs() <= 1.0e-3 + (e.abs() + 0.5) * 1.1920928955078125e-7 {
+      seh_check(shift_q64(c, 3.25) == shift_q64_split, "a rounded product within the band of a half 64th: \{n}")
+      near += 1
+    }
+  }
+  seh_check(near >= 2, "rounded products near a half 64th: \{near}")
+  seh_check(shift_q64(Float::from_double((423.5 + 1.0 / 128.0 + 1.0 / 4096.0) / 3.25), 3.25) == 27105.0, "past the band")
+  seh_check(shift_q64(Float::from_double((423.5 + 1.0 / 128.0 - 1.0 / 4096.0) / 3.25), 3.25) == 27104.0, "before the band")
+  // 3.25: 0x40627628 * 3.25 is 11.5000005 px in Float32; its 64ths agree each way
+  seh_check(shift_q64(Float::from_bits(0x40627628), 3.25) == 736.0, "11.5000005 px")
+  // Where the as-written Float32 sum rounds the half away (|x| at 2^23 64ths and past), the ways disagree
+  seh_check(shift_q64(Float::from_double(131073.0 + 1.0 / 64.0), 1.0) == shift_q64_split, "odd 64ths at 2^23")
+  seh_check(shift_q64(Float::from_double(131073.0 + 1.0 / 32.0), 1.0) == 8388674.0, "even 64ths at 2^23")
+  let mut said = 0
+  for scale in seh_scales {
+    let mut k = -50000
+    while k < 50000 {
+      for n in [0, 1, -1, 7, -7, 300, -300] {
+        let c = seh_step(seh_at(k.to_double() * 0.37 + 0.123, scale), n)
+        let q = shift_q64(c, scale)
+        if !shift_q64_said(q) { continue }
+        said += 1
+        let sf = scale.to_float()
+        let p = c * sf
+        seh_check((p * 64.0f + 0.5f).to_double().floor() == q, "as written at \{scale}")
+        seh_check((p.to_double() * 64.0 + 0.5).to_float().to_double().floor() == q, "product kept at \{scale}")
+        seh_check((c.to_double() * sf.to_double() * 64.0 + 0.5).to_float().to_double().floor() == q, "fused at \{scale}")
+      }
+      k += 97
+    }
+  }
+  seh_check(said > 30000, "said \{said}")
 }
 
 test "scroll_shift exact hard: non-finite edges and products never shift" {
@@ -113,7 +189,7 @@ test "scroll_shift exact hard: non-finite edges and products never shift" {
   }
 }
 
-test "scroll_shift exact hard: accepted edges keep the same pixels under any quotient within 2.5 ulp" {
+test "scroll_shift exact hard: accepted edges keep the same pixels however the hosts round their 64ths" {
   let mut accepted = 0
   let mut in_band = 0
   for scale in seh_scales {
@@ -132,9 +208,11 @@ test "scroll_shift exact hard: accepted edges keep the same pixels under any quo
             if (a - a.floor() - 0.5).abs() <= 0.05 { in_band += 1 }
             let mut j = k - 2
             while j <= k + 2 {
-              let u = seh_kept(j, old_f, scale)
-              let v = seh_kept(j + p, new_f, scale)
-              seh_check(u >= 0 && u == v, "scale=\{scale} k=\{k} ulp=\{n} p=\{p} e=\{e} pixel \{j}: \{u} vs \{v}")
+              for far in [false, true] {
+                let u = seh_kept(j, old_f, scale, far~)
+                let v = seh_kept(j + p, new_f, scale, far~)
+                seh_check(u >= 0 && u == v, "scale=\{scale} k=\{k} ulp=\{n} p=\{p} e=\{e} far=\{far} pixel \{j}: \{u} vs \{v}")
+              }
               j += 1
             }
           }
@@ -164,15 +242,18 @@ fn seh_row_shift(scale : Double, k : Int, off : Double, px : Double) -> Bool {
   d.shift() is Some(_)
 }
 
-test "scroll_shift exact hard: a moving square clip 0.01 px off a middle shifts at 3.25, one on it does not" {
+test "scroll_shift exact hard: a moving square clip 0.01 px off a middle or on it shifts at 3.25" {
   // 423.5 px at 3.25 is 130.31 pt; the header moves up 39 px (12 pt)
   seh_check(seh_row_shift(3.25, 423, 0.06, 39.0), "control: outside the band shifts")
   seh_check(seh_row_shift(3.25, 423, 0.01, 39.0), "0.01 px below the band edge shifts")
   seh_check(seh_row_shift(3.25, 423, -0.01, 39.0), "0.01 px above the middle shifts")
   seh_check(seh_row_shift(3.0, 390, 0.01, 36.0), "3x: 0.01 px off a middle shifts")
   seh_check(seh_row_shift(2.75, 357, -0.002, 33.0), "2.75x: 0.002 px off a middle shifts")
-  seh_check(!seh_row_shift(3.25, 423, 0.0, 39.0), "on the middle never shifts")
-  seh_check(!seh_row_shift(3.0, 390, 0.0, 36.0), "3x on the middle never shifts")
+  // (quantized, an edge on a middle keeps that pixel in both frames)
+  seh_check(seh_row_shift(3.25, 423, 0.0, 39.0), "on the middle shifts")
+  seh_check(seh_row_shift(3.0, 390, 0.0, 36.0), "3x on the middle shifts")
+  // a header 1/1024 pt off whole pixels at 1x moves the edge across a 128th: not by the pixels the row moves
+  seh_check(!seh_row_shift(1.0, 423, 0.0, 39.0 + 1.0 / 1024.0), "a 128th across never shifts")
 }
 
 // One loose unit of a span (a box, or `kind` 1 a glyph) at `y` points with its square clip's top at `clip_y0`, moved up
@@ -201,15 +282,17 @@ fn seh_span_fits(scale : Double, y : Double, clip_y0 : Double, px : Double, kind
   span_loose_fits(prev, 0, inst, 0, clean, 0.0, d, 0.0, -px, scale, exact, ShiftKeep::new())
 }
 
-test "scroll_shift exact hard: a span unit's square clip 0.01 px off a middle shifts at 3.25, a rounded clip or glyph edge there does not" {
+test "scroll_shift exact hard: a span unit's square or rounded clip 0.01 px off a middle or on it shifts at 3.25, a glyph edge there does not" {
   // 100 pt = 325 px; the clip's top 0.01 px off pixel 423's middle; moved up 39 px (12 pt)
   let off = seh_at(423.51, 3.25).to_double()
   let on = seh_at(423.5, 3.25).to_double()
   seh_check(seh_span_fits(3.25, 100.0, seh_at(423.56, 3.25).to_double(), 39.0), "control: outside the band shifts")
   seh_check(seh_span_fits(3.25, 100.0, off, 39.0), "square clip 0.01 px off a middle shifts")
   seh_check(seh_span_fits(3.25, 100.0, seh_at(423.49, 3.25).to_double(), 39.0), "square clip 0.01 px before a middle shifts")
-  seh_check(!seh_span_fits(3.25, 100.0, on, 39.0), "square clip on a middle never shifts")
-  seh_check(!seh_span_fits(3.25, 100.0, off, 39.0, rounded=true), "rounded clip (60) 0.01 px off a middle keeps the band")
+  seh_check(seh_span_fits(3.25, 100.0, on, 39.0), "square clip on a middle shifts")
+  seh_check(seh_span_fits(3.25, 100.0, off, 39.0, rounded=true), "rounded clip (60) 0.01 px off a middle shifts")
+  seh_check(seh_span_fits(3.25, 100.0, seh_at(423.5454, 3.25).to_double(), 39.0, rounded=true), "rounded clip (60) at .5454 shifts")
+  seh_check(seh_span_fits(3.25, 100.0, on, 39.0, rounded=true), "rounded clip (60) on a middle shifts")
   seh_check(seh_span_fits(3.25, 100.0, seh_at(423.56, 3.25).to_double(), 39.0, rounded=true), "control: rounded clip outside the band shifts")
   // a glyph whose top is 0.01 px off a middle: its quad's edge keeps the band
   seh_check(!seh_span_fits(3.25, off, 200.0, 39.0, kind=1), "glyph edge 0.01 px off a middle keeps the band")
@@ -223,4 +306,154 @@ test "scroll_shift exact hard: scales and edges outside normal Float32 range nev
   seh_check(!shift_clip_edge_exact(Float::from_bits(1), Float::from_bits(2), 1.0, 0.0), "subnormal edges")
   seh_check(!shift_clip_edge_exact(Float::from_double(1.0e16), Float::from_double(1.0e16), 1.0, 0.0), "huge edges")
   seh_check(shift_clip_edge_exact(seh_at(423.51, 3.25), (seh_at(423.51, 3.25).to_double() + 4.0).to_float(), 3.25, 13.0), "control")
+}
+
+// A framed picture (kind 4, pad.z set) at `y` points with its rounded clip's top at `clip_y`, as the hosts see it.
+fn seh_framed(y : Double, clip_y : Double) -> FixedArray[Float] {
+  let a = FixedArray::make(inst_size, f0)
+  a[0] = 10.0f
+  a[1] = y.to_float()
+  a[2] = 100.0f
+  a[3] = 50.0f
+  a[5] = 4.0f
+  a[22] = 1.0f
+  for j in 0..<4 { a[24 + j] = 8.0f }
+  a[60] = 10.0f
+  a[61] = clip_y.to_float()
+  a[62] = 110.0f
+  a[63] = (y + 50.0).to_float()
+  a
+}
+
+test "scroll_shift exact hard: a framed picture's edge flag is asked of both frames in the hosts' 64ths" {
+  // (its clip's top a 512th of a point above its own: the same 64th at 3.25, so inside; a 128th above: outside)
+  seh_check(span_pic_inside(seh_framed(100.0, 100.0), 0, 3.25), "flush clip inside")
+  seh_check(span_pic_inside(seh_framed(104.0, 104.0 - 1.0 / 512.0), 0, 3.25), "a 512th above, the same 64th: inside")
+  seh_check(!span_pic_inside(seh_framed(104.0, 104.0 - 1.0 / 128.0), 0, 3.25), "a 128th above: outside")
+  let clean = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  let exact = false
+  let a = seh_framed(100.0, 100.0)
+  let ok = seh_framed(104.0, 104.0 - 1.0 / 512.0)
+  let flipped = seh_framed(104.0, 104.0 - 1.0 / 128.0)
+  for b in [ok, flipped] {
+    for j in 16..<20 { a[j] = if j < 18 { -1.0e9f } else { 1.0e9f } }
+    for j in 16..<20 { b[j] = if j < 18 { -1.0e9f } else { 1.0e9f } }
+  }
+  seh_check(span_loose_fits(a, 0, ok, 0, clean, 0.0, 4.0, 0.0, 13.0, 3.25, exact, ShiftKeep::new()), "the flag alike: fits")
+  seh_check(!span_loose_fits(a, 0, flipped, 0, clean, 0.0, 4.0, 0.0, 13.0, 3.25, exact, ShiftKeep::new()), "the flag flipped: never")
+  // (a framed picture's origin an ulp off its 64th's move fits; a 64th off does not)
+  let drift = seh_framed(104.0, 104.0)
+  drift[1] = seh_step(104.0f, 1)
+  drift[61] = drift[1]
+  for j in 16..<20 { drift[j] = if j < 18 { -1.0e9f } else { 1.0e9f } }
+  seh_check(span_loose_fits(a, 0, drift, 0, clean, 0.0, 4.0, 0.0, 13.0, 3.25, exact, ShiftKeep::new()), "an ulp of drift fits")
+}
+
+// A row (header 124) holding one still picture (kind 4) at `y` points in it, or with `reveal` a box cut by a rounded
+// exclusion revealed by a soft circle (`ors` its smoothness) whose clip moves with the row; its header moved from 0
+// to `to` points at `scale`.
+fn seh_group_pic_shift(scale : Double, y : Float, to : Double, reveal~ : Bool = false, ors~ : Float = -0.25f, fixed~ : Bool = false) -> Bool {
+  let d = Damage::new()
+  let row = FixedArray::make(inst_size, f0)
+  ss_rect(row, 0, 10.0, y.to_double(), 65.0, 60.0)
+  row[1] = y
+  row[16] = -1.0e9f
+  row[17] = -1.0e9f
+  row[18] = 1.0e9f
+  row[19] = 1.0e9f
+  let mut moves = 0
+  if fixed {
+    // (a picture moving under a rounded exclusion left where it is: the window's 0, 0, 400, 600, its middle 200, 300)
+    row[5] = 4.0f
+    row[42] = 400.0f
+    row[43] = 600.0f
+    for j in 0..<4 { row[44 + j] = -8.0f }
+    row[48] = ors
+  } else if reveal {
+    row[40] = 10.0f
+    row[41] = y
+    row[42] = 75.0f
+    row[43] = y + 60.0f
+    for j in 0..<4 { row[44 + j] = -8.0f }
+    row[48] = ors
+    moves = (2 | 8) * 16
+  } else {
+    row[5] = 4.0f
+  }
+  d.group_set(124, row, 1, moves=FixedArray::make(1, moves))
+  let f = FixedArray::make(64, f0)
+  ss_head(f, 0, 124, 1, 0.0, 0.0, 0.0, 0.0, 400.0, 600.0)
+  let _ = d.next(f, 1, 400.0, 600.0, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  f[1] = to.to_float()
+  let _ = d.next(f, 1, 400.0, 600.0, scale, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
+  d.shift() is Some(_)
+}
+
+// The same picture (or `reveal` box) as one loose unit of a span, moved from `y` by `to` points.
+fn seh_loose_pic_fits(scale : Double, y : Float, to : Double, reveal~ : Bool = false, ors~ : Float = -0.25f, fixed~ : Bool = false) -> Bool {
+  let prev = FixedArray::make(inst_size, f0)
+  let inst = FixedArray::make(inst_size, f0)
+  for a in [prev, inst] {
+    let at = if physical_equal(a, inst) { y + to.to_float() } else { y }
+    ss_rect(a, 0, 10.0, at.to_double(), 65.0, 60.0)
+    a[1] = at
+    a[16] = -1.0e9f
+    a[17] = -1.0e9f
+    a[18] = 1.0e9f
+    a[19] = 1.0e9f
+    if fixed {
+      a[5] = 4.0f
+      a[42] = 400.0f
+      a[43] = 600.0f
+      for j in 0..<4 { a[44 + j] = -8.0f }
+      a[48] = ors
+    } else if reveal {
+      a[40] = 10.0f
+      a[41] = at
+      a[42] = 75.0f
+      a[43] = at + 60.0f
+      for j in 0..<4 { a[44 + j] = -8.0f }
+      a[48] = ors
+    } else {
+      a[5] = 4.0f
+    }
+  }
+  let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+  let clean = Rect::{ x0: 0.0, y0: 0.0, x1: 400.0, y1: 600.0 }
+  span_loose_fits(prev, 0, inst, 0, clean, 0.0, to, 0.0, to * scale, scale, exact, ShiftKeep::new())
+}
+
+test "scroll_shift exact hard: a still picture's origin moves by the pixels in the hosts' 64ths, in a group and loose" {
+  // 28.031248 pt at 3.25 is 91.1015549 px: quantized 91.09375; 4 pt further, 104.1015625 px: quantized 104.109375,
+  // 13.015625 px on, though its products moved 13 px as the sample rule reads them
+  let y = 28.031248092651367f
+  seh_check(shift_sample_fits((y * 3.25f).to_double(), ((y + 4.0f) * 3.25f).to_double(), 13.0), "the products alone fit")
+  // (91.1015549 px is 5830.4996 64ths, within a thousandth of a half one: a fusing host may take the next; 104.1015625
+  // px is 6662.5 64ths exactly, every host's 6663)
+  seh_check(shift_q64(y, 3.25) == shift_q64_split, "near a half 64th")
+  seh_check(shift_q64(y + 4.0f, 3.25) == 104.109375 * 64.0, "quantized to 104.109375 px")
+  seh_check(!seh_group_pic_shift(3.25, y, 4.0), "group: the picture's 64ths not moved by the pixels never shift")
+  seh_check(!seh_loose_pic_fits(3.25, y, 4.0), "loose: the picture's 64ths not moved by the pixels never fit")
+  seh_check(seh_group_pic_shift(3.25, 28.0f, 4.0), "control: group, a picture on whole 64ths shifts")
+  seh_check(seh_loose_pic_fits(3.25, 28.0f, 4.0), "control: loose, a picture on whole 64ths fits")
+}
+
+test "scroll_shift exact hard: a rounded exclusion revealed by a dithered soft circle is drawn again, in a group and loose" {
+  seh_check(!seh_group_pic_shift(3.25, 120.0f, 4.0, reveal=true), "group: its dithered band moved never shifts")
+  seh_check(!seh_loose_pic_fits(3.25, 120.0f, 4.0, reveal=true), "loose: its dithered band moved never fits")
+  seh_check(shift_reveal_dithered(FixedArray::make(inst_size, f0), 0) == false, "no exclusion: no dither")
+  seh_check(seh_group_pic_shift(3.25, 120.0f, 4.0, reveal=true, ors=1.0f), "control: group, an exclusion of plain corners shifts")
+  seh_check(seh_loose_pic_fits(3.25, 120.0f, 4.0, reveal=true, ors=1.0f), "control: loose, an exclusion of plain corners fits")
+}
+
+test "scroll_shift exact hard: a rounded exclusion left where it is as what it cuts moves is drawn again, in a group and loose" {
+  // the picture moved 1 px at 3.25 under an exclusion fixed on the window (soft and dithered, or plain)
+  let px = 1.0 / 3.25
+  for ors in [-0.25f, 1.0f] {
+    seh_check(!seh_group_pic_shift(3.25, 120.0f, px, fixed=true, ors~), "group: a fixed exclusion (ors \{ors.to_double()}) never shifts")
+    seh_check(!seh_loose_pic_fits(3.25, 120.0f, px, fixed=true, ors~), "loose: a fixed exclusion (ors \{ors.to_double()}) never fits")
+  }
+  // (control: a plain exclusion moving with the picture still shifts)
+  seh_check(seh_group_pic_shift(3.25, 120.0f, 4.0, reveal=true, ors=1.0f), "control: group, a moving plain exclusion shifts")
+  seh_check(seh_loose_pic_fits(3.25, 120.0f, 4.0, reveal=true, ors=1.0f), "control: loose, a moving plain exclusion fits")
 }

@@ -340,11 +340,13 @@ test "scroll_shift: continuous rounded clip extends compensation band by corner_
 }
 
 test "scroll_shift: moving clip edge with Float32 rounding drift rejects ScrollShift while exact edge accepts" {
-  // 1) Counterexample: row[17] = 120.25000763f + 12.0f rounds to 132.25f in Float32 (crosses 264.5px pixel center)
+  // 1) Counterexample: row[17] = 120.24608612f (240.4921722 px, 31 64ths past pixel 240) + 12.0f rounds to 132.24609375f
+  // in Float32 (264.5 px, on pixel 264's middle: 32 64ths), a 64th more than the 24 px it moves; as a far edge it keeps
+  // pixel 240 and cuts pixel 264. (120.25000763f, 240.5000153 px, lands on its middle's 64th each frame: it shifts.)
   let d1 = Damage::new()
   let row1 = FixedArray::make(64, Float::from_int(0))
   ss_rect(row1, 0, 35.0, 80.0, 65.0, 80.0)
-  row1[17] = 120.25000763
+  row1[17] = 120.24608612060547
   row1[18] = 150.0
   row1[19] = 300.0
   d1.group_set(1, row1, 1, moves=FixedArray::make(1, 2))
@@ -389,7 +391,7 @@ test "scroll_shift: nested antialiased leaf can cross a pixel center" {
   }
 }
 
-test "scroll_shift: moving hard edges, large Float32 drift and glyph sampling changes reject reuse" {
+test "scroll_shift: large Float32 drift and glyph sampling changes reject reuse, a quantized square clip on a middle does not" {
   for scale in [3.0, 3.077] {
     let edge = if scale == 3.0 { 130.5 } else { 500.0 }
     // At 3x only the Double product crosses the exact threshold for
@@ -418,6 +420,9 @@ test "scroll_shift: moving hard edges, large Float32 drift and glyph sampling ch
         let _ = d.next(f, 1, 351.0, 805.0, scale, 1.0, 1.0, 1.0, groups=true, shift_ok=true)
         if y == 10.2 {
           debug_assert(d.shift() is Some(_), "safe coordinate must allow a shift")
+        } else if i == 0 {
+          // (a square clip on a pixel's middle: the hosts compare that middle with its 64th, moved by the pixel)
+          debug_assert(d.shift() is Some(_), "a square clip on a middle at \{scale} shifts")
         } else {
           debug_assert(d.shift() is None, "unsafe coordinate must prevent a shift")
         }
@@ -691,8 +696,9 @@ test "scroll_shift: rotated underlay and one-pixel leaf drift reject a shift, st
   debug_assert(d3.shift() is None, "a 25px leaf displacement for a 24px header shift must be rejected")
 }
 
-test "scroll_shift: 3x moving hard clip on pixel center and moving fade reject ScrollShift while half-point leaf stays allowed" {
-  // 1) 3x moving inner clip y0=130.16666667 (390.5px) and y1=130.83333333 (392.5px) on pixel center reject
+test "scroll_shift: 3x moving fade on pixel center rejects ScrollShift while a quantized square clip there and a half-point leaf stay allowed" {
+  // 1) 3x moving inner clip y0=130.16666667 (390.5px) and y1=130.83333333 (392.5px) on pixel center: each frame's 64th
+  // on that middle, moved by the 36 px, keeps the pixel
   for kind in 0..<2 {
     let d = Damage::new()
     let row = FixedArray::make(64, Float::from_int(0))
@@ -711,7 +717,7 @@ test "scroll_shift: 3x moving hard clip on pixel center and moving fade reject S
     let _ = d.next(f, 1, 100.0, 200.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
     f[1] = -12.0
     let _ = d.next(f, 1, 100.0, 200.0, 3.0, 0.0, 0.0, 0.0, groups=true, shift_ok=true)
-    debug_assert(d.shift() is None, "3x moving hard clip on pixel center must reject ScrollShift")
+    debug_assert(d.shift() is Some(_), "3x moving square clip on pixel center shifts")
   }
 
   // 2) Sub-1pt moving fade (moves=512, top fade len=0.5) on pixel center rejects ScrollShift

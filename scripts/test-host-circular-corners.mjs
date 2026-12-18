@@ -141,7 +141,7 @@ const source = fs.readFileSync(path.join(root, 'web/host.js'), 'utf8');
     const out = [];
     for (let i = 0; i < lines.length; i++) {
       if (!/\bedge = 1\.0\b/.test(lines[i])) continue;
-      const guard = lines.slice(Math.max(0, i - 3), i + 1).join('\n');
+      const guard = lines.slice(Math.max(0, i - 6), i + 1).join('\n');
       if (/max\(max\((?:in\.)?v_rc\.x/.test(guard)) out.push({ line: i + 1, guard });
     }
     return out;
@@ -156,8 +156,17 @@ const source = fs.readFileSync(path.join(root, 'web/host.js'), 'utf8');
     for (const { line, guard } of found) {
       assert.match(guard, want, `${file}:${line}: picture edge must test the rounded clip (rclip)`);
       assert.doesNotMatch(guard, /\b(?:in\.)?v_clip\./, `${file}:${line}: picture edge reads the square clip`);
+      // (axis-aligned, it asks the rounded clip in pixels, quantized as the hosts draw it: damage span_pic_inside)
+      assert.match(guard, /axis_aligned/, `${file}:${line}: picture edge must branch on axis_aligned`);
+      assert.match(guard, /mb_qpx4\((?:in\.)?v_rclip, u_?\.?scale\)\.xy >= (?:in\.)?v_rot\.zw|greaterThanEqual\(mb_qpx4\(v_rclip, u_scale\)\.xy, v_rot\.zw\)/,
+        `${file}:${line}: axis-aligned picture edge must test the quantized rounded clip (mb_qpx4) against its pixel origin`);
+      assert.match(guard, /mb_qpx4\((?:in\.)?v_rclip, u_?\.?scale\)\.zw - (?:in\.)?v_rot\.zw <= size_px|lessThanEqual\(mb_qpx4\(v_rclip, u_scale\)\.zw - v_rot\.zw, size_px\)/,
+        `${file}:${line}: axis-aligned picture edge must test the quantized rounded clip's far edge (zw) within its pixel size`);
     }
   }
+  const qpx = (src) => (src.match(/fn mb_qpx\(c: f32, s: f32\) -> f32|highp float mb_qpx\(highp float c, highp float s\)/g) || []).length;
+  assert.ok(qpx(source) >= 1, 'WebGL2: mb_qpx must be defined');
+  assert.ok(qpx(gpuSource) >= 2, `WebGPU: both shaders must define mb_qpx (found ${qpx(gpuSource)})`);
   assert.match(source, /a_rclip = texelFetch\(u_inst, inst_at \+ ivec2\(15, 0\), 0\);/, 'WebGL2: a_rclip must be texel 15 (floats 60..63)');
   assert.match(source, /flat out vec4 v_rclip;/, 'WebGL2: v_rclip vertex output missing');
   assert.match(source, /flat in vec4 v_rclip;/, 'WebGL2: v_rclip fragment input missing');

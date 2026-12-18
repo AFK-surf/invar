@@ -50,6 +50,10 @@ fn check_plain_group(inst : FixedArray[Float], n : Int, moves : FixedArray[Int])
   check_shift_coords(x.my, y.my)
   check_shift_coords(x.hx, y.hx)
   check_shift_coords(x.hy, y.hy)
+  check_shift_coords(x.rx, y.rx)
+  check_shift_coords(x.ry, y.ry)
+  check_shift_coords(x.qx, y.qx)
+  check_shift_coords(x.qy, y.qy)
 }
 
 test "plain group matches scalar notes across ordered and mixed coordinates" {
@@ -90,7 +94,18 @@ test "plain group matches scalar notes across ordered and mixed coordinates" {
   a[7 * inst_size + 59] = 0.5f
   a[8 * inst_size + 53] = 1.0f
   a[9 * inst_size + 5] = 17.0f
+  a[10 * inst_size + 5] = 4.0f
+  a[11 * inst_size + 5] = 4.0f
+  ms[12] = 16 * 15 | 16384 * 15
+  a[12 * inst_size + 40] = 1.0f
+  a[12 * inst_size + 42] = 30.0f
+  a[12 * inst_size + 24] = 3.0f
+  a[12 * inst_size + 60] = 2.0f
+  a[12 * inst_size + 62] = 29.0f
   check_plain_group(a, n, ms)
+  let q = group_info(a, n, moves=ms).fixed
+  shift_check(q.qx.length() >= 1 && q.qy.length() >= 1, "still pictures' origins noted")
+  shift_check(q.rx.length() >= 1, "moving rounded edges noted")
   shift_check(f_stream_tex_base.to_double() == stream_tex_base, "exact stream threshold")
   for v in [f_stream_tex_base - 0.25f, f_stream_tex_base, f_stream_tex_base + 0.5f, nan] {
     a[20] = v

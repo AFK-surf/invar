@@ -953,8 +953,9 @@ test "span shift: an ambiguous shared clip is checked against each uncut footpri
     let frame = fn(off : Double) {
       let f = SpFrame::new()
       for x in [2.0, 8.0] { let _ = f.put(0, x, 40.0 + off, 4.0, 12.0, 0.2, win) }
-      // (its foot on a pixel's middle at 1x and 3x: no moving edge proves it, only each footprint)
-      let clip = (0.0, 0.0, 380.0, 694.5 + (if scale == 2.0 { 0.0 } else { off }))
+      // (its foot on a pixel's middle at 1x and 3x, then moved a 128th of a point past it: its 64th moved with neither
+      // pixel middle beside it, so no moving edge proves it, only each footprint)
+      let clip = (0.0, 0.0, 380.0, 694.5 + (if scale == 2.0 { 0.0 } else if off == 0.0 { off } else { off + 1.0 / 128.0 }))
       let _ = f.put(0, 18.0, 140.67 + off, 344.0, 459.81, 0.25, clip)
       for h in [48.0, 34.0] {
         let _ = f.put(0, 18.0, 660.0 + off, 344.0, h, 0.5, clip)
@@ -990,6 +991,16 @@ test "span shift: a one-ulp residue cannot be hidden by a large move" {
   a[1] = (1.0 / 3.0).to_float()
   a[65] = (23.0 / 3.0).to_float()
   debug_assert(span_px_shift_exact(a, 0, a, 1, 0.0, 22.0, 3.0), "rounded before subtraction")
+  // (quantized to a 64th by the hosts: an ulp's residue lands on the same 64th, drawn the same to the bit)
   a[1] = Float::from_double(0.3333333730697632)
-  debug_assert(!span_px_shift_exact(a, 0, a, 1, 0.0, 22.0, 3.0), "residual")
+  debug_assert(span_px_shift_exact(a, 0, a, 1, 0.0, 22.0, 3.0), "an ulp within the 64th")
+  // (a 64th across: 1 + 1/64 + 1/256 px)
+  a[1] = Float::from_double((1.0 + 1.0 / 64.0 + 1.0 / 256.0) / 3.0)
+  debug_assert(!span_px_shift_exact(a, 0, a, 1, 0.0, 22.0, 3.0), "a 64th across")
+  // (past 200000 px the hosts leave it unquantized: the Float32 products themselves must move by the pixels)
+  a[1] = 70000.3359375f
+  a[65] = 70007.6640625f
+  debug_assert(span_px_shift_exact(a, 0, a, 1, 0.0, 22.0, 3.0), "unquantized, rounded before subtraction")
+  a[1] = 70000.34375f
+  debug_assert(!span_px_shift_exact(a, 0, a, 1, 0.0, 22.0, 3.0), "unquantized residual")
 }

@@ -240,6 +240,22 @@ static NSString *shader_src = @
 "// (glass_through)\n"
 "struct G { float4 map; float4 uvc; float4 gb; float4 shape[8]; float4 rad[8]; float4 misc; float4 ad_box[16]; float4 ad_meta; };\n"
 "struct VOut { float4 pos [[position]]; float2 rot_cs [[flat]]; float4 color [[flat]]; float2 pq; float4 rect_px [[flat]]; float2 origin_px [[flat]]; uint iid [[flat]]; uint clip_flags [[flat]]; float2 ad [[flat]]; };\n"
+"// A point c in pixels at scale s, quantized to a 64th of one (damage scroll_shift.pion shift_q64): moved whole pixels,\n"
+"// it moves by exactly those, however c rounded in Float32, so a pixel is cut, covered and sampled the same. Left c * s\n"
+"// where 64ths of it would leave Float32's whole numbers (past 200000 px) or s is out of reason (no clip's 1e9 bounds).\n"
+"static float mb_qpx(float c, float s) {\n"
+"  float p = c * s;\n"
+"  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;\n"
+"  return floor(p * 64.0 + 0.5) / 64.0;\n"
+"}\n"
+"static float4 mb_qpx4(float4 c, float s) { return float4(mb_qpx(c.x, s), mb_qpx(c.y, s), mb_qpx(c.z, s), mb_qpx(c.w, s)); }\n"
+"// Whether a framed picture's rounded clip lies within its rect (then it takes no edge of its own): unturned, in pixels\n"
+"// as its rect_px and the clip quantized (damage span_shift.pion span_pic_inside), the same moved whole pixels\n"
+"static bool mb_pic_holds_clip(float4 rect, float4 rclip, float4 rect_px, float turn, float s) {\n"
+"  if (turn != 0.0) return all(rclip.xy >= rect.xy) && all(rclip.zw <= rect.xy + rect.zw);\n"
+"  float4 cq = mb_qpx4(rclip, s);\n"
+"  return all(cq.xy >= rect_px.xy) && all(cq.zw - rect_px.xy <= rect_px.zw);\n"
+"}\n"
 "static float4 backdrop4(texture2d<float> bd, constant G& g, float2 p) {\n"
 "  constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
 "  float2 uv = clamp(p * g.map.xy + g.map.zw, g.uvc.xy, g.uvc.zw);\n"
@@ -572,7 +588,8 @@ static NSString *shader_src = @
 "    float2 p1 = I.rect.xy + I.rect.zw + grow;\n"
 "    float2 qlo = min(p0, p1);\n"
 "    float2 qhi = max(p0, p1);\n"
-"    float ep = 1.0 / max(u.scale, 0.25) + 0.5;\n"
+"    // (in pixels at least 1.5, past the 1/128 px mb_qpx moves a clip's edge at any scale; 1 / scale + 0.5 points at 1x and up)\n"
+"    float ep = max(1.5, 0.5 * u.scale + 1.0) / max(u.scale, 1.0e-6);\n"
 "    if (I.clip.z < I.clip.x || I.clip.w < I.clip.y ||\n"
 "        qhi.x < I.clip.x - ep || qlo.x > I.clip.z + ep ||\n"
 "        qhi.y < I.clip.y - ep || qlo.y > I.clip.w + ep) {\n"
@@ -613,7 +630,7 @@ static NSString *shader_src = @
 "  o.color = col;\n"
 "  o.pq = pq;\n"
 "  o.iid = iid;\n"
-"  o.rect_px = I.rect * u.scale;\n"
+"  o.rect_px = (I.rot.x == 0.0 && kind != 17 && !merged_liquid) ? float4(mb_qpx(I.rect.x, u.scale), mb_qpx(I.rect.y, u.scale), I.rect.zw * u.scale) : I.rect * u.scale;\n"
 "  o.origin_px = u.origin * u.scale;\n"
 "  o.clip_flags = cflags;\n"
 "  o.ad = ad_out;\n"
@@ -852,6 +869,11 @@ MB_CORNER_SL
 "  float d = mb_sd_clip(p, c, r, s, 1.0 + 2.0 / scale);\n"
 "  return clamp(0.5 - d * scale, 0.0, 1.0);\n"
 "}\n"
+"// clip_cover of the pixel whose middle is fp (pixels), the clip cq in pixels (mb_qpx4): worked out from fp - cq.xy, the\n"
+"// same to the bit for a pixel and its clip moved whole pixels together\n"
+"static float clip_cover_px(float2 fp, float4 cq, float4 r, float4 s, float scale) {\n"
+"  return clip_cover((fp - cq.xy) / scale, float4(0.0, 0.0, (cq.zw - cq.xy) / scale), r, s, scale);\n"
+"}\n"
 "static float mb_cr(float x) {\n"
 "  x = abs(x);\n"
 "  if (x >= 2.0) return 0.0;\n"
@@ -954,24 +976,31 @@ MB_CORNER_SL
 "    p = I.rot.yz + float2(in.rot_cs.x * d.x + in.rot_cs.y * d.y, -in.rot_cs.y * d.x + in.rot_cs.x * d.y);\n"
 "    cp = I.rot.w > 0.5 ? at_p : p;\n"
 "  }\n"
-"  // cut to its square, hard; then to its rounded rect, covered as edges are\n"
+"  // cut to its square, hard; then to its rounded rect, covered as edges are: where cp is the pixel itself, in pixels\n"
+"  // against the clips' edges quantized (mb_qpx), so a pixel moved whole pixels with them is cut and covered the same\n"
 "  float cover = 1.0;\n"
-"  if (cp.x < I.clip.x || cp.y < I.clip.y || cp.x > I.clip.z || cp.y > I.clip.w) discard_fragment();\n"
+"  bool px_clip = kind == 17 || I.rot.x == 0.0 || I.rot.w > 0.5;\n"
+"  float2 fpx = in.pos.xy + in.origin_px;\n"
+"  if (px_clip) {\n"
+"    float4 cq = mb_qpx4(I.clip, u.scale);\n"
+"    if (fpx.x < cq.x || fpx.y < cq.y || fpx.x > cq.z || fpx.y > cq.w) discard_fragment();\n"
+"  } else if (cp.x < I.clip.x || cp.y < I.clip.y || cp.x > I.clip.z || cp.y > I.clip.w) discard_fragment();\n"
 "  if ((in.clip_flags & 1u) != 0u) {\n"
-"    cover = clip_cover(cp, I.rclip, I.rc, I.rs, u.scale);\n"
+"    cover = px_clip ? clip_cover_px(fpx, mb_qpx4(I.rclip, u.scale), I.rc, I.rs, u.scale) : clip_cover(cp, I.rclip, I.rc, I.rs, u.scale);\n"
 "    if (cover <= 0.0) discard_fragment();\n"
 "  }\n"
 "  // and by the clip outside it, where it has one (positive orc: intersection; negative orc: rounded exclusion)\n"
 "  if ((in.clip_flags & 2u) != 0u) {\n"
 "    if (max(max(I.orc.x, I.orc.y), max(I.orc.z, I.orc.w)) > 0.0) {\n"
-"      cover *= clip_cover(cp, I.oclip, I.orc, I.ors, u.scale);\n"
+"      cover *= px_clip ? clip_cover_px(fpx, mb_qpx4(I.oclip, u.scale), I.orc, I.ors, u.scale) : clip_cover(cp, I.oclip, I.orc, I.ors, u.scale);\n"
 "      if (cover <= 0.0) discard_fragment();\n"
 "    } else if (min(min(I.orc.x, I.orc.y), min(I.orc.z, I.orc.w)) < 0.0) {\n"
 "      if ((one_kind < 0 || one_kind == 4) && I.ors.x < 0.0 && I.ors.x > -0.5) {\n"
-"        float2 center = 0.5 * (I.oclip.xy + I.oclip.zw);\n"
+"        float4 oq = mb_qpx4(I.oclip, u.scale);\n"
+"        float2 from_c = px_clip ? (fpx - 0.5 * (oq.xy + oq.zw)) / u.scale : cp - 0.5 * (I.oclip.xy + I.oclip.zw);\n"
 "        float core_r = -I.orc.x;\n"
 "        float band_w = max(core_r * (-I.ors.x), 1.0 / u.scale);\n"
-"        float t = clamp((length(cp - center) - core_r) / band_w, 0.0, 1.0);\n"
+"        float t = clamp((length(from_c) - core_r) / band_w, 0.0, 1.0);\n"
 "        float cov = t * t * (3.0 - 2.0 * t);\n"
 "        if (t > 0.0 && t < 1.0) {\n"
 "          float2 px = at_p * u.scale;\n"
@@ -980,7 +1009,7 @@ MB_CORNER_SL
 "        }\n"
 "        cover *= cov;\n"
 "      } else {\n"
-"        cover *= 1.0 - clip_cover(cp, I.oclip, -I.orc, I.ors, u.scale);\n"
+"        cover *= 1.0 - (px_clip ? clip_cover_px(fpx, mb_qpx4(I.oclip, u.scale), -I.orc, I.ors, u.scale) : clip_cover(cp, I.oclip, -I.orc, I.ors, u.scale));\n"
 "      }\n"
 "      if (cover <= 0.0) discard_fragment();\n"
 "    }\n"
@@ -2078,7 +2107,7 @@ MB_CORNER_SL
 "      pic += float4(col.rgb * I.pad.y, I.pad.y) * (1.0 - pic.a);\n"
 "      if (I.rot.w < 0.5 && max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) <= 0.0 &&\n"
 "          max(max(I.rc.x, I.rc.y), max(I.rc.z, I.rc.w)) > 0.0 &&\n"
-"          all(I.rclip.xy >= I.rect.xy) && all(I.rclip.zw <= I.rect.xy + I.rect.zw)) edge = 1.0;\n"
+"          mb_pic_holds_clip(I.rect, I.rclip, in.rect_px, I.rot.x, u.scale)) edge = 1.0;\n"
 "    } else if (I.pad.z < -0.5) {\n"
 "      // Template alpha-mask tint (matches pixels::tinted / SwiftUI .renderingMode(.template)).\n"
 "      pic = float4(col.rgb * pic.a, pic.a);\n"
@@ -2209,14 +2238,15 @@ MB_CORNER_SL
 "  float grow = (kind == 0u) ? 1.0 : 0.0;\n"
 "  FastUIOut o;\n"
 "  o.iid = iid;\n"
-"  o.rect_px = I.rect * u.scale;\n"
+"  o.rect_px = float4(mb_qpx(I.rect.x, u.scale), mb_qpx(I.rect.y, u.scale), I.rect.zw * u.scale);\n"
 "  o.origin_px = u.origin * u.scale;\n"
 "  o.kind = kind;\n"
 "  float2 p0 = I.rect.xy - grow;\n"
 "  float2 p1 = I.rect.xy + I.rect.zw + grow;\n"
 "  float2 qlo = min(p0, p1);\n"
 "  float2 qhi = max(p0, p1);\n"
-"  float ep = 1.0 / max(u.scale, 0.25) + 0.5;\n"
+"  // (in pixels at least 1.5, past the 1/128 px mb_qpx moves a clip's edge at any scale; 1 / scale + 0.5 points at 1x and up)\n"
+"  float ep = max(1.5, 0.5 * u.scale + 1.0) / max(u.scale, 1.0e-6);\n"
 "  if (I.clip.z < I.clip.x || I.clip.w < I.clip.y ||\n"
 "      qhi.x < I.clip.x - ep || qlo.x > I.clip.z + ep ||\n"
 "      qhi.y < I.clip.y - ep || qlo.y > I.clip.w + ep) {\n"
@@ -2235,7 +2265,9 @@ MB_CORNER_SL
 "    constant U& u [[buffer(1)]], texture2d_array<float> atlas [[texture(0)]]) {\n"
 "  Inst I = inst[in.iid];\n"
 "  float2 p = in.pos.xy / u.scale + u.origin;\n"
-"  if (p.x < I.clip.x || p.y < I.clip.y || p.x > I.clip.z || p.y > I.clip.w) discard_fragment();\n"
+"  float2 fpx = in.pos.xy + in.origin_px;\n"
+"  float4 cq = mb_qpx4(I.clip, u.scale);\n"
+"  if (fpx.x < cq.x || fpx.y < cq.y || fpx.x > cq.z || fpx.y > cq.w) discard_fragment();\n"
 "  float4 col = I.color;\n"
 "  if (in.kind != 0u) {\n"
 "    constexpr sampler s(filter::linear);\n"
@@ -2275,8 +2307,9 @@ MB_CORNER_SL
 "// fast path for simple axis-aligned, sharp-cornered, borderless rectangles (same AA as fmain)\n"
 "fragment float4 frect(VOut in [[stage_in]], const device Inst* inst [[buffer(0)]], constant U& u [[buffer(1)]]) {\n"
 "  Inst I = inst[in.iid];\n"
-"  float2 p = in.pos.xy / u.scale;\n"
-"  if (p.x < I.clip.x || p.y < I.clip.y || p.x > I.clip.z || p.y > I.clip.w) discard_fragment();\n"
+"  float2 p = precise::divide(in.pos.xy, u.scale);\n"
+"  float4 cq = mb_qpx4(I.clip, u.scale);\n"
+"  if (in.pos.x < cq.x || in.pos.y < cq.y || in.pos.x > cq.z || in.pos.y > cq.w) discard_fragment();\n"
 "  float2 hs = I.rect.zw * 0.5;\n"
 "  float2 q = abs(u.blur_layer > 0.0 ? (in.pos.xy - in.rect_px.xy) / u.scale - hs : p - (I.rect.xy + hs)) - hs;\n"
 "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
@@ -5694,6 +5727,8 @@ static void lookahead_capture(id<MTLCommandBuffer> cb, id<MTLTexture> target, co
 static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0, int rx1, int ry1) {
   int kind = (int)(b[5] + 0.5f);
   if (kind == 12) return 0;
+  // (a square clip turned inside out cuts all of it, on every host, before any edge is given room below)
+  if (b[18] < b[16] || b[19] < b[17]) return 0;
   if (kind == 17 || b[32] != 0.0f) return 1;
   int tail_05 = (kind == 0 || kind == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f;
   float grow = kind == 2 ? fabsf(b[7]) * 3.0f + 2.0f
@@ -5708,15 +5743,18 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   if (b[17] > y0) y0 = b[17];
   if (b[18] < x1) x1 = b[18];
   if (b[19] < y1) y1 = b[19];
-  mb_inst_round_box(b, &x0, &y0, &x1, &y1);
+  // (a rounded clip's covered edge reaches half a pixel past it, and a 128th more quantized, mb_qpx: a point or more)
+  const float rpad = fmaxf(1.0f, 0.5f / fmaxf(fminf(sx, sy), 1e-6f) + 1.0f / (64.0f * fmaxf(fminf(sx, sy), 1e-6f)));
+  mb_inst_round_box_pad(b, &x0, &y0, &x1, &y1, rpad);
   if (b[44] > 0.0f || b[45] > 0.0f || b[46] > 0.0f || b[47] > 0.0f) {
-    float ox0 = b[40] - 1.0f, oy0 = b[41] - 1.0f, ox1 = b[42] + 1.0f, oy1 = b[43] + 1.0f;
+    float ox0 = b[40] - rpad, oy0 = b[41] - rpad, ox1 = b[42] + rpad, oy1 = b[43] + rpad;
     if (ox0 > x0) x0 = ox0;
     if (oy0 > y0) y0 = oy0;
     if (ox1 < x1) x1 = ox1;
     if (oy1 < y1) y1 = oy1;
   }
-  if (x1 <= x0 || y1 <= y0) return 0;
+  // (a clip's edge drawn quantized to a 64th of a pixel, mb_qpx: up to a 128th past where it is in points)
+  if (x1 + 1.0f / (64.0f * sx) <= x0 || y1 + 1.0f / (64.0f * sy) <= y0) return 0;
   float px0 = x0 * sx - 2.0f, py0 = y0 * sy - 2.0f;
   float px1 = x1 * sx + 2.0f, py1 = y1 * sy + 2.0f;
   return px1 > (float)rx0 && px0 < (float)rx1 && py1 > (float)ry0 && py0 < (float)ry1;

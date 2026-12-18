@@ -4181,9 +4181,9 @@ static void test_single_cb_partial_and_rp_reuse(CAMetalLayer *layer) {
 static uint32_t fused_same(const float *inst, int32_t count) {
   size_t sz = (size_t)(count > 0 ? count : 1) * MB_INST * sizeof(float);
   float *a = malloc(sz), *b = malloc(sz);
-  int32_t na = frame_instances(a, inst, count, 0);
+  int32_t na = frame_instances(a, inst, count, 0, 1.0);
   uint32_t sf = 0;
-  int32_t nb = frame_instances_scan(b, inst, count, 0, &sf);
+  int32_t nb = frame_instances_scan(b, inst, count, 0, &sf, 1.0);
   CHECK(na == nb && memcmp(a, b, (size_t)na * MB_INST * sizeof(float)) == 0);
   int glass = -1, has_ad = -1, streams = -1, has_ext_tex = -1, has_veil = -1, has_hole = -1;
   mb_scan_frame_insts_full(a, na, &glass, &has_ad, &streams, &has_ext_tex, &has_veil, &has_hole);
