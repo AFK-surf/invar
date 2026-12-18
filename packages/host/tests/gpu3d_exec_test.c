@@ -5,13 +5,29 @@
  *      -fno-sanitize-recover=undefined -Ipackages/host/native
  *      packages/host/tests/gpu3d_exec_test.c -lm -o target/gpu3d_exec_test && target/gpu3d_exec_test
  */
-#include "gpu3d_exec.h"
 #include <assert.h>
 #include <math.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+// Test-only malloc failure injection hook scoped strictly to `gpu3d_exec.h`.
+// Set `g_test_malloc_fail_at > 0` to fail the Nth `malloc` call inside `gpu3d_exec.h`.
+static int g_test_malloc_fail_at = 0;
+
+static void *test_gpu3d_malloc_hook(size_t sz) {
+  if (g_test_malloc_fail_at > 0) {
+    if (--g_test_malloc_fail_at == 0) return NULL;
+  }
+  return malloc(sz);
+}
+
+#define malloc(sz) test_gpu3d_malloc_hook(sz)
+#include "gpu3d_exec.h"
+#undef malloc
 
 // ---- Strict mock backend with handle-kind tracking, create/destroy counts, and pass parser ----
 
@@ -22,6 +38,7 @@ static int g_live[6];
 static int64_t g_created[6];
 static int64_t g_destroyed[6];
 static int g_pass_calls = 0;
+static int g_device_closes = 0;
 static int g_last_has_cc = -1;
 static float g_last_cc[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
 static int32_t g_last_pipe_color_fmt = -1;
@@ -43,6 +60,7 @@ static void mock_reset_state(void) {
   memset(g_created, 0, sizeof(g_created));
   memset(g_destroyed, 0, sizeof(g_destroyed));
   g_pass_calls = 0;
+  g_device_closes = 0;
   g_last_has_cc = -1;
   g_last_pipe_color_fmt = -1;
   g_flaky_rate = 0;
@@ -92,6 +110,7 @@ static int mock_device_caps(int64_t dev, mb_gpu3d_host_caps *out, char **err) {
 
 static void mock_device_close(int64_t dev) {
   (void)dev;
+  g_device_closes++;
   for (int64_t i = 1; i <= g_next_h; i++) {
     if (g_hkind[i]) {
       g_live[g_hkind[i]]--;
@@ -900,10 +919,866 @@ static void test_fuzz_fixed_seed(double secs) {
   printf("gpu3d_exec_test: fuzz iters=%ld ok=%ld rej=%ld max_tails_cap=%zu\n", iters, ok_n, rej_n, max_tails_cap);
 }
 
+// ---- Table snapshot save/restore, clear, and pure pass scan tests ----
+
+static void build_simple_pass(wbuf_t *w, int32_t has_cc, int32_t has_cd, int32_t vw, int32_t vh,
+                              int32_t pipe_id, int32_t vb_id, int32_t ib_id, int32_t ubuf_id,
+                              int32_t tid, int32_t sid) {
+  w->n = 0;
+  w_i32(w, has_cc);
+  w_f32(w, 0.1f);
+  w_f32(w, 0.2f);
+  w_f32(w, 0.3f);
+  w_f32(w, 1.0f);
+  w_i32(w, has_cd);
+  w_f32(w, 1.0f);
+  w_i32(w, 0);
+  w_i32(w, 0);
+  w_i32(w, vw);
+  w_i32(w, vh);
+  w_i32(w, 1); // n_draws
+  w_i32(w, pipe_id);
+  w_i32(w, 1); // n_vb
+  w_i32(w, vb_id);
+  w_i32(w, ib_id);
+  w_i32(w, 0); // ib_u32
+  w_i32(w, 3); // count
+  w_i32(w, 0); // first
+  w_i32(w, 1); // inst_count
+  if (ubuf_id > 0) {
+    w_i32(w, 1);
+    w_i32(w, 0);
+    w_i32(w, ubuf_id);
+  } else {
+    w_i32(w, 0);
+  }
+  if (tid > 0 && sid > 0) {
+    w_i32(w, 1);
+    w_i32(w, 0);
+    w_i32(w, 0);
+    w_i32(w, tid);
+    w_i32(w, sid);
+  } else {
+    w_i32(w, 0);
+  }
+  w_i32(w, 0);
+  w_i32(w, 0);
+  w_i32(w, 0);
+  w_i32(w, 0);
+  w_i32(w, 0);
+}
+
+static int g_snap_tex_obj[32];
+
+static int snap_lookup_tex(void *ctx, int32_t tid, mb_gpu3d_host_texture *o) {
+  (void)ctx;
+  if (tid < 1 || tid > 20) return 0;
+  memset(o, 0, sizeof(*o));
+  o->struct_size = (uint32_t)sizeof(*o);
+  o->texture = &g_snap_tex_obj[tid];
+  o->w = 16;
+  o->h = 16;
+  o->fmt = MB_GPU3D_FMT_BGRA8_UNORM;
+  o->levels = 1;
+  return 1;
+}
+
+static void test_tables_snapshot_save_restore(void) {
+  mock_reset_state();
+  mb_gpu3d_exec ex;
+  memset(&ex, 0, sizeof(ex));
+  int devobj = 1;
+  CHECK(mb_gpu3d_exec_init(&ex, &MOCK_API, MB_GPU3D_HOST_METAL, &devobj, NULL, MB_GPU3D_FMT_BGRA8_UNORM, 0x40000000));
+
+  uint8_t data[16] = {1, 2, 3, 4};
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 1, 0, data, 16));
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 2, 1, data, 16));
+  CHECK(mb_gpu3d_exec_sampler_create(&ex, 10, 0, 0, 0, 0, 0));
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 100, data, 16));
+
+  int64_t orig_b1 = mb_gpu3d_map_get(&ex.buffers, 1);
+  int64_t orig_b2 = mb_gpu3d_map_get(&ex.buffers, 2);
+  int64_t orig_s10 = mb_gpu3d_map_get(&ex.samplers, 10);
+  int64_t orig_p100 = mb_gpu3d_map_get(&ex.pipelines, 100);
+  CHECK(orig_b1 > 0 && orig_b2 > 0 && orig_s10 > 0 && orig_p100 > 0);
+
+  // Scenario A: save, add new objects, verify deep copy, restore with zero destroy hooks, run pass with old objects.
+  mb_gpu3d_tables_snapshot snap1;
+  CHECK(mb_gpu3d_exec_tables_save(&ex, &snap1));
+
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 3, 0, data, 16));
+  CHECK(mb_gpu3d_exec_sampler_create(&ex, 20, 0, 0, 0, 0, 0));
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 200, data, 16));
+
+  // Snapshot must remain isolated from mutations on `ex`.
+  CHECK(snap1.buffers.count == 2 && mb_gpu3d_map_get(&snap1.buffers, 3) == 0);
+  CHECK(snap1.samplers.count == 1 && mb_gpu3d_map_get(&snap1.samplers, 20) == 0);
+  CHECK(snap1.pipelines.count == 1 && mb_gpu3d_map_get(&snap1.pipelines, 200) == 0);
+
+  int64_t destroyed_before[6];
+  memcpy(destroyed_before, g_destroyed, sizeof(destroyed_before));
+  mb_gpu3d_exec_tables_restore(&ex, &snap1);
+  for (int k = 1; k <= 5; k++) CHECK(g_destroyed[k] == destroyed_before[k]);
+
+  CHECK(ex.buffers.count == 2);
+  CHECK(mb_gpu3d_map_get(&ex.buffers, 1) == orig_b1);
+  CHECK(mb_gpu3d_map_get(&ex.buffers, 2) == orig_b2);
+  CHECK(mb_gpu3d_map_get(&ex.buffers, 3) == 0);
+  CHECK(ex.samplers.count == 1 && mb_gpu3d_map_get(&ex.samplers, 10) == orig_s10);
+  CHECK(mb_gpu3d_map_get(&ex.samplers, 20) == 0);
+  CHECK(ex.pipelines.count == 1 && mb_gpu3d_map_get(&ex.pipelines, 100) == orig_p100);
+  CHECK(mb_gpu3d_map_get(&ex.pipelines, 200) == 0);
+
+  // Restored tables must execute a pass referencing the saved objects.
+  wbuf_t w;
+  build_simple_pass(&w, 1, 1, 16, 16, 100, 1, 0, 2, 5, 10);
+  mb_gpu3d_host_texture tgt;
+  memset(&tgt, 0, sizeof(tgt));
+  tgt.struct_size = (uint32_t)sizeof(tgt);
+  tgt.texture = &g_snap_tex_obj[31];
+  tgt.w = 16;
+  tgt.h = 16;
+  tgt.fmt = MB_GPU3D_FMT_BGRA8_UNORM;
+  tgt.levels = 1;
+  int calls_before = g_pass_calls;
+  CHECK(mb_gpu3d_exec_pass(&ex, 1, &tgt, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, w.b, (int64_t)w.n, snap_lookup_tex, NULL,
+                           &devobj));
+  CHECK(g_pass_calls == calls_before + 1);
+  mb_gpu3d_tables_snapshot_free(&snap1); // safe no-op after restore
+
+  // Scenario B: save, then overwrite & delete existing keys in-place in `ex` (catches shallow copy without growth).
+  mb_gpu3d_tables_snapshot snap2;
+  CHECK(mb_gpu3d_exec_tables_save(&ex, &snap2));
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 1, 0, data, 16)); // replaces handle for id=1
+  mb_gpu3d_exec_buffer_destroy(&ex, 2);
+  mb_gpu3d_exec_sampler_destroy(&ex, 10);
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 100, data, 16)); // replaces handle for id=100
+
+  CHECK(mb_gpu3d_map_get(&snap2.buffers, 1) == orig_b1);
+  CHECK(mb_gpu3d_map_get(&snap2.buffers, 2) == orig_b2);
+  CHECK(mb_gpu3d_map_get(&snap2.samplers, 10) == orig_s10);
+  CHECK(mb_gpu3d_map_get(&snap2.pipelines, 100) == orig_p100);
+
+  memcpy(destroyed_before, g_destroyed, sizeof(destroyed_before));
+  mb_gpu3d_exec_tables_restore(&ex, &snap2);
+  for (int k = 1; k <= 5; k++) CHECK(g_destroyed[k] == destroyed_before[k]);
+  CHECK(mb_gpu3d_map_get(&ex.buffers, 1) == orig_b1);
+  CHECK(mb_gpu3d_map_get(&ex.buffers, 2) == orig_b2);
+  CHECK(mb_gpu3d_map_get(&ex.samplers, 10) == orig_s10);
+  CHECK(mb_gpu3d_map_get(&ex.pipelines, 100) == orig_p100);
+
+  // Scenario C: save & free without restore must not call destroy hooks or leak.
+  mb_gpu3d_tables_snapshot snap3;
+  CHECK(mb_gpu3d_exec_tables_save(&ex, &snap3));
+  memcpy(destroyed_before, g_destroyed, sizeof(destroyed_before));
+  mb_gpu3d_tables_snapshot_free(&snap3);
+  for (int k = 1; k <= 5; k++) CHECK(g_destroyed[k] == destroyed_before[k]);
+
+  // Scenario D: allocation failure injection during save (1st=buffers, 2nd=samplers, 3rd=pipelines)
+  // must return 0, zero `out`, free any partial clones without leaking, and leave `ex` untouched.
+  for (int fail_at = 1; fail_at <= 3; fail_at++) {
+    mb_gpu3d_tables_snapshot oom_snap;
+    memset(&oom_snap, 0x5A, sizeof(oom_snap));
+    memcpy(destroyed_before, g_destroyed, sizeof(destroyed_before));
+    g_test_malloc_fail_at = fail_at;
+    int save_ok = mb_gpu3d_exec_tables_save(&ex, &oom_snap);
+    g_test_malloc_fail_at = 0;
+    CHECK(!save_ok);
+    CHECK(oom_snap.buffers.slots == NULL && oom_snap.buffers.cap == 0 && oom_snap.buffers.count == 0 &&
+          oom_snap.buffers.used == 0);
+    CHECK(oom_snap.samplers.slots == NULL && oom_snap.samplers.cap == 0 && oom_snap.samplers.count == 0 &&
+          oom_snap.samplers.used == 0);
+    CHECK(oom_snap.pipelines.slots == NULL && oom_snap.pipelines.cap == 0 && oom_snap.pipelines.count == 0 &&
+          oom_snap.pipelines.used == 0);
+    for (int k = 1; k <= 5; k++) CHECK(g_destroyed[k] == destroyed_before[k]);
+    CHECK(mb_gpu3d_map_get(&ex.buffers, 1) == orig_b1);
+    CHECK(mb_gpu3d_map_get(&ex.buffers, 2) == orig_b2);
+    CHECK(mb_gpu3d_map_get(&ex.samplers, 10) == orig_s10);
+    CHECK(mb_gpu3d_map_get(&ex.pipelines, 100) == orig_p100);
+  }
+
+  // Scenario E: tombstoned table save -> restore -> insert past rehash/grow threshold -> missing-key lookup returns.
+  // Catches under-counting `used` as `count` in `mb_gpu3d_map_clone` (mutant i01), which would let live+tombstones
+  // fill every slot and cause linear probing of a missing key to loop forever.
+  {
+    mb_gpu3d_exec ex_tomb;
+    memset(&ex_tomb, 0, sizeof(ex_tomb));
+    CHECK(mb_gpu3d_exec_init(&ex_tomb, &MOCK_API, MB_GPU3D_HOST_METAL, &devobj, NULL, MB_GPU3D_FMT_BGRA8_UNORM,
+                             0x40000000));
+    // Insert 20 buffers (initial cap=32, grow threshold used>=22) then delete 19 -> count=1, used=20, cap=32.
+    for (int32_t id = 1; id <= 20; id++) CHECK(mb_gpu3d_exec_buffer_create(&ex_tomb, id, 0, data, 16));
+    for (int32_t id = 1; id <= 19; id++) mb_gpu3d_exec_buffer_destroy(&ex_tomb, id);
+    CHECK(ex_tomb.buffers.count == 1 && ex_tomb.buffers.used == 20 && ex_tomb.buffers.cap == 32);
+    int64_t keep_h20 = mb_gpu3d_map_get(&ex_tomb.buffers, 20);
+    CHECK(keep_h20 > 0);
+
+    mb_gpu3d_tables_snapshot tomb_snap;
+    CHECK(mb_gpu3d_exec_tables_save(&ex_tomb, &tomb_snap));
+    CHECK(tomb_snap.buffers.count == 1 && tomb_snap.buffers.used == ex_tomb.buffers.used &&
+          tomb_snap.buffers.used > tomb_snap.buffers.count && tomb_snap.buffers.cap == ex_tomb.buffers.cap);
+    CHECK(tomb_snap.samplers.slots == NULL && tomb_snap.pipelines.slots == NULL);
+
+    mb_gpu3d_exec_tables_restore(&ex_tomb, &tomb_snap);
+    CHECK(ex_tomb.buffers.count == 1 && ex_tomb.buffers.used == 20 && ex_tomb.buffers.cap == 32);
+    CHECK(mb_gpu3d_map_get(&ex_tomb.buffers, 20) == keep_h20);
+
+    // Continue inserting past the 70% load threshold (used=22 triggers rehash/grow) up to 40 new keys.
+    for (int32_t id = 101; id <= 140; id++) CHECK(mb_gpu3d_exec_buffer_create(&ex_tomb, id, 0, data, 16));
+    CHECK(ex_tomb.buffers.count == 41);
+    CHECK(ex_tomb.buffers.cap >= 64);
+    CHECK(mb_gpu3d_map_get(&ex_tomb.buffers, 20) == keep_h20);
+    for (int32_t id = 101; id <= 140; id++) CHECK(mb_gpu3d_map_get(&ex_tomb.buffers, id) > 0);
+    // Missing-key lookups must terminate and return 0.
+    CHECK(mb_gpu3d_map_get(&ex_tomb.buffers, 1) == 0);
+    CHECK(mb_gpu3d_map_get(&ex_tomb.buffers, 999999) == 0);
+
+    mb_gpu3d_exec_reset(&ex_tomb);
+  }
+
+  // Invalid args.
+  CHECK(!mb_gpu3d_exec_tables_save(NULL, &snap3));
+  CHECK(!mb_gpu3d_exec_tables_save(&ex, NULL));
+
+  mb_gpu3d_exec_reset(&ex);
+  for (int k = 1; k <= 5; k++) {
+    CHECK(g_live[k] == 0);
+    CHECK(g_created[k] == g_destroyed[k]);
+  }
+  printf("gpu3d_exec_test: tables_snapshot_save_restore OK\n");
+}
+
+static void test_exec_clear(void) {
+  mock_reset_state();
+  mb_gpu3d_exec ex;
+  memset(&ex, 0, sizeof(ex));
+  int devobj = 1;
+  CHECK(mb_gpu3d_exec_init(&ex, &MOCK_API, MB_GPU3D_HOST_METAL, &devobj, NULL, MB_GPU3D_FMT_BGRA8_UNORM, 0x40000000));
+
+  uint8_t data[16] = {1, 2, 3, 4};
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 1, 0, data, 16));
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 2, 1, data, 16));
+  CHECK(mb_gpu3d_exec_sampler_create(&ex, 10, 0, 0, 0, 0, 0));
+  CHECK(mb_gpu3d_exec_sampler_create(&ex, 11, 1, 1, 0, 0, 0));
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 100, data, 16));
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 101, data, 16));
+
+  // Execute one pass to also populate cached RT.
+  wbuf_t w;
+  build_simple_pass(&w, 1, 1, 16, 16, 100, 1, 0, 2, 5, 10);
+  mb_gpu3d_host_texture tgt;
+  memset(&tgt, 0, sizeof(tgt));
+  tgt.struct_size = (uint32_t)sizeof(tgt);
+  tgt.texture = &g_snap_tex_obj[31];
+  tgt.w = 16;
+  tgt.h = 16;
+  tgt.fmt = MB_GPU3D_FMT_BGRA8_UNORM;
+  tgt.levels = 1;
+  CHECK(mb_gpu3d_exec_pass(&ex, 1, &tgt, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, w.b, (int64_t)w.n, snap_lookup_tex, NULL,
+                           &devobj));
+  CHECK(g_live[1] == 2 && g_live[2] == 2 && g_live[3] == 2 && g_live[4] == 1 && g_live[5] == 0);
+  CHECK(g_device_closes == 0);
+
+  mb_gpu3d_exec_clear(&ex);
+
+  // Every live object destroyed, device NOT closed, tables & RT cache empty.
+  CHECK(g_device_closes == 0);
+  CHECK(ex.dev > 0 && ex.caps_valid == 1);
+  CHECK(ex.buffers.count == 0 && ex.samplers.count == 0 && ex.pipelines.count == 0);
+  CHECK(ex.rt_len == 0 && ex.rt_mem_bytes == 0);
+  for (int k = 1; k <= 5; k++) {
+    CHECK(g_live[k] == 0);
+    CHECK(g_destroyed[k] == g_created[k]);
+  }
+
+  // Must be immediately usable to create new objects and run a pass without re-init.
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 1, 0, data, 16));
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 2, 1, data, 16));
+  CHECK(mb_gpu3d_exec_sampler_create(&ex, 10, 0, 0, 0, 0, 0));
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 100, data, 16));
+  int calls_before = g_pass_calls;
+  CHECK(mb_gpu3d_exec_pass(&ex, 1, &tgt, 0, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, w.b, (int64_t)w.n, snap_lookup_tex, NULL,
+                           &devobj));
+  CHECK(g_pass_calls == calls_before + 1);
+  CHECK(g_device_closes == 0);
+
+  mb_gpu3d_exec_reset(&ex);
+  CHECK(g_device_closes == 1);
+  for (int k = 1; k <= 5; k++) {
+    CHECK(g_live[k] == 0);
+    CHECK(g_created[k] == g_destroyed[k]);
+  }
+  printf("gpu3d_exec_test: exec_clear OK\n");
+}
+
+typedef struct {
+  int32_t pipes[16];
+  int n_pipes;
+  int32_t bufs[32];
+  int n_bufs;
+  int32_t samps[16];
+  int n_samps;
+  int32_t texs[16];
+  int n_texs;
+  int fail_kind;
+  int32_t fail_id;
+} scan_rec_t;
+
+static int scan_rec_cb(void *ctx, int kind, int32_t id) {
+  scan_rec_t *r = (scan_rec_t *)ctx;
+  if (r->fail_kind == kind && r->fail_id == id) return 0;
+  if (kind == MB_GPU3D_SCAN_PIPELINE) {
+    CHECK(r->n_pipes < 16);
+    r->pipes[r->n_pipes++] = id;
+  } else if (kind == MB_GPU3D_SCAN_BUFFER) {
+    CHECK(r->n_bufs < 32);
+    r->bufs[r->n_bufs++] = id;
+  } else if (kind == MB_GPU3D_SCAN_SAMPLER) {
+    CHECK(r->n_samps < 16);
+    r->samps[r->n_samps++] = id;
+  } else if (kind == MB_GPU3D_SCAN_TEXTURE) {
+    CHECK(r->n_texs < 16);
+    r->texs[r->n_texs++] = id;
+  } else {
+    CHECK(0);
+  }
+  return 1;
+}
+
+static void test_pass_scan_handcrafted(void) {
+  // Pass with 2 draws: draw 0 has 2 VBs, IB, 2 uniforms, 2 textures/samplers, scissor;
+  // draw 1 has 1 VB, no IB, 0 uniforms, 0 textures, no scissor.
+  wbuf_t w;
+  w.n = 0;
+  w_i32(&w, 1); // has_cc = 1
+  w_f32(&w, 0.0f);
+  w_f32(&w, 0.0f);
+  w_f32(&w, 0.0f);
+  w_f32(&w, 1.0f);
+  w_i32(&w, 1); // has_cd = 1
+  w_f32(&w, 1.0f);
+  w_i32(&w, 0);
+  w_i32(&w, 0);
+  w_i32(&w, 64);
+  w_i32(&w, 64);
+  w_i32(&w, 2); // n_draws = 2
+  // Draw 0
+  w_i32(&w, 100); // pipe
+  w_i32(&w, 2);   // n_vb
+  w_i32(&w, 1);   // vb0
+  w_i32(&w, 2);   // vb1
+  w_i32(&w, 3);   // ib
+  w_i32(&w, 1);   // ib_u32
+  w_i32(&w, 6);   // count
+  w_i32(&w, 0);   // first
+  w_i32(&w, 2);   // inst
+  w_i32(&w, 2);   // n_u
+  w_i32(&w, 0);
+  w_i32(&w, 4);
+  w_i32(&w, 3);
+  w_i32(&w, 5);
+  w_i32(&w, 2); // n_t
+  w_i32(&w, 0);
+  w_i32(&w, 0);
+  w_i32(&w, 50);
+  w_i32(&w, 10);
+  w_i32(&w, 2);
+  w_i32(&w, 1);
+  w_i32(&w, 51);
+  w_i32(&w, 11);
+  w_i32(&w, 1); // has_sc
+  w_i32(&w, 4);
+  w_i32(&w, 4);
+  w_i32(&w, 32);
+  w_i32(&w, 32);
+  // Draw 1
+  w_i32(&w, 101); // pipe
+  w_i32(&w, 1);   // n_vb
+  w_i32(&w, 6);   // vb0
+  w_i32(&w, 0);   // ib = 0 (none)
+  w_i32(&w, 0);   // ib_u32
+  w_i32(&w, 3);   // count
+  w_i32(&w, 0);   // first
+  w_i32(&w, 1);   // inst
+  w_i32(&w, 0);   // n_u
+  w_i32(&w, 0);   // n_t
+  w_i32(&w, 0);
+  w_i32(&w, 0);
+  w_i32(&w, 0);
+  w_i32(&w, 0);
+  w_i32(&w, 0);
+
+  scan_rec_t rec;
+  memset(&rec, 0, sizeof(rec));
+  int has_cc = -1;
+  CHECK(mb_gpu3d_pass_scan(w.b, (int64_t)w.n, 64, 64, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 0x40000001, &has_cc, scan_rec_cb,
+                           &rec));
+  CHECK(has_cc == 1);
+  CHECK(rec.n_pipes == 2 && rec.pipes[0] == 100 && rec.pipes[1] == 101);
+  CHECK(rec.n_bufs == 6 && rec.bufs[0] == 1 && rec.bufs[1] == 2 && rec.bufs[2] == 3 && rec.bufs[3] == 4 &&
+        rec.bufs[4] == 5 && rec.bufs[5] == 6);
+  CHECK(rec.n_samps == 2 && rec.samps[0] == 10 && rec.samps[1] == 11);
+  CHECK(rec.n_texs == 2 && rec.texs[0] == 50 && rec.texs[1] == 51);
+
+  // Callback failure on each resource kind must reject and leave out_has_cc untouched.
+  const struct {
+    int kind;
+    int32_t id;
+  } miss_cases[] = {
+      {MB_GPU3D_SCAN_PIPELINE, 101},
+      {MB_GPU3D_SCAN_BUFFER, 2},
+      {MB_GPU3D_SCAN_BUFFER, 3}, // IB
+      {MB_GPU3D_SCAN_BUFFER, 5}, // uniform
+      {MB_GPU3D_SCAN_SAMPLER, 11},
+      {MB_GPU3D_SCAN_TEXTURE, 51},
+  };
+  for (size_t i = 0; i < sizeof(miss_cases) / sizeof(miss_cases[0]); i++) {
+    memset(&rec, 0, sizeof(rec));
+    rec.fail_kind = miss_cases[i].kind;
+    rec.fail_id = miss_cases[i].id;
+    has_cc = -1;
+    CHECK(!mb_gpu3d_pass_scan(w.b, (int64_t)w.n, 64, 64, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 0x40000001, &has_cc,
+                              scan_rec_cb, &rec));
+    CHECK(has_cc == -1);
+  }
+
+  // Pass with has_cc = 0, samples = 1, no depth.
+  wbuf_t w0;
+  build_simple_pass(&w0, 0, 0, 32, 32, 100, 1, 0, 0, 0, 0);
+  has_cc = -1;
+  CHECK(mb_gpu3d_pass_scan(w0.b, (int64_t)w0.n, 32, 32, MB_GPU3D_FMT_NONE, 1, 0x40000001, &has_cc, NULL, NULL));
+  CHECK(has_cc == 0);
+  // Same pass rejected with samples = 4 (needs has_cc) or depth_fmt != NONE (needs has_cd).
+  CHECK(!mb_gpu3d_pass_scan(w0.b, (int64_t)w0.n, 32, 32, MB_GPU3D_FMT_NONE, 4, 0x40000001, &has_cc, NULL, NULL));
+  CHECK(!mb_gpu3d_pass_scan(w0.b, (int64_t)w0.n, 32, 32, MB_GPU3D_FMT_DEPTH32_FLOAT, 1, 0x40000001, &has_cc, NULL,
+                            NULL));
+
+  // Self-sampling (tid == target_tid) rejected.
+  wbuf_t wself;
+  build_simple_pass(&wself, 1, 0, 32, 32, 100, 1, 0, 0, 0x40000001, 10);
+  CHECK(!mb_gpu3d_pass_scan(wself.b, (int64_t)wself.n, 32, 32, MB_GPU3D_FMT_NONE, 1, 0x40000001, &has_cc, NULL, NULL));
+
+  // Duplicate uniform slot rejected.
+  wbuf_t wdupu;
+  wdupu.n = 0;
+  w_i32(&wdupu, 1);
+  for (int i = 0; i < 4; i++) w_f32(&wdupu, 0.0f);
+  w_i32(&wdupu, 0);
+  w_f32(&wdupu, 1.0f);
+  w_i32(&wdupu, 0);
+  w_i32(&wdupu, 0);
+  w_i32(&wdupu, 16);
+  w_i32(&wdupu, 16);
+  w_i32(&wdupu, 1);
+  w_i32(&wdupu, 100);
+  w_i32(&wdupu, 1);
+  w_i32(&wdupu, 1);
+  w_i32(&wdupu, 0);
+  w_i32(&wdupu, 0);
+  w_i32(&wdupu, 3);
+  w_i32(&wdupu, 0);
+  w_i32(&wdupu, 1);
+  w_i32(&wdupu, 2); // n_u = 2
+  w_i32(&wdupu, 1);
+  w_i32(&wdupu, 2);
+  w_i32(&wdupu, 1); // duplicate slot 1
+  w_i32(&wdupu, 3);
+  w_i32(&wdupu, 0);
+  w_i32(&wdupu, 0);
+  w_i32(&wdupu, 0);
+  w_i32(&wdupu, 0);
+  w_i32(&wdupu, 0);
+  w_i32(&wdupu, 0);
+  CHECK(!mb_gpu3d_pass_scan(wdupu.b, (int64_t)wdupu.n, 16, 16, MB_GPU3D_FMT_NONE, 1, 0x40000001, &has_cc, NULL, NULL));
+
+  // Trailing byte rejected.
+  w0.b[w0.n++] = 0;
+  CHECK(!mb_gpu3d_pass_scan(w0.b, (int64_t)w0.n, 32, 32, MB_GPU3D_FMT_NONE, 1, 0x40000001, &has_cc, NULL, NULL));
+  printf("gpu3d_exec_test: pass_scan_handcrafted OK\n");
+}
+
+static int g_diff_tex_obj[32];
+
+static int diff_tex_exists(int32_t tid) { return (tid >= 1 && tid <= 12) || (tid >= 1001 && tid <= 1004); }
+
+static int diff_lookup_tex(void *ctx, int32_t tid, mb_gpu3d_host_texture *o) {
+  (void)ctx;
+  if (!diff_tex_exists(tid)) return 0;
+  memset(o, 0, sizeof(*o));
+  o->struct_size = (uint32_t)sizeof(*o);
+  int slot = (tid <= 12) ? tid : (16 + (tid - 1001));
+  o->texture = &g_diff_tex_obj[slot];
+  o->w = 16;
+  o->h = 16;
+  o->fmt = MB_GPU3D_FMT_BGRA8_UNORM;
+  o->levels = 1;
+  return 1;
+}
+
+static int diff_scan_cb(void *ctx, int kind, int32_t id) {
+  const mb_gpu3d_exec *ex = (const mb_gpu3d_exec *)ctx;
+  if (kind == MB_GPU3D_SCAN_PIPELINE) return mb_gpu3d_map_get(&ex->pipelines, id) > 0;
+  if (kind == MB_GPU3D_SCAN_BUFFER) return mb_gpu3d_map_get(&ex->buffers, id) > 0;
+  if (kind == MB_GPU3D_SCAN_SAMPLER) return mb_gpu3d_map_get(&ex->samplers, id) > 0;
+  if (kind == MB_GPU3D_SCAN_TEXTURE) return diff_tex_exists(id);
+  return 0;
+}
+
+static uint32_t diff_rng_next(uint32_t *state) {
+  uint32_t x = *state;
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  *state = x;
+  return x;
+}
+
+static int diff_rng_mod(uint32_t *state, int bound) { return (int)(diff_rng_next(state) % (uint32_t)bound); }
+
+typedef struct {
+  int32_t has_cc, has_cd;
+  float cc0, cd;
+  int32_t vx, vy, vw, vh, nd_field, nd_emit;
+  int32_t pipe, nvb_field, nvb_emit, vb, ib, ibu32, count, first, inst;
+  int32_t nu, uslot0, uslot1, ubuf;
+  int32_t nt, tslot0, tslot1, sslot, tid, sid;
+  int32_t hsc, sx, sy, sw, sh;
+  int samples, depth, tw, th;
+  int32_t layer;
+  int trailing;
+} diff_bound_spec_t;
+
+static diff_bound_spec_t diff_bound_base(void) {
+  diff_bound_spec_t s = {
+      1, 1, 0.5f, 1.0f, 0, 0, 16, 16, 1, 1, 1, 1, 1, 1, 0, 0, 3, 0, 1, 0,
+      0, 1, 2,    0,    0, 1, 0,  3,  3, 0, 0, 0, 0, 0, 1, MB_GPU3D_FMT_DEPTH32_FLOAT, 16, 16, 1, 0};
+  return s;
+}
+
+static void diff_bound_emit(const diff_bound_spec_t *s) {
+  g_fz_blen = 0;
+  float f;
+  int32_t b;
+  fz_p32(s->has_cc);
+  f = s->cc0;
+  memcpy(&b, &f, 4);
+  fz_p32(b);
+  for (int i = 0; i < 3; i++) {
+    f = 0.25f;
+    memcpy(&b, &f, 4);
+    fz_p32(b);
+  }
+  fz_p32(s->has_cd);
+  f = s->cd;
+  memcpy(&b, &f, 4);
+  fz_p32(b);
+  fz_p32(s->vx);
+  fz_p32(s->vy);
+  fz_p32(s->vw);
+  fz_p32(s->vh);
+  fz_p32(s->nd_field);
+  for (int32_t d = 0; d < s->nd_emit; d++) {
+    fz_p32(s->pipe);
+    fz_p32(s->nvb_field);
+    for (int32_t k = 0; k < s->nvb_emit; k++) fz_p32(s->vb);
+    fz_p32(s->ib);
+    fz_p32(s->ibu32);
+    fz_p32(s->count);
+    fz_p32(s->first);
+    fz_p32(s->inst);
+    fz_p32(s->nu);
+    for (int32_t u = 0; u < s->nu; u++) {
+      fz_p32(u == 0 ? s->uslot0 : s->uslot1);
+      fz_p32(s->ubuf);
+    }
+    fz_p32(s->nt);
+    for (int32_t t = 0; t < s->nt; t++) {
+      fz_p32(t == 0 ? s->tslot0 : s->tslot1);
+      fz_p32(s->sslot);
+      fz_p32(s->tid);
+      fz_p32(s->sid);
+    }
+    fz_p32(s->hsc);
+    fz_p32(s->sx);
+    fz_p32(s->sy);
+    fz_p32(s->sw);
+    fz_p32(s->sh);
+  }
+  for (int i = 0; i < s->trailing; i++) {
+    if (g_fz_blen < (int64_t)sizeof(g_fz_blob)) g_fz_blob[g_fz_blen++] = 0;
+  }
+}
+
+static void diff_bound_check(const char *name, const diff_bound_spec_t *s, mb_gpu3d_exec *ex, int *devobj,
+                             int expect_cap_diff) {
+  diff_bound_emit(s);
+  const int32_t layer_base = 0x40000000;
+  mb_gpu3d_host_texture tgt;
+  memset(&tgt, 0, sizeof(tgt));
+  tgt.struct_size = (uint32_t)sizeof(tgt);
+  tgt.texture = &g_diff_tex_obj[24 + s->layer];
+  tgt.w = s->tw;
+  tgt.h = s->th;
+  tgt.fmt = MB_GPU3D_FMT_BGRA8_UNORM;
+  tgt.levels = 1;
+  int hc = -1;
+  int scan_ok = mb_gpu3d_pass_scan(g_fz_blob, g_fz_blen, s->tw, s->th, s->depth, s->samples, layer_base + s->layer, &hc,
+                                   diff_scan_cb, ex);
+  int before = g_pass_calls;
+  int exec_ok = mb_gpu3d_exec_pass(ex, s->layer, &tgt, 0, s->depth, s->samples, g_fz_blob, g_fz_blen, diff_lookup_tex,
+                                   NULL, devobj);
+  int reached = (g_pass_calls == before + 1);
+  if (exec_ok != reached || (!expect_cap_diff && (scan_ok != reached || (scan_ok && hc != g_last_has_cc))) ||
+      (expect_cap_diff && !(scan_ok == 1 && reached == 0))) {
+    fprintf(stderr, "gpu3d_exec_test boundary mismatch [%s]: scan_ok=%d exec_ok=%d reached=%d hc=%d last_hc=%d\n", name,
+            scan_ok, exec_ok, reached, hc, g_last_has_cc);
+  }
+  CHECK(exec_ok == reached);
+  if (expect_cap_diff) {
+    CHECK(scan_ok == 1 && reached == 0);
+  } else {
+    CHECK(scan_ok == reached);
+    if (scan_ok) CHECK(hc == g_last_has_cc);
+  }
+  CHECK(g_live[5] == 0);
+}
+
+static void test_pass_scan_differential(void) {
+  mock_reset_state();
+  const uint32_t seed = 0x5CA17E57u;
+  const int n_samples = 4000;
+  uint32_t rng = seed;
+
+  mb_gpu3d_exec ex;
+  memset(&ex, 0, sizeof(ex));
+  int devobj = 1;
+  const int32_t layer_base = 0x40000000;
+  CHECK(mb_gpu3d_exec_init(&ex, &MOCK_API, MB_GPU3D_HOST_METAL, &devobj, NULL, MB_GPU3D_FMT_BGRA8_UNORM, layer_base));
+
+  uint8_t data[16] = {1, 2, 3, 4};
+  for (int32_t id = 1; id <= 12; id++) {
+    CHECK(mb_gpu3d_exec_buffer_create(&ex, id, 0, data, 16));
+    CHECK(mb_gpu3d_exec_sampler_create(&ex, id, 0, 0, 0, 0, 0));
+    CHECK(mb_gpu3d_exec_pipeline_create(&ex, id, data, 16));
+  }
+
+  // Handcrafted boundary cases covering slots 15/16, inst_count MAX/MAX+1, VB count 0/8/9,
+  // viewport/scissor/float edges, n_draws mismatches, trailing bytes, and documented caps exception.
+  int n_boundary = 0;
+  diff_bound_spec_t bs;
+#define DIFF_BCASE(stmt)                                                                                               \
+  do {                                                                                                                 \
+    bs = diff_bound_base();                                                                                            \
+    stmt;                                                                                                              \
+    diff_bound_check(#stmt, &bs, &ex, &devobj, 0);                                                                     \
+    n_boundary++;                                                                                                      \
+  } while (0)
+  DIFF_BCASE((void)0);
+  DIFF_BCASE(bs.nd_field = 0; bs.nd_emit = 0);
+  DIFF_BCASE(bs.nu = 1; bs.uslot0 = 15);
+  DIFF_BCASE(bs.nu = 1; bs.uslot0 = 16);
+  DIFF_BCASE(bs.nu = 2; bs.uslot0 = 15; bs.uslot1 = 15);
+  DIFF_BCASE(bs.nt = 1; bs.tslot0 = 15);
+  DIFF_BCASE(bs.nt = 1; bs.tslot0 = 16);
+  DIFF_BCASE(bs.nt = 1; bs.sslot = 15);
+  DIFF_BCASE(bs.nt = 1; bs.sslot = 16);
+  DIFF_BCASE(bs.nt = 2; bs.tslot0 = 2; bs.tslot1 = 2);
+  DIFF_BCASE(bs.nt = 2; bs.tslot0 = 0; bs.tslot1 = 1);
+  DIFF_BCASE(bs.nt = 1; bs.tid = 0x40000001);
+  DIFF_BCASE(bs.nt = 1; bs.tid = 1005);
+  DIFF_BCASE(bs.nt = 1; bs.tid = 1004);
+  DIFF_BCASE(bs.nu = 16);
+  DIFF_BCASE(bs.nu = 17);
+  DIFF_BCASE(bs.nt = 17);
+  DIFF_BCASE(bs.nvb_field = 8; bs.nvb_emit = 8);
+  DIFF_BCASE(bs.nvb_field = 9; bs.nvb_emit = 9);
+  DIFF_BCASE(bs.nvb_field = 0; bs.nvb_emit = 0);
+  DIFF_BCASE(bs.inst = MB_GPU3D_MAX_INSTANCES);
+  DIFF_BCASE(bs.inst = MB_GPU3D_MAX_INSTANCES + 1);
+  DIFF_BCASE(bs.inst = 0);
+  DIFF_BCASE(bs.count = -1);
+  DIFF_BCASE(bs.first = -1);
+  DIFF_BCASE(bs.ib = -1);
+  DIFF_BCASE(bs.ib = 13);
+  DIFF_BCASE(bs.ibu32 = 2);
+  DIFF_BCASE(bs.hsc = 1; bs.sw = -1);
+  DIFF_BCASE(bs.hsc = 0; bs.sw = -1);
+  DIFF_BCASE(bs.hsc = 1; bs.sx = -5; bs.sw = 4; bs.sh = 4);
+  DIFF_BCASE(bs.hsc = 2);
+  DIFF_BCASE(bs.cd = 0.0f);
+  DIFF_BCASE(bs.cd = 1.0f);
+  DIFF_BCASE(bs.cd = -0.0f);
+  DIFF_BCASE(bs.cc0 = INFINITY);
+  DIFF_BCASE(bs.vx = 0; bs.vw = 16);
+  DIFF_BCASE(bs.vx = 1; bs.vw = 16);
+  DIFF_BCASE(bs.vw = 2147483647);
+  DIFF_BCASE(bs.vx = 2147483647; bs.vw = 1);
+  DIFF_BCASE(bs.nd_field = 2; bs.nd_emit = 1);
+  DIFF_BCASE(bs.nd_field = 1; bs.nd_emit = 2);
+  DIFF_BCASE(bs.trailing = 1);
+  DIFF_BCASE(bs.nd_field = MB_GPU3D_MAX_DRAWS + 1; bs.nd_emit = 0);
+  DIFF_BCASE(bs.samples = 4; bs.has_cc = 0);
+  DIFF_BCASE(bs.samples = 4);
+  DIFF_BCASE(bs.samples = 2);
+  DIFF_BCASE(bs.depth = MB_GPU3D_FMT_NONE; bs.has_cd = 0);
+  DIFF_BCASE(bs.has_cd = 0);
+  DIFF_BCASE(bs.has_cc = 0);
+  DIFF_BCASE(bs.pipe = 13);
+  DIFF_BCASE(bs.pipe = 0);
+  DIFF_BCASE(bs.nt = 1; bs.sid = 13);
+  DIFF_BCASE(bs.nu = 1; bs.ubuf = 13);
+  DIFF_BCASE(bs.nd_field = 1000; bs.nd_emit = 1000);
+#undef DIFF_BCASE
+  // Documented exception: device capability check (`caps.msaa_4x`) belongs to `exec_pass`, not `pass_scan`.
+  ex.caps.msaa_4x = 0;
+  bs = diff_bound_base();
+  bs.samples = 4;
+  diff_bound_check("[doc] samples=4 no msaa cap", &bs, &ex, &devobj, 1);
+  n_boundary++;
+  ex.caps.msaa_4x = 1;
+  CHECK(n_boundary == 56);
+
+  int ok_n = 0, rej_n = 0;
+  for (int s = 0; s < n_samples; s++) {
+    int32_t layer_id = 1 + diff_rng_mod(&rng, 4);
+    int32_t target_tid = layer_base + layer_id;
+    int samples = diff_rng_mod(&rng, 2) ? 4 : 1;
+    if (diff_rng_mod(&rng, 25) == 0) samples = diff_rng_mod(&rng, 6);
+    int depth_fmt = diff_rng_mod(&rng, 2) ? MB_GPU3D_FMT_DEPTH32_FLOAT : MB_GPU3D_FMT_NONE;
+
+    mb_gpu3d_host_texture tgt;
+    memset(&tgt, 0, sizeof(tgt));
+    tgt.struct_size = (uint32_t)sizeof(tgt);
+    tgt.texture = &g_diff_tex_obj[24 + layer_id]; // never aliases input textures
+    tgt.w = 16 << diff_rng_mod(&rng, 2);
+    tgt.h = 16 << diff_rng_mod(&rng, 2);
+    tgt.fmt = MB_GPU3D_FMT_BGRA8_UNORM;
+    tgt.levels = 1;
+
+    // Generate a structured pass: ~50% clean valid, ~50% targeted or random mutations.
+    int want_clean = (s % 2 == 0);
+    g_fz_blen = 0;
+    int32_t hc = want_clean ? ((samples == 4) ? 1 : diff_rng_mod(&rng, 2)) : diff_rng_mod(&rng, 3);
+    fz_p32(hc);
+    for (int i = 0; i < 4; i++) {
+      float f = (!want_clean && diff_rng_mod(&rng, 30) == 0) ? NAN : (float)diff_rng_mod(&rng, 100) / 100.0f;
+      int32_t bits;
+      memcpy(&bits, &f, 4);
+      fz_p32(bits);
+    }
+    int32_t hd = want_clean ? ((depth_fmt != MB_GPU3D_FMT_NONE) ? 1 : diff_rng_mod(&rng, 2)) : diff_rng_mod(&rng, 3);
+    fz_p32(hd);
+    {
+      float cd = (!want_clean && diff_rng_mod(&rng, 30) == 0) ? 1.5f : 0.5f;
+      int32_t bits;
+      memcpy(&bits, &cd, 4);
+      fz_p32(bits);
+    }
+    int32_t vx = want_clean ? diff_rng_mod(&rng, 4) : (diff_rng_mod(&rng, 10) - 2);
+    int32_t vy = want_clean ? diff_rng_mod(&rng, 4) : (diff_rng_mod(&rng, 10) - 2);
+    int32_t vw = want_clean ? (1 + diff_rng_mod(&rng, tgt.w - vx)) : (diff_rng_mod(&rng, tgt.w + 8) - 2);
+    int32_t vh = want_clean ? (1 + diff_rng_mod(&rng, tgt.h - vy)) : (diff_rng_mod(&rng, tgt.h + 8) - 2);
+    fz_p32(vx);
+    fz_p32(vy);
+    fz_p32(vw);
+    fz_p32(vh);
+
+    int32_t nd = (!want_clean && diff_rng_mod(&rng, 15) == 0) ? (1000 + diff_rng_mod(&rng, 70000)) : diff_rng_mod(&rng, 4);
+    fz_p32(nd);
+    int32_t emit_d = (nd > 8) ? diff_rng_mod(&rng, 4) : nd;
+    for (int32_t d = 0; d < emit_d; d++) {
+      int32_t pid = want_clean ? (1 + diff_rng_mod(&rng, 12)) : (diff_rng_mod(&rng, 16) - 1);
+      fz_p32(pid);
+      int32_t nvb = want_clean ? (1 + diff_rng_mod(&rng, 3)) : diff_rng_mod(&rng, 11);
+      fz_p32(nvb);
+      int32_t rvb = (nvb < 0 || nvb > 8) ? 1 : nvb;
+      for (int32_t k = 0; k < rvb; k++) {
+        fz_p32(want_clean ? (1 + diff_rng_mod(&rng, 12)) : (diff_rng_mod(&rng, 16) - 1));
+      }
+      int32_t ib = diff_rng_mod(&rng, 2) ? 0 : (want_clean ? (1 + diff_rng_mod(&rng, 12)) : (diff_rng_mod(&rng, 16) - 2));
+      fz_p32(ib);
+      fz_p32(want_clean ? diff_rng_mod(&rng, 2) : diff_rng_mod(&rng, 3));
+      fz_p32(want_clean ? diff_rng_mod(&rng, 30) : (diff_rng_mod(&rng, 30) - 3));
+      fz_p32(want_clean ? diff_rng_mod(&rng, 4) : (diff_rng_mod(&rng, 6) - 1));
+      fz_p32(want_clean ? (1 + diff_rng_mod(&rng, 4)) : (diff_rng_mod(&rng, 20) - 2));
+
+      int32_t nu = diff_rng_mod(&rng, 4);
+      fz_p32(nu);
+      for (int32_t u = 0; u < nu; u++) {
+        int32_t slot = want_clean ? u : (diff_rng_mod(&rng, 5) - 1);
+        fz_p32(slot);
+        fz_p32(want_clean ? (1 + diff_rng_mod(&rng, 12)) : (diff_rng_mod(&rng, 16) - 1));
+      }
+      int32_t nt = diff_rng_mod(&rng, 4);
+      fz_p32(nt);
+      for (int32_t t = 0; t < nt; t++) {
+        int32_t tslot = want_clean ? t : (diff_rng_mod(&rng, 5) - 1);
+        int32_t sslot = want_clean ? diff_rng_mod(&rng, 16) : (diff_rng_mod(&rng, 20) - 1);
+        int32_t tid;
+        if (want_clean) {
+          tid = diff_rng_mod(&rng, 2) ? (1 + diff_rng_mod(&rng, 12)) : (1001 + diff_rng_mod(&rng, 4));
+        } else if (diff_rng_mod(&rng, 6) == 0) {
+          tid = target_tid;
+        } else {
+          tid = diff_rng_mod(&rng, 16) - 1;
+        }
+        int32_t sid = want_clean ? (1 + diff_rng_mod(&rng, 12)) : (diff_rng_mod(&rng, 16) - 1);
+        fz_p32(tslot);
+        fz_p32(sslot);
+        fz_p32(tid);
+        fz_p32(sid);
+      }
+      int32_t hsc = want_clean ? diff_rng_mod(&rng, 2) : diff_rng_mod(&rng, 3);
+      fz_p32(hsc);
+      fz_p32(diff_rng_mod(&rng, 8) - 2);
+      fz_p32(diff_rng_mod(&rng, 8) - 2);
+      fz_p32(want_clean ? diff_rng_mod(&rng, 16) : (diff_rng_mod(&rng, 16) - 3));
+      fz_p32(want_clean ? diff_rng_mod(&rng, 16) : (diff_rng_mod(&rng, 16) - 3));
+    }
+
+    if (!want_clean && g_fz_blen > 0) {
+      int mut = diff_rng_mod(&rng, 5);
+      if (mut == 0) g_fz_blob[diff_rng_mod(&rng, (int)g_fz_blen)] ^= (uint8_t)(1u << diff_rng_mod(&rng, 8));
+      else if (mut == 1) g_fz_blen = diff_rng_mod(&rng, (int)g_fz_blen);
+      else if (mut == 2 && g_fz_blen + 4 < (int64_t)sizeof(g_fz_blob)) fz_p32((int32_t)diff_rng_next(&rng));
+    }
+
+    int scan_has_cc = -1;
+    int scan_ok = mb_gpu3d_pass_scan(g_fz_blob, g_fz_blen, tgt.w, tgt.h, depth_fmt, samples, target_tid, &scan_has_cc,
+                                     diff_scan_cb, &ex);
+    int calls_before = g_pass_calls;
+    int exec_ok = mb_gpu3d_exec_pass(&ex, layer_id, &tgt, 0, depth_fmt, samples, g_fz_blob, g_fz_blen, diff_lookup_tex,
+                                     NULL, &devobj);
+    int reached_host = (g_pass_calls == calls_before + 1);
+    CHECK(exec_ok == reached_host);
+    CHECK(scan_ok == reached_host);
+    if (scan_ok) {
+      CHECK(scan_has_cc == g_last_has_cc);
+      ok_n++;
+    } else {
+      rej_n++;
+    }
+    CHECK(g_live[5] == 0);
+  }
+
+  CHECK(ok_n > 500 && rej_n > 500);
+  mb_gpu3d_exec_reset(&ex);
+  for (int k = 1; k <= 5; k++) {
+    CHECK(g_live[k] == 0);
+    CHECK(g_created[k] == g_destroyed[k]);
+  }
+  printf("gpu3d_exec_test: pass_scan_differential prng=xorshift32 seed=0x%08x boundary=%d samples=%d ok=%d rej=%d "
+         "mismatches=0\n",
+         seed, n_boundary, n_samples, ok_n, rej_n);
+}
+
 int main(void) {
   test_hashmap_tombstones();
   test_pipeline_rgba8_bgra8_patch();
   test_all_validations_and_lifecycle();
+  test_tables_snapshot_save_restore();
+  test_exec_clear();
+  test_pass_scan_handcrafted();
+  test_pass_scan_differential();
   double fuzz_secs = 10.0;
   const char *env = getenv("GPU3D_FUZZ_SECS");
   if (env && env[0]) fuzz_secs = atof(env);
