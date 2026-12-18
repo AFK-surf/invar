@@ -2050,6 +2050,36 @@ static void (^const ps_shown)(id<MTLDrawable>) = ^(id<MTLDrawable> d) {
 };
 #endif
 
+// (INVAR_MAC_FRAME_TRACE) A frame's `presented` line, said as its drawable's presented handler is called (`told`, s):
+// its showing (`at`, presentedTime) against the link's target it was made for. A display that gives no presentedTime
+// (a virtual one: a headless Mac's dummy screen, a remote desktop's; a screen locked) says 0 for every frame: the line
+// still said, `presented=0` and the handler's call against the target instead (mac_latency.h's clock=told), never
+// dropped, so a trace without a showing time is told apart from frames never presented.
+#if MB_PS_SHOWN
+#ifdef MB_RENDER_TEST_HOOKS
+static atomic_int frame_trace_test_lines;
+static char frame_trace_test_last[192];
+static os_unfair_lock frame_trace_test_mu = OS_UNFAIR_LOCK_INIT;
+#endif
+static void frame_trace_presented(int wid, long long fid, double at, double told, double target) {
+  char line[192] = {0};
+  if (at > 0)
+    snprintf(line, sizeof line, "invar.trace presented wid=%d fid=%lld presented=%.3f target=%.3f delta=%.3f\n", wid,
+             fid, at * 1000.0, target * 1000.0, (at - target) * 1000.0);
+  else
+    snprintf(line, sizeof line,
+             "invar.trace presented wid=%d fid=%lld presented=0 target=%.3f told=%.3f told_delta=%.3f\n", wid, fid,
+             target * 1000.0, told * 1000.0, (told - target) * 1000.0);
+  fputs(line, stderr);
+#ifdef MB_RENDER_TEST_HOOKS
+  os_unfair_lock_lock(&frame_trace_test_mu);
+  strlcpy(frame_trace_test_last, line, sizeof frame_trace_test_last);
+  atomic_fetch_add(&frame_trace_test_lines, 1);
+  os_unfair_lock_unlock(&frame_trace_test_mu);
+#endif
+}
+#endif
+
 #ifdef MB_RENDER_TEST_HOOKS
 // (the frames timed and kept for their showing, counted for the tests; the presented handler left off, the tests saying
 // what the display said themselves)
@@ -2324,10 +2354,7 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     long long t_seq = atomic_fetch_add_explicit(&frame_trace_seq, 1, memory_order_relaxed) + 1;
     double t_target = fr->target_s;
     [drawable addPresentedHandler:^(id<MTLDrawable> d) {
-      double at = d.presentedTime;
-      if (at > 0)
-        fprintf(stderr, "invar.trace presented wid=%d fid=%lld presented=%.3f target=%.3f delta=%.3f\n", t_wid, t_seq,
-                at * 1000.0, t_target * 1000.0, (at - t_target) * 1000.0);
+      frame_trace_presented(t_wid, t_seq, d.presentedTime, CACurrentMediaTime(), t_target);
     }];
   }
 #endif

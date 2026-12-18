@@ -3231,6 +3231,57 @@ static void main_queue_run(void) {
   CHECK(back);
 }
 
+// INVAR_MAC_FRAME_TRACE's `presented` line: said for every frame made for a link's target whose drawable's presented
+// handler is called, a display that tells no showing (presentedTime 0: a virtual or locked screen's, this windowless
+// layer's) included, the handler's call against the target then; never left out, which read as no frame presented.
+// (the last `presented` line said, copied under its lock: said on Metal's threads)
+static int frame_trace_said(const char *what) {
+  char last[sizeof frame_trace_test_last];
+  os_unfair_lock_lock(&frame_trace_test_mu);
+  strlcpy(last, frame_trace_test_last, sizeof last);
+  os_unfair_lock_unlock(&frame_trace_test_mu);
+  return strstr(last, what) != NULL;
+}
+
+static void test_frame_trace_presented(CAMetalLayer *layer) {
+  int f0 = failed;
+  int trace_was = atomic_load(&frame_trace);
+  atomic_store(&frame_trace, 1);
+  mb_render_use(0);
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  Scene s = {.W = 400, .H = 300};
+  int lines0 = atomic_load(&frame_trace_test_lines);
+  for (int i = 0; i < 3; i++) {
+    plain_frame(&s, 60 + 4 * i);
+    mb_render_frame_target(0, CACurrentMediaTime() + 1.0 / 60.0);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    present_drain();
+  }
+  // (a frame made with no link's target: no line)
+  plain_frame(&s, 76);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  for (int i = 0; i < 2000 && atomic_load(&frame_trace_test_lines) - lines0 < 3; i++) {
+    main_queue_run();
+    usleep(1000);
+  }
+  usleep(50000);
+  main_queue_run();
+  int said = atomic_load(&frame_trace_test_lines) - lines0;
+  CHECK(said == 3);
+  CHECK(frame_trace_said("invar.trace presented wid=0 "));
+  // a display that tells no showing: said all the same, by the handler's call
+  frame_trace_presented(2, 7, 0, 1.020, 1.000);
+  CHECK(atomic_load(&frame_trace_test_lines) - lines0 == 4);
+  CHECK(frame_trace_said("wid=2 fid=7 presented=0 target=1000.000 told=1020.000 told_delta=20.000"));
+  // one that does: its showing against the target, as before
+  frame_trace_presented(2, 8, 1.010, 1.020, 1.000);
+  CHECK(frame_trace_said("wid=2 fid=8 presented=1010.000 target=1000.000 delta=10.000"));
+  atomic_store(&frame_trace, trace_was);
+  if (failed == f0) printf("apple_render_batch_test: frame trace presented ok\n");
+}
+
 static void test_presented_receipt(CAMetalLayer *layer, CAMetalLayer *layer2) {
   int f0 = failed;
   mb_render_use(0);
@@ -4717,6 +4768,7 @@ int main(void) {
       layer2.allowsNextDrawableTimeout = NO;
       test_present_wind_down(layer, layer2);
       test_presented_receipt(layer, layer2);
+      test_frame_trace_presented(layer);
       test_forget_busy_queue(layer, layer2);
       test_forget_stale_job(layer, layer2);
     }
