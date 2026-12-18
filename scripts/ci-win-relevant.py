@@ -67,6 +67,7 @@ COMMON_ALL = (
     "packages/host/native/**",
 )
 SHADERS_ONLY_NATIVE = (
+    "packages/host/native/gpu3d_exec.h",
     "packages/host/native/win_render.cpp",
     "packages/host/native/win_shaders_baked.h",
 )
@@ -131,10 +132,12 @@ SHADERS_ROOTS = (
     "packages/host/native/win_render.cpp",
     "packages/host/tests/win_render_test.cpp",
     "packages/host/tests/win_vbuf_test.cpp",
+    "packages/host/tests/win_gpu3d_test.cpp",
 )
 SHADER_TESTS = (
     "packages/host/tests/win_render_test.cpp",
     "packages/host/tests/win_vbuf_test.cpp",
+    "packages/host/tests/win_gpu3d_test.cpp",
     "packages/host/tests/win_v19_portable_hlsl.h",
     "packages/host/tests/win_display_capture_stream_test.h",
 )
@@ -147,6 +150,8 @@ HOST_AND_EMBED = (
 INPUTS = {
     "shaders": COMMON_ALL + TEST_SCRIPTS + SHADER_TESTS + (
         "packages/host/tools/bake_win_shaders.c",
+        "packages/host_gpu3d/pion.toml",
+        "pion.lock",
     ),
     # Include the shared C tests and the media files win_player_test reads at run time.
     "host": COMMON_ALL + HOST_AND_EMBED + TEST_SCRIPTS + (
@@ -182,7 +187,6 @@ OTHER_PLATFORM = (
     "packages/host/native/avc.h",
     "packages/host/native/egl_age.h",
     "packages/host/native/frame_mail.h",
-    "packages/host/native/gpu3d_exec.h",
     "packages/host/native/gpu_tier.h",
     "packages/host/native/groups_test.c",
     "packages/host/native/layer_op_queue.h",
@@ -323,7 +327,9 @@ CASES = {
         "packages/host/compat/moonbit.h", "packages/host/compat/pion_mb_compat.c",
     ),
     ("shaders", "embed"): (
+        "packages/host/native/gpu3d_exec.h",
         "packages/host/native/win_render.cpp", "Packages/Host/Native/WIN_SHADERS_BAKED.H",
+        "pion.lock",
     ),
     ("shaders", "host"): ("scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1"),
     ("host", "embed"): (
@@ -354,7 +360,7 @@ CASES = {
         "packages/film/tests/win_film_bridge_test.c",
     ),
     ("embed",): (
-        "pion.toml", "pion.lock", "packages/ui/pion.toml", "packages/nav/pion.toml",
+        "pion.toml", "packages/ui/pion.toml", "packages/nav/pion.toml",
         "packages/ui/src/a11y.pion", "packages/ui/src/app.pion",
         "packages/updater_cli/src/main.pion", "packages/hostapi/src/host.pion",
         "packages/hostapi/native/wake_bridge.c", "examples/embed_host/guest/pion.toml",
@@ -370,7 +376,7 @@ CASES = {
         "packages/host/native/gles_render.h", "packages/host/tests/gles_render_test.c",
         "packages/host/native/audio_session_plan.h", "packages/host/native/avc.h",
         "packages/host/native/egl_age.h", "packages/host/native/frame_mail.h",
-        "packages/host/native/gpu3d_exec.h", "packages/host/native/gpu_tier.h",
+        "packages/host/native/gpu_tier.h",
         "packages/host/native/groups_test.c", "packages/host/native/layer_op_queue.h",
         "packages/host/native/present_settle.h", "packages/host/native/scroll_phase.h",
         "packages/host/tests/audio_session_test.c", "packages/host/tests/egl_age_test.c",
