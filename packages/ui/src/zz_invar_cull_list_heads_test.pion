@@ -1,0 +1,476 @@
+// What lies off the window is left out once the frame is drawn where its clip is as big as the window (a page scrolling
+// its whole height, no glass), and where a list scrolled by its looks alone keeps loose instances by its headers: those
+// its column never moves into the window (off it the way the column does not scroll) left out with their headers.
+
+import "view"
+
+// (a 351 by 805 page of solid material scrolling its whole height, a long block of words scrolled across its top edge;
+// `tall`: none of it reaching past the window)
+fn clh_page_run(cut : Bool, tall : Bool) -> (Int, Int, Int, Array[Array[Float]]) {
+  let was = view_window_cut_enabled.v
+  view_window_cut_enabled.v = cut
+  set_glass_material(GlassMaterial::Solid)
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    scroll_box(root, scroll=scroll, fn(held : view::View) {
+      held.as_col().gap(8.0).pad(8.0)
+      for i in 0..<3 {
+        held.box(fn(m : view::View) { m.ground(0xF2F2F7FFL).radius(16.0).pad(10.0).words("Short message \{i}") })
+      }
+      if tall {
+        held.box(fn(m : view::View) {
+          m.ground(0xE5E5EAFFL).radius(16.0).pad(10.0)
+          let mut s = ""
+          for i in 0..<60 {
+            s = s + "Line \{i} of a long message that wraps round and round the column. "
+          }
+          m.words(s)
+        })
+      }
+    })
+  }, w=351.0, h=805.0, scale=3.0, time=0.0)
+  t.frame_at(16.0)
+  if tall {
+    scroll.put(500.0)
+  }
+  let dropped0 = view_insts_dropped.v
+  let passes0 = view_drop_passes.v
+  t.frame_at(32.0)
+  t.frame_at(48.0)
+  let dropped = view_insts_dropped.v - dropped0
+  let passes = view_drop_passes.v - passes0
+  let slots = vpc_slots()
+  t.dispose()
+  set_glass_material(GlassMaterial::Liquid)
+  view_window_cut_enabled.v = was
+  (dropped, passes, slots.length(), slots)
+}
+
+test "cull list heads: a page as big as the window, no glass, draws nothing off it" {
+  let (d_all, _, n_all, all) = clh_page_run(false, true)
+  let (d_cut, p_cut, n_cut, cut) = clh_page_run(true, true)
+  let mut off = 0
+  for one in cut {
+    if one[32] == 0.0f && (one[1].to_double() + one[3].to_double() + 2.0 < 0.0 || one[1].to_double() - 2.0 > 805.0) {
+      off = off + 1
+    }
+  }
+  vpc_check(d_all == 0 && p_cut > 0 && d_cut > 0, "its edge asked and what lies off it left out: \{d_cut} (\{p_cut} passes)")
+  vpc_check(off == 0 && n_cut < n_all, "nothing wholly off the window drawn: \{off}, \{n_cut} of \{n_all}")
+  // (what is left out shows nothing; the rest slot for slot as drawn whole, in order)
+  let mut j = 0
+  let mut hidden_ok = true
+  for one in all {
+    if j < cut.length() && vpc_same(one, cut[j]) {
+      j = j + 1
+    } else if !vpc_hidden_in(one, 351.0, 805.0) {
+      hidden_ok = false
+    }
+  }
+  vpc_check(j == cut.length() && hidden_ok, "what is left out shows nothing, the rest as drawn whole: \{j} of \{cut.length()}")
+}
+
+test "cull list heads: a page as big as the window drawing nothing past it never asks its edge" {
+  let (d, passes, _, _) = clh_page_run(true, false)
+  vpc_check(d == 0 && passes == 0, "a page wholly in the window: \{passes} passes, \{d} left out")
+}
+
+// (the node a column scrolled by its offset alone scrolls in a tree of one such column: a page's list scrolled down, or
+// a page sliding across (View::slides))
+fn clh_list_tester(across : Bool, ids : Array[view::NodeId]) -> Tester {
+  let scroll = view::Scroll::list()
+  Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(lst : view::View) {
+      vpc_at(lst, 0.0, 0.0, vpc_w, vpc_h)
+      if across {
+        lst.box(fn(page : view::View) {
+          ids.push(page.id())
+          page.fill().slides(fn(_) { 0.0 }, fn() { -1.0 }, across=true).ground(0xF2F2F7FFL)
+        })
+      } else {
+        lst.scrolls(scroll, fn(held : view::View) {
+          ids.push(held.id())
+          held.as_col()
+          for i in 0..<8 {
+            held.box(fn(row : view::View) { row.size(120.0, 40.0).shrink(0.0).ground(0xF2F2F7FFL) })
+          }
+        })
+      }
+    })
+  }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0)
+}
+
+// (the last bands clh_loose_run left: each one's min_shift and max_shift)
+let clh_last_bands : Array[(Double, Double)] = []
+
+// (the frame's loose instances `xs`/`ys` (a 40 by 20 rect at each) put in a clip `(0, 0, cw, ch)`, each named by a loose
+// header of column `id`; the window's edge asked; what is left, each one's place, and the headers' places after)
+fn clh_loose_run(across : Bool, cw : Double, ch : Double, places : Array[(Double, Double)], cx0~ : Double = 0.0, ww~ : Double = vpc_w, wh~ : Double = vpc_h) -> (Array[(Float, Float, Float)], Array[Int], Array[Int]) {
+  let ids : Array[view::NodeId] = []
+  let t = clh_list_tester(across, ids)
+  let way = match view_app.v {
+    Some(tree) => tree.scroll_off_across(ids[0])
+    None => None
+  }
+  vpc_check(way == Some(across), "the column scrolls the way asked")
+  let c = g()
+  push_clip(cx0, 0.0, cw, ch)
+  let n0 = c.ninst
+  let heads_at = list_heads.length()
+  let ats : Array[Int] = []
+  for p in places {
+    let k = vpc_put(c, p.0, p.1, 40.0, 20.0, 0.0f, 0.0f, 0.0f)
+    ats.push(k)
+    list_heads_push(c.inst, k * inst_size, k, 0, FixedArray::make(4, 0.0), ids[0], 0.0, 0.0, 0.0, 0.0, 1.0)
+  }
+  let spare0 = list_heads_spare.length()
+  list_cull_bands.clear()
+  c.view_drop_off_window_insts(n0, ww, wh)
+  clh_last_bands.clear()
+  for b in list_cull_bands {
+    clh_last_bands.push((b.min_shift, b.max_shift))
+  }
+  list_cull_bands.clear()
+  let after = vpc_places(c, n0)
+  let heads : Array[Int] = []
+  for j in heads_at..<list_heads.length() {
+    heads.push(list_heads[j].at - n0)
+  }
+  let spared : Array[Int] = [list_heads_spare.length() - spare0]
+  list_heads.truncate(heads_at)
+  vpc_reset(c, n0)
+  pop_clip()
+  t.dispose()
+  (after, heads, spared)
+}
+
+test "cull list heads: a column scrolled down leaves out its loose instances off the window across, with their headers" {
+  // (0: in the window; 1: below it within the band kept round it, moved into it as the column scrolls; 2: past its right
+  // edge; 3: left of its cut; 4: below and past its right edge; 5: below past the band)
+  let (after, heads, spared) = clh_loose_run(false, 300.0, 1.0e4, [
+    (16.0, 100.0),
+    (16.0, 800.0),
+    (900.0, 100.0),
+    (320.0, 300.0),
+    (900.0, 2000.0),
+    (16.0, 2000.0),
+  ])
+  vpc_check(after.length() == 2 && after[0].1 == 100.0f && after[1].1 == 800.0f, "the one in the window and the one in its band kept: \{after.length()}")
+  vpc_check(heads == [0, 1], "their headers kept where they went, the rest let go: \{heads.length()}")
+  vpc_check(spared[0] == 4, "the headers let go kept for reuse: \{spared[0]}")
+  // (the band told how far the column may scroll on before the one past it may show: 763 + 3, less its top less 2)
+  vpc_check(clh_last_bands.length() == 1 && clh_last_bands[0].0 == 766.0 - 1998.0 && clh_last_bands[0].1 >= 1.0e29, "its band: \{clh_last_bands.length()}")
+}
+
+test "cull list heads: a column scrolled across leaves out its loose instances off the window down, with their headers" {
+  // (0: in the window; 1: past its right edge, moved into it as the row scrolls; 2: below it; 3: below its cut;
+  // 4: past its right edge and below it)
+  let (after, heads, _) = clh_loose_run(true, 1.0e4, 300.0, [
+    (16.0, 100.0),
+    (2000.0, 100.0),
+    (16.0, 900.0),
+    (300.0, 320.0),
+    (2000.0, 900.0),
+  ])
+  vpc_check(after.length() == 2 && after[0].0 == 16.0f && after[1].0 == 2000.0f, "the one in the window and the one past it kept: \{after.length()}")
+  vpc_check(heads == [0, 1], "their headers kept where they went, the rest let go: \{heads.length()}")
+}
+
+test "cull list heads: two pages side by side in a 351 by 805 window, each its list's loose instances cut to its own clip" {
+  // (the page under, cut to 0..115: what of its list lies right of its cut, in the window or not, left out; the page
+  // over, cut to 115..466: what lies past the window's right edge left out, what lies in it kept)
+  let (under, uh, _) = clh_loose_run(false, 115.0, 805.0, [(20.0, 100.0), (200.0, 100.0), (300.0, 400.0), (20.0, 600.0)], ww=351.0, wh=805.0)
+  vpc_check(under.length() == 2 && under[0].0 == 20.0f && under[1].0 == 20.0f && uh == [0, 1], "the page under keeps what lies in its cut: \{under.length()}")
+  let (over, oh, _) = clh_loose_run(false, 466.0, 805.0, [(200.0, 100.0), (400.0, 100.0), (300.0, 400.0), (360.0, 600.0)], cx0=115.0, ww=351.0, wh=805.0)
+  vpc_check(over.length() == 2 && over[0].0 == 200.0f && over[1].0 == 300.0f && oh == [0, 1], "the page over keeps what lies in the window: \{over.length()}")
+}
+
+test "cull list heads: a loose instance named again by a header that keeps it kept" {
+  // (the same instance named by a loose header of a column scrolled down, then by one of a column of no offset: kept)
+  let ids : Array[view::NodeId] = []
+  let t = clh_list_tester(false, ids)
+  let c = g()
+  push_clip(0.0, 0.0, 300.0, 1.0e4)
+  let n0 = c.ninst
+  let heads_at = list_heads.length()
+  let k = vpc_put(c, 900.0, 100.0, 40.0, 20.0, 0.0f, 0.0f, 0.0f)
+  list_heads_push(c.inst, k * inst_size, k, 0, FixedArray::make(4, 0.0), ids[0], 0.0, 0.0, 0.0, 0.0, 1.0)
+  list_heads_push(c.inst, k * inst_size, k, 0, FixedArray::make(4, 0.0), view::NodeId::{ at: 0, gen: 0 }, 0.0, 0.0, 0.0, 0.0, 1.0)
+  c.view_drop_off_window_insts(n0, vpc_w, vpc_h)
+  let n = c.ninst - n0
+  let named = list_heads.length() - heads_at
+  list_heads.truncate(heads_at)
+  vpc_reset(c, n0)
+  pop_clip()
+  t.dispose()
+  vpc_check(n == 1 && named == 2, "kept, both headers with it: \{n}, \{named}")
+}
+
+// (a column scrolled with a cycling mark in it, its clip reaching past the window both sides, each row drawing a box off
+// the window to its left and one to its right, and a card cut to its own box holding words; `rows`: its rows its own
+// (each kept by a header of its own), else held in a column of their own (none so kept); scrolled to each of `to` frame
+// by frame: each frame's instances, why each was painted ("" none: of its looks alone), and the most loose and row
+// headers the list had in a frame)
+struct ClhRun {
+  frames : Array[Array[Array[Float]]]
+  why : Array[String]
+  loose : Int
+  heads : Int
+  bands : Int
+}
+
+fn clh_scroll_run(cut : Bool, rows : Bool, to : Array[Double]) -> ClhRun {
+  let was = view_window_cut_enabled.v
+  view_window_cut_enabled.v = cut
+  let scroll = view::Scroll::list()
+  let t = Tester::new(fn(_) { () }, platform=2, w=320.0, h=480.0, scale=2.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(rows)
+  t.check_looks(false)
+  let fill = fn(col : view::View) {
+    for i in 0..<40 {
+      col.box(fn(row : view::View) {
+        row.row(true).width(700.0).height(44.0).shrink(0.0).gap(8.0)
+        row.box(fn(left : view::View) { left.size(80.0, 30.0).shrink(0.0).ground(0xD1D1D6FFL) })
+        row.box(fn(gap : view::View) { gap.size(120.0, 30.0).shrink(0.0) })
+        // (a card cut to its own box: its words' cut moves with the column, what is left out is asked by the column's)
+        // (rows kept by their headers: words in a box of their own, a cut of its own keeping a row loose)
+        if rows {
+          row.box(fn(label : view::View) { label.size(200.0, 30.0).shrink(0.0).ground(0xE8EEF5FFL).words("Row \{i}") })
+        } else {
+          row.box(fn(card : view::View) {
+            card.size(200.0, 30.0).shrink(0.0).ground(0xE8EEF5FFL).clips(true)
+            card.box(fn(w : view::View) { w.size(240.0, 20.0).shrink(0.0).words("Row \{i} cut to its card's own box") })
+          })
+        }
+        // (the cycling mark in the window, in the gap before the box off it to the right)
+        if i == 1 {
+          row.box(fn(mark : view::View) {
+            mark.size(16.0, 16.0).shrink(0.0).ground(0xFF8800FFL)
+            cycle_look(mark, 800.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true)
+          })
+        }
+        row.box(fn(gap : view::View) { gap.size(if i == 1 { 76.0 } else { 100.0 }, 30.0).shrink(0.0) })
+        row.box(fn(right : view::View) { right.size(80.0, 30.0).shrink(0.0).ground(0xD1D1D6FFL) })
+      })
+    }
+  }
+  set_view_app(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL).box(fn(panel : view::View) {
+      vpc_at(panel, -200.0, 0.0, 720.0, 480.0).clips(true)
+      panel.scrolls(scroll, fn(held : view::View) {
+        held.as_col().gap(8.0).pad(10.0)
+        if rows {
+          fill(held)
+        } else {
+          held.box(fn(col : view::View) {
+            col.as_col().gap(8.0)
+            fill(col)
+          })
+        }
+      })
+    })
+  })
+  t.draw()
+  t.frame_at(16.0)
+  let frames : Array[Array[Array[Float]]] = []
+  let why : Array[String] = []
+  let mut loose = 0
+  let mut heads = 0
+  let mut bands = 0
+  let mut at = 32.0
+  for off in to {
+    scroll.put(off)
+    let looks0 = t.looks_alone()
+    t.frame_at(at)
+    at += 16.0
+    frames.push(vpc_slots())
+    why.push(if t.looks_alone() > looks0 { "" } else { painted_why.v + built_why.v })
+    let mut fl = 0
+    let mut fh = 0
+    for h in list_heads {
+      if h.loose_moves >= 0 { fl += 1 } else { fh += 1 }
+    }
+    if fl > loose { loose = fl }
+    if fh > heads { heads = fh }
+    if list_cull_bands.length() > bands { bands = list_cull_bands.length() }
+  }
+  t.dispose()
+  view_window_cut_enabled.v = was
+  ClhRun::{ frames, why, loose, heads, bands }
+}
+
+// (frame by frame, what the cut run draws is what the whole run draws, less only what shows nothing; how many frames
+// drew fewer)
+fn clh_parity(all : Array[Array[Array[Float]]], cut : Array[Array[Array[Float]]]) -> Int {
+  let mut fewer = 0
+  for f in 0..<all.length() {
+    let mut j = 0
+    let mut hidden_ok = true
+    for one in all[f] {
+      if j < cut[f].length() && vpc_same(one, cut[f][j]) {
+        j = j + 1
+      } else if !vpc_hidden_in(one, 320.0, 480.0) {
+        hidden_ok = false
+      }
+    }
+    vpc_check(j == cut[f].length() && hidden_ok, "frame \{f}: what shows as drawn whole: \{j} of \{cut[f].length()}")
+    if cut[f].length() < all[f].length() {
+      fewer += 1
+    }
+  }
+  fewer
+}
+
+test "cull list heads: a column's scroll whose rows no header keeps leaves out what lies past its band, scrolled in it by its looks alone" {
+  let to = [10.0, 20.0, 30.0, 40.0, 50.0]
+  let all = clh_scroll_run(false, false, to)
+  let cut = clh_scroll_run(true, false, to)
+  vpc_check(cut.heads == 0 && cut.loose > 0 && cut.bands == 1, "loose, its band kept: \{cut.loose} loose, \{cut.heads} rows, \{cut.bands} bands")
+  let fewer = clh_parity(all.frames, cut.frames)
+  vpc_check(fewer == cut.frames.length(), "what lies past its band left out each frame: \{fewer} of \{cut.frames.length()}")
+  // (a fifth of the list or less drawn: 40 rows, some 10 shown or in the band)
+  vpc_check(cut.frames[0].length() * 2 < all.frames[0].length(), "far fewer drawn: \{cut.frames[0].length()} of \{all.frames[0].length()}")
+  for f in 0..<cut.why.length() {
+    vpc_check(cut.why[f] == "", "frame \{f} scrolled within the band of its looks alone: \{cut.why[f]}")
+  }
+}
+
+test "cull list heads: a column's scroll scrolled past its band painted anew, nothing left out showing" {
+  // (on in steps of 60, past the band of 128 and on; then back to its top)
+  let to = [60.0, 120.0, 180.0, 240.0, 300.0, 360.0, 420.0, 480.0, 300.0, 100.0, 0.0]
+  let all = clh_scroll_run(false, false, to)
+  let cut = clh_scroll_run(true, false, to)
+  clh_parity(all.frames, cut.frames) |> ignore
+  let mut past = 0
+  let mut alone = 0
+  for w in cut.why {
+    if w == "a list scrolled past the loose instances kept for it" {
+      past += 1
+    } else if w == "" {
+      alone += 1
+    }
+  }
+  vpc_check(past > 0 && alone > 0, "painted anew past its band, of its looks alone within it: \{past} past, \{alone} alone (\{cut.why.join(" | ")})")
+}
+
+test "cull list heads: a column's scroll whose rows headers keep, cycling, moved by its looks alone" {
+  let to = [10.0, 20.0, 30.0, 40.0, 50.0]
+  let all = clh_scroll_run(false, true, to)
+  let cut = clh_scroll_run(true, true, to)
+  vpc_check(cut.heads > 0 && cut.loose > 0, "its rows kept by their headers, the cycling one loose: \{cut.heads} rows, \{cut.loose} loose")
+  let fewer = clh_parity(all.frames, cut.frames)
+  vpc_check(fewer == cut.frames.length(), "what lies off the window across left out each frame: \{fewer} of \{cut.frames.length()}")
+}
+
+test "cull list heads: a page sliding says so, a column's scroll not" {
+  for across in [true, false] {
+    let ids : Array[view::NodeId] = []
+    let t = clh_list_tester(across, ids)
+    let slides = match view_app.v {
+      Some(tree) => tree.scroll_off_slides(ids[0])
+      None => None
+    }
+    t.dispose()
+    vpc_check(slides == Some(across), "slides as said: \{across}")
+  }
+}
+
+test "cull list heads: a frame of headers alone says each instance once, in the order first said" {
+  present_moved_begin(10)
+  for at in [3, 3, 5, 2, 5, 3, -1, 12, 2] {
+    present_moved_put(at, 10)
+  }
+  let first = present_moved_at_buf.copy()
+  // (said anew for the next frame: none of the last frame's held)
+  present_moved_begin(10)
+  for at in [5, 7, 5] {
+    present_moved_put(at, 10)
+  }
+  let second = present_moved_at_buf.copy()
+  // (a frame of more instances than any before: the marks grown, each said once)
+  present_moved_begin(4000)
+  for i in 0..<4000 {
+    present_moved_put(i, 4000)
+    present_moved_put(i, 4000)
+  }
+  let n = present_moved_at_buf.length()
+  present_moved_at_buf.clear()
+  vpc_check(first == [3, 5, 2, -1, 12], "said once each (none past the frame held): \{first.length()}")
+  vpc_check(second == [5, 7], "said anew: \{second.length()}")
+  vpc_check(n == 4000, "grown: \{n}")
+}
+
+// (a 300 by 300 window holding a panel cut to 0..200 by 0..100, `inner` built in it: what the window's edge left out,
+// and the frame's instances)
+fn clh_clip_run(cut : Bool, inner : (view::View) -> Unit) -> (Int, Array[Array[Float]]) {
+  let was = view_window_cut_enabled.v
+  view_window_cut_enabled.v = cut
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(panel : view::View) {
+      vpc_at(panel, 0.0, 0.0, 200.0, 100.0).clips(true).ground(0xF2F2F7FFL)
+      inner(panel)
+    })
+  }, w=300.0, h=300.0, scale=2.0, time=0.0)
+  let d0 = view_insts_dropped.v
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  let dropped = view_insts_dropped.v - d0
+  let slots = vpc_slots()
+  t.dispose()
+  view_window_cut_enabled.v = was
+  (dropped, slots)
+}
+
+// (what the cut run draws is what the whole run draws, less only what shows nothing in a 300 by 300 window)
+fn clh_clip_parity(all : Array[Array[Float]], cut : Array[Array[Float]]) -> Bool {
+  let mut j = 0
+  for one in all {
+    if j < cut.length() && vpc_same(one, cut[j]) {
+      j = j + 1
+    } else if !vpc_hidden_in(one, 300.0, 300.0) {
+      return false
+    }
+  }
+  j == cut.length()
+}
+
+test "cull list heads: a shadow cast wholly out of its clip from a box within it left out" {
+  let build = fn(panel : view::View) -> Unit {
+    panel.box(fn(b : view::View) {
+      vpc_at(b, 20.0, 80.0, 20.0, 10.0).ground(0x3366CCFFL).shadow(fn() { (1.0, 40.0, 0x00000080L) })
+    })
+  }
+  let (d_all, all) = clh_clip_run(false, build)
+  let (d_cut, cut) = clh_clip_run(true, build)
+  let mut out = 0
+  for one in cut {
+    if one[5] == 2.0f && one[1].to_double() >= 100.0 {
+      out += 1
+    }
+  }
+  vpc_check(d_all == 0 && d_cut > 0 && out == 0 && cut.length() < all.length(), "its shadow left out: \{d_cut} left out, \{out} drawn")
+  vpc_check(clh_clip_parity(all, cut), "the rest as drawn whole")
+}
+
+test "cull list heads: a ground drawn wholly out of its clip from a box within it left out" {
+  let build = fn(panel : view::View) -> Unit {
+    panel.box(fn(b : view::View) {
+      vpc_at(b, 20.0, 40.0, 40.0, 20.0).ground(0x3366CCFFL)
+      b.ground_drawn(fn() { view::GroundShape::{ dx: 0.0, dy: 200.0, dw: 0.0, dh: 0.0, corners: None } })
+    })
+  }
+  let (d_all, all) = clh_clip_run(false, build)
+  let (d_cut, cut) = clh_clip_run(true, build)
+  let mut out = 0
+  for one in cut {
+    if one[5] == 0.0f && one[1].to_double() >= 200.0 {
+      out += 1
+    }
+  }
+  vpc_check(d_all == 0 && d_cut > 0 && out == 0 && cut.length() < all.length(), "its ground left out: \{d_cut} left out, \{out} drawn")
+  vpc_check(clh_clip_parity(all, cut), "the rest as drawn whole")
+}

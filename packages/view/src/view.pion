@@ -24384,6 +24384,28 @@ pub fn Tree::scroll_off_of(self : Tree, id : NodeId, t : Double) -> Option[(Doub
 }
 
 ///|
+/// Which way the column that scrolls node `id` by its offset alone moves it (Tree::scroll_off_of): `true` across (its
+/// offset down always 0), `false` down (its offset across always 0); none where nothing scrolls it so (or it is let go).
+pub fn Tree::scroll_off_across(self : Tree, id : NodeId) -> Option[Bool] {
+  guard self.alive_id(id) else { return Option::None }
+  match self.nodes[id.at].interact.motion.scroll_off {
+    Some(o) => Some(o.across)
+    Option::None => Option::None
+  }
+}
+
+///|
+/// Whether node `id` is drawn off by its offset alone as a page sliding is (View::slides: told when it comes to rest),
+/// not as a column's scroll is (Scroll: none said); none where nothing scrolls it so (or it is let go).
+pub fn Tree::scroll_off_slides(self : Tree, id : NodeId) -> Option[Bool] {
+  guard self.alive_id(id) else { return Option::None }
+  match self.nodes[id.at].interact.motion.scroll_off {
+    Some(o) => Some(o.till is Some(_))
+    Option::None => Option::None
+  }
+}
+
+///|
 /// How opaque all node `id` holds is drawn at `t` as one (View::slides' `alpha`), nothing followed: none where it
 /// says nothing so.
 pub fn Tree::scroll_off_alpha_of(self : Tree, id : NodeId, t : Double) -> Option[Double] {

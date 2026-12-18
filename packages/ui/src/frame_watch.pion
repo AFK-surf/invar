@@ -613,6 +613,7 @@ fn looks_reset() -> Unit {
   layout_clock_at.v = ""
   frame_watches_let_go()
   looks_base.n = 0
+  list_cull_bands.clear()
   looks_base.looks = false
   looks_base.ok = false
   looks_base.left = false
@@ -903,6 +904,8 @@ fn list_looks(c : Ctx) -> Unit {
       if !nav_clips.is_empty() { strip = nav_group_strip(h.id, c.clock) }
       // The host can move a header by its path, but cannot change its exposed strip.
       if strip is Some(_) { head_drive.pathless = true }
+      // (nor paint what was left out past the band kept for it: list_cull_band_rode_off asked each frame)
+      if !list_cull_bands.is_empty() && list_cull_band_of(h.id) >= 0 { head_drive.pathless = true }
       offset = tree.scroll_off_of(h.id, c.clock)
       path = Option::None
       match tree.glide_end_of(tree.scroll_off_by(h.id)) {
@@ -1549,6 +1552,8 @@ fn frame_draw_pass(
     "a list scrolled without changing its rows"
   } else if finger_ends_rode_off(t) {
     "a list moved the words a finger's handles are over"
+  } else if list_cull_band_rode_off(t) {
+    "a list scrolled past the loose instances kept for it"
   } else if paint_told != "" {
     paint_told
   } else if paint.is_stale() {

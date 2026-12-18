@@ -4204,6 +4204,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // edge: either, and what lies wholly off the window is left out once the frame is drawn, view_drop_off_window_insts)
   let glass_run_at = glass_paint.run
   let saw_past : FixedArray[Bool] = FixedArray::make(1, false)
+  view_list_left_past.v = false
+  // (the window's own paint, the Tester's reference pass drawing the frame whole again among them: what it left out past
+  // each list's band found anew as it ends, view_drop_off_window_insts; a shot's or a dry run's leave the window's as
+  // they are)
+  if dr.mode == 0 && !shooting.v && !dry_run_glyphs.v {
+    list_cull_bands.clear()
+  }
   let cycle_nodes = view_cycle_looks.get(tree_phys_id)
   // full-window cover occlusion (zz_invar_overlay_occlude.pion): what is drawn before a cover the frame before drew,
   // found still one, passed over whole; only the paint's own walk, never where anything may be drawn apart from its
@@ -4561,9 +4568,42 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (in a clip reaching past the window's edge, reaching past that edge itself or drawing past its box: what of it
     // lies off the window may be left out once the frame is drawn; never kept in a row, nor kept itself, as a row is
     // drawn again whole: a warm frame draws what a cold one does)
-    let clip_past = win_here && view_clip_past_window(cs.length() - clip_n, win_w, win_h)
-    if clip_past {
-      saw_past[0] = true
+    // (its clip, read once: one said on every side reaching past the window's edge; or within
+    // it, the node drawing what may lie wholly outside what of it lies in the window (view_box_past_clip_window): what of
+    // it lies off the window left out once the frame is drawn)
+    let mut clip_past = false
+    let ck = cs.length() - clip_n
+    if win_here && ck >= 0 {
+      let c0 = cs[ck]
+      let c1 = cs[ck + 1]
+      let c2 = cs[ck + 2]
+      let c3 = cs[ck + 3]
+      if view_clip_said(c0, c1, c2, c3) {
+        if c0 < 0.0 || c1 < 0.0 || c2 > win_w || c3 > win_h {
+          clip_past = true
+          saw_past[0] = true
+        } else if !saw_past[0] &&
+        !off_view &&
+        // (its ground drawn in a box of its own, View::ground_drawn: where it is drawn is not its box)
+        ((pflags & view::PAINT_GROUND_DRAWN) != 0 ||
+          view_box_past_clip_window(
+            p,
+            dmin(x, px0),
+            y,
+            dmax(x + cw * s, px0 + pw),
+            y + ch * s,
+            s,
+            c0,
+            c1,
+            c2,
+            c3,
+            win_w,
+            win_h,
+            p.has_extra_draw || p.has_words_or_runs || p.has_words_drawn || p.has_shadow,
+        )) {
+          saw_past[0] = true
+        }
+      }
     }
     let win_spoils = off_window ||
     off_view_geom ||
@@ -5913,7 +5953,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   }
   // (what lies wholly off the window, every glass capture and merge found, every instance where it is drawn: left out
   // of the frame as drawn, view_drop_off_window_insts)
-  if win_w > 0.0 && (saw_past[0] || glass_paint.run != glass_run_at) {
+  if win_w > 0.0 && (saw_past[0] || view_list_left_past.v || glass_paint.run != glass_run_at) {
     self.view_drop_off_window_insts(n0, win_w, win_h)
   }
   view_paint_work.handed = view_paint_work.handed + (self.ninst - n0)

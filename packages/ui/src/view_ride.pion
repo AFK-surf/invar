@@ -3567,6 +3567,9 @@ fn Ctx::list_ride_flat(self : Ctx, l : ListRiding, layered : Bool, n : Int, e : 
   dr.tops.is_empty() && tree_over_scrim.is_empty() && node_looks.is_empty() && node_turns.is_empty() &&
   view_cull_enabled.v && dr.mode == 0 && !shooting.v {
     self.list_compact(l.k0)
+  } else {
+    // (left uncut to the window: what of it lies off it left out once the frame is drawn, where that may be)
+    view_list_left_past.v = true
   }
   offsets_flat.push(l.by)
   // (its column going on by itself (a fling, a wheel's notches easing in, what shows past an end going back): painted
@@ -3673,6 +3676,9 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
         q = q + 1
       }
     }
+    // (moved where its column has it, uncut to the window, or kept loose by its headers: what of it lies off the
+    // window, or off it at every offset its column takes, left out once the frame is drawn)
+    view_list_left_past.v = true
     if scroll_looks {
       return
     }
