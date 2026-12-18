@@ -435,4 +435,34 @@ final class FramePacer {
     void typingChanged() {
         rateVoter.typingChanged();
     }
+
+    /** The surface went over to another display, physical mode or rotation (drawing thread): RateVoter.displayChanged. */
+    void displayChanged() {
+        rateVoter.displayChanged();
+    }
+
+    /**
+     * Which display the view is on and how it stands (main thread, MBView.readFramePeriod): its id, physical mode size and
+     * rotation. Another of these (a fold or unfold, another display, the phone turned) has the rate said again; the
+     * display's refresh rate alone changing (LTPO stepping 120, 90, 60 Hz) is not another of these.
+     */
+    static final class DisplayShape {
+        final int id;
+        final int physicalWidth;
+        final int physicalHeight;
+        final int rotation;
+
+        DisplayShape(int id, int physicalWidth, int physicalHeight, int rotation) {
+            this.id = id;
+            this.physicalWidth = physicalWidth;
+            this.physicalHeight = physicalHeight;
+            this.rotation = rotation;
+        }
+
+        /** Whether going from {@code before} (null: none read yet, the view just attached) to this is another display. */
+        boolean movedFrom(DisplayShape before) {
+            return before != null && (before.id != id || before.physicalWidth != physicalWidth
+                    || before.physicalHeight != physicalHeight || before.rotation != rotation);
+        }
+    }
 }
