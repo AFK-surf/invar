@@ -1,0 +1,1107 @@
+// Unit tests for View::saturation in packages/ui:
+// - s = 1.0 fast path produces bit-identical instance bytes
+// - s = 0.5 / 0.0 on solid rects, borders, gradients, text, images (slot 7 desat), and color glyphs
+// - multiplicative inheritance: parent 0.5 * child 0.5 = 0.25
+// - paint-only update (laid == 0) and ancestor change repaints unchanged descendants
+// - multi-frame stability (no progressive graying / squaring)
+// - glass (kind 5/6) left untouched, blur + saturation nesting, tree_shot_paint parity.
+
+fn sat_near(a : Float, b : Double, eps~ : Double = 1.0e-4) -> Bool {
+  (a.to_double() - b).abs() <= eps
+}
+
+fn sat_rec709(r : Double, g : Double, bl : Double, s : Double) -> (Double, Double, Double) {
+  let y = 0.2126 * r + 0.7152 * g + 0.0722 * bl
+  let d = 1.0 - s
+  (r + (y - r) * d, g + (y - g) * d, bl + (y - bl) * d)
+}
+
+fn sat_copy_insts(sc : Ctx) -> FixedArray[Float] {
+  let n = sc.ninst * inst_size
+  let out = FixedArray::make(n, 0.0f)
+  if n > 0 {
+    sc.inst.blit_to(out, len=n)
+  }
+  out
+}
+
+fn sat_insts_bit_equal(a : FixedArray[Float], b : FixedArray[Float]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].to_bits() != b[i].to_bits() {
+      return false
+    }
+  }
+  true
+}
+
+test "saturation: s = 1.0 produces bit-identical instances to default" {
+  let png = pixels::png(4, 4, pixels::Canvas::new(4, 4).pixels())
+  let build = fn(with_sat : Bool) -> FixedArray[Float] {
+    let t = Tester::tree(fn(root : view::View) {
+      add_image("mem:sat-ident", png)
+      let _ = root.as_col().size(240.0, 140.0).box(fn(wrap : view::View) {
+        let _ = wrap.as_row().size(220.0, 80.0).gap(8.0)
+        if with_sat {
+          let _ = wrap.saturation_is(1.0)
+        }
+        let _ = wrap.box(fn(b : view::View) {
+          let _ = b.size(40.0, 40.0).bg(0xFF3300FFL).edge((2.0, 0x00AAFFFFL))
+        })
+        let _ = wrap.box(fn(img : view::View) {
+          let _ = img.size(40.0, 40.0).image(Some(("mem:sat-ident", "", 64))).image_fades(false)
+        })
+        let _ = wrap.box(fn(lbl : view::View) {
+          let _ = lbl.size(80.0, 24.0).words("Hi").ink(0x22CC44FFL)
+        })
+      })
+    }, w=240.0, h=140.0)
+    t.check_looks(false)
+    t.frame()
+    let snap = sat_copy_insts(t.ctx())
+    t.dispose()
+    snap
+  }
+  let base = build(false)
+  let sat1 = build(true)
+  debug_assert(base.length() > 0 && sat_insts_bit_equal(base, sat1), "s=1.0 must produce bit-identical instance bytes")
+}
+
+test "saturation: 0.5 / 0.0 / nested 0.5*0.5=0.25 on rect, border, text, image, and color glyph" {
+  let png = pixels::png(4, 4, pixels::Canvas::new(4, 4).pixels())
+  let t = Tester::tree(fn(root : view::View) {
+    add_image("mem:sat-kinds", png)
+    let _ = root.as_col().size(320.0, 200.0)
+    // Group A: s = 0.5 with red rect + green border, blue text, and image
+    let _ = root.box(fn(a : view::View) {
+      let _ = a.as_row().size(300.0, 50.0).saturation_is(0.5)
+      let _ = a.box(fn(r : view::View) {
+        let _ = r.size(40.0, 40.0).bg(0xFF0000FFL).edge((2.0, 0x00FF00FFL))
+      })
+      let _ = a.box(fn(img : view::View) {
+        let _ = img.size(40.0, 40.0).image(Some(("mem:sat-kinds", "", 64))).image_fades(false)
+      })
+      let _ = a.box(fn(txt : view::View) {
+        let _ = txt.size(60.0, 24.0).words("A").ink(0x0000FFFFL)
+      })
+    })
+    // Group B: parent 0.5 * child 0.5 = 0.25
+    let _ = root.box(fn(p : view::View) {
+      let _ = p.as_row().size(300.0, 50.0).saturation_is(0.5)
+      let _ = p.box(fn(c : view::View) {
+        let _ = c.as_row().size(200.0, 44.0).saturation_is(0.5)
+        let _ = c.box(fn(r : view::View) {
+          let _ = r.size(30.0, 30.0).bg(0xFF0000FFL)
+        })
+        let _ = c.box(fn(img : view::View) {
+          let _ = img.size(30.0, 30.0).image(Some(("mem:sat-kinds", "", 64))).image_fades(false)
+        })
+      })
+    })
+    // Group C: s = 0.0 (full grayscale)
+    let _ = root.box(fn(z : view::View) {
+      let _ = z.as_row().size(300.0, 50.0).saturation_is(0.0)
+      let _ = z.box(fn(r : view::View) {
+        let _ = r.size(30.0, 30.0).bg(0xFF0000FFL)
+      })
+      let _ = z.box(fn(img : view::View) {
+        let _ = img.size(30.0, 30.0).image(Some(("mem:sat-kinds", "", 64))).image_fades(false)
+      })
+    })
+  }, w=320.0, h=200.0)
+  t.check_looks(false)
+  t.frame()
+  let sc = t.ctx()
+  let (r50, g50, b50) = sat_rec709(1.0, 0.0, 0.0, 0.5)
+  let (br50, bg50, bb50) = sat_rec709(0.0, 1.0, 0.0, 0.5)
+  let (tr50, tg50, tb50) = sat_rec709(0.0, 0.0, 1.0, 0.5)
+  let (r25, g25, b25) = sat_rec709(1.0, 0.0, 0.0, 0.25)
+  let (r00, g00, b00) = sat_rec709(1.0, 0.0, 0.0, 0.0)
+
+  let mut saw_rect50 = false
+  let mut saw_img50 = false
+  let mut saw_txt50 = false
+  let mut saw_rect25 = false
+  let mut saw_img25 = false
+  let mut saw_rect00 = false
+  let mut saw_img00 = false
+  for q in 0..<sc.ninst {
+    let b = q * inst_size
+    let kind = sc.inst[b + 5].to_int()
+    let y = sc.inst[b + 1].to_double()
+    if kind == 0 && y < 50.0 && sc.inst[b + 2] > 35.0f && sc.inst[b + 2] < 45.0f {
+      saw_rect50 = true
+      debug_assert(sat_near(sc.inst[b + 8], r50) && sat_near(sc.inst[b + 9], g50) && sat_near(sc.inst[b + 10], b50), "s=0.5 red rect fill")
+      debug_assert(sat_near(sc.inst[b + 12], br50) && sat_near(sc.inst[b + 13], bg50) && sat_near(sc.inst[b + 14], bb50), "s=0.5 green rect border")
+    } else if kind == 4 && y < 50.0 {
+      saw_img50 = true
+      debug_assert(sat_near(sc.inst[b + 7], 0.5), "s=0.5 image slot7 desat=0.5")
+      debug_assert(sat_near(sc.inst[b + 8], 1.0) && sat_near(sc.inst[b + 9], 1.0) && sat_near(sc.inst[b + 10], 1.0), "image col.rgb untouched")
+    } else if kind == 1 && y < 50.0 {
+      saw_txt50 = true
+      debug_assert(sat_near(sc.inst[b + 8], tr50) && sat_near(sc.inst[b + 9], tg50) && sat_near(sc.inst[b + 10], tb50), "s=0.5 blue text")
+    } else if kind == 0 && y >= 50.0 && y < 100.0 && sc.inst[b + 2] > 25.0f && sc.inst[b + 2] < 35.0f {
+      saw_rect25 = true
+      debug_assert(sat_near(sc.inst[b + 8], r25) && sat_near(sc.inst[b + 9], g25) && sat_near(sc.inst[b + 10], b25), "nested 0.5*0.5=0.25 red rect")
+    } else if kind == 4 && y >= 50.0 && y < 100.0 {
+      saw_img25 = true
+      debug_assert(sat_near(sc.inst[b + 7], 0.75), "nested 0.5*0.5=0.25 image slot7 desat=0.75")
+    } else if kind == 0 && y >= 100.0 && sc.inst[b + 2] > 25.0f && sc.inst[b + 2] < 35.0f {
+      saw_rect00 = true
+      debug_assert(sat_near(sc.inst[b + 8], r00) && sat_near(sc.inst[b + 9], g00) && sat_near(sc.inst[b + 10], b00), "s=0.0 grayscale rect")
+    } else if kind == 4 && y >= 100.0 {
+      saw_img00 = true
+      debug_assert(sat_near(sc.inst[b + 7], 1.0), "s=0.0 image slot7 desat=1.0")
+    }
+  }
+  debug_assert(saw_rect50 && saw_img50 && saw_txt50, "saw s=0.5 rect, image, text")
+  debug_assert(saw_rect25 && saw_img25, "saw nested 0.25 rect and image")
+  debug_assert(saw_rect00 && saw_img00, "saw s=0.0 rect and image")
+
+  // Direct check of kind 3 (color glyph) multiplicative slot 7 composition and col.rgb preservation.
+  let k3 = FixedArray::make(inst_size, 0.0f)
+  k3[5] = 3.0f
+  k3[8] = 0.9f
+  k3[9] = 0.2f
+  k3[10] = 0.1f
+  k3[11] = 1.0f
+  apply_saturation_range(k3, 0, 1, 0.5)
+  debug_assert(sat_near(k3[7], 0.5), "kind=3 slot7 desat=0.5")
+  debug_assert(sat_near(k3[8], 0.9) && sat_near(k3[9], 0.2) && sat_near(k3[10], 0.1), "kind=3 col.rgb untouched")
+  apply_saturation_range(k3, 0, 1, 0.5)
+  debug_assert(sat_near(k3[7], 0.75), "kind=3 nested slot7 desat=0.75")
+  t.dispose()
+}
+
+test "saturation: ancestor change repaints unchanged descendant, laid == 0, and multi-frame stability" {
+  let sat_sig = signals::signal(1.0)
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.as_col().size(200.0, 120.0).box(fn(anc : view::View) {
+      let _ = anc.size(160.0, 80.0).saturation(view::Live::By(fn() { sat_sig.get() }))
+      let _ = anc.box(fn(leaf : view::View) {
+        let _ = leaf.size(60.0, 40.0).bg(0xFF0000FFL)
+      })
+    })
+  }, w=200.0, h=120.0)
+  t.check_looks(false)
+  t.frame()
+  let find_leaf_r = fn() -> Double {
+    let sc = t.ctx()
+    for q in 0..<sc.ninst {
+      let b = q * inst_size
+      if sc.inst[b + 5] == 0.0f && sc.inst[b + 2] > 55.0f && sc.inst[b + 2] < 65.0f {
+        return sc.inst[b + 8].to_double()
+      }
+    }
+    -1.0
+  }
+  debug_assert((find_leaf_r() - 1.0).abs() < 1.0e-4, "initial leaf R=1.0")
+  let tr = collections::opt_unwrap(view_tree())
+  let laid0 = tr.work.laid
+
+  // Change ancestor saturation to 0.5 -> descendant must repaint, laid must stay 0.
+  sat_sig.set(0.5)
+  t.frame()
+  debug_assert(tr.work.laid == laid0, "ancestor saturation change must not trigger layout")
+  let (exp_r50, _, _) = sat_rec709(1.0, 0.0, 0.0, 0.5)
+  debug_assert((find_leaf_r() - exp_r50).abs() < 1.0e-4, "descendant repainted at s=0.5")
+
+  // Multi-frame stability: 5 more frames with unchanged saturation must stay bit-identical.
+  let snap50 = sat_copy_insts(t.ctx())
+  for _ in 0..<5 {
+    t.frame()
+    debug_assert(sat_insts_bit_equal(snap50, sat_copy_insts(t.ctx())), "unchanged frames must not progressively gray out")
+  }
+
+  // Restore to 1.0 -> full red restored, laid still 0.
+  sat_sig.set(1.0)
+  t.frame()
+  debug_assert(tr.work.laid == laid0, "restoring saturation to 1.0 must not trigger layout")
+  debug_assert((find_leaf_r() - 1.0).abs() < 1.0e-4, "descendant restored to R=1.0")
+  t.dispose()
+}
+
+test "saturation: glass untouched, blur nesting, and tree_shot_paint parity" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.as_col().size(220.0, 140.0).box(fn(grp : view::View) {
+      let _ = grp.as_row().size(200.0, 80.0).saturation_is(0.0).blur_is(4.0)
+      let _ = grp.box(fn(r : view::View) {
+        let _ = r.size(40.0, 40.0).bg(0xFF0000FFL)
+      })
+      let _ = grp.box(fn(g : view::View) {
+        let _ = g.size(40.0, 40.0).glass(Some(paint::Glass::frosted(blur=8.0, tint=0xFF000080L, solid=0xFF0000FFL)))
+      })
+    })
+  }, w=220.0, h=140.0)
+  t.check_looks(false)
+  t.frame()
+  let check_scene = fn(sc : Ctx, label : String) {
+    let (r00, g00, b00) = sat_rec709(1.0, 0.0, 0.0, 0.0)
+    let mut saw_rect = false
+    let mut saw_glass = false
+    let mut saw_push = false
+    let mut saw_pop = false
+    for q in 0..<sc.ninst {
+      let b = q * inst_size
+      let kind = sc.inst[b + 5].to_int()
+      if kind == 0 && sc.inst[b + 2] > 35.0f && sc.inst[b + 2] < 45.0f {
+        saw_rect = true
+        debug_assert(sat_near(sc.inst[b + 8], r00) && sat_near(sc.inst[b + 9], g00) && sat_near(sc.inst[b + 10], b00), label + ": rect desaturated inside blur+saturation")
+      } else if kind == 5 {
+        saw_glass = true
+        debug_assert(sat_near(sc.inst[b + 8], 1.0) && sat_near(sc.inst[b + 9], 0.0), label + ": frosted glass untouched")
+      } else if kind == 14 {
+        saw_push = true
+      } else if kind == 15 {
+        saw_pop = true
+      }
+    }
+    debug_assert(saw_rect && saw_glass && saw_push && saw_pop, label + ": saw rect, glass, blur push/pop")
+  }
+  check_scene(t.ctx(), "view_paint")
+  let tr = collections::opt_unwrap(view_tree())
+  let shot_ctx = Ctx::new()
+  shot_ctx.width = 220.0
+  shot_ctx.height = 140.0
+  shot_ctx.tree_shot_paint(tr)
+  check_scene(shot_ctx, "tree_shot_paint")
+  t.dispose()
+}
+
+test "saturation: transparent root inheritance in view_paint and tree_shot_paint" {
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.saturation_is(0.0)
+    root.box(fn(box : view::View) {
+      let _ = box.size(40.0, 40.0).bg(0xFF0000FFL)
+    })
+  }, w=200.0, h=140.0)
+  t.check_looks(false)
+  t.frame()
+  let mut red = -10.0
+  for a in t.drawn_instances() {
+    if a[5] == 0.0 && a[2] == 40.0 { red = a[8] }
+  }
+  debug_assert((red - 0.2126).abs() < 1.0e-5, "Tester root saturation expected R=0.2126, got \{red}")
+  let tr = collections::opt_unwrap(view_tree())
+  let shot_ctx = Ctx::new()
+  shot_ctx.width = 200.0
+  shot_ctx.height = 140.0
+  shot_ctx.tree_shot_paint(tr)
+  let mut shot_red = -10.0
+  for q in 0..<shot_ctx.ninst {
+    let b = q * inst_size
+    if shot_ctx.inst[b + 5] == 0.0f && shot_ctx.inst[b + 2] == 40.0f {
+      shot_red = shot_ctx.inst[b + 8].to_double()
+    }
+  }
+  t.dispose()
+  debug_assert((shot_red - 0.2126).abs() < 1.0e-5, "tree_shot_paint root saturation expected R=0.2126, got \{shot_red}")
+}
+
+test "saturation: image with cycle_turn preserves desat and composes nested 0.5*0.5" {
+  let png = pixels::png(4, 4, pixels::Canvas::new(4, 4).pixels())
+  // Single saturation_is(0.0) + cycle_turn -> final kind-4 slot 7 == 1.0
+  let t1 = Tester::tree(fn(root : view::View) {
+    add_image("mem:sat-cycle-single", png)
+    root.box(fn(img : view::View) {
+      let _ = img.size(40.0, 40.0).image(Some(("mem:sat-cycle-single", "", 64))).image_fades(false).saturation_is(0.0)
+      cycle_turn(img, 800.0, fn(p) { p * 6.0 }, resident=true)
+    })
+  }, w=200.0, h=140.0, time=0.0)
+  t1.check_looks(false)
+  t1.frame_at(200.0)
+  let mut desat1 = -10.0
+  for a in t1.drawn_instances() {
+    if a[5] == 4.0 { desat1 = a[7] }
+  }
+  t1.dispose()
+  debug_assert((desat1 - 1.0).abs() < 1.0e-5, "kind-4 cycle_turn desat expected 1.0, got \{desat1}")
+
+  // Nested 0.5 * 0.5 = 0.25 -> final kind-4 slot 7 == 0.75
+  let t2 = Tester::tree(fn(root : view::View) {
+    add_image("mem:sat-cycle-nested", png)
+    root.box(fn(outer : view::View) {
+      let _ = outer.size(80.0, 80.0).saturation_is(0.5)
+      outer.box(fn(img : view::View) {
+        let _ = img.size(40.0, 40.0).image(Some(("mem:sat-cycle-nested", "", 64))).image_fades(false).saturation_is(0.5)
+        cycle_turn(img, 800.0, fn(p) { p * 6.0 }, resident=true)
+      })
+    })
+  }, w=200.0, h=140.0, time=0.0)
+  t2.check_looks(false)
+  t2.frame_at(200.0)
+  let mut desat2 = -10.0
+  for a in t2.drawn_instances() {
+    if a[5] == 4.0 { desat2 = a[7] }
+  }
+  t2.dispose()
+  debug_assert((desat2 - 0.75).abs() < 1.0e-5, "nested 0.5*0.5 cycle_turn desat expected 0.75, got \{desat2}")
+}
+
+test "saturation: perspective_3d offscreen success, failure fallback, and ancestor cache invalidation" {
+  let run_case = fn(layer_ok : Bool) -> (Double, Double) {
+    let captured_red = signals::ref_new(-10.0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(anc : view::View) {
+        let _ = anc.size(110.0, 80.0).saturation_is(0.5)
+        anc.box(fn(card : view::View) {
+          let _ = card.size(40.0, 40.0).bg(0xFF0000FFL)
+          perspective_3d(card, fn() { Perspective3D::of(rotate_y=0.2) })
+        })
+      })
+    }, w=200.0, h=140.0, before=fn() {
+      let ext = hostapi::host_ext()
+      ext.layer_render = fn(_id, _w, _h, _scale, a, _n) {
+        captured_red.v = a[8].to_double()
+        layer_ok
+      }
+    })
+    t.check_looks(false)
+    t.frame()
+    let mut flat_red = -10.0
+    for a in t.drawn_instances() {
+      if a[5] == 0.0 && a[2] == 40.0 { flat_red = a[8] }
+    }
+    t.dispose()
+    (captured_red.v, flat_red)
+  }
+  let (cap_ok, flat_ok) = run_case(true)
+  debug_assert((cap_ok - 0.6063).abs() < 1.0e-5 && flat_ok == -10.0, "perspective success: cap=\{cap_ok} flat=\{flat_ok}")
+  let (cap_fail, flat_fail) = run_case(false)
+  debug_assert((cap_fail - 0.6063).abs() < 1.0e-5 && (flat_fail - 0.6063).abs() < 1.0e-5, "perspective failure must apply saturation once: cap=\{cap_fail} flat=\{flat_fail}")
+
+  // Ancestor saturation change from 1.0 to 0.5 must invalidate perspective layer cache and re-render.
+  let sat_sig = signals::signal(1.0)
+  let renders = signals::ref_new(0)
+  let last_cap_r = signals::ref_new(-10.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(anc : view::View) {
+      let _ = anc.size(110.0, 80.0).saturation(sat_sig)
+      anc.box(fn(card : view::View) {
+        let _ = card.size(40.0, 40.0).bg(0xFF0000FFL)
+        perspective_3d(card, fn() { Perspective3D::of(rotate_y=0.2) })
+      })
+    })
+  }, w=200.0, h=140.0, before=fn() {
+    let ext = hostapi::host_ext()
+    ext.layer_render = fn(_id, _w, _h, _scale, a, _n) {
+      renders.v = renders.v + 1
+      last_cap_r.v = a[8].to_double()
+      true
+    }
+  })
+  t.check_looks(false)
+  t.frame()
+  debug_assert(renders.v == 1 && (last_cap_r.v - 1.0).abs() < 1.0e-5, "initial perspective layer R=1.0")
+  sat_sig.set(0.5)
+  t.frame()
+  debug_assert(renders.v == 2 && (last_cap_r.v - 0.6063).abs() < 1.0e-5, "ancestor saturation change must re-render perspective layer with R=0.6063, renders=\{renders.v} R=\{last_cap_r.v}")
+  t.dispose()
+}
+
+test "saturation: near-one < 1.0 applies desaturation, group_alpha and scrolled list parity" {
+  // Near-one threshold (< 1.0)
+  let tn = Tester::tree(fn(root : view::View) {
+    root.box(fn(img : view::View) {
+      let _ = img.size(40.0, 40.0).bg(0xFF0000FFL).saturation_is(0.99995)
+    })
+  }, w=200.0, h=140.0)
+  tn.check_looks(false)
+  tn.frame()
+  let mut near_r = -10.0
+  for a in tn.drawn_instances() {
+    if a[5] == 0.0 && a[2] == 40.0 { near_r = a[8] }
+  }
+  tn.dispose()
+  debug_assert(near_r > 0.9999 && near_r < 1.0, "near-one rect red expected ~0.99996063, got \{near_r}")
+
+  // group_alpha + nested saturation
+  let tg = Tester::tree(fn(root : view::View) {
+    root.box(fn(anc : view::View) {
+      let _ = anc.size(110.0, 80.0).saturation_is(0.5).group_alpha_is(0.75)
+      anc.box(fn(card : view::View) {
+        let _ = card.size(40.0, 40.0).bg(0xFF0000FFL).saturation_is(0.5)
+      })
+    })
+  }, w=200.0, h=140.0)
+  tg.check_looks(false)
+  tg.frame()
+  let mut g_red = -10.0
+  let mut pop_alpha = -10.0
+  for a in tg.drawn_instances() {
+    if a[5] == 0.0 && a[2] == 40.0 { g_red = a[8] }
+    if a[5] == 15.0 { pop_alpha = a[11] }
+  }
+  tg.dispose()
+  debug_assert((g_red - 0.40945).abs() < 1.0e-5 && pop_alpha == 0.75, "group_alpha + saturation: R=\{g_red} a=\{pop_alpha}")
+
+  // Scrolled list with row/group caching under reactive saturation toggle
+  let sat = signals::signal(1.0)
+  let scroll = view::Scroll::list()
+  let tl = Tester::tree(fn(root : view::View) {
+    root.box(fn(w : view::View) {
+      let _ = w.size(200.0, 140.0).saturation(sat)
+      w.scrolls(scroll, fn(list : view::View) {
+        let _ = list.as_col()
+        for _ in 0..<24 {
+          list.box(fn(card : view::View) {
+            let _ = card.size(180.0, 40.0).shrink(0.0).bg(0xFF0000FFL)
+          })
+        }
+      })
+    })
+  }, w=200.0, h=140.0, time=0.0)
+  tl.set_groups(true)
+  tl.set_rows_on_pixels(true)
+  tl.check_looks(false)
+  tl.frame_at(20.0)
+  sat.set(0.5)
+  for i in 2..<6 {
+    scroll.put(i.to_double() * 13.0)
+    tl.frame_at(i.to_double() * 20.0)
+    let mut examined = 0
+    for a in tl.drawn_instances() {
+      if a[5] == 0.0 && a[2] == 180.0 && a[3] == 40.0 {
+        examined += 1
+        debug_assert((a[8] - 0.6063).abs() < 1.0e-5, "scrolled list expected R=0.6063 at step \{i}, got \{a[8]}")
+      }
+    }
+    debug_assert(examined > 1, "visible rows must be drawn")
+  }
+  sat.set(1.0)
+  tl.frame_at(140.0)
+  tl.dispose()
+}
+
+test "saturation: stacked multi-layer, nested saturation, and legacy layer isolation" {
+  // Root 0.5 + stacked(0) pure red (0.6063) + stacked(2) nested 0.5 pure red (0.40945)
+  // + legacy Ctx::layer sandwiched between them must stay untouched (1.0).
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.saturation_is(0.5)
+    root.box(fn(s0 : view::View) {
+      let _ = s0.size(40.0, 40.0).bg(0xFF0000FFL).stacked(0)
+    })
+    root.box(fn(s2 : view::View) {
+      let _ = s2.size(44.0, 44.0).bg(0xFF0000FFL).stacked(2).saturation_is(0.5)
+    })
+  }, w=200.0, h=140.0)
+  t.check_looks(false)
+  t.frame()
+  let mut r_s0 = -10.0
+  let mut r_s2 = -10.0
+  for a in t.drawn_instances() {
+    if a[5] == 0.0 && a[2] == 40.0 { r_s0 = a[8] }
+    if a[5] == 0.0 && a[2] == 44.0 { r_s2 = a[8] }
+  }
+  debug_assert((r_s0 - 0.6063).abs() < 1.0e-5, "stacked(0) under root 0.5 expected R=0.6063, got \{r_s0}")
+  debug_assert((r_s2 - 0.40945).abs() < 1.0e-5, "stacked(2) nested 0.5*0.5 expected R=0.40945, got \{r_s2}")
+
+  // Verify a legacy window layer painted via paint_layers_under is NOT desaturated by root saturation.
+  let c = t.ctx()
+  let leg_root = c.box(fn() {
+    ignore(c.layer(fn() {
+      let b = c.box(w=Px(48.0), h=Px(48.0), bg=0xFF0000FFL, fn() {})
+      c.nodes[b].x = 60.0
+      c.nodes[b].y = 60.0
+      c.nodes[b].fw = 48.0
+      c.nodes[b].fh = 48.0
+    }))
+  })
+  c.ninst = 0
+  c.view_paint(leg_root)
+  let mut r_leg = -10.0
+  let mut r_s0_2 = -10.0
+  let mut r_s2_2 = -10.0
+  for q in 0..<c.ninst {
+    let b = q * inst_size
+    if c.inst[b + 5] == 0.0f {
+      let w = c.inst[b + 2].to_double()
+      if w == 48.0 { r_leg = c.inst[b + 8].to_double() }
+      if w == 40.0 { r_s0_2 = c.inst[b + 8].to_double() }
+      if w == 44.0 { r_s2_2 = c.inst[b + 8].to_double() }
+    }
+  }
+  t.dispose()
+  debug_assert((r_leg - 1.0).abs() < 1.0e-5, "legacy window layer must NOT be desaturated by root, got R=\{r_leg}")
+  debug_assert((r_s0_2 - 0.6063).abs() < 1.0e-5, "stacked(0) with legacy layer expected R=0.6063, got \{r_s0_2}")
+  debug_assert((r_s2_2 - 0.40945).abs() < 1.0e-5, "stacked(2) with legacy layer expected R=0.40945, got \{r_s2_2}")
+}
+
+test "saturation: over_scrim lifting pauses scrim saturation and keeps shared ancestor once" {
+  // Case 1: scrim has saturation_is(0.5); foreign lifted over_scrim rect & unrelated sibling must stay R=1.0,
+  // while scrim's own child panel must be R=0.6063.
+  let t1 = Tester::tree(fn(root : view::View) {
+    root.box(fn(unrelated : view::View) {
+      let _ = unrelated.over_at((Some(10.0), Some(10.0), None, None)).size(30.0, 30.0).bg(0xFF0000FFL)
+    })
+    root.box(fn(lifted : view::View) {
+      let _ = lifted.over_at((Some(20.0), Some(50.0), None, None)).size(36.0, 36.0).bg(0xFF0000FFL).over_scrim(true)
+    })
+    let _ = root.box(fn(scrim : view::View) {
+      let _ = scrim.over(true).scrim_under().bg(0x00000080L).saturation_is(0.5)
+      scrim.box(fn(panel : view::View) {
+        let _ = panel.over_at((Some(40.0), Some(120.0), None, None)).size(42.0, 42.0).bg(0xFF0000FFL)
+      })
+    })
+  }, w=240.0, h=240.0)
+  t1.check_looks(false)
+  t1.frame()
+  let mut r_unrel = -10.0
+  let mut r_lifted = -10.0
+  let mut r_panel = -10.0
+  for a in t1.drawn_instances() {
+    if a[5] == 0.0 && a[2] == 30.0 { r_unrel = a[8] }
+    if a[5] == 0.0 && a[2] == 36.0 { r_lifted = a[8] }
+    if a[5] == 0.0 && a[2] == 42.0 { r_panel = a[8] }
+  }
+  t1.dispose()
+  debug_assert((r_unrel - 1.0).abs() < 1.0e-5, "unrelated sibling expected R=1.0, got \{r_unrel}")
+  debug_assert((r_lifted - 1.0).abs() < 1.0e-5, "lifted foreign rect must NOT inherit scrim saturation, got R=\{r_lifted}")
+  debug_assert((r_panel - 0.6063).abs() < 1.0e-5, "scrim child panel expected R=0.6063, got \{r_panel}")
+
+  // Case 2: shared ancestor root has saturation_is(0.5); lifted over_scrim rect must be desaturated ONCE (0.6063).
+  let t2 = Tester::tree(fn(root : view::View) {
+    let _ = root.saturation_is(0.5)
+    root.box(fn(lifted : view::View) {
+      let _ = lifted.over_at((Some(20.0), Some(50.0), None, None)).size(36.0, 36.0).bg(0xFF0000FFL).over_scrim(true)
+    })
+    let _ = root.box(fn(scrim : view::View) {
+      let _ = scrim.over(true).scrim_under().bg(0x00000080L)
+      scrim.box(fn(panel : view::View) {
+        let _ = panel.over_at((Some(40.0), Some(120.0), None, None)).size(42.0, 42.0).bg(0xFF0000FFL)
+      })
+    })
+  }, w=240.0, h=240.0)
+  t2.check_looks(false)
+  t2.frame()
+  let mut r_lifted2 = -10.0
+  let mut r_panel2 = -10.0
+  for a in t2.drawn_instances() {
+    if a[5] == 0.0 && a[2] == 36.0 { r_lifted2 = a[8] }
+    if a[5] == 0.0 && a[2] == 42.0 { r_panel2 = a[8] }
+  }
+  t2.dispose()
+  debug_assert((r_lifted2 - 0.6063).abs() < 1.0e-5, "shared root 0.5 over_scrim expected R=0.6063 once, got \{r_lifted2}")
+  debug_assert((r_panel2 - 0.6063).abs() < 1.0e-5, "shared root 0.5 panel expected R=0.6063 once, got \{r_panel2}")
+}
+
+test "saturation: sticky section, raise_tops, lift, particle_apply, and draw_drawing replay" {
+  // 1. Sticky header under ancestor saturation 0.5
+  let scroll = view::Scroll::list()
+  let ts = Tester::tree(fn(root : view::View) {
+    root.box(fn(w : view::View) {
+      let _ = w.size(200.0, 120.0).saturation_is(0.5)
+      w.scrolls(scroll, fn(list : view::View) {
+        let _ = list.as_col()
+        list.box(fn(hdr : view::View) {
+          let _ = hdr.size(180.0, 28.0).shrink(0.0).bg(0xFF0000FFL).sticky(Some(0.0))
+        })
+        for _ in 0..<8 {
+          list.box(fn(row : view::View) {
+            let _ = row.size(180.0, 30.0).shrink(0.0).bg(0x0000FFFFL)
+          })
+        }
+      })
+    })
+  }, w=200.0, h=120.0)
+  ts.check_looks(false)
+  scroll.put(45.0)
+  ts.frame()
+  let mut sticky_r = -10.0
+  for a in ts.drawn_instances() {
+    if a[5] == 0.0 && a[2] == 180.0 && a[3] == 28.0 { sticky_r = a[8] }
+  }
+  ts.dispose()
+  debug_assert((sticky_r - 0.6063).abs() < 1.0e-5, "sticky header under 0.5 expected R=0.6063, got \{sticky_r}")
+
+  // 2. raise_tops / dr.tops (raised range stays R=0.6063 once)
+  let c = Ctx::new()
+  c.width = 200.0
+  c.height = 120.0
+  push_clip(0.0, 0.0, 200.0, 120.0)
+  c.emit_rect(0.0, 0.0, 40.0, 40.0, 0.0, 0xFF0000FFL, 0.0, 0L, 1.0)
+  c.emit_rect(50.0, 0.0, 30.0, 30.0, 0.0, 0x00FF00FFL, 0.0, 0L, 1.0)
+  dr.tops.push((0, 1))
+  apply_saturation_range(c.inst, 0, c.ninst, 0.5)
+  c.raise_tops()
+  debug_assert((c.inst[1 * inst_size + 8].to_double() - 0.6063).abs() < 1.0e-5, "raise_tops moved rect must stay R=0.6063")
+
+  // 3. draw_drawing replay inside saturation scope
+  let rec = Ctx::new()
+  rec.width = 200.0
+  rec.height = 120.0
+  rec.emit_rect(10.0, 10.0, 40.0, 40.0, 0.0, 0xFF0000FFL, 0.0, 0L, 1.0)
+  let saved = Drawing::new()
+  for q in 0..<inst_size {
+    saved.insts.push(rec.inst[q])
+  }
+  saved.x = 10.0
+  saved.y = 10.0
+  saved.w = 40.0
+  saved.h = 40.0
+  let c2 = Ctx::new()
+  c2.width = 200.0
+  c2.height = 120.0
+  let c2_root = c2.box(fn() {})
+  let k0 = c2.ninst
+  c2.draw_drawing(saved, c2_root, look())
+  pop_clip()
+  debug_assert(c2.ninst > k0, "draw_drawing must replay at least 1 instance")
+  apply_saturation_range(c2.inst, k0, c2.ninst, 0.5)
+  debug_assert((c2.inst[k0 * inst_size + 8].to_double() - 0.6063).abs() < 1.0e-5, "draw_drawing replay expected R=0.6063")
+
+  // 4. particle_apply inside ancestor saturation 0.5
+  let flight = view::Flight::{ way: fn(_far : Double) { (300.0, fn(ms : Double) { dclamp(ms / 300.0, 0.0, 1.0) }) } }
+  let sent = signals::signal(false)
+  let tp = Tester::tree(fn(root : view::View) {
+    root.box(fn(anc : view::View) {
+      let _ = anc.as_col().size(200.0, 140.0).saturation_is(0.5)
+      let _ = anc.show(fn() { !sent.get() }, fn(v : view::View) {
+        let _ = v.size(40.0, 40.0).bg(0xFF0000FFL).shared("sat-particle", flight, particle=true)
+      })
+      let _ = anc.show(fn() { sent.get() }, fn(v : view::View) {
+        let _ = v.over_at((Some(120.0), Some(70.0), None, None)).size(40.0, 40.0).bg(0xFF0000FFL).shared("sat-particle", flight, particle=true)
+      })
+    })
+  }, w=200.0, h=140.0, time=0.0)
+  tp.check_looks(false)
+  tp.frame_at(0.0)
+  sent.set(true)
+  tp.frame_at(100.0)
+  let mut saw_part = false
+  for a in tp.drawn_instances() {
+    if a[5] == 0.0 && a[11] > 0.01 {
+      saw_part = true
+      debug_assert((a[8] - 0.6063).abs() < 1.0e-4, "particle rect under 0.5 expected R=0.6063 once, got \{a[8]}")
+    }
+  }
+  tp.dispose()
+  debug_assert(saw_part, "particle flight must emit visible rect instances")
+
+  // 5. lift (paint_walk_lift_to / rm_lifting) under ancestor saturation 0.5
+  let lifted_flag = signals::signal(false)
+  let tlf = Tester::tree(fn(root : view::View) {
+    root.box(fn(anc : view::View) {
+      let _ = anc.as_col().size(200.0, 140.0).saturation_is(0.5)
+      let _ = anc.box(fn(list : view::View) {
+        let _ = list.as_col().size(180.0, 120.0)
+        let _ = list.show(fn() { lifted_flag.get() }, fn(item : view::View) {
+          let _ = item.size(40.0, 30.0).bg(0xFF0000FFL).shared("sat-lift-item", flight)
+        })
+        let _ = list.box(fn(other : view::View) {
+          let _ = other.size(40.0, 30.0).bg(0x0000FFFFL)
+        })
+      })
+      let _ = anc.show(fn() { !lifted_flag.get() }, fn(src : view::View) {
+        let _ = src.size(40.0, 30.0).bg(0xFF0000FFL).shared("sat-lift-item", flight)
+      })
+    })
+  }, w=200.0, h=140.0, time=0.0)
+  tlf.check_looks(false)
+  tlf.frame_at(0.0)
+  lifted_flag.set(true)
+  tlf.frame_at(60.0)
+  let mut saw_lifted_red = false
+  for a in tlf.drawn_instances() {
+    if a[5] == 0.0 && a[2] == 40.0 && a[3] == 30.0 && a[8] > a[10] {
+      saw_lifted_red = true
+      debug_assert((a[8] - 0.6063).abs() < 1.0e-4, "lifted item under 0.5 expected R=0.6063 once, got \{a[8]}")
+    }
+  }
+  tlf.dispose()
+  debug_assert(saw_lifted_red, "lifted flight item must be drawn")
+}
+
+test "saturation: spin handoff hash invalidation and multi-window cycling isolation" {
+  let png = pixels::png(4, 4, pixels::Canvas::new(4, 4).pixels())
+  let sat = signals::signal(0.25)
+  let t = Tester::tree(fn(root : view::View) {
+    add_image("mem:sat-spin-probe", png)
+    root.box(fn(img : view::View) {
+      let _ = img.size(40.0, 40.0).offset(fn() { (45.0, 35.0) }).image(Some(("mem:sat-spin-probe", "", 64))).image_fades(false).saturation(sat)
+      cycle_spin(img, 1000.0)
+    })
+  }, w=200.0, h=140.0, time=0.0)
+  t.set_spin_layers_able(true)
+  t.check_looks(false)
+  t.frame_at(200.0)
+  let first = t.spin_layer_pics()
+  let layers = t.spin_layers()
+  debug_assert(first.length() == 1 && layers.length() == 1, "initial picture handed to compositor")
+  let hash = layers[0].hash
+  debug_assert(first[0][5] == 4.0f && first[0][7] == 0.75f, "handed picture desat 0.75")
+  sat.set(0.5)
+  t.frame_at(300.0)
+  let next = t.spin_layer_pics()
+  let layers2 = t.spin_layers()
+  debug_assert(next.length() == 1 && layers2.length() == 1, "updated picture handed to compositor")
+  debug_assert(next[0][7] == 0.5f && layers2[0].hash != hash, "change invalidates picture cache and sets desat 0.5")
+  t.dispose()
+
+  // Multi-window cycling image isolation
+  let main_sat = signals::signal(0.25)
+  let side_sat = signals::signal(0.75)
+  let build_win = fn(root : view::View, s : signals::Signal[Double]) {
+    add_image("mem:sat-win-cycle", png)
+    root.box(fn(img : view::View) {
+      let _ = img.size(40.0, 40.0).image(Some(("mem:sat-win-cycle", "", 64))).image_fades(false).saturation(s)
+      cycle_turn(img, 800.0, fn(p) { p * 6.0 }, resident=true)
+    })
+  }
+  let tw = Tester::tree(fn(root : view::View) { build_win(root, main_sat) }, w=200.0, h=140.0, time=0.0, windows_beside=true)
+  tw.check_looks(false)
+  set_window_tree(fn(_, _) { fn(root : view::View) { build_win(root, side_sat) } })
+  let wid = window_open_here("side")
+  debug_assert(wid > 0, "side window opens")
+  let expect_win = fn(w : Int, expected : Double) {
+    tw.in_window(w, fn() {
+      let mut desat = -10.0
+      for a in tw.drawn_instances() {
+        if a[5] == 4.0 { desat = a[7] }
+      }
+      debug_assert((desat - expected).abs() < 1.0e-5, "window \{w} expected \{expected}, got \{desat}")
+    })
+  }
+  tw.frame_at(200.0)
+  expect_win(0, 0.75)
+  expect_win(wid, 0.25)
+  side_sat.set(1.0)
+  tw.frame_at(300.0)
+  expect_win(0, 0.75)
+  expect_win(wid, 0.0)
+  main_sat.set(0.5)
+  side_sat.set(0.125)
+  tw.frame_at(400.0)
+  expect_win(0, 0.5)
+  expect_win(wid, 0.875)
+  tw.dispose()
+}
+
+test "saturation: R3 mixed-ancestor over_scrim, cross-stacked over_scrim, cross-segment cycle tag, and perspective mid-flush" {
+  // 1. Two over_scrim ranges with different ancestors (foreign R=1.0, local & panel R=0.6063)
+  let t1 = Tester::tree(fn(root : view::View) {
+    root.box(fn(foreign : view::View) {
+      let _ = foreign.over_at((Some(10.0), Some(10.0), None, None)).size(36.0, 36.0).bg(0xFF0000FFL).over_scrim(true)
+    })
+    root.box(fn(ancestor : view::View) {
+      let _ = ancestor.fill().saturation_is(0.5)
+      ancestor.box(fn(local_box : view::View) {
+        let _ = local_box.over_at((Some(60.0), Some(10.0), None, None)).size(40.0, 40.0).bg(0xFF0000FFL).over_scrim(true)
+      })
+      ancestor.box(fn(scrim : view::View) {
+        let _ = scrim.over(true).scrim_under().bg(0x00000080L)
+        scrim.box(fn(panel : view::View) {
+          let _ = panel.over_at((Some(40.0), Some(120.0), None, None)).size(42.0, 42.0).bg(0xFF0000FFL)
+        })
+      })
+    })
+  }, w=240.0, h=240.0)
+  t1.check_looks(false)
+  t1.frame()
+  let mut foreign_r = -10.0
+  let mut local_r = -10.0
+  let mut panel_r = -10.0
+  for a in t1.drawn_instances() {
+    if a[5] == 0.0 && a[2] == 36.0 { foreign_r = a[8] }
+    if a[5] == 0.0 && a[2] == 40.0 { local_r = a[8] }
+    if a[5] == 0.0 && a[2] == 42.0 { panel_r = a[8] }
+  }
+  t1.dispose()
+  debug_assert((foreign_r - 1.0).abs() < 1.0e-5 && (local_r - 0.6063).abs() < 1.0e-5 && (panel_r - 0.6063).abs() < 1.0e-5,
+    "mixed-ancestor over_scrim expected (1.0, 0.6063, 0.6063), got (\{foreign_r}, \{local_r}, \{panel_r})")
+
+  // 2. over_scrim spanning stacked layers under root 0.5 applies saturation ONCE (both 0.6063)
+  let t2 = Tester::tree(fn(root : view::View) {
+    let _ = root.saturation_is(0.5)
+    root.box(fn(lifted : view::View) {
+      let _ = lifted.over_at((Some(10.0), Some(10.0), None, None)).size(36.0, 36.0).bg(0xFF0000FFL).stacked(0).over_scrim(true)
+    })
+    root.box(fn(scrim : view::View) {
+      let _ = scrim.over(true).stacked(2).scrim_under().bg(0x00000080L)
+      scrim.box(fn(panel : view::View) {
+        let _ = panel.over_at((Some(40.0), Some(120.0), None, None)).size(42.0, 42.0).bg(0xFF0000FFL)
+      })
+    })
+  }, w=240.0, h=240.0)
+  t2.check_looks(false)
+  t2.frame()
+  let mut lifted_r = -10.0
+  let mut panel_r2 = -10.0
+  for a in t2.drawn_instances() {
+    if a[5] == 0.0 && a[2] == 36.0 { lifted_r = a[8] }
+    if a[5] == 0.0 && a[2] == 42.0 { panel_r2 = a[8] }
+  }
+  t2.dispose()
+  debug_assert((lifted_r - 0.6063).abs() < 1.0e-5 && (panel_r2 - 0.6063).abs() < 1.0e-5,
+    "cross-stacked over_scrim expected both 0.6063, got (\{lifted_r}, \{panel_r2})")
+
+  // 3. Cross-segment cycle tag deduplication: two kind-4 instances sharing one tag split across flush/resume
+  cycle_looks_begin()
+  let c = Ctx::new()
+  c.width = 200.0
+  c.height = 140.0
+  c.grow()
+  let b0 = 0
+  let b1 = inst_size
+  c.inst[b0 + 5] = 4.0f
+  c.inst[b1 + 5] = 4.0f
+  c.ninst = 2
+  let cy = CycleLook::{
+    period: 800.0,
+    same_box: true,
+    pure_turn: false,
+    node: Option::None,
+    wake_from: 0.0,
+    look: fn(_) { look() },
+    loc: "",
+    spin_dir: 0,
+    blink_from: 0.0,
+    blink_half: 0.0,
+    resident: false,
+    held: false,
+  }
+  debug_assert(cycle_tag(c.inst, 0, 2, cy, scale=1.0), "tagged both kind-4 instances with same tag")
+  let tag = cycle_tag_of(c.inst, b0)
+  debug_assert(tag > 0 && cycle_tag_of(c.inst, b1) == tag, "both instances share one tag")
+  let seen : Array[Int] = []
+  apply_saturation_range(c.inst, 0, 1, 0.5, seen_tags=Some(seen))
+  apply_saturation_range(c.inst, 1, 2, 0.5, seen_tags=Some(seen))
+  let restored = cycle_tag_restored_slot(4.0f, tag).to_double()
+  debug_assert((restored - 0.5).abs() < 1.0e-5, "cross-segment same-tag desat must be 0.5 once, got \{restored}")
+  cycle_looks_begin()
+
+  // 4. Perspective card under ancestor 0.5 with mid-card over_scrim flush: both pre- and post-scrim rects R=0.6063
+  let cap_pre = signals::ref_new(-10.0)
+  let cap_post = signals::ref_new(-10.0)
+  let t4 = Tester::tree(fn(root : view::View) {
+    root.box(fn(anc : view::View) {
+      let _ = anc.size(180.0, 140.0).saturation_is(0.5)
+      anc.box(fn(card : view::View) {
+        let _ = card.size(160.0, 120.0)
+        perspective_3d(card, fn() { Perspective3D::of(rotate_y=0.2) })
+        card.box(fn(pre : view::View) {
+          let _ = pre.over_at((Some(8.0), Some(8.0), None, None)).size(32.0, 32.0).bg(0xFF0000FFL).over_scrim(true)
+        })
+        card.box(fn(scrim : view::View) {
+          let _ = scrim.over(true).scrim_under().bg(0x00000080L)
+          scrim.box(fn(post : view::View) {
+            let _ = post.over_at((Some(50.0), Some(50.0), None, None)).size(38.0, 38.0).bg(0xFF0000FFL)
+          })
+        })
+      })
+    })
+  }, w=200.0, h=160.0, before=fn() {
+    let ext = hostapi::host_ext()
+    ext.layer_render = fn(_id, _w, _h, _scale, a, n) {
+      for q in 0..<n {
+        let b = q * inst_size
+        if a[b + 5] == 0.0f && a[b + 2] == 32.0f { cap_pre.v = a[b + 8].to_double() }
+        if a[b + 5] == 0.0f && a[b + 2] == 38.0f { cap_post.v = a[b + 8].to_double() }
+      }
+      true
+    }
+  })
+  t4.check_looks(false)
+  t4.frame()
+  t4.dispose()
+  debug_assert((cap_pre.v - 0.6063).abs() < 1.0e-5 && (cap_post.v - 0.6063).abs() < 1.0e-5,
+    "perspective mid-flush expected both pre and post R=0.6063, got (\{cap_pre.v}, \{cap_post.v})")
+}
+
+test "saturation: R4 perspective rewind/cull/fallback after flush retains later sibling and hosted legacy view" {
+  // 1. Invariant B: perspective capture rewind, backface cull rewind, and host layer failure after mid-card flush
+  let run_rewind = fn(mode : Int) -> (Double, Bool, Int) {
+    let captures = signals::ref_new(0)
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(anc : view::View) {
+        let _ = anc.as_col().size(180.0, 180.0).saturation_is(0.5)
+        anc.box(fn(card : view::View) {
+          let _ = card.size(160.0, 120.0)
+          perspective_3d(card, fn() {
+            if mode == 2 {
+              Perspective3D::of(rotate_y=3.141592653589793, backface_visible=false)
+            } else {
+              Perspective3D::of(rotate_y=0.2)
+            }
+          })
+          card.box(fn(pre : view::View) {
+            let _ = pre.over_at((Some(8.0), Some(8.0), None, None)).size(32.0, 32.0).bg(0xFF0000FFL).over_scrim(true)
+          })
+          card.box(fn(scrim : view::View) {
+            let _ = scrim.over(true).scrim_under().bg(0x00000080L)
+            scrim.box(fn(post : view::View) {
+              let _ = post.over_at((Some(50.0), Some(50.0), None, None)).size(38.0, 38.0).bg(0xFF0000FFL)
+            })
+          })
+        })
+        anc.box(fn(sibling : view::View) {
+          let _ = sibling.size(52.0, 32.0).bg(0xFF0000FFL)
+        })
+      })
+    }, w=200.0, h=200.0, before=fn() {
+      let ext = hostapi::host_ext()
+      ext.layer_render = fn(_id, _w, _h, _scale, _a, _n) {
+        captures.v += 1
+        mode == 0
+      }
+    })
+    t.check_looks(false)
+    t.frame()
+    let mut sibling_r = -10.0
+    let mut quad = false
+    for a in t.drawn_instances() {
+      if a[5] == 0.0 && a[2] == 52.0 { sibling_r = a[8] }
+      if a[5] == 17.0 { quad = true }
+    }
+    t.dispose()
+    (sibling_r, quad, captures.v)
+  }
+  let (r_ok, q_ok, c_ok) = run_rewind(0)
+  debug_assert(q_ok && c_ok > 0 && (r_ok - 0.6063).abs() < 1.0e-5, "perspective capture rewind sibling expected 0.6063, got \{r_ok}")
+  let (r_cull, q_cull, c_cull) = run_rewind(2)
+  debug_assert(!q_cull && c_cull == 0 && (r_cull - 0.6063).abs() < 1.0e-5, "perspective backface cull sibling expected 0.6063, got \{r_cull}")
+  let (r_fail, q_fail, c_fail) = run_rewind(1)
+  debug_assert(!q_fail && c_fail > 0 && (r_fail - 0.6063).abs() < 1.0e-5, "perspective host failure sibling expected 0.6063, got \{r_fail}")
+
+  // 2. Invariant C: hosted legacy view (`old`) receives its own saturation and composes with ancestor
+  let th1 = Tester::tree(fn(root : view::View) {
+    root.box(fn(wrapper : view::View) {
+      let _ = old(wrapper, fn(c : Ctx) {
+        let _ = c.box(w=.Px(40.0), h=.Px(40.0), bg=0xFF0000FFL, fn() {})
+      }).size(100.0, 80.0).saturation_is(0.5)
+    })
+  }, w=200.0, h=140.0)
+  th1.check_looks(false)
+  th1.frame()
+  let mut hr1 = -10.0
+  for a in th1.drawn_instances() {
+    if a[5] == 0.0 && a[2] == 40.0 { hr1 = a[8] }
+  }
+  th1.dispose()
+  debug_assert((hr1 - 0.6063).abs() < 1.0e-5, "hosted own saturation 0.5 expected R=0.6063, got \{hr1}")
+
+  let th2 = Tester::tree(fn(root : view::View) {
+    root.box(fn(anc : view::View) {
+      let _ = anc.size(120.0, 100.0).saturation_is(0.5)
+      let _ = old(anc, fn(c : Ctx) {
+        let _ = c.box(w=.Px(40.0), h=.Px(40.0), bg=0xFF0000FFL, fn() {})
+      }).size(100.0, 80.0).saturation_is(0.5)
+    })
+  }, w=200.0, h=140.0)
+  th2.check_looks(false)
+  th2.frame()
+  let mut hr2 = -10.0
+  for a in th2.drawn_instances() {
+    if a[5] == 0.0 && a[2] == 40.0 { hr2 = a[8] }
+  }
+  th2.dispose()
+  debug_assert((hr2 - 0.40945).abs() < 1.0e-5, "ancestor 0.5 + hosted 0.5 expected R=0.40945, got \{hr2}")
+}
+
+test "saturation: documented contract for perspective_strips, kind 9 holes, shader_view, and streams" {
+  // 1. Unaffected: `perspective_strips` (kind 17) instance bytes are identical at s=1.0 vs s=0.0
+  let run_strip = fn(s : Double) -> Array[Double] {
+    let t = Tester::tree(fn(root : view::View) {
+      root.box(fn(mesh : view::View) {
+        let _ = mesh.size(50.0, 50.0).saturation_is(s)
+        perspective_strips(mesh, fn(x, y, w, h) {
+          let q = PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.2, perspective=600.0, aa_pad=0.0)
+          [PerspectiveStrip::of(q, .Layer(500))]
+        })
+      })
+    }, w=160.0, h=80.0)
+    t.check_looks(false)
+    t.frame()
+    let mut found : Array[Double] = []
+    for a in t.drawn_instances() {
+      if a[5] == 17.0 { found = a }
+    }
+    t.dispose()
+    found
+  }
+  let strip1 = run_strip(1.0)
+  let strip0 = run_strip(0.0)
+  debug_assert(strip1.length() == 64 && strip0.length() == 64, "perspective_strips must emit kind 17")
+  for j in 0..<64 {
+    debug_assert(strip1[j] == strip0[j], "perspective_strips kind 17 slot \{j} must be untouched by saturation")
+  }
+
+  // 2. Unaffected: kind 9 native-view / system-video hole bytes are untouched by apply_saturation_range
+  let hole_inst = FixedArray::make(inst_size, 0.0f)
+  hole_inst[0] = 10.0f
+  hole_inst[1] = 10.0f
+  hole_inst[2] = 60.0f
+  hole_inst[3] = 40.0f
+  hole_inst[5] = 9.0f
+  hole_inst[8] = 1.0f
+  hole_inst[11] = 1.0f
+  let hole_before = FixedArray::make(inst_size, 0.0f)
+  hole_inst.blit_to(hole_before, len=inst_size, src_offset=0, dst_offset=0)
+  apply_saturation_range(hole_inst, 0, 1, 0.0)
+  for j in 0..<inst_size {
+    debug_assert(hole_inst[j] == hole_before[j], "kind 9 hole slot \{j} must be untouched by saturation")
+  }
+
+  // 3. Affected: `shader_view` emits kind 4 and receives slot 7 desat = 1.0 under saturation_is(0.0)
+  let tsh = Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      let tgt = ShaderTarget::new(80, 60)
+      tgt.bind(v)
+      let _ = shader_view(v.size(80.0, 60.0).saturation_is(0.0), tgt)
+    })
+  }, w=160.0, h=120.0, before=fn() {
+    let ext = hostapi::host_ext()
+    ext.layer_supported = fn() { true }
+  })
+  tsh.check_looks(false)
+  tsh.frame()
+  let mut sh_desat = -10.0
+  for a in tsh.drawn_instances() {
+    if a[5] == 4.0 { sh_desat = a[7] }
+  }
+  tsh.dispose()
+  debug_assert((sh_desat - 1.0).abs() < 1.0e-5, "shader_view kind 4 under saturation_is(0.0) expected desat=1.0, got \{sh_desat}")
+
+  // 4. Streams: canvas-texture stream (`layer=false`) emits kind 4 with desat=1.0; system video layer (`layer=true`) emits kind 9 untouched
+  let run_stream = fn(as_layer : Bool) -> (Double, Double) {
+    let cell : signals::Ref[Option[Stream]] = signals::ref_new(None)
+    let ready = signals::signal(false)
+    let ts = Tester::tree(fn(root : view::View) {
+      let _ = old(root, fn(c : Ctx) {
+        if ready.get() {
+          match cell.v {
+            Some(st) => c.stream(st, w=Size::Px(80.0), h=Size::Px(60.0), layer=as_layer) |> ignore
+            None => ()
+          }
+        }
+      }).size(80.0, 60.0).saturation_is(0.0)
+    }, w=160.0, h=120.0, h264=true)
+    ts.set_stream_layers(as_layer)
+    let st = Stream::new(shown=fn(_) { () }, broken=fn() { () }, layer=as_layer)
+    cell.v = Some(st)
+    ready.set(true)
+    let avcc = collections::bytes_from_array([(0x01).to_byte(), (0x64).to_byte(), (0x00).to_byte(), (0x1f).to_byte(), (0xff).to_byte(), (0xe1).to_byte(), (0x00).to_byte(), (0x02).to_byte(), (0x67).to_byte(), (0x64).to_byte(), (0x01).to_byte(), (0x00).to_byte(), (0x02).to_byte(), (0x68).to_byte(), (0xee).to_byte()])
+    st.h264(avcc, 640, 360)
+    st.frame(collections::bytes_from_array([(0x00).to_byte(), (0x00).to_byte(), (0x00).to_byte(), (0x01).to_byte(), (0x65).to_byte()]), true, 1.0)
+    ts.stream_shows(st.id(), 1.0, 640, 360)
+    ts.check_looks(false)
+    ts.frame()
+    ts.frame()
+    let mut k_found = -1.0
+    let mut s7_found = -10.0
+    for a in ts.drawn_instances() {
+      if a[5] == 4.0 || a[5] == 9.0 {
+        k_found = a[5]
+        s7_found = a[7]
+      }
+    }
+    ts.dispose()
+    (k_found, s7_found)
+  }
+  let (k_tex, s7_tex) = run_stream(false)
+  debug_assert(k_tex == 4.0 && (s7_tex - 1.0).abs() < 1.0e-5, "canvas-texture stream expected kind=4 desat=1.0, got kind=\{k_tex} s7=\{s7_tex}")
+  let (k_lay, s7_lay) = run_stream(true)
+  debug_assert(k_lay == 9.0 && s7_lay == 0.0, "system video layer stream expected kind=9 untouched s7=0.0, got kind=\{k_lay} s7=\{s7_lay}")
+}

@@ -1,0 +1,100 @@
+// Unit tests for View::saturation, View::saturation_is, Tree::saturation_of, PAINT_SATURATION,
+// paint-only invalidation (laid == 0), LookRare default sharing, and node recycle.
+
+test "saturation: View::saturation, View::saturation_is, clamping, PAINT_SATURATION, and paint-only invalidation" {
+  let sat_sig = signals::signal(0.5)
+  let target_ids : Array[NodeId] = []
+  let wrapper_ids : Array[NodeId] = []
+  let default_ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(b : View) {
+      target_ids.push(b.id())
+      let _ = b.size(100.0, 40.0).saturation(By(fn() { sat_sig.get() }))
+    })
+    let _ = root.box(fn(w : View) {
+      wrapper_ids.push(w.id())
+      let _ = w.size(80.0, 40.0).saturation_is(-0.5)
+    })
+    let _ = root.box(fn(d : View) {
+      default_ids.push(d.id())
+      let _ = d.size(60.0, 40.0)
+    })
+  })
+  t.laid_out(400.0)
+  let tid = target_ids[0]
+  let wid = wrapper_ids[0]
+  let did = default_ids[0]
+
+  debug_assert((t.saturation_of(tid) - 0.5).abs() < 1.0e-6, "initial saturation 0.5")
+  debug_assert((t.paint_flags_of(tid) & PAINT_SATURATION) != 0, "PAINT_SATURATION set when < 1.0")
+
+  // Default node shares default_look_rare and has saturation 1.0 with PAINT_SATURATION cleared.
+  debug_assert(t.saturation_of(did) == 1.0, "default saturation is 1.0")
+  debug_assert((t.paint_flags_of(did) & PAINT_SATURATION) == 0, "default PAINT_SATURATION cleared")
+  debug_assert(physical_equal(t.nodes[did.at].look.extra_part.rare, default_look_rare), "default node shares default_look_rare")
+  debug_assert(default_look_rare.holds_defaults(), "default_look_rare holds defaults")
+
+  // Pure wrapper with saturation < 1.0 clamps negative to 0.0 and stays in drawn_held.
+  debug_assert(t.saturation_of(wid) == 0.0, "negative saturation clamped to 0.0")
+  debug_assert((t.paint_flags_of(wid) & PAINT_SATURATION) != 0, "wrapper has PAINT_SATURATION")
+  let mut saw_wrapper = false
+  t.each_drawn_laid(fn(c, _, _, _, _, _, _) {
+    if c.id == wid { saw_wrapper = true }
+  })
+  debug_assert(saw_wrapper, "pure wrapper with saturation < 1.0 must be visited by each_drawn_laid")
+
+  // Reactive update must be paint-only (laid == 0) and clamp > 1.0 to 1.0, clearing PAINT_SATURATION.
+  let laid_before = t.work.laid
+  sat_sig.set(0.25)
+  t.laid_out(400.0)
+  debug_assert(t.work.laid == laid_before, "changing saturation must not trigger layout (laid == 0)")
+  debug_assert((t.saturation_of(tid) - 0.25).abs() < 1.0e-6, "reactive saturation update to 0.25")
+
+  sat_sig.set(1.5)
+  t.laid_out(400.0)
+  debug_assert(t.work.laid == laid_before, "clamping saturation to 1.0 must not trigger layout")
+  debug_assert(t.saturation_of(tid) == 1.0, "saturation > 1.0 clamped to 1.0")
+  debug_assert((t.paint_flags_of(tid) & PAINT_SATURATION) == 0, "PAINT_SATURATION cleared at 1.0")
+
+  // NaN must clamp safely to 1.0 and keep PAINT_SATURATION cleared; near-one < 1.0 must keep it set.
+  sat_sig.set(0.0 / 0.0)
+  t.laid_out(400.0)
+  debug_assert(t.saturation_of(tid) == 1.0, "NaN saturation clamped to 1.0")
+  debug_assert((t.paint_flags_of(tid) & PAINT_SATURATION) == 0, "NaN saturation clears PAINT_SATURATION")
+
+  sat_sig.set(0.99995)
+  t.laid_out(400.0)
+  debug_assert(t.saturation_of(tid) == 0.99995, "near-one saturation preserved")
+  debug_assert((t.paint_flags_of(tid) & PAINT_SATURATION) != 0, "near-one < 1.0 sets PAINT_SATURATION")
+  t.dispose()
+}
+
+test "saturation: free-pool node recycle resets saturation to 1.0 and clears PAINT_SATURATION" {
+  let phase = signals::signal(0)
+  let old_ids : Array[NodeId] = []
+  let reused_ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    let _ = root.pick(fn() { phase.get() }, fn(slot : View, p : Int) {
+      if p == 0 {
+        let _ = slot.box(fn(b : View) {
+          old_ids.push(b.id())
+          let _ = b.size(60.0, 30.0).saturation_is(0.3)
+        })
+      } else {
+        let _ = slot.box(fn(b : View) {
+          reused_ids.push(b.id())
+          let _ = b.size(60.0, 30.0)
+        })
+      }
+    })
+  })
+  t.laid_out(200.0)
+  debug_assert((t.saturation_of(old_ids[0]) - 0.3).abs() < 1.0e-6, "live saturation_of 0.3")
+  phase.set(1)
+  t.laid_out(200.0)
+  let rid = reused_ids[0]
+  debug_assert(t.saturation_of(old_ids[0]) == 1.0, "stale node saturation_of returns 1.0")
+  debug_assert(t.saturation_of(rid) == 1.0, "recycled node resets saturation to 1.0")
+  debug_assert((t.paint_flags_of(rid) & PAINT_SATURATION) == 0, "recycled node clears PAINT_SATURATION")
+  t.dispose()
+}

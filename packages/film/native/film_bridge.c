@@ -40,6 +40,7 @@ extern int32_t mbf_close(int32_t frames);
 extern int32_t mbf_finish(int32_t publish);
 extern int32_t mbf_snapshot(moonbit_string_t path);
 extern int32_t mbf_snapshot_transparent(moonbit_string_t path);
+extern int32_t mbf_snapshot_drawn(moonbit_string_t path);
 extern int32_t mbf_snapshot_inst(const float *inst, int32_t count, double r, double g, double b, int32_t transparent,
                                  int32_t async_write, moonbit_string_t path);
 extern int32_t mbf_flush_snapshots(void);
@@ -92,6 +93,13 @@ int32_t pion_film_finish(int32_t publish) {
 int32_t pion_film_snapshot(const char *path, int64_t path_len, int32_t transparent) {
   moonbit_string_t s = pion_mb_str_from_utf8(path, path_len);
   int32_t ok = transparent ? mbf_snapshot_transparent(s) : mbf_snapshot(s);
+  moonbit_decref(s);
+  return ok;
+}
+
+int32_t pion_film_snapshot_drawn(const char *path, int64_t path_len) {
+  moonbit_string_t s = pion_mb_str_from_utf8(path, path_len);
+  int32_t ok = mbf_snapshot_drawn(s);
   moonbit_decref(s);
   return ok;
 }

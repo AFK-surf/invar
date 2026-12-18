@@ -1086,6 +1086,8 @@ struct LookRare {
   mut ring_inset : Bool
   // Gaussian blur radius for offscreen blur layer
   mut blur : Double
+  // Subtree color saturation multiplier in [0.0, 1.0] (1.0 = original color)
+  mut saturation : Double
   mut adaptive_ink : Bool
   mut content_lens : paint::ContentLens
   mut fades : (Double, Double, Double, Double)
@@ -1227,6 +1229,7 @@ fn LookRare::holds_defaults(self : LookRare) -> Bool {
   self.ring_gap_color == 0L &&
   !self.ring_inset &&
   self.blur.to_bits() == 0L &&
+  self.saturation.to_bits() == look_alpha_one_bits &&
   !self.adaptive_ink &&
   self.content_lens.blur.to_bits() == 0L &&
   self.content_lens.refraction.to_bits() == 0L &&
@@ -1291,6 +1294,7 @@ fn LookRare::fresh() -> LookRare {
     ring_gap_color: 0L,
     ring_inset: false,
     blur: 0.0,
+    saturation: 1.0,
     adaptive_ink: false,
     content_lens: paint::ContentLens::none(),
     fades: (0.0, 0.0, 0.0, 0.0),
@@ -4239,6 +4243,15 @@ fn Node::set_look_blur(self : Node, t : Tree, at : Int, v : Double) -> Unit {
 }
 
 ///|
+fn Node::set_look_saturation(self : Node, t : Tree, at : Int, v : Double) -> Unit {
+  if !self.look.rare_shared() || v != default_look_rare.saturation {
+    self.preserve_content(t, at)
+    self.look_mut().rare_mut().saturation = v
+    if v < 1.0 { t.note_list_flat_candidate(at) }
+  }
+}
+
+///|
 fn Node::set_look_ring_gap_color(self : Node, t : Tree, at : Int, v : Int64) -> Unit {
   if !self.look.rare_shared() || v != default_look_rare.ring_gap_color {
     self.preserve_content(t, at)
@@ -5245,6 +5258,7 @@ fn LookRare::mend_from(self : LookRare, d : LookRare) -> Unit {
   self.ring_gap_color = d.ring_gap_color
   self.ring_inset = d.ring_inset
   self.blur = d.blur
+  self.saturation = d.saturation
   self.adaptive_ink = d.adaptive_ink
   self.content_lens = d.content_lens
   self.fades = d.fades

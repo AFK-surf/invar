@@ -2666,6 +2666,7 @@ struct ViewPaintScratch {
   mut stretching : Array[(view::NodeId, Double, Double, Double, Double, Double, Int, Int, Int)]
   mut unveiling : Array[RevealAt]
   mut particling : Array[ParticleAt]
+  mut saturating : Array[(view::NodeId, Int, Double, Array[Int])]
   mut fast_fade_scopes : Array[(Int, view::NodeId, Int)]
   mut ink_stack : Array[(view::NodeId, Double, Double, Double, Bool)]
   mut nav_clipping : Array[(view::NodeId, Double, Double, Int)]
@@ -2702,6 +2703,7 @@ fn ViewPaintScratch::new() -> ViewPaintScratch {
     stretching: [],
     unveiling: [],
     particling: [],
+    saturating: [],
     fast_fade_scopes: [],
     ink_stack: [],
     nav_clipping: [],
@@ -2793,6 +2795,11 @@ fn ViewPaintScratch::reset(self : ViewPaintScratch) -> Unit {
     self.particling = []
   } else if !self.particling.is_empty() {
     self.particling.clear()
+  }
+  if self.oversized || self.saturating.length() > 1024 {
+    self.saturating = []
+  } else if !self.saturating.is_empty() {
+    self.saturating.clear()
   }
   if self.oversized || self.fast_fade_scopes.length() > 1024 {
     self.fast_fade_scopes = []
@@ -2934,6 +2941,15 @@ fn paint_walk_take_ring(self : Ctx, st : ViewPaintScratch, cid : view::NodeId, k
       blurring[bi] = (b.0, b.1, b.2, b.3, b.4, b.5, b.6, b.7 - 1, b.8, b.9)
     }
     bi = bi + 1
+  }
+  let saturating = st.saturating
+  let mut si = 0
+  while si < saturating.length() {
+    let s = saturating[si]
+    if s.1 > k {
+      saturating[si] = (s.0, s.1 - 1, s.2, s.3)
+    }
+    si = si + 1
   }
 }
 
@@ -3186,26 +3202,192 @@ fn paint_walk_close_fast_fade_if(self : Ctx, st : ViewPaintScratch, tree : view:
 }
 
 ///|
-// Close ready `blurring`, `perspectiving`, and `particling` scopes in strict LIFO order
-// (deepest descendant first; for equal NodeId, inverse of push order: blur -> perspective -> particle),
-// closing any clips/rings/lenses/glass strictly inside each scope before finalizing it.
+/// Desaturate an sRGB triplet in `a[base..base+2]` toward its Rec. 709 luma by `sat` in `[0.0, 1.0]`.
+fn desat_rgb(a : FixedArray[Float], base : Int, sat : Double) -> Unit {
+  let r = a[base].to_double()
+  let g = a[base + 1].to_double()
+  let bl = a[base + 2].to_double()
+  let y = 0.2126 * r + 0.7152 * g + 0.0722 * bl
+  let d = 1.0 - sat
+  a[base] = (r + (y - r) * d).to_float()
+  a[base + 1] = (g + (y - g) * d).to_float()
+  a[base + 2] = (bl + (y - bl) * d).to_float()
+}
+
+///|
+/// Apply subtree saturation `sat` in `[0.0, 1.0)` to emitted instances `[k0, k1)`.
+///
+/// Slot contract across all five GPU renderers (Metal, GLES3, D3D11, WebGL2, WebGPU):
+/// - Texture-backed color glyphs (`kind == 3`) and images (`kind == 4`) store `desat = 1 - s` in
+///   instance slot 7 (`p.w`, default `0.0` = original color). Slot 7 is unused by both kinds in all
+///   five shaders (vertex shaders only rewrite `v_p.w` for `kind == 1`), and `draw.pion` /
+///   `cycle_look.pion` do not scale slot 7 for `kind == 3` or `kind == 4`. While a `kind == 4`
+///   instance holds a negative `cycle_tag` handle in slot 7, saturation is accumulated in
+///   `cycle_tag_sat[tag]` and restored into slot 7 when the tag is cleared.
+/// - Non-texture primitives (`kind` 0, 1, 2, 7, 10, 11, 16, 18) desaturate their CPU-side color
+///   slots (`8..10`, plus `12..14` for rect borders and kind-16 gradient ends, and `36..38` for
+///   gradient text/shapes) with the same Rec. 709 luma formula.
+/// - Backdrop-sampling glass/lens (`kind` 5, 6, 8), native-view/system-video holes (`kind` 9),
+///   structural markers (`kind` 12..15), and perspective quads (`kind` 17: `perspective_3d` subtrees
+///   are already desaturated on their offscreen contents prior to capture, while `perspective_strips`
+///   directly sample source layer textures untouched) are left untouched. Nested scopes compose
+///   multiplicatively (`1 - (1 - d_inner) * s_outer`).
+fn apply_saturation_range(a : FixedArray[Float], k0 : Int, k1 : Int, sat : Double, track_cycle_tags~ : Bool = true, seen_tags~ : Option[Array[Int]] = Option::None) -> Unit {
+  if sat >= 1.0 || k0 >= k1 {
+    return
+  }
+  let mut local_seen = seen_tags
+  let mut q = k0
+  while q < k1 {
+    let b = q * inst_size
+    let kind = a[b + 5].to_int()
+    if kind == 3 || kind == 4 {
+      let cur = a[b + 7].to_double()
+      if cur >= 0.0 {
+        let next = dclamp(1.0 - (1.0 - cur) * sat, 0.0, 1.0)
+        a[b + 7] = next.to_float()
+      } else if kind == 4 {
+        let tag = cycle_tag_of(a, b)
+        if tag > 0 {
+          if track_cycle_tags {
+            let mut already = false
+            match local_seen {
+              Some(arr) => {
+                for prev_tag in arr {
+                  if prev_tag == tag {
+                    already = true
+                    break
+                  }
+                }
+                if !already {
+                  arr.push(tag)
+                }
+              }
+              Option::None => {
+                let arr : Array[Int] = [tag]
+                local_seen = Some(arr)
+              }
+            }
+            if !already {
+              let prev_s = cycle_tag_sat.get(tag).unwrap_or(1.0)
+              cycle_tag_sat.set(tag, dclamp(prev_s * sat, 0.0, 1.0))
+            }
+          } else {
+            let prev_s = cycle_tag_sat.get(tag).unwrap_or(1.0)
+            let next = dclamp(1.0 - prev_s * sat, 0.0, 1.0)
+            a[b + 7] = next.to_float()
+          }
+        }
+      }
+    } else if kind == 0 {
+      desat_rgb(a, b + 8, sat)
+      if a[b + 6] > 0.0f && a[b + 15] >= 0.0f {
+        desat_rgb(a, b + 12, sat)
+      }
+    } else if kind == 1 {
+      desat_rgb(a, b + 8, sat)
+      if a[b + 4] > 0.5f {
+        desat_rgb(a, b + 36, sat)
+      }
+    } else if kind == 11 {
+      desat_rgb(a, b + 8, sat)
+      if a[b + 23] == 0.0f && (a[b + 21] != 0.0f || a[b + 22] != 0.0f) {
+        desat_rgb(a, b + 36, sat)
+      }
+    } else if kind == 16 {
+      desat_rgb(a, b + 8, sat)
+      desat_rgb(a, b + 12, sat)
+    } else if kind == 2 || kind == 7 || kind == 10 || kind == 18 {
+      desat_rgb(a, b + 8, sat)
+    }
+    q = inst_after(a, q)
+  }
+}
+
+///|
+/// Invariant: before any operation that reorders instances in `self.inst`, flush every open
+/// `st.saturating` scope over its current un-reordered `[sk0, self.ninst)` range so each instance
+/// receives its exact ancestor product once; pair with `paint_walk_saturating_resume` afterwards.
+fn paint_walk_saturating_flush(self : Ctx, st : ViewPaintScratch) -> Unit {
+  if (st.rare_open & rm_saturating) == 0 {
+    return
+  }
+  let saturating = st.saturating
+  let mut si = saturating.length() - 1
+  while si >= 0 {
+    let (_, sk0, sat, seen_tags) = saturating[si]
+    apply_saturation_range(self.inst, sk0, self.ninst, sat, seen_tags=Some(seen_tags))
+    si -= 1
+  }
+}
+
+///|
+/// Resume all open `st.saturating` scopes at `self.ninst` after a reorder completes.
+fn paint_walk_saturating_resume(self : Ctx, st : ViewPaintScratch) -> Unit {
+  if (st.rare_open & rm_saturating) == 0 {
+    return
+  }
+  let saturating = st.saturating
+  let mut si = 0
+  while si < saturating.length() {
+    let s = saturating[si]
+    saturating[si] = (s.0, self.ninst, s.2, s.3)
+    si += 1
+  }
+}
+
+///|
+/// Invariant B: whenever `self.ninst` shrinks (e.g. perspective capture/backface rewind), clamp any
+/// open `st.saturating` scope's `sk0` to `min(sk0, ninst)` so subsequent siblings are never skipped.
+fn paint_walk_saturating_clamp(st : ViewPaintScratch, ninst : Int) -> Unit {
+  if (st.rare_open & rm_saturating) == 0 {
+    return
+  }
+  let saturating = st.saturating
+  let mut si = 0
+  while si < saturating.length() {
+    let s = saturating[si]
+    if s.1 > ninst {
+      saturating[si] = (s.0, ninst, s.2, s.3)
+    }
+    si += 1
+  }
+}
+
+///|
+// Close ready `blurring`, `perspectiving`, `particling`, and `saturating` scopes in strict LIFO order
+// (deepest descendant first; for equal NodeId, saturation closes before perspective/particle/blur so
+// perspective offscreen captures receive already-desaturated instances), closing any clips/rings/
+// lenses/glass strictly inside each scope before finalizing it.
 fn paint_walk_close_nested_effects(self : Ctx, st : ViewPaintScratch, tree : view::Tree, mode : PaintClose, boundary : view::NodeId, raised : Bool) -> Unit {
   let blurring = st.blurring
   let perspectiving = st.perspectiving
   let particling = st.particling
+  let saturating = st.saturating
   while true {
     let has_b = !blurring.is_empty() && paint_should_close(tree, mode, boundary, blurring[blurring.length() - 1].0, st, raised)
     let has_p = !perspectiving.is_empty() && paint_should_close(tree, mode, boundary, perspectiving[perspectiving.length() - 1].id, st, raised)
     let has_k = !particling.is_empty() && paint_should_close(tree, mode, boundary, particling[particling.length() - 1].id, st, raised)
-    if !has_b && !has_p && !has_k {
+    let has_s = !saturating.is_empty() && paint_should_close(tree, mode, boundary, saturating[saturating.length() - 1].0, st, raised)
+    if !has_b && !has_p && !has_k && !has_s {
       break
     }
     let mut pick = 0
-    if has_b {
+    if has_s {
+      let sid = saturating[saturating.length() - 1].0
+      let b_strictly_inside = has_b && blurring[blurring.length() - 1].0 != sid && tree.holds_in_order(sid, blurring[blurring.length() - 1].0)
+      let p_strictly_inside = has_p && perspectiving[perspectiving.length() - 1].id != sid && tree.holds_in_order(sid, perspectiving[perspectiving.length() - 1].id)
+      let k_strictly_inside = has_k && particling[particling.length() - 1].id != sid && tree.holds_in_order(sid, particling[particling.length() - 1].id)
+      if !b_strictly_inside && !p_strictly_inside && !k_strictly_inside {
+        pick = 4
+      }
+    }
+    if pick == 0 && has_b {
       let bid = blurring[blurring.length() - 1].0
       let p_strictly_inside = has_p && perspectiving[perspectiving.length() - 1].id != bid && tree.holds_in_order(bid, perspectiving[perspectiving.length() - 1].id)
       let k_strictly_inside = has_k && particling[particling.length() - 1].id != bid && tree.holds_in_order(bid, particling[particling.length() - 1].id)
-      if !p_strictly_inside && !k_strictly_inside {
+      let s_inside = has_s && tree.holds_in_order(bid, saturating[saturating.length() - 1].0)
+      if !p_strictly_inside && !k_strictly_inside && !s_inside {
         pick = 1
       }
     }
@@ -3213,7 +3395,8 @@ fn paint_walk_close_nested_effects(self : Ctx, st : ViewPaintScratch, tree : vie
       let pid = perspectiving[perspectiving.length() - 1].id
       let b_inside = has_b && tree.holds_in_order(pid, blurring[blurring.length() - 1].0)
       let k_strictly_inside = has_k && particling[particling.length() - 1].id != pid && tree.holds_in_order(pid, particling[particling.length() - 1].id)
-      if !b_inside && !k_strictly_inside {
+      let s_inside = has_s && tree.holds_in_order(pid, saturating[saturating.length() - 1].0)
+      if !b_inside && !k_strictly_inside && !s_inside {
         pick = 2
       }
     }
@@ -3231,11 +3414,22 @@ fn paint_walk_close_nested_effects(self : Ctx, st : ViewPaintScratch, tree : vie
     } else if pick == 2 {
       let at = collections::opt_unwrap(perspectiving.pop())
       paint_walk_close_scopes_inside(self, st, tree, at.id)
-      self.perspective_apply(at, self.ninst)
-    } else {
+      let outer_sats : Array[(Int, Double)] = []
+      for entry in saturating {
+        outer_sats.push((entry.1, entry.2))
+      }
+      self.perspective_apply(at, self.ninst, outer_sats=outer_sats)
+      paint_walk_saturating_clamp(st, self.ninst)
+    } else if pick == 3 {
       let at = collections::opt_unwrap(particling.pop())
       paint_walk_close_scopes_inside(self, st, tree, at.id)
+      paint_walk_saturating_flush(self, st)
       self.particle_apply(at, at.k0, self.ninst)
+      paint_walk_saturating_resume(self, st)
+    } else {
+      let (sid, sk0, sat, seen_tags) = collections::opt_unwrap(saturating.pop())
+      paint_walk_close_scopes_inside(self, st, tree, sid)
+      apply_saturation_range(self.inst, sk0, self.ninst, sat, seen_tags=Some(seen_tags))
     }
   }
   if blurring.is_empty() {
@@ -3246,6 +3440,9 @@ fn paint_walk_close_nested_effects(self : Ctx, st : ViewPaintScratch, tree : vie
   }
   if particling.is_empty() {
     st.rare_open = st.rare_open & rm_particling.lnot()
+  }
+  if saturating.is_empty() {
+    st.rare_open = st.rare_open & rm_saturating.lnot()
   }
 }
 
@@ -3335,7 +3532,9 @@ fn paint_walk_lift_to(self : Ctx, st : ViewPaintScratch, tree : view::Tree, rais
       }
       if open is None && !held_by(list) {
         if ranges.length() > 1 || (ranges.length() == 1 && self.ninst > ranges[0].1) {
+          paint_walk_saturating_flush(self, st)
           self.raise_ranges(ranges)
+          paint_walk_saturating_resume(self, st)
         }
         st.lifting = None
       } else {
@@ -3798,7 +3997,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     tree.alpha_own(c.id) > 0.002 &&
     st.grouping is Option::None &&
     // Layer bounds and particle transforms need each instance in place, moved and clipped.
-    (st.rare_open & (rm_fading | rm_stretching | rm_unveiling | rm_raising | rm_blurring | rm_particling)) == 0 &&
+    (st.rare_open & (rm_fading | rm_stretching | rm_unveiling | rm_raising | rm_blurring | rm_particling | rm_saturating)) == 0 &&
     !paint_walk_raise_holds(tree, raised, c.id) &&
     !paint_walk_unsteady(self, tree, sticks, reveals, c.id) &&
     !tree.is_section_sticky_scroll(c.id) &&
@@ -3826,8 +4025,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             "under an edge fade (Scroll::new fades its column's ends unless fades=false; a page's column is Scroll::list)",
           )
         }
-        if (st.rare_open & (rm_stretching | rm_unveiling | rm_raising | rm_blurring | rm_particling)) != 0 {
-          why.push("under a stretch, unveil, raise, blur or particles")
+        if (st.rare_open & (rm_stretching | rm_unveiling | rm_raising | rm_blurring | rm_particling | rm_saturating)) != 0 {
+          why.push("under a stretch, unveil, raise, blur, saturation or particles")
         }
         if paint_walk_raise_holds(tree, raised, c.id) || tree.is_section_sticky_scroll(c.id) {
           why.push("holds a raised block or a sticky section")
@@ -4086,9 +4285,9 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       st.close_min_end = 0
       paint_walk_lift_to(self, st, tree, raised, Some(cid))
     }
-    // A transparent window can still start a fade scope for its descendants.
+    // A transparent window can still start a fade or saturation scope for its descendants.
     if cat == 0 && !p.clips && p.ground == 0L && !p.has_words_or_runs && !p.has_picture && !p.has_glass &&
-    (pflags & view::PAINT_FADES_OR_SOFT) == 0 {
+    (pflags & (view::PAINT_FADES_OR_SOFT | view::PAINT_SATURATION)) == 0 {
       return false
     }
     let cw = p.w
@@ -4298,7 +4497,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     (!has_raised || !paint_walk_raise_holds(tree, raised, cid)) &&
     (!has_unsteady || !paint_walk_unsteady(self, tree, sticks, reveals, cid)) &&
     cblur <= 0.0 &&
-    (pflags & view::PAINT_GROUP_ALPHA) == 0 &&
+    (pflags & (view::PAINT_GROUP_ALPHA | view::PAINT_SATURATION)) == 0 &&
     !(has_particles && tree.lift_particle_of(cid) is Some(_)) &&
     !(has_perspectives && perspective_node_active(tree_phys_id, cid)) &&
     !(has_perspective_strips && perspective_strip_has(tree_phys_id, cid)) {
@@ -4433,6 +4632,14 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let stack = tree.stack_of(cid)
       if stack >= 0 && tree.root_holds(cid) {
         ride_spoil()
+        let saved_sat : Array[(view::NodeId, Double, Array[Int])] = []
+        if (st.rare_open & rm_saturating) != 0 {
+          for entry in st.saturating {
+            if tree.holds_in_order(entry.0, cid) {
+              saved_sat.push((entry.0, entry.2, entry.3))
+            }
+          }
+        }
         nav_scope_stack.clear()
         st.rare_open = st.rare_open & rm_nav_scope.lnot()
         paint_walk_close_fast_fade_if(self, st, tree, .CloseAll, view::NodeId::{ at: -1, gen: -1 })
@@ -4448,6 +4655,13 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           remap_glass_slots_after_raise(glass_slots, raised_ranges, self.ninst)
         }
         paint_layers_under(self, st, root, stack)
+        if !saved_sat.is_empty() {
+          for entry in saved_sat {
+            if st.saturating.length() >= 1024 { st.oversized = true }
+            st.saturating.push((entry.0, self.ninst, entry.1, entry.2))
+          }
+          st.rare_open = st.rare_open | rm_saturating
+        }
         if !finger_ends_done.v && picked.finger {
           match picked.layer {
             TreeScope(sel_stack, _) if stack > sel_stack => self.paint_finger_ends()
@@ -4740,6 +4954,19 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     let mut ring_count = 0
     // (where its block began, its edge ring's first if it drew nothing under it: ring_fold_mode)
     let mut ring_block_at = -1
+    // Invariant C: open `st.saturating` once the node passes visibility/culling checks, before any
+    // branch that emits instances (including `hosted` legacy views and `!view_draws_at` strips).
+    let csat = if (pflags & view::PAINT_SATURATION) != 0 { tree.saturation_of(cid) } else { 1.0 }
+    if csat < 1.0 && !is_hits {
+      ride_spoil()
+      match list_now {
+        Some(l) => l.spoiled = true
+        Option::None => ()
+      }
+      if st.saturating.length() >= 1024 { st.oversized = true }
+      st.saturating.push((cid, self.ninst, csat, []))
+      st.rare_open = st.rare_open | rm_saturating
+    }
     if hosted && bones != 0L {
       // (an old view hosted in its bones: its box a bone, as an old view's view of another app is, bones.pion)
       self.emit_bone(x, y, cw * s, ch * s, bone_shape_r(p.radius * s, cw * s, ch * s), bones, a)
@@ -4800,7 +5027,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     ring_w == 0.0 &&
     halo_w <= 0.0 &&
     cblur <= 0.0 &&
-    (pflags & (view::PAINT_WORDS_EDGE | view::PAINT_GROUP_ALPHA)) == 0 &&
+    (pflags & (view::PAINT_WORDS_EDGE | view::PAINT_GROUP_ALPHA | view::PAINT_SATURATION)) == 0 &&
     (perspective_strip_nodes.is_empty() || !perspective_strip_has(tree_phys_id, cid)) {
       // (wholly outside the clip it is drawn in, where it is drawn (moved, grown, what holds it scrolled): nothing of its own
       // drawn or made, no glyph of its words asked of the host, as the old frame paints nothing of what lies outside its
@@ -5325,6 +5552,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               }
               bi -= 1
             }
+            paint_walk_saturating_flush(self, st)
             let mut lifted_count = 0
             for r in tree_over_scrim {
               lifted_count += r.1 - r.0
@@ -5466,6 +5694,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
               lens_open[slot] = (lens_open[slot].0, new_hdr)
               pli -= 1
             }
+            paint_walk_saturating_resume(self, st)
           }
           Option::None => ()
         }

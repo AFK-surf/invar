@@ -371,6 +371,7 @@ let view_cycle_looks : collections::OrderedMap[Int, ByNode[Option[CycleLook]]] =
 
 ///|
 let cycle_frame : collections::OrderedMap[Int, CycleLook] = collections::ordered_map_new()
+let cycle_tag_sat : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
 
 let cycle_pass : signals::Ref[CyclePass] = signals::ref_new(CyclePass::{ last: 0 })
 
@@ -3940,7 +3941,8 @@ let rm_blurring : Int = 512
 let rm_perspectiving : Int = 1024
 let rm_lifting : Int = 2048
 let rm_sticky_room : Int = 4096
-let rm_ride_block : Int = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving | rm_lifting
+let rm_saturating : Int = 8192
+let rm_ride_block : Int = rm_fading | rm_stretching | rm_unveiling | rm_particling | rm_blurring | rm_perspectiving | rm_lifting | rm_saturating
 let rm_cull_block : Int = rm_stretching | rm_particling | rm_perspectiving
 let rm_window_cull_block : Int = rm_raising | rm_lifting | rm_sticky_room
 // invar-process-global: test-only record of why a column was painted anew as it scrolled rather than moved by the
@@ -3953,4 +3955,4 @@ let flat_why : Array[String] = []
 let clip_off_k : signals::Ref[Int] = signals::ref_new(-2)
 // invar-process-global: see clip_off_k
 let clip_off_v : signals::Ref[Bool] = signals::ref_new(false)
-let rm_nested_effects : Int = rm_blurring | rm_perspectiving | rm_particling
+let rm_nested_effects : Int = rm_blurring | rm_perspectiving | rm_particling | rm_saturating

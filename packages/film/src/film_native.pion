@@ -14,6 +14,8 @@ extern "C" fn c_film_put(k : Int) -> Int = "pion_film_put"
 extern "C" fn c_film_close(frames : Int) -> Int = "pion_film_close"
 extern "C" fn c_film_finish(publish : Int) -> Int = "pion_film_finish"
 extern "C" fn c_film_snapshot(path : Ptr, path_len : Int64, transparent : Int) -> Int = "pion_film_snapshot"
+extern "C" fn c_film_snapshot_drawn(path : Ptr, path_len : Int64) -> Int = "pion_film_snapshot_drawn"
+extern "C" fn c_render_draw_timed(inst : Ptr, count : Int, r : Double, g : Double, b : Double, out : Ptr) -> Unit = "mb_render_draw_timed"
 extern "C" fn c_film_snapshot_inst(
   inst : Ptr,
   count : Int,
@@ -95,6 +97,22 @@ pub fn film_finish(publish : Bool) -> Bool {
 
 pub fn save_snapshot(path : String, transparent~ : Bool = false) -> Bool {
   c_film_snapshot(str_data_ptr(path), path.length().to_int64(), if transparent { 1 } else { 0 }) != 0
+}
+
+pub fn save_snapshot_drawn(path : String) -> Bool {
+  c_film_snapshot_drawn(str_data_ptr(path), path.length().to_int64()) != 0
+}
+
+/// Draw `inst` into the retained offscreen target honoring the current dirty rect (`c_film_dirty` / `mark_dirty_full`).
+/// Returns `false` without invoking the host renderer when offscreen film is unsupported or `count` is out of bounds.
+/// A `true` return indicates only host support and valid arguments (the host may still skip a draw internally, e.g. on timeout/OOM).
+pub fn draw_offscreen(inst : FixedArray[Float], count : Int, r : Double, g : Double, b : Double) -> Bool {
+  if !is_supported() || count < 0 || count > inst.length() / 64 {
+    return false
+  }
+  let out : FixedArray[Double] = [0.0, 0.0]
+  c_render_draw_timed(array_data_ptr(inst), count, r, g, b, array_data_ptr(out))
+  true
 }
 
 /// Draws the frame `inst` (`count` instances, on the ground `r`, `g`, `b`) offscreen as `save_snapshot` draws the

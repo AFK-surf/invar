@@ -1388,9 +1388,9 @@ fn Ctx::transform_insts_raw(self : Ctx, i0 : Int, i1 : Int, ox : Double, oy : Do
           a[b + 39] = a[b + 39] * smf
         }
       }
-      // a glass's (kinds 5, 6: glass.pion) are its saturation and blur, not a border and a shadow; a picture (kind 4)
-      // has neither (its 7 its cycle look's tag, while it has one: cycle_tag_slot)
-      if kind != 10.0f && kind != 4.0f && kind != 5.0f && kind != 6.0f && kind != 17.0f {
+      // a glass's (kinds 5, 6: glass.pion) are its saturation and blur, not a border and a shadow; a color glyph or
+      // picture (kinds 3, 4) holds desaturation in slot 7 (or a picture's cycle tag while it has one: cycle_tag_slot)
+      if kind != 10.0f && kind != 3.0f && kind != 4.0f && kind != 5.0f && kind != 6.0f && kind != 17.0f {
         a[b + 6] = a[b + 6] * smf
         a[b + 7] = a[b + 7] * smf
       } else if kind == 4.0f {
