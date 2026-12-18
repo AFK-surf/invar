@@ -505,6 +505,7 @@ fn fm_run_apple(shown : Bool) -> (Int, HangSummary, WindowDigest) {
       timed_true_gpu_ms: -1.0,
       timed_true_gpu_frames: -1,
       surface_part: hostapi::SurfacePart::unknown(),
+      rate_diag: hostapi::RateDiag::unknown(),
     })
     fm_step(t, tick)
   }

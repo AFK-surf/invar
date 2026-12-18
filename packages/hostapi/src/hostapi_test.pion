@@ -1913,7 +1913,6 @@ test "present_sample: a host's slots read in PresentSample's order (12 alone: st
 }
 
 test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buffer, -1 there or another host's leave it unknown" {
-  debug_assert(present_sample_slots == 93, "the slots a host fills: 93")
   // (a host's 53 slots, from before the surface's part: everything else read as before, it unknown)
   let old = FixedArray::make(53, 1.0)
   match PresentSample::of_slots(old) {
@@ -1997,6 +1996,37 @@ test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buf
   let hh = hit.add(hit2)
   debug_assert(hh.hits == 11 && hh.misses == 0 && hh.last_reason == 0 && hh.last_sub == 1L, "hit + hit: the later hit")
   debug_assert(hh.last_age == 3 && hh.last_shown == 5, "hit + hit: the later's age and shown")
+}
+
+test "present_sample: rate diagnostics require all six slots after the first 93" {
+  debug_assert(present_sample_slots == 99, "host sample size")
+  let read = fn(a : FixedArray[Double]) -> RateDiag {
+    match PresentSample::of_slots(a) {
+      Some(s) => s.rate_diag
+      None => RateDiag::unknown()
+    }
+  }
+  let unknown = RateDiag::unknown()
+  match PresentSample::of_slots(FixedArray::make(93, 1.0)) {
+    Some(s) => debug_assert(s.surface_part.ab_mask == 1 && s.rate_diag == unknown, "93 slots still decode")
+    None => debug_assert(false, "old sample")
+  }
+  debug_assert(!read(FixedArray::make(98, 1.0)).known(), "partial block")
+  let a = FixedArray::make(99, -1.0)
+  debug_assert(read(a) == unknown, "no tracker delta")
+  for i in 0..<5 {
+    a[93 + i] = (i + 1).to_double()
+  }
+  a[98] = 89.5
+  let r = read(a)
+  debug_assert(r == RateDiag::{ active_hz_60: 1, active_vote_top: 2, active_settling: 3, settling_redraws: 4, thermal_flags: 5, peak_rate_setting: 89.5 }, "slot order")
+  debug_assert(unknown.add(r) == r && r.add(unknown) == r, "unknown is neutral")
+  let b = { ..r, thermal_flags: 2, peak_rate_setting: 0.0 }
+  let sum = r.add(b)
+  debug_assert(sum.active_hz_60 == 2 && sum.active_vote_top == 4 && sum.active_settling == 6 && sum.settling_redraws == 8, "sum all counts")
+  debug_assert(sum.thermal_flags == 7 && sum.peak_rate_setting == 0.0, "union and latest setting")
+  let missing = { ..r, thermal_flags: -1, peak_rate_setting: -1.0 }
+  debug_assert(missing.add(r) == r.add(r) && r.add(missing) == r.add(r), "skip unknown settings")
 }
 
 test "present_sample: surface diagnostics extend the 69 slots as one block" {

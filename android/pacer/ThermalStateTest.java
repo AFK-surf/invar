@@ -40,7 +40,31 @@ public final class ThermalStateTest {
         return now;
     }
 
+    private static void diagnostics() {
+        java.util.List<String> events = new java.util.ArrayList<>();
+        ThermalState s = new ThermalState((cause, changed) -> {}, (flags, peak) -> events.add(flags + "/" + peak));
+        check(s.diagFlags() == 0 && s.peakRateSetting() == -1f, "peak unknown at start");
+        s.userRateSetting(true, false, 120f);
+        s.userRateSetting(true, true, 60f);
+        s.userRateSetting(true, true, 120f);
+        s.userRateSetting(true, true, 90f);
+        s.frame(1, 90f, 120f, true, 1);
+        s.frame(1, 90f, 120f, true, 2);
+        s.status(2);
+        s.powerSave(true);
+        s.shown();
+        check(events.toString().equals("[12/-1.0, 28/60.0, 24/120.0, 24/90.0, 25/90.0, 27/90.0, 26/90.0]"),
+                "only changed flags or peak reported: " + events);
+        s.userRateSetting(false, true, Float.NaN);
+        check(s.diagFlags() == 22 && s.peakRateSetting() == -1f, "observer absent, invalid peak");
+        s.userRateSetting(true, true, -2f);
+        check(s.peakRateSetting() == -1f, "negative peak");
+        s.userRateSetting(true, true, 0f);
+        check(s.peakRateSetting() == 0f, "default peak is known");
+    }
+
     public static void main(String[] args) throws Exception {
+        diagnostics();
         status();
         headroom();
         sixtyHzDevice();

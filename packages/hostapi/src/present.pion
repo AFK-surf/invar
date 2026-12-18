@@ -123,6 +123,57 @@ pub struct PresentSample {
   /// Whether the frames were drawn as a part of the window's surface alone (SurfacePart): unknown where the host does
   /// not say (every host but Android's).
   pub surface_part : SurfacePart
+  pub rate_diag : RateDiag
+}
+
+///|
+/// Android active frames at 65 Hz or less, with a top-rate vote, or with glass settling.
+/// Settling-only redraws count separately, even without a display timestamp.
+#derive(Eq)
+pub struct RateDiag {
+  pub active_hz_60 : Int
+  pub active_vote_top : Int
+  pub active_settling : Int
+  pub settling_redraws : Int
+  /// Bits 0..4: armed, battery saver, low lock, peak observer, peak read. -1 if unknown.
+  pub thermal_flags : Int
+  /// System peak rate in Hz (0 for the system default, -1 if unknown).
+  pub peak_rate_setting : Double
+}
+
+///|
+pub fn RateDiag::unknown() -> RateDiag {
+  RateDiag::{ active_hz_60: -1, active_vote_top: -1, active_settling: -1, settling_redraws: -1, thermal_flags: -1, peak_rate_setting: -1.0 }
+}
+
+///|
+pub fn RateDiag::known(self : RateDiag) -> Bool {
+  self.active_hz_60 >= 0
+}
+
+///|
+/// Sum the counts and keep all flags seen and the last known peak rate.
+pub fn RateDiag::add(self : RateDiag, other : RateDiag) -> RateDiag {
+  if !self.known() {
+    return other
+  }
+  if !other.known() {
+    return self
+  }
+  RateDiag::{
+    active_hz_60: self.active_hz_60 + other.active_hz_60,
+    active_vote_top: self.active_vote_top + other.active_vote_top,
+    active_settling: self.active_settling + other.active_settling,
+    settling_redraws: self.settling_redraws + other.settling_redraws,
+    thermal_flags: if self.thermal_flags < 0 {
+      other.thermal_flags
+    } else if other.thermal_flags < 0 {
+      self.thermal_flags
+    } else {
+      self.thermal_flags | other.thermal_flags
+    },
+    peak_rate_setting: if other.peak_rate_setting >= 0.0 { other.peak_rate_setting } else { self.peak_rate_setting },
+  }
 }
 
 ///|
@@ -656,9 +707,9 @@ fn gpu_stages_of_slots(a : FixedArray[Double], at : Int) -> GpuStages {
 /// The fields a host fills (mb_host_present_sample), in PresentSample's order: its first twelve, then its stages'
 /// sixteen (PresentStages' order), then the GPU's stages' twenty-two (GpuStages' order), then the true GPU times
 /// summed (true_gpu_ms, timed_true_gpu_ms, timed_true_gpu_frames), then the surface's part's six (SurfacePart's
-/// order), ten miss reasons, seventeen precondition counts, six area counts and the A/B mask. Older hosts may
-/// stop after any complete group (12, 28, 50, 53, 59 or 69 slots). Missing groups and slots left at -1 are unknown.
-pub let present_sample_slots : Int = 93
+/// order), ten miss reasons, seventeen precondition counts, six area counts and the A/B mask, then six RateDiag slots.
+/// Older hosts may stop after 12, 28, 50, 53, 59, 69 or 93 slots. Missing groups and slots left at -1 are unknown.
+pub let present_sample_slots : Int = 99
 
 ///|
 /// The slots a host must fill at least (the twelve before the stages).
@@ -712,6 +763,18 @@ pub fn PresentSample::of_slots(a : FixedArray[Double]) -> Option[PresentSample] 
     timed_true_gpu_ms: if a.length() >= 53 && a[50] >= 0.0 { a[51] } else { -1.0 },
     timed_true_gpu_frames: if a.length() >= 53 && a[50] >= 0.0 { a[52].to_int() } else { -1 },
     surface_part: surface_part_of_slots(a, 53),
+    rate_diag: if a.length() >= 99 && a[93] >= 0.0 {
+      RateDiag::{
+        active_hz_60: a[93].to_int(),
+        active_vote_top: a[94].to_int(),
+        active_settling: a[95].to_int(),
+        settling_redraws: a[96].to_int(),
+        thermal_flags: a[97].to_int(),
+        peak_rate_setting: a[98],
+      }
+    } else {
+      RateDiag::unknown()
+    },
   })
 }
 

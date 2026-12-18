@@ -424,7 +424,34 @@ public final class PresentTrackerTest {
         check(d[1] == 1 && d[2] == 2, "the next chained to it: a refresh skipped between them counted: " + d[1] + " " + d[2]);
     }
 
+    static void rateDiagnostics() {
+        PresentTracker p = new PresentTracker();
+        Times t = new Times();
+        p.noteSettlingRedraw();
+        p.noteSettlingRedraw();
+        double[] d = taken(p);
+        check(d[0] == 0 && d[18] == 2 && !p.take(d), "redraws alone, once");
+        long[] periods = {P120, 11_111_111L, P60, P60};
+        for (int i = 0; i < periods.length; i++) {
+            long start = (1000 + i * 20) * MS;
+            p.submit(i, start, start + MS, MS, start + periods[i], periods[i], 120f, 1, false, false,
+                    i != 3, false, false, false, start + MS, i != 0, i >= 2);
+            t.say(i, start + 2 * MS, start + periods[i]);
+        }
+        p.poll(t, 1100 * MS);
+        d = taken(p);
+        check(d[3] == 3 && d[5] == 2 && d[15] == 1, "90 and 60 below top, only 60 at or below 65");
+        check(d[16] == 2 && d[17] == 1 && d[18] == 0, "active votes and settling only");
+        p.noteSettlingRedraw();
+        p.reset();
+        check(!p.take(d), "reset drops a redraw");
+        p.noteSettlingRedraw();
+        d = taken(p);
+        check(d[15] == 0 && d[16] == 0 && d[17] == 0 && d[18] == 1, "counts start over");
+    }
+
     public static void main(String[] args) {
+        rateDiagnostics();
         quietFramesNotMissed();
         silentDeviceTellsNothing();
         pacedOnlyTellsGpuAlone();
