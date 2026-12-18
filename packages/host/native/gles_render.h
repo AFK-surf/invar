@@ -3574,6 +3574,7 @@ static pthread_once_t ahead_cv_once = PTHREAD_ONCE_INIT;
 static unsigned ahead_gen;
 static GLuint ahead_progs[MB_SLOTS];
 static unsigned ahead_claimed;
+static unsigned ahead_compiling; // under ahead_mu, only links started by the current generation
 // (under ahead_mu) foreground draw and animation deadlines for the background compiler
 static int ahead_in_frame;
 static uint64_t ahead_last_frame_end_ns;
@@ -3591,8 +3592,11 @@ static int ahead_rearm;
 #define MB_AHEAD_IDLE_YIELD_NS 4000000ull       // 4 ms: brief yield after isolated frame (e.g. cold-start first frame)
 #define MB_AHEAD_IN_FRAME_WAIT_NS 200000000ull  // 200 ms: safety cap while ahead_in_frame == 1 (fail-open vs deadlock)
 
+#define MB_AHEAD_JOIN_WAIT_NS 5000000000ull // fall back to a foreground link if the worker stalls
+
 #define MB_AHEAD_ESSENTIAL_MASK ((1u << MB_PROG_UI) | (1u << MB_PROG_UI_AD) | (1u << MB_SLOT_RECT) | \
-                                 (1u << MB_SLOT_FLAT) | (1u << MB_PROG_LIQUID_PLAIN) | (1u << MB_SLOT_POST))
+                                 (1u << MB_SLOT_FLAT) | (1u << MB_PROG_LIQUID_PLAIN) | (1u << MB_SLOT_POST) | \
+                                 (1u << MB_PROG_LIQUID_SINGLE))
 
 // Compilation order for background pre-linking: first-screen & page-transition shaders first (already-compiled slots
 // are marked in ahead_claimed and skipped in O(1)), heavy low-frequency frosted panel last.
@@ -3681,7 +3685,7 @@ static void gl_progs_ahead_frame_end(uint64_t begin_ns, int32_t count, uint32_t 
   gl_progs_ahead_frame_end_at(now_ns, ahead_light_frame(now_ns - begin_ns, count, flags, drew_glass));
 }
 
-// Under ahead_mu. Only the first six slots may use the shorter deadline.
+// Under ahead_mu. Only the first seven slots may use the shorter deadline.
 static uint64_t ahead_slot_deadline(int slot) {
   return (MB_AHEAD_ESSENTIAL_MASK & (1u << slot)) ? ahead_busy_until_ns : ahead_optional_until_ns;
 }
@@ -3729,6 +3733,7 @@ static void ahead_reset(void) {
   ahead_cv_ensure();
   pthread_mutex_lock(&ahead_mu);
   ahead_gen++;
+  ahead_compiling = 0;
   memset(ahead_progs, 0, sizeof ahead_progs);
   ahead_claimed = 0;
   ahead_in_frame = 0;
@@ -3747,6 +3752,7 @@ static void gl_progs_ahead_fence(void) {
   ahead_cv_ensure();
   pthread_mutex_lock(&ahead_mu);
   ahead_gen++;
+  ahead_compiling = 0;
   pthread_cond_broadcast(&ahead_cv);
   pthread_mutex_unlock(&ahead_mu);
   __atomic_store_n(&ahead_rearm, 1, __ATOMIC_RELEASE);
@@ -3760,12 +3766,44 @@ static int gl_progs_ahead_live(unsigned gen) {
   return live;
 }
 
-// (GL thread) the program of `slot` made ahead, taken (0: none yet); the slot claimed either way
-static GLuint ahead_take(int slot) {
+// A fenced worker must not clear the same slot in a newer generation.
+static inline int ahead_finish(unsigned gen, int slot, GLuint p) {
   pthread_mutex_lock(&ahead_mu);
+  int keep = p && ahead_gen == gen && !(ahead_claimed & (1u << slot));
+  if (ahead_gen == gen) ahead_compiling &= ~(1u << slot);
+  if (keep) ahead_progs[slot] = p;
+  pthread_cond_broadcast(&ahead_cv);
+  pthread_mutex_unlock(&ahead_mu);
+  return keep;
+}
+
+// (GL thread) the program of `slot` made ahead, taken (0: none yet); the slot claimed either way
+static GLuint ahead_take_locked(int slot) {
   GLuint p = ahead_progs[slot];
   ahead_progs[slot] = 0;
   ahead_claimed |= 1u << slot;
+  return p;
+}
+
+static GLuint ahead_take(int slot) {
+  pthread_mutex_lock(&ahead_mu);
+  GLuint p = ahead_take_locked(slot);
+  pthread_mutex_unlock(&ahead_mu);
+  return p;
+}
+
+// Join only work past the frame gate: the worker never waits for this frame while its bit is set.
+static GLuint ahead_take_wait(int slot) {
+  ahead_cv_ensure();
+  pthread_mutex_lock(&ahead_mu);
+  uint64_t deadline = 0;
+  while (!ahead_progs[slot] && (ahead_compiling & (1u << slot))) {
+    uint64_t now = ahead_monotonic_ns();
+    if (!deadline) deadline = now + MB_AHEAD_JOIN_WAIT_NS;
+    if (now >= deadline) break;
+    ahead_cond_wait_until_ns(deadline, now);
+  }
+  GLuint p = ahead_take_locked(slot);
   pthread_mutex_unlock(&ahead_mu);
   return p;
 }
@@ -3848,7 +3886,7 @@ static GLuint slot_prog(int slot, int mode) {
   char fs_head[MB_FS_HEAD];
   prog_src s = prog_src_of(slot, fs_head, sizeof fs_head);
   if (mode == 0) {
-    GLuint p = ahead_take(slot);
+    GLuint p = ahead_take_wait(slot);
     if (p) {
       LOG("program %s taken as made ahead", s.tag);
       return p;
@@ -4042,6 +4080,7 @@ static int gl_progs_ahead(unsigned gen) {
     pthread_mutex_lock(&ahead_mu);
     gone = ahead_gen != gen;
     claimed = (ahead_claimed >> slot) & 1;
+    if (!gone && !claimed) ahead_compiling |= 1u << slot;
     pthread_mutex_unlock(&ahead_mu);
     if (gone) break;
     if (claimed) continue;
@@ -4055,7 +4094,10 @@ static int gl_progs_ahead(unsigned gen) {
     }
     if (!p) {
       p = link_source(&s, &vs[s.vs], use_cache);
-      if (!p) continue;
+      if (!p) {
+        ahead_finish(gen, slot, 0);
+        continue;
+      }
       if (use_cache) prog_cache_save(dir, path, p);
     }
     // Synchronize only this context's program-link commands via a fence (GLES 3.0 §5.3) instead of global glFinish(),
@@ -4071,11 +4113,7 @@ static int gl_progs_ahead(unsigned gen) {
     } else {
       glFinish();
     }
-    pthread_mutex_lock(&ahead_mu);
-    int keep = ahead_gen == gen && !((ahead_claimed >> slot) & 1);
-    if (keep) ahead_progs[slot] = p;
-    pthread_mutex_unlock(&ahead_mu);
-    if (keep) made++;
+    if (ahead_finish(gen, slot, p)) made++;
     else glDeleteProgram(p);
     // Brief inter-slot yield (4 ms) on ahead_cv so back-to-back compilations do not starve the foreground GL thread,
     // while still waking immediately (< 1 ms) when gl_progs_ahead_fence() invalidates `gen`.
