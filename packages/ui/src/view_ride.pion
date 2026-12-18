@@ -1155,7 +1155,7 @@ fn ride_draw_out(s : FixedArray[Float], at : Int) -> Unit {
         }
       }
     }
-    _ => { halt::saying("flat_from: group \{id} let go", loc="view_ride.pion:378:47") }
+    _ => { halt::saying("flat_from: group \{id} let go", loc="view_ride.pion:1158:12") }
   }
 }
 

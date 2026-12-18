@@ -513,6 +513,8 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   looks_ref_pass.v = true
   frame_watch_of().read(fn() { frame_body_drawn(c, t, tell=!scrolled) })
   looks_ref_pass.v = false
+  // (what it gathered anew let go of what the frame kept for the host names: never handed it, frame_watch.pion)
+  head_drive_keep_live()
   text_cache.short = saved_text_short
   c.flat_from(0)
   frame_hook.v = hook
