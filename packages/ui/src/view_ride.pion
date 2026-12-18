@@ -1668,11 +1668,65 @@ fn ride_into_outer(r : Riding) -> Unit {
 ///|
 /// The innermost being drawn to be kept ended, all of it drawn: kept where nothing of it is drawn otherwise than
 /// moving it would draw it, a row wholly within its clip one way at least; else what was kept of it let go. Kept inside
-/// another, never the host's group (drawn again there, it is copied: Ctx::ride_copy).
-fn Ctx::ride_end(self : Ctx) -> Unit {
+/// another, never the host's group (drawn again there, it is copied: Ctx::ride_copy). Where the window is cut to (`win_w`
+/// by `win_h`, above 0), one drawing anything the frame's end leaves out as drawing nothing in what of its clip lies in
+/// the window (view_plain_inst_off_window), its edges' rings put back among it, spoiled with all round it: a warm frame
+/// draws what a cold one does (a kept row's room is never left out, view_inst_span).
+fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Unit {
   guard ridings.pop() is Some(r) else { return }
   if !r.holder {
     ridings_rows.v = ridings_rows.v - 1
+  }
+  let win = win_w > 0.0 && win_h > 0.0
+  if !r.spoiled && win {
+    // (what it drew that the frame's end may leave out by where it lies: one left out now spoils it; else where each
+    // reaches, its own box and, lying outside its own clip, that clip's edge facing it, is where the row reaches, so
+    // that drawn again moved (Ctx::ride_kept_for_at) none is moved out of what of its clip lies in the window)
+    let s = self.inst
+    let n = self.ninst
+    let mut q = r.k0
+    while q < n {
+      let b = q * inst_size
+      let span = view_inst_span(s, b, q, n)
+      if span == 1 && view_plain_inst(s, b) {
+        let c0 = s[b + 16].to_double()
+        let c1 = s[b + 17].to_double()
+        let c2 = s[b + 18].to_double()
+        let c3 = s[b + 19].to_double()
+        let said = view_clip_said(c0, c1, c2, c3)
+        if said && view_inst_off_clip_window(s, b, win_w, win_h, self.scale) {
+          r.spoiled = true
+          break
+        }
+        let x = s[b].to_double()
+        let y = s[b + 1].to_double()
+        let xe = x + s[b + 2].to_double()
+        let ye = y + s[b + 3].to_double()
+        let ax0 = dmin(x, xe)
+        let ay0 = dmin(y, ye)
+        let ax1 = dmax(x, xe)
+        let ay1 = dmax(y, ye)
+        r.x0 = dmin(r.x0, ax0)
+        r.y0 = dmin(r.y0, ay0)
+        r.x1 = dmax(r.x1, ax1)
+        r.y1 = dmax(r.y1, ay1)
+        if said && c2 >= c0 && c3 >= c1 {
+          if c2 < ax0 {
+            r.x0 = dmin(r.x0, c2)
+          }
+          if c0 > ax1 {
+            r.x1 = dmax(r.x1, c0)
+          }
+          if c3 < ay0 {
+            r.y0 = dmin(r.y0, c3)
+          }
+          if c1 > ay1 {
+            r.y1 = dmax(r.y1, c1)
+          }
+        }
+      }
+      q += span
+    }
   }
   ride_into_outer(r)
   let k = r.clip_at

@@ -3914,6 +3914,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   // it alone, not by what was left open of a node before it; done again, nothing more is closed)
   // The uncached reference paint also checks scope ownership at every node.
   let reference_walk = !view_blocks_enabled.v
+  // (the window the cull cuts to, as found below (win_w, win_h): what is kept as drawn ends knowing it, Ctx::ride_end)
+  let ride_win : FixedArray[Double] = FixedArray::make(2, 0.0)
   let close_before = fn(cid : view::NodeId) -> Unit {
     // (what is being drawn to be kept, all of each drawn as what is next is none of it: ended, the innermost first,
     // before anything round it is closed)
@@ -3932,7 +3934,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
         pop_clip_out()
       }
       paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
-      self.ride_end()
+      self.ride_end(win_w=ride_win[0], win_h=ride_win[1])
     }
     // (the list being drawn whole as one, all of it drawn: ended after its last row, before what is round it closes)
     match list_riding.v {
@@ -4196,6 +4198,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   self.height > 0.0
   let win_w = if win_cut { self.width } else { 0.0 }
   let win_h = if win_cut { self.height } else { 0.0 }
+  ride_win[0] = win_w
+  ride_win[1] = win_h
   // (the glass captures made before the walk, and whether any node was drawn in a clip reaching past the window's
   // edge: either, and what lies wholly off the window is left out once the frame is drawn, view_drop_off_window_insts)
   let glass_run_at = glass_paint.run
@@ -5272,16 +5276,6 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
       let k_block = self.ninst
       let r_at = self.view_drawn_at(tree, p, x, y, a_eff, s, ux, uy, turn, ground_drawn, allow_snap=(st.rare_open & (rm_lifting | rm_perspectiving)) == 0, no_split_shapes=no_split_shapes, ancestor_post_xform=ancestor_post_xform, has_turn=(pflags & view::PAINT_TURN) != 0, ring_seam=ring_seam)
-      // (what it drew that the frame's end leaves out as off the window (its words run past the edge, a rect of its own
-      // drawn there): the row it is kept in not kept, a warm frame drawing what a cold one does)
-      if !no_rides && clip_past && self.ninst > k_block {
-        for q in k_block..<self.ninst {
-          if view_plain_inst_off_window(self.inst, q * inst_size, win_w, win_h) {
-            ride_spoil()
-            break
-          }
-        }
-      }
       // (a cover drawn, nothing open round it: kept for the next frame, zz_invar_overlay_occlude.pion)
       if occlude_live.v && (p.ground & 0xFFL) == 0xFFL && x <= 0.0 && y <= 0.0 && x + cw * s >= self.width &&
       y + ch * s >= self.height {
@@ -5877,7 +5871,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       pop_clip_out()
     }
     paint_walk_close_down(self, st, tree, r.id, r.clips0, r.rings0)
-    self.ride_end()
+    self.ride_end(win_w~, win_h~)
   }
   match list_riding.v {
     Some(l) => paint_walk_close_list_riding(self, st, tree, l, Option::None)

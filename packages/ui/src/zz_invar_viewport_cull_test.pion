@@ -181,13 +181,18 @@ test "viewport cull: nothing wholly off the window drawn from a clip reaching pa
 
 // (nothing of it shown: wholly off the window, or wholly outside its own clip)
 fn vpc_hidden(one : Array[Float]) -> Bool {
+  vpc_hidden_in(one, vpc_w, vpc_h)
+}
+
+// (vpc_hidden's, in a window `ww` by `wh`)
+fn vpc_hidden_in(one : Array[Float], ww : Double, wh : Double) -> Bool {
   let x = one[0].to_double()
   let y = one[1].to_double()
   let x1 = x + one[2].to_double()
   let y1 = y + one[3].to_double()
-  x >= vpc_w ||
+  x >= ww ||
   x1 <= 0.0 ||
-  y >= vpc_h ||
+  y >= wh ||
   y1 <= 0.0 ||
   x >= one[18].to_double() ||
   x1 <= one[16].to_double() ||
@@ -1121,4 +1126,364 @@ test "viewport cull: whatever the tree draws over a node held as it is walked of
   }
   vpc_check(!view_off_window_held(tree, ids[names.length()].id(), false), "a plain box not held")
   t.dispose()
+}
+
+// (instance `k` of the frame cut to `(x0, y0, x1, y1)`, its square cut, slots 16-19)
+fn vpc_cut_to(c : Ctx, k : Int, x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Unit {
+  let b = k * inst_size
+  c.inst[b + 16] = x0.to_float()
+  c.inst[b + 17] = y0.to_float()
+  c.inst[b + 18] = x1.to_float()
+  c.inst[b + 19] = y1.to_float()
+}
+
+// (the frame's instances from `n0` on, each one's left edge, top and kind)
+fn vpc_places(c : Ctx, n0 : Int) -> Array[(Float, Float, Float)] {
+  let out : Array[(Float, Float, Float)] = []
+  for k in n0..<c.ninst {
+    let b = k * inst_size
+    out.push((c.inst[b], c.inst[b + 1], c.inst[b + 5]))
+  }
+  out
+}
+
+test "viewport cull: what a clip as big as the window cuts wholly off it left out, what reaches back into it drawn" {
+  let t = Tester::new(fn(_c) { () }, w=vpc_w, h=vpc_h, scale=2.0)
+  push_clip(0.0, 0.0, vpc_w, vpc_h)
+  let c = g()
+  let n0 = c.ninst
+  // (a long block scrolled up across the top edge: its lines above the window, kind 0 grounds and kind 1 glyphs)
+  vpc_put(c, 16.0, -237.0, 300.0, 20.0, 0.0f, 0.0f, 0.0f) |> ignore
+  vpc_put(c, 20.0, -120.0, 8.0, 14.0, 1.0f, 0.0f, 0.0f) |> ignore
+  vpc_put(c, 20.0, -21.0, 8.0, 14.0, 11.0f, 0.0f, 0.0f) |> ignore
+  // (reaching back in: a ground across the edge, a shadow's blur, a bubble's tail, a border, all within their reach)
+  let across = vpc_put(c, 16.0, -10.0, 300.0, 11.0, 0.0f, 0.0f, 0.0f)
+  let shadow = vpc_put(c, 16.0, -20.0, 300.0, 10.0, 2.0f, 0.0f, 0.0f)
+  c.inst[shadow * inst_size + 7] = 4.0f
+  let tail = vpc_put(c, 16.0, -16.0, 40.0, 8.0, 0.0f, 0.0f, -1.0f)
+  let border = vpc_put(c, 16.0, -14.0, 40.0, 8.0, 0.0f, 0.0f, 0.0f)
+  c.inst[border * inst_size + 6] = 6.0f
+  // (wholly above it but turned, or inked by what is under it: never left out)
+  let turned = vpc_put(c, 16.0, -200.0, 40.0, 20.0, 0.0f, 0.0f, 0.0f)
+  c.inst[turned * inst_size + 32] = 0.4f
+  vpc_put(c, 16.0, -160.0, 40.0, 20.0, 10.0f, 0.0f, 3.0f) |> ignore
+  // (in the window)
+  let shown = vpc_put(c, 16.0, 100.0, 300.0, 20.0, 1.0f, 0.0f, 0.0f)
+  // (a head keeping 2 after it, both wholly above the window: kept whole)
+  let head = vpc_put(c, 0.0, 0.0, 0.0, 0.0, 13.0f, 0.0f, 0.0f)
+  c.inst[head * inst_size + 14] = 3.0f
+  vpc_put(c, 16.0, -300.0, 40.0, 20.0, 0.0f, 0.0f, 0.0f) |> ignore
+  vpc_put(c, 16.0, -340.0, 40.0, 20.0, 1.0f, 0.0f, 0.0f) |> ignore
+  // (below the window: left out)
+  vpc_put(c, 16.0, vpc_h + 40.0, 300.0, 20.0, 16.0f, 0.0f, 0.0f) |> ignore
+  let before = vpc_places(c, n0)
+  let spans_at = ride_spans.length()
+  ride_spans.push(head)
+  let dropped0 = view_insts_dropped.v
+  c.view_drop_off_window_insts(n0, vpc_w, vpc_h)
+  let after = vpc_places(c, n0)
+  let dropped = view_insts_dropped.v - dropped0
+  let kept = [across, shadow, tail, border, turned, turned + 1, shown, head, head + 1, head + 2]
+  vpc_check(dropped == 4 && after.length() == kept.length(), "the 4 wholly above or below left out: \{dropped}, \{after.length()} of \{before.length()} kept")
+  for i in 0..<kept.length() {
+    let (ax, ay, ak) = after[i]
+    let (bx, by, bk) = before[kept[i] - n0]
+    vpc_check(ax == bx && ay == by && ak == bk, "instance \{i} kept in order: \{ak}@\{ay} vs \{bk}@\{by}")
+  }
+  vpc_check(ride_spans[spans_at] == n0 + 7, "the head found where it went: \{ride_spans[spans_at]} vs \{n0 + 7}")
+  ride_spans.truncate(spans_at)
+  vpc_reset(c, n0)
+  pop_clip()
+  t.dispose()
+}
+
+test "viewport cull: an instance in a clip unclipped on a side kept wholly off the window, as an overlay may be moved in" {
+  let t = Tester::new(fn(_c) { () }, w=vpc_w, h=vpc_h, scale=2.0)
+  let c = g()
+  let n0 = c.ninst
+  // (wholly past the window's right edge and below it, cut by no clip or by the root's, unclipped right and down)
+  push_clip(-1.0e9, -1.0e9, 1.0e9, 1.0e9)
+  vpc_put(c, 825.0, 100.0, 120.0, 20.0, 0.0f, 0.0f, 0.0f) |> ignore
+  pop_clip()
+  push_clip(0.0, 0.0, 1.0e9, 1.0e9)
+  vpc_put(c, 16.0, vpc_h + 10.0, 358.0, 214.5, 0.0f, 0.0f, 0.0f) |> ignore
+  pop_clip()
+  // (and one in a clip said on every side: left out)
+  push_clip(0.0, 0.0, vpc_w, vpc_h)
+  vpc_put(c, 16.0, vpc_h + 10.0, 358.0, 214.5, 0.0f, 0.0f, 0.0f) |> ignore
+  pop_clip()
+  c.view_drop_off_window_insts(n0, vpc_w, vpc_h)
+  let after = vpc_places(c, n0)
+  vpc_check(after.length() == 2 && after[0].0 == 825.0f && after[1].0 == 16.0f, "the two unclipped on a side kept, the one cut left out: \{after.length()}")
+  vpc_reset(c, n0)
+  t.dispose()
+}
+
+test "viewport cull: what a clip within the window cuts away wholly left out, its edge's room kept" {
+  let t = Tester::new(fn(_c) { () }, w=vpc_w, h=vpc_h, scale=2.0)
+  push_clip(0.0, 0.0, vpc_w, vpc_h)
+  let c = g()
+  let n0 = c.ninst
+  // (cut to 100..300 both ways: wholly below it, wholly to its right, within 2 + 3 points of its bottom)
+  let below = vpc_put(c, 120.0, 400.0, 100.0, 20.0, 0.0f, 0.0f, 0.0f)
+  vpc_cut_to(c, below, 100.0, 100.0, 300.0, 300.0)
+  let right = vpc_put(c, 306.0, 120.0, 40.0, 20.0, 1.0f, 0.0f, 0.0f)
+  vpc_cut_to(c, right, 100.0, 100.0, 300.0, 300.0)
+  let near = vpc_put(c, 120.0, 304.5, 100.0, 20.0, 0.0f, 0.0f, 0.0f)
+  vpc_cut_to(c, near, 100.0, 100.0, 300.0, 300.0)
+  // (a shadow's blur reaching back into the cut from below it)
+  let shadow = vpc_put(c, 120.0, 310.0, 100.0, 20.0, 2.0f, 0.0f, 0.0f)
+  c.inst[shadow * inst_size + 7] = 2.0f
+  vpc_cut_to(c, shadow, 100.0, 100.0, 300.0, 300.0)
+  // (a cut turned inside out cuts all; one of no width cuts to its line)
+  let inside_out = vpc_put(c, 120.0, 120.0, 100.0, 20.0, 0.0f, 0.0f, 0.0f)
+  vpc_cut_to(c, inside_out, 200.0, 100.0, 150.0, 300.0)
+  let thin = vpc_put(c, 120.0, 120.0, 100.0, 20.0, 0.0f, 0.0f, 0.0f)
+  vpc_cut_to(c, thin, 150.0, 100.0, 150.0, 300.0)
+  // (a cut wholly off the window, its instance across the window's edge)
+  let cut_off = vpc_put(c, 600.0, 120.0, 250.0, 20.0, 0.0f, 0.0f, 0.0f)
+  vpc_cut_to(c, cut_off, 800.0, 0.0, 900.0, vpc_h)
+  // (a cut across the window's edge, its instance in what of it lies in the window)
+  let cut_across = vpc_put(c, 600.0, 160.0, 250.0, 20.0, 0.0f, 0.0f, 0.0f)
+  vpc_cut_to(c, cut_across, 650.0, 0.0, 900.0, vpc_h)
+  c.view_drop_off_window_insts(n0, vpc_w, vpc_h)
+  let after = vpc_places(c, n0)
+  let ys : Array[Float] = []
+  for p in after {
+    ys.push(p.1)
+  }
+  vpc_check(after.length() == 4, "below, right, turned inside out, its cut off the window left out: \{after.length()} kept")
+  vpc_check(ys[0] == 304.5f && ys[1] == 310.0f && ys[2] == 120.0f && ys[3] == 160.0f, "the near one, the shadow, the thin cut's and the cut across kept")
+  vpc_reset(c, n0)
+  pop_clip()
+  t.dispose()
+}
+
+// (a 351 by 805 page scrolling its whole height under a glass bar, as a page shell's, a long block of words scrolled up
+// across its top edge)
+fn vpc_chat_run(cut : Bool) -> (Int, Int, Int, Array[Array[Float]]) {
+  let was = view_window_cut_enabled.v
+  view_window_cut_enabled.v = cut
+  let scroll = view::Scroll::new()
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    scroll_box(root, scroll=scroll, fn(held : view::View) {
+      held.as_col().gap(8.0).pad(8.0)
+      for i in 0..<3 {
+        held.box(fn(m : view::View) { m.ground(0xF2F2F7FFL).radius(16.0).pad(10.0).words("Short message \{i}") })
+      }
+      held.box(fn(m : view::View) {
+        m.ground(0xE5E5EAFFL).radius(16.0).pad(10.0)
+        let mut s = ""
+        for i in 0..<60 {
+          s = s + "Line \{i} of a long message that wraps round and round the column. "
+        }
+        m.words(s)
+      })
+      for i in 0..<6 {
+        held.box(fn(m : view::View) { m.ground(0xF2F2F7FFL).radius(16.0).pad(10.0).words("After \{i}") })
+      }
+    })
+    root.box(fn(bar : view::View) { vpc_at(bar, 16.0, 12.0, 120.0, 36.0).radius(18.0).glass(vpc_glass()) })
+  }, w=351.0, h=805.0, scale=3.0, time=0.0)
+  t.frame_at(16.0)
+  scroll.put(500.0)
+  let dropped0 = view_insts_dropped.v
+  t.frame_at(32.0)
+  t.frame_at(48.0)
+  let dropped = view_insts_dropped.v - dropped0
+  let slots = vpc_slots()
+  let mut above = 0
+  for one in slots {
+    if one[32] == 0.0f && one[1].to_double() + one[3].to_double() + 2.0 < 0.0 {
+      above = above + 1
+    }
+  }
+  let glyphs = t.drawn_glyphs().length()
+  t.dispose()
+  view_window_cut_enabled.v = was
+  (dropped, above, glyphs, slots)
+}
+
+test "viewport cull: a long block scrolled across the top of a page scrolling its whole height draws nothing above it" {
+  let (d_all, above_all, glyphs_all, all) = vpc_chat_run(false)
+  let (d_cut, above_cut, glyphs_cut, cut) = vpc_chat_run(true)
+  vpc_check(d_all == 0 && above_all > 20, "drawn whole, much lies above the window: \{above_all}, \{d_all} left out")
+  vpc_check(d_cut > 0 && above_cut == 0, "nothing wholly above the window drawn: \{above_cut} (\{d_cut} left out)")
+  vpc_check(glyphs_cut < glyphs_all, "fewer glyphs: \{glyphs_cut} of \{glyphs_all}")
+  // (each left out shows nothing (wholly off the window or its own clip: vpc_hidden, in a window 351 by 805), the rest
+  // slot for slot as drawn whole, in order)
+  let mut j = 0
+  let mut hidden_ok = true
+  for one in all {
+    if j < cut.length() && vpc_same(one, cut[j]) {
+      j = j + 1
+    } else if !(vpc_hidden_in(one, 351.0, 805.0)) {
+      hidden_ok = false
+    }
+  }
+  vpc_check(j == cut.length() && hidden_ok, "what is left out shows nothing, the rest as drawn whole: \{j} of \{cut.length()}")
+}
+
+test "viewport cull: a list's loose rows named by its headers kept outside its clip, their places told where they went" {
+  // (a column scrolled by its looks alone (list_looks) names each loose row by its place: one below the list's clip
+  // now is moved into it the frames after without a paint, so it is kept as a head's room is; what is not named, left
+  // out, the headers after it told where theirs went)
+  let t = Tester::new(fn(_c) { () }, w=vpc_w, h=vpc_h, scale=2.0)
+  push_clip(0.0, 0.0, vpc_w, 400.0)
+  let c = g()
+  let n0 = c.ninst
+  let heads_at = list_heads.length()
+  let gone = vpc_put(c, 16.0, 500.0, 300.0, 20.0, 0.0f, 0.0f, 0.0f)
+  let loose = vpc_put(c, 16.0, 440.0, 300.0, 20.0, 1.0f, 0.0f, 0.0f)
+  let shown = vpc_put(c, 16.0, 100.0, 300.0, 20.0, 0.0f, 0.0f, 0.0f)
+  let id = view::NodeId::{ at: 0, gen: 0 }
+  list_heads_push(c.inst, loose * inst_size, loose, 0, FixedArray::make(4, 0.0), id, 0.0, 0.0, 0.0, 0.0, 1.0)
+  list_heads_push(c.inst, shown * inst_size, shown, 0, FixedArray::make(4, 0.0), id, 0.0, 0.0, 0.0, 0.0, 1.0)
+  c.view_drop_off_window_insts(n0, vpc_w, vpc_h)
+  let after = vpc_places(c, n0)
+  vpc_check(after.length() == 2 && after[0].1 == 440.0f && after[1].1 == 100.0f, "only the row not named left out: \{after.length()}")
+  vpc_check(list_heads[heads_at].at == loose - 1 && list_heads[heads_at + 1].at == shown - 1, "each named row found where it went")
+  vpc_check(gone == n0, "the row left out first")
+  list_heads.truncate(heads_at)
+  vpc_reset(c, n0)
+  pop_clip()
+  t.dispose()
+}
+
+test "viewport cull: nothing left out by its clip drawn at a scale below a quarter, as the renderers cut nothing there" {
+  let t = Tester::new(fn(_c) { () }, w=vpc_w, h=vpc_h, scale=2.0)
+  let c = g()
+  let n0 = c.ninst
+  push_clip(0.0, 0.0, 493.0, 3000.0)
+  // (at a thousandth, the clip's right edge, 0.493 px, quantized to 0.5 px: the first column's middle within it)
+  let k = vpc_put(c, 499.0, 0.0, 2000.0, 2000.0, 0.0f, 0.0f, 0.0f)
+  pop_clip()
+  let b = k * inst_size
+  vpc_check(!view_plain_inst_off_window(c.inst, b, 3000.0, 3000.0, 0.001), "kept at a thousandth")
+  vpc_check(!view_plain_inst_off_window(c.inst, b, 3000.0, 3000.0, 0.0 / 0.0), "kept at no scale said")
+  vpc_check(view_plain_inst_off_window(c.inst, b, 3000.0, 3000.0, 0.25), "left out at a quarter")
+  vpc_check(view_plain_inst_off_window(c.inst, b, 3000.0, 3000.0, 2.0), "left out at twice")
+  vpc_reset(c, n0)
+  t.dispose()
+}
+
+// (a page cut to the window, a box kept as drawn (its words running on below the window's foot), glass over it, a
+// block beside it changing colour: each frame drawing it as kept or anew)
+fn vpc_kept_box_run(colour : signals::Signal[Int64]) -> Array[Array[Float]] {
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL).clips(true)
+    root.box(fn(b : view::View) {
+      vpc_at(b, 20.0, vpc_h - 60.0, 300.0, 40.0)
+      let mut s = ""
+      for i in 0..<12 {
+        s = s + "Line \{i} running on below the window's foot. "
+      }
+      b.words(s)
+    })
+    root.box(fn(b : view::View) { vpc_at(b, 400.0, 100.0, 60.0, 60.0).ground(fn() { colour.get() }) })
+    root.box(fn(bar : view::View) { vpc_at(bar, 16.0, 12.0, 120.0, 36.0).radius(18.0).glass(vpc_glass()) })
+  }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0)
+  t.set_groups(true)
+  let out : Array[Array[Float]] = []
+  for f in 0..<6 {
+    colour.set(if f % 2 == 0 { 0xFF3B30FFL } else { 0x34C759FFL })
+    t.frame_at(16.0 * (f + 1).to_double())
+    let mut heads = 0.0f
+    let mut below = 0.0f
+    for one in vpc_slots() {
+      if one[5] == 13.0f {
+        heads = heads + 1.0f
+      }
+      if one[1].to_double() > vpc_h + 2.0 {
+        below = below + 1.0f
+      }
+    }
+    out.push([g().ninst.to_float(), heads, below])
+  }
+  t.dispose()
+  out
+}
+
+test "viewport cull: a box kept as drawn whose words run past its clip drawn alike as kept and anew" {
+  let frames = vpc_kept_box_run(signals::signal(0xFF3B30FFL))
+  for f in 0..<frames.length() {
+    vpc_check(frames[f][0] == frames[0][0] && frames[f][2] == 0.0f, "frame \{f}: \{frames[f][0]} instances, \{frames[f][2]} below the window; \{frames[0][0]} drawn anew first")
+  }
+}
+
+// (a box kept as drawn reaching past its clip's right edge at 100, its ring drawn inside it 30 points in (from 120 on,
+// wholly outside the clip: its edges' ring put among it as the walk leaves it), glass over it, a block beside it
+// changing colour: each frame drawing it as kept or anew)
+fn vpc_ringed_box_run(colour : signals::Signal[Int64]) -> Array[Int] {
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(panel : view::View) {
+      vpc_at(panel, 0.0, 0.0, 100.0, vpc_h).clips(true)
+      panel.box(fn(b : view::View) {
+        vpc_at(b, 90.0, 200.0, 100.0, 100.0).ground(0xE5E5EAFFL).ring((2.0, 30.0, 0x0A84FFFFL)).ring_inset(true)
+        b.box(fn(k : view::View) { vpc_at(k, 0.0, 0.0, 8.0, 8.0).ground(0xFF3B30FFL) })
+        b.box(fn(k : view::View) { vpc_at(k, 0.0, 20.0, 8.0, 8.0).ground(0x34C759FFL) })
+      })
+    })
+    root.box(fn(b : view::View) { vpc_at(b, 400.0, 100.0, 60.0, 60.0).ground(fn() { colour.get() }) })
+    root.box(fn(bar : view::View) { vpc_at(bar, 300.0, 12.0, 120.0, 36.0).radius(18.0).glass(vpc_glass()) })
+  }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0)
+  t.set_groups(true)
+  let out : Array[Int] = []
+  for f in 0..<6 {
+    colour.set(if f % 2 == 0 { 0xFF3B30FFL } else { 0x34C759FFL })
+    t.frame_at(16.0 * (f + 1).to_double())
+    out.push(g().ninst)
+  }
+  t.dispose()
+  out
+}
+
+test "viewport cull: a box kept as drawn whose ring lies wholly outside its clip drawn alike as kept and anew" {
+  let frames = vpc_ringed_box_run(signals::signal(0xFF3B30FFL))
+  for f in 0..<frames.length() {
+    vpc_check(frames[f] == frames[0], "frame \{f}: \{frames[f]} instances, \{frames[0]} drawn anew first")
+  }
+}
+
+// (a panel cut to 100..400 down, a row 40 high at 260 in it moved up by `by`, its own rect drawn 100 points above it,
+// glass beside it; moved first or drawn where it was and then moved, a step at a time)
+fn vpc_moved_row_run(by : Double, first : Bool) -> Array[Array[Float]] {
+  let shift = signals::signal(if first { by } else { 0.0 })
+  let t = Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(panel : view::View) {
+      vpc_at(panel, 0.0, 100.0, 300.0, 300.0).clips(true)
+      panel.box(fn(row : view::View) {
+        row.over(true).offset(view::Live::By(fn() { (0.0, 160.0 - shift.get()) })).width(300.0).height(40.0).ground(0xF2F2F7FFL)
+        row.box(fn(w : view::View) { w.words("A row") })
+        row.box(fn(m : view::View) { vpc_at(m, 100.0, 10.0, 20.0, 20.0).ground(0x34C759FFL) })
+        row.rects([paint::rect(0.0, -100.0, 40.0, 8.0, color=0xFF3B30FFL)])
+      })
+    })
+    root.box(fn(bar : view::View) { vpc_at(bar, 400.0, 12.0, 120.0, 36.0).radius(18.0).glass(vpc_glass()) })
+  }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0)
+  t.set_groups(true)
+  for f in 0..<3 {
+    t.frame_at(16.0 * (f + 1).to_double())
+  }
+  if !first {
+    for i in 1..<9 {
+      shift.set(by * i.to_double() / 8.0)
+      t.frame_at(48.0 + 16.0 * i.to_double())
+    }
+  }
+  let out = vpc_slots()
+  t.dispose()
+  out
+}
+
+test "viewport cull: a kept row moved so its own rect leaves its clip drawn as one drawn there anew" {
+  let warm = vpc_moved_row_run(80.0, false)
+  let cold = vpc_moved_row_run(80.0, true)
+  vpc_check(warm.length() == cold.length(), "as many drawn: \{warm.length()} moved vs \{cold.length()} drawn there anew")
+  for i in 0..<cold.length() {
+    vpc_check(vpc_same(warm[i], cold[i]), "instance \{i} (kind \{cold[i][5]}) as drawn there anew")
+  }
 }
