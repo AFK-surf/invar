@@ -506,6 +506,7 @@ pub fn Tester::set_env(self : Tester, name : String, value : String) -> Unit {
   }
   // (what is read of it once read anew: reduced_motion)
   reduce_env.v = -1
+  hostapi::set_test_keep_dir(self.fake.keep_session, self.fake.env.get("MBUI_DOWNLOADS_DIR").unwrap_or(""))
   self.fake.wants = true
 }
 

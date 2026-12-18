@@ -5204,8 +5204,10 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {
 
 @interface MBKeep : NSObject
 @property(nonatomic) int32_t kid, way, state;  // state: 0 keeping, 1 kept, 2 called off, -1 failed
+@property(nonatomic) BOOL finishing, ended;
 @property(nonatomic, copy) NSString *name, *where, *part;
 @property(nonatomic, strong) NSFileHandle *out;
+@property(nonatomic, strong) NSLock *ioLock;
 #if TARGET_OS_OSX
 @property(nonatomic, weak) NSSavePanel *panel;  // way 4's, while it asks
 #endif
@@ -5217,16 +5219,29 @@ static NSMutableDictionary<NSNumber *, MBKeep *> *keeps;
 static int32_t next_keep = 1;
 
 static void keep_drop(MBKeep *k) {
+  [k.ioLock lock];
   [k.out closeAndReturnError:nil];
   k.out = nil;
-  if (k.part) [NSFileManager.defaultManager removeItemAtPath:k.part.stringByDeletingLastPathComponent error:nil];
+  NSString *part = k.part;
+  k.part = nil;
+  [k.ioLock unlock];
+  if (part) [NSFileManager.defaultManager removeItemAtPath:part.stringByDeletingLastPathComponent error:nil];
 }
 
+#include <pthread.h>
+extern void mb_host_wake_now(void);
+static pthread_mutex_t g_keep_mu = PTHREAD_MUTEX_INITIALIZER;
+
 static void keep_answer(MBKeep *k, int32_t state, NSString *where) {
+  pthread_mutex_lock(&g_keep_mu);
+  BOOL publish = !k.ended;
+  if (publish) {
+    k.where = where ?: @"";
+    k.state = state;
+  }
+  pthread_mutex_unlock(&g_keep_mu);
   keep_drop(k);
-  k.where = where ?: @"";
-  k.state = state;
-  mb_host_request_frame();
+  if (publish) mb_host_wake_now();
 }
 
 // the part file moved into `dir` as its name, or `name (2)`… when taken: the path, nil when it could not be
@@ -5329,8 +5344,14 @@ static void keep_save_path(MBKeep *k) {
   if (dl) panel.directoryURL = [NSURL fileURLWithPath:dl isDirectory:YES];
   k.panel = panel;
   void (^done)(NSModalResponse) = ^(NSModalResponse r) {
+    pthread_mutex_lock(&g_keep_mu);
     k.panel = nil;
-    if (keeps[@(k.kid)] != k || k.state != 0) return;
+    BOOL alive = (keeps[@(k.kid)] == k && k.state == 0);
+    pthread_mutex_unlock(&g_keep_mu);
+    if (!alive) {
+      keep_drop(k);
+      return;
+    }
     NSString *p = r == NSModalResponseOK ? panel.URL.path : nil;
     if (p.length) keep_answer(k, 1, p);
     else keep_answer(k, 2, nil);
@@ -5346,38 +5367,55 @@ int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t
 #if !TARGET_OS_OSX
   if (way == 4) return 0;  // (no path of its own to give: the Files sheet exports a copy)
 #endif
-  if (!keeps) keeps = [NSMutableDictionary new];
   MBKeep *k = [MBKeep new];
-  k.kid = next_keep++;
   k.way = way;
   k.name = keep_safe(mb_ns_from_string(name));
+  k.ioLock = [NSLock new];
+  if (way != 4) {
+    // Create staging dir and part file outside `g_keep_mu` so render-thread `kept()` never blocks on disk I/O.
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                                                [NSString stringWithFormat:@"invar-keeping/%@", NSUUID.UUID.UUIDString]];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    k.part = [dir stringByAppendingPathComponent:k.name];
+    if ([fm createFileAtPath:k.part contents:nil attributes:nil]) k.out = [NSFileHandle fileHandleForWritingAtPath:k.part];
+    if (!k.out) {
+      vlog(@"keep a file (name of %lu): no part file", (unsigned long)k.name.length);
+      k.state = -1;
+    }
+  }
+  pthread_mutex_lock(&g_keep_mu);
+  if (!keeps) keeps = [NSMutableDictionary new];
+  k.kid = next_keep++;
+  keeps[@(k.kid)] = k;
+  int32_t kid = k.kid;
+  pthread_mutex_unlock(&g_keep_mu);
 #if TARGET_OS_OSX
   if (way == 4) {
-    keeps[@(k.kid)] = k;
-    keep_save_path(k);
-    return k.kid;
+    if ([NSThread isMainThread]) keep_save_path(k);
+    else dispatch_async(dispatch_get_main_queue(), ^{
+      pthread_mutex_lock(&g_keep_mu);
+      BOOL alive = (keeps[@(kid)] == k && !k.ended && k.state == 0);
+      pthread_mutex_unlock(&g_keep_mu);
+      if (alive) keep_save_path(k);
+    });
   }
 #endif
-  NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
-                                              [NSString stringWithFormat:@"mbui-keeping/%@", NSUUID.UUID.UUIDString]];
-  NSFileManager *fm = NSFileManager.defaultManager;
-  [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-  k.part = [dir stringByAppendingPathComponent:k.name];
-  if ([fm createFileAtPath:k.part contents:nil attributes:nil]) k.out = [NSFileHandle fileHandleForWritingAtPath:k.part];
-  if (!k.out) {
-    vlog(@"keep a file (name of %lu): no part file", (unsigned long)k.name.length);
-    k.state = -1;
-  }
-  keeps[@(k.kid)] = k;
-  return k.kid;
+  return kid;
 }
 
 int32_t mb_host_keep_append(int32_t kid, moonbit_bytes_t data) {
+  pthread_mutex_lock(&g_keep_mu);
   MBKeep *k = keeps[@(kid)];
-  if (!k || !k.out || k.state != 0) return 0;
+  BOOL ok_state = (k != nil && !k.ended && !k.finishing && k.way != 4 && k.state == 0);
+  pthread_mutex_unlock(&g_keep_mu);
+  if (!ok_state) return 0;
   NSError *e = nil;
   NSData *d = [NSData dataWithBytesNoCopy:data length:Moonbit_array_length(data) freeWhenDone:NO];
-  if (![k.out writeData:d error:&e]) {
+  [k.ioLock lock];
+  BOOL ok = k.out ? [k.out writeData:d error:&e] : NO;
+  [k.ioLock unlock];
+  if (!ok) {
     vlog(@"keep a file (name of %lu): %@ %ld", (unsigned long)k.name.length, e.domain, (long)e.code);
     keep_answer(k, -1, nil);
     return 0;
@@ -5386,10 +5424,24 @@ int32_t mb_host_keep_append(int32_t kid, moonbit_bytes_t data) {
 }
 
 void mb_host_keep_finish(int32_t kid) {
+  pthread_mutex_lock(&g_keep_mu);
   MBKeep *k = keeps[@(kid)];
-  if (!k || !k.out || k.state != 0) return;
+  if (!k || k.ended || k.finishing || k.way == 4 || k.state != 0) {
+    pthread_mutex_unlock(&g_keep_mu);
+    return;
+  }
+  k.finishing = YES;
+  pthread_mutex_unlock(&g_keep_mu);
+  [k.ioLock lock];
+  BOOL had_out = (k.out != nil);
   [k.out closeAndReturnError:nil];
   k.out = nil;
+  NSString *part = k.part;
+  [k.ioLock unlock];
+  if (!had_out || !part) {
+    keep_drop(k);
+    return;
+  }
   const char *over = getenv("MBUI_DOWNLOADS_DIR");
   BOOL scripted = over && *over;
 #if TARGET_OS_OSX
@@ -5397,41 +5449,61 @@ void mb_host_keep_finish(int32_t kid) {
     NSString *dir = keep_downloads();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
       NSString *p = dir ? keep_move_into(dir, k) : nil;
-      dispatch_async(dispatch_get_main_queue(), ^{ keep_answer(k, p ? 1 : -1, p); });
+      keep_answer(k, p ? 1 : -1, p);
     });
     return;
   }
-  NSSavePanel *panel = [NSSavePanel savePanel];
-  panel.nameFieldStringValue = k.name;
-  panel.canCreateDirectories = YES;
-  NSString *dl = keep_downloads();
-  if (dl) panel.directoryURL = [NSURL fileURLWithPath:dl isDirectory:YES];
-  void (^done)(NSModalResponse) = ^(NSModalResponse r) {
-    if (r != NSModalResponseOK || !panel.URL) {
-      keep_answer(k, 2, nil);
+  dispatch_async(dispatch_get_main_queue(), ^{
+    pthread_mutex_lock(&g_keep_mu);
+    BOOL alive = (keeps[@(kid)] == k && !k.ended && k.state == 0);
+    pthread_mutex_unlock(&g_keep_mu);
+    if (!alive) {
+      keep_drop(k);
       return;
     }
-    NSURL *u = panel.URL;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-      NSError *e = nil;
-      // the panel asked before a file of that name is replaced
-      NSURL *got = nil;
-      BOOL ok = [NSFileManager.defaultManager fileExistsAtPath:u.path]
-                    ? [NSFileManager.defaultManager replaceItemAtURL:u
-                                                       withItemAtURL:[NSURL fileURLWithPath:k.part]
-                                                      backupItemName:nil
-                                                             options:0
-                                                    resultingItemURL:&got
-                                                               error:&e]
-                    : [NSFileManager.defaultManager moveItemAtURL:[NSURL fileURLWithPath:k.part] toURL:u error:&e];
-      if (ok) vlog(@"saved a file (a path of %lu)", (unsigned long)u.path.length);
-      else vlog(@"save of a file (a path of %lu) failed: %@ %ld", (unsigned long)u.path.length, e.domain, (long)e.code);
-      dispatch_async(dispatch_get_main_queue(), ^{ keep_answer(k, ok ? 1 : -1, u.path); });
-    });
-  };
-  NSWindow *w = NSApp.keyWindow ?: NSApp.mainWindow ?: NSApp.windows.firstObject;
-  if (w) [panel beginSheetModalForWindow:w completionHandler:done];
-  else [panel beginWithCompletionHandler:done];
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = k.name;
+    panel.canCreateDirectories = YES;
+    NSString *dl = keep_downloads();
+    if (dl) panel.directoryURL = [NSURL fileURLWithPath:dl isDirectory:YES];
+    pthread_mutex_lock(&g_keep_mu);
+    k.panel = panel;
+    pthread_mutex_unlock(&g_keep_mu);
+    void (^done)(NSModalResponse) = ^(NSModalResponse r) {
+      pthread_mutex_lock(&g_keep_mu);
+      k.panel = nil;
+      BOOL still_alive = (keeps[@(kid)] == k && !k.ended && k.state == 0);
+      pthread_mutex_unlock(&g_keep_mu);
+      if (!still_alive) {
+        keep_drop(k);
+        return;
+      }
+      if (r != NSModalResponseOK || !panel.URL) {
+        keep_answer(k, 2, nil);
+        return;
+      }
+      NSURL *u = panel.URL;
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *e = nil;
+        // the panel asked before a file of that name is replaced
+        NSURL *got = nil;
+        BOOL ok = [NSFileManager.defaultManager fileExistsAtPath:u.path]
+                      ? [NSFileManager.defaultManager replaceItemAtURL:u
+                                                         withItemAtURL:[NSURL fileURLWithPath:part]
+                                                        backupItemName:nil
+                                                               options:0
+                                                      resultingItemURL:&got
+                                                                 error:&e]
+                      : [NSFileManager.defaultManager moveItemAtURL:[NSURL fileURLWithPath:part] toURL:u error:&e];
+        if (ok) vlog(@"saved a file (a path of %lu)", (unsigned long)u.path.length);
+        else vlog(@"save of a file (a path of %lu) failed: %@ %ld", (unsigned long)u.path.length, e.domain, (long)e.code);
+        keep_answer(k, ok ? 1 : -1, u.path);
+      });
+    };
+    NSWindow *w = NSApp.keyWindow ?: NSApp.mainWindow ?: NSApp.windows.firstObject;
+    if (w) [panel beginSheetModalForWindow:w completionHandler:done];
+    else [panel beginWithCompletionHandler:done];
+  });
 #else
   if (scripted) {
     NSString *p = keep_move_into(@(over), k);
@@ -5439,45 +5511,81 @@ void mb_host_keep_finish(int32_t kid) {
     return;
   }
   if (k.way == 3) {
-    keep_photos(k);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      pthread_mutex_lock(&g_keep_mu);
+      BOOL alive = (keeps[@(kid)] == k && !k.ended && k.state == 0);
+      pthread_mutex_unlock(&g_keep_mu);
+      if (alive) keep_photos(k);
+      else keep_drop(k);
+    });
     return;
   }
-  UIViewController *top = keep_top();
-  if (!top) {
-    keep_answer(k, -1, nil);
-    return;
-  }
-  MBKeepSheet *s = [MBKeepSheet new];
-  s.keep = k;
-  if (!keep_sheets) keep_sheets = [NSMutableSet new];
-  [keep_sheets addObject:s];
-  UIDocumentPickerViewController *c =
-      [[UIDocumentPickerViewController alloc] initForExportingURLs:@[ [NSURL fileURLWithPath:k.part] ] asCopy:YES];
-  c.delegate = s;
-  [top presentViewController:c animated:YES completion:nil];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    pthread_mutex_lock(&g_keep_mu);
+    BOOL alive = (keeps[@(kid)] == k && !k.ended && k.state == 0);
+    pthread_mutex_unlock(&g_keep_mu);
+    if (!alive) {
+      keep_drop(k);
+      return;
+    }
+    UIViewController *top = keep_top();
+    if (!top) {
+      keep_answer(k, -1, nil);
+      return;
+    }
+    MBKeepSheet *s = [MBKeepSheet new];
+    s.keep = k;
+    if (!keep_sheets) keep_sheets = [NSMutableSet new];
+    [keep_sheets addObject:s];
+    UIDocumentPickerViewController *c =
+        [[UIDocumentPickerViewController alloc] initForExportingURLs:@[ [NSURL fileURLWithPath:part] ] asCopy:YES];
+    c.delegate = s;
+    [top presentViewController:c animated:YES completion:nil];
+  });
 #endif
 }
 
 int32_t mb_host_keep_state(int32_t kid) {
+  pthread_mutex_lock(&g_keep_mu);
   MBKeep *k = keeps[@(kid)];
-  return k ? k.state : -1;
+  int32_t st = k ? k.state : -1;
+  pthread_mutex_unlock(&g_keep_mu);
+  return st;
 }
 
-moonbit_string_t mb_host_keep_where(int32_t kid) { return mb_string_from_ns(keeps[@(kid)].where ?: @""); }
+moonbit_string_t mb_host_keep_where(int32_t kid) {
+  pthread_mutex_lock(&g_keep_mu);
+  NSString *w = keeps[@(kid)].where ?: @"";
+  pthread_mutex_unlock(&g_keep_mu);
+  return mb_string_from_ns(w);
+}
 
 void mb_host_keep_end(int32_t kid) {
+  pthread_mutex_lock(&g_keep_mu);
   MBKeep *k = keeps[@(kid)];
-  if (!k) return;
-  // one whose bytes are still coming is called off; one being moved or asked about finishes on its own
-  if (k.out) keep_drop(k);
+  if (!k) {
+    pthread_mutex_unlock(&g_keep_mu);
+    return;
+  }
+  BOOL drop_now = !k.finishing;
+  k.ended = YES;
   [keeps removeObjectForKey:@(kid)];
 #if TARGET_OS_OSX
   // a save panel still asking closed (its answer, after, told no one)
   NSSavePanel *panel = k.panel;
   k.panel = nil;
+  pthread_mutex_unlock(&g_keep_mu);
   if (panel) {
-    if (panel.sheetParent) [panel.sheetParent endSheet:panel returnCode:NSModalResponseCancel];
-    else [panel cancel:nil];
+    void (^close_panel)(void) = ^{
+      if (panel.sheetParent) [panel.sheetParent endSheet:panel returnCode:NSModalResponseCancel];
+      else [panel cancel:nil];
+    };
+    if ([NSThread isMainThread]) close_panel();
+    else dispatch_async(dispatch_get_main_queue(), close_panel);
   }
+#else
+  pthread_mutex_unlock(&g_keep_mu);
 #endif
+  // one whose bytes are still coming is called off; one being moved or asked about finishes on its own
+  if (drop_now) keep_drop(k);
 }

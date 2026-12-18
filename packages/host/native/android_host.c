@@ -3123,7 +3123,8 @@ int32_t mb_host_pick_photo(moonbit_string_t src) {
 
 int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way) {
   if (way == 4) return 0;
-  JNIEnv *env = env_();
+  JNIEnv *env = post_env();
+  if (!env || !keeps_cls) return 0;
   jstring n = jstr(env, name), m = jstr(env, mime);
   jint id = (*env)->CallStaticIntMethod(env, keeps_cls, m_kp_begin, n, m, way);
   (*env)->DeleteLocalRef(env, n);
@@ -3132,7 +3133,8 @@ int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t
 }
 
 int32_t mb_host_keep_append(int32_t id, moonbit_bytes_t data) {
-  JNIEnv *env = env_();
+  JNIEnv *env = post_env();
+  if (!env || !keeps_cls) return 0;
   jbyteArray b = jbytes(env, data);
   jint ok = (*env)->CallStaticIntMethod(env, keeps_cls, m_kp_append, id, b);
   (*env)->DeleteLocalRef(env, b);
@@ -3140,17 +3142,20 @@ int32_t mb_host_keep_append(int32_t id, moonbit_bytes_t data) {
 }
 
 void mb_host_keep_finish(int32_t id) {
-  JNIEnv *env = env_();
+  JNIEnv *env = post_env();
+  if (!env || !keeps_cls) return;
   (*env)->CallStaticVoidMethod(env, keeps_cls, m_kp_finish, id);
 }
 
 int32_t mb_host_keep_state(int32_t id) {
-  JNIEnv *env = env_();
+  JNIEnv *env = post_env();
+  if (!env || !keeps_cls) return -1;
   return (*env)->CallStaticIntMethod(env, keeps_cls, m_kp_state, id);
 }
 
 moonbit_string_t mb_host_keep_where(int32_t id) {
-  JNIEnv *env = env_();
+  JNIEnv *env = post_env();
+  if (!env || !keeps_cls) return moonbit_make_string_raw(0);
   jstring s = (jstring)(*env)->CallStaticObjectMethod(env, keeps_cls, m_kp_where, id);
   moonbit_string_t out = s ? mstr(env, s) : moonbit_make_string_raw(0);
   if (s) (*env)->DeleteLocalRef(env, s);
@@ -3158,7 +3163,8 @@ moonbit_string_t mb_host_keep_where(int32_t id) {
 }
 
 void mb_host_keep_end(int32_t id) {
-  JNIEnv *env = env_();
+  JNIEnv *env = post_env();
+  if (!env || !keeps_cls) return;
   (*env)->CallStaticVoidMethod(env, keeps_cls, m_kp_end, id);
 }
 

@@ -100,6 +100,33 @@ extern "C" fn c_get_native_pk_release() -> Ptr = "invar_hostapi_get_native_pk_re
 extern "C" fn c_call_native_pk_read(file : Int, start : Int64, end : Int64, out_meta : Ptr) -> Ptr = "invar_hostapi_call_native_pk_read"
 extern "C" fn c_free_buf(p : Ptr) -> Unit = "invar_hostapi_free_buf"
 extern "C" fn c_call_native_pk_release(file : Int) -> Int = "invar_hostapi_call_native_pk_release"
+extern "C" fn c_set_native_keep(
+  begin_fn : Ptr,
+  append_fn : Ptr,
+  finish_fn : Ptr,
+  state_fn : Ptr,
+  where_fn : Ptr,
+  end_fn : Ptr,
+) -> Unit = "invar_hostapi_set_native_keep"
+extern "C" fn c_get_native_kp_begin() -> Ptr = "invar_hostapi_get_native_kp_begin"
+extern "C" fn c_get_native_kp_append() -> Ptr = "invar_hostapi_get_native_kp_append"
+extern "C" fn c_get_native_kp_finish() -> Ptr = "invar_hostapi_get_native_kp_finish"
+extern "C" fn c_get_native_kp_state() -> Ptr = "invar_hostapi_get_native_kp_state"
+extern "C" fn c_get_native_kp_where() -> Ptr = "invar_hostapi_get_native_kp_where"
+extern "C" fn c_get_native_kp_end() -> Ptr = "invar_hostapi_get_native_kp_end"
+extern "C" fn c_call_native_kp_begin(
+  name : Ptr,
+  name_len : Int64,
+  mime : Ptr,
+  mime_len : Int64,
+  way : Int,
+  handled : Ptr,
+) -> Int = "invar_hostapi_call_native_kp_begin"
+extern "C" fn c_call_native_kp_append(id : Int, data : Ptr, len : Int64, handled : Ptr) -> Int = "invar_hostapi_call_native_kp_append"
+extern "C" fn c_call_native_kp_finish(id : Int) -> Int = "invar_hostapi_call_native_kp_finish"
+extern "C" fn c_call_native_kp_state(id : Int, handled : Ptr) -> Int = "invar_hostapi_call_native_kp_state"
+extern "C" fn c_call_native_kp_where(id : Int, out_meta : Ptr) -> Ptr = "invar_hostapi_call_native_kp_where"
+extern "C" fn c_call_native_kp_end(id : Int) -> Int = "invar_hostapi_call_native_kp_end"
 extern "C" fn c_set_native_idle(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_idle"
 extern "C" fn c_get_native_idle() -> Ptr = "invar_hostapi_get_native_idle"
 extern "C" fn c_call_native_idle() -> Double = "invar_hostapi_call_native_idle"
@@ -127,9 +154,37 @@ struct SavedNativeBridges {
   mut log : Ptr
   mut pk_read : Ptr
   mut pk_release : Ptr
+  mut kp_begin : Ptr
+  mut kp_append : Ptr
+  mut kp_finish : Ptr
+  mut kp_state : Ptr
+  mut kp_where : Ptr
+  mut kp_end : Ptr
   mut idle : Ptr
   mut shape : Ptr
   mut log_capture : Int
+  mut keep_enabled : Int
+}
+
+struct TestKeepSession {
+  id : Int
+  mut frame : Int
+  mut dir : String
+}
+
+struct TestKeepEntry {
+  session : Int
+  name : String
+  mime : String
+  way : Int
+  data : Array[Byte]
+  mut finished : Int
+  mut ended : Bool
+}
+
+struct TestKeepStore {
+  sessions : Array[TestKeepSession]
+  entries : Array[TestKeepEntry]
 }
 
 struct HostExtBox {
@@ -315,15 +370,25 @@ let test_log_buf : Mutex[Array[String]] = Mutex::new([])
 let test_picked_files : Mutex[Array[(Int, ImmBytes)]] = Mutex::new([])
 let test_picked_reads : Mutex[Array[(Int, Int64, Int64)]] = Mutex::new([])
 let test_picked_releases : Mutex[Array[Int]] = Mutex::new([])
+let test_keep_next_session : AtomicInt = AtomicInt::new(1)
+let test_keep_enabled : AtomicInt = AtomicInt::new(0)
+let test_keep_store : Mutex[TestKeepStore] = Mutex::new(TestKeepStore::{ sessions: [], entries: [] })
 let saved_native_bridges : SavedNativeBridges = SavedNativeBridges::{
   saved: false,
   wake: ptr_null(),
   log: ptr_null(),
   pk_read: ptr_null(),
   pk_release: ptr_null(),
+  kp_begin: ptr_null(),
+  kp_append: ptr_null(),
+  kp_finish: ptr_null(),
+  kp_state: ptr_null(),
+  kp_where: ptr_null(),
+  kp_end: ptr_null(),
   idle: ptr_null(),
   shape: ptr_null(),
   log_capture: 0,
+  keep_enabled: 0,
 }
 let native_bridge_hooks : NativeBridgeHooks = native_bridge_hooks_noop()
 let render_log_hook : RenderLogHook = render_log_hook_noop()
@@ -989,6 +1054,12 @@ fn enable_native_bridge_hooks() -> Unit {
     saved_native_bridges.log = c_get_native_log()
     saved_native_bridges.pk_read = c_get_native_pk_read()
     saved_native_bridges.pk_release = c_get_native_pk_release()
+    saved_native_bridges.kp_begin = c_get_native_kp_begin()
+    saved_native_bridges.kp_append = c_get_native_kp_append()
+    saved_native_bridges.kp_finish = c_get_native_kp_finish()
+    saved_native_bridges.kp_state = c_get_native_kp_state()
+    saved_native_bridges.kp_where = c_get_native_kp_where()
+    saved_native_bridges.kp_end = c_get_native_kp_end()
     saved_native_bridges.idle = c_get_native_idle()
     saved_native_bridges.shape = c_get_native_shape()
   }
@@ -1003,6 +1074,14 @@ fn enable_native_bridge_hooks() -> Unit {
       }
     }
     c_set_native_picked(saved_native_bridges.pk_read, saved_native_bridges.pk_release)
+    c_set_native_keep(
+      saved_native_bridges.kp_begin,
+      saved_native_bridges.kp_append,
+      saved_native_bridges.kp_finish,
+      saved_native_bridges.kp_state,
+      saved_native_bridges.kp_where,
+      saved_native_bridges.kp_end,
+    )
     c_set_native_idle(saved_native_bridges.idle)
     c_set_native_shape(saved_native_bridges.shape)
   }
@@ -1010,6 +1089,7 @@ fn enable_native_bridge_hooks() -> Unit {
     c_set_native_wake(ptr_null())
     c_set_native_log(ptr_null())
     c_set_native_picked(ptr_null(), ptr_null())
+    c_set_native_keep(ptr_null(), ptr_null(), ptr_null(), ptr_null(), ptr_null(), ptr_null())
     c_set_native_idle(ptr_null())
     c_set_native_shape(ptr_null())
   }
@@ -1049,6 +1129,71 @@ pub fn set_native_log(fn_ptr : Ptr) -> Unit {
 pub fn set_native_picked(read_fn_ptr : Ptr, release_fn_ptr : Ptr) -> Unit {
   enable_native_bridge_hooks()
   c_set_native_picked(read_fn_ptr, release_fn_ptr)
+}
+
+/// Main-thread host-setup API (not `Send`); the installed C callbacks themselves are invoked lock-free from any OS
+/// thread so `keep_begin`, `Keep::append`, `Keep::finish`, `Keep::kept`, and `Keep::end` are safe from `ui::Worker`
+/// threads without touching `!Send` host globals. Pass `ptr_null()` to clear.
+pub fn set_native_keep(
+  begin_fn_ptr : Ptr,
+  append_fn_ptr : Ptr,
+  finish_fn_ptr : Ptr,
+  state_fn_ptr : Ptr,
+  where_fn_ptr : Ptr,
+  end_fn_ptr : Ptr,
+) -> Unit {
+  enable_native_bridge_hooks()
+  c_set_native_keep(begin_fn_ptr, append_fn_ptr, finish_fn_ptr, state_fn_ptr, where_fn_ptr, end_fn_ptr)
+}
+
+fn native_kp_begin(name : String, mime : String, way : Int) -> Option[Int] {
+  let handled = FixedArray::make(1, 0)
+  let id = c_call_native_kp_begin(
+    str_data_ptr(name),
+    name.length().to_int64(),
+    str_data_ptr(mime),
+    mime.length().to_int64(),
+    way,
+    array_data_ptr(handled),
+  )
+  if handled[0] != 0 { Some(id) } else { None }
+}
+
+fn native_kp_append(id : Int, data : Bytes) -> Option[Int] {
+  let handled = FixedArray::make(1, 0)
+  let ok = c_call_native_kp_append(id, bytes_data_ptr(data), data.length().to_int64(), array_data_ptr(handled))
+  if handled[0] != 0 { Some(ok) } else { None }
+}
+
+fn native_kp_finish(id : Int) -> Bool {
+  c_call_native_kp_finish(id) != 0
+}
+
+fn native_kp_state(id : Int) -> Option[Int] {
+  let handled = FixedArray::make(1, 0)
+  let st = c_call_native_kp_state(id, array_data_ptr(handled))
+  if handled[0] != 0 { Some(st) } else { None }
+}
+
+fn native_kp_where(id : Int) -> Option[String] {
+  let meta = FixedArray::make(2, 0)
+  meta[0] = 1
+  let raw = c_call_native_kp_where(id, array_data_ptr(meta))
+  if meta[0] != 0 {
+    return None
+  }
+  let len = meta[1]
+  if raw == ptr_null() || len <= 0 {
+    if raw != ptr_null() { c_free_buf(raw) }
+    return Some("")
+  }
+  let out = bytes_from_ptr(raw, len).to_string()
+  c_free_buf(raw)
+  Some(out)
+}
+
+fn native_kp_end(id : Int) -> Bool {
+  c_call_native_kp_end(id) != 0
 }
 
 /// Main-thread host-setup API (not `Send`); the installed C callback itself is invoked lock-free from any OS thread.
@@ -1149,6 +1294,7 @@ pub fn save_native_bridges() -> Unit {
   saved_native_bridges.saved = true
   (native_bridge_hooks.save_bridges)()
   saved_native_bridges.log_capture = test_log_capture.load()
+  saved_native_bridges.keep_enabled = test_keep_enabled.load()
 }
 
 /// Restores native cross-thread bridge pointers previously saved by `save_native_bridges()`.
@@ -1157,7 +1303,242 @@ pub fn restore_native_bridges() -> Unit {
     saved_native_bridges.saved = false
     (native_bridge_hooks.restore_bridges)()
     test_log_capture.store(saved_native_bridges.log_capture)
+    test_keep_enabled.store(saved_native_bridges.keep_enabled)
   }
+}
+
+fn ensure_test_keep_session(store : TestKeepStore, session : Int) -> TestKeepSession {
+  let mut i = 0
+  while i < store.sessions.length() {
+    if store.sessions[i].id == session {
+      return store.sessions[i]
+    }
+    i += 1
+  }
+  let s = TestKeepSession::{ id: session, frame: 0, dir: "" }
+  store.sessions.push(s)
+  s
+}
+
+/// Allocates a unique per-`Tester` session id for the synchronized test keep store.
+pub fn next_test_keep_session() -> Int {
+  test_keep_next_session.fetch_add(1)
+}
+
+/// Activates a per-`Tester` session in the synchronized test keep store (0 disables it).
+pub fn set_test_keep_session(session : Int, dir : String) -> Unit {
+  if session > 0 {
+    test_keep_store.with_lock(fn(store : TestKeepStore) -> Unit {
+      let s = ensure_test_keep_session(store, session)
+      s.dir = dir
+    })
+  }
+  test_keep_enabled.store(session)
+}
+
+/// Enables or disables the synchronized test keep store (uses session id 1 when enabled).
+pub fn set_test_keep_enabled(on : Bool) -> Unit {
+  if on {
+    set_test_keep_session(1, "")
+  } else {
+    test_keep_enabled.store(0)
+  }
+}
+
+/// Updates the frame counter for `session` (called only by `FakeHost::present`) and activates `session`.
+pub fn set_test_keep_frame(session : Int, frame : Int) -> Unit {
+  if session <= 0 {
+    return
+  }
+  test_keep_store.with_lock(fn(store : TestKeepStore) -> Unit {
+    let s = ensure_test_keep_session(store, session)
+    s.frame = frame
+  })
+  test_keep_enabled.store(session)
+}
+
+/// Updates the scripted downloads directory for `session` (`INVAR_DOWNLOADS_DIR`).
+pub fn set_test_keep_dir(session : Int, dir : String) -> Unit {
+  if session <= 0 {
+    return
+  }
+  test_keep_store.with_lock(fn(store : TestKeepStore) -> Unit {
+    let s = ensure_test_keep_session(store, session)
+    s.dir = dir
+  })
+}
+
+/// Clears entries in the thread-safe test keep store (pass `session = 0` to clear all).
+pub fn clear_test_keeps(session? : Int) -> Unit {
+  let target = match session { Some(s) => s, None => 0 }
+  test_keep_store.with_lock(fn(store : TestKeepStore) -> Unit {
+    if target <= 0 {
+      store.entries.clear()
+      store.sessions.clear()
+    } else {
+      let mut i = 0
+      while i < store.entries.length() {
+        if store.entries[i].session == target {
+          store.entries[i].ended = true
+          store.entries[i].finished = -1
+        }
+        i += 1
+      }
+    }
+  })
+}
+
+/// Returns finished test keeps for `session` (or all sessions when `session` is omitted/<=0) as `(name, mime, bytes)`.
+pub fn test_kept_files(session? : Int) -> Array[(String, String, Bytes)] {
+  let target = match session { Some(s) => s, None => 0 }
+  let out : Array[(String, String, Bytes)] = []
+  test_keep_store.with_lock(fn(store : TestKeepStore) -> Unit {
+    let mut i = 0
+    while i < store.entries.length() {
+      let k = store.entries[i]
+      if k.finished >= 0 && (target <= 0 || k.session == target) {
+        let n = k.data.length()
+        let b = Bytes::new(n)
+        let mut j = 0
+        while j < n {
+          b[j] = k.data[j]
+          j += 1
+        }
+        out.push((k.name, k.mime, b))
+      }
+      i += 1
+    }
+  })
+  out
+}
+
+/// Returns finished test keeps for `session` (or all sessions when omitted/<=0) as `(name, KeepWay)`.
+pub fn test_kept_ways(session? : Int) -> Array[(String, KeepWay)] {
+  let target = match session { Some(s) => s, None => 0 }
+  let out : Array[(String, KeepWay)] = []
+  test_keep_store.with_lock(fn(store : TestKeepStore) -> Unit {
+    let mut i = 0
+    while i < store.entries.length() {
+      let k = store.entries[i]
+      if k.finished >= 0 && (target <= 0 || k.session == target) {
+        let w = match k.way {
+          2 => KeepWay::Choose
+          3 => KeepWay::Photos
+          _ => KeepWay::Downloads
+        }
+        out.push((k.name, w))
+      }
+      i += 1
+    }
+  })
+  out
+}
+
+fn test_kp_begin(name : String, mime : String, way : Int) -> Int {
+  let session = test_keep_enabled.load()
+  if session <= 0 {
+    return 0
+  }
+  let mut id = 0
+  test_keep_store.with_lock(fn(store : TestKeepStore) -> Unit {
+    let _ = ensure_test_keep_session(store, session)
+    store.entries.push(TestKeepEntry::{ session: session, name: name, mime: mime, way: way, data: [], finished: -1, ended: false })
+    id = store.entries.length()
+  })
+  id
+}
+
+fn test_kp_append(id : Int, data : Bytes) -> Int {
+  if id <= 0 {
+    return 0
+  }
+  let mut ok = 0
+  test_keep_store.with_lock(fn(store : TestKeepStore) -> Unit {
+    if id - 1 < store.entries.length() {
+      let k = store.entries[id - 1]
+      if k.finished < 0 && !k.ended {
+        let mut i = 0
+        while i < data.length() {
+          k.data.push(data[i])
+          i += 1
+        }
+        ok = 1
+      }
+    }
+  })
+  ok
+}
+
+fn test_kp_finish(id : Int) -> Unit {
+  if id <= 0 {
+    return
+  }
+  let mut changed = false
+  test_keep_store.with_lock(fn(store : TestKeepStore) -> Unit {
+    if id - 1 < store.entries.length() {
+      let k = store.entries[id - 1]
+      if k.finished < 0 && !k.ended {
+        let s = ensure_test_keep_session(store, k.session)
+        k.finished = s.frame
+        changed = true
+      }
+    }
+  })
+  if changed {
+    wake_now()
+  }
+}
+
+fn test_kp_state(id : Int) -> Int {
+  if id <= 0 {
+    return -1
+  }
+  let mut st = -1
+  test_keep_store.with_lock(fn(store : TestKeepStore) -> Unit {
+    if id - 1 < store.entries.length() {
+      let k = store.entries[id - 1]
+      let s = ensure_test_keep_session(store, k.session)
+      if k.ended && k.finished < 0 {
+        st = 2
+      } else if k.finished >= 0 && s.frame > k.finished {
+        st = 1
+      } else {
+        st = 0
+      }
+    }
+  })
+  st
+}
+
+fn test_kp_where(id : Int) -> String {
+  if id <= 0 {
+    return ""
+  }
+  let mut name = ""
+  let mut dir = ""
+  test_keep_store.with_lock(fn(store : TestKeepStore) -> Unit {
+    if id - 1 < store.entries.length() {
+      let k = store.entries[id - 1]
+      name = k.name
+      let s = ensure_test_keep_session(store, k.session)
+      dir = s.dir
+    }
+  })
+  if name == "" {
+    return ""
+  }
+  if dir == "" { "Download/" + name } else { dir + "/" + name }
+}
+
+fn test_kp_end(id : Int) -> Unit {
+  if id <= 0 {
+    return
+  }
+  test_keep_store.with_lock(fn(store : TestKeepStore) -> Unit {
+    if id - 1 < store.entries.length() {
+      store.entries[id - 1].ended = true
+    }
+  })
 }
 
 /// Enables or disables thread-safe in-memory log capture for `hostapi::log()` when no native

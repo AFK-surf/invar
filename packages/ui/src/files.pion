@@ -237,13 +237,13 @@ pub fn keep(name : String, mime : String, data : Bytes, way? : hostapi::KeepWay)
 ///|
 /// The files the app kept on the device (finished), oldest first: their names, kinds and bytes.
 pub fn Tester::kept(self : Tester) -> Array[(String, String, Bytes)] {
-  collections::arr_map(collections::arr_filter(self.fake.keeps, fn(k) { k.finished >= 0 }), fn(k) { (k.name, k.mime, collections::bytes_from_array(k.data)) })
+  hostapi::test_kept_files(session=self.fake.keep_session)
 }
 
 ///|
 /// The same, their names and how each was kept (where downloads go, where the person chose, the photo album).
 pub fn Tester::kept_ways(self : Tester) -> Array[(String, hostapi::KeepWay)] {
-  collections::arr_map(collections::arr_filter(self.fake.keeps, fn(k) { k.finished >= 0 }), fn(k) { (k.name, k.way) })
+  hostapi::test_kept_ways(session=self.fake.keep_session)
 }
 
 ///|

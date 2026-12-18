@@ -348,6 +348,17 @@ extern "C" fn c_test_pk_release_hits_hostapi() -> Int64 = "invar_hostapi_test_pk
 extern "C" fn c_test_pk_reset_hostapi() -> Unit = "invar_hostapi_test_pk_reset"
 extern "C" fn c_test_idle_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_idle_cb_ptr"
 extern "C" fn c_test_idle_bad_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_idle_bad_cb_ptr"
+extern "C" fn c_test_kp_begin_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_kp_begin_cb_ptr"
+extern "C" fn c_test_kp_append_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_kp_append_cb_ptr"
+extern "C" fn c_test_kp_finish_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_kp_finish_cb_ptr"
+extern "C" fn c_test_kp_state_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_kp_state_cb_ptr"
+extern "C" fn c_test_kp_where_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_kp_where_cb_ptr"
+extern "C" fn c_test_kp_end_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_kp_end_cb_ptr"
+extern "C" fn c_test_kp_begin_hits_hostapi() -> Int64 = "invar_hostapi_test_kp_begin_hits"
+extern "C" fn c_test_kp_append_bytes_hostapi() -> Int64 = "invar_hostapi_test_kp_append_bytes"
+extern "C" fn c_test_kp_finish_hits_hostapi() -> Int64 = "invar_hostapi_test_kp_finish_hits"
+extern "C" fn c_test_kp_end_hits_hostapi() -> Int64 = "invar_hostapi_test_kp_end_hits"
+extern "C" fn c_test_kp_reset_hostapi() -> Unit = "invar_hostapi_test_kp_reset"
 
 test "set_native_wake, set_native_log, set_native_picked, set_native_idle fire, save/restore, and clear on set_host_ext" {
   reset_wake_count()
@@ -407,6 +418,50 @@ test "set_native_wake, set_native_log, set_native_picked, set_native_idle fire, 
   log("restored")
   debug_assert(c_test_log_hits_hostapi() == 3.to_int64(), "restore_native_bridges restored native log callback")
   debug_assert(system_idle_seconds() == 42.5, "restore_native_bridges restored native idle reader")
+  set_host_ext(HostExt::noop())
+}
+
+test "set_native_keep works across OS worker threads and saves/restores on set_host_ext" (w : World) {
+  c_test_kp_reset_hostapi()
+  set_host_ext(HostExt::noop())
+  set_native_keep(
+    c_test_kp_begin_cb_ptr_hostapi(),
+    c_test_kp_append_cb_ptr_hostapi(),
+    c_test_kp_finish_cb_ptr_hostapi(),
+    c_test_kp_state_cb_ptr_hostapi(),
+    c_test_kp_where_cb_ptr_hostapi(),
+    c_test_kp_end_cb_ptr_hostapi(),
+  )
+
+  let ok_flag = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match keep_begin("report.bin", "application/octet-stream", way=KeepWay::Downloads) {
+        Some(k) => {
+          let appended = k.append("hello ".to_bytes()) && k.append("worker".to_bytes())
+          k.finish()
+          let kept_ok = match k.kept() {
+            Kept::KeptAt(p) => p == "/tmp/kept-native.bin"
+            _ => false
+          }
+          k.end()
+          if appended && kept_ok { ok_flag.store(1) }
+        }
+        Option::None => ()
+      }
+    })
+  })
+  debug_assert(ok_flag.load() == 1, "worker thread keep_begin/append/finish/kept/end succeeded")
+  debug_assert(c_test_kp_begin_hits_hostapi() == 1L, "native keep begin hits == 1")
+  debug_assert(c_test_kp_append_bytes_hostapi() == 12L, "native keep append bytes == 12")
+  debug_assert(c_test_kp_finish_hits_hostapi() == 1L, "native keep finish hits == 1")
+  debug_assert(c_test_kp_end_hits_hostapi() == 1L, "native keep end hits == 1")
+
+  save_native_bridges()
+  set_host_ext(HostExt::noop())
+  debug_assert(keep_begin("after-clear.bin", "", way=KeepWay::Downloads) is Option::None, "native keep cleared on set_host_ext")
+  restore_native_bridges()
+  debug_assert(keep_begin("after-restore.bin", "", way=KeepWay::Downloads) is Some(_), "native keep restored by restore_native_bridges")
   set_host_ext(HostExt::noop())
   set_test_log_capture(false)
   clear_test_logs()

@@ -6146,34 +6146,65 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {
 }
 
 // each keep: its state (0 keeping, 1 kept, 2 called off, -1 failed), its name, its part file while its bytes come,
-// where it went; way 4's (pick_save_path) its dialog's cancellable while it asks, and no part file
+// where it went; way 4's (pick_save_path) its dialog's cancellable while it asks, and no part file.
+// Heap-allocated and refcounted so table growth never moves a node and all file I/O runs under per-keep `io_mu`
+// outside `g_keep_mu` (never stalling render-thread `kept()` queries).
 typedef struct {
+  pthread_mutex_t io_mu;
+  int refcount;
   int state;
+  int finishing;
+  int ended;
+  int is_save_path;
   FILE *part;
   char *name, *tmp, *where;
   GCancellable *cancel;
 } keep;
-static keep *keeps;
+static pthread_mutex_t g_keep_mu = PTHREAD_MUTEX_INITIALIZER;
+static keep **keeps;
 static int nkeeps = 1;  // ids from 1
 
-static keep *keep_of(int32_t id) { return id > 0 && id < nkeeps ? &keeps[id] : NULL; }
+static keep *keep_of_locked(int32_t id) { return id > 0 && id < nkeeps ? keeps[id] : NULL; }
 
-// (only a part file this keep made itself is ever removed: `tmp` is NULL where none was made)
-static void keep_fail(keep *k) {
+static keep *keep_retain_locked(int32_t id) {
+  keep *k = keep_of_locked(id);
+  if (k) k->refcount++;
+  return k;
+}
+
+static void keep_release(keep *k) {
+  if (!k) return;
+  pthread_mutex_lock(&g_keep_mu);
+  int dead = --k->refcount == 0;
+  pthread_mutex_unlock(&g_keep_mu);
+  if (!dead) return;
+  if (k->part) fclose(k->part);
+  if (k->tmp) remove(k->tmp);
+  g_free(k->name);
+  g_free(k->tmp);
+  g_free(k->where);
+  pthread_mutex_destroy(&k->io_mu);
+  free(k);
+}
+
+// (only a part file this keep made itself is ever removed: `tmp` is NULL where none was made; called under `k->io_mu`)
+static void keep_drop_io(keep *k) {
   if (k->part) fclose(k->part);
   k->part = NULL;
   if (k->tmp) remove(k->tmp);
   g_free(k->tmp);
   k->tmp = NULL;
-  k->state = -1;
 }
 
 // Way 4 (@hostapi.pick_save_path): only where to save, the path picked its answer; nothing made, opened or written
-// there, no part file. The dialog's answer finds its keep again by id (keeps moves as it grows), and one let go of
+// there, no part file. The dialog's answer finds its keep again by id under `g_keep_mu`, and one let go of
 // (state no longer 0) or cancelled is told no one; a place with no local path (a GVFS one) fails, closed.
 static void keep_save_answer(int32_t id, GFile *f, const GError *err) {
-  keep *k = keep_of(id);
-  if (k && k->state == 0) {
+  int notify = 0;
+  GCancellable *cancel_drop = NULL;
+  pthread_mutex_lock(&g_keep_mu);
+  keep *k = keep_of_locked(id);
+  if (k && !k->ended && k->state == 0) {
     char *path = f ? g_file_get_path(f) : NULL;
     if (path && *path) {
       k->where = path;
@@ -6186,9 +6217,13 @@ static void keep_save_answer(int32_t id, GFile *f, const GError *err) {
       k->state = -1;
     }
     g_free(path);
-    g_clear_object(&k->cancel);
-    schedule();
+    cancel_drop = k->cancel;
+    k->cancel = NULL;
+    notify = 1;
   }
+  pthread_mutex_unlock(&g_keep_mu);
+  if (cancel_drop) g_object_unref(cancel_drop);
+  if (notify) schedule();
 }
 
 static void keep_save_done(GObject *src, GAsyncResult *res, gpointer data) {
@@ -6203,13 +6238,17 @@ static void keep_save_done(GObject *src, GAsyncResult *res, gpointer data) {
 static void keep_save_path(keep *k, int32_t id) {
   const char *over = getenv("MBUI_DOWNLOADS_DIR");
   if (over && *over) {
+    pthread_mutex_lock(&g_keep_mu);
     k->where = g_build_filename(over, k->name, NULL);
     k->state = 1;
+    pthread_mutex_unlock(&g_keep_mu);
     schedule();
     return;
   }
   if (!ws || !ws->win) {
+    pthread_mutex_lock(&g_keep_mu);
     k->state = -1;
+    pthread_mutex_unlock(&g_keep_mu);
     return;
   }
   GtkFileDialog *d = gtk_file_dialog_new();
@@ -6220,8 +6259,11 @@ static void keep_save_path(keep *k, int32_t id) {
     gtk_file_dialog_set_initial_folder(d, folder);
     g_object_unref(folder);
   }
-  k->cancel = g_cancellable_new();
-  gtk_file_dialog_save(d, GTK_WINDOW(ws->win), k->cancel, keep_save_done, GINT_TO_POINTER(id));
+  GCancellable *c = g_cancellable_new();
+  pthread_mutex_lock(&g_keep_mu);
+  k->cancel = c;
+  pthread_mutex_unlock(&g_keep_mu);
+  gtk_file_dialog_save(d, GTK_WINDOW(ws->win), c, keep_save_done, GINT_TO_POINTER(id));
 }
 
 // (tests/linux_pick_test.c: a way 4 keep left asking as its dialog would, and the dialog's answer told it)
@@ -6233,94 +6275,196 @@ int mb_linux_keep_save_has_cancel_for_test(int32_t id);
 // its name); 0 where there is no memory for it
 int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way) {
   (void)mime;
-  keep *grown = realloc(keeps, sizeof(keep) * (size_t)(nkeeps + 1));
-  if (!grown) return 0;
+  keep *k = calloc(1, sizeof *k);
+  if (!k) return 0;
+  pthread_mutex_init(&k->io_mu, NULL);
+  k->refcount = 2;  // 1 for table, 1 for local init
+  k->name = keep_safe(name);
+  k->is_save_path = (way == 4);
+  pthread_mutex_lock(&g_keep_mu);
+  keep **grown = realloc(keeps, sizeof(keep *) * (size_t)(nkeeps + 1));
+  if (!grown) {
+    pthread_mutex_unlock(&g_keep_mu);
+    k->refcount = 1;
+    keep_release(k);
+    return 0;
+  }
   keeps = grown;
   int id = nkeeps++;
-  keep *k = &keeps[id];
-  memset(k, 0, sizeof *k);
-  k->name = keep_safe(name);
+  keeps[id] = k;
+  pthread_mutex_unlock(&g_keep_mu);
   if (way == 4) {
     keep_save_path(k, id);
+    keep_release(k);
     return id;
   }
+  pthread_mutex_lock(&k->io_mu);
   char *dir = keep_dir();
   char tmp[4096];
   k->part = mb_keep_stage_open(dir, (int)getpid(), id, tmp, sizeof tmp);
   g_free(dir);
   k->tmp = k->part ? g_strdup(tmp) : NULL;
-  k->state = k->part ? 0 : -1;
+  int opened = k->part != NULL;
+  pthread_mutex_unlock(&k->io_mu);
+  if (!opened) {
+    pthread_mutex_lock(&g_keep_mu);
+    if (k->state == 0) k->state = -1;
+    pthread_mutex_unlock(&g_keep_mu);
+  }
+  keep_release(k);
   return id;
 }
 
 int32_t mb_host_keep_append(int32_t id, moonbit_bytes_t data) {
-  keep *k = keep_of(id);
-  if (!k || k->state != 0 || !k->part) return 0;
-  size_t n = (size_t)Moonbit_array_length(data);
-  if (fwrite(data, 1, n, k->part) == n) return 1;
-  keep_fail(k);
-  return 0;
+  pthread_mutex_lock(&g_keep_mu);
+  keep *k = keep_retain_locked(id);
+  int ok_state = k && !k->ended && !k->finishing && !k->is_save_path && k->state == 0;
+  pthread_mutex_unlock(&g_keep_mu);
+  if (!ok_state) {
+    keep_release(k);
+    return 0;
+  }
+  pthread_mutex_lock(&k->io_mu);
+  int wrote = 0;
+  if (k->part) {
+    size_t n = (size_t)Moonbit_array_length(data);
+    wrote = fwrite(data, 1, n, k->part) == n;
+    if (!wrote) keep_drop_io(k);
+  }
+  pthread_mutex_unlock(&k->io_mu);
+  if (!wrote) {
+    pthread_mutex_lock(&g_keep_mu);
+    if (k->state == 0) k->state = -1;
+    pthread_mutex_unlock(&g_keep_mu);
+  }
+  keep_release(k);
+  return wrote ? 1 : 0;
 }
 
-// finished: the part file named as asked, under a name not taken
+// finished: the part file named as asked, under a name not taken (all disk I/O under `k->io_mu`, outside `g_keep_mu`)
 void mb_host_keep_finish(int32_t id) {
-  keep *k = keep_of(id);
-  if (!k || k->state != 0 || !k->part) return;
-  int ok = fclose(k->part) == 0;
-  k->part = NULL;
-  char *dir = keep_dir();
-  for (int i = 1; ok && i < 10000; i++) {
-    char *path = keep_name(dir, k->name, i);
-    // (link: fails when the name is taken, never over another's file)
-    if (link(k->tmp, path) == 0) {
-      remove(k->tmp);
-      k->where = path;
-      k->state = 1;
-      break;
-    }
-    g_free(path);
+  pthread_mutex_lock(&g_keep_mu);
+  keep *k = keep_retain_locked(id);
+  if (!k || k->ended || k->finishing || k->is_save_path || k->state != 0) {
+    pthread_mutex_unlock(&g_keep_mu);
+    keep_release(k);
+    return;
   }
-  g_free(dir);
-  if (k->state != 1) keep_fail(k);
-  schedule();
+  k->finishing = 1;
+  pthread_mutex_unlock(&g_keep_mu);
+  pthread_mutex_lock(&k->io_mu);
+  char *kept_path = NULL;
+  if (k->part) {
+    int ok = fclose(k->part) == 0;
+    k->part = NULL;
+    char *dir = keep_dir();
+    for (int i = 1; ok && k->tmp && i < 10000; i++) {
+      char *path = keep_name(dir, k->name, i);
+      // (link: fails when the name is taken, never over another's file)
+      if (link(k->tmp, path) == 0) {
+        remove(k->tmp);
+        g_free(k->tmp);
+        k->tmp = NULL;
+        kept_path = path;
+        break;
+      }
+      g_free(path);
+    }
+    g_free(dir);
+  }
+  if (!kept_path) keep_drop_io(k);
+  pthread_mutex_unlock(&k->io_mu);
+  pthread_mutex_lock(&g_keep_mu);
+  int notify = !k->ended;
+  if (notify) {
+    if (kept_path) {
+      k->where = kept_path;
+      kept_path = NULL;
+      k->state = 1;
+    } else {
+      k->state = -1;
+    }
+  }
+  pthread_mutex_unlock(&g_keep_mu);
+  g_free(kept_path);
+  keep_release(k);
+  if (notify) mb_host_wake_now();
 }
 
 int32_t mb_host_keep_state(int32_t id) {
-  keep *k = keep_of(id);
-  return k ? k->state : -1;
+  pthread_mutex_lock(&g_keep_mu);
+  keep *k = keep_of_locked(id);
+  int32_t st = k ? k->state : -1;
+  pthread_mutex_unlock(&g_keep_mu);
+  return st;
 }
 
 moonbit_string_t mb_host_keep_where(int32_t id) {
-  keep *k = keep_of(id);
-  return k && k->state == 1 ? mstr(k->where) : moonbit_make_string_raw(0);
+  pthread_mutex_lock(&g_keep_mu);
+  keep *k = keep_of_locked(id);
+  moonbit_string_t out = k && k->state == 1 && k->where ? mstr(k->where) : moonbit_make_string_raw(0);
+  pthread_mutex_unlock(&g_keep_mu);
+  return out;
 }
 
 int32_t mb_linux_keep_save_asking_for_test(moonbit_string_t name) {
-  keep *grown = realloc(keeps, sizeof(keep) * (size_t)(nkeeps + 1));
-  if (!grown) return 0;
-  keeps = grown;
-  int id = nkeeps++;
-  keep *k = &keeps[id];
-  memset(k, 0, sizeof *k);
+  keep *k = calloc(1, sizeof *k);
+  if (!k) return 0;
+  pthread_mutex_init(&k->io_mu, NULL);
+  k->refcount = 1;
+  k->is_save_path = 1;
   k->name = keep_safe(name);
   k->cancel = g_cancellable_new();
+  pthread_mutex_lock(&g_keep_mu);
+  keep **grown = realloc(keeps, sizeof(keep *) * (size_t)(nkeeps + 1));
+  if (!grown) {
+    pthread_mutex_unlock(&g_keep_mu);
+    g_clear_object(&k->cancel);
+    keep_release(k);
+    return 0;
+  }
+  keeps = grown;
+  int id = nkeeps++;
+  keeps[id] = k;
+  pthread_mutex_unlock(&g_keep_mu);
   return id;
 }
 
 void mb_linux_keep_save_answer_for_test(int32_t id, GFile *f, const GError *err) { keep_save_answer(id, f, err); }
 
 int mb_linux_keep_save_has_cancel_for_test(int32_t id) {
-  keep *k = keep_of(id);
-  return k && k->cancel != NULL;
+  pthread_mutex_lock(&g_keep_mu);
+  keep *k = keep_of_locked(id);
+  int has = k && k->cancel != NULL;
+  pthread_mutex_unlock(&g_keep_mu);
+  return has;
 }
 
 void mb_host_keep_end(int32_t id) {
-  keep *k = keep_of(id);
-  if (k && k->state == 0) keep_fail(k);
-  if (k) k->state = -1;
+  GCancellable *cancel_drop = NULL;
+  int drop_now = 0;
+  pthread_mutex_lock(&g_keep_mu);
+  keep *k = keep_of_locked(id);
+  if (k) {
+    keeps[id] = NULL;  // transfer table reference to local `k`
+    drop_now = !k->finishing;
+    k->ended = 1;
+    if (k->state == 0) k->state = -1;
+    cancel_drop = k->cancel;
+    k->cancel = NULL;
+  }
+  pthread_mutex_unlock(&g_keep_mu);
   // (a save dialog still asking closed: its answer, after, told no one)
-  if (k && k->cancel) {
-    g_cancellable_cancel(k->cancel);
-    g_clear_object(&k->cancel);
+  if (cancel_drop) {
+    g_cancellable_cancel(cancel_drop);
+    g_object_unref(cancel_drop);
+  }
+  if (k) {
+    if (drop_now) {
+      pthread_mutex_lock(&k->io_mu);
+      keep_drop_io(k);
+      pthread_mutex_unlock(&k->io_mu);
+    }
+    keep_release(k);
   }
 }

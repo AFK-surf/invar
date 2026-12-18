@@ -701,6 +701,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     picks: [],
     pick_asks: [],
     keeps: [],
+    keep_session: hostapi::next_test_keep_session(),
     gallery: Option::None,
     gallery_limited: false,
     gallery_frame: 0,
@@ -835,6 +836,8 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
   hostapi::set_test_log_capture(true)
   hostapi::clear_test_logs()
   hostapi::test_picked_clear()
+  hostapi::set_test_keep_session(f.keep_session, f.env.get("MBUI_DOWNLOADS_DIR").unwrap_or(""))
+  hostapi::set_test_keep_frame(f.keep_session, 0)
   hostapi::set_render_log_hook(fn(s : String) -> Unit {
     for line in hostapi::take_test_logs() {
       f.logs.push(line)

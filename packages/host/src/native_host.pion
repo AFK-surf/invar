@@ -286,8 +286,6 @@ pub fn native_host() -> hostapi::Host {
   h.pk_end = pk_end
   h.pk_photo = pk_photo
   h.kp_begin = kp_begin
-  h.kp_append = kp_append
-  h.kp_finish = kp_finish
   h.kp_state = kp_state
   h.kp_where = kp_where
   h.kp_end = kp_end
@@ -441,6 +439,14 @@ pub fn install() -> Unit {
   hostapi::set_render_log_hook(fn(s : String) -> Unit { hostapi::log(s) })
   hostapi::set_native_idle(system_idle_ptr())
   hostapi::set_native_picked(picked_read_ptr(), picked_release_ptr())
+  hostapi::set_native_keep(
+    keep_begin_ptr(),
+    keep_append_ptr(),
+    keep_finish_ptr(),
+    keep_state_ptr(),
+    keep_where_ptr(),
+    keep_end_ptr(),
+  )
   hostapi::set_native_shape(shape_detached_ptr())
 }
 

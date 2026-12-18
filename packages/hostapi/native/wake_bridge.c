@@ -13,6 +13,13 @@ typedef void (*invar_hostapi_log_fn)(const char *s, int64_t len);
 typedef int (*invar_hostapi_pk_read_fn)(
     int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len);
 typedef void (*invar_hostapi_pk_release_fn)(int32_t file);
+typedef int32_t (*invar_hostapi_kp_begin_fn)(
+    const char *name, int64_t name_len, const char *mime, int64_t mime_len, int32_t way);
+typedef int32_t (*invar_hostapi_kp_append_fn)(int32_t id, const uint8_t *data, int64_t len);
+typedef void (*invar_hostapi_kp_finish_fn)(int32_t id);
+typedef int32_t (*invar_hostapi_kp_state_fn)(int32_t id);
+typedef char *(*invar_hostapi_kp_where_fn)(int32_t id, size_t *out_len);
+typedef void (*invar_hostapi_kp_end_fn)(int32_t id);
 typedef double (*invar_hostapi_idle_fn)(void);
 // (text shaped off the app's thread, hostapi::shape_detached: UTF-8 in, clusters out, -1 for a generation gone)
 typedef int32_t (*invar_hostapi_shape_fn)(const char *utf8, int64_t len, double size, int32_t weight, int32_t style,
@@ -28,6 +35,12 @@ static void *volatile g_native_wake_fn = NULL;
 static void *volatile g_native_log_fn = NULL;
 static void *volatile g_native_pk_read_fn = NULL;
 static void *volatile g_native_pk_release_fn = NULL;
+static void *volatile g_native_kp_begin_fn = NULL;
+static void *volatile g_native_kp_append_fn = NULL;
+static void *volatile g_native_kp_finish_fn = NULL;
+static void *volatile g_native_kp_state_fn = NULL;
+static void *volatile g_native_kp_where_fn = NULL;
+static void *volatile g_native_kp_end_fn = NULL;
 static void *volatile g_native_idle_fn = NULL;
 static void *volatile g_native_shape_fn = NULL;
 static volatile LONG g_test_shape_gen = 0;
@@ -43,6 +56,10 @@ static volatile LONG64 g_test_log_hits = 0;
 static volatile LONG64 g_test_log_bytes = 0;
 static volatile LONG64 g_test_pk_read_hits = 0;
 static volatile LONG64 g_test_pk_release_hits = 0;
+static volatile LONG64 g_test_kp_begin_hits = 0;
+static volatile LONG64 g_test_kp_append_bytes = 0;
+static volatile LONG64 g_test_kp_finish_hits = 0;
+static volatile LONG64 g_test_kp_end_hits = 0;
 
 void invar_hostapi_set_native_wake(void *fn_ptr) {
   InterlockedExchangePointer(&g_native_wake_fn, fn_ptr);
@@ -140,6 +157,99 @@ int32_t invar_hostapi_call_native_pk_release(int32_t file) {
   return 1;
 }
 
+void invar_hostapi_set_native_keep(
+    void *begin_fn, void *append_fn, void *finish_fn,
+    void *state_fn, void *where_fn, void *end_fn) {
+  InterlockedExchangePointer(&g_native_kp_begin_fn, begin_fn);
+  InterlockedExchangePointer(&g_native_kp_append_fn, append_fn);
+  InterlockedExchangePointer(&g_native_kp_finish_fn, finish_fn);
+  InterlockedExchangePointer(&g_native_kp_state_fn, state_fn);
+  InterlockedExchangePointer(&g_native_kp_where_fn, where_fn);
+  InterlockedExchangePointer(&g_native_kp_end_fn, end_fn);
+}
+
+void *invar_hostapi_get_native_kp_begin(void) { return InterlockedCompareExchangePointer(&g_native_kp_begin_fn, NULL, NULL); }
+void *invar_hostapi_get_native_kp_append(void) { return InterlockedCompareExchangePointer(&g_native_kp_append_fn, NULL, NULL); }
+void *invar_hostapi_get_native_kp_finish(void) { return InterlockedCompareExchangePointer(&g_native_kp_finish_fn, NULL, NULL); }
+void *invar_hostapi_get_native_kp_state(void) { return InterlockedCompareExchangePointer(&g_native_kp_state_fn, NULL, NULL); }
+void *invar_hostapi_get_native_kp_where(void) { return InterlockedCompareExchangePointer(&g_native_kp_where_fn, NULL, NULL); }
+void *invar_hostapi_get_native_kp_end(void) { return InterlockedCompareExchangePointer(&g_native_kp_end_fn, NULL, NULL); }
+
+int32_t invar_hostapi_call_native_kp_begin(
+    const char *name, int64_t name_len, const char *mime, int64_t mime_len, int32_t way, int32_t *handled) {
+  void *p = InterlockedCompareExchangePointer(&g_native_kp_begin_fn, NULL, NULL);
+  if (!p) {
+    if (handled) *handled = 0;
+    return 0;
+  }
+  if (handled) *handled = 1;
+  invar_hostapi_kp_begin_fn fn = (invar_hostapi_kp_begin_fn)(uintptr_t)p;
+  return fn(name, name_len, mime, mime_len, way);
+}
+
+int32_t invar_hostapi_call_native_kp_append(int32_t id, const uint8_t *data, int64_t len, int32_t *handled) {
+  void *p = InterlockedCompareExchangePointer(&g_native_kp_append_fn, NULL, NULL);
+  if (!p) {
+    if (handled) *handled = 0;
+    return 0;
+  }
+  if (handled) *handled = 1;
+  invar_hostapi_kp_append_fn fn = (invar_hostapi_kp_append_fn)(uintptr_t)p;
+  return fn(id, data, len);
+}
+
+int32_t invar_hostapi_call_native_kp_finish(int32_t id) {
+  void *p = InterlockedCompareExchangePointer(&g_native_kp_finish_fn, NULL, NULL);
+  if (!p) return 0;
+  invar_hostapi_kp_finish_fn fn = (invar_hostapi_kp_finish_fn)(uintptr_t)p;
+  fn(id);
+  return 1;
+}
+
+int32_t invar_hostapi_call_native_kp_state(int32_t id, int32_t *handled) {
+  void *p = InterlockedCompareExchangePointer(&g_native_kp_state_fn, NULL, NULL);
+  if (!p) {
+    if (handled) *handled = 0;
+    return -1;
+  }
+  if (handled) *handled = 1;
+  invar_hostapi_kp_state_fn fn = (invar_hostapi_kp_state_fn)(uintptr_t)p;
+  return fn(id);
+}
+
+void *invar_hostapi_call_native_kp_where(int32_t id, int32_t *out_meta) {
+  if (out_meta) {
+    out_meta[0] = 1;
+    out_meta[1] = 0;
+  }
+  void *p = InterlockedCompareExchangePointer(&g_native_kp_where_fn, NULL, NULL);
+  if (!p) return NULL;
+  invar_hostapi_kp_where_fn fn = (invar_hostapi_kp_where_fn)(uintptr_t)p;
+  size_t len = 0;
+  char *buf = fn(id, &len);
+  if (!buf || len == 0 || len > (size_t)INT32_MAX) {
+    free(buf);
+    if (out_meta) {
+      out_meta[0] = 0;
+      out_meta[1] = 0;
+    }
+    return NULL;
+  }
+  if (out_meta) {
+    out_meta[0] = 0;
+    out_meta[1] = (int32_t)len;
+  }
+  return (void *)buf;
+}
+
+int32_t invar_hostapi_call_native_kp_end(int32_t id) {
+  void *p = InterlockedCompareExchangePointer(&g_native_kp_end_fn, NULL, NULL);
+  if (!p) return 0;
+  invar_hostapi_kp_end_fn fn = (invar_hostapi_kp_end_fn)(uintptr_t)p;
+  fn(id);
+  return 1;
+}
+
 void invar_hostapi_set_native_idle(void *fn_ptr) {
   InterlockedExchangePointer(&g_native_idle_fn, fn_ptr);
 }
@@ -222,6 +332,52 @@ void invar_hostapi_test_pk_reset(void) {
   InterlockedExchange64(&g_test_pk_release_hits, 0);
 }
 
+static int32_t invar_hostapi_test_kp_begin_cb(
+    const char *name, int64_t name_len, const char *mime, int64_t mime_len, int32_t way) {
+  (void)name; (void)mime; (void)mime_len; (void)way;
+  if (name_len <= 0) return 0;
+  return (int32_t)InterlockedIncrement64(&g_test_kp_begin_hits) + 100;
+}
+static int32_t invar_hostapi_test_kp_append_cb(int32_t id, const uint8_t *data, int64_t len) {
+  (void)data;
+  if (id <= 100 || len < 0) return 0;
+  InterlockedExchangeAdd64(&g_test_kp_append_bytes, len);
+  return 1;
+}
+static void invar_hostapi_test_kp_finish_cb(int32_t id) {
+  if (id > 100) InterlockedIncrement64(&g_test_kp_finish_hits);
+}
+static int32_t invar_hostapi_test_kp_state_cb(int32_t id) { return id > 100 ? 1 : -1; }
+static char *invar_hostapi_test_kp_where_cb(int32_t id, size_t *out_len) {
+  static const char kWhere[] = "/tmp/kept-native.bin";
+  if (id <= 100 || !out_len) return NULL;
+  size_t n = sizeof(kWhere) - 1;
+  char *buf = (char *)malloc(n);
+  if (!buf) return NULL;
+  memcpy(buf, kWhere, n);
+  *out_len = n;
+  return buf;
+}
+static void invar_hostapi_test_kp_end_cb(int32_t id) {
+  if (id > 100) InterlockedIncrement64(&g_test_kp_end_hits);
+}
+void *invar_hostapi_test_kp_begin_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_kp_begin_cb; }
+void *invar_hostapi_test_kp_append_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_kp_append_cb; }
+void *invar_hostapi_test_kp_finish_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_kp_finish_cb; }
+void *invar_hostapi_test_kp_state_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_kp_state_cb; }
+void *invar_hostapi_test_kp_where_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_kp_where_cb; }
+void *invar_hostapi_test_kp_end_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_kp_end_cb; }
+int64_t invar_hostapi_test_kp_begin_hits(void) { return (int64_t)InterlockedCompareExchange64(&g_test_kp_begin_hits, 0, 0); }
+int64_t invar_hostapi_test_kp_append_bytes(void) { return (int64_t)InterlockedCompareExchange64(&g_test_kp_append_bytes, 0, 0); }
+int64_t invar_hostapi_test_kp_finish_hits(void) { return (int64_t)InterlockedCompareExchange64(&g_test_kp_finish_hits, 0, 0); }
+int64_t invar_hostapi_test_kp_end_hits(void) { return (int64_t)InterlockedCompareExchange64(&g_test_kp_end_hits, 0, 0); }
+void invar_hostapi_test_kp_reset(void) {
+  InterlockedExchange64(&g_test_kp_begin_hits, 0);
+  InterlockedExchange64(&g_test_kp_append_bytes, 0);
+  InterlockedExchange64(&g_test_kp_finish_hits, 0);
+  InterlockedExchange64(&g_test_kp_end_hits, 0);
+}
+
 #else
 #include <stdatomic.h>
 
@@ -229,6 +385,12 @@ static _Atomic(uintptr_t) g_native_wake_fn = 0;
 static _Atomic(uintptr_t) g_native_log_fn = 0;
 static _Atomic(uintptr_t) g_native_pk_read_fn = 0;
 static _Atomic(uintptr_t) g_native_pk_release_fn = 0;
+static _Atomic(uintptr_t) g_native_kp_begin_fn = 0;
+static _Atomic(uintptr_t) g_native_kp_append_fn = 0;
+static _Atomic(uintptr_t) g_native_kp_finish_fn = 0;
+static _Atomic(uintptr_t) g_native_kp_state_fn = 0;
+static _Atomic(uintptr_t) g_native_kp_where_fn = 0;
+static _Atomic(uintptr_t) g_native_kp_end_fn = 0;
 static _Atomic(uintptr_t) g_native_idle_fn = 0;
 static _Atomic(uintptr_t) g_native_shape_fn = 0;
 static _Atomic(int32_t) g_test_shape_gen = 0;
@@ -244,6 +406,10 @@ static _Atomic(int64_t) g_test_log_hits = 0;
 static _Atomic(int64_t) g_test_log_bytes = 0;
 static _Atomic(int64_t) g_test_pk_read_hits = 0;
 static _Atomic(int64_t) g_test_pk_release_hits = 0;
+static _Atomic(int64_t) g_test_kp_begin_hits = 0;
+static _Atomic(int64_t) g_test_kp_append_bytes = 0;
+static _Atomic(int64_t) g_test_kp_finish_hits = 0;
+static _Atomic(int64_t) g_test_kp_end_hits = 0;
 
 void invar_hostapi_set_native_wake(void *fn_ptr) {
   atomic_store_explicit(&g_native_wake_fn, (uintptr_t)fn_ptr, memory_order_release);
@@ -341,6 +507,99 @@ int32_t invar_hostapi_call_native_pk_release(int32_t file) {
   return 1;
 }
 
+void invar_hostapi_set_native_keep(
+    void *begin_fn, void *append_fn, void *finish_fn,
+    void *state_fn, void *where_fn, void *end_fn) {
+  atomic_store_explicit(&g_native_kp_begin_fn, (uintptr_t)begin_fn, memory_order_release);
+  atomic_store_explicit(&g_native_kp_append_fn, (uintptr_t)append_fn, memory_order_release);
+  atomic_store_explicit(&g_native_kp_finish_fn, (uintptr_t)finish_fn, memory_order_release);
+  atomic_store_explicit(&g_native_kp_state_fn, (uintptr_t)state_fn, memory_order_release);
+  atomic_store_explicit(&g_native_kp_where_fn, (uintptr_t)where_fn, memory_order_release);
+  atomic_store_explicit(&g_native_kp_end_fn, (uintptr_t)end_fn, memory_order_release);
+}
+
+void *invar_hostapi_get_native_kp_begin(void) { return (void *)atomic_load_explicit(&g_native_kp_begin_fn, memory_order_acquire); }
+void *invar_hostapi_get_native_kp_append(void) { return (void *)atomic_load_explicit(&g_native_kp_append_fn, memory_order_acquire); }
+void *invar_hostapi_get_native_kp_finish(void) { return (void *)atomic_load_explicit(&g_native_kp_finish_fn, memory_order_acquire); }
+void *invar_hostapi_get_native_kp_state(void) { return (void *)atomic_load_explicit(&g_native_kp_state_fn, memory_order_acquire); }
+void *invar_hostapi_get_native_kp_where(void) { return (void *)atomic_load_explicit(&g_native_kp_where_fn, memory_order_acquire); }
+void *invar_hostapi_get_native_kp_end(void) { return (void *)atomic_load_explicit(&g_native_kp_end_fn, memory_order_acquire); }
+
+int32_t invar_hostapi_call_native_kp_begin(
+    const char *name, int64_t name_len, const char *mime, int64_t mime_len, int32_t way, int32_t *handled) {
+  uintptr_t p = atomic_load_explicit(&g_native_kp_begin_fn, memory_order_acquire);
+  if (p == 0) {
+    if (handled) *handled = 0;
+    return 0;
+  }
+  if (handled) *handled = 1;
+  invar_hostapi_kp_begin_fn fn = (invar_hostapi_kp_begin_fn)p;
+  return fn(name, name_len, mime, mime_len, way);
+}
+
+int32_t invar_hostapi_call_native_kp_append(int32_t id, const uint8_t *data, int64_t len, int32_t *handled) {
+  uintptr_t p = atomic_load_explicit(&g_native_kp_append_fn, memory_order_acquire);
+  if (p == 0) {
+    if (handled) *handled = 0;
+    return 0;
+  }
+  if (handled) *handled = 1;
+  invar_hostapi_kp_append_fn fn = (invar_hostapi_kp_append_fn)p;
+  return fn(id, data, len);
+}
+
+int32_t invar_hostapi_call_native_kp_finish(int32_t id) {
+  uintptr_t p = atomic_load_explicit(&g_native_kp_finish_fn, memory_order_acquire);
+  if (p == 0) return 0;
+  invar_hostapi_kp_finish_fn fn = (invar_hostapi_kp_finish_fn)p;
+  fn(id);
+  return 1;
+}
+
+int32_t invar_hostapi_call_native_kp_state(int32_t id, int32_t *handled) {
+  uintptr_t p = atomic_load_explicit(&g_native_kp_state_fn, memory_order_acquire);
+  if (p == 0) {
+    if (handled) *handled = 0;
+    return -1;
+  }
+  if (handled) *handled = 1;
+  invar_hostapi_kp_state_fn fn = (invar_hostapi_kp_state_fn)p;
+  return fn(id);
+}
+
+void *invar_hostapi_call_native_kp_where(int32_t id, int32_t *out_meta) {
+  if (out_meta) {
+    out_meta[0] = 1;
+    out_meta[1] = 0;
+  }
+  uintptr_t p = atomic_load_explicit(&g_native_kp_where_fn, memory_order_acquire);
+  if (p == 0) return NULL;
+  invar_hostapi_kp_where_fn fn = (invar_hostapi_kp_where_fn)p;
+  size_t len = 0;
+  char *buf = fn(id, &len);
+  if (!buf || len == 0 || len > (size_t)INT32_MAX) {
+    free(buf);
+    if (out_meta) {
+      out_meta[0] = 0;
+      out_meta[1] = 0;
+    }
+    return NULL;
+  }
+  if (out_meta) {
+    out_meta[0] = 0;
+    out_meta[1] = (int32_t)len;
+  }
+  return (void *)buf;
+}
+
+int32_t invar_hostapi_call_native_kp_end(int32_t id) {
+  uintptr_t p = atomic_load_explicit(&g_native_kp_end_fn, memory_order_acquire);
+  if (p == 0) return 0;
+  invar_hostapi_kp_end_fn fn = (invar_hostapi_kp_end_fn)p;
+  fn(id);
+  return 1;
+}
+
 void invar_hostapi_set_native_idle(void *fn_ptr) {
   atomic_store_explicit(&g_native_idle_fn, (uintptr_t)fn_ptr, memory_order_release);
 }
@@ -435,6 +694,60 @@ int64_t invar_hostapi_test_pk_release_hits(void) {
 void invar_hostapi_test_pk_reset(void) {
   atomic_store_explicit(&g_test_pk_read_hits, 0, memory_order_release);
   atomic_store_explicit(&g_test_pk_release_hits, 0, memory_order_release);
+}
+
+static int32_t invar_hostapi_test_kp_begin_cb(
+    const char *name, int64_t name_len, const char *mime, int64_t mime_len, int32_t way) {
+  (void)name; (void)mime; (void)mime_len; (void)way;
+  if (name_len <= 0) return 0;
+  return (int32_t)atomic_fetch_add_explicit(&g_test_kp_begin_hits, 1, memory_order_acq_rel) + 101;
+}
+static int32_t invar_hostapi_test_kp_append_cb(int32_t id, const uint8_t *data, int64_t len) {
+  (void)data;
+  if (id <= 100 || len < 0) return 0;
+  atomic_fetch_add_explicit(&g_test_kp_append_bytes, len, memory_order_acq_rel);
+  return 1;
+}
+static void invar_hostapi_test_kp_finish_cb(int32_t id) {
+  if (id > 100) atomic_fetch_add_explicit(&g_test_kp_finish_hits, 1, memory_order_acq_rel);
+}
+static int32_t invar_hostapi_test_kp_state_cb(int32_t id) { return id > 100 ? 1 : -1; }
+static char *invar_hostapi_test_kp_where_cb(int32_t id, size_t *out_len) {
+  static const char kWhere[] = "/tmp/kept-native.bin";
+  if (id <= 100 || !out_len) return NULL;
+  size_t n = sizeof(kWhere) - 1;
+  char *buf = (char *)malloc(n);
+  if (!buf) return NULL;
+  memcpy(buf, kWhere, n);
+  *out_len = n;
+  return buf;
+}
+static void invar_hostapi_test_kp_end_cb(int32_t id) {
+  if (id > 100) atomic_fetch_add_explicit(&g_test_kp_end_hits, 1, memory_order_acq_rel);
+}
+void *invar_hostapi_test_kp_begin_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_kp_begin_cb; }
+void *invar_hostapi_test_kp_append_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_kp_append_cb; }
+void *invar_hostapi_test_kp_finish_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_kp_finish_cb; }
+void *invar_hostapi_test_kp_state_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_kp_state_cb; }
+void *invar_hostapi_test_kp_where_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_kp_where_cb; }
+void *invar_hostapi_test_kp_end_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_kp_end_cb; }
+int64_t invar_hostapi_test_kp_begin_hits(void) {
+  return atomic_load_explicit(&g_test_kp_begin_hits, memory_order_acquire);
+}
+int64_t invar_hostapi_test_kp_append_bytes(void) {
+  return atomic_load_explicit(&g_test_kp_append_bytes, memory_order_acquire);
+}
+int64_t invar_hostapi_test_kp_finish_hits(void) {
+  return atomic_load_explicit(&g_test_kp_finish_hits, memory_order_acquire);
+}
+int64_t invar_hostapi_test_kp_end_hits(void) {
+  return atomic_load_explicit(&g_test_kp_end_hits, memory_order_acquire);
+}
+void invar_hostapi_test_kp_reset(void) {
+  atomic_store_explicit(&g_test_kp_begin_hits, 0, memory_order_release);
+  atomic_store_explicit(&g_test_kp_append_bytes, 0, memory_order_release);
+  atomic_store_explicit(&g_test_kp_finish_hits, 0, memory_order_release);
+  atomic_store_explicit(&g_test_kp_end_hits, 0, memory_order_release);
 }
 #endif
 
