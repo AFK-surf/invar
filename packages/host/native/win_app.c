@@ -319,6 +319,9 @@ typedef struct WinSlot {
   // it would be seen (win_receipt_shown) before a frame is drawn again (embed_tick_internal)
   double receipt_retry_at;
   int receipt_occluded;
+  // a held window's present the renderer backed off: till when (mb_now_ms(); 0 none) its frames are held back from the
+  // rounds, cleared only at the loop's pass (win_reveal.h mb_win_on_present_result_ex, mb_win_backoff_tick)
+  double present_backoff_until;
   // the system's own hover tip over it (@hostapi.system_tip: win_system_tip.h)
   MBWinTip tip;
   // what its frames asked for glyphs the atlas refused (mb_text_window)
@@ -1377,11 +1380,40 @@ static void frames_paced(void) { frames_paced_with(mb_render_pace); }
 
 static void frames_paced_resize(void) { frames_paced_with(mb_render_pace_resize); }
 
+// A held window whose present the renderer backed off (win_reveal.h mb_win_present_held_back): its frames kept back
+// from the rounds while its deadline stands, so none is drawn for it only to wait for the compositor's beat; others go
+// on. The deadline is the window's own state, never a clock read here.
+static int win_slot_must_present(int k) {
+  return mb_win_must_present(win_slots[k].held, k == 0, win0_reveal, window_to_show, window_shown);
+}
+static int win_slot_present_held_back(int k) {
+  return mb_win_present_held_back(win_slot_must_present(k), win_slots[k].present_backoff_until);
+}
+// The loop's pass over the windows' backoff deadlines (win_reveal.h mb_win_backoff_tick) at its one reading of the
+// clock: 1 where one still stands.
+static int win_backoffs_tick(double now, int first) {
+  int pending = 0;
+  for (int k = first; k < MB_WINS; k++) {
+    WinSlot *s = &win_slots[k];
+    if (!win_slot_live(s) || s->closing) {
+      s->present_backoff_until = 0.0;
+      continue;
+    }
+    if (s->present_backoff_until <= 0.0) continue;
+    if (mb_win_backoff_tick(now, win_slot_must_present(k), win_slot_away(s), &s->present_backoff_until,
+                            &s->want_frame, &s->deferred_frame))
+      pending = 1;
+  }
+  return pending;
+}
+
 static int any_want_frame(void) {
   for (int k = 0; k < MB_WINS; k++) {
     if (!win_slot_live(&win_slots[k]) || win_slots[k].closing) continue;
-    if (win_slots[k].want_frame ||
-        mb_win_should_step_adaptive(mb_render_adaptive_settling(k), win_slot_away(&win_slots[k])))
+    if (mb_win_window_wants_round(
+            win_slots[k].want_frame,
+            mb_win_should_step_adaptive(mb_render_adaptive_settling(k), win_slot_away(&win_slots[k])),
+            win_slot_present_held_back(k)))
       return 1;
   }
   return 0;
@@ -1397,6 +1429,8 @@ static int frames_round(void) {
   }
   for (int k = 0; k < MB_WINS; k++) {
     if (!win_slot_live(&win_slots[k]) || win_slots[k].closing) continue;
+    // (held back: neither drawn nor stepped, its wanted frame kept for when the backoff ends)
+    if (win_slot_present_held_back(k)) continue;
     if (win_slots[k].want_frame) {
       any = 1;
       int back = win_active;
@@ -1435,7 +1469,7 @@ static int frames_round(void) {
   for (int k = 0; k < MB_WINS; k++) {
     if (win_slots[k].presented_this) any_presented = 1;
   }
-  if (any && !any_presented && any_want_frame()) mb_render_pace_skipped();
+  if (mb_win_should_pace_skipped(any, any_presented, any_want_frame())) mb_render_pace_skipped();
   if (any) {
     // In embedded host mode, never block the host's UI thread in DwmFlush/Sleep;
     // flush held-shown state immediately and let the host message loop pace frames.
@@ -3542,6 +3576,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     }
     double now = mb_now_ms();
     mb_wake_slots_due(&wakes, now, wake_met, NULL);
+    win_backoffs_tick(now, 0);
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slot_live(&win_slots[k]) || win_slots[k].closing || win_slots[k].paced_at < 0.0) continue;
       if (win_slot_away(&win_slots[k])) {
@@ -3577,6 +3612,12 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     }
     // (and by the time a fence in flight reaches its limit: asked then, never a sleep past it)
     next_wake = mb_win_flight_wake_at(next_wake, mb_render_flight_limit_in_ms(), mb_now_ms());
+    // (a held window's backoff deadline: woken no later than it, cleared and its frame asked at the next pass; one
+    // already past makes the wait below none, back at once)
+    for (int k = 0; k < MB_WINS; k++) {
+      double bt = win_slots[k].present_backoff_until;
+      if (bt > 0.0 && (next_wake < 0.0 || bt < next_wake)) next_wake = bt;
+    }
     for (int k = 0; k < MB_WINS; k++) {
       if (!win_slot_live(&win_slots[k]) || win_slots[k].closing || win_slots[k].paced_at < 0.0) continue;
       if (win_slot_away(&win_slots[k])) {
@@ -3751,6 +3792,9 @@ static double embed_deadlines(int *slot_live, double *paced) {
     // (a receipt's retry: its own deadline, as a beat the timer comes back for)
     double rr = win_slots[k].receipt_retry_at;
     if (rr > 0.0 && (p < 0.0 || rr < p)) p = rr;
+    // (a held window's backoff deadline, the same)
+    double b = win_slots[k].present_backoff_until;
+    if (b > 0.0 && (p < 0.0 || b < p)) p = b;
     paced[k] = p;
   }
   double wake_at = mb_wake_slots_next(&wakes);
@@ -3826,6 +3870,8 @@ static void embed_tick_internal(int from_host) {
       any_pending_deadline = 1;
     }
   }
+  // (a held window's backoff deadline: met, its frame asked; standing, the timer kept for it)
+  if (win_backoffs_tick(now, 1)) any_pending_deadline = 1;
   for (int k = 1; k < MB_WINS; k++) {
     if (!win_slot_live(&win_slots[k])) continue;
     if (win_slots[k].embed_resize_reconcile_at >= 0.0) {
@@ -5992,6 +6038,9 @@ static int win_frame_lost(WinSlot *s, uint64_t frame_bg) {
 void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   // Always exit active-paint mode and flush deferred subpixel prewarm even when the window is hidden/minimized.
   mb_text_flush_ahead();
+  // (the parts of a present told only of this frame's, never the one before's where this one is not presented:
+  // mb_host_present_stages)
+  mb_render_clear_present_stages();
   // (a frame built while the window is not shown: nothing of it on the screen; nor one of a window the app closed in
   // its own frame, its tree let go of, out of sight: no present, no beat owed for it)
   if (!presenting || ws->closing) return;
@@ -6011,6 +6060,10 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   uint64_t receipt = receipt_surface ? mb_receipt_frame_ticket(&ws->receipt) : 0;
   if (receipt || ws->present_now) mb_render_present_unskipped_next();
   int presented = mb_render_present_opts(buf, count, r, g, b, must_present);
+  // (refused for the device or compositor being busy, its next try asked by the renderer: win_reveal.h)
+  int backed_off = !presented && mb_render_present_backed_off(orig_wid);
+  // (how long it still runs, read once now: the window's own deadline from here on, on the host's clock)
+  double backoff_rem = backed_off ? mb_render_present_backoff_rem_ms(orig_wid) : 0.0;
   static int presented_first;
   if (presented && !presented_first && orig_wid == 0) {
     presented_first = 1;
@@ -6027,11 +6080,11 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   // (trimmed while it was presented: the texture-ready callback hiding it; nothing of it counted)
   if (win_frame_lost(orig_ws, frame_bg)) return;
   if (orig_ws->present_now && presented) orig_ws->present_now_ok = 1;
-  mb_win_on_present_result(must_present, presented, mb_render_last_presented(orig_wid), orig_wid == 0,
-                           mb_render_pictures_missing(), orig_ws->frame_w, orig_ws->frame_h, mb_now_ms(),
-                           &orig_ws->held, &win0_reveal, &orig_ws->submitted_this, &orig_ws->presented_this,
-                           &orig_ws->present_retries, &orig_ws->want_frame, &orig_ws->paced_at,
-                           &orig_ws->paced_margin);
+  mb_win_on_present_result_ex(must_present, presented, backed_off, backoff_rem, mb_render_last_presented(orig_wid),
+                              orig_wid == 0, mb_render_pictures_missing(), orig_ws->frame_w, orig_ws->frame_h,
+                              mb_now_ms(), &orig_ws->held, &win0_reveal, &orig_ws->submitted_this,
+                              &orig_ws->presented_this, &orig_ws->present_retries, &orig_ws->want_frame,
+                              &orig_ws->paced_at, &orig_ws->paced_margin, &orig_ws->present_backoff_until);
   mb_win_trim_on_present(presented, &orig_ws->trimmed);
   // (this present's own result: on the screen, not occluded; the ticket not withdrawn or replaced meanwhile)
   int occluded = 0;

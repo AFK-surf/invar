@@ -99,6 +99,22 @@ void mb_render_sync_own_hwnd(int wid, int pw, int ph);
 // 1 when presented (0: nothing drawn, no swap chain, or identical flip+DComp frame skipped)
 int mb_render_present(const float *inst, int32_t count, double r, double g, double b);
 int mb_render_present_opts(const float *inst, int32_t count, double r, double g, double b, int must_present);
+// The parts of the frame just presented, in ms (out[0] its drawing submitted, out[1] its Present call, out[2] its
+// composition committed): 1 where a frame went through them since last asked, each frame's read once; 0 otherwise.
+// What the app's journal names a slow present's time by (host_native.pion present).
+int32_t mb_host_present_stages(double *out);
+// What the frame before said of its parts let go of, for a present begun that never reaches the renderer (the window
+// not shown, closing, or its buffer taken by a trim: win_app.c mb_host_present).
+void mb_render_clear_present_stages(void);
+// Whether window `wid`'s last present was refused for the device or compositor being busy (WAS_STILL_DRAWING, or held
+// back by the backoff) with its next try already asked (mb_host_wake_after): 1 so, 0 presented or failed otherwise
+// (a submit failing, the device lost). win_app.c: a held window's frame so refused waits for that wake, cloaked, never
+// for the compositor's beat at once (win_reveal.h mb_win_on_present_result_ex).
+int mb_render_present_backed_off(int wid);
+// How long till window `wid`'s present so backed off may be tried again (ms, on the renderer's clock; 0 where it was
+// not backed off or its backoff is past): win_app.c holds a held window's frames back meanwhile (win_reveal.h
+// mb_win_present_held_back) and wakes no later than it ends.
+double mb_render_present_backoff_rem_ms(int wid);
 void mb_render_adaptive_reset(void);
 int mb_render_adaptive_settling(int wid);
 int mb_render_adaptive_step(int wid);

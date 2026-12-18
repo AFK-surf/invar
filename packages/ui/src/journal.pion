@@ -304,7 +304,8 @@ fn frame_note_name(what : String) -> String {
   match what {
     "paint glyphs" | "svg raster" | "gif frame" | "tree structures" | "tree bindings" | "tree layout" | "tree placing" |
     "paint/view" | "paint/ahead" | "paint/looks" | "paint/shots" | "paint/sync" | "paint/fx" |
-    "present/host" | "present/shots" | "present/trim_images" | "msgs effects" => what
+    "present/host" | "present/submit" | "present/call" | "present/commit" | "present/shots" | "present/trim_images" |
+    "msgs effects" => what
     _ =>
     if what.starts_with("part ") {
       "part"
@@ -769,31 +770,56 @@ fn journal_take_notes() -> Array[(String, Double)] {
     empty_journal_notes
   } else {
     let all : Array[(String, Double)] = Array::with_capacity(journal_notes.length())
+    // (the host's parts of present/host: kept after the longest, never in their places)
+    let mut parts : Array[(String, Double)] = empty_journal_notes
     for i in 0..<journal_notes.slot_len() {
       if journal_notes.slot_live(i) {
         let ms = journal_notes.slot_val(i)
         if ms >= journal_floor_ms {
-          all.push((journal_notes.slot_key(i), ms))
+          let what = journal_notes.slot_key(i)
+          if journal_note_is_present_part(what) {
+            parts = journal_notes_own(parts)
+            parts.push((what, ms))
+          } else {
+            all.push((what, ms))
+          }
         }
       }
     }
     journal_notes.clear()
-    if all.is_empty() {
+    if all.is_empty() && parts.is_empty() {
       return empty_journal_notes
     }
     collections::arr_sort_by(all, fn(a, b) { b.1.compare(a.1) })
     if all.length() > journal_notes_kept {
+      let mut glyphs : Option[(String, Double)] = None
       for i in journal_notes_kept..<all.length() {
-        let pg = all[i]
-        if pg.0 == "paint glyphs" {
-          all.truncate(journal_notes_kept)
-          all.push(pg)
-          return all
+        if all[i].0 == "paint glyphs" && glyphs is None {
+          glyphs = Some(all[i])
         }
       }
       all.truncate(journal_notes_kept)
+      if glyphs is Some(pg) {
+        all.push(pg)
+      }
+    }
+    if !parts.is_empty() {
+      collections::arr_sort_by(parts, fn(a, b) { b.1.compare(a.1) })
+      for pt in parts {
+        all.push(pt)
+      }
     }
     all
+  }
+}
+
+///|
+/// The host's parts of a slow present (host_native.pion present: its drawing submitted, its swap chain's call, its
+/// composition's commit), told inside present/host: details of it, kept beside the longest parts, not among them.
+fn journal_note_is_present_part(what : String) -> Bool {
+  match what {
+    "present/submit" | "present/call" | "present/commit" => true
+    _ => false
   }
 }
 

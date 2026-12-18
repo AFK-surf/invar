@@ -17,21 +17,36 @@ static inline int mb_win_must_present(int held, int is_win0, int win0_reveal, in
   return held == 1 || (is_win0 && (win0_reveal == 1 || (window_to_show && !window_shown)));
 }
 
-static inline void mb_win_on_present_result(int must_present, int presented, int visible, int is_win0,
-                                            int pics_missing, double frame_w, double frame_h, double now_ms,
-                                            int *held, int *win0_reveal, int *submitted_this, int *presented_this,
-                                            int *present_retries, int *want_frame, double *paced_at,
-                                            double *paced_margin) {
+// `backed_off`: the frame refused for the device or compositor being busy, the renderer's backoff `backoff_rem_ms`
+// still to run (win_render.h mb_render_present_backed_off, mb_render_present_backoff_rem_ms, read once as the present
+// returns). A must_present frame so refused keeps its window held (cloaked), uses no fast retry and asks no frame now:
+// its deadline (`present_backoff_until`, on the host's clock `now_ms`, above 0 even for a backoff already past) holds it
+// back from the rounds (mb_win_present_held_back) till the loop's next pass (mb_win_backoff_tick) finds it met and asks
+// the frame then; so no round draws for it only to wait for the compositor's beat (DwmFlush) on the window's thread. A
+// frame presented clears it. A frame failed otherwise (a submit refused, Map(vbuf) out of memory) is tried again at
+// once, MB_WIN_FAST_PRESENT_RETRIES times, then backed off.
+static inline void mb_win_on_present_result_ex(int must_present, int presented, int backed_off, double backoff_rem_ms,
+                                               int visible, int is_win0, int pics_missing, double frame_w,
+                                               double frame_h, double now_ms, int *held, int *win0_reveal,
+                                               int *submitted_this, int *presented_this, int *present_retries,
+                                               int *want_frame, double *paced_at, double *paced_margin,
+                                               double *present_backoff_until) {
   if (presented) {
     *submitted_this = 1;
     *present_retries = 0;
+    if (present_backoff_until) *present_backoff_until = 0.0;
   }
   if (visible) *presented_this = 1;
   if (presented && *held) *held = 2;
   if (presented && is_win0 && *win0_reveal == 1 && !pics_missing && frame_w > 32.0 && frame_h > 32.0) {
     *win0_reveal = 2;
   }
-  if (must_present && !presented) {
+  if (must_present && !presented && backed_off && present_backoff_until) {
+    double until = now_ms + (backoff_rem_ms > 0.0 ? backoff_rem_ms : 0.0);
+    if (until <= 0.0) until = 1.0;
+    *present_backoff_until = until;
+    *want_frame = 0;
+  } else if (must_present && !presented) {
     if (*present_retries < MB_WIN_FAST_PRESENT_RETRIES) {
       (*present_retries)++;
       *want_frame = 1;
@@ -43,6 +58,58 @@ static inline void mb_win_on_present_result(int must_present, int presented, int
       }
     }
   }
+}
+
+static inline void mb_win_on_present_result(int must_present, int presented, int visible, int is_win0,
+                                            int pics_missing, double frame_w, double frame_h, double now_ms,
+                                            int *held, int *win0_reveal, int *submitted_this, int *presented_this,
+                                            int *present_retries, int *want_frame, double *paced_at,
+                                            double *paced_margin) {
+  mb_win_on_present_result_ex(must_present, presented, 0, 0.0, visible, is_win0, pics_missing, frame_w, frame_h,
+                              now_ms, held, win0_reveal, submitted_this, presented_this, present_retries, want_frame,
+                              paced_at, paced_margin, (double *)0);
+}
+
+// A held window's frames held back from the rounds (win_app.c frames_round, any_want_frame) while its backoff deadline
+// stands (`present_backoff_until` above 0): a state of the window's own, set as its present returns and cleared only
+// at the loop's next pass (mb_win_backoff_tick), never by a clock read in the middle of a round. A window not held is
+// never held back.
+static inline int mb_win_present_held_back(int must_present, double present_backoff_until) {
+  return must_present && present_backoff_until > 0.0;
+}
+
+// Whether a window takes part in this round: a frame wanted or a settling step due, unless held back.
+static inline int mb_win_window_wants_round(int want_frame, int step_adaptive, int held_back) {
+  return !held_back && (want_frame || step_adaptive);
+}
+
+// A round that drew (`any`) yet presented nothing while frames are still wanted after it: the compositor's beat waited
+// for (mb_render_pace_skipped) so the loop does not spin at once. Held back windows never count as wanted.
+static inline int mb_win_should_pace_skipped(int any, int any_presented, int any_want_after) {
+  return any && !any_presented && any_want_after;
+}
+
+// A window's backoff deadline at the loop's pass (`now_ms`, the pass's one reading of the host's clock): dropped where
+// the window no longer must present; put off as a frame deferred where it is away; met: cleared and its frame asked;
+// 1 while it still stands (a deadline the loop's timer must wake for), 0 otherwise.
+static inline int mb_win_backoff_tick(double now_ms, int must_present, int away, double *present_backoff_until,
+                                      int *want_frame, int *deferred_frame) {
+  if (*present_backoff_until <= 0.0) return 0;
+  if (!must_present) {
+    *present_backoff_until = 0.0;
+    return 0;
+  }
+  if (away) {
+    *present_backoff_until = 0.0;
+    *deferred_frame = 1;
+    return 0;
+  }
+  if (now_ms >= *present_backoff_until) {
+    *present_backoff_until = 0.0;
+    *want_frame = 1;
+    return 0;
+  }
+  return 1;
 }
 
 static inline int mb_win_try_reveal_win0(int *window_to_show, int *window_shown, int has_hwnd, int submitted_this) {

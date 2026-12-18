@@ -487,6 +487,51 @@ test "p4 journal: what a message's writes set going is told as msgs effects, apa
 }
 
 ///|
+test "p4 journal: a slow present's host parts (submit, call, commit) are kept beside the four longest parts" {
+  let now_ms = signals::ref_new(100.0)
+  set_work_clock(Some(fn() { now_ms.v }))
+  journal_reset()
+  journal_take_notes() |> ignore
+  // four parts of the frame's own, a fifth shorter one, and the host's parts as host_native.pion's present tells them,
+  // inside present/host: the four longest kept in their places, the host's parts after them
+  hostapi::work_took("paint/view", 40.0)
+  hostapi::work_took("present/shots", 30.0)
+  hostapi::work_took("present/trim_images", 20.0)
+  hostapi::work_took("tree layout", 2.0)
+  hostapi::work_took("present/submit", 3.0)
+  hostapi::work_took("present/call", 2500.0)
+  hostapi::work_took("present/commit", 1.5)
+  hostapi::work_took("present/host", 2505.0)
+  let notes = journal_take_notes()
+  p4_assert(notes.length() == 7, "four longest and three host parts: \{notes.length()}")
+  let expected = [
+    ("present/host", 2505.0), ("paint/view", 40.0), ("present/shots", 30.0), ("present/trim_images", 20.0),
+    ("present/call", 2500.0), ("present/submit", 3.0), ("present/commit", 1.5),
+  ]
+  for i in 0..<expected.length() {
+    p4_assert(notes[i].0 == expected[i].0, "in its place \{i}: \{notes[i].0}")
+    p4_assert((notes[i].1 - expected[i].1).abs() < 0.001, "its ms \{i}: \{notes[i].1}")
+    p4_assert(frame_note_name(expected[i].0) == expected[i].0, "said as it is: \{expected[i].0}")
+  }
+  for n in notes {
+    p4_assert(n.0 != "tree layout", "the fifth longest is not kept")
+  }
+  // the frame's worst part stays the one it went on, present/host, not a part of it
+  let (why, why_ms, _) = frame_notes_why(notes)
+  p4_assert(why == "present/host" && (why_ms - 2505.0).abs() < 0.001, "worst part: \{why}")
+  let w = Worked::{ what: Done::FrameEnd, start: 0.0, end: 2510.0, notes }
+  let said = w.notes_said()
+  p4_assert(said.contains("present/call 2500"), "the hang's line names the call: \{said}")
+  // the host's parts alone (a present slow with nothing else over the floor): kept
+  hostapi::work_took("present/call", 600.0)
+  let alone = journal_take_notes()
+  p4_assert(alone.length() == 1 && alone[0].0 == "present/call", "a part alone kept: \{alone.length()}")
+  hostapi::work_noted_by(None)
+  journal_reset()
+  set_work_clock(None)
+}
+
+///|
 test "p4 journal: arrive_msgs deducted from tree and hand_msgs from build produces exact non-negative buckets" {
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(b) { b.words(view::Live::Is("buckets")) |> ignore }) |> ignore

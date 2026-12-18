@@ -429,6 +429,7 @@ REQUIRED_SYMS=(
   mb_host_display_hz
   mb_host_thread_rusage
   mb_host_present_sample
+  mb_host_present_stages
   mb_host_open_url
   mb_host_reveal_file
   mb_host_browser_login_open

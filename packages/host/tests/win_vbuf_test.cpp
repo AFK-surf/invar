@@ -4290,6 +4290,13 @@ int main(void) {
   CHECK(mb_render_present_opts(glass_scene, 3, 0.1, 0.1, 0.1, 0) == 1);
   CHECK(rw->shown_ok == 1 && mb_render_last_presented(0) == 1);
   CHECK(fake_sc0.present_full_calls == 1 && fake_sc0.present1_calls == 0);
+  // (its parts told once: submit, call and commit, none below 0; asked again, nothing)
+  {
+    double st[3] = {-1.0, -1.0, -1.0};
+    CHECK(mb_host_present_stages(st) == 1 && st[0] >= 0.0 && st[1] >= 0.0 && st[2] >= 0.0);
+    CHECK(mb_host_present_stages(st) == 0);
+    CHECK(mb_host_present_stages(NULL) == 0);
+  }
   int map_before = map_vbuf_calls;
   uint64_t serial_before = rw->ad_frame_serial;
   mb_host_render_dirty(112.0, 16.0, 8.0, 16.0);
@@ -4299,6 +4306,11 @@ int main(void) {
   CHECK(fake_sc0.present_full_calls == 1 && fake_sc0.present1_calls == 0);
   CHECK(dirty_told == 0 && dirty_whole == 0 && dirty_n == 0);
   CHECK(rw->ad_frame_serial == serial_before);
+  // (a frame let go as the one shown went through none of the parts: nothing told of it)
+  {
+    double st[3] = {-1.0, -1.0, -1.0};
+    CHECK(mb_host_present_stages(st) == 0 && st[0] == -1.0);
+  }
   // 10b. an embedded child's receipt asks the next frame presented (mb_render_present_unskipped_next): the identical
   //      frame presented and visible, once; the one after it skipped again.
   int shown_before = fake_sc0.present_full_calls + fake_sc0.present1_calls;
@@ -5017,6 +5029,223 @@ int main(void) {
     rw->present_drop_streak = 0;
     rw->present_backoff_until_ms = 0.0;
     mb_render_set_embed_mode(0);
+
+    // 23c1b. A held window's frame (must_present 1) on a desktop window of its own (not embedded): DO_NOT_WAIT too, so
+    //        a compositor slow to take it never holds the window's thread in Present (the window stays cloaked and
+    //        its frame is kept); presented again with zero submit() once the backoff is past, the compositor's beat
+    //        then owed (pace_must_flush) before the window is uncloaked. must_present 2 (present_now) still waits.
+    {
+      CHECK(embed_mode_render == 0);
+      cached_refresh_ms = 16.67;
+      cached_refresh_at_ms = GetTickCount64();
+      double st[3] = {-1.0, -1.0, -1.0};
+      int hw_wake0 = test_wake_after_calls;
+      int hw_calls0 = sc_res.present_full_calls + sc_res.present1_calls;
+      uint32_t hw_sub0 = submit_total_calls;
+      pace_owed = 0;
+      pace_must_flush = 0;
+      sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+      sc_res.persist_count = 10;
+      CHECK(mb_render_present_opts(inst, 4, 0.31, 0.41, 0.51, 1) == 0);
+      CHECK((sc_res.last_present_flags & DXGI_PRESENT_DO_NOT_WAIT) != 0 && sc_res.last_sync_interval == 1);
+      CHECK((sc_res.present_full_calls + sc_res.present1_calls) == hw_calls0 + 3);  // bounded, never blocking
+      CHECK(submit_total_calls == hw_sub0 + 1);
+      CHECK(mb_render_last_presented(0) == 0 && rw->present_pending == 1 && canvas_ok == 1 && rw->shown_ok == 1);
+      CHECK(rw->swap_needs_full == 1 && rw->present_drop_streak == 1);
+      CHECK(test_wake_after_calls == hw_wake0 + 1 && pace_owed == 0 && pace_must_flush == 0);
+      CHECK(mb_render_present_backed_off(0) == 1);
+      // (its parts told though it was refused: drawn, called, nothing committed)
+      CHECK(mb_host_present_stages(st) == 1 && st[0] >= 0.0 && st[1] >= 0.0 && st[2] == 0.0);
+      CHECK(mb_host_present_stages(st) == 0);
+      // Inside the backoff (streak 2): the same held frame waits for it (no submit, no Present, a wake at its end),
+      // never presented again at each beat; nothing of it told. A view placed meanwhile (its commit asked with the
+      // next frame presented, mb_render_commit_with_frame) is not committed by a frame refused.
+      sc_res.persist_count = 0;
+      mb_render_commit_with_frame();
+      CHECK(rw->commit_owed == 1);
+      int hw_commits0 = dcomp_commit_calls;
+      rw->present_drop_streak = 2;
+      rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
+      int hw_calls1 = sc_res.present_full_calls + sc_res.present1_calls;
+      int hw_wake1 = test_wake_after_calls;
+      CHECK(mb_render_present_opts(inst, 4, 0.31, 0.41, 0.51, 1) == 0);
+      CHECK((sc_res.present_full_calls + sc_res.present1_calls) == hw_calls1);
+      CHECK(submit_total_calls == hw_sub0 + 1);
+      CHECK(test_wake_after_calls == hw_wake1 + 1 && test_last_wake_ms > 1000.0);
+      CHECK(rw->present_pending == 1 && pace_owed == 0 && mb_render_present_backed_off(0) == 1);
+      CHECK(mb_render_present_backoff_rem_ms(0) > 1000.0);
+      CHECK(dcomp_commit_calls == hw_commits0 && rw->commit_owed == 1);
+      CHECK(mb_host_present_stages(st) == 0);
+      // The backoff past: the same held frame presented again at once, zero submit()/CopyResource, one DO_NOT_WAIT
+      // Present, the compositor's beat owed and flushed before the reveal; a commit owed meanwhile (a view placed, a
+      // window brought back from a trim) goes with it rather than drawing the frame again.
+      rw->present_backoff_until_ms = 0.0;
+      CHECK(mb_render_present_backoff_rem_ms(0) == 0.0);
+      CHECK(mb_render_present_opts(inst, 4, 0.31, 0.41, 0.51, 1) == 1);
+      CHECK(rw->commit_owed == 0 && mb_render_present_backed_off(0) == 0);
+      CHECK(dcomp_commit_calls == hw_commits0 + 1);  // (the view's commit with the frame, once)
+      CHECK(submit_total_calls == hw_sub0 + 1);
+      CHECK((sc_res.present_full_calls + sc_res.present1_calls) == hw_calls1 + 1);
+      CHECK((sc_res.last_present_flags & DXGI_PRESENT_DO_NOT_WAIT) != 0);
+      CHECK(mb_render_last_presented(0) == 1 && pace_owed == 1 && pace_must_flush == 1);
+      CHECK(rw->present_pending == 0 && rw->present_drop_streak == 0 && rw->swap_needs_full == 0 && canvas_ok == 1);
+      CHECK(mb_host_present_stages(st) == 1 && st[0] == 0.0 && st[1] >= 0.0 && st[2] >= 0.0);
+      // Nothing pending: an identical held frame is still drawn and presented, never let go as the one shown (16).
+      pace_owed = 0;
+      pace_must_flush = 0;
+      int hw_calls2 = sc_res.present_full_calls + sc_res.present1_calls;
+      CHECK(mb_render_present_opts(inst, 4, 0.31, 0.41, 0.51, 1) == 1);
+      CHECK(submit_total_calls == hw_sub0 + 2);
+      CHECK((sc_res.present_full_calls + sc_res.present1_calls) == hw_calls2 + 1);
+      CHECK(pace_must_flush == 1);
+      // must_present 2 (the app's present_now): presented waiting (flags 0), as before.
+      pace_owed = 0;
+      pace_must_flush = 0;
+      CHECK(mb_render_present_opts(inst, 4, 0.32, 0.42, 0.52, 2) == 1);
+      CHECK(sc_res.last_present_flags == 0 && pace_must_flush == 1);
+      // A held frame that changed, inside the backoff: no submit piled onto the device, no Present, a wake at its end
+      // (the window kept cloaked meanwhile); must_present 2 is never held so.
+      pace_owed = 0;
+      pace_must_flush = 0;
+      rw->present_drop_streak = 2;
+      rw->present_backoff_until_ms = win_now_qpc_ms() + 5000.0;
+      uint32_t hw_sub3 = submit_total_calls;
+      int hw_calls3 = sc_res.present_full_calls + sc_res.present1_calls;
+      int hw_wake3 = test_wake_after_calls;
+      CHECK(mb_render_present_opts(inst, 4, 0.34, 0.42, 0.52, 1) == 0);
+      CHECK(submit_total_calls == hw_sub3 && (sc_res.present_full_calls + sc_res.present1_calls) == hw_calls3);
+      CHECK(test_wake_after_calls == hw_wake3 + 1 && pace_owed == 0 && pace_must_flush == 0);
+      CHECK(mb_render_present_backed_off(0) == 1);
+      CHECK(mb_host_present_stages(st) == 0);
+      CHECK(mb_render_present_opts(inst, 4, 0.35, 0.42, 0.52, 2) == 1);
+      CHECK(submit_total_calls == hw_sub3 + 1 && sc_res.last_present_flags == 0);
+      win_present_retry_reset(rw);
+      // A present begun that never reaches the renderer (win_app.c mb_host_present): the frame before's parts gone.
+      CHECK(mb_render_present_opts(inst, 4, 0.33, 0.42, 0.52, 0) == 1);
+      mb_render_clear_present_stages();
+      CHECK(mb_host_present_stages(st) == 0);
+      pace_owed = 0;
+      pace_must_flush = 0;
+
+      // The host's side (win_reveal.h, as win_app.c mb_host_present, its loops and frames_round drive it), on the
+      // host's clock alone (`now`: virtual here): a held window's frame refused for the compositor being busy keeps
+      // the window cloaked, uses no fast retry and asks no frame; its deadline (`until`, the renderer's backoff read
+      // once as the present returns) holds it back from the rounds till a pass of the loop finds it met. So:
+      // - no round waits for the compositor's beat for it, even past its deadline within the round, settling, or an
+      //   animation asking its next frame (no DwmFlush), while a window beside it goes on;
+      // - an early wake (the renderer's, met) leaves it held and the loop's wait ends at the deadline, at once where
+      //   that is past; an embedded run's timer is kept for it, never killed;
+      // - met, its kept frame is asked, presented, the beat owed, the window uncloaked.
+      // A submit refused (Map(vbuf) out of memory) is no backoff: fast retried as before (16b).
+      {
+        int held = 1, w0r = 0, tshow = 0, wshown = 1, retries = 0, want = 0, sub = 0, pres = 0, deferred = 0;
+        double paced_at = -1.0, margin = 0.0, uncloak_at = -1.0, until = 0.0;
+        mb_win_cloak_fn cloak_ok = [](void *, int) -> int { return 1; };
+        win_present_retry_reset(rw);
+        sc_res.persist_hr = DXGI_ERROR_WAS_STILL_DRAWING;
+        sc_res.persist_count = 10;
+        int mp = mb_win_must_present(held, 0, w0r, tshow, wshown);
+        CHECK(mp == 1);
+        int ok = mb_render_present_opts(inst, 4, 0.36, 0.42, 0.52, mp);
+        int bo = !ok && mb_render_present_backed_off(0);
+        double rem = bo ? mb_render_present_backoff_rem_ms(0) : 0.0;
+        CHECK(ok == 0 && bo == 1 && rem >= 0.0);
+        double now = 5000.0;
+        mb_win_on_present_result_ex(mp, ok, bo, rem, mb_render_last_presented(0), 0, 0, 128.0, 128.0, now, &held,
+                                    &w0r, &sub, &pres, &retries, &want, &paced_at, &margin, &until);
+        CHECK(held == 1 && want == 0 && retries == 0 && paced_at < 0.0 && sub == 0);
+        CHECK(until > 0.0 && until == now + rem);
+        CHECK(pace_owed == 0 && pace_must_flush == 0);
+        // (a backoff already past as it is read still holds the window back for the rest of the round)
+        {
+          double u0 = 0.0;
+          int h0 = 1, r0 = 0, wa0 = 0, s0 = 0, p0 = 0, w00 = 0;
+          double pa0 = -1.0, m0 = 0.0;
+          mb_win_on_present_result_ex(1, 0, 1, 0.0, 0, 0, 0, 128.0, 128.0, 0.0, &h0, &w00, &s0, &p0, &r0, &wa0, &pa0,
+                                      &m0, &u0);
+          CHECK(u0 > 0.0 && wa0 == 0 && r0 == 0 && mb_win_present_held_back(1, u0) == 1);
+        }
+        // (the deadline as a longer backoff puts it, whatever the machine's speed)
+        until = now + 50.0;
+        // The round goes on, its clock past the deadline (a callback's time), the window's glass settling and an
+        // animation asking its next frame: still held back, no beat waited for it; a window beside it goes on.
+        rw->ad_settling = 1;
+        want = 1;
+        int hb = mb_win_present_held_back(mb_win_must_present(held, 0, w0r, tshow, wshown), until);
+        CHECK(hb == 1);
+        int wants0 = mb_win_window_wants_round(want, mb_win_should_step_adaptive(mb_render_adaptive_settling(0), 0), hb);
+        CHECK(wants0 == 0);
+        CHECK(mb_win_should_pace_skipped(1, 0, wants0) == 0);
+        CHECK(mb_win_window_wants_round(1, 0, mb_win_present_held_back(mb_win_must_present(0, 0, 0, 0, 1), 0.0)) == 1);
+        CHECK(pace_owed == 0 && pace_must_flush == 0 && held == 1);
+        // An early wake (the renderer's own, met: its frame asked) before the deadline: the pass keeps it standing;
+        // the round skips the window; the loop's wait is no later than the deadline.
+        double now1 = now + 1.0;
+        CHECK(mb_win_backoff_tick(now1, 1, 0, &until, &want, &deferred) == 1 && until == now + 50.0);
+        CHECK(mb_win_window_wants_round(want, 0, mb_win_present_held_back(1, until)) == 0);
+        double next_wake = -1.0;
+        if (until > 0.0 && (next_wake < 0.0 || until < next_wake)) next_wake = until;
+        CHECK(next_wake == until);
+        // (the clock read for the wait already past it: no wait, back to the pass at once)
+        double now2 = until + 0.5;
+        CHECK(next_wake - now2 <= 0.0);
+        // An embedded run: the deadline folded into the window's own (embed_deadlines) keeps the timer armed with no
+        // other wake, fence or message; without it the timer would be killed.
+        {
+          MbWinEmbedSched es;
+          mb_win_embed_sched_reset(&es);
+          int live[2] = {1, 1};
+          double paced[2] = {-1.0, until};
+          unsigned int delay = 0u;
+          CHECK(mb_win_embed_plan_timer_paced(&es, 0, now1, -1.0, paced, live, 2, 0, 16u, &delay) > 0 && delay > 0u);
+          double none[2] = {-1.0, -1.0};
+          CHECK(mb_win_embed_plan_timer_paced(&es, 0, now1, -1.0, none, live, 2, 0, 16u, &delay) < 0);
+        }
+        // Met at the next pass: cleared, its frame asked, no longer held back; drawn, presented with no submit, the
+        // beat owed and flushed before the reveal, the window uncloaked.
+        CHECK(mb_win_backoff_tick(now2, 1, 0, &until, &want, &deferred) == 0 && until == 0.0 && want == 1);
+        CHECK(mb_win_present_held_back(1, until) == 0 && mb_win_window_wants_round(want, 0, 0) == 1);
+        rw->ad_settling = 0;
+        rw->present_backoff_until_ms = 0.0;
+        sc_res.persist_count = 0;
+        fence_clear(rw);
+        uint32_t sm_sub = submit_total_calls;
+        want = 0;  // (draw_frame takes it)
+        mp = mb_win_must_present(held, 0, w0r, tshow, wshown);
+        CHECK(mp == 1);
+        ok = mb_render_present_opts(inst, 4, 0.36, 0.42, 0.52, mp);
+        bo = !ok && mb_render_present_backed_off(0);
+        CHECK(ok == 1 && bo == 0 && submit_total_calls == sm_sub);
+        mb_win_on_present_result_ex(mp, ok, bo, 0.0, mb_render_last_presented(0), 0, 0, 128.0, 128.0, now2, &held,
+                                    &w0r, &sub, &pres, &retries, &want, &paced_at, &margin, &until);
+        CHECK(held == 2 && want == 0 && retries == 0 && sub == 1 && until == 0.0);
+        CHECK(pace_owed == 1 && pace_must_flush == 1);
+        CHECK(mb_win_held_shown_step((void *)1, &held, 0, now2 + 20.0, &uncloak_at, &paced_at, &margin, cloak_ok) == 1);
+        CHECK(held == 0);
+        pace_owed = 0;
+        pace_must_flush = 0;
+        // A deadline of a window gone away: dropped, its frame deferred; of one that no longer must present: dropped.
+        until = 7000.0;
+        deferred = 0;
+        CHECK(mb_win_backoff_tick(6000.0, 1, 1, &until, &want, &deferred) == 0 && until == 0.0 && deferred == 1);
+        until = 7000.0;
+        CHECK(mb_win_backoff_tick(6000.0, 0, 0, &until, &want, &deferred) == 0 && until == 0.0);
+        // a submit refused: not a backoff, fast retried at once
+        held = 1;
+        retries = 0;
+        want = 0;
+        fail_map_vbuf_count = 1;
+        ok = mb_render_present_opts(inst, 4, 0.37, 0.42, 0.52, 1);
+        bo = !ok && mb_render_present_backed_off(0);
+        CHECK(ok == 0 && bo == 0);
+        mb_win_on_present_result_ex(1, ok, bo, 0.0, mb_render_last_presented(0), 0, 0, 128.0, 128.0, 5200.0, &held,
+                                    &w0r, &sub, &pres, &retries, &want, &paced_at, &margin, &until);
+        CHECK(held == 1 && want == 1 && retries == 1 && until == 0.0);
+        CHECK(mb_render_present_opts(inst, 4, 0.37, 0.42, 0.52, 1) == 1);
+        pace_owed = 0;
+        pace_must_flush = 0;
+      }
+    }
 
     // 23c2. Sustained saturation backoff spiral guard + real GetData == S_FALSE GPU-busy gate:
     //       1) Pure backoff curve: 16 -> 32 -> 64 -> 100ms cap.

@@ -338,6 +338,7 @@ elif [ "$CI_FAST" -eq 0 ]; then
     mb_host_display_hz
     mb_host_thread_rusage
     mb_host_present_sample
+    mb_host_present_stages
     mb_host_present_classes
     mb_host_recent
     mb_host_web_auth
