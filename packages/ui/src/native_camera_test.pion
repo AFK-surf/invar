@@ -1,0 +1,324 @@
+import "halt"
+import "hostapi"
+import "signals"
+import "view"
+
+// NativeView::camera: a live camera preview (@hostapi.view_open kind 6). A Tester's fake host opens none, as a host
+// without a camera, until the test says it has one (Tester::cameras_here); how each stands is then the test's to say
+// (Tester::set_camera), and what the app asks of it is in Tester::views.
+
+///|
+fn cam_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("native_camera_test: " + msg, loc="native_camera_test.pion")
+  }
+}
+
+///|
+fn cam_near(a : Double, b : Double) -> Bool {
+  let d = a - b
+  d < 1.0e-9 && d > -1.0e-9
+}
+
+///|
+fn cam_open(here : Bool, front : Bool, w : Double, h : Double) -> (Tester, NativeView) {
+  let held : Array[NativeView] = []
+  let on = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { on.get() }, fn(box : view::View) {
+      let v = NativeView::camera(front=front)
+      held.push(v)
+      native(box, v).width(w).height(h)
+    })
+  }, finish=false)
+  // (the fake host has a camera or not before the view opens)
+  t.cameras_here(here)
+  on.set(true)
+  t.frame()
+  (t, held[0])
+}
+
+///|
+/// The hole of `v` the last frame drew: its instance's (x, y, w, h) and the part of the picture it shows (u0, v0, du,
+/// dv).
+fn cam_hole(t : Tester, v : NativeView) -> Option[Array[Double]] {
+  let tex = (hostapi::view_tex_base + v.id()).to_double()
+  for a in t.drawn_instances() {
+    if a.length() > 20 && a[5] == 9.0 && a[20] == tex {
+      return Some([a[0], a[1], a[2], a[3], a[12], a[13], a[14], a[15]])
+    }
+  }
+  Option::None
+}
+
+///|
+fn cam_has(t : Tester, line : String) -> Bool {
+  t.views().contains(line)
+}
+
+///|
+/// What the fake host was asked, a line each (Tester::views) starting `prefix`.
+fn cam_lines(t : Tester, prefix : String) -> Array[String] {
+  let out : Array[String] = []
+  for l in t.views() {
+    if l.starts_with(prefix) {
+      out.push(l)
+    }
+  }
+  out
+}
+
+///|
+fn cam_said(xs : Array[String]) -> String {
+  xs.join(" | ")
+}
+
+///|
+fn cam_said_d(xs : Array[Double]) -> String {
+  let parts : Array[String] = []
+  for x in xs {
+    parts.push(x.to_string())
+  }
+  parts.join(" ")
+}
+
+test "camera: a host without one opens none, read as unsupported" {
+  let (t, v) = cam_open(false, true, 200.0, 200.0)
+  cam_check(!v.here(), "no camera view")
+  cam_check(v.camera_state() == CameraState::Unsupported, "unsupported")
+  cam_check(cam_has(t, "refused open 6 front"), "the host was asked and refused: \{cam_said(t.views())}")
+  // (nothing of it asked of the host, nor any hole drawn)
+  v.set_camera_front(false)
+  t.frame()
+  cam_check(cam_hole(t, v) is Option::None, "no hole")
+  cam_check(t.views().length() == 1, "only the refused open: \{cam_said(t.views())}")
+  v.close()
+  t.dispose()
+}
+
+test "camera: a view that is no camera's says unsupported and is never mirrored" {
+  let held : Array[NativeView] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let v = NativeView::page("<p>x</p>")
+    held.push(v)
+    native(root, v).width(100.0).height(100.0)
+  }, finish=false)
+  t.frame()
+  cam_check(held[0].here(), "page opened")
+  cam_check(held[0].camera_state() == CameraState::Unsupported, "a page is no camera")
+  cam_check(!held[0].camera_front(), "not front")
+  held[0].set_camera_front(true)
+  cam_check(!t.views().contains("control 1 30 1"), "no camera op sent to a page")
+  held[0].close()
+  t.dispose()
+}
+
+test "camera: every state its host says, front and back, mapped one to one" {
+  let (t, v) = cam_open(true, true, 200.0, 200.0)
+  cam_check(v.here(), "opened")
+  cam_check(cam_has(t, "open 1 6 5"), "kind 6, arg front: \{cam_said(t.views())}")
+  cam_check(v.camera_front(), "front by default")
+  cam_check(v.camera_state() == CameraState::Requesting, "asking first")
+  t.set_camera(v.id(), CameraState::Ready, natural=(1280.0, 720.0))
+  t.frame()
+  cam_check(v.camera_state() == CameraState::Ready, "ready")
+  cam_check(v.natural() == (1280.0, 720.0), "its size")
+  cam_check(v.shown(), "a frame shown")
+  t.set_camera(v.id(), CameraState::Denied)
+  t.frame()
+  cam_check(v.camera_state() == CameraState::Denied, "denied")
+  cam_check(v.state() == hostapi::view_camera_denied, "-5")
+  t.set_camera(v.id(), CameraState::Unavailable)
+  t.frame()
+  cam_check(v.camera_state() == CameraState::Unavailable, "unavailable")
+  cam_check(v.state() == hostapi::view_camera_unavailable, "-6")
+  t.set_camera(v.id(), CameraState::Requesting)
+  t.frame()
+  cam_check(v.camera_state() == CameraState::Requesting, "asking again")
+  v.close()
+  t.dispose()
+  let (t2, back) = cam_open(true, false, 200.0, 200.0)
+  cam_check(cam_has(t2, "open 1 6 4"), "arg back: \{cam_said(t2.views())}")
+  cam_check(!back.camera_front(), "back")
+  back.close()
+  t2.dispose()
+}
+
+test "camera: states map from the host's codes" {
+  cam_check(camera_state_of(0) == CameraState::Requesting, "0")
+  cam_check(camera_state_of(2) == CameraState::Requesting, "2")
+  cam_check(camera_state_of(1) == CameraState::Ready, "1")
+  cam_check(camera_state_of(-5) == CameraState::Denied, "-5")
+  cam_check(camera_state_of(-6) == CameraState::Unavailable, "-6")
+  for code in [-1, -2, -3, -4, -7] {
+    cam_check(camera_state_of(code) == CameraState::Unavailable, "other failure \{code}")
+  }
+}
+
+test "camera: turned to the other camera, the host told once, asking again" {
+  let (t, v) = cam_open(true, true, 200.0, 200.0)
+  t.set_camera(v.id(), CameraState::Ready)
+  t.frame()
+  cam_check(v.camera_state() == CameraState::Ready, "ready")
+  v.set_camera_front(false)
+  cam_check(!v.camera_front(), "back now")
+  cam_check(v.camera_state() == CameraState::Requesting, "asking for the back camera at once")
+  let turns = cam_lines(t, "control 1 30 ")
+  cam_check(turns.length() == 1 && turns[0].starts_with("control 1 30 0"), "told once, to the back: \{cam_said(turns)}")
+  // (the same again: nothing)
+  v.set_camera_front(false)
+  cam_check(cam_lines(t, "control 1 30 ").length() == 1, "not told again")
+  t.set_camera(v.id(), CameraState::Ready, natural=(640.0, 480.0))
+  t.frame()
+  cam_check(v.camera_state() == CameraState::Ready && v.natural() == (640.0, 480.0), "the back camera shows")
+  v.set_camera_front(true)
+  let turns = cam_lines(t, "control 1 30 ")
+  cam_check(turns.length() == 2 && turns[1].starts_with("control 1 30 1"), "to the front: \{cam_said(turns)}")
+  cam_check(v.camera_state() == CameraState::Requesting, "asking again")
+  v.close()
+  t.dispose()
+}
+
+test "camera: closed, the host lets it go once and nothing more is asked of it" {
+  let (t, v) = cam_open(true, true, 200.0, 200.0)
+  t.set_camera(v.id(), CameraState::Ready)
+  t.frame()
+  v.close()
+  v.close()
+  cam_check(cam_lines(t, "close 1").length() == 1, "closed once: \{cam_said(t.views())}")
+  let before = t.views().length()
+  v.set_camera_front(false)
+  v.grab_frame(0.0)
+  t.frame()
+  cam_check(t.views().length() == before, "nothing asked of a closed camera: \{cam_said(t.views())}")
+  cam_check(cam_hole(t, v) is Option::None, "no hole once closed")
+  t.dispose()
+}
+
+test "camera: a grab asks the host for the frame shown (op 21)" {
+  let (t, v) = cam_open(true, true, 200.0, 200.0)
+  t.set_camera(v.id(), CameraState::Ready)
+  t.frame()
+  v.grab_frame(0.0)
+  cam_check(v.grabbing(), "grabbing")
+  cam_check(cam_lines(t, "control 1 21 ").length() == 1, "asked: \{cam_said(t.views())}")
+  v.give_up_grab()
+  v.close()
+  t.dispose()
+}
+
+test "camera: its picture covers its rect, centred, the front one mirrored in the picture sampled" {
+  // a 16:9 picture in a square: its middle 9/16 across, the whole of it down
+  let (t, v) = cam_open(true, true, 200.0, 200.0)
+  t.set_camera(v.id(), CameraState::Ready, natural=(1280.0, 720.0))
+  t.frame()
+  let h = cam_hole(t, v).unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+  cam_check(h[2] == 200.0 && h[3] == 200.0, "the hole is the node, never the picture's own shape: \{cam_said_d(h)}")
+  let su = 720.0 / 1280.0
+  cam_check(cam_near(h[4], 1.0 - (1.0 - su) * 0.5) && cam_near(h[6], -su), "front: mirrored, u right to left: \{cam_said_d(h)}")
+  cam_check(cam_near(h[5], 0.0) && cam_near(h[7], 1.0), "all of it down: \{cam_said_d(h)}")
+  // turned to the back camera: the same part, not mirrored
+  v.set_camera_front(false)
+  t.set_camera(v.id(), CameraState::Ready, natural=(1280.0, 720.0))
+  t.frame()
+  let b = cam_hole(t, v).unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+  cam_check(cam_near(b[4], (1.0 - su) * 0.5) && cam_near(b[6], su), "back: not mirrored: \{cam_said_d(b)}")
+  v.close()
+  t.dispose()
+  // a 4:3 picture in a 16:9 rect: all of it across, its middle down
+  let (t2, w) = cam_open(true, false, 320.0, 180.0)
+  t2.set_camera(w.id(), CameraState::Ready, natural=(640.0, 480.0))
+  t2.frame()
+  let c = cam_hole(t2, w).unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+  let sv = (640.0 / 480.0) / (320.0 / 180.0)
+  cam_check(cam_near(c[4], 0.0) && cam_near(c[6], 1.0), "across: all: \{cam_said_d(c)}")
+  cam_check(cam_near(c[5], (1.0 - sv) * 0.5) && cam_near(c[7], sv), "down: its middle: \{cam_said_d(c)}")
+  w.close()
+  t2.dispose()
+}
+
+test "camera: cover maths, clipped parts and a picture not known yet" {
+  // not known yet: the part as it is, mirrored alone
+  cam_check(camera_cover_uv(0.0, 0.0, 1.0, 1.0, 100.0, 100.0, 0.0, 0.0, false) == (0.0, 0.0, 1.0, 1.0), "unknown")
+  let (u0, v0, du, dv) = camera_cover_uv(0.0, 0.0, 1.0, 1.0, 100.0, 100.0, 0.0, 0.0, true)
+  cam_check(u0 == 1.0 && v0 == 0.0 && du == -1.0 && dv == 1.0, "unknown, mirrored")
+  // the same proportions: the whole picture
+  cam_check(camera_cover_uv(0.0, 0.0, 1.0, 1.0, 160.0, 90.0, 1920.0, 1080.0, false) == (0.0, 0.0, 1.0, 1.0), "same")
+  // the right half of a square showing a 2:1 picture: its middle half across, the right half of that
+  let (u0, _, du, _) = camera_cover_uv(0.5, 0.0, 0.5, 1.0, 100.0, 100.0, 200.0, 100.0, false)
+  cam_check(cam_near(u0, 0.5) && cam_near(du, 0.25), "clipped right half: \{u0} \{du}")
+  // mirrored, that right half shows the picture's left of the middle, running leftwards
+  let (u0, _, du, _) = camera_cover_uv(0.5, 0.0, 0.5, 1.0, 100.0, 100.0, 200.0, 100.0, true)
+  cam_check(cam_near(u0, 0.5) && cam_near(du, -0.25), "clipped right half mirrored: \{u0} \{du}")
+  // a portrait rect over a landscape picture: never stretched (its shown part as wide over tall as the rect)
+  let (_, _, du, dv) = camera_cover_uv(0.0, 0.0, 1.0, 1.0, 90.0, 160.0, 1280.0, 720.0, false)
+  cam_check(cam_near((du * 1280.0) / (dv * 720.0), 90.0 / 160.0), "proportions kept: \{du} \{dv}")
+}
+
+///|
+/// Frames as an idle host has them until one draws nothing (a camera still being asked for draws each).
+fn cam_settle(t : Tester) -> Unit {
+  let mut n = 0
+  while n < 100 && t.frame_as_host() {
+    n = n + 1
+  }
+  cam_check(n < 100, "never idle: " + t.idle_said().unwrap_or("-"))
+}
+
+test "camera: an idle tree reading none of its state draws its picture's part again as it sizes and turns" {
+  // (the tree holds only native(box, v): nothing reads camera_state or natural, so only the view's own word draws it)
+  let (t, v) = cam_open(true, true, 200.0, 200.0)
+  t.set_camera(v.id(), CameraState::Ready, natural=(1280.0, 720.0))
+  cam_settle(t)
+  let su = 720.0 / 1280.0
+  let h = cam_hole(t, v).unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+  cam_check(cam_near(h[4], 1.0 - (1.0 - su) * 0.5) && cam_near(h[6], -su) && cam_near(h[7], 1.0), "front, landscape: \{cam_said_d(h)}")
+  cam_check(!t.frame_as_host(), "idle once it shows")
+  // its picture turned upright (the device turned): drawn again, all of it across, its middle down
+  t.set_camera(v.id(), CameraState::Ready, natural=(720.0, 1280.0))
+  cam_check(t.frame_as_host(), "drawn again as its size changes")
+  let p = cam_hole(t, v).unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+  cam_check(cam_near(p[4], 1.0) && cam_near(p[6], -1.0) && cam_near(p[5], (1.0 - su) * 0.5) && cam_near(p[7], su), "front, upright: \{cam_said_d(p)}")
+  cam_settle(t)
+  // turned to the back camera: unmirrored from the frame it turns on, and as it shows
+  v.set_camera_front(false)
+  cam_check(t.frame_as_host(), "drawn again as it turns")
+  let r = cam_hole(t, v).unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+  cam_check(r[6] > 0.0, "back while asked for: not mirrored: \{cam_said_d(r)}")
+  t.set_camera(v.id(), CameraState::Ready, natural=(720.0, 1280.0))
+  cam_settle(t)
+  let b = cam_hole(t, v).unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+  cam_check(cam_near(b[4], 0.0) && cam_near(b[6], 1.0) && cam_near(b[5], (1.0 - su) * 0.5) && cam_near(b[7], su), "back, upright: \{cam_said_d(b)}")
+  v.close()
+  t.dispose()
+}
+
+test "camera: closed, it reads as gone at once: unavailable, no size, nothing shown" {
+  let (t, v) = cam_open(true, true, 200.0, 200.0)
+  t.set_camera(v.id(), CameraState::Ready, natural=(1280.0, 720.0))
+  t.frame()
+  cam_check(v.camera_state() == CameraState::Ready && v.natural() == (1280.0, 720.0) && v.shown(), "showing")
+  v.close()
+  cam_check(v.camera_state() == CameraState::Unavailable, "unavailable once closed")
+  cam_check(v.natural() == (0.0, 0.0) && !v.shown() && !v.buffering(), "no size, nothing shown")
+  t.dispose()
+}
+
+test "camera: mirrored as the camera it got faces, where its host says, not as asked" {
+  // the back asked, a front camera got: mirrored
+  let (t, v) = cam_open(true, false, 200.0, 200.0)
+  t.set_camera(v.id(), CameraState::Ready, natural=(1280.0, 720.0), mirrored=true)
+  t.frame()
+  let su = 720.0 / 1280.0
+  let h = cam_hole(t, v).unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+  cam_check(cam_near(h[4], 1.0 - (1.0 - su) * 0.5) && cam_near(h[6], -su), "mirrored: \{cam_said_d(h)}")
+  cam_check(!v.camera_front() && !v.buffering(), "still the back asked; a camera never buffering")
+  // the front asked, a back camera got: not mirrored
+  v.set_camera_front(true)
+  t.set_camera(v.id(), CameraState::Ready, natural=(1280.0, 720.0), mirrored=false)
+  t.frame()
+  let b = cam_hole(t, v).unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+  cam_check(cam_near(b[4], (1.0 - su) * 0.5) && cam_near(b[6], su), "not mirrored: \{cam_said_d(b)}")
+  v.close()
+  t.dispose()
+}

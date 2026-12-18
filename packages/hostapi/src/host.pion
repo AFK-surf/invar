@@ -3158,10 +3158,34 @@ pub fn view_tell(id : Int, what : Int, text : String) -> Unit {
 /// with a line break and a JSON object of its settings: `partition` (its cookies, storage and cache kept with the
 /// browsers of the same partition alone, none of another's: @hostapi.browser_drop_partition; a host that cannot keep
 /// it apart opens none), `leave_zones` (host names, lower case: its main frame going to one of them or to a name under
-/// one, by a link, a script or a redirect, is not followed but said as a link left by). Hidden until placed. 0 when
-/// this host has no such view.
+/// one, by a link, a script or a redirect, is not followed but said as a link left by); 6 a live camera preview
+/// (`view_kind_camera`), `arg` "front" or "back" (view_camera_arg; anything else refused: 0), the front one mirrored
+/// as a selfie is, its picture as a video's is (a hole, a picture where something samples it, `view_control` 21 its
+/// frame grabbed as a PNG, mirrored as shown), its own size kept: shown covering its rect, centred, never stretched.
+/// It stands (`view_info`) 0 asking for the camera, 1 showing it (`out` [3] [4] its size, [6] 1; [7] 1 where its
+/// picture is mirrored, -1 where not, as the camera it got faces, which may not be the one asked for; 0 unknown: as
+/// asked), `view_camera_denied` refused, `view_camera_unavailable` none to be had; `view_control` 30 turns it to the
+/// other camera (`view_op_camera_front`), asking again from 0. The browser alone has one now: every other host opens
+/// none (0). Hidden until placed. 0 when this host has no such view.
 pub fn view_open(kind : Int, arg : String) -> Int {
   (current.v.view_open)(kind, arg)
+}
+
+///|
+/// A camera view's `view_open` arg: "front" or "back".
+pub fn view_camera_arg(front : Bool) -> String {
+  if front { "front" } else { "back" }
+}
+
+///|
+/// Which camera a camera view's `view_open` arg asks for: Some(true) the front one, Some(false) the back one, None
+/// refused (anything but "front" or "back", as each host reads it).
+pub fn view_camera_facing(arg : String) -> Option[Bool] {
+  match arg {
+    "front" => Some(true)
+    "back" => Some(false)
+    _ => Option::None
+  }
 }
 
 ///|
@@ -3191,14 +3215,16 @@ pub fn view_close(id : Int) -> Unit {
 ///|
 /// A player told: `op` 1 play, 2 pause, 3 to `value` ms (the frame there, exactly), 4 at `value` times its speed, 11
 /// to about `value` ms at once (the nearest key frame: nothing before it decoded); a site: 5 back, 6 forward, 7
-/// reload, 8 laid out at its rect over `value` and drawn at `value` times (a viewport's own size shown smaller).
+/// reload, 8 laid out at its rect over `value` and drawn at `value` times (a viewport's own size shown smaller); a
+/// camera: 30 to its front camera where `value` > 0, else its back one (`view_op_camera_front`), 21 its frame grabbed.
 pub fn view_control(id : Int, op : Int, value : Double) -> Unit {
   (current.v.view_control)(id, op, value)
 }
 
 ///|
 /// How the view stands: -1 failed, -2 a player's format unsupported, -3 its file not parseable, -4 unsupported or
-/// damaged, 0 opening, 1 ready, 2 all file bytes delivered but still waiting for its first frame.
+/// damaged, -5 a camera refused (`view_camera_denied`), -6 no camera to be had (`view_camera_unavailable`), 0 opening
+/// (a camera: asking for it), 1 ready, 2 all file bytes delivered but still waiting for its first frame.
 /// `out` (10): its length in ms (-1 not known), where it is (ms), playing (1; and while it seeks within what it has, if
 /// it is to play), the picture's own width and height (pixels), the bytes it has been given, whether a frame has been
 /// drawn (a page: loaded), buffering (1: to play and waiting on bytes still to come through the app, not a seek

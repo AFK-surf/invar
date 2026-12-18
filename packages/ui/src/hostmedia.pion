@@ -153,6 +153,47 @@ pub fn Tester::set_player(self : Tester, view : Int, duration? : Double, positio
 }
 
 ///|
+/// Whether the fake host opens camera views (NativeView::camera) from now on: none at first, as a host without a
+/// camera (`Unsupported`); one opened is asking for the camera (`Requesting`) until `set_camera` says otherwise.
+pub fn Tester::cameras_here(self : Tester, on : Bool) -> Unit {
+  self.fake.cameras_here = on
+}
+
+///|
+/// Camera view `view` as its host would have it stand from the next frame (NativeView::camera_state, natural): `Ready`
+/// showing a picture of `natural` (1280 × 720 by default), `Denied` refused, `Unavailable` none to be had,
+/// `Requesting` asking again (`Unsupported`, a view's state no host gives, read as `Unavailable`); `mirrored` as the
+/// camera got faces where the host says (a browser giving another than the one asked for), else as asked. The first
+/// answer other than `Requesting` also ends the app's wait for the view to open (Tester::finish), as a host's does.
+pub fn Tester::set_camera(self : Tester, view : Int, state : CameraState, natural? : (Double, Double), mirrored? : Bool) -> Unit {
+  let (w, h) = natural.unwrap_or((1280.0, 720.0))
+  let at = FixedArray::make(10, 0.0)
+  let code = match state {
+    CameraState::Requesting => 0
+    CameraState::Ready => 1
+    CameraState::Denied => hostapi::view_camera_denied
+    CameraState::Unavailable => hostapi::view_camera_unavailable
+    CameraState::Unsupported => -1
+  }
+  if code == 1 {
+    at[3] = w
+    at[4] = h
+    at[6] = 1.0
+    at[7] = match mirrored {
+      Some(true) => 1.0
+      Some(false) => -1.0
+      None => 0.0
+    }
+  }
+  self.fake.view_infos.set(view, (code, at))
+  if code != 0 && !self.fake.view_ready.contains(view) {
+    self.finish(2, view, ok=code == 1)
+  } else {
+    on_outside(outside_stood, view, 0)
+  }
+}
+
+///|
 /// A file's kind by its name, as a system says what is shared (its type).
 fn mime_of(name : String) -> String {
   let lower = utf16::to_lower(name)

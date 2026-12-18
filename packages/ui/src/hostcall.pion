@@ -97,6 +97,8 @@ pub struct FakeHost {
   priv view_ready : collections::OrderedMap[Int, Int]
   priv mut view_reads : Int
   priv auto_finish : Bool
+  // whether it opens camera views (kind 6): none, as a host without one, until the test says (Tester::cameras_here)
+  priv mut cameras_here : Bool
   priv finished : Array[(Int, Int)]
   priv site : Array[String]
   priv mut cursor : Int
@@ -1597,6 +1599,7 @@ fn view_kind_name(kind : Int, arg : String) -> String {
     2 => "web"
     3 => "site"
     5 => "browser"
+    6 => "camera"
     _ => "kind \{kind}"
   }
 }
