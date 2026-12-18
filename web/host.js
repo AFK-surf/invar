@@ -12221,7 +12221,8 @@ void main() {
       // over the page's own ground, under the canvas (both positioned: the body's ground would cover a layer below 0)
       viewLayer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:0';
       doc.body.insertBefore(viewLayer, doc.body.firstChild);
-      canvas.style.zIndex = '1';
+      const cv = canvas || doc.getElementById('c');
+      if (cv && cv.style) cv.style.zIndex = '1';
     }
     return viewLayer;
   }
@@ -12304,6 +12305,8 @@ void main() {
   let coverBoxes = [];
   const siteTakes = (v) => v.kind === 3 && v.seen && v.touch !== 'through';
   const placeSitePresses = () => {
+    // (before H.run there is no canvas nor input to route yet: H.run places them once it has both)
+    if (!canvas || !takePresses) return;
     const sites = [...views.values()].filter((v) => (v.wid || 0) === winActive && siteTakes(v));
     canvas.style.pointerEvents = sites.length ? 'none' : '';
     if (sites.length && !under) {
@@ -18938,6 +18941,7 @@ void main() {
   H.run = (title, frame, pointer, wheel, key, text) => {
     document.title = title;
     canvas = document.getElementById('c');
+    if (viewLayer && canvas && canvas.style) canvas.style.zIndex = '1';
     ta = document.getElementById('ime');
     if (ta && ta.style) {
       ta.style.whiteSpace = 'pre';
@@ -18989,6 +18993,7 @@ void main() {
       }
     }
     setupInput();
+    if (views.size) placeSitePresses();
     setupPage();
     // (the page's window, 0: what it keeps is put here as another's frame or input is handled, winUse)
     wins[0] = { wid: 0, win: window, closed: false, closing: false, wake: wakes0, texs: new Map(), under: null,
@@ -19695,6 +19700,7 @@ void main() {
       canvas = replaceCanvasNode(canvas, doc);
       if (wins[0]) wins[0].canvas = canvas;
     }
+    if (viewLayer && canvas && canvas.style) canvas.style.zIndex = '1';
     canvasContextAcquired = false;
     canvasConfigured = false;
     cssW = w;
@@ -19718,6 +19724,7 @@ void main() {
   H.renderInitAsync = async (w, h, scale) => {
     rendering = true;
     canvas = document.getElementById('c');
+    if (viewLayer && canvas && canvas.style) canvas.style.zIndex = '1';
     cssW = w;
     cssH = h;
     if (dpr !== scale) clearGlyphAhead();
