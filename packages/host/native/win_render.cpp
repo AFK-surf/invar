@@ -3579,15 +3579,16 @@ static int shader_compile_workers(int needed) {
   SYSTEM_INFO si;
   GetSystemInfo(&si);
   int w = (int)si.dwNumberOfProcessors;
-  if (w > 4) w = 4;
+  if (w > 16) w = 16;
   if (w > needed) w = needed;
   return w < 1 ? 1 : w;
 }
 
 // Compile a batch of independent shaders: fast sequential lookup when all hit the baked table
-// (zero thread overhead), or parallel D3DCompile across up to 4 CPU cores on cold misses.
+// (zero thread overhead), or parallel D3DCompile across up to 16 CPU cores on cold misses, taken in the order given
+// (heaviest first: the longest compile starts at once, the light ones fill the cores' tails).
 static void compile_batch(const ShaderSpec *specs, ID3DBlob **out, int n) {
-  enum { MAX_BATCH = 16 };
+  enum { MAX_BATCH = 32 };
   bool ignore_baked = shader_ignore_baked_env();
   for (int off = 0; off < n; off += MAX_BATCH) {
     int count = n - off;
@@ -3605,7 +3606,7 @@ static void compile_batch(const ShaderSpec *specs, ID3DBlob **out, int n) {
     InitOnceExecuteOnce(&shader_dir_once, shader_dir_find, NULL, NULL);
     int workers = shader_compile_workers(missing);
     ShaderBatch batch = {specs + off, keys, out + off, count, 0};
-    HANDLE helpers[3];
+    HANDLE helpers[15];
     int spawned = 0;
     for (int w = 1; w < workers; w++) {
       HANDLE h = CreateThread(NULL, 0, compile_batch_worker, &batch, 0, NULL);
@@ -5028,7 +5029,8 @@ int mb_render_views_retrying(int wid) {
 // kind's branch alone and a pixel of it is shaded with the registers that branch needs, not the most any kind's does
 // (as Metal's: apple_render.m kind_pipe says what it saved there), what it draws the same to the byte. Compiled after
 // the rest, on a thread of their own (kinds_thread), the device's own to make them on: until they are, the one for
-// any kind draws every kind, the same pixels.
+// any kind draws every kind, the same pixels. Compiled cold (INVAR_IGNORE_BAKED: baking them), they join the rest in
+// one pool instead (make_pipeline), so no batch waits on another's slowest shader.
 #define MB_KIND_LIQUID_SINGLE 13
 #define MB_KIND_LIQUID_REG 14
 #define MB_KIND_LIQUID_CLEAR 15
@@ -5055,6 +5057,18 @@ static int liquid_single_kind(const float *f, int32_t start, int32_t end) {
 static ID3D11PixelShader *kps[MB_KINDS];
 static HANDLE kinds_thread;
 static volatile LONG kinds_ready;
+// The kinds with a pixel shader of their own, heaviest to compile first (the liquid ones and kind 6, then images'
+// Catmull-Rom resampler, the light ones last): the order a pool of workers takes them in finishes soonest.
+enum { KIND_PS_N = 14 };
+static const int kind_ps_order[KIND_PS_N] = {6, MB_KIND_LIQUID_SINGLE, MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR, 5, 8, 4,
+                                             11, 10, 7, 3, 2, 1, 0};
+static void kind_ps_defines(char (*ones)[8], D3D_SHADER_MACRO (*defines)[2]) {
+  for (int i = 0; i < KIND_PS_N; i++) {
+    snprintf(ones[i], sizeof ones[i], "%d", kind_ps_order[i]);
+    defines[i][0] = {"ONE_KIND", ones[i]};
+    defines[i][1] = {NULL, NULL};
+  }
+}
 
 struct KindsBatch {
   ID3D11Device *dev;
@@ -5088,19 +5102,16 @@ static DWORD WINAPI make_kinds_worker(void *arg) {
 
 static DWORD WINAPI make_kinds(void *arg) {
   ID3D11Device *d = (ID3D11Device *)arg;
-  // Compile kind 4 (images, Catmull-Rom resampler) first and publish each shader as soon as it is ready.
-  static const int order[] = {4, 0, 1, 2, 3, 5, 6, 7, 8, 10, 11, MB_KIND_LIQUID_SINGLE, MB_KIND_LIQUID_REG, MB_KIND_LIQUID_CLEAR};
-  enum { N = (int)(sizeof order / sizeof order[0]) };
+  // Heaviest first, each shader published as soon as it is ready.
+  enum { N = KIND_PS_N };
   char ones[N][8];
   D3D_SHADER_MACRO defines[N][2];
   UINT64 keys[N];
+  kind_ps_defines(ones, defines);
   bool ignore_baked = shader_ignore_baked_env();
   int missing = 0;
   for (int i = 0; i < N; i++) {
-    int k = order[i];
-    snprintf(ones[i], sizeof ones[i], "%d", k);
-    defines[i][0] = {"ONE_KIND", ones[i]};
-    defines[i][1] = {NULL, NULL};
+    int k = kind_ps_order[i];
     keys[i] = shader_key("fmain", "ps_4_0", shader_src, defines[i]);
     if (!has_own_ps(k)) continue;
     ID3DBlob *blob = ignore_baked ? NULL : shader_from_baked(keys[i]);
@@ -5113,8 +5124,8 @@ static DWORD WINAPI make_kinds(void *arg) {
   if (missing > 0) {
     InitOnceExecuteOnce(&shader_dir_once, shader_dir_find, NULL, NULL);
     int workers = shader_compile_workers(missing);
-    KindsBatch batch = {d, order, keys, defines, N, 0};
-    HANDLE helpers[3];
+    KindsBatch batch = {d, kind_ps_order, keys, defines, N, 0};
+    HANDLE helpers[15];
     int spawned = 0;
     for (int w = 1; w < workers; w++) {
       HANDLE h = CreateThread(NULL, 0, make_kinds_worker, &batch, 0, NULL);
@@ -5265,13 +5276,56 @@ static bool make_pipeline(void) {
       {"frect", "ps_4_0", rect_src, NULL},
   };
   ID3DBlob *blobs[12] = {};
-  compile_batch(specs, blobs, 12);
+  // The kinds' own pixel shaders (kind_ps_order's), when compiled here; their defines live through compile_batch.
+  ID3DBlob *kind_blobs[KIND_PS_N] = {};
+  char kind_ones[KIND_PS_N][8];
+  D3D_SHADER_MACRO kind_defines[KIND_PS_N][2];
+  // Cold (INVAR_IGNORE_BAKED, as baking them is): all 26 in one pool, heaviest first, so no batch waits on another's
+  // slowest shader and every core stays busy to the end. Otherwise the 12 here (all baked: no thread at all) and the
+  // kinds after, on kinds_thread.
+  bool cold = shader_ignore_baked_env();
+  if (cold) {
+    // < 12: specs[i]; else kind_ps_order[i - 12]'s
+    static const signed char cold_order[12 + KIND_PS_N] = {
+        1, 12 + 0, 12 + 1, 12 + 2, 12 + 3,   // fmain, kinds 6 and the three liquid ones
+        2, 9, 12 + 4, 12 + 5, 12 + 6, 0,     // fflat, fveil, kinds 5, 8, 4, vmain
+        12 + 7, 12 + 8, 12 + 9, 12 + 10,     // kinds 11, 10, 7, 3
+        12 + 11, 12 + 12, 12 + 13,           // kinds 2, 1, 0
+        4, 5, 6, 7, 8, 3, 10, 11,            // fpost, fedge, fprog, fad, fad_peak, vpost, funder, frect
+    };
+    enum { ALL = 12 + KIND_PS_N };
+    kind_ps_defines(kind_ones, kind_defines);
+    ShaderSpec all_specs[ALL];
+    ID3DBlob *all_blobs[ALL] = {};
+    for (int j = 0; j < ALL; j++) {
+      int s = cold_order[j];
+      if (s < 12) {
+        all_specs[j] = specs[s];
+      } else {
+        ShaderSpec ks = {"fmain", "ps_4_0", shader_src, kind_defines[s - 12]};
+        all_specs[j] = ks;
+      }
+    }
+    compile_batch(all_specs, all_blobs, ALL);
+    for (int j = 0; j < ALL; j++) {
+      int s = cold_order[j];
+      if (s < 12)
+        blobs[s] = all_blobs[j];
+      else
+        kind_blobs[s - 12] = all_blobs[j];
+    }
+  } else {
+    compile_batch(specs, blobs, 12);
+  }
   ID3DBlob *vcode = blobs[0], *pcode = blobs[1], *fcode = blobs[2];
   if (!vcode || !pcode || !fcode) {
     fprintf(stderr, "win_render: core shader compile failed (vmain=%p fmain=%p fflat=%p)\n",
             (void *)vcode, (void *)pcode, (void *)fcode);
     for (int i = 0; i < 12; i++) {
       if (blobs[i]) blobs[i]->Release();
+    }
+    for (int i = 0; i < KIND_PS_N; i++) {
+      if (kind_blobs[i]) kind_blobs[i]->Release();
     }
     return false;
   }
@@ -5297,8 +5351,16 @@ static bool make_pipeline(void) {
     for (int i = 3; i < 12; i++) {
       if (blobs[i]) blobs[i]->Release();
     }
+    for (int i = 0; i < KIND_PS_N; i++) {
+      if (kind_blobs[i]) kind_blobs[i]->Release();
+    }
     release_pipeline();
     return false;
+  }
+  // (each blob let go of as it is published: none left for a later failure to leak)
+  for (int i = 0; i < KIND_PS_N; i++) {
+    publish_kind_blob(dev, kind_ps_order[i], kind_blobs[i]);
+    kind_blobs[i] = NULL;
   }
   ID3DBlob *pv = blobs[3], *pp = blobs[4];
   ID3DBlob *ep = blobs[5];
@@ -5464,7 +5526,10 @@ static bool make_pipeline(void) {
     release_pipeline();
     return false;
   }
-  kinds_thread = CreateThread(NULL, 0, make_kinds, dev, 0, NULL);
+  if (cold)
+    InterlockedExchange(&kinds_ready, 1);
+  else
+    kinds_thread = CreateThread(NULL, 0, make_kinds, dev, 0, NULL);
   return true;
 }
 
