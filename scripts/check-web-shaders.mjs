@@ -4303,10 +4303,13 @@ async function runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeo
     ...(process.platform === 'darwin' && process.env.INVAR_SWIFTSHADER !== '1'
       ? ['--use-angle=metal']
       : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
+    // Containers often have a tiny /dev/shm, and background networking can stall startup before the page request.
+    ...(process.platform === 'linux' ? ['--disable-dev-shm-usage'] : []),
     '--enable-webgl',
     '--ignore-gpu-blocklist',
     '--no-first-run',
     '--no-default-browser-check',
+    '--disable-background-networking',
     `--user-data-dir=${userDataDir}`,
     url,
   ];

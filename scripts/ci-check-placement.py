@@ -600,7 +600,7 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
         ("web-fail-stop", "scripts/test-web-fail-stop.mjs", "  linux-static-js-java:\n", "linux-static-js-java"),
         ("linux-host", 'bash scripts/check-linux-host.sh "$', linux_marker, "linux-x86_64"),
         ("apple-native", 'bash scripts/check-ios-host.sh "$', "  macos-arm64:\n", "macos-arm64"),
-        ("web-shaders", "node scripts/check-web-shaders.mjs &", "  linux-web-android:\n", "linux-web-android"),
+        ("web-shaders", "node scripts/check-web-shaders.mjs &&", "  linux-web-android:\n", "linux-web-android"),
     ]
     for check_name, needle, target_marker, target_job in misplace_specs:
         match_lines = [l for l in ci_text.splitlines() if needle in l and not l.lstrip().startswith("#")]

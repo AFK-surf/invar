@@ -3800,35 +3800,43 @@ jobs:
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; echo "web-js ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-js (${SECONDS}s, rc=$rc)"' EXIT
               PIDS=()
-              WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs & PIDS+=($!)
-              node scripts/test-wasm-delta.mjs & PIDS+=($!)
-              node scripts/test-web-shaders-retry.mjs & PIDS+=($!)
-              node scripts/test-a11y-bridge.mjs & PIDS+=($!)
-              node scripts/test-host-ime.mjs & PIDS+=($!)
-              node scripts/test-host-shape.mjs & PIDS+=($!)
-              node scripts/test-host-web-perf.mjs & PIDS+=($!)
-              node scripts/test-host-raw-premul.mjs & PIDS+=($!)
-              node scripts/test-host-shader-prewarm.mjs & PIDS+=($!)
-              node scripts/test-host-circular-corners.mjs & PIDS+=($!)
-              node scripts/test-host-stream-error.mjs & PIDS+=($!)
-              node scripts/test-host-fonts.mjs & PIDS+=($!)
-              node scripts/test-host-bare-ink.mjs & PIDS+=($!)
-              node scripts/test-host-boot.mjs & PIDS+=($!)
-              node scripts/test-host-bridge-telemetry.mjs & PIDS+=($!)
-              node scripts/test-host-present.mjs & PIDS+=($!)
-              node scripts/test-host-glass-capture.mjs & PIDS+=($!)
-              node scripts/test-host-backend-boundary.mjs & PIDS+=($!)
-              node scripts/test-host-webgpu-fallback.mjs & PIDS+=($!)
-              node scripts/test-host-pdf.mjs & PIDS+=($!)
-              node scripts/test-http-bridge.mjs & PIDS+=($!)
-              node scripts/test-clipboard-bridge.mjs & PIDS+=($!)
-              node scripts/test-share-bridge.mjs & PIDS+=($!)
-              node scripts/test-host-open-url.mjs & PIDS+=($!)
-              node scripts/test-pick-web.mjs & PIDS+=($!)
-              node scripts/test-host-drop.mjs & PIDS+=($!)
-              node scripts/test-host-video-grab.mjs & PIDS+=($!)
-              node scripts/test-host-take-parts-clip.mjs & PIDS+=($!)
-              node scripts/test-web-rt-sync.mjs & PIDS+=($!)
+              # The two checks that start a real headless Chrome run one after the other, so two cold browser
+              # starts never compete for the runner's CPU and disk at the same moment.
+              (
+                set -euo pipefail
+                WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs && node scripts/test-host-webgpu-fallback.mjs
+              ) & PIDS+=($!)
+              # The remaining Node-only checks run four at a time instead of all starting at once.
+              # Every script still runs even after one fails; any failure fails the lane.
+              printf '%s\n' \
+                scripts/test-wasm-delta.mjs \
+                scripts/test-web-shaders-retry.mjs \
+                scripts/test-a11y-bridge.mjs \
+                scripts/test-host-ime.mjs \
+                scripts/test-host-shape.mjs \
+                scripts/test-host-web-perf.mjs \
+                scripts/test-host-raw-premul.mjs \
+                scripts/test-host-shader-prewarm.mjs \
+                scripts/test-host-circular-corners.mjs \
+                scripts/test-host-stream-error.mjs \
+                scripts/test-host-fonts.mjs \
+                scripts/test-host-bare-ink.mjs \
+                scripts/test-host-boot.mjs \
+                scripts/test-host-bridge-telemetry.mjs \
+                scripts/test-host-present.mjs \
+                scripts/test-host-glass-capture.mjs \
+                scripts/test-host-backend-boundary.mjs \
+                scripts/test-host-pdf.mjs \
+                scripts/test-http-bridge.mjs \
+                scripts/test-clipboard-bridge.mjs \
+                scripts/test-share-bridge.mjs \
+                scripts/test-host-open-url.mjs \
+                scripts/test-pick-web.mjs \
+                scripts/test-host-drop.mjs \
+                scripts/test-host-video-grab.mjs \
+                scripts/test-host-take-parts-clip.mjs \
+                scripts/test-web-rt-sync.mjs \
+                | xargs -P 4 -I{} sh -c 'node "$1" || { echo "FAILED: $1" >&2; exit 1; }' _ {} & PIDS+=($!)
               WJ_FAIL=0
               for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
               exit "$WJ_FAIL"

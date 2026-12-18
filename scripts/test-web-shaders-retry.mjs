@@ -7,6 +7,7 @@
 // 4. A failing report (`ok: false`, a real shader/draw/host fault) is never retried: one launch, exit 1.
 // 5. A browser that loaded the page but never answered is not retried either: one launch, exit 1.
 // 6. Both launches draw on one budget: a silent launch then a hung one fail within it, not within twice it.
+// 7. The browser is launched with the container-safe startup flags.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -22,6 +23,7 @@ const FAKE = `#!/usr/bin/env node
 const fs = require('node:fs');
 const url = process.argv[process.argv.length - 1];
 fs.appendFileSync(process.env.FAKE_LAUNCHES, 'launch\\n');
+if (process.env.FAKE_ARGS) fs.writeFileSync(process.env.FAKE_ARGS, JSON.stringify(process.argv.slice(2)));
 const n = fs.readFileSync(process.env.FAKE_LAUNCHES, 'utf8').trim().split('\\n').length;
 const plan = process.env.FAKE_PLAN.split(',');
 const step = plan[Math.min(n, plan.length) - 1];
@@ -46,12 +48,13 @@ function runGate(plan, env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'invar-shader-retry-'));
   const bin = path.join(dir, 'fake-chrome');
   const launches = path.join(dir, 'launches');
+  const argsFile = path.join(dir, 'args.json');
   fs.writeFileSync(bin, FAKE, { mode: 0o755 });
   fs.writeFileSync(launches, '');
   const started = Date.now();
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [CHECK, '--json'], {
-      env: { ...process.env, CHROME_BIN: bin, FAKE_PLAN: plan, FAKE_LAUNCHES: launches, ...env },
+      env: { ...process.env, CHROME_BIN: bin, FAKE_PLAN: plan, FAKE_LAUNCHES: launches, FAKE_ARGS: argsFile, ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
@@ -60,8 +63,9 @@ function runGate(plan, env = {}) {
     child.stderr.on('data', (d) => { err += d; });
     child.on('exit', (code) => {
       const n = fs.readFileSync(launches, 'utf8').split('\n').filter(Boolean).length;
+      const args = fs.existsSync(argsFile) ? JSON.parse(fs.readFileSync(argsFile, 'utf8')) : [];
       fs.rmSync(dir, { recursive: true, force: true });
-      resolve({ code, report: JSON.parse(out), stderr: err, launches: n, ms: Date.now() - started });
+      resolve({ code, report: JSON.parse(out), stderr: err, launches: n, args, ms: Date.now() - started });
     });
   });
 }
@@ -123,4 +127,11 @@ test('the two launches share one budget', async () => {
   assert.equal(r.launches, 2);
   // (one budget ends near 3.0 s; a fresh one per launch would run to 1.5 + 3.0 = 4.5 s)
   assert.ok(r.ms < 3900, `took ${r.ms}ms, budget 3000ms`);
+});
+
+test('the browser gets the container-safe startup flags', async () => {
+  const r = await runGate('pass', { WEB_SHADER_TIMEOUT_MS: '60000' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(r.args.includes('--disable-background-networking'), r.args.join(' '));
+  assert.equal(r.args.includes('--disable-dev-shm-usage'), process.platform === 'linux', r.args.join(' '));
 });
