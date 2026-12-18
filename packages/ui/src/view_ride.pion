@@ -3607,8 +3607,14 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   let moving_gif = list_riding_moving_gif.v
   list_riding_moving_gif.v = false
   list_riding.v = None
+  // (drawn whole only to be held as a sliding page's picture: Ctx::nav_page_forces)
+  let forced = nav_page_layer_forced.v == Some(l.id)
+  if forced {
+    nav_page_layer_forced.v = None
+  }
   let n = self.ninst - l.k0
   if n <= 0 {
+    nav_page_layer_page_done(l.id)
     ride_let_go(l.id)
     return
   }
@@ -3619,6 +3625,7 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   if l.spoiled || !groups_on() || dr.mode != 0 || shooting.v {
     let why = if l.spoiled { "it holds an old view, bones or what is worked on as the frame ends" } else { "host groups off" }
     if flat_why_on.v { list_flat_why(l.id, why) }
+    nav_page_layer_page_done(l.id)
     self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
     return
   }
@@ -3629,6 +3636,16 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
   // A cycle mark also keeps these row groups. Keep the loose instances in
   // their paint order and place both kinds from the list offset in list_looks.
   let scroll_looks = l.cycle_marks && !l.anew
+  // (a sliding page held as one picture of itself: its quad and its veil alone, nav_page_layer.pion; one drawn whole
+  // only to be so, for its glass, drawn out flat where it is not)
+  let baked = scroll_looks && !moving_gif && self.nav_page_bake(l, layered)
+  nav_page_layer_page_done(l.id)
+  if forced && !baked {
+    if flat_why_on.v { list_flat_why(l.id, "it holds a backdrop or content lens") }
+    self.list_ride_flat(l, layered, n, e, h0, h1, h2, h3)
+    return
+  }
+  let n = if baked { self.ninst - l.k0 } else { n }
   if moving_gif || l.cycle_marks {
     let (h0, h2) = if scroll_looks { (h0, h2) } else { nav_flat_strip(l.id, self.clock, h0, h2) }
     ride_let_go(l.id)

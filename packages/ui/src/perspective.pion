@@ -1003,6 +1003,17 @@ fn shift_layer_inst(buf : FixedArray[Float], b : Int, dx : Double, dy : Double) 
   let dyf = dy.to_float()
   buf[b + 0] = buf[b + 0] + dxf
   buf[b + 1] = buf[b + 1] + dyf
+  // A row group's header (kind 13): its 0, 1 move what it draws; its cut, where it has one (all four 0: none), moves
+  // with it. Its other numbers name the group, never a place.
+  if kind == 13 {
+    if !(buf[b + 16] == 0.0f && buf[b + 17] == 0.0f && buf[b + 18] == 0.0f && buf[b + 19] == 0.0f) {
+      if buf[b + 16].abs() < 1.0e7f { buf[b + 16] = buf[b + 16] + dxf }
+      if buf[b + 17].abs() < 1.0e7f { buf[b + 17] = buf[b + 17] + dyf }
+      if buf[b + 18].abs() < 1.0e7f { buf[b + 18] = buf[b + 18] + dxf }
+      if buf[b + 19].abs() < 1.0e7f { buf[b + 19] = buf[b + 19] + dyf }
+    }
+    return
+  }
   // Shift finite clip bounds (leaving +/-1e9 sentinel clips untouched).
   if buf[b + 16].abs() < 1.0e7f { buf[b + 16] = buf[b + 16] + dxf }
   if buf[b + 17].abs() < 1.0e7f { buf[b + 17] = buf[b + 17] + dyf }

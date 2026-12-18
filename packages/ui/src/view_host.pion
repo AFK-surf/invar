@@ -4073,7 +4073,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     // (its clip wholly off the window (a page slid off before its push brings it in): nothing of it drawn as one, each
     // row culled where it is, as the cull leaves out what lies off the window; drawn whole once any of it shows)
     !((st.rare_open & rm_window_cull_block) == 0 && clip_off_window(k, self.width, self.height))
-    if whole && (st.rare_open & (rm_perspectiving | rm_lifting)) == 0 && !list_draw_flat(tree, c.id, paint_rev) {
+    if whole && (st.rare_open & (rm_perspectiving | rm_lifting)) == 0 &&
+    (!list_draw_flat(tree, c.id, paint_rev) || self.nav_page_forces(tree, c.id)) {
       st.grouping = Some(c.id)
       false
     } else {
@@ -4304,6 +4305,8 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   let gp = glass_paint
   let cs = clip_stack
   let rides = ridings
+  // (the window's own paint: what it draws of its sliding pages as their pictures stamped with it, nav_page_layer.pion)
+  let npl_walk = if dr.mode == 0 && !shooting.v && !dry_run_glyphs.v { nav_page_layer_walk_begin() } else { -1 }
   tree.each_drawn_paint_nodes_ord(fn(walk_ord, pflags, p, x_in, y_in, a, s_in, ux_in, uy_in) {
     let node_at = p.at
     let cid = p.id
@@ -4422,6 +4425,12 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let sdx = s * ox
       let sdy = s * oy
       let in_unsnapped_scope = (st.rare_open & (rm_perspectiving | rm_lifting)) != 0
+      // (a sliding page drawn again from its picture, none of it gone through: nav_page_layer.pion)
+      if !in_unsnapped_scope && has_nav_veils &&
+      self.nav_page_replay(tree, cid, paint_rev, x, y, a, ux, uy, s, sdx, sdy, cw * s, ch * s, clipping.length(), ring_buf.ids.length()) {
+        view_skip_spoil()
+        return true
+      }
       match (if in_unsnapped_scope { Option::None } else { self.list_kept_for_at(tree, cid, x, y, a, ux, uy, s, sdx, sdy) }) {
         Some(k) => {
           let at = cs.length() - clip_n
@@ -4439,6 +4448,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
           let r0 = ring_buf.ids.length()
           self.list_ride_begin_at(cid, tree.scroll_off_by(cid), paint_rev, x, y, a, ux, uy, s, sdx - ax, sdy - ay, ax, ay, c0, r0)
           list_now = list_riding.v
+          // (a sliding page's list: its size told to its end, where it may be held as its picture)
+          if has_nav_veils && npl_walk >= 0 && !in_unsnapped_scope && nav_veil_looks.contains(cid) {
+            nav_page_layer_page.v = Some((cid, cw * s, ch * s))
+            nav_page_layer_unsettled.v = false
+          }
           st.open_scope(tree, walk_ord)
           if in_unsnapped_scope {
             match list_now {
@@ -5917,6 +5931,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     Some(l) => paint_walk_close_list_riding(self, st, tree, l, Option::None)
     Option::None => ()
   }
+  // (the sliding pages this walk did not draw as their pictures let go of them)
+  if npl_walk >= 0 && !nav_page_layers.is_empty() {
+    nav_page_layer_sweep(tree_phys_id, npl_walk)
+  }
   while nav_clipping.length() > 0 {
     let (_, cut_l, cut_r, runs0) = collections::opt_unwrap(nav_clipping.pop())
     paint_walk_nav_clip_trim(runs0, cut_l, cut_r)
@@ -6937,6 +6955,10 @@ fn Ctx::view_picture(self : Ctx, c : view::Content, x : Double, y : Double, s : 
     }
   } else {
     stand_in
+  }
+  if shown != src {
+    // (a stand-in shown for it till it is decoded: nav_page_layer.pion)
+    nav_page_picture_unsettled()
   }
   let (base_w, base_h) = match c.image_in {
     Some(((_, _, iw, ih), _)) => (iw, ih)

@@ -1,0 +1,714 @@
+import "view"
+import "signals"
+import "hostapi"
+import "paint"
+
+///| What a host was asked of the sliding pages' layers: each render's id and instances, each id let go.
+struct NplHost {
+  renders : Array[(Int, Int)]
+  bufs : Array[FixedArray[Float]]
+  destroys : Array[Int]
+}
+
+///| A host keeping layers, as a GPU's does (set after the Tester's own host is in place).
+fn npl_host() -> NplHost {
+  let h = NplHost::{ renders: [], bufs: [], destroys: [] }
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(id, _, _, _, inst, n) {
+    h.renders.push((id, n))
+    let copy = FixedArray::make(n * inst_size, 0.0f)
+    inst.blit_to(copy, len=n * inst_size)
+    h.bufs.push(copy)
+    true
+  }
+  ext.layer_destroy = fn(id) { h.destroys.push(id) }
+  h
+}
+
+///| Every layer rendered let go once, and none let go that was not rendered.
+fn npl_paired(h : NplHost, label : String) -> Unit {
+  let ids : Array[Int] = []
+  for r in h.renders {
+    if !ids.contains(r.0) { ids.push(r.0) }
+  }
+  debug_assert(nav_page_layer_live_count() == 0, "\{label}: \{nav_page_layer_live_count()} page layers left")
+  debug_assert(h.destroys.length() == ids.length(), "\{label}: \{ids.length()} layers rendered, \{h.destroys.length()} let go")
+  for id in ids {
+    debug_assert(h.destroys.contains(id), "\{label}: layer \{id} never let go")
+  }
+}
+
+fn npl_in_band(tid : Float) -> Bool {
+  let id = (tid.to_double() + 0.5).to_int() - hostapi::layer_tex_base
+  id >= nav_page_layer_id_min && id <= nav_page_layer_id_max
+}
+
+///| One drawn rect: where, its opacity, its clip.
+#derive(Eq)
+struct NplRect {
+  x : Float
+  y : Float
+  w : Float
+  h : Float
+  a : Float
+  clip : (Float, Float, Float, Float)
+}
+
+fn npl_rect(a : FixedArray[Float], b : Int) -> NplRect {
+  NplRect::{ x: a[b], y: a[b + 1], w: a[b + 2], h: a[b + 3], a: a[b + 11], clip: (a[b + 16], a[b + 17], a[b + 18], a[b + 19]) }
+}
+
+///| A frame of the slide: each page as drawn (its opaque ground, or its quad) and each veil.
+#derive(Eq)
+struct NplFrame {
+  pages : Array[NplRect]
+  veils : Array[NplRect]
+}
+
+fn npl_frame(t : Tester, page_h : Float) -> NplFrame {
+  let c = t.ctx()
+  let pages = []
+  let veils = []
+  for q in 0..<c.ninst {
+    let b = q * inst_size
+    let k = c.inst[b + 5]
+    if k == 4.0f && npl_in_band(c.inst[b + 20]) {
+      pages.push(npl_rect(c.inst, b))
+    } else if k == 0.0f && c.inst[b + 3] == page_h && c.inst[b + 8] == 1.0f && c.inst[b + 9] == 1.0f && c.inst[b + 10] == 1.0f && c.inst[b + 11] == 1.0f {
+      pages.push(npl_rect(c.inst, b))
+    } else if k == 0.0f && c.inst[b + 8] == 0.0f && c.inst[b + 9] == 0.0f && c.inst[b + 10] == 0.0f && c.inst[b + 11] > 0.0f {
+      veils.push(npl_rect(c.inst, b))
+    }
+  }
+  NplFrame::{ pages, veils }
+}
+
+///| The frame's instances: all of them, the pages' quads among them, glyphs among them.
+fn npl_counts(t : Tester) -> (Int, Int, Int) {
+  let c = t.ctx()
+  let mut quads = 0
+  let mut glyphs = 0
+  for q in 0..<c.ninst {
+    let b = q * inst_size
+    let k = c.inst[b + 5]
+    if k == 4.0f && npl_in_band(c.inst[b + 20]) { quads += 1 }
+    if k == 1.0f || k == 3.0f { glyphs += 1 }
+  }
+  (c.ninst, quads, glyphs)
+}
+
+///| A layered stack of pages of eight rows (each page's `extra` after them), a bar under it whose words `bar` says.
+fn npl_tree(nav : Nav[String], bar : signals::Signal[String], extra : (String, view::View) -> Unit, bg? : Int64, images? : Array[(String, Int, Int)]) -> Tester {
+  let bg = bg.unwrap_or(0xFFFFFFFFL)
+  let images = images.unwrap_or([])
+  let t = Tester::tree(fn(root : view::View) {
+    nav_view(root, nav, fn(_, _) { }, bg=fn() { bg }, transition=NavTransition::layered(), keeps_made=true, made=fn(p) {
+      Some(("page", fn(m, _, _, _, _) {
+        for i = 0; i < 8; i = i + 1 {
+          m.box(fn(row) { row.height(44.0).words(p + " row \{i}") })
+        }
+        extra(p, m)
+      }))
+    })
+    |> ignore
+    root.box(fn(b) { b.height(50.0).shrink(0.0).words(bar) }) |> ignore
+  }, w=390.0, h=844.0, platform=2, scale=3.0, images~)
+  text_runs.on = false
+  t
+}
+
+fn npl_no_extra(_ : String, _ : view::View) -> Unit {
+  ()
+}
+
+///| Frames as the host asks for them till the stack rests: each sampled.
+fn npl_run(t : Tester, nav : Nav[String], each : (Int) -> Unit) -> Int {
+  let mut n = 0
+  for i = 0; i < 200 && nav.mode != 0; i = i + 1 {
+    if t.frame_as_host() {
+      each(n)
+      n += 1
+    }
+  }
+  debug_assert(nav.mode == 0, "the slide settled")
+  n
+}
+
+test "nav page layer: each sliding page is one quad and its veil, placed and cut as its page was" {
+  set_reduced_motion(Some(false))
+  let runs : Array[Array[NplFrame]] = [[], []]
+  for layered in [false, true] {
+    let nav = Nav::new("root", from_left=fn(_, _) { false })
+    let bar = signals::signal("bar")
+    let t = npl_tree(nav, bar, npl_no_extra)
+    t.check_looks(false)
+    t.frames(5, ms=16.0)
+    let h = if layered { Some(npl_host()) } else { None }
+    let frames = runs[if layered { 1 } else { 0 }]
+    for op in 0..<2 {
+      if op == 0 { nav.push("detail") } else { nav.pop() }
+      let renders0 = match h {
+        Some(h) => h.renders.length()
+        None => 0
+      }
+      let n = npl_run(t, nav, fn(i) {
+        frames.push(npl_frame(t, 794.0f))
+        let (all, quads, glyphs) = npl_counts(t)
+        if layered && nav.mode != 0 {
+          debug_assert(quads == 2 && glyphs <= 3 && all <= 8, "frame \{i}: \{all} instances, \{quads} quads, \{glyphs} glyphs")
+        }
+      })
+      debug_assert(n > 4, "the slide took frames")
+      match h {
+        Some(h) => {
+          debug_assert(h.renders.length() - renders0 == 2, "one render per page: \{h.renders.length() - renders0}")
+          // (each layer drawn from its page's own corner: its ground at 0, 0 and its rows in it)
+          for k in renders0..<h.renders.length() {
+            let buf = h.bufs[k]
+            let (_, cnt) = h.renders[k]
+            let mut ground = false
+            let mut glyphs = 0
+            for q in 0..<cnt {
+              let b = q * inst_size
+              if buf[b + 5] == 0.0f && buf[b] == 0.0f && buf[b + 1] == 0.0f && buf[b + 2] == 390.0f && buf[b + 11] == 1.0f {
+                ground = true
+              }
+              if buf[b + 5] == 1.0f || buf[b + 5] == 3.0f {
+                glyphs += 1
+                debug_assert(buf[b] >= -1.0f && buf[b] < 390.0f, "glyph inside the layer")
+              }
+            }
+            debug_assert(ground && glyphs > 20, "the layer holds the page: ground \{ground}, \{glyphs} glyphs")
+          }
+          debug_assert(nav_page_layer_live_count() == 0, "the layers are let go as the slide ends")
+        }
+        None => ()
+      }
+      t.frames(2, ms=16.0)
+    }
+    match h {
+      Some(h) => npl_paired(h, "push and pop")
+      None => ()
+    }
+    t.dispose()
+  }
+  let flat = runs[0]
+  let quads = runs[1]
+  debug_assert(flat.length() == quads.length(), "same frames: \{flat.length()} vs \{quads.length()}")
+  for i, f in flat {
+    debug_assert(f.veils == quads[i].veils, "veils at \{i}")
+    debug_assert(f.pages.length() == quads[i].pages.length(), "pages at \{i}")
+    // (the page drawn as its ground, or as its quad, at the same place in the same cut)
+    for j, p in f.pages {
+      let q = quads[i].pages[j]
+      debug_assert(
+        p.x == q.x && p.y == q.y && p.w == q.w && p.h == q.h && p.clip == q.clip,
+        "page \{j} at frame \{i}: (\{p.x}, \{p.y}, \{p.w}, \{p.h}) vs (\{q.x}, \{q.y}, \{q.w}, \{q.h})",
+      )
+    }
+  }
+  set_reduced_motion(None)
+}
+
+test "nav page layer: a paint during the slide draws the quads again without going through the pages" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let tick = signals::signal(0)
+  let t = npl_tree(nav, bar, fn(p, m) {
+    if p == "detail" {
+      m.box(fn(b) { b.height(44.0).words(fn() { "tick \{tick.get()}" }) }) |> ignore
+    }
+  })
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  nav.push("detail")
+  debug_assert(t.frame_as_host() && t.frame_as_host(), "the slide began")
+  debug_assert(h.renders.length() == 2 && nav_page_layer_live_count() == 2, "both pages baked")
+  // (a sibling's words change: the frame is painted, the pages drawn again from their layers)
+  for i in 0..<3 {
+    bar.set("bar \{i}")
+    let walked = paint_nodes_walked.v
+    let looks = t.looks_alone()
+    debug_assert(t.frame_as_host(), "the bar asks for a frame")
+    debug_assert(t.looks_alone() == looks, "a paint, not looks alone")
+    let (all, quads, glyphs) = npl_counts(t)
+    debug_assert(quads == 2 && h.renders.length() == 2, "no page rendered again: \{h.renders.length()} renders, \{quads} quads")
+    debug_assert(all <= 12 && glyphs <= 8, "pages not drawn out: \{all} instances, \{glyphs} glyphs")
+    debug_assert(paint_nodes_walked.v - walked < 12, "the pages' nodes not gone through: \{paint_nodes_walked.v - walked}")
+  }
+  // (what the sliding page draws changes: its layer rendered again, the other page's kept)
+  tick.set(1)
+  debug_assert(t.frame_as_host(), "the page asks for a frame")
+  debug_assert(h.renders.length() == 3 && nav_page_layer_live_count() == 2, "the changed page rendered again: \{h.renders.length()}")
+  let (last_id, last_n) = h.renders[2]
+  debug_assert(last_id == h.renders[0].0 || last_id == h.renders[1].0, "into the page's own layer")
+  let buf = h.bufs[2]
+  let mut glyphs = 0
+  for q in 0..<last_n {
+    if buf[q * inst_size + 5] == 1.0f || buf[q * inst_size + 5] == 3.0f { glyphs += 1 }
+  }
+  debug_assert(glyphs > 20, "the new layer holds its words: \{glyphs}")
+  npl_run(t, nav, fn(_) { }) |> ignore
+  t.frames(2, ms=16.0)
+  npl_paired(h, "paint during slide")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "nav page layer: a held back gesture and its cancel or commit let go of every layer" {
+  set_reduced_motion(Some(false))
+  for cancel in [true, false] {
+    let nav = Nav::new("root", from_left=fn(_, _) { false })
+    let bar = signals::signal("bar")
+    let t = npl_tree(nav, bar, npl_no_extra)
+    t.check_looks(false)
+    t.frames(5, ms=16.0)
+    nav.push("detail")
+    npl_run(t, nav, fn(_) { }) |> ignore
+    t.frames(2, ms=16.0)
+    let h = npl_host()
+    t.back_raw(0, 0.0, t.time())
+    debug_assert(t.frame_as_host(), "begin gesture")
+    for x in [45.0, 126.0, 224.0] {
+      t.back_raw(1, x, t.time())
+      debug_assert(t.frame_as_host(), "finger move")
+      let (_, quads, glyphs) = npl_counts(t)
+      debug_assert(quads == 2 && glyphs <= 3, "held pages drawn as their quads: \{quads} quads, \{glyphs} glyphs")
+    }
+    debug_assert(h.renders.length() == 2, "each page rendered once while held: \{h.renders.length()}")
+    t.back_raw(if cancel { 3 } else { 2 }, 224.0, t.time())
+    npl_run(t, nav, fn(_) { }) |> ignore
+    t.frames(2, ms=16.0)
+    debug_assert(nav.root_shows() != cancel, "gesture outcome")
+    npl_paired(h, if cancel { "cancel" } else { "commit" })
+    t.dispose()
+  }
+  set_reduced_motion(None)
+}
+
+test "nav page layer: what a picture cannot hold leaves the pages drawn as they were" {
+  set_reduced_motion(Some(false))
+  for case in 0..<4 {
+    let nav = Nav::new("root", from_left=fn(_, _) { false })
+    let bar = signals::signal("bar")
+    let t = npl_tree(nav, bar, fn(_, m) {
+      if case == 1 {
+        // (a look that moves with the clock, a spinner's: never frozen)
+        m.box(fn(b) {
+          b.height(20.0).width(20.0).ground(0xFF0000FFL)
+          b.visual_look(alpha_only=true, fn(_) { (0.5, 0.0, 0.0, -1.0) })
+        })
+        |> ignore
+      }
+    }, bg=if case == 2 { 0xFFFFFF80L } else { 0xFFFFFFFFL })
+    t.check_looks(false)
+    t.frames(5, ms=16.0)
+    let h = npl_host()
+    if case == 3 {
+      // (the words drawn kept a line at a time, a Tester's text_runs)
+      text_runs.on = true
+    }
+    if case == 0 {
+      hostapi::host_ext().layer_supported = fn() { false }
+    }
+    nav.push("detail")
+    npl_run(t, nav, fn(i) {
+      let (_, quads, glyphs) = npl_counts(t)
+      debug_assert(quads == 0 && glyphs > 8, "case \{case} frame \{i}: \{quads} quads, \{glyphs} glyphs")
+    })
+    |> ignore
+    debug_assert(h.renders.is_empty() && nav_page_layer_live_count() == 0, "case \{case}: nothing rendered")
+    t.dispose()
+  }
+  set_reduced_motion(None)
+}
+
+test "nav page layer: a node snapshot during the slide draws the pages out and keeps their layers" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let stacks : Array[view::View] = []
+  let t = Tester::tree(fn(root : view::View) {
+    let s = nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, transition=NavTransition::layered(), keeps_made=true, made=fn(p) {
+      Some(("page", fn(m, _, _, _, _) {
+        for i = 0; i < 8; i = i + 1 {
+          m.box(fn(row) { row.height(44.0).words(p + " row \{i}") })
+        }
+      }))
+    })
+    stacks.push(s)
+    root.box(fn(b) { b.height(50.0).shrink(0.0).words(bar) }) |> ignore
+  }, w=390.0, h=844.0, platform=2, scale=3.0)
+  text_runs.on = false
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  nav.push("detail")
+  debug_assert(t.frame_as_host() && t.frame_as_host(), "the slide began")
+  debug_assert(nav_page_layer_live_count() == 2 && h.renders.length() == 2, "both pages baked")
+  guard capture_node_snapshot(stacks[0]) is Some(snap) else { abort("a snapshot of the stack") }
+  let (_, n) = h.renders[2]
+  let buf = h.bufs[2]
+  let mut glyphs = 0
+  let mut quads = 0
+  for q in 0..<n {
+    let b = q * inst_size
+    if buf[b + 5] == 1.0f || buf[b + 5] == 3.0f { glyphs += 1 }
+    if buf[b + 5] == 4.0f && npl_in_band(buf[b + 20]) { quads += 1 }
+  }
+  debug_assert(glyphs > 20 && quads == 0, "the snapshot draws the pages out: \{glyphs} glyphs, \{quads} quads")
+  debug_assert(nav_page_layer_live_count() == 2, "the pages' layers kept")
+  snap.release()
+  debug_assert(t.frame_as_host(), "slide goes on")
+  let (_, q2, _) = npl_counts(t)
+  debug_assert(q2 == 2 && h.renders.length() == 3, "the pages still drawn from their layers")
+  // (the run ends mid-slide: every layer let go)
+  t.dispose()
+  debug_assert(nav_page_layer_live_count() == 0, "dispose lets go of the layers")
+  set_reduced_motion(None)
+}
+
+test "nav page layer: a page's progressive blur is drawn into its layer once, never per frame" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let t = npl_tree(nav, bar, fn(_, m) {
+    m.box(fn(b) {
+      b.height(60.0).shrink(0.0)
+      b.glass(paint::Glass::frosted(blur=20.0, tint=0xF2F2F7B0L, solid=0xF2F2F7FFL, progressive=true))
+    })
+    |> ignore
+  })
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  let glass_in = fn(a : FixedArray[Float], n : Int) {
+    let mut g = 0
+    for q in 0..<n {
+      let k = a[q * inst_size + 5]
+      if k == 5.0f || k == 6.0f { g += 1 }
+    }
+    g
+  }
+  // (the page drawn out at rest holds its blur: what the layer is to hold)
+  let rest = glass_in(t.ctx().inst, t.ctx().ninst)
+  nav.push("detail")
+  let mut frames = 0
+  npl_run(t, nav, fn(_) {
+    if nav.mode != 0 {
+      let c = t.ctx()
+      debug_assert(glass_in(c.inst, c.ninst) == 0, "no blur in the frame while it slides")
+      frames += 1
+    }
+  })
+  |> ignore
+  debug_assert(frames > 4 && h.renders.length() == 2, "\{frames} frames, \{h.renders.length()} renders")
+  let mut baked = 0
+  for k in 0..<h.renders.length() {
+    baked += glass_in(h.bufs[k], h.renders[k].1)
+  }
+  debug_assert(rest > 0 && baked == 2 * rest, "each page's blur in its layer: \{baked} baked, \{rest} at rest")
+  t.frames(2, ms=16.0)
+  npl_paired(h, "blur")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "nav page layer: the looks checked against a whole paint agree through push, pop and a held gesture" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let t = npl_tree(nav, bar, npl_no_extra)
+  t.check_looks(true)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  nav.push("detail")
+  npl_run(t, nav, fn(_) { }) |> ignore
+  t.frames(2, ms=16.0)
+  nav.pop()
+  npl_run(t, nav, fn(_) { }) |> ignore
+  t.frames(2, ms=16.0)
+  nav.push("detail")
+  npl_run(t, nav, fn(_) { }) |> ignore
+  t.back_raw(0, 0.0, t.time())
+  debug_assert(t.frame_as_host(), "begin gesture")
+  for x in [60.0, 200.0] {
+    t.back_raw(1, x, t.time())
+    debug_assert(t.frame_as_host(), "finger move")
+  }
+  t.back_raw(2, 200.0, t.time())
+  npl_run(t, nav, fn(_) { }) |> ignore
+  t.frames(2, ms=16.0)
+  debug_assert(h.renders.length() >= 6, "each slide baked its pages: \{h.renders.length()}")
+  npl_paired(h, "checked looks")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+///| Each instance of the frame as drawn: kind, rect, opacity and cut.
+fn npl_insts(t : Tester) -> Array[(Float, Float, Float, Float, Float, Float, Float, Float, Float, Float)] {
+  let c = t.ctx()
+  let out = []
+  for q in 0..<c.ninst {
+    let b = q * inst_size
+    let a = c.inst
+    out.push((a[b + 5], a[b], a[b + 1], a[b + 2], a[b + 3], a[b + 11], a[b + 16], a[b + 17], a[b + 18], a[b + 19]))
+  }
+  out
+}
+
+fn npl_blur_page(_ : String, m : view::View) -> Unit {
+  m.box(fn(b) {
+    b.height(60.0).shrink(0.0)
+    b.glass(paint::Glass::frosted(blur=20.0, tint=0xF2F2F7B0L, solid=0xF2F2F7FFL, progressive=true))
+  })
+  |> ignore
+}
+
+test "nav page layer: a page with glass it cannot hold is drawn out flat exactly as without layers" {
+  set_reduced_motion(Some(false))
+  let runs : Array[Array[Array[(Float, Float, Float, Float, Float, Float, Float, Float, Float, Float)]]] = [[], []]
+  for layered in [false, true] {
+    let nav = Nav::new("root", from_left=fn(_, _) { false })
+    let bar = signals::signal("bar")
+    // (a translucent page: no picture of it is opaque)
+    let t = npl_tree(nav, bar, npl_blur_page, bg=0xFFFFFFC0L)
+    t.check_looks(false)
+    t.frames(5, ms=16.0)
+    let h = if layered { Some(npl_host()) } else { None }
+    let frames = runs[if layered { 1 } else { 0 }]
+    for op in 0..<2 {
+      if op == 0 { nav.push("detail") } else { nav.pop() }
+      npl_run(t, nav, fn(_) { frames.push(npl_insts(t)) }) |> ignore
+      t.frames(2, ms=16.0)
+    }
+    match h {
+      Some(h) => debug_assert(h.renders.is_empty() && nav_page_layer_live_count() == 0, "nothing rendered")
+      None => ()
+    }
+    t.dispose()
+  }
+  debug_assert(runs[0].length() == runs[1].length(), "same frames: \{runs[0].length()} vs \{runs[1].length()}")
+  for i, f in runs[0] {
+    let g = runs[1][i]
+    debug_assert(f.length() == g.length(), "frame \{i}: \{f.length()} vs \{g.length()} instances")
+    for j, x in f {
+      debug_assert(x == g[j], "frame \{i} instance \{j} (kind \{x.0}): (\{x.1}, \{x.2}, \{x.3}, \{x.4}) vs (\{g[j].1}, \{g[j].2}, \{g[j].3}, \{g[j].4}) clip (\{x.6}, \{x.7}, \{x.8}, \{x.9}) vs (\{g[j].6}, \{g[j].7}, \{g[j].8}, \{g[j].9})")
+    }
+  }
+  set_reduced_motion(None)
+}
+
+test "nav page layer: a page with glass held as its picture agrees with the looks checked against a whole paint" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let t = npl_tree(nav, bar, npl_blur_page)
+  t.check_looks(true)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  nav.push("detail")
+  npl_run(t, nav, fn(_) { bar.set("bar \{t.time()}") }) |> ignore
+  t.frames(2, ms=16.0)
+  nav.pop()
+  npl_run(t, nav, fn(_) { }) |> ignore
+  t.frames(2, ms=16.0)
+  debug_assert(h.renders.length() == 4, "each slide baked its two pages once: \{h.renders.length()}")
+  npl_paired(h, "glass checked looks")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+///| Page `p`'s glass box: adaptive liquid glass, clear liquid glass, or none.
+fn npl_glass_page(which : Int) -> (String, view::View) -> Unit {
+  fn(_, m) {
+    m.box(fn(b) {
+      b.height(60.0).width(200.0).shrink(0.0)
+      if which == 0 {
+        b.glass(paint::Glass::liquid(adaptive=true))
+      } else {
+        b.glass(paint::Glass::liquid(blur=0.0, tint=0xFFFFFF10L))
+      }
+      |> ignore
+    })
+    |> ignore
+  }
+}
+
+test "nav page layer: adaptive liquid glass leaves its page drawn as it was; clear liquid glass and blur are held" {
+  set_reduced_motion(Some(false))
+  for which in 0..<2 {
+    let nav = Nav::new("root", from_left=fn(_, _) { false })
+    let bar = signals::signal("bar")
+    let t = npl_tree(nav, bar, npl_glass_page(which))
+    t.check_looks(false)
+    t.frames(5, ms=16.0)
+    let h = npl_host()
+    nav.push("detail")
+    npl_run(t, nav, fn(_) { }) |> ignore
+    t.frames(2, ms=16.0)
+    if which == 0 {
+      debug_assert(h.renders.is_empty(), "adaptive glass: \{h.renders.length()} renders")
+    } else {
+      debug_assert(h.renders.length() == 2, "clear glass held: \{h.renders.length()} renders")
+      let mut six = 0
+      for k in 0..<h.renders.length() {
+        for q in 0..<h.renders[k].1 {
+          if h.bufs[k][q * inst_size + 5] == 6.0f { six += 1 }
+        }
+      }
+      debug_assert(six >= 2, "the clear glass in the layers: \{six}")
+    }
+    npl_paired(h, "glass \{which}")
+    t.dispose()
+  }
+  set_reduced_motion(None)
+}
+
+fn npl_pic_page(src : signals::Signal[String]) -> (String, view::View) -> Unit {
+  fn(_, m) {
+    m.box(fn(b) {
+      b.width(40.0).height(40.0).shrink(0.0).image(fn() { Some((src.get(), "", 0)) }) |> ignore
+    })
+    |> ignore
+  }
+}
+
+test "nav page layer: a page with a decoded picture is drawn again from its layer; a new picture renders it again" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let src = signals::signal("npl/a.png")
+  let t = npl_tree(nav, bar, npl_pic_page(src), images=[("npl/a.png", 40, 40), ("npl/b.png", 40, 40)])
+  t.finish_all()
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  nav.push("detail")
+  debug_assert(t.frame_as_host() && t.frame_as_host(), "the slide began")
+  debug_assert(h.renders.length() == 2, "both pages baked: \{h.renders.length()}")
+  for i in 0..<3 {
+    bar.set("bar \{i}")
+    let walked = paint_nodes_walked.v
+    debug_assert(t.frame_as_host(), "the bar asks for a frame")
+    let (_, quads, _) = npl_counts(t)
+    debug_assert(quads == 2 && h.renders.length() == 2, "no page rendered again: \{h.renders.length()} renders")
+    debug_assert(paint_nodes_walked.v - walked < 12, "the pages not gone through: \{paint_nodes_walked.v - walked}")
+  }
+  // (the new picture decoding: the pages drawn out, their layers let go; decoded, each rendered again)
+  src.set("npl/b.png")
+  debug_assert(t.frame_as_host(), "the picture asks for a frame")
+  let (_, q0, _) = npl_counts(t)
+  debug_assert(q0 == 0 && nav_page_layer_live_count() == 0 && h.renders.length() == 2, "a picture decoding is drawn out: \{q0} quads")
+  debug_assert(t.frame_as_host(), "decoded")
+  let (_, q1, _) = npl_counts(t)
+  debug_assert(q1 == 2 && h.renders.length() == 4, "decoded, held again: \{q1} quads, \{h.renders.length()} renders")
+  npl_run(t, nav, fn(_) { }) |> ignore
+  t.frames(2, ms=16.0)
+  npl_paired(h, "pictures")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "nav page layer: a picture not decoded yet leaves its page drawn as it was" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let src = signals::signal("npl/never.png")
+  let t = npl_tree(nav, bar, npl_pic_page(src))
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  nav.push("detail")
+  npl_run(t, nav, fn(_) { }) |> ignore
+  debug_assert(h.renders.is_empty() && nav_page_layer_live_count() == 0, "not held: \{h.renders.length()} renders")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+///| A row's group kept by the host: its instances `insts` (each x, y, w, h, kind, a slot and its value), its header
+///| written at `b` of `head` moved by (dx, dy), its fade `fade`.
+fn npl_group(t : Tester, id : view::NodeId, insts : Array[(Double, Double, Double, Double, Float, Int, Float)], head : FixedArray[Float], dx : Double, dy : Double, fade : Float) -> Unit {
+  let c = t.ctx()
+  c.ninst = 0
+  ride_let_go(id)
+  push_clip(-1.0e9, -1.0e9, 1.0e9, 1.0e9)
+  c.ride_begin_at(id, 370.0, 700.0, 1, 5.0, 5.0, 1.0, 5.0, 5.0, 0, 0)
+  for r in insts {
+    c.push_inst(r.0, r.1, r.2, r.3, 0.0, r.4.to_double(), 0.0, 0.0, 0xFF0000FFL, 1.0, 0.0, 0.0, 1.0, 1.0)
+    if r.5 >= 0 {
+      c.inst[(c.ninst - 1) * inst_size + r.5] = r.6
+    }
+  }
+  let n = c.ninst
+  c.ride_end()
+  pop_clip()
+  guard ride_kept.get(id) is Some(k) && k.group() >= 0 else { abort("the row is kept as a group") }
+  for j in 0..<inst_size { head[j] = 0.0f }
+  head[0] = dx.to_float()
+  head[1] = dy.to_float()
+  head[5] = 13.0f
+  head[11] = fade
+  head[12] = k.group().to_float()
+  head[13] = 0.0f
+  head[14] = n.to_float()
+  c.ninst = 0
+}
+
+fn npl_scan_of(head : FixedArray[Float]) -> (Bool, Int) {
+  let scan = NavPageScan::{
+    x0: 0.0,
+    y0: 0.0,
+    x1: 390.0,
+    y1: 794.0,
+    stream_f: hostapi::stream_tex_base.to_float(),
+    glass_tags: [],
+    drawn: 0,
+    heavy: false,
+    ground: false,
+    moved: FixedArray::make(inst_size, 0.0f),
+  }
+  let ok = nav_page_scan_inst(head, 0, 0.0, 0.0, false, 0.0, 0.0, 0.0, 0.0, 0, scan)
+  (ok, scan.drawn)
+}
+
+test "nav page layer: a row's group in a page is read through, what it holds held to the page's rules" {
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(row) { ids.push(row.id()) }) |> ignore
+  }, w=390.0, h=844.0, platform=2, scale=3.0)
+  t.set_groups(true)
+  t.draw()
+  let head = FixedArray::make(inst_size, 0.0f)
+  let plain = [(10.0, 10.0, 100.0, 40.0, 0.0f, -1, 0.0f), (10.0, 60.0, 100.0, 40.0, 0.0f, -1, 0.0f)]
+  // (rows of rects: read through, each counted)
+  npl_group(t, ids[0], plain, head, 0.0, 0.0, 0.0f)
+  let (ok, drawn) = npl_scan_of(head)
+  debug_assert(ok && drawn == 2, "plain rows held: \{ok} \{drawn}")
+  // (moved by its header past the page)
+  npl_group(t, ids[0], plain, head, 0.0, 780.0, 0.0f)
+  debug_assert(!npl_scan_of(head).0, "a row moved past the page is not held")
+  // (fading its rows out as one)
+  npl_group(t, ids[0], plain, head, 0.0, 0.0, 0.5f)
+  debug_assert(!npl_scan_of(head).0, "a fading header is not held")
+  // (a picture with a look's tag: a spinner's)
+  let tag = -Float::from_bits(0x3f800000 + 3)
+  npl_group(t, ids[0], [(10.0, 10.0, 40.0, 40.0, 4.0f, 7, tag)], head, 0.0, 0.0, 0.0f)
+  debug_assert(!npl_scan_of(head).0, "a row with a look's tag is not held")
+  // (adaptive ink)
+  npl_group(t, ids[0], [(10.0, 10.0, 40.0, 40.0, 7.0f, -1, 0.0f)], head, 0.0, 0.0, 0.0f)
+  debug_assert(!npl_scan_of(head).0, "a row with adaptive ink is not held")
+  // (adaptive liquid glass: groups.h MB_SCAN_AD)
+  npl_group(t, ids[0], [(10.0, 10.0, 40.0, 40.0, 6.0f, 14, -1.0f)], head, 0.0, 0.0, 0.0f)
+  debug_assert(!npl_scan_of(head).0, "a row with adaptive glass is not held")
+  // (a shadow reaching past the page by its clip)
+  npl_group(t, ids[0], [(10.0, 10.0, 40.0, 40.0, 2.0f, -1, 0.0f)], head, -20.0, 0.0, 0.0f)
+  debug_assert(!npl_scan_of(head).0, "a shadow reaching past the page is not held")
+  // (a group no one keeps)
+  head[12] = 16777000.0f
+  debug_assert(!npl_scan_of(head).0, "a header naming no kept group is not held")
+  t.dispose()
+}

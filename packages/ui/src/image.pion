@@ -1523,6 +1523,7 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
     Some(e) => e
     Option::None => {
       // (nothing of it yet, still being decoded: what an edge it may take in waits for, Ctx::view_ring_fold)
+      nav_page_picture_unsettled()
       let awaited = image_awaited(src, px)
       picture_last[5] = if awaited { 1 } else { 0 }
       if shooting.v && awaited {
@@ -1548,6 +1549,10 @@ fn Ctx::draw_image(self : Ctx, src : String, bx : Double, by : Double, bw : Doub
   }
   if grounded && fade < 1.0 && !matte {
     self.emit_rect(bx, by, bw, bh, radius, ground, 0.0, 0L, alpha)
+  }
+  if fade < 1.0 {
+    // (fading in: drawn otherwise each frame till it is whole, nav_page_layer.pion)
+    nav_page_picture_unsettled()
   }
   if fade < 1.0 && !e.fade_told {
     e.fade_told = true
