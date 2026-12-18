@@ -1,0 +1,103 @@
+// Real GPU (Metal on macOS / Mesa GLES3 on Linux) parity test for layered nav page layers across
+// a mid-slide `outside_gpu_reset` event. Note: `packages/film` has no native host hook to tear down
+// the underlying GPU device mid-test, so this delivers `outside_gpu_reset` (`kind = 22`) and verifies
+// UI-side invalidation + real Metal/GLES3 layer re-render produces byte-identical pixels to an
+// uninterrupted slide at the same frame.
+
+import "host"
+import "signals"
+import "ui"
+import "view"
+
+fn nplr_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("nav_page_layer_reset_film_test: " + msg)
+  }
+}
+
+fn nplr_run_slide(with_reset : Bool, w : Double, h : Double, scale : Double, path : String) -> FixedArray[Byte] {
+  ui::set_reduced_motion(Some(false))
+  let nav = ui::Nav::new("root", from_left=fn(_, _) { false })
+  let t = native_tester(
+    fn(root : view::View) {
+      ui::nav_view(
+        root,
+        nav,
+        fn(_, _) { },
+        bg=fn() { 0xFFFFFFFFL },
+        transition=ui::NavTransition::layered(),
+        keeps_made=true,
+        made=fn(p) {
+          let accent = if p == "root" { ui::rgba(36, 112, 224, 255) } else { ui::rgba(224, 92, 48, 255) }
+          Some((
+            "page",
+            fn(m, _, _, _, _) {
+              for i = 0; i < 6; i = i + 1 {
+                let row_bg = if i % 2 == 0 { accent } else { ui::rgba(235, 238, 244, 255) }
+                m.box(fn(row) {
+                  row.height(44.0).ground(row_bg).words(p + " row \{i}").ink(ui::rgba(20, 20, 20, 255)) |> ignore
+                })
+                |> ignore
+              }
+            },
+          ))
+        },
+      )
+      |> ignore
+    },
+    w,
+    h,
+    scale,
+    Option::None,
+    false,
+    -1,
+    false,
+    false,
+    0.0,
+  )
+  t.set_layer_host(true)
+  t.check_looks(false)
+  t.frames(3, ms=16.0)
+  nav.push("detail")
+  nplr_check(t.frame_as_host() && t.frame_as_host(), "slide must advance two frames")
+  nplr_check(t.nav_page_renders() == 2 && ui::nav_page_layer_live_count() == 2, "both pages baked into GPU layers")
+  if with_reset {
+    ui::view_outside_event(22, 0, 0)
+    nplr_check(ui::nav_page_layer_live_count() == 0, "gpu reset must clear live page layers")
+  }
+  nplr_check(t.frame_as_host(), "third slide frame must run")
+  if with_reset {
+    nplr_check(t.nav_page_renders() == 4, "gpu reset must re-render both pages into GPU layers: \{t.nav_page_renders()}")
+    nplr_check(ui::nav_page_layer_live_count() == 2, "both page layers live after recovery")
+  } else {
+    nplr_check(t.nav_page_renders() == 2, "uninterrupted slide reuses cached GPU layers")
+  }
+  nplr_check(snapshot_tester(t, w, h, scale, false, path, false, false), "snapshot_tester must succeed")
+  let px = decode_png_rgba(path, (w * scale).to_int(), (h * scale).to_int())
+  dispose_keeping_atlas(t, scale)
+  ui::set_reduced_motion(None)
+  px
+}
+
+test "film: nav page layer mid-slide gpu reset re-renders identical pixels to uninterrupted slide" {
+  if !is_supported() {
+    return
+  }
+  host::install()
+  let w = 320.0
+  let h = 480.0
+  let scale = 2.0
+  nplr_check(init_offscreen(w, h, scale), "init_offscreen must succeed")
+  let base_path = film_test_tmp("npl_reset_base_\{process_id()}.png")
+  let reset_path = film_test_tmp("npl_reset_after_\{process_id()}.png")
+  let px_base = nplr_run_slide(false, w, h, scale, base_path)
+  let px_reset = nplr_run_slide(true, w, h, scale, reset_path)
+  nplr_check(px_base.length() == px_reset.length(), "rendered buffer sizes must match")
+  let mut diff = 0
+  for i in 0..<px_base.length() {
+    if px_base[i] != px_reset[i] {
+      diff += 1
+    }
+  }
+  nplr_check(diff == 0, "mid-slide gpu reset frame must match uninterrupted slide pixel-for-pixel, diff bytes=\{diff}")
+}

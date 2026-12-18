@@ -454,7 +454,7 @@ test "ui: capture_node_snapshot captures offset mounted subtree shifted to (0,0)
       // Blue sibling outside the target subtree.
       root.box(fn(sib : view::View) -> Unit {
         let _ = sib.over_xy(10.0, 10.0).width(view::Live::Is(Some(50.0))).height(view::Live::Is(Some(40.0)))
-          .ground(view::Live::Is(rgba(30, 80, 240, 255)))
+        .ground(view::Live::Is(rgba(30, 80, 240, 255)))
       })
       // Target coral card offset at (80, 50) with a white dot child at local (12, 14).
       let _ = root.show(
@@ -462,10 +462,10 @@ test "ui: capture_node_snapshot captures offset mounted subtree shifted to (0,0)
         fn(card : view::View) -> Unit {
           card_ref.push(card)
           card.over_xy(80.0, 50.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0)))
-            .ground(view::Live::Is(rgba(220, 60, 50, 255)))
+          .ground(view::Live::Is(rgba(220, 60, 50, 255)))
           let _ = card.box(fn(dot : view::View) -> Unit {
             let _ = dot.over_xy(12.0, 14.0).width(view::Live::Is(Some(20.0))).height(view::Live::Is(Some(20.0)))
-              .ground(view::Live::Is(rgba(255, 255, 255, 255)))
+            .ground(view::Live::Is(rgba(255, 255, 255, 255)))
           })
         },
       )
@@ -572,7 +572,7 @@ test "ui: FrameSnapshot::complete reports pending images and capture_node_snapsh
       root.fill().ground(view::Live::Is(rgba(16, 18, 24, 255)))
       let _ = root.box(fn(card : view::View) -> Unit {
         card.over_xy(10.0, 10.0).width(view::Live::Is(Some(80.0))).height(view::Live::Is(Some(40.0)))
-          .ground(view::Live::Is(rgba(60, 100, 180, 255)))
+        .ground(view::Live::Is(rgba(60, 100, 180, 255)))
         card_ref[0] = Some(card)
       })
     },
@@ -710,14 +710,20 @@ test "ui: FrameSnapshot and ShaderTarget read_rgba_async / encode_png_async cove
   on_outside(outside_gpu_reset, 0, 0)
   snap_check(reset_calls[0] == 1 && reset_none[0] && cancelled.length() == 1 && cancelled[0] == 103, "gpu reset cancels pending async read")
 
-  // Async cancel on release() (req 104)
+  // Async cancel on release() (req 104): capture a fresh snapshot since GPU reset invalidated `snap`.
+  let snap_rel = match capture_subtree_snapshot(2.0, 1.0, fn(b : view::View) {
+    let _ = b.fill().ground(view::Live::Is(rgba(255, 0, 0, 255)))
+  }) {
+    Some(s) => s
+    Option::None => abort("capture_subtree_snapshot after reset must succeed")
+  }
   let rel_calls = [0]
   let rel_none = [false]
-  snap.read_rgba_async(fn(res) {
+  snap_rel.read_rgba_async(fn(res) {
     rel_calls[0] = rel_calls[0] + 1
     rel_none[0] = res is Option::None
   })
-  snap.release()
+  snap_rel.release()
   on_outside(hostapi::outside_layer_read, 104, 8) // late completion after release must be ignored
   snap_check(rel_calls[0] == 1 && rel_none[0] && cancelled.length() == 2 && cancelled[1] == 104, "release cancels pending async read exactly once")
 
@@ -998,5 +1004,327 @@ test "ui: async layer readback preserves originating popup window context and ca
   snap_check(close_calls[0] == 1, "late completion after popup close must be ignored")
   window_closed_heard(w1_reused)
   target0.destroy()
+  t.dispose()
+}
+
+test "ui: outside_gpu_reset invalidates frame, node, and subtree snapshots once and release stays idempotent" {
+  let card_ref : Array[view::View] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
+      let _ = root.box(fn(card : view::View) -> Unit {
+        let _ = card
+        .over_xy(12.0, 16.0)
+        .width(view::Live::Is(Some(80.0)))
+        .height(view::Live::Is(Some(48.0)))
+        .ground(view::Live::Is(rgba(60, 180, 90, 255)))
+        card_ref.push(card)
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  let destroy_ids : Array[Int] = []
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
+  ext.layer_destroy = fn(id) { destroy_ids.push(id) }
+  t.frame(ms=16.0)
+
+  let s_frame = match capture_frame_snapshot() {
+    Some(s) => s
+    Option::None => abort("capture_frame_snapshot must succeed")
+  }
+  let s_node = match capture_node_snapshot(card_ref[0]) {
+    Some(s) => s
+    Option::None => abort("capture_node_snapshot must succeed")
+  }
+  let s_sub = match capture_subtree_snapshot(40.0, 30.0, fn(b : view::View) {
+    let _ = b.fill().ground(view::Live::Is(rgba(220, 80, 60, 255)))
+  }) {
+    Some(s) => s
+    Option::None => abort("capture_subtree_snapshot must succeed")
+  }
+  snap_check(
+    s_frame.is_live() && s_node.is_live() && s_sub.is_live() && snapshot_live_count() == 3,
+    "all 3 snapshots must be live before reset",
+  )
+  snap_check(destroy_ids.length() == 0, "no layer_destroy before reset")
+
+  on_outside(outside_gpu_reset, 0, 0)
+  snap_check(!s_frame.is_live() && !s_node.is_live() && !s_sub.is_live(), "all 3 snapshots must be dead after reset")
+  snap_check(
+    s_frame.texture_id() == 0 && s_node.texture_id() == 0 && s_sub.texture_id() == 0,
+    "all 3 snapshots must return texture_id 0 after reset",
+  )
+  snap_check(s_frame.src() == "" && s_node.src() == "" && s_sub.src() == "", "all 3 snapshots must return empty src after reset")
+  snap_check(snapshot_live_count() == 0, "snapshot_live_count must be 0 after reset: \{snapshot_live_count()}")
+  snap_check(destroy_ids.length() == 3, "each snapshot layer id must be destroyed once: \{destroy_ids.length()}")
+  for lid in [s_frame.layer_id(), s_node.layer_id(), s_sub.layer_id()] {
+    let mut hits = 0
+    for d in destroy_ids {
+      if d == lid {
+        hits += 1
+      }
+    }
+    snap_check(hits == 1, "layer id \{lid} must be destroyed exactly once, got \{hits}")
+  }
+
+  // Subsequent release() calls must be idempotent.
+  s_frame.release()
+  s_node.release()
+  s_sub.release()
+  snap_check(destroy_ids.length() == 3 && snapshot_live_count() == 0, "release after reset must be idempotent")
+  t.dispose()
+}
+
+test "ui: outside_gpu_reset with no live layers or snapshots has no side effects beyond epoch bump" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 24, 32, 255)))
+    },
+    w=120.0,
+    h=80.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  let destroy_ids : Array[Int] = []
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
+  ext.layer_destroy = fn(id) { destroy_ids.push(id) }
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  snap_check(nav_page_layer_live_count() == 0 && snapshot_live_count() == 0, "baseline has no layers or snapshots")
+  let ep0 = gpu_surface_epoch()
+  let owed0 = frame_owed_count.v
+  let stale0 = paint_watch_of().is_stale()
+  on_outside(outside_gpu_reset, 0, 0)
+  snap_check(gpu_surface_epoch() == ep0 + 1, "gpu_surface_epoch must increment by 1")
+  snap_check(destroy_ids.length() == 0, "no layer_destroy when no layers or snapshots are live: \{destroy_ids.length()}")
+  snap_check(frame_owed_count.v == owed0, "must not owe extra frame when no layers or snapshots are live")
+  snap_check(paint_watch_of().is_stale() == stale0, "must not dirty paint watch when no layers or snapshots are live")
+  t.dispose()
+}
+
+test "ui: stale FrameSnapshot release after gpu reset does not destroy a new snapshot reusing the same layer id" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 24, 32, 255)))
+    },
+    w=120.0,
+    h=80.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  let destroy_ids : Array[Int] = []
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
+  ext.layer_destroy = fn(id) { destroy_ids.push(id) }
+  t.frame(ms=16.0)
+
+  let s1 = match capture_subtree_snapshot(40.0, 30.0, fn(b : view::View) {
+    let _ = b.fill().ground(view::Live::Is(rgba(220, 80, 60, 255)))
+  }) {
+    Some(s) => s
+    Option::None => abort("first capture_subtree_snapshot must succeed")
+  }
+  let lid1 = s1.layer_id()
+  on_outside(outside_gpu_reset, 0, 0)
+  snap_check(!s1.is_live() && destroy_ids.length() == 1 && destroy_ids[0] == lid1, "reset destroys s1 once")
+
+  // Rewind the allocator cursor so the next snapshot reuses the exact same layer ID.
+  view_snapshot_next_id.v = lid1
+  let s2 = match capture_subtree_snapshot(40.0, 30.0, fn(b : view::View) {
+    let _ = b.fill().ground(view::Live::Is(rgba(60, 180, 90, 255)))
+  }) {
+    Some(s) => s
+    Option::None => abort("second capture_subtree_snapshot must succeed")
+  }
+  snap_check(s2.layer_id() == lid1, "s2 must reuse the same layer id \{lid1}, got \{s2.layer_id()}")
+  snap_check(s2.is_live() && !s1.is_live() && snapshot_live_count() == 1, "only s2 must be live after id reuse")
+
+  // Releasing the stale handle s1 must be a no-op and must NOT destroy s2.
+  s1.release()
+  snap_check(s2.is_live() && snapshot_live_count() == 1, "stale s1.release() must keep s2 live")
+  snap_check(destroy_ids.length() == 1, "stale s1.release() must not call layer_destroy on reused id: \{destroy_ids.length()}")
+
+  s2.release()
+  snap_check(!s2.is_live() && snapshot_live_count() == 0 && destroy_ids.length() == 2, "s2.release() destroys reused id once")
+  t.dispose()
+}
+
+test "ui: outside_gpu_reset owes a repaint for settled PerspectiveSource::Snapshot without signal subscriptions" {
+  let snap_box : Array[Option[FrameSnapshot]] = [Option::None]
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(view::Live::Is(rgba(20, 30, 40, 255)))
+      let _ = root.box(fn(mesh : view::View) -> Unit {
+        mesh.over_xy(20.0, 20.0).width(view::Live::Is(Some(100.0))).height(view::Live::Is(Some(60.0)))
+        perspective_strips(mesh, fn(x, y, w, h) {
+          match snap_box[0] {
+            Some(snap) => {
+              let q = PerspectiveQuad::from_transform(x, y, w, h, rotate_y=0.2, perspective=600.0, aa_pad=0.0)
+              [PerspectiveStrip::of(q, PerspectiveSource::Snapshot(snap))]
+            }
+            Option::None => []
+          }
+        })
+      })
+    },
+    w=200.0,
+    h=140.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
+  ext.layer_destroy = fn(_id) { () }
+
+  let snap = match capture_subtree_snapshot(40.0, 30.0, fn(b : view::View) {
+    let _ = b.fill().ground(view::Live::Is(rgba(220, 80, 60, 255)))
+  }) {
+    Some(s) => s
+    Option::None => abort("capture_subtree_snapshot must succeed")
+  }
+  snap_box[0] = Some(snap)
+  t.frames(3, ms=16.0)
+  snap_check(!paint_watch_of().is_stale(), "settled frame must have clean paint watch before reset")
+  let target_tid = (hostapi::layer_tex_base + snap.layer_id()).to_float()
+  let mut saw_before = false
+  let c0 = g()
+  for q in 0..<c0.ninst {
+    let b = q * inst_size
+    if (c0.inst[b + 5] - 17.0f).abs() < 0.01f && c0.inst[b + 20] == target_tid {
+      saw_before = true
+    }
+  }
+  snap_check(saw_before, "PerspectiveSource::Snapshot quad must be emitted before reset")
+
+  let owed0 = frame_owed_count.v
+  on_outside(outside_gpu_reset, 0, 0)
+  snap_check(!snap.is_live() && snapshot_live_count() == 0, "snapshot invalidated on gpu reset")
+  snap_check(paint_watch_of().is_stale() && frame_owed_count.v > owed0, "gpu reset must owe a repaint for non-signal PerspectiveSource::Snapshot")
+  snap_check(t.frame_as_host(), "next host frame must repaint after gpu reset")
+  let c1 = g()
+  let mut saw_after = false
+  for q in 0..<c1.ninst {
+    let b = q * inst_size
+    if (c1.inst[b + 5] - 17.0f).abs() < 0.01f && (c1.inst[b + 20] == target_tid || c1.inst[b + 20] == 0.0f) {
+      saw_after = true
+    }
+  }
+  snap_check(!saw_after, "dead PerspectiveSource::Snapshot quad must be removed on repaint")
+  t.dispose()
+}
+
+test "ui: outside_gpu_reset owes a repaint on a background window holding a snapshot while another window is active" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(view::Live::Is(rgba(16, 24, 32, 255)))
+    },
+    w=120.0,
+    h=80.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
+  ext.layer_destroy = fn(_id) { () }
+  t.frames(2, ms=16.0)
+
+  let w1 = 2
+  windows_beside.set(w1, "aux")
+  window_use(w1)
+  window_put_in(0)
+  let bg_snap : Array[Option[FrameSnapshot]] = [Option::None]
+  as_window(w1, fn() {
+    paint_watch_of().read(fn() { () })
+    bg_snap[0] = capture_subtree_snapshot(32.0, 24.0, fn(b : view::View) {
+      let _ = b.fill().ground(view::Live::Is(rgba(40, 160, 220, 255)))
+    })
+  })
+  snap_check(current_window_id() == 0 && w1 != current_window_id(), "primary window 0 must be active before reset")
+  let snap = match bg_snap[0] {
+    Some(s) => s
+    Option::None => abort("background window snapshot capture must succeed")
+  }
+  let bg_stale_before = [true]
+  as_window(w1, fn() { bg_stale_before[0] = paint_watch_of().is_stale() })
+  snap_check(!bg_stale_before[0] && !paint_watch_of().is_stale(), "both windows start with clean paint watch")
+
+  on_outside(outside_gpu_reset, 0, 0)
+  snap_check(!snap.is_live() && snapshot_live_count() == 0, "background window snapshot invalidated on gpu reset")
+  let bg_stale_after = [false]
+  as_window(w1, fn() { bg_stale_after[0] = paint_watch_of().is_stale() })
+  snap_check(bg_stale_after[0], "background window holding snapshot must have paint watch marked stale")
+  snap_check(!paint_watch_of().is_stale(), "active window 0 without snapshots must not be dirtied")
+
+  window_gone(w1)
+  t.dispose()
+}
+
+test "ui: outside_gpu_reset id=1 with live snapshot invalidates snapshot without cancelling ShaderTarget async readback" {
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      let _ = root.fill().ground(rgba(10, 20, 30, 255))
+    },
+    w=64.0,
+    h=64.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_render = fn(_id, _pw, _ph, _sc, _inst, _cnt) { true }
+  ext.layer_destroy = fn(_id) { () }
+  t.frame(ms=16.0)
+
+  let snap = match capture_subtree_snapshot(32.0, 24.0, fn(b : view::View) {
+    let _ = b.fill().ground(rgba(40, 160, 220, 255))
+  }) {
+    Some(s) => s
+    Option::None => abort("capture_subtree_snapshot must succeed")
+  }
+  snap_check(snap.is_live() && snapshot_live_count() == 1, "snapshot must be live before outside_gpu_reset id=1")
+
+  let next_req = [300]
+  let cancelled : Array[Int] = []
+  hostapi::set_layer_read_async_hooks(
+    fn(_lid : Int) -> Int {
+      next_req[0] = next_req[0] + 1
+      next_req[0]
+    },
+    fn(_req_id : Int, out : FixedArray[Byte], max_len : Int) -> Int {
+      if max_len < 16 { return 0 }
+      out[0] = 0.to_byte(); out[1] = 200.to_byte(); out[2] = 100.to_byte(); out[3] = 255.to_byte()
+      16
+    },
+    fn(req_id : Int) -> Unit { cancelled.push(req_id) },
+  )
+  let target = ShaderTarget::new(2, 2)
+  let st_res : Array[Int] = [0]
+  target.read_rgba_async(fn(res) {
+    st_res[0] = match res {
+      Some((w, h, px)) => if w == 2 && h == 2 && px[1].to_int() == 200 && px[2].to_int() == 100 { 1 } else { -2 }
+      Option::None => -1
+    }
+  })
+  let st_req = next_req[0]
+
+  on_outside(outside_gpu_reset, 1, 0)
+  snap_check(!snap.is_live() && snapshot_live_count() == 0, "live snapshot must be invalidated on outside_gpu_reset id=1")
+  snap_check(cancelled.is_empty(), "outside_gpu_reset id=1 with live snapshot must not cancel ShaderTarget async readback")
+  snap_check(st_res[0] == 0, "ShaderTarget async readback must still be pending after outside_gpu_reset id=1")
+
+  on_outside(hostapi::outside_layer_read, st_req, 16)
+  snap_check(st_res[0] == 1, "ShaderTarget async readback must complete normally after outside_gpu_reset id=1")
+
+  target.destroy()
   t.dispose()
 }
