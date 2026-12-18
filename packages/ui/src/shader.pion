@@ -66,6 +66,23 @@ fn shader_target_notify_changed(key : String) -> Unit {
   }
 }
 
+/// Advance all `ShaderTarget` revision and dirty-window state before firing synchronous
+/// notifications (`rev_sig` and `shader_target_notify_changed`), so subscribers observe
+/// the updated `layer_tex_rev` and dirty marking immediately.
+fn ShaderTarget::mark_updated_and_notify(self : ShaderTarget) -> Unit {
+  let key = shader_target_src_prefix + self.lid.to_string()
+  let tid = hostapi::layer_tex_base + self.lid
+  self.rev_n = self.rev_n + 1
+  bump_layer_tex_rev(tid)
+  let owner_wid = match shader_target_windows.get(key) {
+    Some(w) => w
+    Option::None => window_now.now
+  }
+  mark_window_tex_dirty(owner_wid, tid)
+  self.rev_sig.set(self.rev_n)
+  shader_target_notify_changed(key)
+}
+
 fn shader_target_entry(src : String) -> Option[ImageEntry] {
   if !is_shader_target_src(src) {
     return Option::None
@@ -327,17 +344,7 @@ pub fn ShaderTarget::draw_mesh_batch(
   if ok {
     self.rendered_w = self.pw
     self.rendered_h = self.ph
-    self.rev_n = self.rev_n + 1
-    self.rev_sig.set(self.rev_n)
-    let key = shader_target_src_prefix + self.lid.to_string()
-    shader_target_notify_changed(key)
-    let tid = hostapi::layer_tex_base + self.lid
-    bump_layer_tex_rev(tid)
-    let owner_wid = match shader_target_windows.get(key) {
-      Some(w) => w
-      Option::None => window_now.now
-    }
-    mark_window_tex_dirty(owner_wid, tid)
+    self.mark_updated_and_notify()
     hostapi::request_frame()
   }
   ok
@@ -371,17 +378,7 @@ pub fn ShaderTarget::upload_rgba(self : ShaderTarget, rgba : Bytes, width : Int,
   self.resize(width, height)
   self.rendered_w = width
   self.rendered_h = height
-  self.rev_n = self.rev_n + 1
-  self.rev_sig.set(self.rev_n)
-  let key = shader_target_src_prefix + self.lid.to_string()
-  shader_target_notify_changed(key)
-  let tid = hostapi::layer_tex_base + self.lid
-  bump_layer_tex_rev(tid)
-  let owner_wid = match shader_target_windows.get(key) {
-    Some(w) => w
-    Option::None => window_now.now
-  }
-  mark_window_tex_dirty(owner_wid, tid)
+  self.mark_updated_and_notify()
   hostapi::request_frame()
   true
 }
@@ -651,17 +648,7 @@ fn ShaderTarget::apply_capture(target : ShaderTarget, res : hostapi::DisplayCapt
   target.resize(res.width, res.height)
   target.rendered_w = res.width
   target.rendered_h = res.height
-  target.rev_n = target.rev_n + 1
-  target.rev_sig.set(target.rev_n)
-  let key = shader_target_src_prefix + target.lid.to_string()
-  shader_target_notify_changed(key)
-  let tid = hostapi::layer_tex_base + target.lid
-  bump_layer_tex_rev(tid)
-  let owner_wid = match shader_target_windows.get(key) {
-    Some(w) => w
-    Option::None => window_now.now
-  }
-  mark_window_tex_dirty(owner_wid, tid)
+  target.mark_updated_and_notify()
 }
 
 /// Compiled custom GPU fragment shader handle.
@@ -768,17 +755,7 @@ pub fn CustomShader::run(
   if ok {
     target.rendered_w = target.pw
     target.rendered_h = target.ph
-    target.rev_n = target.rev_n + 1
-    target.rev_sig.set(target.rev_n)
-    let key = shader_target_src_prefix + target.lid.to_string()
-    shader_target_notify_changed(key)
-    let tid = hostapi::layer_tex_base + target.lid
-    bump_layer_tex_rev(tid)
-    let owner_wid = match shader_target_windows.get(key) {
-      Some(w) => w
-      Option::None => window_now.now
-    }
-    mark_window_tex_dirty(owner_wid, tid)
+    target.mark_updated_and_notify()
   }
   ok
 }

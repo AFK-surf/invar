@@ -1058,10 +1058,8 @@ pub fn TextureWarp::bind(self : TextureWarp, v : view::View) -> TextureWarp {
                     let rv = t.rev_sig.get()
                     if rv > base_rev && self.reset_follow_pending && self.is_live() {
                       signals::untracked(fn() {
-                        // Invalidate last_rev because ShaderTarget notifies rev_sig before bump_layer_tex_rev.
                         // Calls public `set` (writes `rev_sig` and calls `request_frame`); must only fire
                         // outside paint traversal.
-                        self.last_rev = -1
                         let _ = self.set(src, self.rebuild_last_frame())
                       })
                     }

@@ -451,9 +451,7 @@ test "texture_warp: GPU reset follows chained ShaderTarget source once only" {
   debug_assert(draws0 == 1, "initial draw")
 
   // Normal frame: updating source rev must NOT trigger bound warp automatically.
-  src_t.rev_n += 1
-  src_t.rev_sig.set(src_t.rev_n)
-  bump_layer_tex_rev(src_t.texture_id())
+  src_t.mark_updated_and_notify()
   t.frame()
   debug_assert(log.mesh_draws == draws0, "normal source rev change must NOT trigger bound warp")
 
@@ -464,9 +462,7 @@ test "texture_warp: GPU reset follows chained ShaderTarget source once only" {
   debug_assert(draws_after_reset == draws0 + 1, "reset triggers initial warp redraw")
 
   // Source redraws after reset -> warp follows ONCE.
-  src_t.rev_n += 1
-  src_t.rev_sig.set(src_t.rev_n)
-  bump_layer_tex_rev(src_t.texture_id())
+  src_t.mark_updated_and_notify()
   t.frame()
   let draws_after_follow = log.mesh_draws
   let pending_str = match tw_ref.v {
@@ -476,13 +472,45 @@ test "texture_warp: GPU reset follows chained ShaderTarget source once only" {
   debug_assert(draws_after_follow == draws_after_reset + 1, "warp follows source rev once after reset: draws0=\{draws0} reset=\{draws_after_reset} follow=\{draws_after_follow} pending=\{pending_str} src_rev=\{src_t.rev()}")
 
   // Second source redraw -> must NOT trigger warp again.
-  src_t.rev_n += 1
-  src_t.rev_sig.set(src_t.rev_n)
-  bump_layer_tex_rev(src_t.texture_id())
+  src_t.mark_updated_and_notify()
   t.frame()
   debug_assert(log.mesh_draws == draws_after_follow, "warp stops following source after one redraw")
 
   let _ = tw_ref
+  src_t.destroy()
+  t.dispose()
+}
+
+test "texture_warp: rev_sig effect with unchanged frame redraws after real draw_mesh_batch" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  let log = fake_tw_install()
+  let src_t = ShaderTarget::new(64, 64)
+  let src = TextureSource::of_target(src_t)
+  guard TextureWarp::new(64, 64, cols=2, rows=2) is Some(tw) else { panic("tw") }
+  let frame = WarpFrame::new(WarpGrid::identity(2, 2))
+  let out_revs : Array[Int] = []
+  let stop = signals::effect(fn() {
+    let _ = src_t.rev_sig.get()
+    signals::untracked(fn() {
+      let ok = tw.set(src, frame)
+      debug_assert(ok, "tw.set ok")
+      out_revs.push(tw.target().rev())
+    })
+  })
+  let verts = FixedArray::make(16, 0.0f)
+  let idx = FixedArray::make(6, 0)
+  let cmds = FixedArray::make(24, 0.0f)
+  cmds[1] = 6.0f
+  debug_assert(src_t.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "src redraw 1")
+  debug_assert(src_t.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "src redraw 2")
+  debug_assert(out_revs.length() == 3, "effect ran 3 times, got \{out_revs.length()}")
+  debug_assert(
+    out_revs[1] > out_revs[0] && out_revs[2] > out_revs[1],
+    "output must redraw on every source draw_mesh_batch: out_revs=[\{out_revs[0]},\{out_revs[1]},\{out_revs[2]}]",
+  )
+  let _ = log
+  stop()
+  tw.release()
   src_t.destroy()
   t.dispose()
 }

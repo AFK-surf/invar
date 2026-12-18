@@ -961,3 +961,62 @@ test "CustomShader::compile hands a WGSL-compiling host the translated WGSL, oth
   hostapi::reset_shader_hooks()
   hostapi::set_host_ext(hostapi::HostExt::noop())
 }
+
+test "ShaderTarget: rev_sig sees updated layer_tex_rev across all 4 shader.pion producers" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_destroy = fn(_id) { () }
+  hostapi::set_layer_upload_hook(fn(_id, _w, _h, _rgba) { true })
+  hostapi::set_shader_hooks(
+    fn(_id, _m, _g, _h) { true },
+    fn(_id) { () },
+    fn(_sid, _lid, _pw, _ph, _u, _nu, _tids, _nt, _flags) { true },
+  )
+  hostapi::set_mesh_hook(fn(_lid, _w, _h, _clr, _v, _nv, _idx, _ni, _cmds, _nc) { true })
+
+  let tgt = ShaderTarget::new(16, 16)
+  let tid = tgt.texture_id()
+  let seen_lrevs : Array[Int] = []
+  let stop = signals::effect(fn() {
+    let _ = tgt.rev_sig.get()
+    seen_lrevs.push(layer_tex_rev(tid))
+  })
+  let base_lrev = layer_tex_rev(tid)
+  sh_check(seen_lrevs.length() == 1 && seen_lrevs[0] == base_lrev, "initial effect run sees base layer_tex_rev")
+
+  // 1. draw_mesh_batch
+  let verts = FixedArray::make(16, 0.0f)
+  let idx = FixedArray::make(6, 0)
+  let cmds = FixedArray::make(24, 0.0f)
+  cmds[1] = 6.0f
+  sh_check(tgt.draw_mesh_batch(true, verts, 4, idx, 6, cmds, 1), "draw_mesh_batch ok")
+
+  // 2. upload_rgba
+  sh_check(tgt.upload_rgba(Bytes::new(16 * 16 * 4), 16, 16), "upload_rgba ok")
+
+  // 3. apply_capture
+  tgt.apply_capture(hostapi::DisplayCaptureResult::{ id: 1, layer_id: tgt.layer_id(), ok: true, width: 16, height: 16 })
+
+  // 4. CustomShader::run
+  guard CustomShader::compile_portable("vec4 invar_frag(vec2 uv) { return vec4(uv, 0.0, 1.0); }\n") is Ok(sh) else {
+    panic("compile_portable failed")
+  }
+  sh_check(sh.run(tgt), "CustomShader::run ok")
+
+  let errs : Array[String] = []
+  let names = ["draw_mesh_batch", "upload_rgba", "apply_capture", "CustomShader::run"]
+  for i = 0; i < 4; i = i + 1 {
+    let got = if i + 1 < seen_lrevs.length() { seen_lrevs[i + 1] } else { -1 }
+    let exp = base_lrev + i + 1
+    if got != exp {
+      errs.push("\{names[i]}: rev_sig saw lrev=\{got}, expected \{exp}")
+    }
+  }
+  sh_check(errs.is_empty(), errs.join("; "))
+
+  sh.destroy()
+  stop()
+  tgt.destroy()
+  t.dispose()
+}

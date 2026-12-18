@@ -462,3 +462,40 @@ test "ui: gpu3d bind(view) and dispose cleanup release all resources" {
   t.dispose()
   g3d_check(gpu3d_live_count() == 0, "dispose clears all remaining resources")
 }
+
+test "ui: gpu3d draw_3d advances layer_tex_rev before rev_sig notifies" {
+  let t = Tester::tree(fn(_r : view::View) { () })
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() { true }
+  ext.layer_destroy = fn(_id) { () }
+  hostapi::set_gpu3d_hooks(
+    fn() { hostapi::gpu3d_cap_supported },
+    fn(_, _, _) { true },
+    fn(_, _, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _, _) { true },
+    fn(_) { () },
+    fn(_, _) { true },
+    fn(_) { () },
+    fn(_, _, _, _, _) { true },
+    fn() { () },
+  )
+  let tgt = ShaderTarget::new(16, 16)
+  let tid = tgt.texture_id()
+  let seen_lrevs : Array[Int] = []
+  let stop = signals::effect(fn() {
+    let _ = tgt.rev_sig.get()
+    seen_lrevs.push(layer_tex_rev(tid))
+  })
+  let base_lrev = layer_tex_rev(tid)
+  g3d_check(seen_lrevs.length() == 1 && seen_lrevs[0] == base_lrev, "initial effect run sees base lrev")
+  let ok = tgt.draw_3d(Gpu3dPassDesc::{
+    ..Gpu3dPassDesc::default(),
+    clear_color: Some((0.0, 0.0, 0.0, 1.0)),
+  })
+  g3d_check(ok, "draw_3d ok")
+  g3d_check(seen_lrevs.length() == 2 && seen_lrevs[1] == base_lrev + 1, "draw_3d: rev_sig saw lrev=\{seen_lrevs[1]}, expected \{base_lrev + 1}")
+  stop()
+  tgt.destroy()
+  t.dispose()
+}
