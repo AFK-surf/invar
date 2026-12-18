@@ -112,7 +112,7 @@ test "press clicks stay zero on a scroll thumb and restart in nearby content" {
   let y = bar.ty + bar.th / 2.0
   t.move_to(bar.tx, y)
   t.frame(ms=scrollbar_fade_ms)
-  // The thumb's hit area includes the minimum press target, beyond its painted bounds.
+  // The grab padding extends beyond the painted thumb.
   let mut content = bar.tx
   while content > 0.0 && hit_in(c.hit_ids, c.hit_rects, content, y) == bar.thumb {
     content -= 1.0

@@ -1,0 +1,63 @@
+import "collections"
+import "text"
+import "view"
+
+test "thumb grab: select the last row of a wide table above the visible bar" {
+  let s = view::Scroll::across()
+  let look = view::WordsLook::of(16.0, line=35.0)
+  let t = Tester::tree(fn(root : view::View) {
+    words_picked(root)
+    root.scrolls(s, fn(body) {
+      body.box(fn(table) {
+        table.width(900.0).height(70.0).rigid()
+        for line in ["first", "last"] {
+          table.box(fn(row) {
+            row.height(35.0).rigid().words_runs([text::plain(line)], ink=0x222222FFL, look=look)
+          }) |> ignore
+        }
+      }) |> ignore
+    }, bar=tree_scroll_bar(), slop=touch_slop()) |> ignore
+  }, w=300.0, h=70.0, platform=0, pointing=Pointing::Mouse, native=Pointing::Mouse)
+  t.check_looks(false)
+  t.draw()
+  t.move_to(40.0, 65.0)
+  t.draw()
+  let tree = collections::opt_unwrap(view_tree())
+  let thumb = tree.thumbs_now()[0]
+  debug_assert(tree.target_at(40.0, 65.0) == view::Target::Dragged(thumb), "bar is active")
+  let before = s.at(tree)
+  t.drag(1.0, 52.0, 80.0, 52.0, steps=4)
+  let picked = t.ctx().selected_text()
+  debug_assert(picked == "last", "picked '\{picked}', scroll \{before} to \{s.at(tree)}")
+  debug_assert(s.at(tree) == before, "selecting text did not drag the bar")
+  t.drag(40.0, 65.0, 80.0, 65.0, steps=4)
+  debug_assert(s.at(tree) > before, "dragging the thumb scrolls")
+  let faults = t.tree_room_faults()
+  debug_assert(faults.length() == 0, faults.join(", "))
+  t.dispose()
+}
+
+test "thumb grab: a list in an old view takes presses only inside its padded thumb" {
+  let t = Tester::new(fn(c) {
+    c.list("rows", 20, 44.0, w=.Px(240.0), h=.Px(200.0), fn(_) {
+      c.box(w=.Px(240.0), h=.Px(44.0), fn() { })
+    })
+  }, w=240.0, h=200.0, platform=0, pointing=.Mouse, native=.Mouse)
+  t.frame()
+  let c = t.ctx()
+  let bar = c.bars[0]
+  let y = bar.ty + bar.th / 2.0
+  t.move_to(bar.tx, y)
+  t.frame(ms=scrollbar_fade_ms)
+  let edge = bar.tx - scroll_bar_grab
+  debug_assert(hit_in(c.hit_ids, c.hit_rects, edge + 1.0, y) == bar.thumb, "the padded thumb is active")
+  for d in [12.0, 20.0] {
+    t.touch(0, edge - d, y)
+    debug_assert(c.bar_drag == 0, "thumb took a press \{d}pt outside its grab")
+    t.touch(2, edge - d, y)
+  }
+  t.touch(0, edge + 1.0, y)
+  debug_assert(c.bar_drag == bar.id, "press inside the grab starts a thumb drag")
+  t.touch(2, edge + 1.0, y)
+  t.dispose()
+}

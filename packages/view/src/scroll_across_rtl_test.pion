@@ -679,3 +679,57 @@ test "scroll across bar_clear: `bar_in` alone as before, in from either end and 
     tree.dispose()
   }
 }
+
+test "thumb grab: an across bar leaves the last row free" {
+  for rtl in [false, true] {
+    let s = Scroll::across()
+    let tree = Tree::new(fn(root : View) {
+      root.dir(Some(if rtl { Direction::Rtl } else { Direction::Ltr })) |> ignore
+      root.scrolls(s, fn(body : View) {
+        body.box(fn(table) { table.width(900.0).height(70.0).rigid() }) |> ignore
+      }, bar=ScrollBar::{ ..rtl_test_bar(), size: 3.0 })
+      |> ignore
+    })
+    tree.press_least(fn() { 36.0 })
+    tree.frame(300.0, 70.0, now=0.0)
+    let (x, end_x) = if rtl { (260.0, 240.0) } else { (40.0, 60.0) }
+    tree.point_at(x, 65.0)
+    tree.frame(300.0, 70.0, now=16.0)
+    let thumb = tree.thumbs_now()[0]
+    for d in [9.0, 5.0, 1.0] {
+      debug_assert(tree.target_at(x, 70.0 - d) == Target::Dragged(thumb), "inside grab at \{d}")
+    }
+    for d in [12.0, 18.0, 30.0] {
+      debug_assert(tree.target_at(x, 70.0 - d) == Target::Nothing, "thumb took last row at \{d}")
+    }
+    debug_assert(tree.pressed_as_drawn(thumb), "the grab already includes padding")
+    tree.drag_at(thumb, Down, x, 65.0, 100.0) |> ignore
+    tree.drag_at(thumb, Moved, end_x, 65.0, 110.0) |> ignore
+    tree.frame(300.0, 70.0, now=110.0)
+    debug_assert(s.at(tree) > 0.0, "dragging the thumb scrolls across")
+    tree.drag_at(thumb, Up, end_x, 65.0, 120.0) |> ignore
+    tree.point_at(150.0, 10.0)
+    tree.frame(300.0, 70.0, now=130.0)
+    debug_assert(tree.target_at(end_x, 65.0) == Target::Dragged(thumb), "visible during the hold")
+    tree.frame(300.0, 70.0, now=1300.0)
+    debug_assert(tree.target_at(end_x, 65.0) == Target::Nothing, "a faded thumb takes no presses")
+    tree.dispose()
+  }
+}
+
+test "thumb grab: a vertical bar leaves its neighbours free on either side" {
+  for rtl in [false, true] {
+    let (tree, _, _, _) = rtl_down_tree(signals::signal(if rtl { Direction::Rtl } else { Direction::Ltr }), 0.0)
+    tree.press_least(fn() { 36.0 })
+    let x = if rtl { 5.0 } else { 195.0 }
+    tree.point_at(x, 10.0)
+    tree.frame(300.0, 200.0, now=16.0)
+    let thumb = tree.thumbs_now()[0]
+    debug_assert(tree.target_at(x, 10.0) == Target::Dragged(thumb), "rtl=\{rtl}: inside grab")
+    for d in [15.0, 20.0, 30.0] {
+      debug_assert(tree.target_at(if rtl { d } else { 200.0 - d }, 10.0) == Target::Nothing, "rtl=\{rtl}: outside grab at \{d}")
+    }
+    debug_assert(tree.pressed_as_drawn(thumb), "rtl=\{rtl}: grab only")
+    tree.dispose()
+  }
+}

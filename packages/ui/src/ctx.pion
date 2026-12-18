@@ -2384,6 +2384,7 @@ fn press_reach(ids : Array[Int], rects : Array[Double], clips : Array[Double], t
     return top
   }
   let points = g().points
+  let bars = g().bars
   let (ww, wh) = (g().width, g().height)
   let least = room_least()
   let hits = physical_equal(ids, g().hit_ids)
@@ -2396,7 +2397,8 @@ fn press_reach(ids : Array[Int], rects : Array[Double], clips : Array[Double], t
     passes.contains(ids[k]) ||
     as_drawn(ids[k]) ||
     (hits && !old_hit_open(k)) ||
-    !view::press_small(x0, y0, x1, y1, least) {
+    !view::press_small(x0, y0, x1, y1, least) ||
+    (!bars.is_empty() && is_bar_thumb(bars, ids[k])) {
       continue
     }
     // cut to what the press is on (drawn in it), moved in from what cuts it (a list's edge) and the window
