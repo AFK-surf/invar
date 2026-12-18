@@ -570,9 +570,9 @@ jobs:
               wait "$REST_PID" || RC=$?
               REST_PID=""
             else
-              # Partial/cold CAS: prebuild shared ui/host objects with --no-run --jobs 2 (without waiting for stage1 test
-              # execution), then overlap all three slices (stage1 || film || rest) across all 3 cores.
-              timed_test stage1-build python3 scripts/invar test --no-run --jobs 2 "${STAGE1_ARGS[@]}" > "${{ runner.temp }}/ci-logs/ws-test-stage1-build.log" 2>&1 &
+              # A filter matching no tests warms shared objects through the normal C/Obj-C stub cache.
+              # --no-run bypasses that cache and links binaries these three slices cannot reuse.
+              timed_test stage1-build python3 scripts/invar test --filter __invar_cas_warm__ --jobs 2 "${STAGE1_ARGS[@]}" > "${{ runner.temp }}/ci-logs/ws-test-stage1-build.log" 2>&1 &
               STAGE1_PID=$!
               wait "$STAGE1_PID" || RC=$?
               STAGE1_PID=""
@@ -1545,11 +1545,9 @@ jobs:
     # edfc68a5 changed hostapi, main ran 151s and 160s to that step, saved nothing both times, and every pull
     # request recompiled all that depends on hostapi (ws-test 123-144s against 79-95s before, jobs at 153-177s).
     # (A third run saved it only because a faster runner brought it under the budget.) The tests and the save cannot
-    # share 180s on a cold run, so the save gets a job of its own: it runs the workspace tests again, alone on the
-    # runner, and saves the CAS they leave. `invar test` itself, not `pionc test --no-run`: that one compiles every
-    # C/Obj-C stub outside the CAS and links what depends on one under a key no test run looks up (pionc 0fdfa56994),
-    # which is every package under hostapi. 130s into the job it stops the run and saves that much as a partial CAS,
-    # so the next run starts further on. Skipped on pull requests and whenever macos-arm64 saved its own CAS.
+    # share 180s on a cold run, so a separate job seeds the CAS. Keep --no-run here despite the C/Obj-C
+    # stub rebuild: it caches test objects for later runs that the zero-match Stage 1 warmup skips.
+    # At 130s save a partial CAS so the next run starts further on. Skip on PRs and after a successful save.
     # It only warms a cache: what goes wrong in it is said as a warning and never fails the run (continue-on-error).
     # While it runs it holds main's concurrency group with the run it belongs to: a second push to main waiting behind
     # it waits that much longer, and of several waiting only the newest is kept, as ever.
@@ -2484,12 +2482,12 @@ jobs:
               while IFS= read -r pkg; do [ -n "$pkg" ] && REST_ARGS+=(--exclude "$pkg"); done <<< "$REST_EXCL"
               [ -n "$STAGE1_OUT" ] && [ -n "$REST_OUT" ] && [ "${#STAGE1_ARGS[@]}" -gt 0 ] && [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty Linux ws-test stage" >&2; exit 1; }
               if [ "${CAS_EXACT_HIT:-}" != "true" ]; then
-                # Start Stage 1 --no-run immediately after apt ready (with --jobs 2 so pure's serial test
-                # tail keeps running in parallel), then release native_cas.ready without waiting for tests.
+                # Warm shared objects after apt with two workers alongside pure. A filter matching no
+                # tests reuses cached C stubs and skips linking, unlike --no-run.
                 BUILD_T0=$SECONDS
                 BUILD_LOG="${{ runner.temp }}/ci-logs/ws-test-stage1-build.log"
                 BUILD_RC=0
-                python3 scripts/invar test --no-run --jobs 2 "${STAGE1_ARGS[@]}" > "$BUILD_LOG" 2>&1 || BUILD_RC=$?
+                python3 scripts/invar test --filter __invar_cas_warm__ --jobs 2 "${STAGE1_ARGS[@]}" > "$BUILD_LOG" 2>&1 || BUILD_RC=$?
                 echo "ws-test-stage1-build $(( SECONDS - BUILD_T0 ))s rc=$BUILD_RC" >> "$RUNNER_TEMP/timings.txt" || true
                 if [ "$BUILD_RC" -ne 0 ]; then
                   echo "::error::ws-test-stage1-build failed (rc=$BUILD_RC)"
@@ -2768,7 +2766,8 @@ jobs:
 
   linux-cas-seed:
     # A cold main run can exhaust its upload budget on every push. Warm the CAS
-    # separately so the test job can keep its 45s upload reserve.
+    # separately so the test job can keep its 45s upload reserve. As on macOS,
+    # keep --no-run here to seed test objects for later runs.
     needs: linux-x86_64
     if: ${{ always() && github.ref == 'refs/heads/main' && (needs.linux-x86_64.outputs.cas_owed == 'true' || needs.linux-x86_64.result == 'cancelled') }}
     runs-on: ubuntu-latest

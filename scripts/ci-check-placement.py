@@ -28,6 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CLI = "scripts/test-invar-cli.sh"
+STAGE1_WARMUP = 'test --filter __invar_cas_warm__ --jobs 2 "${STAGE1_ARGS[@]}"'
 # check -> pattern of the command that runs it
 COMMANDS = {
     "bake_win_shaders": re.compile(r"\bbake_win_shaders\.exe\b", re.I),
@@ -262,8 +263,8 @@ def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
             else:
                 exact_lines = lines[if_idx + 1:else_idx]
                 cold_lines = lines[else_idx + 1:fi_idx]
-                if any("--no-run" in line for line in exact_lines):
-                    errors.append("ci.yml:macos-arm64 exact-CAS branch must not run --no-run")
+                if any("--no-run" in line or "__invar_cas_warm__" in line for line in exact_lines):
+                    errors.append("ci.yml:macos-arm64 exact-CAS branch must not run a warmup")
                 exact_launches = []
                 for part, args in (("stage1", '"${STAGE1_ARGS[@]}"'), ("film", "--pkg film"), ("rest", '"${REST_ARGS[@]}"')):
                     index = position(f"timed_test {part} python3 scripts/invar test --jobs 1 {args} --json >", exact_lines)
@@ -276,12 +277,12 @@ def macos_pkgs_errors(workflows: dict[str, str]) -> list[str]:
                 if exact_launches and any(line.startswith("wait ") for line in exact_lines[min(exact_launches):max(exact_launches)]):
                     errors.append("ci.yml:macos-arm64 exact-CAS branch must launch all three slices in parallel")
 
-                s1_build_idx = position('timed_test stage1-build python3 scripts/invar test --no-run --jobs 2 "${STAGE1_ARGS[@]}" >', cold_lines)
+                s1_build_idx = position(f"timed_test stage1-build python3 scripts/invar {STAGE1_WARMUP} >", cold_lines)
                 s1_build_wait = position('wait "$STAGE1_PID" || RC=$?', cold_lines, start_at=max(0, s1_build_idx + 1)) if s1_build_idx >= 0 else -1
                 if (s1_build_idx < 0 or not cold_lines[s1_build_idx].endswith(" &")
                         or cold_lines[s1_build_idx + 1:s1_build_idx + 2] != ["STAGE1_PID=$!"]
                         or s1_build_wait <= s1_build_idx):
-                    errors.append("ci.yml:macos-arm64 cold-CAS branch must prebuild stage1 with --no-run --jobs 2 and wait before test slices")
+                    errors.append("ci.yml:macos-arm64 cold-CAS branch must prebuild stage1 with the zero-match filter and two workers and wait before test slices")
                 cold_launches = []
                 for part, args in (("stage1", '"${STAGE1_ARGS[@]}"'), ("film", "--pkg film"), ("rest", '"${REST_ARGS[@]}"')):
                     index = position(f"timed_test {part} python3 scripts/invar test --jobs 1 {args} --json >", cold_lines, start_at=max(0, s1_build_wait + 1))
@@ -374,10 +375,10 @@ def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
         errors.append("ci.yml:linux-x86_64 must guard only the non-exact CAS warmup with CAS_EXACT_HIT != true")
     else:
         cold = lines[ws_if + 1:ws_fi]
-        build = position('python3 scripts/invar test --no-run --jobs 2 "${STAGE1_ARGS[@]}" >', cold)
+        build = position(f"python3 scripts/invar {STAGE1_WARMUP} >", cold)
         release = position('touch "$CI_JSON_DIR/native_cas.ready"', cold)
         if not (0 <= build < release):
-            errors.append("ci.yml:linux-x86_64 must build stage1 with --no-run --jobs 2, then release native CAS")
+            errors.append("ci.yml:linux-x86_64 must build stage1 with the zero-match filter and two workers, then release native CAS")
         if any("ws_test_pure.ready" in ln for ln in cold):
             errors.append("ci.yml:linux-x86_64 must not block stage1-build on ws_test_pure.ready")
 
@@ -517,9 +518,9 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             cases.append(("macOS Stage 1 serialized in exact-CAS branch", {**workflows, "ci.yml": broken}))
             broken = ci_text[:start] + ci_text[start:].replace('ws-test-stage1.err" &', 'ws-test-stage1.err"', 1)
             cases.append(("macOS Stage 1 in foreground in exact-CAS branch", {**workflows, "ci.yml": broken}))
-            broken = ci_text[:start] + ci_text[start:].replace('test --no-run --jobs 2 "${STAGE1_ARGS[@]}"', 'test --jobs 2 "${STAGE1_ARGS[@]}"', 1)
-            cases.append(("macOS cold-CAS stage1-build --no-run dropped", {**workflows, "ci.yml": broken}))
-            broken = ci_text[:start] + ci_text[start:].replace('test --no-run --jobs 2 "${STAGE1_ARGS[@]}"', 'test --no-run --jobs 1 "${STAGE1_ARGS[@]}"', 1)
+            broken = ci_text[:start] + ci_text[start:].replace(STAGE1_WARMUP, 'test --no-run --jobs 2 "${STAGE1_ARGS[@]}"', 1)
+            cases.append(("macOS cold-CAS stage1-build warmup filter dropped", {**workflows, "ci.yml": broken}))
+            broken = ci_text[:start] + ci_text[start:].replace(STAGE1_WARMUP, STAGE1_WARMUP.replace("--jobs 2", "--jobs 1"), 1)
             cases.append(("macOS cold-CAS stage1-build --jobs 2 downgraded", {**workflows, "ci.yml": broken}))
             else_pos = ci_text.find("            else\n", start)
             if else_pos >= 0:
@@ -574,8 +575,8 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             ("release CAS wait dropped", 'while [ ! -f "$CI_JSON_DIR/release_cas.ready" ]', 'while false'),
             ("warmup condition inverted", 'if [ "${CAS_EXACT_HIT:-}" != "true" ]; then', "if false; then"),
             ("pure wait reintroduced", "BUILD_T0=$SECONDS", 'while [ ! -f "$CI_JSON_DIR/ws_test_pure.ready" ]; do sleep 0.1; done\n                BUILD_T0=$SECONDS'),
-            ("stage1 build --no-run dropped", 'test --no-run --jobs 2 "${STAGE1_ARGS[@]}"', 'test --jobs 2 "${STAGE1_ARGS[@]}"'),
-            ("stage1 build --jobs 2 dropped", 'test --no-run --jobs 2 "${STAGE1_ARGS[@]}"', 'test --no-run "${STAGE1_ARGS[@]}"'),
+            ("stage1 build warmup filter dropped", STAGE1_WARMUP, 'test --no-run --jobs 2 "${STAGE1_ARGS[@]}"'),
+            ("stage1 build --jobs 2 dropped", STAGE1_WARMUP, STAGE1_WARMUP.replace(" --jobs 2", "")),
             ("CAS released early", "BUILD_T0=$SECONDS", 'touch "$CI_JSON_DIR/native_cas.ready"\n                BUILD_T0=$SECONDS'),
             ("stage1 lane serialized", "STAGE1_PID=$!", 'STAGE1_PID=$!\n              wait "$STAGE1_PID"'),
             ("stage1 --jobs 3 dropped", 'test --jobs 3 "${STAGE1_ARGS[@]}"', 'test "${STAGE1_ARGS[@]}"'),
