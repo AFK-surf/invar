@@ -1,0 +1,256 @@
+// Cards down a column drawn unit by unit, each cut to a clip of its own that moves with it (its rect within the
+// column's viewport), none cut to the viewport itself: said as one shift of the bounds of those cuts
+// (Damage::span_find), drawing to the pixel what the frame drawn whole draws, with what is left where it is between
+// them (under, among and over the cards) drawn again.
+
+let cd_view_y0 : Double = 60.0
+let cd_view_y1 : Double = 600.0
+
+/// The ground, a fixed header, then cards (a box and two glyphs each, every card its own tones) scrolled by `off`, each
+/// cut to its rect within the viewport and left out where none of it is in it; `pre` drawn under the cards, `mid`
+/// after the seventh, `more` over them; `label`: a line of words cut to the viewport, moving with them, over the top.
+fn cd_frame(
+  off : Double,
+  cards~ : Int = 14,
+  tone~ : Double = 0.5,
+  label~ : Bool = false,
+  pre~ : (SpFrame) -> Unit = fn(_) { () },
+  mid~ : (SpFrame) -> Unit = fn(_) { () },
+  more~ : (SpFrame) -> Unit = fn(_) { () },
+) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+  let _ = f.put(0, 0.0, 0.0, sp_w, cd_view_y0, 0.7, (0.0, 0.0, sp_w, cd_view_y0))
+  pre(f)
+  if label {
+    let _ = f.put(1, 24.0, 68.0 + off, 120.0, 14.0, 0.05, (0.0, cd_view_y0, sp_w, cd_view_y1))
+  }
+  for i in 0..<cards {
+    let y = 88.0 + i.to_double() * 56.0 + off
+    let c = (16.0, dmax(y, cd_view_y0), 336.0, dmin(y + 52.0, cd_view_y1))
+    if c.3 <= c.1 {
+      continue
+    }
+    let t = i.to_double() * 0.01
+    let _ = f.put(0, 16.0, y, 320.0, 52.0, tone + t, c)
+    let _ = f.put(1, 28.0, y + 12.0, 10.0, 14.0, 0.1 + t, c)
+    let _ = f.put(1, 44.0, y + 12.0, 10.0, 14.0, 0.2 + t, c)
+    if i == 6 {
+      mid(f)
+    }
+  }
+  more(f)
+  f.done()
+}
+
+/// Glass at `x`, `y` (`w` by `h`) over what is under it, as sp_frame's bars.
+fn cd_glass(f : SpFrame, x : Double, y : Double, w : Double, h : Double) -> Unit {
+  let g = f.put(6, x, y, w, h, 0.8, (0.0, 0.0, sp_w, sp_h))
+  f.set(g, 11, 0.5)
+  f.set(g, 20, -1.0)
+}
+
+/// Frames `fs` compared in turn at `scale`: how many said a shift of `dy_px` a point (by `scale`) with no part drawn
+/// whole; each checked to the pixel against the frame drawn whole.
+fn cd_run(fs : Array[FixedArray[Float]], scale : Double, dy : Double, label : String) -> Int {
+  let groups : Map[Int, FixedArray[Float]] = Map::new()
+  let d = Damage::new()
+  let _ = sp_next(d, fs[0], scale)
+  let mut shifts = 0
+  for s in 1..<fs.length() {
+    let parts = sp_next(d, fs[s], scale)
+    let differ = sp_kept_differs(fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+    debug_assert(differ == 0, "\{label}: \{differ} pixels differ at \{scale}x step \{s}")
+    match d.shift() {
+      Some(sh) =>
+      if !sp_whole(parts) && sh.dx_px == 0 && sh.dy_px.to_double() == dy * scale {
+        shifts += 1
+      }
+      None => ()
+    }
+  }
+  shifts
+}
+
+test "span shift cards: each card's own moving clip, more than eight of them, is one shift, to the pixel" {
+  for scale in [1.0, 2.0, 3.0] {
+    let d = Damage::new()
+    let _ = sp_next(d, cd_frame(-32.0), scale)
+    let a = cd_frame(-32.0)
+    // (the top card cut at the viewport's top in both, its foot moved; the foot card cut at the bottom; ten cards)
+    let b = cd_frame(-78.0)
+    let parts = sp_next(d, b, scale)
+    guard d.shift() is Some(sh) else { panic("no shift at \{scale}x: \{d.whole_reason()}") }
+    debug_assert(sh.dx_px == 0 && sh.dy_px.to_double() == -46.0 * scale, "moved by the column at \{scale}x: \{sh.dy_px}")
+    debug_assert(sh.clip_y >= cd_view_y0 && sh.clip_y + sh.clip_h <= cd_view_y1, "within the viewport: \{sh.clip_y} + \{sh.clip_h}")
+    debug_assert(sh.clip_h > 400.0, "the cards' bounds: \{sh.clip_h}")
+    debug_assert(!sp_whole(parts) && d.whole_reason() == 0, "not drawn whole at \{scale}x: \{d.whole_reason()}")
+    debug_assert(sp_share(parts) < 0.15, "the bared strip and little else at \{scale}x: \{sp_share(parts)}")
+    let differ = sp_kept_differs(a, b, parts, d.shift(), scale, Map::new())
+    debug_assert(differ == 0, "\{differ} pixels differ at \{scale}x")
+    // (scrolled on, cards come and gone: a count changing each step)
+    debug_assert(cd_run([cd_frame(0.0), cd_frame(-32.0), cd_frame(-78.0), cd_frame(-124.0), cd_frame(-170.0)], scale, -46.0, "scrolled") == 3, "each 46 point step a shift at \{scale}x")
+  }
+}
+
+test "span shift cards: a clip cut at the viewport's edge moves where its one edge stays and the rest move" {
+  let a = cd_frame(-32.0)
+  let b = cd_frame(-78.0)
+  // (unit 2: the top card's box, its top at the viewport's in both; unit 8 the third card's, cut by no edge in either)
+  let top_a = 2
+  let top_b = 2
+  debug_assert(a[top_a * 64 + 17] == b[top_b * 64 + 17] && a[top_a * 64 + 19] != b[top_b * 64 + 19], "the top card cut at the top")
+  let ub = Rect::none()
+  debug_assert(span_cut_moves(a, top_a, b, top_b, ub, 0.0, -46.0, 0.0, -46.0, 1.0, true), "an edge left, the other moved")
+  debug_assert(span_cut_moves(a, 8, b, 8, ub, 0.0, -46.0, 0.0, -46.0, 1.0, true), "all moved")
+  debug_assert(ub.y0 == cd_view_y0 && ub.y1 == 220.0, "both places of each: \{ub.y0} to \{ub.y1}")
+  // (one moved by other than the column's move, and one left where it is: neither widens the bounds)
+  let c = cd_frame(-32.0)
+  c[8 * 64 + 17] = c[8 * 64 + 17] - 3.0
+  let none = Rect::none()
+  debug_assert(!span_cut_moves(c, 8, b, 8, none, 0.0, -46.0, 0.0, -46.0, 1.0, true), "an edge moved otherwise")
+  debug_assert(!span_cut_moves(a, 0, b, 0, none, 0.0, -46.0, 0.0, -46.0, 1.0, true), "a cut left where it is")
+  debug_assert(none.empty(), "nothing added")
+}
+
+test "span shift cards: what is left where it is between the cards, under, among or over them, is drawn again" {
+  for scale in [1.0, 2.0, 3.0] {
+    let fs = fn(pre : (SpFrame) -> Unit, mid : (SpFrame) -> Unit, more : (SpFrame) -> Unit) {
+      [cd_frame(-32.0, pre~, mid~, more~), cd_frame(-78.0, pre~, mid~, more~), cd_frame(-124.0, pre~, mid~, more~)]
+    }
+    let none = fn(_ : SpFrame) { () }
+    // (a rule and a picture in the gaps between cards, under them: trimmed clear of, one step of the two still a shift)
+    let under = fn(f : SpFrame) {
+      let _ = f.put(0, 0.0, 324.0, sp_w, 4.0, 0.3, (0.0, cd_view_y0, sp_w, cd_view_y1))
+      let p = f.put(4, 340.0, 200.0, 12.0, 300.0, 0.6, (0.0, cd_view_y0, sp_w, cd_view_y1))
+      f.set(p, 20, 7.0)
+    }
+    let n_under = cd_run(fs(under, none, none), scale, -46.0, "under")
+    debug_assert(n_under == 1, "under: shifts at \{scale}x: \{n_under}")
+    // (a rule left where it is among the cards)
+    let among = fn(f : SpFrame) { let _ = f.put(0, 8.0, 330.0, 344.0, 6.0, 0.25, (0.0, cd_view_y0, sp_w, cd_view_y1)) }
+    debug_assert(cd_run(fs(none, among, none), scale, -46.0, "among") == 2, "among: shifts at \{scale}x")
+    // (a rule over them, in a gap)
+    let over = fn(f : SpFrame) { let _ = f.put(0, 8.0, 230.0, 344.0, 6.0, 0.25, (0.0, cd_view_y0, sp_w, cd_view_y1)) }
+    debug_assert(cd_run(fs(none, none, over), scale, -46.0, "over") == 2, "over: shifts at \{scale}x")
+    // (glass over the cards' top, a bar, and a glass pill left where it is among them)
+    let bar = fn(f : SpFrame) { cd_glass(f, 0.0, cd_view_y0, sp_w, 40.0) }
+    let pill = fn(f : SpFrame) { cd_glass(f, 120.0, 300.0, 120.0, 32.0) }
+    debug_assert(cd_run(fs(none, none, bar), scale, -46.0, "glass over") == 2, "glass over: shifts at \{scale}x")
+    debug_assert(cd_run(fs(none, pill, none), scale, -46.0, "glass among") == 2, "glass among: shifts at \{scale}x")
+    // (glass under the cards, in a gap the bounds take in: never trimmed clear of, so the one cut that holds most is
+    // asked again instead, as before)
+    let n_glass = cd_run(fs(fn(f : SpFrame) { cd_glass(f, 20.0, 470.0, 300.0, 8.0) }, none, none), scale, -46.0, "glass under")
+    debug_assert(n_glass == 0, "glass under: drawn whole as before at \{scale}x: \{n_glass}")
+  }
+}
+
+test "span shift cards: a line cut to the viewport moving with the cards is the one cut, as before" {
+  for scale in [1.0, 2.0, 3.0] {
+    let fs = [cd_frame(-32.0, label=true), cd_frame(-78.0, label=true), cd_frame(-124.0, label=true)]
+    debug_assert(cd_run(fs, scale, -46.0, "label") == 2, "shifts at \{scale}x")
+    let d = Damage::new()
+    let _ = sp_next(d, fs[0], scale)
+    let _ = sp_next(d, fs[1], scale)
+    guard d.shift() is Some(sh) else { panic("no shift") }
+    debug_assert(sh.clip_y == cd_view_y0 && sh.clip_y + sh.clip_h == cd_view_y1, "the viewport: \{sh.clip_y} + \{sh.clip_h}")
+  }
+}
+
+test "span shift cards: none moved, a part of a pixel, or every card recoloured: no shift, to the pixel" {
+  for scale in [1.0, 2.0, 3.0] {
+    let groups : Map[Int, FixedArray[Float]] = Map::new()
+    for b in [cd_frame(-32.0), cd_frame(-32.0 - 1.0 / (2.0 * scale)), cd_frame(-78.0, tone=0.45)] {
+      let d = Damage::new()
+      let a = cd_frame(-32.0)
+      let _ = sp_next(d, a, scale)
+      let parts = sp_next(d, b, scale)
+      debug_assert(d.shift() is None, "no shift at \{scale}x")
+      let differ = sp_kept_differs(a, b, parts, None, scale, groups)
+      debug_assert(differ == 0, "\{differ} pixels differ at \{scale}x")
+    }
+  }
+}
+
+test "span shift cards: a unit left between moving cuts with a clip edge not finite is drawn again, never moved" {
+  let nan = 0.0 / 0.0
+  for scale in [1.0, 2.0, 3.0] {
+    for at in [0, 1, 2] {
+      let frame = fn(off : Double) {
+        let f = SpFrame::new()
+        let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+        let gap = fn(f : SpFrame) { let _ = f.put(0, 20.0, 160.0, 20.0, 10.0, 0.3, (20.0, nan, 40.0, 180.0)) }
+        if at == 0 { gap(f) }
+        let _ = f.put(0, 20.0, 100.0 + off, 20.0, 30.0, 0.5, (20.0, 100.0 + off, 40.0, 130.0 + off))
+        if at == 1 { gap(f) }
+        let _ = f.put(0, 20.0, 200.0 + off, 20.0, 30.0, 0.6, (20.0, 200.0 + off, 40.0, 230.0 + off))
+        if at == 2 { gap(f) }
+        f.done()
+      }
+      // (its reach cannot be told: under, among or over the two, no shift said, and all of it drawn again)
+      let n = cd_run([frame(0.0), frame(10.0), frame(20.0)], scale, 10.0, "not finite \{at}")
+      debug_assert(n == 0, "not finite \{at} at \{scale}x: \{n}")
+    }
+  }
+}
+
+test "span shift cards: the bounds drawing more again than the window, the one cut that holds most asked instead" {
+  // (ten boxes cut to a clip whose foot moves, two far below cut to one of their own, and two bars left under them
+  // that the bounds are trimmed clear of: all but a strip of them drawn again, so the ten's cut is taken)
+  let frame = fn(off : Double) {
+    let f = SpFrame::new()
+    let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+    let _ = f.put(0, 0.0, 200.0, 20.0, 5.0, 0.3, (0.0, 0.0, sp_w, sp_h))
+    let _ = f.put(0, 340.0, 450.0, 20.0, 5.0, 0.3, (0.0, 0.0, sp_w, sp_h))
+    for i in 0..<10 {
+      let _ = f.put(0, 30.0, 70.0 + i.to_double() * 20.0 + off, 60.0, 12.0, 0.4 + i.to_double() * 0.01, (0.0, 60.0, sp_w, 340.0 + off))
+    }
+    for i in 0..<2 {
+      let _ = f.put(0, 30.0 + i.to_double() * 100.0, 566.0 + off, 60.0, 20.0, 0.6 + i.to_double() * 0.01, (0.0, 560.0 + off, sp_w, 600.0 + off))
+    }
+    f.done()
+  }
+  for scale in [1.0, 2.0, 3.0] {
+    let fs = [frame(0.0), frame(-10.0), frame(-20.0), frame(-30.0)]
+    let d = Damage::new()
+    let _ = sp_next(d, fs[0], scale)
+    for s in 1..<fs.length() {
+      let parts = sp_next(d, fs[s], scale)
+      guard d.shift() is Some(sh) else { panic("no shift at \{scale}x step \{s}: \{d.whole_reason()}") }
+      debug_assert(sh.dy_px.to_double() == -10.0 * scale && sh.clip_y == 60.0 && sh.clip_y + sh.clip_h <= 340.0, "the ten's cut at \{scale}x: \{sh.clip_y} + \{sh.clip_h}")
+      debug_assert(!sp_whole(parts) && sp_share(parts) < 0.2, "not drawn whole at \{scale}x: \{sp_share(parts)}")
+      let differ = sp_kept_differs(fs[s - 1], fs[s], parts, d.shift(), scale, Map::new())
+      debug_assert(differ == 0, "\{differ} pixels differ at \{scale}x step \{s}")
+    }
+  }
+}
+
+test "span shift cards: only a clip of some area, finite, in both frames, moved to the pixel widens the bounds" {
+  let nan = 0.0 / 0.0
+  let two = fn(was : (Double, Double, Double, Double), now : (Double, Double, Double, Double)) {
+    let a = SpFrame::new()
+    let _ = a.put(0, 0.0, 0.0, 10.0, 10.0, 0.5, was)
+    let b = SpFrame::new()
+    let _ = b.put(0, 0.0, 0.0, 10.0, 10.0, 0.5, now)
+    (a.done(), b.done())
+  }
+  let moves = fn(was : (Double, Double, Double, Double), now : (Double, Double, Double, Double), dx : Double, dy : Double) {
+    let (a, b) = two(was, now)
+    let r = Rect::none()
+    let m = span_cut_moves(a, 0, b, 0, r, dx, dy, dx, dy, 1.0, true)
+    debug_assert(m != r.empty(), "bounds widened only where it moves")
+    m
+  }
+  debug_assert(moves((10.0, 0.0, 110.0, 50.0), (0.0, 0.0, 100.0, 50.0), -10.0, 0.0), "across")
+  debug_assert(moves((0.0, 10.0, 50.0, 60.0), (0.0, 20.0, 50.0, 70.0), 0.0, 10.0), "down")
+  debug_assert(moves((0.0, 0.0, 50.0, 60.0), (0.0, 0.0, 50.0, 70.0), 0.0, 10.0), "its top left, its foot moved")
+  debug_assert(!moves((-10.0, -10.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0), 10.0, 10.0), "none now")
+  debug_assert(!moves((0.0, 0.0, 0.0, 0.0), (10.0, 10.0, 20.0, 20.0), 10.0, 10.0), "none before")
+  debug_assert(!moves((0.0, 10.0, 50.0, 5.0), (0.0, 20.0, 50.0, 15.0), 0.0, 10.0), "turned inside out")
+  debug_assert(!moves((0.0, 10.0, 50.0, 10.0), (0.0, 20.0, 50.0, 20.0), 0.0, 10.0), "no height")
+  debug_assert(!moves((0.0, nan, 50.0, 60.0), (0.0, nan, 50.0, 70.0), 0.0, 10.0), "not finite")
+  debug_assert(!moves((0.0, 10.0, 1.0 / 0.0, 60.0), (0.0, 20.0, 1.0 / 0.0, 70.0), 0.0, 10.0), "infinite")
+  debug_assert(!moves((0.0, 10.0, 50.0, 60.0), (0.0, 23.0, 50.0, 73.0), 0.0, 10.0), "moved otherwise")
+  // (the window's sentinels are finite)
+  debug_assert(moves((-1.0e9, 10.0, 1.0e9, 60.0), (-1.0e9, 20.0, 1.0e9, 70.0), 0.0, 10.0), "sentinels")
+}
