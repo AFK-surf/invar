@@ -33,6 +33,7 @@
 #include "corner_sl.h"
 #include "mic_dsp.h"
 #include "egl_age.h"
+#include "gpu_tier.h"
 #include "android_corners.h"
 #include "android_sp_present.h"
 #include "locale_parse.h"
@@ -651,6 +652,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_setShaderCacheDir(JNIEnv *env, jcla
 // (GL thread) whether the context was made anew under a drawing set up before (its textures lost: the app's thread
 // told by MBView, MBText.reset and Native.imagesUntold)
 static int64_t solid_until_ns;
+static int low_end_gpu_solid;
 
 // (EGL is GLSurfaceView's, in the process already: its eglGetProcAddress looked up there, as latencyFrame's)
 static void *gs_proc(const char *name) {
@@ -707,6 +709,13 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jcl
   __atomic_store_n(&solid_until_ns, 0, __ATOMIC_RELAXED);
   fm_shown(0);
   gl_setup();
+  const char *ren = (const char *)glGetString(GL_RENDERER);
+  int low = mb_gles_renderer_is_low_end(ren) && !mb_glass_kept_on_low_end(invar_getenv("INVAR_GLASS"));
+  __atomic_store_n(&low_end_gpu_solid, low, __ATOMIC_RELEASE);
+  static int logged_low_end;
+  if (low && !__atomic_exchange_n(&logged_low_end, 1, __ATOMIC_RELAXED)) {
+    LOG("android: low-end GPU (%s): glass drawn solid (set INVAR_GLASS=liquid to override)", ren ? ren : "");
+  }
   drain_pending_layer_destroys();
   // (a frame drawn in sixteen timed by stage, gles_render.h gl_gpu_stages_*: @hostapi.present_sample's GPU stages; one
   // in sixteen as what a timer query costs a tiler's driver is not known: a few a second are enough to read)
@@ -853,6 +862,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_thermal(JNIEnv *env, jclass c, jint
 int32_t mb_host_thermal_cause(void) {
   int64_t until = __atomic_load_n(&solid_until_ns, __ATOMIC_RELAXED);
   return (__atomic_load_n(&thermal_cause_mask, __ATOMIC_ACQUIRE) & 7) |
+         (__atomic_load_n(&low_end_gpu_solid, __ATOMIC_ACQUIRE) ? 8 : 0) |
          ((until > 0 && android_monotonic_ns() < until) ? 8 : 0);
 }
 

@@ -139,6 +139,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_single_instance_test" ] \
   && [ -x "$OUT_DIR/stream_pace_test" ] \
   && [ -x "$OUT_DIR/frame_pace_test" ] \
+  && [ -x "$OUT_DIR/gpu_tier_test" ] \
   && [ -x "$OUT_DIR/wake_slots_test" ] \
   && [ -f "$CACHE_META" ] \
   && [ "$(cat "$CACHE_META" 2>/dev/null || true)" = "$CURRENT_META" ]; then
@@ -834,6 +835,8 @@ pace_launch_test() {
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
     cc_link "$CC" packages/host/tests/frame_pace_test.c "$OUT_DIR/frame_pace_test" \
       -O2 -Wall -Wextra -Werror -Ipackages/host/native -- -lm
+    cc_link "$CC" packages/host/tests/gpu_tier_test.c "$OUT_DIR/gpu_tier_test" \
+      -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native --
     cc_link "$CC" packages/host/tests/wake_slots_test.c "$OUT_DIR/wake_slots_test" \
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
     cc_link "$CC" packages/host/tests/gpu3d_exec_test.c "$OUT_DIR/gpu3d_exec_test" \
@@ -904,6 +907,7 @@ EOF
   run_t "$OUT_DIR/update_delta_test"
   run_t "$OUT_DIR/stream_pace_test"
   run_t "$OUT_DIR/frame_pace_test"
+  run_t "$OUT_DIR/gpu_tier_test"
   run_t "$OUT_DIR/wake_slots_test"
   run_t "$OUT_DIR/gpu3d_exec_test"
   echo "  [timing] pace_launch_updater_tests: ${SECONDS}s"
