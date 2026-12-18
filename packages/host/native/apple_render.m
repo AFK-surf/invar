@@ -3518,35 +3518,22 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     if (!atlas_flush(UINT64_MAX, 0)) return 0;
     id<MTLTexture> tex = layer_bgra(layer_id, phys_w, phys_h, NO);
     if (!tex) return 0;
-    double saved_w = at_w, saved_h = at_h, saved_scale = at_scale;
     const MBFrameTexTable *saved_texs = at_texs;
-    int saved_through_n = at_through_n;
-    MBRenderWin *saved_win = at_win;
-    at_w = (double)phys_w / scale;
-    at_h = (double)phys_h / scale;
-    at_scale = scale;
     at_texs = NULL;
-    at_through_n = 0;
     // (a picture of the window's frame shown, at its size and scale: its adaptive glass and bare words as the window's
     // state has them now, read only (encode's ad_dt -1, serial 0); any other layer stateless, a subtree's of the same
     // size too)
     int whole_window = rw && layer_id >= MB_FRAME_SNAP_ID_MIN && layer_id <= MB_FRAME_SNAP_ID_MAX &&
                        fabs((double)phys_w - rw->w * rw->scale) < 1.0 &&
                        fabs((double)phys_h - rw->h * rw->scale) < 1.0 && fabs(scale - rw->scale) < 1e-3;
-    at_win = whole_window ? rw : NULL;
 
     size_t nfloats = (size_t)(count > 0 ? count : 1) * MB_INST;
     float *tmp = malloc(nfloats * sizeof(float));
     if (!tmp) {
-      at_w = saved_w;
-      at_h = saved_h;
-      at_scale = saved_scale;
       at_texs = saved_texs;
-      at_through_n = saved_through_n;
-      at_win = saved_win;
       return 0;
     }
-    if (count > 0) count = frame_instances(tmp, inst, count, 0, at_scale);
+    if (count > 0) count = frame_instances(tmp, inst, count, 0, scale);
     else memset(tmp, 0, nfloats * sizeof(float));
     if (whole_window) veil_find(rw, tmp, count);
 
@@ -3554,23 +3541,13 @@ int32_t mb_host_layer_render(int32_t layer_id, int32_t phys_w, int32_t phys_h, d
     free(tmp);
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     if (!buf || !cb) {
-      at_w = saved_w;
-      at_h = saved_h;
-      at_scale = saved_scale;
       at_texs = saved_texs;
-      at_through_n = saved_through_n;
-      at_win = saved_win;
       return 0;
     }
-    encode(cb, tex, rpipe_off, buf, count, 0.0, 0.0, 0.0, 0.0, NULL, -1.0, 0);
+    layer_render_encode(cb, tex, buf, count, phys_w, phys_h, scale, whole_window ? rw : NULL);
     [cb commit];
 
-    at_w = saved_w;
-    at_h = saved_h;
-    at_scale = saved_scale;
     at_texs = saved_texs;
-    at_through_n = saved_through_n;
-    at_win = saved_win;
     slots_invalidate_layer(layer_id);
     if (rw) shown_ok = 0;
   }

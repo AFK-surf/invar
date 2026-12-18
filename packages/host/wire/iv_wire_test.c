@@ -673,8 +673,10 @@ static void v2_ops(void) {
   // 26) Randomized equivalence: iv_wire_op_check(op) == IV_OK iff iv_wire_encode with that op succeeds.
   {
     static char rsrc[64];
+    static float rinst[2 * IV_INSTANCE_FLOATS];
     uint32_t rng = 0x12345678U;
     iv_frame rf = f;
+    rf.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER;
     rf.update_count = 0;
     rf.instance_count = 0;
     rf.op_count = 1;
@@ -682,7 +684,7 @@ static void v2_ops(void) {
     for (int iter = 0; iter < 500; ++iter) {
       rng = rng * 1664525U + 1013904223U;
       iv_op rop = {0};
-      uint32_t kind = rng % 6;
+      uint32_t kind = rng % 7;
       rop.kind = kind;
       if (kind == IV_OP_PROGRAM) {
         rop.u.program.id = (rng >> 4) % 5;
@@ -712,12 +714,143 @@ static void v2_ops(void) {
         rop.u.shader_run.uniform_count = ((rng >> 20) % 8) == 0 ? IV_MAX_SHADER_UNIFORMS + 1 : ((rng >> 22) % 4);
         for (uint32_t k = 0; k < rop.u.shader_run.uniform_count && k < IV_MAX_SHADER_UNIFORMS; ++k)
           rop.u.shader_run.uniforms[k] = ((rng >> 25) & 7) == 0 ? NAN : (float)k * 0.5f;
+      } else if (kind == IV_OP_LAYER_RENDER) {
+        uint32_t lsel = (rng >> 4) % 4;
+        rop.u.layer_render.layer = lsel == 0 ? 0 : (lsel == 3 ? 0xffffffU - IV_LAYER_TEX_BASE + 1 : lsel);
+        rop.u.layer_render.width = ((rng >> 6) % 5) == 0 ? 0 : (((rng >> 8) % 7) == 0 ? IV_MAX_SIDE + 1 : 32);
+        rop.u.layer_render.height = ((rng >> 10) % 5) == 0 ? 0 : 16;
+        uint32_t scsel = (rng >> 12) % 5;
+        rop.u.layer_render.scale = scsel == 0 ? 0.0f : (scsel == 1 ? 17.0f : (scsel == 2 ? NAN : 2.0f));
+        rop.u.layer_render.atlas_generation = (rng >> 15) % 4;
+        uint32_t cs = (rng >> 17) % 4;
+        rop.u.layer_render.instance_count = cs == 3 ? IV_MAX_LAYER_RENDER_INSTANCES + 1 : cs;
+        memset(rinst, 0, sizeof(rinst));
+        if (((rng >> 20) & 7) == 0) rinst[0] = NAN;
+        rop.u.layer_render.instances = ((rng >> 23) & 7) == 0 ? NULL : rinst;
       }
       iv_result chk = iv_wire_op_check(&rop);
       rf.ops = &rop;
       iv_result enc = iv_wire_encode(&rf, quad, 0, copy, sizeof(copy), &used);
       assert(chk == enc);
     }
+  }
+  // 26) IV_OP_LAYER_RENDER & IV_CAP_LAYER: round-trip, unaligned read, byte truncation,
+  //     count*256 overflow, non-finite float, bad scale, cap gating, and 2 MiB op cap.
+  {
+    float lr_inst[2 * IV_INSTANCE_FLOATS] = {0};
+    lr_inst[2] = 32;
+    lr_inst[3] = 24;
+    lr_inst[5] = 0;  // rect
+    lr_inst[8] = 1;
+    lr_inst[11] = 1;
+    lr_inst[IV_INSTANCE_FLOATS + 2] = 16;
+    lr_inst[IV_INSTANCE_FLOATS + 3] = 16;
+    lr_inst[IV_INSTANCE_FLOATS + 5] = 4;  // image
+    lr_inst[IV_INSTANCE_FLOATS + 20] = 7;
+
+    iv_op lr_op = {
+        .kind = IV_OP_LAYER_RENDER,
+        .u.layer_render = {
+            .layer = 500, .width = 64, .height = 48, .atlas_generation = 3,
+            .instance_count = 2, .scale = 2.0f, .instances = lr_inst,
+        },
+    };
+    assert(iv_wire_op_check(&lr_op) == IV_OK);
+
+    // IV_CAP_LAYER without IV_CAP_SHADER must be rejected (v1 and v2).
+    iv_frame bad_cap = f;
+    bad_cap.capabilities = IV_CAP_LAYER;
+    bad_cap.op_count = 0;
+    bad_cap.ops_first_seq = 0;
+    bad_cap.ops = NULL;
+    assert(iv_wire_encode(&bad_cap, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
+
+    // IV_OP_LAYER_RENDER without IV_CAP_LAYER must be rejected.
+    iv_frame no_lcap = f;
+    no_lcap.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER;
+    no_lcap.op_count = 1;
+    no_lcap.ops_first_seq = 1;
+    no_lcap.ops = &lr_op;
+    assert(iv_wire_encode(&no_lcap, quad, IV_INSTANCE_FLOATS, copy, sizeof(copy), &used) == IV_UNSUPPORTED);
+
+    // Round-trip with IV_CAP_SHADER | IV_CAP_LAYER, preceded by a 1-byte-unaligned PROGRAM op
+    // so the LAYER_RENDER floats sit at an unaligned offset (testing ASan/UBSan safety).
+    const char *odd_src = "x";  // 12 + 1 = 13 bytes -> next op at +21 (not 4-byte aligned!)
+    iv_op pair[2] = {
+        {.kind = IV_OP_PROGRAM, .u.program = {.id = 9, .lang = IV_SHADER_LANG_MSL, .length = 1, .source = odd_src}},
+        lr_op,
+    };
+    iv_frame lf = f;
+    lf.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER;
+    lf.op_count = 2;
+    lf.ops_first_seq = 10;
+    lf.ops = pair;
+    uint8_t lp[4096];
+    size_t ln = 0;
+    assert(iv_wire_encode(&lf, quad, IV_INSTANCE_FLOATS, lp, sizeof(lp), &ln) == IV_OK);
+
+    iv_base live_no_layer = live2;
+    reject(lp, ln, &live_no_layer, IV_UNSUPPORTED);
+
+    iv_base live_layer = live2;
+    live_layer.capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER;
+    iv_frame lout = {.struct_size = sizeof(lout)};
+    float linst[IV_INSTANCE_FLOATS];
+    assert(iv_wire_decode(lp, ln, &live_layer, &lout, linst, IV_INSTANCE_FLOATS) == IV_OK);
+    assert(lout.op_count == 2 && lout.ops_first_seq == 10);
+    size_t loff = 0;
+    iv_op dec = {0};
+    assert(iv_wire_op_read(lout.ops_wire, lout.ops_bytes, &loff, &dec) == 1 && dec.kind == IV_OP_PROGRAM);
+    assert(iv_wire_op_read(lout.ops_wire, lout.ops_bytes, &loff, &dec) == 1 && dec.kind == IV_OP_LAYER_RENDER);
+    assert(dec.u.layer_render.layer == 500 && dec.u.layer_render.width == 64 &&
+           dec.u.layer_render.height == 48 && dec.u.layer_render.atlas_generation == 3 &&
+           dec.u.layer_render.instance_count == 2 && dec.u.layer_render.scale == 2.0f);
+    assert(dec.u.layer_render.instances_wire != NULL);
+    assert(((uintptr_t)dec.u.layer_render.instances_wire & 3U) != 0);  // genuinely unaligned!
+    float dec_f[2 * IV_INSTANCE_FLOATS];
+    memcpy(dec_f, dec.u.layer_render.instances_wire, sizeof(dec_f));
+    assert(memcmp(dec_f, lr_inst, sizeof(dec_f)) == 0);
+    assert(iv_wire_op_read(lout.ops_wire, lout.ops_bytes, &loff, &dec) == 0);
+
+    // Every truncation fails cleanly under ASan/UBSan.
+    for (size_t cut = 0; cut < ln; ++cut) reject(lp, cut, &live_layer, IV_INVALID);
+
+    // Bad scale / zero dims / bad layer / non-finite instance float / > 2 MiB cap.
+    iv_op bad_lr = lr_op;
+    bad_lr.u.layer_render.scale = 0.0f;
+    assert(iv_wire_op_check(&bad_lr) == IV_INVALID);
+    bad_lr = lr_op;
+    bad_lr.u.layer_render.scale = 17.0f;
+    assert(iv_wire_op_check(&bad_lr) == IV_INVALID);
+    bad_lr = lr_op;
+    bad_lr.u.layer_render.scale = NAN;
+    assert(iv_wire_op_check(&bad_lr) == IV_INVALID);
+    bad_lr = lr_op;
+    bad_lr.u.layer_render.layer = 0;
+    assert(iv_wire_op_check(&bad_lr) == IV_INVALID);
+    bad_lr = lr_op;
+    bad_lr.u.layer_render.instance_count = IV_MAX_LAYER_RENDER_INSTANCES + 1;
+    assert(iv_wire_op_check(&bad_lr) == IV_LIMIT);
+
+    float nan_inst[IV_INSTANCE_FLOATS] = {0};
+    nan_inst[0] = NAN;
+    bad_lr = lr_op;
+    bad_lr.u.layer_render.instance_count = 1;
+    bad_lr.u.layer_render.instances = nan_inst;
+    assert(iv_wire_op_check(&bad_lr) == IV_INVALID);
+
+    // Wire-level count * 256 u32 overflow (0x01000001 * 256 wraps to 256!) must be rejected.
+    uint32_t lops_off = (uint32_t)lp[156] | ((uint32_t)lp[157] << 8) |
+                        ((uint32_t)lp[158] << 16) | ((uint32_t)lp[159] << 24);
+    uint32_t lr_wire_off = lops_off + 8 + 13;  // after odd PROGRAM op
+    memcpy(copy, lp, ln);
+    put(copy + lr_wire_off + 8 + 20, 0x01000002U);  // wraps *256 to 512 == payload - 24!
+    reject(copy, ln, &live_layer, IV_LIMIT);
+
+    // Wire-level non-finite float inside LAYER_RENDER rejected.
+    memcpy(copy, lp, ln);
+    put(copy + lr_wire_off + 8 + 24, 0x7fc00000U);  // NaN in first float
+    reject(copy, ln, &live_layer, IV_INVALID);
   }
 }
 

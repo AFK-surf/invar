@@ -28,6 +28,8 @@ enum {
   IV_MAX_SHADER_SOURCE = 256 * 1024,
   IV_MAX_SHADER_UNIFORMS = 64,
   IV_MAX_SHADER_INPUTS = 4,
+  IV_MAX_LAYER_RENDER_BYTES = 2 * 1024 * 1024,
+  IV_MAX_LAYER_RENDER_INSTANCES = (IV_MAX_LAYER_RENDER_BYTES - 8 - 24) / 256,
   IV_LAYER_TEX_BASE = 12582912,
   IV_MAX_SIDE = 16384,
   IV_SLOTS = 3,
@@ -37,21 +39,34 @@ enum {
 };
 
 enum { IV_FULL_FRAME = 1, IV_FULL_RESOURCES = 2 };
-enum { IV_CAP_BACKDROP = 1, IV_CAP_SHADER = 2 };
+enum { IV_CAP_BACKDROP = 1, IV_CAP_SHADER = 2, IV_CAP_LAYER = 4 };
 enum { IV_DROP = 0, IV_R8 = 1, IV_BGRA8_PREMUL = 2 };
-enum { IV_OP_PROGRAM = 1, IV_OP_PROGRAM_DROP = 2, IV_OP_SHADER_RUN = 3, IV_OP_LAYER_DROP = 4 };
+enum {
+  IV_OP_PROGRAM = 1,
+  IV_OP_PROGRAM_DROP = 2,
+  IV_OP_SHADER_RUN = 3,
+  IV_OP_LAYER_DROP = 4,
+  IV_OP_LAYER_RENDER = 5
+};
 enum { IV_SHADER_LANG_MSL = 1 };
 enum { IV_SHADER_FLAG_FLOAT16 = 1, IV_SHADER_FLAG_MIPMAPS = 2 };
 
 // Op-level failure reasons carried in the opaque device report (iv_gpu_take_report).
+// For IV_OP_FAIL_LAYER_CONTENT and IV_OP_FAIL_LAYER_RENDER_*, the report record's
+// second u32 field carries the failed LAYER_RENDER op's low-32 sequence number.
 typedef enum {
-  IV_OP_FAIL_COMPILE = 1,          // invalid UTF-8 or shader compile failed; old program removed
-  IV_OP_FAIL_PROGRAM_LIMIT = 2,    // service reached IV_MAX_PROGRAMS
-  IV_OP_FAIL_PROGRAM_MISSING = 3,  // SHADER_RUN referenced an unknown or failed program
-  IV_OP_FAIL_LAYER_LIMIT = 4,      // service reached IV_MAX_LAYERS; existing layer removed
-  IV_OP_FAIL_LAYER_BUDGET = 5,     // service live bytes exceeded IV_GPU_LIVE_BYTES; existing layer removed
-  IV_OP_FAIL_PENDING_BUDGET = 6,   // per-packet pending budget exceeded; existing layer removed
-  IV_OP_FAIL_INTERNAL = 7,         // device allocation or pipeline creation failed; existing layer removed
+  IV_OP_FAIL_COMPILE = 1,               // invalid UTF-8 or shader compile failed; old program removed
+  IV_OP_FAIL_PROGRAM_LIMIT = 2,         // service reached IV_MAX_PROGRAMS
+  IV_OP_FAIL_PROGRAM_MISSING = 3,       // SHADER_RUN referenced an unknown or failed program
+  IV_OP_FAIL_LAYER_LIMIT = 4,           // SHADER_RUN: service reached IV_MAX_LAYERS; existing layer removed
+  IV_OP_FAIL_LAYER_BUDGET = 5,          // SHADER_RUN: service live bytes exceeded IV_GPU_LIVE_BYTES; existing layer removed
+  IV_OP_FAIL_PENDING_BUDGET = 6,        // SHADER_RUN: per-packet pending budget exceeded; existing layer removed
+  IV_OP_FAIL_INTERNAL = 7,              // SHADER_RUN: device allocation or pipeline creation failed; existing layer removed
+  IV_OP_FAIL_LAYER_CONTENT = 8,         // LAYER_RENDER: carrier validation or atlas_generation check failed
+  IV_OP_FAIL_LAYER_RENDER_LIMIT = 9,    // LAYER_RENDER: service reached IV_MAX_LAYERS; existing layer removed
+  IV_OP_FAIL_LAYER_RENDER_BUDGET = 10,  // LAYER_RENDER: service live bytes exceeded IV_GPU_LIVE_BYTES; existing layer removed
+  IV_OP_FAIL_LAYER_RENDER_PENDING = 11, // LAYER_RENDER: per-packet pending budget / pass_error IV_LIMIT exceeded; existing layer removed
+  IV_OP_FAIL_LAYER_RENDER_INTERNAL = 12,// LAYER_RENDER: device allocation or encode degraded failed; existing layer removed
 } iv_op_fail_reason;
 
 typedef enum {
@@ -90,6 +105,12 @@ typedef struct {
       uint32_t uniform_count;
       float uniforms[IV_MAX_SHADER_UNIFORMS];
     } shader_run;
+    struct {
+      uint32_t layer, width, height, atlas_generation, instance_count;
+      float scale;
+      const float *instances;        // structured input for iv_wire_encode (instance_count * IV_INSTANCE_FLOATS)
+      const uint8_t *instances_wire; // borrowed unaligned wire bytes on iv_wire_op_read
+    } layer_render;
   } u;
 } iv_op;
 

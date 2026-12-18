@@ -1748,6 +1748,479 @@ static void test_shaders_v2(void) {
   puts("remote shaders v2 (u8, f16, mipmaps, seq-ack, rollback, pending-iso, freshness, budget, invariants): ok");
 }
 
+static void compare_texs(const char *name, id<MTLTexture> a, id<MTLTexture> b) {
+  static uint8_t pa[BYTES], pb[BYTES];
+  [a getBytes:pa bytesPerRow:4 * W fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+  [b getBytes:pb bytesPerRow:4 * W fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+  int diff = 0, worst = 0;
+  for (int i = 0; i < BYTES; ++i) {
+    int d = abs((int)pa[i] - (int)pb[i]);
+    if (d) ++diff;
+    if (d > worst) worst = d;
+  }
+  printf("%s different_bytes=%d max_error=%d\n", name, diff, worst);
+  assert(diff == 0);
+}
+
+static void test_layer_render_v2(void) {
+  // IV_CAP_LAYER without IV_CAP_SHADER must be rejected by iv_gpu_create.
+  {
+    iv_gpu_device bad_dev = {
+        .struct_size = sizeof(bad_dev), .backend = IV_GPU_METAL, .abi_version = IV_WIRE_V2,
+        .capabilities = IV_CAP_LAYER, .epoch = 100,
+        .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
+    };
+    iv_gpu *tmp_gpu = NULL;
+    assert(iv_gpu_create(&bad_dev, &tmp_gpu) == IV_UNSUPPORTED && tmp_gpu == NULL);
+  }
+
+  iv_gpu_device d = {
+      .struct_size = sizeof(d), .backend = IV_GPU_METAL, .abi_version = IV_WIRE_V2,
+      .capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER, .epoch = 101,
+      .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
+  };
+  assert(iv_gpu_create(&d, &gpu) == IV_OK);
+  assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
+  assert(iv_gpu_bind(gpu, 2, 1) == IV_OK);
+
+  id<MTLTexture> target = texture(W, H, NULL);
+  id<MTLTexture> target_direct = texture(W, H, NULL);
+  id<MTLTexture> target2 = texture(W, H, NULL);
+
+  // Build an 8x8 BGRA image (id=77) and a 16x16 R8 glyph mask atlas patch.
+  uint8_t img_px[8 * 8 * 4];
+  for (int i = 0; i < 8 * 8; ++i) {
+    img_px[4 * i + 0] = 220;  // B
+    img_px[4 * i + 1] = 80;   // G
+    img_px[4 * i + 2] = 40;   // R
+    img_px[4 * i + 3] = 255;  // A
+  }
+  uint8_t mask_px[16 * 16];
+  memset(mask_px, 255, sizeof(mask_px));
+
+  // Batch of 3 instances (rect + image + glyph) in 128x96@2x (logical 64x48):
+  float batch[3 * MB_INST];
+  memset(batch, 0, sizeof(batch));
+  // 0: solid rect (0,0,64,48) reddish
+  batch[0] = 0; batch[1] = 0; batch[2] = 64; batch[3] = 48; batch[5] = 0;
+  batch[8] = 0.8f; batch[9] = 0.2f; batch[10] = 0.1f; batch[11] = 1.0f;
+  batch[18] = 64; batch[19] = 48;
+  // 1: image id=77 at (8,8,20,20)
+  float *b1 = batch + MB_INST;
+  b1[0] = 8; b1[1] = 8; b1[2] = 20; b1[3] = 20; b1[5] = 4;
+  b1[8] = 1; b1[9] = 1; b1[10] = 1; b1[11] = 1;
+  b1[14] = 1; b1[15] = 1; b1[18] = 64; b1[19] = 48; b1[20] = 77;
+  // 2: mask glyph at (36,12,16,16) sampling (0,0,16,16) in R8 atlas, bright green
+  float *b2 = batch + 2 * MB_INST;
+  b2[0] = 36; b2[1] = 12; b2[2] = 16; b2[3] = 16; b2[5] = 1;
+  b2[8] = 0.1f; b2[9] = 0.9f; b2[10] = 0.2f; b2[11] = 1.0f;
+  b2[12] = 0; b2[13] = 0; b2[14] = 16; b2[15] = 16; b2[18] = 64; b2[19] = 48;
+
+  // Upload the same image & mask atlas to standalone host for byte-exact parity check.
+  uint8_t img_rgba[8 * 8 * 4];
+  for (int i = 0; i < 8 * 8; ++i) {
+    img_rgba[4 * i + 0] = 40;   // R
+    img_rgba[4 * i + 1] = 80;   // G
+    img_rgba[4 * i + 2] = 220;  // B
+    img_rgba[4 * i + 3] = 255;  // A
+  }
+  // Prepare standalone layer (rect only + image-free parity, and full batch direct vs remote parity).
+  float batch_no_img[2 * MB_INST];
+  memcpy(batch_no_img, batch, MB_INST * sizeof(float));
+  // 2nd instance: rounded rect at (10,10,30,24) blue
+  float *bn1 = batch_no_img + MB_INST;
+  memset(bn1, 0, MB_INST * sizeof(float));
+  bn1[0] = 10; bn1[1] = 10; bn1[2] = 30; bn1[3] = 24; bn1[4] = 6; bn1[5] = 0;
+  bn1[8] = 0.15f; bn1[9] = 0.45f; bn1[10] = 0.9f; bn1[11] = 1.0f;
+  bn1[18] = 64; bn1[19] = 48;
+
+  // (1) Standalone mb_host_layer_render vs remote IV_OP_LAYER_RENDER byte-exact parity.
+  assert(mb_host_layer_render(4000101, 128, 96, 2.0, batch_no_img, 2) == 1);
+  f = (iv_frame){
+      .struct_size = sizeof(f), .abi_version = IV_WIRE_V2,
+      .capabilities = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER,
+      .flags = FULL, .epoch = 101, .generation = 1, .serial = 1, .surface = 1, .slot = 0,
+      .atlas_generation = 1, .width = W, .height = H, .scale = 2,
+      .logical_width = W / 2.0f, .logical_height = H / 2.0f, .clear = {0, 0, 0, 1},
+  };
+  uint64_t next_seq = 1;
+  iv_op lr_parity = {
+      .kind = IV_OP_LAYER_RENDER,
+      .u.layer_render = {.layer = 4000101, .width = 128, .height = 96, .scale = 2.0f,
+                         .atlas_generation = 1, .instance_count = 2, .instances = batch_no_img},
+  };
+  f.op_count = 1;
+  f.ops_first_seq = next_seq++;
+  f.ops = &lr_parity;
+  f.instance_count = 0;
+  float *p = quad(4, 0, 0, 64, 48, 1, 1, 1);
+  p[14] = p[15] = 1;
+  p[20] = (float)(MB_LAYER_TEX + 4000101);
+  id<MTLCommandBuffer> cb = [injected commandBuffer];
+  iv_gpu_lease l = {0};
+  assert(submit(cb, target, nil, &l) == IV_OK);
+  [cb commit];
+  [cb waitUntilCompleted];
+  assert(iv_gpu_retire(gpu, &l) == IV_OK);
+  ParsedReport rep = {0};
+  assert(take_report(gpu, &rep) && rep.ops_applied == 1 && rep.count == 0);
+  compare("remote-layer-render-vs-standalone", target, stdout);
+  check_invariants(gpu);
+
+  // (2) Direct draw vs IV_OP_LAYER_RENDER (with rect + image + glyph) pixel-exact parity!
+  // First draw directly into target_direct on surface 1 (with image 77 + mask atlas).
+  f.serial = 2;
+  f.flags = FULL;
+  f.update_count = 2;
+  f.updates[0] = (iv_update){.id = IV_ATLAS_MASK, .format = IV_R8, .rect = {0, 0, 16, 16},
+                             .length = sizeof(mask_px), .pixels = mask_px};
+  f.updates[1] = (iv_update){.id = 77, .format = IV_BGRA8_PREMUL, .rect = {0, 0, 8, 8},
+                             .length = sizeof(img_px), .pixels = img_px};
+  f.op_count = 0;
+  f.ops_first_seq = 0;
+  f.ops = NULL;
+  memcpy(scene, batch, sizeof(batch));
+  f.instance_count = 3;
+  cb = [injected commandBuffer];
+  assert(submit(cb, target_direct, nil, &l) == IV_OK);
+  [cb commit];
+  [cb waitUntilCompleted];
+  assert(iv_gpu_retire(gpu, &l) == IV_OK);
+
+  // Now render the exact same 3-instance batch via IV_OP_LAYER_RENDER into layer 4000102
+  // and sample it with a single kind=4 quad at (0,0,64,48) -> must be pixel-exact vs target_direct!
+  f.serial = 3;
+  f.flags = IV_FULL_FRAME;
+  f.base_serial = 0;
+  f.update_count = 0;
+  iv_op lr_full = {
+      .kind = IV_OP_LAYER_RENDER,
+      .u.layer_render = {.layer = 4000102, .width = 128, .height = 96, .scale = 2.0f,
+                         .atlas_generation = 1, .instance_count = 3, .instances = batch},
+  };
+  f.op_count = 1;
+  f.ops_first_seq = next_seq++;
+  f.ops = &lr_full;
+  f.instance_count = 0;
+  p = quad(4, 0, 0, 64, 48, 1, 1, 1);
+  p[14] = p[15] = 1;
+  p[20] = (float)(MB_LAYER_TEX + 4000102);
+  cb = [injected commandBuffer];
+  assert(submit(cb, target, nil, &l) == IV_OK);
+  [cb commit];
+  [cb waitUntilCompleted];
+  assert(iv_gpu_retire(gpu, &l) == IV_OK);
+  assert(take_report(gpu, &rep) && rep.ops_applied == 2 && rep.count == 0);
+  compare_texs("remote-layer-render-vs-direct-img-glyph", target_direct, target);
+  {
+    // Verify non-empty rendered pixels: rect(4,4) reddish, image(24,24) bluish, glyph(80,32) greenish.
+    uint8_t pr[4] = {0}, pi[4] = {0}, pg[4] = {0};
+    [target getBytes:pr bytesPerRow:4 fromRegion:MTLRegionMake2D(4, 4, 1, 1) mipmapLevel:0];
+    [target getBytes:pi bytesPerRow:4 fromRegion:MTLRegionMake2D(24, 24, 1, 1) mipmapLevel:0];
+    [target getBytes:pg bytesPerRow:4 fromRegion:MTLRegionMake2D(80, 32, 1, 1) mipmapLevel:0];
+    assert(pr[2] > 180 && pi[0] > 180 && pg[1] > 180);
+  }
+  check_invariants(gpu);
+
+  // (3) Carried by surface 2 (with surface 2's own textures) -> pixel-exact!
+  iv_frame f2 = f;
+  f2.surface = 2;
+  f2.serial = 1;
+  f2.flags = FULL;
+  f2.update_count = 2;
+  f2.updates[0] = (iv_update){.id = IV_ATLAS_MASK, .format = IV_R8, .rect = {0, 0, 16, 16},
+                              .length = sizeof(mask_px), .pixels = mask_px};
+  f2.updates[1] = (iv_update){.id = 77, .format = IV_BGRA8_PREMUL, .rect = {0, 0, 8, 8},
+                              .length = sizeof(img_px), .pixels = img_px};
+  iv_op lr_s2 = lr_full;
+  lr_s2.u.layer_render.layer = 4000103;
+  f2.op_count = 1;
+  f2.ops_first_seq = next_seq++;
+  f2.ops = &lr_s2;
+  f2.instance_count = 0;
+  iv_frame saved_f = f;
+  f = f2;
+  p = quad(4, 0, 0, 64, 48, 1, 1, 1);
+  p[14] = p[15] = 1;
+  p[20] = (float)(MB_LAYER_TEX + 4000103);
+  cb = [injected commandBuffer];
+  assert(submit(cb, target2, nil, &l) == IV_OK);
+  [cb commit];
+  [cb waitUntilCompleted];
+  assert(iv_gpu_retire(gpu, &l) == IV_OK);
+  assert(take_report(gpu, &rep) && rep.ops_applied == 3 && rep.count == 0);
+  compare_texs("remote-layer-render-carrier-surface2", target_direct, target2);
+  f = saved_f;
+  check_invariants(gpu);
+
+  // (4) Validation failures (missing image, OOB atlas rect, self-reference, backdrop ref,
+  //     glyph with mismatched atlas_generation) -> packet stays IV_OK, op skipped & reported
+  //     with IV_OP_FAIL_LAYER_CONTENT + program_id==(u32)seq, subsequent op executes!
+  {
+    float bad_img[MB_INST] = {0};
+    bad_img[2] = 16; bad_img[3] = 16; bad_img[5] = 4; bad_img[11] = 1; bad_img[20] = 999;  // missing img
+    float bad_atlas[MB_INST] = {0};
+    bad_atlas[2] = 16; bad_atlas[3] = 16; bad_atlas[5] = 1; bad_atlas[11] = 1;
+    bad_atlas[12] = 4000; bad_atlas[13] = 0; bad_atlas[14] = 16; bad_atlas[15] = 16;  // OOB
+    float bad_self[MB_INST] = {0};
+    bad_self[2] = 16; bad_self[3] = 16; bad_self[5] = 4; bad_self[11] = 1;
+    bad_self[20] = (float)(MB_LAYER_TEX + 4000104);  // self-reference
+    float glyph_only[MB_INST];
+    memcpy(glyph_only, b2, sizeof(glyph_only));
+    float rect_only[MB_INST];
+    memcpy(rect_only, batch, sizeof(rect_only));
+
+    uint64_t s0 = next_seq;
+    iv_op mix[6] = {
+        {.kind = IV_OP_LAYER_RENDER, .u.layer_render = {.layer = 4000102, .width = 32, .height = 32, .scale = 2.0f, .atlas_generation = 1, .instance_count = 1, .instances = bad_img}},
+        {.kind = IV_OP_LAYER_RENDER, .u.layer_render = {.layer = 4000104, .width = 32, .height = 32, .scale = 2.0f, .atlas_generation = 1, .instance_count = 1, .instances = bad_atlas}},
+        {.kind = IV_OP_LAYER_RENDER, .u.layer_render = {.layer = 4000104, .width = 32, .height = 32, .scale = 2.0f, .atlas_generation = 1, .instance_count = 1, .instances = bad_self}},
+        {.kind = IV_OP_LAYER_RENDER, .u.layer_render = {.layer = 4000104, .width = 32, .height = 32, .scale = 2.0f, .atlas_generation = 99, .instance_count = 1, .instances = glyph_only}},
+        // Non-glyph op with mismatched atlas_generation (99 != 1) MUST SUCCEED!
+        {.kind = IV_OP_LAYER_RENDER, .u.layer_render = {.layer = 4000105, .width = 32, .height = 32, .scale = 2.0f, .atlas_generation = 99, .instance_count = 1, .instances = rect_only}},
+        // Valid rect op after all failures MUST STILL EXECUTE!
+        {.kind = IV_OP_LAYER_RENDER, .u.layer_render = {.layer = 4000106, .width = 32, .height = 32, .scale = 2.0f, .atlas_generation = 1, .instance_count = 1, .instances = rect_only}},
+    };
+    next_seq += 6;
+    f.serial = 4;
+    f.flags = IV_FULL_FRAME;
+    f.update_count = 0;
+    f.op_count = 6;
+    f.ops_first_seq = s0;
+    f.ops = mix;
+    f.instance_count = 0;
+    p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+    p[14] = p[15] = 1;
+    p[20] = (float)(MB_LAYER_TEX + 4000105);
+    p = quad(4, 20, 0, 16, 16, 1, 1, 1);
+    p[14] = p[15] = 1;
+    p[20] = (float)(MB_LAYER_TEX + 4000106);
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.ops_applied == s0 + 5 && rep.count == 4);
+    for (uint32_t k = 0; k < 4; ++k) {
+      assert(rep.reason[k] == IV_OP_FAIL_LAYER_CONTENT);
+      assert(rep.prog[k] == (uint32_t)(s0 + k));
+    }
+    assert(rep.layer[0] == 4000102);  // old layer 4000102 removed on failure
+    uint8_t px5[4] = {0}, px6[4] = {0};
+    [target getBytes:px5 bytesPerRow:4 fromRegion:MTLRegionMake2D(10, 10, 1, 1) mipmapLevel:0];
+    [target getBytes:px6 bytesPerRow:4 fromRegion:MTLRegionMake2D(50, 10, 1, 1) mipmapLevel:0];
+    assert(px5[2] > 180 && px6[2] > 180);  // both trailing ops rendered reddish rect!
+    check_invariants(gpu);
+  }
+
+  // (5) Exact-once dedup on LAYER_RENDER: render red into 4000106 at seq_a, overwrite with blue
+  //     at seq_b, then replay seq_a -> must stay blue (seq_a skipped)!
+  {
+    float blue_rect[MB_INST] = {0};
+    blue_rect[2] = 32; blue_rect[3] = 32; blue_rect[5] = 0;
+    blue_rect[8] = 0.0f; blue_rect[9] = 0.1f; blue_rect[10] = 0.9f; blue_rect[11] = 1.0f;
+    blue_rect[18] = 32; blue_rect[19] = 32;
+    uint64_t seq_red = next_seq - 1;  // 4000106 was rendered red at seq_red
+    iv_op make_blue = {
+        .kind = IV_OP_LAYER_RENDER,
+        .u.layer_render = {.layer = 4000106, .width = 32, .height = 32, .scale = 2.0f,
+                           .atlas_generation = 1, .instance_count = 1, .instances = blue_rect},
+    };
+    f.serial = 5;
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &make_blue;
+    f.instance_count = 0;
+    p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+    p[14] = p[15] = 1;
+    p[20] = (float)(MB_LAYER_TEX + 4000106);
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    take_report(gpu, &rep);
+
+    // Now replay seq_red (which had red rect) -> must be skipped by dedup, staying blue!
+    float red_rect[MB_INST] = {0};
+    red_rect[2] = 32; red_rect[3] = 32; red_rect[5] = 0;
+    red_rect[8] = 0.9f; red_rect[9] = 0.0f; red_rect[10] = 0.0f; red_rect[11] = 1.0f;
+    red_rect[18] = 32; red_rect[19] = 32;
+    iv_op dup_red = {
+        .kind = IV_OP_LAYER_RENDER,
+        .u.layer_render = {.layer = 4000106, .width = 32, .height = 32, .scale = 2.0f,
+                           .atlas_generation = 1, .instance_count = 1, .instances = red_rect},
+    };
+    f.serial = 6;
+    f.op_count = 1;
+    f.ops_first_seq = seq_red;
+    f.ops = &dup_red;
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    uint8_t px_b[4] = {0};
+    [target getBytes:px_b bytesPerRow:4 fromRegion:MTLRegionMake2D(10, 10, 1, 1) mipmapLevel:0];
+    assert(px_b[0] > 200 && px_b[2] < 30);  // still blue!
+    check_invariants(gpu);
+  }
+
+  // (6) Oversize blur layer inside LAYER_RENDER hits intermediate() -> pass_error = IV_LIMIT:
+  //     must skip ONLY that op (report IV_OP_FAIL_PENDING_BUDGET), clear pass_error/flags
+  //     so a trailing LAYER_RENDER in the same packet succeeds, and keep the packet IV_OK!
+  {
+    // Frosted glass (kind 6, tid=-1) on a 5120x5120 layer (100 MiB dst fits in 128 MiB live,
+    // while glass capture + blur intermediates exceed 128 MiB scratch -> pass_error = IV_LIMIT).
+    float huge_glass[MB_INST] = {0};
+    huge_glass[2] = 5120; huge_glass[3] = 5120; huge_glass[5] = 6;
+    huge_glass[11] = 1; huge_glass[18] = 5120; huge_glass[19] = 5120;
+    huge_glass[20] = -1; huge_glass[21] = 20; huge_glass[22] = 1;
+    float ok_rect[MB_INST] = {0};
+    ok_rect[2] = 16; ok_rect[3] = 16; ok_rect[5] = 0; ok_rect[9] = 1; ok_rect[11] = 1;
+    ok_rect[18] = 16; ok_rect[19] = 16;
+    iv_op lr_pair[2] = {
+        {.kind = IV_OP_LAYER_RENDER,
+         .u.layer_render = {.layer = 4000107, .width = 5120, .height = 5120, .scale = 1.0f,
+                            .atlas_generation = 1, .instance_count = 1, .instances = huge_glass}},
+        {.kind = IV_OP_LAYER_RENDER,
+         .u.layer_render = {.layer = 4000108, .width = 32, .height = 32, .scale = 2.0f,
+                            .atlas_generation = 1, .instance_count = 1, .instances = ok_rect}},
+    };
+    f.serial = 7;
+    f.flags = IV_FULL_FRAME;
+    f.op_count = 2;
+    f.ops_first_seq = next_seq;
+    next_seq += 2;
+    f.ops = lr_pair;
+    f.instance_count = 0;
+    quad(0, 0, 0, 16, 16, 0.2f, 0.8f, 0.2f);
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &l) == IV_OK);  // packet MUST stay IV_OK!
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(take_report(gpu, &rep) && rep.count == 1 && rep.layer[0] == 4000107 &&
+           rep.reason[0] == IV_OP_FAIL_LAYER_RENDER_PENDING);
+    check_invariants(gpu);
+  }
+
+  // (7) Glass capture slot invalidation after LAYER_RENDER (kills K4):
+  //     (a) glass cached over layer 4000109 (red) is invalidated when another LAYER_RENDER runs;
+  //     (b) on a kept frame redrawing layer 4000109 from red to blue, scene glass over 4000109
+  //         must NOT reuse the stale red glass capture (pixel must turn blue).
+  {
+    float red_fill[MB_INST] = {0};
+    red_fill[2] = 64; red_fill[3] = 64; red_fill[5] = 0;
+    red_fill[8] = 0.95f; red_fill[9] = 0.05f; red_fill[10] = 0.05f; red_fill[11] = 1.0f;
+    red_fill[18] = 64; red_fill[19] = 64;
+    float blue_fill[MB_INST] = {0};
+    blue_fill[2] = 64; blue_fill[3] = 64; blue_fill[5] = 0;
+    blue_fill[8] = 0.05f; blue_fill[9] = 0.05f; blue_fill[10] = 0.95f; blue_fill[11] = 1.0f;
+    blue_fill[18] = 64; blue_fill[19] = 64;
+
+    // 7a: populate layer 4000109 (red) + scene glass over 4000109.
+    iv_op lr_red = {.kind = IV_OP_LAYER_RENDER,
+                    .u.layer_render = {.layer = 4000109, .width = 64, .height = 64, .scale = 1.0f,
+                                       .atlas_generation = 1, .instance_count = 1, .instances = red_fill}};
+    f.serial = 8;
+    f.flags = IV_FULL_FRAME;
+    f.base_serial = 0;
+    f.damage_count = 0;
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &lr_red;
+    f.instance_count = 0;
+    p = quad(4, 10, 10, 64, 64, 1, 1, 1);
+    p[14] = p[15] = 1;
+    p[20] = (float)(MB_LAYER_TEX + 4000109);
+    float *g = quad(5, 14, 14, 48, 48, 1, 1, 1);
+    g[11] = 0.25f; g[20] = -1; g[21] = 3;
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    take_report(gpu, &rep);
+    assert(iv_gpu_test_glass_valid_for_layer(4000109) >= 1);
+    uint8_t px_red[4] = {0};
+    [target getBytes:px_red bytesPerRow:4 fromRegion:MTLRegionMake2D(60, 60, 1, 1) mipmapLevel:0];
+    assert(px_red[2] > px_red[0] + 60);  // BGRA: R > B
+
+    // 7b: unrelated LAYER_RENDER with empty scene must invalidate shared glass slots.
+    iv_op lr_other = {.kind = IV_OP_LAYER_RENDER,
+                      .u.layer_render = {.layer = 4000110, .width = 16, .height = 16, .scale = 1.0f,
+                                         .atlas_generation = 1, .instance_count = 1, .instances = blue_fill}};
+    f.serial = 9;
+    f.flags = IV_FULL_FRAME;
+    f.base_serial = 0;
+    f.damage_count = 0;
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &lr_other;
+    f.instance_count = 0;
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    take_report(gpu, &rep);
+    assert(iv_gpu_test_glass_valid_for_layer(4000109) == 0);
+
+    // 7c: re-populate glass slot over red layer 4000109.
+    f.serial = 10;
+    f.flags = IV_FULL_FRAME;
+    f.base_serial = 0;
+    f.damage_count = 0;
+    f.op_count = 0;
+    f.ops_first_seq = 0;
+    f.ops = NULL;
+    f.instance_count = 0;
+    p = quad(4, 10, 10, 64, 64, 1, 1, 1);
+    p[14] = p[15] = 1;
+    p[20] = (float)(MB_LAYER_TEX + 4000109);
+    g = quad(5, 14, 14, 48, 48, 1, 1, 1);
+    g[11] = 0.25f; g[20] = -1; g[21] = 3;
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    assert(iv_gpu_test_glass_valid_for_layer(4000109) >= 1);
+
+    // 7d: kept frame (flags=0, partial damage over the glass) redrawing layer 4000109 to BLUE:
+    //     glass must re-capture the updated blue layer instead of reusing the stale red slot!
+    iv_op lr_blue = {.kind = IV_OP_LAYER_RENDER,
+                     .u.layer_render = {.layer = 4000109, .width = 64, .height = 64, .scale = 1.0f,
+                                        .atlas_generation = 1, .instance_count = 1, .instances = blue_fill}};
+    f.serial = 11;
+    f.flags = 0;
+    f.base_serial = 10;
+    f.damage_count = 1;
+    f.damage[0] = (iv_rect){20, 20, 128, 128};
+    f.op_count = 1;
+    f.ops_first_seq = next_seq++;
+    f.ops = &lr_blue;
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &l) == IV_OK);
+    [cb commit];
+    [cb waitUntilCompleted];
+    assert(iv_gpu_retire(gpu, &l) == IV_OK);
+    take_report(gpu, &rep);
+    uint8_t px_blue[4] = {0};
+    [target getBytes:px_blue bytesPerRow:4 fromRegion:MTLRegionMake2D(60, 60, 1, 1) mipmapLevel:0];
+    assert(px_blue[0] > px_blue[2] + 60);  // BGRA: B > R (not stale red!)
+    f.damage_count = 0;
+    check_invariants(gpu);
+  }
+
+  mb_host_layer_destroy(4000101);
+  assert(iv_gpu_unbind(gpu, 1, 1) == IV_OK);
+  assert(iv_gpu_unbind(gpu, 2, 1) == IV_OK);
+  assert(iv_gpu_destroy(gpu) == IV_OK);
+  puts("remote layer_render v2 (parity, carrier-s2, content-fail, atlas-gen, dedup, invariants): ok");
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     setbuf(stdout, NULL);
@@ -1767,6 +2240,7 @@ int main(int argc, char **argv) {
     iv_test_budget(gpu);
     assert(iv_gpu_destroy(gpu) == IV_OK);
     test_shaders_v2();
+    test_layer_render_v2();
     puts("iv_metal_test: ok");
   }
   return 0;

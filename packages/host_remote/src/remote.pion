@@ -89,6 +89,7 @@ extern "C" fn image_info(id : Int, p : Ptr) -> Int = "ivr_image_info"
 extern "C" fn image_free(id : Int) -> Unit = "ivr_image_free"
 extern "C" fn image_pixels(id : Int, p : Ptr, n : Int) -> Int = "ivr_image_pixels"
 extern "C" fn layer_supported() -> Int = "ivr_layer_supported"
+extern "C" fn layer_render(wid : Int, id : Int, pw : Int, ph : Int, scale : Double, inst : Ptr, count : Int) -> Int = "ivr_layer_render"
 extern "C" fn layer_destroy(wid : Int, id : Int) -> Unit = "ivr_layer_destroy"
 extern "C" fn shader_create(wid : Int, id : Int, msl : Ptr, msl_len : Int) -> Int = "ivr_shader_create"
 extern "C" fn shader_destroy(id : Int) -> Unit = "ivr_shader_destroy"
@@ -195,6 +196,21 @@ pub fn install() -> Unit {
   ext.atlas_pages = fn(c, n) { n > 0 && n <= pages(bit(c)) }
   ext.atlas_initial_size = h.atlas_size
   ext.layer_supported = fn() { layer_supported() != 0 }
+  ext.layer_render = fn(id, pw, ph, sc, inst, count) {
+    if count < 0 || (count > 0 && inst.length() < count * 64) {
+      false
+    } else {
+      layer_render(
+        ui::current_window_id(),
+        id,
+        pw,
+        ph,
+        sc,
+        array_data_ptr(inst),
+        count,
+      ) != 0
+    }
+  }
   ext.layer_destroy = fn(id) { layer_destroy(ui::current_window_id(), id) }
   h.rn_dirty = dirty
   h.present = fn(buf, n, r, g, b) {

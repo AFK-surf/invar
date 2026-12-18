@@ -48,6 +48,14 @@ let a0_tgts : signals::Ref[Array[ui::ShaderTarget]] = signals::ref_new([])
 let a0_shs : Array[ui::CustomShader] = []
 let a0_ver : signals::Signal[Int] = signals::signal(0)
 let a0_tick : signals::Signal[String] = signals::signal("0")
+let lr_probe_ok : signals::Ref[Int] = signals::ref_new(0)
+let lr_p3d_on : signals::Signal[Bool] = signals::signal(false)
+let lr_snap : signals::Ref[Option[ui::FrameSnapshot]] = signals::ref_new(None)
+let lr_box3_src : signals::Signal[String] = signals::signal("")
+let lr_cov_tgt : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(None)
+let lr_only_id : signals::Ref[Int] = signals::ref_new(0)
+let lr_both_bad_on : signals::Signal[Bool] = signals::signal(false)
+let storm_seen_epoch : signals::Ref[Int] = signals::ref_new(-1)
 
 pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
   host_remote::install()
@@ -70,6 +78,7 @@ pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
   }
   let red_bytes = bytes_from_ptr(p, n)
   ui::add_image("mem:red", red_bytes)
+  ui::add_image("mem:lr_only", red_bytes)
   shader_only_bytes.v = red_bytes
   ui::embed_start(fn(_wid, _what) {
     fn(root : view::View) {
@@ -120,14 +129,27 @@ pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
         })
       })
       root.box(fn(b) {
+        b.over_xy(168.0, 44.0).width(20.0).height(20.0).ground(fn() { if lr_p3d_on.get() { 0x00ffffffL } else { 0x00000000L } })
+        ui::perspective_3d(b, fn() { ui::Perspective3D::of(rotate_y=if lr_p3d_on.get() { 0.15 } else { 0.0 }) })
+      })
+      root.box(fn(b) {
         b.over_xy(168.0, 84.0).width(20.0).height(20.0).image_fades(false)
         .image(fn() {
-          let _ = box3_ver.get()
-          match box3_tgt.v {
-            Some(t) => Some((t.src(), "", 2))
-            None => None
+          let s = lr_box3_src.get()
+          if s != "" {
+            Some((s, "", 2))
+          } else {
+            let _ = box3_ver.get()
+            match box3_tgt.v {
+              Some(t) => Some((t.src(), "", 2))
+              None => None
+            }
           }
         })
+      })
+      root.box(fn(b) {
+        b.over_xy(168.0, 84.0).width(4.0).height(4.0).image_fades(false)
+        .image(fn() { if lr_both_bad_on.get() { Some(("mem:lr_both_bad", "", 4)) } else { None } })
       })
       root.box(fn(b) {
         b.over_xy(135.0, 105.0).width(24.0).height(16.0)
@@ -201,6 +223,8 @@ pub extern "C" fn guest_status(which : Int) -> Int {
     20 => match precompile_sh.v { Some(s) => s.id(); None => 0 }
     21 => queue_full_ok.v
     22 => img_input_rejected.v
+    23 => lr_probe_ok.v
+    24 => match lr_snap.v { Some(_) => 1; None => 0 }
     _ => 0
   }
 }
@@ -609,6 +633,129 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
         }
         None => ()
       }
+    }
+    if which == 50 {
+      // Probe hostapi::layer_render with a 1-rect batch.
+      let inst : FixedArray[Float] = FixedArray::make(64, 0.0f)
+      inst[2] = 16.0f
+      inst[3] = 16.0f
+      inst[5] = 0.0f
+      inst[9] = 1.0f
+      inst[11] = 1.0f
+      inst[18] = 16.0f
+      inst[19] = 16.0f
+      lr_probe_ok.v = if hostapi::layer_render(4000200, 32, 32, 2.0, inst, 1) { 1 } else { 0 }
+    }
+    if which == 51 {
+      // Enable perspective_3d card over box2 (168, 44, 20, 20 -> cyan).
+      lr_p3d_on.set(true)
+    }
+    if which == 52 {
+      // Capture subtree snapshot with an image ONLY referenced inside the layer (not in scene).
+      match lr_snap.v { Some(old) => old.release(); None => () }
+      let snap = ui::capture_subtree_snapshot(20.0, 20.0, fn(r : view::View) {
+        r.box(fn(b) {
+          b.over_xy(0.0, 0.0).width(20.0).height(20.0).image_fades(false)
+          .image(fn() { Some(("mem:lr_only", "", 20)) })
+        })
+      })
+      lr_snap.v = snap
+      match snap {
+        Some(s) => lr_box3_src.set(s.src())
+        None => lr_box3_src.set("")
+      }
+    }
+    if which == 53 {
+      // N3: load temp image, enqueue LAYER_RENDER referencing it, immediately free it before present.
+      let h = hostapi::host()
+      let tid = (h.image_load_bytes)(shader_only_bytes.v, 32)
+      let inst : FixedArray[Float] = FixedArray::make(64, 0.0f)
+      inst[2] = 16.0f; inst[3] = 16.0f; inst[5] = 4.0f
+      inst[8] = 1.0f; inst[9] = 1.0f; inst[10] = 1.0f; inst[11] = 1.0f
+      inst[14] = 1.0f; inst[15] = 1.0f; inst[18] = 16.0f; inst[19] = 16.0f
+      inst[20] = tid.to_float()
+      let _ = hostapi::layer_render(4000201, 32, 32, 2.0, inst, 1)
+      (h.image_free)(tid)
+      lr_only_id.v = tid
+    }
+    if which == 54 {
+      // Covered failure: 1st LAYER_RENDER references missing img 999999 (fails LAYER_CONTENT),
+      // 2nd LAYER_RENDER on same layer draws green rect (succeeds -> covers 1st!).
+      match lr_cov_tgt.v { Some(old) => old.destroy(); None => () }
+      let t = ui::ShaderTarget::new(32, 32)
+      lr_cov_tgt.v = Some(t)
+      let lid = t.layer_id()
+      let bad : FixedArray[Float] = FixedArray::make(64, 0.0f)
+      bad[2] = 16.0f; bad[3] = 16.0f; bad[5] = 4.0f; bad[11] = 1.0f
+      bad[18] = 16.0f; bad[19] = 16.0f; bad[20] = 999999.0f
+      let good : FixedArray[Float] = FixedArray::make(64, 0.0f)
+      good[2] = 16.0f; good[3] = 16.0f; good[5] = 0.0f
+      good[9] = 1.0f; good[11] = 1.0f; good[18] = 16.0f; good[19] = 16.0f
+      let ok1 = hostapi::layer_render(lid, 32, 32, 2.0, bad, 1)
+      let ok2 = hostapi::layer_render(lid, 32, 32, 2.0, good, 1)
+      lr_probe_ok.v = if ok1 && ok2 { 1 } else { 0 }
+      lr_box3_src.set(t.src())
+    }
+    if which == 55 {
+      // Uncovered failure: single LAYER_RENDER with missing img 999999 -> triggers reset + blocked.
+      let bad : FixedArray[Float] = FixedArray::make(64, 0.0f)
+      bad[2] = 16.0f; bad[3] = 16.0f; bad[5] = 4.0f; bad[11] = 1.0f
+      bad[18] = 16.0f; bad[19] = 16.0f; bad[20] = 999999.0f
+      lr_probe_ok.v = if hostapi::layer_render(4000203, 32, 32, 2.0, bad, 1) { 1 } else { 0 }
+    }
+    if which == 56 {
+      hostapi::layer_destroy(4000203)
+    }
+    if which == 57 {
+      // 1000-instance LAYER_RENDER for bandwidth & retransmit measurement.
+      let inst : FixedArray[Float] = FixedArray::make(1000 * 64, 0.0f)
+      for i = 0; i < 1000; i += 1 {
+        let o = i * 64
+        inst[o + 0] = (i % 32).to_float()
+        inst[o + 1] = (i / 32).to_float()
+        inst[o + 2] = 2.0f
+        inst[o + 3] = 2.0f
+        inst[o + 5] = 0.0f
+        inst[o + 8] = 0.8f
+        inst[o + 11] = 1.0f
+        inst[o + 18] = 32.0f
+        inst[o + 19] = 32.0f
+      }
+      lr_probe_ok.v = if hostapi::layer_render(4000204, 64, 64, 2.0, inst, 1000) { 1 } else { 0 }
+    }
+    if which == 58 {
+      lr_p3d_on.set(false)
+      lr_both_bad_on.set(false)
+      lr_box3_src.set("")
+      match lr_snap.v { Some(old) => old.release(); None => () }
+      lr_snap.v = None
+      match lr_cov_tgt.v { Some(old) => old.destroy(); None => () }
+      lr_cov_tgt.v = None
+      hostapi::layer_destroy(4000200)
+      hostapi::layer_destroy(4000201)
+      hostapi::layer_destroy(4000203)
+      hostapi::layer_destroy(4000204)
+    }
+    if which == 59 {
+      // Test over-2MiB single LAYER_RENDER (> 8191 instances) rejected by guest hook.
+      let big : FixedArray[Float] = FixedArray::make(8192 * 64, 0.0f)
+      lr_probe_ok.v = if hostapi::layer_render(4000205, 32, 32, 2.0, big, 8192) { 1 } else { 0 }
+    }
+    if which == 60 {
+      // Storm step: simulate UI reset recovery (destroy failing layer on gpu_surface_epoch change)
+      // and re-request the persistently failing layer on every frame.
+      let ep = ui::gpu_surface_epoch()
+      if storm_seen_epoch.v >= 0 && ep != storm_seen_epoch.v {
+        hostapi::layer_destroy(4000203)
+      }
+      storm_seen_epoch.v = ep
+      let bad : FixedArray[Float] = FixedArray::make(64, 0.0f)
+      bad[2] = 16.0f; bad[3] = 16.0f; bad[5] = 4.0f; bad[11] = 1.0f
+      bad[18] = 16.0f; bad[19] = 16.0f; bad[20] = 999999.0f
+      lr_probe_ok.v = if hostapi::layer_render(4000203, 32, 32, 2.0, bad, 1) { 1 } else { 0 }
+    }
+    if which == 61 {
+      storm_seen_epoch.v = ui::gpu_surface_epoch()
     }
   })
 }
