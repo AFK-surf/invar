@@ -2,11 +2,25 @@
 version = 1
 
 [[package]]
+name = "crypto"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:crypto-v0.8.4"
+rev = "2355eda221fdd409a02c790ec50bd6019ee10fba"
+subdir = "packages/crypto"
+
+[[package]]
 name = "dmath"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:dmath-v0.1.0"
-rev = "1810d97be2f8ab2a61c05554fd83060c594729b6"
+ref = "tag:dmath-v0.1.1"
+rev = "0b95a828c11f27b4aa6c4a826bf0c60f34662067"
 subdir = "packages/dmath"
+
+[[package]]
+name = "flate"
+git = "https://github.com/AFK-surf/pion-packages.git"
+ref = "tag:flate-v0.1.6"
+rev = "033920c87506b6c24305a72b11fdb1d91a8f894a"
+subdir = "packages/flate"
 
 [[package]]
 name = "jpeg"
@@ -18,8 +32,8 @@ subdir = "packages/jpeg"
 [[package]]
 name = "ordered_collections"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:ordered_collections-v0.1.1"
-rev = "450d8483d4e79cfeed8cf9601558ab3d37904eef"
+ref = "tag:ordered_collections-v0.4.4"
+rev = "0b95a828c11f27b4aa6c4a826bf0c60f34662067"
 subdir = "packages/ordered_collections"
 
 [[package]]

@@ -25,8 +25,8 @@ subdir = "packages/diff"
 [[package]]
 name = "dmath"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:dmath-v0.1.0"
-rev = "1810d97be2f8ab2a61c05554fd83060c594729b6"
+ref = "tag:dmath-v0.1.1"
+rev = "0b95a828c11f27b4aa6c4a826bf0c60f34662067"
 subdir = "packages/dmath"
 
 [[package]]
@@ -46,8 +46,8 @@ subdir = "packages/jpeg"
 [[package]]
 name = "ordered_collections"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:ordered_collections-v0.1.1"
-rev = "450d8483d4e79cfeed8cf9601558ab3d37904eef"
+ref = "tag:ordered_collections-v0.4.4"
+rev = "0b95a828c11f27b4aa6c4a826bf0c60f34662067"
 subdir = "packages/ordered_collections"
 
 [[package]]
@@ -74,8 +74,8 @@ subdir = "packages/updater"
 [[package]]
 name = "url"
 git = "https://github.com/AFK-surf/pion-packages.git"
-ref = "tag:url-v0.1.4"
-rev = "5f1d4bd279bb2135acd2601ddbe0350d62f8234a"
+ref = "tag:url-v0.1.5"
+rev = "0b95a828c11f27b4aa6c4a826bf0c60f34662067"
 subdir = "packages/url"
 
 [[package]]
