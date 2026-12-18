@@ -10771,6 +10771,67 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       return 1;
     }
 
+    // Top-down, tightly packed, premultiplied-alpha RGBA8 pixels written into layer `id` (made or remade as an
+    // rgba8unorm texture of that size; WebGPU keeps row 0 at the top, so no flip). A float16 layer is refused; an
+    // 8-bit layer of the same size with a mip chain keeps it, made again from the pixels.
+    function wgpuLayerUploadRgba(id, physW, physH, src) {
+      if (st.lost || id <= 0 || physW <= 0 || physH <= 0 || physW > 16384 || physH > 16384 || !src) return 0;
+      const need = physW * physH * 4;
+      if (src.byteLength < need) return 0;
+      const prevL = layers.get(id);
+      if (prevL && prevL.isF16) return 0;
+      const data = src.byteLength === need ? src : src.subarray(0, need);
+      const layout = { bytesPerRow: physW * 4, rowsPerImage: physH };
+      let L = prevL;
+      if (!L || L.w !== physW || L.h !== physH || !L.wgpuTex) {
+        // (past the device's limit the texture cannot be made: refused before the layer is touched; the new texture
+        // is made, viewed and written before the old one is destroyed or the layer's entry changes, so a synchronous
+        // failure leaves the layer as it was)
+        const maxDim = Math.min(16384, (st.device.limits && st.device.limits.maxTextureDimension2D) || 8192);
+        if (physW > maxDim || physH > maxDim) return 0;
+        let created = null, view = null;
+        try {
+          created = device.createTexture({
+            size: [physW, physH, 1],
+            format: 'rgba8unorm',
+            usage: WGPU_TEX_RENDER | WGPU_TEX_BINDING | WGPU_TEX_COPY_SRC | WGPU_TEX_COPY_DST,
+          });
+          view = created.createView();
+          queue.writeTexture({ texture: created, mipLevel: 0 }, data, layout, [physW, physH, 1]);
+        } catch (err) {
+          H.log('invar webgpu layerUploadRgba error: ' + err);
+          if (created) { try { created.destroy(); } catch {} }
+          return 0;
+        }
+        if (prevL && prevL.wgpuTex) {
+          st.cancelPendingMipmap(prevL.wgpuTex);
+          try { prevL.wgpuTex.destroy(); } catch {}
+        }
+        L = {
+          tex: null, fb: null,
+          wgpuTex: created,
+          wgpuView: view,
+          wgpuRenderView: view,
+          w: physW, h: physH,
+          isF16: false, mipmaps: false, mips: 1,
+          layerGen: ++B.wgpuLayerGen,
+        };
+        layers.set(id, L);
+      } else {
+        try {
+          queue.writeTexture({ texture: L.wgpuTex, mipLevel: 0 }, data, layout, [physW, physH, 1]);
+        } catch (err) {
+          H.log('invar webgpu layerUploadRgba error: ' + err);
+          return 0;
+        }
+        if (L.mipmaps && L.mips > 1) wgpuGenerateMipmaps(L.wgpuTex, physW, physH, L.mips, 'rgba8unorm');
+      }
+      slotsForget(LAYER_TEX + id);
+      slotsInvalidateLayer(LAYER_TEX + id);
+      invalidateWgpuSurfaces(true);
+      return 1;
+    }
+
     function wgpuRenderInfo() {
       try {
         const info = adapter && adapter.info;
@@ -10819,6 +10880,7 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
       warmCorePipelines,
       layerRender: wgpuLayerRenderImpl,
       meshDrawBatch: wgpuMeshDrawBatch,
+      layerUploadRgba: wgpuLayerUploadRgba,
     };
     st.backend = backend;
     return backend;

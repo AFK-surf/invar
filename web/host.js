@@ -8998,6 +8998,114 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevReadFb);
     }
   }) || 0;
+  // Top-down, tightly packed, premultiplied-alpha RGBA8 pixels (as layers are sampled and H.layerReadRgba returns
+  // them) put into layer `id`, made or remade as an RGBA8 texture of that size; a float16 layer is refused, and an
+  // 8-bit layer of the same size with a mip chain keeps it, made again. WebGL2 keeps row 0 at the bottom (as a layer
+  // drawn into its framebuffer has it), so the rows go in bottom-up; H.layerReadRgba flips them back.
+  H.layerUploadRgba = (id, physW, physH, src) => inWin(0, () => {
+    if (activeBackendKind === 'webgpu') {
+      return (wgpuState && wgpuState.backend && wgpuState.backend.layerUploadRgba &&
+        wgpuState.backend.layerUploadRgba(id | 0, physW | 0, physH | 0, src)) ? 1 : 0;
+    }
+    const w = physW | 0, h = physH | 0;
+    if (!gl || (id | 0) <= 0 || w <= 0 || h <= 0 || w > 16384 || h > 16384 || !src) return 0;
+    const rowBytes = w * 4;
+    const need = rowBytes * h;
+    if (src.byteLength < need) return 0;
+    let L = layers.get(id | 0);
+    if (L && L.isF16) return 0;
+    const same = !!(L && L.tex && L.fb && L.w === w && L.h === h);
+    if (!same) {
+      const maxDim = gl.getParameter(gl.MAX_TEXTURE_SIZE) | 0;
+      if (maxDim <= 0 || w > maxDim || h > maxDim) return 0;
+    }
+    const flipped = new Uint8Array(need);
+    for (let y = 0; y < h; y++) {
+      const srcOff = (h - 1 - y) * rowBytes;
+      flipped.set(src.subarray(srcOff, srcOff + rowBytes), y * rowBytes);
+    }
+    const prevActive = gl.getParameter(gl.ACTIVE_TEXTURE);
+    const prevDrawFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+    const prevUnpackBuf = gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING);
+    const prevAlign = gl.getParameter(gl.UNPACK_ALIGNMENT);
+    const prevFlip = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL);
+    const prevPremul = gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL);
+    const prevRowLen = gl.getParameter(gl.UNPACK_ROW_LENGTH);
+    const prevSkipRows = gl.getParameter(gl.UNPACK_SKIP_ROWS);
+    const prevSkipPx = gl.getParameter(gl.UNPACK_SKIP_PIXELS);
+    gl.activeTexture(gl.TEXTURE0);
+    const prevTex = gl.getParameter(gl.TEXTURE_BINDING_2D);
+    let ok = true, tex = null, fb = null;
+    try {
+      // (errors are read only where a layer's storage is made, as elsewhere: a same-size upload, which may come
+      // every frame, reads none, never a synchronous round trip to the GPU process)
+      if (!same) while (gl.getError() !== gl.NO_ERROR) {}
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+      if (same) {
+        gl.bindTexture(gl.TEXTURE_2D, L.tex);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, flipped);
+        if (L.mipmaps) gl.generateMipmap(gl.TEXTURE_2D);
+      } else {
+        // (the new texture + framebuffer are made, filled and checked before the layer's entry changes: a refused
+        // one leaves the layer as it was)
+        tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, flipped);
+        fb = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        ok = !!tex && !!fb && gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      }
+      if (!same && gl.getError() !== gl.NO_ERROR) {
+        ok = false;
+        while (gl.getError() !== gl.NO_ERROR) {}
+      }
+    } catch {
+      ok = false;
+    } finally {
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, prevAlign || 4);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, !!prevFlip);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !!prevPremul);
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, prevRowLen | 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, prevSkipRows | 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, prevSkipPx | 0);
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, prevUnpackBuf);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, prevDrawFb);
+    }
+    let rebind = prevTex;
+    if (!same) {
+      if (!ok) {
+        if (fb) gl.deleteFramebuffer(fb);
+        if (tex) gl.deleteTexture(tex);
+      } else {
+        if (L) {
+          if (rebind === L.tex) rebind = null;
+          if (L.fb) gl.deleteFramebuffer(L.fb);
+          if (L.tex) gl.deleteTexture(L.tex);
+        }
+        L = { tex, fb, w, h, isF16: false, f16Oom: false };
+        layers.set(id | 0, L);
+      }
+    }
+    gl.bindTexture(gl.TEXTURE_2D, rebind);
+    gl.activeTexture(prevActive);
+    if (!ok) return 0;
+    slotsForget(LAYER_TEX + (id | 0));
+    slotsInvalidateLayer(LAYER_TEX + (id | 0));
+    cvOk = false;
+    return 1;
+  }) || 0;
   const layerReadReqs = new Map();
   let nextLayerReadReq = 1;
   function clearLayerReadReqs(notify, defer = false) {

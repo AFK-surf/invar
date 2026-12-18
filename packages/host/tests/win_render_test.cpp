@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "win_render.h"
+extern "C" void mb_test_fail_layer_alloc(int n);
 #include "cr_mips.h"
 #include "win_v19_portable_hlsl.h"
 #include "win_display_capture_stream_test.h"
@@ -2635,6 +2636,37 @@ static int run_warp_smoke(int pass) {
     printf("  [%s] V23-LayerUploadBGRA: pre_hook=%d up=%d rb=%d post_hook=%d\n",
            v23_ok ? "PASS" : "FAIL", pre_hook_ok, up_ok, rb_ok, post_hook_ok);
     ok &= v23_ok;
+  }
+  // V23b-LayerUploadRGBA: mb_host_layer_upload_rgba (top-down tightly packed premultiplied RGBA, 8-bit alpha kept)
+  // -> mb_host_layer_read_rgba returns the same bytes (row and channel order), resize, guards.
+  {
+    const int32_t RLID = 4000778;
+    const uint8_t quad[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 128, 128, 0, 0, 0, 0};
+    int guard_ok = mb_host_layer_upload_rgba(0, 2, 2, quad, 16) == 0 &&
+                   mb_host_layer_upload_rgba(RLID, 0, 2, quad, 16) == 0 &&
+                   mb_host_layer_upload_rgba(RLID, 2, 2, quad, 15) == 0 &&
+                   mb_host_layer_upload_rgba(RLID, 2, 2, NULL, 16) == 0 &&
+                   mb_host_layer_upload_rgba(RLID, 16385, 1, quad, 16) == 0;
+    uint8_t back[16] = {0};
+    int quad_ok = mb_host_layer_upload_rgba(RLID, 2, 2, quad, 16) == 1 &&
+                  mb_host_layer_read_rgba(RLID, back, 16) == 16 && memcmp(back, quad, 16) == 0;
+    // a resize whose new texture cannot be made returns 0 and leaves the 2x2 layer's pixels as they were
+    const uint8_t wide[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    mb_test_fail_layer_alloc(1);
+    int kept_ok = mb_host_layer_upload_rgba(RLID, 3, 1, wide, 12) == 0;
+    mb_test_fail_layer_alloc(0);
+    memset(back, 0, sizeof back);
+    kept_ok = kept_ok && mb_host_layer_read_rgba(RLID, back, 16) == 16 && memcmp(back, quad, 16) == 0;
+    const uint8_t row3[12] = {10, 20, 30, 40, 0, 0, 128, 128, 200, 100, 50, 255};
+    int resize_ok = mb_host_layer_upload_rgba(RLID, 3, 1, row3, 12) == 1 &&
+                    mb_host_layer_read_rgba(RLID, back, 8) == 0 &&
+                    mb_host_layer_read_rgba(RLID, back, 12) == 12 && memcmp(back, row3, 12) == 0;
+    mb_host_layer_destroy(RLID);
+    int gone_ok = mb_host_layer_read_rgba(RLID, back, 12) == 0;
+    int v23b_ok = guard_ok && quad_ok && kept_ok && resize_ok && gone_ok;
+    printf("  [%s] V23b-LayerUploadRGBA: guards=%d quad=%d kept=%d resize=%d gone=%d\n", v23b_ok ? "PASS" : "FAIL",
+           guard_ok, quad_ok, kept_ok, resize_ok, gone_ok);
+    ok &= v23b_ok;
   }
   {
     int tg = run_text_gamma_atlas_tests();

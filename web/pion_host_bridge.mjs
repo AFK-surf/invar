@@ -1819,6 +1819,17 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const dst = new Uint8Array(mem.buffer, p, n);
       return H.layerReadRgba(id | 0, dst) | 0;
     },
+    mb_web_layer_upload_rgba(id, physW, physH, ptr, len) {
+      const H = host();
+      const w = physW | 0, h = physH | 0, n = len | 0;
+      const p = Number(ptr);
+      if (!H || !H.layerUploadRgba || (id | 0) <= 0 || w <= 0 || h <= 0 || !p || n <= 0) return 0;
+      if (n < w * h * 4) return 0;
+      const mem = rt.getMemory();
+      if (!mem || p < 0 || p + n > mem.buffer.byteLength) return 0;
+      const src = new Uint8Array(mem.buffer, p, w * h * 4);
+      return H.layerUploadRgba(id | 0, w, h, src) ? 1 : 0;
+    },
     mb_web_layer_read_rgba_async(id) {
       const H = host();
       if (!H || !H.layerReadStart || (id | 0) <= 0) return 0;

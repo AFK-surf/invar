@@ -100,6 +100,12 @@ function makeMockGl({ maxTex = 4096, glErrorOnUpload = 0, contextLost = false, n
             }
           };
         }
+        if (name === 'texSubImage2D') {
+          return (_target, _level, _x, _y, w, h, _fmt, _type, px) => {
+            const entry = textures.get(boundTex);
+            if (entry && entry.w === w && entry.h === h && px) entry.px = new Uint8Array(px);
+          };
+        }
         if (name === 'framebufferTexture2D') return (_, __, ___, t) => { fbTex = t; };
         if (name === 'checkFramebufferStatus') return () => target.FRAMEBUFFER_COMPLETE;
         if (name === 'readPixels') {
@@ -741,4 +747,27 @@ test('secondary window glass does not cache empty backdrop while oversized layer
   b.host.requestFrame();
   b.popupRafs.shift()();
   assert.equal(secBlits, 0, 'subsequent static frame hits secondary glass blur cache');
+});
+
+test('layerUploadRgba (WebGL2): a resize past gl.MAX_TEXTURE_SIZE is refused and leaves the layer as it was', async () => {
+  const b = makeBrowser({ maxTex: 4 });
+  await tick();
+  const quad = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
+  assert.equal(b.host.layerUploadRgba(3, 2, 2, quad), 1);
+  const back = new Uint8Array(16);
+  assert.equal(b.host.layerReadRgba(3, back), 16);
+  assert.deepEqual(Array.from(back), Array.from(quad));
+  const deletedBefore = b.deletedTexs.length;
+  assert.equal(b.host.layerUploadRgba(3, 5, 1, new Uint8Array(20).fill(7)), 0, '5 x 1 refused where MAX_TEXTURE_SIZE is 4');
+  assert.equal(b.deletedTexs.length, deletedBefore, 'the 2x2 layer texture is not deleted');
+  back.fill(0);
+  assert.equal(b.host.layerReadRgba(3, back), 16, 'the 2x2 layer is still there');
+  assert.deepEqual(Array.from(back), Array.from(quad));
+  // a resize within the limit replaces it, the old texture deleted only then
+  const row3 = new Uint8Array([10, 20, 30, 40, 0, 0, 128, 128, 200, 100, 50, 255]);
+  assert.equal(b.host.layerUploadRgba(3, 3, 1, row3), 1);
+  assert.equal(b.deletedTexs.length, deletedBefore + 1);
+  const back3 = new Uint8Array(12);
+  assert.equal(b.host.layerReadRgba(3, back3), 12);
+  assert.deepEqual(Array.from(back3), Array.from(row3));
 });

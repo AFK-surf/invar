@@ -1348,6 +1348,42 @@ int main(void) {
         printf("apple_render_veil_test: layer_upload_bgra ok\n");
       }
     }
+
+    // mb_host_layer_upload_rgba: top-down tightly packed premultiplied RGBA in, the same bytes back out of
+    // mb_host_layer_read_rgba (row and channel order, 8-bit alpha kept), resize, guards.
+    {
+      int f0 = failed;
+      const int32_t RLID = 4000778;
+      // top-left red, top-right green, bottom-left half-transparent blue (premultiplied), bottom-right clear
+      const uint8_t quad[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 128, 128, 0, 0, 0, 0};
+      CHECK(mb_host_layer_upload_rgba(0, 2, 2, quad, 16) == 0);
+      CHECK(mb_host_layer_upload_rgba(RLID, 0, 2, quad, 16) == 0);
+      CHECK(mb_host_layer_upload_rgba(RLID, 2, 2, quad, 15) == 0);
+      CHECK(mb_host_layer_upload_rgba(RLID, 2, 2, NULL, 16) == 0);
+      CHECK(mb_host_layer_upload_rgba(RLID, 16385, 1, quad, 16) == 0);
+      CHECK(mb_host_layer_upload_rgba(RLID, 2, 2, quad, 16) == 1);
+      uint8_t back[16] = {0};
+      CHECK(mb_host_layer_read_rgba(RLID, back, (int32_t)sizeof back) == (int32_t)sizeof back);
+      CHECK(memcmp(back, quad, sizeof quad) == 0);
+      // a resize whose new texture cannot be made returns 0 and leaves the 2x2 layer's pixels as they were
+      const uint8_t wide[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+      mb_test_fail_alloc = 1;
+      CHECK(mb_host_layer_upload_rgba(RLID, 3, 1, wide, 12) == 0);
+      mb_test_fail_alloc = 0;
+      memset(back, 0, sizeof back);
+      CHECK(mb_host_layer_read_rgba(RLID, back, (int32_t)sizeof back) == (int32_t)sizeof back);
+      CHECK(memcmp(back, quad, sizeof quad) == 0);
+      const uint8_t row3[12] = {10, 20, 30, 40, 0, 0, 128, 128, 200, 100, 50, 255};
+      CHECK(mb_host_layer_upload_rgba(RLID, 3, 1, row3, 12) == 1);
+      CHECK(mb_host_layer_read_rgba(RLID, back, 8) == 0);
+      CHECK(mb_host_layer_read_rgba(RLID, back, 12) == 12);
+      CHECK(memcmp(back, row3, sizeof row3) == 0);
+      mb_host_layer_destroy(RLID);
+      CHECK(mb_host_layer_read_rgba(RLID, back, 12) == 0);
+      if (failed == f0) {
+        printf("apple_render_veil_test: layer_upload_rgba ok\n");
+      }
+    }
   }
   if (!failed) printf("apple_render_veil_test: OK\n");
   return failed ? 1 : 0;

@@ -700,6 +700,7 @@ static void checked_use_program(GLuint p) {
 #endif
 // (the CPU's time counting the pixels of a frame timed by stage, said: gpu_stages)
 #define MB_GS_COVER_TIMED 1
+#define MB_GLES_TEST_HOOKS 1
 #include "gles_render.h"
 #ifdef MB_PROGS_AHEAD
 static unsigned test_progs_ahead_started;
@@ -8045,6 +8046,105 @@ int main(int argc, char **argv) {
           glGetIntegerv(GL_PACK_ALIGNMENT, &align_after);
           CHECK(rfb_after == rfb_before && align_after == align_before);
           free(rb);
+        }
+
+        // gl_layer_upload_rgba: top-down tightly packed premultiplied RGBA8 in, the same bytes back out of
+        // gl_layer_read_rgba (row order and channel order), sampled upright by a kind-4 instance, alpha kept 8-bit
+        // and composited premultiplied over what is beneath, resize, guards, f16 refusal and GL unpack state restore.
+        {
+          const int LU = 4000030;
+          // 2x2: top-left red, top-right green, bottom-left blue, bottom-right white
+          const uint8_t quad[16] = {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255};
+          CHECK(gl_layer_upload_rgba(0, 2, 2, quad, 16) == 0);
+          CHECK(gl_layer_upload_rgba(LU, 0, 2, quad, 16) == 0);
+          CHECK(gl_layer_upload_rgba(LU, 2, -1, quad, 16) == 0);
+          CHECK(gl_layer_upload_rgba(LU, 2, 2, quad, 15) == 0);
+          CHECK(gl_layer_upload_rgba(LU, 2, 2, NULL, 16) == 0);
+          CHECK(gl_layer_upload_rgba(LU, 16385, 1, quad, 16) == 0);
+          CHECK(mb_layer_gl_tex(LU) == 0);
+          if (gl_f16_rt_ok) CHECK(gl_layer_upload_rgba(LA, 2, 2, quad, 16) == 0);
+          GLint align_before = 0, tex_before = 0;
+          glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+          glGetIntegerv(GL_UNPACK_ALIGNMENT, &align_before);
+          glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex_before);
+          CHECK(gl_layer_upload_rgba(LU, 2, 2, quad, 16) == 1);
+          GLint align_after = 0, tex_after = 0;
+          glGetIntegerv(GL_UNPACK_ALIGNMENT, &align_after);
+          glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex_after);
+          CHECK(align_after == 8 && tex_after == tex_before);
+          glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+          uint8_t back[16];
+          memset(back, 0, sizeof back);
+          CHECK(gl_layer_read_rgba(LU, back, 16) == 16);
+          CHECK(memcmp(back, quad, 16) == 0);
+          // A resize past GL_MAX_TEXTURE_SIZE, or whose new texture cannot be made, returns 0 and leaves the 2x2
+          // layer's pixels (and the bound read/draw framebuffers) as they were.
+          GLint max_tex = 0;
+          glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
+          if (max_tex > 0 && max_tex < 16384) {
+            size_t over_n = (size_t)(max_tex + 1) * 4u;
+            uint8_t *over = (uint8_t *)calloc(over_n, 1);
+            CHECK(over && gl_layer_upload_rgba(LU, max_tex + 1, 1, over, (int32_t)over_n) == 0);
+            free(over);
+          }
+          GLint rfb_before = 0, dfb_before = 0;
+          glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rfb_before);
+          glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &dfb_before);
+          const uint8_t wide[12] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+          gl_test_fail_layer_alloc = 1;
+          CHECK(gl_layer_upload_rgba(LU, 3, 1, wide, 12) == 0);
+          CHECK(gl_test_fail_layer_alloc == 0);
+          gl_test_fail_layer_alloc = 0;
+          memset(back, 0, sizeof back);
+          CHECK(gl_layer_read_rgba(LU, back, 16) == 16);
+          CHECK(memcmp(back, quad, 16) == 0);
+          GLint rfb_after = 0, dfb_after = 0;
+          glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rfb_after);
+          glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &dfb_after);
+          CHECK(rfb_after == rfb_before && dfb_after == dfb_before);
+          // a new layer refused the same way is not kept under its id
+          gl_test_fail_layer_alloc = 1;
+          CHECK(gl_layer_upload_rgba(LU + 1, 2, 2, quad, 16) == 0);
+          gl_test_fail_layer_alloc = 0;
+          CHECK(mb_layer_gl_tex(LU + 1) == 0);
+          // Drawn upright: an 80x60 pt (160x120 px) kind-4 rect over the whole 2x2 picture.
+          float qu[MB_INST];
+          rect_at(qu, 0.0, 0.0, 80.0, 60.0, 4, 1.0, 1.0, 1.0, (double)(MB_LAYER_TEX + LU), 150.0, 300.0);
+          qu[12] = 0.0; qu[13] = 0.0; qu[14] = 1.0; qu[15] = 1.0;
+          gl_present(qu, 1, 0.0, 0.0, 0.0);
+          unsigned char *up = pixels_of_fb(test_fb);
+          const unsigned char *u_tl = up + ((size_t)(fb_h - 1 - 8) * (size_t)fb_w + 8) * 4u;
+          const unsigned char *u_tr = up + ((size_t)(fb_h - 1 - 8) * (size_t)fb_w + 150) * 4u;
+          const unsigned char *u_bl = up + ((size_t)(fb_h - 1 - 110) * (size_t)fb_w + 8) * 4u;
+          const unsigned char *u_br = up + ((size_t)(fb_h - 1 - 110) * (size_t)fb_w + 150) * 4u;
+          CHECK(u_tl[0] >= 245 && u_tl[1] <= 10 && u_tl[2] <= 10);
+          CHECK(u_tr[0] <= 10 && u_tr[1] >= 245 && u_tr[2] <= 10);
+          CHECK(u_bl[0] <= 10 && u_bl[1] <= 10 && u_bl[2] >= 245);
+          CHECK(u_br[0] >= 245 && u_br[1] >= 245 && u_br[2] >= 245);
+          free(up);
+          // Resize to 3x1 with per-pixel alpha 0 / 128 / 255 (premultiplied blue): kept exactly, and composited
+          // over a red ground as premultiplied: alpha 0 leaves red, 128 mixes, 255 covers it.
+          const uint8_t row3[12] = {0, 0, 0, 0, 0, 0, 128, 128, 0, 0, 255, 255};
+          CHECK(gl_layer_upload_rgba(LU, 3, 1, row3, 12) == 1);
+          CHECK(gl_layer_read_rgba(LU, back, 8) == 0);
+          CHECK(gl_layer_read_rgba(LU, back, 12) == 12);
+          CHECK(memcmp(back, row3, 12) == 0);
+          rect_at(qu, 0.0, 0.0, 90.0, 30.0, 4, 1.0, 1.0, 1.0, (double)(MB_LAYER_TEX + LU), 150.0, 300.0);
+          qu[12] = 0.0; qu[13] = 0.0; qu[14] = 1.0; qu[15] = 1.0;
+          gl_present(qu, 1, 1.0, 0.0, 0.0);
+          up = pixels_of_fb(test_fb);
+          const unsigned char *a0 = up + ((size_t)(fb_h - 1 - 30) * (size_t)fb_w + 10) * 4u;
+          const unsigned char *a5 = up + ((size_t)(fb_h - 1 - 30) * (size_t)fb_w + 90) * 4u;
+          const unsigned char *a1 = up + ((size_t)(fb_h - 1 - 30) * (size_t)fb_w + 170) * 4u;
+          CHECK(a0[0] >= 250 && a0[1] <= 4 && a0[2] <= 4);
+          CHECK(a5[0] >= 117 && a5[0] <= 137 && a5[1] <= 4 && a5[2] >= 118 && a5[2] <= 138);
+          CHECK(a1[0] <= 4 && a1[1] <= 4 && a1[2] >= 250);
+          int mid_r = a5[0], mid_b = a5[2];
+          free(up);
+          gl_layer_destroy(LU);
+          CHECK(gl_layer_read_rgba(LU, back, 16) == 0);
+          CHECK(glGetError() == GL_NO_ERROR);
+          if (failed == f0) printf("gles_render: layer_upload_rgba ok (half alpha over red = %d/0/%d)\n", mid_r, mid_b);
         }
 
         gl_shader_destroy(11);

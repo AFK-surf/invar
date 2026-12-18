@@ -13,6 +13,7 @@ let noop_bounds_int : (Int) -> (Double, Double, Double, Double) = fn(_) { (0.0, 
 let noop_shader_create : (Int, String, String, String) -> Bool = fn(_, _, _, _) { false }
 let noop_draw_batch : (Int, Int, Int, Bool, FixedArray[Float], Int, FixedArray[Int], Int, FixedArray[Float], Int) -> Bool = fn(_, _, _, _, _, _, _, _, _, _) { false }
 let noop_false : () -> Bool = fn() { false }
+let noop_layer_upload : (Int, Int, Int, Bytes) -> Bool = fn(_, _, _, _) { false }
 let noop_false_int : (Int) -> Bool = fn(_) { false }
 let noop_false_int_string : (Int, String) -> Bool = fn(_, _) { false }
 let noop_get_cookies : (String, Bool) -> Int = fn(_, _) { 0 }

@@ -314,6 +314,11 @@ int32_t mb_host_layer_read_rgba(int32_t id, uint8_t *out, int32_t max_len) {
   return gl_layer_read_rgba(id, out, max_len);
 }
 
+int32_t mb_host_layer_upload_rgba(int32_t id, int32_t pw, int32_t ph, const uint8_t *rgba, int32_t len) {
+  if (!ready) return 0;
+  return gl_layer_upload_rgba(id, pw, ph, rgba, len);
+}
+
 int32_t mb_host_shader_create(int32_t id, const char *msl, const char *glsl, const char *hlsl) {
   (void)msl;
   (void)hlsl;

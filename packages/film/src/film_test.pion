@@ -2563,6 +2563,94 @@ test "film_capture_subtree_and_node_snapshot_with_custom_shader_real_gpu" {
   film_check(ng >= 180 && nr <= 60 && nb <= 110, "capture_node_snapshot must shift offset green card to (0,0): rgb=(\{nr},\{ng},\{nb})")
 }
 
+test "film_shader_target_upload_rgba_orientation_and_alpha_real_gpu" {
+  // `ShaderTarget::upload_rgba` end to end on the real GPU host (Metal / GLES3):
+  // 1. A 2x2 picture (top-left red, top-right green, bottom-left blue, bottom-right white) shown by
+  //    `ui::shader_view` lands upright with its channels in order, and `read_rgba` returns the same bytes.
+  // 2. A 3x1 premultiplied row (alpha 0 / 128 / 255 of pure blue) over a red node: alpha 0 shows the red
+  //    ground whole, 128 mixes red and blue, 255 covers it whole (8-bit alpha kept, premultiplied over).
+  host::install()
+  let w = 100.0
+  let h = 40.0
+  let scale = 2.0
+  film_check(init_offscreen(w, h, scale), "init_offscreen must succeed")
+  let quad_ref : Array[Option[ui::ShaderTarget]] = [None]
+  let build = fn(root : view::View) -> Unit {
+    let _ = root.fill().ground(view::Live::Is(ui::rgba(0, 0, 0, 255)))
+    let quad = ui::ShaderTarget::new(1, 1)
+    let quad_px = Bytes::new(16)
+    let quad_rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]
+    for i in 0..<16 {
+      quad_px[i] = quad_rgba[i].to_byte()
+    }
+    film_check(quad.upload_rgba(quad_px, 2, 2), "2x2 upload must succeed on GPU host")
+    film_check(quad.width() == 2 && quad.height() == 2 && quad.rev() == 1, "upload resizes the target and bumps rev")
+    quad.bind(root)
+    quad_ref[0] = Some(quad)
+    let row = ui::ShaderTarget::new(3, 1)
+    let row_px = Bytes::new(12)
+    let row_rgba = [0, 0, 0, 0, 0, 0, 128, 128, 0, 0, 255, 255]
+    for i in 0..<12 {
+      row_px[i] = row_rgba[i].to_byte()
+    }
+    film_check(row.upload_rgba(row_px, 3, 1), "3x1 upload must succeed on GPU host")
+    row.bind(root)
+    let _ = root.box(fn(v : view::View) -> Unit {
+      let _ = ui::shader_view(v.over_xy(0.0, 0.0).width(40.0).height(40.0), quad)
+    })
+    let _ = root.box(fn(v : view::View) -> Unit {
+      let _ = v.over_xy(40.0, 10.0).width(60.0).height(20.0).ground(view::Live::Is(ui::rgba(255, 0, 0, 255)))
+      let _ = v.box(fn(img : view::View) -> Unit {
+        let _ = ui::shader_view(img.fill(), row)
+      })
+    })
+  }
+  let t = native_tester(build, w, h, scale, Option::None, false, -1, true, false, 0.0)
+  t.frame(ms=16.0)
+  let quad = match quad_ref[0] {
+    Some(q) => q
+    None => abort("quad target must be built")
+  }
+  match quad.read_rgba() {
+    Some((rw, rh, back)) => {
+      film_check(rw == 2 && rh == 2, "read_rgba follows the uploaded size")
+      let want = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]
+      for i in 0..<16 {
+        film_check(back[i].to_int() == want[i], "read_rgba byte \{i} must round-trip: got \{back[i].to_int()} want \{want[i]}")
+      }
+    }
+    None => abort("quad.read_rgba() must succeed on GPU host")
+  }
+  let out_path = film_test_tmp("invar_film_upload_rgba_\{process_id()}.png")
+  film_check(snapshot_tester(t, w, h, scale, true, out_path, false, false), "upload PNG must render")
+  t.dispose()
+  let px = decode_png_rgba(out_path, 200, 80)
+  let _ = remove_file(out_path)
+  let at = fn(xpx : Int, ypx : Int) -> (Int, Int, Int) {
+    let idx = (ypx * 200 + xpx) * 4
+    (px[idx].to_int(), px[idx + 1].to_int(), px[idx + 2].to_int())
+  }
+  // 1. Orientation and channel order (80x80 px quad at the top left)
+  let (tlr, tlg, tlb) = at(8, 8)
+  let (trr, trg, trb) = at(72, 8)
+  let (blr, blg, blb) = at(8, 72)
+  let (brr, brg, brb) = at(72, 72)
+  film_check(tlr >= 245 && tlg <= 10 && tlb <= 10, "top-left must be red: (\{tlr},\{tlg},\{tlb})")
+  film_check(trr <= 10 && trg >= 245 && trb <= 10, "top-right must be green: (\{trr},\{trg},\{trb})")
+  film_check(blr <= 10 && blg <= 10 && blb >= 245, "bottom-left must be blue: (\{blr},\{blg},\{blb})")
+  film_check(brr >= 245 && brg >= 245 && brb >= 245, "bottom-right must be white: (\{brr},\{brg},\{brb})")
+  // 2. Alpha over the red node (120x40 px at (80, 20); texel centers at x = 100, 140, 180)
+  let (a0r, a0g, a0b) = at(100, 40)
+  let (a5r, a5g, a5b) = at(140, 40)
+  let (a1r, a1g, a1b) = at(180, 40)
+  film_check(a0r >= 250 && a0g <= 4 && a0b <= 4, "alpha 0 must show the red ground whole: (\{a0r},\{a0g},\{a0b})")
+  film_check(
+    a5r >= 117 && a5r <= 137 && a5g <= 4 && a5b >= 118 && a5b <= 138,
+    "alpha 128 must mix red and blue half and half: (\{a5r},\{a5g},\{a5b})",
+  )
+  film_check(a1r <= 4 && a1g <= 4 && a1b >= 250, "alpha 255 must cover the red ground whole: (\{a1r},\{a1g},\{a1b})")
+}
+
 test "film_layer_read_rgba_and_encode_png_real_gpu" {
   // Real Metal/GLES3 GPU readback + PNG export test for Wave 4b:
   // 1. CustomShader RGBA8 target: verifies top-down row orientation (top=red, bottom=blue) and PNG decode roundtrip.
