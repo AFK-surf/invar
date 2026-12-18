@@ -10,6 +10,7 @@ _iv_mac_*
 _iv_wire_*
 _mb_host_group*
 _mb_host_atlas_generation
+_mb_text_generation_now
 _mb_host_atlas_size
 _mb_host_atlas_pages_now
 _mb_host_glyph

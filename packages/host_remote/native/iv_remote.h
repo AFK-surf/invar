@@ -65,8 +65,14 @@ void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
 // reuse right after destruction could attribute a late report to the new object
 // (the UI layer allocates IDs monotonically with wraparound and does not
 // immediately reuse them). When the unacknowledged op window is full,
-// shader_create / shader_run return false transiently and may be retried on a
-// later frame.
+// shader_create / shader_run / layer_render return false transiently and may be
+// retried on a later frame; each uncovered LAYER_RENDER failure event enters
+// an exponential cooldown (2 s -> 64 s) and emits one OUTSIDE_GPU_RESET(0)
+// (ops already queued before that event do not re-trigger reset or backoff).
+// Only the first event after a quiet period of >= 2 * cooldown allows early
+// unblock on LAYER_DROP ack, so persistent failures cause at most two
+// back-to-back events before exponential backoff; successful LAYER_RENDER acks
+// do not reset cooldown.
 void iv_remote_ops_report(const uint8_t *bytes, size_t length);
 // Main-thread test probe for fallback wakes independent of other UI activity.
 uint64_t iv_remote_owed_timer_fires_for_test(void);

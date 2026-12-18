@@ -35,6 +35,7 @@ for binary in "$out"/{remote.dylib,guest.dylib,producer}; do
   grep -q '__text' "$out/sections"
   grep -q 'hitTest:' "$out/objc"
   if [[ $binary == *.dylib ]]; then grep -q '_iv_host_encode' "$out/names"; fi
+  if grep -q 'set_layer_cooldown' "$out/names"; then exit 1; fi
   if grep -E 'MTL[A-Z]|CAMetalLayer|Metal(Kit)?\.framework|newCommandQueue|newTextureWith|commandBuffer|renderCommandEncoder|blitCommandEncoder|computeCommandEncoder|newBufferWithLength:options:|presentDrawable:|(^|[^[:alnum:]_])commit$|_mb_(image|stream|render_(init|clear|snapshot|draw|present|offscreen))|_iv_gpu_' \
       "$out"/{names,links,sections,objc,strings}; then
     exit 1

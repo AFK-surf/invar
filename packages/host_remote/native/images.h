@@ -126,24 +126,50 @@ static iv_result drain_drops(IVSurface *s, uint8_t *packet) {
 
 // Pin the whole working set before any eviction, including on frames
 // refused during shaping. A backdrop belongs to the compositor.
-static NSSet<NSNumber *> *pin_images(IVSurface *s, const float *data, int count, BOOL collect) {
-  NSNumber *seq = @(++s->image_frame_seq);
-  NSMutableSet<NSNumber *> *missing = nil;
-  float max_img = (float)(shader_enabled() ? IV_LAYER_TEX_BASE : 0xffffffU);
+static void scan_instance_images(IVSurface *s, const float *data, int count, NSNumber *seq, float max_img,
+                                 BOOL collect, BOOL op_only, NSSet<NSNumber *> *strict_missing,
+                                 NSMutableSet<NSNumber *> **missing) {
   for (int i = 0; i < count; i++, data += IV_INSTANCE_FLOATS) {
     float tid = data[20];
     if (!(tid > 0 && tid <= max_img && tid == truncf(tid)) || (uint32_t)tid == frame.backdrop) continue;
     NSNumber *key = @((int)tid);
-    if (s->bound_images[key]) s->bound_images[key] = seq;
-    else if (collect) {
-      if (!missing) missing = [NSMutableSet new];
-      [missing addObject:key];
+    if (s->bound_images[key]) {
+      s->bound_images[key] = seq;
+    } else if (collect) {
+      if (op_only) {
+        if ([strict_missing containsObject:key]) continue;
+        IVImage *im = images[key];
+        if (!im || im->state != 1) continue;  // freed/unready op-only image: let device skip op & report LAYER_CONTENT
+      }
+      if (!*missing) *missing = [NSMutableSet new];
+      [*missing addObject:key];
     }
   }
+}
+
+static NSSet<NSNumber *> *pin_images_with_ops(IVSurface *s, const float *data, int count, BOOL collect,
+                                              const iv_op *ops, uint32_t op_count,
+                                              NSSet<NSNumber *> **op_missing_out) {
+  NSNumber *seq = @(++s->image_frame_seq);
+  NSMutableSet<NSNumber *> *missing = nil;
+  NSMutableSet<NSNumber *> *op_missing = nil;
+  float max_img = (float)(shader_enabled() ? IV_LAYER_TEX_BASE : 0xffffffU);
+  scan_instance_images(s, data, count, seq, max_img, collect, NO, nil, &missing);
+  for (uint32_t i = 0; i < op_count; ++i) {
+    if (ops[i].kind != IV_OP_LAYER_RENDER || !ops[i].u.layer_render.instance_count) continue;
+    scan_instance_images(s, ops[i].u.layer_render.instances, (int)ops[i].u.layer_render.instance_count,
+                         seq, max_img, collect, YES, missing, &op_missing);
+  }
+  if (op_missing_out) *op_missing_out = op_missing;
   return missing;
 }
 
-static iv_result bind_images(IVSurface *s, NSSet<NSNumber *> *missing, uint8_t *packet) {
+static NSSet<NSNumber *> *pin_images(IVSurface *s, const float *data, int count, BOOL collect) {
+  return pin_images_with_ops(s, data, count, collect, NULL, 0, NULL);
+}
+
+static iv_result bind_images(IVSurface *s, NSSet<NSNumber *> *missing, NSSet<NSNumber *> *op_missing,
+                             uint8_t *packet) {
   for (NSNumber *key in missing) {
     IVImage *im = images[key];
     if (!im || im->state != 1) return IV_INVALID;
@@ -177,6 +203,27 @@ static iv_result bind_images(IVSurface *s, NSSet<NSNumber *> *missing, uint8_t *
     }
     if (rc != IV_OK) return rc;
     s->bound_images[key] = @(s->image_frame_seq);
+  }
+  // Best-effort bind for op-only images: never fail the frame on IV_LIMIT or unready images.
+  for (NSNumber *key in op_missing) {
+    if (s->bound_images[key]) continue;
+    IVImage *im = images[key];
+    if (!im || im->state != 1) continue;
+    if (s->bound_images.count >= IV_MAX_UPDATES && evict_image(s) != IV_OK) break;
+    if (s->image_drops + s->bound_images.count + 1 > IV_MAX_UPDATES && drain_drops(s, packet) != IV_OK) break;
+    iv_update u = {key.intValue, IV_BGRA8_PREMUL, {0, 0, im->w, im->h},
+                   (uint32_t)im->pixels.length, im->pixels.bytes};
+    iv_result rc = iv_host_image(s->host, &u);
+    while (rc == IV_LIMIT) {
+      if (!s->image_drops || s->image_drops + s->bound_images.count < IV_MAX_UPDATES) {
+        if (evict_image(s) != IV_OK) break;
+      }
+      if (s->image_drops && s->image_drops + s->bound_images.count >= IV_MAX_UPDATES) {
+        if (drain_drops(s, packet) != IV_OK) break;
+      }
+      rc = iv_host_image(s->host, &u);
+    }
+    if (rc == IV_OK) s->bound_images[key] = @(s->image_frame_seq);
   }
   return IV_OK;
 }

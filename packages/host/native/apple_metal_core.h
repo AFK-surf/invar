@@ -6897,3 +6897,22 @@ static BOOL custom_shader_encode(id<MTLCommandBuffer> cb, MB_CUSTOM_SHADER *sh, 
   }
   return YES;
 }
+
+static void layer_render_encode(id<MTLCommandBuffer> cb, id<MTLTexture> tex, id<MTLBuffer> buf,
+                                int32_t count, int32_t phys_w, int32_t phys_h, double scale,
+                                MBRenderWin *win) {
+  double saved_w = at_w, saved_h = at_h, saved_scale = at_scale;
+  int saved_through_n = at_through_n;
+  MBRenderWin *saved_win = at_win;
+  at_w = (double)phys_w / scale;
+  at_h = (double)phys_h / scale;
+  at_scale = scale;
+  at_through_n = 0;
+  at_win = win;
+  encode_rects(cb, tex, rpipe_off, buf, count, 0.0, 0.0, 0.0, 0.0, NULL, -1, -1.0, 0);
+  at_w = saved_w;
+  at_h = saved_h;
+  at_scale = saved_scale;
+  at_through_n = saved_through_n;
+  at_win = saved_win;
+}

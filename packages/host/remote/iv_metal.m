@@ -44,7 +44,7 @@ static id<MTLTexture> tex_of(int tid) {
 
 typedef NSMutableDictionary<NSNumber *, id<MTLTexture>> IVTextures;
 typedef NSMutableDictionary<NSNumber *, IVCustomShader *> IVPrograms;
-typedef NSHashTable<id<MTLTexture>> IVUses;
+typedef NSHashTable<id<MTLResource>> IVUses;
 
 @interface IVOpFailure : NSObject {
 @public
@@ -104,7 +104,7 @@ struct iv_gpu {
   IVPrograms *programs;
   size_t layer_bytes;
   size_t bytes, pending;
-  NSMapTable<id<MTLTexture>, NSNumber *> *leases;
+  NSMapTable<id<MTLResource>, NSNumber *> *leases;
   IVSurface surfaces[MB_WINS];
 };
 
@@ -228,8 +228,10 @@ iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
   if (!d || !out || d->struct_size < sizeof(*d) || !d->epoch) return IV_INVALID;
   if (d->backend != IV_GPU_METAL || (d->abi_version != IV_WIRE_V1 && d->abi_version != IV_WIRE_V2))
     return IV_UNSUPPORTED;
-  uint32_t allowed_caps = d->abi_version == IV_WIRE_V2 ? (IV_CAP_BACKDROP | IV_CAP_SHADER) : IV_CAP_BACKDROP;
+  uint32_t allowed_caps = d->abi_version == IV_WIRE_V2
+                              ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER) : IV_CAP_BACKDROP;
   if (d->capabilities & ~allowed_caps) return IV_UNSUPPORTED;
+  if ((d->capabilities & IV_CAP_LAYER) && !(d->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
   if (service) return IV_NO_SPACE;
   id<MTLDevice> device = (__bridge id<MTLDevice>)d->native.metal.device;
   id<MTLCommandQueue> q = (__bridge id<MTLCommandQueue>)d->native.metal.queue;
@@ -271,8 +273,8 @@ iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
 
 enum { MAX_TEXTURES = IV_MAX_TEXTURES, MAX_PROGRAMS = IV_MAX_PROGRAMS, MAX_BYTES = IV_GPU_LIVE_BYTES };
 
-static size_t cost(id<MTLTexture> t) {
-  return t.allocatedSize;
+static size_t cost(id<MTLResource> r) {
+  return r.allocatedSize;
 }
 
 // Count retired pool entries still held by a command buffer. Only allocations
@@ -299,7 +301,7 @@ static id<MTLTexture> intermediate(MTLTextureDescriptor *td) {
 
 // Stage identities locally. Publish their lease counts only after every pass
 // succeeds. Dropping a name never releases a command buffer's reference.
-static int track(IVPending *p, id<MTLTexture> t) {
+static int track(IVPending *p, id<MTLResource> t) {
   if (!t || [p->uses containsObject:t]) return 1;
   if (![service->leases objectForKey:t]) {
     size_t bytes = cost(t);
@@ -436,12 +438,38 @@ static void drop_layer_entry(IVTextures *layers, uint32_t layer_id, size_t *tota
   [touched_layers addObject:@(layer_id)];
 }
 
-static iv_result exec_ops(const iv_frame *f, IVTextures *layers, IVPrograms *programs,
+static iv_result validate_layer_instances(const float *v, uint32_t n, uint32_t target_tid,
+                                          uint32_t op_atlas_gen, uint32_t frame_atlas_gen,
+                                          uint32_t backdrop_id, IVTextures *textures, IVTextures *layers) {
+  for (uint32_t i = 0; i < n; ++i, v += MB_INST) {
+    int kind = (int)v[5];
+    int tid = (int)v[20];
+    if (v[20] != (float)tid) return IV_INVALID;
+    if (tid > 0) {
+      if ((uint32_t)tid == target_tid || (backdrop_id && (uint32_t)tid == backdrop_id)) return IV_INVALID;
+      id<MTLTexture> image = tid > MB_LAYER_TEX ? layers[@(tid)] : textures[@(tid)];
+      if (!image && tid <= MB_LAYER_TEX) return IV_INVALID;
+    }
+    if (kind == 1 || kind == 3 || kind == 7 || kind == 11) {
+      if (op_atlas_gen != frame_atlas_gen) return IV_INVALID;
+      int color = kind != 11 && v[12] >= MB_ATLAS_COLOR_U;
+      id<MTLTexture> t = textures[@(color ? IV_ATLAS_COLOR : IV_ATLAS_MASK)];
+      float x = v[12] - (color ? MB_ATLAS_COLOR_U : 0);
+      if (!t || x < 0 || v[13] < 0 || v[14] <= 0 || v[15] <= 0 ||
+          x + v[14] > t.width || v[13] + v[15] > t.height * t.arrayLength ||
+          fmodf(v[13], (float)t.height) + v[15] > t.height) return IV_INVALID;
+    }
+    if (kind == 6 && (fabsf(v[21]) > IV_MAX_SIDE || fabsf(v[22]) > 16)) return IV_INVALID;
+  }
+  return IV_OK;
+}
+
+static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *layers, IVPrograms *programs,
                           size_t *total, size_t *layer_bytes, uint64_t *ops_applied,
                           IVPending *pending, id<MTLCommandBuffer> cb,
                           NSMutableArray<IVOpFailure *> *op_failures,
                           NSMutableArray<NSNumber *> *touched_layers,
-                          BOOL *quota_stopped, BOOL *gap_seen) {
+                          BOOL *quota_stopped, BOOL *gap_seen, BOOL *layer_rendered_any) {
   if (f->ops_first_seq > *ops_applied + 1) {
     *gap_seen = YES;
     return IV_OK;
@@ -600,6 +628,158 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *layers, IVPrograms *pro
       }
       [touched_layers addObject:@(layer_id)];
       *ops_applied = seq;
+    } else if (op.kind == IV_OP_LAYER_RENDER) {
+      uint32_t layer_id = op.u.layer_render.layer;
+      uint32_t seq_lo = (uint32_t)seq;
+      uint32_t icount = op.u.layer_render.instance_count;
+      uint32_t target_tid = IV_LAYER_TEX_BASE + layer_id;
+      NSNumber *tkey = @(target_tid);
+      size_t buf_bytes = (size_t)(icount ? icount : 1) * MB_INST * sizeof(float);
+      if (buf_bytes > MAX_BYTES - pending->bytes) {
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_PENDING, seq_lo, layer_id);
+        *ops_applied = seq;
+        continue;
+      }
+      id<MTLBuffer> buf = mb_new_buf(buf_bytes, MTLResourceStorageModeShared);
+      if (!buf || !buf.contents) {
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_INTERNAL, seq_lo, layer_id);
+        *ops_applied = seq;
+        continue;
+      }
+      if (icount) memcpy(buf.contents, op.u.layer_render.instances_wire, (size_t)icount * MB_INST * sizeof(float));
+      else memset(buf.contents, 0, buf_bytes);
+
+      if (icount && validate_layer_instances(buf.contents, icount, target_tid,
+                                             op.u.layer_render.atlas_generation, f->atlas_generation,
+                                             f->backdrop, textures, layers) != IV_OK) {
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_CONTENT, seq_lo, layer_id);
+        *ops_applied = seq;
+        continue;
+      }
+
+      id<MTLTexture> dst = layers[tkey];
+      size_t old_cost = cost(dst);
+      id<MTLTexture> next_dst = nil;
+      size_t next_actual = 0;
+      if (!dst || dst.width != op.u.layer_render.width || dst.height != op.u.layer_render.height ||
+          dst.pixelFormat != MTLPixelFormatBGRA8Unorm || dst.mipmapLevelCount > 1) {
+        if (!dst && layers.count >= IV_MAX_LAYERS) {
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_LIMIT, seq_lo, layer_id);
+          *ops_applied = seq;
+          continue;
+        }
+        size_t est = (size_t)op.u.layer_render.width * op.u.layer_render.height * 4;
+        size_t live = *total - old_cost;
+        size_t used = MAX(pending->bytes, live);
+        size_t room = MAX_BYTES > used ? MAX_BYTES - used : 0;
+        if (est > room) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_BUDGET, seq_lo, layer_id);
+          *ops_applied = seq;
+          continue;
+        }
+        MTLTextureDescriptor *td = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                         width:op.u.layer_render.width
+                                        height:op.u.layer_render.height
+                                     mipmapped:NO];
+        td.storageMode = MTLStorageModePrivate;
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        id<MTLTexture> next = [dev newTextureWithDescriptor:td];
+        if (!next) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_INTERNAL, seq_lo, layer_id);
+          *ops_applied = seq;
+          continue;
+        }
+        next_actual = cost(next);
+        if (!next_actual || next_actual > room) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_BUDGET, seq_lo, layer_id);
+          *ops_applied = seq;
+          continue;
+        }
+        if (!track(pending, next)) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_PENDING, seq_lo, layer_id);
+          *ops_applied = seq;
+          continue;
+        }
+        next_dst = next;
+      } else if (!track(pending, dst)) {
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_PENDING, seq_lo, layer_id);
+        *ops_applied = seq;
+        continue;
+      }
+
+      BOOL tracked_ok = track(pending, buf) != 0;
+      const float *iv = buf.contents;
+      for (uint32_t i = 0; tracked_ok && i < icount; ++i, iv += MB_INST) {
+        int tid = (int)iv[20];
+        if (tid > 0) {
+          id<MTLTexture> t = tid > MB_LAYER_TEX ? layers[@(tid)] : textures[@(tid)];
+          if (t && !track(pending, t)) tracked_ok = NO;
+        }
+      }
+      if (!tracked_ok) {
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, IV_OP_FAIL_LAYER_RENDER_PENDING, seq_lo, layer_id);
+        *ops_applied = seq;
+        continue;
+      }
+
+      if (next_dst) {
+        *total = *total - old_cost + next_actual;
+        *layer_bytes = *layer_bytes - old_cost + next_actual;
+        layers[tkey] = dst = next_dst;
+      }
+
+      id<MTLTexture> saved_atlas = atlas, saved_catlas = catlas;
+      NSDictionary *saved_texs = at_texs, *saved_layers = at_layers;
+      uint32_t saved_bd_id = at_backdrop_id;
+      id<MTLTexture> saved_bd_tex = at_backdrop_tex;
+      MBRenderWin *saved_rw = rw;
+
+      at_texs = textures;
+      at_layers = layers;
+      at_backdrop_id = 0;
+      at_backdrop_tex = nil;
+      atlas = textures[@(IV_ATLAS_MASK)] ?: service->blank;
+      catlas = textures[@(IV_ATLAS_COLOR)];
+      rw = NULL;
+      pass_error = IV_OK;
+
+      layer_render_encode(cb, dst, buf, (int32_t)icount, (int32_t)op.u.layer_render.width,
+                          (int32_t)op.u.layer_render.height, (double)op.u.layer_render.scale, NULL);
+
+      int deg = encode_degraded;
+      int miss = encode_missing;
+      iv_result perr = pass_error;
+
+      atlas = saved_atlas;
+      catlas = saved_catlas;
+      at_texs = saved_texs;
+      at_layers = saved_layers;
+      at_backdrop_id = saved_bd_id;
+      at_backdrop_tex = saved_bd_tex;
+      rw = saved_rw;
+
+      if (perr != IV_OK || deg || miss) {
+        if (perr == IV_LIMIT) glass_free_shared();
+        iv_op_fail_reason reason = (perr == IV_LIMIT) ? IV_OP_FAIL_LAYER_RENDER_PENDING
+                                   : miss ? IV_OP_FAIL_LAYER_CONTENT : IV_OP_FAIL_LAYER_RENDER_INTERNAL;
+        drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+        record_op_failure(op_failures, reason, seq_lo, layer_id);
+        *ops_applied = seq;
+        continue;
+      }
+      [touched_layers addObject:@(layer_id)];
+      *layer_rendered_any = YES;
+      *ops_applied = seq;
     }
   }
   return IV_OK;
@@ -677,18 +857,20 @@ static iv_result render(IVSurface *s, IVSlot *slot, const iv_frame *f, id<MTLCom
   NSMutableArray<NSNumber *> *touched_layers = nil;
   BOOL quota_stopped = NO;
   BOOL gap_seen = NO;
+  BOOL layer_rendered_any = NO;
   if (f->op_count) {
     op_failures = [NSMutableArray new];
     touched_layers = [NSMutableArray new];
-    iv_result op_rc = exec_ops(f, layers, programs, &bytes, &layer_bytes, &next_ops_applied,
-                               &pending, cb, op_failures, touched_layers, &quota_stopped, &gap_seen);
+    iv_result op_rc = exec_ops(f, textures, layers, programs, &bytes, &layer_bytes, &next_ops_applied,
+                               &pending, cb, op_failures, touched_layers, &quota_stopped, &gap_seen,
+                               &layer_rendered_any);
     if (op_rc != IV_OK) {
       if (pass_error == IV_LIMIT) glass_free_shared();
       return op_rc;
     }
   }
   MBRenderWin *w = state(s);
-  if (capture_owner != s || f->update_count || full || backdrop) {
+  if (capture_owner != s || f->update_count || full || backdrop || layer_rendered_any) {
     slots_invalidate();
   } else if (touched_layers.count) {
     for (NSNumber *lid in touched_layers) slots_invalidate_layer(lid.intValue);
@@ -774,7 +956,7 @@ static iv_result render(IVSurface *s, IVSlot *slot, const iv_frame *f, id<MTLCom
     s->seen_redraw_gen = service->redraw_gen;
   }
   slot->uses = pending.uses;
-  for (id<MTLTexture> t in slot->uses)
+  for (id<MTLResource> t in slot->uses)
     [service->leases setObject:@([service->leases objectForKey:t].unsignedIntegerValue + 1) forKey:t];
   service->pending = pending.bytes;
   s->scale = f->scale;
@@ -945,7 +1127,7 @@ iv_result iv_gpu_retire(iv_gpu *gpu, const iv_gpu_lease *lease) {
   slot->undo_layer_bytes = 0;
   slot->undo_ops_applied = 0;
   slot->undo_redraw_gen = 0;
-  for (id<MTLTexture> t in slot->uses) {
+  for (id<MTLResource> t in slot->uses) {
     NSUInteger n = [gpu->leases objectForKey:t].unsignedIntegerValue;
     if (n > 1) [gpu->leases setObject:@(n - 1) forKey:t];
     else {

@@ -59,7 +59,14 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // Grant IV_CAP_SHADER only to guests trusted to that extent. When IV_CAP_SHADER
 // is granted, backdrop IDs must be <= IV_LAYER_TEX_BASE (disjoint from shader
 // target layers), and shader inputs are restricted to 0 or target layers.
-// Shader programs (IV_MAX_PROGRAMS = 256) and shader target layers
+// Enabling IV_CAP_LAYER (requires IV_WIRE_V2 and IV_CAP_SHADER) additionally
+// allows IV_OP_LAYER_RENDER, which renders an expanded instance batch (at most
+// IV_MAX_LAYER_RENDER_BYTES = 2 MiB) into a service-scoped 8-bit BGRA target
+// layer using the carrying packet's surface texture table (atlases and images)
+// and stateless offscreen encoding (no window adaptive glass state); any content
+// or atlas-generation mismatch skips only that op and reports
+// IV_OP_FAIL_LAYER_CONTENT without failing the packet.
+// Shader programs (IV_MAX_PROGRAMS = 256) and target layers
 // (IV_MAX_LAYERS = 256) are service-scoped (epoch-scoped), shared across bound
 // surfaces, preserved across IV_FULL_RESOURCES and any surface bind/unbind
 // sequence, and released only by IV_OP_PROGRAM_DROP / IV_OP_LAYER_DROP or

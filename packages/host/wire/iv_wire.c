@@ -162,6 +162,23 @@ static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *pa
       *payload_out = 40U + 4U * op->u.shader_run.uniform_count;
       return IV_OK;
     }
+    case IV_OP_LAYER_RENDER: {
+      if (!(caps & IV_CAP_LAYER)) return IV_UNSUPPORTED;
+      if (op->u.layer_render.width > IV_MAX_SIDE || op->u.layer_render.height > IV_MAX_SIDE ||
+          op->u.layer_render.instance_count > IV_MAX_INSTANCES ||
+          op->u.layer_render.instance_count > IV_MAX_LAYER_RENDER_INSTANCES)
+        return IV_LIMIT;
+      if (!op->u.layer_render.layer || op->u.layer_render.layer > 0xffffffU - IV_LAYER_TEX_BASE ||
+          !op->u.layer_render.width || !op->u.layer_render.height ||
+          !bounded(op->u.layer_render.scale) || !(op->u.layer_render.scale > 0.0f && op->u.layer_render.scale <= 16.0f))
+        return IV_INVALID;
+      if (op->u.layer_render.instance_count && !op->u.layer_render.instances) return IV_INVALID;
+      if (op->u.layer_render.instance_count &&
+          !valid_instances(op->u.layer_render.instances, NULL, op->u.layer_render.instance_count))
+        return IV_INVALID;
+      *payload_out = 24U + op->u.layer_render.instance_count * (4U * IV_INSTANCE_FLOATS);
+      return IV_OK;
+    }
     default:
       return IV_UNSUPPORTED;
   }
@@ -170,7 +187,7 @@ static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *pa
 iv_result iv_wire_op_check(const iv_op *op) {
   if (!op) return IV_INVALID;
   uint32_t payload = 0;
-  return validate_op_struct(op, IV_CAP_SHADER, &payload);
+  return validate_op_struct(op, IV_CAP_SHADER | IV_CAP_LAYER, &payload);
 }
 
 static void write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
@@ -201,6 +218,17 @@ static void write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
       for (uint32_t i = 0; i < op->u.shader_run.uniform_count; ++i)
         putf(p + 40 + 4 * i, op->u.shader_run.uniforms[i]);
       break;
+    case IV_OP_LAYER_RENDER: {
+      put32(p, op->u.layer_render.layer);
+      put32(p + 4, op->u.layer_render.width);
+      put32(p + 8, op->u.layer_render.height);
+      putf(p + 12, op->u.layer_render.scale);
+      put32(p + 16, op->u.layer_render.atlas_generation);
+      put32(p + 20, op->u.layer_render.instance_count);
+      size_t nfloats = (size_t)op->u.layer_render.instance_count * IV_INSTANCE_FLOATS;
+      for (size_t i = 0; i < nfloats; ++i) putf(p + 24 + 4 * i, op->u.layer_render.instances[i]);
+      break;
+    }
   }
 }
 
@@ -212,8 +240,13 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
     uint32_t payload = get32(wire + pos + 4);
     pos += OP_HEADER;
     if (kind != IV_OP_PROGRAM && kind != IV_OP_PROGRAM_DROP &&
-        kind != IV_OP_SHADER_RUN && kind != IV_OP_LAYER_DROP) return IV_UNSUPPORTED;
-    if (!(caps & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+        kind != IV_OP_SHADER_RUN && kind != IV_OP_LAYER_DROP &&
+        kind != IV_OP_LAYER_RENDER) return IV_UNSUPPORTED;
+    if (kind == IV_OP_LAYER_RENDER) {
+      if (!(caps & IV_CAP_LAYER)) return IV_UNSUPPORTED;
+    } else if (!(caps & IV_CAP_SHADER)) {
+      return IV_UNSUPPORTED;
+    }
     if (payload > bytes - pos) return IV_INVALID;
     const uint8_t *p = wire + pos;
     if (kind == IV_OP_PROGRAM) {
@@ -230,6 +263,17 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
       if (payload != 4U) return IV_INVALID;
       uint32_t lid = get32(p);
       if (!lid || lid > 0xffffffU - IV_LAYER_TEX_BASE) return IV_INVALID;
+    } else if (kind == IV_OP_LAYER_RENDER) {
+      if (payload < 24U) return IV_INVALID;
+      uint32_t layer = get32(p), w = get32(p + 4), h = get32(p + 8);
+      float sc = getf(p + 12);
+      uint32_t icount = get32(p + 20);
+      if (w > IV_MAX_SIDE || h > IV_MAX_SIDE || icount > IV_MAX_INSTANCES ||
+          icount > IV_MAX_LAYER_RENDER_INSTANCES) return IV_LIMIT;
+      if (!layer || layer > 0xffffffU - IV_LAYER_TEX_BASE || !w || !h ||
+          !bounded(sc) || !(sc > 0.0f && sc <= 16.0f)) return IV_INVALID;
+      if (payload - 24U != icount * (4U * IV_INSTANCE_FLOATS)) return IV_INVALID;
+      if (icount && !valid_instances(NULL, p + 24, icount)) return IV_INVALID;
     } else {
       if (payload < 40U) return IV_INVALID;
       uint32_t prog = get32(p), layer = get32(p + 4), w = get32(p + 8), h = get32(p + 12), flags = get32(p + 16);
@@ -288,6 +332,18 @@ int iv_wire_op_read(const uint8_t *ops_wire, size_t ops_bytes, size_t *offset, i
     for (int k = 0; k < IV_MAX_SHADER_INPUTS; ++k) out->u.shader_run.inputs[k] = get32(p + 20 + 4 * k);
     out->u.shader_run.uniform_count = ucount;
     for (uint32_t k = 0; k < ucount; ++k) out->u.shader_run.uniforms[k] = getf(p + 40 + 4 * k);
+  } else if (kind == IV_OP_LAYER_RENDER) {
+    if (payload < 24U) return 0;
+    uint32_t icount = get32(p + 20);
+    if (icount > IV_MAX_LAYER_RENDER_INSTANCES || payload - 24U != icount * (4U * IV_INSTANCE_FLOATS)) return 0;
+    out->u.layer_render.layer = get32(p);
+    out->u.layer_render.width = get32(p + 4);
+    out->u.layer_render.height = get32(p + 8);
+    out->u.layer_render.scale = getf(p + 12);
+    out->u.layer_render.atlas_generation = get32(p + 16);
+    out->u.layer_render.instance_count = icount;
+    out->u.layer_render.instances = NULL;
+    out->u.layer_render.instances_wire = icount ? (p + 24) : NULL;
   } else {
     return 0;
   }
@@ -301,8 +357,10 @@ typedef struct {
 
 static iv_result layout(const iv_frame *f, Layout *l) {
   if (f->abi_version != IV_WIRE_V1 && f->abi_version != IV_WIRE_V2) return IV_UNSUPPORTED;
-  uint32_t allowed_caps = f->abi_version == IV_WIRE_V2 ? (IV_CAP_BACKDROP | IV_CAP_SHADER) : IV_CAP_BACKDROP;
+  uint32_t allowed_caps = f->abi_version == IV_WIRE_V2
+                              ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER) : IV_CAP_BACKDROP;
   if ((f->capabilities & ~allowed_caps) || (f->flags & ~(uint32_t)BOTH)) return IV_UNSUPPORTED;
+  if ((f->capabilities & IV_CAP_LAYER) && !(f->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
   if (f->abi_version == IV_WIRE_V1 && (f->op_count || f->ops_bytes || f->ops_first_seq)) return IV_UNSUPPORTED;
   if (f->instance_count > IV_MAX_INSTANCES || f->damage_count > IV_MAX_DAMAGE ||
       f->update_count > IV_MAX_UPDATES || f->op_count > IV_MAX_OPS ||

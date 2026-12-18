@@ -33,12 +33,15 @@ static iv_update tiles[IV_MAX_UPDATES];
 static unsigned tile_count;
 static size_t tile_bytes;
 static int refused;
+static uint64_t atlas_reset_count;
 
 void mb_text_set_scale(double scale);
 int32_t mb_host_atlas_generation(void);
 int32_t mb_host_atlas_size(int32_t color);
 
 int32_t mb_render_atlas_lost_bumps(void) { return lost; }
+int iv_host_atlas_refused(void) { return refused; }
+uint64_t iv_host_atlas_reset_count_for_test(void) { return atlas_reset_count; }
 
 static void replay_resources(iv_host *h) {
   h->replay = 1;
@@ -59,6 +62,7 @@ static int fits_replay(const iv_host *h, size_t extra) {
 }
 
 void mb_render_atlas_reset(void) {
+  atlas_reset_count++;
   for (unsigned j = 0; j < tile_count; ++j) free((void *)tiles[j].pixels);
   tile_count = tile_bytes = 0;
   for (iv_host *h = hosts; h; h = h->next) replay_resources(h);
@@ -174,8 +178,10 @@ iv_result iv_host_set_abi(iv_host *h, uint32_t abi_version, uint32_t capabilitie
   if (!live(h)) return IV_STALE;
   if (drawing) return IV_NO_SPACE;
   if (abi_version != IV_WIRE_V1 && abi_version != IV_WIRE_V2) return IV_UNSUPPORTED;
-  uint32_t allowed = abi_version == IV_WIRE_V2 ? (IV_CAP_BACKDROP | IV_CAP_SHADER) : IV_CAP_BACKDROP;
+  uint32_t allowed = abi_version == IV_WIRE_V2
+                         ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER) : IV_CAP_BACKDROP;
   if (capabilities & ~allowed) return IV_UNSUPPORTED;
+  if ((capabilities & IV_CAP_LAYER) && !(capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
   h->abi_version = abi_version;
   h->capabilities = capabilities;
   return IV_OK;
@@ -357,7 +363,8 @@ static iv_result encode(iv_host *h, const iv_frame *in, const float *data, size_
   f.ticket = mb_receipt_frame_ticket(&h->receipt);
   f.backdrop = in->backdrop;
   if (f.backdrop) f.capabilities |= IV_CAP_BACKDROP;
-  if (h->abi_version == IV_WIRE_V2 && (h->capabilities & IV_CAP_SHADER)) f.capabilities |= IV_CAP_SHADER;
+  if (h->abi_version == IV_WIRE_V2 && (h->capabilities & IV_CAP_SHADER))
+    f.capabilities |= h->capabilities & (IV_CAP_SHADER | IV_CAP_LAYER);
   if (in->op_count) {
     if (h->abi_version != IV_WIRE_V2 || !(h->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
     f.op_count = in->op_count;

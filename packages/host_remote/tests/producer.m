@@ -121,11 +121,14 @@ static void check_fallback_wake(const char *label) {
 
 static void draw(void) { draw_abi(IV_WIRE_V1, 0); }
 
+static BOOL v2_use_layer = NO;
+
 static NSData *render_v2_ex(BOOL deliver_report) {
   if (!task) {
     task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@(consumer)];
-    task.arguments = @[@(lease.epoch).stringValue, @(lease.generation).stringValue, @"v2"];
+    task.arguments = @[@(lease.epoch).stringValue, @(lease.generation).stringValue,
+                       v2_use_layer ? @"v2layer" : @"v2"];
     task.standardInput = requests = [NSPipe pipe];
     task.standardOutput = answers = [NSPipe pipe];
     assert([task launchAndReturnError:NULL]);
@@ -1005,6 +1008,83 @@ int main(int argc, char **argv) {
         iv_remote_retire(&lease, IV_RELEASED);
       }
 
+      // (A.5d) Report wakeup gating: no-progress report does NOT wake owed surface;
+      //        progress report wakes immediately (timer_fires unchanged).
+      {
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.16]];
+        uint64_t f_d0 = iv_remote_owed_timer_fires_for_test();
+        guest_change(40);
+        draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
+        // Deliver a duplicate (no-progress) report: rep_ops == current acked_op_seq.
+        uint8_t dup_rep[40];
+        memcpy(dup_rep, last_rep_buf, 40);
+        uint32_t zero_cnt = 0;
+        memcpy(dup_rep + 4, &zero_cnt, 4);
+        iv_remote_ops_report(dup_rep, 40);
+        assert(iv_remote_tick(now()) == IV_OK);
+        assert(q_head == q_tail);  // must NOT have woken owed surface on no-progress report!
+        // Now deliver real device render + progress report -> must wake immediately (0 timer fires)!
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        assert(iv_remote_owed_timer_fires_for_test() == f_d0);
+        assert(iv_remote_tick(now()) == IV_OK);
+        assert(pop_packet());  // woken immediately by progress report!
+        decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        for (int iter = 0; iter < 4; ++iter) {
+          if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); if (q_head == q_tail) break; }
+          assert(pop_packet());
+          decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+          render_v2();
+          iv_remote_retire(&lease, IV_RELEASED);
+        }
+        guest_change(41);
+        for (int iter = 0; iter < 4; ++iter) {
+          if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); if (q_head == q_tail) break; }
+          assert(pop_packet());
+          decode_current(IV_WIRE_V2, IV_CAP_SHADER);
+          render_v2();
+          iv_remote_retire(&lease, IV_RELEASED);
+        }
+      }
+
+      // (A.5e) Stale timer generation check: arm Timer 1 (gen=G, 100ms), immediately restart (gen=G+1)
+      //        and re-arm Timer 2 (gen=G+2, 100ms). After 230ms both 100ms timers have fired while
+      //        Timer 2's 200ms backoff (due at ~300ms) has not: exact 1 fire (stale Timer 1 ignored;
+      //        without gen check both fire -> >= 2).
+      {
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.16]];
+        uint64_t f_e0 = iv_remote_owed_timer_fires_for_test();
+        double te = now();
+        guest_change(40);
+        draw_abi(IV_WIRE_V2, IV_CAP_SHADER);  // arms Timer 1 (gen=G, 100ms)
+        packet = nil;
+        iv_remote_retire(&lease, IV_RELEASED);
+        uint8_t syn_rst[40];
+        memcpy(syn_rst, last_rep_buf, 40);
+        uint32_t zero_cnt = 0;
+        uint64_t new_inst = 0xfeedfaceULL;
+        memcpy(syn_rst + 4, &zero_cnt, 4);
+        memcpy(syn_rst + 16, &new_inst, 8);
+        iv_remote_ops_report(syn_rst, 40);  // bumps gen=G+1, clears owed_surfaces
+        guest_change(40);
+        draw_abi(IV_WIRE_V2, IV_CAP_SHADER);  // newly_owed -> gen=G+2, arms Timer 2 (100ms)
+        packet = nil;
+        iv_remote_retire(&lease, IV_RELEASED);
+        while (now() - te < 230.0) {
+          [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+        uint64_t e_fires = iv_remote_owed_timer_fires_for_test() - f_e0;
+        printf("A5e stale-gen timer fires in 230ms: %llu\n", e_fires);
+        assert(e_fires == 1);
+        guest_change(41);
+      }
+
+      // Without IV_CAP_LAYER on v2 sink, hostapi::layer_render must return false.
+      guest_change(50);
+      assert(guest_status(23) == 0);
+
       // (E) Report claiming ops_applied > next_op_seq triggers desync restart (OUTSIDE_GPU_RESET).
       {
         int ep_before_e = guest_status(113);
@@ -1046,6 +1126,167 @@ int main(int argc, char **argv) {
     iv_remote_detach(1);
     graphics();
     puts("v2 two-process custom shader, seq-ack, chaos exact-once, same-epoch restart, A1, backpressure ok");
+
+    // 12) Wire v2 with IV_CAP_SHADER | IV_CAP_LAYER: two-process IV_OP_LAYER_RENDER
+    //     (perspective_3d, capture_subtree_snapshot with layer-only image, freed-image N3,
+    //      covered vs uncovered failure + 2s->4s cooldown backoff, >2MiB cap, 1000-inst measurement).
+    {
+      uint32_t lcaps = IV_CAP_SHADER | IV_CAP_LAYER;
+      iv_remote_sink bad_lsink = {sizeof(bad_lsink), IV_WIRE_V2, NULL, wake, enqueue, hit, IV_CAP_LAYER};
+      assert(iv_remote_configure(&bad_lsink, 10) == IV_UNSUPPORTED);
+
+      iv_remote_sink sink_lr = {sizeof(sink_lr), IV_WIRE_V2, NULL, wake, enqueue, hit, lcaps};
+      assert(iv_remote_configure(&sink_lr, 10) == IV_OK);
+      assert(iv_remote_attach((__bridge void *)parent, "v2layer", 0) == 1);
+      assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
+      v2_use_layer = YES;
+
+      // Warm up initial frame & let mem:lr_only decode finish.
+      draw_abi(IV_WIRE_V2, lcaps);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+
+      // (12a) > 2 MiB single LAYER_RENDER (8192 instances) rejected by guest hook.
+      guest_change(59);
+      assert(guest_status(23) == 0);
+
+      // (12b) perspective_3d card + capture_subtree_snapshot with layer-only image ("mem:lr_only").
+      guest_change(51);  // perspective_3d cyan card at box2 (356, 112)
+      guest_change(52);  // first capture starts async decode of mem:lr_only
+      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.06]];
+      guest_change(52);  // second capture emits kind=4 for decoded mem:lr_only (layer-only image!)
+      assert(guest_status(24) == 1);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, lcaps);
+      {
+        NSData *ans = render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        // Second frame if capture/perspective needed another pass:
+        if (q_head == q_tail) { assert(iv_remote_tick(now()) == IV_OK); }
+        if (pop_packet()) {
+          decode_current(IV_WIRE_V2, lcaps);
+          ans = render_v2();
+          iv_remote_retire(&lease, IV_RELEASED);
+        }
+        const uint8_t *p2 = (const uint8_t *)ans.bytes + 37;  // box2 (356, 112): cyan (B>200, G>200, R<40)
+        const uint8_t *p3 = (const uint8_t *)ans.bytes + 41;  // box3 (356, 192): red (R>200, G<40, B<40)
+        printf("v2layer p3d=(%u,%u,%u,%u) snap_lr_img=(%u,%u,%u,%u)\n",
+               p2[0], p2[1], p2[2], p2[3], p3[0], p3[1], p3[2], p3[3]);
+        assert(p2[0] > 200 && p2[1] > 200 && p2[2] < 40);
+        assert(p3[2] > 200 && p3[1] < 40 && p3[0] < 40);
+      }
+
+      // (12c) Covered failure: bad LAYER_RENDER followed by good LAYER_RENDER on same layer ->
+      //       NO gpu_surface_epoch bump, NOT blocked, green pixels at box3!
+      {
+        int ep_before = guest_status(113);
+        guest_change(54);
+        assert(guest_status(23) == 1);
+        draw_abi(IV_WIRE_V2, lcaps);
+        NSData *ans = render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        assert(guest_status(113) == ep_before);  // covered -> NO reset!
+        guest_change(50);
+        assert(guest_status(23) == 1);  // NOT blocked!
+        draw_abi(IV_WIRE_V2, lcaps);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        const uint8_t *p3 = (const uint8_t *)ans.bytes + 41;  // green (G>200, R<40, B<40)
+        assert(p3[1] > 200 && p3[2] < 40 && p3[0] < 40);
+      }
+
+      // (12d) N3: image freed immediately after LAYER_RENDER enqueue -> ivr_present MUST NOT stall;
+      //       device skips op, reports LAYER_CONTENT -> triggers 1 reset + layer_blocked;
+      //       subsequent LAYER_DROP ack clears layer_blocked.
+      {
+        int ep_before = guest_status(113);
+        guest_change(53);
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, lcaps);  // must succeed (no IV_INVALID stall!)
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        assert(guest_status(113) == ep_before + 1);  // 1 reset
+        guest_change(50);
+        assert(guest_status(23) == 0);  // blocked!
+        // LAYER_DROP ack clears layer_blocked immediately:
+        guest_change(56);  // layer_destroy(4000203) — wait: destroy 4000201 instead? 4000201 is in layers_sent!
+        // Use 55 -> 56 below for cooldown backoff; first clear via 58 (destroys 4000201) + tick:
+        guest_change(58);
+        draw_abi(IV_WIRE_V2, lcaps);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        guest_change(50);
+        assert(guest_status(23) == 1);  // unblocked after LAYER_DROP ack!
+        draw_abi(IV_WIRE_V2, lcaps);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+
+      // (12e) Two-process reset-storm test: simulate UI reset recovery that calls
+      //       layer_destroy on GPU reset and re-requests the persistently failing layer
+      //       every frame. After clean restart, at most 2 resets may occur across 12 frames
+      //       (1st failure unblocked by LAYER_DROP; 2nd failure stays blocked despite LAYER_DROP).
+      {
+        stop();
+        assert(iv_remote_restart(11) == IV_OK);
+        draw_abi(IV_WIRE_V2, lcaps);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+        int ep0 = guest_status(113);
+        guest_change(61);
+        for (int step = 0; step < 12; ++step) {
+          guest_change(60);
+          iv_remote_invalidate(1);
+          draw_abi(IV_WIRE_V2, lcaps);
+          render_v2();
+          iv_remote_retire(&lease, IV_RELEASED);
+        }
+        int resets = guest_status(113) - ep0;
+        printf("v2layer storm test: resets=%d over 12 frames\n", resets);
+        assert(resets == 2);
+        // Must STILL be blocked after the 2nd LAYER_DROP ack:
+        guest_change(50);
+        assert(guest_status(23) == 0);
+        // Reset epoch cleanly before (12f) measurement (no 4 s sleep needed):
+        stop();
+        assert(iv_remote_restart(12) == IV_OK);
+        draw_abi(IV_WIRE_V2, lcaps);
+        render_v2();
+        iv_remote_retire(&lease, IV_RELEASED);
+      }
+
+      // (12f) Brief #7 measurement: 1000-instance LAYER_RENDER packet bytes & retransmit count
+      //       before ack across 2 frames (frame 1 report delayed until after frame 2).
+      {
+        guest_change(57);
+        assert(guest_status(23) == 1);
+        draw_abi(IV_WIRE_V2, lcaps);
+        size_t pkt1_bytes = packet.length;
+        int carried_count = frame.op_count > 0 ? 1 : 0;
+        render_v2_ex(NO);  // delay report by 1 frame
+        iv_remote_retire(&lease, IV_RELEASED);
+        iv_remote_invalidate(1);
+        draw_abi(IV_WIRE_V2, lcaps);
+        size_t pkt2_bytes = packet.length;
+        if (frame.op_count > 0) ++carried_count;
+        render_v2();  // delivers ack
+        iv_remote_retire(&lease, IV_RELEASED);
+        printf("v2layer 1000-inst measurement: pkt1=%zu B pkt2=%zu B carried_before_ack=%d\n",
+               pkt1_bytes, pkt2_bytes, carried_count);
+        assert(pkt1_bytes > 256000 && carried_count == 2);
+      }
+
+      guest_change(58);
+      draw_abi(IV_WIRE_V2, lcaps);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      assert(last_dev_layers == 0);
+      v2_use_layer = NO;
+      stop();
+      iv_remote_detach(1);
+      graphics();
+      puts("v2layer two-process layer_render (p3d, snapshot, N3, covered, backoff, 1000-inst) ok");
+    }
 
     // Attach a live surface inside a real NSWindow so at_window=1 resolves to a valid NSWindow.
     NSWindow *warpWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200)

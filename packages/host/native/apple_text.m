@@ -2566,10 +2566,16 @@ void mb_text_trim(void) {
 int32_t mb_render_atlas_lost_bumps(void);
 
 static int32_t last_atlas_generation;
+static uint64_t atlas_gen_calls;
+
+// Side-effect-free read of the current text generation (no key sweep, ahead flush, or atlas reset).
+int32_t mb_text_generation_now(void) { return generation; }
+uint64_t mb_text_atlas_gen_calls_for_test(void) { return atlas_gen_calls; }
 
 // (what the threads shaping off the frames' one are held to, published_gen, said again with the atlas's pages lost:
 // mb_render_atlas_lost_bumps is the frames' thread's alone)
 int32_t mb_host_atlas_generation(void) {
+  atlas_gen_calls++;
   keys_sweep();
   mb_text_flush_ahead();
   last_atlas_bumps = mb_render_atlas_lost_bumps();

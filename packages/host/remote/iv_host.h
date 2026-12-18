@@ -33,6 +33,7 @@ iv_result iv_host_begin(iv_host *host, uint32_t slot, const iv_bounds *bounds, i
 iv_result iv_host_encode(iv_host *host, const iv_frame *frame, const float *instances, size_t floats,
                          uint8_t *packet, size_t capacity, size_t *written, iv_gpu_lease *lease);
 void iv_host_abort(iv_host *host);
+int iv_host_atlas_refused(void);
 
 // CPU BGRA8 premultiplied patches. The first defines the extent, drop before
 // resizing. Admission reserves a v1 full replay of live images and atlas tiles.

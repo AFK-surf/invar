@@ -20,11 +20,13 @@ static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | ((uint64_t)r
 int main(int argc, char **argv) {
   @autoreleasepool {
     assert(argc == 3 || argc == 4);
-    int v2 = argc == 4 && strcmp(argv[3], "v2") == 0;
+    int v2layer = argc == 4 && strcmp(argv[3], "v2layer") == 0;
+    int v2 = v2layer || (argc == 4 && strcmp(argv[3], "v2") == 0);
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue = [device newCommandQueue];
+    uint32_t caps = v2layer ? (IV_CAP_SHADER | IV_CAP_LAYER) : (v2 ? IV_CAP_SHADER : 0);
     iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = v2 ? IV_WIRE_V2 : IV_WIRE_V1,
-      .capabilities = v2 ? IV_CAP_SHADER : 0, .backend = IV_GPU_METAL,
+      .capabilities = caps, .backend = IV_GPU_METAL,
       .epoch = strtoull(argv[1], NULL, 10), .native.metal = {(__bridge void *)device, (__bridge void *)queue}};
     iv_gpu *gpu;
     assert(iv_gpu_create(&d, &gpu) == IV_OK);

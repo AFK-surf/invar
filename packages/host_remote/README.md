@@ -10,8 +10,10 @@ On macOS the application owns the main loop. The UI runs on the main thread.
 1. Register an `iv_remote_sink` with `iv_remote_configure(&sink, epoch)`.
    Use a positive epoch, `sizeof(sink)`, `IV_WIRE_V1` (or `IV_WIRE_V2`), and
    `capabilities` (`0` by default; set `IV_CAP_SHADER` on `IV_WIRE_V2` to enable
-   custom shaders and shader targets; older sinks without `capabilities` or v1
-   sinks report `layer_supported() == false`). Enabling `IV_CAP_SHADER` allows
+   custom shaders and shader targets, and `IV_CAP_SHADER | IV_CAP_LAYER` to also
+   enable `hostapi::layer_render` over the wire; older sinks without
+   `capabilities` or v1 sinks report `layer_supported() == false`). Enabling
+   `IV_CAP_SHADER` allows
    the guest to compile and execute fragment shaders on the device GPU (up to
    `IV_MAX_COMPILE_PER_PACKET` (4) new-source programs compile synchronously on
    the encode thread per packet, and a shader can occupy the GPU until command
@@ -35,15 +37,22 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    sustainedly exceeds the per-packet prefix caps (256 ops / 64 KiB / 4 unacked
    programs), every packet is truncated and affected surfaces fall back to
    full-frame redraws (correct output, reduced incremental efficiency). Granting
-   `IV_CAP_SHADER` causes `hostapi::layer_supported()` to return `true` (required
-   by `GpuCanvas` / `ShaderTarget`) while wire `layer_render` is not yet
-   implemented: features built on `layer_render` attempt one call and fall back
-   cleanly to their existing non-layer paths (snapshot APIs such as
-   `capture_frame_snapshot` / `capture_node_snapshot` / `capture_subtree_snapshot`
-   return `None`; `perspective_3d` and layered page transitions
-   `NavTransition::layered()` fall back to flat rendering each frame; their
-   cleanup `layer_destroy` calls on unsent IDs are no-ops and emit no
-   `IV_OP_LAYER_DROP`). Readback (`ShaderTarget::read_rgba`) and
+   `IV_CAP_SHADER | IV_CAP_LAYER` enables `IV_OP_LAYER_RENDER` (single op
+   `<= 2 MiB` / `8191` instances, unacknowledged window `<= 16 MiB`, stateless
+   offscreen encoding without whole-window adaptive glass borrowing, so
+   `capture_frame_snapshot` uses default adaptive glass/ink polarity). Granting
+   only `IV_CAP_SHADER` without `IV_CAP_LAYER` leaves `layer_render` returning
+   `false`: features built on `layer_render` (`capture_*_snapshot`,
+   `perspective_3d`, `NavTransition::layered()`) attempt one call and fall back
+   cleanly to their existing non-layer paths (cleanup `layer_destroy` calls on
+   unsent IDs are no-ops and emit no `IV_OP_LAYER_DROP`). Uncovered
+   `IV_OP_LAYER_RENDER` failure events enter an exponential cooldown
+   (`2 s -> 64 s`) and emit one `OUTSIDE_GPU_RESET(0)` per event (ops already
+   queued before that event do not re-trigger reset or backoff); only the first
+   event after a quiet period of `>= 2 * cooldown` allows early unblock on
+   `LAYER_DROP` ack (so persistent failures cause at most two back-to-back
+   events before exponential backoff), and successful `LAYER_RENDER` acks do
+   not reset cooldown. Readback (`ShaderTarget::read_rgba`) and
    `layer_upload_rgba` are unsupported over the remote wire. The record is copied.
    Keep the context alive until the last surface detaches. A null hit callback
    accepts the view bounds. A custom hit callback receives local points.
