@@ -1,2 +1,10 @@
+/// Remote host stub on non-macOS targets.
+///
+/// On macOS with wire v2 capabilities:
+/// - `IV_CAP_SHADER`: enables `layer_supported()`, `CustomShader`, `ShaderTarget` (inputs are layer-only; no readback or `layer_upload_rgba`).
+/// - `IV_CAP_LAYER` (requires `IV_CAP_SHADER`): enables `layer_render` (<= 2 MiB / 8191 instances; stateless offscreen encoding).
+/// - `IV_CAP_MESH` (requires `IV_CAP_SHADER`): enables `mesh_supported()` and `mesh_draw_batch`
+///   (<= 2 MiB / ~228x228 grid, 1..64 commands, `index_count >= 3` and `% 3 == 0`, sum of command index counts <= `n_indices`,
+///   `n_verts >= 1`, finite floats, reserved `c[23] == 0`, layer-only sources so image/stream `TextureSource::raw` returns `false`).
 pub fn available() -> Bool { false }
 pub fn install() -> Unit { () }

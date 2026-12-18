@@ -20,11 +20,13 @@ static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | ((uint64_t)r
 int main(int argc, char **argv) {
   @autoreleasepool {
     assert(argc == 3 || argc == 4);
-    int v2layer = argc == 4 && strcmp(argv[3], "v2layer") == 0;
+    int v2mesh = argc == 4 && strcmp(argv[3], "v2mesh") == 0;
+    int v2layer = v2mesh || (argc == 4 && strcmp(argv[3], "v2layer") == 0);
     int v2 = v2layer || (argc == 4 && strcmp(argv[3], "v2") == 0);
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue = [device newCommandQueue];
-    uint32_t caps = v2layer ? (IV_CAP_SHADER | IV_CAP_LAYER) : (v2 ? IV_CAP_SHADER : 0);
+    uint32_t caps = v2mesh ? (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH)
+                           : (v2layer ? (IV_CAP_SHADER | IV_CAP_LAYER) : (v2 ? IV_CAP_SHADER : 0));
     iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = v2 ? IV_WIRE_V2 : IV_WIRE_V1,
       .capabilities = caps, .backend = IV_GPU_METAL,
       .epoch = strtoull(argv[1], NULL, 10), .native.metal = {(__bridge void *)device, (__bridge void *)queue}};
@@ -107,6 +109,22 @@ int main(int argc, char **argv) {
       memcpy(reply + 33, pixels[36][356], 4);
       memcpy(reply + 37, pixels[112][356], 4);
       memcpy(reply + 41, pixels[192][356], 4);
+      if (v2mesh) {
+        const char *ev_dir = getenv("IV_MESH_EVIDENCE_DIR");
+        if (ev_dir && ev_dir[0]) {
+          static int ev_idx = 0;
+          char path[512];
+          snprintf(path, sizeof(path), "%s/remote_frame_%02d.bgra", ev_dir, ev_idx++);
+          FILE *fp = fopen(path, "wb");
+          if (fp) {
+            // Dump 128x128 crop of TextureWarp box at physical (240, 16, 128, 128).
+            for (int row = 16; row < 144; ++row) {
+              fwrite(pixels[row][240], 4, 128, fp);
+            }
+            fclose(fp);
+          }
+        }
+      }
       if (v2) {
         uint8_t status = 1;
         assert(fwrite(&status, 1, 1, stdout) == 1);

@@ -65,8 +65,12 @@ void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
 // reuse right after destruction could attribute a late report to the new object
 // (the UI layer allocates IDs monotonically with wraparound and does not
 // immediately reuse them). When the unacknowledged op window is full,
-// shader_create / shader_run / layer_render return false transiently and may be
-// retried on a later frame; each uncovered LAYER_RENDER failure event enters
+// shader_create / shader_run / layer_render / mesh_draw_batch return false
+// transiently and may be retried on a later frame; IV_CAP_MESH (requires
+// IV_WIRE_V2 and IV_CAP_SHADER) enables mesh_supported() and IV_OP_MESH_DRAW
+// (<= 2 MiB, 1..64 commands, layer-only sources; device failures mark the
+// target layer rejected without triggering LAYER_RENDER cooldown/reset).
+// Each uncovered LAYER_RENDER failure event enters
 // an exponential cooldown (2 s -> 64 s) and emits one OUTSIDE_GPU_RESET(0)
 // (ops already queued before that event do not re-trigger reset or backoff).
 // Only the first event after a quiet period of >= 2 * cooldown allows early

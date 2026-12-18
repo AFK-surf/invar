@@ -66,6 +66,17 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // and stateless offscreen encoding (no window adaptive glass state); any content
 // or atlas-generation mismatch skips only that op and reports
 // IV_OP_FAIL_LAYER_CONTENT without failing the packet.
+// Enabling IV_CAP_MESH (requires IV_WIRE_V2 and IV_CAP_SHADER) additionally
+// allows IV_OP_MESH_DRAW, which renders a 2D indexed textured triangle mesh
+// batch (at most IV_MAX_MESH_DRAW_BYTES = 2 MiB, 1..64 commands, sum of command
+// index counts <= total index count) into a service-scoped 8-bit BGRA target
+// layer (non-BGRA8 or mipmapped existing targets are rebuilt and cleared).
+// Source textures are restricted to 0 or service-scoped target layers; missing
+// source layers bind the 1x1 transparent stand-in texture (matching standalone
+// Metal: shader_mode == 1 produces opaque white on transparent input) and do
+// not fail the op. Target allocation, budget, pending, and internal failures
+// remove the existing target, report IV_OP_FAIL_MESH_*, and do not fail the
+// packet.
 // Shader programs (IV_MAX_PROGRAMS = 256) and target layers
 // (IV_MAX_LAYERS = 256) are service-scoped (epoch-scoped), shared across bound
 // surfaces, preserved across IV_FULL_RESOURCES and any surface bind/unbind

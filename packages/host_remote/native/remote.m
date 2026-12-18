@@ -27,6 +27,7 @@ extern void ivr_key(int, int, int);
 extern void ivr_text(int, int, const char *, int, int, int);
 extern void ivr_outside(int, int, int);
 extern void ivr_state(int);
+extern void ivr_mesh_sync(int);
 
 enum { MaxScanoutFrames = 64, MaxUnackedOps = 1024, MaxQueuedOpBytes = 16 * 1024 * 1024 };
 @interface IVQueuedOp : NSObject {
@@ -199,6 +200,10 @@ static BOOL layer_render_enabled(void) {
   return sink.abi_version >= IV_WIRE_V2 && (sink_caps & IV_CAP_SHADER) != 0 && (sink_caps & IV_CAP_LAYER) != 0;
 }
 
+static BOOL mesh_enabled(void) {
+  return sink.abi_version >= IV_WIRE_V2 && (sink_caps & IV_CAP_SHADER) != 0 && (sink_caps & IV_CAP_MESH) != 0;
+}
+
 static BOOL layer_render_is_blocked(void) {
   if (!layer_blocked) return NO;
   if (layer_now_ms() >= layer_blocked_until_ms) {
@@ -215,6 +220,10 @@ static size_t op_wire_size(const iv_op *op) {
   if (op->kind == IV_OP_LAYER_DROP) return 8 + 4;
   if (op->kind == IV_OP_SHADER_RUN) return 8 + 40 + 4 * op->u.shader_run.uniform_count;
   if (op->kind == IV_OP_LAYER_RENDER) return 8 + 24 + (size_t)op->u.layer_render.instance_count * 4U * IV_INSTANCE_FLOATS;
+  if (op->kind == IV_OP_MESH_DRAW)
+    return 8U + 28U + (size_t)op->u.mesh_draw.vertex_count * (4U * IV_MESH_VERT_FLOATS) +
+           (size_t)op->u.mesh_draw.index_count * 4U +
+           (size_t)op->u.mesh_draw.command_count * (4U * IV_MESH_CMD_FLOATS);
   return 0;
 }
 
@@ -246,7 +255,8 @@ static BOOL queue_op(const iv_op *op, NSData *source) {
         if (prev->op.kind == IV_OP_LAYER_DROP && prev->op.u.layer_drop.layer == op->u.layer_drop.layer)
           return YES;
         if ((prev->op.kind == IV_OP_SHADER_RUN && prev->op.u.shader_run.layer == op->u.layer_drop.layer) ||
-            (prev->op.kind == IV_OP_LAYER_RENDER && prev->op.u.layer_render.layer == op->u.layer_drop.layer))
+            (prev->op.kind == IV_OP_LAYER_RENDER && prev->op.u.layer_render.layer == op->u.layer_drop.layer) ||
+            (prev->op.kind == IV_OP_MESH_DRAW && prev->op.u.mesh_draw.layer == op->u.layer_drop.layer))
           break;
       }
     }
@@ -260,6 +270,14 @@ static BOOL queue_op(const iv_op *op, NSData *source) {
   item->source = source;
   if (op->kind == IV_OP_PROGRAM && source) item->op.u.program.source = source.bytes;
   if (op->kind == IV_OP_LAYER_RENDER && source) item->op.u.layer_render.instances = source.bytes;
+  if (op->kind == IV_OP_MESH_DRAW && source) {
+    const uint8_t *base = source.bytes;
+    size_t vbytes = (size_t)op->u.mesh_draw.vertex_count * (4U * IV_MESH_VERT_FLOATS);
+    size_t ibytes = (size_t)op->u.mesh_draw.index_count * 4U;
+    item->op.u.mesh_draw.verts = (const float *)base;
+    item->op.u.mesh_draw.indices = (const uint32_t *)(base + vbytes);
+    item->op.u.mesh_draw.cmds = (const float *)(base + vbytes + ibytes);
+  }
   item->wire_bytes = bytes;
   [unacked_ops addObject:item];
   unacked_op_bytes += bytes;
@@ -356,9 +374,9 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   uint32_t caps = config->struct_size >= offsetof(iv_remote_sink, capabilities) + sizeof(uint32_t)
                       ? config->capabilities : 0;
   uint32_t allowed = config->abi_version == IV_WIRE_V2
-                         ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER) : IV_CAP_BACKDROP;
+                         ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH) : IV_CAP_BACKDROP;
   if (caps & ~allowed) return IV_UNSUPPORTED;
-  if ((caps & IV_CAP_LAYER) && !(caps & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+  if ((caps & (IV_CAP_LAYER | IV_CAP_MESH)) && !(caps & IV_CAP_SHADER)) return IV_UNSUPPORTED;
   if (start < epoch) return IV_STALE;
   memset(&sink, 0, sizeof(sink));
   memcpy(&sink, config, config->struct_size < sizeof(sink) ? config->struct_size : sizeof(sink));
@@ -389,11 +407,16 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   next_op_seq = acked_op_seq = sent_op_seq = 0;
   dev_instance = dev_content_lost = 0;
   iv_mac_frame_callback(wake, NULL);
+  ivr_mesh_sync(mesh_enabled() ? 1 : 0);
   return IV_OK;
 }
 
 int ivr_layer_supported(void) {
   return shader_enabled() ? 1 : 0;
+}
+
+int ivr_mesh_supported(void) {
+  return mesh_enabled() ? 1 : 0;
 }
 
 int ivr_shader_create(int wid, int id, const char *msl, int msl_len) {
@@ -730,7 +753,7 @@ int ivr_attach(void *parent, int clear, int flags) {
   s->held = [NSMutableDictionary new];
   if (iv_host_create(epoch, wid, ++generation, &s->host) != IV_OK) return -1;
   if (sink.abi_version >= IV_WIRE_V2) {
-    if (iv_host_set_abi(s->host, IV_WIRE_V2, sink_caps & (IV_CAP_SHADER | IV_CAP_LAYER)) != IV_OK) {
+    if (iv_host_set_abi(s->host, IV_WIRE_V2, sink_caps & (IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH)) != IV_OK) {
       iv_host_destroy(s->host);
       return -1;
     }
@@ -943,6 +966,60 @@ int ivr_layer_render(int wid, int layer_id, int pw, int ph, double scale, const 
       },
   };
   if (!queue_op(&op, inst_data)) return 0;
+  [layers_sent addObject:lkey];
+  schedule_any(wid);
+  return 1;
+}
+
+int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, int clear,
+                        const float *verts, int n_verts,
+                        const int32_t *indices, int n_indices,
+                        const float *cmds, int n_cmds) {
+  if (!mesh_enabled()) return 0;
+  if (target_layer_id <= 0 || target_layer_id > (int)(0xffffffU - IV_LAYER_TEX_BASE) ||
+      phys_w <= 0 || phys_w > IV_MAX_SIDE || phys_h <= 0 || phys_h > IV_MAX_SIDE)
+    return 0;
+  if (n_verts <= 0 || n_indices < 3 || n_cmds <= 0 || n_cmds > IV_MAX_MESH_CMDS ||
+      !verts || !indices || !cmds)
+    return 0;
+  NSNumber *lkey = @(target_layer_id);
+  if ([rejected_layers containsObject:lkey]) return 0;
+  if (![layers_sent containsObject:lkey] && layers_sent.count >= IV_MAX_LAYERS) return 0;
+  if ((size_t)phys_w * (size_t)phys_h * 4U > (size_t)IV_GPU_LIVE_BYTES) return 0;
+  if ((uint32_t)n_verts > IV_MAX_MESH_DRAW_BYTES / (4U * IV_MESH_VERT_FLOATS) ||
+      (uint32_t)n_indices > IV_MAX_MESH_DRAW_BYTES / 4U)
+    return 0;
+  size_t vbytes = (size_t)n_verts * (4U * IV_MESH_VERT_FLOATS);
+  size_t ibytes = (size_t)n_indices * 4U;
+  size_t cbytes = (size_t)n_cmds * (4U * IV_MESH_CMD_FLOATS);
+  if (8U + 28U + vbytes + ibytes + cbytes > (size_t)IV_MAX_MESH_DRAW_BYTES) return 0;
+  for (int i = 0; i < n_indices; ++i) {
+    if (indices[i] < 0) return 0;
+  }
+  NSMutableData *packed = [NSMutableData dataWithLength:vbytes + ibytes + cbytes];
+  if (!packed) return 0;
+  uint8_t *dst = packed.mutableBytes;
+  memcpy(dst, verts, vbytes);
+  uint32_t *dst_i = (uint32_t *)(dst + vbytes);
+  for (int i = 0; i < n_indices; ++i) dst_i[i] = (uint32_t)indices[i];
+  memcpy(dst + vbytes + ibytes, cmds, cbytes);
+  iv_op op = {
+      .kind = IV_OP_MESH_DRAW,
+      .u.mesh_draw = {
+          .layer = (uint32_t)target_layer_id,
+          .width = (uint32_t)phys_w,
+          .height = (uint32_t)phys_h,
+          .flags = clear ? IV_MESH_FLAG_CLEAR : 0,
+          .vertex_count = (uint32_t)n_verts,
+          .index_count = (uint32_t)n_indices,
+          .command_count = (uint32_t)n_cmds,
+          .verts = (const float *)dst,
+          .indices = (const uint32_t *)(dst + vbytes),
+          .cmds = (const float *)(dst + vbytes + ibytes),
+      },
+  };
+  if (iv_wire_op_check(&op) != IV_OK) return 0;
+  if (!queue_op(&op, packed)) return 0;
   [layers_sent addObject:lkey];
   schedule_any(wid);
   return 1;

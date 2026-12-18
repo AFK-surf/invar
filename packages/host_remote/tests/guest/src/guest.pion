@@ -56,6 +56,16 @@ let lr_cov_tgt : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(None)
 let lr_only_id : signals::Ref[Int] = signals::ref_new(0)
 let lr_both_bad_on : signals::Signal[Bool] = signals::signal(false)
 let storm_seen_epoch : signals::Ref[Int] = signals::ref_new(-1)
+let tw_on : signals::Signal[Bool] = signals::signal(false)
+let tw_ver : signals::Signal[Int] = signals::signal(0)
+let tw_src_sh : signals::Ref[Option[ui::CustomShader]] = signals::ref_new(None)
+let tw_src_tgt : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(None)
+let tw_warp16 : signals::Ref[Option[ui::TextureWarp]] = signals::ref_new(None)
+let tw_warp32 : signals::Ref[Option[ui::TextureWarp]] = signals::ref_new(None)
+let tw_last_ok : signals::Ref[Int] = signals::ref_new(0)
+let tw_raw_rejected : signals::Ref[Int] = signals::ref_new(0)
+let tw_big_rejected : signals::Ref[Int] = signals::ref_new(0)
+let tw_tick : signals::Ref[Int] = signals::ref_new(0)
 
 pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
   host_remote::install()
@@ -155,6 +165,20 @@ pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
         b.over_xy(135.0, 105.0).width(24.0).height(16.0)
         .words(a0_tick, ink=0xffffffffL)
       })
+      root.box(fn(b) {
+        b.over_xy(120.0, 8.0).width(64.0).height(64.0).image_fades(false)
+        .image(fn() {
+          if tw_on.get() {
+            let _ = tw_ver.get()
+            match tw_warp16.v {
+              Some(w) => Some((w.target().src(), "", 2))
+              None => None
+            }
+          } else {
+            None
+          }
+        })
+      })
       for idx = 0; idx < 6; idx += 1 {
         let i = idx
         root.box(fn(b) {
@@ -225,6 +249,12 @@ pub extern "C" fn guest_status(which : Int) -> Int {
     22 => img_input_rejected.v
     23 => lr_probe_ok.v
     24 => match lr_snap.v { Some(_) => 1; None => 0 }
+    25 => if hostapi::mesh_supported() { 1 } else { 0 }
+    26 => if ui::texture_warp_supported() { 1 } else { 0 }
+    27 => tw_last_ok.v
+    28 => match tw_warp16.v { Some(w) => w.target().layer_id(); None => 0 }
+    29 => tw_raw_rejected.v
+    30 => tw_big_rejected.v
     _ => 0
   }
 }
@@ -756,6 +786,108 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
     }
     if which == 61 {
       storm_seen_epoch.v = ui::gpu_surface_epoch()
+    }
+    if which == 70 || which == 71 || which == 72 || which == 74 {
+      // Ensure 4-quadrant + white-cross source layer (128x128) & 16x16 TextureWarp exist.
+      if tw_src_tgt.v is None {
+        let msl =
+        "float4 invar_frag(float2 uv) {\n" +
+        "  float2 d = abs(uv - float2(0.5, 0.5));\n" +
+        "  if (d.x < 0.05 || d.y < 0.05) return float4(1.0, 1.0, 1.0, 1.0);\n" +
+        "  if (uv.x < 0.5 && uv.y < 0.5) return float4(0.95, 0.15, 0.15, 1.0);\n" +
+        "  if (uv.x >= 0.5 && uv.y < 0.5) return float4(0.15, 0.85, 0.2, 1.0);\n" +
+        "  if (uv.x < 0.5 && uv.y >= 0.5) return float4(0.15, 0.35, 0.95, 1.0);\n" +
+        "  return float4(0.95, 0.85, 0.15, 1.0);\n" +
+        "}"
+        tw_src_sh.v = ui::CustomShader::compile(ui::ShaderSource::per_backend(msl=msl, glsl="", hlsl=""))
+        let t = ui::ShaderTarget::new(128, 128)
+        match tw_src_sh.v {
+          Some(sh) => { let _ = sh.run(t) }
+          None => ()
+        }
+        tw_src_tgt.v = Some(t)
+      }
+      if tw_warp16.v is None {
+        tw_warp16.v = ui::TextureWarp::new(128, 128, scale=2.0, cols=16, rows=16)
+      }
+      match (tw_src_tgt.v, tw_warp16.v) {
+        (Some(src_t), Some(w)) => {
+          let src = ui::TextureSource::of_target(src_t, scale=2.0)
+          let grid = if which == 70 {
+            ui::WarpGrid::identity(16, 16)
+          } else {
+            let phase = if which == 74 { tw_tick.v.to_double() * 0.05 } else { 0.0 }
+            tw_tick.v += 1
+            ui::WarpGrid::from_displacement(16, 16, fn(u, v) {
+              let cx = u - 0.5
+              let cy = v - 0.5
+              let du = 0.14 * (cy * cy - 0.12) + 0.02 * phase
+              let dv = -0.14 * (cx * cx - 0.12)
+              (du, dv)
+            })
+          }
+          let blur = if which == 72 { 5.0 } else { 0.0 }
+          let dim = if which == 72 { 0.25 } else { 0.0 }
+          let ok = w.set(src, ui::WarpFrame::new(grid, blur=blur, dim=dim, opacity=1.0))
+          tw_last_ok.v = if ok { 1 } else { 0 }
+          tw_on.set(true)
+          tw_ver.set(tw_ver.untracked() + 1)
+        }
+        _ => { tw_last_ok.v = 0 }
+      }
+    }
+    if which == 73 {
+      // TextureSource::raw(image_id) must return false despite texture_warp_supported() == true.
+      tw_raw_rejected.v = 0
+      match tw_warp16.v {
+        Some(w) => {
+          let raw_src = ui::TextureSource::raw(42, 64, 64, scale=1.0)
+          let ok = w.set(raw_src, ui::WarpFrame::new(ui::WarpGrid::identity(16, 16)))
+          tw_raw_rejected.v = if !ok { 1 } else { 0 }
+        }
+        None => ()
+      }
+    }
+    if which == 75 {
+      // 32x32 grid per-frame set (for bandwidth measurement).
+      if tw_warp32.v is None {
+        tw_warp32.v = ui::TextureWarp::new(128, 128, scale=2.0, cols=32, rows=32)
+      }
+      match (tw_src_tgt.v, tw_warp32.v) {
+        (Some(src_t), Some(w)) => {
+          let src = ui::TextureSource::of_target(src_t, scale=2.0)
+          let phase = tw_tick.v.to_double() * 0.03
+          tw_tick.v += 1
+          let grid = ui::WarpGrid::from_displacement(32, 32, fn(u, v) {
+            (0.08 * (v - 0.5) + 0.01 * phase, -0.08 * (u - 0.5))
+          })
+          let ok = w.set(src, ui::WarpFrame::new(grid))
+          tw_last_ok.v = if ok { 1 } else { 0 }
+        }
+        _ => { tw_last_ok.v = 0 }
+      }
+    }
+    if which == 76 {
+      // 256x256 grid exceeds 2 MiB single-op cap -> TextureWarp::set returns false!
+      tw_big_rejected.v = 0
+      match (tw_src_tgt.v, ui::TextureWarp::new(64, 64, scale=1.0, cols=256, rows=256)) {
+        (Some(src_t), Some(big_w)) => {
+          let ok = big_w.set(ui::TextureSource::of_target(src_t, scale=2.0),
+            ui::WarpFrame::new(ui::WarpGrid::identity(256, 256)))
+          tw_big_rejected.v = if !ok { 1 } else { 0 }
+          big_w.release()
+        }
+        _ => ()
+      }
+    }
+    if which == 77 {
+      // Cleanup all TextureWarp resources.
+      tw_on.set(false)
+      match tw_warp16.v { Some(w) => { w.release(); tw_warp16.v = None }; None => () }
+      match tw_warp32.v { Some(w) => { w.release(); tw_warp32.v = None }; None => () }
+      match tw_src_tgt.v { Some(t) => { t.destroy(); tw_src_tgt.v = None }; None => () }
+      match tw_src_sh.v { Some(s) => { s.destroy(); tw_src_sh.v = None }; None => () }
+      tw_ver.set(tw_ver.untracked() + 1)
     }
   })
 }

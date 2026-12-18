@@ -122,6 +122,80 @@ static int finite_f(float v) {
   return finite_bits(u);
 }
 
+static int mesh_f32_exact_u32(float f, uint32_t *out) {
+  if (!finite_f(f) || f < 0.0f || f > 16777216.0f) return 0;
+  uint32_t v = (uint32_t)f;
+  if ((float)v != f) return 0;
+  *out = v;
+  return 1;
+}
+
+static iv_result valid_mesh(uint32_t layer, uint32_t width, uint32_t height, uint32_t flags,
+                            uint32_t vc, uint32_t ic, uint32_t cc,
+                            const float *verts, const uint32_t *indices, const float *cmds,
+                            const uint8_t *wire, uint32_t wire_payload, uint32_t *payload_out) {
+  if (flags & ~(uint32_t)IV_MESH_FLAG_CLEAR) return IV_UNSUPPORTED;
+  if (width > IV_MAX_SIDE || height > IV_MAX_SIDE || cc > IV_MAX_MESH_CMDS ||
+      vc > IV_MAX_MESH_DRAW_BYTES / (4U * IV_MESH_VERT_FLOATS) ||
+      ic > IV_MAX_MESH_DRAW_BYTES / 4U)
+    return IV_LIMIT;
+  uint64_t payload64 = 28ULL + (uint64_t)vc * (4ULL * IV_MESH_VERT_FLOATS) +
+                       (uint64_t)ic * 4ULL + (uint64_t)cc * (4ULL * IV_MESH_CMD_FLOATS);
+  if ((uint64_t)OP_HEADER + payload64 > (uint64_t)IV_MAX_MESH_DRAW_BYTES) return IV_LIMIT;
+  if (!layer || layer > 0xffffffU - IV_LAYER_TEX_BASE || !width || !height ||
+      !vc || !cc || ic < 3U)
+    return IV_INVALID;
+  const uint8_t *vw = NULL, *iw = NULL, *cw = NULL;
+  if (wire) {
+    if (wire_payload != (uint32_t)payload64) return IV_INVALID;
+    vw = wire + 28U;
+    iw = vw + (size_t)vc * (4U * IV_MESH_VERT_FLOATS);
+    cw = iw + (size_t)ic * 4U;
+  } else {
+    if (!verts || !indices || !cmds) return IV_INVALID;
+  }
+  size_t nvf = (size_t)vc * IV_MESH_VERT_FLOATS;
+  for (size_t i = 0; i < nvf; ++i) {
+    if (vw ? !finite_bits(get32(vw + 4 * i)) : !finite_f(verts[i])) return IV_INVALID;
+  }
+  uint32_t target_tid = IV_LAYER_TEX_BASE + layer;
+  uint64_t sum_ic = 0;
+  for (uint32_t i = 0; i < cc; ++i) {
+    float c[IV_MESH_CMD_FLOATS];
+    size_t base = (size_t)i * IV_MESH_CMD_FLOATS;
+    for (unsigned j = 0; j < IV_MESH_CMD_FLOATS; ++j) {
+      if (cw) {
+        uint32_t bits = get32(cw + 4 * (base + j));
+        if (!finite_bits(bits)) return IV_INVALID;
+        memcpy(&c[j], &bits, 4);
+      } else {
+        c[j] = cmds[base + j];
+        if (!finite_f(c[j])) return IV_INVALID;
+      }
+    }
+    if (c[23] != 0.0f) return IV_INVALID;
+    uint32_t io = 0, cnt = 0, bv = 0, t0 = 0, t1 = 0, bm = 0, sm = 0;
+    if (!mesh_f32_exact_u32(c[0], &io) || !mesh_f32_exact_u32(c[1], &cnt) ||
+        !mesh_f32_exact_u32(c[2], &bv) || !mesh_f32_exact_u32(c[3], &t0) ||
+        !mesh_f32_exact_u32(c[4], &t1) || !mesh_f32_exact_u32(c[5], &bm) ||
+        !mesh_f32_exact_u32(c[6], &sm))
+      return IV_INVALID;
+    if (bm > 6U || sm > 2U) return IV_INVALID;
+    if (t0 != 0 && (t0 <= IV_LAYER_TEX_BASE || t0 > 0xffffffU || t0 == target_tid)) return IV_INVALID;
+    if (t1 != 0 && (t1 <= IV_LAYER_TEX_BASE || t1 > 0xffffffU || t1 == target_tid)) return IV_INVALID;
+    if (cnt < 3U || (cnt % 3U) != 0 || io > ic || cnt > ic - io || bv >= vc) return IV_INVALID;
+    sum_ic += cnt;
+    if (sum_ic > (uint64_t)ic) return IV_LIMIT;
+    uint32_t max_rel = vc - bv;
+    for (uint32_t k = 0; k < cnt; ++k) {
+      uint32_t idx = iw ? get32(iw + 4 * (size_t)(io + k)) : indices[io + k];
+      if (idx >= max_rel) return IV_INVALID;
+    }
+  }
+  if (payload_out) *payload_out = (uint32_t)payload64;
+  return IV_OK;
+}
+
 static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *payload_out) {
   switch (op->kind) {
     case IV_OP_PROGRAM:
@@ -179,6 +253,14 @@ static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *pa
       *payload_out = 24U + op->u.layer_render.instance_count * (4U * IV_INSTANCE_FLOATS);
       return IV_OK;
     }
+    case IV_OP_MESH_DRAW: {
+      if (!(caps & IV_CAP_MESH)) return IV_UNSUPPORTED;
+      return valid_mesh(op->u.mesh_draw.layer, op->u.mesh_draw.width, op->u.mesh_draw.height,
+                        op->u.mesh_draw.flags, op->u.mesh_draw.vertex_count,
+                        op->u.mesh_draw.index_count, op->u.mesh_draw.command_count,
+                        op->u.mesh_draw.verts, op->u.mesh_draw.indices, op->u.mesh_draw.cmds,
+                        NULL, 0, payload_out);
+    }
     default:
       return IV_UNSUPPORTED;
   }
@@ -187,7 +269,7 @@ static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *pa
 iv_result iv_wire_op_check(const iv_op *op) {
   if (!op) return IV_INVALID;
   uint32_t payload = 0;
-  return validate_op_struct(op, IV_CAP_SHADER | IV_CAP_LAYER, &payload);
+  return validate_op_struct(op, IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH, &payload);
 }
 
 static void write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
@@ -229,6 +311,27 @@ static void write_op(uint8_t *dst, const iv_op *op, uint32_t payload) {
       for (size_t i = 0; i < nfloats; ++i) putf(p + 24 + 4 * i, op->u.layer_render.instances[i]);
       break;
     }
+    case IV_OP_MESH_DRAW: {
+      uint32_t vc = op->u.mesh_draw.vertex_count;
+      uint32_t ic = op->u.mesh_draw.index_count;
+      uint32_t cc = op->u.mesh_draw.command_count;
+      put32(p, op->u.mesh_draw.layer);
+      put32(p + 4, op->u.mesh_draw.width);
+      put32(p + 8, op->u.mesh_draw.height);
+      put32(p + 12, op->u.mesh_draw.flags);
+      put32(p + 16, vc);
+      put32(p + 20, ic);
+      put32(p + 24, cc);
+      uint8_t *q = p + 28;
+      size_t nvf = (size_t)vc * IV_MESH_VERT_FLOATS;
+      for (size_t i = 0; i < nvf; ++i) putf(q + 4 * i, op->u.mesh_draw.verts[i]);
+      q += nvf * 4;
+      for (size_t i = 0; i < ic; ++i) put32(q + 4 * i, op->u.mesh_draw.indices[i]);
+      q += (size_t)ic * 4;
+      size_t ncf = (size_t)cc * IV_MESH_CMD_FLOATS;
+      for (size_t i = 0; i < ncf; ++i) putf(q + 4 * i, op->u.mesh_draw.cmds[i]);
+      break;
+    }
   }
 }
 
@@ -241,9 +344,11 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
     pos += OP_HEADER;
     if (kind != IV_OP_PROGRAM && kind != IV_OP_PROGRAM_DROP &&
         kind != IV_OP_SHADER_RUN && kind != IV_OP_LAYER_DROP &&
-        kind != IV_OP_LAYER_RENDER) return IV_UNSUPPORTED;
+        kind != IV_OP_LAYER_RENDER && kind != IV_OP_MESH_DRAW) return IV_UNSUPPORTED;
     if (kind == IV_OP_LAYER_RENDER) {
       if (!(caps & IV_CAP_LAYER)) return IV_UNSUPPORTED;
+    } else if (kind == IV_OP_MESH_DRAW) {
+      if (!(caps & IV_CAP_MESH)) return IV_UNSUPPORTED;
     } else if (!(caps & IV_CAP_SHADER)) {
       return IV_UNSUPPORTED;
     }
@@ -274,6 +379,12 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
           !bounded(sc) || !(sc > 0.0f && sc <= 16.0f)) return IV_INVALID;
       if (payload - 24U != icount * (4U * IV_INSTANCE_FLOATS)) return IV_INVALID;
       if (icount && !valid_instances(NULL, p + 24, icount)) return IV_INVALID;
+    } else if (kind == IV_OP_MESH_DRAW) {
+      if (payload < 28U) return IV_INVALID;
+      iv_result mr = valid_mesh(get32(p), get32(p + 4), get32(p + 8), get32(p + 12),
+                                get32(p + 16), get32(p + 20), get32(p + 24),
+                                NULL, NULL, NULL, p, payload, NULL);
+      if (mr != IV_OK) return mr;
     } else {
       if (payload < 40U) return IV_INVALID;
       uint32_t prog = get32(p), layer = get32(p + 4), w = get32(p + 8), h = get32(p + 12), flags = get32(p + 16);
@@ -344,6 +455,29 @@ int iv_wire_op_read(const uint8_t *ops_wire, size_t ops_bytes, size_t *offset, i
     out->u.layer_render.instance_count = icount;
     out->u.layer_render.instances = NULL;
     out->u.layer_render.instances_wire = icount ? (p + 24) : NULL;
+  } else if (kind == IV_OP_MESH_DRAW) {
+    if (payload < 28U) return 0;
+    uint32_t vc = get32(p + 16), ic = get32(p + 20), cc = get32(p + 24);
+    if (vc > IV_MAX_MESH_DRAW_BYTES / (4U * IV_MESH_VERT_FLOATS) ||
+        ic > IV_MAX_MESH_DRAW_BYTES / 4U || cc > IV_MAX_MESH_CMDS)
+      return 0;
+    uint64_t expected = 28ULL + (uint64_t)vc * (4ULL * IV_MESH_VERT_FLOATS) +
+                        (uint64_t)ic * 4ULL + (uint64_t)cc * (4ULL * IV_MESH_CMD_FLOATS);
+    if (expected != (uint64_t)payload || (uint64_t)OP_HEADER + expected > (uint64_t)IV_MAX_MESH_DRAW_BYTES)
+      return 0;
+    out->u.mesh_draw.layer = get32(p);
+    out->u.mesh_draw.width = get32(p + 4);
+    out->u.mesh_draw.height = get32(p + 8);
+    out->u.mesh_draw.flags = get32(p + 12);
+    out->u.mesh_draw.vertex_count = vc;
+    out->u.mesh_draw.index_count = ic;
+    out->u.mesh_draw.command_count = cc;
+    out->u.mesh_draw.verts = NULL;
+    out->u.mesh_draw.indices = NULL;
+    out->u.mesh_draw.cmds = NULL;
+    out->u.mesh_draw.verts_wire = p + 28U;
+    out->u.mesh_draw.indices_wire = out->u.mesh_draw.verts_wire + (size_t)vc * (4U * IV_MESH_VERT_FLOATS);
+    out->u.mesh_draw.cmds_wire = out->u.mesh_draw.indices_wire + (size_t)ic * 4U;
   } else {
     return 0;
   }
@@ -358,9 +492,9 @@ typedef struct {
 static iv_result layout(const iv_frame *f, Layout *l) {
   if (f->abi_version != IV_WIRE_V1 && f->abi_version != IV_WIRE_V2) return IV_UNSUPPORTED;
   uint32_t allowed_caps = f->abi_version == IV_WIRE_V2
-                              ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER) : IV_CAP_BACKDROP;
+                              ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH) : IV_CAP_BACKDROP;
   if ((f->capabilities & ~allowed_caps) || (f->flags & ~(uint32_t)BOTH)) return IV_UNSUPPORTED;
-  if ((f->capabilities & IV_CAP_LAYER) && !(f->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
+  if ((f->capabilities & (IV_CAP_LAYER | IV_CAP_MESH)) && !(f->capabilities & IV_CAP_SHADER)) return IV_UNSUPPORTED;
   if (f->abi_version == IV_WIRE_V1 && (f->op_count || f->ops_bytes || f->ops_first_seq)) return IV_UNSUPPORTED;
   if (f->instance_count > IV_MAX_INSTANCES || f->damage_count > IV_MAX_DAMAGE ||
       f->update_count > IV_MAX_UPDATES || f->op_count > IV_MAX_OPS ||
