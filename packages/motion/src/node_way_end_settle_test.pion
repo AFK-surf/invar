@@ -1,0 +1,50 @@
+import "signals"
+import "view"
+
+///|
+/// A NodeWay read by `goes` in a binding (TabBar's offset while the bar goes), a sibling with moves_for or none, under
+/// View::transitions_only or not: at the way's end the binding lands at rest either way.
+fn node_way_goes_end_lands(sibling : Bool, only_transitions : Bool) -> Unit {
+  let way = NodeWay::new(0.0)
+  let held : Array[view::View] = []
+  let tree = view::Tree::new(fn(root : view::View) {
+    if only_transitions {
+      root.transitions_only() |> ignore
+    }
+    root.width(200.0).height(200.0)
+    root.box(fn(b : view::View) {
+      held.push(b)
+      b.width(40.0).height(fn() { Some(if way.goes(b) { 10.0 } else { 20.0 }) })
+    })
+    root.box(fn(s : view::View) {
+      if sibling {
+        moves_for(s, fn() { 0 }) |> ignore
+      }
+      s.width(10.0).height(10.0) |> ignore
+    })
+  })
+  tree.frame(200.0, 200.0, now=0.0) |> ignore
+  debug_assert(held[0].rect().3 == 20.0, "at rest before it goes: \{held[0].rect().3}")
+  way.go(held[0], 1.0, tween(100.0, ease=.Out))
+  tree.frame(200.0, 200.0, now=16.0) |> ignore
+  debug_assert(held[0].rect().3 == 10.0, "goes on its way: \{held[0].rect().3}")
+  tree.frame(200.0, 200.0, now=100.0) |> ignore
+  debug_assert(way.end_count() == 1, "end told once: \{way.end_count()}")
+  debug_assert(held[0].rect().3 == 20.0, "at rest at its end (sibling moves_for=\{sibling}, transitions_only=\{only_transitions}): \{held[0].rect().3}")
+  tree.frame(200.0, 200.0, now=150.0) |> ignore
+  debug_assert(held[0].rect().3 == 20.0, "stays at rest after its end (sibling moves_for=\{sibling}, transitions_only=\{only_transitions}): \{held[0].rect().3}")
+  tree.dispose()
+}
+
+test "motion: NodeWay::goes lands at rest at its end with no moves_for" {
+  node_way_goes_end_lands(false, false)
+  node_way_goes_end_lands(false, true)
+}
+
+test "motion: NodeWay::goes lands at rest at its end beside an unrelated moves_for" {
+  node_way_goes_end_lands(true, false)
+}
+
+test "motion: NodeWay::goes lands at rest at its end beside an unrelated moves_for (transitions_only)" {
+  node_way_goes_end_lands(true, true)
+}
