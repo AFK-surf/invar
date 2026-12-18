@@ -64,3 +64,50 @@ test "motion: Way::motion_on reverse/interrupt and snap-to-rest cancel old deadl
   debug_assert(t.ways_end() < 0.0, "unmounting wa cancelled 150.0, got \{t.ways_end()}")
   t.dispose()
 }
+
+test "motion: Way::shown_on natural end still fires on_hand when settling at or past end" {
+  for end_frame in [210.0, 260.0] {
+    for only_transitions in [false, true] {
+      let now = signals::ref_new(0.0)
+      let grow = Way::new(40.0)
+      let handed : Array[Double] = []
+      let spacers : Array[view::View] = []
+      let t = view::Tree::new(fn(root : view::View) {
+        if only_transitions {
+          root.transitions_only() |> ignore
+        }
+        root.width(view::Live::Is(Some(400.0))).height(view::Live::Is(Some(400.0))) |> ignore
+        root.box(fn(col : view::View) {
+          col.box(fn(b : view::View) {
+            spacers.push(b)
+            b.height(view::Live::By(fn() { Some(grow.shown_on(b)) })) |> ignore
+          }) |> ignore
+          col.box(fn(row : view::View) {
+            row.laid_before_moves()
+            row.width(view::Live::Is(Some(200.0))).height(view::Live::Is(Some(32.0))) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }, time=fn() { now.v })
+      t.on_hand(fn(at) { handed.push(at) })
+      t.at(0.0)
+      t.frame(400.0, 400.0, now=0.0) |> ignore
+      now.v = 10.0
+      t.event(10.0, fn() { grow.go(240.0, tween(200.0, ease=.Out), at=10.0) })
+      now.v = 100.0
+      t.at(100.0)
+      t.frame(400.0, 400.0, now=100.0) |> ignore
+      handed.clear()
+      debug_assert(t.ways_end() == 210.0, "armed 210.0, got \{t.ways_end()}")
+      now.v = end_frame
+      t.at(end_frame)
+      t.frame(400.0, 400.0, now=end_frame) |> ignore
+      debug_assert(spacers[0].rect().3 == 240.0, "spacer settled at 240.0, got \{spacers[0].rect().3}")
+      debug_assert(t.ways_end() < 0.0, "deadline cleared after end, got \{t.ways_end()}")
+      debug_assert(
+        handed.length() == 1 && handed[0] == 210.0,
+        "on_hand must fire once at natural end 210.0 (frame=\{end_frame}, transitions_only=\{only_transitions}), got len=\{handed.length()}",
+      )
+      t.dispose()
+    }
+  }
+}
