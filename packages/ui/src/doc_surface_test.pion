@@ -3062,3 +3062,61 @@ test "doc_surface_android_recompose_region_sync_key_epoch_and_post_commit_enter"
 
   t.dispose()
 }
+
+test "doc_surface_idle_full_frames_skip_redundant_set_ime_and_resync_on_change" {
+  let h = TestDocHarness::new([("b0", "Hello world"), ("b1", "Second line")])
+  let ds = DocSurface::new(h.make_model())
+  let tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.padding((16.0, 16.0, 16.0, 16.0)).gap(8.0)
+      root.box(fn(w : view::View) -> Unit { w.words(fn() { "tick \{tick.get()}" }) |> ignore })
+      root.box(fn(doc : view::View) -> Unit {
+        doc_surface(doc, ds, label=fn() { "Editor" }) |> ignore
+        doc.gap(8.0)
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b0", fn() { h.text_of("b0") }) |> ignore })
+        doc.box(fn(b : view::View) -> Unit { doc_block(b, ds, "b1", fn() { h.text_of("b1") }) |> ignore })
+      })
+    },
+    w=420.0,
+    h=320.0,
+  )
+  t.draw()
+
+  let (b0x, b0y, _, b0h) = collections::opt_unwrap(ds.block_rect("b0"))
+  t.tap(b0x + 20.0, b0y + b0h / 2.0)
+  t.draw()
+  debug_assert(ds.focused() && t.fake.ime_active, "DocSurface focused and IME active")
+
+  // Repeated full frames with unrelated UI updates must NOT re-emit set_ime.
+  let calls_idle = t.fake.ime_trace.length()
+  for i in 1..<6 {
+    tick.set(i)
+    t.draw()
+  }
+  debug_assert(
+    t.fake.ime_trace.length() == calls_idle,
+    "DocSurface steady full frames must not re-emit set_ime: got \{t.fake.ime_trace.length() - calls_idle} extra calls",
+  )
+
+  // Typing text re-emits set_ime.
+  let calls_edit = t.fake.ime_trace.length()
+  t.type_text("!")
+  t.draw()
+  debug_assert(t.fake.ime_trace.length() > calls_edit, "DocSurface edit re-emits set_ime")
+
+  // Moving caret re-emits set_ime.
+  let calls_caret = t.fake.ime_trace.length()
+  on_key(key_left, 0)
+  t.draw()
+  debug_assert(t.fake.ime_trace.length() > calls_caret, "DocSurface caret move re-emits set_ime")
+
+  // Changing selection re-emits set_ime.
+  let calls_sel = t.fake.ime_trace.length()
+  h.sel.set(Some(DocSelection::range(DocPos::{ block: "b0", offset: 0 }, DocPos::{ block: "b0", offset: 5 })))
+  ds.model_changed()
+  t.draw()
+  debug_assert(t.fake.ime_trace.length() > calls_sel && t.fake.ime_sel == (0, 5), "DocSurface selection change re-emits set_ime")
+
+  t.dispose()
+}

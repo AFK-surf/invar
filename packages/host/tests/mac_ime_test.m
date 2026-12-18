@@ -163,6 +163,48 @@ int main(void) {
     mb_host_set_ime(0, 0, 0, 0, 0, @"", 0, 0);
     mb_host_set_ime(1, 0, 0, 1, 10, @"", 0, 0);
     assert(window.firstResponder == window);
+
+    // Dirty-check regressions: steady repeated calls must not invalidate character coordinates
+    // or discard marked text when inactive without preedit.
+    may_focus = YES;
+    window.keyWindow = YES;
+    window.firstResponder = v;
+    mb_host_set_ime(0, 0, 0, 0, 0, @"", 0, 0);
+    context.invalidations = 0;
+    context.discards = 0;
+
+    // Inactive repeat with no marked text: neither discardMarkedText nor invalidateCharacterCoordinates.
+    mb_host_set_ime(0, 0, 0, 0, 0, @"", 0, 0);
+    mb_host_set_ime(0, 0, 0, 0, 0, nil, 0, 0);
+    assert(context.discards == 0 && context.invalidations == 0);
+
+    // Inactive call when marked text is present still clears and discards marked text once.
+    [v setMarkedText:@"ni" selectedRange:unknown replacementRange:unknown];
+    assert([v hasMarkedText]);
+    mb_host_set_ime(0, 0, 0, 0, 0, @"", 0, 0);
+    assert(![v hasMarkedText] && context.discards == 1);
+    mb_host_set_ime(0, 0, 0, 0, 0, @"", 0, 0);
+    assert(context.discards == 1 && context.invalidations == 0);
+
+    // Activate: first call invalidates once; identical repeats do not invalidate again.
+    mb_host_set_ime(1, 10, 20, 2, 16, @"hello", 2, 2);
+    assert(context.invalidations == 1);
+    mb_host_set_ime(1, 10, 20, 2, 16, @"hello", 2, 2);
+    mb_host_set_ime(1, 10, 20, 2, 16, @"hello", 2, 2);
+    assert(context.invalidations == 1);
+
+    // Each individual field change triggers exactly one invalidation.
+    mb_host_set_ime(1, 14, 20, 2, 16, @"hello", 2, 2); // caretRect
+    assert(context.invalidations == 2);
+    mb_host_set_ime(1, 14, 20, 2, 16, @"hello", 2, 5); // sel
+    assert(context.invalidations == 3);
+    mb_host_set_ime(1, 14, 20, 2, 16, @"world", 2, 5); // mirror text
+    assert(context.invalidations == 4);
+    mb_host_set_ime(0, 14, 20, 2, 16, @"world", 2, 5); // active -> inactive
+    assert(context.invalidations == 5 && context.discards == 2);
+    mb_host_set_ime(0, 14, 20, 2, 16, @"world", 2, 5); // steady inactive repeat
+    assert(context.invalidations == 5 && context.discards == 2);
+
     puts("mac_ime_test passed");
   }
   return 0;
