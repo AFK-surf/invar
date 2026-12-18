@@ -43,6 +43,16 @@ final class GlyphTrim {
         return iw + 2 <= 512 && ih + 2 <= 512;
     }
 
+    enum ArgbOutput { NONE, KEEP, COPY }
+
+    /** A scratch bitmap cannot be handed to the atlas, even when the ink already has its border. */
+    static ArgbOutput argbOutput(int[] m, int pw, int ph, boolean borrowed) {
+        if (m[0] == 0) return ArgbOutput.NONE;
+        if (m[1] == 0 || !fits(m[5], m[6])) return borrowed ? ArgbOutput.NONE : ArgbOutput.KEEP;
+        if (!borrowed && m[1] == pw && m[2] == ph && m[3] == 1 && m[4] == 1) return ArgbOutput.KEEP;
+        return ArgbOutput.COPY;
+    }
+
     /** Writes colour flag, output width/height, ink left/top/width/height. Only masks need bytes. */
     static byte[] inspectAndTrimArgb(int[] argb, int pw, int ph, int[] out) {
         boolean color = false;
