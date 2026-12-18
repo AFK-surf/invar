@@ -1583,6 +1583,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     picks: [],
     pick_asks: [],
     keeps: [],
+    keep_session: hostapi::next_test_keep_session(),
     gallery: Option::None,
     gallery_limited: false,
     gallery_frame: 0,

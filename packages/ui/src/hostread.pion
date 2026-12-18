@@ -520,6 +520,7 @@ pub fn Tester::set_env(self : Tester, name : String, value : String) -> Unit {
   }
   // (what is read of it once read anew: reduced_motion)
   reduce_env.v = -1
+  hostapi::set_test_keep_dir(self.fake.keep_session, self.fake.env_said("INVAR_DOWNLOADS_DIR"))
   self.fake.wants = true
 }
 

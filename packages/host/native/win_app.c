@@ -7682,28 +7682,51 @@ int32_t mb_host_save_file(moonbit_string_t name, moonbit_bytes_t data) {
 
 // each keep: its state (0 keeping, 1 kept, 2 called off, -1 failed), its name, its part file in the temporary
 // directory while its bytes come, where it went; way 4's (pick_save_path) no part file, its ask a node of its own while
-// the dialog asks (win_files.h's win_save_ask: never a pointer into keeps, which realloc moves)
+// the dialog asks. Heap-allocated and refcounted so table growth never moves a node and all file I/O (including
+// cross-volume copy in MoveFileExW) runs under per-keep `io_mu` outside `g_keep_mu`.
 typedef struct {
+  SRWLOCK io_mu;
+  int refcount;
   int state;
+  int finishing;
+  int ended;
+  int is_save_path;
   HANDLE part;
   wchar_t name[MAX_PATH], tmp[MAX_PATH], where[MAX_PATH];
   win_save_ask *ask;
 } win_keep;
-static win_keep *keeps;
+static SRWLOCK g_keep_mu = SRWLOCK_INIT;
+static win_keep **keeps;
 static int nkeeps = 1;  // ids from 1
 
-static win_keep *keep_of(int32_t id) { return id > 0 && id < nkeeps ? &keeps[id] : NULL; }
+static win_keep *keep_of_locked(int32_t id) { return id > 0 && id < nkeeps ? keeps[id] : NULL; }
 
-static void keep_fail(win_keep *k) {
-  if (k->part != INVALID_HANDLE_VALUE) CloseHandle(k->part);
-  k->part = INVALID_HANDLE_VALUE;
-  // (only a part file this keep made itself is ever deleted: `tmp` is empty where none was made)
-  if (k->tmp[0]) DeleteFileW(k->tmp);
-  k->tmp[0] = 0;
-  k->state = -1;
+static win_keep *keep_retain_locked(int32_t id) {
+  win_keep *k = keep_of_locked(id);
+  if (k) k->refcount++;
+  return k;
 }
 
-// way 4's answer, once the dialog's thread has given it, taken into the keep (on the window's thread)
+static void keep_release(win_keep *k) {
+  if (!k) return;
+  AcquireSRWLockExclusive(&g_keep_mu);
+  int dead = --k->refcount == 0;
+  ReleaseSRWLockExclusive(&g_keep_mu);
+  if (!dead) return;
+  if (k->part != INVALID_HANDLE_VALUE) CloseHandle(k->part);
+  if (k->tmp[0]) DeleteFileW(k->tmp);
+  free(k);
+}
+
+// (only a part file this keep made itself is ever deleted: `tmp` is empty where none was made; called under `k->io_mu`)
+static void keep_drop_io(win_keep *k) {
+  if (k->part != INVALID_HANDLE_VALUE) CloseHandle(k->part);
+  k->part = INVALID_HANDLE_VALUE;
+  if (k->tmp[0]) DeleteFileW(k->tmp);
+  k->tmp[0] = 0;
+}
+
+// way 4's answer, once the dialog's thread has given it, taken into the keep (called under `g_keep_mu`)
 static void keep_save_sync(win_keep *k) {
   if (!k->ask || k->state != 0) return;
   LONG st = save_ask_take(k->ask, k->where, MAX_PATH);
@@ -7721,31 +7744,57 @@ static void keep_save_path(win_keep *k) {
   k->tmp[0] = 0;
   const wchar_t *over = invar_wgetenv(L"INVAR_DOWNLOADS_DIR");
   if (over && *over) {
+    AcquireSRWLockExclusive(&g_keep_mu);
     k->state = save_ask_scripted(over, k->name, k->where, MAX_PATH) ? 1 : -1;
+    ReleaseSRWLockExclusive(&g_keep_mu);
     ws->want_frame = 1;
     return;
   }
-  k->ask = save_ask_new(k->name, mb_app_wake);
-  if (!k->ask || !save_ask_start(k->ask)) {
-    save_ask_drop(k->ask);
-    k->ask = NULL;
+  win_save_ask *ask = save_ask_new(k->name, mb_app_wake);
+  if (!ask || !save_ask_start(ask)) {
+    save_ask_drop(ask);
+    AcquireSRWLockExclusive(&g_keep_mu);
     k->state = -1;
+    ReleaseSRWLockExclusive(&g_keep_mu);
+    return;
   }
+  AcquireSRWLockExclusive(&g_keep_mu);
+  if (k->ended) {
+    ReleaseSRWLockExclusive(&g_keep_mu);
+    save_ask_drop(ask);
+    return;
+  }
+  k->ask = ask;
+  ReleaseSRWLockExclusive(&g_keep_mu);
 }
 
 int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way) {
   (void)mime;
-  win_keep *grown = realloc(keeps, sizeof(win_keep) * (nkeeps + 1));
-  if (!grown) return 0;
+  win_keep *k = calloc(1, sizeof *k);
+  if (!k) return 0;
+  InitializeSRWLock(&k->io_mu);
+  k->refcount = 2;  // 1 for table, 1 for local init
+  k->part = INVALID_HANDLE_VALUE;
+  k->is_save_path = (way == 4);
+  keep_safe(name, k->name);
+  AcquireSRWLockExclusive(&g_keep_mu);
+  win_keep **grown = realloc(keeps, sizeof(win_keep *) * (size_t)(nkeeps + 1));
+  if (!grown) {
+    ReleaseSRWLockExclusive(&g_keep_mu);
+    k->refcount = 1;
+    keep_release(k);
+    return 0;
+  }
   keeps = grown;
   int id = nkeeps++;
-  win_keep *k = &keeps[id];
-  memset(k, 0, sizeof *k);
-  keep_safe(name, k->name);
+  keeps[id] = k;
+  ReleaseSRWLockExclusive(&g_keep_mu);
   if (way == 4) {
     keep_save_path(k);
+    keep_release(k);
     return id;
   }
+  AcquireSRWLockExclusive(&k->io_mu);
   wchar_t t[MAX_PATH];
   DWORD tn = GetTempPathW(MAX_PATH, t);
   // (a new part file of its own, keep_stage.h: never over, nor through, a file or link already at its name)
@@ -7753,67 +7802,140 @@ int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t
                 ? mb_keep_stage_open_w(t, (unsigned long)GetCurrentProcessId(), id, k->tmp, MAX_PATH)
                 : INVALID_HANDLE_VALUE;
   if (k->part == INVALID_HANDLE_VALUE) k->tmp[0] = 0;
-  k->state = k->part == INVALID_HANDLE_VALUE ? -1 : 0;
+  int opened = k->part != INVALID_HANDLE_VALUE;
+  ReleaseSRWLockExclusive(&k->io_mu);
+  if (!opened) {
+    AcquireSRWLockExclusive(&g_keep_mu);
+    if (k->state == 0) k->state = -1;
+    ReleaseSRWLockExclusive(&g_keep_mu);
+  }
+  keep_release(k);
   return id;
 }
 
 int32_t mb_host_keep_append(int32_t id, moonbit_bytes_t data) {
-  win_keep *k = keep_of(id);
-  if (!k || k->state != 0 || k->part == INVALID_HANDLE_VALUE) return 0;
-  if (keep_put(k->part, (const char *)data, (DWORD)Moonbit_array_length(data))) return 1;
-  keep_fail(k);
-  return 0;
+  AcquireSRWLockExclusive(&g_keep_mu);
+  win_keep *k = keep_retain_locked(id);
+  int ok_state = k && !k->ended && !k->finishing && !k->is_save_path && k->state == 0;
+  ReleaseSRWLockExclusive(&g_keep_mu);
+  if (!ok_state) {
+    keep_release(k);
+    return 0;
+  }
+  AcquireSRWLockExclusive(&k->io_mu);
+  int wrote = 0;
+  if (k->part != INVALID_HANDLE_VALUE) {
+    wrote = keep_put(k->part, (const char *)data, (DWORD)Moonbit_array_length(data));
+    if (!wrote) keep_drop_io(k);
+  }
+  ReleaseSRWLockExclusive(&k->io_mu);
+  if (!wrote) {
+    AcquireSRWLockExclusive(&g_keep_mu);
+    if (k->state == 0) k->state = -1;
+    ReleaseSRWLockExclusive(&g_keep_mu);
+  }
+  keep_release(k);
+  return wrote ? 1 : 0;
 }
 
-// finished: the part file moved into Downloads under a name not taken (a copy across volumes)
+// finished: the part file moved into Downloads under a name not taken (a copy across volumes); all file I/O runs
+// under per-keep `io_mu` outside `g_keep_mu` so render-thread `kept()` never blocks on cross-volume copy.
 void mb_host_keep_finish(int32_t id) {
-  win_keep *k = keep_of(id);
-  if (!k || k->state != 0 || k->part == INVALID_HANDLE_VALUE) return;
-  CloseHandle(k->part);
-  k->part = INVALID_HANDLE_VALUE;
-  wchar_t dir[MAX_PATH];
-  if (keep_dir(dir)) {
-    for (int i = 1; i < 10000; i++) {
-      keep_name(dir, k->name, i, k->where);
-      if (GetFileAttributesW(k->where) != INVALID_FILE_ATTRIBUTES) continue;
-      if (MoveFileExW(k->tmp, k->where, MOVEFILE_COPY_ALLOWED)) {
-        k->state = 1;
-        ws->want_frame = 1;
-        return;
+  AcquireSRWLockExclusive(&g_keep_mu);
+  win_keep *k = keep_retain_locked(id);
+  if (!k || k->ended || k->finishing || k->is_save_path || k->state != 0) {
+    ReleaseSRWLockExclusive(&g_keep_mu);
+    keep_release(k);
+    return;
+  }
+  k->finishing = 1;
+  ReleaseSRWLockExclusive(&g_keep_mu);
+  AcquireSRWLockExclusive(&k->io_mu);
+  wchar_t kept_where[MAX_PATH] = {0};
+  int moved = 0;
+  if (k->part != INVALID_HANDLE_VALUE) {
+    CloseHandle(k->part);
+    k->part = INVALID_HANDLE_VALUE;
+    wchar_t dir[MAX_PATH];
+    if (k->tmp[0] && keep_dir(dir)) {
+      for (int i = 1; i < 10000; i++) {
+        keep_name(dir, k->name, i, kept_where);
+        if (GetFileAttributesW(kept_where) != INVALID_FILE_ATTRIBUTES) continue;
+        if (MoveFileExW(k->tmp, kept_where, MOVEFILE_COPY_ALLOWED)) {
+          k->tmp[0] = 0;
+          moved = 1;
+          break;
+        }
+        if (GetLastError() != ERROR_ALREADY_EXISTS && GetLastError() != ERROR_FILE_EXISTS) break;
       }
-      if (GetLastError() != ERROR_ALREADY_EXISTS && GetLastError() != ERROR_FILE_EXISTS) break;
     }
   }
-  k->where[0] = 0;
-  keep_fail(k);
-  ws->want_frame = 1;
+  if (!moved) keep_drop_io(k);
+  ReleaseSRWLockExclusive(&k->io_mu);
+  AcquireSRWLockExclusive(&g_keep_mu);
+  int notify = !k->ended;
+  if (notify) {
+    if (moved) {
+      lstrcpynW(k->where, kept_where, MAX_PATH);
+      k->state = 1;
+    } else {
+      k->where[0] = 0;
+      k->state = -1;
+    }
+  }
+  ReleaseSRWLockExclusive(&g_keep_mu);
+  keep_release(k);
+  if (notify) mb_host_wake_now();
 }
 
 int32_t mb_host_keep_state(int32_t id) {
-  win_keep *k = keep_of(id);
+  AcquireSRWLockExclusive(&g_keep_mu);
+  win_keep *k = keep_of_locked(id);
   if (k) keep_save_sync(k);
-  return k ? k->state : -1;
+  int32_t st = k ? k->state : -1;
+  ReleaseSRWLockExclusive(&g_keep_mu);
+  return st;
 }
 
 moonbit_string_t mb_host_keep_where(int32_t id) {
-  win_keep *k = keep_of(id);
+  AcquireSRWLockExclusive(&g_keep_mu);
+  win_keep *k = keep_of_locked(id);
   if (k) keep_save_sync(k);
-  if (!k || k->state != 1) return moonbit_make_string_raw(0);
+  if (!k || k->state != 1) {
+    ReleaseSRWLockExclusive(&g_keep_mu);
+    return moonbit_make_string_raw(0);
+  }
   int n = (int)wcslen(k->where);
   moonbit_string_t s = moonbit_make_string_raw(n);
   memcpy(s, k->where, n * sizeof(uint16_t));
+  ReleaseSRWLockExclusive(&g_keep_mu);
   return s;
 }
 
 void mb_host_keep_end(int32_t id) {
-  win_keep *k = keep_of(id);
-  // (a save dialog still asking: its answer told no one, its node freed by whichever lets go last)
-  if (k && k->ask) {
-    save_ask_drop(k->ask);
+  win_save_ask *ask_drop = NULL;
+  int drop_now = 0;
+  AcquireSRWLockExclusive(&g_keep_mu);
+  win_keep *k = keep_of_locked(id);
+  if (k) {
+    keeps[id] = NULL;  // transfer table reference to local `k`
+    drop_now = !k->finishing;
+    k->ended = 1;
+    if (k->state == 0) k->state = -1;
+    // (a save dialog still asking: its answer told no one, its node freed by whichever lets go last)
+    ask_drop = k->ask;
     k->ask = NULL;
   }
-  if (k && k->state == 0) keep_fail(k);
-  if (k) k->state = -1;
+  ReleaseSRWLockExclusive(&g_keep_mu);
+  if (ask_drop) save_ask_drop(ask_drop);
+  if (k) {
+    if (drop_now) {
+      AcquireSRWLockExclusive(&k->io_mu);
+      keep_drop_io(k);
+      ReleaseSRWLockExclusive(&k->io_mu);
+    }
+    keep_release(k);
+  }
 }
 
 // Text in a legacy encoding (charset.pion): Windows' code pages by IANA's names (those a reader meets), decoded by

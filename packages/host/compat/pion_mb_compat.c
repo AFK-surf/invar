@@ -425,7 +425,10 @@ extern void mb_host_picked_release(int32_t file);
 
 extern int32_t mb_host_keep_begin(moonbit_string_t name, moonbit_string_t mime, int32_t way);
 extern int32_t mb_host_keep_append(int32_t id, moonbit_bytes_t data);
+extern void mb_host_keep_finish(int32_t id);
+extern int32_t mb_host_keep_state(int32_t id);
 extern moonbit_string_t mb_host_keep_where(int32_t id);
+extern void mb_host_keep_end(int32_t id);
 
 extern moonbit_string_t mb_host_gallery_read_rows(int32_t id);
 
@@ -1580,6 +1583,31 @@ int32_t pion_host_kp_append(int32_t id, const uint8_t *data, int64_t len) {
 void *pion_host_kp_where(int32_t id) {
   return mb_str_to_pion(mb_host_keep_where(id));
 }
+
+static char *pion_host_kp_where_raw(int32_t id, size_t *out_len) {
+  moonbit_string_t s = mb_host_keep_where(id);
+  if (!s) {
+    if (out_len) *out_len = 0;
+    return NULL;
+  }
+  if (Moonbit_array_length(s) == 0) {
+    moonbit_decref(s);
+    if (out_len) *out_len = 0;
+    return NULL;
+  }
+  int64_t utf8_len = 0;
+  char *buf = mb_str_to_utf8_buf(s, &utf8_len);
+  moonbit_decref(s);
+  if (out_len) *out_len = (buf && utf8_len > 0) ? (size_t)utf8_len : 0;
+  return buf;
+}
+
+void *mb_host_keep_begin_ptr(void) { return (void *)(uintptr_t)pion_host_kp_begin; }
+void *mb_host_keep_append_ptr(void) { return (void *)(uintptr_t)pion_host_kp_append; }
+void *mb_host_keep_finish_ptr(void) { return (void *)(uintptr_t)mb_host_keep_finish; }
+void *mb_host_keep_state_ptr(void) { return (void *)(uintptr_t)mb_host_keep_state; }
+void *mb_host_keep_where_ptr(void) { return (void *)(uintptr_t)pion_host_kp_where_raw; }
+void *mb_host_keep_end_ptr(void) { return (void *)(uintptr_t)mb_host_keep_end; }
 
 void *pion_host_ga_read_rows(int32_t id) {
   return mb_str_to_pion(mb_host_gallery_read_rows(id));

@@ -1457,6 +1457,80 @@ export function attachHostBridge(rt, perfHooks = {}) {
       if (H && H.pickRelease) H.pickRelease(file | 0);
       return 1;
     },
+    invar_hostapi_set_native_keep() {},
+    invar_hostapi_get_native_kp_begin() { return 0n; },
+    invar_hostapi_get_native_kp_append() { return 0n; },
+    invar_hostapi_get_native_kp_finish() { return 0n; },
+    invar_hostapi_get_native_kp_state() { return 0n; },
+    invar_hostapi_get_native_kp_where() { return 0n; },
+    invar_hostapi_get_native_kp_end() { return 0n; },
+    invar_hostapi_call_native_kp_begin(namePtr, nameLen, mimePtr, mimeLen, way, handledPtr) {
+      const mem = rt.getMemory();
+      const hp = Number(handledPtr);
+      if (mem && hp > 0 && (hp & 3) === 0 && hp + 4 <= mem.buffer.byteLength) {
+        new Int32Array(mem.buffer, hp, 1)[0] = 1;
+      }
+      const H = host();
+      return H && H.keepBegin
+        ? (H.keepBegin(rt.readUtf8(namePtr, nameLen), rt.readUtf8(mimePtr, mimeLen), way | 0) | 0)
+        : 0;
+    },
+    invar_hostapi_call_native_kp_append(id, dataPtr, dataLen, handledPtr) {
+      const mem = rt.getMemory();
+      const hp = Number(handledPtr);
+      if (mem && hp > 0 && (hp & 3) === 0 && hp + 4 <= mem.buffer.byteLength) {
+        new Int32Array(mem.buffer, hp, 1)[0] = 1;
+      }
+      const H = host();
+      return H && H.keepAppend ? (H.keepAppend(id | 0, u8Slice(dataPtr, dataLen)) | 0) : 0;
+    },
+    invar_hostapi_call_native_kp_finish(id) {
+      const H = host();
+      if (H && H.keepFinish) H.keepFinish(id | 0);
+      return 1;
+    },
+    invar_hostapi_call_native_kp_state(id, handledPtr) {
+      const mem = rt.getMemory();
+      const hp = Number(handledPtr);
+      if (mem && hp > 0 && (hp & 3) === 0 && hp + 4 <= mem.buffer.byteLength) {
+        new Int32Array(mem.buffer, hp, 1)[0] = 1;
+      }
+      const H = host();
+      return H && H.keepState ? (H.keepState(id | 0) | 0) : 3;
+    },
+    invar_hostapi_call_native_kp_where(id, metaPtr) {
+      const H = host();
+      const s = H && H.keepWhere ? String(H.keepWhere(id | 0) || "") : "";
+      const enc = new TextEncoder().encode(s);
+      const outPtr = enc.length > 0 ? rt.alloc(enc.length) : 0n;
+      const mem = rt.getMemory();
+      if (mem && enc.length > 0) {
+        new Uint8Array(mem.buffer, Number(outPtr), enc.length).set(enc);
+      }
+      const mp = Number(metaPtr);
+      if (mem && mp > 0 && (mp & 3) === 0 && mp + 8 <= mem.buffer.byteLength) {
+        const meta = new Int32Array(mem.buffer, mp, 2);
+        meta[0] = 0;
+        meta[1] = enc.length;
+      }
+      return outPtr;
+    },
+    invar_hostapi_call_native_kp_end(id) {
+      const H = host();
+      if (H && H.keepEnd) H.keepEnd(id | 0);
+      return 1;
+    },
+    invar_hostapi_test_kp_begin_cb_ptr() { return 0n; },
+    invar_hostapi_test_kp_append_cb_ptr() { return 0n; },
+    invar_hostapi_test_kp_finish_cb_ptr() { return 0n; },
+    invar_hostapi_test_kp_state_cb_ptr() { return 0n; },
+    invar_hostapi_test_kp_where_cb_ptr() { return 0n; },
+    invar_hostapi_test_kp_end_cb_ptr() { return 0n; },
+    invar_hostapi_test_kp_begin_hits() { return 0n; },
+    invar_hostapi_test_kp_append_bytes() { return 0n; },
+    invar_hostapi_test_kp_finish_hits() { return 0n; },
+    invar_hostapi_test_kp_end_hits() { return 0n; },
+    invar_hostapi_test_kp_reset() {},
     mb_web_frames_paced(hz) {
       const H = host();
       if (!H) return;
