@@ -774,7 +774,8 @@ public class MainActivity extends Activity {
         takeHost();
         if (!Picks.answered(request, result, data)
                 && !Keeps.answered(request, result, data)
-                && !NativeViews.fileChooserAnswered(request, result, data)) {
+                && !NativeViews.fileChooserAnswered(request, result, data)
+                && !Updates.installConfirmAnswered(request)) {
             super.onActivityResult(request, result, data);
         }
     }

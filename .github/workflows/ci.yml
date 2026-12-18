@@ -3939,6 +3939,7 @@ jobs:
                 android/app/src/main/java/dev/invar/UrlLaunchQueue.java android/url/UrlLaunchQueueTest.java \
                 android/app/src/main/java/dev/invar/OpenTabState.java android/url/OpenTabStateTest.java \
                 android/app/src/main/java/dev/invar/UpdatesQueue.java android/updates/UpdatesQueueTest.java \
+                android/app/src/main/java/dev/invar/InstallConfirmGate.java android/updates/InstallConfirmGateTest.java \
                 android/app/src/main/java/dev/invar/NoticesQueue.java android/notices/NoticesQueueTest.java \
                 android/app/src/main/java/dev/invar/ThemePrefs.java android/theme/ThemePrefsTest.java \
                 android/app/src/main/java/dev/invar/ShareStore.java android/app/src/main/java/dev/invar/WebFileChooser.java android/shares/ShareStoreTest.java
@@ -3972,6 +3973,7 @@ jobs:
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UrlLaunchQueueTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.OpenTabStateTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.UpdatesQueueTest
+                java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.InstallConfirmGateTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.NoticesQueueTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.ThemePrefsTest
                 java -XX:TieredStopAtLevel=1 -cp target/android_java dev.invar.BrowserSettingsTest
