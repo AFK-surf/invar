@@ -26728,9 +26728,14 @@ pub fn Tree::hand_at_end_off(self : Tree, at : Double) -> () -> Unit {
   fn() {
     if mine.v && slot.live.v && !self.gone {
       mine.v = false
-      slot.says = slot.says - 1
-      if slot.says <= 0 {
-        self.hand_end_slot_release(at, slot)
+      // Once logic has reached or passed `at` (including during settle_bindings_at /
+      // settle_layout_at before advance_loop fires the `later: true` callback), keep
+      // the slot pinned so its natural-end `on_hand` still fires.
+      if at > self.logic_said() {
+        slot.says = slot.says - 1
+        if slot.says <= 0 {
+          self.hand_end_slot_release(at, slot)
+        }
       }
     }
   }
@@ -26844,9 +26849,11 @@ fn Tree::hand_end_drop_owner(self : Tree, at : Double, oid : Int) -> Unit {
       match slot.owners.get(oid) {
         Some(_) => {
           slot.owners.remove(oid)
-          slot.says = slot.says - 1
-          if slot.says <= 0 {
-            self.hand_end_slot_release(at, slot)
+          if at > self.logic_said() {
+            slot.says = slot.says - 1
+            if slot.says <= 0 {
+              self.hand_end_slot_release(at, slot)
+            }
           }
         }
         Option::None => ()

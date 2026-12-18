@@ -289,3 +289,53 @@ test "view: advancing after just under half the deadlines are cancelled moves ea
   debug_assert(order.length() == 3 && order[0] == 0 && order[1] == 1 && order[2] == 2, "same-time order")
   t.dispose()
 }
+
+test "view: cancelling hand_at_end while settling at its deadline keeps on_hand firing, while future deadline still cancels" {
+  let now = signals::ref_new(10.0)
+  let handed : Array[Double] = []
+  let cancel_off : Array[() -> Unit] = []
+  let t = Tree::new(fn(root : View) {
+    root.transitions_only() |> ignore
+    root.width(Live::Is(Some(200.0))).height(Live::Is(Some(200.0))) |> ignore
+    root.box(fn(b : View) {
+      b.width(Live::Is(Some(40.0))).height(fn() {
+        let moment = b.drawn_while(fn(at) { at < 100.0 })
+        if moment == Double::from_bits(0x7ff0000000000000L) {
+          b.cancel_hand_at_end(1)
+          b.cancel_hand_at_end(2)
+          for off in cancel_off {
+            off()
+          }
+          Some(20.0)
+        } else {
+          b.own_hand_at_end(1, 100.0)
+          b.own_hand_at_end(2, 200.0)
+          Some(10.0)
+        }
+      }) |> ignore
+    }) |> ignore
+    root.box(fn(s : View) {
+      s.laid_before_moves()
+      s.width(Live::Is(Some(10.0))).height(Live::Is(Some(10.0))) |> ignore
+    }) |> ignore
+  }, time=fn() { now.v })
+  t.on_hand(fn(at) { handed.push(at) })
+  t.at(10.0)
+  t.frame(200.0, 200.0, now=10.0) |> ignore
+  cancel_off.push(t.hand_at_end_off(100.0))
+  debug_assert(t.ways_end() == 200.0, "armed 100 and 200: \{t.ways_end()}")
+  handed.clear()
+  now.v = 100.0
+  t.at(100.0)
+  // After settle returns (settling_at back to -1, logic still 10.0), a transient
+  // acquire+cancel on the already-due 100.0 slot must not unpin the natural end.
+  let late_off = t.hand_at_end_off(100.0)
+  late_off()
+  t.frame(200.0, 200.0, now=100.0) |> ignore
+  debug_assert(t.ways_end() < 0.0, "200.0 cancelled at 100.0 and 100.0 fired: \{t.ways_end()}")
+  debug_assert(
+    handed.length() == 1 && handed[0] == 100.0,
+    "100.0 on_hand fired despite cancel during settle, got len=\{handed.length()}",
+  )
+  t.dispose()
+}
