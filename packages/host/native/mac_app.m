@@ -1999,35 +1999,7 @@ static void pump(void) {
 - (NSPoint)pt:(NSEvent *)e {
   return [self convertPoint:e.locationInWindow fromView:nil];
 }
-// The pointer held by the window (@hostapi.set_pointer_lock): the system's pointer hidden and kept where it is
-// (CGAssociateMouseAndMouseCursorPosition), each move's own distance summed (in points, as a browser's movementX)
-// till the app takes it (mb_host_pointer_delta); let go of as the window goes out of focus (tell_state).
-static int lock_on;
-static double lock_dx, lock_dy;
-static void lock_moved(NSEvent *e) {
-  if (!lock_on) return;
-  lock_dx += e.deltaX;
-  lock_dy += e.deltaY;
-}
-static void lock_set(int on) {
-  if (on == lock_on) return;
-  lock_on = on;
-  lock_dx = lock_dy = 0;
-  CGAssociateMouseAndMouseCursorPosition(on ? false : true);
-  if (on) [NSCursor hide];
-  else [NSCursor unhide];
-}
-void mb_host_pointer_lock(int32_t on) {
-  // (held only for a window in front, the person's: one behind holds nothing)
-  if (on && !(NSApp.isActive && NSApp.keyWindow)) return;
-  lock_set(on ? 1 : 0);
-}
-int32_t mb_host_pointer_locked(void) { return lock_on; }
-void mb_host_pointer_delta(double *out) {
-  out[0] = lock_dx;
-  out[1] = lock_dy;
-  lock_dx = lock_dy = 0;
-}
+#include "mac_pointer_lock.h"
 
 // The game controllers connected (@hostapi.gamepads): GameController's extended ones, by their player slot (or in the
 // order the system lists them), read as the W3C's Standard Gamepad (its sticks down positive: the system's up).
@@ -2219,7 +2191,7 @@ void mb_app_sync_canvas_hover(int wid) {
 - (void)mouseDragged:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
-  lock_moved(e);
+  lock_moved(wid, e);
   if (!down_secondary) file_drag_event = e;
   mouse(wid, 1, [self pt:e], e);
   file_drag_event = nil;
@@ -2230,24 +2202,24 @@ void mb_app_sync_canvas_hover(int wid) {
   // AppKit routes NSEventTypeMouseMoved to firstResponder regardless of hitTest:. When MBView is
   // still firstResponder while the pointer moves over an embedded native view or titlebar chrome,
   // ignore the move here so we never re-enter canvasHovered or emit a stray pointer(1).
-  if (!lock_on && !mac_point_on_canvas(self, e.locationInWindow, NULL, NULL, NULL, NULL)) {
+  if (!mac_pointer_lock_held_by(wid) && !mac_point_on_canvas(self, e.locationInWindow, NULL, NULL, NULL, NULL)) {
     mac_canvas_leave(self, wid, NO);
     return;
   }
   mac_canvas_enter(self);
-  lock_moved(e);
+  lock_moved(wid, e);
   mouse(wid, 1, [self pt:e], e);
 }
 - (void)rightMouseDragged:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
-  lock_moved(e);
+  lock_moved(wid, e);
   mouse(wid, 1, [self pt:e], e);
 }
 - (void)otherMouseDragged:(NSEvent *)e {
   int wid = view_wid(self);
   if (wid < 0) return;
-  lock_moved(e);
+  lock_moved(wid, e);
   mouse(wid, 1, [self pt:e], e);
 }
 // the middle button (the system's 2): the host's 3, down and up (the back and forward buttons, 3 and 4, as they go up)
@@ -3057,7 +3029,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
         return NO;
       }
       if (t == NSEventTypeMouseMoved) {
-        if (lock_on) {
+        if (mac_pointer_lock_held_by(wid)) {
           win_use(back);
           return NO;
         }
@@ -3118,6 +3090,7 @@ static BOOL mb_window_send_event_pre(NSWindow *self, NSEvent *e) {
 // The first window minimized (its button, Cmd+M, a double click on its title bar, the app's own) goes to the tray icon
 // instead while the app hides to it (mac_minimize_to_tray): no Genie into the Dock first, the window gone after.
 - (void)miniaturize:(id)sender {
+  mac_pointer_lock_release_window(win_of(self), self);
   if (mac_minimize_to_tray(self)) return;
   [super miniaturize:sender];
 }
@@ -4753,6 +4726,7 @@ static void mac_center_on(NSWindow *w, NSScreen *screen) {
 static void win_closed(int wid) {
   MBWinSlot *slot = win_slot_of(wid);
   if (!slot || wid == 0) return;
+  mac_pointer_lock_release_window(wid, slot.win);
   double trace_t0 = mac_frame_trace_on() ? CACurrentMediaTime() : 0;
   mb_spin_drop(wid);
   if (win_active == wid) win_use(0);
@@ -5032,6 +5006,11 @@ static int win_open(NSString *what) {
   // not held by what is told)
   __weak MBView *seen = v;
   __weak NSWindow *weak_win = w;
+  [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillMiniaturizeNotification
+                                                                              object:w queue:nil
+                                                                          usingBlock:^(NSNotification *n) {
+                                                                            mac_pointer_lock_release_window(wid, (NSWindow *)n.object);
+                                                                          }]];
   for (NSNotificationName name in @[ NSWindowDidChangeOcclusionStateNotification, NSWindowDidDeminiaturizeNotification,
                                      NSWindowDidMiniaturizeNotification ])
     [slot.observers addObject:[[NSNotificationCenter defaultCenter] addObserverForName:name object:w queue:nil
@@ -5901,6 +5880,7 @@ static void tray_panel_shown(MBWinSlot *slot) {
 }
 - (void)applicationWillTerminate:(NSNotification *)n {
   (void)n;
+  mac_pointer_lock_release();
   mac_quitting = YES;
   for (MBWinSlot *slot in win_slots.allValues) role_keep(slot, YES);
   update_apply_at_quit();
@@ -5940,6 +5920,7 @@ static void watch_sleep(void) {
   NSNotificationCenter *ws = NSWorkspace.sharedWorkspace.notificationCenter;
   [ws addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
+                mac_pointer_lock_release();
                 if (!asleep_at) asleep_at = MB_HOST_MONO_NS() ?: 1;
                 woke_said_at = 0;
                 pause_all_links();
@@ -5962,8 +5943,15 @@ static void watch_sleep(void) {
               }];
   [ws addObserverForName:NSWorkspaceScreensDidSleepNotification object:nil queue:NSOperationQueue.mainQueue
               usingBlock:^(NSNotification *n) {
+                mac_pointer_lock_release();
                 screens_asleep = 1;
                 pause_all_links();
+                tell_state();
+              }];
+  [ws addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil queue:NSOperationQueue.mainQueue
+              usingBlock:^(NSNotification *n) {
+                (void)n;
+                mac_pointer_lock_release();
                 tell_state();
               }];
   [ws addObserverForName:NSWorkspaceScreensDidWakeNotification object:nil queue:NSOperationQueue.mainQueue
@@ -7593,7 +7581,17 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillCloseNotification
                                                       object:w
                                                        queue:nil
-                                                  usingBlock:^(NSNotification *n) { mac_stream_window_closed(0); exit(0); }];
+                                                  usingBlock:^(NSNotification *n) {
+                                                    mac_pointer_lock_release_window(0, (NSWindow *)n.object);
+                                                    mac_stream_window_closed(0);
+                                                    exit(0);
+                                                  }];
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSWindowWillMiniaturizeNotification
+                                                      object:w
+                                                       queue:nil
+                                                  usingBlock:^(NSNotification *n) {
+                                                    mac_pointer_lock_release_window(0, (NSWindow *)n.object);
+                                                  }];
     watch_sleep();
     network_start();
     for (NSNotificationName name in @[ NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
@@ -7634,6 +7632,13 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                     invalidate_screen_max_hz_for_window(w);
                                                   }];
     mac_install_screen_parameters_observer();
+    for (NSNotificationName name in @[ NSApplicationWillResignActiveNotification, NSApplicationWillHideNotification ]) {
+      [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil
+                                                    usingBlock:^(NSNotification *n) {
+                                                      (void)n;
+                                                      mac_pointer_lock_release();
+                                                    }];
+    }
     for (NSNotificationName name in @[ NSApplicationDidBecomeActiveNotification, NSApplicationDidResignActiveNotification,
                                        NSApplicationDidHideNotification, NSApplicationDidUnhideNotification ]) {
       [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil
@@ -8940,8 +8945,8 @@ static BOOL any_revealing(void) {
   return any;
 }
 static void tell_state_with_rebind(BOOL already_rebound) {
-  // (the pointer held by a window out of focus, or the app gone behind: let go of at once, the pointer seen again)
-  if (lock_on && !(MB_APP_IS_ACTIVE() && NSApp.keyWindow)) lock_set(0);
+  // (the pointer held by a window out of focus, hidden, occluded, or with the app gone behind: let go of at once)
+  mac_pointer_lock_sync();
   if (!win_slots.count) return;
   int was_shown = window_seen;
   int shown = 0, key = 0;
