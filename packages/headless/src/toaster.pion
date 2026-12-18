@@ -125,52 +125,100 @@ fn hold_while(n : view::View, held : signals::Signal[Int], on : () -> Bool) -> U
 /// time is out (-1 while it is stopped or let go) and the moment it is done moving (-1 where it moves no more).
 struct ToasterTimes {
   rows : collections::OrderedMap[String, (() -> Double, () -> Double)]
+  // (the tree its region is in, by phys_id: two windows' toasters of one key are two)
+  tree : Int
 }
 
 ///|
-/// The toasters there are, by their key (toaster_due's, toaster_rest's).
+/// The toasters there are, by their key (toaster_due's, toaster_rest's): every one made with it, each window's (one
+/// in each window of the default key), each taken out alone as it is let go.
 // kept across runs: each put as its toaster is made, taken out as it is let go
 fn register_toaster(key : String, times : ToasterTimes) -> Unit {
   let registry = match toasters.v {
     Some(m) => m
     None => {
-      let m : collections::OrderedMap[String, ToasterTimes] = collections::ordered_map_new()
+      let m : collections::OrderedMap[String, Array[ToasterTimes]] = collections::ordered_map_new()
       toasters.v = Some(m)
       m
     }
   }
-  registry.set(key, times)
+  match collections::ordered_map_get_mapkey(registry, key) {
+    Some(all) => all.push(times)
+    None => registry.set(key, [times])
+  }
+}
+
+///|
+/// Toaster `times` of `key` let go of: that one alone, the others of its key (another window's) kept.
+fn unregister_toaster(key : String, times : ToasterTimes) -> Unit {
+  guard toasters.v is Some(registry) else { return }
+  guard collections::ordered_map_get_mapkey(registry, key) is Some(all) else { return }
+  let rest : Array[ToasterTimes] = []
+  for t in all {
+    if !physical_equal(t, times) {
+      rest.push(t)
+    }
+  }
+  if rest.is_empty() {
+    registry.remove(key)
+  } else {
+    registry.set(key, rest)
+  }
+}
+
+///|
+/// The toasters of `key` asked of: all of them, or those whose region is in `tree` alone where it is said; None where
+/// there is none.
+fn toasters_of(key : String, tree : Option[view::Tree]) -> Option[Array[ToasterTimes]] {
+  guard toasters.v is Some(registry) else { return None }
+  guard collections::ordered_map_get_mapkey(registry, key) is Some(all) else { return None }
+  match tree {
+    None => Some(all)
+    Some(tr) => {
+      let tid = tr.phys_id()
+      let mine : Array[ToasterTimes] = []
+      for t in all {
+        if t.tree == tid {
+          mine.push(t)
+        }
+      }
+      if mine.is_empty() { None } else { Some(mine) }
+    }
+  }
 }
 
 ///|
 /// When the next of toaster `key`'s toasts goes by itself (its time out), -1 where none is counting (none, or their
-/// time stopped); None where there is no toaster `key`.
-pub fn toaster_due(key : String) -> Option[Double] {
-  guard toasters.v is Some(registry) else { return None }
-  guard collections::ordered_map_get_mapkey(registry, key) is Some(t) else { return Option::None }
+/// time stopped); None where there is no toaster `key`. `in_tree`: only the toaster of `key` in that tree (a window's);
+/// none said, the soonest of every window's.
+pub fn toaster_due(key : String, in_tree? : view::Tree) -> Option[Double] {
+  guard toasters_of(key, in_tree) is Some(all) else { return Option::None }
   let mut due = -1.0
-  { let iter_1 = collections::ordered_map_iter_lazy(t.rows); while true { match (iter_1.next)() { Some((_, r)) => {
-    let d = (r.0)()
-    if d >= 0.0 && (due < 0.0 || d < due) {
-      due = d
-    }
-  }, None => break } } }
+  for t in all {
+    { let iter_1 = collections::ordered_map_iter_lazy(t.rows); while true { match (iter_1.next)() { Some((_, r)) => {
+      let d = (r.0)()
+      if d >= 0.0 && (due < 0.0 || d < due) {
+        due = d
+      }
+    }, None => break } } }
+  }
   Some(due)
 }
 
 ///|
 /// When toaster `key`'s toasts are done moving (their looks' ways in and out, and going out, as each is let go), -1
-/// where none moves; None where there is no toaster `key`.
-pub fn toaster_rest(key : String) -> Option[Double] {
-  guard toasters.v is Some(registry) else { return None }
-  guard collections::ordered_map_get_mapkey(registry, key) is Some(t) else { return Option::None }
+/// where none moves; None where there is no toaster `key`. `in_tree`: as toaster_due's.
+pub fn toaster_rest(key : String, in_tree? : view::Tree) -> Option[Double] {
+  guard toasters_of(key, in_tree) is Some(all) else { return Option::None }
   let mut rest = -1.0
-  { let iter_2 = collections::ordered_map_iter_lazy(t.rows); while true { match (iter_2.next)() { Some((_, r)) => {
-    let e = (r.1)()
-    if e > rest {
-      rest = e
-    }
-  }, None => break } } }
+  for t in all {
+    { let iter_2 = collections::ordered_map_iter_lazy(t.rows); while true { match (iter_2.next)() { Some((_, r)) => {
+      let e = (r.1)()
+      if e > rest {
+        rest = e
+      }
+    }, None => break } } }
+  }
   Some(rest)
 }
 
@@ -190,14 +238,10 @@ pub fn toaster[T : Eq](parent : view::View, toasts : () -> Array[T], id : (T) ->
 
   // (how many hold the time of all of them: the pointer over one, the focus in one)
   let held = signals::signal(0)
-  let times : ToasterTimes = ToasterTimes::{ rows: collections::ordered_map_new() }
+  let times : ToasterTimes = ToasterTimes::{ rows: collections::ordered_map_new(), tree: parent.tree_id() }
   register_toaster(key, times)
   parent.box(loc=loc, made_for=made_for.unwrap_or(loc), fn(v) {
-    v.owns(fn() {
-      if toasters.v is Some(registry) && collections::ordered_map_get_mapkey(registry, key) is Some(t) && physical_equal(t, times) {
-        registry.remove(key)
-      }
-    })
+    v.owns(fn() { unregister_toaster(key, times) })
     |> ignore
     region(v)
     v.says(Some(view::said(.Region, label=label))) |> ignore

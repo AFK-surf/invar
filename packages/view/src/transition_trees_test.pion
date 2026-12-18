@@ -1,0 +1,99 @@
+import "signals"
+
+// A transition said within a node of one tree (two windows' trees, the same node numbers in both): what is within that
+// node of that tree is its, never the node of the same number in another tree, nor a node made at that number since.
+
+///|
+fn tt_tree(at : signals::Ref[Int], inner : signals::Ref[Int]) -> Tree {
+  Tree::new(fn(root : View) {
+    root.box(fn(sc : View) {
+      at.v = sc.at
+      sc.transitions_only() |> ignore
+      sc.box(fn(kid : View) { inner.v = kid.at })
+    })
+  }, time=fn() { 0.0 })
+}
+
+test "transition within: a node of one tree, not the same-numbered node of another" {
+  let a_at = signals::ref_new(-1)
+  let a_in = signals::ref_new(-1)
+  let b_at = signals::ref_new(-1)
+  let b_in = signals::ref_new(-1)
+  let a = tt_tree(a_at, a_in)
+  let b = tt_tree(b_at, b_in)
+  a.frame(100.0, 100.0, now=0.0)
+  b.frame(100.0, 100.0, now=0.0)
+  debug_assert(a_at.v == b_at.v && a_in.v == b_in.v, "the same node numbers in both trees")
+  let seen : Array[(Bool, Bool, Bool, Bool)] = []
+  transition(fn() {
+    seen.push((a.transition_holds(a_in.v), b.transition_holds(b_in.v), a.allows_transition(a_in.v), b.allows_transition(b_in.v)))
+  }, within=a.handle(a_at.v))
+  debug_assert(seen.length() == 1, "ran once")
+  let (ah, bh, aa, ba) = seen[0]
+  debug_assert(ah && aa, "within the node of its own tree")
+  debug_assert(!bh && !ba, "never within the node of the same number of another tree")
+  // (held past it, told inside a change being committed: the same)
+  let held : Array[(Bool, Bool)] = []
+  signals::batch(fn() {
+    transition(fn() { () }, within=a.handle(a_at.v))
+    held.push((a.transition_holds(a_in.v), b.transition_holds(b_in.v)))
+  })
+  debug_assert(held.length() == 1 && !held[0].1, "held: not another tree's")
+  // (none said: all of every tree, as before)
+  let all : Array[(Bool, Bool)] = []
+  transition(fn() { all.push((a.transition_holds(a_in.v), b.transition_holds(b_in.v))) })
+  debug_assert(all == [(true, true)], "no `within`: every tree's")
+  a.dispose()
+  b.dispose()
+}
+
+test "transition within: a node made again at the same number since is not the one it was said within" {
+  let show = signals::signal(true)
+  let at = signals::ref_new(-1)
+  let t = Tree::new(fn(root : View) {
+    root.show(fn() { show.get() }, fn(s : View) {
+      at.v = s.at
+      s.transitions_only() |> ignore
+    })
+  }, time=fn() { 0.0 })
+  t.frame(100.0, 100.0, now=0.0)
+  let old = t.handle(at.v)
+  let sc = TransitionScope::{ tree: t.phys_id, at: old.at, gen: old.gen }
+  debug_assert(t.transition_within(old.at, sc), "its own node")
+  show.set(false)
+  t.frame(100.0, 100.0, now=1.0)
+  show.set(true)
+  t.frame(100.0, 100.0, now=2.0)
+  if at.v == old.at {
+    debug_assert(!t.transition_within(at.v, sc), "the number made again: another node")
+  }
+  t.dispose()
+}
+
+test "transition within: a node let go, said within, holds nothing of any tree, at once, held or done again" {
+  let a_at = signals::ref_new(-1)
+  let a_in = signals::ref_new(-1)
+  let b_at = signals::ref_new(-1)
+  let b_in = signals::ref_new(-1)
+  let a = tt_tree(a_at, a_in)
+  let b = tt_tree(b_at, b_in)
+  a.frame(100.0, 100.0, now=0.0)
+  b.frame(100.0, 100.0, now=0.0)
+  let dead = a.none()
+  let now : Array[Bool] = []
+  transition(fn() { now.push(b.transition_holds(b_in.v) || a.transition_holds(a_in.v)) }, within=dead)
+  debug_assert(now == [false], "at once: nothing held")
+  let held : Array[Bool] = []
+  signals::batch(fn() {
+    transition(fn() { () }, within=dead)
+    held.push(b.transition_holds(b_in.v) || a.transition_holds(a_in.v))
+  })
+  debug_assert(held == [false], "held: nothing held")
+  let again : Array[Bool] = []
+  transition_again([TransitionScope::{ tree: a.phys_id, at: -1, gen: -1 }], fn() {
+    again.push(b.transition_holds(b_in.v) || a.transition_holds(a_in.v))
+  })
+  debug_assert(again == [false], "done again: nothing held")
+  a.dispose()
+  b.dispose()
+}

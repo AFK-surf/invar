@@ -7084,6 +7084,7 @@ void mb_host_set_full_screen(int32_t on) {
   ws->want_frame = 1;
 }
 void mb_host_window_buttons_down(double by, double ms) { (void)by; (void)ms; }
+void mb_host_window_buttons_down_for(int32_t wid, double by, double ms) { (void)wid; (void)by; (void)ms; }
 
 // Framed windows follow the system. A composed panel uses the radius of its visual clip.
 double mb_host_window_corner(void) {

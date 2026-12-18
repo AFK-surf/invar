@@ -3,6 +3,8 @@
 // no-op WebGL2 context: a secret's field types into a hidden <input type="password">, never into the
 // textarea, and neither keeps a secret once its field lets go or another kind of field takes over.
 import assert from "node:assert/strict";
+// (the pointer events' clock across windows, run with the input method's: web/host.js evClock)
+import "./test-host-event-clock.mjs";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";

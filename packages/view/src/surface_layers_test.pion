@@ -50,11 +50,11 @@ test "view: gradient and inset shadows bind live, set their bits, draw without a
   shades.set([])
   tree.laid_out(200.0)
   svl_check(!tree.paint_map_has(bid.at, paint_map_gradient | paint_map_inset_shadows), "bits clear once cleared")
-  svl_check(!gradients_kept().contains(bid) && !inset_shadows_kept().contains(bid), "side tables cleared")
+  svl_check(!gradients.contains(side_key(tree, bid)) && !inset_shadow_sets.contains(side_key(tree, bid)), "side tables cleared")
 
   shades.set([paint::inset_shadow(color=0x0000001FL, dy=1.0, blur=2.0)])
   tree.laid_out(200.0)
-  svl_check(inset_shadows_kept().contains(bid), "inset shadows set again")
+  svl_check(inset_shadow_sets.contains(side_key(tree, bid)), "inset shadows set again")
   tree.dispose()
-  svl_check(!inset_shadows_kept().contains(bid), "dispose removes the entry")
+  svl_check(!inset_shadow_sets.contains(side_key(tree, bid)), "dispose removes the entry")
 }

@@ -148,6 +148,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   frame_afters.v = []
   event_afters.clear()
   app_afters.clear()
+  drawn_frame_afters_beside.clear()
   // (what waited for a frame drawn that never came: none of this run's)
   drawn_frame_afters.v = []
   the_ctx.v.let_go()
@@ -683,6 +684,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     inset: window_inset,
     full: false,
     buttons_down: (0.0, 0.0),
+    buttons_down_by: collections::ordered_map_new(),
     window_corner: window_corner,
     window_corners: window_corners,
     display_corners: display_corners,

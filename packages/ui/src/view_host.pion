@@ -891,6 +891,9 @@ pub fn set_view_app(make : (view::View) -> Unit, around? : (Ctx) -> Unit, theme?
   }
   primary_building_saved_slot.remove(my_epoch)
   view_wire_tree(tree, window_now.now)
+  if ui_ctx_epoch.v != my_epoch {
+    return
+  }
   // (the focus on a node of the tree before: none's now, its id nobody's)
   focus_told_tree(g())
   doc_surface_hook_asked_told()
@@ -1052,14 +1055,18 @@ fn view_tree_measure_shorter(made : signals::Ref[Option[view::Tree]], words : St
 /// Build a `view::Tree` with the runtime's text measurement callbacks without yet registering it as active.
 fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
   let made : signals::Ref[Option[view::Tree]] = signals::ref_new(None)
+  let prev_building = building_tree.v
   let t = view::Tree::new(fn(root) {
     made.v = Some(root.tree)
+    building_tree.v = Some((root.tree.phys_id(), current_window_inst_id()))
     if boxes_change_track.v {
       root.tree.keep_boxes_changed(true)
     }
     view_drawn_by(root.tree)
-    root.tree.on_moves(view_moves)
-    root.tree.on_hand(fn(at) { view_hand_at(root.tree, at) })
+    // (told by whichever window's frame or input moved it: what it says, said in the window its tree is drawn in)
+    let tree = root.tree
+    tree.on_moves(fn(key, what, rest) { in_tree_wired(tree, fn() { view_moves(key, what, rest) }) })
+    tree.on_hand(fn(at) { in_tree_wired(tree, fn() { view_hand_at(tree, at) }) })
     // (the mouse dragging what scrolls up or down only where the frames say it drags lists: Ctx::mouse_drags_lists, the
     // last said holding, as an old view's list is dragged; said before `make`, so what `make` says of it stands)
     root.tree.pointer_drags_scroll(fn() { desk.mouse_drags })
@@ -1089,8 +1096,63 @@ fn view_build_tree(make : (view::View) -> Unit) -> view::Tree {
   }, measure_shorter=fn(words, shorter, look, width, scale) {
     view_tree_measure_shorter(made, words, shorter, look, width, scale)
   }, measure_placed=view_placed_measure, time=fn() { h_event_time() }, host_clock=host_clock_now, sources=hostapi::keeps_sources(), takes_changes=true)
+  building_tree.v = prev_building
   made.v = Some(t)
   t
+}
+
+///|
+/// The node `id` of tree `t` asking for the focus (View::ask_focus): the old frame's focus moved there, the tree told back
+/// as of any move: one focus on either side; on a touch pointer-down on a non-editor control with visible=false, keep
+/// focus and the soft keyboard in the currently focused editor to match Ctx::focus_on_press's field_keeps. Done in the
+/// window `t` is drawn in (view_wire_tree).
+fn view_focus_asked(t : view::Tree, id : view::NodeId, visible : Bool) -> Unit {
+  if signals::untracked(fn() { t.can_focus(id) }) {
+    let c = g()
+    let target = tree_said_id(id)
+    let focus_is_editor = c.editors.contains(c.focus) ||
+    (match tree_said_ids.get(c.focus) {
+      Some(fid) => tree_fields.contains(fid) || tree_doc_surfaces.contains(fid)
+      Option::None => false
+    })
+    let target_is_editor = c.editors.contains(target) || tree_fields.contains(id) || tree_doc_surfaces.contains(id)
+    let field_keeps = view_pointer_down.v && !visible && pointing() is Pointing::Finger && focus_is_editor && !target_is_editor
+    if !field_keeps {
+      c.focus_moved(target, visible=visible)
+    }
+  }
+}
+
+///|
+/// `f` in the window tree `t` is drawn in (what it tells its host: view_build_tree, view_wire_tree), found by the tree,
+/// never by a window number another window may have been given since: at once where it is the one in place; told
+/// while windows are being switched, left till that is over (after_frame_app) and found again then, or dropped where
+/// `sync` (a focus asked: none moved in the window in place); a tree let go, dropped. A tree no window holds is told
+/// at once only while view_build_tree is building it in the window instance in place (building_tree); one closing, let go of
+/// by its window but not yet disposed, dropped.
+fn in_tree_wired(t : view::Tree, f : () -> Unit, sync~ : Bool = false) -> Unit {
+  if view_app.v is Some(a) && physical_equal(a, t) {
+    f()
+    return
+  }
+  match window_of_tree(t) {
+    Some(wid) =>
+    if wid == window_now.now {
+      f()
+    } else if window_switching.v {
+      if !sync {
+        after_frame_app(fn() { in_tree_wired(t, f) })
+      }
+    } else {
+      in_window(wid, f)
+    }
+    // (no window's: the tree being built here, at once; one closing, let go of by its window, or one of another window
+    // being built, dropped)
+    None =>
+    if !window_switching.v && t.alive() > 0 && building_tree.v == Some((t.phys_id(), current_window_inst_id())) {
+      f()
+    }
+  }
 }
 
 ///|
@@ -1104,10 +1166,10 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   t.held_under_by(fn() { g().old_modal_stack() })
   // (a press held on an old view a modal layer now keeps from input: called off then)
   t.on_modals(fn() {
-    in_window(tree_wid, fn() { view_modals_told() })
+    in_tree_wired(t, fn() { view_modals_told() })
   })
   t.on_look_set(Some(fn() {
-    in_window(tree_wid, fn() {
+    in_tree_wired(t, fn() {
       // (a look baked into a list drawn otherwise now: that list and its rows painted anew, folded_node_looks_woke)
       folded_node_looks_woke(t)
       h_frame_owed()
@@ -1120,16 +1182,20 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
   t.on_target(fn(picked, found, x, y) { view_retarget(t, picked, found, x, y) })
   t.on_through(view_through)
   // (a column of the tree's gliding on by itself, let go: said to move till its end, as an old view's list's fling is)
+  // (told from another window's frame or event (a scroll said by code there): moved in this window, its movers and
+  // clock, never the one in place's)
   t.on_glides(
     fn(column, ends) {
-      let who = match tree_glide_movers.get(column) {
-        Some((m, _)) => m
-        Option::None => Mover::new()
-      }
-      tree_glide_movers.set(column, (who, ends))
-      g().moving(who, ({ let lit_1 : TreeGlide = TreeGlide::{ ends: ends, }; lit_1 }).as_moving(), what="a list's fling, the tree's")
+      in_tree_wired(t, fn() {
+        let who = match tree_glide_movers.get(column) {
+          Some((m, _)) => m
+          Option::None => Mover::new()
+        }
+        tree_glide_movers.set(column, (who, ends))
+        g().moving(who, ({ let lit_1 : TreeGlide = TreeGlide::{ ends: ends, }; lit_1 }).as_moving(), what="a list's fling, the tree's")
+      })
     },
-    fn(column) { tree_glide_movers.remove(column) },
+    fn(column) { in_tree_wired(t, fn() { tree_glide_movers.remove(column) }) },
   )
   // (a page's list of it moving as an old view's list does here, on the device's pixels)
   t.lists_feel(fn() {
@@ -1163,36 +1229,30 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
     }
   })
   // (the focus on one of its nodes let go of at a cause: none's from then, on either side)
-  t.on_focus_lost(view_focus_lost)
+  t.on_focus_lost(fn(n) { in_tree_wired(t, fn() { view_focus_lost(n) }) })
   // (what its rows leave out or lay out again told: the focus on an old view's field in it let go of then, and given
   // back as it is laid out again, as the tree's own is: view_outs_told)
-  t.on_outs(fn() { view_outs_told(t) })
+  t.on_outs(fn() { in_tree_wired(t, fn() { view_outs_told(t) }) })
   // (a column of it moving what it scrolls by its offset alone: moved by its header as the next frame comes, nothing
   // painted for it (frame_watch.pion's list_looks); painted anew where the last paint drew it in the window's terms)
-  t.on_offset(view_offset_moved)
+  t.on_offset(fn(at) { in_tree_wired(t, fn() { view_offset_moved(at) }) })
   // (a node asking for the focus (View::ask_focus): the old frame's focus moved there, the tree told back as of any
   // move: one focus on either side; on a touch pointer-down on a non-editor control with visible=false, keep focus
   // and the soft keyboard in the currently focused editor to match Ctx::focus_on_press's field_keeps)
   t.on_focus_asked(fn(id, visible) {
-    if signals::untracked(fn() { t.can_focus(id) }) {
-      let c = g()
-      let target = tree_said_id(id)
-      let focus_is_editor = c.editors.contains(c.focus) ||
-      (match tree_said_ids.get(c.focus) {
-        Some(fid) => tree_fields.contains(fid) || tree_doc_surfaces.contains(fid)
-        Option::None => false
-      })
-      let target_is_editor = c.editors.contains(target) || tree_fields.contains(id) || tree_doc_surfaces.contains(id)
-      let field_keeps = view_pointer_down.v && !visible && pointing() is Pointing::Finger && focus_is_editor && !target_is_editor
-      if !field_keeps {
-        c.focus_moved(target, visible=visible)
-      }
-    }
+    in_tree_wired(t, fn() { view_focus_asked(t, id, visible) }, sync=true)
   })
   view_app.v = Some(t)
   // (a layer of the tree's giving the focus as it opens, given back as it goes: either side's, as the old frame's
   // layers do)
-  t.on_layers_focus(fn(gone, opened) { view_layers_focus(t, gone, opened) })
+  let wire_epoch = ui_ctx_epoch.v
+  let wire_inst = current_window_inst_id()
+  t.on_layers_focus(fn(gone, opened) { in_tree_wired(t, fn() { view_layers_focus(t, gone, opened) }) })
+  // (the focus a layer gives as it is first told may close the window it is wiring (window_close_here), its tree let go
+  // of: nothing more of it wired, never put back in place)
+  if t.alive() == 0 || ui_ctx_epoch.v != wire_epoch || current_window_inst_id() != wire_inst {
+    return
+  }
   // (a node's pointer's shape said anew: shown at once where the pointer shows it, no frame for it)
   t.on_cursor(fn() { view_cursor_said(tree_wid) })
   t.on_due(fn() {
@@ -11969,7 +12029,7 @@ fn view_frame_end(c : Ctx, tree_clock~ : Bool, tree_cycle~ : Bool) -> Unit {
     c.motion_left = true
   }
   // (a wait drawn by the clock: its frames as an old view's cycle has them, Ctx::cycle)
-  if tree_cycle && app_visible() {
+  if tree_cycle && window_visible_here() {
     c.cycling = true
     c.cycling_by_clock = true
   }
@@ -13718,9 +13778,23 @@ fn focus_press_node(tree : view::Tree, focus : Int, code : Int, mods : Int) -> O
 pub fn key_reaches_node(v : view::View, code : Int, mods : Int, in_field? : Bool) -> Bool {
   let in_field = in_field.unwrap_or(false)
 
-  if !app_focused() || !v.takes_input() {
+  // (the window `v`'s tree is drawn in: in front, its focus, its fields and catchers, whichever window is in place as
+  // it is asked (a keymap of another window's, a shared change re-running this window's closure))
+  let wid = match window_of_tree(v.tree) {
+    Some(w) => w
+    Option::None => current_window_id()
+  }
+  if !window_focused_of(wid) || !v.takes_input() {
     return false
   }
+  let reaches = signals::ref_new(false)
+  in_tree_window(v.tree, fn() { reaches.v = key_reaches_node_here(v, code, mods, in_field) })
+  reaches.v
+}
+
+///|
+/// key_reaches_node's, in the window `v`'s tree is drawn in.
+fn key_reaches_node_here(v : view::View, code : Int, mods : Int, in_field : Bool) -> Bool {
   hand.focus_id.get()
   let c = g()
   let focus = c.focus_allowed()

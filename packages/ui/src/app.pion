@@ -293,16 +293,109 @@ fn event_afters_run_passes(passes_used : Int) -> Int {
 ///|
 /// Run at the end of the next frame drawn (or the one being drawn now): never at once, nor at the end of an outside
 /// event between frames (after_frame's), so what it does is of something a frame has drawn.
+/// As the window it was told as (reactive_window_id: a shared change told in another window's frame re-running this
+/// window's closure), at the end of that window's next frame drawn: dropped once that window has closed, never run at
+/// another window's frame's end.
 pub fn after_drawn_frame(f : () -> Unit) -> Unit {
-  drawn_frame_afters.v.push(f)
+  let target = reactive_window_id()
+  let target_inst = reactive_window_inst_id()
+  let told = drawn_frame_afters_told.v
+  drawn_frame_afters_told.v = told + 1
+  if target == window_now.now && (target_inst == 0 || target_inst == current_window_inst_id()) {
+    drawn_frame_afters.v.push((target_inst, told, f))
+  } else if target_inst == 0 || window_inst_is_live_or_closing(target_inst) {
+    drawn_frame_afters_beside.push((target, target_inst, told, f))
+  }
+}
+
+///|
+/// What after_drawn_frame was told for the window in place from another one, into its own queue; what was told for a
+/// window instance closed since, let go.
+fn drawn_frame_afters_take_beside() -> Unit {
+  if drawn_frame_afters_beside.is_empty() {
+    return
+  }
+  let now = window_now.now
+  let inst_now = current_window_inst_id()
+  let keep : Array[(Int, Int, Int, () -> Unit)] = []
+  let taken : Array[(Int, Int, () -> Unit)] = []
+  for item in drawn_frame_afters_beside {
+    let (wid, inst, told, f) = item
+    if wid == now && (inst == 0 || inst == inst_now) {
+      taken.push((inst, told, f))
+    } else if inst == 0 || window_inst_is_live_or_closing(inst) {
+      keep.push(item)
+    }
+  }
+  drawn_frame_afters_beside.clear()
+  for item in keep { drawn_frame_afters_beside.push(item) }
+  if taken.is_empty() {
+    return
+  }
+  // (both in the order they were told, the window's own and those told from beside it as one)
+  let own = drawn_frame_afters.v
+  let merged : Array[(Int, Int, () -> Unit)] = []
+  let mut i = 0
+  let mut j = 0
+  while i < own.length() || j < taken.length() {
+    if j >= taken.length() || (i < own.length() && own[i].1 <= taken[j].1) {
+      merged.push(own[i])
+      i += 1
+    } else {
+      merged.push(taken[j])
+      j += 1
+    }
+  }
+  drawn_frame_afters.v = merged
+}
+
+///|
+/// What after_drawn_frame was told for window instance `inst` let go of as it closes (evict_window_instance): nothing
+/// held for a window no frame of which will come.
+fn drawn_frame_afters_forget(inst : Int) -> Unit {
+  if inst == 0 || drawn_frame_afters_beside.is_empty() {
+    return
+  }
+  let keep : Array[(Int, Int, Int, () -> Unit)] = []
+  for item in drawn_frame_afters_beside {
+    if item.1 != inst {
+      keep.push(item)
+    }
+  }
+  drawn_frame_afters_beside.clear()
+  for item in keep { drawn_frame_afters_beside.push(item) }
+}
+
+///|
+/// Whether window instance `inst` an after_drawn_frame was told for is open still (0: none said; the first's by its
+/// run, as window_inst_is_live_or_closing has it): one closing, its close asked in the frame, is not.
+fn drawn_after_inst_live(inst : Int) -> Bool {
+  if inst <= 0 {
+    return inst == 0 || window_inst_is_live_or_closing(inst)
+  }
+  for k in window_live_gen.keys() {
+    match window_live_gen.get(k) {
+      Some(g) if g == inst => return true
+      _ => ()
+    }
+  }
+  false
 }
 
 ///|
 fn drawn_frame_afters_run() -> Unit {
+  drawn_frame_afters_take_beside()
   while !drawn_frame_afters.v.is_empty() {
     let pending = drawn_frame_afters.v
     drawn_frame_afters.v = []
-    for f in pending { f() }
+    for item in pending {
+      let (inst, _, f) = item
+      // (one before it closed its window: the rest told for that window run no more)
+      if drawn_after_inst_live(inst) {
+        f()
+      }
+    }
+    drawn_frame_afters_take_beside()
   }
 }
 
@@ -329,6 +422,13 @@ fn frame_afters_run_passes(passes_used : Int) -> Int {
 fn frame_afters_run() -> Unit {
   frame_afters_run_passes(0) |> ignore
   event_afters_run_passes(0) |> ignore
+}
+
+///|
+/// Whether a frame is being drawn now, of the window in place or of another one it is in place in (as_window in a
+/// frame): what is told then waits for its end, as what is told in the window's own frame does.
+fn frame_drawing_any() -> Bool {
+  frames_drawing.v > 0 || in_frame.v || frame_running.v
 }
 
 ///|
@@ -380,6 +480,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   // frame's, not the last's, h_event_time)
   view_logic_at.v = h_now()
   frame_running.v = true
+  frames_drawing.v += 1
   timers_late_trace()
   frame_moment.v = t
   frame_serial.v += 1
@@ -566,7 +667,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
   !c.motion_read &&
   !tree_clock &&
   !tree_gliding(c.clock) &&
-  (c.cycling || (tree_cycle && app_visible()))
+  (c.cycling || (tree_cycle && window_visible_here()))
   if frame_unseen.v {
     // (nothing handed to the host; the groups let go of as it was built, told: what the host and what compares frames
     // hold of them goes now, not when the window is shown)
@@ -812,6 +913,7 @@ fn on_frame_body(w : Double, h : Double, scale : Double, t : Double) -> Unit {
     }
   }
   frame_running.v = false
+  frames_drawing.v -= 1
   in_frame.v = false
   frame_moment.v = -1.0
   frame_built.v = false

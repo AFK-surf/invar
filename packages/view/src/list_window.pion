@@ -10771,7 +10771,7 @@ fn View::scrolls_window_ids(self : View, s : Scroll, keys : () -> Array[Int], ma
       match (reused, make_reused) {
         (Some(kind_of), Some(make_by)) if kind_of(k) is Some(kind) => {
           let mine : signals::Ref[Option[(View, signals::Signal[Int])]] = signals::ref_new(Option::None)
-          let stop = slot.tree.structured(shows, fn(on) {
+          let stop = slot.tree.structured(in_window=true, shows, fn(on) {
             guard slot.alive() else { return }
             match (on, mine.v) {
               (true, None) => {

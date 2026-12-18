@@ -649,6 +649,8 @@ pub fn web_host() -> hostapi::Host {
     mb_web_window_set_title(wid, str_data_ptr(title), title.length().to_int64())
   }
   h.window_inset = fn() -> Bool { mb_web_window_inset() != 0 }
+  // (no window buttons of the system's in a page: nothing to move, whichever window)
+  h.window_buttons_down_for = fn(_wid : Int, _by : Double, _ms : Double) -> Unit { () }
   h.full_screen = fn() -> Bool { mb_web_full_screen() != 0 }
   h.set_full_screen = fn(on : Bool) -> Unit { mb_web_set_full_screen(if on { 1 } else { 0 }) }
   h.set_dark = fn(dark : Bool) -> Unit { mb_web_set_dark(if dark { 1 } else { 0 }) }

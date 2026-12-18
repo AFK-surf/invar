@@ -131,7 +131,7 @@ let split_key_home : Int = 8
 
 let split_key_end : Int = 9
 
-let toasters : signals::Ref[Option[collections::OrderedMap[String, ToasterTimes]]] = signals::ref_new(None)
+let toasters : signals::Ref[Option[collections::OrderedMap[String, Array[ToasterTimes]]]] = signals::ref_new(None)
 
 pub let tooltip_close : String = "tooltip.close"
 
@@ -153,6 +153,9 @@ pub let tooltip_skip_ms : Double = 300.0
 pub let tooltip_lifted_ms : Double = 1500.0
 
 let tip_slot : signals::Ref[Option[TipSlot]] = signals::ref_new(None)
+
+// (each tree's own tooltip slot, by its phys_id: tip_claim_in, tip_owns_in)
+let tip_slots_of : collections::OrderedMap[Int, TipSlot] = collections::ordered_map_new()
 
 let typeahead_key_char : Int = 1000
 

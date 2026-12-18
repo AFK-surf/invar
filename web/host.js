@@ -15947,11 +15947,31 @@ void main() {
     return [e.clientX - rectLeft, e.clientY - rectTop];
   }
 
-  // a pointer event, with its own time (performance.now's clock) while the app handles it
+  // The window an event came in (the page's, or one opened beside it), as its view says, else its target's document's.
+  function evWin(e) {
+    if (e && e.view) return e.view;
+    const doc = e && e.target && e.target.ownerDocument;
+    return (doc && doc.defaultView) || null;
+  }
+
+  // An event's time `t`, on the clock of the window it came in (`src`: its performance.now's), on the page's own clock
+  // (H.now's, a frame's tickSlot's): a window opened beside the page has a timeOrigin of its own, later than the page's,
+  // and its events' times would read as before the page's frames by that much.
+  function evClock(t, src) {
+    if (!src || src === window || !src.performance) return t;
+    const from = src.performance.timeOrigin;
+    const to = performance.timeOrigin;
+    if (!Number.isFinite(from) || !Number.isFinite(to)) return t;
+    return t + (from - to);
+  }
+
+  // a pointer event, with its own time (on the page's performance.now clock, whichever window it came in: evClock)
+  // while the app handles it; `src`, the window it came in (its coalesced samples' own, their event's)
   let evT = -1;
-  function ptr(kind, e, button, fallbackTs) {
+  function ptr(kind, e, button, fallbackTs, src) {
     const [x, y] = pos(e);
-    evT = e.timeStamp > 0 ? e.timeStamp : (fallbackTs !== undefined ? fallbackTs : e.timeStamp);
+    const t = e.timeStamp > 0 ? e.timeStamp : (fallbackTs !== undefined ? fallbackTs : e.timeStamp);
+    evT = t > 0 ? evClock(t, src !== undefined ? src : evWin(e)) : t;
     try { cb.pointer(kind, x, y, button); } finally { evT = -1; }
   }
 
@@ -16013,7 +16033,7 @@ void main() {
           if (list && list.length > 0) {
             // 14 records a move with more samples to come. Only the last (11) settles layout.
             for (let i = 0; i < list.length; i++) {
-              ptr(i + 1 < list.length ? 14 : 11, list[i], e.pointerId, e.timeStamp);
+              ptr(i + 1 < list.length ? 14 : 11, list[i], e.pointerId, e.timeStamp, evWin(e));
             }
           } else {
             ptr(11, e, e.pointerId);

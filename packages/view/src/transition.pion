@@ -32,14 +32,30 @@ import "signals"
 /// move only for a cause (View::transitions_only) makes its way there, as anywhere else. `within`: only in that node.
 pub fn transition(f : () -> Unit, within? : View) -> Unit {
   transition_run(match within {
-    Some(v) => v.at
-    Option::None => -1
+    Some(v) => TransitionScope::{ tree: v.tree.phys_id, at: v.at, gen: v.gen }
+    Option::None => transition_all
   }, f)
 }
 
 ///|
-/// `transition`'s work, the node it is within by its index (-1: none said): one body for every caller.
-fn transition_run(scope_at : Int, f : () -> Unit) -> Unit {
+/// The node a transition was said within: its tree (phys_id), its index and its making there (a transition within one
+/// window's node is not within the node of the same index of another window's tree, nor of one made there since); `at`
+/// -1 (transition_all): none said, all of every tree.
+
+#derive(Eq)
+val struct TransitionScope {
+  tree : Int
+  at : Int
+  gen : Int
+}
+
+///|
+/// No node said (`transition` with no `within`): all of every tree.
+let transition_all : TransitionScope = TransitionScope::{ tree: -1, at: -1, gen: 0 }
+
+///|
+/// `transition`'s work, the node it is within (transition_all: none said): one body for every caller.
+fn transition_run(scope_at : TransitionScope, f : () -> Unit) -> Unit {
   if transition_depth.v == 0 {
     match active_event_tree.v {
       Some(t) if t.batch_owed_at >= 0.0 => {
@@ -60,7 +76,7 @@ fn transition_run(scope_at : Int, f : () -> Unit) -> Unit {
       i = i - 1
     }
     if i >= 0 {
-      let rest : Array[Int] = []
+      let rest : Array[TransitionScope] = []
       for j, s in held {
         if j != i {
           rest.push(s)
@@ -151,12 +167,22 @@ fn Tree::transitions_only_at(self : Tree, at : Int) -> Bool {
 
 ///|
 // Perf-87 index-loop transition scope check without closure allocation
-fn Tree::transition_within(self : Tree, at : Int, s : Int) -> Bool {
+fn Tree::transition_within(self : Tree, at : Int, sc : TransitionScope) -> Bool {
+  let s = sc.at
+  // (none said, transition_all: all of every tree; a node of no tree's (one gone, said within as it was: at -1 of a
+  // tree), nothing)
   if s < 0 {
-    return true
+    return sc.tree < 0
+  }
+  // (another tree's node, or one of that index made again since: not this one)
+  if sc.tree != self.phys_id {
+    return false
   }
   let nodes = self.nodes
   let len = nodes.length()
+  if s >= len || nodes[s].gen() != sc.gen {
+    return false
+  }
   let mut i = at
   let mut steps = 0
   while i >= 0 && i < len && steps < 256 {
@@ -226,7 +252,7 @@ pub fn View::transition_gate(self : View) -> Bool {
 /// a write now keeps, to be done in them as it is next run (Tree::structured_by), whenever that is.
 /// None told: the one empty_transition_scopes, nothing made (what reads it only asks whether it is empty or joins it
 /// to what it keeps, never adds to it).
-fn transition_marked() -> Array[Int] {
+fn transition_marked() -> Array[TransitionScope] {
   if transition_depth.v > 0 {
     collections::arr_concat(transition_scopes, transition_held.v)
   } else if transition_held.v.length() > 0 {
@@ -238,12 +264,12 @@ fn transition_marked() -> Array[Int] {
 
 ///|
 /// No transition told (transition_marked's, as none is): one, shared, never added to nor changed. Read only.
-let empty_transition_scopes : Array[Int] = []
+let empty_transition_scopes : Array[TransitionScope] = []
 
 ///|
 /// `f` done within the transitions `scopes` (kept as what it reads was marked: transition_marked), as when they were
 /// told; none, as it is.
-fn transition_again(scopes : Array[Int], f : () -> Unit) -> Unit {
+fn transition_again(scopes : Array[TransitionScope], f : () -> Unit) -> Unit {
   if scopes.is_empty() {
     f()
     return

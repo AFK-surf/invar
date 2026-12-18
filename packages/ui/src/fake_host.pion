@@ -3682,6 +3682,21 @@ fn FakeHost::set_full_screen(self : FakeHost, on : Bool) -> Unit {
 /// The window's buttons moved lower: kept (Tester::window_buttons_down).
 fn FakeHost::window_buttons_down(self : FakeHost, by : Double, ms : Double) -> Unit {
   self.buttons_down = (by, ms)
+  self.buttons_down_by.set(self.window_at, (by, ms))
+}
+
+///|
+/// Window `wid`'s buttons moved lower, by its id: kept as its (Tester::window_buttons_down_of), and as the window's
+/// where it is the one input and reads go to.
+fn FakeHost::window_buttons_down_for(self : FakeHost, wid : Int, by : Double, ms : Double) -> Unit {
+  // (none that is not a window of the run: never opened, or closed, as window_front_id has it)
+  if wid < 0 || (wid > 0 && (wid > self.window_ids || self.window_ids_closed.contains(wid))) {
+    return
+  }
+  self.buttons_down_by.set(wid, (by, ms))
+  if wid == self.window_at {
+    self.buttons_down = (by, ms)
+  }
 }
 
 ///|
@@ -4953,7 +4968,8 @@ fn FakeHost::lines_on_pixels(_ : FakeHost) -> Bool {
 /// tells it as it is posted (MB_OUTSIDE_POSTED), not as the next frame begins. What is posted at one moment is told as
 /// one, in the order posted, as a device's host takes all that came by the time it is told (messages_between).
 fn posted_tell() -> Unit {
-  if in_frame.v || frame_running.v {
+  // (in a frame of any window, whichever is in place: Tester::in_window in one draws none of its own)
+  if frame_drawing_any() {
     return
   }
   if fake_posted.length() > 0 {
@@ -5061,7 +5077,7 @@ fn fake_due_next(now : Double) -> Double {
 /// The fake host's clock on to each of its moments (FakeHost::due) up to `t`, what is due at each done there, before the
 /// clock goes on.
 fn fake_dues_to(f : FakeHost, t : Double) -> Unit {
-  while !in_frame.v && !frame_running.v && fake_dues.length() > 0 && fake_dues[0].0 <= t + 1.0e-9 {
+  while !frame_drawing_any() && fake_dues.length() > 0 && fake_dues[0].0 <= t + 1.0e-9 {
     if fake_dues[0].0 > f.time {
       f.time = fake_dues[0].0
     }
@@ -5255,6 +5271,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.full_screen = fn() { self.full_screen() }
   h.set_full_screen = fn(a0) { self.set_full_screen(a0) }
   h.window_buttons_down = fn(a0, a1) { self.window_buttons_down(a0, a1) }
+  h.window_buttons_down_for = fn(a0, a1, a2) { self.window_buttons_down_for(a0, a1, a2) }
   h.window_corner = fn() { self.window_corner() }
   h.window_corner_at = Some(fn(a0) { self.window_corner_at(a0) })
   h.display_corner_at = Some(fn(a0) { self.display_corner_at(a0) })

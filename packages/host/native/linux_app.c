@@ -5011,6 +5011,7 @@ void mb_host_set_full_screen(int32_t on) {
 
 // The app's own top row draws Linux's buttons (window_keys_own): nothing of the system's to move.
 void mb_host_window_buttons_down(double by, double ms) { (void)by; (void)ms; }
+void mb_host_window_buttons_down_for(int32_t wid, double by, double ms) { (void)wid; (void)by; (void)ms; }
 
 // How round the system draws the window's corners (@hostapi.window_corner): its content's are square under the title
 // bar.

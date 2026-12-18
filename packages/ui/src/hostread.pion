@@ -325,6 +325,14 @@ pub fn window_inset() -> Bool {
 }
 
 ///|
+/// Window `wid`'s buttons in its top row moved to `by` lower than centred on its first 44, over `ms` on a Move's way
+/// (@hostapi.window_buttons_down_for): said by the window's id, never of whichever window is in place as it is told (a
+/// shared change told in another window's frame). Nothing where the window has no such buttons.
+pub fn window_buttons_down_for(wid : Int, by : Double, ms : Double) -> Unit {
+  hostapi::window_buttons_down_for(wid, by, ms)
+}
+
+///|
 /// Whether the window's buttons in the app's top row are the system's, at its left (macOS: the app leaves them their
 /// room there).
 pub fn window_keys_left() -> Bool {
@@ -486,6 +494,12 @@ pub fn Tester::set_utc_offset(self : Tester, minutes : Int) -> Unit {
 /// many ms (@hostapi.window_buttons_down).
 pub fn Tester::window_buttons_down(self : Tester) -> (Double, Double) {
   self.fake.buttons_down
+}
+
+///|
+/// The same of window `wid` of the run (0 the first), by its id ((0, 0): never moved).
+pub fn Tester::window_buttons_down_of(self : Tester, wid : Int) -> (Double, Double) {
+  self.fake.buttons_down_by.get(wid).unwrap_or((0.0, 0.0))
 }
 
 ///|

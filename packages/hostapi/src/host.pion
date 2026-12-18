@@ -20,6 +20,7 @@ pub struct Host {
   pub mut window_setup : (Double, Double, Double, Double, Bool) -> Unit
   pub mut window_inset : () -> Bool
   pub mut window_buttons_down : (Double, Double) -> Unit
+  pub mut window_buttons_down_for : (Int, Double, Double) -> Unit
   pub mut window_hold : () -> Unit
   pub mut window_show : () -> Unit
   pub mut full_screen : () -> Bool
@@ -444,6 +445,7 @@ pub fn Host::noop() -> Host {
     window_setup: fn(_, _, _, _, _) { () },
     window_inset: local_false,
     window_buttons_down: fn(_, _) { () },
+    window_buttons_down_for: fn(_, _, _) { () },
     window_hold: local_unit,
     window_show: local_unit,
     full_screen: local_false,
@@ -1240,6 +1242,13 @@ pub fn window_inset() -> Bool {
 /// has no such buttons there.
 pub fn window_buttons_down(by : Double, ms : Double) -> Unit {
   (current.v.window_buttons_down)(by, ms)
+}
+
+///|
+/// window_buttons_down of window `wid` of the run (0 the first), said by its id whichever window is in place as it is
+/// told (a change told in another window's frame): nothing where there is no window `wid` or no such buttons.
+pub fn window_buttons_down_for(wid : Int, by : Double, ms : Double) -> Unit {
+  (current.v.window_buttons_down_for)(wid, by, ms)
 }
 
 ///|

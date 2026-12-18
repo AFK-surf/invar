@@ -1525,7 +1525,8 @@ fn messages_arrive() -> Unit {
 fn messages_between() -> Unit {
   // (posted between frames, it is a segment of its own: the window tree's meter opened for it unless one is already, as
   // the host's event it comes in opens it (view_event_said); its taking timed as messages arriving)
-  let between = !in_frame.v && !frame_running.v
+  // (a frame of any window being drawn, whichever is in place: not between frames, frame_drawing_any)
+  let between = !frame_drawing_any()
   let metered = if between && event_depth.v == 0 { frame_meter_open() } else { None }
   // (timed only where it is metered: off, no clock is read)
   let timed = between && fw_on.v
@@ -1561,7 +1562,7 @@ fn messages_on_host_stopped() -> Unit {
 ///|
 fn messages_between_now() -> Unit {
   // (while a frame runs or a between-frame pass is active: defer without jumping ahead of FIFO)
-  if in_frame.v || frame_running.v {
+  if frame_drawing_any() {
     if frame_budget_enabled() || messages_snap_ordinary.v {
       messages_unseen_posted.v = true
     }
@@ -1578,7 +1579,7 @@ fn messages_between_now() -> Unit {
   while true {
     messages_between_again.v = false
     messages_between_step()
-    if !messages_between_again.v || app_awake() || in_frame.v || frame_running.v {
+    if !messages_between_again.v || app_awake() || frame_drawing_any() {
       break
     }
   }

@@ -798,7 +798,7 @@ pub fn Tree::subtree_list_flat_flags(self : Tree, id : NodeId) -> Int {
   let root = self.nodes[id.at]
   if root.out() || root.draw_flag(node_spare_hidden) { return 0 }
   let candidates = self.perf.list_flat_nodes
-  let cuts = clip_outs_kept()
+  let cuts = clip_outs
   if candidates.is_empty() && cuts.is_empty() { return 0 }
 
   // The paint order elides slots and can reparent flights. Follow its holders
@@ -836,7 +836,10 @@ pub fn Tree::subtree_list_flat_flags(self : Tree, id : NodeId) -> Int {
       let slot = j
       j += 1
       if !cuts.slot_live(slot) { continue }
-      let cid = cuts.slot_key(slot)
+      let ck = cuts.slot_key(slot)
+      // (another tree's cutout: not this one's, whatever its node id)
+      if ck.tree != self.phys_id { continue }
+      let cid = ck.id
       let (_, _, w, h, _) = cuts.slot_val(slot)
       if !(w > 0.0 && h > 0.0) || !self.alive_id(cid) || !self.paint_map_has(cid.at, paint_map_clip_out) { continue }
       (cid.at, 2)
@@ -869,7 +872,7 @@ pub fn Tree::subtree_list_flat_flags(self : Tree, id : NodeId) -> Int {
 fn Tree::scan_list_flat_flags(self : Tree, id : NodeId) -> Int {
   let at = id.at
   let nodes = self.nodes
-  let cuts = !clip_outs_kept().is_empty()
+  let cuts = !clip_outs.is_empty()
   let mut flags = 0
   if !self.order_due && at < self.order_of.length() {
     let o = self.order_of[at]
@@ -3037,19 +3040,19 @@ pub fn View::clip_out(
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    if clip_outs.contains(id) {
-      clip_outs.remove(id)
+    if clip_outs.contains(side_key(tree, id)) {
+      clip_outs.remove(side_key(tree, id))
       tree.paint_map_clear(id.at, paint_map_clip_out)
     }
   })
   self.bind(loc=loc, .ClipOut, cutout, .Paint, fn(tree, at, c) {
     match c {
       Some(v) => {
-        clip_outs.set(id, v)
+        clip_outs.set(side_key(tree, id), v)
         tree.paint_map_set(at, paint_map_clip_out)
       }
       Option::None => {
-        clip_outs.remove(id)
+        clip_outs.remove(side_key(tree, id))
         tree.paint_map_clear(at, paint_map_clip_out)
       }
     }
@@ -3058,8 +3061,8 @@ pub fn View::clip_out(
 }
 
 ///|
-/// The `View::clip_out` side table for per-window state swapping (`ui/window_kept`).
-pub fn clip_outs_kept() -> collections::OrderedMap[NodeId, (Double, Double, Double, Double, Double)] {
+/// The `View::clip_out` side table of every tree, for whether any cutout is kept.
+pub fn clip_outs_kept() -> collections::OrderedMap[SideKey, (Double, Double, Double, Double, Double)] {
   clip_outs
 }
 
@@ -3069,7 +3072,7 @@ pub fn Tree::clip_out_of(self : Tree, id : NodeId) -> Option[(Double, Double, Do
   if clip_outs.is_empty() || !self.paint_map_has(id.at, paint_map_clip_out) || !self.alive_id(id) {
     return Option::None
   }
-  clip_outs.get(id)
+  clip_outs.get(side_key(self, id))
 }
 
 ///|

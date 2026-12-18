@@ -51,27 +51,29 @@ test "transition_marked: none told, the one shared empty answer, never added to;
   debug_assert(a.is_empty() && b.is_empty(), "none told: empty")
   debug_assert(physical_equal(a, empty_transition_scopes) && physical_equal(a, b), "the one shared empty answer")
   // (within a transition told now: its scope and what is held, made anew each time)
-  let seen : Array[Array[Int]] = []
+  let seen : Array[Array[TransitionScope]] = []
   let t = Tree::new(fn(root : View) { root.width(Is(Some(100.0))).height(Is(Some(100.0))) }, time=fn() { 0.0 })
   t.frame(100.0, 100.0, now=0.0)
   let root = t.root()
   transition(fn() { seen.push(transition_marked()) }, within=root)
   debug_assert(seen.length() == 1 && !seen[0].is_empty(), "within a transition: told (\{seen.length()})")
   for sc in seen[0] {
-    debug_assert(sc == root.at, "within a transition: its scope alone (\{seen.length()})")
+    debug_assert(sc.at == root.at && sc.tree == t.phys_id && sc.gen == root.gen, "within a transition: its scope alone (\{seen.length()})")
   }
   debug_assert(!physical_equal(seen[0], empty_transition_scopes), "made anew, not the shared one")
   // (held past it: a copy of what is held, never the held array itself)
   let was = transition_held.v
-  transition_held.v = [5, 7]
+  let s5 = TransitionScope::{ tree: t.phys_id, at: 5, gen: 0 }
+  let s7 = TransitionScope::{ tree: t.phys_id, at: 7, gen: 0 }
+  transition_held.v = [s5, s7]
   let held = transition_marked()
-  debug_assert(held == [5, 7] && !physical_equal(held, transition_held.v), "held: a copy (\{vhz_ints(held)})")
-  held.push(9)
-  debug_assert(transition_held.v == [5, 7], "what it gave changed, what is held not")
+  debug_assert(held == [s5, s7] && !physical_equal(held, transition_held.v), "held: a copy (\{held.length()})")
+  held.push(transition_all)
+  debug_assert(transition_held.v == [s5, s7], "what it gave changed, what is held not")
   transition_held.v = was
   // (what reads it joins it to what it keeps: the shared one left empty)
-  let kept = collections::arr_concat([1, 2], transition_marked())
-  debug_assert(kept == [1, 2], "joined to nothing: as it was")
+  let kept = collections::arr_concat([s5, s7], transition_marked())
+  debug_assert(kept == [s5, s7], "joined to nothing: as it was")
   debug_assert(empty_transition_scopes.is_empty() && transition_marked().is_empty(), "the shared one still empty")
   t.dispose()
 }

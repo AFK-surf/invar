@@ -4287,6 +4287,7 @@ int32_t mb_host_window_inset(void) { return 0; }
 int32_t mb_host_full_screen(void) { return 0; }
 void mb_host_set_full_screen(int32_t on) { (void)on; }
 void mb_host_window_buttons_down(double by, double ms) { (void)by; (void)ms; }
+void mb_host_window_buttons_down_for(int32_t wid, double by, double ms) { (void)wid; (void)by; (void)ms; }
 void mb_host_window_drag(void) {}
 int32_t mb_host_start_file_drag(const uint8_t *paths_nul, int32_t paths_len, int32_t count,
                                 const uint8_t *icon_png, int32_t icon_len) {

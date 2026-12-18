@@ -103,8 +103,8 @@ test "perf91: paint_map side-map bits track edge_dashed, notch, shadow_outside, 
   v91_bits_clear(tree, tid.at, "unmounted")
   v91_check(!tree.has_notch_at(tid.at), "unmounted has_notch_at must be false")
   v91_check(tree.magnifies_of(tid) is None, "unmounted magnifies_of must be None")
-  v91_check(!dashed_edges.contains(tid), "unmounted dashed_edges entry must be gone")
-  v91_check(!magnifiers.contains(tid), "unmounted magnifiers entry must be gone")
+  v91_check(!dashed_edges.contains(side_key(tree, tid)), "unmounted dashed_edges entry must be gone")
+  v91_check(!magnifiers.contains(side_key(tree, tid)), "unmounted magnifiers entry must be gone")
   tree.dispose()
 }
 

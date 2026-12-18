@@ -931,6 +931,7 @@ static double now_ms(void) {
   X(slot_pinning, 95) \
   X(partial_redraw, 32) \
   X(adaptive_polarity, 148) \
+  X(ad_rb_windows, 1) \
   X(atlas_pages, 33) \
   X(tab_wide_dispersion, 68) \
   X(content_lens, 6) \
@@ -1072,6 +1073,33 @@ static int seg_leave(int id) {
 }
 
 #define SEG(name) SEG_AT(SEG_##name)
+
+// (ad_rb_windows: what gl_ad_conv_beside was told, a host's keeper of the windows not in place)
+static int beside_told, beside_wid, beside_slot;
+static uint64_t beside_gen, beside_serial;
+static void test_ad_conv_beside(int wid, uint64_t gen, int slot, uint64_t serial) {
+  beside_told++;
+  beside_wid = wid, beside_gen = gen, beside_slot = slot, beside_serial = serial;
+}
+
+// One adaptive read back made in a frame of window `wid` (instance `gen`), as of frame `serial`: slot 3 settled (its
+// state the same before and after its update), slot 5 still easing, both tracked.
+static void test_ad_rb_put(int i, int wid, uint64_t gen, uint64_t serial) {
+  uint8_t px[MB_ADAPTIVE_MAX * 4 * 2];
+  memset(px, 0, sizeof px);
+  uint8_t *prev = px, *next = px + MB_ADAPTIVE_MAX * 4;
+  prev[3 * 4 + 0] = next[3 * 4 + 0] = 10, prev[3 * 4 + 1] = next[3 * 4 + 1] = 20, prev[3 * 4 + 2] = next[3 * 4 + 2] = 30;
+  prev[5 * 4 + 0] = 1, next[5 * 4 + 0] = 9;
+  glBindBuffer(GL_PIXEL_PACK_BUFFER, ad_rb[i].pbo);
+  glBufferSubData(GL_PIXEL_PACK_BUFFER, 0, sizeof px, px);
+  glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+  ad_rb[i].fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+  ad_rb[i].mask = (1u << 3) | (1u << 5);
+  ad_rb[i].serial = serial;
+  ad_rb[i].wid = wid;
+  ad_rb[i].gen = gen;
+  glFinish();
+}
 // a segment by its id: one block run as consecutive segments, one each (a loop over SEG_x + i)
 #define SEG_AT(id) for (int seg_id_ = (id), seg_on_ = seg_enter(seg_id_); seg_on_; seg_on_ = seg_leave(seg_id_))
 
@@ -6011,6 +6039,79 @@ int main(int argc, char **argv) {
     glDeleteFramebuffers(1, &canvas_fb);
     glDeleteTextures(1, &canvas_tex);
     canvas_lost();
+  }
+  // Two windows' adaptive glass in one context (a host of several windows: linux_render.c's RenderWin): a read back of
+  // one window's frame, polled in another's, never said of the slot of the same number there, but told the keeper of
+  // the window it was made in; one of a window let go since (another instance of its number) not said of this one;
+  // each window's settled slots and bare words' state its own as they are swapped (gl_win_glass_take / put); ad_forget
+  // lets go of the window in place's read backs alone.
+  SEG(ad_rb_windows) {
+    gl_adaptive_reset();
+    ad_rb_poll_late = 0;
+    ensure_ad_tex();
+    CHECK(ad_rb[0].pbo != 0 && ad_rb[1].pbo != 0 && ad_rb[2].pbo != 0);
+    gl_ad_conv_beside = test_ad_conv_beside;
+    beside_told = 0;
+    // read back in window 1's frame, polled in window 2's: told window 1's keeper, not slot 3 of window 2
+    gl_win_id = 2, gl_win_gen = 22;
+    test_ad_rb_put(0, 1, 11, 40);
+    ad_poll_readbacks();
+    CHECK(ad_conv_serial[3] == 0 && ad_conv_serial[5] == 0);
+    CHECK(beside_told == 1 && beside_wid == 1 && beside_gen == 11 && beside_slot == 3 && beside_serial == 40);
+    CHECK(ad_rb[0].fence == NULL && ad_rb[0].mask == 0);
+    // read back in window 2's own frame: its slot 3 settled as of it, nothing told beside
+    beside_told = 0;
+    test_ad_rb_put(1, 2, 22, 41);
+    ad_poll_readbacks();
+    CHECK(ad_conv_serial[3] == 41 && ad_conv_serial[5] == 0 && beside_told == 0);
+    // an earlier instance of window 2 (closed, its number given again): not this one's slots
+    ad_conv_serial[3] = 0;
+    test_ad_rb_put(2, 2, 21, 42);
+    ad_poll_readbacks();
+    CHECK(ad_conv_serial[3] == 0 && beside_told == 1 && beside_gen == 21);
+    // none to keep another window's: dropped, the fence let go all the same
+    gl_ad_conv_beside = NULL;
+    beside_told = 0;
+    test_ad_rb_put(0, 1, 11, 43);
+    ad_poll_readbacks();
+    CHECK(ad_conv_serial[3] == 0 && beside_told == 0 && ad_rb[0].fence == NULL);
+    // ad_forget: the window in place's read back let go of, another window's still waited for
+    test_ad_rb_put(0, 1, 11, 44);
+    test_ad_rb_put(1, 2, 22, 45);
+    ad_forget();
+    CHECK(ad_rb[0].mask != 0 && ad_rb[1].mask == 0);
+    gl_ad_conv_beside = test_ad_conv_beside;
+    beside_told = 0;
+    ad_poll_readbacks();
+    CHECK(beside_told == 1 && beside_serial == 44 && ad_conv_serial[3] == 0);
+    // each window's settled slots and bare words' state its own as one window or another is in place
+    gl_win_glass a, b;
+    memset(&b, 0, sizeof b);
+    ad_conv_serial[2] = 9;
+    veil_slots[0].who = 7.0f;
+    veil_cur = 1;
+    veil_tex[0] = 901, veil_tex[1] = 902, veil_fb[0] = 903, veil_fb[1] = 904;
+    __atomic_store_n(&veil_settling, 1, __ATOMIC_RELEASE);
+    gl_win_glass_take(&a);
+    gl_win_glass_put(&b);
+    CHECK(ad_conv_serial[2] == 0 && veil_slots[0].who == 0.0f && veil_cur == 0 && veil_tex[0] == 0 && veil_fb[1] == 0);
+    CHECK(veil_settling_now() == 0);
+    gl_win_glass_put(&a);
+    CHECK(ad_conv_serial[2] == 9 && veil_slots[0].who == 7.0f && veil_cur == 1 && veil_tex[1] == 902 &&
+          veil_fb[0] == 903 && veil_settling_now() == 1);
+    // (the made-up names never reach GL)
+    veil_tex[0] = veil_tex[1] = veil_fb[0] = veil_fb[1] = 0;
+    veil_cur = 0;
+    gl_win_id = 0, gl_win_gen = 0;
+    gl_ad_conv_beside = NULL;
+    gl_adaptive_reset();
+    for (int i = 0; i < MB_AD_RB_N; i++) {
+      if (ad_rb[i].fence) glDeleteSync(ad_rb[i].fence);
+      ad_rb[i].fence = NULL;
+      ad_rb[i].mask = 0;
+      ad_rb[i].wid = 0;
+      ad_rb[i].gen = 0;
+    }
   }
   // Atlas pages: a page added keeps page 0's texels, a glyph whose v is a page down is drawn from page 1, and a page
   // given back leaves page 0 as it was.

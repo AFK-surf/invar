@@ -531,9 +531,57 @@ test "after_frame_app across a Tester made anew inside the old one's frame" {
   debug_assert(old_ran.v == 0, "the old one's dropped, ran \{old_ran.v}")
   debug_assert(new_ran.v == 1, "the new one's ran once, ran \{new_ran.v}")
   debug_assert(frame_depth.v == 0, "no frame under way, frame_depth \{frame_depth.v}")
+  debug_assert(frames_drawing.v == 0, "no frame being drawn, frames_drawing \{frames_drawing.v}")
   fresh[0].frame()
   debug_assert(new_ran.v == 1 && frame_depth.v == 0, "still once, frame_depth \{frame_depth.v}")
+  debug_assert(frames_drawing.v == 0, "none being drawn after, frames_drawing \{frames_drawing.v}")
   fresh[0].dispose()
+}
+
+// A Tester made anew inside the old one's frame: the frames being drawn counted as they really are, so a message posted
+// to a window beside the new one's first, in its next frame, still waits for that frame's end.
+test "frames_drawing across a Tester made anew inside the old one's frame" {
+  let made = signals::ref_new(false)
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let fresh : Array[Tester] = []
+  let armed = signals::ref_new(false)
+  let hook = on_before_frame(fn() {
+    if armed.v && !made.v {
+      made.v = true
+      after_drawn_frame(fn() {
+        let t2 = Tester::tree(fn(_root : view::View) { () }, windows_beside=true)
+        t2.frame()
+        fresh.push(t2)
+      })
+    }
+  })
+  t.frame()
+  armed.v = true
+  on_frame(400.0, 300.0, 2.0, t.fake.time + 16.0)
+  remove_before_frame(hook)
+  debug_assert(fresh.length() == 1, "the new Tester made")
+  debug_assert(frames_drawing.v == 0, "no frame being drawn, frames_drawing \{frames_drawing.v}")
+  let t2 = fresh[0]
+  let seen : Array[String] = []
+  on_message("fd_msg", fn(j, _) { seen.push(j) })
+  let sec = mwi_two(t2, fn(_root : view::View) { () })
+  let drawing = signals::ref_new(false)
+  let inside = signals::ref_new(-1)
+  mwi_in_first_frame(t2, fn() {
+    t2.post("fd_msg", "a")
+    as_window(sec, fn() {
+      drawing.v = frame_drawing_any()
+      on_outside(outside_posted, 0, 0)
+    })
+    inside.v = seen.length()
+  })
+  debug_assert(drawing.v, "the new one's frame seen being drawn from the window beside it")
+  debug_assert(inside.v == 0, "none taken inside its frame: \{inside.v}")
+  debug_assert(frames_drawing.v == 0, "none being drawn after, frames_drawing \{frames_drawing.v}")
+  t2.frame()
+  t2.frame()
+  debug_assert(seen == ["a"], "taken once it is over: \{seen.join(",")}")
+  t2.dispose()
 }
 
 test "window_close_deferred from a beside tree's idle teardown" {

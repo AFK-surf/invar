@@ -48,7 +48,8 @@ test "reacts unwrapped: f done inside the window hook, owned by its node's scope
     })
   })
   t.frame(100.0, 100.0, now=0.0)
-  ruw_check(ruw_join(log) == "hook>,f0,<hook", "at start: \{ruw_join(log)}")
+  // (the show's branch made in the hook too, as a structure's of no node is: View::reacts' inside it)
+  ruw_check(ruw_join(log) == "hook>,hook>,f0,<hook,<hook", "at start: \{ruw_join(log)}")
   ruw_check(runs.v == 1, "its effect made: \{runs.v}")
   log.clear()
   n.set(1)
@@ -139,9 +140,15 @@ test "reacts unwrapped: invoke_then checks the node's gen, holds its answer, bar
   // (another gen at its index: in the hook, but not done, as View::owning does for a node let go)
   st_of(c.at, c.gen + 1).invoke_then(then, 3)
   ruw_check(ruw_join(got) == "1:false,2:true" && hook_runs.v == 3, "another gen: \{ruw_join(got)}")
-  // (no node: done bare, no hook)
+  // (no node, a prop's: done bare, no hook)
   st_of(-1, 0).invoke_then(then, 4)
   ruw_check(ruw_join(got) == "1:false,2:true,4:false" && hook_runs.v == 3, "bare: \{ruw_join(got)}")
+  // (no node, a structure's (View::pick's, show's, each's): no node's scope, in the hook all the same, the window its
+  // tree is drawn in)
+  let st5 = st_of(-1, 0)
+  st5.set_flag(structured_in_window, true)
+  st5.invoke_then(then, 5)
+  ruw_check(ruw_join(got) == "1:false,2:true,4:false,5:false" && hook_runs.v == 4, "a structure's: \{ruw_join(got)}")
   window_action_hook.v = hook_was
   t.dispose()
 }

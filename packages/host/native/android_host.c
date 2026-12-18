@@ -3567,6 +3567,7 @@ int32_t mb_host_window_inset(void) { return 0; }
 int32_t mb_host_full_screen(void) { return 0; }
 void mb_host_set_full_screen(int32_t on) { (void)on; }
 void mb_host_window_buttons_down(double by, double ms) { (void)by; (void)ms; }
+void mb_host_window_buttons_down_for(int32_t wid, double by, double ms) { (void)wid; (void)by; (void)ms; }
 // How round the window's corners are (@hostapi.window_corner): the app fills the screen, whose own corners (40 and
 // more) are rounder than anything by them could follow within the corner rule's ranges: said as none.
 double mb_host_window_corner(void) { return 0; }

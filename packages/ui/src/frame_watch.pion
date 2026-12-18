@@ -804,7 +804,7 @@ fn node_looks_apply(c : Ctx, tree_override? : view::Tree, apply_wakes~ : Bool = 
             } else {
               looks_own.node_full = true
             }
-          } else if next_at < look_by_input() && app_visible() {
+          } else if next_at < look_by_input() && window_visible_here() {
             c.wake_at_time(next_at, later=true)
           }
           Option::None => ()
@@ -871,7 +871,7 @@ fn node_looks_apply(c : Ctx, tree_override? : view::Tree, apply_wakes~ : Bool = 
 /// (@view.Tree::resident_read): its next step is the looks' to ask for, a frame of its looks alone's too.
 fn view_resident_read() -> Bool {
   match view_app.v {
-    Some(tree) => tree.resident_read() && app_visible()
+    Some(tree) => tree.resident_read() && window_visible_here()
     Option::None => false
   }
 }

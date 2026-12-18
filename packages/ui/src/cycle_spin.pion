@@ -30,7 +30,7 @@ let spin_most_side : Double = 256.0
 /// Whether this frame's spinners may be handed to the compositor at all.
 fn spin_looks_able() -> Bool {
   // (a window drawn zoomed: its points not the host's, which the layers are placed in)
-  !shooting.v && dr.mode != mode_hits && !inst_owners.on && window_zoom_drawn.v == 1.0 && app_visible() &&
+  !shooting.v && dr.mode != mode_hits && !inst_owners.on && window_zoom_drawn.v == 1.0 && window_visible_here() &&
   hostapi::spin_layers_able()
 }
 

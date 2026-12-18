@@ -185,6 +185,7 @@ fn unregister_window_instance_cleanup(inst_id : Int, slot_id : Int) -> Unit {
 }
 
 fn evict_window_instance(inst_id : Int) -> Unit {
+  drawn_frame_afters_forget(inst_id)
   match window_instance_cleanups.get(inst_id) {
     Some(m) => {
       window_instance_cleanups.remove(inst_id)
@@ -556,32 +557,61 @@ fn build_secondary_tree_here(
     failed = true
   } else {
     let tree = view_build_tree(builder)
-    if ui_ctx_epoch.v != open_epoch {
-      let saved_open_slot = window_opening_saved_slot.get(open_gen)
-      window_opening_saved_slot.remove(open_gen)
-      dispose_detached_tree(wid, open_gen, tree, saved_open_slot)
-      failed = true
-    } else if closed_during_open.v || !window_gen_is(wid, open_gen) {
-      let prev_disp = disposing_window_instance.v
-      disposing_window_instance.v = Some((wid, open_gen))
-      disposing_window_detached[open_gen] = window_host_detached.v
-      tree.dispose()
-      if ui_ctx_epoch.v == open_epoch {
-        dispose_secondary_window_runtime()
+    // (the window closed, opened again under its number or the run reset as it was built, wired or told of its doc
+    // surfaces (a focus given as it is wired closing it, say): its tree let go of once, here where window_close_here has
+    // not already, and this opening failed)
+    let opening_off = fn() -> Bool {
+      if ui_ctx_epoch.v != open_epoch {
+        let saved_open_slot = window_opening_saved_slot.get(open_gen)
+        window_opening_saved_slot.remove(open_gen)
+        if tree.alive() > 0 {
+          dispose_detached_tree(wid, open_gen, tree, saved_open_slot)
+        }
+        true
+      } else if closed_during_open.v || !window_gen_is(wid, open_gen) {
+        if tree.alive() > 0 {
+          if window_trees.get(wid) is Some(w) && physical_equal(w, tree) {
+            window_tree_unregister_wid(wid)
+          }
+          let prev_disp = disposing_window_instance.v
+          disposing_window_instance.v = Some((wid, open_gen))
+          disposing_window_detached[open_gen] = window_host_detached.v
+          tree.dispose()
+          if view_app.v is Some(a) && physical_equal(a, tree) {
+            view_app.v = None
+          }
+          if ui_ctx_epoch.v == open_epoch {
+            dispose_secondary_window_runtime()
+          }
+          disposing_window_instance.v = prev_disp
+          disposing_window_detached.remove(open_gen)
+          disposing_window_slots.remove(open_gen)
+        }
+        true
+      } else {
+        false
       }
-      disposing_window_instance.v = prev_disp
-      disposing_window_detached.remove(open_gen)
-      disposing_window_slots.remove(open_gen)
+    }
+    if opening_off() {
       failed = true
     } else {
-      view_wire_tree(tree, wid)
+      // (the window's before it is wired, as the first window's is: what wiring it tells is found in it)
       window_tree_register(wid, tree)
-      doc_surface_hook_asked_told()
-      g_view.v = (match window_tree_around.v {
-        Some(f) => f
-        Option::None => old_frame
-      })
-      old_around.v = window_tree_around.v is Some(_)
+      view_wire_tree(tree, wid)
+      if opening_off() {
+        failed = true
+      } else {
+        doc_surface_hook_asked_told()
+        if opening_off() {
+          failed = true
+        } else {
+          g_view.v = (match window_tree_around.v {
+            Some(f) => f
+            Option::None => old_frame
+          })
+          old_around.v = window_tree_around.v is Some(_)
+        }
+      }
     }
   }
   match window_opening_closed.get(wid) {
@@ -732,10 +762,13 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
             collections::ordered_map_let_go(window_slots, wid)
           }
           run_window_restores(restore_list)
+          // (what was marked dirty of its layers while another window was in place, its now: as window_put_in)
+          drain_window_dirty_tids(wid)
           glyphs_moved_since()
         }
         None => {
           fresh_all_window_slots()
+          clear_window_dirty_tids(wid)
         }
       }
       window_switching.v = false
@@ -793,12 +826,14 @@ pub fn in_window(wid : Int, body : () -> Unit) -> Unit {
           Some(restore_list) => {
             collections::ordered_map_let_go(window_slots, prev)
             run_window_restores(restore_list)
+            drain_window_dirty_tids(prev)
             glyphs_moved_since()
           }
           None => ()
         }
       } else {
         run_window_restores(prev_saved)
+        drain_window_dirty_tids(prev)
         glyphs_moved_since()
       }
     })
@@ -1197,6 +1232,15 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   if live_gen > 0 && !window_is_building(wid, live_gen) {
     evict_window_instance(live_gen)
   }
+  // (what is kept of it by its id or its tree's beside every window's: a key held down in it, its tips told, its key-up
+  // hooks, its perspective layers marked dirty while another window was in place; as window_gone lets go of them)
+  match tree_opt {
+    Some(t) => key_down_target_by_tree.remove(t.phys_id())
+    None => ()
+  }
+  tips_told_forget(wid)
+  window_key_up_by_win.remove(wid)
+  clear_window_dirty_tids(wid)
   snapshot_clear_window(wid)
   clipboard_cancel_image_writes_for_window(wid)
   idle_window_closed(wid)

@@ -73,6 +73,29 @@ impl collections::MapKey for NodeId {
 }
 
 ///|
+/// A node of one tree (its phys_id) in a table kept beside every tree (View::edge_dashed's, View::gradient's and the
+/// like): one tree's node ids are not another's.
+
+#derive(Eq)
+pub val struct SideKey {
+  tree : Int
+  id : NodeId
+}
+
+fn side_key(tree : Tree, id : NodeId) -> SideKey {
+  SideKey::{ tree: tree.phys_id, id: id }
+}
+
+impl collections::MapKey for SideKey {
+  fn key_hash(self : SideKey) -> Int {
+    collections::hash_int2(self.tree, self.id.hash())
+  }
+  fn key_eq(self : SideKey, other : SideKey) -> Bool {
+    self == other
+  }
+}
+
+///|
 /// What a node is drawn as, kept by the node: its ground (0: none), the ink and look of its words (the words themselves
 /// its node's: Node::words), how opaque, and how far it is drawn off where it is laid out (what it holds drawn off with
 /// it).
@@ -932,7 +955,7 @@ pub struct Bound {
   priv mut flags : Int
   priv mut told_at : Double
   priv mut answered_at : Double
-  priv mut moved : Array[Int]
+  priv mut moved : Array[TransitionScope]
   // (`signals::Watch::none()` before it is made and once let go: no Option boxed per binding)
   priv mut watch : signals::Watch
   priv mut run : () -> Unit
@@ -4169,7 +4192,7 @@ fn Tree::bound_run_preflight(self : Tree, b : Bound, w : signals::Watch) -> Bool
 }
 
 ///|
-fn bound_push_scopes(scopes : Array[Int]) -> Unit {
+fn bound_push_scopes(scopes : Array[TransitionScope]) -> Unit {
   if !scopes.is_empty() {
     for s in scopes {
       transition_scopes.push(s)
@@ -4179,7 +4202,7 @@ fn bound_push_scopes(scopes : Array[Int]) -> Unit {
 }
 
 ///|
-fn bound_pop_scopes(scopes : Array[Int]) -> Unit {
+fn bound_pop_scopes(scopes : Array[TransitionScope]) -> Unit {
   if !scopes.is_empty() {
     transition_depth.v -= 1
     for _ in scopes {
@@ -4307,10 +4330,10 @@ struct StructuredState {
   mut read : () -> Int
   mut then : (Int) -> Unit
   mut watch : signals::Watch
-  mut moved : Array[Int]
+  mut moved : Array[TransitionScope]
   // low half: last (what `read` came out as last); high half: react_gen
   mut last_gen : Int64
-  // low half: flags (bit 0 live, bit 1 has_last, bit 2 queued, bit 3 draws); high half: react_at
+  // low half: flags (bit 0 live, bit 1 has_last, bit 2 queued, bit 3 draws, bit 4 in_window); high half: react_at
   mut flags_at : Int64
 }
 
@@ -4321,6 +4344,10 @@ let structured_has_last : Int = 2
 let structured_queued : Int = 4
 
 let structured_draws : Int = 8
+
+// (a structure of the tree's own (what shows, which is picked, which rows: View::show, pick, each): what it makes made
+// in the window its tree is drawn in, a change told in another window's frame or with another window in place)
+let structured_in_window : Int = 16
 
 /// What a stopped structure reads and does in place of its own (nothing of what it was given held once stopped).
 fn structured_read_none() -> Int {
@@ -4377,7 +4404,13 @@ fn StructuredState::react_gen(self : StructuredState) -> Int {
 fn StructuredState::invoke_then(self : StructuredState, then : (Int) -> Unit, v : Int) -> Unit {
   let at = self.react_at()
   if at < 0 {
-    then(v)
+    // (a structure's (structured_in_window): in the window its tree is drawn in, as View::reacts' below, a change told
+    // in another window's frame making what it makes in its own, not in the one it was told in; a prop's, bare)
+    if (self.flags() & structured_in_window) != 0 {
+      run_in_window_action_hook(fn() { then(v) })
+    } else {
+      then(v)
+    }
     return
   }
   // (each closure capturing `self` for its tree and node, not each of them: as small as the wrapper's were)
@@ -4404,6 +4437,7 @@ fn Tree::structured[T : Eq](
   draws? : Bool,
   react_at~ : Int = -1,
   react_gen~ : Int = 0,
+  in_window~ : Bool = false,
 ) -> () -> Unit {
   let at_start = at_start.unwrap_or(true)
   let draws = draws.unwrap_or(true)
@@ -4426,7 +4460,7 @@ fn Tree::structured[T : Eq](
   }, fn(_) {
     guard cell.last is Some(v) else { return }
     then(v)
-  }, at_start=at_start, draws=draws, react_at=react_at, react_gen=react_gen)
+  }, at_start=at_start, draws=draws, react_at=react_at, react_gen=react_gen, in_window=in_window)
 }
 
 ///|
@@ -4560,6 +4594,7 @@ fn Tree::structured_by(
   draws~ : Bool,
   react_at~ : Int = -1,
   react_gen~ : Int = 0,
+  in_window~ : Bool = false,
 ) -> () -> Unit {
   let st : StructuredState = StructuredState::{
     tree: self,
@@ -4568,7 +4603,7 @@ fn Tree::structured_by(
     watch: signals::Watch::none(),
     moved: empty_transition_scopes,
     last_gen: pack_i32_pair(0, react_gen),
-    flags_at: pack_i32_pair(structured_live | (if draws { structured_draws } else { 0 }), react_at),
+    flags_at: pack_i32_pair(structured_live | (if draws { structured_draws } else { 0 }) | (if in_window { structured_in_window } else { 0 }), react_at),
   }
   // bind structured_by watch & callbacks inside owner tree room scope
   let room_at_make = current_tree_room_ref.v
@@ -5807,7 +5842,7 @@ fn Tree::bind_apply_enter(self : Tree, b : Bound) -> Int64 {
 ///|
 /// A binding's set ended (Tree::bind_apply_enter's or Tree::bind_static_enter's `saves`): as it was before, the cause
 /// `was`, the room `prev_room`, its transitions' `scopes` let go of; the change ended.
-fn Tree::bind_apply_leave(self : Tree, saves : Int64, was : Double, prev_room : Option[signals::Signal[(Double, Double)]], scopes : Array[Int]) -> Unit {
+fn Tree::bind_apply_leave(self : Tree, saves : Int64, was : Double, prev_room : Option[signals::Signal[(Double, Double)]], scopes : Array[TransitionScope]) -> Unit {
   let kept = unpack_hi(saves)
   signals::pop_untracked(unpack_lo(saves))
   self.bound_by_clock = (kept & 1) != 0
@@ -7598,17 +7633,17 @@ pub fn View::edge_dashed(self : View, into on : Live[Bool], loc~ : String = "") 
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    if dashed_edges.contains(id) {
-      dashed_edges.remove(id)
+    if dashed_edges.contains(side_key(tree, id)) {
+      dashed_edges.remove(side_key(tree, id))
       tree.paint_map_clear(id.at, paint_map_edge_dashed)
     }
   })
   self.bind(loc=loc, .EdgeDashed, on, .Paint, fn(tree, at, on) {
     if on {
-      dashed_edges.set(id, true)
+      dashed_edges.set(side_key(tree, id), true)
       tree.paint_map_set(at, paint_map_edge_dashed)
     } else {
-      dashed_edges.remove(id)
+      dashed_edges.remove(side_key(tree, id))
       tree.paint_map_clear(at, paint_map_edge_dashed)
     }
   })
@@ -7617,14 +7652,8 @@ pub fn View::edge_dashed(self : View, into on : Live[Bool], loc~ : String = "") 
 
 ///|
 /// The nodes whose edge is drawn as dashes (View::edge_dashed), kept beside the tree, not in a node's look, the
-/// window's own (ui's window_kept: one window's node ids are not another's): only a few nodes ever say it.
+/// keyed by the tree and the node (SideKey: one window's node ids are not another's): only a few nodes ever say it.
 // moved to 00_init_order.pion: dashed_edges
-
-///|
-/// What ui keeps of each window's of the nodes whose edge is dashed (its window_kept), as one window or another comes in.
-pub fn dashed_edges_kept() -> collections::OrderedMap[NodeId, Bool] {
-  dashed_edges
-}
 
 ///|
 /// Whether node `id`'s edge is drawn as dashes (View::edge_dashed).
@@ -7632,7 +7661,7 @@ pub fn Tree::edge_dashed_of(self : Tree, id : NodeId) -> Bool {
   !dashed_edges.is_empty() &&
   self.paint_map_has(id.at, paint_map_edge_dashed) &&
   self.alive_id(id) &&
-  dashed_edges.get(id).unwrap_or(false)
+  dashed_edges.get(side_key(self, id)).unwrap_or(false)
 }
 
 ///|
@@ -7645,17 +7674,17 @@ pub fn View::notch(self : View, into notch : Live[(Double, Double, Double)], loc
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    if notches.contains(id) {
-      notches.remove(id)
+    if notches.contains(side_key(tree, id)) {
+      notches.remove(side_key(tree, id))
       tree.paint_map_clear(id.at, paint_map_notch)
     }
   })
   self.bind(loc=loc, .Notch, notch, .Paint, fn(tree, at, n) {
     if n.1 > 0.0 {
-      notches.set(id, n)
+      notches.set(side_key(tree, id), n)
       tree.paint_map_set(at, paint_map_notch)
     } else {
-      notches.remove(id)
+      notches.remove(side_key(tree, id))
       tree.paint_map_clear(at, paint_map_notch)
     }
   })
@@ -7670,17 +7699,17 @@ pub fn View::shadow_outside(self : View, into out : Live[Bool], loc~ : String = 
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    if shadows_out.contains(id) {
-      shadows_out.remove(id)
+    if shadows_out.contains(side_key(tree, id)) {
+      shadows_out.remove(side_key(tree, id))
       tree.paint_map_clear(id.at, paint_map_shadow_out)
     }
   })
   self.bind(loc=loc, .ShadowOut, out, .Paint, fn(tree, at, o) {
     if o {
-      shadows_out.set(id, true)
+      shadows_out.set(side_key(tree, id), true)
       tree.paint_map_set(at, paint_map_shadow_out)
     } else {
-      shadows_out.remove(id)
+      shadows_out.remove(side_key(tree, id))
       tree.paint_map_clear(at, paint_map_shadow_out)
     }
   })
@@ -7695,19 +7724,19 @@ pub fn View::cut_across(self : View, into across : Live[Option[(Double, Double)]
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    if cuts_across.contains(id) {
-      cuts_across.remove(id)
+    if cuts_across.contains(side_key(tree, id)) {
+      cuts_across.remove(side_key(tree, id))
       tree.paint_map_clear(id.at, paint_map_cut_across)
     }
   })
   self.bind(loc=loc, .CutAcross, across, .Paint, fn(tree, at, a) {
     match a {
       Some(a) => {
-        cuts_across.set(id, a)
+        cuts_across.set(side_key(tree, id), a)
         tree.paint_map_set(at, paint_map_cut_across)
       }
       Option::None => {
-        cuts_across.remove(id)
+        cuts_across.remove(side_key(tree, id))
         tree.paint_map_clear(at, paint_map_cut_across)
       }
     }
@@ -7725,19 +7754,19 @@ pub fn View::magnifies(self : View, into m : Live[Option[(Double, Double, Double
   let id = self.id()
   let tree = self.tree
   self.owns(fn() {
-    if magnifiers.contains(id) {
-      magnifiers.remove(id)
+    if magnifiers.contains(side_key(tree, id)) {
+      magnifiers.remove(side_key(tree, id))
       tree.paint_map_clear(id.at, paint_map_magnifies)
     }
   })
   self.bind(loc=loc, .Magnifies, m, .Paint, fn(tree, at, m) {
     match m {
       Some(m) => {
-        magnifiers.set(id, m)
+        magnifiers.set(side_key(tree, id), m)
         tree.paint_map_set(at, paint_map_magnifies)
       }
       Option::None => {
-        magnifiers.remove(id)
+        magnifiers.remove(side_key(tree, id))
         tree.paint_map_clear(at, paint_map_magnifies)
       }
     }
@@ -7748,7 +7777,7 @@ pub fn View::magnifies(self : View, into m : Live[Option[(Double, Double, Double
 ///|
 /// The nodes cut by a notch (View::notch), cast a shadow outside alone (View::shadow_outside), cut across
 /// (View::cut_across) and magnifying (View::magnifies), kept beside the tree as dashed edges are (only a few nodes ever
-/// say them), each the window's own (ui's window_kept).
+/// say them), keyed by the tree and the node (SideKey).
 // moved to 00_init_order.pion: notches
 
 ///|
@@ -7761,23 +7790,8 @@ pub fn View::magnifies(self : View, into m : Live[Option[(Double, Double, Double
 // moved to 00_init_order.pion: magnifiers
 
 ///|
-/// What ui keeps of each window's of those (its window_kept), as one window or another comes in.
-pub fn notches_kept() -> collections::OrderedMap[NodeId, (Double, Double, Double)] {
-  notches
-}
-
-///|
-pub fn shadows_out_kept() -> collections::OrderedMap[NodeId, Bool] {
-  shadows_out
-}
-
-///|
-pub fn cuts_across_kept() -> collections::OrderedMap[NodeId, (Double, Double)] {
-  cuts_across
-}
-
-///|
-pub fn magnifiers_kept() -> collections::OrderedMap[NodeId, (Double, Double, Double)] {
+/// The magnifiers of every tree (View::magnifies), for whether any is kept.
+pub fn magnifiers_kept() -> collections::OrderedMap[SideKey, (Double, Double, Double)] {
   magnifiers
 }
 
@@ -7797,7 +7811,7 @@ pub fn Tree::notch_of(self : Tree, id : NodeId) -> (Double, Double, Double) {
   if notches.is_empty() || !self.paint_map_has(id.at, paint_map_notch) || !self.alive_id(id) {
     return no_notch
   }
-  notches.get(id).unwrap_or(no_notch)
+  notches.get(side_key(self, id)).unwrap_or(no_notch)
 }
 
 ///|
@@ -7806,7 +7820,7 @@ pub fn Tree::shadow_outside_of(self : Tree, id : NodeId) -> Bool {
   !shadows_out.is_empty() &&
   self.paint_map_has(id.at, paint_map_shadow_out) &&
   self.alive_id(id) &&
-  shadows_out.get(id).unwrap_or(false)
+  shadows_out.get(side_key(self, id)).unwrap_or(false)
 }
 
 ///|
@@ -7815,7 +7829,7 @@ pub fn Tree::cut_across_of(self : Tree, id : NodeId) -> Option[(Double, Double)]
   if cuts_across.is_empty() || !self.paint_map_has(id.at, paint_map_cut_across) || !self.alive_id(id) {
     return Option::None
   }
-  cuts_across.get(id)
+  cuts_across.get(side_key(self, id))
 }
 
 ///|
@@ -7824,7 +7838,7 @@ pub fn Tree::magnifies_of(self : Tree, id : NodeId) -> Option[(Double, Double, D
   if magnifiers.is_empty() || !self.paint_map_has(id.at, paint_map_magnifies) || !self.alive_id(id) {
     return Option::None
   }
-  magnifiers.get(id)
+  magnifiers.get(side_key(self, id))
 }
 
 ///|
@@ -14944,7 +14958,7 @@ pub fn View::show(self : View, when : () -> Bool, then : (View) -> Unit, leave? 
   let gone : signals::Ref[Option[View]] = signals::ref_new(Option::None)
   // (made with what holds it: there at once)
   let first = signals::ref_new(true)
-  let stop = slot.tree.structured(when, fn(on) {
+  let stop = slot.tree.structured(in_window=true, when, fn(on) {
     guard slot.alive() else { return }
     match (on, had.v) {
       (true, None) => {
@@ -15170,7 +15184,7 @@ fn View::pick_by(self : View, which : () -> Picked, at_once : Bool, along_row : 
       Option::None => false
     }
   }
-  let stop = slot.tree.structured(which, fn(k) {
+  let stop = slot.tree.structured(in_window=true, which, fn(k) {
     guard slot.alive() else { return }
     // (on its way out: back as what it showed is asked again; else what it shows now waits for that way's end)
     match going.v {
@@ -15626,10 +15640,10 @@ fn View::each_by[T : Eq, K : collections::Hash + Eq + collections::MapKey](self 
     cur_all.v = prev
   }
   let stop = match kept_hooks {
-    Option::None => slot.tree.structured(items, change)
+    Option::None => slot.tree.structured(in_window=true, items, change)
     // (what is kept read where the items are: a change of it is a change of them)
     Some((keys_of, set_keys)) =>
-    slot.tree.structured(fn() { (items(), keys_of()) }, fn(both) {
+    slot.tree.structured(in_window=true, fn() { (items(), keys_of()) }, fn(both) {
       set_keys(both.1)
       change(both.0)
     })
@@ -15895,7 +15909,7 @@ pub fn View::each_of[T](self : View, items : () -> Array[T], row : (View, T) -> 
   // (the rows leaving: one whose object comes back as it leaves is the same row, come back)
   let gone_rows : Array[(T, View)] = []
   let tree = st.slot.tree
-  let stop = tree.structured(fn() { TheseItems::{ _0: items() } }, fn(all) {
+  let stop = tree.structured(in_window=true, fn() { TheseItems::{ _0: items() } }, fn(all) {
     tree.holding_boxes_enter()
     each_of_change(st, all._0, rows, gone_rows, row, loc)
     tree.holding_boxes_leave()
@@ -25167,6 +25181,7 @@ pub fn View::at_moment_active(self : View, when : Double, f : () -> Unit, later?
   let by = loc.to_string()
   let owner = self.id()
   let finished = signals::ref_new(false)
+  let captured_ctx = signals::capture_reactive_context()
   let cur_live : signals::Ref[Option[(signals::Ref[Bool], signals::Ref[Bool])]] = signals::ref_new(Option::None)
   let unkeep : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let unhook : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
@@ -25217,7 +25232,17 @@ pub fn View::at_moment_active(self : View, when : Double, f : () -> Unit, later?
       let uh = unhook.v
       unhook.v = fn() { }
       uh()
-      f()
+      // (as View::at_moment: in the window it was asked in, whichever window's frame came to its moment)
+      match captured_ctx {
+        Some(enter) => {
+          let leave = enter()
+          run_in_window_action_hook(f)
+          if !physical_equal(leave, signals::reactive_context_noop_leave) {
+            leave()
+          }
+        }
+        None => run_in_window_action_hook(f)
+      }
     }
     let at = dmax(when, tree.cause_now())
     let (at2, after) = tree.once_at_late(when, at)

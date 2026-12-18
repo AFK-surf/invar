@@ -49,7 +49,16 @@ let bench : Bench = Bench::{
 
 let frame_afters : signals::Ref[Array[(Int, Int, () -> Unit)]] = signals::ref_new([])
 
-let drawn_frame_afters : signals::Ref[Array[() -> Unit]] = signals::ref_new([])
+// (each with the window instance it was told as and its place among all told: after_drawn_frame)
+let drawn_frame_afters : signals::Ref[Array[(Int, Int, () -> Unit)]] = signals::ref_new([])
+
+// invar-process-global: what after_drawn_frame was told for a window other than the one in place (a shared change told
+// in one window's frame re-running another's closure), each with that window's id and instance: taken into that
+// window's own drawn_frame_afters by its next frame drawn, dropped once that instance has closed (app.pion)
+let drawn_frame_afters_beside : Array[(Int, Int, Int, () -> Unit)] = []
+
+// invar-process-global: how many after_drawn_frame were told in all, every window's: the order each runs in
+let drawn_frame_afters_told : signals::Ref[Int] = signals::ref_new(0)
 
 // What after_frame was told in an event between frames, each with the window it was told as (its id, the instance's
 // generation): one for all windows, as event_depth is, so the event's end runs it whichever window that was
@@ -360,7 +369,8 @@ pub let double_click_slop : Double = view::double_press_slop
 
 pub let tap_indication_ms : Double = 100.0
 
-// invar-process-global: process-wide shared runtime state
+// (whether the window in place is drawing its frame: the window's own, window_kept; whether a frame of any window is
+// under way is frame_depth's)
 let in_frame : signals::Ref[Bool] = signals::ref_new(false)
 
 pub let same_moment_ms : Double = 1.0e-6
@@ -3594,9 +3604,19 @@ let view_input_to : signals::Ref[Int] = signals::ref_new(-3)
 let event_depth : signals::Ref[Int] = signals::ref_new(0)
 
 // invar-process-global: how many frames are under way (app.pion on_frame), from their start to their afters' end,
-// whichever window is in place in them (frame_running and in_frame are a window's, in_frame cleared before the frame's
-// stats are told): what is left in one for all windows (event_afters) waits for its end.
+// whichever window is in place in them (frame_running and in_frame are a window's, window_kept, in_frame cleared before
+// the frame's stats are told): what is left in one for all windows (event_afters) waits for its end.
 let frame_depth : signals::Ref[Int] = signals::ref_new(0)
+
+// invar-process-global: the tree view_build_tree is building now and the window instance it is built in ((phys_id,
+// current_window_inst_id)), the one before put back as it is done: what a tree no window holds yet tells is done at once
+// only while it is this one (in_tree_wired); one let go of by its window, closing but not yet disposed, never
+let building_tree : signals::Ref[Option[(Int, Int)]] = signals::ref_new(None)
+
+// invar-process-global: how many windows' frames are being drawn now (on_frame_body, from frame_running set to its
+// clearing), whichever window is in place: what is told while one is (a window beside it in place in its frame) waits
+// for it (frame_drawing_any); its afters, as its tail runs, not
+let frames_drawing : signals::Ref[Int] = signals::ref_new(0)
 
 // invar-process-global: what after_frame_app was told in a frame or an event, each with the app it was told in
 // (ui_ctx_epoch): run as the first window once the outermost frame or event is over (app.pion app_afters_run), a queue

@@ -1546,6 +1546,7 @@ pub fn FakeHost::new(width~ : Double = 800.0, height~ : Double = 600.0, scale~ :
     inset: false,
     full: false,
     buttons_down: (0.0, 0.0),
+    buttons_down_by: collections::ordered_map_new(),
     window_corner: 0.0,
     window_corners: Option::None,
     display_corners: Option::None,

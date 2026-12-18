@@ -350,6 +350,46 @@ fn TipSlot::new() -> TipSlot {
 /// headless knows no ui.
 pub fn tip_slot_reset() -> Unit {
   tip_slot.v = None
+  tip_slots_of.clear()
+}
+
+///|
+/// Tree `tree`'s own tooltip slot (a window's: what is claimed in one window's tree leaves another's tip shown), made
+/// as it is first asked, let go with the tree's root.
+fn tree_tip_slot(tree : view::Tree) -> Option[TipSlot] {
+  let tid = tree.phys_id()
+  match tip_slots_of.get(tid) {
+    Some(slot) => Some(slot)
+    None => {
+      // (a tree let go has none: nothing kept for it that nothing would let go of)
+      let root = tree.root()
+      if !root.alive() {
+        return None
+      }
+      let slot = TipSlot::new()
+      tip_slots_of.set(tid, slot)
+      root.owns(fn() { tip_slots_of.remove(tid) }) |> ignore
+      Some(slot)
+    }
+  }
+}
+
+///|
+/// Give tree `tree`'s tooltip slot to `owner` as it is newly shown (tip_claim's, of that tree's window alone).
+pub fn tip_claim_in(tree : view::Tree, owner : TipOwner) -> Unit {
+  guard tree_tip_slot(tree) is Some(slot) else { return }
+  if slot.owner.untracked() != Some(owner) {
+    slot.owner.set(Some(owner))
+  }
+}
+
+///|
+/// Whether `owner` holds tree `tree`'s tooltip slot (tip_owns's, of that tree's window alone).
+pub fn tip_owns_in(tree : view::Tree, owner : TipOwner) -> Bool {
+  match tree_tip_slot(tree) {
+    Some(slot) => slot.owner.get() == Some(owner)
+    None => false
+  }
 }
 
 fn current_tip_slot() -> TipSlot {
@@ -364,7 +404,8 @@ fn current_tip_slot() -> TipSlot {
 }
 
 ///|
-/// A fresh identity for a tooltip made with a node. Two tips may name the same anchor.
+/// A fresh identity for a tooltip made with a node. Two tips may name the same anchor; none is another's, whichever
+/// window's tree it is made in (counted for every window, tip_claim_in's slots each a tree's).
 pub fn tip_node_owner() -> TipOwner {
   let slot = current_tip_slot()
   slot.next = slot.next + 1
