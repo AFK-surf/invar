@@ -1012,3 +1012,113 @@ test "viewport cull: words standing above a box cut across alone as it grows, in
   vpc_check(shown > 0, "its first line drawn in the window: \{shown}")
   vpc_check(below == 0, "its second line, off the window, left out once the frame is drawn: \{below}")
 }
+
+// (a focused field in a probe whose clip reaches past the window's foot and right edge, slid wholly off the window by
+// `lift` (in its own widths and heights: View::shift) yet still in that clip, as it is walked (off_view): its caret's
+// blink asked of the clock each frame as where nothing is left out, each frame of its looks alone as built whole)
+fn vpc_lifted_field(f : Field, lift : signals::Signal[(Double, Double)], held : Array[view::View]) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.fill().ground(0xFFFFFFFFL)
+    root.box(fn(probe : view::View) {
+      vpc_at(probe, 311.0, 0.0, 564.0, vpc_h + 400.0).clips(true)
+      probe.box(fn(b : view::View) {
+        vpc_at(b, 40.0, 100.0, 200.0, 30.0).shift(fn() { lift.get() })
+        held.push(field(b, f, label="Lifted field"))
+      })
+    })
+  }, w=vpc_w, h=vpc_h, scale=2.0, time=0.0)
+}
+
+// (when each frame asks for the next (Tester::wanted_after), and what the looks check found, as a focused field is
+// lifted off the window and blinks)
+fn vpc_lifted_run(cull : Bool, lift_to : (Double, Double)) -> (Array[Double], Array[String], Bool) {
+  let was = view_cull_enabled.v
+  view_cull_enabled.v = cull
+  let f = Field::new()
+  let lift = signals::signal((0.0, 0.0))
+  let held : Array[view::View] = []
+  let caught : Array[String] = []
+  looks_fail_catch.v = Some(caught)
+  let t = vpc_lifted_field(f, lift, held)
+  t.draw()
+  f.focus()
+  t.type_text("hi")
+  t.frame(ms=16.0)
+  lift.set(lift_to)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let tree = collections::opt_unwrap(window_zero_tree.v)
+  let id = held[0].id()
+  let kept = view_off_window_held(tree, id, false)
+  let wakes : Array[Double] = []
+  let end = t.time() + 2000.0
+  while t.time() < end {
+    t.frame_as_host() |> ignore
+    wakes.push(t.wanted_after())
+  }
+  looks_fail_catch.v = Option::None
+  t.dispose()
+  view_cull_enabled.v = was
+  (wakes, caught, kept)
+}
+
+test "viewport cull: a focused field lifted wholly off the window keeps its caret's blink asked, its looks as built whole" {
+  for lift_to in [(0.0, 27.0), (1.8, 0.0)] {
+    let (all, all_caught, _) = vpc_lifted_run(false, lift_to)
+    let (cut, cut_caught, kept) = vpc_lifted_run(true, lift_to)
+    vpc_check(kept, "a field held as it is walked off the window (\{lift_to.0},\{lift_to.1})")
+    vpc_check(all_caught.length() == 0, "drawn whole: looks as built whole (\{lift_to.0},\{lift_to.1}): " + all_caught.join("; "))
+    vpc_check(cut_caught.length() == 0, "culled: looks as built whole (\{lift_to.0},\{lift_to.1}): " + cut_caught.join("; "))
+    vpc_check(all.length() == cut.length(), "as many frames (\{lift_to.0},\{lift_to.1}): \{cut.length()} vs \{all.length()}")
+    let mut blinks = 0
+    for i in 0..<cut.length() {
+      vpc_check(all[i] == cut[i], "frame \{i}'s next asked as drawn whole (\{lift_to.0},\{lift_to.1}): \{cut[i]} vs \{all[i]}")
+      if cut[i] < 1.0e12 {
+        blinks = blinks + 1
+      }
+    }
+    vpc_check(blinks > 0, "its caret's blink asked of the clock (\{lift_to.0},\{lift_to.1})")
+  }
+}
+
+test "viewport cull: whatever the tree draws over a node held as it is walked off the window" {
+  let ids : Array[view::View] = []
+  let ds = DocSurface::new(DocModel::new(
+    block_keys=fn() { ["b", "a"] },
+    block_text=fn(_) { "item" },
+    selection=fn() { None },
+    on_select=fn(_) { () },
+    on_insert=fn(_) { () },
+    on_delete=fn(_) { () },
+    on_split=fn() { () },
+    on_paste=fn(_, _, _) { () },
+  ))
+  let t = Tester::tree(fn(root : view::View) {
+    doc_surface(root, ds)
+    ids.push(field(root, Field::new(), label="Held field"))
+    ids.push(native(root, NativeView::page("<p>x</p>")))
+    ids.push(stream(root, Stream::new(shown=fn(_) { () }, broken=fn() { () })))
+    ids.push(terminal_grid(
+      root, fn() { None }, fn() { 0 }, fn() { 14.0 }, fn() { 18.0 },
+      fn() { (0.0, 0.0) }, fn() { false }, fn() { "" },
+    ))
+    root.box(fn(b : view::View) {
+      b.size(100.0, 30.0)
+      ids.push(doc_block(b, ds, "b", fn() { "item" }))
+    })
+    root.box(fn(v : view::View) {
+      v.size(35.0, 20.0)
+      ids.push(doc_atom(v, ds, "a"))
+    })
+    ids.push(root.box(fn(plain : view::View) { plain.size(10.0, 10.0) |> ignore }))
+  }, w=vpc_w, h=vpc_h)
+  t.draw()
+  let tree = collections::opt_unwrap(window_zero_tree.v)
+  let names = ["field", "native view", "stream", "terminal", "document block", "document atom"]
+  vpc_check(ids.length() == names.length() + 1, "all made: \{ids.length()}")
+  for i in 0..<names.length() {
+    vpc_check(view_off_window_held(tree, ids[i].id(), false), "a " + names[i] + " held off the window")
+  }
+  vpc_check(!view_off_window_held(tree, ids[names.length()].id(), false), "a plain box not held")
+  t.dispose()
+}
