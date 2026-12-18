@@ -305,8 +305,8 @@ static const CGFloat mbo_chevron_gap = 3.0;
     if (selected) selected = [self blankImageOfSize:selected.size];
   }
   BOOL inMenu = [self isOverflowPlaceId:self.selectedPlaceId];
-#ifdef __IPHONE_26_1
-  if (@available(iOS 26.1, *)) {
+#ifdef __IPHONE_27_0
+  if (@available(iOS 27.0, *)) {
     more.image = normal;
     more.selectedImage = selected;
     return;
