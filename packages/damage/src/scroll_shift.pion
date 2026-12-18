@@ -57,9 +57,14 @@ struct ShiftNote {
   /// Leaf instance positions (x, y), checked for Float32 rounding drift.
   mut px : Array[Float]
   mut py : Array[Float]
-  /// Clip edges that move with the header (inner 16..19 and outer 40..43), checked for Float32 drift and pixel-center proximity.
+  /// Clip edges that move with the header (rounded boxes 40..43 and 60..63, narrow fades), checked for Float32 drift and
+  /// pixel-center proximity.
   mut mx : Array[Float]
   mut my : Array[Float]
+  /// Square clip edges (16..19) that move with the header: a fragment's discard alone, held to the pixel-center rule
+  /// with the hosts' division bound (shift_clip_edge_clear) instead of the 0.05 px band.
+  mut hx : Array[Float]
+  mut hy : Array[Float]
 }
 
 // Never write to this shared array. The first coordinate owns its storage.
@@ -168,6 +173,8 @@ fn ShiftNote::new() -> ShiftNote {
     py: empty_shift_floats,
     mx: empty_shift_floats,
     my: empty_shift_floats,
+    hx: empty_shift_floats,
+    hy: empty_shift_floats,
   }
 }
 
@@ -221,7 +228,7 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
       }
     }
   }
-  self.edges(a, o + 16, m)
+  self.edges(a, o + 16, m, square=true)
   if a[o + 40] != f0 || a[o + 41] != f0 || a[o + 42] != f0 || a[o + 43] != f0 {
     self.edges(a, o + 40, m / 16)
   }
@@ -277,13 +284,18 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
   }
 }
 
-/// A clip at `at` of `a` (x0 y0 x1 y1), its edges moving by bits `m` (1 x0, 2 y0, 4 x1, 8 y1).
-fn ShiftNote::edges(self : ShiftNote, a : FixedArray[Float], at : Int, m : Int) -> Unit {
+/// A clip at `at` of `a` (x0 y0 x1 y1), its edges moving by bits `m` (1 x0, 2 y0, 4 x1, 8 y1); `square`: the
+/// instance's own square clip (16..19), its moving edges noted apart in hx / hy (ShiftNote::square_edges).
+fn ShiftNote::edges(self : ShiftNote, a : FixedArray[Float], at : Int, m : Int, square~ : Bool = false) -> Unit {
   if (m & 15) == 0 {
     self.fx0 = dmax(self.fx0, a[at].to_double())
     self.fy0 = dmax(self.fy0, a[at + 1].to_double())
     self.fx1 = dmin(self.fx1, a[at + 2].to_double())
     self.fy1 = dmin(self.fy1, a[at + 3].to_double())
+    return
+  }
+  if square {
+    self.square_edges(a, at, m)
     return
   }
   // Adjacent glyphs commonly share all four moving edges.
@@ -316,6 +328,41 @@ fn ShiftNote::edges(self : ShiftNote, a : FixedArray[Float], at : Int, m : Int) 
     self.fy1 = dmin(self.fy1, a[at + 3].to_double())
   } else {
     self.my = shift_push_coord(self.my, a[at + 3])
+  }
+}
+
+/// ShiftNote::edges of a square clip with a moving edge, into hx / hy.
+fn ShiftNote::square_edges(self : ShiftNote, a : FixedArray[Float], at : Int, m : Int) -> Unit {
+  // Adjacent glyphs commonly share all four moving edges.
+  if (m & 15) == 15 {
+    if self.hx.length() == 2 && self.hy.length() == 2 &&
+    self.hx[0] == a[at] && self.hy[0] == a[at + 1] &&
+    self.hx[1] == a[at + 2] && self.hy[1] == a[at + 3] { return }
+    if self.hx.is_empty() && self.hy.is_empty() && a[at] < a[at + 2] && a[at + 1] < a[at + 3] {
+      self.hx = [a[at], a[at + 2]]
+      self.hy = [a[at + 1], a[at + 3]]
+      return
+    }
+  }
+  if (m & 1) == 0 {
+    self.fx0 = dmax(self.fx0, a[at].to_double())
+  } else {
+    self.hx = shift_push_coord(self.hx, a[at])
+  }
+  if (m & 2) == 0 {
+    self.fy0 = dmax(self.fy0, a[at + 1].to_double())
+  } else {
+    self.hy = shift_push_coord(self.hy, a[at + 1])
+  }
+  if (m & 4) == 0 {
+    self.fx1 = dmin(self.fx1, a[at + 2].to_double())
+  } else {
+    self.hx = shift_push_coord(self.hx, a[at + 2])
+  }
+  if (m & 8) == 0 {
+    self.fy1 = dmin(self.fy1, a[at + 3].to_double())
+  } else {
+    self.hy = shift_push_coord(self.hy, a[at + 3])
   }
 }
 
@@ -695,7 +742,9 @@ fn shift_delta_fits(old_off : Float, new_off : Float, delta : Double, pixels : D
 
 // Match the host's Float32 addition, including the rounding of every
 // intermediate header. Hard clip edges must also stay clear of pixel centers.
-fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double, pixels : Double, scale : Double, exact_scale : Bool, hard : Bool) -> Bool {
+// `clip`: the edge is a square clip's (a fragment's discard alone): one within the 0.05 px band still fits where
+// shift_clip_edge_exact proves every host keeps the same pixels on both sides of it.
+fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double, pixels : Double, scale : Double, exact_scale : Bool, hard : Bool, clip~ : Bool = false) -> Bool {
   let old_f = c + old_off
   let new_f = c + new_off
   let old_c = old_f.to_double()
@@ -708,13 +757,45 @@ fn shift_coord_fits(c : Float, old_off : Float, new_off : Float, delta : Double,
   let a = old_c * scale
   let b = new_c * scale
   if hard {
-    return (b + 0.5).floor() - (a + 0.5).floor() == pixels &&
-    (a - a.floor() - 0.5).abs() > 0.05 && (b - b.floor() - 0.5).abs() > 0.05
+    if (b + 0.5).floor() - (a + 0.5).floor() != pixels { return false }
+    if (a - a.floor() - 0.5).abs() > 0.05 && (b - b.floor() - 0.5).abs() > 0.05 { return true }
+    return clip && shift_clip_edge_exact(old_f, new_f, scale, pixels)
   }
   // Coverage is continuous at half pixels. Glyph sampling can still switch
   // to exact texels near an integer. Check both host and shader products.
   let sf = scale.to_float()
   shift_sample_fits(a, b, pixels) && shift_sample_fits((old_f * sf).to_double(), (new_f * sf).to_double(), pixels)
+}
+
+// How far, relative to |x| + 1 pixels, a square clip edge must stay from a pixel's middle: 2^-19, 6.4 times the
+// 2.5 ulp every host may err by in `at_p = pixel middle / u_scale` (GLSL ES 3.00, WGSL, D3D11 and Metal fast math
+// division; a reciprocal times or `pixel middle < clip * u_scale` reassociated errs less).
+let shift_div_slack : Double = 1.9073486328125e-6
+
+// A square clip edge at `old_f` and `new_f` (Float32 points, as the hosts read them) moved by `pixels` (whole) keeps
+// the same pixels at `scale`: every host discards pixel k where `(k + 0.5) / u_scale < old_f` (`>` on the far side),
+// so frames agree for each k once both edges lie further from every pixel middle than that division can err, and the
+// middle each lies past moves by `pixels`. u_scale must be the Float32 `scale` itself: then `old_f * scale` is exact
+// in Double (24 x 24 bits) and so is its distance to the middle. Equal Float32 products alone do not suffice: at 3.25
+// the edge 3.5384617 (11.5000005 px) moved 13 px to 7.5384617 discards pixel 11 but keeps pixel 24, even where the
+// division is correctly rounded.
+fn shift_clip_edge_exact(old_f : Float, new_f : Float, scale : Double, pixels : Double) -> Bool {
+  if scale.to_float().to_double() != scale || !(scale >= 1.0e-3 && scale <= 1.0e4) { return false }
+  // (normal Float32 magnitudes only: a host flushing subnormals to zero divides and compares something else)
+  if !(shift_clip_edge_normal(old_f) && shift_clip_edge_normal(new_f)) { return false }
+  let a = old_f.to_double() * scale
+  let b = new_f.to_double() * scale
+  if !(a - a == 0.0 && b - b == 0.0) { return false }
+  (b + 0.5).floor() - (a + 0.5).floor() == pixels && shift_clip_edge_clear(a) && shift_clip_edge_clear(b)
+}
+
+fn shift_clip_edge_normal(x : Float) -> Bool {
+  let v = x.to_double().abs()
+  v == 0.0 || (v >= 1.0e-20 && v <= 1.0e15)
+}
+
+fn shift_clip_edge_clear(x : Double) -> Bool {
+  (x - x.floor() - 0.5).abs() > (x.abs() + 1.0) * shift_div_slack
 }
 
 fn shift_sample_fits(a : Double, b : Double, pixels : Double) -> Bool {
@@ -891,12 +972,28 @@ fn shift_fits_scalars(
         }
       }
     }
+    if fit {
+      for c in f.hx {
+        if !shift_coord_fits(c, old_x, new_x, dx, dx_px, scale, exact_scale, true, clip=true) {
+          fit = false
+          break
+        }
+      }
+    }
   }
   if dy != 0.0 && fit {
     fit = shift_positions_fit(f.py, old_y, new_y, dy, dy_px, scale, exact_scale)
     if fit {
       for c in f.my {
         if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true) {
+          fit = false
+          break
+        }
+      }
+    }
+    if fit {
+      for c in f.hy {
+        if !shift_coord_fits(c, old_y, new_y, dy, dy_px, scale, exact_scale, true, clip=true) {
           fit = false
           break
         }

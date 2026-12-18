@@ -127,13 +127,13 @@ fn span_placed_key(base_h : Int64, px : Int, py : Int) -> Int {
 
 /// Edge `at` of loose unit `ka` of `prev` (at `oa`) and of unit `kb` of `inst` (at `ob`) along a way moved `d` points
 /// (`d_px` pixels): where it was (the same to the bit), or moved with it to the pixel (`hard`: an edge, kept off the
-/// pixels' middles; shift_coord_fits).
-fn span_edge_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float], ob : Int, at : Int, d : Double, d_px : Double, scale : Double, exact : Bool, hard : Bool) -> Int {
+/// pixels' middles; shift_coord_fits, `clip`: a square clip's, held to the hosts' division bound).
+fn span_edge_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float], ob : Int, at : Int, d : Double, d_px : Double, scale : Double, exact : Bool, hard : Bool, clip~ : Bool = false) -> Int {
   let old = prev[oa + at]
   let now = inst[ob + at]
   if old.reinterpret_as_int() == now.reinterpret_as_int() {
     0
-  } else if d != 0.0 && shift_coord_fits(f0, old, now, d, d_px, scale, exact, hard) {
+  } else if d != 0.0 && shift_coord_fits(f0, old, now, d, d_px, scale, exact, hard, clip=clip) {
     1
   } else {
     2
@@ -163,12 +163,14 @@ fn span_edge_clear(a : FixedArray[Float], o : Int, e : Int) -> Bool {
 /// they were clear of `clean` across the way it moves.
 fn span_clip_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float], ob : Int, at : Int, whole : Bool, clean : Rect, dx : Double, dy : Double, dx_px : Double, dy_px : Double, scale : Double, exact : Bool, check_reach~ : Bool = false) -> Bool {
   let mut moved = 0
+  // (the square clip, 16..19, a fragment's discard alone; the rounded ones' cover is half a pixel's on a middle)
+  let square = at == 16 && !whole
   for e in 0..<4 {
     let along_x = (e & 1) == 0
     let m = if along_x {
-      span_edge_moved(prev, oa, inst, ob, at + e, dx, dx_px, scale, exact, true)
+      span_edge_moved(prev, oa, inst, ob, at + e, dx, dx_px, scale, exact, true, clip=square)
     } else {
-      span_edge_moved(prev, oa, inst, ob, at + e, dy, dy_px, scale, exact, true)
+      span_edge_moved(prev, oa, inst, ob, at + e, dy, dy_px, scale, exact, true, clip=square)
     }
     let blocked = if m == 0 {
       let v = prev[oa + at + e].to_double()

@@ -4,7 +4,8 @@ fn shift_check(ok : Bool, msg : String) -> Unit {
 
 test "shift: one baseline, unique moving edges and sorted long runs" {
   let empty = ShiftNote::new()
-  shift_check(physical_equal(empty.px, empty.py) && physical_equal(empty.mx, empty.my) && physical_equal(empty.px, empty.mx), "shared empty")
+  shift_check(physical_equal(empty.px, empty.py) && physical_equal(empty.mx, empty.my) && physical_equal(empty.px, empty.mx) &&
+    physical_equal(empty.hx, empty.hy) && physical_equal(empty.px, empty.hx), "shared empty")
   let a = FixedArray::make(100 * inst_size, 0.0f)
   for i in 0..<100 {
     ss_rect(a, i, ((i * 7) % 25).to_double(), 12.0, 6.0, 10.0)
@@ -12,7 +13,7 @@ test "shift: one baseline, unique moving edges and sorted long runs" {
   }
   let f = group_info(a, 100, moves=ss_moves_all(100)).fixed
   shift_check(f.py.length() == 1 && f.py[0] == 12.0f && f.px.length() == 25, "glyphs")
-  shift_check(f.mx.length() == 2 && f.my.length() == 2, "edges")
+  shift_check(f.hx.length() == 2 && f.hy.length() == 2 && f.mx.is_empty() && f.my.is_empty(), "edges")
   for i in 0..<25 { shift_check(f.px[i] == Float::from_int(i), "sorted") }
   let nan = Float::from_bits(0x7fc00000)
   let inf = Float::from_bits(0x7f800000)
