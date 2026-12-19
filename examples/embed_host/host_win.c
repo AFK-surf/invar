@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include "../../packages/host/native/win_overlay.h"
 
 typedef int (*init_fn)(void);
 typedef int (*attach_fn)(void *parent_hwnd, const char *label, int clear_bg);
@@ -230,6 +231,24 @@ static LRESULT CALLBACK red_host_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     return 0;
   }
   return DefWindowProcW(h, msg, wp, lp);
+}
+
+static int gate18_restore_noop(void *ctx) {
+  (void)ctx;
+  return 0;
+}
+
+static int gate18_restore_click_bits(void *ctx) {
+  HWND h = (HWND)ctx;
+  const LONG_PTR kClickBits = (LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+  LONG_PTR now = GetWindowLongPtrW(h, GWL_EXSTYLE);
+  SetLastError(0);
+  LONG_PTR prev = SetWindowLongPtrW(h, GWL_EXSTYLE, now | kClickBits);
+  DWORD err = (prev == 0) ? GetLastError() : 0;
+  BOOL swp = SetWindowPos(h, NULL, 0, 0, 0, 0,
+                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  LONG_PTR after = GetWindowLongPtrW(h, GWL_EXSTYLE);
+  return (err == 0 && swp && (after & kClickBits) == kClickBits) ? 1 : 0;
 }
 
 int main(int argc, const char **argv) {
@@ -2361,6 +2380,233 @@ int main(int argc, const char **argv) {
         fprintf(stderr, "FAIL: Gate 18 required row '%s' failed (ok=%d after_ok=%d err=%lu)\n",
                 rows[i].name, ok, after_ok, (unsigned long)err);
         return 1;
+      }
+    }
+
+    // Regular click-through transparent window capture-exclusion assertions & raw toggle measurement.
+    {
+      const DWORD kRegTransEx = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW;
+      const LONG_PTR kClickBits = (LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+
+      // 1) clickthrough late exclude (asserted): add WS_EX_LAYERED | WS_EX_TRANSPARENT (no LWA), run shared helper.
+      HWND h1 = CreateWindowExW(kRegTransEx, wc.lpszClassName, L"Gate18LateExcl", WS_POPUP, 0, 0, 64, 64,
+                                NULL, NULL, wc.hInstance, NULL);
+      if (!h1) {
+        fprintf(stderr, "FAIL: Gate 18 clickthrough late exclude CreateWindowExW failed (err=%lu)\n",
+                (unsigned long)GetLastError());
+        return 1;
+      }
+      {
+        LONG_PTR cur1 = GetWindowLongPtrW(h1, GWL_EXSTYLE);
+        SetWindowLongPtrW(h1, GWL_EXSTYLE, cur1 | kClickBits);
+        SetWindowPos(h1, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        MbWinCaptureAffinityTrace tr1;
+        int ok1 = mb_win_set_exclude_from_capture_retry(h1, 1, 1, 1, NULL, NULL, &tr1);
+        LONG_PTR final1 = GetWindowLongPtrW(h1, GWL_EXSTYLE);
+        printf("Gate 18 affinity: clickthrough late exclude ok=%d accepted=%d direct_ok=%d direct_err=%lu retried=%d retry_ok=%d retry_err=%lu restore_ok=%d readback_ok=%d readback_aff=0x%lx final_ex=0x%llx\n",
+               ok1, tr1.accepted, tr1.direct_ok, (unsigned long)tr1.direct_err, tr1.retried, tr1.retry_ok,
+               (unsigned long)tr1.retry_err, tr1.restore_ok, tr1.readback_ok, (unsigned long)tr1.readback_aff,
+               (unsigned long long)(uintptr_t)final1);
+        DestroyWindow(h1);
+        if (!ok1 || !tr1.accepted || !tr1.readback_ok || tr1.readback_aff != WDA_EXCLUDEFROMCAPTURE ||
+            (final1 & kClickBits) != kClickBits) {
+          fprintf(stderr, "FAIL: Gate 18 clickthrough late exclude failed (ok=%d aff=0x%lx final_ex=0x%llx)\n",
+                  ok1, (unsigned long)tr1.readback_aff, (unsigned long long)(uintptr_t)final1);
+          return 1;
+        }
+      }
+
+      // 2) exclude then toggle (print-only raw OS behavior record on an unshown WS_POPUP window, never ShowWindow):
+      //    exclude -> add -> strip -> add, readback each.
+      HWND h2 = CreateWindowExW(kRegTransEx, wc.lpszClassName, L"Gate18Toggle", WS_POPUP, 0, 0, 64, 64,
+                                NULL, NULL, wc.hInstance, NULL);
+      if (h2) {
+        int ex_ok = SetWindowDisplayAffinity(h2, WDA_EXCLUDEFROMCAPTURE) ? 1 : 0;
+        DWORD ex_err = ex_ok ? 0 : GetLastError();
+        DWORD a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+        int g0 = GetWindowDisplayAffinity(h2, &a0) ? 1 : 0;
+        LONG_PTR c0 = GetWindowLongPtrW(h2, GWL_EXSTYLE);
+        SetWindowLongPtrW(h2, GWL_EXSTYLE, c0 | kClickBits);
+        SetWindowPos(h2, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        int g1 = GetWindowDisplayAffinity(h2, &a1) ? 1 : 0;
+        LONG_PTR c1 = GetWindowLongPtrW(h2, GWL_EXSTYLE);
+        SetWindowLongPtrW(h2, GWL_EXSTYLE, c1 & ~kClickBits);
+        SetWindowPos(h2, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        int g2 = GetWindowDisplayAffinity(h2, &a2) ? 1 : 0;
+        LONG_PTR c2 = GetWindowLongPtrW(h2, GWL_EXSTYLE);
+        SetWindowLongPtrW(h2, GWL_EXSTYLE, c2 | kClickBits);
+        SetWindowPos(h2, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        int g3 = GetWindowDisplayAffinity(h2, &a3) ? 1 : 0;
+        printf("Gate 18 affinity: exclude then toggle excl_ok=%d excl_err=%lu g0=%d a0=0x%lx g1=%d a1=0x%lx g2=%d a2=0x%lx g3=%d a3=0x%lx\n",
+               ex_ok, (unsigned long)ex_err, g0, (unsigned long)a0, g1, (unsigned long)a1,
+               g2, (unsigned long)a2, g3, (unsigned long)a3);
+        DestroyWindow(h2);
+      } else {
+        printf("Gate 18 affinity: exclude then toggle create_failed err=%lu\n", (unsigned long)GetLastError());
+      }
+
+      // 3) clickthrough let in (asserted): already excluded + click-through -> WDA_NONE via shared helper.
+      HWND h3 = CreateWindowExW(kRegTransEx, wc.lpszClassName, L"Gate18LetIn", WS_POPUP, 0, 0, 64, 64,
+                                NULL, NULL, wc.hInstance, NULL);
+      if (!h3) {
+        fprintf(stderr, "FAIL: Gate 18 clickthrough let in CreateWindowExW failed (err=%lu)\n",
+                (unsigned long)GetLastError());
+        return 1;
+      }
+      {
+        int setup_ok = SetWindowDisplayAffinity(h3, WDA_EXCLUDEFROMCAPTURE) ? 1 : 0;
+        LONG_PTR cur3 = GetWindowLongPtrW(h3, GWL_EXSTYLE);
+        SetWindowLongPtrW(h3, GWL_EXSTYLE, cur3 | kClickBits);
+        SetWindowPos(h3, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        MbWinCaptureAffinityTrace tr3;
+        int ok3 = mb_win_set_exclude_from_capture_retry(h3, 0, 1, 1, NULL, NULL, &tr3);
+        LONG_PTR final3 = GetWindowLongPtrW(h3, GWL_EXSTYLE);
+        printf("Gate 18 affinity: clickthrough let in setup_ok=%d ok=%d accepted=%d direct_ok=%d direct_err=%lu retried=%d retry_ok=%d retry_err=%lu restore_ok=%d readback_ok=%d readback_aff=0x%lx final_ex=0x%llx\n",
+               setup_ok, ok3, tr3.accepted, tr3.direct_ok, (unsigned long)tr3.direct_err, tr3.retried, tr3.retry_ok,
+               (unsigned long)tr3.retry_err, tr3.restore_ok, tr3.readback_ok, (unsigned long)tr3.readback_aff,
+               (unsigned long long)(uintptr_t)final3);
+        DestroyWindow(h3);
+        if (!setup_ok || !ok3 || !tr3.accepted || !tr3.readback_ok || tr3.readback_aff != WDA_NONE ||
+            (final3 & kClickBits) != kClickBits) {
+          fprintf(stderr, "FAIL: Gate 18 clickthrough let in failed (setup=%d ok=%d aff=0x%lx final_ex=0x%llx)\n",
+                  setup_ok, ok3, (unsigned long)tr3.readback_aff, (unsigned long long)(uintptr_t)final3);
+          return 1;
+        }
+      }
+
+      // 4) exclude toggle realign (asserted): simulates production win_apply_ignores_mouse re-alignment across toggles:
+      // exclude -> add bits -> strip bits -> realign (0x11) -> add bits (0x11) -> strip bits -> realign (0x11).
+      HWND h4 = CreateWindowExW(kRegTransEx, wc.lpszClassName, L"Gate18Realign", WS_POPUP, 0, 0, 64, 64,
+                                NULL, NULL, wc.hInstance, NULL);
+      if (!h4) {
+        fprintf(stderr, "FAIL: Gate 18 exclude toggle realign CreateWindowExW failed (err=%lu)\n",
+                (unsigned long)GetLastError());
+        return 1;
+      }
+      {
+        int ex4 = SetWindowDisplayAffinity(h4, WDA_EXCLUDEFROMCAPTURE) ? 1 : 0;
+        LONG_PTR s0 = GetWindowLongPtrW(h4, GWL_EXSTYLE);
+        SetWindowLongPtrW(h4, GWL_EXSTYLE, s0 | kClickBits);
+        SetWindowPos(h4, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        LONG_PTR s1 = GetWindowLongPtrW(h4, GWL_EXSTYLE);
+        SetWindowLongPtrW(h4, GWL_EXSTYLE, s1 & ~kClickBits);
+        SetWindowPos(h4, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        MbWinCaptureAffinityTrace trA, trB;
+        int okA = mb_win_set_exclude_from_capture_retry(h4, 1, 1, 0, NULL, NULL, &trA);
+        DWORD ra1 = 0, ra2 = 0, ra3 = 0;
+        int gr1 = GetWindowDisplayAffinity(h4, &ra1) ? 1 : 0;
+        LONG_PTR s2 = GetWindowLongPtrW(h4, GWL_EXSTYLE);
+        SetWindowLongPtrW(h4, GWL_EXSTYLE, s2 | kClickBits);
+        SetWindowPos(h4, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        int gr2 = GetWindowDisplayAffinity(h4, &ra2) ? 1 : 0;
+        LONG_PTR s3 = GetWindowLongPtrW(h4, GWL_EXSTYLE);
+        SetWindowLongPtrW(h4, GWL_EXSTYLE, s3 & ~kClickBits);
+        SetWindowPos(h4, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        int okB = mb_win_set_exclude_from_capture_retry(h4, 1, 1, 0, NULL, NULL, &trB);
+        int gr3 = GetWindowDisplayAffinity(h4, &ra3) ? 1 : 0;
+        printf("Gate 18 affinity: exclude toggle realign excl=%d okA=%d ra1=0x%lx ra2=0x%lx okB=%d ra3=0x%lx\n",
+               ex4, okA, (unsigned long)ra1, (unsigned long)ra2, okB, (unsigned long)ra3);
+        DestroyWindow(h4);
+        if (!ex4 || !okA || !gr1 || ra1 != WDA_EXCLUDEFROMCAPTURE ||
+            !gr2 || ra2 != WDA_EXCLUDEFROMCAPTURE ||
+            !okB || !gr3 || ra3 != WDA_EXCLUDEFROMCAPTURE) {
+          fprintf(stderr, "FAIL: Gate 18 exclude toggle realign failed (ex=%d okA=%d ra1=0x%lx ra2=0x%lx okB=%d ra3=0x%lx)\n",
+                  ex4, okA, (unsigned long)ra1, (unsigned long)ra2, okB, (unsigned long)ra3);
+          return 1;
+        }
+      }
+
+      // 5) restore callback intentionally fails to restore (asserted on retry path):
+      //    helper returns 1 (accepted), retried == 1, restore_ok == 0, and click-through bits remain cleared.
+      HWND h5 = CreateWindowExW(kRegTransEx, wc.lpszClassName, L"Gate18RestoreFail", WS_POPUP, 0, 0, 64, 64,
+                                NULL, NULL, wc.hInstance, NULL);
+      if (!h5) {
+        fprintf(stderr, "FAIL: Gate 18 restore fail CreateWindowExW failed (err=%lu)\n",
+                (unsigned long)GetLastError());
+        return 1;
+      }
+      {
+        LONG_PTR cur5 = GetWindowLongPtrW(h5, GWL_EXSTYLE);
+        SetWindowLongPtrW(h5, GWL_EXSTYLE, cur5 | kClickBits);
+        SetWindowPos(h5, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        MbWinCaptureAffinityTrace tr5;
+        int ok5 = mb_win_set_exclude_from_capture_retry(h5, 1, 1, 1, gate18_restore_noop, h5, &tr5);
+        LONG_PTR final5 = GetWindowLongPtrW(h5, GWL_EXSTYLE);
+        printf("Gate 18 affinity: restore fail ok=%d accepted=%d direct_ok=%d retried=%d retry_ok=%d restore_ok=%d readback_ok=%d readback_aff=0x%lx final_ex=0x%llx\n",
+               ok5, tr5.accepted, tr5.direct_ok, tr5.retried, tr5.retry_ok, tr5.restore_ok,
+               tr5.readback_ok, (unsigned long)tr5.readback_aff, (unsigned long long)(uintptr_t)final5);
+        DestroyWindow(h5);
+        if (ok5 != 1 || tr5.accepted != 1 || tr5.retried != 1 || tr5.restore_ok != 0 ||
+            (final5 & kClickBits) != 0) {
+          fprintf(stderr, "FAIL: Gate 18 restore fail mismatch (ok=%d accepted=%d retried=%d restore_ok=%d final_ex=0x%llx)\n",
+                  ok5, tr5.accepted, tr5.retried, tr5.restore_ok, (unsigned long long)(uintptr_t)final5);
+          return 1;
+        }
+      }
+
+      // 6) restore callback restores click-through bits and verifies (asserted on retry path):
+      //    helper returns 1, retried == 1, restore_ok == 1, and click-through bits are back.
+      HWND h6 = CreateWindowExW(kRegTransEx, wc.lpszClassName, L"Gate18RestoreOk", WS_POPUP, 0, 0, 64, 64,
+                                NULL, NULL, wc.hInstance, NULL);
+      if (!h6) {
+        fprintf(stderr, "FAIL: Gate 18 restore ok CreateWindowExW failed (err=%lu)\n",
+                (unsigned long)GetLastError());
+        return 1;
+      }
+      {
+        LONG_PTR cur6 = GetWindowLongPtrW(h6, GWL_EXSTYLE);
+        SetWindowLongPtrW(h6, GWL_EXSTYLE, cur6 | kClickBits);
+        SetWindowPos(h6, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        MbWinCaptureAffinityTrace tr6;
+        int ok6 = mb_win_set_exclude_from_capture_retry(h6, 1, 1, 1, gate18_restore_click_bits, h6, &tr6);
+        LONG_PTR final6 = GetWindowLongPtrW(h6, GWL_EXSTYLE);
+        printf("Gate 18 affinity: restore ok ok=%d accepted=%d direct_ok=%d retried=%d retry_ok=%d restore_ok=%d readback_ok=%d readback_aff=0x%lx final_ex=0x%llx\n",
+               ok6, tr6.accepted, tr6.direct_ok, tr6.retried, tr6.retry_ok, tr6.restore_ok,
+               tr6.readback_ok, (unsigned long)tr6.readback_aff, (unsigned long long)(uintptr_t)final6);
+        DestroyWindow(h6);
+        if (ok6 != 1 || tr6.accepted != 1 || tr6.retried != 1 || tr6.restore_ok != 1 ||
+            (final6 & kClickBits) != kClickBits) {
+          fprintf(stderr, "FAIL: Gate 18 restore ok mismatch (ok=%d accepted=%d retried=%d restore_ok=%d final_ex=0x%llx)\n",
+                  ok6, tr6.accepted, tr6.retried, tr6.restore_ok, (unsigned long long)(uintptr_t)final6);
+          return 1;
+        }
+      }
+
+      // 7) force_set=0 vs force_set=1 on an already-excluded window (asserted):
+      //    force_set=0 short-circuits via read-back (already_ok=1, direct_ok=0);
+      //    force_set=1 bypasses the shortcut and calls SetWindowDisplayAffinity (already_ok=0, direct_ok=1).
+      HWND h7 = CreateWindowExW(kRegTransEx, wc.lpszClassName, L"Gate18ForceSet", WS_POPUP, 0, 0, 64, 64,
+                                NULL, NULL, wc.hInstance, NULL);
+      if (!h7) {
+        fprintf(stderr, "FAIL: Gate 18 force_set CreateWindowExW failed (err=%lu)\n",
+                (unsigned long)GetLastError());
+        return 1;
+      }
+      {
+        int setup7 = SetWindowDisplayAffinity(h7, WDA_EXCLUDEFROMCAPTURE) ? 1 : 0;
+        MbWinCaptureAffinityTrace tr7a, tr7b;
+        int ok7a = mb_win_set_exclude_from_capture_retry(h7, 1, 1, 0, NULL, NULL, &tr7a);
+        int ok7b = mb_win_set_exclude_from_capture_retry(h7, 1, 1, 1, NULL, NULL, &tr7b);
+        printf("Gate 18 affinity: force_set setup_ok=%d ok0=%d already0=%d direct0=%d ok1=%d already1=%d direct1=%d\n",
+               setup7, ok7a, tr7a.already_ok, tr7a.direct_ok, ok7b, tr7b.already_ok, tr7b.direct_ok);
+        DestroyWindow(h7);
+        if (!setup7 || ok7a != 1 || tr7a.already_ok != 1 || tr7a.direct_ok != 0 ||
+            ok7b != 1 || tr7b.already_ok != 0 || tr7b.direct_ok != 1) {
+          fprintf(stderr, "FAIL: Gate 18 force_set mismatch (setup=%d ok0=%d a0=%d d0=%d ok1=%d a1=%d d1=%d)\n",
+                  setup7, ok7a, tr7a.already_ok, tr7a.direct_ok, ok7b, tr7b.already_ok, tr7b.direct_ok);
+          return 1;
+        }
       }
     }
   }

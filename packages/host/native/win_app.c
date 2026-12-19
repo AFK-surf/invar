@@ -209,7 +209,7 @@ typedef struct WinSlot {
   int drawn_pw, drawn_ph;
   // transparent borderless child window (win_open clear), floating panel mode, overlay level, resign step-down, click-through, and app-managed visibility/cloak override
   int clear, panel, borderless, desired_level, step_down_on_resign, no_activate, ignores_mouse, layered_by_ignores,
-      hidden_by_app, keep_cloaked;
+      exclude_capture, syncing_exclude_capture, hidden_by_app, keep_cloaked;
   // cloaked by DWM as Invar last set it (cloak): held or not, kept cloaked by the app (keep_cloaked) after its frame,
   // closing; WindowFromPoint finds it all the same, so it passes the pointer through (win_slot_click_through)
   int cloaked;
@@ -5142,9 +5142,11 @@ static void win_sync_occ_event_hook(void) {
   }
 }
 
-static void win_apply_ignores_mouse(WinSlot *s) {
-  if (!s || !s->h) return;
-  if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return;
+static int win_sync_exclude_capture(WinSlot *s, int force_set, MbWinCaptureAffinityTrace *out_trace);
+
+static int win_apply_ignores_mouse(WinSlot *s) {
+  if (!s || !s->h) return 0;
+  if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return 1;
   LONG_PTR cur = GetWindowLongPtrW(s->h, GWL_EXSTYLE);
   int drag_active = (s->mouse_captured_mask != 0 || s->right_down != 0 || GetCapture() == s->h) ? 1 : 0;
   // (held cloaked, closing or hidden: through whatever its regions, as the Mac's held window at alpha 0)
@@ -5153,19 +5155,33 @@ static void win_apply_ignores_mouse(WinSlot *s) {
   int need_lwa = 0;
   uint32_t next_u = mb_win_ignores_mouse_ex_style(
       (uint32_t)cur, eff, &s->layered_by_ignores, s->no_redir, &need_lwa);
-  LONG_PTR next = (cur & ~(LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT)) |
-                  ((LONG_PTR)next_u & (LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT));
+  const LONG_PTR click_bits = (LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+  LONG_PTR next = (cur & ~click_bits) | ((LONG_PTR)next_u & click_bits);
   if (next != cur) {
     SetWindowLongPtrW(s->h, GWL_EXSTYLE, next);
     if (need_lwa) SetLayeredWindowAttributes(s->h, 0, 255, LWA_ALPHA);
     SetWindowPos(s->h, NULL, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    // On build 20348, an unshown window's GetWindowDisplayAffinity read-back dropped to WDA_NONE after
+    // stripping WS_EX_LAYERED | WS_EX_TRANSPARENT. On live windows, two mutation runs with this block
+    // removed showed exclusion staying intact in capture and let-in still working; kept defensively for
+    // hidden windows and untested Windows builds.
+    if (((next ^ cur) & click_bits) != 0 && s->exclude_capture && !s->syncing_exclude_capture) {
+      MbWinCaptureAffinityTrace tr;
+      if (!win_sync_exclude_capture(s, 0, &tr)) {
+        DWORD err = tr.strip_err ? tr.strip_err : (tr.retried ? tr.retry_err : tr.direct_err);
+        fprintf(stderr, "window: capture exclusion realignment after click-through toggle failed (%lu)\n",
+                (unsigned long)err);
+      }
+    }
   }
   // (out of reach whatever its regions: a capture let go of; a region's edge crossed never lets go of one)
   if (win_slot_click_through(s) && GetCapture() == s->h) {
     s->mouse_captured_mask = 0;
     ReleaseCapture();
   }
+  LONG_PTR actual = GetWindowLongPtrW(s->h, GWL_EXSTYLE);
+  return ((actual & click_bits) == (next & click_bits)) ? 1 : 0;
 }
 
 static void win_hit_rects_refresh_slot(WinSlot *s) {
@@ -5584,10 +5600,26 @@ static int win_open(moonbit_string_t what) {
     SetWindowPos(h, NULL, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
   if (w->desired_level > 0 || w->panel || w->step_down_on_resign)
     win_apply_slot_level(w);
+  if (exclude_capture) {
+    w->exclude_capture = 1;
+    MbWinCaptureAffinityTrace tr;
+    if (!win_sync_exclude_capture(w, 1, &tr)) {
+      w->exclude_capture = 0;
+      DWORD err = tr.strip_err ? tr.strip_err : (tr.retried ? tr.retry_err : tr.direct_err);
+      fprintf(stderr, "window: its capture could not be kept out (%lu)\n", (unsigned long)err);
+    } else {
+      if (tr.retried && !tr.restore_ok) {
+        fprintf(stderr, "window: capture exclusion took effect, but click-through style could not be restored (%lu)\n",
+                (unsigned long)GetLastError());
+      }
+      if (!tr.readback_ok || tr.readback_aff != WDA_EXCLUDEFROMCAPTURE) {
+        fprintf(stderr, "window: capture exclusion accepted, but read-back returned ok=%d aff=0x%lx (wanted 0x%lx)\n",
+                tr.readback_ok, (unsigned long)tr.readback_aff, (unsigned long)WDA_EXCLUDEFROMCAPTURE);
+      }
+    }
+  }
   if (w->ignores_mouse)
     win_apply_ignores_mouse(w);
-  if (exclude_capture)
-    SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
   ImmAssociateContextEx(h, NULL, 0);
   if (!mb_render_open(wid, h)) {
     win_slot_fresh(w);
@@ -5913,6 +5945,21 @@ void mb_host_window_set_ignores_mouse(int32_t wid, int32_t ignores) {
 #ifndef WDA_NONE
 #define WDA_NONE 0x00000000u
 #endif
+static int win_apply_ignores_mouse_cb(void *ctx) {
+  return win_apply_ignores_mouse((WinSlot *)ctx);
+}
+
+static int win_sync_exclude_capture(WinSlot *s, int force_set, MbWinCaptureAffinityTrace *out_trace) {
+  if (!s || !s->h) return 0;
+  if (s->syncing_exclude_capture) return 0;
+  s->syncing_exclude_capture = 1;
+  int allow_strip = (s->layered_by_ignores && s->no_redir) ? 1 : 0;
+  int ok = mb_win_set_exclude_from_capture_retry(s->h, s->exclude_capture, allow_strip, force_set,
+                                                 win_apply_ignores_mouse_cb, s, out_trace);
+  s->syncing_exclude_capture = 0;
+  return ok;
+}
+
 int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
   if (win_slot_is_overlay(wid)) return 0;
   if (wid == 0 && first_held()) {
@@ -5923,10 +5970,30 @@ int32_t mb_host_window_set_exclude_from_capture(int32_t wid, int32_t exclude) {
   if (wid < 0 || wid >= MB_WINS || !win_slots[wid].h || win_slots[wid].closing) return 0;
   WinSlot *s = &win_slots[wid];
   if ((GetWindowLongW(s->h, GWL_STYLE) & WS_CHILD) != 0) return 0;
-  if (SetWindowDisplayAffinity(s->h, exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE)) return 1;
-  fprintf(stderr, "window: its capture could not be %s (%lu)\n", exclude ? "kept out" : "let in",
-          (unsigned long)GetLastError());
-  return 0;
+  if (s->syncing_exclude_capture) {
+    fprintf(stderr, "window: capture exclusion change rejected while sync is already in progress\n");
+    return 0;
+  }
+  int prev = s->exclude_capture;
+  s->exclude_capture = exclude ? 1 : 0;
+  MbWinCaptureAffinityTrace tr;
+  if (!win_sync_exclude_capture(s, 1, &tr)) {
+    s->exclude_capture = prev;
+    DWORD err = tr.strip_err ? tr.strip_err : (tr.retried ? tr.retry_err : tr.direct_err);
+    fprintf(stderr, "window: its capture could not be %s (%lu)\n", exclude ? "kept out" : "let in",
+            (unsigned long)err);
+    return 0;
+  }
+  if (tr.retried && !tr.restore_ok) {
+    fprintf(stderr, "window: capture exclusion took effect, but click-through style could not be restored (%lu)\n",
+            (unsigned long)GetLastError());
+  }
+  DWORD want = exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
+  if (!tr.readback_ok || tr.readback_aff != want) {
+    fprintf(stderr, "window: capture exclusion accepted, but read-back returned ok=%d aff=0x%lx (wanted 0x%lx)\n",
+            tr.readback_ok, (unsigned long)tr.readback_aff, (unsigned long)want);
+  }
+  return 1;
 }
 
 void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t count) {

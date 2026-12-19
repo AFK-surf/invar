@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include <windows.h>
 
+#ifndef WDA_NONE
+#define WDA_NONE 0x00000000u
+#endif
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011u
 #endif
@@ -154,6 +157,114 @@ static inline int mb_win_overlay_order(HWND overlay_h, HWND below_root) {
   BOOL below_topmost = (GetWindowLongW(below_root, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
   if (!SetWindowPos(overlay_h, below_topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, flags)) return 0;
   return SetWindowPos(overlay_h, below_root, 0, 0, 0, 0, flags) ? 1 : 0;
+}
+
+typedef struct {
+  int already_ok;
+  int direct_ok;
+  DWORD direct_err;
+  int retried;
+  int stripped_bits;
+  DWORD strip_err;
+  int strip_swp_ok;
+  int retry_ok;
+  DWORD retry_err;
+  int accepted;
+  int restore_ok;
+  int readback_ok;
+  DWORD readback_aff;
+} MbWinCaptureAffinityTrace;
+
+// Aligns capture exclusion (`WDA_EXCLUDEFROMCAPTURE` when `exclude != 0`, else `WDA_NONE`) on a regular top-level
+// window. When `force_set == 0`, reads back `GetWindowDisplayAffinity` first and returns 1 immediately if already
+// equal to the target value; when `force_set != 0`, skips that shortcut and always calls `SetWindowDisplayAffinity`.
+// Tries `SetWindowDisplayAffinity` directly first. Only when the direct call fails AND `allow_strip_retry != 0` AND
+// the window carries `WS_EX_LAYERED` or `WS_EX_TRANSPARENT` (caller restricts `allow_strip_retry` to
+// `s->layered_by_ignores && s->no_redir`), temporarily strips `WS_EX_LAYERED | WS_EX_TRANSPARENT` + `SWP_FRAMECHANGED`,
+// retries `SetWindowDisplayAffinity`, and unconditionally restores click-through via `restore_fn(restore_ctx)` (which
+// returns 1 if it verified click-through bits match the desired state; or, when `restore_fn == NULL`, restores the
+// stripped bits + `SWP_FRAMECHANGED` and verifies `GWL_EXSTYLE`). Returns `tr.accepted` (whether the OS accepted
+// `SetWindowDisplayAffinity` or, with `force_set == 0`, read-back already matched); final read-back and restore
+// verification are reported in `out_trace` (`readback_ok`, `readback_aff`, `restore_ok`).
+// Caveat: during the brief retry window between stripping and restoring the click-through bits, the window is
+// momentarily not click-through.
+static inline int mb_win_set_exclude_from_capture_retry(HWND h, int exclude, int allow_strip_retry, int force_set,
+                                                        int (*restore_fn)(void *), void *restore_ctx,
+                                                        MbWinCaptureAffinityTrace *out_trace) {
+  MbWinCaptureAffinityTrace tr;
+  ZeroMemory(&tr, sizeof tr);
+  const DWORD want = exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
+  if (!h || !IsWindow(h)) {
+    if (out_trace) *out_trace = tr;
+    return 0;
+  }
+  if (!force_set) {
+    DWORD cur_aff = 0;
+    if (GetWindowDisplayAffinity(h, &cur_aff) && cur_aff == want) {
+      tr.already_ok = 1;
+      tr.accepted = 1;
+      tr.readback_ok = 1;
+      tr.readback_aff = cur_aff;
+      if (out_trace) *out_trace = tr;
+      return 1;
+    }
+  }
+  if (SetWindowDisplayAffinity(h, want)) {
+    tr.direct_ok = 1;
+    tr.accepted = 1;
+    DWORD aff = 0;
+    tr.readback_ok = GetWindowDisplayAffinity(h, &aff) ? 1 : 0;
+    tr.readback_aff = tr.readback_ok ? aff : 0;
+    if (out_trace) *out_trace = tr;
+    return 1;
+  }
+  tr.direct_err = GetLastError();
+  if (!allow_strip_retry) {
+    if (out_trace) *out_trace = tr;
+    return 0;
+  }
+  const LONG_PTR click_bits = (LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+  LONG_PTR cur = GetWindowLongPtrW(h, GWL_EXSTYLE);
+  LONG_PTR had_bits = cur & click_bits;
+  if (!had_bits) {
+    if (out_trace) *out_trace = tr;
+    return 0;
+  }
+  SetLastError(0);
+  LONG_PTR prev_ex = SetWindowLongPtrW(h, GWL_EXSTYLE, cur & ~click_bits);
+  DWORD strip_err = (prev_ex == 0) ? GetLastError() : 0;
+  if (prev_ex == 0 && strip_err != 0) {
+    tr.strip_err = strip_err;
+    if (out_trace) *out_trace = tr;
+    return 0;
+  }
+  tr.retried = 1;
+  tr.stripped_bits = (int)had_bits;
+  tr.strip_swp_ok = SetWindowPos(h, NULL, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED) ? 1 : 0;
+  if (SetWindowDisplayAffinity(h, want)) {
+    tr.retry_ok = 1;
+    tr.accepted = 1;
+  } else {
+    tr.retry_err = GetLastError();
+  }
+  if (restore_fn) {
+    tr.restore_ok = restore_fn(restore_ctx) ? 1 : 0;
+  } else {
+    LONG_PTR now = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    SetLastError(0);
+    LONG_PTR prev_r = SetWindowLongPtrW(h, GWL_EXSTYLE, now | had_bits);
+    DWORD r_err = (prev_r == 0) ? GetLastError() : 0;
+    BOOL swp_ok = SetWindowPos(h, NULL, 0, 0, 0, 0,
+                               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    LONG_PTR after_r = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    tr.restore_ok = (r_err == 0 && swp_ok && (after_r & had_bits) == had_bits) ? 1 : 0;
+  }
+  DWORD aff = 0;
+  tr.readback_ok = GetWindowDisplayAffinity(h, &aff) ? 1 : 0;
+  tr.readback_aff = tr.readback_ok ? aff : 0;
+  if (out_trace) *out_trace = tr;
+  return tr.accepted;
 }
 
 #endif
