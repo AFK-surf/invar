@@ -5987,10 +5987,58 @@ static void win_capture_init(void) {
   }
 }
 
+static int64_t win_qpc_us(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER freq) {
+  if (freq.QuadPart <= 0) return 0;
+  return (int64_t)((t1.QuadPart - t0.QuadPart) * 1000000LL / freq.QuadPart);
+}
+
 int32_t mb_host_display_capture_stream_supported(void) {
-  if (first_refused("a display capture stream") || looked_at_run() || !mb_host_layer_supported()) return 0;
+  if (first_refused("a display capture stream") || looked_at_run()) return 0;
+  LARGE_INTEGER freq = {0}, t_start = {0}, t_a = {0}, t_b = {0};
+  QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&t_start);
+  t_a = t_start;
+  if (!mb_host_layer_supported()) return 0;
+  QueryPerformanceCounter(&t_b);
+  int64_t layer_us = win_qpc_us(t_a, t_b, freq);
+  t_a = t_b;
   if (!win_os_supports_exclude_from_capture()) return 0;
-  return mb_capture_wgc_supported() ? 1 : 0;
+  QueryPerformanceCounter(&t_b);
+  int64_t os_us = win_qpc_us(t_a, t_b, freq);
+  MbWgcSupportedTrace tr = {0};
+  int32_t res = mb_capture_wgc_supported_traced(&tr) ? 1 : 0;
+  if (tr.ran) {
+    LARGE_INTEGER t_end = {0};
+    QueryPerformanceCounter(&t_end);
+    int64_t total_us = win_qpc_us(t_start, t_end, freq);
+    const wchar_t *v = mb_win_env(L"INVAR_LOG_CAPTURE_QUERY");
+    int force_log = (v && *v && *v != L'0') ? 1 : 0;
+    if (total_us >= 100000 || force_log) {
+      char is_sup_buf[64];
+      char ro_uninit_buf[32];
+      if (tr.did_is_supported) {
+        snprintf(is_sup_buf, sizeof(is_sup_buf), "%lldus hr=0x%08lx",
+                 (long long)tr.is_supported_us, (unsigned long)tr.is_supported_hr);
+      } else {
+        snprintf(is_sup_buf, sizeof(is_sup_buf), "skipped");
+      }
+      if (tr.did_ro_uninit) {
+        snprintf(ro_uninit_buf, sizeof(ro_uninit_buf), "%lldus", (long long)tr.ro_uninit_us);
+      } else {
+        snprintf(ro_uninit_buf, sizeof(ro_uninit_buf), "skipped");
+      }
+      fprintf(stderr,
+              "window: the display capture support check took %lld ms on the calling thread "
+              "(layer=%lldus os=%lldus ro_init=%lldus hr=0x%08lx factory=%lldus hr=0x%08lx "
+              "is_supported=%s release=%lldus ro_uninit=%s)\n",
+              (long long)(total_us / 1000), (long long)layer_us, (long long)os_us,
+              (long long)tr.ro_init_us, (unsigned long)tr.ro_init_hr,
+              (long long)tr.factory_us, (unsigned long)tr.factory_hr,
+              is_sup_buf, (long long)tr.release_us, ro_uninit_buf);
+      fflush(stderr);
+    }
+  }
+  return res;
 }
 
 // -1 selects the pointer's monitor once (standalone only). In embedded mode, wid must be a live
