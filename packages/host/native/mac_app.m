@@ -3293,6 +3293,13 @@ static NSMutableDictionary<NSString *, NSNumber *> *mac_auto_perm_ts;
 static NSMutableSet<NSString *> *mac_auto_perm_inflight;
 typedef int32_t (*mb_window_close_fn)(void);
 static mb_window_close_fn window_close_cb = NULL;
+typedef int32_t (*mb_before_quit_fn)(void);
+static mb_before_quit_fn before_quit_cb = NULL;
+static BOOL mac_quit_deferred = NO;
+static BOOL mac_quit_replied = NO;
+static BOOL mac_in_before_quit = NO;
+static uint64_t mac_before_quit_timeout_ms = 30000;
+static dispatch_source_t mac_quit_fallback_timer = NULL;
 static int dark_pending = -1;
 
 void mb_host_window_hold(void) { window_held = YES; }
@@ -3369,6 +3376,7 @@ void mb_host_window_show(void) {
 }
 
 void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
+void mb_host_set_before_quit(mb_before_quit_fn f) { before_quit_cb = f; }
 
 static NSWindowLevel mac_ns_level(int lvl) {
   switch (lvl) {
@@ -5963,6 +5971,31 @@ static void bring_back(void) {
   tell_state();
 }
 
+#ifndef MB_MAC_REPLY_TERMINATE
+#define MB_MAC_REPLY_TERMINATE(should) [NSApp replyToApplicationShouldTerminate:(should)]
+#endif
+
+static void mac_cancel_quit_fallback_timer(void) {
+  if (mac_quit_fallback_timer) {
+    dispatch_source_cancel(mac_quit_fallback_timer);
+    mac_quit_fallback_timer = NULL;
+  }
+}
+
+static void mac_finish_deferred_quit(void) {
+  mac_cancel_quit_fallback_timer();
+  mac_quitting = YES;
+  if (!mac_quit_deferred || mac_quit_replied) return;
+  mac_quit_replied = YES;
+  mac_quit_deferred = NO;
+  if (NSApp) {
+    MB_MAC_REPLY_TERMINATE(YES);
+  } else {
+    update_apply_at_quit();
+    exit(0);
+  }
+}
+
 @interface MBAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @end
 @implementation MBAppDelegate
@@ -6113,8 +6146,36 @@ static void tray_panel_shown(MBWinSlot *slot) {
     }
   });
 }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+  (void)sender;
+  if (mac_quitting || !before_quit_cb) return NSTerminateNow;
+  if (mac_quit_deferred || mac_in_before_quit) return NSTerminateLater;
+  mac_in_before_quit = YES;
+  int32_t allow = before_quit_cb();
+  mac_in_before_quit = NO;
+  if (allow != 0 || mac_quitting) return NSTerminateNow;
+  mac_quit_deferred = YES;
+  mac_quit_replied = NO;
+  mac_cancel_quit_fallback_timer();
+  uint64_t timeout_ms = mac_before_quit_timeout_ms > 0 ? mac_before_quit_timeout_ms : 30000;
+  dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+  if (timer) {
+    mac_quit_fallback_timer = timer;
+    dispatch_source_set_timer(
+        timer,
+        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout_ms * NSEC_PER_MSEC)),
+        DISPATCH_TIME_FOREVER,
+        (uint64_t)(10 * NSEC_PER_MSEC));
+    dispatch_source_set_event_handler(timer, ^{
+      mac_finish_deferred_quit();
+    });
+    dispatch_resume(timer);
+  }
+  return NSTerminateLater;
+}
 - (void)applicationWillTerminate:(NSNotification *)n {
   (void)n;
+  mac_cancel_quit_fallback_timer();
   mac_pointer_lock_release();
   mac_quitting = YES;
   for (MBWinSlot *slot in win_slots.allValues) role_keep(slot, YES);
@@ -9077,10 +9138,27 @@ void mb_host_exit(int32_t code) {
   }
   if (NSApp && [NSApp isRunning]) {
     if ([NSThread isMainThread]) {
+      if (mac_in_before_quit) {
+        return;
+      }
+      if (mac_quit_deferred) {
+        mac_finish_deferred_quit();
+        return;
+      }
+      if (mac_quit_replied) {
+        return;
+      }
       MB_MAC_TERMINATE();
       return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
+      if (mac_quit_deferred) {
+        mac_finish_deferred_quit();
+        return;
+      }
+      if (mac_quit_replied) {
+        return;
+      }
       if (NSApp && [NSApp isRunning]) {
         MB_MAC_TERMINATE();
       } else {

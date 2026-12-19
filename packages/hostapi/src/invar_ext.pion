@@ -14,6 +14,7 @@ pub struct HostExt {
   pub mut layer_render : (Int, Int, Int, Double, FixedArray[Float], Int) -> Bool
   pub mut layer_destroy : (Int) -> Unit
   pub mut set_window_close : (() -> Bool) -> Unit
+  pub mut set_before_quit : (() -> Bool) -> Unit
   pub mut window_center : () -> Unit
   pub mut window_hide : () -> Unit
   pub mut atlas_pages_most : (Bool) -> Int
@@ -78,6 +79,7 @@ pub fn HostExt::noop() -> HostExt {
     },
     layer_destroy: local_unit_int,
     set_window_close: fn(_f : () -> Bool) -> Unit { () },
+    set_before_quit: fn(_f : () -> Bool) -> Unit { () },
     window_center: local_unit,
     window_hide: local_unit,
     atlas_pages_most: local_one_bool,
@@ -2567,6 +2569,15 @@ pub fn midi_poll(out : FixedArray[Double], max_len : Int) -> Int {
 
 pub fn set_window_close(f : () -> Bool) -> Unit {
   (current_host_ext.ext.set_window_close)(f)
+}
+
+/// Registers a callback invoked when the OS or host initiates application quit (e.g. macOS Cmd+Q /
+/// app menu Quit / Dock Quit, Linux/Windows tray Quit or last-window quit).
+/// Returning `true` allows immediate termination; returning `false` defers termination so the
+/// application can run asynchronous cleanup and then call `hostapi::exit(0)`.
+/// A bounded host fallback timer (30s) ensures termination if `exit(0)` is never called.
+pub fn set_before_quit(f : () -> Bool) -> Unit {
+  (current_host_ext.ext.set_before_quit)(f)
 }
 
 pub fn window_center() -> Unit {

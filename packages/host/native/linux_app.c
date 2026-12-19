@@ -4303,6 +4303,7 @@ int32_t mb_host_bench_mode(void) {
 }
 
 void mb_host_exit(int32_t code) {
+  life_cancel_quit_fallback();
   life_quitting = 1;
   roles_on_quit();
   linux_display_watch_cleanup();
@@ -4927,6 +4928,9 @@ void mb_linux_test_set_in_snapshot(int32_t wid, int32_t depth) {
   if (wid < 0 || wid >= MB_WINS) return;
   win_slots[wid].in_snapshot = depth > 0 ? depth : 0;
 }
+void mb_linux_test_trigger_quit(void) { quit(); }
+void mb_linux_test_set_before_quit_timeout_ms(uint32_t ms) { life_before_quit_timeout_ms = ms; }
+int32_t mb_linux_test_quit_deferred(void) { return life_quit_deferred; }
 
 void mb_host_window_set_level(int32_t wid, int32_t level) {
   if (wid < 0 || wid >= MB_WINS || level < 0 || level > 3) return;
@@ -4990,6 +4994,7 @@ int32_t mb_host_permission_open_settings(int32_t kind) {
 }
 
 void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
+void mb_host_set_before_quit(mb_before_quit_fn f) { before_quit_cb = f; }
 
 // The window as the app wants it, asked before `run` (@hostapi.window_setup): with `inset`, no title bar of the
 // system's, the app's top row is it, its buttons the app's.

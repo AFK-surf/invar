@@ -529,6 +529,17 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
 
   (
     set -euo pipefail
+    build_one mac_before_quit_test "$OUT_DIR/mac_before_quit_test" \
+      cc -Wall -Werror -Wno-deprecated-declarations -mmacosx-version-min=13.0 -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
+      packages/host/tests/mac_before_quit_test.m \
+      -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
+      -o "$OUT_DIR/mac_before_quit_test"
+    run_t "$OUT_DIR/mac_before_quit_test"
+  ) > "$TEST_LOG_DIR/mac-before-quit.log" 2>&1 &
+  PID_MAC_BEFORE_QUIT=$!
+
+  (
+    set -euo pipefail
     build_one mac_updater_test "$OUT_DIR/mac_updater_test" \
       cc -Wall -Werror -Wno-deprecated-declarations -fobjc-arc -Ipackages/host/compat -Ipackages/host/native \
       packages/host/tests/mac_updater_test.m \
@@ -851,6 +862,7 @@ PY
   wait "$PID_MAC_UPDATER" || AN_FAIL=1
   wait "$PID_UPDATE_DELTA" || AN_FAIL=1
   wait "$PID_MAC_TRAY_PANEL" || AN_FAIL=1
+  wait "$PID_MAC_BEFORE_QUIT" || AN_FAIL=1
   wait "$PID_MAC_BACKDROP_WARP" || AN_FAIL=1
   wait "$PID_APPLE_SHARE_PICK" || AN_FAIL=1
   wait "$PID_APPLE_MIDI" || AN_FAIL=1
@@ -860,7 +872,7 @@ PY
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/apple-idle.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-image.log" "$TEST_LOG_DIR/apple-spin.log" "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
-    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
+    "$TEST_LOG_DIR/bands.log" "$TEST_LOG_DIR/embed-receipt.log" "$TEST_LOG_DIR/embed-flags.log" "$TEST_LOG_DIR/mac-updater.log" "$TEST_LOG_DIR/update-delta.log" "$TEST_LOG_DIR/mac-tray-panel.log" "$TEST_LOG_DIR/mac-before-quit.log" "$TEST_LOG_DIR/mac-backdrop-warp.log" "$TEST_LOG_DIR/apple-share-pick.log" "$TEST_LOG_DIR/apple-midi.log" "$TEST_LOG_DIR/mac-syntax.log"
   BUILD_LOGS=("$TEST_LOG_DIR"/*.log)
   if [ -d "$OUT_DIR/cc-logs" ]; then BUILD_LOGS+=("$OUT_DIR"/cc-logs/*.log); fi
   echo "==> Native targets: $(cat "${BUILD_LOGS[@]}" | grep -c '^  REBUILD ' || true) rebuilt," \

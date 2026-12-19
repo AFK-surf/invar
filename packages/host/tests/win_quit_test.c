@@ -69,6 +69,91 @@ static void assert_eq_int(int got, int want, const char *label) {
   }
 }
 
+static int bq_cb_calls = 0;
+static int bq_cb_ret = 0;
+static int bq_arm_calls = 0;
+static uint32_t bq_last_timeout = 0;
+static int bq_cancel_calls = 0;
+static volatile long *bq_sync_flag = NULL;
+
+static int32_t bq_test_cb(void) {
+  bq_cb_calls++;
+  if (bq_sync_flag) *bq_sync_flag = 1;
+  return bq_cb_ret;
+}
+
+static void bq_test_arm(uint32_t ms) {
+  bq_arm_calls++;
+  bq_last_timeout = ms;
+}
+
+static void bq_test_cancel(void) { bq_cancel_calls++; }
+
+static void test_before_quit(void) {
+  MbWinBeforeQuitState st = {0, 0};
+  volatile long quitting = 0;
+  MbWinBeforeQuitHooks hooks = {
+      .before_quit_cb = NULL,
+      .arm_fallback_timer = bq_test_arm,
+      .cancel_fallback_timer = bq_test_cancel,
+  };
+
+  // 1. Unregistered callback -> immediate quit (1), no timer armed.
+  bq_arm_calls = 0;
+  assert_eq_int(mb_win_before_quit_request(&st, &quitting, 30000u, &hooks), 1, "bq null cb");
+  assert_eq_int(bq_arm_calls, 0, "bq null no timer");
+  assert_eq_int(st.deferred, 0, "bq null not deferred");
+
+  // 2. Callback returning 1 -> immediate quit (1), no timer armed.
+  hooks.before_quit_cb = bq_test_cb;
+  bq_cb_calls = 0;
+  bq_cb_ret = 1;
+  bq_sync_flag = NULL;
+  bq_arm_calls = 0;
+  assert_eq_int(mb_win_before_quit_request(&st, &quitting, 30000u, &hooks), 1, "bq allow");
+  assert_eq_int(bq_cb_calls, 1, "bq allow called once");
+  assert_eq_int(bq_arm_calls, 0, "bq allow no timer");
+  assert_eq_int(st.deferred, 0, "bq allow not deferred");
+
+  // 3. Callback returning 0 -> defer (0), arm timer (default 30s if 0), duplicate request does not re-enter.
+  bq_cb_calls = 0;
+  bq_cb_ret = 0;
+  bq_arm_calls = 0;
+  bq_last_timeout = 0;
+  assert_eq_int(mb_win_before_quit_request(&st, &quitting, 0u, &hooks), 0, "bq defer");
+  assert_eq_int(bq_cb_calls, 1, "bq defer called once");
+  assert_eq_int(st.deferred, 1, "bq defer state");
+  assert_eq_int(bq_arm_calls, 1, "bq defer armed timer");
+  assert_eq_int((int)bq_last_timeout, 30000, "bq default 30s timeout");
+  assert_eq_int(mb_win_before_quit_request(&st, &quitting, 5000u, &hooks), 0, "bq no re-entry");
+  assert_eq_int(bq_cb_calls, 1, "bq duplicate ignored");
+  assert_eq_int(bq_arm_calls, 1, "bq duplicate no extra timer");
+
+  // 4. Cancel clears deferred and cancels fallback timer.
+  bq_cancel_calls = 0;
+  mb_win_before_quit_cancel(&st, &hooks);
+  assert_eq_int(st.deferred, 0, "bq cancel clears deferred");
+  assert_eq_int(bq_cancel_calls, 1, "bq cancel invokes timer cancel");
+
+  // 5. Callback synchronously starting quit -> returns 1 without arming timer.
+  quitting = 0;
+  bq_cb_calls = 0;
+  bq_cb_ret = 0;
+  bq_arm_calls = 0;
+  bq_sync_flag = &quitting;
+  assert_eq_int(mb_win_before_quit_request(&st, &quitting, 5000u, &hooks), 1, "bq sync quit");
+  assert_eq_int(bq_cb_calls, 1, "bq sync quit called once");
+  assert_eq_int(bq_arm_calls, 0, "bq sync quit no timer");
+  assert_eq_int(st.deferred, 0, "bq sync quit not deferred");
+  bq_sync_flag = NULL;
+
+  // 6. Already quitting -> returns 1 immediately without calling callback.
+  quitting = 1;
+  bq_cb_calls = 0;
+  assert_eq_int(mb_win_before_quit_request(&st, &quitting, 5000u, &hooks), 1, "bq already quitting");
+  assert_eq_int(bq_cb_calls, 0, "bq already quitting skips cb");
+}
+
 static int run_child_case(const char *mode, const char *log_path) {
   atexit(atexit_crash_trap);
   child_log = fopen(log_path, "wb");
@@ -276,6 +361,7 @@ int main(int argc, char **argv) {
   }
 
   test_relaunch();
+  test_before_quit();
 
   // 4. Real subprocesses with an atexit 0xC000000D trap must exit cleanly via TerminateProcess.
   verify_subprocess("clean", 0,

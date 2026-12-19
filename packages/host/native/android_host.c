@@ -4597,6 +4597,7 @@ void mb_host_wake_now(void) {
 }
 
 void mb_host_set_window_close(int32_t (*f)(void)) { (void)f; }
+void mb_host_set_before_quit(int32_t (*f)(void)) { (void)f; }
 void mb_host_window_center(void) {}
 void mb_host_window_hide(void) {}
 void mb_host_window_set_frame(int32_t wid, double x, double y, double w, double h) {

@@ -1154,6 +1154,8 @@ static void flight_trace_say(void) {
 static int window_center_pending = 0;
 typedef int32_t (*mb_window_close_fn)(void);
 static mb_window_close_fn window_close_cb = NULL;
+typedef int32_t (*mb_before_quit_fn)(void);
+static mb_before_quit_fn before_quit_cb = NULL;
 static void tell_state(void);
 static void bring_back(void);
 static int win_take_foreground(HWND h);
@@ -1334,6 +1336,7 @@ void mb_host_window_show(void) {
 }
 
 void mb_host_set_window_close(mb_window_close_fn f) { window_close_cb = f; }
+void mb_host_set_before_quit(mb_before_quit_fn f) { before_quit_cb = f; }
 
 // After a round of frames, the compositor's beat waited for (mb_render_pace: what they presented taken by it): a window
 // held whose frame is there uncloaked, the first window once the app has shown it.

@@ -127,6 +127,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_place_test" ] \
   && [ -x "$OUT_DIR/linux_role_size_test" ] \
   && [ -x "$OUT_DIR/linux_away_test" ] \
+  && [ -x "$OUT_DIR/linux_before_quit_test" ] \
   && [ -x "$OUT_DIR/linux_glyph_heal_test" ] \
   && [ -x "$OUT_DIR/linux_wayland_layer_test" ] \
   && [ -x "$OUT_DIR/gles_render_test" ] \
@@ -442,6 +443,7 @@ REQUIRED_SYMS=(
   mb_host_update_mark_ready
   mb_host_ime_let_go
   mb_host_set_window_close
+  mb_host_set_before_quit
   mb_host_window_center
   mb_host_window_hide
   mb_host_window_show
@@ -721,6 +723,15 @@ linux_away_test() {
   else
     run_t "$OUT_DIR/linux_away_test"
   fi
+  echo "==> Linux deferred quit (mb_host_set_before_quit) test"
+  if [ "$REUSE_OK" -ne 1 ]; then
+    # shellcheck disable=SC2046,SC2086
+    cc_link "$CC" packages/host/tests/linux_before_quit_test.c "$OUT_DIR/linux_before_quit_test" \
+      -O1 -g -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
+      -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
+  fi
+  run_t "$OUT_DIR/linux_before_quit_test"
   echo "==> Linux standing words, a glyph refused by the atlas queue: drawn whole again by the host's own frame (linux_text.c put_refused) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046,SC2086
