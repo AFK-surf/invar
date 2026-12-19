@@ -847,7 +847,7 @@ fn Tree::alone_due_popped(self : Tree, at : Int) -> Unit {
 }
 
 ///|
-// paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held, bit 16 = sticky, bit 32 = section_sticky, bit 64 = reveal, bit 128 = magnifies, bit 256 = cut_across, bit 512 = notch, bit 1024 = shadow_outside, bit 2048 = edge_dashed, bit 4096 = clip_out, bit 8192 = gradient, bit 16384 = inset_shadows)
+// paint_map_bits helpers (bit 1 = shown_bys, bit 2 = section_slots, bit 4 = words_edges, bit 8 = scroll_held, bit 16 = sticky, bit 32 = section_sticky, bit 64 = reveal, bit 128 = magnifies, bit 256 = cut_across, bit 512 = notch, bit 1024 = shadow_outside, bit 2048 = edge_dashed, bit 4096 = clip_out, bit 8192 = gradient, bit 16384 = inset_shadows or drop shadows: View::inset_shadows and View::shadows share it, set while either side table holds the node, zz_invar_surface.pion's sync_surface_shadow_bit)
 let paint_map_shown_by : Int = 1
 let paint_map_section_slot : Int = 2
 let paint_map_words_edge : Int = 4

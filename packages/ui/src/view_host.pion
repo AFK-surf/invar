@@ -4765,7 +4765,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
             c3,
             win_w,
             win_h,
-            p.has_extra_draw || p.has_words_or_runs || p.has_words_drawn || p.has_shadow,
+            p.has_extra_draw || p.has_words_or_runs || p.has_words_drawn || p.has_shadow || p.drop_reach > 0.0,
         )) {
           saw_past[0] = true
         }
@@ -6581,7 +6581,10 @@ fn push_node_clip_at(p : view::PaintNode, ground_drawn : view::GroundShape, x : 
 /// single-source `Ctx::view_drawn_at` implementation (`Ctx::view_paint` calls `view_drawn_at` directly
 /// with its reusable `PaintNode` cursor).
 fn Ctx::view_drawn(self : Ctx, tree : view::Tree, c : view::Content, x : Double, y : Double, a : Double, s : Double, ux : Double, uy : Double, turn : Double, ground_drawn : view::GroundShape, allow_snap~ : Bool = true) -> Int64 {
-  self.view_drawn_at(tree, view::PaintNode::of_content(c), x, y, a, s, ux, uy, turn, ground_drawn, allow_snap=allow_snap, pre_content=Some(c))
+  let p = view::PaintNode::of_content(c)
+  // (what its shadows reach past its box, as the walk's cursor has it: Tree::fill_paint_node)
+  p.drop_reach = tree.drop_shadow_reach(c.id)
+  self.view_drawn_at(tree, p, x, y, a, s, ux, uy, turn, ground_drawn, allow_snap=allow_snap, pre_content=Some(c))
 }
 
 ///|
@@ -7472,6 +7475,8 @@ fn ring_seam_of(tree : view::Tree, c : view::Content) -> (Double, Double) {
   guard rw > 0.0 && rgap == 0.0 && (rc & 0xFFL) != 0L && (c.ground & 0xFFL) != 0L else { return (0.0, 0.0) }
   guard c.bones == 0L && c.edge.0 <= 0.0 && c.glass is Option::None else { return (0.0, 0.0) }
   guard c.shadow.0 <= 0.0 && !tree.ring_inset_of(c.id) && !tree.has_notch_at(c.id.at) else { return (0.0, 0.0) }
+  // (nor where it casts shadows of its own, View::shadows: drawn first, under its ground)
+  guard tree.shadows_of(c.id).is_empty() else { return (0.0, 0.0) }
   (rw, (rc & 0xFFL).to_double() / 255.0)
 }
 
@@ -7524,6 +7529,7 @@ fn Ctx::emit_flush_outer_ring_seal(self : Ctx, tree : view::Tree, c : view::Cont
   let (rw, rgap, rc) = resolve_ring(c)
   guard rw > 0.0 && rgap == 0.0 && (rc & 0xFFL) == 0xFFL else { return }
   guard c.shadow.0 <= 0.0 || (c.shadow.2 & 0xFFL) == 0L else { return }
+  guard tree.shadows_of(c.id).is_empty() else { return }
   guard c.glass is Option::None && !tree.has_notch_at(c.id.at) else { return }
   let px = 1.0 / dmax(self.scale, 1.0)
   let rw_px = rw * s
@@ -8304,6 +8310,53 @@ fn glass_drawn_solid_at(tree : view::Tree, at : Int, has_glass : Bool) -> Bool {
 }
 
 ///|
+/// A corner of radius `r` grown by a shadow's `spread` (CSS's box-shadow: a round corner `r + spread`, none below 0
+/// nor past half the shadow's shorter side `half`; a square one kept square).
+fn drop_corner(r : Double, spread : Double, half : Double) -> Double {
+  if r > 0.0 { dmin(dmax(0.0, r + spread), half) } else { 0.0 }
+}
+
+///|
+/// Node `cid`'s shadows (View::shadows) emitted as its box's `cw` by `ch`, `radius` and `corners` say, where the shadow
+/// of its own (View::shadow) is (view_made): in the order given, each its box moved by (`dx`, `dy`) and grown by
+/// `spread`; a soft one a kind 2 shadow, cut out of its outline where `cut` says (glass's frosted or liquid, after the
+/// glass) or it says View::shadow_outside, as its own shadow is, only where that lines up with it (`dx = 0`,
+/// `spread = 0`: the renderers' cutout is the outline moved by 13's offset alone); a sharp one (no blur, some spread or
+/// offset) a plain fill where `sharp` says (never on glass drawn as glass, whose fill would show through it). None of
+/// no opacity, nor one whose spread leaves no box.
+fn Ctx::emit_drop_shadows(self : Ctx, tree : view::Tree, cid : view::NodeId, cw : Double, ch : Double, radius : Double, corners : Option[(Double, Double, Double, Double)], cut~ : Bool, sharp~ : Bool) -> Unit {
+  let shadows = tree.shadows_of(cid)
+  if shadows.is_empty() {
+    return
+  }
+  let outside = !cut && tree.shadow_outside_of(cid)
+  for sh in shadows {
+    if (sh.color & 0xFFL) == 0L {
+      continue
+    }
+    let sw = cw + 2.0 * sh.spread
+    let sh_h = ch + 2.0 * sh.spread
+    if !(sw > 0.0 && sh_h > 0.0) {
+      continue
+    }
+    let half = dmin(sw, sh_h) * 0.5
+    let sr = drop_corner(radius, sh.spread, half)
+    let scorners = match corners {
+      Some((tl, tr, br, bl)) => Some((drop_corner(tl, sh.spread, half), drop_corner(tr, sh.spread, half), drop_corner(br, sh.spread, half), drop_corner(bl, sh.spread, half)))
+      Option::None => Option::None
+    }
+    if sh.blur > 0.0 {
+      let out = (cut || outside) && sh.dx == 0.0 && sh.spread == 0.0
+      self.push_inst(sh.dx - sh.spread, sh.dy - sh.spread, sw, sh_h, sr, 2.0, 0.0, sh.blur / 2.0, sh.color, 1.0, if out { 1.0 } else { 0.0 }, if out { sh.dy } else { 0.0 }, 0.0, 0.0)
+      self.apply_corners_last(scorners)
+    } else if sharp && (sh.spread > 0.0 || sh.dx != 0.0 || sh.dy != 0.0) {
+      self.emit_rect(sh.dx - sh.spread, sh.dy - sh.spread, sw, sh_h, sr, sh.color, 0.0, 0L, 1.0)
+      self.apply_corners_last(scorners)
+    }
+  }
+}
+
+///|
 /// Node `p`'s instances made (its ground, its words) where it is its own (its top left at 0, 0, wholly opaque), out
 /// of the frame's: what is kept for it, composed wherever it is drawn (Ctx::view_blit). Its words at the size of words
 /// `tree` says its node's are at (Tree::words_scale_of), as they were measured. When `content` is `None`, the caller
@@ -8455,6 +8508,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     nr = notch.1
     nf = notch.2
   }
+  // (the shadows it casts, View::shadows: where its own is, after it; none in its bones drawn as one piece, as its own)
+  let drops = !bone_whole && !tree.shadows_of(cid).is_empty()
   let eff_glass = match (if bones != 0L { Option::None } else { raw_glass }) {
     Some(gl) if gl.strength > 0.001 => Some(material_glass(gl, paint_glass_material()))
     _ => Option::None
@@ -8464,6 +8519,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       if blur > 0.0 {
         self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, 0.0, 0.0, 0.0, 0.0)
         self.apply_corners_last(corners)
+      }
+      if drops {
+        self.emit_drop_shadows(tree, cid, cw, ch, radius, corners, cut=false, sharp=true)
       }
       self.emit_rect(0.0, 0.0, cw, ch, radius, gl.solid, 0.0, 0L, gl.strength)
       if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
@@ -8507,13 +8565,20 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, 1.0, dy, 0.0, 0.0)
         self.apply_corners_last(corners)
       }
+      if drops {
+        self.emit_drop_shadows(tree, cid, cw, ch, radius, corners, cut=true, sharp=false)
+      }
     }
-    Option::None =>
-    if blur > 0.0 {
-      // (outside its outline alone where it says so, View::shadow_outside: as an old view's box's `shadow_out`)
-      let out = tree.shadow_outside_of(cid)
-      self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, if out { 1.0 } else { 0.0 }, if out { dy } else { 0.0 }, 0.0, 0.0)
-      self.apply_corners_last(corners)
+    Option::None => {
+      if blur > 0.0 {
+        // (outside its outline alone where it says so, View::shadow_outside: as an old view's box's `shadow_out`)
+        let out = tree.shadow_outside_of(cid)
+        self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, if out { 1.0 } else { 0.0 }, if out { dy } else { 0.0 }, 0.0, 0.0)
+        self.apply_corners_last(corners)
+      }
+      if drops {
+        self.emit_drop_shadows(tree, cid, cw, ch, radius, corners, cut=false, sharp=true)
+      }
     }
   }
   // (a ground of no opacity draws nothing, as an old view's box's: scene.pion's paint of its bg)

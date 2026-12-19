@@ -63,6 +63,14 @@ fn view_box_off_window(p : view::PaintNode, x : Double, y : Double, s : Double, 
     y0 = dmin(y0, y + sdy - pad)
     y1 = dmax(y1, y + p.h * s + sdy + pad)
   }
+  if p.drop_reach > 0.0 {
+    // (the shadows it casts, View::shadows: as far as they reach past its box on any side)
+    let pad = p.drop_reach * s + 2.0
+    x0 = x0 - pad
+    x1 = x1 + pad
+    y0 = y0 - pad
+    y1 = y1 + pad
+  }
   if p.has_glass {
     // (as far as it reaches on the screen, whatever it is drawn as big as: a bubble's tail drawn its own size there)
     let m = dmax(view_glass_edge_room, view_glass_edge_room * s) + view_glass_tail_room
@@ -112,6 +120,14 @@ fn view_box_outside_clip_at(p : view::PaintNode, x : Double, y : Double, s : Dou
     y0 = dmin(y0, y + sdy - pad)
     y1 = dmax(y1, y + p.h * s + sdy + pad)
   }
+  if p.drop_reach > 0.0 {
+    // (the shadows it casts, View::shadows: as far as they reach past its box on any side)
+    let pad = p.drop_reach * s + 2.0
+    x0 = x0 - pad
+    x1 = x1 + pad
+    y0 = y0 - pad
+    y1 = y1 + pad
+  }
   x0 > clip_stack[k + 2] || y0 > clip_stack[k + 3] || x1 < clip_stack[k] || y1 < clip_stack[k + 1]
 }
 
@@ -130,6 +146,14 @@ fn view_box_outside_clip_across(p : view::PaintNode, x : Double, y : Double, s :
     x1 = x1 + pad
     y0 = dmin(y0, y + sdy - pad)
     y1 = dmax(y1, y + p.h * s + sdy + pad)
+  }
+  if p.drop_reach > 0.0 {
+    // (the shadows it casts, View::shadows: as far as they reach past its box on any side)
+    let pad = p.drop_reach * s + 2.0
+    x0 = x0 - pad
+    x1 = x1 + pad
+    y0 = y0 - pad
+    y1 = y1 + pad
   }
   x0 > clip_stack[k + 2] || y0 > clip_stack[k + 3] || x1 < clip_stack[k] || y1 < clip_stack[k + 1]
 }
@@ -947,6 +971,14 @@ fn view_box_past_clip_window(p : view::PaintNode, x0 : Double, y0 : Double, x1 :
     hx = hx + pad
     ly = dmin(ly, y0 + sdy - pad)
     hy = dmax(hy, y1 + sdy + pad)
+  }
+  if p.drop_reach > 0.0 {
+    // (the shadows it casts, View::shadows: as far as they reach past its box on any side)
+    let pad = p.drop_reach * s + 2.0
+    lx = lx - pad
+    hx = hx + pad
+    ly = ly - pad
+    hy = hy + pad
   }
   if p.has_glass {
     let m = dmax(view_glass_edge_room, view_glass_edge_room * s) + view_glass_tail_room

@@ -1,6 +1,7 @@
-// Surface layers over a node's ground (View::gradient, View::inset_shadows): kept beside the tree as notches and
-// cutouts are (only a few nodes ever say them), keyed by the tree and the node (SideKey), drawn by the window's paint
-// over the node's ground and inside its edge, under what it holds.
+// Surface layers over a node's ground (View::gradient, View::inset_shadows) and the shadows it casts (View::shadows):
+// kept beside the tree as notches and cutouts are (only a few nodes ever say them), keyed by the tree and the node
+// (SideKey), drawn by the window's paint over the node's ground and inside its edge, under what it holds (its shadows
+// under its ground, outside its own clip).
 
 import "collections"
 import "paint"
@@ -10,6 +11,22 @@ let gradients : collections::OrderedMap[SideKey, paint::LinearGradient] = collec
 let inset_shadow_sets : collections::OrderedMap[SideKey, Array[paint::InsetShadow]] = collections::ordered_map_new()
 
 let no_inset_shadows : Array[paint::InsetShadow] = []
+
+let drop_shadow_sets : collections::OrderedMap[SideKey, Array[paint::DropShadow]] = collections::ordered_map_new()
+
+let no_drop_shadows : Array[paint::DropShadow] = []
+
+///|
+/// Node `id`'s shadow bit (paint_map_inset_shadows: one for its inset shadows and the shadows it casts, so a node with
+/// neither, nearly all, is asked one bit) set while either side table holds it, cleared once neither does.
+fn sync_surface_shadow_bit(tree : Tree, id : NodeId) -> Unit {
+  let k = side_key(tree, id)
+  if inset_shadow_sets.contains(k) || drop_shadow_sets.contains(k) {
+    tree.paint_map_set(id.at, paint_map_inset_shadows)
+  } else {
+    tree.paint_map_clear(id.at, paint_map_inset_shadows)
+  }
+}
 
 ///|
 /// A linear gradient laid over its ground, inside its rounded outline and its edge (CSS's `linear-gradient(...)`
@@ -49,13 +66,13 @@ pub fn View::inset_shadows(self : View, into s : Live[Array[paint::InsetShadow]]
   self.owns(fn() {
     if inset_shadow_sets.contains(side_key(tree, id)) {
       inset_shadow_sets.remove(side_key(tree, id))
-      tree.paint_map_clear(id.at, paint_map_inset_shadows)
+      sync_surface_shadow_bit(tree, id)
     }
   })
-  self.bind(loc=loc, .InsetShadows, s, .Paint, fn(tree, at, v) {
+  self.bind(loc=loc, .InsetShadows, s, .Paint, fn(tree, _, v) {
     if v.is_empty() {
       inset_shadow_sets.remove(side_key(tree, id))
-      tree.paint_map_clear(at, paint_map_inset_shadows)
+      sync_surface_shadow_bit(tree, id)
     } else {
       // (a copy of its own: what is kept beside the tree never shares the array it was given)
       let kept : Array[paint::InsetShadow] = []
@@ -63,7 +80,42 @@ pub fn View::inset_shadows(self : View, into s : Live[Array[paint::InsetShadow]]
         kept.push(one)
       }
       inset_shadow_sets.set(side_key(tree, id), kept)
-      tree.paint_map_set(at, paint_map_inset_shadows)
+      sync_surface_shadow_bit(tree, id)
+    }
+  })
+  self
+}
+
+///|
+/// Shadows it casts outside its rounded outline (CSS's `box-shadow: ...`, each as paint::DropShadow says), drawn under
+/// its ground in the order given (the first lowest, as View::inset_shadows draws its own), after the shadow it says
+/// with View::shadow, where that one is drawn: outside its own clip (View::clips cuts what it holds, never these), on
+/// glass after the glass, outside its outline (a soft one with `dx = 0` and `spread = 0`, as its own shadow is cut there:
+/// on glass and where it says View::shadow_outside), as they change (none: empty): paint's. None in its bones drawn as
+/// one piece (View::bone_whole); one with no opacity, or no blur, spread or offset, draws nothing; one whose spread
+/// leaves no box (`w + 2 * spread <= 0`) neither. What it reaches past its box is drawn, culled and damaged with it
+/// (Tree::drop_shadow_reach).
+pub fn View::shadows(self : View, into s : Live[Array[paint::DropShadow]], loc~ : String = "") -> View {
+  let id = self.id()
+  let tree = self.tree
+  self.owns(fn() {
+    if drop_shadow_sets.contains(side_key(tree, id)) {
+      drop_shadow_sets.remove(side_key(tree, id))
+      sync_surface_shadow_bit(tree, id)
+    }
+  })
+  self.bind(loc=loc, .DropShadows, s, .Paint, fn(tree, _, v) {
+    if v.is_empty() {
+      drop_shadow_sets.remove(side_key(tree, id))
+      sync_surface_shadow_bit(tree, id)
+    } else {
+      // (a copy of its own: what is kept beside the tree never shares the array it was given)
+      let kept : Array[paint::DropShadow] = []
+      for one in v {
+        kept.push(one)
+      }
+      drop_shadow_sets.set(side_key(tree, id), kept)
+      sync_surface_shadow_bit(tree, id)
     }
   })
   self
@@ -85,4 +137,30 @@ pub fn Tree::inset_shadows_of(self : Tree, id : NodeId) -> Array[paint::InsetSha
     return no_inset_shadows
   }
   inset_shadow_sets.get(side_key(self, id)).unwrap_or(no_inset_shadows)
+}
+
+///|
+/// Node `id`'s shadows it casts (View::shadows; empty: none). Callers must treat the returned array as read-only.
+pub fn Tree::shadows_of(self : Tree, id : NodeId) -> Array[paint::DropShadow] {
+  if drop_shadow_sets.is_empty() || !self.paint_map_has(id.at, paint_map_inset_shadows) || !self.alive_id(id) {
+    return no_drop_shadows
+  }
+  drop_shadow_sets.get(side_key(self, id)).unwrap_or(no_drop_shadows)
+}
+
+///|
+/// How far node `id`'s shadows (View::shadows) may draw past its box on any side, in its own units (the most of
+/// paint::DropShadow::reach): 0 for one with none, asked one bit.
+pub fn Tree::drop_shadow_reach(self : Tree, id : NodeId) -> Double {
+  if drop_shadow_sets.is_empty() || !self.paint_map_has(id.at, paint_map_inset_shadows) {
+    return 0.0
+  }
+  let mut m = 0.0
+  for one in self.shadows_of(id) {
+    let r = one.reach()
+    if r > m {
+      m = r
+    }
+  }
+  m
 }

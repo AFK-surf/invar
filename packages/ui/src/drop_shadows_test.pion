@@ -1,0 +1,271 @@
+// Tests for the shadows a node casts (View::shadows) as the window's paint emits them: each a kind 2 shadow (a sharp one
+// a plain fill) where its own shadow is, under its ground, in the order given, outside its own clip; and as
+// shadow_clip_faults reads them.
+
+import "paint"
+import "signals"
+import "view"
+
+fn ds_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("drop_shadows_test: " + msg, loc="drop_shadows_test.pion")
+  }
+}
+
+fn ds_near(a : Float, b : Double) -> Bool {
+  (a.to_double() - b).abs() < 1.0e-4
+}
+
+///|
+/// The offsets of every instance of kind `kind` in the frame just painted, in the order drawn.
+fn ds_of_kind(c : Ctx, kind : Double) -> Array[Int] {
+  let out : Array[Int] = []
+  let kf = kind.to_float()
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if c.inst[b + 5] == kf {
+      out.push(b)
+    }
+  }
+  out
+}
+
+///|
+/// The kind 2 shadows cast outside a box (not inset ones: 12 is -1 for those).
+fn ds_cast(c : Ctx) -> Array[Int] {
+  let out : Array[Int] = []
+  for b in ds_of_kind(c, 2.0) {
+    if c.inst[b + 12] > -0.5 {
+      out.push(b)
+    }
+  }
+  out
+}
+
+///|
+/// The first plain fill as wide and high as `w` by `h` in colour `color` (RRGGBBAA, wholly opaque).
+fn ds_fill(c : Ctx, w : Double, h : Double, color : Int64) -> Int {
+  for b in ds_of_kind(c, 0.0) {
+    if ds_near(c.inst[b + 2], w) && ds_near(c.inst[b + 3], h) &&
+    ds_near(c.inst[b + 8], ((color >> 24) & 0xFFL).to_double() / 255.0) &&
+    ds_near(c.inst[b + 9], ((color >> 16) & 0xFFL).to_double() / 255.0) &&
+    ds_near(c.inst[b + 10], ((color >> 8) & 0xFFL).to_double() / 255.0) &&
+    c.inst[b + 6] == 0.0f {
+      return b
+    }
+  }
+  -1
+}
+
+test "ui: View::shadows emit in order under the ground, grown by spread, outside the node's own clip" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(wrap) {
+      wrap.pad(view::Live::Is(40.0))
+      wrap.box(fn(card) {
+        card
+        .width(view::Live::Is(Some(120.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .radius(view::Live::Is(10.0))
+        .ground(view::Live::Is(0xFFFFFFFFL))
+        .clips(view::Live::Is(true))
+        .shadows(view::Live::Is([
+          paint::drop_shadow(color=0x00000040L, dy=4.0, blur=6.0, spread=-1.0),
+          // (a 1pt ring round it: sharp, spread alone)
+          paint::drop_shadow(color=0x3366FFFFL, spread=1.0),
+          paint::drop_shadow(color=0x0000FF80L, dx=3.0, dy=2.0, blur=4.0),
+          // (a spread leaving no box, no opacity, nothing past the box: none drawn)
+          paint::drop_shadow(color=0x000000FFL, blur=4.0, spread=-30.0),
+          paint::drop_shadow(color=0x00000000L, blur=4.0, dy=2.0),
+          paint::drop_shadow(color=0x000000FFL),
+        ]))
+        |> ignore
+        // (wider than the card: cut by its clip)
+        card.box(fn(kid) {
+          kid.width(view::Live::Is(Some(300.0))).height(view::Live::Is(Some(10.0))).ground(view::Live::Is(0xFF0000FFL)) |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0)
+  let c = g()
+  let ground = ds_fill(c, 120.0, 40.0, 0xFFFFFFFFL)
+  ds_check(ground >= 0, "the card's ground is drawn")
+  let gx = c.inst[ground].to_double()
+  let gy = c.inst[ground + 1].to_double()
+  let cast = ds_cast(c)
+  ds_check(cast.length() == 2, "two soft shadows, got " + cast.length().to_string())
+  let (s0, s2) = (cast[0], cast[1])
+  // (the first: moved down 4, pulled in 1 a side, its corners 10 - 1, its blur's deviation half CSS's 6)
+  ds_check(ds_near(c.inst[s0], gx + 1.0) && ds_near(c.inst[s0 + 1], gy + 5.0), "first shadow moved and pulled in")
+  ds_check(ds_near(c.inst[s0 + 2], 118.0) && ds_near(c.inst[s0 + 3], 38.0), "first shadow 2 smaller each way")
+  ds_check(ds_near(c.inst[s0 + 4].abs(), 9.0), "first shadow's corners 9")
+  ds_check(ds_near(c.inst[s0 + 7], 3.0) && ds_near(c.inst[s0 + 11], 64.0 / 255.0), "first shadow's blur 3, alpha 0.25")
+  ds_check(c.inst[s0 + 12] == 0.0f && c.inst[s0 + 13] == 0.0f, "first shadow not cut out")
+  // (the third: moved right 3, down 2, as big as the card)
+  ds_check(ds_near(c.inst[s2], gx + 3.0) && ds_near(c.inst[s2 + 1], gy + 2.0), "third shadow moved")
+  ds_check(ds_near(c.inst[s2 + 2], 120.0) && ds_near(c.inst[s2 + 3], 40.0) && ds_near(c.inst[s2 + 4].abs(), 10.0), "third shadow as big as the card")
+  ds_check(ds_near(c.inst[s2 + 7], 2.0), "third shadow's blur 2")
+  // (the ring: a plain fill 1 past each side, its corners 11, between them)
+  let ring = ds_fill(c, 122.0, 42.0, 0x3366FFFFL)
+  ds_check(ring >= 0, "the sharp ring is drawn")
+  ds_check(ds_near(c.inst[ring], gx - 1.0) && ds_near(c.inst[ring + 1], gy - 1.0) && ds_near(c.inst[ring + 4].abs(), 11.0), "ring 1 past it, corners 11")
+  ds_check(s0 < ring && ring < s2 && s2 < ground, "in the order given, all under the ground")
+  // (none of no size)
+  for b in ds_of_kind(c, 2.0) {
+    ds_check(c.inst[b + 2] > 0.0f && c.inst[b + 3] > 0.0f, "no shadow of no size")
+  }
+  // (its shadows outside its own clip; what it holds cut by it)
+  for b in [s0, ring, s2] {
+    ds_check(c.inst[b + 16].to_double() < gx - 1.0 && c.inst[b + 18].to_double() > gx + 121.0, "a shadow is not cut by the card's own clip")
+  }
+  let kid = ds_fill(c, 300.0, 10.0, 0xFF0000FFL)
+  ds_check(kid >= 0, "what the card holds is drawn")
+  ds_check(
+    c.inst[kid + 16].to_double() >= gx - 1.5 && c.inst[kid + 18].to_double() <= gx + 121.5,
+    "what it holds is cut by its clip (its edge's 1pt antialiasing past it)",
+  )
+  t.dispose()
+}
+
+test "ui: View::shadows follow their signal, and none are drawn once cleared" {
+  let n = signals::signal(3)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(wrap) {
+      wrap.pad(view::Live::Is(40.0))
+      wrap.box(fn(card) {
+        card
+        .width(view::Live::Is(Some(80.0)))
+        .height(view::Live::Is(Some(30.0)))
+        .ground(view::Live::Is(0xFFFFFFFFL))
+        .shadows(view::Live::By(fn() {
+          let out : Array[paint::DropShadow] = []
+          for i in 0..<n.get() {
+            out.push(paint::drop_shadow(color=0x00000030L, dy=(i + 1).to_double(), blur=4.0))
+          }
+          out
+        }))
+        |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=200.0, h=120.0)
+  ds_check(ds_cast(g()).length() == 3, "three shadows")
+  n.set(1)
+  t.frame()
+  ds_check(ds_cast(g()).length() == 1, "one shadow")
+  n.set(0)
+  t.frame()
+  ds_check(ds_cast(g()).length() == 0, "none once cleared")
+  t.frame()
+  ds_check(ds_cast(g()).length() == 0 && ds_fill(g(), 80.0, 30.0, 0xFFFFFFFFL) >= 0, "steady: the card still drawn, no shadow")
+  n.set(2)
+  t.frame()
+  ds_check(ds_cast(g()).length() == 2, "two shadows again")
+  t.dispose()
+}
+
+test "ui: shadows on glass are drawn after it, cut out of its outline where they line up with it" {
+  set_glass_solid(Some(false))
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(wrap) {
+      wrap.pad(view::Live::Is(40.0))
+      wrap.box(fn(card) {
+        card
+        .width(view::Live::Is(Some(120.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .radius(view::Live::Is(20.0))
+        .glass(view::Live::Is(Some(paint::Glass::frosted(blur=10.0, tint=0xFFFFFF40L, solid=0xFFFFFFFFL))))
+        .shadows(view::Live::Is([
+          paint::drop_shadow(color=0x00000040L, dy=6.0, blur=10.0),
+          // (moved across: not cut out, the renderers' cutout following the outline moved down alone)
+          paint::drop_shadow(color=0x00000040L, dx=2.0, dy=6.0, blur=10.0),
+          // (sharp: none on glass drawn as glass)
+          paint::drop_shadow(color=0x000000FFL, spread=1.0),
+        ]))
+        |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=300.0, h=200.0)
+  let c = g()
+  let mut glass = -1
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    if glass < 0 && (c.inst[b + 5] == 5.0f || c.inst[b + 5] == 6.0f) {
+      glass = b
+    }
+  }
+  ds_check(glass >= 0, "the glass is drawn")
+  let cast = ds_cast(c)
+  ds_check(cast.length() == 2, "two soft shadows, got " + cast.length().to_string())
+  ds_check(cast[0] > glass && cast[1] > glass, "after the glass")
+  ds_check(c.inst[cast[0] + 12] == 1.0f && ds_near(c.inst[cast[0] + 13], 6.0), "lined up: cut out of its outline, moved by its dy")
+  ds_check(c.inst[cast[1] + 12] == 0.0f, "moved across: not cut out")
+  ds_check(ds_fill(c, 122.0, 42.0, 0x000000FFL) < 0, "no sharp shadow on glass")
+  t.dispose()
+  set_glass_solid(None)
+}
+
+test "ui: shadow_clip_faults: a node's own clip never cuts its shadows; a clipping holder's does" {
+  // (its own clip: none)
+  let t_own = Tester::tree(fn(root : view::View) {
+    root.box(fn(card) {
+      card
+      .over_at(view::Live::Is((Some(60.0), Some(60.0), None, None)))
+      .width(view::Live::Is(Some(120.0)))
+      .height(view::Live::Is(Some(40.0)))
+      .radius(view::Live::Is(8.0))
+      .ground(view::Live::Is(0xFFFFFFFFL))
+      .clips(view::Live::Is(true))
+      .shadows(view::Live::Is([paint::drop_shadow(color=0x00000060L, dy=4.0, blur=12.0, spread=2.0)]))
+      .says(view::Live::Is(Some(view::said(view::Role::Group, label="OwnClipCard"))))
+      |> ignore
+    }) |> ignore
+  }, w=400.0, h=300.0)
+  for f in t_own.shadow_clip_faults(include_viewport=false) {
+    ds_check(!f.starts_with("shadow_clip:"), "own clip reported: " + f)
+  }
+  for f in t_own.ui_craft_audit() {
+    ds_check(!f.starts_with("shadow_clip:"), "own clip reported by ui_craft_audit: " + f)
+  }
+  t_own.dispose()
+
+  // (a holder clipping 4pt round it: caught, the holder named)
+  let t_clip = Tester::tree(fn(root : view::View) {
+    root.box(fn(frame) {
+      frame
+      .over_at(view::Live::Is((Some(40.0), Some(40.0), None, None)))
+      .width(view::Live::Is(Some(200.0)))
+      .height(view::Live::Is(Some(100.0)))
+      .pad(view::Live::Is(4.0))
+      .clips(view::Live::Is(true))
+      .says(view::Live::Is(Some(view::said(view::Role::Group, label="TightFrame"))))
+      frame.box(fn(card) {
+        card
+        .width(view::Live::Is(Some(120.0)))
+        .height(view::Live::Is(Some(40.0)))
+        .radius(view::Live::Is(8.0))
+        .ground(view::Live::Is(0xFFFFFFFFL))
+        .shadows(view::Live::Is([paint::drop_shadow(color=0x00000060L, dx=-6.0, dy=4.0, blur=12.0)]))
+        .says(view::Live::Is(Some(view::said(view::Role::Group, label="ShadowsCard"))))
+        |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=400.0, h=300.0)
+  let faults = t_clip.shadow_clip_faults(include_viewport=false)
+  let mut left = false
+  let mut top = false
+  let mut right = false
+  for f in faults {
+    if f.starts_with("shadow_clip:") && f.contains("clip(TightFrame)") && f.contains("shadows need") {
+      // (12 / 2 * 2.5 = 15: 6 more to the left, moved that way; 4 less at the top, moved down; 76pt clear at its right)
+      if f.contains("left shadows need 21pt") { left = true }
+      if f.contains("top shadows need 11pt") { top = true }
+      if f.contains("right") { right = true }
+    }
+  }
+  ds_check(left && top && !right, "holder's clip caught left and top, not right, got " + faults.join(" | "))
+  let mut audited = false
+  for f in t_clip.ui_craft_audit() {
+    if f.starts_with("shadow_clip:") { audited = true }
+  }
+  ds_check(audited, "ui_craft_audit surfaces it")
+  t_clip.dispose()
+}
