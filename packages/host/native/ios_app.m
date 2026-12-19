@@ -4079,16 +4079,22 @@ void mb_host_notice_show(moonbit_string_t channel, moonbit_string_t tag, moonbit
   else
     say([NSString stringWithFormat:@"NOTICE %@\ttitle=%lu\tbody=%lu", n[0], (unsigned long)n[1].length,
                                    (unsigned long)n[2].length]);
-  UNMutableNotificationContent *c = [UNMutableNotificationContent new];
-  c.title = n[1];
-  c.body = n[2];
-  c.sound = silent ? nil : UNNotificationSound.defaultSound;
-  c.userInfo = @{@"opens" : n[3]};
-  // the same identifier: the system replaces the one shown
-  UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:t content:c trigger:nil];
-  [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:r withCompletionHandler:^(NSError *e) {
-    if (e) say([NSString stringWithFormat:@"NOTICE NOT SHOWN %@: %@", t, e.localizedDescription]);
-  }];
+  NSString *tid = [t copy];
+  NSString *titleCopy = [n[1] copy];
+  NSString *bodyCopy = [n[2] copy];
+  NSString *opensCopy = [n[3] copy];
+  dispatch_async(notice_queue(), ^{
+    UNMutableNotificationContent *c = [UNMutableNotificationContent new];
+    c.title = titleCopy;
+    c.body = bodyCopy;
+    c.sound = silent ? nil : UNNotificationSound.defaultSound;
+    c.userInfo = @{@"opens" : opensCopy};
+    // the same identifier: the system replaces the one shown
+    UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:tid content:c trigger:nil];
+    [[UNUserNotificationCenter currentNotificationCenter] addNotificationRequest:r withCompletionHandler:^(NSError *e) {
+      if (e) say([NSString stringWithFormat:@"NOTICE NOT SHOWN %@: %@", tid, e.localizedDescription]);
+    }];
+  });
 }
 
 void mb_host_notice_cancel(moonbit_string_t tag) {
@@ -4096,21 +4102,24 @@ void mb_host_notice_cancel(moonbit_string_t tag) {
   NSUInteger before = notices.count;
   notice_drop(t);
   if (notices.count < before) say([NSString stringWithFormat:@"NOTICE CANCEL %@", t]);
-  UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
-  [center removeDeliveredNotificationsWithIdentifiers:@[ t ]];
-  [center removePendingNotificationRequestsWithIdentifiers:@[ t ]];
-  // a push the system showed is not under the tag: its identifier is the push's collapse id (a digest of the tag), and
-  // the tag is its thread and its payload's `tag`
-  [center getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *shown) {
-    NSMutableArray<NSString *> *gone = [NSMutableArray array];
-    for (UNNotification *n in shown) {
-      UNNotificationContent *c = n.request.content;
-      id said = c.userInfo[@"tag"];
-      if ([c.threadIdentifier isEqualToString:t] || ([said isKindOfClass:NSString.class] && [said isEqualToString:t]))
-        [gone addObject:n.request.identifier];
-    }
-    if (gone.count) [center removeDeliveredNotificationsWithIdentifiers:gone];
-  }];
+  NSString *tid = [t copy];
+  dispatch_async(notice_queue(), ^{
+    UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+    [center removeDeliveredNotificationsWithIdentifiers:@[ tid ]];
+    [center removePendingNotificationRequestsWithIdentifiers:@[ tid ]];
+    // a push the system showed is not under the tag: its identifier is the push's collapse id (a digest of the tag), and
+    // the tag is its thread and its payload's `tag`
+    [center getDeliveredNotificationsWithCompletionHandler:^(NSArray<UNNotification *> *shown) {
+      NSMutableArray<NSString *> *gone = [NSMutableArray array];
+      for (UNNotification *n in shown) {
+        UNNotificationContent *c = n.request.content;
+        id said = c.userInfo[@"tag"];
+        if ([c.threadIdentifier isEqualToString:tid] || ([said isKindOfClass:NSString.class] && [said isEqualToString:tid]))
+          [gone addObject:n.request.identifier];
+      }
+      if (gone.count) [center removeDeliveredNotificationsWithIdentifiers:gone];
+    }];
+  });
 }
 
 // 0: what the system allows (1 granted, 2 denied, 3 not asked, 0 not known yet); 1: asked (the system's alert), when
@@ -4172,9 +4181,12 @@ static int32_t notice_drive(int tap, NSString *words) {
   if (!found) return 0;
   if (!tap) return 1;
   notice_opened = found[3];
-  say([NSString stringWithFormat:@"NOTICE TAP %@", found[0]]);
+  NSString *tid = [found[0] copy];
+  say([NSString stringWithFormat:@"NOTICE TAP %@", tid]);
   [notices removeObject:found];
-  [[UNUserNotificationCenter currentNotificationCenter] removeDeliveredNotificationsWithIdentifiers:@[ found[0] ]];
+  dispatch_async(notice_queue(), ^{
+    [[UNUserNotificationCenter currentNotificationCenter] removeDeliveredNotificationsWithIdentifiers:@[ tid ]];
+  });
   [the_view requestFrame];
   return 1;
 }
@@ -4348,10 +4360,15 @@ void mb_host_system_tip(const char *text, int64_t len, double x, double y, doubl
 // The number on the app's icon on the home screen (@hostapi.set_badge): what waits for the person; 0 none. (Shown once
 // the person let the app's notifications show badges: asked with them.)
 void mb_host_set_badge(int32_t n) {
-  dispatch_async(dispatch_get_main_queue(), ^{
-    if (@available(iOS 16.0, *)) [[UNUserNotificationCenter currentNotificationCenter] setBadgeCount:n withCompletionHandler:nil];
-    else UIApplication.sharedApplication.applicationIconBadgeNumber = n;
-  });
+  if (@available(iOS 16.0, *)) {
+    dispatch_async(notice_queue(), ^{
+      [[UNUserNotificationCenter currentNotificationCenter] setBadgeCount:n withCompletionHandler:nil];
+    });
+  } else {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      UIApplication.sharedApplication.applicationIconBadgeNumber = n;
+    });
+  }
 }
 // The menu bar (@hostapi.menu_setup): none here.
 void mb_host_menu_setup(moonbit_string_t json) { (void)json; }
