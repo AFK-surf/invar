@@ -797,4 +797,172 @@ assert.equal(ev.defaultPrevented, false, "window Cmd+Shift+R does not preventDef
   H.setIme(false, 0, 0, 0, 0, "", 0, 0);
 }
 
-console.log("test-host-ime: OK (13 cases)");
+// 14-16. h264Asked first-frame probe fails open on sync throw, clears timer on settle, and unblocks on timeout.
+{
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  };
+  const bootHost = (videoDecoder) => {
+    const d = new FakeTarget();
+    Object.assign(d, {
+      title: "",
+      visibilityState: "visible",
+      readyState: "complete",
+      currentScript: null,
+      createElement: (tag) => new FakeElement(tag, d),
+      createElementNS: (_ns, tag) => new FakeElement(tag, d),
+      getElementById(id) {
+        const walk = (n) => {
+          if (n.id === id) return n;
+          for (const c of n.children) { const f = walk(c); if (f) return f; }
+          return null;
+        };
+        return walk(d.documentElement);
+      },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    });
+    d.documentElement = new FakeElement("html", d);
+    d.head = new FakeElement("head", d);
+    d.body = new FakeElement("body", d);
+    d.documentElement.appendChild(d.head);
+    d.documentElement.appendChild(d.body);
+    d.activeElement = d.body;
+    const c = d.createElement("canvas");
+    c.id = "c";
+    const t = d.createElement("textarea");
+    t.id = "ime";
+    d.body.appendChild(c);
+    d.body.appendChild(t);
+
+    let rafCb = null;
+    let nextTimerId = 1;
+    const activeTimers = new Map();
+    const w = new FakeTarget();
+    Object.assign(w, {
+      document: d,
+      location: { href: "http://localhost/", search: "", hash: "", origin: "http://localhost", pathname: "/" },
+      navigator: { userAgent: "node", platform: "MacIntel", maxTouchPoints: 0, language: "en", languages: ["en"] },
+      devicePixelRatio: 1,
+      innerWidth: 400,
+      innerHeight: 300,
+      performance: { now: () => 0, timeOrigin: 0 },
+      requestAnimationFrame: (fn) => { rafCb = fn; return 1; },
+      cancelAnimationFrame: noop,
+      setTimeout: (fn, ms) => {
+        const id = nextTimerId++;
+        activeTimers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeout: (id) => { activeTimers.delete(id); },
+      setInterval: () => 0,
+      clearInterval: noop,
+      queueMicrotask,
+      matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop, addListener: noop }),
+      getComputedStyle: () => ({ backgroundColor: "", getPropertyValue: () => "" }),
+      URL, URLSearchParams, TextEncoder, TextDecoder, Promise, Map, Set, WeakMap, Math, Date, JSON, Array, Uint8Array,
+      Float32Array, Float64Array, Int32Array, Uint32Array, Uint16Array, Int16Array, Uint8ClampedArray, ArrayBuffer,
+      DataView, Error, TypeError, Object, String, Number, Boolean, Symbol, Proxy, Reflect, console,
+      ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+      MutationObserver: class { observe() {} disconnect() {} },
+      history: { replaceState: noop, pushState: noop, state: null },
+      localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
+      sessionStorage: { getItem: () => null, setItem: noop, removeItem: noop },
+      fetch: () => new Promise(noop),
+      addEventListener: FakeTarget.prototype.addEventListener,
+    });
+    if (videoDecoder !== undefined) w.VideoDecoder = videoDecoder;
+    w.window = w;
+    w.self = w;
+    w.globalThis = w;
+    w.visualViewport = null;
+    vm.runInContext(hostSrc, vm.createContext(w), { filename: "web/host.js" });
+    const probeTimerIds = new Set(activeTimers.keys());
+    const h = w.__mbhost;
+    let frames = 0;
+    h.run("h264 probe test", () => { frames++; }, noop, noop, noop, noop);
+    const drainRaf = () => {
+      if (rafCb) {
+        const fn = rafCb;
+        rafCb = null;
+        fn(0);
+      }
+    };
+    const activeProbeTimers = () => [...activeTimers.entries()].filter(([id]) => probeTimerIds.has(id));
+    return { h, getFrames: () => frames, drainRaf, probeTimerIds, activeProbeTimers, activeTimers };
+  };
+
+  // 14. VideoDecoder.isConfigSupported throws synchronously (or is missing): first frame runs and h264Here() === 0.
+  {
+    const thrown = bootHost({
+      isConfigSupported() { throw new Error("restricted context"); },
+    });
+    await flushMicrotasks();
+    thrown.drainRaf();
+    assert.equal(thrown.getFrames(), 1, "sync throw in isConfigSupported still triggers first frame");
+    assert.equal(thrown.h.h264Here(), 0, "sync throw in isConfigSupported leaves h264Here() === 0");
+    assert.equal(thrown.probeTimerIds.size, 0, "sync throw in isConfigSupported arms no probe timer");
+
+    const missingFn = bootHost({});
+    await flushMicrotasks();
+    missingFn.drainRaf();
+    assert.equal(missingFn.getFrames(), 1, "missing isConfigSupported still triggers first frame");
+    assert.equal(missingFn.h.h264Here(), 0, "missing isConfigSupported leaves h264Here() === 0");
+    assert.equal(missingFn.probeTimerIds.size, 0, "missing isConfigSupported arms no probe timer");
+  }
+
+  // 15. VideoDecoder.isConfigSupported resolves { supported: true } (and nullish): sets h264Here and clears timer.
+  {
+    const supported = bootHost({
+      isConfigSupported: () => Promise.resolve({ supported: true }),
+    });
+    assert.equal(supported.probeTimerIds.size, 1, "async VideoDecoder probe arms one bounded timer");
+    await flushMicrotasks();
+    supported.drainRaf();
+    assert.equal(supported.getFrames(), 1, "supported VideoDecoder triggers first frame");
+    assert.equal(supported.h.h264Here(), 1, "supported VideoDecoder sets h264Here() === 1");
+    assert.equal(supported.activeProbeTimers().length, 0, "settled VideoDecoder probe clears its timeout timer");
+
+    const nullish = bootHost({
+      isConfigSupported: () => Promise.resolve(null),
+    });
+    assert.equal(nullish.probeTimerIds.size, 1, "nullish async VideoDecoder probe arms one bounded timer");
+    await flushMicrotasks();
+    nullish.drainRaf();
+    assert.equal(nullish.getFrames(), 1, "nullish isConfigSupported result triggers first frame");
+    assert.equal(nullish.h.h264Here(), 0, "nullish isConfigSupported result keeps h264Here() === 0");
+    assert.equal(nullish.activeProbeTimers().length, 0, "nullish isConfigSupported result clears its timeout timer");
+  }
+
+  // 16. VideoDecoder.isConfigSupported never settles: timeout unblocks first frame with h264Here() === 0,
+  //     and a late resolve still updates h264Here() cleanly.
+  {
+    let resolveLate = null;
+    const stalled = bootHost({
+      isConfigSupported: () => new Promise((r) => { resolveLate = r; }),
+    });
+    await flushMicrotasks();
+    stalled.drainRaf();
+    assert.equal(stalled.getFrames(), 0, "stalled probe holds first frame before timeout");
+    const timers = stalled.activeProbeTimers();
+    assert.equal(timers.length, 1, "stalled probe arms exactly one timeout timer");
+    assert.equal(timers[0][1].ms, 1500, "stalled probe timeout is bounded to 1500ms");
+
+    // Fire the captured timeout immediately (no real 1.5s sleep).
+    const [timerId, { fn: onTimeout }] = timers[0];
+    stalled.activeTimers.delete(timerId);
+    onTimeout();
+    await flushMicrotasks();
+    stalled.drainRaf();
+    assert.equal(stalled.getFrames(), 1, "probe timeout unblocks first frame");
+    assert.equal(stalled.h.h264Here(), 0, "probe timeout keeps h264Here() === 0");
+    assert.equal(stalled.activeProbeTimers().length, 0, "probe timeout leaves no active probe timer");
+
+    // Late resolution after timeout updates h264Here() harmlessly.
+    resolveLate({ supported: true });
+    await flushMicrotasks();
+    assert.equal(stalled.h.h264Here(), 1, "late probe resolution updates h264Here() === 1");
+  }
+}
+
+console.log("test-host-ime: OK (16 cases)");

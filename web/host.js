@@ -13766,11 +13766,50 @@ void main() {
   // sends: High (its helper's VideoToolbox and Windows' Media Foundation ask for it first, AutoLevel: ScreenView.swift,
   // encode.rs), so that a browser whose decoder takes Baseline alone shows no stream it cannot decode, at a 1920 × 1080
   // view's level, 4.2 (a viewer's maxWidth, Android's ScreenSession).
+  const H264_PROBE_TIMEOUT_MS = 1500;
   let hasVideoDecoder = false;
-  const h264Asked = typeof VideoDecoder === 'undefined'
-    ? Promise.resolve()
-    : VideoDecoder.isConfigSupported({ codec: 'avc1.64002A', codedWidth: 1920, codedHeight: 1080, optimizeForLatency: true })
-      .then((r) => { hasVideoDecoder = !!r.supported; }, () => {});
+  const h264Asked = (() => {
+    if (typeof VideoDecoder === 'undefined' || typeof VideoDecoder.isConfigSupported !== 'function') {
+      return Promise.resolve();
+    }
+    let probe;
+    try {
+      probe = VideoDecoder.isConfigSupported({ codec: 'avc1.64002A', codedWidth: 1920, codedHeight: 1080, optimizeForLatency: true });
+    } catch (_) {
+      return Promise.resolve();
+    }
+    if (!probe || typeof probe.then !== 'function') {
+      hasVideoDecoder = !!(probe && probe.supported);
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) {
+          if (typeof clearTimeout === 'function') clearTimeout(timer);
+          timer = null;
+        }
+        resolve();
+      };
+      if (typeof setTimeout === 'function') {
+        timer = setTimeout(() => {
+          timer = null;
+          done();
+        }, H264_PROBE_TIMEOUT_MS);
+      }
+      try {
+        probe.then(
+          (r) => { hasVideoDecoder = !!(r && r.supported); done(); },
+          () => { done(); },
+        );
+      } catch (_) {
+        done();
+      }
+    });
+  })();
   H.h264Here = () => (hasVideoDecoder ? 1 : 0);
   const num = (v) => String(v);
   const MAX_DECODER_FAIL_STREAK = 3;
