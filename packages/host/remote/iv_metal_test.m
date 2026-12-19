@@ -110,6 +110,95 @@ static iv_result submit(id<MTLCommandBuffer> cb, id<MTLTexture> t, id<MTLTexture
   return result;
 }
 
+static void wait_completed_at(id<MTLCommandBuffer> cb, const char *file, int line) {
+  [cb waitUntilCompleted];
+  if (cb.status != MTLCommandBufferStatusCompleted) {
+    NSError *err = cb.error;
+    NSString *info = (err && err.userInfo) ? err.userInfo.description : nil;
+    fprintf(stderr, "%s:%d: MTLCommandBuffer failed: status=%lu domain=%s code=%ld desc=%s userInfo=%s\n",
+            file, line, (unsigned long)cb.status,
+            (err && err.domain) ? err.domain.UTF8String : "(nil)",
+            err ? (long)err.code : 0L,
+            (err && err.localizedDescription) ? err.localizedDescription.UTF8String : "(nil)",
+            info ? info.UTF8String : "(nil)");
+    fflush(stderr);
+    assert(cb.status == MTLCommandBufferStatusCompleted);
+  }
+}
+
+static void commit_and_wait_at(id<MTLCommandBuffer> cb, const char *file, int line) {
+  [cb commit];
+  wait_completed_at(cb, file, line);
+}
+
+#define wait_completed(cb) wait_completed_at((cb), __FILE__, __LINE__)
+#define commit_and_wait(cb) commit_and_wait_at((cb), __FILE__, __LINE__)
+
+// Where `got` differs from `reference`, as facts: the number of differing bytes, how many rows differ and the
+// first and last of them, and how many of the differing rows are all zero in `got`. Byte offsets and 16 KiB
+// page numbers are linear row-major offsets into the 4 * W * H read-back buffer, not the texture's storage.
+static void report_diff(const char *name, const char *read_name, const uint8_t *got, const uint8_t *reference,
+                        FILE *log) {
+  int different = 0, rows = 0, zero_rows = 0, first_row = -1, last_row = -1;
+  for (int y = 0; y < H; ++y) {
+    const uint8_t *g = got + (size_t)y * W * 4;
+    const uint8_t *r = reference + (size_t)y * W * 4;
+    int row_different = 0, row_nonzero = 0;
+    for (int i = 0; i < W * 4; ++i) {
+      if (g[i] != r[i]) ++row_different;
+      if (g[i]) row_nonzero = 1;
+    }
+    if (!row_different) continue;
+    different += row_different;
+    ++rows;
+    if (!row_nonzero) ++zero_rows;
+    if (first_row < 0) first_row = y;
+    last_row = y;
+  }
+  if (!different) {
+    fprintf(log, "%s mismatch, %s: different_bytes=0\n", name, read_name);
+    return;
+  }
+  size_t first_byte = (size_t)first_row * W * 4;
+  size_t last_byte = (size_t)(last_row + 1) * W * 4 - 1;
+  fprintf(log,
+          "%s mismatch, %s: different_bytes=%d, %d rows differ (first %d, last %d), %d of them all zero in this read, "
+          "row span bytes %zu..%zu (16 KiB pages %zu..%zu, linear row-major)\n",
+          name, read_name, different, rows, first_row, last_row, zero_rows, first_byte, last_byte,
+          first_byte / 16384, last_byte / 16384);
+}
+
+// Run only when compare() finds differing bytes. Reports three reads of t against the reference, each with
+// its differing rows: the first read (compare()'s own); step 2 through read_texture() (blit to a fresh
+// Managed texture + sync), the path that produced the intact reference; step 3 re-syncs t in place, later.
+// - 2 and 3 match: GPU-side t is right; the first sync's CPU copy was incomplete (same-buffer or too early).
+// - only 2 matches: GPU-side t is right; t's CPU copy stays stale after an in-place re-sync.
+// - neither matches: a fresh GPU copy of t disagrees too, so most likely GPU-side t is wrong; read_texture()
+//   syncs its own staging copy in place, so the read path is not fully ruled out. The same rows wrong in all
+//   three reads point at t itself; different rows point at the read path.
+// - only 3 matches: inconsistent; report as inconclusive.
+static void report_mismatch(const char *name, id<MTLTexture> t, const uint8_t *reference, FILE *log) {
+  report_diff(name, "first read", pixels, reference, log);
+
+  int rw = 0, rh = 0;
+  uint8_t *copy = read_texture(t, &rw, &rh);
+  if (copy && rw == W && rh == H) {
+    report_diff(name, "read_texture() copy", copy, reference, log);
+  } else {
+    fprintf(log, "%s mismatch, read_texture() copy: failed (copy=%p w=%d h=%d)\n", name, (void *)copy, rw, rh);
+  }
+  free(copy);
+
+  static uint8_t reread[BYTES];
+  id<MTLCommandBuffer> cb = [injected commandBuffer];
+  assert(cb);
+  sync_managed_target(cb, t);
+  commit_and_wait(cb);
+  read_synced_region(t, reread, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  report_diff(name, "second in-place sync", reread, reference, log);
+  fflush(log);
+}
+
 static void compare(const char *name, id<MTLTexture> t, FILE *log) {
   if (f.flags & IV_FULL_RESOURCES) {
     mb_render_adaptive_reset();
@@ -135,33 +224,10 @@ static void compare(const char *name, id<MTLTexture> t, FILE *log) {
     if (delta > worst) worst = delta;
   }
   fprintf(log, " different_bytes=%d max_error=%d\n", different, worst);
+  if (different) report_mismatch(name, t, reference, log);
   free(reference);
   assert(!different);
 }
-
-static void wait_completed_at(id<MTLCommandBuffer> cb, const char *file, int line) {
-  [cb waitUntilCompleted];
-  if (cb.status != MTLCommandBufferStatusCompleted) {
-    NSError *err = cb.error;
-    NSString *info = (err && err.userInfo) ? err.userInfo.description : nil;
-    fprintf(stderr, "%s:%d: MTLCommandBuffer failed: status=%lu domain=%s code=%ld desc=%s userInfo=%s\n",
-            file, line, (unsigned long)cb.status,
-            (err && err.domain) ? err.domain.UTF8String : "(nil)",
-            err ? (long)err.code : 0L,
-            (err && err.localizedDescription) ? err.localizedDescription.UTF8String : "(nil)",
-            info ? info.UTF8String : "(nil)");
-    fflush(stderr);
-    assert(cb.status == MTLCommandBufferStatusCompleted);
-  }
-}
-
-static void commit_and_wait_at(id<MTLCommandBuffer> cb, const char *file, int line) {
-  [cb commit];
-  wait_completed_at(cb, file, line);
-}
-
-#define wait_completed(cb) wait_completed_at((cb), __FILE__, __LINE__)
-#define commit_and_wait(cb) commit_and_wait_at((cb), __FILE__, __LINE__)
 
 static void draw(const char *name, id<MTLTexture> t) {
   id<MTLCommandBuffer> cb = [injected commandBuffer];
