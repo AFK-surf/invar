@@ -1801,6 +1801,7 @@ fn images_said_trim() -> Unit {
 /// Decode `e` of `src` (in its cache already) as the host has it at `at`: where it is done (ready, or failed), so as of
 /// then, and said: that picture's size where it is ready (told where it is new), its decodes' state told.
 fn image_done(src : String, e : ImageEntry, at : Double) -> Unit {
+  let mut transitioned_pending = false
   if e.state == 0 {
     e.poll(at)
   } else if e.state == 1 {
@@ -1824,9 +1825,13 @@ fn image_done(src : String, e : ImageEntry, at : Double) -> Unit {
       e.state = st
       pixels_forget(src)
     } else {
-      // Transient st == 0 while still ready: restore image_bytes accounting and keep current ready entry intact.
-      image_bytes.v = image_bytes.v + e.w * e.h * 4.0
-      return
+      // Host moved this texture back to pending (st == 0, e.g. async re-decode/re-upload after GPU reset).
+      e.w = 0.0
+      e.h = 0.0
+      e.state = 0
+      e.fade_told = false
+      pixels_forget(src)
+      transitioned_pending = true
     }
   } else if e.state < 0 {
     // Host recovered a previously failed decode (e.g. WebGL context lost at request time and later restored),
@@ -1847,7 +1852,7 @@ fn image_done(src : String, e : ImageEntry, at : Double) -> Unit {
       pixels_forget(src)
     }
   }
-  if e.state == 0 {
+  if e.state == 0 && !transitioned_pending {
     return
   }
   if e.state == -2 {
@@ -1915,6 +1920,46 @@ fn image_decoded(id : Int, at : Double) -> Unit {
   match image_by_id.get(id) {
     Some((src, e)) => image_done(src, e, at)
     Option::None => ()
+  }
+}
+
+///|
+/// Re-synchronizes cached ready image entries with the host after a GPU surface reset (`outside_gpu_reset`),
+/// clearing ready state for textures moved back to pending (`st == 0`), evicted (`st == -2`), or failed (`st < 0`),
+/// while leaving unchanged ready textures (`st == 1` with identical dimensions) untouched.
+fn images_on_gpu_reset() -> Unit {
+  if image_cache.is_empty() {
+    return
+  }
+  let ready : Array[(String, ImageEntry)] = []
+  for i in 0..<image_cache.slot_len() {
+    if !image_cache.slot_live(i) { continue }
+    let src = image_cache.slot_key(i)
+    let list = image_cache.slot_val(i)
+    for e in list {
+      if e.state == 1 {
+        ready.push((src, e))
+      }
+    }
+  }
+  if ready.is_empty() {
+    return
+  }
+  let now = g().clock
+  for item in ready {
+    let (src, e) = item
+    if e.state != 1 {
+      continue
+    }
+    let st = h_image_info(e.id, image_info_out)
+    if st == 1 &&
+    image_info_out[0] == e.w &&
+    image_info_out[1] == e.h &&
+    image_info_out[2] == e.ow &&
+    image_info_out[3] == e.oh {
+      continue
+    }
+    image_done(src, e, now)
   }
 }
 
