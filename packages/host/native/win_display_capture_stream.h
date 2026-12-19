@@ -21,6 +21,8 @@ typedef struct MbWgcSupportedTrace {
   uint32_t ro_init_hr;
   uint32_t factory_hr;
   uint32_t is_supported_hr;
+  // 1 when this call read the cache as unknown but another thread ran the check itself (may or may not have blocked).
+  int32_t waited;
 } MbWgcSupportedTrace;
 int32_t mb_capture_wgc_supported_traced(MbWgcSupportedTrace *out);
 void mb_host_display_capture_stream_stop(int32_t handle);

@@ -17,6 +17,9 @@ extern "C" fn c_test_pk_release_cb_ptr() -> Ptr = "invar_hostapi_test_pk_release
 extern "C" fn c_test_pk_read_hits() -> Int64 = "invar_hostapi_test_pk_read_hits"
 extern "C" fn c_test_pk_release_hits() -> Int64 = "invar_hostapi_test_pk_release_hits"
 extern "C" fn c_test_pk_reset() -> Unit = "invar_hostapi_test_pk_reset"
+extern "C" fn c_test_capture_prewarm_cb_ptr() -> Ptr = "invar_hostapi_test_capture_prewarm_cb_ptr"
+extern "C" fn c_test_capture_prewarm_hits() -> Int64 = "invar_hostapi_test_capture_prewarm_hits"
+extern "C" fn c_test_capture_prewarm_reset() -> Unit = "invar_hostapi_test_capture_prewarm_reset"
 
 pub enum Cmd {
   Compute(Int, String)
@@ -44,11 +47,13 @@ pub fn main(world : World) -> Int {
   c_test_wake_reset()
   c_test_log_reset()
   c_test_pk_reset()
+  c_test_capture_prewarm_reset()
   hostapi::set_host(hostapi::Host::noop())
   hostapi::set_host_ext(hostapi::HostExt::noop())
   hostapi::set_native_wake(c_test_wake_cb_ptr())
   hostapi::set_native_log(c_test_log_cb_ptr())
   hostapi::set_native_picked(c_test_pk_read_cb_ptr(), c_test_pk_release_cb_ptr())
+  hostapi::set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr())
 
   let (worker, ctx) : (ui::Worker[Cmd, Ev], ui::WorkerCtx[Cmd, Ev]) = ui::Worker::pair()
   let aux_q : ui::EventQueue[Int] = ui::EventQueue::new()
@@ -63,6 +68,7 @@ pub fn main(world : World) -> Int {
       // Exercise Send-clean cross-thread hostapi/ui primitives inside a real OS `spawn` thread
       // (compile-time E_NOT_SEND pin + runtime concurrency check):
       ui::wake_now()
+      hostapi::display_capture_stream_prewarm()
       hostapi::log("worker-started")
       ui::log("mt-stress-worker")
       aux_q.emit(11)
@@ -123,12 +129,13 @@ pub fn main(world : World) -> Int {
   let native_log_hits = c_test_log_hits().to_int()
   let native_pk_read_hits = c_test_pk_read_hits().to_int()
   let native_pk_release_hits = c_test_pk_release_hits().to_int()
+  let native_cap_prewarm_hits = c_test_capture_prewarm_hits().to_int()
 
   // Coalesced wakes: at least 2 (explicit ui::wake_now + aux_q + worker), native callbacks match 1:1.
-  if got_failed_send != 0 || got_received != rounds || got_mismatches != 0 || worker_aux_ok.load() != 1 || wake_count < 2 || wake_count > rounds + 2 || native_wake_hits != wake_count || native_log_hits != 7 || native_pk_read_hits != 1 || native_pk_release_hits != 1 {
+  if got_failed_send != 0 || got_received != rounds || got_mismatches != 0 || worker_aux_ok.load() != 1 || wake_count < 2 || wake_count > rounds + 2 || native_wake_hits != wake_count || native_log_hits != 7 || native_pk_read_hits != 1 || native_pk_release_hits != 1 || native_cap_prewarm_hits != 1 {
     io_println(
       world,
-      "FAIL rounds=" + rounds.to_string() + " received=" + got_received.to_string() + " mismatches=" + got_mismatches.to_string() + " failed_send=" + got_failed_send.to_string() + " wakes=" + wake_count.to_string() + " native_wakes=" + native_wake_hits.to_string() + " logs=" + native_log_hits.to_string() + " pk_r=" + native_pk_read_hits.to_string() + " pk_rel=" + native_pk_release_hits.to_string() + " aux_ok=" + worker_aux_ok.load().to_string(),
+      "FAIL rounds=" + rounds.to_string() + " received=" + got_received.to_string() + " mismatches=" + got_mismatches.to_string() + " failed_send=" + got_failed_send.to_string() + " wakes=" + wake_count.to_string() + " native_wakes=" + native_wake_hits.to_string() + " logs=" + native_log_hits.to_string() + " pk_r=" + native_pk_read_hits.to_string() + " pk_rel=" + native_pk_release_hits.to_string() + " cap_prewarm=" + native_cap_prewarm_hits.to_string() + " aux_ok=" + worker_aux_ok.load().to_string(),
     )
     return 1
   }

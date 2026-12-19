@@ -66,6 +66,7 @@ flags = [
   "-Wl,/EXPORT:mb_embed_set_texture_visible",
   "-Wl,/EXPORT:mb_host_non_mod_keys_held",
   "-Wl,/EXPORT:mb_embed_set_capture_owner",
+  "-Wl,/EXPORT:mb_host_display_capture_stream_prewarm",
   "-Wl,/EXPORT:guest_embed_set_capture_owner",
   "-Wl,/EXPORT:guest_embed_capture_reset_counters",
   "-Wl,/EXPORT:guest_embed_capture_start",

@@ -359,12 +359,16 @@ extern "C" fn c_test_kp_append_bytes_hostapi() -> Int64 = "invar_hostapi_test_kp
 extern "C" fn c_test_kp_finish_hits_hostapi() -> Int64 = "invar_hostapi_test_kp_finish_hits"
 extern "C" fn c_test_kp_end_hits_hostapi() -> Int64 = "invar_hostapi_test_kp_end_hits"
 extern "C" fn c_test_kp_reset_hostapi() -> Unit = "invar_hostapi_test_kp_reset"
+extern "C" fn c_test_capture_prewarm_cb_ptr_hostapi() -> Ptr = "invar_hostapi_test_capture_prewarm_cb_ptr"
+extern "C" fn c_test_capture_prewarm_hits_hostapi() -> Int64 = "invar_hostapi_test_capture_prewarm_hits"
+extern "C" fn c_test_capture_prewarm_reset_hostapi() -> Unit = "invar_hostapi_test_capture_prewarm_reset"
 
 test "set_native_wake, set_native_log, set_native_picked, set_native_idle fire, save/restore, and clear on set_host_ext" {
   reset_wake_count()
   c_test_wake_reset_hostapi()
   c_test_log_reset_hostapi()
   c_test_pk_reset_hostapi()
+  c_test_capture_prewarm_reset_hostapi()
   set_host_ext(HostExt::noop())
   set_test_log_capture(false)
   clear_test_logs()
@@ -378,6 +382,11 @@ test "set_native_wake, set_native_log, set_native_picked, set_native_idle fire, 
   debug_assert(system_idle_seconds() == -1.0, "a negative reading: -1")
   set_native_idle(c_test_idle_cb_ptr_hostapi())
   debug_assert(system_idle_seconds() == 42.5, "native idle reading 42.5")
+  display_capture_stream_prewarm()
+  debug_assert(c_test_capture_prewarm_hits_hostapi() == 0L, "unset native capture prewarm is no-op")
+  set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr_hostapi())
+  display_capture_stream_prewarm()
+  debug_assert(c_test_capture_prewarm_hits_hostapi() == 1L, "native capture prewarm hits == 1")
 
   wake_now()
   wake_now()
@@ -413,17 +422,23 @@ test "set_native_wake, set_native_log, set_native_picked, set_native_idle fire, 
   debug_assert(captured.length() == 1 && captured[0] == "buffered-line", "test log buffer captured line while native cleared")
   debug_assert(picked_read(77, 0L, 4L) is Option::None, "native picked_read cleared by set_host_ext")
   debug_assert(system_idle_seconds() == -1.0, "native idle cleared by set_host_ext")
+  display_capture_stream_prewarm()
+  debug_assert(c_test_capture_prewarm_hits_hostapi() == 1L, "native capture prewarm cleared by set_host_ext")
 
   restore_native_bridges()
   log("restored")
   debug_assert(c_test_log_hits_hostapi() == 3.to_int64(), "restore_native_bridges restored native log callback")
   debug_assert(system_idle_seconds() == 42.5, "restore_native_bridges restored native idle reader")
+  display_capture_stream_prewarm()
+  debug_assert(c_test_capture_prewarm_hits_hostapi() == 2L, "restore_native_bridges restored native capture prewarm")
   set_host_ext(HostExt::noop())
 }
 
 test "set_native_keep works across OS worker threads and saves/restores on set_host_ext" (w : World) {
   c_test_kp_reset_hostapi()
+  c_test_capture_prewarm_reset_hostapi()
   set_host_ext(HostExt::noop())
+  set_native_capture_prewarm(c_test_capture_prewarm_cb_ptr_hostapi())
   set_native_keep(
     c_test_kp_begin_cb_ptr_hostapi(),
     c_test_kp_append_cb_ptr_hostapi(),
@@ -436,6 +451,7 @@ test "set_native_keep works across OS worker threads and saves/restores on set_h
   let ok_flag = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit {
+      display_capture_stream_prewarm()
       match keep_begin("report.bin", "application/octet-stream", way=KeepWay::Downloads) {
         Some(k) => {
           let appended = k.append("hello ".to_bytes()) && k.append("worker".to_bytes())
@@ -453,6 +469,7 @@ test "set_native_keep works across OS worker threads and saves/restores on set_h
   })
   debug_assert(ok_flag.load() == 1, "worker thread keep_begin/append/finish/kept/end succeeded")
   debug_assert(c_test_kp_begin_hits_hostapi() == 1L, "native keep begin hits == 1")
+  debug_assert(c_test_capture_prewarm_hits_hostapi() == 1L, "worker thread display_capture_stream_prewarm hits == 1")
   debug_assert(c_test_kp_append_bytes_hostapi() == 12L, "native keep append bytes == 12")
   debug_assert(c_test_kp_finish_hits_hostapi() == 1L, "native keep finish hits == 1")
   debug_assert(c_test_kp_end_hits_hostapi() == 1L, "native keep end hits == 1")
@@ -1298,6 +1315,7 @@ test "window overlay hooks: WindowLevel, screen_work_area sanitization, window_s
   debug_assert(!window_overlay_supported(), "noop host has no overlay windows")
   debug_assert(!window_overlay_below_supported(), "noop host has no overlay below ordering")
   debug_assert(!display_capture_stream_supported(), "noop host has no display capture stream")
+  display_capture_stream_prewarm()
   debug_assert(screen_work_area(0) == (0.0, 0.0, 0.0, 0.0), "noop screen_work_area is zero")
   debug_assert(screen_full_bounds(0) == (0.0, 0.0, 0.0, 0.0), "noop screen_full_bounds is zero")
   let calls : Array[(Int, Int)] = []

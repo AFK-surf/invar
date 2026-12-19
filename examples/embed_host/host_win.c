@@ -251,6 +251,13 @@ static int gate18_restore_click_bits(void *ctx) {
   return (err == 0 && swp && (after & kClickBits) == kClickBits) ? 1 : 0;
 }
 
+static DWORD WINAPI gate17_prewarm_thread(LPVOID param) {
+  typedef void (*prewarm_fn)(void);
+  prewarm_fn fn = (prewarm_fn)param;
+  if (fn) fn();
+  return 0;
+}
+
 int main(int argc, const char **argv) {
   if (argc < 2) {
     fprintf(stderr, "Usage: %s <path/to/embed_guest.dll>\n", argv[0]);
@@ -304,6 +311,8 @@ int main(int argc, const char **argv) {
   frames_fn guest_gpu3d_status = (frames_fn)GetProcAddress(lib, "guest_embed_gpu3d_status");
   read_3d_px_fn guest_gpu3d_read_px = (read_3d_px_fn)GetProcAddress(lib, "guest_embed_gpu3d_read_px");
   set_capture_owner_fn guest_set_capture_owner = (set_capture_owner_fn)GetProcAddress(lib, "guest_embed_set_capture_owner");
+  typedef void (*capture_prewarm_fn)(void);
+  capture_prewarm_fn host_cap_prewarm = (capture_prewarm_fn)GetProcAddress(lib, "mb_host_display_capture_stream_prewarm");
   tick_fn guest_cap_reset = (tick_fn)GetProcAddress(lib, "guest_embed_capture_reset_counters");
   frames_fn guest_cap_start = (frames_fn)GetProcAddress(lib, "guest_embed_capture_start");
   detach_fn guest_cap_stop = (detach_fn)GetProcAddress(lib, "guest_embed_capture_stop");
@@ -318,7 +327,7 @@ int main(int argc, const char **argv) {
       !guest_effect_caps || !guest_effect_active || !guest_effect_read_center || !guest_warp_set_mode || !guest_warp_ok ||
       !guest_warp_src_drawn || !guest_warp_read_px || !guest_cross_status || !guest_gpu3d_caps || !guest_gpu3d_status ||
       !guest_gpu3d_read_px ||
-      !guest_set_capture_owner || !guest_cap_reset || !guest_cap_start || !guest_cap_stop ||
+      !guest_set_capture_owner || !host_cap_prewarm || !guest_cap_reset || !guest_cap_start || !guest_cap_stop ||
       !guest_cap_ok_frames || !guest_cap_last_w || !guest_cap_last_h || !guest_cap_end_count || !guest_cap_last_end_id ||
       !guest_cap_read_px) {
     fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump/effect_*/gpu3d_*/capture_* or mb_embed_* exports\n");
@@ -1891,6 +1900,15 @@ int main(int argc, const char **argv) {
   // static-desktop first frame, content & owner-exclusion pixel assertions, second frame after desktop change,
   // capture exclusion & restore, detach/owner-destroy ok=false on static desktop, mid-stream affinity preservation).
   {
+    // Exercise the exported thread-safe prewarm from a host worker thread before starting any capture stream.
+    HANDLE prewarm_th = CreateThread(NULL, 0, gate17_prewarm_thread, (LPVOID)host_cap_prewarm, 0, NULL);
+    if (!prewarm_th || WaitForSingleObject(prewarm_th, 10000) != WAIT_OBJECT_0) {
+      if (prewarm_th) CloseHandle(prewarm_th);
+      fprintf(stderr, "FAIL: Gate 17 mb_host_display_capture_stream_prewarm worker thread failed\n");
+      return 1;
+    }
+    CloseHandle(prewarm_th);
+
     WNDCLASSEXW mwc = {sizeof mwc};
     mwc.lpfnWndProc = cap_marker_wndproc;
     mwc.hInstance = wc.hInstance;

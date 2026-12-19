@@ -47,6 +47,7 @@ static void *volatile g_native_kp_state_fn = NULL;
 static void *volatile g_native_kp_where_fn = NULL;
 static void *volatile g_native_kp_end_fn = NULL;
 static void *volatile g_native_idle_fn = NULL;
+static void *volatile g_native_capture_prewarm_fn = NULL;
 static void *volatile g_native_shape_fn = NULL;
 static void *volatile g_native_glyph_ink_bbox_fn = NULL;
 static volatile LONG g_test_shape_gen = 0;
@@ -58,6 +59,7 @@ static int64_t test_shape_hits(void) { return (int64_t)InterlockedCompareExchang
 static void test_shape_hits_reset(void) { InterlockedExchange64(&g_test_shape_hits, 0); }
 
 static volatile LONG64 g_test_wake_hits = 0;
+static volatile LONG64 g_test_capture_prewarm_hits = 0;
 static volatile LONG64 g_test_log_hits = 0;
 static volatile LONG64 g_test_log_bytes = 0;
 static volatile LONG64 g_test_pk_read_hits = 0;
@@ -271,6 +273,21 @@ double invar_hostapi_call_native_idle(void) {
   return idle_said(fn());
 }
 
+void invar_hostapi_set_native_capture_prewarm(void *fn_ptr) {
+  InterlockedExchangePointer(&g_native_capture_prewarm_fn, fn_ptr);
+}
+
+void *invar_hostapi_get_native_capture_prewarm(void) {
+  return InterlockedCompareExchangePointer(&g_native_capture_prewarm_fn, NULL, NULL);
+}
+
+void invar_hostapi_call_native_capture_prewarm(void) {
+  void *p = InterlockedCompareExchangePointer(&g_native_capture_prewarm_fn, NULL, NULL);
+  if (!p) return;
+  invar_hostapi_wake_fn fn = (invar_hostapi_wake_fn)(uintptr_t)p;
+  fn();
+}
+
 void invar_hostapi_set_native_shape(void *fn_ptr) {
   InterlockedExchangePointer(&g_native_shape_fn, fn_ptr);
 }
@@ -307,6 +324,11 @@ void invar_hostapi_test_wake_cb(void) { InterlockedIncrement64(&g_test_wake_hits
 void *invar_hostapi_test_wake_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_wake_cb; }
 int64_t invar_hostapi_test_wake_hits(void) { return (int64_t)InterlockedCompareExchange64(&g_test_wake_hits, 0, 0); }
 void invar_hostapi_test_wake_reset(void) { InterlockedExchange64(&g_test_wake_hits, 0); }
+
+void invar_hostapi_test_capture_prewarm_cb(void) { InterlockedIncrement64(&g_test_capture_prewarm_hits); }
+void *invar_hostapi_test_capture_prewarm_cb_ptr(void) { return (void *)(uintptr_t)invar_hostapi_test_capture_prewarm_cb; }
+int64_t invar_hostapi_test_capture_prewarm_hits(void) { return (int64_t)InterlockedCompareExchange64(&g_test_capture_prewarm_hits, 0, 0); }
+void invar_hostapi_test_capture_prewarm_reset(void) { InterlockedExchange64(&g_test_capture_prewarm_hits, 0); }
 
 void invar_hostapi_test_log_cb(const char *s, int64_t len) {
   (void)s;
@@ -414,6 +436,7 @@ static _Atomic(uintptr_t) g_native_kp_state_fn = 0;
 static _Atomic(uintptr_t) g_native_kp_where_fn = 0;
 static _Atomic(uintptr_t) g_native_kp_end_fn = 0;
 static _Atomic(uintptr_t) g_native_idle_fn = 0;
+static _Atomic(uintptr_t) g_native_capture_prewarm_fn = 0;
 static _Atomic(uintptr_t) g_native_shape_fn = 0;
 static _Atomic(uintptr_t) g_native_glyph_ink_bbox_fn = 0;
 static _Atomic(int32_t) g_test_shape_gen = 0;
@@ -425,6 +448,7 @@ static int64_t test_shape_hits(void) { return atomic_load_explicit(&g_test_shape
 static void test_shape_hits_reset(void) { atomic_store_explicit(&g_test_shape_hits, 0, memory_order_release); }
 
 static _Atomic(int64_t) g_test_wake_hits = 0;
+static _Atomic(int64_t) g_test_capture_prewarm_hits = 0;
 static _Atomic(int64_t) g_test_log_hits = 0;
 static _Atomic(int64_t) g_test_log_bytes = 0;
 static _Atomic(int64_t) g_test_pk_read_hits = 0;
@@ -638,6 +662,21 @@ double invar_hostapi_call_native_idle(void) {
   return idle_said(fn());
 }
 
+void invar_hostapi_set_native_capture_prewarm(void *fn_ptr) {
+  atomic_store_explicit(&g_native_capture_prewarm_fn, (uintptr_t)fn_ptr, memory_order_release);
+}
+
+void *invar_hostapi_get_native_capture_prewarm(void) {
+  return (void *)atomic_load_explicit(&g_native_capture_prewarm_fn, memory_order_acquire);
+}
+
+void invar_hostapi_call_native_capture_prewarm(void) {
+  uintptr_t p = atomic_load_explicit(&g_native_capture_prewarm_fn, memory_order_acquire);
+  if (p == 0) return;
+  invar_hostapi_wake_fn fn = (invar_hostapi_wake_fn)p;
+  fn();
+}
+
 void invar_hostapi_set_native_shape(void *fn_ptr) {
   atomic_store_explicit(&g_native_shape_fn, (uintptr_t)fn_ptr, memory_order_release);
 }
@@ -679,6 +718,19 @@ int64_t invar_hostapi_test_wake_hits(void) {
 }
 void invar_hostapi_test_wake_reset(void) {
   atomic_store_explicit(&g_test_wake_hits, 0, memory_order_release);
+}
+
+void invar_hostapi_test_capture_prewarm_cb(void) {
+  atomic_fetch_add_explicit(&g_test_capture_prewarm_hits, 1, memory_order_acq_rel);
+}
+void *invar_hostapi_test_capture_prewarm_cb_ptr(void) {
+  return (void *)(uintptr_t)invar_hostapi_test_capture_prewarm_cb;
+}
+int64_t invar_hostapi_test_capture_prewarm_hits(void) {
+  return atomic_load_explicit(&g_test_capture_prewarm_hits, memory_order_acquire);
+}
+void invar_hostapi_test_capture_prewarm_reset(void) {
+  atomic_store_explicit(&g_test_capture_prewarm_hits, 0, memory_order_release);
 }
 
 void invar_hostapi_test_log_cb(const char *s, int64_t len) {

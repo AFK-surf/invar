@@ -250,10 +250,12 @@ async function checkHostapiBridge(label, m) {
     assert.equal(x.invar_hostapi_get_native_pk_read(), 0n, `${label}: get_native_pk_read`);
     assert.equal(x.invar_hostapi_get_native_pk_release(), 0n, `${label}: get_native_pk_release`);
     assert.equal(x.invar_hostapi_get_native_idle(), 0n, `${label}: get_native_idle`);
+    assert.equal(x.invar_hostapi_get_native_capture_prewarm(), 0n, `${label}: get_native_capture_prewarm`);
     assert.equal(x.invar_hostapi_get_native_shape(), 0n, `${label}: get_native_shape`);
     assert.equal(x.invar_hostapi_test_shape_cb_ptr(), 0n, `${label}: test_shape_cb_ptr`);
     assert.equal(x.invar_hostapi_env_get(0n, 0n, 0n, 0n), -1n, `${label}: env_get`);
     assert.equal(x.invar_hostapi_call_native_idle(), -1, `${label}: call_native_idle`);
+    x.invar_hostapi_call_native_capture_prewarm();
     assert.equal(x.invar_hostapi_call_native_shape(0n, 0n, 14.0, 400, 0, 0n, 0, 0), -1, `${label}: call_native_shape`);
     assert.equal(dv().getInt32(scratch, true), -1, `${label}: call_native_pk_read writes meta[0] = -1`);
     assert.equal(dv().getInt32(scratch + 4, true), 0, `${label}: call_native_pk_read writes meta[1] = 0`);
