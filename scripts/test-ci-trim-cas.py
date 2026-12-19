@@ -33,7 +33,7 @@ class WorkflowCacheTests(unittest.TestCase):
         return matches[0]
 
     def test_seed_preserves_objects_outside_workspace_tests(self):
-        for job in ("macos-cas-seed", "linux-cas-seed"):
+        for job in ("macos-cas-seed", "linux-cas-seed", "linux-web-cas-seed"):
             with self.subTest(job=job):
                 step = self.step(job, "Trim pion CAS")
                 self.assertNotIn("PION_CAS_TRIM_USED_SINCE", step)

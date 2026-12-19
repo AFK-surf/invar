@@ -3372,6 +3372,8 @@ jobs:
     if: ${{ !cancelled() && ((needs.main-gate.result == 'skipped' && (needs.linux-gate.result == 'skipped' || (needs.linux-gate.result == 'success' && needs.linux-gate.outputs.run_web_android == 'true'))) || (needs.main-gate.result == 'success' && needs.main-gate.outputs.linux_web_android == 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    outputs:
+      cas_owed: ${{ github.ref == 'refs/heads/main' && steps.cas-save-budget.conclusion == 'success' && steps.cas-save.outcome != 'success' }}
     permissions:
       contents: read
       actions: write # Prune older main caches
@@ -3505,9 +3507,9 @@ jobs:
 
       - name: Configure pion toolchain env
         id: pion-env
-        env:
+        env: &linux-web-pion-key-inputs
           CAS_HASH: ${{ hashFiles('pion.toml', 'packages/**/pion.toml', 'examples/**/pion.toml', 'website/**/pion.toml', 'packages/**/*.c', 'packages/**/*.h', 'packages/**/*.pion', 'examples/**/*.pion', 'website/**/*.pion') }}
-        run: |
+        run: &linux-web-pion-env |
           if [ -d "$GITHUB_WORKSPACE/.pion/release" ]; then
             SEARCH_ROOT="$GITHUB_WORKSPACE/.pion/release"
           else
@@ -3554,6 +3556,24 @@ jobs:
           CAS_PREFIX="pion-cas-v6-linux-web-${ImageOS:-linux}-${CC_FP}-${PION_ID}"
           echo "cas_prefix=${CAS_PREFIX}" >> "$GITHUB_OUTPUT"
           echo "cas_base=${CAS_PREFIX}-${CAS_HASH}" >> "$GITHUB_OUTPUT"
+
+      - name: Write the cache keys for linux-web-cas-seed (main)
+        if: github.ref == 'refs/heads/main'
+        env:
+          CAS_BASE: ${{ steps.pion-env.outputs.cas_base }}
+          CAS_PREFIX: ${{ steps.pion-env.outputs.cas_prefix }}
+        run: printf 'cas_base=%s\ncas_prefix=%s\n' "$CAS_BASE" "$CAS_PREFIX" > "$RUNNER_TEMP/linux-web-cache-keys.txt"
+
+      - name: Upload the cache keys for linux-web-cas-seed (main)
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-web-cache-keys
+          path: ${{ runner.temp }}/linux-web-cache-keys.txt
+          overwrite: true
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Restore pion CAS cache (wasm32 + website)
         id: cas-cache
@@ -3722,7 +3742,7 @@ jobs:
             echo "allow=true" >> "$GITHUB_OUTPUT"
           else
             echo "allow=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 135s best-effort budget inside 180s cap)"
+            echo "::notice title=Skip full CAS cache save::Skipping Save pion CAS cache on ${{ github.job }} (elapsed ${ELAPSED}s > 135s best-effort budget inside 180s cap; linux-web-cas-seed will warm the cache separately)"
           fi
 
       - name: Save pion CAS cache
@@ -3786,6 +3806,204 @@ jobs:
           fi
           if [ "$ELAPSED" -ge 165 ]; then
             echo "::warning title=CI near 180s hard timeout::linux-web-android script elapsed ${ELAPSED}s (with ~5-8s setup/post, near 180s cap)"
+          fi
+
+  linux-web-cas-seed:
+    # A cold main run (e.g. after a PION_SHA bump or core package change) can exhaust
+    # linux-web-android's 135s CAS upload budget on every push. Warm the wasm32 + website
+    # CAS separately without browser E2E so linux-web-android can keep its 45s upload reserve.
+    needs: linux-web-android
+    if: ${{ always() && github.ref == 'refs/heads/main' && (needs.linux-web-android.outputs.cas_owed == 'true' || needs.linux-web-android.result == 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write # Prune older main caches
+    env:
+      PION_RELEASE_URL: ${{ vars.PION_RELEASE_URL_LINUX }}
+      PION_RELEASE_SHA256: ${{ vars.PION_RELEASE_SHA256_LINUX }}
+    steps:
+      - name: Record job start
+        id: job-meta
+        run: |
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          echo "os_fp=${ImageOS:-ubuntu}" >> "$GITHUB_OUTPUT"
+
+      - name: Download the cache keys linux-web-android computed
+        id: keys-dl
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-web-cache-keys
+          path: ${{ runner.temp }}/linux-web-cache-keys
+
+      - name: Read the cache keys
+        id: keys
+        run: |
+          F="$RUNNER_TEMP/linux-web-cache-keys/linux-web-cache-keys.txt"
+          if [ -s "$F" ] && grep -q '^cas_base=.' "$F"; then
+            cat "$F" >> "$GITHUB_OUTPUT"
+            echo "have=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "have=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=No CAS seed::linux-web-android left no cache keys (it stopped before computing them); nothing to seed"
+          fi
+
+      - name: Look for a full CAS of this tree
+        # A full entry for this exact tree (saved by linux-web-android or an earlier seed) leaves nothing to do.
+        id: full-lookup
+        if: steps.keys.outputs.have == 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.keys.outputs.cas_base }}-full
+          restore-keys: |
+            ${{ steps.keys.outputs.cas_base }}-full-
+          lookup-only: true
+
+      - name: Checkout invar
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Restore pion toolchain cache
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == '' && env.PION_RELEASE_URL == ''
+        id: pion-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with: *linux-pion-cache
+
+      - name: Fetch official prebuilt on toolchain cache miss
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == '' && env.PION_RELEASE_URL == '' && steps.pion-cache.outputs.cache-hit != 'true'
+        run: bash scripts/ci-fetch-pion-prebuilt.sh linux-x86_64
+
+      - name: Download configured prebuilt pion toolchain
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == '' && env.PION_RELEASE_URL != ''
+        run: *linux-pion-release
+
+      - name: Configure pion toolchain env
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        id: pion-env
+        env: *linux-web-pion-key-inputs
+        run: *linux-web-pion-env
+
+      - name: Check toolchain and runner match the producer
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        env:
+          EXPECTED: ${{ steps.keys.outputs.cas_base }}
+          ACTUAL: ${{ steps.pion-env.outputs.cas_base }}
+        run: test "$EXPECTED" = "$ACTUAL"
+
+      - name: Restore pion CAS cache (wasm32 + website)
+        id: cas-cache
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.keys.outputs.cas_base }}-full
+          restore-keys: |
+            ${{ steps.keys.outputs.cas_base }}-full-
+            ${{ steps.keys.outputs.cas_base }}
+            ${{ steps.keys.outputs.cas_prefix }}-
+
+      - name: Discard incomplete pion CAS
+        id: cas-cleanup
+        if: steps.cas-cache.outcome != 'success' && steps.cas-cache.outcome != 'skipped'
+        run: |
+          rm -rf "${{ runner.temp }}/pion-cas"
+          echo "::notice::Pion CAS restore failed or timed out. Rebuilding from a clean cache."
+
+      - name: Build wasm32 and website CAS objects until the 120s cutoff
+        if: steps.keys.outputs.have == 'true' && steps.full-lookup.outputs.cache-matched-key == ''
+        id: seed
+        run: |
+          remaining=$(( JOB_START_EPOCH + 120 - $(date +%s) ))
+          kind=partial
+          if [ "$remaining" -gt 0 ]; then
+            if timeout -k 1s "${remaining}s" bash -ec '
+              SEED_TMP="$RUNNER_TEMP/web-seed"
+              mkdir -p "$SEED_TMP"
+              p1="" p2=""
+              trap '\''[ -n "$p1" ] && kill "$p1" 2>/dev/null || true; [ -n "$p2" ] && kill "$p2" 2>/dev/null || true'\'' TERM INT
+              (
+                set -euo pipefail
+                # Build lg_web first so shared wasm32 --release CAS entries are populated before website/app.
+                "$PIONC" build --release --target wasm32 packages/lg_web -o "$SEED_TMP/lg_web.wasm"
+                "$PIONC" build --release --target wasm32 website/app -o "$SEED_TMP/app.wasm"
+                "$PIONC" build --target wasm32 scripts/web_fail_stop_probe -o "$SEED_TMP/probe.wasm"
+              ) &
+              p1=$!
+              (
+                set -euo pipefail
+                # Build website/app native tests first so shared native CAS entries are populated before phone_demo.
+                "$PIONC" test --no-run website/app
+                "$PIONC" test --no-run website/phone_demo
+                "$PIONC" build website -o "$SEED_TMP/invar_site"
+                "$PIONC" test --no-run website
+              ) &
+              p2=$!
+              rc=0
+              wait "$p1" || rc=$?
+              wait "$p2" || rc=$?
+              exit "$rc"
+            '; then
+              kind=full
+            else
+              echo "::warning::Web CAS seed build exited $?; saving available CAS objects"
+            fi
+          fi
+          python3 scripts/ci-prepare-partial-cas.py --prepare-seed
+          echo "kind=$kind" >> "$GITHUB_OUTPUT"
+
+      - name: Trim pion CAS
+        id: trim-cas
+        if: steps.seed.outputs.ready == 'true'
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          PION_CAS_TRIM_LOCKS: ${{ env.CAS_LOCKS }}
+          PION_CAS_TRIM_MAX_MB: 400
+        run: |
+          python3 scripts/ci-trim-cas.py
+          if [ "$(( $(date +%s) - JOB_START_EPOCH ))" -le 155 ]; then
+            echo "allow=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Too late to start a Linux Web CAS upload within the 180s cap"
+          fi
+
+      - name: Save pion CAS cache
+        id: cas-save
+        if: ${{ github.ref == 'refs/heads/main' && steps.trim-cas.outputs.ok == 'true' && steps.trim-cas.outputs.allow == 'true' }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/pion-cas
+          key: ${{ steps.keys.outputs.cas_base }}-${{ steps.seed.outputs.kind }}-seed-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Prune older main caches (keep newest 2 per prefix)
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cas-save.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 pion-cas-v6-linux-web-
+
+      - name: Timing report
+        # (not when the job found nothing to do and checked nothing out)
+        if: ${{ always() && hashFiles('scripts/ci-timing-report.py') != '' }}
+        run: python3 scripts/ci-timing-report.py
+
+      - name: Check 60s duration target
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - JOB_START_EPOCH ))
+          echo "Job linux-web-cas-seed duration: ${ELAPSED}s (script elapsed; runner setup/post adds ~5-8s)"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::linux-web-cas-seed took ${ELAPSED}s (target <= 60s, hard timeout 180s; excl. ~5-8s setup/post)"
           fi
 
   linux-static-js-java:
