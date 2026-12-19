@@ -162,6 +162,8 @@ static int g_failed;
     }                                                                 \
   } while (0)
 
+static int g_direct_tests_ran;
+static int g_probe_tests_ran;
 static const char *g_self_exe;
 static int g_bq_calls;
 static NSString *g_child_sentinel;
@@ -188,6 +190,7 @@ static void reset_mac_quit_state(void) {
   mac_quit_deferred = NO;
   mac_quit_replied = NO;
   mac_in_before_quit = NO;
+  mac_terminated = NO;
   mac_before_quit_timeout_ms = 30000;
   before_quit_cb = NULL;
   g_bq_calls = 0;
@@ -212,12 +215,14 @@ static void test_direct_delegate_semantics(void) {
   // 1. Unregistered callback -> NSTerminateNow
   reset_mac_quit_state();
   CHECK([del applicationShouldTerminate:NSApp] == NSTerminateNow);
+  g_direct_tests_ran++;
 
   // 2. Callback returning 1 -> NSTerminateNow
   reset_mac_quit_state();
   mb_host_set_before_quit(cb_allow);
   CHECK([del applicationShouldTerminate:NSApp] == NSTerminateNow);
   CHECK(g_bq_calls == 1);
+  g_direct_tests_ran++;
 
   // 3. Callback returning 0 -> NSTerminateLater, duplicate call does not re-enter,
   //    then deferred finish replies YES exactly once.
@@ -233,6 +238,7 @@ static void test_direct_delegate_semantics(void) {
   CHECK(g_reply_count == 1 && g_reply_last == YES);
   mac_finish_deferred_quit();
   CHECK(g_reply_count == 1);
+  g_direct_tests_ran++;
 
   // 4. Callback synchronously calling mb_host_exit(0) -> NSTerminateNow
   reset_mac_quit_state();
@@ -241,6 +247,7 @@ static void test_direct_delegate_semantics(void) {
   CHECK(g_bq_calls == 1);
   CHECK(mac_quitting == YES);
   CHECK(mac_quit_deferred == NO);
+  g_direct_tests_ran++;
 
   // 5. Short fallback timer (50ms) automatically triggers replyToApplicationShouldTerminate:YES
   reset_mac_quit_state();
@@ -249,6 +256,7 @@ static void test_direct_delegate_semantics(void) {
   CHECK([del applicationShouldTerminate:NSApp] == NSTerminateLater);
   pump_main_until(1.0, ^BOOL { return g_reply_count >= 1; });
   CHECK(g_reply_count == 1 && g_reply_last == YES);
+  g_direct_tests_ran++;
 
   g_intercept_reply = NO;
   reset_mac_quit_state();
@@ -314,9 +322,10 @@ static int run_child_mode(const char *mode, const char *sentinel_path) {
                     NSString *body = [NSString stringWithFormat:@"calls=%d replies=%d\n", g_bq_calls, g_reply_count];
                     [body writeToFile:g_child_sentinel atomically:YES encoding:NSUTF8StringEncoding error:nil];
                   }];
-      dispatch_async(dispatch_get_main_queue(), ^{
+      CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
         [NSApp terminate:nil];
       });
+      CFRunLoopWakeUp(CFRunLoopGetMain());
     } else if (!strcmp(mode, "--child-fallback")) {
       mac_before_quit_timeout_ms = 60;
       mb_host_set_before_quit(cb_defer_only);
@@ -328,9 +337,10 @@ static int run_child_mode(const char *mode, const char *sentinel_path) {
                     (void)n;
                     [@"fallback\n" writeToFile:g_child_sentinel atomically:YES encoding:NSUTF8StringEncoding error:nil];
                   }];
-      dispatch_async(dispatch_get_main_queue(), ^{
+      CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
         [NSApp terminate:nil];
       });
+      CFRunLoopWakeUp(CFRunLoopGetMain());
     } else if (!strcmp(mode, "--child-hidden-wake")) {
       // Create a real primary window & MBView, hide it with window_set_visible(0, false),
       // then trigger [NSApp terminate:nil] -> NSTerminateLater modal runloop -> background mb_host_wake_now()
@@ -354,9 +364,43 @@ static int run_child_mode(const char *mode, const char *sentinel_path) {
       mac_before_quit_timeout_ms = 5000;
       mb_host_set_before_quit(child_hidden_before_quit);
 
-      dispatch_async(dispatch_get_main_queue(), ^{
+      CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
         mb_host_window_set_visible(0, 0);
         // Trigger real AppKit termination (enters NSTerminateLater modal runloop).
+        [NSApp terminate:nil];
+      });
+      CFRunLoopWakeUp(CFRunLoopGetMain());
+    } else if (!strcmp(mode, "--child-dispatch-main-bg-exit")) {
+      // Regression: even if an external caller triggers [NSApp terminate:nil] from
+      // dispatch_get_main_queue(), background mb_host_exit(0) must still finish via CFRunLoopPerformBlock.
+      mac_before_quit_timeout_ms = 5000;
+      mb_host_set_before_quit(child_bg_exit_before_quit);
+      [[NSNotificationCenter defaultCenter]
+          addObserverForName:NSApplicationWillTerminateNotification
+                      object:NSApp
+                       queue:nil
+                  usingBlock:^(NSNotification *n) {
+                    (void)n;
+                    NSString *body = [NSString stringWithFormat:@"calls=%d replies=%d\n", g_bq_calls, g_reply_count];
+                    [body writeToFile:g_child_sentinel atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                  }];
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [NSApp terminate:nil];
+      });
+    } else if (!strcmp(mode, "--child-dispatch-main-fallback")) {
+      // Regression: even if an external caller triggers [NSApp terminate:nil] from
+      // dispatch_get_main_queue(), the NSRunLoopCommonModes NSTimer fallback must still fire.
+      mac_before_quit_timeout_ms = 60;
+      mb_host_set_before_quit(cb_defer_only);
+      [[NSNotificationCenter defaultCenter]
+          addObserverForName:NSApplicationWillTerminateNotification
+                      object:NSApp
+                       queue:nil
+                  usingBlock:^(NSNotification *n) {
+                    (void)n;
+                    [@"fallback\n" writeToFile:g_child_sentinel atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                  }];
+      dispatch_async(dispatch_get_main_queue(), ^{
         [NSApp terminate:nil];
       });
     } else {
@@ -392,10 +436,12 @@ static void test_real_appkit_probes(void) {
   CHECK(dir != NULL);
   if (!dir) return;
 
-  char p_bg[512], p_fb[512], p_hw[512];
+  char p_bg[512], p_fb[512], p_hw[512], p_dm_bg[512], p_dm_fb[512];
   snprintf(p_bg, sizeof p_bg, "%s/bg.txt", dir);
   snprintf(p_fb, sizeof p_fb, "%s/fb.txt", dir);
   snprintf(p_hw, sizeof p_hw, "%s/hw.txt", dir);
+  snprintf(p_dm_bg, sizeof p_dm_bg, "%s/dm_bg.txt", dir);
+  snprintf(p_dm_fb, sizeof p_dm_fb, "%s/dm_fb.txt", dir);
 
   int ec = -1;
   CHECK(spawn_probe("--child-bg-exit", p_bg, &ec) && ec == 0);
@@ -403,12 +449,14 @@ static void test_real_appkit_probes(void) {
                                                encoding:NSUTF8StringEncoding
                                                   error:nil];
   CHECK([bg_txt isEqualToString:@"calls=1 replies=1\n"]);
+  g_probe_tests_ran++;
 
   CHECK(spawn_probe("--child-fallback", p_fb, &ec) && ec == 0);
   NSString *fb_txt = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:p_fb]
                                                encoding:NSUTF8StringEncoding
                                                   error:nil];
   CHECK([fb_txt isEqualToString:@"fallback\n"]);
+  g_probe_tests_ran++;
 
   // Real hidden window + NSTerminateLater modal runloop + background mb_host_wake_now() -> mb_cb.frame -> mb_host_exit(0)
   CHECK(spawn_probe("--child-hidden-wake", p_hw, &ec) && ec == 0);
@@ -416,10 +464,29 @@ static void test_real_appkit_probes(void) {
                                                encoding:NSUTF8StringEncoding
                                                   error:nil];
   CHECK([hw_txt isEqualToString:@"hidden_wake_frame_ran\n"]);
+  g_probe_tests_ran++;
+
+  // Regression: [NSApp terminate:nil] called inside dispatch_get_main_queue() + background mb_host_exit(0)
+  CHECK(spawn_probe("--child-dispatch-main-bg-exit", p_dm_bg, &ec) && ec == 0);
+  NSString *dm_bg_txt = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:p_dm_bg]
+                                                  encoding:NSUTF8StringEncoding
+                                                     error:nil];
+  CHECK([dm_bg_txt isEqualToString:@"calls=1 replies=1\n"]);
+  g_probe_tests_ran++;
+
+  // Regression: [NSApp terminate:nil] called inside dispatch_get_main_queue() + NSTimer fallback
+  CHECK(spawn_probe("--child-dispatch-main-fallback", p_dm_fb, &ec) && ec == 0);
+  NSString *dm_fb_txt = [NSString stringWithContentsOfFile:[NSString stringWithUTF8String:p_dm_fb]
+                                                  encoding:NSUTF8StringEncoding
+                                                     error:nil];
+  CHECK([dm_fb_txt isEqualToString:@"fallback\n"]);
+  g_probe_tests_ran++;
 
   unlink(p_bg);
   unlink(p_fb);
   unlink(p_hw);
+  unlink(p_dm_bg);
+  unlink(p_dm_fb);
   rmdir(dir);
 }
 
@@ -432,6 +499,8 @@ int main(int argc, char **argv) {
     test_direct_delegate_semantics();
     test_real_appkit_probes();
   }
+  CHECK(g_direct_tests_ran == 5);
+  CHECK(g_probe_tests_ran == 5);
   if (g_failed) {
     fprintf(stderr, "mac_before_quit_test: FAILED\n");
     return 1;

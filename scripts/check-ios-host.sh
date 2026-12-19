@@ -534,7 +534,16 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
       packages/host/tests/mac_before_quit_test.m \
       -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
       -o "$OUT_DIR/mac_before_quit_test"
-    run_t "$OUT_DIR/mac_before_quit_test"
+    if [ "$BUILD_ONLY" = "1" ]; then
+      run_t "$OUT_DIR/mac_before_quit_test"
+    else
+      bq_out="$(run_t "$OUT_DIR/mac_before_quit_test")"
+      printf '%s\n' "$bq_out"
+      if ! printf '%s\n' "$bq_out" | grep -Fxq "mac_before_quit_test: OK"; then
+        echo "ERROR: mac_before_quit_test exited 0 without printing 'mac_before_quit_test: OK'" >&2
+        exit 1
+      fi
+    fi
   ) > "$TEST_LOG_DIR/mac-before-quit.log" 2>&1 &
   PID_MAC_BEFORE_QUIT=$!
 
