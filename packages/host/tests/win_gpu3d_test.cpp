@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "gpu3d_exec.h"
+#include "extracted_hair_hlsl.h"
 #include "pion_gpu_host.h"
 #include "win_render.h"
 
@@ -724,6 +725,121 @@ static int run_tests(void) {
     const uint8_t *c = &px16[(8 * 16 + 8) * 4];
     CHECK(c[0] == 0 && c[1] == 255 && c[2] == 255 && c[3] == 255);
     mb_host_gpu3d_pipeline_destroy(99);
+  }
+
+  // 11. One-off verification (do not merge): compile, build pipeline, and render instanced 4x MSAA + depth
+  // hair strands using the verbatim `hair_hlsl` strings extracted from `examples/effects_showcase/src/scenes.pion`
+  // and `examples/gpu3d_hair_bench/src/main.pion`.
+  {
+    const int HW = 256, HH = 144, HSTRANDS = 2048, HSEGS = 4;
+    float h_seg_verts[24 * 2];
+    int hvi = 0;
+    for (int s = 0; s < HSEGS; s++) {
+      float t0 = (float)s / (float)HSEGS;
+      float t1 = (float)(s + 1) / (float)HSEGS;
+      float quad[12] = {t0, -1.0f, t0, 1.0f, t1, 1.0f, t0, -1.0f, t1, 1.0f, t1, -1.0f};
+      for (int k = 0; k < 12; k++) h_seg_verts[hvi++] = quad[k];
+    }
+    float *h_inst = (float *)malloc((size_t)HSTRANDS * 8 * sizeof(float));
+    CHECK(h_inst != NULL);
+    if (h_inst) {
+      uint32_t rng = 0x12345678u;
+      for (int i = 0; i < HSTRANDS; i++) {
+        rng = rng * 1664525u + 1013904223u;
+        float u = (float)(rng & 0xFFFFu) / 65535.0f;
+        rng = rng * 1664525u + 1013904223u;
+        float v = (float)(rng & 0xFFFFu) / 65535.0f;
+        float theta = u * 6.2831853f;
+        float phi = (v - 0.5f) * 2.2f;
+        float cx = cosf(phi) * cosf(theta), cy = sinf(phi), cz = cosf(phi) * sinf(theta);
+        h_inst[i * 8 + 0] = cx * 0.72f;
+        h_inst[i * 8 + 1] = cy * 0.72f;
+        h_inst[i * 8 + 2] = cz * 0.72f;
+        h_inst[i * 8 + 3] = 0.28f + 0.14f * u;
+        h_inst[i * 8 + 4] = cx;
+        h_inst[i * 8 + 5] = cy + 0.2f;
+        h_inst[i * 8 + 6] = cz;
+        h_inst[i * 8 + 7] = theta;
+      }
+      float h_ubuf[4] = {0.0f, (float)HW / (float)HH, 0.0f, 0.0f};
+      CHECK_EQ(mb_host_gpu3d_buffer_create(101, PION_GPU_BUF_VERTEX, (const uint8_t *)h_seg_verts, sizeof h_seg_verts), 1);
+      CHECK_EQ(mb_host_gpu3d_buffer_create(102, PION_GPU_BUF_VERTEX, (const uint8_t *)h_inst,
+                                           (int64_t)((size_t)HSTRANDS * 8 * sizeof(float))), 1);
+      CHECK_EQ(mb_host_gpu3d_buffer_create(103, PION_GPU_BUF_UNIFORM, (const uint8_t *)h_ubuf, sizeof h_ubuf), 1);
+      free(h_inst);
+
+      struct {
+        const char *name;
+        const char *src;
+        size_t bytes;
+        const char *sha256;
+        const char *hlsl;
+        int32_t pipe_id;
+        int32_t target_id;
+      } variants[2] = {
+        {"showcase", EXTRACTED_SHOWCASE_HAIR_SRC, EXTRACTED_SHOWCASE_HAIR_BYTES, EXTRACTED_SHOWCASE_HAIR_SHA256,
+         EXTRACTED_SHOWCASE_HAIR_HLSL, 104, 105},
+        {"bench", EXTRACTED_BENCH_HAIR_SRC, EXTRACTED_BENCH_HAIR_BYTES, EXTRACTED_BENCH_HAIR_SHA256,
+         EXTRACTED_BENCH_HAIR_HLSL, 106, 107},
+      };
+      const float h_bg[4] = {0.08f, 0.08f, 0.10f, 1.0f};
+      const int bg_r = 20, bg_g = 20, bg_b = 26;
+      int32_t h_vbs[2] = {101, 102};
+      uint8_t *h_px = (uint8_t *)malloc((size_t)HW * (size_t)HH * 4u);
+      CHECK(h_px != NULL);
+      if (h_px) {
+        for (int vi_idx = 0; vi_idx < 2; vi_idx++) {
+          WBuf hp = encode_pipe_solid(variants[vi_idx].hlsl, "hair_vs", "hair_fs", MB_GPU3D_FMT_RGBA8_UNORM, 1, 4, 1);
+          int pipe_ok = mb_host_gpu3d_pipeline_create(variants[vi_idx].pipe_id, hp.p, (int64_t)hp.n);
+          free(hp.p);
+          int draw_ok = 0;
+          int read_ok = 0;
+          int non_bg = 0;
+          int sample_r = 0, sample_g = 0, sample_b = 0, sample_a = 0;
+          if (pipe_ok) {
+            WBuf hpass = encode_pass_1draw(HW, HH, 1, h_bg, 1, 1.0f, variants[vi_idx].pipe_id, 2, h_vbs, 24, HSTRANDS, 103, 0, 0);
+            draw_ok = mb_host_gpu3d_pass_run(variants[vi_idx].target_id, HW, HH,
+                                             MB_GPU3D_TARGET_MSAA_4X | MB_GPU3D_TARGET_DEPTH,
+                                             hpass.p, (int64_t)hpass.n);
+            free(hpass.p);
+          }
+          if (draw_ok) {
+            int32_t want_bytes = (int32_t)((size_t)HW * (size_t)HH * 4u);
+            read_ok = (mb_host_layer_read_rgba(variants[vi_idx].target_id, h_px, want_bytes) == want_bytes) ? 1 : 0;
+            if (read_ok) {
+              for (int p_i = 0; p_i < HW * HH; p_i++) {
+                int pr = h_px[p_i * 4 + 0];
+                int pg = h_px[p_i * 4 + 1];
+                int pb = h_px[p_i * 4 + 2];
+                int pa = h_px[p_i * 4 + 3];
+                if (abs(pr - bg_r) > 4 || abs(pg - bg_g) > 4 || abs(pb - bg_b) > 4) {
+                  if (non_bg == 0 || pr > sample_r) {
+                    sample_r = pr;
+                    sample_g = pg;
+                    sample_b = pb;
+                    sample_a = pa;
+                  }
+                  non_bg++;
+                }
+              }
+            }
+          }
+          double pct = 100.0 * (double)non_bg / (double)(HW * HH);
+          printf("hair_hlsl_verify: name=%s src=%s bytes=%zu sha256=%s pipe_ok=%d draw_ok=%d read_ok=%d non_bg=%d/%d (%.2f%%) max_r_rgba=(%d,%d,%d,%d)\n",
+                 variants[vi_idx].name, variants[vi_idx].src, variants[vi_idx].bytes, variants[vi_idx].sha256,
+                 pipe_ok, draw_ok, read_ok, non_bg, HW * HH, pct, sample_r, sample_g, sample_b, sample_a);
+          CHECK_EQ(pipe_ok, 1);
+          CHECK_EQ(draw_ok, 1);
+          CHECK_EQ(read_ok, 1);
+          CHECK(non_bg > 0);
+          if (pipe_ok) mb_host_gpu3d_pipeline_destroy(variants[vi_idx].pipe_id);
+        }
+        free(h_px);
+      }
+      mb_host_gpu3d_buffer_destroy(101);
+      mb_host_gpu3d_buffer_destroy(102);
+      mb_host_gpu3d_buffer_destroy(103);
+    }
   }
 
   mb_host_gpu3d_reset();

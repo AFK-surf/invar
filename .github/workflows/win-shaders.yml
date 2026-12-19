@@ -200,6 +200,7 @@ jobs:
             curl -fsSL --retry 3 --retry-all-errors "https://raw.githubusercontent.com/AFK-surf/pion-native/${GPU_REV}/packages/gpu/native/${f}" \
               -o "build_win_shaders/gpu_native/${f}"
           done
+          python scripts/extract-hair-hlsl.py build_win_shaders/gpu_native/extracted_hair_hlsl.h
 
       - name: Build changed Windows binaries (incremental, parallel)
         id: win-build
