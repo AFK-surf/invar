@@ -448,6 +448,7 @@ static int64_t wgc_qpc_us(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER freq
 
 static volatile LONG wgc_cached = -1;
 static volatile LONG wgc_helper_state = 0;
+static HANDLE mut_done_event = NULL;
 
 extern "C" int32_t mb_capture_wgc_cached(void) {
   return (int32_t)InterlockedCompareExchange(&wgc_cached, -1, -1);
@@ -589,6 +590,13 @@ extern "C" int32_t mb_capture_wgc_supported_traced(const MbWgcSupportedOpts *opt
     return (int32_t)prev;
   }
   if (InterlockedCompareExchange(&wgc_helper_state, 1, 0) != 0) {
+    HANDLE ev_existing = mut_done_event;
+    if (ev_existing && WaitForSingleObject(ev_existing, 50) == WAIT_OBJECT_0) {
+      LONG now = InterlockedCompareExchange(&wgc_cached, -1, -1);
+      return now >= 0 ? (int32_t)now : 1;
+    }
+    fprintf(stderr, "window: the display capture support check did not answer within 50 ms; assuming supported\n");
+    fflush(stderr);
     LONG now = InterlockedCompareExchange(&wgc_cached, -1, -1);
     return now >= 0 ? (int32_t)now : 1;
   }
@@ -611,6 +619,7 @@ extern "C" int32_t mb_capture_wgc_supported_traced(const MbWgcSupportedOpts *opt
     InterlockedExchange(&wgc_helper_state, 0);
     return wgc_probe_sync(out);
   }
+  mut_done_event = ev;
   HANDLE th = CreateThread(NULL, 0, wgc_probe_thread, args, 0, NULL);
   if (!th) {
     delete args;
