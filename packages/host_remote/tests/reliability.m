@@ -1958,6 +1958,141 @@ static void targeted_wake(void *parent) {
   ivr_detach(2);
 }
 
+static void configurable_live_bytes_tests(NSView *parent) {
+  const uint32_t all_caps = IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D;
+  const uint32_t g3d_caps = (uint32_t)(MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_MSAA_4X |
+                                       MB_GPU3D_CAP_FLOAT_TARGETS | MB_GPU3D_CAP_FLOAT_MSAA |
+                                       MB_GPU3D_CAP_BGRA8_TARGETS);
+  uint64_t ep = epoch + 100;
+
+  // 1) Legacy struct_size (omitting live_bytes) ignores out-of-range trailing bytes (256 and 2 GiB)
+  //    and defaults to IV_GPU_LIVE_BYTES (128 MiB).
+  const uint64_t legacy_garbage[2] = {256ULL, 2ULL * 1024 * 1024 * 1024};
+  for (size_t gi = 0; gi < 2; ++gi) {
+    iv_remote_sink legacy_cfg = {
+        (uint32_t)offsetof(iv_remote_sink, live_bytes), IV_WIRE_V2, NULL, notify, receive_packet, NULL,
+        all_caps, g3d_caps, legacy_garbage[gi]};
+    assert(iv_remote_configure(&legacy_cfg, ep) == IV_OK);
+    assert(sink_live_bytes == (uint64_t)IV_GPU_LIVE_BYTES);
+  }
+
+  // 2) Out-of-range live_bytes rejected fail-closed with IV_INVALID without clobbering sink_live_bytes.
+  const uint64_t bad_vals[] = {
+      256ULL,
+      64ULL * 1024 * 1024,
+      (uint64_t)IV_GPU_LIVE_BYTES - 1ULL,
+      (uint64_t)IV_GPU_LIVE_BYTES_MAX + 1ULL,
+      2ULL * 1024 * 1024 * 1024,
+  };
+  for (size_t i = 0; i < sizeof(bad_vals) / sizeof(bad_vals[0]); ++i) {
+    iv_remote_sink bad = {sizeof(bad), IV_WIRE_V2, NULL, notify, receive_packet, NULL, all_caps, g3d_caps, bad_vals[i]};
+    assert(iv_remote_configure(&bad, ep + 1) == IV_INVALID);
+    assert(sink_live_bytes == (uint64_t)IV_GPU_LIVE_BYTES);
+  }
+
+  // Build minimal valid shader, layer_render, mesh, and gpu3d pass payloads to exercise all 4 pre-checks.
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  assert(ivr_shader_create(1, 701, "void main(){}", 13) == 1);
+  float rect[IV_INSTANCE_FLOATS] = {0};
+  float mverts[3 * IV_MESH_VERT_FLOATS] = {0, 0, 0, 0,  16, 0, 1, 0,  0, 16, 0, 1};
+  int32_t midx[3] = {0, 1, 2};
+  float mcmd[IV_MESH_CMD_FLOATS] = {0};
+  mcmd[1] = 3.0f;
+  uint8_t dummy_p[16] = {1};
+  uint8_t src_b[16] = {0};
+  assert(ivr_gpu3d_buffer_create(1, 701, 0, src_b, 16) == 1);
+  assert(ivr_gpu3d_pipeline_create(1, 701, dummy_p, sizeof(dummy_p)) == 1);
+  uint8_t g3d_pass[256];
+  size_t pos = 0;
+  g3d_put_i32(g3d_pass, &pos, 1);
+  g3d_put_f32(g3d_pass, &pos, 0); g3d_put_f32(g3d_pass, &pos, 0);
+  g3d_put_f32(g3d_pass, &pos, 0); g3d_put_f32(g3d_pass, &pos, 1);
+  g3d_put_i32(g3d_pass, &pos, 0); g3d_put_f32(g3d_pass, &pos, 1.0f);
+  g3d_put_i32(g3d_pass, &pos, 0); g3d_put_i32(g3d_pass, &pos, 0);
+  g3d_put_i32(g3d_pass, &pos, 64); g3d_put_i32(g3d_pass, &pos, 64);
+  g3d_put_i32(g3d_pass, &pos, 1);
+  g3d_put_i32(g3d_pass, &pos, 701); g3d_put_i32(g3d_pass, &pos, 1); g3d_put_i32(g3d_pass, &pos, 701);
+  g3d_put_i32(g3d_pass, &pos, 0); g3d_put_i32(g3d_pass, &pos, 0); g3d_put_i32(g3d_pass, &pos, 3);
+  g3d_put_i32(g3d_pass, &pos, 0); g3d_put_i32(g3d_pass, &pos, 1);
+  g3d_put_i32(g3d_pass, &pos, 0); g3d_put_i32(g3d_pass, &pos, 0);
+  g3d_put_i32(g3d_pass, &pos, 0); g3d_put_i32(g3d_pass, &pos, 0);
+  g3d_put_i32(g3d_pass, &pos, 0); g3d_put_i32(g3d_pass, &pos, 0); g3d_put_i32(g3d_pass, &pos, 0);
+
+  // Under 128 MiB default: all 4 pre-checks reject > 128 MiB single target.
+  assert(ivr_shader_run(1, 701, 710, 6016, 3384, NULL, 0, NULL, 0, IV_SHADER_FLAG_FLOAT16) == 0);
+  assert(ivr_layer_render(1, 711, 6016, 6016, 1.0, rect, 1) == 0);
+  assert(ivr_mesh_draw_batch(1, 712, 6016, 6016, 1, mverts, 3, midx, 3, mcmd, 1) == 0);
+  assert(ivr_gpu3d_pass_run(1, 713, 6016, 3384, MB_GPU3D_TARGET_FLOAT16, g3d_pass, (int)pos) == 0);
+  ivr_detach(1);
+
+  // 3) Re-configure with 256 MiB: takes new value; invalid re-configure preserves 256 MiB.
+  ep += 1;
+  iv_remote_sink cfg256 = {sizeof(cfg256), IV_WIRE_V2, NULL, notify, receive_packet, NULL,
+                           all_caps, g3d_caps, 256ULL * 1024 * 1024};
+  assert(iv_remote_configure(&cfg256, ep) == IV_OK);
+  assert(sink_live_bytes == 256ULL * 1024 * 1024);
+  iv_remote_sink bad_re = cfg256;
+  bad_re.live_bytes = 256ULL;
+  assert(iv_remote_configure(&bad_re, ep + 1) == IV_INVALID);
+  assert(sink_live_bytes == 256ULL * 1024 * 1024);
+
+  assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
+  assert(iv_remote_resize(1, 100, 100, 1) == IV_OK);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  assert(ivr_shader_create(1, 701, "void main(){}", 13) == 1);
+  assert(ivr_gpu3d_buffer_create(1, 701, 0, src_b, 16) == 1);
+  assert(ivr_gpu3d_pipeline_create(1, 701, dummy_p, sizeof(dummy_p)) == 1);
+
+  // Under 256 MiB: all 4 pre-checks accept > 128 MiB targets and reject > 256 MiB targets.
+  assert(ivr_shader_run(1, 701, 710, 6016, 3384, NULL, 0, NULL, 0, IV_SHADER_FLAG_FLOAT16) == 1);
+  assert(ivr_shader_run(1, 701, 710, 8193, 4096, NULL, 0, NULL, 0, IV_SHADER_FLAG_FLOAT16) == 0);
+  assert(ivr_layer_render(1, 711, 6016, 6016, 1.0, rect, 1) == 1);
+  assert(ivr_layer_render(1, 711, 8193, 8192, 1.0, rect, 1) == 0);
+  assert(ivr_mesh_draw_batch(1, 712, 6016, 6016, 1, mverts, 3, midx, 3, mcmd, 1) == 1);
+  assert(ivr_mesh_draw_batch(1, 712, 8193, 8192, 1, mverts, 3, midx, 3, mcmd, 1) == 0);
+  assert(ivr_gpu3d_pass_run(1, 713, 6016, 3384, MB_GPU3D_TARGET_FLOAT16, g3d_pass, (int)pos) == 1);
+  assert(ivr_gpu3d_pass_run(1, 713, 8193, 4096, MB_GPU3D_TARGET_FLOAT16, g3d_pass, (int)pos) == 0);
+
+  // 4) Guest > device mismatch (256 MiB guest, 128 MiB device rejects 155 MiB op with IV_OP_FAIL_LAYER_BUDGET):
+  //    guest blocks that layer via the existing persistent-failure path; dropping another layer (711)
+  //    clears the persistent block early (on a true single-op mismatch, re-issuing the oversized op
+  //    would fail and re-block again with 2s->64s cooldown backoff).
+  iv_remote_set_layer_cooldown_for_test(500.0, 2000.0, 50000.0);
+  uint32_t seq_710 = (uint32_t)next_op_seq;
+  assert(ivr_shader_run(1, 701, 710, 6016, 3384, NULL, 0, NULL, 0, IV_SHADER_FLAG_FLOAT16) == 1);
+  seq_710 = (uint32_t)next_op_seq;
+  uint32_t fr[1] = {IV_OP_FAIL_LAYER_BUDGET}, fs[1] = {seq_710}, fl[1] = {710};
+  feed_report(ep, 20, next_op_seq, 0, 1, fr, fs, fl);
+  assert(is_layer_blocked(710));
+  assert(ivr_shader_run(1, 701, 710, 6016, 3384, NULL, 0, NULL, 0, IV_SHADER_FLAG_FLOAT16) == 0);  // blocked!
+  // Dropping another layer (711) unblocks persistent BUDGET failure on 710 early.
+  layer_test_now_ms = 50050.0;
+  ivr_layer_destroy(1, 711);
+  feed_report(ep, 20, next_op_seq, 0, 0, NULL, NULL, NULL);
+  assert(!is_layer_blocked(710));
+  iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);
+
+  // 5) iv_remote_restart preserves sink_live_bytes (256 MiB).
+  ep += 1;
+  assert(iv_remote_restart(ep) == IV_OK);
+  assert(sink_live_bytes == 256ULL * 1024 * 1024);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  assert(ivr_layer_render(1, 711, 6016, 6016, 1.0, rect, 1) == 1);
+  ivr_detach(1);
+
+  // 6) Re-configure with live_bytes == 0 reverts to IV_GPU_LIVE_BYTES (128 MiB).
+  ep += 1;
+  iv_remote_sink cfg0 = cfg256;
+  cfg0.live_bytes = 0;
+  assert(iv_remote_configure(&cfg0, ep) == IV_OK);
+  assert(sink_live_bytes == (uint64_t)IV_GPU_LIVE_BYTES);
+}
+
 int main(void) {
   @autoreleasepool {
     iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V1, NULL, notify, receive_packet};
@@ -1975,6 +2110,7 @@ int main(void) {
     layer_render_atlas_and_reasons(parent);
     mesh_draw_guest_tests(parent);
     gpu3d_guest_tests(parent);
-    puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity, gpu3d guest/recovery and idle wake ok");
+    configurable_live_bytes_tests(parent);
+    puts("delayed receipts, diagnostics, retained images, atlas and byte pressure, AX deltas, layer_render atlas/reasons, mesh_draw guest/parity, gpu3d guest/recovery, configurable live_bytes and idle wake ok");
   }
 }

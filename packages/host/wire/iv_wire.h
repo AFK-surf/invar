@@ -23,8 +23,9 @@ enum {
   // Service-wide shader target layer cap and per-packet new-source compile quota.
   IV_MAX_LAYERS = 256,
   IV_MAX_COMPILE_PER_PACKET = 4,
-  // Service-wide device live resource cap (128 MiB).
+  // Default and maximum service-wide device live resource cap (128 MiB .. 1 GiB).
   IV_GPU_LIVE_BYTES = 128 * 1024 * 1024,
+  IV_GPU_LIVE_BYTES_MAX = 1024 * 1024 * 1024,
   IV_MAX_SHADER_SOURCE = 256 * 1024,
   IV_MAX_SHADER_UNIFORMS = 64,
   IV_MAX_SHADER_INPUTS = 4,
@@ -48,8 +49,9 @@ enum {
   // (1024 MiB), tracked separately from IV_GPU3D_LIVE_BYTES via mb_gpu3d_calc_rt_mem. At 36 B/px
   // (BGRA8 + DEPTH + MSAA_4X), a 5120x2880 full-screen target uses 506 MiB (530,841,600 B);
   // 1024 MiB fits the attachments of an 8-bit 6K full-screen target or several smaller targets.
-  // Color target textures remain bounded by IV_GPU_LIVE_BYTES (128 MiB: 4 B/px 8-bit, 8 B/px
-  // float16; a 6K float16 color target needs ~155 MiB and is rejected by the 128 MiB layer cap).
+  // Color target textures remain bounded by the service live-bytes cap (IV_GPU_LIVE_BYTES =
+  // 128 MiB by default, configurable up to IV_GPU_LIVE_BYTES_MAX = 1 GiB; 4 B/px 8-bit, 8 B/px
+  // float16 — e.g. two 6K 8-bit color layers need ~155 MiB and require raising live_bytes).
   IV_GPU3D_RT_LIVE_BYTES = 1024 * 1024 * 1024,
   IV_GPU3D_STAGING_BYTES = 16 * 1024 * 1024,
   IV_G3D_PIPELINE_COMPILE_UNITS = 2,
@@ -143,7 +145,7 @@ typedef enum {
   IV_OP_FAIL_PROGRAM_LIMIT = 2,         // service reached IV_MAX_PROGRAMS
   IV_OP_FAIL_PROGRAM_MISSING = 3,       // SHADER_RUN referenced an unknown or failed program
   IV_OP_FAIL_LAYER_LIMIT = 4,           // persistent: service reached IV_MAX_LAYERS; existing target removed
-  IV_OP_FAIL_LAYER_BUDGET = 5,          // persistent: service live bytes exceeded IV_GPU_LIVE_BYTES; existing target removed
+  IV_OP_FAIL_LAYER_BUDGET = 5,          // persistent: service live bytes exceeded configured live_bytes (default IV_GPU_LIVE_BYTES); existing target removed
   IV_OP_FAIL_LAYER_PENDING = 6,         // transient: per-packet pending budget / scratch IV_LIMIT exceeded; existing target removed
   IV_OP_FAIL_LAYER_INTERNAL = 7,        // transient: device allocation, pipeline, or encode failure; existing target removed
   IV_OP_FAIL_LAYER_CONTENT = 8,         // transient: carrier validation or atlas_generation check failed; existing target removed

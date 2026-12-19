@@ -170,7 +170,7 @@ struct iv_gpu {
   IVTextures *layers;
   IVPrograms *programs;
   size_t layer_bytes;
-  size_t bytes, pending;
+  size_t bytes, pending, live_bytes;
   NSMapTable<id<MTLResource>, NSNumber *> *leases;
   const mb_gpu3d_host_api *g3d_real_api;
   mb_gpu3d_host_api g3d_wrapped_api;
@@ -501,6 +501,12 @@ iv_result iv_gpu_destroy(iv_gpu *gpu) {
 
 iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
   if (!d || !out || d->struct_size < offsetof(iv_gpu_device, gpu3d_api) || !d->epoch) return IV_INVALID;
+  uint64_t live_bytes = IV_GPU_LIVE_BYTES;
+  if (d->struct_size >= offsetof(iv_gpu_device, live_bytes) + sizeof(d->live_bytes) && d->live_bytes != 0) {
+    if (d->live_bytes < (uint64_t)IV_GPU_LIVE_BYTES || d->live_bytes > (uint64_t)IV_GPU_LIVE_BYTES_MAX)
+      return IV_INVALID;
+    live_bytes = d->live_bytes;
+  }
   if (d->backend != IV_GPU_METAL || (d->abi_version != IV_WIRE_V1 && d->abi_version != IV_WIRE_V2))
     return IV_UNSUPPORTED;
   uint32_t allowed_caps = d->abi_version == IV_WIRE_V2
@@ -524,6 +530,7 @@ iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
   if (!service->instance) service->instance = 1;
   service->abi_version = d->abi_version;
   service->capabilities = d->capabilities;
+  service->live_bytes = (size_t)live_bytes;
   service->report_fails = [NSMutableArray new];
   kinds_made = dispatch_group_create();
   service->intermediates = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory |
@@ -589,7 +596,7 @@ uint32_t iv_gpu_gpu3d_caps(const iv_gpu *gpu) {
   return gpu->gpu3d_caps;
 }
 
-enum { MAX_TEXTURES = IV_MAX_TEXTURES, MAX_PROGRAMS = IV_MAX_PROGRAMS, MAX_BYTES = IV_GPU_LIVE_BYTES };
+enum { MAX_TEXTURES = IV_MAX_TEXTURES, MAX_PROGRAMS = IV_MAX_PROGRAMS };
 
 static size_t cost(id<MTLResource> r) {
   return r.allocatedSize;
@@ -599,7 +606,7 @@ static size_t cost(id<MTLResource> r) {
 // walk the weak table, never a hit in the shared capture or blur caches.
 static id<MTLTexture> intermediate(MTLTextureDescriptor *td) {
   if (pass_error != IV_OK) return nil;
-  size_t room = MAX_BYTES;
+  size_t room = service->live_bytes;
   for (id<MTLTexture> t in service->intermediates) room -= cost(t);
   size_t bpp = td.pixelFormat == MTLPixelFormatRGBA16Float ? 8 : td.pixelFormat == MTLPixelFormatR8Unorm ? 1 : 4;
   if (td.width && td.height && td.arrayLength && td.width <= room / bpp / td.height / td.arrayLength) {
@@ -623,7 +630,7 @@ static int track(IVPending *p, id<MTLResource> t) {
   if (!t || [p->uses containsObject:t]) return 1;
   if (![service->leases objectForKey:t]) {
     size_t bytes = cost(t);
-    if (!bytes || bytes > MAX_BYTES - p->bytes) return 0;
+    if (!bytes || bytes > service->live_bytes - p->bytes) return 0;
     p->bytes += bytes;
   }
   [p->uses addObject:t];
@@ -673,7 +680,7 @@ static iv_result patch(IVTextures *textures, const iv_update *u, size_t *total,
     size_t bytes = (size_t)width * height * pages * bpp;
     // A drop cannot refund storage still retained by an encoded copy.
     size_t live = *total - cost(t);
-    size_t room = MAX_BYTES - MAX(pending->bytes, live);
+    size_t room = service->live_bytes - MAX(pending->bytes, live);
     if (bytes > room) return IV_LIMIT;
     MTLTextureDescriptor *td = [MTLTextureDescriptor
         texture2DDescriptorWithPixelFormat:bpp == 1 ? MTLPixelFormatR8Unorm : MTLPixelFormatBGRA8Unorm
@@ -966,7 +973,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         size_t est = (size_t)op.u.shader_run.width * op.u.shader_run.height * bpp;
         size_t live = *total - old_cost;
         size_t used = MAX(pending->bytes, live);
-        size_t room = MAX_BYTES > used ? MAX_BYTES - used : 0;
+        size_t room = service->live_bytes > used ? service->live_bytes - used : 0;
         if (est > room) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
           record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
@@ -1057,7 +1064,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       uint32_t target_tid = IV_LAYER_TEX_BASE + layer_id;
       NSNumber *tkey = @(target_tid);
       size_t buf_bytes = (size_t)(icount ? icount : 1) * MB_INST * sizeof(float);
-      if (buf_bytes > MAX_BYTES - pending->bytes) {
+      if (buf_bytes > service->live_bytes - pending->bytes) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
         record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
         *ops_applied = seq;
@@ -1096,7 +1103,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         size_t est = (size_t)op.u.layer_render.width * op.u.layer_render.height * 4;
         size_t live = *total - old_cost;
         size_t used = MAX(pending->bytes, live);
-        size_t room = MAX_BYTES > used ? MAX_BYTES - used : 0;
+        size_t room = service->live_bytes > used ? service->live_bytes - used : 0;
         if (est > room) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
           record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
@@ -1228,7 +1235,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       }
       size_t vbytes = (size_t)vc * IV_MESH_VERT_FLOATS * sizeof(float);
       size_t ibytes = (size_t)ic * sizeof(uint32_t);
-      if (vbytes > MAX_BYTES - pending->bytes || ibytes > MAX_BYTES - pending->bytes - vbytes) {
+      if (vbytes > service->live_bytes - pending->bytes || ibytes > service->live_bytes - pending->bytes - vbytes) {
         drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
         record_op_failure(op_failures, IV_OP_FAIL_LAYER_PENDING, seq_lo, layer_id, 0);
         *ops_applied = seq;
@@ -1265,7 +1272,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
         size_t est = (size_t)w * (size_t)h * 4U;
         size_t live = *total - old_cost;
         size_t used = MAX(pending->bytes, live);
-        size_t room = MAX_BYTES > used ? MAX_BYTES - used : 0;
+        size_t room = service->live_bytes > used ? service->live_bytes - used : 0;
         if (est > room) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
           record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
@@ -1637,7 +1644,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
           size_t bpp = want_f16 ? 8U : 4U;
           size_t est_bytes = (size_t)w * (size_t)h * bpp;
           if (mips) est_bytes += (est_bytes + 2U) / 3U;
-          if (est_bytes > MAX_BYTES - (*total - old_cost)) {
+          if (est_bytes > service->live_bytes - (*total - old_cost)) {
             drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
             record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
             *ops_applied = seq;
@@ -1655,7 +1662,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
             continue;
           }
           next_actual = cost(next_dst);
-          if (!next_actual || next_actual > MAX_BYTES - (*total - old_cost)) {
+          if (!next_actual || next_actual > service->live_bytes - (*total - old_cost)) {
             drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
             record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
             *ops_applied = seq;
@@ -2124,7 +2131,7 @@ int iv_gpu_test_check_invariants(iv_gpu *gpu) {
   return gpu->bytes == surf_sum + gpu->layer_bytes &&
          gpu->layer_bytes == layer_sum &&
          surf_sum == tex_sum &&
-         gpu->bytes <= IV_GPU_LIVE_BYTES;
+         gpu->bytes <= gpu->live_bytes;
 }
 
 uint64_t iv_gpu_test_ops_applied(iv_gpu *gpu) { return gpu ? gpu->ops_applied : 0; }

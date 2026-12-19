@@ -548,6 +548,7 @@ extern void iv_gpu_test_reset_quota_stops(void);
 extern void iv_gpu_test_g3d_stats(iv_gpu *gpu, uint32_t *bufs, uint32_t *samps, uint32_t *pipes,
                                   uint32_t *rts, uint64_t *live_bytes, uint64_t *staging_bytes,
                                   uint64_t *pending_destroy_bytes);
+extern void iv_test_budget_raised(iv_gpu *gpu);
 
 static void check_invariants(iv_gpu *g) {
   assert(iv_gpu_test_check_invariants(g));
@@ -4650,6 +4651,219 @@ static void test_gpu3d_v2(void) {
   puts("remote gpu3d v2 (compat, fake-api tx/rollback/staging/quota/budget, real-metal ref-parity & same-pkt replace): ok");
 }
 
+static void test_configurable_live_bytes(void) {
+  static const char msl_solid[] = "float4 invar_frag(float2 uv) { return float4(0.2, 0.4, 0.8, 1.0); }";
+  const uint32_t caps = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH;
+  id<MTLTexture> target = texture(W, H, NULL);
+
+  // 1) Out-of-range live_bytes rejected fail-closed with IV_INVALID (both below 128 MiB and above 1 GiB).
+  {
+    const uint64_t bad_vals[] = {
+        256ULL,                                // MiB-vs-bytes mixup
+        64ULL * 1024 * 1024,                   // 64 MiB (< 128 MiB)
+        (uint64_t)IV_GPU_LIVE_BYTES - 1ULL,    // just below lower bound
+        (uint64_t)IV_GPU_LIVE_BYTES_MAX + 1ULL,// just above upper bound
+        2ULL * 1024 * 1024 * 1024,             // 2 GiB (> 1 GiB)
+    };
+    for (size_t i = 0; i < sizeof(bad_vals) / sizeof(bad_vals[0]); ++i) {
+      iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = IV_WIRE_V2, .capabilities = caps,
+                         .backend = IV_GPU_METAL, .epoch = 600 + i,
+                         .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
+                         .live_bytes = bad_vals[i]};
+      iv_gpu *g = NULL;
+      assert(iv_gpu_create(&d, &g) == IV_INVALID && g == NULL);
+    }
+  }
+
+  // 2) Legacy struct_size (omitting gpu3d_api or live_bytes, even with out-of-range garbage in live_bytes)
+  //    and full struct_size with live_bytes == 0 all return IV_OK and default to 128 MiB.
+  {
+    const struct {
+      uint32_t sz;
+      uint64_t val;
+    } legacy_cases[3] = {
+        {(uint32_t)offsetof(iv_gpu_device, gpu3d_api), 256ULL},
+        {(uint32_t)offsetof(iv_gpu_device, live_bytes), 2ULL * 1024 * 1024 * 1024},
+        {(uint32_t)sizeof(iv_gpu_device), 0ULL},
+    };
+    for (size_t si = 0; si < 3; ++si) {
+      iv_gpu_device d = {.struct_size = legacy_cases[si].sz, .abi_version = IV_WIRE_V2, .capabilities = caps,
+                         .backend = IV_GPU_METAL, .epoch = 610 + si,
+                         .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
+                         .live_bytes = legacy_cases[si].val};
+      iv_gpu *g = NULL;
+      assert(iv_gpu_create(&d, &g) == IV_OK && g != NULL);
+      assert(iv_gpu_bind(g, 1, 1) == IV_OK);
+      // On an empty 128 MiB device: a single 6016x3384 RGBA16F op (~155 MiB, as sent by a 256 MiB
+      // guest mismatch) exceeds the 128 MiB cap on its own and is rejected with IV_OP_FAIL_LAYER_BUDGET.
+      iv_op single_ops[2] = {
+          {.kind = IV_OP_PROGRAM,
+           .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_solid) - 1), .source = msl_solid}},
+          {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 1, .layer = 4000903, .width = 6016, .height = 3384, .flags = IV_SHADER_FLAG_FLOAT16}},
+      };
+      f = (iv_frame){.struct_size = sizeof(f), .abi_version = IV_WIRE_V2, .capabilities = caps, .flags = FULL,
+                     .epoch = 610 + si, .surface = 1, .generation = 1, .serial = 1, .atlas_generation = 1,
+                     .width = W, .height = H, .logical_width = W / 2, .logical_height = H / 2, .scale = 2,
+                     .op_count = 2, .ops_first_seq = 1, .ops = single_ops};
+      gpu = g;
+      iv_gpu_lease lease = {0};
+      id<MTLCommandBuffer> cb = [injected commandBuffer];
+      assert(submit(cb, target, nil, &lease) == IV_OK);
+      commit_and_wait(cb);
+      assert(iv_gpu_retire(g, &lease) == IV_OK);
+      ParsedReport rep = {0};
+      assert(take_report(g, &rep));
+      assert(rep.ops_applied == 2 && rep.count == 1);
+      assert(rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET && rep.layer[0] == 4000903);
+      assert(!iv_gpu_test_has_layer(g, 4000903) && iv_gpu_test_total_bytes(g) == 0);
+      check_invariants(g);
+
+      // Two 6016x3384 8-bit layers (~155 MiB aggregate): 1st fits in 128 MiB, 2nd fails BUDGET.
+      iv_op pair_ops[2] = {
+          {.kind = IV_OP_LAYER_RENDER, .u.layer_render = {.layer = 4000901, .width = 6016, .height = 3384, .atlas_generation = 1, .scale = 2.0f}},
+          {.kind = IV_OP_LAYER_RENDER, .u.layer_render = {.layer = 4000902, .width = 6016, .height = 3384, .atlas_generation = 1, .scale = 2.0f}},
+      };
+      f.serial = 2; f.flags = IV_FULL_FRAME; f.op_count = 2; f.ops_first_seq = 3; f.ops = pair_ops;
+      cb = [injected commandBuffer];
+      assert(submit(cb, target, nil, &lease) == IV_OK);
+      commit_and_wait(cb);
+      assert(iv_gpu_retire(g, &lease) == IV_OK);
+      assert(take_report(g, &rep));
+      assert(rep.ops_applied == 4 && rep.count == 1);
+      assert(rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET && rep.layer[0] == 4000902);
+      assert(iv_gpu_test_has_layer(g, 4000901) && !iv_gpu_test_has_layer(g, 4000902));
+      check_invariants(g);
+      assert(iv_gpu_unbind(g, 1, 1) == IV_OK);
+      assert(iv_gpu_destroy(g) == IV_OK);
+      gpu = NULL;
+    }
+  }
+
+  // 3) Upper bound IV_GPU_LIVE_BYTES_MAX (1 GiB) accepted.
+  {
+    iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = IV_WIRE_V2, .capabilities = caps,
+                       .backend = IV_GPU_METAL, .epoch = 620,
+                       .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
+                       .live_bytes = IV_GPU_LIVE_BYTES_MAX};
+    iv_gpu *g = NULL;
+    assert(iv_gpu_create(&d, &g) == IV_OK && g != NULL);
+    assert(iv_gpu_destroy(g) == IV_OK);
+  }
+
+  // 4) Raised budget (256 MiB): real 6K (6016x3384) layers across LAYER_RENDER, MESH_DRAW,
+  //    SHADER_RUN (after two 6K layers AND standalone 6K float16), G3D_PASS (6K float16), and
+  //    6K intermediates all succeed; 4th 6K layer (~311 MiB > 256 MiB) fails IV_OP_FAIL_LAYER_BUDGET.
+  {
+    const uint32_t caps_g3d = caps | IV_CAP_GPU3D;
+    iv_gpu_device d = {.struct_size = sizeof(d), .abi_version = IV_WIRE_V2, .capabilities = caps_g3d,
+                       .backend = IV_GPU_METAL, .epoch = 630,
+                       .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
+                       .gpu3d_api = pion_gpu_host_api_v1(),
+                       .live_bytes = 256ULL * 1024 * 1024};
+    iv_gpu *g = NULL;
+    assert(iv_gpu_create(&d, &g) == IV_OK && g != NULL);
+    assert(iv_gpu_bind(g, 1, 1) == IV_OK);
+    iv_test_budget_raised(g);
+
+    float m_verts[3 * IV_MESH_VERT_FLOATS] = {0, 0, 0, 0,  6016, 0, 1, 0,  0, 3384, 0, 1};
+    uint32_t m_idx[3] = {0, 1, 2};
+    float m_cmd[IV_MESH_CMD_FLOATS] = {0};
+    mesh_fill_cmd(m_cmd, 0, 3, 0, 0, 0, 0, 1, 1.0f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    // Packet 1: SHADER_RUN -> LAYER_RENDER (~155 MiB, pins LAYER_RENDER room) -> MESH_DRAW
+    //           (~233 MiB, pins MESH_DRAW room) -> 4th 6K layer (~311 MiB > 256 MiB) rejected BUDGET.
+    iv_op ops[5] = {
+        {.kind = IV_OP_PROGRAM,
+         .u.program = {.id = 1, .lang = IV_SHADER_LANG_MSL, .length = (uint32_t)(sizeof(msl_solid) - 1), .source = msl_solid}},
+        {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 1, .layer = 4000911, .width = 6016, .height = 3384, .flags = 0}},
+        {.kind = IV_OP_LAYER_RENDER, .u.layer_render = {.layer = 4000912, .width = 6016, .height = 3384, .atlas_generation = 1, .scale = 2.0f}},
+        {.kind = IV_OP_MESH_DRAW,
+         .u.mesh_draw = {.layer = 4000913, .width = 6016, .height = 3384, .flags = IV_MESH_FLAG_CLEAR,
+                         .vertex_count = 3, .index_count = 3, .command_count = 1,
+                         .verts = m_verts, .indices = m_idx, .cmds = m_cmd}},
+        {.kind = IV_OP_LAYER_RENDER, .u.layer_render = {.layer = 4000914, .width = 6016, .height = 3384, .atlas_generation = 1, .scale = 2.0f}},
+    };
+    f = (iv_frame){.struct_size = sizeof(f), .abi_version = IV_WIRE_V2, .capabilities = caps_g3d, .flags = FULL,
+                   .epoch = 630, .surface = 1, .generation = 1, .serial = 1, .atlas_generation = 1,
+                   .width = W, .height = H, .logical_width = W / 2, .logical_height = H / 2, .scale = 2,
+                   .op_count = 5, .ops_first_seq = 1, .ops = ops};
+    gpu = g;
+    iv_gpu_lease lease = {0};
+    id<MTLCommandBuffer> cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(g, &lease) == IV_OK);
+    ParsedReport rep = {0};
+    assert(take_report(g, &rep));
+    assert(rep.ops_applied == 5 && rep.count == 1);
+    assert(rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET && rep.layer[0] == 4000914);
+    assert(iv_gpu_test_has_layer(g, 4000911) && iv_gpu_test_has_layer(g, 4000912) &&
+           iv_gpu_test_has_layer(g, 4000913) && !iv_gpu_test_has_layer(g, 4000914));
+    assert(iv_gpu_test_total_bytes(g) > (size_t)IV_GPU_LIVE_BYTES);
+    check_invariants(g);
+
+    // Packet 2: drop the 3 8-bit 6K layers, then run standalone 6K float16 SHADER_RUN (~155 MiB > 128 MiB).
+    iv_op drop3[3] = {
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000911}},
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000912}},
+        {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000913}},
+    };
+    f.serial = 2; f.flags = IV_FULL_FRAME; f.op_count = 3; f.ops_first_seq = 6; f.ops = drop3;
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(g, &lease) == IV_OK);
+    assert(take_report(g, &rep) && rep.ops_applied == 8 && rep.count == 0);
+    assert(iv_gpu_test_total_bytes(g) == 0);
+
+    iv_op f16_sh = {.kind = IV_OP_SHADER_RUN,
+                    .u.shader_run = {.program = 1, .layer = 4000915, .width = 6016, .height = 3384,
+                                     .flags = IV_SHADER_FLAG_FLOAT16}};
+    f.serial = 3; f.op_count = 1; f.ops_first_seq = 9; f.ops = &f16_sh;
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(g, &lease) == IV_OK);
+    assert(take_report(g, &rep) && rep.ops_applied == 9 && rep.count == 0);
+    assert(iv_gpu_test_has_layer(g, 4000915) && iv_gpu_test_total_bytes(g) > (size_t)IV_GPU_LIVE_BYTES);
+    check_invariants(g);
+
+    // Packet 3: drop 4000915, then run standalone 6K float16 G3D_PASS (~155 MiB > 128 MiB),
+    //           pinning both the estimated and actual-allocatedSize G3D_PASS budget checks.
+    iv_op drop_sh = {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000915}};
+    f.serial = 4; f.op_count = 1; f.ops_first_seq = 10; f.ops = &drop_sh;
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(g, &lease) == IV_OK);
+    assert(take_report(g, &rep) && rep.ops_applied == 10 && rep.count == 0);
+
+    G3dBuf pass_6k_f16 = {0};
+    g3d_b_i32(&pass_6k_f16, 1); g3d_b_f32(&pass_6k_f16, 0.1f); g3d_b_f32(&pass_6k_f16, 0.2f);
+    g3d_b_f32(&pass_6k_f16, 0.3f); g3d_b_f32(&pass_6k_f16, 1.0f);
+    g3d_b_i32(&pass_6k_f16, 0); g3d_b_f32(&pass_6k_f16, 1.0f);
+    g3d_b_i32(&pass_6k_f16, 0); g3d_b_i32(&pass_6k_f16, 0); g3d_b_i32(&pass_6k_f16, 6016); g3d_b_i32(&pass_6k_f16, 3384);
+    g3d_b_i32(&pass_6k_f16, 0);
+    iv_op g3d_6k = {.kind = IV_OP_G3D_PASS,
+                    .u.g3d_pass = {.layer = 4000916, .width = 6016, .height = 3384,
+                                   .flags = MB_GPU3D_TARGET_FLOAT16,
+                                   .length = (uint32_t)pass_6k_f16.len, .data = pass_6k_f16.buf}};
+    f.serial = 5; f.op_count = 1; f.ops_first_seq = 11; f.ops = &g3d_6k;
+    cb = [injected commandBuffer];
+    assert(submit(cb, target, nil, &lease) == IV_OK);
+    commit_and_wait(cb);
+    assert(iv_gpu_retire(g, &lease) == IV_OK);
+    assert(take_report(g, &rep) && rep.ops_applied == 11 && rep.count == 0);
+    assert(iv_gpu_test_has_layer(g, 4000916) && iv_gpu_test_total_bytes(g) > (size_t)IV_GPU_LIVE_BYTES);
+    check_invariants(g);
+
+    assert(iv_gpu_unbind(g, 1, 1) == IV_OK);
+    assert(iv_gpu_destroy(g) == IV_OK);
+    gpu = NULL;
+  }
+  puts("configurable live_bytes (legacy/0 default, range fail-closed, 6K layers+f16-shader+f16-g3d+intermediates, budget overflow): ok");
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     setbuf(stdout, NULL);
@@ -4673,6 +4887,7 @@ int main(int argc, char **argv) {
     test_mesh_draw_v2();
     test_report_v2_and_missing_input();
     test_gpu3d_v2();
+    test_configurable_live_bytes();
     puts("iv_metal_test: ok");
   }
   return 0;

@@ -18,6 +18,12 @@ typedef struct {
   int (*hit)(void *, int id, double x, double y);
   uint32_t capabilities;  // optional (checked via struct_size); older sinks default to 0
   uint32_t gpu3d_caps;    // optional (checked via struct_size); initial runtime 3D caps (IV_G3D_CAP_*) before first report; updated before entry flush on each report v3
+  // Optional (checked via struct_size); 0 = IV_GPU_LIVE_BYTES (128 MiB), else
+  // [IV_GPU_LIVE_BYTES, IV_GPU_LIVE_BYTES_MAX] (1 GiB); out-of-range returns IV_INVALID.
+  // Must match iv_gpu_device.live_bytes (device does not advertise its budget;
+  // guest > device fails with IV_OP_FAIL_LAYER_BUDGET and 2s->64s backoff without converging;
+  // guest < device rejects locally with 0 and leaves device headroom unused).
+  uint64_t live_bytes;
 } iv_remote_sink;
 
 enum {

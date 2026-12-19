@@ -123,6 +123,7 @@ enum {
 enum { MaxSurfaces = 32 };
 static iv_remote_sink sink;
 static uint32_t sink_caps;
+static uint64_t sink_live_bytes = IV_GPU_LIVE_BYTES;
 static uint64_t epoch, generation;
 static NSMutableDictionary<NSNumber *, IVSurface *> *surfaces;
 static NSMutableDictionary<NSNumber *, NSData *> *shader_programs;
@@ -726,6 +727,12 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
                       ? config->capabilities : 0;
   uint32_t init_g3d_caps = config->struct_size >= offsetof(iv_remote_sink, gpu3d_caps) + sizeof(uint32_t)
                                ? config->gpu3d_caps : 0;
+  uint64_t live_bytes = IV_GPU_LIVE_BYTES;
+  if (config->struct_size >= offsetof(iv_remote_sink, live_bytes) + sizeof(uint64_t) && config->live_bytes != 0) {
+    if (config->live_bytes < (uint64_t)IV_GPU_LIVE_BYTES || config->live_bytes > (uint64_t)IV_GPU_LIVE_BYTES_MAX)
+      return IV_INVALID;
+    live_bytes = config->live_bytes;
+  }
   uint32_t allowed = config->abi_version == IV_WIRE_V2
                          ? (IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D)
                          : IV_CAP_BACKDROP;
@@ -738,6 +745,7 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   memset(&sink, 0, sizeof(sink));
   memcpy(&sink, config, config->struct_size < sizeof(sink) ? config->struct_size : sizeof(sink));
   sink_caps = caps;
+  sink_live_bytes = live_bytes;
   g3d_runtime_caps = (caps & IV_CAP_GPU3D) ? init_g3d_caps : 0;
   epoch = start;
   surfaces = [NSMutableDictionary new];
@@ -1160,10 +1168,10 @@ int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const doubl
   NSNumber *lkey = @(layer_id);
   if (layer_refuses_write(layer_id)) return 0;
 
-  // Hard limits without estimation: count and raw pixel bytes <= IV_GPU_LIVE_BYTES.
+  // Hard limits without estimation: count and raw pixel bytes <= configured live_bytes.
   if (![layers_sent containsObject:lkey] && layers_sent.count >= IV_MAX_LAYERS) return 0;
   size_t bpp = (flags & IV_SHADER_FLAG_FLOAT16) ? 8U : 4U;
-  if ((size_t)w * (size_t)h * bpp > (size_t)IV_GPU_LIVE_BYTES) return 0;
+  if ((size_t)w * (size_t)h * bpp > (size_t)sink_live_bytes) return 0;
 
   iv_op run = {.kind = IV_OP_SHADER_RUN};
   run.u.shader_run.program = (uint32_t)prog_id;
@@ -1486,7 +1494,7 @@ int ivr_layer_render(int wid, int layer_id, int pw, int ph, double scale, const 
   uint32_t op_atlas_gen = drawing ? frame.atlas_generation : last_frame_atlas_gen;
   NSNumber *lkey = @(layer_id);
   if (![layers_sent containsObject:lkey] && layers_sent.count >= IV_MAX_LAYERS) return 0;
-  if ((size_t)pw * (size_t)ph * 4U > (size_t)IV_GPU_LIVE_BYTES) return 0;
+  if ((size_t)pw * (size_t)ph * 4U > (size_t)sink_live_bytes) return 0;
 
   const float *rows = inst;
   int n = count;
@@ -1540,7 +1548,7 @@ int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, in
   NSNumber *lkey = @(target_layer_id);
   if (layer_refuses_write(target_layer_id)) return 0;
   if (![layers_sent containsObject:lkey] && layers_sent.count >= IV_MAX_LAYERS) return 0;
-  if ((size_t)phys_w * (size_t)phys_h * 4U > (size_t)IV_GPU_LIVE_BYTES) return 0;
+  if ((size_t)phys_w * (size_t)phys_h * 4U > (size_t)sink_live_bytes) return 0;
   if ((uint32_t)n_verts > IV_MAX_MESH_DRAW_BYTES / (4U * IV_MESH_VERT_FLOATS) ||
       (uint32_t)n_indices > IV_MAX_MESH_DRAW_BYTES / 4U)
     return 0;
@@ -1791,7 +1799,7 @@ int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int
   size_t bpp = want_f16 ? 8U : 4U;
   size_t est_target = (size_t)phys_w * (size_t)phys_h * bpp;
   if (mips) est_target += (est_target + 2U) / 3U;
-  if (est_target > (size_t)IV_GPU_LIVE_BYTES) return 0;
+  if (est_target > (size_t)sink_live_bytes) return 0;
   if (!g3d_layer_rt_bytes) g3d_layer_rt_bytes = [NSMutableDictionary new];
   if (!g3d_layer_special_target) g3d_layer_special_target = [NSMutableSet new];
   size_t old_rt = g3d_layer_rt_bytes[lkey] ? (size_t)g3d_layer_rt_bytes[lkey].unsignedLongLongValue : 0;
