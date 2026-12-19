@@ -917,16 +917,22 @@ fn h_drive(kind : Int, text : String) -> Bool {
 }
 
 ///|
-/// The run over: the app ends with its verdict (a test's fake host notes it). An interactive preview may keep a
-/// successfully replayed scene open; a failed script still ends with its error.
-fn drive_end(code : Int) -> Unit {
-  h_log(if code == 0 { "DRIVE PASS" } else { "DRIVE END \{code}" })
+/// Tears down the active driver and exits the host unless `INVAR_DRIVE_KEEP_OPEN=1` keeps a passing run open.
+fn drive_finish(code : Int) -> Unit {
   driver.v = None
   drive_acting.v = false
   if code == 0 && h_env("INVAR_DRIVE_KEEP_OPEN") == "1" {
     return
   }
   hostapi::exit(code)
+}
+
+///|
+/// The run over: the app ends with its verdict (a test's fake host notes it). An interactive preview may keep a
+/// successfully replayed scene open; a failed script still ends with its error.
+fn drive_end(code : Int) -> Unit {
+  h_log(if code == 0 { "DRIVE PASS" } else { "DRIVE END \{code}" })
+  drive_finish(code)
 }
 
 ///|
@@ -1989,17 +1995,22 @@ fn drive_steps(c : Ctx) -> Unit {
         return
       }
       "linger" => {
+        let ms = number(arg)
+        if ms <= 0.0 {
+          drive_end(0)
+          return
+        }
         h_log("DRIVE PASS")
         d.steps.clear()
-        d.steps.push("wait " + arg)
+        d.steps.push("wait " + utf16::trim(arg, chars=" \t\r"))
         d.steps.push("quit")
         d.at = 0
         d.since = -1.0
+        d.shot_at = -1.0
         return
       }
       "quit" => {
-        driver.v = None
-        hostapi::exit(0)
+        drive_finish(0)
         return
       }
       _ => {
