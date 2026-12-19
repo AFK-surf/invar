@@ -456,6 +456,15 @@ fn picked_told() -> Unit {
 }
 
 ///|
+/// The spans and rows said picked (words_picked_span, row_picked_reader) let go of with the tree they were said of, as a
+/// run begins with none (view_forget_inner): each is keyed by its tree and read by its nodes alone, and picked_told lets
+/// them go only where there is a tree to tell, so those of a tree let go while something was picked were kept on.
+fn picked_said_forget() -> Unit {
+  picked_spans_said.clear()
+  picked_row_said.clear()
+}
+
+///|
 /// Which paragraph node `v`'s words are, as its words picked are known (tree_key).
 fn tree_key(v : view::View) -> SelKey {
   let (row, place) = v.row_place()

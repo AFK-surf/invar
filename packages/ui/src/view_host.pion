@@ -1408,6 +1408,8 @@ fn view_forget_inner(clear_hooks : Bool, preserve_primary_build~ : Bool = false)
   c.back_off = false
   tree_links.clear()
   view_app.v = None
+  // (the spans and rows said picked of the tree let go, each keyed by it and read by its nodes alone: tree_select.pion)
+  picked_said_forget()
   signals::untracked(fn() {
     set_tree_theme_provider(None)
     tree_inset_said.v.set(None)

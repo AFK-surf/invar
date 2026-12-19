@@ -413,6 +413,7 @@ fn leaked_state() -> Array[String] {
   check("drags", drags.length())
   check("sideways", sideways.length())
   check("words", words_kept.length() + words_sel.length())
+  check("picked_spans_said", picked_spans_said.length() + picked_row_said.length())
   check("list_counts", list_counts.length() + list_keys_seen.length())
   check("timers", helds.length() + marks_at.length())
   check("drawing", dr.entries.length() + dr.overlay.length() + dr.raised.length() + dr.carry.length())
