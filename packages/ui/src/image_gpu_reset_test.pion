@@ -1,0 +1,330 @@
+import "signals"
+import "view"
+
+///|
+fn image_gpu_reset_raw(w : Int, h : Int, fill : Int) -> Bytes {
+  let px = FixedArray::make(w * h * 4, fill.to_byte())
+  match raw_premul_of(w, h, px) {
+    Some(raw) => raw
+    Option::None => panic("expected valid raw_premul_of")
+  }
+}
+
+///|
+fn image_gpu_reset_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("image_gpu_reset_test failed: " + msg)
+  }
+}
+
+///|
+test "image_gpu_reset: outside_gpu_reset id=0 clears ready state, bytes, and snapshot completeness until re-upload completes" {
+  let src = "mem:gpu-reset-pending-1"
+  let t = Tester::new(
+    fn(c) {
+      ignore(c.image(src, w=Size::Px(64.0), h=Size::Px(64.0), fit=Fit::FitFill, fade=false))
+    },
+    w=200.0,
+    h=200.0,
+  )
+  add_image(src, image_gpu_reset_raw(16, 16, 200))
+  t.draw()
+  guard image_cache.get(src) is Some(list0) && list0.length() == 1 else {
+    t.dispose()
+    panic("expected single cached image entry")
+  }
+  let e = list0[0]
+  let want_px = e.px.to_double()
+  let expected_bytes = e.w * e.h * 4.0
+  let bytes_ready = image_bytes.v
+  let host_images_before = t.fake.images.length()
+  image_gpu_reset_check(e.state == 1, "initially ready")
+  image_gpu_reset_check(expected_bytes == 16.0 * 16.0 * 4.0, "expected 16x16x4 bytes")
+  image_gpu_reset_check(g().image_ready(src, want_px), "Ctx::image_ready initially true")
+  image_gpu_reset_check(image_ready_asking_none(src), "image_ready_asking_none initially true")
+  image_gpu_reset_check(image_any_ready(src), "image_any_ready initially true")
+  image_gpu_reset_check(!image_awaited(src, want_px), "image_awaited initially false")
+
+  let snap_before = match capture_subtree_snapshot(64.0, 64.0, fn(b : view::View) {
+    b.width(64.0).height(64.0).image(Some((src, "", 8192)))
+  }, scale=1.0) {
+    Some(s) => s
+    Option::None => {
+      t.dispose()
+      panic("snapshot before reset must succeed")
+    }
+  }
+  image_gpu_reset_check(snap_before.complete(), "snapshot before reset must be complete")
+  snap_before.release()
+
+  // Simulate GPU reset where the host resets texture slot back to pending (state == 0) for async re-upload.
+  t.fake.images.set(e.id, FakeImage::{ state: 0, w: 0.0, h: 0.0, ow: 0.0, oh: 0.0 })
+  on_outside(outside_gpu_reset, 0, 0)
+
+  image_gpu_reset_check(e.state == 0, "entry state must clear to 0 after outside_gpu_reset")
+  image_gpu_reset_check(
+    image_bytes.v == bytes_ready - expected_bytes,
+    "image_bytes must subtract w*h*4 on pending transition (got \{image_bytes.v}, want \{bytes_ready - expected_bytes})",
+  )
+  image_gpu_reset_check(!g().image_ready(src, want_px), "Ctx::image_ready must be false while pending")
+  image_gpu_reset_check(!image_ready_asking_none(src), "image_ready_asking_none must be false while pending")
+  image_gpu_reset_check(!image_any_ready(src), "image_any_ready must be false while pending")
+  image_gpu_reset_check(image_awaited(src, want_px), "image_awaited must be true while pending")
+  image_gpu_reset_check(
+    t.fake.images.length() == host_images_before,
+    "must not allocate a duplicate host image id while pending",
+  )
+
+  let snap_pending = match capture_subtree_snapshot(64.0, 64.0, fn(b : view::View) {
+    b.width(64.0).height(64.0).image(Some((src, "", 8192)))
+  }, scale=1.0) {
+    Some(s) => s
+    Option::None => {
+      t.dispose()
+      panic("snapshot while pending must still return a FrameSnapshot")
+    }
+  }
+  image_gpu_reset_check(!snap_pending.complete(), "snapshot while pending must report complete() == false")
+  snap_pending.release()
+  let list_after_snap = match image_cache.get(src) {
+    Some(l) => l.length()
+    Option::None => 0
+  }
+  image_gpu_reset_check(
+    t.fake.images.length() == host_images_before,
+    "snapshot during pending window must not allocate a duplicate host image id (before=\{host_images_before}, after=\{t.fake.images.length()}, list=\{list_after_snap}, e.px=\{e.px})",
+  )
+
+  // Host finishes async re-upload and notifies image_decoded.
+  t.fake.images.set(e.id, FakeImage::{ state: 1, w: 16.0, h: 16.0, ow: 16.0, oh: 16.0 })
+  image_decoded(e.id, t.time() + 16.0)
+
+  image_gpu_reset_check(e.state == 1, "entry state must recover to 1 after image_decoded")
+  image_gpu_reset_check(
+    image_bytes.v == bytes_ready,
+    "image_bytes must restore exact byte count after recovery (got \{image_bytes.v}, want \{bytes_ready})",
+  )
+  image_gpu_reset_check(g().image_ready(src, want_px), "Ctx::image_ready must recover to true")
+  image_gpu_reset_check(image_ready_asking_none(src), "image_ready_asking_none must recover to true")
+  image_gpu_reset_check(image_any_ready(src), "image_any_ready must recover to true")
+  image_gpu_reset_check(!image_awaited(src, want_px), "image_awaited must return to false after recovery")
+
+  let snap_after = match capture_subtree_snapshot(64.0, 64.0, fn(b : view::View) {
+    b.width(64.0).height(64.0).image(Some((src, "", 8192)))
+  }, scale=1.0) {
+    Some(s) => s
+    Option::None => {
+      t.dispose()
+      panic("snapshot after recovery must succeed")
+    }
+  }
+  image_gpu_reset_check(snap_after.complete(), "snapshot after recovery must report complete() == true")
+  snap_after.release()
+  t.dispose()
+}
+
+///|
+test "image_gpu_reset: outside_gpu_reset id=1 mixed fallback leaves unchanged image undisturbed and resets pending image" {
+  let src_a = "mem:gpu-reset-mixed-a"
+  let src_b = "mem:gpu-reset-mixed-b"
+  let t = Tester::new(
+    fn(c) {
+      ignore(c.image(src_a, w=Size::Px(64.0), h=Size::Px(64.0), fit=Fit::FitFill, fade=false))
+      ignore(c.image(src_b, w=Size::Px(64.0), h=Size::Px(64.0), fit=Fit::FitFill, fade=false))
+    },
+    w=200.0,
+    h=200.0,
+  )
+  add_image(src_a, image_gpu_reset_raw(8, 8, 120))
+  add_image(src_b, image_gpu_reset_raw(12, 6, 180))
+  t.draw()
+  guard image_cache.get(src_a) is Some(list_a) && list_a.length() == 1 else {
+    t.dispose()
+    panic("expected entry for src_a")
+  }
+  guard image_cache.get(src_b) is Some(list_b) && list_b.length() == 1 else {
+    t.dispose()
+    panic("expected entry for src_b")
+  }
+  let ea = list_a[0]
+  let eb = list_b[0]
+  let decodes_a_before = image_said(src_a).decodes.untracked()
+  let decodes_b_before = image_said(src_b).decodes.untracked()
+
+  // WebGPU -> WebGL2 fallback (id=1): A stays ready with identical dimensions, B transitions to pending (state=0).
+  t.fake.images.set(eb.id, FakeImage::{ state: 0, w: 0.0, h: 0.0, ow: 0.0, oh: 0.0 })
+  on_outside(outside_gpu_reset, 1, 0)
+
+  image_gpu_reset_check(ea.state == 1, "image A must stay ready")
+  image_gpu_reset_check(image_ready_asking_none(src_a), "image A ready_asking_none stays true")
+  image_gpu_reset_check(
+    image_said(src_a).decodes.untracked() == decodes_a_before,
+    "image A said.decodes must not increment when host keeps it ready unchanged",
+  )
+  image_gpu_reset_check(eb.state == 0, "image B must transition to pending (state == 0)")
+  image_gpu_reset_check(!image_ready_asking_none(src_b), "image B ready_asking_none must be false")
+  image_gpu_reset_check(
+    image_said(src_b).decodes.untracked() == decodes_b_before + 1,
+    "image B said.decodes must increment on pending transition",
+  )
+
+  t.fake.images.set(eb.id, FakeImage::{ state: 1, w: 12.0, h: 6.0, ow: 12.0, oh: 6.0 })
+  image_decoded(eb.id, t.time() + 16.0)
+  image_gpu_reset_check(eb.state == 1, "image B must recover to ready")
+  image_gpu_reset_check(image_ready_asking_none(src_b), "image B ready_asking_none must recover to true")
+  image_gpu_reset_check(
+    image_said(src_a).decodes.untracked() == decodes_a_before,
+    "image A said.decodes must still be untouched after image B recovers",
+  )
+  t.dispose()
+}
+
+///|
+test "image_gpu_reset: direct image_decoded with host state == 0 clears ready state, bytes, decode_state, and notifies decodes" {
+  let src = "mem:gpu-reset-direct-decoded"
+  let t = Tester::new(
+    fn(c) {
+      ignore(c.image(src, w=Size::Px(64.0), h=Size::Px(64.0), fit=Fit::FitFill, fade=false))
+    },
+    w=200.0,
+    h=200.0,
+  )
+  add_image(src, image_gpu_reset_raw(10, 8, 160))
+  t.draw()
+  guard image_cache.get(src) is Some(list0) && list0.length() == 1 else {
+    t.dispose()
+    panic("expected single cached image entry")
+  }
+  let e = list0[0]
+  let want = e.px
+  let bytes_ready = image_bytes.v
+  let entry_bytes = e.w * e.h * 4.0
+  let ds_sig = decode_state(src, want)
+  image_gpu_reset_check(ds_sig.untracked() == .DecodeDone, "decode_state initially DecodeDone")
+  let decodes_before = image_said(src).decodes.untracked()
+
+  // Host directly signals image_decoded while texture is back in pending state (st == 0).
+  t.fake.images.set(e.id, FakeImage::{ state: 0, w: 0.0, h: 0.0, ow: 0.0, oh: 0.0 })
+  image_decoded(e.id, t.time() + 16.0)
+
+  image_gpu_reset_check(e.state == 0, "entry state must become 0")
+  image_gpu_reset_check(
+    image_bytes.v == bytes_ready - entry_bytes,
+    "image_bytes must deduct entry bytes on direct st == 0",
+  )
+  image_gpu_reset_check(ds_sig.untracked() == .DecodeComing, "decode_state must transition to DecodeComing")
+  image_gpu_reset_check(
+    image_said(src).decodes.untracked() == decodes_before + 1,
+    "said.decodes must increment on st == 0",
+  )
+
+  // Host finishes re-upload (st == 1).
+  t.fake.images.set(e.id, FakeImage::{ state: 1, w: 10.0, h: 8.0, ow: 10.0, oh: 8.0 })
+  image_decoded(e.id, t.time() + 32.0)
+
+  image_gpu_reset_check(e.state == 1, "entry state must recover to 1")
+  image_gpu_reset_check(image_bytes.v == bytes_ready, "image_bytes must restore on recovery")
+  image_gpu_reset_check(ds_sig.untracked() == .DecodeDone, "decode_state must recover to DecodeDone")
+  image_gpu_reset_check(
+    image_said(src).decodes.untracked() == decodes_before + 2,
+    "said.decodes must increment again on recovery",
+  )
+  t.dispose()
+}
+
+///|
+test "image_gpu_reset: outside_gpu_reset evicts TDR -2 retained byte images safely and re-uploads on next draw" {
+  let src1 = "mem:gpu-reset-tdr-1"
+  let src2 = "mem:gpu-reset-tdr-2"
+  let t = Tester::new(
+    fn(c) {
+      ignore(c.image(src1, w=Size::Px(64.0), h=Size::Px(64.0), fit=Fit::FitFill, fade=false))
+      ignore(c.image(src2, w=Size::Px(64.0), h=Size::Px(64.0), fit=Fit::FitFill, fade=false))
+    },
+    w=200.0,
+    h=200.0,
+  )
+  add_image(src1, image_gpu_reset_raw(8, 4, 210))
+  add_image(src2, image_gpu_reset_raw(6, 6, 220))
+  t.draw()
+  guard image_cache.get(src1) is Some(list1) && list1.length() == 1 else {
+    t.dispose()
+    panic("expected entry for src1")
+  }
+  guard image_cache.get(src2) is Some(list2) && list2.length() == 1 else {
+    t.dispose()
+    panic("expected entry for src2")
+  }
+  let old_id1 = list1[0].id
+  let old_id2 = list2[0].id
+  let want1 = list1[0].px.to_double()
+  let want2 = list2[0].px.to_double()
+
+  t.fake.images.set(old_id1, FakeImage::{ state: -2, w: 0.0, h: 0.0, ow: 0.0, oh: 0.0 })
+  t.fake.images.set(old_id2, FakeImage::{ state: -2, w: 0.0, h: 0.0, ow: 0.0, oh: 0.0 })
+  on_outside(outside_gpu_reset, 0, 0)
+
+  image_gpu_reset_check(!image_by_id.contains(old_id1), "evicted slot 1 removed from image_by_id")
+  image_gpu_reset_check(!image_by_id.contains(old_id2), "evicted slot 2 removed from image_by_id")
+  image_gpu_reset_check(!image_ready_asking_none(src1), "src1 not ready before re-upload")
+  image_gpu_reset_check(!image_ready_asking_none(src2), "src2 not ready before re-upload")
+
+  t.draw()
+  guard image_cache.get(src1) is Some(new_list1) && new_list1.length() == 1 else {
+    t.dispose()
+    panic("expected re-uploaded entry for src1")
+  }
+  guard image_cache.get(src2) is Some(new_list2) && new_list2.length() == 1 else {
+    t.dispose()
+    panic("expected re-uploaded entry for src2")
+  }
+  image_gpu_reset_check(new_list1[0].id != old_id1, "src1 re-uploaded to a fresh host id")
+  image_gpu_reset_check(new_list2[0].id != old_id2, "src2 re-uploaded to a fresh host id")
+  image_gpu_reset_check(g().image_ready(src1, want1), "src1 ready after re-upload")
+  image_gpu_reset_check(g().image_ready(src2, want2), "src2 ready after re-upload")
+  t.dispose()
+}
+
+///|
+test "image_gpu_reset: gpu_surface_epoch observer sees image_ready_asking_none == false synchronously on reset" {
+  let src = "mem:gpu-reset-epoch-order"
+  let observed : Array[(Int, Bool)] = []
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      add_image(src, image_gpu_reset_raw(8, 8, 190))
+      root.width(120.0).height(120.0)
+      let _ = root.box(fn(b : view::View) -> Unit {
+        b.width(64.0).height(64.0).image(Some((src, "", 8192)))
+      })
+      root.reacts(
+        fn() { gpu_surface_epoch() },
+        fn(ep : Int) {
+          let r = signals::untracked(fn() { image_ready_asking_none(src) })
+          observed.push((ep, r))
+        },
+        at_start=false,
+      )
+    },
+    w=120.0,
+    h=120.0,
+  )
+  t.frame(ms=16.0)
+  guard image_cache.get(src) is Some(list0) && list0.length() == 1 else {
+    t.dispose()
+    panic("expected cached entry for epoch-order test")
+  }
+  let e = list0[0]
+  image_gpu_reset_check(e.state == 1 && image_ready_asking_none(src), "initially ready")
+
+  let ep_before = gpu_surface_epoch()
+  t.fake.images.set(e.id, FakeImage::{ state: 0, w: 0.0, h: 0.0, ow: 0.0, oh: 0.0 })
+  on_outside(outside_gpu_reset, 0, 0)
+
+  image_gpu_reset_check(observed.length() == 1, "gpu_surface_epoch observer must run once (got \{observed.length()})")
+  image_gpu_reset_check(observed[0].0 == ep_before + 1, "observer must see incremented gpu_surface_epoch")
+  image_gpu_reset_check(
+    !observed[0].1,
+    "observer must synchronously read image_ready_asking_none(src) == false during outside_gpu_reset",
+  )
+  t.dispose()
+}

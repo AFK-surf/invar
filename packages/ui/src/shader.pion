@@ -960,6 +960,7 @@ pub fn gpu_surface_epoch() -> Int {
 }
 
 fn gpu_surface_reset() -> Unit {
+  images_on_gpu_reset()
   gpu3d_on_gpu_reset()
   gpu_surface_epoch_sig.set(gpu_surface_epoch_sig.untracked() + 1)
 }
