@@ -10,16 +10,16 @@
 //   5. a runtime module that does not load fails into the page (its error shown, a Reload), not a stuck bar;
 //   6. a browser without WebAssembly says so (its error shown, a Reload), not a stuck bar.
 // The steps can be split into independent processes that share nothing but the dist:
-//   - 2-way: `a` (desktop/language + phone) and `b` (shader wait + players/failures);
-//   - 3-way: `p1` (desktop/language), `p2` (shader wait + phone), and `p3` (players/failures);
+//   - 2-way: `a` (desktop/language + phone) and `b` (shader wait + players/failures + reduced motion);
+//   - 4-way: `p1` (desktop/language), `p2` (shader wait + phone), `p3` (players + load failures), and `p4` (reduced motion);
 //   - `all` (default): one browser runs every step in sequence.
-//   node website/e2e/check_site.mjs <dist dir> [a|b|p1|p2|p3|all]
+//   node website/e2e/check_site.mjs <dist dir> [a|b|p1|p2|p3|p4|all]
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { openBrowser, sleep } from './cdp.mjs';
 
-const VALID_PARTS = ['a', 'b', 'p1', 'p2', 'p3', 'all'];
+const VALID_PARTS = ['a', 'b', 'p1', 'p2', 'p3', 'p4', 'all'];
 const dist = process.argv[2] ? path.resolve(process.argv[2]) : '';
 if (!dist || !fs.existsSync(path.join(dist, 'index.html'))) {
   console.error(`usage: node website/e2e/check_site.mjs <site dist> [${VALID_PARTS.join('|')}]`);
@@ -217,8 +217,8 @@ async function desktopAndLanguage() {
   return `first frame ${desk.perf.navToFirstFrameMs} ms (1440x900, ${desk.colours} colours), 0 bento media before scrolling, Chinese pictures in Chinese, a playing clip once near, the hero's field and drop lit`;
 }
 
-// 3-6. the players, reduced motion, and the two ways the start fails
-async function playersAndFailures() {
+// 3. players let go with their cards
+async function playersCheck() {
   // (the desktop's size, as part a leaves it when one browser runs both)
   await size(1440, 900, false);
 
@@ -241,8 +241,11 @@ async function playersAndFailures() {
   for (const id of held.splice(0)) await send('Fetch.continueRequest', { requestId: id }).catch(() => {});
 
   mark('3. players let go with their cards');
+  return videos;
+}
 
-  // 4. reduced motion: posters, no clip
+// 4. reduced motion: posters, no clip
+async function reducedMotionCheck() {
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await size(1440, 900, false);
   await start('?at=apps&reduced=1');
@@ -257,12 +260,17 @@ async function playersAndFailures() {
   await sleep(800);
   if (asked.some((r) => r.endsWith('.mp4'))) fail(`with reduced motion a clip was fetched: ${asked.filter((r) => r.endsWith('.mp4')).join(', ')}`);
   mark('4. reduced motion ' + JSON.stringify({ wheelY: progress.wheelY, media: progress.media }));
-
-  // 5. a runtime module that does not load: its error and a Reload, not a stuck bar
-  refuse = /^pion_host_bridge\.[0-9a-f]{8}\.mjs$/;
-  // Restoring motion on the wall would start video requests just as navigation cancels their interception.
+  // Restoring motion on the wall would start video requests if a later step runs in the same browser (`all`/`b`).
   await leave();
   await send('Emulation.setEmulatedMedia', { features: [] });
+  return 'posters and no clip under reduced motion';
+}
+
+// 5-6. the two ways the start fails
+async function loadFailuresCheck() {
+  // 5. a runtime module that does not load: its error and a Reload, not a stuck bar
+  refuse = /^pion_host_bridge\.[0-9a-f]{8}\.mjs$/;
+  await leave();
   asked = [];
   progress.phase = 'broken';
   await send('Page.navigate', { url: `${origin}/index.html?broken=1` });
@@ -284,7 +292,13 @@ async function playersAndFailures() {
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: noWasm.identifier });
   if (!shownNoWasm) fail('a browser without WebAssembly left no error and no Reload on the page');
   mark('6. no WebAssembly');
-  return `${videos} <video> after 6 remakes, posters and no clip under reduced motion, a failed module and a browser without WebAssembly shown with a Reload`;
+}
+
+// 3, 5-6. the players and the two ways the start fails
+async function playersAndLoadFailures() {
+  const videos = await playersCheck();
+  await loadFailuresCheck();
+  return `${videos} <video> after 6 remakes, a failed module and a browser without WebAssembly shown with a Reload`;
 }
 
 // the phone's first screen (a clean load)
@@ -380,6 +394,7 @@ async function openingAfterShaderWait() {
 const said = [];
 if (part === 'all' || part === 'b' || part === 'p2') await openingAfterShaderWait();
 if (part === 'all' || part === 'a' || part === 'p1') said.push(await desktopAndLanguage());
-if (part === 'all' || part === 'b' || part === 'p3') said.push(await playersAndFailures());
+if (part === 'all' || part === 'b' || part === 'p3') said.push(await playersAndLoadFailures());
+if (part === 'all' || part === 'b' || part === 'p4') said.push(await reducedMotionCheck());
 if (part === 'all' || part === 'a' || part === 'p2') said.push(await phoneScreen());
 pass(`site in a browser${part === 'all' ? '' : ` (part ${part})`}: ${said.join('; ')}`);
