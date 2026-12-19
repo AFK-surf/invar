@@ -1084,7 +1084,8 @@ pub fn align_mid_y_faults(
   faults
 }
 
-/// Combined style-agnostic UI craft audit aggregating room, scroll, corner-clearance, unseen-press, focus-visible, text-overflow, first-line, line-start, and clipped-ancestor shadow gates.
+/// Combined style-agnostic UI craft audit aggregating room, layer (`Tester::layer_faults`: over_all/stacked said where the
+/// root does not hold it, run with the tree room gate), scroll, corner-clearance, unseen-press, focus-visible, text-overflow, first-line, line-start, and clipped-ancestor shadow gates.
 /// Delegates directly to `self.audit_with(AuditPolicy::default())`. Concentric corners (`corner_faults`) are a
 /// design-language rule, not a style-agnostic one: a style library that holds it opts in with
 /// `AuditPolicy::with_concentric_corners()` (the Apple-style `lg` gate does, through `lg::apple_audit_policy()`).
@@ -1236,7 +1237,10 @@ pub fn Tester::audit_with(self : Tester, policy : AuditPolicy) -> Array[String] 
   let prev_held_cache = tree_drawn_held_cache.v
   tree_drawn_held_cache.v = (true, 0, [], [])
   if policy.room { push_all(self.room_faults()) }
-  if policy.tree_room { push_all(self.tree_room_faults()) }
+  if policy.tree_room {
+    push_all(self.tree_room_faults())
+    push_all(self.layer_faults())
+  }
   if policy.scroll { push_all(self.scroll_faults()) }
   if policy.scroll_glass {
     push_all(self.scroll_glass_faults(min_share=policy.scroll_glass_min_share))

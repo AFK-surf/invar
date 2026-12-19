@@ -9748,6 +9748,34 @@ pub fn Tree::root_holds(self : Tree, id : NodeId) -> Bool {
 }
 
 ///|
+/// What says it is a layer of the window (View::over_all, View::stacked) where the root does not hold it (Tree::root_holds),
+/// so says it in vain: drawn, pressed and read out in its holder's place, none of it over what comes after it there.
+/// Only what shows: held from the root, laid out somewhere with room, not unseen at rest. Each with whether it says it
+/// is over all and the place in the stack it says (-1: none).
+pub fn Tree::layers_off_root(self : Tree) -> Array[(NodeId, Bool, Int)] {
+  let out : Array[(NodeId, Bool, Int)] = []
+  for at in 1..<self.nodes.length() {
+    let n = self.nodes[at]
+    if !n.is_live() {
+      continue
+    }
+    let over = n.interact.input.bit(input_over_all)
+    let stack = n.interact.motion.stack
+    if !over && stack < 0 {
+      continue
+    }
+    if self.top_of(at) == at || !self.held_from_root(at) || self.out_at(at) {
+      continue
+    }
+    if !(n.flex.width > 0.0 && n.flex.height > 0.0) || self.unseen_at_rest(at) {
+      continue
+    }
+    out.push((NodeId::{ at: at, gen: n.gen() }, over, stack))
+  }
+  out
+}
+
+///|
 /// Where in the window's stack of layers its topmost modal layer is (View::stacked; -1 in none), -2 none: what of what
 /// hosts it is under that takes no input.
 pub fn Tree::modal_stack(self : Tree) -> Int {

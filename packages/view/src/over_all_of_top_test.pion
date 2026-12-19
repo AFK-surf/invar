@@ -1,0 +1,125 @@
+import "signals"
+
+///|
+/// A tree whose root holds one over all else three ways (its own, in a show slot of it, in an each slot of it), each
+/// holding one, and one more in a box the root holds (a dialog's), there saying it is over all in vain.
+fn oaot_tree(ids : Array[NodeId]) -> Tree {
+  let t = Tree::new(
+    fn(root : View) {
+      root.box(fn(own : View) {
+        ids.push(own.id())
+        own.over_at((Some(0.0), Some(0.0), Option::None, Option::None)).over_all(true).width(40.0).height(40.0)
+        own.box(fn(k : View) {
+          ids.push(k.id())
+          k.width(20.0).height(20.0)
+        })
+      })
+      root.show(fn() { true }, fn(shown : View) {
+        ids.push(shown.id())
+        shown.over_at((Some(50.0), Some(0.0), Option::None, Option::None)).over_all(true).width(40.0).height(40.0)
+        shown.box(fn(k : View) {
+          ids.push(k.id())
+          k.width(20.0).height(20.0)
+        })
+      })
+      root.each(fn() { [1] }, fn(i : Int) { i }, fn(row : View, _i : signals::Signal[Int]) {
+        ids.push(row.id())
+        row.over_at((Some(100.0), Some(0.0), Option::None, Option::None)).over_all(true).width(40.0).height(40.0)
+        row.box(fn(k : View) {
+          ids.push(k.id())
+          k.width(20.0).height(20.0)
+        })
+      })
+      root.box(fn(dialog : View) {
+        ids.push(dialog.id())
+        dialog.over_at((Some(0.0), Some(100.0), Option::None, Option::None)).width(200.0).height(100.0)
+        dialog.box(fn(inner : View) {
+          ids.push(inner.id())
+          inner.over_at((Some(10.0), Some(10.0), Option::None, Option::None)).over_all(true).width(40.0).height(40.0)
+          inner.box(fn(k : View) {
+            ids.push(k.id())
+            k.width(20.0).height(20.0)
+          })
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  t.frame(400.0, 400.0, now=0.0)
+  t
+}
+
+///|
+test "over_all_of: one the root holds (its own, in a show or each slot) is the layer of it and of what it holds" {
+  let ids : Array[NodeId] = []
+  let t = oaot_tree(ids)
+  debug_assert(ids.length() == 9, "all nine made")
+  for k in [0, 2, 4] {
+    let layer = ids[k]
+    let kid = ids[k + 1]
+    debug_assert(t.root_holds(layer), "the root holds layer \{k}")
+    debug_assert(t.over_all(layer) && t.over_all(kid), "layer \{k} and what it holds are over all")
+    debug_assert(t.over_all_of(layer) == layer.at, "layer \{k} is its own layer")
+    debug_assert(t.over_all_of(kid) == layer.at, "what layer \{k} holds is in it")
+  }
+}
+
+///|
+test "over_all_of: one in another (a dialog's box) saying it is over all is in no layer, as Tree::over_all says" {
+  let ids : Array[NodeId] = []
+  let t = oaot_tree(ids)
+  let dialog = ids[6]
+  let inner = ids[7]
+  let kid = ids[8]
+  debug_assert(t.root_holds(dialog) && !t.root_holds(inner), "the dialog is the root's, what it holds not")
+  debug_assert(!t.over_all(inner) && !t.over_all(kid), "nothing in the dialog is over all")
+  debug_assert(t.over_all_of(inner) == -1, "the dialog's inner box says over_all in vain: no layer")
+  debug_assert(t.over_all_of(kid) == -1, "what the inner box holds is in no layer")
+  debug_assert(t.over_all_of(dialog) == -1, "the dialog is in no layer")
+  // (it says so, the root not holding it: what Tree::layers_off_root finds, and it alone)
+  let off = t.layers_off_root()
+  debug_assert(off.length() == 1, "one layer said in vain, got \{off.length()}")
+  debug_assert(off[0].0 == inner && off[0].1 && off[0].2 == -1, "it is the inner box, over all, in no stack")
+}
+
+///|
+test "over_all_of: a press's room is cut by a box after it saying over_all in vain, as the hit test has it" {
+  let a_id : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let b_id : signals::Ref[Option[NodeId]] = signals::ref_new(Option::None)
+  let t = Tree::new(
+    fn(root : View) {
+      root.box(fn(dialog : View) {
+        dialog.over_at((Some(0.0), Some(0.0), Option::None, Option::None)).width(300.0).height(200.0)
+        dialog.box(fn(a : View) {
+          a_id.v = Some(a.id())
+          a.over_at((Some(100.0), Some(100.0), Option::None, Option::None)).width(20.0).height(20.0).on_press(fn() { })
+        })
+        // (drawn after it, touching its right edge, saying over_all where the dialog holds it: in no layer of its own)
+        dialog.box(fn(b : View) {
+          b_id.v = Some(b.id())
+          b
+          .over_at((Some(120.0), Some(90.0), Option::None, Option::None))
+          .over_all(true)
+          .width(60.0)
+          .height(40.0)
+          .on_press(fn() { })
+        })
+      })
+    },
+    time=fn() { 0.0 },
+  )
+  t.press_least(fn() { 44.0 })
+  t.frame(400.0, 400.0, now=0.0)
+  guard a_id.v is Some(a) && b_id.v is Some(b) else {
+    debug_assert(false, "both made")
+    return
+  }
+  // (a press right of a's edge lands on b, drawn after it in the one layer: a's room ends at its edge there)
+  match t.target_at(125.0, 110.0) {
+    Target::Pressed(id) => debug_assert(id == b, "b takes the press past a's right edge")
+    _ => debug_assert(false, "b takes the press past a's right edge")
+  }
+  let (_, _, rx1, _) = t.press_room_found(a, (100.0, 100.0, 120.0, 120.0))
+  debug_assert(rx1 <= 120.5, "a's room right is cut at b's edge, got \{rx1}")
+  debug_assert(!t.over_all(b) && t.over_all_of(b) == -1, "b is in no layer")
+}

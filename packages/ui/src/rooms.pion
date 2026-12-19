@@ -387,3 +387,38 @@ pub fn Tester::tree_room_faults(self : Tester) -> Array[String] {
   }
   out
 }
+
+///|
+/// What of the window's tree says it is a layer of the window (View::over_all, View::stacked) where the root does not
+/// hold it (Tree::root_holds), one `layer:` line for each, naming it by where it is drawn and where it was made
+/// (tester_sources.pion): it is in no layer, drawn, pressed and read out in its holder's place, under what comes after
+/// it there. Only what shows (Tree::layers_off_root). Tester::ui_craft_audit and Tester::audit_with (with `tree_room`) say
+/// them too; Tester::audit does not.
+pub fn Tester::layer_faults(self : Tester) -> Array[String] {
+  self.reads_own()
+  match view_tree() {
+    Some(tree) => tree_layer_faults(tree)
+    Option::None => []
+  }
+}
+
+///|
+fn tree_layer_faults(tree : view::Tree) -> Array[String] {
+  let out : Array[String] = []
+  for l in tree.layers_off_root() {
+    let (id, over, stack) = l
+    let said = if over && stack >= 0 {
+      "over_all(true) and stacked(\{stack})"
+    } else if over {
+      "over_all(true)"
+    } else {
+      "stacked(\{stack})"
+    }
+    let at = match tree.drawn_bounds(id) {
+      Some((x, y, w, h)) => " at \{x.round().to_string()},\{y.round().to_string()} \{w.round().to_string()}×\{h.round().to_string()}"
+      Option::None => ""
+    }
+    out.push("layer: a node\{at}" + tree_source_said(id) + " says \{said} but is held in another, not by the root: over_all/stacked only works on root-held nodes (the root's own, or in a show/pick/each slot of it); move it there (View::over_all, View::stacked)")
+  }
+  out
+}

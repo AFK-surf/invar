@@ -1,0 +1,155 @@
+import "signals"
+import "view"
+
+///|
+fn lf_count(faults : Array[String], prefix : String) -> Int {
+  let mut n = 0
+  for f in faults {
+    if str_has_prefix(f, prefix) {
+      n = n + 1
+    }
+  }
+  n
+}
+
+///|
+/// A tester whose dialog (a box the root holds) holds a box saying `set` of itself.
+fn lf_in_dialog(set : (view::View) -> Unit) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(dialog : view::View) {
+        dialog.width(300.0).height(200.0)
+        dialog.box(fn(inner : view::View) {
+          inner.width(120.0).height(60.0).bg(0x336699FFL)
+          set(inner)
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+    platform=0,
+  )
+}
+
+///|
+test "layer faults: a box in a dialog saying over_all(true) is said, one line" {
+  let t = lf_in_dialog(fn(v) { v.over_all(true) |> ignore })
+  let f = t.layer_faults()
+  debug_assert(f.length() == 1 && str_has_prefix(f[0], "layer:"), "one layer: fault, got \{f.join(" | ")}")
+  debug_assert(f[0].contains("over_all(true)") && f[0].contains("only works on root-held nodes"), "it says what and why: \{f[0]}")
+  // (ui_craft_audit and audit_with's tree_room gate say it; the old 13-gate Tester::audit and tree_room_faults do not)
+  debug_assert(lf_count(t.ui_craft_audit(), "layer:") == 1, "ui_craft_audit says it")
+  debug_assert(lf_count(t.audit_with(AuditPolicy::default()), "layer:") == 1, "audit_with says it")
+  debug_assert(lf_count(t.audit(), "layer:") == 0, "Tester::audit keeps its 13 gates: no layer:")
+  debug_assert(lf_count(t.tree_room_faults(), "layer:") == 0, "tree_room_faults says rooms alone")
+  t.dispose()
+}
+
+///|
+test "layer faults: a box in a dialog saying stacked(1) is said, one line" {
+  let t = lf_in_dialog(fn(v) { v.stacked(1) |> ignore })
+  let f = t.layer_faults()
+  debug_assert(f.length() == 1 && f[0].contains("stacked(1)"), "one stacked layer: fault, got \{f.join(" | ")}")
+  t.dispose()
+}
+
+///|
+test "layer faults: a box in a dialog saying over_all(false) or stacked(-1) is none" {
+  let t = lf_in_dialog(fn(v) { v.over_all(false).stacked(-1) |> ignore })
+  debug_assert(t.layer_faults().length() == 0, "no layer asked: no fault, got \{t.layer_faults().join(" | ")}")
+  t.dispose()
+}
+
+///|
+test "layer faults: what the root holds saying over_all(true) or stacked(1), its own or in a show slot, is none" {
+  let open = signals::signal(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(own : view::View) {
+        own.over_at((Some(0.0), Some(0.0), None, None)).over_all(true).width(60.0).height(40.0).bg(0x222222FFL)
+      })
+      root.box(fn(stack : view::View) {
+        stack.over_at((Some(80.0), Some(0.0), None, None)).stacked(1).width(60.0).height(40.0).bg(0x222222FFL)
+      })
+      root.show(fn() { open.get() }, fn(shown : view::View) {
+        shown.over_at((Some(160.0), Some(0.0), None, None)).over_all(true).width(60.0).height(40.0).bg(0x222222FFL)
+      })
+      root.show(fn() { open.get() }, fn(shown : view::View) {
+        shown.over_at((Some(240.0), Some(0.0), None, None)).stacked(1).width(60.0).height(40.0).bg(0x222222FFL)
+      })
+    },
+    w=400.0,
+    h=300.0,
+    platform=0,
+  )
+  debug_assert(t.layer_faults().length() == 0, "root-held layers are no fault, got \{t.layer_faults().join(" | ")}")
+  t.dispose()
+}
+
+///|
+test "layer faults: a hidden or laid-nowhere box in a dialog saying over_all(true) is none" {
+  let open = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(dialog : view::View) {
+        dialog.width(300.0).height(200.0)
+        dialog.show(fn() { open.get() }, fn(pop : view::View) {
+          pop.over_all(true).width(60.0).height(40.0).bg(0x222222FFL)
+        })
+        dialog.box(fn(gone : view::View) {
+          gone.over_all(true).laid_nowhere(true).width(60.0).height(40.0).bg(0x222222FFL)
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+    platform=0,
+  )
+  debug_assert(t.layer_faults().length() == 0, "nothing shown: no fault, got \{t.layer_faults().join(" | ")}")
+  // (shown, it is said)
+  open.set(true)
+  t.frame()
+  debug_assert(t.layer_faults().length() == 1, "shown in the dialog: one fault, got \{t.layer_faults().join(" | ")}")
+  t.dispose()
+}
+
+///|
+test "layer faults: a pop in a dialog saying over_all(true) over a button after it is in no layer: the two are apart" {
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(dialog : view::View) {
+        dialog.width(400.0).height(300.0)
+        dialog.box(fn(pop : view::View) {
+          pop
+          .over_at((Some(40.0), Some(40.0), None, None))
+          .over_all(true)
+          .width(120.0)
+          .height(60.0)
+          .on_press(fn() { })
+          .says(view::said(view::Role::Button, label="Pop"))
+          |> ignore
+        })
+        dialog.box(fn(btn : view::View) {
+          btn
+          .over_at((Some(100.0), Some(60.0), None, None))
+          .width(120.0)
+          .height(60.0)
+          .on_press(fn() { })
+          .says(view::said(view::Role::Button, label="Later"))
+          |> ignore
+        })
+      })
+    },
+    w=400.0,
+    h=300.0,
+    platform=0,
+  )
+  // (the button after it is drawn over it and takes the press there: the pop is not over all)
+  let f = t.tree_room_faults()
+  debug_assert(lf_count(f, "apart:") == 1, "the pop and the button after it are drawn over each other, got \{f.join(" | ")}")
+  debug_assert(lf_count(f, "layer:") == 0, "tree_room_faults says rooms alone, got \{f.join(" | ")}")
+  let c = t.ui_craft_audit()
+  debug_assert(lf_count(c, "layer:") == 1 && lf_count(c, "apart:") == 1, "ui_craft_audit says both, got \{c.join(" | ")}")
+  debug_assert(lf_count(t.audit(), "layer:") == 0, "Tester::audit says no layer:")
+  t.dispose()
+}

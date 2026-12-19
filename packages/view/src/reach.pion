@@ -284,18 +284,18 @@ pub fn Tree::covered_under(self : Tree, under : NodeId, over : NodeId, part : (D
 }
 
 ///|
-/// The node over all else of the window (View::over_all) node `id` is in, it or what holds it; -1 none.
+/// The node over all else of the window (View::over_all) node `id` is in, it or what holds it; -1 none. Only one the
+/// root holds is (Tree::top_of, as Tree::over_all says): one in another that says so is drawn, pressed and read out in
+/// its holder's place, in no layer of its own.
 // keep Tree::over_all_of public for ui/view_host
 pub fn Tree::over_all_of(self : Tree, id : NodeId) -> Int {
   guard self.alive_id(id) else { return -1 }
-  let mut i = id.at
-  while i >= 0 {
-    if self.nodes[i].interact.input.bit(input_over_all) {
-      return i
-    }
-    i = self.nodes[i].parent()
+  let top = self.top_of(id.at)
+  if top >= 0 && self.nodes[top].interact.input.bit(input_over_all) {
+    top
+  } else {
+    -1
   }
-  -1
 }
 
 ///|
