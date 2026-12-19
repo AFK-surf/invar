@@ -2977,7 +2977,8 @@ pub fn web_view_available() -> Bool {
 /// (`NSWindowSharingNone`, back to `NSWindowSharingReadOnly`) and Windows 10 2004 and later
 /// (`SetWindowDisplayAffinity`, `WDA_EXCLUDEFROMCAPTURE` / `WDA_NONE`). The first window's (`wid` 0), said before it is
 /// made, is kept and put before it is shown. Whether it was done: false for a window that is not there or one embedded
-/// in another app's, a system that refused it, and where it cannot be done (iOS, Linux, Android, the Web).
+/// in another app's, a system that refused it, a Windows click-through retry that could not put the click-through style
+/// back (the OS-accepted capture state stays in effect), and where it cannot be done (iOS, Linux, Android, the Web).
 /// On macOS, opening a window with `"excludeFromOwnCapture": true` keeps it out of this app's
 /// `display_capture_*` and SCStream captures even when external recording is allowed. That option
 /// leaves the window's sharing type unchanged.
