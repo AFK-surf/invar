@@ -760,6 +760,7 @@ jobs:
           # so this job (pinned to windows-2022, build 20348) exercises the full live standalone BackdropWarp probe.
           # Build 20348 coverage for the standalone overlay open sequence depends on this runner pin.
           $env:BACKDROP_PROBE_EXPECT = "live"
+          $env:INVAR_TEST_CAPTURE_QUERY_DELAY_MS = "3000"
           $osVer = [System.Environment]::OSVersion.Version
           Write-Host "backdrop_probe os build=$($osVer.Build) version=$($osVer.Major).$($osVer.Minor).$($osVer.Build)"
           $outLog = "$root\build_win_embed\backdrop_probe.out"
@@ -767,6 +768,8 @@ jobs:
           $tRun = [System.Diagnostics.Stopwatch]::StartNew()
           $proc = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
           $finished = $proc.WaitForExit(25000)
+          Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
+          Remove-Item -Path "Env:INVAR_TEST_CAPTURE_QUERY_DELAY_MS" -ErrorAction SilentlyContinue
           if (-not $finished) {
             try { $proc.Kill($true) } catch {}
             if (Test-Path $outLog) { Get-Content $outLog }
@@ -780,11 +783,17 @@ jobs:
           if ($proc.ExitCode -ne 0) {
             throw "backdrop_probe.exe exited with code $($proc.ExitCode)"
           }
+          $liveErr = if (Test-Path $errLog) { Get-Content -Raw $errLog } else { "" }
+          $timeoutHits = ([regex]::Matches($liveErr, [regex]::Escape('window: the display capture support check did not answer within 50 ms; assuming supported'))).Count
+          if ($timeoutHits -ne 1) {
+            throw "backdrop_probe.exe (live, DELAY_MS=3000) expected exactly 1 'did not answer within 50 ms' line on stderr, got $timeoutHits"
+          }
           # Re-run the already-built probe with INVAR_NO_DCOMP=1 to verify overlay/BackdropWarp queries
-          # report false and fullscreen() returns None when DirectComposition is unavailable.
-          # Also set INVAR_LOG_CAPTURE_QUERY=1 to exercise the slow capture-support query diagnostic line.
+          # report false and fullscreen() returns None when DirectComposition is unavailable, while
+          # display_capture_stream_supported() stays bounded under a 3000 ms simulated WinRT delay.
           $env:INVAR_NO_DCOMP = "1"
           $env:INVAR_LOG_CAPTURE_QUERY = "1"
+          $env:INVAR_TEST_CAPTURE_QUERY_DELAY_MS = "3000"
           $env:BACKDROP_PROBE_EXPECT = "refused"
           $outLog2 = "$root\build_win_embed\backdrop_probe_nodcomp.out"
           $errLog2 = "$root\build_win_embed\backdrop_probe_nodcomp.err"
@@ -793,6 +802,8 @@ jobs:
           $finished2 = $proc2.WaitForExit(15000)
           Remove-Item -Path "Env:INVAR_NO_DCOMP" -ErrorAction SilentlyContinue
           Remove-Item -Path "Env:INVAR_LOG_CAPTURE_QUERY" -ErrorAction SilentlyContinue
+          Remove-Item -Path "Env:INVAR_TEST_CAPTURE_QUERY_DELAY_MS" -ErrorAction SilentlyContinue
+          Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
           if (-not $finished2) {
             try { $proc2.Kill($true) } catch {}
             if (Test-Path $outLog2) { Get-Content $outLog2 }
@@ -812,8 +823,59 @@ jobs:
           if ($noDcompAll -notmatch 'no composed render surface') {
             throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) did not log 'no composed render surface' from win_open_overlay"
           }
-          if ($noDcompErr -notmatch 'window: the display capture support check took \d+ ms on the calling thread \(layer=\d+us os=\d+us ro_init=\d+us hr=0x[0-9a-fA-F]{8} factory=\d+us hr=0x[0-9a-fA-F]{8} is_supported=\d+us hr=0x[0-9a-fA-F]{8} release=\d+us ro_uninit=(\d+us|skipped)\)') {
-            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1, INVAR_LOG_CAPTURE_QUERY=1) did not log the expected capture-support check diagnostic line to stderr"
+          $dtMatch = [regex]::Match($noDcompErr, 'backdrop probe: query=display_capture_stream dt_ms=(\d+)')
+          if (-not $dtMatch.Success) {
+            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) did not log query=display_capture_stream dt_ms"
+          }
+          $dcsDtMs = [int]$dtMatch.Groups[1].Value
+          if ($dcsDtMs -gt 1000) {
+            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) query=display_capture_stream took ${dcsDtMs}ms (> 1000ms bound)"
+          }
+          if ($noDcompOut -notmatch 'backdrop probe: queries .*display_capture_stream=true') {
+            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) did not report display_capture_stream=true"
+          }
+          if ($noDcompErr -notmatch [regex]::Escape('window: the display capture support check did not answer within 50 ms; assuming supported')) {
+            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) did not log 'did not answer within 50 ms; assuming supported' to stderr"
+          }
+          # Re-run the probe with a forced late-unsupported helper result (500ms delay, result=0)
+          # to verify that an optimistically started stream ends with ok:false, the query flips to false,
+          # and the helper thread logs its per-step breakdown.
+          $env:BACKDROP_PROBE_EXPECT = "late_unsupported"
+          $env:INVAR_TEST_CAPTURE_QUERY_DELAY_MS = "500"
+          $env:INVAR_TEST_CAPTURE_QUERY_RESULT = "0"
+          $env:INVAR_LOG_CAPTURE_QUERY = "1"
+          $outLog3 = "$root\build_win_embed\backdrop_probe_late_unsupported.out"
+          $errLog3 = "$root\build_win_embed\backdrop_probe_late_unsupported.err"
+          $tRun3 = [System.Diagnostics.Stopwatch]::StartNew()
+          $proc3 = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog3 -RedirectStandardError $errLog3
+          $finished3 = $proc3.WaitForExit(15000)
+          Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
+          Remove-Item -Path "Env:INVAR_TEST_CAPTURE_QUERY_DELAY_MS" -ErrorAction SilentlyContinue
+          Remove-Item -Path "Env:INVAR_TEST_CAPTURE_QUERY_RESULT" -ErrorAction SilentlyContinue
+          Remove-Item -Path "Env:INVAR_LOG_CAPTURE_QUERY" -ErrorAction SilentlyContinue
+          if (-not $finished3) {
+            try { $proc3.Kill($true) } catch {}
+            if (Test-Path $outLog3) { Get-Content $outLog3 }
+            if (Test-Path $errLog3) { Get-Content $errLog3 }
+            throw "backdrop_probe.exe (EXPECT=late_unsupported) timed out after 15000ms"
+          }
+          $runLateMs = $tRun3.ElapsedMilliseconds
+          if (Test-Path $outLog3) { Get-Content $outLog3 }
+          if (Test-Path $errLog3) { Get-Content $errLog3 }
+          Write-Host "backdrop_probe late-unsupported timing: run=${runLateMs}ms exit=$($proc3.ExitCode)"
+          if ($proc3.ExitCode -ne 0) {
+            throw "backdrop_probe.exe (EXPECT=late_unsupported) exited with code $($proc3.ExitCode)"
+          }
+          $lateOut = if (Test-Path $outLog3) { Get-Content -Raw $outLog3 } else { "" }
+          $lateErr = if (Test-Path $errLog3) { Get-Content -Raw $errLog3 } else { "" }
+          if ($lateOut -notmatch 'backdrop probe: late unsupported ok') {
+            throw "backdrop_probe.exe (EXPECT=late_unsupported) exited 0 without 'backdrop probe: late unsupported ok'"
+          }
+          if ($lateErr -notmatch [regex]::Escape('window: the display capture support check did not answer within 50 ms; assuming supported')) {
+            throw "backdrop_probe.exe (EXPECT=late_unsupported) did not log 'did not answer within 50 ms; assuming supported' to stderr"
+          }
+          if ($lateErr -notmatch 'window: the display capture support check took \d+ ms on a helper thread \(ro_init=\d+us hr=0x[0-9a-fA-F]{8} factory=\d+us hr=0x[0-9a-fA-F]{8} is_supported=(\d+us hr=0x[0-9a-fA-F]{8}|skipped)\)') {
+            throw "backdrop_probe.exe (EXPECT=late_unsupported) did not log the expected helper-thread capture-support check diagnostic line to stderr"
           }
           # Re-run the already-built probe in exclude mode to verify pixel-level capture exclusion
           # of a regular no_redir click-through window across ignoresMouse / excludeFromCapture toggles.
