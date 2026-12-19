@@ -2058,6 +2058,38 @@ int main(int argc, const char **argv) {
       }
       printf("Gate 17 capture frames: nudged=%d first_frame_ms=%lu second_frame_ms=%lu\n",
              nudged, (unsigned long)first_frame_ms, (unsigned long)second_frame_ms);
+      // Verify the second frame carries the updated blue marker content and still excludes owner O.
+      int or2 = -1, og2 = -1, ob2 = -1, oa2 = -1;
+      int mr2 = -1, mg2 = -1, mb2 = -1, ma2 = -1;
+      int px2_ok = 0;
+      DWORD px2_deadline = GetTickCount() + 3000;
+      while ((LONG)(px2_deadline - GetTickCount()) > 0 && !g_quit_seen) {
+        or2 = guest_cap_read_px(widCap, ox_px, oy_px, 0);
+        og2 = guest_cap_read_px(widCap, ox_px, oy_px, 1);
+        ob2 = guest_cap_read_px(widCap, ox_px, oy_px, 2);
+        oa2 = guest_cap_read_px(widCap, ox_px, oy_px, 3);
+        mr2 = guest_cap_read_px(widCap, mx_px, my_px, 0);
+        mg2 = guest_cap_read_px(widCap, mx_px, my_px, 1);
+        mb2 = guest_cap_read_px(widCap, mx_px, my_px, 2);
+        ma2 = guest_cap_read_px(widCap, mx_px, my_px, 3);
+        if (ob2 > 200 && or2 >= 0 && or2 < 60 && og2 >= 0 && og2 < 60 &&
+            mb2 > 200 && mr2 >= 0 && mr2 < 60 && mg2 >= 0 && mg2 < 60) {
+          px2_ok = 1;
+          break;
+        }
+        if (guest_cap_end_count() > 0) break;
+        InvalidateRect(winM, NULL, TRUE);
+        UpdateWindow(winM);
+        guest_tick();
+        pump_ms(30);
+      }
+      printf("Gate 17 capture pixels after change: owner_center(%d,%d)=rgba(%d,%d,%d,%d) marker_exposed(%d,%d)=rgba(%d,%d,%d,%d)\n",
+             ox_px, oy_px, or2, og2, ob2, oa2, mx_px, my_px, mr2, mg2, mb2, ma2);
+      if (!px2_ok) {
+        fprintf(stderr, "FAIL: Gate 17 second-frame pixel content/exclusion check failed (ends=%d last_end_id=%d owner=rgba(%d,%d,%d,%d) marker=rgba(%d,%d,%d,%d))\n",
+                guest_cap_end_count(), guest_cap_last_end_id(), or2, og2, ob2, oa2, mr2, mg2, mb2, ma2);
+        return 1;
+      }
       guest_cap_stop(h1);
       aff = 0;
       if (!GetWindowDisplayAffinity(winCap, &aff) || aff != orig_aff) {
@@ -2084,8 +2116,22 @@ int main(int argc, const char **argv) {
 
       // Keep a live surface attached on winCap so subsequent ok=false system messages are delivered on its frames.
       int widCap2 = guest_attach((void *)winCap, "CapChild2", 0);
-      if (widCap2 <= 0 || pump_until_frame(guest_frames, widCap2, 0, 2000) <= 0) {
+      int fCap2_0 = widCap2 > 0 ? pump_until_frame(guest_frames, widCap2, 0, 2000) : 0;
+      if (widCap2 <= 0 || fCap2_0 <= 0) {
         fprintf(stderr, "FAIL: Gate 17 CapChild2 attach/initial frame failed (widCap2=%d)\n", widCap2);
+        return 1;
+      }
+      // 3a (cont.): Pump at least one more frame on widCap2 before 3b resets counters and assert
+      // ui::embed_detach(widCap) emitted no ok=false message.
+      guest_poke(widCap2);
+      if (pump_until_frame(guest_frames, widCap2, fCap2_0, 1000) <= fCap2_0) {
+        fprintf(stderr, "FAIL: Gate 17 3a CapChild2 did not draw follow-up frame (frames=%d)\n",
+                guest_frames(widCap2));
+        return 1;
+      }
+      if (guest_cap_end_count() != 0) {
+        fprintf(stderr, "FAIL: Gate 17 3a ui::embed_detach unexpectedly emitted ok=false (ends=%d last_end_id=%d)\n",
+                guest_cap_end_count(), guest_cap_last_end_id());
         return 1;
       }
 
