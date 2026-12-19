@@ -26,6 +26,7 @@
 // INVAR_LATENCY_EVENTS (300; refreshes for anim) are measured after INVAR_LATENCY_WARMUP (30) not.
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include "invar_env.h"
 
 typedef struct {
@@ -45,12 +46,12 @@ enum { LAT_MAX = 1 << 14 };
 static lat_event lat_events[LAT_MAX];
 static lat_frame lat_frames[LAT_MAX];
 static int lat_nev, lat_nfr, lat_pending0;  // lat_pending0: the first event no frame has taken yet
-static int lat_measuring;
+static _Atomic int lat_measuring;
 static double lat_frame_start = -1;
 static pthread_mutex_t lat_mu = PTHREAD_MUTEX_INITIALIZER;
 static char lat_mode[16];
 static double lat_x, lat_y;
-static int lat_running;
+static _Atomic int lat_running;
 
 // whether the run measures (INVAR_LATENCY=1): its window not made active
 static int latency_run(void) {
@@ -60,19 +61,22 @@ static int latency_run(void) {
 
 // a frame begins (drawFrame): what it starts from
 static void lat_frame_begins(void) {
-  if (lat_running) lat_frame_start = CACurrentMediaTime();
+  if (atomic_load_explicit(&lat_running, memory_order_acquire)) lat_frame_start = CACurrentMediaTime();
 }
 
 // a frame made (apple_render.m mb_render_present, the main thread): the events handled before it are its; its number
 int mb_latency_built(void) {
-  if (!lat_running || ![NSThread isMainThread]) return -1;
+  if (!atomic_load_explicit(&lat_running, memory_order_acquire) || ![NSThread isMainThread]) return -1;
   pthread_mutex_lock(&lat_mu);
   if (lat_nfr >= LAT_MAX) {
     pthread_mutex_unlock(&lat_mu);
     return -1;
   }
+  double start = lat_frame_start >= 0 ? lat_frame_start : CACurrentMediaTime();
+  lat_frame_start = -1;
   int k = lat_nfr++;
-  lat_frames[k] = (lat_frame){lat_frame_start, -1, -1, -1, -1, -1, -1, -1, lat_measuring};
+  lat_frames[k] = (lat_frame){start, -1, -1, -1, -1, -1, -1, -1,
+                              atomic_load_explicit(&lat_measuring, memory_order_relaxed)};
   for (int i = lat_pending0; i < lat_nev; i++) lat_events[i].frame = k;
   lat_pending0 = lat_nev;
   pthread_mutex_unlock(&lat_mu);
@@ -84,6 +88,10 @@ int mb_latency_built(void) {
 void mb_latency_merged(int from, int to) {
   if (from < 0 || to < 0) return;
   pthread_mutex_lock(&lat_mu);
+  if (from >= lat_nfr || to >= lat_nfr) {
+    pthread_mutex_unlock(&lat_mu);
+    return;
+  }
   for (int i = 0; i < lat_nev; i++)
     if (lat_events[i].frame == from) lat_events[i].frame = to;
   lat_frames[from].measured = 0;
@@ -96,6 +104,10 @@ void mb_latency_presenting(id<CAMetalDrawable> d, int k, double p0, double p1, d
   if (k < 0) return;
   double now = CACurrentMediaTime();
   pthread_mutex_lock(&lat_mu);
+  if (k >= lat_nfr) {
+    pthread_mutex_unlock(&lat_mu);
+    return;
+  }
   lat_frames[k].p0 = p0;
   lat_frames[k].p1 = p1;
   lat_frames[k].p2 = p2;
@@ -109,8 +121,10 @@ void mb_latency_presenting(id<CAMetalDrawable> d, int k, double p0, double p1, d
       fprintf(stderr, "LATENCY frame %d presented at %.4f, told at %.4f, its present %.4f\n", k, at, CACurrentMediaTime(),
               now);
     pthread_mutex_lock(&lat_mu);
-    lat_frames[k].shown = at;
-    lat_frames[k].told = told;
+    if (k < lat_nfr) {
+      lat_frames[k].shown = at;
+      lat_frames[k].told = told;
+    }
     pthread_mutex_unlock(&lat_mu);
   }];
 }
@@ -118,7 +132,7 @@ void mb_latency_presenting(id<CAMetalDrawable> d, int k, double p0, double p1, d
 // the main thread handles an event arriving now (from the run's thread)
 static void lat_inject(void (^handle)(void)) {
   double arrived = CACurrentMediaTime();
-  int measured = lat_measuring;
+  int measured = atomic_load_explicit(&lat_measuring, memory_order_relaxed);
   dispatch_async(dispatch_get_main_queue(), ^{
     double h0 = CACurrentMediaTime();
     handle();
@@ -208,7 +222,7 @@ static void lat_report(double refresh) {
   int n = 0;
   for (int i = 0; i < lat_nev; i++) {
     lat_event *e = &lat_events[i];
-    if (!e->measured || e->frame < 0 || lat_frames[e->frame].shown <= 0) continue;
+    if (!e->measured || e->frame < 0 || e->frame >= lat_nfr || lat_frames[e->frame].shown <= 0) continue;
     lat_frame *f = &lat_frames[e->frame];
     double start = fmax(f->start, e->handled);
     double at[9] = {e->arrived, e->handling, e->handled, start, f->p0, f->p2, f->p3, f->presented, f->shown};
@@ -279,7 +293,7 @@ static void lat_run(void) {
   lat_sleep_ms(1000);
   __block int n = 0;
   int (^next)(void) = ^int {
-    if (n == warmup) lat_measuring = 1;
+    if (n == warmup) atomic_store_explicit(&lat_measuring, 1, memory_order_relaxed);
     n++;
     return n <= warmup + events;
   };
@@ -326,12 +340,12 @@ static void lat_run(void) {
   } else {
     // (anim: refreshes, no input)
     lat_sleep_ms(warmup * 1000.0 / refresh);
-    lat_measuring = 1;
+    atomic_store_explicit(&lat_measuring, 1, memory_order_relaxed);
     lat_sleep_ms(events * 1000.0 / refresh);
   }
   // (the last frames reach the screen)
   lat_sleep_ms(300);
-  lat_measuring = 0;
+  atomic_store_explicit(&lat_measuring, 0, memory_order_relaxed);
   lat_on_main(^{});
   lat_report(refresh);
   dispatch_async(dispatch_get_main_queue(), ^{ exit(0); });
@@ -341,13 +355,14 @@ static void lat_run(void) {
 static int lat_start(NSString *s) {
   char mode[16];
   double x, y;
-  if (lat_running || sscanf(s.UTF8String, "%15s %lf %lf", mode, &x, &y) != 3) return 0;
+  if (atomic_load_explicit(&lat_running, memory_order_acquire) || sscanf(s.UTF8String, "%15s %lf %lf", mode, &x, &y) != 3)
+    return 0;
   if (strcmp(mode, "type") && strcmp(mode, "scroll") && strcmp(mode, "drag") && strcmp(mode, "anim")) return 0;
   snprintf(lat_mode, sizeof lat_mode, "%s", mode);
   // (the app's points, the view's by its zoom)
   lat_x = x * window_content_zoom;
   lat_y = y * window_content_zoom;
-  lat_running = 1;
+  atomic_store_explicit(&lat_running, 1, memory_order_release);
   [NSThread detachNewThreadWithBlock:^{ lat_run(); }];
   return 1;
 }

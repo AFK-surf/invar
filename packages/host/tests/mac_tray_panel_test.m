@@ -2771,9 +2771,9 @@ static void test_mac_latency_type_and_looked_at(MBView *v0) {
   script = "latency";
   CHECK(!mb_host_windows(0, 0, NULL));
   script = NULL;
-  lat_running = 1;
+  atomic_store_explicit(&lat_running, 1, memory_order_release);
   CHECK(!mb_host_windows(0, 0, NULL));
-  lat_running = 0;
+  atomic_store_explicit(&lat_running, 0, memory_order_release);
   record_dir = "record";
   CHECK(!mb_host_windows(0, 0, NULL));
   record_dir = NULL;
@@ -2799,6 +2799,114 @@ static void test_mac_latency_type_and_looked_at(MBView *v0) {
   v0.imeActive = saved_ime;
   mb_cb.pointer = saved_ptr;
   the_view = saved_view;
+}
+
+@interface MockLatencyDrawable : NSObject
+@property(nonatomic) int handlerCalls;
+@property(nonatomic, copy) MTLDrawablePresentedHandler lastHandler;
+@property(nonatomic) CFTimeInterval presentedTime;
+@end
+
+@implementation MockLatencyDrawable
+- (void)addPresentedHandler:(MTLDrawablePresentedHandler)block {
+  self.handlerCalls++;
+  self.lastHandler = block;
+}
+@end
+
+static void test_mac_latency_atomics_and_bounds(void) {
+  int saved_running = atomic_load_explicit(&lat_running, memory_order_acquire);
+  int saved_measuring = atomic_load_explicit(&lat_measuring, memory_order_relaxed);
+  pthread_mutex_lock(&lat_mu);
+  int saved_nfr = lat_nfr;
+  int saved_nev = lat_nev;
+  int saved_pending0 = lat_pending0;
+  double saved_frame_start = lat_frame_start;
+  lat_nfr = 0;
+  lat_nev = 0;
+  lat_pending0 = 0;
+  lat_frame_start = -1;
+  pthread_mutex_unlock(&lat_mu);
+
+  atomic_store_explicit(&lat_running, 1, memory_order_release);
+  atomic_store_explicit(&lat_measuring, 1, memory_order_relaxed);
+
+  // 1. mb_latency_built() with lat_frame_start < 0 falls back to CACurrentMediaTime() (never -1)
+  //    and leaves lat_frame_start == -1.
+  double t_before = CACurrentMediaTime();
+  int f0 = mb_latency_built();
+  double t_after = CACurrentMediaTime();
+  CHECK(f0 == 0);
+  CHECK(lat_nfr == 1);
+  CHECK(lat_frames[0].start >= t_before && lat_frames[0].start <= t_after);
+  CHECK(lat_frames[0].measured == 1);
+  CHECK(lat_frame_start == -1);
+
+  // 2. When lat_frame_begins() sets lat_frame_start >= 0, mb_latency_built() consumes it and resets to -1;
+  //    a subsequent synchronous mb_latency_built() without lat_frame_begins() does not reuse the stale timestamp.
+  lat_frame_begins();
+  double begun = lat_frame_start;
+  CHECK(begun > 0);
+  int f1 = mb_latency_built();
+  CHECK(f1 == 1);
+  CHECK(lat_frames[1].start == begun);
+  CHECK(lat_frame_start == -1);
+
+  double t_sync_before = CACurrentMediaTime();
+  int f2 = mb_latency_built();
+  double t_sync_after = CACurrentMediaTime();
+  CHECK(f2 == 2);
+  CHECK(lat_frames[2].start >= t_sync_before && lat_frames[2].start <= t_sync_after);
+  CHECK(lat_frame_start == -1);
+
+  // 3. mb_latency_merged() safely no-ops on out-of-bounds from/to (< 0 or >= lat_nfr).
+  pthread_mutex_lock(&lat_mu);
+  lat_events[0] = (lat_event){1.0, 1.1, 1.2, f0, 1};
+  lat_nev = 1;
+  lat_pending0 = 1;
+  pthread_mutex_unlock(&lat_mu);
+
+  mb_latency_merged(-1, f1);
+  mb_latency_merged(f0, -1);
+  mb_latency_merged(lat_nfr, f1);
+  mb_latency_merged(f0, lat_nfr);
+  mb_latency_merged(LAT_MAX + 10, f1);
+  mb_latency_merged(f0, LAT_MAX + 10);
+  CHECK(lat_events[0].frame == f0);
+  CHECK(lat_frames[f0].measured == 1);
+
+  // Valid merge still transfers events and clears `from`'s measured flag.
+  mb_latency_merged(f0, f1);
+  CHECK(lat_events[0].frame == f1);
+  CHECK(lat_frames[f0].measured == 0);
+
+  // 4. mb_latency_presenting() safely no-ops on out-of-bounds k (< 0 or >= lat_nfr)
+  //    and does not attach a presented handler.
+  MockLatencyDrawable *mock = [MockLatencyDrawable new];
+  mb_latency_presenting((id<CAMetalDrawable>)mock, -1, 1.0, 2.0, 3.0, 4.0);
+  mb_latency_presenting((id<CAMetalDrawable>)mock, lat_nfr, 1.0, 2.0, 3.0, 4.0);
+  mb_latency_presenting((id<CAMetalDrawable>)mock, LAT_MAX + 5, 1.0, 2.0, 3.0, 4.0);
+  CHECK(mock.handlerCalls == 0);
+
+  // Valid k records timestamps and attaches the presented handler.
+  mb_latency_presenting((id<CAMetalDrawable>)mock, f1, 10.0, 11.0, 12.0, 13.0);
+  CHECK(mock.handlerCalls == 1);
+  CHECK(lat_frames[f1].p0 == 10.0 && lat_frames[f1].p1 == 11.0 && lat_frames[f1].p2 == 12.0 && lat_frames[f1].p3 == 13.0);
+  CHECK(lat_frames[f1].presented > 0);
+  mock.presentedTime = 42.5;
+  if (mock.lastHandler) mock.lastHandler((id<MTLDrawable>)mock);
+  CHECK(lat_frames[f1].shown == 42.5);
+  CHECK(lat_frames[f1].told > 0);
+
+  // Restore all latency harness state so other tests are unaffected.
+  pthread_mutex_lock(&lat_mu);
+  lat_nfr = saved_nfr;
+  lat_nev = saved_nev;
+  lat_pending0 = saved_pending0;
+  lat_frame_start = saved_frame_start;
+  pthread_mutex_unlock(&lat_mu);
+  atomic_store_explicit(&lat_measuring, saved_measuring, memory_order_relaxed);
+  atomic_store_explicit(&lat_running, saved_running, memory_order_release);
 }
 
 // What mb_host_notice_show says on stdout for `title` and `body` (a bare executable: kept, shown by no center).
@@ -9619,6 +9727,7 @@ int main(int argc, char **argv) {
       test_promotion_frame_rate_range(v0);
       test_mac_low_power_effective_hz(v0);
       test_mac_latency_type_and_looked_at(v0);
+      test_mac_latency_atomics_and_bounds();
       test_notice_log_words();
       test_reveal_log_path();
       test_mac_app_info();
