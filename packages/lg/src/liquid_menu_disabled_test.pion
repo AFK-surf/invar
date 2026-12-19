@@ -1,0 +1,322 @@
+// `disabled` on `liquid_menu_button_node` / `liquid_menu_node` / `liquid_select_node`: a disabled trigger is dimmed,
+// takes no press, focus or key, keeps one node across changes, and closes the menu it had open.
+
+import "signals"
+import "ui"
+import "view"
+
+let md_item : String = "Rename item"
+
+fn md_reset() -> Unit {
+  ui::set_glass_solid(None)
+  ui::set_reduced_motion(None)
+  set_dark(None)
+}
+
+fn md_entries(picked : signals::Signal[Int]) -> () -> Array[LiquidMenuEntry] {
+  fn() {
+    [
+      LiquidMenuEntry::item(label=md_item, on_select=fn() { picked.update(fn(n) { n + 1 }) }),
+      LiquidMenuEntry::item(label="Duplicate item", on_select=fn() { () }),
+    ]
+  }
+}
+
+fn md_drawn(t : ui::Tester, node : view::View) -> view::Drawn {
+  for d in t.drawn() {
+    if d.id == node.id() {
+      return d
+    }
+  }
+  debug_assert(false, "trigger not drawn")
+  t.drawn()[0]
+}
+
+fn md_tap_node(t : ui::Tester, node : view::View) -> Unit {
+  let d = md_drawn(t, node)
+  t.tap(d.x + d.w / 2.0, d.y + d.h / 2.0)
+}
+
+fn md_settle(t : ui::Tester) -> Unit {
+  t.frame(ms=200.0)
+  t.frame(ms=ovl_morph_leave_ms + 200.0)
+  t.frame(ms=200.0)
+}
+
+fn md_menu_shown(t : ui::Tester) -> Bool {
+  t.find(md_item) is Some(_)
+}
+
+fn md_focused_on(t : ui::Tester, label : String) -> Bool {
+  match t.focused() {
+    Some(s) => s.label == label
+    None => false
+  }
+}
+
+// (mode 0: glass; 1: glass with a chevron, the morphing choice; 2: flat; 3: flat ghost)
+fn md_button(
+  root : view::View,
+  mode : Int,
+  open : signals::Signal[Bool],
+  calls : Array[Bool],
+  disabled : signals::Signal[Bool],
+  picked : signals::Signal[Int],
+) -> view::View {
+  liquid_menu_button_node(
+    root,
+    root,
+    fn() { open.get() },
+    fn(v : Bool) {
+      calls.push(v)
+      open.set(v)
+    },
+    fn() { "Actions" },
+    md_entries(picked),
+    flat=mode >= 2,
+    ghost=mode == 3,
+    chevron=mode == 1,
+    disabled=fn() { disabled.get() },
+  )
+}
+
+test "liquid_menu_button_node disabled dims every look and keeps the Apple UI audit" {
+  for mode in [0, 1, 2, 3] {
+    for dark in [false, true] {
+      for active in [false, true] {
+        let tag = "menu_button_disabled mode=\{mode} dark=\{dark} active=\{active}"
+        let open = signals::signal(false)
+        let disabled = signals::signal(true)
+        let picked = signals::signal(0)
+        let calls : Array[Bool] = []
+        let ts : Array[view::View] = []
+        let t = lg_case(
+          fn(p : view::View) -> Unit {
+            let b = liquid_menu_button_node(
+              p,
+              p,
+              fn() { open.get() },
+              fn(v : Bool) {
+                calls.push(v)
+                open.set(v)
+              },
+              fn() { "Actions" },
+              md_entries(picked),
+              flat=mode >= 2,
+              ghost=mode == 3,
+              chevron=mode == 1,
+              active=fn() { active },
+              disabled=fn() { disabled.get() },
+            )
+            ts.push(b)
+          },
+          dark=dark,
+          w=480.0,
+          h=360.0,
+        )
+        md_settle(t)
+        let trig = ts[0]
+        let id0 = trig.id()
+        debug_assert((md_drawn(t, trig).alpha - ovl_disabled_alpha).abs() < 0.001, "\{tag}: disabled alpha")
+        debug_assert(md_drawn(t, trig).ring.0 == 0.0, "\{tag}: no focus ring while disabled")
+        assert_apple_ui(t, label="\{tag} disabled")
+        // (pressed and hovered while disabled: no scale, no wash)
+        let before = md_drawn(t, trig)
+        let d = before
+        t.press_at(d.x + d.w / 2.0, d.y + d.h / 2.0)
+        t.frame(ms=200.0)
+        let held = md_drawn(t, trig)
+        debug_assert(held.w == before.w && held.h == before.h && held.ground == before.ground, "\{tag}: no press feedback")
+        t.release(d.x + d.w / 2.0, d.y + d.h / 2.0)
+        t.frame(ms=200.0)
+        debug_assert(calls.length() == 0 && !md_menu_shown(t), "\{tag}: a press while disabled opens nothing")
+        disabled.set(false)
+        md_settle(t)
+        debug_assert(trig.id() == id0, "\{tag}: one trigger node")
+        debug_assert((md_drawn(t, trig).alpha - 1.0).abs() < 0.001, "\{tag}: enabled alpha")
+        assert_apple_ui(t, label="\{tag} enabled")
+        t.dispose()
+        md_reset()
+      }
+    }
+  }
+}
+
+test "a disabled liquid_menu_button_node takes no tap, focus or key and keeps one node" {
+  for mode in [0, 1, 2, 3] {
+    let tag = "menu_button_input mode=\{mode}"
+    let open = signals::signal(false)
+    let disabled = signals::signal(true)
+    let picked = signals::signal(0)
+    let calls : Array[Bool] = []
+    let ts : Array[view::View] = []
+    let t = lg_case(
+      fn(p : view::View) -> Unit { ts.push(md_button(p, mode, open, calls, disabled, picked)) },
+      w=480.0,
+      h=360.0,
+    )
+    md_settle(t)
+    let trig = ts[0]
+    let id0 = trig.id()
+    for round in [0, 1] {
+      // (disabled: a tap, Tab, Enter and Space do nothing)
+      md_tap_node(t, trig)
+      md_settle(t)
+      t.tab()
+      t.frame(ms=200.0)
+      debug_assert(!md_focused_on(t, "Actions"), "\{tag} r\{round}: no focus while disabled")
+      t.press("Enter")
+      t.press("Space")
+      md_settle(t)
+      debug_assert(calls.length() == 0 && !open.get() && !md_menu_shown(t), "\{tag} r\{round}: disabled opens nothing (\{calls.length()})")
+      // (enabled again: the same node, a tap opens, Escape closes)
+      disabled.set(false)
+      md_settle(t)
+      debug_assert(trig.id() == id0, "\{tag} r\{round}: same trigger node")
+      md_tap_node(t, trig)
+      md_settle(t)
+      debug_assert(open.get() && md_menu_shown(t), "\{tag} r\{round}: tap opens")
+      t.press("Escape")
+      md_settle(t)
+      debug_assert(!open.get() && !md_menu_shown(t), "\{tag} r\{round}: Escape closes")
+      // (the keyboard: focused, Enter opens; Space opens again)
+      if !md_focused_on(t, "Actions") {
+        t.tab()
+        t.frame(ms=200.0)
+      }
+      debug_assert(md_focused_on(t, "Actions"), "\{tag} r\{round}: focusable once enabled")
+      t.press("Enter")
+      md_settle(t)
+      debug_assert(open.get() && md_menu_shown(t), "\{tag} r\{round}: Enter opens")
+      t.press("Escape")
+      md_settle(t)
+      if !md_focused_on(t, "Actions") {
+        t.tab()
+        t.frame(ms=200.0)
+      }
+      t.press("Space")
+      md_settle(t)
+      debug_assert(open.get() && md_menu_shown(t), "\{tag} r\{round}: Space opens")
+      t.press("Escape")
+      md_settle(t)
+      debug_assert(!open.get(), "\{tag} r\{round}: closed")
+      // (disabled again: blocked at once)
+      calls.clear()
+      disabled.set(true)
+      md_settle(t)
+      debug_assert(trig.id() == id0, "\{tag} r\{round}: same node after disabling")
+    }
+    t.dispose()
+    md_reset()
+  }
+}
+
+test "disabling an open liquid_menu_button_node closes its menu" {
+  for mode in [0, 1, 2, 3] {
+    let tag = "menu_button_close mode=\{mode}"
+    let open = signals::signal(false)
+    let disabled = signals::signal(false)
+    let picked = signals::signal(0)
+    let calls : Array[Bool] = []
+    let ts : Array[view::View] = []
+    let t = lg_case(
+      fn(p : view::View) -> Unit { ts.push(md_button(p, mode, open, calls, disabled, picked)) },
+      w=480.0,
+      h=360.0,
+    )
+    md_settle(t)
+    let trig = ts[0]
+    md_tap_node(t, trig)
+    md_settle(t)
+    debug_assert(open.get() && md_menu_shown(t), "\{tag}: opened")
+    calls.clear()
+    disabled.set(true)
+    t.frame(ms=16.0)
+    debug_assert(calls.length() == 1 && !calls[0], "\{tag}: set_open(false) told once (\{calls.length()})")
+    md_settle(t)
+    debug_assert(!open.get() && !md_menu_shown(t), "\{tag}: menu gone after leaving")
+    disabled.set(false)
+    md_settle(t)
+    md_tap_node(t, trig)
+    md_settle(t)
+    debug_assert(open.get() && md_menu_shown(t), "\{tag}: opens again")
+    t.tap_text(md_item)
+    md_settle(t)
+    debug_assert(picked.get() == 1 && !open.get(), "\{tag}: item chosen")
+    t.dispose()
+    md_reset()
+  }
+}
+
+test "a disabled liquid_menu_button_node never shows a menu its open says" {
+  for mode in [0, 1, 2, 3] {
+    let tag = "menu_button_forced mode=\{mode}"
+    let open = signals::signal(true)
+    let disabled = signals::signal(true)
+    let picked = signals::signal(0)
+    let calls : Array[Bool] = []
+    let t = lg_case(
+      fn(p : view::View) -> Unit { md_button(p, mode, open, calls, disabled, picked) |> ignore },
+      w=480.0,
+      h=360.0,
+    )
+    t.frame(ms=0.0)
+    debug_assert(!md_menu_shown(t), "\{tag}: mounted open and disabled shows nothing")
+    md_settle(t)
+    debug_assert(!open.get() && !md_menu_shown(t), "\{tag}: open told false on mount")
+    open.set(true)
+    t.frame(ms=0.0)
+    debug_assert(!md_menu_shown(t), "\{tag}: open while disabled shows nothing")
+    md_settle(t)
+    debug_assert(!open.get() && !md_menu_shown(t), "\{tag}: open collapsed to false")
+    t.dispose()
+    md_reset()
+  }
+}
+
+test "disabling an open liquid_select_node closes its list" {
+  let sel = signals::signal(0)
+  let disabled = signals::signal(false)
+  let ts : Array[view::View] = []
+  let t = lg_case(
+    fn(p : view::View) -> Unit {
+      ts.push(
+        liquid_select_node(
+          p,
+          p,
+          fn() { [LiquidSelectOption::new(label="Apple"), LiquidSelectOption::new(label="Banana")] },
+          fn() { sel.get() },
+          fn(i) { sel.set(i) },
+          label=fn() { "Fruit" },
+          disabled=fn() { disabled.get() },
+        ),
+      )
+    },
+    w=480.0,
+    h=360.0,
+  )
+  md_settle(t)
+  let trig = ts[0]
+  let id0 = trig.id()
+  md_tap_node(t, trig)
+  md_settle(t)
+  debug_assert(t.find("Banana") is Some(_), "select opened")
+  disabled.set(true)
+  md_settle(t)
+  debug_assert(t.find("Banana") is None, "select list gone once disabled")
+  md_tap_node(t, trig)
+  md_settle(t)
+  debug_assert(t.find("Banana") is None, "a disabled select opens nothing")
+  assert_apple_ui(t, label="select disabled")
+  disabled.set(false)
+  md_settle(t)
+  debug_assert(trig.id() == id0, "one select trigger node")
+  md_tap_node(t, trig)
+  md_settle(t)
+  debug_assert(t.find("Banana") is Some(_), "select opens again")
+  t.tap_text("Banana")
+  md_settle(t)
+  debug_assert(sel.get() == 1 && t.find("Banana") is Some(_), "picked Banana")
+  t.dispose()
+  md_reset()
+}
