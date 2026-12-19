@@ -8,6 +8,7 @@
 // one or more Invar surfaces inside host-provided NSView containers (wid >= 1; slot 0 is a
 // virtual sentinel so closing the first surface never disrupts remaining surfaces).
 typedef void (*mb_unhandled_key_fn)(int32_t wid, int32_t keycode, int32_t mods);
+typedef int32_t (*mb_unhandled_key_handler_fn)(int32_t wid, int32_t keycode, int32_t mods, void *context);
 void mb_embed_start(mb_frame_fn frame, mb_pointer_fn pointer, mb_wheel_fn wheel, mb_key_fn key, mb_text_fn text);
 // mb_embed_attach_ex(parent, clear_bg, 0).
 int32_t mb_embed_attach(void *parent_nsview, int32_t clear_bg);
@@ -24,6 +25,7 @@ void mb_embed_detach(int32_t wid);
 void *mb_embed_view(int32_t wid);
 void *mb_embed_container(int32_t wid);
 void mb_embed_set_unhandled_key(mb_unhandled_key_fn fn);
+void mb_embed_set_unhandled_key_handler(mb_unhandled_key_handler_fn fn, void *context);
 // A receipt of an embedded surface's next frame presented (mb_embed_attach's view), for a host that keeps something of
 // its own over the surface until the surface's content is presented (a placeholder, a native control): asked once that
 // content is there, never each frame. mb_embed_request_presented(wid) returns a ticket (nonzero, unique in the process;

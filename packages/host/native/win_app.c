@@ -46,6 +46,7 @@
 #include "win_closing.h"
 #include "late_event.h"
 #include "non_mod_keys.h"
+#include "win_embed_key.h"
 #include "win_system_tip.h"
 #include "win_quit.h"
 #include "role_size.h"
@@ -485,6 +486,8 @@ static int win_making = -1;
 static int render_ready;
 static int embed_mode;
 static HWND embed_msg_hwnd;
+static mb_unhandled_key_handler_fn embed_unhandled_key_handler_cb;
+static void *embed_unhandled_key_handler_ctx;
 // What is posted to the app (a wake, a call, a word from outside: from any thread) before its first window is made (as
 // mb_host_run makes it, after the app's first tree; or the embedded run's message window): held in order and posted to
 // the window as it is made (pre_hand_on), ahead of all posted after. A wake, a state to tell, a pick read, the network
@@ -1996,7 +1999,8 @@ static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
     }
     frame_before_key();
   }
-  if (!win_key_event_is_modifier(h, wp, lp)) {
+  int is_mod = win_key_event_is_modifier(h, wp, lp);
+  if (!is_mod) {
     mb_non_mod_keys_down(&ws->phys_non_mod_keys, mb_win_phys_key((uint16_t)wp, (uint32_t)lp));
     (void)mb_non_mod_seq_bump(&win_non_mod_key_down_seq);
   }
@@ -2004,6 +2008,12 @@ static int win_dispatch_vk_down(HWND h, WPARAM wp, LPARAM lp, int is_sys) {
     outside_cb(MB_OUTSIDE_SPACE, 0, 1);
   if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU) mb_cb.key(win_active, 0, mods_now());
   if (!is_sys) {
+    if (embed_mode && embed_unhandled_key_handler_cb) {
+      int unhandled_res = mb_win_embed_try_unhandled_key(
+          embed_mode, embed_unhandled_key_handler_cb, embed_unhandled_key_handler_ctx,
+          win_active, is_mod, ws->ime_active, (uint32_t)wp, mods_now());
+      if (unhandled_res >= 0) return unhandled_res;
+    }
     key_down(wp);
     return 1;
   }
@@ -3964,6 +3974,11 @@ void mb_embed_tick(void) {
 static mb_embed_presented_fn presented_fn;
 static uint64_t presented_seq;
 
+
+MB_EMBED_RECEIPT_API void mb_embed_set_unhandled_key_handler(mb_unhandled_key_handler_fn fn, void *context) {
+  embed_unhandled_key_handler_cb = fn;
+  embed_unhandled_key_handler_ctx = fn ? context : NULL;
+}
 
 MB_EMBED_RECEIPT_API void mb_embed_set_presented_callback(mb_embed_presented_fn fn) { presented_fn = fn; }
 

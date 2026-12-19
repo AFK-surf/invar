@@ -1326,6 +1326,9 @@ void *iv_remote_view(int id) {
 void iv_remote_set_unhandled_key(int id, iv_mac_unhandled_key_fn callback) {
   iv_mac_set_unhandled_key(iv_remote_view(id), id, callback);
 }
+void iv_remote_set_unhandled_key_handler(int id, iv_mac_unhandled_key_handler_fn callback, void *context) {
+  iv_mac_set_unhandled_key_handler(iv_remote_view(id), id, callback, context);
+}
 
 void iv_remote_flags(int id, int bits) { iv_mac_flags(iv_remote_view(id), bits); }
 

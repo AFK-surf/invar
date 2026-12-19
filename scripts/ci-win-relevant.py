@@ -88,6 +88,7 @@ SHADERS_EXCLUDED = (
     "packages/host/native/win_closing.h",
     "packages/host/native/win_cookie_buf.h",
     "packages/host/native/win_device.h",
+    "packages/host/native/win_embed_key.h",
     "packages/host/native/win_fg_take.h",
     "packages/host/native/win_files.h",
     "packages/host/native/win_handover.h",
