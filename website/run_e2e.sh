@@ -50,11 +50,17 @@ step "fmt"
 #     on `lg_web`: `app_build` (reuses view+ui+lg wasm32 CAS entries populated by lg_web, avoiding duplicate 4-core builds)
 #                  and `slider_hand` (lg::Slider touch/mouse E2E in Studio, in parallel with `app_build`)
 #     on `app_build,site_bundler,lg_web`: `bundle_page` (dist bundle + check_page.mjs)
-#     on `bundle_page`: `site_b`, `site_a` (2 warm browsers sharing two slots with `slider_hand`, avoiding 2 extra cold Chromium/SwiftShader/WASM starts)
+#     on `bundle_page`: `site_a`, `site_b` (each reuses its browser for several checks)
 # - Off-critical-path unit tests & static audits (nice -n 5, two at a time on a four-core runner):
 #     `test_site`, `test_app`, `test_phone`, `audit_web` (single consolidated reactive audit for website/app + website/phone_demo)
 # (pionc's CAS takes writers at once: CI's jobs share one already; the whole repository's audit runs in linux-x86_64.)
-together --pool browser=2 --pool background=2 \
+# On small Linux runners each SwiftShader browser can saturate the available CPUs.
+# Keep the slider alongside app_build, then run the two page checks in declaration order.
+browser_slots=2
+if [ "$(uname -s)" = Linux ] && command -v nproc >/dev/null && [ "$(nproc)" -le 4 ]; then
+  browser_slots=1
+fi
+together --pool browser="$browser_slots" --pool background=2 \
   app_build@lg_web sh -c 'PIONC="$1" python3 scripts/invar web build --pkg website/app --out "$2/app" --json > "$2/app_build.json" || { [ ! -s "$2/app_build.json" ] || { echo "== app_build.json" >&2; cat "$2/app_build.json" >&2; }; exit 1; }' sh "$PIONC" "$TMPD" :: \
   site_bundler "$PIONC" build website -o "$TMPD/invar_site" :: \
   lg_web sh -c '
@@ -105,8 +111,8 @@ together --pool browser=2 --pool background=2 \
     (cd "$TMPD" && "$TMPD/invar_site" "$TMPD/dist" --app-dir "$TMPD/app" --studio-dir "$TMPD/lg_web" --pion-url https://pion.run --src "$ROOT_DIR/website") >/dev/null
     node website/check_page.mjs "$TMPD/dist" website
   ' sh "$TMPD" "$ROOT_DIR" :: \
-  browser/site_b@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" b :: \
   browser/site_a@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" a :: \
+  browser/site_b@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" b :: \
   background/test_site nice -n 5 "$PIONC" test website :: \
   background/test_app nice -n 5 "$PIONC" test website/app :: \
   background/test_phone nice -n 5 "$PIONC" test website/phone_demo :: \

@@ -6366,6 +6366,14 @@ def _reject_symlink_dst(path, label="output file"):
     return True, ""
 
 
+def _web_report_discarded():
+    # A pipe, redirected file or captured stream still needs the full size report.
+    try:
+        return os.name == "posix" and os.path.samefile(sys.stdout.fileno(), os.devnull)
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
 def _web_build_impl(
     pkg_dir,
     out_dir,
@@ -6379,6 +6387,7 @@ def _web_build_impl(
     js_minify_skip_reason=None,
     boot_cfg=None,
     precompress=False,
+    report_sizes=True,
 ):
     pkg_name = _pkg_name_from_toml(pkg_dir)
     ok_pkg, err_pkg = _validate_web_pkg_name(pkg_name)
@@ -6629,8 +6638,10 @@ def _web_build_impl(
     # Verify WASM imports
     imp_res = verify_wasm_imports(wasm_file)
     raw_bytes = os.path.getsize(wasm_file)
-    with open(wasm_file, "rb") as f:
-        raw_data = f.read()
+    raw_data = None
+    if precompress or report_sizes:
+        with open(wasm_file, "rb") as f:
+            raw_data = f.read()
 
     brotli_bytes = None
     brotli_skipped = None
@@ -6686,7 +6697,9 @@ def _web_build_impl(
                     pass
 
     precompress_files = []
-    if brotli_bin:
+    if raw_data is None:
+        gzip_bytes = None
+    elif brotli_bin:
         def _run_wasm_brotli():
             if precompress:
                 return _write_brotli(wasm_file, wasm_file + ".br")
@@ -6844,6 +6857,7 @@ def cmd_web(args):
             js_minify_skip_reason=js_skip_reason,
             boot_cfg=boot_cfg,
             precompress=opt_precompress,
+            report_sizes=not _web_report_discarded(),
         )
         if res.get("ok") and out_wasm and os.path.isfile(res["wasm_file"]):
             forbidden_post = _web_managed_non_wasm_paths(pkg_dir, out_dir, pkg_name, extra_rels=extra_managed_rels, precompress=opt_precompress)
