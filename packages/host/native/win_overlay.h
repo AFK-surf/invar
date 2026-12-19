@@ -9,8 +9,14 @@
 #endif
 
 // Framework-owned fullscreen overlay window contract on Windows:
-// - WS_POPUP with TOOLWINDOW | NOREDIRECTIONBITMAP | LAYERED | TRANSPARENT | NOACTIVATE
+// - Final style: WS_POPUP with TOOLWINDOW | NOREDIRECTIONBITMAP | LAYERED | TRANSPARENT | NOACTIVATE
 //   (no taskbar button, no Alt-Tab entry, click-through, non-activating, DComp transparent).
+// - Creation sequence: create hidden WITHOUT WS_EX_LAYERED | WS_EX_TRANSPARENT (`mb_win_overlay_create_ex_style`),
+//   apply `WDA_EXCLUDEFROMCAPTURE`, then add `WS_EX_LAYERED | WS_EX_TRANSPARENT` + `SWP_FRAMECHANGED` and verify
+//   `GetWindowDisplayAffinity` still reports `WDA_EXCLUDEFROMCAPTURE`. Windows 10-family builds refuse
+//   `SetWindowDisplayAffinity` (error 8) on layered windows that have never had `SetLayeredWindowAttributes` /
+//   `UpdateLayeredWindow` called on them (measured on build 20348 by `examples/embed_host/host_win.c` Gate 18);
+//   setting exclusion before adding the click-through bits keeps the exact same final window state.
 // - Rectangle taken directly from MonitorFromWindow(coverOf)'s rcMonitor in physical pixels
 //   (never converted through logical points or window 0's DPI).
 // - WDA_EXCLUDEFROMCAPTURE requires Windows 10 2004 (build 19041) or newer.
@@ -19,8 +25,15 @@ static inline DWORD mb_win_overlay_style(void) {
   return WS_POPUP;
 }
 
+// Final extended style contract (all 5 bits).
 static inline DWORD mb_win_overlay_ex_style(void) {
   return WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+}
+
+// Initial extended style for CreateWindowExW: omits WS_EX_LAYERED | WS_EX_TRANSPARENT so
+// SetWindowDisplayAffinity succeeds before click-through bits are added.
+static inline DWORD mb_win_overlay_create_ex_style(void) {
+  return mb_win_overlay_ex_style() & ~(DWORD)(WS_EX_LAYERED | WS_EX_TRANSPARENT);
 }
 
 static inline int mb_win_overlay_build_supported(uint32_t major, uint32_t build) {
@@ -59,6 +72,61 @@ static inline int mb_win_overlay_resolve_target(HWND cover_h, HWND below_h, int 
 static inline int mb_win_overlay_apply_exclude_from_capture(HWND overlay_h) {
   if (!overlay_h || !IsWindow(overlay_h)) return 0;
   return SetWindowDisplayAffinity(overlay_h, WDA_EXCLUDEFROMCAPTURE) ? 1 : 0;
+}
+
+// Applies capture exclusion (`WDA_EXCLUDEFROMCAPTURE`) first, then adds `WS_EX_LAYERED | WS_EX_TRANSPARENT`
+// + `SWP_FRAMECHANGED`, then verifies `GetWindowDisplayAffinity` still reads back `WDA_EXCLUDEFROMCAPTURE`.
+// Shared across `win_app.c:win_open_overlay`, `mb_win_overlay_exclusion_probe`, and `win_overlay_test.c`.
+static inline int mb_win_overlay_exclude_then_click_through(HWND overlay_h, DWORD *out_err, const char **out_step) {
+  if (out_err) *out_err = 0;
+  if (out_step) *out_step = NULL;
+  if (!overlay_h || !IsWindow(overlay_h)) {
+    if (out_step) *out_step = "IsWindow";
+    return 0;
+  }
+  if (!SetWindowDisplayAffinity(overlay_h, WDA_EXCLUDEFROMCAPTURE)) {
+    if (out_err) *out_err = GetLastError();
+    if (out_step) *out_step = "SetWindowDisplayAffinity";
+    return 0;
+  }
+  const LONG_PTR click_bits = (LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+  LONG_PTR cur = GetWindowLongPtrW(overlay_h, GWL_EXSTYLE);
+  SetLastError(0);
+  SetWindowLongPtrW(overlay_h, GWL_EXSTYLE, cur | click_bits);
+  DWORD swl_err = GetLastError();
+  LONG_PTR after = GetWindowLongPtrW(overlay_h, GWL_EXSTYLE);
+  if ((after & click_bits) != click_bits) {
+    if (out_err) *out_err = swl_err;
+    if (out_step) *out_step = "SetWindowLongPtrW";
+    return 0;
+  }
+  SetWindowPos(overlay_h, NULL, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  DWORD aff = 0;
+  if (!GetWindowDisplayAffinity(overlay_h, &aff) || aff != WDA_EXCLUDEFROMCAPTURE) {
+    if (out_err) *out_err = GetLastError();
+    if (out_step) *out_step = "GetWindowDisplayAffinity";
+    return 0;
+  }
+  return 1;
+}
+
+// One-shot runtime probe verifying whether this Windows build supports the exact overlay
+// create -> exclude -> add-click-through sequence. Returns 1 if accepted, 0 if refused.
+static inline int mb_win_overlay_exclusion_probe(const wchar_t *cls, HINSTANCE inst, DWORD *out_err) {
+  if (out_err) *out_err = 0;
+  if (!cls || !*cls) return 0;
+  HWND h = CreateWindowExW(mb_win_overlay_create_ex_style(), cls, L"", mb_win_overlay_style(), 0, 0, 1, 1, NULL, NULL,
+                           inst, NULL);
+  if (!h) {
+    if (out_err) *out_err = GetLastError();
+    return 0;
+  }
+  DWORD err = 0;
+  int ok = mb_win_overlay_exclude_then_click_through(h, &err, NULL);
+  DestroyWindow(h);
+  if (out_err) *out_err = err;
+  return ok;
 }
 
 // Orders `overlay_h` either at topmost (when `below_root == NULL`) or directly below `below_root`

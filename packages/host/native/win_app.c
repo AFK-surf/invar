@@ -5261,6 +5261,20 @@ static int win_os_supports_exclude_from_capture(void) {
   return cached;
 }
 
+static int win_overlay_exclusion_supported(void) {
+  static int cached = -1;
+  if (cached >= 0) return cached;
+  if (!*win_class) return 0;
+  DWORD err = 0;
+  int ok = mb_win_overlay_exclusion_probe(win_class, GetModuleHandleW(NULL), &err);
+  cached = ok ? 1 : 0;
+  if (!ok) {
+    fprintf(stderr, "window: overlays unavailable: SetWindowDisplayAffinity refused an overlay window (error %lu)\n",
+            (unsigned long)err);
+  }
+  return cached;
+}
+
 static HWND win_slot_real_hwnd(int slot_id) {
   if (slot_id < 0 || slot_id >= MB_WINS) return NULL;
   WinSlot *s = &win_slots[slot_id];
@@ -5270,40 +5284,76 @@ static HWND win_slot_real_hwnd(int slot_id) {
 }
 
 static int win_open_overlay(int wid, const jv *spec) {
-  if (embed_mode || looked_at_run() || !win_os_supports_exclude_from_capture()) return 0;
+  if (embed_mode) {
+    fprintf(stderr, "window: overlay not opened: embedded host\n");
+    return 0;
+  }
+  if (looked_at_run()) {
+    fprintf(stderr, "window: overlay not opened: driven run\n");
+    return 0;
+  }
+  if (!win_os_supports_exclude_from_capture()) {
+    fprintf(stderr, "window: overlay not opened: needs Windows 10 2004\n");
+    return 0;
+  }
+  if (!win_overlay_exclusion_supported()) {
+    fprintf(stderr, "window: overlay not opened: overlay capture exclusion unsupported on this OS build\n");
+    return 0;
+  }
   const jv *cover_v = jget(spec, "coverOf");
-  if (!cover_v || cover_v->kind != 'n') return 0;
+  if (!cover_v || cover_v->kind != 'n') {
+    fprintf(stderr, "window: overlay not opened: no coverOf\n");
+    return 0;
+  }
   int cover_wid = (int)jnum(spec, "coverOf", -1.0);
   HWND cover_h = win_slot_real_hwnd(cover_wid);
-  if (!cover_h) return 0;
+  if (!cover_h) {
+    fprintf(stderr, "window: overlay not opened: window %d not found\n", cover_wid);
+    return 0;
+  }
   const jv *below_v = jget(spec, "below");
   int has_below = 0;
   HWND below_h = NULL;
   if (below_v) {
-    if (below_v->kind != 'n') return 0;
+    if (below_v->kind != 'n') {
+      fprintf(stderr, "window: overlay not opened: below is not a number\n");
+      return 0;
+    }
     has_below = 1;
     int below_wid = (int)jnum(spec, "below", -1.0);
     below_h = win_slot_real_hwnd(below_wid);
-    if (!below_h) return 0;
+    if (!below_h) {
+      fprintf(stderr, "window: overlay not opened: below window %d not found\n", below_wid);
+      return 0;
+    }
   }
   RECT rc;
   HWND below_root = NULL;
-  if (!mb_win_overlay_resolve_target(cover_h, below_h, has_below, &rc, &below_root)) return 0;
+  if (!mb_win_overlay_resolve_target(cover_h, below_h, has_below, &rc, &below_root)) {
+    fprintf(stderr, "window: overlay not opened: no monitor for the covered window\n");
+    return 0;
+  }
 
   WinSlot *w = &win_slots[wid];
   win_slot_fresh(w);
-  DWORD ex = mb_win_overlay_ex_style();
+  DWORD ex = mb_win_overlay_create_ex_style();
   DWORD st = mb_win_overlay_style();
   w->no_redir = 1;
   win_making = wid;
   HWND h = CreateWindowExW(ex, win_class, L"", st, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, NULL,
                            NULL, GetModuleHandleW(NULL), NULL);
+  DWORD create_err = h ? 0 : GetLastError();
   win_making = -1;
   if (!h) {
+    fprintf(stderr, "window: overlay not opened: CreateWindowEx failed (error %lu)\n", (unsigned long)create_err);
     win_slot_fresh(w);
     return 0;
   }
-  if (!mb_win_overlay_apply_exclude_from_capture(h)) {
+  DWORD step_err = 0;
+  const char *step_name = NULL;
+  if (!mb_win_overlay_exclude_then_click_through(h, &step_err, &step_name)) {
+    fprintf(stderr, "window: overlay not opened: %s failed (error %lu)\n",
+            step_name ? step_name : "exclude_then_click_through", (unsigned long)step_err);
     win_slot_fresh(w);
     DestroyWindow(h);
     return 0;
@@ -5319,12 +5369,15 @@ static int win_open_overlay(int wid, const jv *spec) {
   w->scale = GetDpiForWindow(h) / 96.0;
   ImmAssociateContextEx(h, NULL, 0);
   if (!mb_render_open(wid, h)) {
+    fprintf(stderr, "window: overlay not opened: no render surface (render_ready=%d)\n", render_ready);
     win_slot_fresh(w);
     DestroyWindow(h);
     return 0;
   }
   mb_render_set_clear(wid, 1);
   if (!mb_win_overlay_order(h, below_root)) {
+    DWORD order_err = GetLastError();
+    fprintf(stderr, "window: overlay not opened: ordering failed (error %lu)\n", (unsigned long)order_err);
     mb_render_forget(wid);
     win_slot_fresh(w);
     DestroyWindow(h);
@@ -5725,7 +5778,10 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       if (win_slots[wid].is_embedded_texture) return 1;
       return mb_render_composed(wid);
     case 19:
-      return (!embed_mode && !first_refused("window_overlay") && !looked_at_run() && win_os_supports_exclude_from_capture()) ? 1 : 0;
+      return (!embed_mode && !first_refused("window_overlay") && !looked_at_run() &&
+              win_os_supports_exclude_from_capture() && win_overlay_exclusion_supported())
+                 ? 1
+                 : 0;
     default: return 0;
   }
 }
@@ -5923,18 +5979,31 @@ int32_t mb_host_display_capture_stream_supported(void) {
 // -1 selects the pointer's monitor once (standalone only). In embedded mode, wid must be a live
 // embedded surface with a valid registered capture owner (`mb_embed_set_capture_owner`).
 int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
-  if (!mb_host_display_capture_stream_supported()) return 0;
-  if (wid < -1 || wid >= MB_WINS || layer <= 0 || fps <= 0 || dim < 0) return 0;
+  if (!mb_host_display_capture_stream_supported()) {
+    fprintf(stderr, "display capture: stream not started: unsupported\n");
+    return 0;
+  }
+  if (wid < -1 || wid >= MB_WINS || layer <= 0 || fps <= 0 || dim < 0) {
+    fprintf(stderr, "display capture: stream not started: bad arguments (wid=%d layer=%d fps=%d dim=%d)\n",
+            wid, layer, fps, dim);
+    return 0;
+  }
   int surface_wid = 0;
   HWND h = NULL;
   DWORD owner_tid = 0;
   HMONITOR mon = NULL;
   if (embed_mode) {
-    if (wid <= 0) return 0;
-    WinSlot *s = &win_slots[wid];
-    if (!mb_win_capture_embed_surface_ok(win_slot_live(s), s->closing, s->is_embedded_child, s->is_embedded_texture))
+    if (wid <= 0) {
+      fprintf(stderr, "display capture: stream not started: embedded mode requires positive wid (got %d)\n", wid);
       return 0;
+    }
+    WinSlot *s = &win_slots[wid];
+    if (!mb_win_capture_embed_surface_ok(win_slot_live(s), s->closing, s->is_embedded_child, s->is_embedded_texture)) {
+      fprintf(stderr, "display capture: stream not started: embedded surface %d is not eligible\n", wid);
+      return 0;
+    }
     if (!mb_win_capture_owner_still_valid(s->capture_owner, s->capture_owner_tid)) {
+      fprintf(stderr, "display capture: stream not started: embedded surface %d has no valid capture owner\n", wid);
       s->capture_owner = NULL;
       s->capture_owner_tid = 0;
       return 0;
@@ -5945,17 +6014,29 @@ int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t
     mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
   } else {
     int owner = wid < 0 ? win_active : wid;
-    if (owner < 0 || owner >= MB_WINS || (owner && !win_slot_open(owner))) return 0;
+    if (owner < 0 || owner >= MB_WINS || (owner && !win_slot_open(owner))) {
+      fprintf(stderr, "display capture: stream not started: window %d is not open\n", owner);
+      return 0;
+    }
     surface_wid = owner;
     h = win_slots[owner].h;
-    if (!h) return 0;
+    if (!h) {
+      fprintf(stderr, "display capture: stream not started: window %d has no HWND\n", owner);
+      return 0;
+    }
     mon = wid < 0 ? win_monitor_at_cursor() : MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
   }
-  if (!mon) return 0;
+  if (!mon) {
+    fprintf(stderr, "display capture: stream not started: no monitor for window %d\n", surface_wid);
+    return 0;
+  }
   win_capture_init();
   for (int i = 0; i < MB_CAPTURE_MAX_INFLIGHT; ++i) {
     mb_capture_slot *slot = &win_captures.slots[i];
-    if (slot->active && !slot->cancelled && slot->layer_id == layer) return 0;
+    if (slot->active && !slot->cancelled && slot->layer_id == layer) {
+      fprintf(stderr, "display capture: stream not started: layer %d already has an active capture\n", layer);
+      return 0;
+    }
   }
   return mb_capture_start_ex(surface_wid, h, owner_tid, mon, layer, fps, dim, mips);
 }

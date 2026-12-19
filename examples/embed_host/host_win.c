@@ -2253,6 +2253,96 @@ int main(int argc, const char **argv) {
              or_, og_, ob_, oa_, mr_, mg_, mb_, ma_);
     }
   }
+
+  // Gate 18: WDA_EXCLUDEFROMCAPTURE style matrix (asserts the 3 rows depended on by production code; prints all 9).
+  {
+#ifndef WS_EX_NOREDIRECTIONBITMAP
+#define WS_EX_NOREDIRECTIONBITMAP 0x00200000L
+#endif
+    typedef LONG(WINAPI *rtl_get_ver_fn)(OSVERSIONINFOW *);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    rtl_get_ver_fn rtl_ver = ntdll ? (rtl_get_ver_fn)GetProcAddress(ntdll, "RtlGetVersion") : NULL;
+    OSVERSIONINFOW vi;
+    ZeroMemory(&vi, sizeof vi);
+    vi.dwOSVersionInfoSize = (DWORD)sizeof vi;
+    if (rtl_ver && rtl_ver(&vi) == 0) {
+      printf("Gate 18 affinity: os=%lu.%lu build=%lu\n",
+             (unsigned long)vi.dwMajorVersion, (unsigned long)vi.dwMinorVersion, (unsigned long)vi.dwBuildNumber);
+    } else {
+      printf("Gate 18 affinity: os=unknown\n");
+    }
+    // Exact 5 bits from packages/host/native/win_overlay.h:mb_win_overlay_ex_style().
+    const DWORD kOverlayEx =
+        WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+    struct {
+      const char *name;
+      DWORD ex;
+      int do_lwa;
+      int do_show;
+      int do_add_layered_after;
+      int must_ok;
+    } rows[] = {
+      {"plain", 0, 0, 0, 0, 0},
+      {"layered", WS_EX_LAYERED, 0, 0, 0, 0},
+      // Production dependency: Gate 17 / embedded layered capture owner windows (win_display_capture_stream.cpp:mb_capture_start_ex).
+      {"layered+lwa", WS_EX_LAYERED, 1, 0, 0, 1},
+      {"layered+transparent+lwa", WS_EX_LAYERED | WS_EX_TRANSPARENT, 1, 0, 0, 0},
+      // Production dependency: overlay creation style (packages/host/native/win_overlay.h:mb_win_overlay_create_ex_style).
+      {"noredir", WS_EX_NOREDIRECTIONBITMAP, 0, 0, 0, 1},
+      {"overlay", kOverlayEx, 0, 0, 0, 0},
+      {"overlay+lwa", kOverlayEx, 1, 0, 0, 0},
+      {"overlay shown", kOverlayEx, 0, 1, 0, 0},
+      // Production dependency: overlay exclude-then-click-through sequence (packages/host/native/win_overlay.h:mb_win_overlay_exclude_then_click_through).
+      {"noredir then layered", WS_EX_NOREDIRECTIONBITMAP, 0, 0, 1, 1},
+    };
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+      HWND h = CreateWindowExW(rows[i].ex, wc.lpszClassName, L"Gate18", WS_POPUP, 0, 0, 64, 64,
+                               NULL, NULL, wc.hInstance, NULL);
+      if (!h) {
+        DWORD cerr = GetLastError();
+        printf("Gate 18 affinity: %s create_failed err=%lu\n", rows[i].name, (unsigned long)cerr);
+        if (rows[i].must_ok) {
+          fprintf(stderr, "FAIL: Gate 18 required row '%s' failed CreateWindowExW (err=%lu)\n",
+                  rows[i].name, (unsigned long)cerr);
+          return 1;
+        }
+        continue;
+      }
+      int lwa_ok = -1;
+      DWORD lwa_err = 0;
+      if (rows[i].do_lwa) {
+        lwa_ok = SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA) ? 1 : 0;
+        if (!lwa_ok) lwa_err = GetLastError();
+      }
+      if (rows[i].do_show) ShowWindow(h, SW_SHOWNOACTIVATE);
+      int ok = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) ? 1 : 0;
+      DWORD err = ok ? 0 : GetLastError();
+      int after_ok = 1;
+      if (rows[i].do_add_layered_after) {
+        SetLastError(0);
+        LONG_PTR prev_ex = SetWindowLongPtrW(h, GWL_EXSTYLE,
+                                             (LONG_PTR)(WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT));
+        DWORD swl_err = GetLastError();
+        DWORD aff_after = 0;
+        int gwa_ok = GetWindowDisplayAffinity(h, &aff_after) ? 1 : 0;
+        printf("Gate 18 affinity: %s ok=%d err=%lu swl_prev=0x%llx swl_err=%lu after_gwa_ok=%d after_aff=0x%lx\n",
+               rows[i].name, ok, (unsigned long)err, (unsigned long long)(uintptr_t)prev_ex,
+               (unsigned long)swl_err, gwa_ok, (unsigned long)aff_after);
+        if (!gwa_ok || aff_after != WDA_EXCLUDEFROMCAPTURE) after_ok = 0;
+      } else if (rows[i].do_lwa) {
+        printf("Gate 18 affinity: %s ok=%d err=%lu lwa_ok=%d lwa_err=%lu\n",
+               rows[i].name, ok, (unsigned long)err, lwa_ok, (unsigned long)lwa_err);
+      } else {
+        printf("Gate 18 affinity: %s ok=%d err=%lu\n", rows[i].name, ok, (unsigned long)err);
+      }
+      DestroyWindow(h);
+      if (rows[i].must_ok && (!ok || !after_ok)) {
+        fprintf(stderr, "FAIL: Gate 18 required row '%s' failed (ok=%d after_ok=%d err=%lu)\n",
+                rows[i].name, ok, after_ok, (unsigned long)err);
+        return 1;
+      }
+    }
+  }
   DestroyWindow(winA);
   DestroyWindow(winB);
   pump_ms(60);

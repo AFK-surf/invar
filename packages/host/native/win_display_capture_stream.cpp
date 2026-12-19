@@ -413,7 +413,15 @@ extern "C" int32_t mb_capture_start_ex(int32_t surface_wid, HWND owner, DWORD ow
     // The affinity query can fail for a non-layered window. Setting the
     // exclusion on our own top-level window must still succeed.
     GetWindowDisplayAffinity(owner, &previous);
-    if (previous != WDA_EXCLUDEFROMCAPTURE && !SetWindowDisplayAffinity(owner, WDA_EXCLUDEFROMCAPTURE)) return 0;
+    if (previous != WDA_EXCLUDEFROMCAPTURE && !SetWindowDisplayAffinity(owner, WDA_EXCLUDEFROMCAPTURE)) {
+      DWORD err = GetLastError();
+      const int is_layered = (GetWindowLongPtrW(owner, GWL_EXSTYLE) & WS_EX_LAYERED) != 0;
+      fprintf(stderr,
+              "display capture: stream not started: SetWindowDisplayAffinity failed on the owner window (error %lu)%s\n",
+              (unsigned long)err,
+              is_layered ? " (the owner is a layered window: on Windows 10 builds call SetLayeredWindowAttributes on it before starting the stream)" : "");
+      return 0;
+    }
     for (auto &other : streams) if (other.handle && other.owner == owner) previous = other.previous_affinity;
     s = {next_id(), layer, fps, dim, mips, surface_wid, owner, owner_tid, monitor, previous, {}};
     if (!s.handle || !launch(s)) {

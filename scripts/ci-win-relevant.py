@@ -17,6 +17,7 @@ except ImportError:  # pragma: no cover - Python < 3.11 fallback
 WORKFLOW = ".github/workflows/win-shaders.yml"
 EMBED_ROOTS = (
     "examples/embed_host/guest",
+    "examples/backdrop_probe",
     "packages/updater_cli",
 )
 # Exact transitive `[dependencies]` closure of EMBED_ROOTS under `packages/`.
@@ -164,7 +165,7 @@ INPUTS = {
         "packages/film/tests/win_*",
     ),
     # The guest links hostapi's wake bridge as well as the Windows host, and the
-    # smoke job builds only examples/embed_host/guest and packages/updater_cli.
+    # smoke job builds examples/embed_host/guest, examples/backdrop_probe, and packages/updater_cli.
     # Keep all package manifests in scope so any dependency graph edit triggers
     # win-embed-smoke, while limiting `.pion` inputs to the exact transitive
     # `[dependencies]` closure (excluding test files and nested sub-packages).
@@ -174,6 +175,7 @@ INPUTS = {
         "packages/**/pion.toml",
         "packages/hostapi/native/**",
         "examples/embed_host/**",
+        "examples/backdrop_probe/**",
         "scripts/ci-prune-caches.sh",
         "scripts/ci-trim-cas.py",
     ) + tuple(f"{pkg}/*.pion" for pkg in EMBED_PION_PACKAGES),
@@ -366,7 +368,8 @@ CASES = {
         "packages/ui/src/a11y.pion", "packages/ui/src/app.pion",
         "packages/updater_cli/src/main.pion", "packages/hostapi/src/host.pion",
         "packages/hostapi/native/wake_bridge.c", "examples/embed_host/guest/pion.toml",
-        "examples/embed_host/guest/src/main.pion", "scripts/ci-prune-caches.sh",
+        "examples/embed_host/guest/src/main.pion", "examples/backdrop_probe/pion.toml",
+        "examples/backdrop_probe/src/main.pion", "scripts/ci-prune-caches.sh",
         "scripts/ci-trim-cas.py",
     ),
     (): (
@@ -470,6 +473,16 @@ def self_test():
                 errors.append(f"shaders target transitively includes excluded file: {dep}")
 
     workflow = (repo_root / WORKFLOW).read_text(encoding="utf-8")
+    gate_block = workflow.partition("\n  win-gate:\n")[2].split("\n  win-", 1)[0]
+    m_sparse = re.search(r"sparse-checkout:\s*\|\n((?:[ \t]+\S.*\n)+)", gate_block)
+    if not m_sparse:
+        errors.append("win-gate: missing sparse-checkout list")
+    else:
+        sparse_entries = [line.strip() for line in m_sparse.group(1).splitlines() if line.strip()]
+        for root in EMBED_ROOTS:
+            manifest = f"{root}/pion.toml"
+            if not any(pat == manifest or fnmatch.fnmatch(manifest, pat) for pat in sparse_entries):
+                errors.append(f"win-gate sparse-checkout missing EMBED_ROOTS manifest: {manifest}")
     for job, name in (("shaders", "win-shaders"), ("host", "win-host-tests"), ("embed", "win-embed-smoke")):
         guard = f"  {name}:\n    needs: win-gate\n    if: needs.win-gate.outputs.{job} == 'true'\n"
         if guard not in workflow or f"      {job}: ${{{{ steps.decide.outputs.{job} }}}}" not in workflow:
