@@ -554,12 +554,14 @@ fn Ctx::glass_inst(self : Ctx, x : Double, y : Double, w : Double, h : Double, r
 }
 
 fn glass_shape_pad_w(gl : paint::Glass, w : Double, h : Double) -> Double {
-  if gl.arrow_side >= 1 && gl.arrow_side <= 4 {
-    let edge_len = if gl.arrow_side == 1 || gl.arrow_side == 2 { w } else { h }
-    let raw = if gl.arrow_offset < 0.0 { edge_len * 0.5 } else { gl.arrow_offset }
+  let side = gl.arrow_side()
+  if side >= 1 && side <= 4 {
+    let edge_len = if side == 1 || side == 2 { w } else { h }
+    let off = gl.arrow_offset()
+    let raw = if off < 0.0 { edge_len * 0.5 } else { off }
     let q0 = (dmin(dmax(raw, 0.0), 2047.5) * 2.0 + 0.5).floor().to_int()
     let q = if q0 < 0 { 0 } else if q0 > 4095 { 4095 } else { q0 }
-    -(3.0 + ((gl.arrow_side - 1) * 4096 + q).to_double())
+    -(3.0 + ((side - 1) * 4096 + q).to_double())
   } else if gl.tail != 0 {
     if gl.tail > 0 { -1.0 } else { -2.0 }
   } else {
@@ -568,7 +570,7 @@ fn glass_shape_pad_w(gl : paint::Glass, w : Double, h : Double) -> Double {
 }
 
 fn glass_shape_is_set(gl : paint::Glass) -> Bool {
-  (gl.arrow_side >= 1 && gl.arrow_side <= 4) || gl.tail != 0
+  gl.tail != 0
 }
 
 ///|
@@ -958,7 +960,7 @@ fn Ctx::paint_shadow(self : Ctx, n : Node, alpha : Double, outside : Bool) -> Un
   self.push_inst(n.x, n.y + dy, n.fw, n.fh, n.radius, 2.0, 0.0, n.shadow, n.shadow_c, alpha, if outside { 1.0 } else { 0.0 }, dy, 0.0, 0.0)
   self.corners_last(n)
   match n.glass {
-    Some(gl) if gl.arrow_side >= 1 && gl.arrow_side <= 4 && gl.strength > 0.001 => {
+    Some(gl) if gl.arrow_side() >= 1 && gl.arrow_side() <= 4 && gl.strength > 0.001 => {
       self.inst[(self.ninst - 1) * inst_size + 20] = glass_shape_pad_w(gl, n.fw, n.fh).to_float()
     }
     _ => ()

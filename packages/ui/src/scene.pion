@@ -3131,8 +3131,8 @@ fn Ctx::paint_node(self : Ctx, i : Int, alpha_in : Double) -> Unit {
           self.emit_rect(n.x, n.y, n.fw, n.fh, n.radius, 0L, frosted_ring_w, frosted_ring(made), alpha * made.strength)
           self.notch_last(n)
           self.corners_last(n)
-          if made.tail != 0 {
-            self.notch_last_at(0.0, 0.0, if made.tail > 0 { -1.0 } else { -2.0 })
+          if glass_shape_is_set(made) {
+            self.notch_last_at(0.0, 0.0, glass_shape_pad_w(made, n.fw, n.fh))
           }
         }
       }
