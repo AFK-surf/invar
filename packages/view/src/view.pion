@@ -6324,7 +6324,7 @@ fn Tree::slot_row(self : Tree, at : Int) -> signals::Computed[Bool] {
 
 fn apply_grow(tree : Tree, at : Int, g : Double) -> Unit {
   tree.nodes[at].flex.set_style_grow(g)
-  tree.soft_min_applied(at)
+  tree.give_way_applied(at)
 }
 
 ///|
@@ -20005,7 +20005,7 @@ fn Tree::give_way_applied(self : Tree, at : Int) -> Unit {
   if !n.interact.input.bit(input_cut) {
     let s = match n.shrink_said() {
       Some(s) => s
-      Option::None => if shorter && along { 1.0 } else { 0.0 }
+      Option::None => if (shorter && along) || st.grow > 0.0 { 1.0 } else { 0.0 }
     }
     if st.shrink != s {
       n.flex.set_style_shrink(s)
