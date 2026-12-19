@@ -4154,18 +4154,32 @@ static bool make_default_or_warp_device(void) {
   return false;
 }
 
-// The device and its pipeline made as the program starts, on a thread of their own, while the window's thread runs the
-// app up to its window (its tree, CreateWindowEx): neither needs the window, and they were ~125 ms of a window's start
-// made after it, the driver loaded and the shaders handed to it (an RTX 4080's, 2026-11-22). mb_render_init waits for
-// it and makes only what is of the window (its swap chain, the composition); a program that draws without a window
-// (mb_render_init_offscreen: WARP's) lets what it made go. INVAR_NO_WARM=1: made in mb_render_init, as before.
+// The device and its pipeline made on a background thread once the process commits to a GUI run (mb_host_run after
+// single-instance handover), while the window's thread builds the window (CreateWindowEx, icon, DPI, placement):
+// neither needs the window, and they were ~125 ms of a window's start made after it, the driver loaded and the
+// shaders handed to it (an RTX 4080's, 2026-11-22). Never started from a pre-main .CRT$XCU constructor: short-lived
+// CLI subcommands, single-instance handovers, and early-exit paths must not spawn D3D11/WARP background threads that
+// race ExitProcess / LdrShutdownProcess. mb_render_init waits for it and makes only what is of the window (its swap
+// chain, the composition); a program that draws without a window (mb_render_init_offscreen: WARP's) lets what it made
+// go. INVAR_NO_WARM=1: made in mb_render_init, as before.
 // Always warms the default adapter so a subsequent clear/missing preferred LUID before mb_render_init() never
 // inherits a stale non-default adapter.
 static HANDLE warm_thread;
 static bool warm_made;
+static volatile LONG warm_exiting;
+static HANDLE kinds_thread;
+static volatile LONG kinds_stop;
+static bool warm_is_embedded_dll(void) {
+  HMODULE self_mod = NULL;
+  return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)&warm_is_embedded_dll, &self_mod) &&
+         self_mod && self_mod != GetModuleHandleW(NULL);
+}
 static DWORD WINAPI warm_make(LPVOID) {
+  if (InterlockedCompareExchange(&warm_exiting, 0, 0)) return 0;
   if (make_default_or_warp_device()) {
-    if (make_pipeline()) {
+    if (!InterlockedCompareExchange(&warm_exiting, 0, 0) && make_pipeline()) {
       warm_made = true;
     } else {
       if (ctx) {
@@ -4180,21 +4194,48 @@ static DWORD WINAPI warm_make(LPVOID) {
   }
   return 0;
 }
-static struct WarmStart {
-  WarmStart() {
-    // Never spawn D3D11/DXGI init threads during DllMain (loader lock).
-    HMODULE self_mod = NULL;
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           (LPCWSTR)&warm_make, &self_mod) &&
-        self_mod && self_mod != GetModuleHandleW(NULL)) {
-      return;
-    }
-    const wchar_t *no = mb_win_env(L"INVAR_NO_WARM");
-    if (no && *no && *no != L'0') return;
-    warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
+void mb_render_warm_start(void) {
+  if (warm_thread || dev || InterlockedCompareExchange(&warm_exiting, 0, 0)) return;
+  // Never spawn D3D11/DXGI init threads when loaded as an embedded DLL.
+  if (warm_is_embedded_dll()) return;
+  const wchar_t *no = mb_win_env(L"INVAR_NO_WARM");
+  if (no && *no && *no != L'0') return;
+  warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
+}
+static void warm_shutdown(void) {
+  InterlockedExchange(&warm_exiting, 1);
+  if (warm_thread) {
+    WaitForSingleObject(warm_thread, INFINITE);
+    CloseHandle(warm_thread);
+    warm_thread = NULL;
   }
-} warm_start;
+  if (kinds_thread) {
+    InterlockedExchange(&kinds_stop, 1);
+    WaitForSingleObject(kinds_thread, INFINITE);
+    CloseHandle(kinds_thread);
+    kinds_thread = NULL;
+  }
+  if (warm_made) {
+    warm_made = false;
+    release_pipeline();
+    if (ctx) {
+      ctx->Release();
+      ctx = NULL;
+    }
+    if (dev) {
+      dev->Release();
+      dev = NULL;
+    }
+  }
+}
+static struct WarmExitGuard {
+  ~WarmExitGuard() {
+    if (!warm_thread && !kinds_thread && !warm_made) return;
+    // Never wait on worker threads under DllMain's loader lock when loaded as an embedded DLL.
+    if (warm_is_embedded_dll()) return;
+    warm_shutdown();
+  }
+} warm_exit_guard;
 
 // What the start's thread made, once it is done (false: nothing, made here then).
 static bool warm_taken(void) {
@@ -5089,8 +5130,6 @@ static int liquid_single_kind(const float *f, int32_t start, int32_t end) {
   return all_reg ? MB_KIND_LIQUID_REG : (all_clear ? MB_KIND_LIQUID_CLEAR : MB_KIND_LIQUID_SINGLE);
 }
 static ID3D11PixelShader *kps[MB_KINDS];
-static HANDLE kinds_thread;
-static volatile LONG kinds_stop;
 static volatile LONG kinds_ready;
 // The kinds with a pixel shader of their own, heaviest to compile first (the liquid ones and kind 6, then images'
 // Catmull-Rom resampler, the light ones last): the order a pool of workers takes them in finishes soonest.
