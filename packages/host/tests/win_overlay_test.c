@@ -20,12 +20,12 @@ static HWND open_test_overlay(HWND cover_h, HWND below_h, int has_below, const w
   RECT rc;
   HWND below_root = NULL;
   if (!mb_win_overlay_resolve_target(cover_h, below_h, has_below, &rc, &below_root)) return NULL;
-  DWORD ex = mb_win_overlay_ex_style();
+  DWORD ex = mb_win_overlay_create_ex_style();
   DWORD st = mb_win_overlay_style();
   HWND h = CreateWindowExW(ex, cls, L"", st, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL,
                            inst, NULL);
   if (!h) return NULL;
-  if (!mb_win_overlay_apply_exclude_from_capture(h)) {
+  if (!mb_win_overlay_exclude_then_click_through(h, NULL, NULL)) {
     DestroyWindow(h);
     return NULL;
   }
@@ -113,7 +113,11 @@ int main(void) {
   CHECK(GetMonitorInfoW(mon, &mi) != 0);
 
   HWND fg_before = GetForegroundWindow();
+  DWORD probe_err = 0;
+  int probe_ok = mb_win_overlay_exclusion_probe(wc.lpszClassName, inst, &probe_err);
   HWND ov_top = open_test_overlay(host_w, NULL, 0, wc.lpszClassName, inst, &live);
+  CHECK(probe_ok == (ov_top != NULL ? 1 : 0));
+  CHECK(probe_ok == 1 && probe_err == 0);
   CHECK(ov_top != NULL && live == 1);
   if (ov_top) {
     CHECK(GetForegroundWindow() == fg_before);
@@ -126,6 +130,7 @@ int main(void) {
           wr.bottom == mi.rcMonitor.bottom);
     LONG_PTR got_ex = GetWindowLongPtrW(ov_top, GWL_EXSTYLE);
     CHECK((got_ex & WS_EX_TOOLWINDOW) != 0);
+    CHECK((got_ex & WS_EX_NOREDIRECTIONBITMAP) != 0);
     CHECK((got_ex & WS_EX_LAYERED) != 0);
     CHECK((got_ex & WS_EX_TRANSPARENT) != 0);
     CHECK((got_ex & WS_EX_NOACTIVATE) != 0);
