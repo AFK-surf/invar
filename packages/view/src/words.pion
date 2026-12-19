@@ -803,7 +803,13 @@ pub fn View::pointer_piece(self : View, piece : (Double, Double) -> Int) -> Int 
 /// Which piece of node `at` the pointer is over, by `piece` (View::pointer_piece): -1 where the pointer is nowhere.
 fn Tree::piece_in(self : Tree, at : Int, piece : (Double, Double) -> Int) -> Int {
   match self.pointer_in(at) {
-    Some((x, y)) => signals::untracked(fn() { piece(x, y) })
+    Some((x, y)) => {
+      // (read as the tree is placed: nothing laid out anew as it is asked, Tree::measured_now)
+      self.pointer_probing += 1
+      let k = signals::untracked(fn() { piece(x, y) })
+      self.pointer_probing -= 1
+      k
+    }
     Option::None => -1
   }
 }

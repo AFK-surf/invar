@@ -28,11 +28,13 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
   let pointed = signals::signal(-1)
   let held = signals::signal(-1)
   v.runs_pressed(.By(fn() { held.get() }))
-  // (where its links' pieces are as it is laid out now, in its own terms: its words and how they are set as it holds
-  // them now (View::runs_set_now: what it is laid out and drawn from, not what the frame before drew), laid out as wide
-  // as it is in them as of the moment (View::laid_size, laying out what was said before it), not as big as it is drawn)
+  // (where its links' pieces are as it is placed, in its own terms: its words and how they are set as it holds them
+  // now (View::runs_set_now: what it is laid out and drawn from, not what the frame before drew), laid out as wide as
+  // it was last placed (View::placed_now), not as big as it is drawn: what the pointer and a finger are found on (as
+  // the tree places things, View::pointer_here), never the tree laid out anew at the logic's moment as the pointer is
+  // worked out, a frame drawn ahead of it)
   let pieces = fn() {
-    let (lw, lh) = v.laid_size()
+    let (_, _, lw, lh) = v.placed_now()
     runs_link_pieces(v, lw, lh)
   }
   let piece_at = fn(x : Double, y : Double) -> Option[(Int, Double, Double, Double, Double)] {
@@ -50,7 +52,7 @@ pub fn runs_links(v : view::View, runs : () -> Array[text::Run], tap : (String) 
   // what is opened of it stands under the words the hand is on, not at the start of a piece that runs a line long)
   let in_window = fn(p : (Int, Double, Double, Double, Double), at : Double) {
     let (x, y, w, _) = v.rect()
-    let lw = v.laid_size().0
+    let lw = v.placed_now().2
     let s = if lw > 0.0 { w / lw } else { 1.0 }
     (x + at * s, y + p.2 * s, 0.0, (p.4 - p.2) * s)
   }

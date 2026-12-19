@@ -1,0 +1,84 @@
+import "signals"
+import "text"
+import "view"
+
+// A node's links (runs_links) under a pointer that stays on them, each frame drawn for a moment ahead of the logic's
+// (Tester::frame_shown_at) while a way on the same screen is drawn there (View::drawn_while) and a column is put
+// elsewhere by the room it makes: which link the pointer is on is worked out from where the links are placed, nothing
+// laid out anew at the logic's moment as it is (Tree::measured_now): no run of pointer passes to their limit, nothing
+// left laid out otherwise than the frame placed it, and the link hovered and tapped where it is drawn.
+
+test "runs_links: a link hovered and tapped while frames are drawn ahead of the logic's moment" {
+  let runs = [text::plain("See "), text::link("Invar Docs", "https://invar.dev/docs"), text::plain(" for details.")]
+  let opened = ref_new("")
+  let links : signals::Ref[Option[RunsLinks]] = ref_new(None)
+  let sc = view::Scroll::new()
+  // (the logic's moment of the frame drawn ahead of it: the way's box 200 wide there, 300 where it is drawn)
+  let logic = ref_new(1.0e18)
+  let t = Tester::tree(fn(root : view::View) {
+    root.lines_up(view::Along::Start)
+    // (a box as wide as a way drawn ahead makes it, whose room's width puts a column elsewhere)
+    root.box(fn(col : view::View) {
+      col
+      .width(fn() { Some(if col.drawn_while(fn(now) { now < 100000.0 }) > logic.v { 300.0 } else { 200.0 }) })
+      .height(20.0)
+      .by_room(fn(held : view::View, room : view::Room) {
+        held.reacts(fn() { room.width() }, fn(w) {
+          if w > 0.0 {
+            sc.put(w / 10.0)
+          }
+        })
+        held.box(fn(b : view::View) { b.height(20.0) })
+      })
+    })
+    root.box(fn(col : view::View) {
+      col.width(300.0).height(80.0).scrolls(sc, fn(body : view::View) { body.box(fn(b : view::View) { b.height(1000.0) }) })
+    })
+    root.box(fn(b : view::View) {
+      b.width(500.0)
+      b.words_runs(runs, look=view::WordsLook::of(15.0, line=22.0))
+      links.v = Some(runs_links(b, fn() { runs }, fn(href : String) { opened.v = href }))
+    })
+  }, w=600.0, h=300.0, platform=0, pointing=Pointing::Mouse)
+  t.frame(ms=16.0)
+  let (_, dy) = match t.find("Invar Docs") {
+    Some(p) => p
+    None => abort("the link is drawn")
+  }
+  let pointed = fn() -> Int {
+    match links.v {
+      Some(l) => l.pointed.untracked()
+      None => -1
+    }
+  }
+  let tree = match view_tree() {
+    Some(tr) => tr
+    None => abort("no tree")
+  }
+  let passes = fn() { tree.work().again[6] + tree.work().again[7] }
+  let ahead = fn(what : String) {
+    let was = passes()
+    let now = t.time() + 16.0
+    logic.v = now
+    t.frame_shown_at(now, now + 16.0)
+    let n = passes() - was
+    debug_assert(n <= 2, "\{what}: \{n} pointer passes in one frame")
+    debug_assert(!tree.due, "\{what}: the tree left due")
+  }
+  // (on the plain words before the link, then on the link: the hand, as it is drawn)
+  view_pointer(1, 6.0, dy, 0)
+  ahead("on the plain words")
+  debug_assert(pointed() == -1 && t.cursor() == view::Cursor::Arrow, "the plain words point at no link")
+  view_pointer(1, 65.0, dy, 0)
+  for i in 0..<3 {
+    ahead("on the link, frame \{i}")
+  }
+  debug_assert(pointed() >= 0 && t.cursor() != view::Cursor::Arrow, "the pointer is on the link")
+  t.tap(65.0, dy)
+  ahead("tapped")
+  debug_assert(opened.v == "https://invar.dev/docs", "the tap opened '\{opened.v}'")
+  view_pointer(1, 6.0, dy, 0)
+  ahead("off the link")
+  debug_assert(pointed() == -1 && t.cursor() == view::Cursor::Arrow, "off the link, none pointed at")
+  t.dispose()
+}

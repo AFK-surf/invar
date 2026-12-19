@@ -1,0 +1,98 @@
+import "signals"
+
+// What is under the pointer is worked out as things are placed (Tree::withins_told, its observations in
+// Tree::pointer_cycle_seen): a piece of a node asked where the pointer is (View::pointer_piece) whose `piece` reads its
+// laid size (View::laid_size: Tree::measured_now) while the frame's clock stands ahead of the logic's (a way drawn by
+// View::drawn_while) set the clock back to the logic's moment, laid the tree out there (a column put somewhere else by
+// what it holds as its room changes) and the clock forward again. Each such read left the tree due and told the
+// pointer again, so every layout pass ran its pointer passes to their limit, and the frame's every check of what was
+// owed ran them again: hundreds of passes in one frame. Read while what is under the pointer is worked out, it is the
+// tree as it is placed: nothing laid out, no clock moved, nothing left due.
+
+///|
+fn probe_tree(sc : Scroll, column : signals::Ref[Int], piece : signals::Ref[Option[View]], asks : signals::Ref[Int]) -> Tree {
+  Tree::new(fn(root : View) {
+    root.lines_up(Is(Some(Along::Start)))
+    // (a box as wide as a way drawn at the frame's moment makes it: 200 at the logic's, 300 at the frame's, whose
+    // room's width puts a column elsewhere as it changes)
+    root.box(fn(col : View) {
+      column.v = col.at
+      col
+      .width(By(fn() { Some(if col.drawn_while(fn(now) { now < 1000.0 }) >= 16.0 { 300.0 } else { 200.0 }) }))
+      .height(Is(Some(20.0)))
+      .by_room(fn(held : View, room : Room) {
+        held.reacts(fn() { room.width() }, fn(w) {
+          if w > 0.0 {
+            sc.put(w / 10.0)
+          }
+        })
+        held.box(fn(b : View) { b.height(Is(Some(20.0))) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(col : View) {
+      col
+      .width(Is(Some(300.0)))
+      .height(Is(Some(80.0)))
+      .scrolls(sc, fn(body : View) { body.box(fn(b : View) { b.height(Is(Some(1000.0))) |> ignore }) |> ignore })
+      |> ignore
+    })
+    |> ignore
+    // (a node whose piece under the pointer is worked out from its laid size, as a link's is)
+    root.box(fn(n : View) {
+      piece.v = Some(n)
+      n.width(Is(Some(120.0))).height(Is(Some(40.0)))
+      n.reacts(fn() {
+        n.pointer_piece(fn(x, _) {
+          asks.v = asks.v + 1
+          let (w, _) = n.laid_size()
+          if x < w / 2.0 { 0 } else { 1 }
+        })
+      }, fn(_) { })
+    })
+    |> ignore
+  }, takes_changes=true)
+}
+
+///|
+fn pointer_passes_of(t : Tree) -> Int {
+  t.work.again[6] + t.work.again[7]
+}
+
+test "a piece worked out under the pointer reads the tree as placed, the clock ahead of the logic's" {
+  let sc = Scroll::new()
+  let piece : signals::Ref[Option[View]] = ref_new(None)
+  let asks = ref_new(0)
+  let column = ref_new(-1)
+  let t = probe_tree(sc, column, piece, asks)
+  t.frame(400.0, 300.0, now=0.0)
+  t.point_at(10.0, 120.0)
+  t.frame(400.0, 300.0, now=0.0)
+  // (the frame drawn for a moment ahead of the logic's: the way's box 300 wide, the column put at 30)
+  t.at(16.0)
+  let wide = fn() { t.nodes[column.v].flex.width }
+  for i in 0..<3 {
+    let was = pointer_passes_of(t)
+    let asked = asks.v
+    t.frame(400.0, 300.0, now=0.0)
+    let passes = pointer_passes_of(t) - was
+    // (each frame ran 32 passes, its piece asked 35 times, with the tree left due, 200 wide, the column at 20)
+    debug_assert(passes <= 1, "frame \{i}: \{passes} pointer passes, its piece asked \{asks.v - asked} times")
+    debug_assert(asks.v - asked <= 2, "frame \{i}: its piece asked \{asks.v - asked} times")
+    debug_assert(!t.due, "frame \{i}: the tree left due")
+    debug_assert(wide() == 300.0, "frame \{i}: laid out \{wide()} wide, not as drawn at 16")
+    debug_assert(sc.at(t) == 30.0, "frame \{i}: the column at \{sc.at(t)}")
+    debug_assert(t.clock.untracked() == 16.0, "frame \{i}: its clock left at \{t.clock.untracked()}")
+  }
+  match piece.v {
+    Some(n) => {
+      debug_assert(n.pointer_here() is Some(_), "the pointer is over the piece's node")
+      // (read between frames, the logic's moment is laid out as before)
+      let (w, _) = n.laid_size()
+      debug_assert(w == 120.0, "laid \{w} wide")
+    }
+    None => abort("no node")
+  }
+  t.dispose()
+}

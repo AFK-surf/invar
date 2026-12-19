@@ -643,6 +643,8 @@ pub struct Tree {
   // (each node whose being under the pointer is read, as (at, gen) side by side: Tree::withins_told)
   withins_at : Array[Int]
   mut withins_passing : Bool
+  // (how deep a piece under the pointer is being worked out: Tree::piece_in, read as the tree is placed)
+  priv mut pointer_probing : Int
   priv mut pointer_still : Option[PointerStill]
   priv mut pointer_again : Bool
   priv mut pointer_pass : Int
@@ -1402,6 +1404,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     beside_widths: collections::ordered_map_new(),
     withins_at: [],
     withins_passing: false,
+    pointer_probing: 0,
     pointer_still: Option::None,
     pointer_again: false,
     pointer_pass: 0,
@@ -9307,6 +9310,12 @@ fn Tree::measured_now(self : Tree) -> Unit {
   // (reveal_node): that layout as it stands, none begun inside it, which would place what it lays out from its own
   // generation and leave what the one under way laid out unplaced)
   if self.last_w <= 0.0 || self.measuring {
+    return
+  }
+  // (asked as what is under the pointer is worked out (Tree::withins_told, its observations: Tree::piece_in): read as
+  // the tree is placed, the frame's own layout; set to the logic's moment and back there, a frame drawn ahead of it
+  // laid out at the logic's, left due and the pointer told again, each pointer pass running another to its limit)
+  if self.withins_passing || self.pointer_probing > 0 {
     return
   }
   // (asked in a change holding its boxes: those put first)
