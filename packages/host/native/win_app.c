@@ -5600,26 +5600,15 @@ static int win_open(moonbit_string_t what) {
     SetWindowPos(h, NULL, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
   if (w->desired_level > 0 || w->panel || w->step_down_on_resign)
     win_apply_slot_level(w);
-  if (exclude_capture) {
-    w->exclude_capture = 1;
-    MbWinCaptureAffinityTrace tr;
-    if (!win_sync_exclude_capture(w, 1, &tr)) {
-      w->exclude_capture = 0;
-      DWORD err = tr.strip_err ? tr.strip_err : (tr.retried ? tr.retry_err : tr.direct_err);
-      fprintf(stderr, "window: its capture could not be kept out (%lu)\n", (unsigned long)err);
-    } else {
-      if (tr.retried && !tr.restore_ok) {
-        fprintf(stderr, "window: capture exclusion took effect, but click-through style could not be restored (%lu)\n",
-                (unsigned long)GetLastError());
-      }
-      if (!tr.readback_ok || tr.readback_aff != WDA_EXCLUDEFROMCAPTURE) {
-        fprintf(stderr, "window: capture exclusion accepted, but read-back returned ok=%d aff=0x%lx (wanted 0x%lx)\n",
-                tr.readback_ok, (unsigned long)tr.readback_aff, (unsigned long)WDA_EXCLUDEFROMCAPTURE);
-      }
-    }
-  }
   if (w->ignores_mouse)
     win_apply_ignores_mouse(w);
+  if (exclude_capture) {
+    w->exclude_capture = 1;
+    if (!SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE)) {
+      w->exclude_capture = 0;
+      fprintf(stderr, "window: its capture could not be kept out (%lu)\n", (unsigned long)GetLastError());
+    }
+  }
   ImmAssociateContextEx(h, NULL, 0);
   if (!mb_render_open(wid, h)) {
     win_slot_fresh(w);
