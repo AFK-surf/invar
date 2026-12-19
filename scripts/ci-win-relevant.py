@@ -70,6 +70,68 @@ SHADERS_ONLY_NATIVE = (
     "packages/host/native/win_render.cpp",
     "packages/host/native/win_shaders_baked.h",
 )
+# Windows non-rendering sources/headers not transitively included by any `shaders` target
+# (`bake_win_shaders.c`, `win_render.cpp`, `win_render_test.cpp`, `win_vbuf_test.cpp`).
+# Verified against the real `#include` closure in `self_test()` when `packages/host/native` is checked out.
+SHADERS_EXCLUDED = (
+    "packages/host/native/webview2/**",
+    "packages/host/native/web_audio_hook.h",
+    "packages/host/native/film_none.c",
+    "packages/host/native/win_a11y.cpp",
+    "packages/host/native/win_app.c",
+    "packages/host/native/win_badge_sched.h",
+    "packages/host/native/win_browser_download.h",
+    "packages/host/native/win_browser_login.c",
+    "packages/host/native/win_clipboard_files.h",
+    "packages/host/native/win_closing.h",
+    "packages/host/native/win_cookie_buf.h",
+    "packages/host/native/win_device.h",
+    "packages/host/native/win_fg_take.h",
+    "packages/host/native/win_files.h",
+    "packages/host/native/win_handover.h",
+    "packages/host/native/win_idle.h",
+    "packages/host/native/win_image.cpp",
+    "packages/host/native/win_ime.h",
+    "packages/host/native/win_key_trace.h",
+    "packages/host/native/win_keys.h",
+    "packages/host/native/win_launch_queue.h",
+    "packages/host/native/win_life.h",
+    "packages/host/native/win_listen.c",
+    "packages/host/native/win_logs.h",
+    "packages/host/native/win_mic.h",
+    "packages/host/native/win_midi.h",
+    "packages/host/native/win_notify.cpp",
+    "packages/host/native/win_notify_activator.h",
+    "packages/host/native/win_notify_queue.h",
+    "packages/host/native/win_occlusion.h",
+    "packages/host/native/win_panel_backdrop.cpp",
+    "packages/host/native/win_panel_backdrop.h",
+    "packages/host/native/win_passkeys.c",
+    "packages/host/native/win_passwords.c",
+    "packages/host/native/win_place.h",
+    "packages/host/native/win_player.h",
+    "packages/host/native/win_pointer_route.h",
+    "packages/host/native/win_put_away.h",
+    "packages/host/native/win_quit.h",
+    "packages/host/native/win_role_size.h",
+    "packages/host/native/win_scrub.h",
+    "packages/host/native/win_sound.h",
+    "packages/host/native/win_stack.h",
+    "packages/host/native/win_stepdown.h",
+    "packages/host/native/win_stream.cpp",
+    "packages/host/native/win_system_tip.h",
+    "packages/host/native/win_text.cpp",
+    "packages/host/native/win_tray_menu.h",
+    "packages/host/native/win_update.h",
+    "packages/host/native/win_views.cpp",
+    "packages/host/native/win_window_act.h",
+)
+SHADERS_ROOTS = (
+    "packages/host/tools/bake_win_shaders.c",
+    "packages/host/native/win_render.cpp",
+    "packages/host/tests/win_render_test.cpp",
+    "packages/host/tests/win_vbuf_test.cpp",
+)
 SHADER_TESTS = (
     "packages/host/tests/win_render_test.cpp",
     "packages/host/tests/win_vbuf_test.cpp",
@@ -88,6 +150,7 @@ INPUTS = {
     ),
     # Include the shared C tests and the media files win_player_test reads at run time.
     "host": COMMON_ALL + HOST_AND_EMBED + TEST_SCRIPTS + (
+        "scripts/ci-win-live-launch.cs",
         "scripts/ci-win-pe-entry-check.ps1",
         "packages/host/tests/**",
         "packages/film/native/film_bridge.*",
@@ -114,6 +177,25 @@ OTHER_PLATFORM = (
     "packages/host/native/apple.h",
     "packages/host/native/linux.h",
     "packages/host/native/android/**",
+    # Non-Windows headers/tests without a platform prefix (verified zero #include from Windows targets in self_test).
+    "packages/host/native/audio_session_plan.h",
+    "packages/host/native/avc.h",
+    "packages/host/native/egl_age.h",
+    "packages/host/native/frame_mail.h",
+    "packages/host/native/gpu3d_exec.h",
+    "packages/host/native/gpu_tier.h",
+    "packages/host/native/groups_test.c",
+    "packages/host/native/layer_op_queue.h",
+    "packages/host/native/present_settle.h",
+    "packages/host/native/scroll_phase.h",
+    "packages/host/tests/audio_session_test.c",
+    "packages/host/tests/egl_age_test.c",
+    "packages/host/tests/gpu3d_exec_test.c",
+    "packages/host/tests/gpu3d_tex_lifetime_test.m",
+    "packages/host/tests/gpu_tier_test.c",
+    "packages/host/tests/layer_op_queue_test.c",
+    "packages/host/tests/present_settle_test.c",
+    "packages/host/tests/scroll_phase_test.c",
     "packages/host_web/**",
     "packages/lg_web/**",
     "packages/updater_sys/native/updater_sys_mac.m",
@@ -131,6 +213,8 @@ OTHER_PLATFORM = (
 
 def relevant(job, path):
     path = path.lower()  # Windows paths are case insensitive.
+    if job == "shaders" and any(fnmatch.fnmatchcase(path, p) for p in SHADERS_EXCLUDED):
+        return False
     if job == "host" and path in SHADERS_ONLY_NATIVE + SHADER_TESTS:
         return False
     if job == "embed" and any(fnmatch.fnmatchcase(path, p) for p in EMBED_EXCLUDED):
@@ -189,14 +273,53 @@ def compute_embed_closure(repo_root: Path) -> tuple[str, ...]:
     return tuple(sorted(pkgs))
 
 
+_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
+
+
+def _transitive_includes(repo_root: Path, start_rel_paths: list[str]) -> set[str]:
+    """Return repo-relative POSIX paths transitively included via quoted `#include`."""
+    root = repo_root.resolve()
+    inc_dirs = [
+        root / "packages/host/native",
+        root / "packages/host/compat",
+        root / "packages/film/native",
+        root / "packages/updater_sys/native",
+    ]
+    seen: set[Path] = set()
+    queue: list[Path] = []
+    for rel in start_rel_paths:
+        p = (root / rel).resolve()
+        if p.is_file() and p not in seen:
+            seen.add(p)
+            queue.append(p)
+    while queue:
+        cur = queue.pop()
+        text = cur.read_text(encoding="utf-8", errors="replace")
+        for match in _INCLUDE_RE.finditer(text):
+            inc = match.group(1)
+            for base in [cur.parent] + inc_dirs:
+                cand = (base / inc).resolve()
+                if cand.is_file():
+                    if cand not in seen:
+                        seen.add(cand)
+                        queue.append(cand)
+                    break
+    out: set[str] = set()
+    for p in seen:
+        try:
+            out.add(p.relative_to(root).as_posix())
+        except ValueError:
+            pass
+    return out
+
+
 # Expected jobs for each path, including changes outside the cache keys.
 CASES = {
     ("shaders", "host", "embed"): (
         WORKFLOW, "scripts/ci-win-relevant.py", "scripts/ci-main-reuse.py", "packages/host/pion.toml",
-        "packages/host/native/win_app.c", "packages/host/native/win.h",
-        "packages/host/native/film_none.c", "packages/host/native/first_window.h",
+        "packages/host/native/win.h", "packages/host/native/win_display_capture_stream.cpp",
+        "packages/host/native/first_window.h",
         "packages/host/native/embed_flags.h",
-        "packages/host/native/web_audio_hook.h", "packages/host/native/webview2/sdk/WebView2.h",
         "packages/host/compat/moonbit.h", "packages/host/compat/pion_mb_compat.c",
     ),
     ("shaders", "embed"): (
@@ -205,6 +328,12 @@ CASES = {
     ("shaders", "host"): ("scripts/ci-win-build.ps1", "scripts/ci-win-run.ps1"),
     ("host", "embed"): (
         "packages/host/tools/fetch-webview2.sh", "examples/embed_host/host_win.c",
+        "packages/host/native/win_app.c", "packages/host/native/win_views.cpp",
+        "packages/host/native/win_a11y.cpp", "packages/host/native/win_player.h",
+        "packages/host/native/win_files.h", "packages/host/native/win_tray_menu.h",
+        "packages/host/native/win_mic.h", "packages/host/native/win_midi.h",
+        "packages/host/native/win_update.h", "packages/host/native/film_none.c",
+        "packages/host/native/web_audio_hook.h", "packages/host/native/webview2/sdk/WebView2.h",
         "packages/updater_sys/native/updater_sys.h",
         "packages/updater_sys/native/updater_sys.c",
         "packages/updater_sys/native/updater_sys_win.c",
@@ -216,7 +345,8 @@ CASES = {
         "packages/host/tests/win_v19_portable_hlsl.h", "packages/host/tests/win_display_capture_stream_test.h",
     ),
     ("host",): (
-        "scripts/ci-win-pe-entry-check.ps1", "packages/host/tests/win_text_test.cpp",
+        "scripts/ci-win-live-launch.cs", "scripts/ci-win-pe-entry-check.ps1",
+        "packages/host/tests/win_text_test.cpp",
         "packages/host/tests/win_idle_test.c", "packages/host/tests/win_clipboard_files_test.h",
         "packages/host/tests/fixtures/playcheck-hold.mp4", "packages/host/tests/first_window_test.c",
         "packages/host/tests/embed_flags_test.c", "packages/host/tests/wake_slots_test.c",
@@ -238,6 +368,15 @@ CASES = {
         "packages/host/native/android_host.c", "packages/host/native/android/Foo.java",
         "packages/host/native/linux.h", "packages/host/native/linux_app.c",
         "packages/host/native/gles_render.h", "packages/host/tests/gles_render_test.c",
+        "packages/host/native/audio_session_plan.h", "packages/host/native/avc.h",
+        "packages/host/native/egl_age.h", "packages/host/native/frame_mail.h",
+        "packages/host/native/gpu3d_exec.h", "packages/host/native/gpu_tier.h",
+        "packages/host/native/groups_test.c", "packages/host/native/layer_op_queue.h",
+        "packages/host/native/present_settle.h", "packages/host/native/scroll_phase.h",
+        "packages/host/tests/audio_session_test.c", "packages/host/tests/egl_age_test.c",
+        "packages/host/tests/gpu3d_exec_test.c", "packages/host/tests/gpu3d_tex_lifetime_test.m",
+        "packages/host/tests/gpu_tier_test.c", "packages/host/tests/layer_op_queue_test.c",
+        "packages/host/tests/present_settle_test.c", "packages/host/tests/scroll_phase_test.c",
         "packages/host/tests/apple_idle_test.m", "packages/host/tests/linux_idle_test.c",
         "packages/host_web/src/host.pion", "packages/lg_web/pion.toml", "web/host.js",
         "packages/nav/src/stack.pion", "packages/font/src/cff.pion",
@@ -282,6 +421,45 @@ def self_test():
                 probe = f"{rel}/src/probe.pion"
                 if relevant("embed", probe):
                     errors.append(f"nested non-closure package {rel} leaks into embed ({probe})")
+
+    includes_checked = False
+    native_dir = repo_root / "packages/host/native"
+    if native_dir.is_dir():
+        includes_checked = True
+        win_roots = [
+            p.relative_to(repo_root).as_posix()
+            for p in sorted(native_dir.glob("win_*"))
+            if p.is_file() and p.suffix in (".c", ".cpp", ".h")
+        ]
+        tests_dir = repo_root / "packages/host/tests"
+        if tests_dir.is_dir():
+            win_roots.extend(
+                p.relative_to(repo_root).as_posix()
+                for p in sorted(tests_dir.glob("win_*"))
+                if p.is_file() and p.suffix in (".c", ".cpp", ".h")
+            )
+        for extra in (
+            "examples/embed_host/host_win.c",
+            "packages/film/tests/win_film_bridge_test.c",
+            "packages/host/tests/first_window_test.c",
+            "packages/host/tests/bands_test.c",
+            "packages/host/tests/raw_premul_test.c",
+            "packages/host/tests/mic_dsp_test.c",
+            "packages/host/tests/midi_buf_test.c",
+            "packages/host/tests/hotkey_and_single_instance_test.c",
+            "packages/host/tests/window_place_test.c",
+            "packages/host/tests/locale_parse_test.c",
+            "packages/host/tests/embed_flags_test.c",
+            "packages/host/tests/wake_slots_test.c",
+        ):
+            if (repo_root / extra).is_file():
+                win_roots.append(extra)
+        for dep in sorted(_transitive_includes(repo_root, win_roots)):
+            if any(fnmatch.fnmatchcase(dep.lower(), pat) for pat in OTHER_PLATFORM):
+                errors.append(f"Windows target transitively includes OTHER_PLATFORM file: {dep}")
+        for dep in sorted(_transitive_includes(repo_root, list(SHADERS_ROOTS))):
+            if not relevant("shaders", dep):
+                errors.append(f"shaders target transitively includes excluded file: {dep}")
 
     workflow = (repo_root / WORKFLOW).read_text(encoding="utf-8")
     for job, name in (("shaders", "win-shaders"), ("host", "win-host-tests"), ("embed", "win-embed-smoke")):
@@ -330,11 +508,16 @@ def self_test():
     for error in errors:
         print(f"FAIL: {error}", file=sys.stderr)
     if not errors:
-        suffix = (
-            f" and {len(EMBED_PION_PACKAGES)}-package embed closure"
-            if closure_checked
-            else " (sparse checkout; skipped manifest closure check)"
-        )
+        parts = []
+        if closure_checked:
+            parts.append(f"{len(EMBED_PION_PACKAGES)}-package embed closure")
+        else:
+            parts.append("sparse checkout: skipped manifest closure check")
+        if includes_checked:
+            parts.append("native #include reverse check")
+        else:
+            parts.append("sparse checkout: skipped #include reverse check")
+        suffix = " (" + "; ".join(parts) + ")"
         print(f"OK: {sum(map(len, CASES.values()))} Windows paths, workflow guards, cache inputs{suffix}")
     return int(bool(errors))
 
