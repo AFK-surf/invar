@@ -5084,6 +5084,7 @@ static int liquid_single_kind(const float *f, int32_t start, int32_t end) {
 }
 static ID3D11PixelShader *kps[MB_KINDS];
 static HANDLE kinds_thread;
+static volatile LONG kinds_stop;
 static volatile LONG kinds_ready;
 // The kinds with a pixel shader of their own, heaviest to compile first (the liquid ones and kind 6, then images'
 // Catmull-Rom resampler, the light ones last): the order a pool of workers takes them in finishes soonest.
@@ -5118,12 +5119,18 @@ static void publish_kind_blob(ID3D11Device *d, int k, ID3DBlob *code) {
 static DWORD WINAPI make_kinds_worker(void *arg) {
   KindsBatch *b = (KindsBatch *)arg;
   for (;;) {
+    if (InterlockedCompareExchange(&kinds_stop, 0, 0)) break;
     LONG i = InterlockedIncrement(&b->next) - 1;
     if (i >= b->n) break;
     int k = b->order[i];
     if (!has_own_ps(k)) continue;
     if (InterlockedCompareExchangePointer((PVOID *)&kps[k], NULL, NULL)) continue;
-    publish_kind_blob(b->dev, k, compile_uncached("fmain", "ps_4_0", shader_src, b->defines[i], b->keys[i]));
+    ID3DBlob *code = compile_uncached("fmain", "ps_4_0", shader_src, b->defines[i], b->keys[i]);
+    if (InterlockedCompareExchange(&kinds_stop, 0, 0)) {
+      if (code) code->Release();
+      break;
+    }
+    publish_kind_blob(b->dev, k, code);
   }
   return 0;
 }
@@ -5139,16 +5146,22 @@ static DWORD WINAPI make_kinds(void *arg) {
   bool ignore_baked = shader_ignore_baked_env();
   int missing = 0;
   for (int i = 0; i < N; i++) {
+    if (InterlockedCompareExchange(&kinds_stop, 0, 0)) return 0;
     int k = kind_ps_order[i];
     keys[i] = shader_key("fmain", "ps_4_0", shader_src, defines[i]);
     if (!has_own_ps(k)) continue;
     ID3DBlob *blob = ignore_baked ? NULL : shader_from_baked(keys[i]);
     if (blob) {
+      if (InterlockedCompareExchange(&kinds_stop, 0, 0)) {
+        blob->Release();
+        return 0;
+      }
       publish_kind_blob(d, k, blob);
     } else {
       missing++;
     }
   }
+  if (InterlockedCompareExchange(&kinds_stop, 0, 0)) return 0;
   if (missing > 0) {
     InitOnceExecuteOnce(&shader_dir_once, shader_dir_find, NULL, NULL);
     int workers = shader_compile_workers(missing);
@@ -5165,7 +5178,7 @@ static DWORD WINAPI make_kinds(void *arg) {
       for (int w = 0; w < spawned; w++) CloseHandle(helpers[w]);
     }
   }
-  InterlockedExchange(&kinds_ready, 1);
+  if (!InterlockedCompareExchange(&kinds_stop, 0, 0)) InterlockedExchange(&kinds_ready, 1);
   return 0;
 }
 
@@ -5201,11 +5214,13 @@ static void release_pipeline(void) {
   atlas_puts_n = 0;
   atlas_px_len = 0;
   if (kinds_thread) {
+    InterlockedExchange(&kinds_stop, 1);
     WaitForSingleObject(kinds_thread, INFINITE);
     CloseHandle(kinds_thread);
     kinds_thread = NULL;
   }
-  kinds_ready = 0;
+  InterlockedExchange(&kinds_stop, 0);
+  InterlockedExchange(&kinds_ready, 0);
   for (int k = 0; k < MB_KINDS; k++) {
     if (kps[k]) {
       kps[k]->Release();
@@ -5280,16 +5295,9 @@ extern "C" void mb_atlas_lost(void);
 extern "C" void mb_image_device_lost(void);
 extern "C" void mb_stream_device_lost(void);
 
-static bool make_pipeline(void) {
-#ifdef MB_NO_MOONBIT_H
-  if (test_fail_pipeline_count > 0) {
-    test_fail_pipeline_count--;
-    return false;
-  }
-#endif
-  // (those of a device before, if there was one, let go once made)
-  release_pipeline();
-  const ShaderSpec specs[12] = {
+static const int CORE_SHADER_N = 12;
+static const ShaderSpec *core_shader_specs(void) {
+  static const ShaderSpec specs[CORE_SHADER_N] = {
       {"vmain", "vs_4_0", shader_src, NULL},
       {"fmain", "ps_4_0", shader_src, NULL},
       {"fflat", "ps_4_0", shader_src, NULL},
@@ -5303,6 +5311,53 @@ static bool make_pipeline(void) {
       {"funder", "ps_4_0", under_src, NULL},
       {"frect", "ps_4_0", rect_src, NULL},
   };
+  return specs;
+}
+
+#ifdef MB_NO_MOONBIT_H
+extern "C" void invar_win_dump_shader_inputs(FILE *f) {
+  if (!f) return;
+  fprintf(f, "invar-win-shader-inputs-v1\n");
+  fprintf(f, "compiler=%u opt=%u kind_n=%d order=",
+          (unsigned)D3D_COMPILER_VERSION,
+          (unsigned)D3DCOMPILE_OPTIMIZATION_LEVEL3,
+          (int)KIND_PS_N);
+  for (int i = 0; i < KIND_PS_N; i++) {
+    fprintf(f, "%s%d", i ? "," : "", kind_ps_order[i]);
+  }
+  fprintf(f, "\n");
+  const ShaderSpec *specs = core_shader_specs();
+  for (int i = 0; i < CORE_SHADER_N; i++) {
+    size_t len = strlen(specs[i].src);
+    UINT64 key = shader_key(specs[i].entry, specs[i].target, specs[i].src, specs[i].defines);
+    fprintf(f, "core[%d] entry=%s target=%s key=%016llx len=%zu\n",
+            i, specs[i].entry, specs[i].target, (unsigned long long)key, len);
+    fwrite(specs[i].src, 1, len, f);
+    fputc('\n', f);
+  }
+  char kind_ones[KIND_PS_N][8];
+  D3D_SHADER_MACRO kind_defines[KIND_PS_N][2];
+  kind_ps_defines(kind_ones, kind_defines);
+  for (int i = 0; i < KIND_PS_N; i++) {
+    UINT64 key = shader_key("fmain", "ps_4_0", shader_src, kind_defines[i]);
+    fprintf(f, "kind[%d] kind=%d %s=%s key=%016llx\n",
+            i, kind_ps_order[i],
+            kind_defines[i][0].Name, kind_defines[i][0].Definition,
+            (unsigned long long)key);
+  }
+}
+#endif
+
+static bool make_pipeline(void) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_fail_pipeline_count > 0) {
+    test_fail_pipeline_count--;
+    return false;
+  }
+#endif
+  // (those of a device before, if there was one, let go once made)
+  release_pipeline();
+  const ShaderSpec *specs = core_shader_specs();
   ID3DBlob *blobs[12] = {};
   // The kinds' own pixel shaders (kind_ps_order's), when compiled here; their defines live through compile_batch.
   ID3DBlob *kind_blobs[KIND_PS_N] = {};
@@ -5554,6 +5609,7 @@ static bool make_pipeline(void) {
     release_pipeline();
     return false;
   }
+  InterlockedExchange(&kinds_stop, 0);
   if (cold)
     InterlockedExchange(&kinds_ready, 1);
   else

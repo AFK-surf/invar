@@ -4015,6 +4015,42 @@ static void test_gpu_reset_notify(void) {
   if (failed == f0) printf("win_vbuf: gpu_reset_notify ok\n");
 }
 
+static void test_kinds_stop_cancel_and_recover(void) {
+  int f0 = failed;
+  win_device_teardown();
+
+  // Rapid init -> immediate teardown cancels background kind-shader compilation cleanly with zero leaks.
+  for (int round = 0; round < 3; round++) {
+    CHECK(mb_render_init(NULL) == 1);
+    win_device_teardown();
+    CHECK(kinds_thread == NULL);
+    CHECK(InterlockedCompareExchange(&kinds_stop, 0, 0) == 0);
+    CHECK(InterlockedCompareExchange(&kinds_ready, 0, 0) == 0);
+    for (int k = 0; k < MB_KINDS; k++) {
+      CHECK(kps[k] == NULL);
+    }
+  }
+
+  // Subsequent init runs background kind-shader compilation to completion and publishes specialized shaders.
+  CHECK(mb_render_init(NULL) == 1);
+  if (kinds_thread) {
+    CHECK(WaitForSingleObject(kinds_thread, INFINITE) == WAIT_OBJECT_0);
+  }
+  CHECK(InterlockedCompareExchange(&kinds_stop, 0, 0) == 0);
+  CHECK(InterlockedCompareExchange(&kinds_ready, 0, 0) == 1);
+  CHECK(InterlockedCompareExchangePointer((PVOID *)&kps[6], NULL, NULL) != NULL);
+  CHECK(InterlockedCompareExchangePointer((PVOID *)&kps[MB_KIND_LIQUID_SINGLE], NULL, NULL) != NULL);
+  win_device_teardown();
+  CHECK(kinds_thread == NULL);
+  CHECK(InterlockedCompareExchange(&kinds_stop, 0, 0) == 0);
+  CHECK(InterlockedCompareExchange(&kinds_ready, 0, 0) == 0);
+  for (int k = 0; k < MB_KINDS; k++) {
+    CHECK(kps[k] == NULL);
+  }
+
+  if (failed == f0) printf("win_vbuf: kinds_stop cancel and recover ok\n");
+}
+
 int main(void) {
   CHECK(mb_host_frames_dropped() == 0);
   test_pack_rs_ors();
@@ -7442,6 +7478,7 @@ int main(void) {
   test_win_display_change_filter();
   test_reshow_after_trim();
   test_gpu_reset_notify();
+  test_kinds_stop_cancel_and_recover();
 
   if (failed) return 1;
   printf("win_vbuf: ok\n");
