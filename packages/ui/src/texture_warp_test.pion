@@ -796,3 +796,77 @@ test "texture_warp: GPU reset follow re-samples blur and transparent without bin
     t.dispose()
   }
 }
+
+test "texture_warp: outside_layer_lost invalidates output, blur intermediate, and bound warp" {
+  let show = signals::signal(false)
+  let src_ref : signals::Ref[Option[ShaderTarget]] = signals::ref_new(None)
+  let tw_bound_ref : signals::Ref[Option[TextureWarp]] = signals::ref_new(None)
+  let tw_other_ref : signals::Ref[Option[TextureWarp]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.show(fn() { show.get() }, fn(v : view::View) {
+      match src_ref.v {
+        Some(st) => {
+          match TextureWarp::new(64, 64, cols=2, rows=2, edge=WarpEdge::Clamp) {
+            Some(tw1) => {
+              let b1 = tw1.bind(v)
+              let _ = b1.set(TextureSource::of_target(st), WarpFrame::new(WarpGrid::identity(2, 2), blur=6.0))
+              tw_bound_ref.v = Some(b1)
+            }
+            None => ()
+          }
+          match TextureWarp::new(64, 64, cols=2, rows=2, edge=WarpEdge::Clamp) {
+            Some(tw2) => {
+              let b2 = tw2.bind(v)
+              let _ = b2.set(TextureSource::of_target(st), WarpFrame::new(WarpGrid::identity(2, 2), blur=6.0))
+              tw_other_ref.v = Some(b2)
+            }
+            None => ()
+          }
+        }
+        None => ()
+      }
+    })
+  }, w=100.0, h=100.0)
+  let log = fake_tw_install()
+  let src_t = ShaderTarget::new(64, 64)
+  src_ref.v = Some(src_t)
+  show.set(true)
+  t.frame()
+
+  let tw1 = match tw_bound_ref.v { Some(w) => w; None => abort("missing tw1") }
+  let tw2 = match tw_other_ref.v { Some(w) => w; None => abort("missing tw2") }
+  let out1 = tw1.target().layer_id()
+  let blur1 = match tw1.blur_a { Some(b) => b.layer_id(); None => abort("missing blur_a") }
+  let rev2_init = tw2.target().rev()
+  debug_assert(out1 > 0 && blur1 > 0, "tw1 must have output and blur_a layers")
+
+  // 1) Bound warp: losing tw1's output layer triggers redraw of tw1 (both sample + mesh stages), tw2 untouched.
+  let sr0 = log.shader_runs
+  let mb0 = log.mesh_draws
+  on_outside(hostapi::outside_layer_lost, out1, 0)
+  debug_assert(t.frame_as_host(), "outside_layer_lost(out1) must request host frame")
+  debug_assert(log.shader_runs > sr0 && log.mesh_draws > mb0, "bound tw1 must re-run sample and mesh stages on out1 lost")
+  debug_assert(tw2.target().rev() == rev2_init, "unrelated bound tw2 must not redraw")
+
+  // 2) Unbound / direct set: losing tw1's blur_a intermediate layer invalidates both sample and mesh stages (not noop 2).
+  let tw3 = match TextureWarp::new(64, 64, cols=2, rows=2, edge=WarpEdge::Clamp) {
+    Some(w) => w
+    None => abort("missing tw3")
+  }
+  let f = WarpFrame::new(WarpGrid::identity(2, 2), blur=6.0)
+  debug_assert(tw3.set(TextureSource::of_target(src_t), f), "tw3 initial set")
+  let blur3 = match tw3.blur_a { Some(b) => b.layer_id(); None => abort("missing tw3 blur_a") }
+  let sr3_0 = log.shader_runs
+  let mb3_0 = log.mesh_draws
+  // Repeated identical set is a no-op (cached).
+  debug_assert(tw3.set(TextureSource::of_target(src_t), f), "tw3 cached set")
+  debug_assert(log.shader_runs == sr3_0 && log.mesh_draws == mb3_0, "tw3 identical set must hit cache")
+  // Losing blur_a must invalidate both sample_epoch and last_epoch.
+  on_outside(hostapi::outside_layer_lost, blur3, 0)
+  debug_assert(tw3.set(TextureSource::of_target(src_t), f), "tw3 set after blur_a lost")
+  debug_assert(log.shader_runs > sr3_0 && log.mesh_draws > mb3_0, "tw3 must re-run both sample and mesh stages after blur_a lost")
+
+  tw3.release()
+  src_t.destroy()
+  t.dispose()
+}

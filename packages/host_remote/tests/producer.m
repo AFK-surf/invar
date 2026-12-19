@@ -1798,6 +1798,80 @@ int main(int argc, char **argv) {
       puts("v2gpu3d two-process (ui::Gpu3d red/blue-update/instanced/caps-drop-restart) ok");
     }
 
+    // 15) Static effect_layer falls back to flat immediately when a queued output layer write fails:
+    {
+      uint32_t lcaps = IV_CAP_SHADER | IV_CAP_LAYER;
+      iv_remote_sink lcfg = {sizeof(lcfg), IV_WIRE_V2, NULL, wake, enqueue, hit, lcaps};
+      assert(iv_remote_configure(&lcfg, 16) == IV_OK);
+      assert(iv_remote_attach((__bridge void *)parent, "v2ellost", 0) == 1);
+      assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
+      v2_use_layer = YES;
+
+      // Enable static effect_layer (top red + bottom blue through channel-swap shader -> top green + bottom blue).
+      guest_change(84);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, lcaps);
+      NSData *ans = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      const uint8_t *p_top = (const uint8_t *)ans.bytes + 33;  // (356, 36)
+      const uint8_t *p_bot = (const uint8_t *)ans.bytes + 41;  // (356, 192)
+      printf("effect_layer before-fail: top_bgra=(%u,%u,%u,%u) bot_bgra=(%u,%u,%u,%u) is_active=%d out_lid=%d\n",
+             p_top[0], p_top[1], p_top[2], p_top[3],
+             p_bot[0], p_bot[1], p_bot[2], p_bot[3],
+             guest_status(38), guest_status(39));
+      assert(p_top[1] > 200 && p_top[2] == 0 && p_top[0] == 0 && p_top[3] == 255);  // green (swapped)
+      assert(p_bot[0] > 200 && p_bot[1] == 0 && p_bot[2] == 0 && p_bot[3] == 255);  // blue
+      int active_before = guest_status(38);
+      uint32_t out_lid = (uint32_t)guest_status(39);
+      assert(active_before == 1 && out_lid > 0);
+
+      // Inject synthetic hard IV_OP_FAIL_LAYER_BUDGET (seq_lo=0) on the output layer.
+      uint64_t cur_ft = 0;
+      memcpy(&cur_ft, last_rep_buf + 48, 8);
+      uint8_t rep_hard[IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES] = {0};
+      uint32_t ver = IV_REPORT_V3, cnt = 1;
+      uint64_t rep_ep = 16, rep_ops = last_dev_ops_applied, rep_ft = cur_ft + 1;
+      uint32_t reason = IV_OP_FAIL_LAYER_BUDGET, seq_lo = 0, aux = 0;
+      memcpy(rep_hard + 0, &ver, 4);
+      memcpy(rep_hard + 4, &cnt, 4);
+      memcpy(rep_hard + 16, &rep_ep, 8);
+      memcpy(rep_hard + 24, last_rep_buf + 24, 8);
+      memcpy(rep_hard + 32, &rep_ops, 8);
+      memcpy(rep_hard + 48, &rep_ft, 8);
+      memcpy(rep_hard + 56, &reason, 4);
+      memcpy(rep_hard + 60, &seq_lo, 4);
+      memcpy(rep_hard + 64, &out_lid, 4);
+      memcpy(rep_hard + 68, &aux, 4);
+      iv_remote_ops_report(rep_hard, sizeof(rep_hard));
+
+      // Draw next frame without mutating any subtree signal: must fall back to flat (top red, bottom blue, is_active=0).
+      draw_abi(IV_WIRE_V2, lcaps);
+      ans = render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      p_top = (const uint8_t *)ans.bytes + 33;
+      p_bot = (const uint8_t *)ans.bytes + 41;
+      int active_after = guest_status(38);
+      printf("effect_layer after-fail: top_bgra=(%u,%u,%u,%u) bot_bgra=(%u,%u,%u,%u) is_active=%d out_lid=%d\n",
+             p_top[0], p_top[1], p_top[2], p_top[3],
+             p_bot[0], p_bot[1], p_bot[2], p_bot[3],
+             active_after, guest_status(39));
+      assert(active_after == 0);
+      assert(p_top[2] > 200 && p_top[1] == 0 && p_top[0] == 0 && p_top[3] == 255);  // red (flat fallback)
+      assert(p_bot[0] > 200 && p_bot[1] == 0 && p_bot[2] == 0 && p_bot[3] == 255);  // blue
+
+      // Cleanup
+      guest_change(85);
+      iv_remote_invalidate(1);
+      draw_abi(IV_WIRE_V2, lcaps);
+      render_v2();
+      iv_remote_retire(&lease, IV_RELEASED);
+      v2_use_layer = NO;
+      stop();
+      iv_remote_detach(1);
+      graphics();
+      puts("v2 effect_layer outside_layer_lost immediate flat fallback ok");
+    }
+
     // Attach a live surface inside a real NSWindow so at_window=1 resolves to a valid NSWindow.
     NSWindow *warpWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200)
                                                     styleMask:NSWindowStyleMaskBorderless

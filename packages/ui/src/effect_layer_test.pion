@@ -261,6 +261,113 @@ test "ui: effect_layer rebuilds on resize, scale change, and outside_gpu_reset" 
   t.dispose()
 }
 
+test "ui: effect_layer falls back to flat on outside_layer_lost" {
+  let layer_renders = [0]
+  let shader_runs = [0]
+  let refuse_out = [0]
+  let refuse_src = [0]
+  let active = signals::signal(false)
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let handle_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+
+  let t = Tester::tree(
+    fn(root : view::View) -> Unit {
+      root.fill().ground(rgba(16, 18, 24, 255))
+      root.box(fn(card : view::View) -> Unit {
+        card.over_xy(10.0, 10.0).width(80.0).height(50.0).ground(rgba(120, 180, 240, 255))
+        handle_ref.v = Some(
+          effect_layer(card, fn() {
+            if !active.get() { return Effect::none() }
+            match sh_ref.v {
+              Some(sh) => Effect::shader(sh)
+              Option::None => Effect::none()
+            }
+          }),
+        )
+      })
+    },
+    w=220.0,
+    h=120.0,
+    scale=1.0,
+  )
+  t.check_looks(false)
+  let ext = hostapi::host_ext()
+  ext.layer_supported = fn() -> Bool { true }
+  ext.layer_render = fn(id, _pw, _ph, _sc, _inst, _cnt) -> Bool {
+    layer_renders[0] = layer_renders[0] + 1
+    if refuse_src[0] != 0 && id == refuse_src[0] { return false }
+    true
+  }
+  hostapi::set_shader_hooks(
+    fn(_id : Int, _m : String, _g : String, _h : String) -> Bool { true },
+    fn(_id : Int) -> Unit { () },
+    fn(_pid : Int, out : Int, _pw : Int, _ph : Int, _u : FixedArray[Double], _nu : Int, _t : FixedArray[Int], _nt : Int, _f : Int) -> Bool {
+      shader_runs[0] = shader_runs[0] + 1
+      if refuse_out[0] != 0 && out == refuse_out[0] { return false }
+      true
+    },
+  )
+  let sh = el_dummy_shader()
+  sh_ref.v = Some(sh)
+  active.set(true)
+  t.frame(ms=16.0)
+  let el = match handle_ref.v {
+    Some(h) => h
+    Option::None => abort("missing handle")
+  }
+  let out_id = el.texture_id() - hostapi::layer_tex_base
+  let src_id = el.source_texture_id() - hostapi::layer_tex_base
+  el_check(el.is_active() && out_id > 0 && src_id > 0 && layer_renders[0] == 1 && shader_runs[0] == 1, "initial active effect_layer")
+
+  // 2) Output layer lost while blocked -> owes frame, re-runs shader only (no layer_render), falls back to flat.
+  refuse_out[0] = out_id
+  on_outside(hostapi::outside_layer_lost, out_id, 0)
+  let drew_out = t.frame_as_host()
+  el_check(drew_out, "outside_layer_lost(out) must request a host frame")
+  el_check(shader_runs[0] == 2 && layer_renders[0] == 1, "output lost must re-run shader without re-rendering subtree (lr=\{layer_renders[0]} sr=\{shader_runs[0]})")
+  el_check(!el.is_active() && el.texture_id() == 0, "output lost while refused must fall back to flat")
+  // Idle frame stays flat.
+  t.frame(ms=16.0)
+  el_check(!el.is_active() && el.texture_id() == 0, "idle frame stays flat")
+
+  // 3) Unrelated layer id -> does not request a host frame or invoke hooks.
+  let lr_unrel = layer_renders[0]
+  let sr_unrel = shader_runs[0]
+  on_outside(hostapi::outside_layer_lost, 999999, 0)
+  let drew_unrel = t.frame_as_host()
+  el_check(!drew_unrel && layer_renders[0] == lr_unrel && shader_runs[0] == sr_unrel, "unrelated layer id must be a no-op")
+
+  // 6a) Recover via outside_gpu_reset before testing source layer lost.
+  refuse_out[0] = 0
+  on_outside(outside_gpu_reset, 0, 0)
+  el_check(t.frame_as_host(), "outside_gpu_reset must wake frame")
+  el_check(el.is_active(), "outside_gpu_reset must restore active effect_layer")
+  let src_id2 = el.source_texture_id() - hostapi::layer_tex_base
+  let lr_before_src = layer_renders[0]
+  let sr_before_src = shader_runs[0]
+
+  // 4) Source layer lost while layer_render refuses -> re-runs layer_render and falls back to flat.
+  refuse_src[0] = src_id2
+  on_outside(hostapi::outside_layer_lost, src_id2, 0)
+  el_check(t.frame_as_host(), "outside_layer_lost(src) must request a host frame")
+  el_check(layer_renders[0] == lr_before_src + 1 && shader_runs[0] == sr_before_src, "source lost must re-run layer_render only")
+  el_check(!el.is_active(), "source lost while refused must fall back to flat")
+
+  // 5) id == 0 -> all nodes re-ask; restore hooks first so active returns true, then test id == 0.
+  refuse_src[0] = 0
+  on_outside(outside_gpu_reset, 0, 0)
+  el_check(t.frame_as_host() && el.is_active(), "reset restores active before id=0 test")
+  let lr_zero = layer_renders[0]
+  let sr_zero = shader_runs[0]
+  on_outside(hostapi::outside_layer_lost, 0, 0)
+  el_check(t.frame_as_host(), "outside_layer_lost(0) must request a host frame")
+  el_check(layer_renders[0] == lr_zero + 1 && shader_runs[0] == sr_zero + 1, "id=0 must re-ask both layer_render and shader_run")
+  el_check(el.is_active(), "id=0 with working hooks keeps effect_layer active")
+
+  sh.destroy()
+  t.dispose()
+}
+
 test "ui: effect_layer re-renders when subtree image finishes decoding or reloads under same tex_id" {
   let layer_renders = [0]
   let shader_runs = [0]

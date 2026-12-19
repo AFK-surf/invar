@@ -79,11 +79,15 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    by a newer non-failed whole-target overwrite — `SHADER_RUN`, `LAYER_RENDER`,
    `MESH_DRAW` with `IV_MESH_FLAG_CLEAR` — or `LAYER_DROP` to the same target)
    are ignored; uncovered hard failures block only that target layer for an
-   exponential per-layer cooldown (`2 s -> 64 s`) and schedule a delayed reset
+   exponential per-layer cooldown (`2 s -> 64 s`), emit `outside_layer_lost(layer_id)`
+   so `ui` effect layers, perspective layers, and `TextureWarp` handles take their
+   flat fallback on the next frame, and schedule a delayed reset
    not before unblock plus a short ~50 ms grace (per-frame writers that rewrite
    after unblock settle without an extra reset, while one-shot targets wait at
    least one initial cooldown of 2 s before recovery so their redraw can
-   succeed). Persistent `LIMIT`/`BUDGET` failures unblock early on any
+   succeed). Sliding page layers (NavTransition::layered) are not covered: a
+   page whose layer write fails this way stays empty for the rest of the slide.
+   Persistent `LIMIT`/`BUDGET` failures unblock early on any
    `LAYER_DROP` ack for another layer queued after the block began (without
    resetting cooldown) and promote any owed delayed reset to immediate; under
    workloads that drop temporary layers frequently, persistent blocks may

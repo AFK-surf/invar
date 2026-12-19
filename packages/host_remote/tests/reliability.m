@@ -37,6 +37,11 @@ void ivr_gpu3d_sync(int enabled) { gpu3d_sync_val = enabled; }
 static int oneshot_layer = 0, oneshot_retry_ok = -1, oneshot_calls = 0;
 static int last_reset_seen_g3d_caps = -1;
 static float oneshot_rect[IV_INSTANCE_FLOATS];
+static int layer_lost_ids[64];
+static int layer_lost_count = 0;
+static int layer_lost_reenter_prog = 0;
+static int layer_lost_reenter_target = 0;
+static int layer_lost_reenter_calls = 0;
 void ivr_outside(int kind, int b, int c) {
   if (kind == 22) {
     outside_resets++;
@@ -45,6 +50,16 @@ void ivr_outside(int kind, int b, int c) {
   if (kind == 22 && oneshot_layer) {
     ++oneshot_calls;
     oneshot_retry_ok = ivr_layer_render(1, oneshot_layer, 16, 16, 1.0, oneshot_rect, 1);
+  }
+  if (kind == 27) {
+    assert(c == 0);
+    if (layer_lost_count < 64) layer_lost_ids[layer_lost_count++] = b;
+    if (layer_lost_reenter_target > 0) {
+      ++layer_lost_reenter_calls;
+      // Sibling failing layer (136) in the same report must already be blocked before any callback runs.
+      assert(ivr_shader_run(1, layer_lost_reenter_prog, 136, 16, 16, NULL, 0, NULL, 0, 0) == 0);
+      assert(ivr_shader_run(1, layer_lost_reenter_prog, layer_lost_reenter_target, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+    }
   }
 }
 void ivr_frame(int wid, double w, double h, double scale, double ms) {
@@ -600,9 +615,11 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
     assert(outside_resets == r0_cnt + 1 && layer_event_seq == q2 && !reset_pending_tail);
     // q2 <= layer_event_seq fails hard later: blocks 82, does NOT arm reset_pending_tail or delayed reset!
     layer_test_now_ms = 4010.0;
+    layer_lost_count = 0;
     uint32_t rc[1] = {IV_OP_FAIL_LAYER_CONTENT}, s2[1] = {(uint32_t)q2}, l2[1] = {82};
     feed_report(ep, 2, q2, 0, 1, rc, s2, l2);
     assert(is_layer_blocked(82) && outside_resets == r0_cnt + 1 && !reset_pending_tail && reset_delayed_at_ms == 0);
+    assert(layer_lost_count == 0);  // stale fail_seq <= layer_event_seq must not emit outside_layer_lost
 
     // Soft IV_OP_FAIL_LAYER_INPUT_MISSING: uncovered -> triggers throttled reset, does NOT block target!
     layer_test_now_ms = 4200.0;
@@ -656,6 +673,74 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
     assert(!is_layer_blocked(86) && blocked_layers.count == 0 && reset_delayed_at_ms == 0);
     last_frame_lost = mb_render_atlas_lost_bumps();
     last_frame_text_gen = mb_text_generation_now();
+
+    // (8b) outside_layer_lost (27): uncovered hard fail, ordering, dedup, covered/soft suppression, and re-entrancy:
+    {
+      iv_remote_set_layer_cooldown_for_test(50.0, 200.0, 4800.0);
+      assert(ivr_shader_run(1, 10, 130, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+      uint64_t q130 = next_op_seq;
+      layer_lost_count = 0;
+      uint32_t r1[1] = {IV_OP_FAIL_LAYER_BUDGET}, s1[1] = {(uint32_t)q130}, l1[1] = {130};
+      feed_report(ep, 2, q130, 0, 1, r1, s1, l1);
+      assert(layer_lost_count == 1 && layer_lost_ids[0] == 130);
+
+      assert(ivr_shader_run(1, 10, 131, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+      uint64_t q131a = next_op_seq;
+      assert(ivr_shader_run(1, 10, 132, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+      uint64_t q132 = next_op_seq;
+      assert(ivr_layer_render(1, 131, 16, 16, 1.0, rect, 1) == 1);
+      uint64_t q131b = next_op_seq;
+      layer_lost_count = 0;
+      uint32_t r3[3] = {IV_OP_FAIL_LAYER_BUDGET, IV_OP_FAIL_LAYER_LIMIT, IV_OP_FAIL_LAYER_PENDING};
+      uint32_t s3[3] = {(uint32_t)q131a, (uint32_t)q132, (uint32_t)q131b};
+      uint32_t l3[3] = {131, 132, 131};
+      feed_report(ep, 2, q131b, 0, 3, r3, s3, l3);
+      assert(layer_lost_count == 2 && layer_lost_ids[0] == 131 && layer_lost_ids[1] == 132);
+
+      assert(ivr_shader_run(1, 10, 133, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+      uint64_t q133a = next_op_seq;
+      assert(ivr_shader_run(1, 10, 133, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+      uint64_t q133b = next_op_seq;
+      layer_lost_count = 0;
+      uint32_t rcov[1] = {IV_OP_FAIL_LAYER_BUDGET}, scov[1] = {(uint32_t)q133a}, lcov[1] = {133};
+      feed_report(ep, 2, q133b, 0, 1, rcov, scov, lcov);
+      assert(layer_lost_count == 0);
+
+      assert(ivr_shader_run(1, 10, 134, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+      uint64_t q134 = next_op_seq;
+      layer_lost_count = 0;
+      uint32_t rsoft[1] = {IV_OP_FAIL_LAYER_INPUT_MISSING}, ssoft[1] = {(uint32_t)q134}, lsoft[1] = {134};
+      feed_report(ep, 2, q134, 0, 1, rsoft, ssoft, lsoft);
+      assert(layer_lost_count == 0);
+
+      // Re-entrancy: one report fails 135 and 136 while a write to 137 is unacked. From inside each event the
+      // listener writes 136 (refused: every layer of the report is blocked before the first event) and 138
+      // (queued), and the queued sequences stay consecutive.
+      assert(ivr_shader_run(1, 10, 135, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+      uint64_t q135 = next_op_seq;
+      assert(ivr_shader_run(1, 10, 136, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+      uint64_t q136 = next_op_seq;
+      assert(ivr_shader_run(1, 10, 137, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+      uint64_t q137 = next_op_seq;
+      layer_lost_count = 0;
+      layer_lost_reenter_prog = 10;
+      layer_lost_reenter_target = 138;
+      layer_lost_reenter_calls = 0;
+      uint32_t rre[2] = {IV_OP_FAIL_LAYER_BUDGET, IV_OP_FAIL_LAYER_BUDGET};
+      uint32_t sre[2] = {(uint32_t)q135, (uint32_t)q136};
+      uint32_t lre[2] = {135, 136};
+      feed_report(ep, 2, q136, 0, 2, rre, sre, lre);
+      layer_lost_reenter_target = 0;
+      assert(layer_lost_count == 2 && layer_lost_ids[0] == 135 && layer_lost_ids[1] == 136);
+      assert(layer_lost_reenter_calls == 2);
+      assert(unacked_ops.count == 3);
+      assert(((IVQueuedOp *)unacked_ops[0])->seq == q137);
+      assert(((IVQueuedOp *)unacked_ops[1])->seq == q137 + 1);
+      assert(((IVQueuedOp *)unacked_ops[2])->seq == q137 + 2);
+      feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+      for (int lid = 130; lid <= 138; ++lid) ivr_layer_destroy(1, lid);
+      feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+    }
 
     // seq_lo 32-bit wraparound match (0xffffffff -> 0x100000000 -> 0x100000001):
     iv_remote_set_layer_cooldown_for_test(50.0, 200.0, 5000.0);

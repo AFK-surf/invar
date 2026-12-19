@@ -1029,6 +1029,9 @@ test "layer_read_async_hooks_validation_save_restore_and_reset" {
   if outside_layer_read != 26 {
     panic("outside_layer_read must be 26")
   }
+  if outside_layer_lost != 27 {
+    panic("outside_layer_lost must be 27")
+  }
   let buf = FixedArray::make(8, 0.to_byte())
   if layer_read_rgba_async(1) != 0 || layer_read_rgba_take(1, buf, 8) != 0 {
     panic("default noop async layer read hooks must return 0")

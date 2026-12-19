@@ -74,6 +74,11 @@ let g3d_ub : signals::Ref[Option[ui::Gpu3dBuffer]] = signals::ref_new(None)
 let g3d_inst_b : signals::Ref[Option[ui::Gpu3dBuffer]] = signals::ref_new(None)
 let g3d_pipe : signals::Ref[Option[ui::Gpu3dPipeline]] = signals::ref_new(None)
 let g3d_last_ok : signals::Ref[Int] = signals::ref_new(0)
+let el_lost_on : signals::Signal[Bool] = signals::signal(false)
+let el_lost_handle : signals::Ref[Option[ui::EffectLayer]] = signals::ref_new(None)
+let el_lost_pass : ui::GpuPass = ui::GpuPass::portable(
+  "vec4 invar_frag(vec2 uv) {\n  vec4 c = invar_tex0(uv);\n  return vec4(c.g, c.r, c.b, c.a);\n}\n",
+)
 
 pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
   host_remote::install()
@@ -216,6 +221,19 @@ pub extern "C" fn guest_start(p : Ptr, n : Int) -> Unit {
           })
         })
       }
+      root.show(fn() { el_lost_on.get() }, fn(v) {
+        v.over_xy(168.0, 8.0).width(20.0).height(110.0).points(false)
+        el_lost_handle.v = Some(
+          ui::effect_layer(v, fn() {
+            match el_lost_pass.get(v) {
+              Some(sh) => ui::Effect::shader(sh)
+              Option::None => ui::Effect::none()
+            }
+          }),
+        )
+        v.box(fn(top) { top.width(20.0).height(55.0).ground(0xff0000ffL).points(false) })
+        v.box(fn(bot) { bot.width(20.0).height(55.0).ground(0x0000ffffL).points(false) })
+      })
       root.on_key(fn(ev) {
         if ev.code == ui::key_space { keys.v += 1; return true }
         false
@@ -283,6 +301,14 @@ pub extern "C" fn guest_status(which : Int) -> Int {
     35 => if hostapi::layer_render_supported() { 1 } else { 0 }
     36 => if ui::effect_layer_supported() { 1 } else { 0 }
     37 => if ui::image_any_ready("mem:lr_only") { 1 } else { 0 }
+    38 => match el_lost_handle.v { Some(el) => if el.is_active() { 1 } else { 0 }; None => -1 }
+    39 => match el_lost_handle.v {
+      Some(el) => {
+        let tid = el.texture_id()
+        if tid > hostapi::layer_tex_base { tid - hostapi::layer_tex_base } else { 0 }
+      }
+      None => 0
+    }
     _ => 0
   }
 }
@@ -1081,6 +1107,13 @@ pub extern "C" fn guest_change(which : Int) -> Unit {
       match g3d_pipe.v { Some(p) => { p.release(); g3d_pipe.v = None }; None => () }
       match box3_tgt.v { Some(t) => { t.destroy(); box3_tgt.v = None }; None => () }
       box3_ver.set(box3_ver.untracked() + 1)
+    }
+    if which == 84 {
+      el_lost_on.set(true)
+    }
+    if which == 85 {
+      el_lost_on.set(false)
+      el_lost_handle.v = None
     }
   })
 }

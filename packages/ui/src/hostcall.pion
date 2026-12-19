@@ -1482,6 +1482,10 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     snapshot_on_layer_read(id, state)
     return
   }
+  if kind == hostapi::outside_layer_lost {
+    layer_lost_heard(id)
+    return
+  }
   if kind == outside_gpu_reset {
     if id == 0 {
       snapshot_cancel_all_layer_reads()

@@ -550,6 +550,28 @@ struct PerspectiveAt {
 
 // invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let perspective_nodes : collections::OrderedMap[Int, collections::OrderedMap[view::NodeId, PerspectiveNodeState]] = collections::ordered_map_new()
+
+/// The cached layers of the nodes that held layer `id` (`0`: any) are asked for again on the next paint.
+/// A lost subtree layer is rendered again; a lost output only runs its effect again, the subtree layer kept.
+fn perspective_on_layer_lost(id : Int, wids : Array[Int]) -> Unit {
+  perspective_nodes.each(fn(_wid, map) {
+    map.each(fn(_nid, st) {
+      let mut hit = false
+      if st.layer_id > 0 && (id == 0 || st.layer_id == id) {
+        st.last_gpu_epoch = -1
+        hit = true
+      }
+      if st.out_layer_id > 0 && (id == 0 || st.out_layer_id == id) {
+        st.last_eff_epoch = -1
+        hit = true
+      }
+      if hit && !wids.contains(st.wid) {
+        wids.push(st.wid)
+      }
+    })
+  })
+}
+
 // invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
 let perspective_strip_nodes : collections::OrderedMap[Int, collections::OrderedMap[view::NodeId, PerspectiveStripsState]] = collections::ordered_map_new()
 // invar-process-global: process-wide GPU layer/shader/snapshot/perspective registry keyed by id/wid
