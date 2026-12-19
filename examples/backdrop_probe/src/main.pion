@@ -873,6 +873,13 @@ pub fn main(world : World) -> Int {
           hostapi::exit(0)
         }
       })
+      let mut g_blocked = false
+      let _ = ui::on_before_frame(fn() {
+        if hostapi::window_current() == 0 && !g_blocked && stage.v == 2 {
+          g_blocked = true
+          sleep_ms(world, 10500)
+        }
+      })
       set_stage(0)
       io_eprintln(world, "backdrop probe: installed t_ms=\{(hostapi::now() - boot_ms).to_int()} win_state=\{wd_win_state.load()}")
     }
