@@ -19,11 +19,24 @@ static iv_result submit(iv_gpu *gpu, iv_frame *f, id<MTLCommandBuffer> cb, iv_gp
   return iv_gpu_encode(gpu, &pass, packet, len, lease);
 }
 
-static void complete(id<MTLCommandBuffer> cb) {
+static void complete_at(id<MTLCommandBuffer> cb, const char *file, int line) {
   [cb commit];
   [cb waitUntilCompleted];
-  assert(cb.status == MTLCommandBufferStatusCompleted);
+  if (cb.status != MTLCommandBufferStatusCompleted) {
+    NSError *err = cb.error;
+    NSString *info = (err && err.userInfo) ? err.userInfo.description : nil;
+    fprintf(stderr, "%s:%d: MTLCommandBuffer failed: status=%lu domain=%s code=%ld desc=%s userInfo=%s\n",
+            file, line, (unsigned long)cb.status,
+            (err && err.domain) ? err.domain.UTF8String : "(nil)",
+            err ? (long)err.code : 0L,
+            (err && err.localizedDescription) ? err.localizedDescription.UTF8String : "(nil)",
+            info ? info.UTF8String : "(nil)");
+    fflush(stderr);
+    assert(cb.status == MTLCommandBufferStatusCompleted);
+  }
 }
+
+#define complete(cb) complete_at((cb), __FILE__, __LINE__)
 
 static void test_pending(iv_gpu *gpu) {
   assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
