@@ -10,10 +10,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import functools
 import glob
-import gzip
 import hashlib
-import html
-import http.server
 import json
 import math
 import os
@@ -21,7 +18,6 @@ import platform
 import posixpath
 import re
 import shutil
-import socketserver
 import struct
 import subprocess
 import sys
@@ -4192,12 +4188,6 @@ class _TomlError(ValueError):
     pass
 
 
-try:
-    import tomllib as _tomllib
-except ImportError:  # Python < 3.11: the reader below alone
-    _tomllib = None
-
-
 _TOML_ESC = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\", "e": "\x1b"}
 
 
@@ -4205,10 +4195,14 @@ def _toml_assignments(text):
     """The `key = value` assignments of a TOML document as (full dotted key path, value, line): strings (basic and
     literal, single- and multi-line), inline tables (dicts), arrays (lists) and other scalars (raw text; `true` and
     `false` as bools). Raises _TomlError on what it cannot read."""
-    if _tomllib is not None:
+    try:
+        import tomllib
+    except ImportError:  # Python < 3.11: the reader below alone
+        pass
+    else:
         try:
-            _tomllib.loads(text)  # the standard reader, where there is one (Python 3.11+), refuses all malformed TOML
-        except _tomllib.TOMLDecodeError as e:
+            tomllib.loads(text)  # the standard reader, where there is one (Python 3.11+), refuses all malformed TOML
+        except tomllib.TOMLDecodeError as e:
             raise _TomlError(str(e))
     n = len(text)
     pos = [0]
@@ -6038,6 +6032,8 @@ def _resolve_web_boot(
 
 
 def _apply_web_boot_template(tpl_html, wasm_name, boot_cfg):
+    import html
+
     esc_doc_title = html.escape(boot_cfg["doc_title"], quote=True)
     esc_boot_title = html.escape(boot_cfg["boot_title"], quote=True)
     esc_desc = html.escape(boot_cfg["description"], quote=True)
@@ -6389,6 +6385,8 @@ def _web_build_impl(
     precompress=False,
     report_sizes=True,
 ):
+    import gzip
+
     pkg_name = _pkg_name_from_toml(pkg_dir)
     ok_pkg, err_pkg = _validate_web_pkg_name(pkg_name)
     if not ok_pkg:
@@ -6945,6 +6943,9 @@ def cmd_web(args):
     if not res["ok"]:
         emit_json(res) if args.json else print(f"Build failed: {res.get('error')}", file=sys.stderr)
         return 1
+
+    import http.server
+    import socketserver
 
     class WasmHandler(http.server.SimpleHTTPRequestHandler):
         extensions_map = {
