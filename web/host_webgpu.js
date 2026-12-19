@@ -2895,7 +2895,8 @@ fn sd_bubble_shape(p: vec2<f32>, r: vec4<f32>, rad: vec4<f32>, pad_w: f32) -> f3
     else if (side == 1) { q = vec2<f32>(p.x - (r.x + off), (r.y + r.w) - p.y); }
     else if (side == 2) { q = vec2<f32>(p.y - (r.y + off), p.x - r.x); }
     else { q = vec2<f32>(p.y - (r.y + off), (r.x + r.z) - p.x); }
-    let base_y = min(22.0, cross_len * 0.5);
+    let edge_margin = min(off, edge_len - off);
+    let base_y = min(min(22.0, cross_len * 0.5), max(2.0, edge_margin - 11.0));
     let apex_y = -7.5;
     let tip_r = 2.5;
     let half_b = base_y - apex_y;
