@@ -255,6 +255,8 @@ REQUIRED_SYMS=(
   _invar_hostapi_call_native_pk_release
   _invar_hostapi_set_native_idle
   _invar_hostapi_call_native_idle
+  _invar_hostapi_set_native_capture_prewarm
+  _invar_hostapi_call_native_capture_prewarm
   _invar_hostapi_set_native_shape
   _invar_hostapi_call_native_shape
   _invar_hostapi_prewarm_open

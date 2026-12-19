@@ -304,6 +304,12 @@ void *mb_host_system_idle_ptr(void) {
   return (void *)(uintptr_t)mb_host_system_idle_seconds;
 }
 
+extern void mb_host_display_capture_stream_prewarm(void);
+
+void *mb_host_display_capture_stream_prewarm_ptr(void) {
+  return (void *)(uintptr_t)mb_host_display_capture_stream_prewarm;
+}
+
 extern int32_t mb_host_shape(moonbit_string_t text, double size, int32_t weight, int32_t style, double *out);
 extern int32_t mb_host_text_key(moonbit_string_t text, double size, int32_t weight, int32_t style);
 // (text shaped off the app's thread, each host's own: hostapi::shape_detached; a host shaping on its UI thread alone
@@ -2045,6 +2051,7 @@ int32_t mb_host_present_stages(double *out) {
 
 #if !defined(_WIN32) && !(defined(__APPLE__) && TARGET_OS_OSX)
 // Desktop streaming is optional. Web uses the default hostapi hooks.
+void mb_host_display_capture_stream_prewarm(void) {}
 int32_t mb_host_display_capture_stream_supported(void) { return 0; }
 int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
   (void)wid; (void)layer; (void)fps; (void)dim; (void)mips;

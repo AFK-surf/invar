@@ -1360,6 +1360,12 @@ export function attachHostBridge(rt, perfHooks = {}) {
     invar_hostapi_call_native_idle() {
       return -1;
     },
+    // Display capture streams are not available in a browser: `hostapi::display_capture_stream_prewarm()` is a no-op.
+    invar_hostapi_set_native_capture_prewarm() {},
+    invar_hostapi_get_native_capture_prewarm() {
+      return 0n;
+    },
+    invar_hostapi_call_native_capture_prewarm() {},
     // A page shapes text on its UI thread only: `hostapi::shape_detached_able()` is false in a browser.
     invar_hostapi_set_native_shape() {},
     invar_hostapi_get_native_shape() {

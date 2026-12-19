@@ -367,6 +367,8 @@ elif [ "$CI_FAST" -eq 0 ]; then
     invar_hostapi_call_native_pk_release
     invar_hostapi_set_native_idle
     invar_hostapi_call_native_idle
+    invar_hostapi_set_native_capture_prewarm
+    invar_hostapi_call_native_capture_prewarm
     invar_hostapi_set_native_shape
     invar_hostapi_call_native_shape
     invar_hostapi_prewarm_open

@@ -159,6 +159,11 @@ int32_t mb_embed_set_root_cloaked(int32_t wid, int32_t cloaked);
 // Changing or clearing the owner ends any running capture stream on `wid` and reports `ok=false`.
 // Returns 1 on success, 0 otherwise.
 int32_t mb_embed_set_capture_owner(int32_t wid, void *top_level_hwnd);
+// Thread-safe one-shot prewarm for the Windows Graphics Capture support check.
+// Safe to call from any thread at startup so later UI-thread queries read the cache.
+// Embedder obligations: keep this DLL loaded until the call returns, do not call under the
+// OS loader lock, and join/finish any in-flight call before explicitly unloading the DLL.
+void mb_host_display_capture_stream_prewarm(void);
 // Takes embedded child surface `wid`'s last frame off its composition visual (committed at once), so that when the
 // surface is shown again nothing of what it showed before is seen: it shows nothing until its next frame is presented,
 // which puts the visual's content back in the same commit as that frame (mb_embed_present_now_ex draws one at once).

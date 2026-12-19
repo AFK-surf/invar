@@ -328,6 +328,7 @@ CASES = {
     ("shaders", "host", "embed"): (
         WORKFLOW, "scripts/ci-win-relevant.py", "scripts/ci-main-reuse.py", "packages/host/pion.toml",
         "packages/host/native/win.h", "packages/host/native/win_display_capture_stream.cpp",
+        "packages/host/native/win_capture_support.h",
         "packages/host/native/first_window.h",
         "packages/host/native/embed_flags.h",
         "packages/host/compat/moonbit.h", "packages/host/compat/pion_mb_compat.c",
@@ -359,6 +360,7 @@ CASES = {
     ("host",): (
         "scripts/ci-win-live-launch.cs", "scripts/ci-win-pe-entry-check.ps1",
         "packages/host/tests/win_text_test.cpp",
+        "packages/host/tests/win_capture_support_test.cpp",
         "packages/host/tests/win_idle_test.c", "packages/host/tests/win_clipboard_files_test.h",
         "packages/host/tests/fixtures/playcheck-hold.mp4", "packages/host/tests/first_window_test.c",
         "packages/host/tests/embed_flags_test.c", "packages/host/tests/wake_slots_test.c",

@@ -15,6 +15,7 @@
 #include <memory>
 #include <stdio.h>
 #include "win_display_capture_stream.h"
+#include "win_capture_support.h"
 #include "win_capture_owner.h"
 #include "win_render.h"
 #include "post_api.h"
@@ -439,65 +440,6 @@ extern "C" int32_t mb_capture_start_ex(int32_t surface_wid, HWND owner, DWORD ow
 
 extern "C" int32_t mb_capture_start(HWND owner, HMONITOR monitor, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
   return mb_capture_start_ex(-1, owner, 0, monitor, layer, fps, dim, mips);
-}
-
-static int64_t wgc_qpc_us(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER freq) {
-  if (freq.QuadPart <= 0) return 0;
-  return (int64_t)((t1.QuadPart - t0.QuadPart) * 1000000LL / freq.QuadPart);
-}
-
-extern "C" int32_t mb_capture_wgc_supported_traced(MbWgcSupportedTrace *out) {
-  using namespace display_stream;
-  static volatile LONG cached = -1;
-  LONG prev = InterlockedCompareExchange(&cached, -1, -1);
-  if (prev >= 0) {
-    if (out) *out = MbWgcSupportedTrace{};
-    return (int32_t)prev;
-  }
-  LARGE_INTEGER freq = {0}, t0 = {0}, t1 = {0}, t2 = {0}, t3 = {0}, t4 = {0}, t5 = {0};
-  QueryPerformanceFrequency(&freq);
-  MbWgcSupportedTrace tr = {};
-  tr.ran = 1;
-  QueryPerformanceCounter(&t0);
-  HRESULT hr_ro = RoInitialize(RO_INIT_MULTITHREADED);
-  QueryPerformanceCounter(&t1);
-  tr.ro_init_us = wgc_qpc_us(t0, t1, freq);
-  tr.ro_init_hr = (uint32_t)hr_ro;
-  bool did_ro = SUCCEEDED(hr_ro);
-  int32_t ok = 0;
-  ComPtr<cap::IGraphicsCaptureSessionStatics> statics;
-  HRESULT hr_fac = wf::GetActivationFactory(
-      HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureSession).Get(), &statics);
-  QueryPerformanceCounter(&t2);
-  tr.factory_us = wgc_qpc_us(t1, t2, freq);
-  tr.factory_hr = (uint32_t)hr_fac;
-  t3 = t2;
-  if (SUCCEEDED(hr_fac) && statics) {
-    boolean supported = FALSE;
-    HRESULT hr_sup = statics->IsSupported(&supported);
-    QueryPerformanceCounter(&t3);
-    tr.did_is_supported = 1;
-    tr.is_supported_us = wgc_qpc_us(t2, t3, freq);
-    tr.is_supported_hr = (uint32_t)hr_sup;
-    if (SUCCEEDED(hr_sup) && supported) ok = 1;
-  }
-  statics.Reset();
-  QueryPerformanceCounter(&t4);
-  tr.release_us = wgc_qpc_us(t3, t4, freq);
-  t5 = t4;
-  if (did_ro) {
-    RoUninitialize();
-    QueryPerformanceCounter(&t5);
-    tr.did_ro_uninit = 1;
-    tr.ro_uninit_us = wgc_qpc_us(t4, t5, freq);
-  }
-  if (out) *out = tr;
-  InterlockedExchange(&cached, ok);
-  return ok;
-}
-
-extern "C" int32_t mb_capture_wgc_supported(void) {
-  return mb_capture_wgc_supported_traced(NULL);
 }
 
 extern "C" void mb_host_display_capture_stream_stop(int32_t handle) {

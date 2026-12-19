@@ -142,6 +142,9 @@ extern "C" fn c_call_native_kp_end(id : Int) -> Int = "invar_hostapi_call_native
 extern "C" fn c_set_native_idle(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_idle"
 extern "C" fn c_get_native_idle() -> Ptr = "invar_hostapi_get_native_idle"
 extern "C" fn c_call_native_idle() -> Double = "invar_hostapi_call_native_idle"
+extern "C" fn c_set_native_capture_prewarm(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_capture_prewarm"
+extern "C" fn c_get_native_capture_prewarm() -> Ptr = "invar_hostapi_get_native_capture_prewarm"
+extern "C" fn c_call_native_capture_prewarm() -> Unit = "invar_hostapi_call_native_capture_prewarm"
 extern "C" fn c_set_native_shape(fn_ptr : Ptr) -> Unit = "invar_hostapi_set_native_shape"
 extern "C" fn c_get_native_shape() -> Ptr = "invar_hostapi_get_native_shape"
 extern "C" fn c_call_native_shape(
@@ -212,6 +215,7 @@ struct SavedNativeBridges {
   mut kp_where : Ptr
   mut kp_end : Ptr
   mut idle : Ptr
+  mut capture_prewarm : Ptr
   mut shape : Ptr
   mut glyph_ink_bbox : Ptr
   mut log_capture : Int
@@ -511,6 +515,7 @@ let saved_native_bridges : SavedNativeBridges = SavedNativeBridges::{
   kp_where: ptr_null(),
   kp_end: ptr_null(),
   idle: ptr_null(),
+  capture_prewarm: ptr_null(),
   shape: ptr_null(),
   glyph_ink_bbox: ptr_null(),
   log_capture: 0,
@@ -1320,6 +1325,7 @@ fn enable_native_bridge_hooks() -> Unit {
     saved_native_bridges.kp_where = c_get_native_kp_where()
     saved_native_bridges.kp_end = c_get_native_kp_end()
     saved_native_bridges.idle = c_get_native_idle()
+    saved_native_bridges.capture_prewarm = c_get_native_capture_prewarm()
     saved_native_bridges.shape = c_get_native_shape()
     saved_native_bridges.glyph_ink_bbox = c_get_native_glyph_ink_bbox()
   }
@@ -1343,6 +1349,7 @@ fn enable_native_bridge_hooks() -> Unit {
       saved_native_bridges.kp_end,
     )
     c_set_native_idle(saved_native_bridges.idle)
+    c_set_native_capture_prewarm(saved_native_bridges.capture_prewarm)
     c_set_native_shape(saved_native_bridges.shape)
     c_set_native_glyph_ink_bbox(saved_native_bridges.glyph_ink_bbox)
   }
@@ -1352,6 +1359,7 @@ fn enable_native_bridge_hooks() -> Unit {
     c_set_native_picked(ptr_null(), ptr_null())
     c_set_native_keep(ptr_null(), ptr_null(), ptr_null(), ptr_null(), ptr_null(), ptr_null())
     c_set_native_idle(ptr_null())
+    c_set_native_capture_prewarm(ptr_null())
     c_set_native_shape(ptr_null())
     c_set_native_glyph_ink_bbox(ptr_null())
   }
@@ -1465,6 +1473,14 @@ fn native_kp_end(id : Int) -> Bool {
 pub fn set_native_idle(fn_ptr : Ptr) -> Unit {
   enable_native_bridge_hooks()
   c_set_native_idle(fn_ptr)
+}
+
+/// Main-thread host-setup API (not `Send`); the installed C callback itself is invoked lock-free from any OS thread.
+/// Installs a lock-free C function pointer `void (*)(void)` called by `display_capture_stream_prewarm()` from any OS
+/// thread without touching Pion closures or biased RC. Pass `ptr_null()` to clear.
+pub fn set_native_capture_prewarm(fn_ptr : Ptr) -> Unit {
+  enable_native_bridge_hooks()
+  c_set_native_capture_prewarm(fn_ptr)
 }
 
 /// Main-thread host-setup API (not `Send`); the installed C callback itself is invoked lock-free from any OS thread.
@@ -3507,6 +3523,18 @@ fn start_capture_stream(wid : Int, layer : Int, fps : Int, dim : Int, mips : Boo
   }
   let id = (display_capture_hooks.start)(wid, layer, fps, dim, if mips { 1 } else { 0 })
   if id > 0 { id } else { 0 }
+}
+
+/// Thread-safe one-shot prewarm for the display capture stream support check; safe to call
+/// from a `ui::Worker` or any OS thread at startup (`Send`-clean native bridge). On Windows,
+/// runs this host module's first WinRT Graphics Capture support check (measured 24–265 ms cold)
+/// and caches the result (including a failed check) per loaded image until module unload. To make
+/// the UI thread's first `display_capture_stream_supported()` hit the cache, the prewarm call
+/// must have returned first; a query arriving while prewarm is still running waits for it to
+/// finish. No-op on other platforms; optional (calling `display_capture_stream_supported()`
+/// without prewarming works as before).
+pub fn display_capture_stream_prewarm() -> Unit {
+  c_call_native_capture_prewarm()
 }
 
 /// Whether the active host has a display capture stream backend.
