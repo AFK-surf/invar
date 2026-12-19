@@ -4571,7 +4571,8 @@ fn least_held(c : Node, cb_w : Double, cb_h : Double) -> Double {
   if !wraps && gaps > 0 {
     content = content + edge_of(kind_at(c.style.dim_kinds, DIM_GAP_COL), c.style.gap_col_v, undef) * gaps.to_double()
   }
-  b.pbw() + content
+  let res = b.pbw() + content
+  if known(b.max_w) && res > b.max_w { fmax(b.pbw(), b.max_w) } else { res }
 }
 
 ///|

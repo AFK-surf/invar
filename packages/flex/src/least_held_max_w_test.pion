@@ -1,0 +1,26 @@
+test "least_held respects item max_width in a wrap_least row when shrink > 0" {
+  let root = Node::new()
+  root.style.set_direction(.Row)
+  root.style.set_wrap(.Wrap)
+  root.style.set_wrap_least(true)
+  root.style.set_justify(.Center)
+  root.style.set_width(.Pt(334.0))
+
+  let btn = Node::new()
+  btn.style.set_direction(.Row)
+  btn.style.grow = 1.0
+  btn.style.shrink = 1.0
+  btn.style.set_basis(.Pt(0.0))
+  btn.style.set_min_held(true)
+  btn.style.set_max_width(.Pct(100.0))
+  btn.style.set_padding_left(.Pt(12.0))
+  btn.style.set_padding_right(.Pt(12.0))
+
+  let lbl = Node::new()
+  lbl.set_measure(fn(_, _, _, _) { (340.0, 20.0) })
+  btn.add(lbl)
+  root.add(btn)
+
+  compute(root, width=334.0, round=false)
+  debug_assert(btn.left == 0.0 && btn.width == 334.0, "btn must stay capped at max_width=334 and centered at left=0, got left=\{btn.left} w=\{btn.width}")
+}

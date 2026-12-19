@@ -1,0 +1,68 @@
+// Tests for default flex-shrink behavior when View::grow(g > 0.0) is applied without explicit shrink/cuts.
+
+import "signals"
+
+test "View::grow defaults shrink to 1.0 unless shrink or cuts is explicitly set, and restores on dynamic reset" {
+  let g = signals::signal(1.0)
+  let ids : Array[Int] = []
+  let t = Tree::new(fn(root) {
+    root.row(true).width(Some(100.0))
+    // 0: dynamic grow in row, no explicit shrink
+    root.box(fn(v) {
+      v.grow(Live::By(fn() { g.get() }))
+      ids.push(v.at)
+    })
+    // 1: grow + explicit shrink(0.0) in either order
+    root.box(fn(v) {
+      v.shrink(0.0).grow(1.0)
+      ids.push(v.at)
+    })
+    // 2: grow then explicit shrink(0.0)
+    root.box(fn(v) {
+      v.grow(1.0).shrink(0.0)
+      ids.push(v.at)
+    })
+    // 3: dynamic grow with shorter words in row
+    root.box(fn(v) {
+      v.grow(Live::By(fn() { g.get() })).words("Long label", one_line=true).shorter(["Short"])
+      ids.push(v.at)
+    })
+    // 4: grow in column
+    root.box(fn(col) {
+      col.box(fn(v) {
+        v.grow(Live::By(fn() { g.get() }))
+        ids.push(v.at)
+      })
+    })
+    // 5: grow with cuts(true)
+    root.box(fn(v) {
+      v.cuts(true).grow(1.0)
+      ids.push(v.at)
+    })
+  })
+  t.at(0.0)
+  t.laid_out(100.0)
+  debug_assert(t.nodes[ids[0]].flex.style.shrink == 1.0, "dynamic grow(1.0) in row defaults shrink to 1.0")
+  debug_assert(t.nodes[ids[1]].flex.style.shrink == 0.0, "explicit shrink(0.0) before grow(1.0) wins")
+  debug_assert(t.nodes[ids[2]].flex.style.shrink == 0.0, "explicit shrink(0.0) after grow(1.0) wins")
+  debug_assert(t.nodes[ids[3]].flex.style.shrink == 1.0, "grow(1.0) + shorter in row shrinks")
+  debug_assert(t.nodes[ids[4]].flex.style.shrink == 1.0, "grow(1.0) in column defaults shrink to 1.0")
+  debug_assert(t.nodes[ids[5]].flex.style.shrink == 1.0, "cuts(true) + grow(1.0) in row keeps cut shrink")
+
+  // Dynamically reset grow back to 0.0
+  g.set(0.0)
+  t.at(16.0)
+  t.laid_out(100.0)
+  debug_assert(t.nodes[ids[0]].flex.style.shrink == 0.0, "dynamic grow(0.0) restores shrink to 0.0")
+  debug_assert(t.nodes[ids[3]].flex.style.shrink == 1.0, "dynamic grow(0.0) with shorter in row keeps shrink 1.0")
+  debug_assert(t.nodes[ids[4]].flex.style.shrink == 0.0, "dynamic grow(0.0) in column restores shrink to 0.0")
+
+  // Dynamically set grow back to 2.0
+  g.set(2.0)
+  t.at(32.0)
+  t.laid_out(100.0)
+  debug_assert(t.nodes[ids[0]].flex.style.shrink == 1.0, "dynamic grow(2.0) restores shrink to 1.0")
+  debug_assert(t.nodes[ids[4]].flex.style.shrink == 1.0, "dynamic grow(2.0) in column restores shrink to 1.0")
+
+  t.dispose()
+}
