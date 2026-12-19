@@ -460,6 +460,7 @@ pub struct Tree {
   priv placed_followers : collections::OrderedMap[Int, Array[Int]]
   priv node_looks : collections::OrderedMap[Int, (Int, NodeLook)]
   pub mut node_looks_n : Int
+  priv id_cache : Array[NodeId]
   priv mut on_look : Option[() -> Unit]
   priv turn_fast_nodes : collections::OrderedMap[Int, Int]
   priv mut turn_fast_n : Int
@@ -1280,6 +1281,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     placed_followers: collections::ordered_map_new(),
     node_looks: collections::ordered_map_new(),
     node_looks_n: 0,
+    id_cache: [],
     on_look: Option::None,
     turn_fast_nodes: collections::ordered_map_new(),
     turn_fast_n: 0,
@@ -22951,7 +22953,7 @@ pub fn Tree::drawn(self : Tree) -> Array[Drawn] {
         out.push(unfolded_with_turn(c, x, y, a, s, dh, c.radius, c.corners, turn, turn_drawn))
       }
       None => {
-        let id = n.draw_id_at(node_at)
+        let id = self.id_at(node_at, n.gen())
         let look = n.look
         let ext = look.extra_part
         let alive = n.is_live() && n.gen() == id.gen
@@ -23036,7 +23038,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
         }
       }
       None => {
-        let id = n.draw_id_at(node_at)
+        let id = self.id_at(node_at, n.gen())
         let look = n.look
         let ext = look.extra_part
         let alive = n.is_live() && n.gen() == id.gen
@@ -23073,6 +23075,29 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
 /// metadata, and words without materializing `Content` or `Drawn` structs.
 /// Callback argument order:
 /// `(id, holder, presses, x, y, w, h, alpha, scale, ground, edge_w, edge_color, radius, corners, glass, clips, hosted, words, words_look, words_breaks, ink)`.
+///|
+/// Return a cached `NodeId` for `(at, gen)` so hot tree walks avoid allocating a fresh `NodeId` struct per node.
+fn Tree::id_at(self : Tree, at : Int, gen : Int) -> NodeId {
+  let cache = self.id_cache
+  if at < cache.length() {
+    let cur = cache[at]
+    if cur.gen == gen {
+      return cur
+    }
+    let nid = NodeId::{ at, gen }
+    cache[at] = nid
+    nid
+  } else {
+    while cache.length() < at {
+      cache.push(NodeId::{ at: -1, gen: -1 })
+    }
+    let nid = NodeId::{ at, gen }
+    cache.push(nid)
+    nid
+  }
+}
+
+///|
 pub fn Tree::each_drawn_held_box(
   self : Tree,
   f : (NodeId, Int, Bool, Double, Double, Double, Double, Double, Double, Int64, Double, Int64, Double, Option[(Double, Double, Double, Double)], Option[paint::Glass], Bool, Bool, String, WordsLook, Bool, Int64) -> Unit,
@@ -23109,7 +23134,7 @@ pub fn Tree::each_drawn_held_box(
         )
       }
       None => {
-        let id = n.draw_id_at(node_at)
+        let id = self.id_at(node_at, n.gen())
         let look = n.look
         let ext = look.extra_part
         let alive = n.is_live() && n.gen() == id.gen
@@ -23135,6 +23160,100 @@ pub fn Tree::each_drawn_held_box(
 }
 
 ///|
+/// Zero-`NodeId`, zero-`Option` walk for `sizes_steady` checks on pure-tree frames.
+/// Delivers `(at, gen, holder, x, y, w, h, alpha, scale, draws_own, bg, clips, scroll_corrected, holds_rows, is_scroll_held, group_alpha, scroll_by, has_gd, words, words_look, words_breaks, bones_zero)`.
+pub fn Tree::each_drawn_sizes(
+  self : Tree,
+  f : (Int, Int, Int, Double, Double, Double, Double, Double, Double, Bool, Int64, Bool, Double, Bool, Bool, Double, Int, Bool, String, WordsLook, Bool, Bool) -> Unit,
+) -> Unit {
+  let len = self.order.length()
+  let at_out : FixedArray[Int] = FixedArray::make(len, -1)
+  let mut emitted = 0
+  let nodes = self.nodes
+  let order_holder = self.order_holder
+  let has_lists_scrolled = !self.lists_scrolled.is_empty()
+  self.each_drawn_nodes_in_order(fn(i, _, node_at, x, y, a, s, _, _) {
+    let mut h = order_holder[i]
+    while h >= 0 && at_out[h] < 0 {
+      h = order_holder[h]
+    }
+    let n = nodes[node_at]
+    let holder = if h >= 0 { at_out[h] } else { -1 }
+    at_out[i] = emitted
+    emitted = emitted + 1
+    let has_motion = (n.interact.motion.motion_flags & motion_owned) != 0
+    let cached_c = if (n.draw_flags & content_cached) != 0L { self.content_at(node_at) } else { None }
+    match cached_c {
+      Some(c) => {
+        let id_at = c.id.at
+        let id_gen = c.id.gen
+        let alive = n.is_live() && n.gen() == id_gen
+        let cut = if alive && has_motion && n.interact.motion.flip_in.1 > 0.0 { self.grown_cut_at(id_at) } else { 0.0 }
+        let dh = if cut > 0.0 { dmax(0.0, c.h - cut) * s } else { c.h * s }
+        let draws_own = c.ground != 0L || c.edge.0 > 0.0 || c.glass is Some(_)
+        let corr = if alive && has_lists_scrolled {
+          let si = lists_scrolled_index(self.lists_scrolled, id_at)
+          if si >= 0 { self.lists_scrolled[si].1.corrected } else { 0.0 }
+        } else {
+          0.0
+        }
+        let rows = alive && n.interact.input.bit(input_list_rows)
+        let scroll_held = if alive {
+          let p = n.parent()
+          p >= 0 && nodes[p].scroll_held() == id_at
+        } else {
+          false
+        }
+        let ga = if alive { n.look.extra_part.group_alpha } else { 1.0 }
+        let scroll_by = if alive && has_motion && n.interact.motion.scroll_off is Some(_) { n.interact.motion.scroll_by } else { -1 }
+        let has_gd = alive && (has_motion || !physical_equal(n.look.extra_part, default_look_extra) || self.paint_map_has(id_at, paint_map_shown_by))
+        f(
+          id_at, id_gen, holder,
+          x, y, c.w * s, dh, a, s,
+          draws_own, c.ground, c.clips, corr, rows, scroll_held,
+          ga, scroll_by, has_gd,
+          c.words, c.words_look, c.words_breaks, c.bones == 0L,
+        )
+      }
+      None => {
+        let id_gen = n.gen()
+        let alive = n.is_live()
+        let cut = if alive && has_motion && n.interact.motion.flip_in.1 > 0.0 { self.grown_cut_at(node_at) } else { 0.0 }
+        let dh = if cut > 0.0 { dmax(0.0, n.lh - cut) * s } else { n.lh * s }
+        let over = n.look.ground_over()
+        let ground = if (over & 0xFFL) == 0L { n.look.ground } else { blend_ground(n.look.ground, over) }
+        let plain_ext = physical_equal(n.look.extra_part, default_look_extra)
+        let draws_own = ground != 0L || n.look.edge.0 > 0.0 || (!plain_ext && n.look.extra_part.glass is Some(_))
+        let corr = if alive && has_lists_scrolled {
+          let si = lists_scrolled_index(self.lists_scrolled, node_at)
+          if si >= 0 { self.lists_scrolled[si].1.corrected } else { 0.0 }
+        } else {
+          0.0
+        }
+        let rows = alive && n.interact.input.bit(input_list_rows)
+        let scroll_held = if alive {
+          let p = n.parent()
+          p >= 0 && nodes[p].scroll_held() == node_at
+        } else {
+          false
+        }
+        let ga = if alive && !plain_ext { n.look.extra_part.group_alpha } else { 1.0 }
+        let scroll_by = if alive && has_motion && n.interact.motion.scroll_off is Some(_) { n.interact.motion.scroll_by } else { -1 }
+        let has_gd = alive && (has_motion || !plain_ext || self.paint_map_has(node_at, paint_map_shown_by))
+        f(
+          node_at, id_gen, holder,
+          x, y, n.lw * s, dh, a, s,
+          draws_own, ground, n.look.clips(), corr, rows, scroll_held,
+          ga, scroll_by, has_gd,
+          n.words, n.look.words_look, n.look.words_breaks(), true,
+        )
+      }
+    }
+    false
+  })
+}
+
+///|
 /// Zero-`Content` walk delivering drawn geometry and `hosted` flag directly from each node.
 /// Callback argument order: `(id, x, y, w, h, alpha, scale, hosted)`.
 pub fn Tree::each_drawn_scaled_box(
@@ -23149,7 +23268,7 @@ pub fn Tree::each_drawn_scaled_box(
       let n = nodes[node_at]
       match (if (n.draw_flags & content_cached) != 0L { self.content_at(node_at) } else { None }) {
         Some(c) => f(c.id, x, y, c.w, c.h, a, s, c.hosted)
-        None => f(n.draw_id_at(node_at), x, y, n.lw, n.lh, a, s, n.hosted())
+        None => f(self.id_at(node_at, n.gen()), x, y, n.lw, n.lh, a, s, n.hosted())
       }
       false
     },
@@ -23204,7 +23323,7 @@ pub fn Tree::each_drawn_audit_box(
       None => {
         let look = n.look
         let has_text = (n.words != "" && text_has_non_blank(n.words)) || (!look.extra_part.runs.is_empty() && runs_have_non_blank(look.extra_part.runs))
-        f(n.draw_id_at(node_at), x, y, n.lw, n.lh, a, s, n.hosted(), has_text)
+        f(self.id_at(node_at, n.gen()), x, y, n.lw, n.lh, a, s, n.hosted(), has_text)
       }
     }
     false
@@ -23235,7 +23354,7 @@ pub fn Tree::each_drawn_words_scaled(
       }
       None => {
         let look = n.look
-        let id = n.draw_id_at(node_at)
+        let id = self.id_at(node_at, n.gen())
         if n.words != "" || extra_id(id) {
           f(id, x, y, n.lw, n.lh, a, s, n.words, look.words_look, look.words_breaks())
         }
@@ -23259,7 +23378,7 @@ pub fn Tree::each_drawn_id_hosted(
       let n = nodes[node_at]
       match n.content(self, node_at) {
         Some(c) => f(c.id, a, c.hosted)
-        None => f(n.draw_id_at(node_at), a, n.hosted())
+        None => f(self.id_at(node_at, n.gen()), a, n.hosted())
       }
     },
     draws_at?=draws_at,

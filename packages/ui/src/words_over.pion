@@ -217,14 +217,19 @@ struct InstLayers {
 /// with nothing open is passed over: neither hides more than an instance's own opacity says.
 fn inst_layers(a : FixedArray[Float], n : Int) -> InstLayers {
   let n = if n * inst_size <= a.length() { n } else { a.length() / inst_size }
-  let of = FixedArray::make(if n > 0 { n } else { 0 }, -1)
   let push : Array[Int] = []
   let alpha : Array[Double] = []
   let up : Array[Int] = []
+  let mut of : FixedArray[Int] = FixedArray::make(0, -1)
+  let mut has_layers = false
   let mut open = -1
   for k in 0..<n {
     let kind = a[k * inst_size + 5]
     if kind == 14.0f {
+      if !has_layers {
+        of = FixedArray::make(n, -1)
+        has_layers = true
+      }
       of[k] = open
       push.push(k)
       alpha.push(1.0)
@@ -237,8 +242,10 @@ fn inst_layers(a : FixedArray[Float], n : Int) -> InstLayers {
         alpha[open] = if v == v { dclamp(v, 0.0, 1.0) } else { 1.0 }
         open = up[open]
       }
-      of[k] = open
-    } else {
+      if has_layers {
+        of[k] = open
+      }
+    } else if has_layers {
       of[k] = open
     }
   }
@@ -248,6 +255,9 @@ fn inst_layers(a : FixedArray[Float], n : Int) -> InstLayers {
 ///|
 /// How opaque the layers instance `k` is drawn in make it, all of them: its own opacity times this is what is seen.
 fn InstLayers::alpha_of(self : InstLayers, k : Int) -> Double {
+  if self.push.is_empty() {
+    return 1.0
+  }
   let mut l = if k >= 0 && k < self.of.length() { self.of[k] } else { -1 }
   let mut m = 1.0
   while l >= 0 {
@@ -261,6 +271,9 @@ fn InstLayers::alpha_of(self : InstLayers, k : Int) -> Double {
 /// How opaque the layers instance `j` is drawn in make it over instance `under` drawn before it: those `under` is not
 /// in (pushed after it). Within a layer they share, `j` lies over `under` at its own opacity, the layer laid over both.
 fn InstLayers::alpha_over(self : InstLayers, j : Int, under : Int) -> Double {
+  if self.push.is_empty() {
+    return 1.0
+  }
   let mut l = if j >= 0 && j < self.of.length() { self.of[j] } else { -1 }
   let mut m = 1.0
   while l >= 0 && self.push[l] > under {
@@ -838,10 +851,18 @@ fn Ctx::words_over_details(
   let mut lens_y0 = 0.0
   let mut lens_x1 = 0.0
   let mut lens_y1 = 0.0
+  let layers_has = !layers.push.is_empty()
+  let tree_opt = view_app.v
+  let has_particles = match tree_opt {
+    Some(tree) => tree.has_particle_flights()
+    Option::None => false
+  }
+  let win_w = self.width
+  let win_h = self.height
   for k in 0..<self.ninst {
     let b = k * inst_size
-    let kind = a[b + 5].to_double()
-    if kind == 8.0 {
+    let kind = a[b + 5]
+    if kind == 8.0f {
       let child_n = a[b + 12].to_double().to_int()
       if child_n > 0 {
         lens_hdr = k
@@ -849,21 +870,30 @@ fn Ctx::words_over_details(
         lens_alpha = a[b + 11].to_double()
         lens_x0 = a[b].to_double()
         lens_y0 = a[b + 1].to_double()
-        lens_x1 = a[b].to_double() + a[b + 2].to_double()
-        lens_y1 = a[b + 1].to_double() + a[b + 3].to_double()
+        lens_x1 = lens_x0 + a[b + 2].to_double()
+        lens_y1 = lens_y0 + a[b + 3].to_double()
       }
       continue
     }
+    if kind != 1.0f && kind != 3.0f && kind != 7.0f {
+      continue
+    }
     let eff_alpha = (if k < lens_end { a[b + 11].to_double() * lens_alpha } else { a[b + 11].to_double() }) *
-    layers.alpha_of(k)
+    (if layers_has { layers.alpha_of(k) } else { 1.0 })
     // (NaN: not seen, nothing to divide by below)
-    if (kind != 1.0 && kind != 3.0 && kind != 7.0) || !(eff_alpha >= words_over_seen_least) {
+    if !(eff_alpha >= words_over_seen_least) {
       continue
     }
     // A retained list can include every row. Reject ink outside the window
     // before looking up its owner or indexing its node for the pair checks.
-    let top = a[b + 1].to_double()
-    if top + 0.75 >= self.height || top + a[b + 3].to_double() <= 0.75 {
+    let ay = a[b + 1].to_double()
+    let ah = a[b + 3].to_double()
+    if ay + 0.75 >= win_h || ay + ah <= 0.75 {
+      continue
+    }
+    let ax = a[b].to_double()
+    let aw = a[b + 2].to_double()
+    if ax + 0.75 >= win_w || ax + aw <= 0.75 {
       continue
     }
     // its ink, a little inside its picture and within its own cell across (a picture is made with room round its
@@ -873,15 +903,15 @@ fn Ctx::words_over_details(
     // (and where it fades out towards a cut, scene.pion 52-59, no more of it than is seen)
     // (as seen: its lens's and its layers' opacity in it, eff_alpha being at least words_over_seen_least here)
     let least = words_over_seen_least / eff_alpha
-    let x0 = dmax(dmax(a[b].to_double() + 0.75, a[b].to_double() + a[b + 2].to_double() * l), a[b + 16].to_double())
+    let x0 = dmax(dmax(ax + 0.75, ax + aw * l), a[b + 16].to_double())
     let x0 = if a[b + 57] != 0.0f { dmax(x0, a[b + 56].to_double() + fade_inset(a[b + 57].to_double(), least)) } else { x0 }
-    let y0 = dmax(a[b + 1].to_double() + 0.75, a[b + 17].to_double())
+    let y0 = dmax(ay + 0.75, a[b + 17].to_double())
     let y0 = if a[b + 53] != 0.0f { dmax(y0, a[b + 52].to_double() + fade_inset(a[b + 53].to_double(), least)) } else { y0 }
-    let x1 = dmin(dmin(a[b].to_double() + a[b + 2].to_double() - 0.75, a[b].to_double() + a[b + 2].to_double() * r), a[b + 18].to_double())
+    let x1 = dmin(dmin(ax + aw - 0.75, ax + aw * r), a[b + 18].to_double())
     let x1 = if a[b + 59] != 0.0f { dmin(x1, a[b + 58].to_double() - fade_inset(a[b + 59].to_double(), least)) } else { x1 }
-    let y1 = dmin(a[b + 1].to_double() + a[b + 3].to_double() - 0.75, a[b + 19].to_double())
+    let y1 = dmin(ay + ah - 0.75, a[b + 19].to_double())
     let y1 = if a[b + 55] != 0.0f { dmin(y1, a[b + 54].to_double() - fade_inset(a[b + 55].to_double(), least)) } else { y1 }
-    let (x0, y0, x1, y1) = (dmax(x0, 0.0), dmax(y0, 0.0), dmin(x1, self.width), dmin(y1, self.height))
+    let (x0, y0, x1, y1) = (dmax(x0, 0.0), dmax(y0, 0.0), dmin(x1, win_w), dmin(y1, win_h))
     // (and by its outer, where it has one (40-51, a corner's radius: a round clip's in a square one): what the
     // renderers cut it by too; a rect there with no corner's radius is none, cutting nothing as they draw it)
     let (x0, y0, x1, y1) = if inst_has_outer_in(a, b) {
@@ -904,9 +934,11 @@ fn Ctx::words_over_details(
       if by == .Nobody {
         continue
       }
-      match (view_app.v, by) {
-        (Some(tree), InstBy::Node(id)) if tree.in_particle_flight(id) => continue
-        _ => ()
+      if has_particles {
+        match (tree_opt, by) {
+          (Some(tree), InstBy::Node(id)) if tree.in_particle_flight(id) => continue
+          _ => ()
+        }
       }
       let o = match by {
         .Nobody => -1

@@ -89,6 +89,9 @@ fn gaps_steady_begin(loc : String, held : Bool) -> Unit {
   gaps_steady.found.clear()
   gaps_steady.window = (-1.0, -1.0)
   gaps_steady.words = -1.0
+  gaps_tree_words_capture.v = false
+  gaps_tree_words_valid.v = false
+  gaps_tree_words_buf.clear()
   gaps_steady.file = match utf16::find(loc, ":") {
     Some(i) => utf16::substr(loc, start=0, end=i)
     None => loc
@@ -102,6 +105,70 @@ fn gaps_said(s : String) -> String {
     utf16::clamped_view(one, end=24) + "…"
   } else {
     one
+  }
+}
+
+// invar-process-global: FakeHost / Tester harness state (scoped within frame_shown_first)
+let gaps_tree_words_capture : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: FakeHost / Tester harness state (scoped within frame_shown_first)
+let gaps_tree_words_valid : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: FakeHost / Tester harness state (scoped within frame_shown_first)
+let gaps_tree_words_buf : Array[(String, Double, Double, Double, Double, Double, Option[view::NodeId])] = []
+
+///|
+fn gaps_push_tree_word(
+  tree : view::Tree,
+  has_particles : Bool,
+  has_extras : Bool,
+  id : view::NodeId,
+  x : Double,
+  y : Double,
+  dw : Double,
+  dh : Double,
+  a : Double,
+  words_raw : String,
+  words_look : view::WordsLook,
+  words_breaks : Bool,
+  out : Array[(String, Double, Double, Double, Double, Double, Option[view::NodeId])],
+) -> Unit {
+  // (a field's placeholder too, its hint: same precedence as view_words_found)
+  let field_entry = if has_extras { tree_fields.get(id) } else { Option::None }
+  let words = match field_entry {
+    Some(tf) => (tf.hint)()
+    Option::None =>
+    match (if has_extras { tree_terminals.get(id) } else { Option::None }) {
+      Some(tt) => tree_terminal_hook_visible_text(tt)
+      Option::None => if words_raw == "" { "" } else { view_words_set(words_raw, words_look, words_breaks) }
+    }
+  }
+  if words == "" {
+    return
+  }
+  if has_particles && tree.in_particle_flight(id) {
+    return
+  }
+  let alpha = match field_entry {
+    Some(tf) =>
+    if tf.st.text != "" || tf.st.marked != "" {
+      0.0
+    } else {
+      let ph = match tf.view.lent(tree_field_colors_lent) {
+        Some(f) => {
+          let (_, hint, _) = signals::untracked(f)
+          if hint == tf.st.ph_color {
+            tf.st.ph_shown()
+          } else {
+            hint
+          }
+        }
+        Option::None => tf.st.ph_shown()
+      }
+      a * (ph & 0xFFL).to_double() / 255.0
+    }
+    Option::None => a
+  }
+  if tree.reads_out(id) {
+    out.push((words, x, y, dw, dh, alpha, Some(id)))
   }
 }
 
@@ -120,13 +187,27 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
   }
   // (each line drawn once, seen, in the window)
   let drawn = self.gaps_words()
-  let fading = self.gaps_fading(drawn)
-  let said = collections::arr_filter(drawn, fn(w) { w.5 >= words_over_seen_least })
-  let count : collections::OrderedMap[String, Int] = collections::ordered_map_new()
-  for w in said {
-    count.set(w.0, count.get(w.0).unwrap_or(0) + 1)
+  if drawn.is_empty() {
+    gaps_steady.ways.clear()
+    return out
   }
-  let lines = collections::arr_filter(said, fn(w) { count.get(w.0) == Some(1) && self.gaps_in_window(w) })
+  let fading = self.gaps_fading(drawn)
+  let count : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  for w in drawn {
+    if w.5 >= words_over_seen_least {
+      count.set(w.0, count.get(w.0).unwrap_or(0) + 1)
+    }
+  }
+  let lines : Array[(String, Double, Double, Double, Double, Double, Option[view::NodeId])] = []
+  for w in drawn {
+    if w.5 >= words_over_seen_least && count.get(w.0) == Some(1) && self.gaps_in_window(w) {
+      lines.push(w)
+    }
+  }
+  if lines.length() < 2 {
+    gaps_steady.ways.clear()
+    return out
+  }
   let here : collections::OrderedSet[String] = collections::ordered_set_new()
   let tree = view_tree()
   // Sort line indices by (y, original_index) so binary search + first qualifying match yields the exact same
@@ -264,7 +345,11 @@ fn Tester::gaps_steady_faults(self : Tester, now : Double, period : Double) -> A
   }
   // (pairs gone: forgotten)
   let gone : Array[String] = []
-  gaps_steady.ways.each(fn(k, _) { if !here.contains(k) { gone.push(k) } })
+  for si in 0..<gaps_steady.ways.slot_len() {
+    guard gaps_steady.ways.slot_live(si) else { continue }
+    let k = gaps_steady.ways.slot_key(si)
+    if !here.contains(k) { gone.push(k) }
+  }
   for k in gone {
     gaps_steady.ways.remove(k)
   }
@@ -367,26 +452,35 @@ fn Tester::gaps_words(self : Tester) -> Array[(String, Double, Double, Double, D
   self.reads_own()
   let c = g()
   let out = []
+  let has_old_owners = !old_box_owners.is_empty()
   // (in the box of an old view let go since the old frame was built: not drawn, though its nodes are there till the old
   // frame is built again (a frame drawn by the window's tree alone, or painted alone, builds none))
-  let let_go = fn(i : Int) {
-    let mut p = i
-    let mut gone = false
-    while p >= 0 && !gone {
-      if old_box_owners.get(p) is Some((_, id)) {
-        gone = !arr_any(old_islands, fn(o) { o.id == id })
-      }
-      p = c.nodes[p].parent
-    }
-    gone
-  }
   for i in 0..<c.count {
     let n = c.nodes[i]
     // (a field's placeholder too, as Android's hint is words of their own)
     if n.bones == 0L &&
     (n.kind == kind_text || n.kind == kind_rich || n.kind == kind_editor) &&
-    n.text != "" &&
-    !let_go(i) {
+    n.text != "" {
+      if has_old_owners {
+        let mut p = i
+        let mut gone = false
+        while p >= 0 && !gone {
+          if old_box_owners.get(p) is Some((_, id)) {
+            let mut found = false
+            for o in old_islands {
+              if o.id == id {
+                found = true
+                break
+              }
+            }
+            gone = !found
+          }
+          p = c.nodes[p].parent
+        }
+        if gone {
+          continue
+        }
+      }
       let (x, y) = c.drawn_at(i)
       let mut alpha = 1.0
       let mut p = i
@@ -403,6 +497,12 @@ fn Tester::gaps_words(self : Tester) -> Array[(String, Double, Double, Double, D
       }
     }
   }
+  if gaps_tree_words_valid.v {
+    for w in gaps_tree_words_buf {
+      out.push(w)
+    }
+    return out
+  }
   // (and the words of the window's tree's nodes, where and as faded as they are drawn, as Tester::find finds them;
   // traverse via each_drawn_scaled directly to avoid allocating full Drawn structs for every node)
   match view_tree() {
@@ -412,47 +512,9 @@ fn Tester::gaps_words(self : Tester) -> Array[(String, Double, Double, Double, D
       tree.each_drawn_words_scaled(
         fn(id) { has_extras && (tree_fields.contains(id) || tree_terminals.contains(id)) },
         fn(id, x, y, cw, ch, a, s, words_raw, words_look, words_breaks) {
-          // (a field's placeholder too, its hint: same precedence as view_words_found)
-          let field_entry = if has_extras { tree_fields.get(id) } else { Option::None }
-          let words = match field_entry {
-            Some(tf) => (tf.hint)()
-            Option::None =>
-            match (if has_extras { tree_terminals.get(id) } else { Option::None }) {
-              Some(tt) => tree_terminal_hook_visible_text(tt)
-              Option::None => if words_raw == "" { "" } else { view_words_set(words_raw, words_look, words_breaks) }
-            }
-          }
-          if words == "" {
-            return
-          }
-          if has_particles && tree.in_particle_flight(id) {
-            return
-          }
-          let alpha = match field_entry {
-            Some(tf) =>
-            if tf.st.text != "" || tf.st.marked != "" {
-              0.0
-            } else {
-              let ph = match tf.view.lent(tree_field_colors_lent) {
-                Some(f) => {
-                  let (_, hint, _) = signals::untracked(f)
-                  if hint == tf.st.ph_color {
-                    tf.st.ph_shown()
-                  } else {
-                    hint
-                  }
-                }
-                Option::None => tf.st.ph_shown()
-              }
-              a * (ph & 0xFFL).to_double() / 255.0
-            }
-            Option::None => a
-          }
-          if tree.reads_out(id) {
-            let cut = tree.grown_cut_of(id)
-            let dh = if cut > 0.0 { dmax(0.0, ch - cut) * s } else { ch * s }
-            out.push((words, x, y, cw * s, dh, alpha, Some(id)))
-          }
+          let cut = tree.grown_cut_of(id)
+          let dh = if cut > 0.0 { dmax(0.0, ch - cut) * s } else { ch * s }
+          gaps_push_tree_word(tree, has_particles, has_extras, id, x, y, cw * s, dh, a, words_raw, words_look, words_breaks, out)
         },
       )
     }

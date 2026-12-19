@@ -66,41 +66,135 @@ fn looks_off_window(a : FixedArray[Float], b : Int, w : Double, h : Double) -> B
   if w <= 0.0 || h <= 0.0 {
     return false
   }
-  let kind = a[b + 5].to_int()
-  if kind == 12 || kind == 6 || kind == 7 {
+  looks_off_window_f(a, b, w.to_float(), h.to_float())
+}
+
+fn looks_off_window_f(a : FixedArray[Float], b : Int, wf : Float, hf : Float) -> Bool {
+  let kind = a[b + 5]
+  if kind == 12.0f || kind == 6.0f || kind == 7.0f {
     return false
   }
-  let grow = if kind == 2 {
-    3.0 * a[b + 7].to_double() + 2.0
-  } else if kind == 8 {
-    3.0 * dmax(a[b + 7].to_double(), 0.0) + dmax(a[b + 14].to_double(), 0.0) + 4.0
-  } else {
-    0.0
+  let ax = a[b]
+  let ay = a[b + 1]
+  let rw = a[b + 2]
+  let rh = a[b + 3]
+  if kind != 2.0f && kind != 8.0f && a[b + 32] == 0.0f {
+    let x1 = if rw > 0.0f { ax + rw } else { ax }
+    let y1 = if rh > 0.0f { ay + rh } else { ay }
+    return x1 <= 0.0f || ax >= wf || y1 <= 0.0f || ay >= hf
   }
-  let ax = a[b].to_double()
-  let ay = a[b + 1].to_double()
+  let grow = if kind == 2.0f {
+    3.0f * a[b + 7] + 2.0f
+  } else if kind == 8.0f {
+    let blur = a[b + 7]
+    let spread = a[b + 14]
+    3.0f * (if blur > 0.0f { blur } else { 0.0f }) + (if spread > 0.0f { spread } else { 0.0f }) + 4.0f
+  } else {
+    0.0f
+  }
   let mut x0 = ax - grow
   let mut y0 = ay - grow
-  let mut x1 = ax + dmax(a[b + 2].to_double(), 0.0) + grow
-  let mut y1 = ay + dmax(a[b + 3].to_double(), 0.0) + grow
+  let mut x1 = ax + (if rw > 0.0f { rw } else { 0.0f }) + grow
+  let mut y1 = ay + (if rh > 0.0f { rh } else { 0.0f }) + grow
   if a[b + 32] != 0.0f {
     let px = a[b + 33].to_double()
     let py = a[b + 34].to_double()
-    let dx = dmax((x0 - px).abs(), (x1 - px).abs())
-    let dy = dmax((y0 - py).abs(), (y1 - py).abs())
+    let dx = dmax((x0.to_double() - px).abs(), (x1.to_double() - px).abs())
+    let dy = dmax((y0.to_double() - py).abs(), (y1.to_double() - py).abs())
     let rr = (dx * dx + dy * dy).sqrt()
-    x0 = px - rr
-    y0 = py - rr
-    x1 = px + rr
-    y1 = py + rr
+    let x0d = px - rr
+    let y0d = py - rr
+    let x1d = px + rr
+    let y1d = py + rr
+    return x1d <= 0.0 || x0d >= wf.to_double() || y1d <= 0.0 || y0d >= hf.to_double()
   }
-  x1 <= 0.0 || x0 >= w || y1 <= 0.0 || y0 >= h
+  x1 <= 0.0f || x0 >= wf || y1 <= 0.0f || y0 >= hf
 }
 
 // invar-process-global: FakeHost / Tester harness state
 let looks_seen_buf_a : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
 // invar-process-global: FakeHost / Tester harness state
 let looks_seen_buf_b : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
+// invar-process-global: FakeHost / Tester harness state
+let looks_alone_buf : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
+
+struct LooksNodesSnap {
+  mut len : Int
+  mut cap : Int
+  mut x : FixedArray[Double]
+  mut y : FixedArray[Double]
+  mut fw : FixedArray[Double]
+  mut fh : FixedArray[Double]
+  mut text : FixedArray[String]
+  mut id : FixedArray[Int]
+  mut tx : FixedArray[Double]
+  mut ty : FixedArray[Double]
+  mut op : FixedArray[Double]
+}
+
+fn LooksNodesSnap::new() -> LooksNodesSnap {
+  LooksNodesSnap::{
+    len: 0,
+    cap: 0,
+    x: FixedArray::make(0, 0.0),
+    y: FixedArray::make(0, 0.0),
+    fw: FixedArray::make(0, 0.0),
+    fh: FixedArray::make(0, 0.0),
+    text: FixedArray::make(0, ""),
+    id: FixedArray::make(0, 0),
+    tx: FixedArray::make(0, 0.0),
+    ty: FixedArray::make(0, 0.0),
+    op: FixedArray::make(0, 0.0),
+  }
+}
+
+// invar-process-global: FakeHost / Tester harness state
+let looks_nodes_snap : signals::Ref[LooksNodesSnap] = signals::ref_new(LooksNodesSnap::new())
+
+fn looks_nodes_snap_keep(c : Ctx) -> Unit {
+  let snap = looks_nodes_snap.v
+  let cnt = c.count
+  if snap.cap < cnt {
+    let cap = if cnt > snap.cap * 2 { cnt } else { snap.cap * 2 }
+    snap.cap = cap
+    snap.x = FixedArray::make(cap, 0.0)
+    snap.y = FixedArray::make(cap, 0.0)
+    snap.fw = FixedArray::make(cap, 0.0)
+    snap.fh = FixedArray::make(cap, 0.0)
+    snap.text = FixedArray::make(cap, "")
+    snap.id = FixedArray::make(cap, 0)
+    snap.tx = FixedArray::make(cap, 0.0)
+    snap.ty = FixedArray::make(cap, 0.0)
+    snap.op = FixedArray::make(cap, 0.0)
+  }
+  let prev_len = snap.len
+  snap.len = cnt
+  let sx = snap.x
+  let sy = snap.y
+  let sfw = snap.fw
+  let sfh = snap.fh
+  let stext = snap.text
+  let sid = snap.id
+  let stx = snap.tx
+  let sty = snap.ty
+  let sop = snap.op
+  let nodes = c.nodes
+  for i in 0..<cnt {
+    let nd = nodes[i]
+    sx[i] = nd.x
+    sy[i] = nd.y
+    sfw[i] = nd.fw
+    sfh[i] = nd.fh
+    stext[i] = nd.text
+    sid[i] = nd.id
+    stx[i] = nd.tx
+    sty[i] = nd.ty
+    sop[i] = nd.opacity
+  }
+  for i in cnt..<prev_len {
+    stext[i] = ""
+  }
+}
 
 // Skipping hidden glass renumbers later captures. Keep their sharing relationships and all texture IDs.
 fn looks_norm_glass_runs(out : FixedArray[Float], k : Int) -> Unit {
@@ -127,23 +221,39 @@ fn looks_norm_glass_runs(out : FixedArray[Float], k : Int) -> Unit {
   }
 }
 
-fn looks_seen_into(a : FixedArray[Float], n : Int, w : Double, h : Double, buf : signals::Ref[FixedArray[Float]], trim_occluded : Bool, scale : Double) -> (FixedArray[Float], Int) {
-  let need = n * inst_size + 1
-  let out = if buf.v.length() >= need {
-    buf.v
-  } else {
-    let grown = FixedArray::make(need, 0.0f)
-    buf.v = grown
-    grown
-  }
+fn looks_seen_into(
+  a : FixedArray[Float],
+  n : Int,
+  w : Double,
+  h : Double,
+  buf : signals::Ref[FixedArray[Float]],
+  trim_occluded : Bool,
+  scale : Double,
+  alias_ok~ : Bool = false,
+) -> (FixedArray[Float], Int) {
+  let start = looks_seen_from(a, n, w, h, trim_occluded, scale)
+  let has_win = w > 0.0 && h > 0.0
+  let wf = w.to_float()
+  let hf = h.to_float()
+  let mut out = buf.v
+  let mut out_ready = false
   let mut k = 0
   let mut run_start = -1
   // (where the paint passed over anything, none of what a full-window cover hides: never seen,
   // zz_invar_overlay_occlude.pion)
-  for q in looks_seen_from(a, n, w, h, trim_occluded, scale)..<n {
+  for q in start..<n {
     let b = q * inst_size
-    if looks_away(a, b, 16) || looks_away(a, b, 40) || looks_off_window(a, b, w, h) {
+    let culled = looks_away(a, b, 16) || looks_away(a, b, 40) || (has_win && looks_off_window_f(a, b, wf, hf))
+    if culled {
       if run_start >= 0 {
+        if !out_ready {
+          let need = n * inst_size + 1
+          if out.length() < need {
+            out = FixedArray::make(need, 0.0f)
+            buf.v = out
+          }
+          out_ready = true
+        }
         let run_len = q - run_start
         a.blit_to(out, len=run_len * inst_size, src_offset=run_start * inst_size, dst_offset=k * inst_size)
         k = k + run_len
@@ -153,7 +263,21 @@ fn looks_seen_into(a : FixedArray[Float], n : Int, w : Double, h : Double, buf :
       run_start = q
     }
   }
+  if alias_ok && start == 0 && !trim_occluded && !out_ready {
+    if run_start == 0 {
+      return (a, n)
+    } else if run_start < 0 {
+      return (out, 0)
+    }
+  }
   if run_start >= 0 {
+    if !out_ready {
+      let need = n * inst_size + 1
+      if out.length() < need {
+        out = FixedArray::make(need, 0.0f)
+        buf.v = out
+      }
+    }
     let run_len = n - run_start
     a.blit_to(out, len=run_len * inst_size, src_offset=run_start * inst_size, dst_offset=k * inst_size)
     k = k + run_len
@@ -201,6 +325,58 @@ fn looks_seen(a : FixedArray[Float], n : Int, w : Double, h : Double, trim_occlu
 }
 
 ///|
+/// Bitwise fast-path equality for `n` packed instances (rejects NaN/Inf so the caller falls back to IEEE-754 `drawn_parted`).
+fn drawn_exact_same(a : FixedArray[Float], b : FixedArray[Float], n : Int) -> Bool {
+  let total = n * inst_size
+  if total <= 0 {
+    return true
+  }
+  if a.length() < total || b.length() < total {
+    return false
+  }
+  let pa = fixed_array_data_ptr(a)
+  let pb = fixed_array_data_ptr(b)
+  let ex = 0x7F800000L
+  let end = total.to_int64() * 4L
+  let mut off = 0L
+  while off + 32L <= end {
+    let a0 = ptr_read_i64(pa, off)
+    let a1 = ptr_read_i64(pa, off + 8L)
+    let a2 = ptr_read_i64(pa, off + 16L)
+    let a3 = ptr_read_i64(pa, off + 24L)
+    if (a0 ^ ptr_read_i64(pb, off)) != 0L ||
+    (a1 ^ ptr_read_i64(pb, off + 8L)) != 0L ||
+    (a2 ^ ptr_read_i64(pb, off + 16L)) != 0L ||
+    (a3 ^ ptr_read_i64(pb, off + 24L)) != 0L ||
+    (a0 & ex) == ex ||
+    ((a0 >> 32) & ex) == ex ||
+    (a1 & ex) == ex ||
+    ((a1 >> 32) & ex) == ex ||
+    (a2 & ex) == ex ||
+    ((a2 >> 32) & ex) == ex ||
+    (a3 & ex) == ex ||
+    ((a3 >> 32) & ex) == ex {
+      return false
+    }
+    off = off + 32L
+  }
+  while off + 8L <= end {
+    let a0 = ptr_read_i64(pa, off)
+    if (a0 ^ ptr_read_i64(pb, off)) != 0L || (a0 & ex) == ex || ((a0 >> 32) & ex) == ex {
+      return false
+    }
+    off = off + 8L
+  }
+  if off < end {
+    let a0 = ptr_read_i32(pa, off)
+    if a0 != ptr_read_i32(pb, off) || (a0 & 0x7F800000) == 0x7F800000 {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// The frame painted alone or of the looks alone (`painted`; `alone`, `n` instances; its looks asking to be woken at
 /// `wake`, or drawn each frame: `cycling`) against the same frame built whole (`c`'s): the same instances, its looks
 /// asking the same, else the test fails, saying where they part: the first instance that differs (what it is and
@@ -215,43 +391,49 @@ fn looks_compare(
   node_full : Bool,
   cycle_paced : Bool,
   t : Double,
-  then : Array[(Double, Double, Double, Double, String, Int, Double, Double, Double)],
+  then : LooksNodesSnap,
   painted~ : Bool,
   trim_occluded~ : Bool,
 ) -> Unit {
   let at = t.to_int()
   let kind = if painted { "painted alone" } else { "of its looks alone" }
-  // (what is drawn of each: one its clips cut wholly away draws nothing, as a host draws it (a page's list's rows past
-  // where it shows, kept in its group, cut by its header's clip: view_ride.pion's inst_cut_to))
-  // (where the frame painted alone passed over what a full-window cover hides, both from the cover on: the frame built
-  // whole passes over nothing, looks_ref_pass; else all of both)
-  let (alone, n) = looks_seen_into(alone, n, c.window_w, c.window_h, looks_seen_buf_a, trim_occluded, c.scale)
-  let (whole, m) = looks_seen_into(c.inst, c.ninst, c.window_w, c.window_h, looks_seen_buf_b, trim_occluded, c.scale)
-  let (first, slot) = drawn_parted(alone, n, whole, m)
-  if first >= 0 {
-    let inst = fn(a : FixedArray[Float], q : Int, k : Int) {
-      if q >= k {
-        "none"
+  // Fast path: when raw instance buffers are float-for-float identical, `looks_seen_into` is deterministic and
+  // guaranteed to produce identical visible instances (`drawn_parted == (-1, -1)`). Any single float difference
+  // (including NaN or culled instances) falls through to the full visibility-filtered comparison.
+  let exact = n == c.ninst && drawn_exact_same(alone, c.inst, n)
+  if !exact {
+    // (what is drawn of each: one its clips cut wholly away draws nothing, as a host draws it (a page's list's rows past
+    // where it shows, kept in its group, cut by its header's clip: view_ride.pion's inst_cut_to))
+    // (where the frame painted alone passed over what a full-window cover hides, both from the cover on: the frame built
+    // whole passes over nothing, looks_ref_pass; else all of both)
+    let (alone, n) = looks_seen_into(alone, n, c.window_w, c.window_h, looks_seen_buf_a, trim_occluded, c.scale, alias_ok=true)
+    let (whole, m) = looks_seen_into(c.inst, c.ninst, c.window_w, c.window_h, looks_seen_buf_b, trim_occluded, c.scale, alias_ok=true)
+    let (first, slot) = drawn_parted(alone, n, whole, m)
+    if first >= 0 {
+      let inst = fn(a : FixedArray[Float], q : Int, k : Int) {
+        if q >= k {
+          "none"
+        } else {
+          let b = q * inst_size
+          "kind \{a[b + 5].to_double().to_string()} at \{a[b].to_double().to_string()},\{a[b + 1].to_double().to_string()} \{a[b + 2].to_double().to_string()}×\{a[b + 3].to_double().to_string()}" +
+          (if slot >= 0 { " (slot \{slot}: \{a[b + slot].to_double().to_string()})" } else { "" })
+        }
+      }
+      // (what is drawn there, as built whole: the words of the nodes over the place)
+      let (px, py) = if first < m {
+        (whole[first * inst_size].to_double(), whole[first * inst_size + 1].to_double())
       } else {
-        let b = q * inst_size
-        "kind \{a[b + 5].to_double().to_string()} at \{a[b].to_double().to_string()},\{a[b + 1].to_double().to_string()} \{a[b + 2].to_double().to_string()}×\{a[b + 3].to_double().to_string()}" +
-        (if slot >= 0 { " (slot \{slot}: \{a[b + slot].to_double().to_string()})" } else { "" })
+        (alone[first * inst_size].to_double(), alone[first * inst_size + 1].to_double())
       }
-    }
-    // (what is drawn there, as built whole: the words of the nodes over the place)
-    let (px, py) = if first < m {
-      (whole[first * inst_size].to_double(), whole[first * inst_size + 1].to_double())
-    } else {
-      (alone[first * inst_size].to_double(), alone[first * inst_size + 1].to_double())
-    }
-    let there = []
-    for i in 0..<c.count {
-      let nd = c.nodes[i]
-      if nd.text != "" && px >= nd.x - 1.0 && px <= nd.x + nd.fw + 1.0 && py >= nd.y - 1.0 && py <= nd.y + nd.fh + 1.0 {
-        there.push(nd.text)
+      let there = []
+      for i in 0..<c.count {
+        let nd = c.nodes[i]
+        if nd.text != "" && px >= nd.x - 1.0 && px <= nd.x + nd.fw + 1.0 && py >= nd.y - 1.0 && py <= nd.y + nd.fh + 1.0 {
+          there.push(nd.text)
+        }
       }
+      looks_fail("the frame at \{at} ms \{kind} (\{n} instances) parts from it built whole (\{m}) at instance \{first}: \{inst(alone, first, n)}, built whole \{inst(whole, first, m)}; words there: \{there.join(" | ")}; \{looks_node_moved_snap(c, then)}")
     }
-    looks_fail("the frame at \{at} ms \{kind} (\{n} instances) parts from it built whole (\{m}) at instance \{first}: \{inst(alone, first, n)}, built whole \{inst(whole, first, m)}; words there: \{there.join(" | ")}; \{looks_node_moved(c, then)}")
   }
   if cycling != looks_own.cycling ||
   wake != looks_own.wake ||
@@ -274,6 +456,57 @@ fn looks_compare(
 /// elsewhere is said.
 // kept across runs: written by each frame built whole while looks_check is on
 // moved to 00_init_order.pion: looks_nodes
+
+fn looks_node_moved_snap(c : Ctx, then : LooksNodesSnap) -> String {
+  if then.len != c.count {
+    return "\{then.len} nodes then, \{c.count} now"
+  }
+  for i in 0..<c.count {
+    let nd = c.nodes[i]
+    let x = then.x[i]
+    let y = then.y[i]
+    let w = then.fw[i]
+    let h = then.fh[i]
+    let text = then.text[i]
+    let id = then.id[i]
+    let tx = then.tx[i]
+    let ty = then.ty[i]
+    let op = then.op[i]
+    if nd.x != x ||
+    nd.y != y ||
+    nd.fw != w ||
+    nd.fh != h ||
+    nd.text != text ||
+    nd.id != id ||
+    nd.tx != tx ||
+    nd.ty != ty ||
+    nd.opacity != op {
+      // (what it holds: the words under it)
+      let words = []
+      let mut j = nd.first
+      while j >= 0 && words.length() < 4 {
+        if c.nodes[j].text != "" {
+          words.push(c.nodes[j].text)
+        }
+        j = c.nodes[j].next
+      }
+      let mut up = nd.parent
+      let mut above = ""
+      while up >= 0 && above == "" {
+        let mut k = c.nodes[up].first
+        while k >= 0 && above == "" {
+          if c.nodes[k].text != "" {
+            above = c.nodes[k].text
+          }
+          k = c.nodes[k].next
+        }
+        up = c.nodes[up].parent
+      }
+      return "node \{i} (id \{id}, \{text}) at \{x.to_string()},\{y.to_string()} \{w.to_string()}×\{h.to_string()} moved \{tx.to_string()},\{ty.to_string()} alpha \{op.to_string()} then, \{nd.x.to_string()},\{nd.y.to_string()} \{nd.fw.to_string()}×\{nd.fh.to_string()} moved \{nd.tx.to_string()},\{nd.ty.to_string()} alpha \{nd.opacity.to_string()} now; words in it: \{words.join(" | ")}; near: \{above}"
+    }
+  }
+  "every node where it was"
+}
 
 ///|
 /// The first node laid out elsewhere in `c` than in the frame the looks alone were drawn from (looks_nodes), said.
@@ -426,14 +659,50 @@ fn drawn_same(x : Float, y : Float) -> Bool {
 /// -1) where they draw the same.
 fn drawn_parted(a : FixedArray[Float], n : Int, b : FixedArray[Float], m : Int) -> (Int, Int) {
   let limit = if n < m { n } else { m }
-  for q in 0..<limit {
-    let at = q * inst_size
-    for j in 0..<inst_size {
-      let av = a[at + j]
-      let bv = b[at + j]
-      if av != bv && !drawn_same(av, bv) {
-        return (q, j)
+  let total = limit * inst_size
+  if total > 0 && a.length() >= total && b.length() >= total {
+    let pa = fixed_array_data_ptr(a)
+    let pb = fixed_array_data_ptr(b)
+    let ex = 0x7F800000L
+    let end = total.to_int64() * 4L
+    let mut off = 0L
+    while off + 32L <= end {
+      let a0 = ptr_read_i64(pa, off)
+      let a1 = ptr_read_i64(pa, off + 8L)
+      let a2 = ptr_read_i64(pa, off + 16L)
+      let a3 = ptr_read_i64(pa, off + 24L)
+      if (a0 ^ ptr_read_i64(pb, off)) != 0L ||
+      (a1 ^ ptr_read_i64(pb, off + 8L)) != 0L ||
+      (a2 ^ ptr_read_i64(pb, off + 16L)) != 0L ||
+      (a3 ^ ptr_read_i64(pb, off + 24L)) != 0L ||
+      (a0 & ex) == ex ||
+      ((a0 >> 32) & ex) == ex ||
+      (a1 & ex) == ex ||
+      ((a1 >> 32) & ex) == ex ||
+      (a2 & ex) == ex ||
+      ((a2 >> 32) & ex) == ex ||
+      (a3 & ex) == ex ||
+      ((a3 >> 32) & ex) == ex {
+        let base_idx = (off >> 2).to_int()
+        for k in 0..<8 {
+          let p = base_idx + k
+          let av = a[p]
+          let bv = b[p]
+          if av != bv && !drawn_same(av, bv) {
+            return (p / inst_size, p % inst_size)
+          }
+        }
       }
+      off = off + 32L
+    }
+    let mut idx = (off >> 2).to_int()
+    while idx < total {
+      let av = a[idx]
+      let bv = b[idx]
+      if av != bv && !drawn_same(av, bv) {
+        return (idx / inst_size, idx % inst_size)
+      }
+      idx = idx + 1
     }
   }
   if n != m {
@@ -474,21 +743,28 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
     return
   }
   if kind < 2 {
-    looks_nodes_kept(c)
+    looks_nodes_snap_keep(c)
   }
   if kind == 0 {
     return
   }
   c.flat_from(0)
   let n = c.ninst
-  let alone = FixedArray::make(n * inst_size + 1, 0.0f)
+  let need = n * inst_size + 1
+  let alone = if looks_alone_buf.v.length() >= need {
+    looks_alone_buf.v
+  } else {
+    let grown = FixedArray::make(need, 0.0f)
+    looks_alone_buf.v = grown
+    grown
+  }
   c.inst.blit_to(alone, len=n * inst_size)
   let wake = looks_own.wake
   let cycling = looks_own.cycling
   let node_pace_hz = looks_own.node_pace_hz
   let node_full = looks_own.node_full
   let cycle_paced = looks_own.cycle_paced
-  let then = looks_nodes.copy()
+  let then = looks_nodes_snap.v
   let painted = kind == 1
   // (whether the frame painted alone passed over anything under a full-window cover: compared from the cover on)
   let trim_occluded = painted && occlude_hid_now()
@@ -525,7 +801,7 @@ fn looks_looked(c : Ctx, _w : Double, _h : Double, _scale : Double, t : Double, 
   looks_drawn.v = false
   painted_alone.v = false
   looks_compare(c, alone, n, wake, cycling, node_pace_hz, node_full, cycle_paced, t, then, painted=painted, trim_occluded=trim_occluded)
-  looks_nodes_kept(c)
+  looks_nodes_snap_keep(c)
   match was {
     Some(was) => {
       let now = scroll_said(c)

@@ -603,6 +603,12 @@ fn Ctx::tree_nodes_enter(self : Ctx, laid : Bool, fresh : Bool, facts : Bool, gr
     }
   }
   if stream_drawn {
+    let cap_gaps = gaps_tree_words_capture.v && tree.node_looks_n == 0
+    let cap_has_particles = if cap_gaps { tree.has_particle_flights() } else { false }
+    let cap_has_extras = if cap_gaps { !tree_fields.is_empty() || !tree_terminals.is_empty() } else { false }
+    if cap_gaps {
+      gaps_tree_words_buf.clear()
+    }
     let mut k = 0
     tree.each_drawn_held_box(fn(id, holder, presses, dx, dy, dw, dh, dalpha, s, dground, edge_w, edge_c, dradius, dcorners, dglass, dclips, dhosted, dwords, dwords_look, dwords_breaks, dink) {
       let cur_k = k
@@ -615,10 +621,18 @@ fn Ctx::tree_nodes_enter(self : Ctx, laid : Bool, fresh : Bool, facts : Bool, gr
       if dwords != "" {
         ignore(place_words(i, id, dx, dy, dwords, dwords_look, dwords_breaks, dink))
       }
+      if cap_gaps &&
+      (dwords != "" || (cap_has_extras && (tree_fields.contains(id) || tree_terminals.contains(id)))) &&
+      tree.node_bones_zero(id.at) {
+        gaps_push_tree_word(tree, cap_has_particles, cap_has_extras, id, dx, dy, dw, dh, dalpha, dwords, dwords_look, dwords_breaks, gaps_tree_words_buf)
+      }
       if dhosted {
         place_hosted(i, id)
       }
     })
+    if cap_gaps {
+      gaps_tree_words_valid.v = true
+    }
   } else {
     let held = if laid && fresh {
       tree.laid_held_hosted_fresh()

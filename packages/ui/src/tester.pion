@@ -1799,16 +1799,24 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
     self.hold_rows_steady()
     let c = g()
     let run_corners = corners_hold.v && !(c.corner_ladder.is_empty() || c.frame_by is Some(_) || c.motion_left || c.page_in_hand)
+    gaps_tree_words_capture.v = gaps_steady.held
+    gaps_tree_words_valid.v = false
     if run_corners {
       if !sizes_steady.held {
         sizes_steady.unheld_skipped = sizes_steady.unheld_skipped + 1
         let corner_faults = c.with_tree_nodes(fn() { c.corner_faults() })
         self.hold_gaps_steady()
+        gaps_tree_words_capture.v = false
+        gaps_tree_words_valid.v = false
+        gaps_tree_words_buf.clear()
         self.hold_seen_whole_now()
         self.report_corners(corner_faults)
       } else if c.sizes_try_skip_steady(self.fake.time, self.motion_period()) {
         let corner_faults = c.with_tree_nodes(fn() { c.corner_faults() })
         self.hold_gaps_steady()
+        gaps_tree_words_capture.v = false
+        gaps_tree_words_valid.v = false
+        gaps_tree_words_buf.clear()
         self.hold_seen_whole_now()
         self.report_corners(corner_faults)
       } else {
@@ -1818,12 +1826,18 @@ fn Tester::frame_shown_first(self : Tester, now : Double, shown : Double) -> Uni
         )
         self.report_sizes_steady(size_faults)
         self.hold_gaps_steady()
+        gaps_tree_words_capture.v = false
+        gaps_tree_words_valid.v = false
+        gaps_tree_words_buf.clear()
         self.hold_seen_whole_now()
         self.report_corners(corner_faults)
       }
     } else {
       self.hold_sizes_steady()
       self.hold_gaps_steady()
+      gaps_tree_words_capture.v = false
+      gaps_tree_words_valid.v = false
+      gaps_tree_words_buf.clear()
       self.hold_seen_whole_now()
       self.hold_corners()
     }
