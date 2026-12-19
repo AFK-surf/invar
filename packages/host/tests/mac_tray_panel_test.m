@@ -100,6 +100,8 @@ static BOOL fake_in_bundle = NO;
 // (-1: the system's NSApp.isActive; 0 or 1: as a test says, for what window_state_bits tells of the key window)
 static int fake_app_active = -1;
 #define MB_APP_IS_ACTIVE() (fake_app_active >= 0 ? fake_app_active != 0 : NSApp.isActive)
+static int test_low_power_mode = -1;
+#define MB_MAC_LOW_POWER_MODE() (test_low_power_mode >= 0 ? test_low_power_mode : (NSProcessInfo.processInfo.lowPowerModeEnabled ? 1 : 0))
 
 // The host's media clock (display links, the wedged-link watchdog: requestFrame), held still where a test asserts what
 // a call leaves behind before anything has had time to happen: a main thread stalled 0.25 s inside that call (a loaded
@@ -2624,6 +2626,69 @@ static void lat_test_pointer_cb(int32_t wid, int32_t kind, double x, double y, i
   lat_ptr_count++;
 }
 
+static void test_mac_low_power_effective_hz(MBView *v0) {
+  // 1. Helper boundary cases.
+  CHECK(mb_apple_effective_max_hz(0, 0) == 0 && mb_apple_effective_max_hz(0, 1) == 0);
+  CHECK(mb_apple_effective_max_hz(60, 0) == 60 && mb_apple_effective_max_hz(60, 1) == 60);
+  CHECK(mb_apple_effective_max_hz(120, 0) == 120 && mb_apple_effective_max_hz(120, 1) == 60);
+  CHECK(mb_apple_effective_max_hz(144, 0) == 144 && mb_apple_effective_max_hz(144, 1) == 60);
+
+  // 2. Power-state observer is idempotent and invalidates cachedScreenMaxHz + refreshes link rate on main queue.
+  mac_install_power_state_observer();
+  id obs1 = mac_power_state_observer;
+  CHECK(obs1 != nil);
+  mac_install_power_state_observer();
+  CHECK(mac_power_state_observer == obs1);
+
+  MBFallbackLinkProbe *probe = [MBFallbackLinkProbe new];
+  id<MBDisplayLink> saved_link = v0.link;
+  double saved_paced = v0.pacedHz;
+  double saved_ap = v0.linkAppliedPacedHz;
+  NSInteger saved_am = v0.linkAppliedMaxHz;
+  NSInteger saved_cached = v0.cachedScreenMaxHz;
+
+  MBFallbackDisplayLink *fb = [[MBFallbackDisplayLink alloc] initWithView:v0 target:probe selector:@selector(onTick:)];
+  v0.link = fb;
+  v0.pacedHz = 0.0;
+  v0.cachedScreenMaxHz = 120;
+  v0.linkAppliedPacedHz = 0.0;
+  v0.linkAppliedMaxHz = 120;
+  fb.preferredFrameRateRange = CAFrameRateRangeMake(60.0f, 120.0f, 120.0f);
+
+  NSScreen *scr = v0.window.screen ?: NSScreen.mainScreen;
+  NSInteger rawHz = scr ? scr.maximumFramesPerSecond : 0;
+
+  test_low_power_mode = 1;
+  [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoPowerStateDidChangeNotification object:nil];
+  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  NSInteger expLow = mb_apple_effective_max_hz(rawHz, 1);
+  CHECK(v0.cachedScreenMaxHz == expLow);
+  CHECK(v0.linkAppliedMaxHz == expLow);
+  CAFrameRateRange expRangeLow = mb_mac_desired_frame_rate_range(0.0, expLow);
+  CHECK(fb.preferredFrameRateRange.minimum == expRangeLow.minimum &&
+        fb.preferredFrameRateRange.maximum == expRangeLow.maximum &&
+        fb.preferredFrameRateRange.preferred == expRangeLow.preferred);
+  double expectedPeriodLow = 1.0 / (double)(expLow > 0 ? expLow : 60);
+  CHECK(fabs([fb currentPeriod] - expectedPeriodLow) < 1e-6);
+  CHECK(fabs(mb_host_display_hz() - (double)(expLow > 0 ? expLow : 0)) < 1e-6);
+
+  test_low_power_mode = 0;
+  [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoPowerStateDidChangeNotification object:nil];
+  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  NSInteger expNorm = mb_apple_effective_max_hz(rawHz, 0);
+  CHECK(v0.cachedScreenMaxHz == expNorm);
+  CHECK(v0.linkAppliedMaxHz == expNorm);
+  CHECK(fabs(mb_host_display_hz() - (double)(expNorm > 0 ? expNorm : 0)) < 1e-6);
+
+  test_low_power_mode = -1;
+  [fb invalidate];
+  v0.link = saved_link;
+  v0.pacedHz = saved_paced;
+  v0.linkAppliedPacedHz = saved_ap;
+  v0.linkAppliedMaxHz = saved_am;
+  v0.cachedScreenMaxHz = saved_cached;
+}
+
 static void test_mac_latency_type_and_looked_at(MBView *v0) {
   MBView *saved_view = the_view;
   mb_pointer_fn saved_ptr = mb_cb.pointer;
@@ -3228,8 +3293,10 @@ static void test_promotion_frame_rate_range(MBView *v0) {
   apply_link_rate(v1);
   NSScreen *s0 = v0.window.screen ?: NSScreen.mainScreen;
   NSScreen *s1 = v1.window.screen ?: NSScreen.mainScreen;
-  CAFrameRateRange exp0 = mb_mac_desired_frame_rate_range(0.0, s0 ? s0.maximumFramesPerSecond : 0);
-  CAFrameRateRange exp1 = mb_mac_desired_frame_rate_range(0.0, s1 ? s1.maximumFramesPerSecond : 0);
+  CAFrameRateRange exp0 = mb_mac_desired_frame_rate_range(
+      0.0, mb_apple_effective_max_hz(s0 ? s0.maximumFramesPerSecond : 0, MB_MAC_LOW_POWER_MODE()));
+  CAFrameRateRange exp1 = mb_mac_desired_frame_rate_range(
+      0.0, mb_apple_effective_max_hz(s1 ? s1.maximumFramesPerSecond : 0, MB_MAC_LOW_POWER_MODE()));
   CHECK(link0.preferredFrameRateRange.minimum == exp0.minimum &&
         link0.preferredFrameRateRange.maximum == exp0.maximum &&
         link0.preferredFrameRateRange.preferred == exp0.preferred);
@@ -9550,6 +9617,7 @@ int main(int argc, char **argv) {
       test_desktop_dock_and_permissions();
       test_fallback_display_link(v0);
       test_promotion_frame_rate_range(v0);
+      test_mac_low_power_effective_hz(v0);
       test_mac_latency_type_and_looked_at(v0);
       test_notice_log_words();
       test_reveal_log_path();
