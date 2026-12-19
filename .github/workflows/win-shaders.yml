@@ -445,7 +445,7 @@ jobs:
     needs: win-gate
     if: needs.win-gate.outputs.embed == 'true'
     runs-on: windows-2022
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: write # Prune older main caches
@@ -777,21 +777,50 @@ jobs:
           & $env:PIONC build examples/backdrop_probe -o $probeExe
           if ($LASTEXITCODE -ne 0) { throw "pionc build examples/backdrop_probe failed ($LASTEXITCODE)" }
           $buildMs = $t0.ElapsedMilliseconds
-          $tRun = [System.Diagnostics.Stopwatch]::StartNew()
-          $proc = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
-          $finished = $proc.WaitForExit(25000)
-          if (-not $finished) {
-            try { $proc.Kill($true) } catch {}
-            if (Test-Path $outLog) { Get-Content $outLog }
-            if (Test-Path $errLog) { Get-Content $errLog }
-            throw "backdrop_probe.exe timed out after 25000ms (build=${buildMs}ms)"
+          Write-Host "backdrop_probe build=${buildMs}ms"
+
+          # Temporary measurement loop (do not merge): Group A (40x no kick) vs Group B (40x BACKDROP_PROBE_KICK=1).
+          $totalBad = 0
+          foreach ($grp in @(
+            @{ Name = 'A'; Kick = $false },
+            @{ Name = 'B'; Kick = $true }
+          )) {
+            if ($grp.Kick) { $env:BACKDROP_PROBE_KICK = "1" } else { Remove-Item -Path "Env:BACKDROP_PROBE_KICK" -ErrorAction SilentlyContinue }
+            $okN = 0; $toN = 0; $failN = 0
+            $msList = [System.Collections.Generic.List[int64]]::new()
+            for ($i = 1; $i -le 40; $i++) {
+              Remove-Item -LiteralPath $outLog, $errLog -Force -ErrorAction SilentlyContinue
+              $tRun = [System.Diagnostics.Stopwatch]::StartNew()
+              $proc = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+              $finished = $proc.WaitForExit(12000)
+              $runMs = $tRun.ElapsedMilliseconds
+              $msList.Add($runMs)
+              if (-not $finished) {
+                try { $proc.Kill($true) } catch {}
+                $toN++; $totalBad++
+                Write-Host "probe_loop: group=$($grp.Name) i=$i exit=timeout ms=$runMs"
+                if (Test-Path $outLog) { Write-Host "--- stdout ($($grp.Name)#$i) ---"; Get-Content $outLog }
+                if (Test-Path $errLog) { Write-Host "--- stderr ($($grp.Name)#$i) ---"; Get-Content $errLog }
+              } else {
+                $code = $proc.ExitCode
+                Write-Host "probe_loop: group=$($grp.Name) i=$i exit=$code ms=$runMs"
+                if ($code -eq 0) {
+                  $okN++
+                } else {
+                  $failN++; $totalBad++
+                  if (Test-Path $outLog) { Write-Host "--- stdout ($($grp.Name)#$i) ---"; Get-Content $outLog }
+                  if (Test-Path $errLog) { Write-Host "--- stderr ($($grp.Name)#$i) ---"; Get-Content $errLog }
+                }
+              }
+            }
+            $sorted = $msList | Sort-Object
+            $p50 = $sorted[[int][Math]::Floor(($sorted.Count - 1) / 2)]
+            $maxMs = $sorted[$sorted.Count - 1]
+            Write-Host "probe_loop: group=$($grp.Name) runs=40 ok=$okN timeout=$toN fail=$failN p50_ms=$p50 max_ms=$maxMs"
           }
-          $runMs = $tRun.ElapsedMilliseconds
-          if (Test-Path $outLog) { Get-Content $outLog }
-          if (Test-Path $errLog) { Get-Content $errLog }
-          Write-Host "backdrop_probe timing: build=${buildMs}ms run=${runMs}ms exit=$($proc.ExitCode)"
-          if ($proc.ExitCode -ne 0) {
-            throw "backdrop_probe.exe exited with code $($proc.ExitCode)"
+          Remove-Item -Path "Env:BACKDROP_PROBE_KICK" -ErrorAction SilentlyContinue
+          if ($totalBad -gt 0) {
+            throw "backdrop_probe loop had $totalBad failing/timed-out run(s) out of 80"
           }
 
       - name: Build real invar-updater.exe and run Windows apply-win E2E (commit + crash rollback)
