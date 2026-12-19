@@ -45,16 +45,17 @@ step "fmt"
 
 # Pipelined DAG inside a single `together` supervisor (process-group fail-fast + signal cleanup):
 # - Browser critical path (high priority, no nice):
-#     T=0: `app_build`, `site_bundler`, and `lg_web` (waits on INVAR_E2E_WAIT_FILE if set, else builds lg_web)
+#     T=0: `site_bundler` and `lg_web` (waits on INVAR_E2E_WAIT_FILE if set, else builds lg_web)
 #     on `site_bundler`: `shell_check` (--shell-only positive & negative checks)
-#     on `lg_web`: `slider_hand` (lg::Slider touch/mouse E2E in Studio)
+#     on `lg_web`: `app_build` (reuses view+ui+lg wasm32 CAS entries populated by lg_web, avoiding duplicate 4-core builds)
+#                  and `slider_hand` (lg::Slider touch/mouse E2E in Studio, in parallel with `app_build`)
 #     on `app_build,site_bundler,lg_web`: `bundle_page` (dist bundle + check_page.mjs)
-#     on `bundle_page`: `site_p3`, `site_p2`, `site_p1` (share two browser slots with the slider)
+#     on `bundle_page`: `site_p3`, `site_p2`, `site_p1`, `site_p4` (LPT order, sharing two browser slots with the slider)
 # - Off-critical-path unit tests & static audits (nice -n 5, two at a time on a four-core runner):
 #     `test_site`, `test_app`, `test_phone`, `audit_app`, `audit_phone`
 # (pionc's CAS takes writers at once: CI's jobs share one already; the whole repository's audit runs in linux-x86_64.)
 together --pool browser=2 --pool background=2 \
-  app_build sh -c 'PIONC="$1" python3 scripts/invar web build --pkg website/app --out "$2/app" --json > "$2/app_build.json" || { [ ! -s "$2/app_build.json" ] || { echo "== app_build.json" >&2; cat "$2/app_build.json" >&2; }; exit 1; }' sh "$PIONC" "$TMPD" :: \
+  app_build@lg_web sh -c 'PIONC="$1" python3 scripts/invar web build --pkg website/app --out "$2/app" --json > "$2/app_build.json" || { [ ! -s "$2/app_build.json" ] || { echo "== app_build.json" >&2; cat "$2/app_build.json" >&2; }; exit 1; }' sh "$PIONC" "$TMPD" :: \
   site_bundler "$PIONC" build website -o "$TMPD/invar_site" :: \
   lg_web sh -c '
     set -eu
@@ -107,6 +108,7 @@ together --pool browser=2 --pool background=2 \
   browser/site_p3@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p3 :: \
   browser/site_p2@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p2 :: \
   browser/site_p1@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p1 :: \
+  browser/site_p4@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p4 :: \
   background/test_site nice -n 5 "$PIONC" test website :: \
   background/test_app nice -n 5 "$PIONC" test website/app :: \
   background/test_phone nice -n 5 sh -c '"$1" check website/phone_demo && "$1" test website/phone_demo' sh "$PIONC" :: \
