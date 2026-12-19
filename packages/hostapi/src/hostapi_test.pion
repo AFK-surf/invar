@@ -2157,8 +2157,8 @@ test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buf
   debug_assert(hh.last_age == 3 && hh.last_shown == 5, "hit + hit: the later's age and shown")
 }
 
-test "present_sample: rate diagnostics require all six slots after the first 93" {
-  debug_assert(present_sample_slots == 99, "host sample size")
+test "present_sample: rate diagnostics require all six slots after the first 93 and decode optional surface/display tail" {
+  debug_assert(present_sample_slots == 103, "host sample size")
   let read = fn(a : FixedArray[Double]) -> RateDiag {
     match PresentSample::of_slots(a) {
       Some(s) => s.rate_diag
@@ -2171,21 +2171,96 @@ test "present_sample: rate diagnostics require all six slots after the first 93"
     None => debug_assert(false, "old sample")
   }
   debug_assert(!read(FixedArray::make(98, 1.0)).known(), "partial block")
-  let a = FixedArray::make(99, -1.0)
-  debug_assert(read(a) == unknown, "no tracker delta")
+  let old99 = FixedArray::make(99, -1.0)
+  debug_assert(read(old99) == unknown, "no tracker delta")
   for i in 0..<5 {
-    a[93 + i] = (i + 1).to_double()
+    old99[93 + i] = (i + 1).to_double()
   }
-  a[98] = 89.5
-  let r = read(a)
-  debug_assert(r == RateDiag::{ active_hz_60: 1, active_vote_top: 2, active_settling: 3, settling_redraws: 4, thermal_flags: 5, peak_rate_setting: 89.5 }, "slot order")
+  old99[98] = 89.5
+  let r99 = read(old99)
+  debug_assert(
+    r99 == RateDiag::{
+      active_hz_60: 1,
+      active_vote_top: 2,
+      active_settling: 3,
+      settling_redraws: 4,
+      thermal_flags: 5,
+      peak_rate_setting: 89.5,
+      display_mode_hz: -1.0,
+      display_mode_changes: -1,
+      surface_rate_hz: -1.0,
+      surface_rate_calls: -1,
+    },
+    "99-slot legacy host leaves display/surface fields unknown",
+  )
+  let partial102 = FixedArray::make(102, -1.0)
+  for i in 0..<6 {
+    partial102[93 + i] = old99[93 + i]
+  }
+  partial102[99] = 90.0
+  partial102[100] = 2.0
+  partial102[101] = 120.0
+  debug_assert(read(partial102) == r99, "incomplete 102-slot tail ignored")
+  let full = FixedArray::make(103, -1.0)
+  for i in 0..<6 {
+    full[93 + i] = old99[93 + i]
+  }
+  full[99] = 90.0
+  full[100] = 2.0
+  full[101] = 120.0
+  full[102] = 3.0
+  let r = read(full)
+  debug_assert(
+    r == RateDiag::{
+      active_hz_60: 1,
+      active_vote_top: 2,
+      active_settling: 3,
+      settling_redraws: 4,
+      thermal_flags: 5,
+      peak_rate_setting: 89.5,
+      display_mode_hz: 90.0,
+      display_mode_changes: 2,
+      surface_rate_hz: 120.0,
+      surface_rate_calls: 3,
+    },
+    "103-slot order",
+  )
   debug_assert(unknown.add(r) == r && r.add(unknown) == r, "unknown is neutral")
-  let b = { ..r, thermal_flags: 2, peak_rate_setting: 0.0 }
+  let b = {
+    ..r,
+    thermal_flags: 2,
+    peak_rate_setting: 0.0,
+    display_mode_hz: 120.0,
+    display_mode_changes: 1,
+    surface_rate_hz: 0.0,
+    surface_rate_calls: 4,
+  }
   let sum = r.add(b)
   debug_assert(sum.active_hz_60 == 2 && sum.active_vote_top == 4 && sum.active_settling == 6 && sum.settling_redraws == 8, "sum all counts")
   debug_assert(sum.thermal_flags == 7 && sum.peak_rate_setting == 0.0, "union and latest setting")
-  let missing = { ..r, thermal_flags: -1, peak_rate_setting: -1.0 }
-  debug_assert(missing.add(r) == r.add(r) && r.add(missing) == r.add(r), "skip unknown settings")
+  debug_assert(
+    sum.display_mode_hz == 120.0 && sum.display_mode_changes == 3 && sum.surface_rate_hz == 0.0 && sum.surface_rate_calls == 7,
+    "sum mode/surface counts and take latest hz including 0.0 release",
+  )
+  let missing = {
+    ..r,
+    thermal_flags: -1,
+    peak_rate_setting: -1.0,
+    display_mode_hz: -1.0,
+    display_mode_changes: -1,
+    surface_rate_hz: -1.0,
+    surface_rate_calls: -1,
+  }
+  let mr = missing.add(r)
+  let rm = r.add(missing)
+  debug_assert(
+    mr.thermal_flags == 5 && mr.peak_rate_setting == 89.5 && mr.display_mode_hz == 90.0 && mr.display_mode_changes == 2 && mr.surface_rate_hz == 120.0 && mr.surface_rate_calls == 3,
+    "skip unknown settings on left",
+  )
+  debug_assert(
+    rm.thermal_flags == 5 && rm.peak_rate_setting == 89.5 && rm.display_mode_hz == 90.0 && rm.display_mode_changes == 2 && rm.surface_rate_hz == 120.0 && rm.surface_rate_calls == 3,
+    "skip unknown settings on right",
+  )
 }
 
 test "present_sample: surface diagnostics extend the 69 slots as one block" {

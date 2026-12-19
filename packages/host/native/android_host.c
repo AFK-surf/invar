@@ -2651,16 +2651,40 @@ int32_t mb_host_frames_dropped(void) { return __atomic_load_n(&gl_dropped, __ATO
 // start for the frames' classes' `late` (present_late_total; -1 till a delta settles a frame's showing: a device that
 // says none, or only GPU times, stays unknown).
 // (the twelve, then the true GPU time summed, of the frames timed by stage summed, and how many: slots 50..52)
-// The last four counters go to slots 93..96. Keep the thermal pair under the same lock.
+// The last four counters go to slots 93..96. Keep thermal, display-mode and surface-rate diag under the same lock.
 enum { PRESENT_FIELDS = 19 };
 static int thermal_diag_flags = -1;
 static double thermal_diag_peak = -1.0;
+static double rate_diag_display_hz = -1.0;
+static int32_t rate_diag_display_changes = 0;
+static int32_t rate_diag_display_known = 0;
+static double rate_diag_surface_hz = -1.0;
+static int32_t rate_diag_surface_calls = 0;
+static int32_t rate_diag_surface_known = 0;
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_thermalDiag(JNIEnv *env, jclass c, jint flags, jfloat peak) {
   (void)env; (void)c;
   pthread_mutex_lock(&gl_drawn_mu);
   thermal_diag_flags = flags;
   thermal_diag_peak = peak;
+  pthread_mutex_unlock(&gl_drawn_mu);
+}
+
+JNIEXPORT void JNICALL Java_dev_invar_Native_displayModeDiag(JNIEnv *env, jclass c, jfloat hz, jboolean changed) {
+  (void)env; (void)c;
+  pthread_mutex_lock(&gl_drawn_mu);
+  rate_diag_display_hz = (double)hz;
+  if (changed) rate_diag_display_changes++;
+  rate_diag_display_known = 1;
+  pthread_mutex_unlock(&gl_drawn_mu);
+}
+
+JNIEXPORT void JNICALL Java_dev_invar_Native_surfaceRateDiag(JNIEnv *env, jclass c, jfloat rate) {
+  (void)env; (void)c;
+  pthread_mutex_lock(&gl_drawn_mu);
+  rate_diag_surface_hz = (double)rate;
+  rate_diag_surface_calls++;
+  rate_diag_surface_known = 1;
   pthread_mutex_unlock(&gl_drawn_mu);
 }
 
@@ -2715,7 +2739,7 @@ JNIEXPORT void JNICALL Java_dev_invar_MBView_glPresentDelta(JNIEnv *env, jclass 
 // its last hit), slots 53..58, then from 59 its misses by reason (gles_render.h's MB_SP_PRECOND..
 // MB_SP_UNION_AREA, 10), from 69 its precondition bits, from 86 its area split and at 92 its A/B mask
 // (left alone where it drew none), put back to none: 1, else 0 (nothing settled, timed or drawn
-// since). `out` holds @hostapi.present_sample_slots (99). Only a tracker delta fills rate diagnostics (93..98).
+// since). `out` holds @hostapi.present_sample_slots (103). Only a tracker delta fills rate diagnostics (93..102).
 int32_t mb_host_present_sample(double *out) {
   if (!out) return 0;
   pthread_mutex_lock(&gl_drawn_mu);
@@ -2726,6 +2750,12 @@ int32_t mb_host_present_sample(double *out) {
     memcpy(out + 93, present_acc + 15, 4 * sizeof(double));
     out[97] = thermal_diag_flags;
     out[98] = thermal_diag_peak;
+    out[99] = rate_diag_display_known ? rate_diag_display_hz : -1.0;
+    out[100] = rate_diag_display_known ? (double)rate_diag_display_changes : -1.0;
+    out[101] = rate_diag_surface_known ? rate_diag_surface_hz : -1.0;
+    out[102] = rate_diag_surface_known ? (double)rate_diag_surface_calls : -1.0;
+    rate_diag_display_changes = 0;
+    rate_diag_surface_calls = 0;
     memset(present_acc, 0, sizeof present_acc);
     present_has = 0;
   }

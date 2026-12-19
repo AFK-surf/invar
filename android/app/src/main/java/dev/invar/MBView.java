@@ -1567,10 +1567,23 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         // a fold, another display or the phone turned, the surface kept: the rate said may be dropped with the old one
         if (shape.movedFrom(displayShape)) postToApp(pacer::displayChanged);
         displayShape = shape;
+        float curHz = d.getRefreshRate();
+        int curModeId = m.getModeId();
+        if (curHz > 0f) {
+            boolean first = lastDisplayModeId == -1;
+            boolean changed = !first && (curModeId != lastDisplayModeId || curHz != lastDisplayModeHz);
+            if (first || changed) {
+                lastDisplayModeId = curModeId;
+                lastDisplayModeHz = curHz;
+                Native.displayModeDiag(curHz, changed);
+            }
+        }
     }
 
     /** The display as last read (main thread; null till attached): readFramePeriod's DisplayShape. */
     private FramePacer.DisplayShape displayShape;
+    private int lastDisplayModeId = -1;
+    private float lastDisplayModeHz = -1f;
 
     // ---- the display's rate ----
 
@@ -1581,6 +1594,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (s == null || !s.isValid()) return false;
         try {
             s.setFrameRate(rate, android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+            Native.surfaceRateDiag(rate);
             return true;
         } catch (RuntimeException e) {
             Host.log("display rate: " + e);
@@ -1655,6 +1669,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
         android.hardware.display.DisplayManager dm = getContext().getSystemService(android.hardware.display.DisplayManager.class);
         if (dm != null) dm.unregisterDisplayListener(displays);
         displayShape = null;
+        lastDisplayModeId = -1;
+        lastDisplayModeHz = -1f;
         super.onDetachedFromWindow();
     }
 
