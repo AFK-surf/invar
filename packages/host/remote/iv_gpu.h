@@ -47,8 +47,11 @@ typedef struct {
 // Create off the frame thread: this builds the pipelines for the supplied device.
 iv_result iv_gpu_create(const iv_gpu_device *device, iv_gpu **out);
 // Runtime 3D capability bitmask supported by this device (0 if IV_CAP_GPU3D was not
-// granted, gpu3d_api was NULL, or 3D executor initialization failed). Use this to
-// populate iv_remote_sink.gpu3d_caps before the first report arrives.
+// granted, gpu3d_api was NULL, or 3D executor initialization failed). Reports the
+// subset of IV_G3D_CAP_* proven end-to-end over the remote channel (SUPPORTED,
+// MSAA_4X, FLOAT_TARGETS, FLOAT_MSAA, BGRA8_TARGETS; DEPTH_SAMPLE and DEPTH_RESOLVE_4X
+// stay masked because depth attachments are internal). Use this to populate
+// iv_remote_sink.gpu3d_caps before the first report arrives.
 uint32_t iv_gpu_gpu3d_caps(const iv_gpu *gpu);
 iv_result iv_gpu_bind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);

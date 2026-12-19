@@ -42,7 +42,15 @@ enum {
   IV_G3D_SHADOW_MAX = 1 * 1024 * 1024,
   IV_G3D_PIPELINE_MAX = 512 * 1024,
   IV_G3D_PASS_MAX = 1 * 1024 * 1024,
+  // Service-wide 3D buffer live memory cap (128 MiB; excludes executor RT attachments).
   IV_GPU3D_LIVE_BYTES = 128 * 1024 * 1024,
+  // Service-wide 3D render-target attachment (MSAA color + depth + depth resolve) live memory cap
+  // (1024 MiB), tracked separately from IV_GPU3D_LIVE_BYTES via mb_gpu3d_calc_rt_mem. At 36 B/px
+  // (BGRA8 + DEPTH + MSAA_4X), a 5120x2880 full-screen target uses 506 MiB (530,841,600 B);
+  // 1024 MiB fits the attachments of an 8-bit 6K full-screen target or several smaller targets.
+  // Color target textures remain bounded by IV_GPU_LIVE_BYTES (128 MiB: 4 B/px 8-bit, 8 B/px
+  // float16; a 6K float16 color target needs ~155 MiB and is rejected by the 128 MiB layer cap).
+  IV_GPU3D_RT_LIVE_BYTES = 1024 * 1024 * 1024,
   IV_GPU3D_STAGING_BYTES = 16 * 1024 * 1024,
   IV_G3D_PIPELINE_COMPILE_UNITS = 2,
   IV_LAYER_TEX_BASE = 12582912,
@@ -62,6 +70,46 @@ enum {
 enum { IV_FULL_FRAME = 1, IV_FULL_RESOURCES = 2 };
 enum { IV_CAP_BACKDROP = 1, IV_CAP_SHADER = 2, IV_CAP_LAYER = 4, IV_CAP_MESH = 8, IV_CAP_GPU3D = 16 };
 enum { IV_DROP = 0, IV_R8 = 1, IV_BGRA8_PREMUL = 2 };
+
+// Wire-owned 3D target flags and runtime capability bits (verified by _Static_assert against
+// gpu3d_exec.h's MB_GPU3D_* values in iv_metal.m and remote.m, independent of include order).
+enum {
+  IV_G3D_CAP_SUPPORTED = 1,
+  IV_G3D_CAP_MSAA_4X = 2,
+  IV_G3D_CAP_FLOAT_TARGETS = 4,
+  IV_G3D_CAP_FLOAT_MSAA = 8,
+  IV_G3D_CAP_DEPTH_SAMPLE = 16,
+  IV_G3D_CAP_DEPTH_RESOLVE_4X = 32,
+  IV_G3D_CAP_BGRA8_TARGETS = 64
+};
+enum {
+  IV_G3D_TARGET_FLOAT16 = 1,
+  IV_G3D_TARGET_DEPTH = 2,
+  IV_G3D_TARGET_MSAA_4X = 4,
+  IV_G3D_TARGET_MIPMAPS = 8
+};
+enum {
+  IV_G3D_PASS_FLAGS_MASK =
+      IV_G3D_TARGET_FLOAT16 | IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X | IV_G3D_TARGET_MIPMAPS
+};
+
+// Shared pure-C admission check for IV_OP_G3D_PASS.flags against runtime gpu3d_caps (used by both
+// remote guest and remote device; mirrors ui::gpu3d and gpu3d_exec.h).
+static inline int iv_gpu3d_target_flags_allowed(uint32_t flags, uint32_t caps) {
+  if ((flags & ~(uint32_t)IV_G3D_PASS_FLAGS_MASK) != 0) return 0;
+  if ((caps & (uint32_t)IV_G3D_CAP_SUPPORTED) == 0) return 0;
+  if ((flags & (uint32_t)IV_G3D_TARGET_MSAA_4X) != 0 &&
+      (caps & (uint32_t)IV_G3D_CAP_MSAA_4X) == 0)
+    return 0;
+  if ((flags & (uint32_t)IV_G3D_TARGET_FLOAT16) != 0 &&
+      (caps & (uint32_t)IV_G3D_CAP_FLOAT_TARGETS) == 0)
+    return 0;
+  if ((flags & (uint32_t)IV_G3D_TARGET_FLOAT16) != 0 &&
+      (flags & (uint32_t)IV_G3D_TARGET_MSAA_4X) != 0 &&
+      (caps & (uint32_t)IV_G3D_CAP_FLOAT_MSAA) == 0)
+    return 0;
+  return 1;
+}
 enum {
   IV_OP_PROGRAM = 1,
   IV_OP_PROGRAM_DROP = 2,

@@ -1212,7 +1212,7 @@ static void v2_gpu3d_ops(void) {
   ops[6].u.g3d_pass.layer = 77;
   ops[6].u.g3d_pass.width = 64;
   ops[6].u.g3d_pass.height = 48;
-  ops[6].u.g3d_pass.flags = 0;
+  ops[6].u.g3d_pass.flags = IV_G3D_PASS_FLAGS_MASK;
   ops[6].u.g3d_pass.length = sizeof(pass_bytes);
   ops[6].u.g3d_pass.data = pass_bytes;
 
@@ -1293,7 +1293,7 @@ static void v2_gpu3d_ops(void) {
       assert(dec.u.g3d_pipeline_drop.id == 33);
     } else if (dec.kind == IV_OP_G3D_PASS) {
       assert(dec.u.g3d_pass.layer == 77 && dec.u.g3d_pass.width == 64 &&
-             dec.u.g3d_pass.height == 48 && dec.u.g3d_pass.flags == 0 &&
+             dec.u.g3d_pass.height == 48 && dec.u.g3d_pass.flags == IV_G3D_PASS_FLAGS_MASK &&
              dec.u.g3d_pass.length == sizeof(pass_bytes));
       assert(memcmp(dec.u.g3d_pass.data_wire, pass_bytes, sizeof(pass_bytes)) == 0);
     }
@@ -1349,10 +1349,15 @@ static void v2_gpu3d_ops(void) {
   memcpy(copy, pkt, n);
   put(copy + ops_off + op_offsets[5] + 8, 0U);
   reject(copy, n, &b, IV_INVALID);
-  // 7) Op 6 (PASS, 7th op): flags != 0 -> IV_UNSUPPORTED; layer=0 / >max -> IV_INVALID; w > MAX_SIDE -> IV_LIMIT; len mismatch -> IV_INVALID.
+  // 7) Op 6 (PASS, 7th op): unknown flag bit (16) -> IV_UNSUPPORTED (and op_read rejects); layer=0 / >max -> IV_INVALID; w > MAX_SIDE -> IV_LIMIT; len mismatch -> IV_INVALID.
   memcpy(copy, pkt, n);
-  put(copy + ops_off + op_offsets[6] + 8 + 12, 1U);
+  put(copy + ops_off + op_offsets[6] + 8 + 12, 16U);
   reject(copy, n, &b, IV_UNSUPPORTED);
+  {
+    size_t roff = op_offsets[6];
+    iv_op bad_dec;
+    assert(iv_wire_op_read(copy + ops_off, out.ops_bytes, &roff, &bad_dec) == 0);
+  }
   memcpy(copy, pkt, n);
   put(copy + ops_off + op_offsets[6] + 8 + 0, 0U);
   reject(copy, n, &b, IV_INVALID);
@@ -1421,8 +1426,24 @@ static void v2_gpu3d_ops(void) {
     assert(iv_wire_op_check(&bad) == IV_INVALID);
 
     bad = ops[6];
-    bad.u.g3d_pass.flags = 1;
+    bad.u.g3d_pass.flags = IV_G3D_PASS_FLAGS_MASK;
+    assert(iv_wire_op_check(&bad) == IV_OK);
+    bad.u.g3d_pass.flags = 16U;
     assert(iv_wire_op_check(&bad) == IV_UNSUPPORTED);
+    // Shared iv_gpu3d_target_flags_allowed matrix.
+    uint32_t all_rt = IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_MSAA_4X |
+                      IV_G3D_CAP_FLOAT_TARGETS | IV_G3D_CAP_FLOAT_MSAA | IV_G3D_CAP_BGRA8_TARGETS;
+    assert(!iv_gpu3d_target_flags_allowed(0, 0));
+    assert(!iv_gpu3d_target_flags_allowed(16U, all_rt));
+    assert(iv_gpu3d_target_flags_allowed(0, IV_G3D_CAP_SUPPORTED));
+    assert(iv_gpu3d_target_flags_allowed(IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MIPMAPS, IV_G3D_CAP_SUPPORTED));
+    assert(!iv_gpu3d_target_flags_allowed(IV_G3D_TARGET_MSAA_4X, IV_G3D_CAP_SUPPORTED));
+    assert(iv_gpu3d_target_flags_allowed(IV_G3D_TARGET_MSAA_4X, IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_MSAA_4X));
+    assert(!iv_gpu3d_target_flags_allowed(IV_G3D_TARGET_FLOAT16, IV_G3D_CAP_SUPPORTED));
+    assert(iv_gpu3d_target_flags_allowed(IV_G3D_TARGET_FLOAT16, IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_FLOAT_TARGETS));
+    assert(!iv_gpu3d_target_flags_allowed(IV_G3D_TARGET_FLOAT16 | IV_G3D_TARGET_MSAA_4X,
+                                          IV_G3D_CAP_SUPPORTED | IV_G3D_CAP_MSAA_4X | IV_G3D_CAP_FLOAT_TARGETS));
+    assert(iv_gpu3d_target_flags_allowed(IV_G3D_PASS_FLAGS_MASK, all_rt));
     bad = ops[6];
     bad.u.g3d_pass.length = IV_G3D_PASS_MAX + 1;
     assert(iv_wire_op_check(&bad) == IV_LIMIT);

@@ -32,6 +32,20 @@ extern void ivr_gpu3d_sync(int);
 
 #include "../../host/native/gpu3d_exec.h"
 
+_Static_assert(IV_G3D_CAP_SUPPORTED == MB_GPU3D_CAP_SUPPORTED &&
+               IV_G3D_CAP_MSAA_4X == MB_GPU3D_CAP_MSAA_4X &&
+               IV_G3D_CAP_FLOAT_TARGETS == MB_GPU3D_CAP_FLOAT_TARGETS &&
+               IV_G3D_CAP_FLOAT_MSAA == MB_GPU3D_CAP_FLOAT_MSAA &&
+               IV_G3D_CAP_DEPTH_SAMPLE == MB_GPU3D_CAP_DEPTH_SAMPLE &&
+               IV_G3D_CAP_DEPTH_RESOLVE_4X == MB_GPU3D_CAP_DEPTH_RESOLVE_4X &&
+               IV_G3D_CAP_BGRA8_TARGETS == MB_GPU3D_CAP_BGRA8_TARGETS,
+               "wire 3D cap bits must match gpu3d_exec.h");
+_Static_assert(IV_G3D_TARGET_FLOAT16 == MB_GPU3D_TARGET_FLOAT16 &&
+               IV_G3D_TARGET_DEPTH == MB_GPU3D_TARGET_DEPTH &&
+               IV_G3D_TARGET_MSAA_4X == MB_GPU3D_TARGET_MSAA_4X &&
+               IV_G3D_TARGET_MIPMAPS == MB_GPU3D_TARGET_MIPMAPS,
+               "wire 3D target flag bits must match gpu3d_exec.h");
+
 enum {
   MaxScanoutFrames = 64,
   MaxUnackedOps = 1024,
@@ -122,6 +136,10 @@ static NSMutableSet<NSNumber *> *g3d_failed_buffers;
 static NSMutableSet<NSNumber *> *g3d_failed_samplers;
 static NSMutableSet<NSNumber *> *g3d_failed_pipelines;
 static size_t g3d_live_buffer_bytes;
+static NSMutableDictionary<NSNumber *, NSNumber *> *g3d_layer_rt_bytes;
+static NSMutableSet<NSNumber *> *g3d_layer_special_target;
+static size_t g3d_live_rt_bytes;
+static void g3d_clear_layer_rt_mirror(NSNumber *lkey);
 static size_t unacked_g3d_upload_bytes;
 static uint64_t g3d_reset_seq;
 static uint32_t g3d_runtime_caps;
@@ -650,6 +668,9 @@ static void handle_device_restart(uint64_t new_instance, uint64_t new_ops_applie
   [blocked_layers removeAllObjects];
   [g3d_buffers removeAllObjects];
   g3d_live_buffer_bytes = 0;
+  [g3d_layer_rt_bytes removeAllObjects];
+  [g3d_layer_special_target removeAllObjects];
+  g3d_live_rt_bytes = 0;
   [g3d_samplers removeAllObjects];
   [g3d_pipelines removeAllObjects];
   [g3d_failed_buffers removeAllObjects];
@@ -712,6 +733,9 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   g3d_failed_samplers = [NSMutableSet new];
   g3d_failed_pipelines = [NSMutableSet new];
   g3d_live_buffer_bytes = 0;
+  g3d_layer_rt_bytes = [NSMutableDictionary new];
+  g3d_layer_special_target = [NSMutableSet new];
+  g3d_live_rt_bytes = 0;
   unacked_g3d_upload_bytes = 0;
   g3d_reset_seq = 0;
   unacked_ops = [NSMutableArray new];
@@ -801,22 +825,38 @@ static uint32_t rd32_le(const uint8_t *p) {
 static uint64_t rd64_le(const uint8_t *p) { return (uint64_t)rd32_le(p) | ((uint64_t)rd32_le(p + 4) << 32); }
 
 void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
-  BOOL tail_sent = flush_reset_tail();
-  if (!bytes || length < IV_REPORT_HEADER_BYTES || length > IV_REPORT_MAX) return;
+  if (!bytes || length < IV_REPORT_HEADER_BYTES || length > IV_REPORT_MAX) {
+    flush_reset_tail();
+    return;
+  }
   uint32_t ver = rd32_le(bytes + 0);
   uint32_t count = rd32_le(bytes + 4);
   uint32_t rep_flags = rd32_le(bytes + 8);
   uint32_t rep_g3d_caps = rd32_le(bytes + 12);
   if (ver != IV_REPORT_V3 || (rep_flags & ~(uint32_t)IV_REPORT_FLAG_OVERFLOW) != 0 ||
       count > IV_REPORT_MAX_RECORDS ||
-      length != IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)count)
+      length != IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)count) {
+    flush_reset_tail();
     return;
+  }
   uint64_t rep_epoch = rd64_le(bytes + 16);
   uint64_t rep_inst = rd64_le(bytes + 24);
   uint64_t rep_ops = rd64_le(bytes + 32);
   uint64_t rep_lost = rd64_le(bytes + 40);
   uint64_t rep_fail_total = rd64_le(bytes + 48);
-  if (!rep_inst || rep_epoch != epoch) return;
+  if (!rep_inst || rep_epoch != epoch) {
+    flush_reset_tail();
+    return;
+  }
+  // Update runtime gpu3d_caps BEFORE entry flush_reset_tail() so any synchronous tail reset
+  // emitted at entry already exposes the new capabilities to UI.
+  BOOL need_reset_event = NO;
+  if (gpu3d_enabled() && rep_g3d_caps != g3d_runtime_caps) {
+    g3d_runtime_caps = rep_g3d_caps;
+    if (next_op_seq > g3d_reset_seq) g3d_reset_seq = next_op_seq;
+    need_reset_event = YES;
+  }
+  BOOL tail_sent = flush_reset_tail();
   if (!dev_instance || (rep_inst != dev_instance && acked_op_seq == 0)) {
     dev_instance = rep_inst;
     dev_content_lost = rep_lost;
@@ -847,12 +887,6 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
       acked_batch = [[unacked_ops subarrayWithRange:NSMakeRange(0, prune)] mutableCopy];
       [unacked_ops removeObjectsInRange:NSMakeRange(0, prune)];
     }
-  }
-  BOOL need_reset_event = NO;
-  if (gpu3d_enabled() && rep_g3d_caps != g3d_runtime_caps) {
-    g3d_runtime_caps = rep_g3d_caps;
-    if (next_op_seq > g3d_reset_seq) g3d_reset_seq = next_op_seq;
-    need_reset_event = YES;
   }
   if (rep_lost > dev_content_lost) {
     dev_content_lost = rep_lost;
@@ -1141,15 +1175,29 @@ int ivr_shader_run(int wid, int prog_id, int layer_id, int w, int h, const doubl
     [enqueued_programs addObject:pkey];
   }
   queue_op(&run, nil);
+  if ([g3d_layer_special_target containsObject:lkey] && (flags & (IV_SHADER_FLAG_FLOAT16 | IV_SHADER_FLAG_MIPMAPS)) == 0) {
+    g3d_clear_layer_rt_mirror(lkey);
+  }
   clear_layer_owed_reset(layer_id);
   [layers_sent addObject:lkey];
   schedule_any(wid);
   return 1;
 }
 
+static void g3d_clear_layer_rt_mirror(NSNumber *lkey) {
+  NSNumber *old = g3d_layer_rt_bytes[lkey];
+  if (old) {
+    size_t ob = (size_t)old.unsignedLongLongValue;
+    g3d_live_rt_bytes = g3d_live_rt_bytes >= ob ? (g3d_live_rt_bytes - ob) : 0;
+    [g3d_layer_rt_bytes removeObjectForKey:lkey];
+  }
+  [g3d_layer_special_target removeObject:lkey];
+}
+
 void ivr_layer_destroy(int wid, int layer_id) {
   if (layer_id <= 0) return;
   NSNumber *lkey = @(layer_id);
+  g3d_clear_layer_rt_mirror(lkey);
   [blocked_layers removeObjectForKey:lkey];
   recompute_delayed_reset();
   if (![layers_sent containsObject:lkey]) return;
@@ -1436,6 +1484,7 @@ int ivr_layer_render(int wid, int layer_id, int pw, int ph, double scale, const 
       },
   };
   if (!queue_op(&op, inst_data)) return 0;
+  if ([g3d_layer_special_target containsObject:lkey]) g3d_clear_layer_rt_mirror(lkey);
   clear_layer_owed_reset(layer_id);
   [layers_sent addObject:lkey];
   schedule_any(wid);
@@ -1491,6 +1540,7 @@ int ivr_mesh_draw_batch(int wid, int target_layer_id, int phys_w, int phys_h, in
   };
   if (iv_wire_op_check(&op) != IV_OK) return 0;
   if (!queue_op(&op, packed)) return 0;
+  if ([g3d_layer_special_target containsObject:lkey]) g3d_clear_layer_rt_mirror(lkey);
   if (clear) clear_layer_owed_reset(target_layer_id);
   [layers_sent addObject:lkey];
   schedule_any(wid);
@@ -1551,7 +1601,8 @@ int ivr_gpu3d_buffer_create(int wid, int id, int usage, const uint8_t *data, int
   IVG3dBufferInfo *old = g3d_buffers[key];
   if (!old && g3d_buffers.count >= IV_MAX_G3D_BUFFERS) return 0;
   size_t old_len = old ? old->total_length : 0;
-  if ((size_t)len > (size_t)IV_GPU3D_LIVE_BYTES - (g3d_live_buffer_bytes - old_len)) return 0;
+  size_t used_other = g3d_live_buffer_bytes - old_len;
+  if (used_other > (size_t)IV_GPU3D_LIVE_BYTES || (size_t)len > (size_t)IV_GPU3D_LIVE_BYTES - used_other) return 0;
   NSMutableData *shadow = nil;
   if (len <= IV_G3D_SHADOW_MAX) {
     shadow = [NSMutableData dataWithBytes:data length:(size_t)len];
@@ -1690,15 +1741,32 @@ int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int
                        const uint8_t *pass_bytes, int pass_len) {
   if (!gpu3d_enabled() || target_layer_id <= 0 || target_layer_id > (int)(0xffffffU - IV_LAYER_TEX_BASE) ||
       phys_w <= 0 || phys_w > IV_MAX_SIDE || phys_h <= 0 || phys_h > IV_MAX_SIDE ||
-      flags != 0 || !pass_bytes || pass_len <= 0 || pass_len > IV_G3D_PASS_MAX)
+      !pass_bytes || pass_len <= 0 || pass_len > IV_G3D_PASS_MAX)
     return 0;
+  if (!iv_gpu3d_target_flags_allowed((uint32_t)flags, g3d_runtime_caps)) return 0;
   if (layer_refuses_write(target_layer_id)) return 0;
   NSNumber *lkey = @(target_layer_id);
   if (![layers_sent containsObject:lkey] && layers_sent.count >= IV_MAX_LAYERS) return 0;
-  if ((size_t)phys_w * (size_t)phys_h * 4U > (size_t)IV_GPU_LIVE_BYTES) return 0;
+  BOOL want_f16 = (flags & MB_GPU3D_TARGET_FLOAT16) != 0;
+  BOOL has_depth = (flags & MB_GPU3D_TARGET_DEPTH) != 0;
+  int samples = (flags & MB_GPU3D_TARGET_MSAA_4X) ? 4 : 1;
+  BOOL mips = ((flags & MB_GPU3D_TARGET_MIPMAPS) != 0) && (phys_w > 1 || phys_h > 1);
+  int exec_fmt = want_f16 ? MB_GPU3D_FMT_RGBA16_FLOAT : MB_GPU3D_FMT_BGRA8_UNORM;
+  int depth_fmt = has_depth ? MB_GPU3D_FMT_DEPTH32_FLOAT : MB_GPU3D_FMT_NONE;
+  size_t bpp = want_f16 ? 8U : 4U;
+  size_t est_target = (size_t)phys_w * (size_t)phys_h * bpp;
+  if (mips) est_target += (est_target + 2U) / 3U;
+  if (est_target > (size_t)IV_GPU_LIVE_BYTES) return 0;
+  if (!g3d_layer_rt_bytes) g3d_layer_rt_bytes = [NSMutableDictionary new];
+  if (!g3d_layer_special_target) g3d_layer_special_target = [NSMutableSet new];
+  size_t old_rt = g3d_layer_rt_bytes[lkey] ? (size_t)g3d_layer_rt_bytes[lkey].unsignedLongLongValue : 0;
+  uint64_t new_rt = mb_gpu3d_calc_rt_mem(phys_w, phys_h, exec_fmt, depth_fmt, samples, 1);
+  size_t other_rt = g3d_live_rt_bytes >= old_rt ? (g3d_live_rt_bytes - old_rt) : 0;
+  if (other_rt > (size_t)IV_GPU3D_RT_LIVE_BYTES || new_rt > (uint64_t)((size_t)IV_GPU3D_RT_LIVE_BYTES - other_rt))
+    return 0;
   int has_cc = 0;
   if (!mb_gpu3d_pass_scan(pass_bytes, (int64_t)pass_len, phys_w, phys_h,
-                          MB_GPU3D_FMT_NONE, 1, (int32_t)(IV_LAYER_TEX_BASE + target_layer_id),
+                          depth_fmt, samples, (int32_t)(IV_LAYER_TEX_BASE + target_layer_id),
                           &has_cc, guest_g3d_pass_scan_cb, NULL))
     return 0;
   NSData *blob = [NSData dataWithBytes:pass_bytes length:(size_t)pass_len];
@@ -1707,10 +1775,15 @@ int ivr_gpu3d_pass_run(int wid, int target_layer_id, int phys_w, int phys_h, int
       .kind = IV_OP_G3D_PASS,
       .u.g3d_pass = {
           .layer = (uint32_t)target_layer_id, .width = (uint32_t)phys_w, .height = (uint32_t)phys_h,
-          .flags = 0, .length = (uint32_t)pass_len, .data = blob.bytes,
+          .flags = (uint32_t)flags, .length = (uint32_t)pass_len, .data = blob.bytes,
       },
   };
   if (!queue_op(&op, blob)) return 0;
+  g3d_live_rt_bytes = (g3d_live_rt_bytes >= old_rt ? (g3d_live_rt_bytes - old_rt) : 0) + (size_t)new_rt;
+  if (new_rt > 0) g3d_layer_rt_bytes[lkey] = @(new_rt);
+  else [g3d_layer_rt_bytes removeObjectForKey:lkey];
+  if (want_f16 || mips) [g3d_layer_special_target addObject:lkey];
+  else [g3d_layer_special_target removeObject:lkey];
   if (has_cc) clear_layer_owed_reset(target_layer_id);
   [layers_sent addObject:lkey];
   schedule_any(wid);
@@ -1721,6 +1794,9 @@ void ivr_gpu3d_reset(int wid) {
   if (!gpu3d_enabled()) return;
   [g3d_buffers removeAllObjects];
   g3d_live_buffer_bytes = 0;
+  [g3d_layer_rt_bytes removeAllObjects];
+  [g3d_layer_special_target removeAllObjects];
+  g3d_live_rt_bytes = 0;
   [g3d_samplers removeAllObjects];
   [g3d_pipelines removeAllObjects];
   [g3d_failed_buffers removeAllObjects];
