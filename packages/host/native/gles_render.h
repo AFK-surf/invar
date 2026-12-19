@@ -11562,6 +11562,7 @@ static int surface_part(int (*age)(void), int32_t count, double r, double g, dou
   // repair, keeping only this frame's increment in the swap history.
   if (a > 1 && scan_count > 0) {
     damage_pins.mask = 0;
+    sp_glass_fail_sub = 0;
     if (!mb_glass_damage_plan_ex(fbuf, scan_count, u, &u_n, fb_w / cur_scale, vis_h, cur_scale,
                                  active_donor_of(), damage_capture, key, NULL, scratch, MB_GLASS_GROUPS_MAX, 0)) {
       sp_diag_record(MB_SP_GLASS_PLAN, sp_glass_fail_sub, a, shown);

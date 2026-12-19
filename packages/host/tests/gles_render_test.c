@@ -3783,6 +3783,7 @@ static void surface_uncached_test(EGLDisplay dpy, EGLConfig cfg, EGLContext ctx)
   enum { TOP, BOTTOM, KEYBOARD, LIQUID, LARGE, HISTORY, MIXED };
   const char *names[] = {"top", "bottom", "keyboard", "liquid", "large", "history", "mixed"};
   int sw = fb_w, sh = fb_h, so = offscreen, sp = gl_parts_whole, saved_age = test_age;
+  int svhp = vhp, svy0 = vy0;
   double w = cur_w, h = cur_h, scale = cur_scale;
   GLuint saved = target_fb;
   const EGLint attrs[] = {EGL_WIDTH, 351, EGL_HEIGHT, 805, EGL_NONE};
@@ -3876,6 +3877,7 @@ static void surface_uncached_test(EGLDisplay dpy, EGLConfig cfg, EGLContext ctx)
   canvas_invalidate();
   test_age = saved_age;
   fb_w = sw; fb_h = sh; offscreen = so; gl_parts_whole = sp;
+  vhp = svhp; vy0 = svy0;
   cur_w = w; cur_h = h; cur_scale = scale;
   target_fb = saved;
   glBindFramebuffer(GL_FRAMEBUFFER, saved);
