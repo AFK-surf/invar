@@ -38,6 +38,30 @@ static void complete_at(id<MTLCommandBuffer> cb, const char *file, int line) {
 
 #define complete(cb) complete_at((cb), __FILE__, __LINE__)
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static void sync_managed_target(id<MTLCommandBuffer> cb, id<MTLTexture> t) {
+#if TARGET_OS_OSX
+  if (t && t.storageMode == MTLStorageModeManaged) {
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    assert(bl);
+    [bl synchronizeResource:t];
+    [bl endEncoding];
+  }
+#else
+  (void)cb;
+  (void)t;
+#endif
+}
+
+static void read_synced_region(id<MTLTexture> t, void *dst, NSUInteger bytes_per_row, MTLRegion region) {
+#if TARGET_OS_OSX
+  assert(t.storageMode == MTLStorageModeManaged);
+#endif
+  [t getBytes:dst bytesPerRow:bytes_per_row fromRegion:region mipmapLevel:0];
+}
+#pragma clang diagnostic pop
+
 static void test_pending(iv_gpu *gpu) {
   assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
   iv_frame f = {.struct_size = sizeof(f), .abi_version = IV_WIRE_V1, .epoch = gpu->epoch, .generation = 1, .serial = 1,
@@ -129,14 +153,22 @@ static void test_slices(iv_gpu *gpu, int color) {
   assert(patch(textures, &u, &live, &pending, cb) == IV_OK);
   MTLTextureDescriptor *td = [MTLTextureDescriptor
       texture2DDescriptorWithPixelFormat:textures[@(u.id)].pixelFormat width:3 height:2 mipmapped:NO];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#if TARGET_OS_OSX
+  td.storageMode = MTLStorageModeManaged;
+#else
   td.storageMode = MTLStorageModeShared;
+#endif
+#pragma clang diagnostic pop
   td.usage = MTLTextureUsageRenderTarget;
   id<MTLTexture> result = [dev newTextureWithDescriptor:td];
   for (int i = 0; i < 2; ++i)
     assert(copy_rect_render(cb, slice2d(textures[@(u.id)], i), 7, 9, 3, 1, result, 0, i, NO, i == 0));
+  sync_managed_target(cb, result);
   complete(cb);
   uint8_t rows[24];
-  [result getBytes:rows bytesPerRow:stride fromRegion:MTLRegionMake2D(0, 0, 3, 2) mipmapLevel:0];
+  read_synced_region(result, rows, stride, MTLRegionMake2D(0, 0, 3, 2));
   assert(!memcmp(rows, data[0], stride) && !memcmp(rows + stride, data[1], stride));
 }
 

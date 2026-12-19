@@ -18,6 +18,49 @@ static uint32_t rd32(const uint8_t *p) {
 }
 static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | ((uint64_t)rd32(p + 4) << 32); }
 
+static void complete_at(id<MTLCommandBuffer> cb, const char *file, int line) {
+  [cb commit];
+  [cb waitUntilCompleted];
+  if (cb.status != MTLCommandBufferStatusCompleted) {
+    NSError *err = cb.error;
+    NSString *info = (err && err.userInfo) ? err.userInfo.description : nil;
+    fprintf(stderr, "%s:%d: MTLCommandBuffer failed: status=%lu domain=%s code=%ld desc=%s userInfo=%s\n",
+            file, line, (unsigned long)cb.status,
+            (err && err.domain) ? err.domain.UTF8String : "(nil)",
+            err ? (long)err.code : 0L,
+            (err && err.localizedDescription) ? err.localizedDescription.UTF8String : "(nil)",
+            info ? info.UTF8String : "(nil)");
+    fflush(stderr);
+    assert(cb.status == MTLCommandBufferStatusCompleted);
+  }
+}
+
+#define complete(cb) complete_at((cb), __FILE__, __LINE__)
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static void sync_managed_target(id<MTLCommandBuffer> cb, id<MTLTexture> t) {
+#if TARGET_OS_OSX
+  if (t && t.storageMode == MTLStorageModeManaged) {
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    assert(bl);
+    [bl synchronizeResource:t];
+    [bl endEncoding];
+  }
+#else
+  (void)cb;
+  (void)t;
+#endif
+}
+
+static void read_synced_region(id<MTLTexture> t, void *dst, NSUInteger bytes_per_row, MTLRegion region) {
+#if TARGET_OS_OSX
+  assert(t.storageMode == MTLStorageModeManaged);
+#endif
+  [t getBytes:dst bytesPerRow:bytes_per_row fromRegion:region mipmapLevel:0];
+}
+#pragma clang diagnostic pop
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     assert(argc == 3 || argc == 4);
@@ -42,7 +85,14 @@ int main(int argc, char **argv) {
     assert(iv_gpu_bind(gpu, 1, bound_gen[1]) == IV_OK);
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
         width:W height:H mipmapped:NO];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#if TARGET_OS_OSX
+    desc.storageMode = MTLStorageModeManaged;
+#else
     desc.storageMode = MTLStorageModeShared;
+#endif
+#pragma clang diagnostic pop
     desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     id<MTLTexture> target = [device newTextureWithDescriptor:desc];
     uint32_t n;
@@ -78,12 +128,11 @@ int main(int argc, char **argv) {
       }
       if (rc != IV_OK) fprintf(stderr, "GPU encode rc=%d\n", rc);
       assert(rc == IV_OK);
-      [cb commit];
-      [cb waitUntilCompleted];
-      assert(cb.status == MTLCommandBufferStatusCompleted);
+      sync_managed_target(cb, target);
+      complete(cb);
       assert(pw <= W && ph <= H);
       memset(pixels, 0, sizeof(pixels));
-      [target getBytes:pixels bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, pw, ph) mipmapLevel:0];
+      read_synced_region(target, pixels, W * 4, MTLRegionMake2D(0, 0, pw, ph));
 #ifdef IV_METAL_TEST_STATS
       if (force_err) iv_gpu_test_force_next_retire_error();
 #endif
