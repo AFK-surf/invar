@@ -1559,6 +1559,27 @@ static void update_on_quit(void);
 static void hotkeys_clear_all(void);
 
 static volatile LONG win_quitting_flag = 0;
+enum { MB_BEFORE_QUIT_TIMER_ID = 902 };
+static MbWinBeforeQuitState win_before_quit_state = {0, 0};
+static uint32_t win_before_quit_timeout_ms = 30000u;
+
+static void win_before_quit_arm_timer(uint32_t timeout_ms) {
+  if (hwnd) SetTimer(hwnd, MB_BEFORE_QUIT_TIMER_ID, (UINT)timeout_ms, NULL);
+}
+
+static void win_before_quit_cancel_timer(void) {
+  if (hwnd) KillTimer(hwnd, MB_BEFORE_QUIT_TIMER_ID);
+}
+
+static int win_request_quit(void) {
+  MbWinBeforeQuitHooks bq_hooks = {
+      .before_quit_cb = before_quit_cb,
+      .arm_fallback_timer = win_before_quit_arm_timer,
+      .cancel_fallback_timer = win_before_quit_cancel_timer,
+  };
+  return mb_win_before_quit_request(
+      &win_before_quit_state, &win_quitting_flag, win_before_quit_timeout_ms, &bq_hooks);
+}
 
 static DWORD WINAPI win_quit_failsafe_thread(LPVOID param) {
   uint32_t code = (uint32_t)(uintptr_t)param;
@@ -1593,6 +1614,12 @@ static void win_quit_keep(void) {
 }
 
 static void win_quit_clean(int32_t code) {
+  MbWinBeforeQuitHooks bq_hooks = {
+      .before_quit_cb = before_quit_cb,
+      .arm_fallback_timer = win_before_quit_arm_timer,
+      .cancel_fallback_timer = win_before_quit_cancel_timer,
+  };
+  mb_win_before_quit_cancel(&win_before_quit_state, &bq_hooks);
   MbWinQuitHooks hooks = {
       .embed_mode = embed_mode,
       .is_embedded_dll = win_is_embedded_dll(),
@@ -1613,6 +1640,7 @@ static void win_quit_clean(int32_t code) {
 
 // the app quits: its icon taken from the notification area first (else it lingers there until pointed at)
 static void quit(void) {
+  if (!win_request_quit()) return;
   win_quit_clean(0);
 }
 
@@ -1826,7 +1854,10 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
 // one of the menu's items chosen
 static void tray_chose(int i) {
   if (i < 0 || i >= tray_n) return;
-  if (!strcmp(tray_items[i].role, "quit")) quit();
+  if (!strcmp(tray_items[i].role, "quit")) {
+    quit();
+    return;
+  }
   if (!strcmp(tray_items[i].role, "show")) {
     bring_back();
     return;
@@ -2527,9 +2558,24 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
         *r = 0;
         return 1;
       }
-      if (!put_away()) return 0;
+      if (!put_away()) {
+        if (!win_request_quit()) {
+          *r = 0;
+          return 1;
+        }
+        return 0;
+      }
       *r = 0;
       return 1;
+    case WM_TIMER:
+      if (wp == MB_BEFORE_QUIT_TIMER_ID) {
+        win_before_quit_cancel_timer();
+        win_before_quit_state.deferred = 0;
+        win_quit_clean(0);
+        *r = 0;
+        return 1;
+      }
+      return 0;
     case WM_COPYDATA:
       *r = life_handed((const COPYDATASTRUCT *)lp);
       return 1;
@@ -2629,7 +2675,13 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
     case WM_ENDSESSION:
       if (wp) {
         update_mark_powering_off();
-        quit();
+        if (before_quit_cb && InterlockedCompareExchange(&win_quitting_flag, 0, 0) == 0 &&
+            !win_before_quit_state.deferred && !win_before_quit_state.in_callback) {
+          win_before_quit_state.in_callback = 1;
+          (void)before_quit_cb();
+          win_before_quit_state.in_callback = 0;
+        }
+        win_quit_clean(0);
       }
       *r = 0;
       return 1;

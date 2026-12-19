@@ -6,6 +6,7 @@
 struct CallbackSlots {
   mut window_key : (Int, Int, Int) -> Int
   mut window_close : () -> Bool
+  mut before_quit : () -> Bool
   mut frame : (Int, Double, Double, Double, Double) -> Unit
   mut pointer : (Int, Int, Double, Double, Int) -> Unit
   mut wheel : (Int, Double, Double, Double, Double, Int) -> Unit
@@ -19,6 +20,7 @@ struct CallbackSlots {
 let cb_slots : CallbackSlots = CallbackSlots::{
   window_key: fn(_wid : Int, _k : Int, _m : Int) -> Int { 0 },
   window_close: fn() -> Bool { true },
+  before_quit: fn() -> Bool { true },
   frame: fn(_wid : Int, _w : Double, _h : Double, _s : Double, _t : Double) -> Unit { () },
   pointer: fn(_wid : Int, _k : Int, _x : Double, _y : Double, _b : Int) -> Unit { () },
   wheel: fn(_wid : Int, _x : Double, _y : Double, _dx : Double, _dy : Double, _p : Int) -> Unit { () },
@@ -35,6 +37,10 @@ extern "C" fn pion_cb_window_key(wid : Int, k : Int, m : Int) -> Int = "pion_hos
 
 extern "C" fn pion_cb_window_close() -> Int = "pion_host_cb_window_close" {
   if (cb_slots.window_close)() { 1 } else { 0 }
+}
+
+extern "C" fn pion_cb_before_quit() -> Int = "pion_host_cb_before_quit" {
+  if (cb_slots.before_quit)() { 1 } else { 0 }
 }
 
 extern "C" fn pion_cb_frame(wid : Int, w : Double, h : Double, s : Double, t : Double) -> Unit = "pion_host_cb_frame" {
@@ -450,6 +456,7 @@ extern "C" fn c_permission_status(kind : Int, target : Ptr, target_len : Int64) 
 extern "C" fn c_permission_request(kind : Int, target : Ptr, target_len : Int64) -> Int = "pion_host_permission_request"
 extern "C" fn c_permission_open_settings(kind : Int) -> Int = "mb_host_permission_open_settings"
 extern "C" fn c_set_window_close(f : Ptr) -> Unit = "mb_host_set_window_close"
+extern "C" fn c_set_before_quit(f : Ptr) -> Unit = "mb_host_set_before_quit"
 extern "C" fn c_full_screen() -> Int = "mb_host_full_screen"
 extern "C" fn c_set_full_screen(on : Int) -> Unit = "mb_host_set_full_screen"
 extern "C" fn c_window_buttons_down(by : Double, ms : Double) -> Unit = "mb_host_window_buttons_down"
@@ -652,6 +659,11 @@ fn set_window_key(f : (Int, Int, Int) -> Int) -> Unit {
 fn set_window_close(f : () -> Bool) -> Unit {
   cb_slots.window_close = f
   c_set_window_close(c_fn_ptr(pion_cb_window_close))
+}
+
+fn set_before_quit(f : () -> Bool) -> Unit {
+  cb_slots.before_quit = f
+  c_set_before_quit(c_fn_ptr(pion_cb_before_quit))
 }
 
 fn wheel_kept(_kept : Bool) -> Unit { () }

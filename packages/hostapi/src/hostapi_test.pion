@@ -510,6 +510,30 @@ test "window_center, window_hide, and set_window_close default and custom dispat
   set_host_ext(HostExt::noop())
 }
 
+test "set_before_quit default and custom dispatch" {
+  set_host(Host::noop())
+  set_host_ext(HostExt::noop())
+  set_before_quit(fn() -> Bool { false })
+
+  let quit_cb : Array[() -> Bool] = [fn() -> Bool { true }]
+  let cleanup_started = [0]
+  let ext = HostExt::noop()
+  ext.set_before_quit = fn(f : () -> Bool) -> Unit { quit_cb[0] = f }
+  set_host_ext(ext)
+
+  set_before_quit(fn() -> Bool {
+    cleanup_started[0] = cleanup_started[0] + 1
+    false
+  })
+  debug_assert(!(quit_cb[0])(), "before_quit callback returns false to defer quit")
+  debug_assert(cleanup_started[0] == 1, "before_quit callback ran")
+
+  set_before_quit(fn() -> Bool { true })
+  debug_assert((quit_cb[0])(), "before_quit callback returns true to allow immediate quit")
+  set_host(Host::noop())
+  set_host_ext(HostExt::noop())
+}
+
 fn ha_assert(ok : Bool, msg : String) -> Unit {
   if !ok {
     panic("hostapi_test: " + msg)

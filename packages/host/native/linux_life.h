@@ -210,13 +210,55 @@ static int put_away(void) {
 
 static void update_on_quit(void);
 
+typedef int32_t (*mb_before_quit_fn)(void);
+static mb_before_quit_fn before_quit_cb = NULL;
+
 // (quitting: told to @hostapi.relaunch, linux_update.h, which does nothing then)
 static int life_quitting;
-static void quit(void) {
+static int life_quit_deferred;
+static int life_in_before_quit;
+static guint life_quit_fallback_id;
+static guint life_before_quit_timeout_ms = 30000;
+
+static void life_cancel_quit_fallback(void) {
+  if (life_quit_fallback_id) {
+    g_source_remove(life_quit_fallback_id);
+    life_quit_fallback_id = 0;
+  }
+  life_quit_deferred = 0;
+}
+
+static void quit_now(void) {
+  life_cancel_quit_fallback();
   life_quitting = 1;
   roles_on_quit();
   update_on_quit();
   exit(0);
+}
+
+static gboolean life_quit_fallback_cb(gpointer data) {
+  (void)data;
+  life_quit_fallback_id = 0;
+  life_quit_deferred = 0;
+  if (!life_quitting) quit_now();
+  return G_SOURCE_REMOVE;
+}
+
+static void quit(void) {
+  if (life_quitting || life_quit_deferred || life_in_before_quit) return;
+  if (before_quit_cb) {
+    life_in_before_quit = 1;
+    int32_t allow = before_quit_cb();
+    life_in_before_quit = 0;
+    if (life_quitting) return;
+    if (!allow) {
+      life_quit_deferred = 1;
+      guint ms = life_before_quit_timeout_ms > 0 ? life_before_quit_timeout_ms : 30000;
+      life_quit_fallback_id = g_timeout_add(ms, life_quit_fallback_cb, NULL);
+      return;
+    }
+  }
+  quit_now();
 }
 
 static gboolean on_close(GtkWindow *w, gpointer data) {
@@ -656,7 +698,10 @@ static char tray_tip_said[256];
 // one of the menu's items chosen
 static void tray_chose(int i) {
   if (i < 0 || i >= tray_n) return;
-  if (!strcmp(tray_items[i].role, "quit")) quit();
+  if (!strcmp(tray_items[i].role, "quit")) {
+    quit();
+    return;
+  }
   if (!strcmp(tray_items[i].role, "show")) {
     bring_back();
     return;

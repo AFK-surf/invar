@@ -4303,6 +4303,7 @@ int32_t mb_host_permission_request(int32_t kind, moonbit_string_t target) {
   return mb_host_permission_open_settings(kind);
 }
 void mb_host_set_window_close(int32_t (*f)(void)) { (void)f; }
+void mb_host_set_before_quit(int32_t (*f)(void)) { (void)f; }
 
 void mb_host_window_setup(double min_w, double min_h, double w, double h, int32_t inset) {
   (void)min_w; (void)min_h; (void)w; (void)h; (void)inset;

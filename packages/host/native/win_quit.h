@@ -59,6 +59,57 @@ static inline int mb_win_quit_run(volatile long *quitting_flag, int32_t code, co
   return 1;
 }
 
+typedef struct {
+  int deferred;
+  int in_callback;
+} MbWinBeforeQuitState;
+
+typedef struct {
+  int32_t (*before_quit_cb)(void);
+  void (*arm_fallback_timer)(uint32_t timeout_ms);
+  void (*cancel_fallback_timer)(void);
+} MbWinBeforeQuitHooks;
+
+// Evaluates whether a host-initiated quit should proceed immediately (1) or be deferred (0).
+// - Already quitting (`*quitting_flag != 0`) or no callback registered: returns 1 (immediate quit).
+// - Already deferred or re-entering callback: returns 0 (stay deferred, no re-entry).
+// - Invokes `before_quit_cb()`: returning non-zero or synchronously starting quit returns 1;
+//   returning 0 marks deferred, arms the bounded fallback timer (default 30s), and returns 0.
+static inline int mb_win_before_quit_request(
+    MbWinBeforeQuitState *state,
+    volatile long *quitting_flag,
+    uint32_t timeout_ms,
+    const MbWinBeforeQuitHooks *hooks) {
+  if (!state || !hooks || !hooks->before_quit_cb) return 1;
+#ifdef _WIN32
+  if (quitting_flag && InterlockedCompareExchange(quitting_flag, 0, 0) != 0) return 1;
+#else
+  if (quitting_flag && *quitting_flag != 0) return 1;
+#endif
+  if (state->deferred || state->in_callback) return 0;
+  state->in_callback = 1;
+  int32_t allow = hooks->before_quit_cb();
+  state->in_callback = 0;
+#ifdef _WIN32
+  int already_quitting = (quitting_flag && InterlockedCompareExchange(quitting_flag, 0, 0) != 0);
+#else
+  int already_quitting = (quitting_flag && *quitting_flag != 0);
+#endif
+  if (allow != 0 || already_quitting) return 1;
+  state->deferred = 1;
+  if (hooks->arm_fallback_timer) {
+    hooks->arm_fallback_timer(timeout_ms > 0 ? timeout_ms : 30000u);
+  }
+  return 0;
+}
+
+static inline void mb_win_before_quit_cancel(
+    MbWinBeforeQuitState *state,
+    const MbWinBeforeQuitHooks *hooks) {
+  if (state) state->deferred = 0;
+  if (hooks && hooks->cancel_fallback_timer) hooks->cancel_fallback_timer();
+}
+
 // Command line `cmd` with its argument number `drop` (as CommandLineToArgvW numbers them: 0 the program, which is never
 // dropped) left out, with the blanks before it, into `out` (`cap` characters, its terminator too); the rest of it as it
 // was, character for character (0 or past the last: all of it). Its length, or (size_t)-1 where `out` is too small.
