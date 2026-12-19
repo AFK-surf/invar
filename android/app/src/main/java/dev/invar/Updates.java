@@ -330,8 +330,11 @@ final class Updates {
 
     private static void offerConfirmOnUi(int sessionId, boolean self, String name, Intent confirm) {
         MainActivity a = foregroundActivity();
-        InstallConfirmGate.Pending p = CONFIRM.offer(sessionId, self, name, confirm, a != null);
-        if (p != null) launchConfirmNow(p, a);
+        InstallConfirmGate.Offer res = CONFIRM.offer(sessionId, self, name, confirm, a != null);
+        if (res.superseded != null && res.superseded.self) {
+            Q.installStatus(res.superseded.sessionId, UpdatesQueue.INSTALL_ABORTED, "superseded");
+        }
+        if (res.launch != null) launchConfirmNow(res.launch, a);
     }
 
     private static void flushPendingConfirmOnUi() {
@@ -359,13 +362,16 @@ final class Updates {
     }
 
     private static void openUnknownSourcesPage(Context fallback) {
+        if (fallback == null) return;
+        Context appCtx = fallback.getApplicationContext();
+        Context startCtx = appCtx != null ? appCtx : fallback;
         Host.main.post(() -> {
             Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:" + fallback.getPackageName()));
+                    Uri.parse("package:" + startCtx.getPackageName()));
             MainActivity a = foregroundActivity();
             try {
                 if (a != null) a.startActivity(intent);
-                else fallback.startActivity(new Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                else startCtx.startActivity(new Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             } catch (RuntimeException e) {
                 Host.log("install: cannot open unknown sources settings: " + e);
             }
@@ -814,7 +820,9 @@ final class Updates {
                 else Host.main.post(() -> offerConfirmOnUi(sid, self, pkgName, confirm));
                 return;
             }
-            CONFIRM.onSessionFinished(session(intent));
+            int sid = session(intent);
+            if (Host.main.getLooper().isCurrentThread()) CONFIRM.onSessionFinished(sid);
+            else Host.main.post(() -> CONFIRM.onSessionFinished(sid));
             if (!self) {
                 if (status != PackageInstaller.STATUS_SUCCESS && status != PackageInstaller.STATUS_FAILURE_ABORTED) {
                     installFailed(intent.getStringExtra(NAME), m == null ? "install failed" : m);

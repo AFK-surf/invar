@@ -16,12 +16,25 @@ final class InstallConfirmGate {
         }
     }
 
+    static final class Offer {
+        final Pending launch;
+        final Pending superseded;
+
+        Offer(Pending launch, Pending superseded) {
+            this.launch = launch;
+            this.superseded = superseded;
+        }
+    }
+
     private Pending pending;
 
-    synchronized Pending offer(int sessionId, boolean self, String name, Object confirmIntent, boolean canLaunchNow) {
-        if (confirmIntent == null) return null;
+    synchronized Offer offer(int sessionId, boolean self, String name, Object confirmIntent, boolean canLaunchNow) {
+        if (confirmIntent == null) return new Offer(null, null);
+        Pending prev = pending;
+        Pending superseded = prev != null && (prev.sessionId == UpdatesQueue.NO_SESSION || prev.sessionId != sessionId)
+                ? prev : null;
         pending = new Pending(sessionId, self, name, confirmIntent);
-        return takePending(canLaunchNow);
+        return new Offer(takePending(canLaunchNow), superseded);
     }
 
     synchronized Pending takePending(boolean canLaunchNow) {
