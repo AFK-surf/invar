@@ -1,0 +1,210 @@
+import "hostapi"
+import "signals"
+
+///|
+fn count_log_line(logs : Array[String], target : String) -> Int {
+  let mut n = 0
+  for line in logs {
+    if line == target {
+      n = n + 1
+    }
+  }
+  n
+}
+
+///|
+test "drive linger: emits DRIVE PASS once, waits MS, clears driver and resets drive_acting before exit(0)" {
+  let t = Tester::new(fn(c) {
+    let _ = c.text("ready")
+  })
+  let h = hostapi::host()
+  let orig_exit = h.exit
+  let exit_codes : Array[Int] = []
+  let exit_acting : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  let exit_driver_none : signals::Ref[Option[Bool]] = signals::ref_new(None)
+  h.exit = fn(code) {
+    exit_codes.push(code)
+    exit_acting.v = Some(drive_acting.v)
+    exit_driver_none.v = Some(driver.v is None)
+    orig_exit(code)
+  }
+
+  t.fake.clear_logs()
+  drive_start("until ready\nlinger 50", "")
+
+  // Frame 1: `until ready` passes and `linger 50` immediately logs DRIVE PASS
+  // and schedules `wait 50` + `quit`.
+  t.frame()
+  t.fake.sync_logs()
+  if count_log_line(t.fake.logs, "DRIVE PASS") != 1 {
+    h.exit = orig_exit
+    drive_end(0)
+    t.dispose()
+    panic("expected immediate DRIVE PASS on linger, got: " + t.fake.logs.join(" | "))
+  }
+  if driver.v is None || !exit_codes.is_empty() {
+    h.exit = orig_exit
+    t.dispose()
+    panic("linger 50 exited prematurely on its first frame")
+  }
+
+  // Frame 2: `wait 50` begins and schedules a wake ~50ms later.
+  t.frame()
+  let now = t.time()
+  let wake = g().wake_at
+  if driver.v is None || !exit_codes.is_empty() {
+    h.exit = orig_exit
+    t.dispose()
+    panic("linger 50 exited before wait elapsed")
+  }
+  if !(wake >= now + 49.0 && wake <= now + 51.0) {
+    h.exit = orig_exit
+    drive_end(0)
+    t.dispose()
+    panic("expected linger wait wake near +50ms, got wake=\{wake} now=\{now}")
+  }
+
+  // Frame 3 (+30ms): still waiting.
+  t.frame(ms=30.0)
+  if driver.v is None || !exit_codes.is_empty() {
+    h.exit = orig_exit
+    t.dispose()
+    panic("linger 50 exited after only 30ms")
+  }
+
+  // Frame 4 (+25ms, total 55ms >= 50ms): wait finishes and `quit` runs.
+  t.frame(ms=25.0)
+  t.fake.sync_logs()
+  h.exit = orig_exit
+
+  if driver.v is Some(_) {
+    drive_end(0)
+    t.dispose()
+    panic("expected driver.v to be None after linger quit")
+  }
+  if drive_acting.v {
+    t.dispose()
+    panic("expected drive_acting.v == false after linger quit")
+  }
+  if exit_codes != [0] {
+    t.dispose()
+    panic("expected single exit(0) after linger wait, got \{exit_codes.length()} calls")
+  }
+  if exit_acting.v != Some(false) {
+    t.dispose()
+    panic("expected drive_acting.v == false before hostapi::exit(0) is called")
+  }
+  if exit_driver_none.v != Some(true) {
+    t.dispose()
+    panic("expected driver.v == None before hostapi::exit(0) is called")
+  }
+  if count_log_line(t.fake.logs, "DRIVE PASS") != 1 {
+    t.dispose()
+    panic("expected exactly one DRIVE PASS (no duplicate on quit), got: " + t.fake.logs.join(" | "))
+  }
+  t.dispose()
+}
+
+///|
+test "drive linger: INVAR_DRIVE_KEEP_OPEN=1 suppresses exit(0) and resets drive_acting" {
+  let t = Tester::new(fn(c) {
+    let _ = c.text("ready")
+  })
+  t.set_env("INVAR_DRIVE_KEEP_OPEN", "1")
+  let h = hostapi::host()
+  let orig_exit = h.exit
+  let exit_codes : Array[Int] = []
+  h.exit = fn(code) {
+    exit_codes.push(code)
+    orig_exit(code)
+  }
+
+  let logs = t.drive("until ready\nlinger 50", max=20)
+  h.exit = orig_exit
+  t.set_env("INVAR_DRIVE_KEEP_OPEN", "")
+
+  if driver.v is Some(_) {
+    drive_end(0)
+    t.dispose()
+    panic("expected driver.v to be None after linger with INVAR_DRIVE_KEEP_OPEN=1")
+  }
+  if drive_acting.v {
+    t.dispose()
+    panic("expected drive_acting.v == false after linger with INVAR_DRIVE_KEEP_OPEN=1")
+  }
+  if !exit_codes.is_empty() {
+    t.dispose()
+    panic("expected no hostapi::exit call when INVAR_DRIVE_KEEP_OPEN=1, got \{exit_codes.length()}")
+  }
+  if count_log_line(logs, "DRIVE PASS") != 1 {
+    t.dispose()
+    panic("expected exactly one DRIVE PASS, got: " + logs.join(" | "))
+  }
+  if count_log_line(logs, "EXIT 0") != 0 {
+    t.dispose()
+    panic("expected no EXIT 0 log when INVAR_DRIVE_KEEP_OPEN=1, got: " + logs.join(" | "))
+  }
+  t.dispose()
+}
+
+///|
+test "drive linger: empty or non-positive duration ends cleanly and honors INVAR_DRIVE_KEEP_OPEN" {
+  let scripts = ["linger", "linger 0", "linger -25", "linger invalid"]
+  for script in scripts {
+    let t = Tester::new(fn(c) {
+      let _ = c.text("ready")
+    })
+    let h = hostapi::host()
+    let orig_exit = h.exit
+    let exit_codes : Array[Int] = []
+    let exit_acting : signals::Ref[Option[Bool]] = signals::ref_new(None)
+    h.exit = fn(code) {
+      exit_codes.push(code)
+      exit_acting.v = Some(drive_acting.v)
+      orig_exit(code)
+    }
+
+    let logs = t.drive("until ready\n" + script, max=10)
+    h.exit = orig_exit
+
+    if driver.v is Some(_) || drive_acting.v {
+      drive_end(0)
+      t.dispose()
+      panic("expected clean driver/drive_acting reset for `\{script}`")
+    }
+    if exit_codes != [0] || exit_acting.v != Some(false) {
+      t.dispose()
+      panic("expected exit(0) with drive_acting == false for `\{script}`")
+    }
+    if count_log_line(logs, "DRIVE PASS") != 1 {
+      t.dispose()
+      panic("expected single DRIVE PASS for `\{script}`, got: " + logs.join(" | "))
+    }
+
+    // Same script with INVAR_DRIVE_KEEP_OPEN=1 must not exit.
+    t.set_env("INVAR_DRIVE_KEEP_OPEN", "1")
+    exit_codes.clear()
+    h.exit = fn(code) {
+      exit_codes.push(code)
+      orig_exit(code)
+    }
+    let keep_logs = t.drive("until ready\n" + script, max=10)
+    h.exit = orig_exit
+    t.set_env("INVAR_DRIVE_KEEP_OPEN", "")
+
+    if driver.v is Some(_) || drive_acting.v {
+      drive_end(0)
+      t.dispose()
+      panic("expected clean driver/drive_acting reset with KEEP_OPEN for `\{script}`")
+    }
+    if !exit_codes.is_empty() || count_log_line(keep_logs, "EXIT 0") != 0 {
+      t.dispose()
+      panic("expected no exit with KEEP_OPEN for `\{script}`")
+    }
+    if count_log_line(keep_logs, "DRIVE PASS") != 1 {
+      t.dispose()
+      panic("expected single DRIVE PASS with KEEP_OPEN for `\{script}`")
+    }
+    t.dispose()
+  }
+}
