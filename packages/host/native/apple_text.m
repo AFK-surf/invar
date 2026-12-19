@@ -2179,11 +2179,23 @@ static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs
     for (CFIndex r = 0; r < CFArrayGetCount(runs); r++) {
       CTRunRef run = CFArrayGetValueAtIndex(runs, r);
       CFIndex gc = CTRunGetGlyphCount(run);
-      CGPoint *pos = malloc(sizeof(CGPoint) * (gc > 0 ? gc : 1));
-      CTRunGetPositions(run, CFRangeMake(0, 0), pos);
+      if (gc <= 0) continue;
+      CGPoint stack_pos[32];
+      CGPoint *heap_pos = NULL;
+      const CGPoint *pos = CTRunGetPositionsPtr(run);
+      if (!pos) {
+        CGPoint *buf = stack_pos;
+        if (gc > 32) {
+          heap_pos = malloc(sizeof(CGPoint) * (size_t)gc);
+          if (!heap_pos) continue;
+          buf = heap_pos;
+        }
+        CTRunGetPositions(run, CFRangeMake(0, 0), buf);
+        pos = buf;
+      }
       for (CFIndex g = 0; g < gc; g++)
         if (isnan(iso) || pos[g].x < iso) iso = pos[g].x;
-      free(pos);
+      free(heap_pos);
     }
     shift = e_dx - (isnan(iso) ? 0 : iso);
   }
@@ -2245,9 +2257,19 @@ static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs
     return d;
   }
   size_t bpr = (size_t)pw * 4;
-  uint8_t *px = calloc(bpr * ph, 1);
+  uint8_t *px = calloc(bpr * (size_t)ph, 1);
+  if (!px) {
+    CFRelease(line);
+    return d;
+  }
+  CGColorSpaceRef cs = device_rgb_cs();
   CGContextRef ctx =
-      CGBitmapContextCreate(px, pw, ph, 8, bpr, device_rgb_cs(), (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+      cs ? CGBitmapContextCreate(px, pw, ph, 8, bpr, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast) : NULL;
+  if (!ctx) {
+    free(px);
+    CFRelease(line);
+    return d;
+  }
   // The cover is the words' own, drawn in white on nothing: the shader gives dark words their weight (apple_render.m
   // mb_text_dark_gamma), light words on dark drawn with it as it is. Smoothed (INVAR_FONT_SMOOTHING=1 on the Mac), the
   // system's font smoothing widens every stem, about a fifth more ink for dark words on light and light on dark alike
@@ -2272,6 +2294,12 @@ static MBDrawn *draw_cluster_with_attrs(NSString *cluster, CFDictionaryRef attrs
   if (!color) {
     // (drawn in white: its cover alone is kept, the words' atlas's byte a texel)
     uint8_t *a = malloc((size_t)pw * ph);
+    if (!a) {
+      free(px);
+      CGContextRelease(ctx);
+      CFRelease(line);
+      return d;
+    }
     if (smooth) {
       for (size_t i = 0; i < (size_t)pw * ph; i++) a[i] = (uint8_t)(255 - px[i * 4]);
     } else {
@@ -2852,13 +2880,31 @@ static void ref_path(NSString *name, char *out, size_t cap) {
 void mb_host_ref_begin(double w, double h, double scale, int32_t bg) {
   if (ref_ctx) {
     CGContextRelease(ref_ctx);
-    free(ref_px);
+    ref_ctx = NULL;
   }
-  int pw = (int)round(w * scale), ph = (int)round(h * scale);
-  ref_px = calloc((size_t)pw * ph * 4, 1);
+  free(ref_px);
+  ref_px = NULL;
+  ref_h = 0;
+  ref_sc = 0;
+  if (!(w > 0 && h > 0 && scale > 0) || !isfinite(w) || !isfinite(h) || !isfinite(scale)) return;
+  double dw = round(w * scale), dh = round(h * scale);
+  if (!isfinite(dw) || !isfinite(dh) || dw <= 0 || dh <= 0 || dw > 16384 || dh > 16384) return;
+  int pw = (int)dw, ph = (int)dh;
+  ref_px = calloc((size_t)pw * (size_t)ph * 4, 1);
+  if (!ref_px) return;
   CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+  if (!cs) {
+    free(ref_px);
+    ref_px = NULL;
+    return;
+  }
   ref_ctx = CGBitmapContextCreate(ref_px, pw, ph, 8, (size_t)pw * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
   CGColorSpaceRelease(cs);
+  if (!ref_ctx) {
+    free(ref_px);
+    ref_px = NULL;
+    return;
+  }
   CGContextSetRGBFillColor(ref_ctx, ((bg >> 16) & 255) / 255.0, ((bg >> 8) & 255) / 255.0, (bg & 255) / 255.0, 1);
   CGContextFillRect(ref_ctx, CGRectMake(0, 0, pw, ph));
   CGContextScaleCTM(ref_ctx, scale, scale);
@@ -2897,19 +2943,22 @@ int32_t mb_host_ref_end(moonbit_string_t name) {
     ref_path(mb_ns_from_string(name), path, sizeof path);
     CGImageRef img = CGBitmapContextCreateImage(ref_ctx);
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, strlen(path), false);
-    CGImageDestinationRef dst = CGImageDestinationCreateWithURL(url, CFSTR("public.png"), 1, NULL);
+    CGImageDestinationRef dst =
+        (img && url) ? CGImageDestinationCreateWithURL(url, CFSTR("public.png"), 1, NULL) : NULL;
     int ok = 0;
-    if (dst) {
+    if (img && dst) {
       CGImageDestinationAddImage(dst, img, NULL);
       ok = CGImageDestinationFinalize(dst);
-      CFRelease(dst);
     }
-    CFRelease(url);
-    CGImageRelease(img);
+    if (dst) CFRelease(dst);
+    if (url) CFRelease(url);
+    if (img) CGImageRelease(img);
     CGContextRelease(ref_ctx);
     free(ref_px);
     ref_ctx = NULL;
     ref_px = NULL;
+    ref_h = 0;
+    ref_sc = 0;
     return ok;
   }
 }
