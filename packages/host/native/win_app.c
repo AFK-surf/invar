@@ -5162,11 +5162,7 @@ static void win_apply_ignores_mouse(WinSlot *s) {
     if (need_lwa) SetLayeredWindowAttributes(s->h, 0, 255, LWA_ALPHA);
     SetWindowPos(s->h, NULL, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    // Observed on build 20348: removing WS_EX_LAYERED | WS_EX_TRANSPARENT after exclusion resets
-    // GetWindowDisplayAffinity to WDA_NONE. Re-align whenever click-through bits change on an excluded slot.
-    if (s->exclude_capture && !s->syncing_exclude_capture) {
-      (void)win_sync_exclude_capture(s, NULL);
-    }
+    // MUTATION (do not merge): omit post-toggle capture-exclusion realignment.
   }
   // (out of reach whatever its regions: a capture let go of; a region's edge crossed never lets go of one)
   if (win_slot_click_through(s) && GetCapture() == s->h) {
