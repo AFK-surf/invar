@@ -888,51 +888,13 @@ test "unit_effects_showcase_scene6_capability_panel_matches_fake_host" {
     gpu3d_bits : Int,
     bw_on : Bool,
     level_on : Bool,
+    overlay_on : Bool,
+    overlay_below_on : Bool,
+    capture_on : Bool,
+    win_backdrop_on : Bool,
+    in_proc : Bool,
+    expect_map : Array[(String, String)],
   ) -> Unit {
-    let ext = hostapi::HostExt::noop()
-    ext.layer_supported = fn() { layer_on }
-    hostapi::set_host_ext(ext)
-    if shader_on {
-      hostapi::set_shader_hooks(
-        fn(_, _, _, _) { true },
-        fn(_) { () },
-        fn(_, _, _, _, _, _, _, _, _) { true },
-      )
-    } else {
-      hostapi::reset_shader_hooks()
-    }
-    if mesh_on {
-      hostapi::set_mesh_hook(fn(_, _, _, _, _, _, _, _, _, _) { true })
-    } else {
-      hostapi::reset_mesh_hook()
-    }
-    hostapi::set_gpu3d_hooks(
-      fn() { gpu3d_bits },
-      fn(_, _, _) { false },
-      fn(_, _, _) { false },
-      fn(_) { () },
-      fn(_, _, _, _, _, _) { false },
-      fn(_) { () },
-      fn(_, _) { false },
-      fn(_) { () },
-      fn(_, _, _, _, _) { false },
-      fn() { () },
-    )
-    hostapi::set_backdrop_warp_hooks(
-      fn() { bw_on },
-      fn(_, _, _, _, _) { 0 },
-      fn(_, _, _, _, _) { () },
-      fn(_, _, _, _, _, _, _) { false },
-      fn(_, _, _, _, _, _, _) { false },
-      fn(_) { () },
-      fn(_) { () },
-    )
-    hostapi::set_window_overlay_hooks(
-      fn(_) { (0.0, 0.0, 0.0, 0.0) },
-      fn(_, _) { () },
-      level_supported=fn() { level_on },
-    )
-
     let scene = signals::signal(6)
     let phase = signals::signal(0.0)
     let enabled = signals::signal(true)
@@ -941,28 +903,66 @@ test "unit_effects_showcase_scene6_capability_panel_matches_fake_host" {
       fn(root : view::View) { build_showcase(root, scene, phase, enabled, hair_strands, animate=false) },
       w=showcase_w,
       h=showcase_h,
+      windows_beside=in_proc,
+      begun=fn() {
+        let cur = hostapi::host()
+        cur.window_backdrop_supported = Some(fn() { win_backdrop_on })
+        hostapi::set_host(cur)
+        let ext = hostapi::HostExt::noop()
+        ext.layer_supported = fn() { layer_on }
+        if layer_on {
+          ext.layer_render = fn(_, _, _, _, _, _) { true }
+        }
+        hostapi::set_host_ext(ext)
+        if shader_on {
+          hostapi::set_shader_hooks(
+            fn(_, _, _, _) { true },
+            fn(_) { () },
+            fn(_, _, _, _, _, _, _, _, _) { true },
+          )
+        } else {
+          hostapi::reset_shader_hooks()
+        }
+        if mesh_on {
+          hostapi::set_mesh_hook(fn(_, _, _, _, _, _, _, _, _, _) { true })
+        } else {
+          hostapi::reset_mesh_hook()
+        }
+        hostapi::set_gpu3d_hooks(
+          fn() { gpu3d_bits },
+          fn(_, _, _) { false },
+          fn(_, _, _) { false },
+          fn(_) { () },
+          fn(_, _, _, _, _, _) { false },
+          fn(_) { () },
+          fn(_, _) { false },
+          fn(_) { () },
+          fn(_, _, _, _, _) { false },
+          fn() { () },
+        )
+        hostapi::set_backdrop_warp_hooks(
+          fn() { bw_on },
+          fn(_, _, _, _, _) { 0 },
+          fn(_, _, _, _, _) { () },
+          fn(_, _, _, _, _, _, _) { false },
+          fn(_, _, _, _, _, _, _) { false },
+          fn(_) { () },
+          fn(_) { () },
+        )
+        hostapi::set_window_overlay_hooks(
+          fn(_) { (0.0, 0.0, 0.0, 0.0) },
+          fn(_, _) { () },
+          level_supported=fn() { level_on },
+        )
+        hostapi::set_window_overlay_support_hooks(fn() { overlay_on }, fn() { overlay_below_on })
+        hostapi::set_display_capture_stream_support_hook(fn() { capture_on })
+      },
     )
     t.frame(ms=16.0)
 
     let rows = query_capabilities()
-    es_check(rows.length() == 14, "\{label}: expected 14 capability rows, got \{rows.length()}")
-    let bstr = fn(b : Bool) -> String { if b { "true" } else { "false" } }
-    let expect_map : Array[(String, String)] = [
-      ("shader_supported", bstr(hostapi::shader_supported())),
-      ("layer_supported", bstr(hostapi::layer_supported())),
-      ("layer_render_supported", bstr(hostapi::layer_render_supported())),
-      ("mesh_supported", bstr(hostapi::mesh_supported())),
-      ("texture_warp_supported", bstr(ui::texture_warp_supported())),
-      ("effect_layer_supported", bstr(ui::effect_layer_supported())),
-      ("gpu3d_supported", bstr(ui::gpu3d_supported())),
-      ("gpu3d_caps.msaa_4x", bstr(ui::gpu3d_caps().msaa_4x)),
-      ("gpu3d_caps.float_targets", bstr(ui::gpu3d_caps().float_targets)),
-      ("gpu3d_caps.float_msaa", bstr(ui::gpu3d_caps().float_msaa)),
-      ("backdrop_warp_supported", bstr(ui::backdrop_warp_supported())),
-      ("backdrop_texture_supported", bstr(ui::backdrop_texture_supported())),
-      ("window_level_supported", bstr(ui::window_level_supported())),
-      ("display_capture_stream", "no query (returns 0 on refusal)"),
-    ]
+    es_check(rows.length() == 19, "\{label}: expected 19 capability rows, got \{rows.length()}")
+    es_check(expect_map.length() == 19, "\{label}: expected 19 expected entries")
     for i in 0..<expect_map.length() {
       let (ek, ev) = expect_map[i]
       es_check(
@@ -1000,14 +1000,285 @@ test "unit_effects_showcase_scene6_capability_panel_matches_fake_host" {
     t.dispose()
   }
 
-  run_check("all_false", false, false, false, 0, false, false)
-  run_check("selective_true", true, true, true, 1 | 2 | 4, true, true)
-  run_check("remote_like", true, true, false, 0, true, false)
+  run_check(
+    "all_false",
+    false,
+    false,
+    false,
+    0,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    [
+      ("shader_supported", "false"),
+      ("layer_supported", "false"),
+      ("layer_render_supported", "false"),
+      ("mesh_supported", "false"),
+      ("texture_warp_supported", "false"),
+      ("effect_layer_supported", "false"),
+      ("gpu3d_supported", "false"),
+      ("gpu3d_caps.msaa_4x", "false"),
+      ("gpu3d_caps.float_targets", "false"),
+      ("gpu3d_caps.float_msaa", "false"),
+      ("backdrop_warp_supported", "false"),
+      ("backdrop_texture_supported", "false"),
+      ("overlay_warp_supported", "false"),
+      ("overlay_warp_below_supported", "false"),
+      ("window_level_supported", "false"),
+      ("window_overlay_supported", "false"),
+      ("window_overlay_below_supported", "false"),
+      ("window_backdrop_supported", "false"),
+      ("display_capture_stream_supported", "false"),
+    ],
+  )
+  run_check(
+    "selective_true",
+    true,
+    true,
+    true,
+    1 | 2 | 4 | 8,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    true,
+    [
+      ("shader_supported", "true"),
+      ("layer_supported", "true"),
+      ("layer_render_supported", "true"),
+      ("mesh_supported", "true"),
+      ("texture_warp_supported", "true"),
+      ("effect_layer_supported", "true"),
+      ("gpu3d_supported", "true"),
+      ("gpu3d_caps.msaa_4x", "true"),
+      ("gpu3d_caps.float_targets", "true"),
+      ("gpu3d_caps.float_msaa", "true"),
+      ("backdrop_warp_supported", "true"),
+      ("backdrop_texture_supported", "false"),
+      ("overlay_warp_supported", "true"),
+      ("overlay_warp_below_supported", "true"),
+      ("window_level_supported", "true"),
+      ("window_overlay_supported", "true"),
+      ("window_overlay_below_supported", "true"),
+      ("window_backdrop_supported", "true"),
+      ("display_capture_stream_supported", "true"),
+    ],
+  )
+  run_check(
+    "remote_like",
+    true,
+    true,
+    false,
+    0,
+    true,
+    false,
+    true,
+    true,
+    true,
+    false,
+    false,
+    [
+      ("shader_supported", "true"),
+      ("layer_supported", "true"),
+      ("layer_render_supported", "true"),
+      ("mesh_supported", "false"),
+      ("texture_warp_supported", "false"),
+      ("effect_layer_supported", "true"),
+      ("gpu3d_supported", "false"),
+      ("gpu3d_caps.msaa_4x", "false"),
+      ("gpu3d_caps.float_targets", "false"),
+      ("gpu3d_caps.float_msaa", "false"),
+      ("backdrop_warp_supported", "true"),
+      ("backdrop_texture_supported", "false"),
+      ("overlay_warp_supported", "false"),
+      ("overlay_warp_below_supported", "false"),
+      ("window_level_supported", "false"),
+      ("window_overlay_supported", "true"),
+      ("window_overlay_below_supported", "true"),
+      ("window_backdrop_supported", "false"),
+      ("display_capture_stream_supported", "true"),
+    ],
+  )
 
   hostapi::restore_shader_hooks()
   hostapi::restore_mesh_hook()
   host::install()
   let _ = host_gpu3d::install()
+}
+
+fn es_bytes_contains_ascii(hay : Bytes, needle : String) -> Bool {
+  let nb = needle.to_bytes()
+  let nlen = nb.length()
+  let hlen = hay.length()
+  if nlen == 0 {
+    return true
+  }
+  if nlen > hlen {
+    return false
+  }
+  for i in 0..<(hlen - nlen + 1) {
+    let mut ok = true
+    for j in 0..<nlen {
+      if hay[i + j] != nb[j] {
+        ok = false
+        break
+      }
+    }
+    if ok {
+      return true
+    }
+  }
+  false
+}
+
+fn es_bytes_read_u32_le(b : Bytes, off : Int) -> Int {
+  b[off].to_int() | (b[off + 1].to_int() << 8) | (b[off + 2].to_int() << 16) | (b[off + 3].to_int() << 24)
+}
+
+fn es_bytes_eq_ascii_at(b : Bytes, off : Int, s : String) -> Bool {
+  let sb = s.to_bytes()
+  if off < 0 || off + sb.length() > b.length() {
+    return false
+  }
+  for i in 0..<sb.length() {
+    if b[off + i] != sb[i] {
+      return false
+    }
+  }
+  true
+}
+
+test "unit_effects_showcase_scene4_failed_pipeline_does_not_retry_each_frame" {
+  hostapi::save_shader_hooks()
+  let buf_creates = signals::ref_new(0)
+  let buf_destroys = signals::ref_new(0)
+  let pipe_creates = signals::ref_new(0)
+  let saw_hlsl_tail = signals::ref_new(false)
+  let scene = signals::signal(4)
+  let phase = signals::signal(0.8)
+  let enabled = signals::signal(true)
+  let hair_strands = signals::signal(400)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      build_showcase(root, scene, phase, enabled, hair_strands, animate=false, static_chrome=true)
+    },
+    w=showcase_w,
+    h=showcase_h,
+    corners_held=false,
+    unnamed_press_held=false,
+    unseen_press_held=false,
+    effect_in_view_held=false,
+    untracked_read_held=false,
+    fanout_limit=0,
+    begun=fn() {
+      let ext = hostapi::host_ext()
+      ext.layer_supported = fn() { true }
+      ext.layer_render = fn(_, _, _, _, _, _) { true }
+      ext.layer_destroy = fn(_) { () }
+      hostapi::set_host_ext(ext)
+      hostapi::set_shader_hooks(
+        fn(_, _, _, _) { true },
+        fn(_) { () },
+        fn(_, _, _, _, _, _, _, _, _) { true },
+      )
+      hostapi::set_gpu3d_hooks(
+        fn() { 1 },
+        fn(_, _, _) {
+          buf_creates.v = buf_creates.v + 1
+          true
+        },
+        fn(_, _, _) { true },
+        fn(_) { buf_destroys.v = buf_destroys.v + 1 },
+        fn(_, _, _, _, _, _) { true },
+        fn(_) { () },
+        fn(_, desc) {
+          pipe_creates.v = pipe_creates.v + 1
+          // Verify the encoded pipeline descriptor tail carries the HLSL source and both HLSL entry names
+          // (`encode_gpu3d_pipeline` appends `[len][hlsl_src][len][hlsl_vs][len][hlsl_fs]` at the very end).
+          let vs = "hair_vs"
+          let fs = "hair_fs"
+          let vs_len = vs.to_bytes().length()
+          let fs_len = fs.to_bytes().length()
+          let entries_bytes = 4 + vs_len + 4 + fs_len
+          if desc.length() > entries_bytes + 32 {
+            let entries_off = desc.length() - entries_bytes
+            let vs_ok = es_bytes_read_u32_le(desc, entries_off) == vs_len &&
+              es_bytes_eq_ascii_at(desc, entries_off + 4, vs)
+            let fs_off = entries_off + 4 + vs_len
+            let fs_ok = es_bytes_read_u32_le(desc, fs_off) == fs_len &&
+              es_bytes_eq_ascii_at(desc, fs_off + 4, fs)
+            let src_ok = es_bytes_contains_ascii(desc, "cbuffer Uniforms : register(b0)") &&
+              es_bytes_contains_ascii(desc, "float4 hair_fs(VOut v) : SV_Target")
+            if vs_ok && fs_ok && src_ok {
+              saw_hlsl_tail.v = true
+            }
+          }
+          false
+        },
+        fn(_) { () },
+        fn(_, _, _, _, _) { false },
+        fn() { () },
+      )
+    },
+  )
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  let pipes_before_reset = pipe_creates.v
+  let bufs_before_reset = buf_creates.v
+  let destroys_before_reset = buf_destroys.v
+  let mut saw_fallback = false
+  for item in t.drawn_words_found() {
+    let (_, _, _, w_txt, _) = item
+    if w_txt == "3D PIPELINE BUILD FAILED · STATIC FALLBACK" {
+      saw_fallback = true
+      break
+    }
+  }
+  // A GPU reset advances `gpu_surface_epoch()`, allowing exactly one fresh build attempt (no permanent wedge,
+  // and still no per-frame retry across subsequent frames).
+  ui::view_outside_event(22, 0, 0)
+  for _ in 0..<4 {
+    t.frame(ms=16.0)
+  }
+  let pipes_after_reset = pipe_creates.v
+  let bufs_after_reset = buf_creates.v
+  let destroys_after_reset = buf_destroys.v
+  t.dispose()
+  hostapi::restore_shader_hooks()
+  host::install()
+  let _ = host_gpu3d::install()
+  es_check(
+    saw_hlsl_tail.v,
+    "scene 4 pipeline descriptor must include HLSL source (`cbuffer Uniforms`) and `hair_vs`/`hair_fs` HLSL entry names",
+  )
+  es_check(
+    pipes_before_reset == 1,
+    "scene 4 failed pipeline build must not retry every frame (pipes_before_reset=\{pipes_before_reset})",
+  )
+  es_check(
+    bufs_before_reset == 4,
+    "scene 4 failed pipeline build must not rebuild buffers every frame (bufs_before_reset=\{bufs_before_reset})",
+  )
+  es_check(
+    destroys_before_reset == 4,
+    "scene 4 failed pipeline build must destroy all 4 created buffers (destroys_before_reset=\{destroys_before_reset})",
+  )
+  es_check(saw_fallback, "scene 4 failed pipeline build must render static fallback")
+  es_check(
+    pipes_after_reset == 2,
+    "scene 4 must retry pipeline build exactly once after GPU reset epoch bump (pipes_after_reset=\{pipes_after_reset})",
+  )
+  es_check(
+    bufs_after_reset == 8 && destroys_after_reset == 8,
+    "scene 4 post-reset retry must create and release 4 buffers once (bufs=\{bufs_after_reset}, destroys=\{destroys_after_reset})",
+  )
 }
 
 test "film_effects_showcase_switch_all_6_scenes_no_crash" {
