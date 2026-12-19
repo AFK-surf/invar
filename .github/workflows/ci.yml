@@ -156,9 +156,9 @@ jobs:
       - name: Record job start
         run: |
           echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-          # Prevent Spotlight (mds/mds_stores/mdworker_shared) from indexing checkout, CAS, and temp dirs on 3-core macOS runners.
-          sudo mdutil -a -i off >/dev/null 2>&1 || true
+          # Mark temp files immediately and let the best-effort Spotlight update overlap checkout.
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          nohup sudo -n mdutil -a -i off </dev/null >/dev/null 2>&1 &
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped),
@@ -803,9 +803,9 @@ jobs:
       - name: Record job start
         run: |
           echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-          # Prevent Spotlight (mds/mds_stores/mdworker_shared) from indexing checkout, CAS, and temp dirs on 3-core macOS runners.
-          sudo mdutil -a -i off >/dev/null 2>&1 || true
+          # Mark temp files immediately and let the best-effort Spotlight update overlap checkout.
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          nohup sudo -n mdutil -a -i off </dev/null >/dev/null 2>&1 &
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped),
@@ -1325,9 +1325,9 @@ jobs:
       - name: Record job start
         run: |
           echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-          # Prevent Spotlight (mds/mds_stores/mdworker_shared) from indexing checkout and temp dirs on 3-core macOS runners.
-          sudo mdutil -a -i off >/dev/null 2>&1 || true
+          # Mark temp files immediately and let the best-effort Spotlight update overlap checkout.
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          nohup sudo -n mdutil -a -i off </dev/null >/dev/null 2>&1 &
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped),
@@ -1604,9 +1604,9 @@ jobs:
       - name: Record job start
         run: |
           echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-          # Prevent Spotlight (mds/mds_stores/mdworker_shared) from indexing checkout, CAS, and temp dirs on 3-core macOS runners.
-          sudo mdutil -a -i off >/dev/null 2>&1 || true
+          # Mark temp files immediately and let the best-effort Spotlight update overlap checkout.
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
+          nohup sudo -n mdutil -a -i off </dev/null >/dev/null 2>&1 &
 
       - name: Download the cache keys macos-arm64 computed
         id: keys-dl
