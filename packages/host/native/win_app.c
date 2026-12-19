@@ -5576,17 +5576,12 @@ static int win_open(moonbit_string_t what) {
     SetWindowPos(h, NULL, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
   if (w->desired_level > 0 || w->panel || w->step_down_on_resign)
     win_apply_slot_level(w);
-  if (exclude_capture) {
-    w->exclude_capture = 1;
-    MbWinCaptureAffinityTrace tr;
-    if (!win_sync_exclude_capture(w, &tr)) {
-      w->exclude_capture = 0;
-      DWORD err = tr.retried ? tr.retry_err : tr.direct_err;
-      fprintf(stderr, "window: its capture could not be kept out (%lu)\n", (unsigned long)err);
-    }
-  }
+  // MUTATION (do not merge): restore old win_open order (ignores_mouse before direct SetWindowDisplayAffinity).
   if (w->ignores_mouse)
     win_apply_ignores_mouse(w);
+  if (exclude_capture) {
+    SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+  }
   ImmAssociateContextEx(h, NULL, 0);
   if (!mb_render_open(wid, h)) {
     win_slot_fresh(w);
