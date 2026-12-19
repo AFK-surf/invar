@@ -5987,10 +5987,58 @@ static void win_capture_init(void) {
   }
 }
 
+static int64_t win_qpc_us(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER freq) {
+  if (freq.QuadPart <= 0) return 0;
+  return (int64_t)((t1.QuadPart - t0.QuadPart) * 1000000LL / freq.QuadPart);
+}
+
 int32_t mb_host_display_capture_stream_supported(void) {
-  if (first_refused("a display capture stream") || looked_at_run() || !mb_host_layer_supported()) return 0;
-  if (!win_os_supports_exclude_from_capture()) return 0;
-  return mb_capture_wgc_supported() ? 1 : 0;
+  static int wgcq_logged = 0;
+  int log_this = !wgcq_logged;
+  if (log_this) wgcq_logged = 1;
+  LARGE_INTEGER freq = {0}, t_start = {0}, t_a = {0}, t_b = {0};
+  int64_t first_refused_us = -1, looked_us = -1, layer_us = -1, osver_us = -1, wgc_us = -1;
+  int32_t res = 0;
+  if (log_this) {
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&t_start);
+    t_a = t_start;
+  }
+  int refused = first_refused("a display capture stream");
+  if (log_this) { QueryPerformanceCounter(&t_b); first_refused_us = win_qpc_us(t_a, t_b, freq); t_a = t_b; }
+  if (!refused) {
+    int looked = looked_at_run();
+    if (log_this) { QueryPerformanceCounter(&t_b); looked_us = win_qpc_us(t_a, t_b, freq); t_a = t_b; }
+    if (!looked) {
+      int layer_ok = mb_host_layer_supported();
+      if (log_this) { QueryPerformanceCounter(&t_b); layer_us = win_qpc_us(t_a, t_b, freq); t_a = t_b; }
+      if (layer_ok) {
+        int os_ok = win_os_supports_exclude_from_capture();
+        if (log_this) { QueryPerformanceCounter(&t_b); osver_us = win_qpc_us(t_a, t_b, freq); t_a = t_b; }
+        if (os_ok) {
+          res = mb_capture_wgc_supported() ? 1 : 0;
+          if (log_this) { QueryPerformanceCounter(&t_b); wgc_us = win_qpc_us(t_a, t_b, freq); }
+        }
+      }
+    }
+  }
+  if (log_this) {
+    LARGE_INTEGER t_end = {0};
+    QueryPerformanceCounter(&t_end);
+    int64_t total_us = win_qpc_us(t_start, t_end, freq);
+    MbWgcSupportedTrace tr = {0};
+    mb_capture_wgc_last_trace(&tr);
+    fprintf(stderr,
+            "wgcq: total_us=%lld first_refused_us=%lld looked_us=%lld layer_us=%lld osver_us=%lld wgc_us=%lld "
+            "ro_init_us=%lld ro_init_hr=0x%08lx factory_us=%lld factory_hr=0x%08lx is_supported_us=%lld "
+            "reset_us=%lld ro_uninit_us=%lld did_ro=%d\n",
+            (long long)total_us, (long long)first_refused_us, (long long)looked_us, (long long)layer_us,
+            (long long)osver_us, (long long)wgc_us, (long long)tr.ro_init_us, (unsigned long)tr.ro_init_hr,
+            (long long)tr.factory_us, (unsigned long)tr.factory_hr, (long long)tr.is_supported_us,
+            (long long)tr.reset_us, (long long)tr.ro_uninit_us, (int)tr.did_ro);
+    fflush(stderr);
+  }
+  return res;
 }
 
 // -1 selects the pointer's monitor once (standalone only). In embedded mode, wid must be a live

@@ -441,23 +441,56 @@ extern "C" int32_t mb_capture_start(HWND owner, HMONITOR monitor, int32_t layer,
   return mb_capture_start_ex(-1, owner, 0, monitor, layer, fps, dim, mips);
 }
 
+static MbWgcSupportedTrace g_wgc_supported_trace = {0};
+
+static int64_t wgc_qpc_us(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER freq) {
+  if (freq.QuadPart <= 0) return 0;
+  return (int64_t)((t1.QuadPart - t0.QuadPart) * 1000000LL / freq.QuadPart);
+}
+
+extern "C" void mb_capture_wgc_last_trace(MbWgcSupportedTrace *out) {
+  if (out) *out = g_wgc_supported_trace;
+}
+
 extern "C" int32_t mb_capture_wgc_supported(void) {
   using namespace display_stream;
   static volatile LONG cached = -1;
   LONG prev = InterlockedCompareExchange(&cached, -1, -1);
   if (prev >= 0) return (int32_t)prev;
+  LARGE_INTEGER freq = {0}, t0 = {0}, t1 = {0}, t2 = {0}, t3 = {0}, t4 = {0}, t5 = {0};
+  QueryPerformanceFrequency(&freq);
+  MbWgcSupportedTrace tr = {0};
+  QueryPerformanceCounter(&t0);
   HRESULT hr_ro = RoInitialize(RO_INIT_MULTITHREADED);
+  QueryPerformanceCounter(&t1);
+  tr.ro_init_us = wgc_qpc_us(t0, t1, freq);
+  tr.ro_init_hr = (uint32_t)hr_ro;
   bool did_ro = SUCCEEDED(hr_ro);
+  tr.did_ro = did_ro ? 1 : 0;
   int32_t ok = 0;
   ComPtr<cap::IGraphicsCaptureSessionStatics> statics;
-  if (SUCCEEDED(wf::GetActivationFactory(
-          HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureSession).Get(), &statics)) &&
-      statics) {
+  HRESULT hr_fac = wf::GetActivationFactory(
+      HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureSession).Get(), &statics);
+  QueryPerformanceCounter(&t2);
+  tr.factory_us = wgc_qpc_us(t1, t2, freq);
+  tr.factory_hr = (uint32_t)hr_fac;
+  t3 = t2;
+  if (SUCCEEDED(hr_fac) && statics) {
     boolean supported = FALSE;
     if (SUCCEEDED(statics->IsSupported(&supported)) && supported) ok = 1;
+    QueryPerformanceCounter(&t3);
+    tr.is_supported_us = wgc_qpc_us(t2, t3, freq);
   }
   statics.Reset();
-  if (did_ro) RoUninitialize();
+  QueryPerformanceCounter(&t4);
+  tr.reset_us = wgc_qpc_us(t3, t4, freq);
+  t5 = t4;
+  if (did_ro) {
+    RoUninitialize();
+    QueryPerformanceCounter(&t5);
+    tr.ro_uninit_us = wgc_qpc_us(t4, t5, freq);
+  }
+  g_wgc_supported_trace = tr;
   InterlockedExchange(&cached, ok);
   return ok;
 }

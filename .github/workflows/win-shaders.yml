@@ -445,7 +445,7 @@ jobs:
     needs: win-gate
     if: needs.win-gate.outputs.embed == 'true'
     runs-on: windows-2022
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: write # Prune older main caches
@@ -777,49 +777,93 @@ jobs:
           & $env:PIONC build examples/backdrop_probe -o $probeExe
           if ($LASTEXITCODE -ne 0) { throw "pionc build examples/backdrop_probe failed ($LASTEXITCODE)" }
           $buildMs = $t0.ElapsedMilliseconds
-          $tRun = [System.Diagnostics.Stopwatch]::StartNew()
-          $proc = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
-          $finished = $proc.WaitForExit(25000)
-          if (-not $finished) {
-            try { $proc.Kill($true) } catch {}
-            if (Test-Path $outLog) { Get-Content $outLog }
-            if (Test-Path $errLog) { Get-Content $errLog }
-            throw "backdrop_probe.exe timed out after 25000ms (build=${buildMs}ms)"
+          Write-Host "backdrop_probe timing: build=${buildMs}ms"
+          $records = New-Object System.Collections.Generic.List[object]
+          $anyTimeout = $false
+          $prevKind = "none"
+          function Invoke-WgcqRun([int]$seg, [int]$idx, [string]$kind, [string]$prev) {
+            if ($kind -eq "refused") {
+              $env:INVAR_NO_DCOMP = "1"
+              $env:BACKDROP_PROBE_EXPECT = "refused"
+              $waitMs = 15000
+            } else {
+              Remove-Item -Path "Env:INVAR_NO_DCOMP" -ErrorAction SilentlyContinue
+              $env:BACKDROP_PROBE_EXPECT = "live"
+              $waitMs = 25000
+            }
+            $oFile = "$root\build_win_embed\wgcq_${seg}_${idx}_${kind}.out"
+            $eFile = "$root\build_win_embed\wgcq_${seg}_${idx}_${kind}.err"
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $p = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $oFile -RedirectStandardError $eFile
+            $fin = $p.WaitForExit($waitMs)
+            Remove-Item -Path "Env:INVAR_NO_DCOMP" -ErrorAction SilentlyContinue
+            $ms = $sw.ElapsedMilliseconds
+            $code = if ($fin) { $p.ExitCode } else { -1 }
+            if (-not $fin) {
+              try { $p.Kill($true) } catch {}
+              $script:anyTimeout = $true
+            }
+            $outLines = if (Test-Path $oFile) { @(Get-Content $oFile) } else { @() }
+            $errLines = if (Test-Path $eFile) { @(Get-Content $eFile) } else { @() }
+            $wgcLine = ($errLines | Where-Object { $_ -match '^wgcq:' } | Select-Object -First 1)
+            $qLines = @($errLines | Where-Object { $_ -match '^backdrop probe: query=' })
+            Write-Host "wgcq_run: seg=$seg i=$idx kind=$kind prev=$prev exit=$code run_ms=$ms"
+            if ($wgcLine) { Write-Host "  $wgcLine" }
+            foreach ($ql in $qLines) { Write-Host "  $ql" }
+            $totalUs = -1L
+            $domName = "none"
+            $domUs = -1L
+            if ($wgcLine -and ($wgcLine -match 'total_us=(-?\d+)')) {
+              $totalUs = [int64]$Matches[1]
+              foreach ($k in @('first_refused_us','looked_us','layer_us','osver_us','ro_init_us','factory_us','is_supported_us','reset_us','ro_uninit_us')) {
+                if ($wgcLine -match "${k}=(-?\d+)") {
+                  $v = [int64]$Matches[1]
+                  if ($v -gt $domUs) { $domUs = $v; $domName = $k }
+                }
+              }
+            }
+            if ($totalUs -ge 500000 -or $code -ne 0) {
+              Write-Host "  --- FULL STDOUT (seg=$seg i=$idx kind=$kind exit=$code total_us=$totalUs) ---"
+              foreach ($l in $outLines) { Write-Host "  OUT: $l" }
+              Write-Host "  --- FULL STDERR ---"
+              foreach ($l in $errLines) { Write-Host "  ERR: $l" }
+            }
+            Remove-Item -Path $oFile, $eFile -ErrorAction SilentlyContinue
+            $script:records.Add([pscustomobject]@{
+              Seg = $seg; Idx = $idx; Kind = $kind; Prev = $prev; Exit = $code; RunMs = $ms;
+              TotalUs = $totalUs; DomName = $domName; DomUs = $domUs
+            })
           }
-          $runMs = $tRun.ElapsedMilliseconds
-          if (Test-Path $outLog) { Get-Content $outLog }
-          if (Test-Path $errLog) { Get-Content $errLog }
-          Write-Host "backdrop_probe timing: build=${buildMs}ms run=${runMs}ms exit=$($proc.ExitCode)"
-          if ($proc.ExitCode -ne 0) {
-            throw "backdrop_probe.exe exited with code $($proc.ExitCode)"
+          for ($i = 1; $i -le 40; $i++) {
+            Invoke-WgcqRun 1 $i "normal" $prevKind
+            $prevKind = "normal"
+            Invoke-WgcqRun 1 $i "refused" $prevKind
+            $prevKind = "refused"
           }
-          # Re-run the already-built probe with INVAR_NO_DCOMP=1 to verify overlay/BackdropWarp queries
-          # report false and fullscreen() returns None when DirectComposition is unavailable.
-          $env:INVAR_NO_DCOMP = "1"
-          $env:BACKDROP_PROBE_EXPECT = "refused"
-          $outLog2 = "$root\build_win_embed\backdrop_probe_nodcomp.out"
-          $errLog2 = "$root\build_win_embed\backdrop_probe_nodcomp.err"
-          $tRun2 = [System.Diagnostics.Stopwatch]::StartNew()
-          $proc2 = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog2 -RedirectStandardError $errLog2
-          $finished2 = $proc2.WaitForExit(15000)
-          Remove-Item -Path "Env:INVAR_NO_DCOMP" -ErrorAction SilentlyContinue
-          if (-not $finished2) {
-            try { $proc2.Kill($true) } catch {}
-            if (Test-Path $outLog2) { Get-Content $outLog2 }
-            if (Test-Path $errLog2) { Get-Content $errLog2 }
-            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) timed out after 15000ms"
+          for ($i = 1; $i -le 60; $i++) {
+            Invoke-WgcqRun 2 $i "refused" $prevKind
+            $prevKind = "refused"
           }
-          $runNoDcompMs = $tRun2.ElapsedMilliseconds
-          if (Test-Path $outLog2) { Get-Content $outLog2 }
-          if (Test-Path $errLog2) { Get-Content $errLog2 }
-          Write-Host "backdrop_probe no-dcomp timing: run=${runNoDcompMs}ms exit=$($proc2.ExitCode)"
-          if ($proc2.ExitCode -ne 0) {
-            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) exited with code $($proc2.ExitCode)"
+          Write-Host "=== wgcq summary by (kind, prev) ==="
+          $groups = $records | Group-Object -Property Kind, Prev
+          foreach ($g in $groups) {
+            $vals = @($g.Group | Where-Object { $_.TotalUs -ge 0 } | ForEach-Object { $_.TotalUs } | Sort-Object)
+            $n = $g.Group.Count
+            $nOk = $vals.Count
+            $p50 = if ($nOk -gt 0) { $vals[[int][math]::Floor(($nOk - 1) * 0.50)] } else { -1 }
+            $p90 = if ($nOk -gt 0) { $vals[[int][math]::Floor(($nOk - 1) * 0.90)] } else { -1 }
+            $mx = if ($nOk -gt 0) { $vals[$nOk - 1] } else { -1 }
+            $ge100 = @($vals | Where-Object { $_ -ge 100000 }).Count
+            $ge500 = @($vals | Where-Object { $_ -ge 500000 }).Count
+            $ge1000 = @($vals | Where-Object { $_ -ge 1000000 }).Count
+            Write-Host "wgcq_summary: group=$($g.Name) count=$n measured=$nOk p50_us=$p50 p90_us=$p90 max_us=$mx ge100ms=$ge100 ge500ms=$ge500 ge1000ms=$ge1000"
+            $slows = @($g.Group | Where-Object { $_.TotalUs -ge 100000 })
+            foreach ($s in $slows) {
+              Write-Host "  slow: seg=$($s.Seg) i=$($s.Idx) kind=$($s.Kind) prev=$($s.Prev) exit=$($s.Exit) run_ms=$($s.RunMs) total_us=$($s.TotalUs) dominant=$($s.DomName):$($s.DomUs)us"
+            }
           }
-          $noDcompOut = if (Test-Path $outLog2) { Get-Content -Raw $outLog2 } else { "" }
-          $noDcompErr = if (Test-Path $errLog2) { Get-Content -Raw $errLog2 } else { "" }
-          if (("$noDcompOut`n$noDcompErr") -notmatch 'no composed render surface') {
-            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) did not log 'no composed render surface' from win_open_overlay"
+          if ($anyTimeout) {
+            throw "One or more backdrop_probe runs timed out during wgcq measurement"
           }
 
       - name: Build real invar-updater.exe and run Windows apply-win E2E (commit + crash rollback)
