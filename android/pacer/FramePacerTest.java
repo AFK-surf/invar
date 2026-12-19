@@ -859,6 +859,41 @@ public final class FramePacerTest {
                         + ", frames=" + ph.drawn.size());
     }
 
+    /** Deliver one requested frame on a chosen vsync, with the display period reported by the fixture. */
+    static FramePacer.Begun pacedBeat(Phone ph, long at, boolean external, float paced, boolean more) {
+        if (external) ph.pacer.wantFrame();
+        else ph.pacer.wantPacedFrame();
+        ph.pacer.vsyncCame(at, at + ph.pacer.framePeriod);
+        FramePacer.Taken taken = ph.pacer.takeRender();
+        FramePacer.Begun frame = ph.pacer.begin(taken.vsyncAt, at + ph.wake, taken.external);
+        ph.pacer.ended(more, false, frame.following, paced, frame.externalDemand);
+        return frame;
+    }
+
+    static void isolatedPacedUpdatesCase(boolean ltpo) {
+        Phone ph = new Phone(120, 3, true, 200_000);
+        ph.ltpo = ltpo;
+        boolean timing = true;
+        long at = 0;
+        for (int beat = 1; beat <= 40; beat++) {
+            at = beat * 100_000_000L;
+            // Alternate external frames 83.3 and 100 ms after the preceding spinner frame.
+            if (beat % 8 == 3) at += 2 * ph.period;
+            boolean external = beat % 4 == 0;
+            FramePacer.Begun frame = pacedBeat(ph, at, external, 12f, false);
+            if (external) timing &= frame.externalDemand && frame.following == ltpo;
+        }
+        check("isolated updates every 400 ms keep 12 Hz (LTPO=" + ltpo + ")",
+                timing && ph.rates.size() == 1 && ph.rate == 12f,
+                "setRate calls=" + ph.rates.size() + ", final Hz=" + ph.rate);
+
+        pacedBeat(ph, at + 100_000_000L, false, 12f, false);
+        int beforeExit = ph.rates.size();
+        pacedBeat(ph, at + 200_000_000L, true, 0f, false);
+        check("paced exit on isolated update goes straight to zero (LTPO=" + ltpo + ")",
+                ph.rates.size() == beforeExit + 1 && ph.rate == 0f, "rate=" + ph.rate);
+    }
+
     /** 3. External 120 Hz wantFrame burst during 20 Hz paced lifts on frame 1 (both blocking & mailbox models + negative controls). */
     static void pacedExternalBurstLiftsCase() {
         // (a) Blocking model (mailboxDrops=false): swapWaitMaxNs <= period (control pinned at 20 Hz exceeds period).
@@ -924,6 +959,30 @@ public final class FramePacerTest {
                 "firstExtRate=" + firstExternalRate[0] + ", blockWaitMs=" + (phBlock.swapWaitMaxNs / 1e6)
                         + " (ctrl=" + (ctrlBlock.swapWaitMaxNs / 1e6) + "), mailDrops=" + phMail.swapDrops
                         + " (ctrl=" + ctrlMail.swapDrops + ")");
+
+        for (boolean ltpo : new boolean[] {false, true}) {
+            Phone staggered = new Phone(120, 3, true, 200_000);
+            staggered.app = phBlock.app;
+            staggered.ltpo = ltpo;
+            staggered.mailboxDrops = true;
+            List<Float> externalRates = new ArrayList<>();
+            List<Long> externalVsyncs = new ArrayList<>();
+            staggered.onFrameEnded = (ext, rate) -> {
+                if (!ext) return;
+                externalRates.add(rate);
+                externalVsyncs.add(staggered.lastVsyncAt);
+                // The next request cannot be pending when the first frame votes.
+                if (externalRates.size() == 1) staggered.main(staggered.now + 1_000_000L, staggered.pacer::wantFrame);
+            };
+            staggered.main(100_000_000L, staggered.pacer::wantPacedFrame);
+            staggered.main(burstStart, staggered.pacer::wantFrame);
+            staggered.runUntil(burstStart + 120_000_000L);
+            long interval = externalVsyncs.size() == 2 ? externalVsyncs.get(1) - externalVsyncs.get(0) : 0;
+            check("unqueued external requests lift on the second adjacent frame (LTPO=" + ltpo + ")",
+                    interval == (ltpo ? 50_000_000L : staggered.period)
+                            && externalRates.get(0) == 20f && externalRates.get(1) == 120f,
+                    "rates=" + externalRates + ", intervalNs=" + interval);
+        }
     }
 
     /** 4. glSettling() lifts 20 Hz immediately before next paced frame, holds >1.5s without app frames, restores after. */
@@ -1352,45 +1411,41 @@ public final class FramePacerTest {
                 shows2[0] = ph2.pacer.vsyncAt()[1];
             });
         });
-        ph2.runUntil(v + 3 * ph2.period);
-        boolean ok2 = ph2.renderRequests == 1 && ph2.drawn.size() == 1 && shows2[0] == expectedShows && rateAtV[0] == 120f;
+        ph2.runUntil(v + ph2.period / 2);
+        boolean ok2 = ph2.renderRequests == 1 && ph2.drawn.size() == 1 && shows2[0] == expectedShows && rateAtV[0] == 20f;
+        ph2.main(v + 3 * ph2.period / 4, ph2.pacer::wantFrame);
+        ph2.runUntil(v + 2 * ph2.period);
+        ok2 &= ph2.drawn.size() == 2 && ph2.rate == 120f;
+
 
         check("wakeFrameNow + same-vsync vsyncCame in both orders renders once, preserves shows, keeps external",
                 ok1 && ok2,
                 "ok1=" + ok1 + " (drawn=" + ph1.drawn.size() + "), ok2=" + ok2 + " (drawn=" + ph2.drawn.size() + ", rate=" + rateAtV[0] + ")");
     }
 
-    /** 10. Astra #1: same-vsync external fireWake arriving AFTER begin() and BEFORE ended() lifts frame T and does NOT pollute T+1. */
+    /** A same-vsync wake arriving during the build belongs to that frame. */
     static void sameVsyncExternalAfterBeginBeforeEndedCase() {
-        Phone ph = new Phone(120, 3, true, 200_000);
-        final float[] frameRate = new float[2];
-        final int[] frameIdx = {0};
-        ph.app = new App() {
-            @Override public double work(int f, double now) { return 4.0; }
-            @Override public double gpu(int f, double now) { return 1.0; }
-            @Override public boolean more(int f, double now) { return false; }
-            @Override public float paced(int f, double now) { return 20f; }
-        };
-        ph.onFrameEnded = (ext, r) -> {
-            int idx = frameIdx[0]++;
-            if (idx < 2) frameRate[idx] = r;
-        };
-        long t1 = 12 * ph.period;
-        long shows1 = t1 + 2 * ph.period;
-        // Deliver paced frame at t1; while frame 0 is mid-build (after begin(), before ended()), deliver external fireWake at t1.
-        ph.main(t1 - ph.period / 2, ph.pacer::wantPacedFrame);
-        ph.main(t1 + 1_000_000L, () -> {
-            // Frame 0 already ran begin() at t1 + 200us and is mid-work (4ms); now external wake for same vsync t1 fires!
-            FramePacer.WakeReq extReq = ph.pacer.scheduleWake(t1 / 1e6, false);
-            if (extReq != null) ph.pacer.fireWake(extReq, t1, shows1);
-        });
-        ph.runUntil(t1 + 3 * ph.period);
-        int drawnAfterT1 = ph.drawn.size();
-        // Now deliver the next pure paced frame T+1 (~50ms later): it must NOT be polluted and must vote 20 Hz!
-        ph.runUntil(t1 + 10 * ph.period);
-        boolean ok = drawnAfterT1 == 1 && frameRate[0] == 120f && ph.drawn.size() >= 2 && frameRate[1] == 20f;
-        check("same-vsync external wake after begin() lifts frame T to 120 Hz and leaves next paced frame T+1 at 20 Hz",
-                ok, "drawnAtT1=" + drawnAfterT1 + ", rateT=" + frameRate[0] + ", rateT1=" + frameRate[1]);
+        for (boolean nextExternal : new boolean[] {false, true}) {
+            Phone ph = new Phone(120, 3, true, 200_000);
+            long t = 12 * ph.period;
+            ph.pacer.wantPacedFrame();
+            ph.pacer.vsyncCame(t, t + 2 * ph.period);
+            FramePacer.Taken taken = ph.pacer.takeRender();
+            FramePacer.Begun frame = ph.pacer.begin(taken.vsyncAt, t + ph.wake, taken.external);
+            FramePacer.WakeReq req = ph.pacer.scheduleWake(t / 1e6, false);
+            ph.pacer.fireWake(req, t, t + 2 * ph.period);
+            ph.pacer.ended(false, false, frame.following, 20f, frame.externalDemand);
+            float first = ph.rate;
+            FramePacer.Begun next = pacedBeat(ph, t + ph.period, nextExternal, 20f, false);
+            float second = ph.rate;
+            // An external third frame can pair only with an external second frame.
+            pacedBeat(ph, t + 2 * ph.period, true, 20f, false);
+            float expected = nextExternal ? 120f : 20f;
+            check("same-vsync wake during build counts on T (external T+1=" + nextExternal + ")",
+                    !frame.externalDemand && first == 20f && next.externalDemand == nextExternal
+                            && second == expected && ph.rate == expected,
+                    "rates=" + first + "/" + second + "/" + ph.rate);
+        }
     }
 
     /** 11. Astra #2: concurrent scheduleWake(T, false) vs fireWake(p1, T, shows) never leaves a duplicate token after external delivery. */
@@ -1629,7 +1684,7 @@ public final class FramePacerTest {
                         + ", drawn=" + ph3.drawn.size() + ", inset=" + seenInset3[0] + ")");
     }
 
-    /** 15. Astra #1: wantFrame() between takeRender() and begin() is NOT stolen by T; T keeps 120 Hz because appWanted is already set, and T+1 receives external=true and stays 120 Hz. */
+    /** A request arriving after takeRender boosts the pending work and belongs to the next frame. */
     static void wantFrameBetweenTakeAndBeginPreservesExternalCase() {
         Phone ph = new Phone(120, 3, true, 200_000);
         long t1 = 12 * ph.period;
@@ -1644,7 +1699,7 @@ public final class FramePacerTest {
         ph.pacer.ended(false, false, b1.following, 20f, b1.externalDemand);
         float rateT = ph.rate;
 
-        // Frame T+1 runs on the next vsync (even with paced=20f): it must receive external==true and lift to 120 Hz!
+        // Frame T+1 runs on the next vsync (even with paced=20f): it must receive the isolated external demand.
         ph.pacer.vsyncCame(t2, t2 + 2 * ph.period);
         FramePacer.Taken tk2 = ph.pacer.takeRender();
         FramePacer.Begun b2 = ph.pacer.begin(tk2.vsyncAt, t2 + 200_000L, tk2.external);
@@ -1652,8 +1707,8 @@ public final class FramePacerTest {
         float rateT1 = ph.rate;
 
         boolean ok = !tk1.external && !b1.externalDemand && rateT == 120f
-                && tk2.external && b2.externalDemand && rateT1 == 120f;
-        check("wantFrame() between takeRender() and begin() is not stolen by T (T+1 keeps external and stays 120 Hz)",
+                && tk2.external && b2.externalDemand && rateT1 == 20f;
+        check("wantFrame() between takeRender() and begin() is not stolen by T (T+1 keeps external and returns to 20 Hz)",
                 ok, "tk1.ext=" + tk1.external + ", rateT=" + rateT + ", tk2.ext=" + tk2.external + ", rateT1=" + rateT1);
     }
 
@@ -3108,6 +3163,8 @@ public final class FramePacerTest {
         idleExternalFramesSayNoRateCase();
         paced20FixedScreenCase();
         paced20LtpoScreenCase();
+        isolatedPacedUpdatesCase(false);
+        isolatedPacedUpdatesCase(true);
         pacedExternalBurstLiftsCase();
         pacedNonPacedActiveLiftsCase();
         motionRateReleasesWithNativeViewAnimatingCase();

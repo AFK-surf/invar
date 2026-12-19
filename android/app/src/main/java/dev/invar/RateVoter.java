@@ -49,6 +49,8 @@ final class RateVoter {
     private boolean rateStale;
     /** Whether the current rate vote is a low-rate paced vote (drawing thread). */
     private boolean pacedSaid;
+    /** Whether the preceding drawn frame carried external demand (drawing thread). */
+    private boolean prevExternal;
     /** Whether a low-rate paced vote was exited before the next frame handed over (drawing thread). */
     private boolean pacedExitPending;
     /** Whether a vsync callback is watching for the typing burst to lapse (drawing thread): typingChanged once it does. */
@@ -86,10 +88,15 @@ final class RateVoter {
     /** Applies the frame's display-rate vote and returns whether a low-rate paced vote is active. */
     boolean applyRate(boolean more, boolean later, boolean following, float paced, boolean externalDemand) {
         boolean ext = externalDemand || probe.consumeExternalForLastVsync();
+        // On a slow display even a single background update can follow a spinner frame by one vsync.
+        // Keep the paced vote (or release it when pacing ends) until two adjacent external frames
+        // show sustained demand. Input, pending work and non-paced motion still lift immediately.
+        boolean extBurst = ext && prevExternal && following;
+        prevExternal = ext;
         boolean touching = probe.isTouching();
         float topRate = probe.topRate();
         drawn++;
-        if (paced > 0 && !more && !later && !touching && !probe.typing() && !ext
+        if (paced > 0 && !more && !later && !touching && !probe.typing() && !extBurst
                 && !probe.hasAppWanted() && !nonPacedActive()) {
             moved = drawn;
             if (sayRate(paced)) {
@@ -102,7 +109,7 @@ final class RateVoter {
         } else {
             boolean wasPaced = pacedSaid;
             if (wasPaced && paced == 0 && !more && !later && !touching && !probe.typing()
-                    && !ext && !nonPacedActive() && !probe.hasAppWanted()) {
+                    && !extBurst && !nonPacedActive() && !probe.hasAppWanted()) {
                 // Pure paced animation ended naturally (even with following==true on 50ms LTPO): drop directly to 0.
                 if (!sayRate(false)) retryRelease(drawn, surfaceGen, 0);
             } else if (more || later || following || probe.typing() || touching) {
@@ -215,6 +222,7 @@ final class RateVoter {
     /** Resets surface-bound rate state when the Surface is destroyed (drawing thread). */
     void surfaceReset() {
         surfaceGen++;
+        prevExternal = false;
         rateSaid = 0;
         rateStale = false;
         pacedSaid = false;
