@@ -227,25 +227,25 @@ test "p0-1a: offscreen standalone Tree::new inside 1000px narrow-enabled main wi
     fn(root : view::View) {
       let _ = root.box(fn(b : view::View) {
         let _ = b
-          .fill()
-          .ground(
-            view::Live::By(fn() {
-              offscreen_bind_runs.v = offscreen_bind_runs.v + 1
-              if tree_narrow() {
-                offscreen_last_label.v = "narrow"
-                rgba(220, 40, 40, 255)
-              } else {
-                offscreen_last_label.v = "wide"
-                rgba(40, 120, 220, 255)
-              }
-            }),
-          )
-          .words(
-            view::Live::By(fn() {
-              if tree_narrow() { "off-narrow" } else { "off-wide" }
-            }),
-            look=view::words_plain,
-          )
+        .fill()
+        .ground(
+          view::Live::By(fn() {
+            offscreen_bind_runs.v = offscreen_bind_runs.v + 1
+            if tree_narrow() {
+              offscreen_last_label.v = "narrow"
+              rgba(220, 40, 40, 255)
+            } else {
+              offscreen_last_label.v = "wide"
+              rgba(40, 120, 220, 255)
+            }
+          }),
+        )
+        .words(
+          view::Live::By(fn() {
+            if tree_narrow() { "off-narrow" } else { "off-wide" }
+          }),
+          look=view::words_plain,
+        )
       })
     },
     measure=host_words_measure,
@@ -1023,7 +1023,6 @@ test "secondary app replacement resets primary narrow policy" {
   t.dispose()
 }
 
-
 /// Open a secondary window and materialize its lazy tree immediately via first `in_window` entry,
 /// returning `0` if the factory/builder cancelled the window (replaced the app or closed itself).
 fn open_and_mount_window(what : String) -> Int {
@@ -1123,7 +1122,6 @@ fn check_policy_reset_reentry(width : Double) -> Unit {
 test "policy resetting breakpoint can install replacement app" { check_policy_reset_reentry(800.0) }
 test "policy resetting enabled flag can install replacement app" { check_policy_reset_reentry(400.0) }
 
-
 test "main builder replacement keeps inner tree and disposes outer" {
   let t = Tester::tree(fn(_ : view::View) { () })
   let dropped = signals::ref_new(0)
@@ -1201,7 +1199,6 @@ test "secondary builder app replacement never publishes stale tree" {
 
 test "window zoom notification during host reset owns application" { check_host_reset_reentry(2) }
 
-
 fn verify_window_open_cancellation(phase : Int) -> Unit {
   let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   let allocated = signals::ref_new(0)
@@ -1268,7 +1265,6 @@ test "superseded host allocation leaves no listing or factory calls" {
     "return=" + ret.to_string() + " listed=" + listed.to_string() + " host closes=" + closes.to_string() + " factory calls=" + factory_calls.v.to_string())
   t.dispose()
 }
-
 
 fn check_reopen_during_open(reuse : Bool, check_value~ : Bool = false) -> Unit {
   let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
@@ -1340,7 +1336,6 @@ test "cancelled builder releases native handle once" {
 
 test "immediate slot reuse gets fresh per-window value" { check_reopen_during_open(true, check_value=true) }
 test "distinct slot gets fresh per-window value" { check_reopen_during_open(false, check_value=true) }
-
 
 fn setup_recycled_window_host(_t : Tester) -> () -> Unit {
   let h = hostapi::host()
@@ -1446,7 +1441,6 @@ fn check_fresh_room_for_instance(reuse : Bool) -> Unit {
 test "fresh callback for reused instance sees new room" { check_fresh_room_for_instance(true) }
 test "fresh callback for distinct instance sees new room" { check_fresh_room_for_instance(false) }
 
-
 fn setup_recycled_close_host() -> () -> Unit {
   let h = hostapi::host()
   let open = h.window_open_id
@@ -1513,7 +1507,6 @@ test "stale owner outside disposal preserves successor" {
   undo()
   t.dispose()
 }
-
 
 test "close from inside secondary window disposes with kept state without running fresh" {
   let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
@@ -1643,7 +1636,6 @@ test "reset secondary teardown reads its cached host state" {
   t.dispose()
 }
 
-
 test "detached secondary effect stays detached after calling in_window(0)" {
   let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
   set_window_tree(fn(_ : Int, _ : String) -> (view::View) -> Unit { fn(_ : view::View) { () } })
@@ -1684,7 +1676,6 @@ test "detached secondary effect stays detached after calling in_window(0)" {
   window_close_here(w)
   t.dispose()
 }
-
 
 fn check_teardown_nested_in_window(which : Int) -> Unit {
   let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
@@ -1740,7 +1731,6 @@ fn check_teardown_nested_in_window(which : Int) -> Unit {
 test "detached source take and restore use cached host during teardown" { check_teardown_nested_in_window(0) }
 test "explicit main write survives old root teardown" { check_teardown_nested_in_window(1) }
 test "explicit current window inside old cleanup preserves cached host" { check_teardown_nested_in_window(2) }
-
 
 fn check_reset_preserves_owners(replace : Bool) -> Unit {
   let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
@@ -1807,7 +1797,6 @@ fn check_disposing_instance_roundtrip(via_main : Bool) -> Unit {
 
 test "direct reentry into disposing instance preserves cached state" { check_disposing_instance_roundtrip(false) }
 test "reentry into disposing instance from explicit main preserves cached state" { check_disposing_instance_roundtrip(true) }
-
 
 fn check_primary_and_secondary_disposal(from_secondary : Bool) -> Unit {
   let draft = signals::ref_new("primary")
@@ -1892,7 +1881,6 @@ test "cancelled secondary builder cleanup preserves new main" {
   t.dispose()
 }
 
-
 test "uninterrupted main restore preserves primary cleanup write" {
   let draft = signals::ref_new("old main")
   window_kept_sref(draft, fn() { "secondary" })
@@ -1950,7 +1938,6 @@ fn check_active_secondary_disposal_width(from_main_effect : Bool) -> Unit {
 test "active secondary disposes with own width" { check_active_secondary_disposal_width(false) }
 test "active secondary disposes with own width under main effect" { check_active_secondary_disposal_width(true) }
 
-
 test "window_lifecycle_guard_error blocks lifecycle mutations during primary, close, and reset teardowns" {
   let check_guarded = fn(phase : String) {
     debug_assert(window_lifecycle_guard_error("set_view_app").is_some(), phase + ": set_view_app must be guarded")
@@ -1997,7 +1984,6 @@ test "window_lifecycle_guard_error blocks lifecycle mutations during primary, cl
   debug_assert(primary_checked.v && close_checked.v && reset_checked.v, "all three teardown paths checked")
   t.dispose()
 }
-
 
 fn check_superseded_builder_retains_state(secondary : Bool) -> Unit {
   let t = Tester::tree(fn(_ : view::View) { () }, windows_beside=true)
@@ -2457,8 +2443,17 @@ test "ui_ctx_slots_rev invalidates cache across in_window exit and in_tree_windo
   })
   debug_assert(ui_ctx_enter_cache.v is None, "window_put_in exit must clear ui_ctx_enter_cache")
   match c_tree_panel.v {
-    Some(ct) => debug_assert(ct.get() == 420.0, "in_tree_window computed captures panel size")
+    Some(ct) => {
+      debug_assert(ct.get() == 420.0, "in_tree_window computed captures panel size")
+      ct.dispose()
+    }
     None => panic("missing in_tree_window computed")
+  }
+  c_main_before.dispose()
+  c_main_after.dispose()
+  match c_panel.v {
+    Some(cp) => cp.dispose()
+    None => ()
   }
   t.dispose()
 }

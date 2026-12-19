@@ -209,3 +209,45 @@ test "signals leak: secondary window open, draw, close and reset leave zero leak
     "after Tester::dispose with open secondary window: live_node_count=\{after_nodes} (expected 0)",
   )
 }
+
+test "signals leak: closing a secondary window with a painted reveal snapshot leaves zero leaked watches" {
+  let dark = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) { b.width(200.0).height(120.0).ground(0xAA5533FFL) })
+    },
+    w=200.0,
+    h=120.0,
+    platform=0,
+    time=0.0,
+    windows_beside=true,
+  )
+  let _ = rr_snap_log()
+  set_window_tree(fn(_wid : Int, _what : String) -> (view::View) -> Unit {
+    fn(root : view::View) {
+      let _ = root.box(fn(b : view::View) {
+        b.width(200.0).height(120.0).ground(fn() { if dark.get() { 0x101010FFL } else { 0x22AA44FFL } })
+      })
+    }
+  })
+  let wid = window_open_here("reveal-sec")
+  debug_assert(wid > 0, "secondary window opened")
+  t.frame_at(0.0)
+  t.frame_at(16.0)
+  in_window(wid, fn() {
+    reveal_from(10.0, 10.0, dark=fn() { dark.get() })
+    dark.set(true)
+    test_stepped()
+  })
+  t.frame_at(32.0)
+  window_close_here(wid)
+  t.dispose()
+  debug_assert(
+    signals::live_link_count() == 0,
+    "after secondary reveal close: live_link_count=\{signals::live_link_count()} (expected 0)",
+  )
+  debug_assert(
+    signals::live_node_count() == 0,
+    "after secondary reveal close: live_node_count=\{signals::live_node_count()} (expected 0)",
+  )
+}

@@ -80,6 +80,15 @@ fn reveal_new() -> Reveal {
 
 ///|
 fn reveal_reset(reveal : Reveal) -> Unit {
+  // Release any live snapshot directly before reveal_drop so teardown never retires it or wakes frame_watch_of().
+  match reveal.snap {
+    Some(s) => {
+      reveal.snap = Option::None
+      reveal.snap_painted_serial = -1
+      s.release()
+    }
+    Option::None => ()
+  }
   reveal_drop(reveal)
   // (the run or its window is over: no frame presented will draw the pictures let go before, none left behind)
   for entry in reveal.retired_snaps {

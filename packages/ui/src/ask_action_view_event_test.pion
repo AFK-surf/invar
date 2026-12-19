@@ -3,12 +3,6 @@ import "view"
 test "ask_action after_frame ordering matches tap and key activation" {
   let count = signals::signal(0)
   let log : Array[String] = []
-  let eff = signals::effect(fn() {
-    let c = count.get()
-    if c > 0 {
-      log.push("effect:\{c}")
-    }
-  })
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(b) {
       b
@@ -25,6 +19,12 @@ test "ask_action after_frame ordering matches tap and key activation" {
       })
       |> ignore
     }) |> ignore
+  })
+  let eff = signals::effect(fn() {
+    let c = count.get()
+    if c > 0 {
+      log.push("effect:\{c}")
+    }
   })
   t.frame()
 
@@ -144,12 +144,6 @@ test "go_back calling ask_action inside takes_back defers after_frame past effec
   let count = signals::signal(0)
   let log : Array[String] = []
   let target_id = signals::ref_new(0)
-  let eff = signals::effect(fn() {
-    let c = count.get()
-    if c > 0 {
-      log.push("effect:\{c}")
-    }
-  })
   let t = Tester::tree(fn(root : view::View) {
     root.takes_back(fn() {
       log.push("back:start")
@@ -173,6 +167,12 @@ test "go_back calling ask_action inside takes_back defers after_frame past effec
       |> ignore
     }) |> ignore
   })
+  let eff = signals::effect(fn() {
+    let c = count.get()
+    if c > 0 {
+      log.push("effect:\{c}")
+    }
+  })
   t.frame()
   target_id.v = t.get(view::Role::Button, label="Target").id
 
@@ -194,12 +194,6 @@ test "agent_act SetValue writer calling ask_action defers after_frame past effec
   let count = signals::signal(0)
   let log : Array[String] = []
   let target_id = signals::ref_new(0)
-  let eff = signals::effect(fn() {
-    let c = count.get()
-    if c > 0 {
-      log.push("effect:\{c}")
-    }
-  })
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(b) {
       b
@@ -230,6 +224,12 @@ test "agent_act SetValue writer calling ask_action defers after_frame past effec
       })
     }) |> ignore
   })
+  let eff = signals::effect(fn() {
+    let c = count.get()
+    if c > 0 {
+      log.push("effect:\{c}")
+    }
+  })
   t.frame()
   target_id.v = t.get(view::Role::Button, label="Target").id
 
@@ -254,12 +254,6 @@ test "agent_act SetValue writer calling ask_action defers after_frame past effec
 test "agent_act Press and Increment defer after_frame past effect" {
   let count = signals::signal(0)
   let log : Array[String] = []
-  let eff = signals::effect(fn() {
-    let c = count.get()
-    if c != 0 {
-      log.push("effect:\{c}")
-    }
-  })
   let t = Tester::tree(fn(root : view::View) {
     root.box(fn(b) {
       b
@@ -297,6 +291,12 @@ test "agent_act Press and Increment defer after_frame past effect" {
       })
       |> ignore
     }) |> ignore
+  })
+  let eff = signals::effect(fn() {
+    let c = count.get()
+    if c != 0 {
+      log.push("effect:\{c}")
+    }
   })
   t.frame()
   let tree = match view_tree() {

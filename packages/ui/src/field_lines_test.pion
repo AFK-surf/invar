@@ -116,6 +116,12 @@ test "field_lines 02: soft-wrap caret_lines, upstream wrap boundary, and first_l
 
 test "field_lines 03: kept, put, put_kept restore selection, upstream, undo/redo, batch reactivity, and CJK anchor clamp" {
   let f = Field::new()
+  let t = Tester::tree(fn(root : view::View) {
+    let _ = root.box(fn(b : view::View) {
+      b.width(view::Live::Is(Some(140.0)))
+      let _ = field(b, f, max_lines=4, font_size=15.0, line=22.0, label="Composer")
+    })
+  })
   let effect_runs = signals::ref_new(0)
   let seen_text = signals::ref_new("")
   let dispose_eff = signals::effect(fn() {
@@ -123,13 +129,6 @@ test "field_lines 03: kept, put, put_kept restore selection, upstream, undo/redo
     seen_text.v = f.text()
   })
   field_lines_assert(effect_runs.v == 1 && seen_text.v == "", "initial effect")
-
-  let t = Tester::tree(fn(root : view::View) {
-    let _ = root.box(fn(b : view::View) {
-      b.width(view::Live::Is(Some(140.0)))
-      let _ = field(b, f, max_lines=4, font_size=15.0, line=22.0, label="Composer")
-    })
-  })
   f.focus()
   t.frame(ms=16.0)
 

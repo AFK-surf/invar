@@ -221,6 +221,8 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   text_cache.metrics.clear()
   if !keep_glyph_atlas {
     glyphs_forget()
+    text_cache.atlas = Option::None
+    text_cache.colour_atlas = Option::None
   }
   measuring_origin_x.v = 0.0
   measuring_origin_known.v = false
