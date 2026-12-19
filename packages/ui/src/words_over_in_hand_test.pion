@@ -1,0 +1,189 @@
+// Tests for `View::in_hand` + `words_over.pion` anti-abuse dual gate:
+// 1. Transparent `in_hand` drag overlay passing over underlying text while pointer is down -> 0 violations.
+// 2. After pointer release (`!c.down`), even if `in_hand(Live::Is(true))` remains set during settle motion -> violation.
+// 3. Two text nodes overlapping inside the same `in_hand` overlay while pointer is down -> violation.
+// 4. Two underlying non-`in_hand` rows overlapping during drag while pointer is down -> violation.
+
+import "signals"
+import "view"
+
+fn woih_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("words_over_in_hand_test: " + msg, loc="words_over_in_hand_test.pion")
+  }
+}
+
+test "words_over in_hand: transparent overlay dragged while pointer down passes" {
+  if test_at_a_rate() {
+    return
+  }
+  let dragging = signals::signal(false)
+  let drag_y = signals::signal(0.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(300.0).height(200.0)
+        // Underlying stationary rows (not yielding)
+        stage.box(fn(r0 : view::View) {
+          r0.width(300.0).height(40.0).words("RowZero RowZero RowZero RowZero")
+        })
+        stage.box(fn(r1 : view::View) {
+          r1.width(300.0).height(40.0).words("RowOne RowOne RowOne RowOne")
+        })
+        // Transparent floating drag overlay (no opaque background), marked in_hand while dragging
+        stage.box(fn(ov : view::View) {
+          ov
+          .over(true)
+          .in_hand(view::Live::By(fn() { dragging.get() }))
+          .offset(view::Live::By(fn() { (0.0, drag_y.get()) }))
+          .width(300.0)
+          .height(40.0)
+          ov.box(fn(lbl : view::View) {
+            lbl.width(300.0).height(40.0).words("DraggedItem DraggedItem DraggedItem")
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=200.0,
+    words_over_held=false,
+  )
+  t.draw()
+  // Start drag: pointer down and moving over underlying rows
+  dragging.set(true)
+  t.press_at(40.0, 20.0)
+  woih_check(pointer_or_touch_down(g()), "pointer must be down after press_at")
+  // Simulate active motion across RowZero (y=0) and RowOne (y=40)
+  for step in 1..=4 {
+    drag_y.set(step.to_double() * 10.0)
+    t.move_to(40.0, 20.0 + step.to_double() * 10.0)
+    t.frame_at(step.to_double() * 16.0)
+    g().motion_left = true
+    let said = t.hold_words_over_said()
+    let said_str = said.unwrap_or("")
+    woih_check(said is None, "in_hand drag step \{step} must not trigger words_over: \{said_str}")
+    woih_check(t.words_over_now().is_empty(), "words_over_now must be empty while dragging in_hand at step \{step}")
+  }
+  t.release(40.0, 60.0)
+  woih_check(!pointer_or_touch_down(g()), "pointer must be up after release")
+  t.dispose()
+}
+
+test "words_over in_hand: settle animation after release fails even if in_hand stays true" {
+  if test_at_a_rate() {
+    return
+  }
+  let settle_y = signals::signal(80.0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(300.0).height(200.0)
+        stage.box(fn(r0 : view::View) {
+          r0.width(300.0).height(40.0).words("UnderRow UnderRow UnderRow UnderRow")
+        })
+        // Overlay keeps in_hand(Live::Is(true)) even after pointer release
+        stage.box(fn(ov : view::View) {
+          ov
+          .over(true)
+          .in_hand(view::Live::Is(true))
+          .offset(view::Live::By(fn() { (0.0, settle_y.get()) }))
+          .width(300.0)
+          .height(40.0)
+          ov.box(fn(lbl : view::View) {
+            lbl.width(300.0).height(40.0).words("SettlingCard SettlingCard SettlingCard")
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=200.0,
+    words_over_held=false,
+  )
+  t.draw()
+  // Press then release so pointer is NOT down
+  t.press_at(40.0, 90.0)
+  t.release(40.0, 90.0)
+  woih_check(!pointer_or_touch_down(g()), "pointer must be up after release")
+
+  // Drop-settle animation moves overlay across UnderRow (y=0) while motion_left is true
+  settle_y.set(0.0)
+  t.frame_at(16.0)
+  g().motion_left = true
+  let said = t.hold_words_over_said()
+  woih_check(said is Some(_), "release settle overlap must fail words_over even when in_hand is true")
+  woih_check(!t.words_over_now().is_empty(), "words_over_now must report overlap after release")
+  t.dispose()
+}
+
+test "words_over in_hand: two text nodes inside the same in_hand overlay overlapping fails" {
+  if test_at_a_rate() {
+    return
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(300.0).height(200.0)
+        stage.box(fn(ov : view::View) {
+          ov.over(true).in_hand(view::Live::Is(true)).width(300.0).height(40.0)
+          ov.box(fn(a : view::View) {
+            a.over(true).width(300.0).height(40.0).words("InnerAlpha InnerAlpha InnerAlpha")
+          })
+          ov.box(fn(b : view::View) {
+            b.over(true).width(300.0).height(40.0).words("InnerBeta InnerBeta InnerBeta")
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=200.0,
+    words_over_held=false,
+  )
+  t.draw()
+  t.press_at(40.0, 20.0)
+  woih_check(pointer_or_touch_down(g()), "pointer must be down")
+  t.frame_at(16.0)
+  g().motion_left = true
+  let said = t.hold_words_over_said()
+  woih_check(said is Some(_), "overlapping text inside the same in_hand overlay must fail words_over")
+  t.release(40.0, 20.0)
+  t.dispose()
+}
+
+test "words_over in_hand: two underlying non-in_hand rows overlapping during drag fails" {
+  if test_at_a_rate() {
+    return
+  }
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(300.0).height(200.0)
+        // Two non-in_hand rows colliding with each other
+        stage.box(fn(r0 : view::View) {
+          r0.over(true).width(300.0).height(40.0).words("BaseOne BaseOne BaseOne BaseOne")
+        })
+        stage.box(fn(r1 : view::View) {
+          r1.over(true).width(300.0).height(40.0).words("BaseTwo BaseTwo BaseTwo BaseTwo")
+        })
+        // Separate in_hand overlay elsewhere (not overlapping them)
+        stage.box(fn(ov : view::View) {
+          ov.over(true).in_hand(view::Live::Is(true)).offset((0.0, 120.0)).width(300.0).height(40.0)
+          ov.box(fn(lbl : view::View) {
+            lbl.width(300.0).height(40.0).words("Floating Floating Floating")
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=200.0,
+    words_over_held=false,
+  )
+  t.draw()
+  t.press_at(40.0, 130.0)
+  woih_check(pointer_or_touch_down(g()), "pointer must be down")
+  t.frame_at(16.0)
+  g().motion_left = true
+  let said = t.hold_words_over_said()
+  woih_check(said is Some(_), "overlapping underlying non-in_hand rows during drag must fail words_over")
+  t.release(40.0, 130.0)
+  t.dispose()
+}

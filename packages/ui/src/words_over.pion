@@ -388,6 +388,22 @@ fn Ctx::words_over_tree_of(self : Ctx, by : InstBy) -> Option[view::NodeId] {
 }
 
 ///|
+/// Whether `over` is a pointer-dragged `View::in_hand` overlay passing over non-`in_hand` words `under` while the
+/// pointer or touch is actively held down (`pointer_or_touch_down(self)`): strictly one-sided
+/// (`in_hand(over) && !in_hand(under)`), so text overlapping inside the same `in_hand` overlay, between two underlying
+/// non-`in_hand` nodes, or after pointer release/cancel (`!pointer_or_touch_down(self)`, e.g. drop-settle animation) is
+/// never exempted.
+fn Ctx::words_over_in_hand_ok(self : Ctx, under : InstBy, over : InstBy) -> Bool {
+  if !pointer_or_touch_down(self) {
+    return false
+  }
+  match (view_app.v, self.words_over_tree_of(under), self.words_over_tree_of(over)) {
+    (Some(tree), Some(under_id), Some(over_id)) => tree.in_hand(over_id) && !tree.in_hand(under_id)
+    _ => false
+  }
+}
+
+///|
 /// Whether `over` belongs to a leaving layer above `under`: not a change within a layer, an entrance, or a page move.
 fn Ctx::words_over_leaving_layer(self : Ctx, under : InstBy, over : InstBy) -> Bool {
   match (view_app.v, self.words_over_tree_of(over)) {
@@ -960,6 +976,9 @@ fn Ctx::words_over_details(
           }
           let under = who.get(os[p]).unwrap_or(Nobody)
           let over = who.get(os[q]).unwrap_or(Nobody)
+          if self.words_over_in_hand_ok(under, over) {
+            continue
+          }
           let mut fade = if skip_opaque_layer_fade {
             self.words_over_opaque_layer_fade(under, over, ks[p], ks[q], px, py, layers)
           } else {

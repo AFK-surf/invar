@@ -839,6 +839,7 @@ pub struct Tree {
   alone_laid : Array[(Int, Int)]
   alone_asks : collections::OrderedMap[Int, () -> Bool]
   rows_named : collections::OrderedMap[Int, (NodeId, () -> Int, () -> Int)]
+  in_hand_nodes : collections::OrderedSet[Int]
   rows_order_by_number : collections::OrderedMap[Int, (Int, (Int) -> Option[Int])]
   carried : collections::OrderedMap[Int, (Int, () -> Double)]
   words_edges : collections::OrderedMap[Int, (Int, (Double, Int64))]
@@ -1548,6 +1549,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     alone_laid: [],
     alone_asks: collections::ordered_map_new(),
     rows_named: collections::ordered_map_new(),
+    in_hand_nodes: collections::ordered_set_new(),
     rows_order_by_number: collections::ordered_map_new(),
     carried: collections::ordered_map_new(),
     words_edges: collections::ordered_map_new(),
@@ -3063,6 +3065,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.shakes_said.clear()
   self.alone_asks.clear()
   self.rows_named.clear()
+  self.in_hand_nodes.clear()
   self.rows_order_by_number.clear()
   self.carried.clear()
   // (what its lists, their rows' ways and their flights said, each a View or a closure of the tree's: let go of, each
@@ -4890,6 +4893,7 @@ enum Prop {
   LineBeforeInset // View::line_before_inset
   MarginAuto // View::margin_auto
   Saturation // View::saturation
+  InHand // View::in_hand
 }
 
 ///|
@@ -5037,6 +5041,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .WordsDir => "WordsDir"
       .BoxDir => "BoxDir"
       .Saturation => "Saturation" // View::saturation
+      .InHand => "InHand" // View::in_hand
     })
   }
   show_run()
@@ -5247,6 +5252,7 @@ fn Prop::ord(self : Prop) -> Int {
     .WordsTrim => 133 // View::words_trim
     .WordsOpticalInk => 134 // View::words_optical_ink
     .Saturation => 135 // View::saturation
+    .InHand => 136 // View::in_hand
   }
 }
 
@@ -6932,6 +6938,49 @@ pub fn View::scrim_under(self : View) -> View {
 /// Whether node `id`'s ground is a modal layer's scrim (View::scrim_under).
 pub fn Tree::scrim_of(self : Tree, id : NodeId) -> Bool {
   self.alive_id(id) && self.nodes[id.at].interact.input.bit(input_scrim)
+}
+
+///|
+/// Marks this node (and its live subtree) as currently held in the user's hand during a pointer drag (e.g. a
+/// transparent floating drag overlay following the pointer 1:1). Stored in `Tree::in_hand_nodes` (zero bytes added to
+/// `Node`/`Bound`/`NodeLife`) and cleared automatically when set to `false` or when the node is disposed.
+pub fn View::in_hand(self : View, into on : Live[Bool], loc~ : String = "") -> View {
+  self.bind(loc=loc, .InHand, on, .Paint, fn(tree, at, v) {
+    if v {
+      tree.in_hand_nodes.insert(at)
+    } else if !tree.in_hand_nodes.is_empty() {
+      tree.in_hand_nodes.remove(at)
+    }
+  })
+  self
+}
+
+///|
+/// Whether node `id` or any live ancestor on its chain is currently marked `View::in_hand`.
+/// O(1) when no node in the tree is marked in hand.
+pub fn Tree::in_hand(self : Tree, id : NodeId) -> Bool {
+  if self.in_hand_nodes.is_empty() {
+    return false
+  }
+  if id.at < 0 || id.at >= self.nodes.length() {
+    return false
+  }
+  let n = self.nodes[id.at]
+  if !n.is_live() || n.gen() != id.gen {
+    return false
+  }
+  let mut cur = id.at
+  while cur >= 0 {
+    let m = self.nodes[cur]
+    if !m.is_live() || m.out() {
+      return false
+    }
+    if self.in_hand_nodes.contains(cur) {
+      return true
+    }
+    cur = m.parent()
+  }
+  false
 }
 
 ///|
@@ -13713,6 +13762,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   }
   n.set_parent(-1)
   // drop per-slot order revision / parked-slot / portal context-origin / parent-rev entries for disposed nodes.
+  if !self.in_hand_nodes.is_empty() { self.in_hand_nodes.remove(at) }
   if !self.parked_slots.is_empty() { self.parked_slots.remove(at) }
   self.drop_context_origin_at(at)
   if !self.parent_revs.is_empty() { self.parent_revs.remove(at) }
@@ -13899,6 +13949,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
     n.set_input_bit(input_behind, false)
   }
   // clear quiet_cycles, portal context-origin, & parent-rev side-table entries on retire_parked_at
+  if !self.in_hand_nodes.is_empty() { self.in_hand_nodes.remove(at) }
   self.quiet_cycles_clear_node(at)
   self.drop_context_origin_at(at)
   self.parent_revs.remove(at)
