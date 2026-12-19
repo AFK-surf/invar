@@ -5089,6 +5089,62 @@ static void test_gpu3d_set_api_and_slot_invalidation(void) {
   }
 }
 
+static void test_low_power_effective_max_hz(CAMetalLayer *layer) {
+  int f0 = failed;
+  // 1. Boundary matrix for mb_apple_effective_max_hz: {0, -1, 48, 60, 120, 144} x {low_power=0, 1}.
+  CHECK(mb_apple_effective_max_hz(-1, 0) == 0);
+  CHECK(mb_apple_effective_max_hz(-1, 1) == 0);
+  CHECK(mb_apple_effective_max_hz(0, 0) == 0);
+  CHECK(mb_apple_effective_max_hz(0, 1) == 0);
+  CHECK(mb_apple_effective_max_hz(48, 0) == 48);
+  CHECK(mb_apple_effective_max_hz(48, 1) == 48);
+  CHECK(mb_apple_effective_max_hz(60, 0) == 60);
+  CHECK(mb_apple_effective_max_hz(60, 1) == 60);
+  CHECK(mb_apple_effective_max_hz(120, 0) == 120);
+  CHECK(mb_apple_effective_max_hz(120, 1) == 60);
+  CHECK(mb_apple_effective_max_hz(144, 0) == 144);
+  CHECK(mb_apple_effective_max_hz(144, 1) == 60);
+
+  // 2. apple_render skips presentedHandler / mb_ps_submit when ProMotion is clamped to 60 Hz in Low Power Mode.
+  mb_render_use(0);
+  mb_render_set_size(400, 300, 1);
+  layer.drawableSize = CGSizeMake(400, 300);
+  present_drain();
+  int sub0 = atomic_load(&ps_test_submitted);
+  double eff_hz = (double)mb_apple_effective_max_hz(120, 1);
+  CHECK(eff_hz == 60.0);
+  Scene s = {.W = 400, .H = 300};
+  plain_frame(&s, 24);
+  mb_render_frame_motion(0, 1.0 / 60.0, eff_hz, 1, 0, 0);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  present_drain();
+  CHECK(atomic_load(&ps_test_submitted) == sub0);
+  free(s.d);
+
+  // 3. MBPresentTracker with top_hz=60 and 16.67ms frames reports missed_beats == 0 and active_low_hz == 0.
+  const int64_t MS = 1000000LL;
+  const int64_t P60 = 16666667LL;
+  MBPresentTracker t = {0};
+  int64_t base = 1000 * MS;
+  for (int i = 0; i < 3; i++) {
+    int64_t start = base + i * P60;
+    int64_t end = start + 2 * MS;
+    int64_t shows = start + P60;
+    mb_ps_submit(&t, i + 1, start, end, 2 * MS, shows, P60, (float)eff_hz, 1, 0, 0, 1, 1, i > 0, 0, end);
+    mb_ps_settle(&t, mb_ps_slot(&t, 0), shows);
+    mb_ps_retire(&t, 0);
+  }
+  CHECK(t.present_frames == 3);
+  CHECK(t.present_missed == 0);
+  CHECK(t.present_jank == 0);
+  CHECK(t.active_low_hz == 0);
+
+  if (failed == f0) {
+    printf("apple_render_batch_test: low_power_effective_max_hz ok\n");
+  }
+}
+
 int main(void) {
   @autoreleasepool {
     if (!MTLCreateSystemDefaultDevice()) {
@@ -5154,6 +5210,7 @@ int main(void) {
     test_fused_scan();
     test_inst_buf_zero_copy(layer);
     test_gpu3d_set_api_and_slot_invalidation();
+    test_low_power_effective_max_hz(layer);
   }
   if (failed) {
     fprintf(stderr, "apple_render_batch_test: %d failed\n", failed);

@@ -832,6 +832,10 @@ static const char *script;
 #define MB_HOST_LINK_TICKED(v) ((void)(v))
 #endif
 
+#ifndef MB_MAC_LOW_POWER_MODE
+#define MB_MAC_LOW_POWER_MODE() (NSProcessInfo.processInfo.lowPowerModeEnabled ? 1 : 0)
+#endif
+
 // macOS 13 fallback display link backed by a strict main-queue dispatch timer: zero wakeups while paused,
 // avoids NSTimer coalescing in background/headless runs, matches screen maximumFramesPerSecond or
 // preferredFrameRateRange, and mirrors CADisplayLink target ownership (strong until invalidate).
@@ -884,7 +888,7 @@ static const char *script;
     hz = (double)_preferredFrameRateRange.preferred;
   } else {
     NSScreen *s = _view.window.screen ?: NSScreen.mainScreen;
-    NSInteger maxHz = s ? s.maximumFramesPerSecond : 60;
+    NSInteger maxHz = mb_apple_effective_max_hz(s ? s.maximumFramesPerSecond : 0, MB_MAC_LOW_POWER_MODE());
     hz = (double)(maxHz > 0 ? maxHz : 60);
     if (_preferredFrameRateRange.maximum > 0.0f && hz > (double)_preferredFrameRateRange.maximum) {
       hz = (double)_preferredFrameRateRange.maximum;
@@ -1168,7 +1172,7 @@ static NSInteger view_screen_max_hz(MBView *v) {
   if (!v) return 0;
   if (v.cachedScreenMaxHz >= 0) return v.cachedScreenMaxHz;
   NSScreen *s = v.window.screen ?: NSScreen.mainScreen;
-  NSInteger hz = s ? s.maximumFramesPerSecond : 0;
+  NSInteger hz = mb_apple_effective_max_hz(s ? s.maximumFramesPerSecond : 0, MB_MAC_LOW_POWER_MODE());
   if (v.window) v.cachedScreenMaxHz = hz;
   return hz;
 }
@@ -5484,6 +5488,7 @@ static void screen_changed(NSWindow *w) {
 }
 
 static id mac_screen_params_observer = nil;
+static id mac_power_state_observer = nil;
 
 static void mac_handle_screen_parameters_changed(void) {
   screen_changed(nil);
@@ -5499,6 +5504,36 @@ static void mac_install_screen_parameters_observer(void) {
               usingBlock:^(NSNotification *n) {
                 (void)n;
                 mac_handle_screen_parameters_changed();
+              }];
+}
+
+static void mac_refresh_all_link_rates(void) {
+  invalidate_screen_max_hz_for_window(nil);
+  if (win_slot_mirror_complete()) {
+    for (int k = 0; k <= win_slot_max_wid; k++) {
+      MBView *v = win_slot_by_wid[k].view;
+      if (v) apply_link_rate(v);
+    }
+  } else {
+    for (NSNumber *k in win_slots) {
+      MBView *v = win_slots[k].view;
+      if (v) apply_link_rate(v);
+    }
+  }
+  if (the_view) apply_link_rate(the_view);
+}
+
+static void mac_install_power_state_observer(void) {
+  if (mac_power_state_observer) return;
+  mac_power_state_observer = [[NSNotificationCenter defaultCenter]
+      addObserverForName:NSProcessInfoPowerStateDidChangeNotification
+                  object:nil
+                   queue:nil
+              usingBlock:^(NSNotification *n) {
+                (void)n;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                  mac_refresh_all_link_rates();
+                });
               }];
 }
 
@@ -7298,6 +7333,7 @@ int32_t mb_embed_attach_ex(void *parent_nsview, int32_t clear_bg, int32_t flags)
       [v requestFrame];
     }
   }
+  mac_install_power_state_observer();
   return wid;
 }
 
@@ -7642,6 +7678,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
                                                     invalidate_screen_max_hz_for_window(w);
                                                   }];
     mac_install_screen_parameters_observer();
+    mac_install_power_state_observer();
     for (NSNotificationName name in @[ NSApplicationWillResignActiveNotification, NSApplicationWillHideNotification ]) {
       [[NSNotificationCenter defaultCenter] addObserverForName:name object:nil queue:nil
                                                     usingBlock:^(NSNotification *n) {
@@ -11693,10 +11730,12 @@ int mb_host_thread_rusage(double *out) {
 // The display's refresh rate in Hz (display_hz; 0: unknown or settled run).
 double mb_host_display_hz(void) {
   if (settled_run()) return 0.0;
-  NSScreen *screen = the_view.window.screen ?: NSScreen.mainScreen;
+  MBWinSlot *activeSlot = win_active > 0 ? win_slot_of(win_active) : nil;
+  NSScreen *screen = activeSlot.view.window.screen ?: NSApp.keyWindow.screen ?: win_slot_of(0).view.window.screen
+                     ?: the_view.window.screen ?: NSScreen.mainScreen;
   if (!screen) return 0.0;
-  double hz = (double)screen.maximumFramesPerSecond;
-  return hz > 0.0 ? hz : 0.0;
+  NSInteger hz = mb_apple_effective_max_hz(screen.maximumFramesPerSecond, MB_MAC_LOW_POWER_MODE());
+  return hz > 0 ? (double)hz : 0.0;
 }
 
 // (the system's idle seconds: hostapi::system_idle_seconds, any thread; mac_idle.h)

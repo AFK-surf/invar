@@ -235,6 +235,14 @@ NSString *mb_ns_from_string(moonbit_string_t s);
 // shared helpers (per platform)
 double mb_now_ms(void);
 
+// Effective display max refresh rate (Hz): Apple ProMotion displays lock to 60 Hz in Low Power Mode
+// while NSScreen/UIScreen.maximumFramesPerSecond continues reporting 120.
+static inline NSInteger mb_apple_effective_max_hz(NSInteger screen_max_hz, int low_power) {
+  if (screen_max_hz <= 0) return 0;
+  if (low_power && screen_max_hz > 60) return 60;
+  return screen_max_hz;
+}
+
 // What the host did for the app is done (host_native.pion's set_outside; its kinds named as packages/ui/src/hostcall.pion's
 // outside_*): an image or a PDF's page decoded (id: the image), a native view ready (a page loaded and its picture
 // taken, a video's first frame), what the pickers gave, marks drawn, a video's frame grabbed (id: its view); state 1

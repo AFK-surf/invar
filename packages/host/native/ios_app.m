@@ -237,6 +237,11 @@ void mb_host_gpu_failed(void) {
   self.link.paused = NO;
 }
 
+static NSInteger ios_screen_effective_max_hz(UIScreen *s) {
+  return mb_apple_effective_max_hz(s ? s.maximumFramesPerSecond : 0,
+                                   NSProcessInfo.processInfo.lowPowerModeEnabled ? 1 : 0);
+}
+
 // The display link told the rate the frames want (wk.paced_hz), where it changed: the display's highest, or that of
 // what moves on by the clock alone, so a ProMotion screen refreshes as slowly (as the tick draws only at the paced
 // frames).
@@ -244,7 +249,21 @@ static void link_rate(CADisplayLink *l) {
   double hz = wk.paced_hz;
   if (wk.link_hz == hz) return;
   wk.link_hz = hz;
-  l.preferredFrameRateRange = hz > 0 ? CAFrameRateRangeMake(hz, hz, hz) : CAFrameRateRangeMake(60, 120, 120);
+  if (hz > 0) {
+    l.preferredFrameRateRange = CAFrameRateRangeMake(hz, hz, hz);
+  } else {
+    NSInteger top = ios_screen_effective_max_hz(the_view.window.windowScene.screen);
+    if (top > 60) {
+      float f = (float)top;
+      l.preferredFrameRateRange = CAFrameRateRangeMake(60.0f, f, f);
+    } else if (top > 0) {
+      l.preferredFrameRateRange = CAFrameRateRangeDefault;
+    } else {
+      l.preferredFrameRateRange = NSProcessInfo.processInfo.lowPowerModeEnabled
+          ? CAFrameRateRangeDefault
+          : CAFrameRateRangeMake(60.0f, 120.0f, 120.0f);
+    }
+  }
 }
 // A link stopped by the host: told the rate the frames now want (a paced one's left behind, so the tick the wake's timer
 // starts it for comes at the display's next frame, not a paced step on), and the wake's timer ahead of the wake again,
@@ -353,7 +372,7 @@ static int windows_said;
   }
   // (the display's frame at its top rate, what the wake's timer is ahead of: never the link's period, a paced link's
   // whole step)
-  mb_ios_wake_display(&wk, (double)self.window.windowScene.screen.maximumFramesPerSecond,
+  mb_ios_wake_display(&wk, (double)ios_screen_effective_max_hz(self.window.windowScene.screen),
                       (l.targetTimestamp - l.timestamp) * 1000.0);
   link_rate(l);
   // a frame waited for (wake_after): the first whose time is at or past it, on the display's frames (not when a timer
@@ -371,7 +390,7 @@ static int windows_said;
     double at = l.targetTimestamp * 1000.0;
     frame_late = mb_frame_late_from_target(last_target, l.timestamp * 1000.0);
     mb_render_frame_motion(0, l.targetTimestamp - l.timestamp,
-                           (double)self.window.windowScene.screen.maximumFramesPerSecond, last_target >= 0, NO, 0);
+                           (double)ios_screen_effective_max_hz(self.window.windowScene.screen), last_target >= 0, NO, 0);
     if (mb_render_drive_present(at, present_rgb[0], present_rgb[1], present_rgb[2])) {
       last_target = at;
       last_settle_ms = -1;
@@ -416,7 +435,7 @@ static int windows_said;
   // display's top rate, whether the frame before asked for this one (last_target kept), paced on purpose; one window,
   // one screen
   mb_render_frame_motion(0, l.targetTimestamp - l.timestamp,
-                         (double)self.window.windowScene.screen.maximumFramesPerSecond, last_target >= 0, wk.paced_hz > 0,
+                         (double)ios_screen_effective_max_hz(self.window.windowScene.screen), last_target >= 0, wk.paced_hz > 0,
                          0);
   if (!windows_said) {
     windows_said = 1;
@@ -2091,6 +2110,14 @@ static void watch_heat(void) {
                                                    queue:NSOperationQueue.mainQueue
                                               usingBlock:^(NSNotification *n) {
                                                 mb_perf_note(NSProcessInfo.processInfo.lowPowerModeEnabled ? "lowpower: on" : "lowpower: off");
+                                                if (the_view) {
+                                                  double top = (double)ios_screen_effective_max_hz(the_view.window.windowScene.screen);
+                                                  if (top > 0) mb_ios_wake_display(&wk, top, 0);
+                                                  if (the_view.link) {
+                                                    wk.link_hz = -1;
+                                                    link_rate(the_view.link);
+                                                  }
+                                                }
                                               }];
   [NSNotificationCenter.defaultCenter addObserverForName:UIDeviceBatteryStateDidChangeNotification object:nil
                                                    queue:NSOperationQueue.mainQueue
@@ -2338,7 +2365,7 @@ static void wake_timer_sync(void) {
 // it besides (the soft keyboard moving: drawFor). Paced only for the frame that says it (ios_wake.h).
 void mb_host_frames_paced(double hz) {
   // (the screen the view's scene is on; none yet: 0, a frame at the next tick)
-  double top = (double)the_view.window.windowScene.screen.maximumFramesPerSecond;
+  double top = (double)ios_screen_effective_max_hz(the_view.window.windowScene.screen);
   if (!mb_ios_wake_pace(&wk, mb_now_ms(), top, hz, !script && !the_view.wantFrame)) mb_host_request_frame();
 }
 
@@ -2950,7 +2977,7 @@ int mb_host_thread_rusage(double *out) {
 
 // The display's refresh rate in Hz (display_hz; 0: unknown).
 double mb_host_display_hz(void) {
-  double hz = (double)the_view.window.windowScene.screen.maximumFramesPerSecond;
+  double hz = (double)ios_screen_effective_max_hz(the_view.window.windowScene.screen);
   return hz > 0.0 ? hz : 0.0;
 }
 

@@ -265,7 +265,10 @@ static void lat_run(void) {
   int events = lat_env("INVAR_LATENCY_EVENTS", 300), warmup = lat_env("INVAR_LATENCY_WARMUP", 30);
   __block double refresh = 60;
   lat_on_main(^{
-    refresh = the_view.window.screen.maximumFramesPerSecond ?: 60;
+    NSScreen *lat_screen = the_view.window.screen;
+    NSInteger lat_hz = mb_apple_effective_max_hz(lat_screen ? lat_screen.maximumFramesPerSecond : 0,
+                                                 MB_MAC_LOW_POWER_MODE());
+    refresh = lat_hz > 0 ? (double)lat_hz : 60.0;
     if (invar_getenv("INVAR_LATENCY_SAY"))
       fprintf(stderr, "LATENCY window %s, occlusion %lu, screen %s at %.0f Hz\n", NSStringFromRect(the_view.window.frame).UTF8String,
               (unsigned long)the_view.window.occlusionState, the_view.window.screen.localizedName.UTF8String, refresh);
