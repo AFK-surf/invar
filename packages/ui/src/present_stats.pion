@@ -300,6 +300,18 @@ pub fn PresentStats::json(self : PresentStats) -> codec::Json {
     if r.peak_rate_setting >= 0.0 {
       diag.set("peak_rate_setting", codec::Json::number(r.peak_rate_setting))
     }
+    if r.display_mode_hz >= 0.0 {
+      diag.set("display_mode_hz", codec::Json::number(r.display_mode_hz))
+    }
+    if r.display_mode_changes >= 0 {
+      diag.set("display_mode_changes", n(r.display_mode_changes))
+    }
+    if r.surface_rate_hz >= 0.0 {
+      diag.set("surface_rate_hz", codec::Json::number(r.surface_rate_hz))
+    }
+    if r.surface_rate_calls >= 0 {
+      diag.set("surface_rate_calls", n(r.surface_rate_calls))
+    }
     o.set("rate_diag", codec::Json::object(diag))
   }
   codec::Json::object(o)

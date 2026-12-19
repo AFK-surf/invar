@@ -68,7 +68,18 @@ test "present_stats: rate diagnostics sum within one window and omit unknown set
   let t = ps_tree(tick)
   t.draw()
   journal_reset()
-  let r = hostapi::RateDiag::{ active_hz_60: 1, active_vote_top: 2, active_settling: 3, settling_redraws: 4, thermal_flags: 1, peak_rate_setting: 120.0 }
+  let r = hostapi::RateDiag::{
+    active_hz_60: 1,
+    active_vote_top: 2,
+    active_settling: 3,
+    settling_redraws: 4,
+    thermal_flags: 1,
+    peak_rate_setting: 120.0,
+    display_mode_hz: 90.0,
+    display_mode_changes: 1,
+    surface_rate_hz: 120.0,
+    surface_rate_calls: 2,
+  }
   let push = fn(d : hostapi::RateDiag) {
     t.push_present_sample({ ..ps_sample(4, 0, 0), rate_diag: d })
   }
@@ -91,9 +102,25 @@ test "present_stats: rate diagnostics sum within one window and omit unknown set
   push(r)
   push(r)
   ps_step(t, tick)
-  push({ ..r, thermal_flags: 2, peak_rate_setting: 90.0 })
-  check("{\"active_hz_60\":3,\"active_vote_top\":6,\"active_settling\":9,\"settling_redraws\":12,\"thermal_flags\":3,\"peak_rate_setting\":90}")
-  push({ ..r, thermal_flags: -1, peak_rate_setting: -1.0 })
+  push({
+    ..r,
+    thermal_flags: 2,
+    peak_rate_setting: 90.0,
+    display_mode_hz: 120.0,
+    display_mode_changes: 0,
+    surface_rate_hz: 0.0,
+    surface_rate_calls: 1,
+  })
+  check("{\"active_hz_60\":3,\"active_vote_top\":6,\"active_settling\":9,\"settling_redraws\":12,\"thermal_flags\":3,\"peak_rate_setting\":90,\"display_mode_hz\":120,\"display_mode_changes\":2,\"surface_rate_hz\":0,\"surface_rate_calls\":5}")
+  push({
+    ..r,
+    thermal_flags: -1,
+    peak_rate_setting: -1.0,
+    display_mode_hz: -1.0,
+    display_mode_changes: -1,
+    surface_rate_hz: -1.0,
+    surface_rate_calls: -1,
+  })
   check("{\"active_hz_60\":1,\"active_vote_top\":2,\"active_settling\":3,\"settling_redraws\":4}")
   push(r)
   ps_step(t, tick)

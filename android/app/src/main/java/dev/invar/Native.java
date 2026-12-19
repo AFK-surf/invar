@@ -89,6 +89,8 @@ public final class Native {
     /** Thermal cause mask (Host.thermal, main thread): glass drawn solid (android_host.c). */
     static native void thermal(int cause);
     static native void thermalDiag(int flags, float peakRate);
+    static native void displayModeDiag(float hz, boolean changed);
+    static native void surfaceRateDiag(float rate);
     /**
      * The screen's rounded corners where the view reaches them (MainActivity: WindowCorners), in dp, in the corner rule's
      * order: top left, top right, bottom right, bottom left (@hostapi.display_corner_at). A frame asked for where any changed.
