@@ -158,9 +158,37 @@ fn span_edge_clear(a : FixedArray[Float], o : Int, e : Int) -> Bool {
   if e == 0 { x0 <= r.x0 } else if e == 1 { y0 <= r.y0 } else if e == 2 { x1 >= r.x1 } else { y1 >= r.y1 }
 }
 
+/// Whether a square clip's edge `e` (0 x0, 1 y0, 2 x1, 3 y1), at `was` in the kept frame and `now` in this one, cuts
+/// none of the pixels a shift of `clean` by `dx_px`, `dy_px` copies: the clip's whole pixels (shift_pixels) where they
+/// land (`now`) and where they were taken from (`was`). A square edge discards the pixels whose middles lie outside it,
+/// so one on or past the copied pixels' own edge keeps every one of them, half a pixel clear of any host's rounding
+/// (its 64th, its division); where it cuts none in either frame, what it cuts is no part of what the shift carries.
+fn span_edge_off_copy(was : Float, now : Float, e : Int, clean : Rect, dx_px : Double, dy_px : Double, scale : Double) -> Bool {
+  let w = was.to_double()
+  let n = now.to_double()
+  if !(w - w == 0.0 && n - n == 0.0) { return false }
+  let w = w * scale
+  let n = n * scale
+  if e == 0 {
+    let b = (clean.x0 * scale - 1.0e-6).ceil()
+    w <= dmax(b, b - dx_px) && n <= dmax(b, b + dx_px)
+  } else if e == 1 {
+    let b = (clean.y0 * scale - 1.0e-6).ceil()
+    w <= dmax(b, b - dy_px) && n <= dmax(b, b + dy_px)
+  } else if e == 2 {
+    let b = (clean.x1 * scale + 1.0e-6).floor()
+    w >= dmin(b, b - dx_px) && n >= dmin(b, b + dx_px)
+  } else {
+    let b = (clean.y1 * scale + 1.0e-6).floor()
+    w >= dmin(b, b - dy_px) && n >= dmin(b, b + dy_px)
+  }
+}
+
 /// Whether the four edges of a clip at `at` (x0, y0, x1, y1) of loose unit `ka` of `prev` (at `oa`) and of `kb` of
 /// `inst` (at `ob`) are each where they were or moved with it (`whole`: all four the one or all the other); those where
-/// they were clear of `clean` across the way it moves.
+/// they were clear of `clean` across the way it moves. A square clip's edge moved otherwise (one cut by a still clip
+/// its unit moves past, a row at the viewport's edge) fits where it cuts none of the pixels copied in either frame
+/// (span_edge_off_copy); a rounded one never.
 fn span_clip_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float], ob : Int, at : Int, whole : Bool, clean : Rect, dx : Double, dy : Double, dx_px : Double, dy_px : Double, scale : Double, exact : Bool, check_reach~ : Bool = false) -> Bool {
   let mut moved = 0
   // (the square clip, 16..19, a fragment's discard alone; the rounded ones' cover is half a pixel's on a middle)
@@ -184,6 +212,8 @@ fn span_clip_moved(prev : FixedArray[Float], oa : Int, inst : FixedArray[Float],
       } else {
         dy != 0.0 && v < clean.y1
       }
+    } else if m == 2 && square {
+      !span_edge_off_copy(prev[oa + at + e], inst[ob + at + e], e, clean, dx_px, dy_px, scale)
     } else { m == 2 }
     if blocked {
       if check_reach && at == 16 && !whole && span_edge_clear(prev, oa, e) && span_edge_clear(inst, ob, e) {
@@ -484,19 +514,39 @@ fn span_cut_box(a : FixedArray[Float], o : Int) -> Bool {
   x0 - x0 == 0.0 && y0 - y0 == 0.0 && x1 - x1 == 0.0 && y1 - y1 == 0.0 && x1 > x0 && y1 > y0
 }
 
-/// Whether unit `i` of the kept frame `prev` and unit `j` of `inst` are cut each to a clip (16 to 19) that moved,
-/// each of its edges where it was or moved with them to the pixel (span_clip_moved, taken against itself): both places
-/// of it added to `bounds`.
+/// Whether an edge at `was` in the kept frame and `now` in this one, across a move of `d` points, is one cut by a still
+/// edge its clip moved toward or away from (a row's clip within the viewport, its row crossing the viewport's edge): it
+/// moved the way its clip did, by less than the move or as far, and not at all past it.
+fn span_edge_clamped(was : Float, now : Float, d : Double) -> Bool {
+  let w = was.to_double()
+  let n = now.to_double()
+  if d < 0.0 { w + d <= n && n < w } else if d > 0.0 { w < n && n <= w + d } else { false }
+}
+
+/// Whether unit `i` of the kept frame `prev` and unit `j` of `inst` are cut each to a clip (16 to 19) that moved: along
+/// each way it moves each edge where it was or moved with them to the pixel, or one of them cut by a still edge where
+/// the other moved with them (span_edge_clamped: a row crossing the viewport's edge, its clip that row within the
+/// viewport); along a way it does not move each edge where it was. Both places of it added to `bounds`. Only the bounds
+/// asked are said so: each unit carried within them is checked against the pixels copied (span_clip_moved).
 fn span_cut_moves(prev : FixedArray[Float], i : Int, inst : FixedArray[Float], j : Int, bounds : Rect, dx : Double, dy : Double, dx_px : Double, dy_px : Double, scale : Double, exact : Bool) -> Bool {
   let op = i * inst_size
   let oc = j * inst_size
   if !span_cut_box(prev, op) || !span_cut_box(inst, oc) || quads_same(prev, op, inst, oc, 16, 20) {
     return false
   }
-  let box = Rect::{ x0: inst[oc + 16].to_double(), y0: inst[oc + 17].to_double(), x1: inst[oc + 18].to_double(), y1: inst[oc + 19].to_double() }
-  if !span_clip_moved(prev, op, inst, oc, 16, false, box, dx, dy, dx_px, dy_px, scale, exact) {
-    return false
+  for axis in 0..<2 {
+    let d = if axis == 0 { dx } else { dy }
+    let d_px = if axis == 0 { dx_px } else { dy_px }
+    let lo = span_edge_moved(prev, op, inst, oc, 16 + axis, d, d_px, scale, exact, true, clip=true)
+    let hi = span_edge_moved(prev, op, inst, oc, 18 + axis, d, d_px, scale, exact, true, clip=true)
+    if lo == 2 && !(hi == 1 && span_edge_clamped(prev[op + 16 + axis], inst[oc + 16 + axis], d)) {
+      return false
+    }
+    if hi == 2 && !(lo == 1 && span_edge_clamped(prev[op + 18 + axis], inst[oc + 18 + axis], d)) {
+      return false
+    }
   }
+  let box = Rect::{ x0: inst[oc + 16].to_double(), y0: inst[oc + 17].to_double(), x1: inst[oc + 18].to_double(), y1: inst[oc + 19].to_double() }
   bounds.add(box.x0, box.y0, box.x1, box.y1)
   bounds.add(prev[op + 16].to_double(), prev[op + 17].to_double(), prev[op + 18].to_double(), prev[op + 19].to_double())
   true

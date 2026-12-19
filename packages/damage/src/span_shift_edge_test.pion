@@ -1,0 +1,234 @@
+// Rows down (or across) a viewport drawn unit by unit, each cut to its own clip, that row within the viewport: a row
+// crossing the viewport's edge has its clip cut by that still edge on one side and moved with it on the other. Such a
+// clip still widens the bounds of the moving cuts (span_cut_moves), and each unit under it is carried where that edge
+// cuts none of the pixels copied in either frame (span_clip_moved): drawing, to the pixel, what the frame drawn whole
+// draws, the row at the edge carried rather than the whole list drawn again.
+
+/// A frame of `rows` rows (a box and two glyphs each, every row its own tones), 80 points each from `top` scrolled by
+/// `off`, each cut to its rect within the viewport from `lo` to `hi` along the way they move (left out where none of it
+/// is in it); across that way the viewport is 0 to 351. `across`: rows side by side, moving along x. `pre`: drawn under
+/// the rows. `label`: a glyph over them moving with them, cut to the viewport itself (the one cut holding them all).
+fn ce_frame(
+  off : Double,
+  rows~ : Int = 12,
+  top~ : Double = 20.0,
+  lo~ : Double = 0.0,
+  hi~ : Double = 640.0,
+  across~ : Bool = false,
+  label~ : Bool = false,
+  pre~ : (SpFrame) -> Unit = fn(_) { () },
+) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+  pre(f)
+  let put = fn(kind : Int, m : Double, c : Double, ml : Double, cl : Double, tone : Double, cut : (Double, Double, Double, Double)) {
+    if across {
+      let _ = f.put(kind, m, c, ml, cl, tone, cut)
+    } else {
+      let _ = f.put(kind, c, m, cl, ml, tone, (cut.1, cut.0, cut.3, cut.2))
+    }
+  }
+  for i in 0..<rows {
+    let m = top + i.to_double() * 80.0 + off
+    let cut = (dmax(m, lo), 0.0, dmin(m + 80.0, hi), 351.0)
+    if cut.2 <= cut.0 {
+      continue
+    }
+    let t = i.to_double() * 0.01
+    put(0, m + 4.0, 8.0, 72.0, 335.0, 0.5 + t, cut)
+    put(1, m + 12.0, 20.0, 16.0, 10.0, 0.1 + t, cut)
+    put(1, m + 12.0, 36.0, 16.0, 10.0, 0.2 + t, cut)
+  }
+  if label {
+    put(1, top + 32.0 + off, 200.0, 16.0, 10.0, 0.05, (lo, 0.0, hi, 351.0))
+  }
+  f.done()
+}
+
+/// Frame `b` after `a` at `scale`: the shift said (moved `d` points along the rows' way, over at least `least` points
+/// of it), drawing what `b` drawn whole draws to the pixel, little drawn again; `label` names it.
+fn ce_check(a : FixedArray[Float], b : FixedArray[Float], scale : Double, d : Double, across : Bool, least : Double, label : String) -> Unit {
+  let dmg = Damage::new()
+  let _ = sp_next(dmg, a, scale)
+  let parts = sp_next(dmg, b, scale)
+  let differ = sp_kept_differs(a, b, parts, dmg.shift(), scale, Map::new())
+  debug_assert(differ == 0, "\{label}: \{differ} pixels differ at \{scale}x")
+  guard dmg.shift() is Some(sh) else { panic("\{label}: no shift at \{scale}x: \{dmg.whole_reason()}") }
+  let (along, still) = if across { (sh.dx_px, sh.dy_px) } else { (sh.dy_px, sh.dx_px) }
+  debug_assert(still == 0 && along.to_double() == d * scale, "\{label}: moved by the rows at \{scale}x: \{along}")
+  debug_assert(!sp_whole(parts) && dmg.whole_reason() == 0, "\{label}: not drawn whole at \{scale}x: \{dmg.whole_reason()}")
+  // (the bared strip and a row come or gone at most: the rows at the edges carried, not drawn again)
+  let reach = if across { sh.clip_w } else { sh.clip_h }
+  debug_assert(reach >= least, "\{label}: the rows' bounds at \{scale}x: \{reach}")
+  debug_assert(sp_share(parts) < 0.12, "\{label}: drawn again at \{scale}x: \{sp_share(parts)}")
+}
+
+test "span shift edges: a row crossing the viewport's top, its foot, or both, carried by the shift, to the pixel" {
+  for scale in [1.0, 2.0, 2.75, 3.0] {
+    // (the top row going under the viewport's top and coming out: four rows, none reaching the foot)
+    for p in [(0.0, -32.0), (-32.0, 0.0), (-8.0, -44.0), (-44.0, -8.0)] {
+      ce_check(ce_frame(p.0, rows=4), ce_frame(p.1, rows=4), scale, p.1 - p.0, false, 300.0, "top \{p.0} to \{p.1}")
+    }
+    // (the foot row going past the viewport's foot and coming back: the top row clear of the top in both)
+    for p in [(0.0, -32.0), (-32.0, 0.0), (0.0, 36.0), (36.0, 0.0)] {
+      ce_check(ce_frame(p.0, top=64.0), ce_frame(p.1, top=64.0), scale, p.1 - p.0, false, 540.0, "foot \{p.0} to \{p.1}")
+    }
+    // (both at once, and a viewport whose top is not the window's: a bar fixed above it)
+    for p in [(0.0, -32.0), (-32.0, 0.0), (-8.0, -44.0), (-44.0, -8.0)] {
+      ce_check(ce_frame(p.0), ce_frame(p.1), scale, p.1 - p.0, false, 640.0, "both \{p.0} to \{p.1}")
+      ce_check(ce_frame(p.0, label=true), ce_frame(p.1, label=true), scale, p.1 - p.0, false, 640.0, "one cut \{p.0} to \{p.1}")
+      let bar = fn(f : SpFrame) { let _ = f.put(0, 0.0, 0.0, sp_w, 60.0, 0.7, (0.0, 0.0, sp_w, 60.0)) }
+      ce_check(ce_frame(p.0, top=72.0, lo=60.0, hi=600.0, pre=bar), ce_frame(p.1, top=72.0, lo=60.0, hi=600.0, pre=bar), scale, p.1 - p.0, false, 540.0, "inset \{p.0} to \{p.1}")
+    }
+  }
+}
+
+test "span shift edges: columns crossing the viewport's sides as they scroll across, to the pixel" {
+  for scale in [1.0, 2.0, 2.75, 3.0] {
+    for p in [(0.0, -32.0), (-32.0, 0.0), (-8.0, -44.0), (-44.0, -8.0)] {
+      ce_check(ce_frame(p.0, rows=6, hi=360.0, across=true), ce_frame(p.1, rows=6, hi=360.0, across=true), scale, p.1 - p.0, true, 360.0, "across \{p.0} to \{p.1}")
+    }
+  }
+}
+
+test "span shift edges: a clip cut by a still edge widens the bounds only where its other edge moved with it" {
+  // (the top row: 20 to 100, moved 34 up, cut at 0)
+  let a = ce_frame(0.0, rows=1)
+  let b = ce_frame(-34.0, rows=1)
+  let ub = Rect::none()
+  debug_assert(span_cut_moves(a, 1, b, 1, ub, 0.0, -34.0, 0.0, -34.0, 1.0, true), "cut at the top, its foot moved")
+  debug_assert(ub.y0 == 0.0 && ub.y1 == 100.0, "both places: \{ub.y0} to \{ub.y1}")
+  debug_assert(span_cut_moves(b, 1, a, 1, Rect::none(), 0.0, 34.0, 0.0, 34.0, 1.0, true), "coming out from under the top")
+  // (its top moved past where the move takes it, against the move, or not as far as the still edge it is cut by)
+  let top = fn(was : Double, now : Double, d : Double) {
+    let c = ce_frame(0.0, rows=1)
+    let e = ce_frame(d, rows=1)
+    c[64 + 17] = was.to_float()
+    e[64 + 17] = now.to_float()
+    let r = Rect::none()
+    let m = span_cut_moves(c, 1, e, 1, r, 0.0, d, 0.0, d, 1.0, true)
+    debug_assert(m != r.empty(), "bounds widened only where it moves")
+    m
+  }
+  debug_assert(top(20.0, 0.0, -34.0), "cut at the top")
+  debug_assert(top(20.0, -14.0, -34.0), "moved with it")
+  debug_assert(!top(20.0, -20.0, -34.0), "past the move")
+  debug_assert(!top(20.0, 24.0, -34.0), "against the move")
+  debug_assert(!top(20.0, 20.0 + 1.0 / 1024.0, -34.0), "a hair against the move")
+  debug_assert(!top(0.0 / 0.0, 0.0, -34.0), "not finite")
+  // (both edges cut: nothing moved with the rows to say it is theirs)
+  let c = ce_frame(0.0, rows=1)
+  let e = ce_frame(-34.0, rows=1)
+  c[64 + 19] = 90.0
+  e[64 + 19] = 80.0
+  e[64 + 17] = 0.0
+  debug_assert(!span_cut_moves(c, 1, e, 1, Rect::none(), 0.0, -34.0, 0.0, -34.0, 1.0, true), "no edge moved with it")
+  // (cut along the way it does not move)
+  let c = ce_frame(0.0, rows=1)
+  let e = ce_frame(-34.0, rows=1)
+  e[64 + 18] = 300.0
+  debug_assert(!span_cut_moves(c, 1, e, 1, Rect::none(), 0.0, -34.0, 0.0, -34.0, 1.0, true), "cut across")
+}
+
+test "span shift edges: a square edge cutting a pixel copied, in either frame, is never carried" {
+  let clean = Rect::{ x0: 0.0, y0: 0.0, x1: 351.0, y1: 640.0 }
+  for scale in [1.0, 2.0, 2.75, 3.0] {
+    let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+    let fits = fn(was : Double, now : Double, d : Double, at : Int) {
+      let a = ce_frame(0.0, rows=1)
+      let b = ce_frame(d, rows=1)
+      a[64 + at] = was.to_float()
+      b[64 + at] = now.to_float()
+      span_clip_moved(a, 64, b, 64, 16, false, clean, 0.0, d, 0.0, d * scale, scale, exact)
+    }
+    // (moved 32 up, cut at 0: the pixels copied are taken from 32 down in the kept frame, put from 0 down in this one)
+    debug_assert(fits(20.0, 0.0, -32.0, 17), "clear of both at \{scale}x")
+    debug_assert(fits(32.0, 0.0, -32.0, 17), "on the first taken at \{scale}x")
+    debug_assert(!fits(32.0 + 1.0 / scale, 0.0, -32.0, 17), "a pixel into those taken at \{scale}x")
+    debug_assert(!fits(36.0, 0.0, -32.0, 17), "into those taken at \{scale}x")
+    debug_assert(!fits(20.0, 1.0 / scale, -32.0, 17), "a pixel into those put at \{scale}x")
+    // (the foot: taken up to 640, put up to 608)
+    debug_assert(fits(640.0, 626.0, -32.0, 19), "clear at the foot at \{scale}x")
+    debug_assert(fits(640.0, 608.0, -32.0, 19), "on the last put at \{scale}x")
+    debug_assert(!fits(640.0, 608.0 - 1.0 / scale, -32.0, 19), "a pixel into those put at the foot at \{scale}x")
+    debug_assert(!fits(640.0 - 1.0 / scale, 626.0, -32.0, 19), "a pixel into those taken at the foot at \{scale}x")
+    debug_assert(!fits(0.0 / 0.0, 0.0, -32.0, 17), "not finite at \{scale}x")
+  }
+  // (as the shift asks it at 1x: a top at 36 cuts 2 points into those taken from 34 down)
+  let a = ce_frame(0.0, rows=1)
+  let b = ce_frame(-34.0, rows=1)
+  a[64 + 17] = 36.0
+  debug_assert(!span_clip_moved(a, 64, b, 64, 16, false, clean, 0.0, -34.0, 0.0, -34.0, 1.0, true), "36 against 34")
+  debug_assert(!span_loose_fits(a, 1, b, 1, clean, 0.0, -34.0, 0.0, -34.0, 1.0, true, ShiftKeep::new()), "its box not carried")
+}
+
+test "span shift edges: a clip cutting into the pixels copied is drawn again, to the pixel" {
+  // (the top row's box cut below where the move takes the viewport's top in the kept frame, what it showed there not
+  // what the copy carries; or below the viewport's top in this one, where the copy puts what the kept frame showed;
+  // its glyphs cut at the viewport's top, the shift taking it in)
+  for scale in [1.0, 2.0, 3.0] {
+    for into in [2.0, 1.0 / scale, 16.0, -2.0, -1.0 / scale, -12.0] {
+      // (as the bounds of the moving cuts, and with a glyph cut to the viewport itself)
+      for label in [false, true] {
+        let a = ce_frame(0.0, label~)
+        let b = ce_frame(-34.0, label~)
+        if into > 0.0 {
+          a[64 + 17] = (34.0 + into).to_float()
+        } else {
+          b[64 + 17] = (-into).to_float()
+        }
+        let dmg = Damage::new()
+        let _ = sp_next(dmg, a, scale)
+        let parts = sp_next(dmg, b, scale)
+        let differ = sp_kept_differs(a, b, parts, dmg.shift(), scale, Map::new())
+        debug_assert(differ == 0, "\{into} into: \{differ} pixels differ at \{scale}x")
+        guard dmg.shift() is Some(sh) else { panic("\{into} into: no shift at \{scale}x") }
+        debug_assert(sh.clip_y == 0.0 && !sp_whole(parts), "\{into} into: the shift over the top row at \{scale}x: \{sh.clip_y}")
+      }
+    }
+  }
+}
+
+test "span shift edges: a rounded clip cut by a still edge is never carried" {
+  let clean = Rect::{ x0: 0.0, y0: 0.0, x1: 351.0, y1: 640.0 }
+  let a = ce_frame(0.0, rows=1)
+  let b = ce_frame(-34.0, rows=1)
+  // (its rounded clip that row within the viewport: corners of 8)
+  for f in [(a, 20.0, 100.0), (b, 0.0, 66.0)] {
+    let (fr, y0, y1) = f
+    fr[64 + 40] = 0.0
+    fr[64 + 41] = y0.to_float()
+    fr[64 + 42] = 351.0
+    fr[64 + 43] = y1.to_float()
+    for j in 44..<48 {
+      fr[64 + j] = 8.0
+    }
+  }
+  debug_assert(span_clip_moved(a, 64, b, 64, 16, false, clean, 0.0, -34.0, 0.0, -34.0, 1.0, true), "its square clip carried")
+  debug_assert(!span_clip_moved(a, 64, b, 64, 40, true, clean, 0.0, -34.0, 0.0, -34.0, 1.0, true), "its rounded one not")
+  debug_assert(!span_loose_fits(a, 1, b, 1, clean, 0.0, -34.0, 0.0, -34.0, 1.0, true, ShiftKeep::new()), "not carried")
+}
+
+test "span shift edges: what is drawn under the rows that cannot be trimmed clear of still stops the bounds" {
+  // (glass under the rows, in the bounds: never trimmed clear of, so no shift over it, and all drawn to the pixel)
+  for scale in [1.0, 2.0, 3.0] {
+    let glass = fn(f : SpFrame) {
+      let g = f.put(6, 20.0, 300.0, 300.0, 8.0, 0.8, (0.0, 0.0, sp_w, sp_h))
+      f.set(g, 11, 0.5)
+      f.set(g, 20, -1.0)
+    }
+    for p in [(0.0, -34.0), (-34.0, 0.0)] {
+      let a = ce_frame(p.0, pre=glass)
+      let b = ce_frame(p.1, pre=glass)
+      let dmg = Damage::new()
+      let _ = sp_next(dmg, a, scale)
+      let parts = sp_next(dmg, b, scale)
+      let differ = sp_kept_differs(a, b, parts, dmg.shift(), scale, Map::new())
+      debug_assert(differ == 0, "glass under: \{differ} pixels differ at \{scale}x")
+      match dmg.shift() {
+        Some(sh) => debug_assert(sh.clip_y >= 308.0 || sh.clip_y + sh.clip_h <= 300.0, "glass under: not shifted over it at \{scale}x")
+        None => ()
+      }
+    }
+  }
+}
