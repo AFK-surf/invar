@@ -17,8 +17,10 @@
 // Test-only malloc failure injection hook scoped strictly to `gpu3d_exec.h`.
 // Set `g_test_malloc_fail_at > 0` to fail the Nth `malloc` call inside `gpu3d_exec.h`.
 static int g_test_malloc_fail_at = 0;
+static int g_test_malloc_calls = 0;
 
 static void *test_gpu3d_malloc_hook(size_t sz) {
+  g_test_malloc_calls++;
   if (g_test_malloc_fail_at > 0) {
     if (--g_test_malloc_fail_at == 0) return NULL;
   }
@@ -1771,6 +1773,256 @@ static void test_pass_scan_differential(void) {
          seed, n_boundary, n_samples, ok_n, rej_n);
 }
 
+static int id_map_is_empty(const mb_gpu3d_id_map *map) {
+  return !map->slots && !map->cap && !map->count && !map->used;
+}
+
+static void assert_id_map_equal(const mb_gpu3d_id_map *actual, const mb_gpu3d_id_map *expected) {
+  CHECK(actual->cap == expected->cap);
+  CHECK(actual->count == expected->count);
+  CHECK(actual->used == expected->used);
+  for (size_t i = 0; i < expected->cap; ++i) {
+    CHECK(actual->slots[i].state == expected->slots[i].state);
+    CHECK(actual->slots[i].key == expected->slots[i].key);
+    CHECK(actual->slots[i].val == expected->slots[i].val);
+  }
+}
+
+static void test_snapshot_edges(void) {
+  mock_reset_state();
+  mb_gpu3d_exec ex = {0};
+  int devobj = 1;
+  CHECK(mb_gpu3d_exec_init(&ex, &MOCK_API, MB_GPU3D_HOST_METAL, &devobj, NULL, MB_GPU3D_FMT_BGRA8_UNORM, 0x40000000));
+
+  // Unallocated tables produce an empty snapshot without allocating.
+  mb_gpu3d_tables_snapshot snap;
+  CHECK(mb_gpu3d_exec_tables_save(&ex, &snap));
+  CHECK(id_map_is_empty(&snap.buffers) && id_map_is_empty(&snap.samplers) && id_map_is_empty(&snap.pipelines));
+
+  // All-tombstone table normalizes to an empty snapshot and restores cleanly.
+  uint8_t data[16] = {1};
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 1, 0, data, sizeof(data)));
+  mb_gpu3d_exec_buffer_destroy(&ex, 1);
+  CHECK(ex.buffers.count == 0 && ex.buffers.used == 1);
+  CHECK(mb_gpu3d_exec_tables_save(&ex, &snap));
+  CHECK(id_map_is_empty(&snap.buffers));
+  mb_gpu3d_exec_tables_restore(&ex, &snap);
+  CHECK(id_map_is_empty(&ex.buffers));
+
+  // Live + tombstone table deep-copies slots and preserves exact metadata.
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 1, 0, data, sizeof(data)));
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 2, 0, data, sizeof(data)));
+  mb_gpu3d_exec_buffer_destroy(&ex, 2);
+  CHECK(mb_gpu3d_exec_sampler_create(&ex, 10, 0, 0, 0, 0, 0));
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 100, data, sizeof(data)));
+  CHECK(ex.buffers.count == 1 && ex.buffers.used == 2);
+  CHECK(mb_gpu3d_exec_tables_save(&ex, &snap));
+  CHECK(snap.buffers.slots != ex.buffers.slots);
+  CHECK(snap.samplers.slots != ex.samplers.slots);
+  CHECK(snap.pipelines.slots != ex.pipelines.slots);
+  assert_id_map_equal(&snap.buffers, &ex.buffers);
+
+  // Allocation failure at each of the three table clones zeroes `out` and leaves `ex` untouched.
+  mb_gpu3d_tables_snapshot failed;
+  for (int fail = 1; fail <= 3; ++fail) {
+    memset(&failed, 0xa5, sizeof(failed));
+    g_test_malloc_calls = 0;
+    g_test_malloc_fail_at = fail;
+    int saved = mb_gpu3d_exec_tables_save(&ex, &failed);
+    g_test_malloc_fail_at = 0;
+    CHECK(!saved);
+    CHECK(g_test_malloc_calls == fail);
+    CHECK(id_map_is_empty(&failed.buffers) && id_map_is_empty(&failed.samplers) &&
+          id_map_is_empty(&failed.pipelines));
+    assert_id_map_equal(&ex.buffers, &snap.buffers);
+    assert_id_map_equal(&ex.samplers, &snap.samplers);
+    assert_id_map_equal(&ex.pipelines, &snap.pipelines);
+  }
+
+  // `reset -> clear -> restore -> clear` on a closed executor does not double-close or leak.
+  mb_gpu3d_exec_reset(&ex);
+  mb_gpu3d_exec_clear(&ex);
+  CHECK(ex.dev == 0 && g_device_closes == 1);
+  CHECK(id_map_is_empty(&ex.buffers));
+  mb_gpu3d_exec_tables_restore(&ex, &snap);
+  CHECK(ex.dev == 0 && g_device_closes == 1);
+  CHECK(ex.buffers.count == 1 && id_map_is_empty(&snap.buffers) &&
+        id_map_is_empty(&snap.samplers) && id_map_is_empty(&snap.pipelines));
+  mb_gpu3d_exec_clear(&ex);
+  mb_gpu3d_tables_snapshot_free(&snap);
+  CHECK(id_map_is_empty(&ex.buffers) && g_device_closes == 1);
+  printf("gpu3d_exec_test: snapshot_edges OK\n");
+}
+
+typedef struct {
+  int64_t handle;
+  int kind;
+} deferred_drop_t;
+
+static deferred_drop_t g_deferred_drops[4];
+static size_t g_deferred_drop_count;
+
+static void defer_destroy_handle(int64_t handle, int kind) {
+  CHECK(g_deferred_drop_count < sizeof(g_deferred_drops) / sizeof(g_deferred_drops[0]));
+  mock_need(handle, kind);
+  g_deferred_drops[g_deferred_drop_count++] = (deferred_drop_t){handle, kind};
+}
+
+static void defer_buffer_destroy(int64_t dev, int64_t handle) {
+  (void)dev;
+  defer_destroy_handle(handle, 1);
+}
+
+static void defer_sampler_destroy(int64_t dev, int64_t handle) {
+  (void)dev;
+  defer_destroy_handle(handle, 2);
+}
+
+static void defer_pipeline_destroy(int64_t dev, int64_t handle) {
+  (void)dev;
+  defer_destroy_handle(handle, 3);
+}
+
+static void test_snapshot_deferred_restore(void) {
+  mock_reset_state();
+  g_deferred_drop_count = 0;
+  mb_gpu3d_exec ex = {0};
+  mb_gpu3d_host_api api = MOCK_API;
+  api.buffer_destroy = defer_buffer_destroy;
+  api.sampler_destroy = defer_sampler_destroy;
+  api.pipeline_destroy = defer_pipeline_destroy;
+  int devobj = 1;
+  CHECK(mb_gpu3d_exec_init(&ex, &api, MB_GPU3D_HOST_METAL, &devobj, NULL, MB_GPU3D_FMT_BGRA8_UNORM, 0x40000000));
+
+  uint8_t data[16] = {1};
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 1, 0, data, sizeof(data)));
+  CHECK(mb_gpu3d_exec_sampler_create(&ex, 10, 0, 0, 0, 0, 0));
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 100, data, sizeof(data)));
+  mb_gpu3d_tables_snapshot snap;
+  CHECK(mb_gpu3d_exec_tables_save(&ex, &snap));
+
+  // Replace buffer and pipeline, destroy sampler; deferred hooks keep old handles live.
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 1, 0, data, sizeof(data)));
+  int64_t new_buffer = mb_gpu3d_map_get(&ex.buffers, 1);
+  mb_gpu3d_exec_sampler_destroy(&ex, 10);
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 100, data, sizeof(data)));
+  int64_t new_pipeline = mb_gpu3d_map_get(&ex.pipelines, 100);
+  CHECK(g_deferred_drop_count == 3);
+
+  // Restore snapshot, discard newly created handles, and render with the restored old handles.
+  mb_gpu3d_exec_tables_restore(&ex, &snap);
+  CHECK(g_deferred_drop_count == 3);
+  mock_kill(new_buffer, 1);
+  mock_kill(new_pipeline, 3);
+
+  wbuf_t w;
+  build_simple_pass(&w, 0, 0, 16, 16, 100, 1, 0, 0, 5, 10);
+  mb_gpu3d_host_texture target = {
+      .struct_size = sizeof(target),
+      .texture = &g_snap_tex_obj[31],
+      .w = 16,
+      .h = 16,
+      .fmt = MB_GPU3D_FMT_BGRA8_UNORM,
+      .levels = 1,
+  };
+  CHECK(mb_gpu3d_exec_pass(&ex, 1, &target, 0, MB_GPU3D_FMT_NONE, 1, w.b, (int64_t)w.n, snap_lookup_tex, NULL,
+                           &devobj));
+  CHECK(g_pass_calls == 1);
+  mb_gpu3d_tables_snapshot_free(&snap);
+  mb_gpu3d_exec_reset(&ex);
+  printf("gpu3d_exec_test: snapshot_deferred_restore OK\n");
+}
+
+static void check_pass_scan_case(mb_gpu3d_exec *ex, const mb_gpu3d_host_texture *target, wbuf_t *w, int expected) {
+  int devobj = 1;
+  int before = g_pass_calls;
+  int has_cc = -1;
+  CHECK(mb_gpu3d_pass_scan(w->b, (int64_t)w->n, target->w, target->h, MB_GPU3D_FMT_NONE, 1, 0x40000001, &has_cc,
+                           diff_scan_cb, ex) == expected);
+  CHECK(mb_gpu3d_exec_pass(ex, 1, target, 0, MB_GPU3D_FMT_NONE, 1, w->b, (int64_t)w->n, diff_lookup_tex, NULL,
+                           &devobj) == expected);
+  CHECK(g_pass_calls - before == expected);
+  CHECK(has_cc == (expected ? g_last_has_cc : -1));
+}
+
+static void test_pass_scan_limit_edges(void) {
+  mock_reset_state();
+  mb_gpu3d_exec ex = {0};
+  int devobj = 1;
+  CHECK(mb_gpu3d_exec_init(&ex, &MOCK_API, MB_GPU3D_HOST_METAL, &devobj, NULL, MB_GPU3D_FMT_BGRA8_UNORM, 0x40000000));
+  uint8_t data[16] = {1};
+  CHECK(mb_gpu3d_exec_buffer_create(&ex, 1, 0, data, sizeof(data)));
+  CHECK(mb_gpu3d_exec_sampler_create(&ex, 1, 0, 0, 0, 0, 0));
+  CHECK(mb_gpu3d_exec_pipeline_create(&ex, 1, data, sizeof(data)));
+  mb_gpu3d_host_texture target = {
+      .struct_size = sizeof(target),
+      .texture = &g_diff_tex_obj[25],
+      .w = 16,
+      .h = 16,
+      .fmt = MB_GPU3D_FMT_BGRA8_UNORM,
+      .levels = 1,
+  };
+
+  // Valid pass at exact upper limits: max VBs, max instances, max uniform slots, max texture slots,
+  // shared sampler slot, and negative-origin empty scissor.
+  wbuf_t w;
+  build_simple_pass(&w, 1, 0, 16, 16, 1, 1, 0, 0, 0, 0);
+  w.n = 48;
+  w_i32(&w, 1); // pipeline
+  w_i32(&w, MB_GPU3D_MAX_VERTEX_BUFFERS);
+  for (int i = 0; i < MB_GPU3D_MAX_VERTEX_BUFFERS; ++i) w_i32(&w, 1);
+  w_i32(&w, 1); // index buffer
+  w_i32(&w, 1); // u32
+  w_i32(&w, 3); // count
+  w_i32(&w, 0); // first
+  w_i32(&w, MB_GPU3D_MAX_INSTANCES);
+  w_i32(&w, MB_GPU3D_MAX_BINDINGS);
+  for (int i = 0; i < MB_GPU3D_MAX_BINDINGS; ++i) {
+    w_i32(&w, i);
+    w_i32(&w, 1);
+  }
+  w_i32(&w, MB_GPU3D_MAX_BINDINGS);
+  for (int i = 0; i < MB_GPU3D_MAX_BINDINGS; ++i) {
+    w_i32(&w, i);
+    w_i32(&w, 15); // distinct texture slots share one sampler slot
+    w_i32(&w, 1);
+    w_i32(&w, 1);
+  }
+  w_i32(&w, 1);
+  w_i32(&w, -1); // scissor x
+  w_i32(&w, -1); // scissor y
+  w_i32(&w, 0);  // empty scissor is allowed
+  w_i32(&w, 0);
+  check_pass_scan_case(&ex, &target, &w, 1);
+
+  // Single-point late-rejection mutations from the valid max-limits pass.
+  wbuf_t changed = w;
+  --changed.n; // final scissor value is truncated
+  check_pass_scan_case(&ex, &target, &changed, 0);
+  changed = w;
+  changed.b[changed.n++] = 0; // trailing byte
+  check_pass_scan_case(&ex, &target, &changed, 0);
+  changed = w;
+  const size_t texture_table = 48 + (2 + MB_GPU3D_MAX_VERTEX_BUFFERS + 5 + 1 + 2 * MB_GPU3D_MAX_BINDINGS + 1) * 4;
+  changed.b[texture_table + 16] = 0; // duplicate the first texture slot
+  check_pass_scan_case(&ex, &target, &changed, 0);
+  changed = w;
+  changed.b[texture_table + 16 + 8] = 13; // valid integer ID absent from the mock host
+  check_pass_scan_case(&ex, &target, &changed, 0);
+
+  // New-target forced transparent-black clear: pass_scan reports raw has_cc=0 while exec_pass clears to 0.
+  build_simple_pass(&w, 0, 0, 16, 16, 1, 1, 0, 0, 0, 0);
+  int has_cc = -1;
+  CHECK(mb_gpu3d_pass_scan(w.b, (int64_t)w.n, 16, 16, MB_GPU3D_FMT_NONE, 1, 0x40000001, &has_cc, diff_scan_cb, &ex));
+  CHECK(has_cc == 0);
+  CHECK(mb_gpu3d_exec_pass(&ex, 1, &target, 1, MB_GPU3D_FMT_NONE, 1, w.b, (int64_t)w.n, diff_lookup_tex, NULL,
+                           &devobj));
+  CHECK(g_last_has_cc == 1);
+  for (int i = 0; i < 4; ++i) CHECK(g_last_cc[i] == 0.0f);
+  mb_gpu3d_exec_reset(&ex);
+  printf("gpu3d_exec_test: pass_scan_limit_edges OK\n");
+}
+
 int main(void) {
   test_hashmap_tombstones();
   test_pipeline_rgba8_bgra8_patch();
@@ -1779,6 +2031,9 @@ int main(void) {
   test_exec_clear();
   test_pass_scan_handcrafted();
   test_pass_scan_differential();
+  test_snapshot_edges();
+  test_snapshot_deferred_restore();
+  test_pass_scan_limit_edges();
   double fuzz_secs = 10.0;
   const char *env = getenv("GPU3D_FUZZ_SECS");
   if (env && env[0]) fuzz_secs = atof(env);
