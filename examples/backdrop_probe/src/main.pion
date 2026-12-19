@@ -4,8 +4,26 @@ import "signals"
 import "ui"
 import "view"
 
+extern "C" fn _exit(code : Int) -> Unit
+
 fn clamp_int(v : Int, lo : Int, hi : Int) -> Int {
   if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn query_name(q : Int) -> String {
+  if q == 1 {
+    "window_overlay"
+  } else if q == 2 {
+    "overlay_warp"
+  } else if q == 3 {
+    "display_capture_stream"
+  } else if q == 4 {
+    "backdrop_warp"
+  } else if q == 5 {
+    "backdrop_texture"
+  } else {
+    "none"
+  }
 }
 
 pub fn main(world : World) -> Int {
@@ -15,6 +33,47 @@ pub fn main(world : World) -> Int {
   let win_w = 400.0
   let win_h = 300.0
   let expect = hostapi::env("BACKDROP_PROBE_EXPECT")
+  let boot_ms = hostapi::now()
+  let wd_done = AtomicInt::new(0)
+  let wd_stage = AtomicInt::new(-1)
+  let wd_hook_calls = AtomicInt::new(0)
+  let wd_probe_ticks = AtomicInt::new(0)
+  let wd_overlay_calls = AtomicInt::new(0)
+  let wd_last_hook_ms = AtomicInt::new(-1)
+  let wd_win_state = AtomicInt::new(-1)
+  let wd_cap_ok = AtomicInt::new(0)
+  let wd_cap_ends = AtomicInt::new(0)
+  let wd_ui_acks = AtomicInt::new(0)
+  let wd_last_ui_ack_ms = AtomicInt::new(-1)
+  let wd_knocked = AtomicInt::new(0)
+  let wd_knock_stage = AtomicInt::new(-1)
+  let wd_stalled_ms = AtomicInt::new(0)
+  let wd_last_query = AtomicInt::new(0)
+  let wd_exiting = AtomicInt::new(0)
+  let (wd_worker, wd_ctx) : (ui::Worker[Int, Int], ui::WorkerCtx[Int, Int]) = ui::Worker::pair()
+  let probe_requested_frame : signals::Ref[Bool] = signals::ref_new(true)
+  let check_resumed_after_wake = fn() -> Unit {
+    if wd_knocked.load() != 0 && wd_exiting.fetch_add(1) == 0 {
+      let stalled = wd_stalled_ms.load()
+      let ks = wd_knock_stage.load()
+      let hooks = wd_hook_calls.load()
+      let ticks = wd_probe_ticks.load()
+      let acks = wd_ui_acks.load()
+      if acks >= 1 {
+        io_eprintln(world, "FAIL: backdrop probe: resumed only after an external wake (stalled \{stalled} ms at stage=\{ks}; hooks=\{hooks} probe_ticks=\{ticks} ui_acks=\{acks})")
+        _exit(3)
+      } else {
+        let qn = if ks == 1 { query_name(wd_last_query.load()) } else { "none" }
+        io_eprintln(world, "FAIL: backdrop probe: UI thread blocked \{stalled} ms at stage=\{ks} (last query=\{qn}; hooks=\{hooks} probe_ticks=\{ticks})")
+        _exit(4)
+      }
+    }
+  }
+  let req_frame = fn() -> Unit {
+    check_resumed_after_wake()
+    probe_requested_frame.v = true
+    hostapi::request_frame()
+  }
   hostapi::window_setup(win_w, win_h, win_w, win_h, inset=true)
   hostapi::window_set_frame(0, win_x, win_y, win_w, win_h)
 
@@ -113,7 +172,18 @@ pub fn main(world : World) -> Int {
       Option::None => ()
     }
     io_eprintln(world, "FAIL: backdrop probe: \{step} (\{detail}; \{diag})")
+    wd_done.store(1)
     hostapi::exit(1)
+  }
+
+  let set_stage = fn(next : Int) -> Unit {
+    check_resumed_after_wake()
+    stage.v = next
+    wd_stage.store(next)
+    let ws = hostapi::window_state_id(0)
+    wd_win_state.store(ws)
+    let t_ms = (hostapi::now() - boot_ms).to_int()
+    io_eprintln(world, "backdrop probe: stage=\{next} (\{stage_name(next)}) t_ms=\{t_ms} hooks=\{wd_hook_calls.load()} win_state=\{ws}")
   }
 
   let read_center_pixel = fn(tw : ui::TextureWarp) -> Option[(Int, Int, Int, Int, Int, Int, Int, Int)] {
@@ -140,7 +210,87 @@ pub fn main(world : World) -> Int {
     }
   }
 
-  ui::run("Backdrop Probe", fn(root : view::View) {
+  scope(world, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      // No-progress watchdog (N = 5000 ms): silent during normal operation so it cannot mask a
+      // missed-frame stall by waking the UI loop early. Only after 2000 ms without progress on
+      // either `stage` or `probe_ticks` does it start pinging the UI thread every 1000 ms via
+      // `WorkerCtx::emit` (`ui::wake_now()`). If progress resumes only after a knock, fail with
+      // exit code 3; if no progress occurs for 5000 ms total, fail with exit code 2 and report
+      // `ui_acks` to distinguish a responsive UI loop from a blocked UI thread.
+      let mut last_stage = wd_stage.load()
+      let mut last_ticks = wd_probe_ticks.load()
+      let mut stalled_ms = 0
+      let mut ping_ms = 0
+      let mut total_ms = 0
+      let mut knocked = false
+      let mut knock_stage = -1
+      while wd_done.load() == 0 {
+        sleep_ms(world, 100)
+        total_ms = total_ms + 100
+        let cur_stage = wd_stage.load()
+        let cur_ticks = wd_probe_ticks.load()
+        if cur_stage != last_stage || cur_ticks != last_ticks {
+          if knocked {
+            if wd_exiting.fetch_add(1) == 0 {
+              let hooks = wd_hook_calls.load()
+              let acks = wd_ui_acks.load()
+              if acks >= 1 {
+                io_eprintln(world, "FAIL: backdrop probe: resumed only after an external wake (stalled \{stalled_ms} ms at stage=\{knock_stage}; hooks=\{hooks} probe_ticks=\{cur_ticks} ui_acks=\{acks})")
+                _exit(3)
+              } else {
+                let qn = if knock_stage == 1 { query_name(wd_last_query.load()) } else { "none" }
+                io_eprintln(world, "FAIL: backdrop probe: UI thread blocked \{stalled_ms} ms at stage=\{knock_stage} (last query=\{qn}; hooks=\{hooks} probe_ticks=\{cur_ticks})")
+                _exit(4)
+              }
+            }
+            return
+          }
+          last_stage = cur_stage
+          last_ticks = cur_ticks
+          stalled_ms = 0
+          ping_ms = 0
+          wd_stalled_ms.store(0)
+        } else {
+          stalled_ms = stalled_ms + 100
+          wd_stalled_ms.store(stalled_ms)
+          if stalled_ms >= 5000 {
+            if wd_exiting.fetch_add(1) == 0 {
+              let hooks = wd_hook_calls.load()
+              let ov_hooks = wd_overlay_calls.load()
+              let last_ms = wd_last_hook_ms.load()
+              let ws = wd_win_state.load()
+              let vis = if ws >= 0 { (ws & 1) != 0 } else { false }
+              let ws_valid = if ws >= 0 { (ws & 8) != 0 } else { false }
+              let cap_ok = wd_cap_ok.load()
+              let cap_ends = wd_cap_ends.load()
+              let acks = wd_ui_acks.load()
+              let last_ack = wd_last_ui_ack_ms.load()
+              let ack_age = if last_ack >= 0 { total_ms - last_ack } else { -1 }
+              io_eprintln(world, "FAIL: backdrop probe: watchdog (5000ms no-progress; stage=\{cur_stage} hooks=\{hooks} probe_ticks=\{cur_ticks} overlay_hooks=\{ov_hooks} last_hook_ms=\{last_ms} ui_acks=\{acks} last_ui_ack_age_ms=\{ack_age} last_hook_win_state=\{ws} win_visible=\{vis} win_state_valid=\{ws_valid} cap_ok=\{cap_ok} cap_ends=\{cap_ends})")
+              _exit(2)
+            }
+            return
+          } else if stalled_ms >= 2000 {
+            if !knocked {
+              knocked = true
+              knock_stage = cur_stage
+              ping_ms = 0
+              wd_knock_stage.store(cur_stage)
+              wd_knocked.store(1)
+              wd_ctx.emit(total_ms)
+            } else {
+              ping_ms = ping_ms + 100
+              if ping_ms >= 1000 {
+                ping_ms = 0
+                wd_ctx.emit(total_ms)
+              }
+            }
+          }
+        }
+      }
+    })
+    ui::run("Backdrop Probe", fn(root : view::View) {
     root.ground(ui::rgba(0, 255, 0, 255))
     let _ = root.box(fn(corner : view::View) {
       corner.over_xy(0.0, 0.0).width(8.0).height(8.0)
@@ -150,13 +300,19 @@ pub fn main(world : World) -> Int {
     })
     if !installed.v {
       installed.v = true
+      wd_worker.bind(fn(ping_t : Int) -> Unit {
+        let _ = wd_ui_acks.fetch_add(1)
+        wd_last_ui_ack_ms.store(ping_t)
+      })
       ui::on_message(hostapi::system_channel, fn(json, _) {
         match hostapi::system_display_capture_stream(json) {
           Some(res) =>
             if res.ok {
               cap_ok_frames.v = cap_ok_frames.v + 1
+              wd_cap_ok.store(cap_ok_frames.v)
             } else {
               cap_end_count.v = cap_end_count.v + 1
+              wd_cap_ends.store(cap_end_count.v)
             }
           Option::None => ()
         }
@@ -164,9 +320,17 @@ pub fn main(world : World) -> Int {
       let _ = ui::on_before_frame(fn() {
         if hostapi::window_current() != 0 {
           overlay_frames.v = overlay_frames.v + 1
+          wd_overlay_calls.store(overlay_frames.v)
           return
         }
         let now = hostapi::now()
+        let _ = wd_hook_calls.fetch_add(1)
+        wd_last_hook_ms.store((now - boot_ms).to_int())
+        wd_win_state.store(hostapi::window_state_id(0))
+        if probe_requested_frame.v {
+          probe_requested_frame.v = false
+          let _ = wd_probe_ticks.fetch_add(1)
+        }
         if total_start_ms.v < 0.0 {
           total_start_ms.v = now
         }
@@ -182,19 +346,35 @@ pub fn main(world : World) -> Int {
 
         // Stage 0: let the main window draw and present its first green frame.
         if stage.v == 0 {
-          stage.v = 1
-          hostapi::request_frame()
+          set_stage(1)
+          req_frame()
           return
         }
 
         // Stage 1: check capability queries and open standalone BackdropWarp::fullscreen.
         if stage.v == 1 {
           let plat = hostapi::platform()
+          wd_last_query.store(1)
+          io_eprintln(world, "backdrop probe: query=window_overlay t_ms=\{(hostapi::now() - boot_ms).to_int()}")
           let ov = hostapi::window_overlay_supported()
+          check_resumed_after_wake()
+          wd_last_query.store(2)
+          io_eprintln(world, "backdrop probe: query=overlay_warp t_ms=\{(hostapi::now() - boot_ms).to_int()}")
           let ow = ui::overlay_warp_supported()
+          check_resumed_after_wake()
+          wd_last_query.store(3)
+          io_eprintln(world, "backdrop probe: query=display_capture_stream t_ms=\{(hostapi::now() - boot_ms).to_int()}")
           let dcs = ui::display_capture_stream_supported()
+          check_resumed_after_wake()
+          wd_last_query.store(4)
+          io_eprintln(world, "backdrop probe: query=backdrop_warp t_ms=\{(hostapi::now() - boot_ms).to_int()}")
           let bw = ui::backdrop_warp_supported()
+          check_resumed_after_wake()
+          wd_last_query.store(5)
+          io_eprintln(world, "backdrop probe: query=backdrop_texture t_ms=\{(hostapi::now() - boot_ms).to_int()}")
           let bt = ui::backdrop_texture_supported()
+          check_resumed_after_wake()
+          wd_last_query.store(0)
           q_ov.v = ov
           q_ow.v = ow
           q_dcs.v = dcs
@@ -237,7 +417,9 @@ pub fn main(world : World) -> Int {
               fail("refused_check", "hostapi::window_open_id(overlay, coverOf=0) unexpectedly returned wid=\{direct_wid} under EXPECT=refused")
               return
             }
+            check_resumed_after_wake()
             hostapi::log("backdrop probe: refused as expected (window_overlay=\{ov} overlay_warp=\{ow} backdrop_warp=\{bw} backdrop_texture=\{bt} display_capture_stream=\{dcs} direct_open_wid=\{direct_wid})")
+            wd_done.store(1)
             hostapi::exit(0)
             return
           }
@@ -246,7 +428,9 @@ pub fn main(world : World) -> Int {
               fail("queries", "BACKDROP_PROBE_EXPECT=live but probe would skip (platform=\{plat} window_overlay=\{ov} overlay_warp=\{ow} display_capture_stream=\{dcs} backdrop_warp=\{bw} backdrop_texture=\{bt})")
               return
             }
+            check_resumed_after_wake()
             hostapi::log("backdrop probe: skipped (platform=\{plat}, display_capture_stream=\{dcs}, backdrop_warp=\{bw})")
+            wd_done.store(1)
             hostapi::exit(0)
             return
           }
@@ -258,8 +442,8 @@ pub fn main(world : World) -> Int {
             Some(w) => {
               warp_ref.v = Some(w)
               stream_start_ms.v = now
-              stage.v = 2
-              hostapi::request_frame()
+              set_stage(2)
+              req_frame()
             }
             Option::None => {
               // Step-by-step diagnostics on fullscreen() refusal before failing.
@@ -309,7 +493,7 @@ pub fn main(world : World) -> Int {
                 }
                 Option::None => ()
               }
-              stage.v = 99
+              set_stage(99)
               root.at_moment(root.cause_at() + 100.0, fn() {
                 match ui::BackdropWarp::fullscreen(at_window=0, cols=4, rows=4) {
                   Some(w_retry) => {
@@ -320,7 +504,7 @@ pub fn main(world : World) -> Int {
                 }
                 fail("fullscreen", "BackdropWarp::fullscreen(at_window=0, cols=4, rows=4) returned None")
               })
-              hostapi::request_frame()
+              req_frame()
             }
           }
           return
@@ -328,7 +512,7 @@ pub fn main(world : World) -> Int {
 
         // Stage 99: waiting for 100ms diagnostic at_moment callback to fire and fail.
         if stage.v == 99 {
-          hostapi::request_frame()
+          req_frame()
           return
         }
 
@@ -351,7 +535,7 @@ pub fn main(world : World) -> Int {
                     fail("first_frame", "timeout after 8000ms")
                     return
                   }
-                  hostapi::request_frame()
+                  req_frame()
                   return
                 }
                 Some(src) => {
@@ -371,8 +555,8 @@ pub fn main(world : World) -> Int {
                       tw_ref.v = Some(tw)
                       px_start_ms.v = now
                       px_tries.v = 0
-                      stage.v = 30
-                      hostapi::request_frame()
+                      set_stage(30)
+                      req_frame()
                       return
                     }
                   }
@@ -404,11 +588,11 @@ pub fn main(world : World) -> Int {
               return
             }
             px_tries.v = px_tries.v + 1
-            hostapi::request_frame()
+            req_frame()
             return
           }
-          stage.v = 31
-          hostapi::request_frame()
+          set_stage(31)
+          req_frame()
           return
         }
 
@@ -444,8 +628,8 @@ pub fn main(world : World) -> Int {
                   return
                 }
                 dim_wait_start_ms.v = now
-                stage.v = 40
-                hostapi::request_frame()
+                set_stage(40)
+                req_frame()
                 return
               }
             }
@@ -457,8 +641,8 @@ pub fn main(world : World) -> Int {
             return
           }
           px_tries.v = px_tries.v + 1
-          stage.v = 30
-          hostapi::request_frame()
+          set_stage(30)
+          req_frame()
           return
         }
 
@@ -470,15 +654,15 @@ pub fn main(world : World) -> Int {
             dim_cap_ok_before.v = cap_ok_frames.v
             dim_cap_start_ms.v = now
             nudge_sig.set(!nudge_sig.untracked())
-            stage.v = 41
-            hostapi::request_frame()
+            set_stage(41)
+            req_frame()
             return
           }
           if now - dim_wait_start_ms.v > 3000.0 {
             fail("post_dim_overlay", "overlay window drew \{drawn} frames after set(dim) within 3000ms")
             return
           }
-          hostapi::request_frame()
+          req_frame()
           return
         }
 
@@ -490,8 +674,8 @@ pub fn main(world : World) -> Int {
             cap_after_dim.v = caps
             px_start_ms.v = now
             px_tries.v = 0
-            stage.v = 50
-            hostapi::request_frame()
+            set_stage(50)
+            req_frame()
             return
           }
           if now - dim_cap_start_ms.v > 3000.0 {
@@ -499,7 +683,7 @@ pub fn main(world : World) -> Int {
             return
           }
           nudge_sig.set(!nudge_sig.untracked())
-          hostapi::request_frame()
+          req_frame()
           return
         }
 
@@ -525,11 +709,11 @@ pub fn main(world : World) -> Int {
               return
             }
             px_tries.v = px_tries.v + 1
-            hostapi::request_frame()
+            req_frame()
             return
           }
-          stage.v = 51
-          hostapi::request_frame()
+          set_stage(51)
+          req_frame()
           return
         }
 
@@ -556,7 +740,7 @@ pub fn main(world : World) -> Int {
               if g > 200 && r < 60 && b < 60 {
                 hostapi::log("backdrop probe: post-dim pixel at (\{cx},\{cy}) of \{rw}x\{rh} = rgba(\{r},\{g},\{b},\{a})")
                 // Stage 60: release, immediately reopen to prove stream/overlay/layer were cleanly returned, then release.
-                stage.v = 60
+                set_stage(60)
                 w.release()
                 if w.is_live() {
                   fail("release", "warp.is_live() still true after release()")
@@ -575,8 +759,8 @@ pub fn main(world : World) -> Int {
                 tw.release()
                 tw_ref.v = Option::None
                 close_wait_start_ms.v = now
-                stage.v = 70
-                hostapi::request_frame()
+                set_stage(70)
+                req_frame()
                 return
               }
             }
@@ -588,18 +772,25 @@ pub fn main(world : World) -> Int {
             return
           }
           px_tries.v = px_tries.v + 1
-          stage.v = 50
-          hostapi::request_frame()
+          set_stage(50)
+          req_frame()
           return
         }
 
         // Stage 70: one frame has run since release(), letting deferred overlay close execute; print summary and exit.
         if stage.v == 70 {
+          check_resumed_after_wake()
           hostapi::log("backdrop probe: ok (window_overlay=\{q_ov.v} overlay_warp=\{q_ow.v} display_capture_stream=\{q_dcs.v} backdrop_warp=\{q_bw.v} backdrop_texture=\{q_bt.v} cap_ok=\{cap_ok_frames.v} cap_ends=\{cap_end_count.v} first_frame_ms=\{first_frame_ms.v} overlay_frames_after_dim=\{ov_after_dim.v} captures_after_dim=\{cap_after_dim.v} pre_dim=(\{pre_cx.v},\{pre_cy.v})@\{pre_rw.v}x\{pre_rh.v}=rgba(\{pre_r.v},\{pre_g.v},\{pre_b.v},\{pre_a.v}) post_dim=(\{post_cx.v},\{post_cy.v})@\{post_rw.v}x\{post_rh.v}=rgba(\{post_r.v},\{post_g.v},\{post_b.v},\{post_a.v}) reopen=true)")
+          wd_done.store(1)
           hostapi::exit(0)
         }
       })
+      set_stage(0)
+      io_eprintln(world, "backdrop probe: installed t_ms=\{(hostapi::now() - boot_ms).to_int()} win_state=\{wd_win_state.load()}")
     }
+    })
+    wd_done.store(1)
+    wd_worker.close()
   })
   0
 }
