@@ -288,6 +288,7 @@ extern void *mb_embed_container(int32_t wid);
 extern void mb_embed_tick(void);
 extern void mb_embed_set_host_pump(int active);
 extern int32_t mb_embed_attach_texture(int32_t pw, int32_t ph, double scale, int32_t clear_bg);
+extern int32_t mb_embed_set_capture_owner(int32_t wid, void *top_level_hwnd);
 #endif
 extern void mb_host_present(float *buf, int32_t count, double r, double g, double b);
 extern void mb_host_wake_now(void);
@@ -759,6 +760,15 @@ void pion_host_embed_set_host_pump(int32_t active) {
   mb_embed_set_host_pump(active != 0 ? 1 : 0);
 #else
   (void)active;
+#endif
+}
+
+int32_t pion_host_embed_set_capture_owner(int32_t wid, void *top_level_hwnd) {
+#if defined(_WIN32)
+  return mb_embed_set_capture_owner(wid, top_level_hwnd);
+#else
+  (void)wid; (void)top_level_hwnd;
+  return 0;
 #endif
 }
 

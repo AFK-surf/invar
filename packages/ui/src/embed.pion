@@ -134,3 +134,11 @@ pub fn embed_tick() -> Unit {
 pub fn embed_set_host_pump(active : Bool) -> Unit {
   hostapi::embed_set_host_pump(active)
 }
+
+///|
+/// Registers the top-level window that owns embedded surface `wid` for Windows Graphics Capture
+/// (`ui::display_capture_stream_start`). Pass `ptr_null()` to clear. Returns `false` on
+/// non-Windows hosts or when `wid` / `hwnd` is invalid.
+pub fn embed_set_capture_owner(wid : Int, hwnd : Ptr) -> Bool {
+  hostapi::embed_set_capture_owner(wid, hwnd)
+}

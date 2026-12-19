@@ -1,0 +1,26 @@
+fn ui_eco_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("ui embed_capture_owner_test failed: " + msg)
+  }
+}
+
+test "ui: embed_set_capture_owner returns false on fake/non-Windows host and delegates to hostapi hook" {
+  let t = Tester::tree(fn(root) { root.width(100.0).height(100.0) })
+  hostapi::save_display_capture_hook()
+  hostapi::reset_display_capture_hook()
+  ui_eco_check(!embed_set_capture_owner(1, ptr_null()), "fake/non-Windows host must return false")
+
+  let mut got_wid = 0
+  hostapi::set_embed_capture_owner_hook(fn(wid, _hwnd) {
+    got_wid = wid
+    wid > 0
+  })
+  ui_eco_check(embed_set_capture_owner(2, ptr_null()), "delegates to installed hook for wid=2")
+  ui_eco_check(got_wid == 2, "hook received wid=2")
+  ui_eco_check(!embed_set_capture_owner(0, ptr_null()), "delegates false for wid=0")
+
+  hostapi::reset_display_capture_hook()
+  ui_eco_check(!embed_set_capture_owner(2, ptr_null()), "reset hook returns false")
+  hostapi::restore_display_capture_hook()
+  t.dispose()
+}
