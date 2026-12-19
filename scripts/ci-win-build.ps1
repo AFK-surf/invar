@@ -7,6 +7,8 @@ param(
 $jobName = if ($Suite -eq 'shaders') { 'win-shaders' } else { 'win-host-tests' }
 $ErrorActionPreference = 'Stop'
 $stepSw = [System.Diagnostics.Stopwatch]::StartNew()
+$root = (Get-Location).Path
+$pwshExe = (Get-Process -Id $PID).Path
 New-Item -ItemType Directory -Force -Path "$BuildDir/bin", "$BuildDir/obj", "$BuildDir/logs", "$BuildDir/stamps" | Out-Null
 
 if ($Suite -eq 'shaders') {
@@ -44,8 +46,31 @@ if ($Suite -eq 'shaders') {
     if ($smallGroups[$g].Libs.Count -gt 0) { $cargs += @('/link') + $smallGroups[$g].Libs }
     $smallTargets += @{ Name = $g; Out = "$BuildDir\bin\$g.exe"; Args = $cargs }
   }
+  $liveLaunchDll = "$BuildDir\bin\invar_live_launch.dll"
+  $liveLaunchCmd = "`$ErrorActionPreference = 'Stop'; Remove-Item -LiteralPath '$liveLaunchDll' -Force -ErrorAction SilentlyContinue; Add-Type -Path 'scripts\ci-win-live-launch.cs' -OutputAssembly '$liveLaunchDll' -OutputType Library"
+  $liveLaunchEncoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($liveLaunchCmd))
   # Ordered longest-first (LPT from CI measurements) to minimize cold-build tail on bounded workers.
   $targets = @(
+    @{
+      Name = 'pe_entry_check'
+      Exe = $pwshExe
+      Out = $null
+      StampName = 'pe_entry_check.stamp'
+      CustomFingerprint = {
+        "v1|$compilerId|script=$(Get-FileSha256 (Join-Path $root 'scripts\ci-win-pe-entry-check.ps1'))|host_pion_toml=$(Get-FileSha256 (Join-Path $root 'packages\host\pion.toml'))"
+      }
+      Args = @('-NoProfile', '-NonInteractive', '-File', "$root\scripts\ci-win-pe-entry-check.ps1", '-BuildDir', $BuildDir)
+    },
+    @{
+      Name = 'invar_live_launch'
+      Exe = $pwshExe
+      Out = $liveLaunchDll
+      CustomFingerprint = {
+        $dotnetDesc = [System.Runtime.InteropServices.RuntimeInformation]::FrameworkDescription
+        "v1|$EnvFp|$($PSVersionTable.PSVersion)|$dotnetDesc|live_launch=$(Get-FileSha256 (Join-Path $root 'scripts\ci-win-live-launch.cs'))"
+      }
+      Args = @('-NoProfile', '-NonInteractive', '-EncodedCommand', $liveLaunchEncoded)
+    },
     @{ Name = 'win_a11y_test'; Out = "$BuildDir\bin\win_a11y_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_a11y_test.cpp',"/Fo:$BuildDir\obj\win_a11y_test\","/Fe:$BuildDir\bin\win_a11y_test.exe",'/link','ole32.lib','oleaut32.lib','uiautomationcore.lib','runtimeobject.lib','user32.lib') },
     @{ Name = 'win_app_compile'; Exe = 'clang'; Out = $null; Args = @('--target=x86_64-pc-windows-msvc','-fsyntax-only','-O2','-Ipackages/host/compat','-Ipackages/host/native','packages/host/native/win_app.c') },
     @{ Name = 'win_views_cookie_test'; Out = "$BuildDir\bin\win_views_cookie_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\compat','/Ipackages\host\native','/Ipackages\host\native\webview2\1.0.4258.31\build\native\include','packages\host\tests\win_views_cookie_test.cpp',"/Fo:$BuildDir\obj\win_views_cookie_test\","/Fe:$BuildDir\bin\win_views_cookie_test.exe",'/link','/LIBPATH:packages\host\native\webview2\1.0.4258.31\build\native\x64','mfplat.lib','mfreadwrite.lib','mfuuid.lib','d3d11.lib','dxgi.lib','dcomp.lib','advapi32.lib','ole32.lib','oleaut32.lib','shell32.lib','shlwapi.lib','user32.lib','version.lib','windowscodecs.lib') },
@@ -76,7 +101,6 @@ if ($Suite -eq 'shaders') {
   $targets = @($targets) + $smallTargets
 }
 
-$root = (Get-Location).Path
 $fileHashCache = @{}
 $includeRegex = [regex]'^\s*#\s*include\s*"([^"]+)"'
 function Get-FileSha256($fullPath) {
@@ -167,8 +191,9 @@ $clangVer = ((& clang --version 2>$null | Select-Object -First 1) -as [string])
 if (-not $clangVer) { $clangVer = 'unknown' }
 $compilerId = "$EnvFp|$($env:VCToolsVersion)|$($env:WindowsSDKVersion)|$($env:VSCMD_ARG_TGT_ARCH)|$clangVer"
 foreach ($t in $targets) {
-  $fp = Get-TargetFingerprint $t
-  $stampPath = "$BuildDir\stamps\$($t.Name).sha256"
+  $fp = if ($t.ContainsKey('CustomFingerprint')) { & $t.CustomFingerprint } else { Get-TargetFingerprint $t }
+  $stampName = if ($t.ContainsKey('StampName')) { $t.StampName } else { "$($t.Name).sha256" }
+  $stampPath = "$BuildDir\stamps\$stampName"
   $outReady = ($null -eq $t.Out) -or (Test-Path -LiteralPath $t.Out -PathType Leaf)
   if ($null -ne $fp -and $outReady -and (Test-Path -LiteralPath $stampPath -PathType Leaf)) {
     $prev = (Get-Content -Raw -LiteralPath $stampPath).Trim()
