@@ -172,7 +172,7 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
 
       - name: Build changed Windows binaries (incremental, parallel)
-        id: build
+        id: win-build
         if: steps.bin-cache.outputs.cache-hit != 'true'
         env:
           ENV_FP: ${{ steps.win-env.outputs.env_fp }}
@@ -184,7 +184,7 @@ jobs:
         # PR-scoped copy no other ref can restore. PRs restore main's binaries and rebuild only what changed.
         # Right after the builds, before the test step that could run out of time: saved on a cold main run cut off in
         # its tests too, so the next run is warm.
-        if: success() && github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.build.outputs.built == 'true'
+        if: success() && github.ref == 'refs/heads/main' && steps.bin-cache.outputs.cache-hit != 'true' && steps.win-build.outputs.built == 'true'
         continue-on-error: true
         timeout-minutes: 1
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -194,20 +194,76 @@ jobs:
             build_win_shaders/stamps
           key: ${{ steps.bin-cache.outputs.cache-primary-key }}
 
+      - name: Compute baked shader verification fingerprint
+        id: shader-fp
+        env:
+          ENV_FP: ${{ steps.win-env.outputs.env_fp }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inBin = 'build_win_shaders\shader_inputs.bin'
+          $p = Start-Process -FilePath 'build_win_shaders\bin\win_render_test.exe' -ArgumentList @('--dump-shader-inputs') -NoNewWindow -Wait -PassThru -RedirectStandardOutput $inBin
+          if ($p.ExitCode -ne 0) { throw "win_render_test --dump-shader-inputs failed with exit $($p.ExitCode)" }
+          $sha = [System.Security.Cryptography.SHA256]::Create()
+          try {
+            $envBytes = [System.Text.Encoding]::UTF8.GetBytes("env=$($env:ENV_FP)`n")
+            [void]$sha.TransformBlock($envBytes, 0, $envBytes.Length, $envBytes, 0)
+            foreach ($path in @($inBin, 'packages\host\native\win_shaders_baked.h', 'packages\host\tools\bake_win_shaders.c')) {
+              $hdr = [System.Text.Encoding]::UTF8.GetBytes("file=$path`n")
+              [void]$sha.TransformBlock($hdr, 0, $hdr.Length, $hdr, 0)
+              $bytes = [System.IO.File]::ReadAllBytes($path)
+              [void]$sha.TransformBlock($bytes, 0, $bytes.Length, $bytes, 0)
+            }
+            [void]$sha.TransformFinalBlock([byte[]]::new(0), 0, 0)
+            $fp = ([BitConverter]::ToString($sha.Hash) -replace '-', '').ToLowerInvariant()
+          } finally {
+            $sha.Dispose()
+            Remove-Item -LiteralPath $inBin -Force -ErrorAction SilentlyContinue
+          }
+          Write-Host "win-shaders baked verification fp=$fp"
+          "fp=$fp" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Restore verified baked-shader stamp
+        id: baked-stamp
+        if: ${{ github.event_name != 'workflow_dispatch' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build_win_shaders/baked_verified.stamp
+          key: win-shaders-baked-ok-v1-${{ steps.shader-fp.outputs.fp }}
+
+      - name: Decide whether Pass 1 rebake can be reused
+        id: pass1-reuse
+        env:
+          CACHE_HIT: ${{ steps.baked-stamp.outputs.cache-hit }}
+          WANT_FP: ${{ steps.shader-fp.outputs.fp }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stamp = 'build_win_shaders\baked_verified.stamp'
+          $skip = 'false'
+          if ($env:CACHE_HIT -eq 'true' -and (Test-Path -LiteralPath $stamp -PathType Leaf)) {
+            $got = (Get-Content -Raw -LiteralPath $stamp).Trim()
+            if ($got -eq $env:WANT_FP) {
+              $skip = 'true'
+            }
+          }
+          Write-Host "win-shaders Pass 1 reuse: skip=$skip (cache_hit=$($env:CACHE_HIT))"
+          "skip=$skip" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Run WARP smoke and baked shader tests (parallel)
         shell: pwsh
-        run: ./scripts/ci-win-run.ps1 -Suite shaders -BuildDir build_win_shaders
+        run: ./scripts/ci-win-run.ps1 -Suite shaders -BuildDir build_win_shaders -SkipPass1:('${{ steps.pass1-reuse.outputs.skip }}' -eq 'true')
 
       - name: Pass 1 — Bake win_shaders_baked.h from generated .cso files
         # (also when pass 2 failed: a shader change takes its baked header from this run's artifact)
-        if: always()
+        if: ${{ !cancelled() && (steps.win-build.outcome == 'success' || (steps.bin-cache.outputs.cache-hit == 'true' && steps.win-build.outcome == 'skipped')) && steps.pass1-reuse.outputs.skip != 'true' }}
         shell: cmd
         run: |
           build_win_shaders\bin\bake_win_shaders.exe build_win_shaders\gen_cso build_win_shaders\win_shaders_baked.h
           if errorlevel 1 exit /b %errorlevel%
 
       - name: Upload freshly baked win_shaders_baked.h artifact
-        if: always()
+        if: ${{ !cancelled() && (steps.win-build.outcome == 'success' || (steps.bin-cache.outputs.cache-hit == 'true' && steps.win-build.outcome == 'skipped')) && steps.pass1-reuse.outputs.skip != 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: win-shaders-baked
@@ -215,17 +271,43 @@ jobs:
           if-no-files-found: error
 
       - name: Verify baked key count, 0-diff vs committed header, and Pass 2 0-.cso invariant
+        env:
+          SKIP_PASS1: ${{ steps.pass1-reuse.outputs.skip }}
         shell: bash
         run: |
-          KEY_COUNT=$(grep -c 'baked_shader_' build_win_shaders/win_shaders_baked.h)
+          if [ "$SKIP_PASS1" = "true" ]; then
+            HEADER="packages/host/native/win_shaders_baked.h"
+            echo "Pass 1 reused (verified baked-shader stamp hit); checking committed header table count and Pass 2 0-.cso invariant"
+          else
+            HEADER="build_win_shaders/win_shaders_baked.h"
+          fi
+          KEY_COUNT=$(grep -c 'baked_shader_' "$HEADER")
           echo "Baked shader count (definitions+table): $KEY_COUNT"
-          TABLE_COUNT=$(grep -c 'ULL, sizeof baked_shader_' build_win_shaders/win_shaders_baked.h)
+          TABLE_COUNT=$(grep -c 'ULL, sizeof baked_shader_' "$HEADER")
           echo "Baked shader table entries: $TABLE_COUNT"
           test "$TABLE_COUNT" -eq 26
-          diff -u --strip-trailing-cr packages/host/native/win_shaders_baked.h build_win_shaders/win_shaders_baked.h
+          if [ "$SKIP_PASS1" != "true" ]; then
+            diff -u --strip-trailing-cr packages/host/native/win_shaders_baked.h build_win_shaders/win_shaders_baked.h
+          fi
           CSO_COUNT=$(find build_win_shaders/empty_verify -name '*.cso' | wc -l)
           echo "Pass 2 runtime .cso count: $CSO_COUNT"
           test "$CSO_COUNT" -eq 0
+
+      - name: Write verified baked-shader stamp (main only)
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.pass1-reuse.outputs.skip != 'true' }}
+        env:
+          WANT_FP: ${{ steps.shader-fp.outputs.fp }}
+        shell: pwsh
+        run: Set-Content -NoNewline -Encoding ascii -Path 'build_win_shaders\baked_verified.stamp' -Value $env:WANT_FP
+
+      - name: Save verified baked-shader stamp (main only)
+        if: ${{ success() && github.ref == 'refs/heads/main' && steps.pass1-reuse.outputs.skip != 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: build_win_shaders/baked_verified.stamp
+          key: win-shaders-baked-ok-v1-${{ steps.shader-fp.outputs.fp }}
 
       - name: Check 60s duration target
         if: always()

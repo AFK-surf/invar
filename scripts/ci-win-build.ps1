@@ -13,7 +13,7 @@ New-Item -ItemType Directory -Force -Path "$BuildDir/bin", "$BuildDir/obj", "$Bu
 
 if ($Suite -eq 'shaders') {
   $targets = @(
-    @{ Name = 'win_render_test'; Out = "$BuildDir\bin\win_render_test.exe"; Args = @('/nologo','/O2','/EHsc','/DMB_NO_MOONBIT_H','/Ipackages\host\native','packages\host\tests\win_render_test.cpp','packages\host\native\win_render.cpp',"/Fo:$BuildDir\obj\win_render_test\","/Fe:$BuildDir\bin\win_render_test.exe") },
+    @{ Name = 'win_render_test'; Out = "$BuildDir\bin\win_render_test.exe"; Args = @('/nologo','/O2','/MP','/EHsc','/DMB_NO_MOONBIT_H','/Ipackages\host\native','packages\host\tests\win_render_test.cpp','packages\host\native\win_render.cpp',"/Fo:$BuildDir\obj\win_render_test\","/Fe:$BuildDir\bin\win_render_test.exe") },
     @{ Name = 'win_vbuf_test'; Out = "$BuildDir\bin\win_vbuf_test.exe"; Args = @('/nologo','/O2','/EHsc','/W3','/WX','/utf-8','/D_CRT_SECURE_NO_WARNINGS','/Ipackages\host\native','packages\host\tests\win_vbuf_test.cpp',"/Fo:$BuildDir\obj\win_vbuf_test\","/Fe:$BuildDir\bin\win_vbuf_test.exe",'/link','d3d11.lib','d3dcompiler.lib','dcomp.lib','dwmapi.lib','dxgi.lib','gdi32.lib','user32.lib','windowscodecs.lib','ole32.lib') },
     @{ Name = 'bake_win_shaders'; Out = "$BuildDir\bin\bake_win_shaders.exe"; Args = @('/nologo','/O2','packages\host\tools\bake_win_shaders.c',"/Fo:$BuildDir\obj\bake_win_shaders\","/Fe:$BuildDir\bin\bake_win_shaders.exe") }
   )

@@ -23,6 +23,8 @@
 #endif
 #include <windows.h>
 #include <d3d11.h>
+#include <fcntl.h>
+#include <io.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -53,6 +55,7 @@ void invar_win_set_liquid_ps_override(int mode);
 void mb_host_render_dirty(double x, double y, double w, double h);
 void invar_win_shader_stats(int *baked_hits, int *disk_hits, int *runtime_compiles);
 void invar_win_shader_stats_reset(void);
+void invar_win_dump_shader_inputs(FILE *f);
 
 size_t invar_test_array_length(const void *p) {
   (void)p;
@@ -3053,13 +3056,19 @@ static int run_liquid_specialization_parity(void) {
 }
 
 int main(int argc, char **argv) {
+  if (argc >= 2 && strcmp(argv[1], "--dump-shader-inputs") == 0) {
+    _setmode(_fileno(stdout), _O_BINARY);
+    invar_win_dump_shader_inputs(stdout);
+    fflush(stdout);
+    return 0;
+  }
   int pass = 0;
   int atlas_only = 0;
   if (argc >= 2 && strcmp(argv[1], "--pass1") == 0) pass = 1;
   else if (argc >= 2 && strcmp(argv[1], "--pass2") == 0) pass = 2;
   else if (argc >= 2 && strcmp(argv[1], "--pass2-atlas") == 0) { pass = 2; atlas_only = 1; }
   else {
-    fprintf(stderr, "usage: win_render_test --pass1 | --pass2 | --pass2-atlas\n");
+    fprintf(stderr, "usage: win_render_test --pass1 | --pass2 | --pass2-atlas | --dump-shader-inputs\n");
     return 2;
   }
 

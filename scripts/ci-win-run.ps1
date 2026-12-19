@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory)][ValidateSet('shaders', 'host')][string]$Suite,
-  [string]$BuildDir = $(if ($Suite -eq 'shaders') { 'build_win_shaders' } else { 'build_win_host' })
+  [string]$BuildDir = $(if ($Suite -eq 'shaders') { 'build_win_shaders' } else { 'build_win_host' }),
+  [switch]$SkipPass1
 )
 
 $jobName = if ($Suite -eq 'shaders') { 'win-shaders' } else { 'win-host-tests' }
@@ -138,13 +139,16 @@ function Write-TestResult($r, $context = '') {
 # when the player UI thread is starved, so keep that test at AboveNormal priority.
 if ($Suite -eq 'shaders') {
   New-Item -ItemType Directory -Force -Path "$root\$BuildDir\gen_cso", "$root\$BuildDir\empty_verify" | Out-Null
-  $specs = @(
+  $specs = @()
+  if (-not $SkipPass1) {
     # Prioritize the 26-shader runtime D3DCompile critical path on 2-core runners.
-    @{ Name = 'pass1_warp_smoke'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass1'); Priority = 'AboveNormal'; Env = @{
+    $specs += @{ Name = 'pass1_warp_smoke'; Exe = "$binDir\win_render_test.exe"; Args = @('--pass1'); Priority = 'AboveNormal'; Env = @{
       INVAR_NO_WARM = '1'
       INVAR_IGNORE_BAKED = '1'
       INVAR_SHADERS = "$root\$BuildDir\gen_cso"
-    }},
+    }}
+  }
+  $specs += @(
     @{ Name = 'win_vbuf_test'; Exe = "$binDir\win_vbuf_test.exe"; Args = @(); Env = @{ INVAR_NO_WARM = '1'; INVAR_REQUIRE_BAKED = '1' }},
     # pass2_baked_default runs the full numerical suite; atlas1024 checks only INVAR_ATLAS_SIZE=1024, the 26 baked
     # shader hits, the V-text-gamma atlas upload and V18-GlassOverlayDamage.
