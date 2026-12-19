@@ -142,6 +142,7 @@ pub fn query_capabilities() -> Array[CapabilityRow] {
   [
     CapabilityRow::{ name: "shader_supported", value: bstr(hostapi::shader_supported()) },
     CapabilityRow::{ name: "layer_supported", value: bstr(hostapi::layer_supported()) },
+    CapabilityRow::{ name: "layer_render_supported", value: bstr(hostapi::layer_render_supported()) },
     CapabilityRow::{ name: "mesh_supported", value: bstr(hostapi::mesh_supported()) },
     CapabilityRow::{ name: "texture_warp_supported", value: bstr(ui::texture_warp_supported()) },
     CapabilityRow::{ name: "effect_layer_supported", value: bstr(ui::effect_layer_supported()) },

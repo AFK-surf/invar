@@ -11,6 +11,7 @@ pub struct HostExt {
   pub mut glyph_ink_bbox : (String, Double, Int, Int, FixedArray[Double]) -> Int
   pub mut back_enabled_for : (Int, Bool) -> Unit
   pub mut layer_supported : () -> Bool
+  pub mut layer_render_supported : Option[() -> Bool]
   pub mut layer_render : (Int, Int, Int, Double, FixedArray[Float], Int) -> Bool
   pub mut layer_destroy : (Int) -> Unit
   pub mut set_window_close : (() -> Bool) -> Unit
@@ -67,6 +68,7 @@ pub fn HostExt::noop() -> HostExt {
     glyph_ink_bbox: fn(_, _, _, _, _) { -1 },
     back_enabled_for: local_unit_int_bool,
     layer_supported: local_false,
+    layer_render_supported: Option::None,
     layer_render: fn(
       _id : Int,
       _phys_w : Int,
@@ -2194,8 +2196,20 @@ pub fn back_enabled_for(wid : Int, on : Bool) -> Unit {
   (current_host_ext.ext.back_enabled_for)(wid, on)
 }
 
+/// Whether offscreen layer textures (such as `ShaderTarget`) are available on the active host.
+/// Does not guarantee that `layer_render` (UI subtree / frame capture) is supported; query
+/// `layer_render_supported()` before calling `layer_render`.
 pub fn layer_supported() -> Bool {
   (current_host_ext.ext.layer_supported)()
+}
+
+/// Whether `layer_render` (UI subtree / frame capture into offscreen layers) is supported.
+/// Falls back to `layer_supported()` for hosts that do not install a dedicated hook.
+pub fn layer_render_supported() -> Bool {
+  match current_host_ext.ext.layer_render_supported {
+    Some(f) => f()
+    Option::None => (current_host_ext.ext.layer_supported)()
+  }
 }
 
 pub fn layer_render(

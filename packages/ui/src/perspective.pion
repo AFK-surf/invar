@@ -1328,13 +1328,15 @@ fn Ctx::perspective_apply(self : Ctx, at : PerspectiveAt, end : Int, outer_sats~
   } else {
     (dmax(1.0, (at.w * sc).round()).to_int(), dmax(1.0, (at.h * sc).round()).to_int(), at.x, at.y)
   }
-  if at.is_effect &&
-  (!hostapi::layer_supported() ||
-    phys_w < 1 ||
-    phys_h < 1 ||
-    phys_w > hostapi::layer_upload_max_edge ||
-    phys_h > hostapi::layer_upload_max_edge) {
-    at.state.effect_active = false
+  if !hostapi::layer_render_supported() ||
+  (at.is_effect &&
+    (phys_w < 1 ||
+      phys_h < 1 ||
+      phys_w > hostapi::layer_upload_max_edge ||
+      phys_h > hostapi::layer_upload_max_edge)) {
+    if at.is_effect {
+      at.state.effect_active = false
+    }
     restore_outer_clips_range(self.inst, at.k0, end, at.outer_clip, at.outer_clip_out)
     return
   }

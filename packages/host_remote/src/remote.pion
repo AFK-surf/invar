@@ -45,6 +45,9 @@ extern "C" fn text(id : Int, k : Int, p : Ptr, n : Int, a : Int, b : Int) -> Uni
 
 extern "C" fn outside(k : Int, id : Int, st : Int) -> Unit = "ivr_outside" { (cb.outside)(k, id, st) }
 extern "C" fn state(st : Int) -> Unit = "ivr_state" { (cb.state)(st) }
+extern "C" fn shader_sync(enabled : Int) -> Unit = "ivr_shader_sync" {
+  if cb.installed { sync_shader_hooks(enabled != 0) }
+}
 extern "C" fn mesh_sync(enabled : Int) -> Unit = "ivr_mesh_sync" {
   if cb.installed { sync_mesh_hook(enabled != 0) }
 }
@@ -96,7 +99,9 @@ extern "C" fn image_load(p : Ptr, n : Int, max_px : Int) -> Int = "ivr_image_loa
 extern "C" fn image_info(id : Int, p : Ptr) -> Int = "ivr_image_info"
 extern "C" fn image_free(id : Int) -> Unit = "ivr_image_free"
 extern "C" fn image_pixels(id : Int, p : Ptr, n : Int) -> Int = "ivr_image_pixels"
+extern "C" fn shader_supported() -> Int = "ivr_shader_supported"
 extern "C" fn layer_supported() -> Int = "ivr_layer_supported"
+extern "C" fn layer_render_supported() -> Int = "ivr_layer_render_supported"
 extern "C" fn mesh_supported() -> Int = "ivr_mesh_supported"
 extern "C" fn gpu3d_enabled() -> Int = "ivr_gpu3d_enabled"
 extern "C" fn gpu3d_caps() -> Int = "ivr_gpu3d_caps"
@@ -165,6 +170,22 @@ fn bit(value : Bool) -> Int { if value { 1 } else { 0 } }
 
 fn attach(parent : Ptr, clear : Int, bits : Int) -> Int {
   if cb.started { attach_native(parent, clear, bits) } else { -1 }
+}
+
+fn sync_shader_hooks(enabled : Bool) -> Unit {
+  if enabled {
+    hostapi::set_shader_hooks(
+      fn(id, msl, _glsl, _hlsl) { shader_create(ui::current_window_id(), id, str_data_ptr(msl), msl.length()) != 0 },
+      shader_destroy,
+      fn(prog, layer, w, h, u, nu, t, nt, flags) {
+        let safe_nu = if nu < 0 { 0 } else if nu > u.length() { u.length() } else { nu }
+        let safe_nt = if nt < 0 { 0 } else if nt > t.length() { t.length() } else { nt }
+        shader_run(ui::current_window_id(), prog, layer, w, h, array_data_ptr(u), safe_nu, array_data_ptr(t), safe_nt, flags) != 0
+      },
+    )
+  } else {
+    hostapi::reset_shader_hooks()
+  }
 }
 
 fn sync_mesh_hook(enabled : Bool) -> Unit {
@@ -293,6 +314,7 @@ pub fn install() -> Unit {
   ext.atlas_pages = fn(c, n) { n > 0 && n <= pages(bit(c)) }
   ext.atlas_initial_size = h.atlas_size
   ext.layer_supported = fn() { layer_supported() != 0 }
+  ext.layer_render_supported = Some(fn() { layer_render_supported() != 0 })
   ext.layer_render = fn(id, pw, ph, sc, inst, count) {
     if count < 0 || (count > 0 && inst.length() < count * 64) {
       false
@@ -338,20 +360,12 @@ pub fn install() -> Unit {
   }
   hostapi::set_host(h)
   hostapi::set_host_ext(ext)
-  hostapi::set_shader_hooks(
-    fn(id, msl, _glsl, _hlsl) { shader_create(ui::current_window_id(), id, str_data_ptr(msl), msl.length()) != 0 },
-    shader_destroy,
-    fn(prog, layer, w, h, u, nu, t, nt, flags) {
-      let safe_nu = if nu < 0 { 0 } else if nu > u.length() { u.length() } else { nu }
-      let safe_nt = if nt < 0 { 0 } else if nt > t.length() { t.length() } else { nt }
-      shader_run(ui::current_window_id(), prog, layer, w, h, array_data_ptr(u), safe_nu, array_data_ptr(t), safe_nt, flags) != 0
-    },
-  )
   hostapi::set_native_wake(wake_ptr())
   hostapi::set_native_shape(detached())
   hostapi::set_native_glyph_ink_bbox(bbox_detached())
   install_backdrop_warp_hooks()
   cb.installed = true
+  sync_shader_hooks(shader_supported() != 0)
   sync_mesh_hook(mesh_supported() != 0)
   sync_gpu3d_hooks(gpu3d_enabled() != 0)
 }

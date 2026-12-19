@@ -14,7 +14,8 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    enable `hostapi::layer_render`, and `IV_CAP_MESH` (requires `IV_CAP_SHADER`)
    to enable `hostapi::mesh_supported()` and `hostapi::mesh_draw_batch` over the
    wire; older sinks without
-   `capabilities` or v1 sinks report `layer_supported() == false` and
+   `capabilities` or v1 sinks report `shader_supported() == false`,
+   `layer_supported() == false`, `layer_render_supported() == false`, and
    `mesh_supported() == false`). Enabling
    `IV_CAP_SHADER` allows
    the guest to compile and execute fragment shaders on the device GPU (up to
@@ -44,11 +45,15 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    `<= 2 MiB` / `8191` instances, unacknowledged window `<= 16 MiB`, stateless
    offscreen encoding without whole-window adaptive glass borrowing, so
    `capture_frame_snapshot` uses default adaptive glass/ink polarity). Granting
-   only `IV_CAP_SHADER` without `IV_CAP_LAYER` leaves `layer_render` returning
-   `false`: features built on `layer_render` (`capture_*_snapshot`,
-   `perspective_3d`, `NavTransition::layered()`) attempt one call and fall back
-   cleanly to their existing non-layer paths (cleanup `layer_destroy` calls on
-   unsent IDs are no-ops and emit no `IV_OP_LAYER_DROP`). All three layer-write
+   only `IV_CAP_SHADER` without `IV_CAP_LAYER` leaves
+   `hostapi::layer_render_supported() == false` (and `layer_render` returning
+   `false`): features built on `layer_render` (`effect_layer`, `Effect::warp`,
+   `capture_*_snapshot`, `perspective_3d`, `NavTransition::layered()`,
+   `reveal`) query `layer_render_supported()` first and fall back directly to
+   their non-layer paths without issuing any `layer_render` call (if
+   `layer_render` is ever invoked directly or fails transiently when supported,
+   cleanup `layer_destroy` calls on unsent IDs remain no-ops and emit no
+   `IV_OP_LAYER_DROP`). All three layer-write
    ops (`SHADER_RUN`, `LAYER_RENDER`, `MESH_DRAW`) share unified failure
    recovery via report v2 (`IV_REPORT_MAX = 8192`, 56 B header + 16 B records
    carrying `seq_lo` and monotonic `fail_total`): covered failures (superseded

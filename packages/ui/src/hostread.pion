@@ -569,6 +569,32 @@ pub fn Tester::set_next_overlay_open_fail(self : Tester, fail : Bool) -> Unit {
 }
 
 ///|
+/// Override `hostapi::layer_render_supported()` independently of `hostapi::layer_supported()` on the fake host.
+/// Pass `Option::None` to defer to the live outer host's `layer_render_supported` (if attached) or fall back to `layer_supported()`.
+pub fn Tester::set_layer_render_supported(self : Tester, supported : Option[Bool]) -> Unit {
+  self.fake.layer_render_supported_override = supported
+  self.fake.wants = true
+}
+
+///|
+/// Number of `hostapi::layer_render` invocations recorded by the fake host since creation or last reset.
+pub fn Tester::layer_render_calls(self : Tester) -> Int {
+  self.fake.layer_render_calls
+}
+
+///|
+/// Reset the fake host's `layer_render` invocation counter to `0`.
+pub fn Tester::reset_layer_render_calls(self : Tester) -> Unit {
+  self.fake.layer_render_calls = 0
+}
+
+///|
+/// Make the next `count` calls to `hostapi::layer_render` on the fake host fail and return `false`.
+pub fn Tester::fail_next_layer_render(self : Tester, count~ : Int = 1) -> Unit {
+  self.fake.layer_render_fail_next = if count > 0 { count } else { 0 }
+}
+
+///|
 /// All raw JSON strings passed to `window_open_id` on this fake host, oldest first.
 pub fn Tester::window_open_jsons(self : Tester) -> Array[String] {
   self.fake.window_open_jsons.copy()

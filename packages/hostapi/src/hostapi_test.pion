@@ -666,6 +666,7 @@ test "retained GPU layer API: layer_tex_base, noop defaults, invalid-arg guards,
   debug_assert(layer_tex_base == 12582912, "layer_tex_base == 3 << 22 == 12582912")
   set_host_ext(HostExt::noop())
   debug_assert(!layer_supported(), "noop layer_supported is false")
+  debug_assert(!layer_render_supported(), "noop layer_render_supported falls back to false")
   let empty_inst : FixedArray[Float] = FixedArray::make(0, Float::from_double(0.0))
   debug_assert(!layer_render(1, 100, 100, 2.0, empty_inst, 0), "noop layer_render is false")
   layer_destroy(1)
@@ -693,6 +694,13 @@ test "retained GPU layer API: layer_tex_base, noop defaults, invalid-arg guards,
   set_host_ext(ext)
 
   debug_assert(layer_supported(), "custom host layer_supported is true")
+  debug_assert(layer_render_supported(), "layer_render_supported falls back to layer_supported when hook is None")
+  ext.layer_render_supported = Some(fn() -> Bool { false })
+  debug_assert(layer_supported(), "layer_supported remains true when layer_render_supported is overridden false")
+  debug_assert(!layer_render_supported(), "dedicated layer_render_supported hook overrides fallback")
+  ext.layer_render_supported = Some(fn() -> Bool { true })
+  debug_assert(layer_render_supported(), "dedicated layer_render_supported hook returns true")
+  ext.layer_render_supported = Option::None
   // Invalid arguments must be rejected without calling host
   debug_assert(!layer_render(0, 64, 64, 2.0, empty_inst, 0), "id <= 0 rejected")
   debug_assert(!layer_render(1, 0, 64, 2.0, empty_inst, 0), "phys_w <= 0 rejected")

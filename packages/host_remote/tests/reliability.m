@@ -10,6 +10,7 @@ extern uint64_t iv_host_atlas_reset_count_for_test(void);
 extern void mb_text_set_scale(double);
 static int glyphs, notify_calls, in_tick_reschedule, key_reschedule;
 static int outside_resets;
+static int shader_sync_val = -1;
 static int mesh_sync_val = -1;
 static int gpu3d_sync_val = -1;
 static int lr_frame_mode;  // 0=off, 1=happy in-frame, 2=in-frame upload refused
@@ -30,6 +31,7 @@ void ivr_key(int wid, int b, int c) {
 }
 void ivr_text(int a, int b, const char *p, int c, int d, int e) {}
 void ivr_state(int a) {}
+void ivr_shader_sync(int enabled) { shader_sync_val = enabled; }
 void ivr_mesh_sync(int enabled) { mesh_sync_val = enabled; }
 void ivr_gpu3d_sync(int enabled) { gpu3d_sync_val = enabled; }
 static int oneshot_layer = 0, oneshot_retry_ok = -1, oneshot_calls = 0;
@@ -920,6 +922,8 @@ static void mesh_draw_guest_tests(NSView *parent) {
                            .wake = notify, .packet = receive_packet,
                            .capabilities = IV_CAP_SHADER | IV_CAP_LAYER};
   assert(iv_remote_configure(&nomesh, ep_nomesh) == IV_OK);
+  assert(ivr_shader_supported() == 1 && shader_sync_val == 1);
+  assert(ivr_layer_supported() == 1 && ivr_layer_render_supported() == 1);
   assert(ivr_mesh_supported() == 0 && mesh_sync_val == 0);
   assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
   assert(ivr_mesh_draw_batch(1, 201, 16, 16, 1, verts, 4, indices, 6, cmd, 1) == 0);
@@ -932,6 +936,8 @@ static void mesh_draw_guest_tests(NSView *parent) {
                         .wake = notify, .packet = receive_packet,
                         .capabilities = IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH};
   assert(iv_remote_configure(&cfg, ep) == IV_OK);
+  assert(ivr_shader_supported() == 1 && shader_sync_val == 1);
+  assert(ivr_layer_supported() == 1 && ivr_layer_render_supported() == 1);
   assert(ivr_mesh_supported() == 1 && mesh_sync_val == 1);
   assert(ivr_attach((__bridge void *)parent, 0, 0) == 1);
 

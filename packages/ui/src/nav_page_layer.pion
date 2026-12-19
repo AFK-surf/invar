@@ -349,7 +349,7 @@ fn Ctx::nav_page_layer_admits(self : Ctx) -> Bool {
   (!text_runs.on || nav_page_layer_tester_host.v) &&
   occlude_ord.v < 0 &&
   self.scale > 0.0 &&
-  hostapi::layer_supported()
+  hostapi::layer_render_supported()
 }
 
 ///|
@@ -363,7 +363,7 @@ fn Ctx::nav_page_admit_why(self : Ctx) -> String {
     "admit:occluded"
   } else if !(self.scale > 0.0) {
     "admit:scale"
-  } else if !hostapi::layer_supported() {
+  } else if !hostapi::layer_render_supported() {
     "admit:layer_unsupported"
   } else {
     ""

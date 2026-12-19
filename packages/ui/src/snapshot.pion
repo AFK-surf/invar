@@ -434,6 +434,9 @@ fn register_snapshot_layer(
 /// Returns `None` if no frame has been presented yet or if the active host does not support offscreen
 /// GPU layers (`hostapi::layer_render` returns `false`).
 pub fn capture_frame_snapshot() -> Option[FrameSnapshot] {
+  if !hostapi::layer_render_supported() {
+    return Option::None
+  }
   let (prev, n, w, h, scale, r, gg, b) = match presented.last_frame() {
     Some(f) => f
     Option::None => return Option::None
@@ -489,7 +492,7 @@ fn snapshot_paint_tree_to_layer(
   bg : Option[(Double, Double, Double, Double)],
   only_under : Option[view::NodeId],
 ) -> Option[FrameSnapshot] {
-  if w <= 0.0 || h <= 0.0 || sc <= 0.0 || !hostapi::layer_supported() {
+  if w <= 0.0 || h <= 0.0 || sc <= 0.0 || !hostapi::layer_render_supported() {
     return Option::None
   }
   let phys_w = dmax(1.0, (w * sc).round()).to_int()
@@ -620,7 +623,7 @@ pub fn capture_subtree_snapshot(
   scale? : Double,
   bg? : (Double, Double, Double, Double),
 ) -> Option[FrameSnapshot] {
-  if w <= 0.0 || h <= 0.0 || !hostapi::layer_supported() {
+  if w <= 0.0 || h <= 0.0 || !hostapi::layer_render_supported() {
     return Option::None
   }
   let sc = match scale {
@@ -696,7 +699,7 @@ pub fn capture_node_snapshot(
   scale? : Double,
   bg? : (Double, Double, Double, Double),
 ) -> Option[FrameSnapshot] {
-  if !v.alive() || !hostapi::layer_supported() {
+  if !v.alive() || !hostapi::layer_render_supported() {
     return Option::None
   }
   let (nx, ny, nw, nh) = v.rect()

@@ -164,6 +164,9 @@ pub struct FakeHost {
   priv mut overlay_supported : Bool
   priv mut overlay_below_supported : Bool
   priv mut overlay_fail_next : Bool
+  priv mut layer_render_supported_override : Option[Bool]
+  priv mut layer_render_calls : Int
+  priv mut layer_render_fail_next : Int
   priv window_open_jsons : Array[String]
   priv mut backdrop : Int
   priv mut font_scale : Double

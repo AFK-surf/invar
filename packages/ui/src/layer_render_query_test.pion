@@ -1,0 +1,242 @@
+// Unit tests for `hostapi::layer_render_supported()` gating across all `ui` call sites:
+// - When `layer_supported == true` and `layer_render_supported == false` (remote `SHADER`-only /
+//   `SHADER|MESH` without `LAYER`), every `layer_render` consumer degrades without calling
+//   `hostapi::layer_render` (`Tester::layer_render_calls() == 0`), while layer-texture-only APIs
+//   (`GpuCanvas::fit`, `texture_warp_supported`) continue to work.
+// - When `layer_render_supported == true` and a single `layer_render` call fails transiently,
+//   callers degrade for that frame without latching unsupported and retry on the next paint/call.
+
+import "hostapi"
+import "shader_source"
+import "signals"
+import "view"
+
+fn lrq_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    abort("layer_render_query_test: " + msg)
+  }
+}
+
+fn lrq_install_shader_and_mesh() -> Unit {
+  hostapi::set_shader_hooks(
+    fn(_id, _m, _g, _h) { true },
+    fn(_id) { () },
+    fn(_p, _l, _w, _h, _u, _nu, _t, _nt, _f) { true },
+  )
+  hostapi::set_mesh_hook(fn(_l, _pw, _ph, _c, _v, _nv, _i, _ni, _cm, _nc) { true })
+}
+
+test "ui: layer_render_supported=false degrades all 8+2 sites with 0 layer_render calls while keeping layer textures" {
+  let dark = signals::signal(false)
+  let bump = signals::signal(0)
+  let el_shader_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let el_warp_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let node_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let canvas_ref : signals::Ref[Option[GpuCanvas]] = signals::ref_new(Option::None)
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+  let grid = WarpGrid::identity(2, 2)
+  let warp_frame = WarpFrame::new(grid)
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.fill().ground(rgba(16, 18, 24, 255))
+      // 1. effect_layer (shader)
+      let _ = root.box(fn(card : view::View) {
+        let _ = card.over_xy(4.0, 4.0).width(80.0).height(40.0).ground(fn() {
+          rgba(220 - bump.get() * 20, 40, 40, 255)
+        })
+        el_shader_ref.v = Some(effect_layer(card, fn() {
+          let _ = bump.get()
+          match sh_ref.v {
+            Some(sh) => Effect::shader(sh)
+            Option::None => Effect::none()
+          }
+        }))
+      })
+      // 2. effect_layer (Effect::warp)
+      let _ = root.box(fn(card : view::View) {
+        let _ = card.over_xy(90.0, 4.0).width(80.0).height(40.0).ground(fn() {
+          rgba(40, 220 - bump.get() * 20, 40, 255)
+        })
+        el_warp_ref.v = Some(effect_layer(card, fn() { Effect::warp(warp_frame) }))
+      })
+      // 3. non-effect perspective_3d
+      let _ = root.box(fn(card : view::View) {
+        let _ = card.over_xy(4.0, 50.0).width(80.0).height(40.0).ground(fn() {
+          rgba(40, 40, 220 - bump.get() * 20, 255)
+        })
+        perspective_3d(card, fn() { Perspective3D::of(rotate_y=0.35, perspective=400.0) })
+      })
+      // 4. plain node for capture_node_snapshot
+      let _ = root.box(fn(card : view::View) {
+        let _ = card.over_xy(90.0, 50.0).width(60.0).height(30.0).ground(rgba(200, 200, 40, 255))
+        node_ref.v = Some(card)
+      })
+      // 5. GpuCanvas (layer-texture-only, must still work!)
+      let _ = root.box(fn(card : view::View) {
+        let _ = card.over_xy(4.0, 100.0).width(64.0).height(64.0)
+        canvas_ref.v = Some(GpuCanvas::new(card))
+      })
+    },
+    w=240.0,
+    h=240.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  lrq_install_shader_and_mesh()
+  let src = shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }")
+  sh_ref.v = CustomShader::compile(src)
+  lrq_check(sh_ref.v.is_some(), "dummy shader must compile")
+
+  // Simulate remote SHADER | MESH without LAYER: layer_supported=true, layer_render_supported=false.
+  t.set_layer_render_supported(Some(false))
+  t.reset_layer_render_calls()
+
+  // Capability query assertions
+  lrq_check(hostapi::layer_supported(), "layer_supported must remain true")
+  lrq_check(!hostapi::layer_render_supported(), "layer_render_supported must be false")
+  lrq_check(!effect_layer_supported(), "effect_layer_supported must follow layer_render_supported (false)")
+  lrq_check(texture_warp_supported(), "texture_warp_supported must remain true when layer+shader+mesh")
+
+  // Paint exercises effect_layer (shader), effect_layer (Effect::warp), and non-effect perspective_3d
+  bump.set(1)
+  t.frame()
+  lrq_check(t.layer_render_calls() == 0, "effect_layer + Effect::warp + perspective_3d must make 0 layer_render calls")
+  match el_shader_ref.v {
+    Some(el) => lrq_check(!el.is_active(), "shader effect_layer must be inactive")
+    Option::None => lrq_check(false, "missing el_shader")
+  }
+  match el_warp_ref.v {
+    Some(el) => lrq_check(!el.is_active(), "Effect::warp must be inactive without layer_render")
+    Option::None => lrq_check(false, "missing el_warp")
+  }
+
+  // Layer-texture-only API (`GpuCanvas::fit`) must still succeed!
+  match canvas_ref.v {
+    Some(cv) => {
+      lrq_check(cv.fit(64.0, 64.0).is_some(), "GpuCanvas::fit must still succeed when layer_supported is true")
+      cv.drop()
+    }
+    Option::None => lrq_check(false, "missing canvas")
+  }
+
+  // nav_page_layer_admits & nav_page_admit_why
+  let ctx = g()
+  let saved_scale = ctx.scale
+  let saved_nav_tester = nav_page_layer_tester_host.v
+  ctx.scale = 2.0
+  nav_page_layer_tester_host.v = true
+  lrq_check(!ctx.nav_page_layer_admits(), "nav_page_layer_admits must be false")
+  lrq_check(ctx.nav_page_admit_why() == "admit:layer_unsupported", "nav_page_admit_why must report admit:layer_unsupported")
+  nav_page_layer_tester_host.v = saved_nav_tester
+  ctx.scale = saved_scale
+
+  // capture_frame_snapshot, capture_subtree_snapshot, capture_node_snapshot, snapshot_paint_tree_to_layer
+  lrq_check(capture_frame_snapshot().is_none(), "capture_frame_snapshot must return None")
+  lrq_check(
+    capture_subtree_snapshot(64.0, 64.0, fn(v) { let _ = v.fill().ground(rgba(255, 0, 0, 255)) }).is_none(),
+    "capture_subtree_snapshot must return None",
+  )
+  match node_ref.v {
+    Some(v) => {
+      lrq_check(capture_node_snapshot(v).is_none(), "capture_node_snapshot must return None")
+      lrq_check(
+        snapshot_paint_tree_to_layer(view::Tree::new(fn(_) { () }), 0.0, 0.0, 64.0, 64.0, 1.0, Option::None, Option::None).is_none(),
+        "snapshot_paint_tree_to_layer must return None",
+      )
+    }
+    Option::None => lrq_check(false, "missing node_ref")
+  }
+  lrq_check(t.layer_render_calls() == 0, "snapshot paths must make 0 layer_render calls")
+
+  // reveal_from must not capture a snapshot or call layer_render
+  reveal_from(40.0, 40.0, dark=fn() { dark.untracked() })
+  dark.set(true)
+  t.frame()
+  lrq_check(snapshot_live_count() == 0, "reveal must not allocate a snapshot when layer_render_supported is false")
+  lrq_check(t.layer_render_calls() == 0, "reveal must make 0 layer_render calls")
+
+  // Flipping layer_render_supported to true proves all 3 painted paths (shader effect, Effect::warp, perspective_3d)
+  // genuinely invoke layer_render when supported.
+  t.set_layer_render_supported(Some(true))
+  bump.set(2)
+  t.frame()
+  lrq_check(t.layer_render_calls() >= 3, "enabling layer_render_supported must invoke layer_render for all 3 nodes")
+
+  match sh_ref.v {
+    Some(sh) => sh.destroy()
+    Option::None => ()
+  }
+  t.dispose()
+}
+
+test "ui: transient layer_render failure degrades once and retries without latching unsupported" {
+  let tick_sig = signals::signal(0)
+  let el_ref : signals::Ref[Option[EffectLayer]] = signals::ref_new(Option::None)
+  let sh_ref : signals::Ref[Option[CustomShader]] = signals::ref_new(Option::None)
+
+  let t = Tester::tree(
+    fn(root : view::View) {
+      let _ = root.fill().ground(rgba(16, 18, 24, 255))
+      let _ = root.box(fn(card : view::View) {
+        let _ = card.over_xy(10.0, 10.0).width(80.0).height(40.0).ground(fn() {
+          if tick_sig.get() % 2 == 0 { rgba(220, 50, 50, 255) } else { rgba(50, 220, 50, 255) }
+        })
+        el_ref.v = Some(effect_layer(card, fn() {
+          let _ = tick_sig.get()
+          match sh_ref.v {
+            Some(sh) => Effect::shader(sh)
+            Option::None => Effect::none()
+          }
+        }))
+      })
+    },
+    w=120.0,
+    h=80.0,
+    scale=2.0,
+  )
+  t.check_looks(false)
+  lrq_install_shader_and_mesh()
+  let src = shader_source::ShaderSource::portable("vec4 invar_frag(vec2 uv) { return invar_tex0(uv); }")
+  sh_ref.v = CustomShader::compile(src)
+  t.set_layer_render_supported(Some(true))
+  t.reset_layer_render_calls()
+
+  // Fail the next layer_render call transiently (bump tick_sig so subtree content changes and repaints).
+  t.fail_next_layer_render(count=1)
+  tick_sig.set(1)
+  t.frame()
+  lrq_check(t.layer_render_calls() == 1, "first frame must attempt layer_render once, got=" + t.layer_render_calls().to_string())
+  lrq_check(hostapi::layer_render_supported(), "transient failure must NOT latch layer_render_supported false")
+  match el_ref.v {
+    Some(el) => lrq_check(!el.is_active(), "first frame must degrade flat when layer_render returns false")
+    Option::None => lrq_check(false, "missing el_ref")
+  }
+
+  // Next frame must retry and succeed!
+  tick_sig.set(2)
+  t.frame()
+  lrq_check(t.layer_render_calls() == 2, "second frame must retry layer_render")
+  match el_ref.v {
+    Some(el) => lrq_check(el.is_active(), "second frame must activate after transient failure clears")
+    Option::None => lrq_check(false, "missing el_ref")
+  }
+
+  // Same non-latching retry check for capture_frame_snapshot
+  t.fail_next_layer_render(count=1)
+  lrq_check(capture_frame_snapshot().is_none(), "transient failure makes capture_frame_snapshot return None")
+  lrq_check(t.layer_render_calls() == 3, "capture_frame_snapshot must have attempted layer_render")
+  match capture_frame_snapshot() {
+    Some(snap) => {
+      lrq_check(t.layer_render_calls() == 4, "subsequent capture_frame_snapshot must retry")
+      snap.release()
+    }
+    Option::None => lrq_check(false, "subsequent capture_frame_snapshot must succeed after transient failure")
+  }
+
+  match sh_ref.v {
+    Some(sh) => sh.destroy()
+    Option::None => ()
+  }
+  t.dispose()
+}

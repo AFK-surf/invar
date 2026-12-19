@@ -226,7 +226,7 @@ pub fn reveal_from(x : Double, y : Double, dark? : () -> Bool, tag? : () -> Stri
   }
   // (a browser's window beside the page draws a layer, made in the page's context, by reading its pixels back: there
   // too)
-  if hostapi::layer_supported() && !(hostapi::platform() == 4 && wid != 0) && !window_is_clear {
+  if hostapi::layer_render_supported() && !(hostapi::platform() == 4 && wid != 0) && !window_is_clear {
     // (drawn before the picture kept is let go: the frame painted last may draw it)
     match capture_frame_snapshot() {
       Some(snap) => {

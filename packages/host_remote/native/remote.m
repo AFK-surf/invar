@@ -27,6 +27,7 @@ extern void ivr_key(int, int, int);
 extern void ivr_text(int, int, const char *, int, int, int);
 extern void ivr_outside(int, int, int);
 extern void ivr_state(int);
+extern void ivr_shader_sync(int);
 extern void ivr_mesh_sync(int);
 extern void ivr_gpu3d_sync(int);
 
@@ -769,13 +770,22 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   dev_instance = dev_content_lost = dev_fail_total = 0;
   scheduled_in_tick = scheduled_external = NO;
   iv_mac_frame_callback(wake, NULL);
+  ivr_shader_sync(shader_enabled() ? 1 : 0);
   ivr_mesh_sync(mesh_enabled() ? 1 : 0);
   ivr_gpu3d_sync(gpu3d_enabled() ? 1 : 0);
   return IV_OK;
 }
 
+int ivr_shader_supported(void) {
+  return shader_enabled() ? 1 : 0;
+}
+
 int ivr_layer_supported(void) {
   return shader_enabled() ? 1 : 0;
+}
+
+int ivr_layer_render_supported(void) {
+  return layer_render_enabled() ? 1 : 0;
 }
 
 int ivr_mesh_supported(void) {
