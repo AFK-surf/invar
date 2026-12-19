@@ -3,6 +3,7 @@
 // and cleanly cycles 100 attach/detach pairs.
 
 import "host"
+import "host_gpu3d"
 import "hostapi"
 import "lg"
 import "signals"
@@ -30,7 +31,50 @@ let cross_src_target : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new
 let cross_src_wid : signals::Ref[Int] = signals::ref_new(0)
 let cross_src_drawn : signals::Ref[Bool] = signals::ref_new(false)
 let cross_status_by_wid : Map[Int, Int] = Map::new()
+let before_frame_hooks_by_wid : Map[Int, Array[Int]] = Map::new()
+let gpu3d_install_ok : signals::Ref[Bool] = signals::ref_new(false)
+let gpu3d_status_by_wid : Map[Int, Int] = Map::new()
+let gpu3d_targets_by_wid : Map[Int, (ui::ShaderTarget, Option[ui::ShaderTarget])] = Map::new()
 let started : signals::Ref[Bool] = signals::ref_new(false)
+
+fn add_before_frame_for(wid : Int, f : () -> Unit) -> Unit {
+  let id = ui::on_before_frame(f)
+  match before_frame_hooks_by_wid.get(wid) {
+    Some(arr) => arr.push(id)
+    Option::None => before_frame_hooks_by_wid[wid] = [id]
+  }
+}
+
+fn pack_f32s(vals : Array[Float]) -> Bytes {
+  let b = Bytes::new(vals.length() * 4)
+  for i, v in vals {
+    b.write_f32_le(i * 4, v)
+  }
+  b
+}
+
+let gpu3d_hlsl_instanced : String =
+"struct VIn { float2 pos : ATTR0; float4 off_z : ATTR1; float4 col : ATTR2; };\n" +
+"struct VOut { float4 pos : SV_Position; float4 col : TEXCOORD0; };\n" +
+"VOut vs_main(VIn v) {\n" +
+"  VOut o;\n" +
+"  o.pos = float4(v.pos * v.off_z.w + v.off_z.xy, v.off_z.z, 1.0);\n" +
+"  o.col = v.col;\n" +
+"  return o;\n" +
+"}\n" +
+"float4 ps_main(VOut v) : SV_Target { return v.col; }\n"
+
+let gpu3d_msl_instanced : String =
+"#include <metal_stdlib>\nusing namespace metal;\n" +
+"struct VIn { float2 pos [[attribute(0)]]; float4 off_z [[attribute(1)]]; float4 col [[attribute(2)]]; };\n" +
+"struct VOut { float4 pos [[position]]; float4 col; };\n" +
+"vertex VOut vs_main(VIn v [[stage_in]]) {\n" +
+"  VOut o;\n" +
+"  o.pos = float4(v.pos * v.off_z.w + v.off_z.xy, v.off_z.z, 1.0);\n" +
+"  o.col = v.col;\n" +
+"  return o;\n" +
+"}\n" +
+"fragment float4 fs_main(VOut v [[stage_in]]) { return v.col; }\n"
 
 let rb_swap_glsl : String =
 "vec4 invar_frag(vec2 uv) {\n  vec4 c = invar_tex0(uv);\n  return vec4(c.b, c.g, c.r, c.a);\n}"
@@ -66,7 +110,7 @@ fn ensure_started() -> Unit {
       fn(root : view::View) -> Unit {
         if is_fallback_card {
           root.ground(0x00000000L)
-          ui::on_before_frame(fn() -> Unit {
+          add_before_frame_for(wid, fn() -> Unit {
             let now_composed = hostapi::render_composed(wid)
             if composed_sig.untracked() != now_composed {
               composed_sig.set(now_composed)
@@ -87,7 +131,7 @@ fn ensure_started() -> Unit {
         }
         if what == "EffectSwap" {
           root.ground(ui::rgba(16, 16, 16, 255))
-          ui::on_before_frame(fn() -> Unit {
+          add_before_frame_for(wid, fn() -> Unit {
             let cur = match frames_by_wid.get(wid) {
               Some(n) => n
               None => 0
@@ -104,6 +148,179 @@ fn ensure_started() -> Unit {
               }
             })
             effect_layers_by_wid[wid] = el
+          })
+          return
+        }
+        if what == "Gpu3dDemo" {
+          root.ground(ui::rgba(8, 8, 8, 255))
+          let t1x = ui::ShaderTarget::new(128, 128)
+          t1x.bind(root)
+          let caps = ui::gpu3d_caps()
+          let t4x : Option[ui::ShaderTarget] = if caps.msaa_4x {
+            let t = ui::ShaderTarget::new(128, 128)
+            t.bind(root)
+            Some(t)
+          } else {
+            Option::None
+          }
+          gpu3d_targets_by_wid[wid] = (t1x, t4x)
+          let tri_bytes = pack_f32s([-0.5f, -0.5f, 0.5f, -0.5f, -0.5f, 0.5f])
+          let inst_bytes = pack_f32s([
+            0.0f, 0.0f, 0.2f, 1.0f, 0.90f, 0.10f, 0.10f, 1.0f,
+            -0.1f, -0.1f, 0.7f, 1.4f, 0.10f, 0.85f, 0.10f, 1.0f,
+            0.35f, -0.1f, 0.1f, 0.8f, 0.10f, 0.20f, 0.90f, 1.0f,
+          ])
+          let vb_tri = ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, tri_bytes)
+          let vb_inst = ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, inst_bytes)
+          let shader_src = ui::Gpu3dShaderSource::per_backend(
+            msl=gpu3d_msl_instanced,
+            hlsl=gpu3d_hlsl_instanced,
+          )
+          let streams = [
+            ui::Gpu3dVertexStream::{
+              stride: 8,
+              step_mode: ui::Gpu3dVertexStepMode::Vertex,
+              attrs: [
+                ui::Gpu3dVertexAttr::{
+                  location: 0,
+                  format: ui::Gpu3dVertexFormat::Float32x2,
+                  offset: 0,
+                },
+              ],
+            },
+            ui::Gpu3dVertexStream::{
+              stride: 32,
+              step_mode: ui::Gpu3dVertexStepMode::Instance,
+              attrs: [
+                ui::Gpu3dVertexAttr::{
+                  location: 1,
+                  format: ui::Gpu3dVertexFormat::Float32x4,
+                  offset: 0,
+                },
+                ui::Gpu3dVertexAttr::{
+                  location: 2,
+                  format: ui::Gpu3dVertexFormat::Float32x4,
+                  offset: 16,
+                },
+              ],
+            },
+          ]
+          let mut status = 0
+          match (vb_tri, vb_inst) {
+            (Some(vt), Some(vi)) => {
+              vt.bind(root)
+              vi.bind(root)
+              status = status + 1
+              let p1x = ui::Gpu3dPipeline::new(
+                ui::Gpu3dPipelineDesc::{
+                  ..ui::Gpu3dPipelineDesc::default(),
+                  shader: shader_src,
+                  vertex_layout: ui::Gpu3dVertexLayout::{ stride: 8, attrs: [] },
+                  has_depth: true,
+                  sample_count: 1,
+                  depth_state: ui::Gpu3dDepthState::less(),
+                },
+                options=Some(ui::Gpu3dPipelineOptions::{
+                  ..ui::Gpu3dPipelineOptions::default(),
+                  vertex_streams: streams,
+                }),
+              )
+              match p1x {
+                Some(pipe) => {
+                  pipe.bind(root)
+                  status = status + 2
+                  let ok1 = t1x.draw_3d(ui::Gpu3dPassDesc::{
+                    ..ui::Gpu3dPassDesc::default(),
+                    has_depth: true,
+                    sample_count: 1,
+                    clear_color: Some((0.10, 0.12, 0.16, 1.0)),
+                    clear_depth: Some(1.0),
+                    viewport: None,
+                    draws: [
+                      ui::Gpu3dDrawCall::{
+                        ..ui::Gpu3dDrawCall::default(),
+                        pipeline: pipe,
+                        vertex_buffers: [vt, vi],
+                        index_buffer: None,
+                        count: 3,
+                        first: 0,
+                        instance_count: 3,
+                        uniforms: [],
+                        textures: [],
+                        scissor: None,
+                      },
+                    ],
+                  })
+                  if ok1 {
+                    status = status + 4
+                  }
+                }
+                Option::None => ()
+              }
+              match t4x {
+                Some(target4) => {
+                  let p4x = ui::Gpu3dPipeline::new(
+                    ui::Gpu3dPipelineDesc::{
+                      ..ui::Gpu3dPipelineDesc::default(),
+                      shader: shader_src,
+                      vertex_layout: ui::Gpu3dVertexLayout::{ stride: 8, attrs: [] },
+                      has_depth: true,
+                      sample_count: 4,
+                      depth_state: ui::Gpu3dDepthState::less(),
+                    },
+                    options=Some(ui::Gpu3dPipelineOptions::{
+                      ..ui::Gpu3dPipelineOptions::default(),
+                      vertex_streams: streams,
+                    }),
+                  )
+                  match p4x {
+                    Some(pipe4) => {
+                      pipe4.bind(root)
+                      status = status + 8
+                      let ok4 = target4.draw_3d(ui::Gpu3dPassDesc::{
+                        ..ui::Gpu3dPassDesc::default(),
+                        has_depth: true,
+                        sample_count: 4,
+                        clear_color: Some((0.10, 0.12, 0.16, 1.0)),
+                        clear_depth: Some(1.0),
+                        viewport: None,
+                        draws: [
+                          ui::Gpu3dDrawCall::{
+                            ..ui::Gpu3dDrawCall::default(),
+                            pipeline: pipe4,
+                            vertex_buffers: [vt, vi],
+                            index_buffer: None,
+                            count: 3,
+                            first: 0,
+                            instance_count: 3,
+                            uniforms: [],
+                            textures: [],
+                            scissor: None,
+                          },
+                        ],
+                      })
+                      if ok4 {
+                        status = status + 16
+                      }
+                    }
+                    Option::None => ()
+                  }
+                }
+                Option::None => ()
+              }
+            }
+            _ => ()
+          }
+          gpu3d_status_by_wid[wid] = status
+          let _ = root.box(fn(b : view::View) -> Unit {
+            let _ = ui::shader_view(b.over_xy(16.0, 16.0).width(128.0).height(128.0), t1x)
+          })
+          add_before_frame_for(wid, fn() -> Unit {
+            let cur = match frames_by_wid.get(wid) {
+              Some(n) => n
+              None => 0
+            }
+            frames_by_wid[wid] = cur + 1
           })
           return
         }
@@ -155,7 +372,7 @@ fn ensure_started() -> Unit {
             }
           }
           try_prepare()
-          ui::on_before_frame(fn() -> Unit {
+          add_before_frame_for(wid, fn() -> Unit {
             let cur = match frames_by_wid.get(wid) {
               Some(n) => n
               None => 0
@@ -188,7 +405,7 @@ fn ensure_started() -> Unit {
             }
           }
           try_draw()
-          ui::on_before_frame(fn() -> Unit {
+          add_before_frame_for(wid, fn() -> Unit {
             let cur = match frames_by_wid.get(wid) {
               Some(n) => n
               None => 0
@@ -247,7 +464,7 @@ fn ensure_started() -> Unit {
             cross_status_by_wid[wid] = status
           }
           try_sync()
-          ui::on_before_frame(fn() -> Unit {
+          add_before_frame_for(wid, fn() -> Unit {
             let cur = match frames_by_wid.get(wid) {
               Some(n) => n
               None => 0
@@ -261,7 +478,7 @@ fn ensure_started() -> Unit {
         }
         root.ground(fn() { lg::surface_in(root).canvas })
         // Count every rendered frame for this surface wid.
-        ui::on_before_frame(fn() -> Unit {
+        add_before_frame_for(wid, fn() -> Unit {
           let cur = match frames_by_wid.get(wid) {
             Some(n) => n
             None => 0
@@ -340,7 +557,7 @@ fn ensure_started() -> Unit {
               btn_pressed_by_wid[wid] = if down { 1 } else { 0 }
             },
           )
-          ui::on_before_frame(fn() -> Unit {
+          add_before_frame_for(wid, fn() -> Unit {
             let (rx, ry, rw, rh) = b.placed_window_now()
             if rw > 0.0 && rh > 0.0 {
               btn_rect_by_wid[wid] = (rx.to_int(), ry.to_int(), rw.to_int(), rh.to_int())
@@ -351,6 +568,7 @@ fn ensure_started() -> Unit {
     },
     theme=lg::ui_theme,
   )
+  gpu3d_install_ok.v = host_gpu3d::install()
 }
 
 pub extern "C" fn guest_embed_init() -> Int {
@@ -481,6 +699,65 @@ pub extern "C" fn guest_embed_cross_status(wid : Int) -> Int {
   }
 }
 
+pub extern "C" fn guest_embed_gpu3d_caps() -> Int {
+  ensure_started()
+  let mut mask = 0
+  if gpu3d_install_ok.v {
+    mask = mask + 1
+  }
+  if ui::gpu3d_supported() {
+    mask = mask + 2
+  }
+  let c = ui::gpu3d_caps()
+  if c.msaa_4x {
+    mask = mask + 4
+  }
+  if c.float_targets {
+    mask = mask + 8
+  }
+  if c.float_msaa {
+    mask = mask + 16
+  }
+  mask
+}
+
+pub extern "C" fn guest_embed_gpu3d_status(wid : Int) -> Int {
+  match gpu3d_status_by_wid.get(wid) {
+    Some(v) => v
+    Option::None => -1
+  }
+}
+
+pub extern "C" fn guest_embed_gpu3d_read_px(wid : Int, msaa : Int, x : Int, y : Int, ch : Int) -> Int {
+  let mut out = -1
+  ui::in_window(wid, fn() -> Unit {
+    match gpu3d_targets_by_wid.get(wid) {
+      Some((t1x, t4x)) => {
+        let target_opt : Option[ui::ShaderTarget] = if msaa == 0 {
+          Some(t1x)
+        } else {
+          t4x
+        }
+        match target_opt {
+          Some(t) => {
+            match t.read_rgba() {
+              Some((w, h, px)) => {
+                if x >= 0 && x < w && y >= 0 && y < h && ch >= 0 && ch < 4 {
+                  out = px[(y * w + x) * 4 + ch].to_int()
+                }
+              }
+              Option::None => ()
+            }
+          }
+          Option::None => ()
+        }
+      }
+      Option::None => ()
+    }
+  })
+  out
+}
+
 pub extern "C" fn guest_embed_composed(wid : Int) -> Int {
   if hostapi::render_composed(wid) { 1 } else { 0 }
 }
@@ -492,7 +769,17 @@ pub extern "C" fn guest_embed_env_matches(name_cstr : Ptr, expected_cstr : Ptr) 
 }
 
 pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
+  match before_frame_hooks_by_wid.get(wid) {
+    Some(arr) => {
+      for id in arr {
+        ui::remove_before_frame(id)
+      }
+    }
+    Option::None => ()
+  }
+  before_frame_hooks_by_wid.remove(wid)
   ui::embed_detach(wid)
+  frames_by_wid.remove(wid)
   fields_by_wid.remove(wid)
   submits_by_wid.remove(wid)
   labels_by_wid.remove(wid)
@@ -510,6 +797,8 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
   warp_ok_by_wid.remove(wid)
   warp_src_drawn_by_wid.remove(wid)
   cross_status_by_wid.remove(wid)
+  gpu3d_status_by_wid.remove(wid)
+  gpu3d_targets_by_wid.remove(wid)
   if cross_src_wid.v == wid {
     cross_src_target.v = Option::None
     cross_src_wid.v = 0
