@@ -446,32 +446,42 @@ static int64_t wgc_qpc_us(LARGE_INTEGER t0, LARGE_INTEGER t1, LARGE_INTEGER freq
   return (int64_t)((t1.QuadPart - t0.QuadPart) * 1000000LL / freq.QuadPart);
 }
 
-extern "C" int32_t mb_capture_wgc_supported_traced(MbWgcSupportedTrace *out) {
-  using namespace display_stream;
-  static volatile LONG cached = -1;
-  LONG prev = InterlockedCompareExchange(&cached, -1, -1);
-  if (prev >= 0) {
-    if (out) *out = MbWgcSupportedTrace{};
-    return (int32_t)prev;
+static volatile LONG wgc_cached = -1;
+static volatile LONG wgc_helper_state = 0;
+
+extern "C" int32_t mb_capture_wgc_cached(void) {
+  return (int32_t)InterlockedCompareExchange(&wgc_cached, -1, -1);
+}
+
+static void cancel_all_streams_unsupported(void *) {
+  for (auto &s : display_stream::streams) {
+    if (s.handle) display_stream::report(s, 0, 0);
   }
-  LARGE_INTEGER freq = {0}, t0 = {0}, t1 = {0}, t2 = {0}, t3 = {0}, t4 = {0}, t5 = {0};
+}
+
+namespace display_stream {
+// The check itself, shared by the helper thread and the synchronous fallback. Fills the three step timings and
+// results; the caller owns `statics` and `did_ro`, so it decides when the factory and the runtime are given back.
+static int32_t wgc_run_check(MbWgcSupportedTrace &tr, int32_t test_delay_ms,
+                             ComPtr<cap::IGraphicsCaptureSessionStatics> &statics, bool &did_ro) {
+  LARGE_INTEGER freq = {0}, t0 = {0}, t1 = {0}, t2 = {0}, t3 = {0};
   QueryPerformanceFrequency(&freq);
-  MbWgcSupportedTrace tr = {};
-  tr.ran = 1;
   QueryPerformanceCounter(&t0);
   HRESULT hr_ro = RoInitialize(RO_INIT_MULTITHREADED);
   QueryPerformanceCounter(&t1);
   tr.ro_init_us = wgc_qpc_us(t0, t1, freq);
   tr.ro_init_hr = (uint32_t)hr_ro;
-  bool did_ro = SUCCEEDED(hr_ro);
-  int32_t ok = 0;
-  ComPtr<cap::IGraphicsCaptureSessionStatics> statics;
+  did_ro = SUCCEEDED(hr_ro);
+  if (test_delay_ms > 0) {
+    Sleep((DWORD)test_delay_ms);
+    QueryPerformanceCounter(&t1); // the injected delay belongs to no step
+  }
   HRESULT hr_fac = wf::GetActivationFactory(
       HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureSession).Get(), &statics);
   QueryPerformanceCounter(&t2);
   tr.factory_us = wgc_qpc_us(t1, t2, freq);
   tr.factory_hr = (uint32_t)hr_fac;
-  t3 = t2;
+  int32_t ok = 0;
   if (SUCCEEDED(hr_fac) && statics) {
     boolean supported = FALSE;
     HRESULT hr_sup = statics->IsSupported(&supported);
@@ -481,23 +491,147 @@ extern "C" int32_t mb_capture_wgc_supported_traced(MbWgcSupportedTrace *out) {
     tr.is_supported_hr = (uint32_t)hr_sup;
     if (SUCCEEDED(hr_sup) && supported) ok = 1;
   }
-  statics.Reset();
-  QueryPerformanceCounter(&t4);
-  tr.release_us = wgc_qpc_us(t3, t4, freq);
-  t5 = t4;
-  if (did_ro) {
-    RoUninitialize();
-    QueryPerformanceCounter(&t5);
-    tr.did_ro_uninit = 1;
-    tr.ro_uninit_us = wgc_qpc_us(t4, t5, freq);
-  }
-  if (out) *out = tr;
-  InterlockedExchange(&cached, ok);
   return ok;
 }
 
+static void wgc_teardown(MbWgcSupportedTrace &tr, ComPtr<cap::IGraphicsCaptureSessionStatics> &statics, bool did_ro) {
+  LARGE_INTEGER freq = {0}, t0 = {0}, t1 = {0}, t2 = {0};
+  QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&t0);
+  statics.Reset();
+  QueryPerformanceCounter(&t1);
+  tr.release_us = wgc_qpc_us(t0, t1, freq);
+  if (did_ro) {
+    RoUninitialize();
+    QueryPerformanceCounter(&t2);
+    tr.did_ro_uninit = 1;
+    tr.ro_uninit_us = wgc_qpc_us(t1, t2, freq);
+  }
+}
+} // namespace display_stream
+
+static int32_t wgc_probe_sync(MbWgcSupportedTrace *out) {
+  using namespace display_stream;
+  MbWgcSupportedTrace tr = {};
+  tr.ran = 1;
+  ComPtr<cap::IGraphicsCaptureSessionStatics> statics;
+  bool did_ro = false;
+  int32_t ok = wgc_run_check(tr, 0, statics, did_ro);
+  wgc_teardown(tr, statics, did_ro);
+  if (out) *out = tr;
+  InterlockedExchange(&wgc_cached, ok);
+  return ok;
+}
+
+struct WgcProbeArgs {
+  HMODULE mod;
+  HANDLE done;
+  MbWgcSupportedOpts opts;
+};
+
+static void wgc_probe_thread_body(HANDLE done, MbWgcSupportedOpts opts) {
+  using namespace display_stream;
+  MbWgcSupportedTrace tr = {};
+  ComPtr<cap::IGraphicsCaptureSessionStatics> statics;
+  bool did_ro = false;
+  int32_t ok = wgc_run_check(tr, opts.test_delay_ms, statics, did_ro);
+  if (opts.test_force_unsupported) ok = 0;
+  InterlockedExchange(&wgc_cached, ok);
+  SetEvent(done);
+  // Everything a caller waits for is done. Say what the check itself took, then (unsupported) close the streams that
+  // were started on the optimistic answer; only then give the factory and the runtime back, so that a slow teardown
+  // holds up neither.
+  int64_t check_us = tr.ro_init_us + tr.factory_us + tr.is_supported_us;
+  if (check_us >= 100000 || opts.force_log) {
+    char is_sup_buf[64];
+    if (tr.did_is_supported) {
+      snprintf(is_sup_buf, sizeof(is_sup_buf), "%lldus hr=0x%08lx",
+               (long long)tr.is_supported_us, (unsigned long)tr.is_supported_hr);
+    } else {
+      snprintf(is_sup_buf, sizeof(is_sup_buf), "skipped");
+    }
+    fprintf(stderr,
+            "window: the display capture support check took %lld ms on a helper thread "
+            "(ro_init=%lldus hr=0x%08lx factory=%lldus hr=0x%08lx is_supported=%s)\n",
+            (long long)(check_us / 1000),
+            (long long)tr.ro_init_us, (unsigned long)tr.ro_init_hr,
+            (long long)tr.factory_us, (unsigned long)tr.factory_hr,
+            is_sup_buf);
+    fflush(stderr);
+  }
+  if (!ok) {
+    ULONGLONG start_ms = GetTickCount64();
+    while (!mb_app_call(cancel_all_streams_unsupported, NULL)) {
+      if (GetTickCount64() - start_ms >= 5000ULL) break;
+      Sleep(16);
+    }
+  }
+  wgc_teardown(tr, statics, did_ro);
+}
+
+static DWORD WINAPI wgc_probe_thread(LPVOID param) {
+  WgcProbeArgs *args = (WgcProbeArgs *)param;
+  HMODULE mod = args->mod;
+  HANDLE done = args->done;
+  MbWgcSupportedOpts opts = args->opts;
+  delete args;
+  wgc_probe_thread_body(done, opts);
+  if (mod) {
+    FreeLibraryAndExitThread(mod, 0);
+  }
+  return 0;
+}
+
+extern "C" int32_t mb_capture_wgc_supported_traced(const MbWgcSupportedOpts *opts, MbWgcSupportedTrace *out) {
+  if (out) *out = MbWgcSupportedTrace{};
+  LONG prev = InterlockedCompareExchange(&wgc_cached, -1, -1);
+  if (prev >= 0) {
+    return (int32_t)prev;
+  }
+  if (InterlockedCompareExchange(&wgc_helper_state, 1, 0) != 0) {
+    LONG now = InterlockedCompareExchange(&wgc_cached, -1, -1);
+    return now >= 0 ? (int32_t)now : 1;
+  }
+  // Intentionally kept open for the lifetime of the process: the helper thread may still signal it
+  // after this caller times out and returns.
+  HANDLE ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!ev) {
+    InterlockedExchange(&wgc_helper_state, 0);
+    return wgc_probe_sync(out);
+  }
+  HMODULE mod = NULL;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(void *)&wgc_probe_thread, &mod)) {
+    mod = NULL;
+  }
+  MbWgcSupportedOpts copy = opts ? *opts : MbWgcSupportedOpts{};
+  WgcProbeArgs *args = new (std::nothrow) WgcProbeArgs{mod, ev, copy};
+  if (!args) {
+    if (mod) FreeLibrary(mod);
+    CloseHandle(ev);
+    InterlockedExchange(&wgc_helper_state, 0);
+    return wgc_probe_sync(out);
+  }
+  HANDLE th = CreateThread(NULL, 0, wgc_probe_thread, args, 0, NULL);
+  if (!th) {
+    delete args;
+    if (mod) FreeLibrary(mod);
+    CloseHandle(ev);
+    InterlockedExchange(&wgc_helper_state, 0);
+    return wgc_probe_sync(out);
+  }
+  CloseHandle(th);
+  DWORD wr = WaitForSingleObject(ev, 50);
+  if (wr == WAIT_OBJECT_0) {
+    LONG res = InterlockedCompareExchange(&wgc_cached, -1, -1);
+    return res >= 0 ? (int32_t)res : 1;
+  }
+  fprintf(stderr, "window: the display capture support check did not answer within 50 ms; assuming supported\n");
+  fflush(stderr);
+  return 1;
+}
+
 extern "C" int32_t mb_capture_wgc_supported(void) {
-  return mb_capture_wgc_supported_traced(NULL);
+  return mb_capture_wgc_supported_traced(NULL, NULL);
 }
 
 extern "C" void mb_host_display_capture_stream_stop(int32_t handle) {

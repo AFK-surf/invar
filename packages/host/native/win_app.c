@@ -6056,15 +6056,27 @@ int32_t mb_host_display_capture_stream_supported(void) {
   if (!win_os_supports_exclude_from_capture()) return 0;
   QueryPerformanceCounter(&t_b);
   int64_t os_us = win_qpc_us(t_a, t_b, freq);
+  int32_t known = mb_capture_wgc_cached();
+  if (known >= 0) return known;
+  MbWgcSupportedOpts opts = {0};
+  const wchar_t *v = mb_win_env(L"INVAR_LOG_CAPTURE_QUERY");
+  opts.force_log = (v && *v && *v != L'0') ? 1 : 0;
+  const wchar_t *dv = mb_win_env(L"INVAR_TEST_CAPTURE_QUERY_DELAY_MS");
+  if (dv && *dv) {
+    long ms = wcstol(dv, NULL, 10);
+    if (ms > 0) opts.test_delay_ms = (int32_t)(ms > 60000 ? 60000 : ms);
+  }
+  const wchar_t *rv = mb_win_env(L"INVAR_TEST_CAPTURE_QUERY_RESULT");
+  if (rv && rv[0] == L'0' && rv[1] == L'\0') {
+    opts.test_force_unsupported = 1;
+  }
   MbWgcSupportedTrace tr = {0};
-  int32_t res = mb_capture_wgc_supported_traced(&tr) ? 1 : 0;
+  int32_t res = mb_capture_wgc_supported_traced(&opts, &tr) ? 1 : 0;
   if (tr.ran) {
     LARGE_INTEGER t_end = {0};
     QueryPerformanceCounter(&t_end);
     int64_t total_us = win_qpc_us(t_start, t_end, freq);
-    const wchar_t *v = mb_win_env(L"INVAR_LOG_CAPTURE_QUERY");
-    int force_log = (v && *v && *v != L'0') ? 1 : 0;
-    if (total_us >= 100000 || force_log) {
+    if (total_us >= 100000 || opts.force_log) {
       char is_sup_buf[64];
       char ro_uninit_buf[32];
       if (tr.did_is_supported) {

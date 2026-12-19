@@ -3511,6 +3511,11 @@ fn start_capture_stream(wid : Int, layer : Int, fps : Int, dim : Int, mips : Boo
 /// Whether the active host has a display capture stream backend.
 /// Returning `true` only indicates the host supports this path; `display_capture_stream_start`
 /// may still return `0` (for example, if screen-recording permission is denied on macOS).
+/// On Windows, the first check in a process runs on a helper thread and the first call blocks
+/// for at most 50 ms (bounding this wait, not the Windows loader lock); while the check is still
+/// running, queries may optimistically return `true`, settling to the real result once finished
+/// (only transitioning `true` -> `false`, never `false` -> `true`), and any stream started during
+/// the optimistic window ends with `ok: false` if the check concludes unsupported.
 pub fn display_capture_stream_supported() -> Bool {
   (display_capture_hooks.supported)()
 }

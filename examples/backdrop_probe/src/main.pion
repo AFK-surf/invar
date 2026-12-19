@@ -214,6 +214,8 @@ pub fn main(world : World) -> Int {
       "read_post_dim_pixels"
     } else if s == 60 {
       "reopen_and_close"
+    } else if s == 10 {
+      "late_unsupported_wait"
     } else if s == 99 {
       "fullscreen_diag_wait"
     } else if s == 100 {
@@ -895,8 +897,26 @@ pub fn main(world : World) -> Int {
           q_bw.v = bw
           q_bt.v = bt
           hostapi::log("backdrop probe: queries platform=\{plat} window_overlay=\{ov} overlay_warp=\{ow} display_capture_stream=\{dcs} backdrop_warp=\{bw} backdrop_texture=\{bt} expect=\{expect}")
-          if expect != "" && expect != "live" && expect != "refused" {
-            fail("expect", "unrecognized BACKDROP_PROBE_EXPECT='\{expect}' (expected '', 'live', or 'refused')")
+          if expect != "" && expect != "live" && expect != "refused" && expect != "late_unsupported" {
+            fail("expect", "unrecognized BACKDROP_PROBE_EXPECT='\{expect}' (expected '', 'live', 'refused', or 'late_unsupported')")
+            return
+          }
+          if expect == "late_unsupported" {
+            if plat != 3 || !dcs || !bw {
+              fail("late_unsupported", "BACKDROP_PROBE_EXPECT=late_unsupported requires Windows with optimistic display_capture_stream=true and backdrop_warp=true, got platform=\{plat} display_capture_stream=\{dcs} backdrop_warp=\{bw}")
+              return
+            }
+            match ui::BackdropWarp::fullscreen(at_window=0, cols=4, rows=4) {
+              Some(w) => {
+                warp_ref.v = Some(w)
+                stream_start_ms.v = hostapi::now()
+                set_stage(10)
+                req_frame()
+              }
+              Option::None => {
+                fail("late_unsupported", "BackdropWarp::fullscreen returned None under EXPECT=late_unsupported")
+              }
+            }
             return
           }
           if expect == "refused" {
@@ -1031,6 +1051,37 @@ pub fn main(world : World) -> Int {
               req_frame()
             }
           }
+          return
+        }
+
+        // Stage 10: EXPECT=late_unsupported — wait up to 5s for the capture stream to end with ok:false,
+        // then verify display_capture_stream_supported() now reports false.
+        if stage.v == 10 {
+          if cap_end_count.v > 0 {
+            let dcs_after = ui::display_capture_stream_supported()
+            if dcs_after {
+              fail("late_unsupported", "display_capture_stream_supported() still returned true after capture stream ended with ok:false")
+              return
+            }
+            match warp_ref.v {
+              Some(w) => {
+                w.release()
+                warp_ref.v = Option::None
+              }
+              Option::None => ()
+            }
+            check_resumed_after_wake()
+            claim_ui_exit()
+            hostapi::log("backdrop probe: late unsupported ok (end_ms=\{(now - stream_start_ms.v).to_int()} cap_ok=\{cap_ok_frames.v} cap_ends=\{cap_end_count.v} dcs_after=\{dcs_after} max_hook_gap_ms=\{max_hook_gap_ms.v})")
+            wd_done.store(1)
+            hostapi::exit(0)
+            return
+          }
+          if now - stream_start_ms.v > 5000.0 {
+            fail("late_unsupported", "timeout waiting 5000ms for capture stream ok:false (dcs_now=\{ui::display_capture_stream_supported()})")
+            return
+          }
+          req_frame()
           return
         }
 
