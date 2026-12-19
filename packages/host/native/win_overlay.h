@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include <windows.h>
 
+#ifndef WDA_NONE
+#define WDA_NONE 0x00000000u
+#endif
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011u
 #endif
@@ -154,6 +157,91 @@ static inline int mb_win_overlay_order(HWND overlay_h, HWND below_root) {
   BOOL below_topmost = (GetWindowLongW(below_root, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
   if (!SetWindowPos(overlay_h, below_topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, flags)) return 0;
   return SetWindowPos(overlay_h, below_root, 0, 0, 0, 0, flags) ? 1 : 0;
+}
+
+typedef struct {
+  int already_ok;
+  int direct_ok;
+  DWORD direct_err;
+  int retried;
+  int stripped_bits;
+  int retry_ok;
+  DWORD retry_err;
+  int readback_ok;
+  DWORD readback_aff;
+} MbWinCaptureAffinityTrace;
+
+// Aligns capture exclusion (`WDA_EXCLUDEFROMCAPTURE` when `exclude != 0`, else `WDA_NONE`) on a regular top-level
+// window. First reads back `GetWindowDisplayAffinity`: if already equal to the target value, does nothing and returns 1.
+// Otherwise tries `SetWindowDisplayAffinity` directly (zero behavior change on builds that accept it).
+// Only when the direct call fails AND `allow_strip_retry != 0` AND the window carries `WS_EX_LAYERED` or
+// `WS_EX_TRANSPARENT` (caller restricts `allow_strip_retry` to `s->layered_by_ignores && s->no_redir`), temporarily
+// strips `WS_EX_LAYERED | WS_EX_TRANSPARENT` + `SWP_FRAMECHANGED`, retries `SetWindowDisplayAffinity`, restores
+// click-through via `restore_fn(restore_ctx)` (or restores the stripped bits + `SWP_FRAMECHANGED` when
+// `restore_fn == NULL`), and returns whether `GetWindowDisplayAffinity` reads back the desired affinity.
+// Caveat: during the brief retry window between stripping and restoring the click-through bits, the window is
+// momentarily not click-through.
+static inline int mb_win_set_exclude_from_capture_retry(HWND h, int exclude, int allow_strip_retry,
+                                                        void (*restore_fn)(void *), void *restore_ctx,
+                                                        MbWinCaptureAffinityTrace *out_trace) {
+  MbWinCaptureAffinityTrace tr;
+  ZeroMemory(&tr, sizeof tr);
+  const DWORD want = exclude ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
+  if (!h || !IsWindow(h)) {
+    if (out_trace) *out_trace = tr;
+    return 0;
+  }
+  DWORD cur_aff = 0;
+  if (GetWindowDisplayAffinity(h, &cur_aff) && cur_aff == want) {
+    tr.already_ok = 1;
+    tr.readback_ok = 1;
+    tr.readback_aff = cur_aff;
+    if (out_trace) *out_trace = tr;
+    return 1;
+  }
+  if (SetWindowDisplayAffinity(h, want)) {
+    tr.direct_ok = 1;
+    DWORD aff = 0;
+    tr.readback_ok = GetWindowDisplayAffinity(h, &aff) ? 1 : 0;
+    tr.readback_aff = tr.readback_ok ? aff : want;
+    if (out_trace) *out_trace = tr;
+    return 1;
+  }
+  tr.direct_err = GetLastError();
+  if (!allow_strip_retry) {
+    if (out_trace) *out_trace = tr;
+    return 0;
+  }
+  const LONG_PTR click_bits = (LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT);
+  LONG_PTR cur = GetWindowLongPtrW(h, GWL_EXSTYLE);
+  LONG_PTR had_bits = cur & click_bits;
+  if (!had_bits) {
+    if (out_trace) *out_trace = tr;
+    return 0;
+  }
+  tr.retried = 1;
+  tr.stripped_bits = (int)had_bits;
+  SetWindowLongPtrW(h, GWL_EXSTYLE, cur & ~click_bits);
+  SetWindowPos(h, NULL, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  if (SetWindowDisplayAffinity(h, want)) {
+    tr.retry_ok = 1;
+  } else {
+    tr.retry_err = GetLastError();
+  }
+  if (restore_fn) {
+    restore_fn(restore_ctx);
+  } else {
+    LONG_PTR now = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    SetWindowLongPtrW(h, GWL_EXSTYLE, now | had_bits);
+    SetWindowPos(h, NULL, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  }
+  DWORD aff = 0;
+  tr.readback_ok = GetWindowDisplayAffinity(h, &aff) ? 1 : 0;
+  tr.readback_aff = aff;
+  if (out_trace) *out_trace = tr;
+  return (tr.retry_ok && tr.readback_ok && tr.readback_aff == want) ? 1 : 0;
 }
 
 #endif
