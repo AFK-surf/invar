@@ -89,7 +89,7 @@ extern "C" int32_t mb_capture_wgc_supported_traced(MbWgcSupportedTrace *out) {
     if (wgc_test_gate_ev) WaitForSingleObject(wgc_test_gate_ev, INFINITE);
 #endif
     // First arriving thread runs the check; concurrent callers wait here without running the callback again.
-    InitOnceExecuteOnce(&wgc_once, wgc_once_fn, &tr, NULL);
+    wgc_once_fn(&wgc_once, &tr, NULL);
     // Cache was read as unknown, but another thread ran the check itself (may or may not have blocked).
     if (!tr.ran) tr.waited = 1;
     c = InterlockedCompareExchange(&wgc_cached, -1, -1);
