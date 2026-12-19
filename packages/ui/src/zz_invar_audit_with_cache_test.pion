@@ -16,7 +16,10 @@ fn awc_alone(t : Tester, policy : AuditPolicy) -> Array[String] {
   }
   debug_assert(!tree_drawn_held_cache.v.0, "the reference runs with no snapshot shared")
   if policy.room { push_all(t.room_faults()) }
-  if policy.tree_room { push_all(t.tree_room_faults()) }
+  if policy.tree_room {
+    push_all(t.tree_room_faults())
+    push_all(t.layer_faults())
+  }
   if policy.scroll { push_all(t.scroll_faults()) }
   if policy.scroll_glass { push_all(t.scroll_glass_faults(min_share=policy.scroll_glass_min_share)) }
   if policy.corner { push_all(t.corner_faults()) }

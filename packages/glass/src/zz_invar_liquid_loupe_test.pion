@@ -10,18 +10,31 @@ fn loupe_glass_check(cond : Bool, msg : String) -> Unit {
   }
 }
 
+///|
+/// glass_test_case's page, its loupe hung where it is over all else of the window: on the root (View::over_all).
+fn loupe_test_case(dark : Bool, loupe : (view::View) -> Unit) -> ui::Tester {
+  let t = ui::Tester::new(fn(_c : ui::Ctx) { () }, w=900.0, h=760.0, dark=dark, platform=0)
+  ui::set_glass_solid(None)
+  set_dark(Some(dark))
+  ui::set_tree_theme(ui_theme)
+  ui::set_view_app(fn(root : view::View) {
+    root.box(fn(page : view::View) {
+      page.grow(1.0).padding((24.0, 24.0, 24.0, 24.0)).gap(16.0).ground(if dark { 0x0B0C10FFL } else { 0xF4F1EAFFL })
+      page.box(fn(b : view::View) { b.width(320.0).height(320.0).words("Hello loupe") |> ignore })
+    })
+    loupe(root)
+  })
+  t.draw()
+  t
+}
+
 test "liquid_loupe_node: iOS 27 115x85 droplet_role=5 lens with dispersion, 8% sheen, elevation shadow, and frosted fallback" {
   let darks = [false, true]
   for di in 0..<darks.length() {
     let dark = darks[di]
     let on = signals::signal(false)
     let pt : signals::Signal[Option[(Double, Double)]] = signals::signal(Option::None)
-    let t = glass_test_case(dark, false, fn(page : view::View) {
-      let _ = page.box(fn(b : view::View) {
-        let _ = b.width(.Is(Some(320.0))).height(.Is(Some(320.0))).words(.Is("Hello loupe"))
-      })
-      liquid_loupe_node(page, fn() { on.get() }, fn() { pt.get() })
-    })
+    let t = loupe_test_case(dark, fn(root : view::View) { liquid_loupe_node(root, fn() { on.get() }, fn() { pt.get() }) })
     t.run_for(glass_test_settle_ms)
     loupe_glass_check(t.drawn_glass().length() == 0, "dark=" + dark.to_string() + ": idle loupe must draw 0 glass")
     loupe_glass_check(t.audit().length() == 0, "dark=" + dark.to_string() + ": idle loupe audit must be empty")
