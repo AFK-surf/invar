@@ -41,6 +41,16 @@ static inline int mb_win_overlay_build_supported(uint32_t major, uint32_t build)
   return major > 10u || (major == 10u && build >= 19041u);
 }
 
+// Validates a JSON window ID (`coverOf` / `below`): must be a finite integer after parsing to `double` in `[0, max_wins)`
+// (`jnum` parses via `strtod`). Returns 1 and writes `*out_wid` on success; returns 0 on NaN, Inf, fractional, or out-of-range values.
+static inline int mb_win_overlay_parse_wid(double v, int max_wins, int *out_wid) {
+  if (max_wins <= 0 || !(v >= 0.0 && v < (double)max_wins)) return 0;
+  int id = (int)v;
+  if ((double)id != v) return 0;
+  if (out_wid) *out_wid = id;
+  return 1;
+}
+
 // Resolves `cover_h` (and optional `below_h`) to the target monitor's physical-pixel rcMonitor
 // and the top-level root HWND of `below_h` (for embedded child windows via GA_ROOT).
 // Returns 0 if either HWND is invalid, the monitor rect is empty, or `below` is minimized/hidden.

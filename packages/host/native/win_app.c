@@ -5293,6 +5293,10 @@ static int win_open_overlay(int wid, const jv *spec) {
     fprintf(stderr, "window: overlay not opened: driven run\n");
     return 0;
   }
+  if (!mb_render_dcomp()) {
+    fprintf(stderr, "window: overlay not opened: no composed render surface (render_ready=%d dcomp=0)\n", render_ready);
+    return 0;
+  }
   if (!win_os_supports_exclude_from_capture()) {
     fprintf(stderr, "window: overlay not opened: needs Windows 10 2004\n");
     return 0;
@@ -5306,7 +5310,11 @@ static int win_open_overlay(int wid, const jv *spec) {
     fprintf(stderr, "window: overlay not opened: no coverOf\n");
     return 0;
   }
-  int cover_wid = (int)jnum(spec, "coverOf", -1.0);
+  int cover_wid = -1;
+  if (!mb_win_overlay_parse_wid(jnum(spec, "coverOf", -1.0), MB_WINS, &cover_wid)) {
+    fprintf(stderr, "window: overlay not opened: invalid coverOf\n");
+    return 0;
+  }
   HWND cover_h = win_slot_real_hwnd(cover_wid);
   if (!cover_h) {
     fprintf(stderr, "window: overlay not opened: window %d not found\n", cover_wid);
@@ -5321,7 +5329,11 @@ static int win_open_overlay(int wid, const jv *spec) {
       return 0;
     }
     has_below = 1;
-    int below_wid = (int)jnum(spec, "below", -1.0);
+    int below_wid = -1;
+    if (!mb_win_overlay_parse_wid(jnum(spec, "below", -1.0), MB_WINS, &below_wid)) {
+      fprintf(stderr, "window: overlay not opened: invalid below\n");
+      return 0;
+    }
     below_h = win_slot_real_hwnd(below_wid);
     if (!below_h) {
       fprintf(stderr, "window: overlay not opened: below window %d not found\n", below_wid);
@@ -5369,13 +5381,16 @@ static int win_open_overlay(int wid, const jv *spec) {
     return 0;
   }
   ImmAssociateContextEx(h, NULL, 0);
-  if (!mb_render_open(wid, h)) {
-    fprintf(stderr, "window: overlay not opened: no render surface (render_ready=%d)\n", render_ready);
+  // Strict transparent composed swap chain (clear_bg=3, never_opaque): refuses HWND opaque fallback at both
+  // initial open and device rebuild, unaffected by INVAR_ALLOW_OPAQUE_CLEAR=1. Also sets rw->clear = 1.
+  if (!mb_render_open_ex(wid, h, 3)) {
+    fprintf(stderr, "window: overlay not opened: no composed render surface (render_ready=%d dcomp=%d)\n",
+            render_ready, mb_render_dcomp() != NULL ? 1 : 0);
+    mb_render_forget(wid);
     win_slot_fresh(w);
     DestroyWindow(h);
     return 0;
   }
-  mb_render_set_clear(wid, 1);
   if (!mb_win_overlay_order(h, below_root)) {
     DWORD order_err = GetLastError();
     fprintf(stderr, "window: overlay not opened: ordering failed (error %lu)\n", (unsigned long)order_err);
@@ -5780,6 +5795,7 @@ int32_t mb_host_windows(int32_t op, int32_t wid, moonbit_string_t what) {
       return mb_render_composed(wid);
     case 19:
       return (!embed_mode && !first_refused("window_overlay") && !looked_at_run() &&
+              mb_render_dcomp() != NULL &&
               win_os_supports_exclude_from_capture() && win_overlay_exclusion_supported())
                  ? 1
                  : 0;

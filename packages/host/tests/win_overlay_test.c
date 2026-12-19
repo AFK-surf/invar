@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <math.h>
 #include <stdio.h>
 #include "win_overlay.h"
 
@@ -45,6 +46,25 @@ int main(void) {
   CHECK(mb_win_overlay_build_supported(10, 22621) == 1);
   CHECK(mb_win_overlay_build_supported(11, 0) == 1);
   CHECK(mb_win_overlay_build_supported(6, 9600) == 0);
+
+  // 1b. Strict finite-integer validation for coverOf / below window IDs.
+  {
+    int parsed = -99;
+    CHECK(mb_win_overlay_parse_wid(0.0, 32, &parsed) == 1 && parsed == 0);
+    CHECK(mb_win_overlay_parse_wid(1.0, 32, &parsed) == 1 && parsed == 1);
+    CHECK(mb_win_overlay_parse_wid(31.0, 32, &parsed) == 1 && parsed == 31);
+    CHECK(mb_win_overlay_parse_wid(-0.0, 32, &parsed) == 1 && parsed == 0);
+    CHECK(mb_win_overlay_parse_wid(-1.0, 32, &parsed) == 0);
+    CHECK(mb_win_overlay_parse_wid(0.5, 32, &parsed) == 0);
+    CHECK(mb_win_overlay_parse_wid(1.9, 32, &parsed) == 0);
+    CHECK(mb_win_overlay_parse_wid(32.0, 32, &parsed) == 0);
+    CHECK(mb_win_overlay_parse_wid(1e30, 32, &parsed) == 0);
+    CHECK(mb_win_overlay_parse_wid(-1e30, 32, &parsed) == 0);
+    CHECK(mb_win_overlay_parse_wid((double)NAN, 32, &parsed) == 0);
+    CHECK(mb_win_overlay_parse_wid((double)INFINITY, 32, &parsed) == 0);
+    CHECK(mb_win_overlay_parse_wid(-(double)INFINITY, 32, &parsed) == 0);
+    CHECK(mb_win_overlay_parse_wid(0.0, 0, &parsed) == 0);
+  }
 
   // 2. Style bits contract.
   DWORD st = mb_win_overlay_style();

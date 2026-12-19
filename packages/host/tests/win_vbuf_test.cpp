@@ -1218,6 +1218,60 @@ static void test_strict_surface_waits_for_dcomp(void) {
   if (failed == f0) printf("win_vbuf: strict surface waits for its composed chain ok\n");
 }
 
+static void test_never_opaque_overlay_ignores_env(void) {
+  int f0 = failed;
+  win_device_teardown();
+  for (int k = 0; k < 3; k++) render_win_fresh(&render_wins[k]);
+  rw = &render_wins[0];
+  SetEnvironmentVariableW(L"INVAR_ALLOW_OPAQUE_CLEAR", NULL);
+  SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
+  HWND primary = CreateWindowExW(WS_EX_NOACTIVATE, L"STATIC", L"no_opaque primary", WS_POPUP | WS_VISIBLE, 30, 30, 520,
+                                 200, NULL, NULL, NULL, NULL);
+  HWND ov = primary ? CreateWindowExW(0, L"STATIC", L"no_opaque ov", WS_CHILD | WS_VISIBLE, 0, 0, 120, 120, primary,
+                                      NULL, NULL, NULL)
+                    : NULL;
+  HWND emb = primary ? CreateWindowExW(0, L"STATIC", L"no_opaque emb", WS_CHILD | WS_VISIBLE, 200, 0, 120, 120, primary,
+                                       NULL, NULL, NULL)
+                     : NULL;
+  CHECK(primary && ov && emb);
+  if (!primary || !ov || !emb || mb_render_init(primary) != 1 || !dcomp) {
+    printf("win_vbuf: never_opaque overlay: no DirectComposition here, skipped\n");
+  } else {
+    // 1) Initial open with INVAR_ALLOW_OPAQUE_CLEAR=1 and composed chain blocked (INVAR_NO_DCOMP=1):
+    // clear_bg=3 (never_opaque) must refuse HWND fallback, and forgetting the failed slot must allow reuse.
+    SetEnvironmentVariableW(L"INVAR_ALLOW_OPAQUE_CLEAR", L"1");
+    SetEnvironmentVariableW(L"INVAR_NO_DCOMP", L"1");
+    CHECK(mb_render_open_ex(1, ov, 3) == 0);
+    CHECK(!strict_has_chain(1));
+    mb_render_forget(1);
+
+    // Clear INVAR_NO_DCOMP: slot 1 is reusable and opens a composed chain cleanly; slot 2 opens with clear_bg=1.
+    SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
+    CHECK(mb_render_open_ex(1, ov, 3) == 1 && mb_render_composed(1) == 1);
+    CHECK(strict_present_drawn(1, 0.7) == 1);
+    CHECK(mb_render_open_ex(2, emb, 1) == 1 && mb_render_composed(2) == 1);
+    CHECK(strict_present_drawn(2, 0.6) == 1);
+
+    // 2) Device rebuild with INVAR_ALLOW_OPAQUE_CLEAR=1 and INVAR_NO_DCOMP=1:
+    // slot 1 (clear_bg=3, never_opaque) must NOT get an HWND fallback chain (waits instead),
+    // while slot 2 (clear_bg=1, embedded test override) keeps its existing INVAR_ALLOW_OPAQUE_CLEAR=1 fallback.
+    uint32_t rebuilds0 = dev_rebuild_count;
+    strict_lose_device_no_dcomp();
+    CHECK(dev != NULL && dev_rebuild_count == rebuilds0 + 1);
+    CHECK(!strict_has_chain(1) && mb_render_composed(1) == 0 && render_wins[1].chain_wait_at > 0.0);
+    CHECK(strict_has_chain(2) && mb_render_composed(2) == 0);
+  }
+  SetEnvironmentVariableW(L"INVAR_ALLOW_OPAQUE_CLEAR", NULL);
+  SetEnvironmentVariableW(L"INVAR_NO_DCOMP", NULL);
+  win_device_teardown();
+  for (int k = 0; k < 3; k++) render_win_fresh(&render_wins[k]);
+  rw = &render_wins[0];
+  if (emb) DestroyWindow(emb);
+  if (ov) DestroyWindow(ov);
+  if (primary) DestroyWindow(primary);
+  if (failed == f0) printf("win_vbuf: never_opaque overlay ignores INVAR_ALLOW_OPAQUE_CLEAR ok\n");
+}
+
 // A transparent surface opted in to an opaque chain of its own where its composed one cannot be made (clear_bg 2,
 // hostapi embed_attach's opaque_fallback): with DirectComposition it is drawn as a strict one is, pixel for pixel;
 // with DirectComposition gone as the device is made again (here INVAR_NO_DCOMP) it is drawn opaque, mb_render_composed
@@ -7472,6 +7526,7 @@ int main(void) {
   test_win_triple_buffer_headroom();
   test_render_init_no_dxgi();
   test_strict_surface_waits_for_dcomp();
+  test_never_opaque_overlay_ignores_env();
   test_opaque_fallback_surface();
   test_preferred_adapter_luid();
   test_hit_rects_and_ignores_style();

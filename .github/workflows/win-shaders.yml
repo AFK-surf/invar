@@ -793,6 +793,34 @@ jobs:
           if ($proc.ExitCode -ne 0) {
             throw "backdrop_probe.exe exited with code $($proc.ExitCode)"
           }
+          # Re-run the already-built probe with INVAR_NO_DCOMP=1 to verify overlay/BackdropWarp queries
+          # report false and fullscreen() returns None when DirectComposition is unavailable.
+          $env:INVAR_NO_DCOMP = "1"
+          $env:BACKDROP_PROBE_EXPECT = "refused"
+          $outLog2 = "$root\build_win_embed\backdrop_probe_nodcomp.out"
+          $errLog2 = "$root\build_win_embed\backdrop_probe_nodcomp.err"
+          $tRun2 = [System.Diagnostics.Stopwatch]::StartNew()
+          $proc2 = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog2 -RedirectStandardError $errLog2
+          $finished2 = $proc2.WaitForExit(15000)
+          Remove-Item -Path "Env:INVAR_NO_DCOMP" -ErrorAction SilentlyContinue
+          if (-not $finished2) {
+            try { $proc2.Kill($true) } catch {}
+            if (Test-Path $outLog2) { Get-Content $outLog2 }
+            if (Test-Path $errLog2) { Get-Content $errLog2 }
+            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) timed out after 15000ms"
+          }
+          $runNoDcompMs = $tRun2.ElapsedMilliseconds
+          if (Test-Path $outLog2) { Get-Content $outLog2 }
+          if (Test-Path $errLog2) { Get-Content $errLog2 }
+          Write-Host "backdrop_probe no-dcomp timing: run=${runNoDcompMs}ms exit=$($proc2.ExitCode)"
+          if ($proc2.ExitCode -ne 0) {
+            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) exited with code $($proc2.ExitCode)"
+          }
+          $noDcompOut = if (Test-Path $outLog2) { Get-Content -Raw $outLog2 } else { "" }
+          $noDcompErr = if (Test-Path $errLog2) { Get-Content -Raw $errLog2 } else { "" }
+          if (("$noDcompOut`n$noDcompErr") -notmatch 'no composed render surface') {
+            throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) did not log 'no composed render surface' from win_open_overlay"
+          }
 
       - name: Build real invar-updater.exe and run Windows apply-win E2E (commit + crash rollback)
         shell: pwsh
