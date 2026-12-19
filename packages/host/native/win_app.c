@@ -3160,6 +3160,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (touch(h, msg, wp)) return 0;
       break;
     case WM_LBUTTONDOWN:
+      if (mb_win_route_should_clear_snap_on_client_mouse(ws->snap_state, ws->snap_held)) snap_set(0);
       ws->canvas_hovered = 1;
       ws->mouse_captured_mask |= 1;
       SetCapture(h);
@@ -3167,6 +3168,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       pointer(0, lp);
       return 0;
     case WM_MOUSEMOVE:
+      if (mb_win_route_should_clear_snap_on_client_mouse(ws->snap_state, ws->snap_held)) snap_set(0);
       ws->canvas_hovered = 1;
       if (!ws->tracking_leave) {
         TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
