@@ -12,6 +12,7 @@ extern void ivr_window_drag(void);
 extern void ivr_request_surface(int wid);
 extern void ivr_test_request_frame_on(int wid);
 extern void ivr_test_request_frame_here(int wid);
+extern void ivr_test_request_frame_for(int wid);
 
 static int drags(NSView *parent) {
   [NSApplication sharedApplication];
@@ -111,6 +112,12 @@ static int targeted_and_urgent_wake(NSView *parent, double *t) {
   at = count;
   ivr_test_request_frame_here(2);
   if (iv_remote_tick((*t)++) != IV_OK || count != at + 1 || leases[at].surface != 2) return 13;
+  iv_remote_retire(&leases[at], IV_RELEASED);
+
+  // Requesting frame_for(2) directly (without switching current_window_id) must only tick surface 2.
+  at = count;
+  ivr_test_request_frame_for(2);
+  if (iv_remote_tick((*t)++) != IV_OK || count != at + 1 || leases[at].surface != 2) return 22;
   iv_remote_retire(&leases[at], IV_RELEASED);
 
   // Unknown positive window id must not broadcast to mounted surfaces.

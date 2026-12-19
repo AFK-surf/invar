@@ -147,7 +147,12 @@ fn layout_watch_of() -> signals::Watch {
   match layout_watch.v {
     Some(w) => w
     Option::None => {
+      let watch_wid = current_window_id()
       let w = signals::watch(fn() {
+        if current_window_id() != watch_wid {
+          h_frame_owed_for(watch_wid)
+          return
+        }
         if frame_running.v && !frame_built.v {
           ()
         } else if frame_running.v && layout_coming.v && !laying.v {
@@ -164,7 +169,7 @@ fn layout_watch_of() -> signals::Watch {
             "a value its layout read set again as it was laid out, at " + by.join(", ")
           })
         } else {
-          h_frame_owed()
+          h_frame_owed_for(watch_wid)
         }
       })
       layout_watch.v = Some(w)
@@ -259,8 +264,9 @@ fn frame_watch_of() -> signals::Watch {
   match frame_watch.v {
     Some(w) => w
     Option::None => {
+      let watch_wid = current_window_id()
       let w = signals::watch(fn() {
-        frame_read_told(fn() {
+        frame_read_told(watch_wid, fn() {
           match frame_watch.v {
             Some(w) => w.set_as_read()
             Option::None => []
@@ -287,13 +293,18 @@ fn paint_watch_of() -> signals::Watch {
   match paint_watch.v {
     Some(w) => w
     Option::None => {
+      let watch_wid = current_window_id()
       let w = signals::watch(fn() {
+        if current_window_id() != watch_wid {
+          h_frame_owed_for(watch_wid)
+          return
+        }
         if frame_running.v && paint_phase.v == 0 {
           ()
         } else if frame_running.v {
           paint_said.v = "a value its paint read changed as it was painted"
         } else {
-          h_frame_owed()
+          h_frame_owed_for(watch_wid)
         }
       })
       paint_watch.v = Some(w)
@@ -453,10 +464,37 @@ pub fn Ctx::now_of(self : Ctx, who : Mover, loc~ : String = "") -> Double {
   self.clock
 }
 
+// invar-process-global: per-window outside invalidation signals, cleared on window close and reset_globals
+let window_outside_said : Map[Int, signals::Signal[Int]] = Map::new()
+
+///|
+fn window_outside_signal(wid : Int) -> signals::Signal[Int] {
+  match window_outside_said.get(wid) {
+    Some(sig) => sig
+    Option::None => {
+      let sig = signals::signal(0)
+      window_outside_said[wid] = sig
+      sig
+    }
+  }
+}
+
 ///|
 /// What came from outside and is no signal: what each frame's build reads (outside_said) built again.
 fn outside_counted() -> Unit {
   outside_said.set(outside_said.untracked() + 1, loc="src/ui/frame_watch.pion:444:3@ui")
+}
+
+///|
+/// Per-window outside invalidation: when `wid > 0`, invalidates only `wid`'s frame watch instead of
+/// broadcasting through the process-global `outside_said` signal.
+fn outside_counted_for(wid : Int) -> Unit {
+  if wid <= 0 {
+    outside_counted()
+  } else {
+    let sig = window_outside_signal(wid)
+    sig.set(sig.untracked() + 1, loc="src/ui/frame_watch.pion:444:3@ui")
+  }
 }
 
 ///|
@@ -466,7 +504,7 @@ fn outside_counted() -> Unit {
 /// (win_app.c told_between) must hear it again, as it heard each post before it was told between frames.
 fn outside_left() -> Unit {
   outside_counted()
-  h_frame_owed()
+  h_frame_owed_all()
 }
 
 ///|
@@ -474,6 +512,10 @@ fn outside_left() -> Unit {
 /// it reads it: hand.pion; of the host's settings, what reads one reads it: host_said.pion.)
 fn frame_inputs_read() -> Unit {
   outside_said.get() |> ignore
+  let wid = current_window_id()
+  if wid > 0 {
+    window_outside_signal(wid).get() |> ignore
+  }
 }
 ///|
 /// The last frame as its paint ended (looks_keep): its instances, with the tags of its looks by the clock before they
@@ -1660,7 +1702,11 @@ fn moved_over(c : Ctx, i : Int) -> (Double, Double) {
 /// where it was set as it was read: a frame owed (as the frame begins, before it is built: the frame itself sees it,
 /// frame_drawn; as it was built: the next frame, built from it, said where, Tester::assert_idle; between frames, the
 /// host asked now).
-fn frame_read_told(set_as_read : () -> Array[String]) -> Unit {
+fn frame_read_told(wid : Int, set_as_read : () -> Array[String]) -> Unit {
+  if current_window_id() != wid {
+    h_frame_owed_for(wid)
+    return
+  }
   if frame_running.v && !frame_built.v {
     watch_told_at()
   } else if frame_running.v {
@@ -1674,7 +1720,7 @@ fn frame_read_told(set_as_read : () -> Array[String]) -> Unit {
     })
   } else {
     watch_told_at()
-    h_frame_owed()
+    h_frame_owed_for(wid)
   }
 }
 

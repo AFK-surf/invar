@@ -264,6 +264,7 @@ pub fn install() -> Unit {
   h.keyboard = fn() { 1 }
   h.native_pointing = fn() { 2 }
   h.request_frame = request_all
+  h.request_frame_for = Some(request_surface)
   h.request_frame_here = Some(fn() { request_surface(ui::current_window_id()) })
   h.request_frame_on = Some(fn() { request_surface(ui::current_window_id()) })
   h.wake_after = wake_after

@@ -76,6 +76,7 @@ pub struct Host {
   pub mut frame_late : () -> Double
   pub mut platform : () -> Int
   pub mut request_frame : () -> Unit
+  pub mut request_frame_for : Option[(Int) -> Unit]
   pub mut request_frame_here : Option[() -> Unit]
   pub mut request_frame_on : Option[() -> Unit]
   pub mut frames_paced : Option[(Double) -> Unit]
@@ -500,6 +501,7 @@ pub fn Host::noop() -> Host {
     frame_late: local_zero_double,
     platform: local_zero,
     request_frame: local_unit,
+    request_frame_for: Option::None,
     request_frame_here: Option::None,
     request_frame_on: Option::None,
     frames_paced: Option::None,
@@ -884,6 +886,14 @@ pub fn Host::clock_at_wall(self : Host, ms : Double) -> Double {
   match self.clock_at_wall {
     Some(f) => f(ms)
     Option::None => ms - ((self.wall_ms)() - (self.now)())
+  }
+}
+
+///|
+pub fn Host::request_frame_for(self : Host, wid : Int) -> Unit {
+  match self.request_frame_for {
+    Some(f) => f(wid)
+    Option::None => (self.request_frame)()
   }
 }
 
@@ -1780,6 +1790,13 @@ pub fn platform() -> Int {
 /// `ui::Worker` tasks must call `hostapi::wake_now()` / `ui::wake_now()` instead).
 pub fn request_frame() -> Unit {
   (current.v.request_frame)()
+}
+
+///|
+/// Requests a frame for a specific window id `wid` when the host supports per-window frame requests,
+/// falling back to `request_frame()` otherwise.
+pub fn request_frame_for(wid : Int) -> Unit {
+  current.v.request_frame_for(wid)
 }
 
 ///|

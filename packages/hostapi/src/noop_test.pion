@@ -157,3 +157,22 @@ test "HTTP and WebSocket wires release IDs on cancel and close" {
   set_http_open_with_credentials(old_credentials)
   set_ws_host(old_ws)
 }
+
+test "request_frame_for routes targeted window requests and falls back to broadcast" {
+  let old = host()
+  let h = Host::noop()
+  let broadcasts = [0]
+  let targets : Array[Int] = []
+  h.request_frame = fn() { broadcasts[0] += 1 }
+  set_host(h)
+  // Default None falls back to request_frame()
+  request_frame_for(2)
+  debug_assert(broadcasts[0] == 1 && targets.is_empty(), "fallback to broadcast")
+  // Setting request_frame_for routes targeted wid without broadcasting
+  h.request_frame_for = Some(fn(wid) { targets.push(wid) })
+  request_frame_for(2)
+  request_frame_for(1)
+  debug_assert(broadcasts[0] == 1, "no broadcast when targeted hook is installed")
+  debug_assert(targets.length() == 2 && targets[0] == 2 && targets[1] == 1, "targeted wids recorded in order")
+  set_host(old)
+}
