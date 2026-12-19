@@ -117,4 +117,55 @@ test "film: Glass::with_arrow renders rounded-triangle Top liquid glass and Bott
   let out_bot = paf_rgba(px2, pw, 152 * 2, 137 * 2)
   paf_check(paf_diff(in_bot, bg2) >= 80, "solid bottom arrow interior must be drawn")
   paf_check(paf_diff(out_bot, bg2) <= 2, "outside solid bottom arrow flank must match background")
+
+  // Optional 3x Metal visual-review showcase (Light + Dark: near-corner Liquid Glass + outer shadow + solid fallback)
+  if shot_dir != "" {
+    for dark in [false, true] {
+      let tag = if dark { "dark" } else { "light" }
+      let ok3 = picture(
+        fn(root : view::View) {
+          let bg_c = if dark { ui::rgba(28, 25, 22, 255) } else { ui::rgba(238, 229, 214, 255) }
+          root.fill().ground(bg_c) |> ignore
+          // Background color bands to exercise Liquid Glass refraction and rim
+          root.box(fn(b1 : view::View) {
+            b1.over_at((Some(36.0), Some(16.0), None, None)).width(32.0).height(32.0).radius(8.0).ground(ui::rgba(110, 190, 232, 255)) |> ignore
+          }) |> ignore
+          root.box(fn(b2 : view::View) {
+            b2.over_at((Some(18.0), Some(92.0), None, None)).width(440.0).height(26.0).radius(10.0).ground(if dark { ui::rgba(160, 88, 56, 255) } else { ui::rgba(218, 148, 86, 255) }) |> ignore
+          }) |> ignore
+          // Left card: Liquid Glass popover with near-corner Top arrow (offset=24pt) + outer shadow
+          root.box(fn(card : view::View) {
+            let tint_c = if dark { ui::rgba(52, 50, 48, 150) } else { ui::rgba(255, 252, 246, 175) }
+            let solid_c = if dark { ui::rgba(44, 42, 40, 255) } else { ui::rgba(248, 244, 238, 255) }
+            card
+            .over_at((Some(28.0), Some(60.0), None, None))
+            .width(200.0)
+            .height(110.0)
+            .radius(12.0)
+            .glass(Some(paint::Glass::clear(blur=14.0, tint=tint_c, solid=solid_c, rim=0.65, bezel=12.0, refraction=10.0, chroma=0.06, merge=0.0, adaptive=false).with_arrow(1, offset=24.0)))
+            .shadow((6.0, 2.0, ui::rgba(0, 0, 0, if dark { 110 } else { 36 })))
+            .shadow_outside(true) |> ignore
+          }) |> ignore
+          // Right card: Solid fallback popover with Bottom arrow (offset=100pt) + outer shadow
+          root.box(fn(card2 : view::View) {
+            let solid_c = if dark { ui::rgba(50, 50, 56, 255) } else { ui::rgba(252, 252, 254, 255) }
+            card2
+            .over_at((Some(252.0), Some(48.0), None, None))
+            .width(200.0)
+            .height(110.0)
+            .radius(12.0)
+            .glass(Some(paint::Glass::ground(solid=solid_c).with_arrow(2, offset=100.0)))
+            .shadow((6.0, 2.0, ui::rgba(0, 0, 0, if dark { 110 } else { 36 })))
+            .shadow_outside(true) |> ignore
+          }) |> ignore
+        },
+        path=shot_dir + "/popover_arrow_3x_" + tag + ".png",
+        w=480.0,
+        h=200.0,
+        scale=3.0,
+        dark=dark,
+      )
+      paf_check(ok3, "3x showcase render must succeed for " + tag)
+    }
+  }
 }

@@ -46,7 +46,7 @@ test "popover_arrow_encodes_side_and_offset_on_glass_and_shadow" {
   }
   debug_assert(saw_glass_arrow, "liquid glass popover must pack arrow code into slot 23")
   debug_assert(saw_shadow_arrow, "popover outer shadow must pack arrow code into slot 20")
-  assert_no_nested_glass(t, label="popover_arrow_top")
+  assert_apple_ui(t, label="popover_arrow_top")
   t.dispose()
 }
 
@@ -123,5 +123,53 @@ test "popover_arrow_shadow_survives_cycle_looks_and_drop_shadows" {
     i += 1
   }
   debug_assert(saw_shadow_arrow, "popover arrow outer shadow slot 20 must survive cycle_looks_apply")
+  assert_apple_ui(t, label="popover_arrow_cycle_looks")
+  t.dispose()
+}
+
+test "popover_arrow_applies_in_morph_some_branch" {
+  ui::set_glass_solid(None)
+  let t = lg_case(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+        .over_at((Some(40.0), Some(40.0), None, None))
+        .width(200.0)
+        .height(120.0)
+        .padding((12.0, 12.0, 12.0, 12.0))
+        let _ = liquid_popover_surface_decorate(
+          card,
+          radius=12.0,
+          morph=fn() { None },
+          arrow=fn() { Some((view::Side::Top, 48.0)) },
+        )
+        card.box(fn(b : view::View) {
+          b.words("Morph popover", look=words_at(13.0))
+        })
+      })
+    },
+    w=320.0,
+    h=240.0,
+  )
+  t.frame()
+  let sc = t.scene()
+  let expected_code = -(3.0 + (0 * 4096 + 96).to_double())
+  let mut saw_glass_arrow = false
+  let mut saw_shadow_arrow = false
+  let mut i = 0
+  while i < sc.ninst {
+    let b = i * 64
+    let kind = sc.inst[b + 5].to_double()
+    if kind == 6.0 && (sc.inst[b + 23].to_double() - expected_code).abs() < 0.01 {
+      saw_glass_arrow = true
+    }
+    if kind == 2.0 && (sc.inst[b + 20].to_double() - expected_code).abs() < 0.01 {
+      saw_shadow_arrow = true
+    }
+    i += 1
+  }
+  debug_assert(saw_glass_arrow, "morph=Some popover must pack arrow code into slot 23")
+  debug_assert(saw_shadow_arrow, "morph=Some popover outer shadow must pack arrow code into slot 20")
+  assert_apple_ui(t, label="popover_arrow_morph_some")
   t.dispose()
 }
