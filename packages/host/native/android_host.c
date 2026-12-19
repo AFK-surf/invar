@@ -943,7 +943,7 @@ void mb_host_present(float *buf, int32_t count, double r, double g, double b) {
   }
   float *f = fm_present(gl_frame_floats(count), count, r, g, b, app_w, app_h, app_scale);
   // (off-clip geometry compacted out: the frame handed over is as many as are drawn, groups.h)
-  fm_made.count = mb_groups_floats_scan(f, buf, count, 1, &fm_made.scan_flags);
+  fm_made.count = mb_groups_floats_scan(f, buf, count, mb_groups_cull_at(app_scale), &fm_made.scan_flags);
 }
 
 // (the app's thread, under MBView's lock, as a frame ends) the frame made handed over: whether there was one
@@ -1163,7 +1163,7 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_drawDrive(JNIEnv *env, jclass c, jl
       return 0;
     }
   }
-  kept_count = mb_groups_floats_scan(fbuf, drive_out, n, 1, &kept_scan_flags);
+  kept_count = mb_groups_floats_scan(fbuf, drive_out, n, mb_groups_cull_at(drive_scale), &kept_scan_flags);
   int had_layers = gl_layers_n > 0;
   if (kept_scan_flags & MB_SCAN_POS_TEX) flip_layer_uvs(fbuf, kept_count);
   kept_layer_uvs_flipped = had_layers;
