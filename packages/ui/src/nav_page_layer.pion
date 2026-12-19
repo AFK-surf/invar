@@ -882,8 +882,8 @@ fn Ctx::nav_page_bake(self : Ctx, l : ListRiding, layered : Bool) -> Bool {
   if !self.nav_page_layer_admits() {
     return fail(if nav_page_why_on.v { self.nav_page_admit_why() } else { "" })
   }
-  if layered || l.a != 1.0 || l.s != 1.0 || l.anew {
-    return fail(if layered { "bake:layered" } else if l.anew { "bake:drawn_anew" } else { "bake:faded_or_scaled" })
+  if layered || l.a != 1.0 || l.s != 1.0 || l.anew || l.slide_deferred {
+    return fail(if layered { "bake:layered" } else if l.anew || l.slide_deferred { "bake:drawn_anew" } else { "bake:faded_or_scaled" })
   }
   // (drawn in no rounded clip of its holder's: push_unclipped, not push_unclipped_with_round)
   let e = l.clip

@@ -582,6 +582,7 @@ struct ListRiding {
   mut cycle_marks : Bool
   mut spoiled : Bool
   mut anew : Bool
+  mut slide_deferred : Bool
   mut nodes : Int
   mut kept : Array[KeptGlyphs]
   mut pictures : Array[RideSpot]
@@ -3314,6 +3315,18 @@ fn list_drawn_anew() -> Unit {
 }
 
 ///|
+/// A text or shape block inside the current ListRiding deferred its subpixel phase while sliding
+/// (view_slide_owe / shape_resolve_tiles): prevents baking the list into a static nav page snapshot
+/// or reusing a collapsed whole-list RideKept, without disqualifying per-row `scroll_looks` headers
+/// on a `cycle_marks` list (which already spoils only the affected row and still sets `paint_base.wake`).
+fn list_slide_deferred() -> Unit {
+  match list_riding.v {
+    Some(l) => l.slide_deferred = true
+    Option::None => ()
+  }
+}
+
+///|
 /// A picture drawn now, or one not seen asked for (`spot`, where among the frame's): of the list drawn whole as one it is
 /// in (ListRiding), drawn again as kept only where it draws what it drew (Ctx::list_pictures_same).
 fn list_picture(spot : RideSpot) -> Unit {
@@ -3401,6 +3414,7 @@ fn Ctx::list_ride_begin_at(self : Ctx, id : view::NodeId, by : Int, rev : Int, x
     clip: ride_clip_at(clip_top()),
     spoiled: false,
     anew: false,
+    slide_deferred: false,
     nodes: 0,
     kept: empty_ride_kept,
     pictures: empty_ride_spots,
@@ -3943,7 +3957,7 @@ fn Ctx::list_ride_end(self : Ctx, layered~ : Bool = false) -> Unit {
     group~,
     heads~,
     out=n,
-    anew=l.anew || pictures is Option::None,
+    anew=l.anew || l.slide_deferred || pictures is Option::None,
     pictures=pictures.unwrap_or(empty_ride_spots),
     scrims=ride_scrims(),
     band_ats~,

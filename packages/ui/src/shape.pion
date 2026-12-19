@@ -2570,12 +2570,11 @@ fn Ctx::view_blit_shapes(
     shape_phase_size((content.bx1 - content.bx0) * shape_sc, (content.by1 - content.by0) * shape_sc) {
       deferred = true
       ride_spoil()
-      list_drawn_anew()
-      if paint_base.wake < 0.0 || self.clock < paint_base.wake {
-        paint_base.wake = self.clock
-      }
+      list_slide_deferred()
       if !view_slide_clock.v {
         view_slide_hand_owed.v = true
+      } else {
+        view_slide_wake_clock(self.clock)
       }
     }
     // First tile goes into the placeholder slot `b`.

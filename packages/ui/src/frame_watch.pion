@@ -1612,6 +1612,10 @@ fn frame_draw_pass(
     "the paint before it drew otherwise"
   } else if paint_base.wake >= 0.0 && t >= paint_base.wake {
     "a moment its paint waits for came"
+  } else if view_slide_hand_owed.v && !c.down && !view_dragging() {
+    "a block drawn at its last phase came to rest"
+  } else if view_slide_glide_ended(t) {
+    "a gliding list with deferred subpixel blocks came to rest"
   } else {
     ""
   }

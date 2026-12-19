@@ -1,0 +1,399 @@
+import "collections"
+import "paint"
+import "signals"
+import "view"
+
+fn slsd_has_why(why : Array[String], needle : String) -> Bool {
+  for line in why {
+    if line.contains(needle) {
+      return true
+    }
+  }
+  false
+}
+
+fn slsd_has_col(cols : Array[Int], col : Int) -> Bool {
+  for c in cols {
+    if c == col {
+      return true
+    }
+  }
+  false
+}
+
+fn slsd_shape_pending() -> Int {
+  let mut n = 0
+  for id in view_blocks.keys() {
+    match view_blocks.get(id) {
+      Some(b) if !b.extra.shapes.is_empty() && b.rephase_pending() => n += 1
+      _ => ()
+    }
+  }
+  n
+}
+
+test "scroll_looks_slide_deferred: text subpixel deferral preserves scroll_looks on cycle_marks list" {
+  let s = view::Scroll::list()
+  let shift = signals::signal(0.0)
+  let col_at = signals::ref_new(-1)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col_at.v = col.id().at
+      col.width(360.0).height(480.0)
+      col.scrolls_window(s, fn() { collections::arr_makei(24, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, i) {
+        row.height(48.0).ground(0xF4F5F7FFL)
+        row.box(fn(lbl : view::View) {
+          lbl.offset(fn() { (shift.get(), 0.0) })
+          lbl.words("Session row \{i} preview text", look=view::words_plain) |> ignore
+        })
+        if i == 1 {
+          row.box(fn(mark : view::View) {
+            mark.width(10.0).height(10.0).ground(0x22AA55FFL)
+            cycle_look(mark, 1000.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true)
+          })
+        }
+      })
+    })
+  }, platform=2, w=360.0, h=480.0, scale=1.5, time=0.0)
+  t.set_groups(true)
+  t.draw()
+  // Warm up static row groups.
+  view_due.v.set(view_due.v.untracked() + 1)
+  t.frame_at(100.0)
+
+  let d0 = view_slide_deferrals.v
+  let flat_reasons : Array[String] = []
+  let _ = t.scroll_shift_count(fn() {
+    // Start a scroll glide so `view_slide_moving` is true, and nudge text by 0.5 device px (1/3 pt at scale 1.5).
+    t.wheel_phase(180.0, 200.0, 24.0, 4)
+    shift.set(1.0 / 3.0)
+    t.frame_at(116.0)
+    for line in flat_why {
+      flat_reasons.push(line)
+    }
+  })
+
+  debug_assert(view_slide_deferrals.v > d0, "expected view_slide_owe to fire while sliding, deferrals=\{view_slide_deferrals.v - d0}")
+  debug_assert(!list_heads.is_empty(), "expected non-empty list_heads while text is slide-deferred")
+  debug_assert(arr_any(list_heads, fn(h) { h.loose_moves < 0 }), "expected static row group headers in list_heads")
+  debug_assert(!slsd_has_col(offsets_flat, col_at.v), "expected cycle_marks column \{col_at.v} not in offsets_flat")
+  debug_assert(!slsd_has_why(flat_reasons, "it holds a cycle mark and is laid out anew"), "unexpected flat_why: \{flat_reasons.join(" | ")}")
+
+  // Let scroll glide finish and verify text settles back to exact resting phase (check_looks(true) verifies fresh parity).
+  for step in 1..<41 {
+    t.frame_at(116.0 + step.to_double() * 16.0)
+    if !view_slide_moving.v && slide_pending() == 0 {
+      break
+    }
+  }
+  debug_assert(!view_slide_moving.v, "expected scroll motion to come to rest")
+  debug_assert(slide_pending() == 0, "expected all text blocks to settle at rest, pending=\{slide_pending()}")
+  t.dispose()
+}
+
+test "scroll_looks_slide_deferred: shape subpixel deferral preserves scroll_looks on cycle_marks list" {
+  let s = view::Scroll::list()
+  let shift = signals::signal(0.0)
+  let col_at = signals::ref_new(-1)
+  let icon = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 10.0, 22.0], true)], fill=0x228844FFL)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col_at.v = col.id().at
+      col.width(360.0).height(480.0)
+      col.scrolls_window(s, fn() { collections::arr_makei(24, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, i) {
+        row.height(48.0).ground(0xF4F5F7FFL)
+        row.box(fn(badge : view::View) {
+          badge.size(24.0, 24.0).offset(fn() { (shift.get(), 0.0) }).shapes([icon])
+        })
+        if i == 1 {
+          row.box(fn(mark : view::View) {
+            mark.width(10.0).height(10.0).ground(0x22AA55FFL)
+            cycle_look(mark, 1000.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true)
+          })
+        }
+      })
+    })
+  }, platform=2, w=360.0, h=480.0, scale=1.0, time=0.0)
+  t.set_groups(true)
+  t.draw()
+  // Warm up static row groups.
+  view_due.v.set(view_due.v.untracked() + 1)
+  t.frame_at(100.0)
+
+  let flat_reasons : Array[String] = []
+  let _ = t.scroll_shift_count(fn() {
+    // Scroll while shifting the shape to a fractional pixel (0.25 px at scale 1.0) to trigger shape.pion:2573.
+    t.wheel_phase(180.0, 200.0, 24.0, 4)
+    shift.set(0.25)
+    t.frame_at(116.0)
+    for line in flat_why {
+      flat_reasons.push(line)
+    }
+  })
+
+  debug_assert(slsd_shape_pending() > 0, "expected shape subpixel deferral (rephase_pending) while sliding")
+  debug_assert(!list_heads.is_empty(), "expected non-empty list_heads while shape is slide-deferred")
+  debug_assert(arr_any(list_heads, fn(h) { h.loose_moves < 0 }), "expected static row group headers in list_heads")
+  debug_assert(!slsd_has_col(offsets_flat, col_at.v), "expected cycle_marks column \{col_at.v} not in offsets_flat")
+  debug_assert(!slsd_has_why(flat_reasons, "it holds a cycle mark and is laid out anew"), "unexpected flat_why: \{flat_reasons.join(" | ")}")
+
+  // Let scroll glide finish and verify shapes settle back to resting phase (check_looks(true) verifies fresh parity).
+  for step in 1..<41 {
+    t.frame_at(116.0 + step.to_double() * 16.0)
+    if !view_slide_moving.v && slsd_shape_pending() == 0 {
+      break
+    }
+  }
+  debug_assert(!view_slide_moving.v, "expected scroll motion to come to rest")
+  debug_assert(slsd_shape_pending() == 0, "expected all deferred shapes to settle at rest, pending=\{slsd_shape_pending()}")
+  t.dispose()
+}
+
+test "scroll_looks_slide_deferred: hard list_drawn_anew from focused field still disqualifies scroll_looks" {
+  let s = view::Scroll::list()
+  let f = Field::new(text="draft")
+  let col_at = signals::ref_new(-1)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col_at.v = col.id().at
+      col.width(360.0).height(480.0)
+      col.scrolls_window(s, fn() { collections::arr_makei(24, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, i) {
+        row.height(48.0).ground(0xF4F5F7FFL)
+        if i == 0 {
+          field(row, f, font_size=14.0, label="Inline") |> ignore
+        }
+        if i == 1 {
+          row.box(fn(mark : view::View) {
+            mark.width(10.0).height(10.0).ground(0x22AA55FFL)
+            cycle_look(mark, 1000.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true)
+          })
+        }
+      })
+    })
+  }, platform=2, w=360.0, h=480.0, scale=1.0, time=0.0)
+  t.set_groups(true)
+  t.draw()
+  f.focus()
+  t.frame_at(100.0)
+
+  let flat_reasons : Array[String] = []
+  let _ = t.scroll_shift_count(fn() {
+    t.wheel_phase(180.0, 200.0, 24.0, 4)
+    t.frame_at(116.0)
+    for line in flat_why {
+      flat_reasons.push(line)
+    }
+  })
+
+  debug_assert(slsd_has_col(offsets_flat, col_at.v), "expected focused field in cycle_marks list to put column \{col_at.v} into offsets_flat")
+  debug_assert(slsd_has_why(flat_reasons, "it holds a cycle mark and is laid out anew"), "expected hard anew flat_why, got: \{flat_reasons.join(" | ")}")
+  t.dispose()
+}
+
+test "scroll_looks_slide_deferred: nav_page_bake still refuses to bake page with slide_deferred" {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let bar = signals::signal("bar")
+  let shift = signals::signal(0.0)
+  let icon = paint::shape_of([([2.0, 2.0, 22.0, 2.0, 10.0, 22.0], true)], fill=0x228844FFL)
+  let t = Tester::tree(fn(root : view::View) {
+    nav_view(root, nav, fn(_, _) { }, bg=fn() { 0xFFFFFFFFL }, transition=NavTransition::layered(), keeps_made=true, made=fn(p) {
+      Some(("page", fn(m, _, _, _, _) {
+        for i = 0; i < 4; i = i + 1 {
+          m.box(fn(row) { row.height(44.0).words(p + " row \{i}") })
+        }
+        if p == "root" {
+          m.box(fn(badge) {
+            badge.size(24.0, 24.0).offset(fn() { (shift.get(), 0.0) }).shapes([icon])
+          })
+        }
+      }))
+    })
+    |> ignore
+    root.box(fn(b) { b.height(50.0).shrink(0.0).words(bar) }) |> ignore
+  }, w=390.0, h=844.0, platform=2, scale=1.0)
+  text_runs.on = false
+  t.frames(5, ms=16.0)
+  let h = npl_host()
+  let why = t.nav_page_why(fn() {
+    nav.push("detail")
+    let _ = t.frame_as_host()
+    let _ = t.frame_as_host()
+    // Simulate active drag motion (`view_slide_moving`) and shift shape to a fractional pixel mid-slide
+    // so `slide_deferred` is set on the page's ListRiding.
+    g().down = true
+    shift.set(0.25)
+    for _ in 0..<4 {
+      let _ = t.frame_as_host()
+    }
+    g().down = false
+  })
+  debug_assert(nplc_says(why, "bake:drawn_anew"), "expected nav_page_bake to refuse slide_deferred page with bake:drawn_anew, got: \{why.join(" | ")}")
+  // Finish the slide cleanly.
+  let _ = npl_run(t, nav, fn(_) { })
+  t.frames(2, ms=16.0)
+  npl_paired(h, "slide_deferred nav page")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "scroll_looks_slide_deferred: pure hand drag defers without setting paint_base.wake and settles on release" {
+  let s = view::Scroll::list()
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(360.0).height(480.0)
+      col.scrolls_window(s, fn() { collections::arr_makei(24, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, i) {
+        row.height(48.0).ground(0xF4F5F7FFL)
+        row.box(fn(lbl : view::View) {
+          lbl.offset(fn() { (shift.get(), 0.0) })
+          lbl.words("Drag row \{i} text", look=view::words_plain) |> ignore
+        })
+        if i == 1 {
+          row.box(fn(mark : view::View) {
+            mark.width(10.0).height(10.0).ground(0x22AA55FFL)
+            cycle_look(mark, 1000.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true)
+          })
+        }
+      })
+    })
+  }, platform=2, w=360.0, h=480.0, scale=1.5, time=0.0)
+  t.set_groups(true)
+  t.draw()
+  view_due.v.set(view_due.v.untracked() + 1)
+  t.frame_at(100.0)
+
+  // Simulate pure hand drag (`g().down = true`, no clock animation).
+  let c = g()
+  c.down = true
+  let d0 = view_slide_deferrals.v
+  shift.set(1.0 / 3.0)
+  t.frame_at(116.0)
+  debug_assert(view_slide_deferrals.v > d0, "expected text deferral during hand drag")
+  debug_assert(!view_slide_clock.v && view_slide_hand_owed.v, "expected hand_owed without clock motion")
+  debug_assert(paint_base.wake < 0.0, "pure hand drag must not set paint_base.wake, got \{paint_base.wake}")
+
+  // Next frame while still holding pointer must NOT be kicked out of looks_frame by paint_base.wake.
+  let looks0 = t.looks_alone()
+  t.frame_at(132.0)
+  debug_assert(t.painted_why() == "", "expected no repaint while hand drag continues, got: \{t.painted_why()}")
+  debug_assert(t.looks_alone() == looks0 + 1, "expected looks_alone frame while hand drag continues")
+
+  // Releasing pointer calls view_slide_hand_settle(), waking a settle frame that resolves all deferred blocks.
+  c.down = false
+  view_slide_hand_settle()
+  t.frame_at(148.0)
+  debug_assert(slide_pending() == 0, "expected all text blocks settled on release, pending=\{slide_pending()}")
+  debug_assert(!view_slide_hand_owed.v && paint_base.wake < 0.0, "expected quiet state after release settle")
+  t.dispose()
+}
+
+test "scroll_looks_slide_deferred: glide defers paint_base.wake until glide end instead of next frame" {
+  let s = view::Scroll::list()
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(col : view::View) {
+      col.width(360.0).height(480.0)
+      col.scrolls_window(s, fn() { collections::arr_makei(32, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, i) {
+        row.height(48.0).ground(0xF4F5F7FFL)
+        row.box(fn(lbl : view::View) {
+          lbl.offset(fn() { (shift.get(), 0.0) })
+          lbl.words("Glide row \{i} text", look=view::words_plain) |> ignore
+        })
+        if i == 1 {
+          row.box(fn(mark : view::View) {
+            mark.width(10.0).height(10.0).ground(0x22AA55FFL)
+            cycle_look(mark, 1000.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true)
+          })
+        }
+      })
+    })
+  }, platform=2, w=360.0, h=480.0, scale=1.5, time=0.0)
+  t.set_groups(true)
+  t.draw()
+  view_due.v.set(view_due.v.untracked() + 1)
+  t.frame_at(100.0)
+
+  // Start a scroll glide and trigger text subpixel deferral while gliding.
+  let d0 = view_slide_deferrals.v
+  t.wheel_phase(180.0, 200.0, 24.0, 4)
+  shift.set(1.0 / 3.0)
+  t.frame_at(116.0)
+  debug_assert(view_slide_deferrals.v > d0, "expected text deferral during glide")
+  debug_assert(view_slide_clock.v, "expected clock motion during glide")
+  debug_assert(paint_base.wake > 116.0, "expected paint_base.wake deferred past current clock 116.0 to glide end, got \{paint_base.wake}")
+  debug_assert(!view_slide_glide_cols.is_empty(), "expected gliding column tracked in view_slide_glide_cols")
+
+  // Next frame mid-glide (before glide end) must not be kicked by paint_base.wake.
+  t.frame_at(124.0)
+  debug_assert(t.painted_why() != "a moment its paint waits for came", "mid-glide frame must not be kicked by paint_base.wake")
+
+  // Run until glide finishes and verify full settle.
+  for step in 1..<45 {
+    t.frame_at(124.0 + step.to_double() * 16.0)
+    if !view_slide_moving.v && slide_pending() == 0 {
+      break
+    }
+  }
+  debug_assert(!view_slide_moving.v && slide_pending() == 0, "expected glide to settle cleanly, pending=\{slide_pending()}")
+  t.dispose()
+}
+
+test "scroll_looks_slide_deferred: active hand drag with concurrent clock animation keeps looks_alone and settles on release" {
+  let s = view::Scroll::list()
+  let shift = signals::signal(0.0)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(pulse : view::View) {
+      pulse.width(8.0).height(8.0).ground(0x3366CCFFL)
+      pulse.alpha(fn() {
+        let _ = pulse.drawn_while(fn(at) { at < 200.0 })
+        0.8
+      })
+    })
+    root.box(fn(col : view::View) {
+      col.width(360.0).height(480.0)
+      col.scrolls_window(s, fn() { collections::arr_makei(24, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, i) {
+        row.height(48.0).ground(0xF4F5F7FFL)
+        row.box(fn(lbl : view::View) {
+          lbl.offset(fn() { (shift.get(), 0.0) })
+          lbl.words("Concurrent row \{i} text", look=view::words_plain) |> ignore
+        })
+        if i == 1 {
+          row.box(fn(mark : view::View) {
+            mark.width(10.0).height(10.0).ground(0x22AA55FFL)
+            cycle_look(mark, 1000.0, fn(p) { look(alpha=0.5 + 0.5 * p) }, resident=true)
+          })
+        }
+      })
+    })
+  }, platform=2, w=360.0, h=480.0, scale=1.5, time=0.0)
+  t.set_groups(true)
+  t.draw()
+  view_due.v.set(view_due.v.untracked() + 1)
+  t.frame_at(100.0)
+
+  // Active hand drag (`g().down = true`) while sibling `pulse` reads the clock (`view_slide_clock.v == true`).
+  let c = g()
+  c.down = true
+  let d0 = view_slide_deferrals.v
+  shift.set(1.0 / 3.0)
+  t.frame_at(116.0)
+  debug_assert(view_slide_deferrals.v > d0, "expected text deferral during concurrent-clock drag")
+  debug_assert(view_slide_clock.v, "expected view_slide_clock true from sibling clock animation")
+  debug_assert(view_slide_hand_owed.v, "expected view_slide_hand_owed true while dragging list")
+  debug_assert(paint_base.wake < 0.0 || paint_base.wake > 116.0, "active drag must not set paint_base.wake to now (116.0), got \{paint_base.wake}")
+
+  // Next frame while still holding pointer must stay on looks_alone rather than repainting.
+  let looks0 = t.looks_alone()
+  t.frame_at(132.0)
+  debug_assert(t.painted_why() == "", "expected no repaint while hand drag continues, got: \{t.painted_why()}")
+  debug_assert(t.looks_alone() == looks0 + 1, "expected looks_alone frame while hand drag continues")
+
+  // Releasing pointer and letting sibling clock finish settles all deferred blocks cleanly.
+  c.down = false
+  view_slide_hand_settle()
+  t.frame_at(216.0)
+  debug_assert(slide_pending() == 0, "expected all text blocks settled after release, pending=\{slide_pending()}")
+  debug_assert(!view_slide_hand_owed.v && paint_base.wake < 0.0, "expected quiet state after settle")
+  t.dispose()
+}
