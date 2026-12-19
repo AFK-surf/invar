@@ -779,12 +779,12 @@ jobs:
           $buildMs = $t0.ElapsedMilliseconds
           $tRun = [System.Diagnostics.Stopwatch]::StartNew()
           $proc = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
-          $finished = $proc.WaitForExit(25000)
+          $finished = $proc.WaitForExit(12000)
           if (-not $finished) {
             try { $proc.Kill($true) } catch {}
             if (Test-Path $outLog) { Get-Content $outLog }
             if (Test-Path $errLog) { Get-Content $errLog }
-            throw "backdrop_probe.exe timed out after 25000ms (build=${buildMs}ms)"
+            throw "backdrop_probe.exe timed out after 12000ms (build=${buildMs}ms)"
           }
           $runMs = $tRun.ElapsedMilliseconds
           if (Test-Path $outLog) { Get-Content $outLog }
