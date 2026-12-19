@@ -411,6 +411,7 @@ pub fn main(world : World) -> Int {
           io_eprintln(world, "backdrop probe: query=window_overlay t_ms=\{(hostapi::now() - boot_ms).to_int()}")
           let qt1 = mono_ms_since(wd_boot_us)
           wd_last_query.store(1)
+          sleep_ms(world, 10500)
           let ov = hostapi::window_overlay_supported()
           let dt1 = mono_ms_since(wd_boot_us) - qt1
           io_eprintln(world, "backdrop probe: query=window_overlay dt_ms=\{dt1}")
