@@ -4112,14 +4112,29 @@ static DWORD run_self_child(const wchar_t *exe, const wchar_t *arg) {
   STARTUPINFOW si = {};
   si.cb = sizeof si;
   PROCESS_INFORMATION pi = {};
-  if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return 0xFFFFFFFFu;
-  DWORD w = WaitForSingleObject(pi.hProcess, 15000);
+  const ULONGLONG t0 = GetTickCount64();
+  if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+    const DWORD error = GetLastError();
+    fprintf(stderr, "CreateProcessW arg=%ls wait=n/a rc=n/a error=%lu elapsed_ms=%llu\n",
+            arg, error, GetTickCount64() - t0);
+    return 0xFFFFFFFFu;
+  }
+  const DWORD w = WaitForSingleObject(pi.hProcess, 90000);
+  DWORD error = 0;
   DWORD code = 0;
   if (w == WAIT_OBJECT_0) {
-    GetExitCodeProcess(pi.hProcess, &code);
+    if (!GetExitCodeProcess(pi.hProcess, &code)) {
+      error = GetLastError();
+      code = 0xFFFFFFFFu;
+    }
   } else {
+    if (w == WAIT_FAILED) error = GetLastError();
     TerminateProcess(pi.hProcess, 124);
     code = 124;
+  }
+  if (code != 0) {
+    fprintf(stderr, "child arg=%ls wait=%lu rc=%lu error=%lu elapsed_ms=%llu\n",
+            arg, w, code, error, GetTickCount64() - t0);
   }
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
