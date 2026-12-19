@@ -1767,6 +1767,19 @@ def run_cli(args, env):
     p = subprocess.run([sys.executable, invar_cli, *args], capture_output=True, text=True, env=env)
     return p.returncode, json.loads(p.stdout), p.stderr
 
+# Exercise the dev-only imports and MIME setup without opening a listening socket.
+from unittest.mock import patch
+cli = runpy.run_path(invar_cli)
+main = cli["main"]
+with patch.dict(main.__globals__, _web_build_impl=lambda *a, **kw: {"ok": True}), \
+        patch("http.server.ThreadingHTTPServer") as server:
+    assert main(["web", "dev", "--port", "8172"]) == 0
+    addr, handler = server.call_args[0]
+    assert addr == ("127.0.0.1", 8172)
+    assert handler.func.extensions_map[".wasm"] == "application/wasm"
+    server.return_value.serve_forever.assert_called_once_with()
+    server.return_value.server_close.assert_called_once_with()
+
 # Read process umask once on the main thread before spawning worker threads.
 cur_umask = None
 if os.name == "posix":
@@ -1958,7 +1971,7 @@ shutil.copy2(args[out_i - 1], args[out_i + 1])
         f4 = pool.submit(case4_missing_opt)
 
         # A SIMD input can require explicit validation features even without a target_features section.
-        optimize = runpy.run_path(invar_cli)["_run_wasm_opt"]
+        optimize = cli["_run_wasm_opt"]
         simd = os.path.join(td, "simd.wasm")
         # () -> v128, returning i32x4.splat(0)
         module = bytes.fromhex("0061736d01000000 0105016000017b 03020100 0a080106004100fd110b")
