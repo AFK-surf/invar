@@ -109,7 +109,7 @@ pub fn liquid_capsule_decorate(v : view::View, tone? : LiquidCapsuleTone, min_he
       Some(bf) => {
         let db = bf()
         if db > 0.0 {
-          { let base_1 : paint::Glass = base; paint::Glass::{ blur: base.blur + db, tint: base_1.tint, saturation: base_1.saturation, solid: base_1.solid, rim_edge: base_1.rim_edge, rim_lit: base_1.rim_lit, rim_back: base_1.rim_back, liquid: base_1.liquid, rim: base_1.rim, bezel: base_1.bezel, refraction: base_1.refraction, chroma: base_1.chroma, merge: base_1.merge, adaptive: base_1.adaptive, shares_capture: base_1.shares_capture, contained: base_1.contained, spot: base_1.spot, zoom: base_1.zoom, strength: base_1.strength, progressive: base_1.progressive, layer: base_1.layer, break_gap: base_1.break_gap, droplet_role: base_1.droplet_role, tail: base_1.tail, ground_only: base_1.ground_only } }
+          { let base_1 : paint::Glass = base; paint::Glass::{ blur: base.blur + db, tint: base_1.tint, saturation: base_1.saturation, solid: base_1.solid, rim_edge: base_1.rim_edge, rim_lit: base_1.rim_lit, rim_back: base_1.rim_back, liquid: base_1.liquid, rim: base_1.rim, bezel: base_1.bezel, refraction: base_1.refraction, chroma: base_1.chroma, merge: base_1.merge, adaptive: base_1.adaptive, shares_capture: base_1.shares_capture, contained: base_1.contained, spot: base_1.spot, zoom: base_1.zoom, strength: base_1.strength, progressive: base_1.progressive, layer: base_1.layer, break_gap: base_1.break_gap, droplet_role: base_1.droplet_role, tail: base_1.tail, ground_only: base_1.ground_only, arrow_side: base_1.arrow_side, arrow_offset: base_1.arrow_offset } }
         } else {
           base
         }
@@ -332,7 +332,7 @@ pub fn liquid_lift_shell_decorate(v : view::View, lift : () -> Double, flat_grou
     } else {
       let base = glass()
       let resolved = match solid {
-        Some(sf) => { let base_2 : paint::Glass = base; paint::Glass::{ blur: base_2.blur, tint: base_2.tint, saturation: base_2.saturation, solid: sf(), rim_edge: base_2.rim_edge, rim_lit: base_2.rim_lit, rim_back: base_2.rim_back, liquid: base_2.liquid, rim: base_2.rim, bezel: base_2.bezel, refraction: base_2.refraction, chroma: base_2.chroma, merge: base_2.merge, adaptive: base_2.adaptive, shares_capture: base_2.shares_capture, contained: base_2.contained, spot: base_2.spot, zoom: base_2.zoom, strength: base_2.strength, progressive: base_2.progressive, layer: base_2.layer, break_gap: base_2.break_gap, droplet_role: base_2.droplet_role, tail: base_2.tail, ground_only: base_2.ground_only } }
+        Some(sf) => { let base_2 : paint::Glass = base; paint::Glass::{ blur: base_2.blur, tint: base_2.tint, saturation: base_2.saturation, solid: sf(), rim_edge: base_2.rim_edge, rim_lit: base_2.rim_lit, rim_back: base_2.rim_back, liquid: base_2.liquid, rim: base_2.rim, bezel: base_2.bezel, refraction: base_2.refraction, chroma: base_2.chroma, merge: base_2.merge, adaptive: base_2.adaptive, shares_capture: base_2.shares_capture, contained: base_2.contained, spot: base_2.spot, zoom: base_2.zoom, strength: base_2.strength, progressive: base_2.progressive, layer: base_2.layer, break_gap: base_2.break_gap, droplet_role: base_2.droplet_role, tail: base_2.tail, ground_only: base_2.ground_only, arrow_side: base_2.arrow_side, arrow_offset: base_2.arrow_offset } }
         Option::None => base
       }
       let g = resolved.at_strength(k)

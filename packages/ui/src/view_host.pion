@@ -8519,6 +8519,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       if blur > 0.0 {
         self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, 0.0, 0.0, 0.0, 0.0)
         self.apply_corners_last(corners)
+        if gl.arrow_side >= 1 && gl.arrow_side <= 4 {
+          self.inst[(self.ninst - 1) * inst_size + 20] = glass_shape_pad_w(gl, cw, ch).to_float()
+        }
       }
       if drops {
         self.emit_drop_shadows(tree, cid, cw, ch, radius, corners, cut=false, sharp=true)
@@ -8526,11 +8529,11 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       self.emit_rect(0.0, 0.0, cw, ch, radius, gl.solid, 0.0, 0L, gl.strength)
       if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
       self.apply_corners_last(corners)
-      if gl.tail != 0 {
+      if glass_shape_is_set(gl) {
         let b = (self.ninst - 1) * inst_size
         self.inst[b + 21] = 0.0f
         self.inst[b + 22] = 0.0f
-        self.inst[b + 23] = if gl.tail > 0 { -1.0f } else { -2.0f }
+        self.inst[b + 23] = glass_shape_pad_w(gl, cw, ch).to_float()
       }
     }
     Some(gl) => {
@@ -8554,8 +8557,8 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         Some(said) if frosted_made(said, gl) && (p.edge_w <= 0.0 || (edge_c & 0xFFL) == 0L) => {
           self.emit_rect(0.0, 0.0, cw, ch, radius, 0L, frosted_ring_w, frosted_ring(gl), gl.strength)
           if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
-          if gl.tail != 0 {
-            self.notch_last_at(0.0, 0.0, if gl.tail > 0 { -1.0 } else { -2.0 })
+          if glass_shape_is_set(gl) {
+            self.notch_last_at(0.0, 0.0, glass_shape_pad_w(gl, cw, ch))
           }
           self.apply_corners_last(corners)
         }
@@ -8564,6 +8567,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       if blur > 0.0 {
         self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, 1.0, dy, 0.0, 0.0)
         self.apply_corners_last(corners)
+        if gl.arrow_side >= 1 && gl.arrow_side <= 4 {
+          self.inst[(self.ninst - 1) * inst_size + 20] = glass_shape_pad_w(gl, cw, ch).to_float()
+        }
       }
       if drops {
         self.emit_drop_shadows(tree, cid, cw, ch, radius, corners, cut=true, sharp=false)

@@ -660,7 +660,7 @@ fn inst_inked(a : FixedArray[Float], o : Int, kind : Int) -> Bool {
   }
   if kind == 0 {
     let s23d = s23.to_double()
-    let tail_05 = a[o + 21] == f0 && a[o + 22] == f0 && s23d < -0.5 && s23d > -2.5
+    let tail_05 = a[o + 21] == f0 && a[o + 22] == f0 && s23d < -0.5
     return s23 < f0 && !tail_05
   }
   kind == 1 || kind == 2 || kind == 3 || kind == 10 || kind == 11 || kind == 18
@@ -680,11 +680,11 @@ fn glass_write_reach(a : FixedArray[Float], k : Int, into : Rect) -> Unit {
   }
   let s23 = a[o + 23].to_double()
   if kind == 6 {
-    let grow = (if s23 < -0.5 { 9.0 } else { 2.0 }) + reach_pad
+    let grow = (if s23 <= -2.5 { 14.0 } else if s23 < -0.5 { 9.0 } else { 2.0 }) + reach_pad
     into.add(x - grow, y - grow, x + gw + grow, y + gh + grow)
   } else {
-    let tail_05 = a[o + 21] == f0 && a[o + 22] == f0 && s23 < -0.5 && s23 > -2.5
-    let grow = (if tail_05 { 9.0 } else { 1.0 }) + reach_pad
+    let tail_05 = a[o + 21] == f0 && a[o + 22] == f0 && s23 < -0.5
+    let grow = (if tail_05 { if s23 <= -2.5 { 14.0 } else { 9.0 } } else { 1.0 }) + reach_pad
     let x0 = dmax(x - grow, a[o + 16].to_double() - reach_pad)
     let y0 = dmax(y - grow, a[o + 17].to_double() - reach_pad)
     let x1 = dmin(x + gw + grow, a[o + 18].to_double() + reach_pad)

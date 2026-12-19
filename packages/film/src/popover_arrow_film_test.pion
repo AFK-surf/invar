@@ -1,0 +1,120 @@
+// Offscreen GPU pixel test for integrated rounded-triangle popover arrows (`Glass::with_arrow`).
+// Verifies on real Metal (macOS) and GLES3/llvmpipe (Linux) that:
+// 1. A Top rounded-triangle arrow protrudes 10pt above the popover top edge at the requested offset,
+//    drawing glass inside the arrow tip and leaving the flanks outside untouched.
+// 2. A Bottom rounded-triangle arrow in solid fallback (`Glass::ground`) draws inside the bottom tip
+//    and leaves the flanks outside untouched.
+
+import "host"
+import "hostapi"
+import "paint"
+import "ui"
+import "view"
+
+fn paf_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("popover_arrow_film_test: " + msg)
+  }
+}
+
+fn paf_rgba(px : FixedArray[Byte], w : Int, x : Int, y : Int) -> (Int, Int, Int, Int) {
+  let off = (y * w + x) * 4
+  (px[off].to_int(), px[off + 1].to_int(), px[off + 2].to_int(), px[off + 3].to_int())
+}
+
+fn paf_diff(a : (Int, Int, Int, Int), b : (Int, Int, Int, Int)) -> Int {
+  let dr = (a.0 - b.0).abs()
+  let dg = (a.1 - b.1).abs()
+  let db = (a.2 - b.2).abs()
+  dr.max(dg).max(db)
+}
+
+fn paf_render(w : Int, h : Int, tag : String, dark : Bool, keep_path : String, build : (view::View) -> Unit) -> FixedArray[Byte] {
+  let png_path = if keep_path != "" { keep_path } else { film_test_tmp("invar_pop_arrow_\{tag}_\{process_id()}.png") }
+  let ok = picture(
+    build,
+    path=png_path,
+    w=w.to_double(),
+    h=h.to_double(),
+    scale=2.0,
+    dark=dark,
+  )
+  paf_check(ok, "film::picture must succeed for " + tag)
+  host::install()
+  let img_id = hostapi::image_load(png_path, 512)
+  paf_check(img_id > 0, "image_load must return positive id for " + tag)
+  let info = FixedArray::make(4, 0.0)
+  let mut st = hostapi::image_info(img_id, info)
+  let mut tries = 0
+  while st == 0 && tries < 100 {
+    host::pump_main_loop(10.0)
+    st = hostapi::image_info(img_id, info)
+    tries += 1
+  }
+  if keep_path == "" {
+    let _ = remove_file(png_path)
+  }
+  paf_check(st == 1, "decoded PNG must reach ready state for " + tag)
+  let pw = w * 2
+  let ph = h * 2
+  let px = FixedArray::make(pw * ph * 4, 0 as Byte)
+  paf_check(hostapi::image_pixels(img_id, px), "image_pixels must read back RGBA pixels for " + tag)
+  px
+}
+
+test "film: Glass::with_arrow renders rounded-triangle Top liquid glass and Bottom solid popover arrows on GPU" {
+  if !is_supported() {
+    return
+  }
+  let w = 260
+  let h = 180
+  let bg = ui::rgba(32, 22, 26, 255)
+  let shot_dir = hostapi::process_env("INVAR_POPOVER_ARROW_SHOT_DIR")
+  let top_path = if shot_dir != "" { shot_dir + "/popover_arrow_top_dark.png" } else { "" }
+  let px = paf_render(w, h, "top_liquid", true, top_path, fn(root : view::View) {
+    root.fill().ground(bg) |> ignore
+    // Subtle background band behind the popover body to exercise real refraction
+    root.box(fn(band : view::View) {
+      band.over_at((Some(20.0), Some(68.0), None, None)).width(220.0).height(20.0).radius(8.0).ground(ui::rgba(190, 90, 60, 255)) |> ignore
+    }) |> ignore
+    root.box(fn(card : view::View) {
+      card
+      .over_at((Some(30.0), Some(50.0), None, None))
+      .width(200.0)
+      .height(100.0)
+      .radius(12.0)
+      .glass(Some(paint::Glass::clear(blur=12.0, tint=ui::rgba(50, 50, 56, 140), solid=ui::rgba(44, 44, 48, 255), rim=0.65, bezel=12.0, refraction=10.0, chroma=0.06, merge=0.0, adaptive=false).with_arrow(1, offset=48.0)))
+      .shadow((6.0, 2.0, ui::rgba(0, 0, 0, 120)))
+      .shadow_outside(true) |> ignore
+    }) |> ignore
+  })
+  let pw = w * 2
+  // Background reference pixel far from popover
+  let bg_px = paf_rgba(px, pw, 8, 8)
+  // Arrow tip interior: card at (30, 50), arrow_offset = 48 -> x = 78pt (156px), y = 45pt (90px) is inside the 10pt arrow
+  let inside_arrow = paf_rgba(px, pw, 78 * 2, 45 * 2)
+  // Flank well outside the arrow: x = 78 + 20 = 98pt (196px), y = 43pt (86px)
+  let outside_flank = paf_rgba(px, pw, 98 * 2, 43 * 2)
+  paf_check(paf_diff(inside_arrow, bg_px) >= 10, "liquid glass top arrow interior must be drawn (diff < 10)")
+  paf_check(paf_diff(outside_flank, bg_px) <= 15, "area outside top arrow flank must stay near background")
+
+  // Bottom solid fallback arrow
+  let bot_path = if shot_dir != "" { shot_dir + "/popover_arrow_bottom_solid.png" } else { "" }
+  let px2 = paf_render(w, h, "bottom_solid", false, bot_path, fn(root : view::View) {
+    root.fill().ground(ui::rgba(240, 240, 244, 255)) |> ignore
+    root.box(fn(card : view::View) {
+      card
+      .over_at((Some(30.0), Some(30.0), None, None))
+      .width(200.0)
+      .height(100.0)
+      .radius(12.0)
+      .glass(Some(paint::Glass::ground(solid=ui::rgba(30, 110, 240, 255)).with_arrow(2, offset=100.0))) |> ignore
+    }) |> ignore
+  })
+  let bg2 = paf_rgba(px2, pw, 8, 8)
+  // Bottom edge is y = 130pt; arrow protrudes to y = 140pt at x = 130pt
+  let in_bot = paf_rgba(px2, pw, 130 * 2, 135 * 2)
+  let out_bot = paf_rgba(px2, pw, 152 * 2, 137 * 2)
+  paf_check(paf_diff(in_bot, bg2) >= 80, "solid bottom arrow interior must be drawn")
+  paf_check(paf_diff(out_bot, bg2) <= 2, "outside solid bottom arrow flank must match background")
+}

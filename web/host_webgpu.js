@@ -2454,14 +2454,14 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32
 
   let kind = i32(floor(a_p.y + 0.5));
   let merged_liquid = (kind == 6) && (a_pad.w > 0.0);
-  let tail_05 = (kind == 0 || kind == 5) && (a_pad.w < -0.5) && (a_pad.w > -2.5) && (a_pad.y == 0.0) && (a_pad.z == 0.0);
+  let tail_05 = (kind == 0 || kind == 5) && (a_pad.w < -0.5) && (a_pad.y == 0.0) && (a_pad.z == 0.0);
   var grow: f32 = 0.0;
   if (kind == 2) {
-    grow = a_p.w * 3.0 + 2.0;
+    grow = a_p.w * 3.0 + select(2.0, 14.0, a_pad.x <= -2.5);
   } else if (kind == 6 && a_pad.w <= 0.0) {
-    grow = select(2.0, 9.0, a_pad.w < -0.5);
+    grow = select(select(2.0, 9.0, a_pad.w < -0.5), 14.0, a_pad.w <= -2.5);
   } else if (tail_05) {
-    grow = 9.0;
+    grow = select(9.0, 14.0, a_pad.w <= -2.5);
   } else if (kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) {
     grow = 1.0;
   }
@@ -2876,6 +2876,40 @@ fn sd_bubble_shape(p: vec2<f32>, r: vec4<f32>, rad: vec4<f32>, pad_w: f32) -> f3
   if (pad_w > -0.5) {
     let hs0 = r.zw * 0.5;
     return mb_sd_box(p - r.xy - hs0, hs0, mb_corner_of(p - r.xy - hs0, rad), 1e9);
+  }
+  if (pad_w <= -2.5) {
+    let hs0 = r.zw * 0.5;
+    let d_box = mb_sd_box(p - r.xy - hs0, hs0, mb_corner_of(p - r.xy - hs0, rad), 1e9);
+    let code = -pad_w - 3.0;
+    let side = i32(floor(code / 4096.0));
+    let raw_off = (code - f32(side) * 4096.0) * 0.5;
+    let edge_len = select(r.w, r.z, side < 2);
+    let cross_len = select(r.z, r.w, side < 2);
+    let r_a = select(select(rad.y, rad.x, side == 2), select(rad.w, rad.x, side == 0), side < 2);
+    let r_b = select(select(rad.z, rad.w, side == 2), select(rad.z, rad.y, side == 0), side < 2);
+    let min_off = min(edge_len * 0.5, max(abs(r_a), 4.0) + 12.0);
+    let max_off = max(edge_len * 0.5, edge_len - max(abs(r_b), 4.0) - 12.0);
+    let off = clamp(raw_off, min_off, max_off);
+    var q: vec2<f32>;
+    if (side == 0) { q = vec2<f32>(p.x - (r.x + off), p.y - r.y); }
+    else if (side == 1) { q = vec2<f32>(p.x - (r.x + off), (r.y + r.w) - p.y); }
+    else if (side == 2) { q = vec2<f32>(p.y - (r.y + off), p.x - r.x); }
+    else { q = vec2<f32>(p.y - (r.y + off), (r.x + r.z) - p.x); }
+    let base_y = min(22.0, cross_len * 0.5);
+    let apex_y = -7.5;
+    let tip_r = 2.5;
+    let half_b = base_y - apex_y;
+    let uv = vec2<f32>(abs(q.x), q.y);
+    let v = uv - vec2<f32>(0.0, apex_y);
+    let e = vec2<f32>(half_b, half_b);
+    let t = clamp(dot(v, e) / max(dot(e, e), 1e-6), 0.0, 1.0);
+    let w1 = v - e * t;
+    let w2 = vec2<f32>(max(uv.x - half_b, 0.0), uv.y - base_y);
+    let d2 = min(dot(w1, w1), dot(w2, w2));
+    let s_in = max((v.x - v.y) * 0.70710678, uv.y - base_y);
+    let d_tri = select(sqrt(d2), -sqrt(d2), s_in < 0.0) - tip_r;
+    let h_sm = max(4.0 - abs(d_box - d_tri), 0.0) * 0.25;
+    return min(d_box, d_tri) - h_sm * h_sm;
   }
   let tail_side = select(-1.0, 1.0, pad_w > -1.5);
   let w = r.z;
@@ -4308,7 +4342,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let rad = mb_corner_of(local_q, in.v_rr);
   var d = mb_sd_box(local_q, hs, rad, band);
 
-  let tail_05 = (!SHORT_CLIP) && (kind == 0 || kind == 5) && (in.v_pad.w < -0.5) && (in.v_pad.w > -2.5) && (in.v_pad.y == 0.0) && (in.v_pad.z == 0.0);
+  let tail_05 = (!SHORT_CLIP) && (kind == 0 || kind == 5) && (in.v_pad.w < -0.5) && (in.v_pad.y == 0.0) && (in.v_pad.z == 0.0);
   let s_rr0 = select(vec4<f32>(v_p.x), in.v_rr, max(max(abs(in.v_rr.x), abs(in.v_rr.y)), max(abs(in.v_rr.z), abs(in.v_rr.w))) > 0.0);
   if (!SHORT_CLIP) {
     if (tail_05) {
@@ -4381,6 +4415,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         v_p.w > 0.0
       );
       o = vec4<f32>(col.rgb, 1.0) * (col.a * sa);
+      return o * cover;
+    }
+    if (!SHORT_CLIP && in.v_pad.x <= -2.5) {
+      let d_sh = sd_bubble_shape(p, in.v_rect, s_rr0, in.v_pad.x);
+      let sig = max(v_p.w, 0.25);
+      var a_sh = 0.5 * (1.0 - mb_erf(d_sh / (sig * 1.41421356)));
+      if (in.v_c2.x > 0.5) {
+        let db = sd_bubble_shape(p + vec2<f32>(0.0, in.v_c2.y), in.v_rect, s_rr0, in.v_pad.x);
+        a_sh = a_sh * clamp(0.5 + db * u.scale, 0.0, 1.0);
+      }
+      o = vec4<f32>(col.rgb, 1.0) * (col.a * a_sh);
       return o * cover;
     }
     var a = mb_shadow(local_q, hs, rad, max(v_p.w, 0.25));
@@ -8513,8 +8558,8 @@ fn fs_glyph(in: GlyphOut) -> @location(0) vec4<f32> {
               const ck = Math.round(arr[cb + 5]);
               if (ck === 12 || arr[cb + 2] <= 0 || arr[cb + 3] <= 0) continue;
               if (ck !== 17 && arr[cb + 32] !== 0) cHasRot = true;
-              const hasTail = ck === 0 && arr[cb + 23] < -0.5 && arr[cb + 23] > -2.5 && arr[cb + 21] === 0 && arr[cb + 22] === 0;
-              const grow = ck === 2 ? Math.abs(arr[cb + 7]) * 3 + 2 : (hasTail ? 9 : 1);
+              const hasTail = ck === 0 && arr[cb + 23] < -0.5 && arr[cb + 21] === 0 && arr[cb + 22] === 0;
+              const grow = ck === 2 ? Math.abs(arr[cb + 7]) * 3 + (arr[cb + 20] <= -2.5 ? 14 : 2) : (hasTail ? (arr[cb + 23] <= -2.5 ? 14 : 9) : 1);
               const bx0 = arr[cb] - grow, by0 = arr[cb + 1] - grow;
               const bx1 = arr[cb] + arr[cb + 2] + grow, by1 = arr[cb + 1] + arr[cb + 3] + grow;
               if (bx0 < x0) x0 = bx0; if (by0 < y0) y0 = by0;

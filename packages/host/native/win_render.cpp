@@ -904,8 +904,8 @@ static const char *shader_src =
     "                         (vid == 2 || vid == 3 || vid == 5) ? 1.0 : 0.0);\n"
     "  int kind = int(I.p.y + 0.5);\n"
     "  bool merged_liquid = kind == 6 && I.pd.w > 0.0;\n"
-    "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.w > -2.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
-    "  float grow = kind == 2 ? I.p.w * 3.0 + 2.0 : (kind == 6 && I.pd.w <= 0.0) ? ((I.pd.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0 : 0.0));\n"
+    "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
+    "  float grow = kind == 2 ? (I.p.w * 3.0 + (I.pd.x <= -2.5 ? 14.0 : 2.0)) : (kind == 6 && I.pd.w <= 0.0) ? ((I.pd.w <= -2.5) ? 14.0 : ((I.pd.w < -0.5) ? 9.0 : 2.0)) : (tail_05 ? ((I.pd.w <= -2.5) ? 14.0 : 9.0) : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0 : 0.0));\n"
     "  float2 pos = I.rect.xy - grow + corner * (I.rect.zw + 2.0 * grow);\n"
     "  if (merged_liquid) pos = lerp(ggb.xy, ggb.zw, corner);\n"
     "  // turned (scene.pion 32-35): drawn turned about its point, everything of how in its own place (o.p), its clip\n"
@@ -1144,9 +1144,43 @@ static const char *shader_src =
     "  float2(-12.300000, -0.887500), float2(-13.353600, -0.569600), float2(-14.446800, -0.321300),\n"
     "  float2(-15.583200, -0.143200), float2(-16.766400, -0.035900), float2(-18.000000, 0.000000)\n"
     "};\n"
+    "float sd_popover_arrow(float2 p, float4 r, float4 rad, float pad_w) {\n"
+    "  float d_box = sd_rr(p, r, rad);\n"
+    "  float code = -pad_w - 3.0;\n"
+    "  int side = int(floor(code / 4096.0));\n"
+    "  float off = (code - float(side) * 4096.0) * 0.5;\n"
+    "  float edge_len = (side < 2) ? r.z : r.w;\n"
+    "  float cross_len = (side < 2) ? r.w : r.z;\n"
+    "  float r_a = (side == 0) ? rad.x : ((side == 1) ? rad.w : ((side == 2) ? rad.x : rad.y));\n"
+    "  float r_b = (side == 0) ? rad.y : ((side == 1) ? rad.z : ((side == 2) ? rad.w : rad.z));\n"
+    "  float min_off = min(edge_len * 0.5, max(abs(r_a), 4.0) + 12.0);\n"
+    "  float max_off = max(edge_len * 0.5, edge_len - max(abs(r_b), 4.0) - 12.0);\n"
+    "  off = clamp(off, min_off, max_off);\n"
+    "  float2 q;\n"
+    "  if (side == 0) q = float2(p.x - (r.x + off), p.y - r.y);\n"
+    "  else if (side == 1) q = float2(p.x - (r.x + off), (r.y + r.w) - p.y);\n"
+    "  else if (side == 2) q = float2(p.y - (r.y + off), p.x - r.x);\n"
+    "  else q = float2(p.y - (r.y + off), (r.x + r.z) - p.x);\n"
+    "  float base_y = min(22.0, cross_len * 0.5);\n"
+    "  float apex_y = -7.5;\n"
+    "  float tip_r = 2.5;\n"
+    "  float half_b = base_y - apex_y;\n"
+    "  float2 u = float2(abs(q.x), q.y);\n"
+    "  float2 v = u - float2(0.0, apex_y);\n"
+    "  float2 e = float2(half_b, half_b);\n"
+    "  float t = clamp(dot(v, e) / max(dot(e, e), 1e-6), 0.0, 1.0);\n"
+    "  float2 w1 = v - e * t;\n"
+    "  float2 w2 = float2(max(u.x - half_b, 0.0), u.y - base_y);\n"
+    "  float d2 = min(dot(w1, w1), dot(w2, w2));\n"
+    "  float s_in = max((v.x - v.y) * 0.70710678, u.y - base_y);\n"
+    "  float d_tri = (s_in < 0.0 ? -sqrt(d2) : sqrt(d2)) - tip_r;\n"
+    "  float h_sm = max(4.0 - abs(d_box - d_tri), 0.0) * 0.25;\n"
+    "  return min(d_box, d_tri) - h_sm * h_sm;\n"
+    "}\n"
     "float sd_bubble_shape(float2 p, float4 r, float4 rad, float pad_w) {\n"
     "  if (r.z <= 0.0 || r.w <= 0.0) return 1e6;\n"
     "  if (pad_w > -0.5) return sd_rr(p, r, rad);\n"
+    "  if (pad_w <= -2.5) return sd_popover_arrow(p, r, rad, pad_w);\n"
     "  float tail_side = (pad_w > -1.5) ? 1.0 : -1.0;\n"
     "  float w = r.z, h = r.w;\n"
     "  float2 lp = float2(tail_side > 0.0 ? (p.x - r.x) : (r.x + w - p.x), p.y - r.y);\n"
@@ -2675,7 +2709,7 @@ static const char *shader_src =
     "      ? local_px / scale - hs : p - c;\n"
     "  float rad = mb_corner_of(local_q, I.rr);\n"
     "  float d = mb_sd_box(local_q, hs, rad, band);\n"
-    "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.w > -2.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
+    "  bool tail_05 = (kind == 0 || kind == 5) && I.pd.w < -0.5 && I.pd.y == 0.0 && I.pd.z == 0.0;\n"
     "  float4 s_rr0 = max(max(abs(I.rr.x), abs(I.rr.y)), max(abs(I.rr.z), abs(I.rr.w))) > 0.0 ? I.rr : float4(I.prm.x, I.prm.x, I.prm.x, I.prm.x);\n"
     "  if (tail_05) {\n"
     "    d = sd_bubble_shape(p, I.rect, s_rr0, I.pd.w);\n"
@@ -2752,6 +2786,16 @@ static const char *shader_src =
     "      float sa = I.prm.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, I.prm.w))\n"
     "                               : max(inb - saturate(0.5 - mb_sd_box(q, hh, hr, band) * scale), 0.0);\n"
     "      return (float4(col.rgb, 1.0) * col.a * sa) * cover;\n"
+    "    }\n"
+    "    [branch] if (I.pd.x <= -2.5) {\n"
+    "      float d_sh = sd_popover_arrow(p, I.rect, s_rr0, I.pd.x);\n"
+    "      float sig = max(I.prm.w, 0.25);\n"
+    "      float a = 0.5 * (1.0 - mb_erf(d_sh / (sig * 1.41421356)));\n"
+    "      if (I.c2.x > 0.5) {\n"
+    "        float db = sd_popover_arrow(p + float2(0.0, I.c2.y), I.rect, s_rr0, I.pd.x);\n"
+    "        a *= saturate(0.5 + db * scale);\n"
+    "      }\n"
+    "      return (float4(col.rgb, 1.0) * col.a * a) * cover;\n"
     "    }\n"
     "    // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)\n"
     "    float a = mb_shadow(local_q, hs, rad, max(I.prm.w, 0.25));\n"
@@ -7467,7 +7511,7 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
     float bx0 = b[0] > b[16] ? b[0] : b[16], by0 = b[1] > b[17] ? b[1] : b[17];
     float bx1 = b[0] + b[2] < b[18] ? b[0] + b[2] : b[18], by1 = b[1] + b[3] < b[19] ? b[1] + b[3] : b[19];
     if (kind == 6) {
-      float m23 = fmaxf(unmerged_liquid ? b[23] : a[23], 0.0f) + ((unmerged_liquid && b[23] < -0.5f) ? 8.0f : 0.0f);
+      float m23 = fmaxf(unmerged_liquid ? b[23] : a[23], 0.0f) + ((unmerged_liquid && b[23] <= -2.5f) ? 13.0f : ((unmerged_liquid && b[23] < -0.5f) ? 8.0f : 0.0f));
       bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
       if (merged_liquid && n < 8) {
         for (int k = 0; k < 4; k++) g->shape[n][k] = b[k];
@@ -7482,11 +7526,12 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
         float bm = 3.0f * blur_r + b[21] * clear_refract_scale * (1.0f + fabsf(b[22])) + fmaxf(b[23], 0.0f) + 2.0f;
         if (bm > margin) margin = bm;
       }
-    } else if (kind == 5 && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f) {
-      bx0 = (b[0] - 8.0f) > b[16] ? (b[0] - 8.0f) : b[16];
-      by0 = (b[1] - 8.0f) > b[17] ? (b[1] - 8.0f) : b[17];
-      bx1 = (b[0] + b[2] + 8.0f) < b[18] ? (b[0] + b[2] + 8.0f) : b[18];
-      by1 = (b[1] + b[3] + 8.0f) < b[19] ? (b[1] + b[3] + 8.0f) : b[19];
+    } else if (kind == 5 && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f) {
+      float tp = (b[23] <= -2.5f) ? 13.0f : 8.0f;
+      bx0 = (b[0] - tp) > b[16] ? (b[0] - tp) : b[16];
+      by0 = (b[1] - tp) > b[17] ? (b[1] - tp) : b[17];
+      bx1 = (b[0] + b[2] + tp) < b[18] ? (b[0] + b[2] + tp) : b[18];
+      by1 = (b[1] + b[3] + tp) < b[19] ? (b[1] + b[3] + tp) : b[19];
     }
     if (bx0 < x0) x0 = bx0;
     if (by0 < y0) y0 = by0;
@@ -7498,14 +7543,14 @@ static int grab_of_with_donors(Grab *m, const float *f, int32_t start, int32_t e
     if (b[20] != a[20]) continue;
     float bx0, by0, bx1, by1;
     if (unmerged_liquid) {
-      float m23 = fmaxf(b[23], 0.0f) + (b[23] < -0.5f ? 8.0f : 0.0f);
+      float m23 = fmaxf(b[23], 0.0f) + (b[23] <= -2.5f ? 13.0f : (b[23] < -0.5f ? 8.0f : 0.0f));
       bx0 = b[0] - m23; by0 = b[1] - m23; bx1 = b[0] + b[2] + m23; by1 = b[1] + b[3] + m23;
       {
         float bm = 3.0f * blur_r + b[21] * clear_refract_scale * (1.0f + fabsf(b[22])) + fmaxf(b[23], 0.0f) + 2.0f;
         if (bm > margin) margin = bm;
       }
     } else {
-      float t5 = (b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f) ? 8.0f : 0.0f;
+      float t5 = (b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f) ? (b[23] <= -2.5f ? 13.0f : 8.0f) : 0.0f;
       bx0 = (b[0] - t5) > b[16] ? (b[0] - t5) : b[16]; by0 = (b[1] - t5) > b[17] ? (b[1] - t5) : b[17];
       bx1 = (b[0] + b[2] + t5) < b[18] ? (b[0] + b[2] + t5) : b[18]; by1 = (b[1] + b[3] + t5) < b[19] ? (b[1] + b[3] + t5) : b[19];
     }
@@ -8018,9 +8063,9 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
   if (b[32] != 0.0f && kind == 6 && (b[23] > 0.0f || f[(size_t)run * MB_INST + 23] > 0.0f)) return 1;
   float e = (kind == 2 || kind == 14 || kind == 15) ? fabsf(b[7]) * 3.0f + 2.0f : 1.0f;
   // (liquid: its group's bounds, each shape and the first's reach round it, 2 more: grab_of; bubble tails: +9pt)
-  int tail_05 = (kind == 0 || kind == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f;
-  if (kind == 6) e = fmaxf(fmaxf(b[23], f[(size_t)run * MB_INST + 23]), 0.0f) + ((b[23] < -0.5f) ? 9.0f : 2.0f);
-  else if (tail_05) e = 9.0f;
+  int tail_05 = (kind == 0 || kind == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f;
+  if (kind == 6) e = fmaxf(fmaxf(b[23], f[(size_t)run * MB_INST + 23]), 0.0f) + ((b[23] <= -2.5f) ? 14.0f : ((b[23] < -0.5f) ? 9.0f : 2.0f));
+  else if (tail_05) e = (b[23] <= -2.5f) ? 14.0f : 9.0f;
   else if (kind == 8) e = fmaxf(b[7], 0.0f) * 3.0f + fmaxf(b[14], 0.0f) + 4.0f;
   e += 1.0f;
   float rx0 = fminf(b[0], b[0] + b[2]) - e, rx1 = fmaxf(b[0], b[0] + b[2]) + e;
@@ -8798,10 +8843,10 @@ static int inst_in_px_rect(const float *b, float sx, float sy, int rx0, int ry0,
   // (a square clip turned inside out cuts all of it, on every host, before any edge is given room below)
   if (b[18] < b[16] || b[19] < b[17]) return 0;
   if (kind != 17 && b[32] != 0.0f) return 1;
-  int tail_05 = (kind == 0 || kind == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f && b[23] > -2.5f;
-  float grow = kind == 2 ? fabsf(b[7]) * 3.0f + 2.0f
-             : (kind == 6 && b[23] <= 0.0f) ? ((b[23] < -0.5f) ? 9.0f : 2.0f)
-             : tail_05 ? 9.0f
+  int tail_05 = (kind == 0 || kind == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f;
+  float grow = kind == 2 ? (fabsf(b[7]) * 3.0f + (b[20] <= -2.5f ? 14.0f : 2.0f))
+             : (kind == 6 && b[23] <= 0.0f) ? ((b[23] <= -2.5f) ? 14.0f : ((b[23] < -0.5f) ? 9.0f : 2.0f))
+             : tail_05 ? ((b[23] <= -2.5f) ? 14.0f : 9.0f)
              : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0f : 0.0f);
   float x0 = fminf(b[0], b[0] + b[2]) - grow;
   float x1 = fmaxf(b[0], b[0] + b[2]) + grow;
@@ -9183,8 +9228,8 @@ static void encode_rects(ID3D11RenderTargetView *target, int pw, int ph, int32_t
           int ck = (int)(cb_f[5] + 0.5f);
           if (ck == 12 || cb_f[2] <= 0.0f || cb_f[3] <= 0.0f) continue;
           if (cb_f[32] != 0.0f) c_has_rot = 1;
-          int has_tail = (ck == 0 && cb_f[23] < -0.5f && cb_f[23] > -2.5f && cb_f[21] == 0.0f && cb_f[22] == 0.0f);
-          float grow = (ck == 2) ? (fabsf(cb_f[7]) * 3.0f + 2.0f) : (has_tail ? 9.0f : 1.0f);
+          int has_tail = (ck == 0 && cb_f[23] < -0.5f && cb_f[21] == 0.0f && cb_f[22] == 0.0f);
+          float grow = (ck == 2) ? (fabsf(cb_f[7]) * 3.0f + (cb_f[20] <= -2.5f ? 14.0f : 2.0f)) : (has_tail ? (cb_f[23] <= -2.5f ? 14.0f : 9.0f) : 1.0f);
           float bx0 = cb_f[0] - grow, by0 = cb_f[1] - grow;
           float bx1 = cb_f[0] + cb_f[2] + grow, by1 = cb_f[1] + cb_f[3] + grow;
           if (bx0 < x0) x0 = bx0;
