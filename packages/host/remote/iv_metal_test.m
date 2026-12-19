@@ -57,6 +57,8 @@ static void start(uint64_t epoch) {
   assert(iv_gpu_bind(gpu, 2, 7) == IV_OK);
 }
 
+extern size_t iv_gpu_test_total_bytes(iv_gpu *gpu);
+
 static iv_result submit(id<MTLCommandBuffer> cb, id<MTLTexture> t, id<MTLTexture> bg, iv_gpu_lease *lease) {
   size_t size;
   assert(iv_wire_encode(&f, scene, sizeof(scene) / sizeof(float), packet, sizeof(packet), &size) == IV_OK);
@@ -64,6 +66,14 @@ static iv_result submit(id<MTLCommandBuffer> cb, id<MTLTexture> t, id<MTLTexture
                       .slot = f.slot, .backdrop_id = f.backdrop,
                       .native.metal = {(__bridge void *)cb, (__bridge void *)t, (__bridge void *)bg}};
   iv_result result = iv_gpu_encode(gpu, &pass, packet, size, lease);
+  if (result != IV_OK) {
+    fprintf(stderr,
+            "submit: encode returned %d (surface=%u slot=%u serial=%llu flags=0x%x ops=%u metal_alloc=%llu total_bytes=%zu)\n",
+            (int)result, f.surface, f.slot, (unsigned long long)f.serial, f.flags, f.op_count,
+            (unsigned long long)(dev ? dev.currentAllocatedSize : 0),
+            iv_gpu_test_total_bytes(gpu));
+    fflush(stderr);
+  }
   assert(cb.status == MTLCommandBufferStatusNotEnqueued);
   return result;
 }
@@ -97,15 +107,37 @@ static void compare(const char *name, id<MTLTexture> t, FILE *log) {
   assert(!different);
 }
 
+static void wait_completed_at(id<MTLCommandBuffer> cb, const char *file, int line) {
+  [cb waitUntilCompleted];
+  if (cb.status != MTLCommandBufferStatusCompleted) {
+    NSError *err = cb.error;
+    NSString *info = (err && err.userInfo) ? err.userInfo.description : nil;
+    fprintf(stderr, "%s:%d: MTLCommandBuffer failed: status=%lu domain=%s code=%ld desc=%s userInfo=%s\n",
+            file, line, (unsigned long)cb.status,
+            (err && err.domain) ? err.domain.UTF8String : "(nil)",
+            err ? (long)err.code : 0L,
+            (err && err.localizedDescription) ? err.localizedDescription.UTF8String : "(nil)",
+            info ? info.UTF8String : "(nil)");
+    fflush(stderr);
+    assert(cb.status == MTLCommandBufferStatusCompleted);
+  }
+}
+
+static void commit_and_wait_at(id<MTLCommandBuffer> cb, const char *file, int line) {
+  [cb commit];
+  wait_completed_at(cb, file, line);
+}
+
+#define wait_completed(cb) wait_completed_at((cb), __FILE__, __LINE__)
+#define commit_and_wait(cb) commit_and_wait_at((cb), __FILE__, __LINE__)
+
 static void draw(const char *name, id<MTLTexture> t) {
   id<MTLCommandBuffer> cb = [injected commandBuffer];
   iv_gpu_lease lease;
   iv_result result = submit(cb, t, f.backdrop ? external : nil, &lease);
   if (result) fprintf(stderr, "%s encode failed: %d\n", name, result);
   assert(result == IV_OK);
-  [cb commit];
-  [cb waitUntilCompleted];
-  assert(cb.status == MTLCommandBufferStatusCompleted);
+  commit_and_wait(cb);
   compare(name, t, stdout);
   assert(iv_gpu_retire(gpu, &lease) == IV_OK);
   assert(iv_gpu_retire(gpu, &lease) == IV_STALE);
@@ -261,13 +293,11 @@ static void test_slots(void) {
   stale = leases[1]; --stale.serial;
   assert(iv_gpu_retire(gpu, &stale) == IV_STALE);
   gate.signaledValue = 1;
-  [b waitUntilCompleted];
-  assert(b.status == MTLCommandBufferStatusCompleted);
+  wait_completed(b);
   expect_color(second, colors[1]);
   assert(iv_gpu_retire(gpu, &other) == IV_OK);
   for (int i = IV_SLOTS - 1; i >= 0; --i) {
-    [buffers[i] waitUntilCompleted];
-    assert(buffers[i].status == MTLCommandBufferStatusCompleted);
+    wait_completed(buffers[i]);
     expect_color(targets[i], colors[i]);
     assert(iv_gpu_retire(gpu, &leases[i]) == IV_OK);
     assert(iv_gpu_retire(gpu, &leases[i]) == IV_STALE);
@@ -279,8 +309,7 @@ static void test_slots(void) {
   f.update_count = 0;
   b = [injected commandBuffer];
   assert(submit(b, second, nil, &other) == IV_OK);
-  [b commit];
-  [b waitUntilCompleted];
+  commit_and_wait(b);
   expect_color(second, colors[1]);
   assert(iv_gpu_retire(gpu, &other) == IV_OK);
   puts("three pending frames, two surfaces, shared image ID, reverse retirement: ok");
@@ -299,8 +328,7 @@ static void test_slots(void) {
   f.updates[0].pixels = colors[0];
   b = [injected commandBuffer];
   assert(submit(b, targets[0], nil, &other) == IV_OK);
-  [b commit];
-  [b waitUntilCompleted];
+  commit_and_wait(b);
   expect_color(targets[0], colors[0]);
   assert(iv_gpu_retire(gpu, &other) == IV_OK);
   assert(iv_gpu_unbind(gpu, 1, 7) == IV_OK);
@@ -324,9 +352,7 @@ static void test_slots(void) {
 }
 
 static void frame_done(id<MTLCommandBuffer> cb, iv_gpu_lease lease) {
-  [cb commit];
-  [cb waitUntilCompleted];
-  assert(cb.status == MTLCommandBufferStatusCompleted);
+  commit_and_wait(cb);
   assert(iv_gpu_retire(gpu, &lease) == IV_OK);
 }
 
@@ -439,9 +465,7 @@ static void consume(unsigned epoch) {
     assert(cb.status == MTLCommandBufferStatusNotEnqueued);
     uint8_t hash[CC_SHA256_DIGEST_LENGTH] = {0};
     if (epoch != 1 || l.serial != 3) {
-      [cb commit];
-      [cb waitUntilCompleted];
-      assert(cb.status == MTLCommandBufferStatusCompleted);
+      commit_and_wait(cb);
       f.struct_size = sizeof(f);
       assert(iv_wire_decode(packet, length, &base, &f, scene, sizeof(scene) / sizeof(float)) == IV_OK);
       base.serial = f.serial;
@@ -658,8 +682,7 @@ static void test_shaders_v2(void) {
   iv_gpu_lease pre_mip = {0};
   id<MTLCommandBuffer> pre_cb = [injected commandBuffer];
   assert(submit(pre_cb, target, nil, &pre_mip) == IV_OK);
-  [pre_cb commit];
-  [pre_cb waitUntilCompleted];
+  commit_and_wait(pre_cb);
   assert(iv_gpu_retire(gpu, &pre_mip) == IV_OK);
   assert(take_report(gpu, &rep) && rep.ops_applied == 9 && rep.count == 0);
   check_invariants(gpu);
@@ -724,8 +747,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> cb = [injected commandBuffer];
     iv_gpu_lease l = {0};
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.ops_applied == 16 && rep.count == 1 &&
            rep.reason[0] == IV_OP_FAIL_PROGRAM_MISSING && rep.aux[0] == 5 && rep.seq[0] == 16);
@@ -838,8 +860,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> qcb = [injected commandBuffer];
     iv_gpu_lease ql = {0};
     assert(submit(qcb, target, nil, &ql) == IV_OK);
-    [qcb commit];
-    [qcb waitUntilCompleted];
+    commit_and_wait(qcb);
     assert(iv_gpu_retire(gpu, &ql) == IV_OK);
   }
   assert(take_report(gpu, &rep) && rep.ops_applied == quota_base + 3 && rep.count == 0);
@@ -849,8 +870,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> qcb = [injected commandBuffer];
     iv_gpu_lease ql = {0};
     assert(submit(qcb, target, nil, &ql) == IV_OK);
-    [qcb commit];
-    [qcb waitUntilCompleted];
+    commit_and_wait(qcb);
     assert(iv_gpu_retire(gpu, &ql) == IV_OK);
   }
   assert(take_report(gpu, &rep) && rep.ops_applied == quota_base + 4 && rep.count == 0);
@@ -861,8 +881,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> qcb = [injected commandBuffer];
     iv_gpu_lease ql = {0};
     assert(submit(qcb, target, nil, &ql) == IV_OK);
-    [qcb commit];
-    [qcb waitUntilCompleted];
+    commit_and_wait(qcb);
     assert(iv_gpu_retire(gpu, &ql) == IV_OK);
   }
   assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
@@ -875,8 +894,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> qcb = [injected commandBuffer];
     iv_gpu_lease ql = {0};
     assert(submit(qcb, target, nil, &ql) == IV_OK);
-    [qcb commit];
-    [qcb waitUntilCompleted];
+    commit_and_wait(qcb);
     assert(iv_gpu_retire(gpu, &ql) == IV_OK);
   }
   assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
@@ -933,8 +951,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> rcb = [injected commandBuffer];
     iv_gpu_lease rl = {0};
     assert(submit(rcb, target, nil, &rl) == IV_OK);
-    [rcb commit];
-    [rcb waitUntilCompleted];
+    commit_and_wait(rcb);
     assert(iv_gpu_retire(gpu, &rl) == IV_OK);
     f.flags = IV_FULL_FRAME;
     check_invariants(gpu);
@@ -962,8 +979,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> rcb2 = [injected commandBuffer];
     iv_gpu_lease rl2 = {0};
     assert(submit(rcb2, target, nil, &rl2) == IV_OK);
-    [rcb2 commit];
-    [rcb2 waitUntilCompleted];
+    commit_and_wait(rcb2);
     assert(iv_gpu_retire(gpu, &rl2) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 1 && rep.ops_applied == seq &&
            rep.reason[0] == IV_OP_FAIL_PROGRAM_MISSING && rep.seq[0] == (uint32_t)seq);
@@ -987,8 +1003,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> cb = [injected commandBuffer];
     iv_gpu_lease l = {0};
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 0);
 
@@ -1007,8 +1022,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> cbA = [injected commandBuffer];
     iv_gpu_lease lA = {0};
     assert(submit(cbA, target, nil, &lA) == IV_OK);
-    [cbA commit];
-    [cbA waitUntilCompleted];  // NOT retired yet: ~96 MiB pending
+    commit_and_wait(cbA);  // NOT retired yet: ~96 MiB pending
 
     iv_op b_ops[2] = {
         {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000071}},
@@ -1028,8 +1042,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> cbB = [injected commandBuffer];
     iv_gpu_lease lB = {0};
     assert(submit(cbB, tB, nil, &lB) == IV_OK);
-    [cbB commit];
-    [cbB waitUntilCompleted];
+    commit_and_wait(cbB);
     assert(iv_gpu_retire(gpu, &lB) == IV_OK);
     assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 1 &&
            (rep.reason[0] == IV_OP_FAIL_LAYER_PENDING || rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET) &&
@@ -1050,8 +1063,7 @@ static void test_shaders_v2(void) {
     f.instance_count = 0;
     cb = [injected commandBuffer];
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     check_invariants(gpu);
@@ -1080,8 +1092,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> cb = [injected commandBuffer];
     iv_gpu_lease l = {0};
     assert(submit(cb, dtgt, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
 
@@ -1103,8 +1114,7 @@ static void test_shaders_v2(void) {
     quad(0, 100, 10, 20, 20, 0.1f, 0.9f, 0.1f);  // changed to green outside damage!
     cb = [injected commandBuffer];
     assert(submit(cb, dtgt, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     uint8_t px_layer[4] = {0}, px_outside[4] = {0};
@@ -1136,8 +1146,7 @@ static void test_shaders_v2(void) {
     f.ops = qops;
     cb = [injected commandBuffer];
     assert(submit(cb, dtgt, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.ops_applied == qbase + 3);
     // Packet 2 resumes from qbase + 4 with unrelated damage (0,0,4,4) -> forced full redraw!
@@ -1148,8 +1157,7 @@ static void test_shaders_v2(void) {
     f.ops = &qops[4];
     cb = [injected commandBuffer];
     assert(submit(cb, dtgt, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.ops_applied == qbase + 5);
     next_seq = qbase + 6;
@@ -1179,8 +1187,7 @@ static void test_shaders_v2(void) {
       id<MTLCommandBuffer> cb2 = [injected commandBuffer];
       iv_gpu_lease l2 = {0};
       assert(submit(cb2, dtgt2, nil, &l2) == IV_OK);
-      [cb2 commit];
-      [cb2 waitUntilCompleted];
+      commit_and_wait(cb2);
       assert(iv_gpu_retire(gpu, &l2) == IV_OK);
       uint64_t s2_ser = f.serial;
       f = saved_f;
@@ -1195,8 +1202,7 @@ static void test_shaders_v2(void) {
       f.instance_count = 0;
       cb = [injected commandBuffer];
       assert(submit(cb, dtgt, nil, &l) == IV_OK);
-      [cb commit];
-      [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       take_report(gpu, &rep);
 
@@ -1217,8 +1223,7 @@ static void test_shaders_v2(void) {
       quad(0, 100, 10, 20, 20, 0.1f, 0.9f, 0.1f);
       cb2 = [injected commandBuffer];
       assert(submit(cb2, dtgt2, nil, &l2) == IV_OK);
-      [cb2 commit];
-      [cb2 waitUntilCompleted];
+      commit_and_wait(cb2);
       assert(iv_gpu_retire(gpu, &l2) == IV_OK);
       uint8_t px_s2[4] = {0};
       [dtgt2 getBytes:px_s2 bytesPerRow:4 fromRegion:MTLRegionMake2D(210, 30, 1, 1) mipmapLevel:0];
@@ -1255,8 +1260,7 @@ static void test_shaders_v2(void) {
       p[20] = (float)(MB_LAYER_TEX + 4000082);
       cb = [injected commandBuffer];
       assert(submit(cb, dtgt, nil, &l) == IV_OK);
-      [cb commit];
-      [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       assert(take_report(gpu, &rep) && rep.ops_applied == acc_base + 3);
       next_seq = acc_base + 4;
@@ -1280,8 +1284,7 @@ static void test_shaders_v2(void) {
         f.ops = dup_inc;
         cb = [injected commandBuffer];
         assert(submit(cb, dtgt, nil, &l) == IV_OK);
-        [cb commit];
-        [cb waitUntilCompleted];
+        commit_and_wait(cb);
         assert(iv_gpu_retire(gpu, &l) == IV_OK);
         assert(take_report(gpu, &rep) && rep.ops_applied == dup_seq + 1);
       }
@@ -1300,8 +1303,7 @@ static void test_shaders_v2(void) {
         id<MTLCommandBuffer> cb2 = [injected commandBuffer];
         iv_gpu_lease l2 = {0};
         assert(submit(cb2, texture(W, H, NULL), nil, &l2) == IV_OK);
-        [cb2 commit];
-        [cb2 waitUntilCompleted];
+        commit_and_wait(cb2);
         assert(iv_gpu_retire(gpu, &l2) == IV_OK);
         assert(take_report(gpu, &rep) && rep.ops_applied == dup_seq + 1);
         f = saved_f;
@@ -1313,8 +1315,7 @@ static void test_shaders_v2(void) {
       f.ops = NULL;
       cb = [injected commandBuffer];
       assert(submit(cb, dtgt, nil, &l) == IV_OK);
-      [cb commit];
-      [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       uint8_t px_acc[4] = {0};
       [dtgt getBytes:px_acc bytesPerRow:4 fromRegion:MTLRegionMake2D(40, 40, 1, 1) mipmapLevel:0];
@@ -1330,8 +1331,7 @@ static void test_shaders_v2(void) {
       f.ops = NULL;
       cb = [injected commandBuffer];
       assert(submit(cb, dtgt, nil, &l) == IV_OK);
-      [cb commit];
-      [cb waitUntilCompleted];
+      commit_and_wait(cb);
       iv_gpu_test_force_next_retire_error();
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       assert(take_report(gpu, &rep) && rep.content_lost == 1);
@@ -1340,8 +1340,7 @@ static void test_shaders_v2(void) {
       f.flags = FULL;
       cb = [injected commandBuffer];
       assert(submit(cb, dtgt, nil, &l) == IV_OK);
-      [cb commit];
-      [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       f.flags = IV_FULL_FRAME;
     }
@@ -1389,8 +1388,7 @@ static void test_shaders_v2(void) {
       id<MTLCommandBuffer> bcb = [injected commandBuffer];
       iv_gpu_lease bl = {0};
       assert(submit(bcb, target, nil, &bl) == IV_OK);
-      [bcb commit];
-      [bcb waitUntilCompleted];
+      commit_and_wait(bcb);
       assert(iv_gpu_retire(gpu, &bl) == IV_OK);
       if (take_report(gpu, &rep)) {
         for (uint32_t k = 0; k < rep.count; ++k)
@@ -1409,8 +1407,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> dcb = [injected commandBuffer];
     iv_gpu_lease dl = {0};
     assert(submit(dcb, target, nil, &dl) == IV_OK);
-    [dcb commit];
-    [dcb waitUntilCompleted];
+    commit_and_wait(dcb);
     assert(iv_gpu_retire(gpu, &dl) == IV_OK);
     take_report(gpu, &rep);
     check_invariants(gpu);
@@ -1432,8 +1429,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> cb0 = [injected commandBuffer];
     iv_gpu_lease l0 = {0};
     assert(submit(cb0, target, nil, &l0) == IV_OK);
-    [cb0 commit];
-    [cb0 waitUntilCompleted];
+    commit_and_wait(cb0);
     assert(iv_gpu_retire(gpu, &l0) == IV_OK);
     take_report(gpu, &rep);
 
@@ -1451,8 +1447,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> cb1 = [injected commandBuffer];
     iv_gpu_lease l1 = {0};
     assert(submit(cb1, target, nil, &l1) == IV_OK);
-    [cb1 commit];
-    [cb1 waitUntilCompleted];
+    commit_and_wait(cb1);
     take_report(gpu, &rep);
 
     iv_op more[2] = {
@@ -1469,8 +1464,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> cb2 = [injected commandBuffer];
     iv_gpu_lease l2 = {0};
     assert(submit(cb2, target2, nil, &l2) == IV_OK);
-    [cb2 commit];
-    [cb2 waitUntilCompleted];
+    commit_and_wait(cb2);
     assert(iv_gpu_retire(gpu, &l2) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count >= 1 &&
            (rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET || rep.reason[0] == IV_OP_FAIL_LAYER_PENDING));
@@ -1490,8 +1484,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> cb3 = [injected commandBuffer];
     iv_gpu_lease l3 = {0};
     assert(submit(cb3, target, nil, &l3) == IV_OK);
-    [cb3 commit];
-    [cb3 waitUntilCompleted];
+    commit_and_wait(cb3);
     assert(iv_gpu_retire(gpu, &l3) == IV_OK);
     take_report(gpu, &rep);
     check_invariants(gpu);
@@ -1517,8 +1510,7 @@ static void test_shaders_v2(void) {
       id<MTLCommandBuffer> lcb = [injected commandBuffer];
       iv_gpu_lease ll = {0};
       assert(submit(lcb, target, nil, &ll) == IV_OK);
-      [lcb commit];
-      [lcb waitUntilCompleted];
+      commit_and_wait(lcb);
       assert(iv_gpu_retire(gpu, &ll) == IV_OK);
       if (take_report(gpu, &rep))
         for (uint32_t k = 0; k < rep.count; ++k)
@@ -1537,8 +1529,7 @@ static void test_shaders_v2(void) {
       id<MTLCommandBuffer> lcb = [injected commandBuffer];
       iv_gpu_lease ll = {0};
       assert(submit(lcb, target, nil, &ll) == IV_OK);
-      [lcb commit];
-      [lcb waitUntilCompleted];
+      commit_and_wait(lcb);
       assert(iv_gpu_retire(gpu, &ll) == IV_OK);
       take_report(gpu, &rep);
     }
@@ -1566,8 +1557,7 @@ static void test_shaders_v2(void) {
       id<MTLCommandBuffer> pcb = [injected commandBuffer];
       iv_gpu_lease pl = {0};
       assert(submit(pcb, target, nil, &pl) == IV_OK);
-      [pcb commit];
-      [pcb waitUntilCompleted];
+      commit_and_wait(pcb);
       assert(iv_gpu_retire(gpu, &pl) == IV_OK);
       if (take_report(gpu, &rep))
         for (uint32_t k = 0; k < rep.count; ++k)
@@ -1587,8 +1577,7 @@ static void test_shaders_v2(void) {
       id<MTLCommandBuffer> pcb = [injected commandBuffer];
       iv_gpu_lease pl = {0};
       assert(submit(pcb, target, nil, &pl) == IV_OK);
-      [pcb commit];
-      [pcb waitUntilCompleted];
+      commit_and_wait(pcb);
       assert(iv_gpu_retire(gpu, &pl) == IV_OK);
       take_report(gpu, &rep);
     }
@@ -1601,8 +1590,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> pcb = [injected commandBuffer];
     iv_gpu_lease pl = {0};
     assert(submit(pcb, target, nil, &pl) == IV_OK);
-    [pcb commit];
-    [pcb waitUntilCompleted];
+    commit_and_wait(pcb);
     assert(iv_gpu_retire(gpu, &pl) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_PROGRAM_MISSING && rep.aux[0] == 1000);
     check_invariants(gpu);
@@ -1631,8 +1619,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> gcb = [injected commandBuffer];
     iv_gpu_lease gl = {0};
     assert(submit(gcb, target, nil, &gl) == IV_OK);
-    [gcb commit];
-    [gcb waitUntilCompleted];
+    commit_and_wait(gcb);
     assert(iv_gpu_retire(gpu, &gl) == IV_OK);
     take_report(gpu, &rep);
     // Verify glass slot over layer A (4000030) is cached.
@@ -1646,8 +1633,7 @@ static void test_shaders_v2(void) {
     f.instance_count = 0;
     gcb = [injected commandBuffer];
     assert(submit(gcb, target, nil, &gl) == IV_OK);
-    [gcb commit];
-    [gcb waitUntilCompleted];
+    commit_and_wait(gcb);
     assert(iv_gpu_retire(gpu, &gl) == IV_OK);
     take_report(gpu, &rep);
     assert(iv_gpu_test_glass_valid_for_layer(4000030) >= 1);
@@ -1659,8 +1645,7 @@ static void test_shaders_v2(void) {
     f.ops = &upd_a_inv;
     gcb = [injected commandBuffer];
     assert(submit(gcb, target, nil, &gl) == IV_OK);
-    [gcb commit];
-    [gcb waitUntilCompleted];
+    commit_and_wait(gcb);
     assert(iv_gpu_retire(gpu, &gl) == IV_OK);
     take_report(gpu, &rep);
     assert(iv_gpu_test_glass_valid_for_layer(4000030) == 0);
@@ -1715,8 +1700,7 @@ static void test_shaders_v2(void) {
     id<MTLCommandBuffer> cb = [injected commandBuffer];
     iv_gpu_lease l = {0};
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     iv_op resize_huge = {.kind = IV_OP_SHADER_RUN,
@@ -1732,8 +1716,7 @@ static void test_shaders_v2(void) {
     p[20] = (float)(MB_LAYER_TEX + 4000060);
     cb = [injected commandBuffer];
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET);
     uint8_t px_after[4] = {0};
@@ -1758,8 +1741,7 @@ static void test_shaders_v2(void) {
     assert(submit(cb, target, nil, &l) == IV_OK);
     // In-place rebind while busy MUST return IV_NO_SPACE (kills D12)!
     assert(iv_gpu_bind(gpu, 1, 2) == IV_NO_SPACE);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     // In-place rebind with newer generation succeeds (kills D13); older returns IV_STALE.
@@ -1781,8 +1763,7 @@ static void test_shaders_v2(void) {
     p[20] = (float)(MB_LAYER_TEX + 4000061);
     cb = [injected commandBuffer];
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     uint8_t px_kept[4] = {0};
     [target getBytes:px_kept bytesPerRow:4 fromRegion:MTLRegionMake2D(40, 40, 1, 1) mipmapLevel:0];
@@ -1908,8 +1889,7 @@ static void test_layer_render_v2(void) {
   id<MTLCommandBuffer> cb = [injected commandBuffer];
   iv_gpu_lease l = {0};
   assert(submit(cb, target, nil, &l) == IV_OK);
-  [cb commit];
-  [cb waitUntilCompleted];
+  commit_and_wait(cb);
   assert(iv_gpu_retire(gpu, &l) == IV_OK);
   ParsedReport rep = {0};
   assert(take_report(gpu, &rep) && rep.ops_applied == 1 && rep.count == 0);
@@ -1932,8 +1912,7 @@ static void test_layer_render_v2(void) {
   f.instance_count = 3;
   cb = [injected commandBuffer];
   assert(submit(cb, target_direct, nil, &l) == IV_OK);
-  [cb commit];
-  [cb waitUntilCompleted];
+  commit_and_wait(cb);
   assert(iv_gpu_retire(gpu, &l) == IV_OK);
 
   // Now render the exact same 3-instance batch via IV_OP_LAYER_RENDER into layer 4000102
@@ -1956,8 +1935,7 @@ static void test_layer_render_v2(void) {
   p[20] = (float)(MB_LAYER_TEX + 4000102);
   cb = [injected commandBuffer];
   assert(submit(cb, target, nil, &l) == IV_OK);
-  [cb commit];
-  [cb waitUntilCompleted];
+  commit_and_wait(cb);
   assert(iv_gpu_retire(gpu, &l) == IV_OK);
   assert(take_report(gpu, &rep) && rep.ops_applied == 2 && rep.count == 0);
   compare_texs("remote-layer-render-vs-direct-img-glyph", target_direct, target);
@@ -1994,8 +1972,7 @@ static void test_layer_render_v2(void) {
   p[20] = (float)(MB_LAYER_TEX + 4000103);
   cb = [injected commandBuffer];
   assert(submit(cb, target2, nil, &l) == IV_OK);
-  [cb commit];
-  [cb waitUntilCompleted];
+  commit_and_wait(cb);
   assert(iv_gpu_retire(gpu, &l) == IV_OK);
   assert(take_report(gpu, &rep) && rep.ops_applied == 3 && rep.count == 0);
   compare_texs("remote-layer-render-carrier-surface2", target_direct, target2);
@@ -2046,8 +2023,7 @@ static void test_layer_render_v2(void) {
     p[20] = (float)(MB_LAYER_TEX + 4000106);
     cb = [injected commandBuffer];
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.ops_applied == s0 + 5 && rep.count == 4);
     for (uint32_t k = 0; k < 4; ++k) {
@@ -2085,8 +2061,7 @@ static void test_layer_render_v2(void) {
     p[20] = (float)(MB_LAYER_TEX + 4000106);
     cb = [injected commandBuffer];
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
 
@@ -2106,8 +2081,7 @@ static void test_layer_render_v2(void) {
     f.ops = &dup_red;
     cb = [injected commandBuffer];
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     uint8_t px_b[4] = {0};
     [target getBytes:px_b bytesPerRow:4 fromRegion:MTLRegionMake2D(10, 10, 1, 1) mipmapLevel:0];
@@ -2146,8 +2120,7 @@ static void test_layer_render_v2(void) {
     quad(0, 0, 0, 16, 16, 0.2f, 0.8f, 0.2f);
     cb = [injected commandBuffer];
     assert(submit(cb, target, nil, &l) == IV_OK);  // packet MUST stay IV_OK!
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 1 && rep.layer[0] == 4000107 &&
            rep.reason[0] == IV_OP_FAIL_LAYER_PENDING);
@@ -2187,8 +2160,7 @@ static void test_layer_render_v2(void) {
     g[11] = 0.25f; g[20] = -1; g[21] = 3;
     cb = [injected commandBuffer];
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     assert(iv_gpu_test_glass_valid_for_layer(4000109) >= 1);
@@ -2210,8 +2182,7 @@ static void test_layer_render_v2(void) {
     f.instance_count = 0;
     cb = [injected commandBuffer];
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     assert(iv_gpu_test_glass_valid_for_layer(4000109) == 0);
@@ -2232,8 +2203,7 @@ static void test_layer_render_v2(void) {
     g[11] = 0.25f; g[20] = -1; g[21] = 3;
     cb = [injected commandBuffer];
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(iv_gpu_test_glass_valid_for_layer(4000109) >= 1);
 
@@ -2252,8 +2222,7 @@ static void test_layer_render_v2(void) {
     f.ops = &lr_blue;
     cb = [injected commandBuffer];
     assert(submit(cb, target, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     uint8_t px_blue[4] = {0};
@@ -2388,8 +2357,7 @@ static void test_mesh_draw_v2(void) {
   id<MTLCommandBuffer> cb = [injected commandBuffer];
   iv_gpu_lease l = {0};
   assert(submit(cb, target16, nil, &l) == IV_OK);
-  [cb commit];
-  [cb waitUntilCompleted];
+  commit_and_wait(cb);
   assert(iv_gpu_retire(gpu, &l) == IV_OK);
   ParsedReport rep = {0};
   assert(take_report(gpu, &rep) && rep.ops_applied == 4 + IV_MESH_REF_CASES && rep.count == 1);
@@ -2413,8 +2381,7 @@ static void test_mesh_draw_v2(void) {
     p[20] = (float)(MB_LAYER_TEX + 4000310 + ci);
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
     int diff = 0;
@@ -2453,8 +2420,7 @@ static void test_mesh_draw_v2(void) {
     p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 4000331);
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit];
-    [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 0);
     [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
@@ -2481,7 +2447,7 @@ static void test_mesh_draw_v2(void) {
     p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 4000340);
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
@@ -2493,7 +2459,7 @@ static void test_mesh_draw_v2(void) {
     f.op_count = 1; f.ops_first_seq = seq2; f.ops = &m1;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
@@ -2504,7 +2470,7 @@ static void test_mesh_draw_v2(void) {
     f.op_count = 1; f.ops_first_seq = seq2; f.ops = &m1;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
@@ -2517,7 +2483,7 @@ static void test_mesh_draw_v2(void) {
     f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &m_clr;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
@@ -2554,7 +2520,7 @@ static void test_mesh_draw_v2(void) {
     p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 4000350);
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 0);
     uint32_t is_bgra = 0, mips = 0;
@@ -2591,7 +2557,7 @@ static void test_mesh_draw_v2(void) {
     f.instance_count = 0;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 1);
     assert(rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET && rep.seq[0] == (uint32_t)s_fail &&
@@ -2618,7 +2584,7 @@ static void test_mesh_draw_v2(void) {
     cb = [injected commandBuffer];
     iv_gpu_lease held_lease0 = {0};
     assert(submit(cb, target16, nil, &held_lease0) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(take_report(gpu, &rep) && rep.count == 0);
     // Top up in 1 MiB steps (512x256 f16) on slot 1 until headroom is in [256 KiB, 1.5 MiB].
     int top_n = 0;
@@ -2631,7 +2597,7 @@ static void test_mesh_draw_v2(void) {
       f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &step;
       cb = [injected commandBuffer];
       assert(submit(cb, target16_b, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       assert(take_report(gpu, &rep) && rep.count == 0);
       ++top_n;
@@ -2650,7 +2616,7 @@ static void test_mesh_draw_v2(void) {
       f.op_count = (uint32_t)(3 + top_n); f.ops_first_seq = next_seq; next_seq += (uint64_t)(3 + top_n); f.ops = drops;
       cb = [injected commandBuffer];
       assert(submit(cb, target16_b, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       assert(iv_gpu_retire(gpu, &held_lease0) == IV_OK);
       take_report(gpu, &rep);
@@ -2670,7 +2636,7 @@ static void test_mesh_draw_v2(void) {
     cb = [injected commandBuffer];
     iv_gpu_lease held_lease = {0};
     assert(submit(cb, target16, nil, &held_lease) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(take_report(gpu, &rep) && rep.count == 0);
     // Drop them all on slot 1 -> live drops to ~0, while pending stays ~127 MiB (headroom < 1.5 MiB)!
     {
@@ -2683,7 +2649,7 @@ static void test_mesh_draw_v2(void) {
       f.op_count = (uint32_t)(3 + top_n); f.ops_first_seq = next_seq; next_seq += (uint64_t)(3 + top_n); f.ops = drops;
       cb = [injected commandBuffer];
       assert(submit(cb, target16_b, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       take_report(gpu, &rep);
     }
@@ -2710,7 +2676,7 @@ static void test_mesh_draw_v2(void) {
     iv_gpu_pass bpass = {.struct_size = sizeof(bpass), .backend = IV_GPU_METAL, .surface = 1, .slot = 1,
                          .native.metal = {(__bridge void *)cb, (__bridge void *)target16_b, NULL}};
     assert(iv_gpu_encode(gpu, &bpass, big_pkt, big_sz, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 1);
     assert(rep.reason[0] == IV_OP_FAIL_LAYER_PENDING && rep.seq[0] == (uint32_t)(next_seq - 1) &&
@@ -2732,7 +2698,7 @@ static void test_mesh_draw_v2(void) {
       f.op_count = 2; f.ops_first_seq = next_seq; next_seq += 2; f.ops = mk_pair;
       cb = [injected commandBuffer];
       assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       take_report(gpu, &rep);
       assert(iv_gpu_test_has_layer(gpu, 4000342) && iv_gpu_test_has_layer(gpu, 4000343));
@@ -2746,7 +2712,7 @@ static void test_mesh_draw_v2(void) {
       f.op_count = 2; f.ops_first_seq = next_seq; next_seq += 2; f.ops = hold_ops;
       cb = [injected commandBuffer];
       assert(submit(cb, target16, nil, &held_lease) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       iv_op drop_hold[2] = {
           {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000350}},
           {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000351}},
@@ -2755,7 +2721,7 @@ static void test_mesh_draw_v2(void) {
       f.op_count = 2; f.ops_first_seq = next_seq; next_seq += 2; f.ops = drop_hold;
       cb = [injected commandBuffer];
       assert(submit(cb, target16_b, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       take_report(gpu, &rep);
       iv_op hold2 = {.kind = IV_OP_SHADER_RUN, .u.shader_run = {.program = 901, .layer = 4000352, .width = 3200, .height = 3200}};
@@ -2764,14 +2730,14 @@ static void test_mesh_draw_v2(void) {
       f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &hold2;
       cb = [injected commandBuffer];
       assert(submit(cb, target16_b, nil, &held_lease2) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       id<MTLTexture> target16_c = texture(16, 16, NULL);
       iv_op drop2 = {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 4000352}};
       f.serial = serial++; f.slot = 2;
       f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &drop2;
       cb = [injected commandBuffer];
       assert(submit(cb, target16_c, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       take_report(gpu, &rep);
       // Now submit tiny MESH_DRAW into existing 4000343 sampling 26 MiB source 4000342 -> track(pending, tx0) fails!
@@ -2785,7 +2751,7 @@ static void test_mesh_draw_v2(void) {
       f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &m_tx0;
       cb = [injected commandBuffer];
       assert(submit(cb, target16_c, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_LAYER_PENDING &&
              rep.layer[0] == 4000343);
@@ -2796,7 +2762,7 @@ static void test_mesh_draw_v2(void) {
       f.serial = serial++; f.slot = 0; f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &drop_s;
       cb = [injected commandBuffer];
       assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       take_report(gpu, &rep);
     }
@@ -2824,7 +2790,7 @@ static void test_mesh_draw_v2(void) {
     f.serial = serial++; f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &m_fresh; f.instance_count = 0;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     // Sample 4000375 into target16 and verify pixel (0,0) is (0,0,0,0), not poisoned magenta (255,0,255,255).
@@ -2833,7 +2799,7 @@ static void test_mesh_draw_v2(void) {
     q0[14] = q0[15] = 1; q0[18] = 16; q0[19] = 16; q0[20] = (float)(MB_LAYER_TEX + 4000375);
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     uint8_t px0[4] = {99, 99, 99, 99};
     [target16 getBytes:px0 bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0];
@@ -2846,7 +2812,7 @@ static void test_mesh_draw_v2(void) {
     f.serial = serial++; f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &mk_f16; f.instance_count = 0;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     uint32_t is_bgra8 = 99, mips = 99;
@@ -2858,7 +2824,7 @@ static void test_mesh_draw_v2(void) {
     f.serial = serial++; f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &m_f16; f.instance_count = 0;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 0);
     assert(iv_gpu_test_layer_info(gpu, 4000376, &is_bgra8, &mips) == 1 && is_bgra8 == 1 && mips == 1);
@@ -2871,13 +2837,13 @@ static void test_mesh_draw_v2(void) {
     gl[11] = 0.25f; gl[20] = -1; gl[21] = 3; gl[18] = 16; gl[19] = 16;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(iv_gpu_test_glass_valid_for_layer(4000376) > 0);
     f.serial = serial++; f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &m_f16; f.instance_count = 0;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     assert(iv_gpu_test_glass_valid_for_layer(4000376) == 0);
@@ -2897,7 +2863,7 @@ static void test_mesh_draw_v2(void) {
       f.serial = serial++; f.op_count = batch; f.ops_first_seq = next_seq; next_seq += batch; f.ops = fill_ops; f.instance_count = 0;
       cb = [injected commandBuffer];
       assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       take_report(gpu, &rep);
       off += batch;
@@ -2911,7 +2877,7 @@ static void test_mesh_draw_v2(void) {
     f.serial = serial++; f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = &m_over; f.instance_count = 0;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_LAYER_LIMIT &&
            rep.layer[0] == 4000997 && !iv_gpu_test_has_layer(gpu, 4000997));
@@ -2941,7 +2907,7 @@ static void test_mesh_draw_v2(void) {
     p[14] = p[15] = 1; p[18] = 16; p[19] = 16; p[20] = (float)(MB_LAYER_TEX + 4000370);
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.ops_applied == 1 && rep.count == 0);
     assert(iv_gpu_test_mesh_ready() == 1);
@@ -3001,7 +2967,7 @@ static void test_report_v2_and_missing_input(void) {
   id<MTLCommandBuffer> cb = [injected commandBuffer];
   iv_gpu_lease l = {0};
   assert(submit(cb, target16, nil, &l) == IV_OK);
-  [cb commit]; [cb waitUntilCompleted];
+  commit_and_wait(cb);
   assert(iv_gpu_retire(gpu, &l) == IV_OK);
   ParsedReport rep = {0};
   assert(take_report(gpu, &rep) && rep.count == 3 && rep.fail_total == 3 && rep.flags == 0);
@@ -3024,14 +2990,14 @@ static void test_report_v2_and_missing_input(void) {
   f.op_count = IV_MAX_OPS; f.ops_first_seq = next_seq; next_seq += IV_MAX_OPS; f.ops = many;
   cb = [injected commandBuffer];
   assert(submit(cb, target16, nil, &l) == IV_OK);
-  [cb commit]; [cb waitUntilCompleted];
+  commit_and_wait(cb);
   assert(iv_gpu_retire(gpu, &l) == IV_OK);
   // 1 more failure -> 257 pending records total!
   f.serial = serial++;
   f.op_count = 1; f.ops_first_seq = next_seq++; f.ops = many;
   cb = [injected commandBuffer];
   assert(submit(cb, target16, nil, &l) == IV_OK);
-  [cb commit]; [cb waitUntilCompleted];
+  commit_and_wait(cb);
   assert(iv_gpu_retire(gpu, &l) == IV_OK);
 
   uint8_t old_buf[4096];
@@ -3052,7 +3018,7 @@ static void test_report_v2_and_missing_input(void) {
     f.op_count = 255; f.ops_first_seq = next_seq; next_seq += 255; f.ops = many;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
   }
   assert(take_report(gpu, &rep));
@@ -3352,7 +3318,7 @@ static void test_gpu3d_v2(void) {
     id<MTLCommandBuffer> cb = [injected commandBuffer];
     iv_gpu_lease l;
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     ParsedReport rep;
     assert(take_report(gpu, &rep));
@@ -3397,7 +3363,7 @@ static void test_gpu3d_v2(void) {
     id<MTLCommandBuffer> cb = [injected commandBuffer];
     iv_gpu_lease l;
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 3;
     ParsedReport rep;
@@ -3427,7 +3393,7 @@ static void test_gpu3d_v2(void) {
     f.serial = serial++; f.flags = IV_FULL_FRAME | IV_FULL_RESOURCES;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 4;
     assert(take_report(gpu, &rep) && rep.count == 0 && rep.ops_applied == 7);
@@ -3447,7 +3413,7 @@ static void test_gpu3d_v2(void) {
       f.op_count = 2; f.ops_first_seq = next_seq; f.ops = chk_ops;
       cb = [injected commandBuffer];
       assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 2;
       assert(fake_g3d.last_pass_pipe_tag == 1);  // rollback-replayed REPLACE bound pipe 1 to pipe_desc2!
@@ -3462,7 +3428,7 @@ static void test_gpu3d_v2(void) {
       f.op_count = 3; f.ops_first_seq = next_seq; f.ops = rep_back;
       cb = [injected commandBuffer];
       assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 3;
       assert(fake_g3d.last_pass_pipe_tag == 0);  // normal REPLACE bound pipe 1 to pipe_desc!
@@ -3480,7 +3446,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 3; f.ops_first_seq = next_seq; f.ops = dup_pipe;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 3;
     assert(fake_g3d.pipe_news == pn_skip);
@@ -3497,14 +3463,14 @@ static void test_gpu3d_v2(void) {
     f.op_count = 3; f.ops_first_seq = next_seq; f.ops = q_pipes;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(iv_gpu_test_quota_stops() == 1);
     assert(take_report(gpu, &rep) && rep.ops_applied == next_seq + 1 && rep.count == 0);
     f.serial = serial++; f.flags = IV_FULL_FRAME;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 3;
     assert(take_report(gpu, &rep) && rep.ops_applied == next_seq - 1 && rep.count == 0);
@@ -3516,7 +3482,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &ch0;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 1;
     uint64_t live_b = 0, stag_b = 0, pend_b = 0;
@@ -3536,7 +3502,7 @@ static void test_gpu3d_v2(void) {
     f.update_count = 1;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 1;
     iv_gpu_test_g3d_stats(gpu, NULL, NULL, NULL, NULL, &live_b, &stag_b, &pend_b);
@@ -3549,7 +3515,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &bad_ch;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 1;
     assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_G3D_OBJECT_CONTENT &&
@@ -3564,7 +3530,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &fail_p;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 1;
     fake_g3d.fail_pipe_rc = 0;
@@ -3580,7 +3546,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &fail_p;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 1;
     fake_g3d.fail_pipe_rc = 0;
@@ -3594,7 +3560,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &big_hdr;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 1;
     iv_gpu_test_g3d_stats(gpu, NULL, NULL, NULL, NULL, &live_b, &stag_b, &pend_b);
@@ -3604,7 +3570,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &big_drp;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 1;
     iv_gpu_test_g3d_stats(gpu, NULL, NULL, NULL, NULL, &live_b, &stag_b, &pend_b);
@@ -3624,7 +3590,7 @@ static void test_gpu3d_v2(void) {
     f.serial = serial++; f.flags = IV_FULL_FRAME | IV_FULL_RESOURCES; f.update_count = 1;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 1;
     assert(fake_g3d.dev_closes == closes_before);
@@ -3645,7 +3611,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 3; f.ops_first_seq = next_seq; f.ops = reinit;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(fake_g3d.last_pass_has_cc == 1);  // target_is_new=1 forced clear on fresh target!
     next_seq += 3;
@@ -3654,7 +3620,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &ldrop;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 1;
     assert(fake_g3d.rt_destroys > rt_del_before);
@@ -3682,7 +3648,7 @@ static void test_gpu3d_v2(void) {
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &err_ops[0];  // replace id=1 -> 32 B
       cb = [injected commandBuffer];
       assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1;
       iv_gpu_test_g3d_stats(gpu, NULL, NULL, NULL, NULL, &live_b, &stag_b, &pend_b);
@@ -3707,7 +3673,7 @@ static void test_gpu3d_v2(void) {
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &rep16;
       cb = [injected commandBuffer];
       assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1;
       iv_gpu_test_g3d_stats(gpu, NULL, NULL, NULL, NULL, &live_b, &stag_b, &pend_b);
@@ -3723,7 +3689,7 @@ static void test_gpu3d_v2(void) {
       f.serial = serial++; f.flags = IV_FULL_FRAME; f.update_count = 0;
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &s0;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
       iv_gpu_test_g3d_stats(gpu, NULL, NULL, NULL, NULL, &live_b, &stag_b, &pend_b);
       assert(live_b == 16 && stag_b == 16 && fake_live_count(1) == 1);
@@ -3763,7 +3729,7 @@ static void test_gpu3d_v2(void) {
       assert(stag_b == 32 && live_b == 16 && pend_b == 16 && fake_live_count(1) == 2);
 
       // Now retire A: destroys A's old id=1, keeps A's new id=1 and staging=32.
-      [cbA waitUntilCompleted];
+      wait_completed(cbA);
       assert(iv_gpu_retire(gpu, &lA) == IV_OK);
       next_seq += 2;
       iv_gpu_test_g3d_stats(gpu, NULL, NULL, NULL, NULL, &live_b, &stag_b, &pend_b);
@@ -3792,7 +3758,7 @@ static void test_gpu3d_v2(void) {
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &p_dm;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
       f.update_count = 0;
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
       uint32_t is_bgra8 = 99; uint32_t mips_cnt = 0;
       assert(iv_gpu_test_layer_info(gpu, 50, &is_bgra8, &mips_cnt) && is_bgra8 == 1 && mips_cnt == 1);
@@ -3806,7 +3772,7 @@ static void test_gpu3d_v2(void) {
       f.serial = serial++; f.flags = IV_FULL_FRAME;
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &p_all;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
       assert(fake_g3d.rt_destroys > rtd0);
       assert(iv_gpu_test_layer_info(gpu, 50, &is_bgra8, &mips_cnt) && is_bgra8 == 0 && mips_cnt > 1);
@@ -3832,7 +3798,7 @@ static void test_gpu3d_v2(void) {
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &miss_run;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
       f.update_count = 0;
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1;
       assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_PROGRAM_MISSING);
       assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == 0);
@@ -3841,7 +3807,7 @@ static void test_gpu3d_v2(void) {
       f.serial = serial++; f.flags = IV_FULL_FRAME;
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &p_all;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
       assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_all);
 
@@ -3859,7 +3825,7 @@ static void test_gpu3d_v2(void) {
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &mix_mesh;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
       f.update_count = 0;
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
       assert(iv_gpu_test_layer_info(gpu, 50, &is_bgra8, &mips_cnt) && is_bgra8 == 1 && mips_cnt == 1);
       assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == 0);
@@ -3872,7 +3838,7 @@ static void test_gpu3d_v2(void) {
       f.serial = serial++; f.flags = IV_FULL_FRAME;
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &mix_f16;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
       assert(iv_gpu_test_layer_info(gpu, 50, &is_bgra8, &mips_cnt) && is_bgra8 == 0 && mips_cnt == 1);
 
@@ -3883,7 +3849,7 @@ static void test_gpu3d_v2(void) {
       f.serial = serial++; f.flags = IV_FULL_FRAME;
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &base8_52;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
       assert(iv_gpu_test_layer_info(gpu, 52, &is_bgra8, &mips_cnt) && is_bgra8 == 1 && mips_cnt == 1);
       iv_op mip8_52 = base8_52;
@@ -3891,21 +3857,21 @@ static void test_gpu3d_v2(void) {
       f.serial = serial++; f.flags = IV_FULL_FRAME;
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &mip8_52;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
       assert(iv_gpu_test_layer_info(gpu, 52, &is_bgra8, &mips_cnt) && is_bgra8 == 1 && mips_cnt > 1);
       iv_op d52 = {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 52}};
       f.serial = serial++; f.flags = IV_FULL_FRAME;
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &d52;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
 
       iv_op d50 = {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 50}};
       f.serial = serial++; f.flags = IV_FULL_FRAME;
       f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &d50;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
     }
 
@@ -3917,7 +3883,7 @@ static void test_gpu3d_v2(void) {
       f.serial = serial++; f.flags = IV_FULL_FRAME | IV_FULL_RESOURCES; f.update_count = 1; f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &r_rst;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
       f.update_count = 0;
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
 
       // Upload 15 x 8 MiB (120 MiB) + 1 x 4 MiB = 124 MiB live.
@@ -3936,7 +3902,7 @@ static void test_gpu3d_v2(void) {
           }
           f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = nc; f.ops_first_seq = next_seq; f.ops = cops;
           cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-          [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+          commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
           next_seq += nc; assert(take_report(gpu, &rep) && rep.count == 0);
         }
       }
@@ -3956,7 +3922,7 @@ static void test_gpu3d_v2(void) {
         }
         f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = nc; f.ops_first_seq = next_seq; f.ops = cops;
         cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-        [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+        commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
         next_seq += nc; assert(take_report(gpu, &rep) && rep.count == 0);
       }
       iv_gpu_test_g3d_stats(gpu, NULL, NULL, NULL, NULL, &live_b, &stag_b, &pend_b);
@@ -3973,7 +3939,7 @@ static void test_gpu3d_v2(void) {
         }
         f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 16; f.ops_first_seq = next_seq; f.ops = cops;
         cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-        [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+        commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
         next_seq += 16; assert(take_report(gpu, &rep) && rep.count == 0);
       }
       iv_gpu_test_reset_quota_stops();
@@ -3984,13 +3950,13 @@ static void test_gpu3d_v2(void) {
       };
       f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 3; f.ops_first_seq = next_seq; f.ops = pd_ops;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       assert(iv_gpu_test_quota_stops() == 1);
       assert(take_report(gpu, &rep) && rep.count == 0 && rep.ops_applied == next_seq + 1);
       // After retire, pending_destroy_bytes == 0 -> resending resumes and finishes op 3 cleanly!
       f.serial = serial++; f.flags = IV_FULL_FRAME;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 3;
       assert(take_report(gpu, &rep) && rep.count == 0 && rep.ops_applied == next_seq - 1);
     }
@@ -4026,7 +3992,7 @@ static void test_gpu3d_v2(void) {
       f.serial = serial++; f.flags = IV_FULL_FRAME; f.update_count = 0;
       f.op_count = 3; f.ops_first_seq = next_seq; f.ops = init_ops;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 3;
       assert(take_report(gpu, &rep) && rep.count == 0);
       assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_56);
@@ -4034,7 +4000,7 @@ static void test_gpu3d_v2(void) {
       // (a) Repeat same >512 MiB pass on layer 56 -> must replace own old attachments (kills m01).
       f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &p56;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1;
       assert(take_report(gpu, &rep) && rep.count == 0);
       assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_56);
@@ -4064,14 +4030,14 @@ static void test_gpu3d_v2(void) {
       iv_op fit_ops[2] = {p57, p58};
       f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 2; f.ops_first_seq = next_seq; f.ops = fit_ops;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 2;
       assert(take_report(gpu, &rep) && rep.count == 0);
       assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_56 + exp_57 + exp_58);
 
       f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &p59;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1;
       assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET &&
              rep.layer[0] == 59);
@@ -4086,7 +4052,7 @@ static void test_gpu3d_v2(void) {
       };
       f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 2; f.ops_first_seq = next_seq; f.ops = drop100_200;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 2; assert(take_report(gpu, &rep) && rep.count == 0);
       for (uint32_t bi = 0; bi < 16; ++bi) {
         for (uint32_t off = 0; off < IV_G3D_BUFFER_MAX; ) {
@@ -4101,7 +4067,7 @@ static void test_gpu3d_v2(void) {
           }
           f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = nc; f.ops_first_seq = next_seq; f.ops = cops;
           cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-          [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+          commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
           next_seq += nc; assert(take_report(gpu, &rep) && rep.count == 0);
         }
       }
@@ -4112,7 +4078,7 @@ static void test_gpu3d_v2(void) {
                         .u.g3d_buffer = {.id = 399, .usage = 0, .total_length = 16, .offset = 0, .length = 16, .data = bdata}};
       f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &over_buf;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 1;
       assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_G3D_OBJECT_INTERNAL);
       // With buffers at 128 MiB (100% full), drop layers 56..58 and run 576 MiB RT pass on layer 56 -> SUCCEEDS!
@@ -4126,7 +4092,7 @@ static void test_gpu3d_v2(void) {
       };
       f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 4; f.ops_first_seq = next_seq; f.ops = drop_and_run;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 4;
       assert(take_report(gpu, &rep) && rep.count == 0);
       assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_56);
@@ -4179,7 +4145,7 @@ static void test_gpu3d_v2(void) {
                      .update_count = 1, .updates = {{IV_ATLAS_MASK, IV_R8, {0, 0, 4, 4}, sizeof(blank_mask), blank_mask}},
                      .op_count = 3, .ops_first_seq = 1, .ops = a4_ops};
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_LAYER_CONTENT &&
              rep.layer[0] == 60);
       assert(iv_gpu_unbind(gpu, 1, 1) == IV_OK && iv_gpu_destroy(gpu) == IV_OK);
@@ -4239,7 +4205,7 @@ static void test_gpu3d_v2(void) {
     id<MTLCommandBuffer> cb = [injected commandBuffer];
     iv_gpu_lease l;
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 8;
     ParsedReport rep;
@@ -4249,7 +4215,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 4; f.ops_first_seq = next_seq; f.ops = setup_ops + 8;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 4;
     assert(take_report(gpu, &rep) && rep.count == 0 && rep.ops_applied == 12);
@@ -4263,7 +4229,7 @@ static void test_gpu3d_v2(void) {
       p[20] = (float)(IV_LAYER_TEX_BASE + lids[ci]);
       cb = [injected commandBuffer];
       assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       uint8_t got[IV_GPU3D_REF_BYTES];
       [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
@@ -4286,7 +4252,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 4; f.ops_first_seq = next_seq; f.ops = same_pkt;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 4;
     assert(take_report(gpu, &rep) && rep.count == 0);
@@ -4300,7 +4266,7 @@ static void test_gpu3d_v2(void) {
       p[20] = (float)(IV_LAYER_TEX_BASE + pair[pi]);
       cb = [injected commandBuffer];
       assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted];
+      commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       uint8_t got[16 * 16 * 4];
       [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
@@ -4316,7 +4282,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &miss_op;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 1;
     assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_LAYER_INPUT_MISSING &&
@@ -4330,7 +4296,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &badtex_op;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 1;
     assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_LAYER_CONTENT &&
@@ -4347,7 +4313,7 @@ static void test_gpu3d_v2(void) {
     f.op_count = 2; f.ops_first_seq = next_seq; f.ops = same_in_ops;
     cb = [injected commandBuffer];
     assert(submit(cb, target16, nil, &l) == IV_OK);
-    [cb commit]; [cb waitUntilCompleted];
+    commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     next_seq += 2;
     assert(take_report(gpu, &rep) && rep.count == 0);
@@ -4460,7 +4426,7 @@ static void test_gpu3d_v2(void) {
       f.serial = serial++; f.flags = IV_FULL_FRAME; f.instance_count = 0;
       f.op_count = 10; f.ops_first_seq = next_seq; f.ops = buf_ops;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 10; assert(take_report(gpu, &rep) && rep.count == 0);
 
       iv_op pipe_ops[9] = {
@@ -4479,7 +4445,7 @@ static void test_gpu3d_v2(void) {
         f.serial = serial++; f.flags = IV_FULL_FRAME; f.instance_count = 0;
         f.op_count = cnt; f.ops_first_seq = next_seq; f.ops = pipe_ops + pi;
         cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-        [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+        commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
         next_seq += cnt; assert(take_report(gpu, &rep) && rep.count == 0);
       }
 
@@ -4562,7 +4528,7 @@ static void test_gpu3d_v2(void) {
       f.serial = serial++; f.flags = IV_FULL_FRAME; f.instance_count = 0;
       f.op_count = 9; f.ops_first_seq = next_seq; f.ops = feat_ops;
       cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
       next_seq += 9; assert(take_report(gpu, &rep) && rep.count == 0);
 
       // Read back the 6 remote output layers (BGRA8) via 2D composite to target16:
@@ -4575,7 +4541,7 @@ static void test_gpu3d_v2(void) {
         p[14] = p[15] = 1; p[18] = 16; p[19] = 16;
         p[20] = (float)(IV_LAYER_TEX_BASE + out_lids[fi]);
         cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
-        [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+        commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
         [target16 getBytes:rem_px[fi] bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
       }
       // Semantic pixel assertions (BGRA8 layout: [0]=B, [1]=G, [2]=R, [3]=A):
@@ -4666,7 +4632,7 @@ static void test_gpu3d_v2(void) {
           [bl endEncoding];
         }
       }
-      [sa_cb commit]; [sa_cb waitUntilCompleted];
+      commit_and_wait(sa_cb);
       for (int fi = 0; fi < 6; ++fi) {
         id<MTLTexture> st = sa_layers[@(MB_LAYER_TEX + out_lids[fi])];
         uint8_t sa_px[16 * 16 * 4];
