@@ -1073,6 +1073,7 @@ static void draw_frame(void) {
 // with the app's page drawn, not with nothing for the page's first moments. So is each window beside the first, till
 // its first frame is (win_open: held).
 static int window_held, window_shown, window_to_show;
+static int win0_held_show_cmd, win0_held_restore_max;
 static int win0_reveal;
 
 // Window `s` hidden by the app: the first hidden (or to the tray) or still held out of sight till the app shows it,
@@ -1301,6 +1302,7 @@ void mb_host_window_center(void) {
 
 void mb_host_window_hide(void) {
   window_hidden = 1;
+  win0_held_restore_max = 0;
   mb_win_front_clear(&win_slots[0].front_on_uncloak);
   mb_non_mod_keys_clear(&win_slots[0].phys_non_mod_keys);
   if (hwnd) {
@@ -1323,6 +1325,9 @@ void mb_host_window_show(void) {
     window_to_show = 1;
     win_slots[0].present_retries = 0;
     win_slots[0].want_frame = 1;
+    if (mb_win_held_should_front_on_show(win0_held_show_cmd, win_slots[0].no_activate)) {
+      mb_win_front_defer_if_held(1, &win_slots[0].front_on_uncloak);
+    }
     return;
   }
   int was_hidden = window_hidden;
@@ -1331,6 +1336,7 @@ void mb_host_window_show(void) {
     if (window_held && !window_shown) {
       window_to_show = 0;
       window_shown = 1;
+      win0_held_restore_max = 0;
       cloak(hwnd, FALSE);
     }
     bring_back();
@@ -1368,6 +1374,10 @@ static void held_shown_now(void) {
                                          w0->closing, w0->keep_cloaked, now, &w0->uncloak_retry_at, &w0->paced_at,
                                          &w0->paced_margin, cloak_v);
   if (w0_uncloaked || w0_was_through != win_slot_click_through(w0)) win_hit_rects_refresh_slot(w0);
+  if (w0_uncloaked && win0_held_restore_max) {
+    win0_held_restore_max = 0;
+    if (!w0->closing && !window_hidden && !tray_hidden) ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+  }
   if (mb_win_front_take_on_uncloak(w0_uncloaked, w0->closing, window_hidden || tray_hidden, &w0->front_on_uncloak)) {
     win_front_top_level(hwnd);
     tell_state();
@@ -3547,9 +3557,16 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   mb_start_mark("renderer made");
   // (held: out of sight till the app shows it, mb_host_window_show; shown at once where DWM cannot cloak it)
   if (window_held && !window_shown && !cloak(hwnd, TRUE)) window_shown = 1;
+  int held_cloaked = window_held && !window_shown;
+  win0_held_show_cmd = held_cloaked ? show : 0;
+  win0_held_restore_max = mb_win_held_needs_max_restore(held_cloaked, window_hidden, show);
+  if (held_cloaked && !window_hidden && window_to_show &&
+      mb_win_held_should_front_on_show(win0_held_show_cmd, win_slots[0].no_activate)) {
+    mb_win_front_defer_if_held(1, &win_slots[0].front_on_uncloak);
+  }
   // (held out of sight or hidden: clicks pass through it till it is shown, not taken by a window nobody sees)
   win_apply_ignores_mouse(&win_slots[0]);
-  if (!window_hidden) ShowWindow(hwnd, show);
+  if (!window_hidden) ShowWindow(hwnd, mb_win_held_init_show_cmd(held_cloaked, show));
   mb_start_mark(window_hidden || (window_held && !window_shown) ? "kept out of sight" : "shown");
   // (a first window kept hidden from the start draws no frame till it is shown: the views its tree opened made as the
   // loop begins instead)

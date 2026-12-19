@@ -335,4 +335,35 @@ static inline int mb_win_front_op_result(int has_hwnd, int closing) {
   return (has_hwnd && !closing) ? 1 : 0;
 }
 
+// Whether a Win32 ShowWindow() command represents a minimized state:
+// SW_SHOWMINIMIZED (2), SW_MINIMIZE (6), or SW_SHOWMINNOACTIVE (7).
+static inline int mb_win_show_cmd_is_minimized(int show_cmd) {
+  return show_cmd == 2 || show_cmd == 6 || show_cmd == 7;
+}
+
+// Initial ShowWindow() command for a held (DWM-cloaked) primary window before mb_host_window_show():
+// - When not held cloaked: returns `show_cmd` unchanged.
+// - When held cloaked: maps minimized commands (2/6/7) to SW_SHOWMINNOACTIVE (7) and all other commands to
+//   SW_SHOWNOACTIVATE (4), so DWM composes offscreen frames without stealing system foreground focus.
+static inline int mb_win_held_init_show_cmd(int held_cloaked, int show_cmd) {
+  if (!held_cloaked) return show_cmd;
+  return mb_win_show_cmd_is_minimized(show_cmd) ? 7 : 4;
+}
+
+// Whether releasing a held primary window via mb_host_window_show() should arm deferred foreground activation
+// (`front_on_uncloak`) for when DWM uncloaks the window after its first frame presents:
+// 1 when `!no_activate` and the initial `show_cmd` is an activating visible state (not SW_HIDE=0, not
+// minimized 2/6/7, and not non-activating SW_SHOWNOACTIVATE=4 / SW_SHOWNA=8).
+static inline int mb_win_held_should_front_on_show(int show_cmd, int no_activate) {
+  if (no_activate) return 0;
+  if (show_cmd == 0 || show_cmd == 4 || show_cmd == 8 || mb_win_show_cmd_is_minimized(show_cmd)) return 0;
+  return 1;
+}
+
+// Whether a held (DWM-cloaked) primary window whose initial command was SW_SHOWMAXIMIZED/SW_MAXIMIZE (3)
+// was downgraded to SW_SHOWNOACTIVATE (4) and must restore its maximized state upon uncloak.
+static inline int mb_win_held_needs_max_restore(int held_cloaked, int hidden, int show_cmd) {
+  return held_cloaked && !hidden && show_cmd == 3;
+}
+
 #endif
