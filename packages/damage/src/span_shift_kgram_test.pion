@@ -1,0 +1,190 @@
+// A page of text drawn glyph by glyph, scrolled as lines come and go: every glyph is one of a few shapes, each drawn
+// in many places, so no glyph alone says how far the page moved (Damage::span_pairs). Three in a row, each placed from
+// the one before, seldom repeat: they say it, and the shift so said draws, to the pixel, what the frame drawn whole
+// draws.
+
+/// The shape of glyph `k` of line `i`: one of five, each drawn again and again down the page.
+fn kg_shape(i : Int, k : Int) -> Int {
+  (i * 31 + k * 17 + (i * k) % 7) % 5
+}
+
+/// A frame of `lines` lines of text 24 points apart from `top` scrolled by `off`, each a box (all alike) under six to
+/// nine glyphs of five shapes, all cut to the viewport from `lo` to `hi` (lines wholly out of it left out). `pre`:
+/// drawn under the lines; `more`: over them.
+fn kg_frame(
+  off : Double,
+  lines~ : Int = 30,
+  top~ : Double = 10.0,
+  lo~ : Double = 0.0,
+  hi~ : Double = 640.0,
+  pre~ : (SpFrame) -> Unit = fn(_) { () },
+  more~ : (SpFrame) -> Unit = fn(_) { () },
+  tone~ : (Int, Int) -> Double = fn(_, _) { -1.0 },
+) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+  pre(f)
+  let cut = (0.0, lo, 351.0, hi)
+  for i in 0..<lines {
+    let m = top + i.to_double() * 24.0 + off
+    if m + 24.0 <= lo || m >= hi {
+      continue
+    }
+    let _ = f.put(0, 8.0, m + 2.0, 335.0, 20.0, 0.6, cut)
+    let mut x = 16.0
+    for k in 0..<(6 + (i * 5) % 4) {
+      let s = kg_shape(i, k)
+      let t = tone(i, k)
+      let _ = f.put(1, x, m + 7.0, 6.0 + s.to_double(), 10.0, if t >= 0.0 { t } else { 0.1 + 0.1 * s.to_double() }, cut)
+      x += 8.0 + s.to_double()
+    }
+  }
+  more(f)
+  f.done()
+}
+
+/// Frame `b` after `a` at `scale`: drawing what `b` drawn whole draws to the pixel; the shift said, the page moved
+/// (`dx`, `dy`) points, little drawn again; `label` names it.
+fn kg_check(a : FixedArray[Float], b : FixedArray[Float], scale : Double, dx : Double, dy : Double, label : String, share~ : Double = 0.2) -> Unit {
+  let dmg = Damage::new()
+  let _ = sp_next(dmg, a, scale)
+  let parts = sp_next(dmg, b, scale)
+  let differ = sp_kept_differs(a, b, parts, dmg.shift(), scale, Map::new())
+  debug_assert(differ == 0, "\{label}: \{differ} pixels differ at \{scale}x")
+  guard dmg.shift() is Some(sh) else { panic("\{label}: no shift at \{scale}x: \{dmg.whole_reason()}") }
+  debug_assert(sh.dx_px.to_double() == dx * scale && sh.dy_px.to_double() == dy * scale, "\{label}: moved \{sh.dx_px},\{sh.dy_px} at \{scale}x")
+  debug_assert(!sp_whole(parts) && dmg.whole_reason() == 0, "\{label}: not drawn whole at \{scale}x: \{dmg.whole_reason()}")
+  debug_assert(sp_share(parts) < share, "\{label}: drawn again at \{scale}x: \{sp_share(parts)}")
+}
+
+/// The pair said of frames `a` and `b` (by place, as lines come and go) at `scale`.
+fn kg_pairs(a : FixedArray[Float], b : FixedArray[Float], scale : Double) -> Option[(Int, Int)] {
+  let d = Damage::new()
+  list_scratch.reset()
+  let exact = (1.0 / scale).to_float().to_double() * scale == 1.0
+  let win = d.span_pairs(a, b, 1, a.length() / inst_size, b.length() / inst_size, scale, exact, true)
+  list_scratch.reset()
+  win
+}
+
+let kg_scales : Array[Double] = [1.0, 2.0, 2.625, 2.75, 3.0]
+
+test "span shift kgram: text whose every glyph is drawn in many places, scrolled as lines come and go, is one shift" {
+  // (no glyph alone in either frame: none votes alone)
+  let a = kg_frame(0.0)
+  let n = a.length() / inst_size
+  for i in 1..<n {
+    let mut again = 0
+    for j in 1..<n {
+      if span_base_hash(a, j) == span_base_hash(a, i) {
+        again += 1
+      }
+    }
+    debug_assert(again >= 2, "every shape drawn again: #\{i}")
+  }
+  for scale in kg_scales {
+    for p in [(0.0, -32.0), (-32.0, 0.0), (0.0, 40.0), (-40.0, -8.0), (-8.0, -72.0)] {
+      let a = kg_frame(p.0)
+      let b = kg_frame(p.1)
+      debug_assert(a.length() != b.length(), "lines come and gone \{p.0} to \{p.1}")
+      debug_assert(kg_pairs(a, b, scale) == Some((0, ((p.1 - p.0) * scale).to_int())), "the move said \{p.0} to \{p.1} at \{scale}x")
+      kg_check(a, b, scale, 0.0, p.1 - p.0, "text \{p.0} to \{p.1}")
+    }
+  }
+}
+
+test "span shift kgram: one glyph alone in the kept frame, twice in this one, does not tie the move" {
+  // (a mark alone among the lines, moved with them 40 down; another like it drawn under them 16 above where it was:
+  // one vote each, the wrong one first)
+  let mark = fn(off : Double) { fn(f : SpFrame) { let _ = f.put(1, 300.0, 10.0 + 5.0 * 24.0 + 7.0 + off, 12.0, 12.0, 0.9, (0.0, 0.0, 351.0, 640.0)) } }
+  for scale in kg_scales {
+    let a = kg_frame(0.0, more=mark(0.0))
+    let b = kg_frame(40.0, pre=mark(-16.0), more=mark(40.0))
+    debug_assert(kg_pairs(a, b, scale) == Some((0, (40.0 * scale).to_int())), "the lines' move at \{scale}x")
+    kg_check(a, b, scale, 0.0, 40.0, "tied")
+  }
+}
+
+test "span shift kgram: one mark moved alone across the page does not outvote the lines" {
+  // (a cursor alone in both frames, moved 12 across while the lines move 32 up)
+  let cursor = fn(x : Double) { fn(f : SpFrame) { let _ = f.put(0, x, 300.0, 2.0, 14.0, 0.15, (0.0, 0.0, 351.0, 640.0)) } }
+  for scale in kg_scales {
+    let a = kg_frame(0.0, more=cursor(100.0))
+    let b = kg_frame(-32.0, more=cursor(112.0))
+    debug_assert(kg_pairs(a, b, scale) == Some((0, (-32.0 * scale).to_int())), "the lines' move at \{scale}x")
+    kg_check(a, b, scale, 0.0, -32.0, "cursor")
+  }
+}
+
+test "span shift kgram: one or two units moved, too few to run three, keep the move each says" {
+  for scale in kg_scales {
+    for n in [1, 2] {
+      // (n boxes, each unlike the others, moved 32 up; one more above them going out of the viewport)
+      let frame = fn(off : Double) {
+        let f = SpFrame::new()
+        let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+        let cut = (0.0, 0.0, 351.0, 640.0)
+        if off == 0.0 {
+          let _ = f.put(0, 8.0, 4.0, 300.0, 20.0, 0.3, cut)
+        }
+        for i in 0..<n {
+          let _ = f.put(0, 8.0 + i.to_double() * 4.0, 200.0 + i.to_double() * 80.0 + off, 300.0, 60.0, 0.4 + 0.1 * i.to_double(), cut)
+        }
+        f.done()
+      }
+      let a = frame(0.0)
+      let b = frame(-32.0)
+      debug_assert(kg_pairs(a, b, scale) == Some((0, (-32.0 * scale).to_int())), "\{n} moved at \{scale}x")
+    }
+  }
+}
+
+test "span shift kgram: a glyph recoloured in a line scrolled is drawn again, to the pixel" {
+  for scale in kg_scales {
+    let a = kg_frame(0.0)
+    let b = kg_frame(-32.0, tone=fn(i, k) { if i == 9 && k == 2 { 0.75 } else { -1.0 } })
+    kg_check(a, b, scale, 0.0, -32.0, "recoloured")
+  }
+}
+
+test "span shift kgram: a bar fixed over the text, and glass under it, are never taken with it" {
+  let bar = fn(f : SpFrame) { let _ = f.put(0, 0.0, 0.0, sp_w, 60.0, 0.7, (0.0, 0.0, sp_w, 60.0)) }
+  for scale in kg_scales {
+    kg_check(kg_frame(0.0, top=70.0, lo=60.0, pre=bar), kg_frame(-32.0, top=70.0, lo=60.0, pre=bar), scale, 0.0, -32.0, "bar")
+  }
+  let glass = fn(f : SpFrame) {
+    let g = f.put(6, 20.0, 300.0, 300.0, 8.0, 0.8, (0.0, 0.0, sp_w, sp_h))
+    f.set(g, 11, 0.5)
+    f.set(g, 20, -1.0)
+  }
+  for scale in kg_scales {
+    for p in [(0.0, -32.0), (-32.0, 0.0)] {
+      let a = kg_frame(p.0, pre=glass)
+      let b = kg_frame(p.1, pre=glass)
+      let dmg = Damage::new()
+      let _ = sp_next(dmg, a, scale)
+      let parts = sp_next(dmg, b, scale)
+      let differ = sp_kept_differs(a, b, parts, dmg.shift(), scale, Map::new())
+      debug_assert(differ == 0, "glass under: \{differ} pixels differ at \{scale}x")
+      match dmg.shift() {
+        Some(sh) => debug_assert(sh.clip_y >= 308.0 || sh.clip_y + sh.clip_h <= 300.0, "glass under: not shifted over it at \{scale}x")
+        None => ()
+      }
+    }
+  }
+}
+
+test "span shift kgram: text not moved says no shift" {
+  for scale in kg_scales {
+    let a = kg_frame(0.0)
+    // (the same again, and one glyph recoloured in place)
+    for b in [kg_frame(0.0), kg_frame(0.0, tone=fn(i, k) { if i == 4 && k == 1 { 0.75 } else { -1.0 } })] {
+      debug_assert(kg_pairs(a, b, scale) is None, "nothing moved at \{scale}x")
+      let dmg = Damage::new()
+      let _ = sp_next(dmg, a, scale)
+      let parts = sp_next(dmg, b, scale)
+      debug_assert(dmg.shift() is None, "no shift at \{scale}x")
+      debug_assert(sp_kept_differs(a, b, parts, None, scale, Map::new()) == 0, "drawn to the pixel at \{scale}x")
+    }
+  }
+}

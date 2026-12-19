@@ -1120,17 +1120,37 @@ fn Damage::span_pairs(
       }
     }
   }
-  if votes.is_empty() {
+  let win = span_most_votes(votes)
+  if win < 0 && !by_place {
     return None
   }
-  let mut win = 0
-  for c in 1..<votes.length() {
-    if votes[c] > votes[win] {
-      win = c
+  let best = if win < 0 { 0 } else { votes[win] }
+  let mut second = 0
+  for c in 0..<votes.length() {
+    if c != win && votes[c] > second {
+      second = votes[c]
     }
   }
-  let win_x = keys_x[win]
-  let win_y = keys_y[win]
+  let mut win_x = if win < 0 { 0 } else { keys_x[win] }
+  let mut win_y = if win < 0 { 0 } else { keys_y[win] }
+  // (none, few or tied alone, as where every glyph of a page of text is drawn in many places: three in a row asked)
+  if by_place && (win < 0 || best < 3 || (best < 8 && best == second)) {
+    pair_old.clear()
+    pair_new.clear()
+    pair_key.clear()
+    keys_x.clear()
+    keys_y.clear()
+    votes.clear()
+    by_key.clear()
+    self.span_gram_votes(prev, inst, head, end_old, end_new, scale, exact)
+    let k = span_most_votes(votes)
+    if k >= 0 && (win < 0 || votes[k] > best || (best == second && votes[k] >= best)) {
+      win_x = keys_x[k]
+      win_y = keys_y[k]
+    } else if win < 0 {
+      return None
+    }
+  }
   // (the pairs moved so: of as many units in both, those voting; else each unit of this frame paired with the one of
   // the kept frame alike where it was once moved back so, the longest run in the order of both frames)
   let run_old = list_scratch.run_old
@@ -1204,6 +1224,124 @@ fn Damage::span_pairs(
     run_new.reverse()
   }
   Some((win_x, win_y))
+}
+
+/// The move with the most votes (the first of those tied), -1 where none.
+fn span_most_votes(votes : Array[Int]) -> Int {
+  if votes.is_empty() {
+    return -1
+  }
+  let mut win = 0
+  for c in 1..<votes.length() {
+    if votes[c] > votes[win] {
+      win = c
+    }
+  }
+  win
+}
+
+/// How far, in whole pixels at `scale`, place `ob` of `a` is from place `oa` along the number `at` of each; out of
+/// reach (32768) where not finite or as far.
+fn span_gap_px(a : FixedArray[Float], oa : Int, ob : Int, at : Int, scale : Double) -> Int {
+  let d = ((a[ob + at].to_double() - a[oa + at].to_double()) * scale).round()
+  if d == d && d.abs() < 32768.0 { d.to_int() } else { 32768 }
+}
+
+/// Units `k` to `k + 2` of `a` (their hashes `hashes` from `head`) as three in a row: what each is and how far, to
+/// the pixel at `scale`, each is placed from the one before (the same however far all three moved), said true; false
+/// where a gap is out of reach (every key may be one).
+fn span_gram_key(a : FixedArray[Float], hashes : Array[Int64], k : Int, head : Int, scale : Double) -> (Int, Bool) {
+  let o0 = k * inst_size
+  let o1 = o0 + inst_size
+  let o2 = o1 + inst_size
+  let x01 = span_gap_px(a, o0, o1, 0, scale)
+  let y01 = span_gap_px(a, o0, o1, 1, scale)
+  let x12 = span_gap_px(a, o1, o2, 0, scale)
+  let y12 = span_gap_px(a, o1, o2, 1, scale)
+  if x01 == 32768 || y01 == 32768 || x12 == 32768 || y12 == 32768 {
+    return (0, false)
+  }
+  let at = k - head
+  let mut h = fnv_offset_val
+  h = (h ^ hashes[at]) * fnv_prime_val
+  h = (h ^ hashes[at + 1]) * fnv_prime_val
+  h = (h ^ hashes[at + 2]) * fnv_prime_val
+  h = (h ^ x01.to_int64()) * fnv_prime_val
+  h = (h ^ y01.to_int64()) * fnv_prime_val
+  h = (h ^ x12.to_int64()) * fnv_prime_val
+  h = (h ^ y12.to_int64()) * fnv_prime_val
+  (span_hash_mix(h), true)
+}
+
+/// The kept frame's units `[head, end_old)` of `prev` three in a row (each able to pair, span_can_pair), by what they
+/// are and how each is placed from the one before, those alike in more than one place left out: this frame's three in
+/// a row that are one of them, alike all three and all three moved alike, voting by how far the first moved. Each
+/// glyph of a page of text is drawn in many places; three in a row, each placed so, seldom are. The units' hashes
+/// (list_scratch's `prev_hash` and `new_hash`) already put.
+fn Damage::span_gram_votes(
+  self : Damage,
+  prev : FixedArray[Float],
+  inst : FixedArray[Float],
+  head : Int,
+  end_old : Int,
+  end_new : Int,
+  scale : Double,
+  exact : Bool,
+) -> Unit {
+  let dirty_tids = self.dirty_tids
+  let has_dirty_tids = !dirty_tids.is_empty()
+  let by_key = list_scratch.by_id
+  let prev_hash = list_scratch.prev_hash
+  let new_hash = list_scratch.new_hash
+  let mut run = 0
+  for i in head..<end_old {
+    if !span_can_pair(prev, i, exact, dirty_tids, has_dirty_tids) {
+      run = 0
+      continue
+    }
+    run += 1
+    if run < 3 {
+      continue
+    }
+    let (key, ok) = span_gram_key(prev, prev_hash, i - 2, head, scale)
+    if !ok {
+      continue
+    }
+    if by_key.contains(key) {
+      by_key.set(key, -1)
+    } else {
+      by_key.set(key, i - 2)
+    }
+  }
+  run = 0
+  for j in head..<end_new {
+    if !span_can_pair(inst, j, exact, dirty_tids, has_dirty_tids) {
+      run = 0
+      continue
+    }
+    run += 1
+    if run < 3 {
+      continue
+    }
+    let j0 = j - 2
+    let (key, ok) = span_gram_key(inst, new_hash, j0, head, scale)
+    if !ok {
+      continue
+    }
+    match by_key.get(key) {
+      Some(i0) =>
+      if i0 >= 0 &&
+      prev_hash[i0 - head] == new_hash[j0 - head] &&
+      prev_hash[i0 + 1 - head] == new_hash[j0 + 1 - head] &&
+      prev_hash[i0 + 2 - head] == new_hash[j0 + 2 - head] {
+        let d = self.span_delta(prev, i0, inst, j0, scale, exact)
+        if d != (0, 0) && self.span_delta(prev, i0 + 1, inst, j0 + 1, scale, exact) == d && self.span_delta(prev, i0 + 2, inst, j0 + 2, scale, exact) == d {
+          self.span_vote(prev, i0, inst, j0, scale, exact)
+        }
+      }
+      None => ()
+    }
+  }
 }
 
 /// How far unit `kb` of `inst` moved from unit `ka` of the kept frame `prev`, in whole pixels of the window at `scale`:
