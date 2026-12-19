@@ -3740,6 +3740,17 @@ jobs:
           PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
         run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 174 ))" 2 pion-cas-v6-linux-web-
 
+      - name: Dump remaining CI logs on failure or cancel
+        if: failure() || cancelled()
+        run: |
+          shopt -s nullglob
+          for f in "${{ runner.temp }}"/ci-logs/*.log; do
+            if [ -s "$f" ]; then
+              echo "=== tail -n 80 $(basename "$f") ==="
+              tail -n 80 "$f" || true
+            fi
+          done
+
       - name: Timing report
         if: always()
         run: |
