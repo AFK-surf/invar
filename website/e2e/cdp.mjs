@@ -77,6 +77,8 @@ export async function openBrowser({ dist, name, chromeArgs = [], timeoutMs = 600
   };
   const progress = { phase: 'launch', backendInfo: null, navToFirstFrameMs: null };
   const fail = (msg) => { console.error(`FAIL: ${msg} [${name}] ${JSON.stringify(progress)}`); cleanup(); process.exit(1); };
+  child.on('exit', (code, signal) => { if (!closed) fail(`browser exited early (code=${code}, signal=${signal})\n${stderr.slice(-800)}`); });
+  child.on('error', (err) => { if (!closed) fail(`browser spawn error: ${err.message}`); });
   timer = setTimeout(() => fail(`timed out\n${stderr.slice(-800)}`), timeoutMs);
   process.on('uncaughtException', (e) => fail(e && e.stack ? e.stack : String(e)));
   process.on('unhandledRejection', (e) => fail(e && e.stack ? e.stack : String(e)));
@@ -101,6 +103,7 @@ export async function openBrowser({ dist, name, chromeArgs = [], timeoutMs = 600
   }
   ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+  ws.onclose = () => { if (!closed) fail(`DevTools socket closed unexpectedly\n${stderr.slice(-800)}`); };
   let seq = 0;
   const pending = new Map();
   const waiters = new Map();
