@@ -1301,6 +1301,43 @@ pub fn TextureWarp::set(self : TextureWarp, source : TextureSource, frame : Warp
   true
 }
 
+/// Whether `id` is one of the layers this warp writes: its output, either blur target, or a downsample step.
+fn TextureWarp::owns_layer(self : TextureWarp, id : Int) -> Bool {
+  if id <= 0 {
+    return false
+  }
+  if self.out.layer_id() == id {
+    return true
+  }
+  match self.blur_a {
+    Some(b) => if b.layer_id() == id { return true }
+    Option::None => ()
+  }
+  match self.blur_b {
+    Some(b) => if b.layer_id() == id { return true }
+    Option::None => ()
+  }
+  for d in self.down_chain {
+    if d.layer_id() == id {
+      return true
+    }
+  }
+  false
+}
+
+/// The warps that write layer `id` (`0`: any) draw again on their next `set`, the sample stage too.
+fn texture_warp_on_layer_lost(id : Int, wids : Array[Int]) -> Unit {
+  texture_warp_live.each(fn(_tid, tw) {
+    if !tw.released && (id == 0 || tw.owns_layer(id)) {
+      tw.last_epoch = -1
+      tw.sample_epoch = -1
+      if !wids.contains(tw.wid) {
+        wids.push(tw.wid)
+      }
+    }
+  })
+}
+
 /// Binds this warp's lifetime to `v`: releases automatically on unmount and automatically redraws
 /// the last `(source, frame)` after a GPU surface reset (`outside_gpu_reset`).
 /// When the last source is a `ShaderTarget`, after a reset redraw it follows the source's revision
@@ -1316,8 +1353,9 @@ pub fn TextureWarp::bind(self : TextureWarp, v : view::View) -> TextureWarp {
     return self
   }
   v.reacts(
-    fn() { gpu_surface_epoch() },
-    fn(ep) {
+    fn() { (gpu_surface_epoch(), layer_lost_epoch_sig.get()) },
+    fn(pair) {
+      let ep = pair.0
       if !self.is_live() || !self.has_last {
         self.clear_reset_follow()
         return

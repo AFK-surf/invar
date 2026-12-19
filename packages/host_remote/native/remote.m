@@ -983,6 +983,7 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
     }
     if (any_unblocked) recompute_delayed_reset();
   }
+  NSMutableOrderedSet<NSNumber *> *lost_layers = nil;
   for (uint32_t i = 0; i < count; ++i) {
     const uint8_t *p = bytes + IV_REPORT_HEADER_BYTES + IV_REPORT_RECORD_BYTES * (size_t)i;
     iv_op_fail_reason reason = (iv_op_fail_reason)rd32_le(p + 0);
@@ -1053,6 +1054,8 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
           b->owed_reset = YES;
           b->settle_at_ms = b->until_ms + layer_refusal_grace_ms();
           request_reset(b->settle_at_ms);
+          if (!lost_layers) lost_layers = [NSMutableOrderedSet new];
+          [lost_layers addObject:@(target_layer)];
         }
       } else if (!fail_seq || fail_seq > layer_event_seq) {
         need_reset_event = YES;
@@ -1136,6 +1139,13 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
       if (reason == IV_OP_FAIL_G3D_OBJECT_INTERNAL && (!fail_seq || fail_seq > g3d_reset_seq)) {
         need_reset_event = YES;
       }
+    }
+  }
+  // After every record: a listener may write at once. By now each layer this report blocks is blocked, and
+  // what the listener queues is not read as a newer write that covers one of this report's failures.
+  if (lost_layers && shader_enabled()) {
+    for (NSNumber *lnum in lost_layers) {
+      ivr_outside(27, (int)lnum.unsignedIntValue, 0);
     }
   }
   if (need_reset_event && !tail_sent) {

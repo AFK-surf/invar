@@ -3891,6 +3891,9 @@ let words_over_closing_pairs : Array[(String, String, String)] = []
 // invar-process-global: process-wide performance/telemetry/journal state
 let gpu_surface_epoch_sig : signals::Signal[Int] = signals::signal(0)
 
+// invar-process-global: process-wide performance/telemetry/journal state
+let layer_lost_epoch_sig : signals::Signal[Int] = signals::signal(0)
+
 // origin: hostcall.pion: outside-event kind (22) posted on GPU context/surface reset (e.g. WebGL contextRestored)
 let outside_gpu_reset : Int = 22
 

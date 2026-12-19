@@ -84,10 +84,13 @@ void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
 // LAYER_RENDER, MESH_DRAW with IV_MESH_FLAG_CLEAR — or LAYER_DROP to the same
 // target) are ignored. Uncovered hard layer-write failures (SHADER_RUN,
 // LAYER_RENDER, MESH_DRAW) block only that target layer for an exponential
-// per-layer cooldown (2 s -> 64 s) and schedule a delayed reset not before
+// per-layer cooldown (2 s -> 64 s), emit outside_layer_lost(layer_id) so ui
+// effect/perspective layers and TextureWarp handles take their flat fallback on
+// the next frame, and schedule a delayed reset not before
 // unblock + a short ~50 ms grace (so per-frame writers that rewrite right after
 // unblock settle without an extra reset, while one-shot writers are woken once
-// their redraw can succeed). Persistent failures (LIMIT/BUDGET) unblock early
+// their redraw can succeed). Sliding page layers (NavTransition::layered) are
+// not covered. Persistent failures (LIMIT/BUDGET) unblock early
 // when any LAYER_DROP is acknowledged without resetting cooldown, promoting any
 // owed delayed reset to immediate (only drops for another layer queued after
 // block start); transient failures (PENDING/INTERNAL/CONTENT) wait out

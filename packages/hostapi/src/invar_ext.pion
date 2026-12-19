@@ -624,6 +624,11 @@ pub let outside_midi : Int = 25
 /// (`id` = request id, `state` = byte count ready or `-1` on failure/cancellation).
 pub let outside_layer_read : Int = 26
 
+/// A layer write the host had accepted failed later (remote hosts: the device refused a queued write).
+/// `id` is the layer id (`0`: any layer), `state` is `0`. `ui` asks again for what it cached on that layer,
+/// so its flat fallbacks run on the next paint. Apps are not told: they get the later `outside_gpu_reset`.
+pub let outside_layer_lost : Int = 27
+
 /// Installs the active microphone amplitude & frequency-band hooks alongside `HostExt`.
 pub fn set_mic_hooks(
   start : (Int) -> Bool,
