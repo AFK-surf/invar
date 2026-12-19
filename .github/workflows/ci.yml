@@ -3252,7 +3252,7 @@ jobs:
               args+=(--reuse-archive)
             fi
           fi
-          bash scripts/check-linux-host.sh "${args[@]}"
+          INVAR_GLES_LP_NUM_THREADS=0 bash scripts/check-linux-host.sh "${args[@]}"
           if [ -n "${CCACHE_DIR:-}" ]; then bash scripts/ci-ccache-stats.sh linux-host-build; fi
 
       - name: Full Linux coverage (linux-host and gles_render_test ran)

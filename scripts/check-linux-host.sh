@@ -214,7 +214,9 @@ fi
     echo "  BUILT  (not run: --build-only) $OUT_DIR/gles_render_test (--part=1..$GLES_SHARDS/$GLES_SHARDS)"
     exit 0
   fi
-  GLES_RUN=(env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS="${LP_NUM_THREADS:-1}"
+  # CI rasterizes inline within each shard to avoid waking a worker for every small draw.
+  GLES_RUN=(env LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+    LP_NUM_THREADS="${INVAR_GLES_LP_NUM_THREADS:-${LP_NUM_THREADS:-1}}"
     "$OUT_DIR/gles_render_test")
   # (a count of parts the program cannot make refused before any is started)
   if ! "$OUT_DIR/gles_render_test" --list-parts="$GLES_SHARDS" > /dev/null; then
