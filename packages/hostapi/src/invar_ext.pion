@@ -2601,6 +2601,7 @@ pub fn set_window_close(f : () -> Bool) -> Unit {
 
 /// Registers a callback invoked when the OS or host initiates application quit (e.g. macOS Cmd+Q /
 /// app menu Quit / Dock Quit, Linux/Windows tray Quit or last-window quit).
+/// On all three desktops, `relaunch()` and accepted update handoffs exit directly without invoking this callback.
 /// Returning `true` allows immediate termination; returning `false` defers termination so the
 /// application can run asynchronous cleanup and then call `hostapi::exit(0)`.
 /// A bounded host fallback timer (30s) ensures termination if `exit(0)` is never called.

@@ -187,6 +187,7 @@ static int32_t cb_sync_exit(void) {
 static void reset_mac_quit_state(void) {
   mac_cancel_quit_fallback_timer();
   mac_quitting = NO;
+  update_reopens = NO;
   mac_quit_deferred = NO;
   mac_quit_replied = NO;
   mac_in_before_quit = NO;
@@ -256,6 +257,18 @@ static void test_direct_delegate_semantics(void) {
   CHECK([del applicationShouldTerminate:NSApp] == NSTerminateLater);
   pump_main_until(1.0, ^BOOL { return g_reply_count >= 1; });
   CHECK(g_reply_count == 1 && g_reply_last == YES);
+  g_direct_tests_ran++;
+
+  // 6. An update accepted while AppKit is waiting completes the pending reply.
+  reset_mac_quit_state();
+  mb_host_set_before_quit(cb_defer_only);
+  CHECK([del applicationShouldTerminate:NSApp] == NSTerminateLater);
+  update_quit_after_handoff();
+  CHECK(mac_quitting && update_reopens && !mac_quit_deferred);
+  CHECK(mac_quit_fallback_timer == nil);
+  CHECK(g_reply_count == 1 && g_reply_last);
+  CHECK([del applicationShouldTerminate:NSApp] == NSTerminateNow);
+  CHECK(g_bq_calls == 1);
   g_direct_tests_ran++;
 
   g_intercept_reply = NO;
@@ -499,7 +512,7 @@ int main(int argc, char **argv) {
     test_direct_delegate_semantics();
     test_real_appkit_probes();
   }
-  CHECK(g_direct_tests_ran == 5);
+  CHECK(g_direct_tests_ran == 6);
   CHECK(g_probe_tests_ran == 5);
   if (g_failed) {
     fprintf(stderr, "mac_before_quit_test: FAILED\n");

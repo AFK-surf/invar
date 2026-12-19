@@ -91,7 +91,8 @@ static BOOL test_updater_spawn_accept(NSString *exe, NSArray<NSString *> *args, 
       dispatch_semaphore_signal(updater_reopen_sem);     \
   } while (0)
 #define MB_MAC_UPDATER_ACCEPT_TIMEOUT_MS 600.0
-#define MB_MAC_TERMINATE() (updater_terminate_calls++)
+static void test_terminate(void);
+#define MB_MAC_TERMINATE() test_terminate()
 // (hostapi::relaunch's shell and its quit after it: counted, nothing started, nothing quit)
 static int relaunch_spawns, relaunch_quits;
 static char relaunch_spawned_sh[64];
@@ -305,6 +306,26 @@ static int failed;
     }                                                                 \
   } while (0)
 
+static int before_quit_calls;
+static int32_t defer_quit(void) {
+  before_quit_calls++;
+  return 0;
+}
+
+static void reset_termination(void) {
+  updater_terminate_calls = before_quit_calls = 0;
+  mac_quitting = mac_terminated = update_reopens = NO;
+  mac_quit_deferred = mac_quit_replied = NO;
+  mb_host_set_before_quit(defer_quit);
+}
+
+static void test_terminate(void) {
+  updater_terminate_calls++;
+  CHECK(mac_quitting && update_reopens);
+  CHECK([[MBAppDelegate new] applicationShouldTerminate:NSApp] == NSTerminateNow);
+  CHECK(before_quit_calls == 0);
+}
+
 int main(void) {
   @autoreleasepool {
     watch_sleep();
@@ -326,7 +347,7 @@ int main(void) {
     fake_updater_helper = srcHelper;
     fake_updater_home = [NSURL fileURLWithPath:[tmpRoot stringByAppendingPathComponent:@"Target.app"]];
     updater_spawn_calls = [NSMutableArray array];
-    updater_terminate_calls = 0;
+    reset_termination();
     updater_spawn_should_fail = NO;
     updater_accept_should_reject = NO;
     system_powering_off = NO;
@@ -366,7 +387,7 @@ int main(void) {
 
     // Interrupted `swapping`: spawns `recover --caller-pid --reopen 1 --accept-file`; exits cleanly when handoff accepted.
     [updater_spawn_calls removeAllObjects];
-    updater_terminate_calls = 0;
+    reset_termination();
     updater_accept_should_reject = NO;
     CHECK([@"{\"phase\":\"swapping\",\"currentBuild\":1200,\"trialBuild\":1201,\"trialPid\":0}"
         writeToFile:journalPath
@@ -383,16 +404,16 @@ int main(void) {
 
     // When recover cleans in-place (does not signal handoff), startup continues without terminating.
     [updater_spawn_calls removeAllObjects];
-    updater_terminate_calls = 0;
+    reset_termination();
     updater_accept_should_reject = YES;
     CHECK(!update_startup_check());
     CHECK(updater_spawn_calls.count == 1);
-    CHECK(updater_terminate_calls == 0);
+    CHECK(updater_terminate_calls == 0 && !mac_quitting);
     updater_accept_should_reject = NO;
 
     // 2. Quit-time update writes `pending-apply.json` without touching target; next startup hands off to `apply-mac --reopen 1`.
     [updater_spawn_calls removeAllObjects];
-    updater_terminate_calls = 0;
+    reset_termination();
     CHECK([@"{\"phase\":\"committed\",\"currentBuild\":1200,\"trialBuild\":0,\"trialPid\":0}"
         writeToFile:journalPath
          atomically:YES
@@ -411,6 +432,7 @@ int main(void) {
     CHECK([fm fileExistsAtPath:update_pending_apply_path()]);
     // Next launch consumes `pending-apply.json` and hands off to `apply-mac --reopen 1 --accept-file`.
     update_applying_now = NO;
+    reset_termination();
     CHECK(update_startup_check());
     CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
     CHECK(updater_spawn_calls.count == 1);
@@ -510,7 +532,7 @@ int main(void) {
 
     // 6. mb_host_update_apply preflight rejection keeps app open; acceptance terminates app & suppresses quit-apply.
     [updater_spawn_calls removeAllObjects];
-    updater_terminate_calls = 0;
+    reset_termination();
     updater_accept_should_reject = YES;
     update_applying_now = NO;
     update_reopens = NO;
@@ -528,7 +550,7 @@ int main(void) {
       CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
     }
     CHECK(updater_spawn_calls.count == 1);
-    CHECK(updater_terminate_calls == 0);
+    CHECK(updater_terminate_calls == 0 && !mac_quitting);
     CHECK(!update_applying_now && [update_phase isEqualToString:@"failed"]);
     // (the apply failed: hostapi::relaunch runs the app again itself, its shell started and this one quitting)
     CHECK(!update_reopens);
@@ -548,7 +570,7 @@ int main(void) {
 
     // Now helper accepts preflight -> app terminates and subsequent quit does NOT write pending-apply.json.
     [updater_spawn_calls removeAllObjects];
-    updater_terminate_calls = 0;
+    reset_termination();
     updater_accept_should_reject = NO;
     update_applying_now = NO;
     update_phase = @"ready";
@@ -571,6 +593,9 @@ int main(void) {
                                                                 object:nil]];
     CHECK(![fm fileExistsAtPath:update_pending_apply_path()]);
 
+    update_quit_after_handoff();
+    CHECK(updater_terminate_calls == 1);  // Already terminated.
+
     // 7. OS minimum version check & release filename build parser.
     CHECK(update_os_satisfies(@"12.0"));
     CHECK(!update_os_satisfies(@"99.0"));
@@ -592,7 +617,7 @@ int main(void) {
 
     // 9. Another installation (different `targetPath`) MUST NOT consume `pending-apply.json` or GC its staged dir.
     [updater_spawn_calls removeAllObjects];
-    updater_terminate_calls = 0;
+    reset_termination();
     CHECK([@"{\"phase\":\"committed\",\"currentBuild\":1200,\"trialBuild\":0,\"trialPid\":0}"
         writeToFile:journalPath
          atomically:YES
@@ -621,7 +646,7 @@ int main(void) {
     fake_updater_helper_configured = NO;
     fake_updater_helper = @"";
     [updater_spawn_calls removeAllObjects];
-    updater_terminate_calls = 0;
+    reset_termination();
     updater_reopen_calls = 0;
     updater_reopen_app_path = nil;
     NSString *targetMarker = [targetPath stringByAppendingPathComponent:@"version.txt"];
@@ -676,7 +701,7 @@ int main(void) {
     fake_updater_helper_configured = YES;
     fake_updater_helper = [tmpRoot stringByAppendingPathComponent:@"missing-helper"];
     [updater_spawn_calls removeAllObjects];
-    updater_terminate_calls = 0;
+    reset_termination();
     updater_reopen_calls = 0;
     NSString *missStageDir = [stageRoot stringByAppendingPathComponent:@"stage-missing-helper"];
     NSString *missApp = [missStageDir stringByAppendingPathComponent:@"Miss.app"];

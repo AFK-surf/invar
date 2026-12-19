@@ -135,6 +135,12 @@ static void test_before_quit(void) {
   assert_eq_int(st.deferred, 0, "bq cancel clears deferred");
   assert_eq_int(bq_cancel_calls, 1, "bq cancel invokes timer cancel");
 
+  MbWinQuitHooks clean = {.terminate_process = h_term_fake};
+  last_term_code = 999u;
+  assert_eq_int(mb_win_quit_run(&quitting, 0, &clean), 1, "handoff runs clean quit");
+  assert_eq_int((int)last_term_code, 0, "handoff exits successfully");
+  assert_eq_int(bq_cb_calls, 1, "handoff does not re-enter callback");
+
   // 5. Callback synchronously starting quit -> returns 1 without arming timer.
   quitting = 0;
   bq_cb_calls = 0;
