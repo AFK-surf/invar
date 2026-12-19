@@ -1,0 +1,74 @@
+import "paint"
+import "signals"
+import "view"
+
+fn muted_glyph(node : view::View, x : Double, gray : Int) -> Unit {
+  let shape = paint::Shape::{
+    outlines: [([2.0, 2.0, 18.0, 2.0, 18.0, 18.0, 2.0, 18.0], true)],
+    fill: rgba(gray, gray, gray, 255),
+    fill_gradient: Option::None,
+    stroke: 0L,
+    width: 0.0,
+    even_odd: false,
+  }
+  node.over(true, edges=(Some(x), Some(12.0), None, None)).size(20.0, 20.0).shapes([shape])
+}
+
+fn icon_faults(faults : Array[String], least : String) -> Int {
+  let mut n = 0
+  for f in faults {
+    if f.starts_with("icon ") && f.contains("under " + least) { n = n + 1 }
+  }
+  n
+}
+
+test "contrast_muted_icon: a faint icon fails 3:1 until it is muted, and again once unmuted" {
+  let muted = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.ground(rgba(255, 255, 255, 255))
+    root.box(fn(tab : view::View) {
+      tab.size(240.0, 60.0).muted_icon(view::Live::By(fn() { muted.get() }))
+      tab.box(fn(ic) { muted_glyph(ic, 16.0, 210) })
+    })
+  }, w=240.0, h=60.0)
+  let faults = t.contrast_faults()
+  debug_assert(faults.length() == 1 && icon_faults(faults, "3") == 1, "unmuted ~1.5:1 icon: " + faults.join(" | "))
+  muted.set(true)
+  t.frame()
+  let faults = t.contrast_faults()
+  debug_assert(faults.is_empty(), "muted ~1.5:1 icon passes: " + faults.join(" | "))
+  muted.set(false)
+  t.frame()
+  let faults = t.contrast_faults()
+  debug_assert(faults.length() == 1 && icon_faults(faults, "3") == 1, "unmuted again: " + faults.join(" | "))
+  t.dispose()
+}
+
+test "contrast_muted_icon: words in it, a sibling and a too faint icon still fail" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.ground(rgba(255, 255, 255, 255))
+    root.box(fn(tab : view::View) {
+      tab.over(true, edges=(Some(0.0), Some(0.0), None, None)).size(240.0, 60.0).muted_icon(true)
+      tab.box(fn(ic) { muted_glyph(ic, 16.0, 210) })
+      tab.box(fn(ic) { muted_glyph(ic, 60.0, 243) })
+      tab.box(fn(label) {
+        label.over(true, edges=(Some(100.0), Some(16.0), None, None)).words("Muted", ink=rgba(184, 184, 184, 255))
+      })
+    })
+    root.box(fn(other : view::View) {
+      other.over(true, edges=(Some(0.0), Some(60.0), None, None)).size(240.0, 60.0)
+      other.box(fn(ic) { muted_glyph(ic, 16.0, 210) })
+    })
+  }, w=240.0, h=120.0)
+  let faults = t.contrast_faults()
+  let said = faults.join(" | ")
+  let mut words = 0
+  for f in faults {
+    if f.starts_with("words ") { words = words + 1 }
+  }
+  debug_assert(words == 1, "words in a muted subtree keep their least: " + said)
+  debug_assert(icon_faults(faults, "3") == 1 && said.contains("#d2d2d2 on #ffffff"), "unmuted sibling fails 3:1: " + said)
+  debug_assert(icon_faults(faults, "1.25") == 1 && said.contains("#f3f3f3 on #ffffff"), "~1.1:1 muted icon fails 1.25:1: " + said)
+  debug_assert(faults.length() == 3, said)
+  t.dispose()
+}
