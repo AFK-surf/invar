@@ -14,7 +14,7 @@ permissions:
 
 env:
   CAS_LOCKS: packages/host_remote/tests/guest/pion.lock,packages/host_web/pion.lock,packages/lg_web/pion.lock,pion.lock,scripts/web_fail_stop_probe/pion.lock,website/app/pion.lock
-  PION_SHA: f22535ea25550228638f6a09adbc52b3c838c64c
+  PION_SHA: 886d55cd38f80cfc57fe3fa835f6d2a6c0b2ac37
   GIT_HTTP_LOW_SPEED_LIMIT: "1000"
   GIT_HTTP_LOW_SPEED_TIME: "15"
 
