@@ -147,8 +147,8 @@ static uint32_t g3d_runtime_caps;
 static NSMutableArray<IVQueuedOp *> *unacked_ops;
 static NSMutableSet<NSNumber *> *owed_surfaces;
 static BOOL owed_timer_armed;
-static uint64_t owed_timer_gen, owed_last_acked_seq, owed_timer_fires;
-static uint32_t owed_idle_fires;
+static uint64_t owed_timer_gen, owed_last_acked_seq, owed_timer_fires, owed_timer_stale_fires;
+static uint32_t owed_idle_fires, owed_timer_inflight, owed_timer_last_delay_ms;
 static double reset_cooldown_ms, reset_cooldown_until_ms, reset_last_sent_ms;
 static double reset_delayed_at_ms, reset_timer_target_ms;
 static BOOL reset_pending_tail;
@@ -609,15 +609,25 @@ static BOOL queue_op(const iv_op *op, NSData *source) {
 }
 
 uint64_t iv_remote_owed_timer_fires_for_test(void) { return owed_timer_fires; }
+uint64_t iv_remote_owed_timer_stale_fires_for_test(void) { return owed_timer_stale_fires; }
+uint32_t iv_remote_owed_timer_delay_ms_for_test(void) { return owed_timer_last_delay_ms; }
+uint32_t iv_remote_owed_timer_inflight_for_test(void) { return owed_timer_inflight; }
 
 static void arm_owed_timer(void) {
   if (owed_timer_armed || !owed_surfaces.count) return;
   owed_timer_armed = YES;
+  ++owed_timer_inflight;
   uint64_t gen = owed_timer_gen;
   uint32_t shift = owed_idle_fires < 6 ? owed_idle_fires : 6;
-  int64_t delay_ns = (int64_t)(100ULL << shift) * NSEC_PER_MSEC;
+  uint32_t delay_ms = 100U << shift;
+  owed_timer_last_delay_ms = delay_ms;
+  int64_t delay_ns = (int64_t)delay_ms * NSEC_PER_MSEC;
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay_ns), dispatch_get_main_queue(), ^{
-    if (gen != owed_timer_gen) return;
+    if (owed_timer_inflight > 0) --owed_timer_inflight;
+    if (gen != owed_timer_gen) {
+      ++owed_timer_stale_fires;
+      return;
+    }
     owed_timer_armed = NO;
     if (!owed_surfaces.count) return;
     ++owed_timer_fires;

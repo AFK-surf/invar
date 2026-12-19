@@ -282,6 +282,7 @@ pub extern "C" fn guest_status(which : Int) -> Int {
     34 => if hostapi::shader_supported() { 1 } else { 0 }
     35 => if hostapi::layer_render_supported() { 1 } else { 0 }
     36 => if ui::effect_layer_supported() { 1 } else { 0 }
+    37 => if ui::image_any_ready("mem:lr_only") { 1 } else { 0 }
     _ => 0
   }
 }

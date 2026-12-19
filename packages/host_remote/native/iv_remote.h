@@ -97,8 +97,11 @@ void iv_remote_retire(const iv_gpu_lease *lease, int outcome);
 // commands, layer-only sources). Reading a never-written layer is an
 // application error and may trigger throttled resets.
 void iv_remote_ops_report(const uint8_t *bytes, size_t length);
-// Main-thread test probe for fallback wakes independent of other UI activity.
+// Main-thread test probes for fallback wakes independent of other UI activity.
 uint64_t iv_remote_owed_timer_fires_for_test(void);
+uint64_t iv_remote_owed_timer_stale_fires_for_test(void);
+uint32_t iv_remote_owed_timer_delay_ms_for_test(void);
+uint32_t iv_remote_owed_timer_inflight_for_test(void);
 #pragma GCC visibility pop
 
 #ifdef __cplusplus

@@ -2,6 +2,8 @@
 #import <objc/runtime.h>
 #include <assert.h>
 #include <mach/mach.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include "../native/iv_remote.h"
 
 extern void guest_start(const void *, int);
@@ -45,6 +47,40 @@ static int enqueue(void *ctx, const iv_gpu_lease *l, const uint8_t *bytes, size_
 static void wake(void *ctx) { ++wakes; }
 static int hit(void *ctx, int wid, double x, double y) { return x < 170; }
 static double now(void) { return NSProcessInfo.processInfo.systemUptime * 1000; }
+
+static double test_jitter_ms(void) {
+  static int init = 0;
+  static double ms = 0.0;
+  if (!init) {
+    init = 1;
+    const char *env = getenv("IV_TEST_JITTER_MS");
+    if (env && env[0]) {
+      double v = strtod(env, NULL);
+      if (v > 0.0) ms = v;
+    }
+  }
+  return ms;
+}
+
+static void pump_runloop(double seconds) {
+  [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds + test_jitter_ms() / 1000.0]];
+}
+
+static void drain_owed_timers(const char *label) {
+  double t0 = now();
+  while (iv_remote_owed_timer_inflight_for_test() > 0 && now() - t0 < 5000.0) {
+    pump_runloop(0.01);
+  }
+  uint32_t inflight = iv_remote_owed_timer_inflight_for_test();
+  if (inflight != 0) {
+    fprintf(stderr, "%s: owed timers failed to drain after %.1f ms (inflight=%u fires=%llu stale=%llu delay_ms=%u)\n",
+            label, now() - t0, inflight,
+            (unsigned long long)iv_remote_owed_timer_fires_for_test(),
+            (unsigned long long)iv_remote_owed_timer_stale_fires_for_test(),
+            iv_remote_owed_timer_delay_ms_for_test());
+    assert(0);
+  }
+}
 
 static void stop(void) {
   [requests.fileHandleForWriting closeFile];
@@ -98,25 +134,43 @@ static void draw_abi(uint32_t abi, uint32_t caps) {
 // Main-queue test probe. Cursor blinks and other UI wakes can also produce packets.
 static void check_fallback_wake(const char *label) {
   draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
-  uint64_t fires = iv_remote_owed_timer_fires_for_test();
+  uint32_t armed_delay = iv_remote_owed_timer_delay_ms_for_test();
+  if (armed_delay != 100) {
+    fprintf(stderr, "%s: expected initial owed delay 100ms, got %u ms (fires=%llu stale=%llu)\n",
+            label, armed_delay,
+            (unsigned long long)iv_remote_owed_timer_fires_for_test(),
+            (unsigned long long)iv_remote_owed_timer_stale_fires_for_test());
+    assert(armed_delay == 100);
+  }
+  uint64_t fires0 = iv_remote_owed_timer_fires_for_test();
+  uint64_t stale0 = iv_remote_owed_timer_stale_fires_for_test();
   double start = now(), wake_ms = -1.0;
   packet = nil;  // Drop the report without consumer IPC.
   iv_remote_retire(&lease, IV_RELEASED);
-  while (now() - start < 1000.0) {
-    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+  while (now() - start < 5000.0) {
+    pump_runloop(0.01);
     if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
     if (!pop_packet()) continue;
     decode_current(IV_WIRE_V2, IV_CAP_SHADER);
     packet = nil;
     iv_remote_retire(&lease, IV_RELEASED);
-    if (iv_remote_owed_timer_fires_for_test() > fires) {
+    if (iv_remote_owed_timer_fires_for_test() > fires0) {
       wake_ms = now() - start;
       break;
     }
   }
-  printf("%s: %.1f ms\n", label, wake_ms);
-  assert(iv_remote_owed_timer_fires_for_test() > fires);
-  assert(wake_ms >= 80.0 && wake_ms <= 1000.0);
+  uint64_t fires_delta = iv_remote_owed_timer_fires_for_test() - fires0;
+  uint64_t stale_delta = iv_remote_owed_timer_stale_fires_for_test() - stale0;
+  double elapsed_ms = now() - start;
+  printf("%s: %.1f ms (fires=%llu stale=%llu delay_ms=%u)\n",
+         label, wake_ms, (unsigned long long)fires_delta, (unsigned long long)stale_delta,
+         iv_remote_owed_timer_delay_ms_for_test());
+  if (fires_delta < 1 || wake_ms < 80.0) {
+    fprintf(stderr, "%s failed after %.1f ms: wake_ms=%.1f fires=%llu stale=%llu delay_ms=%u inflight=%u\n",
+            label, elapsed_ms, wake_ms, (unsigned long long)fires_delta, (unsigned long long)stale_delta,
+            iv_remote_owed_timer_delay_ms_for_test(), iv_remote_owed_timer_inflight_for_test());
+    assert(fires_delta >= 1 && wake_ms >= 80.0);
+  }
 }
 
 static void draw(void) { draw_abi(IV_WIRE_V1, 0); }
@@ -389,15 +443,23 @@ int main(int argc, char **argv) {
     render(0);
     iv_remote_retire(&lease, IV_HIDDEN);
     assert(!iv_remote_take(1));
-    for (int i = 0; i < 100; ++i) {
-      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
-      iv_remote_request(1);
-      draw();
-      if (updated(1, IV_BGRA8_PREMUL)) break;
-      render(0);
-      iv_remote_retire(&lease, IV_HIDDEN);
+    {
+      double t_img = now();
+      int iters = 0;
+      while (now() - t_img < 5000.0) {
+        pump_runloop(0.005);
+        ++iters;
+        iv_remote_request(1);
+        draw();
+        if (updated(1, IV_BGRA8_PREMUL)) break;
+        render(0);
+        iv_remote_retire(&lease, IV_HIDDEN);
+      }
+      if (!updated(1, IV_BGRA8_PREMUL)) {
+        fprintf(stderr, "v1 red.png decode timed out after %.1f ms (%d iters)\n", now() - t_img, iters);
+        assert(updated(1, IV_BGRA8_PREMUL));
+      }
     }
-    assert(updated(1, IV_BGRA8_PREMUL));
     NSData *photo = render(1);
     iv_remote_retire(&lease, IV_RELEASED);
     guest_change(1);
@@ -633,9 +695,16 @@ int main(int argc, char **argv) {
 
     // 5) (L) / A1: Image ID as shader input returns false; freeing image immediately does not stall frames.
     guest_change(15);
-    for (int i = 0; i < 100 && !guest_status(16); ++i)
-      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
-    assert(guest_status(16) == 1);
+    {
+      double t_img = now();
+      while (!guest_status(16) && now() - t_img < 5000.0)
+        pump_runloop(0.005);
+      if (guest_status(16) != 1) {
+        fprintf(stderr, "A1 shader_only_id decode timed out after %.1f ms (status=%d)\n",
+                now() - t_img, guest_status(16));
+        assert(guest_status(16) == 1);
+      }
+    }
     guest_change(21);
     assert(guest_status(22) == 1);
     iv_remote_invalidate(1);
@@ -958,7 +1027,7 @@ int main(int argc, char **argv) {
 
       // (A.5a) Clean-state truncation + dropped report: ivr_present itself must arm the
       //        100ms fallback timer (no prior timer armed, no report delivered).
-      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.16]];
+      drain_owed_timers("A5a pre-drain");
       guest_change(40);  // truncated at 4 PROGRAMs -> surface 1 becomes newly owed & arms 100ms timer
       check_fallback_wake("A5a clean-state truncation fallback wake");
       // Converge (full replay via resize after skipped packets) and clean up before backoff test.
@@ -980,25 +1049,60 @@ int main(int argc, char **argv) {
         iv_remote_retire(&lease, IV_RELEASED);
       }
 
-      // (A.5b) Backoff when host never forwards reports for 2s: 100/300/700/1500ms -> [2, 6] timer fires.
+      // (A.5b) Backoff when host never forwards reports: wait until >= 3 idle fires, verify the
+      //        armed delay starts at 100ms, strictly increases on each fire, reaches >= 800ms,
+      //        and elapsed time is >= 650ms (3 idle fires require at least 100+200+400 = 700ms).
+      //        Drain prior timers (inflight == 0) and record t_arm0 before arming so every counted
+      //        fire originates after t_arm0 on the same monotonic clock family as
+      //        dispatch_time(DISPATCH_TIME_NOW, ...), preventing preemption from shortening elapsed.
+      drain_owed_timers("A5b pre-drain");
+      double t_arm0 = now();
       guest_change(40);
       draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
       uint64_t fires0 = iv_remote_owed_timer_fires_for_test();
-      double t0 = now();
+      uint64_t stale0 = iv_remote_owed_timer_stale_fires_for_test();
+      uint32_t prev_delay = iv_remote_owed_timer_delay_ms_for_test();
+      if (prev_delay != 100) {
+        fprintf(stderr, "A5b expected initial delay 100ms, got %u ms\n", prev_delay);
+        assert(prev_delay == 100);
+      }
+      uint64_t prev_fires = 0;
       packet = nil;  // host does not forward reports
       iv_remote_retire(&lease, IV_RELEASED);
-      while (now() - t0 < 2000.0) {
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.016]];
+      while (now() - t_arm0 < 10000.0) {
+        pump_runloop(0.016);
         if (q_head == q_tail) assert(iv_remote_tick(now()) == IV_OK);
         if (pop_packet()) {
           decode_current(IV_WIRE_V2, IV_CAP_SHADER);
           packet = nil;  // host does not forward reports
           iv_remote_retire(&lease, IV_RELEASED);
         }
+        uint64_t cur_fires = iv_remote_owed_timer_fires_for_test() - fires0;
+        uint32_t cur_delay = iv_remote_owed_timer_delay_ms_for_test();
+        if (cur_fires > prev_fires) {
+          if (cur_delay <= prev_delay && prev_delay < 6400) {
+            fprintf(stderr, "A5b backoff did not increase after %.1f ms: fires=%llu->%llu delay=%u->%u\n",
+                    now() - t_arm0, (unsigned long long)prev_fires, (unsigned long long)cur_fires,
+                    prev_delay, cur_delay);
+            assert(cur_delay > prev_delay || prev_delay == 6400);
+          }
+          prev_fires = cur_fires;
+          prev_delay = cur_delay;
+        }
+        if (cur_fires >= 3) break;
       }
       uint64_t fires = iv_remote_owed_timer_fires_for_test() - fires0;
-      printf("A5b no-report timer fires in 2000ms: %llu\n", fires);
-      assert(fires >= 2 && fires <= 6);
+      uint64_t stale = iv_remote_owed_timer_stale_fires_for_test() - stale0;
+      uint32_t final_delay = iv_remote_owed_timer_delay_ms_for_test();
+      double b_ms = now() - t_arm0;
+      printf("A5b no-report backoff: elapsed=%.1f ms fires=%llu stale=%llu delay_ms=%u\n",
+             b_ms, (unsigned long long)fires, (unsigned long long)stale, final_delay);
+      if (fires < 3 || final_delay < 800 || b_ms < 650.0) {
+        fprintf(stderr, "A5b failed after %.1f ms: fires=%llu stale=%llu delay_ms=%u inflight=%u\n",
+                b_ms, (unsigned long long)fires, (unsigned long long)stale, final_delay,
+                iv_remote_owed_timer_inflight_for_test());
+        assert(fires >= 3 && final_delay >= 800 && b_ms >= 650.0);
+      }
       // Resume reports & converge (full replay via resize after skipped packets).
       assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
       for (int iter = 0; iter < 6; ++iter) {
@@ -1018,8 +1122,8 @@ int main(int argc, char **argv) {
         iv_remote_retire(&lease, IV_RELEASED);
       }
 
-      // (A.5c) Backoff reset on fresh truncation: after backing off to 1600ms above and converging,
-      //        a new truncation + dropped report must wake in 80-1000ms (not 1600ms).
+      // (A.5c) Backoff reset on fresh truncation: after backing off to >= 800ms above and converging,
+      //        a new truncation + dropped report must reset the armed fallback delay to 100ms and wake.
       guest_change(40);
       check_fallback_wake("A5c post-backoff fresh truncation wake");
       assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
@@ -1043,8 +1147,9 @@ int main(int argc, char **argv) {
       // (A.5d) Report wakeup gating: no-progress report does NOT wake owed surface;
       //        progress report wakes immediately (timer_fires unchanged).
       {
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.16]];
+        drain_owed_timers("A5d pre-drain");
         uint64_t f_d0 = iv_remote_owed_timer_fires_for_test();
+        double td = now();
         guest_change(40);
         draw_abi(IV_WIRE_V2, IV_CAP_SHADER);
         // Deliver a duplicate (no-progress) report: rep_ops == current acked_op_seq.
@@ -1058,7 +1163,12 @@ int main(int argc, char **argv) {
         // Now deliver real device render + progress report -> must wake immediately (0 timer fires)!
         render_v2();
         iv_remote_retire(&lease, IV_RELEASED);
-        assert(iv_remote_owed_timer_fires_for_test() == f_d0);
+        if (iv_remote_owed_timer_fires_for_test() != f_d0) {
+          fprintf(stderr, "A5d unexpected timer fire after %.1f ms: fires=%llu (expected %llu)\n",
+                  now() - td, (unsigned long long)iv_remote_owed_timer_fires_for_test(),
+                  (unsigned long long)f_d0);
+          assert(iv_remote_owed_timer_fires_for_test() == f_d0);
+        }
         assert(iv_remote_tick(now()) == IV_OK);
         assert(pop_packet());  // woken immediately by progress report!
         decode_current(IV_WIRE_V2, IV_CAP_SHADER);
@@ -1082,12 +1192,13 @@ int main(int argc, char **argv) {
       }
 
       // (A.5e) Stale timer generation check: arm Timer 1 (gen=G, 100ms), immediately restart (gen=G+1)
-      //        and re-arm Timer 2 (gen=G+2, 100ms). After 230ms both 100ms timers have fired while
-      //        Timer 2's 200ms backoff (due at ~300ms) has not: exact 1 fire (stale Timer 1 ignored;
-      //        without gen check both fire -> >= 2).
+      //        and re-arm Timer 2 (gen=G+2, 100ms). Wait until current-gen fires >= 1 and stale-gen
+      //        ignored >= 1, then assert exact 1 stale ignore (Timer 1) and >= 1 current-gen fire
+      //        (extra backoff fires under jitter do not affect the assertion).
       {
-        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.16]];
+        drain_owed_timers("A5e pre-drain");
         uint64_t f_e0 = iv_remote_owed_timer_fires_for_test();
+        uint64_t s_e0 = iv_remote_owed_timer_stale_fires_for_test();
         double te = now();
         guest_change(40);
         draw_abi(IV_WIRE_V2, IV_CAP_SHADER);  // arms Timer 1 (gen=G, 100ms)
@@ -1104,12 +1215,24 @@ int main(int argc, char **argv) {
         draw_abi(IV_WIRE_V2, IV_CAP_SHADER);  // newly_owed -> gen=G+2, arms Timer 2 (100ms)
         packet = nil;
         iv_remote_retire(&lease, IV_RELEASED);
-        while (now() - te < 230.0) {
-          [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        while (now() - te < 5000.0) {
+          if (iv_remote_owed_timer_fires_for_test() - f_e0 >= 1 &&
+              iv_remote_owed_timer_stale_fires_for_test() - s_e0 >= 1)
+            break;
+          pump_runloop(0.01);
         }
         uint64_t e_fires = iv_remote_owed_timer_fires_for_test() - f_e0;
-        printf("A5e stale-gen timer fires in 230ms: %llu\n", e_fires);
-        assert(e_fires == 1);
+        uint64_t e_stale = iv_remote_owed_timer_stale_fires_for_test() - s_e0;
+        double e_ms = now() - te;
+        printf("A5e stale-gen timer: elapsed=%.1f ms fires=%llu stale=%llu delay_ms=%u\n",
+               e_ms, (unsigned long long)e_fires, (unsigned long long)e_stale,
+               iv_remote_owed_timer_delay_ms_for_test());
+        if (e_stale != 1 || e_fires < 1) {
+          fprintf(stderr, "A5e failed after %.1f ms: fires=%llu stale=%llu inflight=%u delay_ms=%u\n",
+                  e_ms, (unsigned long long)e_fires, (unsigned long long)e_stale,
+                  iv_remote_owed_timer_inflight_for_test(), iv_remote_owed_timer_delay_ms_for_test());
+          assert(e_stale == 1 && e_fires >= 1);
+        }
         guest_change(41);
       }
 
@@ -1188,7 +1311,17 @@ int main(int argc, char **argv) {
       // (12b) perspective_3d card + capture_subtree_snapshot with layer-only image ("mem:lr_only").
       guest_change(51);  // perspective_3d cyan card at box2 (356, 112)
       guest_change(52);  // first capture starts async decode of mem:lr_only
-      [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.06]];
+      {
+        double t_dec = now();
+        while (!guest_status(37) && now() - t_dec < 5000.0) {
+          pump_runloop(0.005);
+        }
+        if (guest_status(37) != 1) {
+          fprintf(stderr, "12b mem:lr_only decode timed out after %.1f ms (status=%d)\n",
+                  now() - t_dec, guest_status(37));
+          assert(guest_status(37) == 1);
+        }
+      }
       guest_change(52);  // second capture emits kind=4 for decoded mem:lr_only (layer-only image!)
       assert(guest_status(24) == 1);
       iv_remote_invalidate(1);
@@ -1536,11 +1669,15 @@ int main(int argc, char **argv) {
         guest_change(70);  // different grid forces TextureWarp::set to call mesh hook -> blocked!
         assert(guest_status(27) == 0);  // blocked!
         // Wait for real-clock delayed reset timer (~2.05s) to unblock and emit OUTSIDE_GPU_RESET:
-        NSDate *unblock_deadline = [NSDate dateWithTimeIntervalSinceNow:4.0];
-        while (guest_status(113) == ep_hard && unblock_deadline.timeIntervalSinceNow > 0) {
-          [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+        double t_unblock = now();
+        while (guest_status(113) == ep_hard && now() - t_unblock < 6000.0) {
+          pump_runloop(0.02);
         }
-        assert(guest_status(113) == ep_hard + 1);
+        if (guest_status(113) != ep_hard + 1) {
+          fprintf(stderr, "v2mesh delayed reset timed out after %.1f ms: ep=%d expected=%d\n",
+                  now() - t_unblock, guest_status(113), ep_hard + 1);
+          assert(guest_status(113) == ep_hard + 1);
+        }
         // Next frame is driven purely by that delayed reset -> tw_auto_recover redraws exact sha_id!
         iv_remote_invalidate(1);
         draw_abi(IV_WIRE_V2, mcaps);
