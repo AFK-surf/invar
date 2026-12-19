@@ -8,7 +8,7 @@ extern void mb_render_atlas_reset(void);
 extern uint64_t mb_text_atlas_gen_calls_for_test(void);
 extern uint64_t iv_host_atlas_reset_count_for_test(void);
 extern void mb_text_set_scale(double);
-static int glyphs;
+static int glyphs, notify_calls, in_tick_reschedule, key_reschedule;
 static int outside_resets;
 static int mesh_sync_val = -1;
 static int gpu3d_sync_val = -1;
@@ -25,7 +25,9 @@ static NSData *last_raw_pkt[3];
 
 void ivr_pointer(int a, int b, double x, double y, int c) {}
 void ivr_wheel(int a, double x, double y, double u, double v, int c) {}
-void ivr_key(int a, int b, int c) {}
+void ivr_key(int wid, int b, int c) {
+  if (key_reschedule) ivr_request_surface(wid);
+}
 void ivr_text(int a, int b, const char *p, int c, int d, int e) {}
 void ivr_state(int a) {}
 void ivr_mesh_sync(int enabled) { mesh_sync_val = enabled; }
@@ -66,8 +68,12 @@ void ivr_frame(int wid, double w, double h, double scale, double ms) {
     lr_frame_mode = 0;
   }
   ivr_present(*scene, wid == 1 ? n : 0, 0, 0, 0);
+  if (in_tick_reschedule == wid) {
+    ivr_request_surface(wid);
+    ivr_request_surface(wid);
+  }
 }
-static void notify(void *ctx) {}
+static void notify(void *ctx) { ++notify_calls; }
 static int receive_packet(void *ctx, const iv_gpu_lease *l, const uint8_t *data, size_t len) {
   if (reject) return 0;
   int i = l->surface;
@@ -1885,6 +1891,67 @@ static void gpu3d_guest_tests(NSView *parent) {
   ivr_detach(1);
 }
 
+static void targeted_wake(void *parent) {
+  n = 0;
+  memset(scene, 0, sizeof(scene));
+  // Drain any pending frame on surface 1 before attaching surface 2.
+  if (surfaces[@1]->pending) {
+    assert(iv_remote_tick(ivr_now()) == IV_OK);
+    iv_remote_retire(&last[1], IV_RELEASED);
+  }
+  assert(ivr_attach(parent, 0, 0) == 2);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[2], IV_RELEASED);
+  assert(!surfaces[@1]->pending && !surfaces[@2]->pending);
+
+  // 1. Targeted request for surface 2 with current == nil must not dirty surface 1.
+  int p1 = packets[1], p2 = packets[2];
+  ivr_request_surface(2);
+  assert(!surfaces[@1]->pending && surfaces[@2]->pending);
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  assert(packets[1] == p1 && packets[2] == p2 + 1);
+  iv_remote_retire(&last[2], IV_RELEASED);
+
+  // Unknown positive wid must not broadcast.
+  ivr_request_surface(999);
+  assert(!surfaces[@1]->pending && !surfaces[@2]->pending);
+
+  // 2. In-tick animation schedule must not swallow a subsequent external urgent wake.
+  in_tick_reschedule = 2;
+  ivr_request_surface(2);
+  int before = notify_calls;
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[2], IV_RELEASED);
+  // Two in-tick schedule() calls coalesce to 1 wake.
+  assert(notify_calls == before + 1 && scheduled_in_tick && !scheduled_external);
+
+  // External invalidate while scheduled_in_tick == YES must still wake once, then coalesce.
+  iv_remote_invalidate(2);
+  assert(notify_calls == before + 2 && scheduled_external);
+  iv_remote_invalidate(2);
+  iv_remote_invalidate(1);
+  assert(notify_calls == before + 2);
+
+  // 3. Keyboard input path (input.h) runs with ticking == NO and wakes even after in-tick schedule.
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[1], IV_RELEASED);
+  iv_remote_retire(&last[2], IV_RELEASED);
+  assert(scheduled_in_tick && !scheduled_external);
+  before = notify_calls;
+  key_reschedule = 1;
+  NSEvent *keyDown = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+      timestamp:0 windowNumber:0 context:nil characters:@"a" charactersIgnoringModifiers:@"a"
+      isARepeat:NO keyCode:0];
+  assert(event((__bridge void *)surfaces[@2], (__bridge void *)keyDown, 0, 0) == 1);
+  key_reschedule = 0;
+  assert(notify_calls == before + 1 && scheduled_external);
+
+  in_tick_reschedule = 0;
+  assert(iv_remote_tick(ivr_now()) == IV_OK);
+  iv_remote_retire(&last[2], IV_RELEASED);
+  ivr_detach(2);
+}
+
 int main(void) {
   @autoreleasepool {
     iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V1, NULL, notify, receive_packet};
@@ -1896,6 +1963,7 @@ int main(void) {
     pressure();
     accessibility();
     pictures((__bridge void *)parent);
+    targeted_wake((__bridge void *)parent);
     iv_remote_set_diagnostic(NULL, NULL);
     ivr_detach(1);
     layer_render_atlas_and_reasons(parent);

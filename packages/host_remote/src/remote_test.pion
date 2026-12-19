@@ -3,6 +3,14 @@ import "hostapi"
 
 extern "C" fn exercise() -> Int = "ivr_exercise"
 
+extern "C" fn test_request_frame_on(wid : Int) -> Unit = "ivr_test_request_frame_on" {
+  ui::as_window(wid, fn() { hostapi::request_frame_on() })
+}
+
+extern "C" fn test_request_frame_here(wid : Int) -> Unit = "ivr_test_request_frame_here" {
+  ui::as_window(wid, fn() { hostapi::request_frame_here() })
+}
+
 test "remote embed preserves demand under back pressure and ignores stale receipts" {
   install()
   if !available() || !hostapi::groups_here() || hostapi::atlas_pages_now(false) < 1 {
@@ -18,10 +26,15 @@ test "remote embed preserves demand under back pressure and ignores stale receip
         root.box(fn(b) {
           b.over_xy(0.0, 0.0).width(40.0).height(40.0).on_press(fn() { () })
         })
+      } else if label == "Animated" {
+        ui::on_before_frame(fn() { hostapi::request_frame_on() })
+        hostapi::request_frame_on()
+        root.words(label)
       } else {
         root.words(label)
       }
     }
   })
-  if exercise() != 1 { panic("remote surface contract") }
+  let rc = exercise()
+  if rc != 1 { panic("remote surface contract rc=\{rc}") }
 }

@@ -9,6 +9,9 @@
 @end
 
 extern void ivr_window_drag(void);
+extern void ivr_request_surface(int wid);
+extern void ivr_test_request_frame_on(int wid);
+extern void ivr_test_request_frame_here(int wid);
 
 static int drags(NSView *parent) {
   [NSApplication sharedApplication];
@@ -32,11 +35,11 @@ static int drags(NSView *parent) {
   return 1;
 }
 
-static iv_gpu_lease leases[10];
+static iv_gpu_lease leases[32];
 static int count, wakes;
 static void wake(void *ctx) { ++wakes; }
 static int packet(void *ctx, const iv_gpu_lease *lease, const uint8_t *data, size_t size) {
-  if (count >= 10 || !size) return 0;
+  if (count >= 32 || !size) return 0;
   leases[count++] = *lease;
   return 1;
 }
@@ -91,6 +94,56 @@ static int shortcuts(NSView *parent) {
   return parent.subviews.count == 0;
 }
 
+static int targeted_and_urgent_wake(NSView *parent, double *t) {
+  void *p = (__bridge void *)parent;
+  if (iv_remote_attach(p, "First", 0) != 1 || iv_remote_attach(p, "Second", 0) != 2) return 10;
+  int at = count;
+  if (iv_remote_tick((*t)++) != IV_OK || count != at + 2) return 11;
+  iv_remote_retire(&leases[at], IV_RELEASED);
+  iv_remote_retire(&leases[at + 1], IV_RELEASED);
+
+  // Requesting frame_on / frame_here for surface 2 outside a frame must not tick surface 1.
+  at = count;
+  ivr_test_request_frame_on(2);
+  if (iv_remote_tick((*t)++) != IV_OK || count != at + 1 || leases[at].surface != 2) return 12;
+  iv_remote_retire(&leases[at], IV_RELEASED);
+
+  at = count;
+  ivr_test_request_frame_here(2);
+  if (iv_remote_tick((*t)++) != IV_OK || count != at + 1 || leases[at].surface != 2) return 13;
+  iv_remote_retire(&leases[at], IV_RELEASED);
+
+  // Unknown positive window id must not broadcast to mounted surfaces.
+  at = count;
+  ivr_request_surface(999);
+  if (iv_remote_tick((*t)++) != IV_OK || count != at) return 14;
+
+  // An in-tick animation schedule must not swallow a subsequent external wake.
+  iv_remote_detach(2);
+  if (iv_remote_attach(p, "Animated", 0) != 2) return 15;
+  at = count;
+  int wakes_before = wakes;
+  if (iv_remote_tick((*t)++) != IV_OK || count <= at) return 16;
+  for (int i = at; i < count; i++) iv_remote_retire(&leases[i], IV_RELEASED);
+  if (wakes != wakes_before + 1) return 17;
+
+  int wakes_after_tick = wakes;
+  iv_remote_invalidate(2);
+  if (wakes != wakes_after_tick + 1) return 18;
+  // Repeated external invalidations before the next tick must coalesce.
+  iv_remote_invalidate(2);
+  iv_remote_invalidate(2);
+  if (wakes != wakes_after_tick + 1) return 19;
+
+  at = count;
+  if (iv_remote_tick((*t)++) != IV_OK || count != at + 1 || leases[at].surface != 2) return 20;
+  iv_remote_retire(&leases[at], IV_RELEASED);
+
+  iv_remote_detach(2);
+  iv_remote_detach(1);
+  return parent.subviews.count == 0 ? 1 : 21;
+}
+
 int ivr_exercise(void) {
   @autoreleasepool {
     iv_remote_sink config = {sizeof(config), IV_WIRE_V1, NULL, wake, packet, NULL};
@@ -135,6 +188,7 @@ int ivr_exercise(void) {
     if (iv_remote_tick(t++) != IV_OK || leases[count - 1].surface != 2) return 0;
     if (!drags(parent)) return 0;
     iv_remote_detach(2);
-    return parent.subviews.count == 0 && shortcuts(parent);
+    if (parent.subviews.count != 0 || !shortcuts(parent)) return 0;
+    return targeted_and_urgent_wake(parent, &t);
   }
 }
