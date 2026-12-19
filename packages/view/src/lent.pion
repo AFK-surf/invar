@@ -294,6 +294,16 @@ pub fn Scroll::shown_by(self : Scroll) -> Option[View] {
 }
 
 ///|
+/// Whether a live node currently scrolls by it (View::scrolls), reactively tracked across mounts and unmounts.
+pub fn Scroll::is_mounted(self : Scroll) -> Bool {
+  self.mount_gen.get()
+  match self.host {
+    Some(v) => v.alive()
+    Option::None => false
+  }
+}
+
+///|
 /// Whether it is laid out nowhere, or what holds it is (View::laid_nowhere, left out of its row: View::drops; a page
 /// of a stack not shown), or it is held by no node from the root (put by: View::park): nothing of it shows, its place
 /// none.
