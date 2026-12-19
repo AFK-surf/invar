@@ -230,7 +230,14 @@ pub fn main(world : World) -> Int {
               }
               Option::None => ()
             }
-            hostapi::log("backdrop probe: refused as expected (window_overlay=\{ov} overlay_warp=\{ow} backdrop_warp=\{bw} backdrop_texture=\{bt} display_capture_stream=\{dcs})")
+            // Also call the host opener directly (bypassing ui facade capability checks) so win_open_overlay itself is exercised.
+            let direct_wid = hostapi::window_open_id("{\"overlay\":true,\"coverOf\":0}")
+            if direct_wid > 0 {
+              hostapi::window_close_id(direct_wid)
+              fail("refused_check", "hostapi::window_open_id(overlay, coverOf=0) unexpectedly returned wid=\{direct_wid} under EXPECT=refused")
+              return
+            }
+            hostapi::log("backdrop probe: refused as expected (window_overlay=\{ov} overlay_warp=\{ow} backdrop_warp=\{bw} backdrop_texture=\{bt} display_capture_stream=\{dcs} direct_open_wid=\{direct_wid})")
             hostapi::exit(0)
             return
           }

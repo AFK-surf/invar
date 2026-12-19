@@ -365,6 +365,9 @@ struct RenderWin {
   // a transparent surface opted in to an opaque chain of its own where its composed chain cannot be made (clear_bg 2,
   // mb_embed_attach): drawn opaque meanwhile, its composed chain tried again on the same backoff and taken back once made
   int opaque_ok;
+  // framework overlay surface (clear_bg 3): refuses HWND opaque fallback at both initial open and device rebuild,
+  // unaffected by INVAR_ALLOW_OPAQUE_CLEAR=1
+  int never_opaque;
   // its own chain as its composed one was taken back, kept on screen till a frame of the composed one is drawn, so
   // the surface is never seen with neither (let go then, win_own_held_release)
   IDXGISwapChain1 *own_held;
@@ -4472,6 +4475,7 @@ int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
       rw->clear = clear_bg ? 1 : 0;
       rw->strict_clear = clear_bg ? 1 : 0;
       rw->opaque_ok = clear_bg == 2;
+      rw->never_opaque = clear_bg == 3;
       rw = back;
       return 1;
     }
@@ -4484,6 +4488,7 @@ int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
   rw->clear = clear_bg ? 1 : 0;
   rw->strict_clear = clear_bg ? 1 : 0;
   rw->opaque_ok = clear_bg == 2;
+  rw->never_opaque = clear_bg == 3;
   int ok = 0;
   if (dcomp) {
     ok = make_composed(NULL, (HWND)hwnd);
@@ -4495,8 +4500,8 @@ int mb_render_open_ex(int wid, void *hwnd, int clear_bg) {
     // allow opaque HWND swap-chain fallback when clear_bg == 0, the surface
     // opted in (clear_bg == 2: its composed chain tried again on its backoff
     // and taken back once made), or an explicit headless test opt-in
-    // (`INVAR_ALLOW_OPAQUE_CLEAR=1`) is set.
-    if (!clear_bg || rw->opaque_ok || allow_opaque_clear_env()) {
+    // (`INVAR_ALLOW_OPAQUE_CLEAR=1`) is set on a surface without `never_opaque`.
+    if (!clear_bg || rw->opaque_ok || (!rw->never_opaque && allow_opaque_clear_env())) {
       ok = make_own_chain((HWND)hwnd);
       if (ok && rw->opaque_ok) win_chain_wait_from(win_now_qpc_ms());
     }
@@ -11699,7 +11704,8 @@ static int win_device_rebuild_ex(bool force_warp) {
             if ((k == 0 || dcomp) && make_composed(dcomp ? NULL : xdev, h)) {
               fb_w = fb_h = 0;
               sw_ok = 1;
-            } else if ((!rw->strict_clear || rw->opaque_ok || allow_opaque_clear_env()) && make_own_chain(h)) {
+            } else if ((!rw->strict_clear || rw->opaque_ok || (!rw->never_opaque && allow_opaque_clear_env())) &&
+                       make_own_chain(h)) {
               sw_ok = 1;
             }
             if (sw_ok) {

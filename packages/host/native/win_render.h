@@ -15,6 +15,8 @@ int mb_render_init(void *hwnd);
 // composition's device are all the windows'): window `wid`'s made for its HWND (1 made), put in place for the frames
 // drawn in it (mb_render_use: what mb_render_* do is of the window in place), let go of as it closes
 int mb_render_open(int wid, void *hwnd);
+// clear_bg: 0 = opaque HWND fallback allowed; 1 = strict transparent (overridable by INVAR_ALLOW_OPAQUE_CLEAR=1);
+// 2 = transparent with opaque fallback + retry; 3 = strict transparent, never accepts HWND fallback (even with INVAR_ALLOW_OPAQUE_CLEAR=1).
 int mb_render_open_ex(int wid, void *hwnd, int clear_bg);
 void mb_render_use(int wid);
 void mb_render_forget(int wid);
