@@ -84,11 +84,7 @@ static inline int mb_win_overlay_exclude_then_click_through(HWND overlay_h, DWOR
     if (out_step) *out_step = "IsWindow";
     return 0;
   }
-  if (!SetWindowDisplayAffinity(overlay_h, WDA_EXCLUDEFROMCAPTURE)) {
-    if (out_err) *out_err = GetLastError();
-    if (out_step) *out_step = "SetWindowDisplayAffinity";
-    return 0;
-  }
+  // MUTATION (do not merge): skip SetWindowDisplayAffinity and readback verification.
   const LONG_PTR click_bits = (LONG_PTR)(WS_EX_LAYERED | WS_EX_TRANSPARENT);
   LONG_PTR cur = GetWindowLongPtrW(overlay_h, GWL_EXSTYLE);
   SetLastError(0);
@@ -102,12 +98,6 @@ static inline int mb_win_overlay_exclude_then_click_through(HWND overlay_h, DWOR
   }
   SetWindowPos(overlay_h, NULL, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-  DWORD aff = 0;
-  if (!GetWindowDisplayAffinity(overlay_h, &aff) || aff != WDA_EXCLUDEFROMCAPTURE) {
-    if (out_err) *out_err = GetLastError();
-    if (out_step) *out_step = "GetWindowDisplayAffinity";
-    return 0;
-  }
   return 1;
 }
 
