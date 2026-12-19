@@ -1936,9 +1936,10 @@ fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? 
   if kind == 0 || kind == 2 || kind == 3 || kind == 18 {
     press_moment.v = h_event_time()
   }
-  let opened_woke = may_release && outside_event_woke.v < 0
-  if opened_woke {
-    outside_event_woke.v = 0
+  let saved_woke = if may_release && outside_event_woke.v < 0 {
+    Some(outside_woke_begin())
+  } else {
+    Option::None
   }
   let batched = moves_batched.v && moved
   let more = more && moved
@@ -1961,8 +1962,9 @@ fn pointer_in(kind : Int, x : Double, y : Double, button : Int, mods : Int, by? 
   if may_release {
     idle_resume_after_hand(was_down)
   }
-  if opened_woke {
-    outside_event_woke.v = -1
+  match saved_woke {
+    Some(saved) => outside_woke_end(saved)
+    Option::None => ()
   }
 }
 

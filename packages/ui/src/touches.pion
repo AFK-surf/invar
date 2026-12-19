@@ -212,9 +212,10 @@ fn touches_off() -> Unit {
 fn touch_in(phase : Int, id : Int, x : Double, y : Double) -> Unit {
   let may_release = phase == 2 || phase == 3
   let was_down = if may_release { pointer_or_touch_down(g()) } else { false }
-  let opened_woke = may_release && outside_event_woke.v < 0
-  if opened_woke {
-    outside_event_woke.v = 0
+  let saved_woke = if may_release && outside_event_woke.v < 0 {
+    Some(outside_woke_begin())
+  } else {
+    Option::None
   }
   let more = phase == 4
   let phase = if more { 1 } else { phase }
@@ -252,7 +253,8 @@ fn touch_in(phase : Int, id : Int, x : Double, y : Double) -> Unit {
       idle_resume_after_hand(was_down)
     }
   }, what=what, more=more)
-  if opened_woke {
-    outside_event_woke.v = -1
+  match saved_woke {
+    Some(saved) => outside_woke_end(saved)
+    Option::None => ()
   }
 }

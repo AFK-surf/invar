@@ -1172,7 +1172,7 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
     in_tree_wired(t, fn() {
       // (a look baked into a list drawn otherwise now: that list and its rows painted anew, folded_node_looks_woke)
       folded_node_looks_woke(t)
-      h_frame_owed()
+      h_frame_owed_for(tree_wid)
     })
   }))
   // (what of an old view takes a press there, who it is: a hold going through to it handed so, its from then; where
@@ -1259,7 +1259,7 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
     // (a window of the run's tree marked while another window is in place, in that one's frame or between: a frame
     // asked of the host, which draws every window's, and nothing of the one in place's said for it: window_slots.pion)
     if window_now.now != tree_wid {
-      h_frame_owed()
+      h_frame_owed_for(tree_wid)
       return
     }
     // (what set it going, the first time since it was last painted: said with why the frame is painted)
@@ -1269,7 +1269,7 @@ fn view_wire_tree(t : view::Tree, tree_wid : Int) -> Unit {
     // (painted again as it is brought, where that changed something of it: view_brought; between frames, a frame for it; in one, what it marked is done in it, and what goes on asks for the next as
     // the frame ends: view_frame_end)
     if !in_frame.v {
-      h_frame_owed()
+      h_frame_owed_for(tree_wid)
     }
   })
   // (a column's keys over an old view's list under the pointer: its, as ever, Ctx::list_key on on_key's way)
@@ -12429,14 +12429,15 @@ pub fn old(v : view::View, build : (Ctx) -> Unit, key? : () -> String, natural? 
     let owner : signals::Ref[Option[signals::ReactiveNode]] = signals::ref_new(None)
     signals::effect_scope(fn() { owner.v = signals::active_sub() })
     let watch : signals::Ref[Option[signals::Watch]] = signals::ref_new(None)
+    let watch_wid = current_window_id()
     owned_by(owner.v, fn() {
       watch.v = Some(
         signals::watch(fn() {
           // (its build's reads are the old frame's, which builds it: told, that frame is built again (what came from
           // outside its own, frame_watch.pion); between frames, one asked for)
-          outside_counted()
-          if !frame_running.v {
-            h_frame_owed()
+          outside_counted_for(watch_wid)
+          if current_window_id() != watch_wid || !frame_running.v {
+            h_frame_owed_for(watch_wid)
           }
         }),
       )

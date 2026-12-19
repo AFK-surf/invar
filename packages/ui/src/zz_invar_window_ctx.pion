@@ -1171,6 +1171,7 @@ fn window_close_inner(wid : Int, notify_host : Bool, caller : String) -> Unit {
   }
   windows_beside.remove(wid)
   window_state_closed(wid)
+  window_outside_said.remove(wid)
   match window_opening_closed.get(wid) {
     Some(arr) => {
       if live_gen > 0 {

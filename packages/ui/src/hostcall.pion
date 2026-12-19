@@ -528,18 +528,10 @@ pub fn feel_as(platform : Int) -> Unit {
 // moved to 00_init_order.pion: feel_over
 
 ///|
-fn h_request_frame() -> Unit {
-  journal_wants()
-  // (asked from outside a frame: what asked changed what the view is built from, frame_watch.pion)
-  if !frame_drawing_any() {
-    outside_counted()
-  }
-  if outside_event_woke.v == 0 {
-    outside_event_woke.v = 1
-    hostapi::request_frame()
-  } else if outside_event_woke.v < 0 {
-    hostapi::request_frame()
-  }
+struct OutsideWokeSaved {
+  woke : Int
+  all : Bool
+  wids : Array[Int]
 }
 
 ///|
@@ -548,16 +540,87 @@ fn h_request_frame() -> Unit {
 let frame_owed_count : signals::Ref[Int] = signals::ref_new(0)
 // invar-process-global: process-wide host event and message pump state
 let outside_event_woke : signals::Ref[Int] = signals::ref_new(-1)
+// invar-process-global: process-wide host event and message pump state
+let outside_event_woke_all : signals::Ref[Bool] = signals::ref_new(false)
+// invar-process-global: process-wide host event and message pump state
+let outside_event_woke_wids : Array[Int] = []
 
-fn h_frame_owed() -> Unit {
+///|
+fn outside_woke_begin() -> OutsideWokeSaved {
+  let saved = OutsideWokeSaved::{
+    woke: outside_event_woke.v,
+    all: outside_event_woke_all.v,
+    wids: outside_event_woke_wids.copy(),
+  }
+  outside_event_woke.v = 0
+  outside_event_woke_all.v = false
+  outside_event_woke_wids.clear()
+  saved
+}
+
+///|
+fn outside_woke_end(saved : OutsideWokeSaved) -> Unit {
+  outside_event_woke.v = saved.woke
+  outside_event_woke_all.v = saved.all
+  outside_event_woke_wids.clear()
+  for wid in saved.wids {
+    outside_event_woke_wids.push(wid)
+  }
+}
+
+///|
+fn host_request_frame_target(wid : Int) -> Unit {
+  if outside_event_woke.v < 0 {
+    if wid > 0 {
+      hostapi::request_frame_for(wid)
+    } else {
+      hostapi::request_frame()
+    }
+    return
+  }
+  if wid <= 0 {
+    if !outside_event_woke_all.v {
+      outside_event_woke_all.v = true
+      outside_event_woke.v = 1
+      hostapi::request_frame()
+    }
+  } else if !outside_event_woke_all.v && !outside_event_woke_wids.contains(wid) {
+    outside_event_woke_wids.push(wid)
+    outside_event_woke.v = 1
+    hostapi::request_frame_for(wid)
+  }
+}
+
+///|
+fn h_request_frame_for(wid : Int) -> Unit {
+  journal_wants()
+  // (asked from outside a frame: what asked changed what the view is built from, frame_watch.pion)
+  if !frame_drawing_any() {
+    outside_counted_for(wid)
+  }
+  host_request_frame_target(wid)
+}
+
+///|
+fn h_request_frame() -> Unit {
+  h_request_frame_for(current_window_id())
+}
+
+///|
+fn h_frame_owed_for(wid : Int) -> Unit {
   frame_owed_count.v = frame_owed_count.v + 1
   journal_wants()
-  if outside_event_woke.v == 0 {
-    outside_event_woke.v = 1
-    hostapi::request_frame()
-  } else if outside_event_woke.v < 0 {
-    hostapi::request_frame()
-  }
+  host_request_frame_target(wid)
+}
+
+///|
+fn h_frame_owed() -> Unit {
+  h_frame_owed_for(current_window_id())
+}
+
+///|
+fn h_frame_owed_all() -> Unit {
+  h_frame_owed_for(-1)
 }
 
 ///|
@@ -1431,12 +1494,11 @@ fn on_outside(kind : Int, id : Int, state : Int) -> Unit {
     return
   }
   // (one event, at its own moment: view_host.pion)
-  let prev_woke = outside_event_woke.v
-  outside_event_woke.v = 0
+  let saved_woke = outside_woke_begin()
   view_event(fn() {
     on_outside_now(kind, id, state)
   }, what=if kind == outside_posted { "messages" } else { "host" })
-  outside_event_woke.v = prev_woke
+  outside_woke_end(saved_woke)
 }
 
 ///|
