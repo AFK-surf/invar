@@ -165,6 +165,10 @@ static void drain_calls_and_messages(void) {
   }
 }
 
+static void wait_for_ui_event(DWORD max_ms) {
+  MsgWaitForMultipleObjects(0, NULL, FALSE, max_ms, QS_ALLINPUT);
+}
+
 static bool wait_for_msg(const std::string &needle, DWORD timeout_ms, std::string &out) {
   out.clear();
   ULONGLONG deadline = GetTickCount64() + timeout_ms;
@@ -176,7 +180,7 @@ static bool wait_for_msg(const std::string &needle, DWORD timeout_ms, std::strin
         return true;
       }
     }
-    Sleep(10);
+    wait_for_ui_event(10);
   }
   drain_calls_and_messages();
   for (const auto &s : g_posted_system) {
@@ -957,31 +961,18 @@ static void test_live_webview2_e2e(void) {
   wprintf(L"win_views_cookie_test: live WebView2 runtime %ls\n", ver);
   CoTaskMemFree(ver);
 
-  // Warm-up, not part of any check: the first op that starts a real WebView2 browser process pays for the runtime's
-  // cold start (8.4 s in one CI run, over 20 s in another while builds ran beside it). One throwaway write on a
-  // partition of its own starts and closes that process first, so the timed ops below measure the cookie work. Its
-  // wait only guards against a hang; whatever it returns, the partition is dropped and the test goes on.
-  {
-    std::string wpart = "win-e2e-warm-" + std::to_string((unsigned)GetCurrentProcessId());
-    U16Arg wpu(wpart);
-    U16Arg wseed("[{\"i\":0,\"name\":\"warm\",\"value\":\"1\",\"domain\":\"example.com\",\"path\":\"/\"}]");
-    g_posted_system.clear();
-    int32_t wreq = mb_host_browser_set_cookies_async(wpu.ptr(), 1, 0, wseed.ptr());
-    std::string m_warm;
-    ULONGLONG t_warm = GetTickCount64();
-    bool got_warm = wreq > 0 && wait_for_msg("\"id\":" + std::to_string(wreq), 120000, m_warm);
-    printf("  live warm-up (%llu ms, %s): %s\n", GetTickCount64() - t_warm, got_warm ? "answered" : "no answer",
-           m_warm.c_str());
-    mb_host_browser_drop_partition(wpu.ptr());
-    drain_calls_and_messages();
-  }
+  // Overlap default WebView2 environment creation (used by ephemeral, unbridged, and secondary-window
+  // checks below) with the first persistent partition write, instead of spinning up and tearing down a
+  // separate throwaway warm-up partition first.
+  if (env_state == 0) make_env();
 
   std::string ppart = "win-e2e-persist-" + std::to_string((unsigned)GetCurrentProcessId());
   U16Arg ppu(ppart);
   long long exp_30d = (long long)win_cookie_now_unix_sec() + 30LL * 86400LL;
 
   // A. 0-tab persistent write: BOTH host-only ("example.com", >400d expiry clamped by Chromium)
-  //    and domain (".example.com", 30d expiry) cookies.
+  //    and domain (".example.com", 30d expiry) cookies. Use a generous timeout on this first op
+  //    because it absorbs the WebView2 runtime's cold start.
   std::string seed =
       "[{\"i\":0,\"name\":\"sess\",\"value\":\"SECRET_HOST\",\"domain\":\"example.com\",\"path\":\"/\","
       "\"secure\":true,\"httpOnly\":true,\"expires\":1900000000,\"sameSite\":\"strict\"},"
@@ -993,7 +984,7 @@ static void test_live_webview2_e2e(void) {
   CHECK(set1 > 0);
   std::string m_set1;
   ULONGLONG t_set1 = GetTickCount64();
-  bool got_set1 = wait_for_msg("\"id\":" + std::to_string(set1), 20000, m_set1);
+  bool got_set1 = wait_for_msg("\"id\":" + std::to_string(set1), 120000, m_set1);
   printf("  live set1 (%llu ms): %s\n", GetTickCount64() - t_set1, m_set1.c_str());
   CHECK(got_set1 && m_set1.find("\"ok\":true") != std::string::npos &&
         m_set1.find("\"written\":2") != std::string::npos && m_set1.find("\"failed\":0") != std::string::npos &&
@@ -1183,7 +1174,7 @@ static void test_live_webview2_e2e(void) {
     ULONGLONG dl = GetTickCount64() + 15000;
     while (!created_done && GetTickCount64() < dl) {
       drain_calls_and_messages();
-      Sleep(10);
+      if (!created_done) wait_for_ui_event(10);
     }
     CHECK(created_done && live_ctrl != NULL && live_web != NULL);
 
@@ -1259,7 +1250,7 @@ static void test_live_webview2_e2e(void) {
     ULONGLONG dl = GetTickCount64() + 15000;
     while (!site_created && GetTickCount64() < dl) {
       drain_calls_and_messages();
-      Sleep(10);
+      if (!site_created) wait_for_ui_event(10);
     }
     CHECK(site_created && site_ctrl != NULL && site_web != NULL);
     if (site_ctrl && site_web) {
@@ -1400,7 +1391,7 @@ static void test_live_webview2_e2e(void) {
         }
         if (steps == 3 || (nav_done && !nav_ok) || now >= all_dl || now - last_step >= 15000) break;
         drain_calls_and_messages();
-        Sleep(10);
+        wait_for_ui_event(10);
       }
       auto since_go = [t_go](ULONGLONG t) -> long long { return t ? (long long)(t - t_go) : -1; };
       printf("  live unbridged site: saw_shell=%d saw_doc=%d sub_loaded=%d (ms after Navigate: shell %lld, document %lld, "
@@ -1428,7 +1419,7 @@ static void test_live_webview2_e2e(void) {
       dl = GetTickCount64() + 5000;
       while (!top_done && GetTickCount64() < dl) {
         drain_calls_and_messages();
-        Sleep(10);
+        if (!top_done) wait_for_ui_event(10);
       }
       printf("  live unbridged top probe: %s\n", top_probe.c_str());
       CHECK(top_done && top_probe.find("\\\"bridge\\\":false") != std::string::npos &&
@@ -1449,7 +1440,7 @@ static void test_live_webview2_e2e(void) {
         dl = GetTickCount64() + 5000;
         while (!sub_done && GetTickCount64() < dl) {
           drain_calls_and_messages();
-          Sleep(10);
+          if (!sub_done) wait_for_ui_event(10);
         }
         printf("  live unbridged subframe probe: %s\n", sub_probe.c_str());
         CHECK(sub_done && sub_probe.find("\\\"origin\\\":\\\"null\\\"") != std::string::npos &&
@@ -1480,10 +1471,13 @@ static void test_live_webview2_e2e(void) {
 
   // E. Cleanup persistent test partition.
   mb_host_browser_drop_partition(ppu.ptr());
-  for (int i = 0; i < 40; i++) {
+  ULONGLONG clean_dl = GetTickCount64() + 1000;
+  while (GetTickCount64() < clean_dl) {
     drain_calls_and_messages();
-    Sleep(25);
+    if (kept_envs.find(ppart) == kept_envs.end() && kept_deleting.empty() && kept_cookie_draining.empty()) break;
+    wait_for_ui_event(25);
   }
+  drain_calls_and_messages();
 }
 
 // ---- Part 3: a native view's solid backing, on DirectComposition doubles ----
@@ -2777,7 +2771,7 @@ static void test_live_secondary_window_webview_place(void) {
   ULONGLONG dl = GetTickCount64() + 15000;
   while (!cc_done && GetTickCount64() < dl) {
     drain_calls_and_messages();
-    Sleep(10);
+    if (!cc_done) wait_for_ui_event(10);
   }
   CHECK(cc_done && cc != NULL);
   if (cc) {

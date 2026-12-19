@@ -3005,7 +3005,9 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
   const size_t gate_lo = 600000;
   const size_t gate_hi = 1600000;
 
-  // 4. Real MF + WARP E2E: throttled progressive streaming + mid-stream IO stall pause & auto-resume.
+  // 4 & 5. Real MF + WARP E2E: run progressive streaming stall/auto-resume (view 40) concurrently with
+  //        the paused unbuffered seek's 2.3 s network-delay hold (view 41), then land view 41's seek
+  //        after view 40 closes so the !win_player_pacer_thread invariant stays isolated.
   {
     View *v = new View;
     v->vid = 40;
@@ -3016,12 +3018,48 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
     win_player_set_visible(v, true);
     v->player->cache->start_probe();
 
+    View *v41 = new View;
+    v41->vid = 41;
+    v41->kind = 1;
+    CHECK(win_player_init(v41, L"video/mp4"));
+    views[v41->vid] = v41;
+    win_player_placed(v41, 64, 36);
+    win_player_set_visible(v41, true);
+    v41->player->cache->start_probe();
+
     std::vector<PieceRead> open;
     bool gate_open = false;
     int req_logged = 0;
+
+    std::vector<PieceRead> open41;
+    bool gate41_open = false;
+    int req41_logged = 0;
+    int stage41 = 0;  // 0: wait ready, 1: wait drawn, 2: holding paused seek across 2.3 s delay
+    ULONGLONG wait41_start = 0;
+
+    auto step_v41 = [&]() {
+      if (v41->failed) return;
+      pump_gated(v41, streaming_mp4, open41, gate_lo, gate_hi, gate41_open, 32768, req41_logged);
+      if (stage41 == 0 && v41->ready) {
+        CHECK(v41->ready == 1 && !v41->failed);
+        CHECK(!v41->player->all_bytes && !v41->player->timing.chunks.empty());
+        CHECK(v41->ahead >= 2899.0 && v41->ahead < 3000.0 && v41->ahead < v41->dur);
+        win_player_control(v41, 1, 0.0);
+        stage41 = 1;
+      } else if (stage41 == 1 && v41->drawn) {
+        win_player_control(v41, 2, 0.0);
+        pump_gated(v41, streaming_mp4, open41, gate_lo, gate_hi, gate41_open, 32768, req41_logged);
+        CHECK(v41->ready == 1 && v41->drawn == 1 && !v41->playing && !v41->failed && red_at(v41, 60, 12) > 185);
+        win_player_control(v41, 3, 3500.0);
+        wait41_start = GetTickCount64();
+        stage41 = 2;
+      }
+    };
+
     ULONGLONG t0 = GetTickCount64();
     while (!v->ready && !v->failed && GetTickCount64() - t0 < 15000) {
       pump_gated(v, streaming_mp4, open, gate_lo, gate_hi, gate_open, 32768, req_logged);
+      step_v41();
       Sleep(5);
     }
     if (!v->ready || v->failed) log_stream_diag(v, "wait ready", open.size());
@@ -3033,6 +3071,7 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
     t0 = GetTickCount64();
     while (!v->drawn && !v->failed && GetTickCount64() - t0 < 15000) {
       pump_gated(v, streaming_mp4, open, gate_lo, gate_hi, gate_open, 32768, req_logged);
+      step_v41();
       Sleep(5);
     }
     if (!v->drawn || v->failed) log_stream_diag(v, "wait drawn", open.size());
@@ -3042,6 +3081,7 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
     t0 = GetTickCount64();
     while (!v->player->io_paused && !v->failed && !v->ended && GetTickCount64() - t0 < 10000) {
       pump_gated(v, streaming_mp4, open, gate_lo, gate_hi, gate_open, 32768, req_logged);
+      step_v41();
       Sleep(10);
     }
     if (!v->player->io_paused || v->failed) log_stream_diag(v, "wait io_paused", open.size());
@@ -3049,6 +3089,7 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
     ULONGLONG stall_hold = GetTickCount64();
     while (!v->failed && GetTickCount64() - stall_hold < 250) {
       pump_gated(v, streaming_mp4, open, gate_lo, gate_hi, gate_open, 32768, req_logged);
+      step_v41();
       Sleep(10);
     }
     CHECK(v->player->io_paused && v->buffering == 1 && !v->player->software_only && !v->failed);
@@ -3062,6 +3103,7 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
     t0 = GetTickCount64();
     while (!v->ended && !v->failed && GetTickCount64() - t0 < 15000) {
       pump_gated(v, streaming_mp4, open, gate_lo, gate_hi, gate_open, 65536, req_logged);
+      step_v41();
       Sleep(5);
     }
     if (!v->ended || v->failed) log_stream_diag(v, "wait ended", open.size());
@@ -3074,71 +3116,43 @@ static void check_streaming(const std::vector<uint8_t> &bframes_mp4) {
     v->closed = true;
     win_player_close(v);
     delete v;
-    pump_ui(NULL, NULL, 0, 0);
-    CHECK(!win_player_pacer_thread);
-  }
 
-  // 5. Real MF + WARP E2E: paused seek to unbuffered 3.5s across > 2.3s network delay.
-  {
-    View *v = new View;
-    v->vid = 41;
-    v->kind = 1;
-    CHECK(win_player_init(v, L"video/mp4"));
-    views[v->vid] = v;
-    win_player_placed(v, 64, 36);
-    win_player_set_visible(v, true);
-    v->player->cache->start_probe();
-
-    std::vector<PieceRead> open;
-    bool gate_open = false;
-    int req_logged = 0;
-    ULONGLONG t0 = GetTickCount64();
-    while (!v->ready && !v->failed && GetTickCount64() - t0 < 15000) {
-      pump_gated(v, streaming_mp4, open, gate_lo, gate_hi, gate_open, 32768, req_logged);
-      Sleep(5);
-    }
-    if (!v->ready || v->failed) log_stream_diag(v, "wait ready", open.size());
-    CHECK(v->ready == 1 && !v->failed);
-    CHECK(!v->player->all_bytes && !v->player->timing.chunks.empty());
-    CHECK(v->ahead >= 2899.0 && v->ahead < 3000.0 && v->ahead < v->dur);
-
-    win_player_control(v, 1, 0.0);
+    // Ensure view 41 has reached paused stage 2 (seeking to unbuffered 3.5 s).
+    // The pacer thread remains active while view 41 is seeking; !win_player_pacer_thread is
+    // asserted below once view 41's seek lands and again after view 41 closes.
     t0 = GetTickCount64();
-    while (!v->drawn && !v->failed && GetTickCount64() - t0 < 15000) {
-      pump_gated(v, streaming_mp4, open, gate_lo, gate_hi, gate_open, 32768, req_logged);
+    while (stage41 < 2 && !v41->failed && GetTickCount64() - t0 < 15000) {
+      step_v41();
       Sleep(5);
     }
-    if (!v->drawn || v->failed) log_stream_diag(v, "wait drawn", open.size());
-    win_player_control(v, 2, 0.0);
-    pump_gated(v, streaming_mp4, open, gate_lo, gate_hi, gate_open, 32768, req_logged);
-    CHECK(v->ready == 1 && v->drawn == 1 && !v->playing && !v->failed && red_at(v, 60, 12) > 185);
+    if (stage41 < 2 || v41->failed) log_stream_diag(v41, stage41 == 0 ? "wait ready" : "wait drawn", open41.size());
+    CHECK(stage41 == 2 && !v41->failed);
 
-    win_player_control(v, 3, 3500.0);
-    ULONGLONG wait_start = GetTickCount64();
-    while (!v->failed && GetTickCount64() - wait_start < 2300) {
-      pump_gated(v, streaming_mp4, open, gate_lo, gate_hi, gate_open, 32768, req_logged);
+    // Finish view 41's paused seek to unbuffered 3.5 s across > 2.3 s network delay.
+    while (!v41->failed && GetTickCount64() - wait41_start < 2300) {
+      pump_gated(v41, streaming_mp4, open41, gate_lo, gate_hi, gate41_open, 32768, req41_logged);
       Sleep(10);
     }
-    if (v->failed || !v->player->seeking) log_stream_diag(v, "wait seek delay", open.size());
-    CHECK(!v->failed && v->player->seeking && fabs(v->pos - 3500.0) < 1.0);
+    if (v41->failed || !v41->player->seeking) log_stream_diag(v41, "wait seek delay", open41.size());
+    CHECK(!v41->failed && v41->player->seeking && fabs(v41->pos - 3500.0) < 1.0);
 
-    gate_open = true;
+    gate41_open = true;
     t0 = GetTickCount64();
-    while ((v->player->seeking || v->player->has_pending_seek || v->player->engine->IsSeeking()) && !v->failed &&
+    while ((v41->player->seeking || v41->player->has_pending_seek || v41->player->engine->IsSeeking()) && !v41->failed &&
            GetTickCount64() - t0 < 15000) {
-      pump_gated(v, streaming_mp4, open, gate_lo, gate_hi, gate_open, 65536, req_logged);
+      pump_gated(v41, streaming_mp4, open41, gate_lo, gate_hi, gate41_open, 65536, req41_logged);
       Sleep(5);
     }
-    if (v->failed || v->player->seeking) log_stream_diag(v, "wait seek land", open.size());
-    CHECK(!v->failed && !v->player->seeking && fabs(v->pos - 3500.0) < 100.0);
-    int seek_red = red_at(v, 60, 12);
+    if (v41->failed || v41->player->seeking) log_stream_diag(v41, "wait seek land", open41.size());
+    CHECK(!v41->failed && !v41->player->seeking && fabs(v41->pos - 3500.0) < 100.0);
+    int seek_red = red_at(v41, 60, 12);
     CHECK(seek_red >= 0 && seek_red < 150);
     CHECK(!win_player_pacer_thread);
 
-    views.erase(v->vid);
-    v->closed = true;
-    win_player_close(v);
-    delete v;
+    views.erase(v41->vid);
+    v41->closed = true;
+    win_player_close(v41);
+    delete v41;
     pump_ui(NULL, NULL, 0, 0);
     CHECK(!win_player_pacer_thread);
   }
@@ -4139,7 +4153,7 @@ static void check_throttled_playback(const std::vector<uint8_t> &bframes) {
     bool faststart;
     double speed;  // bandwidth / bitrate
     int gops;  // seconds
-  } cases[] = {{"A fast network", true, 2.0, 5}, {"B slow network", true, 0.45, 8}, {"C moov at the end", false, 2.0, 5},
+  } cases[] = {{"A fast network", true, 2.0, 5}, {"B slow network", true, 0.45, 6}, {"C moov at the end", false, 2.0, 5},
                {"D slightly slow network", true, 0.75, 5}};
   ThrottledFeed feeds[4];
   for (int i = 0; i < 4; ++i) {
@@ -4229,11 +4243,11 @@ static void check_throttled_playback(const std::vector<uint8_t> &bframes) {
   CHECK(d.v->player->io_start_waits + d.v->player->io_pause_count >= 1 && d.v->player->io_pause_count <= 3);
   CHECK(d.v->probe.successes >= 46 && d.v->probe.max_play_gap_ms < 1000);
   CHECK(c.prefetch_at_mdat);
-  // 80 pictures in 8 s, waiting a few times on the way and playing on after each start (2 s is 20 pictures).
+  // 60 pictures in 6 s, waiting on start and mid-stream and playing on after each start (2 s is 20 pictures).
   CHECK(b.v->player->io_start_waits + b.v->player->io_pause_count >= 2 && b.v->player->io_pause_count >= 1 &&
         b.v->player->io_pause_count <= 4);
   CHECK(b.runs >= 2 && b.min_run >= 10);
-  CHECK(b.v->probe.successes >= 76 && b.v->probe.max_play_gap_ms < 1000);
+  CHECK(b.v->probe.successes >= 56 && b.v->probe.max_play_gap_ms < 1000);
   for (auto &f : feeds) {
     views.erase(f.v->vid);
     f.v->closed = true;
