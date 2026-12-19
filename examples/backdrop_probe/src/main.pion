@@ -358,6 +358,7 @@ pub fn main(world : World) -> Int {
           let plat = hostapi::platform()
           wd_last_query.store(1)
           io_eprintln(world, "backdrop probe: query=window_overlay t_ms=\{(hostapi::now() - boot_ms).to_int()}")
+          sleep_ms(world, 3000)
           let ov = hostapi::window_overlay_supported()
           check_resumed_after_wake()
           wd_last_query.store(2)
