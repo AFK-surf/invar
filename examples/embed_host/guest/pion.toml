@@ -77,4 +77,6 @@ flags = [
   "-Wl,/EXPORT:guest_embed_capture_end_count",
   "-Wl,/EXPORT:guest_embed_capture_last_end_id",
   "-Wl,/EXPORT:guest_embed_capture_read_px",
+  "-Wl,/EXPORT:guest_embed_cap_warp_set",
+  "-Wl,/EXPORT:guest_embed_effect_read_px",
 ]
