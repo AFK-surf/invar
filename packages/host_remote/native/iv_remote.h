@@ -43,9 +43,15 @@ iv_result iv_remote_resize_with_target(int id, double layout_w, double layout_h,
 void *iv_remote_view(int id);
 // Opt in per surface. The first responder handles editing shortcuts during
 // text input. Other Command equivalents report the hardware key and modifier
-// bits (Shift 1, Control 2, Option 4, Command 8) and continue to AppKit.
-// NULL or detach clears the callback. Do not reenter the host.
+// bits (Shift 1, Control 2, Option 4, Command 8):
+// - iv_remote_set_unhandled_key (legacy): observes the shortcut and always
+//   returns NO so AppKit continues menu/key-equivalent dispatch.
+// - iv_remote_set_unhandled_key_handler: returns nonzero to consume the event
+//   (performKeyEquivalent: returns YES, preventing AppKit menu fallback), or 0
+//   to let AppKit continue dispatch.
+// Setting either replaces the other; NULL or detach clears both. Do not reenter the host.
 void iv_remote_set_unhandled_key(int id, iv_mac_unhandled_key_fn callback);
+void iv_remote_set_unhandled_key_handler(int id, iv_mac_unhandled_key_handler_fn callback, void *context);
 void iv_remote_flags(int id, int flags);
 iv_result iv_remote_tick(double monotonic_ms);
 void iv_remote_invalidate(int id);

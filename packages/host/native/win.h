@@ -80,6 +80,12 @@ void mb_embed_set_flags(int32_t wid, int32_t flags);
 void mb_embed_detach(int32_t wid);
 void *mb_embed_view(int32_t wid);
 void *mb_embed_container(int32_t wid);
+// Optional consuming handler for Ctrl shortcuts (excluding AltGr, and excluding field-editing
+// shortcuts while an IME text field is active) in embed_mode. Return nonzero to consume the
+// key-down event, or 0 to let Win32 DefWindowProc / the embedding host handle it.
+// Pass NULL to clear and restore default behavior.
+typedef int32_t (*mb_unhandled_key_handler_fn)(int32_t wid, int32_t vk, int32_t mods, void *context);
+void mb_embed_set_unhandled_key_handler(mb_unhandled_key_handler_fn fn, void *context);
 void mb_embed_tick(void);
 // On the UI thread after a tick, across all surfaces. On zero the host can hand the
 // clock back with mb_embed_set_host_pump(0); future deadlines keep their own timer.

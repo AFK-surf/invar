@@ -21,6 +21,8 @@ void mb_host_request_frame(void) {
   int flags;
   int keyId;
   iv_mac_unhandled_key_fn unhandledKey;
+  iv_mac_unhandled_key_handler_fn unhandledKeyHandler;
+  void *unhandledKeyContext;
   NSTrackingArea *tracking;
   BOOL hovered;
   NSUInteger captured;
@@ -143,7 +145,7 @@ static NSUInteger button_mask(NSEvent *event) {
 - (void)flagsChanged:(NSEvent *)event { [self forwardEvent:event]; }
 - (void)keyUp:(NSEvent *)event { if (![self forwardEvent:event]) [super keyUp:event]; }
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
-  if (!unhandledKey || event.type != NSEventTypeKeyDown ||
+  if ((!unhandledKey && !unhandledKeyHandler) || event.type != NSEventTypeKeyDown ||
       !(event.modifierFlags & NSEventModifierFlagCommand) || self.window.firstResponder != self)
     return [super performKeyEquivalent:event];
 
@@ -162,6 +164,8 @@ static NSUInteger button_mask(NSEvent *event) {
   }
   int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
              ((m & NSEventModifierFlagOption) ? 4 : 0) | 8;
+  if (unhandledKeyHandler)
+    return unhandledKeyHandler(keyId, key, mods, unhandledKeyContext) != 0 ? YES : NO;
   unhandledKey(keyId, key, mods);
   return NO;
 }
@@ -204,6 +208,17 @@ void iv_mac_set_unhandled_key(void *view, int id, iv_mac_unhandled_key_fn callba
   if (!v) return;
   v->keyId = id;
   v->unhandledKey = callback;
+  v->unhandledKeyHandler = NULL;
+  v->unhandledKeyContext = NULL;
+}
+
+void iv_mac_set_unhandled_key_handler(void *view, int id, iv_mac_unhandled_key_handler_fn callback, void *context) {
+  IVInputView *v = (__bridge IVInputView *)view;
+  if (!v) return;
+  v->keyId = id;
+  v->unhandledKey = NULL;
+  v->unhandledKeyHandler = callback;
+  v->unhandledKeyContext = callback ? context : NULL;
 }
 
 void iv_mac_flags(void *view, int flags) {
@@ -230,6 +245,8 @@ void iv_mac_detach(void *view) {
   IVInputView *v = (__bridge_transfer IVInputView *)view;
   if (!v) return;
   v->unhandledKey = NULL;
+  v->unhandledKeyHandler = NULL;
+  v->unhandledKeyContext = NULL;
   v->input = (iv_mac_input){0};
   [v removeFromSuperview];
 }

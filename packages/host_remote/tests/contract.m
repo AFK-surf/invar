@@ -52,6 +52,17 @@ static void unhandled(int id, int key, int mods) {
   modifiers = mods;
 }
 
+static int handler_calls, handler_surface, handler_hardware, handler_modifiers, handler_return;
+static void *handler_context;
+static int unhandled_handler(int id, int key, int mods, void *ctx) {
+  ++handler_calls;
+  handler_surface = id;
+  handler_hardware = key;
+  handler_modifiers = mods;
+  handler_context = ctx;
+  return handler_return;
+}
+
 static BOOL equivalent(NSView *v, NSString *text, unsigned short key, NSEventModifierFlags flags) {
   NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags
       timestamp:0 windowNumber:v.window.windowNumber context:nil characters:text
@@ -81,13 +92,57 @@ static int shortcuts(NSView *parent) {
       calls != 2 || hardware != 31 || modifiers != 15) return 0;
   iv_remote_set_unhandled_key(2, NULL);
   if (equivalent(v, @"w", 13, cmd) || calls != 2) return 0;
+
+  // Consuming unhandled-key handler: returns YES when handler consumes (nonzero),
+  // NO when handler returns 0, respects imeActive editing shortcuts, and is mutually
+  // exclusive with legacy iv_remote_set_unhandled_key.
+  int ctx_tag = 42;
+  handler_calls = 0;
+  handler_surface = handler_hardware = handler_modifiers = 0;
+  handler_context = NULL;
+  handler_return = 1;
+  iv_mac_ime((__bridge void *)v, NULL, 0, 0, 0, 0, 0, 0, 0);
+  iv_remote_set_unhandled_key_handler(2, unhandled_handler, &ctx_tag);
+  if (!equivalent(v, @"z", 6, cmd) || handler_calls != 1 || handler_surface != 2 ||
+      handler_hardware != 6 || handler_modifiers != 8 || handler_context != &ctx_tag || calls != 2)
+    return 0;
+  handler_return = 0;
+  if (equivalent(v, @"w", 13, cmd | NSEventModifierFlagShift) || handler_calls != 2 ||
+      handler_surface != 2 || handler_hardware != 13 || handler_modifiers != 9 ||
+      handler_context != &ctx_tag || calls != 2)
+    return 0;
+  // While IME is active, field-editing Cmd shortcuts stay in the view without invoking handler.
+  handler_return = 1;
+  iv_mac_ime((__bridge void *)v, "", 0, 0, 0, 0, 0, 1, 1);
+  if (!equivalent(v, @"z", 6, cmd) || !equivalent(v, @"Z", 6, cmd | NSEventModifierFlagShift) ||
+      !equivalent(v, @"a", 0, cmd) || !equivalent(v, @"", 123, cmd) || handler_calls != 2)
+    return 0;
+  // Non-editing Cmd shortcuts still reach the handler while IME is active.
+  if (!equivalent(v, @"w", 13, cmd) || handler_calls != 3 || handler_hardware != 13 || handler_modifiers != 8)
+    return 0;
+  // Clearing with NULL stops dispatching.
+  iv_remote_set_unhandled_key_handler(2, NULL, &ctx_tag);
+  if (equivalent(v, @"w", 13, cmd) || handler_calls != 3 || calls != 2) return 0;
+  // Mutual exclusion: switching from handler to legacy clears handler and returns NO.
+  iv_remote_set_unhandled_key_handler(2, unhandled_handler, &ctx_tag);
   iv_remote_set_unhandled_key(2, unhandled);
+  if (equivalent(v, @"w", 13, cmd) || calls != 3 || handler_calls != 3) return 0;
+  // Switching from legacy back to handler clears legacy and returns YES when consumed.
+  iv_remote_set_unhandled_key_handler(2, unhandled_handler, &ctx_tag);
+  if (!equivalent(v, @"z", 6, cmd | NSEventModifierFlagOption) || calls != 3 ||
+      handler_calls != 4 || handler_hardware != 6 || handler_modifiers != 12)
+    return 0;
+  // Detach clears handler on both the detached view and any reused surface slot.
   iv_remote_detach(2);
   if (iv_remote_attach(p, "Reused", 0) != 2) return 0;
   NSView *next = (__bridge NSView *)iv_remote_view(2);
-  if (![window makeFirstResponder:next] || equivalent(next, @"w", 13, cmd) || calls != 2) return 0;
+  if (![window makeFirstResponder:next] || equivalent(next, @"w", 13, cmd) ||
+      calls != 3 || handler_calls != 4)
+    return 0;
   [parent addSubview:v];
-  if (![window makeFirstResponder:v] || equivalent(v, @"w", 13, cmd) || calls != 2) return 0;
+  if (![window makeFirstResponder:v] || equivalent(v, @"w", 13, cmd) ||
+      calls != 3 || handler_calls != 4)
+    return 0;
   [v removeFromSuperview];
   iv_remote_detach(2);
   iv_remote_detach(1);

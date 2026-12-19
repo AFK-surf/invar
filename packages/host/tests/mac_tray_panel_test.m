@@ -4265,6 +4265,98 @@ static void test_mac_embed_presented_receipt(void) {
   win_use(saved_active);
 }
 
+static int embed_uk_legacy_calls, embed_uk_legacy_wid, embed_uk_legacy_kc, embed_uk_legacy_mods;
+static void embed_uk_legacy_cb(int32_t wid, int32_t keycode, int32_t mods) {
+  embed_uk_legacy_calls++;
+  embed_uk_legacy_wid = wid;
+  embed_uk_legacy_kc = keycode;
+  embed_uk_legacy_mods = mods;
+}
+
+static int embed_uk_handler_calls, embed_uk_handler_wid, embed_uk_handler_kc, embed_uk_handler_mods, embed_uk_handler_ret;
+static void *embed_uk_handler_ctx;
+static int32_t embed_uk_handler_cb(int32_t wid, int32_t keycode, int32_t mods, void *context) {
+  embed_uk_handler_calls++;
+  embed_uk_handler_wid = wid;
+  embed_uk_handler_kc = keycode;
+  embed_uk_handler_mods = mods;
+  embed_uk_handler_ctx = context;
+  return embed_uk_handler_ret;
+}
+
+static void test_mac_embed_unhandled_key_handler(void) {
+  mb_callbacks saved_mb = mb_cb;
+  int saved_active = win_active;
+  BOOL saved_embed = embed_mode;
+  embed_mode = YES;
+  win_use(0);
+  mb_cb = (mb_callbacks){rc_frame, win_pointer, win_wheel, win_key, win_text};
+  MockStateWindow *w = nil;
+  MBWinSlot *s = nil;
+  MBView *v = rc_window(11, &w, &s);
+  CHECK([w makeFirstResponder:v]);
+
+  NSEventModifierFlags cmd = NSEventModifierFlagCommand;
+  NSEvent *cmd_z = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:cmd
+      timestamp:0 windowNumber:w.windowNumber context:nil characters:@"z"
+      charactersIgnoringModifiers:@"z" isARepeat:NO keyCode:6];
+  NSEvent *cmd_shift_z = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+      modifierFlags:(cmd | NSEventModifierFlagShift) timestamp:0 windowNumber:w.windowNumber
+      context:nil characters:@"Z" charactersIgnoringModifiers:@"Z" isARepeat:NO keyCode:6];
+  NSEvent *cmd_w = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:cmd
+      timestamp:0 windowNumber:w.windowNumber context:nil characters:@"w"
+      charactersIgnoringModifiers:@"w" isARepeat:NO keyCode:13];
+  NSEvent *cmd_left = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:cmd
+      timestamp:0 windowNumber:w.windowNumber context:nil characters:@""
+      charactersIgnoringModifiers:@"" isARepeat:NO keyCode:123];
+
+  int ctx_tag = 77;
+  embed_uk_legacy_calls = embed_uk_handler_calls = 0;
+  embed_uk_handler_wid = embed_uk_handler_kc = embed_uk_handler_mods = 0;
+  embed_uk_handler_ctx = NULL;
+  embed_uk_handler_ret = 1;
+  v.imeActive = NO;
+
+  // 1. Handler consumes Cmd+Z (returns 1 -> performKeyEquivalent: returns YES).
+  mb_embed_set_unhandled_key_handler(embed_uk_handler_cb, &ctx_tag);
+  CHECK([v performKeyEquivalent:cmd_z] == YES);
+  CHECK(embed_uk_handler_calls == 1 && embed_uk_handler_wid == 11 && embed_uk_handler_kc == 6 &&
+        embed_uk_handler_mods == 8 && embed_uk_handler_ctx == &ctx_tag && embed_uk_legacy_calls == 0);
+
+  // 2. Handler passes through Cmd+W (returns 0 -> performKeyEquivalent: returns NO).
+  embed_uk_handler_ret = 0;
+  CHECK([v performKeyEquivalent:cmd_w] == NO);
+  CHECK(embed_uk_handler_calls == 2 && embed_uk_handler_wid == 11 && embed_uk_handler_kc == 13 &&
+        embed_uk_handler_mods == 8 && embed_uk_handler_ctx == &ctx_tag);
+
+  // 3. With imeActive, field-editing shortcuts stay in the view (YES) without calling handler.
+  embed_uk_handler_ret = 1;
+  v.imeActive = YES;
+  CHECK([v performKeyEquivalent:cmd_z] == YES);
+  CHECK([v performKeyEquivalent:cmd_shift_z] == YES);
+  CHECK([v performKeyEquivalent:cmd_left] == YES);
+  CHECK(embed_uk_handler_calls == 2);
+  // Non-editing Cmd+W still reaches the handler while imeActive.
+  CHECK([v performKeyEquivalent:cmd_w] == YES);
+  CHECK(embed_uk_handler_calls == 3 && embed_uk_handler_kc == 13);
+
+  // 4. Mutual exclusion with legacy mb_embed_set_unhandled_key and NULL clear.
+  v.imeActive = NO;
+  mb_embed_set_unhandled_key(embed_uk_legacy_cb);
+  CHECK([v performKeyEquivalent:cmd_z] == NO);
+  CHECK(embed_uk_legacy_calls == 1 && embed_uk_legacy_wid == 11 && embed_uk_legacy_kc == 6 &&
+        embed_uk_legacy_mods == 8 && embed_uk_handler_calls == 3);
+  mb_embed_set_unhandled_key_handler(NULL, &ctx_tag);
+  CHECK([v performKeyEquivalent:cmd_z] == NO);
+  CHECK(embed_uk_legacy_calls == 1 && embed_uk_handler_calls == 3);
+
+  mb_embed_detach(11);
+  mb_embed_set_unhandled_key_handler(NULL, NULL);
+  embed_mode = saved_embed;
+  mb_cb = saved_mb;
+  win_use(saved_active);
+}
+
 // A surface's detach put off till the main queue gets to it (mb_host_windows' 3, embedded) detaches that surface, never
 // one attached under its number meanwhile (the container may detach it first and the number go to another).
 static void test_mac_deferred_detach(void) {
@@ -10072,6 +10164,7 @@ int main(int argc, char **argv) {
       test_mac_late_events_number_reused();
       test_mac_deferred_detach();
       test_mac_embed_presented_receipt();
+      test_mac_embed_unhandled_key_handler();
       test_mac_embed_flags();
       test_mac_embed_prepresent();
       test_mac_native_view_canvas_leave(v0, s0);

@@ -440,6 +440,8 @@ static int win_active;  // the window in place (0, the first, between frames and
 static int win_making;  // the window whose views are being made (their layer its: makeBackingLayer)
 static BOOL embed_mode = NO;
 static mb_unhandled_key_fn embed_unhandled_key_cb = NULL;
+static mb_unhandled_key_handler_fn embed_unhandled_key_handler_cb = NULL;
+static void *embed_unhandled_key_handler_ctx = NULL;
 static void a11y_swap(MBWinSlot *from, MBWinSlot *to);
 
 static double window_content_zoom;  // (below: the zoom of the window in place)
@@ -2395,9 +2397,14 @@ static NSCursor *cursor_of(int kind) {
                     e.keyCode == 51 || e.keyCode == 117);
     if (!editCmd) {
       if (!mb_mac_keycode_is_modifier(e.keyCode)) (void)mb_non_mod_seq_bump(&mac_non_mod_key_down_seq);
-      if (embed_unhandled_key_cb) {
+      if (embed_unhandled_key_handler_cb || embed_unhandled_key_cb) {
         int mods = ((m & NSEventModifierFlagShift) ? 1 : 0) | ((m & NSEventModifierFlagControl) ? 2 : 0) |
                    ((m & NSEventModifierFlagOption) ? 4 : 0) | ((m & NSEventModifierFlagCommand) ? 8 : 0);
+        if (embed_unhandled_key_handler_cb) {
+          return embed_unhandled_key_handler_cb(self.wid, (int32_t)e.keyCode, mods, embed_unhandled_key_handler_ctx) != 0
+                     ? YES
+                     : NO;
+        }
         embed_unhandled_key_cb(self.wid, (int32_t)e.keyCode, mods);
       }
       return NO;
@@ -7274,6 +7281,14 @@ void mb_host_hotkey_clear(moonbit_string_t id_s) {
 
 void mb_embed_set_unhandled_key(mb_unhandled_key_fn fn) {
   embed_unhandled_key_cb = fn;
+  embed_unhandled_key_handler_cb = NULL;
+  embed_unhandled_key_handler_ctx = NULL;
+}
+
+MB_EMBED_RECEIPT_API void mb_embed_set_unhandled_key_handler(mb_unhandled_key_handler_fn fn, void *context) {
+  embed_unhandled_key_cb = NULL;
+  embed_unhandled_key_handler_cb = fn;
+  embed_unhandled_key_handler_ctx = fn ? context : NULL;
 }
 
 // The host's receipts of an embedded view's next frame presented (mac_embed.h mb_embed_request_presented): asked by ticket,
