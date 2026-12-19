@@ -12,7 +12,7 @@
 // for this process to end first: two cores never share the data, nor the bus's name); the app quit with one ready, it
 // is put in place as it goes (update_at_quit), not opened again. How it goes the app reads
 // (`update_state`: the phase, how far, what went wrong, the build), told each time it changes (MB_OUTSIDE_UPDATE, id 1:
-// 0 while the host works at it, 1 once it is ready, -1 failed). Included by linux_app.c after linux_life.h (app_id, quit).
+// 0 while the host works at it, 1 once it is ready, -1 failed). Included by linux_app.c after linux_life.h (app_id, quit_now).
 // Where the core says a delta from this build (update_fetch's `delta`), that is tried first: downloaded as the archive
 // would be (`<name>.delta`), applied to the installed folder's files (update_delta.h) into the release's tar as it was
 // before it was gzipped (`<name>.raw`; tar reads either), checked against the size and SHA-256 the feed says for it, and
@@ -689,7 +689,7 @@ static gboolean update_again(gpointer data) {
     update_say("failed", -1, "could not launch updater");
     return G_SOURCE_REMOVE;
   }
-  quit();
+  quit_now();
   return G_SOURCE_REMOVE;
 }
 
@@ -706,7 +706,7 @@ static gboolean update_again(gpointer data) {
 static int relaunch_asked;
 static gboolean relaunch_quit(gpointer data) {
   (void)data;
-  quit();
+  quit_now();
   return G_SOURCE_REMOVE;
 }
 static int relaunch(void) {

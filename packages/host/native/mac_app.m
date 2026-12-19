@@ -10742,6 +10742,18 @@ static void update_gc_staged(NSString *keepStageDir, NSString *activeStagedPath)
   }
 }
 
+// The replacement is already waiting for this process. Finish any pending
+// AppKit reply instead of asking the application to defer termination again.
+static void update_quit_after_handoff(void) {
+  update_reopens = YES;
+  mac_quitting = YES;
+  if (mac_quit_deferred) {
+    mac_finish_deferred_quit();
+  } else if (!mac_quit_replied && !mac_terminated) {
+    MB_MAC_TERMINATE();
+  }
+}
+
 // Startup recovery & deferred next-launch update handoff (called before creating any window).
 // Returns YES when the external updater helper accepted handoff and this process is terminating.
 // Zero helper spawns on normal `idle`/`committed`/absent journal with no pending quit-time update.
@@ -10787,8 +10799,7 @@ static BOOL update_startup_check(void) {
       if (MB_MAC_UPDATER_SPAWN_ACCEPT(helper, args, acceptPath, &why)) {
         update_log([NSString stringWithFormat:@"startup recovery accepted handoff for phase %@; exiting for restore", phase]);
         update_applying_now = YES;
-        update_reopens = YES;
-        MB_MAC_TERMINATE();
+        update_quit_after_handoff();
         return YES;
       }
       [fm removeItemAtPath:acceptPath error:NULL];
@@ -10835,8 +10846,7 @@ static BOOL update_startup_check(void) {
               [fm removeItemAtPath:update_pending_apply_path() error:NULL];
               update_log([NSString stringWithFormat:@"deferred next-launch handoff accepted for build %lld; exiting", newBuild]);
               update_applying_now = YES;
-              update_reopens = YES;
-              MB_MAC_TERMINATE();
+              update_quit_after_handoff();
               return YES;
             }
             [fm removeItemAtPath:acceptPath error:NULL];
@@ -11561,8 +11571,7 @@ void mb_host_update_apply(moonbit_string_t said) {
         MB_MAC_UPDATER_REOPEN(appPath, logPath);
         // (put in place and reopened, this one quitting now: @hostapi.relaunch's to leave to it; set here alone, so a
         // failed apply, or one still being checked, leaves relaunch as it was)
-        update_reopens = YES;
-        MB_MAC_TERMINATE();
+        update_quit_after_handoff();
       });
       return;
     }
@@ -11608,8 +11617,7 @@ void mb_host_update_apply(moonbit_string_t said) {
     }
     update_log([NSString stringWithFormat:@"updater helper accepted build %lld; terminating app", newBuild]);
     mac_run_on_main_runloop(^{
-      update_reopens = YES;  // (its helper reopens it, this one quitting now: as the in-place replace above)
-      MB_MAC_TERMINATE();
+      update_quit_after_handoff();
     });
   });
 }

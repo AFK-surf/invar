@@ -4929,6 +4929,7 @@ void mb_linux_test_set_in_snapshot(int32_t wid, int32_t depth) {
   win_slots[wid].in_snapshot = depth > 0 ? depth : 0;
 }
 void mb_linux_test_trigger_quit(void) { quit(); }
+void mb_linux_test_trigger_relaunch_quit(void) { relaunch_quit(NULL); }
 void mb_linux_test_set_before_quit_timeout_ms(uint32_t ms) { life_before_quit_timeout_ms = ms; }
 int32_t mb_linux_test_quit_deferred(void) { return life_quit_deferred; }
 

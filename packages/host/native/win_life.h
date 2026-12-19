@@ -2607,9 +2607,9 @@ static int life_message(UINT msg, WPARAM wp, LPARAM lp, LRESULT *r) {
       tell_state();
       *r = 0;
       return 1;
-    // the app quits on its own thread (win_update.h: the installer of a newer build run)
+    // Relaunch or update handoff: the replacement is waiting. Skip before_quit.
     case WM_MB_QUIT:
-      quit();
+      win_quit_clean(0);
       return 1;
     // a notification tapped (win_notify.cpp): record user foreground intent, deliver between frames first,
     // bring back window 0 unless the app fronted a window or claimed the tap

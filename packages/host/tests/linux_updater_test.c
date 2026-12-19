@@ -35,7 +35,7 @@ static const char *app_id(void) { return test_app_id; }
 static void mb_app_wake(void) { wake_calls++; }
 static void schedule(void) { schedule_calls++; }
 static void away_frame_soon(void) {}  // (linux_app.c: the frame built while no window is on the screen)
-static void quit(void) { quit_calls++; }
+static void quit_now(void) { quit_calls++; }
 static int app_link(const char *s) { return s && !strncmp(s, "myapp:", 6); }
 static int window_run(void) { return 0; }
 static int life_quitting = 0;  // (linux_life.h: quitting)

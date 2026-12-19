@@ -49,6 +49,7 @@ typedef int32_t (*mb_before_quit_fn)(void);
 extern void mb_host_set_before_quit(mb_before_quit_fn f);
 extern void mb_host_exit(int32_t code);
 extern void mb_linux_test_trigger_quit(void);
+extern void mb_linux_test_trigger_relaunch_quit(void);
 extern void mb_linux_test_set_before_quit_timeout_ms(uint32_t ms);
 extern int32_t mb_linux_test_quit_deferred(void);
 
@@ -189,6 +190,25 @@ static void case_defer_then_exit(void) {
   g_main_loop_unref(loop);
 }
 
+// The child must exit directly, without a main loop to run the fallback timer.
+static int32_t cb_mark_defer(void) {
+  write_mark('Q');
+  return cb_defer();
+}
+
+static void case_relaunch(void) {
+  mb_host_set_before_quit(cb_mark_defer);
+  mb_linux_test_trigger_relaunch_quit();
+}
+
+static void case_defer_then_relaunch(void) {
+  mb_host_set_before_quit(cb_mark_defer);
+  mb_linux_test_trigger_quit();
+  if (!mb_linux_test_quit_deferred()) _exit(94);
+  if (g_calls != 1) _exit(95);
+  mb_linux_test_trigger_relaunch_quit();
+}
+
 static void case_sync_exit(void) {
   g_calls = 0;
   mb_host_set_before_quit(cb_sync_exit);
@@ -227,6 +247,8 @@ int main(void) {
   assert_case("unregistered", case_unregistered, 0, 0, 0);
   assert_case("allow", case_allow, 0, 'A', 0);
   assert_case("defer_then_exit", case_defer_then_exit, 0, 'D', 0);
+  assert_case("relaunch", case_relaunch, 0, 0, 0);
+  assert_case("defer_then_relaunch", case_defer_then_relaunch, 0, 'Q', 0);
   assert_case("sync_exit", case_sync_exit, 0, 'S', 0);
   assert_case("fallback_timeout", case_fallback_timeout, 0, 'F', 40);
   printf("linux_before_quit_test: OK\n");
