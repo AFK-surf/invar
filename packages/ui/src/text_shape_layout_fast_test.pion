@@ -527,6 +527,7 @@ test "layout_text: line height, ascent and height bit for bit as font_metrics + 
     face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=2.0, weight_off=0)
     let third = lay.get()
     tslf_check(runs.v == 3 && third == ref_now(), "followed: a new companion scale")
+    lay.dispose()
     face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
     face_set_cjk(hostapi::face_code, 0, scale=1.0, weight_off=0)
     host.font_metrics = metrics_was

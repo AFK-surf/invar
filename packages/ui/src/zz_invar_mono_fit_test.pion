@@ -426,3 +426,25 @@ test "mono_fit: phase zero fixes the scale across all four phases at 1x and 1.5x
     }
   }
 }
+
+test "mono_fit: tiny colour atlas from an earlier Tester does not leak into a later colour glyph run" {
+  let prev = Tester::new(fn(_) { () }, w=200.0, h=100.0, scale=1.0)
+  let prev_host = hostapi::host()
+  prev_host.atlas_size = fn(_) { 12 }
+  reset_glyph_atlas()
+  prev.dispose()
+
+  let t = Tester::new(fn(_) { () }, w=900.0, h=300.0, scale=mft_sc)
+  mft_host(12.0, mft_sc, mft_arrow)
+  let h = hostapi::host()
+  let original = h.glyph
+  h.glyph = fn(key, out) {
+    original(key, out)
+    out[6] = 1.0
+  }
+  set_view_app(mft_code_words("a↔b"))
+  t.draw()
+  mft_check(mft_glyphs().length() == 3, "colour glyphs placed after prior tiny colour atlas")
+  mft_whole(1, 12.0, 1.3, "colour after tiny atlas")
+  t.dispose()
+}

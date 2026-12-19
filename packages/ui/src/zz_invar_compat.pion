@@ -901,19 +901,13 @@ pub fn reset_glyph_atlas() -> Unit {
   if sz > 0 {
     text_cache.atlas = Some(hostapi::PagedAtlas::new(false, sz, glyphs_held_drawn))
   } else {
-    match text_cache.atlas {
-      Some(a) => a.clear()
-      Option::None => ()
-    }
+    text_cache.atlas = Option::None
   }
   let csz = h_atlas_size(true)
   if csz > 0 {
     text_cache.colour_atlas = Some(hostapi::PagedAtlas::new(true, csz, glyphs_held_drawn))
   } else {
-    match text_cache.colour_atlas {
-      Some(a) => a.clear()
-      Option::None => ()
-    }
+    text_cache.colour_atlas = Option::None
   }
   text_cache.fresh.clear()
   glyphs_laid.clear()
@@ -1128,6 +1122,10 @@ pub fn Tester::dispose(self : Tester, keep_glyph_atlas~ : Bool = false) -> Unit 
     Option::None => hostapi::host()
   }
   self.end_run(restore)
+  if !keep_glyph_atlas {
+    text_cache.atlas = Option::None
+    text_cache.colour_atlas = Option::None
+  }
   restore_outer_host_ext()
 }
 

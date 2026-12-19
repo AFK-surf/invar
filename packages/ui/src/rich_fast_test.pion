@@ -256,6 +256,7 @@ test "rich_fast: rich_prep's metrics asked once are line_metrics + set_line bit 
     face_set_cjk(hostapi::face_ui, hostapi::face_ui_cjk, scale=2.0, weight_off=0)
     let third = prep.get()
     rft_check(made.v == 3 && rft_same_bits(third, rft_ref_prep(r)), "followed: a new companion scale")
+    prep.dispose()
     face_set_cjk(hostapi::face_ui, 0, scale=1.0, weight_off=0)
     face_set_cjk(hostapi::face_code, 0, scale=1.0, weight_off=0)
     host.font_metrics = metrics_was
