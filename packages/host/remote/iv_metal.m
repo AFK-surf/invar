@@ -27,6 +27,19 @@ static inline id checked_encoder(id encoder) {
 
 _Static_assert(IV_INSTANCE_FLOATS == MB_INST && MB_GROUP_INST == MB_INST, "instance layout");
 _Static_assert(IV_LAYER_TEX_BASE == MB_LAYER_TEX, "layer texture base");
+_Static_assert(IV_G3D_CAP_SUPPORTED == MB_GPU3D_CAP_SUPPORTED &&
+               IV_G3D_CAP_MSAA_4X == MB_GPU3D_CAP_MSAA_4X &&
+               IV_G3D_CAP_FLOAT_TARGETS == MB_GPU3D_CAP_FLOAT_TARGETS &&
+               IV_G3D_CAP_FLOAT_MSAA == MB_GPU3D_CAP_FLOAT_MSAA &&
+               IV_G3D_CAP_DEPTH_SAMPLE == MB_GPU3D_CAP_DEPTH_SAMPLE &&
+               IV_G3D_CAP_DEPTH_RESOLVE_4X == MB_GPU3D_CAP_DEPTH_RESOLVE_4X &&
+               IV_G3D_CAP_BGRA8_TARGETS == MB_GPU3D_CAP_BGRA8_TARGETS,
+               "wire 3D cap bits must match gpu3d_exec.h");
+_Static_assert(IV_G3D_TARGET_FLOAT16 == MB_GPU3D_TARGET_FLOAT16 &&
+               IV_G3D_TARGET_DEPTH == MB_GPU3D_TARGET_DEPTH &&
+               IV_G3D_TARGET_MSAA_4X == MB_GPU3D_TARGET_MSAA_4X &&
+               IV_G3D_TARGET_MIPMAPS == MB_GPU3D_TARGET_MIPMAPS,
+               "wire 3D target flag bits must match gpu3d_exec.h");
 
 static NSDictionary *at_layers;
 static uint32_t at_backdrop_id;
@@ -556,7 +569,12 @@ iv_result iv_gpu_create(const iv_gpu_device *d, iv_gpu **out) {
                              (__bridge void *)device, NULL, MB_GPU3D_FMT_BGRA8_UNORM, MB_LAYER_TEX)) {
         service->g3d_ready = YES;
         uint32_t raw_caps = (uint32_t)mb_gpu3d_exec_caps_bits(&service->g3d_exec);
-        service->gpu3d_caps = raw_caps & (uint32_t)(MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_BGRA8_TARGETS);
+        // Report only capability bits proven end-to-end over the remote channel.
+        // MB_GPU3D_CAP_DEPTH_SAMPLE and MB_GPU3D_CAP_DEPTH_RESOLVE_4X stay masked because
+        // depth attachments are internal to the executor and not exposed as sampleable layers.
+        service->gpu3d_caps = raw_caps & (uint32_t)(MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_MSAA_4X |
+                                                    MB_GPU3D_CAP_FLOAT_TARGETS | MB_GPU3D_CAP_FLOAT_MSAA |
+                                                    MB_GPU3D_CAP_BGRA8_TARGETS);
       }
     }
   }
@@ -921,6 +939,9 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       uint32_t target_tid = MB_LAYER_TEX + layer_id;
       IVCustomShader *sh = programs[@(op.u.shader_run.program)];
       if (!sh) {
+        // The guest drops its attachment mirror for this target when it enqueues an 8-bit write;
+        // invalidating here keeps the device's 3D attachment ledger <= the guest's mirror.
+        if (service->g3d_ready) mb_gpu3d_exec_invalidate_layer(&service->g3d_exec, (int32_t)layer_id);
         record_op_failure(op_failures, IV_OP_FAIL_PROGRAM_MISSING, seq_lo, layer_id, op.u.shader_run.program);
         *ops_applied = seq;
         continue;
@@ -1434,7 +1455,9 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
           size_t old_sz = service->g3d_buf_sizes[bkey].unsignedLongLongValue;
           BOOL exists = (service->g3d_buf_sizes[bkey] != nil);
           BOOL over_count = (!exists && service->g3d_exec.buffers.count >= IV_MAX_G3D_BUFFERS);
-          BOOL over_bytes = ((size_t)total_len > (size_t)IV_GPU3D_LIVE_BYTES - (service->g3d_live_buf_bytes - old_sz));
+          size_t used_other = service->g3d_live_buf_bytes - old_sz;
+          BOOL over_bytes = (used_other > (size_t)IV_GPU3D_LIVE_BYTES ||
+                             (size_t)total_len > (size_t)IV_GPU3D_LIVE_BYTES - used_other);
           int ok = 0;
           service->g3d_last_rc = 0;
           if (!over_count && !over_bytes) {
@@ -1544,6 +1567,7 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
       } else if (op.kind == IV_OP_G3D_PASS) {
         uint32_t layer_id = op.u.g3d_pass.layer;
         uint32_t w = op.u.g3d_pass.width, h = op.u.g3d_pass.height;
+        uint32_t flags = op.u.g3d_pass.flags;
         uint32_t plen = op.u.g3d_pass.length;
         const uint8_t *pdata = op.u.g3d_pass.data_wire;
         NSNumber *tkey = @(MB_LAYER_TEX + layer_id);
@@ -1554,10 +1578,23 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
           *ops_applied = seq;
           continue;
         }
+        if (!iv_gpu3d_target_flags_allowed(flags, service->gpu3d_caps)) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_CONTENT, seq_lo, layer_id, 0);
+          *ops_applied = seq;
+          continue;
+        }
+        BOOL want_f16 = (flags & MB_GPU3D_TARGET_FLOAT16) != 0;
+        BOOL has_depth = (flags & MB_GPU3D_TARGET_DEPTH) != 0;
+        int samples = (flags & MB_GPU3D_TARGET_MSAA_4X) ? 4 : 1;
+        BOOL mips = ((flags & MB_GPU3D_TARGET_MIPMAPS) != 0) && (w > 1 || h > 1);
+        MTLPixelFormat mtl_fmt = want_f16 ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
+        int exec_fmt = want_f16 ? MB_GPU3D_FMT_RGBA16_FLOAT : MB_GPU3D_FMT_BGRA8_UNORM;
+        int depth_fmt = has_depth ? MB_GPU3D_FMT_DEPTH32_FLOAT : MB_GPU3D_FMT_NONE;
         // Pre-scan structure, resource existence, layer-only texture inputs, and pending budget.
         IVG3dPassLookupCtx lctx = {&service->g3d_exec, layers, pending, NO, YES};
         int has_cc = 0;
-        if (!mb_gpu3d_pass_scan(pdata, (int64_t)plen, (int)w, (int)h, MB_GPU3D_FMT_NONE, 1,
+        if (!mb_gpu3d_pass_scan(pdata, (int64_t)plen, (int)w, (int)h, depth_fmt, samples,
                                 (int32_t)(MB_LAYER_TEX + layer_id), &has_cc, g3d_pass_scan_dev_cb, &lctx)) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
           record_op_failure(op_failures, IV_OP_FAIL_LAYER_CONTENT, seq_lo, layer_id, 0);
@@ -1571,21 +1608,43 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
           *ops_applied = seq;
           continue;
         }
+        // Separate attachment budget check (IV_GPU3D_RT_LIVE_BYTES = 1024 MiB, independent of
+        // IV_GPU3D_LIVE_BYTES buffer ledger) using executor's pure mb_gpu3d_calc_rt_mem.
+        uint64_t old_rt_mem = 0;
+        for (size_t ri = 0; ri < service->g3d_exec.rt_len; ++ri) {
+          if (service->g3d_exec.rts[ri].layer_id == (int32_t)layer_id) {
+            old_rt_mem += service->g3d_exec.rts[ri].mem_bytes;
+          }
+        }
+        uint64_t cur_rt_mem = mb_gpu3d_exec_rt_mem_bytes(&service->g3d_exec);
+        uint64_t other_rt_mem = cur_rt_mem >= old_rt_mem ? (cur_rt_mem - old_rt_mem) : 0;
+        uint64_t new_rt_mem = mb_gpu3d_calc_rt_mem((int)w, (int)h, exec_fmt, depth_fmt, samples,
+                                                   service->g3d_exec.caps.depth_resolve_4x);
+        if (other_rt_mem > (uint64_t)IV_GPU3D_RT_LIVE_BYTES ||
+            new_rt_mem > (uint64_t)IV_GPU3D_RT_LIVE_BYTES - other_rt_mem) {
+          drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
+          record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
+          *ops_applied = seq;
+          continue;
+        }
         BOOL fresh = NO;
         id<MTLTexture> next_dst = nil;
         size_t old_cost = dst ? cost(dst) : 0;
         size_t next_actual = 0;
-        if (!dst || dst.width != w || dst.height != h || dst.pixelFormat != MTLPixelFormatBGRA8Unorm ||
-            dst.mipmapLevelCount > 1) {
+        if (!dst || dst.width != w || dst.height != h || dst.pixelFormat != mtl_fmt ||
+            (dst.mipmapLevelCount > 1) != mips) {
           fresh = YES;
-          if ((size_t)w * (size_t)h * 4U > MAX_BYTES - (*total - old_cost)) {
+          size_t bpp = want_f16 ? 8U : 4U;
+          size_t est_bytes = (size_t)w * (size_t)h * bpp;
+          if (mips) est_bytes += (est_bytes + 2U) / 3U;
+          if (est_bytes > MAX_BYTES - (*total - old_cost)) {
             drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
             record_op_failure(op_failures, IV_OP_FAIL_LAYER_BUDGET, seq_lo, layer_id, 0);
             *ops_applied = seq;
             continue;
           }
-          MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                        width:w height:h mipmapped:NO];
+          MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:mtl_fmt
+                                                                                        width:w height:h mipmapped:mips];
           td.storageMode = MTLStorageModePrivate;
           td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
           next_dst = [dev newTextureWithDescriptor:td];
@@ -1614,11 +1673,13 @@ static iv_result exec_ops(const iv_frame *f, IVTextures *textures, IVTextures *l
           *total = *total - old_cost + next_actual;
           *layer_bytes = *layer_bytes - old_cost + next_actual;
           layers[tkey] = dst = next_dst;
+          // Explicit invalidate for consistency with the 2D rebuild paths (do not rely solely
+          // on the executor's implicit texture-identity eviction across repos).
           mb_gpu3d_exec_invalidate_layer(&service->g3d_exec, (int32_t)layer_id);
         }
         service->g3d_last_rc = 0;
         int32_t ok = apple_gpu3d_pass_encode(&service->g3d_exec, (int32_t)layer_id, dst, fresh ? 1 : 0,
-                                             MB_GPU3D_FMT_NONE, 1, NO, pdata, (int64_t)plen,
+                                             depth_fmt, samples, mips, pdata, (int64_t)plen,
                                              g3d_remote_lookup_tex, &lctx, cb);
         if (!ok) {
           drop_layer_entry(layers, layer_id, total, layer_bytes, touched_layers);
@@ -2111,5 +2172,8 @@ void iv_gpu_test_g3d_stats(iv_gpu *gpu, uint32_t *bufs, uint32_t *samps, uint32_
   if (live_bytes) *live_bytes = (uint64_t)gpu->g3d_live_buf_bytes;
   if (staging_bytes) *staging_bytes = (uint64_t)gpu->g3d_staging_bytes;
   if (pending_destroy_bytes) *pending_destroy_bytes = (uint64_t)gpu->g3d_pending_destroy_bytes;
+}
+uint64_t iv_gpu_test_g3d_rt_mem_bytes(iv_gpu *gpu) {
+  return (gpu && gpu->g3d_ready) ? mb_gpu3d_exec_rt_mem_bytes(&gpu->g3d_exec) : 0;
 }
 #endif

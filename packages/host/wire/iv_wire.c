@@ -305,7 +305,7 @@ static iv_result validate_op_struct(const iv_op *op, uint32_t caps, uint32_t *pa
       return IV_OK;
     case IV_OP_G3D_PASS:
       if (!(caps & IV_CAP_GPU3D)) return IV_UNSUPPORTED;
-      if (op->u.g3d_pass.flags != 0) return IV_UNSUPPORTED;
+      if ((op->u.g3d_pass.flags & ~(uint32_t)IV_G3D_PASS_FLAGS_MASK) != 0) return IV_UNSUPPORTED;
       if (op->u.g3d_pass.width > IV_MAX_SIDE || op->u.g3d_pass.height > IV_MAX_SIDE ||
           op->u.g3d_pass.length > IV_G3D_PASS_MAX)
         return IV_LIMIT;
@@ -524,7 +524,7 @@ static iv_result validate_ops_wire(const uint8_t *wire, uint32_t bytes, uint32_t
     } else if (kind == IV_OP_G3D_PASS) {
       if (payload < 20U) return IV_INVALID;
       uint32_t layer = get32(p), w = get32(p + 4), h = get32(p + 8), flags = get32(p + 12), len = get32(p + 16);
-      if (flags != 0) return IV_UNSUPPORTED;
+      if ((flags & ~(uint32_t)IV_G3D_PASS_FLAGS_MASK) != 0) return IV_UNSUPPORTED;
       if (w > IV_MAX_SIDE || h > IV_MAX_SIDE || len > IV_G3D_PASS_MAX) return IV_LIMIT;
       if (!layer || layer > 0xffffffU - IV_LAYER_TEX_BASE || !w || !h || !len || payload - 20U != len)
         return IV_INVALID;
@@ -647,12 +647,13 @@ int iv_wire_op_read(const uint8_t *ops_wire, size_t ops_bytes, size_t *offset, i
     out->u.g3d_pipeline_drop.id = get32(p);
   } else if (kind == IV_OP_G3D_PASS) {
     if (payload < 20U) return 0;
+    uint32_t flags = get32(p + 12);
     uint32_t len = get32(p + 16);
-    if (len > IV_G3D_PASS_MAX || payload - 20U != len) return 0;
+    if ((flags & ~(uint32_t)IV_G3D_PASS_FLAGS_MASK) != 0 || len > IV_G3D_PASS_MAX || payload - 20U != len) return 0;
     out->u.g3d_pass.layer = get32(p);
     out->u.g3d_pass.width = get32(p + 4);
     out->u.g3d_pass.height = get32(p + 8);
-    out->u.g3d_pass.flags = get32(p + 12);
+    out->u.g3d_pass.flags = flags;
     out->u.g3d_pass.length = len;
     out->u.g3d_pass.data = NULL;
     out->u.g3d_pass.data_wire = p + 20U;

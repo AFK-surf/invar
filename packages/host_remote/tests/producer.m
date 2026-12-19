@@ -1540,7 +1540,7 @@ int main(int argc, char **argv) {
     {
       assert(guest_status(31) == 0);
       uint32_t gcaps = IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D;
-      uint32_t init_rt_caps = 1U | 64U;  // MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_BGRA8_TARGETS
+      uint32_t init_rt_caps = 1U | 2U | 4U | 8U | 64U;  // SUPPORTED | MSAA_4X | FLOAT_TARGETS | FLOAT_MSAA | BGRA8_TARGETS
       iv_remote_sink gcfg = {sizeof(gcfg), IV_WIRE_V2, NULL, wake, enqueue, hit, gcaps, init_rt_caps};
       assert(iv_remote_configure(&gcfg, 15) == IV_OK);
       assert(guest_status(31) == 1 && (uint32_t)guest_status(33) == init_rt_caps);
@@ -1587,6 +1587,7 @@ int main(int argc, char **argv) {
       iv_remote_retire(&lease, IV_RELEASED);
       printf("v2gpu3d instanced-1000 (no-depth/no-MSAA): upload_pkt=%zu B steady_pkt=%zu B\n",
              upload_pkt_bytes, steady_pkt_bytes);
+      assert(steady_pkt_bytes < 8192 && steady_pkt_bytes < upload_pkt_bytes / 4);
 
       // Restart consumer with gpu3d_api == NULL (runtime caps drop to 0) -> guest updates gpu3d_caps() to 0 & emits OUTSIDE_GPU_RESET!
       int ep_before_drop = guest_status(113);

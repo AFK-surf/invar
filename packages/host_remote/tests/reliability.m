@@ -31,9 +31,13 @@ void ivr_state(int a) {}
 void ivr_mesh_sync(int enabled) { mesh_sync_val = enabled; }
 void ivr_gpu3d_sync(int enabled) { gpu3d_sync_val = enabled; }
 static int oneshot_layer = 0, oneshot_retry_ok = -1, oneshot_calls = 0;
+static int last_reset_seen_g3d_caps = -1;
 static float oneshot_rect[IV_INSTANCE_FLOATS];
 void ivr_outside(int kind, int b, int c) {
-  if (kind == 22) outside_resets++;
+  if (kind == 22) {
+    outside_resets++;
+    last_reset_seen_g3d_caps = ivr_gpu3d_caps();
+  }
   if (kind == 22 && oneshot_layer) {
     ++oneshot_calls;
     oneshot_retry_ok = ivr_layer_render(1, oneshot_layer, 16, 16, 1.0, oneshot_rect, 1);
@@ -1460,9 +1464,9 @@ static void gpu3d_guest_tests(NSView *parent) {
                           IV_CAP_SHADER | IV_CAP_GPU3D, init_caps};
     assert(iv_remote_configure(&bad, ep) == IV_UNSUPPORTED);
   }
-  // 2) Configure with IV_CAP_GPU3D + initial runtime caps.
+  // 2) Configure with IV_CAP_GPU3D (+ IV_CAP_MESH for mixed-write mirror tests) + initial runtime caps.
   iv_remote_sink cfg = {sizeof(cfg), IV_WIRE_V2, NULL, notify, receive_packet, NULL,
-                        IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D, init_caps};
+                        IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D, init_caps};
   assert(iv_remote_configure(&cfg, ep) == IV_OK);
   assert(gpu3d_sync_val == 1);
   assert((uint32_t)ivr_gpu3d_caps() == init_caps);
@@ -1723,6 +1727,158 @@ static void gpu3d_guest_tests(NSView *parent) {
   test_rep_g3d_caps = 0;
   feed_report_ex(ep, 10, next_op_seq, 0, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
   assert(ivr_gpu3d_caps() == 0 && outside_resets == r_before + 1);
+
+  //    (g) Caps update MUST happen BEFORE entry flush_reset_tail(): when an entry tail reset fires
+  //        on the same report that transitions gpu3d_caps from 0 -> non-zero, UI's reset handler
+  //        must already see the new non-zero capabilities.
+  uint32_t full_caps = (uint32_t)(MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_MSAA_4X |
+                                  MB_GPU3D_CAP_FLOAT_TARGETS | MB_GPU3D_CAP_FLOAT_MSAA |
+                                  MB_GPU3D_CAP_BGRA8_TARGETS);
+  {
+    layer_test_now_ms = 6000.0;
+    flush_reset_tail();
+    // Immediate reset at 6000 (cooldown [6000, 6050)), arm tail at 6010.
+    feed_report_ex(ep, 10, next_op_seq, dev_content_lost, IV_REPORT_FLAG_OVERFLOW, test_fail_total, 0, NULL, NULL, NULL, NULL);
+    layer_test_now_ms = 6010.0;
+    feed_report_ex(ep, 10, next_op_seq, dev_content_lost, IV_REPORT_FLAG_OVERFLOW, test_fail_total, 0, NULL, NULL, NULL, NULL);
+    assert(reset_pending_tail);
+    layer_test_now_ms = 6100.0;  // tail due; same report brings gpu3d_caps 0 -> full_caps
+    last_reset_seen_g3d_caps = -1;
+    test_rep_g3d_caps = full_caps;
+    feed_report_ex(ep, 10, next_op_seq, dev_content_lost, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+    assert(ivr_gpu3d_caps() == (int)full_caps);
+    assert(last_reset_seen_g3d_caps == (int)full_caps);
+  }
+
+  //    (h) Target flags admission, depth/MSAA pass-scan enforcement, and attachment budget mirror.
+  {
+    assert(ivr_gpu3d_buffer_create(1, 10, 0, src_b, 16) == 1);
+    assert(ivr_gpu3d_pipeline_create(1, 10, dummy_p, sizeof(dummy_p)) == 1);
+    // Build a pass with has_cc=1, has_cd=1 (viewport 64x64).
+    uint8_t pass_cc_cd[256];
+    size_t pos_cd = 0;
+    g3d_put_i32(pass_cc_cd, &pos_cd, 1);
+    g3d_put_f32(pass_cc_cd, &pos_cd, 0); g3d_put_f32(pass_cc_cd, &pos_cd, 0);
+    g3d_put_f32(pass_cc_cd, &pos_cd, 0); g3d_put_f32(pass_cc_cd, &pos_cd, 1);
+    g3d_put_i32(pass_cc_cd, &pos_cd, 1); g3d_put_f32(pass_cc_cd, &pos_cd, 1.0f);  // has_cd=1
+    g3d_put_i32(pass_cc_cd, &pos_cd, 0); g3d_put_i32(pass_cc_cd, &pos_cd, 0);
+    g3d_put_i32(pass_cc_cd, &pos_cd, 64); g3d_put_i32(pass_cc_cd, &pos_cd, 64);
+    g3d_put_i32(pass_cc_cd, &pos_cd, 1);
+    g3d_put_i32(pass_cc_cd, &pos_cd, 10); g3d_put_i32(pass_cc_cd, &pos_cd, 1); g3d_put_i32(pass_cc_cd, &pos_cd, 10);
+    g3d_put_i32(pass_cc_cd, &pos_cd, 0); g3d_put_i32(pass_cc_cd, &pos_cd, 0); g3d_put_i32(pass_cc_cd, &pos_cd, 3);
+    g3d_put_i32(pass_cc_cd, &pos_cd, 0); g3d_put_i32(pass_cc_cd, &pos_cd, 1);
+    g3d_put_i32(pass_cc_cd, &pos_cd, 0); g3d_put_i32(pass_cc_cd, &pos_cd, 0);
+    g3d_put_i32(pass_cc_cd, &pos_cd, 0); g3d_put_i32(pass_cc_cd, &pos_cd, 0); g3d_put_i32(pass_cc_cd, &pos_cd, 0);
+    g3d_put_i32(pass_cc_cd, &pos_cd, 0); g3d_put_i32(pass_cc_cd, &pos_cd, 0);
+
+    // Unknown flag bit rejected; DEPTH without clear_depth rejected; MSAA_4X without clear_color rejected.
+    assert(ivr_gpu3d_pass_run(1, 330, 64, 64, 16, pass_cc_cd, (int)pos_cd) == 0);
+    assert(ivr_gpu3d_pass_run(1, 330, 16, 16, MB_GPU3D_TARGET_DEPTH, pass_cc, (int)len_cc) == 0);
+    assert(ivr_gpu3d_pass_run(1, 330, 16, 16, MB_GPU3D_TARGET_MSAA_4X, pass_nocc, (int)len_nocc) == 0);
+
+    // Runtime caps without FLOAT_MSAA rejects FLOAT16|MSAA_4X while allowing FLOAT16 and MSAA_4X separately.
+    test_rep_g3d_caps = (uint32_t)(MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_MSAA_4X | MB_GPU3D_CAP_FLOAT_TARGETS);
+    feed_report_ex(ep, 10, next_op_seq, dev_content_lost, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+    assert(ivr_gpu3d_pass_run(1, 330, 64, 64, MB_GPU3D_TARGET_FLOAT16 | MB_GPU3D_TARGET_MSAA_4X, pass_cc_cd, (int)pos_cd) == 0);
+    assert(ivr_gpu3d_pass_run(1, 330, 64, 64, MB_GPU3D_TARGET_FLOAT16, pass_cc_cd, (int)pos_cd) == 1);
+    ivr_layer_destroy(1, 330);
+
+    // Restore full_caps: attachment mirror tracks exact mb_gpu3d_calc_rt_mem under the separate
+    // IV_GPU3D_RT_LIVE_BYTES (1024 MiB) ledger, independent of IV_GPU3D_LIVE_BYTES (128 MiB buffers),
+    // and releases on LAYER_DROP, non-3D rebuild (LAYER_RENDER / 8-bit SHADER_RUN / MESH_DRAW), and G3D_RESET.
+    test_rep_g3d_caps = full_caps;
+    feed_report_ex(ep, 10, next_op_seq, dev_content_lost, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+    assert(ivr_gpu3d_pass_run(1, 330, 64, 64, IV_G3D_PASS_FLAGS_MASK, pass_cc_cd, (int)pos_cd) == 1);
+    uint64_t exp_rt = mb_gpu3d_calc_rt_mem(64, 64, MB_GPU3D_FMT_RGBA16_FLOAT, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1);
+    assert(g3d_live_rt_bytes == (size_t)exp_rt && g3d_live_rt_bytes > 0);
+    ivr_layer_destroy(1, 330);
+    assert(g3d_live_rt_bytes == 0);
+    // [adapted t03 + separate RT ledger boundaries + independence]
+    {
+      int dm = IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X;
+      uint64_t rt_56 = mb_gpu3d_calc_rt_mem(4096, 4096, MB_GPU3D_FMT_BGRA8_UNORM, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1);
+      uint64_t rt_57 = mb_gpu3d_calc_rt_mem(4096, 3185, MB_GPU3D_FMT_BGRA8_UNORM, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1);
+      uint64_t rt_58 = mb_gpu3d_calc_rt_mem(64, 49, MB_GPU3D_FMT_BGRA8_UNORM, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1);
+      uint64_t rt_59 = mb_gpu3d_calc_rt_mem(64, 2, MB_GPU3D_FMT_BGRA8_UNORM, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1);
+      assert(rt_56 > (uint64_t)IV_GPU3D_RT_LIVE_BYTES / 2 && rt_56 < (uint64_t)IV_GPU3D_RT_LIVE_BYTES);
+      assert(rt_56 + rt_57 + rt_58 <= (uint64_t)IV_GPU3D_RT_LIVE_BYTES &&
+             rt_56 + rt_57 + rt_58 + rt_59 > (uint64_t)IV_GPU3D_RT_LIVE_BYTES);
+      // Repeating a >512 MiB pass on the same layer replaces its old mirror (kills m02).
+      assert(ivr_gpu3d_pass_run(1, 334, 4096, 4096, dm, pass_cc_cd, (int)pos_cd) == 1);
+      assert(ivr_gpu3d_pass_run(1, 334, 4096, 4096, dm, pass_cc_cd, (int)pos_cd) == 1);
+      assert(g3d_live_rt_bytes == (size_t)rt_56);
+      // Fill RT ledger to 1,073,740,032 B (just fits <= 1024 MiB), then 4,608 B more is rejected!
+      assert(ivr_gpu3d_pass_run(1, 335, 4096, 3185, dm, pass_cc_cd, (int)pos_cd) == 1);
+      int32_t vp_h49 = 49, vp_h2 = 2, vp_h64 = 64;
+      memcpy(pass_cc_cd + 40, &vp_h49, 4);
+      assert(ivr_gpu3d_pass_run(1, 336, 64, 49, dm, pass_cc_cd, (int)pos_cd) == 1);
+      assert(g3d_live_rt_bytes == (size_t)(rt_56 + rt_57 + rt_58));
+      memcpy(pass_cc_cd + 40, &vp_h2, 4);
+      assert(ivr_gpu3d_pass_run(1, 337, 64, 2, dm, pass_cc_cd, (int)pos_cd) == 0);
+      memcpy(pass_cc_cd + 40, &vp_h64, 4);
+      feed_report_ex(ep, 10, next_op_seq, dev_content_lost, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+      // Ledger independence: with RT at ~1024 MiB, buffer ledger still accepts full 128 MiB and rejects +16 B!
+      // (Drop buffer 10 first so live buffer bytes start at 0, then recreate 16 x 8 MiB.)
+      ivr_gpu3d_buffer_destroy(1, 10);
+      feed_report_ex(ep, 10, next_op_seq, dev_content_lost, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+      uint8_t *big8m = (uint8_t *)calloc(1, IV_G3D_BUFFER_MAX);
+      assert(big8m != NULL);
+      for (int bi = 0; bi < 16; ++bi) {
+        assert(ivr_gpu3d_buffer_create(1, 500 + bi, 0, big8m, IV_G3D_BUFFER_MAX) == 1);
+        feed_report_ex(ep, 10, next_op_seq, dev_content_lost, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+      }
+      assert(g3d_live_buffer_bytes == (size_t)IV_GPU3D_LIVE_BYTES);
+      assert(ivr_gpu3d_buffer_create(1, 599, 0, src_b, 16) == 0);
+      // With buffers at 128 MiB (100% full), drop RT layers and run a 576 MiB RT pass -> SUCCEEDS!
+      ivr_layer_destroy(1, 334);
+      ivr_layer_destroy(1, 335);
+      ivr_layer_destroy(1, 336);
+      assert(g3d_live_rt_bytes == 0);
+      // Point pass_cc_cd's vertex buffer at id 500 (buffer 10 was dropped).
+      int32_t vb500 = 500; memcpy(pass_cc_cd + 56, &vb500, 4);
+      assert(ivr_gpu3d_pass_run(1, 334, 4096, 4096, dm, pass_cc_cd, (int)pos_cd) == 1);
+      assert(g3d_live_rt_bytes == (size_t)rt_56);
+      int32_t vb10 = 10; memcpy(pass_cc_cd + 56, &vb10, 4);
+      free(big8m);
+      ivr_gpu3d_reset(1);
+      assert(g3d_live_rt_bytes == 0 && g3d_live_buffer_bytes == 0);
+      ivr_layer_destroy(1, 334);
+      feed_report_ex(ep, 10, next_op_seq, dev_content_lost, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+    }
+    // [t04 + m07 killer] 8-bit LAYER_RENDER, SHADER_RUN, and MESH_DRAW over a FLOAT16 3D target clear
+    // the guest attachment mirror (kills m05, m06, m07).
+    {
+      int fl = IV_G3D_TARGET_FLOAT16 | IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X;
+      float rect0[IV_INSTANCE_FLOATS] = {0};
+      static const float mv[4 * 4] = {0, 0, 0, 0, 16, 0, 1, 0, 16, 16, 1, 1, 0, 16, 0, 1};
+      static const int32_t mi[6] = {0, 1, 2, 0, 2, 3};
+      float mc[24] = {0};
+      mc[0] = 0.0f; mc[1] = 6.0f; mc[7] = 1.0f; mc[16] = 1.0f;
+      assert(ivr_gpu3d_buffer_create(1, 10, 0, src_b, 16) == 1);
+      assert(ivr_gpu3d_pipeline_create(1, 10, dummy_p, sizeof(dummy_p)) == 1);
+      // (1) LAYER_RENDER clears mirror (m05)
+      assert(ivr_gpu3d_pass_run(1, 335, 64, 64, fl, pass_cc_cd, (int)pos_cd) == 1);
+      assert(g3d_live_rt_bytes > 0);
+      assert(ivr_layer_render(1, 335, 16, 16, 1.0, rect0, 1) == 1);
+      assert(g3d_live_rt_bytes == 0);
+      // (2) 8-bit SHADER_RUN clears mirror (m06)
+      assert(ivr_gpu3d_pass_run(1, 336, 64, 64, fl, pass_cc_cd, (int)pos_cd) == 1);
+      assert(g3d_live_rt_bytes > 0);
+      assert(ivr_shader_create(1, 4097, "x", 1) == 1);
+      assert(ivr_shader_run(1, 4097, 336, 64, 64, NULL, 0, NULL, 0, 0) == 1);
+      assert(g3d_live_rt_bytes == 0);
+      // (3) MESH_DRAW clears mirror (m07)
+      assert(ivr_gpu3d_pass_run(1, 337, 64, 64, fl, pass_cc_cd, (int)pos_cd) == 1);
+      assert(g3d_live_rt_bytes > 0);
+      assert(ivr_mesh_draw_batch(1, 337, 16, 16, 1, mv, 4, mi, 6, mc, 1) == 1);
+      assert(g3d_live_rt_bytes == 0);
+      ivr_layer_destroy(1, 335);
+      ivr_layer_destroy(1, 336);
+      ivr_layer_destroy(1, 337);
+      feed_report_ex(ep, 10, next_op_seq, dev_content_lost, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+    }
+    feed_report_ex(ep, 10, next_op_seq, dev_content_lost, 0, test_fail_total, 0, NULL, NULL, NULL, NULL);
+  }
 
   test_rep_g3d_caps = 0;
   iv_remote_set_layer_cooldown_for_test(2000.0, 64000.0, 0.0);

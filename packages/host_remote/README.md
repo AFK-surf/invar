@@ -161,19 +161,41 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    - Device-side 3D objects are immutable: updates are full replacements, destroys are
      deferred until slot commit/retire, and uncommitted (`NotEnqueued`) slots roll back
      id tables, staging buffers, and pipeline side-tables cleanly.
-   - Report v3 carries runtime `gpu3d_caps` at header offset 12 (masked in this phase to
-     `MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_BGRA8_TARGETS`; `IV_OP_G3D_PASS.flags` must
-     be 0 — 8-bit BGRA color targets only, no depth/MSAA/float16/mipmaps yet). Do not
-     grant `IV_CAP_GPU3D` in downstream embedders that require depth or MSAA until follow-up
-     attachment support lands.
-   - Guest mirrors resource counts (`1024` buffers, `64` samplers, `256` pipelines) and
-     `128 MiB` live buffer bytes synchronously, reserves a `12 MiB` 3D upload sub-quota
-     within the `16 MiB` unacknowledged op window (`4 MiB` headroom for 2D layer writes),
-     shadows buffers `<= 1 MiB` for `Gpu3dBuffer::update` (larger buffers return `false`),
-     and routes `IV_OP_G3D_PASS` (clear-only coverage) and `IV_OP_FAIL_G3D_OBJECT_*`
+   - Report v3 carries runtime `gpu3d_caps` at header offset 12 (reporting all capability
+     bits proven end-to-end over the remote channel: `IV_G3D_CAP_SUPPORTED`,
+     `IV_G3D_CAP_MSAA_4X`, `IV_G3D_CAP_FLOAT_TARGETS`, `IV_G3D_CAP_FLOAT_MSAA`, and
+     `IV_G3D_CAP_BGRA8_TARGETS`; `IV_G3D_CAP_DEPTH_SAMPLE` and
+     `IV_G3D_CAP_DEPTH_RESOLVE_4X` stay masked because depth attachments are internal).
+   - `IV_OP_G3D_PASS.flags` accepts any valid combination of `IV_G3D_TARGET_FLOAT16`,
+     `IV_G3D_TARGET_DEPTH`, `IV_G3D_TARGET_MSAA_4X`, and `IV_G3D_TARGET_MIPMAPS`,
+     admitted on both guest and device by the shared `iv_gpu3d_target_flags_allowed()`
+     helper against runtime `gpu3d_caps` and `mb_gpu3d_pass_scan()`.
+   - **Mixed-write rules**: writing a float16 or mipmapped layer via `SHADER_RUN` (8-bit),
+     `LAYER_RENDER`, or `MESH_DRAW` rebuilds the target texture to 8-bit BGRA8 (clearing it)
+     and invalidates cached 3D attachments; writing an 8-bit layer via a `FLOAT16`
+     `G3D_PASS` rebuilds it to RGBA16F. Float16 and mipmapped layers can be sampled as
+     inputs by `SHADER_RUN`, `MESH_DRAW`, and `G3D_PASS`.
+   - **Separate 3D ledgers**: guest mirrors resource counts (`1024` buffers, `64` samplers,
+     `256` pipelines) and enforces two independent live-memory budgets matching the device:
+     `IV_GPU3D_LIVE_BYTES` (`128 MiB`) for 3D buffers only, and `IV_GPU3D_RT_LIVE_BYTES`
+     (`1024 MiB`) for executor depth/MSAA attachments via `mb_gpu3d_calc_rt_mem` (at
+     36 B/px for `BGRA8 | DEPTH | MSAA_4X`, a 5120×2880 full-screen target uses 506 MiB
+     [530,841,600 B]; 1024 MiB fits the attachments of an 8-bit 6K full-screen target or
+     several smaller targets; released on `LAYER_DROP`, target rebuild, `SHADER_RUN`
+     `PROGRAM_MISSING`, rollback, and `G3D_RESET`). Target color textures remain counted in
+     the service-wide `IV_GPU_LIVE_BYTES` (`128 MiB`) layer budget (4 B/px 8-bit, 8 B/px
+     float16 — a 6K float16 color texture needs ~155 MiB and is rejected by the 128 MiB layer
+     cap, whereas 8-bit 6K color fits). Guest
+     reserves a `12 MiB` 3D upload sub-quota within the `16 MiB` unacknowledged op window
+     (`4 MiB` headroom for 2D layer writes), shadows buffers `<= 1 MiB` for
+     `Gpu3dBuffer::update` (larger buffers return `false`), and routes `IV_OP_G3D_PASS`
+     (clear-only coverage and owed-reset cancellation) and `IV_OP_FAIL_G3D_OBJECT_*`
      through the unified recovery throttle (`CONTENT` failures mark the resource failed
      without emitting a reset; `INTERNAL` failures emit a throttled `OUTSIDE_GPU_RESET(0)`,
-     which marks all `ui` 3D handles dead).
+     which causes `ui::gpu3d` to drop and re-upload all 3D resources on the next frame).
+   - Manual 125k-strand instanced hair benchmark (not run in CI):
+     `bash packages/host_remote/tests/bench_hair/run.sh [width height]` (defaults to
+     `1280 720`; also tested at `2560 1440` and `3456 2234`).
 
 See [the C interface](native/iv_remote.h), [Pion guest](tests/guest/src/guest.pion)
 and [offscreen host](tests/producer.m). The workspace test exercises slot

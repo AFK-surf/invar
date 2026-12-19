@@ -2271,6 +2271,7 @@ static void test_layer_render_v2(void) {
 }
 
 extern int iv_gpu_test_layer_info(iv_gpu *gpu, uint32_t id, uint32_t *fmt_is_bgra8, uint32_t *mip_levels);
+extern uint64_t iv_gpu_test_g3d_rt_mem_bytes(iv_gpu *gpu);
 extern void iv_gpu_test_poison_next_mesh_dst(void);
 extern void iv_gpu_test_shader_stats(iv_gpu *gpu, uint32_t *programs, uint32_t *layers, uint64_t *layer_bytes);
 extern int iv_gpu_test_mesh_ready(void);
@@ -3171,6 +3172,7 @@ static struct {
   int fail_pass_rc;
   int last_pass_has_cc;
   int last_pass_pipe_tag;
+  int no_float_msaa;
 } fake_g3d;
 
 static void fake_g3d_reset(void) {
@@ -3209,7 +3211,7 @@ static int fake_caps(int64_t d, mb_gpu3d_host_caps *o, char **e) {
   o->struct_size = (uint32_t)sizeof(*o);
   o->msaa_4x = 1;
   o->float_targets = 1;
-  o->float_msaa = 1;
+  o->float_msaa = fake_g3d.no_float_msaa ? 0 : 1;
   o->depth_resolve_4x = 1;
   o->bgra8_targets = 1;
   o->max_texture_dim = 4096;
@@ -3295,8 +3297,23 @@ static const mb_gpu3d_host_api fake_g3d_api = {
     .free_fn = fake_free,
 };
 
+static int sa_lookup_tex_cb(void *ctx, int32_t tid, mb_gpu3d_host_texture *out) {
+  NSDictionary<NSNumber *, id<MTLTexture>> *dict = (__bridge NSDictionary *)ctx;
+  id<MTLTexture> t = dict[@(tid)];
+  if (!t || !out) return 0;
+  int fmt = (t.pixelFormat == MTLPixelFormatRGBA16Float) ? MB_GPU3D_FMT_RGBA16_FLOAT : MB_GPU3D_FMT_BGRA8_UNORM;
+  memset(out, 0, sizeof(*out));
+  out->struct_size = (uint32_t)sizeof(*out);
+  out->texture = (__bridge void *)t;
+  out->w = (int)t.width;
+  out->h = (int)t.height;
+  out->fmt = fmt;
+  out->levels = (int)t.mipmapLevelCount;
+  return 1;
+}
+
 static void test_gpu3d_v2(void) {
-  uint32_t g3d_caps_mask = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_GPU3D;
+  uint32_t g3d_caps_mask = IV_CAP_BACKDROP | IV_CAP_SHADER | IV_CAP_LAYER | IV_CAP_MESH | IV_CAP_GPU3D;
   id<MTLTexture> target16 = texture(16, 16, NULL);
   uint8_t blank_mask[16] = {0};
 
@@ -3354,8 +3371,11 @@ static void test_gpu3d_v2(void) {
                        .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
                        .gpu3d_api = &fake_g3d_api};
     assert(iv_gpu_create(&d, &gpu) == IV_OK);
-    uint32_t expected_caps = (uint32_t)(MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_BGRA8_TARGETS);
+    uint32_t expected_caps = (uint32_t)(MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_MSAA_4X |
+                                        MB_GPU3D_CAP_FLOAT_TARGETS | MB_GPU3D_CAP_FLOAT_MSAA |
+                                        MB_GPU3D_CAP_BGRA8_TARGETS);
     assert(iv_gpu_gpu3d_caps(gpu) == expected_caps);
+    assert((expected_caps & (MB_GPU3D_CAP_DEPTH_SAMPLE | MB_GPU3D_CAP_DEPTH_RESOLVE_4X)) == 0);
     assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
 
     uint64_t serial = 1, next_seq = 1;
@@ -3751,6 +3771,144 @@ static void test_gpu3d_v2(void) {
       assert(take_report(gpu, &rep) && rep.count == 0);
     }
 
+    // 10b) Target flags (FLOAT16, DEPTH, MSAA_4X, MIPMAPS), attachment budget parity with
+    //      mb_gpu3d_calc_rt_mem, rebuild invalidation, mixing rules, and rollback with flags.
+    {
+      G3dBuf pass_dm = {0};
+      g3d_b_i32(&pass_dm, 1); g3d_b_f32(&pass_dm, 0); g3d_b_f32(&pass_dm, 0); g3d_b_f32(&pass_dm, 0); g3d_b_f32(&pass_dm, 1);
+      g3d_b_i32(&pass_dm, 1); g3d_b_f32(&pass_dm, 1.0f);  // has_cd=1, cd=1.0
+      g3d_b_i32(&pass_dm, 0); g3d_b_i32(&pass_dm, 0); g3d_b_i32(&pass_dm, 64); g3d_b_i32(&pass_dm, 64);
+      g3d_b_i32(&pass_dm, 1);
+      g3d_b_i32(&pass_dm, 1); g3d_b_i32(&pass_dm, 1); g3d_b_i32(&pass_dm, 1);
+      g3d_b_i32(&pass_dm, 0); g3d_b_i32(&pass_dm, 0); g3d_b_i32(&pass_dm, 3); g3d_b_i32(&pass_dm, 0); g3d_b_i32(&pass_dm, 1);
+      g3d_b_i32(&pass_dm, 0); g3d_b_i32(&pass_dm, 0);
+      g3d_b_i32(&pass_dm, 0); g3d_b_i32(&pass_dm, 0); g3d_b_i32(&pass_dm, 0); g3d_b_i32(&pass_dm, 0); g3d_b_i32(&pass_dm, 0);
+
+      iv_op p_dm = {.kind = IV_OP_G3D_PASS,
+                    .u.g3d_pass = {.layer = 50, .width = 64, .height = 64,
+                                   .flags = MB_GPU3D_TARGET_DEPTH | MB_GPU3D_TARGET_MSAA_4X,
+                                   .length = (uint32_t)pass_dm.len, .data = pass_dm.buf}};
+      f.serial = serial++; f.flags = IV_FULL_FRAME | IV_FULL_RESOURCES; f.update_count = 1;
+      f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &p_dm;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      f.update_count = 0;
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
+      uint32_t is_bgra8 = 99; uint32_t mips_cnt = 0;
+      assert(iv_gpu_test_layer_info(gpu, 50, &is_bgra8, &mips_cnt) && is_bgra8 == 1 && mips_cnt == 1);
+      uint64_t exp_dm = mb_gpu3d_calc_rt_mem(64, 64, MB_GPU3D_FMT_BGRA8_UNORM, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1);
+      assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_dm && exp_dm > 0);
+
+      // Rebuild layer 50 as FLOAT16 | MIPMAPS | DEPTH | MSAA_4X -> RGBA16F, mips > 1, old RT invalidated.
+      int rtd0 = fake_g3d.rt_destroys;
+      iv_op p_all = p_dm;
+      p_all.u.g3d_pass.flags = IV_G3D_PASS_FLAGS_MASK;
+      f.serial = serial++; f.flags = IV_FULL_FRAME;
+      f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &p_all;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
+      assert(fake_g3d.rt_destroys > rtd0);
+      assert(iv_gpu_test_layer_info(gpu, 50, &is_bgra8, &mips_cnt) && is_bgra8 == 0 && mips_cnt > 1);
+      uint64_t exp_all = mb_gpu3d_calc_rt_mem(64, 64, MB_GPU3D_FMT_RGBA16_FLOAT, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1);
+      assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_all && exp_all > exp_dm);
+
+      // Rollback (NotEnqueued) of a flagged pass on layer 51 invalidates layer 51's cached RT.
+      iv_op p_rb51 = p_all;
+      p_rb51.u.g3d_pass.layer = 51;
+      f.serial = serial++; f.flags = IV_FULL_FRAME;
+      f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &p_rb51;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      assert(iv_gpu_retire(gpu, &l) == IV_OK);  // rollback!
+      assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_all);
+
+      // [t01] SHADER_RUN (8-bit) whose program is missing on the device, aimed at the
+      // FLOAT16|MIPMAPS|DEPTH|MSAA_4X layer 50. The guest drops its attachment mirror for layer 50
+      // when it enqueues this write (remote.m ivr_shader_run), so the device must also invalidate
+      // layer 50's cached attachments to keep device attachment bytes <= guest mirror.
+      iv_op miss_run = {.kind = IV_OP_SHADER_RUN,
+                        .u.shader_run = {.program = 4242, .layer = 50, .width = 64, .height = 64, .flags = 0}};
+      f.serial = serial++; f.flags = IV_FULL_FRAME | IV_FULL_RESOURCES; f.update_count = 1;
+      f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &miss_run;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      f.update_count = 0;
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1;
+      assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_PROGRAM_MISSING);
+      assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == 0);
+
+      // Re-populate layer 50's cached 3D attachments before MESH_DRAW rebuild test so T06b is pinned.
+      f.serial = serial++; f.flags = IV_FULL_FRAME;
+      f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &p_all;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
+      assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_all);
+
+      // Mixing rule: MESH_DRAW writing to FLOAT16|MIPMAPS layer 50 rebuilds to 8-bit BGRA8 non-mip
+      // and invalidates 3D attachments (rt_mem_bytes -> 0).
+      static const float mv[4 * 4] = {0, 0, 0, 0, 16, 0, 1, 0, 16, 16, 1, 1, 0, 16, 0, 1};
+      static const uint32_t mi[6] = {0, 1, 2, 0, 2, 3};
+      float mc[24];
+      mesh_fill_cmd(mc, 0, 6, 0, 0, 0, 0, 0, 1.0f, 0,0,0,0, 0,0,0,0, 1.0f, 0.0f, 0.0f);
+      iv_op mix_mesh = {.kind = IV_OP_MESH_DRAW,
+                        .u.mesh_draw = {.layer = 50, .width = 16, .height = 16, .flags = IV_MESH_FLAG_CLEAR,
+                                        .vertex_count = 4, .index_count = 6, .command_count = 1,
+                                        .verts = mv, .indices = mi, .cmds = mc}};
+      f.serial = serial++; f.flags = IV_FULL_FRAME | IV_FULL_RESOURCES; f.update_count = 1;
+      f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &mix_mesh;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      f.update_count = 0;
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
+      assert(iv_gpu_test_layer_info(gpu, 50, &is_bgra8, &mips_cnt) && is_bgra8 == 1 && mips_cnt == 1);
+      assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == 0);
+
+      // Mixing rule reverse: FLOAT16 G3D_PASS writing to 8-bit layer 50 rebuilds to RGBA16F.
+      iv_op mix_f16 = {.kind = IV_OP_G3D_PASS,
+                       .u.g3d_pass = {.layer = 50, .width = 16, .height = 16,
+                                      .flags = MB_GPU3D_TARGET_FLOAT16,
+                                      .length = (uint32_t)pass_b.len, .data = pass_b.buf}};
+      f.serial = serial++; f.flags = IV_FULL_FRAME;
+      f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &mix_f16;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
+      assert(iv_gpu_test_layer_info(gpu, 50, &is_bgra8, &mips_cnt) && is_bgra8 == 0 && mips_cnt == 1);
+
+      // [m08 killer] Same-size 8-bit non-mip layer 52 written by a MIPMAPS-only G3D_PASS must rebuild to mipmapped.
+      iv_op base8_52 = {.kind = IV_OP_G3D_PASS,
+                        .u.g3d_pass = {.layer = 52, .width = 16, .height = 16, .flags = 0,
+                                       .length = (uint32_t)pass_b.len, .data = pass_b.buf}};
+      f.serial = serial++; f.flags = IV_FULL_FRAME;
+      f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &base8_52;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
+      assert(iv_gpu_test_layer_info(gpu, 52, &is_bgra8, &mips_cnt) && is_bgra8 == 1 && mips_cnt == 1);
+      iv_op mip8_52 = base8_52;
+      mip8_52.u.g3d_pass.flags = IV_G3D_TARGET_MIPMAPS;
+      f.serial = serial++; f.flags = IV_FULL_FRAME;
+      f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &mip8_52;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
+      assert(iv_gpu_test_layer_info(gpu, 52, &is_bgra8, &mips_cnt) && is_bgra8 == 1 && mips_cnt > 1);
+      iv_op d52 = {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 52}};
+      f.serial = serial++; f.flags = IV_FULL_FRAME;
+      f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &d52;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
+
+      iv_op d50 = {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 50}};
+      f.serial = serial++; f.flags = IV_FULL_FRAME;
+      f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &d50;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1; assert(take_report(gpu, &rep) && rep.count == 0);
+    }
+
     // 11) Live budget 124 MiB + 8 MiB replace succeeds (staging does NOT count toward live budget, §10.8 #6)
     //     and pending-destroy >= 128 MiB pauses via quota_stopped rather than failing (§10.8 #3).
     {
@@ -3837,11 +3995,195 @@ static void test_gpu3d_v2(void) {
       assert(take_report(gpu, &rep) && rep.count == 0 && rep.ops_applied == next_seq - 1);
     }
 
+    // 12) Separate 3D ledgers: IV_GPU3D_LIVE_BYTES (128 MiB buffers) and IV_GPU3D_RT_LIVE_BYTES
+    //     (1024 MiB executor RT attachments). Test:
+    //     (a) adapted t02: same layer repeated pass > 512 MiB (4096x4096 BGRA8|DEPTH|MSAA_4X = 576 MiB)
+    //         replaces own old attachments rather than double-counting (kills m01);
+    //     (b) exact RT ledger boundary: just fits <= 1024 MiB vs just exceeds -> LAYER_BUDGET;
+    //     (c) ledger independence: RT near 1024 MiB does NOT block 128 MiB buffers (and 128 MiB + 16 B
+    //         buffer still fails), and 128 MiB buffers do NOT block a 576 MiB RT pass.
+    {
+      G3dBuf pass_big = {0};
+      g3d_b_i32(&pass_big, 1); g3d_b_f32(&pass_big, 0); g3d_b_f32(&pass_big, 0); g3d_b_f32(&pass_big, 0); g3d_b_f32(&pass_big, 1);
+      g3d_b_i32(&pass_big, 1); g3d_b_f32(&pass_big, 1.0f);
+      g3d_b_i32(&pass_big, 0); g3d_b_i32(&pass_big, 0); g3d_b_i32(&pass_big, 4096); g3d_b_i32(&pass_big, 4096);
+      g3d_b_i32(&pass_big, 1);
+      g3d_b_i32(&pass_big, 1); g3d_b_i32(&pass_big, 1); g3d_b_i32(&pass_big, 100);
+      g3d_b_i32(&pass_big, 0); g3d_b_i32(&pass_big, 0); g3d_b_i32(&pass_big, 3); g3d_b_i32(&pass_big, 0); g3d_b_i32(&pass_big, 1);
+      g3d_b_i32(&pass_big, 0); g3d_b_i32(&pass_big, 0);
+      g3d_b_i32(&pass_big, 0); g3d_b_i32(&pass_big, 0); g3d_b_i32(&pass_big, 0); g3d_b_i32(&pass_big, 0); g3d_b_i32(&pass_big, 0);
+      iv_op p_buf100 = {.kind = IV_OP_G3D_BUFFER,
+                        .u.g3d_buffer = {.id = 100, .usage = 0, .total_length = 16, .offset = 0, .length = 16, .data = bdata}};
+      iv_op p_pipe1 = {.kind = IV_OP_G3D_PIPELINE,
+                       .u.g3d_pipeline = {.id = 1, .length = (uint32_t)pipe_desc.len, .data = pipe_desc.buf}};
+      uint32_t dm_flags = IV_G3D_TARGET_DEPTH | IV_G3D_TARGET_MSAA_4X;
+      uint64_t exp_56 = mb_gpu3d_calc_rt_mem(4096, 4096, MB_GPU3D_FMT_BGRA8_UNORM, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1);
+      assert(exp_56 > (uint64_t)IV_GPU3D_RT_LIVE_BYTES / 2 && exp_56 < (uint64_t)IV_GPU3D_RT_LIVE_BYTES);
+      iv_op p56 = {.kind = IV_OP_G3D_PASS,
+                   .u.g3d_pass = {.layer = 56, .width = 4096, .height = 4096, .flags = dm_flags,
+                                  .length = (uint32_t)pass_big.len, .data = pass_big.buf}};
+      iv_op init_ops[3] = {p_buf100, p_pipe1, p56};
+      f.serial = serial++; f.flags = IV_FULL_FRAME; f.update_count = 0;
+      f.op_count = 3; f.ops_first_seq = next_seq; f.ops = init_ops;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 3;
+      assert(take_report(gpu, &rep) && rep.count == 0);
+      assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_56);
+
+      // (a) Repeat same >512 MiB pass on layer 56 -> must replace own old attachments (kills m01).
+      f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &p56;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1;
+      assert(take_report(gpu, &rep) && rep.count == 0);
+      assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_56);
+
+      // (b) Exact RT ledger boundary: layer 57 (4096x3185 = 469,647,360 B) + layer 58 (64x49 = 112,896 B)
+      //     -> total 1,073,740,032 B <= 1024 MiB (FITS); layer 59 (64x2 = 4,608 B) -> 1,073,744,640 B > 1024 MiB (LAYER_BUDGET).
+      G3dBuf pass_57 = pass_big;
+      int32_t h57 = 3185; memcpy(pass_57.buf + 40, &h57, 4);
+      iv_op p57 = {.kind = IV_OP_G3D_PASS,
+                   .u.g3d_pass = {.layer = 57, .width = 4096, .height = 3185, .flags = dm_flags,
+                                  .length = (uint32_t)pass_57.len, .data = pass_57.buf}};
+      G3dBuf pass_58 = pass_big;
+      int32_t w58 = 64, h58 = 49; memcpy(pass_58.buf + 36, &w58, 4); memcpy(pass_58.buf + 40, &h58, 4);
+      iv_op p58 = {.kind = IV_OP_G3D_PASS,
+                   .u.g3d_pass = {.layer = 58, .width = 64, .height = 49, .flags = dm_flags,
+                                  .length = (uint32_t)pass_58.len, .data = pass_58.buf}};
+      G3dBuf pass_59 = pass_big;
+      int32_t w59 = 64, h59 = 2; memcpy(pass_59.buf + 36, &w59, 4); memcpy(pass_59.buf + 40, &h59, 4);
+      iv_op p59 = {.kind = IV_OP_G3D_PASS,
+                   .u.g3d_pass = {.layer = 59, .width = 64, .height = 2, .flags = dm_flags,
+                                  .length = (uint32_t)pass_59.len, .data = pass_59.buf}};
+      uint64_t exp_57 = mb_gpu3d_calc_rt_mem(4096, 3185, MB_GPU3D_FMT_BGRA8_UNORM, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1);
+      uint64_t exp_58 = mb_gpu3d_calc_rt_mem(64, 49, MB_GPU3D_FMT_BGRA8_UNORM, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1);
+      uint64_t exp_59 = mb_gpu3d_calc_rt_mem(64, 2, MB_GPU3D_FMT_BGRA8_UNORM, MB_GPU3D_FMT_DEPTH32_FLOAT, 4, 1);
+      assert(exp_56 + exp_57 + exp_58 <= (uint64_t)IV_GPU3D_RT_LIVE_BYTES &&
+             exp_56 + exp_57 + exp_58 + exp_59 > (uint64_t)IV_GPU3D_RT_LIVE_BYTES);
+      iv_op fit_ops[2] = {p57, p58};
+      f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 2; f.ops_first_seq = next_seq; f.ops = fit_ops;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 2;
+      assert(take_report(gpu, &rep) && rep.count == 0);
+      assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_56 + exp_57 + exp_58);
+
+      f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &p59;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1;
+      assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET &&
+             rep.layer[0] == 59);
+
+      // (c) Independence: while RT attachments are at 1,073,740,032 B (~1024 MiB), buffer ledger still
+      //     accepts full 128 MiB (15 x 8 MiB + 1 x (8 MiB - 32 B) alongside existing 32 B buffers 200+100)
+      //     and rejects 16 B over 128 MiB; then with buffers at 128 MiB, RT pass of 576 MiB still succeeds!
+      static uint8_t bchunk[IV_G3D_CHUNK_MAX];
+      iv_op drop100_200[2] = {
+          {.kind = IV_OP_G3D_BUFFER_DROP, .u.g3d_buffer_drop = {.id = 200}},
+          {.kind = IV_OP_G3D_BUFFER_DROP, .u.g3d_buffer_drop = {.id = 100}},
+      };
+      f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 2; f.ops_first_seq = next_seq; f.ops = drop100_200;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 2; assert(take_report(gpu, &rep) && rep.count == 0);
+      for (uint32_t bi = 0; bi < 16; ++bi) {
+        for (uint32_t off = 0; off < IV_G3D_BUFFER_MAX; ) {
+          iv_op cops[16];
+          uint32_t nc = 0;
+          while (nc < 16 && off < IV_G3D_BUFFER_MAX) {
+            cops[nc] = (iv_op){.kind = IV_OP_G3D_BUFFER,
+                               .u.g3d_buffer = {.id = 300 + bi, .usage = 0, .total_length = IV_G3D_BUFFER_MAX,
+                                                .offset = off, .length = IV_G3D_CHUNK_MAX, .data = bchunk}};
+            off += IV_G3D_CHUNK_MAX;
+            ++nc;
+          }
+          f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = nc; f.ops_first_seq = next_seq; f.ops = cops;
+          cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+          [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+          next_seq += nc; assert(take_report(gpu, &rep) && rep.count == 0);
+        }
+      }
+      iv_gpu_test_g3d_stats(gpu, NULL, NULL, NULL, NULL, &live_b, &stag_b, &pend_b);
+      assert(live_b == (uint64_t)IV_GPU3D_LIVE_BYTES);
+      // 16 B over 128 MiB buffer cap -> rejected as G3D_OBJECT_INTERNAL.
+      iv_op over_buf = {.kind = IV_OP_G3D_BUFFER,
+                        .u.g3d_buffer = {.id = 399, .usage = 0, .total_length = 16, .offset = 0, .length = 16, .data = bdata}};
+      f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 1; f.ops_first_seq = next_seq; f.ops = &over_buf;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 1;
+      assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_G3D_OBJECT_INTERNAL);
+      // With buffers at 128 MiB (100% full), drop layers 56..58 and run 576 MiB RT pass on layer 56 -> SUCCEEDS!
+      // (Use buffer 300 in pass_big since buffer 100 was dropped.)
+      int32_t vb300 = 300; memcpy(pass_big.buf + 56, &vb300, 4);
+      iv_op drop_and_run[4] = {
+          {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 56}},
+          {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 57}},
+          {.kind = IV_OP_LAYER_DROP, .u.layer_drop = {.layer = 58}},
+          p56,
+      };
+      f.serial = serial++; f.flags = IV_FULL_FRAME; f.op_count = 4; f.ops_first_seq = next_seq; f.ops = drop_and_run;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 4;
+      assert(take_report(gpu, &rep) && rep.count == 0);
+      assert(iv_gpu_test_g3d_rt_mem_bytes(gpu) == exp_56);
+    }
+
     assert(iv_gpu_unbind(gpu, 1, 1) == IV_OK);
     assert(iv_gpu_destroy(gpu) == IV_OK);
     assert(fake_g3d.dev_closes == 1);
     assert(fake_live_count(1) == 0 && fake_live_count(2) == 0 && fake_live_count(3) == 0 &&
            fake_live_count(4) == 0 && fake_live_count(5) == 0);
+
+    // (A4) Fake API with float_msaa=0: supply a valid FLOAT16|MSAA_4X pipeline + buffer so ONLY
+    //      device-side iv_gpu3d_target_flags_allowed rejects FLOAT16|MSAA_4X as LAYER_CONTENT (kills m09).
+    {
+      fake_g3d_reset();
+      fake_g3d.no_float_msaa = 1;
+      iv_gpu_device d4 = {.struct_size = sizeof(d4), .abi_version = IV_WIRE_V2,
+                          .capabilities = g3d_caps_mask, .backend = IV_GPU_METAL, .epoch = 1035,
+                          .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
+                          .gpu3d_api = &fake_g3d_api};
+      assert(iv_gpu_create(&d4, &gpu) == IV_OK);
+      assert((iv_gpu_gpu3d_caps(gpu) & MB_GPU3D_CAP_FLOAT_MSAA) == 0);
+      assert((iv_gpu_gpu3d_caps(gpu) & MB_GPU3D_CAP_FLOAT_TARGETS) != 0);
+      assert((iv_gpu_gpu3d_caps(gpu) & MB_GPU3D_CAP_MSAA_4X) != 0);
+      assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
+      G3dBuf pipe_fm = {0};
+      g3d_b_str(&pipe_fm, ""); g3d_b_str(&pipe_fm, ""); g3d_b_str(&pipe_fm, "msl");
+      g3d_b_str(&pipe_fm, "vs_main"); g3d_b_str(&pipe_fm, "fs_main");
+      g3d_b_i32(&pipe_fm, 0); g3d_b_i32(&pipe_fm, 0);
+      g3d_b_i32(&pipe_fm, 16); g3d_b_i32(&pipe_fm, 1);
+      g3d_b_i32(&pipe_fm, 0); g3d_b_i32(&pipe_fm, 1); g3d_b_i32(&pipe_fm, 0);
+      g3d_b_i32(&pipe_fm, MB_GPU3D_FMT_RGBA16_FLOAT);  // color_format = RGBA16F
+      g3d_b_i32(&pipe_fm, 0); g3d_b_i32(&pipe_fm, 4);  // has_depth = 0, sample_count = 4
+      g3d_b_i32(&pipe_fm, 0); g3d_b_i32(&pipe_fm, 0); g3d_b_i32(&pipe_fm, 0);
+      g3d_b_i32(&pipe_fm, 0); g3d_b_i32(&pipe_fm, 0); g3d_b_i32(&pipe_fm, 0);
+      g3d_b_i32(&pipe_fm, 0); g3d_b_i32(&pipe_fm, 1); g3d_b_i32(&pipe_fm, 0); g3d_b_i32(&pipe_fm, 0);
+      g3d_b_i32(&pipe_fm, 1); g3d_b_i32(&pipe_fm, 0); g3d_b_i32(&pipe_fm, 0);
+      iv_op a4_ops[3] = {
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 1, .usage = 0, .total_length = 16, .offset = 0, .length = 16, .data = bdata}},
+          {.kind = IV_OP_G3D_PIPELINE, .u.g3d_pipeline = {.id = 1, .length = (uint32_t)pipe_fm.len, .data = pipe_fm.buf}},
+          {.kind = IV_OP_G3D_PASS,
+           .u.g3d_pass = {.layer = 60, .width = 16, .height = 16,
+                          .flags = IV_G3D_TARGET_FLOAT16 | IV_G3D_TARGET_MSAA_4X,
+                          .length = (uint32_t)pass_b.len, .data = pass_b.buf}},
+      };
+      f = (iv_frame){.struct_size = sizeof(f), .abi_version = IV_WIRE_V2, .capabilities = g3d_caps_mask,
+                     .flags = IV_FULL_FRAME | IV_FULL_RESOURCES, .epoch = 1035, .generation = 1, .serial = 1,
+                     .surface = 1, .slot = 0, .atlas_generation = 1, .width = 16, .height = 16,
+                     .logical_width = 16, .logical_height = 16, .scale = 1, .clear = {0, 0, 0, 1},
+                     .update_count = 1, .updates = {{IV_ATLAS_MASK, IV_R8, {0, 0, 4, 4}, sizeof(blank_mask), blank_mask}},
+                     .op_count = 3, .ops_first_seq = 1, .ops = a4_ops};
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_LAYER_CONTENT &&
+             rep.layer[0] == 60);
+      assert(iv_gpu_unbind(gpu, 1, 1) == IV_OK && iv_gpu_destroy(gpu) == IV_OK);
+    }
   }
 
   // (B) Real pion_gpu_host_api_v1() Metal backend: ref-pixel parity, same-packet replace, missing input.
@@ -3851,8 +4193,11 @@ static void test_gpu3d_v2(void) {
                        .native.metal = {(__bridge void *)dev, (__bridge void *)injected},
                        .gpu3d_api = pion_gpu_host_api_v1()};
     assert(iv_gpu_create(&d, &gpu) == IV_OK);
-    uint32_t expected_caps = (uint32_t)(MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_BGRA8_TARGETS);
+    uint32_t expected_caps = (uint32_t)(MB_GPU3D_CAP_SUPPORTED | MB_GPU3D_CAP_MSAA_4X |
+                                        MB_GPU3D_CAP_FLOAT_TARGETS | MB_GPU3D_CAP_FLOAT_MSAA |
+                                        MB_GPU3D_CAP_BGRA8_TARGETS);
     assert(iv_gpu_gpu3d_caps(gpu) == expected_caps);
+    assert((expected_caps & (MB_GPU3D_CAP_DEPTH_SAMPLE | MB_GPU3D_CAP_DEPTH_RESOLVE_4X)) == 0);
     assert(iv_gpu_bind(gpu, 1, 1) == IV_OK);
 
     const char *src0 = "float4 invar_frag(float2 uv) { return float4(uv.x * 0.9f, uv.y * 0.7f, 0.4f, 1.0f); }";
@@ -4007,6 +4352,330 @@ static void test_gpu3d_v2(void) {
     next_seq += 2;
     assert(take_report(gpu, &rep) && rep.count == 0);
     assert(iv_gpu_test_has_layer(gpu, 4000431));
+
+    // (B2) Real-Metal target flags pixel verification + byte-for-byte parity vs standalone executor:
+    //      Covers DEPTH, MSAA_4X, FLOAT16 (>1.0 HDR preserved), FLOAT16|MSAA_4X, and MIPMAPS.
+    {
+      G3dBuf (^make_solid_pipe)(int, int, int) = ^(int color_fmt, int has_depth, int samples) {
+        static const char *solid_msl =
+            "#include <metal_stdlib>\n"
+            "using namespace metal;\n"
+            "struct VIn { float2 pos [[attribute(0)]]; float2 uv [[attribute(1)]]; };\n"
+            "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+            "struct U { float4 color; float4 zpad; };\n"
+            "vertex VOut vs_main(VIn in [[stage_in]], constant U& u [[buffer(0)]]) {\n"
+            "  VOut o; o.pos = float4(in.pos, u.zpad.x, 1.0); o.uv = in.uv; return o;\n"
+            "}\n"
+            "fragment float4 fs_main(VOut in [[stage_in]], constant U& u [[buffer(0)]]) {\n"
+            "  return u.color;\n"
+            "}\n";
+        G3dBuf b = {0};
+        g3d_b_str(&b, ""); g3d_b_str(&b, ""); g3d_b_str(&b, solid_msl); g3d_b_str(&b, "vs_main"); g3d_b_str(&b, "fs_main");
+        g3d_b_i32(&b, 1); g3d_b_i32(&b, 0); g3d_b_str(&b, "U");
+        g3d_b_i32(&b, 0);
+        g3d_b_i32(&b, 16); g3d_b_i32(&b, 2);
+        g3d_b_i32(&b, 0); g3d_b_i32(&b, 1); g3d_b_i32(&b, 0);
+        g3d_b_i32(&b, 1); g3d_b_i32(&b, 1); g3d_b_i32(&b, 8);
+        g3d_b_i32(&b, color_fmt);
+        g3d_b_i32(&b, has_depth); g3d_b_i32(&b, samples);
+        g3d_b_i32(&b, 0); g3d_b_i32(&b, 0); g3d_b_i32(&b, 0);
+        g3d_b_i32(&b, has_depth ? 1 : 0); g3d_b_i32(&b, has_depth ? 1 : 0); g3d_b_i32(&b, has_depth ? 2 : 0);
+        g3d_b_i32(&b, 0); g3d_b_i32(&b, 1); g3d_b_i32(&b, 0); g3d_b_i32(&b, 0); g3d_b_i32(&b, 1); g3d_b_i32(&b, 0); g3d_b_i32(&b, 0);
+        return b;
+      };
+      G3dBuf (^make_sample_pipe)(const char *) = ^(const char *fs_body) {
+        G3dBuf b = {0};
+        g3d_b_str(&b, ""); g3d_b_str(&b, ""); g3d_b_str(&b, fs_body); g3d_b_str(&b, "vs_main"); g3d_b_str(&b, "fs_main");
+        g3d_b_i32(&b, 0);
+        g3d_b_i32(&b, 1); g3d_b_i32(&b, 0); g3d_b_i32(&b, 0); g3d_b_str(&b, "t");
+        g3d_b_i32(&b, 16); g3d_b_i32(&b, 2);
+        g3d_b_i32(&b, 0); g3d_b_i32(&b, 1); g3d_b_i32(&b, 0);
+        g3d_b_i32(&b, 1); g3d_b_i32(&b, 1); g3d_b_i32(&b, 8);
+        g3d_b_i32(&b, 0);
+        g3d_b_i32(&b, 0); g3d_b_i32(&b, 1);
+        g3d_b_i32(&b, 0); g3d_b_i32(&b, 0); g3d_b_i32(&b, 0);
+        g3d_b_i32(&b, 0); g3d_b_i32(&b, 0); g3d_b_i32(&b, 0);
+        g3d_b_i32(&b, 0); g3d_b_i32(&b, 1); g3d_b_i32(&b, 0); g3d_b_i32(&b, 0); g3d_b_i32(&b, 1); g3d_b_i32(&b, 0); g3d_b_i32(&b, 0);
+        return b;
+      };
+      static const char *half_msl =
+          "#include <metal_stdlib>\n"
+          "using namespace metal;\n"
+          "struct VIn { float2 pos [[attribute(0)]]; float2 uv [[attribute(1)]]; };\n"
+          "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+          "vertex VOut vs_main(VIn in [[stage_in]]) {\n"
+          "  VOut o; o.pos = float4(in.pos, 0.0, 1.0); o.uv = in.uv; return o;\n"
+          "}\n"
+          "fragment float4 fs_main(VOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+          "  float4 c = t.sample(s, in.uv);\n"
+          "  return float4(c.rgb * 0.5f, 1.0f);\n"
+          "}\n";
+      static const char *mip4_msl =
+          "#include <metal_stdlib>\n"
+          "using namespace metal;\n"
+          "struct VIn { float2 pos [[attribute(0)]]; float2 uv [[attribute(1)]]; };\n"
+          "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+          "vertex VOut vs_main(VIn in [[stage_in]]) {\n"
+          "  VOut o; o.pos = float4(in.pos, 0.0, 1.0); o.uv = in.uv; return o;\n"
+          "}\n"
+          "fragment float4 fs_main(VOut in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) {\n"
+          "  float4 c = t.sample(s, in.uv, level(4.0f));\n"
+          "  return float4(c.rgb, 1.0f);\n"
+          "}\n";
+
+      // Geometry buffers: full quad (id=10), diagonal triangle (id=11), left/right halves (id=12, 13).
+      const float q_full[4 * 4] = {-1, 1, 0, 0,  1, 1, 1, 0,  1, -1, 1, 1,  -1, -1, 0, 1};
+      const float q_diag[3 * 4] = {-1, -1, 0, 1,  1, -1, 1, 1,  1, 1, 1, 0};
+      const float q_left[4 * 4] = {-1, 1, 0, 0,  0, 1, 0.5f, 0,  0, -1, 0.5f, 1,  -1, -1, 0, 1};
+      const float q_right[4 * 4] = {0, 1, 0.5f, 0,  1, 1, 1, 0,  1, -1, 1, 1,  0, -1, 0.5f, 1};
+      const float u_near_g[8] = {0, 1, 0, 1,  0.2f, 0, 0, 0};
+      const float u_far_r[8]  = {1, 0, 0, 1,  0.8f, 0, 0, 0};
+      const float u_white[8]  = {1, 1, 1, 1,  0.0f, 0, 0, 0};
+      const float u_hdr[8]    = {2.0f, 0.5f, 0.0f, 1.0f,  0.0f, 0, 0, 0};
+      const float u_red[8]    = {1, 0, 0, 1,  0.0f, 0, 0, 0};
+      const float u_blue[8]   = {0, 0, 1, 1,  0.0f, 0, 0, 0};
+
+      G3dBuf p_depth = make_solid_pipe(0, 1, 1);
+      G3dBuf p_msaa = make_solid_pipe(0, 0, 4);
+      G3dBuf p_f16 = make_solid_pipe(MB_GPU3D_FMT_RGBA16_FLOAT, 0, 1);
+      G3dBuf p_f16_msaa = make_solid_pipe(MB_GPU3D_FMT_RGBA16_FLOAT, 0, 4);
+      G3dBuf p_bgra = make_solid_pipe(0, 0, 1);
+      G3dBuf p_half = make_sample_pipe(half_msl);
+      G3dBuf p_mip4 = make_sample_pipe(mip4_msl);
+      G3dBuf p_depth_msaa = make_solid_pipe(0, 1, 4);
+
+      // Upload buffers + pipelines (2 pipelines per packet for compile quota).
+      iv_op buf_ops[10] = {
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 10, .usage = 0, .total_length = sizeof(q_full), .offset = 0, .length = sizeof(q_full), .data = (const uint8_t *)q_full}},
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 11, .usage = 0, .total_length = sizeof(q_diag), .offset = 0, .length = sizeof(q_diag), .data = (const uint8_t *)q_diag}},
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 12, .usage = 0, .total_length = sizeof(q_left), .offset = 0, .length = sizeof(q_left), .data = (const uint8_t *)q_left}},
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 13, .usage = 0, .total_length = sizeof(q_right), .offset = 0, .length = sizeof(q_right), .data = (const uint8_t *)q_right}},
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 14, .usage = 3, .total_length = sizeof(u_near_g), .offset = 0, .length = sizeof(u_near_g), .data = (const uint8_t *)u_near_g}},
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 15, .usage = 3, .total_length = sizeof(u_far_r), .offset = 0, .length = sizeof(u_far_r), .data = (const uint8_t *)u_far_r}},
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 16, .usage = 3, .total_length = sizeof(u_white), .offset = 0, .length = sizeof(u_white), .data = (const uint8_t *)u_white}},
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 17, .usage = 3, .total_length = sizeof(u_hdr), .offset = 0, .length = sizeof(u_hdr), .data = (const uint8_t *)u_hdr}},
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 18, .usage = 3, .total_length = sizeof(u_red), .offset = 0, .length = sizeof(u_red), .data = (const uint8_t *)u_red}},
+          {.kind = IV_OP_G3D_BUFFER, .u.g3d_buffer = {.id = 19, .usage = 3, .total_length = sizeof(u_blue), .offset = 0, .length = sizeof(u_blue), .data = (const uint8_t *)u_blue}},
+      };
+      f.serial = serial++; f.flags = IV_FULL_FRAME; f.instance_count = 0;
+      f.op_count = 10; f.ops_first_seq = next_seq; f.ops = buf_ops;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 10; assert(take_report(gpu, &rep) && rep.count == 0);
+
+      iv_op pipe_ops[9] = {
+          {.kind = IV_OP_G3D_SAMPLER, .u.g3d_sampler = {.id = 2, .wrap_s = 0, .wrap_t = 0, .mag_f = 1, .min_f = 5, .cmp_f = 0}},
+          {.kind = IV_OP_G3D_PIPELINE, .u.g3d_pipeline = {.id = 10, .length = (uint32_t)p_depth.len, .data = p_depth.buf}},
+          {.kind = IV_OP_G3D_PIPELINE, .u.g3d_pipeline = {.id = 11, .length = (uint32_t)p_msaa.len, .data = p_msaa.buf}},
+          {.kind = IV_OP_G3D_PIPELINE, .u.g3d_pipeline = {.id = 12, .length = (uint32_t)p_f16.len, .data = p_f16.buf}},
+          {.kind = IV_OP_G3D_PIPELINE, .u.g3d_pipeline = {.id = 13, .length = (uint32_t)p_f16_msaa.len, .data = p_f16_msaa.buf}},
+          {.kind = IV_OP_G3D_PIPELINE, .u.g3d_pipeline = {.id = 14, .length = (uint32_t)p_bgra.len, .data = p_bgra.buf}},
+          {.kind = IV_OP_G3D_PIPELINE, .u.g3d_pipeline = {.id = 15, .length = (uint32_t)p_half.len, .data = p_half.buf}},
+          {.kind = IV_OP_G3D_PIPELINE, .u.g3d_pipeline = {.id = 16, .length = (uint32_t)p_mip4.len, .data = p_mip4.buf}},
+          {.kind = IV_OP_G3D_PIPELINE, .u.g3d_pipeline = {.id = 17, .length = (uint32_t)p_depth_msaa.len, .data = p_depth_msaa.buf}},
+      };
+      for (int pi = 0; pi < 9; pi += 2) {
+        uint32_t cnt = (pi + 2 <= 9) ? 2 : 1;
+        f.serial = serial++; f.flags = IV_FULL_FRAME; f.instance_count = 0;
+        f.op_count = cnt; f.ops_first_seq = next_seq; f.ops = pipe_ops + pi;
+        cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+        [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+        next_seq += cnt; assert(take_report(gpu, &rep) && rep.count == 0);
+      }
+
+      // Build the 5 feature passes + readout passes:
+      // 1) DEPTH: draw near green (z=0.2) FIRST, far red (z=0.8) SECOND -> center MUST be green!
+      G3dBuf pass_depth = {0};
+      g3d_b_i32(&pass_depth, 1); g3d_b_f32(&pass_depth, 0); g3d_b_f32(&pass_depth, 0); g3d_b_f32(&pass_depth, 0); g3d_b_f32(&pass_depth, 1);
+      g3d_b_i32(&pass_depth, 1); g3d_b_f32(&pass_depth, 1.0f);
+      g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 16); g3d_b_i32(&pass_depth, 16);
+      g3d_b_i32(&pass_depth, 2);
+      // Draw 0: near green (ub=14)
+      g3d_b_i32(&pass_depth, 10); g3d_b_i32(&pass_depth, 1); g3d_b_i32(&pass_depth, 10);
+      g3d_b_i32(&pass_depth, 2); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 6); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 1);
+      g3d_b_i32(&pass_depth, 1); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 14);
+      g3d_b_i32(&pass_depth, 0);
+      g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 0);
+      // Draw 1: far red (ub=15)
+      g3d_b_i32(&pass_depth, 10); g3d_b_i32(&pass_depth, 1); g3d_b_i32(&pass_depth, 10);
+      g3d_b_i32(&pass_depth, 2); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 6); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 1);
+      g3d_b_i32(&pass_depth, 1); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 15);
+      g3d_b_i32(&pass_depth, 0);
+      g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 0); g3d_b_i32(&pass_depth, 0);
+
+      // 2) MSAA_4X: diagonal white triangle (vb=11, ib=0, count=3, ub=16)
+      G3dBuf pass_msaa = g3d_make_pass(1, 0, 0, 0, 1, 11, 11, 0, 3, 16, 0, 0);
+      // 3) FLOAT16: HDR (2.0, 0.5, 0, 1) -> layer 4000442, then half-scale readout -> 4000443
+      G3dBuf pass_f16 = g3d_make_pass(1, 0, 0, 0, 1, 12, 10, 2, 6, 17, 0, 0);
+      G3dBuf pass_f16_read = g3d_make_pass(1, 0, 0, 0, 1, 15, 10, 2, 6, 0, IV_LAYER_TEX_BASE + 4000442, 1);
+      // 4) FLOAT16 | MSAA_4X: HDR diagonal triangle -> layer 4000444, then half-scale readout -> 4000445
+      G3dBuf pass_f16m = g3d_make_pass(1, 0, 0, 0, 1, 13, 11, 0, 3, 17, 0, 0);
+      G3dBuf pass_f16m_read = g3d_make_pass(1, 0, 0, 0, 1, 15, 10, 2, 6, 0, IV_LAYER_TEX_BASE + 4000444, 1);
+      // 5) MIPMAPS: left-half red + right-half blue -> layer 4000446, then level(4.0) readout -> 4000447
+      G3dBuf pass_mip = {0};
+      g3d_b_i32(&pass_mip, 1); g3d_b_f32(&pass_mip, 0); g3d_b_f32(&pass_mip, 0); g3d_b_f32(&pass_mip, 0); g3d_b_f32(&pass_mip, 1);
+      g3d_b_i32(&pass_mip, 0); g3d_b_f32(&pass_mip, 1.0f);
+      g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 16); g3d_b_i32(&pass_mip, 16);
+      g3d_b_i32(&pass_mip, 2);
+      g3d_b_i32(&pass_mip, 14); g3d_b_i32(&pass_mip, 1); g3d_b_i32(&pass_mip, 12);
+      g3d_b_i32(&pass_mip, 2); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 6); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 1);
+      g3d_b_i32(&pass_mip, 1); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 18);
+      g3d_b_i32(&pass_mip, 0);
+      g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 0);
+      g3d_b_i32(&pass_mip, 14); g3d_b_i32(&pass_mip, 1); g3d_b_i32(&pass_mip, 13);
+      g3d_b_i32(&pass_mip, 2); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 6); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 1);
+      g3d_b_i32(&pass_mip, 1); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 19);
+      g3d_b_i32(&pass_mip, 0);
+      g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 0); g3d_b_i32(&pass_mip, 0);
+      G3dBuf pass_mip_read = g3d_make_pass(1, 0, 0, 0, 1, 16, 10, 2, 6, 0, IV_LAYER_TEX_BASE + 4000446, 2);
+      // 6) DEPTH | MSAA_4X (hair benchmark combo): near green diagonal triangle (z=0.2) FIRST,
+      //    far red full quad (z=0.8) SECOND -> depth keeps green in front, 4x MSAA blends edge!
+      G3dBuf pass_depth_msaa = {0};
+      g3d_b_i32(&pass_depth_msaa, 1); g3d_b_f32(&pass_depth_msaa, 0); g3d_b_f32(&pass_depth_msaa, 0); g3d_b_f32(&pass_depth_msaa, 0); g3d_b_f32(&pass_depth_msaa, 1);
+      g3d_b_i32(&pass_depth_msaa, 1); g3d_b_f32(&pass_depth_msaa, 1.0f);
+      g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 16); g3d_b_i32(&pass_depth_msaa, 16);
+      g3d_b_i32(&pass_depth_msaa, 2);
+      // Draw 0: near green diagonal triangle (vb=11, ib=0, count=3, ub=14)
+      g3d_b_i32(&pass_depth_msaa, 17); g3d_b_i32(&pass_depth_msaa, 1); g3d_b_i32(&pass_depth_msaa, 11);
+      g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 3); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 1);
+      g3d_b_i32(&pass_depth_msaa, 1); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 14);
+      g3d_b_i32(&pass_depth_msaa, 0);
+      g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 0);
+      // Draw 1: far red full quad (vb=10, ib=2, count=6, ub=15)
+      g3d_b_i32(&pass_depth_msaa, 17); g3d_b_i32(&pass_depth_msaa, 1); g3d_b_i32(&pass_depth_msaa, 10);
+      g3d_b_i32(&pass_depth_msaa, 2); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 6); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 1);
+      g3d_b_i32(&pass_depth_msaa, 1); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 15);
+      g3d_b_i32(&pass_depth_msaa, 0);
+      g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 0); g3d_b_i32(&pass_depth_msaa, 0);
+
+      iv_op feat_ops[9] = {
+          {.kind = IV_OP_G3D_PASS, .u.g3d_pass = {.layer = 4000440, .width = 16, .height = 16, .flags = MB_GPU3D_TARGET_DEPTH, .length = (uint32_t)pass_depth.len, .data = pass_depth.buf}},
+          {.kind = IV_OP_G3D_PASS, .u.g3d_pass = {.layer = 4000441, .width = 16, .height = 16, .flags = MB_GPU3D_TARGET_MSAA_4X, .length = (uint32_t)pass_msaa.len, .data = pass_msaa.buf}},
+          {.kind = IV_OP_G3D_PASS, .u.g3d_pass = {.layer = 4000442, .width = 16, .height = 16, .flags = MB_GPU3D_TARGET_FLOAT16, .length = (uint32_t)pass_f16.len, .data = pass_f16.buf}},
+          {.kind = IV_OP_G3D_PASS, .u.g3d_pass = {.layer = 4000443, .width = 16, .height = 16, .flags = 0, .length = (uint32_t)pass_f16_read.len, .data = pass_f16_read.buf}},
+          {.kind = IV_OP_G3D_PASS, .u.g3d_pass = {.layer = 4000444, .width = 16, .height = 16, .flags = MB_GPU3D_TARGET_FLOAT16 | MB_GPU3D_TARGET_MSAA_4X, .length = (uint32_t)pass_f16m.len, .data = pass_f16m.buf}},
+          {.kind = IV_OP_G3D_PASS, .u.g3d_pass = {.layer = 4000445, .width = 16, .height = 16, .flags = 0, .length = (uint32_t)pass_f16m_read.len, .data = pass_f16m_read.buf}},
+          {.kind = IV_OP_G3D_PASS, .u.g3d_pass = {.layer = 4000446, .width = 16, .height = 16, .flags = MB_GPU3D_TARGET_MIPMAPS, .length = (uint32_t)pass_mip.len, .data = pass_mip.buf}},
+          {.kind = IV_OP_G3D_PASS, .u.g3d_pass = {.layer = 4000447, .width = 16, .height = 16, .flags = 0, .length = (uint32_t)pass_mip_read.len, .data = pass_mip_read.buf}},
+          {.kind = IV_OP_G3D_PASS, .u.g3d_pass = {.layer = 4000448, .width = 16, .height = 16, .flags = MB_GPU3D_TARGET_DEPTH | MB_GPU3D_TARGET_MSAA_4X, .length = (uint32_t)pass_depth_msaa.len, .data = pass_depth_msaa.buf}},
+      };
+      f.serial = serial++; f.flags = IV_FULL_FRAME; f.instance_count = 0;
+      f.op_count = 9; f.ops_first_seq = next_seq; f.ops = feat_ops;
+      cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+      [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+      next_seq += 9; assert(take_report(gpu, &rep) && rep.count == 0);
+
+      // Read back the 6 remote output layers (BGRA8) via 2D composite to target16:
+      const uint32_t out_lids[6] = {4000440, 4000441, 4000443, 4000445, 4000447, 4000448};
+      uint8_t rem_px[6][16 * 16 * 4];
+      for (int fi = 0; fi < 6; ++fi) {
+        f.serial = serial++; f.flags = IV_FULL_FRAME; f.base_serial = 0;
+        f.op_count = 0; f.ops_first_seq = 0; f.ops = NULL; f.instance_count = 0;
+        float *p = quad(4, 0, 0, 16, 16, 1, 1, 1);
+        p[14] = p[15] = 1; p[18] = 16; p[19] = 16;
+        p[20] = (float)(IV_LAYER_TEX_BASE + out_lids[fi]);
+        cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
+        [cb commit]; [cb waitUntilCompleted]; assert(iv_gpu_retire(gpu, &l) == IV_OK);
+        [target16 getBytes:rem_px[fi] bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+      }
+      // Semantic pixel assertions (BGRA8 layout: [0]=B, [1]=G, [2]=R, [3]=A):
+      // 1) DEPTH: center (8,8) is green (0, 255, 0, 255), NOT far red!
+      const uint8_t *c_depth = rem_px[0] + (8 * 16 + 8) * 4;
+      assert(c_depth[1] == 255 && c_depth[2] == 0 && c_depth[0] == 0);
+      // 2) MSAA_4X: diagonal edge has intermediate anti-aliased gray pixel (0 < R < 255)!
+      int msaa_mid = 0;
+      for (int i = 0; i < 16 * 16; ++i) {
+        uint8_t r = rem_px[1][i * 4 + 2];
+        if (r > 0 && r < 255) ++msaa_mid;
+      }
+      assert(msaa_mid > 0);
+      // 3) FLOAT16: 2.0 * 0.5 -> R >= 250 (not clamped at 1.0 -> 128!), 0.5 * 0.5 -> G ~ 64!
+      const uint8_t *c_f16 = rem_px[2] + (8 * 16 + 8) * 4;
+      assert(c_f16[2] >= 250 && c_f16[1] >= 55 && c_f16[1] <= 75 && c_f16[0] == 0);
+      // 4) FLOAT16 | MSAA_4X: interior has HDR R >= 250 AND edge has intermediate 0 < R < 250!
+      int f16m_hdr = 0, f16m_mid = 0;
+      for (int i = 0; i < 16 * 16; ++i) {
+        uint8_t r = rem_px[3][i * 4 + 2];
+        if (r >= 250) ++f16m_hdr;
+        else if (r > 0 && r < 250) ++f16m_mid;
+      }
+      assert(f16m_hdr > 0 && f16m_mid > 0);
+      // 5) MIPMAPS: level(4.0) 1x1 mip of half-red / half-blue is purple average (~128, 0, ~128)!
+      const uint8_t *c_mip = rem_px[4] + (8 * 16 + 8) * 4;
+      assert(c_mip[2] >= 110 && c_mip[2] <= 145 && c_mip[1] == 0 && c_mip[0] >= 110 && c_mip[0] <= 145);
+      // 6) DEPTH | MSAA_4X: near green triangle occludes far red quad on bottom-right, far red shows
+      //    on top-left, and diagonal edge has 4x MSAA blended pixels (0 < R < 255 && 0 < G < 255)!
+      const uint8_t *dm_red = rem_px[5] + (2 * 16 + 2) * 4;
+      const uint8_t *dm_grn = rem_px[5] + (13 * 16 + 13) * 4;
+      assert(dm_red[2] == 255 && dm_red[1] == 0 && dm_red[0] == 0);
+      assert(dm_grn[1] == 255 && dm_grn[2] == 0 && dm_grn[0] == 0);
+      int dm_blend = 0;
+      for (int i = 0; i < 16 * 16; ++i) {
+        uint8_t g = rem_px[5][i * 4 + 1], r = rem_px[5][i * 4 + 2];
+        if (r > 0 && r < 255 && g > 0 && g < 255) ++dm_blend;
+      }
+      assert(dm_blend > 0);
+
+      // Byte-for-byte parity vs standalone executor (same resources, same passes, same Metal device):
+      mb_gpu3d_exec sa_ex;
+      memset(&sa_ex, 0, sizeof(sa_ex));
+      assert(mb_gpu3d_exec_init(&sa_ex, (const mb_gpu3d_host_api *)pion_gpu_host_api_v1(), MB_GPU3D_HOST_METAL,
+                                (__bridge void *)dev, NULL, MB_GPU3D_FMT_BGRA8_UNORM, MB_LAYER_TEX));
+      assert(mb_gpu3d_exec_buffer_create(&sa_ex, 2, 1, idx, sizeof(idx)));
+      assert(mb_gpu3d_exec_sampler_create(&sa_ex, 1, 0, 0, 1, 1, 0));
+      assert(mb_gpu3d_exec_sampler_create(&sa_ex, 2, 0, 0, 1, 5, 0));
+      for (int bi = 0; bi < 10; ++bi) {
+        assert(mb_gpu3d_exec_buffer_create(&sa_ex, (int32_t)buf_ops[bi].u.g3d_buffer.id,
+                                           (int)buf_ops[bi].u.g3d_buffer.usage,
+                                           buf_ops[bi].u.g3d_buffer.data,
+                                           (int64_t)buf_ops[bi].u.g3d_buffer.total_length));
+      }
+      for (int pi = 1; pi < 9; ++pi) {
+        assert(mb_gpu3d_exec_pipeline_create(&sa_ex, (int32_t)pipe_ops[pi].u.g3d_pipeline.id,
+                                             pipe_ops[pi].u.g3d_pipeline.data,
+                                             (int64_t)pipe_ops[pi].u.g3d_pipeline.length));
+      }
+      NSMutableDictionary<NSNumber *, id<MTLTexture>> *sa_layers = [NSMutableDictionary new];
+      id<MTLCommandBuffer> sa_cb = [injected commandBuffer];
+      const uint32_t sa_lids[9] = {4000440, 4000441, 4000442, 4000443, 4000444, 4000445, 4000446, 4000447, 4000448};
+      for (int si = 0; si < 9; ++si) {
+        uint32_t fl = feat_ops[si].u.g3d_pass.flags;
+        BOOL wf16 = (fl & MB_GPU3D_TARGET_FLOAT16) != 0;
+        BOOL wdep = (fl & MB_GPU3D_TARGET_DEPTH) != 0;
+        int wsmp = (fl & MB_GPU3D_TARGET_MSAA_4X) ? 4 : 1;
+        BOOL wmip = (fl & MB_GPU3D_TARGET_MIPMAPS) != 0;
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(wf16 ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm)
+                                                                                      width:16 height:16 mipmapped:wmip];
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModeShared;
+        id<MTLTexture> st = [dev newTextureWithDescriptor:td];
+        assert(st != nil);
+        sa_layers[@(MB_LAYER_TEX + sa_lids[si])] = st;
+        mb_gpu3d_host_texture hdst = {(uint32_t)sizeof(hdst), (__bridge void *)st, 16, 16,
+                                      wf16 ? MB_GPU3D_FMT_RGBA16_FLOAT : MB_GPU3D_FMT_BGRA8_UNORM,
+                                      (int)st.mipmapLevelCount};
+        assert(mb_gpu3d_exec_pass(&sa_ex, (int32_t)sa_lids[si], &hdst, 1,
+                                  wdep ? MB_GPU3D_FMT_DEPTH32_FLOAT : MB_GPU3D_FMT_NONE,
+                                  wsmp, feat_ops[si].u.g3d_pass.data,
+                                  (int64_t)feat_ops[si].u.g3d_pass.length,
+                                  sa_lookup_tex_cb, (__bridge void *)sa_layers, (__bridge void *)sa_cb));
+        if (wmip) {
+          id<MTLBlitCommandEncoder> bl = [sa_cb blitCommandEncoder];
+          assert(bl != nil);
+          [bl generateMipmapsForTexture:st];
+          [bl endEncoding];
+        }
+      }
+      [sa_cb commit]; [sa_cb waitUntilCompleted];
+      for (int fi = 0; fi < 6; ++fi) {
+        id<MTLTexture> st = sa_layers[@(MB_LAYER_TEX + out_lids[fi])];
+        uint8_t sa_px[16 * 16 * 4];
+        [st getBytes:sa_px bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+        assert(memcmp(rem_px[fi], sa_px, sizeof(sa_px)) == 0);
+      }
+      mb_gpu3d_exec_reset(&sa_ex);
+      puts("remote gpu3d target-flags parity (DEPTH, MSAA_4X, FLOAT16, FLOAT16|MSAA_4X, MIPMAPS, DEPTH|MSAA_4X): 0 differing bytes ok");
+    }
 
     assert(iv_gpu_test_check_invariants(gpu));
     assert(iv_gpu_unbind(gpu, 1, 1) == IV_OK);

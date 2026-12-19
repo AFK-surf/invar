@@ -17,7 +17,7 @@ typedef struct {
   int (*packet)(void *, const iv_gpu_lease *, const uint8_t *, size_t);
   int (*hit)(void *, int id, double x, double y);
   uint32_t capabilities;  // optional (checked via struct_size); older sinks default to 0
-  uint32_t gpu3d_caps;    // optional (checked via struct_size); initial runtime 3D caps before first report
+  uint32_t gpu3d_caps;    // optional (checked via struct_size); initial runtime 3D caps (IV_G3D_CAP_*) before first report; updated before entry flush on each report v3
 } iv_remote_sink;
 
 enum {
