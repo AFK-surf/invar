@@ -577,7 +577,9 @@ pub fn main(world : World) -> Int {
 
         if stage.v == 101 {
           nudge_sig.set(!nudge_sig.get())
-          if now - step_start_ms.v > 3000.0 {
+          // Across 12 hosted CI runs on build 20348 (software rasterizer), stage 101 (W paint +
+          // first capture frame) took 210–1292 ms; 8000 ms gives ~6x headroom over the worst observed.
+          if now - step_start_ms.v > 8000.0 {
             fail("exclude_wait_ready", "timeout waiting for W paint / first capture frame (sec_frames=\{sec_frames.v} cap_ok=\{cap_ok_frames.v})")
             return
           }
@@ -600,7 +602,7 @@ pub fn main(world : World) -> Int {
 
         if stage.v == 160 {
           nudge_sig.set(!nudge_sig.get())
-          if now - step_start_ms.v > 3000.0 {
+          if now - step_start_ms.v > 8000.0 {
             fail("exclude_7_w2_ready", "timeout waiting for W2 paint (sec2_frames=\{sec2_frames.v})")
             return
           }
@@ -623,7 +625,9 @@ pub fn main(world : World) -> Int {
             Option::None => { fail(stage_name(stage.v), "TextureWarp missing"); return }
           }
           let is_hold = stage.v == 130 || stage.v == 140 || stage.v == 161
-          let deadline_ms = if is_hold { 8000 } else { 3000 }
+          // Same 8000 ms ceiling for both hold and condition waits (~5x the 1622 ms worst Step 1
+          // latency and ~6.4x the 1256 ms worst Step 2 latency across 12 hosted CI runs on build 20348).
+          let deadline_ms = 8000
           let entry_elapsed = (now - step_start_ms.v).to_int()
           let new_caps = cap_ok_frames.v - step_cap_base.v
           if !step_reading.v {
@@ -776,7 +780,7 @@ pub fn main(world : World) -> Int {
             return
           }
 
-          // Step 6: trailing positive control on W (wait up to 3s for magenta to reappear).
+          // Step 6: trailing positive control on W (wait up to 8s for magenta to reappear).
           if stage.v == 150 {
             if mag {
               s6_stat.v = "ms=\{read_elapsed}/samples=\{step_samples.v}/cap_updates=\{new_caps}/\{px_str}"
@@ -814,7 +818,7 @@ pub fn main(world : World) -> Int {
             return
           }
 
-          // Step 7b: trailing positive control on W2 (wait up to 3s for magenta to reappear).
+          // Step 7b: trailing positive control on W2 (wait up to 8s for magenta to reappear).
           if mag {
             s7b_stat.v = "ms=\{read_elapsed}/samples=\{step_samples.v}/cap_updates=\{new_caps}/\{px_str}"
             check_resumed_after_wake()
