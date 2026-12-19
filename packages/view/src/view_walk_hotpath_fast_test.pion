@@ -216,7 +216,9 @@ test "retained walk soft minimum crosses slots and follows parent input changes"
   if !st.style.soft_min_is(nan) { panic("pressable parent through slot") }
   t.inert_set(t.nodes[p.at], true)
   t.soft_min_applied(v.at)
-  if st.style.soft_min_is(nan) { panic("inert parent") }
+  if !st.style.soft_min_is(nan) { panic("inert pressable parent") }
+  p.clear_on_press() |> ignore
+  if st.style.soft_min_is(nan) { panic("cleared pressable parent") }
   v.on_press(fn() { })
   t.soft_min_applied(v.at)
   if !st.style.soft_min_is(nan) { panic("pressable child") }
