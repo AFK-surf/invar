@@ -28,11 +28,42 @@ static iv_gpu *gpu;
 static id<MTLCommandQueue> injected;
 static iv_frame f;
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static void sync_managed_target(id<MTLCommandBuffer> cb, id<MTLTexture> t) {
+#if TARGET_OS_OSX
+  if (t && t.storageMode == MTLStorageModeManaged) {
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    assert(bl);
+    [bl synchronizeResource:t];
+    [bl endEncoding];
+  }
+#else
+  (void)cb;
+  (void)t;
+#endif
+}
+
+static void read_synced_region(id<MTLTexture> t, void *dst, NSUInteger bytes_per_row, MTLRegion region) {
+#if TARGET_OS_OSX
+  assert(t.storageMode == MTLStorageModeManaged);
+#endif
+  [t getBytes:dst bytesPerRow:bytes_per_row fromRegion:region mipmapLevel:0];
+}
+#pragma clang diagnostic pop
+
 static id<MTLTexture> texture(int width, int height, const void *bytes) {
   MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
       width:width height:height mipmapped:NO];
   td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#if TARGET_OS_OSX
+  td.storageMode = MTLStorageModeManaged;
+#else
   td.storageMode = MTLStorageModeShared;
+#endif
+#pragma clang diagnostic pop
   id<MTLTexture> t = [dev newTextureWithDescriptor:td];
   assert(t);
   if (bytes) [t replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:bytes bytesPerRow:4 * width];
@@ -75,36 +106,8 @@ static iv_result submit(id<MTLCommandBuffer> cb, id<MTLTexture> t, id<MTLTexture
     fflush(stderr);
   }
   assert(cb.status == MTLCommandBufferStatusNotEnqueued);
+  if (result == IV_OK) sync_managed_target(cb, t);
   return result;
-}
-
-static void compare(const char *name, id<MTLTexture> t, FILE *log) {
-  if (f.flags & IV_FULL_RESOURCES) {
-    mb_render_adaptive_reset();
-    slots_invalidate();
-  }
-  double times[16] = {0};
-  // Only the offscreen reference needs deterministic specialization.
-  atomic_store(&kinds_waited, 1);
-  mb_render_draw_timed(scene, f.instance_count, f.clear[0], f.clear[1], f.clear[2], times);
-  atomic_store(&kinds_waited, 0);
-  int w = 0, h = 0;
-  uint8_t *reference = read_texture(off_target, &w, &h);
-  assert(reference && w == W && h == H);
-  [t getBytes:pixels bytesPerRow:4 * W fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
-  unsigned char sha[CC_SHA256_DIGEST_LENGTH];
-  CC_SHA256(pixels, BYTES, sha);
-  fprintf(log, "%s ", name);
-  for (int i = 0; i < sizeof(sha); ++i) fprintf(log, "%02x", sha[i]);
-  int different = 0, worst = 0;
-  for (int i = 0; i < BYTES; ++i) {
-    int delta = abs(pixels[i] - reference[i]);
-    if (delta) ++different;
-    if (delta > worst) worst = delta;
-  }
-  fprintf(log, " different_bytes=%d max_error=%d\n", different, worst);
-  free(reference);
-  assert(!different);
 }
 
 static void wait_completed_at(id<MTLCommandBuffer> cb, const char *file, int line) {
@@ -130,6 +133,91 @@ static void commit_and_wait_at(id<MTLCommandBuffer> cb, const char *file, int li
 
 #define wait_completed(cb) wait_completed_at((cb), __FILE__, __LINE__)
 #define commit_and_wait(cb) commit_and_wait_at((cb), __FILE__, __LINE__)
+
+// Run only when compare() finds differing bytes, to separate three causes on a paravirtual GPU:
+// - Both step 2 (re-sync) and step 3 (read_texture) drop to 0: CPU missed pages after the first sync.
+// - Step 3 drops to 0 while step 2 does not: in-place synchronizeResource: on the render target is unreliable.
+// - Both stay non-zero: the target itself holds those bytes (the GPU did not write them).
+static void report_mismatch(const char *name, id<MTLTexture> t, const uint8_t *reference, FILE *log) {
+  int first_row = -1, last_row = -1;
+  for (int y = 0; y < H; ++y) {
+    const uint8_t *p = pixels + (size_t)y * W * 4;
+    const uint8_t *r = reference + (size_t)y * W * 4;
+    if (memcmp(p, r, (size_t)W * 4) != 0) {
+      if (first_row < 0) first_row = y;
+      last_row = y;
+    }
+  }
+  int zero_rows = 0;
+  for (int y = first_row; y <= last_row; ++y) {
+    const uint8_t *p = pixels + (size_t)y * W * 4;
+    int all_zero = 1;
+    for (int i = 0; i < W * 4; ++i) {
+      if (p[i]) { all_zero = 0; break; }
+    }
+    if (all_zero) ++zero_rows;
+  }
+  size_t first_byte = (size_t)first_row * W * 4;
+  size_t last_byte = (size_t)(last_row + 1) * W * 4 - 1;
+  fprintf(log, "%s mismatch: rows %d..%d differ, %d of them all zero in the read-back, bytes %zu..%zu (16 KiB pages %zu..%zu)\n",
+          name, first_row, last_row, zero_rows, first_byte, last_byte, first_byte / 16384, last_byte / 16384);
+
+  static uint8_t reread[BYTES];
+  id<MTLCommandBuffer> cb = [injected commandBuffer];
+  assert(cb);
+  sync_managed_target(cb, t);
+  commit_and_wait(cb);
+  read_synced_region(t, reread, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  int diff2 = 0;
+  for (int i = 0; i < BYTES; ++i) {
+    if (reread[i] != reference[i]) ++diff2;
+  }
+  fprintf(log, "%s after a second synchronizeResource: different_bytes=%d\n", name, diff2);
+
+  int rw = 0, rh = 0;
+  uint8_t *copy = read_texture(t, &rw, &rh);
+  if (copy && rw == W && rh == H) {
+    int diff3 = 0;
+    for (int i = 0; i < BYTES; ++i) {
+      if (copy[i] != reference[i]) ++diff3;
+    }
+    fprintf(log, "%s through read_texture(): different_bytes=%d\n", name, diff3);
+  } else {
+    fprintf(log, "%s through read_texture(): failed (copy=%p w=%d h=%d)\n", name, (void *)copy, rw, rh);
+  }
+  free(copy);
+  fflush(log);
+}
+
+static void compare(const char *name, id<MTLTexture> t, FILE *log) {
+  if (f.flags & IV_FULL_RESOURCES) {
+    mb_render_adaptive_reset();
+    slots_invalidate();
+  }
+  double times[16] = {0};
+  // Only the offscreen reference needs deterministic specialization.
+  atomic_store(&kinds_waited, 1);
+  mb_render_draw_timed(scene, f.instance_count, f.clear[0], f.clear[1], f.clear[2], times);
+  atomic_store(&kinds_waited, 0);
+  int w = 0, h = 0;
+  uint8_t *reference = read_texture(off_target, &w, &h);
+  assert(reference && w == W && h == H);
+  read_synced_region(t, pixels, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  unsigned char sha[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(pixels, BYTES, sha);
+  fprintf(log, "%s ", name);
+  for (int i = 0; i < sizeof(sha); ++i) fprintf(log, "%02x", sha[i]);
+  int different = 0, worst = 0;
+  for (int i = 0; i < BYTES; ++i) {
+    int delta = abs(pixels[i] - reference[i]);
+    if (delta) ++different;
+    if (delta > worst) worst = delta;
+  }
+  fprintf(log, " different_bytes=%d max_error=%d\n", different, worst);
+  if (different) report_mismatch(name, t, reference, log);
+  free(reference);
+  assert(!different);
+}
 
 static void draw(const char *name, id<MTLTexture> t) {
   id<MTLCommandBuffer> cb = [injected commandBuffer];
@@ -242,7 +330,7 @@ static void test_frames(id<MTLTexture> t) {
 
 static void expect_color(id<MTLTexture> t, const uint8_t color[4]) {
   uint8_t px[4];
-  [t getBytes:px bytesPerRow:4 fromRegion:MTLRegionMake2D(W / 2, H / 2, 1, 1) mipmapLevel:0];
+  read_synced_region(t, px, 4, MTLRegionMake2D(W / 2, H / 2, 1, 1));
   assert(!memcmp(px, color, 4));
 }
 
@@ -388,7 +476,7 @@ static void test_clear(void) {
     iv_gpu_lease lease;
     assert(submit(cb, target, nil, &lease) == IV_OK);
     frame_done(cb, lease);
-    [target getBytes:i ? pixels : first bytesPerRow:4 * W fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+    read_synced_region(target, i ? pixels : first, 4 * W, MTLRegionMake2D(0, 0, W, H));
     f.flags = 0;
     f.base_serial = f.serial++;
     f.damage_count = 1;
@@ -465,6 +553,7 @@ static void consume(unsigned epoch) {
     assert(cb.status == MTLCommandBufferStatusNotEnqueued);
     uint8_t hash[CC_SHA256_DIGEST_LENGTH] = {0};
     if (epoch != 1 || l.serial != 3) {
+      sync_managed_target(cb, target);
       commit_and_wait(cb);
       f.struct_size = sizeof(f);
       assert(iv_wire_decode(packet, length, &base, &f, scene, sizeof(scene) / sizeof(float)) == IV_OK);
@@ -1119,8 +1208,8 @@ static void test_shaders_v2(void) {
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     uint8_t px_layer[4] = {0}, px_outside[4] = {0};
-    [dtgt getBytes:px_layer bytesPerRow:4 fromRegion:MTLRegionMake2D(40, 40, 1, 1) mipmapLevel:0];
-    [dtgt getBytes:px_outside bytesPerRow:4 fromRegion:MTLRegionMake2D(210, 30, 1, 1) mipmapLevel:0];
+    read_synced_region(dtgt, px_layer, 4, MTLRegionMake2D(40, 40, 1, 1));
+    read_synced_region(dtgt, px_outside, 4, MTLRegionMake2D(210, 30, 1, 1));
     // Layer updated to R~128, and pixel outside damage stayed RED (proving kept=1 did NOT degrade!).
     assert(px_layer[2] > 100 && px_outside[2] > 180 && px_outside[1] < 60);
 
@@ -1162,7 +1251,7 @@ static void test_shaders_v2(void) {
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.ops_applied == qbase + 5);
     next_seq = qbase + 6;
-    [dtgt getBytes:px_layer bytesPerRow:4 fromRegion:MTLRegionMake2D(40, 40, 1, 1) mipmapLevel:0];
+    read_synced_region(dtgt, px_layer, 4, MTLRegionMake2D(40, 40, 1, 1));
     assert(px_layer[0] > 200 && px_layer[2] < 30);  // BLUE!
     f.flags = IV_FULL_FRAME;
     f.damage_count = 0;
@@ -1227,7 +1316,7 @@ static void test_shaders_v2(void) {
       commit_and_wait(cb2);
       assert(iv_gpu_retire(gpu, &l2) == IV_OK);
       uint8_t px_s2[4] = {0};
-      [dtgt2 getBytes:px_s2 bytesPerRow:4 fromRegion:MTLRegionMake2D(210, 30, 1, 1) mipmapLevel:0];
+      read_synced_region(dtgt2, px_s2, 4, MTLRegionMake2D(210, 30, 1, 1));
       assert(px_s2[2] > 180 && px_s2[1] < 60);  // stayed RED (kept=1)!
       f = saved_f;
     }
@@ -1319,7 +1408,7 @@ static void test_shaders_v2(void) {
       commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       uint8_t px_acc[4] = {0};
-      [dtgt getBytes:px_acc bytesPerRow:4 fromRegion:MTLRegionMake2D(40, 40, 1, 1) mipmapLevel:0];
+      read_synced_region(dtgt, px_acc, 4, MTLRegionMake2D(40, 40, 1, 1));
       assert(abs((int)px_acc[2] - 30) <= 2);
     }
 
@@ -1721,7 +1810,7 @@ static void test_shaders_v2(void) {
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 1 && rep.reason[0] == IV_OP_FAIL_LAYER_BUDGET);
     uint8_t px_after[4] = {0};
-    [target getBytes:px_after bytesPerRow:4 fromRegion:MTLRegionMake2D(40, 40, 1, 1) mipmapLevel:0];
+    read_synced_region(target, px_after, 4, MTLRegionMake2D(40, 40, 1, 1));
     assert(px_after[2] < 50);
     check_invariants(gpu);
   }
@@ -1767,7 +1856,7 @@ static void test_shaders_v2(void) {
     commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     uint8_t px_kept[4] = {0};
-    [target getBytes:px_kept bytesPerRow:4 fromRegion:MTLRegionMake2D(40, 40, 1, 1) mipmapLevel:0];
+    read_synced_region(target, px_kept, 4, MTLRegionMake2D(40, 40, 1, 1));
     assert(px_kept[2] > 100);
     assert(iv_gpu_unbind(gpu, 1, 3) == IV_OK);
     check_invariants(gpu);
@@ -1781,8 +1870,8 @@ static void test_shaders_v2(void) {
 
 static void compare_texs(const char *name, id<MTLTexture> a, id<MTLTexture> b) {
   static uint8_t pa[BYTES], pb[BYTES];
-  [a getBytes:pa bytesPerRow:4 * W fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
-  [b getBytes:pb bytesPerRow:4 * W fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+  read_synced_region(a, pa, 4 * W, MTLRegionMake2D(0, 0, W, H));
+  read_synced_region(b, pb, 4 * W, MTLRegionMake2D(0, 0, W, H));
   int diff = 0, worst = 0;
   for (int i = 0; i < BYTES; ++i) {
     int d = abs((int)pa[i] - (int)pb[i]);
@@ -1943,9 +2032,9 @@ static void test_layer_render_v2(void) {
   {
     // Verify non-empty rendered pixels: rect(4,4) reddish, image(24,24) bluish, glyph(80,32) greenish.
     uint8_t pr[4] = {0}, pi[4] = {0}, pg[4] = {0};
-    [target getBytes:pr bytesPerRow:4 fromRegion:MTLRegionMake2D(4, 4, 1, 1) mipmapLevel:0];
-    [target getBytes:pi bytesPerRow:4 fromRegion:MTLRegionMake2D(24, 24, 1, 1) mipmapLevel:0];
-    [target getBytes:pg bytesPerRow:4 fromRegion:MTLRegionMake2D(80, 32, 1, 1) mipmapLevel:0];
+    read_synced_region(target, pr, 4, MTLRegionMake2D(4, 4, 1, 1));
+    read_synced_region(target, pi, 4, MTLRegionMake2D(24, 24, 1, 1));
+    read_synced_region(target, pg, 4, MTLRegionMake2D(80, 32, 1, 1));
     assert(pr[2] > 180 && pi[0] > 180 && pg[1] > 180);
   }
   check_invariants(gpu);
@@ -2033,8 +2122,8 @@ static void test_layer_render_v2(void) {
     }
     assert(rep.layer[0] == 4000102);  // old layer 4000102 removed on failure
     uint8_t px5[4] = {0}, px6[4] = {0};
-    [target getBytes:px5 bytesPerRow:4 fromRegion:MTLRegionMake2D(10, 10, 1, 1) mipmapLevel:0];
-    [target getBytes:px6 bytesPerRow:4 fromRegion:MTLRegionMake2D(50, 10, 1, 1) mipmapLevel:0];
+    read_synced_region(target, px5, 4, MTLRegionMake2D(10, 10, 1, 1));
+    read_synced_region(target, px6, 4, MTLRegionMake2D(50, 10, 1, 1));
     assert(px5[2] > 180 && px6[2] > 180);  // both trailing ops rendered reddish rect!
     check_invariants(gpu);
   }
@@ -2085,7 +2174,7 @@ static void test_layer_render_v2(void) {
     commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     uint8_t px_b[4] = {0};
-    [target getBytes:px_b bytesPerRow:4 fromRegion:MTLRegionMake2D(10, 10, 1, 1) mipmapLevel:0];
+    read_synced_region(target, px_b, 4, MTLRegionMake2D(10, 10, 1, 1));
     assert(px_b[0] > 200 && px_b[2] < 30);  // still blue!
     check_invariants(gpu);
   }
@@ -2166,7 +2255,7 @@ static void test_layer_render_v2(void) {
     take_report(gpu, &rep);
     assert(iv_gpu_test_glass_valid_for_layer(4000109) >= 1);
     uint8_t px_red[4] = {0};
-    [target getBytes:px_red bytesPerRow:4 fromRegion:MTLRegionMake2D(60, 60, 1, 1) mipmapLevel:0];
+    read_synced_region(target, px_red, 4, MTLRegionMake2D(60, 60, 1, 1));
     assert(px_red[2] > px_red[0] + 60);  // BGRA: R > B
 
     // 7b: unrelated LAYER_RENDER with empty scene must invalidate shared glass slots.
@@ -2227,7 +2316,7 @@ static void test_layer_render_v2(void) {
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
     uint8_t px_blue[4] = {0};
-    [target getBytes:px_blue bytesPerRow:4 fromRegion:MTLRegionMake2D(60, 60, 1, 1) mipmapLevel:0];
+    read_synced_region(target, px_blue, 4, MTLRegionMake2D(60, 60, 1, 1));
     assert(px_blue[0] > px_blue[2] + 60);  // BGRA: B > R (not stale red!)
     f.damage_count = 0;
     check_invariants(gpu);
@@ -2384,7 +2473,7 @@ static void test_mesh_draw_v2(void) {
     assert(submit(cb, target16, nil, &l) == IV_OK);
     commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
-    [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
     int diff = 0;
     for (int i = 0; i < IV_MESH_REF_BYTES; ++i)
       if (got[i] != iv_mesh_ref_pixels[ci][i]) ++diff;
@@ -2424,7 +2513,7 @@ static void test_mesh_draw_v2(void) {
     commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     assert(take_report(gpu, &rep) && rep.count == 0);
-    [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
     uint8_t *mid = got + (8 * 16 + 8) * 4;
     assert(mid[0] == 0 && mid[1] == 255 && mid[2] == 0 && mid[3] == 255);  // BGRA green!
   }
@@ -2451,7 +2540,7 @@ static void test_mesh_draw_v2(void) {
     commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
-    [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
     assert(got[0] == 51 && got[1] == 51 && got[2] == 51 && got[3] == 51);
 
     // Second op (seq2) with clear=0 adds another 0.2 -> 102.
@@ -2463,7 +2552,7 @@ static void test_mesh_draw_v2(void) {
     commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
-    [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
     assert(got[0] == 102 && got[3] == 102);
 
     // Replay seq2 again: must be deduplicated, pixel stays 102 (not 153)!
@@ -2474,7 +2563,7 @@ static void test_mesh_draw_v2(void) {
     commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
-    [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
     assert(got[0] == 102 && got[3] == 102);
 
     // Now clear=1 must reset to 51 (catches "ignore clear" mutation!).
@@ -2487,7 +2576,7 @@ static void test_mesh_draw_v2(void) {
     commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     take_report(gpu, &rep);
-    [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
     assert(got[0] == 51 && got[3] == 51);
   }
 
@@ -2527,7 +2616,7 @@ static void test_mesh_draw_v2(void) {
     uint32_t is_bgra = 0, mips = 0;
     assert(iv_gpu_test_layer_info(gpu, 4000350, &is_bgra, &mips) == 1);
     assert(is_bgra == 1 && mips == 1);
-    [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+    read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
     // (1,1) is green from small_verts; (12,12) MUST be transparent black (cleared on rebuild, not stale red!).
     uint8_t *tl = got + (1 * 16 + 1) * 4;
     uint8_t *br = got + (12 * 16 + 12) * 4;
@@ -2803,7 +2892,7 @@ static void test_mesh_draw_v2(void) {
     commit_and_wait(cb);
     assert(iv_gpu_retire(gpu, &l) == IV_OK);
     uint8_t px0[4] = {99, 99, 99, 99};
-    [target16 getBytes:px0 bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0];
+    read_synced_region(target16, px0, 4, MTLRegionMake2D(0, 0, 1, 1));
     assert(px0[0] == 0 && px0[1] == 0 && px0[2] == 0 && px0[3] == 0);
 
     // Existing RGBA16Float layer rebuilt as BGRA8Unorm on MESH_DRAW.
@@ -4233,7 +4322,7 @@ static void test_gpu3d_v2(void) {
       commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       uint8_t got[IV_GPU3D_REF_BYTES];
-      [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+      read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
       int diff = 0;
       for (size_t k = 0; k < IV_GPU3D_REF_BYTES; ++k) if (got[k] != iv_gpu3d_ref_pixels[ci][k]) ++diff;
       assert(diff == 0);
@@ -4270,7 +4359,7 @@ static void test_gpu3d_v2(void) {
       commit_and_wait(cb);
       assert(iv_gpu_retire(gpu, &l) == IV_OK);
       uint8_t got[16 * 16 * 4];
-      [target16 getBytes:got bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+      read_synced_region(target16, got, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
       memcpy(pi == 0 ? px1 : px2, got + (8 * 16 + 8) * 4, 4);
     }
     assert(px1[2] > 100 && px1[0] == 0);
@@ -4543,7 +4632,7 @@ static void test_gpu3d_v2(void) {
         p[20] = (float)(IV_LAYER_TEX_BASE + out_lids[fi]);
         cb = [injected commandBuffer]; assert(submit(cb, target16, nil, &l) == IV_OK);
         commit_and_wait(cb); assert(iv_gpu_retire(gpu, &l) == IV_OK);
-        [target16 getBytes:rem_px[fi] bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+        read_synced_region(target16, rem_px[fi], 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
       }
       // Semantic pixel assertions (BGRA8 layout: [0]=B, [1]=G, [2]=R, [3]=A):
       // 1) DEPTH: center (8,8) is green (0, 255, 0, 255), NOT far red!
@@ -4614,7 +4703,14 @@ static void test_gpu3d_v2(void) {
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(wf16 ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm)
                                                                                       width:16 height:16 mipmapped:wmip];
         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#if TARGET_OS_OSX
+        td.storageMode = MTLStorageModeManaged;
+#else
         td.storageMode = MTLStorageModeShared;
+#endif
+#pragma clang diagnostic pop
         id<MTLTexture> st = [dev newTextureWithDescriptor:td];
         assert(st != nil);
         sa_layers[@(MB_LAYER_TEX + sa_lids[si])] = st;
@@ -4633,11 +4729,26 @@ static void test_gpu3d_v2(void) {
           [bl endEncoding];
         }
       }
+#if TARGET_OS_OSX
+      {
+        id<MTLBlitCommandEncoder> bl = [sa_cb blitCommandEncoder];
+        assert(bl != nil);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        for (int fi = 0; fi < 6; ++fi) {
+          id<MTLTexture> st = sa_layers[@(MB_LAYER_TEX + out_lids[fi])];
+          assert(st != nil);
+          [bl synchronizeResource:st];
+        }
+#pragma clang diagnostic pop
+        [bl endEncoding];
+      }
+#endif
       commit_and_wait(sa_cb);
       for (int fi = 0; fi < 6; ++fi) {
         id<MTLTexture> st = sa_layers[@(MB_LAYER_TEX + out_lids[fi])];
         uint8_t sa_px[16 * 16 * 4];
-        [st getBytes:sa_px bytesPerRow:16 * 4 fromRegion:MTLRegionMake2D(0, 0, 16, 16) mipmapLevel:0];
+        read_synced_region(st, sa_px, 16 * 4, MTLRegionMake2D(0, 0, 16, 16));
         assert(memcmp(rem_px[fi], sa_px, sizeof(sa_px)) == 0);
       }
       mb_gpu3d_exec_reset(&sa_ex);
