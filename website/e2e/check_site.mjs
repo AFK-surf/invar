@@ -144,17 +144,17 @@ async function firstScreen(w, h, mobile) {
       !Number.isFinite(navToFirstFrameMs) || navToFirstFrameMs <= 0 || navToFirstFrameMs > 40000)) {
     fail('invalid default desktop backend or first frame time');
   }
-  // (a software GPU shared with other browsers can still be fading the scene in at 1.5 s: the screen taken again every
-  // 250 ms until it is drawn, for at most 6 s in all, the bars themselves never lowered)
-  await sleep(1500);
+  // (waitAppSettled already waited two rAFs past shader readiness; poll immediately every 150 ms up to 6 s
+  // until the scene fades in and meets the exact colour and lit-band thresholds, the bars themselves never lowered)
+  const t0 = Date.now();
   let shot, n, share;
-  for (let waited = 1500; ; waited += 250) {
+  for (;;) {
     shot = (await send('Page.captureScreenshot', { format: 'png' })).data;
     n = colours(shot);
     // (the field's glow and the drop drawn: a good part of the band round it lit, not the bare ground)
     share = mobile ? 1 : stageLit(shot);
-    if ((n >= 40 && share >= 0.25) || waited >= 6000) break;
-    await sleep(250);
+    if ((n >= 40 && share >= 0.25) || Date.now() - t0 >= 6000) break;
+    await sleep(150);
   }
   if (n < 40) fail(`${w}x${h}: the first frame is blank or flat (${n} colours)`);
   if (share < 0.25) fail(`${w}x${h}: the hero's field and drop are not drawn (${(share * 100).toFixed(0)}% of the band round them lit)`);
@@ -192,9 +192,13 @@ async function desktopAndLanguage() {
   const desk = await firstScreen(1440, 900, false);
   mark('1. the desktop\'s first screen');
   await click(1190, 30); // "中文": its button's middle at 1440 wide, in the language island 8 points left of GitHub (site_test pins it)
-  await sleep(900);
-  const zh = (await send('Page.captureScreenshot', { format: 'png' })).data;
-  if (zh === desk.shot) fail('a click on the language switch changed nothing');
+  let zhChanged = false;
+  for (let t = 0; t < 3000; t += 150) {
+    await sleep(150);
+    const zh = (await send('Page.captureScreenshot', { format: 'png' })).data;
+    if (zh !== desk.shot) { zhChanged = true; break; }
+  }
+  if (!zhChanged) fail('a click on the language switch changed nothing');
   // (the wall is under the hero and the two dark parts: scrolled down till its pictures are asked for)
   await wheel(7);
   // (the playing player kept as it is seen playing: a soft decoder can pause it at a buffer or loop edge a round trip
@@ -230,7 +234,10 @@ async function playersCheck() {
   const before = await evaluate('document.querySelectorAll("video").length');
   if (before < 1) fail('no player was made for the clips held back');
   for (let round = 0; round < 2; round++) {
-    for (const [w, mobile] of [[800, false], [400, true], [1440, false]]) { await size(w, 900, mobile); await sleep(500); }
+    for (const [w, mobile] of [[800, false], [400, true], [1440, false]]) {
+      await size(w, 900, mobile);
+      await evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+    }
   }
   // (the last remake's frames may come slowly on a software GPU: its count waited for, not read at once)
   const count = () => evaluate('document.querySelectorAll("video").length');

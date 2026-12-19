@@ -1231,11 +1231,14 @@ LG_WASM_OUT="$TMP/lg_web_step8.wasm"
 
 (
   set -euo pipefail
+  wait_ready_file "${INVAR_CLI_WAIT_WEB_CHECK_FILE:-}" "cli-wait-web-step7" "web check"
   SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step7 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
   echo "=== 7. invar new web-app + invar web build ==="
   "$INVAR" new --template web-app --json "$WEB_DIR" >/dev/null
   [ ! -f "$ROOT/pion.lock" ] || cp "$ROOT/pion.lock" "$WEB_DIR/pion.lock"
-  WEB_BLD="$("$INVAR" web build --pkg "$WEB_DIR" --out "$WEB_OUT" --json)"
+  # Step 8c exercises wasm-opt thoroughly, and lg_web/website already run full wasm-opt;
+  # skip repeating wasm-opt on the 3 MB scaffold binary while keeping full release wasm32 build & import checks.
+  WEB_BLD="$(PION_NO_WASM_OPT=1 "$INVAR" web build --pkg "$WEB_DIR" --out "$WEB_OUT" --json)"
   assert_py "
 import json, os, shutil, sys
 d = json.loads(sys.argv[1])
