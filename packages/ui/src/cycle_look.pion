@@ -309,9 +309,14 @@ fn cycle_turn_clip_out(a : FixedArray[Float], i0 : Int, i1 : Int, scale : Double
 ///|
 /// The tag instance `b` of `a` has (0: none).
 fn cycle_tag_of(a : FixedArray[Float], b : Int) -> Int {
-  let s = b + cycle_tag_slot(a[b + 5])
-  if a[s] < 0.0f && cycle_takes(a[b + 5].to_double()) && !is_gradient_shape_inst(a, b) {
-    (-a[s]).to_bits() - 0x3f800000
+  let kind = a[b + 5]
+  let s = b + cycle_tag_slot(kind)
+  if a[s] < 0.0f && cycle_takes(kind.to_double()) && !is_gradient_shape_inst(a, b) {
+    if kind == 2.0f && a[s] <= -2.5f {
+      return 0
+    }
+    let tag = (-a[s]).to_bits() - 0x3f800000
+    if tag > 0 && tag <= cycle_pass.v.last { tag } else { 0 }
   } else {
     0
   }
