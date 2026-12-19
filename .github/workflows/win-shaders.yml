@@ -821,6 +821,29 @@ jobs:
           if (("$noDcompOut`n$noDcompErr") -notmatch 'no composed render surface') {
             throw "backdrop_probe.exe (INVAR_NO_DCOMP=1) did not log 'no composed render surface' from win_open_overlay"
           }
+          # Re-run the already-built probe in exclude mode to verify pixel-level capture exclusion
+          # of a regular no_redir click-through window across ignoresMouse / excludeFromCapture toggles.
+          $env:BACKDROP_PROBE_MODE = "exclude"
+          $env:BACKDROP_PROBE_EXPECT = "live"
+          $outExcl = "$root\build_win_embed\backdrop_probe_exclude.out"
+          $errExcl = "$root\build_win_embed\backdrop_probe_exclude.err"
+          $tExcl = [System.Diagnostics.Stopwatch]::StartNew()
+          $procExcl = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outExcl -RedirectStandardError $errExcl
+          $finExcl = $procExcl.WaitForExit(25000)
+          Remove-Item -Path "Env:BACKDROP_PROBE_MODE" -ErrorAction SilentlyContinue
+          if (-not $finExcl) {
+            try { $procExcl.Kill($true) } catch {}
+            if (Test-Path $outExcl) { Get-Content $outExcl }
+            if (Test-Path $errExcl) { Get-Content $errExcl }
+            throw "backdrop_probe.exe (MODE=exclude) timed out after 25000ms"
+          }
+          $runExclMs = $tExcl.ElapsedMilliseconds
+          if (Test-Path $outExcl) { Get-Content $outExcl }
+          if (Test-Path $errExcl) { Get-Content $errExcl }
+          Write-Host "backdrop_probe exclude timing: run=${runExclMs}ms exit=$($procExcl.ExitCode)"
+          if ($procExcl.ExitCode -ne 0) {
+            throw "backdrop_probe.exe (MODE=exclude) exited with code $($procExcl.ExitCode)"
+          }
 
       - name: Build real invar-updater.exe and run Windows apply-win E2E (commit + crash rollback)
         shell: pwsh
