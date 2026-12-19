@@ -78,7 +78,7 @@ extern "C" fn current() -> Int = "ivr_current"
 extern "C" fn window_drag() -> Unit = "ivr_window_drag"
 extern "C" fn window_state(id : Int) -> Int = "ivr_window_state"
 extern "C" fn request_all() -> Unit = "ivr_request_all"
-extern "C" fn request_here() -> Unit = "ivr_request_here"
+extern "C" fn request_surface(id : Int) -> Unit = "ivr_request_surface"
 extern "C" fn wake_ptr() -> Ptr = "ivr_wake_ptr"
 extern "C" fn wake_after(ms : Double) -> Unit = "ivr_wake_after"
 extern "C" fn dirty(x : Double, y : Double, w : Double, h : Double) -> Unit = "ivr_dirty"
@@ -264,8 +264,8 @@ pub fn install() -> Unit {
   h.keyboard = fn() { 1 }
   h.native_pointing = fn() { 2 }
   h.request_frame = request_all
-  h.request_frame_here = Some(request_here)
-  h.request_frame_on = Some(request_here)
+  h.request_frame_here = Some(fn() { request_surface(ui::current_window_id()) })
+  h.request_frame_on = Some(fn() { request_surface(ui::current_window_id()) })
   h.wake_after = wake_after
   h.font_metrics = fn(s, w, t, out) { if out.length() >= 6 { metrics(s, w, t, array_data_ptr(out)) } }
   h.font_metrics_base = Some(fn(s, w, t, out) { if out.length() >= 6 { base(s, w, t, array_data_ptr(out)) } })

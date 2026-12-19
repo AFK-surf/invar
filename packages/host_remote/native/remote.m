@@ -181,7 +181,7 @@ static IVSurface *current, *drawing;
 static iv_frame frame;
 static int32_t frame_lost, frame_text_gen;
 static iv_result result;
-static BOOL ticking, scheduled;
+static BOOL ticking, scheduled_in_tick, scheduled_external;
 static double event_ms = -1;
 static int modifiers;
 
@@ -238,14 +238,23 @@ static unsigned available(IVSurface *s, double now) {
 static void schedule(IVSurface *s) {
   if (!s || !s->host) return;
   s->pending = 1;
-  if (available(s, ivr_now()) != IV_SLOTS && !scheduled) {
-    scheduled = YES;
+  if (available(s, ivr_now()) == IV_SLOTS) return;
+  BOOL *flag = ticking ? &scheduled_in_tick : &scheduled_external;
+  if (!*flag) {
+    *flag = YES;
     sink.wake(sink.context);
   }
 }
 
 void ivr_request_all(void) { for (IVSurface *s in surfaces.allValues) schedule(s); }
-void ivr_request_here(void) { if (current) schedule(current); else ivr_request_all(); }
+void ivr_request_surface(int wid) {
+  if (wid > 0) {
+    schedule(surfaces[@(wid)]);
+    return;
+  }
+  if (current) schedule(current);
+  else ivr_request_all();
+}
 static void wake(void *unused) {
   dispatch_async(dispatch_get_main_queue(), ^{ ivr_request_all(); });
 }
@@ -758,6 +767,7 @@ iv_result iv_remote_configure(const iv_remote_sink *config, uint64_t start) {
   unacked_op_bytes = 0;
   next_op_seq = acked_op_seq = sent_op_seq = 0;
   dev_instance = dev_content_lost = dev_fail_total = 0;
+  scheduled_in_tick = scheduled_external = NO;
   iv_mac_frame_callback(wake, NULL);
   ivr_mesh_sync(mesh_enabled() ? 1 : 0);
   ivr_gpu3d_sync(gpu3d_enabled() ? 1 : 0);
@@ -1306,7 +1316,7 @@ void ivr_detach(int id) {
   iv_host_destroy(s->host);
   s->host = NULL;
   s->bound_images = nil;
-  if (!surfaces.count) scheduled = NO;
+  if (!surfaces.count) scheduled_in_tick = scheduled_external = NO;
 }
 
 void *iv_remote_view(int id) {
@@ -1380,10 +1390,12 @@ void iv_remote_retire(const iv_gpu_lease *l, int outcome) {
   } else if (s->discarded[l->slot]) outcome = IV_HIDDEN;
   if (outcome == IV_RELEASED && s->wanted && s->slot_ticket[l->slot] == s->wanted)
     s->released[s->release_index++ % MaxScanoutFrames] = *l;
+  BOOL was_full = YES;
+  for (unsigned i = 0; i < IV_SLOTS; i++) if (!s->slots[i].serial) { was_full = NO; break; }
   iv_host_retire(s->host, l, outcome);
   s->starved_since_ms = s->last_starved_diag_ms = 0;
   slot->serial = 0;
-  if (outcome == IV_CANCELED || s->pending) schedule(s);
+  if (outcome == IV_CANCELED || (s->pending && (was_full || (!scheduled_in_tick && !scheduled_external)))) schedule(s);
 }
 void iv_remote_abort(int id) {
   if (drawing && drawing->wid == id) {
@@ -1990,7 +2002,8 @@ iv_result iv_remote_tick(double ms) {
   if (!surfaces || !isfinite(ms)) return IV_INVALID;
   flush_reset_tail();
   ticking = YES;
-  scheduled = NO;
+  scheduled_in_tick = NO;
+  scheduled_external = NO;
   iv_result rc = IV_OK;
   for (IVSurface *s in surfaces.allValues) @autoreleasepool {
     if (!s->host || !s->pending) continue;
