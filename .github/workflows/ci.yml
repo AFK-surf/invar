@@ -715,20 +715,19 @@ jobs:
         # Each main save above lands under a fresh key and nothing deleted the old ones: 18 main pushes held 8,985 MB
         # of the repo's 10 GB Actions cache and evicted the pion-v7 toolchain and apt caches. Keep the newest 2 per
         # rolling prefix (restores read the newest; the second covers a run that restored it before this delete);
-        # toolchain and apt caches are left alone. Pull requests only list (dry run).
+        # toolchain and apt caches are left alone.
         # Best effort, about a second, stopping 10s before the 180s cap.
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (steps.cstub-save.outcome == 'success' || steps.cas-save.outcome == 'success'))) }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (steps.cstub-save.outcome == 'success' || steps.cas-save.outcome == 'success') }}
         continue-on-error: true
         timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
-          PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
           CSTUB_SAVE: ${{ steps.cstub-save.outcome }}
           CAS_SAVE: ${{ steps.cas-save.outcome }}
         run: |
           PREFIXES=()
-          if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CAS_SAVE" = success ]; then PREFIXES+=(pion-cas-v6-macos-arm64-); fi
-          if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CSTUB_SAVE" = success ]; then PREFIXES+=(pion-cstub-v1-macos-arm64-); fi
+          if [ "$CAS_SAVE" = success ]; then PREFIXES+=(pion-cas-v6-macos-arm64-); fi
+          if [ "$CSTUB_SAVE" = success ]; then PREFIXES+=(pion-cstub-v1-macos-arm64-); fi
           bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 "${PREFIXES[@]}"
 
       - name: Prepare partial pion CAS cache on cancel
@@ -1273,12 +1272,11 @@ jobs:
           key: ${{ steps.pion-env.outputs.cstub_cdylib_key }}
 
       - name: Prune older main caches (keep newest 2 per prefix)
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && steps.cstub-cdylib-save.outcome == 'success')) }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cstub-cdylib-save.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
-          PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
         run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 170 ))" 2 pion-cstub-cdylib-v1-macos-arm64-
 
       - name: Timing report
@@ -1534,12 +1532,11 @@ jobs:
           key: ${{ steps.native-env.outputs.native_host_key }}
 
       - name: Prune older main native host caches (keep newest 2)
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && steps.native-save.outcome == 'success')) }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.native-save.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
-          PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
           NATIVE_PREFIX: ${{ steps.native-env.outputs.native_host_prefix }}
         run: |
           if [ -n "$NATIVE_PREFIX" ]; then
@@ -2773,25 +2770,20 @@ jobs:
           key: ${{ steps.pion-env.outputs.cas_base }}-full-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Prune older main caches (keep newest 2 per prefix)
-        # Each main save above lands under a fresh key and nothing deleted the old ones: 18 main pushes held 8,985 MB
-        # of the repo's 10 GB Actions cache and evicted the pion-v7 toolchain and apt caches. Keep the newest 2 per
-        # rolling prefix (restores read the newest; the second covers a run that restored it before this delete);
-        # toolchain and apt caches are left alone. Pull requests only list (dry run) so the script runs
-        # on this runner OS on every PR. Best effort, about a second, stopping 6s before the 180s cap.
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && (steps.cstub-save.outcome == 'success' || steps.cas-save.outcome == 'success' || steps.mesa-save.outcome == 'success'))) }}
+        # Only successful main saves add entries to these rolling caches.
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (steps.cstub-save.outcome == 'success' || steps.cas-save.outcome == 'success' || steps.mesa-save.outcome == 'success') }}
         continue-on-error: true
         timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
-          PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
           CSTUB_SAVE: ${{ steps.cstub-save.outcome }}
           CAS_SAVE: ${{ steps.cas-save.outcome }}
           MESA_SAVE: ${{ steps.mesa-save.outcome }}
           MESA_PREFIX: ${{ steps.pion-env.outputs.mesa_shader_prefix }}
         run: |
           PREFIXES=()
-          if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CAS_SAVE" = success ]; then PREFIXES+=(pion-cas-v6-linux-x86_64-); fi
-          if [ "$PRUNE_DRY_RUN" = 1 ] || [ "$CSTUB_SAVE" = success ]; then PREFIXES+=(pion-cstub-v1-linux-x86_64-); fi
+          if [ "$CAS_SAVE" = success ]; then PREFIXES+=(pion-cas-v6-linux-x86_64-); fi
+          if [ "$CSTUB_SAVE" = success ]; then PREFIXES+=(pion-cstub-v1-linux-x86_64-); fi
           # Per CPU fingerprint, shared with linux-native: other runner SKUs' Mesa caches are not stale copies of this one.
           if [ -n "$MESA_PREFIX" ] && [ "$MESA_SAVE" = success ]; then PREFIXES+=("${MESA_PREFIX}-"); fi
           bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 174 ))" 2 "${PREFIXES[@]}"
@@ -3744,13 +3736,12 @@ jobs:
           key: ${{ steps.pion-env.outputs.cas_base }}-full-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Prune older main caches (keep newest 2 per prefix)
-        # Pull requests only list (dry run). Best effort, about a second, stopping 6s before the 180s cap.
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.ref == 'refs/heads/main' && steps.cas-save.outcome == 'success')) }}
+        # Only successful main saves add entries to these rolling caches.
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cas-save.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 1
         env:
           GH_TOKEN: ${{ github.token }}
-          PRUNE_DRY_RUN: ${{ github.ref == 'refs/heads/main' && '0' || '1' }}
         run: bash scripts/ci-prune-caches.sh "$(( JOB_START_EPOCH + 174 ))" 2 pion-cas-v6-linux-web-
 
       - name: Dump remaining CI logs on failure or cancel

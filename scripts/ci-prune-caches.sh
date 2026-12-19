@@ -10,8 +10,8 @@
 #   ci-prune-caches.sh <deadline-epoch> <keep> <prefix>...
 #   ci-prune-caches.sh --self-test   # check the time limit and the deadline stop, with no API call
 #
-# GH_TOKEN (actions: write) and GITHUB_REPOSITORY come from the step. PRUNE_DRY_RUN=1 only lists (pull requests
-# run it so every runner OS exercises this script). It stops before any call once fewer than 4 s are left before
+# GH_TOKEN (actions: write) and GITHUB_REPOSITORY come from the step. PRUNE_DRY_RUN=1 only lists.
+# It stops before any call once fewer than 4 s are left before
 # <deadline-epoch>, caps every API call at the time left, and always exits 0 so it can never fail or hang the job.
 set -u
 

@@ -170,6 +170,8 @@ INPUTS = {
     # win-embed-smoke, while limiting `.pion` inputs to the exact transitive
     # `[dependencies]` closure (excluding test files and nested sub-packages).
     "embed": COMMON_ALL + HOST_AND_EMBED + (
+        "scripts/ci-win-updater.ps1",
+        "scripts/ci-win-embed.cmd",
         "pion.toml",
         "pion.lock",
         "packages/**/pion.toml",
@@ -370,6 +372,8 @@ CASES = {
         "packages/hostapi/native/wake_bridge.c", "examples/embed_host/guest/pion.toml",
         "examples/embed_host/guest/src/main.pion", "examples/backdrop_probe/pion.toml",
         "examples/backdrop_probe/src/main.pion", "scripts/ci-prune-caches.sh",
+        "scripts/ci-win-updater.ps1",
+        "scripts/ci-win-embed.cmd",
         "scripts/ci-trim-cas.py",
     ),
     (): (
