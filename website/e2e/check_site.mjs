@@ -33,8 +33,9 @@ if (!VALID_PARTS.includes(part)) {
 // (each step's time since the start, in the log: what a slow run spent where)
 const T0 = Date.now();
 const mark = (what) => console.log(`[site${part === 'all' ? '' : `-${part}`} +${((Date.now() - T0) / 1000).toFixed(1)}s] ${what}`);
+const defaultTimeoutMs = (part === 'a' || part === 'b' || part === 'all') ? 110000 : 75000;
 const { origin, send, next, on, evaluate, fail, pass, waitAppSettled, progress } = await openBrowser({
-  dist, name: part === 'all' ? 'site' : `site-${part}`, timeoutMs: Number(process.env.CHECK_SITE_TIMEOUT_MS || 75000),
+  dist, name: part === 'all' ? 'site' : `site-${part}`, timeoutMs: Number(process.env.CHECK_SITE_TIMEOUT_MS || defaultTimeoutMs),
   chromeArgs: ['--use-gl=angle', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
     '--enable-webgl', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
 });
@@ -223,7 +224,9 @@ async function desktopAndLanguage() {
 
 // 3. players let go with their cards
 async function playersCheck() {
-  // (the desktop's size, as part a leaves it when one browser runs both)
+  // (the desktop's size, as part a leaves it when one browser runs both; solid glass avoids expensive software-GPU
+  // backdrop blur across the 6 breakpoint remakes without changing <video> lifecycle or layout breakpoints)
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
   await size(1440, 900, false);
 
   // 3. players let go with their cards: the clips' bytes held back, the bento made again at three widths, twice
@@ -246,6 +249,7 @@ async function playersCheck() {
   if (videos < 1 || videos > 2) fail(`players outlived their cards (or none was left): ${videos} <video> after the bento was made again 6 times (2 cards show clips; ${before} before)`);
   hold = null;
   for (const id of held.splice(0)) await send('Fetch.continueRequest', { requestId: id }).catch(() => {});
+  await send('Emulation.setEmulatedMedia', { features: [] });
 
   mark('3. players let go with their cards');
   return videos;
@@ -253,7 +257,8 @@ async function playersCheck() {
 
 // 4. reduced motion: posters, no clip
 async function reducedMotionCheck() {
-  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await send('Emulation.setEmulatedMedia', { features: [
+    { name: 'prefers-reduced-motion', value: 'reduce' }, { name: 'prefers-reduced-transparency', value: 'reduce' }] });
   await size(1440, 900, false);
   await start('?at=apps&reduced=1');
   progress.phase = 'first poster';

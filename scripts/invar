@@ -4983,7 +4983,10 @@ def _cmd_audit_body(
                 continue
             with open(fp_e017, "r", encoding="utf-8", errors="replace") as f:
                 raw_e017 = f.read()
-            if "glInvalidateFramebuffer" not in raw_e017 and "\\" not in raw_e017:
+            if (
+                "glInvalidateFramebuffer" not in raw_e017
+                and "glInvalidateFramebuffer" not in raw_e017.replace("\\\r\n", "").replace("\\\n", "")
+            ):
                 continue
             spliced_e017, phys_e017 = _splice_c_lines(raw_e017)
             if "glInvalidateFramebuffer" not in spliced_e017:

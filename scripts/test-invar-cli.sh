@@ -790,10 +790,19 @@ def e017(cli, target=None, cwd=None):
     d = json.loads(r.stdout)
     return r.returncode, sorted((x["file"], x["line"], x["severity"]) for x in d["diagnostics"] if x["code"] == code)
 
-# Step 3g checks the implicit root on its identical no-reactive CLI run.
-for target, cwd in ((root, None), (".", root)):
-    _, got = e017(invar_cli, target, cwd)
-    assert got == [], f"unexpected E017 on the repository ({target!r}): {got}"
+# Reuse the precomputed full-repo audit JSON when provided by CI (explicit root & `.` CLI wiring
+# is still exercised end-to-end on the throwaway repo `rr` immediately below).
+precomputed_audit = os.environ.get("INVAR_CLI_TEST_AUDIT_JSON", "")
+if precomputed_audit and os.path.isfile(precomputed_audit):
+    with open(precomputed_audit, encoding="utf-8") as f:
+        d_pre = json.load(f)
+    got = sorted((x["file"], x["line"], x["severity"]) for x in d_pre.get("diagnostics", []) if x["code"] == code)
+    assert got == [], f"unexpected E017 on the repository (precomputed audit): {got}"
+else:
+    # Step 3g checks the implicit root on its identical no-reactive CLI run.
+    for target, cwd in ((root, None), (".", root)):
+        _, got = e017(invar_cli, target, cwd)
+        assert got == [], f"unexpected E017 on the repository ({target!r}): {got}"
 
 raw = "static void f(void) { glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, 0); }\n"
 with tempfile.TemporaryDirectory() as td:

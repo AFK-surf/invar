@@ -689,10 +689,20 @@ class Cli(unittest.TestCase):
             with open(os.path.join(copy, "packages", "host", "native", "net.m"), "w") as f:
                 f.write("NSURLSession *s; void mb_post(void);\n")
             base = [sys.executable, INVAR_CLI, "audit", "--no-reactive", "--json"]
+            precomputed_audit = os.environ.get("INVAR_CLI_TEST_AUDIT_JSON", "")
+            use_precomputed = bool(precomputed_audit and os.path.isfile(precomputed_audit))
+            cli_targets = [("app", [app.root]), ("copy", [copy])]
+            if not use_precomputed:
+                cli_targets.insert(0, ("self", []))
             procs = {k: subprocess.Popen(base + t, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                     for k, t in (("self", []), ("app", [app.root]), ("copy", [copy]))}
+                     for k, t in cli_targets}
             out = {k: (p.communicate()[0], p.returncode) for k, p in procs.items()}
-        d, rc = json.loads(out["self"][0]), out["self"][1]
+        if use_precomputed:
+            with open(precomputed_audit, encoding="utf-8") as f:
+                d = json.load(f)
+            rc = 0 if d.get("ok") else 1
+        else:
+            d, rc = json.loads(out["self"][0]), out["self"][1]
         # Share this implicit-root invocation with the explicit-root E017 checks in step 3f.
         self.assertEqual([x for x in d["diagnostics"] if x["code"] == "INVAR_E017_RAW_GLES_INVALIDATE"], [])
         self.assertEqual((rc, d["error_count"], d["warning_count"]), (0, 0, 0), d["diagnostics"])
