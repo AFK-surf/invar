@@ -134,6 +134,8 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    A null target restores full-view rendering in one generation change.
 3. On wake, schedule a later `iv_remote_tick(monotonic_ms)` on the host's
    next display tick, using the system uptime clock. Wakes coalesce.
+   Use `iv_remote_set_paused(id, 1)` to keep a hidden surface bound while
+   retiring leases, then pass zero to resume pending work.
    A saturated surface keeps demand until a slot retires. Use
    `iv_remote_invalidate(id)` for compositor-driven redraws including
    `iv_gpu_settling`. The packet callback must copy both borrowed values

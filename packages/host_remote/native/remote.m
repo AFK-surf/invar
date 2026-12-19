@@ -77,6 +77,7 @@ enum {
 @interface IVSurface : NSObject {
  @public
   int wid, clear, focused, pending, full;
+  BOOL paused;
   iv_host *host;
   double layout_w, layout_h;
   iv_bounds target_bounds;
@@ -224,7 +225,7 @@ static unsigned available(IVSurface *s, double now) {
       __weak IVSurface *weak = s;
       dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         IVSurface *surface = weak;
-        if (surface && surface->host && surface->pending && surface->starved_since_ms == now)
+        if (surface && surface->host && surface->pending && !surface->paused && surface->starved_since_ms == now)
           available(surface, ivr_now());
       });
     }
@@ -240,6 +241,7 @@ static unsigned available(IVSurface *s, double now) {
 static void schedule(IVSurface *s) {
   if (!s || !s->host) return;
   s->pending = 1;
+  if (s->paused) return;
   if (available(s, ivr_now()) == IV_SLOTS) return;
   BOOL *flag = ticking ? &scheduled_in_tick : &scheduled_external;
   if (!*flag) {
@@ -515,7 +517,12 @@ static size_t op_wire_size(const iv_op *op) {
 }
 
 static IVSurface *pick_surface(int wid) {
-  IVSurface *s = current ?: (wid > 0 ? surfaces[@(wid)] : nil) ?: surfaces.allValues.firstObject;
+  IVSurface *s = current ?: (wid > 0 ? surfaces[@(wid)] : nil);
+  // Global operations can ride any frame. Prefer a surface that can still tick.
+  if (!s) for (IVSurface *candidate in surfaces.allValues) {
+    s = candidate;
+    if (!s->paused) break;
+  }
   return (s && s->host) ? s : nil;
 }
 
@@ -614,8 +621,16 @@ uint64_t iv_remote_owed_timer_stale_fires_for_test(void) { return owed_timer_sta
 uint32_t iv_remote_owed_timer_delay_ms_for_test(void) { return owed_timer_last_delay_ms; }
 uint32_t iv_remote_owed_timer_inflight_for_test(void) { return owed_timer_inflight; }
 
+static BOOL has_active_owed_surface(void) {
+  for (NSNumber *key in owed_surfaces) {
+    IVSurface *s = surfaces[key];
+    if (s && s->host && !s->paused) return YES;
+  }
+  return NO;
+}
+
 static void arm_owed_timer(void) {
-  if (owed_timer_armed || !owed_surfaces.count) return;
+  if (owed_timer_armed || !has_active_owed_surface()) return;
   owed_timer_armed = YES;
   ++owed_timer_inflight;
   uint64_t gen = owed_timer_gen;
@@ -630,7 +645,7 @@ static void arm_owed_timer(void) {
       return;
     }
     owed_timer_armed = NO;
-    if (!owed_surfaces.count) return;
+    if (!has_active_owed_surface()) return;
     ++owed_timer_fires;
     if (acked_op_seq == owed_last_acked_seq) {
       if (owed_idle_fires < 6) ++owed_idle_fires;
@@ -638,20 +653,11 @@ static void arm_owed_timer(void) {
       owed_idle_fires = 0;
       owed_last_acked_seq = acked_op_seq;
     }
-    NSMutableArray<NSNumber *> *stale = nil;
-    BOOL any_live = NO;
-    for (NSNumber *wkey in owed_surfaces) {
-      IVSurface *s = surfaces[wkey];
-      if (s && s->host) {
-        schedule(s);
-        any_live = YES;
-      } else {
-        if (!stale) stale = [NSMutableArray new];
-        [stale addObject:wkey];
-      }
+    for (NSNumber *key in owed_surfaces) {
+      IVSurface *s = surfaces[key];
+      if (s && s->host && !s->paused) schedule(s);
     }
-    for (NSNumber *wkey in stale) [owed_surfaces removeObject:wkey];
-    if (any_live && unacked_ops.count > 0) arm_owed_timer();
+    if (unacked_ops.count > 0) arm_owed_timer();
   });
 }
 
@@ -1338,6 +1344,7 @@ void ivr_detach(int id) {
   if (!s) return;
   if (drawing == s) drawing = nil;
   if (s->focused) modifiers = 0;
+  [owed_surfaces removeObject:@(id)];
   [surfaces removeObjectForKey:@(id)];
   iv_mac_detach(s->view);
   s->view = NULL;
@@ -1359,6 +1366,19 @@ void iv_remote_set_unhandled_key_handler(int id, iv_mac_unhandled_key_handler_fn
 }
 
 void iv_remote_flags(int id, int bits) { iv_mac_flags(iv_remote_view(id), bits); }
+
+void iv_remote_set_paused(int id, int paused) {
+  IVSurface *s = surfaces[@(id)];
+  if (!s || s->paused == (paused != 0)) return;
+  s->paused = paused != 0;
+  if (s->paused) {
+    s->starved_since_ms = s->last_starved_diag_ms = 0;
+    return;
+  }
+  BOOL owed = [owed_surfaces containsObject:@(id)];
+  if (s->pending || s->wanted || s->due || owed) schedule(s);
+  if (owed && unacked_ops.count) arm_owed_timer();
+}
 
 void iv_remote_invalidate(int id) { schedule(surfaces[@(id)]); }
 
@@ -2037,7 +2057,7 @@ iv_result iv_remote_tick(double ms) {
   scheduled_external = NO;
   iv_result rc = IV_OK;
   for (IVSurface *s in surfaces.allValues) @autoreleasepool {
-    if (!s->host || !s->pending) continue;
+    if (!s->host || !s->pending || s->paused) continue;
     unsigned slot = available(s, ms);
     if (slot == IV_SLOTS) continue;
     result = iv_host_begin(s->host, slot, &s->target_bounds, &frame);

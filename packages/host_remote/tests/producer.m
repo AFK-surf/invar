@@ -1030,6 +1030,19 @@ int main(int argc, char **argv) {
       drain_owed_timers("A5a pre-drain");
       guest_change(40);  // truncated at 4 PROGRAMs -> surface 1 becomes newly owed & arms 100ms timer
       check_fallback_wake("A5a clean-state truncation fallback wake");
+      // Only surface 1 owes a retry. Let the queued callback drain without
+      // advancing backoff or rearming until the surface resumes.
+      {
+        uint64_t fires = iv_remote_owed_timer_fires_for_test();
+        assert(iv_remote_owed_timer_inflight_for_test() > 0);
+        iv_remote_set_paused(1, 1);
+        drain_owed_timers("A5a paused");
+        assert(iv_remote_owed_timer_fires_for_test() == fires);
+        assert(iv_remote_tick(now()) == IV_OK && q_head == q_tail);
+        int before = wakes;
+        iv_remote_set_paused(1, 0);
+        assert(wakes == before + 1 && iv_remote_owed_timer_inflight_for_test() == 1);
+      }
       // Converge (full replay via resize after skipped packets) and clean up before backoff test.
       assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
       for (int iter = 0; iter < 6; ++iter) {
