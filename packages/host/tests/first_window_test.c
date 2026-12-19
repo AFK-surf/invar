@@ -3,6 +3,7 @@
 //   cc -Wall -Wextra -Werror -Ipackages/host/native packages/host/tests/first_window_test.c -o target/first_window_test
 #include <stdio.h>
 #include "first_window.h"
+#include "win_reveal.h"
 
 static int failures;
 #define CHECK(c)                                                      \
@@ -21,6 +22,13 @@ static mb_held_msg out[MB_HELD_MOST];
 static int push_wake(void) { return mb_held_push(&q, WAKE, 1, 0, 1, 0); }
 static int push_call(uintptr_t fn) { return mb_held_push(&q, CALL, fn, 7, 0, 1); }
 static int push_told(int id) { return mb_held_push(&q, TOLD, 3, id, 0, 0); }
+
+static int mock_uncloak_calls;
+static int mock_cloak_ok(void *h, int on) {
+  (void)h;
+  if (!on) mock_uncloak_calls++;
+  return 1;
+}
 
 int main(void) {
   // a call held, then a thread waking the app a thousand and more times: one wake held, the call never let go of
@@ -98,6 +106,115 @@ int main(void) {
   mb_first_said_act(&s, 2);
   CHECK(mb_first_corner(22631, 0, &s) == 0);  // zoomed
   CHECK(mb_first_corner(22631, 1, &s) == 0);
+
+  // held cloaked primary window initial ShowWindow() command (win_reveal.h):
+  // non-held passes through unchanged; held cloaked never activates
+  enum {
+    TEST_SW_HIDE = 0,
+    TEST_SW_SHOWNORMAL = 1,
+    TEST_SW_SHOWMINIMIZED = 2,
+    TEST_SW_SHOWMAXIMIZED = 3,
+    TEST_SW_SHOWNOACTIVATE = 4,
+    TEST_SW_SHOW = 5,
+    TEST_SW_MINIMIZE = 6,
+    TEST_SW_SHOWMINNOACTIVE = 7,
+    TEST_SW_SHOWNA = 8,
+    TEST_SW_RESTORE = 9,
+    TEST_SW_SHOWDEFAULT = 10
+  };
+  CHECK(mb_win_held_init_show_cmd(0, TEST_SW_SHOW) == TEST_SW_SHOW);
+  CHECK(mb_win_held_init_show_cmd(0, TEST_SW_SHOWNORMAL) == TEST_SW_SHOWNORMAL);
+  CHECK(mb_win_held_init_show_cmd(0, TEST_SW_SHOWMAXIMIZED) == TEST_SW_SHOWMAXIMIZED);
+  CHECK(mb_win_held_init_show_cmd(0, TEST_SW_SHOWMINIMIZED) == TEST_SW_SHOWMINIMIZED);
+  CHECK(mb_win_held_init_show_cmd(0, TEST_SW_MINIMIZE) == TEST_SW_MINIMIZE);
+  CHECK(mb_win_held_init_show_cmd(0, TEST_SW_SHOWMINNOACTIVE) == TEST_SW_SHOWMINNOACTIVE);
+
+  CHECK(mb_win_held_init_show_cmd(1, TEST_SW_SHOW) == TEST_SW_SHOWNOACTIVATE);
+  CHECK(mb_win_held_init_show_cmd(1, TEST_SW_SHOWNORMAL) == TEST_SW_SHOWNOACTIVATE);
+  CHECK(mb_win_held_init_show_cmd(1, TEST_SW_SHOWMAXIMIZED) == TEST_SW_SHOWNOACTIVATE);
+  CHECK(mb_win_held_init_show_cmd(1, TEST_SW_SHOWNOACTIVATE) == TEST_SW_SHOWNOACTIVATE);
+  CHECK(mb_win_held_init_show_cmd(1, TEST_SW_RESTORE) == TEST_SW_SHOWNOACTIVATE);
+  CHECK(mb_win_held_init_show_cmd(1, TEST_SW_SHOWDEFAULT) == TEST_SW_SHOWNOACTIVATE);
+  CHECK(mb_win_held_init_show_cmd(1, TEST_SW_SHOWMINIMIZED) == TEST_SW_SHOWMINNOACTIVE);
+  CHECK(mb_win_held_init_show_cmd(1, TEST_SW_MINIMIZE) == TEST_SW_SHOWMINNOACTIVE);
+  CHECK(mb_win_held_init_show_cmd(1, TEST_SW_SHOWMINNOACTIVE) == TEST_SW_SHOWMINNOACTIVE);
+
+  // deferred foreground decision when mb_host_window_show() releases a held primary window
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_SHOW, 0) == 1);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_SHOWNORMAL, 0) == 1);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_SHOWMAXIMIZED, 0) == 1);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_RESTORE, 0) == 1);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_SHOWDEFAULT, 0) == 1);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_SHOW, 1) == 0);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_SHOWNORMAL, 1) == 0);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_SHOWMAXIMIZED, 1) == 0);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_SHOWMINIMIZED, 0) == 0);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_MINIMIZE, 0) == 0);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_SHOWMINNOACTIVE, 0) == 0);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_HIDE, 0) == 0);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_SHOWNOACTIVATE, 0) == 0);
+  CHECK(mb_win_held_should_front_on_show(TEST_SW_SHOWNA, 0) == 0);
+
+  // pending maximize restore when SW_SHOWMAXIMIZED was downgraded while held cloaked
+  CHECK(mb_win_held_needs_max_restore(1, 0, TEST_SW_SHOWMAXIMIZED) == 1);
+  CHECK(mb_win_held_needs_max_restore(0, 0, TEST_SW_SHOWMAXIMIZED) == 0);
+  CHECK(mb_win_held_needs_max_restore(1, 1, TEST_SW_SHOWMAXIMIZED) == 0);
+  CHECK(mb_win_held_needs_max_restore(1, 0, TEST_SW_SHOW) == 0);
+  CHECK(mb_win_held_needs_max_restore(1, 0, TEST_SW_SHOWMINIMIZED) == 0);
+
+  // end-to-end held primary window state machine: cloak -> show_noactivate -> window_show() -> frame -> uncloak -> front
+  {
+    int win_to_show = 0, win_shown = 0, slot_held = 0, reveal_st = 0, front_pending = 0;
+    double retry_at = -1.0, paced_at = -1.0, paced_margin = 0.0;
+    int fake_hwnd = 1;
+    mock_uncloak_calls = 0;
+
+    // 1. Window created held cloaked with SW_SHOW: downgraded to SW_SHOWNOACTIVATE, no foreground armed yet
+    int init_cmd = mb_win_held_init_show_cmd(1, TEST_SW_SHOW);
+    CHECK(init_cmd == TEST_SW_SHOWNOACTIVATE && front_pending == 0);
+
+    // 2. App calls mb_host_window_show(): marks to_show and arms deferred foreground
+    win_to_show = 1;
+    CHECK(mb_win_held_should_front_on_show(TEST_SW_SHOW, 0) == 1);
+    CHECK(mb_win_front_defer_if_held(1, &front_pending) == 1 && front_pending == 1);
+
+    // 3. Before first frame is submitted: stays cloaked and front_pending remains armed
+    int ready0 = mb_win_try_reveal_win0(&win_to_show, &win_shown, 1, 0);
+    CHECK(ready0 == 0 && win_shown == 0);
+    int uncloaked0 = mb_win0_reveal_step(&fake_hwnd, &slot_held, &reveal_st, ready0, win_to_show && !win_shown, 0, 0,
+                                         10.0, &retry_at, &paced_at, &paced_margin, mock_cloak_ok);
+    CHECK(uncloaked0 == 0 && mock_uncloak_calls == 0);
+    CHECK(mb_win_front_take_on_uncloak(uncloaked0, 0, 0, &front_pending) == 0 && front_pending == 1);
+
+    // 4. First frame submitted: uncloaks and consumes deferred foreground exactly once
+    int ready1 = mb_win_try_reveal_win0(&win_to_show, &win_shown, 1, 1);
+    CHECK(ready1 == 1 && win_to_show == 0 && win_shown == 1);
+    int uncloaked1 = mb_win0_reveal_step(&fake_hwnd, &slot_held, &reveal_st, ready1, win_to_show && !win_shown, 0, 0,
+                                         20.0, &retry_at, &paced_at, &paced_margin, mock_cloak_ok);
+    CHECK(uncloaked1 == 1 && mock_uncloak_calls == 1);
+    CHECK(mb_win_front_take_on_uncloak(uncloaked1, 0, 0, &front_pending) == 1 && front_pending == 0);
+    CHECK(mb_win_front_take_on_uncloak(1, 0, 0, &front_pending) == 0);
+  }
+
+  // held minimized window never arms foreground and stays un-fronted on uncloak
+  {
+    int front_pending = 0;
+    CHECK(mb_win_held_init_show_cmd(1, TEST_SW_SHOWMINIMIZED) == TEST_SW_SHOWMINNOACTIVE);
+    if (mb_win_held_should_front_on_show(TEST_SW_SHOWMINIMIZED, 0)) {
+      mb_win_front_defer_if_held(1, &front_pending);
+    }
+    CHECK(front_pending == 0);
+    CHECK(mb_win_front_take_on_uncloak(1, 0, 0, &front_pending) == 0);
+  }
+
+  // deferred foreground cleared if hidden or closing before uncloak
+  {
+    int front_pending = 0;
+    CHECK(mb_win_front_defer_if_held(1, &front_pending) == 1 && front_pending == 1);
+    CHECK(mb_win_front_take_on_uncloak(1, 0, 1, &front_pending) == 0 && front_pending == 0);
+    CHECK(mb_win_front_defer_if_held(1, &front_pending) == 1 && front_pending == 1);
+    CHECK(mb_win_front_take_on_uncloak(1, 1, 0, &front_pending) == 0 && front_pending == 0);
+  }
 
   if (failures) return 1;
   printf("first_window_test: ok\n");
