@@ -1,5 +1,6 @@
 // Surface layers drawn over a box's ground, inside its rounded outline: a linear gradient and inset shadows, as CSS's
-// `linear-gradient(...)` background layer and `box-shadow: inset ...` (view's View::gradient, View::inset_shadows).
+// `linear-gradient(...)` background layer and `box-shadow: inset ...` (view's View::gradient, View::inset_shadows); and
+// the shadows it casts outside it, CSS's `box-shadow: ...` (view's View::shadows).
 
 import "dmath"
 
@@ -53,4 +54,48 @@ pub fn inset_shadow(color~ : Int64, dx? : Double, dy? : Double, blur? : Double, 
   let blur = match blur { Some(v) => v, None => 0.0 }
   let spread = match spread { Some(v) => v, None => 0.0 }
   InsetShadow::{ dx: dx, dy: dy, blur: blur, spread: spread, color: color }
+}
+
+///|
+/// A shadow cast outside a box's outline (CSS `box-shadow: dx dy blur spread color`): the box's outline moved by
+/// (`dx`, `dy`) and grown by `spread` (a negative one shrinks it; its corners' radii plus `spread`, none below 0, a
+/// square corner kept square), filled in `color` (RRGGBBAA) and blurred by `blur` (CSS's blur radius: a Gaussian of
+/// half its deviation; 0 a sharp edge, e.g. a 1pt ring round it with `spread = 1`). Several are drawn in the order given
+/// (the first lowest) under the box's ground, as View::inset_shadows draws its own, and outside the box's own clip
+/// (View::clips cuts what it holds, never its shadows). On glass, and where a box says View::shadow_outside, a soft one
+/// is cut out of the outline only where it lies under it as the box's own shadow does (`dx = 0`, `spread = 0`).
+
+#derive(Eq)
+pub struct DropShadow {
+  pub dx : Double
+  pub dy : Double
+  pub blur : Double
+  pub spread : Double
+  pub color : Int64
+}
+
+///|
+/// A drop shadow (see `DropShadow`); offsets, blur and spread 0 by default.
+pub fn drop_shadow(color~ : Int64, dx? : Double, dy? : Double, blur? : Double, spread? : Double) -> DropShadow {
+  let dx = match dx { Some(v) => v, None => 0.0 }
+  let dy = match dy { Some(v) => v, None => 0.0 }
+  let blur = match blur { Some(v) => v, None => 0.0 }
+  let spread = match spread { Some(v) => v, None => 0.0 }
+  DropShadow::{ dx: dx, dy: dy, blur: blur, spread: spread, color: color }
+}
+
+///|
+/// Whether it draws anything: some opacity, and a blur, a spread or an offset (one with none lies wholly under the box).
+pub fn DropShadow::visible(self : DropShadow) -> Bool {
+  (self.color & 0xFFL) != 0L && (self.blur > 0.0 || self.spread > 0.0 || self.dx != 0.0 || self.dy != 0.0)
+}
+
+///|
+/// How far past the box it may draw on any side, in its own units: its blur's 3 deviations (1.5 times CSS's blur
+/// radius), its spread and its offset; 0 where it draws nothing.
+pub fn DropShadow::reach(self : DropShadow) -> Double {
+  if !self.visible() {
+    return 0.0
+  }
+  dmax(self.blur, 0.0) * 1.5 + dmax(self.spread, 0.0) + dmax(self.dx.abs(), self.dy.abs())
 }

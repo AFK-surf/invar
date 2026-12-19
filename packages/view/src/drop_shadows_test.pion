@@ -1,0 +1,119 @@
+import "signals"
+// Tests for `View::shadows`: its side table, the shadow bit it shares with `View::inset_shadows`, how far it says the
+// node draws past its box (Tree::drop_shadow_reach, paint_reach, the drawn cull) and that a node with only shadows draws.
+
+fn vds_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("drop_shadows_test: " + msg, loc="drop_shadows_test.pion")
+  }
+}
+
+test "view: shadows bind live, share the inset shadows' bit without clearing each other, and go with the node" {
+  let drops : signals::Signal[Array[paint::DropShadow]] = signals::signal([paint::drop_shadow(color=0x00000040L, dy=4.0, blur=6.0)])
+  let insets : signals::Signal[Array[paint::InsetShadow]] = signals::signal([paint::inset_shadow(color=0xFFFFFF33L, dy=1.0)])
+  let box_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let plain_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) {
+      box_id.v = b.id()
+      b.width(Is(Some(120.0))).height(Is(Some(40.0)))
+      .shadows(By(fn() { drops.get() }))
+      .inset_shadows(By(fn() { insets.get() }))
+      |> ignore
+    })
+    root.box(fn(b) {
+      plain_id.v = b.id()
+      b.width(Is(Some(120.0))).height(Is(Some(40.0))) |> ignore
+    }) |> ignore
+  })
+  tree.laid_out(200.0)
+  let bid = box_id.v
+  let pid = plain_id.v
+  vds_check(tree.paint_map_has(bid.at, paint_map_inset_shadows), "shared bit set")
+  vds_check(tree.shadows_of(bid).length() == 1 && tree.inset_shadows_of(bid).length() == 1, "both read back")
+  vds_check(tree.shadows_of(pid).is_empty() && tree.drop_shadow_reach(pid) == 0.0, "plain node has none")
+  vds_check(!tree.paint_map_has(pid.at, paint_map_inset_shadows), "plain node has no bit")
+
+  // (clearing one keeps the bit for the other, either way round)
+  insets.set([])
+  tree.laid_out(200.0)
+  vds_check(tree.paint_map_has(bid.at, paint_map_inset_shadows), "bit kept while shadows remain")
+  vds_check(tree.inset_shadows_of(bid).is_empty() && tree.shadows_of(bid).length() == 1, "inset cleared, shadows kept")
+  drops.set([])
+  tree.laid_out(200.0)
+  vds_check(!tree.paint_map_has(bid.at, paint_map_inset_shadows), "bit cleared once neither holds it")
+  vds_check(!drop_shadow_sets.contains(side_key(tree, bid)), "side table cleared")
+  insets.set([paint::inset_shadow(color=0x0000001FL, blur=2.0)])
+  drops.set([paint::drop_shadow(color=0x00000040L, blur=4.0)])
+  tree.laid_out(200.0)
+  drops.set([])
+  tree.laid_out(200.0)
+  vds_check(tree.paint_map_has(bid.at, paint_map_inset_shadows), "bit kept while inset shadows remain")
+  vds_check(tree.inset_shadows_of(bid).length() == 1 && tree.shadows_of(bid).is_empty(), "shadows cleared, inset kept")
+  insets.set([])
+  tree.laid_out(200.0)
+  vds_check(!tree.paint_map_has(bid.at, paint_map_inset_shadows), "bit cleared the other way round")
+
+  // (the array given is copied: changing it after does not change what is kept)
+  let given = [paint::drop_shadow(color=0x000000FFL, spread=1.0)]
+  drops.set(given)
+  tree.laid_out(200.0)
+  given.push(paint::drop_shadow(color=0x000000FFL, blur=40.0))
+  vds_check(tree.shadows_of(bid).length() == 1, "kept a copy of its own")
+  tree.dispose()
+  vds_check(!drop_shadow_sets.contains(side_key(tree, bid)), "dispose removes the entry")
+}
+
+test "view: shadows reach past the box by blur, spread and offset, and a node with only shadows draws" {
+  let drops : signals::Signal[Array[paint::DropShadow]] = signals::signal([
+    paint::drop_shadow(color=0x000000FFL, dx=3.0, dy=-5.0, blur=8.0, spread=2.0),
+    // (no opacity, or nothing past the box: no reach)
+    paint::drop_shadow(color=0x00000000L, blur=400.0),
+    paint::drop_shadow(color=0x000000FFL),
+    // (a negative spread reaches less, never more)
+    paint::drop_shadow(color=0x000000FFL, dy=4.0, blur=4.0, spread=-3.0),
+  ])
+  let box_id : signals::Ref[NodeId] = signals::ref_new(NodeId::{ at: -1, gen: 0 })
+  let tree = Tree::new(fn(root) {
+    root.box(fn(b) {
+      box_id.v = b.id()
+      b.width(Is(Some(100.0))).height(Is(Some(40.0))).shadows(By(fn() { drops.get() })) |> ignore
+    }) |> ignore
+  })
+  tree.laid_out(200.0)
+  let bid = box_id.v
+  // (8 * 1.5 + 2 + 5)
+  vds_check((tree.drop_shadow_reach(bid) - 19.0).abs() < 1.0e-9, "reach is the most of each's blur, spread and offset, got " + tree.drop_shadow_reach(bid).to_string())
+  match tree.drawn_one(bid) {
+    Some(d) => vds_check(d.0.draws_any, "a node with only shadows draws")
+    Option::None => vds_check(false, "the box is drawn")
+  }
+  match tree.content_at(bid.at) {
+    Some(c) => {
+      let (x0, y0, x1, y1) = content_reach(c, 0.0, 0.0, 100.0, 40.0, 0.0)
+      vds_check(x0 == -drawn_reach_least && x1 == 100.0 + drawn_reach_least && y0 == -drawn_reach_least && y1 == 40.0 + drawn_reach_least, "no drop: least reach")
+      let (x0, y0, x1, y1) = content_reach(c, 0.0, 0.0, 100.0, 40.0, 0.0, drop=80.0)
+      vds_check(x0 == -128.0 && y0 == -128.0 && x1 == 228.0 && y1 == 168.0, "a drop past the least reach grows it")
+    }
+    Option::None => ()
+  }
+
+  // (a shadow cast far below a box off the cull's rect keeps it drawn; none, culled)
+  drops.set([paint::drop_shadow(color=0x000000FFL, dy=100.0, blur=4.0)])
+  tree.laid_out(200.0)
+  let kept = fn() -> Bool {
+    let mut found = false
+    for e in tree.drawn_held(cull=(0.0, 110.0, 200.0, 300.0)) {
+      if e.0.id == bid {
+        found = true
+      }
+    }
+    found
+  }
+  vds_check(tree.drop_shadow_reach(bid) == 106.0, "reach 4 * 1.5 + 100")
+  vds_check(kept(), "a box whose shadow reaches the cull's rect is kept")
+  drops.set([])
+  tree.laid_out(200.0)
+  vds_check(!kept(), "with no shadow it is culled")
+  tree.dispose()
+}

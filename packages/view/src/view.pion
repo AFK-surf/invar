@@ -4889,6 +4889,7 @@ enum Prop {
   ClipOut // View::clip_out
   Gradient // View::gradient
   InsetShadows // View::inset_shadows
+  DropShadows // View::shadows
   RingGapColor // View::ring_gap_color
   RingInset // View::ring_inset
   GroupAlpha // View::group_alpha
@@ -5035,6 +5036,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .ClipOut => "ClipOut" // View::clip_out
       .Gradient => "Gradient" // View::gradient
       .InsetShadows => "InsetShadows" // View::inset_shadows
+      .DropShadows => "DropShadows" // View::shadows
       .RingGapColor => "RingGapColor" // View::ring_gap_color
       .RingInset => "RingInset" // View::ring_inset
       .GroupAlpha => "GroupAlpha" // View::group_alpha
@@ -5264,6 +5266,7 @@ fn Prop::ord(self : Prop) -> Int {
     .Saturation => 135 // View::saturation
     .InHand => 136 // View::in_hand
     .MutedIcon => 137 // View::muted_icon
+    .DropShadows => 138 // View::shadows
   }
 }
 
@@ -20928,7 +20931,8 @@ fn Tree::made_again_inner(self : Tree, at : Int, already_touched : Bool) -> Unit
   self.draws_rev = self.draws_rev + 1
   let focused = n.look.owned() && n.look.extra_part.rare.focus_ring is Some(_) && self.focused == Some(id) && self.focus_visible
   let ring = if focused { n.look.extra_part.rare.focus_ring.unwrap_or(n.look.extra_part.ring) } else { n.look.extra_part.ring }
-  // a gradient or inset shadows over a box draw even where it has no ground of its own
+  // a gradient, inset shadows or the shadows it casts (View::shadows, which share the inset shadows' bit) draw even
+  // where it has no ground of its own
   let draws = look_draws_any(n.look, n.words, n.hosted(), ring) || self.paint_map_has(at, paint_map_gradient | paint_map_inset_shadows)
   let changed_any = !n.content_ready() || draws != n.draw_flag(content_draws_any)
   let clips_way = if n.interact.motion.clips_said {
@@ -23111,7 +23115,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
         let turn_drawn = if alive { n.look.extra_part.xform.turn_drawn } else { c.turn_drawn }
         let dw = c.w * s
         if culling {
-          let reach = content_reach(c, x, y, dw, dh, turn)
+          let reach = content_reach(c, x, y, dw, dh, turn, drop=self.drop_shadow_reach(id) * s)
           let visibility = held_box_visibility(i, order_holder, clip_set, clip_at, vx0, vy0, vx1, vy1, reach, x, y, dw, dh, c.clips, turn)
           if visibility != 0 { return visibility == 2 }
         }
@@ -23138,7 +23142,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
         let turn_drawn = ext.xform.turn_drawn
         let dw = n.lw * s
         if culling {
-          let reach = node_reach(n, x, y, dw, dh, turn)
+          let reach = node_reach(n, x, y, dw, dh, turn, drop=self.drop_shadow_reach(id) * s)
           let visibility = held_box_visibility(i, order_holder, clip_set, clip_at, vx0, vy0, vx1, vy1, reach, x, y, dw, dh, look.clips(), turn)
           if visibility != 0 { return visibility == 2 }
         }
@@ -23476,20 +23480,21 @@ pub fn Tree::each_drawn_id_hosted(
 }
 
 ///|
-fn node_reach(n : Node, x : Double, y : Double, w : Double, h : Double, turn : Double) -> (Double, Double, Double, Double) {
+fn node_reach(n : Node, x : Double, y : Double, w : Double, h : Double, turn : Double, drop~ : Double = 0.0) -> (Double, Double, Double, Double) {
   let ext = n.look.extra_part
-  paint_reach(x, y, w, h, turn, ext.shadow, n.content_ring(), ext.glass.is_some(), ext.rare.blur)
+  paint_reach(x, y, w, h, turn, ext.shadow, n.content_ring(), ext.glass.is_some(), ext.rare.blur, drop)
 }
 
 pub let drawn_reach_least : Double = 48.0
 
 // compute reach directly from Content before unfolding Drawn so culled nodes skip unfolded_with_turn
-fn content_reach(c : Content, x : Double, y : Double, w : Double, h : Double, turn : Double) -> (Double, Double, Double, Double) {
-  paint_reach(x, y, w, h, turn, c.shadow, c.ring, c.glass.is_some(), c.blur)
+// (`drop`: how far its shadows (View::shadows) reach past it, as drawn, Tree::drop_shadow_reach: none for nearly all)
+fn content_reach(c : Content, x : Double, y : Double, w : Double, h : Double, turn : Double, drop~ : Double = 0.0) -> (Double, Double, Double, Double) {
+  paint_reach(x, y, w, h, turn, c.shadow, c.ring, c.glass.is_some(), c.blur, drop)
 }
 
 fn drawn_reach(d : Drawn) -> (Double, Double, Double, Double) {
-  paint_reach(d.x, d.y, d.w, d.h, d.turn, d.shadow, d.ring, d.glass.is_some(), d.blur)
+  paint_reach(d.x, d.y, d.w, d.h, d.turn, d.shadow, d.ring, d.glass.is_some(), d.blur, 0.0)
 }
 
 ///|
@@ -28055,13 +28060,13 @@ fn Tree::release_node_bindings(self : Tree, n : Node) -> Unit {
   if life.owned() { life.drops_run() }
 }
 
-fn paint_reach(x : Double, y : Double, w : Double, h : Double, turn : Double, shadow_spec : (Double, Double, Int64), ring_spec : (Double, Double, Int64), has_glass : Bool, blur_radius : Double) -> (Double, Double, Double, Double) {
+fn paint_reach(x : Double, y : Double, w : Double, h : Double, turn : Double, shadow_spec : (Double, Double, Int64), ring_spec : (Double, Double, Int64), has_glass : Bool, blur_radius : Double, drop : Double) -> (Double, Double, Double, Double) {
   let (sb, sy, sc) = shadow_spec
   let shadow = if sc != 0L && sb > 0.0 { sb * 3.0 + sy.abs() } else { 0.0 }
   let ring = if ring_spec.0 != 0.0 { ring_spec.0.abs() + ring_spec.1.abs() + 4.0 } else { 0.0 }
   let glass = if has_glass { 96.0 } else { 0.0 }
   let blur = blur_radius * 3.0
-  let m = drawn_reach_least + dmax(dmax(shadow, ring), dmax(glass, blur))
+  let m = drawn_reach_least + dmax(dmax(dmax(shadow, ring), dmax(glass, blur)), drop)
   if turn != 0.0 {
     let r = (w * w + h * h).sqrt() * 0.5
     let cx = x + w * 0.5

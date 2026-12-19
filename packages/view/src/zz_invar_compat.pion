@@ -2371,6 +2371,8 @@ pub fn Tree::plain_paint_leaf_at(self : Tree, at : Int, gen : Int) -> Bool {
   if !n.is_live() || n.gen() != gen || !n.content_ready() || n.draw_flag(content_cached | content_focused | content_clips_self) ||
   self.has_kids(at) || n.hosted() || n.look.clips() ||
   (!clip_outs.is_empty() && self.paint_map_has(at, paint_map_clip_out)) ||
+  // (the shadows it casts draw past its box: View::shadows)
+  (!drop_shadow_sets.is_empty() && self.paint_map_has(at, paint_map_inset_shadows)) ||
   // (a line placed ahead of time may hang past its box: never passed over by its box alone, View::words_placed)
   (self.placed_words_n > 0 && self.placed_at(at, gen) is Some(_)) {
     return false
@@ -2483,6 +2485,9 @@ pub struct PaintNode {
   pub mut has_shadow : Bool
   pub mut shadow_blur : Double
   pub mut shadow_dy : Double
+  /// How far the shadows it casts (View::shadows) may draw past its box on any side, in its own units
+  /// (Tree::drop_shadow_reach): 0 for nearly all, read where the cull grows its box as by its own shadow's halo.
+  pub mut drop_reach : Double
   pub mut edge_w : Double
   pub mut edge_color : Int64
   pub mut has_extra_draw : Bool
@@ -2520,6 +2525,7 @@ fn PaintNode::new() -> PaintNode {
     has_shadow: false,
     shadow_blur: 0.0,
     shadow_dy: 0.0,
+    drop_reach: 0.0,
     edge_w: 0.0,
     edge_color: 0L,
     has_extra_draw: false,
@@ -2558,6 +2564,7 @@ pub fn PaintNode::of_content(c : Content) -> PaintNode {
     has_shadow: (c.shadow.2 & 0xFFL) != 0L && c.shadow.0 != 0.0,
     shadow_blur: c.shadow.0,
     shadow_dy: c.shadow.1,
+    drop_reach: 0.0,
     edge_w: c.edge.0,
     edge_color: c.edge.1,
     has_extra_draw: !c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty(),
@@ -2571,6 +2578,8 @@ fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -
   let n = self.nodes[at]
   let df = n.draw_flags
   p.at = at
+  // (one bit asked of nearly all: Tree::drop_shadow_reach)
+  p.drop_reach = if drop_shadow_sets.is_empty() { 0.0 } else { self.drop_shadow_reach(self.id_at(at, n.gen())) }
   if (df & content_cached) != 0L {
     match self.content_at(at) {
       Some(c) => {

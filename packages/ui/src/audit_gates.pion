@@ -599,7 +599,29 @@ pub fn Tester::shadow_clip_faults(
     let d = held[i].0
     let (sblur, sy, scol) = d.shadow
     let sa = ((scol & 0xFFL).to_int().to_double() / 255.0) * d.alpha
-    if d.alpha > 0.01 && d.w > 0.5 && d.h > 0.5 && sblur > 0.0 && sa > 0.01 {
+    let shown = d.alpha > 0.01 && d.w > 0.5 && d.h > 0.5
+    let single = shown && sblur > 0.0 && sa > 0.01
+    // (the shadows it casts, View::shadows: how far past each side of its box the most of them reach, each its blur's
+    // `sigma` deviations (half CSS's blur radius) and its spread, moved by its offset)
+    let mut drop_l = 0.0
+    let mut drop_t = 0.0
+    let mut drop_r = 0.0
+    let mut drop_b = 0.0
+    let mut drops = false
+    if shown {
+      for sh in tree.shadows_of(d.id) {
+        let a = ((sh.color & 0xFFL).to_int().to_double() / 255.0) * d.alpha
+        if a > 0.01 && sh.visible() {
+          let halo = dmax(sh.blur, 0.0) / 2.0 * sigma + dmax(sh.spread, 0.0)
+          drop_l = dmax(drop_l, halo - sh.dx)
+          drop_r = dmax(drop_r, halo + sh.dx)
+          drop_t = dmax(drop_t, halo - sh.dy)
+          drop_b = dmax(drop_b, halo + sh.dy)
+          drops = true
+        }
+      }
+    }
+    if single || drops {
       let mut cx0 = 0.0
       let mut cy0 = 0.0
       let mut cx1 = vw
@@ -649,44 +671,86 @@ pub fn Tester::shadow_clip_faults(
       let vx1 = dmin(if has_r { cx1 } else { vw }, d.x + d.w)
       let vy1 = dmin(if has_b { cy1 } else { vh }, d.y + d.h)
       if vx1 - vx0 > 0.5 && vy1 - vy0 > 0.5 {
-        let spread = sblur * sigma
         let name = gate_label(tree, d)
         let span_w = (if has_r { cx1 } else { vw }) - (if has_l { cx0 } else { 0.0 })
         let span_h = (if has_b { cy1 } else { vh }) - (if has_t { cy0 } else { 0.0 })
         let full_w = d.w >= span_w - 2.0
         let full_h = d.h >= span_h - 2.0
-        if has_l && d.x >= cx0 - 0.5 && !(d.x <= cx0 + 0.5 && (full_h || full_w)) {
-          let room = dmax(0.0, d.x - cx0)
-          if room + 0.5 < spread {
-            faults.push(
-              "shadow_clip: \{name} left shadow needs \{round_tenth(spread)}pt (blur=\{sblur}), only \{round_tenth(room)}pt before \{src_l}",
-            )
+        if single {
+          let spread = sblur * sigma
+          if has_l && d.x >= cx0 - 0.5 && !(d.x <= cx0 + 0.5 && (full_h || full_w)) {
+            let room = dmax(0.0, d.x - cx0)
+            if room + 0.5 < spread {
+              faults.push(
+                "shadow_clip: \{name} left shadow needs \{round_tenth(spread)}pt (blur=\{sblur}), only \{round_tenth(room)}pt before \{src_l}",
+              )
+            }
+          }
+          if has_r && d.x + d.w <= cx1 + 0.5 && !(d.x + d.w >= cx1 - 0.5 && (full_h || full_w)) {
+            let room = dmax(0.0, cx1 - (d.x + d.w))
+            if room + 0.5 < spread {
+              faults.push(
+                "shadow_clip: \{name} right shadow needs \{round_tenth(spread)}pt (blur=\{sblur}), only \{round_tenth(room)}pt before \{src_r}",
+              )
+            }
+          }
+          let need_t = dmax(0.0, spread - sy)
+          if has_t && need_t > 0.5 && d.y >= cy0 - 0.5 && !(d.y <= cy0 + 0.5 && (full_w || full_h)) {
+            let room = dmax(0.0, d.y - cy0)
+            if room + 0.5 < need_t {
+              faults.push(
+                "shadow_clip: \{name} top shadow needs \{round_tenth(need_t)}pt (blur=\{sblur}, dy=\{sy}), only \{round_tenth(room)}pt before \{src_t}",
+              )
+            }
+          }
+          let need_b = dmax(0.0, spread + sy)
+          if has_b && need_b > 0.5 && d.y + d.h <= cy1 + 0.5 && !(d.y + d.h >= cy1 - 0.5 && (full_w || full_h)) {
+            let room = dmax(0.0, cy1 - (d.y + d.h))
+            if room + 0.5 < need_b {
+              faults.push(
+                "shadow_clip: \{name} bottom shadow needs \{round_tenth(need_b)}pt (blur=\{sblur}, dy=\{sy}), only \{round_tenth(room)}pt before \{src_b}",
+              )
+            }
           }
         }
-        if has_r && d.x + d.w <= cx1 + 0.5 && !(d.x + d.w >= cx1 - 0.5 && (full_h || full_w)) {
-          let room = dmax(0.0, cx1 - (d.x + d.w))
-          if room + 0.5 < spread {
-            faults.push(
-              "shadow_clip: \{name} right shadow needs \{round_tenth(spread)}pt (blur=\{sblur}), only \{round_tenth(room)}pt before \{src_r}",
-            )
-          }
-        }
-        let need_t = dmax(0.0, spread - sy)
-        if has_t && need_t > 0.5 && d.y >= cy0 - 0.5 && !(d.y <= cy0 + 0.5 && (full_w || full_h)) {
-          let room = dmax(0.0, d.y - cy0)
-          if room + 0.5 < need_t {
-            faults.push(
-              "shadow_clip: \{name} top shadow needs \{round_tenth(need_t)}pt (blur=\{sblur}, dy=\{sy}), only \{round_tenth(room)}pt before \{src_t}",
-            )
-          }
-        }
-        let need_b = dmax(0.0, spread + sy)
-        if has_b && need_b > 0.5 && d.y + d.h <= cy1 + 0.5 && !(d.y + d.h >= cy1 - 0.5 && (full_w || full_h)) {
-          let room = dmax(0.0, cy1 - (d.y + d.h))
-          if room + 0.5 < need_b {
-            faults.push(
-              "shadow_clip: \{name} bottom shadow needs \{round_tenth(need_b)}pt (blur=\{sblur}, dy=\{sy}), only \{round_tenth(room)}pt before \{src_b}",
-            )
+        if drops {
+          let checks : Array[(Bool, Double, Double, String, String)] = [
+            (
+              has_l && d.x >= cx0 - 0.5 && !(d.x <= cx0 + 0.5 && (full_h || full_w)),
+              drop_l,
+              dmax(0.0, d.x - cx0),
+              "left",
+              src_l,
+            ),
+            (
+              has_r && d.x + d.w <= cx1 + 0.5 && !(d.x + d.w >= cx1 - 0.5 && (full_h || full_w)),
+              drop_r,
+              dmax(0.0, cx1 - (d.x + d.w)),
+              "right",
+              src_r,
+            ),
+            (
+              has_t && d.y >= cy0 - 0.5 && !(d.y <= cy0 + 0.5 && (full_w || full_h)),
+              drop_t,
+              dmax(0.0, d.y - cy0),
+              "top",
+              src_t,
+            ),
+            (
+              has_b && d.y + d.h <= cy1 + 0.5 && !(d.y + d.h >= cy1 - 0.5 && (full_w || full_h)),
+              drop_b,
+              dmax(0.0, cy1 - (d.y + d.h)),
+              "bottom",
+              src_b,
+            ),
+          ]
+          for c in checks {
+            let (open, need, room, side, src) = c
+            if open && need > 0.5 && room + 0.5 < need {
+              faults.push(
+                "shadow_clip: \{name} \{side} shadows need \{round_tenth(need)}pt (View::shadows), only \{round_tenth(room)}pt before \{src}",
+              )
+            }
           }
         }
       }

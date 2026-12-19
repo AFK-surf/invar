@@ -377,6 +377,14 @@ fn view_skip_box_of_at(p : view::PaintNode, x : Double, y : Double, s : Double) 
     y0 = dmin(y0, y + sdy - pad)
     y1 = dmax(y1, y + p.h * s + sdy + pad)
   }
+  if p.drop_reach > 0.0 {
+    // (the shadows it casts, View::shadows: as far as they reach past its box on any side)
+    let pad = p.drop_reach * s + 2.0
+    x0 = x0 - pad
+    x1 = x1 + pad
+    y0 = y0 - pad
+    y1 = y1 + pad
+  }
   view_skip_scratch[0] = dmin(x0, x1)
   view_skip_scratch[1] = dmin(y0, y1)
   view_skip_scratch[2] = dmax(x0, x1)
