@@ -4700,15 +4700,30 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     }
     return Math.pow(s, j / k);
   }
-  // What a progressive blur's capture reaches past its box (glass_damage.h mb_prog_capture_reach): 2 blurs past each
-  // edge it fades out at, within its clip; [x0, y0, x1, y1] in points
+  function progEdgeReach(blur, fadeSpan) {
+    const pm = 2 * blur - 0.55 * Math.abs(fadeSpan);
+    return pm > 0 ? pm : 0;
+  }
+  // What a progressive blur's capture reaches past its box (glass_damage.h mb_prog_capture_reach): up to 2 blurs past
+  // each edge it fades out at, tightened by 0.55 * |fade|, within its clip; [x0, y0, x1, y1] in points
   function progCaptureReach(a, blur, box) {
-    const pm = 2 * blur;
-    if (pm <= 0) return box;
-    if (f32[a + 53] !== 0) box[1] = Math.min(box[1], Math.max(box[1] - pm, f32[a + 17]));
-    if (f32[a + 55] !== 0) box[3] = Math.max(box[3], Math.min(box[3] + pm, f32[a + 19]));
-    if (f32[a + 57] !== 0) box[0] = Math.min(box[0], Math.max(box[0] - pm, f32[a + 16]));
-    if (f32[a + 59] !== 0) box[2] = Math.max(box[2], Math.min(box[2] + pm, f32[a + 18]));
+    if (blur <= 0) return box;
+    if (f32[a + 53] !== 0) {
+      const pm = progEdgeReach(blur, f32[a + 53]);
+      if (pm > 0) box[1] = Math.min(box[1], Math.max(box[1] - pm, f32[a + 17]));
+    }
+    if (f32[a + 55] !== 0) {
+      const pm = progEdgeReach(blur, f32[a + 55]);
+      if (pm > 0) box[3] = Math.max(box[3], Math.min(box[3] + pm, f32[a + 19]));
+    }
+    if (f32[a + 57] !== 0) {
+      const pm = progEdgeReach(blur, f32[a + 57]);
+      if (pm > 0) box[0] = Math.min(box[0], Math.max(box[0] - pm, f32[a + 16]));
+    }
+    if (f32[a + 59] !== 0) {
+      const pm = progEdgeReach(blur, f32[a + 59]);
+      if (pm > 0) box[2] = Math.max(box[2], Math.min(box[2] + pm, f32[a + 18]));
+    }
     return box;
   }
   function glassBlurPlan(o, kind, sc) {
