@@ -14,7 +14,10 @@ enum { IV_GPU_METAL = 1, IV_GPU_D3D11 = 2 };
 
 // Device creation descriptor. Native objects are borrowed locally.
 // Older embedders passing struct_size == offsetof(iv_gpu_device, gpu3d_api) are accepted
-// with gpu3d_api == NULL (runtime 3D capability 0).
+// with gpu3d_api == NULL (runtime 3D capability 0) and live_bytes == IV_GPU_LIVE_BYTES.
+// Passing struct_size == offsetof(iv_gpu_device, live_bytes) or live_bytes == 0 defaults
+// to IV_GPU_LIVE_BYTES (128 MiB). Non-zero live_bytes must be in
+// [IV_GPU_LIVE_BYTES, IV_GPU_LIVE_BYTES_MAX] (128 MiB .. 1 GiB) or iv_gpu_create returns IV_INVALID.
 typedef struct {
   uint32_t struct_size, abi_version, capabilities, backend;
   uint64_t epoch;
@@ -23,6 +26,7 @@ typedef struct {
     struct { void *device, *context; } d3d11;
   } native;
   const void *gpu3d_api;  // optional const mb_gpu3d_host_api *; checked via struct_size
+  uint64_t live_bytes;    // optional (checked via struct_size); 0 = IV_GPU_LIVE_BYTES, else [IV_GPU_LIVE_BYTES, IV_GPU_LIVE_BYTES_MAX]
 } iv_gpu_device;
 
 typedef struct {
@@ -105,11 +109,15 @@ iv_result iv_gpu_unbind(iv_gpu *gpu, uint32_t surface, uint64_t generation);
 // to carry the remaining unacknowledged prefix. Every command buffer for which iv_gpu_encode returns IV_OK
 // must eventually be passed to iv_gpu_retire even if never committed, otherwise
 // the uncommitted slot blocks subsequent encodes with IV_NO_SPACE.
-// Shader target layers count toward the service-wide
-// IV_GPU_LIVE_BYTES (128 MiB) live/pending limits by Metal allocatedSize:
-// 128 MiB live resources, 128 MiB pending (each resource counted once until
-// its last referencing lease retires, including copy sources), and 128 MiB
-// shared intermediates (including uploads, captures, blur and adaptive state). Borrowed
+// Surface textures (atlases and images) and shader target layers count toward the
+// service-wide configured live_bytes limit (default IV_GPU_LIVE_BYTES = 128 MiB,
+// up to IV_GPU_LIVE_BYTES_MAX = 1 GiB) by Metal allocatedSize across three ledgers,
+// each capped at live_bytes: live resident resources, pending-retire resources
+// (each resource counted once until its last referencing lease retires, including
+// copy sources), and shared intermediates (including uploads, captures, blur and
+// adaptive state). Because all three ledgers may be populated concurrently, peak
+// unified-memory usage can reach ~2-3x the configured live_bytes (e.g. 2-3 GiB
+// when configured to 1 GiB). Borrowed
 // targets and backdrops are excluded. Never sample the target. Discard the buffer
 // on error. Commit in encode order before the next encode, or cancel by retiring
 // the unsubmitted buffer and replay both FULL flags on the next frame.

@@ -16,7 +16,26 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    wire; older sinks without
    `capabilities` or v1 sinks report `shader_supported() == false`,
    `layer_supported() == false`, `layer_render_supported() == false`, and
-   `mesh_supported() == false`). Enabling
+   `mesh_supported() == false`). Embedders that need larger full-screen targets
+   (for example, root-level 2D `effect_layer` on 6K displays where two 6016×3384
+   8-bit layers take ~155 MiB) can raise the service live-bytes budget by setting
+   `live_bytes` on **both** `iv_gpu_device` and `iv_remote_sink` to the same value
+   in `[IV_GPU_LIVE_BYTES (128 MiB), IV_GPU_LIVE_BYTES_MAX (1 GiB)]` (`0` or an
+   older `struct_size` defaults to `128 MiB`; out-of-range values fail closed with
+   `IV_INVALID`; re-calling `iv_remote_configure` takes the new value and
+   `iv_remote_restart` preserves it). This limit bounds three concurrent device
+   ledgers (live surface textures + target layers, pending-retire resources, and
+   shared intermediates), so peak unified memory can reach ~2–3× the configured
+   value. The device does not advertise its `live_bytes` to the guest, so
+   mismatches are not detected automatically: if guest > device, ops between the
+   two limits pass guest pre-checks, fail on the device with
+   `IV_OP_FAIL_LAYER_BUDGET`, and cause the guest to block that layer with
+   `2 s -> 64 s` reset backoff without ever converging; if guest < device, ops
+   between the two limits are rejected locally by the guest (returning `0`, no
+   report, no reset) and the extra device headroom goes unused. The `16 MiB` /
+   `12 MiB` unacknowledged op windows, `2 MiB` single `LAYER_RENDER` /
+   `MESH_DRAW` cap, `8 MiB` packet cap, and 3D ledgers do not scale with
+   `live_bytes`. Enabling
    `IV_CAP_SHADER` allows
    the guest to compile and execute fragment shaders on the device GPU (up to
    `IV_MAX_COMPILE_PER_PACKET` (4) new-source programs compile synchronously on
@@ -188,9 +207,12 @@ On macOS the application owns the main loop. The UI runs on the main thread.
      [530,841,600 B]; 1024 MiB fits the attachments of an 8-bit 6K full-screen target or
      several smaller targets; released on `LAYER_DROP`, target rebuild, `SHADER_RUN`
      `PROGRAM_MISSING`, rollback, and `G3D_RESET`). Target color textures remain counted in
-     the service-wide `IV_GPU_LIVE_BYTES` (`128 MiB`) layer budget (4 B/px 8-bit, 8 B/px
-     float16 — a 6K float16 color texture needs ~155 MiB and is rejected by the 128 MiB layer
-     cap, whereas 8-bit 6K color fits). Guest
+     the service-wide live-bytes budget (surface textures + target layers, plus
+     matching per-ledger caps on pending-retire and shared intermediates; default
+     `IV_GPU_LIVE_BYTES` = `128 MiB`, configurable up to `IV_GPU_LIVE_BYTES_MAX` =
+     `1024 MiB` via matching `iv_gpu_device.live_bytes` and `iv_remote_sink.live_bytes`
+     as described in step 1; 4 B/px 8-bit, 8 B/px float16 — two 6K 8-bit layers or
+     one 6K float16 target need ~155 MiB and require raising `live_bytes`). Guest
      reserves a `12 MiB` 3D upload sub-quota within the `16 MiB` unacknowledged op window
      (`4 MiB` headroom for 2D layer writes), shadows buffers `<= 1 MiB` for
      `Gpu3dBuffer::update` (larger buffers return `false`), and routes `IV_OP_G3D_PASS`

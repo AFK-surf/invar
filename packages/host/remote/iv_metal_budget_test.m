@@ -51,7 +51,7 @@ static void test_pending(iv_gpu *gpu) {
     assert(submit(gpu, &f, cb, &a) == IV_OK);
     complete(cb);
     size = find_surface(gpu, 1)->textures[@(IV_ATLAS_MASK)].allocatedSize;
-    assert(size * 2 <= MAX_BYTES && size * 3 > MAX_BYTES);
+    assert(size * 2 <= gpu->live_bytes && size * 3 > gpu->live_bytes);
     assert(iv_gpu_retire(gpu, &a) == IV_OK && !gpu->pending);
   }
   f.flags = IV_FULL_FRAME;
@@ -156,17 +156,17 @@ void iv_test_budget(iv_gpu *gpu) {
     size_t size = textures[@1].allocatedSize;
     assert(size && live == size && pending.bytes == size);
     u.id = 2;
-    live = MAX_BYTES - size + 1;
+    live = gpu->live_bytes - size + 1;
     assert(patch(textures, &u, &live, &pending, cb) == IV_LIMIT);
     --live;
     pending.bytes = live + 1;
     assert(patch(textures, &u, &live, &pending, cb) == IV_LIMIT);
     --pending.bytes;
     assert(patch(textures, &u, &live, &pending, cb) == IV_OK);
-    assert(live == MAX_BYTES && pending.bytes == MAX_BYTES);
+    assert(live == gpu->live_bytes && pending.bytes == gpu->live_bytes);
     u.format = IV_DROP;
     assert(patch(textures, &u, &live, &pending, cb) == IV_OK);
-    assert(live == MAX_BYTES - size && pending.bytes == MAX_BYTES);
+    assert(live == gpu->live_bytes - size && pending.bytes == gpu->live_bytes);
     complete(cb);
     printf("logical=%zu allocated=%zu live/pending boundaries: ok\n", sizeof(pixels), size);
 
@@ -181,5 +181,32 @@ void iv_test_budget(iv_gpu *gpu) {
     pass_error = IV_OK;
     assert(level_tex(MTLPixelFormatBGRA8Unorm, 4096, 4096));
     puts("oversize blur, aggregate scratch limit and release: ok");
+  }
+}
+
+void iv_test_budget_raised(iv_gpu *gpu) {
+  assert(gpu && gpu == service && gpu->live_bytes == 256U * 1024U * 1024U);
+  @autoreleasepool {
+    pass_error = IV_OK;
+    // Two 6016x3384 8-bit blur intermediates (~155 MiB total) exceed 128 MiB but fit in 256 MiB.
+    @autoreleasepool {
+      ensure_blur_layer(0, 6016, 3384);
+      ensure_blur_layer(1, 6016, 3384);
+      assert(bl_tex[0] && bl_tex[1] && pass_error == IV_OK);
+      for (int j = 0; j < MB_BLUR_LAYERS; ++j) bl_tex[j] = nil;
+      bl_w = bl_h = 0;
+    }
+
+    // Aggregate scratch intermediates: 64 MiB + 80 MiB = 144 MiB (> 128 MiB) succeeds under 256 MiB,
+    // while adding another 128 MiB (272 MiB > 256 MiB) is rejected with IV_LIMIT.
+    @autoreleasepool {
+      id<MTLTexture> a = level_tex(MTLPixelFormatRGBA16Float, 4096, 2048);
+      id<MTLTexture> b = level_tex(MTLPixelFormatBGRA8Unorm, 5120, 4096);
+      assert(a && b && pass_error == IV_OK);
+      assert(!level_tex(MTLPixelFormatRGBA16Float, 4096, 4096));
+      assert(pass_error == IV_LIMIT);
+    }
+    pass_error = IV_OK;
+    puts("raised live_bytes (256 MiB) 6K blur and aggregate intermediate cap: ok");
   }
 }
