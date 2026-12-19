@@ -12776,6 +12776,8 @@ static int win_custom_build_ps(MBWinCustomShader *sh) {
       fprintf(stderr, "win_render: custom shader compile failed: %.*s\n", (int)err->GetBufferSize(),
               (const char *)err->GetBufferPointer());
       err->Release();
+    } else if (sh == &capture_shader) {
+      fprintf(stderr, "win_render: capture shader D3DCompile failed hr=0x%08lx\n", (unsigned long)hr);
     }
     if (code) code->Release();
     return 0;
@@ -12784,7 +12786,12 @@ static int win_custom_build_ps(MBWinCustomShader *sh) {
   ID3D11PixelShader *out_ps = NULL;
   hr = dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), NULL, &out_ps);
   code->Release();
-  if (FAILED(hr) || !out_ps) return 0;
+  if (FAILED(hr) || !out_ps) {
+    if (sh == &capture_shader) {
+      fprintf(stderr, "win_render: capture shader CreatePixelShader failed hr=0x%08lx\n", (unsigned long)hr);
+    }
+    return 0;
+  }
   if (sh->ps) sh->ps->Release();
   sh->ps = out_ps;
   return 1;
@@ -12841,14 +12848,19 @@ extern "C" void mb_host_shader_destroy(int32_t id) {
 static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32_t pw, int32_t ph,
                            const double *uniforms, int32_t n_uniforms, const int32_t *tex_ids, int32_t nt,
                            int32_t flags, ID3D11ShaderResourceView *capture) {
-  if (!sh->ps && !win_custom_build_ps(sh)) return 0;
+  if (!sh->ps && !win_custom_build_ps(sh)) {
+    if (capture) fprintf(stderr, "win_render: capture win_custom_build_ps failed\n");
+    return 0;
+  }
 
   if (!custom_cb) {
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = (4 + 64) * sizeof(float);
     bd.Usage = D3D11_USAGE_DEFAULT;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    if (FAILED(dev->CreateBuffer(&bd, NULL, &custom_cb)) || !custom_cb) {
+    HRESULT hr_cb = dev->CreateBuffer(&bd, NULL, &custom_cb);
+    if (FAILED(hr_cb) || !custom_cb) {
+      if (capture) fprintf(stderr, "win_render: capture CreateBuffer(custom_cb) failed hr=0x%08lx\n", (unsigned long)hr_cb);
       custom_cb = NULL;
       return 0;
     }
@@ -12865,7 +12877,10 @@ static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32
     if (win_layers_n == win_layers_cap) {
       int ncap = win_layers_cap ? win_layers_cap * 2 : 16;
       MBWinLayer *grown = (MBWinLayer *)realloc(win_layers, (size_t)ncap * sizeof(MBWinLayer));
-      if (!grown) return 0;
+      if (!grown) {
+        if (capture) fprintf(stderr, "win_render: capture win_layers realloc failed\n");
+        return 0;
+      }
       win_layers = grown;
       win_layers_cap = ncap;
     }
@@ -12901,12 +12916,15 @@ static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     HRESULT hr_lt = dev->CreateTexture2D(&td, NULL, &L->t);
     if (FAILED(hr_lt) || !L->t) {
+      if (capture) fprintf(stderr, "win_render: capture CreateTexture2D(%dx%d mips=%d) failed hr=0x%08lx\n",
+                           pw, ph, mips, (unsigned long)hr_lt);
       L->t = NULL;
       if (is_device_lost_hr(hr_lt)) win_handle_device_lost();
       return 0;
     }
     HRESULT hr_lrt = dev->CreateRenderTargetView(L->t, NULL, &L->rt);
     if (FAILED(hr_lrt) || !L->rt) {
+      if (capture) fprintf(stderr, "win_render: capture CreateRenderTargetView failed hr=0x%08lx\n", (unsigned long)hr_lrt);
       L->t->Release();
       L->t = NULL;
       L->rt = NULL;
@@ -12915,6 +12933,7 @@ static int win_custom_draw(MBWinCustomShader *sh, int32_t target_layer_id, int32
     }
     HRESULT hr_lsrv = dev->CreateShaderResourceView(L->t, NULL, &L->srv);
     if (FAILED(hr_lsrv) || !L->srv) {
+      if (capture) fprintf(stderr, "win_render: capture CreateShaderResourceView failed hr=0x%08lx\n", (unsigned long)hr_lsrv);
       L->rt->Release();
       L->t->Release();
       L->rt = NULL;
@@ -12994,7 +13013,11 @@ extern "C" int32_t mb_host_shader_run(int32_t shader_id, int32_t target_layer_id
 }
 
 extern "C" int mb_render_capture_frame(int layer, int w, int h, int mipmaps, double gain, void *view) {
-  if (!dev || !ctx || !pvs || !view || layer <= 0 || w <= 0 || h <= 0) return 0;
+  if (!dev || !ctx || !pvs || !view || layer <= 0 || w <= 0 || h <= 0) {
+    fprintf(stderr, "win_render: capture frame invalid state dev=%d ctx=%d pvs=%d view=%d layer=%d w=%d h=%d\n",
+            dev != NULL, ctx != NULL, pvs != NULL, view != NULL, layer, w, h);
+    return 0;
+  }
   return win_custom_draw(&capture_shader, layer, w, h, &gain, 1, NULL, 0, mipmaps ? 2 : 0,
                          static_cast<ID3D11ShaderResourceView *>(view));
 }
