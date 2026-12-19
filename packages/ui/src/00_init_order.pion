@@ -2651,6 +2651,10 @@ let view_slide_clock : signals::Ref[Bool] = signals::ref_new(false)
 // frame as it lets go (view_slide_hand_settle); put back as each paint of the tree begins
 let view_slide_hand_owed : signals::Ref[Bool] = signals::ref_new(false)
 
+// a window's (window_kept.pion, beside view_slide_hand_owed): scroll columns whose glide had a block deferred to
+// glide end (view_slide_wake_clock); if any column's glide ends early (caught/stopped), paint_why wakes to settle it
+let view_slide_glide_cols : Array[Int] = []
+
 // invar-process-global: diagnostic counter: blocks drawn at their last phase while they slid or waited their turn
 let view_slide_deferrals : signals::Ref[Int] = signals::ref_new(0)
 

@@ -3839,9 +3839,10 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
   view_slide_spent.v = 0
   view_slide_clock.v = tree.clock_read()
   view_slide_moving.v = view_slide_clock.v || self.down || view_dragging()
-  // (a paint drawn again to count what it would draw (dry_run_glyphs) leaves what the frame's own owed)
-  if !dry_run_glyphs.v {
+  // (a paint drawn again to count what it would draw (dry_run_glyphs) or check looks (looks_ref_pass) leaves what the frame's own owed)
+  if !dry_run_glyphs.v && !looks_ref_pass.v {
     view_slide_hand_owed.v = false
+    view_slide_glide_cols.clear()
   }
   if paint_phase.v == 1 && !shooting.v && !rec_whole.v && dr.mode == 0 && paint_ahead_able() {
     // Runs on structural/scroll/scale/glyph-move/layout-ahead changes; purely clock-driven motion (`moved_place`,
@@ -10222,20 +10223,62 @@ fn view_slide_defer(b : ViewBlock, origin_x : Double, origin_y : Double, waits~ 
 /// moves (a sheet sliding by a closed-form way) not laid out. While the clock is followed that frame comes of itself;
 /// while only the hand moves on (a drag, an old view's pointer down) it comes with the hand's next event, and as the hand
 /// lets go one is asked for (view_slide_hand_settle); a block waiting its turn at rest (`waits`) asks for it.
+fn view_slide_wake_clock(now : Double) -> Unit {
+  if list_riding.v is Some(_) && (g().down || view_dragging()) {
+    view_slide_hand_owed.v = true
+    return
+  }
+  let wake = match (list_riding.v, view_app.v) {
+    (Some(l), Some(tree)) =>
+    match tree.glide_end_of(l.by) {
+      Some(end) if end > now => {
+        if !dry_run_glyphs.v && !looks_ref_pass.v && !view_slide_glide_cols.contains(l.by) {
+          view_slide_glide_cols.push(l.by)
+        }
+        end
+      }
+      _ => now
+    }
+    _ => now
+  }
+  if paint_base.wake < 0.0 || wake < paint_base.wake {
+    paint_base.wake = wake
+  }
+}
+
+///|
+/// Whether any scroll column whose deferred subpixel blocks were held until glide end has since stopped gliding.
+fn view_slide_glide_ended(t : Double) -> Bool {
+  if view_slide_glide_cols.is_empty() {
+    return false
+  }
+  guard view_app.v is Some(tree) else { return true }
+  for col in view_slide_glide_cols {
+    match tree.glide_end_of(col) {
+      Some(end) if end > t => ()
+      _ => return true
+    }
+  }
+  false
+}
+
+///|
 fn view_slide_owe(b : ViewBlock, origin_x : Double, origin_y : Double, waits~ : Bool) -> Unit {
   view_slide_deferred.v = true
   view_slide_d.v = origin_x - b.ux
   view_slide_dy.v = origin_y - b.uy
   ride_spoil()
-  list_drawn_anew()
+  list_slide_deferred()
   let c = g()
-  if paint_base.wake < 0.0 || c.clock < paint_base.wake {
-    paint_base.wake = c.clock
-  }
   if waits {
+    if paint_base.wake < 0.0 || c.clock < paint_base.wake {
+      paint_base.wake = c.clock
+    }
     c.request_frame(loc="view_host.pion@view_slide_owe")
   } else if !view_slide_clock.v {
     view_slide_hand_owed.v = true
+  } else {
+    view_slide_wake_clock(c.clock)
   }
 }
 
@@ -10253,6 +10296,7 @@ fn view_dragging() -> Bool {
 fn view_slide_hand_settle() -> Unit {
   if view_slide_hand_owed.v && !g().down && !view_dragging() {
     view_slide_hand_owed.v = false
+    paint_watch_of().touch()
     h_frame_owed()
   }
 }
