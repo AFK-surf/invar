@@ -322,6 +322,9 @@ int main(int argc, const char **argv) {
   init_fn guest_cap_end_count = (init_fn)GetProcAddress(lib, "guest_embed_capture_end_count");
   init_fn guest_cap_last_end_id = (init_fn)GetProcAddress(lib, "guest_embed_capture_last_end_id");
   read_px_fn guest_cap_read_px = (read_px_fn)GetProcAddress(lib, "guest_embed_capture_read_px");
+  typedef int (*cap_warp_set_fn)(int dst_wid, int cap_wid, int mode);
+  cap_warp_set_fn guest_cap_warp_set = (cap_warp_set_fn)GetProcAddress(lib, "guest_embed_cap_warp_set");
+  read_px_fn guest_effect_read_px = (read_px_fn)GetProcAddress(lib, "guest_embed_effect_read_px");
   if (!guest_tick || !guest_set_host_pump || !set_presented || !request_presented || !cancel_presented || !present_now ||
       !present_now_ex || !clear_visual || !set_bounds || !set_root_cloaked || !guest_attach_tex_mode ||
       !guest_effect_caps || !guest_effect_active || !guest_effect_read_center || !guest_warp_set_mode || !guest_warp_ok ||
@@ -329,7 +332,7 @@ int main(int argc, const char **argv) {
       !guest_gpu3d_read_px ||
       !guest_set_capture_owner || !host_cap_prewarm || !guest_cap_reset || !guest_cap_start || !guest_cap_stop ||
       !guest_cap_ok_frames || !guest_cap_last_w || !guest_cap_last_h || !guest_cap_end_count || !guest_cap_last_end_id ||
-      !guest_cap_read_px) {
+      !guest_cap_read_px || !guest_cap_warp_set || !guest_effect_read_px) {
     fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump/effect_*/gpu3d_*/capture_* or mb_embed_* exports\n");
     return 1;
   }
@@ -2661,6 +2664,299 @@ int main(int argc, const char **argv) {
         }
       }
     }
+  }
+
+  // Gate 19: Capture stream -> TextureWarp -> displayed on a second top-level surface (clear_bg=true).
+  if (!gate12_dcs) {
+    printf("Gate 19 capture->warp->surface skipped (WGC unavailable)\n");
+  } else {
+    MONITORINFO mi;
+    ZeroMemory(&mi, sizeof mi);
+    mi.cbSize = (DWORD)sizeof mi;
+    HMONITOR mon0 = MonitorFromWindow(winA, MONITOR_DEFAULTTONEAREST);
+    if (!mon0 || !GetMonitorInfoW(mon0, &mi)) {
+      fprintf(stderr, "FAIL: Gate 19 GetMonitorInfoW failed\n");
+      return 1;
+    }
+    int mon_w = (int)(mi.rcMonitor.right - mi.rcMonitor.left);
+    int mon_h = (int)(mi.rcMonitor.bottom - mi.rcMonitor.top);
+    int mx = mi.rcMonitor.left + 64, my = mi.rcMonitor.top + 64, mw = 280, mh = 180;
+    int ox = mx, oy = my, ow = 140, oh = 180;
+    int dx = mx + 420, dy = my, dw = 280, dh = 220;
+    g_cap_marker_color = RGB(0, 255, 0);
+    HWND winM19 = CreateWindowExW(WS_EX_TOPMOST, L"InvarCapMarkerWin", L"CapWarpMarker", WS_POPUP | WS_VISIBLE,
+                                  mx, my, mw, mh, NULL, NULL, wc.hInstance, NULL);
+    HWND winCap19 = CreateWindowExW(WS_EX_TOPMOST | WS_EX_LAYERED, wc.lpszClassName, L"CapWarpOwner", WS_POPUP | WS_VISIBLE,
+                                    ox, oy, ow, oh, NULL, NULL, wc.hInstance, NULL);
+    HWND winDisp19 = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, L"CapWarpDisp", WS_POPUP | WS_VISIBLE,
+                                     dx, dy, dw, dh, NULL, NULL, wc.hInstance, NULL);
+    if (winCap19) SetLayeredWindowAttributes(winCap19, 0, 255, LWA_ALPHA);
+    if (!winM19 || !winCap19 || !winDisp19) {
+      fprintf(stderr, "FAIL: Gate 19 window creation failed\n");
+      return 1;
+    }
+    if (dwm_set_attr) {
+      BOOL disable_trans = TRUE;
+      dwm_set_attr(winM19, HOST_DWMWA_TRANSITIONS_FORCEDISABLED, &disable_trans, sizeof disable_trans);
+      dwm_set_attr(winCap19, HOST_DWMWA_TRANSITIONS_FORCEDISABLED, &disable_trans, sizeof disable_trans);
+      dwm_set_attr(winDisp19, HOST_DWMWA_TRANSITIONS_FORCEDISABLED, &disable_trans, sizeof disable_trans);
+    }
+    SetWindowPos(winM19, HWND_TOPMOST, mx, my, mw, mh, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    SetWindowPos(winCap19, HWND_TOPMOST, ox, oy, ow, oh, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    SetWindowPos(winDisp19, HWND_TOPMOST, dx, dy, dw, dh, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    InvalidateRect(winM19, NULL, TRUE);
+    UpdateWindow(winM19);
+    int widCap19 = guest_attach((void *)winCap19, "CapChild19", 0);
+    int widDisp19 = guest_attach((void *)winDisp19, "CapWarpDst", 1);
+    if (widCap19 <= 0 || widDisp19 <= 0 ||
+        pump_until_frame(guest_frames, widCap19, 0, 2000) <= 0 ||
+        pump_until_frame(guest_frames, widDisp19, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 19 attach/initial frame failed (cap=%d disp=%d)\n", widCap19, widDisp19);
+      return 1;
+    }
+    if (guest_set_capture_owner(widCap19, (void *)winCap19) != 1) {
+      fprintf(stderr, "FAIL: Gate 19 set_capture_owner failed\n");
+      return 1;
+    }
+    int mx_px = (mx - mi.rcMonitor.left) + ow + (mw - ow) / 2;
+    int my_px = (my - mi.rcMonitor.top) + mh / 2;
+    int wx = mx_px * 256 / mon_w;
+    int wy = my_px * 192 / mon_h;
+    int wx_shift = wx + 64;
+    int s_id_x = (dx - mi.rcMonitor.left) + wx;
+    int s_shift_x = (dx - mi.rcMonitor.left) + wx_shift;
+    int s_y = (dy - mi.rcMonitor.top) + wy;
+
+    guest_cap_reset();
+    int h19 = guest_cap_start(widCap19);
+    if (h19 <= 0) {
+      fprintf(stderr, "FAIL: Gate 19 guest_cap_start returned %d\n", h19);
+      return 1;
+    }
+    DWORD dl = GetTickCount() + 3000;
+    while ((LONG)(dl - GetTickCount()) > 0 && !g_quit_seen) {
+      guest_tick();
+      pump_ms(20);
+      if (guest_cap_ok_frames() > 0 || guest_cap_end_count() > 0) break;
+    }
+    if (guest_cap_ok_frames() == 0 && guest_cap_end_count() == 0) {
+      InvalidateRect(winM19, NULL, TRUE);
+      UpdateWindow(winM19);
+      dl = GetTickCount() + 2000;
+      while ((LONG)(dl - GetTickCount()) > 0 && !g_quit_seen) {
+        guest_tick();
+        pump_ms(20);
+        if (guest_cap_ok_frames() > 0 || guest_cap_end_count() > 0) break;
+      }
+    }
+    if (guest_cap_ok_frames() <= 0) {
+      fprintf(stderr, "FAIL: Gate 19 first capture frame timeout (ends=%d)\n", guest_cap_end_count());
+      return 1;
+    }
+
+    // Identity warp: marker position is green and display surface frames advance.
+    int f_before = guest_frames(widDisp19);
+    int id_r = -1, id_g = -1, id_b = -1, id_ok = 0;
+    dl = GetTickCount() + 3000;
+    while ((LONG)(dl - GetTickCount()) > 0 && !g_quit_seen) {
+      if (guest_cap_warp_set(widDisp19, widCap19, 0) == 1) {
+        pump_until_frame(guest_frames, widDisp19, guest_frames(widDisp19), 500);
+        id_r = guest_warp_read_px(widDisp19, wx, wy, 0);
+        id_g = guest_warp_read_px(widDisp19, wx, wy, 1);
+        id_b = guest_warp_read_px(widDisp19, wx, wy, 2);
+        if (id_g > 200 && id_r >= 0 && id_r < 60 && id_b >= 0 && id_b < 60) { id_ok = 1; break; }
+      }
+      guest_tick();
+      pump_ms(20);
+    }
+    int f_id = guest_frames(widDisp19);
+    if (!id_ok || f_id <= f_before) {
+      fprintf(stderr, "FAIL: Gate 19 identity warp failed (rgb=(%d,%d,%d) frames %d->%d)\n",
+              id_r, id_g, id_b, f_before, f_id);
+      return 1;
+    }
+
+    // On-screen check before the shift, both points read in one pass: S_id is green (surface B's identity frame is on
+    // screen: B's texel (wx,wy) samples the marker), and S_shift is readable and not green.
+    if (dwm_flush) dwm_flush();
+    int si_r = -1, si_g = -1, si_b = -1;
+    int sb_r = -1, sb_g = -1, sb_b = -1, sb_ok = 0;
+    dl = GetTickCount() + 3000;
+    while ((LONG)(dl - GetTickCount()) > 0 && !g_quit_seen) {
+      si_r = guest_cap_read_px(widCap19, s_id_x, s_y, 0);
+      si_g = guest_cap_read_px(widCap19, s_id_x, s_y, 1);
+      si_b = guest_cap_read_px(widCap19, s_id_x, s_y, 2);
+      sb_r = guest_cap_read_px(widCap19, s_shift_x, s_y, 0);
+      sb_g = guest_cap_read_px(widCap19, s_shift_x, s_y, 1);
+      sb_b = guest_cap_read_px(widCap19, s_shift_x, s_y, 2);
+      if (si_g > 200 && si_r >= 0 && si_r < 60 && si_b >= 0 && si_b < 60 &&
+          sb_r >= 0 && sb_g >= 0 && sb_b >= 0 && !(sb_g > 200 && sb_r < 60 && sb_b < 60)) {
+        sb_ok = 1;
+        break;
+      }
+      guest_tick();
+      pump_ms(20);
+    }
+    if (!sb_ok) {
+      fprintf(stderr, "FAIL: Gate 19 screen-before check failed: id at (%d,%d) rgb=(%d,%d,%d), shift at (%d,%d) rgb=(%d,%d,%d) caps=%d framesB=%d\n",
+              s_id_x, s_y, si_r, si_g, si_b, s_shift_x, s_y, sb_r, sb_g, sb_b, guest_cap_ok_frames(), guest_frames(widDisp19));
+      return 1;
+    }
+
+    // Shifted warp (du=-0.25 -> 1/4 right = +64px): shifted pos is green, original pos differs clearly.
+    if (guest_cap_warp_set(widDisp19, widCap19, 1) != 1) {
+      fprintf(stderr, "FAIL: Gate 19 shifted cap_warp_set returned failure\n");
+      return 1;
+    }
+    int f_sh = pump_until_frame(guest_frames, widDisp19, f_id, 2000);
+    int sh_r = guest_warp_read_px(widDisp19, wx_shift, wy, 0);
+    int sh_g = guest_warp_read_px(widDisp19, wx_shift, wy, 1);
+    int sh_b = guest_warp_read_px(widDisp19, wx_shift, wy, 2);
+    int vac_r = guest_warp_read_px(widDisp19, wx, wy, 0);
+    int vac_g = guest_warp_read_px(widDisp19, wx, wy, 1);
+    int vac_b = guest_warp_read_px(widDisp19, wx, wy, 2);
+    int vac_dr = sh_r - vac_r; if (vac_dr < 0) vac_dr = -vac_dr;
+    int vac_dg = sh_g - vac_g; if (vac_dg < 0) vac_dg = -vac_dg;
+    int vac_db = sh_b - vac_b; if (vac_db < 0) vac_db = -vac_db;
+    int vac_diff = vac_dr + vac_dg + vac_db;
+    if (f_sh <= f_id ||
+        !(sh_g > 200 && sh_r >= 0 && sh_r < 60 && sh_b >= 0 && sh_b < 60) ||
+        vac_r < 0 || vac_g < 0 || vac_b < 0 || vac_diff <= 120) {
+      fprintf(stderr, "FAIL: Gate 19 shifted warp failed (frames %d->%d shift=(%d,%d,%d) orig=(%d,%d,%d) diff=%d)\n",
+              f_id, f_sh, sh_r, sh_g, sh_b, vac_r, vac_g, vac_b, vac_diff);
+      return 1;
+    }
+
+    // On-screen check after shift: without calling guest_cap_warp_set again, S_shift on screen must turn green.
+    if (dwm_flush) dwm_flush();
+    int ss_r = -1, ss_g = -1, ss_b = -1, ss_ok = 0;
+    dl = GetTickCount() + 3000;
+    while ((LONG)(dl - GetTickCount()) > 0 && !g_quit_seen) {
+      ss_r = guest_cap_read_px(widCap19, s_shift_x, s_y, 0);
+      ss_g = guest_cap_read_px(widCap19, s_shift_x, s_y, 1);
+      ss_b = guest_cap_read_px(widCap19, s_shift_x, s_y, 2);
+      if (ss_g > 200 && ss_r >= 0 && ss_r < 60 && ss_b >= 0 && ss_b < 60) {
+        ss_ok = 1;
+        break;
+      }
+      guest_tick();
+      pump_ms(20);
+    }
+    if (!ss_ok) {
+      fprintf(stderr, "FAIL: Gate 19 screen-shift check failed at (%d,%d) rgb=(%d,%d,%d) caps=%d framesB=%d\n",
+              s_shift_x, s_y, ss_r, ss_g, ss_b, guest_cap_ok_frames(), guest_frames(widDisp19));
+      return 1;
+    }
+
+    // Live color update: switch marker green -> blue, verify warp output follows.
+    int caps_before_blue = guest_cap_ok_frames();
+    g_cap_marker_color = RGB(0, 0, 255);
+    InvalidateRect(winM19, NULL, TRUE);
+    UpdateWindow(winM19);
+    if (dwm_flush) dwm_flush();
+    int bl_r = -1, bl_g = -1, bl_b = -1, bl_ok = 0;
+    dl = GetTickCount() + 3000;
+    while ((LONG)(dl - GetTickCount()) > 0 && !g_quit_seen) {
+      guest_tick();
+      pump_ms(20);
+      if (guest_cap_ok_frames() > caps_before_blue && guest_cap_warp_set(widDisp19, widCap19, 0) == 1) {
+        pump_until_frame(guest_frames, widDisp19, guest_frames(widDisp19), 500);
+        bl_r = guest_warp_read_px(widDisp19, wx, wy, 0);
+        bl_g = guest_warp_read_px(widDisp19, wx, wy, 1);
+        bl_b = guest_warp_read_px(widDisp19, wx, wy, 2);
+        if (bl_b > 200 && bl_r >= 0 && bl_r < 60 && bl_g >= 0 && bl_g < 60) { bl_ok = 1; break; }
+      }
+    }
+    int f_bl = guest_frames(widDisp19);
+    if (!bl_ok || f_bl <= f_sh) {
+      fprintf(stderr, "FAIL: Gate 19 live color change failed (rgb=(%d,%d,%d) frames %d->%d)\n",
+              bl_r, bl_g, bl_b, f_sh, f_bl);
+      return 1;
+    }
+
+    // On-screen check after blue update: S_id on screen must turn blue.
+    if (dwm_flush) dwm_flush();
+    int sbl_r = -1, sbl_g = -1, sbl_b = -1, sbl_ok = 0;
+    dl = GetTickCount() + 3000;
+    while ((LONG)(dl - GetTickCount()) > 0 && !g_quit_seen) {
+      sbl_r = guest_cap_read_px(widCap19, s_id_x, s_y, 0);
+      sbl_g = guest_cap_read_px(widCap19, s_id_x, s_y, 1);
+      sbl_b = guest_cap_read_px(widCap19, s_id_x, s_y, 2);
+      if (sbl_b > 200 && sbl_r >= 0 && sbl_r < 60 && sbl_g >= 0 && sbl_g < 60) {
+        sbl_ok = 1;
+        break;
+      }
+      guest_tick();
+      pump_ms(20);
+    }
+    int caps_end19 = guest_cap_ok_frames();
+    int frames_end19 = guest_frames(widDisp19);
+    guest_cap_stop(h19);
+    guest_detach(widDisp19);
+    guest_detach(widCap19);
+    DestroyWindow(winDisp19);
+    DestroyWindow(winCap19);
+    DestroyWindow(winM19);
+    pump_ms(40);
+    if (!sbl_ok) {
+      fprintf(stderr, "FAIL: Gate 19 screen-blue check failed at (%d,%d) rgb=(%d,%d,%d) caps=%d framesB=%d\n",
+              s_id_x, s_y, sbl_r, sbl_g, sbl_b, caps_end19, frames_end19);
+      return 1;
+    }
+    printf("Gate 19 capture->warp->surface ok (clear_bg=1 id=(%d,%d,%d) shift=(%d,%d,%d) orig=(%d,%d,%d) blue=(%d,%d,%d) screen_id=(%d,%d,%d) screen_before=(%d,%d,%d) screen_shift=(%d,%d,%d) screen_blue=(%d,%d,%d) frames=%d->%d)\n",
+           id_r, id_g, id_b, sh_r, sh_g, sh_b, vac_r, vac_g, vac_b, bl_r, bl_g, bl_b,
+           si_r, si_g, si_b, sb_r, sb_g, sb_b, ss_r, ss_g, ss_b, sbl_r, sbl_g, sbl_b, f_before, frames_end19);
+  }
+
+  // Gate 20: Cross-surface FrameSnapshot -> TextureSource::of_snapshot -> TextureWarp on surface B.
+  {
+    int widSA = guest_attach((void *)winA, "SnapSrcA", 0);
+    int widSB = guest_attach((void *)winB, "SnapDstB", 0);
+    if (widSA <= 0 || widSB <= 0 ||
+        pump_until_frame(guest_frames, widSA, 0, 2000) <= 0 ||
+        pump_until_frame(guest_frames, widSB, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 20 attach/initial frame failed (A=%d B=%d)\n", widSA, widSB);
+      return 1;
+    }
+    pump_until_frame(guest_frames, widSB, guest_frames(widSB), 2000);
+    int st20 = guest_cross_status(widSB);
+    int lr = guest_warp_read_px(widSB, 32, 32, 0), lg = guest_warp_read_px(widSB, 32, 32, 1), lb = guest_warp_read_px(widSB, 32, 32, 2);
+    int rr = guest_warp_read_px(widSB, 96, 32, 0), rg = guest_warp_read_px(widSB, 96, 32, 1), rb = guest_warp_read_px(widSB, 96, 32, 2);
+    guest_detach(widSB);
+    guest_detach(widSA);
+    pump_ms(40);
+    if (st20 != 0xf || !(lr > 200 && lg >= 0 && lg < 60 && lb >= 0 && lb < 60) ||
+        !(rg > 180 && rr >= 0 && rr < 60 && rb >= 0 && rb < 60)) {
+      fprintf(stderr, "FAIL: Gate 20 snapshot cross-surface warp failed (status=0x%x L=(%d,%d,%d) R=(%d,%d,%d))\n",
+              st20, lr, lg, lb, rr, rg, rb);
+      return 1;
+    }
+    printf("Gate 20 snapshot cross-surface TextureWarp ok (status=0x%x L=(%d,%d,%d) R=(%d,%d,%d))\n",
+           st20, lr, lg, lb, rr, rg, rb);
+  }
+
+  // Gate 21: Effect::warp on an embedded surface (left-red/right-green shifted right by 1/4).
+  {
+    int widEW = guest_attach((void *)winA, "EffectWarp", 0);
+    if (widEW <= 0 || pump_until_frame(guest_frames, widEW, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 21 attach/initial frame failed (widEW=%d)\n", widEW);
+      return 1;
+    }
+    pump_until_frame(guest_frames, widEW, guest_frames(widEW), 2000);
+    int act21 = guest_effect_active(widEW);
+    // Coordinates are permille [0, 1000) of the effect layer's physical size.
+    int sr = guest_effect_read_px(widEW, 625, 500, 0), sg = guest_effect_read_px(widEW, 625, 500, 1), sb = guest_effect_read_px(widEW, 625, 500, 2);
+    int rr = guest_effect_read_px(widEW, 875, 500, 0), rg = guest_effect_read_px(widEW, 875, 500, 1), rb = guest_effect_read_px(widEW, 875, 500, 2);
+    guest_detach(widEW);
+    pump_ms(40);
+    if (act21 != 1 || !(sr > 200 && sg >= 0 && sg < 60 && sb >= 0 && sb < 60) ||
+        !(rg > 180 && rr >= 0 && rr < 60 && rb >= 0 && rb < 60)) {
+      fprintf(stderr, "FAIL: Gate 21 Effect::warp failed (active=%d shifted625=(%d,%d,%d) right875=(%d,%d,%d))\n",
+              act21, sr, sg, sb, rr, rg, rb);
+      return 1;
+    }
+    printf("Gate 21 Effect::warp ok (active=%d shifted625=(%d,%d,%d) right875=(%d,%d,%d))\n",
+           act21, sr, sg, sb, rr, rg, rb);
   }
   DestroyWindow(winA);
   DestroyWindow(winB);
