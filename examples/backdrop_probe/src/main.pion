@@ -648,6 +648,7 @@ pub fn main(world : World) -> Int {
           } else {
             (sec_x + sec_w * 0.5, sec_y + sec_h * 0.5)
           }
+          if stage.v == 110 { sleep_ms(world, 3500) }
           let read_res = read_point_pixel(tw, sx, sy)
           let read_now = hostapi::now()
           let read_elapsed = (read_now - step_start_ms.v).to_int()
