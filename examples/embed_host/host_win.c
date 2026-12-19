@@ -17,9 +17,12 @@
 
 typedef int (*init_fn)(void);
 typedef int (*attach_fn)(void *parent_hwnd, const char *label, int clear_bg);
+typedef int (*attach_tex_mode_fn)(const char *label);
 typedef void (*detach_fn)(int wid);
 typedef void *(*view_fn)(int wid);
 typedef int (*frames_fn)(int wid);
+typedef int (*set_mode_fn)(int wid, int mode);
+typedef int (*read_px_fn)(int wid, int x, int y, int ch);
 typedef int (*has_str_fn)(int wid, const char *expected);
 typedef void (*focus_fn)(int wid, int on);
 typedef void (*poke_fn)(int wid);
@@ -49,6 +52,44 @@ static int host_cloaked(HWND h) {
   DWORD v = 0;
   if (!dwm_get_attr || FAILED(dwm_get_attr(h, HOST_DWMWA_CLOAKED, &v, sizeof v))) return -1;
   return v != 0 ? 1 : 0;
+}
+
+static int read_child_pixel_rgb(HWND child, int dip_x, int dip_y, int *out_r, int *out_g, int *out_b) {
+  UINT dpi = GetDpiForWindow(child);
+  if (dpi == 0) dpi = 96;
+  POINT pt = {MulDiv(dip_x, (int)dpi, 96), MulDiv(dip_y, (int)dpi, 96)};
+  ClientToScreen(child, &pt);
+  HDC screenDC = GetDC(NULL);
+  if (!screenDC) return 0;
+  HDC memDC = CreateCompatibleDC(screenDC);
+  BITMAPINFO bmi;
+  ZeroMemory(&bmi, sizeof bmi);
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = 1;
+  bmi.bmiHeader.biHeight = -1;
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+  unsigned char *bits = NULL;
+  HBITMAP dib = CreateDIBSection(memDC, &bmi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+  if (!dib || !bits) {
+    if (dib) DeleteObject(dib);
+    DeleteDC(memDC);
+    ReleaseDC(NULL, screenDC);
+    return 0;
+  }
+  HGDIOBJ oldBmp = SelectObject(memDC, dib);
+  BOOL ok = BitBlt(memDC, 0, 0, 1, 1, screenDC, pt.x, pt.y, SRCCOPY);
+  SelectObject(memDC, oldBmp);
+  if (ok) {
+    *out_r = (int)bits[2];
+    *out_g = (int)bits[1];
+    *out_b = (int)bits[0];
+  }
+  DeleteObject(dib);
+  DeleteDC(memDC);
+  ReleaseDC(NULL, screenDC);
+  return ok ? 1 : 0;
 }
 
 // What the receipts told: each (wid, ticket) in order, how many came inside a call of the host's into the library
@@ -202,10 +243,20 @@ int main(int argc, const char **argv) {
   clear_visual_fn clear_visual = (clear_visual_fn)GetProcAddress(lib, "mb_embed_clear_visual");
   set_bounds_fn set_bounds = (set_bounds_fn)GetProcAddress(lib, "mb_embed_set_bounds");
   set_root_cloaked_fn set_root_cloaked = (set_root_cloaked_fn)GetProcAddress(lib, "mb_embed_set_root_cloaked");
+  attach_tex_mode_fn guest_attach_tex_mode = (attach_tex_mode_fn)GetProcAddress(lib, "guest_embed_attach_texture_mode");
+  init_fn guest_effect_caps = (init_fn)GetProcAddress(lib, "guest_embed_effect_caps");
+  frames_fn guest_effect_active = (frames_fn)GetProcAddress(lib, "guest_embed_effect_active");
+  set_mode_fn guest_effect_read_center = (set_mode_fn)GetProcAddress(lib, "guest_embed_effect_read_center_px");
+  set_mode_fn guest_warp_set_mode = (set_mode_fn)GetProcAddress(lib, "guest_embed_warp_set_mode");
+  frames_fn guest_warp_ok = (frames_fn)GetProcAddress(lib, "guest_embed_warp_ok");
+  frames_fn guest_warp_src_drawn = (frames_fn)GetProcAddress(lib, "guest_embed_warp_src_drawn");
+  read_px_fn guest_warp_read_px = (read_px_fn)GetProcAddress(lib, "guest_embed_warp_read_px");
+  frames_fn guest_cross_status = (frames_fn)GetProcAddress(lib, "guest_embed_cross_status");
   if (!guest_tick || !guest_set_host_pump || !set_presented || !request_presented || !cancel_presented || !present_now ||
-      !present_now_ex || !clear_visual || !set_bounds || !set_root_cloaked) {
-    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump or mb_embed_*_presented/present_now(_ex)/clear_visual/"
-                    "set_bounds/set_root_cloaked exports\n");
+      !present_now_ex || !clear_visual || !set_bounds || !set_root_cloaked || !guest_attach_tex_mode ||
+      !guest_effect_caps || !guest_effect_active || !guest_effect_read_center || !guest_warp_set_mode || !guest_warp_ok ||
+      !guest_warp_src_drawn || !guest_warp_read_px || !guest_cross_status) {
+    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump/effect_* or mb_embed_* exports\n");
     return 1;
   }
   {
@@ -1330,6 +1381,247 @@ int main(int argc, const char **argv) {
     printf("Gate 11c set_bounds + present_now_ex(SYNC_PARENT) + set_root_cloaked ok (hidden 120x90 [%d->%d], parent "
            "%ldx%ld [%d->%d], cloak seen %d/%d/%d)\n",
            fR0, fR1, prc.right, prc.bottom, fR1, fR2, c_seen, c_seen_off, c_after);
+  }
+
+  // Gate 12: embedded-mode capability queries (layer/mesh/shader/texture_warp/effect_layer == true;
+  // overlay_warp/backdrop_warp/display_capture_stream == false).
+  {
+    int caps = guest_effect_caps();
+    int b_layer = (caps & 1) ? 1 : 0;
+    int b_mesh = (caps & 2) ? 1 : 0;
+    int b_shader = (caps & 4) ? 1 : 0;
+    int b_tw = (caps & 8) ? 1 : 0;
+    int b_el = (caps & 16) ? 1 : 0;
+    int b_ow = (caps & 32) ? 1 : 0;
+    int b_bw = (caps & 64) ? 1 : 0;
+    int b_dcs = (caps & 128) ? 1 : 0;
+    if (caps != 0x1F) {
+      fprintf(stderr,
+              "FAIL: Gate 12 embed effect caps mask=0x%02x (want 0x1f: layer=%d mesh=%d shader=%d texture_warp=%d "
+              "effect_layer=%d overlay_warp=%d backdrop_warp=%d display_capture_stream=%d)\n",
+              caps, b_layer, b_mesh, b_shader, b_tw, b_el, b_ow, b_bw, b_dcs);
+      return 1;
+    }
+    printf("Gate 12 embed effect caps ok (mask=0x%02x: layer=%d mesh=%d shader=%d texture_warp=%d effect_layer=%d "
+           "overlay_warp=%d backdrop_warp=%d display_capture_stream=%d)\n",
+           caps, b_layer, b_mesh, b_shader, b_tw, b_el, b_ow, b_bw, b_dcs);
+  }
+
+  // Gate 13: effect_layer R<->B swap shader on child HWND (desktop readback + is_active) and texture surface
+  // (is_active + frame rendered; host_win has no D3D11 shared-texture readback).
+  {
+    HWND winE = CreateWindowExW(0, wc.lpszClassName, L"Host Effect", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                180, 120, 280, 220, NULL, NULL, wc.hInstance, NULL);
+    SetWindowPos(winE, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    int widE = winE ? guest_attach((void *)winE, "EffectSwap", 0) : -1;
+    HWND childE = widE > 0 ? (HWND)guest_view(widE) : NULL;
+    if (widE <= 0 || !childE || pump_until_frame(guest_frames, widE, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 13 child attach/initial frame failed (widE=%d frames=%d)\n",
+              widE, widE > 0 ? guest_frames(widE) : -1);
+      return 1;
+    }
+    int active_child = guest_effect_active(widE);
+    int r = -1, g = -1, b = -1;
+    DWORD deadline = GetTickCount() + 2000;
+    while ((LONG)(deadline - GetTickCount()) > 0 && !g_quit_seen) {
+      present_now(widE);
+      active_child = guest_effect_active(widE);
+      if (active_child == 1 && read_child_pixel_rgb(childE, 80, 48, &r, &g, &b) && r < 70 && g < 80 && b > 190) break;
+      pump_ms(30);
+    }
+    active_child = guest_effect_active(widE);
+    if (active_child != 1 || r < 0 || r >= 70 || g >= 80 || b <= 190) {
+      fprintf(stderr,
+              "FAIL: Gate 13 effect_layer child HWND failed (active=%d center_rgb=(%d,%d,%d) want (~30,~40,~230) frames=%d)\n",
+              active_child, r, g, b, guest_frames(widE));
+      return 1;
+    }
+    guest_detach(widE);
+    DestroyWindow(winE);
+    pump_ms(40);
+
+    // Texture surface: verify effect_layer activates, renders frames, and outputs swapped R<->B pixels.
+    int texE = guest_attach_tex_mode("EffectSwap");
+    int fTexE = texE > 0 ? pump_until_frame(guest_frames, texE, 0, 2000) : 0;
+    int active_tex = texE > 0 ? guest_effect_active(texE) : -1;
+    int tr = -1, tg = -1, tb = -1, ta = -1;
+    if (texE > 0 && fTexE > 0) {
+      DWORD tdl = GetTickCount() + 2000;
+      while ((LONG)(tdl - GetTickCount()) > 0 && !g_quit_seen) {
+        active_tex = guest_effect_active(texE);
+        tr = guest_effect_read_center(texE, 0);
+        tg = guest_effect_read_center(texE, 1);
+        tb = guest_effect_read_center(texE, 2);
+        ta = guest_effect_read_center(texE, 3);
+        if (active_tex == 1 && tr >= 0 && tr < 70 && tg < 80 && tb > 190 && ta >= 240) break;
+        pump_ms(30);
+      }
+    }
+    if (texE <= 0 || guest_view(texE) != NULL || fTexE <= 0 || active_tex != 1 ||
+        tr < 0 || tr >= 70 || tg >= 80 || tb <= 190 || ta < 240) {
+      fprintf(stderr,
+              "FAIL: Gate 13 effect_layer texture surface failed (texE=%d frames=%d active=%d center_rgba=(%d,%d,%d,%d) "
+              "want (~30,~40,~230,255))\n",
+              texE, fTexE, active_tex, tr, tg, tb, ta);
+      return 1;
+    }
+    guest_detach(texE);
+    printf("Gate 13 effect_layer ok (child active=%d center_rgb=(%d,%d,%d); texture active=%d center_rgba=(%d,%d,%d,%d) frames=%d)\n",
+           active_child, r, g, b, active_tex, tr, tg, tb, ta, fTexE);
+  }
+
+  // Gate 14: TextureWarp (ShaderTarget left-red/right-green -> identity + 1/4-right shift with WarpEdge::Transparent)
+  // on child HWND (desktop readback) and texture surface (GPU target read_rgba + set/frame verification).
+  {
+    HWND winW = CreateWindowExW(0, wc.lpszClassName, L"Host Warp", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                200, 120, 280, 220, NULL, NULL, wc.hInstance, NULL);
+    SetWindowPos(winW, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    int widW = winW ? guest_attach((void *)winW, "WarpDemo", 0) : -1;
+    HWND childW = widW > 0 ? (HWND)guest_view(widW) : NULL;
+    if (widW <= 0 || !childW || pump_until_frame(guest_frames, widW, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 14 child attach/initial frame failed (widW=%d)\n", widW);
+      return 1;
+    }
+    int wsrc0 = guest_warp_src_drawn(widW);
+    int wok0 = guest_warp_ok(widW);
+    int lr = -1, lg = -1, lb = -1, rr = -1, rg = -1, rb = -1;
+    DWORD deadline = GetTickCount() + 2000;
+    while ((LONG)(deadline - GetTickCount()) > 0 && !g_quit_seen) {
+      present_now(widW);
+      wsrc0 = guest_warp_src_drawn(widW);
+      wok0 = guest_warp_ok(widW);
+      if (wsrc0 == 1 && wok0 == 1 &&
+          read_child_pixel_rgb(childW, 48, 48, &lr, &lg, &lb) &&
+          read_child_pixel_rgb(childW, 112, 48, &rr, &rg, &rb) &&
+          lr > 180 && lg < 60 && lb < 60 && rr < 60 && rg > 170 && rb < 60) {
+        break;
+      }
+      pump_ms(30);
+    }
+    if (wsrc0 != 1 || wok0 != 1 || lr <= 180 || lg >= 60 || lb >= 60 || rr >= 60 || rg <= 170 || rb >= 60) {
+      fprintf(stderr,
+              "FAIL: Gate 14 TextureWarp identity child failed (src_drawn=%d ok=%d left=(%d,%d,%d) right=(%d,%d,%d))\n",
+              wsrc0, wok0, lr, lg, lb, rr, rg, rb);
+      return 1;
+    }
+
+    int fW0 = guest_frames(widW);
+    int set1 = guest_warp_set_mode(widW, 1);
+    int fW1 = pump_until_frame(guest_frames, widW, fW0, 2000);
+    int vr = -1, vg = -1, vb = -1, sr = -1, sg = -1, sb = -1;
+    deadline = GetTickCount() + 2000;
+    while ((LONG)(deadline - GetTickCount()) > 0 && !g_quit_seen) {
+      present_now(widW);
+      if (read_child_pixel_rgb(childW, 32, 48, &vr, &vg, &vb) &&
+          read_child_pixel_rgb(childW, 80, 48, &sr, &sg, &sb) &&
+          vr < 60 && vg < 60 && vb > 150 && sr > 180 && sg < 60 && sb < 60) {
+        break;
+      }
+      pump_ms(30);
+    }
+    if (set1 != 1 || fW1 <= fW0 || vr >= 60 || vg >= 60 || vb <= 150 || sr <= 180 || sg >= 60 || sb >= 60) {
+      fprintf(stderr,
+              "FAIL: Gate 14 TextureWarp shifted child failed (set1=%d frames %d->%d vacated=(%d,%d,%d) want blue; "
+              "shifted=(%d,%d,%d) want red)\n",
+              set1, fW0, fW1, vr, vg, vb, sr, sg, sb);
+      return 1;
+    }
+    guest_detach(widW);
+    DestroyWindow(winW);
+    pump_ms(40);
+
+    // Texture surface: verify identity + shifted warp via set() and target read_rgba().
+    int texW = guest_attach_tex_mode("WarpDemo");
+    int fTexW0 = texW > 0 ? pump_until_frame(guest_frames, texW, 0, 2000) : 0;
+    int twsrc0 = texW > 0 ? guest_warp_src_drawn(texW) : -1;
+    int twok0 = texW > 0 ? guest_warp_ok(texW) : -1;
+    int tl_r = texW > 0 ? guest_warp_read_px(texW, 32, 32, 0) : -1;
+    int tl_g = texW > 0 ? guest_warp_read_px(texW, 32, 32, 1) : -1;
+    int tl_b = texW > 0 ? guest_warp_read_px(texW, 32, 32, 2) : -1;
+    int tl_a = texW > 0 ? guest_warp_read_px(texW, 32, 32, 3) : -1;
+    int tr_r = texW > 0 ? guest_warp_read_px(texW, 96, 32, 0) : -1;
+    int tr_g = texW > 0 ? guest_warp_read_px(texW, 96, 32, 1) : -1;
+    int tr_b = texW > 0 ? guest_warp_read_px(texW, 96, 32, 2) : -1;
+    int tr_a = texW > 0 ? guest_warp_read_px(texW, 96, 32, 3) : -1;
+    if (texW <= 0 || guest_view(texW) != NULL || fTexW0 <= 0 || twsrc0 != 1 || twok0 != 1 || tl_r < 0 || tr_r < 0 ||
+        tl_r <= 180 || tl_g >= 60 || tl_b >= 60 || tl_a < 240 ||
+        tr_r >= 60 || tr_g <= 170 || tr_b >= 60 || tr_a < 240) {
+      fprintf(stderr,
+              "FAIL: Gate 14 TextureWarp identity texture surface failed (texW=%d frames=%d src_drawn=%d ok=%d "
+              "left=(%d,%d,%d,%d) right=(%d,%d,%d,%d))\n",
+              texW, fTexW0, twsrc0, twok0, tl_r, tl_g, tl_b, tl_a, tr_r, tr_g, tr_b, tr_a);
+      return 1;
+    }
+    int tset1 = guest_warp_set_mode(texW, 1);
+    int fTexW1 = pump_until_frame(guest_frames, texW, fTexW0, 2000);
+    int tv_a = guest_warp_read_px(texW, 16, 32, 3);
+    int ts_r = guest_warp_read_px(texW, 64, 32, 0);
+    int ts_g = guest_warp_read_px(texW, 64, 32, 1);
+    int ts_b = guest_warp_read_px(texW, 64, 32, 2);
+    int ts_a = guest_warp_read_px(texW, 64, 32, 3);
+    if (tset1 != 1 || fTexW1 <= fTexW0 || tv_a < 0 || ts_r < 0 || tv_a > 10 ||
+        ts_r <= 180 || ts_g >= 60 || ts_b >= 60 || ts_a < 240) {
+      fprintf(stderr,
+              "FAIL: Gate 14 TextureWarp shifted texture surface failed (set1=%d frames %d->%d "
+              "vacated_a=%d shifted=(%d,%d,%d,%d))\n",
+              tset1, fTexW0, fTexW1, tv_a, ts_r, ts_g, ts_b, ts_a);
+      return 1;
+    }
+    guest_detach(texW);
+    printf("Gate 14 TextureWarp ok (child id L=(%d,%d,%d) R=(%d,%d,%d) shift vac=(%d,%d,%d) mid=(%d,%d,%d); "
+           "texture id L=(%d,%d,%d,%d) R=(%d,%d,%d,%d) shift vac_a=%d mid=(%d,%d,%d,%d))\n",
+           lr, lg, lb, rr, rg, rb, vr, vg, vb, sr, sg, sb,
+           tl_r, tl_g, tl_b, tl_a, tr_r, tr_g, tr_b, tr_a, tv_a, ts_r, ts_g, ts_b, ts_a);
+  }
+
+  // Gate 15: Cross-surface TextureWarp (ShaderTarget created & drawn on surface A, warped & displayed on surface B).
+  {
+    HWND winCA = CreateWindowExW(0, wc.lpszClassName, L"Host Cross A", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                 80, 140, 260, 200, NULL, NULL, wc.hInstance, NULL);
+    HWND winCB = CreateWindowExW(0, wc.lpszClassName, L"Host Cross B", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                 360, 140, 280, 220, NULL, NULL, wc.hInstance, NULL);
+    SetWindowPos(winCB, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    int widCA = winCA ? guest_attach((void *)winCA, "CrossSrcA", 0) : -1;
+    if (widCA <= 0 || pump_until_frame(guest_frames, widCA, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 15 surface A attach/initial frame failed (widCA=%d)\n", widCA);
+      return 1;
+    }
+    int widCB = winCB ? guest_attach((void *)winCB, "CrossDstB", 0) : -1;
+    HWND childCB = widCB > 0 ? (HWND)guest_view(widCB) : NULL;
+    if (widCB <= 0 || !childCB || pump_until_frame(guest_frames, widCB, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 15 surface B attach/initial frame failed (widCB=%d)\n", widCB);
+      return 1;
+    }
+    int cstatus = guest_cross_status(widCB);
+    int lr = -1, lg = -1, lb = -1, rr = -1, rg = -1, rb = -1;
+    DWORD deadline = GetTickCount() + 2000;
+    while ((LONG)(deadline - GetTickCount()) > 0 && !g_quit_seen) {
+      present_now(widCB);
+      cstatus = guest_cross_status(widCB);
+      if (cstatus == 0xF &&
+          read_child_pixel_rgb(childCB, 48, 48, &lr, &lg, &lb) &&
+          read_child_pixel_rgb(childCB, 112, 48, &rr, &rg, &rb) &&
+          lr > 180 && lg < 60 && lb < 60 && rr < 60 && rg > 170 && rb < 60) {
+        break;
+      }
+      pump_ms(30);
+    }
+    cstatus = guest_cross_status(widCB);
+    if (cstatus != 0xF || lr <= 180 || lg >= 60 || lb >= 60 || rr >= 60 || rg <= 170 || rb >= 60) {
+      fprintf(stderr,
+              "FAIL: Gate 15 cross-surface TextureWarp failed (status=0x%x [src_drawn=%d src_alive=%d tw_new=%d tw_set=%d] "
+              "want 0xf; B left=(%d,%d,%d) right=(%d,%d,%d))\n",
+              cstatus, (cstatus & 1) ? 1 : 0, (cstatus & 2) ? 1 : 0, (cstatus & 4) ? 1 : 0, (cstatus & 8) ? 1 : 0,
+              lr, lg, lb, rr, rg, rb);
+      return 1;
+    }
+    guest_detach(widCB);
+    guest_detach(widCA);
+    DestroyWindow(winCB);
+    DestroyWindow(winCA);
+    pump_ms(40);
+    printf("Gate 15 cross-surface TextureWarp ok (status=0x%x B left=(%d,%d,%d) right=(%d,%d,%d))\n",
+           cstatus, lr, lg, lb, rr, rg, rb);
   }
   DestroyWindow(winA);
   DestroyWindow(winB);
