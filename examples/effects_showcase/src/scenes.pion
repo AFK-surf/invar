@@ -81,6 +81,9 @@ let post3d_glsl : String =
 "  return vec4(out_rgb, ca);\n" +
 "}"
 
+// Keep vertex/uniform layout and entry names (`hair_vs`, `hair_fs`) in sync with
+// `examples/gpu3d_hair_bench/src/main.pion` (the showcase uses thicker/brighter strand
+// constants tuned for 2k strands instead of the benchmark's 125k strands).
 let hair_msl : String =
 "#include <metal_stdlib>\n" +
 "using namespace metal;\n" +
@@ -131,6 +134,56 @@ let hair_msl : String =
 "  return float4(c, 1.0);\n" +
 "}\n"
 
+// HLSL counterpart to `hair_msl` above; shares input/uniform layout with
+// `examples/gpu3d_hair_bench/src/main.pion` (`hair_hlsl`) using showcase-tuned constants.
+let hair_hlsl : String =
+"cbuffer Uniforms : register(b0) { float4 params; };\n" +
+"struct VIn {\n" +
+"  float2 seg_side : ATTR0;\n" +
+"  float4 root_len : ATTR1;\n" +
+"  float4 dir_phase : ATTR2;\n" +
+"};\n" +
+"struct VOut {\n" +
+"  float4 pos : SV_Position;\n" +
+"  float t : TEXCOORD0;\n" +
+"  float shade : TEXCOORD1;\n" +
+"  float hue : TEXCOORD2;\n" +
+"};\n" +
+"VOut hair_vs(VIn v) {\n" +
+"  float t = v.seg_side.x;\n" +
+"  float side = v.seg_side.y;\n" +
+"  float3 root = v.root_len.xyz;\n" +
+"  float len = v.root_len.w;\n" +
+"  float3 dir = normalize(v.dir_phase.xyz);\n" +
+"  float phase = v.dir_phase.w;\n" +
+"  float time = params.x;\n" +
+"  float aspect = params.y;\n" +
+"  float bend = t * t;\n" +
+"  float sway_x = sin(time * 2.4 + phase + root.x * 3.1) * 0.16 * bend;\n" +
+"  float sway_y = cos(time * 1.9 + phase * 1.3 + root.z * 2.7) * 0.07 * bend;\n" +
+"  float3 p = root + dir * (len * t) + float3(sway_x, sway_y - 0.16 * bend, 0.0);\n" +
+"  float3 view_pos = p - float3(0.0, 0.0, 2.25);\n" +
+"  float inv_z = 1.0 / max(0.35, -view_pos.z);\n" +
+"  float2 ndc = float2(view_pos.x * 1.75 * inv_z / aspect, view_pos.y * 1.75 * inv_z);\n" +
+"  float width = (0.0085 * (1.0 - 0.65 * t)) * inv_z;\n" +
+"  float2 perp = normalize(float2(-dir.y, dir.x + 0.001));\n" +
+"  ndc += perp * (side * width / float2(aspect, 1.0));\n" +
+"  float depth = saturate((-view_pos.z - 0.5) / 4.0);\n" +
+"  VOut o;\n" +
+"  o.pos = float4(ndc, depth, 1.0);\n" +
+"  o.t = t;\n" +
+"  o.shade = clamp(0.45 + 0.55 * dot(normalize(dir + float3(0.2, 0.6, 0.8)), float3(0.3, 0.7, 0.65)), 0.18, 1.0);\n" +
+"  o.hue = frac(phase * 0.15915494);\n" +
+"  return o;\n" +
+"}\n" +
+"float4 hair_fs(VOut v) : SV_Target {\n" +
+"  float3 root_col = float3(0.18, 0.11, 0.08);\n" +
+"  float3 tip_col = lerp(float3(0.84, 0.56, 0.30), float3(0.96, 0.80, 0.50), v.hue);\n" +
+"  float spec = pow(max(0.0, 1.0 - abs(v.t - 0.55) * 2.4), 3.0) * 0.30;\n" +
+"  float3 c = lerp(root_col, tip_col, v.t) * v.shade + float3(spec, spec, spec);\n" +
+"  return float4(c, 1.0);\n" +
+"}\n"
+
 pub struct CapabilityRow {
   pub name : String
   pub value : String
@@ -152,8 +205,13 @@ pub fn query_capabilities() -> Array[CapabilityRow] {
     CapabilityRow::{ name: "gpu3d_caps.float_msaa", value: bstr(caps.float_msaa) },
     CapabilityRow::{ name: "backdrop_warp_supported", value: bstr(ui::backdrop_warp_supported()) },
     CapabilityRow::{ name: "backdrop_texture_supported", value: bstr(ui::backdrop_texture_supported()) },
+    CapabilityRow::{ name: "overlay_warp_supported", value: bstr(ui::overlay_warp_supported()) },
+    CapabilityRow::{ name: "overlay_warp_below_supported", value: bstr(ui::overlay_warp_below_supported()) },
     CapabilityRow::{ name: "window_level_supported", value: bstr(ui::window_level_supported()) },
-    CapabilityRow::{ name: "display_capture_stream", value: "no query (returns 0 on refusal)" },
+    CapabilityRow::{ name: "window_overlay_supported", value: bstr(hostapi::window_overlay_supported()) },
+    CapabilityRow::{ name: "window_overlay_below_supported", value: bstr(hostapi::window_overlay_below_supported()) },
+    CapabilityRow::{ name: "window_backdrop_supported", value: bstr(hostapi::window_backdrop_supported()) },
+    CapabilityRow::{ name: "display_capture_stream_supported", value: bstr(ui::display_capture_stream_supported()) },
   ]
 }
 
@@ -436,6 +494,7 @@ struct Hair3dState {
   mut ub_bytes : Bytes
   mut built_strands : Int
   mut built_epoch : Int
+  mut failed_epoch : Int
 }
 
 fn hair3d_release_resources(st : Hair3dState) -> Unit {
@@ -472,6 +531,9 @@ fn hair3d_ensure_built(st : Hair3dState, n_strands : Int, width : Int, height : 
     return false
   }
   let ep = ui::gpu_surface_epoch()
+  if st.failed_epoch == ep {
+    return false
+  }
   let alive = match st.pipe {
     Some(p) => p.is_alive()
     Option::None => false
@@ -548,12 +610,16 @@ fn hair3d_ensure_built(st : Hair3dState, n_strands : Int, width : Int, height : 
 
   let vb0 = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, rib_bytes) {
     Some(b) => b
-    Option::None => return false
+    Option::None => {
+      st.failed_epoch = ep
+      return false
+    }
   }
   let vb1 = match ui::Gpu3dBuffer::new(ui::Gpu3dBufferUsage::Vertex, inst_bytes) {
     Some(b) => b
     Option::None => {
       vb0.release()
+      st.failed_epoch = ep
       return false
     }
   }
@@ -562,6 +628,7 @@ fn hair3d_ensure_built(st : Hair3dState, n_strands : Int, width : Int, height : 
     Option::None => {
       vb0.release()
       vb1.release()
+      st.failed_epoch = ep
       return false
     }
   }
@@ -571,6 +638,7 @@ fn hair3d_ensure_built(st : Hair3dState, n_strands : Int, width : Int, height : 
       vb0.release()
       vb1.release()
       ib.release()
+      st.failed_epoch = ep
       return false
     }
   }
@@ -583,6 +651,9 @@ fn hair3d_ensure_built(st : Hair3dState, n_strands : Int, width : Int, height : 
         msl=hair_msl,
         msl_vertex_entry="hair_vs",
         msl_fragment_entry="hair_fs",
+        hlsl=hair_hlsl,
+        hlsl_vertex_entry="hair_vs",
+        hlsl_fragment_entry="hair_fs",
       ),
       uniform_blocks: [(0, "Uniforms")],
       has_depth: true,
@@ -614,6 +685,7 @@ fn hair3d_ensure_built(st : Hair3dState, n_strands : Int, width : Int, height : 
       vb1.release()
       ib.release()
       ub.release()
+      st.failed_epoch = ep
       return false
     }
   }
@@ -624,6 +696,7 @@ fn hair3d_ensure_built(st : Hair3dState, n_strands : Int, width : Int, height : 
   st.pipe = Some(pipe)
   st.built_strands = n_strands
   st.built_epoch = ep
+  st.failed_epoch = -1
   true
 }
 
@@ -865,7 +938,7 @@ pub fn build_scene4_stage(
     build_unsupported_fallback(
       stage,
       "3D Pass -> ShaderTarget -> 2D Effect",
-      "Requires ui::gpu3d_supported() (install host_gpu3d on a supported Metal host) and custom shaders.",
+      "Requires ui::gpu3d_supported() (install host_gpu3d on a supported Metal or D3D11 host) and custom shaders.",
     )
     return
   }
@@ -874,6 +947,7 @@ pub fn build_scene4_stage(
   hair_tgt.bind(stage)
   post_tgt.bind(stage)
   let post_pass = ui::GpuPass::portable(post3d_glsl)
+  let build_failed : signals::Signal[Bool] = signals::signal(false)
   let st = Hair3dState::{
     pipe: Option::None,
     vb0: Option::None,
@@ -883,6 +957,7 @@ pub fn build_scene4_stage(
     ub_bytes: Bytes::new(16),
     built_strands: 0,
     built_epoch: -1,
+    failed_epoch: -1,
   }
   let render_step = fn() -> Unit {
     if !hair_tgt.is_alive() || !post_tgt.is_alive() {
@@ -891,6 +966,15 @@ pub fn build_scene4_stage(
     let t = phase.untracked()
     let strands = hair_strands.untracked()
     let ok3d = hair3d_render(st, hair_tgt, t, strands)
+    if !ok3d && st.failed_epoch == ui::gpu_surface_epoch() {
+      if !build_failed.untracked() {
+        build_failed.set(true)
+      }
+      return
+    }
+    if build_failed.untracked() {
+      build_failed.set(false)
+    }
     if ok3d && enabled.untracked() {
       match post_pass.get(stage) {
         Some(sh) => {
@@ -912,14 +996,24 @@ pub fn build_scene4_stage(
   })
 
   stage.show(
-    fn() { enabled.get() },
+    fn() { build_failed.get() },
+    fn(v : view::View) {
+      build_unsupported_fallback(
+        v,
+        "3D Pass -> ShaderTarget -> 2D Effect",
+        "Failed to build the 3D hair pipeline on this host; showing static fallback without per-frame retry.",
+      )
+    },
+  )
+  stage.show(
+    fn() { !build_failed.get() && enabled.get() },
     fn(v : view::View) {
       v.fill()
       let _ = ui::shader_view(v, post_tgt)
     },
   )
   stage.show(
-    fn() { !enabled.get() },
+    fn() { !build_failed.get() && !enabled.get() },
     fn(v : view::View) {
       v.fill()
       let _ = ui::shader_view(v, hair_tgt)

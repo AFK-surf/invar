@@ -932,6 +932,8 @@ test "unit_effects_showcase_scene6_capability_panel_matches_fake_host" {
       fn(_, _) { () },
       level_supported=fn() { level_on },
     )
+    hostapi::set_window_overlay_support_hooks(fn() { level_on }, fn() { level_on && bw_on })
+    hostapi::set_display_capture_stream_support_hook(fn() { bw_on })
 
     let scene = signals::signal(6)
     let phase = signals::signal(0.0)
@@ -941,11 +943,16 @@ test "unit_effects_showcase_scene6_capability_panel_matches_fake_host" {
       fn(root : view::View) { build_showcase(root, scene, phase, enabled, hair_strands, animate=false) },
       w=showcase_w,
       h=showcase_h,
+      begun=fn() {
+        let cur = hostapi::host()
+        cur.window_backdrop_supported = Some(fn() { bw_on })
+        hostapi::set_host(cur)
+      },
     )
     t.frame(ms=16.0)
 
     let rows = query_capabilities()
-    es_check(rows.length() == 14, "\{label}: expected 14 capability rows, got \{rows.length()}")
+    es_check(rows.length() == 19, "\{label}: expected 19 capability rows, got \{rows.length()}")
     let bstr = fn(b : Bool) -> String { if b { "true" } else { "false" } }
     let expect_map : Array[(String, String)] = [
       ("shader_supported", bstr(hostapi::shader_supported())),
@@ -960,8 +967,13 @@ test "unit_effects_showcase_scene6_capability_panel_matches_fake_host" {
       ("gpu3d_caps.float_msaa", bstr(ui::gpu3d_caps().float_msaa)),
       ("backdrop_warp_supported", bstr(ui::backdrop_warp_supported())),
       ("backdrop_texture_supported", bstr(ui::backdrop_texture_supported())),
+      ("overlay_warp_supported", bstr(ui::overlay_warp_supported())),
+      ("overlay_warp_below_supported", bstr(ui::overlay_warp_below_supported())),
       ("window_level_supported", bstr(ui::window_level_supported())),
-      ("display_capture_stream", "no query (returns 0 on refusal)"),
+      ("window_overlay_supported", bstr(hostapi::window_overlay_supported())),
+      ("window_overlay_below_supported", bstr(hostapi::window_overlay_below_supported())),
+      ("window_backdrop_supported", bstr(hostapi::window_backdrop_supported())),
+      ("display_capture_stream_supported", bstr(ui::display_capture_stream_supported())),
     ]
     for i in 0..<expect_map.length() {
       let (ek, ev) = expect_map[i]
@@ -1008,6 +1020,83 @@ test "unit_effects_showcase_scene6_capability_panel_matches_fake_host" {
   hostapi::restore_mesh_hook()
   host::install()
   let _ = host_gpu3d::install()
+}
+
+test "unit_effects_showcase_scene4_failed_pipeline_does_not_retry_each_frame" {
+  hostapi::save_shader_hooks()
+  let buf_creates = signals::ref_new(0)
+  let pipe_creates = signals::ref_new(0)
+  let scene = signals::signal(4)
+  let phase = signals::signal(0.8)
+  let enabled = signals::signal(true)
+  let hair_strands = signals::signal(400)
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      build_showcase(root, scene, phase, enabled, hair_strands, animate=false, static_chrome=true)
+    },
+    w=showcase_w,
+    h=showcase_h,
+    corners_held=false,
+    unnamed_press_held=false,
+    unseen_press_held=false,
+    effect_in_view_held=false,
+    untracked_read_held=false,
+    fanout_limit=0,
+    begun=fn() {
+      let ext = hostapi::host_ext()
+      ext.layer_supported = fn() { true }
+      ext.layer_render = fn(_, _, _, _, _, _) { true }
+      ext.layer_destroy = fn(_) { () }
+      hostapi::set_host_ext(ext)
+      hostapi::set_shader_hooks(
+        fn(_, _, _, _) { true },
+        fn(_) { () },
+        fn(_, _, _, _, _, _, _, _, _) { true },
+      )
+      hostapi::set_gpu3d_hooks(
+        fn() { 1 },
+        fn(_, _, _) {
+          buf_creates.v = buf_creates.v + 1
+          true
+        },
+        fn(_, _, _) { true },
+        fn(_) { () },
+        fn(_, _, _, _, _, _) { true },
+        fn(_) { () },
+        fn(_, _) {
+          pipe_creates.v = pipe_creates.v + 1
+          false
+        },
+        fn(_) { () },
+        fn(_, _, _, _, _) { false },
+        fn() { () },
+      )
+    },
+  )
+  for _ in 0..<5 {
+    t.frame(ms=16.0)
+  }
+  let mut saw_fallback = false
+  for item in t.drawn_words_found() {
+    let (_, _, _, w_txt, _) = item
+    if w_txt == "UNSUPPORTED ON THIS HOST · STATIC FALLBACK" {
+      saw_fallback = true
+      break
+    }
+  }
+  t.dispose()
+  hostapi::restore_shader_hooks()
+  host::install()
+  let _ = host_gpu3d::install()
+  es_check(
+    pipe_creates.v == 1,
+    "scene 4 failed pipeline build must not retry every frame (pipe_creates=\{pipe_creates.v})",
+  )
+  es_check(
+    buf_creates.v == 4,
+    "scene 4 failed pipeline build must not rebuild buffers every frame (buf_creates=\{buf_creates.v})",
+  )
+  es_check(saw_fallback, "scene 4 failed pipeline build must render static fallback")
 }
 
 test "film_effects_showcase_switch_all_6_scenes_no_crash" {
