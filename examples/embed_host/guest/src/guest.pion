@@ -36,6 +36,9 @@ let gpu3d_install_ok : signals::Ref[Bool] = signals::ref_new(false)
 let gpu3d_status_by_wid : Map[Int, Int] = Map::new()
 let gpu3d_targets_by_wid : Map[Int, (ui::ShaderTarget, Option[ui::ShaderTarget])] = Map::new()
 let cap_targets_by_wid : Map[Int, ui::ShaderTarget] = Map::new()
+let extra_warp_by_wid : Map[Int, ui::TextureWarp] = Map::new()
+let snap_cross_src : signals::Ref[Option[ui::FrameSnapshot]] = signals::ref_new(Option::None)
+let snap_cross_src_wid : signals::Ref[Int] = signals::ref_new(0)
 let cap_listener_installed : signals::Ref[Bool] = signals::ref_new(false)
 let cap_ok_frames : signals::Ref[Int] = signals::ref_new(0)
 let cap_last_w : signals::Ref[Int] = signals::ref_new(0)
@@ -483,6 +486,120 @@ fn ensure_started() -> Unit {
           })
           return
         }
+        if what == "CapWarpDst" {
+          root.ground(0x00000000L)
+          match ui::TextureWarp::new(256, 192, cols=4, rows=4, edge=ui::WarpEdge::Transparent) {
+            Some(tw) => {
+              let _ = tw.bind(root)
+              extra_warp_by_wid[wid] = tw
+              let _ = root.box(fn(b : view::View) -> Unit {
+                let _ = ui::shader_view(b.over_xy(0.0, 0.0).width(256.0).height(192.0), tw.target())
+              })
+            }
+            Option::None => ()
+          }
+          add_before_frame_for(wid, fn() -> Unit {
+            let cur = match frames_by_wid.get(wid) { Some(n) => n; None => 0 }
+            frames_by_wid[wid] = cur + 1
+          })
+          return
+        }
+        if what == "SnapSrcA" {
+          root.ground(ui::rgba(32, 32, 32, 255))
+          snap_cross_src.v = Option::None
+          snap_cross_src_wid.v = wid
+          let try_snap = fn() -> Unit {
+            if snap_cross_src.v is Option::None {
+              match ui::capture_subtree_snapshot(128.0, 64.0, fn(r : view::View) -> Unit {
+                let _ = r.box(fn(l : view::View) -> Unit {
+                  l.over_xy(0.0, 0.0).width(64.0).height(64.0).ground(ui::rgba(230, 30, 30, 255))
+                })
+                let _ = r.box(fn(rr : view::View) -> Unit {
+                  rr.over_xy(64.0, 0.0).width(64.0).height(64.0).ground(ui::rgba(30, 220, 40, 255))
+                })
+              }, scale=1.0) {
+                Some(snap) => {
+                  snap.bind(root)
+                  snap_cross_src.v = Some(snap)
+                }
+                Option::None => ()
+              }
+            }
+          }
+          try_snap()
+          add_before_frame_for(wid, fn() -> Unit {
+            let cur = match frames_by_wid.get(wid) { Some(n) => n; None => 0 }
+            frames_by_wid[wid] = cur + 1
+            if snap_cross_src.v is Option::None { try_snap() }
+          })
+          return
+        }
+        if what == "SnapDstB" {
+          root.ground(ui::rgba(20, 20, 200, 255))
+          let tw_opt = ui::TextureWarp::new(128, 64, cols=4, rows=4, edge=ui::WarpEdge::Transparent)
+          let dst_set = signals::ref_new(false)
+          match tw_opt {
+            Some(tw) => {
+              let _ = tw.bind(root)
+              extra_warp_by_wid[wid] = tw
+              let _ = root.box(fn(b : view::View) -> Unit {
+                let _ = ui::shader_view(b.over_xy(16.0, 16.0).width(128.0).height(64.0), tw.target())
+              })
+            }
+            Option::None => ()
+          }
+          let try_sync = fn() -> Unit {
+            let mut status = 0
+            match snap_cross_src.v {
+              Some(snap) => {
+                status = status + 1
+                if snap.is_live() { status = status + 2 }
+                match tw_opt {
+                  Some(tw) => {
+                    status = status + 4
+                    if !dst_set.v && snap.is_live() {
+                      if tw.set(ui::TextureSource::of_snapshot(snap), ui::WarpFrame::new(ui::WarpGrid::identity(4, 4))) {
+                        dst_set.v = true
+                      }
+                    }
+                    if dst_set.v { status = status + 8 }
+                  }
+                  Option::None => ()
+                }
+              }
+              Option::None => ()
+            }
+            cross_status_by_wid[wid] = status
+          }
+          try_sync()
+          add_before_frame_for(wid, fn() -> Unit {
+            let cur = match frames_by_wid.get(wid) { Some(n) => n; None => 0 }
+            frames_by_wid[wid] = cur + 1
+            if !dst_set.v { try_sync() }
+          })
+          return
+        }
+        if what == "EffectWarp" {
+          root.ground(ui::rgba(16, 16, 16, 255))
+          add_before_frame_for(wid, fn() -> Unit {
+            let cur = match frames_by_wid.get(wid) { Some(n) => n; None => 0 }
+            frames_by_wid[wid] = cur + 1
+          })
+          let _ = root.box(fn(card : view::View) -> Unit {
+            card.over_xy(16.0, 16.0).width(128.0).height(64.0)
+            let _ = card.box(fn(l : view::View) -> Unit {
+              l.over_xy(0.0, 0.0).width(64.0).height(64.0).ground(ui::rgba(230, 30, 30, 255))
+            })
+            let _ = card.box(fn(r : view::View) -> Unit {
+              r.over_xy(64.0, 0.0).width(64.0).height(64.0).ground(ui::rgba(30, 220, 40, 255))
+            })
+            let el = ui::effect_layer(card, fn() {
+              ui::Effect::warp(ui::WarpFrame::new(ui::WarpGrid::from_displacement(4, 4, fn(_u, _v) { (-0.25, 0.0) })))
+            })
+            effect_layers_by_wid[wid] = el
+          })
+          return
+        }
         root.ground(fn() { lg::surface_in(root).canvas })
         // Count every rendered frame for this surface wid.
         add_before_frame_for(wid, fn() -> Unit {
@@ -645,6 +762,54 @@ pub extern "C" fn guest_embed_effect_read_center_px(wid : Int, ch : Int) -> Int 
   out
 }
 
+/// Read one RGBA channel from `wid`'s effect layer texture.
+/// `x_permille` and `y_permille` are in `[0, 1000)` (permille of the layer's physical width/height).
+pub extern "C" fn guest_embed_effect_read_px(wid : Int, x_permille : Int, y_permille : Int, ch : Int) -> Int {
+  let mut out = -1
+  ui::in_window(wid, fn() -> Unit {
+    match effect_layers_by_wid.get(wid) {
+      Some(el) => {
+        let tid = el.texture_id()
+        let (pw, ph) = el.phys_size()
+        if tid > hostapi::layer_tex_base && pw > 0 && ph > 0 &&
+            x_permille >= 0 && x_permille < 1000 && y_permille >= 0 && y_permille < 1000 &&
+            ch >= 0 && ch < 4 {
+          let x = x_permille * pw / 1000
+          let y = y_permille * ph / 1000
+          if x >= 0 && x < pw && y >= 0 && y < ph {
+            let lid = tid - hostapi::layer_tex_base
+            let need = pw * ph * 4
+            let buf = FixedArray::make(need, b'\x00')
+            if hostapi::layer_read_rgba(lid, buf, need) == need {
+              out = buf[(y * pw + x) * 4 + ch].to_int()
+            }
+          }
+        }
+      }
+      Option::None => ()
+    }
+  })
+  out
+}
+
+pub extern "C" fn guest_embed_cap_warp_set(dst_wid : Int, cap_wid : Int, mode : Int) -> Int {
+  let mut out = -1
+  ui::in_window(dst_wid, fn() -> Unit {
+    match (cap_targets_by_wid.get(cap_wid), extra_warp_by_wid.get(dst_wid)) {
+      (Some(tgt), Some(tw)) => {
+        let grid = if mode == 0 {
+          ui::WarpGrid::identity(4, 4)
+        } else {
+          ui::WarpGrid::from_displacement(4, 4, fn(_u, _v) { (-0.25, 0.0) })
+        }
+        out = if tw.set(ui::TextureSource::of_target(tgt), ui::WarpFrame::new(grid)) { 1 } else { 0 }
+      }
+      _ => out = -1
+    }
+  })
+  out
+}
+
 pub extern "C" fn guest_embed_warp_set_mode(wid : Int, mode : Int) -> Int {
   let mut out = -1
   ui::in_window(wid, fn() -> Unit {
@@ -682,8 +847,12 @@ pub extern "C" fn guest_embed_warp_src_drawn(wid : Int) -> Int {
 pub extern "C" fn guest_embed_warp_read_px(wid : Int, x : Int, y : Int, ch : Int) -> Int {
   let mut out = -1
   ui::in_window(wid, fn() -> Unit {
-    match warps_by_wid.get(wid) {
-      Some((_, tw)) => {
+    let tw_opt : Option[ui::TextureWarp] = match warps_by_wid.get(wid) {
+      Some((_, tw)) => Some(tw)
+      Option::None => extra_warp_by_wid.get(wid)
+    }
+    match tw_opt {
+      Some(tw) => {
         match tw.target().read_rgba() {
           Some((w, h, px)) => {
             if x >= 0 && x < w && y >= 0 && y < h && ch >= 0 && ch < 4 {
@@ -786,6 +955,11 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
   }
   before_frame_hooks_by_wid.remove(wid)
   ui::embed_detach(wid)
+  extra_warp_by_wid.remove(wid)
+  if wid == snap_cross_src_wid.v {
+    snap_cross_src.v = Option::None
+    snap_cross_src_wid.v = 0
+  }
   frames_by_wid.remove(wid)
   fields_by_wid.remove(wid)
   submits_by_wid.remove(wid)
