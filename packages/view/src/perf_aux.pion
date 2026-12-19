@@ -1209,7 +1209,7 @@ fn Tree::node_paint_flags_fast(
   if n.interact.input.bit(input_over_scrim) {
     flags = flags | PAINT_OVER_SCRIM
   }
-  if n.draw_flag(node_corners_round) {
+  if (n.draw_flags & node_corners_round) != 0L {
     flags = flags | PAINT_CORNERS_ROUND
   }
   let mut is_sec_slot = false

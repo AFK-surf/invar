@@ -954,9 +954,72 @@ pub fn Tree::ring_inset_of(self : Tree, id : NodeId) -> Bool {
 ///|
 /// Node `id`'s offscreen group opacity (`View::group_alpha`; `1.0` = default fast path).
 pub fn Tree::group_alpha_of(self : Tree, id : NodeId) -> Double {
-  guard id.at >= 0 && id.at < self.nodes.length() else { return 1.0 }
-  let n = self.nodes[id.at]
-  if n.is_live() && n.gen() == id.gen { n.look.extra_part.group_alpha } else { 1.0 }
+  self.group_alpha_at(id.at, id.gen)
+}
+
+///|
+/// Zero-allocation variant of `Tree::group_alpha_of` taking `(at, gen)` directly.
+pub fn Tree::group_alpha_at(self : Tree, at : Int, gen : Int) -> Double {
+  guard at >= 0 && at < self.nodes.length() else { return 1.0 }
+  let n = self.nodes[at]
+  if n.is_live() && n.gen() == gen { n.look.extra_part.group_alpha } else { 1.0 }
+}
+
+///|
+/// Zero-allocation variant of `Tree::scroll_off_by` taking `(at, gen)` directly.
+pub fn Tree::scroll_off_by_at(self : Tree, at : Int, gen : Int) -> Int {
+  guard at >= 0 && at < self.nodes.length() else { return -1 }
+  let n = self.nodes[at]
+  if n.is_live() && n.gen() == gen && n.interact.motion.scroll_off is Some(_) {
+    n.interact.motion.scroll_by
+  } else {
+    -1
+  }
+}
+
+///|
+/// Zero-allocation variant of `Tree::ground_drawn_of` taking `(at, gen)` directly.
+pub fn Tree::ground_drawn_at(self : Tree, at : Int, gen : Int) -> GroundShape {
+  guard at >= 0 && at < self.nodes.length() else { return ground_as_laid }
+  let n = self.nodes[at]
+  if !(n.is_live() && n.gen() == gen) {
+    return ground_as_laid
+  }
+  if (n.interact.motion.motion_flags & motion_owned) == 0 &&
+  physical_equal(n.look.extra_part, default_look_extra) &&
+  !self.paint_map_has(at, paint_map_shown_by) {
+    return ground_as_laid
+  }
+  self.ground_drawn_of(NodeId::{ at, gen })
+}
+
+///|
+/// Whether node `at` has `bones == 0L` (always true when uncached).
+pub fn Tree::node_bones_zero(self : Tree, at : Int) -> Bool {
+  guard at >= 0 && at < self.nodes.length() else { return true }
+  let n = self.nodes[at]
+  if (n.draw_flags & content_cached) != 0L {
+    match self.content_at(at) {
+      Some(c) => c.bones == 0L
+      None => true
+    }
+  } else {
+    true
+  }
+}
+
+///|
+/// Fast empty checks so pure-tree audit loops skip per-node map lookups when unused.
+pub fn Tree::has_reused_epochs(self : Tree) -> Bool {
+  !self.reused_slots.is_empty()
+}
+
+pub fn Tree::has_laid_saids(self : Tree) -> Bool {
+  !self.laid_said.is_empty()
+}
+
+pub fn Tree::has_lifted(self : Tree) -> Bool {
+  !self.flights.is_empty()
 }
 
 /// Node `id`'s color saturation multiplier (`View::saturation`; `1.0` = default fast path).
@@ -2506,123 +2569,128 @@ pub fn PaintNode::of_content(c : Content) -> PaintNode {
 
 fn Tree::fill_paint_node(self : Tree, at : Int, p : PaintNode, p_plain : Bool) -> Bool {
   let n = self.nodes[at]
+  let df = n.draw_flags
   p.at = at
-  match n.content(self, at) {
-    Some(c) => {
-      p.id = c.id
-      p.w = c.w
-      p.h = c.h
-      p.draws_any = c.draws_any
-      p.clips = c.clips
-      p.clips_self = c.clips_self
-      p.clips_way = c.clips_way
-      p.radius = c.radius
-      p.corners = c.corners
-      p.ground = c.ground
-      p.hosted = c.hosted
-      p.bones = c.bones
-      p.bone_as = c.bone_as
-      p.blur = c.blur
-      p.ring_w = c.ring.0
-      p.halo_w = c.halo.0
-      p.adaptive_ink = c.adaptive_ink
-      p.has_glass = c.glass is Some(_)
-      p.has_image = c.image is Some(_)
-      p.has_picture = c.picture is Some(_)
-      let has_runs = !c.runs.is_empty()
-      p.has_runs = has_runs
-      p.has_words_or_runs = c.words != "" || has_runs
-      p.has_shadow = (c.shadow.2 & 0xFFL) != 0L && c.shadow.0 != 0.0
-      p.shadow_blur = c.shadow.0
-      p.shadow_dy = c.shadow.1
-      p.edge_w = c.edge.0
-      p.edge_color = c.edge.1
-      p.has_extra_draw = !c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty()
-      p.has_words_drawn = c.words_drawn is Some(_)
-      p.words_framed = n.words_framed()
-      false
-    }
-    Option::None => {
-      let df = n.draw_flags
-      let l = n.look
-      p.id = n.draw_id_at(at)
-      p.w = n.lw
-      p.h = n.lh
-      p.draws_any = (df & content_draws_any) != 0L
-      p.clips = l.clips()
-      p.clips_self = (df & content_clips_self) != 0L
-      p.clips_way = ((df >> content_clips_way_shift) & 3L).to_int()
-      p.radius = l.radius
-      p.hosted = n.hosted()
-      p.edge_w = l.edge.0
-      p.edge_color = l.edge.1
-      p.words_framed = n.words_framed()
-      if physical_equal(l.extra_part, default_look_extra) {
-        p.ground = l.ground
-        p.has_image = false
-        p.has_words_drawn = false
-        if !p_plain {
-          p.corners = Option::None
-          p.bones = 0L
-          p.bone_as = 0
-          p.blur = 0.0
-          p.ring_w = 0.0
-          p.halo_w = 0.0
-          p.adaptive_ink = false
-          p.has_glass = false
-          p.has_picture = false
-          p.has_runs = false
-          p.has_shadow = false
-          p.shadow_blur = 0.0
-          p.shadow_dy = 0.0
-          p.has_extra_draw = false
-        }
-        p.has_words_or_runs = n.words != ""
-        true
-      } else {
-        let ext = l.extra_part
-        p.corners = ext.corners
-        p.bones = 0L
-        p.bone_as = 0
-        if physical_equal(ext.rare, default_look_rare) {
-          p.ground = l.ground
-          p.has_image = false
-          p.has_words_drawn = false
-          p.blur = 0.0
-          p.halo_w = 0.0
-          p.adaptive_ink = false
-          p.ring_w = ext.ring.0
-        } else {
-          let rare = ext.rare
-          let over = rare.ground_over
-          p.ground = if over == 0L { l.ground } else { blend_ground(l.ground, over) }
-          let img = rare.image_part
-          p.has_image = !physical_equal(img, no_look_image) && img.image is Some(_)
-          p.has_words_drawn = rare.words_drawn is Some(_)
-          p.blur = rare.blur
-          p.ring_w = if (df & content_focused) != 0L {
-            match rare.focus_ring {
-              Some(r) => r.0
-              Option::None => ext.ring.0
-            }
-          } else {
-            ext.ring.0
-          }
-          p.halo_w = rare.halo.0
-          p.adaptive_ink = rare.adaptive_ink
-        }
-        p.has_glass = ext.glass is Some(_)
-        p.has_picture = ext.picture is Some(_)
-        let has_runs = !n.effective_runs().is_empty()
+  if (df & content_cached) != 0L {
+    match self.content_at(at) {
+      Some(c) => {
+        p.id = c.id
+        p.w = c.w
+        p.h = c.h
+        p.draws_any = c.draws_any
+        p.clips = c.clips
+        p.clips_self = c.clips_self
+        p.clips_way = c.clips_way
+        p.radius = c.radius
+        p.corners = c.corners
+        p.ground = c.ground
+        p.hosted = c.hosted
+        p.bones = c.bones
+        p.bone_as = c.bone_as
+        p.blur = c.blur
+        p.ring_w = c.ring.0
+        p.halo_w = c.halo.0
+        p.adaptive_ink = c.adaptive_ink
+        p.has_glass = c.glass is Some(_)
+        p.has_image = c.image is Some(_)
+        p.has_picture = c.picture is Some(_)
+        let has_runs = !c.runs.is_empty()
         p.has_runs = has_runs
-        p.has_words_or_runs = n.words != "" || has_runs
-        p.has_shadow = (ext.shadow.2 & 0xFFL) != 0L && ext.shadow.0 != 0.0
-        p.shadow_blur = ext.shadow.0
-        p.shadow_dy = ext.shadow.1
-        p.has_extra_draw = !ext.rects.is_empty() || !ext.shapes.is_empty() || !ext.lines.is_empty()
-        false
+        p.has_words_or_runs = c.words != "" || has_runs
+        let sh = c.shadow
+        p.has_shadow = (sh.2 & 0xFFL) != 0L && sh.0 != 0.0
+        p.shadow_blur = sh.0
+        p.shadow_dy = sh.1
+        let edge = c.edge
+        p.edge_w = edge.0
+        p.edge_color = edge.1
+        p.has_extra_draw = !c.rects.is_empty() || !c.shapes.is_empty() || !c.lines.is_empty()
+        p.has_words_drawn = c.words_drawn is Some(_)
+        p.words_framed = (df & node_words_inset) != 0L || n.look.words_framed()
+        return false
       }
+      Option::None => ()
     }
+  }
+  let l = n.look
+  p.id = self.id_at(at, n.gen())
+  p.w = n.lw
+  p.h = n.lh
+  p.draws_any = (df & content_draws_any) != 0L
+  p.clips = l.clips()
+  p.clips_self = (df & content_clips_self) != 0L
+  p.clips_way = ((df >> content_clips_way_shift) & 3L).to_int()
+  p.radius = l.radius
+  p.hosted = (df & node_hosted) != 0L
+  let edge = l.edge
+  p.edge_w = edge.0
+  p.edge_color = edge.1
+  p.words_framed = (df & node_words_inset) != 0L || l.words_framed()
+  let ext = l.extra_part
+  if physical_equal(ext, default_look_extra) {
+    p.ground = l.ground
+    p.has_image = false
+    p.has_words_drawn = false
+    if !p_plain {
+      p.corners = Option::None
+      p.bones = 0L
+      p.bone_as = 0
+      p.blur = 0.0
+      p.ring_w = 0.0
+      p.halo_w = 0.0
+      p.adaptive_ink = false
+      p.has_glass = false
+      p.has_picture = false
+      p.has_runs = false
+      p.has_shadow = false
+      p.shadow_blur = 0.0
+      p.shadow_dy = 0.0
+      p.has_extra_draw = false
+    }
+    p.has_words_or_runs = n.words != ""
+    true
+  } else {
+    p.corners = ext.corners
+    p.bones = 0L
+    p.bone_as = 0
+    let rare = ext.rare
+    if physical_equal(rare, default_look_rare) {
+      p.ground = l.ground
+      p.has_image = false
+      p.has_words_drawn = false
+      p.blur = 0.0
+      p.halo_w = 0.0
+      p.adaptive_ink = false
+      p.ring_w = ext.ring.0
+    } else {
+      let over = rare.ground_over
+      p.ground = if over == 0L { l.ground } else { blend_ground(l.ground, over) }
+      let img = rare.image_part
+      p.has_image = !physical_equal(img, no_look_image) && img.image is Some(_)
+      p.has_words_drawn = rare.words_drawn is Some(_)
+      p.blur = rare.blur
+      p.ring_w = if (df & content_focused) != 0L {
+        match rare.focus_ring {
+          Some(r) => r.0
+          Option::None => ext.ring.0
+        }
+      } else {
+        ext.ring.0
+      }
+      p.halo_w = rare.halo.0
+      p.adaptive_ink = rare.adaptive_ink
+    }
+    p.has_glass = ext.glass is Some(_)
+    p.has_picture = ext.picture is Some(_)
+    let has_runs = !n.effective_runs().is_empty()
+    p.has_runs = has_runs
+    p.has_words_or_runs = n.words != "" || has_runs
+    let sh = ext.shadow
+    p.has_shadow = (sh.2 & 0xFFL) != 0L && sh.0 != 0.0
+    p.shadow_blur = sh.0
+    p.shadow_dy = sh.1
+    p.has_extra_draw = !ext.rects.is_empty() || !ext.shapes.is_empty() || !ext.lines.is_empty()
+    false
   }
 }
 
@@ -2762,7 +2830,7 @@ pub fn Tree::each_drawn_words_nodes_ord(
         Option::None => {
           let ext = n.look.extra_part
           let has_runs = !physical_equal(ext, default_look_extra) && !n.effective_runs().is_empty()
-          f(ord, at, n.draw_id_at(at), n.lw, n.lh, n.look.clips(), has_runs, x, y, a, s)
+          f(ord, at, self.id_at(at, n.gen()), n.lw, n.lh, n.look.clips(), has_runs, x, y, a, s)
         }
       }
     },

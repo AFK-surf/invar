@@ -174,6 +174,18 @@ fn Ctx::particle_emit_copy(self : Ctx, src : FixedArray[Float], src_off : Int, k
   b
 }
 
+// invar-process-global: scratch buffer for particle_apply instance snapshot
+let particle_snap_buf : signals::Ref[FixedArray[Float]] = signals::ref_new(FixedArray::make(1, 0.0f))
+
+fn particle_is_fast_fade(ranges : Array[(Int, Int)], abs_k : Int) -> Bool {
+  for r in ranges {
+    if abs_k >= r.0 && abs_k < r.1 {
+      return true
+    }
+  }
+  false
+}
+
 ///|
 /// Transform instances `[from_k .. till_k)` belonging to particle flight `at` into a laminar diagonal wave of fine
 /// particles dissolving smoothly at the immutable origin, sweeping along a single clean arc, and reassembling sharply
@@ -187,11 +199,19 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
   let count = till_k - from_k
   let keep_owners = inst_owners_kept()
   // Snapshot original instances and owners so we can safely truncate and grow while splitting glyphs/tiles.
-  let snap = collections::fixed_array_makei(count * inst_size, fn(i) { self.inst[from_k * inst_size + i] })
-  let ow_snap : Array[Int] = []
-  let cel_snap : Array[(Double, Double)] = []
-  let tre_snap : Array[Option[view::NodeId]] = []
-  let mar_snap : Array[Int] = []
+  let need = count * inst_size
+  let snap = if particle_snap_buf.v.length() >= need {
+    particle_snap_buf.v
+  } else {
+    let grown = FixedArray::make(need, 0.0f)
+    particle_snap_buf.v = grown
+    grown
+  }
+  self.inst.blit_to(snap, len=need, src_offset=from_k * inst_size, dst_offset=0)
+  let ow_snap : Array[Int] = Array::with_capacity(if keep_owners { count } else { 0 })
+  let cel_snap : Array[(Double, Double)] = Array::with_capacity(if keep_owners { count } else { 0 })
+  let tre_snap : Array[Option[view::NodeId]] = Array::with_capacity(if keep_owners { count } else { 0 })
+  let mar_snap : Array[Int] = Array::with_capacity(if keep_owners { count } else { 0 })
   if keep_owners {
     for i in 0..<count {
       let idx = from_k + i
@@ -219,14 +239,8 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
   // View::shared(container=true, particle=true) crossfade over t in [0.32, 0.58] is already applied on `l.a` by
   // Tree::flight_at (so `orig_alpha` carries it without double-fading).
   let box_fade = 1.0
-  let is_fast_fade = fn(abs_k : Int) -> Bool {
-    for r in at.fast_fade {
-      if abs_k >= r.0 && abs_k < r.1 {
-        return true
-      }
-    }
-    false
-  }
+  let fast_fade_ranges = at.fast_fade
+  let has_fast_fade = !fast_fade_ranges.is_empty()
   // Adaptive particle cell size (cap total glyph particles at <= 1400 per flight) and active content span for
   // shared_box flights so short quotes do not stall on wide composer cards and wide quotes map into destination bounds.
   let base_cell = 2.2
@@ -240,7 +254,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
   let mut max_gw = 0.0
   let mut max_gh = 0.0
   for i in 0..<count {
-    if is_fast_fade(from_k + i) {
+    if has_fast_fade && particle_is_fast_fade(fast_fade_ranges, from_k + i) {
       continue
     }
     let o = i * inst_size
@@ -311,7 +325,7 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
     }
     // Fast-fade empty-field placeholder chrome (e.g. composer quote card's empty comment hint) in place on takeoff so
     // it never dissolves into stray flying sand or vanishes mid-air at handoff.
-    if is_fast_fade(from_k + i) {
+    if has_fast_fade && particle_is_fast_fade(fast_fade_ranges, from_k + i) {
       let fade = 1.0 - particle_smoothstep(0.0, 0.10, t)
       if fade > 0.002 {
         let b = self.particle_emit_copy(snap, o, keep_owners, ow, cel, tre, mar)
@@ -378,6 +392,12 @@ fn Ctx::particle_apply(self : Ctx, at : ParticleAt, from_k : Int, till_k : Int) 
           if lp < 1.0 {
             all_after = false
           }
+          if !all_before && !all_after {
+            break
+          }
+        }
+        if !all_before && !all_after {
+          break
         }
       }
       if all_before {

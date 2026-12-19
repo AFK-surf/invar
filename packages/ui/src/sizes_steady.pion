@@ -44,38 +44,43 @@ import "signals"
 ///|
 struct SizesScratch {
   mut cap : Int
-  mut fids : Array[view::NodeId]
-  mut ya : Array[Double]
-  mut sx_at : Array[Double]
-  mut sy_at : Array[Double]
-  mut drawn_pos_x : Array[Double]
-  mut drawn_pos_y : Array[Double]
-  mut scale_ratio_x : Array[Double]
-  mut scale_ratio_y : Array[Double]
-  mut yb : Array[Double]
-  mut al : Array[Double]
-  mut c_top : Array[Double]
-  mut c_bot : Array[Double]
-  mut xb : Array[Double]
-  mut c_left : Array[Double]
-  mut c_right : Array[Double]
-  mut row_at : Array[Double]
-  mut col_at : Array[Double]
-  mut set_out : Array[Double]
-  mut rev_at : Array[Double]
-  mut in_row : Array[Bool]
-  mut by_scroll : Array[Bool]
-  mut put_now : Array[Bool]
-  mut shaken : Array[Bool]
-  mut stuck : Array[Bool]
-  mut ordered : Array[Bool]
-  mut reused_ep : Array[Int]
-  mut answered_in : Array[Int]
+  mut fid_at : FixedArray[Int]
+  mut fid_gen : FixedArray[Int]
+  mut ya : FixedArray[Double]
+  mut sx_at : FixedArray[Double]
+  mut sy_at : FixedArray[Double]
+  mut drawn_pos_x : FixedArray[Double]
+  mut drawn_pos_y : FixedArray[Double]
+  mut scale_ratio_x : FixedArray[Double]
+  mut scale_ratio_y : FixedArray[Double]
+  mut yb : FixedArray[Double]
+  mut al : FixedArray[Double]
+  mut c_top : FixedArray[Double]
+  mut c_bot : FixedArray[Double]
+  mut xb : FixedArray[Double]
+  mut c_left : FixedArray[Double]
+  mut c_right : FixedArray[Double]
+  mut row_at : FixedArray[Double]
+  mut col_at : FixedArray[Double]
+  mut set_out : FixedArray[Double]
+  mut rev_at : FixedArray[Double]
+  mut in_row : FixedArray[Bool]
+  mut by_scroll : FixedArray[Bool]
+  mut put_now : FixedArray[Bool]
+  mut shaken : FixedArray[Bool]
+  mut stuck : FixedArray[Bool]
+  mut ordered : FixedArray[Bool]
+  mut reused_ep : FixedArray[Int]
+  mut answered_in : FixedArray[Int]
+  mut cnt_cap : Int
+  mut cnt_epoch : Int
+  mut cnt_keys : FixedArray[Int]
+  mut cnt_vals : FixedArray[Int]
+  mut cnt_gen : FixedArray[Int]
   order : Array[Int]
   up : Array[Int]
   gone : Array[Int]
   rehead : Array[(Int, SizesSeen)]
-  count : Map[Int, Int]
   puts_now : collections::OrderedMap[Int, (Double, Double)]
   laids_now : collections::OrderedMap[Int, Double]
 }
@@ -84,41 +89,113 @@ struct SizesScratch {
 fn SizesScratch::new() -> SizesScratch {
   SizesScratch::{
     cap: 0,
-    fids: [],
-    ya: [],
-    sx_at: [],
-    sy_at: [],
-    drawn_pos_x: [],
-    drawn_pos_y: [],
-    scale_ratio_x: [],
-    scale_ratio_y: [],
-    yb: [],
-    al: [],
-    c_top: [],
-    c_bot: [],
-    xb: [],
-    c_left: [],
-    c_right: [],
-    row_at: [],
-    col_at: [],
-    set_out: [],
-    rev_at: [],
-    in_row: [],
-    by_scroll: [],
-    put_now: [],
-    shaken: [],
-    stuck: [],
-    ordered: [],
-    reused_ep: [],
-    answered_in: [],
+    fid_at: FixedArray::make(0, -1),
+    fid_gen: FixedArray::make(0, 0),
+    ya: FixedArray::make(0, 1.0),
+    sx_at: FixedArray::make(0, 1.0),
+    sy_at: FixedArray::make(0, 1.0),
+    drawn_pos_x: FixedArray::make(0, 0.0),
+    drawn_pos_y: FixedArray::make(0, 0.0),
+    scale_ratio_x: FixedArray::make(0, 1.0),
+    scale_ratio_y: FixedArray::make(0, 1.0),
+    yb: FixedArray::make(0, 0.0),
+    al: FixedArray::make(0, 1.0),
+    c_top: FixedArray::make(0, -1.0e9),
+    c_bot: FixedArray::make(0, 1.0e9),
+    xb: FixedArray::make(0, 0.0),
+    c_left: FixedArray::make(0, -1.0e9),
+    c_right: FixedArray::make(0, 1.0e9),
+    row_at: FixedArray::make(0, 0.0),
+    col_at: FixedArray::make(0, 0.0),
+    set_out: FixedArray::make(0, -1.0),
+    rev_at: FixedArray::make(0, -1.0),
+    in_row: FixedArray::make(0, false),
+    by_scroll: FixedArray::make(0, false),
+    put_now: FixedArray::make(0, false),
+    shaken: FixedArray::make(0, false),
+    stuck: FixedArray::make(0, false),
+    ordered: FixedArray::make(0, false),
+    reused_ep: FixedArray::make(0, 0),
+    answered_in: FixedArray::make(0, -1),
+    cnt_cap: 0,
+    cnt_epoch: 0,
+    cnt_keys: FixedArray::make(0, 0),
+    cnt_vals: FixedArray::make(0, 0),
+    cnt_gen: FixedArray::make(0, 0),
     order: [],
     up: [],
     gone: [],
     rehead: [],
-    count: Map::new(),
     puts_now: collections::ordered_map_new(),
     laids_now: collections::ordered_map_new(),
   }
+}
+
+///|
+fn SizesScratch::count_reset(self : SizesScratch, k : Int) -> Unit {
+  let mut cap = 64
+  let need = k * 2 + 8
+  while cap < need {
+    cap = cap * 2
+  }
+  if self.cnt_cap < cap {
+    self.cnt_cap = cap
+    self.cnt_keys = FixedArray::make(cap, 0)
+    self.cnt_vals = FixedArray::make(cap, 0)
+    self.cnt_gen = FixedArray::make(cap, 0)
+    self.cnt_epoch = 1
+  } else {
+    self.cnt_epoch = self.cnt_epoch + 1
+    if self.cnt_epoch <= 0 {
+      for i in 0..<self.cnt_cap {
+        self.cnt_gen[i] = 0
+      }
+      self.cnt_epoch = 1
+    }
+  }
+}
+
+///|
+fn SizesScratch::count_inc(self : SizesScratch, id : Int) -> Unit {
+  let mask = self.cnt_cap - 1
+  let ep = self.cnt_epoch
+  let keys = self.cnt_keys
+  let vals = self.cnt_vals
+  let gen = self.cnt_gen
+  let mut slot = ((id ^ (id >> 16)) * 0x45d9f3b) & mask
+  while true {
+    if gen[slot] != ep {
+      gen[slot] = ep
+      keys[slot] = id
+      vals[slot] = 1
+      return
+    }
+    if keys[slot] == id {
+      vals[slot] = vals[slot] + 1
+      return
+    }
+    slot = (slot + 1) & mask
+  }
+}
+
+///|
+fn SizesScratch::count_get(self : SizesScratch, id : Int) -> Int {
+  let mask = self.cnt_cap - 1
+  let ep = self.cnt_epoch
+  let keys = self.cnt_keys
+  let vals = self.cnt_vals
+  let gen = self.cnt_gen
+  let mut slot = ((id ^ (id >> 16)) * 0x45d9f3b) & mask
+  while true {
+    if gen[slot] != ep {
+      return 0
+    }
+    if keys[slot] == id {
+      return vals[slot]
+    }
+    slot = (slot + 1) & mask
+  }
+  0
 }
 
 ///|
@@ -126,69 +203,135 @@ fn SizesScratch::prepare(self : SizesScratch, k : Int) -> Unit {
   if self.cap < k {
     let n = if k > self.cap * 2 { k } else { self.cap * 2 }
     self.cap = n
-    self.fids = Array::make(n, no_frame_id)
-    self.ya = Array::make(n, 1.0)
-    self.sx_at = Array::make(n, 1.0)
-    self.sy_at = Array::make(n, 1.0)
-    self.drawn_pos_x = Array::make(n, 0.0)
-    self.drawn_pos_y = Array::make(n, 0.0)
-    self.scale_ratio_x = Array::make(n, 1.0)
-    self.scale_ratio_y = Array::make(n, 1.0)
-    self.yb = Array::make(n, 0.0)
-    self.al = Array::make(n, 1.0)
-    self.c_top = Array::make(n, -1.0e9)
-    self.c_bot = Array::make(n, 1.0e9)
-    self.xb = Array::make(n, 0.0)
-    self.c_left = Array::make(n, -1.0e9)
-    self.c_right = Array::make(n, 1.0e9)
-    self.row_at = Array::make(n, 0.0)
-    self.col_at = Array::make(n, 0.0)
-    self.set_out = Array::make(n, -1.0)
-    self.rev_at = Array::make(n, -1.0)
-    self.in_row = Array::make(n, false)
-    self.by_scroll = Array::make(n, false)
-    self.put_now = Array::make(n, false)
-    self.shaken = Array::make(n, false)
-    self.stuck = Array::make(n, false)
-    self.ordered = Array::make(n, false)
-    self.reused_ep = Array::make(n, 0)
-    self.answered_in = Array::make(n, -1)
+    self.fid_at = FixedArray::make(n, -1)
+    self.fid_gen = FixedArray::make(n, 0)
+    self.ya = FixedArray::make(n, 1.0)
+    self.sx_at = FixedArray::make(n, 1.0)
+    self.sy_at = FixedArray::make(n, 1.0)
+    self.drawn_pos_x = FixedArray::make(n, 0.0)
+    self.drawn_pos_y = FixedArray::make(n, 0.0)
+    self.scale_ratio_x = FixedArray::make(n, 1.0)
+    self.scale_ratio_y = FixedArray::make(n, 1.0)
+    self.yb = FixedArray::make(n, 0.0)
+    self.al = FixedArray::make(n, 1.0)
+    self.c_top = FixedArray::make(n, -1.0e9)
+    self.c_bot = FixedArray::make(n, 1.0e9)
+    self.xb = FixedArray::make(n, 0.0)
+    self.c_left = FixedArray::make(n, -1.0e9)
+    self.c_right = FixedArray::make(n, 1.0e9)
+    self.row_at = FixedArray::make(n, 0.0)
+    self.col_at = FixedArray::make(n, 0.0)
+    self.set_out = FixedArray::make(n, -1.0)
+    self.rev_at = FixedArray::make(n, -1.0)
+    self.in_row = FixedArray::make(n, false)
+    self.by_scroll = FixedArray::make(n, false)
+    self.put_now = FixedArray::make(n, false)
+    self.shaken = FixedArray::make(n, false)
+    self.stuck = FixedArray::make(n, false)
+    self.ordered = FixedArray::make(n, false)
+    self.reused_ep = FixedArray::make(n, 0)
+    self.answered_in = FixedArray::make(n, -1)
   } else {
+    let fid_at = self.fid_at
+    let fid_gen = self.fid_gen
+    let ya = self.ya
+    let sx_at = self.sx_at
+    let sy_at = self.sy_at
+    let drawn_pos_x = self.drawn_pos_x
+    let drawn_pos_y = self.drawn_pos_y
+    let scale_ratio_x = self.scale_ratio_x
+    let scale_ratio_y = self.scale_ratio_y
+    let yb = self.yb
+    let al = self.al
+    let c_top = self.c_top
+    let c_bot = self.c_bot
+    let xb = self.xb
+    let c_left = self.c_left
+    let c_right = self.c_right
+    let row_at = self.row_at
+    let col_at = self.col_at
+    let set_out = self.set_out
+    let rev_at = self.rev_at
+    let in_row = self.in_row
+    let by_scroll = self.by_scroll
+    let put_now = self.put_now
+    let shaken = self.shaken
+    let stuck = self.stuck
+    let ordered = self.ordered
+    let reused_ep = self.reused_ep
+    let answered_in = self.answered_in
     for i in 0..<k {
-      self.fids[i] = no_frame_id
-      self.ya[i] = 1.0
-      self.sx_at[i] = 1.0
-      self.sy_at[i] = 1.0
-      self.drawn_pos_x[i] = 0.0
-      self.drawn_pos_y[i] = 0.0
-      self.scale_ratio_x[i] = 1.0
-      self.scale_ratio_y[i] = 1.0
-      self.yb[i] = 0.0
-      self.al[i] = 1.0
-      self.c_top[i] = -1.0e9
-      self.c_bot[i] = 1.0e9
-      self.xb[i] = 0.0
-      self.c_left[i] = -1.0e9
-      self.c_right[i] = 1.0e9
-      self.row_at[i] = 0.0
-      self.col_at[i] = 0.0
-      self.set_out[i] = -1.0
-      self.rev_at[i] = -1.0
-      self.in_row[i] = false
-      self.by_scroll[i] = false
-      self.put_now[i] = false
-      self.shaken[i] = false
-      self.stuck[i] = false
-      self.ordered[i] = false
-      self.reused_ep[i] = 0
-      self.answered_in[i] = -1
+      fid_at[i] = -1
+      fid_gen[i] = 0
+      ya[i] = 1.0
+      sx_at[i] = 1.0
+      sy_at[i] = 1.0
+      drawn_pos_x[i] = 0.0
+      drawn_pos_y[i] = 0.0
+      scale_ratio_x[i] = 1.0
+      scale_ratio_y[i] = 1.0
+      yb[i] = 0.0
+      al[i] = 1.0
+      c_top[i] = -1.0e9
+      c_bot[i] = 1.0e9
+      xb[i] = 0.0
+      c_left[i] = -1.0e9
+      c_right[i] = 1.0e9
+      row_at[i] = 0.0
+      col_at[i] = 0.0
+      set_out[i] = -1.0
+      rev_at[i] = -1.0
+      in_row[i] = false
+      by_scroll[i] = false
+      put_now[i] = false
+      shaken[i] = false
+      stuck[i] = false
+      ordered[i] = false
+      reused_ep[i] = 0
+      answered_in[i] = -1
     }
   }
+  self.count_reset(k)
   self.order.clear()
   self.up.clear()
   self.gone.clear()
   self.rehead.clear()
-  self.count.clear()
+  self.puts_now.clear()
+  self.laids_now.clear()
+}
+
+///|
+fn SizesScratch::prepare_pure_tree(self : SizesScratch, k : Int) -> Unit {
+  if self.cap < k {
+    self.prepare(k)
+    return
+  }
+  let c_top = self.c_top
+  let c_bot = self.c_bot
+  let c_left = self.c_left
+  let c_right = self.c_right
+  let row_at = self.row_at
+  let col_at = self.col_at
+  let set_out = self.set_out
+  let in_row = self.in_row
+  let put_now = self.put_now
+  let stuck = self.stuck
+  let answered_in = self.answered_in
+  for i in 0..<k {
+    c_top[i] = -1.0e9
+    c_bot[i] = 1.0e9
+    c_left[i] = -1.0e9
+    c_right[i] = 1.0e9
+    row_at[i] = 0.0
+    col_at[i] = 0.0
+    set_out[i] = -1.0
+    in_row[i] = false
+    put_now[i] = false
+    stuck[i] = false
+    answered_in[i] = -1
+  }
+  self.gone.clear()
+  self.rehead.clear()
   self.puts_now.clear()
   self.laids_now.clear()
 }
@@ -199,7 +342,6 @@ fn SizesScratch::reset(self : SizesScratch) -> Unit {
   self.up.clear()
   self.gone.clear()
   self.rehead.clear()
-  self.count.clear()
   self.puts_now.clear()
   self.laids_now.clear()
 }
@@ -907,6 +1049,1244 @@ fn Ctx::sizes_try_skip_steady(self : Ctx, now : Double, period : Double) -> Bool
   true
 }
 
+fn sizes_check_measure(
+  scratch : SizesScratch,
+  steady_flags : FixedArray[Bool],
+  faults : Array[(Int, String, Int, Double)],
+  now : Double,
+  period : Double,
+  cur_action_seq : Int,
+  resized : Bool,
+  hand_now : Bool,
+  px_val : Double,
+  i : Int,
+  ns : SizesSeen,
+  m_kind : Int,
+  m_val : Double,
+  in_row_i : Bool,
+  shows : Bool,
+  holds_now : Bool,
+) -> Unit {
+  let slot = measure_slot(m_kind, in_row_i)
+  ns.touched = ns.touched | (1 << slot)
+  // (turned back where it was sampled before the hand last did a thing of its own (a press, a let-go, an action asked:
+  // rows_steady_action, counted, so a doing and a frame at one moment are told apart by which came first): that turn
+  // was the answer to what was asked before, the next one this answer's own, its first; a wheel's, a key's or a back
+  // gesture's moves go on as one doing, the turn before them still the one before)
+  if ns.turned[slot] > -1.0e8 && ns.turned_seq[slot] < cur_action_seq {
+    ns.turned[slot] = -1.0e9
+    ns.turned_seq[slot] = -1
+  }
+  let base = slot * 5
+  let slen = ns.seen_len[slot]
+  let gap = slen > 0 && now - ns.seen_t1[base + slen - 1] > 2.5 * period
+  if gap {
+    steady_flags[4] = true
+  }
+  if gap || resized || !shows || holds_now || (hand_now && scratch.by_scroll[i]) || scratch.put_now[i] {
+    if shows && holds_now {
+      ns.ever = ns.ever | (1 << slot)
+    }
+    ns.seen_len[slot] = 0
+    ns.first_unasked[slot] = false
+    return
+  }
+  if scratch.shaken[i] && m_kind == MEASURE_LEFT {
+    ns.seen_len[slot] = 0
+    ns.turned[slot] = -1.0e9
+    ns.turned_seq[slot] = -1
+    ns.first_unasked[slot] = false
+    return
+  }
+  if scratch.stuck[i] && in_row_i && m_kind == MEASURE_TOP {
+    ns.seen_len[slot] = 0
+    ns.turned[slot] = -1.0e9
+    ns.turned_seq[slot] = -1
+    ns.first_unasked[slot] = false
+    return
+  }
+  let mut flen = slen
+  if slen > 0 && now - ns.seen_t0[base + slen - 1] < 0.5 * period {
+    if slen == 2 && !frame_quiet.v {
+      ns.first_unasked[slot] = false
+    }
+    ns.seen_t1[base + slen - 1] = now
+    // (drawn again in the same frame after a doing: sampled after it only where it drew another value)
+    if ns.seen_val[base + slen - 1] != m_val {
+      ns.seen_seq[base + slen - 1] = cur_action_seq
+    }
+    ns.seen_val[base + slen - 1] = m_val
+  } else {
+    if slen == 1 && (ns.ever & (1 << slot)) == 0 {
+      ns.first_unasked[slot] = frame_quiet.v && (m_val - ns.seen_val[base]).abs() > 0.01
+      ns.ever = ns.ever | (1 << slot)
+    }
+    if slen == 5 {
+      for j in 0..<4 {
+        ns.seen_t0[base + j] = ns.seen_t0[base + j + 1]
+        ns.seen_t1[base + j] = ns.seen_t1[base + j + 1]
+        ns.seen_val[base + j] = ns.seen_val[base + j + 1]
+        ns.seen_seq[base + j] = ns.seen_seq[base + j + 1]
+      }
+      ns.seen_t0[base + 4] = now
+      ns.seen_t1[base + 4] = now
+      ns.seen_val[base + 4] = m_val
+      ns.seen_seq[base + 4] = cur_action_seq
+    } else {
+      ns.seen_t0[base + slen] = now
+      ns.seen_t1[base + slen] = now
+      ns.seen_val[base + slen] = m_val
+      ns.seen_seq[base + slen] = cur_action_seq
+      flen = slen + 1
+      ns.seen_len[slot] = flen
+    }
+  }
+  if flen >= 3 {
+    let mut steady = true
+    let mut si = if flen > 4 { flen - 4 } else { 0 }
+    while si < flen {
+      if ns.seen_val[base + si] != m_val {
+        steady = false
+        break
+      }
+      si = si + 1
+    }
+    if !steady {
+      let seen_arr : Array[(Double, Double, Double)] = Array::with_capacity(flen)
+      for j in 0..<flen {
+        seen_arr.push((ns.seen_t0[base + j], ns.seen_t1[base + j], ns.seen_val[base + j]))
+      }
+      let turned = ns.turned[slot]
+      let (fault, turn) = sizes_steady_fault(seen_arr, period, turned=turned, set_out=scratch.set_out[i], reversed=scratch.rev_at[i], unasked=ns.first_unasked[slot], px=px_val)
+      if turn != turned {
+        // (a turn found anew: of the doing its furthest sample was taken after)
+        let mut seq = cur_action_seq
+        for j in 0..<flen {
+          if ns.seen_t1[base + j] == turn {
+            seq = ns.seen_seq[base + j]
+          }
+        }
+        ns.turned_seq[slot] = seq
+      }
+      ns.turned[slot] = turn
+      match fault {
+        Some(f) => {
+          let went = ns.seen_val[base + flen - 1] - ns.seen_val[base + flen - 2]
+          let said = match m_kind {
+            0 => "its height "
+            2 => "its width "
+            3 => if in_row_i { "its left edge in its row " } else { "its left edge " }
+            _ => if in_row_i { "its place in its row " } else { "its place " }
+          }
+          faults.push((i, said + f, m_kind, went))
+        }
+        Option::None => ()
+      }
+    }
+  }
+}
+
+///|
+fn sizes_check_measure_reach(
+  step_reach : Option[StepReach],
+  scratch : SizesScratch,
+  steady_flags : FixedArray[Bool],
+  faults : Array[(Int, String, Int, Double)],
+  now : Double,
+  period : Double,
+  cur_action_seq : Int,
+  resized : Bool,
+  hand_now : Bool,
+  px_val : Double,
+  i : Int,
+  ns : SizesSeen,
+  m_kind : Int,
+  m_val : Double,
+  in_row_i : Bool,
+  shows : Bool,
+  holds_now : Bool,
+) -> Unit {
+  if reach_moved(step_reach, i, ns, m_kind, m_val, in_row_i, now) {
+    sizes_seen_forget(ns, measure_slot(m_kind, in_row_i), shows && holds_now)
+  } else {
+    sizes_check_measure(scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, m_kind, m_val, in_row_i, shows, holds_now)
+  }
+}
+
+struct SizesTreeBuf {
+  mut cap : Int
+  mut len : Int
+  mut parent : FixedArray[Int]
+  mut kind : FixedArray[Int]
+  mut ident : FixedArray[Int]
+  mut x : FixedArray[Double]
+  mut y : FixedArray[Double]
+  mut fw : FixedArray[Double]
+  mut fh : FixedArray[Double]
+  mut bg : FixedArray[Int64]
+  mut opacity : FixedArray[Double]
+  mut clip : FixedArray[Bool]
+  mut draws_own : FixedArray[Bool]
+  mut tree_corrected : FixedArray[Double]
+  mut tree_rows : FixedArray[Bool]
+  mut scroll_held : FixedArray[Bool]
+  mut group_alpha : FixedArray[Double]
+  mut scroll_by : FixedArray[Int]
+  mut has_gd : FixedArray[Bool]
+  mut fid_at : FixedArray[Int]
+  mut fid_gen : FixedArray[Int]
+  mut scale : FixedArray[Double]
+  mut text : FixedArray[String]
+  mut is_scroller : FixedArray[Bool]
+  mut list_set_out : FixedArray[Double]
+  mut orig_idx : FixedArray[Int]
+  mut node_to_tb : FixedArray[Int]
+  box_at : Array[Int]
+}
+
+fn SizesTreeBuf::new() -> SizesTreeBuf {
+  SizesTreeBuf::{
+    cap: 0,
+    len: 0,
+    parent: FixedArray::make(0, -1),
+    kind: FixedArray::make(0, 0),
+    ident: FixedArray::make(0, 0),
+    x: FixedArray::make(0, 0.0),
+    y: FixedArray::make(0, 0.0),
+    fw: FixedArray::make(0, 0.0),
+    fh: FixedArray::make(0, 0.0),
+    bg: FixedArray::make(0, 0L),
+    opacity: FixedArray::make(0, 1.0),
+    clip: FixedArray::make(0, false),
+    draws_own: FixedArray::make(0, false),
+    tree_corrected: FixedArray::make(0, 0.0),
+    tree_rows: FixedArray::make(0, false),
+    scroll_held: FixedArray::make(0, false),
+    group_alpha: FixedArray::make(0, 1.0),
+    scroll_by: FixedArray::make(0, -1),
+    has_gd: FixedArray::make(0, false),
+    fid_at: FixedArray::make(0, -1),
+    fid_gen: FixedArray::make(0, 0),
+    scale: FixedArray::make(0, 1.0),
+    text: FixedArray::make(0, ""),
+    is_scroller: FixedArray::make(0, false),
+    list_set_out: FixedArray::make(0, -1.0),
+    orig_idx: FixedArray::make(0, 0),
+    node_to_tb: FixedArray::make(0, -1),
+    box_at: [],
+  }
+}
+
+fn SizesTreeBuf::ensure(self : SizesTreeBuf, need : Int) -> Unit {
+  if self.cap >= need {
+    return
+  }
+  let n = if need > self.cap * 2 { need } else { self.cap * 2 }
+  let n = if n < 64 { 64 } else { n }
+  let old = self.len
+  let np = FixedArray::make(n, -1)
+  let nk = FixedArray::make(n, 0)
+  let ni = FixedArray::make(n, 0)
+  let nx = FixedArray::make(n, 0.0)
+  let ny = FixedArray::make(n, 0.0)
+  let nfw = FixedArray::make(n, 0.0)
+  let nfh = FixedArray::make(n, 0.0)
+  let nbg = FixedArray::make(n, 0L)
+  let nop = FixedArray::make(n, 1.0)
+  let ncl = FixedArray::make(n, false)
+  let ndo = FixedArray::make(n, false)
+  let ntc = FixedArray::make(n, 0.0)
+  let ntr = FixedArray::make(n, false)
+  let nsh = FixedArray::make(n, false)
+  let nga = FixedArray::make(n, 1.0)
+  let nsb = FixedArray::make(n, -1)
+  let ngd = FixedArray::make(n, false)
+  let nfa = FixedArray::make(n, -1)
+  let nfg = FixedArray::make(n, 0)
+  let nsc = FixedArray::make(n, 1.0)
+  let ntx = FixedArray::make(n, "")
+  let nis = FixedArray::make(n, false)
+  let nls = FixedArray::make(n, -1.0)
+  let noi = FixedArray::make(n, 0)
+  let nnt = FixedArray::make(n, -1)
+  if old > 0 {
+    self.parent.blit_to(np, len=old)
+    self.kind.blit_to(nk, len=old)
+    self.ident.blit_to(ni, len=old)
+    self.x.blit_to(nx, len=old)
+    self.y.blit_to(ny, len=old)
+    self.fw.blit_to(nfw, len=old)
+    self.fh.blit_to(nfh, len=old)
+    self.bg.blit_to(nbg, len=old)
+    self.opacity.blit_to(nop, len=old)
+    self.clip.blit_to(ncl, len=old)
+    self.draws_own.blit_to(ndo, len=old)
+    self.tree_corrected.blit_to(ntc, len=old)
+    self.tree_rows.blit_to(ntr, len=old)
+    self.scroll_held.blit_to(nsh, len=old)
+    self.group_alpha.blit_to(nga, len=old)
+    self.scroll_by.blit_to(nsb, len=old)
+    self.has_gd.blit_to(ngd, len=old)
+    self.fid_at.blit_to(nfa, len=old)
+    self.fid_gen.blit_to(nfg, len=old)
+    self.scale.blit_to(nsc, len=old)
+    self.is_scroller.blit_to(nis, len=old)
+    self.list_set_out.blit_to(nls, len=old)
+    self.orig_idx.blit_to(noi, len=old)
+    for i in 0..<old {
+      ntx[i] = self.text[i]
+    }
+  }
+  self.cap = n
+  self.parent = np
+  self.kind = nk
+  self.ident = ni
+  self.x = nx
+  self.y = ny
+  self.fw = nfw
+  self.fh = nfh
+  self.bg = nbg
+  self.opacity = nop
+  self.clip = ncl
+  self.draws_own = ndo
+  self.tree_corrected = ntc
+  self.tree_rows = ntr
+  self.scroll_held = nsh
+  self.group_alpha = nga
+  self.scroll_by = nsb
+  self.has_gd = ngd
+  self.fid_at = nfa
+  self.fid_gen = nfg
+  self.scale = nsc
+  self.text = ntx
+  self.is_scroller = nis
+  self.list_set_out = nls
+  self.orig_idx = noi
+  self.node_to_tb = nnt
+}
+
+///|
+/// Populate the unified SoA buffer directly from a pure `view::Tree` (skipping `with_tree_nodes` / `ui::Node`).
+/// Returns `true` when every node ident is guaranteed unique without hash-counting.
+fn SizesTreeBuf::fill_from_tree(self : SizesTreeBuf, tr : view::Tree, base_off : Int, c : Ctx) -> Bool {
+  let prev_len = self.len
+  self.len = 0
+  self.box_at.clear()
+  let cap_gaps = gaps_tree_words_capture.v && tr.node_looks_n == 0
+  let cap_has_particles = if cap_gaps { tr.has_particle_flights() } else { false }
+  let cap_has_extras = if cap_gaps { !tree_fields.is_empty() || !tree_terminals.is_empty() } else { false }
+  if cap_gaps {
+    gaps_tree_words_buf.clear()
+  }
+  let mut max_at = 0
+  let mut max_gen = 0
+  tr.each_drawn_sizes(fn(at, gen, holder, dx, dy, dw, dh, dalpha, s, draws_own, bg, clips, corr, rows, scroll_held, ga, scroll_by, has_gd, dwords, dwords_look, dwords_breaks, bones_zero) {
+    if at > max_at { max_at = at }
+    if gen > max_gen { max_gen = gen }
+    let i = self.len
+    let add = if dwords != "" { 2 } else { 1 }
+    if i + add > self.cap {
+      self.ensure(i + add)
+    }
+    let parent = if holder >= 0 { self.box_at[holder] } else { -1 }
+    self.box_at.push(i)
+    self.parent[i] = parent
+    self.kind[i] = kind_box
+    self.ident[i] = -(at * 65599 + gen) - 1
+    self.x[i] = dx
+    self.y[i] = dy
+    self.fw[i] = dw
+    self.fh[i] = dh
+    self.bg[i] = bg
+    self.opacity[i] = dalpha
+    self.clip[i] = clips
+    self.draws_own[i] = draws_own
+    self.tree_corrected[i] = corr
+    self.tree_rows[i] = rows
+    self.scroll_held[i] = scroll_held
+    self.group_alpha[i] = ga
+    self.scroll_by[i] = scroll_by
+    self.has_gd[i] = has_gd
+    self.fid_at[i] = at
+    self.fid_gen[i] = gen
+    self.scale[i] = s
+    self.text[i] = ""
+    self.is_scroller[i] = false
+    self.list_set_out[i] = -1.0
+    self.orig_idx[i] = i + base_off
+    if dwords != "" {
+      let wi = i + 1
+      self.parent[wi] = i
+      self.kind[wi] = kind_text
+      self.ident[wi] = 0
+      self.x[wi] = dx
+      self.y[wi] = dy
+      self.fw[wi] = 0.0
+      self.fh[wi] = 0.0
+      self.bg[wi] = 0L
+      self.opacity[wi] = 1.0
+      self.clip[wi] = false
+      self.draws_own[wi] = true
+      self.tree_corrected[wi] = 0.0
+      self.tree_rows[wi] = false
+      self.scroll_held[wi] = false
+      self.group_alpha[wi] = 1.0
+      self.scroll_by[wi] = -1
+      self.has_gd[wi] = false
+      self.fid_at[wi] = -1
+      self.fid_gen[wi] = 0
+      self.scale[wi] = s
+      self.text[wi] = view_words_set(dwords, dwords_look, dwords_breaks)
+      self.is_scroller[wi] = false
+      self.list_set_out[wi] = -1.0
+      self.orig_idx[wi] = wi + base_off
+      self.len = wi + 1
+    } else {
+      self.len = i + 1
+    }
+    if cap_gaps && bones_zero &&
+    (dwords != "" || (cap_has_extras && (tree_fields.contains(view::NodeId::{ at, gen }) || tree_terminals.contains(view::NodeId::{ at, gen })))) {
+      gaps_push_tree_word(tr, cap_has_particles, cap_has_extras, view::NodeId::{ at, gen }, dx, dy, dw, dh, dalpha, dwords, dwords_look, dwords_breaks, gaps_tree_words_buf)
+    }
+  })
+  if cap_gaps {
+    gaps_tree_words_valid.v = true
+  }
+  for i in self.len..<prev_len {
+    self.text[i] = ""
+  }
+  (base_off == 0 || c.nodes[0].ident == 0) && max_at < 32000 && max_gen < 65599
+}
+
+///|
+/// Populate the unified SoA buffer from `c.nodes[0..<c.count]` in topological order (parents before children).
+fn SizesTreeBuf::fill_from_ctx(self : SizesTreeBuf, c : Ctx, scratch : SizesScratch, tree : Option[view::Tree]) -> Unit {
+  let prev_len = self.len
+  let k = c.count
+  self.len = 0
+  if k > self.cap {
+    self.ensure(k)
+  }
+  scratch.prepare(k)
+  let fid_at = scratch.fid_at
+  let fid_gen = scratch.fid_gen
+  for si in 0..<tree_frame_ids.slot_len() {
+    guard tree_frame_ids.slot_live(si) else { continue }
+    let idx = tree_frame_ids.slot_key(si)
+    if idx >= 0 && idx < k {
+      let id = tree_frame_ids.slot_val(si)
+      fid_at[idx] = id.at
+      fid_gen[idx] = id.gen
+    }
+  }
+  let order = scratch.order
+  let ordered = scratch.ordered
+  let up = scratch.up
+  for i in 0..<k {
+    if ordered[i] {
+      continue
+    }
+    let mut cur = i
+    while cur >= 0 && cur < k && !ordered[cur] {
+      ordered[cur] = true
+      up.push(cur)
+      cur = c.nodes[cur].parent
+    }
+    while up.length() > 0 {
+      match up.pop() {
+        Some(v) => order.push(v)
+        None => ()
+      }
+    }
+  }
+  let node_to_tb = self.node_to_tb
+  for tb_i in 0..<k {
+    node_to_tb[order[tb_i]] = tb_i
+  }
+  for tb_i in 0..<k {
+    let orig_i = order[tb_i]
+    let n = c.nodes[orig_i]
+    let p = n.parent
+    let fat = fid_at[orig_i]
+    let fgen = fid_gen[orig_i]
+    let has_fid = fat >= 0
+    self.parent[tb_i] = if p >= 0 && p < k { node_to_tb[p] } else { -1 }
+    self.kind[tb_i] = n.kind
+    self.ident[tb_i] = n.ident
+    self.x[tb_i] = n.x
+    self.y[tb_i] = n.y
+    self.fw[tb_i] = n.fw
+    self.fh[tb_i] = n.fh
+    self.bg[tb_i] = n.bg
+    self.opacity[tb_i] = n.opacity
+    self.clip[tb_i] = n.clip
+    self.draws_own[tb_i] = n.draws_own()
+    self.tree_corrected[tb_i] = n.tree_corrected
+    self.tree_rows[tb_i] = n.tree_rows
+    self.scroll_held[tb_i] = tree_scroll_held_at.contains(orig_i)
+    self.group_alpha[tb_i] = if has_fid {
+      match tree {
+        Some(tr) => tr.group_alpha_at(fat, fgen)
+        Option::None => 1.0
+      }
+    } else {
+      1.0
+    }
+    self.scroll_by[tb_i] = if has_fid {
+      match tree {
+        Some(tr) => tr.scroll_off_by_at(fat, fgen)
+        Option::None => -1
+      }
+    } else {
+      -1
+    }
+    self.has_gd[tb_i] = has_fid
+    self.fid_at[tb_i] = fat
+    self.fid_gen[tb_i] = fgen
+    self.scale[tb_i] = if has_fid { corner_scale_at.get(orig_i).unwrap_or(1.0) } else { 1.0 }
+    self.text[tb_i] = n.text
+    self.is_scroller[tb_i] = n.scroller != 0
+    self.list_set_out[tb_i] = if n.kind == kind_list {
+      match c.lists.get(n.id) {
+        Some(st) => {
+          let rows = match st.causes {
+            Some(cs) => cs.start
+            Option::None => -1.0
+          }
+          dmax(rows, st.put_at)
+        }
+        Option::None => -1.0
+      }
+    } else {
+      -1.0
+    }
+    self.orig_idx[tb_i] = orig_i
+  }
+  self.len = k
+  for i in k..<prev_len {
+    self.text[i] = ""
+  }
+}
+
+// invar-process-global: scratch buffer for unified SoA sizes_faults
+let sizes_tree_buf : SizesTreeBuf = SizesTreeBuf::new()
+
+///|
+/// Unified sizes_faults evaluation over `SizesTreeBuf` (in topological order `0..<tb.len`).
+/// When `has_legacy` is false (pure-tree path), `ya == 1`, `yb == 0`, `xb == 0`, no legacy `drawn_entry`/island
+/// lookups run, and `with_tree_nodes` is only entered lazily if a fault is detected.
+fn Ctx::sizes_faults_from_buf(
+  self : Ctx,
+  tb : SizesTreeBuf,
+  has_legacy : Bool,
+  unique_idents : Bool,
+  base_off : Int,
+  tree : Option[view::Tree],
+  now : Double,
+  period : Double,
+  cur_action_seq : Int,
+  cur_visit_seq : Int,
+  resized : Bool,
+  hand_now : Bool,
+  steady_flags : FixedArray[Bool],
+  out : Array[(Bool, String)],
+) -> Unit {
+  let k = tb.len
+  let scratch = sizes_steady.scratch
+  if !has_legacy {
+    scratch.prepare_pure_tree(k)
+  }
+  let t_parent = tb.parent
+  let t_kind = tb.kind
+  let t_ident = tb.ident
+  let t_x = tb.x
+  let t_y = tb.y
+  let t_fw = tb.fw
+  let t_fh = tb.fh
+  let t_bg = tb.bg
+  let t_opacity = tb.opacity
+  let t_clip = tb.clip
+  let t_draws_own = tb.draws_own
+  let t_tree_corrected = tb.tree_corrected
+  let t_tree_rows = tb.tree_rows
+  let t_scroll_held = tb.scroll_held
+  let t_group_alpha = tb.group_alpha
+  let t_scroll_by = tb.scroll_by
+  let t_has_gd = tb.has_gd
+  let t_fid_at = tb.fid_at
+  let t_fid_gen = tb.fid_gen
+  let t_scale = tb.scale
+  let t_text = tb.text
+  let t_is_scroller = tb.is_scroller
+  let t_list_set_out = tb.list_set_out
+  let t_orig_idx = tb.orig_idx
+  if !unique_idents {
+    if !has_legacy {
+      scratch.count_reset(k)
+      if base_off == 1 {
+        scratch.count_inc(self.nodes[0].ident)
+      }
+    }
+    for i in 0..<k {
+      scratch.count_inc(t_ident[i])
+    }
+  }
+  let faults : Array[(Int, String, Int, Double)] = []
+  let ya = scratch.ya
+  let yb = scratch.yb
+  let xb = scratch.xb
+  let sx_at = scratch.sx_at
+  let sy_at = scratch.sy_at
+  let drawn_pos_x = scratch.drawn_pos_x
+  let drawn_pos_y = scratch.drawn_pos_y
+  let scale_ratio_x = scratch.scale_ratio_x
+  let scale_ratio_y = scratch.scale_ratio_y
+  let al = scratch.al
+  let c_top = scratch.c_top
+  let c_bot = scratch.c_bot
+  let c_left = scratch.c_left
+  let c_right = scratch.c_right
+  let row_at = scratch.row_at
+  let col_at = scratch.col_at
+  let in_row = scratch.in_row
+  let set_out = scratch.set_out
+  let by_scroll = scratch.by_scroll
+  let put_now = scratch.put_now
+  let shaken = scratch.shaken
+  let rev_at = scratch.rev_at
+  let stuck = scratch.stuck
+  let reused_ep = scratch.reused_ep
+  let puts_now = scratch.puts_now
+  let laids_now = scratch.laids_now
+  let has_way_rev = match tree {
+    Some(tr) => tr.has_way_reversed()
+    Option::None => false
+  }
+  let has_sticks = match tree {
+    Some(tr) => tr.sticks_any()
+    Option::None => false
+  }
+  let has_shakes = match tree {
+    Some(tr) => tr.has_shakes()
+    Option::None => false
+  }
+  let has_reused = match tree {
+    Some(tr) => tr.has_reused_epochs()
+    Option::None => false
+  }
+  let has_laids = match tree {
+    Some(tr) => tr.has_laid_saids()
+    Option::None => false
+  }
+  let has_lifted = match tree {
+    Some(tr) => tr.has_lifted()
+    Option::None => false
+  }
+  for i in 0..<k {
+    let p = t_parent[i]
+    let palpha = if p >= 0 && p < k { al[p] } else { 1.0 }
+    let mut la = 1.0
+    let mut lb = 0.0
+    let mut lalpha = 1.0
+    let mut ldx = 0.0
+    let mut lax = 1.0
+    if has_legacy {
+      match self.drawn_entry(t_orig_idx[i]) {
+        Option::Some(e) => {
+          let l = e.look_now()
+          let oy = t_y[i] + l.oy * t_fh[i]
+          la = l.sy
+          lb = oy * (1.0 - l.sy) + l.dy
+          lalpha = l.alpha
+          ldx = l.dx
+          lax = l.sx
+        }
+        Option::None => ()
+      }
+    }
+    let fat = t_fid_at[i]
+    let fgen = t_fid_gen[i]
+    let has_fid = fat >= 0
+    if has_fid {
+      let ts = t_scale[i]
+      sx_at[i] = ts
+      sy_at[i] = ts
+    } else if has_legacy {
+      sx_at[i] = (if p >= 0 && p < k { sx_at[p] } else { 1.0 }) * lax
+      sy_at[i] = (if p >= 0 && p < k { sy_at[p] } else { 1.0 }) * la
+    } else {
+      sx_at[i] = if p >= 0 && p < k { sx_at[p] } else { 1.0 }
+      sy_at[i] = if p >= 0 && p < k { sy_at[p] } else { 1.0 }
+    }
+    if has_legacy {
+      let pa = if p >= 0 && p < k { ya[p] } else { 1.0 }
+      let pb = if p >= 0 && p < k { yb[p] } else { 0.0 }
+      ya[i] = pa * la
+      yb[i] = pa * lb + pb
+      xb[i] = (if p >= 0 && p < k { xb[p] } else { 0.0 }) + ldx
+    }
+    reused_ep[i] = if has_reused {
+      if has_fid {
+        match tree {
+          Some(tr) =>
+          match tr.reused_epoch_of(fat) {
+            Some(ep) => ep + 1
+            Option::None => 0
+          }
+          Option::None => if p >= 0 && p < k { reused_ep[p] } else { 0 }
+        }
+      } else if p >= 0 && p < k {
+        reused_ep[p]
+      } else {
+        0
+      }
+    } else {
+      0
+    }
+    let ga = t_group_alpha[i]
+    al[i] = palpha * t_opacity[i] * lalpha * (if ga <= 0.002 { 0.0 } else { ga })
+    by_scroll[i] = (p >= 0 && p < k && by_scroll[p]) ||
+    (if has_fid {
+      let by = t_scroll_by[i]
+      let moved = by >= 0 && (if p >= 0 && p < k { t_fid_at[p] } else { -1 }) != by
+      if moved {
+        match tree {
+          Some(tr) => {
+            let at = (tr.scroll_put_at(by), tr.scroll_keys_at(by))
+            puts_now.set(by, at)
+            if sizes_steady.puts.get(by) is Some(was) && was != at {
+              put_now[i] = true
+            }
+          }
+          Option::None => ()
+        }
+      }
+      moved
+    } else {
+      false
+    })
+    if has_laids && has_fid {
+      match tree {
+        Some(tr) =>
+        match tr.laid_said_of(fat) {
+          Some(w) => {
+            laids_now.set(fat, w)
+            if sizes_steady.laids.get(fat) is Some(was) && was != w {
+              put_now[i] = true
+            }
+          }
+          Option::None => ()
+        }
+        Option::None => ()
+      }
+    }
+    if p >= 0 && p < k && put_now[p] {
+      put_now[i] = true
+    }
+    if put_now[i] {
+      steady_flags[0] = true
+    }
+    if has_fid && has_sticks {
+      match tree {
+        Some(tr) if tr.is_sticky(view::NodeId::{ at: fat, gen: fgen }) => stuck[i] = true
+        _ => ()
+      }
+    }
+    shaken[i] = (p >= 0 && p < k && shaken[p]) ||
+    (if has_fid && has_shakes {
+      match tree {
+        Some(tr) => tr.shakes_at(fat, now)
+        Option::None => false
+      }
+    } else {
+      false
+    })
+    if shaken[i] {
+      steady_flags[2] = true
+    }
+    let parent_rev = if p >= 0 && p < k { rev_at[p] } else { -1.0 }
+    let own_rev = if has_way_rev && has_fid {
+      match tree {
+        Some(tr) => tr.way_reversed_at(fat)
+        Option::None => -1.0
+      }
+    } else {
+      -1.0
+    }
+    rev_at[i] = dmax(parent_rev, own_rev)
+    if p >= 0 && p < k {
+      c_top[i] = c_top[p]
+      c_bot[i] = c_bot[p]
+      c_left[i] = c_left[p]
+      c_right[i] = c_right[p]
+      if t_clip[p] {
+        let ptop = if has_legacy { ya[p] * t_y[p] + yb[p] } else { t_y[p] }
+        let pfh = if has_legacy { ya[p] * t_fh[p] } else { t_fh[p] }
+        c_top[i] = dmax(c_top[i], ptop)
+        c_bot[i] = dmin(c_bot[i], ptop + pfh)
+        let pleft = if has_legacy { t_x[p] + xb[p] } else { t_x[p] }
+        c_left[i] = dmax(c_left[i], pleft)
+        c_right[i] = dmin(c_right[i], pleft + t_fw[p])
+      }
+      if t_tree_rows[p] {
+        row_at[i] = if has_legacy { ya[i] * t_y[i] + yb[i] } else { t_y[i] }
+        col_at[i] = if has_legacy { t_x[i] + xb[i] } else { t_x[i] }
+        in_row[i] = true
+        set_out[i] = -1.0
+      } else if t_scroll_held[i] || (has_legacy && (t_kind[p] == kind_list || t_kind[p] == kind_scroll || t_is_scroller[p])) {
+        row_at[i] = if has_legacy { ya[i] * (t_y[i] + t_tree_corrected[p]) + yb[i] } else { t_y[i] + t_tree_corrected[p] }
+        col_at[i] = if has_legacy { t_x[i] + xb[i] } else { t_x[i] }
+        in_row[i] = true
+        set_out[i] = t_list_set_out[p]
+      } else {
+        row_at[i] = row_at[p]
+        col_at[i] = col_at[p]
+        in_row[i] = in_row[p]
+        set_out[i] = set_out[p]
+        stuck[i] = stuck[i] || stuck[p]
+      }
+      if stuck[i] {
+        steady_flags[3] = true
+      }
+      if has_lifted && has_fid {
+        match tree {
+          Some(tr) if tr.lifted_at(fat) => {
+            row_at[i] = 0.0
+            col_at[i] = 0.0
+            in_row[i] = false
+            set_out[i] = -1.0
+            rev_at[i] = own_rev
+          }
+          _ => ()
+        }
+      }
+    }
+  }
+  if !puts_now.is_empty() {
+    for si in 0..<puts_now.slot_len() {
+      guard puts_now.slot_live(si) else { continue }
+      sizes_steady.puts.set(puts_now.slot_key(si), puts_now.slot_val(si))
+    }
+  }
+  if !laids_now.is_empty() {
+    for si in 0..<laids_now.slot_len() {
+      guard laids_now.slot_live(si) else { continue }
+      sizes_steady.laids.set(laids_now.slot_key(si), laids_now.slot_val(si))
+    }
+  }
+  let step_reach : Option[StepReach] = match tree {
+    Some(tr) => {
+      let changed = tr.boxes_changed_between(sizes_steady.judged, now)
+      if changed.length() > 0 {
+        let reach = tr.boxes_reach(changed, now)
+        let tid = Array::make(k, -1)
+        for i in 0..<k {
+          let p = t_parent[i]
+          let fat = t_fid_at[i]
+          tid[i] = if fat >= 0 { fat } else if p >= 0 && p < k { tid[p] } else { -1 }
+        }
+        Some(
+          StepReach::{
+            tree: tr,
+            reach,
+            tid,
+            ya,
+            sx: sx_at,
+            moves_as: Array::make(k, -2),
+            within: Array::make(k, -1),
+            way_now: Array::make(k, 0),
+            moves_by: collections::ordered_map_new(),
+            ways: collections::ordered_map_new(),
+          },
+        )
+      } else {
+        None
+      }
+    }
+    Option::None => None
+  }
+  let answered_in = scratch.answered_in
+  match tree {
+    Some(tr) => {
+      let marked = tr.props_answered_between(sizes_steady.judged, now)
+      if marked.length() > 0 {
+        steady_flags[1] = true
+        let of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+        for i in 0..<k {
+          let fat = t_fid_at[i]
+          if fat >= 0 && !of.contains(fat) {
+            of.set(fat, i)
+          }
+        }
+        let roots : collections::OrderedSet[Int] = collections::ordered_set_new()
+        for a in marked {
+          guard of.get(a) is Some(i) else { continue }
+          let mut q = i
+          let mut root = -1
+          while q >= 0 && q < k {
+            let p = t_parent[q]
+            if p < 0 || p >= k {
+              break
+            }
+            if t_tree_rows[p] || t_scroll_held[q] || (has_legacy && (t_kind[p] == kind_list || t_kind[p] == kind_scroll || t_is_scroller[p])) {
+              root = p
+              break
+            }
+            if t_parent[p] < 0 {
+              root = q
+              break
+            }
+            q = p
+          }
+          if root >= 0 {
+            roots.insert(root)
+          }
+        }
+        for i in 0..<k {
+          let p = t_parent[i]
+          answered_in[i] = if roots.contains(i) {
+            i
+          } else if p >= 0 && p < k {
+            answered_in[p]
+          } else {
+            -1
+          }
+        }
+        let tid = Array::make(k, -1)
+        for i in 0..<k {
+          let p = t_parent[i]
+          let fat = t_fid_at[i]
+          tid[i] = if fat >= 0 { fat } else if p >= 0 && p < k { tid[p] } else { -1 }
+        }
+        let ways : collections::OrderedMap[Int, view::WaysAt] = collections::ordered_map_new()
+        for i in 0..<k {
+          if answered_in[i] < 0 {
+            continue
+          }
+          let within = if answered_in[i] < k { tid[answered_in[i]] } else { -1 }
+          let on = tid[i] >= 0 &&
+          (match ways.get(within) {
+            Some(w) => w.on_way(tid[i])
+            Option::None => {
+              let w = tr.ways_at(now, within=within)
+              ways.set(within, w)
+              w.on_way(tid[i])
+            }
+          })
+          if !on {
+            put_now[i] = true
+            steady_flags[0] = true
+          }
+        }
+      }
+    }
+    Option::None => ()
+  }
+  let has_particles = match tree {
+    Some(tr) => tr.has_particle_flights()
+    Option::None => false
+  }
+  let px_val = if self.scale > 0.0 { 1.0 / self.scale } else { 0.0 }
+  let reach_on = step_reach is Some(_)
+  let holds_now = self.down || view_holds()
+  let win_w = self.width
+  for i in 0..<k {
+    let nkind = t_kind[i]
+    let words = nkind == kind_text || nkind == kind_rich || nkind == kind_editor
+    let p = t_parent[i]
+    let boxed = words && t_fw[i] <= 0.0 && p >= 0 && p < k
+    let mut ident = t_ident[i]
+    let mut nx = t_x[i]
+    let mut nw_raw = t_fw[i]
+    let mut ny = t_y[i]
+    let mut nh = t_fh[i]
+    if boxed {
+      ident = t_ident[p]
+      if has_legacy {
+        nx = t_x[p] + xb[p] - xb[i]
+        nw_raw = t_fw[p]
+        ny = (ya[p] * t_y[p] + yb[p] - yb[i]) / ya[i]
+        nh = t_fh[p] * ya[p] / ya[i]
+      } else {
+        nx = t_x[p]
+        nw_raw = t_fw[p]
+        ny = t_y[p]
+        nh = t_fh[p]
+      }
+    }
+    if (!unique_idents && scratch.count_get(ident) != 1) || !t_draws_own[i] {
+      continue
+    }
+    let fat = t_fid_at[i]
+    let fgen = t_fid_gen[i]
+    let has_fid = fat >= 0
+    let ya_i = if has_legacy { ya[i] } else { 1.0 }
+    let gy = if has_legacy { ya_i * ny + yb[i] } else { ny }
+    let gh = if has_legacy { ya_i * nh } else { nh }
+    let xb_i = if has_legacy { xb[i] } else { 0.0 }
+    let mut top0 = gy
+    let mut bot0 = gy + gh
+    let mut ground_left = nx + xb_i
+    let mut ground_w = nw_raw
+    let mut got_drawn_ground = false
+    if has_legacy {
+      match self.drawn_entry(t_orig_idx[i]) {
+        Option::Some(de) =>
+        match de.ground {
+          Some((gx, gy0, gw, gh0, _)) => {
+            top0 = gy0
+            bot0 = gy0 + gh0
+            ground_left = gx
+            ground_w = gw
+            got_drawn_ground = true
+          }
+          None => ()
+        }
+        Option::None => ()
+      }
+    }
+    if !got_drawn_ground && has_fid && t_has_gd[i] {
+      match tree {
+        Some(tr) => {
+          let gd = tr.ground_drawn_at(fat, fgen)
+          top0 = gy + ya_i * gd.dy
+          bot0 = gy + gh + ya_i * (gd.dy + gd.dh)
+          ground_left = nx + xb_i + gd.dx
+          ground_w = nw_raw + gd.dw
+        }
+        Option::None => ()
+      }
+    }
+    let left0 = if words { nx + xb_i } else { ground_left }
+    let nw = if words { nw_raw } else { ground_w }
+    let placed = if has_legacy {
+      match self.nodes[t_orig_idx[i]].island {
+        Some(id) => {
+          let mut found = false
+          for op in old_placed {
+            if op.0 == id {
+              found = true
+              break
+            }
+          }
+          found
+        }
+        Option::None => true
+      }
+    } else {
+      true
+    }
+    let in_particle = has_particles && has_fid &&
+    (match tree {
+      Some(tr) => tr.in_particle_flight(view::NodeId::{ at: fat, gen: fgen })
+      Option::None => false
+    })
+    let shows = placed &&
+    !in_particle &&
+    al[i] > 0.05 &&
+    nw > 0.0 &&
+    dmin(bot0, c_bot[i]) > dmax(top0, c_top[i]) &&
+    dmin(left0 + nw, c_right[i]) > dmax(left0, c_left[i]) &&
+    left0 + nw > 0.0 &&
+    left0 < win_w
+    let row_top = if !words && has_fid && p >= 0 && p < k && t_tree_rows[p] {
+      let holder_at = t_fid_at[p]
+      if holder_at >= 0 &&
+      (match tree {
+        Some(tr) => tr.ground_follows_placed(view::NodeId::{ at: fat, gen: fgen }, view::NodeId::{ at: holder_at, gen: t_fid_gen[p] })
+        Option::None => false
+      }) {
+        row_at[p]
+      } else {
+        row_at[i]
+      }
+    } else {
+      row_at[i]
+    }
+    let in_row_i = in_row[i]
+    let row_left = if in_row_i { col_at[i] } else { 0.0 }
+    let nbg = t_bg[i]
+    let ntext = t_text[i]
+    let ns = match sizes_steady.seen.get(ident) {
+      Some(head) => {
+        let mut cur = head
+        let mut found : Option[SizesSeen] = Option::None
+        while true {
+          if cur.key_kind == nkind && cur.key_bg == nbg {
+            found = Some(cur)
+            break
+          }
+          match cur.next {
+            Some(nxt) => cur = nxt
+            Option::None => break
+          }
+        }
+        match found {
+          Some(s) => s
+          Option::None => {
+            let s = SizesSeen::new(nkind, nbg, ntext)
+            cur.next = Some(s)
+            s
+          }
+        }
+      }
+      Option::None => {
+        let s = SizesSeen::new(nkind, nbg, ntext)
+        sizes_steady.seen.set(ident, s)
+        s
+      }
+    }
+    ns.visit_seq = cur_visit_seq
+    drawn_pos_x[i] = left0
+    drawn_pos_y[i] = top0
+    if ns.reused != reused_ep[i] {
+      if ns.reused >= 0 {
+        ns.text = ntext
+        ns.ever = 0
+        ns.scale_at = -1.0e9
+        ns.scale_end = -1.0e9
+        ns.scale_prev_x = sx_at[i]
+        ns.scale_prev_y = sy_at[i]
+        ns.scale_now_x = sx_at[i]
+        ns.scale_now_y = sy_at[i]
+        for s in 0..<6 {
+          ns.seen_len[s] = 0
+          ns.turned[s] = -1.0e9
+          ns.turned_seq[s] = -1
+          ns.first_unasked[s] = false
+        }
+      }
+      ns.reused = reused_ep[i]
+    }
+    if ns.at != now {
+      ns.at = now
+      ns.touched = 0
+      let sx_i = sx_at[i]
+      let sy_i = sy_at[i]
+      let scale_gap = ns.scale_end > -1.0e8 && now - ns.scale_end > 2.5 * period
+      if scale_gap || resized || !shows || holds_now || (hand_now && by_scroll[i]) || put_now[i] {
+        ns.scale_at = -1.0e9
+        ns.scale_end = -1.0e9
+        ns.scale_prev_x = sx_i
+        ns.scale_prev_y = sy_i
+        ns.scale_now_x = sx_i
+        ns.scale_now_y = sy_i
+      } else if ns.scale_at < -1.0e8 {
+        ns.scale_at = now
+        ns.scale_end = now
+        ns.scale_prev_x = sx_i
+        ns.scale_prev_y = sy_i
+        ns.scale_now_x = sx_i
+        ns.scale_now_y = sy_i
+      } else if now - ns.scale_at < 0.5 * period {
+        ns.scale_end = now
+        ns.scale_now_x = sx_i
+        ns.scale_now_y = sy_i
+      } else {
+        ns.scale_at = now
+        ns.scale_end = now
+        ns.scale_prev_x = ns.scale_now_x
+        ns.scale_prev_y = ns.scale_now_y
+        ns.scale_now_x = sx_i
+        ns.scale_now_y = sy_i
+      }
+    }
+    scale_ratio_x[i] = if sx_at[i] > 0.0 { ns.scale_prev_x / sx_at[i] } else { 1.0 }
+    scale_ratio_y[i] = if sy_at[i] > 0.0 { ns.scale_prev_y / sy_at[i] } else { 1.0 }
+    if words && !physical_equal(ns.text, ntext) && ns.text != ntext {
+      ns.text = ntext
+      ns.seen_len[4] = 0
+      ns.turned[4] = -1.0e9
+      ns.turned_seq[4] = -1
+      ns.first_unasked[4] = false
+      ns.seen_len[5] = 0
+      ns.turned[5] = -1.0e9
+      ns.turned_seq[5] = -1
+      ns.first_unasked[5] = false
+    }
+    if reach_on {
+      if boxed {
+        sizes_check_measure_reach(step_reach, scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_LEFT, left0 - row_left, in_row_i, shows, holds_now)
+      } else {
+        sizes_check_measure_reach(step_reach, scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_HEIGHT, bot0 - top0, in_row_i, shows, holds_now)
+        sizes_check_measure_reach(step_reach, scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_TOP, top0 - row_top, in_row_i, shows, holds_now)
+        sizes_check_measure_reach(step_reach, scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_WIDTH, nw, in_row_i, shows, holds_now)
+        sizes_check_measure_reach(step_reach, scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_LEFT, left0 - row_left, in_row_i, shows, holds_now)
+      }
+    } else if boxed {
+      sizes_check_measure(scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_LEFT, left0 - row_left, in_row_i, shows, holds_now)
+    } else {
+      sizes_check_measure(scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_HEIGHT, bot0 - top0, in_row_i, shows, holds_now)
+      sizes_check_measure(scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_TOP, top0 - row_top, in_row_i, shows, holds_now)
+      sizes_check_measure(scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_WIDTH, nw, in_row_i, shows, holds_now)
+      sizes_check_measure(scratch, steady_flags, faults, now, period, cur_action_seq, resized, hand_now, px_val, i, ns, MEASURE_LEFT, left0 - row_left, in_row_i, shows, holds_now)
+    }
+  }
+  if !faults.is_empty() {
+    let placed : collections::OrderedMap[(Int, Bool), Double] = collections::ordered_map_new_pair()
+    for f in faults {
+      if measure_place(f.2) {
+        placed.set((f.0, measure_across(f.2)), f.3)
+      }
+    }
+    let carried : collections::OrderedSet[Int] = collections::ordered_set_new()
+    for fk, f in faults {
+      if !measure_place(f.2) {
+        continue
+      }
+      let across = measure_across(f.2)
+      let cpos = if across { drawn_pos_x[f.0] } else { drawn_pos_y[f.0] }
+      let mut p = t_parent[f.0]
+      while p >= 0 {
+        match placed.get((p, across)) {
+          Some(w) => {
+            let ppos = if across { drawn_pos_x[p] } else { drawn_pos_y[p] }
+            let ratio = if across { scale_ratio_x[p] } else { scale_ratio_y[p] }
+            let expected = w + (cpos - ppos) * (1.0 - ratio)
+            if (expected - f.3).abs() < 0.01 {
+              carried.insert(fk)
+              break
+            }
+          }
+          Option::None => ()
+        }
+        p = t_parent[p]
+      }
+    }
+    let holds : collections::OrderedSet[(Int, Bool)] = collections::ordered_set_from_array_pair([])
+    for fk, f in faults {
+      if carried.contains(fk) {
+        continue
+      }
+      let mut p = t_parent[f.0]
+      while p >= 0 {
+        holds.insert((p, measure_across(f.2)))
+        p = t_parent[p]
+      }
+    }
+    if has_legacy {
+      for fk, f in faults {
+        if !carried.contains(fk) && !holds.contains((f.0, measure_across(f.2))) {
+          let ni = t_orig_idx[f.0]
+          out.push((measure_across(f.2), self.sizes_steady_said(ni) + ": " + f.1 + self.sizes_steady_made(ni)))
+        }
+      }
+    } else {
+      self.with_tree_nodes(ground_drawn=false, fn() {
+        for fk, f in faults {
+          if !carried.contains(fk) && !holds.contains((f.0, measure_across(f.2))) {
+            let ni = t_orig_idx[f.0]
+            out.push((measure_across(f.2), self.sizes_steady_said(ni) + ": " + f.1 + self.sizes_steady_made(ni)))
+          }
+        }
+      })
+    }
+  }
+  if !faults.is_empty() || reach_on || has_particles || has_way_rev || holds_now {
+    steady_flags[5] = true
+  }
+}
+
 ///|
 /// The faults the frame just drawn (at `now`, the display's frames `period` apart) shows, each said once: whether it is
 /// along a row (measure_across), of whom, how.
@@ -935,877 +2315,49 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
   sizes_steady.action_seq = cur_action_seq
   sizes_visit_seq.v = sizes_visit_seq.v + 1
   let cur_visit_seq = sizes_visit_seq.v
-  self.with_tree_nodes(ground_drawn=false, fn() {
-    let tree = view_tree()
-    let k = self.count
-    let scratch = sizes_steady.scratch
-    scratch.prepare(k)
-    // (one ident twice in the frame: who either is, unsaid)
-    let count = scratch.count
-    for i in 0..<k {
-      let id = self.nodes[i].ident
-      count.set(id, count.get(id).unwrap_or(0) + 1)
-    }
-    // (each with what it measures (measure_*), and how far it went in the last frame)
-    let faults : Array[(Int, String, Int, Double)] = []
-    // (each node's drawn down the window as its looks and theirs over it have it, y -> a * y + b; how opaque; what
-    // of the window its holders' clips leave it; its row's top as drawn, where it is in a list's row, or in what a node of
-    // the tree scrolls (View::scrolls) or an old view's scroll: there the one node it holds, drawn moved by how far it is
-    // scrolled alone (Node's scroll_off), so what is in it measured from that node's top has the scroll taken out, but
-    // for where a page's list's scroll was put for what came out another height over what shows (Tree::scroll_corrected),
-    // what shows held where it was by it: worked out from what holds it)
-    // (which of the window's tree's nodes each of the frame's is, looked up once for all that asks it below)
-    let fids = scratch.fids
-    for i in 0..<k {
-      fids[i] = tree_frame_ids.get_or_default(i, no_frame_id)
-    }
-    let ya = scratch.ya
-    // (and how big it is drawn across and down, its holders' scales and its own (corner_scale_at for a node of the
-    // window's tree, as the tree's walk worked it out; else its holder's by its look's); its drawn edges, left and top, in
-    // the window's terms; and how big it was drawn in the frame before over how big now, across and down)
-    let sx_at = scratch.sx_at
-    let sy_at = scratch.sy_at
-    let drawn_pos_x = scratch.drawn_pos_x
-    let drawn_pos_y = scratch.drawn_pos_y
-    let scale_ratio_x = scratch.scale_ratio_x
-    let scale_ratio_y = scratch.scale_ratio_y
-    let yb = scratch.yb
-    let al = scratch.al
-    let c_top = scratch.c_top
-    let c_bot = scratch.c_bot
-    // (and across: how far its looks put it off where it is laid out, and what clips it there, so what is cut off to a
-    // side, a page slid off out of its column, shows as little as what is cut off above or below)
-    let xb = scratch.xb
-    let c_left = scratch.c_left
-    let c_right = scratch.c_right
-    let row_at = scratch.row_at
-    // (and its row's left edge as drawn, where it is in one: what is in it measured from there across)
-    let col_at = scratch.col_at
-    let in_row = scratch.in_row
-    // (and when the rows' way of the list it is in last set out: list_size.pion's RowCauses, -1 none)
-    let set_out = scratch.set_out
-    // (and whether it is moved by how far a column of the tree's is scrolled, by its offset alone (Node's scroll_off,
-    // Tree::scroll_off_by), other than as the one node the column holds: its bar's thumb and what that holds, along its
-    // track as the column goes, so in a frame the hand scrolled it as far in one frame as the hand did)
-    let by_scroll = scratch.by_scroll
-    // (and whether that column was put at once since the frame before (Scroll::put: a page's list brought to a block or
-    // its foot), or its list's keys changed by data since (what it holds another length): what it moves by its offset
-    // alone goes there with it in this frame, as far as the put took it, its thumb as long as what the column holds came
-    // to in that frame's layout, as it does in a frame the hand scrolled it (design invariant,
-    // 2026-11-13: a thumb says where the reader is in what the column holds, which the keys changing changes at once))
-    let put_now = scratch.put_now
-    // (and whether it shakes across now, itself or what holds it (View::shakes_while, motion's ShakeWay::shakes): where
-    // its left edge is drawn is that way's while it goes, turning back on purpose; its top and its sizes judged as ever)
-    let shaken = scratch.shaken
-    // Latest C1 velocity-preserving spring reversal timestamp on this node or an ancestor (-1.0 if none).
-    let rev_at = scratch.rev_at
-    let has_way_rev = match tree {
-      Some(tr) => tr.has_way_reversed()
-      Option::None => false
-    }
-    // (and whether it is held at a top as what scrolls it moves, itself or what holds it in its row (View::sticky):
-    // where it is down its row is the hold's, stopping as it is caught and going on as it is let go on purpose; its
-    // sizes, where it is across and where it is down out of a row judged as ever)
-    let stuck = scratch.stuck
-    // (and how many times the block of a page's list it is in was taken for another key (Tree::reused_epoch_of), one
-    // more; 0 in none: what is drawn in a block taken for another key is that key's, never the one before stepping, even
-    // where the block was out of sight between, put by)
-    let reused_ep = scratch.reused_ep
-    let puts_now = scratch.puts_now
-    let laids_now = scratch.laids_now
-    // (what holds each before it: a node of the window's tree put among the frame's may come after what it holds)
-    let order = scratch.order
-    let ordered = scratch.ordered
-    let up = scratch.up
-    for i in 0..<k {
-      up.clear()
-      let mut q = i
-      while q >= 0 && q < k && !ordered[q] {
-        ordered[q] = true
-        up.push(q)
-        q = self.nodes[q].parent
-      }
-      for j = up.length() - 1; j >= 0; j = j - 1 {
-        order.push(up[j])
-      }
-    }
-    for i in order {
-      let n = self.nodes[i]
-      let p = n.parent
-      let mut pa = 1.0
-      let mut pb = 0.0
-      let mut palpha = 1.0
-      if p >= 0 && p < k {
-        pa = ya[p]
-        pb = yb[p]
-        palpha = al[p]
-      }
-      let mut la = 1.0
-      let mut lb = 0.0
-      let mut lalpha = 1.0
-      let mut ldx = 0.0
-      let mut lax = 1.0
-      match self.drawn_entry(i) {
-        Some(e) => {
-          let l = e.look_now()
-          let oy = n.y + l.oy * n.fh
-          la = l.sy
-          lb = oy * (1.0 - l.sy) + l.dy
-          lalpha = l.alpha
-          ldx = l.dx
-          lax = l.sx
-        }
-        Option::None => ()
-      }
-      let fid = fids[i]
-      let has_fid = fid.at >= 0
-      if has_fid {
-        let ts = corner_scale_at.get(i).unwrap_or(1.0)
-        sx_at[i] = ts
-        sy_at[i] = ts
-      } else {
-        sx_at[i] = (if p >= 0 && p < k { sx_at[p] } else { 1.0 }) * lax
-        sy_at[i] = (if p >= 0 && p < k { sy_at[p] } else { 1.0 }) * la
-      }
-      xb[i] = (if p >= 0 && p < k { xb[p] } else { 0.0 }) + ldx
-      reused_ep[i] = if has_fid {
-        match tree {
-          Some(tr) =>
-          match tr.reused_epoch_of(fid.at) {
-            Some(ep) => ep + 1
-            Option::None => 0
-          }
-          Option::None => if p >= 0 && p < k { reused_ep[p] } else { 0 }
-        }
-      } else if p >= 0 && p < k {
-        reused_ep[p]
-      } else {
-        0
-      }
-      ya[i] = pa * la
-      yb[i] = pa * lb + pb
-      // (and its group's opacity (View::group_alpha): drawn as one layer at that opacity, what is in it seen no more
-      // than that; at 0.002 and under view_host draws none of it)
-      let ga = if has_fid {
-        match tree {
-          Some(tr) => tr.group_alpha_of(fid)
-          Option::None => 1.0
-        }
-      } else {
-        1.0
-      }
-      al[i] = palpha * n.opacity * lalpha * (if ga <= 0.002 { 0.0 } else { ga })
-      by_scroll[i] = (p >= 0 && p < k && by_scroll[p]) ||
-      (if has_fid {
-        match tree {
-          Some(tr) => {
-            let by = tr.scroll_off_by(fid)
-            // (not the one node the column holds, laid out in it: what is in that is measured with the scroll taken out)
-            let moved = by >= 0 && (if p >= 0 && p < k { fids[p].at } else { no_frame_id.at }) != by
-            if moved {
-              let at = (tr.scroll_put_at(by), tr.scroll_keys_at(by))
-              puts_now.set(by, at)
-              if sizes_steady.puts.get(by) is Some(was) && was != at {
-                put_now[i] = true
-              }
-            }
-            moved
-          }
-          Option::None => false
-        }
-      } else {
-        false
-      })
-      // (a node that lays what it holds out at another width than when the last frame was judged (View::lays_anew):
-      // what it holds laid out anew at once, its step in this frame its own, as the window made another size is)
-      if has_fid {
-        match tree {
-          Some(tr) =>
-          match tr.laid_said_of(fid.at) {
-            Some(w) => {
-              laids_now.set(fid.at, w)
-              if sizes_steady.laids.get(fid.at) is Some(was) && was != w {
-                put_now[i] = true
-              }
-            }
-            Option::None => ()
-          }
-          Option::None => ()
-        }
-      }
-      if p >= 0 && p < k && put_now[p] {
-        put_now[i] = true
-      }
-      if put_now[i] {
-        steady_flags[0] = true
-      }
-      if has_fid {
-        match tree {
-          Some(tr) if tr.sticks_any() && tr.is_sticky(fid) => stuck[i] = true
-          _ => ()
-        }
-      }
-      shaken[i] = (p >= 0 && p < k && shaken[p]) ||
-      (if has_fid {
-        match tree {
-          Some(tr) => tr.shakes_at(fid.at, now)
-          Option::None => false
-        }
-      } else {
-        false
-      })
-      if shaken[i] {
-        steady_flags[2] = true
-      }
-      let parent_rev = if p >= 0 && p < k { rev_at[p] } else { -1.0 }
-      let own_rev = if has_way_rev && has_fid {
-        match tree {
-          Some(tr) => tr.way_reversed_at(fid.at)
-          Option::None => -1.0
-        }
-      } else {
-        -1.0
-      }
-      rev_at[i] = dmax(parent_rev, own_rev)
-      if p >= 0 && p < k {
-        let pn = self.nodes[p]
-        c_top[i] = c_top[p]
-        c_bot[i] = c_bot[p]
-        c_left[i] = c_left[p]
-        c_right[i] = c_right[p]
-        if pn.clip {
-          let top = ya[p] * pn.y + yb[p]
-          c_top[i] = dmax(c_top[i], top)
-          c_bot[i] = dmin(c_bot[i], top + ya[p] * pn.fh)
-          let left = pn.x + xb[p]
-          c_left[i] = dmax(c_left[i], left)
-          c_right[i] = dmin(c_right[i], left + pn.fw)
-        }
-        if pn.tree_rows {
-          // (a row of a page's list of the window's tree: its place the list's (rows_steady.pion, Scroll::grew_above),
-          // what is in it measured from its top)
-          row_at[i] = ya[i] * n.y + yb[i]
-          col_at[i] = n.x + xb[i]
-          in_row[i] = true
-          set_out[i] = -1.0
-        } else if pn.kind == kind_list || pn.kind == kind_scroll || pn.scroller != 0 ||
-        tree_scroll_held_at.contains(i) {
-          // (less how far its scroll was put for what came out another height over what shows: what is under that moved
-          // down in it as far, held where it was)
-          row_at[i] = ya[i] * (n.y + pn.tree_corrected) + yb[i]
-          col_at[i] = n.x + xb[i]
-          in_row[i] = true
-          // (the moment its rows' way set out; or an old list's put elsewhere at once, Ctx::app_scrolled's `put_at`, as
-          // rows_steady.pion has it for the rows themselves: what it holds at its top, a head stuck under its edge
-          // (Node::stick), steps in its row then for no cause of its own)
-          set_out[i] = match self.lists.get(pn.id) {
-            Some(st) if pn.kind == kind_list => {
-              let rows = match st.causes {
-                Some(c) => c.start
-                Option::None => -1.0
-              }
-              dmax(rows, st.put_at)
-            }
-            _ => -1.0
-          }
-        } else {
-          row_at[i] = row_at[p]
-          col_at[i] = col_at[p]
-          in_row[i] = in_row[p]
-          set_out[i] = set_out[p]
-          stuck[i] = stuck[i] || stuck[p]
-        }
-        if stuck[i] {
-          steady_flags[3] = true
-        }
-        // (on a flight's way: drawn in the window's terms, in no row of what it is drawn among (shared.pion), what it
-        // holds measured from it as ever)
-        if has_fid {
-          match tree {
-            Some(tr) if tr.lifted_at(fid.at) => {
-              row_at[i] = 0.0
-              col_at[i] = 0.0
-              in_row[i] = false
-              set_out[i] = -1.0
-              rev_at[i] = own_rev
-            }
-            _ => ()
-          }
-        }
-      }
-    }
-    puts_now.each(fn(by, at) { sizes_steady.puts.set(by, at) })
-    laids_now.each(fn(at, w) { sizes_steady.laids.set(at, w) })
-    // (what a binding an answer wrote set again since the frame before (the window's tree's props_answered.pion): the column it is in
-    // (what scrolls round it, else what holds the page) changed with it in this frame, as it must, no jolt of its own,
-    // but for what is on a way not at its end then, its own or what carries it: a step of that is in the middle of a way,
-    // said as ever (design invariant, 2026-11-14))
-    // (what changed at once in a box laid out, quietly, since the frame before (the window's tree's boxes_changed.pion):
-    // that box, those holding it out to its column, and what each holds straight step with it, as they must, no jolt of
-    // their own; what is under one held straight steps in its place as that one does and no other way, its sizes as
-    // ever; what is on a way not at its end then, its own or what carries it in that column, said as ever)
-    // (made only in a frame a box changed in: none else read them)
-    let step_reach : Option[StepReach] = match tree {
-      Some(tr) => {
-        let changed = tr.boxes_changed_between(sizes_steady.judged, now)
-        if changed.length() > 0 {
-          let reach = tr.boxes_reach(changed, now)
-          let tid = Array::make(k, -1)
-          for i in order {
-            let p = self.nodes[i].parent
-            let id = fids[i]
-            tid[i] = if id.at >= 0 { id.at } else if p >= 0 && p < k { tid[p] } else { -1 }
-          }
-          // (what each node is told by them, and whether it is on a way, asked only of one that stepped, below)
-          Some(
-            StepReach::{
-              tree: tr,
-              reach,
-              tid,
-              ya,
-              sx: sx_at,
-              moves_as: Array::make(k, -2),
-              within: Array::make(k, -1),
-              way_now: Array::make(k, 0),
-              moves_by: collections::ordered_map_new(),
-              ways: collections::ordered_map_new(),
-            },
-          )
-        } else {
-          None
-        }
-      }
-      Option::None => None
-    }
-    let answered_in = scratch.answered_in
-    match tree {
-      Some(tr) => {
-        let marked = tr.props_answered_between(sizes_steady.judged, now)
-        if marked.length() > 0 {
-          steady_flags[1] = true
-          let of : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
-          for i in 0..<k {
-            let id = fids[i]
-            if id.at >= 0 && !of.contains(id.at) {
-              of.set(id.at, i)
-            }
-          }
-          let roots : collections::OrderedSet[Int] = collections::ordered_set_new()
-          for a in marked {
-            guard of.get(a) is Some(i) else { continue }
-            // (up to what scrolls round it, else the outermost but one: the page it is on, never all of the window)
-            let mut q = i
-            let mut root = -1
-            while q >= 0 && q < k {
-              let p = self.nodes[q].parent
-              if p < 0 || p >= k {
-                break
-              }
-              let pn = self.nodes[p]
-              if pn.tree_rows || pn.kind == kind_list || pn.kind == kind_scroll || pn.scroller != 0 ||
-              tree_scroll_held_at.contains(q) {
-                root = p
-                break
-              }
-              if self.nodes[p].parent < 0 {
-                root = q
-                break
-              }
-              q = p
-            }
-            if root >= 0 {
-              roots.insert(root)
-            }
-          }
-          for i in order {
-            let p = self.nodes[i].parent
-            answered_in[i] = if roots.contains(i) {
-              i
-            } else if p >= 0 && p < k {
-              answered_in[p]
-            } else {
-              -1
-            }
-          }
-          // (what is on a way not at its end, its own or what carries it (Tree::on_way_at): its step a jolt as ever)
-          let tid = Array::make(k, -1)
-          for i in order {
-            let p = self.nodes[i].parent
-            let id = fids[i]
-            tid[i] = if id.at >= 0 { id.at } else if p >= 0 && p < k { tid[p] } else { -1 }
-          }
-          // (each column's nodes asked within it of one WaysAt: each node's walk worked out once, not once for each node
-          // under it, and a row of siblings counted once, not once for each of them)
-          let ways : collections::OrderedMap[Int, view::WaysAt] = collections::ordered_map_new()
-          for i in 0..<k {
-            // (judged within the column the answer changed: what moves that column whole, a page sliding in, is no step
-            // in it)
-            if answered_in[i] < 0 {
-              continue
-            }
-            let within = if answered_in[i] < k { tid[answered_in[i]] } else { -1 }
-            let on = tid[i] >= 0 &&
-            (match ways.get(within) {
-              Some(w) => w.on_way(tid[i])
-              Option::None => {
-                let w = tr.ways_at(now, within=within)
-                ways.set(within, w)
-                w.on_way(tid[i])
-              }
-            })
-            if !on {
-              put_now[i] = true
-              steady_flags[0] = true
-            }
-          }
-        }
-      }
-      _ => ()
-    }
-    let has_particles = match tree {
-      Some(tr) => tr.has_particle_flights()
-      Option::None => false
-    }
-    let px_val = if self.scale > 0.0 { 1.0 / self.scale } else { 0.0 }
-    // (whether a box changed at once this frame: only then is a node's step asked of StepReach, below, one flag a node;
-    // a frame none changed in checks each measure as it did before any was kept)
-    let reach_on = step_reach is Some(_)
-    let check_measure = fn(i : Int, ns : SizesSeen, m_kind : Int, m_val : Double, in_row_i : Bool, shows : Bool, holds_now : Bool) -> Unit {
-      let slot = measure_slot(m_kind, in_row_i)
-      ns.touched = ns.touched | (1 << slot)
-      // (turned back where it was sampled before the hand last did a thing of its own (a press, a let-go, an action asked:
-      // rows_steady_action, counted, so a doing and a frame at one moment are told apart by which came first): that turn
-      // was the answer to what was asked before, the next one this answer's own, its first; a wheel's, a key's or a back
-      // gesture's moves go on as one doing, the turn before them still the one before)
-      if ns.turned[slot] > -1.0e8 && ns.turned_seq[slot] < cur_action_seq {
-        ns.turned[slot] = -1.0e9
-        ns.turned_seq[slot] = -1
-      }
-      let base = slot * 5
-      let slen = ns.seen_len[slot]
-      let gap = slen > 0 && now - ns.seen_t1[base + slen - 1] > 2.5 * period
-      if gap {
-        steady_flags[4] = true
-      }
-      if gap || resized || !shows || holds_now || (hand_now && by_scroll[i]) || put_now[i] {
-        if shows && holds_now {
-          ns.ever = ns.ever | (1 << slot)
-        }
-        ns.seen_len[slot] = 0
-        ns.first_unasked[slot] = false
-        return
-      }
-      if shaken[i] && m_kind == MEASURE_LEFT {
-        ns.seen_len[slot] = 0
-        ns.turned[slot] = -1.0e9
-        ns.turned_seq[slot] = -1
-        ns.first_unasked[slot] = false
-        return
-      }
-      if stuck[i] && in_row_i && m_kind == MEASURE_TOP {
-        ns.seen_len[slot] = 0
-        ns.turned[slot] = -1.0e9
-        ns.turned_seq[slot] = -1
-        ns.first_unasked[slot] = false
-        return
-      }
-      let mut flen = slen
-      if slen > 0 && now - ns.seen_t0[base + slen - 1] < 0.5 * period {
-        if slen == 2 && !frame_quiet.v {
-          ns.first_unasked[slot] = false
-        }
-        ns.seen_t1[base + slen - 1] = now
-        // (drawn again in the same frame after a doing: sampled after it only where it drew another value)
-        if ns.seen_val[base + slen - 1] != m_val {
-          ns.seen_seq[base + slen - 1] = cur_action_seq
-        }
-        ns.seen_val[base + slen - 1] = m_val
-      } else {
-        if slen == 1 && (ns.ever & (1 << slot)) == 0 {
-          ns.first_unasked[slot] = frame_quiet.v && (m_val - ns.seen_val[base]).abs() > 0.01
-          ns.ever = ns.ever | (1 << slot)
-        }
-        if slen == 5 {
-          for j in 0..<4 {
-            ns.seen_t0[base + j] = ns.seen_t0[base + j + 1]
-            ns.seen_t1[base + j] = ns.seen_t1[base + j + 1]
-            ns.seen_val[base + j] = ns.seen_val[base + j + 1]
-            ns.seen_seq[base + j] = ns.seen_seq[base + j + 1]
-          }
-          ns.seen_t0[base + 4] = now
-          ns.seen_t1[base + 4] = now
-          ns.seen_val[base + 4] = m_val
-          ns.seen_seq[base + 4] = cur_action_seq
-        } else {
-          ns.seen_t0[base + slen] = now
-          ns.seen_t1[base + slen] = now
-          ns.seen_val[base + slen] = m_val
-          ns.seen_seq[base + slen] = cur_action_seq
-          flen = slen + 1
-          ns.seen_len[slot] = flen
-        }
-      }
-      if flen >= 3 {
-        let mut steady = true
-        let mut si = if flen > 4 { flen - 4 } else { 0 }
-        while si < flen {
-          if ns.seen_val[base + si] != m_val {
-            steady = false
-            break
-          }
-          si = si + 1
-        }
-        if !steady {
-          let seen_arr : Array[(Double, Double, Double)] = Array::with_capacity(flen)
-          for j in 0..<flen {
-            seen_arr.push((ns.seen_t0[base + j], ns.seen_t1[base + j], ns.seen_val[base + j]))
-          }
-          let turned = ns.turned[slot]
-          let (fault, turn) = sizes_steady_fault(seen_arr, period, turned=turned, set_out=set_out[i], reversed=rev_at[i], unasked=ns.first_unasked[slot], px=px_val)
-          if turn != turned {
-            // (a turn found anew: of the doing its furthest sample was taken after)
-            let mut seq = cur_action_seq
-            for j in 0..<flen {
-              if ns.seen_t1[base + j] == turn {
-                seq = ns.seen_seq[base + j]
-              }
-            }
-            ns.turned_seq[slot] = seq
-          }
-          ns.turned[slot] = turn
-          match fault {
-            Some(f) => {
-              let went = ns.seen_val[base + flen - 1] - ns.seen_val[base + flen - 2]
-              let said = match m_kind {
-                0 => "its height "
-                2 => "its width "
-                3 => if in_row_i { "its left edge in its row " } else { "its left edge " }
-                _ => if in_row_i { "its place in its row " } else { "its place " }
-              }
-              faults.push((i, said + f, m_kind, went))
-            }
-            Option::None => ()
-          }
-        }
-      }
-    }
-    let holds_now = self.down || view_holds()
-    for i in 0..<k {
-      let n = self.nodes[i]
-      // (words the window's tree draws in a box of its own, laid out as that box, no size of their own (ident 0, width
-      // 0): where they stand is that box's, who they are its; measured across alone, as down they never were)
-      let words = n.kind == kind_text || n.kind == kind_rich || n.kind == kind_editor
-      let p = n.parent
-      let boxed = words && n.fw <= 0.0 && p >= 0 && p < k
-      let mut ident = n.ident
-      let mut nx = n.x
-      let mut nw_raw = n.fw
-      let mut ny = n.y
-      let mut nh = n.fh
-      if boxed {
-        let pn = self.nodes[p]
-        ident = pn.ident
-        nx = pn.x + xb[p] - xb[i]
-        nw_raw = pn.fw
-        ny = (ya[p] * pn.y + yb[p] - yb[i]) / ya[i]
-        nh = pn.fh * ya[p] / ya[i]
-      }
-      if count.get(ident).unwrap_or(0) != 1 || !n.draws_own() {
-        continue
-      }
-      let fid = fids[i]
-      let has_fid = fid.at >= 0
-      let gy = ya[i] * ny + yb[i]
-      let gh = ya[i] * nh
-      // (and across: where its ground starts and how wide it is drawn, the same way)
-      let mut top0 = gy
-      let mut bot0 = gy + gh
-      let mut ground_left = nx + xb[i]
-      let mut ground_w = nw_raw
-      let mut got_drawn_ground = false
-      match self.drawn_entry(i) {
-        Option::Some(de) =>
-        match de.ground {
-          Some((gx, gy0, gw, gh0, _)) => {
-            top0 = gy0
-            bot0 = gy0 + gh0
-            ground_left = gx
-            ground_w = gw
-            got_drawn_ground = true
-          }
-          None => ()
-        }
-        Option::None => ()
-      }
-      if !got_drawn_ground && has_fid {
-        match tree {
-          Some(tr) => {
-            let gd = tr.ground_drawn_of(fid)
-            top0 = gy + ya[i] * gd.dy
-            bot0 = gy + gh + ya[i] * (gd.dy + gd.dh)
-            ground_left = nx + xb[i] + gd.dx
-            ground_w = nw_raw + gd.dw
-          }
-          Option::None => ()
-        }
-      }
-      // (words are measured where they stand, their box's; a ground where it is drawn)
-      let left0 = if words { nx + xb[i] } else { ground_left }
-      let nw = if words { nw_raw } else { ground_w }
-      // (none of an old view the window's tree places nowhere now: laid out nowhere, its page off to a side)
-      let placed = match n.island {
-        Some(id) => {
-          let mut found = false
-          for p in old_placed {
-            if p.0 == id {
-              found = true
-              break
-            }
-          }
-          found
-        }
-        Option::None => true
-      }
-      let in_particle = has_particles && has_fid &&
-      (match tree {
-        Some(tr) => tr.in_particle_flight(fid)
-        Option::None => false
-      })
-      let shows = placed &&
-      !in_particle &&
-      al[i] > 0.05 &&
-      nw > 0.0 &&
-      dmin(bot0, c_bot[i]) > dmax(top0, c_top[i]) &&
-      dmin(left0 + nw, c_right[i]) > dmax(left0, c_left[i]) &&
-      // (nor what is off the window to a side: a page slid off out of its sheet, an old view's held in it)
-      left0 + nw > 0.0 &&
-      left0 < self.width
-      // A list band draws its ground across the rows it follows. The list's scroll correction keeps those rows in place.
-      let row_top = if !words && has_fid && p >= 0 && p < k && self.nodes[p].tree_rows {
-        let holder = fids[p]
-        if holder.at >= 0 && (match tree { Some(tr) => tr.ground_follows_placed(fid, holder), Option::None => false }) {
-          row_at[p]
-        } else {
-          row_at[i]
-        }
-      } else {
-        row_at[i]
-      }
-      let in_row_i = in_row[i]
-      let row_left = if in_row_i { col_at[i] } else { 0.0 }
-      let ns = match sizes_steady.seen.get(ident) {
-        Some(head) => {
-          let mut cur = head
-          let mut found : Option[SizesSeen] = Option::None
-          while true {
-            if cur.key_kind == n.kind && cur.key_bg == n.bg {
-              found = Some(cur)
-              break
-            }
-            match cur.next {
-              Some(nxt) => cur = nxt
-              Option::None => break
-            }
-          }
-          match found {
-            Some(s) => s
-            Option::None => {
-              let s = SizesSeen::new(n.kind, n.bg, n.text)
-              cur.next = Some(s)
-              s
-            }
-          }
-        }
-        Option::None => {
-          let s = SizesSeen::new(n.kind, n.bg, n.text)
-          sizes_steady.seen.set(ident, s)
-          s
-        }
-      }
-      ns.visit_seq = cur_visit_seq
-      drawn_pos_x[i] = left0
-      drawn_pos_y[i] = top0
-      // (its block taken for another key since it was last seen: another key's, seen anew from this frame, its first)
-      if ns.reused != reused_ep[i] {
-        if ns.reused >= 0 {
-          ns.text = n.text
-          ns.ever = 0
-          ns.scale_at = -1.0e9
-          ns.scale_end = -1.0e9
-          ns.scale_prev_x = sx_at[i]
-          ns.scale_prev_y = sy_at[i]
-          ns.scale_now_x = sx_at[i]
-          ns.scale_now_y = sy_at[i]
-          for s in 0..<6 {
-            ns.seen_len[s] = 0
-            ns.turned[s] = -1.0e9
-            ns.turned_seq[s] = -1
-            ns.first_unasked[s] = false
-          }
-        }
-        ns.reused = reused_ep[i]
-      }
-      if ns.at != now {
-        ns.at = now
-        ns.touched = 0
-        // (how big it is drawn, its frames as its samples': once a frame)
-        let sx_i = sx_at[i]
-        let sy_i = sy_at[i]
-        let scale_gap = ns.scale_end > -1.0e8 && now - ns.scale_end > 2.5 * period
-        if scale_gap || resized || !shows || holds_now || (hand_now && by_scroll[i]) || put_now[i] {
-          ns.scale_at = -1.0e9
-          ns.scale_end = -1.0e9
-          ns.scale_prev_x = sx_i
-          ns.scale_prev_y = sy_i
-          ns.scale_now_x = sx_i
-          ns.scale_now_y = sy_i
-        } else if ns.scale_at < -1.0e8 {
-          ns.scale_at = now
-          ns.scale_end = now
-          ns.scale_prev_x = sx_i
-          ns.scale_prev_y = sy_i
-          ns.scale_now_x = sx_i
-          ns.scale_now_y = sy_i
-        } else if now - ns.scale_at < 0.5 * period {
-          ns.scale_end = now
-          ns.scale_now_x = sx_i
-          ns.scale_now_y = sy_i
-        } else {
-          ns.scale_at = now
-          ns.scale_end = now
-          ns.scale_prev_x = ns.scale_now_x
-          ns.scale_prev_y = ns.scale_now_y
-          ns.scale_now_x = sx_i
-          ns.scale_now_y = sy_i
-        }
-      }
-      scale_ratio_x[i] = if sx_at[i] > 0.0 { ns.scale_prev_x / sx_at[i] } else { 1.0 }
-      scale_ratio_y[i] = if sy_at[i] > 0.0 { ns.scale_prev_y / sy_at[i] } else { 1.0 }
-      // (words saying another thing: new words where they stand across)
-      if words && !physical_equal(ns.text, n.text) && ns.text != n.text {
-        ns.text = n.text
-        ns.seen_len[4] = 0
-        ns.turned[4] = -1.0e9
-        ns.turned_seq[4] = -1
-        ns.first_unasked[4] = false
-        ns.seen_len[5] = 0
-        ns.turned[5] = -1.0e9
-        ns.turned_seq[5] = -1
-        ns.first_unasked[5] = false
-      }
-      if reach_on {
-        // (under a box held straight in one that changed at once, its place stepped as that box's did: the step is the
-        // change's, said of nothing, the measure seen again from here; first of them seen, the step it took is how far
-        // they all go: reach_moved)
-        let check = fn(m_kind : Int, m_val : Double) {
-          if reach_moved(step_reach, i, ns, m_kind, m_val, in_row_i, now) {
-            sizes_seen_forget(ns, measure_slot(m_kind, in_row_i), shows && holds_now)
-          } else {
-            check_measure(i, ns, m_kind, m_val, in_row_i, shows, holds_now)
-          }
-        }
-        if boxed {
-          check(MEASURE_LEFT, left0 - row_left)
-        } else if words {
-          check(MEASURE_TOP, top0 - row_top)
-          check(MEASURE_LEFT, left0 - row_left)
-        } else {
-          check(MEASURE_HEIGHT, bot0 - top0)
-          check(MEASURE_TOP, top0 - row_top)
-          check(MEASURE_WIDTH, nw)
-          check(MEASURE_LEFT, left0 - row_left)
-        }
-      } else if boxed {
-        check_measure(i, ns, MEASURE_LEFT, left0 - row_left, in_row_i, shows, holds_now)
-      } else if words {
-        check_measure(i, ns, MEASURE_TOP, top0 - row_top, in_row_i, shows, holds_now)
-        check_measure(i, ns, MEASURE_LEFT, left0 - row_left, in_row_i, shows, holds_now)
-      } else {
-        check_measure(i, ns, MEASURE_HEIGHT, bot0 - top0, in_row_i, shows, holds_now)
-        check_measure(i, ns, MEASURE_TOP, top0 - row_top, in_row_i, shows, holds_now)
-        check_measure(i, ns, MEASURE_WIDTH, nw, in_row_i, shows, holds_now)
-        check_measure(i, ns, MEASURE_LEFT, left0 - row_left, in_row_i, shows, holds_now)
-      }
-    }
-    // (what goes as what holds it went, by as far in the frame, carried by it: that one said, the outermost so carried,
-    // not each thing in it; down by its top, across by its left edge. What holds it drawn grown or shrunk about a point
-    // since the frame before, from s0 to s1, carries it by as far again as it stands from that holder's edge times
-    // 1 - s0 / s1, where it is now: what is further in goes further as it grows, nothing of its own)
-    let placed : collections::OrderedMap[(Int, Bool), Double] = collections::ordered_map_new_pair()
-    for f in faults {
-      if measure_place(f.2) {
-        placed.set((f.0, measure_across(f.2)), f.3)
-      }
-    }
-    let carried : collections::OrderedSet[Int] = collections::ordered_set_new()
-    for k, f in faults {
-      if !measure_place(f.2) {
-        continue
-      }
-      let across = measure_across(f.2)
-      let cpos = if across { drawn_pos_x[f.0] } else { drawn_pos_y[f.0] }
-      let mut p = self.nodes[f.0].parent
-      while p >= 0 {
-        match placed.get((p, across)) {
-          Some(w) => {
-            let ppos = if across { drawn_pos_x[p] } else { drawn_pos_y[p] }
-            let ratio = if across { scale_ratio_x[p] } else { scale_ratio_y[p] }
-            let expected = w + (cpos - ppos) * (1.0 - ratio)
-            if (expected - f.3).abs() < 0.01 {
-              carried.insert(k)
-              break
-            }
-          }
-          Option::None => ()
-        }
-        p = self.nodes[p].parent
-      }
-    }
-    // (else the innermost of what goes together, down or across: what holds it goes with it)
-    let holds : collections::OrderedSet[(Int, Bool)] = collections::ordered_set_from_array_pair([])
-    for k, f in faults {
-      if carried.contains(k) {
-        continue
-      }
-      let mut p = self.nodes[f.0].parent
-      while p >= 0 {
-        holds.insert((p, measure_across(f.2)))
-        p = self.nodes[p].parent
-      }
-    }
-    for k, f in faults {
-      if !carried.contains(k) && !holds.contains((f.0, measure_across(f.2))) {
-        out.push((measure_across(f.2), self.sizes_steady_said(f.0) + ": " + f.1 + self.sizes_steady_made(f.0)))
-      }
-    }
-    if !faults.is_empty() || reach_on || has_particles || has_way_rev || holds_now {
-      steady_flags[5] = true
-    }
+  let pure_tree_inert_ctx = self.count == 0 ||
+  (self.count == 1 && {
+    let r = self.nodes[0]
+    !r.draws_own() && r.parent < 0 && !r.clip && r.opacity == 1.0 && r.kind == kind_box && r.scroller == 0 && self.drawn_entry(0) is Option::None
   })
+  let tb = sizes_tree_buf
+  match view_app.v {
+    Some(tr) if pure_tree_inert_ctx && !old_whole.v && old_islands.is_empty() && !tree_nodes_scope.v.0 => {
+      let unique_idents = tb.fill_from_tree(tr, base_ctx_count, self)
+      self.sizes_faults_from_buf(tb, false, unique_idents, base_ctx_count, Some(tr), now, period, cur_action_seq, cur_visit_seq, resized, hand_now, steady_flags, out)
+    }
+    _ =>
+    self.with_tree_nodes(ground_drawn=false, fn() {
+      let tree = view_tree()
+      tb.fill_from_ctx(self, sizes_steady.scratch, tree)
+      self.sizes_faults_from_buf(tb, true, false, 0, tree, now, period, cur_action_seq, cur_visit_seq, resized, hand_now, steady_flags, out)
+    })
+  }
   sizes_steady.judged = now
   let gone = sizes_steady.scratch.gone
   let rehead = sizes_steady.scratch.rehead
-  let steady_ok = FixedArray::make(1,
-    sizes_steady.skip_enabled &&
-    !resized &&
-    !hand_now &&
-    !action_now &&
-    !steady_flags[0] &&
-    !steady_flags[1] &&
-    !steady_flags[2] &&
-    !steady_flags[3] &&
-    !steady_flags[4] &&
-    !steady_flags[5] &&
-    out.is_empty(),
-  )
-  sizes_steady.seen.each(fn(k, head) {
+  let mut steady_ok = sizes_steady.skip_enabled &&
+  !resized &&
+  !hand_now &&
+  !action_now &&
+  !steady_flags[0] &&
+  !steady_flags[1] &&
+  !steady_flags[2] &&
+  !steady_flags[3] &&
+  !steady_flags[4] &&
+  !steady_flags[5] &&
+  out.is_empty()
+  for si in 0..<sizes_steady.seen.slot_len() {
+    guard sizes_steady.seen.slot_live(si) else { continue }
+    let k = sizes_steady.seen.slot_key(si)
+    let head = sizes_steady.seen.slot_val(si)
     let mut new_head : Option[SizesSeen] = Option::None
     let mut prev : Option[SizesSeen] = Option::None
     let mut cur_opt : Option[SizesSeen] = Some(head)
     while cur_opt is Some(ns) {
       let nxt = ns.next
       if ns.visit_seq != cur_visit_seq {
-        steady_ok[0] = false
+        steady_ok = false
         match prev {
           Some(p) => p.next = nxt
           Option::None => ()
@@ -1819,7 +2371,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
             ns.turned[s] = -1.0e9
             ns.turned_seq[s] = -1
             ns.first_unasked[s] = false
-          } else if steady_ok[0] {
+          } else if steady_ok {
             let slen = ns.seen_len[s]
             if slen == 5 {
               any_visible = true
@@ -1832,23 +2384,23 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
               ns.seen_val[base + 3] != v0 ||
               ns.seen_val[base + 4] != v0 ||
               ns.seen_t1[base + 4] != now {
-                steady_ok[0] = false
+                steady_ok = false
               }
             } else if slen != 0 || ns.first_unasked[s] {
-              steady_ok[0] = false
+              steady_ok = false
             }
           }
         }
-        if steady_ok[0] {
+        if steady_ok {
           if any_visible {
             if ns.scale_at <= -1.0e8 ||
             ns.scale_end != now ||
             ns.scale_prev_x != ns.scale_now_x ||
             ns.scale_prev_y != ns.scale_now_y {
-              steady_ok[0] = false
+              steady_ok = false
             }
           } else if ns.scale_at > -1.0e8 {
-            steady_ok[0] = false
+            steady_ok = false
           }
         }
         if new_head is Option::None {
@@ -1862,7 +2414,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
       Option::None => gone.push(k)
       Some(nh) => if !physical_equal(nh, head) { rehead.push((k, nh)) }
     }
-  })
+  }
   for pair in rehead {
     sizes_steady.seen.set(pair.0, pair.1)
   }
@@ -1872,7 +2424,7 @@ fn Ctx::sizes_faults(self : Ctx, now : Double, period : Double) -> Array[(Bool, 
   let had_pruned = !rehead.is_empty() || !gone.is_empty()
   rehead.clear()
   gone.clear()
-  if steady_ok[0] &&
+  if steady_ok &&
   !had_pruned &&
   !old_whole.v &&
   old_islands.is_empty() &&
@@ -1983,8 +2535,8 @@ struct StepReach {
   reach : view::BoxesReach
   // (each node's tree node, its own or what it hangs from)
   tid : Array[Int]
-  ya : Array[Double]
-  sx : Array[Double]
+  ya : FixedArray[Double]
+  sx : FixedArray[Double]
   // (-2 not asked or told by none; -1 held straight, whole; else the box held straight it steps in its place under)
   moves_as : Array[Int]
   // (the column it is judged within)
