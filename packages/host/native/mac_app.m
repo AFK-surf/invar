@@ -5211,7 +5211,7 @@ static BOOL mac_scripted_input(void) {
 
 // A passive latency probe observes the same in-process windows as a normal run.
 static BOOL latency_driven_run(void) {
-  return latency_run() && (lat_running || script || mac_scripted_input());
+  return latency_run() && (atomic_load_explicit(&lat_running, memory_order_acquire) || script || mac_scripted_input());
 }
 
 static int32_t mac_relaunch(void);
