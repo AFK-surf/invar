@@ -620,7 +620,7 @@ extern "C" int32_t mb_capture_wgc_supported_traced(const MbWgcSupportedOpts *opt
     return wgc_probe_sync(out);
   }
   CloseHandle(th);
-  DWORD wr = WaitForSingleObject(ev, 50);
+  DWORD wr = WaitForSingleObject(ev, INFINITE);
   if (wr == WAIT_OBJECT_0) {
     LONG res = InterlockedCompareExchange(&wgc_cached, -1, -1);
     return res >= 0 ? (int32_t)res : 1;
