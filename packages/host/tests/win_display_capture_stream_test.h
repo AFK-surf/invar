@@ -13,6 +13,20 @@ static int capture_stream_test() {
   using namespace display_stream;
   if (white_gain(0) != 1.0 || white_gain(1000) != 1.0 || white_gain(2000) != 0.5) return 0;
   if (mb_capture_start(NULL, NULL, 1, 60, 0, 1)) return 0;
+  // Production WGC event handlers must implement IAgileObject (CreateFreeThreaded fires on an internal thread)
+  // and signal their Feed events on Invoke.
+  {
+    auto tf = std::make_shared<Feed>();
+    auto ah = make_frame_arrived_handler(tf);
+    auto ch = make_item_closed_handler(tf);
+    if (!ah || !ch) return 0;
+    ComPtr<IAgileObject> agile_a, agile_c;
+    if (FAILED(ah.As(&agile_a)) || !agile_a || FAILED(ch.As(&agile_c)) || !agile_c) return 0;
+    if (WaitForSingleObject(tf->arrived, 0) != WAIT_TIMEOUT ||
+        WaitForSingleObject(tf->closed, 0) != WAIT_TIMEOUT) return 0;
+    if (ah->Invoke(NULL, NULL) != S_OK || WaitForSingleObject(tf->arrived, 0) != WAIT_OBJECT_0) return 0;
+    if (ch->Invoke(NULL, NULL) != S_OK || WaitForSingleObject(tf->closed, 0) != WAIT_OBJECT_0) return 0;
+  }
   constexpr int layer = 4000030, out = 4000031;
   auto *device = static_cast<ID3D11Device *>(mb_render_device());
   // Left/right red 0/2, green 0.5, negative blue. White at 160 nits.

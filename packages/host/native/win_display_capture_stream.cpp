@@ -27,12 +27,23 @@
 
 namespace display_stream {
 using Microsoft::WRL::Callback;
+using Microsoft::WRL::ClassicCom;
 using Microsoft::WRL::ComPtr;
+using Microsoft::WRL::FtmBase;
+using Microsoft::WRL::Implements;
+using Microsoft::WRL::RuntimeClassFlags;
 using Microsoft::WRL::Wrappers::HStringReference;
 namespace wf = ABI::Windows::Foundation;
 namespace gfx = ABI::Windows::Graphics;
 namespace cap = ABI::Windows::Graphics::Capture;
 namespace dx = ABI::Windows::Graphics::DirectX;
+
+using FrameArrivedHandler = wf::ITypedEventHandler<cap::Direct3D11CaptureFramePool *, IInspectable *>;
+using ItemClosedHandler = wf::ITypedEventHandler<cap::GraphicsCaptureItem *, IInspectable *>;
+
+static void log_capture_hr(const char *step, HRESULT hr) {
+  fprintf(stderr, "win: display capture: %s failed hr=0x%08lx\n", step, (unsigned long)hr);
+}
 
 // scRGB 1.0 is 80 nits. The system reports SDR white in thousandths of that.
 static double white_gain(ULONG level) { return level ? 1000.0 / level : 1.0; }
@@ -79,6 +90,7 @@ struct Feed {
   ComPtr<ID3D11ShaderResourceView> view;
   int32_t width, height;
   double gain;
+  bool gen_logged = false;
   ~Feed() {
     for (HANDLE h : {stop, arrived, closed, drawn}) if (h) CloseHandle(h);
   }
@@ -130,9 +142,24 @@ static void deliver(void *arg) {
     LONG state = InterlockedExchange(&f->ready, 0);
     // A retiring device can fail before its loss hook detaches the feed.
     // Leave the stream handle alive for the restore hook.
-    if (!state || f->generation != mb_render_device_gen()) return;
-    bool ok = state > 0 &&
-              mb_render_capture_frame(s.layer, f->width, f->height, s.mips, f->gain, f->view.Get());
+    if (!state) return;
+    uint64_t cur_gen = mb_render_device_gen();
+    if (f->generation != cur_gen) {
+      if (!f->gen_logged) {
+        f->gen_logged = true;
+        fprintf(stderr, "win: display capture: deliver skipped (device gen mismatch feed=%llu cur=%llu)\n",
+                (unsigned long long)f->generation, (unsigned long long)cur_gen);
+      }
+      return;
+    }
+    bool ok = false;
+    if (state > 0) {
+      ok = mb_render_capture_frame(s.layer, f->width, f->height, s.mips, f->gain, f->view.Get()) != 0;
+      if (!ok) {
+        fprintf(stderr, "win: display capture: mb_render_capture_frame failed (id=%d layer=%d w=%d h=%d)\n",
+                s.handle, s.layer, f->width, f->height);
+      }
+    }
     // Drawing can itself rebuild the device and replace this worker.
     if (s.feed != f) return;
     if (ok) {
@@ -169,14 +196,38 @@ struct Session {
   }
 };
 
+static ComPtr<FrameArrivedHandler> make_frame_arrived_handler(const std::shared_ptr<Feed> &f) {
+  return Callback<Implements<RuntimeClassFlags<ClassicCom>, FrameArrivedHandler, FtmBase>>(
+      [f](cap::IDirect3D11CaptureFramePool *, IInspectable *) -> HRESULT {
+        SetEvent(f->arrived);
+        return S_OK;
+      });
+}
+
+static ComPtr<ItemClosedHandler> make_item_closed_handler(const std::shared_ptr<Feed> &f) {
+  return Callback<Implements<RuntimeClassFlags<ClassicCom>, ItemClosedHandler, FtmBase>>(
+      [f](cap::IGraphicsCaptureItem *, IInspectable *) -> HRESULT {
+        SetEvent(f->closed);
+        return S_OK;
+      });
+}
+
 static bool submit(Feed &f, cap::IDirect3D11CaptureFrame *frame, gfx::SizeInt32 size) {
   ComPtr<dx::Direct3D11::IDirect3DSurface> surface;
   ComPtr<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess> access;
   ComPtr<ID3D11Texture2D> texture;
-  if (!mb_capture_fit_dims(size.Width, size.Height, f.dim, &f.width, &f.height) ||
-      FAILED(frame->get_Surface(&surface)) || FAILED(surface.As(&access)) ||
-      FAILED(access->GetInterface(IID_PPV_ARGS(&texture))) ||
-      FAILED(f.device->CreateShaderResourceView(texture.Get(), NULL, &f.view))) return false;
+  if (!mb_capture_fit_dims(size.Width, size.Height, f.dim, &f.width, &f.height)) {
+    fprintf(stderr, "win: display capture: invalid frame size %dx%d (max_dim=%d)\n", size.Width, size.Height, f.dim);
+    return false;
+  }
+  HRESULT hr = frame->get_Surface(&surface);
+  if (FAILED(hr)) { log_capture_hr("get_Surface", hr); return false; }
+  hr = surface.As(&access);
+  if (FAILED(hr)) { log_capture_hr("surface.As(IDirect3DDxgiInterfaceAccess)", hr); return false; }
+  hr = access->GetInterface(IID_PPV_ARGS(&texture));
+  if (FAILED(hr)) { log_capture_hr("GetInterface(ID3D11Texture2D)", hr); return false; }
+  hr = f.device->CreateShaderResourceView(texture.Get(), NULL, &f.view);
+  if (FAILED(hr)) { log_capture_hr("CreateShaderResourceView", hr); return false; }
   bool ok = publish(f, 1);
   f.view.Reset();
   return ok;
@@ -191,14 +242,30 @@ static void capture(const std::shared_ptr<Feed> &f) {
   ComPtr<dx::Direct3D11::IDirect3DDevice> device;
   gfx::SizeInt32 size = {};
   constexpr auto format = dx::DirectXPixelFormat_R16G16B16A16Float;
-  if (FAILED(wf::GetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(), &factory)) ||
-      FAILED(factory->CreateForMonitor(f->monitor, IID_PPV_ARGS(&s.item))) ||
-      FAILED(s.item->get_Size(&size)) || size.Width <= 0 || size.Height <= 0 ||
-      FAILED(f->device.As(&dxgi)) || FAILED(CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), &wrapped)) ||
-      FAILED(wrapped.As(&device)) ||
-      FAILED(wf::GetActivationFactory(HStringReference(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool).Get(), &pools)) ||
-      FAILED(pools->CreateFreeThreaded(device.Get(), format, 2, size, &s.pool)) ||
-      FAILED(s.pool->CreateCaptureSession(s.item.Get(), &s.session))) return;
+  HRESULT hr = wf::GetActivationFactory(
+      HStringReference(RuntimeClass_Windows_Graphics_Capture_GraphicsCaptureItem).Get(), &factory);
+  if (FAILED(hr)) { log_capture_hr("GetActivationFactory(GraphicsCaptureItem)", hr); return; }
+  hr = factory->CreateForMonitor(f->monitor, IID_PPV_ARGS(&s.item));
+  if (FAILED(hr)) { log_capture_hr("CreateForMonitor", hr); return; }
+  hr = s.item->get_Size(&size);
+  if (FAILED(hr)) { log_capture_hr("get_Size", hr); return; }
+  if (size.Width <= 0 || size.Height <= 0) {
+    fprintf(stderr, "win: display capture: invalid item size %dx%d\n", size.Width, size.Height);
+    return;
+  }
+  hr = f->device.As(&dxgi);
+  if (FAILED(hr)) { log_capture_hr("device.As(IDXGIDevice)", hr); return; }
+  hr = CreateDirect3D11DeviceFromDXGIDevice(dxgi.Get(), &wrapped);
+  if (FAILED(hr)) { log_capture_hr("CreateDirect3D11DeviceFromDXGIDevice", hr); return; }
+  hr = wrapped.As(&device);
+  if (FAILED(hr)) { log_capture_hr("wrapped.As(IDirect3DDevice)", hr); return; }
+  hr = wf::GetActivationFactory(
+      HStringReference(RuntimeClass_Windows_Graphics_Capture_Direct3D11CaptureFramePool).Get(), &pools);
+  if (FAILED(hr)) { log_capture_hr("GetActivationFactory(Direct3D11CaptureFramePool)", hr); return; }
+  hr = pools->CreateFreeThreaded(device.Get(), format, 2, size, &s.pool);
+  if (FAILED(hr)) { log_capture_hr("CreateFreeThreaded", hr); return; }
+  hr = s.pool->CreateCaptureSession(s.item.Get(), &s.session);
+  if (FAILED(hr)) { log_capture_hr("CreateCaptureSession", hr); return; }
 
   ComPtr<cap::IGraphicsCaptureSession2> cursor;
   if (SUCCEEDED(s.session.As(&cursor))) cursor->put_IsCursorCaptureEnabled(false);
@@ -207,15 +274,21 @@ static void capture(const std::shared_ptr<Feed> &f) {
   ComPtr<cap::IGraphicsCaptureSession3> border;
   if (SUCCEEDED(s.session.As(&border))) border->put_IsBorderRequired(false);
 #endif
-  auto ready = Callback<wf::ITypedEventHandler<cap::Direct3D11CaptureFramePool *, IInspectable *>>(
-      [f](cap::IDirect3D11CaptureFramePool *, IInspectable *) -> HRESULT { SetEvent(f->arrived); return S_OK; });
-  auto gone = Callback<wf::ITypedEventHandler<cap::GraphicsCaptureItem *, IInspectable *>>(
-      [f](cap::IGraphicsCaptureItem *, IInspectable *) -> HRESULT { SetEvent(f->closed); return S_OK; });
-  if (!ready || !gone || FAILED(s.pool->add_FrameArrived(ready.Get(), &s.arrived))) return;
+  auto ready = make_frame_arrived_handler(f);
+  auto gone = make_item_closed_handler(f);
+  if (!ready || !gone) {
+    fprintf(stderr, "win: display capture: make_*_handler allocation failed\n");
+    return;
+  }
+  hr = s.pool->add_FrameArrived(ready.Get(), &s.arrived);
+  if (FAILED(hr)) { log_capture_hr("add_FrameArrived", hr); return; }
   s.has_arrived = true;
-  if (FAILED(s.item->add_Closed(gone.Get(), &s.closed))) return;
+  hr = s.item->add_Closed(gone.Get(), &s.closed);
+  if (FAILED(hr)) { log_capture_hr("add_Closed", hr); return; }
   s.has_closed = true;
-  if (WaitForSingleObject(f->stop, 0) != WAIT_TIMEOUT || FAILED(s.session->StartCapture())) return;
+  if (WaitForSingleObject(f->stop, 0) != WAIT_TIMEOUT) return;
+  hr = s.session->StartCapture();
+  if (FAILED(hr)) { log_capture_hr("StartCapture", hr); return; }
 
   HANDLE waits[] = {f->stop, f->closed, f->arrived};
   LARGE_INTEGER freq, now;
@@ -231,17 +304,24 @@ static void capture(const std::shared_ptr<Feed> &f) {
     ComPtr<cap::IDirect3D11CaptureFrame> frame;
     for (int i = 0; i < 2; ++i) {
       ComPtr<cap::IDirect3D11CaptureFrame> newer;
-      if (FAILED(s.pool->TryGetNextFrame(&newer))) return;
+      hr = s.pool->TryGetNextFrame(&newer);
+      if (FAILED(hr)) { log_capture_hr("TryGetNextFrame", hr); return; }
       if (!newer) break;
       close_object(frame);
       frame = newer;
     }
     if (!frame) continue;
     gfx::SizeInt32 content = {};
-    if (FAILED(frame->get_ContentSize(&content))) return;
+    hr = frame->get_ContentSize(&content);
+    if (FAILED(hr)) { log_capture_hr("get_ContentSize", hr); return; }
     if (size.Width != content.Width || size.Height != content.Height) {
       close_object(frame);
-      if (content.Width <= 0 || content.Height <= 0 || FAILED(s.pool->Recreate(device.Get(), format, 2, content))) return;
+      if (content.Width <= 0 || content.Height <= 0) {
+        fprintf(stderr, "win: display capture: invalid content size %dx%d\n", content.Width, content.Height);
+        return;
+      }
+      hr = s.pool->Recreate(device.Get(), format, 2, content);
+      if (FAILED(hr)) { log_capture_hr("Recreate", hr); return; }
       size = content;
       refresh = 0;
       continue;
@@ -261,9 +341,12 @@ static void capture(const std::shared_ptr<Feed> &f) {
 static DWORD WINAPI worker(void *arg) {
   std::unique_ptr<std::shared_ptr<Feed>> owner(static_cast<std::shared_ptr<Feed> *>(arg));
   auto &f = *owner;
-  if (SUCCEEDED(RoInitialize(RO_INIT_MULTITHREADED))) {
+  HRESULT hr = RoInitialize(RO_INIT_MULTITHREADED);
+  if (SUCCEEDED(hr)) {
     capture(f);
     RoUninitialize();
+  } else {
+    log_capture_hr("RoInitialize", hr);
   }
   if (WaitForSingleObject(f->stop, 0) == WAIT_TIMEOUT) publish(*f, -1);
   return 0;
