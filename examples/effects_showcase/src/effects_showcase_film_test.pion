@@ -945,11 +945,12 @@ test "unit_effects_showcase_scene6_capability_panel_matches_fake_host" {
     t.frame(ms=16.0)
 
     let rows = query_capabilities()
-    es_check(rows.length() == 13, "\{label}: expected 13 capability rows, got \{rows.length()}")
+    es_check(rows.length() == 14, "\{label}: expected 14 capability rows, got \{rows.length()}")
     let bstr = fn(b : Bool) -> String { if b { "true" } else { "false" } }
     let expect_map : Array[(String, String)] = [
       ("shader_supported", bstr(hostapi::shader_supported())),
       ("layer_supported", bstr(hostapi::layer_supported())),
+      ("layer_render_supported", bstr(hostapi::layer_render_supported())),
       ("mesh_supported", bstr(hostapi::mesh_supported())),
       ("texture_warp_supported", bstr(ui::texture_warp_supported())),
       ("effect_layer_supported", bstr(ui::effect_layer_supported())),

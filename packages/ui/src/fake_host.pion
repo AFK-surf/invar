@@ -1406,7 +1406,24 @@ fn FakeHost::layer_ext(self : FakeHost, ext : hostapi::HostExt) -> Unit {
       Option::None => true
     }
   }
+  ext.layer_render_supported = Some(fn() -> Bool {
+    match self.layer_render_supported_override {
+      Some(v) => v
+      Option::None => match outside() {
+        Some(o) => match o.layer_render_supported {
+          Some(f) => f()
+          Option::None => (o.layer_supported)()
+        }
+        Option::None => (hostapi::host_ext().layer_supported)()
+      }
+    }
+  })
   ext.layer_render = fn(id : Int, phys_w : Int, phys_h : Int, scale : Double, _inst : FixedArray[Float], count : Int) -> Bool {
+    self.layer_render_calls = self.layer_render_calls + 1
+    if self.layer_render_fail_next > 0 {
+      self.layer_render_fail_next = self.layer_render_fail_next - 1
+      return false
+    }
     match outside() {
       Some(o) => return (o.layer_render)(id, phys_w, phys_h, scale, _inst, count)
       Option::None => ()

@@ -350,6 +350,15 @@ static void region(NSView *v) {
   puts("atomic target, full layout and clipped damage ok");
 }
 
+static void assert_query_tier(int sh, int ly, int lr, int ms, int tw, int el) {
+  assert(guest_status(34) == sh);
+  assert(guest_status(112) == ly);
+  assert(guest_status(35) == lr);
+  assert(guest_status(25) == ms);
+  assert(guest_status(26) == tw);
+  assert(guest_status(36) == el);
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     assert(argc == 3);
@@ -359,11 +368,15 @@ int main(int argc, char **argv) {
     graphics();
     NSData *png = [NSData dataWithContentsOfFile:@(argv[2])];
     assert(png.length);
+    guest_start(png.bytes, (int)png.length);
+    // Unconfigured (before iv_remote_configure): all 6 capability queries must be false.
+    assert_query_tier(0, 0, 0, 0, 0, 0);
+    assert(guest_status(14) == 0);
     iv_remote_sink sink = {sizeof(sink), IV_WIRE_V1, NULL, wake, enqueue, hit};
     assert(iv_remote_configure(&sink, 1) == IV_OK);
-    guest_start(png.bytes, (int)png.length);
-    // v1 sink must report layer_supported() == false and CustomShader::compile() == None.
-    assert(guest_status(112) == 0 && guest_status(14) == 0);
+    // v1 sink must report all 6 capability queries false and CustomShader::compile() == None.
+    assert_query_tier(0, 0, 0, 0, 0, 0);
+    assert(guest_status(14) == 0);
     NSView *parent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 192, 128)];
     assert(iv_remote_attach((__bridge void *)parent, "test", 0) == 1 && wakes);
     NSView *v = (__bridge NSView *)iv_remote_view(1);
@@ -441,21 +454,32 @@ int main(int argc, char **argv) {
     iv_remote_detach(1);
     assert(!v.superview && !iv_remote_view(1));
     graphics();
-    // Wire v2 without IV_CAP_SHADER must report layer_supported() == false.
+    // Wire v2 without IV_CAP_SHADER must report all 6 capability queries false.
     testTree = nil;
     // Old-size sink (pre-capabilities struct_size = offsetof(capabilities)) must default capabilities to 0.
     iv_remote_sink sink2_old = {offsetof(iv_remote_sink, capabilities), IV_WIRE_V2, NULL, wake, enqueue, hit, IV_CAP_SHADER};
     assert(iv_remote_configure(&sink2_old, 3) == IV_OK);
-    assert(guest_status(112) == 0 && guest_status(14) == 0);
+    assert_query_tier(0, 0, 0, 0, 0, 0);
+    assert(guest_status(14) == 0);
 
     iv_remote_sink sink2_nocap = {sizeof(sink2_nocap), IV_WIRE_V2, NULL, wake, enqueue, hit, 0};
     assert(iv_remote_configure(&sink2_nocap, 3) == IV_OK);
-    assert(guest_status(112) == 0 && guest_status(14) == 0);
+    assert_query_tier(0, 0, 0, 0, 0, 0);
+    assert(guest_status(14) == 0);
 
-    // Wire v2 with IV_CAP_SHADER: two-process custom shaders, persistence, replay, ordering, callbacks.
+    // Tier: SHADER | MESH (without LAYER): shader=1, layer=1, layer_render=0, mesh=1, texture_warp=1, effect_layer=0.
+    iv_remote_sink sink2_sm = {sizeof(sink2_sm), IV_WIRE_V2, NULL, wake, enqueue, hit, IV_CAP_SHADER | IV_CAP_MESH};
+    assert(iv_remote_configure(&sink2_sm, 3) == IV_OK);
+    assert_query_tier(1, 1, 0, 1, 1, 0);
+
+    // Reconfiguring back down to V2 without SHADER must unhook shader_supported() -> 0.
+    assert(iv_remote_configure(&sink2_nocap, 3) == IV_OK);
+    assert_query_tier(0, 0, 0, 0, 0, 0);
+
+    // Wire v2 with IV_CAP_SHADER only: shader=1, layer=1, layer_render=0, mesh=0, texture_warp=0, effect_layer=0.
     iv_remote_sink sink2 = {sizeof(sink2), IV_WIRE_V2, NULL, wake, enqueue, hit, IV_CAP_SHADER};
     assert(iv_remote_configure(&sink2, 3) == IV_OK);
-    assert(guest_status(112) == 1);
+    assert_query_tier(1, 1, 0, 0, 0, 0);
     assert(iv_remote_attach((__bridge void *)parent, "v2", 0) == 1);
     assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
     guest_change(106);
@@ -1156,8 +1180,8 @@ int main(int argc, char **argv) {
       iv_remote_retire(&lease, IV_RELEASED);
 
       // (12a) > 2 MiB single LAYER_RENDER (8192 instances) rejected by guest hook;
-      //       and without IV_CAP_MESH, mesh_supported() and texture_warp_supported() are both false.
-      assert(guest_status(25) == 0 && guest_status(26) == 0);
+      //       SHADER|LAYER tier: shader=1, layer=1, layer_render=1, mesh=0, texture_warp=0, effect_layer=1.
+      assert_query_tier(1, 1, 1, 0, 0, 1);
       guest_change(59);
       assert(guest_status(23) == 0);
 
@@ -1297,6 +1321,7 @@ int main(int argc, char **argv) {
 
       iv_remote_sink sink_mesh = {sizeof(sink_mesh), IV_WIRE_V2, NULL, wake, enqueue, hit, mcaps};
       assert(iv_remote_configure(&sink_mesh, 13) == IV_OK);
+      assert_query_tier(1, 1, 1, 1, 1, 1);
       assert(guest_status(25) == 1 && guest_status(26) == 1);
       assert(iv_remote_attach((__bridge void *)parent, "v2mesh", 0) == 1);
       assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);
@@ -1546,6 +1571,7 @@ int main(int argc, char **argv) {
       uint32_t init_rt_caps = 1U | 2U | 4U | 8U | 64U;  // SUPPORTED | MSAA_4X | FLOAT_TARGETS | FLOAT_MSAA | BGRA8_TARGETS
       iv_remote_sink gcfg = {sizeof(gcfg), IV_WIRE_V2, NULL, wake, enqueue, hit, gcaps, init_rt_caps};
       assert(iv_remote_configure(&gcfg, 15) == IV_OK);
+      assert_query_tier(1, 1, 1, 0, 0, 1);
       assert(guest_status(31) == 1 && (uint32_t)guest_status(33) == init_rt_caps);
       assert(iv_remote_attach((__bridge void *)parent, "v2gpu3d", 0) == 1);
       assert(iv_remote_resize(1, 192, 128, 2) == IV_OK);

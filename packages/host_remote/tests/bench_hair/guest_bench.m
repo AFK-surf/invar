@@ -21,6 +21,7 @@ void ivr_wheel(int a, double x, double y, double u, double v, int c) {}
 void ivr_key(int a, int b, int c) {}
 void ivr_text(int a, int b, const char *p, int c, int d, int e) {}
 void ivr_state(int a) {}
+void ivr_shader_sync(int enabled) {}
 void ivr_mesh_sync(int enabled) {}
 void ivr_gpu3d_sync(int enabled) {}
 void ivr_outside(int kind, int b, int c) {}

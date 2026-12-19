@@ -196,9 +196,9 @@ pub fn EffectLayer::rev(self : EffectLayer) -> Int {
   }
 }
 
-/// Whether the active host supports GPU offscreen layers required by `ui::effect_layer`.
+/// Whether the active host supports GPU offscreen layer rendering (`layer_render`) required by `ui::effect_layer`.
 pub fn effect_layer_supported() -> Bool {
-  hostapi::layer_supported()
+  hostapi::layer_render_supported()
 }
 
 // invar-process-global: live offscreen source layers owned by `ui::effect_layer` (disjoint from `perspective_live_layers`)
