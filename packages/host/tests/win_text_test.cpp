@@ -512,6 +512,11 @@ static bool old_fine_downsample_grow(const uint8_t *src, UINT stride, int pw, in
 }
 
 // Times fine_downsample_grow against the old float-buffer version on a 48 x 40 px cluster of real glyph-like strokes.
+static bool win_text_bench_enabled(void) {
+  const char *v = getenv("INVAR_WIN_TEXT_BENCH");
+  return v && v[0] && strcmp(v, "0") != 0;
+}
+
 static void bench_fine_downsample_grow(void) {
   const int pw = 48, ph = 40, fw = pw * FINE, fh = ph * FINE;
   UINT stride = (UINT)(fw * 4);
@@ -534,7 +539,7 @@ static void bench_fine_downsample_grow(void) {
   uint8_t *out_new = (uint8_t *)malloc((size_t)pw * ph * 4), *out_old = (uint8_t *)malloc((size_t)pw * ph * 4);
   float *buf = NULL;
   size_t cap = 0;
-  const int N = 400;
+  const int N = win_text_bench_enabled() ? 400 : 1;
   LARGE_INTEGER f, t0, t1, t2;
   QueryPerformanceFrequency(&f);
   old_fine_downsample_grow(src, stride, pw, ph, 0.3, &buf, &cap, out_old);
@@ -1940,10 +1945,11 @@ static void test_perf70_ab_bench(void) {
     req1_rev[M - 1 - i] = req1[i] | MB_AHEAD_PAINT_BIT;
   }
 
-  const int PAIRS = 7;
+  constexpr int MAX_PAIRS = 7;
+  const int PAIRS = win_text_bench_enabled() ? MAX_PAIRS : 1;
 
   // --- Bench 1a: Prewarmed batch (O=0, 160 visible glyphs) ---
-  double b1_base[PAIRS], b1_opt[PAIRS];
+  double b1_base[MAX_PAIRS], b1_opt[MAX_PAIRS];
   long b1_base_hits = 0, b1_opt_hits = 0, b1_base_skip = 0, b1_opt_skip = 0;
   for (int p = 0; p < PAIRS; p++) {
     for (int mode = 0; mode < 2; mode++) {
@@ -1984,7 +1990,7 @@ static void test_perf70_ab_bench(void) {
   }
 
   // --- Bench 1b: Mixed queue [120 visible V ... 120 offscreen O] (P1-1 regression guard) ---
-  double b1m_base[PAIRS], b1m_opt[PAIRS];
+  double b1m_base[MAX_PAIRS], b1m_opt[MAX_PAIRS];
   long b1m_base_hits = 0, b1m_opt_hits = 0, b1m_base_skip = 0, b1m_opt_skip = 0;
   long b1m_base_off = 0, b1m_opt_off = 0;
   for (int p = 0; p < PAIRS; p++) {
@@ -2033,7 +2039,7 @@ static void test_perf70_ab_bench(void) {
   }
 
   // --- Bench 2: Unprewarmed 2nd-phase view_rephase block (120 glyphs, reversed mid-paint prewarm) ---
-  double b2_base[PAIRS], b2_opt[PAIRS];
+  double b2_base[MAX_PAIRS], b2_opt[MAX_PAIRS];
   long b2_opt_hits = 0, b2_opt_skip = 0;
   for (int p = 0; p < PAIRS; p++) {
     for (int mode = 0; mode < 2; mode++) {
@@ -2625,10 +2631,10 @@ static void threads_join(HANDLE *th, int made) {
 }
 
 // (-1: the threads could not all be made)
-static double scale_run(int threads, bool legacy, double size, LARGE_INTEGER f, int weight = 400) {
+static double scale_run(int threads, bool legacy, double size, LARGE_INTEGER f, int weight = 400, int n = COLD_N) {
   text_legacy = legacy;
   g_scale.next = 0;
-  g_scale.n = COLD_N;
+  g_scale.n = n;
   g_scale.size = size;
   g_scale.sc = 1.5;
   g_scale.weight = weight;
@@ -2696,7 +2702,7 @@ static DWORD WINAPI e2e_thread(void *arg) {
 // A page's first frame: 1000 cold Han asked ahead bottom first with paint priority (as the frame's pre-scan asks
 // them), then each asked of mb_host_glyph top first on this thread, `workers` threads ahead: the ms this thread took,
 // and what its glyphs came of.
-static void e2e_run(int workers, bool legacy, double size, LARGE_INTEGER f, int weight = 400) {
+static void e2e_run(int workers, bool legacy, double size, LARGE_INTEGER f, int weight = 400, int n = COLD_HAN) {
   ahead_forget();
   drain_ahead_queues_test();
   // (every key, glyph, layout and kept measure let go of: cold as a page never drawn)
@@ -2705,10 +2711,10 @@ static void e2e_run(int workers, bool legacy, double size, LARGE_INTEGER f, int 
   text_legacy = legacy;
   double saved_scale = text_scale;
   text_scale = 1.5;
-  int32_t *keys = (int32_t *)malloc(sizeof(int32_t) * COLD_HAN);
-  int32_t *rev = (int32_t *)malloc(sizeof(int32_t) * COLD_HAN);
+  int32_t *keys = (int32_t *)malloc(sizeof(int32_t) * (size_t)n);
+  int32_t *rev = (int32_t *)malloc(sizeof(int32_t) * (size_t)n);
   if (!keys || !rev) abort();
-  for (int i = 0; i < COLD_HAN; i++) {
+  for (int i = 0; i < n; i++) {
     WCHAR ch[2] = {cold_char(i), 0};
     int k = text_key(ch, size, weight, 0);
     CHECK(k >= 0);
@@ -2723,7 +2729,7 @@ static void e2e_run(int workers, bool legacy, double size, LARGE_INTEGER f, int 
     entry_at(k)->subs_queued = 0;
     keys[i] = k | ((i & 3) << 26);
   }
-  for (int i = 0; i < COLD_HAN; i++) rev[i] = keys[COLD_HAN - 1 - i] | MB_AHEAD_PAINT_BIT;
+  for (int i = 0; i < n; i++) rev[i] = keys[n - 1 - i] | MB_AHEAD_PAINT_BIT;
   e2e_stop = 0;
   e2e_failed = 0;
   HANDLE th[4] = {};
@@ -2739,10 +2745,10 @@ static void e2e_run(int workers, bool legacy, double size, LARGE_INTEGER f, int 
   {
     ColdThread profile(&frame);
     QueryPerformanceCounter(&t0);
-    mb_host_glyphs_ahead(rev, COLD_HAN);
+    mb_host_glyphs_ahead(rev, n);
     QueryPerformanceCounter(&dispatched);
     double out[7];
-    for (int i = 0; i < COLD_HAN; i++) {
+    for (int i = 0; i < n; i++) {
       mb_host_glyph(keys[i], out);
       mb_host_glyph_put(keys[i], 0, 0);
     }
@@ -2757,14 +2763,14 @@ static void e2e_run(int workers, bool legacy, double size, LARGE_INTEGER f, int 
   ahead_threads = 0;
   printf("  e2e %s workers=%d (made %d): frames' thread %.2f ms for %d glyphs; taken %ld, drawn here %ld (waited %ld, found %ld, "
          "%.2f ms), drawn again though begun %ld\n",
-         legacy ? "before" : "after ", workers, made, qpc_us(t0, t1, f) / 1000.0, COLD_HAN, text_stats.taken,
+         legacy ? "before" : "after ", workers, made, qpc_us(t0, t1, f) / 1000.0, n, text_stats.taken,
          text_stats.drawn, text_stats.waited, text_stats.waited_found, text_stats.wait_ms, text_stats.skipped);
   printf("    w%d dispatch %.3f ms, consume %.3f ms\n", weight, qpc_us(t0, dispatched, f) / 1000.0,
          qpc_us(dispatched, t1, f) / 1000.0);
   cold_report("e2e", made, f, qpc_us(t0, t1, f) / 1000.0, &frame);
-  CHECK(text_stats.taken + text_stats.drawn == COLD_HAN);
+  CHECK(text_stats.taken + text_stats.drawn == n);
   // (each glyph drawn with ink, put in the atlas)
-  CHECK(up_n - up0 == COLD_HAN);
+  CHECK(up_n - up0 == n);
   CHECK(e2e_failed == 0);
   text_legacy = false;
   text_scale = saved_scale;
@@ -3326,27 +3332,30 @@ static void bench_cold_cjk_buckets(void) {
   check_cover_clip();
   // (text tuning off, the default: < 15 px/em at 125%+ takes the hinted small path)
   mb_host_set_win_text_tuning(0);
+  const bool full_bench = win_text_bench_enabled();
+  const int primary_n = full_bench ? COLD_N : 160;
   struct {
     double size;
     int weight;
     double sc;
     int n;
     bool steps;
+    bool first_draw;
     bool all_phases;
     int tuning;
   } cfgs[] = {
-      // the whole cold set, each stage timed: the scales Windows' displays run at, Regular and Medium (grown)
-      {14.0, 400, 1.5, COLD_N, true, false, 0},
-      {14.0, 500, 1.5, COLD_N, true, false, 0},
-      {14.0, 400, 2.0, COLD_N, true, false, 0},
+      // the whole cold set in bench mode, or a representative 160-glyph slice in unit-test mode
+      {14.0, 400, 1.5, primary_n, full_bench, true, false, 0},
+      {14.0, 500, 1.5, primary_n, full_bench, true, false, 0},
+      {14.0, 400, 2.0, primary_n, full_bench, true, false, 0},
       // parity at all four phases besides: 100%, the hinted small path, Bold, a title's size, and text tuning on (the
       // small size on the fine path at 125%, Medium at 150%)
-      {14.0, 400, 1.0, 160, false, true, 0},
-      {10.0, 400, 1.25, 160, false, true, 0},
-      {14.0, 700, 1.25, 160, false, true, 0},
-      {32.0, 400, 2.0, 160, false, true, 0},
-      {10.0, 400, 1.25, 160, false, true, 1},
-      {14.0, 500, 1.5, 160, false, true, 1},
+      {14.0, 400, 1.0, 160, false, false, true, 0},
+      {10.0, 400, 1.25, 160, false, false, true, 0},
+      {14.0, 700, 1.25, 160, false, false, true, 0},
+      {32.0, 400, 2.0, 160, false, false, true, 0},
+      {10.0, 400, 1.25, 160, false, false, true, 1},
+      {14.0, 500, 1.5, 160, false, false, true, 1},
   };
   for (size_t c = 0; c < sizeof cfgs / sizeof cfgs[0]; c++) {
     mb_host_set_win_text_tuning(cfgs[c].tuning);
@@ -3364,54 +3373,74 @@ static void bench_cold_cjk_buckets(void) {
       CHECK(parity_fine_same(&p, grown ? 32 : 28));
     }
     CHECK(all_solo == cfgs[c].n);
-    bool first = cfgs[c].steps;
+    bool first = cfgs[c].first_draw;
     for (size_t k = 0; k < c; k++)
-      if (cfgs[k].steps && cfgs[k].size == cfgs[c].size && cfgs[k].weight == cfgs[c].weight) first = false;
+      if (cfgs[k].first_draw && cfgs[k].size == cfgs[c].size && cfgs[k].weight == cfgs[c].weight) first = false;
     if (first) bench_first_draw(cfgs[c].size, cfgs[c].weight, cfgs[c].n, f);
     check_solo_bounds(cfgs[c].size, cfgs[c].weight, cfgs[c].sc, cfgs[c].all_phases);
   }
   mb_host_set_win_text_tuning(0);
-  // threads at once (layout, measure and raster each), the way before and after at the same size: a run first thrown
-  // away (DirectWrite's fonts loaded), then before, after, after, before (the mean of each pair)
-  const int counts[2] = {1, 4};
-  scale_run(2, false, 14.0, f);
-  double before[2], after[2];
-  for (int ci = 0; ci < 2; ci++) {
-    double b1 = scale_run(counts[ci], true, 14.0, f);
-    double a1 = scale_run(counts[ci], false, 14.0, f);
-    double a2 = scale_run(counts[ci], false, 14.0, f);
-    double b2 = scale_run(counts[ci], true, 14.0, f);
-    before[ci] = (b1 + b2) / 2;
-    after[ci] = (a1 + a2) / 2;
+  if (full_bench) {
+    // threads at once (layout, measure and raster each), the way before and after at the same size: a run first thrown
+    // away (DirectWrite's fonts loaded), then before, after, after, before (the mean of each pair)
+    const int counts[2] = {1, 4};
+    scale_run(2, false, 14.0, f);
+    double before[2], after[2];
+    for (int ci = 0; ci < 2; ci++) {
+      double b1 = scale_run(counts[ci], true, 14.0, f);
+      double a1 = scale_run(counts[ci], false, 14.0, f);
+      double a2 = scale_run(counts[ci], false, 14.0, f);
+      double b2 = scale_run(counts[ci], true, 14.0, f);
+      before[ci] = (b1 + b2) / 2;
+      after[ci] = (a1 + a2) / 2;
+    }
+    for (int li = 0; li < 2; li++) {
+      double *ms = li == 0 ? before : after;
+      printf("  scaling %s (%d glyphs @1.5x, mean of an ABBA pair): 1 thread %.2f ms, 4 %.2f ms (x%.2f)\n",
+             li == 0 ? "before" : "after ", COLD_N, ms[0], ms[1], ms[0] / ms[1]);
+    }
+    // a page's first frame, end to end, at one size, every key let go of before each run: a run thrown away, then
+    // before, after, after, before for each count of threads. (Glyphs are put through the tests' upload stand-in: what
+    // this times is drawing and taking them; the program's wGlyph is what a real window's frame measures.)
+    e2e_run(2, false, 13.0, f);
+    for (int ci = 0; ci < 2; ci++) {
+      e2e_run(counts[ci], true, 13.0, f);
+      e2e_run(counts[ci], false, 13.0, f);
+      e2e_run(counts[ci], false, 13.0, f);
+      e2e_run(counts[ci], true, 13.0, f);
+    }
+    // Same DirectWrite path on both sides. Only the Medium A8 grow kernel changes.
+    for (int i = 0; i < 4; i++) {
+      test_scalar_grow = i == 0 || i == 3;
+      scale_run(4, false, 14.0, f, 500);
+      e2e_run(4, false, 14.0, f, 500);
+    }
+    test_scalar_grow = false;
+    // Overhang/texture bounds at 400, texture bounds/overhang at 500. Each run joins before the switch.
+    for (int i = 0; i < 4; i++) {
+      test_use_overhang = i == 0 || i == 3;
+      e2e_run(4, false, 14.0, f, i < 2 ? 400 : 500);
+    }
+    test_use_overhang = false;
+  } else {
+    // Unit-test mode: exercise every concurrency/kernel/bounds path once with 160 glyphs instead of repeated ABBA timing loops.
+    const int n = 160;
+    scale_run(1, false, 14.0, f, 400, n);
+    scale_run(4, true, 14.0, f, 400, n);
+    scale_run(4, false, 14.0, f, 400, n);
+    e2e_run(4, true, 13.0, f, 400, n);
+    e2e_run(4, false, 13.0, f, 400, n);
+    test_scalar_grow = true;
+    scale_run(4, false, 14.0, f, 500, n);
+    e2e_run(4, false, 14.0, f, 500, n);
+    test_scalar_grow = false;
+    scale_run(4, false, 14.0, f, 500, n);
+    e2e_run(4, false, 14.0, f, 500, n);
+    test_use_overhang = true;
+    e2e_run(4, false, 14.0, f, 400, n);
+    e2e_run(4, false, 14.0, f, 500, n);
+    test_use_overhang = false;
   }
-  for (int li = 0; li < 2; li++) {
-    double *ms = li == 0 ? before : after;
-    printf("  scaling %s (%d glyphs @1.5x, mean of an ABBA pair): 1 thread %.2f ms, 4 %.2f ms (x%.2f)\n",
-           li == 0 ? "before" : "after ", COLD_N, ms[0], ms[1], ms[0] / ms[1]);
-  }
-  // a page's first frame, end to end, at one size, every key let go of before each run: a run thrown away, then
-  // before, after, after, before for each count of threads. (Glyphs are put through the tests' upload stand-in: what
-  // this times is drawing and taking them; the program's wGlyph is what a real window's frame measures.)
-  e2e_run(2, false, 13.0, f);
-  for (int ci = 0; ci < 2; ci++) {
-    e2e_run(counts[ci], true, 13.0, f);
-    e2e_run(counts[ci], false, 13.0, f);
-    e2e_run(counts[ci], false, 13.0, f);
-    e2e_run(counts[ci], true, 13.0, f);
-  }
-  // Same DirectWrite path on both sides. Only the Medium A8 grow kernel changes.
-  for (int i = 0; i < 4; i++) {
-    test_scalar_grow = i == 0 || i == 3;
-    scale_run(4, false, 14.0, f, 500);
-    e2e_run(4, false, 14.0, f, 500);
-  }
-  test_scalar_grow = false;
-  // Overhang/texture bounds at 400, texture bounds/overhang at 500. Each run joins before the switch.
-  for (int i = 0; i < 4; i++) {
-    test_use_overhang = i == 0 || i == 3;
-    e2e_run(4, false, 14.0, f, i < 2 ? 400 : 500);
-  }
-  test_use_overhang = false;
   fflush(stdout);
 }
 
