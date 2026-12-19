@@ -58,3 +58,10 @@ static inline int mb_win_route_on_canvas_up_leave(int *canvas_hovered, int mouse
   *canvas_hovered = 0;
   return 1;
 }
+
+// Called when client-area pointer input (WM_MOUSEMOVE / WM_LBUTTONDOWN) arrives on a window.
+// When the pointer crosses from HTMAXBUTTON into HTCLIENT, WM_MOUSEMOVE can arrive before
+// WM_NCMOUSELEAVE; returns 1 when stale snap hover (snap_state != 0 && !snap_held) should be cleared.
+static inline int mb_win_route_should_clear_snap_on_client_mouse(int snap_state, int snap_held) {
+  return snap_state != 0 && !snap_held;
+}

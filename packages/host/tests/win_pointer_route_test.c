@@ -90,6 +90,27 @@ int main(void) {
         "canvas pointer-leave recovers immediately after stale right_down is cleared");
   check(canvas_hovered == 0, "canvas_hovered cleared on recovered native-view entry");
 
+  // 8. Client mouse input (WM_MOUSEMOVE / WM_LBUTTONDOWN) clears stale HTMAXBUTTON snap hover
+  //    when WM_MOUSEMOVE arrives before WM_NCMOUSELEAVE, without disturbing an active snap press.
+  check(mb_win_route_should_clear_snap_on_client_mouse(1, 0) == 1,
+        "stale snap hover (snap_state=1, snap_held=0) clears on client mouse input");
+  check(mb_win_route_should_clear_snap_on_client_mouse(0, 0) == 0,
+        "idle snap state (snap_state=0, snap_held=0) does not trigger redundant clear");
+  check(mb_win_route_should_clear_snap_on_client_mouse(2, 1) == 0,
+        "held snap press (snap_state=2, snap_held=1) is not cleared by client mouse input");
+  check(mb_win_route_should_clear_snap_on_client_mouse(1, 1) == 0,
+        "held snap state (snap_state=1, snap_held=1) is not cleared by client mouse input");
+
+  // End-to-end transition: pointer hovers HTMAXBUTTON (snap_state=1, snap_held=0) and crosses
+  // directly into HTCLIENT where WM_MOUSEMOVE arrives before WM_NCMOUSELEAVE.
+  int snap_state = 1;
+  int snap_held = 0;
+  if (mb_win_route_should_clear_snap_on_client_mouse(snap_state, snap_held)) snap_state = 0;
+  check(snap_state == 0,
+        "HTMAXBUTTON -> HTCLIENT WM_MOUSEMOVE clears snap_state immediately before WM_NCMOUSELEAVE");
+  check(mb_win_route_should_clear_snap_on_client_mouse(snap_state, snap_held) == 0,
+        "subsequent client WM_MOUSEMOVE sees already-cleared snap_state");
+
   if (failures > 0) {
     fprintf(stderr, "win_pointer_route_test: %d failure(s)\n", failures);
     return 1;
