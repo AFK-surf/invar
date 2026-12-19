@@ -9,6 +9,7 @@
 @end
 
 extern void ivr_window_drag(void);
+extern void ivr_request_all(void);
 extern void ivr_request_surface(int wid);
 extern void ivr_test_request_frame_on(int wid);
 extern void ivr_test_request_frame_here(int wid);
@@ -206,6 +207,68 @@ static int targeted_and_urgent_wake(NSView *parent, double *t) {
   return parent.subviews.count == 0 ? 1 : 21;
 }
 
+static int starvation;
+static void diagnostic(void *ctx, int id, int kind, int detail, double elapsed) {
+  if (kind == IV_DIAG_SLOT_STARVATION) ++starvation;
+}
+
+static int paused_surface(void *parent, double t) {
+  count = 0;
+  if (iv_remote_attach(parent, "First", 0) != 1) return 30;
+  iv_remote_set_diagnostic(diagnostic, NULL);
+  for (int i = 0; i < IV_SLOTS; ++i) {
+    iv_remote_invalidate(1);
+    if (iv_remote_tick(t++) != IV_OK || count != i + 1) return 31;
+  }
+  iv_remote_invalidate(1);  // Start a starvation interval before parking.
+  int before = wakes;
+  iv_remote_set_paused(999, 1);
+  iv_remote_set_paused(1, -1);
+  iv_remote_set_paused(1, 1);
+  ivr_request_all();
+  t += 200;
+  if (iv_remote_tick(t++) != IV_OK || starvation || wakes != before) return 32;
+  iv_remote_retire(&leases[0], IV_HIDDEN);
+  iv_remote_invalidate(1);
+  uint64_t ticket = iv_remote_request(1);
+  if (!ticket || wakes != before || iv_remote_tick(t++) != IV_OK || count != IV_SLOTS) return 33;
+
+  if (iv_remote_attach(parent, "Second", 0) != 2) return 34;
+  ivr_request_all();
+  if (iv_remote_tick(t++) != IV_OK || count != IV_SLOTS + 1 || leases[count - 1].surface != 2) return 35;
+  iv_remote_retire(&leases[count - 1], IV_RELEASED);
+  // The second view can request a follow-up frame during its first tick.
+  // Park it so only the resumed view can contribute to this packet count.
+  iv_remote_set_paused(2, 1);
+  before = wakes;
+  iv_remote_set_paused(1, 0);
+  if (wakes != before + 1) return 36;
+  if (iv_remote_tick(t++) != IV_OK) return 43;
+  if (count != IV_SLOTS + 2) return 44;
+  iv_gpu_lease *resumed = &leases[count - 1];
+  if (resumed->surface != 1 || resumed->slot != leases[0].slot) return 37;
+  before = wakes;
+  iv_remote_set_paused(1, 0);
+  if (wakes != before) return 38;
+  iv_remote_presented(resumed);
+  iv_remote_retire(resumed, IV_RELEASED);
+  if (iv_remote_take(1) != ticket || iv_remote_take(1)) return 39;
+  for (int i = 1; i < IV_SLOTS; ++i) iv_remote_retire(&leases[i], IV_HIDDEN);
+  iv_remote_detach(2);
+
+  int at = count;
+  before = wakes;
+  iv_remote_set_paused(1, 1);
+  if (iv_remote_resize(1, 160, 80, 2) != IV_OK || iv_remote_restart(2) != IV_OK) return 40;
+  if (iv_remote_tick(t++) != IV_OK || count != at || wakes != before || starvation) return 41;
+  iv_remote_set_paused(1, 0);
+  if (wakes != before + 1 || iv_remote_tick(t++) != IV_OK || count != at + 1 || leases[at].epoch != 2) return 42;
+  iv_remote_retire(&leases[at], IV_RELEASED);
+  iv_remote_set_diagnostic(NULL, NULL);
+  iv_remote_detach(1);
+  return 1;
+}
+
 int ivr_exercise(void) {
   @autoreleasepool {
     iv_remote_sink config = {sizeof(config), IV_WIRE_V1, NULL, wake, packet, NULL};
@@ -251,6 +314,7 @@ int ivr_exercise(void) {
     if (!drags(parent)) return 0;
     iv_remote_detach(2);
     if (parent.subviews.count != 0 || !shortcuts(parent)) return 0;
-    return targeted_and_urgent_wake(parent, &t);
+    int rc = targeted_and_urgent_wake(parent, &t);
+    return rc == 1 ? paused_surface(p, t) : rc;
   }
 }

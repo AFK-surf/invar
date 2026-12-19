@@ -59,6 +59,10 @@ void *iv_remote_view(int id);
 void iv_remote_set_unhandled_key(int id, iv_mac_unhandled_key_fn callback);
 void iv_remote_set_unhandled_key_handler(int id, iv_mac_unhandled_key_handler_fn callback, void *context);
 void iv_remote_flags(int id, int flags);
+// Nonzero keeps the binding, slots and dirty state but suppresses wakes, tick
+// encoding, slot starvation diagnostics and retry polling for this surface.
+// Keep retiring leases. Zero reschedules pending redraws, tickets and owed work.
+void iv_remote_set_paused(int id, int paused);
 iv_result iv_remote_tick(double monotonic_ms);
 void iv_remote_invalidate(int id);
 void iv_remote_abort(int id);
