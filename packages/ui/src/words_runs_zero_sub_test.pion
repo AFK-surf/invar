@@ -600,3 +600,42 @@ test "words_runs zero-sub 10: followed late with what is set together, it takes 
     t.dispose()
   }
 }
+
+///|
+test "words_runs zero-sub 11: spans and rows said picked of a tree let go while picked are none of the next Tester's" {
+  let keys : Array[Int] = []
+  for i in 0..<40 {
+    keys.push(i)
+  }
+  let t = Tester::new(fn(_c) { }, w=400.0, h=200.0, tree=fn(root) {
+    root.box(fn(page) {
+      page.width(400.0).height(200.0)
+      words_picked(page)
+      words_select_all(page, fn() { ("all", "") })
+      page.box(fn(lst) {
+        lst.fill()
+        lst.list_reused(fn() { keys }, est=24.0, fn(row, k) {
+          row.height(24.0)
+          row.box(fn(b) { b.words_runs(.By(fn() { [text::plain("line \{k()} payload")] }), look=wzs_look()) }) |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.check_looks(false)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  wzs_check(picked_is_all(), "picked whole")
+  wzs_check(picked_spans_said.length() > 0, "spans said while picked: \{picked_spans_said.length()}")
+  wzs_check(picked_row_said.length() > 0, "rows said while picked: \{picked_row_said.length()}")
+  // (its tree let go while all of it is picked, nothing let go first)
+  t.dispose()
+  wzs_check(picked_spans_said.length() == 0 && picked_row_said.length() == 0, "said of a tree let go: \{picked_spans_said.length()} spans, \{picked_row_said.length()} rows")
+  let next = Tester::new(fn(_c) { }, w=400.0, h=200.0, tree=fn(root) { root.box(fn(page) { words_picked(page) }) |> ignore })
+  next.draw()
+  wzs_check(picked_spans_said.length() == 0 && picked_row_said.length() == 0, "the next Tester's: \{picked_spans_said.length()} spans, \{picked_row_said.length()} rows")
+  next.dispose()
+}
