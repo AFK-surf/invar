@@ -17,6 +17,8 @@ pub fn main(world : World) -> Int {
   let win_w = 400.0
   let win_h = 300.0
   let expect = hostapi::env("BACKDROP_PROBE_EXPECT")
+  let mode = hostapi::env("BACKDROP_PROBE_MODE")
+  let exclude_mode = mode == "exclude"
   let boot_ms = hostapi::now()
   let wd_done = AtomicInt::new(0)
   let wd_stage = AtomicInt::new(-1)
@@ -75,6 +77,29 @@ pub fn main(world : World) -> Int {
   let post_b : signals::Ref[Int] = signals::ref_new(-1)
   let post_a : signals::Ref[Int] = signals::ref_new(-1)
 
+  // State for BACKDROP_PROBE_MODE=exclude (regular no_redir click-through window capture exclusion E2E).
+  let sec_x = 520.0
+  let sec_y = 64.0
+  let sec_w = 240.0
+  let sec_h = 200.0
+  let sec_wid : signals::Ref[Int] = signals::ref_new(0)
+  let nudge_wid : signals::Ref[Int] = signals::ref_new(0)
+  let sec_frames : signals::Ref[Int] = signals::ref_new(0)
+  let excl_cap_target : signals::Ref[Option[ui::ShaderTarget]] = signals::ref_new(Option::None)
+  let excl_stream : signals::Ref[Int] = signals::ref_new(0)
+  let step_cap_base : signals::Ref[Int] = signals::ref_new(0)
+  let excl_let_in_ok : signals::Ref[Bool] = signals::ref_new(false)
+  let excl_re_excl_ok : signals::Ref[Bool] = signals::ref_new(false)
+  let excl_px_a : signals::Ref[String] = signals::ref_new("")
+  let excl_px_b : signals::Ref[String] = signals::ref_new("")
+  let excl_px_c : signals::Ref[String] = signals::ref_new("")
+  let excl_px_d : signals::Ref[String] = signals::ref_new("")
+  let excl_px_e : signals::Ref[String] = signals::ref_new("")
+
+  let is_magenta = fn(r : Int, g : Int, b : Int) -> Bool {
+    r > 200 && g < 60 && b > 200
+  }
+
   let stage_name = fn(s : Int) -> String {
     if s == 0 {
       "wait_main_frame"
@@ -94,6 +119,20 @@ pub fn main(world : World) -> Int {
       "reopen_and_close"
     } else if s == 99 {
       "fullscreen_diag_wait"
+    } else if s == 100 {
+      "exclude_setup"
+    } else if s == 101 {
+      "exclude_wait_ready"
+    } else if s == 110 || s == 111 {
+      "exclude_a_initial"
+    } else if s == 120 || s == 121 {
+      "exclude_b_ignores_false"
+    } else if s == 130 || s == 131 {
+      "exclude_c_ignores_true"
+    } else if s == 140 || s == 141 {
+      "exclude_d_let_in"
+    } else if s == 150 || s == 151 {
+      "exclude_e_reexclude"
     } else {
       "drain_close_frame"
     }
@@ -123,6 +162,25 @@ pub fn main(world : World) -> Int {
       }
       Option::None => ()
     }
+    if excl_stream.v > 0 {
+      ui::display_capture_stream_stop(excl_stream.v)
+      excl_stream.v = 0
+    }
+    match excl_cap_target.v {
+      Some(t) => {
+        t.destroy()
+        excl_cap_target.v = Option::None
+      }
+      Option::None => ()
+    }
+    if sec_wid.v > 0 {
+      hostapi::window_close_id(sec_wid.v)
+      sec_wid.v = 0
+    }
+    if nudge_wid.v > 0 {
+      hostapi::window_close_id(nudge_wid.v)
+      nudge_wid.v = 0
+    }
     io_eprintln(world, "FAIL: backdrop probe: \{step} (\{detail}; \{diag})")
     wd_done.store(1)
     hostapi::exit(1)
@@ -137,7 +195,7 @@ pub fn main(world : World) -> Int {
     io_eprintln(world, "backdrop probe: stage=\{next} (\{stage_name(next)}) t_ms=\{t_ms} hooks=\{wd_hook_calls.load()} win_state=\{ws}")
   }
 
-  let read_center_pixel = fn(tw : ui::TextureWarp) -> Option[(Int, Int, Int, Int, Int, Int, Int, Int)] {
+  let read_point_pixel = fn(tw : ui::TextureWarp, target_x : Double, target_y : Double) -> Option[(Int, Int, Int, Int, Int, Int, Int, Int)] {
     match tw.target().read_rgba() {
       Some((rw, rh, px)) => {
         if rw <= 0 || rh <= 0 {
@@ -146,10 +204,8 @@ pub fn main(world : World) -> Int {
         let (sx, sy, sw, sh) = hostapi::screen_full_bounds(0)
         let screen_w = if sw > 0.0 { sw } else { rw.to_double() }
         let screen_h = if sh > 0.0 { sh } else { rh.to_double() }
-        let center_x = win_x + win_w * 0.5
-        let center_y = win_y + win_h * 0.5
-        let cx = clamp_int((((center_x - sx) / screen_w) * rw.to_double()).to_int(), 0, rw - 1)
-        let cy = clamp_int((((center_y - sy) / screen_h) * rh.to_double()).to_int(), 0, rh - 1)
+        let cx = clamp_int((((target_x - sx) / screen_w) * rw.to_double()).to_int(), 0, rw - 1)
+        let cy = clamp_int((((target_y - sy) / screen_h) * rh.to_double()).to_int(), 0, rh - 1)
         let off = (cy * rw + cx) * 4
         let r = px[off].to_int()
         let g = px[off + 1].to_int()
@@ -159,6 +215,26 @@ pub fn main(world : World) -> Int {
       }
       Option::None => Option::None
     }
+  }
+
+  let read_center_pixel = fn(tw : ui::TextureWarp) -> Option[(Int, Int, Int, Int, Int, Int, Int, Int)] {
+    read_point_pixel(tw, win_x + win_w * 0.5, win_y + win_h * 0.5)
+  }
+
+  if exclude_mode {
+    ui::set_window_tree(fn(_wid : Int, what : String) -> (view::View) -> Unit {
+      if what.contains("exclude_nudge") {
+        fn(nroot : view::View) {
+          nroot.ground(fn() {
+            if nudge_sig.get() { ui::rgba(48, 48, 48, 255) } else { ui::rgba(16, 16, 16, 255) }
+          })
+        }
+      } else {
+        fn(wroot : view::View) {
+          wroot.ground(ui::rgba(255, 0, 255, 255))
+        }
+      }
+    })
   }
 
   scope(world, fn(s : Scope) -> Unit {
@@ -210,9 +286,13 @@ pub fn main(world : World) -> Int {
         }
       })
       let _ = ui::on_before_frame(fn() {
-        if hostapi::window_current() != 0 {
+        let cur_wid = hostapi::window_current()
+        if cur_wid != 0 {
           overlay_frames.v = overlay_frames.v + 1
           wd_overlay_calls.store(overlay_frames.v)
+          if exclude_mode && cur_wid == sec_wid.v {
+            sec_frames.v = sec_frames.v + 1
+          }
           return
         }
         let now = hostapi::now()
@@ -234,8 +314,189 @@ pub fn main(world : World) -> Int {
 
         // Stage 0: let the main window draw and present its first green frame.
         if stage.v == 0 {
-          set_stage(1)
+          if exclude_mode {
+            set_stage(100)
+          } else {
+            set_stage(1)
+          }
           hostapi::request_frame()
+          return
+        }
+
+        // ---- BACKDROP_PROBE_MODE=exclude: pixel-level E2E for regular no_redir click-through capture exclusion ----
+        if stage.v == 100 {
+          let plat = hostapi::platform()
+          let dcs = ui::display_capture_stream_supported()
+          hostapi::log("backdrop probe: exclude queries platform=\{plat} display_capture_stream=\{dcs} expect=\{expect}")
+          if plat != 3 || !dcs {
+            if expect == "live" {
+              fail("exclude_setup", "BACKDROP_PROBE_MODE=exclude EXPECT=live requires Windows with display_capture_stream=true (got platform=\{plat} dcs=\{dcs})")
+              return
+            }
+            hostapi::log("backdrop probe: skipped (mode=exclude platform=\{plat} display_capture_stream=\{dcs})")
+            wd_done.store(1)
+            hostapi::exit(0)
+            return
+          }
+          let n_wid = ui::window_open_here("{\"role\":\"exclude_nudge\",\"clear\":true,\"noActivate\":true,\"level\":\"floating\",\"x\":16,\"y\":700,\"w\":16,\"h\":16}")
+          nudge_wid.v = n_wid
+          let w_wid = ui::window_open_here("{\"role\":\"exclude_target\",\"clear\":true,\"ignoresMouseEvents\":true,\"excludeFromCapture\":true,\"noActivate\":true,\"level\":\"floating\",\"x\":520,\"y\":64,\"w\":240,\"h\":200}")
+          if w_wid <= 0 {
+            fail("exclude_setup", "window_open_here for secondary no_redir window returned \{w_wid}")
+            return
+          }
+          sec_wid.v = w_wid
+          let tgt = ui::ShaderTarget::new(64, 64)
+          let st_id = ui::display_capture_stream_start(0, tgt, max_fps=30, max_dim=0, mipmaps=false)
+          if st_id <= 0 {
+            tgt.destroy()
+            fail("exclude_setup", "display_capture_stream_start(0) returned \{st_id}")
+            return
+          }
+          excl_cap_target.v = Some(tgt)
+          excl_stream.v = st_id
+          step_cap_base.v = cap_ok_frames.v
+          set_stage(101)
+          hostapi::request_frame()
+          return
+        }
+
+        if stage.v == 101 {
+          nudge_sig.set(!nudge_sig.get())
+          if sec_frames.v < 2 || cap_ok_frames.v < step_cap_base.v + 2 {
+            hostapi::request_frame()
+            return
+          }
+          let tgt = match excl_cap_target.v {
+            Some(t) => t
+            Option::None => { fail("exclude_wait_ready", "cap_target missing"); return }
+          }
+          let tw = match ui::TextureWarp::new(tgt.width(), tgt.height(), scale=1.0, cols=1, rows=1) {
+            Some(x) => x
+            Option::None => { fail("exclude_wait_ready", "TextureWarp::new failed"); return }
+          }
+          tw_ref.v = Some(tw)
+          step_cap_base.v = cap_ok_frames.v
+          set_stage(110)
+          hostapi::request_frame()
+          return
+        }
+
+        if stage.v == 110 || stage.v == 120 || stage.v == 130 || stage.v == 140 || stage.v == 150 {
+          nudge_sig.set(!nudge_sig.get())
+          if cap_ok_frames.v < step_cap_base.v + 2 {
+            hostapi::request_frame()
+            return
+          }
+          let tgt = match excl_cap_target.v {
+            Some(t) => t
+            Option::None => { fail(stage_name(stage.v), "cap_target missing"); return }
+          }
+          let tw = match tw_ref.v {
+            Some(x) => x
+            Option::None => { fail(stage_name(stage.v), "TextureWarp missing"); return }
+          }
+          let _ = tw.set(ui::TextureSource::of_target(tgt), ui::WarpFrame::new(ui::WarpGrid::identity(1, 1)))
+          set_stage(stage.v + 1)
+          hostapi::request_frame()
+          return
+        }
+
+        if stage.v == 111 || stage.v == 121 || stage.v == 131 || stage.v == 141 || stage.v == 151 {
+          let tw = match tw_ref.v {
+            Some(x) => x
+            Option::None => { fail(stage_name(stage.v), "TextureWarp missing"); return }
+          }
+          let (cx, cy, rw, rh, r, g, b, a) = match read_point_pixel(tw, sec_x + sec_w * 0.5, sec_y + sec_h * 0.5) {
+            Some(p) => p
+            Option::None => {
+              hostapi::request_frame()
+              return
+            }
+          }
+          let px_str = "rgba(\{r},\{g},\{b},\{a})@(\{cx},\{cy})/\{rw}x\{rh}"
+          let mag = is_magenta(r, g, b)
+          if stage.v == 111 {
+            excl_px_a.v = px_str
+            if mag {
+              fail("exclude_a", "initial excluded+clickthrough window appeared magenta: \{px_str}")
+              return
+            }
+            ui::window_set_ignores_mouse(sec_wid.v, false)
+            step_cap_base.v = cap_ok_frames.v
+            set_stage(120)
+            hostapi::request_frame()
+            return
+          }
+          if stage.v == 121 {
+            excl_px_b.v = px_str
+            if mag {
+              fail("exclude_b", "after window_set_ignores_mouse(false) window appeared magenta: \{px_str}")
+              return
+            }
+            ui::window_set_ignores_mouse(sec_wid.v, true)
+            step_cap_base.v = cap_ok_frames.v
+            set_stage(130)
+            hostapi::request_frame()
+            return
+          }
+          if stage.v == 131 {
+            excl_px_c.v = px_str
+            if mag {
+              fail("exclude_c", "after window_set_ignores_mouse(true) window appeared magenta: \{px_str}")
+              return
+            }
+            let ok_in = ui::window_set_exclude_from_capture(sec_wid.v, false)
+            excl_let_in_ok.v = ok_in
+            if !ok_in {
+              fail("exclude_d", "window_set_exclude_from_capture(false) returned false")
+              return
+            }
+            step_cap_base.v = cap_ok_frames.v
+            set_stage(140)
+            hostapi::request_frame()
+            return
+          }
+          if stage.v == 141 {
+            excl_px_d.v = px_str
+            if !mag {
+              fail("exclude_d", "positive control after window_set_exclude_from_capture(false) expected magenta, got \{px_str}")
+              return
+            }
+            let ok_re = ui::window_set_exclude_from_capture(sec_wid.v, true)
+            excl_re_excl_ok.v = ok_re
+            if !ok_re {
+              fail("exclude_e", "window_set_exclude_from_capture(true) while click-through returned false")
+              return
+            }
+            step_cap_base.v = cap_ok_frames.v
+            set_stage(150)
+            hostapi::request_frame()
+            return
+          }
+          // stage.v == 151
+          excl_px_e.v = px_str
+          if mag {
+            fail("exclude_e", "after re-excluding click-through window, still appeared magenta: \{px_str}")
+            return
+          }
+          hostapi::log("backdrop probe: exclude ok (a=\{excl_px_a.v} b=\{excl_px_b.v} c=\{excl_px_c.v} d=\{excl_px_d.v} e=\{excl_px_e.v} let_in_ok=\{excl_let_in_ok.v} re_excl_ok=\{excl_re_excl_ok.v} cap_ok=\{cap_ok_frames.v})")
+          if excl_stream.v > 0 {
+            ui::display_capture_stream_stop(excl_stream.v)
+            excl_stream.v = 0
+          }
+          match tw_ref.v {
+            Some(t) => { t.release(); tw_ref.v = Option::None }
+            Option::None => ()
+          }
+          match excl_cap_target.v {
+            Some(t) => { t.destroy(); excl_cap_target.v = Option::None }
+            Option::None => ()
+          }
+          if sec_wid.v > 0 { hostapi::window_close_id(sec_wid.v); sec_wid.v = 0 }
+          if nudge_wid.v > 0 { hostapi::window_close_id(nudge_wid.v); nudge_wid.v = 0 }
+          wd_done.store(1)
+          hostapi::exit(0)
           return
         }
 

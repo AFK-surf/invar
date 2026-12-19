@@ -183,6 +183,29 @@ int main(void) {
     DestroyWindow(child_w);
   }
 
+  // 7. Regular transparent click-through window capture exclusion toggle via shared retry helper (both directions).
+  {
+    const DWORD kClickEx = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    HWND ct_w = CreateWindowExW(kClickEx, wc.lpszClassName, L"clickthrough", WS_POPUP, 0, 0, 64, 64, NULL, NULL,
+                                inst, NULL);
+    CHECK(ct_w != NULL);
+    if (ct_w) {
+      MbWinCaptureAffinityTrace tr_ex, tr_in;
+      DWORD aff = 0;
+      CHECK(mb_win_set_exclude_from_capture_retry(ct_w, 1, 1, NULL, NULL, &tr_ex) == 1);
+      CHECK(GetWindowDisplayAffinity(ct_w, &aff) != 0 && aff == WDA_EXCLUDEFROMCAPTURE);
+      CHECK((GetWindowLongPtrW(ct_w, GWL_EXSTYLE) & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) ==
+            (WS_EX_LAYERED | WS_EX_TRANSPARENT));
+
+      aff = WDA_EXCLUDEFROMCAPTURE;
+      CHECK(mb_win_set_exclude_from_capture_retry(ct_w, 0, 1, NULL, NULL, &tr_in) == 1);
+      CHECK(GetWindowDisplayAffinity(ct_w, &aff) != 0 && aff == WDA_NONE);
+      CHECK((GetWindowLongPtrW(ct_w, GWL_EXSTYLE) & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) ==
+            (WS_EX_LAYERED | WS_EX_TRANSPARENT));
+      DestroyWindow(ct_w);
+    }
+  }
+
   DestroyWindow(host_w);
   UnregisterClassW(wc.lpszClassName, inst);
   CHECK(live == 0);
