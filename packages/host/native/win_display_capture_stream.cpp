@@ -559,13 +559,7 @@ static void wgc_probe_thread_body(HANDLE done, MbWgcSupportedOpts opts) {
             is_sup_buf);
     fflush(stderr);
   }
-  if (!ok) {
-    ULONGLONG start_ms = GetTickCount64();
-    while (!mb_app_call(cancel_all_streams_unsupported, NULL)) {
-      if (GetTickCount64() - start_ms >= 5000ULL) break;
-      Sleep(16);
-    }
-  }
+  (void)cancel_all_streams_unsupported;
   wgc_teardown(tr, statics, did_ro);
 }
 
