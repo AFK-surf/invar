@@ -407,6 +407,8 @@ pub fn main(world : World) -> Int {
 
         // Stage 1: check capability queries and open standalone BackdropWarp::fullscreen.
         if stage.v == 1 {
+          sleep_ms(world, 30000)
+          return
           let plat = hostapi::platform()
           io_eprintln(world, "backdrop probe: query=window_overlay t_ms=\{(hostapi::now() - boot_ms).to_int()}")
           let qt1 = mono_ms_since(wd_boot_us)
