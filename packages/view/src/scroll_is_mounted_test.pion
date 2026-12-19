@@ -1,0 +1,193 @@
+// Reactive mount/unmount tracking for Scroll::is_mounted() across Scroll::new(), Scroll::across(),
+// Scroll::list(), show/hide toggling, host migration, and whole-tree disposal.
+
+import "signals"
+
+test "scroll_is_mounted: unmounted, mount, show-hide unmount, and remount" {
+  let s = Scroll::new()
+  let runs = signals::ref_new(0)
+  let mounted = signals::computed(fn(_ : Option[Bool]) -> Bool {
+    runs.v = runs.v + 1
+    s.is_mounted()
+  })
+  debug_assert(!s.is_mounted(), "fresh Scroll::new() is unmounted")
+  debug_assert(!mounted.get(), "computed sees false before mount")
+  debug_assert(s.shown_by() is Option::None, "shown_by is None before mount")
+  let runs_before_mount = runs.v
+
+  let visible = signals::signal(true)
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { visible.get() }, fn(v : View) {
+      v.fill().scrolls(s, fn(body : View) {
+        body.box(fn(b : View) { b.height(400.0) })
+      })
+    }, at_once=true)
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+
+  debug_assert(s.is_mounted(), "mounted after View::scrolls")
+  debug_assert(mounted.get(), "computed reactively updates to true on mount")
+  debug_assert(runs.v == runs_before_mount + 1, "computed recomputed once on mount: \{runs.v}")
+  debug_assert(s.shown_by() is Some(_), "shown_by is Some while mounted")
+
+  // Unmount via show(false)
+  visible.set(false)
+  tree.frame(300.0, 200.0, now=16.0)
+  debug_assert(!s.is_mounted(), "unmounted after show(false)")
+  debug_assert(!mounted.get(), "computed reactively updates to false on unmount")
+  debug_assert(runs.v == runs_before_mount + 2, "computed recomputed once on unmount: \{runs.v}")
+  debug_assert(s.shown_by() is Option::None, "shown_by is None after unmount")
+
+  // Remount via show(true)
+  visible.set(true)
+  tree.frame(300.0, 200.0, now=32.0)
+  debug_assert(s.is_mounted(), "remounted after show(true)")
+  debug_assert(mounted.get(), "computed reactively updates to true on remount")
+  debug_assert(runs.v == runs_before_mount + 3, "computed recomputed once on remount: \{runs.v}")
+  debug_assert(s.shown_by() is Some(_), "shown_by is Some after remount")
+
+  tree.dispose()
+  debug_assert(!s.is_mounted(), "unmounted after tree.dispose()")
+  debug_assert(!mounted.get(), "computed updates to false after tree.dispose()")
+}
+
+test "scroll_is_mounted: migrating Scroll from host A to host B ignores stale A unmount" {
+  let s = Scroll::new()
+  let seen : Array[Bool] = []
+  let mounted = signals::computed(fn(_ : Option[Bool]) -> Bool { s.is_mounted() })
+  let stop = signals::effect(fn() { seen.push(mounted.get()) })
+
+  debug_assert(seen.length() == 1 && !seen[0], "initial effect observation is false")
+
+  let show_a = signals::signal(true)
+  let show_b = signals::signal(false)
+  let host_a : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+  let host_b : signals::Ref[Option[View]] = signals::ref_new(Option::None)
+
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { show_a.get() }, fn(v : View) {
+      host_a.v = Some(v)
+      v.fill().scrolls(s, fn(body : View) {
+        body.box(fn(b : View) { b.height(300.0) })
+      })
+    }, at_once=true)
+    root.show(fn() { show_b.get() }, fn(v : View) {
+      host_b.v = Some(v)
+      v.fill().scrolls(s, fn(body : View) {
+        body.box(fn(b : View) { b.height(500.0) })
+      })
+    }, at_once=true)
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+
+  debug_assert(s.is_mounted(), "mounted on host A")
+  debug_assert(mounted.get(), "computed is true on host A")
+  debug_assert(seen.length() == 2 && seen[1], "effect saw transition to true")
+
+  // Mount on host B while host A is still mounted
+  show_b.set(true)
+  tree.frame(300.0, 200.0, now=16.0)
+  debug_assert(s.is_mounted(), "remains mounted when migrated to host B")
+  debug_assert(mounted.get(), "computed stays true after migration to host B")
+  match (s.shown_by(), host_b.v) {
+    (Some(cur), Some(b)) => debug_assert(cur.same(b), "shown_by points to host B")
+    _ => debug_assert(false, "host B should be active host")
+  }
+
+  // Unmount old host A: stale cleanup guard must not clear host B or report false
+  let seen_before_a_unmount = seen.length()
+  show_a.set(false)
+  tree.frame(300.0, 200.0, now=32.0)
+  debug_assert(s.is_mounted(), "unmounting stale host A keeps is_mounted() true")
+  debug_assert(mounted.get(), "computed stays true after stale host A unmount")
+  debug_assert(seen.length() == seen_before_a_unmount, "no spurious false notification on stale host A unmount")
+  match (s.shown_by(), host_b.v) {
+    (Some(cur), Some(b)) => debug_assert(cur.same(b), "shown_by still points to host B")
+    _ => debug_assert(false, "host B should remain active host")
+  }
+
+  // Finally unmount active host B
+  show_b.set(false)
+  tree.frame(300.0, 200.0, now=48.0)
+  debug_assert(!s.is_mounted(), "unmounting active host B sets is_mounted() false")
+  debug_assert(!mounted.get(), "computed updates to false after host B unmount")
+  debug_assert(seen.length() == seen_before_a_unmount + 1 && !seen[seen.length() - 1], "effect synchronously saw false on host B unmount")
+
+  stop()
+  tree.dispose()
+}
+
+test "scroll_is_mounted: tree.dispose() synchronously notifies false" {
+  let s = Scroll::new()
+  let observed : Array[Bool] = []
+  let stop = signals::effect(fn() { observed.push(s.is_mounted()) })
+  debug_assert(observed.length() == 1 && !observed[0], "initial effect value is false")
+
+  let tree = Tree::new(fn(root : View) {
+    root.box(fn(v : View) {
+      v.fill().scrolls(s, fn(body : View) {
+        body.box(fn(b : View) { b.height(300.0) })
+      })
+    })
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+  debug_assert(s.is_mounted(), "mounted before dispose")
+  debug_assert(observed.length() == 2 && observed[1], "effect observed true on mount")
+
+  tree.dispose()
+  debug_assert(!s.is_mounted(), "is_mounted() is false immediately after tree.dispose()")
+  debug_assert(observed.length() == 3 && !observed[2], "effect synchronously received false on tree.dispose()")
+
+  stop()
+}
+
+test "scroll_is_mounted: Scroll::across() and Scroll::list() track mount and unmount" {
+  let across = Scroll::across()
+  let list_scroll = Scroll::list()
+  let across_mounted = signals::computed(fn(_ : Option[Bool]) -> Bool { across.is_mounted() })
+  let list_mounted = signals::computed(fn(_ : Option[Bool]) -> Bool { list_scroll.is_mounted() })
+
+  debug_assert(!across.is_mounted() && !across_mounted.get(), "Scroll::across() starts unmounted")
+  debug_assert(!list_scroll.is_mounted() && !list_mounted.get(), "Scroll::list() starts unmounted")
+
+  let show_across = signals::signal(true)
+  let show_list = signals::signal(true)
+  let keys = signals::signal([0, 1, 2, 3])
+
+  let tree = Tree::new(fn(root : View) {
+    root.show(fn() { show_across.get() }, fn(v : View) {
+      v.height(44.0).scrolls(across, fn(body : View) {
+        body.row(true)
+        body.box(fn(c : View) { c.width(400.0).height(36.0).rigid() })
+      })
+    }, at_once=true)
+    root.show(fn() { show_list.get() }, fn(v : View) {
+      v.fill().scrolls_window(list_scroll, fn() { keys.get() }, fn(row : View, _k : Int) {
+        row.height(32.0)
+      })
+    }, at_once=true)
+  })
+  tree.frame(300.0, 200.0, now=0.0)
+
+  debug_assert(across.is_mounted() && across_mounted.get(), "Scroll::across() is mounted")
+  debug_assert(list_scroll.is_mounted() && list_mounted.get(), "Scroll::list() is mounted")
+
+  show_across.set(false)
+  tree.frame(300.0, 200.0, now=16.0)
+  debug_assert(!across.is_mounted() && !across_mounted.get(), "Scroll::across() unmounts independently")
+  debug_assert(list_scroll.is_mounted() && list_mounted.get(), "Scroll::list() stays mounted")
+
+  show_list.set(false)
+  tree.frame(300.0, 200.0, now=32.0)
+  debug_assert(!list_scroll.is_mounted() && !list_mounted.get(), "Scroll::list() unmounts via show(false)")
+
+  show_across.set(true)
+  show_list.set(true)
+  tree.frame(300.0, 200.0, now=48.0)
+  debug_assert(across.is_mounted() && across_mounted.get(), "Scroll::across() remounts")
+  debug_assert(list_scroll.is_mounted() && list_mounted.get(), "Scroll::list() remounts")
+
+  tree.dispose()
+  debug_assert(!across.is_mounted() && !across_mounted.get(), "Scroll::across() false after dispose")
+  debug_assert(!list_scroll.is_mounted() && !list_mounted.get(), "Scroll::list() false after dispose")
+}
