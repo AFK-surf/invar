@@ -3298,8 +3298,9 @@ static mb_before_quit_fn before_quit_cb = NULL;
 static BOOL mac_quit_deferred = NO;
 static BOOL mac_quit_replied = NO;
 static BOOL mac_in_before_quit = NO;
+static BOOL mac_terminated = NO;
 static uint64_t mac_before_quit_timeout_ms = 30000;
-static dispatch_source_t mac_quit_fallback_timer = NULL;
+static NSTimer *mac_quit_fallback_timer = nil;
 static int dark_pending = -1;
 
 void mb_host_window_hold(void) { window_held = YES; }
@@ -5975,10 +5976,16 @@ static void bring_back(void) {
 #define MB_MAC_REPLY_TERMINATE(should) [NSApp replyToApplicationShouldTerminate:(should)]
 #endif
 
+static void mac_run_on_main_runloop(void (^block)(void)) {
+  CFRunLoopRef rl = CFRunLoopGetMain();
+  CFRunLoopPerformBlock(rl, kCFRunLoopCommonModes, block);
+  CFRunLoopWakeUp(rl);
+}
+
 static void mac_cancel_quit_fallback_timer(void) {
   if (mac_quit_fallback_timer) {
-    dispatch_source_cancel(mac_quit_fallback_timer);
-    mac_quit_fallback_timer = NULL;
+    [mac_quit_fallback_timer invalidate];
+    mac_quit_fallback_timer = nil;
   }
 }
 
@@ -6158,23 +6165,19 @@ static void tray_panel_shown(MBWinSlot *slot) {
   mac_quit_replied = NO;
   mac_cancel_quit_fallback_timer();
   uint64_t timeout_ms = mac_before_quit_timeout_ms > 0 ? mac_before_quit_timeout_ms : 30000;
-  dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
-  if (timer) {
-    mac_quit_fallback_timer = timer;
-    dispatch_source_set_timer(
-        timer,
-        dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout_ms * NSEC_PER_MSEC)),
-        DISPATCH_TIME_FOREVER,
-        (uint64_t)(10 * NSEC_PER_MSEC));
-    dispatch_source_set_event_handler(timer, ^{
-      mac_finish_deferred_quit();
-    });
-    dispatch_resume(timer);
-  }
+  NSTimer *timer = [NSTimer timerWithTimeInterval:(NSTimeInterval)timeout_ms / 1000.0
+                                          repeats:NO
+                                            block:^(NSTimer *t) {
+                                              (void)t;
+                                              mac_finish_deferred_quit();
+                                            }];
+  mac_quit_fallback_timer = timer;
+  [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
   return NSTerminateLater;
 }
 - (void)applicationWillTerminate:(NSNotification *)n {
   (void)n;
+  mac_terminated = YES;
   mac_cancel_quit_fallback_timer();
   mac_pointer_lock_release();
   mac_quitting = YES;
@@ -9136,27 +9139,27 @@ void mb_host_exit(int32_t code) {
   if (code != 0) {
     exit(code);
   }
+  if ([NSThread isMainThread] && mac_in_before_quit) {
+    return;
+  }
   if (NSApp && [NSApp isRunning]) {
     if ([NSThread isMainThread]) {
-      if (mac_in_before_quit) {
-        return;
-      }
       if (mac_quit_deferred) {
         mac_finish_deferred_quit();
         return;
       }
-      if (mac_quit_replied) {
+      if (mac_quit_replied || mac_terminated) {
         return;
       }
       MB_MAC_TERMINATE();
       return;
     }
-    dispatch_async(dispatch_get_main_queue(), ^{
+    mac_run_on_main_runloop(^{
       if (mac_quit_deferred) {
         mac_finish_deferred_quit();
         return;
       }
-      if (mac_quit_replied) {
+      if (mac_quit_replied || mac_terminated) {
         return;
       }
       if (NSApp && [NSApp isRunning]) {
@@ -11539,7 +11542,7 @@ void mb_host_update_apply(moonbit_string_t said) {
       update_log([NSString stringWithFormat:@"build %lld replaced in place (no updater helper); reopening", newBuild]);
       NSString *appPath = here.path;
       NSString *logPath = update_log_path();
-      dispatch_async(dispatch_get_main_queue(), ^{
+      mac_run_on_main_runloop(^{
         MB_MAC_UPDATER_REOPEN(appPath, logPath);
         // (put in place and reopened, this one quitting now: @hostapi.relaunch's to leave to it; set here alone, so a
         // failed apply, or one still being checked, leaves relaunch as it was)
@@ -11589,7 +11592,7 @@ void mb_host_update_apply(moonbit_string_t said) {
       return;
     }
     update_log([NSString stringWithFormat:@"updater helper accepted build %lld; terminating app", newBuild]);
-    dispatch_async(dispatch_get_main_queue(), ^{
+    mac_run_on_main_runloop(^{
       update_reopens = YES;  // (its helper reopens it, this one quitting now: as the in-place replace above)
       MB_MAC_TERMINATE();
     });

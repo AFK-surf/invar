@@ -731,7 +731,16 @@ linux_away_test() {
       -Ipackages/host/compat -Ipackages/host/native $PKG_CFLAGS \
       -- "$OBJ_DIR"/linux_*.o "$OBJ_DIR/wake_bridge.o" $(pkg-config --libs $PKG_LIBS) -lm -ldl -lpthread
   fi
-  run_t "$OUT_DIR/linux_before_quit_test"
+  if [ "$BUILD_ONLY" = "1" ]; then
+    run_t "$OUT_DIR/linux_before_quit_test"
+  else
+    lbq_out="$(run_t "$OUT_DIR/linux_before_quit_test")"
+    printf '%s\n' "$lbq_out"
+    if ! printf '%s\n' "$lbq_out" | grep -Fxq "linux_before_quit_test: OK"; then
+      echo "ERROR: linux_before_quit_test exited 0 without printing 'linux_before_quit_test: OK'" >&2
+      exit 1
+    fi
+  fi
   echo "==> Linux standing words, a glyph refused by the atlas queue: drawn whole again by the host's own frame (linux_text.c put_refused) test"
   if [ "$REUSE_OK" -ne 1 ]; then
     # shellcheck disable=SC2046,SC2086
