@@ -307,6 +307,19 @@ pub fn liquid_popover_surface_decorate(
       None => glass_overlay_shadow_for(is_dark_in(p))
     }
   }
+  let apply_arrow = fn(g : paint::Glass) -> paint::Glass {
+    if g.merge > 0.0 {
+      return g
+    }
+    match arrow {
+      Some(af) =>
+      match af() {
+        Some((side, off)) => g.with_arrow(popover_arrow_side_code(side), offset=off)
+        None => g
+      }
+      None => g
+    }
+  }
   match radius {
     Some(r) => {
       let _ = p.radius(view::Live::Is(r))
@@ -365,7 +378,7 @@ pub fn liquid_popover_surface_decorate(
               if closing && !f.platter_active {
                 None
               } else if p.glass_solid() || ui::glass_solid() || ui::reduced_motion() {
-                Some(liquid_panel_glass(solid=s, dark=d))
+                Some(apply_arrow(liquid_panel_glass(solid=s, dark=d)))
               } else if !closing {
                 if f.raw_value <= 0.001 {
                   None
@@ -383,7 +396,7 @@ pub fn liquid_popover_surface_decorate(
                       ),
                     )
                   } else {
-                    Some(liquid_popover_droplet_glass(stage, solid=s, dark=d))
+                    Some(apply_arrow(liquid_popover_droplet_glass(stage, solid=s, dark=d)))
                   }
                 }
               } else {
@@ -412,11 +425,11 @@ pub fn liquid_popover_surface_decorate(
                     ),
                   )
                 } else {
-                  Some(liquid_popover_droplet_glass(stage, solid=s, dark=d))
+                  Some(apply_arrow(liquid_popover_droplet_glass(stage, solid=s, dark=d)))
                 }
               }
             }
-            None => Some(liquid_panel_glass(solid=s, dark=d))
+            None => Some(apply_arrow(liquid_panel_glass(solid=s, dark=d)))
           }
         }),
       )
@@ -479,16 +492,7 @@ pub fn liquid_popover_surface_decorate(
     }
     None => {
       p.glass(view::Live::By(fn() {
-        let g = liquid_panel_glass(solid=resolve_solid(), dark=is_dark_in(p))
-        let g = match arrow {
-          Some(af) =>
-          match af() {
-            Some((side, off)) => g.with_arrow(popover_arrow_side_code(side), offset=off)
-            None => g
-          }
-          None => g
-        }
-        Some(g)
+        Some(apply_arrow(liquid_panel_glass(solid=resolve_solid(), dark=is_dark_in(p))))
       })).shadow(view::Live::By(resolve_shadow))
       match alpha {
         Some(af) => {

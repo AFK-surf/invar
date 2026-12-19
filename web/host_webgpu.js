@@ -2887,8 +2887,8 @@ fn sd_bubble_shape(p: vec2<f32>, r: vec4<f32>, rad: vec4<f32>, pad_w: f32) -> f3
     let cross_len = select(r.z, r.w, side < 2);
     let r_a = select(select(rad.y, rad.x, side == 2), select(rad.w, rad.x, side == 0), side < 2);
     let r_b = select(select(rad.z, rad.w, side == 2), select(rad.z, rad.y, side == 0), side < 2);
-    let min_off = min(edge_len * 0.5, max(abs(r_a), 4.0) + 12.0);
-    let max_off = max(edge_len * 0.5, edge_len - max(abs(r_b), 4.0) - 12.0);
+    let min_off = min(edge_len * 0.5, max(abs(r_a), 4.0) + 14.0);
+    let max_off = max(edge_len * 0.5, edge_len - max(abs(r_b), 4.0) - 14.0);
     let off = clamp(raw_off, min_off, max_off);
     var q: vec2<f32>;
     if (side == 0) { q = vec2<f32>(p.x - (r.x + off), p.y - r.y); }
@@ -2896,7 +2896,7 @@ fn sd_bubble_shape(p: vec2<f32>, r: vec4<f32>, rad: vec4<f32>, pad_w: f32) -> f3
     else if (side == 2) { q = vec2<f32>(p.y - (r.y + off), p.x - r.x); }
     else { q = vec2<f32>(p.y - (r.y + off), (r.x + r.z) - p.x); }
     let edge_margin = min(off, edge_len - off);
-    let base_y = min(min(22.0, cross_len * 0.5), max(2.0, edge_margin - 11.0));
+    let base_y = min(min(22.0, cross_len * 0.5), max(2.0, edge_margin - 15.0));
     let apex_y = -7.5;
     let tip_r = 2.5;
     let half_b = base_y - apex_y;

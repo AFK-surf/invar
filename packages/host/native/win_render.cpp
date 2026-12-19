@@ -1153,8 +1153,8 @@ static const char *shader_src =
     "  float cross_len = (side < 2) ? r.w : r.z;\n"
     "  float r_a = (side == 0) ? rad.x : ((side == 1) ? rad.w : ((side == 2) ? rad.x : rad.y));\n"
     "  float r_b = (side == 0) ? rad.y : ((side == 1) ? rad.z : ((side == 2) ? rad.w : rad.z));\n"
-    "  float min_off = min(edge_len * 0.5, max(abs(r_a), 4.0) + 12.0);\n"
-    "  float max_off = max(edge_len * 0.5, edge_len - max(abs(r_b), 4.0) - 12.0);\n"
+    "  float min_off = min(edge_len * 0.5, max(abs(r_a), 4.0) + 14.0);\n"
+    "  float max_off = max(edge_len * 0.5, edge_len - max(abs(r_b), 4.0) - 14.0);\n"
     "  off = clamp(off, min_off, max_off);\n"
     "  float2 q;\n"
     "  if (side == 0) q = float2(p.x - (r.x + off), p.y - r.y);\n"
@@ -1162,7 +1162,7 @@ static const char *shader_src =
     "  else if (side == 2) q = float2(p.y - (r.y + off), p.x - r.x);\n"
     "  else q = float2(p.y - (r.y + off), (r.x + r.z) - p.x);\n"
     "  float edge_margin = min(off, edge_len - off);\n"
-    "  float base_y = min(min(22.0, cross_len * 0.5), max(2.0, edge_margin - 11.0));\n"
+    "  float base_y = min(min(22.0, cross_len * 0.5), max(2.0, edge_margin - 15.0));\n"
     "  float apex_y = -7.5;\n"
     "  float tip_r = 2.5;\n"
     "  float half_b = base_y - apex_y;\n"
@@ -8062,7 +8062,7 @@ static int reaches(const float *f, int32_t i, int32_t run, const float g[4]) {
   const float *b = f + (size_t)i * MB_INST;
   int kind = (int)(b[5] + 0.5f);
   if (b[32] != 0.0f && kind == 6 && (b[23] > 0.0f || f[(size_t)run * MB_INST + 23] > 0.0f)) return 1;
-  float e = (kind == 2 || kind == 14 || kind == 15) ? fabsf(b[7]) * 3.0f + 2.0f : 1.0f;
+  float e = (kind == 2 || kind == 14 || kind == 15) ? fabsf(b[7]) * 3.0f + ((kind == 2 && b[20] <= -2.5f) ? 14.0f : 2.0f) : 1.0f;
   // (liquid: its group's bounds, each shape and the first's reach round it, 2 more: grab_of; bubble tails: +9pt)
   int tail_05 = (kind == 0 || kind == 5) && b[21] == 0.0f && b[22] == 0.0f && b[23] < -0.5f;
   if (kind == 6) e = fmaxf(fmaxf(b[23], f[(size_t)run * MB_INST + 23]), 0.0f) + ((b[23] <= -2.5f) ? 14.0f : ((b[23] < -0.5f) ? 9.0f : 2.0f));
