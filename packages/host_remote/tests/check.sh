@@ -114,8 +114,19 @@ pid_consumer=$!
 ) >"$out/reliability-build.log" 2>&1 &
 pid_reliability_build=$!
 
-# Lane C (critical path): build guest.dylib first so producer+consumer can start immediately,
-# then overlap remote.dylib build + symbol audits + target build with the serial AppKit test runs.
+# Lane C (critical path): wait on optional warm-CAS sentinel only before invoking pionc (Lanes A & B already
+# compile independent C/Obj-C objects), then build guest.dylib first so producer+consumer can start immediately,
+# and overlap remote.dylib build + symbol audits + target build with the serial AppKit test runs.
+if [[ -n ${INVAR_WAIT_CAS_FILE:-} ]]; then
+  wait_t0=$SECONDS
+  while [[ ! -f $INVAR_WAIT_CAS_FILE && $((SECONDS - wait_t0)) -lt 170 ]]; do
+    sleep 0.2
+  done
+  if [[ -n ${RUNNER_TEMP:-} ]]; then
+    echo "host-remote-wait-cas $((SECONDS - wait_t0))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+  fi
+fi
+
 pid_audit_guest=""
 pid_remote=""
 pid_audit_producer=""

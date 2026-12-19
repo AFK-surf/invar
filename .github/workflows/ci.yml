@@ -1191,13 +1191,8 @@ jobs:
           if [ "${{ needs.macos-gate.outputs.run_host_remote }}" = true ]; then
             (
               set -euo pipefail
-              SECONDS=0
-              while [ ! -f "$CI_JSON_DIR/build_cas.ready" ] && [ "$SECONDS" -lt 170 ]; do
-                sleep 0.2
-              done
-              echo "host-remote-wait-cas ${SECONDS}s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
               SECONDS=0; trap 'rc=$?; cpu_s; echo "host-remote ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done host-remote (${SECONDS}s, rc=$rc)"' EXIT
-              INVAR_PION_BUILD_JOBS=1 bash packages/host_remote/tests/check.sh
+              INVAR_WAIT_CAS_FILE="$CI_JSON_DIR/build_cas.ready" INVAR_PION_BUILD_JOBS=2 bash packages/host_remote/tests/check.sh
             ) > "${{ runner.temp }}/ci-logs/host-remote.log" 2>&1 &
             PID_HOST_REMOTE=$!
           fi

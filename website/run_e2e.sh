@@ -50,9 +50,9 @@ step "fmt"
 #     on `lg_web`: `app_build` (reuses view+ui+lg wasm32 CAS entries populated by lg_web, avoiding duplicate 4-core builds)
 #                  and `slider_hand` (lg::Slider touch/mouse E2E in Studio, in parallel with `app_build`)
 #     on `app_build,site_bundler,lg_web`: `bundle_page` (dist bundle + check_page.mjs)
-#     on `bundle_page`: `site_p3`, `site_p2`, `site_p1`, `site_p4` (LPT order, sharing two browser slots with the slider)
+#     on `bundle_page`: `site_b`, `site_a` (2 warm browsers sharing two slots with `slider_hand`, avoiding 2 extra cold Chromium/SwiftShader/WASM starts)
 # - Off-critical-path unit tests & static audits (nice -n 5, two at a time on a four-core runner):
-#     `test_site`, `test_app`, `test_phone`, `audit_app`, `audit_phone`
+#     `test_site`, `test_app`, `test_phone`, `audit_web` (single consolidated reactive audit for website/app + website/phone_demo)
 # (pionc's CAS takes writers at once: CI's jobs share one already; the whole repository's audit runs in linux-x86_64.)
 together --pool browser=2 --pool background=2 \
   app_build@lg_web sh -c 'PIONC="$1" python3 scripts/invar web build --pkg website/app --out "$2/app" --json > "$2/app_build.json" || { [ ! -s "$2/app_build.json" ] || { echo "== app_build.json" >&2; cat "$2/app_build.json" >&2; }; exit 1; }' sh "$PIONC" "$TMPD" :: \
@@ -105,15 +105,28 @@ together --pool browser=2 --pool background=2 \
     (cd "$TMPD" && "$TMPD/invar_site" "$TMPD/dist" --app-dir "$TMPD/app" --studio-dir "$TMPD/lg_web" --pion-url https://pion.run --src "$ROOT_DIR/website") >/dev/null
     node website/check_page.mjs "$TMPD/dist" website
   ' sh "$TMPD" "$ROOT_DIR" :: \
-  browser/site_p3@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p3 :: \
-  browser/site_p2@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p2 :: \
-  browser/site_p1@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p1 :: \
-  browser/site_p4@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" p4 :: \
+  browser/site_b@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" b :: \
+  browser/site_a@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" a :: \
   background/test_site nice -n 5 "$PIONC" test website :: \
   background/test_app nice -n 5 "$PIONC" test website/app :: \
-  background/test_phone nice -n 5 sh -c '"$1" check website/phone_demo && "$1" test website/phone_demo' sh "$PIONC" :: \
-  background/audit_app nice -n 5 sh -c 'out=$(PIONC="$1" python3 scripts/invar audit --json --require-reactive website/app) || { printf "%s\n" "$out"; exit 1; }' sh "$PIONC" :: \
-  background/audit_phone nice -n 5 sh -c 'out=$(PIONC="$1" python3 scripts/invar audit --json --require-reactive website/phone_demo) || { printf "%s\n" "$out"; exit 1; }' sh "$PIONC"
+  background/test_phone nice -n 5 "$PIONC" test website/phone_demo :: \
+  background/audit_web nice -n 5 sh -c '
+    set -eu
+    PIONC="$1"; TMPD="$2"; ROOT_DIR="$3"
+    WS="$TMPD/audit_ws"
+    mkdir -p "$WS/website"
+    ln -s "$ROOT_DIR/packages" "$WS/packages"
+    cp -R "$ROOT_DIR/website/app" "$WS/website/app"
+    cp -R "$ROOT_DIR/website/phone_demo" "$WS/website/phone_demo"
+    printf "[workspace]\nmembers = [\"website/app\", \"website/phone_demo\"]\n" > "$WS/pion.toml"
+    [ ! -f "$ROOT_DIR/pion.lock" ] || cp "$ROOT_DIR/pion.lock" "$WS/pion.lock"
+    out=$(PIONC="$PIONC" python3 scripts/invar audit --json --require-reactive "$WS") || { printf "%s\n" "$out"; exit 1; }
+    python3 -c "import json,sys; d=json.loads(sys.argv[1]); ra=d.get(\"reactive_audit\",{}); assert d.get(\"ok\") and ra.get(\"ran\") and ra.get(\"closures_checked\",0) >= 500, d" "$out"
+    for pkg in website/app website/phone_demo; do
+      pout=$(PIONC="$PIONC" python3 scripts/invar audit --json --no-reactive "$pkg") || { printf "%s\n" "$pout"; exit 1; }
+      python3 -c "import json,sys; d=json.loads(sys.argv[1]); assert d.get(\"ok\") and d.get(\"error_count\") == 0 and d.get(\"warning_count\") == 0, d" "$pout"
+    done
+  ' sh "$PIONC" "$TMPD" "$ROOT_DIR"
 step "pipeline (builds, page checks, browser E2E, unit tests & audits)"
 
 echo "PASS: invar website (pure-Invar app + bundler + phone_demo tests, audits, page checks and browser E2E)"

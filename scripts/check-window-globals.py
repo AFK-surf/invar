@@ -155,29 +155,53 @@ def _extract_decl_header(lines: list[str], start_idx: int) -> tuple[str, str]:
     return type_part, rhs.strip()
 
 
-def _is_mutable_decl(type_part: str, rhs: str, mut_structs: set[str]) -> str | None:
+def _compile_mut_struct_res(mut_structs: set[str]) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
+    if not mut_structs:
+        return None, None
+    alt = "|".join(re.escape(s) for s in sorted(mut_structs, key=len, reverse=True))
+    return re.compile(rf"\b({alt})\b"), re.compile(rf"\b({alt})\s*::")
+
+
+def _is_mutable_decl(
+    type_part: str,
+    rhs: str,
+    mut_structs: set[str],
+    mut_type_re: re.Pattern[str] | None = None,
+    mut_init_re: re.Pattern[str] | None = None,
+) -> str | None:
     if ALLOWED_TYPE_RE.search(type_part):
         return None
     if type_part:
         if MUTABLE_TYPE_RE.search(type_part):
             return f"mutable type `{type_part}`"
-        for sname in mut_structs:
-            if re.search(rf"\b{re.escape(sname)}\b", type_part):
-                return f"mutable struct `{sname}`"
+        if mut_type_re is not None:
+            m = mut_type_re.search(type_part)
+            if m:
+                return f"mutable struct `{m.group(1)}`"
+        else:
+            for sname in mut_structs:
+                if re.search(rf"\b{re.escape(sname)}\b", type_part):
+                    return f"mutable struct `{sname}`"
         return None
     if MUTABLE_INIT_RE.search(rhs):
         return "mutable container/ref initializer"
     if rhs.startswith("["):
         return "mutable array literal"
-    for sname in mut_structs:
-        if re.search(rf"\b{re.escape(sname)}\s*::", rhs):
-            return f"mutable struct `{sname}` initializer"
+    if mut_init_re is not None:
+        m = mut_init_re.search(rhs)
+        if m:
+            return f"mutable struct `{m.group(1)}` initializer"
+    else:
+        for sname in mut_structs:
+            if re.search(rf"\b{re.escape(sname)}\s*::", rhs):
+                return f"mutable struct `{sname}` initializer"
     return None
 
 
 def check_ui_dir(ui_src_dir: str, repo_root: str | None = None) -> list[Violation]:
     files = _iter_ui_source_files(ui_src_dir)
     mut_structs = _find_mutable_structs(files)
+    mut_type_re, mut_init_re = _compile_mut_struct_res(mut_structs)
     kept_names = _find_window_kept_names(files)
     violations: list[Violation] = []
 
@@ -194,7 +218,7 @@ def check_ui_dir(ui_src_dir: str, repo_root: str | None = None) -> list[Violatio
                     name = m.group(1)
                     if not name.startswith("_") and name not in kept_names:
                         type_part, rhs = _extract_decl_header(lines, idx)
-                        mut_reason = _is_mutable_decl(type_part, rhs, mut_structs)
+                        mut_reason = _is_mutable_decl(type_part, rhs, mut_structs, mut_type_re, mut_init_re)
                         if mut_reason is not None and not _has_process_global_annotation(lines, idx):
                             violations.append(
                                 Violation(
