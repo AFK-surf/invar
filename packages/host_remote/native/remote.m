@@ -110,6 +110,7 @@ enum {
  @public
   BOOL persistent;
   BOOL owed_reset;
+  BOOL deferred;  // its last LIMIT/BUDGET failure was left to a newer write in flight, and no write to it succeeded since
   double until_ms;
   double settle_at_ms;
   double cooldown_ms;
@@ -448,17 +449,23 @@ static void request_reset(double not_before) {
   schedule_reset_timer();
 }
 
-static IVBlockedLayer *block_layer(uint32_t layer_id, BOOL persistent) {
-  if (!layer_id) return nil;
+static IVBlockedLayer *layer_entry(uint32_t layer_id) {
   if (!blocked_layers) blocked_layers = [NSMutableDictionary new];
-  double now = layer_now_ms();
   NSNumber *lkey = @(layer_id);
   IVBlockedLayer *b = blocked_layers[lkey];
   if (!b) {
     b = [IVBlockedLayer new];
     b->cooldown_ms = layer_cooldown_base_ms;
     blocked_layers[lkey] = b;
-  } else if (b->until_ms > now) {
+  }
+  return b;
+}
+
+static IVBlockedLayer *block_layer(uint32_t layer_id, BOOL persistent) {
+  if (!layer_id) return nil;
+  double now = layer_now_ms();
+  IVBlockedLayer *b = layer_entry(layer_id);
+  if (b->until_ms > now) {
     if (persistent) b->persistent = YES;
     return b;
   } else if (b->last_fail_ms > 0 && now - b->last_fail_ms >= 2.0 * b->cooldown_ms) {
@@ -938,9 +945,8 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
   }
   uint64_t fail_delta = rep_fail_total >= dev_fail_total ? (rep_fail_total - dev_fail_total) : 0;
   if (rep_fail_total > dev_fail_total) dev_fail_total = rep_fail_total;
-  if ((rep_flags & IV_REPORT_FLAG_OVERFLOW) != 0 || fail_delta > (uint64_t)count) {
-    need_reset_event = YES;
-  }
+  BOOL records_dropped = (rep_flags & IV_REPORT_FLAG_OVERFLOW) != 0 || fail_delta > (uint64_t)count;
+  if (records_dropped) need_reset_event = YES;
   // Collect all failed/soft layer-write and 3D-object seq_lo values in this report for coverage checks.
   NSMutableSet<NSNumber *> *failed_write_seqs = nil;
   NSMutableSet<NSNumber *> *failed_g3d_seqs = nil;
@@ -954,6 +960,17 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
     } else if (reason == IV_OP_FAIL_G3D_OBJECT_CONTENT || reason == IV_OP_FAIL_G3D_OBJECT_INTERNAL) {
       if (!failed_g3d_seqs) failed_g3d_seqs = [NSMutableSet new];
       [failed_g3d_seqs addObject:@(seq_lo)];
+    }
+  }
+  // A write the device applied ends the layer's deferral. Not when records were dropped: an acked write
+  // without a record is then not known to have succeeded.
+  if (acked_batch.count && blocked_layers.count && !records_dropped) {
+    for (IVQueuedOp *it in acked_batch) {
+      uint32_t tgt = 0;
+      if (!is_layer_write_op(&it->op, &tgt, NULL)) continue;
+      if ([failed_write_seqs containsObject:@((uint32_t)it->seq)]) continue;
+      IVBlockedLayer *d = blocked_layers[@(tgt)];
+      if (d) d->deferred = NO;
     }
   }
   // A LAYER_DROP acknowledged for another layer, queued after a persistent block began,
@@ -1035,16 +1052,31 @@ void iv_remote_ops_report(const uint8_t *bytes, size_t length) {
           }
         }
       }
+      BOOL by_inflight_write = NO;
       for (IVQueuedOp *it in unacked_ops) {
         if (covered) break;
         if (fail_seq && it->seq <= fail_seq) continue;
-        uint32_t tgt = 0;
-        BOOL overwrites = NO;
-        if ((it->op.kind == IV_OP_LAYER_DROP && it->op.u.layer_drop.layer == target_layer) ||
-            (is_layer_write_op(&it->op, &tgt, &overwrites) && overwrites && tgt == target_layer)) {
+        if (it->op.kind == IV_OP_LAYER_DROP && it->op.u.layer_drop.layer == target_layer) {
           covered = YES;
+          by_inflight_write = NO;
           break;
         }
+        uint32_t tgt = 0;
+        BOOL overwrites = NO;
+        if (is_layer_write_op(&it->op, &tgt, &overwrites) && overwrites && tgt == target_layer) {
+          by_inflight_write = YES;  // keep looking: a drop of the target queued after it settles the matter
+        }
+      }
+      if (!covered && by_inflight_write) {
+        // A newer write to this layer is in flight, and its own record decides. A LIMIT/BUDGET failure waits
+        // for that once: a layer rewritten every frame that fails the same way each time always has one in flight.
+        BOOL waits = YES;
+        if (reason == IV_OP_FAIL_LAYER_LIMIT || reason == IV_OP_FAIL_LAYER_BUDGET) {
+          IVBlockedLayer *d = layer_entry(target_layer);
+          waits = !d->deferred;
+          d->deferred = YES;
+        }
+        if (waits) continue;
       }
       if (covered) continue;
       if (reason != IV_OP_FAIL_LAYER_INPUT_MISSING) {
