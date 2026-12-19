@@ -4105,7 +4105,81 @@ static void test_kinds_stop_cancel_and_recover(void) {
   if (failed == f0) printf("win_vbuf: kinds_stop cancel and recover ok\n");
 }
 
-int main(void) {
+static DWORD run_self_child(const wchar_t *exe, const wchar_t *arg) {
+  wchar_t cmd[MAX_PATH * 2 + 64];
+  _snwprintf(cmd, sizeof cmd / sizeof cmd[0], L"\"%ls\" %ls", exe, arg);
+  cmd[(sizeof cmd / sizeof cmd[0]) - 1] = 0;
+  STARTUPINFOW si = {};
+  si.cb = sizeof si;
+  PROCESS_INFORMATION pi = {};
+  if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return 0xFFFFFFFFu;
+  DWORD w = WaitForSingleObject(pi.hProcess, 15000);
+  DWORD code = 0;
+  if (w == WAIT_OBJECT_0) {
+    GetExitCodeProcess(pi.hProcess, &code);
+  } else {
+    TerminateProcess(pi.hProcess, 124);
+    code = 124;
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return code;
+}
+
+static void test_warm_start_explicit_and_exit_teardown(void) {
+  int f0 = failed;
+
+  // 1. Pre-main .CRT$XCU must never spawn warm_thread automatically.
+  CHECK(warm_thread == NULL);
+  CHECK(!warm_made);
+  CHECK(dev == NULL);
+  CHECK(kinds_thread == NULL);
+
+  // 2. mb_render_warm_start() honors INVAR_NO_WARM=1.
+  SetEnvironmentVariableW(L"INVAR_NO_WARM", L"1");
+  mb_render_warm_start();
+  CHECK(warm_thread == NULL);
+  SetEnvironmentVariableW(L"INVAR_NO_WARM", NULL);
+
+  // 3. Explicit mb_render_warm_start() spawns warm_thread and warm_shutdown() cleanly joins both
+  // warm_thread and any spawned kinds_thread and releases unused device state.
+  mb_render_warm_start();
+  CHECK(warm_thread != NULL);
+  warm_shutdown();
+  CHECK(warm_thread == NULL);
+  CHECK(kinds_thread == NULL);
+  CHECK(!warm_made);
+  CHECK(dev == NULL);
+  CHECK(ctx == NULL);
+  InterlockedExchange(&warm_exiting, 0);
+
+  // 4. Child process tests:
+  //    a) Short-lived CLI exit without mb_render_warm_start() never spawns warm_thread and exits 0.
+  //    b) Process that calls mb_render_warm_start() and exits without mb_render_init() tears down
+  //       cleanly via ~WarmExitGuard() before LdrShutdownProcess and exits 0.
+  wchar_t exe[MAX_PATH * 2];
+  DWORD n = GetModuleFileNameW(NULL, exe, (DWORD)(sizeof exe / sizeof exe[0]));
+  CHECK(n > 0 && n < (DWORD)(sizeof exe / sizeof exe[0]));
+  if (n > 0 && n < (DWORD)(sizeof exe / sizeof exe[0])) {
+    CHECK(run_self_child(exe, L"--warm-cli-exit-child") == 0);
+    CHECK(run_self_child(exe, L"--warm-started-exit-child") == 0);
+  }
+
+  if (failed == f0) printf("win_vbuf: warm_start_explicit_and_exit_teardown ok\n");
+}
+
+int main(int argc, char **argv) {
+  if (argc >= 2 && strcmp(argv[1], "--warm-cli-exit-child") == 0) {
+    if (warm_thread != NULL || warm_made || dev != NULL || kinds_thread != NULL) return 2;
+    return 0;
+  }
+  if (argc >= 2 && strcmp(argv[1], "--warm-started-exit-child") == 0) {
+    SetEnvironmentVariableW(L"INVAR_NO_WARM", NULL);
+    mb_render_warm_start();
+    if (warm_thread == NULL) return 3;
+    return 0;
+  }
+  test_warm_start_explicit_and_exit_teardown();
   CHECK(mb_host_frames_dropped() == 0);
   test_pack_rs_ors();
   test_present_stats_logic();

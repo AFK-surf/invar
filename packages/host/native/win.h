@@ -230,6 +230,9 @@ int mb_render_composed(int wid);
 // failure does not tear down or migrate an already-established shared D3D11 device (hosts read the active adapter
 // LUID via mb_render_device_acquire() to decide surface-side policy).
 void mb_render_set_preferred_adapter_luid(uint32_t low_part, int32_t high_part);
+// Start background D3D11 device + pipeline warm-up once the process commits to a GUI run (called from
+// mb_host_run after single-instance handover, never from a pre-main .CRT$XCU constructor).
+void mb_render_warm_start(void);
 // Scoped frame request for a single window slot (win_app.c).
 void mb_host_request_frame_win(int wid);
 // Window `wid` alone asked to draw `ms` from now (its own pace, as frames_paced's): a strict surface's next try for its
