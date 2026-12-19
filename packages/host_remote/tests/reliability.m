@@ -742,6 +742,254 @@ static void layer_render_atlas_and_reasons(NSView *parent) {
       feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
     }
 
+    // (8c) Defer a persistent LIMIT/BUDGET failure covered only by an in-flight write at most once per layer.
+    {
+      iv_remote_set_layer_cooldown_for_test(50.0, 200.0, 5500.0);
+
+      // (a) BUDGET deferred once on first report, then blocked + outside_layer_lost on second report.
+      {
+        layer_lost_count = 0;
+        assert(ivr_shader_run(1, 10, 140, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w1 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 140, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w2 = next_op_seq;
+        double d0 = reset_delayed_at_ms;
+        uint32_t r1[1] = {IV_OP_FAIL_LAYER_BUDGET}, s1[1] = {(uint32_t)w1}, l1[1] = {140};
+        feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
+        assert(layer_lost_count == 0);
+        IVBlockedLayer *b = blocked_layers[@(140)];
+        assert(b != nil && b->until_ms == 0 && !b->owed_reset && b->deferred);
+        assert(reset_delayed_at_ms == d0);
+        assert(ivr_shader_run(1, 10, 140, 16, 16, NULL, 0, NULL, 0, 0) == 1);  // W3
+        uint32_t r2[1] = {IV_OP_FAIL_LAYER_BUDGET}, s2[1] = {(uint32_t)w2}, l2[1] = {140};
+        feed_report(ep, 2, w2, 0, 1, r2, s2, l2);
+        assert(layer_lost_count == 1 && layer_lost_ids[0] == 140);
+        assert(is_layer_blocked(140));
+        assert(ivr_shader_run(1, 10, 140, 16, 16, NULL, 0, NULL, 0, 0) == 0);
+        feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+      }
+
+      // (b) Two consecutive BUDGET failures in a single report while W3 is in flight -> 1 outside_layer_lost.
+      {
+        layer_lost_count = 0;
+        assert(ivr_shader_run(1, 10, 141, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w1 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 141, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w2 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 141, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint32_t r[2] = {IV_OP_FAIL_LAYER_BUDGET, IV_OP_FAIL_LAYER_BUDGET};
+        uint32_t s[2] = {(uint32_t)w1, (uint32_t)w2};
+        uint32_t l[2] = {141, 141};
+        feed_report(ep, 2, w2, 0, 2, r, s, l);
+        assert(layer_lost_count == 1 && layer_lost_ids[0] == 141);
+        feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+      }
+
+      // (c) A succeeding write clears deferred so a later BUDGET failure defers once again.
+      {
+        layer_lost_count = 0;
+        assert(ivr_shader_run(1, 10, 142, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w1 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 142, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w2 = next_op_seq;
+        double d0 = reset_delayed_at_ms;
+        uint32_t r1[1] = {IV_OP_FAIL_LAYER_BUDGET}, s1[1] = {(uint32_t)w1}, l1[1] = {142};
+        feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
+        assert(layer_lost_count == 0 && !is_layer_blocked(142) && reset_delayed_at_ms == d0);
+        double d1 = reset_delayed_at_ms;
+        feed_report(ep, 2, w2, 0, 0, NULL, NULL, NULL);
+        assert(layer_lost_count == 0 && !is_layer_blocked(142) && reset_delayed_at_ms == d1);
+        IVBlockedLayer *b = blocked_layers[@(142)];
+        assert(b != nil && !b->deferred);
+        assert(ivr_shader_run(1, 10, 142, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w5 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 142, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        double d2 = reset_delayed_at_ms;
+        uint32_t r3[1] = {IV_OP_FAIL_LAYER_BUDGET}, s3[1] = {(uint32_t)w5}, l3[1] = {142};
+        feed_report(ep, 2, w5, 0, 1, r3, s3, l3);
+        assert(layer_lost_count == 0 && !is_layer_blocked(142) && reset_delayed_at_ms == d2);
+        assert(blocked_layers[@(142)] != nil && ((IVBlockedLayer *)blocked_layers[@(142)])->deferred);
+        feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+      }
+
+      // (d) Same as (a) with IV_OP_FAIL_LAYER_LIMIT.
+      {
+        layer_lost_count = 0;
+        assert(ivr_shader_run(1, 10, 143, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w1 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 143, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w2 = next_op_seq;
+        double d0 = reset_delayed_at_ms;
+        uint32_t r1[1] = {IV_OP_FAIL_LAYER_LIMIT}, s1[1] = {(uint32_t)w1}, l1[1] = {143};
+        feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
+        assert(layer_lost_count == 0);
+        IVBlockedLayer *b = blocked_layers[@(143)];
+        assert(b != nil && b->until_ms == 0 && !b->owed_reset && b->deferred);
+        assert(reset_delayed_at_ms == d0);
+        assert(ivr_shader_run(1, 10, 143, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint32_t r2[1] = {IV_OP_FAIL_LAYER_LIMIT}, s2[1] = {(uint32_t)w2}, l2[1] = {143};
+        feed_report(ep, 2, w2, 0, 1, r2, s2, l2);
+        assert(layer_lost_count == 1 && layer_lost_ids[0] == 143);
+        assert(is_layer_blocked(143));
+        assert(ivr_shader_run(1, 10, 143, 16, 16, NULL, 0, NULL, 0, 0) == 0);
+        feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+      }
+
+      // (e) Transient CONTENT failures covered by in-flight writes keep deferring without setting deferred.
+      {
+        layer_lost_count = 0;
+        assert(ivr_shader_run(1, 10, 144, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w1 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 144, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w2 = next_op_seq;
+        uint32_t r1[1] = {IV_OP_FAIL_LAYER_CONTENT}, s1[1] = {(uint32_t)w1}, l1[1] = {144};
+        feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
+        assert(layer_lost_count == 0 && !is_layer_blocked(144));
+        assert(ivr_shader_run(1, 10, 144, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint32_t r2[1] = {IV_OP_FAIL_LAYER_CONTENT}, s2[1] = {(uint32_t)w2}, l2[1] = {144};
+        feed_report(ep, 2, w2, 0, 1, r2, s2, l2);
+        assert(layer_lost_count == 0 && !is_layer_blocked(144));
+        IVBlockedLayer *b = blocked_layers[@(144)];
+        assert(b == nil || !b->deferred);
+        feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+      }
+
+      // (f) ivr_layer_destroy clears the deferred entry so the reused layer ID defers once again.
+      {
+        layer_lost_count = 0;
+        assert(ivr_shader_run(1, 10, 145, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w1 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 145, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint32_t r1[1] = {IV_OP_FAIL_LAYER_BUDGET}, s1[1] = {(uint32_t)w1}, l1[1] = {145};
+        feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
+        ivr_layer_destroy(1, 145);
+        assert(blocked_layers[@(145)] == nil);
+        assert(ivr_shader_run(1, 10, 145, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w1p = next_op_seq;
+        assert(ivr_shader_run(1, 10, 145, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint32_t r2[1] = {IV_OP_FAIL_LAYER_BUDGET}, s2[1] = {(uint32_t)w1p}, l2[1] = {145};
+        feed_report(ep, 2, w1p, 0, 1, r2, s2, l2);
+        assert(layer_lost_count == 0 && !is_layer_blocked(145));
+        feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+      }
+
+      // (g) A LAYER_DROP queued after an in-flight overwrite covers the failure without creating an entry.
+      {
+        layer_lost_count = 0;
+        assert(ivr_shader_run(1, 10, 146, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w1 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 146, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        ivr_layer_destroy(1, 146);
+        uint32_t r1[1] = {IV_OP_FAIL_LAYER_BUDGET}, s1[1] = {(uint32_t)w1}, l1[1] = {146};
+        feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
+        assert(layer_lost_count == 0 && blocked_layers[@(146)] == nil);
+        feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+      }
+
+      // (h) Three consecutive failures (W1, W2, W3 queued before reports): 2nd report blocks + emits 27;
+      //     3rd report (for W3 accepted before block) keeps cooldown/until/settle unchanged.
+      {
+        layer_lost_count = 0;
+        assert(ivr_shader_run(1, 10, 147, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w1 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 147, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w2 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 147, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w3 = next_op_seq;
+        uint32_t r1[1] = {IV_OP_FAIL_LAYER_BUDGET}, s1[1] = {(uint32_t)w1}, l1[1] = {147};
+        feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
+        uint32_t r2[1] = {IV_OP_FAIL_LAYER_BUDGET}, s2[1] = {(uint32_t)w2}, l2[1] = {147};
+        feed_report(ep, 2, w2, 0, 1, r2, s2, l2);
+        assert(layer_lost_count == 1 && layer_lost_ids[0] == 147 && is_layer_blocked(147));
+        IVBlockedLayer *b = blocked_layers[@(147)];
+        assert(b != nil);
+        double h_cd = b->cooldown_ms, h_until = b->until_ms, h_settle = b->settle_at_ms;
+        uint32_t r3[1] = {IV_OP_FAIL_LAYER_BUDGET}, s3[1] = {(uint32_t)w3}, l3[1] = {147};
+        feed_report(ep, 2, w3, 0, 1, r3, s3, l3);
+        assert(layer_lost_count == 2 && layer_lost_ids[1] == 147);
+        assert(b->cooldown_ms == h_cd && b->until_ms == h_until && b->settle_at_ms == h_settle);
+      }
+
+      // (i) W1 BUDGET covered by succeeding W2 in same batch, W3 BUDGET defers once, then W4 BUDGET blocks.
+      {
+        layer_lost_count = 0;
+        assert(ivr_shader_run(1, 10, 148, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w1 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 148, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        assert(ivr_shader_run(1, 10, 148, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w3 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 148, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w4 = next_op_seq;
+        uint32_t r1[2] = {IV_OP_FAIL_LAYER_BUDGET, IV_OP_FAIL_LAYER_BUDGET};
+        uint32_t s1[2] = {(uint32_t)w1, (uint32_t)w3};
+        uint32_t l1[2] = {148, 148};
+        feed_report(ep, 2, w3, 0, 2, r1, s1, l1);
+        assert(layer_lost_count == 0 && !is_layer_blocked(148));
+        assert(ivr_shader_run(1, 10, 148, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint32_t r2[1] = {IV_OP_FAIL_LAYER_BUDGET}, s2[1] = {(uint32_t)w4}, l2[1] = {148};
+        feed_report(ep, 2, w4, 0, 1, r2, s2, l2);
+        assert(layer_lost_count == 1 && layer_lost_ids[0] == 148 && is_layer_blocked(148));
+        feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+      }
+
+      // (j) Overflow report does not clear deferred on an acked write with no record.
+      {
+        iv_remote_set_layer_cooldown_for_test(50.0, 200.0, 5600.0);
+        layer_lost_count = 0;
+        assert(ivr_shader_run(1, 10, 149, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w1 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 149, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint32_t r1[1] = {IV_OP_FAIL_LAYER_BUDGET}, s1[1] = {(uint32_t)w1}, l1[1] = {149};
+        feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
+        assert(ivr_shader_run(1, 10, 149, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w3 = next_op_seq;
+        int resets_j0 = outside_resets;
+        feed_report_ex(ep, 2, w3, 0, IV_REPORT_FLAG_OVERFLOW, test_fail_total, 0, NULL, NULL, NULL, NULL);
+        assert(outside_resets == resets_j0 + 1);
+        IVBlockedLayer *b = blocked_layers[@(149)];
+        assert(b != nil && b->deferred);
+        feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+      }
+
+      // (k) A block does not clear deferred: after cooldown expiry, the first persistent failure
+      //     with an in-flight write blocks immediately instead of deferring a second time.
+      {
+        layer_test_now_ms = 5700.0;
+        layer_lost_count = 0;
+        assert(ivr_shader_run(1, 10, 150, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w1 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 150, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w2 = next_op_seq;
+        uint32_t r1[1] = {IV_OP_FAIL_LAYER_BUDGET}, s1[1] = {(uint32_t)w1}, l1[1] = {150};
+        feed_report(ep, 2, w1, 0, 1, r1, s1, l1);
+        assert(layer_lost_count == 0);
+        assert(ivr_shader_run(1, 10, 150, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w3 = next_op_seq;
+        uint32_t r2[1] = {IV_OP_FAIL_LAYER_BUDGET}, s2[1] = {(uint32_t)w2}, l2[1] = {150};
+        feed_report(ep, 2, w2, 0, 1, r2, s2, l2);
+        assert(layer_lost_count == 1 && layer_lost_ids[0] == 150 && is_layer_blocked(150));
+        IVBlockedLayer *b = blocked_layers[@(150)];
+        assert(b != nil && b->deferred);
+        uint32_t r3[1] = {IV_OP_FAIL_LAYER_BUDGET}, s3[1] = {(uint32_t)w3}, l3[1] = {150};
+        feed_report(ep, 2, w3, 0, 1, r3, s3, l3);
+        assert(layer_lost_count == 2 && layer_lost_ids[1] == 150);
+        layer_test_now_ms = b->settle_at_ms + 1.0;
+        int resets_k0 = outside_resets;
+        feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+        assert(outside_resets == resets_k0 + 1 && !is_layer_blocked(150) && b->deferred);
+        assert(ivr_shader_run(1, 10, 150, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint64_t w4 = next_op_seq;
+        assert(ivr_shader_run(1, 10, 150, 16, 16, NULL, 0, NULL, 0, 0) == 1);
+        uint32_t r4[1] = {IV_OP_FAIL_LAYER_BUDGET}, s4[1] = {(uint32_t)w4}, l4[1] = {150};
+        feed_report(ep, 2, w4, 0, 1, r4, s4, l4);
+        assert(layer_lost_count == 3 && layer_lost_ids[2] == 150 && is_layer_blocked(150));
+        feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+      }
+
+      for (int lid = 140; lid <= 150; ++lid) ivr_layer_destroy(1, lid);
+      feed_report(ep, 2, next_op_seq, 0, 0, NULL, NULL, NULL);
+    }
+
     // seq_lo 32-bit wraparound match (0xffffffff -> 0x100000000 -> 0x100000001):
     iv_remote_set_layer_cooldown_for_test(50.0, 200.0, 5000.0);
     next_op_seq = acked_op_seq = sent_op_seq = 0xfffffffeULL;

@@ -85,8 +85,12 @@ On macOS the application owns the main loop. The UI runs on the main thread.
    not before unblock plus a short ~50 ms grace (per-frame writers that rewrite
    after unblock settle without an extra reset, while one-shot targets wait at
    least one initial cooldown of 2 s before recovery so their redraw can
-   succeed). Sliding page layers (NavTransition::layered) are not covered: a
-   page whose layer write fails this way stays empty for the rest of the slide.
+   succeed). A LIMIT/BUDGET failure whose only cover is a newer write still in
+   flight is left to that write's record once; a second one in a row for the
+   same layer, with no write to it succeeding in between, is handled at once
+   (block, delayed reset, outside_layer_lost). Sliding page layers
+   (NavTransition::layered) are not covered: a page whose layer write fails this
+   way stays empty for the rest of the slide.
    Persistent `LIMIT`/`BUDGET` failures unblock early on any
    `LAYER_DROP` ack for another layer queued after the block began (without
    resetting cooldown) and promote any owed delayed reset to immediate; under
