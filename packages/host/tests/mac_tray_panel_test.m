@@ -8924,13 +8924,15 @@ static void test_mac_framework_overlay_window(void) {
     CHECK(num_ov > 0);
     CHECK(win_slot_of(num_ov) != nil && !win_slot_of(num_ov).overlay);
     mb_host_windows(3, num_ov, NULL);
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-    CHECK(win_slot_of(num_ov) == nil);
+    CHECK(wait_until(^BOOL { return win_slot_of(num_ov) == nil; }, MB_TEST_WAIT_MOST,
+                     "overlay test numeric non-overlay window close",
+                     ^{ return slots_left(@[ @(num_ov) ]); }));
   }
 
   mb_host_windows(3, ov1, NULL);
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-  CHECK(win_slot_of(ov1) == nil);
+  CHECK(wait_until(^BOOL { return win_slot_of(ov1) == nil; }, MB_TEST_WAIT_MOST,
+                   "overlay test ov1 window close",
+                   ^{ return slots_left(@[ @(ov1) ]); }));
 
   // 2. Open overlay WITH `below` on BOTH a normal-level window (m05) and a floating-level window.
   int norm_wid = mb_host_windows(
@@ -8952,8 +8954,9 @@ static void test_mac_framework_overlay_window(void) {
   CHECK(ov_norm_s != nil && ov_norm_s.overlay && ov_norm_s.win.level == NSNormalWindowLevel);
   CHECK((ov_norm_s.win.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces) == 0);
   mb_host_windows(3, ov_norm, NULL);
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-  CHECK(win_slot_of(ov_norm) == nil);
+  CHECK(wait_until(^BOOL { return win_slot_of(ov_norm) == nil; }, MB_TEST_WAIT_MOST,
+                   "overlay test ov_norm window close",
+                   ^{ return slots_left(@[ @(ov_norm) ]); }));
 
   int ref_wid = mb_host_windows(
       1, 0,
@@ -9006,8 +9009,9 @@ static void test_mac_framework_overlay_window(void) {
   }
   CHECK(ref_idx2 != NSNotFound && ov2_idx2 != NSNotFound && ov2_idx2 == ref_idx2 + 1);
   mb_host_windows(3, ov2, NULL);
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-  CHECK(win_slot_of(ov2) == nil);
+  CHECK(wait_until(^BOOL { return win_slot_of(ov2) == nil; }, MB_TEST_WAIT_MOST,
+                   "overlay test ov2 window close",
+                   ^{ return slots_left(@[ @(ov2) ]); }));
 
   // 3. Frame must use `coverOf`'s screen independently of `[NSScreen mainScreen]` (m09).
   {
@@ -9027,8 +9031,9 @@ static void test_mac_framework_overlay_window(void) {
     MBWinSlot *ov_alt_s = win_slot_of(ov_alt);
     CHECK(ov_alt_s != nil && NSEqualRects(ov_alt_s.win.frame, alt_frame));
     mb_host_windows(3, ov_alt, NULL);
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-    CHECK(win_slot_of(ov_alt) == nil);
+    CHECK(wait_until(^BOOL { return win_slot_of(ov_alt) == nil; }, MB_TEST_WAIT_MOST,
+                     "overlay test ov_alt window close",
+                     ^{ return slots_left(@[ @(ov_alt) ]); }));
     norm_refs.win = saved_norm_win;
   }
 
@@ -9067,8 +9072,10 @@ static void test_mac_framework_overlay_window(void) {
 
   mb_host_windows(3, ref_wid, NULL);
   mb_host_windows(3, norm_wid, NULL);
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-  CHECK(win_slots.count == slots_before);
+  CHECK(wait_until(^BOOL {
+          return win_slot_of(ref_wid) == nil && win_slot_of(norm_wid) == nil && win_slots.count == slots_before;
+        }, MB_TEST_WAIT_MOST, "overlay test ref/norm windows close",
+        ^{ return slots_left(@[ @(ref_wid), @(norm_wid) ]); }));
   printf("mac_tray_panel: framework overlay window checks ok\n");
 }
 
