@@ -231,6 +231,8 @@ JOB_INVALIDATE: dict[str, tuple[str, ...]] = {
         "scripts/ci-win-pe-entry-check.ps1",
     ),
     "win-embed-smoke": (
+        "scripts/ci-win-updater.ps1",
+        "scripts/ci-win-embed.cmd",
         "packages/host/tools/fetch-webview2.sh",
         "packages/host/compat/**",
         "packages/host/pion.toml",
@@ -1439,6 +1441,8 @@ def self_test() -> int:
         ("win-shaders.yml", "scripts/ci-win-run.ps1", ["win-shaders", "win-host-tests"], True),
         ("win-shaders.yml", "scripts/ci-win-build.ps1", ["win-embed-smoke"], False),
         ("win-shaders.yml", "scripts/ci-win-run.ps1", ["win-embed-smoke"], False),
+        ("win-shaders.yml", "scripts/ci-win-updater.ps1", ["win-embed-smoke"], True),
+        ("win-shaders.yml", "scripts/ci-win-embed.cmd", ["win-embed-smoke"], True),
         ("ci.yml", "packages/host/tools/fetch-webview2.sh", all_ci_jobs, False),
         ("win-shaders.yml", "SCRIPTS/CI-WIN-PE-ENTRY-CHECK.PS1", ["win-host-tests"], True),
         ("win-shaders.yml", "scripts/ci-win-pe-entry-check.ps1", ["win-shaders", "win-embed-smoke"], False),
