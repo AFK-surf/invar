@@ -6,6 +6,7 @@ edition = "2026"
 
 [dependencies]
 host = { path = "../../../packages/host" }
+host_gpu3d = { path = "../../../packages/host_gpu3d" }
 hostapi = { path = "../../../packages/hostapi" }
 lg = { path = "../../../packages/lg" }
 signals = { path = "../../../packages/signals" }
@@ -27,6 +28,9 @@ flags = [
   "-Wl,/EXPORT:guest_embed_warp_src_drawn",
   "-Wl,/EXPORT:guest_embed_warp_read_px",
   "-Wl,/EXPORT:guest_embed_cross_status",
+  "-Wl,/EXPORT:guest_embed_gpu3d_caps",
+  "-Wl,/EXPORT:guest_embed_gpu3d_status",
+  "-Wl,/EXPORT:guest_embed_gpu3d_read_px",
   "-Wl,/EXPORT:guest_embed_view",
   "-Wl,/EXPORT:guest_embed_frames",
   "-Wl,/EXPORT:guest_embed_has_ime_text",

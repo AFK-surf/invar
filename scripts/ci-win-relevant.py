@@ -33,6 +33,7 @@ EMBED_PION_PACKAGES = (
     "packages/headless",
     "packages/headless_core",
     "packages/host",
+    "packages/host_gpu3d",
     "packages/hostapi",
     "packages/icons",
     "packages/lg",

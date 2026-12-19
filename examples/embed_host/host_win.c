@@ -23,6 +23,7 @@ typedef void *(*view_fn)(int wid);
 typedef int (*frames_fn)(int wid);
 typedef int (*set_mode_fn)(int wid, int mode);
 typedef int (*read_px_fn)(int wid, int x, int y, int ch);
+typedef int (*read_3d_px_fn)(int wid, int msaa, int x, int y, int ch);
 typedef int (*has_str_fn)(int wid, const char *expected);
 typedef void (*focus_fn)(int wid, int on);
 typedef void (*poke_fn)(int wid);
@@ -252,10 +253,14 @@ int main(int argc, const char **argv) {
   frames_fn guest_warp_src_drawn = (frames_fn)GetProcAddress(lib, "guest_embed_warp_src_drawn");
   read_px_fn guest_warp_read_px = (read_px_fn)GetProcAddress(lib, "guest_embed_warp_read_px");
   frames_fn guest_cross_status = (frames_fn)GetProcAddress(lib, "guest_embed_cross_status");
+  init_fn guest_gpu3d_caps = (init_fn)GetProcAddress(lib, "guest_embed_gpu3d_caps");
+  frames_fn guest_gpu3d_status = (frames_fn)GetProcAddress(lib, "guest_embed_gpu3d_status");
+  read_3d_px_fn guest_gpu3d_read_px = (read_3d_px_fn)GetProcAddress(lib, "guest_embed_gpu3d_read_px");
   if (!guest_tick || !guest_set_host_pump || !set_presented || !request_presented || !cancel_presented || !present_now ||
       !present_now_ex || !clear_visual || !set_bounds || !set_root_cloaked || !guest_attach_tex_mode ||
       !guest_effect_caps || !guest_effect_active || !guest_effect_read_center || !guest_warp_set_mode || !guest_warp_ok ||
-      !guest_warp_src_drawn || !guest_warp_read_px || !guest_cross_status) {
+      !guest_warp_src_drawn || !guest_warp_read_px || !guest_cross_status || !guest_gpu3d_caps || !guest_gpu3d_status ||
+      !guest_gpu3d_read_px) {
     fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump/effect_* or mb_embed_* exports\n");
     return 1;
   }
@@ -1530,19 +1535,32 @@ int main(int argc, const char **argv) {
     DestroyWindow(winW);
     pump_ms(40);
 
-    // Texture surface: verify identity + shifted warp via set() and target read_rgba().
+    // Texture surface: verify identity + shifted warp via set() and target read_rgba() under a bounded loop.
     int texW = guest_attach_tex_mode("WarpDemo");
     int fTexW0 = texW > 0 ? pump_until_frame(guest_frames, texW, 0, 2000) : 0;
-    int twsrc0 = texW > 0 ? guest_warp_src_drawn(texW) : -1;
-    int twok0 = texW > 0 ? guest_warp_ok(texW) : -1;
-    int tl_r = texW > 0 ? guest_warp_read_px(texW, 32, 32, 0) : -1;
-    int tl_g = texW > 0 ? guest_warp_read_px(texW, 32, 32, 1) : -1;
-    int tl_b = texW > 0 ? guest_warp_read_px(texW, 32, 32, 2) : -1;
-    int tl_a = texW > 0 ? guest_warp_read_px(texW, 32, 32, 3) : -1;
-    int tr_r = texW > 0 ? guest_warp_read_px(texW, 96, 32, 0) : -1;
-    int tr_g = texW > 0 ? guest_warp_read_px(texW, 96, 32, 1) : -1;
-    int tr_b = texW > 0 ? guest_warp_read_px(texW, 96, 32, 2) : -1;
-    int tr_a = texW > 0 ? guest_warp_read_px(texW, 96, 32, 3) : -1;
+    int twsrc0 = -1, twok0 = -1;
+    int tl_r = -1, tl_g = -1, tl_b = -1, tl_a = -1;
+    int tr_r = -1, tr_g = -1, tr_b = -1, tr_a = -1;
+    if (texW > 0 && fTexW0 > 0) {
+      DWORD tdl = GetTickCount() + 2000;
+      while ((LONG)(tdl - GetTickCount()) > 0 && !g_quit_seen) {
+        twsrc0 = guest_warp_src_drawn(texW);
+        twok0 = guest_warp_ok(texW);
+        tl_r = guest_warp_read_px(texW, 32, 32, 0);
+        tl_g = guest_warp_read_px(texW, 32, 32, 1);
+        tl_b = guest_warp_read_px(texW, 32, 32, 2);
+        tl_a = guest_warp_read_px(texW, 32, 32, 3);
+        tr_r = guest_warp_read_px(texW, 96, 32, 0);
+        tr_g = guest_warp_read_px(texW, 96, 32, 1);
+        tr_b = guest_warp_read_px(texW, 96, 32, 2);
+        tr_a = guest_warp_read_px(texW, 96, 32, 3);
+        if (twsrc0 == 1 && twok0 == 1 && tl_r > 180 && tl_g < 60 && tl_b < 60 && tl_a >= 240 &&
+            tr_r >= 0 && tr_r < 60 && tr_g > 170 && tr_b < 60 && tr_a >= 240) {
+          break;
+        }
+        pump_ms(30);
+      }
+    }
     if (texW <= 0 || guest_view(texW) != NULL || fTexW0 <= 0 || twsrc0 != 1 || twok0 != 1 || tl_r < 0 || tr_r < 0 ||
         tl_r <= 180 || tl_g >= 60 || tl_b >= 60 || tl_a < 240 ||
         tr_r >= 60 || tr_g <= 170 || tr_b >= 60 || tr_a < 240) {
@@ -1622,6 +1640,185 @@ int main(int argc, const char **argv) {
     pump_ms(40);
     printf("Gate 15 cross-surface TextureWarp ok (status=0x%x B left=(%d,%d,%d) right=(%d,%d,%d))\n",
            cstatus, lr, lg, lb, rr, rg, rb);
+  }
+
+  // Gate 16: Pion-layer 3D pass (host_gpu3d::install -> ui::gpu3d instanced 3 triangles + depth -> ShaderTarget::draw_3d)
+  // on child HWND (desktop BitBlt readback + ShaderTarget::read_rgba + optional 4x MSAA) and texture surface (read_rgba).
+  {
+    int gcaps = guest_gpu3d_caps();
+    int g_inst = (gcaps & 1) ? 1 : 0;
+    int g_sup = (gcaps & 2) ? 1 : 0;
+    int g_msaa4 = (gcaps & 4) ? 1 : 0;
+    int g_ft = (gcaps & 8) ? 1 : 0;
+    int g_fmsaa = (gcaps & 16) ? 1 : 0;
+    if (!g_inst || !g_sup) {
+      fprintf(stderr,
+              "FAIL: Gate 16 gpu3d unavailable (caps=0x%02x: install=%d supported=%d msaa_4x=%d float_targets=%d float_msaa=%d)\n",
+              gcaps, g_inst, g_sup, g_msaa4, g_ft, g_fmsaa);
+      return 1;
+    }
+
+    HWND win3d = CreateWindowExW(0, wc.lpszClassName, L"Host 3D", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                 220, 120, 260, 260, NULL, NULL, wc.hInstance, NULL);
+    SetWindowPos(win3d, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    int wid3d = win3d ? guest_attach((void *)win3d, "Gpu3dDemo", 0) : -1;
+    HWND child3d = wid3d > 0 ? (HWND)guest_view(wid3d) : NULL;
+    if (wid3d <= 0 || !child3d || pump_until_frame(guest_frames, wid3d, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 16 child attach/initial frame failed (wid3d=%d caps=0x%02x)\n", wid3d, gcaps);
+      return 1;
+    }
+    int st3d = guest_gpu3d_status(wid3d);
+    // Desktop readback points (box placed at (16, 16) size 128x128):
+    //   near overlap (48,80) -> dip (64,96) RED (z=0.2 drawn 1st beats z=0.7 green drawn 2nd; rules out no-depth)
+    //   blue_over_red (76,83) -> dip (92,99) BLUE (z=0.1 drawn 3rd beats z=0.2 red drawn 1st; rules out constant-depth)
+    //   far-only (22,106) -> dip (38,122) GREEN
+    //   mid-only (96,90) -> dip (112,106) BLUE
+    //   bg (112,16) -> dip (128,32) CLEAR (~26,31,41; lower bounds reject root ground (8,8,8))
+    int nr = -1, ng = -1, nb = -1, fr = -1, fg = -1, fb = -1;
+    int mr = -1, mg = -1, mb = -1, br = -1, bg = -1, bb = -1;
+    int bor_r = -1, bor_g = -1, bor_b = -1;
+    DWORD deadline = GetTickCount() + 2000;
+    while ((LONG)(deadline - GetTickCount()) > 0 && !g_quit_seen) {
+      present_now(wid3d);
+      st3d = guest_gpu3d_status(wid3d);
+      if ((st3d & 0x7) == 0x7 &&
+          read_child_pixel_rgb(child3d, 64, 96, &nr, &ng, &nb) &&
+          read_child_pixel_rgb(child3d, 92, 99, &bor_r, &bor_g, &bor_b) &&
+          read_child_pixel_rgb(child3d, 38, 122, &fr, &fg, &fb) &&
+          read_child_pixel_rgb(child3d, 112, 106, &mr, &mg, &mb) &&
+          read_child_pixel_rgb(child3d, 128, 32, &br, &bg, &bb) &&
+          nr > 180 && ng < 60 && nb < 60 &&
+          bor_r < 60 && bor_g < 90 && bor_b > 180 &&
+          fr < 60 && fg > 170 && fb < 60 &&
+          mr < 60 && mg < 90 && mb > 180 &&
+          br > 16 && br < 60 && bg > 21 && bg < 65 && bb > 31 && bb < 75) {
+        break;
+      }
+      pump_ms(30);
+    }
+    if ((st3d & 0x7) != 0x7 ||
+        nr <= 180 || ng >= 60 || nb >= 60 ||
+        bor_r >= 60 || bor_g >= 90 || bor_b <= 180 ||
+        fr >= 60 || fg <= 170 || fb >= 60 ||
+        mr >= 60 || mg >= 90 || mb <= 180 ||
+        br <= 16 || br >= 60 || bg <= 21 || bg >= 65 || bb <= 31 || bb >= 75) {
+      fprintf(stderr,
+              "FAIL: Gate 16 child 3D desktop readback failed (caps=0x%02x status=0x%x [vb=%d p1x=%d d1x=%d p4x=%d d4x=%d] "
+              "near=(%d,%d,%d) blue_over_red=(%d,%d,%d) far=(%d,%d,%d) mid=(%d,%d,%d) bg=(%d,%d,%d))\n",
+              gcaps, st3d, (st3d & 1) ? 1 : 0, (st3d & 2) ? 1 : 0, (st3d & 4) ? 1 : 0,
+              (st3d & 8) ? 1 : 0, (st3d & 16) ? 1 : 0,
+              nr, ng, nb, bor_r, bor_g, bor_b, fr, fg, fb, mr, mg, mb, br, bg, bb);
+      return 1;
+    }
+
+    // Direct ShaderTarget::read_rgba() check on 1x target.
+    int tnr = guest_gpu3d_read_px(wid3d, 0, 48, 80, 0), tng = guest_gpu3d_read_px(wid3d, 0, 48, 80, 1), tnb = guest_gpu3d_read_px(wid3d, 0, 48, 80, 2);
+    int tbor_r = guest_gpu3d_read_px(wid3d, 0, 76, 83, 0), tbor_g = guest_gpu3d_read_px(wid3d, 0, 76, 83, 1), tbor_b = guest_gpu3d_read_px(wid3d, 0, 76, 83, 2);
+    int tfr = guest_gpu3d_read_px(wid3d, 0, 22, 106, 0), tfg = guest_gpu3d_read_px(wid3d, 0, 22, 106, 1), tfb = guest_gpu3d_read_px(wid3d, 0, 22, 106, 2);
+    int tbr = guest_gpu3d_read_px(wid3d, 0, 112, 16, 0), tbg = guest_gpu3d_read_px(wid3d, 0, 112, 16, 1), tbb = guest_gpu3d_read_px(wid3d, 0, 112, 16, 2);
+    if (tnr <= 180 || tng >= 60 || tnb >= 60 ||
+        tbor_r < 0 || tbor_r >= 60 || tbor_g >= 90 || tbor_b <= 180 ||
+        tfr >= 60 || tfg <= 170 || tfb >= 60 ||
+        tbr <= 16 || tbr >= 60 || tbg <= 21 || tbg >= 65 || tbb <= 31 || tbb >= 75) {
+      fprintf(stderr,
+              "FAIL: Gate 16 child 3D target read_rgba failed (near=(%d,%d,%d) blue_over_red=(%d,%d,%d) far=(%d,%d,%d) bg=(%d,%d,%d))\n",
+              tnr, tng, tnb, tbor_r, tbor_g, tbor_b, tfr, tfg, tfb, tbr, tbg, tbb);
+      return 1;
+    }
+
+    // Optional 4x MSAA target check when msaa_4x cap is reported.
+    // Edge pixel (48,48) sits on red's hypotenuse x+y=0 outside both green (x+y<=-0.2) and blue (x>=-0.05):
+    // 2 subsamples hit red (230,26,26) and 2 hit clear bg (26,31,41), so theoretical 4x resolve is ~(128,29,34).
+    // Asserting 90 < r < 170 && g < 60 && b < 70 rejects any silent 1x fallback (which gives r~230 or r~26).
+    int m4_nr = -1, m4_ng = -1, m4_nb = -1, m4_fr = -1, m4_fg = -1, m4_fb = -1;
+    int m4_br = -1, m4_bg = -1, m4_bb = -1, m4_er = -1, m4_eg = -1, m4_eb = -1;
+    if (g_msaa4) {
+      m4_nr = guest_gpu3d_read_px(wid3d, 1, 48, 80, 0);
+      m4_ng = guest_gpu3d_read_px(wid3d, 1, 48, 80, 1);
+      m4_nb = guest_gpu3d_read_px(wid3d, 1, 48, 80, 2);
+      m4_fr = guest_gpu3d_read_px(wid3d, 1, 22, 106, 0);
+      m4_fg = guest_gpu3d_read_px(wid3d, 1, 22, 106, 1);
+      m4_fb = guest_gpu3d_read_px(wid3d, 1, 22, 106, 2);
+      m4_br = guest_gpu3d_read_px(wid3d, 1, 112, 16, 0);
+      m4_bg = guest_gpu3d_read_px(wid3d, 1, 112, 16, 1);
+      m4_bb = guest_gpu3d_read_px(wid3d, 1, 112, 16, 2);
+      m4_er = guest_gpu3d_read_px(wid3d, 1, 48, 48, 0);
+      m4_eg = guest_gpu3d_read_px(wid3d, 1, 48, 48, 1);
+      m4_eb = guest_gpu3d_read_px(wid3d, 1, 48, 48, 2);
+      if ((st3d & 0x18) != 0x18 ||
+          m4_nr <= 180 || m4_ng >= 60 || m4_nb >= 60 ||
+          m4_fr >= 60 || m4_fg <= 170 || m4_fb >= 60 ||
+          m4_br <= 16 || m4_br >= 60 || m4_bg <= 21 || m4_bg >= 65 || m4_bb <= 31 || m4_bb >= 75 ||
+          m4_er <= 90 || m4_er >= 170 || m4_eg < 0 || m4_eg >= 60 || m4_eb < 0 || m4_eb >= 70) {
+        fprintf(stderr,
+                "FAIL: Gate 16 4x MSAA 3D target failed (status=0x%x near=(%d,%d,%d) far=(%d,%d,%d) bg=(%d,%d,%d) "
+                "edge48=(%d,%d,%d) want (~128,~29,~34))\n",
+                st3d, m4_nr, m4_ng, m4_nb, m4_fr, m4_fg, m4_fb, m4_br, m4_bg, m4_bb, m4_er, m4_eg, m4_eb);
+        return 1;
+      }
+    }
+    guest_detach(wid3d);
+    DestroyWindow(win3d);
+    pump_ms(40);
+
+    // Texture surface 3D pass (verified via ShaderTarget::read_rgba under a bounded condition loop).
+    int tex3d = guest_attach_tex_mode("Gpu3dDemo");
+    int fTex3d = tex3d > 0 ? pump_until_frame(guest_frames, tex3d, 0, 2000) : 0;
+    int tst3d = -1;
+    int xnr = -1, xng = -1, xnb = -1, xbor_r = -1, xbor_g = -1, xbor_b = -1;
+    int xfr = -1, xfg = -1, xfb = -1, xbr = -1, xbg = -1, xbb = -1;
+    if (tex3d > 0 && fTex3d > 0) {
+      DWORD tdl = GetTickCount() + 2000;
+      while ((LONG)(tdl - GetTickCount()) > 0 && !g_quit_seen) {
+        tst3d = guest_gpu3d_status(tex3d);
+        xnr = guest_gpu3d_read_px(tex3d, 0, 48, 80, 0);
+        xng = guest_gpu3d_read_px(tex3d, 0, 48, 80, 1);
+        xnb = guest_gpu3d_read_px(tex3d, 0, 48, 80, 2);
+        xbor_r = guest_gpu3d_read_px(tex3d, 0, 76, 83, 0);
+        xbor_g = guest_gpu3d_read_px(tex3d, 0, 76, 83, 1);
+        xbor_b = guest_gpu3d_read_px(tex3d, 0, 76, 83, 2);
+        xfr = guest_gpu3d_read_px(tex3d, 0, 22, 106, 0);
+        xfg = guest_gpu3d_read_px(tex3d, 0, 22, 106, 1);
+        xfb = guest_gpu3d_read_px(tex3d, 0, 22, 106, 2);
+        xbr = guest_gpu3d_read_px(tex3d, 0, 112, 16, 0);
+        xbg = guest_gpu3d_read_px(tex3d, 0, 112, 16, 1);
+        xbb = guest_gpu3d_read_px(tex3d, 0, 112, 16, 2);
+        if ((tst3d & 0x7) == 0x7 &&
+            xnr > 180 && xng < 60 && xnb < 60 &&
+            xbor_r >= 0 && xbor_r < 60 && xbor_g < 90 && xbor_b > 180 &&
+            xfr >= 0 && xfr < 60 && xfg > 170 && xfb < 60 &&
+            xbr > 16 && xbr < 60 && xbg > 21 && xbg < 65 && xbb > 31 && xbb < 75) {
+          break;
+        }
+        pump_ms(30);
+      }
+    }
+    if (tex3d <= 0 || guest_view(tex3d) != NULL || fTex3d <= 0 || (tst3d & 0x7) != 0x7 ||
+        xnr <= 180 || xng >= 60 || xnb >= 60 ||
+        xbor_r < 0 || xbor_r >= 60 || xbor_g >= 90 || xbor_b <= 180 ||
+        xfr < 0 || xfr >= 60 || xfg <= 170 || xfb >= 60 ||
+        xbr <= 16 || xbr >= 60 || xbg <= 21 || xbg >= 65 || xbb <= 31 || xbb >= 75) {
+      fprintf(stderr,
+              "FAIL: Gate 16 texture surface 3D failed (tex3d=%d frames=%d status=0x%x near=(%d,%d,%d) "
+              "blue_over_red=(%d,%d,%d) far=(%d,%d,%d) bg=(%d,%d,%d))\n",
+              tex3d, fTex3d, tst3d, xnr, xng, xnb, xbor_r, xbor_g, xbor_b, xfr, xfg, xfb, xbr, xbg, xbb);
+      return 1;
+    }
+    guest_detach(tex3d);
+    if (g_msaa4) {
+      printf("Gate 16 gpu3d ok (caps=0x%02x child desk near=(%d,%d,%d) bor=(%d,%d,%d) far=(%d,%d,%d) mid=(%d,%d,%d) bg=(%d,%d,%d); "
+             "target near=(%d,%d,%d) bor=(%d,%d,%d) far=(%d,%d,%d) bg=(%d,%d,%d); msaa4 edge48=(%d,%d,%d); "
+             "tex near=(%d,%d,%d) bor=(%d,%d,%d) far=(%d,%d,%d))\n",
+             gcaps, nr, ng, nb, bor_r, bor_g, bor_b, fr, fg, fb, mr, mg, mb, br, bg, bb,
+             tnr, tng, tnb, tbor_r, tbor_g, tbor_b, tfr, tfg, tfb, tbr, tbg, tbb, m4_er, m4_eg, m4_eb,
+             xnr, xng, xnb, xbor_r, xbor_g, xbor_b, xfr, xfg, xfb);
+    } else {
+      printf("Gate 16 gpu3d ok (caps=0x%02x msaa_4x=0 skipped; child desk near=(%d,%d,%d) bor=(%d,%d,%d) far=(%d,%d,%d) mid=(%d,%d,%d) bg=(%d,%d,%d); "
+             "target near=(%d,%d,%d) bor=(%d,%d,%d) far=(%d,%d,%d) bg=(%d,%d,%d); tex near=(%d,%d,%d) bor=(%d,%d,%d) far=(%d,%d,%d))\n",
+             gcaps, nr, ng, nb, bor_r, bor_g, bor_b, fr, fg, fb, mr, mg, mb, br, bg, bb,
+             tnr, tng, tnb, tbor_r, tbor_g, tbor_b, tfr, tfg, tfb, tbr, tbg, tbb,
+             xnr, xng, xnb, xbor_r, xbor_g, xbor_b, xfr, xfg, xfb);
+    }
   }
   DestroyWindow(winA);
   DestroyWindow(winB);
