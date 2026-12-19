@@ -110,6 +110,7 @@ pub fn main(world : World) -> Int {
 
   let installed : signals::Ref[Bool] = signals::ref_new(false)
   let stage : signals::Ref[Int] = signals::ref_new(0)
+  let dropped_once : signals::Ref[Bool] = signals::ref_new(false)
   let total_start_ms : signals::Ref[Double] = signals::ref_new(-1.0)
   let stream_start_ms : signals::Ref[Double] = signals::ref_new(0.0)
   let first_frame_ms : signals::Ref[Int] = signals::ref_new(-1)
@@ -407,6 +408,10 @@ pub fn main(world : World) -> Int {
 
         // Stage 1: check capability queries and open standalone BackdropWarp::fullscreen.
         if stage.v == 1 {
+          if !dropped_once.v {
+            dropped_once.v = true
+            return
+          }
           let plat = hostapi::platform()
           io_eprintln(world, "backdrop probe: query=window_overlay t_ms=\{(hostapi::now() - boot_ms).to_int()}")
           let qt1 = mono_ms_since(wd_boot_us)
