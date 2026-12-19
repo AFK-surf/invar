@@ -567,6 +567,18 @@ static void plain_frame(Scene *s, double mark_x) {
   m[4] = 4;
 }
 
+static int ps_test_count(int wid) {
+  __block int count = 0;
+  dispatch_sync(present_q, ^{ count = win_ps[wid].count; });
+  return count;
+}
+
+static int ps_test_timer_armed(void) {
+  __block int armed = 0;
+  dispatch_sync(present_q, ^{ armed = ps_timer_armed; });
+  return armed;
+}
+
 static void test_present_stages(CAMetalLayer *layer) {
   int f0 = failed;
 #if MB_PS_SHOWN
@@ -581,6 +593,9 @@ static void test_present_stages(CAMetalLayer *layer) {
   present_drain();
   double out[MB_PS_ALL];
   mb_host_present_sample(out);
+  // Hold ps_settle_timer off for 60 s (keeping ps_timer_armed == 1 so draw_frame's 150 ms arm does not shorten it)
+  // while the 3-frame sequence runs, preventing VM scheduling jitter from settling MB_PS_INVALID before the check.
+  dispatch_sync(present_q, ^{ ps_timer_set(60.0); });
   int sub0 = atomic_load(&ps_test_submitted);
   Scene s = {.W = 400, .H = 300};
   // a timer's tick (macOS 13), 120 Hz
@@ -616,9 +631,20 @@ static void test_present_stages(CAMetalLayer *layer) {
   int drawn = atomic_load(&ps_test_submitted) - sub0;
   CHECK(drawn == 3);  // (every frame on the 120 Hz window had a drawable, each kept for its showing)
   {
-    MBPresentTracker *t = &win_ps[0];
-    int last = (t->head + t->count - 1) % MB_PS_SLOTS;
-    CHECK(t->count > 0 && t->after_quiet[last] == 1 && t->period[last] == 8333333 && t->paced[last] == 0);
+    __block int ps_count = 0, ps_after_quiet = 0, ps_paced = -1;
+    __block int64_t ps_period = 0;
+    dispatch_sync(present_q, ^{
+      MBPresentTracker *t = &win_ps[0];
+      ps_count = t->count;
+      if (ps_count > 0) {
+        int last = (t->head + ps_count - 1) % MB_PS_SLOTS;
+        ps_after_quiet = t->after_quiet[last];
+        ps_period = t->period[last];
+        ps_paced = t->paced[last];
+      }
+      ps_timer_set(-1);
+    });
+    CHECK(ps_count > 0 && ps_after_quiet == 1 && ps_period == 8333333 && ps_paced == 0);
   }
   // a 60 Hz display: its frames' stages timed, none kept for their showing (no presented handler: Metal's own
   // allocation a frame not paid where frames are not missed)
@@ -699,14 +725,14 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     present_drain();
     ps_test_hold_settle(0);
   }
-  CHECK(win_ps[0].count == 3);
+  CHECK(ps_test_count(0) == 3);
   int64_t at = ps_ns(t0) + 20 * 1000000LL;
   ps_test_say(0, 2, at);
   ps_test_say(0, 1, at + 8333333);
   ps_test_say(0, 0, MB_PS_INVALID);  // (let go of by the system as the app went to the background)
   mb_render_background();
-  CHECK(win_ps[0].count == 0);
-  CHECK(ps_timer_armed == 0);  // (the settle timer set never to fire)
+  CHECK(ps_test_count(0) == 0);
+  CHECK(ps_test_timer_armed() == 0);  // (the settle timer set never to fire)
   int got_bg = mb_host_present_sample(out);
   if (!(got_bg == 1 && out[0] == 2 && out[1] == 0 && out[2] == 0 && out[4] == 0)) {
     fprintf(stderr, "apple_render_batch_test: bg wind_down mismatch got=%d out=[%.0f, %.0f, %.0f, %.0f, %.0f]\n",
@@ -727,7 +753,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     present_drain();
     ps_test_hold_settle(0);
   }
-  CHECK(win_ps[0].count == 3);
+  CHECK(ps_test_count(0) == 3);
   int64_t at2 = ps_ns(t1) + 20 * 1000000LL;
   ps_test_say(0, 2, at2);
   ps_test_say(0, 1, at2 + 8333333);
@@ -739,14 +765,14 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     ps_settle_all();
   });
   CHECK(atomic_load(&ps_test_settles) == bg_settles0);
-  CHECK(win_ps[0].count == 3);
-  CHECK(ps_timer_armed == 0);
+  CHECK(ps_test_count(0) == 3);
+  CHECK(ps_test_timer_armed() == 0);
   dispatch_sync(present_q, ^{
     ps_wind_down(0, 0);
     ps_timer_set(-1);
   });
-  CHECK(win_ps[0].count == 0);
-  CHECK(ps_timer_armed == 0);
+  CHECK(ps_test_count(0) == 0);
+  CHECK(ps_test_timer_armed() == 0);
   int got_bg_race = mb_host_present_sample(out);
   if (!(got_bg_race == 1 && out[0] == 2 && out[1] == 0 && out[2] == 0 && out[4] == 0)) {
     fprintf(stderr, "apple_render_batch_test: bg race wind_down mismatch got=%d out=[%.0f, %.0f, %.0f, %.0f, %.0f]\n",
@@ -768,7 +794,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     present_drain();
     ps_test_hold_settle(0);
   }
-  CHECK(win_ps[0].count == 3);
+  CHECK(ps_test_count(0) == 3);
   dispatch_sync(present_q, ^{ ps_timer_set(-1); });
   int64_t at3 = ps_ns(t2) + 20 * 1000000LL;
   ps_test_say(0, 2, at3);
@@ -796,8 +822,8 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
   ps_toctou_entered = nil;
   ps_toctou_release = nil;
   CHECK(atomic_load(&ps_test_settles) - toctou_settles0 == 1);
-  CHECK(win_ps[0].count == 0);
-  CHECK(ps_timer_armed == 0);
+  CHECK(ps_test_count(0) == 0);
+  CHECK(ps_test_timer_armed() == 0);
   int got_toctou = mb_host_present_sample(out);
   if (!(got_toctou == 1 && out[0] == 2 && out[1] == 0 && out[2] == 0 && out[4] == 0)) {
     fprintf(stderr, "apple_render_batch_test: bg TOCTOU mismatch got=%d out=[%.0f, %.0f, %.0f, %.0f, %.0f]\n",
@@ -816,7 +842,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     present_drain();
     ps_test_hold_settle(0);
   }
-  CHECK(win_ps[0].count == 3);
+  CHECK(ps_test_count(0) == 3);
   dispatch_sync(present_q, ^{ ps_timer_set(-1); });
   int64_t at4 = ps_ns(t3) + 20 * 1000000LL;
   ps_test_say(0, 2, at4);
@@ -826,7 +852,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     ps_poll(0, CACurrentMediaTime());
     ps_timer_set(-1);
   });
-  CHECK(win_ps[0].count == 0);
+  CHECK(ps_test_count(0) == 0);
   int got_fg_inv = mb_host_present_sample(out);
   if (!(got_fg_inv == 1 && out[0] == 3 && out[1] == 1 && out[2] == 1 && out[4] == 1)) {
     fprintf(stderr, "apple_render_batch_test: fg MB_PS_INVALID control mismatch got=%d out=[%.0f, %.0f, %.0f, %.0f, %.0f]\n",
@@ -846,7 +872,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
     present_drain();
   }
   double burst_s = CACurrentMediaTime() - burst0;
-  int kept = win_ps[0].count;
+  int kept = ps_test_count(0);
   int sets_burst = atomic_load(&ps_test_timer_sets) - sets0;
   // (12 frames: one setting, and one more for each 150 ms the burst took, never one a frame)
   CHECK(sets_burst >= 1 && sets_burst <= 1 + (int)(burst_s / 0.150) && sets_burst < 12);
@@ -862,7 +888,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
   usleep(400000);
   present_drain();
   CHECK(atomic_load(&ps_test_settles) - settles0 == 1);
-  CHECK(win_ps[0].count == 0);
+  CHECK(ps_test_count(0) == 0);
   int got_sample = mb_host_present_sample(out);
   if (!(got_sample == 1 && out[0] == kept)) {
     fprintf(stderr, "apple_render_batch_test: present_wind_down mismatch burst_s=%.3f kept=%d got_sample=%d out[0]=%.0f\n",
@@ -889,7 +915,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
   mb_host_render_dirty(0, 0, 400, 300);
   mb_render_present(s.d, s.n, 1, 1, 1);  // (outside a tick after it: its own 60 Hz kept)
   present_drain();
-  CHECK(atomic_load(&ps_test_submitted) == sub0 && win_ps[1].count == 0);
+  CHECK(atomic_load(&ps_test_submitted) == sub0 && ps_test_count(1) == 0);
   CHECK(render_wins[0].ps_next_follows == 1 && render_wins[0].ps_top_hz == 120);  // (window 0's tick still its own)
   mb_render_use(0);
   ps_next_clear(rw);
@@ -897,7 +923,7 @@ static void test_present_wind_down(CAMetalLayer *layer, CAMetalLayer *layer2) {
   CHECK(atomic_load(&win_layer_id[1]) == 0);
   // (what the screen did with window 1's frames let go of on the queue after it, mb_render_forget not waiting for it)
   present_drain();
-  CHECK(win_ps[1].count == 0);
+  CHECK(ps_test_count(1) == 0);
   ps_test_no_handler = 0;
   mb_host_present_sample(out);
   free(s.d);
@@ -3522,7 +3548,7 @@ static int forget_test_show_w1(CAMetalLayer *layer2, Scene *s, int frames, doubl
     mb_render_present(s->d, s->n, 1, 1, 1);
   }
   present_drain();
-  return win_ps[1].count;
+  return ps_test_count(1);
 }
 
 // The queue held by a frame of window `drawing` "waiting for a drawable" (present_drawing_wid, as present_job sets
@@ -3603,14 +3629,14 @@ static void test_forget_busy_queue(CAMetalLayer *layer, CAMetalLayer *layer2) {
   present_drain();
   CHECK(atomic_load(&forget_busy_released) == 1);
   CHECK(present_drawn == drawn0 + 1);
-  CHECK(win_ps[1].count == 1);
+  CHECK(ps_test_count(1) == 1);
   os_unfair_lock_lock(&present_mu);
   CHECK(present_drawing_wid == -1 && win_wind_owed[1] == 0);
   os_unfair_lock_unlock(&present_mu);
   // 4. a window let go of with nothing kept and the queue idle: its table cleared after
   mb_render_forget(1);
   present_drain();
-  CHECK(win_ps[1].count == 0);
+  CHECK(ps_test_count(1) == 0);
   for (int k = 0; k < MB_PS_SLOTS; k++) CHECK(atomic_load(&win_ps_said[1].frame[k]) == -1);
   // 5. the queue drawing window 1's own frame (present_drawing_wid 1, for 200 ms): its letting go waits for it
   forget_test_show_w1(layer2, &s, 1, 140);
@@ -3621,7 +3647,7 @@ static void test_forget_busy_queue(CAMetalLayer *layer, CAMetalLayer *layer2) {
   CHECK(atomic_load(&forget_busy_released) == 1);
   CHECK(took >= 0.1);
   present_drain();
-  CHECK(win_ps[1].count == 0);
+  CHECK(ps_test_count(1) == 0);
   mb_render_use(0);
   ps_next_clear(&render_wins[0]);
   ps_test_no_handler = 0;
@@ -3678,10 +3704,10 @@ static void test_forget_stale_job(CAMetalLayer *layer, CAMetalLayer *layer2) {
   atomic_store(&job_gate_armed, 0);
   // the old job drew the new window's frame, after the old frames were let go of: it alone kept, drawn once
   CHECK(present_drawn == drawn0 + 1);
-  CHECK(win_ps[1].count == 1);
+  CHECK(ps_test_count(1) == 1);
   mb_render_forget(1);
   present_drain();
-  CHECK(win_ps[1].count == 0);
+  CHECK(ps_test_count(1) == 0);
   mb_render_use(0);
   ps_next_clear(&render_wins[0]);
   ps_test_no_handler = 0;
