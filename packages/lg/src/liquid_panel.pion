@@ -52,7 +52,7 @@ pub fn liquid_panel_surface_decorate(
       match merge {
         Some(mf) => {
           let m = mf()
-          if m > 0.0 && g.arrow_side == 0 {
+          if m > 0.0 && g.arrow_side() == 0 {
             Some(paint::Glass::{ ..g, merge: m })
           } else {
             Some(g)

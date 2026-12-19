@@ -8346,9 +8346,10 @@ fn Ctx::emit_drop_shadows(self : Ctx, tree : view::Tree, cid : view::NodeId, cw 
       Option::None => Option::None
     }
     let acode = match arrow_gl {
-      Some(gl) if gl.arrow_side >= 1 && gl.arrow_side <= 4 => {
-        let shifted = if gl.arrow_offset >= 0.0 && sh.spread != 0.0 {
-          paint::Glass::{ ..gl, arrow_offset: gl.arrow_offset + sh.spread }
+      Some(gl) if gl.arrow_side() >= 1 && gl.arrow_side() <= 4 => {
+        let off = gl.arrow_offset()
+        let shifted = if off >= 0.0 && sh.spread != 0.0 {
+          gl.with_arrow(gl.arrow_side(), offset=off + sh.spread)
         } else {
           gl
         }
@@ -8536,7 +8537,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       if blur > 0.0 {
         self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, 0.0, 0.0, 0.0, 0.0)
         self.apply_corners_last(corners)
-        if gl.arrow_side >= 1 && gl.arrow_side <= 4 {
+        if gl.arrow_side() >= 1 && gl.arrow_side() <= 4 {
           self.inst[(self.ninst - 1) * inst_size + 20] = glass_shape_pad_w(gl, cw, ch).to_float()
         }
       }
@@ -8584,7 +8585,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
       if blur > 0.0 {
         self.push_inst(0.0, dy, cw, ch, radius, 2.0, 0.0, blur, cast, 1.0, 1.0, dy, 0.0, 0.0)
         self.apply_corners_last(corners)
-        if gl.arrow_side >= 1 && gl.arrow_side <= 4 {
+        if gl.arrow_side() >= 1 && gl.arrow_side() <= 4 {
           self.inst[(self.ninst - 1) * inst_size + 20] = glass_shape_pad_w(gl, cw, ch).to_float()
         }
       }

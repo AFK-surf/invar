@@ -33,12 +33,24 @@ pub struct Glass {
   pub droplet_role : Int
   pub tail : Int
   pub ground_only : Bool
-  pub arrow_side : Int
-  pub arrow_offset : Double
 }
+
+fn glass_arrow_tail(side : Int, offset : Double) -> Int {
+  if side < 1 || side > 4 {
+    return 0
+  }
+  let off_q = if offset < 0.0 {
+    65535
+  } else {
+    let q = (dclamp(offset, 0.0, 16383.5) * 4.0 + 0.5).floor().to_int()
+    if q < 0 { 0 } else if q > 65534 { 65534 } else { q }
+  }
+  (side << 16) | off_q
+}
+
 ///|
 /// Frosted glass: what is under it blurred by `blur` (CSS px), `tint` over it.
-pub fn Glass::frosted(blur~ : Double, tint~ : Int64, solid~ : Int64, saturation? : Double, rim_edge? : Double, rim_lit? : Double, rim_back? : Double, shares_capture? : Bool, contained? : Bool, progressive? : Bool, strength? : Double, tail? : Int, arrow_side? : Int, arrow_offset? : Double) -> Glass {
+pub fn Glass::frosted(blur~ : Double, tint~ : Int64, solid~ : Int64, saturation? : Double, rim_edge? : Double, rim_lit? : Double, rim_back? : Double, shares_capture? : Bool, contained? : Bool, progressive? : Bool, strength? : Double, tail? : Int) -> Glass {
   let saturation = saturation.unwrap_or(1.0)
   let rim_edge = rim_edge.unwrap_or(0.0)
   let rim_lit = rim_lit.unwrap_or(0.0)
@@ -48,8 +60,6 @@ pub fn Glass::frosted(blur~ : Double, tint~ : Int64, solid~ : Int64, saturation?
   let progressive = progressive.unwrap_or(false)
   let strength = strength.unwrap_or(1.0)
   let tail = tail.unwrap_or(0)
-  let arrow_side = arrow_side.unwrap_or(0)
-  let arrow_offset = arrow_offset.unwrap_or(-1.0)
 
   Glass::{
     blur: blur,
@@ -77,28 +87,47 @@ pub fn Glass::frosted(blur~ : Double, tint~ : Int64, solid~ : Int64, saturation?
     droplet_role: 0,
     tail: tail,
     ground_only: false,
-    arrow_side: arrow_side,
-    arrow_offset: arrow_offset,
   }
 }
 
 ///|
 /// A surface of glass's shape (its corners, its tail) drawn as its `solid` ground alone, whatever the window's glass
 /// material: nothing under it frosted, bent or captured, as glass made solid is drawn (INVAR_GLASS=solid).
-pub fn Glass::ground(solid~ : Int64, strength? : Double, tail? : Int, arrow_side? : Int, arrow_offset? : Double) -> Glass {
+pub fn Glass::ground(solid~ : Int64, strength? : Double, tail? : Int) -> Glass {
   let strength = strength.unwrap_or(1.0)
   let tail = tail.unwrap_or(0)
-  let arrow_side = arrow_side.unwrap_or(0)
-  let arrow_offset = arrow_offset.unwrap_or(-1.0)
 
-  Glass::{ ..Glass::frosted(blur=0.0, tint=solid, solid=solid, strength=strength, tail=tail, arrow_side=arrow_side, arrow_offset=arrow_offset), ground_only: true }
+  Glass::{ ..Glass::frosted(blur=0.0, tint=solid, solid=solid, strength=strength, tail=tail), ground_only: true }
 }
 
 ///|
 /// Attaches an integrated rounded-triangle popover arrow on `side` (`1`=top, `2`=bottom, `3`=left, `4`=right; `0`=none)
 /// centered at `offset` pt from the edge's start (`< 0.0` centers along the edge).
+/// Packed into `tail` (`>= 65536`) so `Glass` keeps its struct layout unchanged for downstream callers.
 pub fn Glass::with_arrow(self : Glass, side : Int, offset~ : Double = -1.0) -> Glass {
-  Glass::{ ..self, arrow_side: side, arrow_offset: offset }
+  Glass::{ ..self, tail: glass_arrow_tail(side, offset) }
+}
+
+///|
+/// Popover arrow side encoded on this glass (`1`=top, `2`=bottom, `3`=left, `4`=right; `0`=none or bubble tail).
+pub fn Glass::arrow_side(self : Glass) -> Int {
+  if self.tail >= 65536 {
+    let side = self.tail >> 16
+    if side >= 1 && side <= 4 { side } else { 0 }
+  } else {
+    0
+  }
+}
+
+///|
+/// Popover arrow center offset along its edge in pt (`< 0.0` means centered along the edge).
+pub fn Glass::arrow_offset(self : Glass) -> Double {
+  if self.tail >= 65536 {
+    let q = self.tail & 65535
+    if q == 65535 { -1.0 } else { q.to_double() * 0.25 }
+  } else {
+    -1.0
+  }
 }
 
 ///|
@@ -115,7 +144,7 @@ pub fn Glass::sharing(self : Glass) -> Glass {
 /// contour; text in it inked by what is under it (`adaptive`); shapes of one `glass_group` within `merge` of each
 /// other flow into one; `spot`, where the pointer is over it (points from its top left), lights its rim and face round
 /// that point.
-pub fn Glass::liquid(blur? : Double, tint? : Int64, solid? : Int64, saturation? : Double, rim? : Double, bezel? : Double, refraction? : Double, chroma? : Double, merge? : Double, adaptive? : Bool, spot? : Option[(Double, Double)], zoom? : Double, strength? : Double, layer? : Int, break_gap? : Double, droplet_role? : Int, tail? : Int, arrow_side? : Int, arrow_offset? : Double) -> Glass {
+pub fn Glass::liquid(blur? : Double, tint? : Int64, solid? : Int64, saturation? : Double, rim? : Double, bezel? : Double, refraction? : Double, chroma? : Double, merge? : Double, adaptive? : Bool, spot? : Option[(Double, Double)], zoom? : Double, strength? : Double, layer? : Int, break_gap? : Double, droplet_role? : Int, tail? : Int) -> Glass {
   let blur = blur.unwrap_or(1.0)
   let tint = match tint { Some(v) => v, None => 0xFFFFFF1AL }
   let solid = match solid { Some(v) => v, None => 0xECECF0FFL }
@@ -133,8 +162,6 @@ pub fn Glass::liquid(blur? : Double, tint? : Int64, solid? : Int64, saturation? 
   let break_gap = break_gap.unwrap_or(0.0)
   let droplet_role = droplet_role.unwrap_or(0)
   let tail = tail.unwrap_or(0)
-  let arrow_side = arrow_side.unwrap_or(0)
-  let arrow_offset = arrow_offset.unwrap_or(-1.0)
 
   Glass::{
     blur: blur,
@@ -162,8 +189,6 @@ pub fn Glass::liquid(blur? : Double, tint? : Int64, solid? : Int64, saturation? 
     droplet_role: droplet_role,
     tail: tail,
     ground_only: false,
-    arrow_side: arrow_side,
-    arrow_offset: arrow_offset,
   }
 }
 
@@ -183,7 +208,7 @@ pub fn Glass::at_strength(self : Glass, t : Double) -> Glass {
 /// Clear liquid glass (iOS 27 standalone translucent variant over media/photos): zero backdrop blur with a subtle
 /// +0.126 white micro-veil (`tint` alpha ≈ 0.102) and pronounced edge refraction (`refraction=16.0`), distinct from
 /// pure zero-veil optical lenses (`tint=0xFFFFFF00L`).
-pub fn Glass::clear(blur? : Double, tint? : Int64, solid? : Int64, saturation? : Double, rim? : Double, bezel? : Double, refraction? : Double, chroma? : Double, merge? : Double, adaptive? : Bool, spot? : Option[(Double, Double)], zoom? : Double, strength? : Double, tail? : Int, arrow_side? : Int, arrow_offset? : Double) -> Glass {
+pub fn Glass::clear(blur? : Double, tint? : Int64, solid? : Int64, saturation? : Double, rim? : Double, bezel? : Double, refraction? : Double, chroma? : Double, merge? : Double, adaptive? : Bool, spot? : Option[(Double, Double)], zoom? : Double, strength? : Double, tail? : Int) -> Glass {
   let blur = blur.unwrap_or(0.0)
   let tint = match tint { Some(v) => v, None => 0xFFFFFF1AL }
   let solid = match solid { Some(v) => v, None => 0xECECF0FFL }
@@ -198,10 +223,8 @@ pub fn Glass::clear(blur? : Double, tint? : Int64, solid? : Int64, saturation? :
   let zoom = zoom.unwrap_or(1.0)
   let strength = strength.unwrap_or(1.0)
   let tail = tail.unwrap_or(0)
-  let arrow_side = arrow_side.unwrap_or(0)
-  let arrow_offset = arrow_offset.unwrap_or(-1.0)
 
-  Glass::liquid(blur=blur, tint=tint, solid=solid, saturation=saturation, rim=rim, bezel=bezel, refraction=refraction, chroma=chroma, merge=merge, adaptive=adaptive, spot=spot, zoom=zoom, strength=strength, tail=tail, arrow_side=arrow_side, arrow_offset=arrow_offset)
+  Glass::liquid(blur=blur, tint=tint, solid=solid, saturation=saturation, rim=rim, bezel=bezel, refraction=refraction, chroma=chroma, merge=merge, adaptive=adaptive, spot=spot, zoom=zoom, strength=strength, tail=tail)
 }
 
 ///|
