@@ -1,0 +1,106 @@
+import "signals"
+
+test "in_hand: Live::Is, Live::By dynamic toggle, and ancestor inheritance" {
+  let active = signals::signal(false)
+  let overlay_id : Array[NodeId] = []
+  let child_id : Array[NodeId] = []
+  let leaf_id : Array[NodeId] = []
+  let sibling_id : Array[NodeId] = []
+  let static_id : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(sib : View) {
+      sibling_id.push(sib.id())
+      sib.width(100.0).height(40.0)
+    })
+    root.box(fn(st : View) {
+      static_id.push(st.id())
+      st.in_hand(Live::Is(true)).width(100.0).height(40.0)
+    })
+    root.box(fn(ov : View) {
+      overlay_id.push(ov.id())
+      ov.in_hand(Live::By(fn() { active.get() })).width(100.0).height(40.0)
+      ov.box(fn(ch : View) {
+        child_id.push(ch.id())
+        ch.box(fn(lf : View) {
+          leaf_id.push(lf.id())
+          lf.words("Dragging")
+        })
+      })
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  debug_assert(t.in_hand(static_id[0]), "Live::Is(true) marks node in_hand")
+  debug_assert(!t.in_hand(sibling_id[0]), "unrelated sibling is not in_hand")
+  debug_assert(!t.in_hand(overlay_id[0]), "Live::By initially false")
+  debug_assert(!t.in_hand(child_id[0]), "child initially not in_hand")
+  debug_assert(!t.in_hand(leaf_id[0]), "grandchild initially not in_hand")
+
+  active.set(true)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(t.in_hand(overlay_id[0]), "Live::By toggled true")
+  debug_assert(t.in_hand(child_id[0]), "child inherits in_hand from parent")
+  debug_assert(t.in_hand(leaf_id[0]), "grandchild inherits in_hand from ancestor")
+  debug_assert(!t.in_hand(sibling_id[0]), "sibling still not in_hand")
+
+  active.set(false)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(!t.in_hand(overlay_id[0]), "Live::By toggled false clears node")
+  debug_assert(!t.in_hand(child_id[0]), "child no longer in_hand")
+  debug_assert(!t.in_hand(leaf_id[0]), "grandchild no longer in_hand")
+  t.dispose()
+}
+
+test "in_hand: out() node returns false and disposal/slot reuse does not leak" {
+  let shown = signals::signal(true)
+  let mark_in_hand = signals::signal(true)
+  let ids : Array[NodeId] = []
+  let leaf_ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { shown.get() }, at_once=true, fn(slot : View) {
+      slot.box(fn(b : View) {
+        ids.push(b.id())
+        if mark_in_hand.untracked() {
+          b.in_hand(Live::Is(true))
+        }
+        b.width(100.0).height(40.0)
+        b.box(fn(lf : View) {
+          leaf_ids.push(lf.id())
+          lf.words("Item")
+        })
+      })
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let first_id = ids[0]
+  let first_leaf = leaf_ids[0]
+  debug_assert(t.in_hand(first_id), "mounted node is in_hand")
+  debug_assert(t.in_hand(first_leaf), "mounted child inherits in_hand")
+
+  // Marking node out() makes Tree::in_hand return false for node and descendants
+  t.nodes[first_id.at].set_out(true)
+  debug_assert(!t.in_hand(first_id), "out() node is not in_hand")
+  debug_assert(!t.in_hand(first_leaf), "descendant of out() node is not in_hand")
+
+  t.nodes[first_id.at].set_out(false)
+  debug_assert(t.in_hand(first_id), "restored node is in_hand again")
+
+  // Unmount the node: must clear in_hand_nodes and stale NodeId must return false
+  shown.set(false)
+  t.frame(400.0, 300.0, now=48.0)
+  debug_assert(!t.in_hand(first_id), "disposed node is not in_hand")
+  debug_assert(!t.in_hand(first_leaf), "disposed child is not in_hand")
+  debug_assert(t.in_hand_nodes.is_empty(), "in_hand_nodes must be empty after disposal")
+
+  // Remount into recycled slot WITHOUT .in_hand(): must NOT inherit stale mark
+  mark_in_hand.set(false)
+  shown.set(true)
+  t.frame(400.0, 300.0, now=64.0)
+  let reused_id = ids[1]
+  let reused_leaf = leaf_ids[1]
+  debug_assert(reused_id.at == first_id.at || reused_id.gen != first_id.gen, "slot recycled or fresh")
+  debug_assert(!t.in_hand(reused_id), "reused slot without in_hand must return false")
+  debug_assert(!t.in_hand(reused_leaf), "child of reused slot must return false")
+  t.dispose()
+}
