@@ -815,6 +815,34 @@ jobs:
           if ($noDcompErr -notmatch 'window: the display capture support check took \d+ ms on the calling thread \(layer=\d+us os=\d+us ro_init=\d+us hr=0x[0-9a-fA-F]{8} factory=\d+us hr=0x[0-9a-fA-F]{8} is_supported=\d+us hr=0x[0-9a-fA-F]{8} release=\d+us ro_uninit=(\d+us|skipped)\)') {
             throw "backdrop_probe.exe (INVAR_NO_DCOMP=1, INVAR_LOG_CAPTURE_QUERY=1) did not log the expected capture-support check diagnostic line to stderr"
           }
+          # Re-run the already-built probe in exclude mode to verify pixel-level capture exclusion
+          # of a regular no_redir click-through window across ignoresMouse / excludeFromCapture toggles.
+          $env:BACKDROP_PROBE_MODE = "exclude"
+          $env:BACKDROP_PROBE_EXPECT = "live"
+          $outExcl = "$root\build_win_embed\backdrop_probe_exclude.out"
+          $errExcl = "$root\build_win_embed\backdrop_probe_exclude.err"
+          $tExcl = [System.Diagnostics.Stopwatch]::StartNew()
+          $procExcl = Start-Process -FilePath $probeExe -NoNewWindow -PassThru -RedirectStandardOutput $outExcl -RedirectStandardError $errExcl
+          $finExcl = $procExcl.WaitForExit(40000)
+          Remove-Item -Path "Env:BACKDROP_PROBE_MODE" -ErrorAction SilentlyContinue
+          Remove-Item -Path "Env:BACKDROP_PROBE_EXPECT" -ErrorAction SilentlyContinue
+          if (-not $finExcl) {
+            try { $procExcl.Kill($true) } catch {}
+            if (Test-Path $outExcl) { Get-Content $outExcl }
+            if (Test-Path $errExcl) { Get-Content $errExcl }
+            throw "backdrop_probe.exe (MODE=exclude) timed out after 40000ms"
+          }
+          $runExclMs = $tExcl.ElapsedMilliseconds
+          if (Test-Path $outExcl) { Get-Content $outExcl }
+          if (Test-Path $errExcl) { Get-Content $errExcl }
+          Write-Host "backdrop_probe exclude timing: run=${runExclMs}ms exit=$($procExcl.ExitCode)"
+          if ($procExcl.ExitCode -ne 0) {
+            throw "backdrop_probe.exe (MODE=exclude) exited with code $($procExcl.ExitCode)"
+          }
+          $exclOut = if (Test-Path $outExcl) { Get-Content -Raw $outExcl } else { "" }
+          if ($exclOut -notmatch 'backdrop probe: exclude ok') {
+            throw "backdrop_probe.exe (MODE=exclude) exited 0 without 'backdrop probe: exclude ok'"
+          }
 
       - name: Trim Windows Pion CAS
         id: trim-cas
