@@ -1,0 +1,88 @@
+import "signals"
+
+test "muted_icon: Live::Is, Live::By toggle and ancestor inheritance" {
+  let active = signals::signal(false)
+  let tab_id : Array[NodeId] = []
+  let leaf_id : Array[NodeId] = []
+  let sibling_id : Array[NodeId] = []
+  let static_id : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.box(fn(sib : View) {
+      sibling_id.push(sib.id())
+      sib.width(100.0).height(40.0)
+    })
+    root.box(fn(st : View) {
+      static_id.push(st.id())
+      st.muted_icon(true).width(100.0).height(40.0)
+    })
+    root.box(fn(tab : View) {
+      tab_id.push(tab.id())
+      tab.muted_icon(Live::By(fn() { active.get() })).width(100.0).height(40.0)
+      tab.box(fn(ch : View) {
+        ch.box(fn(lf : View) {
+          leaf_id.push(lf.id())
+          lf.width(12.0).height(12.0)
+        })
+      })
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  debug_assert(t.node_in_muted_icon(static_id[0]), "Live::Is(true) marks the node")
+  debug_assert(!t.node_in_muted_icon(sibling_id[0]), "unrelated sibling")
+  debug_assert(!t.node_in_muted_icon(tab_id[0]) && !t.node_in_muted_icon(leaf_id[0]), "Live::By initially false")
+
+  active.set(true)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(t.node_in_muted_icon(tab_id[0]), "Live::By toggled true")
+  debug_assert(t.node_in_muted_icon(leaf_id[0]), "descendant inherits from ancestor")
+  debug_assert(!t.node_in_muted_icon(sibling_id[0]), "sibling still unmarked")
+
+  active.set(false)
+  t.frame(400.0, 300.0, now=32.0)
+  debug_assert(!t.node_in_muted_icon(tab_id[0]) && !t.node_in_muted_icon(leaf_id[0]), "Live::By toggled false")
+  debug_assert(t.muted_icons.length() == 1, "only the static mark remains")
+  t.dispose()
+}
+
+test "muted_icon: let go and slot reuse do not leak the mark" {
+  let shown = signals::signal(true)
+  let mark = signals::signal(true)
+  let ids : Array[NodeId] = []
+  let leaf_ids : Array[NodeId] = []
+  let t = Tree::new(fn(root : View) {
+    root.width(400.0).height(300.0)
+    root.show(fn() { shown.get() }, at_once=true, fn(slot : View) {
+      slot.box(fn(b : View) {
+        ids.push(b.id())
+        if mark.untracked() {
+          b.muted_icon(true)
+        }
+        b.width(100.0).height(40.0)
+        b.box(fn(lf : View) {
+          leaf_ids.push(lf.id())
+          lf.width(12.0).height(12.0)
+        })
+      })
+    })
+  })
+  t.frame(400.0, 300.0, now=0.0)
+  let first_id = ids[0]
+  let first_leaf = leaf_ids[0]
+  debug_assert(t.node_in_muted_icon(first_id) && t.node_in_muted_icon(first_leaf), "mounted node and child marked")
+
+  shown.set(false)
+  t.frame(400.0, 300.0, now=16.0)
+  debug_assert(!t.node_in_muted_icon(first_id) && !t.node_in_muted_icon(first_leaf), "let-go node unmarked")
+  debug_assert(t.muted_icons.is_empty(), "muted_icons empty after let go")
+
+  mark.set(false)
+  shown.set(true)
+  t.frame(400.0, 300.0, now=32.0)
+  let reused_id = ids[1]
+  let reused_leaf = leaf_ids[1]
+  debug_assert(reused_id.at == first_id.at || reused_id.gen != first_id.gen, "slot recycled or fresh")
+  debug_assert(!t.node_in_muted_icon(reused_id) && !t.node_in_muted_icon(reused_leaf), "reused slot does not inherit")
+  debug_assert(!t.node_in_muted_icon(first_id), "stale id stays unmarked")
+  t.dispose()
+}

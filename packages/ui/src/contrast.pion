@@ -1423,7 +1423,8 @@ fn Ctx::contrast_faults_drawn(self : Ctx, marks : Double) -> Array[String] {
           }
           contrast_words_least(last_words_size, last_words_weight)
         } else if mark == 1 {
-          contrast_icon_least
+          // (an icon muted on purpose, in what View::muted_icon marks (an unselected tab's): held as a mark is)
+          if view_app.v is Some(tree) && tree.node_in_muted_icon(id) { contrast_mark_least } else { contrast_icon_least }
         } else {
           marks
         }

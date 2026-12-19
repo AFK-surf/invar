@@ -841,6 +841,7 @@ pub struct Tree {
   alone_asks : collections::OrderedMap[Int, () -> Bool]
   rows_named : collections::OrderedMap[Int, (NodeId, () -> Int, () -> Int)]
   in_hand_nodes : collections::OrderedSet[Int]
+  muted_icons : collections::OrderedSet[Int]
   rows_order_by_number : collections::OrderedMap[Int, (Int, (Int) -> Option[Int])]
   carried : collections::OrderedMap[Int, (Int, () -> Double)]
   words_edges : collections::OrderedMap[Int, (Int, (Double, Int64))]
@@ -1552,6 +1553,7 @@ pub fn Tree::new(make : (View) -> Unit, measure? : (String, WordsLook, Double, D
     alone_asks: collections::ordered_map_new(),
     rows_named: collections::ordered_map_new(),
     in_hand_nodes: collections::ordered_set_new(),
+    muted_icons: collections::ordered_set_new(),
     rows_order_by_number: collections::ordered_map_new(),
     carried: collections::ordered_map_new(),
     words_edges: collections::ordered_map_new(),
@@ -3068,6 +3070,7 @@ fn Tree::let_go_kept(self : Tree) -> Unit {
   self.alone_asks.clear()
   self.rows_named.clear()
   self.in_hand_nodes.clear()
+  self.muted_icons.clear()
   self.rows_order_by_number.clear()
   self.carried.clear()
   // (what its lists, their rows' ways and their flights said, each a View or a closure of the tree's: let go of, each
@@ -4896,6 +4899,7 @@ enum Prop {
   MarginAuto // View::margin_auto
   Saturation // View::saturation
   InHand // View::in_hand
+  MutedIcon // View::muted_icon
 }
 
 ///|
@@ -5044,6 +5048,7 @@ pub fn Prop::to_string(self : Prop) -> String {
       .BoxDir => "BoxDir"
       .Saturation => "Saturation" // View::saturation
       .InHand => "InHand" // View::in_hand
+      .MutedIcon => "MutedIcon" // View::muted_icon
     })
   }
   show_run()
@@ -5255,6 +5260,7 @@ fn Prop::ord(self : Prop) -> Int {
     .WordsOpticalInk => 134 // View::words_optical_ink
     .Saturation => 135 // View::saturation
     .InHand => 136 // View::in_hand
+    .MutedIcon => 137 // View::muted_icon
   }
 }
 
@@ -6978,6 +6984,51 @@ pub fn Tree::in_hand(self : Tree, id : NodeId) -> Bool {
       return false
     }
     if self.in_hand_nodes.contains(cur) {
+      return true
+    }
+    cur = m.parent()
+  }
+  false
+}
+
+///|
+/// Marks this node (and its live subtree) as a deliberately muted icon: an unselected tab, segment or toolbar glyph drawn
+/// faint on purpose beside a selected one. The contrast audit (ui's `Tester::contrast_faults`) holds the icons drawn in it
+/// to `contrast_mark_least` (1.25:1) instead of `contrast_icon_least` (3:1); words in it are held as ever. Stored in
+/// `Tree::muted_icons` (zero bytes added to `Node`/`Bound`/`NodeLife`) and cleared when set to `false` or when the node
+/// is let go.
+pub fn View::muted_icon(self : View, into muted : Live[Bool], loc~ : String = "") -> View {
+  self.bind(loc=loc, .MutedIcon, muted, .Paint, fn(tree, at, v) {
+    if v {
+      tree.muted_icons.insert(at)
+    } else if !tree.muted_icons.is_empty() {
+      tree.muted_icons.remove(at)
+    }
+  })
+  self
+}
+
+///|
+/// Whether node `id` or any live ancestor on its chain is currently marked `View::muted_icon`.
+/// O(1) when no node in the tree is marked muted.
+pub fn Tree::node_in_muted_icon(self : Tree, id : NodeId) -> Bool {
+  if self.muted_icons.is_empty() {
+    return false
+  }
+  if id.at < 0 || id.at >= self.nodes.length() {
+    return false
+  }
+  let n = self.nodes[id.at]
+  if !n.is_live() || n.gen() != id.gen {
+    return false
+  }
+  let mut cur = id.at
+  while cur >= 0 {
+    let m = self.nodes[cur]
+    if !m.is_live() {
+      return false
+    }
+    if self.muted_icons.contains(cur) {
       return true
     }
     cur = m.parent()
@@ -13765,6 +13816,7 @@ fn Tree::let_go_at(self : Tree, at : Int, gen : Int) -> Unit {
   n.set_parent(-1)
   // drop per-slot order revision / parked-slot / portal context-origin / parent-rev entries for disposed nodes.
   if !self.in_hand_nodes.is_empty() { self.in_hand_nodes.remove(at) }
+  if !self.muted_icons.is_empty() { self.muted_icons.remove(at) }
   if !self.parked_slots.is_empty() { self.parked_slots.remove(at) }
   self.drop_context_origin_at(at)
   if !self.parent_revs.is_empty() { self.parent_revs.remove(at) }
@@ -13952,6 +14004,7 @@ fn Tree::retire_parked_at(self : Tree, at : Int, gen : Int) -> Unit {
   }
   // clear quiet_cycles, portal context-origin, & parent-rev side-table entries on retire_parked_at
   if !self.in_hand_nodes.is_empty() { self.in_hand_nodes.remove(at) }
+  if !self.muted_icons.is_empty() { self.muted_icons.remove(at) }
   self.quiet_cycles_clear_node(at)
   self.drop_context_origin_at(at)
   self.parent_revs.remove(at)
