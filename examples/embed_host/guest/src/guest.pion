@@ -35,6 +35,13 @@ let before_frame_hooks_by_wid : Map[Int, Array[Int]] = Map::new()
 let gpu3d_install_ok : signals::Ref[Bool] = signals::ref_new(false)
 let gpu3d_status_by_wid : Map[Int, Int] = Map::new()
 let gpu3d_targets_by_wid : Map[Int, (ui::ShaderTarget, Option[ui::ShaderTarget])] = Map::new()
+let cap_targets_by_wid : Map[Int, ui::ShaderTarget] = Map::new()
+let cap_listener_installed : signals::Ref[Bool] = signals::ref_new(false)
+let cap_ok_frames : signals::Ref[Int] = signals::ref_new(0)
+let cap_last_w : signals::Ref[Int] = signals::ref_new(0)
+let cap_last_h : signals::Ref[Int] = signals::ref_new(0)
+let cap_end_count : signals::Ref[Int] = signals::ref_new(0)
+let cap_last_end_id : signals::Ref[Int] = signals::ref_new(0)
 let started : signals::Ref[Bool] = signals::ref_new(false)
 
 fn add_before_frame_for(wid : Int, f : () -> Unit) -> Unit {
@@ -804,6 +811,89 @@ pub extern "C" fn guest_embed_detach(wid : Int) -> Unit {
     cross_src_wid.v = 0
     cross_src_drawn.v = false
   }
+  cap_targets_by_wid.remove(wid)
+}
+
+fn ensure_cap_listener() -> Unit {
+  if cap_listener_installed.v {
+    return
+  }
+  cap_listener_installed.v = true
+  ui::on_message(hostapi::system_channel, fn(json, _bin) {
+    if json.contains("\"display_capture_stream\"") {
+      match hostapi::system_display_capture_stream(json) {
+        Some(res) =>
+          if res.ok {
+            cap_ok_frames.v = cap_ok_frames.v + 1
+            cap_last_w.v = res.width
+            cap_last_h.v = res.height
+          } else {
+            cap_end_count.v = cap_end_count.v + 1
+            cap_last_end_id.v = res.id
+          }
+        Option::None => ()
+      }
+    }
+  })
+}
+
+pub extern "C" fn guest_embed_set_capture_owner(wid : Int, hwnd : Ptr) -> Int {
+  ensure_started()
+  if ui::embed_set_capture_owner(wid, hwnd) { 1 } else { 0 }
+}
+
+pub extern "C" fn guest_embed_capture_reset_counters() -> Unit {
+  cap_ok_frames.v = 0
+  cap_last_w.v = 0
+  cap_last_h.v = 0
+  cap_end_count.v = 0
+  cap_last_end_id.v = 0
+}
+
+pub extern "C" fn guest_embed_capture_start(wid : Int) -> Int {
+  ensure_started()
+  ensure_cap_listener()
+  let mut handle = 0
+  ui::in_window(wid, fn() -> Unit {
+    match cap_targets_by_wid.get(wid) {
+      Some(old_t) => old_t.destroy()
+      Option::None => ()
+    }
+    let tgt = ui::ShaderTarget::new(64, 64)
+    cap_targets_by_wid[wid] = tgt
+    handle = ui::display_capture_stream_start(wid, tgt, max_fps=30)
+  })
+  handle
+}
+
+pub extern "C" fn guest_embed_capture_stop(handle : Int) -> Unit {
+  ui::display_capture_stream_stop(handle)
+}
+
+pub extern "C" fn guest_embed_capture_ok_frames() -> Int { cap_ok_frames.v }
+pub extern "C" fn guest_embed_capture_last_w() -> Int { cap_last_w.v }
+pub extern "C" fn guest_embed_capture_last_h() -> Int { cap_last_h.v }
+pub extern "C" fn guest_embed_capture_end_count() -> Int { cap_end_count.v }
+pub extern "C" fn guest_embed_capture_last_end_id() -> Int { cap_last_end_id.v }
+
+pub extern "C" fn guest_embed_capture_read_px(wid : Int, x : Int, y : Int, ch : Int) -> Int {
+  let mut out = -1
+  ui::in_window(wid, fn() -> Unit {
+    match cap_targets_by_wid.get(wid) {
+      Some(tgt) => {
+        match tgt.read_rgba() {
+          Some((w, h, px)) => {
+            if x >= 0 && x < w && y >= 0 && y < h && ch >= 0 && ch < 4 {
+              out = px[(y * w + x) * 4 + ch].to_int()
+            }
+          }
+          Option::None => ()
+        }
+      }
+      Option::None => ()
+    }
+  })
+  out
 }
 
 /// One embedded frame step pumped by the host, and the host's clock owned or given back (Windows; nothing on macOS).

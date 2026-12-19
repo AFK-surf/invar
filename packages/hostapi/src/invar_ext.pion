@@ -339,6 +339,7 @@ struct DisplayCaptureHooks {
   mut stop : (Int) -> Unit
   mut capture : (Int, Int, Int) -> Int
   mut capture_at_cursor : (Int, Int) -> Int
+  mut embed_capture_owner : (Int, Ptr) -> Bool
 }
 
 struct BackdropWarpHooks {
@@ -1106,6 +1107,10 @@ pub fn restore_browser_cookie_hooks() -> Unit {
   browser_cookie_hooks.set_cookies_async = saved_browser_cookie_hooks.set_cookies_async
 }
 
+fn noop_embed_capture_owner(_wid : Int, _hwnd : Ptr) -> Bool {
+  false
+}
+
 fn display_capture_hooks_noop() -> DisplayCaptureHooks {
   DisplayCaptureHooks::{
     supported: noop_false,
@@ -1113,6 +1118,7 @@ fn display_capture_hooks_noop() -> DisplayCaptureHooks {
     stop: noop_unit_int,
     capture: noop_zero_int_int_int,
     capture_at_cursor: noop_zero_int_int,
+    embed_capture_owner: noop_embed_capture_owner,
   }
 }
 
@@ -1121,6 +1127,11 @@ let display_capture_hooks : DisplayCaptureHooks = display_capture_hooks_noop()
 /// Installs the display capture stream availability hook (`display_capture_stream_supported`).
 pub fn set_display_capture_stream_support_hook(supported : () -> Bool) -> Unit {
   display_capture_hooks.supported = supported
+}
+
+/// Installs the Windows embedded capture owner registration hook (`embed_set_capture_owner`).
+pub fn set_embed_capture_owner_hook(set_owner : (Int, Ptr) -> Bool) -> Unit {
+  display_capture_hooks.embed_capture_owner = set_owner
 }
 
 /// A stream source of -1 selects the monitor under the cursor at start.
@@ -1146,6 +1157,7 @@ pub fn reset_display_capture_hook() -> Unit {
   display_capture_hooks.stop = noop_unit_int
   display_capture_hooks.capture = noop_zero_int_int_int
   display_capture_hooks.capture_at_cursor = noop_zero_int_int
+  display_capture_hooks.embed_capture_owner = noop_embed_capture_owner
 }
 
 /// Saves the currently installed display capture hook so a test harness can restore it after `set_host_ext`.
@@ -1156,6 +1168,7 @@ pub fn save_display_capture_hook() -> Unit {
     stop: display_capture_hooks.stop,
     capture: display_capture_hooks.capture,
     capture_at_cursor: display_capture_hooks.capture_at_cursor,
+    embed_capture_owner: display_capture_hooks.embed_capture_owner,
   })
 }
 
@@ -1168,6 +1181,7 @@ pub fn restore_display_capture_hook() -> Unit {
   display_capture_hooks.stop = saved_display_capture_hooks.stop
   display_capture_hooks.capture = saved_display_capture_hooks.capture
   display_capture_hooks.capture_at_cursor = saved_display_capture_hooks.capture_at_cursor
+  display_capture_hooks.embed_capture_owner = saved_display_capture_hooks.embed_capture_owner
 }
 
 /// Installs the active device tilt/orientation hooks alongside `HostExt`.
@@ -3485,6 +3499,13 @@ fn start_capture_stream(wid : Int, layer : Int, fps : Int, dim : Int, mips : Boo
 /// may still return `0` (for example, if screen-recording permission is denied on macOS).
 pub fn display_capture_stream_supported() -> Bool {
   (display_capture_hooks.supported)()
+}
+
+/// Registers the top-level window that owns embedded surface `wid` for Windows Graphics Capture
+/// (`display_capture_stream_start`). Pass `ptr_null()` to clear. Always returns `false` on
+/// non-Windows or non-embedded hosts.
+pub fn embed_set_capture_owner(wid : Int, hwnd : Ptr) -> Bool {
+  (display_capture_hooks.embed_capture_owner)(wid, hwnd)
 }
 
 /// Stream the display containing window `wid` to a retained layer. Zero means unavailable.

@@ -1,0 +1,37 @@
+fn eco_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("embed_capture_owner_test failed: " + msg)
+  }
+}
+
+test "hostapi: embed_set_capture_owner hook install, save, reset, restore" {
+  save_display_capture_hook()
+  reset_display_capture_hook()
+  eco_check(!embed_set_capture_owner(1, ptr_null()), "default hook must return false")
+
+  let mut last_wid = -1
+  let mut calls = 0
+  set_embed_capture_owner_hook(fn(wid, _hwnd) {
+    last_wid = wid
+    calls = calls + 1
+    wid > 0
+  })
+  eco_check(embed_set_capture_owner(3, ptr_null()), "installed hook returns true for wid=3")
+  eco_check(last_wid == 3 && calls == 1, "installed hook received wid=3")
+  eco_check(!embed_set_capture_owner(0, ptr_null()), "installed hook returns false for wid=0")
+  eco_check(calls == 2, "second call recorded")
+
+  reset_display_capture_hook()
+  eco_check(!embed_set_capture_owner(3, ptr_null()), "reset hook returns false")
+  eco_check(calls == 2, "reset hook must not invoke previous closure")
+
+  set_embed_capture_owner_hook(fn(wid, _hwnd) {
+    last_wid = wid
+    calls = calls + 1
+    wid > 0
+  })
+  eco_check(embed_set_capture_owner(5, ptr_null()), "reinstalled hook returns true for wid=5")
+  eco_check(last_wid == 5 && calls == 3, "reinstalled hook received wid=5")
+
+  restore_display_capture_hook()
+}

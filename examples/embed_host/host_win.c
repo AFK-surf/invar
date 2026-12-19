@@ -43,11 +43,39 @@ typedef int32_t (*clear_visual_fn)(int32_t wid);
 // win.h mb_embed_set_bounds / mb_embed_set_root_cloaked; embed_flags.h MB_EMBED_PRESENT_SYNC_PARENT
 typedef int32_t (*set_bounds_fn)(int32_t wid, int32_t x, int32_t y, int32_t w, int32_t h);
 typedef int32_t (*set_root_cloaked_fn)(int32_t wid, int32_t cloaked);
+typedef int32_t (*set_capture_owner_fn)(int32_t wid, void *top_level_hwnd);
 #define EMBED_PRESENT_SYNC_PARENT 2u
-// dwmapi's DwmGetWindowAttribute, loaded by name (the host links user32 and gdi32 only); DWMWA_CLOAKED's value
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011u
+#endif
+#ifndef WDA_MONITOR
+#define WDA_MONITOR 0x00000001u
+#endif
+// dwmapi's DwmGetWindowAttribute / DwmSetWindowAttribute / DwmFlush, loaded by name (the host links user32 and gdi32 only)
 typedef HRESULT(WINAPI *dwm_get_attr_fn)(HWND h, DWORD attr, PVOID out, DWORD size);
+typedef HRESULT(WINAPI *dwm_set_attr_fn)(HWND h, DWORD attr, LPCVOID in, DWORD size);
+typedef HRESULT(WINAPI *dwm_flush_fn)(void);
+#define HOST_DWMWA_TRANSITIONS_FORCEDISABLED 3
 #define HOST_DWMWA_CLOAKED 14
 static dwm_get_attr_fn dwm_get_attr;
+static dwm_set_attr_fn dwm_set_attr;
+static dwm_flush_fn dwm_flush;
+// Solid-color marker window for Gate 17 display capture content/exclusion checks.
+static COLORREF g_cap_marker_color = RGB(0, 255, 0);
+static LRESULT CALLBACK cap_marker_wndproc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  if (m == WM_PAINT) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(h, &ps);
+    RECT rc;
+    GetClientRect(h, &rc);
+    HBRUSH br = CreateSolidBrush(g_cap_marker_color);
+    FillRect(dc, &rc, br);
+    DeleteObject(br);
+    EndPaint(h, &ps);
+    return 0;
+  }
+  return DefWindowProcW(h, m, w, l);
+}
 // whether window `h` is cloaked now (-1: not known, which no check takes for either)
 static int host_cloaked(HWND h) {
   DWORD v = 0;
@@ -256,17 +284,32 @@ int main(int argc, const char **argv) {
   init_fn guest_gpu3d_caps = (init_fn)GetProcAddress(lib, "guest_embed_gpu3d_caps");
   frames_fn guest_gpu3d_status = (frames_fn)GetProcAddress(lib, "guest_embed_gpu3d_status");
   read_3d_px_fn guest_gpu3d_read_px = (read_3d_px_fn)GetProcAddress(lib, "guest_embed_gpu3d_read_px");
+  set_capture_owner_fn guest_set_capture_owner = (set_capture_owner_fn)GetProcAddress(lib, "guest_embed_set_capture_owner");
+  tick_fn guest_cap_reset = (tick_fn)GetProcAddress(lib, "guest_embed_capture_reset_counters");
+  frames_fn guest_cap_start = (frames_fn)GetProcAddress(lib, "guest_embed_capture_start");
+  detach_fn guest_cap_stop = (detach_fn)GetProcAddress(lib, "guest_embed_capture_stop");
+  init_fn guest_cap_ok_frames = (init_fn)GetProcAddress(lib, "guest_embed_capture_ok_frames");
+  init_fn guest_cap_last_w = (init_fn)GetProcAddress(lib, "guest_embed_capture_last_w");
+  init_fn guest_cap_last_h = (init_fn)GetProcAddress(lib, "guest_embed_capture_last_h");
+  init_fn guest_cap_end_count = (init_fn)GetProcAddress(lib, "guest_embed_capture_end_count");
+  init_fn guest_cap_last_end_id = (init_fn)GetProcAddress(lib, "guest_embed_capture_last_end_id");
+  read_px_fn guest_cap_read_px = (read_px_fn)GetProcAddress(lib, "guest_embed_capture_read_px");
   if (!guest_tick || !guest_set_host_pump || !set_presented || !request_presented || !cancel_presented || !present_now ||
       !present_now_ex || !clear_visual || !set_bounds || !set_root_cloaked || !guest_attach_tex_mode ||
       !guest_effect_caps || !guest_effect_active || !guest_effect_read_center || !guest_warp_set_mode || !guest_warp_ok ||
       !guest_warp_src_drawn || !guest_warp_read_px || !guest_cross_status || !guest_gpu3d_caps || !guest_gpu3d_status ||
-      !guest_gpu3d_read_px) {
-    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump/effect_* or mb_embed_* exports\n");
+      !guest_gpu3d_read_px ||
+      !guest_set_capture_owner || !guest_cap_reset || !guest_cap_start || !guest_cap_stop ||
+      !guest_cap_ok_frames || !guest_cap_last_w || !guest_cap_last_h || !guest_cap_end_count || !guest_cap_last_end_id ||
+      !guest_cap_read_px) {
+    fprintf(stderr, "FAIL: missing guest_embed_tick/set_host_pump/effect_*/gpu3d_*/capture_* or mb_embed_* exports\n");
     return 1;
   }
   {
     HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
     dwm_get_attr = dwm ? (dwm_get_attr_fn)GetProcAddress(dwm, "DwmGetWindowAttribute") : NULL;
+    dwm_set_attr = dwm ? (dwm_set_attr_fn)GetProcAddress(dwm, "DwmSetWindowAttribute") : NULL;
+    dwm_flush = dwm ? (dwm_flush_fn)GetProcAddress(dwm, "DwmFlush") : NULL;
   }
   if (!guest_init || !guest_attach || !guest_detach || !guest_view || !guest_frames || !guest_has_ime || !guest_has_submit || !guest_has_label || !guest_btn_pressed || !guest_btn_clicks || !guest_btn_cx || !guest_btn_cy || !guest_focus || !guest_poke || !guest_composed || !guest_env_matches || !guest_app_visible) {
     fprintf(stderr, "FAIL: missing guest_embed_* exports\n");
@@ -1389,7 +1432,9 @@ int main(int argc, const char **argv) {
   }
 
   // Gate 12: embedded-mode capability queries (layer/mesh/shader/texture_warp/effect_layer == true;
-  // overlay_warp/backdrop_warp/display_capture_stream == false).
+  // overlay_warp/backdrop_warp == false; display_capture_stream reflects WGC availability and is
+  // cross-checked against display_capture_stream_start in Gate 17).
+  int gate12_dcs = 0;
   {
     int caps = guest_effect_caps();
     int b_layer = (caps & 1) ? 1 : 0;
@@ -1400,16 +1445,18 @@ int main(int argc, const char **argv) {
     int b_ow = (caps & 32) ? 1 : 0;
     int b_bw = (caps & 64) ? 1 : 0;
     int b_dcs = (caps & 128) ? 1 : 0;
-    if (caps != 0x1F) {
+    gate12_dcs = b_dcs;
+    if ((caps & 0x7F) != 0x1F) {
       fprintf(stderr,
-              "FAIL: Gate 12 embed effect caps mask=0x%02x (want 0x1f: layer=%d mesh=%d shader=%d texture_warp=%d "
-              "effect_layer=%d overlay_warp=%d backdrop_warp=%d display_capture_stream=%d)\n",
+              "FAIL: Gate 12 embed effect caps mask=0x%02x (want lower 7 bits 0x1f: layer=%d mesh=%d shader=%d "
+              "texture_warp=%d effect_layer=%d overlay_warp=%d backdrop_warp=%d; display_capture_stream=%d)\n",
               caps, b_layer, b_mesh, b_shader, b_tw, b_el, b_ow, b_bw, b_dcs);
       return 1;
     }
     printf("Gate 12 embed effect caps ok (mask=0x%02x: layer=%d mesh=%d shader=%d texture_warp=%d effect_layer=%d "
-           "overlay_warp=%d backdrop_warp=%d display_capture_stream=%d)\n",
-           caps, b_layer, b_mesh, b_shader, b_tw, b_el, b_ow, b_bw, b_dcs);
+           "overlay_warp=%d backdrop_warp=%d display_capture_stream=%d [%s])\n",
+           caps, b_layer, b_mesh, b_shader, b_tw, b_el, b_ow, b_bw, b_dcs,
+           b_dcs ? "WGC available" : "WGC unavailable on this host");
   }
 
   // Gate 13: effect_layer R<->B swap shader on child HWND (desktop readback + is_active) and texture surface
@@ -1818,6 +1865,346 @@ int main(int argc, const char **argv) {
              gcaps, nr, ng, nb, bor_r, bor_g, bor_b, fr, fg, fb, mr, mg, mb, br, bg, bb,
              tnr, tng, tnb, tbor_r, tbor_g, tbor_b, tfr, tfg, tfb, tbr, tbg, tbb,
              xnr, xng, xnb, xbor_r, xbor_g, xbor_b, xfr, xfg, xfb);
+    }
+  }
+
+  // Gate 17: Embedded display capture streams (child HWND + headless texture surface; owner registration,
+  // static-desktop first frame, content & owner-exclusion pixel assertions, second frame after desktop change,
+  // capture exclusion & restore, detach/owner-destroy ok=false on static desktop, mid-stream affinity preservation).
+  {
+    WNDCLASSEXW mwc = {sizeof mwc};
+    mwc.lpfnWndProc = cap_marker_wndproc;
+    mwc.hInstance = wc.hInstance;
+    mwc.lpszClassName = L"InvarCapMarkerWin";
+    RegisterClassExW(&mwc);
+
+    MONITORINFO mi;
+    ZeroMemory(&mi, sizeof mi);
+    mi.cbSize = (DWORD)sizeof mi;
+    HMONITOR mon0 = MonitorFromWindow(winA, MONITOR_DEFAULTTONEAREST);
+    if (!mon0 || !GetMonitorInfoW(mon0, &mi)) {
+      fprintf(stderr, "FAIL: Gate 17 GetMonitorInfoW failed\n");
+      return 1;
+    }
+    int mon_w = (int)(mi.rcMonitor.right - mi.rcMonitor.left);
+    int mon_h = (int)(mi.rcMonitor.bottom - mi.rcMonitor.top);
+    int mx = mi.rcMonitor.left + 64;
+    int my = mi.rcMonitor.top + 64;
+    int mw = 280, mh = 180;
+    int ox = mx, oy = my, ow = 140, oh = 180;
+    g_cap_marker_color = RGB(0, 255, 0);
+    HWND winM = CreateWindowExW(WS_EX_TOPMOST, mwc.lpszClassName, L"CapMarker", WS_POPUP | WS_VISIBLE,
+                                mx, my, mw, mh, NULL, NULL, wc.hInstance, NULL);
+    HWND winCap = CreateWindowExW(WS_EX_TOPMOST | WS_EX_LAYERED, wc.lpszClassName, L"Host Capture", WS_POPUP | WS_VISIBLE,
+                                  ox, oy, ow, oh, NULL, NULL, wc.hInstance, NULL);
+    if (winCap) SetLayeredWindowAttributes(winCap, 0, 255, LWA_ALPHA);
+    if (!winM || !winCap) {
+      fprintf(stderr, "FAIL: Gate 17 marker/owner window creation failed\n");
+      return 1;
+    }
+    if (dwm_set_attr) {
+      BOOL disable_trans = TRUE;
+      dwm_set_attr(winM, HOST_DWMWA_TRANSITIONS_FORCEDISABLED, &disable_trans, sizeof disable_trans);
+      dwm_set_attr(winCap, HOST_DWMWA_TRANSITIONS_FORCEDISABLED, &disable_trans, sizeof disable_trans);
+    }
+    SetWindowPos(winM, HWND_TOPMOST, mx, my, mw, mh, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    SetWindowPos(winCap, HWND_TOPMOST, ox, oy, ow, oh, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    InvalidateRect(winM, NULL, TRUE);
+    UpdateWindow(winM);
+    SetCursorPos(mi.rcMonitor.left, mi.rcMonitor.top);
+    int widCap = guest_attach((void *)winCap, "CapChild", 0);
+    if (widCap <= 0 || pump_until_frame(guest_frames, widCap, 0, 2000) <= 0) {
+      fprintf(stderr, "FAIL: Gate 17 child attach/initial frame failed (widCap=%d)\n", widCap);
+      return 1;
+    }
+    if (dwm_flush) {
+      dwm_flush();
+      dwm_flush();
+    }
+    pump_ms(40);
+    // 1. Unregistered owner must refuse _start.
+    if (guest_cap_start(widCap) != 0) {
+      fprintf(stderr, "FAIL: Gate 17 _start succeeded before registering capture owner\n");
+      return 1;
+    }
+    // 2. Register top-level owner via ui::embed_set_capture_owner.
+    if (guest_set_capture_owner(widCap, (void *)winCap) != 1) {
+      fprintf(stderr, "FAIL: Gate 17 guest_embed_set_capture_owner(widCap, winCap) failed\n");
+      return 1;
+    }
+    if (!gate12_dcs) {
+      printf("Gate 17: display_capture_stream_supported() == false (Windows Graphics Capture unavailable on this host); "
+             "asserting _start == 0 and skipping live capture checks\n");
+      if (guest_cap_start(widCap) != 0) {
+        fprintf(stderr, "FAIL: Gate 17 _start returned nonzero despite display_capture_stream_supported() == false\n");
+        return 1;
+      }
+      int widTex = guest_attach_tex_mode("CapTex");
+      if (widTex <= 0 || pump_until_frame(guest_frames, widTex, 0, 2000) <= 0) {
+        fprintf(stderr, "FAIL: Gate 17 texture surface attach failed (widTex=%d)\n", widTex);
+        return 1;
+      }
+      if (guest_cap_start(widTex) != 0 || guest_set_capture_owner(widTex, (void *)winCap) != 1 ||
+          guest_cap_start(widTex) != 0) {
+        fprintf(stderr, "FAIL: Gate 17 texture surface unregistered/unsupported check failed\n");
+        return 1;
+      }
+      guest_detach(widTex);
+      guest_detach(widCap);
+      DestroyWindow(winCap);
+      DestroyWindow(winM);
+      pump_ms(40);
+      printf("Gate 17 embed display capture ok (WGC unavailable; live capture sub-checks skipped)\n");
+    } else {
+      DWORD orig_aff = WDA_NONE;
+      GetWindowDisplayAffinity(winCap, &orig_aff);
+      guest_cap_reset();
+      DWORD t_start = GetTickCount();
+      int h1 = guest_cap_start(widCap);
+      if (h1 <= 0) {
+        fprintf(stderr, "FAIL: Gate 17 _start returned %d despite display_capture_stream_supported() == true\n", h1);
+        return 1;
+      }
+      DWORD aff = 0;
+      if (!GetWindowDisplayAffinity(winCap, &aff) || aff != WDA_EXCLUDEFROMCAPTURE) {
+        fprintf(stderr, "FAIL: Gate 17 owner affinity=0x%lx after _start (want 0x%x)\n",
+                (unsigned long)aff, WDA_EXCLUDEFROMCAPTURE);
+        return 1;
+      }
+      // B2: Wait up to 3s on static desktop without touching any window; if no frame arrives, nudge non-owner M and wait up to 2s.
+      int nudged = 0;
+      DWORD deadline = GetTickCount() + 3000;
+      while ((LONG)(deadline - GetTickCount()) > 0 && !g_quit_seen) {
+        guest_tick();
+        pump_ms(20);
+        if (guest_cap_ok_frames() > 0 || guest_cap_end_count() > 0) break;
+      }
+      if (guest_cap_ok_frames() == 0 && guest_cap_end_count() == 0) {
+        nudged = 1;
+        InvalidateRect(winM, NULL, TRUE);
+        UpdateWindow(winM);
+        if (dwm_flush) dwm_flush();
+        deadline = GetTickCount() + 2000;
+        while ((LONG)(deadline - GetTickCount()) > 0 && !g_quit_seen) {
+          guest_tick();
+          pump_ms(20);
+          if (guest_cap_ok_frames() > 0 || guest_cap_end_count() > 0) break;
+        }
+      }
+      DWORD first_frame_ms = GetTickCount() - t_start;
+      int got_w = guest_cap_last_w();
+      int got_h = guest_cap_last_h();
+      if (guest_cap_ok_frames() <= 0 || got_w != mon_w || got_h != mon_h) {
+        fprintf(stderr, "FAIL: Gate 17 first capture frame failed (frames=%d ends=%d last_end_id=%d nudged=%d got=%dx%d want=%dx%d elapsed=%lu ms)\n",
+                guest_cap_ok_frames(), guest_cap_end_count(), guest_cap_last_end_id(), nudged,
+                got_w, got_h, mon_w, mon_h, (unsigned long)first_frame_ms);
+        return 1;
+      }
+      // B4: Pixel content & owner exclusion check (dim=0 full resolution; coordinates relative to monitor origin).
+      int ox_px = (ox - mi.rcMonitor.left) + ow / 2;
+      int oy_px = (oy - mi.rcMonitor.top) + oh / 2;
+      int mx_px = (mx - mi.rcMonitor.left) + ow + (mw - ow) / 2;
+      int my_px = (my - mi.rcMonitor.top) + mh / 2;
+      int or_ = -1, og_ = -1, ob_ = -1, oa_ = -1;
+      int mr_ = -1, mg_ = -1, mb_ = -1, ma_ = -1;
+      int px_ok = 0;
+      DWORD px_deadline = GetTickCount() + 3000;
+      while ((LONG)(px_deadline - GetTickCount()) > 0 && !g_quit_seen) {
+        or_ = guest_cap_read_px(widCap, ox_px, oy_px, 0);
+        og_ = guest_cap_read_px(widCap, ox_px, oy_px, 1);
+        ob_ = guest_cap_read_px(widCap, ox_px, oy_px, 2);
+        oa_ = guest_cap_read_px(widCap, ox_px, oy_px, 3);
+        mr_ = guest_cap_read_px(widCap, mx_px, my_px, 0);
+        mg_ = guest_cap_read_px(widCap, mx_px, my_px, 1);
+        mb_ = guest_cap_read_px(widCap, mx_px, my_px, 2);
+        ma_ = guest_cap_read_px(widCap, mx_px, my_px, 3);
+        if (og_ > 200 && or_ >= 0 && or_ < 60 && ob_ >= 0 && ob_ < 60 &&
+            mg_ > 200 && mr_ >= 0 && mr_ < 60 && mb_ >= 0 && mb_ < 60) {
+          px_ok = 1;
+          break;
+        }
+        if (guest_cap_end_count() > 0) break;
+        InvalidateRect(winM, NULL, TRUE);
+        UpdateWindow(winM);
+        guest_tick();
+        pump_ms(30);
+      }
+      printf("Gate 17 capture pixels: owner_center(%d,%d)=rgba(%d,%d,%d,%d) marker_exposed(%d,%d)=rgba(%d,%d,%d,%d)\n",
+             ox_px, oy_px, or_, og_, ob_, oa_, mx_px, my_px, mr_, mg_, mb_, ma_);
+      if (!px_ok) {
+        fprintf(stderr, "FAIL: Gate 17 pixel content/exclusion check failed (ends=%d last_end_id=%d owner=rgba(%d,%d,%d,%d) marker=rgba(%d,%d,%d,%d))\n",
+                guest_cap_end_count(), guest_cap_last_end_id(), or_, og_, ob_, oa_, mr_, mg_, mb_, ma_);
+        return 1;
+      }
+      // B3: Second frame after changing marker window color (proves stream stays alive after first frame).
+      int f_before_2nd = guest_cap_ok_frames();
+      DWORD t_second = GetTickCount();
+      g_cap_marker_color = RGB(0, 0, 255);
+      InvalidateRect(winM, NULL, TRUE);
+      UpdateWindow(winM);
+      if (dwm_flush) dwm_flush();
+      deadline = GetTickCount() + 3000;
+      while ((LONG)(deadline - GetTickCount()) > 0 && !g_quit_seen) {
+        guest_tick();
+        pump_ms(20);
+        if (guest_cap_ok_frames() > f_before_2nd || guest_cap_end_count() > 0) break;
+      }
+      DWORD second_frame_ms = GetTickCount() - t_second;
+      if (guest_cap_ok_frames() <= f_before_2nd) {
+        fprintf(stderr, "FAIL: Gate 17 second capture frame failed (frames=%d->%d ends=%d last_end_id=%d elapsed=%lu ms)\n",
+                f_before_2nd, guest_cap_ok_frames(), guest_cap_end_count(), guest_cap_last_end_id(),
+                (unsigned long)second_frame_ms);
+        return 1;
+      }
+      printf("Gate 17 capture frames: nudged=%d first_frame_ms=%lu second_frame_ms=%lu\n",
+             nudged, (unsigned long)first_frame_ms, (unsigned long)second_frame_ms);
+      guest_cap_stop(h1);
+      aff = 0;
+      if (!GetWindowDisplayAffinity(winCap, &aff) || aff != orig_aff) {
+        fprintf(stderr, "FAIL: Gate 17 affinity not restored after _stop (got=0x%lx want=0x%lx)\n",
+                (unsigned long)aff, (unsigned long)orig_aff);
+        return 1;
+      }
+
+      // 3a. ui::embed_detach stops its stream synchronously and restores affinity immediately (no ok=false message).
+      guest_cap_reset();
+      int h2 = guest_cap_start(widCap);
+      aff = 0;
+      if (h2 <= 0 || !GetWindowDisplayAffinity(winCap, &aff) || aff != WDA_EXCLUDEFROMCAPTURE) {
+        fprintf(stderr, "FAIL: Gate 17 3a _start/affinity failed (h2=%d aff=0x%lx)\n", h2, (unsigned long)aff);
+        return 1;
+      }
+      guest_detach(widCap);
+      aff = 0;
+      if (!GetWindowDisplayAffinity(winCap, &aff) || aff != orig_aff) {
+        fprintf(stderr, "FAIL: Gate 17 3a ui::embed_detach did not immediately restore affinity (got=0x%lx want=0x%lx)\n",
+                (unsigned long)aff, (unsigned long)orig_aff);
+        return 1;
+      }
+
+      // Keep a live surface attached on winCap so subsequent ok=false system messages are delivered on its frames.
+      int widCap2 = guest_attach((void *)winCap, "CapChild2", 0);
+      if (widCap2 <= 0 || pump_until_frame(guest_frames, widCap2, 0, 2000) <= 0) {
+        fprintf(stderr, "FAIL: Gate 17 CapChild2 attach/initial frame failed (widCap2=%d)\n", widCap2);
+        return 1;
+      }
+
+      // 3b. Host destroys surface's parent window directly while owner (winCap) remains alive:
+      // stream ends by surface_wid, restores owner affinity, and delivers ok=false on widCap2's frame.
+      HWND winPar = CreateWindowExW(0, wc.lpszClassName, L"Host Cap Doomed Parent", WS_POPUP | WS_VISIBLE,
+                                    mi.rcMonitor.left + 400, mi.rcMonitor.top + 300, 160, 120,
+                                    NULL, NULL, wc.hInstance, NULL);
+      int widS = winPar ? guest_attach((void *)winPar, "CapDoomed", 0) : -1;
+      if (!winPar || widS <= 0 || pump_until_frame(guest_frames, widS, 0, 2000) <= 0 ||
+          guest_set_capture_owner(widS, (void *)winCap) != 1) {
+        fprintf(stderr, "FAIL: Gate 17 3b doomed-parent setup failed (winPar=%p widS=%d)\n", (void *)winPar, widS);
+        return 1;
+      }
+      guest_cap_reset();
+      int h3_par = guest_cap_start(widS);
+      aff = 0;
+      if (h3_par <= 0 || !GetWindowDisplayAffinity(winCap, &aff) || aff != WDA_EXCLUDEFROMCAPTURE) {
+        fprintf(stderr, "FAIL: Gate 17 3b _start/affinity failed (h3=%d aff=0x%lx)\n", h3_par, (unsigned long)aff);
+        return 1;
+      }
+      DestroyWindow(winPar);
+      pump_ms(20);
+      aff = 0;
+      if (!GetWindowDisplayAffinity(winCap, &aff) || aff != orig_aff) {
+        fprintf(stderr, "FAIL: Gate 17 3b DestroyWindow(winPar) did not restore owner affinity (got=0x%lx want=0x%lx)\n",
+                (unsigned long)aff, (unsigned long)orig_aff);
+        return 1;
+      }
+      deadline = GetTickCount() + 1500;
+      while ((LONG)(deadline - GetTickCount()) > 0 && !g_quit_seen) {
+        guest_tick();
+        pump_ms(20);
+        if (guest_cap_end_count() > 0) break;
+      }
+      if (guest_cap_end_count() != 1 || guest_cap_last_end_id() != h3_par) {
+        fprintf(stderr, "FAIL: Gate 17 3b DestroyWindow(winPar) did not deliver ok=false (ends=%d last_end_id=%d h3=%d aff=0x%lx)\n",
+                guest_cap_end_count(), guest_cap_last_end_id(), h3_par, (unsigned long)aff);
+        return 1;
+      }
+      guest_detach(widS);
+
+      // 4. Owner destroyed while desktop is static -> embed_tick reports ok=false within deadline.
+      HWND winOwner2 = CreateWindowExW(WS_EX_LAYERED, wc.lpszClassName, L"Host Cap Owner2", WS_POPUP | WS_VISIBLE,
+                                       120, 120, 160, 120, NULL, NULL, wc.hInstance, NULL);
+      if (winOwner2) SetLayeredWindowAttributes(winOwner2, 0, 255, LWA_ALPHA);
+      if (!winOwner2 || guest_set_capture_owner(widCap2, (void *)winOwner2) != 1) {
+        fprintf(stderr, "FAIL: Gate 17 owner-destroy setup failed\n");
+        return 1;
+      }
+      guest_cap_reset();
+      int h3 = guest_cap_start(widCap2);
+      if (h3 <= 0) {
+        fprintf(stderr, "FAIL: Gate 17 owner-destroy _start failed\n");
+        return 1;
+      }
+      DestroyWindow(winOwner2);
+      deadline = GetTickCount() + 1500;
+      while ((LONG)(deadline - GetTickCount()) > 0 && !g_quit_seen) {
+        guest_tick();
+        pump_ms(20);
+        if (guest_cap_end_count() > 0) break;
+      }
+      if (guest_cap_end_count() <= 0 || guest_cap_last_end_id() != h3) {
+        fprintf(stderr, "FAIL: Gate 17 owner destroy did not report ok=false (ends=%d last_end_id=%d h3=%d)\n",
+                guest_cap_end_count(), guest_cap_last_end_id(), h3);
+        return 1;
+      }
+
+      // 5. Mid-stream embedder affinity change is preserved on stream end.
+      HWND winOwner3 = CreateWindowExW(WS_EX_LAYERED, wc.lpszClassName, L"Host Cap Owner3", WS_POPUP | WS_VISIBLE,
+                                       140, 140, 160, 120, NULL, NULL, wc.hInstance, NULL);
+      if (winOwner3) SetLayeredWindowAttributes(winOwner3, 0, 255, LWA_ALPHA);
+      if (!winOwner3 || guest_set_capture_owner(widCap2, (void *)winOwner3) != 1) {
+        fprintf(stderr, "FAIL: Gate 17 mid-stream affinity setup failed\n");
+        return 1;
+      }
+      int h4 = guest_cap_start(widCap2);
+      if (h4 <= 0 || !SetWindowDisplayAffinity(winOwner3, WDA_MONITOR)) {
+        fprintf(stderr, "FAIL: Gate 17 mid-stream affinity start/override failed (h4=%d)\n", h4);
+        return 1;
+      }
+      guest_cap_stop(h4);
+      aff = 0;
+      if (!GetWindowDisplayAffinity(winOwner3, &aff) || aff != WDA_MONITOR) {
+        fprintf(stderr, "FAIL: Gate 17 teardown overwrote embedder affinity (got=0x%lx want=0x%x)\n",
+                (unsigned long)aff, WDA_MONITOR);
+        return 1;
+      }
+      guest_detach(widCap2);
+      DestroyWindow(winOwner3);
+
+      // 6. Headless texture surface: unregistered _start == 0, registered _start > 0.
+      int widTex = guest_attach_tex_mode("CapTex");
+      if (widTex <= 0 || pump_until_frame(guest_frames, widTex, 0, 2000) <= 0) {
+        fprintf(stderr, "FAIL: Gate 17 texture surface attach failed (widTex=%d)\n", widTex);
+        return 1;
+      }
+      if (guest_cap_start(widTex) != 0) {
+        fprintf(stderr, "FAIL: Gate 17 texture surface _start succeeded without owner\n");
+        return 1;
+      }
+      if (guest_set_capture_owner(widTex, (void *)winCap) != 1) {
+        fprintf(stderr, "FAIL: Gate 17 texture surface set_capture_owner failed\n");
+        return 1;
+      }
+      int h5 = guest_cap_start(widTex);
+      if (h5 <= 0) {
+        fprintf(stderr, "FAIL: Gate 17 texture surface _start failed after registering owner\n");
+        return 1;
+      }
+      guest_cap_stop(h5);
+      guest_detach(widTex);
+      DestroyWindow(winCap);
+      DestroyWindow(winM);
+      pump_ms(40);
+      printf("Gate 17 embed display capture ok (frame=%dx%d, nudged=%d, first_frame_ms=%lu, second_frame_ms=%lu, owner_center=rgba(%d,%d,%d,%d), marker_exposed=rgba(%d,%d,%d,%d), stop/detach/owner-destroy/affinity-preserve/texture all ok)\n",
+             got_w, got_h, nudged, (unsigned long)first_frame_ms, (unsigned long)second_frame_ms,
+             or_, og_, ob_, oa_, mr_, mg_, mb_, ma_);
     }
   }
   DestroyWindow(winA);

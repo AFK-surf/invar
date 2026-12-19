@@ -153,6 +153,12 @@ int32_t mb_embed_set_bounds(int32_t wid, int32_t x, int32_t y, int32_t w, int32_
 //   cloaked = 0: 1 once the root it cloaked is uncloaked, or none needed to be (it asked nothing, or another surface
 //     still asks it); 0 otherwise (not in embed mode, invalid/non-embedded wid, or DWM refused the uncloak: owed).
 int32_t mb_embed_set_root_cloaked(int32_t wid, int32_t cloaked);
+// Registers the top-level window that owns embedded surface `wid` for Windows Graphics Capture
+// (`ui::display_capture_stream_start`). Must be called on the UI thread that runs `mb_embed_tick`.
+// Only live, in-process, non-child, non-message-only root HWNDs are accepted; pass NULL to clear.
+// Changing or clearing the owner ends any running capture stream on `wid` and reports `ok=false`.
+// Returns 1 on success, 0 otherwise.
+int32_t mb_embed_set_capture_owner(int32_t wid, void *top_level_hwnd);
 // Takes embedded child surface `wid`'s last frame off its composition visual (committed at once), so that when the
 // surface is shown again nothing of what it showed before is seen: it shows nothing until its next frame is presented,
 // which puts the visual's content back in the same commit as that frame (mb_embed_present_now_ex draws one at once).

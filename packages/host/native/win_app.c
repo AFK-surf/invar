@@ -75,6 +75,7 @@ static void win_pointer_kinds_reread(void);
 #include "done_watch.h"
 #include "keep_stage.h"  // a keep's part file, made exclusively
 #include "win_overlay.h"
+#include "win_capture_owner.h"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -309,6 +310,9 @@ typedef struct WinSlot {
   int present_now_ok;
   // Headless DXGI shared-texture embedded surface (no child HWND; rendered offscreen into KeyedMutex textures).
   int is_embedded_texture;
+  // Registered top-level capture owner HWND + thread ID for embedded surfaces (mb_embed_set_capture_owner).
+  HWND capture_owner;
+  DWORD capture_owner_tid;
   int ext_pw;
   int ext_ph;
   int ext_visible;
@@ -3323,7 +3327,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         mb_win_panel_backdrop_release(h);
         ws->backdrop_host = 0;
       }
-      mb_capture_window_closed(NULL);
+      mb_capture_surface_closed(-1);
       win_unhook_fg_event_hook();
       win_unhook_occ_event_hooks();
       win_slots[0].top_inset_px = win_slots[0].normal_top_inset_px = 0;
@@ -3897,6 +3901,7 @@ static void embed_tick_internal(int from_host) {
   mb_render_reap();
   // (a fence past its limit asked now: win_flight.h mb_win_flight_wake_at)
   if (mb_render_flight_limit_in_ms() == 0.0) mb_render_flight_ask_all();
+  mb_capture_check_owners();
   if (mb_post_pending()) {
     told_between(MB_OUTSIDE_POSTED, 0);
   }
@@ -4024,6 +4029,29 @@ MB_EMBED_RECEIPT_API void mb_embed_cancel_presented(int32_t wid, uint64_t ticket
     s->receipt_retry_at = 0.0;
     s->receipt_occluded = 0;
   }
+}
+
+MB_EMBED_RECEIPT_API int32_t mb_embed_set_capture_owner(int32_t wid, void *top_level_hwnd) {
+  if (!embed_mode || wid <= 0 || wid >= MB_WINS) return 0;
+  if (g_embed_ui_tid != 0 && GetCurrentThreadId() != g_embed_ui_tid) return 0;
+  WinSlot *s = &win_slots[wid];
+  if (!mb_win_capture_embed_surface_ok(win_slot_live(s), s->closing, s->is_embedded_child, s->is_embedded_texture))
+    return 0;
+  if (!top_level_hwnd) {
+    s->capture_owner = NULL;
+    s->capture_owner_tid = 0;
+    mb_capture_surface_closed(wid);
+    return 1;
+  }
+  HWND h = (HWND)top_level_hwnd;
+  DWORD tid = 0;
+  if (!mb_win_capture_owner_validate(h, &tid)) return 0;
+  if (s->capture_owner != h || s->capture_owner_tid != tid) {
+    s->capture_owner = h;
+    s->capture_owner_tid = tid;
+    mb_capture_surface_closed(wid);
+  }
+  return 1;
 }
 
 // (win.h mb_embed_clear_visual: the same surfaces mb_embed_present_now draws, at the same times; neither inside a frame
@@ -4784,7 +4812,7 @@ static void win_closed(int wid) {
     mb_win_panel_backdrop_release(closed_h);
     win_slots[wid].backdrop_host = 0;
   }
-  if (closed_h) mb_capture_window_closed(closed_h);
+  mb_capture_surface_closed(wid);
   if (win_active == wid) win_use(0);
   if (closed_h) role_keep(&win_slots[wid], 0);
   drop_stop(wid);
@@ -5887,26 +5915,49 @@ static void win_capture_init(void) {
 }
 
 int32_t mb_host_display_capture_stream_supported(void) {
-  if (embed_mode || first_refused("a display capture stream") || looked_at_run() || !mb_host_layer_supported()) return 0;
+  if (first_refused("a display capture stream") || looked_at_run() || !mb_host_layer_supported()) return 0;
   if (!win_os_supports_exclude_from_capture()) return 0;
   return mb_capture_wgc_supported() ? 1 : 0;
 }
 
-// -1 selects the pointer's monitor once. Its backdrop belongs to the active window.
+// -1 selects the pointer's monitor once (standalone only). In embedded mode, wid must be a live
+// embedded surface with a valid registered capture owner (`mb_embed_set_capture_owner`).
 int32_t mb_host_display_capture_stream_start(int32_t wid, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
+  if (!mb_host_display_capture_stream_supported()) return 0;
   if (wid < -1 || wid >= MB_WINS || layer <= 0 || fps <= 0 || dim < 0) return 0;
-  if (first_refused("a display capture stream") || looked_at_run() || !mb_host_layer_supported()) return 0;
-  int owner = wid < 0 ? win_active : wid;
-  if (owner < 0 || owner >= MB_WINS || (owner && !win_slot_open(owner))) return 0;
-  HWND h = win_slots[owner].h;
-  if (!h) return 0;
+  int surface_wid = 0;
+  HWND h = NULL;
+  DWORD owner_tid = 0;
+  HMONITOR mon = NULL;
+  if (embed_mode) {
+    if (wid <= 0) return 0;
+    WinSlot *s = &win_slots[wid];
+    if (!mb_win_capture_embed_surface_ok(win_slot_live(s), s->closing, s->is_embedded_child, s->is_embedded_texture))
+      return 0;
+    if (!mb_win_capture_owner_still_valid(s->capture_owner, s->capture_owner_tid)) {
+      s->capture_owner = NULL;
+      s->capture_owner_tid = 0;
+      return 0;
+    }
+    surface_wid = wid;
+    h = s->capture_owner;
+    owner_tid = s->capture_owner_tid;
+    mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+  } else {
+    int owner = wid < 0 ? win_active : wid;
+    if (owner < 0 || owner >= MB_WINS || (owner && !win_slot_open(owner))) return 0;
+    surface_wid = owner;
+    h = win_slots[owner].h;
+    if (!h) return 0;
+    mon = wid < 0 ? win_monitor_at_cursor() : MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+  }
+  if (!mon) return 0;
   win_capture_init();
   for (int i = 0; i < MB_CAPTURE_MAX_INFLIGHT; ++i) {
     mb_capture_slot *slot = &win_captures.slots[i];
     if (slot->active && !slot->cancelled && slot->layer_id == layer) return 0;
   }
-  HMONITOR mon = wid < 0 ? win_monitor_at_cursor() : MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
-  return mb_capture_start(h, mon, layer, fps, dim, mips);
+  return mb_capture_start_ex(surface_wid, h, owner_tid, mon, layer, fps, dim, mips);
 }
 
 static void win_display_capture_finish(void *arg) {

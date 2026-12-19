@@ -15,6 +15,7 @@
 #include <memory>
 #include <stdio.h>
 #include "win_display_capture_stream.h"
+#include "win_capture_owner.h"
 #include "win_render.h"
 #include "post_api.h"
 #include "display_capture_math.h"
@@ -98,7 +99,9 @@ struct Feed {
 
 struct Stream {
   int handle, layer, fps, dim, mips;
+  int32_t surface_wid;
   HWND owner;
+  DWORD owner_tid;
   HMONITOR monitor;
   DWORD previous_affinity;
   std::shared_ptr<Feed> feed;
@@ -122,8 +125,14 @@ static void finish(Stream &s) {
   HWND owner = s.owner;
   DWORD previous = s.previous_affinity;
   s = {};
-  for (auto &other : streams) if (other.owner == owner) return;
-  if (previous != WDA_EXCLUDEFROMCAPTURE && IsWindow(owner)) SetWindowDisplayAffinity(owner, previous);
+  for (auto &other : streams) if (other.handle && other.owner == owner) return;
+  if (IsWindow(owner)) {
+    DWORD current = WDA_NONE;
+    BOOL ok = GetWindowDisplayAffinity(owner, &current);
+    if (mb_win_capture_should_restore_affinity(ok ? 1 : 0, current, previous)) {
+      SetWindowDisplayAffinity(owner, previous);
+    }
+  }
 }
 
 static void report(Stream &s, int w, int h) {
@@ -150,6 +159,10 @@ static void deliver(void *arg) {
         fprintf(stderr, "win: display capture: deliver skipped (device gen mismatch feed=%llu cur=%llu)\n",
                 (unsigned long long)f->generation, (unsigned long long)cur_gen);
       }
+      return;
+    }
+    if (s.owner_tid && !mb_win_capture_owner_still_valid(s.owner, s.owner_tid)) {
+      report(s, 0, 0);
       return;
     }
     bool ok = false;
@@ -390,7 +403,8 @@ extern "C" int mb_capture_streaming(int32_t layer) {
   return 0;
 }
 
-extern "C" int32_t mb_capture_start(HWND owner, HMONITOR monitor, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
+extern "C" int32_t mb_capture_start_ex(int32_t surface_wid, HWND owner, DWORD owner_tid, HMONITOR monitor,
+                                       int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
   using namespace display_stream;
   if (!owner || !monitor || layer <= 0 || fps <= 0 || dim < 0 || mb_capture_streaming(layer)) return 0;
   for (auto &s : streams) {
@@ -400,8 +414,8 @@ extern "C" int32_t mb_capture_start(HWND owner, HMONITOR monitor, int32_t layer,
     // exclusion on our own top-level window must still succeed.
     GetWindowDisplayAffinity(owner, &previous);
     if (previous != WDA_EXCLUDEFROMCAPTURE && !SetWindowDisplayAffinity(owner, WDA_EXCLUDEFROMCAPTURE)) return 0;
-    for (auto &other : streams) if (other.owner == owner) previous = other.previous_affinity;
-    s = {next_id(), layer, fps, dim, mips, owner, monitor, previous, {}};
+    for (auto &other : streams) if (other.handle && other.owner == owner) previous = other.previous_affinity;
+    s = {next_id(), layer, fps, dim, mips, surface_wid, owner, owner_tid, monitor, previous, {}};
     if (!s.handle || !launch(s)) {
       finish(s);
       return 0;
@@ -410,6 +424,10 @@ extern "C" int32_t mb_capture_start(HWND owner, HMONITOR monitor, int32_t layer,
     return s.handle;
   }
   return 0;
+}
+
+extern "C" int32_t mb_capture_start(HWND owner, HMONITOR monitor, int32_t layer, int32_t fps, int32_t dim, int32_t mips) {
+  return mb_capture_start_ex(-1, owner, 0, monitor, layer, fps, dim, mips);
 }
 
 extern "C" int32_t mb_capture_wgc_supported(void) {
@@ -439,6 +457,19 @@ extern "C" void mb_host_display_capture_stream_stop(int32_t handle) {
 
 extern "C" void mb_capture_window_closed(HWND owner) {
   for (auto &s : display_stream::streams) if (s.handle && (!owner || owner == s.owner)) display_stream::report(s, 0, 0);
+}
+
+extern "C" void mb_capture_surface_closed(int32_t surface_wid) {
+  for (auto &s : display_stream::streams) {
+    if (s.handle && (surface_wid < 0 || s.surface_wid == surface_wid)) display_stream::report(s, 0, 0);
+  }
+}
+
+extern "C" void mb_capture_check_owners(void) {
+  for (auto &s : display_stream::streams) {
+    if (!s.handle || !s.owner_tid) continue;
+    if (!mb_win_capture_owner_still_valid(s.owner, s.owner_tid)) display_stream::report(s, 0, 0);
+  }
 }
 
 extern "C" void mb_capture_layer_destroyed(int32_t layer) {
