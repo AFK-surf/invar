@@ -244,6 +244,9 @@ static void input(NSView<NSTextInputClient> *v) {
   assert(!v.acceptsFirstResponder);
   iv_remote_flags(1, 0);
   assert([v becomeFirstResponder] && guest_status(6) == 3);
+  // Refresh AX activity timestamp before draw() so kAxIdleMs (10 s) cannot expire AX state
+  // when preceding multi-process render tests run slow under CI load.
+  (void)v.accessibilityChildren;
   [v mouseMoved:mouse(NSEventTypeMouseMoved)];
   draw();
   packet = nil;

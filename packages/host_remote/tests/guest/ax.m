@@ -22,6 +22,7 @@ static void expect(NSString *action) {
 __attribute__((visibility("default"))) void guest_ax(NSView *v) {
   assert(!ivr_ax_count());
   if (!v) return;
+  (void)v.accessibilityChildren;
   update(@"T|1|1\nN|0|Group||0|0|100|100|||||||||1,2\n"
          @"N|1|Combobox||0|0|20|20|||||||a|42|||2\n"
          @"N|2|Tab|s|0|0|20|20|||||||||");

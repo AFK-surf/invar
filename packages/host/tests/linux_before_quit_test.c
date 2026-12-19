@@ -7,12 +7,14 @@
 //   5. Bounded fallback timer (overridden to 60ms) fires automatically on the GLib main loop
 //      and exits 0 if the app never calls mb_host_exit(0).
 #define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <glib.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "moonbit.h"
@@ -51,9 +53,21 @@ extern void mb_linux_test_set_before_quit_timeout_ms(uint32_t ms);
 extern int32_t mb_linux_test_quit_deferred(void);
 
 static int g_calls = 0;
+static int g_mark_fd = -1;
+
+static void write_mark(char ch) {
+  if (g_mark_fd < 0) return;
+  for (;;) {
+    ssize_t n = write(g_mark_fd, &ch, 1);
+    if (n == 1) return;
+    if (n < 0 && errno == EINTR) continue;
+    _exit(97);
+  }
+}
 
 static int32_t cb_allow(void) {
   g_calls++;
+  write_mark('A');
   return 1;
 }
 
@@ -64,6 +78,7 @@ static int32_t cb_defer(void) {
 
 static int32_t cb_sync_exit(void) {
   g_calls++;
+  write_mark('S');
   mb_host_exit(0);
   return 0;
 }
@@ -71,6 +86,7 @@ static int32_t cb_sync_exit(void) {
 static gboolean finish_deferred_cb(gpointer data) {
   (void)data;
   if (g_calls != 1 || mb_linux_test_quit_deferred() != 1) _exit(91);
+  write_mark('D');
   mb_host_exit(0);
   return G_SOURCE_REMOVE;
 }
@@ -81,18 +97,69 @@ static gboolean watchdog_cb(gpointer data) {
   return G_SOURCE_REMOVE;
 }
 
-static int run_child_case(void (*fn)(void)) {
+typedef struct {
+  int exit_code;
+  char mark;
+  size_t mark_len;
+  long long elapsed_ms;
+} child_result_t;
+
+static long long monotonic_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return -1;
+  return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
+
+static child_result_t run_child_case(void (*fn)(void)) {
+  int pfd[2] = {-1, -1};
+  if (pipe(pfd) != 0) return (child_result_t){-4, 0, 0, -1};
   fflush(NULL);
+  long long t0 = monotonic_ms();
   pid_t pid = fork();
-  if (pid < 0) return -1;
+  if (pid < 0) {
+    close(pfd[0]);
+    close(pfd[1]);
+    return (child_result_t){-1, 0, 0, -1};
+  }
   if (pid == 0) {
+    close(pfd[0]);
+    g_mark_fd = pfd[1];
     fn();
     _exit(99);
   }
+  close(pfd[1]);
   int st = 0;
-  if (waitpid(pid, &st, 0) != pid) return -2;
-  if (!WIFEXITED(st)) return -3;
-  return WEXITSTATUS(st);
+  pid_t waited;
+  do {
+    waited = waitpid(pid, &st, 0);
+  } while (waited < 0 && errno == EINTR);
+  long long t1 = monotonic_ms();
+
+  char buf[8];
+  size_t total = 0;
+  for (;;) {
+    ssize_t n = read(pfd[0], buf + total, sizeof(buf) - total);
+    if (n > 0) {
+      total += (size_t)n;
+      if (total == sizeof(buf)) break;
+      continue;
+    }
+    if (n < 0 && errno == EINTR) continue;
+    break;
+  }
+  close(pfd[0]);
+
+  child_result_t res = {0, total > 0 ? buf[0] : 0, total, (t0 >= 0 && t1 >= t0) ? (t1 - t0) : -1};
+  if (waited != pid) {
+    res.exit_code = -2;
+    return res;
+  }
+  if (!WIFEXITED(st)) {
+    res.exit_code = -3;
+    return res;
+  }
+  res.exit_code = WEXITSTATUS(st);
+  return res;
 }
 
 static void case_unregistered(void) {
@@ -135,25 +202,33 @@ static void case_fallback_timeout(void) {
   mb_host_set_before_quit(cb_defer);
   mb_linux_test_trigger_quit();
   if (g_calls != 1 || mb_linux_test_quit_deferred() != 1) _exit(93);
+  write_mark('F');
   g_timeout_add(2000, watchdog_cb, NULL);
   g_main_loop_run(loop);
   g_main_loop_unref(loop);
 }
 
-static void assert_case(const char *name, void (*fn)(void), int want) {
-  int got = run_child_case(fn);
-  if (got != want) {
-    fprintf(stderr, "FAIL linux_before_quit_test %s: got exit %d, want %d\n", name, got, want);
+static void assert_case(const char *name, void (*fn)(void), int want_exit, char want_mark, long long min_ms) {
+  child_result_t got = run_child_case(fn);
+  size_t want_len = want_mark ? 1u : 0u;
+  if (got.exit_code != want_exit || got.mark_len != want_len ||
+      (want_mark && got.mark != want_mark) || (min_ms > 0 && got.elapsed_ms < min_ms)) {
+    fprintf(stderr,
+            "FAIL linux_before_quit_test %s: exit=%d (want %d), mark='%c' len=%zu (want '%c' len=%zu), elapsed=%lldms (min %lldms)\n",
+            name, got.exit_code, want_exit,
+            got.mark ? got.mark : '-', got.mark_len,
+            want_mark ? want_mark : '-', want_len,
+            got.elapsed_ms, min_ms);
     exit(1);
   }
 }
 
 int main(void) {
-  assert_case("unregistered", case_unregistered, 0);
-  assert_case("allow", case_allow, 0);
-  assert_case("defer_then_exit", case_defer_then_exit, 0);
-  assert_case("sync_exit", case_sync_exit, 0);
-  assert_case("fallback_timeout", case_fallback_timeout, 0);
+  assert_case("unregistered", case_unregistered, 0, 0, 0);
+  assert_case("allow", case_allow, 0, 'A', 0);
+  assert_case("defer_then_exit", case_defer_then_exit, 0, 'D', 0);
+  assert_case("sync_exit", case_sync_exit, 0, 'S', 0);
+  assert_case("fallback_timeout", case_fallback_timeout, 0, 'F', 40);
   printf("linux_before_quit_test: OK\n");
   return 0;
 }
