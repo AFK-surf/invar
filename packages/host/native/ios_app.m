@@ -22,6 +22,7 @@
 #import "url_parts.h"
 #import "ios_theme_pref.h"
 #include "ios_open_tab_state.h"
+#import "ios_push_hook.h"  // mb_core_pushed_info: the full remote notification to the app core
 #include <fcntl.h>
 #include <os/lock.h>
 #include <stdatomic.h>
@@ -2132,7 +2133,8 @@ static void watch_heat(void) {
     heat_timer_set();
 }
 
-// Background push prefetch hook implemented by an embedding app's core (weak no-op when absent).
+// Background push prefetch hook implemented by an embedding app's core (weak no-op when absent), reached through
+// mb_core_pushed_info's weak default (ios_push_hook.h) unless the app overrides that one.
 // `away`: ms since backgrounding or the previous push wake, -1 when never foregrounded. `finish` runs once on main.
 __attribute__((weak)) void mb_core_pushed(NSString *workspace, NSString *station, NSString *session, NSString *seq, double away,
                                           void (^finish)(BOOL brought)) {
@@ -2175,7 +2177,7 @@ static uint64_t push_woke_at;
   uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
   double away = hidden_at ? (now - MAX(hidden_at, push_woke_at)) / 1e6 : -1;
   push_woke_at = now;
-  mb_core_pushed(workspace, station, session, text(@"seq"), away, ^(BOOL brought) {
+  mb_core_pushed_info(info, away, ^(BOOL brought) {
     done(brought ? UIBackgroundFetchResultNewData : UIBackgroundFetchResultFailed);
   });
 }

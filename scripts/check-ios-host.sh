@@ -238,6 +238,7 @@ REQUIRED_SYMS=(
   _mb_host_present_sample
   _mb_host_present_stages
   _mb_core_pushed
+  _mb_core_pushed_info
   _invar_host_app_calls_utf8
   _invar_host_app_said_utf8
   _invar_host_app_tell_utf8
@@ -291,16 +292,18 @@ if [ "$MISSING" -ne 0 ]; then
 fi
 
 NM_M_OUT="$(nm -m "$LIB")"
-if ! grep -q "weak external _mb_core_pushed$" <<< "$NM_M_OUT"; then
-  echo "ERROR: _mb_core_pushed must have weak external linkage in $LIB!" >&2
-  exit 1
-fi
+for sym in _mb_core_pushed _mb_core_pushed_info; do
+  if ! grep -q "weak external ${sym}$" <<< "$NM_M_OUT"; then
+    echo "ERROR: ${sym} must have weak external linkage in $LIB!" >&2
+    exit 1
+  fi
+done
 NM_ALL_OUT="$(nm "$LIB")"
 if ! grep -q "MBAppDelegate application:didReceiveRemoteNotification:fetchCompletionHandler:" <<< "$NM_ALL_OUT"; then
   echo "ERROR: MBAppDelegate missing application:didReceiveRemoteNotification:fetchCompletionHandler: in $LIB!" >&2
   exit 1
 fi
-echo "  OK   weak external _mb_core_pushed + MBAppDelegate didReceiveRemoteNotification"
+echo "  OK   weak external _mb_core_pushed + _mb_core_pushed_info + MBAppDelegate didReceiveRemoteNotification"
 
 ls -lh "$LIB"
 echo "==> Verifying packages/film iOS bridge compile & symbol resolution against $LIB"
@@ -746,6 +749,18 @@ PY
       cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_ime_test.m \
       -framework Foundation -framework CoreGraphics -o "$OUT_DIR/ios_ime_test"
     run_t "$OUT_DIR/ios_ime_test"
+    # The weak mb_core_pushed_info default alone, then under a strong override from another translation unit.
+    build_one ios_push_hook_test "$OUT_DIR/ios_push_hook_test" \
+      cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/ios_push_hook_test.m \
+      -framework Foundation -o "$OUT_DIR/ios_push_hook_test"
+    run_t "$OUT_DIR/ios_push_hook_test"
+    build_one ios_push_hook_override "$OUT_DIR/ios_push_hook_override.o" \
+      cc -Wall -Werror -fobjc-arc -DMB_PUSH_OVERRIDE_TU -Ipackages/host/native \
+      -c packages/host/tests/ios_push_hook_test.m -o "$OUT_DIR/ios_push_hook_override.o"
+    build_one ios_push_hook_override_test "$OUT_DIR/ios_push_hook_override_test" \
+      cc -Wall -Werror -fobjc-arc -DMB_PUSH_EXPECT_OVERRIDE -Ipackages/host/native packages/host/tests/ios_push_hook_test.m \
+      "$OUT_DIR/ios_push_hook_override.o" -framework Foundation -o "$OUT_DIR/ios_push_hook_override_test"
+    run_t "$OUT_DIR/ios_push_hook_override_test"
     build_one mac_ime_test "$OUT_DIR/mac_ime_test" \
       cc -Wall -Werror -fobjc-arc -Ipackages/host/native packages/host/tests/mac_ime_test.m \
       -framework AppKit -framework Foundation -o "$OUT_DIR/mac_ime_test"
