@@ -5073,8 +5073,9 @@ int main(int argc, char **argv) {
     CHECK(opt_resolves < ref_resolves);
     CHECK(inst_uploads == 1);
     CHECK(inst_upload_bytes == (size_t)drawn_pieces * MB_INST * sizeof(float));
-    // Direct-to-slot blur: 5 target_fb->lv[0] blits + 3 ad_fb blits = 8 total blits (zero slot_fill blits).
-    CHECK(opt_blits == 8);
+    // Direct-to-slot blur: 6 capture blits (Glass 2's tightened 2x height h=79 is odd, adding +1 blit_half_of tail-row
+    // blit) + 3 ad_fb blits = 9 total blits (zero slot_fill blits).
+    CHECK(opt_blits == ref_blits && opt_blits == 9);
     printf("gles_render_test: 5-glass scene max_diff=%d resolves=%d->%d blits=%d->%d fb_binds=%d->%d inst_bytes=%zu (full=%zu)\n",
            md, ref_resolves, opt_resolves, ref_blits, opt_blits, ref_binds, opt_binds, inst_upload_bytes,
            (size_t)n * MB_INST * sizeof(float));
@@ -11099,6 +11100,8 @@ int main(int argc, char **argv) {
     cur_scale = 2.0;
     cur_w = (double)fb_w / 2.0;
     cur_h = (double)fb_h / 2.0;
+    // Drop cross-segment leftover slot textures so warm and cold passes in same_as_cold use identical slot dimensions.
+    slots_drop_textures();
     const double W = cur_w, H = cur_h;
     float a[12 * MB_INST];
     int n, blurs;

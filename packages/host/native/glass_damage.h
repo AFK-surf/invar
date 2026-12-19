@@ -19,16 +19,36 @@ static inline float mb_prog_level_px(float sp, int j, int k) {
   return powf(s, (float)j / (float)k);
 }
 
-// What a progressive blur's capture reaches past its box (points): 2 blurs past each edge it fades out at (a[53] top,
-// a[55] foot, a[57] left, a[59] right), within its clip (16..19), so what lies beyond comes through its halo as on iOS;
+// Per-edge progressive blur capture reach past the box (points): under UIScrollEdgeEffect.soft (mode 4,
+// w_halo = 0.60 * m(min(1, d / |fade|)), lv3 sigma = blur), wider fade spans damp the halo near the boundary so
+// worst-case half-plane truncation stays <= the fade=0 baseline (3.48/255 at 2*blur) across all |fade| >= 0.
+static inline double mb_prog_edge_reach(double blur, double fade_span) {
+  double pm = 2.0 * blur - 0.55 * fabs(fade_span);
+  return pm > 0.0 ? pm : 0.0;
+}
+
+// What a progressive blur's capture reaches past its box (points): up to 2 blurs past each edge it fades out at
+// (a[53] top, a[55] foot, a[57] left, a[59] right), tightened by mb_prog_edge_reach(blur, fade_span) within its clip
+// (16..19), so what lies beyond comes through its halo as on iOS without pulling in distant unrelated motion;
 // an edge it does not fade at (a drawer's top, a split pane's side) reaches nothing
 static inline void mb_prog_capture_reach(const float *a, double blur, double *x0, double *y0, double *x1, double *y1) {
-  double pm = 2.0 * blur;
-  if (pm <= 0.0) return;
-  if (a[53] != 0.0f) *y0 = fmin(*y0, fmax(*y0 - pm, (double)a[17]));
-  if (a[55] != 0.0f) *y1 = fmax(*y1, fmin(*y1 + pm, (double)a[19]));
-  if (a[57] != 0.0f) *x0 = fmin(*x0, fmax(*x0 - pm, (double)a[16]));
-  if (a[59] != 0.0f) *x1 = fmax(*x1, fmin(*x1 + pm, (double)a[18]));
+  if (blur <= 0.0) return;
+  if (a[53] != 0.0f) {
+    double pm = mb_prog_edge_reach(blur, (double)a[53]);
+    if (pm > 0.0) *y0 = fmin(*y0, fmax(*y0 - pm, (double)a[17]));
+  }
+  if (a[55] != 0.0f) {
+    double pm = mb_prog_edge_reach(blur, (double)a[55]);
+    if (pm > 0.0) *y1 = fmax(*y1, fmin(*y1 + pm, (double)a[19]));
+  }
+  if (a[57] != 0.0f) {
+    double pm = mb_prog_edge_reach(blur, (double)a[57]);
+    if (pm > 0.0) *x0 = fmin(*x0, fmax(*x0 - pm, (double)a[16]));
+  }
+  if (a[59] != 0.0f) {
+    double pm = mb_prog_edge_reach(blur, (double)a[59]);
+    if (pm > 0.0) *x1 = fmax(*x1, fmin(*x1 + pm, (double)a[18]));
+  }
 }
 
 // Dirty parts use x, y, width, height in points.

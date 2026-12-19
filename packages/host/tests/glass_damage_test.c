@@ -395,10 +395,10 @@ int main(void) {
     CHECK(mb_glass_damage_expand(f, 1, r3, &rn3, 1470.0, 866.0, 2.0, NULL));
     CHECK(rn3 == 1 && r3[0][0] == 303.0 && r3[0][2] == 719.0);
   }
-  // 7) a progressive blur's capture reaches 2 blurs past the edges it fades out at, within its clip
-  //    (mb_prog_capture_reach, as grab_of): glass 0..300 x 0..80, blur 32, fading out toward its foot, so its capture
-  //    reaches to 144; bare words below its foot (90..100) widen it, but the reach is from the glass's own box, not
-  //    past the words: a change at 150 leaves it be, at 140 takes it, and one beside an edge that does not fade too
+  // 7) a progressive blur's capture reaches max(0, 2*blur - 0.55*|fade|) past the edges it fades out at, within its
+  //    clip (mb_prog_capture_reach, as grab_of): glass 0..300 x 0..80, blur 32, fade 40 toward its foot -> reach 42
+  //    to 122; bare words below its foot (95..100) widen it, but the reach is from the glass's own box, not past the
+  //    words: a change at 126 leaves it be, at 118 takes it, and one beside an edge that does not fade too
   {
     float f[2 * MB_INST];
     inst(f, 0.0f, 0.0f, 300.0f, 80.0f, 5, -1.0f);
@@ -407,25 +407,92 @@ int main(void) {
     f[54] = 80.0f;
     f[55] = 40.0f;
     bare_words(f + MB_INST, 150.0f, 95.0f, 20.0f, 5.0f);
-    double below[4][4] = {{100.0, 150.0, 20.0, 5.0}};
+    double below[4][4] = {{100.0, 126.0, 20.0, 5.0}};
     int nb = 1;
     CHECK(mb_glass_damage_expand(f, 2, below, &nb, 400.0, 400.0, 2.0, NULL));
-    CHECK(nb == 1 && below[0][0] == 100.0 && below[0][1] == 150.0 && below[0][2] == 20.0 && below[0][3] == 5.0);
-    double in_reach[4][4] = {{100.0, 140.0, 20.0, 2.0}};
+    CHECK(nb == 1 && below[0][0] == 100.0 && below[0][1] == 126.0 && below[0][2] == 20.0 && below[0][3] == 5.0);
+    double in_reach[4][4] = {{100.0, 118.0, 20.0, 2.0}};
     int ni = 1;
     CHECK(mb_glass_damage_expand(f, 2, in_reach, &ni, 400.0, 400.0, 2.0, NULL));
     CHECK(ni == 1 && in_reach[0][0] <= 0.0 && in_reach[0][1] <= 0.0 && in_reach[0][0] + in_reach[0][2] >= 300.0 &&
-          in_reach[0][1] + in_reach[0][3] >= 144.0 && in_reach[0][1] + in_reach[0][3] <= 148.0);
+          in_reach[0][1] + in_reach[0][3] >= 122.0 && in_reach[0][1] + in_reach[0][3] <= 126.0);
     double beside[4][4] = {{310.0, 10.0, 20.0, 20.0}};
     int ns = 1;
     CHECK(mb_glass_damage_expand(f, 2, beside, &ns, 400.0, 400.0, 2.0, NULL));
     CHECK(ns == 1 && beside[0][0] == 310.0 && beside[0][2] == 20.0);
-    // (and within its clip: a clip at 120 holds the reach there)
-    f[19] = 120.0f;
-    double clipped[4][4] = {{100.0, 130.0, 20.0, 2.0}};
+    // (and within its clip: a clip at 110 holds the reach there)
+    f[19] = 110.0f;
+    double clipped[4][4] = {{100.0, 115.0, 20.0, 2.0}};
     int nc = 1;
     CHECK(mb_glass_damage_expand(f, 2, clipped, &nc, 400.0, 400.0, 2.0, NULL));
-    CHECK(nc == 1 && clipped[0][1] == 130.0 && clipped[0][3] == 2.0);
+    CHECK(nc == 1 && clipped[0][1] == 115.0 && clipped[0][3] == 2.0);
+  }
+  // 7b) wide-fade soft top bar (y=0..110, blur=32, f[55]=-74 -> reach=23.3 to 133.3):
+  //     motion +36.3pt below (y=146.3..171.7) does not recapture the top bar; motion at +20pt (y=130..132) still does
+  {
+    float f[MB_INST];
+    inst(f, 0.0f, 0.0f, 300.0f, 110.0f, 5, -1.0f);
+    f[7] = 32.0f;
+    f[22] = -1.0f;
+    f[54] = 110.0f;
+    f[55] = -74.0f;
+    CHECK(fabs(mb_prog_edge_reach(32.0, -74.0) - 23.3) < 1e-9);
+    double spinner[4][4] = {{100.0, 146.3, 16.0, 25.4}};
+    int ns = 1;
+    CHECK(mb_glass_damage_expand(f, 1, spinner, &ns, 400.0, 400.0, 2.0, NULL));
+    CHECK(ns == 1 && spinner[0][0] == 100.0 && spinner[0][1] == 146.3 && spinner[0][2] == 16.0 &&
+          fabs(spinner[0][3] - 25.4) < 1e-9);
+    double near_edge[4][4] = {{100.0, 130.0, 20.0, 2.0}};
+    int nn = 1;
+    CHECK(mb_glass_damage_expand(f, 1, near_edge, &nn, 400.0, 400.0, 2.0, NULL));
+    CHECK(nn == 1 && near_edge[0][0] <= 0.0 && near_edge[0][1] <= 0.0 &&
+          near_edge[0][0] + near_edge[0][2] >= 300.0 &&
+          near_edge[0][1] + near_edge[0][3] >= 133.3 && near_edge[0][1] + near_edge[0][3] <= 137.0);
+  }
+  // 7c) ultra-wide fade (blur=32, f[55]=-120 -> pm=0): capture stays at box y1, y1 + 1 does not recapture under
+  //     probed bounds (pad = 2/scale = 1pt), and y1 + 4 (past uncached 2 + 2/scale = 3pt pad) leaves damage untouched
+  {
+    float f[MB_INST];
+    inst(f, 0.0f, 0.0f, 300.0f, 80.0f, 5, -1.0f);
+    f[7] = 32.0f;
+    f[22] = -1.0f;
+    f[54] = 80.0f;
+    f[55] = -120.0f;
+    double cx0 = 0.0, cy0 = 0.0, cx1 = 300.0, cy1 = 80.0;
+    mb_prog_capture_reach(f, 32.0, &cx0, &cy0, &cx1, &cy1);
+    CHECK(mb_prog_edge_reach(32.0, -120.0) == 0.0 && cy1 == 80.0);
+    double probed_y1p1[4][4] = {{100.0, 81.0, 20.0, 2.0}};
+    int np1 = 1;
+    pins.mask = 0;
+    CHECK(mb_glass_damage_plan(f, 1, probed_y1p1, &np1, 400.0, 400.0, 2.0, NULL, pin_first, NULL, NULL));
+    CHECK(np1 == 1 && probed_y1p1[0][0] == 100.0 && probed_y1p1[0][1] == 81.0 &&
+          probed_y1p1[0][2] == 20.0 && probed_y1p1[0][3] == 2.0);
+    double just_below[4][4] = {{100.0, 84.0, 20.0, 2.0}};
+    int nj = 1;
+    CHECK(mb_glass_damage_expand(f, 1, just_below, &nj, 400.0, 400.0, 2.0, NULL));
+    CHECK(nj == 1 && just_below[0][0] == 100.0 && just_below[0][1] == 84.0 &&
+          just_below[0][2] == 20.0 && just_below[0][3] == 2.0);
+  }
+  // 7d) ultra-narrow fade (blur=32, f[55]=0.5 -> pm=63.725 to 143.725): keeps near-2*blur reach
+  {
+    float f[MB_INST];
+    inst(f, 0.0f, 0.0f, 300.0f, 80.0f, 5, -1.0f);
+    f[7] = 32.0f;
+    f[22] = -1.0f;
+    f[54] = 80.0f;
+    f[55] = 0.5f;
+    CHECK(fabs(mb_prog_edge_reach(32.0, 0.5) - 63.725) < 1e-9);
+    double near_2b[4][4] = {{100.0, 142.0, 20.0, 2.0}};
+    int nn = 1;
+    CHECK(mb_glass_damage_expand(f, 1, near_2b, &nn, 400.0, 400.0, 2.0, NULL));
+    CHECK(nn == 1 && near_2b[0][0] <= 0.0 && near_2b[0][1] <= 0.0 &&
+          near_2b[0][0] + near_2b[0][2] >= 300.0 &&
+          near_2b[0][1] + near_2b[0][3] >= 143.725 && near_2b[0][1] + near_2b[0][3] <= 148.0);
+    double past_2b[4][4] = {{100.0, 148.0, 20.0, 2.0}};
+    int np = 1;
+    CHECK(mb_glass_damage_expand(f, 1, past_2b, &np, 400.0, 400.0, 2.0, NULL));
+    CHECK(np == 1 && past_2b[0][0] == 100.0 && past_2b[0][1] == 148.0 &&
+          past_2b[0][2] == 20.0 && past_2b[0][3] == 2.0);
   }
   // An upper miss grows over a lower hit and into a third miss. The lower
   // slot stays reserved through every iteration and cannot be reassigned.
