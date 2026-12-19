@@ -86,3 +86,42 @@ test "popover_arrow_bottom_solid_fallback_preserves_arrow_code" {
   debug_assert(saw_solid_arrow, "solid fallback popover must preserve arrow code in slot 23")
   t.dispose()
 }
+
+test "popover_arrow_shadow_survives_cycle_looks_and_drop_shadows" {
+  ui::set_glass_solid(None)
+  let t = lg_case(
+    fn(root : view::View) {
+      // A sibling cycling node (like a focused text caret or spinner) triggers cycle_looks_apply.
+      root.box(fn(pulse : view::View) {
+        pulse.width(12.0).height(12.0).ground(0xFFFFFFFFL).alpha(view::Live::By(fn() { 0.5 + 0.5 * pulse.cycle(1000.0) })) |> ignore
+      })
+      root.box(fn(card : view::View) {
+        card
+        .over_at((Some(40.0), Some(40.0), None, None))
+        .width(200.0)
+        .height(120.0)
+        let _ = liquid_popover_surface_decorate(
+          card,
+          radius=12.0,
+          arrow=fn() { Some((view::Side::Top, 42.0)) },
+        )
+      })
+    },
+    w=320.0,
+    h=240.0,
+  )
+  t.run_for(100.0)
+  let sc = t.scene()
+  let expected_code = -(3.0 + (0 * 4096 + 84).to_double())
+  let mut saw_shadow_arrow = false
+  let mut i = 0
+  while i < sc.ninst {
+    let b = i * 64
+    if sc.inst[b + 5].to_double() == 2.0 && (sc.inst[b + 20].to_double() - expected_code).abs() < 0.01 {
+      saw_shadow_arrow = true
+    }
+    i += 1
+  }
+  debug_assert(saw_shadow_arrow, "popover arrow outer shadow slot 20 must survive cycle_looks_apply")
+  t.dispose()
+}

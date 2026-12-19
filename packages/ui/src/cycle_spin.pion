@@ -217,7 +217,7 @@ fn inst_inked_by_under(a : FixedArray[Float], b : Int) -> Bool {
     return ink < 0.0f
   }
   if kind == 0.0f && ink < 0.0f {
-    let tail = ink < -0.5f && ink > -2.5f && a[b + 21] == 0.0f && a[b + 22] == 0.0f
+    let tail = ink < -0.5f && a[b + 21] == 0.0f && a[b + 22] == 0.0f
     return !tail
   }
   kind == 7.0f
@@ -528,7 +528,7 @@ fn backdrop_read_reaches(a : FixedArray[Float], b : Int, x0 : Double, y0 : Doubl
     let (ox, oy) = if kind == 10.0f { (0.0, 0.0) } else { (a[b + 6].to_double(), a[b + 7].to_double()) }
     return meets(x + w / 2.0 + ox, y + h / 2.0 + oy, r, r)
   }
-  if kind == 0.0f && ink < 0.0 && !(ink < -0.5 && ink > -2.5 && a[b + 21] == 0.0f && a[b + 22] == 0.0f) {
+  if kind == 0.0f && ink < 0.0 && !(ink < -0.5 && a[b + 21] == 0.0f && a[b + 22] == 0.0f) {
     let r = dmax(-ink * 0.5, 1.0)
     return meets(a[b + 21].to_double(), a[b + 22].to_double(), r, r) || meets(x + w / 2.0, y + h / 2.0, r, r)
   }

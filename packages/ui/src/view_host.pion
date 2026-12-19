@@ -8324,7 +8324,7 @@ fn drop_corner(r : Double, spread : Double, half : Double) -> Double {
 /// `spread = 0`: the renderers' cutout is the outline moved by 13's offset alone); a sharp one (no blur, some spread or
 /// offset) a plain fill where `sharp` says (never on glass drawn as glass, whose fill would show through it). None of
 /// no opacity, nor one whose spread leaves no box.
-fn Ctx::emit_drop_shadows(self : Ctx, tree : view::Tree, cid : view::NodeId, cw : Double, ch : Double, radius : Double, corners : Option[(Double, Double, Double, Double)], cut~ : Bool, sharp~ : Bool) -> Unit {
+fn Ctx::emit_drop_shadows(self : Ctx, tree : view::Tree, cid : view::NodeId, cw : Double, ch : Double, radius : Double, corners : Option[(Double, Double, Double, Double)], cut~ : Bool, sharp~ : Bool, arrow_gl~ : Option[paint::Glass] = Option::None) -> Unit {
   let shadows = tree.shadows_of(cid)
   if shadows.is_empty() {
     return
@@ -8345,13 +8345,30 @@ fn Ctx::emit_drop_shadows(self : Ctx, tree : view::Tree, cid : view::NodeId, cw 
       Some((tl, tr, br, bl)) => Some((drop_corner(tl, sh.spread, half), drop_corner(tr, sh.spread, half), drop_corner(br, sh.spread, half), drop_corner(bl, sh.spread, half)))
       Option::None => Option::None
     }
+    let acode = match arrow_gl {
+      Some(gl) if gl.arrow_side >= 1 && gl.arrow_side <= 4 => {
+        let shifted = if gl.arrow_offset >= 0.0 && sh.spread != 0.0 {
+          paint::Glass::{ ..gl, arrow_offset: gl.arrow_offset + sh.spread }
+        } else {
+          gl
+        }
+        glass_shape_pad_w(shifted, sw, sh_h)
+      }
+      _ => 0.0
+    }
     if sh.blur > 0.0 {
       let out = (cut || outside) && sh.dx == 0.0 && sh.spread == 0.0
       self.push_inst(sh.dx - sh.spread, sh.dy - sh.spread, sw, sh_h, sr, 2.0, 0.0, sh.blur / 2.0, sh.color, 1.0, if out { 1.0 } else { 0.0 }, if out { sh.dy } else { 0.0 }, 0.0, 0.0)
       self.apply_corners_last(scorners)
+      if acode <= -3.0 {
+        self.inst[(self.ninst - 1) * inst_size + 20] = acode.to_float()
+      }
     } else if sharp && (sh.spread > 0.0 || sh.dx != 0.0 || sh.dy != 0.0) {
       self.emit_rect(sh.dx - sh.spread, sh.dy - sh.spread, sw, sh_h, sr, sh.color, 0.0, 0L, 1.0)
       self.apply_corners_last(scorners)
+      if acode <= -3.0 {
+        self.inst[(self.ninst - 1) * inst_size + 23] = acode.to_float()
+      }
     }
   }
 }
@@ -8524,7 +8541,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         }
       }
       if drops {
-        self.emit_drop_shadows(tree, cid, cw, ch, radius, corners, cut=false, sharp=true)
+        self.emit_drop_shadows(tree, cid, cw, ch, radius, corners, cut=false, sharp=true, arrow_gl=Some(gl))
       }
       self.emit_rect(0.0, 0.0, cw, ch, radius, gl.solid, 0.0, 0L, gl.strength)
       if nr > 0.0 { self.notch_last_at(ny, nr, nf) }
@@ -8572,7 +8589,7 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
         }
       }
       if drops {
-        self.emit_drop_shadows(tree, cid, cw, ch, radius, corners, cut=true, sharp=false)
+        self.emit_drop_shadows(tree, cid, cw, ch, radius, corners, cut=true, sharp=false, arrow_gl=Some(gl))
       }
     }
     Option::None => {
