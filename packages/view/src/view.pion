@@ -9568,10 +9568,11 @@ pub fn View::presses(self : View, into on : Live[Bool]) -> View {
   n.prop_stop(self.tree, Prop::Presses.ord())
   let set = fn(on : Bool) {
     guard self.live() is Some(n) else { return }
+    if n.inert() == !on {
+      return
+    }
     // counted (zz_invar_hit_hot.pion)
     self.tree.inert_set(n, !on)
-    self.tree.soft_min_applied(self.at)
-    self.tree.soft_min_applied_kids(self.at)
     self.tree.said_marked(self.at, words=false, state=true)
     self.tree.hits_bump()
     if !on {
@@ -20206,12 +20207,12 @@ fn Tree::soft_min_applied(self : Tree, at : Int) -> Unit {
   let ineligible = (df & node_slot) != 0L ||
   st.absolute_dropping_or_clipped() ||
   n.interact.motion.min_w_within() ||
-  (n.interact.input.has_on_press() && (df & node_inert) == 0L) ||
+  n.interact.input.has_on_press() ||
   n.interact.input.bit(input_focusable) ||
   (df & node_hosted) != 0L ||
   (p >= 0 && {
     let pn = self.nodes[p]
-    (pn.interact.input.has_on_press() && (pn.draw_flags & node_inert) == 0L) || pn.interact.input.bit(input_focusable)
+    pn.interact.input.has_on_press() || pn.interact.input.bit(input_focusable)
   }) ||
   n.interact.motion.clips_said ||
   n.scroll_held() >= 0 ||

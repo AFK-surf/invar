@@ -1,0 +1,67 @@
+// End-to-end Tester regression: toggling disabled on a multi-child on_press + presses + focusable
+// control in a tight row must keep laid == 0 and preserve layout while gating taps and focus.
+
+test "tester: toggling presses/focusable disabled on multi-child button keeps laid == 0" {
+  let disabled = signals::signal(false)
+  let clicks = signals::ref_new(0)
+  let btn_ref : signals::Ref[Option[view::View]] = signals::ref_new(None)
+  let t = Tester::tree(fn(root : view::View) {
+    root.as_row().width(Some(240.0)).pad(12.0).gap(12.0).bg(0xFFFFFFFFL)
+    root.box(fn(sib : view::View) {
+      sib.words("Long sibling caption that shrinks in tight width", ink=0x111111FFL, look=view::WordsLook::of(14.0)) |> ignore
+    }) |> ignore
+    root.box(fn(btn : view::View) {
+      btn_ref.v = Some(btn)
+      let able = fn() { !disabled.get() }
+      btn
+      .as_row()
+      .gap(6.0)
+      .pad(10.0)
+      .bg(0x1D4ED8FFL)
+      .on_press(fn() {
+        if !disabled.get() {
+          clicks.v = clicks.v + 1
+        }
+      })
+      .presses(view::Live::By(able))
+      .focusable(view::Live::By(able))
+      .says(Some(view::said(view::Role::Button, label="Confirm")))
+      btn.box(fn(icon : view::View) {
+        icon.size(14.0, 14.0).bg(0xFFFFFFFFL) |> ignore
+      }) |> ignore
+      btn.box(fn(lbl : view::View) {
+        lbl.words("Confirm", ink=0xFFFFFFFFL, look=view::WordsLook::of(14.0)) |> ignore
+      }) |> ignore
+    }) |> ignore
+  }, w=240.0, h=80.0)
+  t.frame()
+  let tr = collections::opt_unwrap(view_tree())
+  let btn = collections::opt_unwrap(btn_ref.v)
+  let rect0 = collections::opt_unwrap(tr.drawn_of(btn.id()))
+  let cx = rect0.x + rect0.w * 0.5
+  let cy = rect0.y + rect0.h * 0.5
+
+  t.tap(cx, cy)
+  debug_assert(clicks.v == 1, "enabled tap fires")
+
+  let laid0 = tr.work.laid
+  disabled.set(true)
+  t.frame()
+  debug_assert(tr.work.laid == laid0, "disabling button must not relayout: delta=\{tr.work.laid - laid0}")
+  debug_assert(t.frame_perf().tree_laid == 0, "disabling button frame_perf().tree_laid == 0")
+  let rect_dis = collections::opt_unwrap(tr.drawn_of(btn.id()))
+  debug_assert(rect_dis.x == rect0.x && rect_dis.w == rect0.w, "disabled button geometry unchanged")
+  t.tap(cx, cy)
+  debug_assert(clicks.v == 1, "disabled tap ignored")
+
+  let laid1 = tr.work.laid
+  disabled.set(false)
+  t.frame()
+  debug_assert(tr.work.laid == laid1, "re-enabling button must not relayout: delta=\{tr.work.laid - laid1}")
+  debug_assert(t.frame_perf().tree_laid == 0, "re-enabling button frame_perf().tree_laid == 0")
+  let rect_en = collections::opt_unwrap(tr.drawn_of(btn.id()))
+  debug_assert(rect_en.x == rect0.x && rect_en.w == rect0.w, "re-enabled button geometry unchanged")
+  t.tap(cx, cy)
+  debug_assert(clicks.v == 2, "re-enabled tap fires")
+  t.dispose()
+}

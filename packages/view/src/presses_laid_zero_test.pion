@@ -1,0 +1,222 @@
+// Toggling `View::presses` (inertness) on an `on_press` control must not flip `soft_min`
+// eligibility, must keep `Tree::work.laid` unchanged (`laid == 0`), and must preserve
+// tight-width (`last_resort`) geometry while still updating hit-testing, focus, and a11y.
+
+fn plz_box(t : Tree, v : View) -> (Double, Double, Double, Double) {
+  match t.drawn_of(v.id()) {
+    Some(d) => (d.x, d.y, d.w, d.h)
+    None => (-1.0, -1.0, -1.0, -1.0)
+  }
+}
+
+fn plz_disabled(t : Tree, id : NodeId) -> Option[Bool] {
+  let nodes = t.said_order()
+  for i in 0..<nodes.length() {
+    if nodes[i].id == id {
+      return Some(nodes[i].disabled)
+    }
+  }
+  None
+}
+
+test "presses: toggling presses on multi-child on_press control with slot keeps laid == 0 and updates hit/a11y" {
+  let able = signals::signal(true)
+  let clicks = signals::ref_new(0)
+  let btn_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sib_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.as_row().gap(8.0)
+      r.box(fn(btn : View) {
+        btn_ref.v = Some(btn)
+        btn
+        .as_row()
+        .gap(6.0)
+        .pad(8.0)
+        .ground(0x224466FFL)
+        .on_press(fn() { clicks.v = clicks.v + 1 })
+        .presses(Live::By(fn() { able.get() }))
+        .says(Some(said(Role::Button, label="Save")))
+        btn.box(fn(icon : View) {
+          icon.width(Some(16.0)).height(Some(16.0)).ground(0xFFFFFFFFL) |> ignore
+        }) |> ignore
+        btn.box(fn(lbl : View) {
+          lbl.words("Save changes") |> ignore
+        }) |> ignore
+        let slot = btn.slot("")
+        slot.box(fn(meta : View) {
+          meta.box(fn(inner : View) {
+            inner.words("Ctrl+S") |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+      r.box(fn(sib : View) {
+        sib_ref.v = Some(sib)
+        sib.height(Some(24.0)).words("Sibling") |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let _ = t.frame(320.0, 120.0, now=0.0)
+  let btn = collections::opt_unwrap(btn_ref.v)
+  let sib = collections::opt_unwrap(sib_ref.v)
+  let btn0 = plz_box(t, btn)
+  let sib0 = plz_box(t, sib)
+  let cx = btn0.0 + btn0.2 * 0.5
+  let cy = btn0.1 + btn0.3 * 0.5
+  debug_assert(btn0.2 > 0.0 && btn0.3 > 0.0, "button laid out")
+  debug_assert(t.takes_presses(btn.id()), "initially takes presses")
+  debug_assert(plz_disabled(t, btn.id()) == Some(false), "initially a11y enabled")
+  debug_assert(t.press(cx, cy) && clicks.v == 1, "initial press fires")
+
+  let mut now = 16.0
+  for round in 0..<3 {
+    let laid_dis = t.work.laid
+    able.set(false)
+    let _ = t.frame(320.0, 120.0, now=now)
+    now = now + 16.0
+    let delta_dis = t.work.laid - laid_dis
+    debug_assert(delta_dis == 0, "round \{round} disable laid=\{delta_dis} (expected 0)")
+    debug_assert(plz_box(t, btn) == btn0 && plz_box(t, sib) == sib0, "round \{round} disable geometry stable")
+    debug_assert(!t.takes_presses(btn.id()), "round \{round} disabled rejects presses")
+    debug_assert(plz_disabled(t, btn.id()) == Some(true), "round \{round} disabled a11y state")
+    let before_clicks = clicks.v
+    let _ = t.press(cx, cy)
+    debug_assert(clicks.v == before_clicks, "round \{round} disabled press ignored")
+
+    let laid_en = t.work.laid
+    able.set(true)
+    let _ = t.frame(320.0, 120.0, now=now)
+    now = now + 16.0
+    let delta_en = t.work.laid - laid_en
+    debug_assert(delta_en == 0, "round \{round} enable laid=\{delta_en} (expected 0)")
+    debug_assert(plz_box(t, btn) == btn0 && plz_box(t, sib) == sib0, "round \{round} enable geometry stable")
+    debug_assert(t.takes_presses(btn.id()), "round \{round} enabled takes presses")
+    debug_assert(plz_disabled(t, btn.id()) == Some(false), "round \{round} enabled a11y state")
+    debug_assert(t.press(cx, cy) && clicks.v == before_clicks + 1, "round \{round} enabled press fires")
+  }
+  t.dispose()
+}
+
+test "presses: button-style on_press + presses(.By) + focusable(.By) toggle keeps laid == 0" {
+  let disabled = signals::signal(false)
+  let clicks = signals::ref_new(0)
+  let btn_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(btn : View) {
+      btn_ref.v = Some(btn)
+      let able = fn() { !disabled.get() }
+      btn
+      .as_row()
+      .gap(6.0)
+      .pad(10.0)
+      .ground(0x335577FFL)
+      .on_press(fn() {
+        if !disabled.get() {
+          clicks.v = clicks.v + 1
+        }
+      })
+      .presses(Live::By(able))
+      .focusable(Live::By(able))
+      .says(Some(said(Role::Button, label="Submit")))
+      btn.box(fn(icon : View) {
+        icon.width(Some(14.0)).height(Some(14.0)).ground(0xFFFFFFFFL) |> ignore
+      }) |> ignore
+      btn.box(fn(lbl : View) {
+        lbl.words("Submit") |> ignore
+      }) |> ignore
+      let slot = btn.slot("")
+      slot.box(fn(badge : View) {
+        badge.words("1") |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let _ = t.frame(240.0, 80.0, now=0.0)
+  let btn = collections::opt_unwrap(btn_ref.v)
+  let rect0 = plz_box(t, btn)
+  let cx = rect0.0 + rect0.2 * 0.5
+  let cy = rect0.1 + rect0.3 * 0.5
+  debug_assert(t.focus_to(Some(btn.id())), "initially focusable")
+  debug_assert(t.focused_now().0 == Some(btn.id()), "initially focused")
+  debug_assert(t.press(cx, cy) && clicks.v == 1, "initially clickable")
+
+  let mut now = 16.0
+  for round in 0..<2 {
+    let laid_off = t.work.laid
+    disabled.set(true)
+    let _ = t.frame(240.0, 80.0, now=now)
+    now = now + 16.0
+    debug_assert(t.work.laid - laid_off == 0, "round \{round} disabled laid=\{t.work.laid - laid_off}")
+    debug_assert(plz_box(t, btn) == rect0, "round \{round} disabled rect stable")
+    debug_assert(t.focused_now().0 is None, "round \{round} disabled lost focus")
+    debug_assert(!t.focus_to(Some(btn.id())), "round \{round} disabled cannot focus")
+    let c0 = clicks.v
+    let _ = t.press(cx, cy)
+    debug_assert(clicks.v == c0, "round \{round} disabled click ignored")
+
+    let laid_on = t.work.laid
+    disabled.set(false)
+    let _ = t.frame(240.0, 80.0, now=now)
+    now = now + 16.0
+    debug_assert(t.work.laid - laid_on == 0, "round \{round} re-enabled laid=\{t.work.laid - laid_on}")
+    debug_assert(plz_box(t, btn) == rect0, "round \{round} re-enabled rect stable")
+    debug_assert(t.focus_to(Some(btn.id())) && t.focused_now().0 == Some(btn.id()), "round \{round} re-enabled focusable")
+    debug_assert(t.press(cx, cy) && clicks.v == c0 + 1, "round \{round} re-enabled click fires")
+  }
+  t.dispose()
+}
+
+test "presses: tight-width row with last_resort keeps disabled button width and sibling layout unchanged" {
+  let able = signals::signal(true)
+  let btn_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let label_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let sib_ref : signals::Ref[Option[View]] = signals::ref_new(None)
+  let t = Tree::new(fn(root : View) {
+    root.box(fn(r : View) {
+      r.as_row().width(Some(140.0)).gap(8.0)
+      r.box(fn(sib : View) {
+        sib_ref.v = Some(sib)
+        sib.words("Very long sibling description text that shrinks in tight row") |> ignore
+      }) |> ignore
+      r.box(fn(btn : View) {
+        btn_ref.v = Some(btn)
+        btn
+        .as_row()
+        .pad(8.0)
+        .ground(0x224466FFL)
+        .on_press(fn() { () })
+        .presses(Live::By(fn() { able.get() }))
+        btn.box(fn(lbl : View) {
+          label_ref.v = Some(lbl)
+          lbl.words("Submit Action") |> ignore
+        }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+  let _ = t.frame(140.0, 80.0, now=0.0)
+  let btn = collections::opt_unwrap(btn_ref.v)
+  let lbl = collections::opt_unwrap(label_ref.v)
+  let sib = collections::opt_unwrap(sib_ref.v)
+  let nan = Double::from_bits(0x7ff8000000000000L)
+  let btn0 = plz_box(t, btn)
+  let lbl0 = plz_box(t, lbl)
+  let sib0 = plz_box(t, sib)
+  debug_assert(t.nodes[btn.at].flex.style.soft_min_is(nan), "enabled button soft_min is NaN")
+  debug_assert(t.nodes[lbl.at].flex.style.soft_min_is(nan), "enabled button child soft_min is NaN")
+
+  let laid0 = t.work.laid
+  able.set(false)
+  let _ = t.frame(140.0, 80.0, now=16.0)
+  debug_assert(t.work.laid - laid0 == 0, "tight row disable laid=\{t.work.laid - laid0}")
+  debug_assert(t.nodes[btn.at].flex.style.soft_min_is(nan), "disabled button soft_min stays NaN")
+  debug_assert(t.nodes[lbl.at].flex.style.soft_min_is(nan), "disabled button child soft_min stays NaN")
+  debug_assert(plz_box(t, btn) == btn0, "disabled button width/pos unchanged in tight row")
+  debug_assert(plz_box(t, lbl) == lbl0, "disabled button label width/pos unchanged in tight row")
+  debug_assert(plz_box(t, sib) == sib0, "sibling width/pos unchanged in tight row")
+
+  let laid1 = t.work.laid
+  able.set(true)
+  let _ = t.frame(140.0, 80.0, now=32.0)
+  debug_assert(t.work.laid - laid1 == 0, "tight row re-enable laid=\{t.work.laid - laid1}")
+  debug_assert(plz_box(t, btn) == btn0 && plz_box(t, lbl) == lbl0 && plz_box(t, sib) == sib0, "re-enabled tight row unchanged")
+  t.dispose()
+}
