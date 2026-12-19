@@ -104,9 +104,10 @@ test "span shift cards: a clip cut at the viewport's edge moves where its one ed
   debug_assert(span_cut_moves(a, top_a, b, top_b, ub, 0.0, -46.0, 0.0, -46.0, 1.0, true), "an edge left, the other moved")
   debug_assert(span_cut_moves(a, 8, b, 8, ub, 0.0, -46.0, 0.0, -46.0, 1.0, true), "all moved")
   debug_assert(ub.y0 == cd_view_y0 && ub.y1 == 220.0, "both places of each: \{ub.y0} to \{ub.y1}")
-  // (one moved by other than the column's move, and one left where it is: neither widens the bounds)
+  // (one moved by other than the column's move, further than it (as no still edge cuts it), and one left where it is:
+  // neither widens the bounds)
   let c = cd_frame(-32.0)
-  c[8 * 64 + 17] = c[8 * 64 + 17] - 3.0
+  c[8 * 64 + 17] = c[8 * 64 + 17] + 3.0
   let none = Rect::none()
   debug_assert(!span_cut_moves(c, 8, b, 8, none, 0.0, -46.0, 0.0, -46.0, 1.0, true), "an edge moved otherwise")
   debug_assert(!span_cut_moves(a, 0, b, 0, none, 0.0, -46.0, 0.0, -46.0, 1.0, true), "a cut left where it is")
@@ -119,14 +120,15 @@ test "span shift cards: what is left where it is between the cards, under, among
       [cd_frame(-32.0, pre~, mid~, more~), cd_frame(-78.0, pre~, mid~, more~), cd_frame(-124.0, pre~, mid~, more~)]
     }
     let none = fn(_ : SpFrame) { () }
-    // (a rule and a picture in the gaps between cards, under them: trimmed clear of, one step of the two still a shift)
+    // (a rule and a picture in the gaps between cards, under them: trimmed clear of, each step still a shift, the card
+    // crossing the viewport's top carried with the rest)
     let under = fn(f : SpFrame) {
       let _ = f.put(0, 0.0, 324.0, sp_w, 4.0, 0.3, (0.0, cd_view_y0, sp_w, cd_view_y1))
       let p = f.put(4, 340.0, 200.0, 12.0, 300.0, 0.6, (0.0, cd_view_y0, sp_w, cd_view_y1))
       f.set(p, 20, 7.0)
     }
     let n_under = cd_run(fs(under, none, none), scale, -46.0, "under")
-    debug_assert(n_under == 1, "under: shifts at \{scale}x: \{n_under}")
+    debug_assert(n_under == 2, "under: shifts at \{scale}x: \{n_under}")
     // (a rule left where it is among the cards)
     let among = fn(f : SpFrame) { let _ = f.put(0, 8.0, 330.0, 344.0, 6.0, 0.25, (0.0, cd_view_y0, sp_w, cd_view_y1)) }
     debug_assert(cd_run(fs(none, among, none), scale, -46.0, "among") == 2, "among: shifts at \{scale}x")
