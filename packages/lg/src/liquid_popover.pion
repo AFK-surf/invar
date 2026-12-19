@@ -270,6 +270,15 @@ fn lm_menu_content_lens(w : Double, h : Double, target_r : Double, f : LiquidMor
 ///    encapsulates three-anchor `liquid_popover_droplet_glass` optical interpolation, capillary `merge`/`layer`/`break_gap`,
 ///    `content_lens` blur/refraction (`kind == 8`, zero at rest), `ground_drawn` animated silhouette, `alpha` gating,
 ///    and smooth shadow ramp. Returns `p` for chaining.
+fn popover_arrow_side_code(side : view::Side) -> Int {
+  match side {
+    view::Side::Top => 1
+    view::Side::Bottom => 2
+    view::Side::Left => 3
+    view::Side::Right => 4
+  }
+}
+
 pub fn liquid_popover_surface_decorate(
   p : view::View,
   radius? : Double,
@@ -284,6 +293,7 @@ pub fn liquid_popover_surface_decorate(
   layer~ : Int = 0,
   break_gap~ : Double = 32.0,
   close_break_gap~ : Double = 24.0,
+  arrow? : () -> Option[(view::Side, Double)],
 ) -> view::View {
   let resolve_solid = fn() -> Int64 {
     match solid {
@@ -468,7 +478,18 @@ pub fn liquid_popover_surface_decorate(
       p
     }
     None => {
-      p.glass(view::Live::By(fn() { Some(liquid_panel_glass(solid=resolve_solid(), dark=is_dark_in(p))) })).shadow(view::Live::By(resolve_shadow))
+      p.glass(view::Live::By(fn() {
+        let g = liquid_panel_glass(solid=resolve_solid(), dark=is_dark_in(p))
+        let g = match arrow {
+          Some(af) =>
+          match af() {
+            Some((side, off)) => g.with_arrow(popover_arrow_side_code(side), offset=off)
+            None => g
+          }
+          None => g
+        }
+        Some(g)
+      })).shadow(view::Live::By(resolve_shadow))
       match alpha {
         Some(af) => {
           let _ = p.alpha(view::Live::By(af))

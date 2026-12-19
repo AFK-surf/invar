@@ -974,8 +974,8 @@ ${makeVSBody('', '')}`;
     ${dynamicKind}
     #endif` : dynamicKind}
     bool merged_liquid = kind == 6 && a_pad.w > 0.0;
-    bool tail_05 = (kind == 0 || kind == 5) && a_pad.w < -0.5 && a_pad.w > -2.5 && a_pad.y == 0.0 && a_pad.z == 0.0;
-    float grow = kind == 2 ? a_p.w * 3.0 + 2.0 : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w < -0.5) ? 9.0 : 2.0) : (tail_05 ? 9.0 : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0 : 0.0));
+    bool tail_05 = (kind == 0 || kind == 5) && a_pad.w < -0.5 && a_pad.y == 0.0 && a_pad.z == 0.0;
+    float grow = kind == 2 ? (a_p.w * 3.0 + (a_pad.x <= -2.5 ? 14.0 : 2.0)) : (kind == 6 && a_pad.w <= 0.0) ? ((a_pad.w <= -2.5) ? 14.0 : ((a_pad.w < -0.5) ? 9.0 : 2.0)) : (tail_05 ? ((a_pad.w <= -2.5) ? 14.0 : 9.0) : ((kind == 0 || kind == 4 || kind == 5 || kind == 8 || kind == 9 || kind == 16) ? 1.0 : 0.0));
     vec2 pos = a_rect.xy - grow + corner * (a_rect.zw + 2.0 * grow);
     if (merged_liquid) pos = mix(u_gb.xy, u_gb.zw, corner);
     // turned (scene.pion 32-35): drawn turned about its point; fragment recovers exact p/cp from gl_FragCoord
@@ -1863,6 +1863,42 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     return min(-f, max(d, b)) + length(u);
   }
   #endif
+  #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 2 || ONE_KIND == 5 || ONE_KIND == 13
+  float sd_popover_arrow(vec2 p, vec4 r, vec4 rad, float pad_w) {
+    vec2 hs0 = r.zw * 0.5;
+    float d_box = mb_sd_box(p - r.xy - hs0, hs0, mb_corner_of(p - r.xy - hs0, rad), 1e9);
+    float code = -pad_w - 3.0;
+    int side = int(floor(code / 4096.0));
+    float off = (code - float(side) * 4096.0) * 0.5;
+    float edge_len = (side < 2) ? r.z : r.w;
+    float cross_len = (side < 2) ? r.w : r.z;
+    float r_a = (side == 0) ? rad.x : ((side == 1) ? rad.w : ((side == 2) ? rad.x : rad.y));
+    float r_b = (side == 0) ? rad.y : ((side == 1) ? rad.z : ((side == 2) ? rad.w : rad.z));
+    float min_off = min(edge_len * 0.5, max(abs(r_a), 4.0) + 12.0);
+    float max_off = max(edge_len * 0.5, edge_len - max(abs(r_b), 4.0) - 12.0);
+    off = clamp(off, min_off, max_off);
+    vec2 q;
+    if (side == 0) q = vec2(p.x - (r.x + off), p.y - r.y);
+    else if (side == 1) q = vec2(p.x - (r.x + off), (r.y + r.w) - p.y);
+    else if (side == 2) q = vec2(p.y - (r.y + off), p.x - r.x);
+    else q = vec2(p.y - (r.y + off), (r.x + r.z) - p.x);
+    float base_y = min(22.0, cross_len * 0.5);
+    float apex_y = -7.5;
+    float tip_r = 2.5;
+    float half_b = base_y - apex_y;
+    vec2 u = vec2(abs(q.x), q.y);
+    vec2 v = u - vec2(0.0, apex_y);
+    vec2 e = vec2(half_b, half_b);
+    float t = clamp(dot(v, e) / max(dot(e, e), 1e-6), 0.0, 1.0);
+    vec2 w1 = v - e * t;
+    vec2 w2 = vec2(max(u.x - half_b, 0.0), u.y - base_y);
+    float d2 = min(dot(w1, w1), dot(w2, w2));
+    float s_in = max((v.x - v.y) * 0.70710678, u.y - base_y);
+    float d_tri = (s_in < 0.0 ? -sqrt(d2) : sqrt(d2)) - tip_r;
+    float h_sm = max(4.0 - abs(d_box - d_tri), 0.0) * 0.25;
+    return min(d_box, d_tri) - h_sm * h_sm;
+  }
+  #endif
   #if MB_HAS_BUBBLE
   vec2 mb_cbez_dw(vec2 q, vec2 p0, vec2 p1, vec2 p2, vec2 p3, int n) {
     vec2 a = p0;
@@ -1891,6 +1927,9 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     if (pad_w > -0.5) {
       vec2 hs0 = r.zw * 0.5;
       return mb_sd_box(p - r.xy - hs0, hs0, mb_corner_of(p - r.xy - hs0, rad), 1e9);
+    }
+    if (pad_w <= -2.5) {
+      return sd_popover_arrow(p, r, rad, pad_w);
     }
     float tail_side = (pad_w > -1.5) ? 1.0 : -1.0;
     float w = r.z, h = r.w;
@@ -3364,7 +3403,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
     float rad = mb_corner_of(local_q, v_rr);
     float d = mb_sd_box(local_q, hs, rad, band);
     #if ONE_KIND < 0 || ONE_KIND == 0 || ONE_KIND == 5
-    bool tail_05 = (kind == 0 || kind == 5) && v_pad.w < -0.5 && v_pad.w > -2.5 && v_pad.y == 0.0 && v_pad.z == 0.0;
+    bool tail_05 = (kind == 0 || kind == 5) && v_pad.w < -0.5 && v_pad.y == 0.0 && v_pad.z == 0.0;
     vec4 s_rr0 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);
     if (tail_05) {
       d = sd_bubble_shape(p, v_rect, s_rr0, v_pad.w);
@@ -3447,6 +3486,18 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         float sa = v_p.w > 0.0 ? inb * (1.0 - mb_shadow(q, hh, hr, v_p.w))
                                : max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u_scale, 0.0, 1.0), 0.0);
         o = vec4(col.rgb, 1.0) * col.a * sa;
+        return;
+      }
+      if (v_pad.x <= -2.5) {
+        vec4 s_rr2 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);
+        float d_sh = sd_popover_arrow(p, v_rect, s_rr2, v_pad.x);
+        float sig = max(v_p.w, 0.25);
+        float a = 0.5 * (1.0 - mb_erf(d_sh / (sig * 1.41421356)));
+        if (v_c2.x > 0.5) {
+          float db = sd_popover_arrow(p + vec2(0.0, v_c2.y), v_rect, s_rr2, v_pad.x);
+          a *= clamp(0.5 + db * u_scale, 0.0, 1.0);
+        }
+        o = vec4(col.rgb, 1.0) * col.a * a;
         return;
       }
       // as Core Animation's: the shape blurred, sigma its radius (corner.sl mb_shadow)
@@ -7060,7 +7111,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       let bx0 = Math.max(f32[b], f32[b + 16]), by0 = Math.max(f32[b + 1], f32[b + 17]);
       let bx1 = Math.min(f32[b] + f32[b + 2], f32[b + 18]), by1 = Math.min(f32[b + 1] + f32[b + 3], f32[b + 19]);
       if (kind === 6) {
-        const m = Math.max(unmergedLiquid ? f32[b + 23] : f32[a + 23], 0) + ((unmergedLiquid && f32[b + 23] < -0.5) ? 8 : 0);
+        const m = Math.max(unmergedLiquid ? f32[b + 23] : f32[a + 23], 0) + ((unmergedLiquid && f32[b + 23] <= -2.5) ? 13 : ((unmergedLiquid && f32[b + 23] < -0.5) ? 8 : 0));
         bx0 = f32[b] - m; by0 = f32[b + 1] - m; bx1 = f32[b] + f32[b + 2] + m; by1 = f32[b + 1] + f32[b + 3] + m;
         if (!boundsOnly && mergedLiquid && mN < 8) {
           for (let k = 0; k < 4; k++) mShape[mN * 4 + k] = f32[b + k];
@@ -7075,9 +7126,10 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           const bm = 3 * blur + f32[b + 21] * clearRefractScale * (1 + Math.abs(f32[b + 22])) + Math.max(f32[b + 23], 0) + 2;
           if (bm > margin) margin = bm;
         }
-      } else if (kind === 5 && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] < -0.5 && f32[b + 23] > -2.5) {
-        bx0 = Math.max(f32[b] - 8, f32[b + 16]); by0 = Math.max(f32[b + 1] - 8, f32[b + 17]);
-        bx1 = Math.min(f32[b] + f32[b + 2] + 8, f32[b + 18]); by1 = Math.min(f32[b + 1] + f32[b + 3] + 8, f32[b + 19]);
+      } else if (kind === 5 && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] < -0.5) {
+        const tp = f32[b + 23] <= -2.5 ? 13 : 8;
+        bx0 = Math.max(f32[b] - tp, f32[b + 16]); by0 = Math.max(f32[b + 1] - tp, f32[b + 17]);
+        bx1 = Math.min(f32[b] + f32[b + 2] + tp, f32[b + 18]); by1 = Math.min(f32[b + 1] + f32[b + 3] + tp, f32[b + 19]);
       }
       x0 = Math.min(x0, bx0); y0 = Math.min(y0, by0); x1 = Math.max(x1, bx1); y1 = Math.max(y1, by1);
     }
@@ -7089,7 +7141,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       if (i < end) continue;
       const b = i * INST;
       if (unmergedLiquid) {
-        const m = Math.max(f32[b + 23], 0) + (f32[b + 23] < -0.5 ? 8 : 0);
+        const m = Math.max(f32[b + 23], 0) + (f32[b + 23] <= -2.5 ? 13 : (f32[b + 23] < -0.5 ? 8 : 0));
         x0 = Math.min(x0, f32[b] - m); y0 = Math.min(y0, f32[b + 1] - m);
         x1 = Math.max(x1, f32[b] + f32[b + 2] + m); y1 = Math.max(y1, f32[b + 1] + f32[b + 3] + m);
         {
@@ -7097,7 +7149,7 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
           if (bm > margin) margin = bm;
         }
       } else {
-        const t5 = f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] < -0.5 && f32[b + 23] > -2.5 ? 8 : 0;
+        const t5 = f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] < -0.5 ? (f32[b + 23] <= -2.5 ? 13 : 8) : 0;
         x0 = Math.min(x0, Math.max(f32[b] - t5, f32[b + 16])); y0 = Math.min(y0, Math.max(f32[b + 1] - t5, f32[b + 17]));
         x1 = Math.max(x1, Math.min(f32[b] + f32[b + 2] + t5, f32[b + 18])); y1 = Math.max(y1, Math.min(f32[b + 1] + f32[b + 3] + t5, f32[b + 19]));
       }
@@ -7518,8 +7570,8 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
       return;
     }
     let e = (kind === 2 || kind === 14 || kind === 15) ? Math.abs(f32[b + 7]) * 3 + 2 : 1;
-    const tail05 = (kind === 0 || kind === 5) && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] < -0.5 && f32[b + 23] > -2.5;
-    if (kind === 6) e = Math.max(f32[b + 23], f32[run * INST + 23], 0) + (f32[b + 23] < -0.5 ? 9 : 2);
+    const tail05 = (kind === 0 || kind === 5) && f32[b + 21] === 0 && f32[b + 22] === 0 && f32[b + 23] < -0.5;
+    if (kind === 6) e = Math.max(f32[b + 23], f32[run * INST + 23], 0) + (f32[b + 23] <= -2.5 ? 14 : (f32[b + 23] < -0.5 ? 9 : 2));
     else if (tail05) e = 9;
     e += 1;
     const rx0 = Math.min(f32[b], f32[b] + f32[b + 2]) - e;
@@ -11644,7 +11696,7 @@ void main() {
           const ck = Math.round(f32[cb + 5]);
           if (ck === 12 || f32[cb + 2] <= 0 || f32[cb + 3] <= 0) continue;
           if (ck !== 17 && f32[cb + 32] !== 0) cHasRot = true;
-          const hasTail = ck === 0 && f32[cb + 23] < -0.5 && f32[cb + 23] > -2.5 && f32[cb + 21] === 0 && f32[cb + 22] === 0;
+          const hasTail = ck === 0 && f32[cb + 23] < -0.5 && f32[cb + 21] === 0 && f32[cb + 22] === 0;
           const grow = ck === 2 ? Math.abs(f32[cb + 7]) * 3 + 2 : (hasTail ? 9 : 1);
           const bx0 = f32[cb] - grow, by0 = f32[cb + 1] - grow;
           const bx1 = f32[cb] + f32[cb + 2] + grow, by1 = f32[cb + 1] + f32[cb + 3] + grow;

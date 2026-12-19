@@ -1,0 +1,88 @@
+// Regression tests for integrated rounded-triangle popover arrows on Liquid Glass,
+// solid fallback, and outer shadow instances.
+
+import "ui"
+import "view"
+
+test "popover_arrow_encodes_side_and_offset_on_glass_and_shadow" {
+  ui::set_glass_solid(None)
+  let t = lg_case(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+        .over_at((Some(40.0), Some(40.0), None, None))
+        .width(200.0)
+        .height(120.0)
+        .padding((12.0, 12.0, 12.0, 12.0))
+        let _ = liquid_popover_surface_decorate(
+          card,
+          radius=12.0,
+          arrow=fn() { Some((view::Side::Top, 36.0)) },
+        )
+        card.box(fn(b : view::View) {
+          b.words("Popover body", look=words_at(13.0))
+        })
+      })
+    },
+    w=320.0,
+    h=240.0,
+  )
+  t.frame()
+  let sc = t.scene()
+  let mut saw_glass_arrow = false
+  let mut saw_shadow_arrow = false
+  let expected_code = -(3.0 + (0 * 4096 + 72).to_double())
+  let mut i = 0
+  while i < sc.ninst {
+    let b = i * 64
+    let kind = sc.inst[b + 5].to_double()
+    if kind == 6.0 && (sc.inst[b + 23].to_double() - expected_code).abs() < 0.01 {
+      saw_glass_arrow = true
+    }
+    if kind == 2.0 && (sc.inst[b + 20].to_double() - expected_code).abs() < 0.01 {
+      saw_shadow_arrow = true
+    }
+    i += 1
+  }
+  debug_assert(saw_glass_arrow, "liquid glass popover must pack arrow code into slot 23")
+  debug_assert(saw_shadow_arrow, "popover outer shadow must pack arrow code into slot 20")
+  assert_no_nested_glass(t, label="popover_arrow_top")
+  t.dispose()
+}
+
+test "popover_arrow_bottom_solid_fallback_preserves_arrow_code" {
+  ui::set_glass_solid(Some(true))
+  let t = lg_case(
+    fn(root : view::View) {
+      root.box(fn(card : view::View) {
+        card
+        .over_at((Some(40.0), Some(40.0), None, None))
+        .width(200.0)
+        .height(120.0)
+        let _ = liquid_panel_surface_decorate(
+          card,
+          radius=12.0,
+          arrow=fn() { Some((view::Side::Bottom, 100.0)) },
+        )
+      })
+    },
+    w=320.0,
+    h=240.0,
+  )
+  t.frame()
+  ui::set_glass_solid(None)
+  let sc = t.scene()
+  let expected_code = -(3.0 + (1 * 4096 + 200).to_double())
+  let mut saw_solid_arrow = false
+  let mut i = 0
+  while i < sc.ninst {
+    let b = i * 64
+    let kind = sc.inst[b + 5].to_double()
+    if kind == 0.0 && sc.inst[b + 21] == 0.0f && sc.inst[b + 22] == 0.0f && (sc.inst[b + 23].to_double() - expected_code).abs() < 0.01 {
+      saw_solid_arrow = true
+    }
+    i += 1
+  }
+  debug_assert(saw_solid_arrow, "solid fallback popover must preserve arrow code in slot 23")
+  t.dispose()
+}

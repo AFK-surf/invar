@@ -19,6 +19,7 @@ pub fn liquid_panel_surface_decorate(
   shadow? : () -> (Double, Double, Int64),
   solid_edge? : () -> (Double, Int64),
   clips~ : Bool = true,
+  arrow? : () -> Option[(view::Side, Double)],
 ) -> view::View {
   match radius {
     Some(r) => {
@@ -39,11 +40,19 @@ pub fn liquid_panel_surface_decorate(
         Some(f) => f()
         None => clear
       }
-      let g = liquid_panel_glass(solid=s, dark=is_dark_in(v))
+      let g0 = liquid_panel_glass(solid=s, dark=is_dark_in(v))
+      let g = match arrow {
+        Some(af) =>
+        match af() {
+          Some((side, off)) => g0.with_arrow(popover_arrow_side_code(side), offset=off)
+          None => g0
+        }
+        None => g0
+      }
       match merge {
         Some(mf) => {
           let m = mf()
-          if m > 0.0 {
+          if m > 0.0 && g.arrow_side == 0 {
             Some(paint::Glass::{ ..g, merge: m })
           } else {
             Some(g)

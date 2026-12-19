@@ -139,10 +139,16 @@ static inline int mb_is_tail_bubble(const float *a) {
   return a[23] < -0.5f && a[23] > -2.5f && a[21] == 0.0f && a[22] == 0.0f;
 }
 
+static inline int mb_is_popover_arrow(const float *a) {
+  return a[23] <= -2.5f && a[21] == 0.0f && a[22] == 0.0f;
+}
+
 // The quad of instance `a` as the vertex shader grows it (src/host: `grow`), in whole pixels, cut to `to` and to its
 // clip's rect (where it is not turned).
 static MBStrip mb_whole(const float *a, int kind, float scale, MBStrip to) {
-  float grow = kind == 2 ? a[7] * 3.0f + 2.0f : (kind == 0 && mb_is_tail_bubble(a)) ? 9.0f : 1.0f;
+  float grow = kind == 2 ? (a[7] * 3.0f + (a[20] <= -2.5f ? 14.0f : 2.0f))
+             : (kind == 0 && mb_is_popover_arrow(a)) ? 14.0f
+             : (kind == 0 && mb_is_tail_bubble(a)) ? 9.0f : 1.0f;
   MBStrip whole = mb_strip((int)floorf((a[0] - grow) * scale), (int)floorf((a[1] - grow) * scale),
                            (int)ceilf((a[0] + a[2] + grow) * scale), (int)ceilf((a[1] + a[3] + grow) * scale));
   if (a[35] < 0.5f) {
