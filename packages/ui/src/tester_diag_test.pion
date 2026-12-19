@@ -78,3 +78,51 @@ test "tester_diag: diag_lines and sink capture diagnostics, assert_idle periodic
   debug_assert(tester_diag_buf.v.is_empty(), "dispose must clear tester_diag_buf")
   debug_assert(tester_diag_sink.v is Option::None, "dispose must clear tester_diag_sink")
 }
+
+test "tester reset_feature_switches: restores all six *_enabled switches on dispose and takeover while preserving pre-Tester override" {
+  // 1. Mutating all 6 switches inside a run and calling dispose() restores all 6 to true.
+  let t1 = Tester::tree(fn(_ : view::View) { () }, w=200.0, h=100.0, corners_held=false)
+  list_tree_cull_enabled.v = false
+  view_cull_enabled.v = false
+  view_blocks_enabled.v = false
+  occlude_enabled.v = false
+  view_window_cut_enabled.v = false
+  view_skip_enabled.v = false
+  t1.dispose()
+  debug_assert(list_tree_cull_enabled.v, "dispose must restore list_tree_cull_enabled to true")
+  debug_assert(view_cull_enabled.v, "dispose must restore view_cull_enabled to true")
+  debug_assert(view_blocks_enabled.v, "dispose must restore view_blocks_enabled to true")
+  debug_assert(occlude_enabled.v, "dispose must restore occlude_enabled to true")
+  debug_assert(view_window_cut_enabled.v, "dispose must restore view_window_cut_enabled to true")
+  debug_assert(view_skip_enabled.v, "dispose must restore view_skip_enabled to true")
+
+  // 2. Explicit pre-Tester::tree override reaches frame 0, then dispose() restores it to true.
+  set_view_cull_enabled(false)
+  let saw_cull_in_build = signals::ref_new(true)
+  let t2 = Tester::tree(
+    fn(_ : view::View) { saw_cull_in_build.v = view_cull_enabled.v },
+    w=200.0,
+    h=100.0,
+    corners_held=false,
+  )
+  debug_assert(!saw_cull_in_build.v && !view_cull_enabled.v, "pre-Tester::tree set_view_cull_enabled(false) must survive frame 0")
+  t2.dispose()
+  debug_assert(view_cull_enabled.v, "dispose after pre-Tester override must restore view_cull_enabled to true")
+
+  // 3. Undisposed run taken over by a new Tester::tree restores all 6 switches to true.
+  let _t3 = Tester::tree(fn(_ : view::View) { () }, w=200.0, h=100.0, corners_held=false)
+  list_tree_cull_enabled.v = false
+  view_cull_enabled.v = false
+  view_blocks_enabled.v = false
+  occlude_enabled.v = false
+  view_window_cut_enabled.v = false
+  view_skip_enabled.v = false
+  let t4 = Tester::tree(fn(_ : view::View) { () }, w=200.0, h=100.0, corners_held=false)
+  debug_assert(list_tree_cull_enabled.v, "takeover must restore list_tree_cull_enabled to true")
+  debug_assert(view_cull_enabled.v, "takeover must restore view_cull_enabled to true")
+  debug_assert(view_blocks_enabled.v, "takeover must restore view_blocks_enabled to true")
+  debug_assert(occlude_enabled.v, "takeover must restore occlude_enabled to true")
+  debug_assert(view_window_cut_enabled.v, "takeover must restore view_window_cut_enabled to true")
+  debug_assert(view_skip_enabled.v, "takeover must restore view_skip_enabled to true")
+  t4.dispose()
+}

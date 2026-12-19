@@ -76,10 +76,25 @@ pub fn host_let_go() -> Unit {
 }
 
 ///|
+/// Restore all six process-global rendering/culling feature switches to their default (`true`)
+/// when a `Tester` run ends (`end_active_tester_run`) or when a new `Tester::tree` takes over
+/// an undisposed previous run (`fake.v is Some(_)`), while preserving explicit pre-`Tester::tree`
+/// overrides for frame-0 testing.
+fn reset_feature_switches() -> Unit {
+  list_tree_cull_enabled.v = true
+  view_cull_enabled.v = true
+  view_blocks_enabled.v = true
+  occlude_enabled.v = true
+  view_window_cut_enabled.v = true
+  view_skip_enabled.v = true
+}
+
+///|
 /// End this test run and restore the host that was current before it began. Release its window tree, bindings and the
 /// faces the run gave to its live host, so a later run starts with its own fonts. An older tester cannot close a newer
 /// one. A live host used here must be dedicated to the test: a face the run replaced on it cannot be restored.
 fn end_active_tester_run(restore : hostapi::Host) -> Unit {
+  reset_feature_switches()
   run_let_go()
   // (what the test said of the host's own frames is its own: the next one's host as it says, ui::set_self_drive; the
   // frame kept for the fake host let go)
@@ -131,8 +146,6 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   let keep_glyph_atlas = keep_glyph_atlas.unwrap_or(false)
   // (the fake host's pointer and controllers of the run before: fake_host.pion)
   fake_pointer_reset()
-  // (lists' cut as they are walked on, as a run begins: zz_invar_list_tree_cull.pion)
-  list_tree_cull_enabled.v = true
   // (what the run before's last frame handed its host, let go: frame_watch.pion)
   head_drive_reset()
   // (the run before's idle work let go: when_idle.pion)
@@ -862,6 +875,8 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     hostapi::save_render_log_hook()
     hostapi::save_backdrop_warp_hooks()
     hostapi::save_native_bridges()
+  } else {
+    reset_feature_switches()
   }
   fake.v = Some(f)
   wall_ahead.set(f.wall)
