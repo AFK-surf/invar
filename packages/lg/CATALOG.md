@@ -206,7 +206,7 @@ let inner_r = lg::concentric(lg::r_card, 8.0) // 12.0
 
 ## 四、菜单、选择、表单与反馈（Menus, Controls, Inputs & Feedback）
 
-- **菜单与选择**：`liquid_menu_node`、`liquid_menu_button_node`（`chevron=true` 在文字后加选择器的下拉箭头）、`liquid_menu_panel_node`、`liquid_select_node`、`liquid_segmented_node` / `<lg::Segmented>`、`liquid_swatch_grid_node`、`liquid_color_picker_node`
+- **菜单与选择**：`liquid_menu_node`、`liquid_menu_button_node`（`chevron=true` 在文字后加选择器的下拉箭头；`disabled=` 与 `liquid_select_node` 同口径：变暗、不取按压与焦点，打开中切为禁用即收起）、`liquid_menu_panel_node`、`liquid_select_node`、`liquid_segmented_node` / `<lg::Segmented>`、`liquid_swatch_grid_node`、`liquid_color_picker_node`
 - **表单与控件**：`liquid_text_field_node` / `<lg::TextField>`（`flat=true` 与悬浮玻璃态一律 `16pt` 全胶囊（R1），与 Button / SearchBar / Segmented 一致；`radius?` 可覆盖；行盒固定 `13.5 × 1.4`，各宿主一致垂直居中）、`liquid_search_bar_node` / `<lg::SearchBar>`、`liquid_toggle_node` / `<lg::Toggle>`、`liquid_slider_node` / `<lg::Slider>`、`liquid_checkbox_node` / `<lg::Checkbox>`、`liquid_radio_group_node`、`liquid_stepper_node` / `<lg::Stepper>`、`liquid_chip_node` / `<lg::Chip>`
 - **反馈**：`liquid_toast_node` / `<lg::Toast>`、`liquid_badge_node` / `<lg::Badge>`、`liquid_count_badge_node` / `<lg::CountBadge>`、`liquid_progress_bar_node` / `<lg::ProgressBar>`、`liquid_progress_ring_node` / `<lg::ProgressRing>`
 

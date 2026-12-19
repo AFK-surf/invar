@@ -132,14 +132,22 @@ pub fn liquid_menu_node(
   max_width~ : Double = ovl_menu_max_w,
   anchor_size~ : (Double, Double) = (36.0, 36.0),
   trigger_face? : (view::View) -> Unit,
+  disabled~ : () -> Bool = lg_false,
   loc~ : String = "",
 ) -> view::View {
-  let shown_open = ovl_transitioned_bool(parent, open, within=host)
+  // (a disabled menu shows no layer, whatever `open` says, and is told to close)
+  let effective_open = fn() -> Bool { open() && !disabled() }
+  let shown_open = ovl_transitioned_bool(parent, effective_open, within=host)
   let set_open_tx = fn(v : Bool) -> Unit { view::transition(within=host, fn() { set_open(v) }) }
   let pop = headless::Popover::new(shown_open, set_open_tx)
   let cleaned = fn() -> Array[LiquidMenuEntry] { ovl_clean_menu_entries(entries()) }
   let (side, along) = ovl_beside_of(placement)
-  let trigger = pop.trigger(parent, trigger_label, trigger_look, loc=loc)
+  let trigger = pop.trigger(parent, trigger_label, trigger_look, disabled=disabled, loc=loc)
+  trigger.reacts(at_start=true, fn() { disabled() && open() }, fn(should_close : Bool) -> Unit {
+    if should_close {
+      set_open_tx(false)
+    }
+  })
   let has_pill_trig = match trigger_face {
     Some(_) => false
     None => match trigger.lent(liquid_pill_trigger_lent) {
@@ -649,6 +657,7 @@ pub fn liquid_menu_button_node(
   min_width~ : Double = ovl_menu_min_w,
   max_width~ : Double = ovl_menu_max_w,
   chevron~ : Bool = false,
+  disabled~ : () -> Bool = lg_false,
   loc~ : String = "",
 ) -> view::View {
   let r = height / 2.0
@@ -743,6 +752,7 @@ pub fn liquid_menu_button_node(
     .height(view::Live::Is(Some(height)))
     .shrink(view::Live::Is(0.0))
     .radius(view::Live::Is(r))
+    .alpha(view::Live::By(fn() { if disc.disabled() { ovl_disabled_alpha } else { 1.0 } }))
     .scale(
       view::Live::By(fn() {
         if ui::reduced_motion() {
@@ -809,7 +819,7 @@ pub fn liquid_menu_button_node(
     if is_circle {
       let _ = t.width(view::Live::Is(Some(height)))
     }
-    lg_focus_ring(t, fn() { disc.focus_shown() })
+    lg_focus_ring(t, fn() { !disc.disabled() && disc.focus_shown() })
     if morph_choice {
       // The trigger is itself the pill. Register the label and arrow together so its lens
       // fades both in the same frame without constructing a second face.
@@ -839,6 +849,7 @@ pub fn liquid_menu_button_node(
       min_width=min_width,
       max_width=max_width,
       anchor_size=(if show_label { 96.0 } else { height }, height),
+      disabled=disabled,
       loc=loc,
     )
     trigger.scale(
@@ -867,6 +878,7 @@ pub fn liquid_menu_button_node(
       max_width=max_width,
       anchor_size=(if show_label { 96.0 } else { height }, height),
       trigger_face?=if morph_choice { None } else { Some(draw_face) },
+      disabled=disabled,
       loc=loc,
     )
   }
@@ -901,7 +913,8 @@ pub fn liquid_select_node(
 ) -> view::View {
   let is_flat = is_flat_in(parent, flat)
   let open = signals::signal(false)
-  let open_fn = ovl_transitioned_bool(parent, fn() { open.get() }, within=host)
+  // (a disabled select shows no list and is told to close)
+  let open_fn = ovl_transitioned_bool(parent, fn() { open.get() && !disabled() }, within=host)
   let set_open_tx = fn(v : Bool) -> Unit { view::transition(within=host, fn() { open.set(v) }) }
   let pop = headless::Popover::new(open_fn, set_open_tx)
   let current_text = fn() -> String {
@@ -1009,6 +1022,11 @@ pub fn liquid_select_node(
   trigger.alpha(view::Live::By(fn() {
     if disabled() { ovl_disabled_alpha } else { 1.0 }
   }))
+  trigger.reacts(at_start=false, fn() { disabled() && open.get() }, fn(should_close : Bool) -> Unit {
+    if should_close {
+      set_open_tx(false)
+    }
+  })
   pop.layer(
     host,
     label,
