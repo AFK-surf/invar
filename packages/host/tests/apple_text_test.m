@@ -2826,6 +2826,100 @@ static void glyph_ink_boxes(void) {
   free(base);
 }
 
+static void alloc_and_ref_guards(void) {
+  int f0 = failed;
+  // 1. draw_cluster_with_attrs: zero-copy CTRunGetPositionsPtr path with e_dx == 0, > 0, and < 0
+  CTFontRef f = font_for(18.0, 400, 0);
+  NSMutableDictionary *attrs = make_line_attrs(f, false, false);
+  CFDictionaryRef cf_attrs = (__bridge CFDictionaryRef)attrs;
+  NSArray<NSString *> *clusters = @[ @"A", @"中", @"e\u0301" ];
+  const double sc = 2.0;
+  int saw_zero_copy = 0;
+  for (NSString *cluster in clusters) {
+    CTLineRef line = make_line_attrs_of(cluster, cf_attrs);
+    CFArrayRef runs = CTLineGetGlyphRuns(line);
+    double ref_iso = NAN;
+    for (CFIndex r = 0; r < CFArrayGetCount(runs); r++) {
+      CTRunRef run = CFArrayGetValueAtIndex(runs, r);
+      CFIndex gc = CTRunGetGlyphCount(run);
+      if (gc <= 0) continue;
+      if (CTRunGetPositionsPtr(run) != NULL) saw_zero_copy++;
+      CGPoint *pos = malloc(sizeof(CGPoint) * (size_t)gc);
+      CHECK(pos != NULL, "test pos malloc failed");
+      if (!pos) continue;
+      CTRunGetPositions(run, CFRangeMake(0, 0), pos);
+      for (CFIndex g = 0; g < gc; g++)
+        if (isnan(ref_iso) || pos[g].x < ref_iso) ref_iso = pos[g].x;
+      free(pos);
+    }
+    CFRelease(line);
+    double iso = isnan(ref_iso) ? 0.0 : ref_iso;
+
+    MBDrawn *d0 = draw_cluster_with_attrs(cluster, cf_attrs, 0, 0.0, 0.0, sc);
+    MBDrawn *dp = draw_cluster_with_attrs(cluster, cf_attrs, 0, 1.5, 0.0, sc);
+    MBDrawn *dn = draw_cluster_with_attrs(cluster, cf_attrs, 0, -1.5, 0.0, sc);
+    CHECK(d0.px != NULL && d0.pw > 0 && d0.ph > 0, "e_dx=0 empty bitmap for %s", cluster.UTF8String);
+    CHECK(dp.px != NULL && dp.pw > 0 && dp.ph > 0, "e_dx=+1.5 empty bitmap for %s", cluster.UTF8String);
+    CHECK(dn.px != NULL && dn.pw > 0 && dn.ph > 0, "e_dx=-1.5 empty bitmap for %s", cluster.UTF8String);
+    if (d0.px && dp.px && dn.px) {
+      double expect_p = 1.5 - iso;
+      double expect_n = -1.5 - iso;
+      CHECK(fabs((dp.b.origin.x - d0.b.origin.x) - expect_p) < 1e-6,
+            "e_dx=+1.5 shift mismatch for %s: got %g want %g", cluster.UTF8String, dp.b.origin.x - d0.b.origin.x,
+            expect_p);
+      CHECK(fabs((dn.b.origin.x - d0.b.origin.x) - expect_n) < 1e-6,
+            "e_dx=-1.5 shift mismatch for %s: got %g want %g", cluster.UTF8String, dn.b.origin.x - d0.b.origin.x,
+            expect_n);
+      CHECK(dp.pw == d0.pw && dp.ph == d0.ph && dn.pw == d0.pw && dn.ph == d0.ph,
+            "whole-pixel e_dx changed dimensions for %s", cluster.UTF8String);
+    }
+  }
+  CHECK(saw_zero_copy > 0, "expected CTRunGetPositionsPtr zero-copy path on at least one cluster");
+
+  // 2. mb_host_ref_begin invalid/overflow inputs release prior valid canvas and leave ref_ctx/ref_px NULL
+  uint32_t *tbase = NULL, *nbase = NULL;
+  moonbit_string_t sample = mb_str(@"guard", &tbase);
+  moonbit_string_t dummy_name = mb_str(@"unused_ref_guard", &nbase);
+  const struct {
+    double w, h, sc;
+    const char *label;
+  } bad_cases[] = {
+      {0.0, 16.0, 2.0, "w=0"},
+      {16.0, -10.0, 2.0, "h=-10"},
+      {16.0, 16.0, 0.0, "scale=0"},
+      {NAN, 16.0, 2.0, "w=NAN"},
+      {16.0, INFINITY, 2.0, "h=INF"},
+      {16.0, 16.0, NAN, "scale=NAN"},
+      {20000.0, 16.0, 1.0, "pw>16384"},
+      {16.0, 20000.0, 1.0, "ph>16384"},
+      {1e300, 16.0, 1e300, "mul-overflow"},
+  };
+  for (size_t i = 0; i < sizeof(bad_cases) / sizeof(bad_cases[0]); i++) {
+    mb_host_ref_begin(16, 16, 2.0, 0xffffff);
+    CHECK(ref_ctx != NULL && ref_px != NULL, "pre-seed failed before %s", bad_cases[i].label);
+    mb_host_ref_begin(bad_cases[i].w, bad_cases[i].h, bad_cases[i].sc, 0xffffff);
+    CHECK(ref_ctx == NULL && ref_px == NULL && ref_h == 0 && ref_sc == 0,
+          "invalid mb_host_ref_begin(%s) left non-null state", bad_cases[i].label);
+    double out[5] = {1, 2, 3, 4, 5};
+    mb_host_ref_text(sample, 14.0, 400, 0, 0.0, 12.0, 0x000000, out);
+    CHECK(out[0] == 0 && out[1] == 0 && out[2] == 0 && out[3] == 0 && out[4] == 0,
+          "mb_host_ref_text after %s did not zero out", bad_cases[i].label);
+    CHECK(mb_host_ref_end(dummy_name) == 0, "mb_host_ref_end after %s did not return 0", bad_cases[i].label);
+  }
+  free(tbase);
+  free(nbase);
+
+  // 3. Valid mb_host_ref_begin, back-to-back replacement without leak, and clean teardown without writing PNG
+  mb_host_ref_begin(16, 16, 2.0, 0xffffff);
+  CHECK(ref_ctx != NULL && ref_px != NULL, "first valid mb_host_ref_begin failed");
+  mb_host_ref_begin(16, 16, 2.0, 0x112233);
+  CHECK(ref_ctx != NULL && ref_px != NULL, "second valid mb_host_ref_begin failed");
+  mb_host_ref_begin(0, 0, 1.0, 0);
+  CHECK(ref_ctx == NULL && ref_px == NULL && ref_h == 0 && ref_sc == 0, "teardown mb_host_ref_begin(0,0,1,0) failed");
+
+  if (failed == f0) printf("alloc_and_ref_guards: ok\n");
+}
+
 int main(void) {
   signal(SIGALRM, stalled);
   alarm(120);
@@ -2862,6 +2956,7 @@ int main(void) {
     detached_cold_warm();
     detached_stress();
     glyph_ink_boxes();
+    alloc_and_ref_guards();
   }
   if (failed) return 1;
   printf("apple_text_test: ok\n");
