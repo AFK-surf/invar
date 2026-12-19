@@ -4108,13 +4108,10 @@ jobs:
               set -euo pipefail
               SECONDS=0; trap 'rc=$?; echo "web-js ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt" || true; progress "done web-js (${SECONDS}s, rc=$rc)"' EXIT
               PIDS=()
-              # The two checks that start a real headless Chrome run one after the other, so two cold browser
-              # starts never compete for the runner's CPU and disk at the same moment.
-              (
-                set -euo pipefail
-                WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs && node scripts/test-host-webgpu-fallback.mjs
-              ) & PIDS+=($!)
-              # The remaining Node-only checks run four at a time instead of all starting at once.
+              # Start the long shader draws first. Run the fallback browser after the Node checks
+              # so the cold starts do not coincide and neither browser has to wait for the other.
+              WEB_SHADER_TIMEOUT_MS=140000 node scripts/check-web-shaders.mjs & PIDS+=($!)
+              WJ_FAIL=0
               # Every script still runs even after one fails; any failure fails the lane.
               printf '%s\n' \
                 scripts/test-wasm-delta.mjs \
@@ -4144,8 +4141,8 @@ jobs:
                 scripts/test-host-video-grab.mjs \
                 scripts/test-host-take-parts-clip.mjs \
                 scripts/test-web-rt-sync.mjs \
-                | xargs -P 4 -I{} sh -c 'node "$1" || { echo "FAILED: $1" >&2; exit 1; }' _ {} & PIDS+=($!)
-              WJ_FAIL=0
+                | xargs -P 3 -I{} sh -c 'node "$1" || { echo "FAILED: $1" >&2; exit 1; }' _ {} || WJ_FAIL=1
+              node scripts/test-host-webgpu-fallback.mjs || WJ_FAIL=1
               for p in "${PIDS[@]}"; do wait "$p" || WJ_FAIL=1; done
               exit "$WJ_FAIL"
             ) > "${{ runner.temp }}/ci-logs/web-js.log" 2>&1 &
