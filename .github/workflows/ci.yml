@@ -154,7 +154,11 @@ jobs:
       INVAR_WEB_BROTLI: "0"
     steps:
       - name: Record job start
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          # Prevent Spotlight (mds/mds_stores/mdworker_shared) from indexing checkout, CAS, and temp dirs on 3-core macOS runners.
+          sudo mdutil -a -i off >/dev/null 2>&1 || true
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped),
@@ -798,7 +802,11 @@ jobs:
       INVAR_WEB_BROTLI: "0"
     steps:
       - name: Record job start
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          # Prevent Spotlight (mds/mds_stores/mdworker_shared) from indexing checkout, CAS, and temp dirs on 3-core macOS runners.
+          sudo mdutil -a -i off >/dev/null 2>&1 || true
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped),
@@ -1322,7 +1330,11 @@ jobs:
       actions: write # Prune older main caches
     steps:
       - name: Record job start
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          # Prevent Spotlight (mds/mds_stores/mdworker_shared) from indexing checkout and temp dirs on 3-core macOS runners.
+          sudo mdutil -a -i off >/dev/null 2>&1 || true
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
 
       - name: Sample CPU use for the timing report
         # The busy-cores table of the timing report, as on Linux (top's first sample covers no interval: dropped),
@@ -1598,7 +1610,11 @@ jobs:
       actions: write # Prune older main caches
     steps:
       - name: Record job start
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+          # Prevent Spotlight (mds/mds_stores/mdworker_shared) from indexing checkout, CAS, and temp dirs on 3-core macOS runners.
+          sudo mdutil -a -i off >/dev/null 2>&1 || true
+          touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
 
       - name: Download the cache keys macos-arm64 computed
         id: keys-dl

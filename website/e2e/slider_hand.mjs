@@ -14,7 +14,7 @@ if (!dist || !fs.existsSync(path.join(dist, 'index.html'))) {
   console.error('usage: node website/e2e/slider_hand.mjs <lg_web web dist>');
   process.exit(2);
 }
-const { origin, send, waitAppSettled, progress, fail, pass } = await openBrowser({
+const { origin, send, evaluate, waitAppSettled, progress, fail, pass } = await openBrowser({
   dist, name: 'slider-hand', timeoutMs: Number(process.env.SLIDER_HAND_TIMEOUT_MS || 60000),
   chromeArgs: ['--use-gl=angle', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
     '--enable-webgl', '--ignore-gpu-blocklist'],
@@ -39,6 +39,17 @@ const cy = track.y + track.h / 2;
 const label = { x: 984, y: 362, width: 60, height: 26, scale: 1 };
 const shot = async () => (await send('Page.captureScreenshot', { format: 'png', clip: label })).data;
 const settle = () => sleep(900);
+const twoFrames = () => evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+const waitShotChange = async (prev, maxMs = 2000) => {
+  await twoFrames();
+  const deadline = Date.now() + maxMs;
+  let cur = await shot();
+  while (cur === prev && Date.now() < deadline) {
+    await sleep(100);
+    cur = await shot();
+  }
+  return cur;
+};
 
 const touchTap = async (x, y) => {
   await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
@@ -64,21 +75,18 @@ progress.phase = 'click';
 await mouse('mousePressed', track.x + track.w * 0.08, cy);
 await sleep(60);
 await mouse('mouseReleased', track.x + track.w * 0.08, cy);
-await settle();
-const afterClick = await shot();
+const afterClick = await waitShotChange(afterTouch);
 if (afterClick === afterTouch) fail("after a finger, a mouse's click on the Bezel Depth track did not move it (the host still took the mouse for a finger)");
 // 3. A mouse press on the track's right end, dragged on to the middle: it jumps, then follows.
 progress.phase = 'drag';
 await mouse('mousePressed', track.x + track.w * 0.9, cy);
-await sleep(200);
-const jumped = await shot();
+const jumped = await waitShotChange(afterClick);
 for (let i = 1; i <= 8; i++) {
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: track.x + track.w * (0.9 - 0.05 * i), y: cy, button: 'left', buttons: 1, pointerType: 'mouse' });
   await sleep(30);
 }
 await mouse('mouseReleased', track.x + track.w * 0.5, cy);
-await settle();
-const dragged = await shot();
+const dragged = await waitShotChange(jumped);
 if (jumped === afterClick) fail("a mouse's press on the track's right end did not jump the value there");
 if (dragged === jumped) fail('a mouse press on the track did not drag on');
 pass('lg::Slider in a browser (lg_web): a finger on the track leaves it; a mouse after it jumps and drags on');
