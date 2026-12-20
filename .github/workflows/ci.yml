@@ -2115,8 +2115,8 @@ jobs:
         with: &linux-apt-cache
           path: /tmp/apt-debs
           # v3 added lld so pionc2 (#336) auto-selects ld.lld on native Linux ELF hosts; v4 adds ccache (v4, not v3-...-ccache:
-          # that key was once saved holding two versions of some packages).
-          key: linux-apt-debs-v4-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache
+          # that key was once saved holding two versions of some packages); v5 adds GStreamer base/libav plugins for live stream tests.
+          key: linux-apt-debs-v5-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache-gst
           # No restore-keys: the directory must hold what one install downloaded (one version of each package);
           # an older set restored under it would be saved again together with the newer versions.
 
@@ -2701,7 +2701,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/apt-debs
-          key: linux-apt-debs-v4-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache
+          key: linux-apt-debs-v5-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache-gst
 
       # linux-native's gles_render_test seeds only its own llvmpipe variants; film tests, invar shot and the shot-preview
       # E2E here JIT the rest cold on every run unless this job adds them. Both jobs restore the newest entry under the
@@ -3188,8 +3188,8 @@ jobs:
         with:
           path: /tmp/apt-debs
           # v3 added lld so pionc2 (#336) auto-selects ld.lld on native Linux ELF hosts; v4 adds ccache (v4, not v3-...-ccache:
-          # that key was once saved holding two versions of some packages).
-          key: linux-apt-debs-v4-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache
+          # that key was once saved holding two versions of some packages); v5 adds GStreamer base/libav plugins for live stream tests.
+          key: linux-apt-debs-v5-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache-gst
           # No restore-keys: the directory must hold what one install downloaded (one version of each package);
           # an older set restored under it would be saved again together with the newer versions.
 
@@ -3266,7 +3266,7 @@ jobs:
               args+=(--reuse-archive)
             fi
           fi
-          INVAR_GLES_LP_NUM_THREADS=0 bash scripts/check-linux-host.sh "${args[@]}"
+          INVAR_GLES_LP_NUM_THREADS=0 INVAR_REQUIRE_GST_HEVC=1 INVAR_REQUIRE_GST_H264=1 bash scripts/check-linux-host.sh "${args[@]}"
           if [ -n "${CCACHE_DIR:-}" ]; then bash scripts/ci-ccache-stats.sh linux-host-build; fi
 
       - name: Full Linux coverage (linux-host and gles_render_test ran)

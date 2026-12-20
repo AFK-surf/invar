@@ -138,6 +138,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_updater_test" ] \
   && [ -x "$OUT_DIR/update_delta_test" ] \
   && [ -x "$OUT_DIR/linux_single_instance_test" ] \
+  && [ -x "$OUT_DIR/linux_stream_test" ] \
   && [ -x "$OUT_DIR/stream_pace_test" ] \
   && [ -x "$OUT_DIR/frame_pace_test" ] \
   && [ -x "$OUT_DIR/frame_late_test" ] \
@@ -859,6 +860,12 @@ pace_launch_test() {
       -O2 -Wall -Wextra -Werror -std=c99 -Ipackages/host/native --
     cc_link "$CC" packages/host/tests/stream_pace_test.c "$OUT_DIR/stream_pace_test" \
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
+    # shellcheck disable=SC2046
+    cc_link "$CC" packages/host/tests/linux_stream_test.c "$OUT_DIR/linux_stream_test" \
+      -O2 -Wall -Wextra -Werror -Wno-unused-function -Wno-unused-parameter \
+      -Ipackages/host/compat -Ipackages/host/native \
+      $(pkg-config --cflags gdk-pixbuf-2.0 glib-2.0 gobject-2.0 epoxy) \
+      -- $(pkg-config --libs gdk-pixbuf-2.0 glib-2.0 gobject-2.0 epoxy) -ldl -lm -lpthread
     cc_link "$CC" packages/host/tests/frame_pace_test.c "$OUT_DIR/frame_pace_test" \
       -O2 -Wall -Wextra -Werror -Ipackages/host/native -- -lm
     cc_link "$CC" packages/host/tests/frame_late_test.c "$OUT_DIR/frame_late_test" \
@@ -876,6 +883,11 @@ pace_launch_test() {
   if command -v readelf >/dev/null 2>&1 && readelf -d "$OUT_DIR/linux_updater_test" | grep -q 'libsoup'; then
     echo "ERROR: linux_updater_test unexpectedly has DT_NEEDED on libsoup!" >&2
     readelf -d "$OUT_DIR/linux_updater_test" | grep 'NEEDED' >&2
+    exit 1
+  fi
+  if command -v readelf >/dev/null 2>&1 && readelf -d "$OUT_DIR/linux_stream_test" | grep -q 'libgstreamer'; then
+    echo "ERROR: linux_stream_test unexpectedly has DT_NEEDED on libgstreamer!" >&2
+    readelf -d "$OUT_DIR/linux_stream_test" | grep 'NEEDED' >&2
     exit 1
   fi
   if pkg-config --exists libsoup-3.0 2>/dev/null; then
@@ -936,6 +948,7 @@ EOF
   fi
   run_t "$OUT_DIR/update_delta_test"
   run_t "$OUT_DIR/stream_pace_test"
+  run_t "$OUT_DIR/linux_stream_test"
   run_t "$OUT_DIR/frame_pace_test"
   run_t "$OUT_DIR/frame_late_test"
   run_t "$OUT_DIR/gpu_tier_test"
