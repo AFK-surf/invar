@@ -60,6 +60,10 @@ export async function openBrowser({ dist, name, chromeArgs = [], timeoutMs = 600
   const userDir = fs.mkdtempSync(path.join(os.tmpdir(), `invar-${name}-`));
   const child = spawn(chrome, [
     ...(path.basename(chrome).includes('headless') ? [] : ['--headless=new']),
+    // Avoid speculative Vulkan pipeline builds at link time. SwiftShader still
+    // compiles and links each program and builds the pipelines used for drawing.
+    ...(process.platform === 'linux' && chromeArgs.includes('--use-angle=swiftshader')
+      ? ['--disable-angle-features=warmUpPipelineCacheAtLink'] : []),
     ...chromeArgs, '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=0', `--user-data-dir=${userDir}`, 'about:blank',
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
