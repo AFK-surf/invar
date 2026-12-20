@@ -491,6 +491,12 @@ pub fn install() -> Unit {
     },
     fn(id) { c_backdrop_warp_stop(id) },
     fn(id) { c_backdrop_warp_close(id) },
+    set_frame_rgb=fn(id, cols, rows, src, blur, dim, opacity, rgb) {
+      c_backdrop_warp_set_frame_rgb(id, cols, rows, array_data_ptr(src), blur, dim, opacity, array_data_ptr(rgb)) != 0
+    },
+    play_rgb=fn(id, cols, rows, count, src, bdo, rgb, dur) {
+      c_backdrop_warp_play_rgb(id, cols, rows, count, array_data_ptr(src), array_data_ptr(bdo), array_data_ptr(rgb), dur) != 0
+    },
   )
   hostapi::set_native_wake(wake_now_ptr())
   hostapi::set_native_log(log_ptr())

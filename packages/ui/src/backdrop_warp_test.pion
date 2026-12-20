@@ -287,3 +287,77 @@ test "backdrop_warp: fullscreen() omits at_window and uses current window contex
   debug_assert(log.live.is_empty(), "window_gone(5) cleans up default-anchored overlay")
   t.dispose()
 }
+
+test "backdrop_warp: WarpFrame RGB offsets lerp and dispatch to set_frame_rgb / play_rgb" {
+  let g = WarpGrid::identity(2, 2)
+  let fa = WarpFrame::new(g, red_offset=(2.0, 0.0), green_offset=(0.0, 1.0), blue_offset=(-2.0, -1.0))
+  let fb = WarpFrame::new(g, red_offset=(10.0, 4.0), green_offset=(0.0, -3.0), blue_offset=(-10.0, 3.0))
+  guard WarpFrame::lerp(fa, fb, 0.5) is Some(fm) else {
+    debug_assert(false, "lerp should succeed")
+    return
+  }
+  debug_assert((fm.red_offset.0 - 6.0).abs() < 0.0001 && (fm.red_offset.1 - 2.0).abs() < 0.0001, "red offset midpoint")
+  debug_assert(fm.green_offset.0.abs() < 0.0001 && (fm.green_offset.1 - (-1.0)).abs() < 0.0001, "green offset midpoint")
+  debug_assert((fm.blue_offset.0 - (-6.0)).abs() < 0.0001 && (fm.blue_offset.1 - 1.0).abs() < 0.0001, "blue offset midpoint")
+
+  let t = Tester::tree(fn(_root : view::View) { () })
+  let rgb_sets : Array[Array[Double]] = []
+  let rgb_plays : Array[(Int, Array[Double])] = []
+  let plain_sets = signals::ref_new(0)
+  let plain_plays = signals::ref_new(0)
+  hostapi::set_backdrop_warp_hooks(
+    fn() { true },
+    fn(_at, _c, _r, _b, _s) { 1 },
+    fn(_id, _x, _y, _w, _h) { () },
+    fn(_id, _c, _r, _src, _blur, _dim, _op) {
+      plain_sets.v = plain_sets.v + 1
+      true
+    },
+    fn(_id, _c, _r, _n, _src, _bdo, _dur) {
+      plain_plays.v = plain_plays.v + 1
+      true
+    },
+    fn(_id) { () },
+    fn(_id) { () },
+    set_frame_rgb=fn(_id, _c, _r, _src, _blur, _dim, _op, rgb) {
+      let arr : Array[Double] = []
+      for i in 0..<rgb.length() {
+        arr.push(rgb[i])
+      }
+      rgb_sets.push(arr)
+      true
+    },
+    play_rgb=fn(_id, _c, _r, n, _src, _bdo, rgb, _dur) {
+      let arr : Array[Double] = []
+      for i in 0..<rgb.length() {
+        arr.push(rgb[i])
+      }
+      rgb_plays.push((n, arr))
+      true
+    },
+  )
+  guard BackdropWarp::fullscreen(at_window=0, cols=2, rows=2) is Some(w) else {
+    debug_assert(false, "open warp")
+    t.dispose()
+    return
+  }
+  debug_assert(w.set(WarpFrame::new(g)), "zero RGB set uses plain set_frame")
+  debug_assert(plain_sets.v == 1 && rgb_sets.is_empty(), "plain set_frame called")
+  debug_assert(w.set(fa), "non-zero RGB set uses set_frame_rgb")
+  debug_assert(
+    rgb_sets.length() == 1 &&
+    rgb_sets[0] == [2.0, 0.0, 0.0, 1.0, -2.0, -1.0],
+    "set_frame_rgb received packed offsets",
+  )
+  debug_assert(w.play([WarpFrame::new(g), WarpFrame::new(g)], 100.0), "zero RGB play uses plain play")
+  debug_assert(plain_plays.v == 1 && rgb_plays.is_empty(), "plain play called")
+  debug_assert(w.play([fa, fb], 200.0), "non-zero RGB play uses play_rgb")
+  debug_assert(
+    rgb_plays.length() == 1 &&
+    rgb_plays[0].0 == 2 &&
+    rgb_plays[0].1 == [2.0, 0.0, 0.0, 1.0, -2.0, -1.0, 10.0, 4.0, 0.0, -3.0, -10.0, 3.0],
+    "play_rgb received exact 2 frames x 6 doubles",
+  )
+  w.release()
+  t.dispose()
+}
