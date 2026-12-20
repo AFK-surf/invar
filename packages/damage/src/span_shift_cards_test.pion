@@ -256,3 +256,203 @@ test "span shift cards: only a clip of some area, finite, in both frames, moved 
   // (the window's sentinels are finite)
   debug_assert(moves((-1.0e9, 10.0, 1.0e9, 60.0), (-1.0e9, 20.0, 1.0e9, 70.0), 0.0, 10.0), "sentinels")
 }
+
+// ---- A group drawing a unit of a place or clip not finite: its reach cannot be told (ShiftNote::note and group_info's
+// plain units alike), so a header drawing it, however deep, is never moved nor taken as left where it is.
+
+/// Units of a place or clip not finite, each with its name: the first three plain (group_info's fast way), the rest
+/// with an outer clip or a rounded shape (ShiftNote::note), the last two that clip or that shape's rect not finite.
+fn cd_untold_units() -> Array[(String, (SpFrame) -> Unit)] {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let outer = fn(f : SpFrame, k : Int, y0 : Double) {
+    f.set(k, 40, 0.0)
+    f.set(k, 41, y0)
+    f.set(k, 42, sp_w)
+    f.set(k, 43, sp_h)
+  }
+  [
+    ("clip top NaN", fn(f : SpFrame) { let _ = f.put(0, 20.0, 150.0, 20.0, 10.0, 0.3, (20.0, nan, 40.0, 180.0)) }),
+    ("place infinite", fn(f : SpFrame) { let _ = f.put(0, 20.0, -inf, 20.0, inf, 0.3, (20.0, 150.0, 40.0, 180.0)) }),
+    ("clip foot infinite", fn(f : SpFrame) { let _ = f.put(1, 20.0, 150.0, 10.0, 14.0, 0.3, (20.0, 150.0, 40.0, inf)) }),
+    ("outer, clip top NaN", fn(f : SpFrame) { outer(f, f.put(0, 20.0, 150.0, 20.0, 10.0, 0.3, (20.0, nan, 40.0, 180.0)), 0.0) }),
+    ("outer, place infinite", fn(f : SpFrame) { outer(f, f.put(0, 20.0, -inf, 20.0, inf, 0.3, (20.0, 150.0, 40.0, 180.0)), 0.0) }),
+    ("outer clip NaN", fn(f : SpFrame) { outer(f, f.put(0, 20.0, 150.0, 20.0, 10.0, 0.3, (20.0, 150.0, 40.0, 180.0)), nan) }),
+    ("rounded rect NaN", fn(f : SpFrame) {
+      let k = f.put(0, 20.0, 150.0, 20.0, 10.0, 0.3, (20.0, 150.0, 40.0, 180.0))
+      f.set(k, 24, 4.0)
+      f.set(k, 60, 20.0)
+      f.set(k, 61, nan)
+      f.set(k, 62, 40.0)
+      f.set(k, 63, 180.0)
+    }),
+  ]
+}
+
+/// A header at `x`, `y` drawing group `id` (`n` units), cut to `clip` (all 0: not cut).
+fn cd_head(f : SpFrame, id : Int, n : Int, x : Double, y : Double, clip : (Double, Double, Double, Double)) -> Unit {
+  let h = f.put(13, x, y, 0.0, 0.0, 0.0, clip)
+  f.set(h, 11, 0.0)
+  f.set(h, 12, id.to_double())
+  f.set(h, 14, n.to_double())
+}
+
+/// The first header of `a`.
+fn cd_head_at(a : FixedArray[Float]) -> Int {
+  for k in 0..<(a.length() / 64) {
+    if a[k * 64 + 5] == 13.0 {
+      return k
+    }
+  }
+  panic("no header")
+}
+
+/// Groups `ids` of `groups` set in `d` in turn, each unit's moves `m`.
+fn cd_set(d : Damage, groups : Map[Int, FixedArray[Float]], ids : Array[Int], m~ : Int = 0) -> Unit {
+  for id in ids {
+    match groups.get(id) {
+      Some(g) => d.group_set(id, g, g.length() / 64, moves=FixedArray::make(g.length() / 64, m))
+      None => panic("no group \{id}")
+    }
+  }
+}
+
+/// Frames `fs` compared in turn at `scale`, groups `ids` of `groups` set (none moving): how many said any shift; each
+/// checked to the pixel against the frame drawn whole.
+fn cd_run_groups(fs : Array[FixedArray[Float]], scale : Double, groups : Map[Int, FixedArray[Float]], ids : Array[Int], label : String) -> Int {
+  let d = Damage::new()
+  cd_set(d, groups, ids)
+  let _ = sp_next(d, fs[0], scale)
+  let mut shifts = 0
+  for s in 1..<fs.length() {
+    let parts = sp_next(d, fs[s], scale)
+    let differ = sp_kept_differs(fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+    debug_assert(differ == 0, "\{label}: \{differ} pixels differ at \{scale}x step \{s}")
+    if d.shift() is Some(_) && !sp_whole(parts) {
+      shifts += 1
+    }
+  }
+  shifts
+}
+
+test "span shift cards: a header left among moving cuts drawing a unit not finite, however deep, is never moved" {
+  for unit in cd_untold_units() {
+    let (name, put) = unit
+    let leaf = SpFrame::new()
+    put(leaf)
+    let groups : Map[Int, FixedArray[Float]] = Map::new()
+    groups.set(500, leaf.done())
+    // (the same, a header deeper: a group drawing only a header of the group drawing it)
+    let mid = SpFrame::new()
+    cd_head(mid, 500, 1, 0.0, 0.0, (0.0, 0.0, 0.0, 0.0))
+    groups.set(501, mid.done())
+    let d = Damage::new()
+    cd_set(d, groups, [500, 501])
+    guard d.info(500, false) is Some(g) else { panic("\{name}: no group") }
+    debug_assert(g.fixed.unsafe_reach, "\{name}: its reach cannot be told")
+    guard d.info(501, false) is Some(up) else { panic("\{name}: no group above") }
+    debug_assert(!up.fixed.unsafe_reach, "\{name}: the group above draws nothing of its own")
+    for top in [500, 501] {
+      let head = fn(f : SpFrame) { cd_head(f, top, 1, 0.0, 0.0, (0.0, 0.0, sp_w, sp_h)) }
+      let none = fn(_ : SpFrame) { () }
+      for at in [0, 1, 2] {
+        let pre = if at == 0 { head } else { none }
+        let mid = if at == 1 { head } else { none }
+        let more = if at == 2 { head } else { none }
+        let fs = [cd_frame(-32.0, pre~, mid~, more~), cd_frame(-78.0, pre~, mid~, more~), cd_frame(-124.0, pre~, mid~, more~)]
+        let k = cd_head_at(fs[0])
+        debug_assert(d.row_untold(group_at(fs[0], k), -1, false), "\{name} in \{top} at \{at}: untold")
+        for scale in [1.0, 2.0, 3.0] {
+          debug_assert(!d.shift_reach(fs[0], k, Rect::none(), scale), "\{name} in \{top} at \{at}: no reach at \{scale}x")
+          let n = cd_run_groups(fs, scale, groups, [500, 501], "\{name} in \{top} at \{at}")
+          debug_assert(n == 0, "\{name} in \{top} at \{at}: no shift at \{scale}x: \{n}")
+        }
+      }
+    }
+  }
+}
+
+/// A list (group 600: a box, a header drawing group 601's two, a box; four drawn out) scrolled by `off` within the
+/// viewport, over the ground.
+fn cd_list_frame(off : Double) -> FixedArray[Float] {
+  let f = SpFrame::new()
+  let _ = f.put(0, 0.0, 0.0, sp_w, sp_h, 0.95, (0.0, 0.0, sp_w, sp_h))
+  cd_head(f, 600, 4, 0.0, off, (0.0, cd_view_y0, sp_w, cd_view_y1))
+  // (standing for all four it draws out, its row's two among them: itself and three slots after it, as groups.h
+  // counts them)
+  f.set(1, 9, 4.0)
+  for _ in 0..<3 {
+    let _ = f.put(0, 0.0, 0.0, 0.0, 0.0, 0.0, (0.0, 0.0, 0.0, 0.0))
+  }
+  f.done()
+}
+
+/// The list's groups: 601 a box cut at 200 by a clip left where it is, then `second`.
+fn cd_list_groups(second : (SpFrame) -> Unit) -> Map[Int, FixedArray[Float]] {
+  let list = SpFrame::new()
+  let _ = list.put(0, 20.0, 100.0, 320.0, 30.0, 0.3, (-10000.0, -10000.0, 10000.0, 10000.0))
+  cd_head(list, 601, 2, 0.0, 0.0, (0.0, 0.0, 0.0, 0.0))
+  let _ = list.put(0, 20.0, 480.0, 320.0, 60.0, 0.5, (-10000.0, -10000.0, 10000.0, 10000.0))
+  let row = SpFrame::new()
+  let _ = row.put(0, 20.0, 150.0, 320.0, 200.0, 0.6, (0.0, 200.0, sp_w, sp_h))
+  second(row)
+  let groups : Map[Int, FixedArray[Float]] = Map::new()
+  groups.set(600, list.done())
+  groups.set(601, row.done())
+  groups
+}
+
+test "scroll shift: a list's header drawing a unit not finite is never moved, its clip told or not" {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let finite = fn(f : SpFrame) { let _ = f.put(0, 40.0, 380.0, 50.0, 20.0, 0.2, (-10000.0, -10000.0, 10000.0, 10000.0)) }
+  let cases : Array[(String, (SpFrame) -> Unit)] = [
+    ("clip top NaN", fn(f : SpFrame) { let _ = f.put(0, 40.0, 380.0, 50.0, 20.0, 0.2, (0.0, nan, sp_w, sp_h)) }),
+    ("clip foot infinite", fn(f : SpFrame) { let _ = f.put(0, 40.0, 380.0, 50.0, 20.0, 0.2, (0.0, 0.0, sp_w, inf)) }),
+    ("outer clip NaN", fn(f : SpFrame) {
+      let k = f.put(0, 40.0, 380.0, 50.0, 20.0, 0.2, (-10000.0, -10000.0, 10000.0, 10000.0))
+      f.set(k, 40, 0.0)
+      f.set(k, 41, nan)
+      f.set(k, 42, sp_w)
+      f.set(k, 43, sp_h)
+    }),
+  ]
+  let fs = [cd_list_frame(0.0), cd_list_frame(-20.0), cd_list_frame(-40.0)]
+  for scale in [1.0, 2.0, 3.0] {
+    for case in cases {
+      let (name, second) = case
+      let groups = cd_list_groups(second)
+      let d = Damage::new()
+      cd_set(d, groups, [601])
+      cd_set(d, groups, [600], m=15)
+      guard d.info(601, false) is Some(g) else { panic("\{name}: no row") }
+      debug_assert(g.fixed.unsafe_reach, "\{name}: its reach cannot be told")
+      debug_assert(d.row_untold(group_at(fs[0], 1), -1, false), "\{name}: untold")
+      debug_assert(!d.shift_reach(fs[0], 1, Rect::none(), scale), "\{name}: no reach at \{scale}x")
+      let _ = sp_next(d, fs[0], scale)
+      for s in 1..<fs.length() {
+        let parts = sp_next(d, fs[s], scale)
+        let differ = sp_kept_differs(fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+        debug_assert(d.shift() is None, "\{name}: no shift at \{scale}x step \{s}")
+        debug_assert(differ == 0, "\{name}: \{differ} pixels differ at \{scale}x step \{s}")
+      }
+    }
+    // (the same list, its row's clips all told and none short of the viewport: one shift a step, to the pixel)
+    let groups = cd_list_groups(finite)
+    let row = SpFrame::new()
+    let _ = row.put(0, 20.0, 150.0, 320.0, 200.0, 0.6, (-10000.0, -10000.0, 10000.0, 10000.0))
+    finite(row)
+    groups.set(601, row.done())
+    let d = Damage::new()
+    cd_set(d, groups, [601])
+    cd_set(d, groups, [600], m=15)
+    let _ = sp_next(d, fs[0], scale)
+    for s in 1..<fs.length() {
+      let parts = sp_next(d, fs[s], scale)
+      guard d.shift() is Some(sh) else { panic("told: no shift at \{scale}x step \{s}: \{d.whole_reason()}") }
+      debug_assert(sh.dy_px.to_double() == -20.0 * scale, "told: moved by the list at \{scale}x: \{sh.dy_px}")
+      let differ = sp_kept_differs(fs[s - 1], fs[s], parts, d.shift(), scale, groups)
+      debug_assert(differ == 0, "told: \{differ} pixels differ at \{scale}x step \{s}")
+    }
+  }
+}

@@ -224,7 +224,9 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
   if shift_reveal_dithered(a, o) || (((m / 16) & 15) == 0 && shift_outer_excludes(a, o)) {
     self.live = true
   }
-  if kind == 17 || (is_glass(kind) && a[o + 32] != f0) {
+  // (a place or clip not finite: where it reaches cannot be told, nor where it cuts (ShiftNote::edges), as of a unit
+  // left alone: Damage::shift_reach)
+  if kind == 17 || (is_glass(kind) && a[o + 32] != f0) || !place_told(a, o) {
     self.unsafe_reach = true
   }
   // Match corner_sl.h mb_sd_clip max curve reach: circular (s < 0) => 1.0x, s >= 1 => 1.25x, 0 <= s < 1 => 1.75x.
@@ -250,10 +252,13 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
     }
   }
   self.edges(a, o + 16, m, square=true)
+  // (its outer clip and its first rounded shape's rect, where it has them, cut it as its own clip does)
   if a[o + 40] != f0 || a[o + 41] != f0 || a[o + 42] != f0 || a[o + 43] != f0 {
+    if !rect_told(a, o + 40) { self.unsafe_reach = true }
     self.edges(a, o + 40, m / 16)
   }
   if inner && (a[o + 24] > f0 || a[o + 25] > f0 || a[o + 26] > f0 || a[o + 27] > f0) {
+    if !rect_told(a, o + 60) { self.unsafe_reach = true }
     self.edges(a, o + 60, m / 16384)
   }
   if kind == 17 {
@@ -708,10 +713,13 @@ fn paints_one_colour_trim(a : FixedArray[Float], j : Int, clip : Rect) -> Rect {
 /// Whether the place (0 to 3) and the clip (16 to 19) of the unit at `o` of `a` are all finite: where one is not, its
 /// reach (reach_of, Damage::shift_reach) cannot be told, the hosts cutting it otherwise than it adds up.
 fn place_told(a : FixedArray[Float], o : Int) -> Bool {
+  rect_told(a, o) && rect_told(a, o + 16)
+}
+
+/// Whether the four numbers at `at` of `a` are all finite.
+fn rect_told(a : FixedArray[Float], at : Int) -> Bool {
   // (an infinite or NaN number less itself is NaN)
-  let p = a[o] - a[o] + (a[o + 1] - a[o + 1]) + (a[o + 2] - a[o + 2]) + (a[o + 3] - a[o + 3])
-  let c = a[o + 16] - a[o + 16] + (a[o + 17] - a[o + 17]) + (a[o + 18] - a[o + 18]) + (a[o + 19] - a[o + 19])
-  p == f0 && c == f0
+  a[at] - a[at] + (a[at + 1] - a[at + 1]) + (a[at + 2] - a[at + 2]) + (a[at + 3] - a[at + 3]) == f0
 }
 
 /// As far as the pixels of unit `j` of `a` reach, put in `into` (emptied first): an unshadowed, unrotated square box

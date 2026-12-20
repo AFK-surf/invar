@@ -275,15 +275,38 @@ fn SpRaster::frame(self : SpRaster, a : FixedArray[Float], groups : Map[Int, Fix
     let o = k * 64
     if a[o + 5] == 13.0 {
       match groups.get(a[o + 12].to_int()) {
-        Some(g) => {
-          for j in 0..<(g.length() / 64) {
-            self.inst(g, j * 64, a[o].to_double(), a[o + 1].to_double(), (a[o + 16].to_double(), a[o + 17].to_double(), a[o + 18].to_double(), a[o + 19].to_double()), mask)
-          }
-        }
+        Some(g) => self.group(g, groups, a[o].to_double(), a[o + 1].to_double(), (a[o + 16].to_double(), a[o + 17].to_double(), a[o + 18].to_double(), a[o + 19].to_double()), mask, 1)
         None => ()
       }
     } else {
       self.inst(a, o, 0.0, 0.0, none, mask)
+    }
+  }
+}
+
+/// Group `g` (`depth` deep) moved by `mx`, `my` and cut to `cut`, drawn where `mask` holds: a header in it its group
+/// moved by it as well and cut also to its clip where it has one (all 0: none), as groups.h draws them.
+fn SpRaster::group(self : SpRaster, g : FixedArray[Float], groups : Map[Int, FixedArray[Float]], mx : Double, my : Double, cut : (Double, Double, Double, Double), mask : FixedArray[Bool], depth : Int) -> Unit {
+  for j in 0..<(g.length() / 64) {
+    let o = j * 64
+    if g[o + 5] != 13.0 {
+      self.inst(g, o, mx, my, cut, mask)
+      continue
+    }
+    if depth >= 8 {
+      continue
+    }
+    match groups.get(g[o + 12].to_int()) {
+      Some(c) => {
+        let own = g[o + 16] != 0.0 || g[o + 17] != 0.0 || g[o + 18] != 0.0 || g[o + 19] != 0.0
+        let inner = if own {
+          (dmax(g[o + 16].to_double(), cut.0), dmax(g[o + 17].to_double(), cut.1), dmin(g[o + 18].to_double(), cut.2), dmin(g[o + 19].to_double(), cut.3))
+        } else {
+          cut
+        }
+        self.group(c, groups, mx + g[o].to_double(), my + g[o + 1].to_double(), inner, mask, depth + 1)
+      }
+      None => ()
     }
   }
 }
