@@ -173,6 +173,27 @@ static void test_hvcc_valid_direct(void) {
   one_byte_pps[102] = 0x44;  // forbidden_zero_bit == 0, nalu_type == 34
   assert(hvcc_valid(one_byte_pps, (int32_t)sizeof(one_byte_pps)) == 0);
 
+  // 2-byte header-only NALU (len < 3): keep valid VPS + SPS, shrink only PPS to its valid 2-byte
+  // header (0x44 0x01) so removing the len < 3 check alone would make hvcc_valid() return 1.
+  uint8_t two_byte_pps[97 + 3 + 2 + 2];
+  memcpy(two_byte_pps, TEST_HVCC, 97);
+  two_byte_pps[97] = 0xa2;   // PPS array (type 34)
+  two_byte_pps[98] = 0;
+  two_byte_pps[99] = 1;      // 1 unit
+  two_byte_pps[100] = 0;
+  two_byte_pps[101] = 2;     // len == 2 (< 3)
+  two_byte_pps[102] = 0x44;  // forbidden_zero_bit == 0, nalu_type == 34
+  two_byte_pps[103] = 0x01;  // nuh_layer_id == 0, nuh_temporal_id_plus1 == 1
+  assert(hvcc_valid(two_byte_pps, (int32_t)sizeof(two_byte_pps)) == 0);
+
+  // nuh_temporal_id_plus1 == 0 (ITU-T H.265 7.4.2.2) on the VPS, SPS, or PPS NALU (headers at 28, 57, 102).
+  const size_t nalu_offs[3] = {28, 57, 102};
+  for (int i = 0; i < 3; i++) {
+    memcpy(buf, TEST_HVCC, sizeof(TEST_HVCC));
+    buf[nalu_offs[i] + 1] &= (uint8_t)~7u;
+    assert(hvcc_valid(buf, (int32_t)sizeof(TEST_HVCC)) == 0);
+  }
+
   // Missing PPS (only VPS + SPS: first 97 bytes with numOfArrays = 2).
   memcpy(buf, TEST_HVCC, 97);
   buf[22] = 2;

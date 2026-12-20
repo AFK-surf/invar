@@ -73,6 +73,7 @@
 #include <wmcodecdsp.h>
 #include <xaudio2.h>
 #include <mmdeviceapi.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1263,60 +1264,111 @@ static void h264_free(Stream *s) {
   s->h264 = NULL;
 }
 
-// a NAL after a start code, at the end of the config's head
-static void head_put(H264 *d, const uint8_t *nal, size_t len) {
-  uint8_t *p = d->head + d->nhead;
+// the config's head let go: what a rejected config leaves
+static void head_clear(H264 *d) {
+  free(d->head);
+  d->head = NULL;
+  d->nhead = 0;
+}
+
+// a NAL after a start code, at `*pos` in `dst`
+static void head_put(uint8_t *dst, size_t *pos, const uint8_t *nal, size_t len) {
+  uint8_t *p = dst + *pos;
   p[0] = p[1] = p[2] = 0, p[3] = 1;
   memcpy(p + 4, nal, len);
-  d->nhead += 4 + len;
+  *pos += 4 + len;
 }
 
-// the avcC's NAL lengths' size, and its SPS and PPS in Annex B: 0 not an avcC
+// the avcC's (ISO/IEC 14496-15 5.3.3.1) NAL lengths' size, and its SPS and PPS in Annex B: 0 not an avcC (head let
+// go). At least one SPS; each NAL non-empty and whole; bytes after the PPS (the high profiles' extension) are kept out.
 static int avcc_read(H264 *d, const uint8_t *a, size_t n) {
-  if (n < 7 || a[0] != 1) return 0;
-  d->nal_len = (a[4] & 3) + 1;
-  free(d->head);
-  d->head = (uint8_t *)malloc(n * 2 + 16);
-  d->nhead = 0;
-  size_t at = 5;
-  for (int set = 0; set < 2 && at < n; set++) {
+  if (!a || n < 7 || a[0] != 1) return head_clear(d), 0;
+  int nal_len = (a[4] & 3) + 1;
+  if (nal_len == 3) return head_clear(d), 0;
+  size_t at = 5, out_bytes = 0;
+  for (int set = 0; set < 2; set++) {
+    if (at >= n) return head_clear(d), 0;
     int count = set == 0 ? (a[at] & 31) : a[at];
     at++;
-    for (int i = 0; i < count && at + 2 <= n; i++) {
+    if (set == 0 && count == 0) return head_clear(d), 0;
+    for (int i = 0; i < count; i++) {
+      if (at + 2 > n) return head_clear(d), 0;
       size_t len = ((size_t)a[at] << 8) | a[at + 1];
       at += 2;
-      if (len > n - at) break;
-      head_put(d, a + at, len);
+      if (len == 0 || len > n - at || 4 + len > SIZE_MAX - out_bytes) return head_clear(d), 0;
+      out_bytes += 4 + len;
       at += len;
     }
   }
-  return d->nhead > 0;
+  if (out_bytes == 0) return head_clear(d), 0;
+  uint8_t *buf = (uint8_t *)malloc(out_bytes);
+  if (!buf) return head_clear(d), 0;
+  size_t pos = 0;
+  at = 5;
+  for (int set = 0; set < 2; set++) {
+    int count = set == 0 ? (a[at] & 31) : a[at];
+    at++;
+    for (int i = 0; i < count; i++) {
+      size_t len = ((size_t)a[at] << 8) | a[at + 1];
+      at += 2;
+      head_put(buf, &pos, a + at, len);
+      at += len;
+    }
+  }
+  free(d->head);
+  d->head = buf;
+  d->nhead = out_bytes;
+  d->nal_len = nal_len;
+  return 1;
 }
 
-// the hvcC's (ISO/IEC 14496-15 8.3.3) NAL lengths' size, and its VPS, SPS and PPS (and whatever else it carries) in
-// Annex B: 0 not an hvcC
+// the hvcC's (ISO/IEC 14496-15 8.3.3) NAL lengths' size, and its NALs in Annex B: 0 not an hvcC (head let go). The
+// same checks as Linux's hvcc_valid: reserved bit 6 of each array clear, each NAL whole, at least 3 bytes,
+// forbidden_zero_bit clear, of its array's type, nuh_temporal_id_plus1 non-zero; no bytes after; VPS, SPS and PPS.
 static int hvcc_read(H264 *d, const uint8_t *a, size_t n) {
-  if (n < 23 || a[0] != 1) return 0;
-  d->nal_len = (a[21] & 3) + 1;
-  if (d->nal_len == 3) return 0;
-  free(d->head);
-  d->head = (uint8_t *)malloc(n * 2 + 16);
-  d->nhead = 0;
-  int arrays = a[22], sets = 0;
-  size_t at = 23;
-  for (int k = 0; k < arrays && at + 3 <= n; k++) {
+  if (!a || n < 23 || a[0] != 1) return head_clear(d), 0;
+  int nal_len = (a[21] & 3) + 1;
+  if (nal_len == 3) return head_clear(d), 0;
+  int arrays = a[22], have_vps = 0, have_sps = 0, have_pps = 0;
+  size_t at = 23, out_bytes = 0;
+  for (int k = 0; k < arrays; k++) {
+    if (at + 3 > n || (a[at] & 0x40) != 0) return head_clear(d), 0;
     int type = a[at] & 0x3f, units = (a[at + 1] << 8) | a[at + 2];
     at += 3;
-    for (int i = 0; i < units && at + 2 <= n; i++) {
+    for (int i = 0; i < units; i++) {
+      if (at + 2 > n) return head_clear(d), 0;
       size_t len = ((size_t)a[at] << 8) | a[at + 1];
       at += 2;
-      if (len > n - at) return 0;
-      head_put(d, a + at, len);
-      if (type >= 32 && type <= 34) sets++;
+      if (len < 3 || len > n - at || (a[at] & 0x80) != 0 || ((a[at] >> 1) & 0x3f) != type || (a[at + 1] & 7) == 0 ||
+          4 + len > SIZE_MAX - out_bytes)
+        return head_clear(d), 0;
+      out_bytes += 4 + len;
+      if (type == 32) have_vps = 1;
+      else if (type == 33) have_sps = 1;
+      else if (type == 34) have_pps = 1;
       at += len;
     }
   }
-  return sets >= 3;
+  if (at != n || !have_vps || !have_sps || !have_pps || out_bytes == 0) return head_clear(d), 0;
+  uint8_t *buf = (uint8_t *)malloc(out_bytes);
+  if (!buf) return head_clear(d), 0;
+  size_t pos = 0;
+  at = 23;
+  for (int k = 0; k < arrays; k++) {
+    int units = (a[at + 1] << 8) | a[at + 2];
+    at += 3;
+    for (int i = 0; i < units; i++) {
+      size_t len = ((size_t)a[at] << 8) | a[at + 1];
+      at += 2;
+      head_put(buf, &pos, a + at, len);
+      at += len;
+    }
+  }
+  free(d->head);
+  d->head = buf;
+  d->nhead = out_bytes;
+  d->nal_len = nal_len;
+  return 1;
 }
 
 // Whether `a` (n bytes) are whole OBUs (AV1's low overhead format, each but the last with its size) and whether a
@@ -1327,7 +1379,7 @@ static int obus_seq(const uint8_t *a, size_t n) {
     uint8_t head = a[at];
     if (head & 0x80) return -1;
     int type = (head >> 3) & 15, ext = (head >> 2) & 1, sized = (head >> 1) & 1;
-    at += 1 + ext;
+    at += 1 + (size_t)ext;
     if (at > n) return -1;
     size_t len = n - at;
     if (sized) {
@@ -1350,15 +1402,18 @@ static int obus_seq(const uint8_t *a, size_t n) {
 // An AV1 config: an av1C (AV1-ISOBMFF 2.3: its marker and version 0x81, three bytes more, then its configOBUs) or
 // OBUs alone (a sequence header), kept as they are to put before a key frame that has none: 0 neither
 static int av1c_read(H264 *d, const uint8_t *a, size_t n) {
+  if (!a && n > 0) return head_clear(d), 0;
   if (n >= 4 && a[0] == 0x81) a += 4, n -= 4;
   int seq = obus_seq(a, n);
-  if (seq < 0) return 0;
+  if (seq < 0) return head_clear(d), 0;
+  uint8_t *buf = (uint8_t *)malloc(n ? n : 1);
+  if (!buf) return head_clear(d), 0;
+  if (n) memcpy(buf, a, n);
+  free(d->head);
+  d->head = buf;
+  d->nhead = n;
   d->nal_len = 0;
   d->seq = seq;
-  free(d->head);
-  d->head = (uint8_t *)malloc(n ? n : 1);
-  if (n) memcpy(d->head, a, n);
-  d->nhead = n;
   return 1;
 }
 
