@@ -79,6 +79,11 @@ test "present_stats: rate diagnostics sum within one window and omit unknown set
     display_mode_changes: 1,
     surface_rate_hz: 120.0,
     surface_rate_calls: 2,
+    active_hz_90: 2,
+    active_hz_mid: 1,
+    active_period_min_ms: 8.33,
+    active_period_max_ms: 16.67,
+    active_mode_mismatch: 3,
   }
   let push = fn(d : hostapi::RateDiag) {
     t.push_present_sample({ ..ps_sample(4, 0, 0), rate_diag: d })
@@ -110,8 +115,13 @@ test "present_stats: rate diagnostics sum within one window and omit unknown set
     display_mode_changes: 0,
     surface_rate_hz: 0.0,
     surface_rate_calls: 1,
+    active_hz_90: 0,
+    active_hz_mid: 4,
+    active_period_min_ms: 6.94,
+    active_period_max_ms: 12.5,
+    active_mode_mismatch: 0,
   })
-  check("{\"active_hz_60\":3,\"active_vote_top\":6,\"active_settling\":9,\"settling_redraws\":12,\"thermal_flags\":3,\"peak_rate_setting\":90,\"display_mode_hz\":120,\"display_mode_changes\":2,\"surface_rate_hz\":0,\"surface_rate_calls\":5}")
+  check("{\"active_hz_60\":3,\"active_vote_top\":6,\"active_settling\":9,\"settling_redraws\":12,\"thermal_flags\":3,\"peak_rate_setting\":90,\"display_mode_hz\":120,\"display_mode_changes\":2,\"surface_rate_hz\":0,\"surface_rate_calls\":5,\"active_hz_90\":4,\"active_hz_mid\":6,\"active_period_min_ms\":6.9,\"active_period_max_ms\":16.7,\"active_mode_mismatch\":6}")
   push({
     ..r,
     thermal_flags: -1,
@@ -120,6 +130,11 @@ test "present_stats: rate diagnostics sum within one window and omit unknown set
     display_mode_changes: -1,
     surface_rate_hz: -1.0,
     surface_rate_calls: -1,
+    active_hz_90: -1,
+    active_hz_mid: -1,
+    active_period_min_ms: -1.0,
+    active_period_max_ms: -1.0,
+    active_mode_mismatch: -1,
   })
   check("{\"active_hz_60\":1,\"active_vote_top\":2,\"active_settling\":3,\"settling_redraws\":4}")
   push(r)

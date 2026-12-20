@@ -96,12 +96,13 @@ final class FrameMail<G> {
      * ({@code active}: what it said moves on, the hand moving what it holds, a finger down), asking for the next vsync
      * ({@code askedNext}), drawn at the vsync after the frame before's ({@code following}), made under the low-rate
      * vote itself ({@code paced}: the vote now, not the one it is leaving; Taken.paced is wider, for the GL's timing),
-     * its continuity, and the display's frame (ns) and top rate as it was made.
+     * its continuity, the display's frame (ns) and top rate as it was made, and the rate of the display's mode as last
+     * read ({@code displayModeHz}, Display.getRefreshRate(); 0 not known).
      */
     static final class Motion {
         final boolean active, askedNext, following, paced, voteTop, settling;
         final long continuityGen, periodNs;
-        final float topRate;
+        final float topRate, displayModeHz;
 
         Motion(boolean active, boolean askedNext, boolean following, boolean paced, long continuityGen, long periodNs,
                float topRate) {
@@ -110,6 +111,12 @@ final class FrameMail<G> {
 
         Motion(boolean active, boolean askedNext, boolean following, boolean paced, long continuityGen, long periodNs,
                float topRate, boolean voteTop, boolean settling) {
+            this(active, askedNext, following, paced, continuityGen, periodNs, topRate, voteTop, settling, 0f);
+        }
+
+        Motion(boolean active, boolean askedNext, boolean following, boolean paced, long continuityGen, long periodNs,
+               float topRate, boolean voteTop, boolean settling, float displayModeHz) {
+            this.displayModeHz = displayModeHz;
             this.voteTop = voteTop;
             this.settling = settling;
             this.active = active;

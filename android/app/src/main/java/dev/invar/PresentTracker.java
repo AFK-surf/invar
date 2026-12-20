@@ -46,9 +46,17 @@ final class PresentTracker {
     static final long GPU_MOST_NS = 60_000_000_000L;
     /** Gaps this long or longer are a rest, not a motion's stale refreshes. */
     static final long GAP_MOST_NS = 2_000_000_000L;
-    /** The fields of {@link #take}: counts, then the worst GPU time and miss (ms), then the display's top rate (Hz). */
-    static final int FIELDS = 19;
+    /**
+     * The fields of {@link #take}: counts, then the worst GPU time and miss (ms), then the display's top rate (Hz), then
+     * the rate diagnostics (active frames by measured period, its fewest and most ms, and those off the display's mode).
+     */
+    static final int FIELDS = 24;
     static final long HZ_60_PERIOD_NS = (long) (1e9 / 65.0); // ThermalState.LOW
+    /** Active frames' measured period buckets: 82..96 Hz (a true 90 Hz; 96 Hz is 1.25e9 / 120's bound), 65..82 Hz. */
+    static final long HZ_90_PERIOD_NS = (long) (1e9 / 96.0);
+    static final long HZ_80_PERIOD_NS = (long) (1e9 / 82.0);
+    /** A frame's measured rate this far off the display's mode (a fraction of it) counts as off its mode. */
+    static final double MODE_MISMATCH = 0.10;
 
     // the frames in flight, a ring oldest first (head, count)
     private final long[] id = new long[SLOTS];
@@ -58,6 +66,7 @@ final class PresentTracker {
     private final long[] shows = new long[SLOTS];
     private final long[] period = new long[SLOTS];
     private final float[] topRate = new float[SLOTS];
+    private final float[] modeHz = new float[SLOTS];
     private final long[] gen = new long[SLOTS];
     private final long[] submitted = new long[SLOTS];
     private final boolean[] paced = new boolean[SLOTS];
@@ -86,6 +95,8 @@ final class PresentTracker {
     private double trueGpuMs, timedTrueGpuMs;
     private int timedTrueGpuFrames;
     private int activeHz60, activeVoteTop, activeSettling, settlingRedraws;
+    private int activeHz90, activeHzMid, activeModeMismatch;
+    private double activePeriodMinMs, activePeriodMaxMs;
     private boolean changed;
 
     /**
@@ -120,6 +131,18 @@ final class PresentTracker {
                 float top, long continuityGen, boolean isPaced, boolean isGpuPaced, boolean isActive,
                 boolean isAskedNext, boolean isFollowing, boolean isAfterQuiet, long submittedNs,
                 boolean votedTop, boolean wasSettling) {
+        submit(frameId, drawStartNs, drawEndNs, cpuDeltaNs, showsNs, framePeriodNs, top, continuityGen, isPaced,
+                isGpuPaced, isActive, isAskedNext, isFollowing, isAfterQuiet, submittedNs, votedTop, wasSettling, 0f);
+    }
+
+    /**
+     * As the one before, with the rate of the display's mode as the frame was made ({@code displayModeHz},
+     * Display.getRefreshRate(); 0 not known): an active frame's measured period this far off it counts as off its mode.
+     */
+    void submit(long frameId, long drawStartNs, long drawEndNs, long cpuDeltaNs, long showsNs, long framePeriodNs,
+                float top, long continuityGen, boolean isPaced, boolean isGpuPaced, boolean isActive,
+                boolean isAskedNext, boolean isFollowing, boolean isAfterQuiet, long submittedNs,
+                boolean votedTop, boolean wasSettling, float displayModeHz) {
         if (frameId < 0) return;
         int i;
         boolean again = false;
@@ -145,6 +168,7 @@ final class PresentTracker {
         shows[i] = showsNs;
         period[i] = framePeriodNs;
         topRate[i] = top;
+        modeHz[i] = displayModeHz;
         gen[i] = continuityGen;
         paced[i] = isPaced;
         gpuPaced[i] = isGpuPaced;
@@ -201,6 +225,8 @@ final class PresentTracker {
         // presentPoll takes present counts after each poll, but a redraw can arrive between polls.
         if (presentFrames == 0 && trueGpuFrames == 0) changed = false;
         activeHz60 = activeVoteTop = activeSettling = settlingRedraws = 0;
+        activeHz90 = activeHzMid = activeModeMismatch = 0;
+        activePeriodMinMs = activePeriodMaxMs = 0;
     }
 
     void noteSettlingRedraw() {
@@ -221,7 +247,9 @@ final class PresentTracker {
      * active frames, active jank, active at a low rate, true GPU frames, over 8.3 ms, over 16.7 ms, the worst true GPU
      * time (ms), the worst miss (ms), the display's top rate (Hz, 0 not known), the true GPU time summed (ms), that of
      * the frames timed by stage summed (ms) and how many, active frames at 65 Hz or less, with a top vote,
-     * or with glass settling, and settling-only redraws. Returns true for a new delta and clears it.
+     * or with glass settling, and settling-only redraws, then active frames measured at 82..96 Hz and at 65..82 Hz,
+     * the fewest and most ms of an active frame's measured period (0 none), and active frames whose measured rate is
+     * more than 10% off the display's mode said with it. Returns true for a new delta and clears it.
      */
     boolean take(double[] out) {
         if (!changed) return false;
@@ -244,7 +272,14 @@ final class PresentTracker {
         out[16] = activeVoteTop;
         out[17] = activeSettling;
         out[18] = settlingRedraws;
+        out[19] = activeHz90;
+        out[20] = activeHzMid;
+        out[21] = activePeriodMinMs;
+        out[22] = activePeriodMaxMs;
+        out[23] = activeModeMismatch;
         activeHz60 = activeVoteTop = activeSettling = settlingRedraws = 0;
+        activeHz90 = activeHzMid = activeModeMismatch = 0;
+        activePeriodMinMs = activePeriodMaxMs = 0;
         presentFrames = presentJank = presentMissedBeats = activeFrames = activeJank = activeLowHz = 0;
         trueGpuFrames = trueGpuOver8 = trueGpuOver16 = 0;
         trueGpuWorstMs = worstMissMs = topHz = 0;
@@ -321,6 +356,15 @@ final class PresentTracker {
             activeFrames++;
             if (topRate[i] > 0 && p > (long) (1.25e9 / topRate[i])) activeLowHz++;
             if (p >= HZ_60_PERIOD_NS) activeHz60++;
+            if (p > 0) {
+                if (p >= HZ_90_PERIOD_NS && p < HZ_80_PERIOD_NS) activeHz90++;
+                else if (p >= HZ_80_PERIOD_NS && p < HZ_60_PERIOD_NS) activeHzMid++;
+                double ms = p / 1e6;
+                if (activePeriodMinMs <= 0 || ms < activePeriodMinMs) activePeriodMinMs = ms;
+                if (ms > activePeriodMaxMs) activePeriodMaxMs = ms;
+                float mode = modeHz[i];
+                if (mode > 0f && Math.abs(1e9 / p - mode) > MODE_MISMATCH * mode) activeModeMismatch++;
+            }
             if (voteTop[i]) activeVoteTop++;
             if (settling[i]) activeSettling++;
         }

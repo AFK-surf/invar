@@ -147,6 +147,17 @@ pub struct RateDiag {
   pub surface_rate_hz : Double
   /// Count of successful Surface.setFrameRate() calls in this window (-1 if unknown).
   pub surface_rate_calls : Int
+  /// Active frames whose measured frame period was 82..96 Hz (a true 90 Hz; -1 if unknown).
+  pub active_hz_90 : Int
+  /// Active frames whose measured frame period was 65..82 Hz (-1 if unknown).
+  pub active_hz_mid : Int
+  /// Fewest ms of an active frame's measured period in this window (-1 if unknown or none shown).
+  pub active_period_min_ms : Double
+  /// Most ms of an active frame's measured period in this window (-1 if unknown or none shown).
+  pub active_period_max_ms : Double
+  /// Active frames whose measured rate was more than 10% off the Display.getRefreshRate() said with them: the system
+  /// (Choreographer / SurfaceFlinger) pacing apart from the panel's mode (-1 if unknown).
+  pub active_mode_mismatch : Int
 }
 
 ///|
@@ -162,6 +173,11 @@ pub fn RateDiag::unknown() -> RateDiag {
     display_mode_changes: -1,
     surface_rate_hz: -1.0,
     surface_rate_calls: -1,
+    active_hz_90: -1,
+    active_hz_mid: -1,
+    active_period_min_ms: -1.0,
+    active_period_max_ms: -1.0,
+    active_mode_mismatch: -1,
   }
 }
 
@@ -171,8 +187,17 @@ pub fn RateDiag::known(self : RateDiag) -> Bool {
 }
 
 ///|
-/// Sum the counts and keep all flags seen and the last known rate settings.
+/// Sum the counts and keep all flags seen, the last known rate settings, and the fewest and most period ms.
 pub fn RateDiag::add(self : RateDiag, other : RateDiag) -> RateDiag {
+  let count = fn(a : Int, b : Int) -> Int {
+    if a < 0 {
+      b
+    } else if b < 0 {
+      a
+    } else {
+      a + b
+    }
+  }
   if !self.known() {
     return other
   }
@@ -208,6 +233,27 @@ pub fn RateDiag::add(self : RateDiag, other : RateDiag) -> RateDiag {
     } else {
       self.surface_rate_calls + other.surface_rate_calls
     },
+    active_hz_90: count(self.active_hz_90, other.active_hz_90),
+    active_hz_mid: count(self.active_hz_mid, other.active_hz_mid),
+    active_period_min_ms: if self.active_period_min_ms <= 0.0 {
+      other.active_period_min_ms
+    } else if other.active_period_min_ms <= 0.0 {
+      self.active_period_min_ms
+    } else if other.active_period_min_ms < self.active_period_min_ms {
+      other.active_period_min_ms
+    } else {
+      self.active_period_min_ms
+    },
+    active_period_max_ms: if self.active_period_max_ms <= 0.0 {
+      other.active_period_max_ms
+    } else if other.active_period_max_ms <= 0.0 {
+      self.active_period_max_ms
+    } else if other.active_period_max_ms > self.active_period_max_ms {
+      other.active_period_max_ms
+    } else {
+      self.active_period_max_ms
+    },
+    active_mode_mismatch: count(self.active_mode_mismatch, other.active_mode_mismatch),
   }
 }
 
@@ -742,9 +788,10 @@ fn gpu_stages_of_slots(a : FixedArray[Double], at : Int) -> GpuStages {
 /// The fields a host fills (mb_host_present_sample), in PresentSample's order: its first twelve, then its stages'
 /// sixteen (PresentStages' order), then the GPU's stages' twenty-two (GpuStages' order), then the true GPU times
 /// summed (true_gpu_ms, timed_true_gpu_ms, timed_true_gpu_frames), then the surface's part's six (SurfacePart's
-/// order), ten miss reasons, seventeen precondition counts, six area counts and the A/B mask, then ten RateDiag slots.
-/// Older hosts may stop after 12, 28, 50, 53, 59, 69, 93 or 99 slots. Missing groups and slots left at -1 are unknown.
-pub let present_sample_slots : Int = 103
+/// order), ten miss reasons, seventeen precondition counts, six area counts and the A/B mask, then fifteen RateDiag
+/// slots. Older hosts may stop after 12, 28, 50, 53, 59, 69, 93, 99 or 103 slots. Missing groups and slots left at -1
+/// are unknown.
+pub let present_sample_slots : Int = 108
 
 ///|
 /// The slots a host must fill at least (the twelve before the stages).
@@ -800,6 +847,7 @@ pub fn PresentSample::of_slots(a : FixedArray[Double]) -> Option[PresentSample] 
     surface_part: surface_part_of_slots(a, 53),
     rate_diag: if a.length() >= 99 && a[93] >= 0.0 {
       let has_ext = a.length() >= 103
+      let has_period = a.length() >= 108
       RateDiag::{
         active_hz_60: a[93].to_int(),
         active_vote_top: a[94].to_int(),
@@ -811,6 +859,11 @@ pub fn PresentSample::of_slots(a : FixedArray[Double]) -> Option[PresentSample] 
         display_mode_changes: if has_ext { a[100].to_int() } else { -1 },
         surface_rate_hz: if has_ext { a[101] } else { -1.0 },
         surface_rate_calls: if has_ext { a[102].to_int() } else { -1 },
+        active_hz_90: if has_period { a[103].to_int() } else { -1 },
+        active_hz_mid: if has_period { a[104].to_int() } else { -1 },
+        active_period_min_ms: if has_period { a[105] } else { -1.0 },
+        active_period_max_ms: if has_period { a[106] } else { -1.0 },
+        active_mode_mismatch: if has_period { a[107].to_int() } else { -1 },
       }
     } else {
       RateDiag::unknown()
