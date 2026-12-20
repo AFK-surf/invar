@@ -7782,12 +7782,15 @@ static void win_sync_backdrop_rect(int wid, WinSlot *w) {
 int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h, double radius) {
   if (win_slot_is_overlay(win_active)) return 0;
   int kind = mb_win_backdrop_rect_kind(x, y, w, h);
+  // Non-finite geometry is refused without touching an active rect; a non-empty one before the first window, said.
+  if (kind < 0) return 0;
+  if (kind > 0 && first_refused("setting a window backdrop rect")) return 0;
   if (!render_ready || win_active < 0 || win_active >= MB_WINS || !win_slots[win_active].h ||
       win_slots[win_active].closing) {
     return kind == 0 ? 1 : 0;
   }
   WinSlot *s = &win_slots[win_active];
-  if (kind <= 0) {
+  if (kind == 0) {
     s->backdrop_rect_on = 0;
     s->backdrop_rect_dirty = 0;
     s->backdrop_rect_visible = 0;
@@ -7798,7 +7801,7 @@ int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h,
       if (s->backdrop_host) win_sync_panel(win_active, s);
       else (void)win_apply_backdrop(win_active, s->backdrop);
     }
-    return kind == 0 ? 1 : 0;
+    return 1;
   }
   // Reject ineligible opaque/texture surfaces or float-overflowing coordinates up front
   // without disturbing an active window-wide backdrop or previous clipped rect.

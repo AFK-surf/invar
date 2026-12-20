@@ -534,6 +534,8 @@ int main(void) {
     CHECK(mb_win_backdrop_rect_kind(nan_v, 0.0, 200.0, 140.0) == -1);
     CHECK(mb_win_backdrop_rect_kind(0.0, 0.0, inf_v, 140.0) == -1);
     CHECK(mb_win_backdrop_rect_kind(nan_v, 0.0, 0.0, 0.0) == -1);
+    CHECK(mb_win_backdrop_rect_kind(0.0, -inf_v, 200.0, 140.0) == -1);
+    CHECK(mb_win_backdrop_rect_kind(0.0, 0.0, 200.0, nan_v) == -1);
     CHECK(mb_win_backdrop_rect_valid(8.0, 8.0, 200.0, 140.0) == 1);
     CHECK(mb_win_backdrop_rect_valid(0.0, 0.0, 0.0, 140.0) == 0);
     CHECK(mb_win_backdrop_rect_valid(0.0, 0.0, 200.0, -1.0) == 0);

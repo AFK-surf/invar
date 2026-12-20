@@ -1241,6 +1241,7 @@ pub fn window_backdrop_forget(wid : Int) -> Unit {
 /// Clip the active window's native host backdrop material (e.g. Windows 11 DirectComposition
 /// HostBackdropBrush Acrylic) to a rounded rectangle `(x, y, w, h, radius)` in logical points.
 /// Passing non-positive `w` or `h` clears the custom clipped backdrop region and returns `true`.
+/// Any non-finite coordinate or size returns `false` and leaves an active rect as it was.
 /// On unsupported platforms or when transparency/hardware composition is unavailable, setting a
 /// non-empty rect returns `false` so callers can fall back to an opaque surface.
 pub fn set_window_backdrop_rect(x : Double, y : Double, w : Double, h : Double, radius : Double) -> Bool {

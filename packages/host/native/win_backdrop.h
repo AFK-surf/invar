@@ -101,7 +101,7 @@ static inline int mb_win_backdrop_mode(int clear, int frameless, double corner_r
 // Classifies a clipped HostBackdropBrush rectangle request (x, y, w, h) in logical points:
 //  1: valid non-empty rect (all finite, w > 0 && h > 0) -> attach/update
 //  0: explicit clear (all finite, w <= 0 || h <= 0) -> clear and return true
-// -1: invalid (any non-finite coordinate or dimension) -> clear any active rect and return false
+// -1: invalid (any non-finite coordinate or dimension) -> reject without modifying an active rect and return false
 static inline int mb_win_backdrop_rect_kind(double x, double y, double w, double h) {
   if (x - x != 0.0 || y - y != 0.0 || w - w != 0.0 || h - h != 0.0) return -1;
   return (w > 0.0 && h > 0.0) ? 1 : 0;
