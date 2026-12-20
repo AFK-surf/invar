@@ -5115,6 +5115,160 @@ static void test_gpu3d_set_api_and_slot_invalidation(void) {
   }
 }
 
+// Closed-loop presenting (mb_render_present_busy_of, asked by mac_app.m's tick before it builds a frame): a window is
+// busy while a frame the app built waits to be drawn (never a settle step's) or the presenting queue waits on a
+// drawable for it, each window alone; out of range or let go of, never. A tick that builds only when its window is not
+// busy has no frame taken over (present_replaced) however long the queue is held; one that builds every tick has.
+static void test_present_busy_of(CAMetalLayer *layer, CAMetalLayer *layer2) {
+  int f0 = failed;
+  Scene s = {.W = 400, .H = 300};
+  int has = 0, queued = 0;
+  ps_test_no_handler = 1;
+  mb_render_use(0);
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  present_drain();
+  // 1. out of range, idle
+  CHECK(mb_render_present_busy_of(-1) == 0);
+  CHECK(mb_render_present_busy_of(MB_WINS) == 0);
+  CHECK(mb_render_present_busy_of(0) == 0);
+  // 2. waiting on a drawable (the flag draw_frame holds around nextDrawable)
+  atomic_store(&render_wins[0].waiting_drawable, 1);
+  CHECK(mb_render_present_busy_of(0) == 1);
+  atomic_store(&render_wins[0].waiting_drawable, 0);
+  CHECK(mb_render_present_busy_of(0) == 0);
+  // 3. a frame the app built waiting behind the held queue: busy; a settle step's frame waiting: not
+  dispatch_semaphore_t gate = dispatch_semaphore_create(0);
+  dispatch_async(present_q, ^{
+    dispatch_semaphore_wait(gate, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+  });
+  mb_render_frame_motion(0, 1.0 / 120.0, 120, 0, 0, 0);
+  plain_frame(&s, 30);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  pending_of(0, &has, &queued);
+  CHECK(has && queued == 1);
+  CHECK(mb_render_present_busy_of(0) == 1);
+  os_unfair_lock_lock(&present_mu);
+  render_wins[0].pending->is_settle = 1;
+  os_unfair_lock_unlock(&present_mu);
+  CHECK(mb_render_present_busy_of(0) == 0);
+  os_unfair_lock_lock(&present_mu);
+  render_wins[0].pending->is_settle = 0;
+  MBFrame *a_pending = render_wins[0].pending;
+  os_unfair_lock_unlock(&present_mu);
+  // 4. windows apart: window 1 idle while window 0 is busy; its own frame handed over makes it busy, window 0's
+  // waiting frame left as it was
+  mb_render_use(1);
+  mb_render_init(layer2);
+  mb_render_set_size(400, 300, 2);
+  CHECK(mb_render_present_busy_of(1) == 0);
+  atomic_store(&render_wins[0].waiting_drawable, 1);
+  CHECK(mb_render_present_busy_of(0) == 1 && mb_render_present_busy_of(1) == 0);
+  atomic_store(&render_wins[0].waiting_drawable, 0);
+  int32_t r0 = atomic_load(&present_replaced);
+  mb_render_frame_motion(1, 1.0 / 120.0, 120, 0, 0, 0);
+  plain_frame(&s, 60);
+  mb_host_render_dirty(0, 0, 400, 300);
+  mb_render_present(s.d, s.n, 1, 1, 1);
+  CHECK(mb_render_present_busy_of(1) == 1 && mb_render_present_busy_of(0) == 1);
+  os_unfair_lock_lock(&present_mu);
+  CHECK(render_wins[0].pending == a_pending && render_wins[1].pending != a_pending);
+  os_unfair_lock_unlock(&present_mu);
+  CHECK(atomic_load(&present_replaced) == r0);
+  a_pending = nil;
+  // 5. let go of: never busy after, whatever it held (its frame taken back, the flag cleared)
+  atomic_store(&render_wins[1].waiting_drawable, 1);
+  mb_render_forget(1);
+  CHECK(mb_render_present_busy_of(1) == 0);
+  CHECK(atomic_load(&render_wins[1].waiting_drawable) == 0);
+  mb_render_use(0);
+  // 6. ticks against the held queue: one building only while not busy takes over no frame; one building every tick
+  // takes over each before
+  r0 = atomic_load(&present_replaced);
+  int built = 0;
+  for (int k = 0; k < 6; k++) {
+    if (mb_render_present_busy_of(0)) continue;
+    plain_frame(&s, 40 + k);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    built++;
+  }
+  CHECK(built == 0 && atomic_load(&present_replaced) == r0);
+  for (int k = 0; k < 3; k++) {
+    plain_frame(&s, 50 + k);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+  }
+  CHECK(atomic_load(&present_replaced) == r0 + 3);
+  dispatch_semaphore_signal(gate);
+  present_drain();
+  CHECK(mb_render_present_busy_of(0) == 0);
+  // (the queue free: a tick asking before each frame builds every one, none taken over)
+  r0 = atomic_load(&present_replaced);
+  built = 0;
+  for (int k = 0; k < 4; k++) {
+    present_drain();
+    if (mb_render_present_busy_of(0)) continue;
+    plain_frame(&s, 70 + k);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    built++;
+  }
+  present_drain();
+  CHECK(built == 4 && atomic_load(&present_replaced) == r0);
+  // 7. the presenting queue truly waiting on nextDrawable (every drawable of a layer of its own held here, no timeout:
+  // it waits till one goes back, however late a loaded machine starts it): busy while it waits, not after. The
+  // drawables are taken and let go of in a pool of their own, so each goes back to its layer as it is let go of (left
+  // in main's pool they never would, and every later frame of that layer would wait on the swapchain: 68 s more of
+  // this test's run); the window's own layer is put back after, untouched.
+  @autoreleasepool {
+    // (INVAR_PARTIAL_CHECK draws every frame on the main thread, in its transaction: nothing then waits on the queue,
+    // and the main thread's own wait for a drawable ends by the timeout, never held here for good)
+    int on_queue = !partial_checking();
+    CAMetalLayer *busy_layer = [CAMetalLayer layer];
+    busy_layer.allowsNextDrawableTimeout = on_queue ? NO : YES;
+    mb_render_init(busy_layer);
+    mb_render_set_size(400, 300, 2);
+    present_drain();
+    // (everything holding the drawables, the array too (never autoreleased), let go of as this pool ends: before the
+    // queue is drained, which waits for them to go back)
+    @autoreleasepool {
+      NSMutableArray *held = [[NSMutableArray alloc] init];
+      @autoreleasepool {
+        for (NSUInteger k = 0; k < busy_layer.maximumDrawableCount; k++) {
+          id<CAMetalDrawable> d = [busy_layer nextDrawable];
+          if (d) [held addObject:d];
+        }
+      }
+      CHECK(held.count == busy_layer.maximumDrawableCount);
+      plain_frame(&s, 90);
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(s.d, s.n, 1, 1, 1);
+      int saw = 0;
+      for (double until = CACurrentMediaTime() + 10.0; on_queue && !saw && CACurrentMediaTime() < until;) {
+        saw = atomic_load(&render_wins[0].waiting_drawable) != 0 && mb_render_present_busy_of(0) == 1;
+        if (!saw) usleep(1000);
+      }
+      if (on_queue) CHECK(saw);
+      // (always let go: the wait ends as the drawables go back)
+      [held removeAllObjects];
+      held = nil;
+    }
+    present_drain();
+    CHECK(atomic_load(&render_wins[0].waiting_drawable) == 0 && mb_render_present_busy_of(0) == 0);
+  }
+  mb_render_init(layer);
+  mb_render_set_size(400, 300, 2);
+  present_drain();
+  ps_next_clear(&render_wins[0]);
+  ps_test_no_handler = 0;
+  double out[28];
+  mb_host_present_sample(out);
+  free(s.d);
+  if (failed == f0) printf("apple_render_batch_test: present_busy_of ok\n");
+}
+
 static void test_low_power_effective_max_hz(CAMetalLayer *layer) {
   int f0 = failed;
   // 1. Boundary matrix for mb_apple_effective_max_hz: {0, -1, 48, 60, 120, 144} x {low_power=0, 1}.
@@ -5204,6 +5358,7 @@ int main(void) {
       test_forget_busy_queue(layer, layer2);
       test_forget_stale_job(layer, layer2);
       test_stale_gpu_record(layer, layer2);
+      test_present_busy_of(layer, layer2);
     }
     test_ad_rb_stale_completion();
     test_ad_converge();

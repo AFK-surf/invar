@@ -1575,6 +1575,7 @@ void mb_render_forget(int wid) {
     // (its frames' serials go on: a read back late for this window, past its epoch check as the slot is let go of,
     // writes a serial below any frame of the next one's, never taken for its settling ended)
     *w = (MBRenderWin){.w = 800, .h = 600, .scale = 2, .ad_rb_cur = -1, .ad_frame_serial = w->ad_frame_serial};
+    atomic_store_explicit(&w->waiting_drawable, 0, memory_order_release);
     os_unfair_lock_unlock(&present_mu);
     for (int i = 0; i < g; i++) gone[i] = nil;
   }
@@ -2200,7 +2201,11 @@ static int draw_frame(MBRenderWin *w, MBFrame *fr, int tx, int check) {
     }
   }
   double p2 = CACurrentMediaTime();
+  // (the presenting queue's wait on the swapchain told the main thread, which builds no frame that would only take
+  // this one's place meanwhile: mb_render_present_busy_of. A frame drawn in the main thread's transaction is not)
+  if (!tx) atomic_store_explicit(&w->waiting_drawable, 1, memory_order_release);
   id<CAMetalDrawable> drawable = [w->layer nextDrawable];
+  if (!tx) atomic_store_explicit(&w->waiting_drawable, 0, memory_order_release);
 #ifdef MB_RENDER_TEST_HOOKS
   if (drawable && atomic_load(&mb_test_no_drawable) > 0 && atomic_fetch_sub(&mb_test_no_drawable, 1) > 0) drawable = nil;
 #endif
@@ -2669,6 +2674,18 @@ void mb_render_adaptive_reset(void) {
 
 int mb_render_adaptive_settling(void) {
   return rw ? atomic_load(&rw->ad_settling) : 0;
+}
+
+int mb_render_present_busy_of(int wid) {
+  if (wid < 0 || wid >= MB_WINS) return 0;
+  MBRenderWin *w = &render_wins[wid];
+  if (atomic_load_explicit(&w->waiting_drawable, memory_order_acquire) != 0) return 1;
+  os_unfair_lock_lock(&present_mu);
+  // (a settle step's frame is the last frame drawn again for glass easing out: the app's next frame takes its place,
+  // never held back for it)
+  int busy = (w->pending != nil && !w->pending->is_settle) ? 1 : 0;
+  os_unfair_lock_unlock(&present_mu);
+  return busy;
 }
 
 int mb_render_adaptive_settling_of(int wid) {

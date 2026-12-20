@@ -76,6 +76,10 @@ void mb_render_adaptive_reset(void);
 int mb_render_adaptive_settling(void);
 int mb_render_adaptive_settling_of(int wid);
 int mb_render_adaptive_step(int wid);
+// Whether window `wid`'s presenting is busy: a frame the app built handed over and not yet drawn (a settle step's
+// frame never counts), or the presenting queue waiting on a drawable for it. A frame built now would only take the
+// place of the one waiting (mac_app.m's tick builds none then: closed-loop presenting). 0 for a window out of range.
+int mb_render_present_busy_of(int wid);
 // How the next frame is made, for what the screen does with it (present_settle.h): the display link's frame (s), the
 // display's top rate (Hz), whether it follows a frame that asked for it, paced on purpose, a timer standing in for the
 // link; and the run's windows and screens.

@@ -107,7 +107,14 @@ static int go_back(int wid);
 @property(nonatomic) double pacedHz;
 @property(nonatomic) double linkAppliedPacedHz;
 @property(nonatomic) NSInteger linkAppliedMaxHz;
+// the screen's own top rate and Low Power Mode as the link's range was last told them (apply_link_rate; -1 none)
+@property(nonatomic) NSInteger linkAppliedRawMaxHz;
+@property(nonatomic) int linkAppliedLowPower;
+// the rate the frames are made for (Low Power Mode's 60 on a faster screen: mb_apple_effective_max_hz), with the
+// screen's own top rate and Low Power Mode it was found from, all three kept together (view_screen_hz; -1 none)
 @property(nonatomic) NSInteger cachedScreenMaxHz;
+@property(nonatomic) NSInteger cachedRawScreenMaxHz;
+@property(nonatomic) int cachedLowPower;
 @property(nonatomic) CFTimeInterval linkAskedAt;  // when the link was asked for a frame and has not ticked since
 @property(nonatomic) BOOL wantFrame;
 @property(nonatomic) CFTimeInterval drawnWithWindowTarget;
@@ -1157,29 +1164,52 @@ static double wake_backstop_at = -1;
 // the frames the links (and a settled run) have drawn
 static int frames_drawn;
 
-// Desired CADisplayLink frame-rate range for a given paced rate (0 = interactive/full-rate) and screen max Hz.
-// Aligns macOS with ios_app.m (link_rate): explicitly requests (60, maxHz, maxHz) when active on >60 Hz displays
-// while keeping paced cycles at (paced, paced, paced) and pausing idle views to 0 FPS.
-static CAFrameRateRange mb_mac_desired_frame_rate_range(double paced, NSInteger screen_max_hz) {
+// Desired CADisplayLink frame-rate range for a given paced rate (0 = interactive/full-rate), the screen's own top
+// rate (raw, never clamped) and Low Power Mode. Aligns macOS with ios_app.m (link_rate): explicitly requests
+// (60, maxHz, maxHz) when active on >60 Hz displays, and (30, 60, 60) there in Low Power Mode, so the link is woken
+// at the 60 Hz the window server then scans out at (left at the default range it ticks at the screen's 120 Hz); paced
+// cycles keep (paced, paced, paced); a 60 Hz screen keeps the default range.
+static CAFrameRateRange mb_mac_desired_frame_rate_range(double paced, NSInteger raw_screen_max_hz, int low_power) {
   if (paced > 0.0) {
     float f = (float)paced;
     return CAFrameRateRangeMake(f, f, f);
   }
-  if (screen_max_hz > 60) {
-    float top = (float)screen_max_hz;
+  if (raw_screen_max_hz > 60) {
+    if (low_power) return CAFrameRateRangeMake(30.0f, 60.0f, 60.0f);
+    float top = (float)raw_screen_max_hz;
     return CAFrameRateRangeMake(60.0f, top, top);
   }
   return CAFrameRateRangeDefault;
 }
 
-static NSInteger view_screen_max_hz(MBView *v) {
-  if (!v) return 0;
-  if (v.cachedScreenMaxHz >= 0) return v.cachedScreenMaxHz;
-  NSScreen *s = v.window.screen ?: NSScreen.mainScreen;
-  NSInteger hz = mb_apple_effective_max_hz(s ? s.maximumFramesPerSecond : 0, MB_MAC_LOW_POWER_MODE());
-  if (v.window) v.cachedScreenMaxHz = hz;
+// The rate view `v`'s frames are made for (mb_apple_effective_max_hz: 60 in Low Power Mode on a faster screen), and
+// the screen's own top rate and Low Power Mode it comes from (`raw`, `low`: either may be NULL). Kept per view while
+// it has a window, the three together, till the screen or the power state changes (cachedScreenMaxHz = -1).
+static NSInteger view_screen_hz(MBView *v, NSInteger *raw, int *low) {
+  NSInteger r, hz;
+  int lp;
+  if (!v) {
+    r = 0, lp = 0, hz = 0;
+  } else if (v.cachedScreenMaxHz >= 0 && v.cachedRawScreenMaxHz >= 0 && v.cachedLowPower >= 0) {
+    r = v.cachedRawScreenMaxHz, lp = v.cachedLowPower, hz = v.cachedScreenMaxHz;
+  } else {
+    NSScreen *s = v.window.screen ?: NSScreen.mainScreen;
+    r = s ? s.maximumFramesPerSecond : 0;
+    if (r < 0) r = 0;
+    lp = MB_MAC_LOW_POWER_MODE() ? 1 : 0;
+    hz = mb_apple_effective_max_hz(r, lp);
+    if (v.window) {
+      v.cachedRawScreenMaxHz = r;
+      v.cachedLowPower = lp;
+      v.cachedScreenMaxHz = hz;
+    }
+  }
+  if (raw) *raw = r;
+  if (low) *low = lp;
   return hz;
 }
+
+static NSInteger view_screen_max_hz(MBView *v) { return view_screen_hz(v, NULL, NULL); }
 
 static void invalidate_screen_max_hz_for_window(NSWindow *w) {
   if (w) {
@@ -1226,12 +1256,18 @@ static void mac_invalidate_all_occ_caches(void) {
 
 static void apply_link_rate(MBView *v) {
   if (!v || !v.link) return;
-  NSInteger maxHz = view_screen_max_hz(v);
+  NSInteger raw = 0;
+  int low = 0;
+  NSInteger maxHz = view_screen_hz(v, &raw, &low);
   double paced = v.pacedHz;
-  if (v.linkAppliedPacedHz == paced && v.linkAppliedMaxHz == maxHz) return;
+  if (v.linkAppliedPacedHz == paced && v.linkAppliedMaxHz == maxHz && v.linkAppliedRawMaxHz == raw &&
+      v.linkAppliedLowPower == low)
+    return;
   v.linkAppliedPacedHz = paced;
   v.linkAppliedMaxHz = maxHz;
-  v.link.preferredFrameRateRange = mb_mac_desired_frame_rate_range(paced, maxHz);
+  v.linkAppliedRawMaxHz = raw;
+  v.linkAppliedLowPower = low;
+  v.link.preferredFrameRateRange = mb_mac_desired_frame_rate_range(paced, raw, low);
 }
 
 // The flags of embedded surface `v` (embed_flags.h), 0 for a view of a window of the app's own or one whose slot holds
@@ -1266,7 +1302,11 @@ static BOOL mac_slot_may_focus(MBWinSlot *s) {
   self.wid = win_making;
   self.linkAppliedPacedHz = -1.0;
   self.linkAppliedMaxHz = -1;
+  self.linkAppliedRawMaxHz = -1;
+  self.linkAppliedLowPower = -1;
   self.cachedScreenMaxHz = -1;
+  self.cachedRawScreenMaxHz = -1;
+  self.cachedLowPower = -1;
   self.lastTick = -1.0;
   self.lastSettleMs = -1.0;
   self.wakeFor = -1;
@@ -1521,7 +1561,9 @@ static void *const window_visible_watched = (void *)&window_visible_watched;
   // always asked the long way)
   if (!settle && !embed_mode && self.wantFrame && self.link && !self.link.paused && self.linkAskedAt > 0 &&
       self.pacedHz == 0 && self.linkAppliedPacedHz == 0 && self.cachedScreenMaxHz >= 0 &&
-      self.linkAppliedMaxHz == self.cachedScreenMaxHz && MB_HOST_MEDIA_TIME() - self.linkAskedAt <= 0.25 &&
+      self.cachedRawScreenMaxHz >= 0 && self.cachedLowPower >= 0 && self.linkAppliedMaxHz == self.cachedScreenMaxHz &&
+      self.linkAppliedRawMaxHz == self.cachedRawScreenMaxHz && self.linkAppliedLowPower == self.cachedLowPower &&
+      MB_HOST_MEDIA_TIME() - self.linkAskedAt <= 0.25 &&
       !sleep_holds_links())
     return;
   self.wantFrame = YES;
@@ -1968,6 +2010,17 @@ static void pump(void) {
     l.paused = YES;
     self.linkAskedAt = 0;
     self.lastSettleMs = -1.0;
+    return;
+  }
+  // Closed-loop presenting: the window's frame handed over is still to be drawn, or the presenting queue waits on a
+  // drawable for it (mb_render_present_busy_of: never a settle step's frame), so a frame built now would only take its
+  // place, built for nothing. This tick builds none; the next refresh's asks again with the newest input and time
+  // (wantFrame kept, the link left running, its watchdog fed above). lastTick is kept: the frame that follows is still
+  // the motion's next, its lateness (frame_late) and what the screen did with it counted honestly, a refresh more.
+  // Settling, a recording and a script make every frame they ask for, and a frame drawn with the window's resize
+  // (drawWithWindow) is drawn on the main thread, none of it held back here.
+  if (!settle && record_dir == NULL && !script && mb_render_present_busy_of(self.wid)) {
+    if (mac_frame_trace_on()) fprintf(stderr, "invar.trace defer wid=%d reason=present_busy\n", (int)self.wid);
     return;
   }
   // Lateness still measures the gap between CPU frame starts, independent of presentation lead.
