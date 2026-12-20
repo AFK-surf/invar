@@ -2170,9 +2170,13 @@ __attribute__((weak)) void mb_core_pushed(NSString *workspace, NSString *station
 
 static uint64_t hidden_at;
 static uint64_t push_woke_at;
+// A background launch can skip DidEnterBackground. Keep it separate so pushes still see -1 before the first hide.
+static uint64_t background_launch_at;
 
 @implementation MBAppDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {
+  if (app.applicationState == UIApplicationStateBackground)
+    background_launch_at = clock_gettime_nsec_np(CLOCK_MONOTONIC);
   watch_heat();
   notice_start();
   network_start();
@@ -2202,6 +2206,7 @@ static uint64_t push_woke_at;
   }
   uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
   double away = hidden_at ? (now - MAX(hidden_at, push_woke_at)) / 1e6 : -1;
+  if (!hidden_at && !background_launch_at) background_launch_at = now;
   push_woke_at = now;
   mb_core_pushed_info(info, away, ^(BOOL brought) {
     done(brought ? UIBackgroundFetchResultNewData : UIBackgroundFetchResultFailed);
@@ -3102,9 +3107,11 @@ static void watch_shown(void) {
     share_look = YES;
     [the_view requestFrame];
     mb_perf_note("app: foreground");
-    if (!hidden_at) return;
-    double away = (clock_gettime_nsec_np(CLOCK_MONOTONIC) - hidden_at) / 1e6;
+    uint64_t since = hidden_at ? hidden_at : background_launch_at;
+    if (!since) return;
+    double away = (clock_gettime_nsec_np(CLOCK_MONOTONIC) - since) / 1e6;
     hidden_at = 0;
+    background_launch_at = 0;
     say_system(@{@"shown" : @{@"away" : @(away)}});
   }];
 }
