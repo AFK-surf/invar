@@ -28,6 +28,14 @@ typedef struct MBIosWake {
   double paced_at;
   // the rate the display link was last told (link_rate: 0 the display's own, -1 none yet)
   double link_hz;
+  // the screen's top rate (0: none yet, the view in no window) and Low Power Mode as the link was last told them (-1
+  // none yet): the range it is told follows them as much as the pace (mb_ios_wake_link_rate)
+  int link_raw_max_hz;
+  int link_low_power;
+  // a paced frame come due with the presenting queue busy (mb_ios_wake_tick_for): its link told the display's rate
+  // till it is drawn, so it comes at the first refresh free, while the frame keeps its time (wake_for) and its pace
+  // (paced_hz: still a paced frame, never drawn before its time)
+  int retry_unpaced;
   // when the wake's timer comes, or -1: two display frames ahead of the wake, or a paced step after it (backstop)
   double timer_at;
   int timer_backstop;
@@ -35,12 +43,64 @@ typedef struct MBIosWake {
   uint64_t timer_seq;
 } MBIosWake;
 
-#define MB_IOS_WAKE_INIT {-1, -1, 1000.0 / 120.0, 0, -1, -1, -1, 0, 0}
+#define MB_IOS_WAKE_INIT {-1, -1, 1000.0 / 120.0, 0, -1, -1, -1, -1, 0, -1, 0, 0}
 
 // The display's top rate (frames a second; 0 unknown: the link's own period, `period_ms`, stands for it).
 static inline void mb_ios_wake_display(MBIosWake *w, double top_hz, double period_ms) {
   if (top_hz > 0) w->display_frame_ms = 1000.0 / top_hz;
   else if (period_ms > 0) w->display_frame_ms = period_ms;
+}
+
+// The frame rate range a display link is told (CAFrameRateRange; `is_default`: CAFrameRateRangeDefault).
+typedef struct MBIosRateRange {
+  int is_default;
+  float min_hz;
+  float max_hz;
+  float pref_hz;
+} MBIosRateRange;
+
+// The range for frames paced to `paced_hz` (0: every frame) on a screen whose own top rate is `raw_screen_max_hz` (its
+// maximumFramesPerSecond, Low Power Mode aside; 0: not known yet, the view in no window), `low_power` on or not. A
+// paced rate exactly; a ProMotion screen its top rate, or in Low Power Mode an explicit 30 to 60 Hz (60 preferred, as
+// the macOS host asks there); a screen of 60 Hz or less the system's default; a screen not known yet as if a ProMotion
+// one, till the view is in a window (mb_ios_wake_link_rate then tells the link again).
+static inline MBIosRateRange mb_ios_desired_frame_rate_range(double paced_hz, int raw_screen_max_hz, int low_power) {
+  MBIosRateRange r = {0, 0.0f, 0.0f, 0.0f};
+  if (paced_hz > 0.0) {
+    r.min_hz = r.max_hz = r.pref_hz = (float)paced_hz;
+  } else if (raw_screen_max_hz > 60) {
+    if (low_power) {
+      r.min_hz = 30.0f;
+      r.max_hz = r.pref_hz = 60.0f;
+    } else {
+      r.min_hz = 60.0f;
+      r.max_hz = r.pref_hz = (float)raw_screen_max_hz;
+    }
+  } else if (raw_screen_max_hz > 0) {
+    r.is_default = 1;
+  } else if (low_power) {
+    r.min_hz = 30.0f;
+    r.max_hz = r.pref_hz = 60.0f;
+  } else {
+    r.min_hz = 60.0f;
+    r.max_hz = r.pref_hz = 120.0f;
+  }
+  return r;
+}
+
+// The link to be told its range again (1, the range in `out` where given) where the pace, the screen's top rate or
+// Low Power Mode changed since it was last told; 0 where none did. A paced frame held back by a busy presenting queue
+// has its link at the display's rate (retry_unpaced).
+static inline int mb_ios_wake_link_rate(MBIosWake *w, int raw_screen_max_hz, int low_power, MBIosRateRange *out) {
+  int raw = raw_screen_max_hz > 0 ? raw_screen_max_hz : 0;
+  int lp = low_power ? 1 : 0;
+  double hz = w->retry_unpaced ? 0.0 : w->paced_hz;
+  if (w->link_hz == hz && w->link_raw_max_hz == raw && w->link_low_power == lp) return 0;
+  w->link_hz = hz;
+  w->link_raw_max_hz = raw;
+  w->link_low_power = lp;
+  if (out) *out = mb_ios_desired_frame_rate_range(hz, raw, lp);
+  return 1;
 }
 
 // The timer set to `at` (-1: stopped), as a backstop or ahead of the wake; 1 where that changed it (the host sets its
@@ -60,7 +120,7 @@ static inline int mb_ios_wake_timer(MBIosWake *w, double at, int backstop) {
 // till then.
 static inline int mb_ios_wake_rearm(MBIosWake *w, double now, int paced_link) {
   if (w->wake_for < 0) return mb_ios_wake_timer(w, -1, 0);
-  if (paced_link && w->paced_hz > 0) return mb_ios_wake_timer(w, w->wake_for + 1000.0 / w->paced_hz, 1);
+  if (paced_link && w->paced_hz > 0 && !w->retry_unpaced) return mb_ios_wake_timer(w, w->wake_for + 1000.0 / w->paced_hz, 1);
   return mb_ios_wake_timer(w, fmax(w->wake_for - 2.0 * w->display_frame_ms, now), 0);
 }
 
@@ -85,6 +145,7 @@ static inline int mb_ios_wake_ask(MBIosWake *w, double now, double ms) {
   if (w->paced_hz > 0) {
     w->paced_hz = 0;
     w->paced_at = -1;
+    w->retry_unpaced = 0;
     r |= MB_IOS_ASK_UNPACED;
   }
   if (mb_ios_wake_rearm(w, now, 0)) r |= MB_IOS_ASK_ARMED;
@@ -113,6 +174,7 @@ static inline int mb_ios_wake_pace(MBIosWake *w, double now, double top_hz, doub
 static inline void mb_ios_wake_frame_asked(MBIosWake *w) {
   w->paced_hz = 0;
   w->paced_at = -1;
+  w->retry_unpaced = 0;
 }
 
 // A frame begun for `target`: what it waits for and its pace said again by the frame, if it still does.
@@ -120,6 +182,7 @@ static inline void mb_ios_wake_frame_begin(MBIosWake *w, double target) {
   w->wake_for = -1;
   w->paced_hz = 0;
   w->paced_at = -1;
+  w->retry_unpaced = 0;
   w->building_for = target;
 }
 
@@ -142,6 +205,7 @@ static inline int mb_ios_wake_frame_end(MBIosWake *w, double now, int want, int 
   if (w->paced_hz > 0 && !mb_ios_wake_paced_owns(w)) {
     w->paced_hz = 0;
     w->paced_at = -1;
+    w->retry_unpaced = 0;
   }
   return mb_ios_wake_rearm(w, now, link_running && mb_ios_wake_keeps_paced(w, want, background));
 }
@@ -158,6 +222,9 @@ enum {
   MB_IOS_TICK_WAIT = 0,
   // nothing for this tick: no wake, or one too far off to tick toward (the link is stopped, settling aside)
   MB_IOS_TICK_IDLE = 2,
+  // a frame to draw (asked for, or the wake's come due) but the presenting queue busy: none built, the frame and its
+  // wake kept for the first tick free (mb_ios_wake_tick_for)
+  MB_IOS_TICK_BUSY = 3,
 };
 
 // A tick for the display's frame at `target`, `period_ms` after the tick's own (the link's step as it really ticks:
@@ -168,13 +235,23 @@ enum {
 // ticks at the display's rate the wake (half a display frame short of the paced frame: mb_ios_wake_pace) is met by
 // the first frame at or past it, none early: a paced cycle never drawn twice as often as it asked. A link not paced but woken far from the wake (asked for a frame
 // since, let go of) is no reason to tick at the display's rate till then: idle, stopped, the timer bringing it back.
-static inline int mb_ios_wake_tick(MBIosWake *w, double target, double period_ms, int want) {
-  if (want) return MB_IOS_TICK_DRAW;
+// `busy`: the presenting queue still holds the frame handed over (mb_render_present_busy_of): a frame due now would
+// only take its place. It is not drawn (MB_IOS_TICK_BUSY): a frame asked for stays asked for; a wake come due stays
+// the wake, its time and pace kept, so a frame drawn later is never drawn before its time nor stripped of its pace; a
+// paced one has its link told the display's rate (retry_unpaced) and its backstop let go of, so it comes at the first
+// refresh free, not a paced step on (the link, far from the wake, stopped till the timer ahead of it as ever).
+static inline int mb_ios_wake_tick_for(MBIosWake *w, double target, double period_ms, int want, int busy) {
+  if (want) return busy ? MB_IOS_TICK_BUSY : MB_IOS_TICK_DRAW;
   if (w->wake_for < 0) return MB_IOS_TICK_IDLE;
   double early = 0;
   if (w->link_hz > 0 && period_ms > 1.5 * w->display_frame_ms)
     early = 0.5 * fmax(0.0, fmin(period_ms, 1000.0 / w->link_hz) - w->display_frame_ms);
   if (target >= w->wake_for - early) {
+    if (busy) {
+      if (w->paced_hz > 0) w->retry_unpaced = 1;
+      if (w->timer_backstop) mb_ios_wake_timer(w, -1, 0);
+      return MB_IOS_TICK_BUSY;
+    }
     w->wake_for = -1;
     mb_ios_wake_timer(w, -1, 0);
     return MB_IOS_TICK_DRAW;
@@ -182,6 +259,11 @@ static inline int mb_ios_wake_tick(MBIosWake *w, double target, double period_ms
   if (w->link_hz > 0 && w->timer_backstop) return MB_IOS_TICK_WAIT;
   if (w->wake_for - target <= 2.0 * w->display_frame_ms) return MB_IOS_TICK_WAIT;
   return MB_IOS_TICK_IDLE;
+}
+
+// A tick with the presenting queue free (mb_ios_wake_tick_for).
+static inline int mb_ios_wake_tick(MBIosWake *w, double target, double period_ms, int want) {
+  return mb_ios_wake_tick_for(w, target, period_ms, want, 0);
 }
 
 enum {
@@ -204,5 +286,6 @@ static inline int mb_ios_wake_fired(MBIosWake *w, double now) {
 // The wake let go of (its timer come with the app in the background: a frame asked for as it comes back instead).
 static inline void mb_ios_wake_drop(MBIosWake *w) {
   w->wake_for = -1;
+  w->retry_unpaced = 0;
   mb_ios_wake_timer(w, -1, 0);
 }

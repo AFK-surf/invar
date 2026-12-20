@@ -221,7 +221,7 @@ void mb_host_gpu_failed(void) {
   [self addInteraction:self.editMenu];
   self.link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
   // (past 60 on an iPhone only as its Info.plist allows: scripts/ios.sh sets CADisableMinimumFrameDurationOnPhone)
-  self.link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+  link_rate(self.link);
   [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
   return self;
 }
@@ -243,28 +243,18 @@ static NSInteger ios_screen_effective_max_hz(UIScreen *s) {
                                    NSProcessInfo.processInfo.lowPowerModeEnabled ? 1 : 0);
 }
 
-// The display link told the rate the frames want (wk.paced_hz), where it changed: the display's highest, or that of
-// what moves on by the clock alone, so a ProMotion screen refreshes as slowly (as the tick draws only at the paced
-// frames).
+// The display link told the rate the frames want (wk.paced_hz), where it, the screen's top rate or Low Power Mode
+// changed: the display's highest (30 to 60 Hz in Low Power Mode), or that of what moves on by the clock alone, so a
+// ProMotion screen refreshes as slowly (as the tick draws only at the paced frames). A view not yet in a window is
+// told again as it is put in one (didMoveToWindow), its screen then known.
 static void link_rate(CADisplayLink *l) {
-  double hz = wk.paced_hz;
-  if (wk.link_hz == hz) return;
-  wk.link_hz = hz;
-  if (hz > 0) {
-    l.preferredFrameRateRange = CAFrameRateRangeMake(hz, hz, hz);
-  } else {
-    NSInteger top = ios_screen_effective_max_hz(the_view.window.windowScene.screen);
-    if (top > 60) {
-      float f = (float)top;
-      l.preferredFrameRateRange = CAFrameRateRangeMake(60.0f, f, f);
-    } else if (top > 0) {
-      l.preferredFrameRateRange = CAFrameRateRangeDefault;
-    } else {
-      l.preferredFrameRateRange = NSProcessInfo.processInfo.lowPowerModeEnabled
-          ? CAFrameRateRangeDefault
-          : CAFrameRateRangeMake(60.0f, 120.0f, 120.0f);
-    }
-  }
+  if (!l) return;
+  UIScreen *s = the_view.window.windowScene.screen;
+  int raw = s ? (int)s.maximumFramesPerSecond : 0;
+  int low = NSProcessInfo.processInfo.lowPowerModeEnabled ? 1 : 0;
+  MBIosRateRange r;
+  if (!mb_ios_wake_link_rate(&wk, raw, low, &r)) return;
+  l.preferredFrameRateRange = r.is_default ? CAFrameRateRangeDefault : CAFrameRateRangeMake(r.min_hz, r.max_hz, r.pref_hz);
 }
 // A link stopped by the host: told the rate the frames now want (a paced one's left behind, so the tick the wake's timer
 // starts it for comes at the display's next frame, not a paced step on), and the wake's timer ahead of the wake again,
@@ -327,10 +317,16 @@ static void link_stop(CADisplayLink *l) {
 // a window's resize. Not in a scripted run (its frames are its steps'), nor before the first frame, nor within one.
 static BOOL in_frame;
 static double drawn_for;
-// A detached view may never see the lift. Close the press in the app too.
+// A detached view may never see the lift: the press closed in the app too. Put in a window (or moved to another
+// screen): the display's top rate and the link's range told for its screen now.
 - (void)didMoveToWindow {
   [super didMoveToWindow];
   if (self == the_view && !self.window) gesture_cancel();
+  if (self == the_view && self.window) {
+    double top = (double)ios_screen_effective_max_hz(self.window.windowScene.screen);
+    if (top > 0) mb_ios_wake_display(&wk, top, 0);
+    link_rate(self.link);
+  }
 }
 - (void)layoutSubviews {
   [super layoutSubviews];
@@ -379,15 +375,24 @@ static int windows_said;
   // a frame waited for (wake_after): the first whose time is at or past it, on the display's frames (not when a timer
   // happens to fire and the link wakes after it: a step a frame or two late, by as much as the timer and the link's
   // wake fall, so a resident cycle's steps 75 to 108 ms apart, not 100); the ticks before it draw nothing, and one
-  // far from it (a link not paced, woken for something since let go of) leaves the link to stop below
-  int t = mb_ios_wake_tick(&wk, l.targetTimestamp * 1000.0, (l.targetTimestamp - l.timestamp) * 1000.0,
-                           self.wantFrame);
+  // far from it (a link not paced, woken for something since let go of) leaves the link to stop below.
+  // Closed-loop presenting: where the frame handed over is still to be drawn, or the presenting queue waits on a
+  // drawable for it (mb_render_present_busy_of), a frame built or presented now would only take its place, built for
+  // nothing. A frame due then is held back (MB_IOS_TICK_BUSY): the frame asked for, the wake with its time and pace,
+  // last_target and the running link all kept, so the first tick free draws it, never before its time, its lateness
+  // (frame_late) counted honestly. Asked only where a frame could be due (an idle settle tick asks nothing); never in a
+  // scripted run, whose every frame is its step's; a resize's frame (layoutSubviews) is drawn outside the ticks.
+  BOOL busy = !script && (self.wantFrame || wk.wake_for >= 0 || mb_render_drive_on()) && mb_render_present_busy_of(0);
+  int t = mb_ios_wake_tick_for(&wk, l.targetTimestamp * 1000.0, (l.targetTimestamp - l.timestamp) * 1000.0,
+                               self.wantFrame, busy);
   // the frames of a slide the app handed over (@hostapi.self_drive) drawn here alone, the app asleep, at the display's
   // full rate, till the end it said; then (or anything else first: a frame asked for, a wake come due, a touch's) the
   // app woken for a frame of its own, which ends them
   // (the app drawing this one instead, its frame or a wake's: the host's frames end with it, whatever it presents)
-  if (mb_render_drive_on() && (self.wantFrame || t == MB_IOS_TICK_DRAW)) mb_render_drive_stop();
-  if (mb_render_drive_on() && !self.wantFrame && t != MB_IOS_TICK_DRAW) {
+  if (mb_render_drive_on() && (self.wantFrame || t == MB_IOS_TICK_DRAW || t == MB_IOS_TICK_BUSY)) mb_render_drive_stop();
+  if (mb_render_drive_on() && !self.wantFrame && t != MB_IOS_TICK_DRAW && t != MB_IOS_TICK_BUSY) {
+    // (busy: none presented, the next refresh's at its own time, one past their end stopping them there)
+    if (busy) return;
     double at = l.targetTimestamp * 1000.0;
     frame_late = mb_frame_late_from_target(last_target, l.timestamp * 1000.0);
     mb_render_frame_motion(0, l.targetTimestamp - l.timestamp,
@@ -402,6 +407,12 @@ static int windows_said;
     mb_render_drive_stop();
     self.wantFrame = YES;
     t = MB_IOS_TICK_DRAW;
+  }
+  // (held back: the wake's timer as the tick left it, the link at the rate it says, a held paced frame's the display's)
+  if (t == MB_IOS_TICK_BUSY) {
+    wake_timer_sync();
+    link_rate(l);
+    return;
   }
   if (t == MB_IOS_TICK_WAIT) {
     last_target = -1;
@@ -2114,10 +2125,8 @@ static void watch_heat(void) {
                                                 if (the_view) {
                                                   double top = (double)ios_screen_effective_max_hz(the_view.window.windowScene.screen);
                                                   if (top > 0) mb_ios_wake_display(&wk, top, 0);
-                                                  if (the_view.link) {
-                                                    wk.link_hz = -1;
-                                                    link_rate(the_view.link);
-                                                  }
+                                                  // (told again where Low Power Mode changed: link_rate)
+                                                  link_rate(the_view.link);
                                                 }
                                               }];
   [NSNotificationCenter.defaultCenter addObserverForName:UIDeviceBatteryStateDidChangeNotification object:nil
