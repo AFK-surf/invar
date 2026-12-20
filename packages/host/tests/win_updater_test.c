@@ -342,7 +342,8 @@ static void test_auto_launch_repair(void) {
 }
 
 // Compare the raw type and command, including unexpanded environment variables for untouched values.
-static int check_run_repair(HKEY run, const WCHAR *resolved, DWORD type, const WCHAR *value, const WCHAR *new_args) {
+static int check_run_repair_as(HKEY run, const WCHAR *resolved, DWORD type, const WCHAR *value, const WCHAR *new_args,
+                               DWORD new_type) {
   if (RegSetValueExW(run, L"App", 0, type, (const BYTE *)value,
                      (DWORD)((wcslen(value) + 1) * sizeof(WCHAR))) != ERROR_SUCCESS) return 0;
   if (mb_win_auto_launch_heal_key(run, L"App", resolved) != (new_args != NULL)) return 0;
@@ -352,9 +353,13 @@ static int check_run_repair(HKEY run, const WCHAR *resolved, DWORD type, const W
   if (new_args) {
     swprintf(expected, _countof(expected), L"\"%ls\"%ls", resolved, new_args);
     value = expected;
-    type = REG_SZ;
+    type = new_type;
   }
   return actual_type == type && size == (wcslen(value) + 1) * sizeof(WCHAR) && !memcmp(value, actual, size);
+}
+
+static int check_run_repair(HKEY run, const WCHAR *resolved, DWORD type, const WCHAR *value, const WCHAR *new_args) {
+  return check_run_repair_as(run, resolved, type, value, new_args, REG_SZ);
 }
 
 static void test_auto_launch_heal_registry(void) {
@@ -407,6 +412,12 @@ static void test_auto_launch_heal_registry(void) {
   RUN_CHECK(check_run_repair(run, resolved, REG_SZ, val, L" --minimized"));
   swprintf(val, _countof(val), L"\"%%TEMP%%\\InvarLogin_%lu\\old\\App.exe\" --bg", (unsigned long)pid);
   RUN_CHECK(check_run_repair(run, resolved, REG_EXPAND_SZ, val, L" --bg"));
+  swprintf(val, _countof(val), L"\"%%TEMP%%\\InvarLogin_%lu\\old\\App.exe\" --dir %%USERPROFILE%%\\logs",
+           (unsigned long)pid);
+  RUN_CHECK(check_run_repair_as(run, resolved, REG_EXPAND_SZ, val, L" --dir %USERPROFILE%\\logs", REG_EXPAND_SZ));
+  // An unquoted variable that expands to a command ending in the same name is not a moved program.
+  RUN_CHECK(SetEnvironmentVariableW(L"INVAR_TEST_UNQUOTED_CMD", L"C:\\Tools\\Viewer.exe samples\\App.exe"));
+  RUN_CHECK(check_run_repair(run, resolved, REG_EXPAND_SZ, L"%INVAR_TEST_UNQUOTED_CMD%", NULL));
   swprintf(val, _countof(val), L"\"%%TEMP%%\\InvarLogin_%lu\\App.exe\" --bg", (unsigned long)pid);
   RUN_CHECK(check_run_repair(run, resolved, REG_EXPAND_SZ, val, NULL));
   swprintf(val, _countof(val), L"\"%ls\\Other.exe\"", dir);
@@ -418,6 +429,7 @@ static void test_auto_launch_heal_registry(void) {
   RUN_CHECK(type == REG_BINARY && size == sizeof disabled && !memcmp(disabled, actual, size));
 #undef RUN_CHECK
 cleanup:
+  SetEnvironmentVariableW(L"INVAR_TEST_UNQUOTED_CMD", NULL);
   if (approval) RegCloseKey(approval);
   if (run) RegCloseKey(run);
   if (parent) RegCloseKey(parent);

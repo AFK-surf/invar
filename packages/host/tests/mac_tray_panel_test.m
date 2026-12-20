@@ -2386,6 +2386,10 @@ static void test_auto_launch(void) {
   svc.ok = NO;
   CHECK(!mb_host_set_auto_launch(1) && !mb_host_auto_launch() && svc.registrations == 2);
   CHECK(!mb_host_set_auto_launch(0) && !mb_host_auto_launch() && svc.removals == 1);
+  // A refused register that still reads back Enabled succeeds, as unregister is judged by its read back.
+  svc.current = 0;
+  svc.post = 1;
+  CHECK(mb_host_set_auto_launch(1) && mb_host_auto_launch() == 1 && svc.registrations == 3);
 
   svc.current = 0;
   svc.started = dispatch_semaphore_create(0);
@@ -2422,7 +2426,7 @@ static void test_auto_launch(void) {
   svc.current = 3;
   svc.ok = YES;
   svc.post = 1;
-  CHECK(mb_host_set_auto_launch(1) && mb_host_auto_launch() == 1 && svc.registrations == 4);
+  CHECK(mb_host_set_auto_launch(1) && mb_host_auto_launch() == 1 && svc.registrations == 5);
   CHECK(mac_auto_launch_inflight == ProbeIdle);
   svc.post = 0;
   CHECK(mb_host_set_auto_launch(0));

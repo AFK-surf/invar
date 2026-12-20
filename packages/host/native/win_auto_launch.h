@@ -88,10 +88,14 @@ static int mb_win_is_release_slot_of_resolved_w(const WCHAR *old_exe, const WCHA
   return *p && !wcspbrk(p, L"\\/") && !_wcsicmp(p, res_base);
 }
 
-static int mb_win_run_candidate(const WCHAR *val, const WCHAR *resolved, WCHAR *exe, size_t cap, const WCHAR **args) {
+static int mb_win_run_exe_ok(const WCHAR *exe, const WCHAR *resolved) {
   return mb_win_is_drive_abs_path_w(resolved) && !contains_releases_segment_w(resolved) &&
-         mb_win_auto_launch_parse_cmd_w(val, exe, cap, args) && mb_win_is_drive_abs_path_w(exe) &&
-         !mb_win_path_eq_norm_w(exe, resolved) && mb_win_is_same_exe_identity_w(exe, resolved);
+         mb_win_is_drive_abs_path_w(exe) && !mb_win_path_eq_norm_w(exe, resolved) &&
+         mb_win_is_same_exe_identity_w(exe, resolved);
+}
+
+static int mb_win_run_candidate(const WCHAR *val, const WCHAR *resolved, WCHAR *exe, size_t cap, const WCHAR **args) {
+  return mb_win_auto_launch_parse_cmd_w(val, exe, cap, args) && mb_win_run_exe_ok(exe, resolved);
 }
 
 static inline int mb_win_auto_launch_should_heal_w(const WCHAR *val, const WCHAR *resolved, int old_missing) {
@@ -114,12 +118,25 @@ static int mb_win_auto_launch_build_cmd_w(const WCHAR *resolved, const WCHAR *ar
 static int mb_win_auto_launch_heal_key(HKEY run_key, const WCHAR *name, const WCHAR *resolved) {
   if (!run_key || !name || !*name || !mb_win_is_drive_abs_path_w(resolved) || contains_releases_segment_w(resolved))
     return 0;
-  WCHAR val[2048], exe[2048], cmd[2048];
-  DWORD sz = sizeof val;
-  // RRF_RT_REG_SZ requests the expanded string, including for REG_EXPAND_SZ.
-  if (RegGetValueW(run_key, NULL, name, RRF_RT_REG_SZ, NULL, val, &sz) != ERROR_SUCCESS) return 0;
+  WCHAR raw[2048], raw_exe[2048], exe[2048], cmd[2048];
+  DWORD sz = sizeof raw, type = 0;
+  // Read REG_EXPAND_SZ unexpanded: only the program is expanded, so %VAR% in its arguments survives repair.
+  if (RegGetValueW(run_key, NULL, name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, &type, raw, &sz) !=
+      ERROR_SUCCESS) return 0;
   const WCHAR *args;
-  if (!mb_win_run_candidate(val, resolved, exe, _countof(exe), &args)) return 0;
+  if (!mb_win_auto_launch_parse_cmd_w(raw, raw_exe, _countof(raw_exe), &args)) return 0;
+  if (type == REG_EXPAND_SZ) {
+    // An unquoted program that expands to several words was a whole command: leave it to its owner.
+    int quoted = raw[wcsspn(raw, mb_run_space)] == L'"';
+    DWORD n = ExpandEnvironmentStringsW(raw_exe, exe, _countof(exe));
+    if (!n || n > _countof(exe) || wcschr(exe, L'"') || (!quoted && wcspbrk(exe, mb_run_space))) return 0;
+  } else {
+    wcscpy_s(exe, _countof(exe), raw_exe);
+  }
+  if (!mb_win_run_exe_ok(exe, resolved)) return 0;
+  // Keep REG_EXPAND_SZ only where an argument refers to a variable; the new program path is already expanded.
+  DWORD out_type = type == REG_EXPAND_SZ && wcschr(args, L'%') ? REG_EXPAND_SZ : REG_SZ;
+  if (out_type == REG_EXPAND_SZ && wcschr(resolved, L'%')) return 0;
   if (!mb_win_is_release_slot_of_resolved_w(exe, resolved)) {
     WCHAR root[4] = {exe[0], L':', L'\\', 0};
     if (GetDriveTypeW(root) != DRIVE_FIXED || GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES) return 0;
@@ -127,7 +144,7 @@ static int mb_win_auto_launch_heal_key(HKEY run_key, const WCHAR *name, const WC
     if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return 0;
   }
   if (!mb_win_auto_launch_build_cmd_w(resolved, args, cmd, _countof(cmd))) return 0;
-  LSTATUS st = RegSetValueExW(run_key, name, 0, REG_SZ, (const BYTE *)cmd, (DWORD)((wcslen(cmd) + 1) * sizeof(WCHAR)));
+  LSTATUS st = RegSetValueExW(run_key, name, 0, out_type, (const BYTE *)cmd, (DWORD)((wcslen(cmd) + 1) * sizeof(WCHAR)));
   if (st != ERROR_SUCCESS) fprintf(stderr, "invar: auto_launch repair failed (err=%ld)\n", (long)st);
   return st == ERROR_SUCCESS;
 }
