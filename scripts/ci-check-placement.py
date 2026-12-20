@@ -14,6 +14,9 @@ and they run twice. Nothing else would notice, so this reads the workflows and s
 It also checks that in scripts/test-invar-cli.sh the four web steps sit inside the block gated on
 `cli_runs web` and that no other step does, so what `--plan` reports is what a run does.
 
+And it checks that .github/workflows/preseed-pion.yml seeds exactly the toolchain and CAS keys ci.yml looks up (the
+key steps copied byte for byte), so changing a key in one fails until the other follows.
+
   python3 scripts/ci-check-placement.py              # check the repository
   python3 scripts/ci-check-placement.py --self-test  # also break the workflows two ways and require a failure
 """
@@ -415,6 +418,156 @@ def linux_pkgs_errors(workflows: dict[str, str]) -> list[str]:
     return errors
 
 
+PRESEED = "preseed-pion.yml"
+# preseed-pion.yml job -> (the ci.yml job whose caches it seeds, the CAS prune prefix, or None for a toolchain job)
+PRESEED_JOBS: dict[str, tuple[str, str | None]] = {
+    "preseed-toolchain-linux": ("linux-x86_64", None),
+    "preseed-toolchain-macos": ("macos-arm64", None),
+    "preseed-cas-linux": ("linux-x86_64", "pion-cas-v6-linux-x86_64-"),
+    "preseed-cas-linux-web": ("linux-web-android", "pion-cas-v6-linux-web-"),
+    "preseed-cas-macos": ("macos-arm64", "pion-cas-v6-macos-arm64-"),
+}
+PRESEED_SAVE_KEY = (
+    "key: ${{ steps.pion-env.outputs.cas_base }}-${{ steps.seed.outputs.kind }}-seed-preseed-"
+    "${{ github.run_id }}-${{ github.run_attempt }}"
+)
+STEP_RE = re.compile(r"^      - ")
+ANCHOR_RE = re.compile(r"^(\s*[\w-]+:) &[\w-]+")
+
+
+def steps_of(lines: list[str]) -> list[list[str]]:
+    """A job's lines (from jobs_of) split into its steps."""
+    steps: list[list[str]] = []
+    for line in lines:
+        if STEP_RE.match(line):
+            steps.append([])
+        if steps:
+            steps[-1].append(line)
+    return steps
+
+
+def sub_block(step: list[str], key: str) -> list[str]:
+    """`key:` of a step (its line, YAML anchor left out, and every deeper line after it)."""
+    for i, line in enumerate(step):
+        if line.startswith(" " * 8 + key + ":") or line.startswith("      - " + key + ":"):
+            out = [ANCHOR_RE.sub(r"\1", line).rstrip()]
+            for more in step[i + 1:]:
+                if len(more) - len(more.lstrip()) <= 8:
+                    break
+                out.append(more.rstrip())
+            return out
+    return []
+
+
+def step_with_id(lines: list[str], step_id: str) -> list[str]:
+    return next((s for s in steps_of(lines) if any(l.strip() == f"id: {step_id}" for l in s)), [])
+
+
+def norm(step: list[str]) -> list[str]:
+    return [ANCHOR_RE.sub(r"\1", l).rstrip() for l in step]
+
+
+def step_span(lines: list[str], first_id: str, last_name: str) -> list[list[str]]:
+    """The steps from the one with `id: first_id` through the one named `last_name`, normalized."""
+    steps = [norm(s) for s in steps_of(lines)]
+    a = next((i for i, s in enumerate(steps) if f"        id: {first_id}" in s), -1)
+    b = next((i for i, s in enumerate(steps) if s[0] == f"      - name: {last_name}"), -1)
+    return steps[a:b + 1] if 0 <= a <= b else []
+
+
+def toolchain_restore_errors(lines: list[str], ci_lines: list[str], where: str, flag: str) -> list[str]:
+    """The job's `id: pion-cache` step must be ci.yml's (if, uses, paths, key) plus `flag` and nothing else."""
+    mine, ci = norm(step_with_id(lines, "pion-cache")), norm(step_with_id(ci_lines, "pion-cache"))
+    want_flag = " " * 10 + flag
+    if not ci:
+        return [f"{where}: ci.yml has no toolchain restore (id: pion-cache) to compare with"]
+    if mine.count(want_flag) != 1 or [l for l in mine[1:] if l != want_flag] != ci[1:]:
+        return [f"{where}: its pion-v7 toolchain restore (uses, paths, key, `{flag}`) differs from ci.yml's"]
+    return []
+
+
+VALIDATE_ENV = ["env:", "PION_SHA_INPUT: ${{ inputs.pion_sha }}"]
+VALIDATE_RUN = [
+    'if [[ ! "$PION_SHA_INPUT" =~ ^[0-9a-f]{40}$ ]]; then',
+    'if [ "$GITHUB_REF" != refs/heads/main ]; then',
+]
+
+
+def validate_errors(text: str, pre_jobs: dict[str, list[str]]) -> list[str]:
+    """Every job validates pion_sha (40 lowercase hex) and the ref (main) in its second step, before any other use."""
+    errors = []
+    first = next(iter(PRESEED_JOBS))
+    for job in PRESEED_JOBS:
+        steps = steps_of(pre_jobs.get(job, []))
+        step = steps[1] if len(steps) > 1 else []
+        if not step or step[0] != "      - name: Validate inputs":
+            errors.append(f"{PRESEED}:{job} must validate pion_sha and the ref right after recording the job start")
+            continue
+        fields = [l.split(":", 1)[0].strip() for l in step if len(l) - len(l.lstrip()) == 8 or l.startswith("      - ")]
+        if fields != ["- name", "env", "run"]:
+            errors.append(f"{PRESEED}:{job} Validate inputs may hold only name, env and run (no if, continue-on-error, ...)")
+        if [l.strip() for l in sub_block(step, "env")] != VALIDATE_ENV:
+            errors.append(f"{PRESEED}:{job} Validate inputs must bind only PION_SHA_INPUT: ${{{{ inputs.pion_sha }}}}")
+        run = [l.rstrip() for l in step if l.startswith("        run:")]
+        if job == first:
+            body = [l.strip() for l in sub_block(step, "run")]
+            if run != ["        run: &validate-inputs |"] or any(
+                    body.count(c) != 1 or body[body.index(c) + 2:body.index(c) + 3] != ["exit 1"] for c in VALIDATE_RUN):
+                errors.append(f"{PRESEED}:{job} Validate inputs (&validate-inputs) must reject a non-40-hex pion_sha "
+                              "and any ref but refs/heads/main with exit 1")
+        elif run != ["        run: *validate-inputs"]:
+            errors.append(f"{PRESEED}:{job} Validate inputs must run *validate-inputs")
+    return errors
+
+
+def preseed_errors(workflows: dict[str, str]) -> list[str]:
+    """preseed-pion.yml must seed exactly the keys ci.yml looks up, so a key change in one fails until the other follows.
+
+    Compared: the CAS key step ("Configure pion toolchain env": its key inputs and script, byte for byte), the toolchain
+    jobs' steps from the prebuilt fetch through the pion-v7 save (byte for byte), each job's pion-v7 restore (lookup-only
+    in Stage 1, fail-on-cache-miss in Stage 2), the input validation, CAS_LOCKS, and the prune prefix. Its CAS saves
+    keep -seed- in the key: ci.yml's jobs then also restore the native cstub cache, which a --no-run seed may lack.
+    """
+    text = workflows.get(PRESEED)
+    if text is None:
+        return [f"{PRESEED}: missing (it pre-seeds ci.yml's toolchain and CAS caches for a PION_SHA bump)"]
+    errors: list[str] = []
+    ci_text = workflows.get("ci.yml", "")
+    ci_jobs = jobs_of(ci_text)
+    pre_jobs = jobs_of(text)
+    locks = [l for l in ci_text.splitlines() if l.startswith("  CAS_LOCKS:")]
+    if not locks or locks != [l for l in text.splitlines() if l.startswith("  CAS_LOCKS:")]:
+        errors.append(f"{PRESEED}: CAS_LOCKS differs from ci.yml's")
+    errors += validate_errors(text, pre_jobs)
+    for job, (ci_job, prune) in PRESEED_JOBS.items():
+        lines = pre_jobs.get(job)
+        if lines is None:
+            errors.append(f"{PRESEED}: no job {job}")
+            continue
+        ci_lines = ci_jobs.get(ci_job, [])
+        if prune is None:
+            # Stage 1: ci.yml's toolchain steps verbatim, from the prebuilt fetch through the pion-v7 save.
+            span = step_span(ci_lines, "pion-prebuilt", "Save pion toolchain cache")
+            if not span or step_span(lines, "pion-prebuilt", "Save pion toolchain cache") != span:
+                errors.append(f"{PRESEED}:{job} toolchain steps (prebuilt fetch, tree/QBE keys and caches, bootstrap, "
+                              f"saves) differ from ci.yml:{ci_job}'s")
+            errors += toolchain_restore_errors(lines, ci_lines, f"{PRESEED}:{job}", "lookup-only: true")
+            continue
+        errors += toolchain_restore_errors(lines, ci_lines, f"{PRESEED}:{job}", "fail-on-cache-miss: true")
+        env_step, ci_env_step = step_with_id(lines, "pion-env"), step_with_id(ci_lines, "pion-env")
+        for key in ("env", "run"):
+            got, want = sub_block(env_step, key), sub_block(ci_env_step, key)
+            if not want or got != want:
+                errors.append(f"{PRESEED}:{job} pion-env `{key}` differs from ci.yml:{ci_job}'s (CAS key inputs drifted)")
+        if not any(l.strip().startswith(f'CAS_PREFIX="{prune}') for l in ci_lines):
+            errors.append(f"{PRESEED}:{job} prunes {prune} but ci.yml:{ci_job} keys its CAS otherwise")
+        if not any(l.strip().endswith(f'2 {prune}') and "ci-prune-caches.sh" in l for l in lines):
+            errors.append(f"{PRESEED}:{job} must prune {prune}")
+        if [l.strip() for l in sub_block(step_with_id(lines, "cas-save"), "with")[1:]].count(PRESEED_SAVE_KEY) != 1:
+            errors.append(f"{PRESEED}:{job} must save its CAS under <cas_base>-<kind>-seed-preseed-<run>-<attempt>")
+    return errors
+
+
 def macos_pkgs_self_test_errors(root: Path) -> list[str]:
     """Run scripts/ci-macos-pkgs.py --self-test once (kept out of workflow mutation loops)."""
     p = subprocess.run([sys.executable, str(root / "scripts" / "ci-macos-pkgs.py"), "--self-test"],
@@ -456,7 +609,8 @@ def check(workflows: dict[str, str], script: str, root: Path) -> tuple[list[str]
                 )
             elif want is not None and at != [want]:
                 errors.append(f"{check_name}: runs in {at}, must run in [{want!r}]")
-    return errors + script_gate_errors(script) + macos_pkgs_errors(workflows) + linux_pkgs_errors(workflows), where
+    return (errors + script_gate_errors(script) + macos_pkgs_errors(workflows) + linux_pkgs_errors(workflows)
+            + preseed_errors(workflows)), where
 
 
 def load(root: Path) -> tuple[dict[str, str], str]:
@@ -611,6 +765,69 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
             cases.append((f"{check_name} misplaced in {target_job}", {**workflows, "ci.yml": moved_ci}))
         else:
             problems.append(f"self-test: could not construct EXPECTED_JOB misplacement case for {check_name}")
+
+    pre_text = workflows.get(PRESEED, "")
+    linux_start = ci_text.find(linux_marker)
+    web_start = ci_text.find("  linux-web-android:\n")
+    mac_start = ci_text.find("  macos-arm64:\n")
+    lock_line = next((l for l in ci_text.splitlines() if l.startswith("  CAS_LOCKS:")), "")
+    if pre_text and min(linux_start, web_start, mac_start) >= 0 and lock_line:
+        pre_cases = [
+            ("ci.yml linux-x86_64 CAS_HASH input added", "ci.yml", linux_start,
+             "'examples/**/*.pion') }}", "'examples/**/*.pion', 'web/**/*.js') }}"),
+            ("ci.yml linux-web-android CAS prefix bumped", "ci.yml", web_start,
+             'CAS_PREFIX="pion-cas-v6-linux-web-', 'CAS_PREFIX="pion-cas-v7-linux-web-'),
+            ("ci.yml macos-arm64 PION_ID inputs changed", "ci.yml", mac_start,
+             '${WASM_RT:+"$WASM_RT"} | awk', '${WASM_RT:+"$WASM_RT"} .pion/std/VERSION | awk'),
+            ("ci.yml CAS_LOCKS changed", "ci.yml", 0, lock_line, lock_line + ",extra/pion.lock"),
+            ("preseed macOS CAS prefix changed", PRESEED, 0,
+             'CAS_PREFIX="pion-cas-v6-macos-arm64-', 'CAS_PREFIX="pion-cas-v6-macos-'),
+            ("preseed Linux web CAS_HASH dropped website", PRESEED, 0, ", 'website/**/*.pion') }}", ") }}"),
+            ("preseed CAS save without -seed-", PRESEED, 0, "outputs.kind }}-seed-preseed-", "outputs.kind }}-preseed-"),
+            ("preseed prune prefix changed", PRESEED, 0, "2 pion-cas-v6-linux-x86_64-", "2 pion-cas-v6-linux-"),
+            ("preseed toolchain path dropped", PRESEED, 0, "            .pion/runtime/pion_wasm_rt_web.mjs\n", ""),
+            ("preseed input validation dropped", PRESEED, 0, "      - name: Validate inputs\n", "      - name: Check inputs\n"),
+            ("preseed Linux tree key version changed", PRESEED, 0,
+             "pion_tree_key=pion-tree-v3-linux-x86_64-", "pion_tree_key=pion-tree-v4-linux-x86_64-"),
+            ("preseed Linux prebuilt platform wrong", PRESEED, 0,
+             "ci-fetch-pion-prebuilt.sh linux-x86_64", "ci-fetch-pion-prebuilt.sh darwin-arm64"),
+            ("preseed macOS prebuilt platform wrong", PRESEED, 0,
+             "ci-fetch-pion-prebuilt.sh darwin-arm64", "ci-fetch-pion-prebuilt.sh linux-x86_64"),
+            ("preseed toolchain lookup made a full restore", PRESEED, 0, "          lookup-only: true\n", ""),
+            ("preseed Stage 2 toolchain restore may miss", PRESEED, 0, "          fail-on-cache-miss: true\n", ""),
+            ("preseed Stage 2 macOS toolchain key changed", PRESEED, 0,
+             "key: pion-v7-macos-arm64-${{ env.PION_SHA }}\n          fail-on-cache-miss",
+             "key: pion-v7-macos-${{ env.PION_SHA }}\n          fail-on-cache-miss"),
+            ("preseed pion_sha regex loosened", PRESEED, 0, "=~ ^[0-9a-f]{40}$ ]]", "=~ ^[0-9a-fA-F]{7,40}$ ]]"),
+            ("preseed main-only check dropped", PRESEED, 0,
+             'if [ "$GITHUB_REF" != refs/heads/main ]; then', "if false; then"),
+            ("preseed PION_SHA_INPUT bound to another value", PRESEED, 0,
+             "PION_SHA_INPUT: ${{ inputs.pion_sha }}", "PION_SHA_INPUT: ${{ github.sha }}", 3),
+            ("preseed Stage 2 validation replaced", PRESEED, 0, "run: *validate-inputs", "run: echo ok", -1),
+            ("preseed validation allowed to fail", PRESEED, 0, "      - name: Validate inputs\n",
+             "      - name: Validate inputs\n        continue-on-error: true\n", 2),
+        ]
+        for name, wf, start, old, new, *nth in pre_cases:
+            src = workflows[wf]
+            at = [m.start() + start for m in re.finditer(re.escape(old), src[start:])]
+            if not at or len(at) < abs(nth[0] if nth else 1):
+                problems.append(f"self-test: could not construct case {name!r}")
+                continue
+            i = at[(nth[0] - 1 if nth[0] > 0 else nth[0]) if nth else 0]
+            cases.append((name, {**workflows, wf: src[:i] + new + src[i + len(old):]}))
+        # The Linux toolchain job's final pion-v7 save step removed.
+        save = re.search(r"      - name: Save pion toolchain cache\n(?:(?!\n\n).)*\n\n", pre_text, re.S)
+        if save:
+            cases.append(("preseed Linux pion-v7 save removed",
+                          {**workflows, PRESEED: pre_text[:save.start()] + pre_text[save.end():]}))
+        else:
+            problems.append("self-test: could not construct case 'preseed Linux pion-v7 save removed'")
+        # A toolchain key bump in ci.yml (every pion-v7-linux-x86_64 key at once).
+        cases.append(("ci.yml Linux toolchain key bumped",
+                      {**workflows, "ci.yml": ci_text.replace("pion-v7-linux-x86_64-", "pion-v8-linux-x86_64-")}))
+        cases.append((f"{PRESEED} removed", {k: v for k, v in workflows.items() if k != PRESEED}))
+    else:
+        problems.append(f"self-test: could not construct {PRESEED} drift cases")
 
     for name, broken in cases:
         errors, where = check(broken, script, root)
