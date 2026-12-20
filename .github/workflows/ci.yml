@@ -1207,9 +1207,8 @@ jobs:
           (
             set -euo pipefail
             SECONDS=0; trap 'rc=$?; cpu_s; echo "cli-macos-native ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done cli-macos-native (${SECONDS}s, rc=$rc)"' EXIT
-            # Step 6 runs at once; step 11 (Metal invar shot) waits for build_cas.ready so it reuses the non-test CAS
-            # jsx-build just warmed instead of cold-compiling the same hostapi/view/ui/lg objects alongside it, and
-            # builds with one compile job (pionc build otherwise starts 16, whatever the core count).
+            # Step 6 and the external preview start immediately. Only the workspace lg_shots build waits for
+            # jsx-build to warm its shared hostapi/view/ui/lg objects. Each Pion build uses one compile worker.
             INVAR_CLI_WAIT_NATIVE_CAS_FILE="$CI_JSON_DIR/build_cas.ready" \
               INVAR_PION_BUILD_JOBS=1 \
               INVAR_CLI_TEST_TMP_DIR="${{ runner.temp }}/invar-cli-e2e" \
