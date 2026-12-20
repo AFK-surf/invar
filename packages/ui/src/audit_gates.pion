@@ -33,6 +33,57 @@ fn gate_label_id(tree : view::Tree, id : view::NodeId) -> String {
   }
 }
 
+fn audit_clamp_alpha(v : Double) -> Double {
+  if v.is_nan() || v <= 0.0 {
+    0.0
+  } else if v >= 1.0 {
+    1.0
+  } else {
+    v
+  }
+}
+
+/// How opaque each entry of `held` (Tree::drawn_held's, parents before children, with its `walk_alphas`: the walk's
+/// alpha before a node's own look, reveals and flights in it) is drawn on screen at `clock`, what holds it fading as
+/// one (View::group_alpha; not a number: drawn whole, as the paint draws it) folded in over the entry and all it holds.
+/// Two of each: `own`, with the node's own visual-only look (View::visual_look, read at `clock`: it fades that node's
+/// own drawing alone, never what it holds) as its paint is seen; `sub`, without it, as what it holds and clips are.
+fn held_effective_alphas(
+  tree : view::Tree,
+  held : Array[(view::Drawn, Int, Bool)],
+  walk_alphas : Array[Double],
+  clock : Double,
+) -> (Array[Double], Array[Double]) {
+  let n = held.length()
+  let comp_a : Array[Double] = Array::make(n, 1.0)
+  let eff_own : Array[Double] = Array::make(n, 1.0)
+  let eff_sub : Array[Double] = Array::make(n, 1.0)
+  let looks = tree.node_looks_n > 0
+  let mut i = 0
+  while i < n {
+    let d = held[i].0
+    let p = held[i].1
+    let parent_comp = if p >= 0 && p < i { comp_a[p] } else { 1.0 }
+    let walk = audit_clamp_alpha(if i < walk_alphas.length() { walk_alphas[i] } else { d.alpha })
+    // (a group opacity not a number is drawn as none said, whole)
+    let ga_raw = tree.group_alpha_of(d.id)
+    let ga = if ga_raw.is_nan() { 1.0 } else { audit_clamp_alpha(ga_raw) }
+    comp_a[i] = parent_comp * ga
+    eff_sub[i] = walk * comp_a[i]
+    let nl = if looks && tree.has_node_look(d.id.at) {
+      match tree.node_look_at(d.id, clock) {
+        Some((ma, _, _, _)) => audit_clamp_alpha(ma)
+        None => 1.0
+      }
+    } else {
+      1.0
+    }
+    eff_own[i] = eff_sub[i] * nl
+    i += 1
+  }
+  (eff_own, eff_sub)
+}
+
 fn assert_fault_list(kind : String, faults : Array[String], label : String) -> Unit {
   if faults.length() > 0 {
     let mut msg = if label.length() > 0 {
@@ -87,13 +138,14 @@ pub fn Tester::corner_clearance_faults(
     Some(tr) => tr
     None => return []
   }
-  let held = cached_tree_drawn_held(tree)
+  let (held, walk_alphas) = cached_tree_drawn_held_walk(tree)
   let n = held.length()
+  let c = g()
+  let (eff, eff_sub) = held_effective_alphas(tree, held, walk_alphas, c.clock)
   // Map each tree node to the tight bounding box of its actually drawn glyph instances
   // (`kind == 1` grayscale or `kind == 7` color/subpixel), so flex-stretched boxes with
   // `.padding(...)` and `.words(...)` on the same node are judged by where glyphs actually
   // render rather than their empty outer border box.
-  let c = g()
   let glyph_bounds : Map[Int, (Double, Double, Double, Double)] = Map::new()
   let mut gi = 0
   while gi < c.ninst {
@@ -127,7 +179,7 @@ pub fn Tester::corner_clearance_faults(
     if par >= 0 {
       let s = held[bi].0
       let s_painted = s.ground != 0L || s.glass is Some(_) || s.edge.0 > 0.0
-      if s_painted && s.alpha > 0.02 && s.words.length() == 0 && s.runs.length() == 0 && s.w > 1.0 && s.h > 1.0 {
+      if s_painted && eff[bi] > 0.02 && s.words.length() == 0 && s.runs.length() == 0 && s.w > 1.0 && s.h > 1.0 {
         let sgd = tree.ground_drawn_of(s.id)
         let sw = s.w + sgd.dw
         let sh = s.h + sgd.dh
@@ -243,7 +295,7 @@ pub fn Tester::corner_clearance_faults(
     let b = held[i].0
     let is_text = b.words.length() > 0 || b.runs.length() > 0
     let has_box = !is_text && (b.ground != 0L || b.edge.0 > 0.0 || b.image is Some(_))
-    if (is_text || has_box) && b.alpha > 0.02 && b.bones == 0L && b.w > 0.5 && b.h > 0.5 {
+    if (is_text || has_box) && eff[i] > 0.02 && b.bones == 0L && b.w > 0.5 && b.h > 0.5 {
       let (bx, by, bw, bh) = if is_text {
         match glyph_bounds.get(b.id.at) {
           Some((gx0, gy0, gx1, gy1)) => (gx0, gy0, gx1 - gx0, gy1 - gy0)
@@ -278,9 +330,11 @@ pub fn Tester::corner_clearance_faults(
           p = held[p].1
           continue
         }
-        let a_boundary = a.ground != 0L || a.glass is Some(_) || a.edge.0 > 0.0 || a.clips || a.clips_self
-        if a_boundary && a.alpha > 0.02 && a.w > 1.0 && a.h > 1.0 {
-          check_surface(a, a.clips || a.clips_self, b, is_text, bx, by, bw, bh, b_radii, false)
+        // (what it clips cuts whatever its own look fades its paint to; its paint is seen as its own look has it)
+        let a_clips = (a.clips || a.clips_self) && eff_sub[p] > 0.02
+        let a_painted = (a.ground != 0L || a.glass is Some(_) || a.edge.0 > 0.0) && eff[p] > 0.02
+        if (a_painted || a_clips) && a.w > 1.0 && a.h > 1.0 {
+          check_surface(a, a_clips, b, is_text, bx, by, bw, bh, b_radii, false)
         }
         match backdrops_by_parent.get(p) {
           Some(sibs) => {
@@ -296,7 +350,7 @@ pub fn Tester::corner_clearance_faults(
           }
           None => ()
         }
-        if a_boundary && a.alpha > 0.02 && (a.clips || a.clips_self) {
+        if a_clips {
           break
         }
         if tree.is_scroll_held(a.id) {
@@ -344,13 +398,15 @@ pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
   if out.is_empty() {
     match view_tree() {
       Some(tree) => {
-        let held = cached_tree_drawn_held(tree)
+        let (held, walk_alphas) = cached_tree_drawn_held_walk(tree)
         let n = held.length()
-        let boxes : Array[(view::NodeId, String, Double, Double, Double, Double)] = []
+        let c = g()
+        let (eff, _) = held_effective_alphas(tree, held, walk_alphas, c.clock)
+        let boxes : Array[(view::NodeId, String, Double, Double, Double, Double, Double)] = []
         let mut i = 0
         while i < n {
           let d = held[i].0
-          if d.words.length() > 0 && d.alpha > 0.02 && d.bones == 0L && d.w > 0.5 && d.h > 0.5 {
+          if d.words.length() > 0 && eff[i] > 0.02 && d.bones == 0L && d.w > 0.5 && d.h > 0.5 {
             let mut vx0 = d.x
             let mut vy0 = d.y
             let mut vx1 = d.x + d.w
@@ -380,15 +436,16 @@ pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
                   }
                 }
               }
-              boxes.push((d.id, d.words, vx0, vy0, vx1, vy1))
+              boxes.push((d.id, d.words, vx0, vy0, vx1, vy1, eff[i]))
             }
           }
           i += 1
         }
         let nb = boxes.length()
-        let c = g()
         let has_glyphs : Map[Int, Bool] = Map::new()
         if c.ninst > 0 {
+          // (each glyph as seen through the offscreen layers it is drawn in, as words_over_now judges it)
+          let layers = inst_layers(c.inst, c.ninst)
           let mut gi = 0
           while gi < c.ninst {
             let base = gi * inst_size
@@ -396,7 +453,7 @@ pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
             if (kind == 1.0f || kind == 3.0f || kind == 7.0f) &&
             c.inst[base + 2] > 0.0f &&
             c.inst[base + 3] > 0.0f &&
-            c.inst[base + 11].to_double() >= words_over_seen_least {
+            c.inst[base + 11].to_double() * layers.alpha_of(gi) >= words_over_seen_least {
               match inst_tree_owner(gi) {
                 Some(nid) => has_glyphs.set(nid.at, true)
                 None => ()
@@ -417,7 +474,10 @@ pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
             let both_glyph_checked = c.ninst > 0 &&
             has_glyphs.contains(ba.0.at) &&
             has_glyphs.contains(bb.0.at)
+            // Words drawn fainter than words_over_now's least seen opacity (a cross-fade's far side) overlap nothing.
+            let both_seen = ba.6 >= words_over_seen_least && bb.6 >= words_over_seen_least
             if !both_glyph_checked &&
+            both_seen &&
             !tree.holds_in_order(ba.0, bb.0) &&
             !tree.holds_in_order(bb.0, ba.0) {
               let ix0 = dmax(ba.2, bb.2)
@@ -589,8 +649,9 @@ pub fn Tester::shadow_clip_faults(
     Some(tr) => tr
     None => return []
   }
-  let held = cached_tree_drawn_held(tree)
+  let (held, walk_alphas) = cached_tree_drawn_held_walk(tree)
   let n = held.length()
+  let (eff, _) = held_effective_alphas(tree, held, walk_alphas, g().clock)
   let faults : Array[String] = []
   let vw = self.w
   let vh = self.h
@@ -598,8 +659,9 @@ pub fn Tester::shadow_clip_faults(
   while i < n {
     let d = held[i].0
     let (sblur, sy, scol) = d.shadow
-    let sa = ((scol & 0xFFL).to_int().to_double() / 255.0) * d.alpha
-    let shown = d.alpha > 0.01 && d.w > 0.5 && d.h > 0.5
+    let da = eff[i]
+    let sa = ((scol & 0xFFL).to_int().to_double() / 255.0) * da
+    let shown = da > 0.01 && d.w > 0.5 && d.h > 0.5
     let single = shown && sblur > 0.0 && sa > 0.01
     // (the shadows it casts, View::shadows: how far past each side of its box the most of them reach, each its blur's
     // `sigma` deviations (half CSS's blur radius) and its spread, moved by its offset)
@@ -610,7 +672,7 @@ pub fn Tester::shadow_clip_faults(
     let mut drops = false
     if shown {
       for sh in tree.shadows_of(d.id) {
-        let a = ((sh.color & 0xFFL).to_int().to_double() / 255.0) * d.alpha
+        let a = ((sh.color & 0xFFL).to_int().to_double() / 255.0) * da
         if a > 0.01 && sh.visible() {
           let halo = dmax(sh.blur, 0.0) / 2.0 * sigma + dmax(sh.spread, 0.0)
           drop_l = dmax(drop_l, halo - sh.dx)
@@ -841,8 +903,10 @@ pub fn Tester::scroll_glass_faults(
   if glass_insts.is_empty() {
     return []
   }
-  let held = cached_tree_drawn_held(tree)
+  let (held, walk_alphas) = cached_tree_drawn_held_walk(tree)
   let n = held.length()
+  // (a scroller judged by what it scrolls: its own look fades none of that)
+  let (_, eff) = held_effective_alphas(tree, held, walk_alphas, c.clock)
   let held_idx_by_at : Map[Int, Int] = Map::new()
   let mut hi = 0
   while hi < n {
@@ -871,7 +935,7 @@ pub fn Tester::scroll_glass_faults(
   let mut i = 0
   while i < n {
     let d = held[i].0
-    if tree.is_scroller(d.id) && d.alpha > 0.02 && d.w > 0.5 && d.h > 0.5 {
+    if tree.is_scroller(d.id) && eff[i] > 0.02 && d.w > 0.5 && d.h > 0.5 {
       let mut sx0 = dmax(d.x, 0.0)
       let mut sy0 = dmax(d.y, 0.0)
       let mut sx1 = dmin(d.x + d.w, self.w)
@@ -1299,7 +1363,7 @@ pub fn Tester::audit_with(self : Tester, policy : AuditPolicy) -> Array[String] 
   // shares it; let go before contrast_faults (which draws the frame again) and policy.extra (a caller's check may
   // change the tree or draw a frame).
   let prev_held_cache = tree_drawn_held_cache.v
-  tree_drawn_held_cache.v = (true, 0, [], [])
+  tree_drawn_held_cache.v = (true, 0, [], [], [])
   if policy.room { push_all(self.room_faults()) }
   if policy.tree_room {
     push_all(self.tree_room_faults())

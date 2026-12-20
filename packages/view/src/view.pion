@@ -23080,9 +23080,11 @@ fn Tree::presses_said(self : Tree, at : Int) -> Bool {
 /// The scene unfolded as Tree::drawn has it, its corners as big as it is drawn too, each with what holds it as drawn (its index in the same array, -1: none
 /// drawn round it) and whether it is a press target (Tree::presses_said: not one that says it takes none): for a check of
 /// where things stand in what holds them (ui's corner rule). `scales`, where given: how big each is drawn pushed to it in
-/// the same order, as the walk composes it (Tree::drawn_scale's, worked out once for all).
+/// the same order, as the walk composes it (Tree::drawn_scale's, worked out once for all). `walk_alphas`, where given:
+/// how opaque the walk draws each, in the same order, before its own visual-only look (View::visual_look, which fades
+/// that node's own drawing alone) is taken into its alpha.
 // optional cull rectangle for offscreen viewport culling
-pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, Double, Double, Double)) -> Array[(Drawn, Int, Bool)] {
+pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], walk_alphas? : Array[Double], cull? : (Double, Double, Double, Double)) -> Array[(Drawn, Int, Bool)] {
   let out : Array[(Drawn, Int, Bool)] = []
   let len = self.order.length()
   let at_out : Array[Int] = Array::make(len, -1)
@@ -23101,6 +23103,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
       h = order_holder[h]
     }
     let n = nodes[node_at]
+    let walk_a = a
     let (x, y, a) = if self.node_looks_n > 0 {
       self.drawn_node_look(node_at, n, x, y, a, s)
     } else {
@@ -23131,6 +23134,10 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
           Some(sc) => sc.push(s)
           Option::None => ()
         }
+        match walk_alphas {
+          Some(wa) => wa.push(walk_a)
+          Option::None => ()
+        }
       }
       None => {
         let id = self.id_at(node_at, n.gen())
@@ -23156,6 +23163,10 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double], cull? : (Double, D
         out.push((d, if h >= 0 { at_out[h] } else { -1 }, self.presses_said(id.at)))
         match scales {
           Some(sc) => sc.push(s)
+          Option::None => ()
+        }
+        match walk_alphas {
+          Some(wa) => wa.push(walk_a)
           Option::None => ()
         }
       }

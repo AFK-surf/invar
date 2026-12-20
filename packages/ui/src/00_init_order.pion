@@ -300,7 +300,7 @@ let tree_drawn_spare : signals::Ref[Array[Node]] = signals::ref_new([])
 let tree_nodes_scope : signals::Ref[(Bool, Bool, Bool, Bool, Int)] = signals::ref_new((false, false, false, false, -1))
 
 // Scoped drawn_held cache shared across consecutive read-only audits on the same frame: (enabled, tree_phys_id, held, scales)
-let tree_drawn_held_cache : signals::Ref[(Bool, Int, Array[(view::Drawn, Int, Bool)], Array[Double])] = signals::ref_new((false, 0, [], []))
+let tree_drawn_held_cache : signals::Ref[(Bool, Int, Array[(view::Drawn, Int, Bool)], Array[Double], Array[Double])] = signals::ref_new((false, 0, [], [], []))
 
 // Scoped lazy parent-forest cache for Ctx::clip_cuts_below during corner_faults / corners_worked_out.
 let clip_cuts_cache : signals::Ref[Option[ClipCutsCache]] = signals::ref_new(Option::None)

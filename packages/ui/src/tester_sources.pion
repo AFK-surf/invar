@@ -177,7 +177,7 @@ pub fn Tester::audit(self : Tester) -> Array[String] {
   // Reuse one drawn_held snapshot and two with_tree_nodes mounts (facts=true and facts=false) across all seven
   // read-only tree audits before contrast_faults redraws the frame; emit faults in the exact original order.
   let prev_held_cache = tree_drawn_held_cache.v
-  tree_drawn_held_cache.v = (true, 0, [], [])
+  tree_drawn_held_cache.v = (true, 0, [], [], [])
   let (squeeze_tree, gap_out, first_line_out, line_start_out) = c.with_tree_nodes(facts=true, fn() {
     let sq = c.tree_squeeze_said()
     let gp = c.gap_rules()
