@@ -38,6 +38,14 @@ if (step === 'crash') {
   idle();
 } else {
   fetch(url).then((r) => r.text()).then(() => {
+    if (step === 'delegate') {
+      return fetch(new URL('/host-check', url)).then(r => r.json()).then(post);
+    }
+    if (step === 'host') {
+      const result = new URL('/result', url);
+      result.search = new URL(url).search;
+      return fetch(result, { method: 'POST', body: JSON.stringify({ ok: true, part: result.searchParams.get('part') }) });
+    }
     if (step === 'pass') return post({ ok: true, passed: 1, total: 1, results: [] });
     if (step === 'fail') return post({ ok: false, passed: 0, total: 1, results: [{ name: 'FS(fake)', ok: false, error: 'boom' }] });
   }).then(idle);
@@ -134,4 +142,14 @@ test('the browser gets the container-safe startup flags', async () => {
   assert.equal(r.code, 0, r.stderr);
   assert.ok(r.args.includes('--disable-background-networking'), r.args.join(' '));
   assert.equal(r.args.includes('--disable-dev-shm-usage'), process.platform === 'linux', r.args.join(' '));
+});
+
+test('a host browser crash retries just the host under the same server', async () => {
+  const r = await runGate('delegate,crash,host', { WEB_SHADER_TIMEOUT_MS: '60000' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.report.ok, true);
+  assert.equal(r.report.part, 'host');
+  assert.equal(r.report.browserAttempts, 2);
+  assert.equal(r.launches, 3);
+  assert.match(r.stderr, /host.*browser attempt 1 failed before answering, retrying/);
 });

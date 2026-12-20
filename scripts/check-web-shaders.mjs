@@ -4,7 +4,7 @@
  * Headless Chromium WebGL2 context (zero external npm dependencies).
  *
  * Usage:
- *   node scripts/check-web-shaders.mjs [--json]
+ *   node scripts/check-web-shaders.mjs [--json] [--workers=1]
  *   CHROME_BIN=/path/to/chrome-headless-shell node scripts/check-web-shaders.mjs
  */
 
@@ -193,7 +193,23 @@ function buildHtmlPage(programs) {
 <script src="/host.js"></script>
 <script>
 (async () => {
+  const part = new URLSearchParams(location.search).get('part');
+  const post = result => fetch('/result' + location.search, { method: 'POST', body: JSON.stringify(result) });
+  if (part === 'host') {
+    await post(await checkHost());
+    return;
+  }
+  const parallel = ${process.platform === 'linux' && os.availableParallelism() >= 4 && !process.argv.includes('--workers=1')};
+  const compactOnly = part === 'compact';
   const programs = ${payload};
+  const pixels = [];
+  const pending = [];
+  // Compact variants are appended last. Keep the full fallback with V18 so
+  // SwiftShader only has to compile its expensive draw pipeline once.
+  const firstCompact = programs.findIndex(p => p.name.endsWith(' compact'));
+  const compactCount = programs.length - firstCompact;
+  if (compactOnly) programs.splice(0, firstCompact);
+  else if (parallel) programs.splice(firstCompact);
   const canUsePlain = (f32in, sc) => {
     // (its clip's rect its rounded rect too where it has none of its own: withRclip)
     const f32 = Float32Array.from(f32in);
@@ -211,7 +227,7 @@ function buildHtmlPage(programs) {
     // slots live on larger implementations, even when a draw never takes this branch.
     const maxVaryings = gl.getParameter(gl.MAX_VARYING_VECTORS);
     const extra = Math.min(256, Math.max(0, maxVaryings - 15));
-    for (const kind of [0, 4, 10, -1]) {
+    if (!compactOnly) for (const kind of [0, 4, 10, -1]) {
       const original = programs.find(p => p.name === 'FS(ONE_KIND=' + kind + ')');
       let { vs, fs } = original;
       if (extra) {
@@ -229,6 +245,11 @@ function buildHtmlPage(programs) {
       programs.push({ name: original.name + ' varying budget (' + extra + ' reserved of ' + maxVaryings + ')', vs, fs });
     }
 
+    // Start both independent contexts before the first compile. The full
+    // draws never wait on the compact readbacks until all vectors finish.
+    const remote = path => fetch(path).then(r => r.json());
+    const compactResult = !compactOnly && parallel && remote('/compact-check');
+    const hostResult = !compactOnly && parallel && remote('/host-check');
     const results = [];
     const compiledProgs = new Map();
     let passed = 0;
@@ -292,7 +313,7 @@ function buildHtmlPage(programs) {
       const ok = total <= 16 && total <= 8 && maxLoc < 14;
       attribChecks.push({ name: 'attrib budget: ' + item.name, ok, active: n, vertexId: usesVid, instanceId: usesIid, total, maxLoc });
     }
-    const attribPassed = attribChecks.filter((c) => c.ok).length;
+    let attribPassed = attribChecks.filter((c) => c.ok).length;
 
     // Each instance's 64 numbers 16 RGBA32F texels of u_inst (unit 7 here) at row 0, as host.js's frameUpload writes
     // them; the quad's six vertices (corner, vertex) the one attribute, location 0, in every vertex array drawn with.
@@ -410,27 +431,41 @@ function buildHtmlPage(programs) {
 
       // Compare the same vertex, clip specialization and inputs with only the fragment mode changed.
       const compareCompact = (name, label, scale, draw, hole = false) => {
-        const full = draw(name);
-        const compact = draw(name + ' compact');
-        let maxDiff = 0, visible = 0, partial = 0;
-        for (let i = 0; i < full.length; i++) {
-          maxDiff = Math.max(maxDiff, Math.abs(full[i] - compact[i]));
-          if (i % 4 === 3 && full[i]) {
-            visible++;
-            if (full[i] < 255) partial++;
-          }
+        if (compactOnly) {
+          const data = Array.from(draw(name + ' compact'));
+          pixels.push({ name, label, scale, data, errors: drainErr() });
+          return;
         }
-        const center = full[((canvas.height / 2) * canvas.width + canvas.width / 2) * 4 + 3];
+        const full = draw(name);
+        const centerIndex = ((canvas.height / 2) * canvas.width + canvas.width / 2) * 4 + 3;
+        const local = !parallel ? draw(name + ' compact') : null;
         const glErrors = drainErr();
-        const ok = !glErrors.length && maxDiff === 0 && visible > 0 && visible < full.length / 4 &&
-          partial > 0 && (hole ? center === 0 : center > 0);
-        if (ok) drawPassed++;
-        drawChecks.push({ name: 'draw:compact ' + name + ' ' + label + ' @' + scale + 'x',
-          ok, maxDiff, visible, partial, center, glErrors });
+        const index = drawChecks.push(null) - 1;
+        pending.push(remote => {
+          const compact = local || remote?.data || [];
+          if (remote) {
+            if (remote.name !== name || remote.label !== label || remote.scale !== scale) glErrors.push('readback order mismatch');
+            glErrors.push(...remote.errors);
+          }
+          let maxDiff = 0, visible = 0, partial = 0;
+          for (let i = 0; i < full.length; i++) {
+            maxDiff = Math.max(maxDiff, Math.abs(full[i] - compact[i]));
+            if (i % 4 === 3 && full[i]) {
+              visible++;
+              if (full[i] < 255) partial++;
+            }
+          }
+          const center = full[centerIndex];
+          const ok = !glErrors.length && full.length === compact.length && maxDiff === 0 && visible > 0 && visible < full.length / 4 &&
+            partial > 0 && (hole ? center === 0 : center > 0);
+          if (ok) drawPassed++;
+          drawChecks[index] = { name: 'draw:compact ' + name + ' ' + label + ' @' + scale + 'x',
+            ok, maxDiff, visible, partial, center, glErrors };
+        });
       };
 
       // 1. FS_FLAT solid rect (1.0, 0.25, 0.5, 1.0) -> [255, 64, 128, 255]
-      {
+      if (!compactOnly) {
         const p = linkProg('FS_FLAT');
         gl.useProgram(p);
         gl.uniform2f(gl.getUniformLocation(p, 'u_vp'), W, H);
@@ -454,7 +489,7 @@ function buildHtmlPage(programs) {
       }
 
       // 2. FS_RECT inset rect (0.2, 0.8, 0.3, 1.0) -> center matches, outside corner transparent
-      {
+      if (!compactOnly) {
         const p = linkProg('FS_RECT');
         gl.useProgram(p);
         gl.uniform2f(gl.getUniformLocation(p, 'u_vp'), W, H);
@@ -481,7 +516,7 @@ function buildHtmlPage(programs) {
       }
 
       // 2b. FS(ONE_KIND=9) rounded hole bit-exact parity with FS(ONE_KIND=-1)
-      {
+      if (!compactOnly) {
         const renderHole = (progName) => {
           const p = linkProg(progName);
           gl.useProgram(p);
@@ -532,7 +567,7 @@ function buildHtmlPage(programs) {
       // 2b'. FS(ONE_KIND=9) hole corner antialiased on a white ground at 3x, a fractional place: alpha strictly between
       // 0 and 255 where the curve crosses a pixel (not a 1-bit step), each pixel erased by as much as a black kind 0 box
       // of the same rect and corners covers it (mb_sd_box: smooth, or circular where the radius is negative).
-      {
+      if (!compactOnly) {
         const S = 3;
         const render = (progName, kind, rad) => {
           const p = linkProg(progName);
@@ -591,7 +626,7 @@ function buildHtmlPage(programs) {
       }
 
       // 2c. FS(ONE_KIND=16) linear gradient bit-exact parity with FS(ONE_KIND=-1)
-      {
+      if (!compactOnly) {
         const renderGrad = (progName) => {
           const p = linkProg(progName);
           gl.useProgram(p);
@@ -642,7 +677,7 @@ function buildHtmlPage(programs) {
       }
 
       // 2d. FS(ONE_KIND=16) drawing plain kind-0 (rounded solid, border, hollow) bit-exact parity with FS(ONE_KIND=0)
-      {
+      if (!compactOnly) {
         const renderBox = (progName, inst) => {
           const p = linkProg(progName);
           gl.useProgram(p);
@@ -769,20 +804,22 @@ function buildHtmlPage(programs) {
         inst.set([0, 0, W, H], 16);
         inst.set([0, 0, 0, 0], 20);
         inst.set([0.1, 0.9, 0.2, 1.0], 36); // bright green in v_rr: would visibly leak if text gradient misfired
-        const px1 = render('FS(ONE_KIND=1,ATLAS=8)', inst);
-        const px11 = render('FS(ONE_KIND=11,ATLAS=8)', inst);
-        let maxDiff = 0;
-        for (let i = 0; i < px1.length; i++) maxDiff = Math.max(maxDiff, Math.abs(px1[i] - px11[i]));
-        const pxAt = (buf, x, yTop) => {
-          const idx = ((H - 1 - yTop) * W + x) * 4;
-          return [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]];
-        };
-        const center = pxAt(px1, 8, 8);
-        const edge = pxAt(px1, 2, 2);
-        const errs = drainErr();
-        const ok = errs.length === 0 && maxDiff === 0 && near(center, [198, 44, 22, 220], 3) && near(edge, [72, 16, 8, 80], 3);
-        if (ok) drawPassed++;
-        drawChecks.push({ name: 'draw:FS(ONE_KIND=1,kind11)==FS(11)', ok, center, edge, maxDiff, glErrors: errs });
+        if (!compactOnly) {
+          const px1 = render('FS(ONE_KIND=1,ATLAS=8)', inst);
+          const px11 = render('FS(ONE_KIND=11,ATLAS=8)', inst);
+          let maxDiff = 0;
+          for (let i = 0; i < px1.length; i++) maxDiff = Math.max(maxDiff, Math.abs(px1[i] - px11[i]));
+          const pxAt = (buf, x, yTop) => {
+            const idx = ((H - 1 - yTop) * W + x) * 4;
+            return [buf[idx], buf[idx + 1], buf[idx + 2], buf[idx + 3]];
+          };
+          const center = pxAt(px1, 8, 8);
+          const edge = pxAt(px1, 2, 2);
+          const errs = drainErr();
+          const ok = errs.length === 0 && maxDiff === 0 && near(center, [198, 44, 22, 220], 3) && near(edge, [72, 16, 8, 80], 3);
+          if (ok) drawPassed++;
+          drawChecks.push({ name: 'draw:FS(ONE_KIND=1,kind11)==FS(11)', ok, center, edge, maxDiff, glErrors: errs });
+        }
         // Compare every byte with the original programs, including rotated local and screen-space
         // clip bounds, a smooth box fade, a linear gradient, a gradient glyph and a solid icon.
         for (const scale of [2, 3]) {
@@ -792,7 +829,7 @@ function buildHtmlPage(programs) {
           // A six-pixel ramp sampled 1.5 pixels in gives 1 / 4 linear or 67 / 256 eased (1 - u^3 (4 - 3u), u = 3 / 4).
           // Check each edge in isolation and the product where adjacent edges meet.
           const w = W * scale, h = H * scale;
-          for (let mask = 0; mask < 16; mask++) {
+          if (!compactOnly) for (let mask = 0; mask < 16; mask++) {
             const flags = [1, 2, 4, 8].map(bit => !!(mask & bit));
             const [left, top, right, bottom] = flags.map(eased => (eased ? -6 : 6) / scale);
             const gradient = new Float32Array(INST);
@@ -825,7 +862,7 @@ function buildHtmlPage(programs) {
             drawChecks.push({ name: 'draw:fade flags ' + mask + ' @' + scale + 'x',
               ok, samples, expected, identical, slotted, unslotted, glErrors });
           }
-          for (const kind of [0, 1, 11, 16]) {
+          if (!compactOnly) for (const kind of [0, 1, 11, 16]) {
             const sample = inst.slice();
             sample[5] = kind;
             sample.set([5, 3, 13, 14], 16);
@@ -856,7 +893,7 @@ function buildHtmlPage(programs) {
           }
           // Only send quads admitted by the host to the plain program. Keep the full
           // shader as the byte-for-byte reference, including straight sides with AA.
-          for (const kind of [0, 1, 11, 16]) {
+          if (!compactOnly) for (const kind of [0, 1, 11, 16]) {
             const box = kind === 0 || kind === 16;
             const sample = new Float32Array(INST);
             sample.set([5, 5, 6, 6, 0, kind, 0, 0, 0.9, 0.2, 0.1, 0.8]);
@@ -918,20 +955,22 @@ function buildHtmlPage(programs) {
           // dynamic adaptive vertex and the original two-clip fragment, byte for byte.
           const compareClip = (kind, sample, label) => {
             const name = 'FS(ONE_KIND=' + kind + (kind === 7 || kind === 11 ? ',ATLAS=8)' : ')');
-            const full = render(name + ' dynamic VS', sample, scale, true);
-            const short = render(name + ' short clip', sample, scale, true);
-            let maxDiff = 0, partial = 0;
-            for (let i = 0; i < full.length; i++) {
-              maxDiff = Math.max(maxDiff, Math.abs(full[i] - short[i]));
-              if (i % 4 === 3 && full[i] > 0 && full[i] < 255) partial++;
+            if (!compactOnly) {
+              const full = render(name + ' dynamic VS', sample, scale, true);
+              const short = render(name + ' short clip', sample, scale, true);
+              let maxDiff = 0, partial = 0;
+              for (let i = 0; i < full.length; i++) {
+                maxDiff = Math.max(maxDiff, Math.abs(full[i] - short[i]));
+                if (i % 4 === 3 && full[i] > 0 && full[i] < 255) partial++;
+              }
+              const alpha = (x, y) => full[((H * scale - 1 - y * scale) * W * scale + x * scale) * 4 + 3];
+              const center = alpha(8, 8), outside = alpha(3, 8);
+              const glErrors = drainErr();
+              const ok = !glErrors.length && maxDiff === 0 && center > 0 && outside === 0 && partial > 0;
+              if (ok) drawPassed++;
+              drawChecks.push({ name: 'draw:short clip ' + kind + ' ' + label + ' @' + scale + 'x',
+                ok, maxDiff, center, outside, partial, glErrors });
             }
-            const alpha = (x, y) => full[((H * scale - 1 - y * scale) * W * scale + x * scale) * 4 + 3];
-            const center = alpha(8, 8), outside = alpha(3, 8);
-            const glErrors = drainErr();
-            const ok = !glErrors.length && maxDiff === 0 && center > 0 && outside === 0 && partial > 0;
-            if (ok) drawPassed++;
-            drawChecks.push({ name: 'draw:short clip ' + kind + ' ' + label + ' @' + scale + 'x',
-              ok, maxDiff, center, outside, partial, glErrors });
             compareCompact(name + ' short clip', label, scale, prog => render(prog, sample, scale, true));
           };
           const shadow = new Float32Array(INST);
@@ -964,17 +1003,19 @@ function buildHtmlPage(programs) {
               sample.set([0, 0, 8, 8], 12);
             }
             const name = 'FS(ONE_KIND=' + kind + (kind === 7 || kind === 11 ? ',ATLAS=8)' : ')');
-            const fixed = render(name, sample, scale, true);
-            const dynamic = render(kind === 18 ? 'FS(ONE_KIND=-1)' : name + ' dynamic VS', sample, scale, true);
-            let maxDiff = 0;
-            for (let i = 0; i < fixed.length; i++) maxDiff = Math.max(maxDiff, Math.abs(fixed[i] - dynamic[i]));
-            const center = ((H * scale - 1 - 8 * scale) * W * scale + 8 * scale) * 4;
-            const rgba = Array.from(dynamic.slice(center, center + 4));
-            // The light slot lifts dark ink. A pass through the base VS would leave it dark.
-            const glErrors = drainErr();
-            const ok = !glErrors.length && maxDiff === 0 && rgba[3] > 0 && (liquid || rgba[0] > rgba[3] / 2);
-            if (ok) drawPassed++;
-            drawChecks.push({ name: 'draw:adaptive vertex ' + kind + ' @' + scale + 'x', ok, maxDiff, rgba, glErrors });
+            if (!compactOnly) {
+              const fixed = render(name, sample, scale, true);
+              const dynamic = render(kind === 18 ? 'FS(ONE_KIND=-1)' : name + ' dynamic VS', sample, scale, true);
+              let maxDiff = 0;
+              for (let i = 0; i < fixed.length; i++) maxDiff = Math.max(maxDiff, Math.abs(fixed[i] - dynamic[i]));
+              const center = ((H * scale - 1 - 8 * scale) * W * scale + 8 * scale) * 4;
+              const rgba = Array.from(dynamic.slice(center, center + 4));
+              // The light slot lifts dark ink. A pass through the base VS would leave it dark.
+              const glErrors = drainErr();
+              const ok = !glErrors.length && maxDiff === 0 && rgba[3] > 0 && (liquid || rgba[0] > rgba[3] / 2);
+              if (ok) drawPassed++;
+              drawChecks.push({ name: 'draw:adaptive vertex ' + kind + ' @' + scale + 'x', ok, maxDiff, rgba, glErrors });
+            }
             if (kind === 18 || kind === 6) {
               sample.set([2.25, 2.5, 13.75, 13.5], 16);
               sample.set([3, 4, 5, 2], 24);
@@ -1005,7 +1046,7 @@ function buildHtmlPage(programs) {
       }
 
       // 3. FS(ONE_KIND=0) rounded solid rect (0.2, 0.5, 0.9, 1.0, radius=6) -> center matches, rounded corner transparent
-      {
+      if (!compactOnly) {
         const p = linkProg('FS(ONE_KIND=0)');
         gl.useProgram(p);
         gl.uniform2f(gl.getUniformLocation(p, 'u_vp'), W, H);
@@ -1057,7 +1098,7 @@ function buildHtmlPage(programs) {
       // 4. FS(ONE_KIND=13) Liquid Glass over blue & red backdrop textures (proves real u_bd sampling). An unmerged
       // liquid (merge radius <= 0, u_n = 0) is drawn by the single liquid's program, as the host's draw loop does;
       // FS(ONE_KIND=6) is the merged group's only (no droplet, no single-shape branch)
-      {
+      if (!compactOnly) {
         const p = linkProg('FS(ONE_KIND=13)');
         gl.useProgram(p);
         gl.uniform2f(gl.getUniformLocation(p, 'u_vp'), W, H);
@@ -1204,14 +1245,16 @@ function buildHtmlPage(programs) {
           mkLiq((i) => { i.set([0.96, 0.96, 0.98, 0.80], 8); }),
           mkLiq((i) => { i.set([0.10, 0.48, 0.95, 0.55], 8); i[14] = 1.0 + 256.0 * 4096.0 + 256.0; }),
         ];
-        let dReg = 0;
-        for (const inst of regCases) {
-          dReg = Math.max(dReg, maxByteDiff(renderLiquid('FS(ONE_KIND=20)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
+        if (!compactOnly) {
+          let dReg = 0;
+          for (const inst of regCases) {
+            dReg = Math.max(dReg, maxByteDiff(renderLiquid('FS(ONE_KIND=20)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
+          }
+          const regErrs = drainErr();
+          const regOk = regErrs.length === 0 && dReg === 0;
+          if (regOk) drawPassed++;
+          drawChecks.push({ name: 'draw:FS(ONE_KIND=20)==FS(13)', ok: regOk, maxDiff: dReg, cases: regCases.length, glErrors: regErrs });
         }
-        const regErrs = drainErr();
-        const regOk = regErrs.length === 0 && dReg === 0;
-        if (regOk) drawPassed++;
-        drawChecks.push({ name: 'draw:FS(ONE_KIND=20)==FS(13)', ok: regOk, maxDiff: dReg, cases: regCases.length, glErrors: regErrs });
 
         // 3 Clear/droplet single liquid cases (slider role 1, lifted tab wide dispersion role 4, clear veil 0.102)
         const clrCases = [
@@ -1219,14 +1262,16 @@ function buildHtmlPage(programs) {
           mkLiq((i) => { i[7] = -64.16; i.set([1, 1, 1, 0.0], 8); i[12] = 1.0; i[13] = 8.0; i[21] = 9.0; i[22] = 0.16; }),
           mkLiq((i) => { i[7] = 0.0; i.set([1, 1, 1, 0.102], 8); i[12] = 0.70; i[13] = 8.0; i[21] = 6.0; i[22] = 0.0; }),
         ];
-        let dClr = 0;
-        for (const inst of clrCases) {
-          dClr = Math.max(dClr, maxByteDiff(renderLiquid('FS(ONE_KIND=21)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
+        if (!compactOnly) {
+          let dClr = 0;
+          for (const inst of clrCases) {
+            dClr = Math.max(dClr, maxByteDiff(renderLiquid('FS(ONE_KIND=21)', inst), renderLiquid('FS(ONE_KIND=13)', inst)));
+          }
+          const clrErrs = drainErr();
+          const clrOk = clrErrs.length === 0 && dClr === 0;
+          if (clrOk) drawPassed++;
+          drawChecks.push({ name: 'draw:FS(ONE_KIND=21)==FS(13)', ok: clrOk, maxDiff: dClr, cases: clrCases.length, glErrors: clrErrs });
         }
-        const clrErrs = drainErr();
-        const clrOk = clrErrs.length === 0 && dClr === 0;
-        if (clrOk) drawPassed++;
-        drawChecks.push({ name: 'draw:FS(ONE_KIND=21)==FS(13)', ok: clrOk, maxDiff: dClr, cases: clrCases.length, glErrors: clrErrs });
 
         for (const scale of [2, 3]) {
           canvas.width = PW * scale;
@@ -1255,7 +1300,7 @@ function buildHtmlPage(programs) {
 
       // 5. Atlas pages: an 8-texel two-page array (page 0 red, page 1 blue); a colour glyph (kind 3) whose v is 0 is
       // drawn from page 0, one whose v is 8 (a page down) from page 1
-      {
+      if (!compactOnly) {
         const p = linkProg('FS(ONE_KIND=3,ATLAS=8)');
         gl.useProgram(p);
         gl.uniform2f(gl.getUniformLocation(p, 'u_vp'), W, H);
@@ -3110,6 +3155,44 @@ function buildHtmlPage(programs) {
     }
     compiledProgs.clear();
 
+    if (compactOnly) {
+      await post({ pixels, results, attribChecks, passed, attribPassed });
+      return;
+    }
+    const other = await compactResult;
+    const total = programs.length + (parallel ? compactCount : 0);
+    if (other) {
+      results.splice(firstCompact, 0, ...other.results);
+      attribChecks.splice(firstCompact, 0, ...other.attribChecks);
+      passed += other.passed;
+      attribPassed += other.attribPassed;
+    }
+    pending.forEach((compare, i) => compare(other && other.pixels[i]));
+    const { hostChecks, hostPassed } = await (hostResult || checkHost());
+
+    report = {
+      ok: passed === total && (!other || other.pixels.length === pending.length) && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 24,
+      passed,
+      total,
+      attribPassed,
+      attribTotal: attribChecks.length,
+      attribChecks,
+      drawPassed,
+      drawTotal: drawChecks.length,
+      vectorsPassed,
+      vectorsTotal: vectorResults.length,
+      hostPassed,
+      hostTotal: hostChecks.length,
+      version: gl.getParameter(gl.VERSION),
+      shadingLanguageVersion: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
+      renderer: gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL || gl.RENDERER),
+      results,
+      drawChecks,
+      vectors: vectorResults,
+      hostChecks,
+    };
+  }
+  async function checkHost() {
     // Real production web/host.js WebGL2 E2E pixel tests (H.layerRender, flipLayerUVs, MB_LAYER_TEX glass donor,
     // H.shaderCreate/Run/Destroy, H.present main-canvas readback, and H.layerDestroy).
     const hostChecks = [];
@@ -4127,33 +4210,9 @@ function buildHtmlPage(programs) {
       hostChecks.push({ name: 'host:exception', ok: false, error: String(err && err.stack || err) });
     }
 
-    report = {
-      ok: passed === programs.length && attribChecks.length === passed && attribPassed === attribChecks.length && drawPassed === drawChecks.length && drawChecks.length > 0 && vectorsPassed === vectorResults.length && vectorResults.length === 24 && hostPassed === hostChecks.length && hostChecks.length === 24,
-      passed,
-      total: programs.length,
-      attribPassed,
-      attribTotal: attribChecks.length,
-      attribChecks,
-      drawPassed,
-      drawTotal: drawChecks.length,
-      vectorsPassed,
-      vectorsTotal: vectorResults.length,
-      hostPassed,
-      hostTotal: hostChecks.length,
-      version: gl.getParameter(gl.VERSION),
-      shadingLanguageVersion: gl.getParameter(gl.SHADING_LANGUAGE_VERSION),
-      renderer: gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL || gl.RENDERER),
-      results,
-      drawChecks,
-      vectors: vectorResults,
-      hostChecks,
-    };
+    return { hostChecks, hostPassed };
   }
-  await fetch('/result', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(report),
-  });
+  await post(report);
 })();
 </script>
 </body>
@@ -4224,43 +4283,41 @@ async function runCheck() {
   const startupMs = Number(process.env.WEB_SHADER_STARTUP_TIMEOUT_MS || 15000);
   const maxAttempts = 2;
   const deadline = performance.now() + timeoutMs;
-  for (let attempt = 1; ; attempt++) {
-    const remaining = deadline - performance.now();
-    try {
-      const report = await runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeoutMs: remaining, startupMs });
-      report.chromeBin = chromeBin;
-      report.browserAttempts = attempt;
-      return report;
-    } catch (err) {
-      const left = deadline - performance.now();
-      if (!err.browserRetryable || attempt >= maxAttempts || left <= 0) throw err;
-      console.error(`WebGL2 Shader Gate: browser attempt ${attempt} failed before answering, retrying (${Math.round(left / 1000)}s left): ${String(err.message).split('\n')[0]}`);
+  const active = new Map();
+  const tasks = new Map();
+  let attempts = 0;
+  // A worker's successful report survives another worker's browser crash.
+  // Start workers on page demand so a failed startup launches nothing else.
+  async function runPart(part) {
+    for (let attempt = 1; ; attempt++) {
+      attempts = Math.max(attempts, attempt);
+      try {
+        return await runCheckOnce({ chromeBin, port, active, part, attempt, startupMs, timeoutMs: deadline - performance.now() });
+      } catch (err) {
+        const left = deadline - performance.now();
+        if (!err.browserRetryable || attempt >= maxAttempts || left <= 0) throw err;
+        console.error(`WebGL2 Shader Gate (${part}): browser attempt ${attempt} failed before answering, retrying (${Math.round(left / 1000)}s left): ${String(err.message).split('\n')[0]}`);
+      }
     }
   }
-}
 
-// (a browser that failed before any report: its start, a crash, or an exit; worth one more launch)
-function browserFault(message) {
-  const err = new Error(message);
-  err.browserRetryable = true;
-  return err;
-}
-
-async function runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeoutMs, startupMs }) {
-  let resolveResult;
-  let rejectResult;
-  const resultPromise = new Promise((res, rej) => {
-    resolveResult = res;
-    rejectResult = rej;
-  });
-
-  let pageRequested = false;
   const server = http.createServer((req, res) => {
-    const reqPath = (req.url || '/').split('?')[0];
-    if (req.method === 'GET' && (reqPath === '/' || reqPath === '/index.html')) {
-      pageRequested = true;
+    const { pathname: reqPath, searchParams } = new URL(req.url, 'http://127.0.0.1');
+    const part = searchParams.get('part') || 'main';
+    const worker = active.get(part);
+    if (req.method === 'GET' && (reqPath === '/' || reqPath === '/index.html') && worker) {
+      worker.pageRequested = true;
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       res.end(html);
+      return;
+    }
+    if (req.method === 'GET' && (reqPath === '/compact-check' || reqPath === '/host-check')) {
+      const key = reqPath === '/compact-check' ? 'compact' : 'host';
+      if (!tasks.has(key)) tasks.set(key, runPart(key));
+      tasks.get(key).then(report => res.end(JSON.stringify(report)), err => {
+        active.get('main')?.reject(new Error(key + ': ' + err.message));
+        res.destroy();
+      });
       return;
     }
     if (req.method === 'GET' && reqPath === '/host.js') {
@@ -4273,16 +4330,18 @@ async function runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeo
       res.end(hostWebgpuJsSrc);
       return;
     }
-    if (req.method === 'POST' && req.url === '/result') {
+    if (req.method === 'POST' && reqPath === '/result' && worker &&
+        (!searchParams.has('attempt') || Number(searchParams.get('attempt')) === worker.attempt)) {
       const chunks = [];
-      req.on('data', (c) => chunks.push(c));
+      req.on('data', c => chunks.push(c));
       req.on('end', () => {
-        res.writeHead(200, { 'content-type': 'text/plain' });
         res.end('ok');
         try {
-          resolveResult(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+          const report = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (part !== 'main' && report.error) throw new Error(report.error);
+          worker.resolve(report);
         } catch (err) {
-          rejectResult(err);
+          worker.reject(err);
         }
       });
       return;
@@ -4291,9 +4350,37 @@ async function runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeo
     res.end();
   });
 
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
-  const url = `http://127.0.0.1:${port}/?INVAR_WEB_BACKEND=webgl2`;
+  try {
+    const report = await runPart('main');
+    report.chromeBin = chromeBin;
+    report.browserAttempts = attempts;
+    return report;
+  } finally {
+    for (const worker of active.values()) worker.reject(new Error('Shader check ended'));
+    server.closeAllConnections?.();
+    server.close();
+    await Promise.allSettled(tasks.values());
+  }
+}
+
+// (a browser that failed before any report: its start, a crash, or an exit; worth one more launch)
+function browserFault(message) {
+  const err = new Error(message);
+  err.browserRetryable = true;
+  return err;
+}
+
+async function runCheckOnce({ chromeBin, port, active, part, attempt, timeoutMs, startupMs }) {
+  const worker = { attempt, pageRequested: false };
+  const resultPromise = new Promise((resolve, reject) => {
+    worker.resolve = resolve;
+    worker.reject = reject;
+  });
+  active.set(part, worker);
+  const rejectResult = worker.reject;
+  const url = `http://127.0.0.1:${port}/?INVAR_WEB_BACKEND=webgl2&part=${part}&attempt=${attempt}`;
 
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'invar-shader-check-'));
   const isHeadlessShell = path.basename(chromeBin).includes('headless');
@@ -4320,7 +4407,7 @@ async function runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeo
   let stderrText = '';
   child.stderr.on('data', (d) => {
     stderrChunks.push(d);
-    if (pageRequested) return;
+    if (worker.pageRequested) return;
     stderrText = (stderrText + d.toString('utf8')).slice(-4096);
     if (stderrText.includes('Network service crashed')) {
       rejectResult(browserFault(`Browser network service crashed before loading the page.\nBrowser stderr:\n${stderrTail()}`));
@@ -4334,13 +4421,13 @@ async function runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeo
   });
 
   const startup = setTimeout(() => {
-    if (!pageRequested) {
+    if (!worker.pageRequested) {
       rejectResult(browserFault(`Browser did not request the page within ${startupMs}ms.\nBrowser stderr:\n${stderrTail()}`));
     }
   }, Math.min(startupMs, timeoutMs));
   const timeout = setTimeout(() => {
     const err = new Error(`Timed out waiting for WebGL2 shader check result.\nBrowser stderr:\n${stderrTail()}`);
-    rejectResult(pageRequested ? err : browserFault(err.message));
+    rejectResult(worker.pageRequested ? err : browserFault(err.message));
   }, timeoutMs);
 
   try {
@@ -4349,8 +4436,7 @@ async function runCheckOnce({ chromeBin, html, hostJsSrc, hostWebgpuJsSrc, timeo
     clearTimeout(startup);
     clearTimeout(timeout);
     try { child.kill('SIGKILL'); } catch {}
-    server.closeAllConnections?.();
-    server.close();
+    active.delete(part);
     try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
   }
 }
