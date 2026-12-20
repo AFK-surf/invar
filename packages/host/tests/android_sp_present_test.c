@@ -32,8 +32,74 @@ static void test_diag(void) {
   assert(diag[23] == 5 && !mb_sp_present_take_diag(&p, out, reasons, diag));
 }
 
+// the first frames after the surface came back: 3 lines once armed, causes said together, an arm mid-way starting anew
+static void test_resume_log(void) {
+  MBResumeLog r = {0};
+  int seq = 0;
+  unsigned cause = 0;
+  // never armed: nothing said
+  assert(!mb_resume_log_step(&r, &seq, &cause));
+  assert(seq == 0 && cause == 0);
+
+  // armed by each of a surface's comings back before any frame: their causes said together, 3 frames exactly
+  mb_resume_log_arm(&r, MB_RESUME_SURFACE_CREATED);
+  mb_resume_log_arm(&r, MB_RESUME_TRIM);
+  mb_resume_log_arm(&r, MB_RESUME_RESIZE);
+  for (int i = 1; i <= 3; i++) {
+    assert(mb_resume_log_step(&r, &seq, &cause));
+    assert(seq == i && cause == 0x7u);
+  }
+  assert(r.cause == 0);
+  seq = 99;
+  cause = 99;
+  assert(!mb_resume_log_step(&r, &seq, &cause));
+  assert(seq == 99 && cause == 99);
+  assert(!mb_resume_log_step(&r, NULL, NULL));
+
+  // armed again after one frame said: the 3 begin anew from 1, the new cause beside the old
+  mb_resume_log_arm(&r, MB_RESUME_SURFACE_CREATED);
+  assert(mb_resume_log_step(&r, &seq, &cause));
+  assert(seq == 1 && cause == MB_RESUME_SURFACE_CREATED);
+  mb_resume_log_arm(&r, MB_RESUME_RESIZE);
+  for (int i = 1; i <= 3; i++) {
+    assert(mb_resume_log_step(&r, &seq, &cause));
+    assert(seq == i && cause == (MB_RESUME_SURFACE_CREATED | MB_RESUME_RESIZE));
+  }
+  assert(!mb_resume_log_step(&r, &seq, &cause));
+
+  // the next arm after the 3 said: its own cause alone
+  mb_resume_log_arm(&r, MB_RESUME_TRIM);
+  assert(mb_resume_log_step(&r, NULL, &cause) && cause == MB_RESUME_TRIM);
+}
+
+// two GL threads' own logs (android_host.c's resume_log is _Thread_local: MainActivity's and an OverActivity's views),
+// armed and stepped in turn: neither's count nor causes reach the other
+static void test_resume_log_two_views(void) {
+  MBResumeLog main_view = {0}, over_view = {0};
+  int seq = 0;
+  unsigned cause = 0;
+  mb_resume_log_arm(&main_view, MB_RESUME_SURFACE_CREATED);
+  assert(!mb_resume_log_step(&over_view, &seq, &cause));
+  assert(mb_resume_log_step(&main_view, &seq, &cause) && seq == 1 && cause == MB_RESUME_SURFACE_CREATED);
+  mb_resume_log_arm(&over_view, MB_RESUME_RESIZE);
+  assert(mb_resume_log_step(&over_view, &seq, &cause) && seq == 1 && cause == MB_RESUME_RESIZE);
+  assert(mb_resume_log_step(&main_view, &seq, &cause) && seq == 2 && cause == MB_RESUME_SURFACE_CREATED);
+  mb_resume_log_arm(&main_view, MB_RESUME_TRIM);
+  assert(mb_resume_log_step(&over_view, &seq, &cause) && seq == 2 && cause == MB_RESUME_RESIZE);
+  for (int i = 1; i <= 3; i++) {
+    assert(mb_resume_log_step(&main_view, &seq, &cause));
+    assert(seq == i && cause == (MB_RESUME_SURFACE_CREATED | MB_RESUME_TRIM));
+  }
+  assert(!mb_resume_log_step(&main_view, &seq, &cause));
+  assert(mb_resume_log_step(&over_view, &seq, &cause) && seq == 3 && cause == MB_RESUME_RESIZE);
+  assert(!mb_resume_log_step(&over_view, &seq, &cause));
+  assert(main_view.cause == 0 && over_view.cause == 0);
+}
+
 int main(void) {
   test_diag();
+  test_resume_log();
+  test_resume_log_two_views();
   MBSpPresent p = {0};
   double out[6];
 

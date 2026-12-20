@@ -661,6 +661,11 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_setShaderCacheDir(JNIEnv *env, jcla
 // told by MBView, MBText.reset and Native.imagesUntold)
 static int64_t solid_until_ns;
 static int low_end_gpu_solid;
+// (each GL thread its own, as window_egl: surfaceCreated, resize, trim, draw and redraw are all MBView's GL thread
+// calls, and MainActivity's and an OverActivity's MBView can each have a GL thread at once, the old one not waited
+// for as Host switches) the first 3 frames after its surface came back, one resume_frame line each
+// (android_sp_present.h MBResumeLog, resume_frame_log)
+static _Thread_local MBResumeLog resume_log;
 
 // (EGL is GLSurfaceView's, in the process already: its eglGetProcAddress looked up there, as latencyFrame's)
 static void *gs_proc(const char *name) {
@@ -728,6 +733,7 @@ static int drain_layer_ops_up_to(JNIEnv *env, uint64_t max_seq, int flush_text_o
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_surfaceCreated(JNIEnv *env, jclass c) {
+  mb_resume_log_arm(&resume_log, MB_RESUME_SURFACE_CREATED);
   __atomic_store_n(&solid_until_ns, 0, __ATOMIC_RELAXED);
   fm_shown(0);
   gl_setup();
@@ -851,6 +857,7 @@ static void window_set_damage(const int (*rects)[4], int n) {
 }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_resize(JNIEnv *env, jclass c, jint w, jint h) {
+  mb_resume_log_arm(&resume_log, MB_RESUME_RESIZE);
   drive_stop();
   fm_shown(0);
   canvas_invalidate();
@@ -1016,10 +1023,18 @@ static MBSpLog sp_log;
 
 // (the GL thread, after a frame drawn) what sp_diag gained since added to present_sample's span and the log's; the
 // log's span into `log_out` (8) where it is due at `now_ns`: 1, else 0
-static int sp_present_note(int64_t now_ns, double *log_out) {
+static int sp_present_note(int64_t now_ns, double *log_out, MBResumeSpSnap *snap) {
   pthread_mutex_lock(&sp_present_mu);
   MBGlSurfacePartDiag sp;
   gl_surface_part_diag_take(&sp);
+  if (snap) {
+    snap->hits = sp.hits;
+    snap->misses = sp.misses;
+    snap->last_reason = sp.last_reason;
+    snap->last_sub = sp.last_sub;
+    snap->last_age = sp.last_age;
+    snap->last_shown = sp.last_shown;
+  }
   MBGlSurfacePartHit hit;
   gl_surface_part_diag_take_hit(&hit);
   const uint32_t area[6] = {sp.cur_area_shift, sp.cur_area_non_shift, sp.cur_area_buckets[0],
@@ -1056,14 +1071,33 @@ static int window_can_age(void) {
          window_surface_ok();
 }
 
-static void window_present_note(int can_age) {
+// (`snap`: what this frame's note read of sp_diag, for resume_frame_log; NULL where not needed)
+static void window_present_note(int can_age, MBResumeSpSnap *snap) {
   // (the log's own span: its hits and misses and its kept frame, the span's last miss, else its last hit)
   double lg[8];
-  if (sp_present_note(android_monotonic_ns(), lg))
+  if (sp_present_note(android_monotonic_ns(), lg, snap))
     LOG("surface_part: hits=%u misses=%u last_reason=%d sub=0x%x age=%d shown=%d can_age=%d has_partial=%d ab=0x%x"
         " main_floor_skipped=%u red_start=%u",
         (uint32_t)lg[0], (uint32_t)lg[1], (int)lg[2], (uint32_t)lg[3], (int)lg[4], (int)lg[5], can_age,
         window_egl.has_partial_update, gl_surface_part_ab_mask(), (uint32_t)lg[6], (uint32_t)lg[7]);
+}
+
+// (resume_log's line: which way the frame was drawn and what it was drawn under. Read only, nothing taken from
+// sp_diag again (`sp`: this frame's own note), no GPU wait.)
+static void resume_frame_log(const char *path, int can_age, int layers_ok, int has_sp, const MBResumeSpSnap *sp) {
+  int seq;
+  unsigned cause;
+  if (!mb_resume_log_step(&resume_log, &seq, &cause)) return;
+  int with_sp = has_sp && sp;
+  LOG("resume_frame: n=%d cause=0x%x path=%s fb=%dx%d fbuf=%d can_age=%d partial=%d layers_ok=%d enc_miss=%d"
+      " low_end=%d solid=%d thermal=0x%x settling=%d sp_hits=%u sp_miss=%u reason=%d sub=0x%x age=%d shown=%d"
+      " ab=0x%x",
+      seq, cause, path, (int)fb_w, (int)fb_h, fbuf != NULL, can_age, window_egl.has_partial_update, layers_ok,
+      (int)encode_missing, __atomic_load_n(&low_end_gpu_solid, __ATOMIC_RELAXED),
+      __atomic_load_n(&solid_until_ns, __ATOMIC_RELAXED) != 0, (unsigned)mb_host_thermal_cause(),
+      gl_adaptive_settling(), with_sp ? sp->hits : 0u, with_sp ? sp->misses : 0u,
+      with_sp ? (int)sp->last_reason : -1, with_sp ? sp->last_sub : 0u, with_sp ? (int)sp->last_age : -1,
+      with_sp ? (int)sp->last_shown : -1, gl_surface_part_ab_mask());
 }
 
 JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint view_gen) {
@@ -1072,13 +1106,15 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_draw(JNIEnv *env, jclass c, jint vi
   int can_age = window_can_age();
   gl_present_window_damage(view_gen, can_age ? window_age : NULL,
                            can_age && window_egl.has_partial_update ? window_set_damage : NULL);
-  window_present_note(can_age);
+  MBResumeSpSnap snap;
+  window_present_note(can_age, &snap);
   // (shown whole, no picture missing in it: the frames after it that show nothing new let go, fm_quiet)
   // The window encode resets encode_missing after the offscreen passes.
   if (!layers_ok) {
     encode_missing = 1;
     surface_forget();
   }
+  resume_frame_log("draw", can_age, layers_ok, 1, &snap);
   fm_shown(!encode_missing);
 }
 
@@ -1185,7 +1221,7 @@ JNIEXPORT jint JNICALL Java_dev_invar_Native_drawDrive(JNIEnv *env, jclass c, jl
   int can_age = window_can_age();
   gl_present_window_damage(view_gen, can_age ? window_age : NULL,
                            can_age && window_egl.has_partial_update ? window_set_damage : NULL);
-  window_present_note(can_age);
+  window_present_note(can_age, NULL);
   fm_shown(!encode_missing);
   return 1;
 }
@@ -1206,6 +1242,7 @@ JNIEXPORT jboolean JNICALL Java_dev_invar_Native_pollAdaptiveSettling(JNIEnv *en
 
 // (MBView.trim, GL thread, its context current: the view paused, the system short of memory)
 JNIEXPORT void JNICALL Java_dev_invar_Native_trim(JNIEnv *env, jclass c) {
+  mb_resume_log_arm(&resume_log, MB_RESUME_TRIM);
   drain_layer_ops_up_to(env, taken_layer_seq(), 0);
   mb_render_trim();
   fm_shown(0);
@@ -1239,6 +1276,7 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c, jint 
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
+    resume_frame_log("redraw_empty", 0, -1, 0, NULL);
     fm_shown(0);
     return;
   }
@@ -1248,11 +1286,14 @@ JNIEXPORT void JNICALL Java_dev_invar_Native_redraw(JNIEnv *env, jclass c, jint 
     int can_age = window_can_age();
     gl_adaptive_step_window_damage(view_gen, can_age ? window_age : NULL,
                                    can_age && window_egl.has_partial_update ? window_set_damage : NULL);
-    window_present_note(can_age);
+    MBResumeSpSnap snap;
+    window_present_note(can_age, &snap);
+    resume_frame_log("redraw_part", can_age, -1, 1, &snap);
   } else {
     surface_forget();
     if (settling) gl_adaptive_step();
     else draw_kept();
+    resume_frame_log(settling ? "redraw_settle" : "redraw_kept", 0, -1, 0, NULL);
   }
   fm_shown(!encode_missing);
 }
