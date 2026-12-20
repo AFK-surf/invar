@@ -7031,7 +7031,8 @@ int32_t mb_host_set_auto_launch(int32_t enabled) {
     mac_auto_launch_val = st == 1;
     mac_auto_launch_known = YES;
     mac_auto_launch_ts = mb_now_ms();
-    BOOL failed = enabled ? (!ok || st != 1) : (st != 0 && st != 3);
+    // Judge both directions by the status read back: a refused write the system settled anyway is done.
+    BOOL failed = enabled ? st != 1 : (st != 0 && st != 3);
     if (failed) {
       fprintf(stderr, "invar: auto_launch %s failed (ok=%d status=%ld err=%s)\n",
               enabled ? "register" : "unregister", (int)ok, (long)st,
