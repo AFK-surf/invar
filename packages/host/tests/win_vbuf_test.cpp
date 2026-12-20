@@ -4179,6 +4179,95 @@ static void test_warm_start_explicit_and_exit_teardown(void) {
   CHECK(ctx == NULL);
   InterlockedExchange(&warm_exiting, 0);
 
+  // 3b. mb_render_warm_embed_sync() honors INVAR_NO_WARM=1, works synchronously on a worker thread
+  // without spawning warm_thread, races safely with warm_taken(), and refuses late calls after
+  // warm_taken() has consumed the slot.
+  SetEnvironmentVariableW(L"INVAR_NO_WARM", L"1");
+  CHECK(mb_render_warm_embed_sync() == 0);
+  CHECK(warm_thread == NULL);
+  CHECK(!warm_made);
+  CHECK(dev == NULL);
+  SetEnvironmentVariableW(L"INVAR_NO_WARM", NULL);
+
+  {
+    struct EmbedWarmCtx {
+      int rc;
+    } wctx = {-1};
+    auto worker = [](LPVOID arg) -> DWORD {
+      EmbedWarmCtx *c = (EmbedWarmCtx *)arg;
+      c->rc = mb_render_warm_embed_sync();
+      return 0;
+    };
+    HANDLE th = CreateThread(NULL, 0, worker, &wctx, 0, NULL);
+    CHECK(th != NULL);
+    if (th) {
+      WaitForSingleObject(th, INFINITE);
+      CloseHandle(th);
+    }
+    CHECK(wctx.rc == 1);
+    CHECK(warm_thread == NULL);
+    CHECK(warm_made);
+    CHECK(dev != NULL);
+    CHECK(ctx != NULL);
+    // Second call while already WARM_READY is a no-op.
+    CHECK(mb_render_warm_embed_sync() == 0);
+    // Unconsumed embed warm-up tears down cleanly via warm_shutdown().
+    warm_shutdown();
+    CHECK(kinds_thread == NULL);
+    CHECK(!warm_made);
+    CHECK(dev == NULL);
+    CHECK(ctx == NULL);
+    InterlockedExchange(&warm_exiting, 0);
+  }
+
+  // 3c. Concurrent mb_render_warm_embed_sync() on a worker thread + warm_taken() on the UI thread:
+  // wait deterministically until the worker has entered WARM_RUNNING (or finished WARM_READY),
+  // then warm_taken() blocks until completion and claims the warmed device/pipeline.
+  {
+    struct ConcurrentWarmCtx {
+      int rc;
+    } cctx = {-1};
+    auto worker = [](LPVOID arg) -> DWORD {
+      ConcurrentWarmCtx *c = (ConcurrentWarmCtx *)arg;
+      c->rc = mb_render_warm_embed_sync();
+      return 0;
+    };
+    HANDLE th = CreateThread(NULL, 0, worker, &cctx, 0, NULL);
+    CHECK(th != NULL);
+    ULONGLONG t0 = GetTickCount64();
+    while (GetTickCount64() - t0 < 5000) {
+      AcquireSRWLockShared(&warm_lock);
+      int st = warm_state;
+      ReleaseSRWLockShared(&warm_lock);
+      if (st != WARM_IDLE) break;
+      Sleep(1);
+    }
+    bool claimed = warm_taken();
+    if (th) {
+      WaitForSingleObject(th, INFINITE);
+      CloseHandle(th);
+    }
+    CHECK(cctx.rc == 1);
+    CHECK(claimed);
+    CHECK(dev != NULL);
+    CHECK(ctx != NULL);
+    // A late mb_render_warm_embed_sync() after consumption returns 0 without touching the device.
+    CHECK(mb_render_warm_embed_sync() == 0);
+    warm_discard_unpublished();
+    warm_shutdown();
+    CHECK(dev == NULL);
+    CHECK(ctx == NULL);
+    InterlockedExchange(&warm_exiting, 0);
+  }
+
+  // 3d. Calling warm_taken() first (cold path) transitions WARM_IDLE -> WARM_CONSUMED so a later
+  // mb_render_warm_embed_sync() refuses to race cold mb_render_init() even while dev == NULL.
+  CHECK(!warm_taken());
+  CHECK(mb_render_warm_embed_sync() == 0);
+  CHECK(dev == NULL);
+  warm_shutdown();
+  InterlockedExchange(&warm_exiting, 0);
+
   // 4. Child process tests:
   //    a) Short-lived CLI exit without mb_render_warm_start() never spawns warm_thread and exits 0.
   //    b) Process that calls mb_render_warm_start() and exits without mb_render_init() tears down
