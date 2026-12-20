@@ -24,6 +24,256 @@ fn mono_fit_symbol(text : String, start : Int, len : Int, u : Int) -> Bool {
     (u >= 0x2B00 && u <= 0x2BFF))
 }
 
+///|
+/// A symbol a code face draws in one cell of its grid (mono_cells_clamp): a single BMP scalar (never a ligature, a
+/// mark over one, a variation sequence or a pair of surrogates) among the signs East Asian faces set wide (East Asian
+/// Width A: Latin-1's currency, section, diaeresis, registered, degree, plus-minus, superscripts, acute, pilcrow,
+/// cedilla, fractions, times and divide; the spacing modifier letters set alone (˄, ˇ, ˉ, ˘, ˝, ˟ and the like); daggers, per mille, primes, reference mark, super- and subscript digits, the euro), letterlike symbols and
+/// number forms (℃, №, ™, ⅓, Ⅻ), arrows, mathematical operators, technical symbols, enclosed alphanumerics (①, ⑴,
+/// Ⓐ), box drawing, block elements, geometric shapes, miscellaneous symbols, dingbats and the arrows and symbols of
+/// U+27F0..U+2BFF. Never ASCII, CJK, the punctuation CJK faces draw wide, private use, nor what is drawn as an emoji
+/// by default (Emoji_Presentation=Yes, and the emoji among the technical symbols): those keep the width their face
+/// gives them.
+fn mono_cell_symbol(text : String, start : Int, len : Int, u : Int) -> Bool {
+  ignore(text)
+  ignore(start)
+  if len != 1 || u < 0x80 || is_cjk_cp(u) || is_ambiguous_cjk_punct(u) || (u >= 0xE000 && u <= 0xF8FF) {
+    return false
+  }
+  if u < 0x2000 {
+    return u == 0x00A4 || u == 0x00A7 || u == 0x00A8 || u == 0x00AE || u == 0x00B0 || u == 0x00B1 || u == 0x00B2 ||
+    u == 0x00B3 || u == 0x00B4 || u == 0x00B6 || u == 0x00B8 || u == 0x00B9 || (u >= 0x00BC && u <= 0x00BE) ||
+    u == 0x00D7 || u == 0x00F7 || u == 0x02C4 || u == 0x02C7 || (u >= 0x02C9 && u <= 0x02CB) || u == 0x02CD ||
+    u == 0x02D0 || (u >= 0x02D8 && u <= 0x02DB) || u == 0x02DD || u == 0x02DF
+  }
+  if u < 0x2100 {
+    return u == 0x2020 || u == 0x2021 || u == 0x2030 || u == 0x2032 || u == 0x2033 || u == 0x2035 || u == 0x203B ||
+    u == 0x2074 || (u >= 0x2081 && u <= 0x2084) || u == 0x20AC
+  }
+  let in_ranges = (u >= 0x2100 && u <= 0x218F) ||
+  (u >= 0x2190 && u <= 0x23FF) ||
+  (u >= 0x2460 && u <= 0x24FF) ||
+  (u >= 0x2500 && u <= 0x27BF) ||
+  (u >= 0x27F0 && u <= 0x27FF) ||
+  (u >= 0x2900 && u <= 0x297F) ||
+  (u >= 0x2B00 && u <= 0x2BFF)
+  in_ranges && !mono_cell_emoji(u)
+}
+
+///|
+/// The BMP code points of the ranges mono_cell_symbol takes that are drawn as an emoji by default (Unicode's
+/// Emoji_Presentation=Yes), with the emoji among the technical symbols (keyboard, the large bracket pieces, the media
+/// controls and timers): left the width their face gives them.
+fn mono_cell_emoji(u : Int) -> Bool {
+  if u < 0x2300 || u > 0x2BFF {
+    return false
+  }
+  if u <= 0x23FF {
+    return u == 0x231A || u == 0x231B || u == 0x2328 || (u >= 0x239B && u <= 0x23B3) || (u >= 0x23E9 && u <= 0x23F3) ||
+    (u >= 0x23F8 && u <= 0x23FA)
+  }
+  if u <= 0x25FF {
+    return u == 0x25FD || u == 0x25FE
+  }
+  if u <= 0x26FF {
+    return u == 0x2614 || u == 0x2615 || (u >= 0x2648 && u <= 0x2653) || u == 0x267F || u == 0x2693 || u == 0x26A1 ||
+    u == 0x26AA || u == 0x26AB || u == 0x26BD || u == 0x26BE || u == 0x26C4 || u == 0x26C5 || u == 0x26CE ||
+    u == 0x26D4 || u == 0x26EA || u == 0x26F2 || u == 0x26F3 || u == 0x26F5 || u == 0x26FA || u == 0x26FD
+  }
+  if u <= 0x27BF {
+    return u == 0x2705 || u == 0x270A || u == 0x270B || u == 0x2728 || u == 0x274C || u == 0x274E ||
+    (u >= 0x2753 && u <= 0x2755) || u == 0x2757 || (u >= 0x2795 && u <= 0x2797) || u == 0x27B0 || u == 0x27BF
+  }
+  u == 0x2B1B || u == 0x2B1C || u == 0x2B50 || u == 0x2B55
+}
+
+///|
+/// Box drawing and block elements (U+2500..U+259F): kept to their cell but never shrunk inside it, so their walls
+/// meet their neighbours'.
+fn mono_cell_wall(u : Int) -> Bool {
+  u >= 0x2500 && u <= 0x259F
+}
+
+///|
+/// The cell of a code face (`size`, `weight`, `style`): the advance of its "0" where "i", "W", "0" and a space are
+/// each one cluster as wide as the others (to 2%), as a monospaced face sets them; -1.0 where they are not (a face
+/// proportional though called code). Probed once a font, as a symbol is first clamped in it (FontMetrics' mono_cell,
+/// forgotten with its metrics), in a scratch of its own.
+fn mono_cell_width(size : Double, weight : Int, style : Int) -> Double {
+  let m = all_metrics(size, weight, style)
+  if m.mono_cell == -2.0 {
+    let out = mono_cell_scratch
+    let k = h_shape("iW0 ", size, weight, style, out)
+    let mut ok = k == 4
+    let mut lo = 0.0
+    let mut hi = 0.0
+    if ok {
+      for i in 0..<4 {
+        let a = out[i * 4 + 2]
+        if out[i * 4].to_int() != i || out[i * 4 + 1].to_int() != 1 || !(a > 0.0) {
+          ok = false
+          break
+        }
+        lo = if i == 0 { a } else { dmin(lo, a) }
+        hi = if i == 0 { a } else { dmax(hi, a) }
+      }
+    }
+    m.mono_cell = if ok && hi - lo <= out[2] * 0.02 { out[10] } else { -1.0 }
+  }
+  m.mono_cell
+}
+
+///|
+/// A code face's symbols kept to its grid (shape_made, before letter spacing): each cluster mono_cell_symbol takes whose
+/// advance is not its face's cell (to 2%, or a quarter point) set to the cell, as a terminal sets a symbol its font
+/// lacks drawn in a fallback a whole em wide. The cell probed only once one such symbol is met (mono_cell_width); a face
+/// whose letters are not one width keeps every advance. The clusters a ligature is drawn in (mono_lig_scratch, in
+/// order, as shape_made met them) never are, and that scratch is emptied whatever is answered; which clusters were
+/// clamped put in mono_clamp_scratch, in order (Shaped::attach_mono_clamped_from_scratch): whether any was.
+fn mono_cells_clamp_into(text : String, adv : Array[Double], keys : Array[Int], starts : Array[Int], lens : Array[Int], cu : Array[Int], simple : Bool, size : Double, weight : Int, style : Int) -> Bool {
+  mono_clamp_scratch.clear()
+  mono_cells_clamp_scan(text, adv, keys, starts, lens, cu, simple, size, weight, style)
+  mono_lig_scratch.clear()
+  !mono_clamp_scratch.is_empty()
+}
+
+///|
+/// (mono_cells_clamp_into's scan: its every way out leaves the scratches to it)
+fn mono_cells_clamp_scan(text : String, adv : Array[Double], keys : Array[Int], starts : Array[Int], lens : Array[Int], cu : Array[Int], simple : Bool, size : Double, weight : Int, style : Int) -> Unit {
+  let n = adv.length()
+  let ligs = mono_lig_scratch.length()
+  let mut lig_i = 0
+  let mut cell = -2.0
+  for c in 0..<n {
+    if keys[c] < 0 {
+      continue
+    }
+    while lig_i < ligs && mono_lig_scratch[lig_i] < c {
+      lig_i += 1
+    }
+    if lig_i < ligs && mono_lig_scratch[lig_i] == c {
+      continue
+    }
+    let unit = starts.is_empty()
+    let len = if unit { 1 } else { lens[c] }
+    let start = if unit { c } else { starts[c] }
+    let u = if simple { keys[n + c] } else { cu[c] }
+    if !mono_cell_symbol(text, start, len, u) {
+      continue
+    }
+    if cell == -2.0 {
+      cell = mono_cell_width(size, weight, style)
+    }
+    if cell <= 0.0 {
+      return
+    }
+    let a = adv[c]
+    if a > 0.0 && (a - cell).abs() > dmax(cell * 0.02, 0.25) {
+      adv[c] = cell
+      mono_clamp_scratch.push(c)
+    }
+  }
+}
+
+///|
+/// What a cluster clamped to its cell (mono_cells_clamp) is fitted by (mono_fit_shaped, mono_fit_rich): its cell
+/// negated (a wall, mono_cell_wall: past mono_wall_bias as well, never shrunk). Read by mono_fit_cell_of.
+fn mono_fit_clamp_code(cell : Double, wall : Bool) -> Double {
+  if wall {
+    -(cell + mono_wall_bias)
+  } else {
+    -cell
+  }
+}
+
+///|
+/// What a fitted glyph's cell is, as mono_fit_shaped answered it: a symbol narrowed (above 0) its own; one clamped
+/// (below 0, mono_fit_clamp_code) its cell.
+fn mono_fit_cell_of(code : Double) -> Double {
+  if code >= 0.0 {
+    code
+  } else if code <= -mono_wall_bias {
+    -code - mono_wall_bias
+  } else {
+    -code
+  }
+}
+
+///|
+/// How much a glyph fitted to its cell (`code`: mono_fit_shaped's, not 0) is scaled: a symbol narrowed as
+/// mono_fit_scale says, one clamped as mono_fit_clamped_scale (phase zero's ink both); a wall clamped, never.
+fn mono_fit_sx(code : Double, base_key : Int, sc : Double, z : Double) -> Double {
+  if code <= -mono_wall_bias {
+    1.0
+  } else if code < 0.0 {
+    mono_fit_clamped_scale(base_key, -code, sc, z)
+  } else {
+    mono_fit_scale(base_key, code, sc, z)
+  }
+}
+
+///|
+/// A clamped symbol's scale (mono_cells_clamp): its ink kept to 96% of its cell wherever it is wider, with none of a
+/// narrowed arrow's allowance (two symbols side by side, each a little wider than its cell, would touch). Measured at
+/// phase zero alone, as mono_fit_scale is, so every phase draws it at one scale.
+fn mono_fit_clamped_scale(base_key : Int, cell : Double, sc : Double, z : Double) -> Double {
+  let gsc = sc * z
+  if cell <= 0.0 || gsc <= 0.0 {
+    return 1.0
+  }
+  let kept = glyphs_kept.v
+  glyphs_kept.v = None
+  let base_g = glyph(base_key, sc)
+  glyphs_kept.v = kept
+  let ink = base_g.gw / z - 2.0 / gsc
+  if ink > cell * 0.96 { dmin(1.0, cell * 0.96 / ink) } else { 1.0 }
+}
+
+///|
+/// Where a glyph fitted to its cell (`code` not 0) is drawn: one narrowed (mono_fit_rect), one clamped centred in its
+/// cell both ways, its ink scaled alike across and down (mono_fit_clamped_rect).
+fn mono_fit_any_rect(gy : Double, gw : Double, gh : Double, pen : Double, code : Double, sx : Double) -> (Double, Double, Double, Double) {
+  if code > 0.0 {
+    mono_fit_rect(gy, gw, gh, pen, code, sx)
+  } else {
+    mono_fit_clamped_rect(gy, gw, gh, pen, mono_fit_cell_of(code), sx)
+  }
+}
+
+///|
+/// A clamped symbol's picture (mono_cells_clamp) centred in its cell `adv` across, about its own ink's middle down, at
+/// one scale both ways (`sx`: 1 where its ink fits).
+fn mono_fit_clamped_rect(gy : Double, gw : Double, gh : Double, pen : Double, adv : Double, sx : Double) -> (Double, Double, Double, Double) {
+  let nw = gw * sx
+  let nh = gh * sx
+  (pen + (adv - nw) * 0.5, gy + (gh - nh) * 0.5, nw, nh)
+}
+
+///|
+/// Whether any range of a field's words (WordsSet) is set in a monospaced face: read once a line.
+fn sets_has_mono(sets : Array[WordsSet]) -> Bool {
+  for st in sets {
+    if style_is_mono(st.style) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// (each draw path's, only where mono_fit_shaped or mono_fit_rich answered a cell, `cell` not 0) a glyph fitted to its
+/// cell: its cell and its picture's place `(cell, x, y, w, h)`; `(0, ...)` where it is drawn as made after all (a
+/// symbol narrowed whose ink fits).
+fn mono_fit_apply(cell : Double, base_key : Int, sc_z : Double, z : Double, gy : Double, gw : Double, gh : Double, pen : Double) -> (Double, Double, Double, Double, Double) {
+  let sx = mono_fit_sx(cell, base_key, sc_z, z)
+  if cell < 0.0 || sx != 1.0 {
+    let (fx, fy, fw, fh) = mono_fit_any_rect(gy, gw, gh, pen, cell, sx)
+    (cell, fx, fy, fw, fh)
+  } else {
+    (0.0, 0.0, 0.0, 0.0, 0.0)
+  }
+}
+
 fn mono_fit_blank(u : Int) -> Bool {
   u == 32 || u == 9 || u == 0xA0 || is_nl(u) || u == 0x1680 ||
   (u >= 0x2000 && u <= 0x200B) || u == 0x202F || u == 0x205F || u == 0x3000 || u == 0xFEFF
@@ -43,8 +293,13 @@ fn mono_fit_set(sets : Array[WordsSet], offset : Int) -> Bool {
   false
 }
 
-fn mono_fit_shaped(s : Shaped, c : Int, lines : Array[Int], adv : Double, mono : Bool, sets : Array[WordsSet]) -> Double {
+/// (`has_clamped`: whether any cluster of `s` was clamped to its cell, read once a line; true: asked of `c`)
+fn mono_fit_shaped(s : Shaped, c : Int, lines : Array[Int], adv : Double, mono : Bool, sets : Array[WordsSet], has_clamped~ : Bool = true) -> Double {
   let u = s.cu_at(c)
+  // (clamped to its cell as it was shaped: centred in it whatever stands beside it)
+  if has_clamped && u >= 0x80 && adv > 0.0 && s.is_mono_clamped(c) {
+    return mono_fit_clamp_code(adv, mono_cell_wall(u))
+  }
   if u < 0x2190 || adv <= 0.0 || !mono_fit_symbol(s.text, s.start_at(c), s.len_at(c), u) {
     return 0.0
   }
@@ -59,9 +314,16 @@ fn mono_fit_shaped(s : Shaped, c : Int, lines : Array[Int], adv : Double, mono :
   }
 }
 
-fn mono_fit_rich(r : Rich, lay : RichLayout, c : Int, rk : Int) -> Double {
+/// (`has_clamped`: whether any cluster of the paragraph was clamped to its cell, read once a paragraph; true: asked
+/// of `c`)
+fn mono_fit_rich(r : Rich, lay : RichLayout, c : Int, rk : Int, has_clamped~ : Bool = true) -> Double {
   let p = lay.prep
   let u = p.cu[c]
+  // (clamped to its cell as it was shaped: centred in it whatever stands beside it)
+  if has_clamped && u >= 0x80 && p.is_mono_clamped(c) {
+    let w = rich_cell_adv(r, lay, c, rk)
+    return if w > 0.0 { mono_fit_clamp_code(w, mono_cell_wall(u)) } else { 0.0 }
+  }
   if u < 0x2190 || !mono_fit_symbol(p.text, p.starts[c], p.lens[c], u) || !style_is_mono(r.run_style(r.runs[rk])) {
     return 0.0
   }
@@ -121,4 +383,16 @@ fn rich_cell_adv(r : Rich, lay : RichLayout, c : Int, rk : Int) -> Double {
     }
   }
   w
+}
+
+///|
+/// Sparse marks of clamped clusters (Shaped's mono_clamped, a paragraph's) with cluster `c` marked, `c` past every one
+/// marked so far: grown as they come, a new array for the first (never the shared empty one written).
+fn mono_clamped_put(marks : Array[Int], c : Int) -> Array[Int] {
+  let out = if marks.is_empty() { Array::make(c, 0) } else { marks }
+  while out.length() < c {
+    out.push(0)
+  }
+  out.push(1)
+  out
 }

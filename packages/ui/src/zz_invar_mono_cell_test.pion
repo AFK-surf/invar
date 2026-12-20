@@ -1,0 +1,537 @@
+import "hostapi"
+import "signals"
+import "text"
+import "utf16"
+
+// A symbol a code face's fallback sets a whole em wide (○ ● ■ ★ ☆ from a face that has them, beside a code face's
+// 0.6 em letters) is kept to the code face's cell as it is shaped (mono_cells_clamp) and drawn centred in it, its ink
+// scaled alike across and down where it is wider, never grown where it is narrower, spaces beside it or not; box
+// drawing and block elements kept to the cell unshrunk; ASCII, CJK, what is drawn as an emoji, a pair of surrogates
+// and a face whose letters are not one width as they come. Each path that draws words: one line (emit_text_line_core),
+// lines (emit_text), words in pieces of one run (rich_prep_one), of many and of code batched (rich_prep), and words
+// placed again as they slide (view_blit) and at rest at their new phase (rephased). Carets on the grid.
+
+///|
+fn mct_check(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("mono_cell_test: " + what)
+  }
+}
+
+///|
+let mct_sc : Double = 3.0
+
+///|
+/// The fake code face's cell at 20 pt (0.6 em) and the em its fallback sets symbols in.
+let mct_cell : Double = 12.0
+
+///|
+let mct_em : Double = 20.0
+
+///|
+/// The symbols the fallback sets a whole em wide in this test.
+let mct_wide : Array[Int] = [0x25CB, 0x25CF, 0x25A0, 0x2605, 0x2606, 0x2500, 0x2588, 0x2705, 0x274C, 0x2B50, 0x4E2D, 0x2103, 0x2116, 0x2460, 0x2160, 0x02C4, 0x02DF, 0x00A8, 0x00B4, 0x00B8]
+
+///|
+/// Every picture's height (mct_host): what a picture scaled down both ways is held to.
+let mct_raw_h : Double = 18.0
+
+///|
+/// From now the host shapes each of `wide` a whole em wide (as a symbol a code face lacks, set in its fallback), and
+/// draws each glyph's picture with ink `ink[cp]` em wide (default 0.4 of the code cell), centred where its own advance
+/// (`cell` for the code face's own, `em` for the fallback's) puts it, a pixel (at `sc`) of room round it; where
+/// `proportional`, its "W" wider (a face whose letters are not one width).
+fn mct_host(sc : Double, ink : Array[(Int, Double)], cell~ : Double = mct_cell, em~ : Double = mct_em, proportional~ : Bool = false) -> Unit {
+  let h = hostapi::host()
+  let shape0 = h.shape
+  h.shape = fn(s, size, weight, style, out) {
+    let n = shape0(s, size, weight, style, out)
+    for k in 0..<n {
+      let at = out[k * 4].to_int()
+      let len = out[k * 4 + 1].to_int()
+      if len >= 1 && at < utf16::len(s) {
+        let cp = utf16::code_unit_at(s, at).to_int()
+        if mct_wide.contains(cp) {
+          out[k * 4 + 2] = size
+        } else if proportional && cp == 'W'.to_int() {
+          out[k * 4 + 2] = size * 0.9
+        }
+      }
+    }
+    n
+  }
+  let glyph0 = h.glyph
+  h.glyph = fn(key : Int, out : FixedArray[Double]) {
+    glyph0(key, out)
+    let cp = key & 0x01FFFFFF
+    let pad = 1.0 / sc
+    let mut w = cell * 0.4
+    for i in ink {
+      if i.0 == cp {
+        w = i.1 * em
+      }
+    }
+    let own = if mct_wide.contains(cp) { em } else { cell }
+    out[2] = w + 2.0 * pad
+    out[3] = mct_raw_h
+    out[4] = own * 0.5 - w * 0.5 - pad
+  }
+  reset_glyph_atlas()
+}
+
+///|
+/// The glyph instances of the last frame in the order drawn: x, y, w, h.
+fn mct_glyphs() -> Array[(Double, Double, Double, Double)] {
+  let c = g()
+  let out = []
+  for k in 0..<c.ninst {
+    let b = k * inst_size
+    let kind = c.inst[b + 5]
+    if kind == 1.0f || kind == 7.0f || kind == 3.0f {
+      out.push((c.inst[b].to_double(), c.inst[b + 1].to_double(), c.inst[b + 2].to_double(), c.inst[b + 3].to_double()))
+    }
+  }
+  out
+}
+
+///|
+fn mct_mid(gs : Array[(Double, Double, Double, Double)], i : Int) -> Double {
+  gs[i].0 + gs[i].2 * 0.5
+}
+
+///|
+/// A code field (monospaced) holding `s`: one line of it drawn by emit_text_line_core, more by emit_text.
+fn mct_code_words(s : String) -> (view::View) -> Unit {
+  let f = Field::new(text=s)
+  fn(root : view::View) {
+    let _ = field(root, f, font_size=20.0, min_lines=1, max_lines=6, mono=true).width(view::Live::Is(Some(800.0)))
+  }
+}
+
+///|
+/// Drawn by `build` at mct_sc with mct_host's glyphs (`ink`): the glyphs.
+fn mct_draw(build : (view::View) -> Unit, ink : Array[(Int, Double)], cell~ : Double = mct_cell, em~ : Double = mct_em) -> (Tester, Array[(Double, Double, Double, Double)]) {
+  let t = Tester::new(fn(_) { () }, w=900.0, h=300.0, scale=mct_sc)
+  mct_host(mct_sc, ink, cell~, em~)
+  set_view_app(build)
+  t.draw()
+  (t, mct_glyphs())
+}
+
+///|
+/// Glyph `i` (of `gs`, all drawn on one line from the first's cell) centred in its own cell, cell `i` from the first's
+/// (the first's ink centred in its cell, set on whole device pixels: to one of them); its picture scaled by `sx` both
+/// ways from `raw_w` across.
+fn mct_centred(gs : Array[(Double, Double, Double, Double)], i : Int, raw_w : Double, sx : Double, what : String, cell~ : Double = mct_cell) -> Unit {
+  let want = mct_mid(gs, 0) + i.to_double() * cell
+  mct_check((mct_mid(gs, i) - want).abs() <= 1.0 / mct_sc + 1.0e-3, "\{what}: its middle \{mct_mid(gs, i)}, want its cell's \{want}")
+  mct_check((gs[i].2 - raw_w * sx).abs() < 1.0e-3, "\{what}: \{gs[i].2} wide, want \{raw_w * sx}")
+}
+
+test "mono_cell: symbols a fallback sets an em wide are shaped one code cell each, marked, others not" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=80.0, scale=1.0)
+  mct_host(1.0, [])
+  let s = shape("a○●■★☆b", 20.0, 400, style=hostapi::style_mono)
+  mct_check(s.count() == 7, "seven clusters")
+  for c in 0..<7 {
+    mct_check((s.adv[c] - mct_cell).abs() < 1.0e-9, "cluster \{c}: advance \{s.adv[c]}, want the cell")
+    mct_check(s.is_mono_clamped(c) == (c > 0 && c < 6), "cluster \{c} marked \{s.is_mono_clamped(c)}")
+  }
+  // (the face's own symbol already a cell wide: nothing marked, no marks made)
+  let plain = shape("a→b", 20.0, 400, style=hostapi::style_mono)
+  mct_check(physical_equal(plain.extra.mono_clamped, empty_shape_ints), "a symbol a cell wide: no marks made")
+  let ascii = shape("a->b", 20.0, 400, style=hostapi::style_mono)
+  mct_check(physical_equal(ascii.extra, no_shaped_extra), "ASCII: the shared extra")
+  // (the named code face too)
+  let named = shape("a★b", 20.0, 400, style=hostapi::style_face(hostapi::face_code))
+  mct_check(named.is_mono_clamped(1) == style_is_mono(hostapi::style_face(hostapi::face_code)), "named code face clamped")
+  // (prose: never)
+  let prose = shape("a★b", 20.0, 400)
+  mct_check(!prose.is_mono_clamped(1) && prose.adv[1] == mct_em, "prose keeps the em")
+  // (letter spacing after the cell)
+  let spaced = shape("a★b", 20.0, 400, style=hostapi::style_mono, spacing=2.0)
+  mct_check((spaced.adv[1] - mct_cell - 2.0).abs() < 1.0e-9 && spaced.is_mono_clamped(1), "spaced: the cell and its spacing")
+  t.dispose()
+}
+
+test "mono_cell: emoji, CJK, a pair of surrogates and a face not one width keep their advance" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=80.0, scale=1.0)
+  mct_host(1.0, [])
+  let s = shape("a✅❌⭐中b", 20.0, 400, style=hostapi::style_mono)
+  for c in 1..<5 {
+    mct_check(!s.is_mono_clamped(c) && s.adv[c] == mct_em, "cluster \{c}: \{s.adv[c]}, marked \{s.is_mono_clamped(c)}")
+  }
+  let far = shape("a\u{1F858}b", 20.0, 400, style=hostapi::style_mono)
+  mct_check(far.count() == 3 && !far.is_mono_clamped(1) && far.adv[1] == mct_em, "U+1F858 as the host sets it")
+  // (a symbol with a mark over it: one cluster of two units, left alone)
+  let marked = shape("a○\u{0301}b", 20.0, 400, style=hostapi::style_mono)
+  mct_check(!marked.is_mono_clamped(1), "a symbol with a mark over it left alone")
+  t.dispose()
+  let t = Tester::new(fn(_) { () }, w=300.0, h=80.0, scale=1.0)
+  mct_host(1.0, [], proportional=true)
+  let p = shape("a○b", 20.0, 400, style=hostapi::style_mono)
+  mct_check(!p.is_mono_clamped(1) && p.adv[1] == mct_em, "a face whose letters are not one width keeps the em")
+  t.dispose()
+}
+
+test "mono_cell: which symbols take the grid" {
+  for u in [0x00A7, 0x00B0, 0x00B1, 0x00D7, 0x00F7, 0x2020, 0x2021, 0x203B, 0x2190, 0x21FF, 0x2200, 0x22FF, 0x2300, 0x23FF, 0x2500, 0x257F, 0x2580, 0x259F, 0x25A0, 0x25CB, 0x25FF, 0x2600, 0x2605, 0x2606, 0x26FF, 0x2700, 0x2714, 0x27BE, 0x27F0, 0x27FF, 0x2900, 0x297F, 0x2B00, 0x2B1A, 0x2BFF] {
+    mct_check(mono_cell_symbol("", 0, 1, u), "U+\{u.to_string(radix=16)} takes the grid")
+  }
+  for u in [0x41, 0x7E, 0xA9, 0x2018, 0x2026, 0x00B7, 0x2022, 0x4E2D, 0x3002, 0xE0B0, 0xF8FF, 0x231A, 0x2328, 0x239B, 0x23B3, 0x23E9, 0x23F0, 0x23F3, 0x23F8, 0x25FD, 0x2614, 0x2648, 0x267F, 0x2693, 0x26A1, 0x26AA, 0x26BD, 0x26C4, 0x26CE, 0x26D4, 0x26EA, 0x26F2, 0x26F5, 0x26FA, 0x26FD, 0x2705, 0x270A, 0x2728, 0x274C, 0x274E, 0x2753, 0x2757, 0x2795, 0x27B0, 0x27BF, 0x27C0, 0x2800, 0x2B1B, 0x2B50, 0x2B55] {
+    mct_check(!mono_cell_symbol("", 0, 1, u), "U+\{u.to_string(radix=16)} keeps its width")
+  }
+  mct_check(!mono_cell_symbol("", 0, 2, 0x25CB), "two units: never")
+  mct_check(mono_cell_wall(0x2500) && mono_cell_wall(0x259F) && !mono_cell_wall(0x25A0) && !mono_cell_wall(0x24FF), "walls")
+  // (the fitted glyph's cell, said back)
+  mct_check(mono_fit_cell_of(mono_fit_clamp_code(12.0, false)) == 12.0 && mono_fit_cell_of(mono_fit_clamp_code(12.0, true)) == 12.0, "codes")
+  mct_check(mono_fit_cell_of(7.5) == 7.5, "narrowed")
+}
+
+test "mono_cell: clamped symbols drawn centred in their cells, scaled alike, spaces beside them or not (one line)" {
+  let ink = [(0x25CB, 0.9), (0x25CF, 0.9), (0x25A0, 0.9), (0x2605, 0.9), (0x2606, 0.9)]
+  for s in ["a○●■★☆b", "  ○ ● ○  "] {
+    let (t, gs) = mct_draw(mct_code_words(s), ink)
+    let raw_w = 0.9 * mct_em + 2.0 / mct_sc
+    let sx = mct_cell * 0.96 / (0.9 * mct_em)
+    let first = if s.code_unit_at(0) == 'a'.to_int() { 1 } else { 0 }
+    let n = if first == 1 { 5 } else { 3 }
+    // (the first glyph drawn: "a" whose ink is centred in its cell, or the first symbol)
+    for j in 0..<n {
+      let i = first + j
+      if first == 1 {
+        mct_centred(gs, i, raw_w, sx, "\{s} glyph \{i}")
+      }
+      // (scaled alike both ways: its height the host's, scaled as its width is)
+      mct_check((gs[i].3 - mct_raw_h * sx).abs() < 1.0e-4, "\{s} glyph \{i}: \{gs[i].3} high, want \{mct_raw_h * sx}")
+    }
+    if first == 0 {
+      // ("  ○ ● ○  ": each two cells from the last, the spaces' cells between)
+      for i in 1..<3 {
+        mct_check((mct_mid(gs, i) - mct_mid(gs, i - 1) - 2.0 * mct_cell).abs() <= 0.5 / mct_sc + 1.0e-3, "spaced: glyph \{i} two cells on")
+        mct_check((gs[i].2 - raw_w * sx).abs() < 1.0e-3, "spaced: glyph \{i} fitted though spaces stand beside it")
+      }
+      // (the first symbol centred in its cell: the third cell of the field's words)
+      let f = shape(s, 20.0, 400, style=hostapi::style_mono)
+      mct_check(f.is_mono_clamped(2) && f.adv[2] == mct_cell, "spaced symbols clamped")
+    }
+    t.dispose()
+  }
+}
+
+test "mono_cell: a clamped symbol with less ink than its cell is centred, never grown; a wall never shrunk" {
+  let (t, gs) = mct_draw(mct_code_words("a○b"), [(0x25CB, 0.2)])
+  mct_centred(gs, 1, 0.2 * mct_em + 2.0 / mct_sc, 1.0, "small circle")
+  t.dispose()
+  // (box drawing and a block an em wide each: kept to the cell, unshrunk, each meeting the next)
+  let (t, gs) = mct_draw(mct_code_words("a───██b"), [(0x2500, 1.0), (0x2588, 1.0)])
+  let raw_w = mct_em + 2.0 / mct_sc
+  for i in 1..<6 {
+    mct_centred(gs, i, raw_w, 1.0, "wall \{i}")
+  }
+  for i in 1..<5 {
+    mct_check(gs[i].0 + gs[i].2 - 2.0 / mct_sc >= gs[i + 1].0 + 2.0 / mct_sc, "wall \{i} meets the next")
+  }
+  t.dispose()
+}
+
+test "mono_cell: lines of code (emit_text) and the caret on the grid" {
+  let ink = [(0x2605, 0.9)]
+  let (t, gs) = mct_draw(mct_code_words("ab\nx★y"), ink)
+  // (glyphs: a b x ★ y; the second line from x's cell)
+  let want = mct_mid(gs, 2) + mct_cell
+  mct_check((mct_mid(gs, 3) - want).abs() <= 0.5 / mct_sc + 1.0e-3, "second line: star at \{mct_mid(gs, 3)}, want \{want}")
+  mct_check((mct_mid(gs, 4) - mct_mid(gs, 2) - 2.0 * mct_cell).abs() <= 0.5 / mct_sc + 1.0e-3, "y on the grid")
+  t.dispose()
+  let t = Tester::new(fn(_) { () }, w=300.0, h=80.0, scale=1.0)
+  mct_host(1.0, ink)
+  let tl = layout_text("x★y★z", 20.0, 400, 400.0, false, style=hostapi::style_mono)
+  for c in 0..<5 {
+    mct_check((tl.x_at(c) - c.to_double() * mct_cell).abs() < 1.0e-9, "caret before cluster \{c} at \{tl.x_at(c)}")
+  }
+  let (cx, _) = tl.caret(2)
+  mct_check((cx - 2.0 * mct_cell).abs() < 1.0e-9, "caret after the star on the grid: \{cx}")
+  mct_check(tl.offset_at(1.6 * mct_cell, 5.0) == 2, "a press past the star's middle after it: \{tl.offset_at(1.6 * mct_cell, 5.0)}")
+  t.dispose()
+}
+
+///|
+fn mct_code_runs(runs : Array[text::Run], own : Bool) -> (view::View) -> Unit {
+  fn(root : view::View) {
+    let v = root.words_runs(runs, ink=0x222222FFL, look=view::WordsLook::of(20.0, line=28.0))
+    if own {
+      let _ = v.glyphs_by(view::Live::Is(0), fn(_, _) { view::GlyphLook::still() })
+    }
+  }
+}
+
+test "mono_cell: words in pieces, one run, many and batched code, glyph at a time or not" {
+  // (words in pieces at 20 pt: their code 18 pt, its cell 10.8)
+  let cell = 10.8
+  let em = 18.0
+  let ink = [(0x25CB, 0.9), (0x2605, 0.9)]
+  let raw_w = 0.9 * em + 2.0 / mct_sc
+  let sx = cell * 0.96 / (0.9 * em)
+  for own in [false, true] {
+    // (one run: rich_prep_one)
+    let (t, gs) = mct_draw(mct_code_runs([text::code("a○b★c")], own), ink, cell~, em~)
+    mct_centred(gs, 1, raw_w, sx, "one run ○ (own \{own})", cell~)
+    mct_centred(gs, 3, raw_w, sx, "one run ★ (own \{own})", cell~)
+    mct_centred(gs, 4, 0.4 * cell + 2.0 / mct_sc, 1.0, "one run c after them (own \{own})", cell~)
+    t.dispose()
+    // (a run of words before the code: rich_prep's own loop)
+    let (t, gs) = mct_draw(mct_code_runs([text::plain("w "), text::code("a○b")], own), ink, cell~, em~)
+    let mid = (mct_mid(gs, 1) + mct_mid(gs, 3)) * 0.5
+    mct_check((mct_mid(gs, 2) - mid).abs() <= 1.0 / mct_sc + 1.0e-3, "after words ○ (own \{own}): \{mct_mid(gs, 2)} want \{mid}")
+    mct_check((gs[2].2 - raw_w * sx).abs() < 1.0e-3, "after words ○ fitted (own \{own})")
+    t.dispose()
+    // (monospaced pieces side by side, shaped as one: rich_prep's batch; in the words' size, 20 pt)
+    let (t, gs) = mct_draw(mct_code_runs([text::plain("w "), text::span("a○", mono=true), text::span("b★c", mono=true)], own), ink)
+    // (glyphs: w a ○ b ★ c; the pieces from a's cell)
+    let a = mct_mid(gs, 1)
+    for i in 2..<6 {
+      let want = a + (i - 1).to_double() * mct_cell
+      mct_check((mct_mid(gs, i) - want).abs() <= 1.0 / mct_sc + 1.0e-3, "batched glyph \{i} (own \{own}): \{mct_mid(gs, i)} want \{want}")
+    }
+    let raw_b = 0.9 * mct_em + 2.0 / mct_sc
+    let sx_b = mct_cell * 0.96 / (0.9 * mct_em)
+    mct_check((gs[2].2 - raw_b * sx_b).abs() < 1.0e-3 && (gs[4].2 - raw_b * sx_b).abs() < 1.0e-3, "batched: fitted (own \{own})")
+    t.dispose()
+  }
+  // (the paragraph's marks: one run its shape's, many their own)
+  let t = Tester::new(fn(_) { () }, scale=1.0)
+  mct_host(1.0, ink)
+  let one = rich_prep(rft_rich([text::code("a○b")]))
+  mct_check(one.is_mono_clamped(1) && !one.is_mono_clamped(0) && !one.is_mono_clamped(2), "one run's marks")
+  let many = rich_prep(rft_rich([text::plain("中 "), text::code("a○"), text::code("b"), text::plain("★")]))
+  mct_check(many.is_mono_clamped(3) && !many.is_mono_clamped(2) && !many.is_mono_clamped(4) && !many.is_mono_clamped(5), "many runs' marks: the code's alone")
+  let batched = rich_prep(rft_rich([text::plain("x "), text::span("a○", mono=true), text::span("★b", mono=true)]))
+  mct_check(batched.is_mono_clamped(3) && batched.is_mono_clamped(4) && !batched.is_mono_clamped(2) && !batched.is_mono_clamped(5), "batched marks")
+  t.dispose()
+}
+
+///|
+/// Code in words in pieces in a column `w` wide, centred, something reading the clock while `moving` holds: its words
+/// slide as one block (view_blit) until it rests.
+fn mct_slide_app(w : signals::Signal[Double], moving : signals::Signal[Bool]) -> Unit {
+  set_view_app(fn(root) {
+    let _ = root.box(fn(p) {
+      let _ = p.box(fn(clock) {
+        let _ = clock.width(fn() {
+          if moving.get() {
+            let _ = clock.drawn_while(fn(_) { true })
+          }
+          Some(1.0)
+        })
+      })
+      let _ = p.width(fn() { Some(w.get()) }).align_items(view::Along::Middle)
+      let _ = p.box(fn(v) {
+        let _ = v.words_runs([text::code("ab○cd")], ink=0x222222FFL, look=view::WordsLook::of(20.0, line=28.0))
+      })
+    })
+  })
+}
+
+test "mono_cell: a clamped symbol keeps to its cell as its words slide, and at rest at each new phase" {
+  for sc in [1.5, 3.0] {
+    let t = Tester::new(fn(_c) { () }, w=600.0, h=300.0, scale=sc)
+    mct_host(sc, [(0x25CB, 0.9)], cell=10.8, em=18.0)
+    let w = signals::signal(300.0)
+    let mv = signals::signal(true)
+    mct_slide_app(w, mv)
+    t.draw()
+    t.frame(ms=16.0)
+    let sx = 10.8 * 0.96 / (0.9 * 18.0)
+    let raw_w = 0.9 * 18.0 + 2.0 / sc
+    let check = fn(what : String) {
+      let gs = mct_glyphs()
+      mct_check(gs.length() == 5, "\{what}: expected 5 glyphs, got \{gs.length()}")
+      let mid = (mct_mid(gs, 1) + mct_mid(gs, 3)) * 0.5
+      mct_check((mct_mid(gs, 2) - mid).abs() <= 0.5 / sc + 1.0e-3, "\{what}: circle at \{mct_mid(gs, 2)}, want \{mid}")
+      mct_check((gs[2].2 - raw_w * sx).abs() < 1.0e-3, "\{what}: circle \{gs[2].2} wide, want \{raw_w * sx}")
+    }
+    check("before sliding at \{sc}x")
+    let block = find_cached_view_block(5)
+    let phases : Array[Int] = []
+    for i in 1..=8 {
+      // (a quarter of a device pixel each frame: every phase met)
+      w.set(300.0 + i.to_double() * 0.5 / sc)
+      t.frame(ms=16.0)
+      check("frame \{i} at \{sc}x")
+      mct_check(physical_equal(block, find_cached_view_block(5)), "slide reused the text block")
+    }
+    mv.set(false)
+    t.frame(ms=16.0)
+    t.frame(ms=16.0)
+    check("at rest at \{sc}x")
+    phases.push(block.kept.key[2] >> 26 & 3)
+    // (taken at each phase in place, view_rephase: centred and scaled the same at every one)
+    let b = find_cached_view_block(5)
+    for phase in 0..<4 {
+      let ox = phase.to_double() * 0.25 / sc - b.glyphs.vals[2 * 7]
+      mct_check(g().view_rephase_at(b, ox, sc, 1.0), "rephase \{phase}")
+      mct_check((b.kept.key[2] >> 26 & 3) == phase, "phase \{phase} reached")
+      let off = b.glyphs.meta[2 * 2] * inst_size
+      let actual = b.inst[off + 2].to_double() * sc / b.inst[off + 14].to_double()
+      mct_check((actual - sx).abs() < 1.0e-5, "scale at \{sc}x phase \{phase}: \{actual} vs \{sx}")
+      let h_scale = b.inst[off + 3].to_double() * sc / b.inst[off + 15].to_double()
+      mct_check((h_scale - sx).abs() < 1.0e-5, "height scale at \{sc}x phase \{phase}: \{h_scale} vs \{sx}")
+    }
+    t.dispose()
+  }
+}
+
+test "mono_cell: letterlike symbols, number forms and enclosed numbers take the grid: shaped, laid out, caret and press" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=80.0, scale=1.0)
+  mct_host(1.0, [])
+  for u in [0x2103, 0x2116, 0x2460, 0x2160] {
+    mct_check(mono_cell_symbol("", 0, 1, u), "U+\{u.to_string(radix=16)} takes the grid")
+  }
+  let words = "a℃b№c①dⅠe"
+  let s = shape(words, 20.0, 400, style=hostapi::style_mono)
+  mct_check(s.count() == 9, "nine clusters")
+  for c in 0..<9 {
+    mct_check((s.adv[c] - mct_cell).abs() < 1.0e-9, "cluster \{c}: \{s.adv[c]}, want the cell")
+    mct_check(s.is_mono_clamped(c) == (c % 2 == 1), "cluster \{c} marked \{s.is_mono_clamped(c)}")
+  }
+  let tl = layout_text(words, 20.0, 400, 400.0, false, style=hostapi::style_mono)
+  for c in 0..<9 {
+    mct_check((tl.x_at(c) - c.to_double() * mct_cell).abs() < 1.0e-9, "cluster \{c} at \{tl.x_at(c)}")
+    let (cx, _) = tl.caret(c)
+    mct_check((cx - c.to_double() * mct_cell).abs() < 1.0e-9, "caret before cluster \{c} at \{cx}")
+  }
+  for c in [1, 3, 5, 7] {
+    // (a press just past a symbol's middle: after it; just before: before it)
+    mct_check(tl.offset_at((c.to_double() + 0.6) * mct_cell, 5.0) == c + 1, "press past symbol \{c}'s middle")
+    mct_check(tl.offset_at((c.to_double() + 0.4) * mct_cell, 5.0) == c, "press before symbol \{c}'s middle")
+  }
+  t.dispose()
+  // (drawn: each centred in its cell)
+  let (t, gs) = mct_draw(mct_code_words(words), [])
+  for i in [1, 3, 5, 7] {
+    mct_centred(gs, i, mct_cell * 0.4 + 2.0 / mct_sc, 1.0, "U+\{i}")
+  }
+  t.dispose()
+}
+
+test "mono_cell: a ligature drawn from a symbol and what follows it keeps its shared advance" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=80.0, scale=1.0)
+  let h = hostapi::host()
+  let shape0 = h.shape
+  h.shape = fn(s, size, weight, style, out) {
+    let n = shape0(s, size, weight, style, out)
+    if s != "○z" || n != 2 {
+      return n
+    }
+    // (the symbol and "z" drawn as one ligature 30 wide: its second cluster the first's)
+    out[2] = 30.0
+    out[6] = 0.0
+    out[7] = -2.0
+    2
+  }
+  let s = shape("○z", 20.0, 400, style=hostapi::style_mono)
+  mct_check(s.count() == 2, "two clusters")
+  for c in 0..<2 {
+    mct_check(!s.is_mono_clamped(c), "cluster \{c} of the ligature not clamped")
+    mct_check((s.adv[c] - 15.0).abs() < 1.0e-9, "cluster \{c}: \{s.adv[c]}, want its share 15")
+  }
+  // (a symbol followed by a space is clamped still)
+  mct_host(1.0, [])
+  let spaced = shape("○ z", 20.0, 400, style=hostapi::style_mono)
+  mct_check(spaced.is_mono_clamped(0) && spaced.adv[0] == mct_cell, "a symbol before a space clamped")
+  t.dispose()
+}
+
+test "mono_cell: two symbols a little wider than their cells side by side are scaled into them, never touching" {
+  // (13 of ink in a 12 cell: narrowing's allowance would keep them whole)
+  let ink = [(0x2605, 13.0 / mct_em), (0x2606, 13.0 / mct_em)]
+  let (t, gs) = mct_draw(mct_code_words("a★☆b"), ink)
+  let raw_w = 13.0 + 2.0 / mct_sc
+  let sx = mct_cell * 0.96 / 13.0
+  mct_centred(gs, 1, raw_w, sx, "star")
+  mct_centred(gs, 2, raw_w, sx, "white star")
+  let pad = 1.0 / mct_sc * sx
+  mct_check(gs[1].0 + gs[1].2 - pad <= gs[2].0 + pad, "the stars' ink apart: \{gs[1].0 + gs[1].2 - pad} vs \{gs[2].0 + pad}")
+  mct_check((gs[1].3 - mct_raw_h * sx).abs() < 1.0e-4, "scaled down alike")
+  t.dispose()
+}
+
+test "mono_cell: standalone spacing marks East Asian faces set wide take the grid" {
+  for u in [0x00A8, 0x00B4, 0x00B8, 0x02C4, 0x02C7, 0x02C9, 0x02CB, 0x02CD, 0x02D0, 0x02D8, 0x02DB, 0x02DD, 0x02DF] {
+    mct_check(mono_cell_symbol("", 0, 1, u), "U+\{u.to_string(radix=16)} takes the grid")
+  }
+  for u in [0x02C5, 0x02C8, 0x02CC, 0x02DC, 0x02DE] {
+    mct_check(!mono_cell_symbol("", 0, 1, u), "U+\{u.to_string(radix=16)} keeps its width")
+  }
+  let t = Tester::new(fn(_) { () }, w=300.0, h=80.0, scale=1.0)
+  mct_host(1.0, [])
+  for words in ["a\u{02C4}b\u{02DF}c", "a\u{00A8}b\u{00B4}c", "a\u{00B8}b\u{00B8}c"] {
+    let s = shape(words, 20.0, 400, style=hostapi::style_mono)
+    mct_check(s.count() == 5, "\{words}: five clusters")
+    for c in [1, 3] {
+      mct_check(s.is_mono_clamped(c) && (s.adv[c] - mct_cell).abs() < 1.0e-9, "\{words}: cluster \{c} \{s.adv[c]}, want the cell")
+    }
+    let tl = layout_text(words, 20.0, 400, 400.0, false, style=hostapi::style_mono)
+    mct_check((tl.x_at(2) - 24.0).abs() < 1.0e-9, "\{words}: b at \{tl.x_at(2)}, want 24")
+  }
+  t.dispose()
+}
+
+test "mono_cell: a long ASCII run with a ligature, prose or code, keeps no marks" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=80.0, scale=1.0)
+  let h = hostapi::host()
+  let shape0 = h.shape
+  h.shape = fn(s, size, weight, style, out) {
+    let n = shape0(s, size, weight, style, out)
+    // ("fi" at the end drawn as one ligature: its "i" the "f"'s)
+    if n >= 2 && utf16::len(s) >= 2 && s.ends_with("fi") {
+      out[(n - 1) * 4 + 3] = -2.0
+    }
+    n
+  }
+  let mut prefix = ""
+  for _ in 0..<1000 {
+    prefix = prefix + "a"
+  }
+  for style in [0, hostapi::style_mono] {
+    for words in [prefix + "fi", prefix + "\u{00E9}fi"] {
+      let s = shape(words, 20.0, 400, style=style)
+      let n = s.count()
+      mct_check(s.keys[n - 1] == -1 && s.keys[n - 2] >= 0, "style \{style}: the ligature made")
+      mct_check(physical_equal(s.extra.mono_clamped, empty_shape_ints), "style \{style}: no marks made")
+      mct_check(!s.is_mono_clamped(n - 2) && !s.is_mono_clamped(n - 1), "style \{style}: the ligature not clamped")
+    }
+  }
+  t.dispose()
+}
+
+test "mono_cell: the clamped flag and the scratches: set with marks, none left behind on any way out" {
+  let t = Tester::new(fn(_) { () }, w=300.0, h=80.0, scale=1.0)
+  mct_host(1.0, [])
+  let s = shape("a○b", 20.0, 400, style=hostapi::style_mono)
+  mct_check(s.has_mono_clamped() && s.is_mono_clamped(1), "clamped: the flag and the mark")
+  mct_check(s.simple() == shape("a○b", 20.0, 400).simple(), "the other flags as they were")
+  let plain = shape("a→b", 20.0, 400, style=hostapi::style_mono)
+  mct_check(!plain.has_mono_clamped(), "nothing clamped: no flag")
+  mct_check(mono_lig_scratch.is_empty() && mono_clamp_scratch.is_empty(), "scratches emptied")
+  // (a field's words in pieces: the flag on the field's shape)
+  let tl = layout_text("x a○b", 20.0, 400, 400.0, false, set=[WordsSet::{ from: 2, to: 5, weight: 0, style: hostapi::style_mono, color: 0L, ground: 0L, strike: false, leads: false }])
+  mct_check(tl.shaped.has_mono_clamped() && tl.shaped.is_mono_clamped(3), "a field's mono piece clamped and flagged")
+  t.dispose()
+  // (a face not one width, a ligature met before: the scan given up, both scratches still emptied)
+  let t = Tester::new(fn(_) { () }, w=300.0, h=80.0, scale=1.0)
+  mct_host(1.0, [], proportional=true)
+  let h = hostapi::host()
+  let shape0 = h.shape
+  h.shape = fn(s, size, weight, style, out) {
+    let n = shape0(s, size, weight, style, out)
+    if s == "○z○" && n == 3 {
+      out[7] = -2.0
+    }
+    n
+  }
+  let lig = shape("○z○", 20.0, 400, style=hostapi::style_mono)
+  mct_check(!lig.has_mono_clamped(), "a face not one width: nothing clamped")
+  mct_check(mono_lig_scratch.is_empty() && mono_clamp_scratch.is_empty(), "scratches emptied on the early way out")
+  t.dispose()
+}

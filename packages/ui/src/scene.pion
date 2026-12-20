@@ -2219,6 +2219,11 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     Some((_, _, style, _)) => style_is_mono(style)
     Option::None => false
   })
+  // (a cluster clamped to its cell as it was shaped fitted wherever its words are drawn, its font said or not; else
+  // only words with more than ASCII in a monospaced face ever are: read once, words with none asking nothing more of
+  // each glyph)
+  let has_clamped = s.has_mono_clamped()
+  let check_fit = has_clamped || (s.keys.length() != n && (mono || sets_has_mono(sets)))
   let mark_line = glass_paint.ink_r > 0.0 || glass_paint.ink_line
   let mut word_cx = empty_f64_fixed
   let mut has_word_cx = empty_bool_fixed
@@ -2346,15 +2351,21 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
     // glyph stays in its place while that place changes width)
     let set_x = gx
     let set_y = gy
-    // (a monospaced symbol wider than its cell kept to it where something stands beside it: mono_fit.pion)
-    let cell = if !g.color && (mono || !sets.is_empty()) { mono_fit_shaped(s, c, tl.lines.line_of, adv - 2.0 * pad, mono, sets) } else { 0.0 }
-    let fit_sx = if cell > 0.0 { mono_fit_scale(base_key, cell, sc / zoom, z) } else { 1.0 }
-    if fit_sx != 1.0 {
-      let (fx, fy, fw, fh) = mono_fit_rect(gy, gw, gh, ox + dx + pen, cell, fit_sx)
-      gx = fx
-      gy = fy
-      gw = fw
-      gh = fh
+    // (a monospaced symbol wider than its cell kept to it where something stands beside it, one clamped to its cell
+    // centred in it: mono_fit.pion)
+    let mut fit_cell = 0.0
+    if check_fit && !g.color {
+      let cell = mono_fit_shaped(s, c, tl.lines.line_of, adv - 2.0 * pad, mono, sets, has_clamped~)
+      if cell != 0.0 {
+        let (fc, fx, fy, fw, fh) = mono_fit_apply(cell, base_key, sc / zoom, z, gy, gw, gh, ox + dx + pen)
+        if fc != 0.0 {
+          fit_cell = fc
+          gx = fx
+          gy = fy
+          gw = fw
+          gh = fh
+        }
+      }
     }
     let grad_x = gx
     let grad_w = gw
@@ -2391,12 +2402,12 @@ fn Ctx::emit_text(self : Ctx, tl : TextLayout, ox : Double, oy : Double, color :
         g.ox / z,
         top + tl.ascent,
         g.oy / z,
-        gx - (if fit_sx == 1.0 { set_x } else { ox + dx + pen }),
+        gx - (if fit_cell != 0.0 { ox + dx + pen } else { set_x }),
         gy - set_y,
         base_key,
         z,
       )
-      if fit_sx != 1.0 { unplaced.fit_last(cell) }
+      if fit_cell != 0.0 { unplaced.fit_last(fit_cell) }
     }
     // (its halo's, where its words have one: halo.pion)
     halo_told(self.ninst, key)
@@ -2593,6 +2604,10 @@ fn Ctx::emit_text_line_core(
   sets : Array[WordsSet],
 ) -> Unit {
   let n = s.count()
+  // (as emit_text: a cluster clamped to its cell fitted wherever it is drawn, else only words with more than ASCII in a
+  // monospaced face; read once)
+  let has_clamped = s.has_mono_clamped()
+  let check_fit = has_clamped || (s.keys.length() != n && (mono_face || sets_has_mono(sets)))
   let top = oy + 0.0 * line_h
   // (the line wholly above or below what cuts it: each glyph left out, as one at a time, left_out's)
   if top > clip_stack[k + 3] || top + line_h < clip_stack[k + 1] {
@@ -2728,27 +2743,33 @@ fn Ctx::emit_text_line_core(
     let mut gy = last_gy
     let mut gw = g.gw
     let mut gh = g.gh
-    // (a monospaced symbol wider than its cell kept to it where something stands beside it: mono_fit.pion)
-    let cell = if !g.color && (mono_face || !sets.is_empty()) { mono_fit_shaped(s, c, empty_shape_ints, adv[c] - 2.0 * pad - dx_lead, mono_face, sets) } else { 0.0 }
-    let fit_sx = if cell > 0.0 { mono_fit_scale(base_key, cell, sc_z, 1.0) } else { 1.0 }
-    if fit_sx != 1.0 {
-      let (fx, fy, fw, fh) = mono_fit_rect(gy, g.gw, g.gh, pen, cell, fit_sx)
-      gx = fx
-      gy = fy
-      gw = fw
-      gh = fh
+    // (a monospaced symbol wider than its cell kept to it where something stands beside it, one clamped to its cell
+    // centred in it: mono_fit.pion)
+    let mut fit_cell = 0.0
+    if check_fit && !g.color {
+      let cell = mono_fit_shaped(s, c, empty_shape_ints, adv[c] - 2.0 * pad - dx_lead, mono_face, sets, has_clamped~)
+      if cell != 0.0 {
+        let (fc, fx, fy, fw, fh) = mono_fit_apply(cell, base_key, sc_z, 1.0, gy, g.gw, g.gh, pen)
+        if fc != 0.0 {
+          fit_cell = fc
+          gx = fx
+          gy = fy
+          gw = fw
+          gh = fh
+        }
+      }
     }
     if cut && (gx + gw < cut_x0 - 1.0 || gx > cut_x1 + 1.0) {
       continue
     }
     let i = self.ninst
     if track {
-      if fit_sx == 1.0 {
+      if fit_cell == 0.0 {
         unplaced.push(i, pen, g.ox, unplaced_base, g.oy, 0.0, 0.0, base_key, 1.0)
       } else {
         unplaced.push(i, pen, g.ox, unplaced_base, g.oy, gx - pen, gy - last_gy, base_key, 1.0)
+        unplaced.fit_last(fit_cell)
       }
-      if fit_sx != 1.0 { unplaced.fit_last(cell) }
     }
     let b = i * inst_size
     if first < 0 {
