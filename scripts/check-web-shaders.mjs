@@ -4285,17 +4285,20 @@ async function runCheck() {
   const deadline = performance.now() + timeoutMs;
   const active = new Map();
   const tasks = new Map();
-  let attempts = 0;
+  const liveChildren = new Set();
+  let closing = false;
+  let attempts = 0; // Maximum attempts across workers, not the total number of launches.
   // A worker's successful report survives another worker's browser crash.
   // Start workers on page demand so a failed startup launches nothing else.
   async function runPart(part) {
     for (let attempt = 1; ; attempt++) {
+      if (closing) throw new Error('Shader check ended');
       attempts = Math.max(attempts, attempt);
       try {
-        return await runCheckOnce({ chromeBin, port, active, part, attempt, startupMs, timeoutMs: deadline - performance.now() });
+        return await runCheckOnce({ chromeBin, port, active, liveChildren, part, attempt, startupMs, timeoutMs: deadline - performance.now() });
       } catch (err) {
         const left = deadline - performance.now();
-        if (!err.browserRetryable || attempt >= maxAttempts || left <= 0) throw err;
+        if (closing || !err.browserRetryable || attempt >= maxAttempts || left <= 0) throw err;
         console.error(`WebGL2 Shader Gate (${part}): browser attempt ${attempt} failed before answering, retrying (${Math.round(left / 1000)}s left): ${String(err.message).split('\n')[0]}`);
       }
     }
@@ -4312,6 +4315,10 @@ async function runCheck() {
       return;
     }
     if (req.method === 'GET' && (reqPath === '/compact-check' || reqPath === '/host-check')) {
+      if (closing) {
+        res.writeHead(503).end();
+        return;
+      }
       const key = reqPath === '/compact-check' ? 'compact' : 'host';
       if (!tasks.has(key)) tasks.set(key, runPart(key));
       tasks.get(key).then(report => res.end(JSON.stringify(report)), err => {
@@ -4352,16 +4359,30 @@ async function runCheck() {
 
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
+  let interrupted;
+  const interrupt = (signal) => {
+    closing = true;
+    for (const child of liveChildren) killBrowser(child);
+    liveChildren.clear();
+    interrupted = signal;
+    active.get('main')?.reject(new Error(signal));
+  };
+  process.once('SIGINT', interrupt);
+  process.once('SIGTERM', interrupt);
   try {
     const report = await runPart('main');
     report.chromeBin = chromeBin;
     report.browserAttempts = attempts;
     return report;
   } finally {
+    closing = true;
     for (const worker of active.values()) worker.reject(new Error('Shader check ended'));
     server.closeAllConnections?.();
     server.close();
     await Promise.allSettled(tasks.values());
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', interrupt);
+    if (interrupted) process.exit(interrupted === 'SIGINT' ? 130 : 143);
   }
 }
 
@@ -4372,7 +4393,19 @@ function browserFault(message) {
   return err;
 }
 
-async function runCheckOnce({ chromeBin, port, active, part, attempt, timeoutMs, startupMs }) {
+function killBrowser(child) {
+  if (!Number.isInteger(child.pid) || child.pid <= 0) return;
+  if (process.platform !== 'win32') {
+    // Each detached browser leads a private process group, including its renderers.
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+      return;
+    } catch {}
+  }
+  try { child.kill('SIGKILL'); } catch {}
+}
+
+async function runCheckOnce({ chromeBin, port, active, liveChildren, part, attempt, timeoutMs, startupMs }) {
   const worker = { attempt, pageRequested: false };
   const resultPromise = new Promise((resolve, reject) => {
     worker.resolve = resolve;
@@ -4403,7 +4436,11 @@ async function runCheckOnce({ chromeBin, port, active, part, attempt, timeoutMs,
 
   const stderrChunks = [];
   const stderrTail = () => Buffer.concat(stderrChunks).toString('utf8').slice(-1000);
-  const child = spawn(chromeBin, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(chromeBin, args, {
+    detached: process.platform !== 'win32',
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  liveChildren.add(child);
   let stderrText = '';
   child.stderr.on('data', (d) => {
     stderrChunks.push(d);
@@ -4435,7 +4472,7 @@ async function runCheckOnce({ chromeBin, port, active, part, attempt, timeoutMs,
   } finally {
     clearTimeout(startup);
     clearTimeout(timeout);
-    try { child.kill('SIGKILL'); } catch {}
+    if (liveChildren.delete(child)) killBrowser(child);
     active.delete(part);
     try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
   }

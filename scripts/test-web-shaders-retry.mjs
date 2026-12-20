@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -22,14 +23,24 @@ const CHECK = path.resolve(import.meta.dirname, 'check-web-shaders.mjs');
 const FAKE = `#!/usr/bin/env node
 const fs = require('node:fs');
 const url = process.argv[process.argv.length - 1];
-fs.appendFileSync(process.env.FAKE_LAUNCHES, 'launch\\n');
+fs.appendFileSync(process.env.FAKE_LAUNCHES, Date.now() + '\\n');
 if (process.env.FAKE_ARGS) fs.writeFileSync(process.env.FAKE_ARGS, JSON.stringify(process.argv.slice(2)));
 const n = fs.readFileSync(process.env.FAKE_LAUNCHES, 'utf8').trim().split('\\n').length;
 const plan = process.env.FAKE_PLAN.split(',');
 const step = plan[Math.min(n, plan.length) - 1];
 const idle = () => setInterval(() => {}, 1000);
 const post = (report) => fetch(new URL('/result', url), { method: 'POST', body: JSON.stringify(report) });
-if (step === 'crash') {
+if (step === 'tree') {
+  // Keep a connection open until the descendant dies, even if its parent exits.
+  const descendant = require('node:child_process').spawn(process.execPath, ['-e', \`
+    const socket = require('node:net').connect(Number(process.env.FAKE_PORT), '127.0.0.1');
+    socket.once('data', () => process.send('ready'));
+    socket.once('end', () => process.exit(0));
+    setTimeout(() => process.exit(1), 15000);
+  \`], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  descendant.once('message', () => post({ ok: true }));
+  idle();
+} else if (step === 'crash') {
   process.stderr.write('[0101/000000.000:ERROR:network_service_instance_impl.cc] Network service crashed or was terminated, restarting service.\\n');
   idle();
 } else if (step === 'abort') {
@@ -41,6 +52,8 @@ if (step === 'crash') {
     if (step === 'delegate') {
       return fetch(new URL('/host-check', url)).then(r => r.json()).then(post);
     }
+    // Finish the main check while the delegated request is still pending.
+    if (step === 'finish-main') return post({ ok: false, error: 'main stopped' });
     if (step === 'host') {
       const result = new URL('/result', url);
       result.search = new URL(url).search;
@@ -52,7 +65,7 @@ if (step === 'crash') {
 }
 `;
 
-function runGate(plan, env = {}) {
+function runGate(plan, env = {}, probeServer) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'invar-shader-retry-'));
   const bin = path.join(dir, 'fake-chrome');
   const launches = path.join(dir, 'launches');
@@ -65,15 +78,21 @@ function runGate(plan, env = {}) {
       env: { ...process.env, CHROME_BIN: bin, FAKE_PLAN: plan, FAKE_LAUNCHES: launches, FAKE_ARGS: argsFile, ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    probeServer?.once('connection', socket => {
+      if (env.FAKE_SIGNAL) child.kill(env.FAKE_SIGNAL);
+      else socket.write('ready');
+    });
     let out = '';
     let err = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { err += d; });
-    child.on('exit', (code) => {
-      const n = fs.readFileSync(launches, 'utf8').split('\n').filter(Boolean).length;
+    child.on('close', (code) => {
+      const ended = Date.now();
+      const times = fs.readFileSync(launches, 'utf8').split('\n').filter(Boolean).map(Number);
       const args = fs.existsSync(argsFile) ? JSON.parse(fs.readFileSync(argsFile, 'utf8')) : [];
       fs.rmSync(dir, { recursive: true, force: true });
-      resolve({ code, report: JSON.parse(out), stderr: err, launches: n, args, ms: Date.now() - started });
+      resolve({ code, report: out ? JSON.parse(out) : null, stderr: err, launches: times.length,
+        args, ms: ended - started, browserMs: ended - times[0] });
     });
   });
 }
@@ -129,12 +148,12 @@ test('a page loaded but never answered is not retried', async () => {
 });
 
 test('the two launches share one budget', async () => {
-  const r = await runGate('silent,hang', { WEB_SHADER_TIMEOUT_MS: '3000', WEB_SHADER_STARTUP_TIMEOUT_MS: '1500' });
+  const r = await runGate('silent,hang', { WEB_SHADER_TIMEOUT_MS: '4000', WEB_SHADER_STARTUP_TIMEOUT_MS: '2500' });
   assert.equal(r.code, 1);
   assert.match(r.report.error, /Timed out waiting for WebGL2 shader check result/);
   assert.equal(r.launches, 2);
-  // (one budget ends near 3.0 s; a fresh one per launch would run to 1.5 + 3.0 = 4.5 s)
-  assert.ok(r.ms < 3900, `took ${r.ms}ms, budget 3000ms`);
+  // Exclude gate startup. A fresh budget would take 2.5 + 4.0 = 6.5 s.
+  assert.ok(r.browserMs < 4900, `took ${r.browserMs}ms from first launch, budget 4000ms`);
 });
 
 test('the browser gets the container-safe startup flags', async () => {
@@ -153,3 +172,38 @@ test('a host browser crash retries just the host under the same server', async (
   assert.equal(r.launches, 3);
   assert.match(r.stderr, /host.*browser attempt 1 failed before answering, retrying/);
 });
+
+test('ending the main check cancels an active host without retrying', async () => {
+  const r = await runGate('delegate,finish-main', { WEB_SHADER_TIMEOUT_MS: '10000' });
+  assert.equal(r.code, 1, r.stderr);
+  assert.equal(r.report.error, 'main stopped');
+  assert.equal(r.report.browserAttempts, 1);
+  assert.equal(r.launches, 2);
+  assert.doesNotMatch(r.stderr, /retrying/);
+});
+
+for (const signal of ['', 'SIGINT', 'SIGTERM']) {
+  test('browser process group cleanup on ' + (signal || 'success'), { skip: process.platform === 'win32' }, async () => {
+    const server = net.createServer();
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    let descendant;
+    server.once('connection', socket => { descendant = socket; });
+    try {
+      const r = await runGate('tree', {
+        FAKE_PORT: String(server.address().port), FAKE_SIGNAL: signal, WEB_SHADER_TIMEOUT_MS: '10000',
+      }, server);
+      assert.equal(r.code, signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 0, r.stderr);
+      assert.equal(r.launches, 1);
+      assert.ok(descendant);
+      if (!descendant.destroyed) {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('browser descendant survived cleanup')), 1000);
+          descendant.once('close', () => { clearTimeout(timer); resolve(); });
+        });
+      }
+    } finally {
+      descendant?.destroy();
+      server.close();
+    }
+  });
+}
