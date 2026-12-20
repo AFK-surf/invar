@@ -2155,7 +2155,7 @@ static void *ahead_link_probe_run(void *arg) {
 static void progs_ahead_gate_test(void) {
   int f0 = failed;
 
-  // 1) Order table: exact permutation of 0..MB_SLOTS-1, transition shaders ahead of MB_PROG_FROSTED.
+  // 1) Order table: exact permutation of 0..MB_SLOTS-1, essential shaders including MB_PROG_FROSTED ahead of optional slots.
   unsigned seen = 0;
   int pos[MB_SLOTS];
   for (int i = 0; i < MB_SLOTS; i++) pos[i] = -1;
@@ -2170,12 +2170,12 @@ static void progs_ahead_gate_test(void) {
   }
   CHECK(seen == slots_all());
   CHECK(pos[MB_PROG_UI] == 0);
-  CHECK(pos[MB_PROG_FROSTED] == MB_SLOTS - 1);
+  CHECK(pos[MB_PROG_FROSTED] == 9);
   CHECK(pos[MB_PROG_UI] < pos[MB_PROG_FROSTED]);
   CHECK(pos[MB_PROG_LIQUID_SINGLE] < pos[MB_PROG_FROSTED]);
-  CHECK(pos[MB_SLOT_VEIL] < pos[MB_PROG_FROSTED]);
-  CHECK(pos[MB_PROG_LENS] < pos[MB_PROG_FROSTED]);
-  CHECK(pos[MB_PROG_LIQUID_MERGED] < pos[MB_PROG_FROSTED]);
+  CHECK(pos[MB_PROG_FROSTED] < pos[MB_SLOT_VEIL]);
+  CHECK(pos[MB_PROG_FROSTED] < pos[MB_PROG_LENS]);
+  CHECK(pos[MB_PROG_FROSTED] < pos[MB_PROG_LIQUID_MERGED]);
 
   // 2) Deterministic timestamp state machine (isolated frame => 4 ms yield; <50 ms gap => 120 ms cooldown).
   ahead_reset();
@@ -2217,9 +2217,10 @@ static void progs_ahead_gate_test(void) {
   pthread_mutex_unlock(&ahead_mu);
 
   unsigned essential = 0;
-  for (int i = 0; i < 9; i++) essential |= 1u << gl_progs_ahead_order[i];
+  for (int i = 0; i < 10; i++) essential |= 1u << gl_progs_ahead_order[i];
   CHECK(essential == MB_AHEAD_ESSENTIAL_MASK);
   CHECK(MB_AHEAD_ESSENTIAL_MASK & (1u << MB_PROG_LIQUID_SINGLE));
+  CHECK(MB_AHEAD_ESSENTIAL_MASK & (1u << MB_PROG_FROSTED));
   CHECK((MB_AHEAD_ESSENTIAL_MASK & (1u << MB_SLOT_GLYPH)) && (MB_AHEAD_ESSENTIAL_MASK & (1u << MB_PROG_UI_HEAVY)));
   CHECK(pos[MB_SLOT_GLYPH] == 1 && pos[MB_PROG_UI_HEAVY] < pos[MB_PROG_FROSTED]);
   CHECK(MB_AHEAD_LIGHT_YIELD_NS == 1500000ull);
@@ -2235,17 +2236,19 @@ static void progs_ahead_gate_test(void) {
   ahead_reset();
   ahead_take(MB_PROG_UI);
   uint64_t end = t0;
-  for (int i = 0; i <= 9; i++, end += 8333333ull) {
+  for (int i = 0; i <= 10; i++, end += 8333333ull) {
     if (i >= 2) ahead_progs[gl_progs_ahead_order[i - 1]] = 1;
     gl_progs_ahead_frame_begin();
     gl_progs_ahead_frame_end_at(end, ahead_light_frame(500000, 5, 0, 0));
-    uint64_t expected = i < 9 ? MB_AHEAD_LIGHT_YIELD_NS : MB_AHEAD_ANIM_COOLDOWN_NS;
+    uint64_t expected = i < 10 ? MB_AHEAD_LIGHT_YIELD_NS : MB_AHEAD_ANIM_COOLDOWN_NS;
     if (!i) expected = MB_AHEAD_IDLE_YIELD_NS;
     CHECK(ahead_busy_until_ns == end + expected);
     CHECK(ahead_slot_deadline(MB_SLOT_POST) == end + expected);
     CHECK(ahead_slot_deadline(MB_PROG_LIQUID_SINGLE) == end + expected);
+    CHECK(ahead_slot_deadline(MB_PROG_FROSTED) == end + expected);
     if (i) CHECK(ahead_slot_deadline(MB_SLOT_VEIL) == end + MB_AHEAD_ANIM_COOLDOWN_NS);
     if (i == 5) CHECK(gl_progs_ahead_wait_quiet(ahead_gen, MB_SLOT_POST) == 1);
+    if (i == 9) CHECK(gl_progs_ahead_wait_quiet(ahead_gen, MB_PROG_FROSTED) == 1);
   }
 
   // 3a) Multithreaded: frame_begin blocks wait_quiet; isolated frame_end releases after ~4 ms.

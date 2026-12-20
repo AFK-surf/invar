@@ -3800,14 +3800,16 @@ static int ahead_rearm;
 
 #define MB_AHEAD_ESSENTIAL_MASK ((1u << MB_PROG_UI) | (1u << MB_SLOT_GLYPH) | (1u << MB_PROG_UI_AD) | \
                                  (1u << MB_SLOT_RECT) | (1u << MB_SLOT_FLAT) | (1u << MB_PROG_UI_HEAVY) | \
-                                 (1u << MB_PROG_LIQUID_PLAIN) | (1u << MB_SLOT_POST) | (1u << MB_PROG_LIQUID_SINGLE))
+                                 (1u << MB_PROG_LIQUID_PLAIN) | (1u << MB_SLOT_POST) | (1u << MB_PROG_LIQUID_SINGLE) | \
+                                 (1u << MB_PROG_FROSTED))
 
 // Compilation order for background pre-linking: first-screen & page-transition shaders first (already-compiled slots
-// are marked in ahead_claimed and skipped in O(1)), heavy low-frequency frosted panel last.
+// are marked in ahead_claimed and skipped in O(1)), including MB_PROG_FROSTED for progressive-blur scroll edges on
+// first-screen mobile top bars.
 static const int gl_progs_ahead_order[MB_SLOTS] = {
     MB_PROG_UI,       MB_SLOT_GLYPH,        MB_PROG_UI_AD,        MB_SLOT_RECT,          MB_SLOT_FLAT,
-    MB_PROG_UI_HEAVY, MB_PROG_LIQUID_PLAIN, MB_SLOT_POST,         MB_PROG_LIQUID_SINGLE, MB_SLOT_VEIL,
-    MB_SLOT_ADAPTIVE, MB_SLOT_AD_PEAK,      MB_PROG_LENS,         MB_PROG_LIQUID_MERGED, MB_PROG_FROSTED,
+    MB_PROG_UI_HEAVY, MB_PROG_LIQUID_PLAIN, MB_SLOT_POST,         MB_PROG_LIQUID_SINGLE, MB_PROG_FROSTED,
+    MB_SLOT_VEIL,     MB_SLOT_ADAPTIVE,     MB_SLOT_AD_PEAK,      MB_PROG_LENS,          MB_PROG_LIQUID_MERGED,
 };
 _Static_assert(sizeof gl_progs_ahead_order / sizeof gl_progs_ahead_order[0] == MB_SLOTS,
                "gl_progs_ahead_order must cover every MB_SLOTS entry");
@@ -3888,7 +3890,7 @@ static void gl_progs_ahead_frame_end(uint64_t begin_ns, int32_t count, uint32_t 
   gl_progs_ahead_frame_end_at(now_ns, ahead_light_frame(now_ns - begin_ns, count, flags, drew_glass));
 }
 
-// Under ahead_mu. Only the first nine slots (the essential ones) may use the shorter deadline.
+// Under ahead_mu. Only the first ten slots (the essential ones) may use the shorter deadline.
 static uint64_t ahead_slot_deadline(int slot) {
   return (MB_AHEAD_ESSENTIAL_MASK & (1u << slot)) ? ahead_busy_until_ns : ahead_optional_until_ns;
 }
