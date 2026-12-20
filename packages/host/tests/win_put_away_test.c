@@ -98,12 +98,22 @@ int main(void) {
     expect("drag embed host root: msg", (int)d.msg, WM_SYSCOMMAND);
     expect("drag embed host root: wp", (int)d.wp, (int)(SC_MOVE | HTCAPTION));
     expect("drag embed host root: defer", mb_win_embed_drag_should_defer(1, 0), 1);
-    expect("embed drag moved: not pending", mb_win_embed_drag_moved(0, 1, 100, 50, 101, 50), 0);
-    expect("embed drag moved: button up", mb_win_embed_drag_moved(1, 0, 100, 50, 101, 50), 0);
-    expect("embed drag moved: same point", mb_win_embed_drag_moved(1, 1, 100, 50, 100, 50), 0);
-    expect("embed drag moved: dx=1", mb_win_embed_drag_moved(1, 1, 100, 50, 101, 50), 1);
-    expect("embed drag moved: dy=-1", mb_win_embed_drag_moved(1, 1, 100, 50, 100, 49), 1);
-    expect("embed drag moved: negative monitor coords", mb_win_embed_drag_moved(1, 1, -200, -50, -201, -50), 1);
+    expect("embed drag moved: idle", mb_win_embed_drag_moved(MB_WIN_DRAG_IDLE, 1, 100, 50, 101, 50), 0);
+    expect("embed drag moved: already queued", mb_win_embed_drag_moved(MB_WIN_DRAG_QUEUED, 1, 100, 50, 101, 50), 0);
+    expect("embed drag moved: button up", mb_win_embed_drag_moved(MB_WIN_DRAG_PENDING, 0, 100, 50, 101, 50), 0);
+    expect("embed drag moved: same point", mb_win_embed_drag_moved(MB_WIN_DRAG_PENDING, 1, 100, 50, 100, 50), 0);
+    expect("embed drag moved: dx=1", mb_win_embed_drag_moved(MB_WIN_DRAG_PENDING, 1, 100, 50, 101, 50), 1);
+    expect("embed drag moved: dy=-1", mb_win_embed_drag_moved(MB_WIN_DRAG_PENDING, 1, 100, 50, 100, 49), 1);
+    expect("embed drag moved: delayed down A vs move B", mb_win_embed_drag_moved(MB_WIN_DRAG_PENDING, 1, 100, 50, 140, 50), 1);
+    expect("embed drag moved: negative monitor coords", mb_win_embed_drag_moved(MB_WIN_DRAG_PENDING, 1, -200, -50, -201, -50), 1);
+    // (queued WM_MB_DRAG dispatch guard: cancelled by capture transfer/release or generation mismatch)
+    expect("drag dispatch: valid queued press", mb_win_drag_should_dispatch(MB_WIN_DRAG_QUEUED, 7, 7, 1, 1, 1), 1);
+    expect("drag dispatch: cancelled to idle before dispatch", mb_win_drag_should_dispatch(MB_WIN_DRAG_IDLE, 7, 7, 1, 1, 1), 0);
+    expect("drag dispatch: still pending (not queued)", mb_win_drag_should_dispatch(MB_WIN_DRAG_PENDING, 7, 7, 1, 1, 1), 0);
+    expect("drag dispatch: stale generation from earlier press", mb_win_drag_should_dispatch(MB_WIN_DRAG_QUEUED, 8, 7, 1, 1, 1), 0);
+    expect("drag dispatch: button released before dispatch", mb_win_drag_should_dispatch(MB_WIN_DRAG_QUEUED, 7, 7, 0, 1, 1), 0);
+    expect("drag dispatch: capture transferred to sibling before dispatch", mb_win_drag_should_dispatch(MB_WIN_DRAG_QUEUED, 7, 7, 1, 0, 1), 0);
+    expect("drag dispatch: primary capture mask cleared", mb_win_drag_should_dispatch(MB_WIN_DRAG_QUEUED, 7, 7, 1, 1, 0), 0);
   }
   // (a discrete change of size drawn in its WM_SIZE)
   MbWinSizeSync s = sized();
