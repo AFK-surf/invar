@@ -6823,7 +6823,9 @@ pub fn View::clips(self : View, into on : Live[Bool], down? : Bool, loc~ : Strin
 ///|
 /// How far past its foot what it holds is cut where it clips (View::clips), as it changes: drawn only, nothing laid out
 /// again (paint's), its box as it is laid out: a block of a page's list closing on the list's way cut as tall as it is
-/// drawn then, what it held fading in all the room it still takes, not cut short to where it comes to rest.
+/// drawn then, what it held fading in all the room it still takes, not cut short to where it comes to rest. Negative
+/// lifts the foot (a cut above its box's foot, still drawn only, nothing laid out again), never above its top: the cut
+/// height held at 0.
 
 pub fn View::clips_past(self : View, into past : Live[Double], loc~ : String = "") -> View {
   self.bind(loc=loc, .ClipsPast, past, .Paint, fn(tree, at, past) { tree.nodes[at].set_look_clips_past(past) })

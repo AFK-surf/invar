@@ -384,6 +384,102 @@ pub fn Tester::assert_contrast(self : Tester, label~ : String = "") -> Unit {
   assert_fault_list("contrast_faults", self.contrast_faults(), label)
 }
 
+///|
+/// A length of a node drawn at `scale` in points, nothing where that is no number (as the renderer draws a NaN as none).
+fn audit_scaled(v : Double, scale : Double) -> Double {
+  let d = v * scale
+  if d == d { d } else { 0.0 }
+}
+
+///|
+/// Where clipping node `pd` (drawn at `scale`) cuts what it holds, as the renderer cuts it (view_host's
+/// push_node_clip_at and View::cut_across): its left, top, right and foot, None on a side it leaves open. Its foot is
+/// moved by Tree::clips_past_of (negative lifts it, never above its top); cut on all four sides (clips_way 0, its own
+/// clip, not clips_self) to its ground as drawn (Tree::ground_drawn_of, as laid out under a live content lens);
+/// else across unless it clips down only (clips_way 1) or its foot alone (3, coming open at its top), its top unless
+/// across only (2) or its foot alone (3), its foot unless across only (2). Its View::cut_across span cuts across, from
+/// its top to its foot (open below on 2 and 3).
+fn audit_node_clip(tree : view::Tree, pd : view::Drawn, scale : Double) -> (Option[Double], Option[Double], Option[Double], Option[Double]) {
+  if !pd.clips && !pd.clips_self {
+    return (None, None, None, None)
+  }
+  let own = pd.clips && !pd.clips_self
+  let way = pd.clips_way
+  let foot_h = if own { dmax(0.0, pd.h + audit_scaled(tree.clips_past_of(pd.id), scale)) } else { pd.h }
+  let gd = if own && way == 0 {
+    let lens = material_lens(tree.content_lens_of(pd.id))
+    if lens.blur > 0.05 || lens.refraction > 0.05 { view::ground_as_laid } else { tree.ground_drawn_of(pd.id) }
+  } else {
+    view::ground_as_laid
+  }
+  let mut l : Option[Double] = None
+  let mut t : Option[Double] = None
+  let mut r : Option[Double] = None
+  let mut b : Option[Double] = None
+  if own && way == 0 && gd.reshaped() {
+    let bx0 = pd.x + audit_scaled(gd.dx, scale)
+    let by0 = pd.y + audit_scaled(gd.dy, scale)
+    l = Some(bx0)
+    t = Some(by0)
+    r = Some(bx0 + dmax(0.0, pd.w + audit_scaled(gd.dw, scale)))
+    b = Some(by0 + dmax(0.0, foot_h + audit_scaled(gd.dh, scale)))
+  } else {
+    if way != 1 && way != 3 {
+      l = Some(pd.x)
+      r = Some(pd.x + pd.w)
+    }
+    if way != 2 && way != 3 {
+      t = Some(pd.y)
+    }
+    if way != 2 {
+      b = Some(pd.y + foot_h)
+    }
+  }
+  if own {
+    match tree.cut_across_of(pd.id) {
+      Some((from, to)) => {
+        let cf = dmax(0.0, dmin(audit_scaled(from, scale), pd.w))
+        let ct = dmax(0.0, dmin(audit_scaled(to, scale), pd.w))
+        let tighter = fn(side : Option[Double], v : Double, lo : Bool) -> Option[Double] {
+          match side {
+            Some(s) => Some(if lo { dmax(s, v) } else { dmin(s, v) })
+            None => Some(v)
+          }
+        }
+        l = tighter(l, pd.x + cf, true)
+        r = tighter(r, pd.x + dmax(cf, ct), false)
+        t = tighter(t, pd.y, true)
+        if way != 2 && way != 3 {
+          b = tighter(b, pd.y + foot_h, false)
+        }
+      }
+      None => ()
+    }
+  }
+  (l, t, r, b)
+}
+
+///|
+/// The box (x0, y0, x1, y1) cut by what clipping ancestor `pd` (drawn at `scale`) leaves seen (audit_node_clip).
+fn audit_intersect_clip(
+  tree : view::Tree,
+  pd : view::Drawn,
+  scale : Double,
+  x0 : Double,
+  y0 : Double,
+  x1 : Double,
+  y1 : Double,
+) -> (Double, Double, Double, Double) {
+  let (l, t, r, b) = audit_node_clip(tree, pd, scale)
+  (
+    match l { Some(v) => dmax(x0, v), None => x0 },
+    match t { Some(v) => dmax(y0, v), None => y0 },
+    match r { Some(v) => dmin(x1, v), None => x1 },
+    match b { Some(v) => dmin(y1, v), None => y1 },
+  )
+}
+
+///|
 /// Text overflow and overlap faults from upstream `words_over_now` plus geometric text-box overlap/overflow check.
 pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
   let raw = self.words_over_now()
@@ -398,7 +494,7 @@ pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
   if out.is_empty() {
     match view_tree() {
       Some(tree) => {
-        let (held, walk_alphas) = cached_tree_drawn_held_walk(tree)
+        let (held, scales, walk_alphas) = tree_drawn_held_all(tree, false)
         let n = held.length()
         let c = g()
         let (eff, _) = held_effective_alphas(tree, held, walk_alphas, c.clock)
@@ -413,13 +509,11 @@ pub fn Tester::words_over_faults(self : Tester) -> Array[String] {
             let mut vy1 = d.y + d.h
             let mut p = held[i].1
             while p >= 0 && p < n {
-              let pd = held[p].0
-              if pd.clips || pd.clips_self {
-                vx0 = dmax(vx0, pd.x)
-                vy0 = dmax(vy0, pd.y)
-                vx1 = dmin(vx1, pd.x + pd.w)
-                vy1 = dmin(vy1, pd.y + pd.h)
-              }
+              let (cx0, cy0, cx1, cy1) = audit_intersect_clip(tree, held[p].0, scales[p], vx0, vy0, vx1, vy1)
+              vx0 = cx0
+              vy0 = cy0
+              vx1 = cx1
+              vy1 = cy1
               p = held[p].1
             }
             vx0 = dmax(vx0, 0.0)
@@ -649,7 +743,7 @@ pub fn Tester::shadow_clip_faults(
     Some(tr) => tr
     None => return []
   }
-  let (held, walk_alphas) = cached_tree_drawn_held_walk(tree)
+  let (held, scales, walk_alphas) = tree_drawn_held_all(tree, false)
   let n = held.length()
   let (eff, _) = held_effective_alphas(tree, held, walk_alphas, g().clock)
   let faults : Array[String] = []
@@ -670,15 +764,17 @@ pub fn Tester::shadow_clip_faults(
     let mut drop_r = 0.0
     let mut drop_b = 0.0
     let mut drops = false
+    // (its shadows drawn as big as it is: its blur, offset and spread in points on the screen)
+    let sc = if scales[i] > 0.0 && scales[i] == scales[i] { scales[i] } else { 1.0 }
     if shown {
       for sh in tree.shadows_of(d.id) {
         let a = ((sh.color & 0xFFL).to_int().to_double() / 255.0) * da
         if a > 0.01 && sh.visible() {
-          let halo = dmax(sh.blur, 0.0) / 2.0 * sigma + dmax(sh.spread, 0.0)
-          drop_l = dmax(drop_l, halo - sh.dx)
-          drop_r = dmax(drop_r, halo + sh.dx)
-          drop_t = dmax(drop_t, halo - sh.dy)
-          drop_b = dmax(drop_b, halo + sh.dy)
+          let halo = (dmax(sh.blur, 0.0) / 2.0 * sigma + dmax(sh.spread, 0.0)) * sc
+          drop_l = dmax(drop_l, halo - sh.dx * sc)
+          drop_r = dmax(drop_r, halo + sh.dx * sc)
+          drop_t = dmax(drop_t, halo - sh.dy * sc)
+          drop_b = dmax(drop_b, halo + sh.dy * sc)
           drops = true
         }
       }
@@ -701,29 +797,38 @@ pub fn Tester::shadow_clip_faults(
         let anc = held[p].0
         if anc.clips || anc.clips_self {
           let aname = "clip(" + gate_label(tree, anc) + ")"
-          if anc.clips_way != 1 {
-            if (include_viewport || anc.x > 0.5) && (!has_l || anc.x > cx0) {
-              cx0 = anc.x
+          let (al, at, ar, ab) = audit_node_clip(tree, anc, scales[p])
+          match al {
+            Some(v) if (include_viewport || v > 0.5) && (!has_l || v > cx0) => {
+              cx0 = v
               src_l = aname
               has_l = true
             }
-            if (include_viewport || anc.x + anc.w < vw - 0.5) && (!has_r || anc.x + anc.w < cx1) {
-              cx1 = anc.x + anc.w
+            _ => ()
+          }
+          match ar {
+            Some(v) if (include_viewport || v < vw - 0.5) && (!has_r || v < cx1) => {
+              cx1 = v
               src_r = aname
               has_r = true
             }
+            _ => ()
           }
-          if anc.clips_way != 2 {
-            if (include_viewport || anc.y > 0.5) && (!has_t || anc.y > cy0) {
-              cy0 = anc.y
+          match at {
+            Some(v) if (include_viewport || v > 0.5) && (!has_t || v > cy0) => {
+              cy0 = v
               src_t = aname
               has_t = true
             }
-            if (include_viewport || anc.y + anc.h < vh - 0.5) && (!has_b || anc.y + anc.h < cy1) {
-              cy1 = anc.y + anc.h
+            _ => ()
+          }
+          match ab {
+            Some(v) if (include_viewport || v < vh - 0.5) && (!has_b || v < cy1) => {
+              cy1 = v
               src_b = aname
               has_b = true
             }
+            _ => ()
           }
         }
         p = held[p].1
@@ -739,7 +844,8 @@ pub fn Tester::shadow_clip_faults(
         let full_w = d.w >= span_w - 2.0
         let full_h = d.h >= span_h - 2.0
         if single {
-          let spread = sblur * sigma
+          let spread = sblur * sc * sigma
+          let sy_s = sy * sc
           if has_l && d.x >= cx0 - 0.5 && !(d.x <= cx0 + 0.5 && (full_h || full_w)) {
             let room = dmax(0.0, d.x - cx0)
             if room + 0.5 < spread {
@@ -756,7 +862,7 @@ pub fn Tester::shadow_clip_faults(
               )
             }
           }
-          let need_t = dmax(0.0, spread - sy)
+          let need_t = dmax(0.0, spread - sy_s)
           if has_t && need_t > 0.5 && d.y >= cy0 - 0.5 && !(d.y <= cy0 + 0.5 && (full_w || full_h)) {
             let room = dmax(0.0, d.y - cy0)
             if room + 0.5 < need_t {
@@ -765,7 +871,7 @@ pub fn Tester::shadow_clip_faults(
               )
             }
           }
-          let need_b = dmax(0.0, spread + sy)
+          let need_b = dmax(0.0, spread + sy_s)
           if has_b && need_b > 0.5 && d.y + d.h <= cy1 + 0.5 && !(d.y + d.h >= cy1 - 0.5 && (full_w || full_h)) {
             let room = dmax(0.0, cy1 - (d.y + d.h))
             if room + 0.5 < need_b {
@@ -903,7 +1009,7 @@ pub fn Tester::scroll_glass_faults(
   if glass_insts.is_empty() {
     return []
   }
-  let (held, walk_alphas) = cached_tree_drawn_held_walk(tree)
+  let (held, scales, walk_alphas) = tree_drawn_held_all(tree, false)
   let n = held.length()
   // (a scroller judged by what it scrolls: its own look fades none of that)
   let (_, eff) = held_effective_alphas(tree, held, walk_alphas, c.clock)
@@ -942,13 +1048,11 @@ pub fn Tester::scroll_glass_faults(
       let mut sy1 = dmin(d.y + d.h, self.h)
       let mut p = held[i].1
       while p >= 0 && p < n {
-        let pd = held[p].0
-        if pd.clips || pd.clips_self {
-          sx0 = dmax(sx0, pd.x)
-          sy0 = dmax(sy0, pd.y)
-          sx1 = dmin(sx1, pd.x + pd.w)
-          sy1 = dmin(sy1, pd.y + pd.h)
-        }
+        let (cx0, cy0, cx1, cy1) = audit_intersect_clip(tree, held[p].0, scales[p], sx0, sy0, sx1, sy1)
+        sx0 = cx0
+        sy0 = cy0
+        sx1 = cx1
+        sy1 = cy1
         p = held[p].1
       }
       let sw = sx1 - sx0
