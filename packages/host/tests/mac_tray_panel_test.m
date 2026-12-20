@@ -909,10 +909,39 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     mb_host_request_frame();
     CHECK(v0.link.paused == YES && v5.link.paused == YES);
     CHECK(v0.linkAskedAt == 0 && v5.linkAskedAt == 0);
-    // (told again with nothing changed: trimmed again, the app not told)
+    // (told again with nothing changed: not given back again, the app not told)
+    CHECK(hidden_trimmed_level == 1);
     trim_log_n = 0;
+    trim_log[0] = 0;
     tell_state();
-    CHECK(state_cb_calls == 1 && trim_log[0] == 'R' && trim_log[trim_log_n - 1] == 'T');
+    CHECK(state_cb_calls == 1 && trim_log_n == 0);
+    // (told again and again while it stays hidden, a Space switched, another app's focus, occlusion, frames built
+    // away meanwhile: never given back again, so what that gives back never asks for the frame that tells it again)
+    for (int i = 0; i < 5; i++) {
+      away_frame(YES);
+      [v0 requestFrame];
+      mb_host_request_frame();
+      tell_state();
+    }
+    CHECK(state_cb_calls == 1 && trim_log_n == 0 && hidden_trimmed_level == 1);
+    // (the displays off while hidden: given back once more, the kept-warm window too; then not again, asleep or awake)
+    {
+      BOOL saved_warm5 = s5.keepWarm;
+      s5.keepWarm = YES;
+      unsigned warm5 = trims_by_window[5];
+      screens_asleep = 1;
+      tell_state();
+      CHECK(state_cb_calls == 1 && hidden_trimmed_level == 2);
+      CHECK(strchr(trim_log, 'R') && strchr(trim_log, 'T') && trims_by_window[5] == warm5 + 1);
+      trim_log_n = 0;
+      trim_log[0] = 0;
+      tell_state();
+      CHECK(trim_log_n == 0 && trims_by_window[5] == warm5 + 1);
+      screens_asleep = 0;
+      tell_state();
+      CHECK(state_cb_calls == 1 && trim_log_n == 0 && hidden_trimmed_level == 2);
+      s5.keepWarm = saved_warm5;
+    }
     // (shown again: links made again, the shown window's woken for the frame it kept asked for)
     m0.mockCovered = NO;
     trim_log_n = 0;
@@ -922,6 +951,22 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
     CHECK(trim_log_n == 1 && trim_log[0] == 'S');
     CHECK(v0.link != nil && v0.link.paused == NO);
     CHECK(v5.link != nil && v5.link.paused == YES);
+    CHECK(hidden_trimmed_level == 0);
+    // (hidden again after it was shown: given back again, once)
+    m0.mockCovered = YES;
+    s0.revealUntil = 0;
+    trim_log_n = 0;
+    trim_log[0] = 0;
+    tell_state();
+    CHECK(window_seen == 0 && state_cb_calls == 3 && hidden_trimmed_level == 1);
+    CHECK(trim_log[0] == 'S' && strchr(trim_log, 'R') && trim_log[trim_log_n - 1] == 'T');
+    trim_log_n = 0;
+    trim_log[0] = 0;
+    tell_state();
+    CHECK(state_cb_calls == 3 && trim_log_n == 0);
+    m0.mockCovered = NO;
+    tell_state();
+    CHECK(window_seen == 1 && hidden_trimmed_level == 0);
     m5.mockCovered = NO;
     mb_host_set_app_state(count_state);
 
@@ -1029,6 +1074,11 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
       CHECK(strchr(trim_log, 'R') == NULL);
       mb_host_window_hide();
       CHECK(m0.mockVisible == NO && strchr(trim_log, 'R') != NULL);
+      // (told again while it stays hidden: not given back again)
+      trim_log_n = 0;
+      trim_log[0] = 0;
+      tell_state();
+      CHECK(trim_log_n == 0);
       // (brought out by the app and left covered: given back once the grace is over)
       trim_log_n = 0;
       trim_log[0] = 0;
@@ -1041,6 +1091,10 @@ static void test_multiwindow_phase2a(MBView *v0, MBWinSlot *s0) {
       s0.revealUntil = CACurrentMediaTime() - 1.0;
       tell_state();
       CHECK(strchr(trim_log, 'R') != NULL && strchr(trim_log, 'T') != NULL);
+      trim_log_n = 0;
+      trim_log[0] = 0;
+      tell_state();
+      CHECK(trim_log_n == 0);
       m0.mockCovered = NO;
       m0.mockVisible = YES;
       m5.mockCovered = NO;
@@ -9322,6 +9376,7 @@ static void test_mac_framework_overlay_window(void) {
     void (*saved_state_cb)(int32_t) = state_cb;
     int saved_told_state = told_state;
     uint64_t saved_told_windows = told_windows;
+    int saved_trimmed_level = hidden_trimmed_level;
     NSWindow *saved_w0 = s0.win;
     NSWindow *saved_ov1_win = ov1s.win;
     double saved_rev0 = s0.revealUntil, saved_rev1 = ov1s.revealUntil;
@@ -9344,6 +9399,7 @@ static void test_mac_framework_overlay_window(void) {
     state_cb = overlay_noop_state_cb;
     told_state = -1;
     told_windows = ~(uint64_t)0;
+    hidden_trimmed_level = 0;
     unsigned trims0_before = trims_by_window[0];
     unsigned trims_ov_before = trims_by_window[ov1];
     tell_state();
@@ -9368,6 +9424,7 @@ static void test_mac_framework_overlay_window(void) {
     state_cb = saved_state_cb;
     told_state = saved_told_state;
     told_windows = saved_told_windows;
+    hidden_trimmed_level = saved_trimmed_level;
     tell_state();
   }
 
