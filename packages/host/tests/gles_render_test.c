@@ -263,7 +263,29 @@ static void checked_draw_arrays(GLenum mode, GLint first, GLsizei count) {
 
 static int age_ground;
 static int instanced_draws;
+// (glyph_split: each instanced draw's program, its instances, and the fragment offset's z it was drawn with, a blur
+// layer's 1)
+#define DRAW_PROG_LOG_MAX 512
+static int draw_prog_log_on, draw_prog_n;
+static struct {
+  GLint prog;
+  int n;
+  float fc_x, fc_y, fc_z;
+} draw_prog_log[DRAW_PROG_LOG_MAX];
 static void checked_draw_arrays_instanced(GLenum mode, GLint first, GLsizei count, GLsizei n) {
+  if (draw_prog_log_on && draw_prog_n < DRAW_PROG_LOG_MAX) {
+    GLint p = 0;
+    epoxy_glGetIntegerv(GL_CURRENT_PROGRAM, &p);
+    float fc[3] = {0.0f, 0.0f, 0.0f};
+    GLint loc = p ? epoxy_glGetUniformLocation((GLuint)p, "u_fc") : -1;
+    if (loc >= 0) epoxy_glGetUniformfv((GLuint)p, loc, fc);
+    draw_prog_log[draw_prog_n].prog = p;
+    draw_prog_log[draw_prog_n].n = n;
+    draw_prog_log[draw_prog_n].fc_x = fc[0];
+    draw_prog_log[draw_prog_n].fc_y = fc[1];
+    draw_prog_log[draw_prog_n].fc_z = fc[2];
+    draw_prog_n++;
+  }
   if (age_target && current_draw_fb == age_target && !age_ground)
     age_ground = epoxy_glIsEnabled(GL_SCISSOR_TEST) ? (int)px_in_view() : -1;
   if (age_target && current_draw_fb == age_target && n == 1 && count == 6 && epoxy_glIsEnabled(GL_SCISSOR_TEST) &&
@@ -986,6 +1008,7 @@ static double now_ms(void) {
   X(glass_overlay_damage, 286) \
   X(shape_atlas_quad, 1) \
   X(shape_kind11_gradient, 0) \
+  X(glyph_split, 300) \
   X(tiler_scroll_direct, 176) \
   X(scroll_shift_review, 92) \
   X(glass_topdown_height, 189) \
@@ -1341,6 +1364,18 @@ static int plain_chain_scene(float *sc, double scroll, int dark, int variant) {
       float *d = sc + n++ * MB_INST;
       rect_at(d, 40 + (i % 10) * 2.0, 50 + (i / 10) * 1.5, 1.5, 1.2, (i % 2) ? 2 : 0, 0.3, 0.6, 0.9, 0, W, H);
       d[11] = 0.5;
+    }
+  }
+  if (variant == 8) {
+    // (glyph_split: plain words under the second capsule, of the words' atlas cells gs_atlas_fill puts at y 128,
+    // drawn into lv[0] by the chain with prog_glyph)
+    for (int k = 0; k < 5; k++) {
+      float *gw = sc + n++ * MB_INST;
+      rect_at(gw, 68.3 + k * 7.1, 38.6 + (k & 1) * 6.0, 7, 8, 1, ink, ink, ink, 0, W, H);
+      gw[12] = (float)((k % 4) * 16);
+      gw[13] = 128.0f;
+      gw[14] = 16.0f;
+      gw[15] = 16.0f;
     }
   }
   liquid_at(sc + n++ * MB_INST, 66, 30, 40, 30, 15, -22, W, H, dark);
@@ -2182,9 +2217,11 @@ static void progs_ahead_gate_test(void) {
   pthread_mutex_unlock(&ahead_mu);
 
   unsigned essential = 0;
-  for (int i = 0; i < 7; i++) essential |= 1u << gl_progs_ahead_order[i];
+  for (int i = 0; i < 9; i++) essential |= 1u << gl_progs_ahead_order[i];
   CHECK(essential == MB_AHEAD_ESSENTIAL_MASK);
   CHECK(MB_AHEAD_ESSENTIAL_MASK & (1u << MB_PROG_LIQUID_SINGLE));
+  CHECK((MB_AHEAD_ESSENTIAL_MASK & (1u << MB_SLOT_GLYPH)) && (MB_AHEAD_ESSENTIAL_MASK & (1u << MB_PROG_UI_HEAVY)));
+  CHECK(pos[MB_SLOT_GLYPH] == 1 && pos[MB_PROG_UI_HEAVY] < pos[MB_PROG_FROSTED]);
   CHECK(MB_AHEAD_LIGHT_YIELD_NS == 1500000ull);
   CHECK(ahead_light_frame(1999999, 64, 0, 0));
   CHECK(!ahead_light_frame(2000000, 5, 0, 0));
@@ -2198,11 +2235,11 @@ static void progs_ahead_gate_test(void) {
   ahead_reset();
   ahead_take(MB_PROG_UI);
   uint64_t end = t0;
-  for (int i = 0; i <= 7; i++, end += 8333333ull) {
+  for (int i = 0; i <= 9; i++, end += 8333333ull) {
     if (i >= 2) ahead_progs[gl_progs_ahead_order[i - 1]] = 1;
     gl_progs_ahead_frame_begin();
     gl_progs_ahead_frame_end_at(end, ahead_light_frame(500000, 5, 0, 0));
-    uint64_t expected = i < 7 ? MB_AHEAD_LIGHT_YIELD_NS : MB_AHEAD_ANIM_COOLDOWN_NS;
+    uint64_t expected = i < 9 ? MB_AHEAD_LIGHT_YIELD_NS : MB_AHEAD_ANIM_COOLDOWN_NS;
     if (!i) expected = MB_AHEAD_IDLE_YIELD_NS;
     CHECK(ahead_busy_until_ns == end + expected);
     CHECK(ahead_slot_deadline(MB_SLOT_POST) == end + expected);
@@ -4668,6 +4705,382 @@ static void glass_topdown_height_invariant_test(void) {
   if (failed == f0) printf("gles_render: glass_topdown_height_invariant ok\n");
 }
 
+// glyph_split: plain glyphs (is_simple_glyph) drawn by prog_glyph (FS_GLYPH) the same to the byte as MB_PROG_UI draws
+// them, at whole and fractional scales, on a page past the first, in a blur layer, cut straight or by a rounded clip
+// whose corners they keep clear of; glyphs that are not plain (a rounded clip's corner, a gradient, turned, a colour
+// glyph, faded, a rounded rect cut out) and the heavy kinds (shadows, lines, curves, shapes' bands, gradients, quads)
+// drawn by their groups' programs, MB_PROG_UI_HEAVY the heavy ones'; a tiny frame compiling no prog_glyph; a context
+// set up anew letting go of both and making them again.
+#define GS_CELL_Y 128
+static void gs_atlas_fill(void) {
+  const int side = gl_atlas_side_for(0);
+  CHECK(gl_atlas_pages(0, 2) == 1 && gl_atlas_have[0] == 2);
+  unsigned char cell[64 * 16];
+  for (int y = 0; y < 16; y++)
+    for (int x = 0; x < 64; x++) cell[y * 64 + x] = (unsigned char)((x * 37 + y * 91 + 13) & 255);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, atlas);
+  gl_atlas_sub(0, 0, GS_CELL_Y, 64, 16, cell);
+  for (int y = 0; y < 16; y++)
+    for (int x = 0; x < 64; x++) cell[y * 64 + x] = (unsigned char)((x * 11 + y * 53 + 101) & 255);
+  gl_atlas_sub(0, 0, side + GS_CELL_Y, 64, 16, cell);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+}
+
+static float *gs_glyph(float *d, double x, double y, double w, double h, double cx, double cy, double cw, double ch,
+                       double r, double g, double b, double a, double W, double H) {
+  rect_at(d, x, y, w, h, 1, r, g, b, 0, W, H);
+  d[11] = (float)a;
+  d[12] = (float)cx;
+  d[13] = (float)cy;
+  d[14] = (float)cw;
+  d[15] = (float)ch;
+  return d;
+}
+
+// The scene at scale `sc` (W x H points): which of its instances are plain glyphs (want[i] 1), heavy (2), else 0.
+static int gs_scene(float *s, int *want, double sc, double W, double H) {
+  const int side = gl_atlas_side_for(0);
+  int n = 0;
+  for (int i = 0; i < 64; i++) want[i] = 0;
+  // the ground, a card
+  rect_at(s + n++ * MB_INST, 0, 0, W, H, 0, 0.97, 0.96, 0.95, 0, W, H);
+  rect_at(s + n * MB_INST, 4, 4, W - 8, 120, 0, 0.85, 0.9, 0.99, 0, W, H);
+  s[n++ * MB_INST + 4] = 8.0f;
+  // (0) a word: glyphs drawn as big as their cells, their corners on pixels (exact), the cells across the row
+  for (int k = 0; k < 4; k++) {
+    want[n] = 1;
+    gs_glyph(s + n++ * MB_INST, 8 + k * 16.0 / sc, 10, 16.0 / sc, 16.0 / sc, k * 16, GS_CELL_Y, 16, 16, 0.1, 0.1, 0.12, 1, W, H);
+  }
+  // (1) off pixel (fractions of a point), stretched, translucent
+  want[n] = 1;
+  gs_glyph(s + n++ * MB_INST, 60.37, 10.29, 9.3, 7.1, 16, GS_CELL_Y, 16, 16, 0.8, 0.2, 0.1, 0.83, W, H);
+  want[n] = 1;
+  gs_glyph(s + n++ * MB_INST, 75.5, 12.75, 13, 9, 32, GS_CELL_Y, 16, 16, 0.1, 0.5, 0.2, 1, W, H);
+  // (2) on the atlas's second page
+  want[n] = 1;
+  gs_glyph(s + n++ * MB_INST, 8, 30, 16.0 / sc, 16.0 / sc, 0, side + GS_CELL_Y, 16, 16, 0, 0, 0, 1, W, H);
+  want[n] = 1;
+  gs_glyph(s + n++ * MB_INST, 20.6, 30.4, 11, 11, 48, side + GS_CELL_Y, 16, 16, 0.3, 0.1, 0.6, 0.9, W, H);
+  // (3) cut straight across its middle (16..19)
+  want[n] = 1;
+  float *g = gs_glyph(s + n++ * MB_INST, 40.3, 30.2, 12, 12, 0, GS_CELL_Y, 16, 16, 0.2, 0.2, 0.2, 1, W, H);
+  g[16] = 44.1f;
+  g[17] = 33.6f;
+  g[18] = 49.7f;
+  g[19] = 40.2f;
+  // (4) inside a rounded clip, clear of its corners: plain; (5) in its top left corner: not
+  for (int k = 0; k < 2; k++) {
+    want[n] = k == 0;
+    g = gs_glyph(s + n++ * MB_INST, k ? 61.0 : 80.0, k ? 51.0 : 62.0, 10, 10, 16, GS_CELL_Y, 16, 16, 0.1, 0.1, 0.1, 1, W, H);
+    g[16] = 59.0f; g[17] = 49.0f; g[18] = 121.0f; g[19] = 91.0f;
+    g[60] = 60.0f; g[61] = 50.0f; g[62] = 120.0f; g[63] = 90.0f;
+    g[24] = g[25] = g[26] = g[27] = 10.0f;
+    g[28] = g[29] = g[30] = g[31] = 0.6f;
+  }
+  // (6) a second rounded clip (40..51), clear of its corners: plain; (7) a rounded rect cut out of it: not
+  for (int k = 0; k < 2; k++) {
+    want[n] = k == 0;
+    g = gs_glyph(s + n++ * MB_INST, 30.0 + k * 30.0, 100, 10, 10, 32, GS_CELL_Y, 16, 16, 0.4, 0.1, 0.1, 1, W, H);
+    g[40] = 10.0f + k * 30.0f; g[41] = 80.0f; g[42] = 60.0f + k * 30.0f; g[43] = 120.0f;
+    g[44] = g[45] = g[46] = g[47] = k ? -4.0f : 6.0f;
+  }
+  // (8) a horizontal gradient (4), (9) turned (32-34), (10) a colour glyph (12 past 16384), (11) faded at its top: not
+  want[n] = 0;
+  g = gs_glyph(s + n++ * MB_INST, 8, 130, 20, 12, 0, GS_CELL_Y, 16, 16, 1, 0, 0, 1, W, H);
+  g[4] = 1.0f;
+  g[36] = 0.0f; g[37] = 0.0f; g[38] = 1.0f; g[39] = 1.0f;
+  want[n] = 0;
+  g = gs_glyph(s + n++ * MB_INST, 36, 130, 12, 12, 16, GS_CELL_Y, 16, 16, 0, 0, 0, 1, W, H);
+  g[32] = 0.35f; g[33] = 42.0f; g[34] = 136.0f;
+  want[n] = 0;
+  gs_glyph(s + n++ * MB_INST, 56, 130, 12, 12, 16384 + 0, 0, 16, 16, 1, 1, 1, 1, W, H);
+  want[n] = 0;
+  g = gs_glyph(s + n++ * MB_INST, 76, 130, 12, 12, 32, GS_CELL_Y, 16, 16, 0, 0, 0, 1, W, H);
+  g[52] = 130.0f; g[53] = 6.0f;
+  // the heavy kinds: a shadow, a line, a curve, a shape's band, a gradient, a triangle
+  want[n] = 2;
+  g = s + n++ * MB_INST;
+  rect_at(g, 10, 150, 60, 24, 2, 0, 0, 0, 0, W, H);
+  g[4] = 8.0f; g[7] = 4.0f; g[11] = 0.3f; g[13] = 2.0f;
+  want[n] = 2;
+  g = s + n++ * MB_INST;
+  rect_at(g, 80, 150, 40, 20, 10, 0.1, 0.2, 0.7, 0, W, H);
+  g[4] = 1.25f; g[12] = 0.0f; g[13] = 0.0f; g[14] = 1.0f; g[15] = 1.0f;
+  want[n] = 2;
+  g = s + n++ * MB_INST;
+  rect_at(g, 80, 175, 40, 20, 10, 0.7, 0.2, 0.1, 0, W, H);
+  g[4] = 1.0f; g[6] = 1.0f; g[12] = 0.0f; g[13] = 1.0f; g[14] = 1.0f; g[15] = 1.0f; g[36] = 0.5f; g[37] = -0.5f;
+  want[n] = 2;
+  g = s + n++ * MB_INST;
+  rect_at(g, 10, 180, 12, 12, 11, 0.2, 0.6, 0.3, 0, W, H);
+  g[12] = 0.0f; g[13] = GS_CELL_Y; g[14] = 16.0f; g[15] = 16.0f;
+  want[n] = 2;
+  g = s + n++ * MB_INST;
+  rect_at(g, 30, 180, 40, 30, 16, 0.9, 0.3, 0.1, 0, W, H);
+  g[4] = 6.0f; g[12] = 0.1f; g[13] = 0.3f; g[14] = 0.9f; g[15] = 1.0f; g[21] = 1.0f; g[22] = 0.5f;
+  want[n] = 2;
+  g = s + n++ * MB_INST;
+  rect_at(g, 80, 200, 40, 40, 18, 0.0, 0.4, 0.9, 0, W, H);
+  g[4] = 3.0f; g[12] = 0.0f; g[13] = 0.0f; g[14] = 1.0f; g[15] = 0.0f; g[36] = g[37] = g[38] = g[39] = 1.0f;
+  // and plain words after them, a blur layer's words: drawn by the plain glyphs' program into it (u_fc.z 1)
+  for (int k = 0; k < 3; k++) {
+    want[n] = 1;
+    gs_glyph(s + n++ * MB_INST, 10 + k * 9.7, 220.3, 9, 9, k * 16, GS_CELL_Y, 16, 16, 0.05, 0.05, 0.05, 1, W, H);
+  }
+  float *bl = s + n++ * MB_INST;
+  rect_at(bl, 8, 240, 70, 30, 14, 0, 0, 0, 0, W, H);
+  bl[7] = 2.0f;
+  rect_at(s + n++ * MB_INST, 10, 242, 60, 24, 0, 0.95, 0.85, 0.2, 0, W, H);
+  for (int k = 0; k < 4; k++) {
+    want[n] = 1;
+    gs_glyph(s + n++ * MB_INST, 12.4 + k * 13.3, 246.6, 11, 13, k * 16, k & 1 ? side + GS_CELL_Y : GS_CELL_Y, 16, 16, 0.1,
+             0.1, 0.4, 1, W, H);
+  }
+  rect_at(s + n++ * MB_INST, 8, 240, 70, 30, 15, 0, 0, 0, 0, W, H);
+  return n;
+}
+
+// The frame of `s` drawn whole into fb (plain glyphs by prog_glyph or, `fast_off`, by MB_PROG_UI), its pixels, each
+// instanced draw logged (draw_prog_log).
+static unsigned char *gs_frame(GLuint fb, const float *s, int n, int fast_off) {
+  gl_fast_glyph_off = fast_off;
+  glass_forget();
+  canvas_lost();
+  reset_counters(fb);
+  draw_prog_n = 0;
+  instanced_draws = 0;
+  use_program_calls = 0;
+  draw_prog_log_on = 1;
+  gl_present(s, n, 0.97, 0.96, 0.95);
+  draw_prog_log_on = 0;
+  gl_fast_glyph_off = 0;
+  unsigned char *px = pixels_of_fb(fb);
+  epoxy_glBindFramebuffer(GL_FRAMEBUFFER, fb);
+  return px;
+}
+
+// (of the draws logged: the instances drawn by program p, how many draws, how many into a blur layer)
+static int gs_drawn_by(GLuint p, int *draws, int *layered) {
+  int inst = 0, d = 0, l = 0;
+  for (int i = 0; i < draw_prog_n; i++) {
+    if ((GLuint)draw_prog_log[i].prog != p) continue;
+    inst += draw_prog_log[i].n;
+    d++;
+    if (draw_prog_log[i].fc_z > 0.0f) l++;
+  }
+  if (draws) *draws = d;
+  if (layered) *layered = l;
+  return inst;
+}
+
+static void glyph_split_test(GLuint fb) {
+  int f0 = failed;
+  size_t nb = (size_t)fb_w * (size_t)fb_h * 4;
+  double kw = cur_w, kh = cur_h, ks = cur_scale;
+  // (a) the groups and slots
+  CHECK(MB_PROGS == 8 && MB_SLOTS == 15 && MB_SLOT_GLYPH == 14 && slots_all() == 0x7fffu);
+  {
+    char head[MB_FS_HEAD];
+    prog_src ui = prog_src_of(MB_PROG_UI, head, sizeof head);
+    CHECK(ui.fs_body == FS && strstr(head, "#define MB_HAS(K) ((K) == 0 || (K) == 1 || (K) == 3)\n"));
+    prog_src hv = prog_src_of(MB_PROG_UI_HEAVY, head, sizeof head);
+    CHECK(hv.fs_body == FS && hv.vs == 0 && strstr(hv.vs_head, "MB_VS_ADAPTIVE 0") && strstr(head, "#define ONE_KIND -1\n") &&
+          strstr(head, "(K) == 2 || (K) == 4 || (K) == 9 || (K) == 10 || (K) == 11 || (K) == 16 || (K) == 17 || (K) == 18"));
+    prog_src gp = prog_src_of(MB_SLOT_GLYPH, head, sizeof head);
+    CHECK(gp.fs_body == FS_GLYPH && gp.vs_body == VS && gp.vs == 0 && strstr(gp.vs_head, "MB_VS_ADAPTIVE 0") &&
+          strcmp(gp.tag, "glyph") == 0);
+  }
+  for (int k = 0; k <= 18; k++) {
+    int want = k == 5 ? MB_PROG_FROSTED : k == 6 ? MB_PROG_LIQUID_PLAIN : k == 13 ? MB_PROG_LIQUID_SINGLE
+             : k == 8 ? MB_PROG_LENS : k == 7 ? MB_PROG_UI_AD
+             : (k == 2 || k == 4 || k == 9 || k == 10 || k == 11 || k == 16 || k == 17 || k == 18) ? MB_PROG_UI_HEAVY
+                                                                                                     : MB_PROG_UI;
+    CHECK(prog_group_of(k, 0.0f, 1.0f) == want);
+  }
+  CHECK(prog_group_of(2, -1.0f, 1.0f) == MB_PROG_UI_AD && prog_group_of(10, 3.0f, 1.0f) == MB_PROG_UI_AD &&
+        prog_group_of(11, -3.0f, 1.0f) == MB_PROG_UI_AD && prog_group_of(18, 3.0f, 1.0f) == MB_PROG_UI_AD &&
+        prog_group_of(2, 2.0f, 1.0f) == MB_PROG_UI_HEAVY && prog_group_of(1, -3.0f, 1.0f) == MB_PROG_UI &&
+        prog_group_of(4, -1.0f, 1.0f) == MB_PROG_UI_HEAVY);
+
+  // (b) a context set up anew makes neither; the scene at whole and fractional scales, prog_glyph vs MB_PROG_UI
+  gl_set_prog_cache_dir(NULL);
+  gl_setup();
+  CHECK(prog_glyph == 0 && progs[MB_PROG_UI_HEAVY].p == 0 && ug_vp == -1 && ug_origin == -1 && ug_base_inst == -1);
+  gs_atlas_fill();
+  static float s[64 * MB_INST];
+  int want[64];
+  const double scales[3] = {2.0, 1.75, 1.25};
+  unsigned char *first_on = NULL;
+  for (int si = 0; si < 3; si++) {
+    cur_scale = scales[si];
+    cur_w = fb_w / cur_scale;
+    cur_h = fb_h / cur_scale;
+    int n = gs_scene(s, want, cur_scale, cur_w, cur_h);
+    CHECK(n > MB_TINY_FRAME_PIECES && n <= 64);
+    int plain = 0, heavy = 0;
+    for (int i = 0; i < n; i++) {
+      // (what the predicate says of each glyph is what the scene means it to be)
+      if ((int)(s[i * MB_INST + 5] + 0.5f) == 1) CHECK(is_simple_glyph(s, i) == (want[i] == 1));
+      plain += want[i] == 1;
+      heavy += want[i] == 2;
+    }
+    unsigned char *off = gs_frame(fb, s, n, 1);
+    int off_draws = instanced_draws, off_progs = use_program_calls;
+    int off_glyph = gs_drawn_by(prog_glyph, NULL, NULL);
+    unsigned char *on = gs_frame(fb, s, n, 0);
+    int on_draws = instanced_draws, on_progs = use_program_calls;
+    int gd = 0, gl_layered = 0, hd = 0;
+    int on_glyph = gs_drawn_by(prog_glyph, &gd, &gl_layered);
+    int on_heavy = gs_drawn_by(progs[MB_PROG_UI_HEAVY].p, &hd, NULL);
+    CHECK(prog_glyph != 0 && progs[MB_PROG_UI_HEAVY].p != 0 && progs[MB_PROG_UI].p != 0);
+    CHECK(off_glyph == 0 && on_glyph == plain && gd >= 1 && gl_layered >= 1);
+    CHECK(on_heavy >= heavy && hd >= 1);
+    int md = max_pixel_diff(off, on, nb);
+    CHECK(md == 0 && memcmp(off, on, nb) == 0);
+    // (the frame not blank: the words and shapes drawn)
+    int inked = 0;
+    for (size_t b = 0; b < nb; b += 4) inked += abs((int)on[b] - 247) > 8;
+    CHECK(inked > 2000);
+    printf("gles_render: glyph_split scale %.2f: %d instances, %d plain glyphs by prog_glyph in %d draws (%d into a "
+           "blur layer), %d heavy by ui_heavy in %d draws; draws %d -> %d, program binds %d -> %d, max diff %d\n",
+           cur_scale, n, on_glyph, gd, gl_layered, on_heavy, hd, off_draws, on_draws, off_progs, on_progs, md);
+    if (si == 0) first_on = on;
+    else free(on);
+    free(off);
+  }
+  cur_scale = ks;
+  cur_w = kw;
+  cur_h = kh;
+
+  // (b') plain words under glass the frame captures after them, drawn into its copy (lv[0], u_fc.xy its corner) by the
+  // lookahead chain with prog_glyph (MB_CHAIN_FAST_GLYPH): the same to the byte as by MB_PROG_UI and as with no chain
+  {
+    static float cs[256 * MB_INST];
+    int cn = plain_chain_scene(cs, 0.0, 0, 8);
+    unsigned char *px[3];
+    int runs[3], glyph_inst[3], glyph_off_surface[3];
+    for (int pass = 0; pass < 3; pass++) {
+      // (0: no lookahead, the words by MB_PROG_UI; 1: the chain, MB_PROG_UI; 2: the chain, prog_glyph)
+      gl_adaptive_reset();
+      lookahead_force_off = pass == 0;
+      lookahead_chain_off = 0;
+      lookahead_chain_runs = 0;
+      px[pass] = gs_frame(fb, cs, cn, pass < 2);
+      runs[pass] = lookahead_chain_runs;
+      glyph_inst[pass] = gs_drawn_by(prog_glyph, NULL, NULL);
+      glyph_off_surface[pass] = 0;
+      for (int i = 0; i < draw_prog_n; i++)
+        if ((GLuint)draw_prog_log[i].prog == prog_glyph && (draw_prog_log[i].fc_x != 0.0f || draw_prog_log[i].fc_y != 0.0f))
+          glyph_off_surface[pass] += draw_prog_log[i].n;
+    }
+    lookahead_force_off = 0;
+    CHECK(runs[0] == 0 && runs[1] > 0 && runs[2] > 0);
+    CHECK(glyph_inst[1] == 0 && glyph_inst[2] >= 10 && glyph_off_surface[2] >= 5);
+    CHECK(memcmp(px[0], px[1], nb) == 0 && memcmp(px[1], px[2], nb) == 0);
+    printf("gles_render: glyph_split chain: runs=%d, plain glyphs by prog_glyph %d (%d into lv[0], u_fc.xy != 0), "
+           "max diff %d / %d\n", runs[2], glyph_inst[2], glyph_off_surface[2], max_pixel_diff(px[0], px[2], nb),
+           max_pixel_diff(px[1], px[2], nb));
+    for (int pass = 0; pass < 3; pass++) free(px[pass]);
+  }
+
+  // (c) prog_glyph's uniforms those of the frame now, the origin (a lens's children's, cur_ox) as use_prog sets it
+  {
+    cur_ox = 3.5f;
+    cur_oy = -7.25f;
+    prog_gen++;
+    use_prog_glyph();
+    GLfloat o[2] = {0, 0}, sc = 0, fc[3] = {1, 1, 1};
+    epoxy_glGetUniformfv(prog_glyph, ug_origin, o);
+    epoxy_glGetUniformfv(prog_glyph, ug_scale, &sc);
+    epoxy_glGetUniformfv(prog_glyph, ug_fc, fc);
+    CHECK(ug_origin >= 0 && o[0] == 3.5f && o[1] == -7.25f && sc == (float)cur_scale && fc[2] == 0.0f);
+    cur_ox = cur_oy = 0.0f;
+    prog_gen++;
+    use_prog_glyph();
+    epoxy_glGetUniformfv(prog_glyph, ug_origin, o);
+    CHECK(o[0] == 0.0f && o[1] == 0.0f && prog_now == prog_glyph && prog_cur == NULL);
+    // (its sampler on the words' atlas's unit, its instances on theirs)
+    GLint au = -1, iu = -1;
+    epoxy_glGetUniformiv(prog_glyph, epoxy_glGetUniformLocation(prog_glyph, "u_atlas"), &au);
+    epoxy_glGetUniformiv(prog_glyph, epoxy_glGetUniformLocation(prog_glyph, "u_inst"), &iu);
+    CHECK(au == 0 && iu == 7);
+    gl_use(0);
+    prog_now = 0;
+  }
+
+  // (d) the programs' weight: what each asks of the GPU (active uniforms, samplers; varyings its fragment shader reads)
+  {
+    GLuint ps[3] = {progs[MB_PROG_UI].p, progs[MB_PROG_UI_HEAVY].p, prog_glyph};
+    const char *names[3] = {"ui", "ui_heavy", "glyph"};
+    int samplers[3] = {0, 0, 0};
+    for (int k = 0; k < 3; k++) {
+      GLint nu = 0;
+      glGetProgramiv(ps[k], GL_ACTIVE_UNIFORMS, &nu);
+      for (GLint i = 0; i < nu; i++) {
+        char name[64];
+        GLint size = 0;
+        GLenum type = 0;
+        glGetActiveUniform(ps[k], (GLuint)i, sizeof name, NULL, &size, &type, name);
+        if (type == GL_SAMPLER_2D || type == GL_SAMPLER_2D_ARRAY) samplers[k]++;
+      }
+      printf("gles_render: glyph_split program %s: %d active uniforms, %d samplers\n", names[k], nu, samplers[k]);
+    }
+    // (the glyph's: the words' atlas and the instances alone; the UI's: the words' and colour glyphs' atlases and the
+    // instances, no picture (images are the heavy program's))
+    CHECK(samplers[2] == 2 && samplers[0] == 3 && samplers[1] == 4);
+  }
+
+  // (e) a tiny frame (at most MB_TINY_FRAME_PIECES pieces) in a context set up anew compiles no prog_glyph, its glyphs
+  // by MB_PROG_UI the same to the byte; once prog_glyph is made, the same frame drawn by it the same again
+  {
+    gl_set_prog_cache_dir(NULL);
+    gl_setup();
+    CHECK(prog_glyph == 0 && progs[MB_PROG_UI_HEAVY].p == 0 && progs[MB_PROG_UI].p == 0);
+    gs_atlas_fill();
+    float t[6 * MB_INST];
+    int tn = 0;
+    rect_at(t + tn++ * MB_INST, 0, 0, cur_w, cur_h, 0, 0.97, 0.96, 0.95, 0, cur_w, cur_h);
+    for (int k = 0; k < 4; k++)
+      gs_glyph(t + tn++ * MB_INST, 10 + k * 8.0, 20.5, 8, 8, k * 16, GS_CELL_Y, 16, 16, 0.1, 0.1, 0.1, 1, cur_w, cur_h);
+    shader_compiles = 0;
+    unsigned char *tiny = gs_frame(fb, t, tn, 0);
+    CHECK(prog_glyph == 0 && progs[MB_PROG_UI].p != 0 && progs[MB_PROG_UI_HEAVY].p == 0 && shader_compiles == 2);
+    CHECK(gs_drawn_by(progs[MB_PROG_UI].p, NULL, NULL) == tn - 1 || gs_drawn_by(progs[MB_PROG_UI].p, NULL, NULL) == tn);
+    CHECK(prog_glyph_ready(1) && prog_glyph != 0);
+    unsigned char *tiny_fast = gs_frame(fb, t, tn, 0);
+    CHECK(gs_drawn_by(prog_glyph, NULL, NULL) == 4);
+    CHECK(memcmp(tiny, tiny_fast, nb) == 0);
+    free(tiny);
+    free(tiny_fast);
+  }
+
+  // (f) the context set up anew again: both let go of, made again by the frame that draws with them, the same frame
+  {
+    gl_set_prog_cache_dir(NULL);
+    gl_setup();
+    CHECK(prog_glyph == 0 && progs[MB_PROG_UI_HEAVY].p == 0 && ug_vp == -1 && ug_fc == -1);
+    gs_atlas_fill();
+    cur_scale = 2.0;
+    cur_w = fb_w / cur_scale;
+    cur_h = fb_h / cur_scale;
+    int n = gs_scene(s, want, cur_scale, cur_w, cur_h);
+    unsigned char *again = gs_frame(fb, s, n, 0);
+    CHECK(prog_glyph != 0 && progs[MB_PROG_UI_HEAVY].p != 0 && first_on && memcmp(again, first_on, nb) == 0);
+    free(again);
+    cur_scale = ks;
+    cur_w = kw;
+    cur_h = kh;
+  }
+  free(first_on);
+  CHECK(gl_atlas_pages(0, 1) == 1 && gl_atlas_have[0] == 1);
+  glass_forget();
+  canvas_lost();
+  CHECK(glGetError() == GL_NO_ERROR);
+  if (failed == f0) printf("gles_render: glyph_split ok\n");
+}
+
 // Every program the renderer draws with links, and asks for no more vertex attributes than GLES 3.0 / WebGL2 promise
 // (GL_MAX_VERTEX_ATTRIBS 16, gl_VertexID and gl_InstanceID counted against it by some drivers): held to half of
 // that, each attribute below location 14; the main programs to the quad's one, their instances fetched from inst_tex.
@@ -4677,6 +5090,7 @@ static void vertex_attrib_budget_test(GLuint fb) {
     if (!progs[g].p) progs[g] = make_prog(g);
   ensure_prog_flat();
   ensure_prog_rect_impl(0);
+  ensure_prog_glyph_impl(0);
   ensure_post_impl(0);
   ensure_ad_prog();
   ensure_ad_peak_prog();
@@ -4691,6 +5105,7 @@ static void vertex_attrib_budget_test(GLuint fb) {
     GLuint p = slot < MB_PROGS ? progs[slot].p
                : slot == MB_SLOT_FLAT ? prog_flat
                : slot == MB_SLOT_RECT ? prog_rect
+               : slot == MB_SLOT_GLYPH ? prog_glyph
                : slot == MB_SLOT_POST ? post
                : slot == MB_SLOT_ADAPTIVE ? ad_prog
                : slot == MB_SLOT_AD_PEAK ? ad_peak_prog
@@ -4725,7 +5140,7 @@ static void vertex_attrib_budget_test(GLuint fb) {
     printf("gles_render: attribs %s active=%d vertex_id=%d instance_id=%d total=%d max_loc=%d\n", src.tag, active,
            vid, iid, total, max_loc);
   }
-  CHECK(mains == MB_PROGS + 2);
+  CHECK(mains == MB_PROGS + 3);
   gl_use(0);
   prog_now = 0;
   prog_cur = NULL;
@@ -5188,7 +5603,7 @@ int main(int argc, char **argv) {
     CHECK(shader_compiles == 0);
     int none = 1;
     for (int k = 0; k < MB_PROGS; k++) none &= progs[k].p == 0;
-    CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0 && veil_prog == 0);
+    CHECK(none && prog_flat == 0 && prog_rect == 0 && prog_glyph == 0 && post == 0 && ad_prog == 0 && veil_prog == 0);
     CHECK(vs_main == 0 && vs_main_ad == 0 && vs_main_glass == 0 && vs_post == 0);
     printf("gles_render: lazy_setup_compiles_none ok\n");
   }
@@ -7124,7 +7539,7 @@ int main(int argc, char **argv) {
     gl_setup();
     int none = 1;
     for (int k = 0; k < MB_PROGS; k++) none &= progs[k].p == 0;
-    CHECK(none && prog_flat == 0 && prog_rect == 0 && post == 0 && ad_prog == 0 && veil_prog == 0);
+    CHECK(none && prog_flat == 0 && prog_rect == 0 && prog_glyph == 0 && post == 0 && ad_prog == 0 && veil_prog == 0);
     float sc[2 * MB_INST];
     rect_at(sc, 10, 10, 60, 40, 0, 0.9, 0.3, 0.2, 0, 150.0, 300.0);
     // (wholly past its clip, 0..150 x 0..300: culled, groups.h)
@@ -7153,7 +7568,7 @@ int main(int argc, char **argv) {
     printf("gles_render: lazy_first_frame_and_offclip_compaction ok (%d shaders)\n", shader_compiles);
 
     // Cold tiny splash-like frame (plain ground + large rounded rect, <= MB_TINY_FRAME_PIECES): compiles only
-    // MB_PROG_UI (no synchronous prog_rect / prog_flat compile on frame 0), yet draws byte-identical to a frame
+    // its group's program (no synchronous prog_rect / prog_flat compile on frame 0), yet draws byte-identical to a frame
     // where prog_rect and prog_flat are compiled and active.
     {
       gl_set_prog_cache_dir(NULL);
@@ -7165,7 +7580,8 @@ int main(int argc, char **argv) {
       glass_forget();
       reset_counters(test_fb);
       gl_present(splash, 2, 0.96, 0.95, 0.94);
-      CHECK(prog_rect == 0 && prog_flat == 0 && progs[MB_PROG_UI].p != 0);
+      // (its ground the clear's, left out; its card a gradient, kind 16: the heavy kinds' program)
+      CHECK(prog_rect == 0 && prog_flat == 0 && prog_glyph == 0 && progs[MB_PROG_UI_HEAVY].p != 0);
       CHECK(shader_compiles == 2);
       unsigned char *tiny_px = pixels_of_fb(test_fb);
       epoxy_glBindFramebuffer(GL_FRAMEBUFFER, test_fb);
@@ -7476,20 +7892,20 @@ int main(int argc, char **argv) {
   //     atlas's second page.
   SEG(wave_h5) {
     // (a) the groups
-    CHECK(MB_PROGS == 7 && MB_SLOTS == 13 && slots_all() == 0x1fffu);
-    for (int k = 0; k <= 4; k++) CHECK(prog_group_of(k, 0.0f, 1.0f) == MB_PROG_UI);
-    CHECK(prog_group_of(9, 0.0f, 1.0f) == MB_PROG_UI && prog_group_of(10, 0.0f, 1.0f) == MB_PROG_UI);
+    CHECK(MB_PROGS == 8 && MB_SLOTS == 15 && slots_all() == 0x7fffu);
+    for (int k = 0; k <= 4; k++) CHECK(prog_group_of(k, 0.0f, 1.0f) == (k == 2 || k == 4 ? MB_PROG_UI_HEAVY : MB_PROG_UI));
+    CHECK(prog_group_of(9, 0.0f, 1.0f) == MB_PROG_UI_HEAVY && prog_group_of(10, 0.0f, 1.0f) == MB_PROG_UI_HEAVY);
     CHECK(prog_group_of(12, 0.0f, 1.0f) == MB_PROG_UI && prog_group_of(14, 3.0f, 1.0f) == MB_PROG_UI &&
           prog_group_of(15, 0.0f, 1.0f) == MB_PROG_UI);
     CHECK(prog_group_of(1, -5.0f, 1.0f) == MB_PROG_UI && prog_group_of(3, 7.0f, 1.0f) == MB_PROG_UI &&
-          prog_group_of(4, -1.0f, 1.0f) == MB_PROG_UI && prog_group_of(0, 6.0f, 1.0f) == MB_PROG_UI);
+          prog_group_of(4, -1.0f, 1.0f) == MB_PROG_UI_HEAVY && prog_group_of(0, 6.0f, 1.0f) == MB_PROG_UI);
     CHECK(prog_group_of(7, 0.0f, 1.0f) == MB_PROG_UI_AD && prog_group_of(7, -33000.0f, 1.0f) == MB_PROG_UI_AD &&
           prog_group_of(7, 40.0f, 1.0f) == MB_PROG_UI_AD);
     CHECK(prog_group_of(10, 40.0f, 1.0f) == MB_PROG_UI_AD && prog_group_of(10, -12.0f, 1.0f) == MB_PROG_UI_AD);
     CHECK(prog_group_of(0, -1.0f, 1.0f) == MB_PROG_UI_AD && prog_group_of(2, -2.0f, 1.0f) == MB_PROG_UI_AD);
-    CHECK(prog_group_of(11, 0.0f, 1.0f) == MB_PROG_UI && prog_group_of(11, 30.0f, 1.0f) == MB_PROG_UI_AD &&
+    CHECK(prog_group_of(11, 0.0f, 1.0f) == MB_PROG_UI_HEAVY && prog_group_of(11, 30.0f, 1.0f) == MB_PROG_UI_AD &&
           prog_group_of(11, -30.0f, 1.0f) == MB_PROG_UI_AD);
-    CHECK(prog_group_of(18, 0.0f, 1.0f) == MB_PROG_UI && prog_group_of(18, 30.0f, 1.0f) == MB_PROG_UI_AD &&
+    CHECK(prog_group_of(18, 0.0f, 1.0f) == MB_PROG_UI_HEAVY && prog_group_of(18, 30.0f, 1.0f) == MB_PROG_UI_AD &&
           prog_group_of(18, -30.0f, 1.0f) == MB_PROG_UI_AD);
     CHECK(prog_group_of(5, 0.0f, 1.0f) == MB_PROG_FROSTED && prog_group_of(5, -1.0f, 1.0f) == MB_PROG_FROSTED);
     CHECK(prog_group_of(6, 12.0f, 1.0f) == MB_PROG_LIQUID_MERGED && prog_group_of(6, 0.0f, 1.0f) == MB_PROG_LIQUID_PLAIN &&
@@ -13516,6 +13932,8 @@ int main(int argc, char **argv) {
     CHECK(glGetError() == GL_NO_ERROR);
     if (failed == f0) printf("gles_render: shape_kind11_linear_gradient ok\n");
   }
+
+  SEG(glyph_split) glyph_split_test(test_fb);
 
   // ScrollShift 0-diff pixel parity test:
   // Tests scrolled rounded cards inside clip (0, 0, 150, 300) at 2x scale with:

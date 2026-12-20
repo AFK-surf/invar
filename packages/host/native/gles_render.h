@@ -653,6 +653,9 @@ static const char *FS =
     "  float h = max(k - abs(a - b), 0.0) / k;\n"
     "  return min(a, b) - h * h * k * 0.25;\n"
     "}\n"
+    "// (a bubble's tail: kinds 0 and 5 with slot 23 below -0.5 (adaptive ink's program, ONE_KIND -2, and frosted glass's),\n"
+    "// a shadow's of one (kind 2, slot 20 at -2.5 and below), liquid glass's; never the plain UI program's)\n"
+    "#if ONE_KIND == -2 || MB_HAS(2) || MB_HAS(5) || MB_HAS(6)\n"
     "vec2 mb_cbez_dw(vec2 q, vec2 p0, vec2 p1, vec2 p2, vec2 p3, int n) {\n"
     "  vec2 a = p0;\n"
     "  float d2 = 1e20;\n"
@@ -750,6 +753,7 @@ static const char *FS =
     "  }\n"
     "  return d_smooth;\n"
     "}\n"
+    "#endif\n"
     "float sd_group(vec2 p, float k) {\n"
     "  float d = 1e9;\n"
     "  for (int i = 0; i < 8; i++) {\n"
@@ -2050,13 +2054,20 @@ static const char *FS =
     "      ? local_px / u_scale - hs : p - c;\n"
     "  float rad = mb_corner_of(local_q, v_rr);\n"
     "  float d = mb_sd_box(local_q, hs, rad, band);\n"
-    "  bool tail_05 = (kind == 0 || kind == 5) && v_pad.w < -0.5 && v_pad.y == 0.0 && v_pad.z == 0.0;\n"
     "  vec4 s_rr0 = max(max(abs(v_rr.x), abs(v_rr.y)), max(abs(v_rr.z), abs(v_rr.w))) > 0.0 ? v_rr : vec4(v_p.x);\n"
+    "#if ONE_KIND == -2 || MB_HAS(5)\n"
+    "  bool tail_05 = (kind == 0 || kind == 5) && v_pad.w < -0.5 && v_pad.y == 0.0 && v_pad.z == 0.0;\n"
     "  if (tail_05) {\n"
     "    d = sd_bubble_shape(p, v_rect, s_rr0, v_pad.w);\n"
     "  } else if ((kind == 0 && v_pad.w >= 0.0) || kind == 5) {\n"
     "    d = notch_cut(d, p, v_rect, v_pad);\n"
     "  }\n"
+    "#elif MB_HAS(0)\n"
+    "  // (no tail here: a kind 0 with slot 23 below 0 is adaptive ink's, prog_group_of)\n"
+    "  if (kind == 0 && v_pad.w >= 0.0) {\n"
+    "    d = notch_cut(d, p, v_rect, v_pad);\n"
+    "  }\n"
+    "#endif\n"
     "#if MB_HAS(4)\n"
     "  if (kind == 4) {\n"
     "    vec2 uv = v_c2.xy + clamp(axis_aligned ? local_px / size_px : (p - v_rect.xy) / v_rect.zw, 0.0, 1.0) * v_c2.zw;\n"
@@ -2378,6 +2389,55 @@ static const char *FS_RECT =
     "  float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);\n"
     "  float a = clamp(0.5 - d * u_scale, 0.0, 1.0);\n"
     "  o = (vec4(v_color.rgb, 1.0) * v_color.a) * a;\n"
+    "}\n";
+
+// lossless fast path for a plain glyph (kind 1, is_simple_glyph: its words' atlas, not turned, no gradient, no rounded
+// clip it meets, no fade): FS's square cut and kind 1 to the bit, its cover 1 there (no rounded clip or fade left by the
+// vertex shader), in 5 varyings and 1 sampler rather than the UI program's 14 and 7
+static const char *FS_GLYPH =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "flat in vec4 v_rot;\n"
+    "flat in vec4 v_rect;\n"
+    "flat in vec4 v_color;\n"
+    "flat in vec4 v_c2;\n"
+    "flat in vec4 v_clip;\n"
+    "uniform float u_scale;\n"
+    "uniform float u_top;\n"
+    "uniform vec2 u_origin;\n"
+    "// (as the main programs': 0 but for glyphs drawn off the surface by a lookahead chain; z: a blur layer drawn into)\n"
+    "uniform vec3 u_fc;\n"
+    "// the words' atlas: an array of square pages (atlas_pages.h)\n"
+    "uniform highp sampler2DArray u_atlas;\n"
+    "out vec4 o;\n"
+    "// (FS's mb_qpx: a point in pixels quantized to a 64th of one)\n"
+    "highp float mb_qpx(highp float c, highp float s) {\n"
+    "  highp float p = c * s;\n"
+    "  if (!(s >= 1.0e-3 && s <= 1.0e4 && abs(p) <= 200000.0)) return p;\n"
+    "  return floor(p * 64.0 + 0.5) / 64.0;\n"
+    "}\n"
+    "void main() {\n"
+    "  vec2 at_p = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y)) / u_scale + u_origin;\n"
+    "  vec2 p = at_p;\n"
+    "  vec2 fpx = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y)) + u_origin * u_scale;\n"
+    "  vec4 cq = vec4(mb_qpx(v_clip.x, u_scale), mb_qpx(v_clip.y, u_scale), mb_qpx(v_clip.z, u_scale), mb_qpx(v_clip.w, u_scale));\n"
+    "  if (fpx.x < cq.x || fpx.y < cq.y || fpx.x > cq.z || fpx.y > cq.w) discard;\n"
+    "  vec2 screen_px = vec2(gl_FragCoord.x + u_fc.x, u_top - (gl_FragCoord.y + u_fc.y)) + u_origin * u_scale;\n"
+    "  vec2 local_px = screen_px - v_rot.zw, size_px = v_rect.zw * u_scale;\n"
+    "  vec2 at = v_c2.xy;\n"
+    "  float side = float(textureSize(u_atlas, 0).y);\n"
+    "  float layer = max(floor(at.y / side), 0.0);\n"
+    "  at.y -= layer * side;\n"
+    "  vec2 off = abs(v_rect.zw * u_scale - v_c2.zw);\n"
+    "  vec2 r0 = v_rect.xy * u_scale, r0i = floor(r0 + 0.5);\n"
+    "  bool exact = max(off.x, off.y) <= 0.05 && max(abs(r0.x - r0i.x), abs(r0.y - r0i.y)) <= 0.05;\n"
+    "  bool local_glyph = u_fc.z > 0.0;\n"
+    "  vec2 tex = exact ? floor((local_glyph ? screen_px : p * u_scale) - r0i) + 0.5\n"
+    "      : (local_glyph ? local_px / size_px : (p - v_rect.xy) / v_rect.zw) * v_c2.zw;\n"
+    "  vec2 uv = clamp(at + tex, at + 0.5, at + v_c2.zw - 0.5);\n"
+    "  float a = textureLod(u_atlas, vec3(uv / side, layer), 0.0).r;\n"
+    "  o = vec4(v_color.rgb, 1.0) * (a * v_color.a);\n"
     "}\n";
 
 static const char *PVS =
@@ -2918,6 +2978,10 @@ static GLuint prog_flat;
 static GLint uf_vp, uf_base_inst = -1;
 static GLuint prog_rect;
 static GLint ur_vp = -1, ur_scale = -1, ur_top = -1, ur_fc = -1, ur_base_inst = -1;
+// a plain glyph's (FS_GLYPH, is_simple_glyph), and the prog_gen its uniforms were last set at (use_prog_glyph)
+static GLuint prog_glyph;
+static unsigned glyph_u_gen;
+static GLint ug_vp = -1, ug_origin = -1, ug_scale = -1, ug_top = -1, ug_fc = -1, ug_base_inst = -1;
 static GLint pu_src, pu_lv1, pu_lv2, pu_lv3, pu_a, pu_b, pu_c;
 static GLint adu_bd, adu_prev, adu_peak, adu_map, adu_uvc, adu_box, adu_param;
 static GLint adpu_bd, adpu_map, adpu_uvc, adpu_box;
@@ -2970,6 +3034,41 @@ static int is_simple_rect(const float *f, int32_t i) {
   return 1;
 }
 
+// Plain glyphs drawn by a program of their own (prog_glyph): INVAR_FAST_GLYPH=0 says not, as INVAR_FAST_RECT=0 for
+// rects; gl_fast_glyph_off (tests) not either, the same frame then drawn by MB_PROG_UI to compare.
+static int gl_fast_glyph_off;
+static int fast_glyph_enabled(void) {
+  static int enabled = -1;
+  if (enabled < 0) {
+    const char *e = invar_getenv("INVAR_FAST_GLYPH");
+    enabled = (e && e[0] == '0' && e[1] == '\0') ? 0 : 1;
+  }
+  return enabled && !gl_fast_glyph_off;
+}
+
+static double cur_scale;
+// Whether instance i of f is a glyph FS_GLYPH draws to the bit as FS does: kind 1 of the words' atlas (12 below 16384:
+// colour glyphs are kind 3 or past it), not turned (32: the vertex shader's v_p.x of a glyph, FS's `exact`), no
+// horizontal gradient (4: its v_p.w), no image or notch (20-23), no fade (53, 55, 57, 59: v_ramp 2, fade_r 1), and both
+// rounded clips' corners left behind by the vertex shader (as is_simple_rect, its margin grown past the vertex shader's
+// `ep` at any scale: v_rc, v_orc 0, FS's cover 1), the outer one no rounded rect cut out of it (44-47 not below 0).
+static int is_simple_glyph(const float *f, int32_t i) {
+  const float *b = f + (size_t)i * MB_INST;
+  if (!((int)(b[5] + 0.5f) == 1 && b[2] > 0.0f && b[3] > 0.0f && b[4] <= 0.5f && b[12] < 16384.0f &&
+        b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f && b[32] == 0.0f &&
+        b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f))
+    return 0;
+  if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
+  // (the vertex shader's ep, max(1.5, 0.5 s + 1) / s, a point more)
+  float s = cur_scale > 1.0e-6 ? (float)cur_scale : 1.0e-6f;
+  float ep = fmaxf(1.5f, 0.5f * s + 1.0f) / s;
+  float pad = fmaxf(4.5f, ep + 1.0f);
+  float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 60, b + 24, b + 28, pad)) return 0;
+  if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 40, b + 44, b + 48, pad)) return 0;
+  return 1;
+}
+
 static int is_redundant_clear_rect(const float *f, int32_t i, float vw, float vh, float cr, float cg, float cb) {
   if (vw <= 0.0f || vh <= 0.0f || !is_simple_rect(f, i)) return 0;
   const float *b = f + (size_t)i * MB_INST;
@@ -2980,8 +3079,10 @@ static int is_redundant_clear_rect(const float *f, int32_t i, float vw, float vh
 }
 
 // The programs instances are drawn with, by group (prog_group_of): what a UI draws most (rounded rects, glyphs,
-// shadows, colour glyphs, images, a native view's picture, lines) shares one lean program (no glass, no backdrop, no
-// adaptive ink, no shapes' bands), so a run of them of mixed kinds is one draw; the same with adaptive ink (worked out
+// colour glyphs) shares one lean program (no glass, no backdrop, no adaptive ink, no shadows, lines, shapes'
+// bands or gradients: a tile GPU runs a program at the registers its heaviest branch takes), so a run of them of mixed
+// kinds is one draw; the heavy, less drawn kinds (shadows, images, a native view's picture, lines, shapes' bands, gradients,
+// quads, triangles) one of their own (MB_PROG_UI_HEAVY); the same with adaptive ink (worked out
 // once an instance in its vertex shader, MB_VS_ADAPTIVE: glass's words and marks, bare words, bubbles' tails); shapes'
 // bands with and without it; and each glass (frosted, merged and single liquid, the lens) its own, its kind fixed
 // (ONE_KIND), compiled to that branch alone; a single liquid that can carry no droplet (not clear: its tint's alpha
@@ -2996,7 +3097,8 @@ enum {
   MB_PROG_LIQUID_SINGLE = 4,
   MB_PROG_LENS = 5,
   MB_PROG_LIQUID_PLAIN = 6,
-  MB_PROGS = 7
+  MB_PROG_UI_HEAVY = 7,
+  MB_PROGS = 8
 };
 
 static int gl_liquid_plain_off;
@@ -3007,6 +3109,9 @@ static int prog_group_of(int kind, float pad_w, float col_a) {
   if (kind == 13) return MB_PROG_LIQUID_SINGLE;
   if (kind == 8) return MB_PROG_LENS;
   if (kind == 7 || ((kind == 10 || kind == 11 || kind == 18) && pad_w != 0.0f) || ((kind == 0 || kind == 2) && pad_w < 0.0f)) return MB_PROG_UI_AD;
+  // (shadows, images, native views' pictures, lines, shapes' bands, gradients, quads and triangles: the heavy kinds;
+  // an image, its own picture (slot 20 above 0), is a run of its own whatever its program)
+  if (kind == 2 || kind == 4 || kind == 9 || kind == 10 || kind == 11 || kind == 16 || kind == 17 || kind == 18) return MB_PROG_UI_HEAVY;
   return MB_PROG_UI;
 }
 
@@ -3066,6 +3171,7 @@ static void set_base_inst(int32_t first) {
     GLint loc = -2;
     if (gl_bound == prog_flat) loc = uf_base_inst;
     else if (gl_bound == prog_rect) loc = ur_base_inst;
+    else if (gl_bound == prog_glyph) loc = ug_base_inst;
     else
       for (int i = 0; i < MB_PROGS; i++)
         if (progs[i].p == gl_bound) {
@@ -3298,14 +3404,15 @@ static _Atomic int over_other;
 // context's first frame so waits only for the programs it draws with, never all of them (a large share of a second on
 // a phone whose driver keeps none: an update's or a fresh install's first start, the system's splash gone before it).
 // A slot each: the groups' programs (MB_PROG_*), then a ground's flat middle, the plain rect's, the glass's passes',
-// the adaptive ink's and the bare words' state's.
+// the adaptive ink's, the bare words' state's and the plain glyph's.
 #define MB_SLOT_FLAT MB_PROGS
 #define MB_SLOT_RECT (MB_PROGS + 1)
 #define MB_SLOT_POST (MB_PROGS + 2)
 #define MB_SLOT_ADAPTIVE (MB_PROGS + 3)
 #define MB_SLOT_VEIL (MB_PROGS + 4)
 #define MB_SLOT_AD_PEAK (MB_PROGS + 5)
-#define MB_SLOTS (MB_PROGS + 6)
+#define MB_SLOT_GLYPH (MB_PROGS + 6)
+#define MB_SLOTS (MB_PROGS + 7)
 // (the vertex shaders the programs share, made as the first that needs each is: 0 VS, 1 VS with MB_VS_ADAPTIVE, 2 PVS)
 static GLuint vs_main, vs_main_ad, vs_main_glass, vs_post;
 // (GL thread) a slot that exhausted its source builds stays unavailable until trim or a new context.
@@ -3594,6 +3701,10 @@ static prog_src prog_src_of(int slot, char *fs_head, size_t fs_head_n) {
       prog_src f = {"rect", head_plain, VS, NULL, FS_RECT, 0};
       return f;
     }
+    case MB_SLOT_GLYPH: {
+      prog_src f = {"glyph", head_plain, VS, NULL, FS_GLYPH, 0};
+      return f;
+    }
     case MB_SLOT_POST: {
       prog_src f = {"post", NULL, PVS, NULL, PFS, 2};
       return f;
@@ -3620,13 +3731,14 @@ static prog_src prog_src_of(int slot, char *fs_head, size_t fs_head_n) {
     int one_kind, vs_ad, droplet;
     const char *has;
   } groups[MB_PROGS] = {
-      [MB_PROG_UI] = {"ui", -1, 0, 0, "(K) == 0 || (K) == 1 || (K) == 2 || (K) == 3 || (K) == 4 || (K) == 9 || (K) == 10 || (K) == 11 || (K) == 16 || (K) == 17 || (K) == 18"},
+      [MB_PROG_UI] = {"ui", -1, 0, 0, "(K) == 0 || (K) == 1 || (K) == 3"},
       [MB_PROG_UI_AD] = {"ui_ad", -2, 1, 0, "(K) == 0 || (K) == 2 || (K) == 7 || (K) == 10 || (K) == 11 || (K) == 18"},
       [MB_PROG_FROSTED] = {"frosted", 5, 0, 0, "(K) == 5"},
       [MB_PROG_LIQUID_MERGED] = {"liquid_merged", 6, 2, 0, "(K) == 6"},
       [MB_PROG_LIQUID_SINGLE] = {"liquid_single", 13, 2, 1, "(K) == 6"},
       [MB_PROG_LENS] = {"lens", 8, 0, 0, "(K) == 8"},
       [MB_PROG_LIQUID_PLAIN] = {"liquid_plain", 13, 2, 0, "(K) == 6"},
+      [MB_PROG_UI_HEAVY] = {"ui_heavy", -1, 0, 0, "(K) == 2 || (K) == 4 || (K) == 9 || (K) == 10 || (K) == 11 || (K) == 16 || (K) == 17 || (K) == 18"},
   };
   int g = slot >= 0 && slot < MB_PROGS ? slot : MB_PROG_UI;
   snprintf(fs_head, fs_head_n, "#version 300 es\n#define ONE_KIND %d\n#define MB_HAS(K) (%s)\n#define MB_HAS_DROPLET %d\n",
@@ -3671,17 +3783,16 @@ static int ahead_rearm;
 
 #define MB_AHEAD_JOIN_WAIT_NS 5000000000ull // fall back to a foreground link if the worker stalls
 
-#define MB_AHEAD_ESSENTIAL_MASK ((1u << MB_PROG_UI) | (1u << MB_PROG_UI_AD) | (1u << MB_SLOT_RECT) | \
-                                 (1u << MB_SLOT_FLAT) | (1u << MB_PROG_LIQUID_PLAIN) | (1u << MB_SLOT_POST) | \
-                                 (1u << MB_PROG_LIQUID_SINGLE))
+#define MB_AHEAD_ESSENTIAL_MASK ((1u << MB_PROG_UI) | (1u << MB_SLOT_GLYPH) | (1u << MB_PROG_UI_AD) | \
+                                 (1u << MB_SLOT_RECT) | (1u << MB_SLOT_FLAT) | (1u << MB_PROG_UI_HEAVY) | \
+                                 (1u << MB_PROG_LIQUID_PLAIN) | (1u << MB_SLOT_POST) | (1u << MB_PROG_LIQUID_SINGLE))
 
 // Compilation order for background pre-linking: first-screen & page-transition shaders first (already-compiled slots
 // are marked in ahead_claimed and skipped in O(1)), heavy low-frequency frosted panel last.
 static const int gl_progs_ahead_order[MB_SLOTS] = {
-    MB_PROG_UI,           MB_PROG_UI_AD,        MB_SLOT_RECT,          MB_SLOT_FLAT,
-    MB_PROG_LIQUID_PLAIN, MB_SLOT_POST,         MB_PROG_LIQUID_SINGLE, MB_SLOT_VEIL,
-    MB_SLOT_ADAPTIVE,     MB_SLOT_AD_PEAK,      MB_PROG_LENS,          MB_PROG_LIQUID_MERGED,
-    MB_PROG_FROSTED,
+    MB_PROG_UI,       MB_SLOT_GLYPH,        MB_PROG_UI_AD,        MB_SLOT_RECT,          MB_SLOT_FLAT,
+    MB_PROG_UI_HEAVY, MB_PROG_LIQUID_PLAIN, MB_SLOT_POST,         MB_PROG_LIQUID_SINGLE, MB_SLOT_VEIL,
+    MB_SLOT_ADAPTIVE, MB_SLOT_AD_PEAK,      MB_PROG_LENS,         MB_PROG_LIQUID_MERGED, MB_PROG_FROSTED,
 };
 _Static_assert(sizeof gl_progs_ahead_order / sizeof gl_progs_ahead_order[0] == MB_SLOTS,
                "gl_progs_ahead_order must cover every MB_SLOTS entry");
@@ -3762,7 +3873,7 @@ static void gl_progs_ahead_frame_end(uint64_t begin_ns, int32_t count, uint32_t 
   gl_progs_ahead_frame_end_at(now_ns, ahead_light_frame(now_ns - begin_ns, count, flags, drew_glass));
 }
 
-// Under ahead_mu. Only the first seven slots may use the shorter deadline.
+// Under ahead_mu. Only the first nine slots (the essential ones) may use the shorter deadline.
 static uint64_t ahead_slot_deadline(int slot) {
   return (MB_AHEAD_ESSENTIAL_MASK & (1u << slot)) ? ahead_busy_until_ns : ahead_optional_until_ns;
 }
@@ -4069,6 +4180,49 @@ static int prog_rect_ready(int allow_compile) {
   return prog_rect != 0;
 }
 
+static void ensure_prog_glyph_impl(int cache_only) {
+  if (prog_glyph) return;
+  GLuint p = slot_prog(MB_SLOT_GLYPH, cache_only);
+  if (!p) return;
+  prog_glyph = p;
+  glyph_u_gen = prog_gen - 1;
+  ug_vp = glGetUniformLocation(prog_glyph, "u_vp");
+  ug_origin = glGetUniformLocation(prog_glyph, "u_origin");
+  ug_scale = glGetUniformLocation(prog_glyph, "u_scale");
+  ug_top = glGetUniformLocation(prog_glyph, "u_top");
+  ug_fc = glGetUniformLocation(prog_glyph, "u_fc");
+  ug_base_inst = glGetUniformLocation(prog_glyph, "u_base_inst");
+  gl_inst_unit(prog_glyph);
+  // (the words' atlas on unit 0, as the main programs': main_bindings)
+  GLint loc = glGetUniformLocation(prog_glyph, "u_atlas");
+  if (loc >= 0) {
+    GLuint was = gl_bound;
+    gl_use(prog_glyph);
+    glUniform1i(loc, 0);
+    if (was != prog_glyph) gl_use(was);
+  }
+}
+
+// (GL thread) whether plain glyphs are drawn by a program of their own: as prog_rect_ready, taken from ahead if ready
+// on tiny frames (mode 2), compiled synchronously only when `allow_compile` (larger frames).
+static int prog_glyph_ready(int allow_compile) {
+  ensure_prog_glyph_impl(allow_compile ? 0 : 2);
+  return prog_glyph != 0;
+}
+
+// Whether instance i (of f, drawing tid `tid`) would be drawn by prog_glyph: a plain glyph (is_simple_glyph) with the
+// program made, or made now where `allow_compile`.
+static int glyph_fast_at(const float *f, int32_t i, int tid, int allow_compile) {
+  return tid == 0 && fast_glyph_enabled() && is_simple_glyph(f, i) && prog_glyph_ready(allow_compile);
+}
+
+// Whether a run of instances must break between plain glyphs and the rest (prog_glyph made, or to be made where
+// `allow_compile` and it has not failed): the run's first's fast_glyph, instance i's not the same.
+static int glyph_run_breaks(const float *f, int32_t i, int tid, int allow_compile, int fast_glyph) {
+  return tid == 0 && (prog_glyph || (allow_compile && !prog_failed[MB_SLOT_GLYPH])) && fast_glyph_enabled() &&
+         is_simple_glyph(f, i) != fast_glyph;
+}
+
 static void ensure_post_impl(int cache_only) {
   if (post) return;
   GLuint p = slot_prog(MB_SLOT_POST, cache_only);
@@ -4216,6 +4370,7 @@ static void gl_preload_cached_progs(void) {
     if (!progs[g].p) progs[g] = make_prog_impl(g, 1);
   ensure_prog_flat_impl(1);
   ensure_prog_rect_impl(1);
+  ensure_prog_glyph_impl(1);
   ensure_post_impl(1);
   ensure_ad_prog_impl(1);
   ensure_ad_peak_prog_impl(1);
@@ -4431,8 +4586,10 @@ static void gl_setup(void) {
   prog_flat = 0;
   uf_vp = -1;
   prog_rect = 0;
+  prog_glyph = 0;
   memset(prog_failed, 0, sizeof prog_failed);
   ur_vp = ur_scale = ur_top = ur_fc = -1;
+  ug_vp = ug_origin = ug_scale = ug_top = ug_fc = -1;
   post = 0;
   ad_prog = 0;
   ad_peak_prog = 0;
@@ -4447,7 +4604,7 @@ static void gl_setup(void) {
   canvas_lost();
   // (a context made anew: its textures gone with the old one, made again as a frame needs them)
   inst_tex_forget();
-  uf_base_inst = ur_base_inst = -1;
+  uf_base_inst = ur_base_inst = ug_base_inst = -1;
   gl_bound = base_loc_of_prog = 0;
   base_known = 0;
   glGenVertexArrays(1, &vao);
@@ -5484,10 +5641,11 @@ static int blurs_made;
 // its blur, in bt, bw x bh; drawn, or only shown: bound as the frame binds it after its capture, for the adaptive ink
 // after it), more of the glass bound (a run of the same capture further on, no other glass between: `drawn` with it, or
 // only its adaptive mask advanced), and runs of other instances, each [start, end) a run the frame draws in one go
-// (fast: by the rect program).
+// (fast: by the rect program, MB_CHAIN_FAST_RECT, or the plain glyphs', MB_CHAIN_FAST_GLYPH).
 #define MB_CHAIN_MAX 16
 #define MB_CHAIN_OPS_MAX 96
 enum { MB_CHAIN_GLASS = 0, MB_CHAIN_SHOWN = 1, MB_CHAIN_RUN = 2, MB_CHAIN_MORE = 3 };
+enum { MB_CHAIN_FAST_RECT = 1, MB_CHAIN_FAST_GLYPH = 2 };
 typedef struct {
   unsigned char type, fast, drawn;
   short g;
@@ -5510,6 +5668,7 @@ static const gl_chain_draw *blur_chain;
 static int lookahead_chain_runs, lookahead_chain_more, lookahead_chain_bands;
 static float drawing_blur_layer(void);
 static int use_prog(int group);
+static void use_prog_glyph(void);
 static void draw_run(int32_t first, int32_t n);
 static void draw_banded(int32_t start, int32_t end, int32_t count, int allow_flat_compile);
 static void main_bindings(void);
@@ -5591,7 +5750,9 @@ static void chain_draw_part(const Grab *m, const gl_chain_draw *c, int sx0, int 
     int tid = (int)a[20];
     GLuint t = tid ? image_tex(tid) : stand_tex;
     if (!t) continue;
-    if (o->fast) {
+    if (o->fast == MB_CHAIN_FAST_GLYPH) {
+      use_prog_glyph();
+    } else if (o->fast == MB_CHAIN_FAST_RECT) {
       if (prog_now != prog_rect) {
         prog_now = prog_rect;
         prog_cur = NULL;
@@ -5622,7 +5783,8 @@ static void chain_draw_part(const Grab *m, const gl_chain_draw *c, int sx0, int 
         }
         j++;
       }
-      if (tid == 0) {
+      // (plain glyphs never in strips: mb_band_kind is kinds 0 and 2 alone; drawn as the frame draws them)
+      if (tid == 0 && o->fast != MB_CHAIN_FAST_GLYPH) {
         band_lv_on = 1;
         band_lv_x = m->px0;
         band_lv_y = m->pb0;
@@ -7438,6 +7600,10 @@ static int floor_prog_ready(const float *f, int32_t i, int compile) {
     if (prog_rect) return 1;
     if (compile && !prog_failed[MB_SLOT_RECT]) return 0;
   }
+  if (b[20] == 0.0f && k == 1 && fast_glyph_enabled() && is_simple_glyph(f, i)) {
+    if (prog_glyph) return 1;
+    if (compile && !prog_failed[MB_SLOT_GLYPH]) return 0;
+  }
   return progs[prog_group_of(k, b[23], b[11])].p != 0;
 }
 
@@ -9200,6 +9366,7 @@ static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, i
     // not
     int grp = prog_group_of(kind, b[23], b[11]);
     int fast = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(f, j) && prog_rect_ready(allow);
+    int fast_glyph = glyph_fast_at(f, j, tid, allow);
     int run_donor = donor_of ? donor_of[j] : 0;
     int32_t e = j + 1;
     while (e < pieces && (int)f[(size_t)e * MB_INST + 20] == tid) {
@@ -9209,6 +9376,7 @@ static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, i
       if (tid == 0 && kind == 0 && (prog_rect || (allow && !prog_failed[MB_SLOT_RECT])) && fast_rect_enabled() &&
           is_simple_rect(f, e) != fast)
         break;
+      if (glyph_run_breaks(f, e, tid, allow, fast_glyph)) break;
       if ((donor_of ? donor_of[e] : 0) != run_donor) break;
       e++;
     }
@@ -9231,14 +9399,15 @@ static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, i
       if (run_donor < 0 || tid > MB_STREAM_TEX || (tid > 0 && !image_tex(tid))) return -1;
       // (the adaptive mask it is drawn with: its glass's states, each the one within 2 pt of its centre)
       if (inked && chain_own_reach_later(f, count, src, state, later, later_n)) return -1;
-      // (a tiny frame's rect and strip programs only where made already: the frame's choice the same then)
-      if (tid == 0 && !allow && (!prog_rect || !prog_flat)) return -1;
+      // (a tiny frame's rect, glyph and strip programs only where made already: the frame's choice the same then)
+      if (tid == 0 && !allow && (!prog_rect || !prog_flat || !prog_glyph)) return -1;
       if (inked) {
         if (shown >= 0 && !chain_push(c, MB_CHAIN_SHOWN, 0, 0, src[shown].start, src[shown].end, src, shown)) return -1;
         shown = -1;
         c->needs_ad = 1;
       }
-      if (!chain_push(c, MB_CHAIN_RUN, fast, 1, j, e, src, -1)) return -1;
+      if (!chain_push(c, MB_CHAIN_RUN, fast_glyph ? MB_CHAIN_FAST_GLYPH : fast ? MB_CHAIN_FAST_RECT : 0, 1, j, e, src, -1))
+        return -1;
       c->n++;
     }
     j = e;
@@ -9685,6 +9854,23 @@ static int use_prog(int group) {
     glUniform1i(k->ad_cur, (int)ad_cur_mask);
   }
   return 1;
+}
+
+// prog_glyph bound (prog_now), its uniforms set as use_prog sets a main program's, when they changed since it was last
+// (prog_gen): the viewport, the origin (a lens's children drawn off the surface), the top, the fragment offset
+static void use_prog_glyph(void) {
+  if (prog_now != prog_glyph) {
+    prog_now = prog_glyph;
+    prog_cur = NULL;
+    gl_use(prog_glyph);
+  }
+  if (glyph_u_gen == prog_gen) return;
+  glyph_u_gen = prog_gen;
+  if (ug_vp >= 0) glUniform2f(ug_vp, cur_vpw > 0.0f ? cur_vpw : (float)cur_w, cur_vph > 0.0f ? cur_vph : (float)cur_h);
+  if (ug_origin >= 0) glUniform2f(ug_origin, cur_ox, cur_oy);
+  if (ug_scale >= 0) glUniform1f(ug_scale, (float)cur_scale);
+  if (ug_top >= 0) glUniform1f(ug_top, cur_lens_ph > 0 ? (float)cur_lens_ph : (float)(vy0 + vhp));
+  if (ug_fc >= 0) glUniform3f(ug_fc, cur_fcx, cur_fcy, drawing_blur_layer());
 }
 
 static void main_bindings(void);
@@ -12905,7 +13091,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           comp[20] = 0.0f; comp[21] = 0.0f; comp[22] = 0.0f; comp[23] = 0.0f;
           comp[32] = 0.0f; comp[33] = 0.0f; comp[34] = 0.0f; comp[35] = 0.0f;
           comp[36] = 0.0f; comp[37] = 0.0f; comp[38] = 0.0f; comp[39] = 0.0f;
-          if (!use_prog(MB_PROG_UI)) { start++; continue; }
+          if (!use_prog(MB_PROG_UI_HEAVY)) { start++; continue; }
           set_img_mips(1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, bl_lv[bdepth].t);
@@ -12978,7 +13164,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
           comp[20] = 0.0f; comp[21] = 0.0f; comp[22] = 0.0f; comp[23] = 0.0f;
           comp[32] = 0.0f; comp[33] = 0.0f; comp[34] = 0.0f; comp[35] = 0.0f;
           comp[36] = 0.0f; comp[37] = 0.0f; comp[38] = 0.0f; comp[39] = 0.0f;
-          if (!use_prog(MB_PROG_UI)) { start++; continue; }
+          if (!use_prog(MB_PROG_UI_HEAVY)) { start++; continue; }
           set_img_mips(1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, bl_py[k].t);
@@ -13218,6 +13404,8 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
       int grp = prog_group_of(kind, fbuf[start * MB_INST + 23], fbuf[start * MB_INST + 11]);
       int allow_fast_compile = pieces > MB_TINY_FRAME_PIECES;
       int fast_rect = tid == 0 && kind == 0 && fast_rect_enabled() && is_simple_rect(fbuf, start) && prog_rect_ready(allow_fast_compile);
+      // (plain glyphs by theirs, a run of them alone: prog_glyph)
+      int fast_glyph = glyph_fast_at(fbuf, start, tid, allow_fast_compile);
       // (bare adaptive words a donor serves (donor_of below 0) a run of their own, drawn over its capture)
       int run_donor = (donor_of && tid >= 0) ? donor_of[start] : 0;
       int has_band = kind == 0 || kind == 2;
@@ -13228,6 +13416,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
         if (tid >= 0 && (prog_group_of(k, fbuf[end * MB_INST + 23], fbuf[end * MB_INST + 11]) != grp || (gl_batch_split_kinds && k != kind))) break;
         if (tid == 0 && kind == 0 && (prog_rect || (allow_fast_compile && !prog_failed[MB_SLOT_RECT])) && fast_rect_enabled() &&
             is_simple_rect(fbuf, end) != fast_rect) break;
+        if (glyph_run_breaks(fbuf, end, tid, allow_fast_compile, fast_glyph)) break;
         if (tid >= 0 && (donor_of ? donor_of[end] : 0) != run_donor) break;
         if (k == 0 || k == 2) has_band = 1;
         end++;
@@ -13366,7 +13555,9 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
               break;
             }
           }
-          if (fast_rect) {
+          if (fast_glyph) {
+            use_prog_glyph();
+          } else if (fast_rect) {
             if (prog_now != prog_rect) {
               prog_now = prog_rect;
               prog_cur = NULL;
@@ -13388,7 +13579,7 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
             glBindTexture(GL_TEXTURE_2D, t);
             tex1_now = t;
           }
-          if (!fast_rect) set_img_mips(tid ? image_mips(tid) : 1);
+          if (!fast_rect && !fast_glyph) set_img_mips(tid ? image_mips(tid) : 1);
 #ifdef MB_VIEWS_UNDER
           // (a view under the surface: its picture a white texel, so what kind 9 draws is how much of each pixel it
           // covers, and that much of the canvas is taken away there: a hole the view shows through, its round edge as
