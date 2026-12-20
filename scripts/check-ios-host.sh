@@ -137,6 +137,10 @@ OBJC_SOURCES=(
   "packages/host/native/ios_share.m"
 )
 
+# The iOS Simulator archive: compile, archive, symbol and film bridge checks. Under --with-native-tests it runs
+# in the background beside the macOS tests (it writes only $OBJ_DIR, $LIB and $OUT_DIR/cc-logs; no test reads
+# them), so the slowest test no longer starts after it. (Body not indented: it holds a column-0 heredoc.)
+ios_archive() {
 if [ "$REUSE_ARCHIVE" = "1" ] && [ -s "$LIB" ]; then
   echo "==> Reusing cached iOS host archive $LIB (skipping C/ObjC compile)"
   OBJS_LABEL="cached archive"
@@ -384,6 +388,7 @@ if missing_none:
 print(f"  OK   iOS film_bridge.o exports all {len(want_film)} pion_film_* symbols and resolves {len(host_refs)} host/compat refs ({len(mbf_refs)} mbf_* also covered by film_none.c)")
 PY
 echo "==> iOS Metal host check PASSED ($OBJS_LABEL)"
+}
 
 # Runs one test program (bounded by RUN_JOBS), or nothing under --build-only.
 run_t() {
@@ -398,6 +403,12 @@ run_t() {
   return "$rc"
 }
 
+IOS_ARCHIVE_LOG="$OUT_DIR/ios-archive.log"
+rm -f "$IOS_ARCHIVE_LOG"
+if [ "$WITH_NATIVE_TESTS" != "1" ]; then
+  ios_archive
+fi
+
 if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   TEST_LOG_DIR="$OUT_DIR/test-logs"
   # (this run's logs only: one a renamed or removed test left would be counted in the summary)
@@ -407,17 +418,10 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
   # and these test binaries; --incremental checks each one's fingerprint; neither rebuilds everything.
   echo "==> Building (-j$CC_JOBS) & running (-j$RUN_JOBS) Apple native tests in parallel"
 
-  # Launch heavy Metal/AppKit/WebKit/CoreText/MIDI tests first so RUN_JOBS slots never stall on a late tail.
-  (
-    set -euo pipefail
-    build_one apple_text_test "$OUT_DIR/apple_text_test" \
-      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
-      -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
-      -o "$OUT_DIR/apple_text_test"
-    run_t "$OUT_DIR/apple_text_test"
-  ) > "$TEST_LOG_DIR/text.log" 2>&1 &
-  PID_TEXT=$!
-
+  # apple_render_batch_test is the longest (a few seconds to build, then ~95s of Metal runs on a fraction of a core)
+  # and reads nothing the iOS archive makes: it takes the first compile slot, then the archive and the other
+  # tests share the slots while it runs. Heavy Metal/AppKit/WebKit/CoreText/MIDI tests follow so RUN_JOBS slots
+  # never stall on a late tail.
   (
     set -euo pipefail
     build_one apple_render_batch_test "$OUT_DIR/apple_render_batch_test" \
@@ -427,6 +431,19 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/apple_render_batch_test"
   ) > "$TEST_LOG_DIR/apple-render-batch.log" 2>&1 &
   PID_BATCH=$!
+
+  ( set -euo pipefail; ios_archive ) > "$IOS_ARCHIVE_LOG" 2>&1 &
+  PID_IOS_ARCHIVE=$!
+
+  (
+    set -euo pipefail
+    build_one apple_text_test "$OUT_DIR/apple_text_test" \
+      cc -Wall -Werror -fobjc-arc -Ipackages/host/compat -Ipackages/host/native packages/host/tests/apple_text_test.m \
+      -framework Foundation -framework AppKit -framework CoreText -framework CoreGraphics -framework ImageIO \
+      -o "$OUT_DIR/apple_text_test"
+    run_t "$OUT_DIR/apple_text_test"
+  ) > "$TEST_LOG_DIR/text.log" 2>&1 &
+  PID_TEXT=$!
 
   (
     set -euo pipefail
@@ -866,6 +883,8 @@ PY
   fi
 
 
+  IOS_FAIL=0
+  wait "$PID_IOS_ARCHIVE" || IOS_FAIL=1
   AN_FAIL=0
   wait "$PID_GRAB" || AN_FAIL=1
   wait "$PID_TEXT" || AN_FAIL=1
@@ -895,6 +914,7 @@ PY
   if [ -n "$PID_MAC_SYNTAX" ]; then
     wait "$PID_MAC_SYNTAX" || AN_FAIL=1
   fi
+  cat "$IOS_ARCHIVE_LOG"
   cat "$TEST_LOG_DIR/grab-nav.log" "$TEST_LOG_DIR/text.log" "$TEST_LOG_DIR/apple-idle.log" "$TEST_LOG_DIR/raw-premul.log" "$TEST_LOG_DIR/ios-ime.log" \
     "$TEST_LOG_DIR/apple-render-sleep.log" "$TEST_LOG_DIR/apple-render-atlas.log" "$TEST_LOG_DIR/apple-image.log" "$TEST_LOG_DIR/apple-spin.log" "$TEST_LOG_DIR/apple-offscreen-layer-pipelines.log" "$TEST_LOG_DIR/apple-render-veil.log" "$TEST_LOG_DIR/apple-render-batch.log" \
     "$TEST_LOG_DIR/apple-views.log" "$TEST_LOG_DIR/apple-stream-ack.log" "$TEST_LOG_DIR/app-calls-post-utf8.log" \
@@ -903,6 +923,9 @@ PY
   if [ -d "$OUT_DIR/cc-logs" ]; then BUILD_LOGS+=("$OUT_DIR"/cc-logs/*.log); fi
   echo "==> Native targets: $(cat "${BUILD_LOGS[@]}" | grep -c '^  REBUILD ' || true) rebuilt," \
     "$(cat "${BUILD_LOGS[@]}" | grep -c '^  FRESH ' || true) fresh (incremental=$INCREMENTAL, reuse=$REUSE_ARCHIVE)"
+  if [ "$IOS_FAIL" -ne 0 ]; then
+    echo "ERROR: iOS host archive check failed (see its log above)!" >&2
+  fi
   if [ "$AN_FAIL" -ne 0 ]; then
     echo "ERROR: One or more Apple native unit tests failed!" >&2
     if [ -d "$HOME/Library/Logs/DiagnosticReports" ]; then
@@ -913,4 +936,5 @@ PY
     fi
     exit 1
   fi
+  if [ "$IOS_FAIL" -ne 0 ]; then exit 1; fi
 fi
