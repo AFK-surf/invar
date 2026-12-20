@@ -555,7 +555,7 @@ jobs:
               [ -n "$pkg" ] && REST_ARGS+=(--exclude "$pkg")
             done <<< "$REST_EXCLUDES"
             [ "${#REST_ARGS[@]}" -gt 0 ] || { echo "empty macOS REST exclusion list" >&2; exit 1; }
-            # Each workspace runs its binaries serially.
+            # Keep the workspace slices serial. Two workers share the independent film batches.
             timed_test() {
               local name=$1 start=$SECONDS rc=0 child
               shift
@@ -571,7 +571,7 @@ jobs:
               # Exact CAS hit: shared ui/host objects are already warm, so overlap all three slices immediately.
               timed_test stage1 python3 scripts/invar test --jobs 1 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err" &
               STAGE1_PID=$!
-              timed_test film python3 scripts/invar test --jobs 1 --pkg film --json > "$CI_JSON_DIR/ws_test_film.json" 2> "${{ runner.temp }}/ci-logs/ws-test-film.err" &
+              timed_test film python3 scripts/invar test --jobs 2 --pkg film --json > "$CI_JSON_DIR/ws_test_film.json" 2> "${{ runner.temp }}/ci-logs/ws-test-film.err" &
               FILM_PID=$!
               timed_test rest python3 scripts/invar test --jobs 1 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err" &
               REST_PID=$!
@@ -595,7 +595,7 @@ jobs:
               fi
               timed_test stage1 python3 scripts/invar test --jobs 1 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err" &
               STAGE1_PID=$!
-              timed_test film python3 scripts/invar test --jobs 1 --pkg film --json > "$CI_JSON_DIR/ws_test_film.json" 2> "${{ runner.temp }}/ci-logs/ws-test-film.err" &
+              timed_test film python3 scripts/invar test --jobs 2 --pkg film --json > "$CI_JSON_DIR/ws_test_film.json" 2> "${{ runner.temp }}/ci-logs/ws-test-film.err" &
               FILM_PID=$!
               timed_test rest python3 scripts/invar test --jobs 1 "${REST_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_rest.json" 2> "${{ runner.temp }}/ci-logs/ws-test-rest.err" &
               REST_PID=$!
@@ -2534,7 +2534,7 @@ jobs:
               SECONDS=0; trap 'rc=$?; cpu_s; touch "$CI_JSON_DIR/native_cas.ready" || true; echo "ws-test ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done ws-test (${SECONDS}s, rc=$rc)"' EXIT
               # Every testable workspace package across disjoint slices (scripts/ci-linux-pkgs.py):
               #   Stage 0 (--pure):   started at T=0 alongside apt (zero apt/external-library deps);
-              #   Stage 1: one shared build graph and three workers for ui, film, host, lg and lg_pages;
+              #   Stage 1: one shared build graph and four workers for ui, film, host, lg and lg_pages;
               #   Stage 2: one worker for the remaining apt-dependent suites and damage/parity.
               # --verify-json requires every testable package exactly once across all three slices.
               STAGE1_OUT="$(python3 scripts/ci-linux-pkgs.py --stage1)"
@@ -2567,7 +2567,7 @@ jobs:
               RC=0
               (
                 STAGE1_T0=$SECONDS
-                python3 scripts/invar test --jobs 3 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
+                python3 scripts/invar test --jobs 4 "${STAGE1_ARGS[@]}" --json > "$CI_JSON_DIR/ws_test_stage1.json" 2> "${{ runner.temp }}/ci-logs/ws-test-stage1.err"
                 echo "ws-test-stage1 $(( SECONDS - STAGE1_T0 ))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
               ) &
               STAGE1_PID=$!
