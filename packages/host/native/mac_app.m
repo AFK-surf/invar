@@ -808,6 +808,9 @@ static void update_log(NSString *s);
 void mb_host_update_mark_ready(void);
 // Whether the window can be seen now (tell_state's `shown`: not hidden, minimized, covered or asleep).
 static int window_seen = 1;
+// How far what no shown window holds was given back since one was last shown or brought out (maybe_trim_hidden): 0
+// not given back, 1 given back hidden (kept-warm windows kept), 2 given back with the displays off (all of it).
+static int hidden_trimmed_level;
 static BOOL outside_frame_asked;
 static uint64_t put_away_at;  // CLOCK_MONOTONIC's ns as the window was closed (0: it is out)
 // the first closed by its person and put away (op 8's | 4): set as it is ordered out, let go of as it is brought back
@@ -5853,6 +5856,8 @@ static void slot_revealed(MBWinSlot *slot) {
   if (slot) {
     slot.revealUntil = MB_HOST_MEDIA_TIME() + MB_REVEAL_GRACE;
     slot.cachedOccVisible = -1;
+    // (brought out: hidden again, even with no tell_state between, given back again)
+    hidden_trimmed_level = 0;
   }
 }
 
@@ -9398,6 +9403,20 @@ static BOOL any_revealing(void) {
   }
   return any;
 }
+// No window shown: given back once as it is hidden, and once more as the displays go off (kept-warm windows too); not
+// again each time tell_state is told the same (a Space switched, another app's focus, occlusion) while it stays hidden,
+// for what is given back (mb_text_trim) makes the frames built meanwhile (away_frame) lay their words out again, which
+// asks for a frame, which tells it again: atlas resets ping-ponging for as long as it is hidden.
+static void maybe_trim_hidden(void) {
+  if (any_revealing()) {
+    hidden_trimmed_level = 0;
+    return;
+  }
+  int target = displays_off() ? 2 : 1;
+  if (hidden_trimmed_level >= target) return;
+  hidden_trimmed_level = target;
+  trim_hidden();
+}
 static void tell_state_with_rebind(BOOL already_rebound) {
   // (the pointer held by a window out of focus, hidden, occluded, or with the app gone behind: let go of at once)
   mac_pointer_lock_sync();
@@ -9414,6 +9433,7 @@ static void tell_state_with_rebind(BOOL already_rebound) {
       if (w.isKeyWindow) key = 1;
     }
   window_seen = shown;
+  if (shown) hidden_trimmed_level = 0;
   // Disarm the 0.25s wedged-link watchdog on any window that is currently hidden, minimized, or
   // occluded: macOS legitimately stops ticking hidden/occluded links, so leaving linkAskedAt armed
   // across occlusion would falsely trigger synchronous drawFrame recovery when the window returns.
@@ -9424,8 +9444,8 @@ static void tell_state_with_rebind(BOOL already_rebound) {
   int front = shown && MB_APP_IS_ACTIVE() && key;
   if (shown && !was_shown && !already_rebound) rebind_all_links();
   if (!state_cb) {
-    if (!shown && !any_revealing()) trim_hidden();
-    else if (shown && !was_shown) mb_host_request_frame();
+    if (!shown) maybe_trim_hidden();
+    else if (!was_shown) mb_host_request_frame();
     return;
   }
   // (told only as it changes: the same said again tells the app nothing, and draws nothing; but for which of its
@@ -9451,9 +9471,10 @@ static void tell_state_with_rebind(BOOL already_rebound) {
     state_cb(s);
   }
   // (not shown: given back last, after the app was told and let go of what it holds of the window's (its images, its
-  // touches), so nothing it does as it is told makes again what was given back)
+  // touches), so nothing it does as it is told makes again what was given back; and not if a window was shown again
+  // as it was told, tell_state told again inside it)
   if (!shown) {
-    if (!any_revealing()) trim_hidden();
+    if (!window_seen) maybe_trim_hidden();
   } else if (changed) mb_host_request_frame();
 }
 static void tell_state(void) { tell_state_with_rebind(NO); }
