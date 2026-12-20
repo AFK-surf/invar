@@ -304,6 +304,11 @@ fn group_info(inst : FixedArray[Float], n : Int, moves? : FixedArray[Int], froze
       let c1 = inst[o + 17]
       let c2 = inst[o + 18]
       let c3 = inst[o + 19]
+      // (a place or clip not finite, as ShiftNote::note has it: an infinite or NaN number less itself is NaN)
+      if x - x + (y - y) + (inst[o + 2] - inst[o + 2]) + (inst[o + 3] - inst[o + 3]) +
+      (c0 - c0) + (c1 - c1) + (c2 - c2) + (c3 - c3) != f0 {
+        fixed.unsafe_reach = true
+      }
       if !last_valid || c0.reinterpret_as_int() != last_x0 || c1.reinterpret_as_int() != last_y0 ||
       c2.reinterpret_as_int() != last_x1 || c3.reinterpret_as_int() != last_y1 {
         fixed.edges(inst, o + 16, 0)
