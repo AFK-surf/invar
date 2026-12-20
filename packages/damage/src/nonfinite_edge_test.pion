@@ -1,0 +1,162 @@
+// A unit's first rounded shape's rect (60..63) or its fades (52..59) not finite: what it draws is never left out of
+// what changed, and a group drawing it is never moved.
+
+/// Whether `parts` (x, y, width, height) cover `x0`, `y0`, `x1`, `y1`: the whole frame, or one part holding it all.
+fn nf_covers(parts : Array[(Double, Double, Double, Double)], x0 : Double, y0 : Double, x1 : Double, y1 : Double) -> Bool {
+  for p in parts {
+    let (px, py, pw, ph) = p
+    if pw < 0.0 {
+      return true
+    }
+    if px <= x0 && py <= y0 && px + pw >= x1 && py + ph >= y1 {
+      return true
+    }
+  }
+  false
+}
+
+/// A box at 100, 100 (40 by 30) over the ground, its colour `tone`, its first rounded shape's rect `r` (radius 4);
+/// `clip` its own clip.
+fn nf_rounded(tone : Double, r : (Double, Double, Double, Double), clip~ : (Double, Double, Double, Double) = (0.0, 0.0, 1.0e9, 1.0e9)) -> FixedArray[Float] {
+  let a = mk_frame([(0.0, 0.0, 400.0, 300.0, 0), (100.0, 100.0, 40.0, 30.0, 0)])
+  let o = 64
+  a[o + 8] = tone.to_float()
+  a[o + 16] = clip.0.to_float()
+  a[o + 17] = clip.1.to_float()
+  a[o + 18] = clip.2.to_float()
+  a[o + 19] = clip.3.to_float()
+  for j in 24..<28 {
+    a[o + j] = 4.0
+  }
+  a[o + 60] = r.0.to_float()
+  a[o + 61] = r.1.to_float()
+  a[o + 62] = r.2.to_float()
+  a[o + 63] = r.3.to_float()
+  a
+}
+
+test "damage: a box recoloured, its rounded shape's rect not finite, is drawn again where it is" {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let cases : Array[(String, (Double, Double, Double, Double))] = [
+    ("x0 NaN", (nan, 100.0, 140.0, 130.0)),
+    ("y0 NaN", (100.0, nan, 140.0, 130.0)),
+    ("x1 NaN", (100.0, 100.0, nan, 130.0)),
+    ("y1 NaN", (100.0, 100.0, 140.0, nan)),
+    ("x0 infinite", (inf, 100.0, 140.0, 130.0)),
+    ("y0 infinite", (100.0, inf, 140.0, 130.0)),
+    ("x1 below all", (100.0, 100.0, -inf, 130.0)),
+    ("y1 below all", (100.0, 100.0, 140.0, -inf)),
+    ("all NaN", (nan, nan, nan, nan)),
+  ]
+  for case in cases {
+    let (name, r) = case
+    let d = seen_frame(nf_rounded(1.0, r))
+    let parts = next_frame(d, nf_rounded(0.5, r))
+    debug_assert(nf_covers(parts, 100.0, 100.0, 140.0, 130.0), "\{name}: the box drawn again: \{parts.length()} parts")
+  }
+  // (its rect finite: cut to it, as before)
+  let d = seen_frame(nf_rounded(1.0, (110.0, 105.0, 130.0, 125.0)))
+  let parts = next_frame(d, nf_rounded(0.5, (110.0, 105.0, 130.0, 125.0)))
+  debug_assert(nf_covers(parts, 110.0, 105.0, 130.0, 125.0), "told: its rect drawn again: \{parts.length()} parts")
+  debug_assert(!nf_covers(parts, 100.0, 100.0, 140.0, 130.0), "told: cut to its rect: \{parts.length()} parts")
+  // (its own clip NaN on an edge: not cut there, as the hosts have it)
+  for edge in 0..<4 {
+    let c = [0.0, 0.0, 1.0e9, 1.0e9]
+    c[edge] = nan
+    let clip = (c[0], c[1], c[2], c[3])
+    let r = (100.0, 100.0, 140.0, 130.0)
+    let was = nf_rounded(1.0, r, clip~)
+    let now = nf_rounded(0.5, r, clip~)
+    // (square: nothing but the clip cuts it)
+    for j in 24..<28 {
+      was[64 + j] = f0
+      now[64 + j] = f0
+    }
+    let d = seen_frame(was)
+    let parts = next_frame(d, now)
+    debug_assert(nf_covers(parts, 100.0, 100.0, 140.0, 130.0), "clip edge \{edge} NaN: the box drawn again: \{parts.length()} parts")
+  }
+}
+
+/// A box at 40, 380 (50 by 20), its fade `edge` (0 top, 1 foot, 2 left, 3 right) at `at`, `width` wide.
+fn nf_faded(f : SpFrame, edge : Int, at : Double, width : Double) -> Unit {
+  let k = f.put(0, 40.0, 380.0, 50.0, 20.0, 0.2, (-10000.0, -10000.0, 10000.0, 10000.0))
+  f.set(k, 52 + 2 * edge, at)
+  f.set(k, 53 + 2 * edge, width)
+}
+
+test "shift note: a fade of a place or width not finite cannot be told, moving or not" {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let cases : Array[(String, Double, Double)] = [
+    ("place NaN", nan, 6.0),
+    ("place infinite", inf, 6.0),
+    ("place below all", -inf, 0.5),
+    ("width NaN", 390.0, nan),
+    ("width infinite", 390.0, inf),
+    ("width below all", 390.0, -inf),
+  ]
+  for edge in 0..<4 {
+    for moving in [false, true] {
+      for case in cases {
+        let (name, at, width) = case
+        let f = SpFrame::new()
+        nf_faded(f, edge, at, width)
+        let a = f.done()
+        let n = ShiftNote::new()
+        let m = if moving { 512 << edge } else { 0 }
+        n.note(a, 0, 0, m)
+        let label = "edge \{edge}, \{if moving { "moving" } else { "left" }}, \{name}"
+        debug_assert(n.unsafe_reach, "\{label}: cannot be told")
+        debug_assert(n.cy0 == -1.0e18 && n.cy1 == 1.0e18 && n.cx0 == -1.0e18 && n.cx1 == 1.0e18, "\{label}: no bound taken")
+        for v in [n.my, n.py, n.mx, n.px] {
+          for x in v {
+            debug_assert(x - x == f0, "\{label}: no place not finite noted: \{x}")
+          }
+        }
+      }
+      // (told: noted as before)
+      let f = SpFrame::new()
+      nf_faded(f, edge, 390.0, 6.0)
+      let n = ShiftNote::new()
+      n.note(f.done(), 0, 0, if moving { 512 << edge } else { 0 })
+      debug_assert(!n.unsafe_reach, "edge \{edge}: told")
+    }
+  }
+}
+
+test "scroll shift: a list's row drawing a unit faded by numbers not finite is never moved" {
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let cases : Array[(String, (SpFrame) -> Unit)] = [
+    ("top fade place NaN", fn(f : SpFrame) { nf_faded(f, 0, nan, 6.0) }),
+    ("foot fade width infinite", fn(f : SpFrame) { nf_faded(f, 1, 400.0, inf) }),
+    ("left fade width NaN", fn(f : SpFrame) { nf_faded(f, 2, 40.0, nan) }),
+    ("right fade place infinite", fn(f : SpFrame) { nf_faded(f, 3, -inf, 6.0) }),
+  ]
+  let fs = [cd_list_frame(0.0), cd_list_frame(-20.0), cd_list_frame(-40.0)]
+  for scale in [1.0, 2.0, 3.0] {
+    for case in cases {
+      let (name, second) = case
+      let groups = cd_list_groups(second)
+      let row = SpFrame::new()
+      let _ = row.put(0, 20.0, 150.0, 320.0, 200.0, 0.6, (-10000.0, -10000.0, 10000.0, 10000.0))
+      second(row)
+      groups.set(601, row.done())
+      for moving in [false, true] {
+        let d = Damage::new()
+        cd_set(d, groups, [601], m=if moving { 15 | 512 | 1024 | 2048 | 4096 } else { 0 })
+        cd_set(d, groups, [600], m=15)
+        guard d.info(601, false) is Some(g) else { panic("\{name}: no row") }
+        debug_assert(g.fixed.unsafe_reach, "\{name}: its reach cannot be told")
+        debug_assert(d.row_untold(group_at(fs[0], 1), -1, false), "\{name}: untold")
+        let _ = sp_next(d, fs[0], scale)
+        for s in 1..<fs.length() {
+          let _ = sp_next(d, fs[s], scale)
+          debug_assert(d.shift() is None, "\{name}: no shift at \{scale}x step \{s}")
+        }
+      }
+    }
+  }
+}

@@ -264,8 +264,11 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
   if kind == 17 {
     return
   }
+  // (a fade of a place or width not finite: where it starts cannot be told, so neither moved nor taken as a bound)
   if a[o + 53] != f0 {
-    if (m & 512) != 0 {
+    if a[o + 52] - a[o + 52] + (a[o + 53] - a[o + 53]) != f0 {
+      self.unsafe_reach = true
+    } else if (m & 512) != 0 {
       if a[o + 53].to_double().abs() < 1.0 {
         self.my = shift_push_coord(self.my, a[o + 52])
       } else {
@@ -276,7 +279,9 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
     }
   }
   if a[o + 55] != f0 {
-    if (m & 1024) != 0 {
+    if a[o + 54] - a[o + 54] + (a[o + 55] - a[o + 55]) != f0 {
+      self.unsafe_reach = true
+    } else if (m & 1024) != 0 {
       if a[o + 55].to_double().abs() < 1.0 {
         self.my = shift_push_coord(self.my, a[o + 54])
       } else {
@@ -287,7 +292,9 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
     }
   }
   if a[o + 57] != f0 {
-    if (m & 2048) != 0 {
+    if a[o + 56] - a[o + 56] + (a[o + 57] - a[o + 57]) != f0 {
+      self.unsafe_reach = true
+    } else if (m & 2048) != 0 {
       if a[o + 57].to_double().abs() < 1.0 {
         self.mx = shift_push_coord(self.mx, a[o + 56])
       } else {
@@ -298,7 +305,9 @@ fn ShiftNote::note(self : ShiftNote, a : FixedArray[Float], o : Int, kind : Int,
     }
   }
   if a[o + 59] != f0 {
-    if (m & 4096) != 0 {
+    if a[o + 58] - a[o + 58] + (a[o + 59] - a[o + 59]) != f0 {
+      self.unsafe_reach = true
+    } else if (m & 4096) != 0 {
       if a[o + 59].to_double().abs() < 1.0 {
         self.mx = shift_push_coord(self.mx, a[o + 58])
       } else {
