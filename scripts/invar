@@ -4740,6 +4740,68 @@ def w005_allowlist_hits(content, skip_files, pat):
     return sorted(hits)
 
 
+# INVAR_E002: the 5 GPU renderers (AGENTS.md 1.5) and how each says its blur layers, blur kinds 14/15, 64-float
+# instance stride, offscreen layer textures and fast rect. WebGPU takes INST from host.js's bridge (checked = 64
+# there) and sizes its instance buffers by it, never a stride of its own.
+RENDERER_LOCKSTEP = (
+    ("packages/host/native/apple_metal_core.h", "native"),
+    ("packages/host/native/gles_render.h", "native"),
+    ("packages/host/native/win_render.cpp", "native"),
+    ("web/host_webgpu.js", "webgpu"),
+    ("web/host.js", "webgl2"),
+)
+
+
+def _destructures_from_bridge(src, name):
+    """Whether a `const { ... } = B;` takes `name` from the bridge as itself (`name` or `name: name`), comments aside."""
+    for m in re.finditer(r"\bconst\s*\{([^}]*)\}\s*=\s*B\s*;", src):
+        body = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", m.group(1), flags=re.S))
+        for prop in body.split(","):
+            if re.fullmatch(re.escape(name) + r"(?:\s*:\s*" + re.escape(name) + r")?", prop.strip()):
+                return True
+    return False
+
+
+def _renderer_lockstep_missing(src, kind):
+    js = kind != "native"
+    if kind == "webgpu":
+        stride = (
+            _destructures_from_bridge(src, "INST")
+            and re.search(r"\b(?:const|let|var)\s+INST\s*=", src) is None
+            and "INST * 4" in src
+        )
+        blur = "blPy" in src
+        layer_tex = "LAYER_TEX" in src
+        fast_rect = "WGPU_RECT_WGSL" in src
+    else:
+        stride = ("INST = 64" in src) if js else ("#define MB_INST 64" in src)
+        blur = ("MB_BLUR_LAYERS" in src) or ("blPy" in src)
+        layer_tex = ("LAYER_TEX" in src) if js else ("MB_LAYER_TEX" in src)
+        fast_rect = ("FS_RECT" in src) if js else (("frect" in src) or ("FS_RECT" in src))
+    checks = (
+        ("MB_BLUR_LAYERS/blPy", blur),
+        ("kind==14", ("kind === 14" in src) if js else ("kind == 14" in src)),
+        ("kind==15", ("kind === 15" in src) if js else ("kind == 15" in src)),
+        ("stride=64", stride),
+        ("MB_LAYER_TEX/LAYER_TEX", layer_tex),
+        ("frect/FS_RECT/WGPU_RECT_WGSL", fast_rect),
+    )
+    return [name for name, ok in checks if not ok]
+
+
+def renderer_lockstep_audit(root):
+    """[(rel, missing markers)] for each of RENDERER_LOCKSTEP under `root`; missing is None for a file not there."""
+    out = []
+    for rel, kind in RENDERER_LOCKSTEP:
+        fp = os.path.join(root, rel)
+        if not os.path.isfile(fp):
+            out.append((rel, None))
+            continue
+        with open(fp, "r", encoding="utf-8", errors="replace") as f:
+            out.append((rel, _renderer_lockstep_missing(f.read(), kind)))
+    return out
+
+
 def cmd_audit(args):
     diags = []
 
@@ -4869,46 +4931,19 @@ def _cmd_audit_body(
                             "Use a component from `packages/lg` (`lg::Panel`, `lg::Button`, `lg::liquid_*_node`) or `packages/glass` instead.",
                         )
 
-    # E002: 4-backend renderer lockstep + Windows manifest sources + baked shaders
-    renderers = [
-        ("packages/host/native/apple_metal_core.h", False),
-        ("packages/host/native/gles_render.h", False),
-        ("packages/host/native/win_render.cpp", False),
-        ("web/host.js", True),
-    ]
-    for rel, is_js in renderers:
-        fp = os.path.join(INVAR_ROOT, rel)
-        if not os.path.isfile(fp):
-            add_diag("INVAR_E002_RENDERER_LOCKSTEP", "error", rel, 1, f"Missing renderer file {rel}", "Restore all 4 GPU renderer backends.")
-            continue
-        src = open(fp, "r", encoding="utf-8", errors="replace").read()
-        has_blur_buf = ("MB_BLUR_LAYERS" in src) or ("blPy" in src)
-        has_k14 = ("kind === 14" in src) if is_js else ("kind == 14" in src)
-        has_k15 = ("kind === 15" in src) if is_js else ("kind == 15" in src)
-        has_stride64 = ("INST = 64" in src) if is_js else ("#define MB_INST 64" in src)
-        has_layer_tex = ("LAYER_TEX" in src) if is_js else ("MB_LAYER_TEX" in src)
-        has_fast_rect = ("FS_RECT" in src) if is_js else (("frect" in src) or ("FS_RECT" in src))
-        missing = []
-        if not has_blur_buf:
-            missing.append("MB_BLUR_LAYERS/blPy")
-        if not has_k14:
-            missing.append("kind==14")
-        if not has_k15:
-            missing.append("kind==15")
-        if not has_stride64:
-            missing.append("stride=64")
-        if not has_layer_tex:
-            missing.append("MB_LAYER_TEX/LAYER_TEX")
-        if not has_fast_rect:
-            missing.append("frect/FS_RECT")
-        if missing:
+    # E002: 5-backend renderer lockstep + Windows manifest sources + baked shaders
+    renderer_lockstep = renderer_lockstep_audit(INVAR_ROOT)
+    for rel, missing in renderer_lockstep:
+        if missing is None:
+            add_diag("INVAR_E002_RENDERER_LOCKSTEP", "error", rel, 1, f"Missing renderer file {rel}", "Restore all 5 GPU renderer backends.")
+        elif missing:
             add_diag(
                 "INVAR_E002_RENDERER_LOCKSTEP",
                 "error",
                 rel,
                 1,
                 f"Renderer out of lockstep; missing markers: {', '.join(missing)}",
-                "Keep all 4 GPU renderers synchronized with blur layers (kind 14/15), offscreen layers (MB_LAYER_TEX), fast rect (frect/FS_RECT), and 64-float instance stride.",
+                "Keep all 5 GPU renderers synchronized with blur layers (kind 14/15), offscreen layers (MB_LAYER_TEX), fast rect (frect/FS_RECT/WGPU_RECT_WGSL), and 64-float instance stride.",
             )
 
     host_toml = os.path.join(INVAR_ROOT, "packages", "host", "pion.toml")
@@ -5408,6 +5443,10 @@ def _cmd_audit_body(
         "diagnostics": diags,
         "reactive_audit": reactive_report,
         "m2p_artifact_audit": m2p_artifact_report,
+        "renderer_lockstep": {
+            "checked": [rel for rel, _ in renderer_lockstep],
+            "out_of_lockstep": sum(1 for _, missing in renderer_lockstep if missing != []),
+        },
     }
     if wasm_imports_report is not None:
         res["wasm_imports"] = wasm_imports_report

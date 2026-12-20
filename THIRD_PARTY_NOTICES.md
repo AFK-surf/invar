@@ -37,7 +37,7 @@ retain their respective copyright notices and licenses:
 
 - **Files**: `packages/lg/src/{damped_drag,interactive_highlight,liquid_button,liquid_control_tile,liquid_dialog,liquid_slider,liquid_surface,liquid_toggle,tokens}.pion`,
   `packages/lg_pages/src/*`, `packages/lg_shots/src/*`, and the refraction,
-  dispersion, and highlight shaders in the four GPU renderers.
+  dispersion, and highlight shaders in the five GPU renderers.
 - **Sources**:
   - <https://github.com/AFK-surf/monoid/tree/1eec0cd3ce63e0c127930aa9b4136bd17e5c67ef/libs/liquid-glass>
   - <https://github.com/Kyant0/AndroidLiquidGlass/tree/eb4a0ea2e17542ea28c2e71088f7dd9acf77aad5>

@@ -18,7 +18,7 @@ The rules of AGENTS.md 1.7 for merging a pull request, kept here to keep AGENTS.
 - **A job cut off by the 3 minute limit is not re-run to green.** Say on the pull request what was cut and why.
 - **Evidence, by what a change touches** (all of it on the final head):
   - `packages/view`, `flex`, `signals`, `ui`: instruction counts (callgrind `Ir`, or instructions retired) of every `packages/bench` benchmark before and after, those that do not change listed too. Wall-clock times from a shared machine do not count.
-  - A renderer (`apple_render.m`, `gles_render.h`, `win_render.cpp`, `web/host.js`): the change run, not only compiled, on each backend it touches (Metal, GLES3 on llvmpipe, D3D11 on WARP, WebGL2), partial frames compared pixel for pixel with a cold full frame; say which backends were run.
+  - A renderer (`apple_render.m`, `gles_render.h`, `win_render.cpp`, `web/host_webgpu.js`, `web/host.js`): the change run, not only compiled, on each backend it touches (Metal, GLES3 on llvmpipe, D3D11 on WARP, WebGPU (the Web's primary), WebGL2 (its fallback)), partial frames compared pixel for pixel with a cold full frame; say which backends were run.
   - A check `ui::Tester` makes by default, or what an existing one judges: the number of cases it newly fails in the suites of the apps built on Invar, before it merges.
   - Anything a person can see: same-size, same-data before and after offscreen renders (1.6).
   - Every change: an independent review by a different model than the author's, its scope not narrowed, its conclusion on the final head.
