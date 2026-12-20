@@ -3791,8 +3791,11 @@ JNIEXPORT void JNICALL Java_dev_invar_Streams_texture(JNIEnv *env, jclass c, jin
 }
 
 JNIEXPORT jint JNICALL Java_dev_invar_Streams_avcLengthSize(JNIEnv *env, jclass c, jbyteArray avcc) {
+  if (!avcc) return -1;
   jsize n = (*env)->GetArrayLength(env, avcc);
+  if (n < 7) return -1;
   jbyte *b = (*env)->GetByteArrayElements(env, avcc, NULL);
+  if (!b) return -1;
   mb_avc_config cfg;
   int ok = mb_avc_parse((const uint8_t *)b, (size_t)n, &cfg);
   (*env)->ReleaseByteArrayElements(env, avcc, b, JNI_ABORT);
@@ -3800,32 +3803,51 @@ JNIEXPORT jint JNICALL Java_dev_invar_Streams_avcLengthSize(JNIEnv *env, jclass 
 }
 
 JNIEXPORT jbyteArray JNICALL Java_dev_invar_Streams_avcCsd(JNIEnv *env, jclass c, jbyteArray avcc, jint kind) {
+  if (!avcc) return NULL;
   jsize n = (*env)->GetArrayLength(env, avcc);
+  if (n < 7) return NULL;
   jbyte *b = (*env)->GetByteArrayElements(env, avcc, NULL);
+  if (!b) return NULL;
   mb_avc_config cfg;
   jbyteArray out = NULL;
   if (mb_avc_parse((const uint8_t *)b, (size_t)n, &cfg)) {
     size_t size = mb_avc_csd(&cfg, kind, NULL, 0);
-    uint8_t *tmp = malloc(size ? size : 1);
-    mb_avc_csd(&cfg, kind, tmp, size);
-    out = (*env)->NewByteArray(env, (jsize)size);
-    (*env)->SetByteArrayRegion(env, out, 0, (jsize)size, (const jbyte *)tmp);
-    free(tmp);
+    if (size == 0) {
+      // a sound avcC with no PPS: an empty set, not a failure
+      out = (*env)->NewByteArray(env, 0);
+    } else if (size <= (size_t)INT32_MAX) {
+      uint8_t *tmp = malloc(size);
+      if (tmp) {
+        mb_avc_csd(&cfg, kind, tmp, size);
+        out = (*env)->NewByteArray(env, (jsize)size);
+        if (out) (*env)->SetByteArrayRegion(env, out, 0, (jsize)size, (const jbyte *)tmp);
+        free(tmp);
+      }
+    }
   }
   (*env)->ReleaseByteArrayElements(env, avcc, b, JNI_ABORT);
   return out;
 }
 
 JNIEXPORT jbyteArray JNICALL Java_dev_invar_Streams_annexB(JNIEnv *env, jclass c, jbyteArray frame, jint length_size) {
+  if (!frame) return NULL;
   jsize n = (*env)->GetArrayLength(env, frame);
+  if (n <= 0) return NULL;
   jbyte *b = (*env)->GetByteArrayElements(env, frame, NULL);
+  if (!b) return NULL;
   jbyteArray out = NULL;
   long size = mb_avc_annexb_size((const uint8_t *)b, (size_t)n, length_size);
-  if (size >= 0) {
+  if (size >= 0 && size <= (long)INT32_MAX) {
     out = (*env)->NewByteArray(env, (jsize)size);
-    jbyte *o = (*env)->GetByteArrayElements(env, out, NULL);
-    mb_avc_annexb((const uint8_t *)b, (size_t)n, length_size, (uint8_t *)o, (size_t)size);
-    (*env)->ReleaseByteArrayElements(env, out, o, 0);
+    if (out) {
+      jbyte *o = (*env)->GetByteArrayElements(env, out, NULL);
+      if (!o) {
+        out = NULL;
+      } else {
+        mb_avc_annexb((const uint8_t *)b, (size_t)n, length_size, (uint8_t *)o, (size_t)size);
+        (*env)->ReleaseByteArrayElements(env, out, o, 0);
+      }
+    }
   }
   (*env)->ReleaseByteArrayElements(env, frame, b, JNI_ABORT);
   return out;

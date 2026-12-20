@@ -2,7 +2,8 @@
 // `packages/host/native/apple_stream.m`: verifies wait-callback precedence, `route_acked`
 // reporting `wait_us == 0`, clean fallback when `mb_stream_route_acks_wait(NULL)` clears
 // the wait hook, and no-op safety when neither hook is registered; plus `mb_apple_hvcc_parse`'s hvcC checks (the
-// same as Linux's hvcc_valid and Windows' hvcc_read) and `configure_hevc` letting its format go on one that is not.
+// same as Linux's hvcc_valid and Windows' hvcc_read) and `configure_hevc` letting its format go on one that is not; and
+// `avc.h`'s avcC parsing, parameter sets and AVCC-to-Annex B conversion (shared with android_host.c).
 #include <stdio.h>
 #include <stdint.h>
 #import "../native/apple_stream.m"
@@ -212,6 +213,157 @@ static int on_ack(double route, double ts) {
   return 0;
 }
 
+// An avcC (Baseline-ish header, 4-byte lengths): one 4-byte SPS, one 2-byte PPS.
+static const uint8_t TEST_SPS[4] = {0x67, 0x42, 0x00, 0x1f};
+static const uint8_t TEST_PPS[2] = {0x68, 0xce};
+
+// Writes an avcC into out: nsps SPS of sps_len bytes and npps PPS of pps_len (each TEST_SPS / TEST_PPS repeated), its
+// length size minus one lsm1, then tail bytes as a High-profile one has: how long it is.
+static size_t avcc_make(uint8_t *out, int lsm1, int nsps, size_t sps_len, int npps, size_t pps_len,
+                        const uint8_t *tail, size_t tail_len) {
+  size_t at = 0;
+  out[at++] = 1, out[at++] = 0x42, out[at++] = 0x00, out[at++] = 0x1f;
+  out[at++] = (uint8_t)(0xfc | lsm1);
+  out[at++] = (uint8_t)(0xe0 | nsps);
+  for (int i = 0; i < nsps; i++) {
+    out[at++] = (uint8_t)(sps_len >> 8), out[at++] = (uint8_t)sps_len;
+    for (size_t j = 0; j < sps_len; j++) out[at++] = TEST_SPS[j % sizeof(TEST_SPS)];
+  }
+  out[at++] = (uint8_t)npps;
+  for (int i = 0; i < npps; i++) {
+    out[at++] = (uint8_t)(pps_len >> 8), out[at++] = (uint8_t)pps_len;
+    for (size_t j = 0; j < pps_len; j++) out[at++] = TEST_PPS[j % sizeof(TEST_PPS)];
+  }
+  if (tail_len) memcpy(out + at, tail, tail_len), at += tail_len;
+  return at;
+}
+
+static void test_avc_parse_and_annexb(void) {
+  uint8_t b[512];
+  mb_avc_config c;
+
+  // --- mb_avc_parse ---
+  size_t n = avcc_make(b, 3, 1, 4, 1, 2, NULL, 0);
+  CHECK(n == 6 + 2 + 4 + 1 + 2 + 2);
+  CHECK(mb_avc_parse(b, n, &c) == 1);
+  CHECK(c.length_size == 4 && c.nsps == 1 && c.npps == 1);
+  CHECK(c.sps[0] == b + 8 && c.sps_len[0] == 4 && memcmp(c.sps[0], TEST_SPS, 4) == 0);
+  CHECK(c.pps[0] == b + 15 && c.pps_len[0] == 2 && memcmp(c.pps[0], TEST_PPS, 2) == 0);
+  // the length sizes it may say: 1, 2 and 4
+  b[4] = 0xfc;
+  CHECK(mb_avc_parse(b, n, &c) == 1 && c.length_size == 1);
+  b[4] = 0xfd;
+  CHECK(mb_avc_parse(b, n, &c) == 1 && c.length_size == 2);
+  b[4] = 0xfe;  // 3: none a decoder takes
+  CHECK(mb_avc_parse(b, n, &c) == 0);
+  b[4] = 0xff;
+  // a High-profile one's chroma and bit depth bytes after the PPS: read past, not into the sets
+  const uint8_t high[4] = {0xfd, 0xf8, 0xf8, 0x00};
+  n = avcc_make(b, 3, 1, 4, 1, 2, high, sizeof(high));
+  CHECK(mb_avc_parse(b, n, &c) == 1 && c.nsps == 1 && c.npps == 1 && c.pps_len[0] == 2);
+  // no PPS at all: still one
+  n = avcc_make(b, 3, 1, 4, 0, 0, NULL, 0);
+  CHECK(mb_avc_parse(b, n, &c) == 1 && c.nsps == 1 && c.npps == 0);
+  // no SPS: not one
+  n = avcc_make(b, 3, 0, 0, 1, 2, NULL, 0);
+  CHECK(mb_avc_parse(b, n, &c) == 0);
+  // as many sets as kept, and one more
+  n = avcc_make(b, 3, MB_AVC_SETS, 4, MB_AVC_SETS, 2, NULL, 0);
+  CHECK(mb_avc_parse(b, n, &c) == 1 && c.nsps == MB_AVC_SETS && c.npps == MB_AVC_SETS);
+  n = avcc_make(b, 3, MB_AVC_SETS + 1, 4, 1, 2, NULL, 0);
+  CHECK(mb_avc_parse(b, n, &c) == 0);
+  n = avcc_make(b, 3, 1, 4, MB_AVC_SETS + 1, 2, NULL, 0);
+  CHECK(mb_avc_parse(b, n, &c) == 0);
+  // another version; too short; no bytes; nowhere to put it
+  n = avcc_make(b, 3, 1, 4, 1, 2, NULL, 0);
+  b[0] = 2;
+  CHECK(mb_avc_parse(b, n, &c) == 0);
+  b[0] = 1;
+  CHECK(mb_avc_parse(b, 6, &c) == 0);
+  CHECK(mb_avc_parse(NULL, n, &c) == 0);
+  CHECK(mb_avc_parse(NULL, 0, &c) == 0);
+  CHECK(mb_avc_parse(b, n, NULL) == 0);
+  // cut anywhere short of its end: in the SPS's length, its bytes, the PPS count, the PPS's length or bytes
+  for (size_t cut = 7; cut < n; cut++) CHECK(mb_avc_parse(b, cut, &c) == 0);
+  // an empty set, of either kind
+  n = avcc_make(b, 3, 1, 0, 1, 2, NULL, 0);
+  CHECK(mb_avc_parse(b, n, &c) == 0);
+  n = avcc_make(b, 3, 1, 4, 1, 0, NULL, 0);
+  CHECK(mb_avc_parse(b, n, &c) == 0);
+  // a set saying it runs past the end (the largest length there is)
+  n = avcc_make(b, 3, 1, 4, 1, 2, NULL, 0);
+  b[6] = 0xff, b[7] = 0xff;
+  CHECK(mb_avc_parse(b, n, &c) == 0);
+  b[6] = 0x00, b[7] = 0x04;
+  b[13] = 0xff, b[14] = 0xff;
+  CHECK(mb_avc_parse(b, n, &c) == 0);
+
+  // --- mb_avc_csd ---
+  n = avcc_make(b, 3, 2, 4, 1, 2, NULL, 0);
+  CHECK(mb_avc_parse(b, n, &c) == 1);
+  CHECK(mb_avc_csd(&c, 0, NULL, 0) == 2 * (4 + 4));
+  CHECK(mb_avc_csd(&c, 1, NULL, 0) == 4 + 2);
+  uint8_t out[64];
+  memset(out, 0xaa, sizeof(out));
+  // too little room: the size, nothing written
+  CHECK(mb_avc_csd(&c, 0, out, 15) == 16);
+  for (size_t i = 0; i < sizeof(out); i++) CHECK(out[i] == 0xaa);
+  // room but nowhere: the size, nothing touched
+  CHECK(mb_avc_csd(&c, 0, NULL, sizeof(out)) == 16);
+  CHECK(mb_avc_csd(NULL, 0, out, sizeof(out)) == 0);
+  const uint8_t want_sps[16] = {0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f, 0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f};
+  CHECK(mb_avc_csd(&c, 0, out, 16) == 16 && memcmp(out, want_sps, 16) == 0 && out[16] == 0xaa);
+  memset(out, 0xaa, sizeof(out));
+  const uint8_t want_pps[6] = {0, 0, 0, 1, 0x68, 0xce};
+  CHECK(mb_avc_csd(&c, 1, out, sizeof(out)) == 6 && memcmp(out, want_pps, 6) == 0 && out[6] == 0xaa);
+  n = avcc_make(b, 3, 1, 4, 0, 0, NULL, 0);
+  CHECK(mb_avc_parse(b, n, &c) == 1);
+  CHECK(mb_avc_csd(&c, 1, NULL, 0) == 0);
+  memset(out, 0xaa, sizeof(out));
+  CHECK(mb_avc_csd(&c, 1, out, sizeof(out)) == 0 && out[0] == 0xaa);
+
+  // --- mb_avc_annexb_size / mb_avc_annexb: two NALs (3 bytes, 1 byte) under each length size ---
+  const uint8_t want[12] = {0, 0, 0, 1, 0x65, 0x88, 0x84, 0, 0, 0, 1, 0x06};
+  for (int ls = 1; ls <= 4; ls++) {
+    if (ls == 3) continue;
+    uint8_t f[16];
+    size_t fn = 0;
+    for (int i = 1; i < ls; i++) f[fn++] = 0;
+    f[fn++] = 3, f[fn++] = 0x65, f[fn++] = 0x88, f[fn++] = 0x84;
+    for (int i = 1; i < ls; i++) f[fn++] = 0;
+    f[fn++] = 1, f[fn++] = 0x06;
+    CHECK(mb_avc_annexb_size(f, fn, ls) == 12);
+    memset(out, 0xaa, sizeof(out));
+    CHECK(mb_avc_annexb(f, fn, ls, out, sizeof(out)) == 12 && memcmp(out, want, 12) == 0 && out[12] == 0xaa);
+    // exactly room for it
+    CHECK(mb_avc_annexb(f, fn, ls, out, 12) == 12);
+    // too little room, or nowhere: nothing put
+    memset(out, 0xaa, sizeof(out));
+    CHECK(mb_avc_annexb(f, fn, ls, out, 11) == -1);
+    for (size_t i = 0; i < sizeof(out); i++) CHECK(out[i] == 0xaa);
+    CHECK(mb_avc_annexb(f, fn, ls, NULL, sizeof(out)) == -1);
+    // cut short anywhere but between the NALs (there: the first alone): in a length or in a NAL
+    for (size_t cut = 1; cut < fn; cut++)
+      CHECK(mb_avc_annexb_size(f, cut, ls) == (cut == (size_t)ls + 3 ? 7 : -1));
+    // other length sizes than its own read it wrong
+    for (int other = 0; other <= 5; other++)
+      if (other != 1 && other != 2 && other != 4) CHECK(mb_avc_annexb_size(f, fn, other) == -1);
+  }
+  // an empty frame, no bytes, an empty NAL, a NAL running past the end
+  const uint8_t one[5] = {0, 0, 0, 1, 0x65};
+  CHECK(mb_avc_annexb_size(one, 0, 4) == -1);
+  CHECK(mb_avc_annexb_size(NULL, 0, 4) == -1);
+  CHECK(mb_avc_annexb_size(NULL, 5, 4) == -1);
+  CHECK(mb_avc_annexb(NULL, 5, 4, out, sizeof(out)) == -1);
+  CHECK(mb_avc_annexb_size(one, 5, 4) == 5);
+  const uint8_t empty[6] = {0, 0, 0, 0, 0, 0};
+  CHECK(mb_avc_annexb_size(empty, 6, 4) == -1);
+  const uint8_t past[5] = {0, 0, 0, 2, 0x65};
+  CHECK(mb_avc_annexb_size(past, 5, 4) == -1);
+  const uint8_t huge[5] = {0xff, 0xff, 0xff, 0xff, 0x65};
+  CHECK(mb_avc_annexb_size(huge, 5, 4) == -1);
+}
+
 static int on_ack_wait(double route, double ts, uint32_t wait_us) {
   ack_wait_calls++;
   last_wait_route = route;
@@ -222,6 +374,7 @@ static int on_ack_wait(double route, double ts, uint32_t wait_us) {
 
 int main(void) {
   test_hvcc_parse();
+  test_avc_parse_and_annexb();
 
   // 1. Neither callback set: must be a safe no-op.
   mb_stream_route_acks(NULL);
