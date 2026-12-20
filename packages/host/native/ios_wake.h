@@ -266,6 +266,98 @@ static inline int mb_ios_wake_tick(MBIosWake *w, double target, double period_ms
   return mb_ios_wake_tick_for(w, target, period_ms, want, 0);
 }
 
+// Whether a tick asks the presenting queue whether it is busy (mb_render_present_busy_of): only where a frame could
+// be due (one asked for, a wake waited for, the host's own frames of a slide), so an idle settle tick asks nothing;
+// never in a scripted run, whose every frame is its step's.
+static inline int mb_ios_wake_checks_busy(const MBIosWake *w, int want, int drive_on, int scripted) {
+  return !scripted && (want || w->wake_for >= 0 || drive_on);
+}
+
+enum {
+  // the host's frame of a slide (self_drive) presented (mb_render_drive_present); past its end, the app's frame drawn
+  // instead (MB_IOS_STEP_DRAW's path, the drive stopped and a frame asked for)
+  MB_IOS_STEP_DRIVE = 0,
+  // the host's frames on, the presenting queue busy: none presented, the next refresh's at its own time
+  MB_IOS_STEP_BUSY_DRIVE = 1,
+  // a frame due, the presenting queue busy: none built (MB_IOS_TICK_BUSY)
+  MB_IOS_STEP_BUSY = 2,
+  // a tick let go by, the link left running (MB_IOS_TICK_WAIT)
+  MB_IOS_STEP_WAIT = 3,
+  // the app's frame drawn
+  MB_IOS_STEP_DRAW = 4,
+  // nothing to draw: an adaptive settle step, or the link stopped
+  MB_IOS_STEP_IDLE = 5,
+};
+
+// What a tick does (mb_ios_wake_tick_plan), the host doing only that: `action` (MB_IOS_STEP_*), and before it the
+// host's frames ended (`stop_drive`), a frame asked for (`set_want`), the wake's timer set again where it moved
+// (`sync_timer`), the link told its rate again (`rate_again`).
+typedef struct MBIosTickPlan {
+  int action;
+  int stop_drive;
+  int set_want;
+  int sync_timer;
+  int rate_again;
+} MBIosTickPlan;
+
+// The tick for the display's frame at `target` (mb_ios_wake_tick_for), with the host's frames of a slide `drive_on`
+// (read once as the tick begins) and the presenting queue `busy`: the app drawing this one instead (its frame asked
+// for, a wake come due, held back or not) ends the host's frames, whatever it presents; otherwise they go on, drawn
+// here alone, the app asleep.
+static inline MBIosTickPlan mb_ios_wake_tick_plan(MBIosWake *w, double target, double period_ms, int want, int drive_on,
+                                                  int busy) {
+  MBIosTickPlan p = {MB_IOS_STEP_IDLE, 0, 0, 0, 0};
+  int t = mb_ios_wake_tick_for(w, target, period_ms, want, busy);
+  int app_claims = want || t == MB_IOS_TICK_DRAW || t == MB_IOS_TICK_BUSY;
+  if (drive_on && app_claims) p.stop_drive = 1;
+  if (drive_on && !app_claims) {
+    p.action = busy ? MB_IOS_STEP_BUSY_DRIVE : MB_IOS_STEP_DRIVE;
+    return p;
+  }
+  if (t == MB_IOS_TICK_BUSY) {
+    // (held back: the wake's timer as the tick left it, the link at the rate it says, a held paced frame's the
+    // display's)
+    p.action = MB_IOS_STEP_BUSY;
+    p.sync_timer = 1;
+    p.rate_again = 1;
+    return p;
+  }
+  if (t == MB_IOS_TICK_WAIT) {
+    p.action = MB_IOS_STEP_WAIT;
+    return p;
+  }
+  if (t == MB_IOS_TICK_DRAW) {
+    p.action = MB_IOS_STEP_DRAW;
+    // (the wake's frame: its timer let go of, a frame asked for)
+    if (!want) {
+      p.sync_timer = 1;
+      p.set_want = 1;
+    }
+    return p;
+  }
+  p.action = MB_IOS_STEP_IDLE;
+  return p;
+}
+
+enum {
+  // the link left running: another frame asked for
+  MB_IOS_AFTER_KEEP = 0,
+  // the link left running, told its rate now (a paced frame's next tick the wake's; the host's frames after it)
+  MB_IOS_AFTER_RATE = 1,
+  // nothing more asked: the link stopped unless adaptive glass is still settling (asked by the host only then, never
+  // after a paced or driven frame: the query takes the presenting lock the frame just handed over holds)
+  MB_IOS_AFTER_IDLE = 2,
+};
+
+// What the link does after the app's frame is drawn, `want` another, the host's frames `drive_on` (as the frame left
+// them: the app may hand them over in it), the app in the `background` or not.
+static inline int mb_ios_wake_after_draw(const MBIosWake *w, int want, int drive_on, int background) {
+  if (mb_ios_wake_keeps_paced(w, want, background)) return MB_IOS_AFTER_RATE;
+  if (drive_on && !want) return MB_IOS_AFTER_RATE;
+  if (want) return MB_IOS_AFTER_KEEP;
+  return MB_IOS_AFTER_IDLE;
+}
+
 enum {
   // nothing armed (a fire of an arming since stopped)
   MB_IOS_FIRE_NONE = 0,
