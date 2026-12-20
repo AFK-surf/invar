@@ -401,6 +401,41 @@ int main(void) {
       CHECK(g_told_n == 1 && g_told_id == id && g_told_state == 1);
       mb_host_image_free(id);
     }
+    // device published between pool acquire(NULL) and finish(): bumped gen triggers retry instead of false failure
+    {
+      size_t len = 0;
+      uint8_t *buf = make_raw_premul(16, 16, 16u * 16u * 4u, &len);
+      ID3D11Device *dev = g_test_dev;
+      g_test_dev = NULL;
+      uint64_t pre_pub_gen = g_test_dev_gen;
+      test_mb_len = len;
+      int id = mb_host_image_load_bytes(buf, 64);
+      free(buf);
+      double info[4] = {};
+      int waiting = 0;
+      for (int i = 0; i < 500 && !waiting; i++) {
+        EnterCriticalSection(&lock);
+        waiting = imgs[id].needs_reload == 1;
+        LeaveCriticalSection(&lock);
+        if (!waiting) Sleep(1);
+      }
+      CHECK(waiting);
+      uint64_t ep = 0;
+      EnterCriticalSection(&lock);
+      imgs[id].needs_reload = 0;
+      ep = imgs[id].reload_epoch;
+      LeaveCriticalSection(&lock);
+      // Simulate win_device_publish() advancing generation before finish() acquires the live device.
+      g_test_dev = dev;
+      g_test_dev_gen = pre_pub_gen + 1;
+      finish(id, -1, 0, 0, 0, 0, NULL, 0, ep, pre_pub_gen);
+      CHECK(wait_image(id, info) == 1);
+      CHECK(info[0] == 16.0 && info[1] == 16.0);
+      g_told_n = 0;
+      mb_images_tell(told_cb);
+      CHECK(g_told_n == 1 && g_told_id == id && g_told_state == 1);
+      mb_host_image_free(id);
+    }
     printf("win_image_test: small MBRAWPRE ready at once ok\n");
   }
 

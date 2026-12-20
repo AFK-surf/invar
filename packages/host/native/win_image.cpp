@@ -169,9 +169,10 @@ static void finish(int id, int state, int w, int h, int ow, int oh, ID3D11Shader
     if (srv && dev_gen != cur_gen) {
       device_mismatch = 1;
     } else if (!srv) {
-      live = (ID3D11Device *)mb_render_device_acquire(NULL);
-      // Only defer/retry a failed decode if the device actually changed or is currently torn down (not corrupt input).
-      if (!live || cur_gen != start_dev_gen) device_mismatch = 1;
+      uint64_t live_gen = cur_gen;
+      live = (ID3D11Device *)mb_render_device_acquire(&live_gen);
+      // Only defer/retry a failed decode if the device actually changed, published in between, or is currently unavailable.
+      if (!live || cur_gen != start_dev_gen || live_gen != start_dev_gen) device_mismatch = 1;
     }
     if (device_mismatch && (im->src || im->data || im->pdf)) {
       im->needs_reload = 1;
