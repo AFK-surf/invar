@@ -247,12 +247,16 @@ void mb_render_warm_start(void);
 // - If the DLL will be explicitly unloaded (FreeLibrary) without calling mb_render_init() or
 //   mb_render_init_offscreen(), call mb_render_warm_embed_discard() outside the loader lock before
 //   unloading so unconsumed COM references and pipeline resources are released cleanly.
-// Safe to race with mb_render_init() / mb_render_init_offscreen() on the UI thread (they wait for
-// completion and claim the warmed device/pipeline). Returns 1 if a warmed device + pipeline was
-// prepared, 0 if skipped (INVAR_NO_WARM=1, already warming/initialized, discarded/exiting, or failed).
+// Safe to race with mb_render_init() / mb_render_init_offscreen() on the UI thread (mb_render_init
+// waits for completion and claims the warmed device/pipeline; mb_render_init_offscreen waits for
+// completion, discards the warmed device, and creates a WARP device). Returns 1 if a warmed
+// device + pipeline was prepared, 0 if skipped (INVAR_NO_WARM=1, already warming/initialized,
+// discarded/exiting, or failed).
 int mb_render_warm_embed_sync(void);
 // Non-blocking thread-safe status of the warm-up state machine:
 //   0 = idle, 1 = running, 2 = ready (unconsumed), 3 = consumed by init, 4 = discarded/shutdown, 5 = failed.
+// Note: status 4 is also reported while discard is still tearing down; never unload the DLL on
+// status == 4 alone—wait for mb_render_warm_embed_discard() and any in-flight sync call to return.
 int mb_render_warm_embed_status(void);
 // Blocks the calling thread while warm-up is running (status == 1) and returns the settled status
 // without consuming the warmed device. Safe for host worker threads scheduling deferred UI init.

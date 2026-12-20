@@ -4152,40 +4152,9 @@ static DWORD run_self_child(const wchar_t *exe, const wchar_t *arg) {
   return code;
 }
 
-static void test_warm_start_explicit_and_exit_teardown(void) {
+static int run_warm_embed_child(void) {
   int f0 = failed;
-
-  // Preserve the caller's INVAR_NO_WARM env var (CI sets INVAR_NO_WARM=1).
-  wchar_t saved_no_warm[64] = {};
-  DWORD saved_no_warm_len = GetEnvironmentVariableW(L"INVAR_NO_WARM", saved_no_warm, 64);
-  bool had_no_warm = (saved_no_warm_len > 0 && saved_no_warm_len < 64);
-
-  // 1. Pre-main .CRT$XCU must never spawn warm_thread automatically.
-  CHECK(warm_thread == NULL);
-  CHECK(!warm_made);
-  CHECK(dev == NULL);
-  CHECK(kinds_thread == NULL);
-  CHECK(mb_render_warm_embed_status() == WARM_IDLE);
-  CHECK(!warm_is_claimed());
-
-  // 2. mb_render_warm_start() honors INVAR_NO_WARM=1.
-  SetEnvironmentVariableW(L"INVAR_NO_WARM", L"1");
-  mb_render_warm_start();
-  CHECK(warm_thread == NULL);
-  CHECK(mb_render_warm_embed_status() == WARM_IDLE);
   SetEnvironmentVariableW(L"INVAR_NO_WARM", NULL);
-
-  // 3. Explicit mb_render_warm_start() spawns warm_thread and warm_shutdown() cleanly joins both
-  // warm_thread and any spawned kinds_thread and releases unused device state.
-  mb_render_warm_start();
-  CHECK(warm_thread != NULL);
-  warm_test_reset();
-  CHECK(warm_thread == NULL);
-  CHECK(kinds_thread == NULL);
-  CHECK(!warm_made);
-  CHECK(dev == NULL);
-  CHECK(ctx == NULL);
-  CHECK(mb_render_warm_embed_status() == WARM_IDLE);
 
   // 3b. mb_render_warm_embed_sync() honors INVAR_NO_WARM=1, runs on the caller's worker thread,
   // joins kinds_thread before returning, freezes startup setters, keeps GPU3D unclaimed until init,
@@ -4221,17 +4190,13 @@ static void test_warm_start_explicit_and_exit_teardown(void) {
     CHECK(ctx != NULL);
     CHECK(mb_render_warm_embed_status() == WARM_READY);
     CHECK(!warm_is_claimed());
-    // Startup setters are frozen once warm-up has started.
     int prev_atlas = mb_atlas_size;
     int prev_video = video_support;
     mb_render_set_atlas_size(prev_atlas == 4096 ? 1024 : 4096);
     mb_render_set_video_support(!prev_video);
     CHECK(mb_atlas_size == prev_atlas);
     CHECK(video_support == prev_video);
-    // Second call while already WARM_READY is a no-op.
     CHECK(mb_render_warm_embed_sync() == 0);
-    // Unconsumed embed warm-up tears down cleanly via public mb_render_warm_embed_discard(),
-    // and terminal shutdown prevents subsequent mb_render_init() from creating a new device.
     mb_render_warm_embed_discard();
     CHECK(kinds_thread == NULL);
     CHECK(!warm_made);
@@ -4243,12 +4208,16 @@ static void test_warm_start_explicit_and_exit_teardown(void) {
     warm_test_reset();
   }
 
-  // 3c. Deterministic blocking wait (WARM_RUNNING -> mb_render_warm_embed_wait() -> WARM_READY)
-  // followed by real mb_render_init(NULL) adoption reusing the exact warmed device pointer.
+  // 3c. Deterministic blocking wait (WARM_RUNNING -> CV sleep in mb_render_warm_embed_wait() ->
+  // WARM_READY) followed by real mb_render_init(NULL) adoption reusing the exact warmed device.
+  // Parent run_self_child() enforces the overall child timeout so all worker handles are joined
+  // unconditionally before stack contexts go out of scope.
   {
     test_warm_entered_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     test_warm_pause_event = CreateEventW(NULL, TRUE, FALSE, NULL);
-    CHECK(test_warm_entered_event != NULL && test_warm_pause_event != NULL);
+    test_warm_wait_entered_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    CHECK(test_warm_entered_event != NULL && test_warm_pause_event != NULL &&
+          test_warm_wait_entered_event != NULL);
     struct ConcurrentWarmCtx {
       int rc;
     } cctx = {-1};
@@ -4267,36 +4236,36 @@ static void test_warm_start_explicit_and_exit_teardown(void) {
     };
     HANDLE wth = CreateThread(NULL, 0, worker, &cctx, 0, NULL);
     CHECK(wth != NULL);
-    if (test_warm_entered_event) WaitForSingleObject(test_warm_entered_event, 5000);
+    if (test_warm_entered_event) WaitForSingleObject(test_warm_entered_event, INFINITE);
     CHECK(mb_render_warm_embed_status() == WARM_RUNNING);
     CHECK(!warm_is_claimed());
     HANDLE wait_th = CreateThread(NULL, 0, waiter, &waiter_ctx, 0, NULL);
     CHECK(wait_th != NULL);
-    // Waiter must remain blocked while worker is paused in WARM_RUNNING.
-    CHECK(wait_th && WaitForSingleObject(wait_th, 25) == WAIT_TIMEOUT);
+    // Confirm the waiter actually entered the warm_cv wait loop while paused in WARM_RUNNING.
+    if (test_warm_wait_entered_event) WaitForSingleObject(test_warm_wait_entered_event, INFINITE);
+    CHECK(wait_th && WaitForSingleObject(wait_th, 0) == WAIT_TIMEOUT);
     if (test_warm_pause_event) SetEvent(test_warm_pause_event);
     if (wait_th) {
-      WaitForSingleObject(wait_th, 5000);
+      WaitForSingleObject(wait_th, INFINITE);
       CloseHandle(wait_th);
     }
     if (wth) {
-      WaitForSingleObject(wth, 5000);
+      WaitForSingleObject(wth, INFINITE);
       CloseHandle(wth);
     }
     if (test_warm_entered_event) { CloseHandle(test_warm_entered_event); test_warm_entered_event = NULL; }
     if (test_warm_pause_event) { CloseHandle(test_warm_pause_event); test_warm_pause_event = NULL; }
+    if (test_warm_wait_entered_event) { CloseHandle(test_warm_wait_entered_event); test_warm_wait_entered_event = NULL; }
     CHECK(cctx.rc == 1);
     CHECK(waiter_ctx.status == WARM_READY);
     CHECK(mb_render_warm_embed_status() == WARM_READY);
     CHECK(kinds_thread == NULL);
     ID3D11Device *warmed_dev = dev;
     CHECK(warmed_dev != NULL);
-    // Real embed host init consumes the warmed device in-place without recreating D3D11.
     CHECK(mb_render_init(NULL) == 1);
     CHECK(dev == warmed_dev);
     CHECK(mb_render_warm_embed_status() == WARM_CONSUMED);
     CHECK(warm_is_claimed());
-    // Late warm-up and discard after init are safe no-ops and preserve the live device.
     CHECK(mb_render_warm_embed_sync() == 0);
     mb_render_warm_embed_discard();
     CHECK(dev == warmed_dev);
@@ -4306,19 +4275,53 @@ static void test_warm_start_explicit_and_exit_teardown(void) {
     CHECK(dev == NULL && ctx == NULL);
   }
 
-  // 3d. Pipeline failure inside mb_render_warm_embed_sync() rolls back cleanly to WARM_FAILED
-  // (never WARM_CONSUMED) and leaves no leaked device/pipeline; cold init still succeeds afterwards.
+  // 3d. Cancel while WARM_RUNNING + concurrent double mb_render_warm_embed_discard().
+  {
+    test_warm_entered_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    test_warm_pause_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    CHECK(test_warm_entered_event != NULL && test_warm_pause_event != NULL);
+    struct CancelCtx {
+      int rc;
+    } cctx = {-1};
+    auto worker = [](LPVOID arg) -> DWORD {
+      CancelCtx *c = (CancelCtx *)arg;
+      c->rc = mb_render_warm_embed_sync();
+      return 0;
+    };
+    auto discarder = [](LPVOID) -> DWORD {
+      mb_render_warm_embed_discard();
+      return 0;
+    };
+    HANDLE wth = CreateThread(NULL, 0, worker, &cctx, 0, NULL);
+    CHECK(wth != NULL);
+    if (test_warm_entered_event) WaitForSingleObject(test_warm_entered_event, INFINITE);
+    HANDLE d1 = CreateThread(NULL, 0, discarder, NULL, 0, NULL);
+    HANDLE d2 = CreateThread(NULL, 0, discarder, NULL, 0, NULL);
+    CHECK(d1 != NULL && d2 != NULL);
+    // Wait until a discarder has set warm_exiting before unpausing the worker so cancellation is deterministic.
+    while (InterlockedCompareExchange(&warm_exiting, 0, 0) == 0) Sleep(1);
+    if (test_warm_pause_event) SetEvent(test_warm_pause_event);
+    if (d1) { WaitForSingleObject(d1, INFINITE); CloseHandle(d1); }
+    if (d2) { WaitForSingleObject(d2, INFINITE); CloseHandle(d2); }
+    if (wth) { WaitForSingleObject(wth, INFINITE); CloseHandle(wth); }
+    if (test_warm_entered_event) { CloseHandle(test_warm_entered_event); test_warm_entered_event = NULL; }
+    if (test_warm_pause_event) { CloseHandle(test_warm_pause_event); test_warm_pause_event = NULL; }
+    CHECK(cctx.rc == 0);
+    CHECK(mb_render_warm_embed_status() == WARM_SHUTDOWN);
+    CHECK(!warm_made && dev == NULL && ctx == NULL && kinds_thread == NULL);
+    CHECK(mb_render_init_offscreen(64.0, 64.0, 1.0) == 0);
+    CHECK(dev == NULL);
+    warm_test_reset();
+  }
+
+  // 3e. Pipeline failure rolls back cleanly to WARM_FAILED (never WARM_CONSUMED); cold init recovers.
   {
     test_fail_warm_pipeline = 1;
     CHECK(mb_render_warm_embed_sync() == 0);
     test_fail_warm_pipeline = 0;
     CHECK(mb_render_warm_embed_status() == WARM_FAILED);
     CHECK(!warm_is_claimed());
-    CHECK(!warm_made);
-    CHECK(dev == NULL);
-    CHECK(ctx == NULL);
-    CHECK(kinds_thread == NULL);
-    // Cold mb_render_init(NULL) recovers cleanly after a failed prewarm.
+    CHECK(!warm_made && dev == NULL && ctx == NULL && kinds_thread == NULL);
     CHECK(mb_render_init(NULL) == 1);
     CHECK(dev != NULL);
     CHECK(mb_render_warm_embed_status() == WARM_CONSUMED);
@@ -4326,7 +4329,19 @@ static void test_warm_start_explicit_and_exit_teardown(void) {
     warm_test_reset();
   }
 
-  // 3e. Calling warm_taken() first (cold path) transitions WARM_IDLE -> WARM_CONSUMED so a later
+  // 3f. Offscreen init after warm-up discards the warmed device and builds a fresh WARP device.
+  {
+    CHECK(mb_render_warm_embed_sync() == 1);
+    uint64_t gen0 = mb_render_device_gen();
+    CHECK(dev != NULL);
+    CHECK(mb_render_init_offscreen(64.0, 64.0, 1.0) == 1);
+    CHECK(dev != NULL && mb_render_device_gen() > gen0);
+    CHECK(mb_render_warm_embed_status() == WARM_CONSUMED);
+    win_device_teardown();
+    warm_test_reset();
+  }
+
+  // 3g. Calling warm_taken() first (cold path) transitions WARM_IDLE -> WARM_CONSUMED so a later
   // mb_render_warm_embed_sync() refuses to race cold mb_render_init() even while dev == NULL.
   CHECK(!warm_taken());
   CHECK(mb_render_warm_embed_status() == WARM_CONSUMED);
@@ -4334,16 +4349,56 @@ static void test_warm_start_explicit_and_exit_teardown(void) {
   CHECK(dev == NULL);
   warm_test_reset();
 
-  // 4. Child process tests:
+  return failed == f0 ? 0 : 4;
+}
+
+static void test_warm_start_explicit_and_exit_teardown(void) {
+  int f0 = failed;
+
+  // Preserve the caller's INVAR_NO_WARM env var (CI sets INVAR_NO_WARM=1).
+  wchar_t saved_no_warm[64] = {};
+  DWORD saved_no_warm_len = GetEnvironmentVariableW(L"INVAR_NO_WARM", saved_no_warm, 64);
+  bool had_no_warm = (saved_no_warm_len > 0 && saved_no_warm_len < 64);
+
+  // 1. Pre-main .CRT$XCU must never spawn warm_thread automatically.
+  CHECK(warm_thread == NULL);
+  CHECK(!warm_made);
+  CHECK(dev == NULL);
+  CHECK(kinds_thread == NULL);
+  CHECK(mb_render_warm_embed_status() == WARM_IDLE);
+  CHECK(!warm_is_claimed());
+
+  // 2. mb_render_warm_start() honors INVAR_NO_WARM=1.
+  SetEnvironmentVariableW(L"INVAR_NO_WARM", L"1");
+  mb_render_warm_start();
+  CHECK(warm_thread == NULL);
+  CHECK(mb_render_warm_embed_status() == WARM_IDLE);
+  SetEnvironmentVariableW(L"INVAR_NO_WARM", NULL);
+
+  // 3. Explicit mb_render_warm_start() spawns warm_thread and warm_shutdown() cleanly joins both
+  // warm_thread and any spawned kinds_thread and releases unused device state.
+  mb_render_warm_start();
+  CHECK(warm_thread != NULL);
+  warm_test_reset();
+  CHECK(warm_thread == NULL);
+  CHECK(kinds_thread == NULL);
+  CHECK(!warm_made);
+  CHECK(dev == NULL);
+  CHECK(ctx == NULL);
+  CHECK(mb_render_warm_embed_status() == WARM_IDLE);
+
+  // 4. Child process tests (isolated so real mb_render_init(NULL) does not pollute parent WARP state):
   //    a) Short-lived CLI exit without mb_render_warm_start() never spawns warm_thread and exits 0.
   //    b) Process that calls mb_render_warm_start() and exits without mb_render_init() tears down
   //       cleanly via ~WarmExitGuard() before LdrShutdownProcess and exits 0.
+  //    c) Full embed prewarm / blocking CV wait / discard / concurrent cancel / offscreen / failure suite.
   wchar_t exe[MAX_PATH * 2];
   DWORD n = GetModuleFileNameW(NULL, exe, (DWORD)(sizeof exe / sizeof exe[0]));
   CHECK(n > 0 && n < (DWORD)(sizeof exe / sizeof exe[0]));
   if (n > 0 && n < (DWORD)(sizeof exe / sizeof exe[0])) {
     CHECK(run_self_child(exe, L"--warm-cli-exit-child") == 0);
     CHECK(run_self_child(exe, L"--warm-started-exit-child") == 0);
+    CHECK(run_self_child(exe, L"--warm-embed-child") == 0);
   }
 
   SetEnvironmentVariableW(L"INVAR_NO_WARM", had_no_warm ? saved_no_warm : NULL);
@@ -4361,6 +4416,9 @@ int main(int argc, char **argv) {
     mb_render_warm_start();
     if (warm_thread == NULL) return 3;
     return 0;
+  }
+  if (argc >= 2 && strcmp(argv[1], "--warm-embed-child") == 0) {
+    return run_warm_embed_child();
   }
   test_warm_start_explicit_and_exit_teardown();
   CHECK(mb_host_frames_dropped() == 0);
