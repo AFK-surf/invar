@@ -69,6 +69,7 @@ TABLE = {
     "mb_host_window_show": ("held", "shown as the run begins (held back: at window_show)"),
     "mb_host_window_set_visible": ("held", "the first's: window_show / window_hide; another's: none yet to show"),
     "mb_host_set_window_backdrop": ("held", "put as its renderer is made"),
+    "mb_host_set_window_backdrop_rect": ("as-is", "clipped lower backdrop rect for a live window; clear succeeds, set returns 0 before window"),
     "mb_host_set_hide_to_tray": ("held", "the policy kept"),
     "mb_host_menu_setup": ("held", "the tray's menu kept, its icon put as the run starts"),
     "mb_host_set_full_screen": ("held", "made full screen as it is shown"),
