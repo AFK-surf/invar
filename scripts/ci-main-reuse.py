@@ -27,7 +27,12 @@ Path A — identical-tree same-repo PR reuse (all workflows/jobs):
      actually executed the job with `conclusion == "success"` (non-skipped),
      inspecting at most the 4 most recent main runs within that window.
 
-Path B — unchanged-input main baseline reuse (PURE_NATIVE_JOBS in ci.yml only):
+For partial macos-smoke PRs, a fresh full main run can supply the missing
+host_remote coverage if its complete input closure is unchanged.
+
+Path B — unchanged-input main baseline reuse (ci.yml only):
+  macos-arm64 and macos-smoke require a nonempty forward diff consisting
+  exclusively of known unrelated platform files against a fresh main run.
   When macos-native, linux-native, or linux-static-js-java still needs to run after Path A
   (for example because a rebase merge changed the tree SHA or the PR skipped/partially ran
   the job), inspect up to 12 recent push:main runs within 2 hours to find
@@ -63,6 +68,7 @@ PR_RUN_MAX_AGE_S = 86400  # 24 hours
 MAIN_CACHE_MAX_AGE_S = 7200  # 2 hours
 MAX_MAIN_RUNS_TO_INSPECT = 4
 MAX_NATIVE_MAIN_RUNS_TO_INSPECT = 12
+MACOS_BASELINE_JOBS = frozenset({"macos-arm64", "macos-smoke"})
 PURE_NATIVE_JOBS = frozenset({"macos-native", "linux-native", "linux-static-js-java"})
 
 # Windows-prefixed headers under packages/host/native/ that are also compiled by
@@ -411,6 +417,66 @@ def path_invalidates_job(job: str, workflow: str, path: str) -> bool:
     return False
 
 
+# The gate checks out only two scripts. The full-checkout self-test verifies
+# this local dependency closure for the remote library and its guest.
+HOST_REMOTE_PACKAGES = frozenset({
+    "causal", "codec", "collections", "damage", "flex", "halt", "host_remote",
+    "hostapi", "paint", "pixels", "redacted", "shader_source", "signals",
+    "skia", "text", "ui", "ui_context", "ui_effect", "view",
+})
+
+
+def other_platform_file(name: str) -> bool:
+    return ("/" not in name and name not in NATIVE_SHARED_FILES and name not in NATIVE_TEST_WIN_HEADERS
+            and name.startswith(("linux_", "gles_", "win_", "android_"))
+            and not name.endswith((".m", ".mm", ".metal", ".swift")))
+
+
+def path_invalidates_host_remote(workflow: str, path: str) -> bool:
+    path = normalize_path(path).lower()
+    workflow = normalize_path(workflow).lower()
+    if path in (workflow, f".github/workflows/{workflow}", "scripts/ci-macos-relevant.py"):
+        return True
+    if any(fnmatch.fnmatchcase(path, pattern.lower()) for pattern in COMMON_INVALIDATE):
+        return True
+    if path.startswith(("packages/host_remote/", "packages/host/remote/", "packages/host/wire/",
+                        "packages/host/compat/")) or path == "packages/host/pion.toml":
+        return True
+    if path.startswith("packages/host/native/"):
+        return not other_platform_file(path.removeprefix("packages/host/native/"))
+    root, _, rest = path.partition("/")
+    package, _, rel = rest.partition("/")
+    return (root == "packages" and package in HOST_REMOTE_PACKAGES
+            and not rel.startswith("tests/") and not rel.endswith("_test.pion"))
+
+
+# Cross-platform inputs of doctor, renderer audits and the macOS CAS trim.
+MACOS_SHARED_INPUTS = frozenset({
+    "packages/host/tests/win_v19_portable_hlsl.h",  # Read by film tests on Metal.
+    "packages/host/native/win_shaders_baked.h", "packages/host/native/win_render.cpp",
+    "packages/host/native/gles_render.h", "website/app/pion.lock",
+    "packages/host_web/pion.lock", "packages/lg_web/pion.lock",
+    "web/host.js", "web/host_webgpu.js", "web/pion_host_bridge.mjs",
+    "web/pion_wasm_rt_web.mjs", "web/pion_wasm_rt_web.min.mjs", "web/index.html",
+})
+
+
+def is_strictly_non_macos_path(path: str) -> bool:
+    if path.rsplit("/", 1)[-1].startswith(("apple_", "mac_", "ios_", "egl_")):
+        return False
+    if path.lower() in MACOS_SHARED_INPUTS or path.endswith(".md"):
+        return False
+    if path.startswith(("android/", "web/", "website/", "packages/host_web/", "packages/lg_web/")):
+        return True
+    if path.startswith(("packages/host/native/", "packages/host/tests/")):
+        return other_platform_file(path.split("/", 3)[3])
+    return path in {
+        "packages/host/tools/bake_win_shaders.c", "packages/host/tools/fetch-webview2.sh",
+        ".github/workflows/win-shaders.yml", "scripts/ci-win-relevant.py",
+        "scripts/check-linux-host.sh", "scripts/check-android-host.sh",
+    }
+
+
 def make_github_fetcher(
     api_base: str,
     token: str,
@@ -575,13 +641,25 @@ def extract_compare_paths(compare_payload: object, *, allow_identical: bool = Fa
         if not isinstance(entry, dict):
             return None
         fn = entry.get("filename")
-        if not isinstance(fn, str) or not fn:
+        if not isinstance(fn, str) or not fn.strip():
             return None
         paths.append(fn)
         prev = entry.get("previous_filename")
-        if isinstance(prev, str) and prev:
+        if entry.get("status") == "renamed" or "previous_filename" in entry:
+            if not isinstance(prev, str) or not prev.strip():
+                return None
             paths.append(prev)
     return paths
+
+
+def complete_forward_paths(payload: object) -> list[str] | None:
+    if not isinstance(payload, dict):
+        return None
+    count = payload.get("total_commits")
+    commits = payload.get("commits")
+    if type(count) is not int or not 0 < count < 250 or not isinstance(commits, list) or len(commits) != count:
+        return None
+    return extract_compare_paths(payload) or None
 
 
 def evaluate_reuse(
@@ -706,7 +784,10 @@ def evaluate_reuse(
         compare_cache[key] = res
         return res
 
+    partial_smoke_pr: int | None = None
+
     def run_pr_exact_tree_reuse() -> None:
+        nonlocal partial_smoke_pr
         # Step 1: find the newest completed same-repo PR run with exact tree_id match (within 24h, strictly green).
         try:
             pr_runs = fetcher(
@@ -775,7 +856,7 @@ def evaluate_reuse(
         for job in candidates:
             if job not in pr_succeeded:
                 decisions[job] = Decision(True, f"job did not succeed in PR run {pr_run_id}")
-            elif not has_full_coverage(job, pr_succeeded[job]):
+            elif job != "macos-smoke" and not has_full_coverage(job, pr_succeeded[job]):
                 decisions[job] = Decision(True, f"job ran only in part in PR run {pr_run_id} (no full-coverage step)")
             else:
                 after_pr.append(job)
@@ -800,6 +881,13 @@ def evaluate_reuse(
             hit = next((p for p in touched_paths if path_invalidates_job(job, workflow, p)), None)
             if hit is not None:
                 decisions[job] = Decision(True, f"diff touches cache/core path {hit}")
+            elif job == "macos-smoke" and not has_full_coverage(job, pr_succeeded[job]):
+                decisions[job] = Decision(True, f"partial smoke coverage in PR run {pr_run_id}")
+                steps = pr_succeeded[job].get("steps")
+                if (complete_forward_paths(compare_payload) and isinstance(steps, list) and steps
+                        and all(isinstance(st, dict) and (st.get("name") != FULL_COVERAGE_STEPS[job]
+                                or st.get("conclusion") == "skipped") for st in steps)):
+                    partial_smoke_pr = pr_run_id
             elif job in NO_ROLLING_CACHE_JOBS:
                 decisions[job] = Decision(
                     False,
@@ -857,10 +945,9 @@ def evaluate_reuse(
 
     run_pr_exact_tree_reuse()
 
-    # Step 5: For pure native jobs in ci.yml that still need to run after PR exact-tree reuse,
-    # skip if no native inputs changed since the newest fresh (<= 2h) green full-coverage push:main run.
+    # Step 5: share the same baseline scan and compare cache for partial PRs and Path B.
     if workflow == "ci.yml":
-        native_unresolved = [j for j in candidates if j in PURE_NATIVE_JOBS and decisions[j].run]
+        native_unresolved = [j for j in candidates if j in (PURE_NATIVE_JOBS | MACOS_BASELINE_JOBS) and decisions[j].run]
         if native_unresolved:
             workflow_runs, err = get_main_runs()
             if workflow_runs is not None:
@@ -878,6 +965,9 @@ def evaluate_reuse(
                     still_unresolved: list[str] = []
                     for job in native_unresolved:
                         job_obj = main_completed.get(job)
+                        if job_obj is None and job in MACOS_BASELINE_JOBS:
+                            decisions[job] = Decision(True, f"missing {job} in main run {main_run_id}")
+                            continue
                         if job_obj is None or job_obj.get("conclusion") == "skipped":
                             still_unresolved.append(job)
                             continue
@@ -895,13 +985,13 @@ def evaluate_reuse(
                             )
                             continue
                         comp_ts = parse_iso8601(job_obj.get("completed_at"))
-                        if comp_ts is None or (now - comp_ts) > MAIN_CACHE_MAX_AGE_S:
+                        if comp_ts is None or not 0 <= now - comp_ts <= MAIN_CACHE_MAX_AGE_S:
                             decisions[job] = Decision(
                                 True,
                                 f"latest non-skipped main run {main_run_id} completed_at missing or >2h old",
                             )
                             continue
-                        if not is_valid_sha(raw_head_sha):
+                        if not is_valid_sha(raw_head_sha) or is_all_zero_sha(raw_head_sha):
                             decisions[job] = Decision(
                                 True,
                                 f"latest non-skipped main run {main_run_id} has invalid head_sha",
@@ -915,6 +1005,21 @@ def evaluate_reuse(
                     cmp_payload, cmp_err = get_compare_payload(baseline_sha)
                     if cmp_err is not None:
                         decisions[job] = Decision(True, f"compare since green main run {rid} failed: {cmp_err}")
+                        continue
+                    if job in MACOS_BASELINE_JOBS:
+                        paths = complete_forward_paths(cmp_payload)
+                        baseline = f"full main run {rid} ({baseline_sha[:12]})"
+                        if not paths:
+                            decisions[job] = Decision(True, f"empty or incomplete compare since {baseline}")
+                        elif (job == "macos-smoke" and partial_smoke_pr is not None
+                              and not any(path_invalidates_host_remote(workflow, p) for p in paths)):
+                            decisions[job] = Decision(
+                                False, f"exact-tree PR run {partial_smoke_pr}, host_remote unchanged since {baseline}",
+                            )
+                        elif all(is_strictly_non_macos_path(p) for p in paths):
+                            decisions[job] = Decision(False, f"only non-macOS changes since {baseline}")
+                        else:
+                            decisions[job] = Decision(True, f"possible {job} input changes since {baseline}")
                         continue
                     cmp_paths = extract_compare_paths(cmp_payload, allow_identical=True)
                     if cmp_paths is None:
@@ -948,7 +1053,11 @@ def self_test() -> int:
     iso_stale = datetime.fromtimestamp(now - 7201, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     iso_pr_expired = datetime.fromtimestamp(now - 90000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    scenarios = 0
+
     def expect(name: str, got: dict[str, Decision], want: dict[str, bool]) -> None:
+        nonlocal scenarios
+        scenarios += 1
         for job, want_run in want.items():
             d = got.get(job)
             if d is None or d.run != want_run:
@@ -2331,11 +2440,161 @@ def self_test() -> int:
         {"linux-static-js-java": False},
     )
 
+    # Both new paths must use the newest actual execution and a complete forward diff.
+    def mac_baseline(path: str, *, partial=False, previous=None, conclusion="success",
+                     full=True, ts=iso_recent, diff=None, step3=None, fail_on=None):
+        names = ["macos-smoke"] if partial else ["macos-arm64", "macos-smoke"]
+        entry = {"filename": path}
+        if previous is not None:
+            entry.update(status="renamed", previous_filename=previous)
+        compare = {"status": "ahead", "total_commits": 1, "commits": [{}], "files": [entry]}
+        return evaluate_reuse(
+            repo=repo, workflow="ci.yml", before=before, head=head, head_tree=tree if partial else "b" * 40,
+            jobs=names, now_epoch=now,
+            fetcher=make_mock(
+                pr_jobs={"jobs": [native_main_job("macos-smoke", step_conclusion="skipped")]},
+                compare={**compare, **(step3 or {})},
+                main_runs={"workflow_runs": [native_main_run(901), native_main_run(902, ts=ts),
+                                             native_main_run(903, base_sha_older, ts=ts)]},
+                main_jobs_by_id={
+                    901: {"jobs": [native_main_job(j, conclusion="skipped") for j in names]},
+                    902: {"jobs": [native_main_job(j, conclusion=conclusion, with_full_step=full,
+                                                  completed_at=ts) for j in names]},
+                    903: {"jobs": [native_main_job(j) for j in names]},
+                },
+                compare_by_base={base_sha: {**compare, **(diff or {})}}, fail_on=fail_on,
+            ),
+        )
+
+    for path in ("packages/UI/src/x.pion", "packages/Host_remote/src/a.pion", "Pion.lock",
+                 "./.github/workflows/CI.yml", r"packages\Host\native\WIN_BACKDROP.H"):
+        if not path_invalidates_host_remote("ci.yml", path):
+            errors.append(f"case-insensitive host_remote input missed: {path}")
+
+    ui_test = "packages/ui/tests/foo_test.pion"
+    for path in (ui_test, "packages/host/native/gles_render.h", "packages/ui/src/journal_test.pion"):
+        got = mac_baseline(path, partial=True)
+        expect(path, got, {"macos-smoke": False})
+        if not all(key in got["macos-smoke"].reason for key in ("101", "902", base_sha[:12])):
+            errors.append(f"missing partial smoke provenance: {got}")
+    for path in ("packages/ui/src/journal.pion", "packages/ui/pion.toml", "packages/host_remote/tests/check.sh",
+                 "packages/host/native/apple_render.m", "packages/host/native/egl_context.c",
+                 "packages/host/remote/iv_mac.m", "packages/host/wire/iv_wire.h", "packages/host/compat/moonbit.h",
+                 "packages/host/native/win_backdrop.h", "pion.lock", "scripts/ci-macos-relevant.py"):
+        expect(path, mac_baseline(path, partial=True), {"macos-smoke": True})
+    expect("partial step 3", mac_baseline(ui_test, partial=True, step3={"files": [{"filename": "pion.lock"}]}),
+           {"macos-smoke": True})
+
+    android = "android/src/App.java"
+    for path in (android, "packages/host/native/gles_extra.h", "packages/host/native/win_app.c",
+                 "packages/host/tests/android_sp_present_test.c", "packages/host/tests/linux_idle_test.c",
+                 ".github/workflows/win-shaders.yml", "scripts/check-android-host.sh"):
+        expect(path, mac_baseline(path), {"macos-arm64": False, "macos-smoke": False})
+    for path in ("unknown", "pion.lock", ".github/workflows/ci.yml", "packages/host/native/egl_context.c",
+                 ui_test, "packages/ui/src/journal.pion", "docs/new.md", *MACOS_SHARED_INPUTS,
+                 *(f"packages/host/native/{p}" for p in NATIVE_SHARED_FILES | NATIVE_TEST_WIN_HEADERS)):
+        expect(path, mac_baseline(path), {"macos-arm64": True, "macos-smoke": True})
+    expect("partial main", mac_baseline(android, full=False), {"macos-arm64": False, "macos-smoke": True})
+    for partial in (True, False):
+        for kwargs in (
+            {"conclusion": "failure"}, {"ts": iso_stale}, {"previous": "packages/host/native/mac_app.m"},
+            {"previous": ""}, {"fail_on": f"compare/{base_sha}"}, {"diff": {"files": []}},
+            {"diff": {"status": "diverged"}}, {"diff": {"total_commits": 2}},
+            {"diff": {"total_commits": 250, "commits": [{}] * 250}},
+            {"diff": {"files": [{"filename": android}] * 300}},
+        ):
+            got = mac_baseline(ui_test if partial else android, partial=partial, **kwargs)
+            expect(f"mac baseline partial={partial} {str(kwargs)[:60]}", got, {j: True for j in got})
+
     # 10g. Structural closure guard (when full repo checkout is present; skipped in sparse checkout):
     # every source & local #include/#import compiled by check-ios-host.sh / check-linux-host.sh /
     # check-android-host.sh / packages/host/wire must invalidate its respective job.
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    remote_sources = []
+    if os.path.isfile(os.path.join(repo_root, "packages/host_remote/pion.toml")):
+        import ast
+        from pathlib import Path
+        import tomllib
+
+        root = Path(repo_root)
+        remote = root / "packages/host_remote"
+        guest = remote / "tests/guest"
+        pending = [remote, guest]
+        visited = set()
+        while pending:
+            directory = pending.pop()
+            if directory in visited:
+                continue
+            visited.add(directory)
+            manifest_path = directory / "pion.toml"
+            if not manifest_path.is_file():
+                raise AssertionError(f"Missing host_remote dependency manifest: {manifest_path}")
+            manifest = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
+            for dep in manifest.get("dependencies", {}).values():
+                if isinstance(dep, dict) and "path" in dep:
+                    pending.append((directory / dep["path"]).resolve())
+            for source in manifest.get("link", {}).get("macos", {}).get("c_sources", []):
+                remote_sources.append((directory / source).resolve().relative_to(root).as_posix())
+        expected = {root / "packages" / name for name in HOST_REMOTE_PACKAGES} | {guest}
+        if visited != expected:
+            errors.append(f"host_remote dependency mismatch: {visited ^ expected}")
+
+        print(f"Checked {len(visited) - 1} remote packages")
+
+        # The Windows gate checks out package manifests without the macOS selector or CLI.
+        if (
+            (root / "scripts/ci-macos-pkgs.py").is_file()
+            and (root / ".github/workflows/ci.yml").is_file()
+            and (root / "scripts/invar").is_file()
+        ):
+            # Check the package selector, actual CI locks and CLI inputs independently of the allowlist.
+            selected = subprocess.check_output(
+                [sys.executable, "scripts/ci-macos-pkgs.py", "--all"], cwd=root, text=True
+            ).splitlines()
+            protected = set(COMMON_INVALIDATE)
+            for job in MACOS_BASELINE_JOBS:
+                protected.update(JOB_INVALIDATE[job])
+            # Runtime fixtures need not appear in a manifest or a native include.
+            import runpy
+            needs_macos = runpy.run_path(str(root / "scripts/ci-macos-relevant.py"))["needs_macos"]
+            literal = re.compile(r'"(?:\.\.?/)*(packages/[^"\n]+)"')
+            runtime_inputs = set()
+            for spec in selected:
+                directory = spec if spec.startswith("examples/") else f"packages/{spec}"
+                protected.add(f"{directory}/pion.toml")
+                for source in (root / directory).rglob("*.pion"):
+                    for ref in literal.findall(source.read_text(encoding="utf-8")):
+                        if (root / ref).is_file():
+                            runtime_inputs.add(os.path.normpath(ref).replace(os.sep, "/"))
+            for ref in sorted(runtime_inputs):
+                if not needs_macos(ref) or is_strictly_non_macos_path(ref):
+                    errors.append(f"macOS runtime fixture excluded by gate: {ref}")
+            print(f"Checked macOS runtime fixtures: {sorted(runtime_inputs)}")
+            workflow_text = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+            protected.update(re.search(r"^  CAS_LOCKS: (.+)$", workflow_text, re.M).group(1).split(","))
+            cli = (root / "scripts/invar").read_text(encoding="utf-8")
+            for node in ast.parse(cli).body:
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                    if node.targets[0].id == "WEB_RUNTIME_FILES":
+                        protected.update(f"web/{name}" for name in ast.literal_eval(node.value))
+                    if node.targets[0].id == "RENDERER_LOCKSTEP":
+                        protected.update(path for path, _ in ast.literal_eval(node.value))
+            protected.update(f"packages/host/native/{name}" for name in re.findall(
+                r'"native", "((?:win|linux|gles|android)_[-.\w]+)"', cli))
+            print(f"Checked {len(selected)} macOS package selections")
+            for path in protected:
+                if is_strictly_non_macos_path(path):
+                    errors.append(f"allowlisted macOS input: {path}")
+            for path in root.glob("packages/host/*/*"):
+                rel = path.relative_to(root).as_posix()
+                if is_strictly_non_macos_path(rel) and (
+                    path.name.startswith(("apple_", "mac_", "ios_", "egl_"))
+                    or any(path_invalidates_job(job, "ci.yml", rel) for job in MACOS_BASELINE_JOBS)
+                ):
+                    errors.append(f"allowlisted macOS host input: {rel}")
+
     for script_rel, job_name in (
+        ("packages/host_remote/tests/check.sh", "host_remote"),
         ("scripts/check-ios-host.sh", "macos-native"),
         ("scripts/check-linux-host.sh", "linux-native"),
         ("scripts/check-android-host.sh", "linux-static-js-java"),
@@ -2345,6 +2604,13 @@ def self_test() -> int:
             continue
         with open(script_path, encoding="utf-8") as f:
             script_text = f.read()
+        if job_name == "host_remote":
+            # check.sh runs from its own directory. External GPU sources are pinned by pion.lock.
+            script_text = script_text.replace('$host/', 'packages/host/').replace('-I"', '-I')
+            for source in re.findall(r'(?:^|\s)"?([.\w/-]+\.(?:c|cc|cpp|m|mm))(?=["\s])', script_text, re.M):
+                if not source.startswith("packages/"):
+                    source = os.path.normpath(os.path.join(os.path.dirname(script_rel), source))
+                remote_sources.append(source)
         roots = sorted(
             {
                 m
@@ -2356,6 +2622,8 @@ def self_test() -> int:
         inc_re = re.compile(r'^[ \t]*#[ \t]*(?:include|import)[ \t]*"([^"]+)"', re.M)
         seen: set[str] = set()
         todo = list(roots)
+        if job_name == "host_remote":
+            todo.extend(remote_sources)
         while todo:
             rel = todo.pop()
             if rel in seen:
@@ -2369,8 +2637,15 @@ def self_test() -> int:
                     if os.path.isfile(os.path.join(repo_root, cand)):
                         todo.append(cand)
                         break
+        if job_name == "host_remote":
+            print(f"Checked {len(seen)} local host_remote sources and headers")
         for p in sorted(seen):
-            if not path_invalidates_job(job_name, "ci.yml", p):
+            if job_name in ("host_remote", "macos-native") and is_strictly_non_macos_path(p):
+                errors.append(f"allowlisted {job_name} input: {p}")
+            if job_name == "host_remote":
+                if not path_invalidates_host_remote("ci.yml", p):
+                    errors.append(f"host_remote closure: {p} does not invalidate host_remote")
+            elif not path_invalidates_job(job_name, "ci.yml", p):
                 errors.append(f"{job_name} closure: {p} (from {script_rel}) does not invalidate {job_name}")
     wire_test_path = os.path.join(repo_root, "packages", "host", "wire", "iv_wire_test.c")
     if os.path.isfile(wire_test_path):
@@ -2396,7 +2671,7 @@ def self_test() -> int:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
         return 1
-    print(f"OK: ci-main-reuse.py self-test passed ({len(invalidation_cases) + 57} scenarios)")
+    print(f"OK: ci-main-reuse.py self-test passed ({scenarios} scenarios)")
     return 0
 
 

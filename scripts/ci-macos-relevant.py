@@ -80,6 +80,7 @@ OTHER_PLATFORM = (
     "packages/host/tests/linux_*",
     "packages/host/tests/gles_*",
     "packages/host/tests/win_*",
+    "packages/host/tests/android_*",
     "packages/host/tools/bake_win_shaders.c",
     "packages/host/tools/fetch-webview2.sh",
     "examples/embed_host/host_win.c",
@@ -123,6 +124,7 @@ APPLE_NATIVE_OTHER = (
     "packages/host/tests/linux_*",
     "packages/host/tests/gles_*",
     "packages/host/tests/win_*",
+    "packages/host/tests/android_*",
     "**/*.md",
 )
 # Dual-process Metal tests in macos-smoke.
@@ -155,6 +157,9 @@ def match(path, patterns):
 
 
 def needs_macos(path):
+    # The film suite reads this fixture at runtime and renders it on Metal.
+    if path.lower() == "packages/host/tests/win_v19_portable_hlsl.h":
+        return True
     return match(path, NEED) and not match(path, OTHER_PLATFORM)
 
 
@@ -300,6 +305,8 @@ SELF_TEST = {
     "packages/host/native/android/Foo.java": False,
     "packages/host/tests/apple_idle_test.m": True,
     "packages/host/tests/win_idle_test.c": False,
+    "packages/host/tests/win_v19_portable_hlsl.h": True,
+    "packages/host/tests/win_other.h": False,
     "packages/host/compat/pion_mb_compat.c": True,
     "packages/hostapi/native/wake_bridge.c": True,
     "packages/hostapi/src/host.pion": True,
@@ -378,6 +385,14 @@ def main(argv):
             for p, want in SCOPE_SELF_TEST.items()
             if (got := (needs_apple_native(p), needs_web_shaders(p))) != want
         ]
+        for name in ("android_sp_present_test.c", "mac_app_test.m", "apple_idle_test.m",
+                     "egl_age_test.c", "hotkey_and_single_instance_test.c"):
+            d = pr_files_decision(json.dumps([_rec(f"packages/host/tests/{name}")]))
+            expected = not name.startswith("android_")
+            if (d["macos"], d["apple_native"], d["web_shaders"], d["host_remote"]) != (
+                expected, expected, False, False
+            ):
+                bad.append(f"unexpected host test scopes for {name}: {d}")
         both = scopes(["packages/ui/src/a.pion", "web/host.js", "packages/host/native/ios_app.m"])
         if both != {"apple_native": True, "web_shaders": True, "host_remote": False}:
             bad.append(f"scopes of a mixed change: {both}")
