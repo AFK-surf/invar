@@ -1409,6 +1409,10 @@ void iv_remote_set_unhandled_key_handler(int id, iv_mac_unhandled_key_handler_fn
 
 void iv_remote_flags(int id, int bits) { iv_mac_flags(iv_remote_view(id), bits); }
 
+void iv_remote_set_hit_rects(int id, const double *rects, int count) {
+  iv_mac_set_hit_rects(iv_remote_view(id), rects, count);
+}
+
 void iv_remote_set_paused(int id, int paused) {
   IVSurface *s = surfaces[@(id)];
   if (!s || s->paused == (paused != 0)) return;

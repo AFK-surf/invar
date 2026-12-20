@@ -91,6 +91,26 @@ static void test_input(void) {
   iv_mac_flags(view, 0);
   assert([v becomeFirstResponder] && focus && v.accessibilityChildren == tree);
   test_hover(v);
+  // Per-region hit rects (top-left coords on 100x80 unflipped view: top-left y in [10, 30]
+  // maps to AppKit bottom-left y in [50, 70]): points inside hit rect accept hitTest:,
+  // points outside reject hitTest:, yet pointer moves outside are still forwarded; clearing restores.
+  double hr[4] = {10.0, 10.0, 20.0, 20.0};
+  iv_mac_set_hit_rects(view, hr, 1);
+  assert([v hitTest:NSMakePoint(15, 65)] == v);
+  assert([v hitTest:NSMakePoint(35, 65)] == nil);
+  int movesBefore = moves;
+  [v mouseMoved:mouse_event(NSEventTypeMouseMoved, 35)];
+  assert(moves == movesBefore + 1);
+  // Deduplicate same-timestamp mouseMoved: delivery on hit-rect view (even if live cursor moved 1pt).
+  NSEvent *mvDup1 = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:NSMakePoint(35, 65)
+      modifierFlags:0 timestamp:42.5 windowNumber:0 context:nil eventNumber:0 clickCount:0 pressure:0];
+  NSEvent *mvDup2 = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:NSMakePoint(36, 65)
+      modifierFlags:0 timestamp:42.5 windowNumber:0 context:nil eventNumber:0 clickCount:0 pressure:0];
+  [v mouseMoved:mvDup1];
+  [v mouseMoved:mvDup2];
+  assert(moves == movesBefore + 2);
+  iv_mac_set_hit_rects(view, NULL, 0);
+  assert([v hitTest:NSMakePoint(35, 65)] == v);
   iv_mac_ime(view, "abc", 3, 1, 1, 1, 2, 3, 4);
   [v setMarkedText:@"字" selectedRange:NSMakeRange(1, 0) replacementRange:NSMakeRange(NSNotFound, 0)];
   assert(v.hasMarkedText && v.markedRange.location == 1 && v.selectedRange.location == 2);
@@ -100,6 +120,85 @@ static void test_input(void) {
   assert([v resignFirstResponder] && !focus);
   iv_mac_detach(view);
   assert(!v.superview);
+
+  // 1) Detach & hide/unhide while pointer is outside hit rects must restore host window ignoresMouseEvents.
+  NSWindow *hostWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 80)
+                                                  styleMask:NSWindowStyleMaskBorderless
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+  hostWin.releasedWhenClosed = NO;
+  NSView *winContent = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 100, 80)];
+  hostWin.contentView = winContent;
+  hostWin.ignoresMouseEvents = NO;
+  void *wview = NULL;
+  assert(iv_mac_attach((__bridge void *)winContent, &input, 0, &wview) == IV_OK);
+  NSView *wv = (__bridge NSView *)wview;
+  double farRect[4] = {-100000.0, -100000.0, 1.0, 1.0};
+  iv_mac_set_hit_rects(wview, farRect, 1);
+  assert(hostWin.ignoresMouseEvents == YES);
+  // Hiding the sole hit-rect view restores original ignoresMouseEvents = NO; unhiding re-applies YES.
+  wv.hidden = YES;
+  assert(hostWin.ignoresMouseEvents == NO);
+  wv.hidden = NO;
+  assert(hostWin.ignoresMouseEvents == YES);
+  // Attaching a normal clickable sibling keeps host window clickable (ignoresMouseEvents == NO).
+  void *sibling = NULL;
+  assert(iv_mac_attach((__bridge void *)winContent, &input, 0, &sibling) == IV_OK);
+  assert(hostWin.ignoresMouseEvents == NO);
+  iv_mac_detach(sibling);
+  assert(hostWin.ignoresMouseEvents == YES);
+  // Detaching the hit-rect view restores hostWin.ignoresMouseEvents = NO.
+  iv_mac_detach(wview);
+  assert(hostWin.ignoresMouseEvents == NO);
+
+  // 2) Host window with initial ignoresMouseEvents = YES restores to YES when cleared/detached.
+  hostWin.ignoresMouseEvents = YES;
+  void *wview2 = NULL;
+  assert(iv_mac_attach((__bridge void *)winContent, &input, 0, &wview2) == IV_OK);
+  iv_mac_set_hit_rects(wview2, farRect, 1);
+  assert(hostWin.ignoresMouseEvents == YES);
+  iv_mac_set_hit_rects(wview2, NULL, 0);
+  assert(hostWin.ignoresMouseEvents == YES);
+  iv_mac_detach(wview2);
+  assert(hostWin.ignoresMouseEvents == YES);
+
+  // 3) Dual hit-rect views on one visible window: view A (x in [36, 100]) and view B (x in [0, 36)).
+  // At x=35 (inside B, outside A), B wins hitTest:, A rejects hitTest:, and both receive exactly one
+  // move callback for the same timestamp without double-firing.
+  hostWin.ignoresMouseEvents = NO;
+  [hostWin orderFront:nil];
+  iv_mac_input inputA = input;
+  inputA.context = (__bridge void *)tree;
+  void *viewA = NULL, *viewB = NULL;
+  assert(iv_mac_attach((__bridge void *)winContent, &inputA, 0, &viewA) == IV_OK);
+  assert(iv_mac_attach((__bridge void *)winContent, &inputA, 0, &viewB) == IV_OK);
+  NSView *vA = (__bridge NSView *)viewA;
+  NSView *vB = (__bridge NSView *)viewB;
+  double rectA[4] = {36.0, 0.0, 64.0, 80.0};
+  double rectB[4] = {0.0, 0.0, 36.0, 80.0};
+  iv_mac_set_hit_rects(viewA, rectA, 1);
+  iv_mac_set_hit_rects(viewB, rectB, 1);
+  assert([winContent hitTest:NSMakePoint(35, 40)] == vB);
+  assert([winContent hitTest:NSMakePoint(40, 40)] == vA);
+  if (hostWin.occlusionState & NSWindowOcclusionStateVisible) {
+    NSEvent *ev35 = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:NSMakePoint(35, 40)
+        modifierFlags:0 timestamp:99.25 windowNumber:hostWin.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
+    int mBefore = moves;
+    [vB mouseMoved:ev35];
+    [vB mouseMoved:ev35];
+    int movesB = moves - mBefore;
+    assert(movesB == 1);
+    int mBeforeA = moves;
+    [vA mouseMoved:ev35];
+    [vA mouseMoved:ev35];
+    int movesA = moves - mBeforeA;
+    assert(movesA == 1);
+  }
+  iv_mac_detach(viewA);
+  iv_mac_detach(viewB);
+  assert(hostWin.ignoresMouseEvents == NO);
+  [hostWin close];
+
   puts("headless view: input, focus, hit policy, accessibility, IME ok");
 }
 

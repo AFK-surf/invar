@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreText/CoreText.h>
 #include "iv_mac.h"
+#include "../native/hit_rects.h"
 #include "../native/mac_font.h"
 
 static void (*frame_request)(void *);
@@ -26,6 +27,11 @@ void mb_host_request_frame(void) {
   NSTrackingArea *tracking;
   BOOL hovered;
   NSUInteger captured;
+  MbHitRects hitRects;
+  BOOL hitDragActive;
+  BOOL passiveHovered;
+  NSTimeInterval lastMoveTs;
+  NSPoint lastMovePt;
 }
 @property(nonatomic) NSRect caretRect;
 @property(nonatomic, copy) NSString *mirror;
@@ -37,8 +43,20 @@ void mb_host_request_frame(void) {
 @property(nonatomic) BOOL imeActive;
 @end
 
+static void iv_mac_recompute_window_ignores(NSWindow *w, NSPoint screenPt);
+
 @implementation IVInputView
 - (BOOL)isFlipped { return YES; }
+- (void)viewDidHide {
+  [super viewDidHide];
+  hitDragActive = NO;
+  passiveHovered = NO;
+  if (self.window) iv_mac_recompute_window_ignores(self.window, NSEvent.mouseLocation);
+}
+- (void)viewDidUnhide {
+  [super viewDidUnhide];
+  if (self.window) iv_mac_recompute_window_ignores(self.window, NSEvent.mouseLocation);
+}
 - (BOOL)isOpaque { return NO; }
 - (BOOL)acceptsFirstResponder { return mb_embed_should_focus(1, flags); }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
@@ -58,6 +76,7 @@ void mb_host_request_frame(void) {
 - (NSView *)hitTest:(NSPoint)p {
   if (mb_embed_is_click_through(1, flags)) return nil;
   NSPoint q = [self convertPoint:p fromView:self.superview];
+  if (hitRects.active && !hitDragActive && !mb_hit_rects_contains(&hitRects, q.x, q.y)) return nil;
   if (input.hit && !input.hit(input.context, q.x, q.y)) return nil;
   return [super hitTest:p];
 }
@@ -104,13 +123,32 @@ void mb_host_request_frame(void) {
   }
   [self forwardEvent:event];
 }
+- (BOOL)forwardMoveDedup:(NSEvent *)event point:(NSPoint)q {
+  NSTimeInterval ts = event ? event.timestamp : 0.0;
+  if (ts > 0.0 && ts == lastMoveTs) {
+    return NO;
+  }
+  lastMoveTs = ts;
+  lastMovePt = q;
+  return input.event && input.event(input.context, (__bridge void *)event, q.x, q.y);
+}
 - (void)mouseMoved:(NSEvent *)event {
+  NSPoint q = [self convertPoint:event.locationInWindow fromView:nil];
   if (![self ownsPoint:event.locationInWindow]) {
+    if (hitRects.active && !mb_embed_is_click_through(1, flags) && !self.hiddenOrHasHiddenAncestor) {
+      NSWindow *w = self.window;
+      BOOL visible = !w || (w.occlusionState & NSWindowOcclusionStateVisible) != 0;
+      if (visible && NSPointInRect(q, self.bounds)) {
+        hovered = YES;
+        [self forwardMoveDedup:event point:q];
+        return;
+      }
+    }
     [self leave:event];
     return;
   }
   hovered = YES;
-  [self forwardEvent:event];
+  [self forwardMoveDedup:event point:q];
 }
 - (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)mouseExited:(NSEvent *)event { [self leave:event]; }
@@ -120,6 +158,9 @@ static NSUInteger button_mask(NSEvent *event) {
 }
 - (void)beginCapture:(NSEvent *)event {
   captured |= button_mask(event);
+  if (hitRects.active && !mb_embed_is_click_through(1, flags)) {
+    hitDragActive = YES;
+  }
   hovered = YES;
   [self forwardEvent:event];
 }
@@ -131,6 +172,10 @@ static NSUInteger button_mask(NSEvent *event) {
 - (void)mouseDragged:(NSEvent *)event { [self forwardEvent:event]; }
 - (void)mouseUp:(NSEvent *)event {
   captured &= ~button_mask(event);
+  if (captured == 0 && hitDragActive) {
+    hitDragActive = NO;
+    if (self.window) iv_mac_recompute_window_ignores(self.window, NSEvent.mouseLocation);
+  }
   [self forwardEvent:event];
   if (![self ownsPoint:event.locationInWindow]) [self leave:event];
 }
@@ -188,6 +233,12 @@ static void deliver(IVInputView *v, int kind, NSString *text, int start, int cou
 #undef view_wid
 @end
 
+static NSHashTable<IVInputView *> *iv_all_views = nil;
+static NSMutableArray<IVInputView *> *iv_hit_views = nil;
+static NSMapTable<NSWindow *, NSNumber *> *iv_hit_saved_ignores = nil;
+static id iv_hit_global_monitor = nil;
+static id iv_hit_local_monitor = nil;
+
 iv_result iv_mac_attach(void *parent, const iv_mac_input *input, int flags, void **out) {
   NSView *container = (__bridge NSView *)parent;
   if (!container || !out || !input || input->struct_size < sizeof(*input)) return IV_INVALID;
@@ -199,6 +250,9 @@ iv_result iv_mac_attach(void *parent, const iv_mac_input *input, int flags, void
   v.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   [container addSubview:v];
   [v updateTrackingAreas];
+  if (!iv_all_views) iv_all_views = [NSHashTable weakObjectsHashTable];
+  [iv_all_views addObject:v];
+  if (v.window) iv_mac_recompute_window_ignores(v.window, NSEvent.mouseLocation);
   *out = (__bridge_retained void *)v;
   return IV_OK;
 }
@@ -221,13 +275,228 @@ void iv_mac_set_unhandled_key_handler(void *view, int id, iv_mac_unhandled_key_h
   v->unhandledKeyContext = callback ? context : NULL;
 }
 
+static void iv_mac_send_passive_move(IVInputView *v, NSPoint winPt, NSPoint viewPt, NSEvent *srcEvent) {
+  if (!v || !v->input.event) return;
+  NSWindow *w = v.window;
+  NSInteger winNum = w ? w.windowNumber : 0;
+  NSEventModifierFlags mods = srcEvent ? srcEvent.modifierFlags : NSEvent.modifierFlags;
+  NSTimeInterval ts = srcEvent ? srcEvent.timestamp : NSProcessInfo.processInfo.systemUptime;
+  if (NSPointInRect(viewPt, v.bounds)) {
+    v->passiveHovered = YES;
+    NSEvent *ev = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+                                     location:winPt
+                                modifierFlags:mods
+                                    timestamp:ts
+                                 windowNumber:winNum
+                                      context:nil
+                                  eventNumber:0
+                                   clickCount:0
+                                     pressure:0];
+    [v forwardMoveDedup:ev point:viewPt];
+  } else if (v->passiveHovered) {
+    v->passiveHovered = NO;
+    v->lastMoveTs = 0.0;
+    NSEvent *ev = [NSEvent enterExitEventWithType:NSEventTypeMouseExited
+                                         location:winPt
+                                    modifierFlags:mods
+                                        timestamp:ts
+                                     windowNumber:winNum
+                                          context:nil
+                                      eventNumber:0
+                                   trackingNumber:0
+                                         userData:NULL];
+    v->input.event(v->input.context, (__bridge void *)ev, viewPt.x, viewPt.y);
+  }
+}
+
+static BOOL iv_mac_view_wants_ignore(IVInputView *v, NSPoint screenPt, NSPoint *outWinPt, NSPoint *outViewPt) {
+  NSWindow *w = v.window;
+  int explicitIgnores = mb_embed_is_click_through(1, v->flags);
+  NSPoint winPt = [w convertPointFromScreen:screenPt];
+  NSPoint viewPt = [v convertPoint:winPt fromView:nil];
+  if (outWinPt) *outWinPt = winPt;
+  if (outViewPt) *outViewPt = viewPt;
+  int inside = (!explicitIgnores && !v->hitDragActive) ? mb_hit_rects_contains(&v->hitRects, viewPt.x, viewPt.y) : 0;
+  int eff = mb_hit_rects_effective_ignores(explicitIgnores, v->hitRects.active, inside, v->hitDragActive ? 1 : 0);
+  return eff ? YES : NO;
+}
+
+static void iv_mac_recompute_window_ignores(NSWindow *w, NSPoint screenPt) {
+  if (!w) return;
+  BOOL anyHitOnWin = NO;
+  BOOL anyVisibleHit = NO;
+  BOOL allWantIgnore = YES;
+  if (iv_hit_views) {
+    for (IVInputView *v in [iv_hit_views copy]) {
+      if (v.window != w || !v->hitRects.active) continue;
+      anyHitOnWin = YES;
+      if (v.hiddenOrHasHiddenAncestor) continue;
+      anyVisibleHit = YES;
+      if (!iv_mac_view_wants_ignore(v, screenPt, NULL, NULL)) {
+        allWantIgnore = NO;
+      }
+    }
+  }
+  if (!anyVisibleHit) {
+    NSNumber *saved = iv_hit_saved_ignores ? [iv_hit_saved_ignores objectForKey:w] : nil;
+    if (saved) {
+      BOOL orig = saved.boolValue;
+      if (w.ignoresMouseEvents != orig) w.ignoresMouseEvents = orig;
+      if (!anyHitOnWin) [iv_hit_saved_ignores removeObjectForKey:w];
+    }
+    return;
+  }
+  if (!iv_hit_saved_ignores) iv_hit_saved_ignores = [NSMapTable weakToStrongObjectsMapTable];
+  if (![iv_hit_saved_ignores objectForKey:w]) {
+    [iv_hit_saved_ignores setObject:@(w.ignoresMouseEvents) forKey:w];
+  }
+  // If any visible non-hit-rect, non-click-through sibling IVInputView shares this window,
+  // the window must stay clickable so that sibling continues receiving mouse events.
+  if (allWantIgnore && iv_all_views) {
+    for (IVInputView *sib in iv_all_views.allObjects) {
+      if (sib.window != w || sib.hiddenOrHasHiddenAncestor) continue;
+      if (!sib->hitRects.active && !mb_embed_is_click_through(1, sib->flags)) {
+        allWantIgnore = NO;
+        break;
+      }
+    }
+  }
+  if (w.ignoresMouseEvents != allWantIgnore) w.ignoresMouseEvents = allWantIgnore;
+}
+
+static void iv_mac_apply_hit_rects(
+    IVInputView *v, NSPoint screenPt, NSEvent *srcEvent, BOOL forwardPassive, BOOL fromLocal) {
+  if (!v || !v->hitRects.active) return;
+  NSWindow *w = v.window;
+  if (!w) return;
+  iv_mac_recompute_window_ignores(w, screenPt);
+  if (v.hiddenOrHasHiddenAncestor) return;
+  int explicitIgnores = mb_embed_is_click_through(1, v->flags);
+  NSPoint winPt = NSZeroPoint;
+  NSPoint viewPt = NSZeroPoint;
+  BOOL viewWantsIgnore = iv_mac_view_wants_ignore(v, screenPt, &winPt, &viewPt);
+  if (!explicitIgnores && forwardPassive && (w.occlusionState & NSWindowOcclusionStateVisible)) {
+    if (viewWantsIgnore) {
+      iv_mac_send_passive_move(v, winPt, viewPt, srcEvent);
+    } else if (v->passiveHovered) {
+      v->passiveHovered = NO;
+      BOOL appKitWillDeliver = fromLocal && srcEvent && srcEvent.window == w && !w.ignoresMouseEvents &&
+                               (w.firstResponder == v);
+      if (!appKitWillDeliver && NSPointInRect(viewPt, v.bounds)) {
+        iv_mac_send_passive_move(v, winPt, viewPt, srcEvent);
+        v->passiveHovered = NO;
+      }
+    }
+  }
+}
+
+static void iv_mac_refresh_all_hit_views(NSPoint screenPt, NSEvent *srcEvent, BOOL forwardPassive, BOOL fromLocal) {
+  if (iv_hit_views && iv_hit_views.count > 0) {
+    for (IVInputView *v in [iv_hit_views copy]) {
+      iv_mac_apply_hit_rects(v, screenPt, srcEvent, forwardPassive, fromLocal);
+    }
+  }
+  if (iv_hit_saved_ignores && iv_hit_saved_ignores.count > 0) {
+    for (NSWindow *w in iv_hit_saved_ignores.keyEnumerator.allObjects) {
+      iv_mac_recompute_window_ignores(w, screenPt);
+    }
+  }
+}
+
+static void iv_mac_sync_hit_monitors(void) {
+  BOOL need = iv_hit_views && iv_hit_views.count > 0;
+  if (need) {
+    if (!iv_hit_global_monitor) {
+      NSEventMask gmask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged |
+                          NSEventMaskOtherMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp |
+                          NSEventMaskOtherMouseUp;
+      iv_hit_global_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:gmask
+                                                                     handler:^(NSEvent *e) {
+                                                                       NSEventType t = e.type;
+                                                                       if (t == NSEventTypeLeftMouseUp ||
+                                                                           t == NSEventTypeRightMouseUp ||
+                                                                           t == NSEventTypeOtherMouseUp) {
+                                                                         for (IVInputView *v in [iv_hit_views copy]) {
+                                                                           v->hitDragActive = NO;
+                                                                         }
+                                                                         iv_mac_refresh_all_hit_views(NSEvent.mouseLocation, e, NO, NO);
+                                                                         return;
+                                                                       }
+                                                                       iv_mac_refresh_all_hit_views(NSEvent.mouseLocation, e, YES, NO);
+                                                                     }];
+    }
+    if (!iv_hit_local_monitor) {
+      NSEventMask lmask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged |
+                          NSEventMaskOtherMouseDragged | NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp |
+                          NSEventMaskOtherMouseUp;
+      iv_hit_local_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:lmask
+                                                                   handler:^NSEvent *(NSEvent *e) {
+                                                                     NSEventType t = e.type;
+                                                                     if (t == NSEventTypeLeftMouseUp ||
+                                                                         t == NSEventTypeRightMouseUp ||
+                                                                         t == NSEventTypeOtherMouseUp) {
+                                                                       BOOL nonePressed = ([NSEvent pressedMouseButtons] == 0);
+                                                                       for (IVInputView *v in [iv_hit_views copy]) {
+                                                                         if (nonePressed || (v.window && v.window == e.window)) {
+                                                                           v->hitDragActive = NO;
+                                                                         }
+                                                                       }
+                                                                     }
+                                                                     BOOL isMove = (t == NSEventTypeMouseMoved ||
+                                                                                    t == NSEventTypeLeftMouseDragged ||
+                                                                                    t == NSEventTypeRightMouseDragged ||
+                                                                                    t == NSEventTypeOtherMouseDragged);
+                                                                     NSPoint screenPt = e.window ? [e.window convertPointToScreen:e.locationInWindow]
+                                                                                                 : NSEvent.mouseLocation;
+                                                                     iv_mac_refresh_all_hit_views(screenPt, e, isMove, YES);
+                                                                     return e;
+                                                                   }];
+    }
+  } else {
+    if (iv_hit_global_monitor) {
+      [NSEvent removeMonitor:iv_hit_global_monitor];
+      iv_hit_global_monitor = nil;
+    }
+    if (iv_hit_local_monitor) {
+      [NSEvent removeMonitor:iv_hit_local_monitor];
+      iv_hit_local_monitor = nil;
+    }
+  }
+}
+
+void iv_mac_set_hit_rects(void *view, const double *rects, int32_t count) {
+  IVInputView *v = (__bridge IVInputView *)view;
+  if (!v) return;
+  BOOL wasActive = v->hitRects.active ? YES : NO;
+  (void)mb_hit_rects_set(&v->hitRects, rects, count);
+  if (!v->hitRects.active) {
+    v->hitDragActive = NO;
+    v->passiveHovered = NO;
+    if (iv_hit_views) [iv_hit_views removeObjectIdenticalTo:v];
+    if (wasActive && v.window) {
+      iv_mac_recompute_window_ignores(v.window, NSEvent.mouseLocation);
+    }
+  } else {
+    if (!iv_hit_views) iv_hit_views = [NSMutableArray new];
+    if (![iv_hit_views containsObject:v]) [iv_hit_views addObject:v];
+    iv_mac_apply_hit_rects(v, NSEvent.mouseLocation, nil, NO, NO);
+  }
+  iv_mac_sync_hit_monitors();
+}
+
 void iv_mac_flags(void *view, int flags) {
   IVInputView *v = (__bridge IVInputView *)view;
   if (!v) return;
   int resign = mb_embed_should_resign_focus(v->flags, flags);
   v->flags = mb_embed_flags_sanitize(flags);
   if (resign && v.window.firstResponder == v) [v.window makeFirstResponder:nil];
-  if (mb_embed_is_click_through(1, v->flags)) [v leave:nil];
+  if (mb_embed_is_click_through(1, v->flags)) {
+    v->hitDragActive = NO;
+    v->passiveHovered = NO;
+    [v leave:nil];
+  }
+  if (v->hitRects.active) iv_mac_apply_hit_rects(v, NSEvent.mouseLocation, nil, NO, NO);
+  else if (v.window) iv_mac_recompute_window_ignores(v.window, NSEvent.mouseLocation);
 }
 
 void iv_mac_ime(void *view, const char *utf8, size_t length, size_t start, size_t count,
@@ -244,6 +513,16 @@ void iv_mac_ime(void *view, const char *utf8, size_t length, size_t start, size_
 void iv_mac_detach(void *view) {
   IVInputView *v = (__bridge_transfer IVInputView *)view;
   if (!v) return;
+  NSWindow *w = v.window;
+  if (iv_all_views) [iv_all_views removeObject:v];
+  if (iv_hit_views) [iv_hit_views removeObjectIdenticalTo:v];
+  mb_hit_rects_free(&v->hitRects);
+  v->hitDragActive = NO;
+  v->passiveHovered = NO;
+  if (w) {
+    iv_mac_recompute_window_ignores(w, NSEvent.mouseLocation);
+  }
+  iv_mac_sync_hit_monitors();
   v->unhandledKey = NULL;
   v->unhandledKeyHandler = NULL;
   v->unhandledKeyContext = NULL;
