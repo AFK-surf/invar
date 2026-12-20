@@ -1412,6 +1412,132 @@ test "46 image req_px clamps max_px=8192 to physical drawn size (18x18 @ 2x -> 3
   t.dispose()
 }
 
+///|
+/// The pixels each decode of `src` was asked of the host at (FakeHost::image_load).
+fn image_cap_loads_of(t : Tester, src : String) -> Array[Int] {
+  let out : Array[Int] = []
+  for l in t.fake.image_loads {
+    if l.0 == src {
+      out.push(l.1)
+    }
+  }
+  out
+}
+
+///|
+/// Those pixels, said.
+fn image_cap_said(px : Array[Int]) -> String {
+  let mut out = "["
+  for i in 0..<px.length() {
+    out = out + (if i > 0 { ", " } else { "" }) + px[i].to_string()
+  }
+  out + "]"
+}
+
+///|
+/// The largest decode of `src` asked of the host (-1: none).
+fn image_cap_max_load(t : Tester, src : String) -> Int {
+  let mut most = -1
+  for px in image_cap_loads_of(t, src) {
+    if px > most {
+      most = px
+    }
+  }
+  most
+}
+
+///|
+/// A 1600x960 picture in an 800x480 box at 2x (1600 physical pixels on its long side), its View::image limit `most`.
+fn image_cap_tester(src : String, most : Int, w? : Double, h? : Double, stand_in? : String, opacity? : Double) -> Tester {
+  let w = w.unwrap_or(800.0)
+  let h = h.unwrap_or(480.0)
+  let stand_in = stand_in.unwrap_or("")
+  let opacity = opacity.unwrap_or(1.0)
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(v : view::View) {
+      v.width(w).height(h).alpha(opacity).image(Some((src, stand_in, most))) |> ignore
+    }) |> ignore
+  }, w=900.0, h=600.0, scale=2.0, images=[(src, 1600, 960), ("cap/stand_in.png", 64, 38)])
+}
+
+///|
+test "46b View::image most <= 0 is uncapped (8192): an 800x480 box at 2x decodes for 1600px, not the 256px fallback" {
+  for most in [0, -1] {
+    let src = "cap/big\{most}.png"
+    let t = image_cap_tester(src, most)
+    let loads = image_cap_loads_of(t, src)
+    debug_assert(image_cap_max_load(t, src) == bucket(1600.0), "most=\{most} decodes for 1600px (bucket \{bucket(1600.0)}), got \{image_cap_said(loads)}")
+    debug_assert(!loads.contains(256), "most=\{most} never falls back to a 256px decode, got \{image_cap_said(loads)}")
+    t.dispose()
+  }
+  // (a positive limit still caps it)
+  let t = image_cap_tester("cap/capped.png", 128)
+  debug_assert(image_cap_max_load(t, "cap/capped.png") == 128, "most=128 caps the decode at 128px, got \{image_cap_said(image_cap_loads_of(t, "cap/capped.png"))}")
+  t.dispose()
+  // (Ctx::picture's limit the same: 0 uncapped, its rect drawn at 1600px; a rect of no size still the 256px fallback)
+  for at in [("cap/picture_big.png", 800.0, 480.0, 2048), ("cap/picture_empty.png", 0.0, 0.0, 256)] {
+    let (src, w, h, want) = at
+    let t = Tester::new(fn(c : Ctx) { c.picture(src, x=0.0, y=0.0, w=w, h=h, max_px=0) |> ignore }, w=900.0, h=600.0, scale=2.0, images=[(src, 1600, 960)])
+    let loads = image_cap_loads_of(t, src)
+    debug_assert(image_cap_max_load(t, src) == want, "Ctx::picture \{w}x\{h} max_px=0 decodes at \{want}px, got \{image_cap_said(loads)}")
+    t.dispose()
+  }
+}
+
+///|
+test "46c View::image with a stand-in judges most <= 0 ready at 1600px, not 0 or 256" {
+  let src = "cap/standin_big.png"
+  let t = image_cap_tester(src, 0, stand_in="cap/stand_in.png")
+  let loads = image_cap_loads_of(t, src)
+  debug_assert(image_cap_max_load(t, src) == bucket(1600.0), "stand-in path decodes src for 1600px, got \{image_cap_said(loads)}")
+  debug_assert(!loads.contains(64) && !loads.contains(256), "stand-in path never asks src at 0px (64) or 256px, got \{image_cap_said(loads)}")
+  t.dispose()
+}
+
+///|
+test "46d View::image not seen (opacity 0) prefetches most <= 0 at 1600px, not 0" {
+  let src = "cap/unseen_big.png"
+  let t = image_cap_tester(src, 0, opacity=0.0)
+  let loads = image_cap_loads_of(t, src)
+  debug_assert(image_cap_max_load(t, src) == bucket(1600.0), "unseen prefetch decodes for 1600px, got \{image_cap_said(loads)}")
+  debug_assert(!loads.contains(64), "unseen prefetch never asks at 0px (64), got \{image_cap_said(loads)}")
+  t.dispose()
+}
+
+///|
+test "46e View::image GIF with most <= 0 picks the same uncapped bucket as draw_image, one bucket per frame" {
+  let data = gif_test_full_rect_frames_gif(8, 6, 6)
+  let t = Tester::new(fn(_c) { () }, w=400.0, h=400.0, scale=2.0)
+  set_view_app(fn(root : view::View) {
+    root.box(fn(img : view::View) {
+      // (drawn at 240x135 at 2x: 480px, bucket 512)
+      img.width(240.0).height(135.0).image(Some(("mem:cap-gif", "", 0))).image_fades(false) |> ignore
+    }) |> ignore
+  })
+  add_image("mem:cap-gif", data)
+  t.draw()
+  guard moving_images.get("mem:cap-gif") is Some(m) else { panic("mem:cap-gif is a moving GIF") }
+  for k in 1..<6 {
+    gif_test_run_to_frame(t, m, k, 0.0)
+  }
+  let mut wrong = 0
+  for k in 0..<6 {
+    let entries = match image_cache.get(m.keys[k]) {
+      Some(xs) => xs
+      Option::None => []
+    }
+    for e in entries {
+      if e.px != 512 {
+        wrong = wrong + 1
+      }
+    }
+    debug_assert(entries.length() <= 1, "GIF frame \{k} decoded at \{entries.length()} buckets")
+  }
+  forget_image("mem:cap-gif")
+  t.dispose()
+  debug_assert(wrong == 0, "\{wrong} GIF frame decodes not at the uncapped 512 bucket")
+}
+
 test "47 resolve_ligatures merges gkey==-2 clusters via text_key, splits advance, and does not break inside fi" {
   let lig_calls : Array[String] = []
   let look = view::WordsLook::{ ..view::words_plain, size: 16.0, line: 20.0, wrap: true }
