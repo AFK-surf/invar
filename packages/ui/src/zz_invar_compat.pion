@@ -319,6 +319,9 @@ pub fn images_reset() -> Unit {
   image_cache.clear()
   image_by_id.clear()
   image_wait_settled.clear()
+  images_texture_asked.clear()
+  images_texture_handed.clear()
+  images_texture_evicted.clear()
   image_bytes.v = 0.0
   image_data.clear()
   image_svg_keys.clear()
@@ -326,6 +329,7 @@ pub fn images_reset() -> Unit {
   perspective_clear_all()
   nav_page_layer_clear_all()
   shader_clear_all()
+  images_said_reset()
 }
 
 pub fn glyph_atlas_epoch() -> Int {

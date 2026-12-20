@@ -500,6 +500,8 @@ let vb_has_shapes : Int64 = 0x2000L
 let vb_has_ring : Int64 = 0x4000L
 let vb_has_rot : Int64 = 0x8000L
 let vb_dense_plain_glyphs : Int64 = 0x10000L
+// (its runs draw a texture of their own (`drawing_image`): each marked used as the block is composed, view_blit)
+let vb_has_inline_images : Int64 = 0x20000L
 // (the three a sliding block's phases clear at once)
 let vb_slide_marks : Int64 = 0x1C0L
 // (ring_at + 1 in bits 36..49, ring_count in 50..62)
@@ -9511,6 +9513,9 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
   if !unplaced_shapes.is_empty() {
     bits = bits | vb_has_shapes
   }
+  if content is Some(c) && view_runs_have_images(c.runs) {
+    bits = bits | vb_has_inline_images
+  }
   if ring_at != -1 || ring_count != 0 {
     bits = vb_bits_counts(bits, ring_at, ring_count)
   }
@@ -9566,6 +9571,41 @@ fn Ctx::view_made(self : Ctx, tree : view::Tree, p : view::PaintNode, content : 
     bits: bits | vb_layout_bits(inst, glyphs, ground_n),
     extra: extra,
     slide: no_view_block_slide,
+  }
+}
+
+///|
+/// Whether runs `runs` draw a texture of their own (`text::Run`'s `drawing_image`): their block marks it used each frame
+/// it is composed (view_blit_touch_images).
+fn view_runs_have_images(runs : Array[text::Run]) -> Bool {
+  for r in runs {
+    if r.drawing is Some(_) && r.drawing_image is Some(tid) && tid > 0 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// The textures of a block's runs (vb_has_inline_images) composed at `at` (`n` instances of `s`) marked used as of
+/// `frame_no`, so the budget keeps them while shown (image_touch_id); one it let go of since left undrawn (no ink). What
+/// is being drawn to be kept (a row, what holds it, a list drawn whole as one) is not kept: drawn again as kept it would
+/// draw the textures with nothing marking them used, so it is gone through each frame, as a picture is drawn anew.
+fn view_blit_touch_images(s : FixedArray[Float], at : Int, n : Int, frame_no : Int) -> Unit {
+  ride_spoil()
+  match list_riding.v {
+    Some(l) => l.spoiled = true
+    Option::None => ()
+  }
+  let mut b = at
+  for _ in 0..<n {
+    if s[b + 5] == 4.0f {
+      let tid = s[b + 20].to_int()
+      if tid > 0 && !image_touch_id(tid, frame_no) {
+        s[b + 11] = 0.0f
+      }
+    }
+    b = b + inst_size
   }
 }
 
@@ -10578,6 +10618,9 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
   let at = self.ninst * inst_size
   block.blit_to(self.inst, len=block.length(), dst_offset=at)
   let s = self.inst
+  if (mb & vb_has_inline_images) != 0L {
+    view_blit_touch_images(s, at, n, self.frame_no)
+  }
   let gls = made.glyphs
   let gl_len = gls.length()
   let all_glyphs = gl_len == n && ground_n == 0

@@ -1628,6 +1628,20 @@ let frame_failed_images : Array[Int] = []
 // invar-process-global: process-wide shared image/media/native-view registry keyed by id
 let images_ahead : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
 
+// invar-process-global: process-wide shared image/media/native-view registry keyed by id
+// (image_texture's decodes asked for till they are asked of the host, by size and source)
+let images_texture_asked : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
+// invar-process-global: process-wide shared image/media/native-view registry keyed by id
+// (the handles image_texture gave, by handle: their source)
+let images_texture_handed : collections::OrderedMap[Int, String] = collections::ordered_map_new()
+
+// invar-process-global: process-wide shared image/media/native-view registry keyed by id
+// (handles image_texture gave that the budget let go of, by handle: their source, its decodes' count as it was let go
+// (gone once that count moves on: everything reading it has read it again), and the frame it was last drawn in (told
+// then, as it ended; -1 never))
+let images_texture_evicted : collections::OrderedMap[Int, (String, Int, Int)] = collections::ordered_map_new()
+
 let inputs_since : signals::Ref[Bool] = signals::ref_new(false)
 
 let press_moment : signals::Ref[Double] = signals::ref_new(-1.0)

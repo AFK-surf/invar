@@ -2518,7 +2518,8 @@ fn Ctx::emit_inline_grounds(self : Ctx, tl : TextLayout, ox : Double, oy : Doubl
 }
 
 fn Ctx::emit_inline_image(self : Ctx, tid : Int, dr : text::InlineDrawing, x : Double, y : Double, alpha : Double) -> Unit {
-  if tid > 0 {
+  // (its decode marked used as it is drawn, so the budget keeps it while shown; one let go of since not drawn: image_texture)
+  if tid > 0 && image_touch_id(tid, self.frame_no) {
     self.push_inst(x, y, dr.width, dr.height, 0.0, 4.0, 0.0, 0.0, 0xFFFFFFFFL, alpha, 0.0, 0.0, 1.0, 1.0)
     self.inst[(self.ninst - 1) * inst_size + 20] = tid.to_float()
   }

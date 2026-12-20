@@ -276,6 +276,9 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   image_by_id.clear()
   image_bytes.v = 0.0
   images_said.clear()
+  images_texture_asked.clear()
+  images_texture_handed.clear()
+  images_texture_evicted.clear()
   snapshot_clear_all()
   perspective_clear_all()
   nav_page_layer_clear_all()
