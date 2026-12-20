@@ -1,0 +1,196 @@
+// What a swipe back costs each move of the finger, and that what it moves follows the finger: its pages slid by their
+// offsets alone and the scrim and the edge's hairline faded by their looks, woken by View::slides' `woke` (drag_woke),
+// each move a frame of its looks alone where the pages are drawn as groups (the scrim and the edge in the page, or
+// beside it where the host fades them by paths); a page drawn flat (no groups, or a blur in it) repainted, never frozen.
+// A shallow swipe let go springs back, a deep one pops, each to rest by the frames the host is asked for.
+
+import "ui"
+import "view"
+
+///| The ground of a page of `route` (the root's told from the top's by it).
+fn nds_ground(route : String) -> Int64 {
+  if route == "Home" { 0xF2F2F7FFL } else { 0xFFFFFFFFL }
+}
+
+///| A stack of two-word pages 390 by 844 (each its own ground, twelve rows), the host fading the scrim and the edge
+///| by paths (`heads`) or not, groups kept or not, the root holding a blurred card (`blur`).
+fn nds_tester(ctrl : NavController[String], heads : Bool, groups : Bool, blur : Bool) -> ui::Tester {
+  ui::set_self_drive(Some(heads))
+  let t = ui::Tester::tree(
+    fn(root : view::View) {
+      nav_stack(root, ctrl, fn(page : view::View, entry : NavEntry[String]) {
+        page.ground(nds_ground(entry.route))
+        for i = 0; i < 12; i = i + 1 {
+          page.box(fn(row : view::View) {
+            row.height(44.0).words(entry.route + " row \{i}", look=view::words_plain) |> ignore
+          }) |> ignore
+        }
+        if blur && entry.route == "Home" {
+          page.box(fn(card : view::View) { card.width(120.0).height(40.0).ground(0x3366CCFFL).blur_is(6.0) |> ignore }) |> ignore
+        }
+      }) |> ignore
+    },
+    w=390.0,
+    h=844.0,
+  )
+  t.set_groups(groups)
+  t
+}
+
+///| Where the page of `route` is drawn across (its ground's left), -9999 where it is not drawn.
+fn nds_page_x(t : ui::Tester, route : String) -> Double {
+  let ink = nds_ground(route)
+  for r in t.drawn_rects() {
+    if r.4 == ink && r.2 >= 389.0 && r.3 >= 843.0 {
+      return r.0
+    }
+  }
+  -9999.0
+}
+
+///| Where across and how opaque the black drawn `wide` (the scrim over the window) or a point wide (the edge's
+///| hairline) is, (-9999, -1) where none is drawn.
+fn nds_black(t : ui::Tester, wide : Bool) -> (Double, Double) {
+  for r in t.drawn_rects() {
+    let fits = if wide { r.2 >= 389.0 } else { r.2 <= 1.5 }
+    if (r.4 >> 8) == 0L && fits && r.3 >= 843.0 && (r.4 & 0xFFL) > 0L {
+      return (r.0, (r.4 & 0xFFL).to_double() / 255.0)
+    }
+  }
+  (-9999.0, -1.0)
+}
+
+fn nds_near(a : Double, b : Double, tol : Double) -> Bool {
+  (a - b).abs() <= tol
+}
+
+///| Frames as a host draws them till `ctrl` is at rest (400 of the host's ticks at most, drawn or not); how many drawn.
+fn nds_settle(t : ui::Tester, ctrl : NavController[String], label : String) -> Int {
+  let mut n = 0
+  let mut ticks = 0
+  while ctrl.mode() != NavMode::Idle && ticks < 400 {
+    ticks += 1
+    if t.frame_as_host() {
+      n += 1
+    }
+  }
+  debug_assert(
+    ctrl.mode() == NavMode::Idle,
+    "\{label}: not at rest after \{ticks} ticks, \{n} frames drawn (\{nds_mode(ctrl)})",
+  )
+  n
+}
+
+fn nds_mode(ctrl : NavController[String]) -> String {
+  match ctrl.mode() {
+    NavMode::Idle => "Idle"
+    NavMode::Dragging => "Dragging"
+    NavMode::Pushing => "Pushing"
+    NavMode::Popping => "Popping"
+    NavMode::Cancelling => "Cancelling"
+  }
+}
+
+///| A swipe from the left edge through `xs` (each a move of its own, 16 ms apart), let go at the last after a rest:
+///| each move's frame of its looks alone where `alone` (else painted again, nothing built), the top page at the finger, the one under it at its parallax,
+///| the scrim and the hairline faded as far; let go, springing back (`pops` false) or popping, to rest.
+fn nds_swipe(t : ui::Tester, ctrl : NavController[String], xs : Array[Double], pops : Bool, alone : Bool, label : String) -> Unit {
+  let w = 390.0
+  let depth = ctrl.depth()
+  t.press_at(10.0, 200.0)
+  t.advance(16.0)
+  // (past the slop: the swipe begins, its first frame built as the page under comes into the hand)
+  t.move_to(30.0, 200.0)
+  debug_assert(ctrl.mode() == NavMode::Dragging, "\{label}: in the hand past the slop")
+  for x in xs {
+    t.advance(16.0)
+    let was = t.looks_alone()
+    t.tree_frames_from_now()
+    t.move_to(x, 200.0)
+    let p = (x - 10.0) / w
+    let at = "\{label}: the finger at \{x}"
+    if alone {
+      debug_assert(
+        t.looks_alone() == was + 1 && t.built_why() == "" && t.painted_why() == "",
+        "\{at}: a frame of its looks alone (\{t.looks_alone() - was} so; built: '\{t.built_why()}', painted: '\{t.painted_why()}')",
+      )
+    } else {
+      // (drawn flat: what the page drew painted again where it is now, nothing built)
+      debug_assert(t.built_why() == "" && t.painted_why() != "", "\{at}: painted again alone (built: '\{t.built_why()}')")
+    }
+    for f in t.tree_frames() {
+      debug_assert(f.made == 0 && f.laid == 0, "\{at}: \{f.made} made, \{f.laid} laid out")
+    }
+    let fg = nds_page_x(t, "Detail")
+    let bg = nds_page_x(t, "Home")
+    debug_assert(nds_near(fg, x - 10.0, 1.0), "\{at}: the top page at \{fg}, the finger's \{x - 10.0}")
+    let bg_want = background_offset_x(w, p)
+    debug_assert(nds_near(bg, bg_want, 1.0), "\{at}: the page under at \{bg}, its parallax \{bg_want}")
+    let (scrim_x, scrim) = nds_black(t, true)
+    let scrim_want = scrim_alpha(p, max_alpha=ctrl.transition.scrim_max)
+    debug_assert(nds_near(scrim, scrim_want, 1.5 / 255.0), "\{at}: the scrim \{scrim}, \{scrim_want} as far")
+    debug_assert(nds_near(scrim_x, bg, 1.0), "\{at}: the scrim at \{scrim_x}, over the page under at \{bg}")
+    if ctrl.transition.edge_shadow {
+      let (edge_x, edge) = nds_black(t, false)
+      let edge_want = 0.12 * (1.0 - p)
+      debug_assert(nds_near(edge, edge_want, 1.5 / 255.0), "\{at}: the hairline \{edge}, \{edge_want} as far")
+      debug_assert(nds_near(edge_x, fg, 1.0), "\{at}: the hairline at \{edge_x}, on the top page's edge at \{fg}")
+    }
+  }
+  let last = xs[xs.length() - 1]
+  // (held still in the hand, what the last move owed drawn: nothing asked of the host, no frame drawn, no wake set)
+  let still = t.wanted_after()
+  debug_assert(still.is_inf() && still > 0.0, "\{label}: held still, the next frame asked at \{still}")
+  for _ in 0..<2 {
+    debug_assert(!t.frame_as_host(), "\{label}: held still, the host drew a frame")
+  }
+  debug_assert(ctrl.mode() == NavMode::Dragging, "\{label}: still in the hand")
+  t.advance(150.0)
+  t.release(last, 200.0)
+  if pops {
+    debug_assert(ctrl.mode() == NavMode::Popping && ctrl.depth() == depth - 1, "\{label}: a deep swipe let go pops")
+  } else {
+    debug_assert(ctrl.mode() == NavMode::Cancelling && ctrl.depth() == depth, "\{label}: a shallow swipe let go springs back")
+  }
+  let n = nds_settle(t, ctrl, label)
+  debug_assert(n > 2, "\{label}: at rest by the frames asked for (\{n})")
+  if pops {
+    debug_assert(nds_near(nds_page_x(t, "Home"), 0.0, 0.5) && nds_page_x(t, "Detail") == -9999.0, "\{label}: the root alone")
+  } else {
+    debug_assert(nds_near(nds_page_x(t, "Detail"), 0.0, 0.5), "\{label}: the top page back at 0")
+  }
+  debug_assert(t.idle_said().is_none(), "\{label}: idle at rest")
+}
+
+///| A stack built as `heads`, `groups` and `blur` say: a shallow swipe sprung back, then a deep one popped.
+fn nds_case(heads : Bool, groups : Bool, blur : Bool, alone : Bool, label : String) -> Unit {
+  let ctrl = NavController::new("home", "Home")
+  let t = nds_tester(ctrl, heads, groups, blur)
+  debug_assert(ui::host_moves_heads() == heads, "\{label}: the host fades by paths: \{heads}")
+  let _ = t.frames(10, ms=16.0)
+  ctrl.push("detail", "Detail")
+  let _ = nds_settle(t, ctrl, label + ", push")
+  nds_swipe(t, ctrl, [50.0, 70.0, 90.0, 110.0], false, alone, label + ", shallow")
+  nds_swipe(t, ctrl, [70.0, 130.0, 190.0, 250.0], true, alone, label + ", deep")
+  debug_assert(t.unasked_faults().length() == 0, "\{label}: no frame unasked for")
+  t.dispose()
+}
+
+test "nav drag: each move of a swipe back is a frame of its looks alone, the pages, scrim and hairline at the finger" {
+  let reduced = ui::reduced_motion_override()
+  ui::set_reduced_motion(Some(false))
+  nds_case(false, true, false, true, "the scrim and the edge in the page")
+  nds_case(true, true, false, true, "the scrim and the edge faded by paths")
+  ui::set_self_drive(None)
+  ui::set_reduced_motion(reduced)
+}
+
+test "nav drag: a page drawn flat (no groups, or a blur in the page under) follows the finger at each move" {
+  let reduced = ui::reduced_motion_override()
+  ui::set_reduced_motion(Some(false))
+  nds_case(false, false, false, false, "no groups")
+  nds_case(false, true, true, false, "a blur in the page under")
+  nds_case(true, true, true, false, "heads by paths, a blur in the page under")
+  ui::set_self_drive(None)
+  ui::set_reduced_motion(reduced)
+}

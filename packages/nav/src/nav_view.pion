@@ -152,7 +152,9 @@ fn nav_stack_core(
         }
         let till = fn() { if core.is_offstage(serial) { -1.0 } else { core.motion_ends_at() } }
         let sliding = fn() { core.page_slides(serial) }
-        page_box.slides(by, till, sliding=sliding, path=path)
+        // (each move of a finger wakes the slide and the looks (drag_woke): page_shift_at reads the finger untracked)
+        let woke = fn() { core.drag_woke() }
+        page_box.slides(by, till, sliding=sliding, woke=woke, path=path)
         page_box.box(fn(content : view::View) {
           content.fill(loc=loc)
           render_serial(content, serial)
@@ -160,7 +162,7 @@ fn nav_stack_core(
         if !heads_fade {
           nav_scrim_and_edge(page_box, core, serial, loc)
         } else {
-          nav_scrim_and_edge_apart(slot, core, serial, by, till, sliding, path, loc)
+          nav_scrim_and_edge_apart(slot, core, serial, by, till, sliding, woke, path, loc)
         }
       },
       at_once=true,
@@ -210,6 +212,7 @@ fn nav_scrim_and_edge_apart(
   by : (Double) -> Double,
   till : () -> Double,
   sliding : () -> Bool,
+  woke : () -> Double,
   path : () -> Option[view::HeadPath],
   loc : String,
 ) -> Unit {
@@ -218,6 +221,7 @@ fn nav_scrim_and_edge_apart(
       by,
       till,
       sliding=sliding,
+      woke=woke,
       path=path,
       alpha=fn(t : Double) { core.fade_at(serial, edge, t) },
       alpha_path=fn() { core.fade_path(serial, edge) },

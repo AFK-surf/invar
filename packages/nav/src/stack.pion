@@ -648,14 +648,23 @@ fn NavCore::page_takes_presses(self : NavCore, serial : Int) -> Bool {
   self.mode != NavMode::Dragging && self.serials[self.serials.length() - 1] == serial
 }
 
+/// Where the finger has the pages while they are in the hand (View::slides' `woke`: read tracked, so each move wakes
+/// what slides by it), -1 at any other time (drag_progress not read then).
+fn NavCore::drag_woke(self : NavCore) -> Double {
+  let _ = self.ver.get()
+  if self.mode == NavMode::Dragging { clamp_unit(self.drag_progress.get()) } else { -1.0 }
+}
+
 /// How far page `serial` is moved across, in its own widths, at moment `t` (what slides it: View::slides' offset).
 fn NavCore::page_shift_at(self : NavCore, serial : Int, t : Double) -> Double {
   let _ = self.ver.get()
   if self.mode == NavMode::Idle {
     return if self.is_offstage(serial) { -1.0 } else { 0.0 }
   }
+  // (untracked, as look_progress_at: in the hand what slides by this is woken by View::slides' `woke` alone
+  // (drag_woke), each move its offsets and looks told anew, whatever asks it here following nothing)
   let p = match self.mode {
-    NavMode::Dragging => clamp_unit(self.drag_progress.get())
+    NavMode::Dragging => clamp_unit(self.drag_progress.untracked())
     _ => clamp_unit(self.way.value_at(t))
   }
   if serial == self.foreground() {
@@ -707,14 +716,16 @@ fn NavCore::fade_at(self : NavCore, serial : Int, edge : Bool, t : Double) -> Do
   }
 }
 
-/// The progress a look drawn at moment `t` reads (untracked: a look is asked each frame it is drawn), and whether it
-/// still moves then.
-fn NavCore::look_progress_at(self : NavCore, t : Double) -> (Double, Bool) {
+/// The progress a look drawn at moment `t` reads (untracked: a look is asked each frame it is drawn), and when it is
+/// to be asked again (View::visual_look's `next_at`): each frame while it moves, at rest never; in the hand, as the
+/// finger moves alone (1.0e299: woken by View::slides' `woke`, drag_woke, never baked into the page's group as a still
+/// look is, so a move redraws it by the looks alone, nothing painted).
+fn NavCore::look_progress_at(self : NavCore, t : Double) -> (Double, Double) {
   match self.mode {
-    NavMode::Idle => (0.0, false)
-    NavMode::Dragging => (clamp_unit(self.drag_progress.untracked()), false)
+    NavMode::Idle => (0.0, 1.0e300)
+    NavMode::Dragging => (clamp_unit(self.drag_progress.untracked()), 1.0e299)
     NavMode::Pushing | NavMode::Popping | NavMode::Cancelling =>
-    (clamp_unit(self.way.value_at(t)), t < self.way.ends_at())
+    (clamp_unit(self.way.value_at(t)), if t < self.way.ends_at() { -1.0 } else { 1.0e300 })
   }
 }
 
@@ -723,9 +734,9 @@ fn NavCore::scrim_look_at(self : NavCore, serial : Int, t : Double) -> (Double, 
   if self.mode == NavMode::Idle || self.background() != serial || self.transition.scrim_max <= 0.0 {
     return (0.0, 0.0, 0.0, 1.0e300)
   }
-  let (p, moving) = self.look_progress_at(t)
+  let (p, next) = self.look_progress_at(t)
   let a = scrim_alpha(p, max_alpha=self.transition.scrim_max) / self.transition.scrim_max
-  (a, 0.0, 0.0, if moving { -1.0 } else { 1.0e300 })
+  (a, 0.0, 0.0, next)
 }
 
 /// The leading-edge hairline's look on page `serial` at moment `t` (its ink at rest scaled as it fades in).
@@ -733,8 +744,8 @@ fn NavCore::edge_look_at(self : NavCore, serial : Int, t : Double) -> (Double, D
   if self.mode == NavMode::Idle || self.foreground() != serial {
     return (0.0, 0.0, 0.0, 1.0e300)
   }
-  let (p, moving) = self.look_progress_at(t)
-  (1.0 - p, 0.0, 0.0, if moving { -1.0 } else { 1.0e300 })
+  let (p, next) = self.look_progress_at(t)
+  (1.0 - p, 0.0, 0.0, next)
 }
 
 fn NavCore::motion_ends_at(self : NavCore) -> Double {
