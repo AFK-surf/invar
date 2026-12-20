@@ -556,6 +556,9 @@ int main(void) {
     CHECK(mb_win_backdrop_rect_action(1, 1, 1, 0, 0, 240, 0) == 0);     // zero client height: release, keep req
     CHECK(mb_win_backdrop_rect_action(1, 0, 1, 0, 0, 240, 180) == -1);  // unsupported/disallowed: release and fail
     CHECK(mb_win_backdrop_rect_action(0, 1, 1, 0, 0, 240, 180) == -1);  // request cleared: release
+    // Opaque rounded standalone panel supports mode-2 window backdrop while rejecting clipped backdrop_rect.
+    CHECK(mb_win_backdrop_mode(0, 1, 12.0, 1, 1) == 2);
+    CHECK(mb_win_backdrop_rect_allowed(0, 0, 0, 1, 1, 1, 0) == 0);
   }
 
   // 4c. The outside of rounded corners passes clicks through (hit_rects.h mb_hit_region_takes).

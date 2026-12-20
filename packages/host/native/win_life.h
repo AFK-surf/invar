@@ -693,6 +693,7 @@ static void win_on_suspend_edge(int edge) {
       if (IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h) && !win_slots[k].occluded)
         mb_win_restore_frame_on_show(&win_slots[k].want_frame, &win_slots[k].deferred_frame, 1);
     }
+    if (embed_mode) embed_schedule_wake();
     win_occlusion_schedule_check();
     tell_state();
   }
