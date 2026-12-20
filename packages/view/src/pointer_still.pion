@@ -33,7 +33,8 @@ fn Tree::pointer_box(self : Tree, at : Int) -> PointerBox {
 ///|
 fn Tree::pointer_observations(self : Tree) -> PointerStill {
   let within = []
-  let ws = self.withins_at
+  // (a copy: what `piece` runs (View::pointer_piece) may ask for more, or let the tree go, as it is walked)
+  let ws = self.withins_at.copy()
   for let mut w = 0; w + 1 < ws.length(); w = w + 2 { let at = ws[w]; let gen = ws[w + 1];
     if at < 0 || at >= self.nodes.length() {
       continue
@@ -51,6 +52,10 @@ fn Tree::pointer_observations(self : Tree) -> PointerStill {
     let (piece, last_piece) = match n.interact.input.extra.piece_cell {
       Some((cell, f)) => (Some(self.piece_in(at, f)), Some(cell.untracked()))
       Option::None => (Option::None, None)
+    }
+    // (`piece` is the app's, run at once: it may have let the node go, its slot taken again, or the tree let go)
+    if !self.alive_id(NodeId::{ at: at, gen: gen }) {
+      continue
     }
     within.push((self.pointer_box(at), inside, last_inside, piece, last_piece))
   }

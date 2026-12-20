@@ -46,3 +46,128 @@ test "slides tells the host which offset moved as well as waking looks" {
     tree.dispose()
   }
 }
+
+///|
+/// A page (not the root) that slides with a row beside which a popover goes, the host told nothing yet: what the tree
+/// tells the host as the page moves, each `NodeId` it names, and the page's.
+fn slides_beside_tree(input : signals::Signal[Double], page : signals::Ref[Option[View]]) -> Tree {
+  Tree::new(fn(root) {
+    let row : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+    root.box(fn(p) {
+      page.v = Some(p)
+      p.width(300.0).height(200.0)
+      p.box(fn(r) {
+        row.v = Some(r.id())
+        r.width(120.0).height(30.0)
+      })
+      p.slides(fn(_) { input.untracked() }, fn() { -1.0 }, woke=fn() { input.get() }) |> ignore
+    })
+    guard row.v is Some(a) else { return }
+    root.box(fn(pop) { pop.over(true).width(80.0).height(24.0).beside(a) |> ignore })
+  }, time=fn() { 0.0 })
+}
+
+///|
+test "slides whose host lets the tree go as what goes beside it is marked tells nothing more" {
+  let input = signals::signal(0.0)
+  let page : signals::Ref[Option[View]] = signals::ref_new(None)
+  let moved : Array[NodeId] = []
+  let tree = slides_beside_tree(input, page)
+  tree.frame(300.0, 300.0)
+  debug_assert(page.v is Some(_), "the page was built")
+  guard page.v is Some(pv) else { return }
+  let page_id = pv.id()
+  debug_assert(page_id.at > 0, "the sliding page is not the root")
+  let gone = signals::ref_new(0)
+  tree.on_offset(fn(id) { moved.push(id) })
+  tree.on_due(fn() {
+    if gone.v == 0 {
+      gone.v += 1
+      tree.dispose()
+    }
+  })
+  input.set(24.0)
+  tree.pull()
+  debug_assert(gone.v == 1, "marking the popover beside the page asked the host for a frame")
+  debug_assert(moved.is_empty(), "\{moved.length()} offset notifications after the tree was let go")
+}
+
+///|
+test "slides whose host lets the page go as what goes beside it is marked names no stale page" {
+  for reuse in [false, true] {
+    let input = signals::signal(0.0)
+    let page : signals::Ref[Option[View]] = signals::ref_new(None)
+    let moved : Array[NodeId] = []
+    let tree = slides_beside_tree(input, page)
+    tree.frame(300.0, 300.0)
+    debug_assert(page.v is Some(_), "the page was built")
+    guard page.v is Some(pv) else { return }
+    let page_id = pv.id()
+    debug_assert(page_id.at > 0, "the sliding page is not the root")
+    let gone = signals::ref_new(0)
+    let taken : signals::Ref[Option[NodeId]] = signals::ref_new(None)
+    let looks = signals::ref_new(0)
+    tree.on_offset(fn(id) { moved.push(id) })
+    tree.on_look_set(Some(fn() { looks.v += 1 }))
+    tree.on_due(fn() {
+      if gone.v == 0 {
+        gone.v += 1
+        pv.let_go()
+        if reuse {
+          tree.root().box(fn(b) { taken.v = Some(b.id()) })
+        }
+      }
+    })
+    input.set(24.0)
+    tree.pull()
+    debug_assert(gone.v == 1, "reuse=\{reuse}: marking the popover beside the page asked the host for a frame")
+    if reuse {
+      debug_assert(taken.v is Some(t) && t.at == page_id.at && t.gen != page_id.gen, "reuse=\{reuse}: the page's slot taken again")
+    }
+    debug_assert(moved.is_empty(), "reuse=\{reuse}: \{moved.length()} offset notifications for a page let go")
+    debug_assert(looks.v == 0, "reuse=\{reuse}: \{looks.v} look wakes for a page let go")
+    tree.dispose()
+  }
+}
+
+///|
+test "slides whose pointer piece lets the tree go as a still pointer is checked tells nothing more" {
+  let input = signals::signal(0.0)
+  let armed = signals::ref_new(false)
+  let gone = signals::ref_new(0)
+  let moved : Array[NodeId] = []
+  let looks = signals::ref_new(0)
+  let tree_ref : signals::Ref[Option[Tree]] = signals::ref_new(None)
+  let tree = Tree::new(fn(root) {
+    root.box(fn(p) {
+      p.width(300.0).height(200.0)
+      p.box(fn(r) {
+        r.width(120.0).height(30.0)
+        r.pointer_piece(fn(_, _) {
+          if armed.v && gone.v == 0 {
+            gone.v += 1
+            if tree_ref.v is Some(t) {
+              t.dispose()
+            }
+          }
+          0
+        })
+        |> ignore
+      })
+      p.slides(fn(_) { input.untracked() }, fn() { -1.0 }, woke=fn() { input.get() }) |> ignore
+    })
+  }, time=fn() { 0.0 })
+  tree_ref.v = Some(tree)
+  tree.frame(300.0, 300.0)
+  tree.point_at(10.0, 10.0)
+  tree.frame(300.0, 300.0)
+  tree.on_offset(fn(id) { moved.push(id) })
+  tree.on_look_set(Some(fn() { looks.v += 1 }))
+  // (a pointer held still by a layout with no fixed point (Tree::pointer_cycle_seen): checked again as the page moves)
+  tree.pointer_still = Some(PointerStill::{ pass: tree.pointer_pass, within: [], bars: [] })
+  armed.v = true
+  input.set(24.0)
+  tree.pull()
+  debug_assert(gone.v == 1, "the still pointer's check asked the piece under it")
+  debug_assert(moved.is_empty() && looks.v == 0, "\{moved.length()} offset notifications, \{looks.v} look wakes after the tree was let go")
+}

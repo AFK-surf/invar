@@ -24610,7 +24610,7 @@ pub fn Tree::on_offset(self : Tree, moved : (NodeId) -> Unit) -> Unit {
 /// the pointer is within told anew where it is a mouse's (Tree::withins_told: what is under it moved, the pointer not),
 /// what goes beside one of what it holds placed again (View::beside: the popover of a row of it goes with it), and what
 /// hosts the tree told (Tree::on_offset).
-// guard re-entrant offset_told via withins_passing / pointer_again and snapshot besides_at
+// guard re-entrant offset_told via withins_passing / pointer_again, snapshot besides_at, and re-check `id` after host call-outs
 fn Tree::offset_told(self : Tree, at : Int) -> Unit {
   guard at >= 0 && at < self.nodes.length() && self.nodes[at].is_live() else { return }
   let id = NodeId::{ at: at, gen: self.nodes[at].gen() }
@@ -24627,11 +24627,16 @@ fn Tree::offset_told(self : Tree, at : Int) -> Unit {
       self.pointer_again = true
     } else {
       self.pointer_still_holds()
+      guard self.alive_id(id) else { return }
       self.withins_tell_guarded()
     }
   }
+  // (what it tells and marks may call out to the host at once (Tree::on_due): what that runs may have let the column
+  // go, its slot taken again by another, or the tree let go, its nodes dropped; nothing more told of it then)
+  guard self.alive_id(id) else { return }
   self.mark_scroll_dependents(at)
-  self.lower_scroll_foot_lifts(at)
+  self.lower_scroll_foot_lifts(id)
+  guard self.alive_id(id) else { return }
   (self.by_host.offset_moved)(id)
 }
 
@@ -25068,7 +25073,10 @@ pub fn View::slides(
   }
   let wake = fn() {
     self.tree.offset_told(self.at)
-    self.look_woke()
+    // (what it told may have let the page go: no look woken for it then)
+    if self.live() is Some(_) {
+      self.look_woke()
+    }
   }
   match (sliding, woke) {
     (Some(f), Some(w)) => {

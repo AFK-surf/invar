@@ -298,6 +298,7 @@ test "slides flat fallback: raise_ranges overlapping a gliding View::slides requ
 
 ///| The bottom page's adaptive glass cannot be frozen in a layer. The top can still move by its header.
 fn sff_drag(flat : Bool) -> Unit {
+  let motion_was = reduced_motion_override()
   set_reduced_motion(Some(false))
   let nav = Nav::new("root", from_left=fn(_, _) { false })
   let glass = npl_glass_page(0)
@@ -347,7 +348,7 @@ fn sff_drag(flat : Bool) -> Unit {
   sff_check(nav.mode == 0 && nav.root_shows() && t.at_rest(), "pop settles without another input")
   npl_paired(host, "back gesture")
   t.dispose()
-  set_reduced_motion(None)
+  set_reduced_motion(motion_was)
 }
 
 test "slides input moves a flat page and its clip with a baked page" {
