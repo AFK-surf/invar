@@ -261,7 +261,9 @@ extern "C" void mb_win_panel_backdrop_resize(HWND hwnd, int w, int h, float radi
 }
 
 static int attach_panel_rect(HWND hwnd, int sw, int sh, float x, float y, float w, float h, float radius_px) {
-  if (!hwnd || sw <= 0 || sh <= 0 || !(w > 0.0f) || !(h > 0.0f)) return 0;
+  if (!hwnd || sw <= 0 || sh <= 0 || x - x != 0.0f || y - y != 0.0f || w - w != 0.0f || h - h != 0.0f ||
+      radius_px - radius_px != 0.0f || !(w > 0.0f) || !(h > 0.0f))
+    return 0;
   Panel *p = current.find(hwnd);
   if (p && p->status() >= 0 && SUCCEEDED(p->resize_rect(sw, sh, x, y, w, h, radius_px))) return 1;
   if (p) mb_win_panel_backdrop_release(hwnd);

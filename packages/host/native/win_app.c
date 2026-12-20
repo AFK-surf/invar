@@ -7700,10 +7700,16 @@ static int win_apply_backdrop_rect(int wid) {
     return 1;
   }
   double sc = w->scale > 0.0 ? w->scale : 1.0;
+  if (!mb_win_backdrop_rect_scaled_valid(w->backdrop_rect[0], w->backdrop_rect[1], w->backdrop_rect[2],
+                                         w->backdrop_rect[3], w->backdrop_rect[4], sc)) {
+    w->backdrop_rect_dirty = 0;
+    return 0;
+  }
   if (!mb_win_panel_backdrop_set_rect(w->h, c.right, c.bottom, (float)(w->backdrop_rect[0] * sc),
                                       (float)(w->backdrop_rect[1] * sc), (float)(w->backdrop_rect[2] * sc),
                                       (float)(w->backdrop_rect[3] * sc), (float)(w->backdrop_rect[4] * sc), 1)) {
     w->backdrop_rect_dirty = 0;
+    w->backdrop_host = mb_win_panel_backdrop_status(w->h) >= 0 ? 1 : 0;
     if (w->backdrop_host && !w->backdrop) {
       mb_win_panel_backdrop_release(w->h);
       w->backdrop_host = 0;
@@ -7761,8 +7767,10 @@ static void win_sync_backdrop_rect(int wid, WinSlot *w) {
   win_reconcile_backdrop_rect_slot(wid, w);
   if (w->backdrop_host && w->backdrop_rect_visible) {
     RECT c;
-    if (GetClientRect(w->h, &c) && c.right > 0 && c.bottom > 0) {
-      double sc = w->scale > 0.0 ? w->scale : 1.0;
+    double sc = w->scale > 0.0 ? w->scale : 1.0;
+    if (GetClientRect(w->h, &c) && c.right > 0 && c.bottom > 0 &&
+        mb_win_backdrop_rect_scaled_valid(w->backdrop_rect[0], w->backdrop_rect[1], w->backdrop_rect[2],
+                                          w->backdrop_rect[3], w->backdrop_rect[4], sc)) {
       mb_win_panel_backdrop_resize_rect(w->h, c.right, c.bottom, (float)(w->backdrop_rect[0] * sc),
                                         (float)(w->backdrop_rect[1] * sc), (float)(w->backdrop_rect[2] * sc),
                                         (float)(w->backdrop_rect[3] * sc), (float)(w->backdrop_rect[4] * sc));
@@ -7792,10 +7800,14 @@ int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h,
     }
     return kind == 0 ? 1 : 0;
   }
-  // Reject ineligible opaque/texture surfaces up front without disturbing an active window-wide backdrop.
+  // Reject ineligible opaque/texture surfaces or float-overflowing coordinates up front
+  // without disturbing an active window-wide backdrop or previous clipped rect.
   if (s->is_embedded_texture || !s->clear) return 0;
+  double sc_check = s->scale > 0.0 ? s->scale : 1.0;
+  if (!mb_win_backdrop_rect_scaled_valid(x, y, w, h, radius, sc_check)) return 0;
   if (embed_mode) embed_ensure_sys_listener();
   int prev_on = s->backdrop_rect_on;
+  int prev_dirty = s->backdrop_rect_dirty;
   int prev_vis = s->backdrop_rect_visible;
   double prev_rect[5];
   memcpy(prev_rect, s->backdrop_rect, sizeof prev_rect);
@@ -7809,12 +7821,17 @@ int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h,
   mb_render_set_panel_changed(win_active, win_panel_changed);
   if (embed_mode && !s->backdrop_host) mb_win_panel_backdrop_invalidate_support();
   if (!win_apply_backdrop_rect(win_active)) {
+    s->backdrop_host = mb_win_panel_backdrop_status(s->h) >= 0 ? 1 : 0;
     s->backdrop_rect_on = prev_on;
-    s->backdrop_rect_dirty = 0;
+    s->backdrop_rect_dirty = prev_on ? prev_dirty : 0;
     s->backdrop_rect_visible = prev_vis;
     memcpy(s->backdrop_rect, prev_rect, sizeof prev_rect);
-    if (!prev_on && s->backdrop && !s->backdrop_host) {
-      (void)win_apply_backdrop(win_active, s->backdrop);
+    if (prev_on) {
+      if (!s->backdrop_host && prev_vis) {
+        if (!win_apply_backdrop_rect(win_active)) s->backdrop_rect_dirty = 0;
+      }
+    } else if (s->backdrop && !s->backdrop_host) {
+      if (!win_apply_backdrop(win_active, s->backdrop)) (void)win_apply_backdrop(win_active, 0);
     }
     return 0;
   }
