@@ -882,8 +882,15 @@ final class Streams {
             MediaCodec made = null;
             try {
                 MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, Math.max(width, 16), Math.max(height, 16));
-                format.setByteBuffer("csd-0", ByteBuffer.wrap(avcCsd(avcc, 0)));
-                format.setByteBuffer("csd-1", ByteBuffer.wrap(avcCsd(avcc, 1)));
+                byte[] sps = avcCsd(avcc, 0), pps = avcCsd(avcc, 1);
+                if (sps == null || pps == null) {
+                    // (no decoder made yet: nothing to release; still the answer this start owes)
+                    Host.log("stream " + stream.id + ": no H.264 decoder: its avcC's parameter sets unread");
+                    stream.say("c nostart " + g);
+                    return;
+                }
+                format.setByteBuffer("csd-0", ByteBuffer.wrap(sps));
+                format.setByteBuffer("csd-1", ByteBuffer.wrap(pps));
                 // a key frame of a whole screen can be large; the decoder's own guess for the size is often too small
                 format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(width * height, 1 << 20));
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
