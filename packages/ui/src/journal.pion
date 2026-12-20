@@ -1023,7 +1023,7 @@ fn journal_event(what : String, start : Double, c0? : Double) -> Unit {
     journal_report_offscreen_piece(Done::Event(what), start, end, cpu_ms=journal_cpu_delta(c0, c1))
     return
   }
-  let away = (journal_away.v && !journal_hidden.v) || hidden
+  let away = journal_away_with(hidden)
   if what == "touch-move" {
     journal_moved.v = true
     if !journal_away.v && !journal_hidden.v && touch_move_tell.v is Some(f) {
@@ -1050,7 +1050,8 @@ fn journal_event(what : String, start : Double, c0? : Double) -> Unit {
 /// Whether a foreground frame whose own work took `frame_total_ms` would be kept as its window's worst so far
 /// (journal_frame): what app.pion asks before it reads the thread's runqueue wait as the frame's work ends.
 fn journal_might_be_worst(frame_total_ms : Double) -> Bool {
-  if frame_total_ms < 0.0 || frame_total_ms > 60000.0 {
+  // (asked the way round that NaN fails too: a NaN worst would be heavier than every frame after it)
+  if !(frame_total_ms >= 0.0 && frame_total_ms <= 60000.0) {
     return false
   }
   match journal_worst_frame.v {
@@ -1060,9 +1061,17 @@ fn journal_might_be_worst(frame_total_ms : Double) -> Bool {
 }
 
 ///|
+/// Whether a frame the host said `hidden` is kept as away (journal_frame): the app put away and not just hidden, or the
+/// frame hidden. What app.pion asks, of the same `hidden` it hands journal_frame, before it asks the thread's runqueue
+/// wait for the frame's worst.
+fn journal_away_with(hidden : Bool) -> Bool {
+  (journal_away.v && !journal_hidden.v) || hidden
+}
+
+///|
 /// A frame's work from `tw` (its tree brought) and its own from `t0`, presented from `t3` to `t4`: kept, and the
 /// interval closed by it.
-fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw? : Double, c3? : Double, c4? : Double, frame_notes? : Option[Array[(String, Double)]], rusage? : Bool, rd0? : Double, rd1? : Double) -> Unit {
+fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw? : Double, c3? : Double, c4? : Double, frame_notes? : Option[Array[(String, Double)]], rusage? : Bool, rd0? : Double, rd1? : Double, hidden? : Bool) -> Unit {
   let cw = cw.unwrap_or(-1.0)
   let c3 = c3.unwrap_or(-1.0)
   let c4 = c4.unwrap_or(-1.0)
@@ -1128,15 +1137,19 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
     }
     journal_again.v[i] = n
   }
-  // (the host asked once: what the frame is kept as and the interval it closes, read of it)
-  let hidden = frame_hidden_now()
+  // (the host asked once: what the frame is kept as and the interval it closes, read of it; or as the caller asked it,
+  // the same answer its runqueue wait was asked by)
+  let hidden = match hidden {
+    Some(v) => v
+    Option::None => frame_hidden_now()
+  }
   let offscreen = hidden && !journal_away.v && !journal_hidden.v
   let wr = presented_whole_reason.v
   presented_whole_reason.v = 0
   if !offscreen {
     journal_laid.v = journal_since(now.2, was.2) > 0
   }
-  let away = (journal_away.v && !journal_hidden.v) || hidden
+  let away = journal_away_with(hidden)
   // (a frame presented in the foreground while the device slowed for its heat; one offscreen, away or not presented
   // (frame_unseen) is not. Asked of the host only where a summary is listened to (hang_summary_told): a UI that reads
   // none of the host's settings asks it none, host_said.pion)
@@ -1279,7 +1292,7 @@ fn journal_frame_ended(t4 : Double, c4? : Double) -> Unit {
     journal_report_offscreen_piece(Done::FrameEnd, t4, end, cpu_ms=journal_cpu_delta(c4, cend))
     return
   }
-  let away = (journal_away.v && !journal_hidden.v) || hidden
+  let away = journal_away_with(hidden)
   journal_work(Done::FrameEnd, t4, end, cpu_ms=journal_cpu_delta(c4, cend), away=away)
   if journal_hidden.v {
     journal_hidden.v = false

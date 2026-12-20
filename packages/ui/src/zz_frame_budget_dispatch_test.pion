@@ -3770,3 +3770,134 @@ test "p4 journal: a timer run in fx_frame_start is timed as worst_fx_ms and leav
   }
   t.dispose()
 }
+
+///|
+test "p4 journal: a NaN or infinite frame is never its window's worst, nor stops a real one being kept" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(view::Live::Is("journal")) |> ignore }) |> ignore
+  })
+  t.draw()
+  journal_reset()
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  p4_assert(journal_worst_frame.v is None, "journal_reset: no worst")
+  p4_assert(!journal_might_be_worst(nan), "an empty window: NaN is not its worst")
+  p4_assert(!journal_might_be_worst(inf) && !journal_might_be_worst(-inf), "an empty window: +-Inf is not its worst")
+  let c = g()
+  // a frame whose start is NaN or +Inf: not kept as the worst
+  journal_frame(c, nan, 0.0, 10.0, 11.0)
+  p4_assert(journal_worst_frame.v is None, "a NaN frame is not kept as the worst")
+  journal_frame(c, -inf, 0.0, 10.0, 11.0)
+  p4_assert(journal_worst_frame.v is None, "an infinite frame is not kept as the worst")
+  // a real 12 ms frame after them: kept
+  p4_assert(journal_might_be_worst(12.0), "12 ms may be the worst")
+  journal_frame(c, 100.0, 105.0, 112.0, 113.0)
+  match journal_worst_frame.v {
+    Some(wf) => p4_assert(wf.total_ms == 12.0, "the 12 ms frame kept as the worst, got \{wf.total_ms}")
+    None => p4_assert(false, "the 12 ms frame kept as the worst")
+  }
+  p4_assert(!journal_might_be_worst(nan), "a kept window: NaN is not its worst")
+  journal_reset()
+  t.dispose()
+}
+
+///|
+test "p4 journal: the runqueue wait is asked as the frame's work ends exactly where journal_frame keeps its worst" {
+  let words = signals::signal("one")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(fn() { words.get() }) |> ignore }) |> ignore
+  })
+  t.draw()
+  let h = hostapi::host()
+  let reads = signals::ref_new(0)
+  h.thread_run_delay_ms = fn() {
+    reads.v = reads.v + 1
+    if reads.v == 1 { 10.0 } else { 13.0 }
+  }
+  // a hidden frame (kept as away, never the worst): not asked as its work ends
+  journal_reset()
+  h.frame_hidden = Some(fn() { true })
+  words.set("two")
+  t.frame()
+  h.frame_hidden = None
+  p4_assert(reads.v == 1, "hidden: asked as the frame began only, got \{reads.v} reads")
+  p4_assert(journal_worst_frame.v is None, "hidden: no worst kept")
+  p4_assert(journal_worst_run_delay_ms.v == -1.0, "hidden: no wait kept")
+  // a frame not presented in a window not hidden: kept as the worst, so its wait is asked and kept
+  reads.v = 0
+  journal_reset()
+  h.frame_unpresented = Some(fn() { true })
+  words.set("three")
+  t.frame()
+  h.frame_unpresented = None
+  p4_assert(journal_worst_frame.v is Some(_), "unpresented, not hidden: kept as the worst")
+  p4_assert(reads.v == 2, "unpresented, not hidden: asked as its work ended, got \{reads.v} reads")
+  p4_assert((journal_worst_run_delay_ms.v - 3.0).abs() < 0.001, "unpresented, not hidden: the wait 13 - 10 = 3, got \{journal_worst_run_delay_ms.v}")
+  h.thread_run_delay_ms = fn() { -1.0 }
+  journal_reset()
+  t.dispose()
+}
+
+///|
+/// One frame drawn inside another (fw_frames_open 2: frame_hidden_now asks the host each time), the host's
+/// frame_hidden counted and said by `hidden_at` of each ask: the asks, and whether the worst was kept.
+fn p4_nested_frame(t : Tester, words : signals::Signal[String], say : String, hidden_at : (Int) -> Bool) -> Int {
+  let h = hostapi::host()
+  journal_reset()
+  let outer = frame_work_begun()
+  let asks = signals::ref_new(0)
+  h.frame_hidden = Some(fn() {
+    asks.v = asks.v + 1
+    hidden_at(asks.v)
+  })
+  words.set(say)
+  t.frame()
+  h.frame_hidden = None
+  frame_work_ended(outer)
+  p4_assert(fw_frames_open.v == 0, "the outer frame ended: none open")
+  asks.v
+}
+
+///|
+test "p4 journal: a frame inside another asks the host once whether it is hidden, its runqueue wait and its worst by the same answer" {
+  let words = signals::signal("one")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(fn() { words.get() }) |> ignore }) |> ignore
+  })
+  t.draw()
+  let h = hostapi::host()
+  let reads = signals::ref_new(0)
+  // a host that says no runqueue wait: not asked as the frame's work ends
+  h.thread_run_delay_ms = fn() {
+    reads.v = reads.v + 1
+    -1.0
+  }
+  let unsaid = p4_nested_frame(t, words, "two", fn(_) { false })
+  p4_assert(reads.v == 1, "unsaid: asked as the frame began only, got \{reads.v}")
+  // one that says it: asked again as the frame's work ends, the host asked no more whether the frame is hidden
+  reads.v = 0
+  h.thread_run_delay_ms = fn() {
+    reads.v = reads.v + 1
+    if reads.v == 1 { 10.0 } else { 13.0 }
+  }
+  let said = p4_nested_frame(t, words, "three", fn(_) { false })
+  p4_assert(reads.v == 2, "said: asked as its work ended, got \{reads.v}")
+  p4_assert(said == unsaid, "the host asked whether hidden \{said} times with the wait said, \{unsaid} without")
+  p4_assert((journal_worst_run_delay_ms.v - 3.0).abs() < 0.001, "said: the wait 13 - 10 = 3, got \{journal_worst_run_delay_ms.v}")
+  // the host's answer turning from hidden to shown after any ask of the frame: the wait asked where the worst is kept,
+  // never a worst kept with its wait unasked, nor one asked with none kept
+  for k in 0..(said + 2) {
+    reads.v = 0
+    let _ = p4_nested_frame(t, words, "flip \{k}", fn(n) { n <= k })
+    match journal_worst_frame.v {
+      Some(_) => {
+        p4_assert(reads.v == 2, "hidden for \{k} asks: the worst kept, its wait asked, got \{reads.v} reads")
+        p4_assert(journal_worst_run_delay_ms.v != -1.0, "hidden for \{k} asks: the worst kept with its wait")
+      }
+      None => p4_assert(reads.v == 1, "hidden for \{k} asks: no worst kept, its wait not asked, got \{reads.v} reads")
+    }
+  }
+  h.thread_run_delay_ms = fn() { -1.0 }
+  journal_reset()
+  t.dispose()
+}

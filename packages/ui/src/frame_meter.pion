@@ -202,7 +202,7 @@ fn frame_work_begun() -> Option[view::Tree] {
   if fw_frames_open.v == 0 {
     let hidden = hostapi::frame_hidden()
     fw_frame_hidden.v = hidden
-    fw_frame_away.v = (journal_away.v && !journal_hidden.v) || hidden
+    fw_frame_away.v = journal_away_with(hidden)
   }
   fw_frames_open.v = fw_frames_open.v + 1
   frame_meter_open()
