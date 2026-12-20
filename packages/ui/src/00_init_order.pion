@@ -872,6 +872,20 @@ let faces_no_lig : FixedArray[Bool] = FixedArray::make(hostapi::faces_most, fals
 // invar-process-global: process-wide shared runtime state
 let faces_fallback : FixedArray[Int] = FixedArray::make(hostapi::faces_most, 0)
 
+// invar-process-global: scratch of mono_cell_width's probe (never text_cache's buffer: shape_made fills that)
+let mono_cell_scratch : FixedArray[Double] = FixedArray::make(16, 0.0)
+
+// invar-process-global: scratch of shape_made's: the clusters a ligature is drawn in, in order (mono_cells_clamp_into
+// empties it)
+let mono_lig_scratch : Array[Int] = []
+
+// invar-process-global: scratch of shape_made's: the clusters mono_cells_clamp_into clamped, in order (taken by
+// Shaped::attach_mono_clamped_from_scratch)
+let mono_clamp_scratch : Array[Int] = []
+
+// invar-process-global: immutable constant (mono_fit_clamp_code: past it, a wall clamped to its cell)
+let mono_wall_bias : Double = 1.0e9
+
 // invar-process-global: process-wide shared runtime state
 let cjk_autospace_on : signals::Ref[Bool] = signals::ref_new(true)
 

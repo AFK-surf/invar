@@ -9842,9 +9842,10 @@ fn rephased(b : ViewBlock, i : Int, key : Int, sc : Double, zoom : Double) -> Op
   let cell = if i < gls.fit.length() { gls.fit[i] } else { 0.0 }
   let gw = g.gw / z
   let gh = g.gh / z
-  if cell > 0.0 {
-    let sx = mono_fit_scale(gls.meta[i * 2 + 1], cell, sc / zoom, z)
-    let (dx, dy, w, h) = mono_fit_rect(0.0, gw, gh, 0.0, cell, sx)
+  if cell != 0.0 {
+    // (narrowed, or clamped to its cell and centred in it: mono_fit.pion)
+    let sx = mono_fit_sx(cell, gls.meta[i * 2 + 1], sc / zoom, z)
+    let (dx, dy, w, h) = mono_fit_any_rect(0.0, gw, gh, 0.0, cell, sx)
     gls.vals[vp + 4] = dx
     gls.vals[vp + 5] = dy
     b.inst[off + 2] = w.to_float()
@@ -10922,7 +10923,7 @@ fn Ctx::view_blit(self : Ctx, id : view::NodeId, made : ViewBlock, x : Double, y
             }
             col + last_ox_div
           }
-          let gx_col = if gi < gls.fit.length() && gls.fit[gi] > 0.0 { x_src + gl_x } else { gx_col }
+          let gx_col = if gi < gls.fit.length() && gls.fit[gi] != 0.0 { x_src + gl_x } else { gx_col }
           let nx = ((if same_x { gx_col } else { x + gx_col - lx }) + g_vals[vp + 4]).to_float()
           s[b] = nx
           let mut row_changed = false

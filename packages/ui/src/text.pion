@@ -100,6 +100,8 @@ struct ShapedExtra {
   lead : Array[Double]
   // what a field's inline replacements (Field::inlines) leave on it: no_shaped_inl where it has none
   inl : ShapedInl
+  // the clusters a code face's grid took (mono_cells_clamp: 1 each; sparse, empty where none, Shaped::is_mono_clamped)
+  mut mono_clamped : Array[Int]
 }
 
 ///|
@@ -115,6 +117,49 @@ struct ShapedInl {
   strokes : Array[Array[text::InlineStroke]]
   ink : Array[Int64]
   hold : Array[Bool]
+}
+
+///|
+/// Whether cluster `c` was clamped to its code face's cell as it was shaped (mono_cells_clamp).
+fn Shaped::is_mono_clamped(self : Shaped, c : Int) -> Bool {
+  let m = self.extra.mono_clamped
+  c >= 0 && c < m.length() && m[c] != 0
+}
+
+///|
+/// Whether any of its clusters was clamped to its code face's cell as it was shaped: a bit of its flags, read with
+/// nothing else of it.
+fn Shaped::has_mono_clamped(self : Shaped) -> Bool {
+  (self.flags() & shaped_mono_clamped) != 0
+}
+
+///|
+/// The clusters clamped to its code face's cell (`marks`, 1 each, sparse) kept on it; none where `marks` is empty.
+fn Shaped::set_mono_clamped(self : Shaped, marks : Array[Int]) -> Unit {
+  if marks.is_empty() {
+    return
+  }
+  if physical_equal(self.extra, no_shaped_extra) {
+    self.extra = ShapedExtra::{ ..no_shaped_extra, mono_clamped: marks }
+  } else {
+    self.extra.mono_clamped = marks
+  }
+  self.len_flags = self.len_flags | shaped_mono_clamped.to_int64()
+}
+
+///|
+/// The clusters mono_cells_clamp_into clamped (mono_clamp_scratch, in order) kept on it, the scratch emptied.
+fn Shaped::attach_mono_clamped_from_scratch(self : Shaped) -> Unit {
+  let n = mono_clamp_scratch.length()
+  if n == 0 {
+    return
+  }
+  let marks = Array::make(mono_clamp_scratch[n - 1] + 1, 0)
+  for idx in mono_clamp_scratch {
+    marks[idx] = 1
+  }
+  mono_clamp_scratch.clear()
+  self.set_mono_clamped(marks)
 }
 
 ///|
@@ -151,6 +196,11 @@ let shaped_unit : Int = 4
 let shaped_has_nl : Int = 8
 
 ///|
+/// some cluster kept to a code face's cell as it was shaped (Shaped::set_mono_clamped; which, ShapedExtra's
+/// mono_clamped)
+let shaped_mono_clamped : Int = 16
+
+///|
 /// The clusters of a string: where each starts and how long it is (UTF-16 units; both left empty where each is one
 /// unit, the k-th at offset k: shaped_unit), its advance, its glyph's key, its first UTF-16 unit (`cu`; left empty
 /// where it is the string's ASCII byte at that offset), and the layouts made of it (most recently used first: its
@@ -165,7 +215,7 @@ pub struct Shaped {
   priv mut extra : ShapedExtra
   // Signed slot (-1 if none) in the low half, last frame used in the high half.
   priv mut lay0_used : Int64
-  // (len in the high half; flags in bits 0..3; above them how its glyphs were drawn ahead with no layout kept:
+  // (len in the high half; flags in bits 0..4; above them how its glyphs were drawn ahead with no layout kept:
   // Shaped::ahead_made, ahead_still)
   priv mut len_flags : Int64
   // (Shaped::one_line_w's: -2.0 not added up yet, -1.0 an advance below 0 or not a number)
@@ -209,21 +259,21 @@ fn Shaped::flags(self : Shaped) -> Int {
 ///|
 /// Shaped's flags' bits of `len_flags`; the bits of its glyphs drawn ahead with no layout kept (words_measured): that they
 /// were (made), in full where they fell as measured from a known origin (known), zoomed or not, after how many glyph
-/// moves (from bit 7), as a kept layout's Lay0 says of its own (KeptTextLay::ahead_known, ahead_zoomed, ahead_moves).
-let shaped_flag_bits : Int64 = 0xFL
+/// moves (from bit 8), as a kept layout's Lay0 says of its own (KeptTextLay::ahead_known, ahead_zoomed, ahead_moves).
+let shaped_flag_bits : Int64 = 0x1FL
 
 ///|
-let shaped_ahead_made : Int64 = 0x10L
+let shaped_ahead_made : Int64 = 0x20L
 
 ///|
-let shaped_ahead_known : Int64 = 0x20L
+let shaped_ahead_known : Int64 = 0x40L
 
 ///|
-let shaped_ahead_zoomed : Int64 = 0x40L
+let shaped_ahead_zoomed : Int64 = 0x80L
 
 ///|
-/// The most glyph moves its bits keep (25 bits); past it, none known.
-let shaped_ahead_moves_most : Int = 0x1FFFFFF
+/// The most glyph moves its bits keep (24 bits); past it, none known.
+let shaped_ahead_moves_most : Int = 0xFFFFFF
 
 ///|
 /// Whether its glyphs were drawn ahead with no layout kept (words_measured), as a kept layout's were as it was made.
@@ -238,7 +288,7 @@ fn Shaped::ahead_same_phase(self : Shaped, zoomed : Bool) -> Bool {
   let f = self.len_flags
   (f & shaped_ahead_made) != 0L &&
   ((f & shaped_ahead_zoomed) != 0L) == zoomed &&
-  ((f >> 7) & 0x1FFFFFFL).to_int() == glyph_moves.v
+  ((f >> 8) & 0xFFFFFFL).to_int() == glyph_moves.v
 }
 
 ///|
@@ -255,7 +305,7 @@ fn Shaped::set_ahead(self : Shaped, known : Bool, zoomed : Bool) -> Unit {
   let bits = shaped_ahead_made |
   (if known { shaped_ahead_known } else { 0L }) |
   (if zoomed { shaped_ahead_zoomed } else { 0L }) |
-  (glyph_moves.v.to_int64() << 7)
+  (glyph_moves.v.to_int64() << 8)
   self.len_flags = (self.len_flags & (shaped_lo32.lnot() | shaped_flag_bits)) | bits
 }
 
@@ -510,6 +560,7 @@ let no_shaped_extra : ShapedExtra = ShapedExtra::{
   trail: empty_shape_doubles,
   lead: empty_shape_doubles,
   inl: no_shaped_inl,
+  mono_clamped: empty_shape_ints,
 }
 // invar-process-global: immutable shared empty sentinel
 let empty_shaped : Shaped = Shaped::{
@@ -950,6 +1001,9 @@ struct FontMetrics {
   // (how far over its baseline its capitals' flat tops stand, as the host says the font's (hostapi::font_cap_height);
   // where it says none, or nothing likely, 0.715 em: San Francisco's, Segoe UI's, Roboto's 0.70..0.73)
   cap_height : Double
+  // (its cell where it is a code face's whose letters are one width, mono_cell_width: -2.0 not probed yet, -1.0 not
+  // one width)
+  mut mono_cell : Double
 }
 
 ///|
@@ -1796,6 +1850,7 @@ fn all_metrics(size : Double, weight : Int, style : Int) -> FontMetrics {
         cjk_ready,
         whole_px: o[5] == 1.0,
         cap_height: cap_or_estimate(h_font_cap_height(size, weight, style), size),
+        mono_cell: -2.0,
       }
       text_cache.metrics.set(key, m)
       m
@@ -3356,6 +3411,7 @@ fn shaped_make(
       lens_raw: if unit { empty_shape_ints } else { lens },
       lays_more: empty_kept_lays,
       pad: pad, bidi: bd, brk: brk, shift: shift, trail: trail, lead: lead, inl: inl,
+      mono_clamped: empty_shape_ints,
     }
   }
   let flags = (if simple { shaped_simple } else { 0 }) |
@@ -3998,6 +4054,11 @@ fn shape_made(
       let is_c = all_cjk || (has_cjk_flags && cjk_flags[u])
       let sub = utf16::substr(text, start=starts[u], end=end)
       keys[u] = if is_c { h_text_key(sub, cjk_size, cjk_weight, cjk_style) } else { h_text_key(sub, size, weight, style) }
+      // (the cluster a ligature is drawn in, its advance shared with its letters: never kept to a code face's cell,
+      // mono_cells_clamp_into)
+      if !all_ascii && style_is_mono(style) {
+        mono_lig_scratch.push(u)
+      }
       let mut a = 0.0
       for k in u..<e {
         a = a + adv[k]
@@ -4010,6 +4071,12 @@ fn shape_made(
       }
     }
     c = e
+  }
+  // (a code face's symbols kept to its grid: only words with more than ASCII in a monospaced style ever look)
+  let has_mono_clamped = if !all_ascii && style_is_mono(style) {
+    mono_cells_clamp_into(text, adv, keys, starts, lens, cu, simple, size, weight, style)
+  } else {
+    false
   }
   let n = adv.length()
   if spacing != 0.0 {
@@ -4064,6 +4131,9 @@ fn shape_made(
   }
   if need_spacing || (cjk_slot != 0 && (has_cjk || has_ambig_seg)) { shape_scratch.reset() }
   let s = shaped_make(text, starts, lens, adv, keys, cu, brk, u16_len, bd, simple, spacing / 2.0, has_cjk, shift, trail, lead, (info & shape_flag_nl.to_int64()) != 0L)
+  if has_mono_clamped {
+    s.attach_mono_clamped_from_scratch()
+  }
   shapes.set(text, s)
   text_cache.shaped = text_cache.shaped + 1
   // (what this shaping did, for the tree whose segment asked for it: view's WorkMeter)
@@ -5345,6 +5415,8 @@ struct SetClusters {
   mut has_cjk : Bool
   mut has_nl : Bool
   mut held : Bool
+  // (the clusters clamped to a code face's cell, as each piece's shape says: sparse, empty_shape_ints where none)
+  mut mono_clamped : Array[Int]
 }
 
 fn scaled_outlines(path : Array[(Array[Double], Bool)], size : Double) -> Array[(Array[Double], Bool)] {
@@ -5359,6 +5431,17 @@ fn scaled_outlines(path : Array[(Array[Double], Bool)], size : Double) -> Array[
 
 // (shape `s`'s clusters put in, each from `a` on where `at_inl` is -1, else each at `at_inl` and none long, in
 // `ink`, after the replacement's first, `first`; whether it reads right to left)
+/// (SetClusters::put's: the clusters of `s` clamped to a code face's cell marked where they are about to be put)
+fn SetClusters::put_mono_clamped(self : SetClusters, s : Shaped) -> Unit {
+  let base = self.adv.length()
+  for k, v in s.extra.mono_clamped {
+    if v != 0 {
+      self.mono_clamped = mono_clamped_put(self.mono_clamped, base + k)
+    }
+  }
+}
+
+///|
 fn SetClusters::put(self : SetClusters, s : Shaped, a : Int, at_inl : Int, first : Int, ink : Int64) -> Bool {
   if s.bidi() is Some(_) && at_inl < 0 {
     return true
@@ -5383,6 +5466,9 @@ fn SetClusters::put(self : SetClusters, s : Shaped, a : Int, at_inl : Int, first
     if v != 0.0 {
       sparse_put(self.lead, self.starts.length() + k, v)
     }
+  }
+  if s.has_mono_clamped() {
+    self.put_mono_clamped(s)
   }
   for k in 0..<s.count() {
     if at_inl < 0 {
@@ -5523,6 +5609,7 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
     has_cjk: false,
     has_nl: false,
     held: false,
+    mono_clamped: empty_shape_ints,
   }
   let drawings : Array[text::InlineDrawing] = if has_inl { [] } else { no_shaped_inl.drawings }
   let strokes : Array[Array[text::InlineStroke]] = if has_inl { [] } else { no_shaped_inl.strokes }
@@ -5632,6 +5719,9 @@ fn shape_set(text : String, size : Double, weight : Int, style : Int, set : Arra
     no_shaped_inl
   }
   let shaped = shaped_make(text, parts.starts, parts.lens, parts.adv, parts.keys, parts.cu, empty_shape_ints, n, Option::None, parts.simple, 0.0, parts.has_cjk, parts.shift, parts.trail, parts.lead, parts.has_nl, inl=sinl)
+  if !parts.mono_clamped.is_empty() {
+    shaped.set_mono_clamped(parts.mono_clamped)
+  }
   if set_shapes.v.length() >= set_shapes_most {
     collections::arr_remove(set_shapes.v, 0).shaped.clear_lays()
   }

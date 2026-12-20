@@ -207,6 +207,8 @@ struct RichPrepRare {
   bidi : Option[text::Bidi]
   trail : Array[Double]
   lead : Array[Double]
+  // the clusters clamped to a code face's cell as their runs were shaped (sparse: RichPrep::is_mono_clamped)
+  mono_clamped : Array[Int]
 }
 
 ///|
@@ -217,12 +219,13 @@ let empty_rich_rare : RichPrepRare = RichPrepRare::{
   bidi: Option::None,
   trail: empty_rich_doubles,
   lead: empty_rich_doubles,
+  mono_clamped: empty_rich_ints,
 }
 
 ///|
 /// What few paragraphs have, shared where it is nothing.
-fn rich_rare_of(drawings : Array[Option[text::InlineDrawing]], drawing_strokes : Array[Array[text::InlineStroke]], bidi : Option[text::Bidi], trail : Array[Double], lead : Array[Double]) -> RichPrepRare {
-  if drawings.is_empty() && drawing_strokes.is_empty() && bidi is Option::None && trail.is_empty() && lead.is_empty() {
+fn rich_rare_of(drawings : Array[Option[text::InlineDrawing]], drawing_strokes : Array[Array[text::InlineStroke]], bidi : Option[text::Bidi], trail : Array[Double], lead : Array[Double], mono_clamped~ : Array[Int] = empty_rich_ints) -> RichPrepRare {
+  if drawings.is_empty() && drawing_strokes.is_empty() && bidi is Option::None && trail.is_empty() && lead.is_empty() && mono_clamped.is_empty() {
     empty_rich_rare
   } else {
     RichPrepRare::{
@@ -231,6 +234,7 @@ fn rich_rare_of(drawings : Array[Option[text::InlineDrawing]], drawing_strokes :
       bidi,
       trail: if trail.is_empty() { empty_rich_doubles } else { trail },
       lead: if lead.is_empty() { empty_rich_doubles } else { lead },
+      mono_clamped: if mono_clamped.is_empty() { empty_rich_ints } else { mono_clamped },
     }
   }
 }
@@ -1054,6 +1058,42 @@ fn RichPrep::drawing_at(self : RichPrep, k : Int) -> Option[text::InlineDrawing]
 }
 
 ///|
+/// Whether cluster `c` was clamped to its code face's cell as its run was shaped (mono_cells_clamp): one run's its
+/// shape's.
+fn RichPrep::is_mono_clamped(self : RichPrep, c : Int) -> Bool {
+  match self.one_shape {
+    Some(s) => s.is_mono_clamped(c)
+    Option::None => {
+      let m = self.rare.mono_clamped
+      c >= 0 && c < m.length() && m[c] != 0
+    }
+  }
+}
+
+///|
+/// (rich_prep's) `marks` with the clusters `from` to `to` of `s` clamped to a code face's cell (Shaped::is_mono_clamped)
+/// marked where they go, from `base` on: asked once a run, before its clusters are put.
+fn rich_mono_clamped_copy(marks : Array[Int], s : Shaped, from : Int, to : Int, base : Int) -> Array[Int] {
+  let mut out = marks
+  for c in from..<to {
+    if s.is_mono_clamped(c) {
+      out = mono_clamped_put(out, base + c - from)
+    }
+  }
+  out
+}
+
+///|
+/// Whether any of its clusters was clamped to its code face's cell (RichPrep::is_mono_clamped): read once a paragraph,
+/// so words with none ask nothing more of each glyph.
+fn RichPrep::has_mono_clamped(self : RichPrep) -> Bool {
+  match self.one_shape {
+    Some(s) => s.has_mono_clamped()
+    Option::None => !self.rare.mono_clamped.is_empty()
+  }
+}
+
+///|
 /// The paragraph's bidirectional levels (None: all left to right): one run's its shape's.
 fn RichPrep::bidi(self : RichPrep) -> Option[text::Bidi] {
   match self.one_shape {
@@ -1599,6 +1639,8 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   // marks meeting there be set closer (rich_marks_meet): each run is shaped on its own, so neither the host's shaper
   // nor words_spaced_in sees where two runs meet
   let mut spaced_before : Option[(Int, Int, Double, Bool)] = Option::None
+  // (the clusters clamped to a code face's cell as their runs were shaped: sparse, empty where none)
+  let mut mono_clamped : Array[Int] = empty_rich_ints
   // (whether any piece was shaped with levels of its own: L4 is the paragraph's, rich_mirror_keys)
   let mut pieces_bidi = false
   // (the runs held to a mention's lone `@` or a link's leading marks before them, rich_held; the drawings trailing the
@@ -1651,6 +1693,9 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
     let bare_code = !spaced && rich_bare_code_eligible(r, run)
     let d = starts.length()
     let off_now : Int = off
+    if s.has_mono_clamped() {
+      mono_clamped = rich_mono_clamped_copy(mono_clamped, s, 0, n, adv.length())
+    }
     for i in 0..<n {
       starts.push(s.start_at(i) + off_now)
       lens.push(s.len_at(i))
@@ -1905,6 +1950,9 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
               }
             }
             let c0 = starts.length()
+            if s.has_mono_clamped() {
+              mono_clamped = rich_mono_clamped_copy(mono_clamped, s, batch_c0[j], batch_c1[j], adv.length())
+            }
             for c in batch_c0[j]..<batch_c1[j] {
               starts.push(s.start_at(c) + off)
               lens.push(s.len_at(c))
@@ -1969,7 +2017,7 @@ fn rich_prep(r : Rich, one? : Bool, batch? : Bool) -> RichPrep {
   RichPrep::{
     text,
     runs,
-    rare: rich_rare_of(drawings, drawing_strokes, bd, trail, lead),
+    rare: rich_rare_of(drawings, drawing_strokes, bd, trail, lead, mono_clamped~),
     starts,
     lens,
     adv,
@@ -3681,6 +3729,8 @@ fn rich_glyphs_plain(lay : RichLayout, zoom : Double, zoomed : Option[Array[Int]
 /// (its place across and down, whether it shows), what a run shares (its ink) and what all share (the clip) worked out
 /// once and each instance after the first starting as a copy of it.
 fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced : Option[UnplacedGlyphs], center_in : Double) -> Unit {
+  // (any cluster clamped to its code face's cell: asked of each glyph only where one is, mono_fit_rich)
+  let has_clamped = lay.prep.has_mono_clamped()
   let rn = lay.prep.starts.length()
   if rn == 0 {
     return
@@ -3768,12 +3818,23 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
     }
     let gx = glyph_x(pen, g.ox, sc)
     let gy = glyph_row(oy, base_rel, g.oy, sc)
-    let cell = if g.color { 0.0 } else { mono_fit_rich(r, lay, c, cur_run) }
-    let sx = if cell > 0.0 { mono_fit_scale(key, cell, sc_z, 1.0) } else { 1.0 }
-    let (fx, fy, fw, fh) = if sx == 1.0 {
-      (gx, gy, g.gw, g.gh)
-    } else {
-      mono_fit_rect(gy, g.gw, g.gh, pen, cell, sx)
+    let mut fit_cell = 0.0
+    let mut fx = gx
+    let mut fy = gy
+    let mut fw = g.gw
+    let mut fh = g.gh
+    if !g.color {
+      let cell = mono_fit_rich(r, lay, c, cur_run, has_clamped~)
+      if cell != 0.0 {
+        let (fc, ax, ay, aw, ah) = mono_fit_apply(cell, key, sc_z, 1.0, gy, g.gw, g.gh, pen)
+        if fc != 0.0 {
+          fit_cell = fc
+          fx = ax
+          fy = ay
+          fw = aw
+          fh = ah
+        }
+      }
     }
     if cut && (fx + fw < cut_x0 - 1.0 || fx > cut_x1 + 1.0) {
       continue
@@ -3781,8 +3842,8 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
     let i = self.ninst
     match unplaced {
       Some(u) => {
-        u.push(i, pen, g.ox, unplaced_base, g.oy, fx - (if sx == 1.0 { gx } else { pen }), fy - gy, key, 1.0)
-        if sx != 1.0 { u.fit_last(cell) }
+        u.push(i, pen, g.ox, unplaced_base, g.oy, fx - (if fit_cell != 0.0 { pen } else { gx }), fy - gy, key, 1.0)
+        if fit_cell != 0.0 { u.fit_last(fit_cell) }
       }
       Option::None => ()
     }
@@ -3847,6 +3908,8 @@ fn Ctx::emit_rich_glyphs_plain(self : Ctx, r : Rich, lay : RichLayout, ox0 : Dou
 /// Ctx::emit_rich_glyphs's glyphs (and drawings) a glyph at a time: each with what holds it may give it (its own look,
 /// a halo, a record of the row, an ink, a zoom, a rise), as emit_rich_glyphs says.
 fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Double, oy : Double, colors : Array[Int64], alpha : Double, cy0 : Double, cy1 : Double, unplaced : Option[UnplacedGlyphs], center_in : Double, unplaced_shapes : Option[Array[UnplacedShape]], bstart : Int, shape_scale_mult : Option[Double], zoom : Double, zoomed : Option[Array[Int]], rises : Array[Double]) -> Unit {
+  // (any cluster clamped to its code face's cell: asked of each glyph only where one is, mono_fit_rich)
+  let has_clamped = lay.prep.has_mono_clamped()
   let sc = self.scale
   let rn = lay.prep.starts.length()
   // (what the loop reads of the layout, read once: an inset, a run and a line for each cluster only where it has more
@@ -3965,13 +4028,25 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
     let gy = glyph_row(oy, ln.y + ln.base - rise, g.oy / z, sc)
     let gw_raw = g.gw / z
     let (set_x, set_y) = (gx, gy)
-    let cell = if g.color { 0.0 } else { mono_fit_rich(r, lay, c, rk) }
-    let sx = if cell > 0.0 { mono_fit_scale(base_key, cell, sc / zoom, z) } else { 1.0 }
-    let (gx, gy, gw, gh) = if sx == 1.0 {
-      (gx, gy, gw_raw, g.gh / z)
-    } else {
-      mono_fit_rect(gy, gw_raw, g.gh / z, ox + x_c + pre_c, cell, sx)
+    let mut fit_cell = 0.0
+    let mut fx = gx
+    let mut fy = gy
+    let mut fw = gw_raw
+    let mut fh = g.gh / z
+    if !g.color {
+      let cell = mono_fit_rich(r, lay, c, rk, has_clamped~)
+      if cell != 0.0 {
+        let (fc, ax, ay, aw, ah) = mono_fit_apply(cell, base_key, sc / zoom, z, gy, gw_raw, g.gh / z, ox + x_c + pre_c)
+        if fc != 0.0 {
+          fit_cell = fc
+          fx = ax
+          fy = ay
+          fw = aw
+          fh = ah
+        }
+      }
     }
+    let (gx, gy, gw, gh) = (fx, fy, fw, fh)
     // (the uniform scale is about its ink's middle; an extra horizontal scale is about its advance's middle, so a
     // glyph stays in its place while that place changes width)
     let grad_x = gx
@@ -3999,12 +4074,12 @@ fn Ctx::emit_rich_glyphs_each(self : Ctx, r : Rich, lay : RichLayout, ox0 : Doub
           g.ox / z,
           top + ln.base - rise,
           g.oy / z,
-          gx - (if sx == 1.0 { set_x } else { ox + x_c + pre_c }),
+          gx - (if fit_cell != 0.0 { ox + x_c + pre_c } else { set_x }),
           gy - set_y,
           base_key,
           z,
         )
-        if sx != 1.0 { u.fit_last(cell) }
+        if fit_cell != 0.0 { u.fit_last(fit_cell) }
       }
       Option::None => ()
     }
