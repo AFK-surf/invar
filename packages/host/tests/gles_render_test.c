@@ -2170,12 +2170,16 @@ static void progs_ahead_gate_test(void) {
   }
   CHECK(seen == slots_all());
   CHECK(pos[MB_PROG_UI] == 0);
-  CHECK(pos[MB_PROG_FROSTED] == 9);
-  CHECK(pos[MB_PROG_UI] < pos[MB_PROG_FROSTED]);
-  CHECK(pos[MB_PROG_LIQUID_SINGLE] < pos[MB_PROG_FROSTED]);
-  CHECK(pos[MB_PROG_FROSTED] < pos[MB_SLOT_VEIL]);
-  CHECK(pos[MB_PROG_FROSTED] < pos[MB_PROG_LENS]);
-  CHECK(pos[MB_PROG_FROSTED] < pos[MB_PROG_LIQUID_MERGED]);
+  CHECK(pos[MB_SLOT_POST] == 5);
+  CHECK(pos[MB_PROG_FROSTED] == 6);
+  CHECK(pos[MB_PROG_UI] < pos[MB_SLOT_POST]);
+  CHECK(pos[MB_SLOT_POST] < pos[MB_PROG_FROSTED]);
+  CHECK(pos[MB_PROG_FROSTED] < pos[MB_PROG_UI_AD]);
+  CHECK(pos[MB_PROG_FROSTED] < pos[MB_PROG_LIQUID_PLAIN]);
+  CHECK(pos[MB_PROG_FROSTED] < pos[MB_PROG_LIQUID_SINGLE]);
+  CHECK(pos[MB_PROG_LIQUID_SINGLE] < pos[MB_SLOT_VEIL]);
+  CHECK(pos[MB_PROG_LIQUID_SINGLE] < pos[MB_PROG_LENS]);
+  CHECK(pos[MB_PROG_LIQUID_SINGLE] < pos[MB_PROG_LIQUID_MERGED]);
 
   // 2) Deterministic timestamp state machine (isolated frame => 4 ms yield; <50 ms gap => 120 ms cooldown).
   ahead_reset();
@@ -2248,7 +2252,8 @@ static void progs_ahead_gate_test(void) {
     CHECK(ahead_slot_deadline(MB_PROG_FROSTED) == end + expected);
     if (i) CHECK(ahead_slot_deadline(MB_SLOT_VEIL) == end + MB_AHEAD_ANIM_COOLDOWN_NS);
     if (i == 5) CHECK(gl_progs_ahead_wait_quiet(ahead_gen, MB_SLOT_POST) == 1);
-    if (i == 9) CHECK(gl_progs_ahead_wait_quiet(ahead_gen, MB_PROG_FROSTED) == 1);
+    if (i == 6) CHECK(gl_progs_ahead_wait_quiet(ahead_gen, MB_PROG_FROSTED) == 1);
+    if (i == 9) CHECK(gl_progs_ahead_wait_quiet(ahead_gen, MB_PROG_LIQUID_SINGLE) == 1);
   }
 
   // 3a) Multithreaded: frame_begin blocks wait_quiet; isolated frame_end releases after ~4 ms.
