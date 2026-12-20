@@ -54,10 +54,10 @@ step "fmt"
 # - Off-critical-path unit tests & static audits (nice -n 5, two at a time on a four-core runner):
 #     `test_site`, `test_app`, `test_phone`, `audit_web` (single consolidated reactive audit for website/app + website/phone_demo)
 # (pionc's CAS takes writers at once: CI's jobs share one already; the whole repository's audit runs in linux-x86_64.)
-# On small Linux runners each SwiftShader browser can saturate the available CPUs.
-# Keep the slider alongside app_build, then run the two page checks in declaration order.
+# Four cores can run both page checks with on-demand SwiftShader pipelines.
+# Serialize the browsers on smaller Linux runners.
 browser_slots=2
-if [ "$(uname -s)" = Linux ] && command -v nproc >/dev/null && [ "$(nproc)" -le 4 ]; then
+if [ "$(uname -s)" = Linux ] && command -v nproc >/dev/null && [ "$(nproc)" -lt 4 ]; then
   browser_slots=1
 fi
 together --pool browser="$browser_slots" --pool background=2 \
