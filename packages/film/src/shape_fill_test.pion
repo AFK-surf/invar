@@ -1,4 +1,6 @@
+import "headless_core"
 import "paint"
+import "signals"
 import "view"
 
 fn contour_picture(name : String, paths : Array[(Array[Double], Bool)], parity : Bool, gpu : Bool) -> FixedArray[Byte] {
@@ -114,4 +116,78 @@ test "film: concave ring sector GPU fill has no interior seams along sliver diag
     }
     cs_check(seams == 0, name + " interior seams=\{seams}, max_interior_diff=\{max_interior_diff}")
   }
+}
+
+///|
+/// Pixels of `gpu` short of full where `ref_image` (`side` pixels a row) is full with its eight neighbours: a seam or
+/// a gap inside the fill, not a difference of anti-aliasing at its edge.
+fn interior_gaps(ref_image : FixedArray[Byte], gpu : FixedArray[Byte], side : Int) -> (Int, Int) {
+  let mut seams = 0
+  let mut most = 0
+  for i in 0..<(gpu.length() / 4) {
+    let offset = 4 * i
+    let ref_v = ref_image[offset].to_int()
+    let gpu_v = gpu[offset].to_int()
+    if ref_v != 255 || gpu_v == 255 { continue }
+    let x = i % side
+    let y = i / side
+    if x == 0 || x == side - 1 || y == 0 || y == side - 1 { continue }
+    let mut boundary = false
+    for dy in -1..<2 {
+      for dx in -1..<2 {
+        if ref_image[offset + 4 * (dy * side + dx)].to_int() != ref_v {
+          boundary = true
+        }
+      }
+    }
+    if !boundary {
+      seams += 1
+      if ref_v - gpu_v > most { most = ref_v - gpu_v }
+    }
+  }
+  (seams, most)
+}
+
+test "film: rounded ring piece GPU fill keeps its geometry under View::scale" {
+  if !is_supported() { return }
+  let pi = 3.14159265358979323846
+  let c = 80.0
+  let frame = headless_core::PolarFrame::new(c, c)
+  let mut report = ""
+  let mut bad = false
+  for sweep in [("180", 1.0 * pi), ("225", 1.25 * pi), ("270", 1.5 * pi)] {
+    let (deg, span) = sweep
+    let a0 = -0.75 * pi
+    let (pts, closed) = headless_core::ring_piece(frame, 34.0, 50.0, a0, a0 + span, corner=7.2)
+    // A dial's ring as it is animated: changed two frames running, so drawn as GPU fills (kind 18), ending on `pts`.
+    let steps : Array[paint::Shape] = []
+    for d in [0.06, 0.04, 0.02, 0.0] {
+      let (p, cl) = headless_core::ring_piece(frame, 34.0, 50.0, a0, a0 + span - d, corner=7.2)
+      steps.push(paint::shape_of([(p, cl)], fill=0xFFFFFFFFL, stroke=0L, width=1.0))
+    }
+    for k in [1.0, 0.78, 0.35] {
+      let name = "ring\{deg}_s\{(k * 100.0).to_int()}"
+      // Skia's raster of the outline scaled about the centre, drawn unscaled.
+      let scaled : Array[Double] = []
+      for v in pts {
+        scaled.push(c + (v - c) * k)
+      }
+      let ref_shape = paint::shape_of([(scaled, closed)], fill=0xFFFFFFFFL, stroke=0xFFFFFF00L, width=1.0)
+      let ref_image = cs_picture(name + "_ref", 160.0, 160.0, 3.0, fn(root : view::View) {
+        root.box(fn(v : view::View) { v.size(160.0, 160.0).shapes([ref_shape]) })
+      }, shape_kind=11)
+      // The GPU fill of the outline as it is, in a box drawn scaled.
+      let shown = signals::signal([steps[0]])
+      let gpu = cs_picture(name + "_gpu", 160.0, 160.0, 3.0, fn(root : view::View) {
+        root.box(fn(v : view::View) { v.size(160.0, 160.0).scale(k).shapes(shown) })
+      }, frames=3, step=fn(i : Int) { shown.set([steps[i + 1]]) }, shape_kind=18)
+      let (seams, most) = interior_gaps(ref_image, gpu, 480)
+      let (plain, _, _) = cs_diff(ref_image, gpu)
+      report = report + " \{name}: seams=\{seams} max=\{most} plain=\{plain};"
+      if seams != 0 || plain != 0 {
+        bad = true
+      }
+    }
+  }
+  cs_check(!bad, "ring piece under scale:" + report)
 }
