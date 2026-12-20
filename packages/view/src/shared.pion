@@ -3801,8 +3801,11 @@ fn Tree::crosses_scroll_foot(self : Tree, f : Flying, host : Int, held : Int) ->
 
 ///|
 /// Scroll offsets can change without a frame of the flight. Put both the
-/// flights and any separately raised rows under the foot before the next paint.
-fn Tree::lower_scroll_foot_lifts(self : Tree, at : Int) -> Unit {
+/// flights and any separately raised rows under the foot before the next paint. Column `id` is checked live first, and
+/// again after the order made anew (Tree::lifted_order may call out to the host at once, Tree::on_due, which may let it go).
+fn Tree::lower_scroll_foot_lifts(self : Tree, id : NodeId) -> Unit {
+  guard self.alive_id(id) else { return }
+  let at = id.at
   let held = self.nodes[at].scroll_held()
   guard held >= 0 else { return }
   let raised = collections::ordered_map_contains_mapkey(self.list_raised, at)
@@ -3819,7 +3822,7 @@ fn Tree::lower_scroll_foot_lifts(self : Tree, at : Int) -> Unit {
   if lowered {
     self.lifted_order()
   }
-  if raised {
+  if raised && self.alive_id(id) {
     self.raise_in_list(at, [])
   }
 }
