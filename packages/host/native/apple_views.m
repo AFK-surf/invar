@@ -1373,6 +1373,21 @@ static void refuse_download(MBNative *v, WKDownload *d) {
     // a site: its own scheme, and any frame in it; a link elsewhere (a new window's too: no target frame) is said to
     // the app, not followed (mb_url_leave_ok: never about:, data:, blob:, javascript:, file: nor one of its own)
     NSString *sc = a.request.URL.scheme.lowercaseString;
+    if (self.unbridged) {
+      // an unbridged site (an untrusted offline preview): any frame of it only its own scheme, about:blank,
+      // about:srcdoc and blob: (mb_site_unbridged_local_url); anything else stopped, a frame's silently (a script, a
+      // refresh, a nested frame would otherwise reach the network), its main frame's said to the app (leftBy:)
+      const char *us = a.request.URL.absoluteString.UTF8String;
+      BOOL ok = [sc isEqualToString:kSiteScheme.lowercaseString] || mb_site_unbridged_local_url(us);
+      if (!ok) {
+        char said[320];
+        vlog(@"view %d: unbridged site %@ navigation to %s cancelled", self.vid, main ? @"main frame" : @"frame",
+             mb_url_said(us, said, sizeof said));
+        if (main) [self leftBy:a];
+      }
+      decide(ok ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+      return;
+    }
     BOOL mine = [sc isEqualToString:kSiteScheme.lowercaseString] || [sc isEqualToString:@"about"];
     if (!mine && main) [self leftBy:a];
     decide(mine || !main ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);

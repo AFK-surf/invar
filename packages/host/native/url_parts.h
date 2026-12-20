@@ -8,7 +8,8 @@
 //   a user or password before an @, nor a character no host has;
 // - whether text the app sends a host holds a control character, raw or escaped in JSON (mb_text_has_control): a
 //   browser's partition never does (a C string would end at its NUL and two partitions be one);
-// - whether a page's or a site's link may be told to the app's `leave` (mb_url_leave_ok).
+// - whether a page's or a site's link may be told to the app's `leave` (mb_url_leave_ok);
+// - where an unbridged site's frames may go beside its own pages (mb_site_unbridged_local_url).
 #ifndef MB_URL_PARTS_H
 #define MB_URL_PARTS_H
 #include <stddef.h>
@@ -343,6 +344,27 @@ static inline int mb_url_leave_ok(const char *u, const char *own) {
     }
   }
   return 1;
+}
+
+// Whether a frame of an unbridged site (NativeView::site bridged=false: an untrusted offline preview) may go to `u`
+// beside the site's own pages, which its host checks itself: about:blank and about:srcdoc (then nothing, or a query
+// or fragment: never "about:blank2", "about:blank/x", "about:settings" nor "about:"), and blob: with something after
+// it (a blob the page made: "blob:null/<uuid>", "blob:<origin>/<uuid>"), in any ASCII case; never any other scheme
+// (http(s):, file:, data:, javascript:, ws(s):, mailto:, ...: nothing that leaves the device or reads its files), nor
+// an address with a control character (below U+0020, or U+007F) anywhere in it.
+static inline int mb_site_unbridged_local_url(const char *u) {
+  if (!u || !*u) return 0;
+  for (const char *p = u; *p; p++)
+    if ((unsigned char)*p < 0x20 || (unsigned char)*p == 0x7f) return 0;
+  static const char *const local[] = {"about:blank", "about:srcdoc"};
+  for (size_t i = 0; i < sizeof local / sizeof *local; i++) {
+    size_t n = strlen(local[i]), k = 0;
+    while (k < n && mb_url_lower(u[k]) == local[i][k]) k++;
+    if (k == n && (u[n] == 0 || u[n] == '?' || u[n] == '#')) return 1;
+  }
+  size_t k = 0;
+  while (k < 5 && mb_url_lower(u[k]) == "blob:"[k]) k++;
+  return k == 5 && u[5] != 0;
 }
 
 // Parse a browser media capture permission answer (view_tell 10: "<ask>:1" or "<ask>:0", positive 32-bit decimal

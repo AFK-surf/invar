@@ -1879,6 +1879,64 @@ static void run_page_site_leave(void) {
   mb_host_view_close(site);
 }
 
+// A frame's navigation in view `v` to `url` (not its main frame), decided: whether it is allowed.
+static BOOL decide_frame_nav(MBNative *v, NSString *url) {
+  MBFakeFrameNavAction *a = [MBFakeFrameNavAction new];
+  a.fakeFrame = [MBFakeFrame new];
+  a.fakeFrame.mainFrame = NO;
+  a.fakeRequest = [NSURLRequest requestWithURL:[NSURL URLWithString:url]];
+  a.fakeType = WKNavigationTypeOther;
+  __block int got = -1;
+  [v webView:v.web decidePolicyForNavigationAction:a decisionHandler:^(WKNavigationActionPolicy p) {
+    got = p == WKNavigationActionPolicyAllow;
+  }];
+  CHECK(got >= 0);
+  return got == 1;
+}
+
+// An unbridged site's (an untrusted offline preview) frames go only to its own scheme, about:blank, about:srcdoc and
+// blob:, anything else stopped and never told; its main frame's link elsewhere told as before, about: ones not; a
+// bridged site's frames as before (anywhere).
+static void run_unbridged_site_frames(void) {
+  int32_t un = mb_host_view_open(3, u16(@"/\n{\"bridged\":false}"));
+  int32_t br = mb_host_view_open(3, u16(@"/"));
+  CHECK(un > 0 && br > 0);
+  MBNative *vu = views[@(un)], *vb = views[@(br)];
+  CHECK(vu.unbridged && !vb.unbridged);
+  NSString *own = [kSiteScheme stringByAppendingString:@"://svc/document"];
+  // (about:'s ?query and #fragment forms are mb_site_unbridged_local_url's, browser_settings_test.c: macOS 15's
+  // Foundation and CFURL encode an opaque about:'s "#" as "%23", which is refused)
+  NSArray<NSString *> *fine = @[ own, own.uppercaseString, @"about:blank", @"about:srcdoc", @"blob:null/1234" ];
+  for (NSString *u in fine) {
+    [vu.said removeAllObjects];
+    CHECK(decide_frame_nav(vu, u));
+    CHECK(vu.said.count == 0);
+  }
+  NSArray<NSString *> *stopped = @[
+    @"https://attacker.example/?leak=1", @"http://attacker.example/", @"file:///etc/passwd", @"data:text/html,x",
+    @"javascript:alert(1)", @"about:settings", @"about:blank2", @"about:blank%23x", @"blob:", @"mailto:a@example.com"
+  ];
+  for (NSString *u in stopped) {
+    [vu.said removeAllObjects];
+    CHECK(!decide_frame_nav(vu, u));
+    CHECK(vu.said.count == 0);
+  }
+  // (its main frame: a link elsewhere told, cancelled; about:settings cancelled, not told)
+  BOOL ok = YES;
+  NSDictionary *e = left_by(vu, @"https://attacker.example/", NO, &ok);
+  CHECK(!ok && [e[@"leave"] isEqualToString:@"https://attacker.example/"]);
+  ok = YES;
+  CHECK(left_by(vu, @"about:settings", NO, &ok) == nil && !ok && vu.said.count == 0);
+  CHECK(left_by(vu, own, NO, &ok) == nil && ok);
+  CHECK(left_by(vu, @"about:blank", NO, &ok) == nil && ok);
+  // a bridged site's frames: as before, anywhere
+  [vb.said removeAllObjects];
+  CHECK(decide_frame_nav(vb, @"https://example.com/frame") && vb.said.count == 0);
+  CHECK(left_by(vb, @"about:settings", NO, &ok) == nil && ok);
+  mb_host_view_close(un);
+  mb_host_view_close(br);
+}
+
 // Site `v` asked for `type` capture from `protocol://host:port`: the decision WebKit had now (-1 none yet), its
 // handler kept in `*handler`'s place for a later one (decided writes to the int `*out`).
 static NSInteger site_media_port;  // (the next request's origin's port: 0 none)
@@ -2284,6 +2342,7 @@ int main(void) {
     run_browser_dialogs();
     run_site_media_and_input();
     run_page_site_leave();
+    run_unbridged_site_frames();
     run_keep_save_path();
     fflush(stdout);
     dup2(out, 1);

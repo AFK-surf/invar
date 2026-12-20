@@ -267,6 +267,81 @@ final class UrlParts {
         return true;
     }
 
+    /**
+     * Whether a frame of an unbridged site (NativeView::site bridged=false: an untrusted offline preview) may go to `u`
+     * beside the site's own pages (url_parts.h's mb_site_unbridged_local_url): about:blank and about:srcdoc (then
+     * nothing, or a query or fragment), and blob: with something after it, in any ASCII case; never any other scheme,
+     * nor an address with a control character (below U+0020, or U+007F) in it.
+     */
+    static boolean siteUnbridgedLocalUrl(String u) {
+        if (u == null || u.isEmpty() || hasControl(u)) return false;
+        for (String local : new String[] {"about:blank", "about:srcdoc"}) {
+            if (asciiStartsWith(u, local)) {
+                if (u.length() == local.length()) return true;
+                char c = u.charAt(local.length());
+                if (c == '?' || c == '#') return true;
+            }
+        }
+        return asciiStartsWith(u, "blob:") && u.length() > 5;
+    }
+
+    /**
+     * Whether `u` is an https address of the site's own host `ownHost` and nothing else: "https://" (any ASCII case;
+     * never http:), no user (no @) and no backslash in its authority, its host as hostCanon has it the same as
+     * ownHost's, its port none or 443, then its end, a path, a query or a fragment; no control character in it.
+     */
+    static boolean siteOwnHttpsUrl(String u, String ownHost) {
+        if (u == null || ownHost == null || hasControl(u) || !asciiStartsWith(u, "https://")) return false;
+        int from = 8, to = u.length();
+        for (int i = from; i < u.length(); i++) {
+            char c = u.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                to = i;
+                break;
+            }
+        }
+        String a = u.substring(from, to);
+        if (a.indexOf('@') >= 0 || a.indexOf('\\') >= 0) return false;
+        String host, port = null;
+        if (a.startsWith("[")) {
+            int close = a.indexOf(']');
+            if (close < 0) return false;
+            host = a.substring(0, close + 1);
+            String rest = a.substring(close + 1);
+            if (!rest.isEmpty()) {
+                if (rest.charAt(0) != ':') return false;
+                port = rest.substring(1);
+            }
+        } else {
+            int colon = a.indexOf(':');
+            host = colon < 0 ? a : a.substring(0, colon);
+            if (colon >= 0) port = a.substring(colon + 1);
+        }
+        if (port != null && !port.equals("443")) return false;
+        String h = hostCanon(host), own = hostCanon(ownHost);
+        return h != null && own != null && h.equals(own);
+    }
+
+    /** Whether `u` holds a control character (below U+0020, or U+007F). */
+    private static boolean hasControl(String u) {
+        for (int i = 0; i < u.length(); i++) {
+            char c = u.charAt(i);
+            if (c < 0x20 || c == 0x7f) return true;
+        }
+        return false;
+    }
+
+    /** Whether `u` starts with `prefix` (lower case ASCII) in any ASCII case (no other letter folded into one). */
+    private static boolean asciiStartsWith(String u, String prefix) {
+        if (u.length() < prefix.length()) return false;
+        for (int i = 0; i < prefix.length(); i++) {
+            char c = u.charAt(i);
+            if (c >= 'A' && c <= 'Z') c = (char) (c - 'A' + 'a');
+            if (c != prefix.charAt(i)) return false;
+        }
+        return true;
+    }
+
     /** Whether `c` is an ASCII letter (no other letter folds into one here, as Character.toLowerCase would fold one). */
     private static boolean asciiLetter(char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');

@@ -607,7 +607,14 @@ fn page_leave_ok(url : String) -> Bool {
 /// says why).
 /// `bridged` (default `true`): when `false`, the host opens the site without injecting `window.invarHost`, its native
 /// message handler, or its audio hook in any frame, ignores `said`, and refuses `script` (for untrusted offline
-/// previews).
+/// previews). Its page and its frames, too, go only to the site's own addresses, `about:blank`, `about:srcdoc` and
+/// `blob:`: one elsewhere (a script's `location`, a refresh, a nested frame: no CSP stops a frame navigating itself)
+/// is stopped before its request is sent. On Apple, Windows and Android a frame's is stopped quietly, never told to
+/// `leave`, and its main frame's link elsewhere is told as a bridged site's; Windows and Android also refuse every
+/// request of its that is neither the site's own nor `about:` / `blob:` (a frame's first load, a subresource of
+/// another origin), and Windows runs it in a browser of its own sent offline (every connection, a preconnect or a DNS
+/// lookup included, to a proxy whose name never resolves), so nothing it does reaches the network. Linux (WebKitGTK 6.0, whose navigation policy does not say whether the page or a frame asked)
+/// stops every one elsewhere quietly, its main frame's too: an unbridged site there tells `leave` nothing.
 pub fn NativeView::site(start : String, serve : (SiteRequest, SiteReply) -> Unit, leave? : (String) -> Unit, leave_gesture? : (String, Bool) -> Unit, said? : (String) -> Unit, media_ask? : (Int, String, Option[Bool], Array[String]) -> Unit, media_gone? : (Int) -> Unit, no_answer? : String, too_slow? : String, bridged? : Bool) -> NativeView {
   let no_answer = match no_answer { Some(v) => v, None => "no answer in 60 s" }
   let too_slow = match too_slow { Some(v) => v, None => "read too slowly: stopped" }

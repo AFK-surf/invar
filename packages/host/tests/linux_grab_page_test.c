@@ -866,9 +866,146 @@ static void test_download_close(void) {
   assert(download_cancels == 5);
 }
 
+// ---- A site's (kind 3) navigation policy, an unbridged one's (bridged=false) and a bridged one's ----
+static const char *fake_nav_uri = "";
+static int fake_nav_type = 5;  // (WebKit's "other": none a person set off)
+static int fake_policy = -1;   // 1 used, 0 ignored, -1 none yet
+static char *fake_loaded = NULL;
+static void *fake_nav_self(void *x) { return x; }
+static const char *fake_nav_get_uri(void *req) {
+  (void)req;
+  return fake_nav_uri;
+}
+static int fake_nav_get_type(void *action) {
+  (void)action;
+  return fake_nav_type;
+}
+static void fake_policy_use(void *d) {
+  (void)d;
+  fake_policy = 1;
+}
+static void fake_policy_ignore(void *d) {
+  (void)d;
+  fake_policy = 0;
+}
+static void fake_load_uri(void *web, const char *u) {
+  (void)web;
+  g_free(fake_loaded);
+  fake_loaded = g_strdup(u);
+}
+static int fake_stops = 0;
+static void fake_stop_count(void *web) {
+  (void)web;
+  fake_stops++;
+}
+static const char *fake_method_get(void *req) {
+  (void)req;
+  return "GET";
+}
+
+// What site `v` decides of a navigation (`type`: WK_POLICY_NAVIGATION or _NEW_WINDOW) to `u`, `person` whether a
+// link set it off: 1 used, 0 ignored; `*told` whether it said anything to the app (leave), taken.
+static int site_policy(View *v, int type, const char *u, int person, int *told) {
+  fake_nav_uri = u;
+  fake_nav_type = person ? WK_NAV_LINK : 5;
+  fake_policy = -1;
+  g_queue_clear_full(&v->said, g_free);
+  int handled = on_policy(NULL, (void *)v, type, GINT_TO_POINTER(v->vid));
+  assert(handled == TRUE && fake_policy >= 0);
+  if (told) *told = !g_queue_is_empty(&v->said);
+  g_queue_clear_full(&v->said, g_free);
+  return fake_policy;
+}
+
+// An unbridged site's (an untrusted offline preview) page and frames go only to its own pages, about:blank,
+// about:srcdoc and blob:; anything else (a script, a refresh, a nested frame, a person's link, a new window, its page
+// itself: on_load) stopped quietly, never said (leave). A bridged site's as before: frames anywhere, links said.
+static void test_unbridged_site_policy(void) {
+  wk.webkit_navigation_policy_decision_get_navigation_action = fake_nav_self;
+  wk.webkit_navigation_action_get_request = fake_nav_self;
+  wk.webkit_uri_request_get_uri = fake_nav_get_uri;
+  wk.webkit_navigation_action_get_navigation_type = fake_nav_get_type;
+  wk.webkit_policy_decision_use = fake_policy_use;
+  wk.webkit_policy_decision_ignore = fake_policy_ignore;
+  wk.webkit_web_view_load_uri = fake_load_uri;
+  wk.webkit_web_view_stop_loading = fake_stop_count;
+  wk_request_method = fake_method_get;
+  wk_is_user_gesture = NULL;
+  GObject *fake_obj = g_object_new(G_TYPE_OBJECT, NULL);
+  View *vu = make_fake_view(8600, 3, (GtkWidget *)fake_obj);
+  View *vb = make_fake_view(8601, 3, (GtkWidget *)fake_obj);
+  vu->unbridged = 1;
+  char own[256], own_up[256];
+  snprintf(own, sizeof own, "%s/document", SITE_ROOT);
+  snprintf(own_up, sizeof own_up, "%s", own);
+  for (char *p = own_up; *p; p++) *p = g_ascii_toupper(*p);
+  const char *fine[] = {own, own_up, "about:blank", "about:blank#x", "about:srcdoc", "blob:null/1234"};
+  int told = 1;
+  for (size_t i = 0; i < sizeof fine / sizeof *fine; i++) {
+    assert(site_policy(vu, WK_POLICY_NAVIGATION, fine[i], 0, &told) == 1 && !told);
+    assert(site_policy(vu, WK_POLICY_NAVIGATION, fine[i], 1, &told) == 1 && !told);
+  }
+  const char *stopped[] = {"https://attacker.example/?leak=1", "http://attacker.example/", "file:///etc/passwd",
+                           "data:text/html,x", "javascript:alert(1)", "about:settings", "about:blank2", "blob:",
+                           "mailto:a@example.com"};
+  // (stopped and never said, a person's link or not, a new window's too: WebKitGTK does not say whose frame's it is)
+  for (size_t i = 0; i < sizeof stopped / sizeof *stopped; i++) {
+    for (int person = 0; person < 2; person++) {
+      assert(site_policy(vu, WK_POLICY_NAVIGATION, stopped[i], person, &told) == 0 && !told);
+      assert(site_policy(vu, WK_POLICY_NEW_WINDOW, stopped[i], person, &told) == 0 && !told);
+    }
+  }
+  assert(site_policy(vu, WK_POLICY_NEW_WINDOW, "about:blank", 0, &told) == 0 && !told);
+  // (its own new window: a GET loaded in this view)
+  g_free(fake_loaded);
+  fake_loaded = NULL;
+  assert(site_policy(vu, WK_POLICY_NEW_WINDOW, own, 0, &told) == 0 && !told && fake_loaded && !strcmp(fake_loaded, own));
+  // a bridged site: a frame's (not a person's) anywhere, as before; about: anything
+  assert(site_policy(vb, WK_POLICY_NAVIGATION, "https://example.com/frame", 0, &told) == 1 && !told);
+  assert(site_policy(vb, WK_POLICY_NAVIGATION, "about:settings", 0, &told) == 1 && !told);
+  assert(site_policy(vb, WK_POLICY_NAVIGATION, "https://example.com/", 1, &told) == 0 && told);
+  assert(site_policy(vb, WK_POLICY_NEW_WINDOW, "https://example.com/w", 0, &told) == 0 && told);
+  // its page itself going to about:settings: an unbridged site's stopped, a bridged site's let be
+  g_free(fake_loaded);
+  fake_loaded = NULL;
+  wk.webkit_web_view_get_uri = fake_nav_get_uri;
+  fake_stops = 0;
+  fake_nav_uri = "about:settings";
+  on_load(NULL, WK_LOAD_STARTED, GINT_TO_POINTER(8600));
+  assert(fake_stops == 1 && g_queue_is_empty(&vu->said));
+  fake_nav_uri = "about:blank";
+  on_load(NULL, WK_LOAD_STARTED, GINT_TO_POINTER(8600));
+  fake_nav_uri = "blob:null/1234";
+  on_load(NULL, WK_LOAD_STARTED, GINT_TO_POINTER(8600));
+  assert(fake_stops == 1);
+  fake_nav_uri = "https://attacker.example/";
+  on_load(NULL, WK_LOAD_STARTED, GINT_TO_POINTER(8600));
+  assert(fake_stops == 2 && g_queue_is_empty(&vu->said));
+  // (a bridged site's: about: let be, elsewhere stopped and said, as before)
+  fake_nav_uri = "about:settings";
+  on_load(NULL, WK_LOAD_STARTED, GINT_TO_POINTER(8601));
+  assert(fake_stops == 2 && g_queue_is_empty(&vb->said));
+  fake_nav_uri = "https://example.com/";
+  on_load(NULL, WK_LOAD_STARTED, GINT_TO_POINTER(8601));
+  assert(fake_stops == 3 && g_queue_get_length(&vb->said) == 1);
+  g_queue_clear_full(&vb->said, g_free);
+  for (int i = 0; i < 2; i++) {
+    View *v = views;
+    views = v->next;
+    g_queue_clear_full(&v->said, g_free);
+    g_ptr_array_unref(v->scripts);
+    g_array_unref(v->covers);
+    g_free(v);
+  }
+  g_free(fake_loaded);
+  fake_loaded = NULL;
+  g_object_unref(fake_obj);
+}
+
 int main(void) {
   test_download_close();
   test_browser();
+  test_unbridged_site_policy();
   test_page_and_site_grabs();
   test_player_cancel_op23();
   test_linux_async_cookies();
