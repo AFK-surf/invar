@@ -6,7 +6,7 @@ set -euo pipefail
 # A bounded cache evicts entries as it writes. Hash the payload even if its
 # length shrinks. Mesa's database updates the index on reads, too.
 payload() (
-  cd "$MESA_SHADER_CACHE_DIR"
+  cd "$MESA_SHADER_CACHE_DIR" || exit 1
   find . -type f ! -name index ! -name '*.idx' ! -name '*.tmp' -print0 |
     LC_ALL=C sort -z | xargs -0 -r sha256sum -- | sha256sum | cut -d' ' -f1
 )
@@ -35,6 +35,11 @@ case "${1:-}" in
   --self-test)
     MESA_SHADER_CACHE_DIR=$(mktemp -d)
     trap 'rm -rf "$MESA_SHADER_CACHE_DIR"' EXIT
+    # A failed cd inside a command substitution must never hash its caller's files.
+    if (cd "$MESA_SHADER_CACHE_DIR" && MESA_SHADER_CACHE_DIR=missing payload) 2>/dev/null >/dev/null; then
+      echo 'ERROR: accepted a missing Mesa cache directory' >&2
+      exit 1
+    fi
     BASE_KEY=base
     MATCHED_KEY=old-1
     BEFORE=$(payload)
