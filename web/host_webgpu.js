@@ -2087,11 +2087,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       let hr_abs = max(abs(r0) - in.v_c2.w, 0.0);
       let hr = select(hr_abs, -hr_abs, r0 < 0.0);
       let inb = clamp(0.5 - d * u.scale, 0.0, 1.0);
-      let sa = select(
-        max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u.scale, 0.0, 1.0), 0.0),
-        inb * (1.0 - mb_shadow(q, hh, hr, v_p.w)),
-        v_p.w > 0.0
-      );
+      // Branch, not select(): WGSL select() evaluates both sides, so blur 0 would run mb_shadow's Gaussian loop
+      // with sigma 0 (division by zero) for nothing; the other four renderers short-circuit with ?:
+      var sa: f32;
+      if (v_p.w > 0.0) {
+        sa = inb * (1.0 - mb_shadow(q, hh, hr, v_p.w));
+      } else {
+        sa = max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u.scale, 0.0, 1.0), 0.0);
+      }
       o = vec4<f32>(col.rgb, 1.0) * (col.a * sa);
       return o * cover;
     }
@@ -2552,11 +2555,13 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) inst_i: u32
   if (kind == 4 && a_pad.z > 0.5) { vpad.x = a_rot.w; }
   if (vid == 0u || vid == 3u) {
     if ((ONE_KIND < 0 || ONE_KIND == 7) && kind == 7) {
-      let rgb7 = select(
-        mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect),
-        mb_bare_ink_held(a_color.rgb, a_pad.yz, mb_bare_half(-a_pad.w), mb_bare_state(a_p.z)),
-        a_pad.w < 0.0
-      );
+      // Branch, not select(): both inks read the backdrop, and select() would read it for the unused one too
+      var rgb7: vec3<f32>;
+      if (a_pad.w < 0.0) {
+        rgb7 = mb_bare_ink_held(a_color.rgb, a_pad.yz, mb_bare_half(-a_pad.w), mb_bare_state(a_p.z));
+      } else {
+        rgb7 = mb_adaptive_ink_at(a_color.rgb, a_pad.yz, a_pad.w * 0.5, a_rect);
+      }
       vcol = vec4<f32>(rgb7, a_color.a);
     } else if ((ONE_KIND < 0 || ONE_KIND == 10 || ONE_KIND == 11 || ONE_KIND == 18) && (kind == 10 || kind == 11 || kind == 18)) {
       if (a_pad.w > 0.0) {
@@ -4410,11 +4415,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       let hr_abs = max(abs(r0) - in.v_c2.w, 0.0);
       let hr = select(hr_abs, -hr_abs, r0 < 0.0);
       let inb = clamp(0.5 - d * u.scale, 0.0, 1.0);
-      let sa = select(
-        max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u.scale, 0.0, 1.0), 0.0),
-        inb * (1.0 - mb_shadow(q, hh, hr, v_p.w)),
-        v_p.w > 0.0
-      );
+      // Branch, not select(): WGSL select() evaluates both sides, so blur 0 would run mb_shadow's Gaussian loop
+      // with sigma 0 (division by zero) for nothing; the other four renderers short-circuit with ?:
+      var sa: f32;
+      if (v_p.w > 0.0) {
+        sa = inb * (1.0 - mb_shadow(q, hh, hr, v_p.w));
+      } else {
+        sa = max(inb - clamp(0.5 - mb_sd_box(q, hh, hr, band) * u.scale, 0.0, 1.0), 0.0);
+      }
       o = vec4<f32>(col.rgb, 1.0) * (col.a * sa);
       return o * cover;
     }
