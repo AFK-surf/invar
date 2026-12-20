@@ -1049,16 +1049,24 @@ fn frame_body(c : Ctx, w : Double, h : Double, scale : Double, t : Double, tell?
   perf_frame_start()
   rows_frame_start()
   let t0 = work_now()
+  // (the probe's: how long fx_frame_start took, none in a repaint that does not run it)
+  probe_fx_ms.v = 0.0
   if !image_settle_repaint.v {
     // what was posted from outside since the last frame (a core's answers), all of it, handed to its handlers in the
     // order it came, before anything reads it, outside the frame's reading (messages.pion)
     take_messages()
     // (the probe's: how long the messages took, slow_probe)
-    probe_msgs_ms.v = work_now() - t0
+    let fx_t0 = work_now()
+    probe_msgs_ms.v = fx_t0 - t0
     view::meter_add_ms(view::WorkTime::MsgTakeMs, probe_msgs_ms.v)
     // the runtime's fibers run up to this frame's time, outside the frame's reading (fx.pion): the view reads what they
-    // left
+    // left (timed from where the messages' time ends, and only where it has something to run: no clock read more in a
+    // frame it has nothing for)
+    let fx_timed = fx_frame_has_work(c)
     fx_frame_start(c)
+    if fx_timed {
+      probe_fx_ms.v = dmax(0.0, work_now() - fx_t0)
+    }
     // the parts kept (kept_part.pion): another run's forgotten, what the runtime did since the last frame an event from outside
     parts_frame_start(c)
     // what came from outside and of the hand, taken: read, so that the next frame is built again as more comes

@@ -3486,3 +3486,159 @@ test "p4 messages: stopped drain respects mid-said wakeup (returning false) and 
   on_app_state(3)
   t2.dispose()
 }
+
+///|
+test "p4 journal: a slow frame's words measured are named as invar's own, never other" {
+  p4_assert(frame_note_name("tree words measured") == "tree words measured", "invar's own: as it is, not other")
+  let summaries : Array[HangSummary] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(view::Live::Is("journal")) |> ignore }) |> ignore
+  })
+  t.draw()
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let c = g()
+  probe_arrive_msgs_ms.v = 0.0
+  probe_msgs_ms.v = 0.0
+  probe_fx_ms.v = 0.0
+  c.t_build = 0.0
+  c.t_layout = 0.0
+  c.t_paint = 4.0
+  let notes : Array[(String, Double)] = [("tree words measured", 20.29), ("tree layout", 3.0)]
+  journal_frame(c, 100.0, 125.0, 130.0, 131.0, frame_notes=Some(notes))
+  journal_said_shown(500.0)
+  p4_assert(summaries.length() == 1, "expected 1 HangSummary")
+  match summaries[0].worst_frame_why() {
+    Some(w) =>
+    p4_assert(w.note == "tree words measured" && (w.note_ms - 20.29).abs() < 0.01, "worst note: \{w.note} \{w.note_ms}")
+    None => p4_assert(false, "worst_frame_why must be Some")
+  }
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      p4_assert(o.get("worst_note") == Some(codec::Json::string("tree words measured")), "json worst_note")
+      p4_assert(o.get("worst_note_ms") == Some(codec::Json::number(journal_ms(20.29))), "json worst_note_ms")
+    }
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
+test "p4 journal: the worst frame's build, layout and fx_frame_start ms, foreground only, cleared as its window rolls" {
+  let summaries : Array[HangSummary] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(view::Live::Is("journal")) |> ignore }) |> ignore
+  })
+  t.draw()
+  journal_reset()
+  p4_assert(journal_worst_stages.v is None, "journal_reset: no stages")
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let c = g()
+  // foreground frame of 30 ms: build 9 less 1 of messages handed = 8, of it 5 fx_frame_start; layout 3
+  probe_arrive_msgs_ms.v = 0.0
+  probe_msgs_ms.v = 1.0
+  probe_fx_ms.v = 5.0
+  c.t_build = 9.0
+  c.t_layout = 3.0
+  c.t_paint = 6.0
+  journal_frame(c, 100.0, 120.0, 130.0, 131.0)
+  // a lighter foreground frame: not the worst
+  probe_msgs_ms.v = 0.0
+  probe_fx_ms.v = 1.0
+  c.t_build = 2.0
+  c.t_layout = 1.0
+  journal_frame(c, 200.0, 205.0, 210.0, 211.0)
+  // a heavier hidden frame: never the foreground's worst
+  hostapi::host().frame_hidden = Some(fn() { true })
+  probe_fx_ms.v = 40.0
+  c.t_build = 50.0
+  c.t_layout = 20.0
+  journal_frame(c, 300.0, 380.0, 400.0, 401.0)
+  hostapi::host().frame_hidden = Option::None
+  journal_said_shown(500.0)
+  p4_assert(summaries.length() == 1, "expected 1 HangSummary")
+  match summaries[0].worst_frame_stages() {
+    Some(ws) => {
+      p4_assert((ws.build_ms - 8.0).abs() < 0.01, "build_ms = t_build less messages handed (9-1), got \{ws.build_ms}")
+      p4_assert((ws.layout_ms - 3.0).abs() < 0.01, "layout_ms, got \{ws.layout_ms}")
+      p4_assert((ws.fx_ms - 5.0).abs() < 0.01, "fx_ms, got \{ws.fx_ms}")
+      p4_assert(ws.fx_ms <= ws.build_ms, "fx_ms is a part of build_ms")
+    }
+    None => p4_assert(false, "worst_frame_stages must be Some")
+  }
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      p4_assert(o.get("worst_frame_ms") == Some(codec::Json::number(30.0)), "json worst_frame_ms: the foreground's")
+      p4_assert(o.get("worst_build_ms") == Some(codec::Json::number(8.0)), "json worst_build_ms")
+      p4_assert(o.get("worst_layout_ms") == Some(codec::Json::number(3.0)), "json worst_layout_ms")
+      p4_assert(o.get("worst_fx_ms") == Some(codec::Json::number(5.0)), "json worst_fx_ms")
+    }
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  // the window rolled: nothing kept for the next
+  p4_assert(journal_worst_stages.v is None, "summary rolled: stages cleared")
+  // a negative layout said 0, never below
+  probe_msgs_ms.v = 0.0
+  probe_fx_ms.v = 0.0
+  c.t_build = 0.0
+  c.t_layout = -2.0
+  journal_frame(c, 600.0, 640.0, 650.0, 651.0)
+  journal_said_shown(800.0)
+  p4_assert(summaries.length() == 2, "expected 2 HangSummaries")
+  match summaries[1].worst_frame_stages() {
+    Some(ws) => p4_assert(ws.layout_ms == 0.0 && ws.build_ms == 0.0 && ws.fx_ms == 0.0, "none below 0: \{ws.layout_ms}")
+    None => p4_assert(false, "worst_frame_stages must be Some")
+  }
+  c.t_layout = 0.0
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
+test "p4 journal: a timer run in fx_frame_start is timed as worst_fx_ms and leaves the app's own worst note" {
+  let summaries : Array[HangSummary] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(view::Live::Is("journal")) |> ignore }) |> ignore
+  })
+  t.draw()
+  let now = signals::ref_new(1000.0)
+  set_work_clock(Some(fn() { now.v }))
+  worst_note_names(["core msgs decode"])
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let fired = signals::ref_new(0)
+  // the app's timer: 25 ms of the frame's clock, 18 of it a part it names itself
+  runtime().after(5, fn() {
+    fired.v += 1
+    now.v = now.v + 25.0
+    hostapi::work_took("core msgs decode", 18.0)
+  })
+  t.advance(10.0)
+  t.clock_frame()
+  p4_assert(fired.v == 1, "the timer ran in the frame, fired \{fired.v}")
+  journal_said_shown(now.v + 1000.0)
+  set_work_clock(None)
+  hang_summary_told(None)
+  p4_assert(summaries.length() >= 1, "expected a HangSummary")
+  let s = summaries[summaries.length() - 1]
+  match s.worst_frame_why() {
+    Some(w) => p4_assert(w.note == "core msgs decode" && (w.note_ms - 18.0).abs() < 0.01, "the app's own note stands: \{w.note} \{w.note_ms}")
+    None => p4_assert(false, "worst_frame_why must be Some")
+  }
+  match s.worst_frame_stages() {
+    Some(ws) => {
+      p4_assert((ws.fx_ms - 25.0).abs() < 0.01, "fx_frame_start timed: \{ws.fx_ms}")
+      p4_assert(ws.build_ms + 0.01 >= ws.fx_ms, "fx_ms within build_ms: \{ws.fx_ms} of \{ws.build_ms}")
+    }
+    None => p4_assert(false, "worst_frame_stages must be Some")
+  }
+  match s.json() {
+    codec::Json::Object(o) => {
+      p4_assert(o.get("worst_note") == Some(codec::Json::string("core msgs decode")), "json worst_note: the app's")
+      p4_assert(o.get("worst_fx_ms") == Some(codec::Json::number(25.0)), "json worst_fx_ms")
+    }
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  t.dispose()
+}

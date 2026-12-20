@@ -45,6 +45,26 @@ pub fn runtime() -> ui_effect::Runtime {
 }
 
 ///|
+/// Whether fx_frame_start has anything to run at the frame `c`: a fiber ready, one waiting for a frame, or a timer due by
+/// its time (what it would fire). Nothing: it runs none of the app's code, so the probe need not time it (probe_fx_ms).
+fn fx_frame_has_work(c : Ctx) -> Bool {
+  let rt = fx.v
+  if rt.wants_frame() {
+    return true
+  }
+  match rt.next_timer() {
+    Some(at) => {
+      // (the moment Runtime::frame fires its timers up to: the frame's time or the runtime's, the later)
+      let frame_at = whole_ms(c.clock).to_int64()
+      let now = rt.now()
+      let moment = if frame_at > now { frame_at } else { now }
+      at <= moment
+    }
+    Option::None => false
+  }
+}
+
+///|
 fn fx_frame_start(c : Ctx) -> Unit {
   let at = whole_ms(c.clock).to_int64()
   let was = signals::push_untracked()

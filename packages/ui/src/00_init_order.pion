@@ -110,6 +110,10 @@ pub let bench_app : Int = 3
 // invar-process-global: process-wide performance/telemetry/journal state
 let probe_msgs_ms : signals::Ref[Double] = signals::ref_new(0.0)
 
+// invar-process-global: process-wide performance/telemetry/journal state: how long the frame's fx_frame_start took
+// (the runtime's timers and fibers, app callbacks included), a part of its build (journal_frame's build_ms)
+let probe_fx_ms : signals::Ref[Double] = signals::ref_new(0.0)
+
 // invar-process-global: process-wide performance/telemetry/journal state
 let probe_arrive_msgs_ms : signals::Ref[Double] = signals::ref_new(0.0)
 
@@ -1686,6 +1690,10 @@ let journal_worst_why : signals::Ref[Option[WorstFrameWhy]] = signals::ref_new(O
 // invar-process-global: process-wide performance/telemetry/journal state: the worst frame's blocks made and glyphs
 // drawn (journal_frame), put back with journal_worst_why
 let journal_worst_glyphs : signals::Ref[Option[WorstFrameGlyphs]] = signals::ref_new(Option::None)
+
+// invar-process-global: process-wide performance/telemetry/journal state: the worst frame's build, layout and
+// fx_frame_start ms (journal_frame), put back with journal_worst_glyphs
+let journal_worst_stages : signals::Ref[Option[WorstFrameStages]] = signals::ref_new(Option::None)
 
 // a window's (window_kept.pion, beside journal_tree_work): blocks made (its view_paint_work.made) as its last frame
 // was kept
