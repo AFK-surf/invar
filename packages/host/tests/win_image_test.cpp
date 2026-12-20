@@ -30,12 +30,18 @@ static size_t test_mb_len = 0;
 static int32_t Moonbit_array_length(const void *) { return (int32_t)test_mb_len; }
 
 static ID3D11Device *g_test_dev = NULL;
+static ID3D11Device *g_publish_on_acquire_dev = NULL;
 static ID3D11DeviceContext *g_test_ctx = NULL;
 static uint64_t g_test_dev_gen = 1;
 
 extern "C" {
 void *mb_render_device(void) { return g_test_dev; }
 void *mb_render_device_acquire(uint64_t *gen_out) {
+  if (g_publish_on_acquire_dev) {
+    g_test_dev = g_publish_on_acquire_dev;
+    g_publish_on_acquire_dev = NULL;
+    g_test_dev_gen++;
+  }
   if (gen_out) *gen_out = g_test_dev_gen;
   if (g_test_dev) g_test_dev->AddRef();
   return g_test_dev;
@@ -425,10 +431,13 @@ int main(void) {
       imgs[id].needs_reload = 0;
       ep = imgs[id].reload_epoch;
       LeaveCriticalSection(&lock);
-      // Simulate win_device_publish() advancing generation before finish() acquires the live device.
-      g_test_dev = dev;
-      g_test_dev_gen = pre_pub_gen + 1;
+      // Narrow race: win_device_publish() runs AFTER finish() reads mb_render_device_gen() == start_dev_gen
+      // and BEFORE finish() calls mb_render_device_acquire(&live_gen). Only the live_gen != start_dev_gen
+      // check catches this window and retries instead of failing with state == -1.
+      g_publish_on_acquire_dev = dev;
       finish(id, -1, 0, 0, 0, 0, NULL, 0, ep, pre_pub_gen);
+      CHECK(g_publish_on_acquire_dev == NULL);
+      CHECK(g_test_dev == dev && g_test_dev_gen == pre_pub_gen + 1);
       CHECK(wait_image(id, info) == 1);
       CHECK(info[0] == 16.0 && info[1] == 16.0);
       g_told_n = 0;
