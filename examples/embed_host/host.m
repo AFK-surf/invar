@@ -12,6 +12,9 @@
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
 
 typedef int (*init_fn)(void);
 typedef int (*attach_fn)(void *parent_view, const char *label, int clear_bg);
@@ -817,6 +820,17 @@ int main(int argc, const char **argv) {
            widA, widB, fA, fB_before, fB_after, imeOk ? "true" : "false", submitOk ? "true" : "false",
            (unsigned long)axKidsA.count, (unsigned long)axKidsB.count);
     fflush(stdout);
+    // INVAR_EMBED_HOLD_EXIT=1: every surface detached and window closed, stay alive until stdin reaches end of file, so
+    // the process's exit (its GPU contexts torn down) comes when the caller says (CI: after the Metal GPU tests that
+    // share the runner's paravirtual GPU).
+    const char *hold = getenv("INVAR_EMBED_HOLD_EXIT");
+    if (hold && hold[0] && strcmp(hold, "0") != 0) {
+      char sink[256];
+      for (;;) {
+        ssize_t n = read(STDIN_FILENO, sink, sizeof(sink));
+        if (n == 0 || (n < 0 && errno != EINTR)) break;
+      }
+    }
     // Note: intentionally do not dlclose (Objective-C classes live for process lifetime).
     return imeOk ? 0 : 1;
   }

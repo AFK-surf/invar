@@ -1171,22 +1171,6 @@ jobs:
           ) > "${{ runner.temp }}/ci-logs/jsx-build.log" 2>&1 &
           PID_JSX=$!
 
-          (
-            set -euo pipefail
-            SECONDS=0; trap 'rc=$?; cpu_s; rm -f "${{ runner.temp }}/embed_host"; echo "embed-host ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done embed-host (${SECONDS}s, rc=$rc)"' EXIT
-            # Precompile host.m at low priority while jsx-build warms the Pion CAS, then run_smoke.sh reuses the binary
-            # and builds only the guest cdylib once build_cas.ready lands, with one compile job: check_metal.sh runs
-            # concurrently at T=0 above, and the cdylib's -fPIC stubs are cached in pion-cstub-cdylib-v1-macos-arm64-.
-            nice -n 15 clang -fobjc-arc -O2 -framework Cocoa examples/embed_host/host.m -o "${{ runner.temp }}/embed_host"
-            WAIT_START=$SECONDS
-            while [ ! -f "$CI_JSON_DIR/build_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
-              sleep 0.2
-            done
-            echo "embed-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
-            INVAR_EMBED_SKIP_METAL_CHECK=1 INVAR_PION_BUILD_JOBS=1 INVAR_EMBED_HOST_BIN="${{ runner.temp }}/embed_host" bash examples/embed_host/run_smoke.sh
-          ) > "${{ runner.temp }}/ci-logs/embed-host.log" 2>&1 &
-          PID_EMBED=$!
-
           if [ "${{ needs.macos-gate.outputs.run_host_remote }}" = true ]; then
             (
               set -euo pipefail
@@ -1216,8 +1200,39 @@ jobs:
           ) > "${{ runner.temp }}/ci-logs/cli-macos-native.log" 2>&1 &
           PID_CLI_MAC=$!
 
+          # The windowed host's exit tears down its GPU contexts, which on the shared Apple Paravirtual device has stalled
+          # the concurrent iv_metal_test past its command-buffer timeout (kIOGPUCommandBufferCallbackErrorHang ~0.4 s
+          # after embed_host exited, 3 of 3 hangs). The host holds its exit (surfaces detached, windows closed) until its
+          # stdin, a FIFO whose only writer is this shell's fd 4, reaches end of file: fd 4 closes right after
+          # metal-remote-check is reaped, however it ended. Started last so no other task inherits fd 4 or 5.
+          HOLD_FIFO="${{ runner.temp }}/embed_hold.fifo"
+          rm -f "$HOLD_FIFO"
+          mkfifo "$HOLD_FIFO"
+          exec 4<>"$HOLD_FIFO"
+          exec 5<"$HOLD_FIFO"
+          rm -f "$HOLD_FIFO"
+          (
+            exec 4>&- 5<&-
+            set -euo pipefail
+            SECONDS=0; trap 'rc=$?; cpu_s; rm -f "${{ runner.temp }}/embed_host"; echo "embed-host ${SECONDS}s rc=$rc cpu=${CPU_S}s" >> "$RUNNER_TEMP/timings.txt" || true; progress "done embed-host (${SECONDS}s, rc=$rc)"' EXIT
+            # Precompile host.m at low priority while jsx-build warms the Pion CAS, then run_smoke.sh reuses the binary
+            # and builds only the guest cdylib once build_cas.ready lands, with one compile job: check_metal.sh runs
+            # concurrently at T=0 above, and the cdylib's -fPIC stubs are cached in pion-cstub-cdylib-v1-macos-arm64-.
+            nice -n 15 clang -fobjc-arc -O2 -framework Cocoa examples/embed_host/host.m -o "${{ runner.temp }}/embed_host" </dev/null
+            WAIT_START=$SECONDS
+            while [ ! -f "$CI_JSON_DIR/build_cas.ready" ] && [ "$((SECONDS - WAIT_START))" -lt 170 ]; do
+              sleep 0.2
+            done
+            echo "embed-wait-cas $((SECONDS - WAIT_START))s rc=0" >> "$RUNNER_TEMP/timings.txt" || true
+            INVAR_EMBED_HOLD_EXIT=1 INVAR_EMBED_SKIP_METAL_CHECK=1 INVAR_PION_BUILD_JOBS=1 INVAR_EMBED_HOST_BIN="${{ runner.temp }}/embed_host" \
+              bash examples/embed_host/run_smoke.sh
+          ) <&5 > "${{ runner.temp }}/ci-logs/embed-host.log" 2>&1 &
+          PID_EMBED=$!
+          exec 5<&-
+
           FAIL=0
           wait "$PID_METAL_REMOTE" || { echo "::error::Metal remote host check failed"; FAIL=1; }
+          exec 4>&-
           wait "$PID_MT" || { echo "::error::MT stress failed"; FAIL=1; }
           wait "$PID_CLI_MAC" || { echo "::error::macOS-native CLI E2E failed"; FAIL=1; }
           wait "$PID_JSX" || { echo "::error::JSX example build failed"; FAIL=1; }

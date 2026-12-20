@@ -4929,20 +4929,23 @@ int main(int argc, char **argv) {
       return 0;
     }
     printf("device: %s\n", dev.name.UTF8String);
-    test_fast_restart();
-    start(1);
-    test_frames(texture(W, H, NULL));
-    test_slots();
-    test_clear();
-    test_limits();
-    iv_test_budget(gpu);
-    assert(iv_gpu_destroy(gpu) == IV_OK);
-    test_shaders_v2();
-    test_layer_render_v2();
-    test_mesh_draw_v2();
-    test_report_v2_and_missing_input();
-    test_gpu3d_v2();
-    test_configurable_live_bytes();
+    // Drain each suite's autoreleased command buffers and textures before the next suite starts.
+    @autoreleasepool { test_fast_restart(); }
+    @autoreleasepool {
+      start(1);
+      test_frames(texture(W, H, NULL));
+      test_slots();
+      test_clear();
+      test_limits();
+      iv_test_budget(gpu);
+      assert(iv_gpu_destroy(gpu) == IV_OK);
+    }
+    @autoreleasepool { test_shaders_v2(); }
+    @autoreleasepool { test_layer_render_v2(); }
+    @autoreleasepool { test_mesh_draw_v2(); }
+    @autoreleasepool { test_report_v2_and_missing_input(); }
+    @autoreleasepool { test_gpu3d_v2(); }
+    @autoreleasepool { test_configurable_live_bytes(); }
     puts("iv_metal_test: ok");
   }
   return 0;
