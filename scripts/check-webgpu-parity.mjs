@@ -561,6 +561,33 @@ function buildHarnessHtml() {
       return { gpu: s, gl: s };
     });
 
+    // V18b: kind 2 inset shadows alone (the ONE_KIND == 2 specialized pipeline), blur 0 and blur > 0: the blur 0 edge
+    // is crisp (no NaN from a sigma 0 Gaussian) and both match WebGL2's short-circuit ?: branch
+    await runParityCase(report.vectors, 'V18b_inset_shadow_zero_and_soft_blur_kind2_only', () => {
+      const inset = (x, blur) => {
+        const o = makeInst(x, 32, 50, 50, 2);
+        o[4] = 10; o[36] = o[37] = o[38] = o[39] = 10;
+        o[7] = blur; o[8] = 0; o[9] = 0; o[10] = 0; o[11] = 0.6;
+        o[12] = -1; o[13] = 2; o[14] = 2; o[15] = 3;
+        return o;
+      };
+      const s = pack(inset(8, 0), inset(68, 4));
+      const check = (pxGpu, pxGl) => {
+        const ok = (P) => {
+          if (!P || !P.px || P.w !== W * SC) return false;
+          const at = (x, y) => pxAt(P.px, P.w, x * SC, y * SC);
+          const bg = at(2, 2);
+          // sharp: logical x 10 lies in the box's left band left of the hole (8 + 2 + 3 = 13), x 33 in the hole
+          const band0 = at(10, 57), mid0 = at(33, 57);
+          // soft: the same band of the blurred one is still darker than its open middle
+          const band4 = at(70, 57), mid4 = at(93, 57);
+          return band0[0] < bg[0] - 80 && nearRgba(mid0, bg, 3) && band4[0] < bg[0] - 20 && nearRgba(mid4, bg, 3);
+        };
+        return ok(pxGpu) && ok(pxGl);
+      };
+      return { gpu: s, gl: s, check };
+    }, [0.95, 0.95, 0.97]);
+
     // V19: Frame snapshot FBO layer + circular clip_out cutout
     await runParityCase(report.vectors, 'V19_frame_snapshot_and_circular_clip_out', (Hg, Hl) => {
       const lb = pack(makeRect(0, 0, 64, 32, 1, 0.15, 0.1, 1), makeRect(0, 32, 64, 32, 0.1, 0.25, 1, 1));
@@ -2771,6 +2798,28 @@ async function main() {
   }
   const hostJs = fs.readFileSync(HOST_JS_PATH, 'utf8');
   const hostWebgpuJs = fs.readFileSync(HOST_WEBGPU_JS_PATH, 'utf8');
+  // WGSL select() evaluates both arms: blur 0 inset shadows must not reach mb_shadow (sigma 0), and the bare ink of a
+  // glyph must not read the backdrop for both inks, so neither call may sit inside a select().
+  {
+    // comments blanked to spaces (newlines kept, so line numbers hold): a call or paren in a comment counts for nothing
+    const src = hostWebgpuJs.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (c) => c.replace(/[^\n]/g, ' '));
+    const eager = [];
+    for (const m of src.matchAll(/\bselect\s*\(/g)) {
+      let i = m.index + m[0].length, depth = 1;
+      while (depth > 0 && i < src.length) {
+        const c = src[i++];
+        if (c === '(') depth++;
+        else if (c === ')') depth--;
+      }
+      const args = src.slice(m.index, i);
+      if (/\b(mb_shadow|mb_adaptive_ink_at|mb_bare_ink_held)\s*\(/.test(args)) {
+        eager.push('line ' + src.slice(0, m.index).split('\n').length);
+      }
+    }
+    if (eager.length) throw new Error('web/host_webgpu.js evaluates mb_shadow / ink helpers eagerly in select(): ' + eager.join(', '));
+    const branched = hostWebgpuJs.match(/if \(v_p\.w > 0\.0\) \{\s*sa = inb \* \(1\.0 - mb_shadow\(q, hh, hr, v_p\.w\)\);/g) || [];
+    if (branched.length !== 2) throw new Error('Expected 2 branched inset shadows (basic + core ONE_KIND == 2) in web/host_webgpu.js, got ' + branched.length);
+  }
   const prescanRe = /function\s+prescanFrame\s*\([^)]*\)\s*\{/g;
   const scanRunRe = /function\s+scanBatchRun\s*\([^)]*\)\s*\{/g;
   const prescanMatches = hostWebgpuJs.match(prescanRe) || [];
