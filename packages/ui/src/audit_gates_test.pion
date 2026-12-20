@@ -1057,3 +1057,295 @@ test "effective alpha: group_alpha(NaN) is drawn whole, as the paint draws it" {
   t_pill.dispose()
   ae_check(pf.length() == 2, "a pill in a group_alpha(NaN) layer is seen and must report its cut shadows, got \{ae_join(pf)}")
 }
+
+// Whether the words "Cut A" are reported over "Over B".
+fn ae_cut_over(faults : Array[String]) -> Bool {
+  for f in faults {
+    if f.starts_with("words_over:") && str_contains(f, "Cut A") && str_contains(f, "Over B") {
+      return true
+    }
+  }
+  false
+}
+
+// A clipping box's foot moved by View::clips_past, as the renderer cuts it: `stage` holds a 100x60 box cut at its top and
+// foot alone (and across to `across`), its words at (`left`, `top`) in it, and words over them outside it.
+fn clips_past_words(past : Double, top : Double, left~ : Double = 10.0, across~ : Option[(Double, Double)] = None) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(300.0).height(200.0)
+        stage.box(fn(cut : view::View) {
+          cut.over_at((Some(0.0), Some(0.0), None, None)).width(100.0).height(60.0).clips(true, down=true).clips_past(past)
+          cut.cut_across(across)
+          cut.box(fn(a : view::View) {
+            a.over_at((Some(left), Some(top), None, None))
+            a.words("Cut A", look=view::words_plain)
+          })
+        })
+        stage.box(fn(b : view::View) {
+          b.over_at((Some(left + 4.0), Some(top + 2.0), None, None))
+          b.words("Over B", look=view::words_plain)
+        })
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+}
+
+test "words_over_faults: a clipping foot lifted by a negative clips_past hides the words it cuts" {
+  // Words at the box's foot, the foot lifted to its top: drawn nowhere, nothing they overlap.
+  let t_cut = clips_past_words(-60.0, 40.0)
+  let cut = t_cut.words_over_faults()
+  ae_check(cut.is_empty(), "words cut away by clips_past(-60) must not overlap, got \{ae_join(cut)}")
+  t_cut.dispose()
+  // Control: same box, no clips_past: the words are drawn and overlap.
+  let t_open = clips_past_words(0.0, 40.0)
+  ae_check(ae_cut_over(t_open.words_over_faults()), "words shown without clips_past must report words_over:")
+  t_open.dispose()
+  // Control: lifted foot still below the words: drawn and overlapping.
+  let t_above = clips_past_words(-10.0, 2.0)
+  ae_check(ae_cut_over(t_above.words_over_faults()), "words above the lifted foot must report words_over:")
+  t_above.dispose()
+  // Cut down alone: words past its side (open across) are still drawn and overlap.
+  let t_side = clips_past_words(-10.0, 2.0, left=150.0)
+  ae_check(ae_cut_over(t_side.words_over_faults()), "words past the side of a down-only clip must report words_over:")
+  t_side.dispose()
+}
+
+test "words_over_faults: words cut away across by View::cut_across overlap nothing" {
+  let t_cut = clips_past_words(0.0, 2.0, across=Some((60.0, 100.0)))
+  let cut = t_cut.words_over_faults()
+  ae_check(cut.is_empty(), "words cut away by cut_across(60, 100) must not overlap, got \{ae_join(cut)}")
+  t_cut.dispose()
+  let t_kept = clips_past_words(0.0, 2.0, across=Some((0.0, 100.0)))
+  ae_check(ae_cut_over(t_kept.words_over_faults()), "words kept by cut_across(0, 100) must report words_over:")
+  t_kept.dispose()
+}
+
+// A 100x60 box drawn 2x about its corner, cut at its top and foot alone with `past`, its words laid at (10, 35) (drawn
+// at (20, 70)), and words laid at `over` in the same scaled box.
+fn clips_past_scaled(past : Double, over : (Double, Double)) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(300.0).height(200.0)
+        stage.box(fn(big : view::View) {
+          big.over_at((Some(0.0), Some(0.0), None, None)).width(100.0).height(60.0).scale(2.0, about=view::Pivot::At(0.0, 0.0))
+          big.box(fn(cut : view::View) {
+            cut.width(100.0).height(60.0).clips(true, down=true).clips_past(past)
+            cut.box(fn(a : view::View) {
+              a.over_at((Some(10.0), Some(35.0), None, None))
+              a.words("Cut A", look=view::words_plain)
+            })
+          })
+          big.box(fn(b : view::View) {
+            b.over_at((Some(over.0), Some(over.1), None, None))
+            b.words("Over B", look=view::words_plain)
+          })
+        })
+      })
+    },
+    w=300.0,
+    h=200.0,
+  )
+}
+
+test "words_over_faults: clips_past past the box's height and under a scale" {
+  // Lifted far past its top: held at its top, no fault, nothing odd.
+  let t_far = clips_past_words(-500.0, 40.0)
+  let far = t_far.words_over_faults()
+  ae_check(far.is_empty(), "clips_past(-500) must cut all and report nothing, got \{ae_join(far)}")
+  t_far.dispose()
+  // Scaled 2x: the box drawn 120 tall, clips_past(-30) lifts the drawn foot 60 to 60, cutting away the words drawn at
+  // 70; read unscaled the foot would stand at 90 and show them under the words beside them.
+  let t_cut = clips_past_scaled(-30.0, (12.0, 36.0))
+  let cut = t_cut.words_over_faults()
+  ae_check(cut.is_empty(), "scaled clips_past(-30) must cut the words drawn at 70, got \{ae_join(cut)}")
+  t_cut.dispose()
+  let t_all = clips_past_scaled(-500.0, (12.0, 36.0))
+  let all = t_all.words_over_faults()
+  ae_check(all.is_empty(), "scaled clips_past(-500) must cut all and report nothing, got \{ae_join(all)}")
+  t_all.dispose()
+  // Control: words laid right on them, the foot left below them: drawn and overlapping.
+  for past in [0.0, -10.0] {
+    let t_on = clips_past_scaled(past, (10.0, 35.0))
+    ae_check(ae_cut_over(t_on.words_over_faults()), "scaled words drawn on each other (clips_past(\{past})) must report words_over:")
+    t_on.dispose()
+  }
+}
+
+// A card with a shadow in a frame cut at its top and foot alone (and across to `across`), room enough over it, `foot`
+// points under it, its foot moved by `past`.
+fn clips_past_shadow(past : Double, foot : Double, across~ : Option[(Double, Double)] = None) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(frame : view::View) {
+        frame.over_at((Some(40.0), Some(20.0), None, None)).width(200.0).padding((40.0, 60.0, 40.0, foot))
+        frame.clips(true, down=true).clips_past(past).cut_across(across).says(view::said(view::Role::Group, label="FootFrame"))
+        frame.box(fn(card : view::View) {
+          card.width(120.0).height(40.0).radius(8.0).ground(rgba(30, 32, 38, 255)).shadow((12.0, 4.0, rgba(0, 0, 0, 120)))
+          card.says(view::said(view::Role::Group, label="FloatingCard"))
+        })
+      })
+    },
+    w=400.0,
+    h=400.0,
+  )
+}
+
+test "shadow_clip_faults: an ancestor's clips_past moves the foot that cuts a shadow" {
+  // Room enough under the card: no fault.
+  let t_room = clips_past_shadow(0.0, 60.0)
+  let room = t_room.shadow_clip_faults(include_viewport=false)
+  ae_check(room.is_empty(), "a card with 60pt under it must not be cut, got \{ae_join(room)}")
+  t_room.dispose()
+  // The foot lifted 56pt into that room cuts the card's shadow at the bottom.
+  let t_lift = clips_past_shadow(-56.0, 60.0)
+  let lift = t_lift.shadow_clip_faults(include_viewport=false)
+  ae_check(lift.length() > 0 && str_contains(lift[0], "bottom") && str_contains(lift[0], "clip(FootFrame)"), "a foot lifted by clips_past(-56) must cut the shadow at the bottom, got \{ae_join(lift)}")
+  t_lift.dispose()
+  // A tight foot cuts it; clips_past(60) lets it fall past the box and frees it.
+  let t_tight = clips_past_shadow(0.0, 4.0)
+  ae_check(t_tight.shadow_clip_faults(include_viewport=false).length() > 0, "a 4pt foot must cut the shadow")
+  t_tight.dispose()
+  let t_past = clips_past_shadow(60.0, 4.0)
+  let past = t_past.shadow_clip_faults(include_viewport=false)
+  ae_check(past.is_empty(), "clips_past(60) must free the shadow under a tight foot, got \{ae_join(past)}")
+  t_past.dispose()
+}
+
+test "shadow_clip_faults: an ancestor's cut_across cuts a shadow open across" {
+  // Cut down alone, the card's sides fall open (40pt beside it): cut_across(0, 170) leaves 10pt of the 30 its shadow
+  // needs at its right.
+  let t_cut = clips_past_shadow(0.0, 60.0, across=Some((0.0, 170.0)))
+  let cut = t_cut.shadow_clip_faults(include_viewport=false)
+  ae_check(cut.length() > 0 && str_contains(cut[0], "right") && str_contains(cut[0], "clip(FootFrame)"), "cut_across(0, 170) must cut the card's shadow, got \{ae_join(cut)}")
+  t_cut.dispose()
+  let t_wide = clips_past_shadow(0.0, 60.0, across=Some((0.0, 200.0)))
+  let wide = t_wide.shadow_clip_faults(include_viewport=false)
+  ae_check(wide.is_empty(), "cut_across(0, 200) leaves room for the shadow, got \{ae_join(wide)}")
+  t_wide.dispose()
+}
+
+// The glass scroller of ae_glass_scroller, a box between the glass drawer and the scroller cutting it with `past`.
+fn clips_past_glass_scroller(past : Double) -> Tester {
+  let sc = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(rgba(245, 247, 250, 255))
+      root.box(fn(drawer : view::View) {
+        drawer.width(320.0).height(420.0).glass(paint::Glass::liquid(tint=rgba(255, 255, 255, 40)))
+        drawer.box(fn(cut : view::View) {
+          cut.fill().clips(true).clips_past(past)
+          cut.box(fn(panel : view::View) {
+            panel.fill().clips(true).says(view::said(view::Role::Group, label="GlassScroller"))
+            panel.scrolls(sc, fn(held : view::View) {
+              held.as_col().gap(8.0).pad(12.0)
+              for i in 0..<24 {
+                held.box(fn(row : view::View) {
+                  row.width(296.0).height(44.0).shrink(0.0).ground(if i % 2 == 0 { rgba(232, 238, 245, 255) } else { rgba(220, 230, 242, 255) })
+                })
+              }
+            })
+          })
+        })
+      })
+    },
+    w=400.0,
+    h=600.0,
+  )
+  t.frame()
+  t
+}
+
+test "scroll_glass_faults: a scroller an ancestor's clips_past cuts away scrolls nothing over the glass" {
+  let was = glass_forced_said.v.untracked()
+  set_glass_solid(Some(false))
+  let t_open = clips_past_glass_scroller(0.0)
+  let open = t_open.scroll_glass_faults()
+  ae_check(open.length() == 1, "glass scroller must report scroll_glass, got \{ae_join(open)}")
+  t_open.dispose()
+  let t_cut = clips_past_glass_scroller(-420.0)
+  let cut = t_cut.scroll_glass_faults()
+  ae_check(cut.is_empty(), "glass scroller cut away by clips_past(-420) must not report, got \{ae_join(cut)}")
+  t_cut.dispose()
+  set_glass_solid(if was < 0 { None } else { Some(was == 1) })
+}
+
+// A frame 60 tall cut on all four sides, its foot let 40 past by clips_past and its ground drawn `dh` taller: a card
+// 4pt in from its left at 70 down, under its laid foot.
+fn clips_past_reshaped(dh : Double) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(frame : view::View) {
+        frame.over_at((Some(40.0), Some(20.0), None, None)).width(200.0).height(60.0).clips(true).clips_past(40.0)
+        frame.ground_drawn(view::GroundShape::{ ..view::ground_as_laid, dh: dh }).says(view::said(view::Role::Group, label="ShapedFrame"))
+        frame.box(fn(card : view::View) {
+          card.over_at((Some(4.0), Some(70.0), None, None)).width(120.0).height(20.0).ground(rgba(30, 32, 38, 255))
+          card.shadow((12.0, 4.0, rgba(0, 0, 0, 120))).says(view::said(view::Role::Group, label="HiddenCard"))
+        })
+      })
+    },
+    w=400.0,
+    h=400.0,
+  )
+}
+
+test "shadow_clip_faults: a four-sided clip cuts to its ground as drawn, clips_past with it" {
+  // Cut 60 + 40 - 40 = 60 tall, as the renderer cuts it: the card at 70 is drawn nowhere, its shadow cut by nothing seen.
+  let t_hidden = clips_past_reshaped(-40.0)
+  let hidden = t_hidden.shadow_clip_faults(include_viewport=false)
+  ae_check(hidden.is_empty(), "a card under a ground drawn 40 shorter is unseen, got \{ae_join(hidden)}")
+  t_hidden.dispose()
+  // Control: the ground as laid, cut 100 tall: the card shows, 4pt off the frame's left side.
+  let t_shown = clips_past_reshaped(0.0)
+  let shown = t_shown.shadow_clip_faults(include_viewport=false)
+  ae_check(shown.length() > 0 && str_contains(shown[0], "left") && str_contains(shown[0], "clip(ShapedFrame)"), "a card cut 4pt from the left must report, got \{ae_join(shown)}")
+  t_shown.dispose()
+}
+
+// A card 4pt over the foot of a frame cut at its top and foot alone, the foot let `past` further, all drawn `scale`
+// times as big; its shadow one (blur 12, dy 4) or, `drops`, View::shadows' one of blur 12 and dy 4.
+fn clips_past_scaled_shadow(scale : Double, past : Double, drops~ : Bool = false) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(big : view::View) {
+        big.over_at((Some(0.0), Some(0.0), None, None)).scale(scale, about=view::Pivot::At(0.0, 0.0))
+        big.box(fn(frame : view::View) {
+          frame.width(200.0).padding((40.0, 60.0, 40.0, 4.0)).clips(true, down=true).clips_past(past)
+          frame.says(view::said(view::Role::Group, label="ScaledFrame"))
+          frame.box(fn(card : view::View) {
+            card.width(120.0).height(40.0).ground(rgba(30, 32, 38, 255)).says(view::said(view::Role::Group, label="ScaledCard"))
+            if drops {
+              card.shadows([paint::drop_shadow(color=rgba(0, 0, 0, 120), dy=4.0, blur=12.0)])
+            } else {
+              card.shadow((12.0, 4.0, rgba(0, 0, 0, 120)))
+            }
+          })
+        })
+      })
+    },
+    w=800.0,
+    h=800.0,
+  )
+}
+
+test "shadow_clip_faults: a shadow drawn under a scale needs room as big" {
+  // 2x: (4 + 16) * 2 = 40 under the card, its shadow drawn 2 * (12 * 2.5 + 4) = 68 down.
+  let t_two = clips_past_scaled_shadow(2.0, 16.0)
+  let two = t_two.shadow_clip_faults(include_viewport=false)
+  ae_check(two.length() > 0 && str_contains(two[0], "bottom") && str_contains(two[0], "clip(ScaledFrame)"), "2x shadow needing 68 with 40 under it must report, got \{ae_join(two)}")
+  t_two.dispose()
+  // 0.5x: (4 + 36) * 0.5 = 20 under it, its shadow drawn 0.5 * 34 = 17 down: room enough.
+  let t_half = clips_past_scaled_shadow(0.5, 36.0)
+  let half = t_half.shadow_clip_faults(include_viewport=false)
+  ae_check(half.is_empty(), "0.5x shadow needing 17 with 20 under it must not report, got \{ae_join(half)}")
+  t_half.dispose()
+  // View::shadows at 2x: (4 + 12) * 2 = 32 under it, its shadow reaching 2 * (12 / 2 * 2.5 + 4) = 38 down.
+  let t_drops = clips_past_scaled_shadow(2.0, 12.0, drops=true)
+  let drops = t_drops.shadow_clip_faults(include_viewport=false)
+  ae_check(drops.length() > 0 && str_contains(drops[0], "bottom") && str_contains(drops[0], "clip(ScaledFrame)"), "2x shadows reaching 38 with 32 under it must report, got \{ae_join(drops)}")
+  t_drops.dispose()
+}
