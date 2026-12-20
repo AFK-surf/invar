@@ -437,6 +437,7 @@ REQUIRED_SYMS=(
   mb_host_frames_paced
   mb_host_display_hz
   mb_host_thread_rusage
+  mb_host_thread_run_delay_ms
   mb_host_present_sample
   mb_host_present_stages
   mb_host_open_url

@@ -162,6 +162,7 @@ pub struct Host {
   pub mut cpu_ms : () -> Double
   pub mut thread_cpu_ms : () -> Double
   pub mut thread_rusage : (FixedArray[Double]) -> Bool
+  pub mut thread_run_delay_ms : () -> Double
   pub mut display_hz : () -> Double
   pub mut env : (String) -> String
   pub mut set_app_state : ((Int) -> Unit) -> Unit
@@ -585,6 +586,7 @@ pub fn Host::noop() -> Host {
     cpu_ms: local_neg_double,
     thread_cpu_ms: local_neg_double,
     thread_rusage: fn(_) { false },
+    thread_run_delay_ms: local_neg_double,
     display_hz: local_zero_double,
     env: local_empty_string,
     set_app_state: fn(_) { () },
@@ -2572,6 +2574,14 @@ pub fn thread_cpu_ms() -> Double {
 /// frame held by waiting, by others' work or by memory paged in from one doing its own.
 pub fn thread_rusage(out : FixedArray[Double]) -> Bool {
   (current.v.thread_rusage)(out)
+}
+
+///|
+/// The calling thread's cumulative time spent waiting on a runqueue (runnable but not running), in ms, from
+/// `/proc/thread-self/schedstat` field 2 (-1.0: unsupported or own_clock): used by the journal to tell a frame held
+/// waiting for a CPU from one doing its own work.
+pub fn thread_run_delay_ms() -> Double {
+  (current.v.thread_run_delay_ms)()
 }
 
 ///|

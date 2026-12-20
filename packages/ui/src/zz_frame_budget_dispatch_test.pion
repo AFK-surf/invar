@@ -3525,6 +3525,134 @@ test "p4 journal: a slow frame's words measured are named as invar's own, never 
 }
 
 ///|
+test "p4 journal: the worst frame's runqueue wait, read as the frame began and as its work ended, -1 where unsaid" {
+  let summaries : Array[HangSummary] = []
+  let words = signals::signal("one")
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(fn() { words.get() }) |> ignore }) |> ignore
+  })
+  t.draw()
+  let h = hostapi::host()
+  // a host that says it: 10 ms waited as the frame began, 14.5 as its own work ended
+  let reads = signals::ref_new(0)
+  h.thread_run_delay_ms = fn() {
+    reads.v = reads.v + 1
+    if reads.v == 1 { 10.0 } else { 14.5 }
+  }
+  journal_reset()
+  p4_assert(journal_worst_run_delay_ms.v == -1.0, "journal_reset: -1")
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  words.set("two")
+  t.frame()
+  p4_assert(reads.v == 2, "read as the frame began and as its own work ended, got \{reads.v} reads")
+  journal_said_shown(work_now())
+  p4_assert(summaries.length() == 1, "expected 1 HangSummary")
+  let d0 = summaries[0].worst_frame_run_delay_ms()
+  p4_assert((d0 - 4.5).abs() < 0.001, "the rise: 14.5 - 10 = 4.5, got \{d0}")
+  match summaries[0].json() {
+    codec::Json::Object(o) => p4_assert(o.get("worst_run_delay_ms") == Some(codec::Json::number(4.5)), "json worst_run_delay_ms 4.5")
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  p4_assert(journal_worst_run_delay_ms.v == -1.0, "summary rolled: -1 again")
+  // a lighter frame in a window whose worst is already heavier: not asked as its work ends, the worst's wait kept
+  reads.v = 0
+  journal_reset()
+  journal_worst_frame.v = Some(WorstFrame::{ total_ms: 59000.0, tree_ms: 0.0, msgs_ms: 0.0, paint_ms: 0.0 })
+  journal_worst_run_delay_ms.v = 7.0
+  p4_assert(!journal_might_be_worst(58999.0) && journal_might_be_worst(59001.0), "might be worst: heavier only")
+  p4_assert(!journal_might_be_worst(-1.0) && !journal_might_be_worst(60001.0), "might be worst: 0..60000 ms only")
+  words.set("two and a half")
+  t.frame()
+  p4_assert(reads.v == 1, "a frame lighter than the worst is asked as it begins only, got \{reads.v} reads")
+  p4_assert(journal_worst_run_delay_ms.v == 7.0, "the worst's wait kept, got \{journal_worst_run_delay_ms.v}")
+  match journal_worst_frame.v {
+    Some(wf) => p4_assert(wf.total_ms == 59000.0, "the worst frame kept")
+    None => p4_assert(false, "the worst frame kept")
+  }
+  journal_reset()
+  // a host that says it as the frame begins but not as it ends: -1, never a rise from a stale read
+  reads.v = 0
+  h.thread_run_delay_ms = fn() {
+    reads.v = reads.v + 1
+    if reads.v == 1 { 10.0 } else { -1.0 }
+  }
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  words.set("three")
+  t.frame()
+  p4_assert(reads.v == 2, "asked as its work ended, got \{reads.v} reads")
+  journal_said_shown(work_now())
+  p4_assert(summaries[1].worst_frame_run_delay_ms() == -1.0, "unsaid at the end: -1")
+  match summaries[1].json() {
+    codec::Json::Object(o) => p4_assert(o.get("worst_run_delay_ms") == Some(codec::Json::number(-1.0)), "json -1 unsaid at the end")
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  // a host that does not say it: not asked again as the frame's work ends, -1
+  reads.v = 0
+  h.thread_run_delay_ms = fn() {
+    reads.v = reads.v + 1
+    -1.0
+  }
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  words.set("four")
+  t.frame()
+  p4_assert(reads.v == 1, "a host that said none as the frame began is not asked as it ends, got \{reads.v} reads")
+  journal_said_shown(work_now())
+  p4_assert(summaries[2].worst_frame_run_delay_ms() == -1.0, "unsaid: -1")
+  match summaries[2].json() {
+    codec::Json::Object(o) => p4_assert(o.get("worst_run_delay_ms") == Some(codec::Json::number(-1.0)), "json -1 unsaid")
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  h.thread_run_delay_ms = fn() { -1.0 }
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
+test "p4 journal: the worst frame's runqueue wait is the foreground worst's, a hidden frame's never, cleared as it rolls" {
+  let summaries : Array[HangSummary] = []
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b) { b.words(view::Live::Is("journal")) |> ignore }) |> ignore
+  })
+  t.draw()
+  journal_reset()
+  hang_summary_told(Some(fn(s) { summaries.push(s) }))
+  let c = g()
+  // the foreground's worst, 30 ms: 2.25 ms waited on a runqueue
+  journal_frame(c, 100.0, 120.0, 130.0, 131.0, rd0=50.0, rd1=52.25)
+  // a lighter foreground frame waiting longer: not the worst, not its wait
+  journal_frame(c, 200.0, 205.0, 210.0, 211.0, rd0=60.0, rd1=70.0)
+  // a heavier hidden frame: never the foreground's worst
+  hostapi::host().frame_hidden = Some(fn() { true })
+  journal_frame(c, 300.0, 380.0, 400.0, 401.0, rd0=80.0, rd1=99.0)
+  hostapi::host().frame_hidden = Option::None
+  journal_said_shown(500.0)
+  p4_assert(summaries.length() == 1, "expected 1 HangSummary")
+  let d0 = summaries[0].worst_frame_run_delay_ms()
+  p4_assert((d0 - 2.25).abs() < 0.001, "the foreground worst's wait, got \{d0}")
+  match summaries[0].json() {
+    codec::Json::Object(o) => {
+      p4_assert(o.get("worst_frame_ms") == Some(codec::Json::number(30.0)), "json worst_frame_ms: the foreground's")
+      p4_assert(o.get("worst_run_delay_ms") == Some(codec::Json::number(2.3)), "json worst_run_delay_ms rounded as worst_cpu_ms is")
+    }
+    _ => p4_assert(false, "HangSummary::json must be Object")
+  }
+  p4_assert(journal_worst_run_delay_ms.v == -1.0, "summary rolled: -1 again")
+  // the next window: a frame with no wait said, and one whose end read went back (never a negative wait)
+  journal_frame(c, 600.0, 640.0, 650.0, 651.0)
+  journal_said_shown(800.0)
+  p4_assert(summaries.length() == 2, "expected 2 HangSummaries")
+  p4_assert(summaries[1].worst_frame_run_delay_ms() == -1.0, "unsaid: -1")
+  journal_frame(c, 900.0, 940.0, 950.0, 951.0, rd0=20.0, rd1=19.0)
+  journal_said_shown(1100.0)
+  p4_assert(summaries.length() == 3, "expected 3 HangSummaries")
+  p4_assert(summaries[2].worst_frame_run_delay_ms() == -1.0, "a read gone back: -1, as worst_cpu_ms")
+  hang_summary_told(None)
+  t.dispose()
+}
+
+///|
 test "p4 journal: the worst frame's build, layout and fx_frame_start ms, foreground only, cleared as its window rolls" {
   let summaries : Array[HangSummary] = []
   let t = Tester::tree(fn(root : view::View) {

@@ -188,6 +188,7 @@ pub fn native_host() -> hostapi::Host {
   h.cpu_ms = cpu_ms
   h.thread_cpu_ms = thread_cpu_ms
   h.thread_rusage = thread_rusage
+  h.thread_run_delay_ms = thread_run_delay_ms
   h.display_hz = display_hz
   h.perf_state = perf_state
   h.set_perf = set_perf
