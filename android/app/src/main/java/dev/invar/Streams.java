@@ -1558,10 +1558,14 @@ final class Streams {
             try {
                 MediaFormat format = MediaFormat.createVideoFormat(mime, Math.max(width, 16), Math.max(height, 16));
                 if (hevc) {
-                    format.setByteBuffer("csd-0", ByteBuffer.wrap(hvccCsd(config)));
+                    byte[] csd = hvccCsd(config);
+                    if (csd == null) return;
+                    format.setByteBuffer("csd-0", ByteBuffer.wrap(csd));
                 } else {
-                    format.setByteBuffer("csd-0", ByteBuffer.wrap(avcCsd(config, 0)));
-                    format.setByteBuffer("csd-1", ByteBuffer.wrap(avcCsd(config, 1)));
+                    byte[] sps = avcCsd(config, 0), pps = avcCsd(config, 1);
+                    if (sps == null || pps == null) return;
+                    format.setByteBuffer("csd-0", ByteBuffer.wrap(sps));
+                    format.setByteBuffer("csd-1", ByteBuffer.wrap(pps));
                 }
                 format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(width * height, 1 << 20));
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
@@ -1763,36 +1767,14 @@ final class Streams {
         }
     }
 
-    /** An hvcC's NAL length size (ISO/IEC 14496-15 8.3.3), -1 when it is not one. */
+    /** An hvcC's NAL length size (ISO/IEC 14496-15 8.3.3), -1 when it is not one (Hvcc's checks). */
     static int hvccLengthSize(byte[] b) {
-        if (b.length < 23 || b[0] != 1) return -1;
-        int n = (b[21] & 3) + 1;
-        return n == 3 ? -1 : n;
+        return Hvcc.lengthSize(b);
     }
 
     /** An hvcC's parameter sets (VPS, SPS, PPS), each after a start code (csd-0); null when it is not one. */
     static byte[] hvccCsd(byte[] b) {
-        if (hvccLengthSize(b) < 0) return null;
-        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-        int arrays = b[22] & 0xff, at = 23;
-        for (int a = 0; a < arrays; a++) {
-            if (at + 3 > b.length) return null;
-            int units = ((b[at + 1] & 0xff) << 8) | (b[at + 2] & 0xff);
-            at += 3;
-            for (int i = 0; i < units; i++) {
-                if (at + 2 > b.length) return null;
-                int len = ((b[at] & 0xff) << 8) | (b[at + 1] & 0xff);
-                at += 2;
-                if (len == 0 || at + len > b.length) return null;
-                out.write(0);
-                out.write(0);
-                out.write(0);
-                out.write(1);
-                out.write(b, at, len);
-                at += len;
-            }
-        }
-        return out.toByteArray();
+        return Hvcc.csd(b);
     }
 
     // ---- JPEG ----
