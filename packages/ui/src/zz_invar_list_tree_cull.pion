@@ -227,6 +227,10 @@ fn ride_cut_into(r : Riding, cut : Array[Double]) -> Unit {
 /// Whether a row kept with what lay off cut across `cut` left out of it (RideKept's `cut_across`) may be drawn again
 /// moved by (dx, dy): in a list leaving out what lies off its cut, not moved across, that cut across lying within `cut`.
 fn list_cull_row_fits(cut : Array[Double], dx : Double, dy : Double) -> Bool {
+  // (kept whole, nothing left out of it: drawn again anywhere, list_cull_row_whole_cut)
+  if cut.length() >= 5 {
+    return true
+  }
   guard list_riding.v is Some(l) && l.cull.on else { return false }
   let c = l.cull.across_cut
   let e = 1.0e-6
@@ -242,7 +246,8 @@ fn list_cull_row_fits(cut : Array[Double], dx : Double, dy : Double) -> Bool {
 /// drawn: the rows being kept round it told so (ride_cut_into), and the list kept no longer than that cut across stays
 /// (as were what lay off it left out by the list itself, list_cull_clear).
 fn list_cull_row_again(cut : Array[Double]) -> Unit {
-  if cut.is_empty() {
+  // (none, or kept whole, nothing left out of it: list_cull_row_whole_cut)
+  if cut.is_empty() || cut.length() >= 5 {
     return
   }
   for r in ridings {
@@ -633,12 +638,43 @@ fn list_cull_row_holds_unseen(k : RideKept, dx : Double, dy : Double) -> Bool {
   let ax = if c.across { 1 } else { 0 }
   let lo = c.cut[4 + ax * 2]
   let hi = c.cut[4 + ax * 2 + 1]
+  let ca = k.extra.cut_across
   // (kept with a cut across already, one no narrower than its list's now (list_cull_row_fits), or what shows of its
   // clip across no narrower than that clip: nothing more left out so)
-  if !k.extra.cut_across.is_empty() || !(lo > c.cut[ax * 2] + m || hi < c.cut[ax * 2 + 1] - m) {
+  if ca.length() == 4 || !(lo > c.cut[ax * 2] + m || hi < c.cut[ax * 2 + 1] - m) {
     return false
   }
-  list_cull_glyph_off(k.inst, 0, k.out(), if c.across { dy } else { dx }, ax, lo - m, hi + m, 0)
+  let by = if c.across { dy } else { dx }
+  // (kept whole where it was walked in a cut across no wider than what shows now, what lay off it never left out (a
+  // ring round its words, list_cull_row_whole_cut): walked anew it would be kept the same)
+  let want_across = if c.across { 1.0 } else { 0.0 }
+  if ca.length() >= 5 && ca[4] == want_across && !(lo - by > ca[2] + m || hi - by < ca[3] - m) {
+    return false
+  }
+  list_cull_glyph_off(k.inst, 0, k.out(), by, ax, lo - m, hi + m, 0)
+}
+
+///|
+/// What a row walked in the list being walked, nothing left out of it across (Riding's `cut` none), keeps of the cut it
+/// was walked in (RideKept's `cut_across`): where the list's clip reaches past the window across and of its `n`
+/// instances `inst` a plain glyph lies wholly off what the window shows (one its list could not leave out: a ring round
+/// its words, glass, a turn), ListCull's `across_cut` and which way that is (1 across, 0 down), five, so that
+/// list_cull_row_holds_unseen does not walk it anew each frame while that cut is no wider; none otherwise.
+fn list_cull_row_whole_cut(inst : FixedArray[Float], n : Int) -> Array[Double] {
+  guard list_riding.v is Some(l) && l.cull.on else { return empty_ride_doubles }
+  let c = l.cull
+  let m = list_cull_room
+  let ax = if c.across { 1 } else { 0 }
+  let lo = c.cut[4 + ax * 2]
+  let hi = c.cut[4 + ax * 2 + 1]
+  if !(lo > c.cut[ax * 2] + m || hi < c.cut[ax * 2 + 1] - m) {
+    return empty_ride_doubles
+  }
+  if !list_cull_glyph_off(inst, 0, n, 0.0, ax, lo - m, hi + m, 0) {
+    return empty_ride_doubles
+  }
+  let ac = c.across_cut
+  [ac[0], ac[1], ac[2], ac[3], if c.across { 1.0 } else { 0.0 }]
 }
 
 ///|

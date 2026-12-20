@@ -315,3 +315,141 @@ test "list cull glyphs: a blurred run of words in a list keeps every glyph" {
   ltc_check(sharp > 0, "drawn sharp, its far lines left out: \{sharp}")
   ltc_check(blurred == 0, "none of a blurred run's glyphs left out: \{blurred}")
 }
+
+// (a column of messages, each a bordered run of words (its glyphs never left out by its list: Ctx::list_cull_own_glyphs
+// passes over what draws a ring), `mixed` a plain red run of words under each, `nested` the two held a box deeper, a line
+// said anew at its top each frame (`tick`: the list walked anew, its rows asked whether kept), the column put `dx` across)
+fn lcg_bordered(root : view::View, scroll : view::Scroll, mixed : Bool, nested : Bool, dx : signals::Signal[Double], tick : signals::Signal[Int]) -> Unit {
+  let message = fn(row : view::View, i : Int) {
+    row.shrink(0.0).as_col().gap(4.0)
+    row.box(fn(m : view::View) {
+      m.border(0x3C3C4399L, 1.0).radius(14.0).pad(10.0)
+      m.words("Message \{i} of the chat, bordered, said in a line or two across the whole column")
+    })
+    if mixed {
+      row.box(fn(m : view::View) {
+        m.ground(0xF2F2F7FFL).radius(14.0).pad(10.0)
+        m.words("Reply \{i} to it, plain, said in a line or two across the whole column as well").fg(0xFF3B30FFL)
+      })
+    }
+  }
+  root.fill().ground(0xFFFFFFFFL)
+  root.box(fn(top : view::View) {
+    top.over(true).offset(view::Live::By(fn() { (dx.get(), 0.0) })).width(ltc_w).height(ltc_h).shrink(0.0)
+    top.scrolls(scroll, fn(held : view::View) {
+      held.as_col().pad(8.0).gap(6.0)
+      held.box(fn(m : view::View) { m.pad(10.0).words(view::Live::By(fn() { "Typing \{tick.get()}" })) })
+      for i in 0..<40 {
+        held.box(fn(row : view::View) {
+          if nested {
+            row.shrink(0.0).as_col().pad(2.0)
+            row.box(fn(inner : view::View) { message(inner, i) })
+          } else {
+            message(row, i)
+          }
+        })
+      }
+    })
+  })
+}
+
+struct LcgKept {
+  shown : Array[Array[String]]
+  // (each frame's rows drawn again as kept, ride_drawn)
+  hits : Array[Int]
+  // (each frame's red glyphs (the plain replies') lying wholly right of the window by more than 8)
+  red_far : Array[Int]
+}
+
+// (how many of the `count` instances of `s` from `from` on, groups drawn out, are red glyphs lying wholly right of the
+// window by more than 8)
+fn lcg_red_far(s : FixedArray[Float], from : Int, count : Int, frame : Bool, ox : Double, depth : Int) -> Int {
+  let len = s.length() / inst_size
+  let mut n = 0
+  let mut j = from
+  let mut used = 0
+  while j < len && used < count {
+    let b = j * inst_size
+    if s[b + 5] == 13.0f {
+      let k = dmax(1.0, s[b + 14].to_double()).to_int()
+      match ride_groups.get(s[b + 12].to_double().to_int()) {
+        Some(rk) if depth < 8 => n = n + lcg_red_far(rk.inst, s[b + 13].to_double().to_int(), k, false, ox + s[b].to_double(), depth + 1)
+        _ => ()
+      }
+      used = used + k
+      j = j + (if frame { k } else { 1 })
+      continue
+    }
+    if s[b + 5] == 1.0f && s[b + 8] > 0.9f && s[b + 9] < 0.4f && ox + s[b].to_double() > ltc_w + 8.0 {
+      n = n + 1
+    }
+    used = used + 1
+    j = j + 1
+  }
+  n
+}
+
+// (the bordered column drawn, then each of `moves` a frame, its top line said anew: put `v` across (kind 3) or
+// scrolled to `v` (kind 4))
+fn lcg_kept_run(cull : Bool, mixed : Bool, moves : Array[(Int, Double)], nested~ : Bool = false) -> LcgKept {
+  set_view_cull_enabled(cull)
+  let scroll = view::Scroll::list()
+  let dx = signals::signal(0.0)
+  let tick = signals::signal(0)
+  let t = Tester::new(fn(_) { () }, platform=1, w=ltc_w, h=ltc_h, scale=3.0, time=0.0)
+  t.set_groups(true)
+  t.set_rows_on_pixels(true)
+  set_view_app(fn(root : view::View) { lcg_bordered(root, scroll, mixed, nested, dx, tick) })
+  t.draw()
+  t.frame_at(16.0)
+  t.frame_at(32.0)
+  let run = LcgKept::{ shown: [], hits: [], red_far: [] }
+  let mut at = 48.0
+  for m in moves {
+    let (kind, v) = m
+    if kind == 3 {
+      dx.set(v)
+    } else {
+      scroll.put(v)
+    }
+    tick.set(tick.get() + 1)
+    let h0 = ride_drawn.v
+    t.frame_at(at)
+    run.hits.push(ride_drawn.v - h0)
+    run.shown.push(ltc_drawn(ltc_w, ltc_h).shown)
+    let c = g()
+    run.red_far.push(lcg_red_far(c.inst, 0, c.ninst, true, 0.0, 0))
+    at = at + 1000.0 / 120.0
+  }
+  t.dispose()
+  set_view_cull_enabled(true)
+  run
+}
+
+test "list cull glyphs: rows holding a ring round their words, their page slid half off the window, drawn again as kept" {
+  // (slid 160 right and scrolled on, then slid further to 240, then back to 0: its list walked anew each frame for its
+  // top line; a bordered row's glyphs past the window never left out (its ring), so kept whole with the cut it was
+  // walked in, and drawn again as kept till that cut narrows (list_cull_row_whole_cut))
+  let moves : Array[(Int, Double)] = [
+    (3, 160.0), (4, 0.0), (4, 30.0), (4, 60.0), (4, 90.0), (4, 120.0), (4, 400.0), (4, 430.0), (4, 460.0),
+    (3, 240.0), (4, 470.0), (4, 480.0), (3, 0.0), (4, 490.0), (4, 500.0),
+  ]
+  for v in [(false, false), (true, false), (false, true), (true, true)] {
+    let (mixed, nested) = v
+    let on = lcg_kept_run(true, mixed, moves, nested~)
+    let off = lcg_kept_run(false, mixed, moves, nested~)
+    ltc_same(LtcRun::{ shown: on.shown, all: [], walked: [], left: 0, passed: 0 }, LtcRun::{ shown: off.shown, all: [], walked: [], left: 0, passed: 0 }, "bordered rows, mixed \{mixed}, nested \{nested}")
+    // (each frame but the first slid to 160 and the first slid further to 240 (walked anew so) and, mixed, the first
+    // slid back to 0 (its replies' glyphs left out then drawn anew): rows drawn again as kept)
+    for i in 0..<moves.length() {
+      let walked_anew = i == 0 || i == 9 || (mixed && i == 12)
+      ltc_check(walked_anew || on.hits[i] > 0, "mixed \{mixed}, nested \{nested}: frame \{i} draws no row again as kept:\{ltc_ints(on.hits)}")
+    }
+    if mixed {
+      // (the plain replies' glyphs past the window left out each frame slid, at 160 and further at 240)
+      for i in 0..<12 {
+        ltc_check(on.red_far[i] == 0 && off.red_far[i] > 0, "nested \{nested}, frame \{i}: replies' glyphs past the window: \{on.red_far[i]} culled, \{off.red_far[i]} drawn whole")
+      }
+    }
+  }
+}
