@@ -1327,6 +1327,7 @@ fn looks_frame(c : Ctx, t : Double) -> Double {
     c.sync_ime()
   }
   probe_msgs_ms.v = 0.0
+  probe_fx_ms.v = 0.0
   c.t_build = 0.0
   c.t_layout = 0.0
   c.t_paint = work_now() - t0
@@ -1372,6 +1373,7 @@ fn paint_frame(c : Ctx, t : Double) -> Double {
   text_frame()
   paint_watch_of().read(fn() { frame_paint(c, paint_base.root, alone=true) })
   probe_msgs_ms.v = 0.0
+  probe_fx_ms.v = 0.0
   c.t_build = 0.0
   c.t_layout = 0.0
   c.t_paint = work_now() - t0
@@ -1628,6 +1630,7 @@ fn frame_draw_pass(
     }
     let t0 = work_now()
     probe_msgs_ms.v = 0.0
+    probe_fx_ms.v = 0.0
     c.t_build = 0.0
     c.t_layout = 0.0
     c.t_paint = 0.0

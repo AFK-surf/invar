@@ -210,6 +210,7 @@ fn reset_globals(keep_glyph_atlas? : Bool) -> Unit {
   image_wait_hook.v = None
   image_wait_settled.clear()
   image_settle_repaint.v = false
+  probe_fx_ms.v = 0.0
   track_x.reset()
   track_y.reset()
   wheel_back.v = wheel_back_fresh()

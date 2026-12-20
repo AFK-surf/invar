@@ -281,6 +281,18 @@ pub struct WorstFrameGlyphs {
 }
 
 ///|
+/// Where the worst frame's build went (WorstFrame's, apart so its, WorstFrameWhy's and WorstFrameGlyphs' literals
+/// stand): its build less the messages handed (build_ms, as `FrameDone.build`), its layout (as `FrameDone.layout`), and
+/// of its build the runtime's timers and fibers run as it began (fx_frame_start, app callbacks included: fx_ms is a part
+/// of build_ms, not beside it). Each 0 or more.
+#derive(Eq)
+pub struct WorstFrameStages {
+  pub build_ms : Double
+  pub layout_ms : Double
+  pub fx_ms : Double
+}
+
+///|
 /// The names of an app's own parts (what it gives @hostapi.work_part or work_took: a core's messages decoded, applied
 /// to its signals, its effects run) a summary may say as they are (frame_note_name), beside invar's: each a constant of
 /// the app's code, never anything made of what it shows or of a key, a place or a person's words. Said again, nothing
@@ -303,6 +315,7 @@ fn frame_note_name(what : String) -> String {
   }
   match what {
     "paint glyphs" | "svg raster" | "gif frame" | "tree structures" | "tree bindings" | "tree layout" | "tree placing" |
+    "tree words measured" |
     "paint/view" | "paint/ahead" | "paint/looks" | "paint/shots" | "paint/sync" | "paint/fx" |
     "present/host" | "present/submit" | "present/call" | "present/commit" | "present/shots" | "present/trim_images" |
     "msgs effects" => what
@@ -347,6 +360,7 @@ struct SummaryExtra {
   worst_frame : Option[WorstFrame]
   worst_why : Option[WorstFrameWhy]
   worst_glyphs : Option[WorstFrameGlyphs]
+  worst_stages : Option[WorstFrameStages]
   // (times the atlas started over, every glyph forgotten (glyphs_forget), and the window's scale changed, in the window)
   atlas_resets : Int
   scale_changes : Int
@@ -697,6 +711,7 @@ fn journal_reset() -> Unit {
   journal_worst_frame.v = Option::None
   journal_worst_why.v = Option::None
   journal_worst_glyphs.v = Option::None
+  journal_worst_stages.v = Option::None
   paint_glyph_drawn.v = 0
   journal_blocks_made.v = view_paint_work.made
   journal_atlas_resets.v = 0
@@ -1191,6 +1206,11 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
           major_faults: if rusage { journal_count_delta(frame_rusage_began[2], frame_rusage_ended[2]) } else { -1 },
         })
         journal_worst_glyphs.v = Some(WorstFrameGlyphs::{ blocks_made, glyphs_drawn })
+        journal_worst_stages.v = Some(WorstFrameStages::{
+          build_ms: build_ms,
+          layout_ms: dmax(0.0, c.t_layout),
+          fx_ms: dmax(0.0, probe_fx_ms.v),
+        })
       }
     }
     // (the frame's parts, for its seal to tell which was most where it is a slow moved_laid one: journal_mlo8_count)
@@ -1486,6 +1506,7 @@ fn journal_said_shown(at : Double) -> Unit {
     worst_frame: journal_worst_frame.v,
     worst_why: journal_worst_why.v,
     worst_glyphs: journal_worst_glyphs.v,
+    worst_stages: journal_worst_stages.v,
     atlas_resets: journal_atlas_resets.v,
     scale_changes: journal_scale_changes.v,
     atlas_resets_face: journal_atlas_resets_face.v,
@@ -1544,6 +1565,7 @@ fn journal_said_shown(at : Double) -> Unit {
   journal_worst_frame.v = Option::None
   journal_worst_why.v = Option::None
   journal_worst_glyphs.v = Option::None
+  journal_worst_stages.v = Option::None
   journal_atlas_resets.v = 0
   journal_atlas_resets_reasons_clear()
   journal_scale_changes.v = 0
@@ -1810,6 +1832,16 @@ pub fn HangSummary::worst_frame_glyphs(self : HangSummary) -> Option[WorstFrameG
 }
 
 ///|
+/// Where the build of the heaviest foreground presented frame of this summary window went: its build, its layout and,
+/// of its build, fx_frame_start's (WorstFrameStages).
+pub fn HangSummary::worst_frame_stages(self : HangSummary) -> Option[WorstFrameStages] {
+  match summary_extra_of(self) {
+    Some(e) => e.worst_stages
+    Option::None => Option::None
+  }
+}
+
+///|
 /// The times in this summary window the glyph atlas started over (every glyph forgotten, drawn again as next asked
 /// for) and the window's scale changed between kept frames: (0, 0) where none, or the summary is not one of the recent
 /// kept.
@@ -1974,6 +2006,14 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
         Some(wg) => {
           o.set("worst_blocks_made", codec::Json::number(wg.blocks_made.to_double()))
           o.set("worst_glyphs_drawn", codec::Json::number(wg.glyphs_drawn.to_double()))
+        }
+        Option::None => ()
+      }
+      match e.worst_stages {
+        Some(ws) => {
+          o.set("worst_build_ms", codec::Json::number(journal_ms(ws.build_ms)))
+          o.set("worst_layout_ms", codec::Json::number(journal_ms(ws.layout_ms)))
+          o.set("worst_fx_ms", codec::Json::number(journal_ms(ws.fx_ms)))
         }
         Option::None => ()
       }

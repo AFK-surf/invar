@@ -1,11 +1,11 @@
-// Regression tests verifying that paint_frame and looks_frame reset probe_msgs_ms
+// Regression tests verifying that paint_frame and looks_frame reset probe_msgs_ms and probe_fx_ms
 // so journal_frame never reports stale messages_ms or negative build_ms.
 
 import "signals"
 import "view"
 
 ///|
-test "paint_frame and looks_frame reset probe_msgs_ms so journal_frame never reports stale messages or negative build_ms" {
+test "paint_frame and looks_frame reset probe_msgs_ms and probe_fx_ms so journal_frame never reports stale messages or negative build_ms" {
   let ink = signals::signal(0xFF111111L)
   let t = Tester::tree(fn(root) {
     let _ = root.box(fn(b) {
@@ -38,6 +38,7 @@ test "paint_frame and looks_frame reset probe_msgs_ms so journal_frame never rep
   // 1. Simulate a prior frame_body having left non-zero probe_msgs_ms, then trigger paint_frame.
   let paints_before = paints_alone.v
   probe_msgs_ms.v = 3.5
+  probe_fx_ms.v = 4.25
   ink.set(0xFF222222L)
   t.clock_frame()
   debug_assert(paints_alone.v - paints_before == 1, "expected paint_frame, built_why=\{t.built_why()}")
@@ -48,9 +49,11 @@ test "paint_frame and looks_frame reset probe_msgs_ms so journal_frame never rep
     }
     Option::None => debug_assert(false, "expected Frame entry after paint_frame")
   }
+  debug_assert(probe_fx_ms.v == 0.0, "paint_frame must reset probe_fx_ms (got \{probe_fx_ms.v})")
   // 2. Simulate stale probe_msgs_ms again, then trigger looks_frame.
   let looks_before = looks_frames.v
   probe_msgs_ms.v = 2.7
+  probe_fx_ms.v = 1.75
   t.clock_frame()
   debug_assert(looks_frames.v - looks_before == 1, "expected looks_frame, built_why=\{t.built_why()}")
   match last_frame() {
@@ -60,4 +63,5 @@ test "paint_frame and looks_frame reset probe_msgs_ms so journal_frame never rep
     }
     Option::None => debug_assert(false, "expected Frame entry after looks_frame")
   }
+  debug_assert(probe_fx_ms.v == 0.0, "looks_frame must reset probe_fx_ms (got \{probe_fx_ms.v})")
 }
