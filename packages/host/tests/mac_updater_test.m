@@ -237,6 +237,10 @@ int mb_render_adaptive_step(int wid) {
   (void)wid;
   return 0;
 }
+int mb_render_present_busy_of(int wid) {
+  (void)wid;
+  return 0;
+}
 void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback) {
   (void)wid, (void)period_s, (void)top_hz, (void)follows, (void)paced, (void)fallback;
 }

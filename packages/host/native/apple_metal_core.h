@@ -112,6 +112,9 @@ typedef struct {
   int cv_ok;
   MBFrame *pending;
   int queued;
+  // (the presenting queue waiting on nextDrawable for the window's frame: draw_frame off the main thread alone; read
+  // by mb_render_present_busy_of)
+  atomic_int waiting_drawable;
   atomic_int missed;
   atomic_int gpu_failed;
   atomic_int gpu_fail_streak;

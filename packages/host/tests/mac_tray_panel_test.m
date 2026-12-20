@@ -412,9 +412,22 @@ int mb_render_adaptive_step(int wid) {
   return render_adaptive_settling_result;
 }
 static int render_frame_motion_calls;
+// (the last frame motion told: its window, the display's top rate, whether it followed the frame before)
+static int render_frame_motion_last_wid = -1, render_frame_motion_last_follows = -1;
+static double render_frame_motion_last_top_hz = -1;
 void mb_render_frame_motion(int wid, double period_s, double top_hz, int follows, int paced, int fallback) {
-  (void)wid, (void)period_s, (void)top_hz, (void)follows, (void)paced, (void)fallback;
+  (void)period_s, (void)paced, (void)fallback;
   render_frame_motion_calls++;
+  render_frame_motion_last_wid = wid;
+  render_frame_motion_last_follows = follows;
+  render_frame_motion_last_top_hz = top_hz;
+}
+// (each window's presenting busy as the test sets it: mb_render_present_busy_of, asked by each tick that would build)
+static int render_present_busy[MB_WINS];
+static int render_present_busy_calls;
+int mb_render_present_busy_of(int wid) {
+  render_present_busy_calls++;
+  return wid >= 0 && wid < MB_WINS ? render_present_busy[wid] : 0;
 }
 void mb_render_frame_target(int wid, double target_s) { (void)wid, (void)target_s; }
 void mb_render_said_windows(int windows, int screens) { (void)windows, (void)screens; }
@@ -2664,7 +2677,7 @@ static void test_mac_low_power_effective_hz(MBView *v0) {
   NSInteger expLow = mb_apple_effective_max_hz(rawHz, 1);
   CHECK(v0.cachedScreenMaxHz == expLow);
   CHECK(v0.linkAppliedMaxHz == expLow);
-  CAFrameRateRange expRangeLow = mb_mac_desired_frame_rate_range(0.0, expLow);
+  CAFrameRateRange expRangeLow = mb_mac_desired_frame_rate_range(0.0, rawHz, 1);
   CHECK(fb.preferredFrameRateRange.minimum == expRangeLow.minimum &&
         fb.preferredFrameRateRange.maximum == expRangeLow.maximum &&
         fb.preferredFrameRateRange.preferred == expRangeLow.preferred);
@@ -3359,21 +3372,24 @@ static void non_mod_test_text_cb(int32_t wid, int32_t kind, moonbit_string_t s, 
 }
 
 static void test_promotion_frame_rate_range(MBView *v0) {
-  // 1. Pure range mapping: >60 Hz active requests (60, maxHz, maxHz); <=60 Hz keeps default; paced keeps (p, p, p).
-  CAFrameRateRange r120 = mb_mac_desired_frame_rate_range(0.0, 120);
-  CHECK(r120.minimum == 60.0f && r120.maximum == 120.0f && r120.preferred == 120.0f);
-  CAFrameRateRange r144 = mb_mac_desired_frame_rate_range(0.0, 144);
-  CHECK(r144.minimum == 60.0f && r144.maximum == 144.0f && r144.preferred == 144.0f);
-  CAFrameRateRange r60 = mb_mac_desired_frame_rate_range(0.0, 60);
-  CHECK(r60.minimum == CAFrameRateRangeDefault.minimum && r60.maximum == CAFrameRateRangeDefault.maximum &&
-        r60.preferred == CAFrameRateRangeDefault.preferred);
-  CAFrameRateRange r0 = mb_mac_desired_frame_rate_range(0.0, 0);
-  CHECK(r0.minimum == CAFrameRateRangeDefault.minimum && r0.maximum == CAFrameRateRangeDefault.maximum &&
-        r0.preferred == CAFrameRateRangeDefault.preferred);
-  CAFrameRateRange rp30 = mb_mac_desired_frame_rate_range(30.0, 120);
-  CHECK(rp30.minimum == 30.0f && rp30.maximum == 30.0f && rp30.preferred == 30.0f);
-  CAFrameRateRange rp10 = mb_mac_desired_frame_rate_range(10.0, 120);
-  CHECK(rp10.minimum == 10.0f && rp10.maximum == 10.0f && rp10.preferred == 10.0f);
+  // 1. Pure range mapping: >60 Hz active requests (60, maxHz, maxHz), and (30, 60, 60) in Low Power Mode; <=60 Hz
+  //    keeps default either way; paced keeps (p, p, p) either way.
+#define RANGE_IS(r, lo, hi, pref) ((r).minimum == (lo) && (r).maximum == (hi) && (r).preferred == (pref))
+#define RANGE_DEFAULT(r) \
+  RANGE_IS(r, CAFrameRateRangeDefault.minimum, CAFrameRateRangeDefault.maximum, CAFrameRateRangeDefault.preferred)
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 120, 0), 60.0f, 120.0f, 120.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 144, 0), 60.0f, 144.0f, 144.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 120, 1), 30.0f, 60.0f, 60.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(0.0, 144, 1), 30.0f, 60.0f, 60.0f));
+  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 60, 0)));
+  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 60, 1)));
+  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 0, 0)));
+  CHECK(RANGE_DEFAULT(mb_mac_desired_frame_rate_range(0.0, 0, 1)));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(30.0, 120, 0), 30.0f, 30.0f, 30.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(30.0, 120, 1), 30.0f, 30.0f, 30.0f));
+  CHECK(RANGE_IS(mb_mac_desired_frame_rate_range(10.0, 120, 0), 10.0f, 10.0f, 10.0f));
+#undef RANGE_IS
+#undef RANGE_DEFAULT
 
   // 2. Per-view apply_link_rate updates EVERY window's link when its pacedHz changes (regression for old global link_hz
   //    that updated only the first view to tick and left secondary views stuck on the previous range).
@@ -3401,10 +3417,10 @@ static void test_promotion_frame_rate_range(MBView *v0) {
   apply_link_rate(v1);
   NSScreen *s0 = v0.window.screen ?: NSScreen.mainScreen;
   NSScreen *s1 = v1.window.screen ?: NSScreen.mainScreen;
-  CAFrameRateRange exp0 = mb_mac_desired_frame_rate_range(
-      0.0, mb_apple_effective_max_hz(s0 ? s0.maximumFramesPerSecond : 0, MB_MAC_LOW_POWER_MODE()));
-  CAFrameRateRange exp1 = mb_mac_desired_frame_rate_range(
-      0.0, mb_apple_effective_max_hz(s1 ? s1.maximumFramesPerSecond : 0, MB_MAC_LOW_POWER_MODE()));
+  CAFrameRateRange exp0 =
+      mb_mac_desired_frame_rate_range(0.0, s0 ? s0.maximumFramesPerSecond : 0, MB_MAC_LOW_POWER_MODE());
+  CAFrameRateRange exp1 =
+      mb_mac_desired_frame_rate_range(0.0, s1 ? s1.maximumFramesPerSecond : 0, MB_MAC_LOW_POWER_MODE());
   CHECK(link0.preferredFrameRateRange.minimum == exp0.minimum &&
         link0.preferredFrameRateRange.maximum == exp0.maximum &&
         link0.preferredFrameRateRange.preferred == exp0.preferred);
@@ -7172,6 +7188,8 @@ static MBView *pw_surface(int wid, MockStateWindow **w, MBWinSlot **s, MockQuiet
   MockQuietLink *l = [MockQuietLink new];
   v.link = l;
   v.cachedScreenMaxHz = 120;  // (a ProMotion screen: 20 Hz is every 6th of its frames)
+  v.cachedRawScreenMaxHz = 120;
+  v.cachedLowPower = 0;
   l.paused = YES;
   *ql = l;
   return v;
@@ -7853,6 +7871,250 @@ static void test_mac_wave8_wake_timer_and_request_fast_path(MBView *v0, MBWinSlo
   embed_mode = saved_embed;
   v0.wantFrame = saved_v0_want;
   if (saved_v0_want) [v0 requestFrame];
+}
+
+// Closed-loop presenting and Low Power Mode on a ProMotion screen (a mock 120 Hz one, whatever this Mac's is):
+//   1. the link's range told (60, 120, 120), and (30, 60, 60) in Low Power Mode as its notification comes (the display
+//      link woken at the 60 Hz the window server then scans out at), the frames' rate (mb_host_display_hz) 60 with
+//      it; requestFrame's fast path never keeps a range told for another power state or screen;
+//   2. a tick whose window's presenting is busy (mb_render_present_busy_of) builds no frame: the frame kept asked for,
+//      the link running, its watchdog fed, the motion's chain (lastTick) kept, so the next tick builds at once and
+//      says it follows; a settled run, a recording and a script build every frame regardless, and a frame drawn with
+//      the window's resize (drawWithWindow) never asks.
+static MBView *cl_view;
+static int cl_frames;
+static void cl_frame(int32_t wid, double w, double h, double scale, double t) {
+  (void)wid, (void)w, (void)h, (void)scale, (void)t;
+  cl_frames++;
+  // (a motion going on: each frame asks for the next)
+  [cl_view requestFrame];
+}
+static BOOL cl_range_is(id<MBDisplayLink> l, float lo, float hi, float pref) {
+  CAFrameRateRange r = l.preferredFrameRateRange;
+  return r.minimum == lo && r.maximum == hi && r.preferred == pref;
+}
+static void cl_power(int low) {
+  test_low_power_mode = low;
+  [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoPowerStateDidChangeNotification object:nil];
+  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+}
+static void cl_tick(MBView *v, MockQuietLink *l, double at) {
+  test_media_held = at;
+  l.timestamp = at;
+  l.targetTimestamp = at + 1.0 / 120.0;
+  [v tick:l];
+}
+static void test_mac_closed_loop_present(MBView *v0, MBWinSlot *s0) {
+  (void)s0;
+  int saved_active = win_active;
+  uint64_t saved_asleep = asleep_at;
+  int saved_screens = screens_asleep;
+  int saved_seen = window_seen;
+  BOOL saved_embed = embed_mode;
+  MBView *saved_view = the_view;
+  mb_frame_fn saved_frame = mb_cb.frame;
+  BOOL saved_v0_want = v0.wantFrame;
+  int saved_settle = settle;
+  const char *saved_record = record_dir, *saved_script = script;
+  int saved_record_n = record_n;
+  double saved_record_t0 = record_t0;
+  BOOL saved_app_wants = app_wants;
+  TestClock saved_clock = save_clock();
+  asleep_at = 0;
+  screens_asleep = 0;
+  window_seen = 1;
+  embed_mode = NO;
+  v0.wantFrame = NO;
+  wake_met();
+  mac_install_power_state_observer();
+  NSRect r = NSMakeRect(0, 0, 320, 240);
+  MockHzScreen *scr = [MockHzScreen new];
+  scr.mockHz = 120;
+  MockCountingOccAndScreenWindow *mw =
+      [[MockCountingOccAndScreenWindow alloc] initWithContentRect:r
+                                                        styleMask:NSWindowStyleMaskTitled
+                                                          backing:NSBackingStoreBuffered
+                                                            defer:YES];
+  mw.mockVisible = YES;
+  mw.mockMini = NO;
+  mw.mockCovered = NO;
+  mw.mockScreen = scr;
+  mw.contentView = [[NSView alloc] initWithFrame:r];
+  MBView *mv = [[MBView alloc] initWithFrame:r];
+  mv.wid = 16;
+  [mw.contentView addSubview:mv];
+  MBWinSlot *ms = [MBWinSlot new];
+  ms.wid = 16;
+  ms.win = mw;
+  ms.view = mv;
+  ms.a11yNodes = [NSMutableDictionary new];
+  ms.a11yElements = [NSMutableDictionary new];
+  ms.observers = [NSMutableArray new];
+  win_slot_set(16, ms);
+  win_use(16);
+  [mv.link invalidate];
+  MockQuietLink *ql = [MockQuietLink new];
+  mv.link = ql;
+  ql.paused = YES;
+  memset(render_present_busy, 0, sizeof render_present_busy);
+
+  // 1. Low Power Mode on a 120 Hz screen
+  {
+    test_low_power_mode = 0;
+    test_media_held = 3000.0;
+    mv.pacedHz = 0.0;
+    mv.wantFrame = NO;
+    mv.linkAskedAt = 0;
+    mv.cachedScreenMaxHz = -1;
+    mv.linkAppliedMaxHz = -1;
+    int rs0 = ql.rangeSets;
+    [mv requestFrame];
+    CHECK(cl_range_is(ql, 60.0f, 120.0f, 120.0f) && ql.rangeSets == rs0 + 1);
+    CHECK(mv.cachedScreenMaxHz == 120 && mv.cachedRawScreenMaxHz == 120 && mv.cachedLowPower == 0);
+    CHECK(mv.linkAppliedMaxHz == 120 && mv.linkAppliedRawMaxHz == 120 && mv.linkAppliedLowPower == 0);
+    CHECK(win_active == 16 && mb_host_display_hz() == 120.0);
+    // (into Low Power Mode: told at once, the frames' rate 60 with it)
+    cl_power(1);
+    CHECK(cl_range_is(ql, 30.0f, 60.0f, 60.0f) && ql.rangeSets == rs0 + 2);
+    CHECK(mv.cachedScreenMaxHz == 60 && mv.cachedRawScreenMaxHz == 120 && mv.cachedLowPower == 1);
+    CHECK(mv.linkAppliedMaxHz == 60 && mv.linkAppliedRawMaxHz == 120 && mv.linkAppliedLowPower == 1);
+    CHECK(mb_host_display_hz() == 60.0 && view_screen_max_hz(mv) == 60);
+    // (asked again and again meanwhile: the fast path, the range as it is, nothing of the screen asked)
+    int hz0 = scr.hzCalls;
+    for (int i = 0; i < 20; i++) [mv requestFrame];
+    CHECK(ql.rangeSets == rs0 + 2 && scr.hzCalls == hz0);
+    // (a range told for another power state than the one kept: never the fast path, told again)
+    mv.linkAppliedLowPower = 0;
+    [mv requestFrame];
+    CHECK(ql.rangeSets == rs0 + 3 && cl_range_is(ql, 30.0f, 60.0f, 60.0f) && mv.linkAppliedLowPower == 1);
+    // (the screen 60 Hz in Low Power Mode: the default range; back to 120 Hz, still in it: (30, 60, 60) again, the
+    // frames' rate 60 all along)
+    scr.mockHz = 60;
+    mac_refresh_all_link_rates();
+    CHECK(mv.cachedScreenMaxHz == 60 && mv.cachedRawScreenMaxHz == 60);
+    CHECK(cl_range_is(ql, CAFrameRateRangeDefault.minimum, CAFrameRateRangeDefault.maximum,
+                      CAFrameRateRangeDefault.preferred));
+    scr.mockHz = 120;
+    mac_refresh_all_link_rates();
+    CHECK(mv.cachedScreenMaxHz == 60 && mv.cachedRawScreenMaxHz == 120);
+    CHECK(cl_range_is(ql, 30.0f, 60.0f, 60.0f));
+    // (out of Low Power Mode: (60, 120, 120) at once, the frames' rate 120)
+    cl_power(0);
+    CHECK(cl_range_is(ql, 60.0f, 120.0f, 120.0f));
+    CHECK(mv.cachedScreenMaxHz == 120 && mv.linkAppliedLowPower == 0 && mb_host_display_hz() == 120.0);
+    // (and a 144 Hz screen in Low Power Mode: (30, 60, 60) too)
+    scr.mockHz = 144;
+    cl_power(1);
+    CHECK(cl_range_is(ql, 30.0f, 60.0f, 60.0f) && mb_host_display_hz() == 60.0);
+    scr.mockHz = 120;
+    cl_power(0);
+    test_low_power_mode = -1;
+  }
+
+  // 2. Closed-loop presenting
+  {
+    test_low_power_mode = 0;
+    mv.cachedScreenMaxHz = -1;
+    cl_view = mv;
+    mb_cb.frame = cl_frame;
+    cl_frames = 0;
+    settle = 0;
+    record_dir = NULL;
+    script = NULL;
+    mv.drawnWithWindowTarget = 0;
+    mv.drawnWithWindowAt = 0;
+    mv.drawnFor = -1;
+    mv.lastTick = -1.0;
+    mv.wantFrame = YES;
+    ql.paused = NO;
+    double t = 4000.0, step = 1.0 / 120.0;
+    // (busy nowhere: built, the first of a motion)
+    cl_tick(mv, ql, t);
+    CHECK(cl_frames == 1 && render_frame_motion_last_wid == 16 && render_frame_motion_last_follows == 0);
+    CHECK(mv.wantFrame == YES && mv.lastTick >= 0 && !ql.isPaused);
+    // (another window's presenting busy: this one's built all the same)
+    render_present_busy[3] = 1;
+    t += step;
+    cl_tick(mv, ql, t);
+    CHECK(cl_frames == 2 && render_frame_motion_last_follows == 1);
+    render_present_busy[3] = 0;
+    // (its own busy: nothing built, the frame kept asked for, the link running, its watchdog fed, the chain kept)
+    render_present_busy[16] = 1;
+    int motion0 = render_frame_motion_calls, busy0 = render_present_busy_calls, drawn0 = frames_drawn;
+    double chain = mv.lastTick;
+    t += step;
+    cl_tick(mv, ql, t);
+    CHECK(cl_frames == 2 && render_frame_motion_calls == motion0 && frames_drawn == drawn0);
+    CHECK(render_present_busy_calls == busy0 + 1);
+    CHECK(mv.wantFrame == YES && !ql.isPaused && mv.linkAskedAt == t && mv.lastTick == chain);
+    // (still busy a refresh on: none again)
+    t += step;
+    cl_tick(mv, ql, t);
+    CHECK(cl_frames == 2 && mv.linkAskedAt == t && mv.lastTick == chain && !ql.isPaused);
+    // (its frame drawn: the next tick builds at once, the motion's next, its lateness counted over the refreshes held)
+    render_present_busy[16] = 0;
+    t += step;
+    cl_tick(mv, ql, t);
+    CHECK(cl_frames == 3 && render_frame_motion_calls == motion0 + 1 && render_frame_motion_last_follows == 1);
+    CHECK(frames_drawn == drawn0 + 1 && mv.wantFrame == YES && mv.lastTick >= 0);
+    // (a settled run, a recording, a script: each builds its frame busy or not, never asking)
+    render_present_busy[16] = 1;
+    for (int k = 0; k < 3; k++) {
+      if (k == 0) settle = 1;
+      if (k == 1) {
+        record_dir = "/nonexistent-closed-loop-record";
+        record_t0 = t * 1000.0;  // (its clock begun: nothing said of it)
+      }
+      if (k == 2) script = "closed-loop-none";
+      int f0 = cl_frames;
+      busy0 = render_present_busy_calls;
+      mv.wantFrame = YES;
+      ql.paused = NO;
+      t += step;
+      cl_tick(mv, ql, t);
+      CHECK(cl_frames == f0 + 1 && render_present_busy_calls == busy0);
+      // (what a settled run's frame asks goes to its pump: nothing of it left for the runs after)
+      app_wants = NO;
+      settle = 0;
+      record_dir = NULL;
+      script = NULL;
+    }
+    // (a frame drawn with the window's resize: drawn at once, never asking)
+    {
+      int f0 = cl_frames;
+      busy0 = render_present_busy_calls;
+      t += step;
+      test_media_held = t;
+      [mv drawWithWindow];
+      CHECK(cl_frames == f0 + 1 && render_present_busy_calls == busy0);
+    }
+    render_present_busy[16] = 0;
+    cl_view = nil;
+    test_low_power_mode = -1;
+  }
+
+  [mv.link invalidate];
+  mv.link = nil;
+  [mv removeFromSuperview];
+  win_slot_remove(16);
+  wake_met();
+  settle = saved_settle;
+  record_dir = saved_record;
+  script = saved_script;
+  record_n = saved_record_n;
+  record_t0 = saved_record_t0;
+  app_wants = saved_app_wants;
+  restore_clock(saved_clock);
+  win_use(saved_active);
+  the_view = saved_view;
+  mb_cb.frame = saved_frame;
+  asleep_at = saved_asleep;
+  screens_asleep = saved_screens;
+  window_seen = saved_seen;
+  embed_mode = saved_embed;
+  v0.wantFrame = saved_v0_want;
+  if (saved_v0_want) [v0 requestFrame];
+  printf("mac_tray_panel_test: closed-loop present + low power range ok\n");
 }
 
 // Wave 10: the windows of the run mirrored by number (win_slot_of) as win_slots holds them, every change through
@@ -10190,6 +10452,7 @@ int main(int argc, char **argv) {
       test_mac_host_settings_and_corner_caches(v0, s0);
       test_mac_wave5_caches_and_fast_paths(v0, s0);
       test_mac_wave8_wake_timer_and_request_fast_path(v0, s0);
+      test_mac_closed_loop_present(v0, s0);
       test_mac_wave10_slot_mirror_and_notice_cache(v0, s0);
       test_mac_tray_custom_icon();
       test_mac_panel_outside_click();
