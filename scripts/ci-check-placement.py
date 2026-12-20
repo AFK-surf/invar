@@ -34,6 +34,8 @@ CLI = "scripts/test-invar-cli.sh"
 STAGE1_WARMUP = 'test --filter __invar_cas_warm__ --jobs 2 "${STAGE1_ARGS[@]}"'
 # check -> pattern of the command that runs it
 COMMANDS = {
+    "main-reuse": re.compile(r"^\s*python3 scripts/ci-main-reuse\.py --self-test\b"),
+    "macos-relevant": re.compile(r"^\s*python3 scripts/ci-macos-relevant\.py --self-test\b"),
     "bake_win_shaders": re.compile(r"\bbake_win_shaders\.exe\b", re.I),
     "win-run-host": re.compile(r"scripts/ci-win-run\.ps1\s+-Suite\s+host\b", re.I),
     "win-build-host": re.compile(r"scripts/ci-win-build\.ps1\s+-Suite\s+host\b", re.I),
@@ -65,6 +67,10 @@ COMMANDS = {
     "ws-test-macos-verify": re.compile(r"scripts/ci-macos-pkgs\.py --verify-json\b"),
 }
 EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
+    # Sparse gates cannot exercise the full repository checks on PRs and main.
+    "main-reuse": ("ci.yml:macos-gate", "ci.yml:main-gate", "win-shaders.yml:win-gate",
+                   "ci.yml:linux-gate", "ci.yml:linux-static-js-java"),
+    "macos-relevant": ("ci.yml:macos-gate", "ci.yml:linux-gate", "ci.yml:linux-static-js-java"),
     "win-build-shaders": "win-shaders.yml:win-shaders",
     "win-run-shaders": "win-shaders.yml:win-shaders",
     "win-build-host": "win-shaders.yml:win-host-tests",
