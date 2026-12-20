@@ -312,6 +312,21 @@ pub fn PresentStats::json(self : PresentStats) -> codec::Json {
     if r.surface_rate_calls >= 0 {
       diag.set("surface_rate_calls", n(r.surface_rate_calls))
     }
+    if r.active_hz_90 >= 0 {
+      diag.set("active_hz_90", n(r.active_hz_90))
+    }
+    if r.active_hz_mid >= 0 {
+      diag.set("active_hz_mid", n(r.active_hz_mid))
+    }
+    if r.active_period_min_ms >= 0.0 {
+      diag.set("active_period_min_ms", codec::Json::number(journal_ms(r.active_period_min_ms)))
+    }
+    if r.active_period_max_ms >= 0.0 {
+      diag.set("active_period_max_ms", codec::Json::number(journal_ms(r.active_period_max_ms)))
+    }
+    if r.active_mode_mismatch >= 0 {
+      diag.set("active_mode_mismatch", n(r.active_mode_mismatch))
+    }
     o.set("rate_diag", codec::Json::object(diag))
   }
   codec::Json::object(o)

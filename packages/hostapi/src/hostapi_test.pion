@@ -2227,7 +2227,7 @@ test "present_sample: the surface's part from slot 53 (Android's); a 53-slot buf
 }
 
 test "present_sample: rate diagnostics require all six slots after the first 93 and decode optional surface/display tail" {
-  debug_assert(present_sample_slots == 103, "host sample size")
+  debug_assert(present_sample_slots == 108, "host sample size")
   let read = fn(a : FixedArray[Double]) -> RateDiag {
     match PresentSample::of_slots(a) {
       Some(s) => s.rate_diag
@@ -2259,6 +2259,11 @@ test "present_sample: rate diagnostics require all six slots after the first 93 
       display_mode_changes: -1,
       surface_rate_hz: -1.0,
       surface_rate_calls: -1,
+      active_hz_90: -1,
+      active_hz_mid: -1,
+      active_period_min_ms: -1.0,
+      active_period_max_ms: -1.0,
+      active_mode_mismatch: -1,
     },
     "99-slot legacy host leaves display/surface fields unknown",
   )
@@ -2291,8 +2296,13 @@ test "present_sample: rate diagnostics require all six slots after the first 93 
       display_mode_changes: 2,
       surface_rate_hz: 120.0,
       surface_rate_calls: 3,
+      active_hz_90: -1,
+      active_hz_mid: -1,
+      active_period_min_ms: -1.0,
+      active_period_max_ms: -1.0,
+      active_mode_mismatch: -1,
     },
-    "103-slot order",
+    "103-slot host leaves the measured period fields unknown",
   )
   debug_assert(unknown.add(r) == r && r.add(unknown) == r, "unknown is neutral")
   let b = {
@@ -2329,6 +2339,71 @@ test "present_sample: rate diagnostics require all six slots after the first 93 
   debug_assert(
     rm.thermal_flags == 5 && rm.peak_rate_setting == 89.5 && rm.display_mode_hz == 90.0 && rm.display_mode_changes == 2 && rm.surface_rate_hz == 120.0 && rm.surface_rate_calls == 3,
     "skip unknown settings on right",
+  )
+}
+
+test "present_sample: measured period diagnostics extend the 103 slots as one block" {
+  let read = fn(a : FixedArray[Double]) -> RateDiag {
+    match PresentSample::of_slots(a) {
+      Some(s) => s.rate_diag
+      None => RateDiag::unknown()
+    }
+  }
+  let full = FixedArray::make(108, -1.0)
+  for i in 0..<10 {
+    full[93 + i] = (i + 1).to_double()
+  }
+  let old = FixedArray::make(103, -1.0)
+  for i in 0..<103 {
+    old[i] = full[i]
+  }
+  let partial = FixedArray::make(107, -1.0)
+  for i in 0..<103 {
+    partial[i] = full[i]
+  }
+  full[103] = 4.0
+  full[104] = 2.0
+  full[105] = 8.3
+  full[106] = 16.7
+  full[107] = 3.0
+  for i in 103..<107 {
+    partial[i] = full[i]
+  }
+  let o = read(old)
+  debug_assert(o.known() && o.surface_rate_calls == 10, "103-slot host still decodes")
+  debug_assert(
+    o.active_hz_90 == -1 && o.active_hz_mid == -1 && o.active_period_min_ms == -1.0 && o.active_period_max_ms == -1.0 && o.active_mode_mismatch == -1,
+    "103-slot host: period fields unknown",
+  )
+  debug_assert(read(partial) == o, "incomplete 107-slot tail ignored")
+  let r = read(full)
+  debug_assert(
+    r == { ..o, active_hz_90: 4, active_hz_mid: 2, active_period_min_ms: 8.3, active_period_max_ms: 16.7, active_mode_mismatch: 3 },
+    "108-slot order",
+  )
+  // a host that showed no active frame says -1 for the fewest and most ms
+  full[105] = -1.0
+  full[106] = -1.0
+  let none = read(full)
+  debug_assert(none.active_period_min_ms == -1.0 && none.active_period_max_ms == -1.0 && none.active_hz_90 == 4, "no period")
+  // sum counts, keep the fewest and most, an unknown or empty side neutral
+  let b = { ..r, active_hz_90: 1, active_hz_mid: 5, active_period_min_ms: 6.9, active_period_max_ms: 11.1, active_mode_mismatch: 2 }
+  let sum = r.add(b)
+  debug_assert(sum.active_hz_90 == 5 && sum.active_hz_mid == 7 && sum.active_mode_mismatch == 5, "counts summed")
+  debug_assert(sum.active_period_min_ms == 6.9 && sum.active_period_max_ms == 16.7, "fewest and most kept")
+  let rev = b.add(r)
+  debug_assert(rev.active_period_min_ms == 6.9 && rev.active_period_max_ms == 16.7, "fewest and most either way")
+  let missing = { ..r, active_hz_90: -1, active_hz_mid: -1, active_period_min_ms: -1.0, active_period_max_ms: -1.0, active_mode_mismatch: -1 }
+  let mr = missing.add(r)
+  let rm = r.add(missing)
+  debug_assert(mr.active_hz_90 == 4 && mr.active_hz_mid == 2 && mr.active_mode_mismatch == 3, "unknown counts on left skipped")
+  debug_assert(rm.active_hz_90 == 4 && rm.active_hz_mid == 2 && rm.active_mode_mismatch == 3, "unknown counts on right skipped")
+  debug_assert(mr.active_period_min_ms == 8.3 && mr.active_period_max_ms == 16.7, "unknown period on left skipped")
+  debug_assert(rm.active_period_min_ms == 8.3 && rm.active_period_max_ms == 16.7, "unknown period on right skipped")
+  let mm = missing.add(missing)
+  debug_assert(
+    mm.active_hz_90 == -1 && mm.active_period_min_ms == -1.0 && mm.active_period_max_ms == -1.0 && mm.active_mode_mismatch == -1,
+    "both unknown stay unknown",
   )
 }
 

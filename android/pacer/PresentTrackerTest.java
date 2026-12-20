@@ -450,7 +450,73 @@ public final class PresentTrackerTest {
         check(d[15] == 0 && d[16] == 0 && d[17] == 0 && d[18] == 1, "counts start over");
     }
 
+    /** An active frame shown at its time, measured at {@code period}, under display mode {@code modeHz}. */
+    private static void periodFrame(PresentTracker p, Times t, long id, long period, float modeHz, boolean active,
+                                    boolean paced) {
+        long start = (2000 + id * 40) * MS;
+        p.submit(id, start, start + MS, MS, start + period, period, 120f, 1, paced, false, active, false, false, false,
+                start + MS, false, false, modeHz);
+        t.say(id, start + 2 * MS, start + period);
+    }
+
+    static void periodDiagnostics() {
+        PresentTracker p = new PresentTracker();
+        Times t = new Times();
+        long p90 = 11_111_111L, p75 = 13_333_333L;
+        // 120 Hz in no bucket; 90 Hz in the 82..96 one; 75 Hz in the 65..82 one; 60 Hz in the 65-or-less one
+        periodFrame(p, t, 1, P120, 120f, true, false);
+        periodFrame(p, t, 2, p90, 120f, true, false);
+        periodFrame(p, t, 3, p75, 0f, true, false);
+        periodFrame(p, t, 4, P60, 120f, true, false);
+        // never counted: not active, or paced on purpose
+        periodFrame(p, t, 5, 5 * MS, 120f, false, false);
+        periodFrame(p, t, 6, 40 * MS, 120f, true, true);
+        p.poll(t, 3000 * MS);
+        double[] d = taken(p);
+        check(d[3] == 4, "four active frames shown: " + d[3]);
+        check(d[15] == 1, "only 60 at or below 65: " + d[15]);
+        check(d[19] == 1, "only 90 in 82..96: " + d[19]);
+        check(d[20] == 1, "only 75 in 65..82: " + d[20]);
+        check(Math.abs(d[21] - P120 / 1e6) < 1e-9, "fewest ms the 120 Hz frame's: " + d[21]);
+        check(Math.abs(d[22] - P60 / 1e6) < 1e-9, "most ms the 60 Hz frame's: " + d[22]);
+        check(d[23] == 2, "90 and 60 off a 120 Hz mode, 75 with no mode said not: " + d[23]);
+
+        // a 90 Hz mode: its 90 Hz frame on it, its 120 Hz frame off it
+        periodFrame(p, t, 7, p90, 90f, true, false);
+        periodFrame(p, t, 8, P120, 90f, true, false);
+        p.poll(t, 3000 * MS);
+        d = taken(p);
+        check(d[19] == 1 && d[20] == 0 && d[15] == 0, "the 90 counted again after take: " + d[19]);
+        check(d[23] == 1, "only 120 off a 90 Hz mode: " + d[23]);
+        check(Math.abs(d[21] - P120 / 1e6) < 1e-9 && Math.abs(d[22] - p90 / 1e6) < 1e-9,
+                "fewest and most start over: " + d[21] + " " + d[22]);
+
+        // nothing active shown: the fewest and most stay 0, the counts none
+        periodFrame(p, t, 9, P60, 120f, false, false);
+        p.poll(t, 3000 * MS);
+        d = taken(p);
+        check(d[19] == 0 && d[20] == 0 && d[21] == 0 && d[22] == 0 && d[23] == 0, "no active frame: nothing");
+
+        // the older submit says no mode: never off it
+        long start = 2600 * MS;
+        p.submit(10, start, start + MS, MS, start + P60, P60, 120f, 1, false, false, true, false, false, false,
+                start + MS, false, false);
+        t.say(10, start + 2 * MS, start + P60);
+        p.poll(t, 3000 * MS);
+        d = taken(p);
+        check(d[15] == 1 && d[23] == 0, "no mode said: no mismatch");
+
+        // a reset drops what was counted
+        periodFrame(p, t, 11, p90, 120f, true, false);
+        p.poll(t, 3000 * MS);
+        p.reset();
+        p.noteSettlingRedraw();
+        d = taken(p);
+        check(d[19] == 0 && d[21] == 0 && d[22] == 0 && d[23] == 0, "reset clears the period diagnostics");
+    }
+
     public static void main(String[] args) {
+        periodDiagnostics();
         rateDiagnostics();
         quietFramesNotMissed();
         silentDeviceTellsNothing();

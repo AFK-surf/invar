@@ -875,9 +875,11 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             boolean pacedExit = pacer.consumePacedExit();
             // (how it was made, for what the screen does with it: PresentTracker; a finger down is an interaction even where
             // nothing asks for the next vsync, its moves late by their own shows)
+            float modeHz = lastDisplayModeHz;
             FrameMail.Motion motion = new FrameMail.Motion(more || later || driving || b.following || pacer.touching,
                     more || later || driving, b.following, pacedNow, tk.continuityGen, pacer.framePeriod, pacer.topRate,
-                    pacer.topRate > 0 && pacer.rateSaid() >= pacer.topRate - 0.5f, glSettling);
+                    pacer.topRate > 0 && pacer.rateSaid() >= pacer.topRate - 0.5f, glSettling,
+                    modeHz > 0f ? modeHz : 0f);
             // (one a native view's picture came with is drawn whatever the app said of it: the picture is put on the surface
             // only as a frame is drawn, NativeViews.latch)
             handOver(b.shows, pacedBefore || pacedNow || pacedExit || tk.picturedPaced, motion,
@@ -1297,7 +1299,7 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
             // swap timed as paced left out, framePaced, as the GL's work is)
             present.submit(frameId, d0, swapEnd, FramePacer.cpuDeltaNanos(cpu0, swapCpuEnd), t.shows, mo.periodNs,
                     mo.topRate, mo.continuityGen, mo.paced, framePaced, mo.active, mo.askedNext, mo.following,
-                    t.afterQuiet, swapEnd, mo.voteTop, mo.settling);
+                    t.afterQuiet, swapEnd, mo.voteTop, mo.settling, mo.displayModeHz);
             present.timedLast(Native.gpuStagesTimedLast());
         }
         swapDropped = mailDropped;
@@ -1583,7 +1585,8 @@ public class MBView extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** The display as last read (main thread; null till attached): readFramePeriod's DisplayShape. */
     private FramePacer.DisplayShape displayShape;
     private int lastDisplayModeId = -1;
-    private float lastDisplayModeHz = -1f;
+    /** Written by readFramePeriod (main thread), read as the app's thread makes a frame's Motion. */
+    private volatile float lastDisplayModeHz = -1f;
 
     // ---- the display's rate ----
 
