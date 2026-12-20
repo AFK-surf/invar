@@ -12,6 +12,10 @@
 // 8. A small MBRAWPRE image needing no downscale (<= MB_RAW_PREMUL_SYNC_MAX_PIXELS) is ready as its load returns
 //    (mb_host_image_info 1 with no wait, exact pixels, the image generation moved on) and is never told
 //    (mb_images_tell); bigger ones, ones to downscale, and any with no device yet go to the pool as before (told once).
+// 9. >2 MiB bytes (no copy kept for reloads) loaded before the first device: parked (moved, not copied) by the pool's
+//    try with no device and made once one is published (by a restore, or at once when published while it ran), told
+//    once, keeping nothing after (a device lost still evicts it: -2); bad ones on a live device fail (-1), and one
+//    freed while parked lets its buffer go.
 // 7. mb_clipboard_image_prepare turns non-PNG pictures (BMP; JPEG with EXIF orientation, upright) into an exact-size
 //    PNG and a bottom-up 32-bit CF_DIB, and gives nothing for bytes no decoder reads.
 #define MB_NO_MOONBIT_H 1
@@ -89,6 +93,18 @@ static int wait_image(int id, double out[4]) {
   for (int i = 0; i < 500; i++) {
     int st = mb_host_image_info(id, out);
     if (st != 0) return st;
+    Sleep(1);
+  }
+  return 0;
+}
+
+// Image `id`'s pool try with no device done: its own >2 MiB buffer parked, waiting for a device.
+static int wait_parked(int id) {
+  for (int i = 0; i < 2000; i++) {
+    EnterCriticalSection(&lock);
+    int parked = imgs[id].needs_reload == 1 && imgs[id].data != NULL && imgs[id].transient_data == 1;
+    LeaveCriticalSection(&lock);
+    if (parked) return 1;
     Sleep(1);
   }
   return 0;
@@ -446,6 +462,143 @@ int main(void) {
       mb_host_image_free(id);
     }
     printf("win_image_test: small MBRAWPRE ready at once ok\n");
+  }
+
+  // 9. >2 MiB bytes (no copy kept) before the first device: the pool's try with no device parks the job's own buffer
+  //    (moved, not copied) and tries again once a device is there, keeping nothing once uploaded.
+  {
+    const uint32_t bw = 1024, bh = 1024;  // 4 MiB of pixels: above the 2 MiB copy kept for reloads
+    mb_images_tell(told_cb);  // (what came before told)
+    // A. no device at load: parked, then made on the first device, told once, nothing kept; a device lost evicts it
+    {
+      size_t len = 0;
+      uint8_t *buf = make_raw_premul(bw, bh, (size_t)bw * bh * 4u, &len);
+      for (size_t i = 0; i < (size_t)bw * bh; i++) buf[16 + i * 4 + 3] = 255;
+      ID3D11Device *dev = g_test_dev;
+      g_test_dev = NULL;
+      test_mb_len = len;
+      int id = mb_host_image_load_bytes(buf, 2048);
+      free(buf);
+      CHECK(wait_parked(id));
+      double info[4] = {};
+      CHECK(mb_host_image_info(id, info) == 0);
+      g_told_n = 0;
+      mb_images_tell(told_cb);
+      CHECK(g_told_n == 0);
+      g_test_dev = dev;
+      g_test_dev_gen++;
+      mb_image_device_restored();
+      CHECK(wait_image(id, info) == 1);
+      CHECK(info[0] == bw && info[1] == bh && info[2] == bw && info[3] == bh);
+      g_told_n = 0;
+      mb_images_tell(told_cb);
+      CHECK(g_told_n == 1 && g_told_id == id && g_told_state == 1);
+      EnterCriticalSection(&lock);
+      CHECK(imgs[id].data == NULL && imgs[id].len == 0 && imgs[id].transient_data == 0);
+      CHECK(imgs[id].needs_reload == 0);
+      LeaveCriticalSection(&lock);
+      // (uploaded once: no bytes kept, so a device lost evicts it as any other >2 MiB image)
+      g_test_dev_gen++;
+      mb_image_device_lost();
+      CHECK(mb_host_image_info(id, info) == 0);
+      g_test_dev_gen++;
+      mb_image_device_restored();
+      g_told_n = 0;
+      mb_images_tell(told_cb);
+      CHECK(g_told_n == 1 && g_told_id == id && g_told_state == -2);
+      CHECK(mb_host_image_info(id, info) == -2);
+      mb_host_image_free(id);
+    }
+    // B. the device published between the try's acquire (NULL) and its end: the job's buffer taken and tried again at
+    //    once, no restore needed
+    {
+      size_t len = 0;
+      uint8_t *buf = make_raw_premul(bw, bh, (size_t)bw * bh * 4u, &len);
+      ID3D11Device *dev = g_test_dev;
+      g_test_dev = NULL;
+      test_mb_len = len;
+      int id = mb_host_image_load_bytes(buf, 2048);
+      free(buf);
+      CHECK(wait_parked(id));
+      // (the job's end replayed by hand, its buffer handed back to it as the worker held it)
+      uint64_t pre_pub_gen = g_test_dev_gen;
+      uint8_t *job_data = NULL;
+      size_t job_len = 0;
+      uint64_t ep = 0;
+      EnterCriticalSection(&lock);
+      job_data = imgs[id].data;
+      job_len = imgs[id].len;
+      imgs[id].data = NULL;
+      imgs[id].len = 0;
+      imgs[id].transient_data = 0;
+      imgs[id].needs_reload = 0;
+      ep = imgs[id].reload_epoch;
+      LeaveCriticalSection(&lock);
+      CHECK(job_data != NULL && job_len == len);
+      g_told_n = 0;
+      mb_images_tell(told_cb);
+      g_publish_on_acquire_dev = dev;
+      finish_with_data(id, -1, 0, 0, 0, 0, NULL, 0, ep, pre_pub_gen, &job_data, job_len);
+      CHECK(job_data == NULL);  // (taken: the retry's now)
+      free(job_data);
+      CHECK(g_publish_on_acquire_dev == NULL);
+      CHECK(g_test_dev == dev && g_test_dev_gen == pre_pub_gen + 1);
+      double info[4] = {};
+      CHECK(wait_image(id, info) == 1);
+      CHECK(info[0] == bw && info[1] == bh);
+      g_told_n = 0;
+      mb_images_tell(told_cb);
+      CHECK(g_told_n == 1 && g_told_id == id && g_told_state == 1);
+      EnterCriticalSection(&lock);
+      CHECK(imgs[id].data == NULL && imgs[id].transient_data == 0 && imgs[id].needs_reload == 0);
+      LeaveCriticalSection(&lock);
+      mb_host_image_free(id);
+    }
+    // C. bad >2 MiB bytes on a steady live device: failed (-1) by the pool, never parked, nothing kept
+    {
+      size_t len = 3u * 1024u * 1024u;
+      uint8_t *junk = (uint8_t *)malloc(len);
+      memset(junk, 0xAB, len);
+      g_told_n = 0;
+      test_mb_len = len;
+      int id = mb_host_image_load_bytes(junk, 2048);
+      free(junk);
+      double info[4] = {};
+      CHECK(wait_image(id, info) == -1);
+      mb_images_tell(told_cb);
+      CHECK(g_told_n == 1 && g_told_id == id && g_told_state == -1);
+      EnterCriticalSection(&lock);
+      CHECK(imgs[id].needs_reload == 0 && imgs[id].data == NULL && imgs[id].transient_data == 0);
+      LeaveCriticalSection(&lock);
+      mb_host_image_free(id);
+    }
+    // D. freed while parked: its buffer let go of, the restore after it skips it
+    {
+      size_t len = 0;
+      uint8_t *buf = make_raw_premul(bw, bh, (size_t)bw * bh * 4u, &len);
+      ID3D11Device *dev = g_test_dev;
+      g_test_dev = NULL;
+      test_mb_len = len;
+      int id = mb_host_image_load_bytes(buf, 2048);
+      free(buf);
+      CHECK(wait_parked(id));
+      mb_host_image_free(id);
+      double info[4] = {};
+      CHECK(mb_host_image_info(id, info) == -1);
+      EnterCriticalSection(&lock);
+      CHECK(imgs[id].freed == 1 && imgs[id].data == NULL && imgs[id].len == 0 && imgs[id].transient_data == 0);
+      CHECK(imgs[id].needs_reload == 0);
+      LeaveCriticalSection(&lock);
+      g_test_dev = dev;
+      g_test_dev_gen++;
+      g_told_n = 0;
+      mb_image_device_restored();
+      Sleep(20);
+      mb_images_tell(told_cb);
+      CHECK(g_told_n == 0);
+      CHECK(mb_host_image_info(id, info) == -1);
+    }
+    printf("win_image_test: >2 MiB bytes before the first device ok\n");
   }
 
   // 1b. MBRAWPRE downscaled (8x4 with max_px=4 -> 4x2, ow=8, oh=4)

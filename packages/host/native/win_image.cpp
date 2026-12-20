@@ -61,6 +61,9 @@ struct Image {
   Pdf *pdf;
   int page;
   int needs_reload;  // 1: re-decode in host on restore; 2: evicted (>2 MiB bytes), notify -2 on restore
+  // 1: `data` is a >2 MiB job's own buffer parked (moved, not copied) while no device took it before its first
+  // upload, moved back into the retry's job; 0: `data` (if any) is the <= 2 MiB copy kept for every reload.
+  uint8_t transient_data;
   int freed;
   uint64_t reload_epoch;
 };
@@ -139,6 +142,13 @@ static Job *clone_reload_job_locked(int id, Image *im) {
       return NULL;
     }
     memcpy(j->src, im->src, (n + 1) * sizeof(wchar_t));
+  } else if (im->data && im->transient_data) {
+    // (parked >2 MiB bytes: moved into the job, never copied; once uploaded none is kept, a device lost evicts it)
+    j->data = im->data;
+    j->len = im->len;
+    im->data = NULL;
+    im->len = 0;
+    im->transient_data = 0;
   } else if (im->data) {
     j->len = im->len;
     j->data = (uint8_t *)malloc(im->len ? im->len : 1);
@@ -157,8 +167,15 @@ static Job *clone_reload_job_locked(int id, Image *im) {
 }
 
 static void finish(int id, int state, int w, int h, int ow, int oh, ID3D11ShaderResourceView *srv, uint64_t dev_gen,
-                   uint64_t job_epoch, uint64_t start_dev_gen) {
+                   uint64_t job_epoch, uint64_t start_dev_gen);
+
+// A job's end. `job_data` (the job's own bytes, `job_len` long; NULL: none to give) is taken (*job_data NULL) when no
+// device took a byte image that keeps no copy (>2 MiB): parked in the image until a device is there to try it again.
+static void finish_with_data(int id, int state, int w, int h, int ow, int oh, ID3D11ShaderResourceView *srv,
+                             uint64_t dev_gen, uint64_t job_epoch, uint64_t start_dev_gen, uint8_t **job_data,
+                             size_t job_len) {
   Job *retry = NULL;
+  uint8_t *drop_data = NULL;
   int wake = 0;
   EnterCriticalSection(&lock);
   Image *im = (id > 0 && id < nimgs) ? &imgs[id] : NULL;
@@ -174,6 +191,12 @@ static void finish(int id, int state, int w, int h, int ow, int oh, ID3D11Shader
       // Only defer/retry a failed decode if the device actually changed, published in between, or is currently unavailable.
       if (!live || cur_gen != start_dev_gen || live_gen != start_dev_gen) device_mismatch = 1;
     }
+    if (device_mismatch && !im->src && !im->data && !im->pdf && job_data && *job_data) {
+      im->data = *job_data;
+      im->len = job_len;
+      im->transient_data = 1;
+      *job_data = NULL;
+    }
     if (device_mismatch && (im->src || im->data || im->pdf)) {
       im->needs_reload = 1;
       if (!live && srv) live = (ID3D11Device *)mb_render_device_acquire(NULL);
@@ -188,6 +211,13 @@ static void finish(int id, int state, int w, int h, int ow, int oh, ID3D11Shader
       im->dev_gen = dev_gen;
       im->untold = 1;
       im->needs_reload = 0;
+      if (im->transient_data) {
+        // (never left parked past the end: a buffer only a retry may use)
+        drop_data = im->data;
+        im->data = NULL;
+        im->len = 0;
+        im->transient_data = 0;
+      }
       if (state == 1) InterlockedIncrement64(&g_image_gen);
       srv = NULL;
       done_push_locked(id);
@@ -196,6 +226,7 @@ static void finish(int id, int state, int w, int h, int ow, int oh, ID3D11Shader
     if (live) live->Release();
   }
   LeaveCriticalSection(&lock);
+  free(drop_data);
   if (srv) srv->Release();  // freed or superseded by device rebuild meanwhile
   if (retry) {
     if (!TrySubmitThreadpoolCallback(work, retry, &pool_env)) {
@@ -211,6 +242,11 @@ static void finish(int id, int state, int w, int h, int ow, int oh, ID3D11Shader
     return;
   }
   if (wake) mb_app_wake();
+}
+
+static void finish(int id, int state, int w, int h, int ow, int oh, ID3D11ShaderResourceView *srv, uint64_t dev_gen,
+                   uint64_t job_epoch, uint64_t start_dev_gen) {
+  finish_with_data(id, state, w, h, ow, oh, srv, dev_gen, job_epoch, start_dev_gen, NULL, 0);
 }
 
 static UINT16 orientation(IWICBitmapFrameDecode *frame) {
@@ -558,7 +594,8 @@ static void CALLBACK work(PTP_CALLBACK_INSTANCE inst, void *arg) {
             (t1.QuadPart - t0.QuadPart) * 1000.0 / f.QuadPart, j->src ? j->src : L"(bytes)");
     fflush(stdout);
   }
-  finish(j->id, srv ? 1 : -1, w, h, ow, oh, srv, dev_gen, j->reload_epoch, j->start_dev_gen);
+  finish_with_data(j->id, srv ? 1 : -1, w, h, ow, oh, srv, dev_gen, j->reload_epoch, j->start_dev_gen, &j->data,
+                   j->len);
   if (j->pdf) pdf_let_go(j->pdf);
   free(j->src);
   free(j->data);
@@ -1362,22 +1399,16 @@ void mb_image_device_restored(void) {
       done_push_locked(i);
       continue;
     }
-    Job *j = clone_reload_job_locked(i, &imgs[i]);
-    if (!j) continue;
+    // (room first: a parked buffer moved into a job with nowhere to go would be lost; without room the image keeps
+    // waiting, its bytes kept, for the next restore)
     if (njobs >= job_cap) {
       int cap = job_cap ? job_cap * 2 : 64;
       Job **grown = (Job **)MB_IMAGE_REALLOC(jobs, (size_t)cap * sizeof *jobs);
       if (grown) jobs = grown, job_cap = cap;
     }
-    if (jobs && njobs < job_cap) {
-      jobs[njobs++] = j;
-    } else {
-      if (j->pdf) pdf_let_go(j->pdf);
-      free(j->src);
-      free(j->data);
-      free(j);
-      imgs[i].needs_reload = 1;
-    }
+    if (!jobs || njobs >= job_cap) continue;
+    Job *j = clone_reload_job_locked(i, &imgs[i]);
+    if (j) jobs[njobs++] = j;
   }
   LeaveCriticalSection(&lock);
   for (int i = 0; i < njobs; i++) {
