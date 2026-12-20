@@ -283,6 +283,9 @@ run_step11_shot() {
   echo "=== 11. invar shot (--list, fresh output tracking, unknown preset rejection, scale override) ==="
   (
     set -euo pipefail
+    # Only lg_shots belongs to the workspace whose CAS is warming. The
+    # external preview package has its own workspace and can start immediately.
+    wait_native_cas
     local shot_bin="$TMP/lg_shots_bin"
     local shot_list
     shot_list="$("$INVAR" shot --list --out-bin "$shot_bin" --json)"
@@ -384,7 +387,6 @@ if [ "$ONLY_MACOS_NATIVE" -eq 1 ]; then
 
   (
     set -euo pipefail
-    wait_native_cas
     SECONDS=0; trap 'rc=$?; [ -z "${RUNNER_TEMP:-}" ] || echo "cli-step11 ${SECONDS}s rc=$rc" >> "$RUNNER_TEMP/timings.txt"' EXIT
     run_step11_shot
   ) > "$TMP/log_step11.txt" 2>&1 &
@@ -2143,7 +2145,6 @@ fi
 if cli_runs rest; then
 (
 set -euo pipefail
-wait_native_cas
 SECONDS=0; trap 'cli_timing cli-step11 "$?"' EXIT
 run_step11_shot
 ) > "$TMP/log_step11.txt" 2>&1 &
