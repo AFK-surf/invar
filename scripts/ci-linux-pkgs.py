@@ -12,7 +12,7 @@ linux-x86_64 runs every testable workspace package across three disjoint stages:
                         holds every package the `native_cas.ready` waiters build (examples/jsx_app,
                         lg_shots, examples/worker_app/mt_stress, damage, color, halt: the self-test proves it).
                         Without an exact full cache hit, warm Stage 1 with a zero-match filter before releasing waiters.
-                        Run all five suites in a shared three-worker pool alongside the Stage 2 worker.
+                        Run all five suites in a shared four-worker pool alongside the Stage 2 worker.
   Stage 2 (`--rest`):   apt-dependent packages and damage/parity (reuse the Stage 1 ui build).
 
 Each workspace slice is one `invar test --json --exclude <the other slices' packages>...` call (one
