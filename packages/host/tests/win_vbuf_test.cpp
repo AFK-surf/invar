@@ -4190,6 +4190,13 @@ static int run_warm_embed_child(void) {
     CHECK(ctx != NULL);
     CHECK(mb_render_warm_embed_status() == WARM_READY);
     CHECK(!warm_is_claimed());
+    // Unpublished warm-up device must never leak to worker device-acquire callers before init publishes it.
+    {
+      uint64_t g_pre = 0;
+      void *c_pre = (void *)1;
+      CHECK(mb_render_device_acquire(&g_pre) == NULL);
+      CHECK(mb_render_device_and_context_acquire(&c_pre, &g_pre) == NULL && c_pre == NULL);
+    }
     int prev_atlas = mb_atlas_size;
     int prev_video = video_support;
     mb_render_set_atlas_size(prev_atlas == 4096 ? 1024 : 4096);
@@ -4266,6 +4273,17 @@ static int run_warm_embed_child(void) {
     CHECK(dev == warmed_dev);
     CHECK(mb_render_warm_embed_status() == WARM_CONSUMED);
     CHECK(warm_is_claimed());
+    {
+      uint64_t g_post = 0;
+      void *c_post = NULL;
+      ID3D11Device *d_post = (ID3D11Device *)mb_render_device_acquire(&g_post);
+      CHECK(d_post == warmed_dev && g_post > 0);
+      if (d_post) d_post->Release();
+      ID3D11Device *dc_post = (ID3D11Device *)mb_render_device_and_context_acquire(&c_post, &g_post);
+      CHECK(dc_post == warmed_dev && c_post == (void *)ctx);
+      if (c_post) ((ID3D11DeviceContext *)c_post)->Release();
+      if (dc_post) dc_post->Release();
+    }
     CHECK(mb_render_warm_embed_sync() == 0);
     mb_render_warm_embed_discard();
     CHECK(dev == warmed_dev);
@@ -4343,7 +4361,10 @@ static int run_warm_embed_child(void) {
 
   // 3g. Calling warm_taken() first (cold path) transitions WARM_IDLE -> WARM_CONSUMED so a later
   // mb_render_warm_embed_sync() refuses to race cold mb_render_init() even while dev == NULL.
-  CHECK(!warm_taken());
+  {
+    bool exited = true;
+    CHECK(!warm_taken(&exited) && !exited);
+  }
   CHECK(mb_render_warm_embed_status() == WARM_CONSUMED);
   CHECK(mb_render_warm_embed_sync() == 0);
   CHECK(dev == NULL);

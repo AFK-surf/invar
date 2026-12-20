@@ -139,6 +139,21 @@ static ID3D11DeviceContext *ctx;
 static SRWLOCK dev_lock = SRWLOCK_INIT;
 static volatile LONG64 g_device_gen = 0;
 static volatile LONG dev_dying = 0;
+static volatile LONG dev_published = 0;
+
+static void win_device_publish(void) {
+  AcquireSRWLockExclusive(&dev_lock);
+  if (dev && ctx && !InterlockedCompareExchange(&dev_dying, 0, 0)) {
+    InterlockedExchange(&dev_published, 1);
+  }
+  ReleaseSRWLockExclusive(&dev_lock);
+}
+
+static void win_device_unpublish(void) {
+  AcquireSRWLockExclusive(&dev_lock);
+  InterlockedExchange(&dev_published, 0);
+  ReleaseSRWLockExclusive(&dev_lock);
+}
 static volatile LONG win_frames_dropped = 0;
 static uint32_t dev_rebuild_count = 0;
 static int dev_lost_streak = 0;
@@ -3909,6 +3924,7 @@ static HRESULT make_device_on(IDXGIAdapter *adapter, D3D_DRIVER_TYPE type, UINT 
                                  D3D11_SDK_VERSION, &new_dev, NULL, &new_ctx);
   if (SUCCEEDED(hr) && new_dev && new_ctx) {
     AcquireSRWLockExclusive(&dev_lock);
+    InterlockedExchange(&dev_published, 0);
     dev = new_dev;
     ctx = new_ctx;
     InterlockedIncrement64(&g_device_gen);
@@ -4262,6 +4278,7 @@ static bool warm_is_claimed(void) {
 static void warm_discard_unpublished(void) {
   release_pipeline();
   AcquireSRWLockExclusive(&dev_lock);
+  InterlockedExchange(&dev_published, 0);
   ID3D11DeviceContext *old_ctx = ctx;
   ID3D11Device *old_dev = dev;
   ctx = NULL;
@@ -4275,7 +4292,7 @@ static void warm_discard_unpublished(void) {
 static int warm_run_body(bool join_kinds) {
 #ifdef MB_NO_MOONBIT_H
   if (test_warm_entered_event) SetEvent(test_warm_entered_event);
-  if (test_warm_pause_event) WaitForSingleObject(test_warm_pause_event, 5000);
+  if (test_warm_pause_event) WaitForSingleObject(test_warm_pause_event, INFINITE);
 #endif
   bool ok = false;
   if (!InterlockedCompareExchange(&warm_exiting, 0, 0) && make_default_or_warp_device()) {
@@ -4405,9 +4422,9 @@ void mb_render_warm_embed_discard(void) {
   ReleaseSRWLockExclusive(&warm_lock);
 }
 static void warm_shutdown(void) {
+  AcquireSRWLockExclusive(&warm_lock);
   InterlockedExchange(&warm_exiting, 1);
   InterlockedExchange(&kinds_stop, 1);
-  AcquireSRWLockExclusive(&warm_lock);
   while (warm_state == WARM_RUNNING || warm_state == WARM_DISCARDING) {
     SleepConditionVariableSRW(&warm_cv, &warm_lock, INFINITE, 0);
   }
@@ -4460,17 +4477,25 @@ static struct WarmExitGuard {
 } warm_exit_guard;
 
 // What the start's thread made, once it is done (false: nothing, made here then).
-static bool warm_taken(void) {
+// When shutdown/discard won the lock first, sets *exiting_out = true and leaves warm_made/warm_thread
+// intact so the shutdown path retains ownership of cleanup.
+static bool warm_taken(bool *exiting_out) {
+  if (exiting_out) *exiting_out = false;
   AcquireSRWLockExclusive(&warm_lock);
   while (warm_state == WARM_RUNNING || warm_state == WARM_DISCARDING) {
     SleepConditionVariableSRW(&warm_cv, &warm_lock, INFINITE, 0);
   }
+  bool exiting = (warm_state == WARM_SHUTDOWN || InterlockedCompareExchange(&warm_exiting, 0, 0) != 0);
+  if (exiting) {
+    ReleaseSRWLockExclusive(&warm_lock);
+    if (exiting_out) *exiting_out = true;
+    return false;
+  }
   HANDLE th = warm_thread;
   warm_thread = NULL;
-  bool exiting = (warm_state == WARM_SHUTDOWN || InterlockedCompareExchange(&warm_exiting, 0, 0) != 0);
-  bool got = (!exiting && warm_state == WARM_READY && warm_made);
+  bool got = (warm_state == WARM_READY && warm_made);
   warm_made = false;
-  if (!exiting) warm_state = WARM_CONSUMED;
+  warm_state = WARM_CONSUMED;
   ReleaseSRWLockExclusive(&warm_lock);
   if (th) {
     WaitForSingleObject(th, INFINITE);
@@ -4570,12 +4595,12 @@ static void win_gpu_reset_on_device_ready(void) {
 }
 
 int mb_render_init(void *hwnd) {
-  if (InterlockedCompareExchange(&warm_exiting, 0, 0)) return 0;
+  bool warm_exited = false;
+  bool warm = warm_taken(&warm_exited);
+  if (warm_exited) return 0;
   is_offscreen_mode = 0;
   using_warp_fallback = 0;
   warp_hw_probe_at_ms = 0;
-  bool warm = warm_taken();
-  if (InterlockedCompareExchange(&warm_exiting, 0, 0)) return 0;
   init_render_knobs();
   uint32_t pref_low = 0;
   int32_t pref_high = 0;
@@ -4721,6 +4746,7 @@ int mb_render_init(void *hwnd) {
     warp_hw_probe_at_ms = win_preferred_now_ms() + 60000ULL;
   }
 
+  if (ok) win_device_publish();
   if (ok && did_teardown) {
     mb_views_device_restored();
     mb_stream_device_restored();
@@ -5898,7 +5924,8 @@ static bool make_pipeline(void) {
 void *mb_render_device(void) { return dev; }
 void *mb_render_device_acquire(uint64_t *gen_out) {
   AcquireSRWLockShared(&dev_lock);
-  ID3D11Device *d = (!InterlockedCompareExchange(&dev_dying, 0, 0)) ? dev : NULL;
+  ID3D11Device *d =
+      (InterlockedCompareExchange(&dev_published, 0, 0) && !InterlockedCompareExchange(&dev_dying, 0, 0)) ? dev : NULL;
   if (d) d->AddRef();
   uint64_t gen = (uint64_t)InterlockedCompareExchange64(&g_device_gen, 0, 0);
   ReleaseSRWLockShared(&dev_lock);
@@ -5907,7 +5934,10 @@ void *mb_render_device_acquire(uint64_t *gen_out) {
 }
 void *mb_render_device_and_context_acquire(void **ctx_out, uint64_t *gen_out) {
   AcquireSRWLockShared(&dev_lock);
-  ID3D11Device *d = (!InterlockedCompareExchange(&dev_dying, 0, 0) && dev && ctx) ? dev : NULL;
+  ID3D11Device *d = (InterlockedCompareExchange(&dev_published, 0, 0) &&
+                     !InterlockedCompareExchange(&dev_dying, 0, 0) && dev && ctx)
+                        ? dev
+                        : NULL;
   ID3D11DeviceContext *c = d ? ctx : NULL;
   if (d) d->AddRef();
   if (c) c->AddRef();
@@ -11554,10 +11584,13 @@ void mb_render_pace_resize(void) {
 static ID3D11Texture2D *off_target;
 
 extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
-  if (InterlockedCompareExchange(&warm_exiting, 0, 0)) return 0;
+  bool warm_exited = false;
+  bool had_warm = warm_taken(&warm_exited);
+  if (warm_exited) return 0;
   is_offscreen_mode = 1;
+  win_device_unpublish();
   // (the start's device let go of: drawn here by WARP's alone; what its pipeline holds of it is left, a run's)
-  if (warm_taken()) {
+  if (had_warm) {
     glass_free();
     blur_layers_release();
     win_layers_release();
@@ -11573,7 +11606,6 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
     if (old_ctx) old_ctx->Release();
     if (old_dev) old_dev->Release();
   }
-  if (InterlockedCompareExchange(&warm_exiting, 0, 0)) return 0;
   init_render_knobs();
   CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   win_gpu_reset_mark_lost();
@@ -11656,6 +11688,7 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
   }
   mb_text_set_scale(scale);
   if (rw) ad_forget(rw);
+  win_device_publish();
   win_gpu_reset_on_device_ready();
   return 1;
 }
@@ -11667,6 +11700,7 @@ static void win_device_teardown(void) {
   // Bump generation and block new worker acquisitions FIRST so no worker thread can race with teardown and publish
   // an SRV belonging to the dying device after mb_image_device_lost() / mb_stream_device_lost().
   AcquireSRWLockExclusive(&dev_lock);
+  InterlockedExchange(&dev_published, 0);
   InterlockedExchange(&dev_dying, 1);
   InterlockedIncrement64(&g_device_gen);
   ReleaseSRWLockExclusive(&dev_lock);
@@ -12055,6 +12089,7 @@ static int win_device_rebuild_ex(bool force_warp) {
   dev_lost_streak = 0;
   dev_lost_until_ms = 0;
   dev_rebuild_count++;
+  win_device_publish();
   notify_panel_rebuild();
   mb_views_device_restored();
   mb_stream_device_restored();
@@ -13857,7 +13892,9 @@ static int win_gpu3d_lookup_tex(void *u, int32_t tid, mb_gpu3d_host_texture *out
 }
 
 static int win_gpu3d_ensure_ready(void) {
-  if (!warm_is_claimed() || !win_gpu3d_api || !dev || !ctx) return 0;
+  if (!InterlockedCompareExchange(&dev_published, 0, 0) || InterlockedCompareExchange(&dev_dying, 0, 0) ||
+      !warm_is_claimed() || !win_gpu3d_api || !dev || !ctx)
+    return 0;
   LONGLONG cur_gen = InterlockedCompareExchange64(&g_device_gen, 0, 0);
   if (win_gpu3d_exec.dev > 0 && win_gpu3d_dev_gen == cur_gen) return 1;
   if (win_gpu3d_adopt_failed_gen == cur_gen) return 0;
