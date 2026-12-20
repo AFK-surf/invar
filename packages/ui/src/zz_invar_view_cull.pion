@@ -669,10 +669,12 @@ fn view_loose_past_band(s : FixedArray[Float], b : Int, w : Double, h : Double, 
 ///   (view_plain_inst_off_window).
 /// A head's room is kept whole (view_inst_span). The rest moved down in its order, who drew each and where each head is
 /// with it (view_inst_remap). Never in a frame where anything names its instances by their place (view_compact_held_n),
-/// a cover is kept (zz_invar_overlay_occlude.pion), or a lens or blur scopes them.
+/// or a lens or blur scopes them. A frame that passed over what a full-window cover hides (zz_invar_overlay_occlude.pion)
+/// is asked as any other once its walk has ended: what it left out names none of its instances, so it may leave out
+/// what the same frame walked whole keeps (the Tester compares what each draws in the window: looks_glass_off_groups).
 fn Ctx::view_drop_off_window_insts(self : Ctx, n0 : Int, w : Double, h : Double) -> Unit {
   let n = self.ninst
-  if !(w > 0.0 && h > 0.0) || n <= n0 || view_compact_held_n(self) != 0 || occlude_ord.v >= 0 {
+  if !(w > 0.0 && h > 0.0) || n <= n0 || view_compact_held_n(self) != 0 {
     return
   }
   view_drop_passes.v = view_drop_passes.v + 1

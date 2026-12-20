@@ -14,21 +14,11 @@ struct UnaskedSeen {
   inst : FixedArray[Float]
   n : Int
   nodes : Array[(Double, Double, Double, Double, String, Int, Double, Double, Double)]
-  /// Where what a full-window cover leaves seen of `inst` begins (unasked_cut), and whether the paint that drew it
-  /// passed over anything under one (occlude_hid_now).
-  cut : Int
+  /// What of it a full-window cover leaves seen (looks_seen's from the cover on: all of it where there is none), and
+  /// whether the paint that drew it passed over anything under one (occlude_hid_now).
+  shown : FixedArray[Float]
+  shown_n : Int
   passed : Bool
-}
-
-///|
-/// Where what a full-window cover leaves seen of the screen of `c` begins in what looks_seen keeps of it (0: none).
-fn unasked_cut(c : Ctx) -> Int {
-  let from = occlude_shown_from(c.inst, c.ninst, c.window_w, c.window_h, c.scale)
-  if from > 0 {
-    looks_seen_before(c.inst, from, c.window_w, c.window_h)
-  } else {
-    0
-  }
 }
 
 ///|
@@ -42,11 +32,24 @@ fn unasked_from_norm(a : FixedArray[Float], n : Int, from : Int) -> (FixedArray[
 }
 
 ///|
+/// What of the screen of `c` a full-window cover leaves seen: looks_seen's from the cover on, its glass captures and
+/// what lies off the window found among what is from the cover on alone, as looks_compare finds them; with no cover,
+/// what it draws (`all`, `n` of them: looks_seen's of all of it).
+fn unasked_shown(c : Ctx, all : FixedArray[Float], n : Int) -> (FixedArray[Float], Int) {
+  if occlude_shown_from(c.inst, c.ninst, c.window_w, c.window_h, c.scale) == 0 {
+    (all, n)
+  } else {
+    looks_seen(c.inst, c.ninst, c.window_w, c.window_h, trim_occluded=true, scale=c.scale)
+  }
+}
+
+///|
 /// The screen of `c` as it stands now (its groups drawn out as a host draws them: Ctx::flat_from).
 fn unasked_seen(c : Ctx) -> UnaskedSeen {
   c.flat_from(0)
   let (inst, n) = looks_seen(c.inst, c.ninst, c.window_w, c.window_h)
-  UnaskedSeen::{ inst: inst, n: n, nodes: looks_nodes_of(c), cut: unasked_cut(c), passed: occlude_hid_now() }
+  let (shown, shown_n) = unasked_shown(c, inst, n)
+  UnaskedSeen::{ inst: inst, n: n, nodes: looks_nodes_of(c), shown: shown, shown_n: shown_n, passed: occlude_hid_now() }
 }
 
 ///|
@@ -60,8 +63,9 @@ fn Tester::unasked_said(self : Tester, seen : UnaskedSeen, at : Double, how : St
   // (where the paint of either passed over what a full-window cover hides: both compared from the cover on, what is
   // under it never seen; else all of both)
   let (seen_inst, seen_n, now, m) = if seen.passed || occlude_hid_now() {
-    let (si, sn) = unasked_from_norm(seen.inst, seen.n, seen.cut)
-    let (ni, nm) = unasked_from_norm(now, m, unasked_cut(c))
+    let (shown, shown_n) = unasked_shown(c, now, m)
+    let (si, sn) = unasked_from_norm(seen.shown, seen.shown_n, 0)
+    let (ni, nm) = unasked_from_norm(shown, shown_n, 0)
     (si, sn, ni, nm)
   } else {
     (seen.inst, seen.n, now, m)

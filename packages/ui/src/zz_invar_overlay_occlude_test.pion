@@ -924,22 +924,23 @@ test "glass cover: unasked frame compares trimmed captures without changing the 
   t.frames(3, ms=16.0)
   occ_frame(t, true)
   let skipped = unasked_seen(g())
-  debug_assert(skipped.passed && skipped.cut == 0, "snapshot begins at the cover")
-  let slot = (skipped.n - 1) * inst_size + 20
-  debug_assert(skipped.inst[slot] == -1.0f, "visible lens takes the first capture")
+  debug_assert(skipped.passed && skipped.shown_n == skipped.n, "snapshot begins at the cover")
+  let slot = (skipped.shown_n - 1) * inst_size + 20
+  debug_assert(skipped.shown[slot] == -1.0f, "visible lens takes the first capture")
   occ_frame(t, false)
   let full = unasked_seen(g())
-  debug_assert(!full.passed && full.cut > 0 && full.inst[(full.n - 1) * inst_size + 20] == -3.0f, "whole walk includes both hidden captures")
+  debug_assert(!full.passed && full.shown_n < full.n && full.inst[(full.n - 1) * inst_size + 20] == -3.0f, "whole walk includes both hidden captures")
+  debug_assert(full.shown[(full.shown_n - 1) * inst_size + 20] == -1.0f, "from the cover on, the visible lens's capture named first")
   if t.unasked_said(skipped, t.fake.time, "the whole frame") is Some(msg) {
     debug_assert(false, msg)
   }
   // Equivalent capture name in the retained snapshot, distinct from its canonical name.
-  skipped.inst[slot] = -7.0f
+  skipped.shown[slot] = -7.0f
   let fault = t.unasked_said(skipped, t.fake.time, "the whole frame")
   if fault is Some(msg) {
     debug_assert(false, msg)
   }
-  debug_assert(skipped.inst[slot] == -7.0f, "comparison preserved the snapshot")
+  debug_assert(skipped.shown[slot] == -7.0f, "comparison preserved the snapshot")
   t.dispose()
 }
 
@@ -1242,4 +1243,198 @@ test "overlay occlude: a node look still for good under the cover is passed over
     t.dispose()
   }
   set_reduced_motion(None)
+}
+
+// A narrow window wholly under an opaque cover holding a strip laid out wider than it (its clip reaching past the
+// window's right edge) and scrolled across, liquid glass buttons running on past that edge; under the cover a node
+// look still for good (`under` 0) or a blurred box (1): what the paint passes over, and the whole frame drawn to
+// compare does not (looks_ref_pass), so that the frame painted alone leaves out the glass wholly off the window
+// (view_drop_off_window_insts) and the whole frame, naming instances by their place or scoping them by a blur, keeps it.
+let ogc_w : Double = 240.0
+
+let ogc_h : Double = 480.0
+
+fn ogc_tester(under : Int, strip : view::Scroll) -> Tester {
+  set_view_cull_enabled(true)
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(body : view::View) {
+      body.fill()
+      for i in 0..<20 {
+        let idx = i
+        body.box(fn(row : view::View) {
+          row.row(true).height(44.0).shrink(0.0).pad_xy(8.0, 4.0).bg(0xF4F6FAFFL)
+          row.box(fn(w : view::View) { w.words("row \{idx}") })
+          if idx == 0 && under == 0 {
+            row.box(fn(dot : view::View) {
+              dot.size(12.0, 12.0).ground(0x2288FFFFL)
+              dot.visual_look(alpha_only=true, fn(_ : Double) { (0.0, 0.0, 0.0, 1.0e300) })
+            })
+          }
+          if idx == 1 && under == 1 {
+            row.box(fn(soft : view::View) { soft.size(40.0, 20.0).ground(0x2288FFFFL).blur(4.0) })
+          }
+        })
+      }
+    })
+    root.box(fn(v : view::View) {
+      v.over(true).width(ogc_w).height(ogc_h).ground(0x101418FFL)
+      scroll_row(v, fn(row : view::View) {
+        row.row(true).gap(12.0).pad_xy(8.0, 8.0)
+        for i in 0..<40 {
+          let idx = i
+          row.box(fn(b : view::View) {
+            b.size(36.0, 36.0).shrink(0.0).radius(18.0).glass(paint::Glass::liquid(blur=2.5, merge=28.0, layer=1, break_gap=3.2))
+            b.box(fn(w : view::View) { w.words("\{idx}") })
+          })
+        }
+      }, scroll=strip, fill=false, bar=false).width(1000.0).height(60.0).shrink(0.0)
+    })
+  }, w=ogc_w, h=ogc_h, scale=2.0)
+}
+
+/// The first `n` instances of `a`.
+fn ogc_kept(a : FixedArray[Float], n : Int) -> Array[Float] {
+  let out : Array[Float] = []
+  for i in 0..<(n * inst_size) {
+    out.push(a[i])
+  }
+  out
+}
+
+/// The glass (kind 5 or 6) of `a` as (x, y), those lying wholly past the window's right edge, rim and all
+/// (view_glass_edge_room), counted apart.
+fn ogc_glass(a : Array[Float]) -> (Array[(Double, Double)], Int) {
+  let out = []
+  let mut past = 0
+  for q in 0..<(a.length() / inst_size) {
+    let b = q * inst_size
+    if a[b + 5] == 5.0f || a[b + 5] == 6.0f {
+      let x = a[b].to_double()
+      out.push((x, a[b + 1].to_double()))
+      if x - view_glass_edge_room >= ogc_w {
+        past = past + 1
+      }
+    }
+  }
+  (out, past)
+}
+
+test "overlay occlude: glass off a narrow window under a cover, a look or blur passed over under it, compared alike" {
+  for under in 0..<2 {
+    let strip = view::Scroll::across()
+    let t = ogc_tester(under, strip)
+    t.check_looks(false)
+    t.frames(3, ms=16.0)
+    occ_frame(t, true)
+    let (alone, _, passed) = occ_frame(t, true)
+    // (painted alone, the glass past the window's edge left out; painted walking all of it, as the whole frame drawn to
+    // compare is, naming its instances by their place (the look) or scoping them (the blur), kept)
+    let (whole, _, _) = occ_frame(t, false)
+    let (alone_glass, alone_past) = ogc_glass(alone)
+    let (_, whole_past) = ogc_glass(whole)
+    debug_assert(passed >= 1, "under \{under}: the page passed over (\{passed})")
+    debug_assert(alone_glass.length() == 6 && alone_past == 0, "under \{under}: the glass past the edge left out painted alone (\{alone_glass.length()}, \{alone_past} past)")
+    debug_assert(whole_past > 0, "under \{under}: the glass past the edge kept walking all of it (\{whole_past})")
+    let caught : Array[String] = []
+    looks_fail_catch.v = Some(caught)
+    t.check_looks(true)
+    occ_frame(t, true)
+    occ_frame(t, true)
+    // (each frame painted alone held to the whole frame alike: nothing past the window seen in either)
+    occ_frame(t, true)
+    debug_assert(caught.is_empty(), "under \{under}: \{caught.join(" /// ")}")
+    // (the screen at rest, painted passing over the page (its glass past the edge left out), against the same drawn
+    // walking all of it (kept): alike, from the cover on, unasked_said)
+    t.check_looks(false)
+    occ_frame(t, true)
+    let seen = unasked_seen(g())
+    debug_assert(seen.passed && ogc_glass(ogc_kept(seen.shown, seen.shown_n)).0.length() == 6, "under \{under}: the snapshot painted passing over the page, its glass past the edge left out")
+    debug_assert(seen.shown_n > 0 && seen.shown[5] == 0.0f && damage::inst_covers_window(seen.shown, 0, ogc_w, ogc_h), "under \{under}: what is seen begins at the cover")
+    occ_frame(t, false)
+    debug_assert(ogc_glass(ogc_kept(g().inst, g().ninst)).1 > 0, "under \{under}: walking all of it, the glass past the edge kept")
+    match t.unasked_said(seen, t.fake.time, "the whole walk") {
+      Some(msg) => debug_assert(false, "under \{under}: \{msg}")
+      None => ()
+    }
+    t.check_looks(true)
+    // (the strip scrolled till the glass past the edge comes into the window: drawn there painted alone, as built
+    // whole)
+    strip.put(700.0)
+    t.frames(2, ms=16.0)
+    occ_frame(t, true)
+    let (moved, _, _) = occ_frame(t, true)
+    looks_fail_catch.v = None
+    let (moved_glass, _) = ogc_glass(moved)
+    // (the buttons the window shows, rim and all: 8 + 48 i - 700 within -46 .. 250, i from 14 to 19)
+    let mut in_window = 0
+    for gl in moved_glass {
+      if gl.0 + 36.0 + view_glass_edge_room > 0.0 && gl.0 - view_glass_edge_room < ogc_w {
+        in_window = in_window + 1
+      }
+    }
+    debug_assert(in_window == 6, "under \{under}: the glass scrolled into the window drawn there (\{in_window} in it)")
+    let mut button_18 = false
+    for gl in moved_glass {
+      if gl.0 == 872.0 - 700.0 && gl.1 == 8.0 {
+        button_18 = true
+      }
+    }
+    debug_assert(button_18, "under \{under}: the glass once past the edge drawn at 172,8 (\{moved_glass.length()} drawn)")
+    debug_assert(caught.is_empty(), "under \{under} scrolled: \{caught.join(" /// ")}")
+    t.dispose()
+  }
+}
+
+/// `k` instances of 36 by 36 points, each (kind, x, tag (slot 20), merge (slot 23)) as said.
+fn ogc_insts(said : Array[(Float, Float, Float, Float)]) -> FixedArray[Float] {
+  let a = FixedArray::make(said.length() * inst_size + 1, 0.0f)
+  for i in 0..<said.length() {
+    let (kind, x, tag, merge) = said[i]
+    let b = i * inst_size
+    a[b] = x
+    a[b + 1] = 100.0f
+    a[b + 2] = 36.0f
+    a[b + 3] = 36.0f
+    a[b + 5] = kind
+    a[b + 20] = tag
+    a[b + 23] = merge
+  }
+  a
+}
+
+/// Where each of the instances `said` (ogc_insts) seen (looks_seen) lies across, in order: "x x ...".
+fn ogc_seen_x(said : Array[(Float, Float, Float, Float)]) -> String {
+  let a = ogc_insts(said)
+  let (seen, n) = looks_seen(a, said.length(), ogc_w, ogc_h)
+  let out : Array[String] = []
+  for q in 0..<n {
+    out.push(seen[q * inst_size].to_int().to_string())
+  }
+  out.join(" ")
+}
+
+test "glass cover: a glass capture wholly off the window seen in neither frame, one reaching into it seen" {
+  // (a capture of its own wholly past the right edge: seen in neither)
+  let alone = ogc_seen_x([(0.0f, 10.0f, 0.0f, 0.0f), (6.0f, 892.0f, -1.0f, 0.0f), (11.0f, 900.0f, 0.0f, 0.0f)])
+  debug_assert(alone == "10", "a capture wholly off the window not seen: \{alone}")
+  // (one sharing its capture with glass in the window: seen, both)
+  let shared = ogc_seen_x([(6.0f, 100.0f, -1.0f, 0.0f), (6.0f, 892.0f, -1.0f, 0.0f)])
+  debug_assert(shared == "100 892", "a capture shared with glass in the window seen whole: \{shared}")
+  // (its merge reaching back into the window, slot 23: seen)
+  let merged = ogc_seen_x([(6.0f, 250.0f, -1.0f, 24.0f)])
+  debug_assert(merged == "250", "glass merged into the window seen: \{merged}")
+  // (what its capture inks in the window after it, adaptive words: seen, with it)
+  let inked = ogc_seen_x([(6.0f, 892.0f, -1.0f, 0.0f), (7.0f, 100.0f, 0.0f, 0.0f)])
+  debug_assert(inked == "892 100", "a capture inking words in the window seen: \{inked}")
+  // (frosted glass past the edge whose rim reaches into the window, view_glass_edge_room: seen)
+  let rim = ogc_seen_x([(5.0f, 245.0f, -1.0f, 0.0f)])
+  debug_assert(rim == "245", "frosted glass whose rim reaches into the window seen: \{rim}")
+  let frost_off = ogc_seen_x([(5.0f, 260.0f, -1.0f, 0.0f)])
+  debug_assert(frost_off == "", "frosted glass wholly off the window, rim and all, not seen: \{frost_off}")
+  // (a blur scoping what is drawn, as the paint leaves none of it out: all seen)
+  let blurred = ogc_seen_x([(14.0f, 0.0f, 0.0f, 0.0f), (6.0f, 892.0f, -1.0f, 0.0f), (15.0f, 0.0f, 0.0f, 0.0f)])
+  debug_assert(blurred == "0 892 0", "under a blur's scope glass off the window seen as drawn: \{blurred}")
+  // (glass of no capture of its own: as the paint draws it, seen)
+  let bare = ogc_seen_x([(6.0f, 892.0f, 0.0f, 0.0f)])
+  debug_assert(bare == "892", "glass of no capture seen as drawn: \{bare}")
 }
