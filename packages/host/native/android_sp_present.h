@@ -151,4 +151,46 @@ static inline int mb_sp_log_due(MBSpLog *l, int64_t now_ns, uint32_t floor_skipp
 // from 0 again, the first hit said anew
 static inline void mb_sp_log_reset(MBSpLog *l) { memset(l, 0, sizeof *l); }
 
+// The first frames after the surface came back (android_host.c's resume_frame line): surfaceCreated, resize or trim
+// arms it, the next 3 frames drawn each say one line, then it is silent until armed again. Causes armed before the
+// 3 are said are said together; an arm while they are being said starts the 3 anew. GL thread only, no lock.
+enum {
+  MB_RESUME_SURFACE_CREATED = 1u << 0,
+  MB_RESUME_RESIZE = 1u << 1,
+  MB_RESUME_TRIM = 1u << 2,
+};
+
+typedef struct {
+  int left;
+  int seq;
+  unsigned cause;
+} MBResumeLog;
+
+static inline void mb_resume_log_arm(MBResumeLog *r, unsigned cause_bit) {
+  r->left = 3;
+  r->seq = 0;
+  r->cause |= cause_bit;
+}
+
+// whether this frame says its line (its number from 1 into `out_seq`, the causes into `out_cause`): 1, else 0
+static inline int mb_resume_log_step(MBResumeLog *r, int *out_seq, unsigned *out_cause) {
+  if (r->left <= 0) return 0;
+  r->left--;
+  r->seq++;
+  if (out_seq) *out_seq = r->seq;
+  if (out_cause) *out_cause = r->cause;
+  if (r->left == 0) r->cause = 0;
+  return 1;
+}
+
+// sp_diag's counts and kept frame as the frame's own note read them (never taken a second time)
+typedef struct {
+  uint32_t hits;
+  uint32_t misses;
+  int32_t last_reason;
+  uint32_t last_sub;
+  int32_t last_age;
+  int32_t last_shown;
+} MBResumeSpSnap;
+
 #endif
