@@ -575,41 +575,63 @@ static void configure(MBStream *s, NSData *avcc, int w, int h) {
   start(s);
 }
 
-// H.265: an hvcC's (ISO/IEC 14496-15 8.3.3) VPS, SPS and PPS, into a format as configure's (its access units are fed
-// as H.264's are: each NAL after its length).
-static void configure_hevc(MBStream *s, NSData *hvcc, int w, int h) {
-  const uint8_t *b = hvcc.bytes;
-  size_t n = hvcc.length;
-  const uint8_t *sets[3 * MB_AVC_SETS];
-  size_t sizes[3 * MB_AVC_SETS];
-  int count = 0, length_size = 0, sound = n >= 23 && b[0] == 1;
-  if (sound) length_size = (b[21] & 3) + 1;
-  int arrays = sound ? b[22] : 0;
+// An hvcC (ISO/IEC 14496-15 8.3.3): its VPS, SPS and PPS (in the record's order, at most max_sets) and its NAL
+// lengths' size. The same checks as Linux's hvcc_valid and Windows' hvcc_read: lengthSizeMinusOne not 2, reserved bit 6
+// of each array clear, each NAL whole, at least 3 bytes, forbidden_zero_bit clear, of its array's type,
+// nuh_temporal_id_plus1 non-zero (ITU-T H.265 7.4.2.2); no bytes after; VPS, SPS and PPS each there. 1: one (the
+// out_ written), 0: not.
+static int mb_apple_hvcc_parse(const uint8_t *b, size_t n, const uint8_t **sets, size_t *sizes, int max_sets,
+                               int *out_count, int *out_length_size) {
+  if (!b || n < 23 || b[0] != 1) return 0;
+  int length_size = (b[21] & 3) + 1;
+  if (length_size == 3) return 0;
+  int arrays = b[22], count = 0, seen = 0;
   size_t at = 23;
-  for (int a = 0; sound && a < arrays; a++) {
-    if (at + 3 > n) { sound = 0; break; }
-    int type = b[at] & 0x3f, units = (b[at + 1] << 8) | b[at + 2];
+  for (int a = 0; a < arrays; a++) {
+    if (at + 3 > n || (b[at] & 0x40) != 0) return 0;
+    int type = b[at] & 0x3f, units = ((int)b[at + 1] << 8) | b[at + 2];
     at += 3;
-    for (int i = 0; sound && i < units; i++) {
-      size_t len = at + 2 <= n ? (((size_t)b[at] << 8) | b[at + 1]) : 0;
+    for (int i = 0; i < units; i++) {
+      if (at + 2 > n) return 0;
+      size_t len = ((size_t)b[at] << 8) | b[at + 1];
       at += 2;
-      if (len == 0 || at + len > n) { sound = 0; break; }
+      if (len < 3 || len > n - at || (b[at] & 0x80) != 0 || (b[at + 1] & 7) == 0 || ((b[at] >> 1) & 0x3f) != type)
+        return 0;
       if (type >= 32 && type <= 34) {
-        if (count == 3 * MB_AVC_SETS) { sound = 0; break; }
+        if (count >= max_sets) return 0;
         sets[count] = b + at;
         sizes[count++] = len;
+        seen |= 1 << (type - 32);
       }
       at += len;
     }
   }
+  if (at != n || seen != 7) return 0;
+  *out_count = count;
+  *out_length_size = length_size;
+  return 1;
+}
+
+// H.265: an hvcC's VPS, SPS and PPS, into a format as configure's (its access units are fed as H.264's are: each NAL
+// after its length).
+static void configure_hevc(MBStream *s, NSData *hvcc, int w, int h) {
+  const uint8_t *sets[3 * MB_AVC_SETS];
+  size_t sizes[3 * MB_AVC_SETS];
+  int count = 0, length_size = 0;
+  if (!mb_apple_hvcc_parse(hvcc.bytes, hvcc.length, sets, sizes, 3 * MB_AVC_SETS, &count, &length_size)) {
+    NSLog(@"stream %d: an hvcC that is not one (%lu bytes)", s.sid, (unsigned long)hvcc.length);
+    if (s.format) CFRelease(s.format);
+    s.format = NULL;
+    stop(s);
+    return;
+  }
   CMVideoFormatDescriptionRef f = NULL;
-  OSStatus st = sound && length_size != 3 && count >= 3
-    ? CMVideoFormatDescriptionCreateFromHEVCParameterSets(NULL, (size_t)count, sets, sizes, length_size, NULL, &f)
-    : kCMFormatDescriptionError_InvalidParameter;
+  OSStatus st =
+    CMVideoFormatDescriptionCreateFromHEVCParameterSets(NULL, (size_t)count, sets, sizes, length_size, NULL, &f);
   if (st == noErr && format_taken(s, f, length_size, w, h)) return;
   if (s.format) CFRelease(s.format);
   s.format = st == noErr ? f : NULL;
-  if (st != noErr) NSLog(@"stream %d: an hvcC not taken (%d, %lu bytes)", s.sid, (int)st, (unsigned long)n);
+  if (st != noErr) NSLog(@"stream %d: an hvcC not taken (%d, %lu bytes)", s.sid, (int)st, (unsigned long)hvcc.length);
   s.lengthSize = length_size;
   s.w = w;
   s.h = h;
