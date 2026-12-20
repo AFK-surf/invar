@@ -39,6 +39,7 @@ typedef int (*iv_mac_unhandled_key_handler_fn)(int id, int keycode, int mods, vo
 void iv_mac_set_unhandled_key(void *view, int id, iv_mac_unhandled_key_fn callback);
 void iv_mac_set_unhandled_key_handler(void *view, int id, iv_mac_unhandled_key_handler_fn callback, void *context);
 void iv_mac_flags(void *view, int flags);
+void iv_mac_set_hit_rects(void *view, const double *rects, int32_t count);
 void iv_mac_ime(void *view, const char *utf8, size_t length, size_t start, size_t count,
                 double x, double y, double width, double height);
 void iv_mac_detach(void *view);

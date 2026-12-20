@@ -364,6 +364,7 @@ pub fn install() -> Unit {
   hostapi::set_native_shape(detached())
   hostapi::set_native_glyph_ink_bbox(bbox_detached())
   install_backdrop_warp_hooks()
+  hostapi::set_window_overlay_hit_rects_hook(window_set_hit_rects)
   cb.installed = true
   sync_shader_hooks(shader_supported() != 0)
   sync_mesh_hook(mesh_supported() != 0)
@@ -377,6 +378,27 @@ pub extern "C" fn iv_remote_attach(parent : Ptr, label : Ptr, clear : Int) -> In
 
 pub extern "C" fn iv_remote_detach(id : Int) -> Unit {
   ui::embed_detach(id)
+}
+
+extern "C" fn win_set_hit_rects(id : Int, rects : Ptr, count : Int) -> Unit = "iv_remote_set_hit_rects"
+
+fn window_set_hit_rects(wid : Int, rects : Array[(Double, Double, Double, Double)]) -> Unit {
+  if wid < 0 { return }
+  let n = rects.length()
+  if n == 0 {
+    win_set_hit_rects(wid, ptr_null(), 0)
+    return
+  }
+  let buf = FixedArray::make(n * 4, 0.0)
+  for i in 0..<n {
+    let (x, y, w, h) = rects[i]
+    let base = i * 4
+    buf[base] = x
+    buf[base + 1] = y
+    buf[base + 2] = w
+    buf[base + 3] = h
+  }
+  win_set_hit_rects(wid, array_data_ptr(buf), n)
 }
 
 extern "C" fn bw_supported() -> Int = "mb_backdrop_warp_supported"

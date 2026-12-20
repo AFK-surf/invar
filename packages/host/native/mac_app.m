@@ -243,6 +243,7 @@ static NSView *the_box;
 @property(nonatomic) BOOL noActivate;
 @property(nonatomic) BOOL ignoresMouseEvents;
 @property(nonatomic) BOOL hitDragActive;
+@property(nonatomic) BOOL hitPassiveHovered;
 @property(nonatomic) BOOL wantsKeyNoActivate;
 @property(nonatomic) BOOL excludeFromCapture;
 @property(nonatomic) BOOL excludeFromOwnCapture;
@@ -3386,6 +3387,7 @@ void mb_host_window_hide(void) {
   if (slot0) {
     mb_non_mod_keys_clear(&slot0->physNonModKeys);
     slot0.hitDragActive = NO;
+    slot0.hitPassiveHovered = NO;
   }
   mb_non_mod_keys_clear(&mac_orphan_non_mod_keys);
   // (its pages' sound and hover let go of now: a window hidden before it shows, or already covered, says no change of
@@ -3581,36 +3583,66 @@ static BOOL mac_slot_held_hidden(MBWinSlot *slot) {
   return (slot.view && slot.view.held) || (slot.wid == 0 && window_held && !window_shown);
 }
 
-static void mac_apply_slot_mouse_passthrough(MBWinSlot *slot, NSPoint screenPt) {
+static void mac_apply_slot_mouse_passthrough_event(
+    MBWinSlot *slot, NSPoint screenPt, NSEvent *srcEvent, BOOL forwardPassive, BOOL fromLocal) {
   if (!slot || !slot.win || slot.embedded) return;
   if (slot.overlay) {
     slot.win.ignoresMouseEvents = YES;
     return;
   }
   if (mac_slot_held_hidden(slot)) {
+    slot.hitPassiveHovered = NO;
     slot.win.ignoresMouseEvents = YES;
     return;
   }
   int inside = 0;
-  if (slot->hitRects.active && !slot.ignoresMouseEvents && !slot.hitDragActive) {
+  NSPoint viewPt = NSZeroPoint;
+  BOOL haveViewPt = NO;
+  if (slot->hitRects.active && !slot.ignoresMouseEvents) {
     NSPoint winPt = [slot.win convertPointFromScreen:screenPt];
-    NSPoint viewPt = slot.view ? [slot.view convertPoint:winPt fromView:nil] : winPt;
-    inside = mb_hit_rects_contains(&slot->hitRects, viewPt.x, viewPt.y);
+    viewPt = slot.view ? [slot.view convertPoint:winPt fromView:nil] : winPt;
+    haveViewPt = YES;
+    if (!slot.hitDragActive) {
+      inside = mb_hit_rects_contains(&slot->hitRects, viewPt.x, viewPt.y);
+    }
   }
   int eff = mb_hit_rects_effective_ignores(
       slot.ignoresMouseEvents ? 1 : 0, slot->hitRects.active, inside, slot.hitDragActive ? 1 : 0);
   BOOL want = eff ? YES : NO;
   if (slot.win.ignoresMouseEvents != want) slot.win.ignoresMouseEvents = want;
+  if (forwardPassive && slot->hitRects.active && !slot.ignoresMouseEvents && haveViewPt &&
+      slot.view && slot.win.isVisible && !slot.win.isMiniaturized) {
+    if (want) {
+      if (NSPointInRect(viewPt, slot.view.bounds)) {
+        slot.hitPassiveHovered = YES;
+        mouse(slot.wid, 1, viewPt, srcEvent);
+      } else if (slot.hitPassiveHovered) {
+        slot.hitPassiveHovered = NO;
+        mouse(slot.wid, 7, NSMakePoint(-1, -1), srcEvent);
+      }
+    } else if (slot.hitPassiveHovered) {
+      slot.hitPassiveHovered = NO;
+      BOOL appKitWillDeliver = fromLocal && srcEvent && srcEvent.window == slot.win && !slot.win.ignoresMouseEvents;
+      if (!appKitWillDeliver && NSPointInRect(viewPt, slot.view.bounds)) {
+        mouse(slot.wid, 1, viewPt, srcEvent);
+      }
+    }
+  }
 }
 
-static void mac_hit_rects_refresh_all_at(NSPoint screenPt) {
+static void mac_apply_slot_mouse_passthrough(MBWinSlot *slot, NSPoint screenPt) {
+  mac_apply_slot_mouse_passthrough_event(slot, screenPt, nil, NO, NO);
+}
+
+static void mac_hit_rects_refresh_all_at_event(
+    NSPoint screenPt, NSEvent *srcEvent, BOOL forwardPassive, BOOL fromLocal) {
   for_each_live_win_slot(^(NSNumber *k, MBWinSlot *slot) {
     (void)k;
     if (!slot.win || slot.embedded || !slot->hitRects.active || slot.ignoresMouseEvents ||
         (slot.wid == 0 ? window_hidden : slot.hiddenByApp)) {
       return;
     }
-    mac_apply_slot_mouse_passthrough(slot, screenPt);
+    mac_apply_slot_mouse_passthrough_event(slot, screenPt, srcEvent, forwardPassive, fromLocal);
   });
 }
 
@@ -3650,7 +3682,7 @@ static void mac_hit_rects_sync_monitors(void) {
                                                                           mac_hit_rects_clear_drag_and_refresh();
                                                                           return;
                                                                         }
-                                                                        mac_hit_rects_refresh_all_at([NSEvent mouseLocation]);
+                                                                        mac_hit_rects_refresh_all_at_event([NSEvent mouseLocation], e, YES, NO);
                                                                       }];
     }
     if (!mac_hit_local_monitor) {
@@ -3681,7 +3713,11 @@ static void mac_hit_rects_sync_monitors(void) {
                                                                           });
                                                                         }
                                                                       }
-                                                                      mac_hit_rects_refresh_all_at([NSEvent mouseLocation]);
+                                                                      BOOL isMove = (t == NSEventTypeMouseMoved ||
+                                                                                     t == NSEventTypeLeftMouseDragged ||
+                                                                                     t == NSEventTypeRightMouseDragged ||
+                                                                                     t == NSEventTypeOtherMouseDragged);
+                                                                      mac_hit_rects_refresh_all_at_event([NSEvent mouseLocation], e, isMove, YES);
                                                                       return e;
                                                                     }];
     }
@@ -3881,7 +3917,10 @@ void mb_host_window_set_hit_rects(int32_t wid, const double *rects, int32_t coun
   MBWinSlot *slot = win_slot_of(wid);
   if (!slot || !slot.win || slot.embedded || slot.overlay) return;
   (void)mb_hit_rects_set(&slot->hitRects, rects, count);
-  if (!slot->hitRects.active) slot.hitDragActive = NO;
+  if (!slot->hitRects.active) {
+    slot.hitDragActive = NO;
+    slot.hitPassiveHovered = NO;
+  }
   mac_apply_slot_mouse_passthrough(slot, [NSEvent mouseLocation]);
   mac_hit_rects_sync_monitors();
 }
@@ -4189,6 +4228,7 @@ void mb_host_window_set_visible(int32_t wid, int32_t visible) {
     slot.revealUntil = 0;
     slot.wantsKeyNoActivate = NO;
     slot.hitDragActive = NO;
+    slot.hitPassiveHovered = NO;
     mb_non_mod_keys_clear(&slot->physNonModKeys);
     mb_views_set_window_visible(wid, 0);
     hide_window_safely(slot.win, slot, NO);
