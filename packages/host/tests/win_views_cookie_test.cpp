@@ -18,6 +18,7 @@
 #pragma comment(lib, "ws2_32.lib")
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <cassert>
 
@@ -1486,26 +1487,33 @@ static void test_live_webview2_e2e(void) {
       // browser): a script's location, a nested frame, a refresh and a fetch toward a loopback listener reach it with
       // no connection, none told to the app (leave); its own blob: and about:blank let go.
       if (sub_frame) {
-        // Run `js` in the sandboxed frame and wait until it ran.
+        // Run `js` in the sandboxed frame and wait until it ran: whether it was run, within 5 s, without an error.
+        // (what the completion writes is shared with it, not on this stack: it may come after the wait gave up)
+        struct FrameRun {
+          bool done = false;
+          HRESULT hr = E_FAIL;
+        };
         auto frame_run = [&](const std::wstring &js) -> bool {
-          bool ran = false;
-          sub_frame->ExecuteScript(js.c_str(), Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
-                                                   [&ran](HRESULT, LPCWSTR) -> HRESULT {
-                                                     ran = true;
-                                                     return S_OK;
-                                                   }).Get());
+          auto st = std::make_shared<FrameRun>();
+          HRESULT call_hr = sub_frame->ExecuteScript(js.c_str(), Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                                                                     [st](HRESULT hr, LPCWSTR) -> HRESULT {
+                                                                       st->hr = hr;
+                                                                       st->done = true;
+                                                                       return S_OK;
+                                                                     }).Get());
+          if (FAILED(call_hr)) return false;
           ULONGLONG until = GetTickCount64() + 5000;
-          while (!ran && GetTickCount64() < until) {
+          while (!st->done && GetTickCount64() < until) {
             drain_calls_and_messages();
             wait_for_ui_event(10);
           }
-          return ran;
+          return st->done && SUCCEEDED(st->hr);
         };
         // Run `js` and wait for its frame navigation to an address starting with `prefix`: whether it was cancelled
         // (-1: none seen in 5 s).
         auto frame_go = [&](const std::wstring &js, const std::string &prefix) -> int {
           size_t from = frame_navs.size();
-          frame_run(js);
+          if (!frame_run(js)) return -1;
           ULONGLONG until = GetTickCount64() + 5000;
           for (;;) {
             for (size_t i = from; i < frame_navs.size(); i++)
@@ -1558,11 +1566,11 @@ static void test_live_webview2_e2e(void) {
           std::string base8 = utf8(base.c_str());
           // (each tried in the sandboxed document, still there: a script's navigation of it is cancelled)
           CHECK(frame_go(L"location.href='" + base + L"/script'", base8 + "/script") == 1);
-          frame_run(L"var f=document.createElement('iframe');f.src='" + base +
-                    L"/nested';document.body.appendChild(f);"
-                    L"var m=document.createElement('meta');m.httpEquiv='refresh';m.content='0;url=" + base +
-                    L"/meta';document.head.appendChild(m);"
-                    L"try{fetch('" + base + L"/fetch').catch(function(){})}catch(e){}");
+          CHECK(frame_run(L"var f=document.createElement('iframe');f.src='" + base +
+                          L"/nested';document.body.appendChild(f);"
+                          L"var m=document.createElement('meta');m.httpEquiv='refresh';m.content='0;url=" + base +
+                          L"/meta';document.head.appendChild(m);"
+                          L"try{fetch('" + base + L"/fetch').catch(function(){})}catch(e){}"));
           // (long enough for each to have connected, were it let go: a loopback connection takes well under a second)
           ULONGLONG until = GetTickCount64() + 1500;
           while (GetTickCount64() < until) {
