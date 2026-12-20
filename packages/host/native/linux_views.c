@@ -1001,6 +1001,18 @@ static int site_own(const char *u) {
   return own;
 }
 
+// whether `u` is one of a site's own pages (its scheme's), about: none
+static int site_own_host(const char *u) {
+  char *path = path_of(u);
+  int ok = path != NULL;
+  g_free(path);
+  return ok;
+}
+
+// whether an unbridged site's page or frame may be at `u`: its own pages, about:blank, about:srcdoc and blob:
+// (mb_site_unbridged_local_url), no other about: address
+static int site_unbridged_own(const char *u) { return site_own_host(u) || mb_site_unbridged_local_url(u); }
+
 // A page's or a site's link elsewhere said to the app (leave: which opens it), not followed, with whether a person's
 // gesture set it off as WebKit says it, where mb_url_leave_ok lets it be told: never about:, data:, blob:,
 // javascript:, file:, an address with a control character in it, nor a site's own (any of its scheme's); its address
@@ -1195,6 +1207,28 @@ static gboolean on_policy(GtkWidget *web, void *decision, int type, gpointer dat
   // on (a frame's loads; the page's own is stopped as it starts: on_load); a new window (target=_blank, window.open)
   // none: one of its own (a GET) goes there in this view, as a link of its followed (as Android's WebView, with no
   // window of another, Apple's and Windows' do), one elsewhere said
+  if (v->unbridged) {
+    // an unbridged site (an untrusted offline preview): its page and its frames go only to its own pages, about:blank,
+    // about:srcdoc and blob:, its own new window (a GET) there in this view, as a bridged site's. Anything else is
+    // stopped quietly, never said to the app (leave): WebKitGTK does not say whether a navigation is its page's or a
+    // frame's, and no frame of an untrusted page may tell the app anything, a person's link in it or not
+    if (type == WK_POLICY_NAVIGATION && site_unbridged_own(u)) {
+      wk.webkit_policy_decision_use(decision);
+      return TRUE;
+    }
+    if (type == WK_POLICY_NEW_WINDOW && site_own_host(u)) {
+      const char *method =
+          wk_request_method ? wk_request_method(wk.webkit_navigation_action_get_request(action)) : NULL;
+      if (method && !g_ascii_strcasecmp(method, "GET")) wk.webkit_web_view_load_uri(v->web, u);
+      else vlog("view %d: site new window %s not followed", v->vid, method ? method : "unknown");
+    } else {
+      char said[320];
+      vlog("view %d: unbridged site %s to %s stopped", v->vid, type == WK_POLICY_NEW_WINDOW ? "new window" : "navigation",
+           mb_url_said(u, said, sizeof said));
+    }
+    wk.webkit_policy_decision_ignore(decision);
+    return TRUE;
+  }
   if (type == WK_POLICY_NAVIGATION && (site_own(u) || (!person && !v->opts.media_ask))) {
     wk.webkit_policy_decision_use(decision);
     return TRUE;
@@ -1382,9 +1416,16 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
   if (!v) return;
   mb_host_request_frame();
   if (event == WK_LOAD_STARTED) {
-    // (a site's page going elsewhere, not set off by the person: stopped, said; the page it was stays)
+    // (a site's page going elsewhere, not set off by the person: stopped, said; the page it was stays. An unbridged
+    // site's: anywhere but its own pages, about:blank, about:srcdoc and blob: stopped quietly, as on_policy)
     const char *u = wk.webkit_web_view_get_uri(v->web);
-    if (v->kind == 3 && u && !site_own(u)) {
+    if (v->kind == 3 && v->unbridged && u && !site_unbridged_own(u)) {
+      char said[320];
+      vlog("view %d: unbridged site page going to %s stopped", v->vid, mb_url_said(u, said, sizeof said));
+      wk.webkit_web_view_stop_loading(v->web);
+      return;
+    }
+    if (v->kind == 3 && !v->unbridged && u && !site_own(u)) {
       page_left_by(v, u, 0);
       wk.webkit_web_view_stop_loading(v->web);
       return;

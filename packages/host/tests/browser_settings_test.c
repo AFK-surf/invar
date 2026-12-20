@@ -124,9 +124,29 @@ static void leave_rule(void) {
   CHECK(mb_url_leave_ok("https://page.demo.invalid/", NULL) && mb_url_leave_ok("https://page.demo.invalid/", ""));
 }
 
+// Where an unbridged site's frames may go beside its own pages (mb_site_unbridged_local_url; Android's
+// UrlParts.siteUnbridgedLocalUrl the same).
+static void site_unbridged_local(void) {
+  const char *fine[] = {"about:blank", "about:blank?q=1", "about:blank#h", "ABOUT:BLANK", "about:srcdoc",
+                        "about:srcdoc?a=1", "about:srcdoc#b", "About:Srcdoc", "blob:null/1234",
+                        "BLOB:https://site.invar.invalid/1"};
+  for (size_t i = 0; i < sizeof fine / sizeof *fine; i++) CHECK(mb_site_unbridged_local_url(fine[i]));
+  const char *refused[] = {"", "about:", "about:blank2", "about:blank/x", "about:srcdoc2", "about:srcdoc/x",
+                           "about:settings", "about:config", "blob:", "https://attacker.example/",
+                           "http://example.com/", "file:///etc/passwd", "data:text/html,x", "javascript:alert(1)",
+                           "ftp://a", "ws://a", "wss://a", "mailto:a@example.com", "tel:+15550100",
+                           "about:blank\n", "blob:null/a\r", "about:blank\x01", "blob:null/a\x7f",
+                           "\nabout:blank", " about:blank", "aboutblank", "blobnull/1",
+                           // (no ASCII letter: a Kelvin sign is no k, a dotless i no i)
+                           "about:blan\xe2\x84\xaa", "blob\xc4\xb1:x"};
+  for (size_t i = 0; i < sizeof refused / sizeof *refused; i++) CHECK(!mb_site_unbridged_local_url(refused[i]));
+  CHECK(!mb_site_unbridged_local_url(NULL));
+}
+
 int main(void) {
   download_targets();
   leave_rule();
+  site_unbridged_local();
   char *p = NULL, **z = NULL;
   size_t n = 0;
   CHECK(mb_browser_settings("{\"partition\":\"alice@example.com\",\"leave_zones\":[\"app.example\",\"\",\"b.example\"]}", &p, &z, &n));

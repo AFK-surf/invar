@@ -12,6 +12,11 @@
 //           the main frame's or an iframe's, fail-closed where an iframe could not be watched).
 #include "../native/win_views.cpp"
 
+// (after win_views.cpp: its <windows.h> is WIN32_LEAN_AND_MEAN, no winsock.h in it to clash with)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#pragma comment(lib, "ws2_32.lib")
+
 #include <atomic>
 #include <mutex>
 #include <cassert>
@@ -1233,10 +1238,19 @@ static void test_live_webview2_e2e(void) {
   {
     HWND site_hwnd = win_cookie_create_hidden_hwnd();
     CHECK(site_hwnd != NULL);
+    // (an unbridged site's web view is of the production offline environment: OfflineEnvOptions, a folder of its own)
+    ensure_unbridged_env();
+    ULONGLONG env_dl = GetTickCount64() + 30000;
+    while (unbridged_env_state == 1 && GetTickCount64() < env_dl) {
+      drain_calls_and_messages();
+      wait_for_ui_event(10);
+    }
+    printf("  live unbridged environment: state %d\n", unbridged_env_state);
+    CHECK(unbridged_env_state == 2 && unbridged_env != NULL);
     ComPtr<ICoreWebView2Controller> site_ctrl;
     ComPtr<ICoreWebView2> site_web;
     bool site_created = false;
-    CHECK(env != NULL && SUCCEEDED(env->CreateCoreWebView2Controller(
+    CHECK(unbridged_env != NULL && SUCCEEDED(unbridged_env->CreateCoreWebView2Controller(
         site_hwnd,
         Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
             [&site_ctrl, &site_web, &site_created](HRESULT r, ICoreWebView2Controller *c) -> HRESULT {
@@ -1261,6 +1275,7 @@ static void test_live_webview2_e2e(void) {
       sv->vid = 99902;
       sv->kind = 3;
       sv->unbridged = true;
+      sv->env = unbridged_env;
       sv->start = L"/";
       sv->ctl = site_ctrl;
       sv->web = site_web;
@@ -1270,7 +1285,24 @@ static void test_live_webview2_e2e(void) {
       // must disable IsWebMessageEnabled, skip init script + WebMessageReceived registration, and install
       // the ICoreWebView2_22 all-source-kinds resource filter.
       configure_webview_core(sv);
+      CHECK(sv->web != NULL);  // (its frames watched: on_frame_nav_start)
       CHECK(sv->audio_tok.empty());
+      // Each frame navigation and whether the production handler (registered first, by configure_webview_core) let
+      // it go: a handler added after it sees its Cancel.
+      std::vector<std::pair<std::string, bool>> frame_navs;  // (address, cancelled)
+      EventRegistrationToken frame_nav_tok = {};
+      CHECK(SUCCEEDED(site_web->add_FrameNavigationStarting(
+          Callback<ICoreWebView2NavigationStartingEventHandler>(
+              [&frame_navs](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *a) -> HRESULT {
+                LPWSTR uri = NULL;
+                BOOL cancel = FALSE;
+                a->get_Uri(&uri);
+                a->get_Cancel(&cancel);
+                frame_navs.push_back({uri ? utf8(uri) : std::string(), cancel != FALSE});
+                CoTaskMemFree(uri);
+                return S_OK;
+              }).Get(),
+          &frame_nav_tok)));
       ComPtr<ICoreWebView2Settings> site_settings;
       BOOL web_msg_enabled = TRUE;
       CHECK(SUCCEEDED(site_web->get_Settings(&site_settings)) && site_settings != NULL &&
@@ -1449,6 +1481,113 @@ static void test_live_webview2_e2e(void) {
               sub_probe.find("\\\"started\\\":true") != std::string::npos &&
               sub_probe.find("\\\"green\\\":255") != std::string::npos);
       }
+
+      // The sandboxed document going elsewhere by itself (no CSP stops a frame navigating itself: navigate-to is in no
+      // browser): a script's location, a nested frame, a refresh and a fetch toward a loopback listener reach it with
+      // no connection, none told to the app (leave); its own blob: and about:blank let go.
+      if (sub_frame) {
+        // Run `js` in the sandboxed frame and wait until it ran.
+        auto frame_run = [&](const std::wstring &js) -> bool {
+          bool ran = false;
+          sub_frame->ExecuteScript(js.c_str(), Callback<ICoreWebView2ExecuteScriptCompletedHandler>(
+                                                   [&ran](HRESULT, LPCWSTR) -> HRESULT {
+                                                     ran = true;
+                                                     return S_OK;
+                                                   }).Get());
+          ULONGLONG until = GetTickCount64() + 5000;
+          while (!ran && GetTickCount64() < until) {
+            drain_calls_and_messages();
+            wait_for_ui_event(10);
+          }
+          return ran;
+        };
+        // Run `js` and wait for its frame navigation to an address starting with `prefix`: whether it was cancelled
+        // (-1: none seen in 5 s).
+        auto frame_go = [&](const std::wstring &js, const std::string &prefix) -> int {
+          size_t from = frame_navs.size();
+          frame_run(js);
+          ULONGLONG until = GetTickCount64() + 5000;
+          for (;;) {
+            for (size_t i = from; i < frame_navs.size(); i++)
+              if (frame_navs[i].first.compare(0, prefix.size(), prefix) == 0) return frame_navs[i].second ? 1 : 0;
+            if (GetTickCount64() >= until) return -1;
+            drain_calls_and_messages();
+            wait_for_ui_event(10);
+          }
+        };
+        size_t said_before = sv->said.size();
+        WSADATA wsa;
+        CHECK(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+        SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        CHECK(ls != INVALID_SOCKET);
+        sockaddr_in la = {};
+        la.sin_family = AF_INET;
+        la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        la.sin_port = 0;
+        int la_len = (int)sizeof la;
+        u_long nonblocking = 1;
+        bool listening = ls != INVALID_SOCKET && bind(ls, (sockaddr *)&la, sizeof la) == 0 &&
+                         getsockname(ls, (sockaddr *)&la, &la_len) == 0 && listen(ls, 8) == 0 &&
+                         ioctlsocket(ls, FIONBIO, &nonblocking) == 0;
+        CHECK(listening);
+        int connections = 0;
+        auto take_connections = [&]() {
+          for (;;) {
+            SOCKET c = accept(ls, NULL, NULL);
+            if (c == INVALID_SOCKET) break;
+            connections++;
+            // (what came, to say where it came from: a short wait for its first bytes)
+            char got[512];
+            int n = -1;
+            for (int tries = 0; tries < 50 && n < 0; tries++) {
+              n = recv(c, got, (int)sizeof got - 1, 0);
+              if (n < 0 && WSAGetLastError() == WSAEWOULDBLOCK) Sleep(10);
+              else break;
+            }
+            if (n > 0) {
+              got[n] = 0;
+              for (int k = 0; k < n; k++)
+                if (got[k] == '\r' || got[k] == '\n') got[k] = ' ';
+            }
+            printf("  live unbridged loopback connection %d: %s\n", connections, n > 0 ? got : "(nothing sent)");
+            closesocket(c);
+          }
+        };
+        if (listening) {
+          std::wstring base = L"http://127.0.0.1:" + std::to_wstring(ntohs(la.sin_port));
+          std::string base8 = utf8(base.c_str());
+          // (each tried in the sandboxed document, still there: a script's navigation of it is cancelled)
+          CHECK(frame_go(L"location.href='" + base + L"/script'", base8 + "/script") == 1);
+          frame_run(L"var f=document.createElement('iframe');f.src='" + base +
+                    L"/nested';document.body.appendChild(f);"
+                    L"var m=document.createElement('meta');m.httpEquiv='refresh';m.content='0;url=" + base +
+                    L"/meta';document.head.appendChild(m);"
+                    L"try{fetch('" + base + L"/fetch').catch(function(){})}catch(e){}");
+          // (long enough for each to have connected, were it let go: a loopback connection takes well under a second)
+          ULONGLONG until = GetTickCount64() + 1500;
+          while (GetTickCount64() < until) {
+            take_connections();
+            drain_calls_and_messages();
+            wait_for_ui_event(10);
+          }
+          take_connections();
+          printf("  live unbridged loopback connections: %d\n", connections);
+          CHECK(connections == 0);
+        }
+        if (ls != INVALID_SOCKET) closesocket(ls);
+        WSACleanup();
+        // its own blob: (made while the document is still there), then about:blank, both let go
+        int blob = frame_go(L"location.href=URL.createObjectURL(new Blob(['<p>b</p>'],{type:'text/html'}))", "blob:");
+        printf("  live unbridged frame navigations: %zu seen, blob %s\n", frame_navs.size(),
+               blob < 0 ? "not seen" : blob ? "cancelled" : "let go");
+        CHECK(blob == 0);
+        CHECK(frame_go(L"location.href='about:blank'", "about:blank") == 0);
+        bool told = false;
+        for (size_t i = said_before; i < sv->said.size(); i++)
+          if (sv->said[i].find(L"\"leave\"") != std::wstring::npos) told = true;
+        CHECK(!told);
+      }
+      site_web->remove_FrameNavigationStarting(frame_nav_tok);
 
       // Verify zero leaked "said" messages arrived at the host.
       bool saw_said = false;
@@ -2875,6 +3014,28 @@ static void test_live_secondary_window_webview_place(void) {
   drain_calls_and_messages();
 }
 
+// Where an unbridged site's page and frames may go (site_unbridged_url_ok): its own host's addresses, about:blank,
+// about:srcdoc and blob:, nothing else.
+static void test_site_unbridged_urls(void) {
+  std::wstring own = std::wstring(kSite);
+  const std::wstring fine[] = {own, own + L"/", own + L"/document", own + L"?q=1", L"HTTPS://" + own.substr(8) + L"/x",
+                               L"about:blank", L"about:blank#x", L"ABOUT:BLANK", L"about:srcdoc", L"About:Srcdoc?a=1",
+                               L"blob:null/1234", L"BLOB:" + own + L"/1"};
+  for (const auto &u : fine) CHECK(site_unbridged_url_ok(u.c_str()));
+  const std::wstring refused[] = {L"", L"https://attacker.example/?leak=1", L"http://attacker.example/",
+                                  L"file:///etc/passwd", L"data:text/html,x", L"javascript:alert(1)", L"about:",
+                                  L"about:settings", L"about:blank2", L"about:blank/x", L"about:srcdoc2", L"blob:",
+                                  L"mailto:a@example.com", L"ftp://a", L"ws://a", L"wss://a", own + L".evil.example/",
+                                  own + L"@evil.example/", own + L"#x", L"about:blank\n", L"blob:null/a\r",
+                                  own + L"/a\nb", own + L"/a\x7f", own + L"/\tx"};
+  for (const auto &u : refused) CHECK(!site_unbridged_url_ok(u.c_str()));
+  CHECK(!site_unbridged_url_ok(NULL));
+  // (its own requests answered by the app: its host's, no control character in them)
+  CHECK(site_unbridged_own_request((own + L"/document").c_str()) && !site_unbridged_own_request((own + L"/a\nb").c_str()));
+  CHECK(!site_unbridged_own_request(L"about:blank") && !site_unbridged_own_request(L"https://attacker.example/") &&
+        !site_unbridged_own_request(NULL));
+}
+
 int main(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   setvbuf(stderr, NULL, _IONBF, 0);
@@ -2883,6 +3044,7 @@ int main(void) {
   CHECK(SUCCEEDED(hr));
   test_download_target();
   test_download_decisions();
+  test_site_unbridged_urls();
   printf("win_views_cookie_test: running Part 1 (COM doubles)...\n");
   test_com_double_invariants();
   printf("win_views_cookie_test: Part 1 done (failed=%d), running Part 3 (native view backing doubles)...\n", g_failed);
@@ -2901,6 +3063,7 @@ int main(void) {
   kept_cookie_waiters.clear();
   ephemeral_cookie_waiters.clear();
   kept_envs.clear();
+  unbridged_env.Reset();
   env.Reset();
   CoUninitialize();
   if (g_failed) return 1;

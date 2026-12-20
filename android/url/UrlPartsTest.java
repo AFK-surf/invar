@@ -116,10 +116,38 @@ public final class UrlPartsTest {
         expect("leave ipv4", UrlParts.leaveOk("https://10.0.0.1:8/", "https://page.demo.invalid"), true);
         expect("leave app scheme of its host", UrlParts.leaveOk("myapp://page.demo.invalid/", "https://page.demo.invalid"), true);
         expect("leave no own", UrlParts.leaveOk("https://page.demo.invalid/", null), true);
+        // an unbridged site's frames: its own https pages, about:blank, about:srcdoc and blob: alone (url_parts.h's
+        // mb_site_unbridged_local_url the same)
+        for (String fine : new String[] {"about:blank", "about:blank?q=1", "about:blank#h", "ABOUT:BLANK", "about:srcdoc",
+                "about:srcdoc?a=1", "about:srcdoc#b", "About:Srcdoc", "blob:null/1234", "BLOB:https://site.invar.invalid/1"})
+            expect("site local " + fine, UrlParts.siteUnbridgedLocalUrl(fine), true);
+        for (String bad : new String[] {"", "about:", "about:blank2", "about:blank/x", "about:srcdoc2", "about:srcdoc/x",
+                "about:settings", "about:config", "blob:", "https://attacker.example/", "http://example.com/",
+                "file:///etc/passwd", "data:text/html,x", "javascript:alert(1)", "ftp://a", "ws://a", "wss://a",
+                "mailto:a@example.com", "about:blank\n", "blob:null/a\r", "about:blank\u0001", "blob:null/a\u007f",
+                " about:blank", "about:blan\u212a", "\u0130about:blank", "blob\u0131:x"})
+            expect("site not local " + bad, UrlParts.siteUnbridgedLocalUrl(bad), false);
+        expect("site local null", UrlParts.siteUnbridgedLocalUrl(null), false);
+        String own = "example.com";
+        for (String fine : new String[] {"https://example.com", "https://example.com/", "https://example.com/doc?q#f",
+                "https://example.com?q", "https://example.com#f", "https://example.com:443/x",
+                "HTTPS://EXAMPLE.COM/x", "https://Example.Com./x"})
+            expect("site own " + fine, UrlParts.siteOwnHttpsUrl(fine, own), true);
+        for (String bad : new String[] {"http://example.com/", "https://example.com:8443/", "https://example.com:0/",
+                "https://example.com:44x/", "https://example.com:/", "https://user@example.com/",
+                "https://u:p@example.com/", "https://evil.example@example.com/", "https://example.com\\@evil.example/",
+                "https://example.com\\x", "https://example.com.evil.example/", "https://evil.example.com/",
+                "https://xexample.com/", "https://example.com\n/", "https://example.com/\u007f",
+                "https://ex\u0130mple.com/", "https:example.com/", "https:///example.com/", "",
+                "blob:https://example.com/1", "\u017fttps://example.com/"})
+            expect("site not own " + bad, UrlParts.siteOwnHttpsUrl(bad, own), false);
+        expect("site own null", UrlParts.siteOwnHttpsUrl(null, own), false);
+        expect("site own no host", UrlParts.siteOwnHttpsUrl("https://example.com/", null), false);
+        expect("site own bad host", UrlParts.siteOwnHttpsUrl("https://bad host/", "bad host"), false);
         if (failures > 0) {
             System.err.println("UrlPartsTest: " + failures + " failed");
             System.exit(1);
         }
-        System.out.println("ok   UrlParts: IPv6 forms, zones, IP zones, log redaction, partitions, leave");
+        System.out.println("ok   UrlParts: IPv6 forms, zones, IP zones, log redaction, partitions, leave, unbridged site frames");
     }
 }

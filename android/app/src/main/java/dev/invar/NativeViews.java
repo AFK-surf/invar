@@ -3224,6 +3224,16 @@ public final class NativeViews {
             return status >= 200 && status < 300 ? "OK" : status == 404 ? "Not Found" : status >= 500 ? "Error" : "Status";
         }
 
+        /** Whether `url` is one of the site's own pages: an https address of HOST, no user, port none or 443. */
+        private static boolean isOwnSiteUrl(Uri url) {
+            return url != null
+                    && "https".equalsIgnoreCase(url.getScheme())
+                    && HOST.equalsIgnoreCase(url.getHost())
+                    && (url.getPort() == -1 || url.getPort() == 443)
+                    && url.getUserInfo() == null
+                    && UrlParts.siteOwnHttpsUrl(url.toString(), HOST);
+        }
+
         static WebResourceResponse text(int status, String message) {
             return new WebResourceResponse("text/plain", "utf-8", status, reason(status), new LinkedHashMap<>(),
                     new ByteArrayInputStream((message == null ? "" : message).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
@@ -3375,6 +3385,16 @@ public final class NativeViews {
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     Uri url = request.getUrl();
                     if (url == null) return true;
+                    if (unbridged) {
+                        // an unbridged site (an untrusted offline preview): any frame of it only its own host's
+                        // https addresses, about:blank, about:srcdoc and blob:; a frame's elsewhere (a script's, a
+                        // refresh's) stopped quietly, its page's said to the app (leave)
+                        if (isOwnSiteUrl(url) || UrlParts.siteUnbridgedLocalUrl(url.toString())) return false;
+                        Host.log("view " + id + ": unbridged site navigation to " + UrlParts.said(url.toString()) + " stopped");
+                        if (!request.isForMainFrame()) return true;
+                        leftBy(request, "https://" + HOST);
+                        return true;
+                    }
                     if (HOST.equalsIgnoreCase(url.getHost()) && ("https".equalsIgnoreCase(url.getScheme()) || "http".equalsIgnoreCase(url.getScheme()))) return false;
                     // a frame in the page shows what it likes; the page itself stays the site
                     if (!request.isForMainFrame()) return false;
@@ -3429,6 +3449,16 @@ public final class NativeViews {
 
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    if (unbridged) {
+                        // (an unbridged site: no request of its leaves the device, a frame's first load included,
+                        // which shouldOverrideUrlLoading is not asked of: its own host's answered, about: and blob:
+                        // its page's own, any other refused)
+                        Uri url = request == null ? null : request.getUrl();
+                        if (url == null) return text(403, "");
+                        if (isOwnSiteUrl(url)) return answer(request);
+                        if (UrlParts.siteUnbridgedLocalUrl(url.toString())) return null;
+                        return text(403, "");
+                    }
                     return HOST.equals(request.getUrl().getHost()) ? answer(request) : null;
                 }
             });

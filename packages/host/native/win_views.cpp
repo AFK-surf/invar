@@ -305,6 +305,9 @@ struct View {
   bool fav_watched = false;
   int media_ask_seq = 0;
   bool unbridged = false;
+  // the WebView2 environment its web view is of where not the run's own (`env`): an unbridged site's, offline
+  // (unbridged_env); its requests' answers made by it
+  ComPtr<ICoreWebView2Environment> env;
   // a browser's preload script (UTF-8, mb_browser_settings_ex's; empty: none), run at each document's start; its first
   // navigation held back till its document-start scripts are in its web view (browser_bridge.h)
   std::string preload;
@@ -379,6 +382,52 @@ static int next_vid;
 static long long next_z;  // the z the next view opened or raised takes: over all the others
 static ComPtr<ICoreWebView2Environment> env;
 static int env_state;  // 0 not asked, 1 being made, 2 here, -1 failed
+// The unbridged sites' environment (NativeView::site bridged=false: untrusted offline previews), one for the run, in
+// a folder of its own (WebView2 takes one set of browser arguments a folder): its browser offline (OfflineEnvOptions)
+static ComPtr<ICoreWebView2Environment> unbridged_env;
+static int unbridged_env_state;  // 0 not asked, 1 being made, 2 here, -1 failed
+
+// An offline browser's options: every connection it would make (a page's, a frame's, a preconnect, a DNS prefetch, a
+// WebSocket, loopback included) sent to a proxy whose name never resolves (all names resolved to none, in the
+// process), so none leaves it, not even a DNS query. A request the host answers (WebResourceRequested, taken before
+// any proxy or name) is untouched: a site's own pages, as about: and blob: are.
+class OfflineEnvOptions
+    : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+                                          ICoreWebView2EnvironmentOptions> {
+ public:
+  // (`target_ver`: the runtime version it asks at least, never none: the loader refuses an environment without one)
+  explicit OfflineEnvOptions(const std::wstring &target_ver) : target_ver_(target_ver) {}
+  HRESULT STDMETHODCALLTYPE get_AdditionalBrowserArguments(LPWSTR *value) override {
+    return dup(L"--proxy-server=http://invar.invalid:1 --proxy-bypass-list=<-loopback> "
+               L"--host-resolver-rules=\"MAP * ~NOTFOUND\"",
+               value);
+  }
+  HRESULT STDMETHODCALLTYPE put_AdditionalBrowserArguments(LPCWSTR) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_Language(LPWSTR *value) override { return dup(L"", value); }
+  HRESULT STDMETHODCALLTYPE put_Language(LPCWSTR) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_TargetCompatibleBrowserVersion(LPWSTR *value) override {
+    return dup(target_ver_.c_str(), value);
+  }
+  HRESULT STDMETHODCALLTYPE put_TargetCompatibleBrowserVersion(LPCWSTR) override { return E_NOTIMPL; }
+  HRESULT STDMETHODCALLTYPE get_AllowSingleSignOnUsingOSPrimaryAccount(BOOL *allow) override {
+    if (!allow) return E_POINTER;
+    *allow = FALSE;
+    return S_OK;
+  }
+  HRESULT STDMETHODCALLTYPE put_AllowSingleSignOnUsingOSPrimaryAccount(BOOL) override { return E_NOTIMPL; }
+
+ private:
+  std::wstring target_ver_;
+  // `s` as a string the caller frees (CoTaskMemFree)
+  static HRESULT dup(const wchar_t *s, LPWSTR *value) {
+    if (!value) return E_POINTER;
+    size_t n = (wcslen(s) + 1) * sizeof(wchar_t);
+    *value = (LPWSTR)CoTaskMemAlloc(n);
+    if (!*value) return E_OUTOFMEMORY;
+    memcpy(*value, s, n);
+    return S_OK;
+  }
+};
 static int runtime;    // what a test says of the runtime (1 installed, -1 not); 0, as the program has it: looked for
 static std::deque<std::pair<int, int>> told;  // (id, state) for the app (mb_views_tell)
 static std::deque<std::pair<int, int>> grabs;  // (id, state) of pages grabbed, for the app (mb_views_tell)
@@ -1131,15 +1180,24 @@ static const wchar_t *reason(int status) {
   return status >= 200 && status < 300 ? L"OK" : status == 404 ? L"Not Found" : status >= 500 ? L"Error" : L"Status";
 }
 
-static void respond(ICoreWebView2WebResourceRequestedEventArgs *args, int status, const std::wstring &headers,
-                    const void *data, size_t n) {
-  if (!env) return;
+// A request's answer made by the environment `e` its web view is of (none where there is none).
+static void respond_on(ICoreWebView2Environment *e, ICoreWebView2WebResourceRequestedEventArgs *args, int status,
+                       const std::wstring &headers, const void *data, size_t n) {
+  if (!e) return;
   ComPtr<IStream> st;
   st.Attach(mem_stream(data, n));
   ComPtr<ICoreWebView2WebResourceResponse> r;
-  if (SUCCEEDED(env->CreateWebResourceResponse(st.Get(), status, reason(status), headers.c_str(), &r)))
+  if (SUCCEEDED(e->CreateWebResourceResponse(st.Get(), status, reason(status), headers.c_str(), &r)))
     args->put_Response(r.Get());
 }
+
+static void respond(ICoreWebView2WebResourceRequestedEventArgs *args, int status, const std::wstring &headers,
+                    const void *data, size_t n) {
+  respond_on(env.Get(), args, status, headers, data, n);
+}
+
+// The environment view `v`'s web view is of: its own (an unbridged site's), else the run's.
+static ICoreWebView2Environment *env_of(const View *v) { return v && v->env ? v->env.Get() : env.Get(); }
 
 // the path (with its query) of a URI of `host`; empty when it is not one of its
 static std::wstring path_of(const wchar_t *uri, const wchar_t *host) {
@@ -1155,12 +1213,39 @@ static std::wstring path_of(const wchar_t *uri, const wchar_t *host) {
   return out;
 }
 
+// whether `uri` holds a control character (below U+0020, or U+007F)
+static bool has_control(const wchar_t *uri) {
+  for (const wchar_t *p = uri; p && *p; p++)
+    if (*p < 0x20 || *p == 0x7f) return true;
+  return false;
+}
+
+// Whether an unbridged site's request for `uri` is one of its own for the app to answer: its own host's address, no
+// control character in it
+static bool site_unbridged_own_request(const wchar_t *uri) {
+  return uri && !has_control(uri) && !path_of(uri, kSite).empty();
+}
+
 static void on_request(View *v, ICoreWebView2WebResourceRequestedEventArgs *args) {
   ComPtr<ICoreWebView2WebResourceRequest> rq;
   if (FAILED(args->get_Request(&rq))) return;
   LPWSTR uri = NULL, method = NULL;
   rq->get_Uri(&uri);
   rq->get_Method(&method);
+  if (v->kind == 3 && v->unbridged && !site_unbridged_own_request(uri)) {
+    // an unbridged site (an untrusted offline preview; its filter is every address): about:blank, about:srcdoc and
+    // blob: its page's own, let be; anything else refused here, never sent (a frame's navigation WebView2 may start
+    // before FrameNavigationStarting is cancelled, a subresource of another origin); its address not logged
+    if (!uri || !mb_site_unbridged_local_url(utf8(uri).c_str())) {
+      char said[320];
+      vlog("view %d: unbridged site request to %s refused", v->vid,
+           mb_url_said(uri ? utf8(uri).c_str() : NULL, said, sizeof said));
+      respond_on(env_of(v), args, 403, L"Content-Type: text/plain", "", 0);
+    }
+    CoTaskMemFree(uri);
+    CoTaskMemFree(method);
+    return;
+  }
   if (v->kind == 2) {
     // the page given, and nothing else of its host
     std::wstring p = path_of(uri, kPage);
@@ -1173,7 +1258,7 @@ static void on_request(View *v, ICoreWebView2WebResourceRequestedEventArgs *args
   // (memory out: refused, no exception thrown through WebView2's call into a C host)
   Req *q = new (std::nothrow) Req;
   if (!q) {
-    respond(args, 503, L"Content-Type: text/plain", "", 0);
+    respond_on(env_of(v), args, 503, L"Content-Type: text/plain", "", 0);
     CoTaskMemFree(uri);
     CoTaskMemFree(method);
     return;
@@ -1234,9 +1319,9 @@ static void on_request(View *v, ICoreWebView2WebResourceRequestedEventArgs *args
 static void finish(View *v, Req *q, const std::wstring &error) {
   if (!q->headed) {
     std::string msg = error.empty() ? std::string("no answer") : utf8(error.c_str());
-    respond(q->args.Get(), 502, L"Content-Type: text/plain; charset=utf-8", msg.data(), msg.size());
+    respond_on(env_of(v), q->args.Get(), 502, L"Content-Type: text/plain; charset=utf-8", msg.data(), msg.size());
   } else if (error.empty()) {
-    respond(q->args.Get(), q->status, q->headers, q->data.data(), q->data.size());
+    respond_on(env_of(v), q->args.Get(), q->status, q->headers, q->data.data(), q->data.size());
   } else {
     vlog("view %d: request %d broke off: %s", v->vid, q->rid, utf8(error.c_str()).c_str());
   }
@@ -1270,6 +1355,29 @@ static void sync_win_icon(View *v) {
     v->icon = std::move(next);
     mb_host_request_frame();
   }
+}
+
+// Whether an unbridged site's page or frame may go to `uri`: its own host's addresses (no control character in
+// them), about:blank, about:srcdoc and blob: (mb_site_unbridged_local_url), nothing else (no other about: address,
+// nothing of the network's)
+static bool site_unbridged_url_ok(const wchar_t *uri) {
+  return uri && (site_unbridged_own_request(uri) || mb_site_unbridged_local_url(utf8(uri).c_str()) != 0);
+}
+
+// A frame's navigation in an unbridged site (an untrusted offline preview; FrameNavigationStarting): only to
+// site_unbridged_url_ok's, any other stopped quietly (a script's, a refresh's, a nested frame's would reach the
+// network); never said to the app (no frame of the page's leaves it), its address not logged.
+static void on_frame_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
+  if (!v || v->kind != 3 || !v->unbridged || !a) return;
+  LPWSTR uri = NULL;
+  HRESULT hr = a->get_Uri(&uri);
+  if (FAILED(hr) || !uri || !site_unbridged_url_ok(uri)) {
+    char said[320];
+    vlog("view %d: unbridged site frame navigation to %s stopped", v->vid,
+         mb_url_said(uri ? utf8(uri).c_str() : NULL, said, sizeof said));
+    a->put_Cancel(TRUE);
+  }
+  CoTaskMemFree(uri);
 }
 
 static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
@@ -1307,7 +1415,8 @@ static void on_nav_start(View *v, ICoreWebView2NavigationStartingEventArgs *a) {
     if (!ok) vlog("view %d: browser navigation to a %s address stopped", v->vid, rule == 'f' ? "file" : "refused");
     else v->error.clear();
   } else if (v->kind == 3) {
-    ok = about || !path_of(u.c_str(), kSite).empty();
+    // (an unbridged site's: about: only about:blank and about:srcdoc, and blob:)
+    ok = v->unbridged ? site_unbridged_url_ok(u.c_str()) : about || !path_of(u.c_str(), kSite).empty();
     // a link elsewhere: said to the app, not followed (page_left_by: data:, blob:, javascript:, file: quietly), with
     // whether a person's gesture set it off as a browser's is (a redirect's that of the navigation it redirects)
     BOOL user = FALSE, redirected = FALSE;
@@ -1662,6 +1771,18 @@ static void gate_script(View *v, const std::wstring &js, bool then_preload) {
 // Whether a browser asked for a bridge (NativeView::browser's `said`: its page's `invarHost` and web messages heard).
 static bool browser_wants_bridge(const View *v) { return v && v->kind == 5 && v->opts.bridge; }
 
+// View `v`'s web view let go of before anything loads in it (no controller, no web view left for any path to
+// navigate), the view failed (`why`).
+static void drop_web(View *v, const char *why, HRESULT hr) {
+  if (v->ctl) v->ctl->Close();
+  v->ctl.Reset();
+  v->comp.Reset();
+  v->web.Reset();
+  release_view_visuals(v);
+  mb_render_commit();
+  fail(v, why, hr);
+}
+
 static void configure_webview_core(View *v) {
   bool want_bridge = view_wants_bridge(v);
   ComPtr<ICoreWebView2Settings> s;
@@ -1709,6 +1830,21 @@ static void configure_webview_core(View *v) {
       return;
     }
     v->dialog_watched = true;
+  }
+  // an unbridged site's frames: only its own and local addresses (on_frame_nav_start); where they cannot be watched
+  // its web view is none, never left to load anything unwatched (fail-closed, as script dialogs above)
+  if (v->kind == 3 && v->unbridged) {
+    HRESULT hr = v->web->add_FrameNavigationStarting(
+        Callback<ICoreWebView2NavigationStartingEventHandler>(
+            [vid](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *a) -> HRESULT {
+              on_frame_nav_start(find(vid), a);
+              return S_OK;
+            }).Get(),
+        &tok);
+    if (FAILED(hr)) {
+      drop_web(v, "its web view could not watch its frames' navigations", hr);
+      return;
+    }
   }
   // (a browser's page, or an unbridged site's: nothing of the app's in it: no host script, no bridge, no audio hook,
   // no WebMessageReceived handler)
@@ -1784,15 +1920,23 @@ static void configure_webview_core(View *v) {
   }
   // (a browser's requests are the web's: none of them the app's to answer; for sites/pages use ICoreWebView2_22's
   // request-source-kinds filter so sandboxed/opaque-origin iframes and workers are intercepted too)
+  // An unbridged site's: every address (on_request refuses all but its own and about:/blob:, none sent), and where
+  // that filter cannot be added its web view is none (fail-closed, as its frames' watch above).
   if (v->kind != 5) {
-    std::wstring filter = std::wstring(v->kind == 3 ? kSite : kPage) + L"/*";
+    bool every = v->kind == 3 && v->unbridged;
+    std::wstring filter = every ? std::wstring(L"*") : std::wstring(v->kind == 3 ? kSite : kPage) + L"/*";
     ComPtr<ICoreWebView2_22> w22;
+    HRESULT hr;
     if (SUCCEEDED(v->web.As(&w22)) && w22) {
-      w22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+      hr = w22->AddWebResourceRequestedFilterWithRequestSourceKinds(
           filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
           COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
     } else {
-      v->web->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+      hr = v->web->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+    }
+    if (every && FAILED(hr)) {
+      drop_web(v, "its web view could not watch its requests", hr);
+      return;
     }
   }
 }
@@ -1858,7 +2002,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
       &tok);
   configure_webview_core(v);
   if (!v->web) return;  // script dialog interception failed before navigation
-  v->web->add_WebResourceRequested(
+  HRESULT rhr = v->web->add_WebResourceRequested(
       Callback<ICoreWebView2WebResourceRequestedEventHandler>(
           [vid](ICoreWebView2 *, ICoreWebView2WebResourceRequestedEventArgs *a) -> HRESULT {
             View *v = find(vid);
@@ -1866,7 +2010,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  v->web->add_NavigationStarting(
+  HRESULT nhr = v->web->add_NavigationStarting(
       Callback<ICoreWebView2NavigationStartingEventHandler>(
           [vid](ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *a) -> HRESULT {
             View *v = find(vid);
@@ -1874,6 +2018,11 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
+  // (an unbridged site whose requests or navigations could not be watched: none, never left to load unwatched)
+  if (v->kind == 3 && v->unbridged && (FAILED(rhr) || FAILED(nhr))) {
+    drop_web(v, "its web view could not watch its requests and navigations", FAILED(rhr) ? rhr : nhr);
+    return;
+  }
   v->web->add_NavigationCompleted(
       Callback<ICoreWebView2NavigationCompletedEventHandler>(
           [vid](ICoreWebView2 *, ICoreWebView2NavigationCompletedEventArgs *a) -> HRESULT {
@@ -2192,9 +2341,16 @@ static void set_web_background(View *v, unsigned long rgba) {
   c2->put_DefaultBackgroundColor(c);
 }
 
+static void make_unbridged_web(View *v);
+
 static void make_web(View *v) {
   // (one ask for its web view at most: one under way, or made, is not asked again; a view that failed never again)
   if (v->creating || v->comp || v->failed) return;
+  // (an unbridged site: in the offline environment, never the run's)
+  if (v->kind == 3 && v->unbridged) {
+    make_unbridged_web(v);
+    return;
+  }
   // (a browser of a partition kept on the device: in that partition's own environment, its folder there)
   if (v->kind == 5 && v->opts.persistent) {
     make_kept_web(v);
@@ -2248,6 +2404,102 @@ static void make_web(View *v) {
 static const wchar_t *runtime_dir(void) {
   const wchar_t *d = invar_wgetenv(L"INVAR_WEBVIEW2_DIR");
   return d && *d ? d : NULL;
+}
+
+static bool default_env_dir(std::wstring &out);
+
+// The unbridged sites waiting on their environment, failed (`why`) or made.
+static void unbridged_env_came(const char *why, HRESULT hr) {
+  std::vector<View *> waiting;
+  for (auto &kv : views) {
+    View *o = kv.second;
+    if (o->kind == 3 && o->unbridged && !o->closed && !o->failed && !o->comp && !o->creating && !o->make_after_frame)
+      waiting.push_back(o);
+  }
+  for (View *o : waiting) {
+    if (why) fail(o, why, hr);
+    else make_web(o);
+  }
+}
+
+// The unbridged sites' offline environment asked for, once, in a folder beside the run's (<its folder>-unbridged:
+// WebView2 takes one set of browser arguments a folder, and none of it inside another's).
+static void ensure_unbridged_env(void) {
+  if (unbridged_env_state != 0) return;
+  unbridged_env_state = 1;
+  std::wstring dir;
+  int made_dir = ERROR_PATH_NOT_FOUND;
+  if (default_env_dir(dir)) {
+    dir += L"-unbridged";
+    made_dir = SHCreateDirectoryExW(NULL, dir.c_str(), NULL);
+  }
+  if (made_dir != ERROR_SUCCESS && made_dir != ERROR_ALREADY_EXISTS && made_dir != ERROR_FILE_EXISTS) {
+    vlog("view: no folder for the offline WebView2 environment (%d)", made_dir);
+    unbridged_env_state = -1;
+    unbridged_env_came("no folder for an offline web view", HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME));
+    return;
+  }
+  // (the runtime's own version asked at least: the one there, else an early Evergreen one)
+  std::wstring target_ver = L"109.0.1518.46";
+  LPWSTR ver = NULL;
+  if (SUCCEEDED(GetAvailableCoreWebView2BrowserVersionString(runtime_dir(), &ver)) && ver && *ver) {
+    target_ver = ver;
+    // (a channel's name after it, "120.0.2210.7 canary": the version alone)
+    size_t sp = target_ver.find(L' ');
+    if (sp != std::wstring::npos) target_ver.resize(sp);
+  }
+  CoTaskMemFree(ver);
+  ComPtr<OfflineEnvOptions> opts = Microsoft::WRL::Make<OfflineEnvOptions>(target_ver);
+  HRESULT hr = opts ? CreateCoreWebView2EnvironmentWithOptions(
+                          runtime_dir(), dir.c_str(), opts.Get(),
+                          Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
+                              [](HRESULT r, ICoreWebView2Environment *e) -> HRESULT {
+                                if (FAILED(r) || !e) {
+                                  unbridged_env_state = -1;
+                                  vlog("view: no offline WebView2 environment (0x%08lx)", (unsigned long)r);
+                                  unbridged_env_came("no offline WebView2 environment", r);
+                                  return S_OK;
+                                }
+                                unbridged_env = e;
+                                unbridged_env_state = 2;
+                                unbridged_env_came(NULL, S_OK);
+                                return S_OK;
+                              }).Get())
+                    : E_OUTOFMEMORY;
+  if (FAILED(hr)) {
+    vlog("view: the offline WebView2 environment could not be asked for (0x%08lx)", (unsigned long)hr);
+    unbridged_env_state = -1;
+    unbridged_env_came("no offline WebView2 environment", hr);
+  }
+}
+
+// An unbridged site's web view: in the offline environment (unbridged_env, its requests' answers made by it),
+// InPrivate where the runtime has it; none where that environment cannot be had (fail-closed: never the run's).
+static void make_unbridged_web(View *v) {
+  ensure_unbridged_env();
+  if (unbridged_env_state == 1) return;  // (made as it comes: unbridged_env_came)
+  if (unbridged_env_state < 0 || !unbridged_env) {
+    fail(v, "no offline WebView2 environment", E_FAIL);
+    return;
+  }
+  ComPtr<ICoreWebView2Environment3> e3;
+  if (FAILED(unbridged_env.As(&e3))) {
+    fail(v, "this WebView2 runtime hosts no visuals", E_NOINTERFACE);
+    return;
+  }
+  v->env = unbridged_env;
+  v->creating = true;
+  ComPtr<ICoreWebView2Environment10> e10;
+  ComPtr<ICoreWebView2ControllerOptions> opts;
+  HRESULT hr;
+  if (SUCCEEDED(unbridged_env.As(&e10)) && SUCCEEDED(e10->CreateCoreWebView2ControllerOptions(&opts))) {
+    opts->put_IsInPrivateModeEnabled(TRUE);
+    hr = e10->CreateCoreWebView2CompositionControllerWithOptions((HWND)mb_app_hwnd(), opts.Get(),
+                                                                 made_when(v->vid).Get());
+  } else {
+    hr = e3->CreateCoreWebView2CompositionController((HWND)mb_app_hwnd(), made_when(v->vid).Get());
+  }
+  if (FAILED(hr)) v->creating = false, fail(v, "its web view could not be asked for", hr);
 }
 
 // ---- a partition kept on the device (NativeView::browser's `persistent`, a named partition's alone) ----
@@ -2638,10 +2890,10 @@ static void fail_env(HRESULT hr) {
   win_cookie_on_ephemeral_env("no WebView2 environment");
 }
 
-static void make_env(void) {
-  env_state = 1;
-  // (this app's own, data_root.h mb_webview2_dir: <INVAR_DATA_DIR>\webview2, else in the temporary folder, kept apart
-  // from another app's run by the same user by this program's tag, and emptied as the system empties that folder)
+// The run's WebView2 folder: this app's own, data_root.h mb_webview2_dir: <INVAR_DATA_DIR>\webview2, else in the
+// temporary folder, kept apart from another app's run by the same user by this program's tag, and emptied as the
+// system empties that folder; false where none may be had (mb_webview2_dir_allowed).
+static bool default_env_dir(std::wstring &out) {
   const wchar_t *said = mb_win_data_said();
   const int only = mb_win_data_dir_only();
   wchar_t temp[MAX_PATH + 1] = L"";
@@ -2651,12 +2903,20 @@ static void make_env(void) {
   }
   wchar_t dir[MAX_PATH * 2];
   if (!mb_webview2_dir(said, temp, app_tag().c_str(), dir, MAX_PATH * 2)) dir[0] = 0;
-  if (!mb_webview2_dir_allowed(only, said, temp, dir)) {
+  if (!mb_webview2_dir_allowed(only, said, temp, dir)) return false;
+  out = dir;
+  return true;
+}
+
+static void make_env(void) {
+  env_state = 1;
+  std::wstring dir;
+  if (!default_env_dir(dir)) {
     fail_env(HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME));
     return;
   }
   HRESULT hr = CreateCoreWebView2EnvironmentWithOptions(
-      runtime_dir(), dir, NULL,
+      runtime_dir(), dir.c_str(), NULL,
       Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
           [](HRESULT r, ICoreWebView2Environment *e) -> HRESULT {
             if (FAILED(r) || !e) {
