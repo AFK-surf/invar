@@ -3981,6 +3981,26 @@ static void test_scan_holes_and_frost(CAMetalLayer *layer) {
 }
 @end
 
+// A layer whose next nextDrawable, once armed, says it was entered and holds there till let go of (10 s at most), then
+// hands out a real drawable: the presenting queue's wait for a drawable made to last as long as the test needs to look
+// at it, never left to how soon a loaded machine's swapchain gives one back.
+@interface MockBlockingDrawableLayer : CAMetalLayer {
+@public
+  atomic_int block_next;
+  dispatch_semaphore_t entered;
+  dispatch_semaphore_t let_go;
+}
+@end
+@implementation MockBlockingDrawableLayer
+- (id<CAMetalDrawable>)nextDrawable {
+  if (atomic_exchange(&block_next, 0)) {
+    if (entered) dispatch_semaphore_signal(entered);
+    if (let_go) dispatch_semaphore_wait(let_go, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+  }
+  return [super nextDrawable];
+}
+@end
+
 // Start both canvases with the same retained pixels. Compare each update to the unfiltered
 // upload and the normal damage planner, including instances that depend on adjacent rows.
 static void test_partial_ring(id<MTLTexture> ref) {
@@ -5217,43 +5237,44 @@ static void test_present_busy_of(CAMetalLayer *layer, CAMetalLayer *layer2) {
   }
   present_drain();
   CHECK(built == 4 && atomic_load(&present_replaced) == r0);
-  // 7. the presenting queue truly waiting on nextDrawable (every drawable of a layer of its own held here, no timeout:
-  // it waits till one goes back, however late a loaded machine starts it): busy while it waits, not after. The
-  // drawables are taken and let go of in a pool of their own, so each goes back to its layer as it is let go of (left
-  // in main's pool they never would, and every later frame of that layer would wait on the swapchain: 68 s more of
-  // this test's run); the window's own layer is put back after, untouched.
+  // 7. the presenting queue truly waiting on nextDrawable (a layer of its own that holds its next nextDrawable till
+  // the test lets go: busy while it waits, a tick asking first builds nothing, and not busy after). The layer says
+  // when the wait has begun, so nothing here depends on how soon a loaded machine starts the queue or gives a
+  // drawable back; the window's own layer is put back after, untouched.
   @autoreleasepool {
     // (INVAR_PARTIAL_CHECK draws every frame on the main thread, in its transaction: nothing then waits on the queue,
-    // and the main thread's own wait for a drawable ends by the timeout, never held here for good)
+    // and the layer is never armed, or the main thread would hold itself)
     int on_queue = !partial_checking();
-    CAMetalLayer *busy_layer = [CAMetalLayer layer];
-    busy_layer.allowsNextDrawableTimeout = on_queue ? NO : YES;
+    MockBlockingDrawableLayer *busy_layer = [MockBlockingDrawableLayer layer];
     mb_render_init(busy_layer);
     mb_render_set_size(400, 300, 2);
     present_drain();
-    // (everything holding the drawables, the array too (never autoreleased), let go of as this pool ends: before the
-    // queue is drained, which waits for them to go back)
-    @autoreleasepool {
-      NSMutableArray *held = [[NSMutableArray alloc] init];
-      @autoreleasepool {
-        for (NSUInteger k = 0; k < busy_layer.maximumDrawableCount; k++) {
-          id<CAMetalDrawable> d = [busy_layer nextDrawable];
-          if (d) [held addObject:d];
-        }
+    if (on_queue) {
+      busy_layer->entered = dispatch_semaphore_create(0);
+      busy_layer->let_go = dispatch_semaphore_create(0);
+      atomic_store(&busy_layer->block_next, 1);
+    }
+    plain_frame(&s, 90);
+    mb_host_render_dirty(0, 0, 400, 300);
+    mb_render_present(s.d, s.n, 1, 1, 1);
+    if (on_queue) {
+      long got = dispatch_semaphore_wait(busy_layer->entered, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC));
+      CHECK(got == 0);
+      CHECK(atomic_load(&render_wins[0].waiting_drawable) == 1 && mb_render_present_busy_of(0) == 1);
+      // (a tick asking first builds no frame while the queue waits, none taken over)
+      r0 = atomic_load(&present_replaced);
+      built = 0;
+      for (int k = 0; k < 3; k++) {
+        if (mb_render_present_busy_of(0)) continue;
+        plain_frame(&s, 91 + k);
+        mb_host_render_dirty(0, 0, 400, 300);
+        mb_render_present(s.d, s.n, 1, 1, 1);
+        built++;
       }
-      CHECK(held.count == busy_layer.maximumDrawableCount);
-      plain_frame(&s, 90);
-      mb_host_render_dirty(0, 0, 400, 300);
-      mb_render_present(s.d, s.n, 1, 1, 1);
-      int saw = 0;
-      for (double until = CACurrentMediaTime() + 10.0; on_queue && !saw && CACurrentMediaTime() < until;) {
-        saw = atomic_load(&render_wins[0].waiting_drawable) != 0 && mb_render_present_busy_of(0) == 1;
-        if (!saw) usleep(1000);
-      }
-      if (on_queue) CHECK(saw);
-      // (always let go: the wait ends as the drawables go back)
-      [held removeAllObjects];
-      held = nil;
+      CHECK(built == 0 && atomic_load(&present_replaced) == r0);
+      // (always let go, even when the wait was never seen to begin)
+      atomic_store(&busy_layer->block_next, 0);
+      dispatch_semaphore_signal(busy_layer->let_go);
     }
     present_drain();
     CHECK(atomic_load(&render_wins[0].waiting_drawable) == 0 && mb_render_present_busy_of(0) == 0);

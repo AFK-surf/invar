@@ -7896,7 +7896,15 @@ static BOOL cl_range_is(id<MBDisplayLink> l, float lo, float hi, float pref) {
 static void cl_power(int low) {
   test_low_power_mode = low;
   [NSNotificationCenter.defaultCenter postNotificationName:NSProcessInfoPowerStateDidChangeNotification object:nil];
-  [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+  // (the observer hands the refresh to the main queue: a block queued after it runs after it, however late a loaded
+  // machine gets to either; never a fixed wait)
+  __block BOOL drained = NO;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    drained = YES;
+  });
+  for (double deadline = CACurrentMediaTime() + 5.0; !drained && CACurrentMediaTime() < deadline;)
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+  CHECK(drained);
 }
 static void cl_tick(MBView *v, MockQuietLink *l, double at) {
   test_media_held = at;
@@ -7907,6 +7915,7 @@ static void cl_tick(MBView *v, MockQuietLink *l, double at) {
 static void test_mac_closed_loop_present(MBView *v0, MBWinSlot *s0) {
   (void)s0;
   int saved_active = win_active;
+  int saved_frames_drawn = frames_drawn;
   uint64_t saved_asleep = asleep_at;
   int saved_screens = screens_asleep;
   int saved_seen = window_seen;
@@ -8112,6 +8121,7 @@ static void test_mac_closed_loop_present(MBView *v0, MBWinSlot *s0) {
   screens_asleep = saved_screens;
   window_seen = saved_seen;
   embed_mode = saved_embed;
+  frames_drawn = saved_frames_drawn;
   v0.wantFrame = saved_v0_want;
   if (saved_v0_want) [v0 requestFrame];
   printf("mac_tray_panel_test: closed-loop present + low power range ok\n");
