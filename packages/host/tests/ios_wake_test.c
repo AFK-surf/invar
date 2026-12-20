@@ -180,14 +180,14 @@ static void tick(Sim *s, double target, double period) {
   double stamp = target - period;  // (the link's timestamp: its tick's display frame)
   mb_ios_wake_display(&s->w, s->top, target - s->now);
   link_rate(s);
-  int busy = !s->script && (s->want || s->w.wake_for >= 0 || s->drive_on) && present_busy(s);
-  int t = mb_ios_wake_tick_for(&s->w, target, period, s->want, busy);
-  if (s->drive_on && (s->want || t == MB_IOS_TICK_DRAW || t == MB_IOS_TICK_BUSY)) s->drive_on = 0;
-  if (s->drive_on && !s->want && t != MB_IOS_TICK_DRAW && t != MB_IOS_TICK_BUSY) {
-    if (busy) {
-      s->deferred++;
-      return;
-    }
+  int busy = mb_ios_wake_checks_busy(&s->w, s->want, s->drive_on, s->script) && present_busy(s);
+  MBIosTickPlan plan = mb_ios_wake_tick_plan(&s->w, target, period, s->want, s->drive_on, busy);
+  if (plan.stop_drive) s->drive_on = 0;
+  switch (plan.action) {
+  case MB_IOS_STEP_BUSY_DRIVE:
+    s->deferred++;
+    return;
+  case MB_IOS_STEP_DRIVE:
     s->frame_late = mb_frame_late_from_target(s->last_target, stamp);
     if (target < s->drive_until - 1.0e-6) {  // (mb_render_drive_present: groups.h's mb_drive_due)
       s->drive_presents++;
@@ -197,24 +197,17 @@ static void tick(Sim *s, double target, double period) {
     }
     s->drive_on = 0;
     s->want = 1;
-    t = MB_IOS_TICK_DRAW;
-  }
-  if (t == MB_IOS_TICK_BUSY) {
+    break;
+  case MB_IOS_STEP_BUSY:
     s->deferred++;
-    timer_sync(s);
-    link_rate(s);
+    if (plan.sync_timer) timer_sync(s);
+    if (plan.rate_again) link_rate(s);
     return;
-  }
-  if (t == MB_IOS_TICK_WAIT) {
+  case MB_IOS_STEP_WAIT:
     s->waits++;
     s->last_target = -1;
     return;
-  }
-  if (t == MB_IOS_TICK_DRAW && !s->want) {
-    timer_sync(s);
-    s->want = 1;
-  }
-  if (!s->want) {
+  case MB_IOS_STEP_IDLE:
     s->last_target = -1;
     if (s->last_settle >= 0 && target - s->last_settle < 15.0) {
       if (s->settle_left > 0) return;
@@ -230,6 +223,10 @@ static void tick(Sim *s, double target, double period) {
     link_stop(s);
     s->last_settle = -1;
     return;
+  default:  // MB_IOS_STEP_DRAW
+    if (plan.sync_timer) timer_sync(s);
+    if (plan.set_want) s->want = 1;
+    break;
   }
   s->frame_late = mb_frame_late_from_target(s->last_target, stamp);
   s->last_motion_paced = s->w.paced_hz > 0;  // (mb_render_frame_motion's paced)
@@ -237,15 +234,9 @@ static void tick(Sim *s, double target, double period) {
   draw_for(s, target);
   s->last_target = mb_frame_late_next(s->want, target);
   s->last_settle = -1;
-  if (mb_ios_wake_keeps_paced(&s->w, s->want, s->background)) {
-    link_rate(s);
-    return;
-  }
-  if (s->drive_on && !s->want) {
-    link_rate(s);
-    return;
-  }
-  if (!s->want && s->settle_left == 0) link_stop(s);
+  int after = mb_ios_wake_after_draw(&s->w, s->want, s->drive_on, s->background);
+  if (after == MB_IOS_AFTER_RATE) link_rate(s);
+  else if (after == MB_IOS_AFTER_IDLE && s->settle_left == 0) link_stop(s);
 }
 
 // the wake's timer's handler
@@ -927,7 +918,105 @@ static void test_busy_background_and_settle(void) {
   printf("ios_wake_test: busy_background_and_settle ok\n");
 }
 
+// 16. The tick's decisions themselves (mb_ios_wake_checks_busy, mb_ios_wake_tick_plan, mb_ios_wake_after_draw), each
+// way they can go.
+static int plan_is(MBIosTickPlan p, int action, int stop_drive, int set_want, int sync_timer, int rate_again) {
+  return p.action == action && p.stop_drive == stop_drive && p.set_want == set_want && p.sync_timer == sync_timer &&
+         p.rate_again == rate_again;
+}
+#define PLAN_CHECK(p, ...)                                                                                       \
+  CHECK(plan_is(p, __VA_ARGS__), "plan: action %d stop_drive %d set_want %d sync_timer %d rate_again %d", (p).action, \
+        (p).stop_drive, (p).set_want, (p).sync_timer, (p).rate_again)
+
+static void test_tick_decisions(void) {
+  MBIosWake idle = MB_IOS_WAKE_INIT;
+  MBIosWake waiting = MB_IOS_WAKE_INIT;
+  waiting.wake_for = 2000.0;
+  // checks_busy: never scripted; an idle settle tick asks nothing; a frame asked for, a wake, the host's frames ask
+  CHECK(!mb_ios_wake_checks_busy(&idle, 0, 0, 0), "idle asks");
+  CHECK(mb_ios_wake_checks_busy(&idle, 1, 0, 0), "want does not ask");
+  CHECK(mb_ios_wake_checks_busy(&waiting, 0, 0, 0), "wake does not ask");
+  CHECK(mb_ios_wake_checks_busy(&idle, 0, 1, 0), "drive does not ask");
+  CHECK(!mb_ios_wake_checks_busy(&idle, 1, 0, 1), "scripted want asks");
+  CHECK(!mb_ios_wake_checks_busy(&waiting, 0, 1, 1), "scripted wake+drive asks");
+
+  double vs = 1000.0 / 120.0;
+  MBIosWake w;
+  MBIosTickPlan p;
+  // nothing: idle
+  w = idle;
+  p = mb_ios_wake_tick_plan(&w, 1000.0, vs, 0, 0, 0);
+  PLAN_CHECK(p, MB_IOS_STEP_IDLE, 0, 0, 0, 0);
+  // a frame asked for: drawn, no timer to touch, no want to set
+  w = idle;
+  p = mb_ios_wake_tick_plan(&w, 1000.0, vs, 1, 0, 0);
+  PLAN_CHECK(p, MB_IOS_STEP_DRAW, 0, 0, 0, 0);
+  // the wake come due: drawn, its timer let go of, a frame asked for
+  w = waiting;
+  w.timer_at = 2000.0 - 2 * vs;
+  p = mb_ios_wake_tick_plan(&w, 2000.0, vs, 0, 0, 0);
+  PLAN_CHECK(p, MB_IOS_STEP_DRAW, 0, 1, 1, 0);
+  CHECK(w.wake_for < 0 && w.timer_at < 0, "wake met: wake %.2f timer %.2f", w.wake_for, w.timer_at);
+  // the wake near: waited for
+  w = waiting;
+  p = mb_ios_wake_tick_plan(&w, 2000.0 - vs, vs, 0, 0, 0);
+  PLAN_CHECK(p, MB_IOS_STEP_WAIT, 0, 0, 0, 0);
+  // the wake far: idle
+  w = waiting;
+  p = mb_ios_wake_tick_plan(&w, 1500.0, vs, 0, 0, 0);
+  PLAN_CHECK(p, MB_IOS_STEP_IDLE, 0, 0, 0, 0);
+  // busy: a frame asked for held back, the wake come due held back (kept), the timer and the rate told again
+  w = idle;
+  p = mb_ios_wake_tick_plan(&w, 1000.0, vs, 1, 0, 1);
+  PLAN_CHECK(p, MB_IOS_STEP_BUSY, 0, 0, 1, 1);
+  w = waiting;
+  p = mb_ios_wake_tick_plan(&w, 2000.0, vs, 0, 0, 1);
+  PLAN_CHECK(p, MB_IOS_STEP_BUSY, 0, 0, 1, 1);
+  CHECK(w.wake_for == 2000.0, "busy kept the wake: %.2f", w.wake_for);
+  // the host's frames on, nothing of the app's: presented, or held back busy, never stopped
+  w = idle;
+  p = mb_ios_wake_tick_plan(&w, 1000.0, vs, 0, 1, 0);
+  PLAN_CHECK(p, MB_IOS_STEP_DRIVE, 0, 0, 0, 0);
+  w = idle;
+  p = mb_ios_wake_tick_plan(&w, 1000.0, vs, 0, 1, 1);
+  PLAN_CHECK(p, MB_IOS_STEP_BUSY_DRIVE, 0, 0, 0, 0);
+  w = waiting;
+  p = mb_ios_wake_tick_plan(&w, 1500.0, vs, 0, 1, 0);
+  PLAN_CHECK(p, MB_IOS_STEP_DRIVE, 0, 0, 0, 0);
+  // the host's frames ended by the app's: a frame asked for, a wake come due, a wake come due with the queue busy
+  w = idle;
+  p = mb_ios_wake_tick_plan(&w, 1000.0, vs, 1, 1, 0);
+  PLAN_CHECK(p, MB_IOS_STEP_DRAW, 1, 0, 0, 0);
+  w = idle;
+  p = mb_ios_wake_tick_plan(&w, 1000.0, vs, 1, 1, 1);
+  PLAN_CHECK(p, MB_IOS_STEP_BUSY, 1, 0, 1, 1);
+  w = waiting;
+  p = mb_ios_wake_tick_plan(&w, 2000.0, vs, 0, 1, 0);
+  PLAN_CHECK(p, MB_IOS_STEP_DRAW, 1, 1, 1, 0);
+  w = waiting;
+  p = mb_ios_wake_tick_plan(&w, 2000.0, vs, 0, 1, 1);
+  PLAN_CHECK(p, MB_IOS_STEP_BUSY, 1, 0, 1, 1);
+
+  // after_draw
+  MBIosWake paced = MB_IOS_WAKE_INIT;
+  paced.paced_hz = 20;
+  paced.paced_at = 1045.0;
+  paced.wake_for = 1045.0;
+  CHECK(mb_ios_wake_after_draw(&paced, 0, 0, 0) == MB_IOS_AFTER_RATE, "paced: rate");
+  CHECK(mb_ios_wake_after_draw(&paced, 0, 0, 1) == MB_IOS_AFTER_IDLE, "paced in the background: idle");
+  CHECK(mb_ios_wake_after_draw(&paced, 1, 0, 0) == MB_IOS_AFTER_KEEP, "paced, another asked: keep");
+  CHECK(mb_ios_wake_after_draw(&idle, 0, 1, 0) == MB_IOS_AFTER_RATE, "drive: rate");
+  CHECK(mb_ios_wake_after_draw(&idle, 0, 1, 1) == MB_IOS_AFTER_RATE, "drive in the background: rate");
+  CHECK(mb_ios_wake_after_draw(&idle, 1, 1, 0) == MB_IOS_AFTER_KEEP, "drive, another asked: keep");
+  CHECK(mb_ios_wake_after_draw(&idle, 0, 0, 0) == MB_IOS_AFTER_IDLE, "nothing: idle");
+  CHECK(mb_ios_wake_after_draw(&waiting, 0, 0, 0) == MB_IOS_AFTER_IDLE, "a wake not paced: idle");
+  CHECK(mb_ios_wake_after_draw(&idle, 1, 0, 0) == MB_IOS_AFTER_KEEP, "another asked: keep");
+  CHECK(mb_ios_wake_after_draw(&idle, 1, 0, 1) == MB_IOS_AFTER_KEEP, "another asked in the background: keep");
+  printf("ios_wake_test: tick_decisions ok\n");
+}
+
 int main(void) {
+  test_tick_decisions();
   test_rate_range();
   test_busy_continuous();
   test_busy_drive();
