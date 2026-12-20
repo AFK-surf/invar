@@ -11,6 +11,61 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 
+function arrayConstructors(src) {
+  // Keep offsets into the host file, even for an escaped newline inside a C or Java literal.
+  const code = src.replace(/\\n/g, ' \n').replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, s => ' '.repeat(s.length));
+  return code.matchAll(/\b(?:float|int|uint|bool|[biu]?vec[234]|mat[234](?:x[234])?)\s*\[[^\]]*\]\s*\(/g);
+}
+
+test('GLSL ES array constructor scanner distinguishes comments, declarations and expressions', () => {
+  const count = src => [...arrayConstructors(src)].length;
+  assert.equal(count('// note\\nfloat a[1] = float[1](1.0);'), 1);
+  assert.equal(count('mat2x3[1](m); bvec2[1](v); uint[N + 1](x); vec3[](v);'), 4);
+  assert.equal(count('/* float[1](1.0) */ float a[1]; // int[](1)\nmyvec2[1](v);'), 0);
+});
+
+test('GLSL ES shaders avoid array constructors rejected by Mali (S0032)', () => {
+  const failures = [];
+  for (const file of ['web/host.js', 'packages/host/native/gles_render.h', 'packages/host/native/linux_render.c',
+    'packages/host/native/corner_sl.h', 'android/app/src/main/java/dev/invar/Streams.java']) {
+    const web = file === 'web/host.js';
+    const host = web ? source : readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+    // Include interpolated helpers and macro bodies even when they lack a #version header.
+    const fragments = web ? /`[^`]*`/g : /"(?:\\.|[^"\\\n])*"(?:[\s+\\]*"(?:\\.|[^"\\\n])*")*/g;
+    for (const fragment of host.matchAll(fragments)) {
+      const src = web ? fragment[0] : fragment[0].replace(/"[\s+\\]*"/g, s => ' '.repeat(s.length));
+      for (const hit of arrayConstructors(src)) {
+        const line = host.slice(0, fragment.index + hit.index).split('\n').length;
+        failures.push(`${file}:${line}: ${hit[0]}`);
+      }
+    }
+  }
+  assert.equal(failures.length, 0, failures.join('\n'));
+});
+
+test('expanded WebGL2 shaderSource inputs avoid Mali S0032', () => {
+  // Drive every program slot through the host's own generators in a disposable mock context.
+  const instrumented = source.replace('function compileRaw(', `
+    H.compileAll = () => inWin(0, () => {
+      for (coldDraws of [null, {}]) {
+        for (let i = 0; i < PROGRAM_COUNT; i++) startProg(i);
+      }
+      for (let mode = 0; mode <= POST_MODES; mode++) startPostMode(mode);
+      for (const fs of [FS_FLAT, FS_RECT, AD_FS, AD_PEAK_FS, VEIL_FS]) compileRaw(gl.FRAGMENT_SHADER, fs);
+      return ensureMeshProg();
+    });
+    function compileRaw(`);
+  const b = makeBrowser({ parallel: false }, instrumented);
+  assert.ok(b.H.compileAll());
+  assert.ok(b.gl.postModes().includes(4));
+  assert.equal(b.H.shaderCreate(1, 'vec4 invar_frag(vec2 uv) { return vec4(uv, 0., 1.); }'), 1);
+  for (const src of new Set(b.gl.shaderSrc.values())) {
+    for (const hit of arrayConstructors(src)) {
+      assert.fail(`shaderSource line ${src.slice(0, hit.index).split('\n').length}: ${hit[0]}`);
+    }
+  }
+});
+
 const VERTEX_SHADER = 0x8b31;
 const FRAGMENT_SHADER = 0x8b30;
 
@@ -213,7 +268,7 @@ function makeMockGl({ parallel, fenceSync = false, failLink = null, f16 = null, 
   };
 }
 
-function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null, ctx2d = null } = {}) {
+function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, search = '', failLink = null, onFrame = null, onBootStage = null, f16 = null, completionStatus = null, syncStatus = null, useIdle = true, nowRef = null, idleDeadline = null, fenceReturnsNull = null, ctx2d = null } = {}, hostSource = source) {
   const element = () => ({
     style: {},
     attributes: [],
@@ -342,7 +397,7 @@ function makeBrowser({ parallel = true, fenceSync = false, webdriver = false, se
     },
   };
   win.window = win;
-  vm.runInNewContext(source, win, { filename: 'host.js' });
+  vm.runInNewContext(hostSource, win, { filename: 'host.js' });
   const H = win.__mbhost;
   if (onBootStage) H.setBootStage(onBootStage);
   H.run('test', () => { if (onFrame) onFrame(H); }, () => {}, () => {}, () => {}, () => {});

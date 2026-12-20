@@ -356,6 +356,8 @@ def native_path_jobs(norm: str) -> frozenset[str]:
         or base.endswith(".hlsl")
     ):
         return frozenset({"win-shaders", "win-host-tests", "win-embed-smoke"})
+    if rel == "linux_render.c":
+        return frozenset({"linux-native", "linux-x86_64", "linux-static-js-java"})
     if rel.startswith("gles_"):
         return frozenset({"linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"})
     if rel.startswith("egl_"):
@@ -1514,6 +1516,9 @@ def self_test() -> int:
         ("win-shaders.yml", "packages/host/native/win_shaders_baked.h", ["win-host-tests"], False),
         ("ci.yml", "packages/host/native/win_app.c", all_ci_jobs, False),
         ("ci.yml", "packages/host/native/win_render.h", all_ci_jobs, False),
+        ("ci.yml", "packages/host/native/corner_sl.h", ["linux-static-js-java"], True),
+        ("ci.yml", "android/app/src/main/java/dev/invar/Streams.java", ["linux-static-js-java"], True),
+        ("ci.yml", "packages/host/native/linux_render.c", ["linux-static-js-java"], True),
         ("ci.yml", "packages/host/native/gles_render.h", ["linux-native", "linux-x86_64", "linux-web-android", "linux-static-js-java"], True),
         ("ci.yml", "packages/host/native/gles_render.h", ["macos-arm64"], False),
         ("win-shaders.yml", "packages/host/native/gles_render.h", all_win_jobs, False),

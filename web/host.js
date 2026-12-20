@@ -3786,6 +3786,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
   #endif
   out vec4 o;
   #if POST_MODE == 0 || POST_MODE == 4
+  // Explicit taps avoid array constructors rejected by some Mali GLSL ES compilers.
+  vec4 mb_prog_row(vec4 ux, float y, float p1, float p2) {
+    return texture(u_src, vec2(ux.x, y)) * p2
+         + texture(u_src, vec2(ux.y, y)) * p1
+         + texture(u_src, vec2(ux.z, y)) * p1
+         + texture(u_src, vec2(ux.w, y)) * p2;
+  }
   // A progressive blur's look at deviation target_px (whole-size pixels) from its levels: u_src whole size, u_lv1..3
   // each Gaussian to sp^(j/k); under lv1's an exact 3x3 / 7x7 Gaussian of u_src going over to lv1, above it between
   // the levels by the log of the deviation, at sp or more the top level itself
@@ -3827,18 +3834,13 @@ ${makeVSBody(VS_AD_DECLS, VS_AD_BODY)}`;
         float inv_sum = 0.5 / (W1 + W2);
         float p1 = W1 * inv_sum;
         float p2 = W2 * inv_sum;
-        float ox[4] = float[4](-o2, -o1, o1, o2);
-        float pw[4] = float[4](p2, p1, p1, p2);
-        g_small = vec4(0.0);
-        for (int iy = 0; iy < 4; iy++) {
-          vec4 row = vec4(0.0);
-          float uy = clamp(c_uv.y + ox[iy] * m0.y, uv0_min.y, uv0_max.y);
-          for (int ix = 0; ix < 4; ix++) {
-            float ux = clamp(c_uv.x + ox[ix] * m0.x, uv0_min.x, uv0_max.x);
-            row += texture(u_src, vec2(ux, uy)) * pw[ix];
-          }
-          g_small += row * pw[iy];
-        }
+        vec4 offsets = vec4(-o2, -o1, o1, o2);
+        vec4 ux = clamp(vec4(c_uv.x) + offsets * m0.x, uv0_min.x, uv0_max.x);
+        vec4 uy = clamp(vec4(c_uv.y) + offsets * m0.y, uv0_min.y, uv0_max.y);
+        g_small = mb_prog_row(ux, uy.x, p1, p2) * p2
+                + mb_prog_row(ux, uy.y, p1, p2) * p1
+                + mb_prog_row(ux, uy.z, p1, p2) * p1
+                + mb_prog_row(ux, uy.w, p1, p2) * p2;
       }
       float blend_lo = min(1.1, sig1 * 0.45);
       float bt = clamp((target_px - blend_lo) / max(sig1 - blend_lo, 1e-4), 0.0, 1.0);
