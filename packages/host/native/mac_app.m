@@ -6939,6 +6939,9 @@ void mb_host_menu_setup(moonbit_string_t json_s) {
 // ---- Login auto-launch (@hostapi.auto_launch / set_auto_launch) ----
 // Dynamically loads ServiceManagement.framework so apps require zero extra -framework link flags.
 static id sm_main_app_service(void) {
+#ifdef MB_TEST_AUTO_LAUNCH
+  if (test_auto_launch_service) return test_auto_launch_service;
+#endif
   if (!in_bundle()) return nil;
   static dispatch_once_t once;
   dispatch_once(&once, ^{
@@ -6985,12 +6988,14 @@ static int32_t mac_auto_launch_val;
 static double mac_auto_launch_ts;
 static MacProbeState mac_auto_launch_inflight;
 
+static NSInteger mac_auto_launch_status(id svc) {
+  return ((NSInteger (*)(id, SEL))objc_msgSend)(svc, sel_registerName("status"));
+}
+
 static void mac_auto_launch_refresh_async(void) {
   mac_probe_async(&mac_auto_launch_inflight, ^int32_t{
     id svc = sm_main_app_service();
-    if (!svc) return 0;
-    NSInteger st = ((NSInteger (*)(id, SEL))objc_msgSend)(svc, sel_registerName("status"));
-    return st == 1 ? 1 : 0;  // SMAppServiceStatusEnabled == 1
+    return svc && mac_auto_launch_status(svc) == 1;
   }, ^(int32_t value) {
     BOOL changed = mac_auto_launch_val != value;
     mac_auto_launch_val = value;
@@ -7009,15 +7014,30 @@ int32_t mb_host_set_auto_launch(int32_t enabled) {
   @autoreleasepool {
     id svc = sm_main_app_service();
     if (!svc) return 0;
-    NSError *err = nil;
-    SEL sel = enabled ? sel_registerName("registerAndReturnError:") : sel_registerName("unregisterAndReturnError:");
-    BOOL ok = ((BOOL (*)(id, SEL, NSError *__autoreleasing *))objc_msgSend)(svc, sel, &err);
-    if (!ok) return 0;
+    NSInteger st = mac_auto_launch_status(svc);
+    // Drop any pre-write snapshot. ProbeAgain reads fresh status after this main queue turn.
     mac_probe_invalidate(&mac_auto_launch_inflight, &mac_auto_launch_ts);
-    mac_auto_launch_val = enabled ? 1 : 0;
+
+    // Enabled (1), NotRegistered (0) and NotFound (3) need no matching write.
+    // RequiresApproval (2) is off, but still needs unregister on explicit disable.
+    BOOL settled = enabled ? st == 1 : (st == 0 || st == 3);
+    NSError *err = nil;
+    BOOL ok = YES;
+    if (!settled) {
+      SEL sel = enabled ? sel_registerName("registerAndReturnError:") : sel_registerName("unregisterAndReturnError:");
+      ok = ((BOOL (*)(id, SEL, NSError *__autoreleasing *))objc_msgSend)(svc, sel, &err);
+      st = mac_auto_launch_status(svc);
+    }
+    mac_auto_launch_val = st == 1;
     mac_auto_launch_known = YES;
     mac_auto_launch_ts = mb_now_ms();
-    mac_auto_launch_refresh_async();
+    BOOL failed = enabled ? (!ok || st != 1) : (st != 0 && st != 3);
+    if (failed) {
+      fprintf(stderr, "invar: auto_launch %s failed (ok=%d status=%ld err=%s)\n",
+              enabled ? "register" : "unregister", (int)ok, (long)st,
+              err.localizedDescription.UTF8String ?: "none");
+      return 0;
+    }
     return 1;
   }
 }

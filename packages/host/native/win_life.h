@@ -2105,43 +2105,21 @@ int32_t mb_host_set_auto_launch(int32_t enabled) {
   return st == ERROR_SUCCESS ? 1 : 0;
 }
 
-static int contains_releases_segment_w(const WCHAR *s) {
-  static const WCHAR needle[] = L"\\releases\\";
-  if (!s) return 0;
-  for (const WCHAR *p = s; *p; p++) {
-    size_t i = 0;
-    while (needle[i] && p[i]) {
-      WCHAR a = p[i];
-      if (a >= L'A' && a <= L'Z') a = (WCHAR)(a - L'A' + L'a');
-      if (a != needle[i]) break;
-      i++;
-    }
-    if (!needle[i]) return 1;
-  }
-  return 0;
-}
+#include "win_auto_launch.h"
 
-// Self-heal an existing Run entry that still points directly into `\releases\<build>\` so login auto-launch
-// routes through the root stub launcher and never breaks after old-slot GC.
+// Repair old release slots and moved portable apps without changing Task Manager approval.
 static void auto_launch_heal(void) {
   if (window_run() || mb_win_has_package_identity()) return;
   WCHAR resolved[MAX_PATH * 2];
-  if (!launcher_exe_path(resolved, MAX_PATH * 2) || contains_releases_segment_w(resolved)) return;
+  if (!launcher_exe_path(resolved, MAX_PATH * 2)) return;
   WCHAR name[256];
   auto_launch_value_name(name, 256);
   HKEY key = NULL;
-  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_READ, &key) !=
-      ERROR_SUCCESS)
+  if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
+                    KEY_QUERY_VALUE | KEY_SET_VALUE, &key) != ERROR_SUCCESS)
     return;
-  WCHAR val[MAX_PATH * 2 + 32];
-  memset(val, 0, sizeof val);
-  DWORD type = 0, sz = (DWORD)(sizeof val - sizeof(WCHAR));
-  LSTATUS st = RegQueryValueExW(key, name, NULL, &type, (LPBYTE)val, &sz);
+  mb_win_auto_launch_heal_key(key, name, resolved);
   RegCloseKey(key);
-  if (st == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ)) {
-    val[sz / sizeof(WCHAR)] = 0;
-    if (val[0] && contains_releases_segment_w(val)) mb_host_set_auto_launch(1);
-  }
 }
 
 // ---- global hotkeys (@hostapi.hotkey_set / hotkey_clear) ----

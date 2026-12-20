@@ -137,6 +137,8 @@ static BOOL test_listen_access(void) {
 }
 #define CGPreflightListenEventAccess() test_listen_access()
 #define AXIsProcessTrusted() false
+#define MB_TEST_AUTO_LAUNCH 1
+static id test_auto_launch_service;
 #import "../native/mac_app.m"
 #undef AXIsProcessTrusted
 #undef CGPreflightListenEventAccess
@@ -2341,6 +2343,92 @@ static void wait_for_status_reads(void) {
   }, MB_TEST_WAIT_MOST, "background status reads", nil));
 }
 
+@interface MBTestLoginService : NSObject
+@property NSInteger current, post;
+@property BOOL ok;
+@property int registrations, removals, reads;
+@property(strong) dispatch_semaphore_t started, resume;
+@end
+
+@implementation MBTestLoginService
+- (NSInteger)status {
+  NSInteger snapshot = self.current;
+  if (!NSThread.isMainThread && ++self.reads == 1) {
+    if (self.started) dispatch_semaphore_signal(self.started);
+    if (self.resume) dispatch_semaphore_wait(self.resume, DISPATCH_TIME_FOREVER);
+  }
+  return snapshot;
+}
+- (BOOL)registerAndReturnError:(NSError **)err {
+  self.registrations++;
+  self.current = self.post;
+  return self.ok;
+}
+- (BOOL)unregisterAndReturnError:(NSError **)err {
+  self.removals++;
+  self.current = self.post;
+  return self.ok;
+}
+@end
+
+static void test_auto_launch(void) {
+  MBTestLoginService *svc = [MBTestLoginService new];
+  test_auto_launch_service = svc;
+  svc.current = 1;
+  CHECK(mb_host_set_auto_launch(1) && mb_host_auto_launch() == 1 && !svc.registrations);
+  svc.current = 0;
+  CHECK(mb_host_set_auto_launch(0) && !mb_host_auto_launch() && !svc.removals);
+  svc.current = 3;
+  CHECK(mb_host_set_auto_launch(0) && !mb_host_auto_launch() && !svc.removals);
+  svc.post = 2;
+  svc.ok = YES;
+  CHECK(!mb_host_set_auto_launch(1) && !mb_host_auto_launch() && svc.registrations == 1);
+  svc.ok = NO;
+  CHECK(!mb_host_set_auto_launch(1) && !mb_host_auto_launch() && svc.registrations == 2);
+  CHECK(!mb_host_set_auto_launch(0) && !mb_host_auto_launch() && svc.removals == 1);
+
+  svc.current = 0;
+  svc.started = dispatch_semaphore_create(0);
+  svc.resume = dispatch_semaphore_create(0);
+  mac_auto_launch_refresh_async();
+  dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MB_TEST_WAIT_MOST * NSEC_PER_SEC));
+  CHECK(dispatch_semaphore_wait(svc.started, deadline) == 0);
+  svc.ok = YES;
+  svc.post = 1;
+  CHECK(mb_host_set_auto_launch(1) && mac_auto_launch_inflight == ProbeAgain);
+  // Coalesce an activation into the pending retry. Only a publish restores the timestamp.
+  mac_refresh_active_permissions();
+  CHECK(mac_auto_launch_ts == 0 && mac_auto_launch_val == 1);
+  dispatch_semaphore_signal(svc.resume);
+  wait_for_status_reads();
+  CHECK(svc.reads == 2 && mac_auto_launch_ts != 0 && mb_host_auto_launch() == 1);
+
+  svc.current = 0;
+  mac_refresh_active_permissions();
+  wait_for_status_reads();
+  CHECK(svc.reads == 3 && mac_auto_launch_ts != 0 && !mb_host_auto_launch());
+  svc.current = 1;
+  svc.post = 0;
+  CHECK(mb_host_set_auto_launch(0) && !mb_host_auto_launch() && svc.removals == 2);
+  svc.current = 1;
+  svc.post = 1;
+  CHECK(!mb_host_set_auto_launch(0) && mb_host_auto_launch() == 1 && svc.removals == 3);
+  svc.current = 2;
+  svc.post = 0;
+  CHECK(mb_host_set_auto_launch(0) && !mb_host_auto_launch() && svc.removals == 4);
+  svc.current = 1;
+  svc.ok = NO;
+  CHECK(mb_host_set_auto_launch(0) && !mb_host_auto_launch() && svc.removals == 5);
+  svc.current = 3;
+  svc.ok = YES;
+  svc.post = 1;
+  CHECK(mb_host_set_auto_launch(1) && mb_host_auto_launch() == 1 && svc.registrations == 4);
+  CHECK(mac_auto_launch_inflight == ProbeIdle);
+  svc.post = 0;
+  CHECK(mb_host_set_auto_launch(0));
+  test_auto_launch_service = nil;
+}
+
 static void test_deferred_double_tap(void) {
   moonbit_string_t key = mb_string_from_ns(@"deferred");
   moonbit_string_t accel = mb_string_from_ns(@"DoubleMeta");
@@ -2444,6 +2532,7 @@ static void test_desktop_dock_and_permissions(void) {
   CHECK(mac_auto_launch_inflight == ProbeAgain && mac_dt_perm_inflight);
   for (int k = 0; k < 4; k++) CHECK(mac_perm_inflight[k] == ProbeAgain);
   wait_for_status_reads();
+  test_auto_launch();
   CHECK(permission_posts() == 0);
   CHECK(mb_host_permission_status(4, empty) >= 0);
   double t0 = mb_now_ms();
