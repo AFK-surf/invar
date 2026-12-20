@@ -506,14 +506,22 @@ test "view cycle look scales only the geometry and stroke width of a quadratic B
     wake_from: 0.0, look: fn(_) { look(scale=0.25) }, loc: "", spin_dir: 0, blink_from: 0.0, blink_half: 0.0 }
   cycle_tag(c.inst, 0, 1, cy)
   c.cycle_looks()
-  for i in 0..<inst_size {
-    let want = match i {
-      0 => before[0] + before[2] * 0.375f
-      1 => before[1] + before[3] * 0.375f
-      2 | 3 | 4 => before[i] * 0.25f
-      _ => before[i]
-    }
-    debug_assert(c.inst[i] == want, "quadratic field \{i}: \{c.inst[i]} vs \{want}")
+  // (about its middle: its ends and control point moved as points, its width a quarter, its box grown back to keep
+  // 1 pt for its AA: line.pion scale_kind10_inst)
+  let mx = before[0] + before[2] * 0.5f
+  let my = before[1] + before[3] * 0.5f
+  for j in [12, 14, 36] {
+    let bx = before[0] + before[j] * before[2]
+    let by = before[1] + before[j + 1] * before[3]
+    let gx = c.inst[0] + c.inst[j] * c.inst[2]
+    let gy = c.inst[1] + c.inst[j + 1] * c.inst[3]
+    debug_assert((gx - (mx + (bx - mx) * 0.25f)).abs() < 1.0e-3f && (gy - (my + (by - my) * 0.25f)).abs() < 1.0e-3f, "quadratic point \{j}")
+  }
+  debug_assert(c.inst[2] == before[2] * 0.25f + 1.5f && c.inst[3] == before[3] * 0.25f + 1.5f, "box with its margin")
+  debug_assert(c.inst[4] == before[4] * 0.25f && c.inst[6] == 1.0f, "width and form")
+  for i in 5..<inst_size {
+    if i == 6 || (i >= 12 && i < 16) || (i >= 36 && i < 38) { continue }
+    debug_assert(c.inst[i] == before[i], "quadratic field \{i}: \{c.inst[i]} vs \{before[i]}")
   }
   cycle_looks_begin()
 }

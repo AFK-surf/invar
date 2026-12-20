@@ -1,0 +1,397 @@
+import "paint"
+import "signals"
+import "view"
+
+// A GPU fill's quad (kind 18: shape.pion emit_quad) and a quadratic Bezier (kind 10) drawn scaled: by an ancestor's
+// View::scale (transform_insts_raw) or a cycle look (look_inst). Its vertices, mask, box and ink point must be the
+// same as emit_quad would pack of its vertices moved: else a ring's pieces open seams and gaps between them.
+
+fn k18_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("kind18_scale_test: " + msg)
+  }
+}
+
+fn k18_str(v : Array[Double]) -> String {
+  let mut out = "["
+  for x in v {
+    out = out + " \{x}"
+  }
+  out + " ]"
+}
+
+fn k18_near(a : Double, b : Double) -> Bool {
+  (a - b).abs() <= 2.0e-3
+}
+
+///|
+/// The vertices of instance `b` (x0, y0 .. x3, y3), where it draws them.
+fn k18_verts(a : FixedArray[Float], b : Int) -> Array[Double] {
+  let x = a[b].to_double()
+  let y = a[b + 1].to_double()
+  let w = a[b + 2].to_double()
+  let h = a[b + 3].to_double()
+  let out : Array[Double] = []
+  for s in [12, 14, 36, 38] {
+    out.push(x + a[b + s].to_double() * w)
+    out.push(y + a[b + s + 1].to_double() * h)
+  }
+  out
+}
+
+///|
+/// Twice the signed area of the polygon `v` (y down: above 0 clockwise on the screen).
+fn k18_area2(v : Array[Double]) -> Double {
+  let mut s = 0.0
+  for i in 0..<4 {
+    let j = (i + 1) % 4
+    s += v[2 * i] * v[2 * j + 1] - v[2 * j] * v[2 * i + 1]
+  }
+  s
+}
+
+///|
+/// Whether edge `e` of `v` (from vertex e to e + 1) joins (`px`, `py`) and (`qx`, `qy`), either way round.
+fn k18_edge_is(v : Array[Double], e : Int, px : Double, py : Double, qx : Double, qy : Double) -> Bool {
+  let f = (e + 1) % 4
+  let (ax, ay, bx, by) = (v[2 * e], v[2 * e + 1], v[2 * f], v[2 * f + 1])
+  (k18_near(ax, px) && k18_near(ay, py) && k18_near(bx, qx) && k18_near(by, qy)) ||
+  (k18_near(ax, qx) && k18_near(ay, qy) && k18_near(bx, px) && k18_near(by, py))
+}
+
+///|
+/// Checks instance `b` of `a` is emit_quad's packing of `want` (vertices before, moved by `sx`, `sy` about `ox`, `oy`
+/// and by `dx`, `dy`), with each edge's AA bit `mask` gave it and its ink point at `ink` moved.
+fn k18_check_packed(a : FixedArray[Float], b : Int, src : Array[Double], mask : Int, ink : (Double, Double), ox : Double, oy : Double, sx : Double, sy : Double, dx : Double, dy : Double, label : String) -> Unit {
+  let want : Array[Double] = []
+  for i in 0..<4 {
+    want.push(ox + (src[2 * i] - ox) * sx + dx)
+    want.push(oy + (src[2 * i + 1] - oy) * sy + dy)
+  }
+  let got = k18_verts(a, b)
+  let tri = a[b + 36] == a[b + 38] && a[b + 37] == a[b + 39]
+  k18_check(tri == (src[4] == src[6] && src[5] == src[7]), label + ": triangle kept a triangle")
+  // every vertex where it is moved to (in some order), clockwise still
+  for i in 0..<4 {
+    let mut found = false
+    for j in 0..<4 {
+      if k18_near(got[2 * j], want[2 * i]) && k18_near(got[2 * j + 1], want[2 * i + 1]) { found = true }
+    }
+    k18_check(found, label + ": vertex \{i} (\{want[2 * i]}, \{want[2 * i + 1]}) not drawn: \{k18_str(got)}")
+  }
+  k18_check(k18_area2(got) > 0.0, label + ": not clockwise: \{k18_str(got)}")
+  // each edge's AA as the edge it was
+  let m = a[b + 4].to_double().round().to_int()
+  k18_check(a[b + 4].to_double() == m.to_double(), label + ": mask \{a[b + 4]} not whole")
+  for e in 0..<4 {
+    let f = (e + 1) % 4
+    if k18_near(got[2 * e], got[2 * f]) && k18_near(got[2 * e + 1], got[2 * f + 1]) { continue }
+    let mut matched = false
+    for oe in 0..<4 {
+      let of = (oe + 1) % 4
+      if k18_edge_is(got, e, want[2 * oe], want[2 * oe + 1], want[2 * of], want[2 * of + 1]) {
+        matched = true
+        k18_check(((m >> e) & 1) == ((mask >> oe) & 1), label + ": edge \{e} AA \{(m >> e) & 1}, was \{(mask >> oe) & 1}")
+      }
+    }
+    k18_check(matched, label + ": edge \{e} is no edge it had")
+  }
+  // a box 1 pt beyond its vertices on every side (a triangle's at least that: triangle_axis widens it)
+  let x = a[b].to_double()
+  let y = a[b + 1].to_double()
+  let w = a[b + 2].to_double()
+  let h = a[b + 3].to_double()
+  let mut lx = got[0]
+  let mut hx = got[0]
+  let mut ly = got[1]
+  let mut hy = got[1]
+  for i in 1..<4 {
+    lx = dmin(lx, got[2 * i])
+    hx = dmax(hx, got[2 * i])
+    ly = dmin(ly, got[2 * i + 1])
+    hy = dmax(hy, got[2 * i + 1])
+  }
+  let margins = [lx - x, x + w - hx, ly - y, y + h - hy]
+  for g in margins {
+    k18_check(if tri { g >= 1.0 - 2.0e-3 } else { k18_near(g, 1.0) }, label + ": AA margin \{k18_str(margins)}")
+  }
+  if tri {
+    // the repeated vertex exact in f32: the shader's v_rr.zw * v_rect.zw - v2 is 0, fused or not
+    k18_check(a[b + 38] == a[b + 36] && a[b + 39] == a[b + 37], label + ": repeated vertex not the same bits")
+    let px = a[b + 36].to_double() * a[b + 2].to_double()
+    let py = a[b + 37].to_double() * a[b + 3].to_double()
+    k18_check(px.to_float().to_double() == px && py.to_float().to_double() == py, label + ": u2 * w not exact in f32")
+  }
+  // its ink point moved with it
+  let (ix, iy) = ink
+  let cx = x + w * 0.5 + a[b + 6].to_double()
+  let cy = y + h * 0.5 + a[b + 7].to_double()
+  k18_check(k18_near(cx, ox + (ix - ox) * sx + dx) && k18_near(cy, oy + (iy - oy) * sy + dy), label + ": ink (\{cx}, \{cy})")
+}
+
+// A quad and a triangle as a ring's pieces are, each with some edges AA'd (outside) and some not (shared diagonals).
+let k18_shapes : Array[(Array[Double], Int)] = [
+  ([31.3, 47.9, 88.6, 22.1, 97.2, 41.75, 40.05, 69.4], 5),
+  ([31.3, 47.9, 88.6, 22.1, 63.37, 70.81, 63.37, 70.81], 3),
+  ([10.0, 10.0, 70.0, 10.0, 70.0, 50.0, 10.0, 50.0], 15),
+  ([12.5, 80.25, 52.75, 61.5, 44.125, 99.0, 44.125, 99.0], 9),
+]
+
+fn k18_emit(c : Ctx, s : Array[Double], mask : Int) -> (Double, Double) {
+  let ink = ((s[0] + s[4]) * 0.5 + 3.0, (s[1] + s[5]) * 0.5 - 2.0)
+  c.ninst = 0
+  c.emit_quad(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], mask, 0xFFFFFFFFL, 1.0, ink_center=Some(ink))
+  k18_check(c.ninst == 1 && c.inst[5] == 18.0f, "emitted one quad")
+  ink
+}
+
+test "kind 18 quads drawn scaled by an ancestor (transform_insts_raw) are packed as emit_quad packs them" {
+  let c = Ctx::new()
+  push_clip(-4000.0, -4000.0, 4000.0, 4000.0)
+  for item in k18_shapes {
+    let (s, mask) = item
+    for sc in [(0.78, 0.78), (0.78, 0.52), (0.35, 0.35), (1.6, 1.25), (-0.78, 0.78), (0.78, -0.52), (-0.78, -0.52)] {
+      let (sx, sy) = sc
+      let ink = k18_emit(c, s, mask)
+      c.transform_insts_raw(0, 1, 60.0, 45.0, sx, sy, 7.5, -3.25, -1)
+      k18_check_packed(c.inst, 0, s, mask, ink, 60.0, 45.0, sx, sy, 7.5, -3.25, "view scale \{sx}x\{sy} of \{k18_str(s)}")
+      if sx > 0.0 && sy > 0.0 {
+        k18_check(c.inst[4] == mask.to_double().to_float(), "view scale \{sx}x\{sy}: mask kept \{c.inst[4]}")
+      }
+    }
+    // only moved: as it was, moved
+    let _ = k18_emit(c, s, mask)
+    let before : Array[Float] = []
+    for i in 0..<inst_size { before.push(c.inst[i]) }
+    c.transform_insts_raw(0, 1, 0.0, 0.0, 1.0, 1.0, 4.0, 2.0, -1)
+    for i in 2..<16 {
+      k18_check(c.inst[i] == before[i], "moved only: slot \{i} \{c.inst[i]} vs \{before[i]}")
+    }
+    for i in 36..<40 {
+      k18_check(c.inst[i] == before[i], "moved only: slot \{i} \{c.inst[i]} vs \{before[i]}")
+    }
+  }
+  pop_clip()
+}
+
+test "kind 18 quads drawn scaled by a cycle look (look_inst) are packed as emit_quad packs them" {
+  let c = Ctx::new()
+  push_clip(-4000.0, -4000.0, 4000.0, 4000.0)
+  for item in k18_shapes {
+    let (s, mask) = item
+    for sc in [(0.78, 0.78), (0.78, 0.52), (0.35, 0.35), (-0.78, 0.78), (-0.78, -0.52)] {
+      let (sx, sy) = sc
+      let ink = k18_emit(c, s, mask)
+      look_inst(c.inst, 0, look(sx=sx, sy=sy, dx=2.0, dy=-1.5), 50.0, 40.0)
+      k18_check_packed(c.inst, 0, s, mask, ink, 50.0, 40.0, sx, sy, 2.0, -1.5, "cycle look \{sx}x\{sy} of \{k18_str(s)}")
+      if sx > 0.0 && sy > 0.0 {
+        k18_check(c.inst[4] == mask.to_double().to_float(), "cycle look \{sx}x\{sy}: mask kept \{c.inst[4]}")
+      }
+    }
+  }
+  pop_clip()
+}
+
+test "a quadratic Bezier drawn scaled by an ancestor keeps its control point and ends where they are moved to" {
+  for sc in [(0.78, 0.78), (0.78, 0.52), (0.35, 0.35), (1.5, 1.5)] {
+    let (sx, sy) = sc
+    let sn = Scene::new()
+    sn.emit_quad_bezier(20.0, 100.0, 120.0, 0.0, 220.0, 100.0, 6.0, rgba(30, 120, 240, 255))
+    let c = Ctx::new()
+    c.inst = sn.inst
+    c.ninst = 1
+    let a = c.inst
+    let pts = [20.0, 100.0, 220.0, 100.0, 120.0, 0.0]
+    let at : Array[Double] = []
+    for j in [12, 14, 36] {
+      at.push(a[0].to_double() + a[j].to_double() * a[2].to_double())
+      at.push(a[1].to_double() + a[j + 1].to_double() * a[3].to_double())
+    }
+    for i in 0..<6 {
+      k18_check((at[i] - pts[i]).abs() < 1.0e-3, "emitted point \{i}: \{at[i]} vs \{pts[i]}")
+    }
+    let w0 = a[4]
+    c.transform_insts_raw(0, 1, 100.0, 60.0, sx, sy, 5.0, -4.0, -1)
+    for k in 0..<3 {
+      let j = [12, 14, 36][k]
+      let gx = a[0].to_double() + a[j].to_double() * a[2].to_double()
+      let gy = a[1].to_double() + a[j + 1].to_double() * a[3].to_double()
+      let wx = 100.0 + (pts[2 * k] - 100.0) * sx + 5.0
+      let wy = 60.0 + (pts[2 * k + 1] - 60.0) * sy - 4.0
+      k18_check(k18_near(gx, wx) && k18_near(gy, wy), "\{sx}x\{sy}: point \{k} at (\{gx}, \{gy}), want (\{wx}, \{wy})")
+    }
+    k18_check(a[6] == 1.0f, "still a Bezier")
+    k18_check(a[4] == w0 * dmin(sx, sy).to_float(), "its width as the smaller scale: \{a[4]}")
+    // shrunk, at least 1 pt of room each side beyond its stroke: its AA not cut
+    if sx < 1.0 || sy < 1.0 {
+      let sw = 6.0 * dmin(sx, sy)
+      k18_check(a[2].to_double() >= 200.0 * sx + sw + 2.0 && a[3].to_double() >= 50.0 * sy + sw + 2.0, "\{sx}x\{sy}: box \{a[2]}x\{a[3]} lost its margin")
+    }
+  }
+}
+
+///|
+/// A page drawn at 0.78 with a box at 0.5 in it that clips and has a cycle look: rects, words, an atlas shape, a GPU
+/// stroke (kind 10, animated) and GPU fills (kind 18) side by side.
+fn k18_matrix(stroke : signals::Signal[Array[paint::Shape]]) -> Tester {
+  let fill = paint::shape_of([([10.0, 10.0, 290.0, 30.0, 250.0, 280.0, 150.0, 200.0, 30.0, 260.0], true)], fill=0x3366CCFFL)
+  let icon = paint::shape_of([([2.0, 2.0, 14.0, 4.0, 8.0, 14.0], true)], fill=0x222222FFL)
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(page : view::View) {
+      page.scale(0.78)
+      page.box(fn(r : view::View) { r.size(40.0, 20.0).ground(0xCC3300FFL) })
+      page.box(fn(w : view::View) { w.words("Dial") })
+      page.box(fn(i : view::View) { i.size(16.0, 16.0).shapes([icon]) })
+      page.box(fn(s : view::View) { s.size(300.0, 300.0).shapes(stroke) })
+      page.box(fn(f : view::View) { f.size(300.0, 300.0).shapes([fill]) })
+      page.box(fn(inner : view::View) {
+        inner.size(300.0, 300.0).scale(0.5).clips(true)
+        inner.box(fn(r : view::View) { r.size(30.0, 30.0).ground(0x00AA44FFL) })
+        inner.box(fn(f : view::View) {
+          f.size(300.0, 300.0).shapes([fill])
+          cycle_look(f, 800.0, fn(p) { if p == 0.0 { look() } else { look(sx=0.8, sy=0.6) } }, resident=true)
+        })
+      })
+    })
+  }, w=400.0, h=1600.0, time=0.0, scale=2.0)
+}
+
+test "kind 18 drawn scaled in a page of other kinds, nested scales, a clip and a cycle look: every quad packed" {
+  let stroke_of = fn(d : Double) -> Array[paint::Shape] {
+    [paint::shape_of([([20.0, 20.0, 280.0 - d, 60.0, 40.0, 280.0], false)], stroke=0x000000FFL, width=3.0)]
+  }
+  let stroke = signals::signal(stroke_of(0.0))
+  let t = k18_matrix(stroke)
+  for i in 1..<4 {
+    stroke.set(stroke_of(i.to_double()))
+    t.frame_at(t.time() + 200.0)
+  }
+  let kinds : Array[Int] = []
+  for row in t.drawn_instances() {
+    let k = row[5].to_int()
+    if !kinds.contains(k) { kinds.push(k) }
+    if k != 18 { continue }
+    let tri = row[36] == row[38] && row[37] == row[39]
+    let xs = [row[12], row[14], row[36], row[38]]
+    let ys = [row[13], row[15], row[37], row[39]]
+    let mut lx = 1.0
+    let mut hx = 0.0
+    let mut ly = 1.0
+    let mut hy = 0.0
+    for j in 0..<4 {
+      lx = dmin(lx, xs[j])
+      hx = dmax(hx, xs[j])
+      ly = dmin(ly, ys[j])
+      hy = dmax(hy, ys[j])
+    }
+    // 1 pt beyond its vertices each side, its mask whole, a triangle's repeated vertex exact
+    for g in [lx * row[2], (1.0 - hx) * row[2], ly * row[3], (1.0 - hy) * row[3]] {
+      k18_check(if tri { g >= 1.0 - 2.0e-3 } else { k18_near(g, 1.0) }, "matrix quad margin \{g}")
+    }
+    k18_check(row[4] >= 0.0 && row[4] <= 15.0 && row[4] == row[4].round(), "matrix quad mask \{row[4]}")
+    if tri {
+      let px = row[36] * row[2]
+      k18_check(px.to_float().to_double() == px, "matrix triangle exact")
+    }
+  }
+  for k in [0, 1, 10, 11, 18] {
+    k18_check(kinds.contains(k), "matrix draws kind \{k}")
+  }
+  t.dispose()
+}
+
+test "kind 18 drawn scaled to nothing, or with its ink at the middle of a bare glass (bare ink, no offset)" {
+  let c = Ctx::new()
+  push_clip(-4000.0, -4000.0, 4000.0, 4000.0)
+  for item in k18_shapes {
+    let (s, mask) = item
+    // a zero width or height: drawn as nothing
+    for sc in [(0.0, 0.78), (0.78, 0.0)] {
+      let (sx, sy) = sc
+      let _ = k18_emit(c, s, mask)
+      c.transform_insts_raw(0, 1, 60.0, 45.0, sx, sy, 0.0, 0.0, -1)
+      k18_check(c.inst[2] == 0.0f && c.inst[3] == 0.0f, "scaled \{sx}x\{sy}: box \{c.inst[2]}x\{c.inst[3]}")
+      let _ = k18_emit(c, s, mask)
+      look_inst(c.inst, 0, look(sx=sx, sy=sy), 60.0, 45.0)
+      k18_check(c.inst[2] == 0.0f && c.inst[3] == 0.0f, "cycle look \{sx}x\{sy}: box \{c.inst[2]}x\{c.inst[3]}")
+    }
+    // bare ink (23 < 0) sampled at the box's middle (6, 7 both 0): there still once the box is packed again
+    for sc in [(0.78, 0.52), (0.35, 0.35), (-0.78, 0.78)] {
+      let (sx, sy) = sc
+      c.ninst = 0
+      c.emit_quad(s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], mask, 0xFFFFFFFFL, 1.0)
+      c.inst[23] = -4.0f
+      k18_check(c.inst[6] == 0.0f && c.inst[7] == 0.0f, "no offset emitted")
+      let ink = (c.inst[0].to_double() + c.inst[2].to_double() * 0.5, c.inst[1].to_double() + c.inst[3].to_double() * 0.5)
+      c.transform_insts_raw(0, 1, 60.0, 45.0, sx, sy, 7.5, -3.25, -1)
+      k18_check_packed(c.inst, 0, s, mask, ink, 60.0, 45.0, sx, sy, 7.5, -3.25, "bare ink \{sx}x\{sy} of \{k18_str(s)}")
+    }
+  }
+  pop_clip()
+}
+
+///|
+/// Point `j` (12, 14 or 36: shares of the box) of kind 10 instance `a`, where it is drawn.
+fn k10_at(a : FixedArray[Float], j : Int) -> (Double, Double) {
+  (a[0].to_double() + a[j].to_double() * a[2].to_double(), a[1].to_double() + a[j + 1].to_double() * a[3].to_double())
+}
+
+test "kind 10 lines, quadratic Beziers and arcs drawn scaled by a cycle look keep their points, width and margin" {
+  push_clip(-4000.0, -4000.0, 4000.0, 4000.0)
+  let (px, py, dx, dy) = (90.0, 70.0, 6.0, -2.5)
+  for sc in [(0.78, 0.78), (0.78, 0.52), (0.5, 0.5), (0.35, 0.35), (1.5, 1.25)] {
+    let (sx, sy) = sc
+    let sm = dmin(sx, sy)
+    let l = look(sx=sx, sy=sy, dx=dx, dy=dy)
+    // a line: its ends moved as points, its width the smaller scale's, shrunk 1 pt of AA beyond its stroke
+    let c = Ctx::new()
+    c.emit_line(30.0, 40.0, 170.0, 95.0, 3.0, 0xFFFFFFFFL, 1.0)
+    look_inst(c.inst, 0, l, px, py)
+    let ends = [30.0, 40.0, 170.0, 95.0]
+    for k in 0..<2 {
+      let (gx, gy) = k10_at(c.inst, 12 + 2 * k)
+      let wx = px + (ends[2 * k] - px) * sx + dx
+      let wy = py + (ends[2 * k + 1] - py) * sy + dy
+      k18_check(k18_near(gx, wx) && k18_near(gy, wy), "line \{sx}x\{sy}: end \{k} at (\{gx}, \{gy}), want (\{wx}, \{wy})")
+    }
+    k18_check(k18_near(c.inst[4].to_double(), 3.0 * sm), "line \{sx}x\{sy}: width \{c.inst[4]}")
+    let (ax, ay) = k10_at(c.inst, 12)
+    let (bx, by) = k10_at(c.inst, 14)
+    let room = dmin(dmin(dmin(ax, bx) - c.inst[0].to_double(), dmin(ay, by) - c.inst[1].to_double()),
+      dmin(c.inst[0].to_double() + c.inst[2].to_double() - dmax(ax, bx), c.inst[1].to_double() + c.inst[3].to_double() - dmax(ay, by)))
+    k18_check(room >= 3.0 * sm + 1.0 - 2.0e-3, "line \{sx}x\{sy}: room \{room} beyond its ends")
+    // a quadratic Bezier: its ends and control point moved as points
+    let sn = Scene::new()
+    sn.emit_quad_bezier(20.0, 100.0, 120.0, 0.0, 220.0, 100.0, 6.0, rgba(30, 120, 240, 255))
+    let q = sn.inst
+    let hw0 = q[4].to_double()
+    look_inst(q, 0, l, px, py)
+    let pts = [20.0, 100.0, 220.0, 100.0, 120.0, 0.0]
+    for k in 0..<3 {
+      let (gx, gy) = k10_at(q, [12, 14, 36][k])
+      let wx = px + (pts[2 * k] - px) * sx + dx
+      let wy = py + (pts[2 * k + 1] - py) * sy + dy
+      k18_check(k18_near(gx, wx) && k18_near(gy, wy), "Bezier \{sx}x\{sy}: point \{k} at (\{gx}, \{gy}), want (\{wx}, \{wy})")
+    }
+    k18_check(k18_near(q[4].to_double(), hw0 * sm) && q[6] == 1.0f, "Bezier \{sx}x\{sy}: width \{q[4]}")
+    if sx < 1.0 || sy < 1.0 {
+      k18_check(q[2].to_double() >= 200.0 * sx + 6.0 * sm + 2.0 && q[3].to_double() >= 50.0 * sy + 6.0 * sm + 2.0, "Bezier \{sx}x\{sy}: box \{q[2]}x\{q[3]} lost its margin")
+    }
+    // an arc: circular about its centre moved, its radius and width the smaller scale's
+    let r = Ctx::new()
+    r.emit_arc(100.0, 80.0, 40.0, 0.3, 2.0, 3.0, 0xFFFFFFFFL, 1.0)
+    let ra = r.inst
+    let w0 = ra[2].to_double()
+    let h0 = ra[3].to_double()
+    look_inst(ra, 0, l, px, py)
+    let gx = ra[0].to_double() + ra[36].to_double()
+    let gy = ra[1].to_double() + ra[37].to_double()
+    let wx = px + (100.0 - px) * sx + dx
+    let wy = py + (80.0 - py) * sy + dy
+    k18_check(k18_near(gx, wx) && k18_near(gy, wy), "arc \{sx}x\{sy}: centre at (\{gx}, \{gy}), want (\{wx}, \{wy})")
+    k18_check(k18_near(ra[38].to_double(), 40.0 * sm) && k18_near(ra[4].to_double(), 3.0 * sm) && ra[6] == 2.0f, "arc \{sx}x\{sy}: radius \{ra[38]}, width \{ra[4]}")
+    let pad = dmax(0.0, 1.0 - sm)
+    k18_check(k18_near(ra[2].to_double(), w0 * sm + 2.0 * pad) && k18_near(ra[3].to_double(), h0 * sm + 2.0 * pad), "arc \{sx}x\{sy}: box \{ra[2]}x\{ra[3]}")
+  }
+  pop_clip()
+}

@@ -230,3 +230,72 @@ pub fn Tester::drawn_arcs(self : Tester) -> Array[(Double, Double, Double, Doubl
   }
   out
 }
+
+///|
+/// Instance `b` of `a`, a kind 10 (Ctx::emit_line's line or arc, or a quadratic Bezier), scaled by (`sx`, `sy`): its
+/// rect's corner (0, 1) already moved, its size (2, 3), width (4) and 36-39 as emitted. Its width follows the smaller
+/// scale. An arc (6 == 2) stays circular about its moved centre (36, 37, its radius 38). A line's ends (12-15) and a
+/// Bezier's ends and control point (12-15, 36, 37) are shares of its box: shrunk, the box is grown back to keep 1 pt
+/// for its AA, the points where they were. A line's 36-39 (its radius, as 4) follow its width.
+fn scale_kind10_inst(a : FixedArray[Float], b : Int, sx : Double, sy : Double) -> Unit {
+  let sm = dmin(sx, sy)
+  let smf = sm.to_float()
+  let form = a[b + 6]
+  a[b + 4] = a[b + 4] * smf
+  if form > 1.5f {
+    // A circular stroke follows the smaller scale about its transformed centre.
+    let pad = dmax(0.0, 1.0 - sm).to_float()
+    a[b] = a[b] + (sx.to_float() - smf) * a[b + 36] - pad
+    a[b + 1] = a[b + 1] + (sy.to_float() - smf) * a[b + 37] - pad
+    a[b + 2] = a[b + 2] * smf + 2.0f * pad
+    a[b + 3] = a[b + 3] * smf + 2.0f * pad
+    a[b + 36] = a[b + 36] * smf + pad
+    a[b + 37] = a[b + 37] * smf + pad
+    a[b + 38] = a[b + 38] * smf
+    return
+  }
+  let bezier = form > 0.5f
+  a[b + 2] = a[b + 2] * sx.to_float()
+  a[b + 3] = a[b + 3] * sy.to_float()
+  if !bezier {
+    a[b + 36] = a[b + 36] * smf
+    a[b + 37] = a[b + 37] * smf
+    a[b + 38] = a[b + 38] * smf
+    a[b + 39] = a[b + 39] * smf
+  }
+  if !(sx < 1.0 || sy < 1.0) {
+    return
+  }
+  // (shrunk: >= 1 pt of screen-space AA margin kept, its points not moved)
+  let old_x = a[b].to_double()
+  let old_y = a[b + 1].to_double()
+  let old_w = a[b + 2].to_double()
+  let old_h = a[b + 3].to_double()
+  let px = dmax(0.0, 1.0 - sx)
+  let py = dmax(0.0, 1.0 - sy)
+  let new_x = old_x - px
+  let new_y = old_y - py
+  let new_w = old_w + 2.0 * px
+  let new_h = old_h + 2.0 * py
+  if !(new_w > 0.0 && new_h > 0.0) {
+    return
+  }
+  let ax = old_x + a[b + 12].to_double() * old_w
+  let ay = old_y + a[b + 13].to_double() * old_h
+  let bx = old_x + a[b + 14].to_double() * old_w
+  let by = old_y + a[b + 15].to_double() * old_h
+  a[b] = new_x.to_float()
+  a[b + 1] = new_y.to_float()
+  a[b + 2] = new_w.to_float()
+  a[b + 3] = new_h.to_float()
+  a[b + 12] = ((ax - new_x) / new_w).to_float()
+  a[b + 13] = ((ay - new_y) / new_h).to_float()
+  a[b + 14] = ((bx - new_x) / new_w).to_float()
+  a[b + 15] = ((by - new_y) / new_h).to_float()
+  if bezier {
+    let cx = old_x + a[b + 36].to_double() * old_w
+    let cy = old_y + a[b + 37].to_double() * old_h
+    a[b + 36] = ((cx - new_x) / new_w).to_float()
+    a[b + 37] = ((cy - new_y) / new_h).to_float()
+  }
+}

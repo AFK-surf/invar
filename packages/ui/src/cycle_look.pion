@@ -661,28 +661,28 @@ fn look_inst(a : FixedArray[Float], b : Int, l : Look, px : Double, py : Double)
     // (a perspective quad's radius, size and corners' radii (4, 6, 7, 56-59) are its card's own, as its texture is:
     // only its corners, moved above, are scaled; its rect is what holds them, a mirrored one's too)
     quad_bounds(a, b)
+  } else if scales && kind == 18.0 {
+    // (a GPU fill's vertices, mask and ink point: moved as points and packed again, as transform_insts_raw does)
+    repack_scaled_quad(a, b, l.sx, l.sy)
+  } else if scales && kind == 10.0 {
+    // (a line's, a quadratic Bezier's or an arc's points, width and box, as transform_insts_raw scales them)
+    scale_kind10_inst(a, b, l.sx, l.sy)
   } else if scales {
     let sm = dmin(l.sx, l.sy)
     a[b + 2] = (a[b + 2].to_double() * l.sx).to_float()
     a[b + 3] = (a[b + 3].to_double() * l.sy).to_float()
-    // A GPU fill's slot 4 is its edge mask.
-    if kind != 1.0 && kind != 18.0 {
+    if kind != 1.0 {
       a[b + 4] = (a[b + 4].to_double() * sm).to_float()
     }
-    // Kind 10 stores a normalized Bezier control point in the corner slots;
-    // kind 18 stores normalized vertices, and kinds 1 and 11 store gradient RGBA.
-    if kind != 1.0 && kind != 10.0 && kind != 11.0 && kind != 18.0 {
+    // (kinds 1 and 11 store gradient RGBA in the corner slots)
+    if kind != 1.0 && kind != 11.0 {
       for j in 36..<40 {
         a[b + j] = (a[b + j].to_double() * sm).to_float()
       }
     }
-    // These slots carry glyph sampling parameters or the kind-10 line/curve flag.
+    // These slots carry glyph sampling parameters.
     // (a picture's 6 and 7 are none: its tag's, while it has one)
-    if kind == 18.0 {
-      // Offset of the ink's sampling point relative to the quad's center.
-      a[b + 6] = (a[b + 6].to_double() * l.sx).to_float()
-      a[b + 7] = (a[b + 7].to_double() * l.sy).to_float()
-    } else if kind != 1.0 && kind != 3.0 && kind != 4.0 && kind != 7.0 && kind != 10.0 && kind != 16.0 {
+    if kind != 1.0 && kind != 3.0 && kind != 4.0 && kind != 7.0 && kind != 16.0 {
       a[b + 6] = (a[b + 6].to_double() * sm).to_float()
       a[b + 7] = (a[b + 7].to_double() * sm).to_float()
     }
