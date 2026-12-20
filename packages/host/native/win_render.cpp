@@ -4237,6 +4237,7 @@ static volatile LONG kinds_stop;
 #ifdef MB_NO_MOONBIT_H
 static HANDLE test_warm_entered_event;
 static HANDLE test_warm_pause_event;
+static HANDLE test_warm_wait_entered_event;
 static int test_fail_warm_pipeline;
 #endif
 static bool warm_is_embedded_dll(void) {
@@ -4361,6 +4362,9 @@ int mb_render_warm_embed_status(void) {
 int mb_render_warm_embed_wait(void) {
   AcquireSRWLockExclusive(&warm_lock);
   while (warm_state == WARM_RUNNING || warm_state == WARM_DISCARDING) {
+#ifdef MB_NO_MOONBIT_H
+    if (test_warm_wait_entered_event) SetEvent(test_warm_wait_entered_event);
+#endif
     SleepConditionVariableSRW(&warm_cv, &warm_lock, INFINITE, 0);
   }
   int st = warm_state;
@@ -11552,8 +11556,6 @@ static ID3D11Texture2D *off_target;
 extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
   if (InterlockedCompareExchange(&warm_exiting, 0, 0)) return 0;
   is_offscreen_mode = 1;
-  init_render_knobs();
-  CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   // (the start's device let go of: drawn here by WARP's alone; what its pipeline holds of it is left, a run's)
   if (warm_taken()) {
     glass_free();
@@ -11572,6 +11574,8 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
     if (old_dev) old_dev->Release();
   }
   if (InterlockedCompareExchange(&warm_exiting, 0, 0)) return 0;
+  init_render_knobs();
+  CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
   win_gpu_reset_mark_lost();
   if (FAILED(make_device(D3D_DRIVER_TYPE_WARP, 0))) {
     fprintf(stderr, "no Direct3D 11 WARP device\n");
