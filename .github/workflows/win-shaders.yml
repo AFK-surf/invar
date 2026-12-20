@@ -450,7 +450,7 @@ jobs:
       contents: read
       actions: write # Prune older main caches
     env:
-      PION_SHA: 6f6b316cb1571b4b718f267bed0f8dd951c66399
+      PION_SHA: c1c4fdde23fbfdddc5817d21ab19e1a200a8fdbd
     steps:
       - name: Record job start & disable Defender real-time scan
         shell: pwsh
