@@ -360,6 +360,17 @@ static void test_frame_late_logic(void) {
   CHECK(mb_frame_late_from_target(-1.0, 200.0) == 0.0);
   CHECK(mb_frame_late_from_target(100.0, 100.0) == 0.0);
   CHECK(mb_frame_late_from_target(100.0, 116.67) > 16.0);
+  // Dead band: display link / DwmFlush jitter at or under MB_FRAME_LATE_DEADBAND_MS is 0, lateness past it is whole.
+  static const double jitter[] = {0.0, 0.25, 0.5};
+  for (double x : jitter) {
+    CHECK(mb_frame_late_from_begin(100.0, 110.0 + x, 10.0, 0) == 0.0);
+    CHECK(mb_frame_late_from_target(100.0, 100.0 + x) == 0.0);
+  }
+  static const double late[] = {0.51, 1.0, 16.67};
+  for (double x : late) {
+    CHECK(fabs(mb_frame_late_from_begin(100.0, 110.0 + x, 10.0, 0) - x) < 1e-9);
+    CHECK(fabs(mb_frame_late_from_target(100.0, 100.0 + x) - x) < 1e-9);
+  }
 }
 
 static void fill_p0_rect(float *p, double x, double y, double w, double h, double kind, double r, double g, double b,

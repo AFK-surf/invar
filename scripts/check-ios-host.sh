@@ -643,6 +643,9 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     build_one present_settle_test "$OUT_DIR/present_settle_test" \
       cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/present_settle_test.c \
       -lm -o "$OUT_DIR/present_settle_test"
+    build_one frame_late_test "$OUT_DIR/frame_late_test" \
+      cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/frame_late_test.c \
+      -lm -o "$OUT_DIR/frame_late_test"
     build_one ios_wake_test "$OUT_DIR/ios_wake_test" \
       cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/ios_wake_test.c \
       -lm -o "$OUT_DIR/ios_wake_test"
@@ -670,6 +673,7 @@ if [ "$WITH_NATIVE_TESTS" = "1" ]; then
     run_t "$OUT_DIR/midi_buf_test"
     run_t "$OUT_DIR/audio_session_test"
     run_t "$OUT_DIR/present_settle_test"
+    run_t "$OUT_DIR/frame_late_test"
     run_t "$OUT_DIR/ios_wake_test"
     run_t "$OUT_DIR/ios_open_tab_test"
     run_t "$OUT_DIR/gpu3d_exec_test"

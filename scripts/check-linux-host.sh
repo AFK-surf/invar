@@ -140,6 +140,7 @@ if [ "$REUSE_ARCHIVE" = "1" ] \
   && [ -x "$OUT_DIR/linux_single_instance_test" ] \
   && [ -x "$OUT_DIR/stream_pace_test" ] \
   && [ -x "$OUT_DIR/frame_pace_test" ] \
+  && [ -x "$OUT_DIR/frame_late_test" ] \
   && [ -x "$OUT_DIR/gpu_tier_test" ] \
   && [ -x "$OUT_DIR/layer_op_queue_test" ] \
   && [ -x "$OUT_DIR/wake_slots_test" ] \
@@ -845,7 +846,7 @@ linux_image_test() {
 
 pace_launch_test() {
   SECONDS=0
-  echo "==> Linux launch (linux_launch.h), updater (linux_update.h), delta applier (update_delta.h), stream pacing (stream_pace.h) frame pacing (frame_pace.h) and each window's wake (wake_slots.h) unit tests"
+  echo "==> Linux launch (linux_launch.h), updater (linux_update.h), delta applier (update_delta.h), stream pacing (stream_pace.h) frame pacing (frame_pace.h), frame lateness (frame_late.h) and each window's wake (wake_slots.h) unit tests"
   if [ "$REUSE_OK" -ne 1 ]; then
     cc_link "$CC" packages/host/tests/linux_launch_test.c "$OUT_DIR/linux_launch_test" \
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native --
@@ -860,6 +861,8 @@ pace_launch_test() {
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
     cc_link "$CC" packages/host/tests/frame_pace_test.c "$OUT_DIR/frame_pace_test" \
       -O2 -Wall -Wextra -Werror -Ipackages/host/native -- -lm
+    cc_link "$CC" packages/host/tests/frame_late_test.c "$OUT_DIR/frame_late_test" \
+      -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native -- -lm
     cc_link "$CC" packages/host/tests/gpu_tier_test.c "$OUT_DIR/gpu_tier_test" \
       -O2 -Wall -Wextra -Werror -std=c11 -Ipackages/host/native --
     cc_link "$CC" packages/host/tests/layer_op_queue_test.c "$OUT_DIR/layer_op_queue_test" \
@@ -934,6 +937,7 @@ EOF
   run_t "$OUT_DIR/update_delta_test"
   run_t "$OUT_DIR/stream_pace_test"
   run_t "$OUT_DIR/frame_pace_test"
+  run_t "$OUT_DIR/frame_late_test"
   run_t "$OUT_DIR/gpu_tier_test"
   run_t "$OUT_DIR/layer_op_queue_test"
   run_t "$OUT_DIR/wake_slots_test"
