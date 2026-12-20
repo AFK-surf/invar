@@ -83,6 +83,19 @@ static int valid_atlas_size(int size) {
   return size >= 512 && size <= 4096 && (size & (size - 1)) == 0;
 }
 
+enum {
+  WARM_IDLE = 0,
+  WARM_RUNNING = 1,
+  WARM_READY = 2,
+  WARM_CONSUMED = 3,
+  WARM_SHUTDOWN = 4,
+  WARM_FAILED = 5,
+  WARM_DISCARDING = 6,
+};
+static SRWLOCK warm_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE warm_cv = CONDITION_VARIABLE_INIT;
+static int warm_state = WARM_IDLE;
+
 static INIT_ONCE render_knobs_once = INIT_ONCE_STATIC_INIT;
 static BOOL CALLBACK init_render_knobs_once_cb(PINIT_ONCE, PVOID, PVOID *) {
   const wchar_t *a = mb_win_env(L"INVAR_ATLAS_SIZE");
@@ -99,11 +112,16 @@ static void init_render_knobs(void) {
 }
 
 extern "C" void mb_render_set_atlas_size(int size) {
-  if (valid_atlas_size(size) && !atlas) mb_atlas_size = size;
+  if (!valid_atlas_size(size)) return;
+  AcquireSRWLockExclusive(&warm_lock);
+  if (warm_state == WARM_IDLE && !atlas) mb_atlas_size = size;
+  ReleaseSRWLockExclusive(&warm_lock);
 }
 
 extern "C" void mb_render_set_video_support(int on) {
-  video_support = on != 0;
+  AcquireSRWLockExclusive(&warm_lock);
+  if (warm_state == WARM_IDLE) video_support = on != 0;
+  ReleaseSRWLockExclusive(&warm_lock);
 }
 
 // Windows text tuning (win_text.cpp mb_host_set_win_text_tuning): the shader's cbuffer U text_tuning, 1 on and 0 off.
@@ -4211,20 +4229,16 @@ static bool make_default_or_warp_device(void) {
 // go. INVAR_NO_WARM=1: made in mb_render_init, as before.
 // Always warms the default adapter so a subsequent clear/missing preferred LUID before mb_render_init() never
 // inherits a stale non-default adapter.
-enum {
-  WARM_IDLE = 0,
-  WARM_RUNNING = 1,
-  WARM_READY = 2,
-  WARM_CONSUMED = 3,
-};
-static SRWLOCK warm_lock = SRWLOCK_INIT;
-static CONDITION_VARIABLE warm_cv = CONDITION_VARIABLE_INIT;
-static int warm_state = WARM_IDLE;
 static HANDLE warm_thread;
 static bool warm_made;
 static volatile LONG warm_exiting;
 static HANDLE kinds_thread;
 static volatile LONG kinds_stop;
+#ifdef MB_NO_MOONBIT_H
+static HANDLE test_warm_entered_event;
+static HANDLE test_warm_pause_event;
+static int test_fail_warm_pipeline;
+#endif
 static bool warm_is_embedded_dll(void) {
   HMODULE self_mod = NULL;
   return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
@@ -4238,11 +4252,11 @@ static bool warm_has_device_unlocked(void) {
   ReleaseSRWLockShared(&dev_lock);
   return has;
 }
-static bool warm_is_unclaimed(void) {
+static bool warm_is_claimed(void) {
   AcquireSRWLockShared(&warm_lock);
-  bool unclaimed = (warm_state == WARM_RUNNING || warm_state == WARM_READY || warm_thread != NULL);
+  bool claimed = (warm_state == WARM_CONSUMED && warm_thread == NULL);
   ReleaseSRWLockShared(&warm_lock);
-  return unclaimed;
+  return claimed;
 }
 static void warm_discard_unpublished(void) {
   release_pipeline();
@@ -4257,17 +4271,36 @@ static void warm_discard_unpublished(void) {
   if (old_ctx) old_ctx->Release();
   if (old_dev) old_dev->Release();
 }
-static int warm_run_body(void) {
+static int warm_run_body(bool join_kinds) {
+#ifdef MB_NO_MOONBIT_H
+  if (test_warm_entered_event) SetEvent(test_warm_entered_event);
+  if (test_warm_pause_event) WaitForSingleObject(test_warm_pause_event, 5000);
+#endif
   bool ok = false;
   if (!InterlockedCompareExchange(&warm_exiting, 0, 0) && make_default_or_warp_device()) {
-    if (!InterlockedCompareExchange(&warm_exiting, 0, 0) && make_pipeline()) {
-      ok = true;
+    bool pipe_ok = false;
+#ifdef MB_NO_MOONBIT_H
+    if (!test_fail_warm_pipeline)
+#endif
+      pipe_ok = !InterlockedCompareExchange(&warm_exiting, 0, 0) && make_pipeline();
+    if (pipe_ok) {
+      if (join_kinds && kinds_thread) {
+        WaitForSingleObject(kinds_thread, INFINITE);
+        CloseHandle(kinds_thread);
+        kinds_thread = NULL;
+      }
+      if (!InterlockedCompareExchange(&warm_exiting, 0, 0)) {
+        ok = true;
+      } else {
+        warm_discard_unpublished();
+      }
     } else {
       warm_discard_unpublished();
     }
   }
   AcquireSRWLockExclusive(&warm_lock);
-  if (ok && !InterlockedCompareExchange(&warm_exiting, 0, 0)) {
+  bool exiting = InterlockedCompareExchange(&warm_exiting, 0, 0) != 0;
+  if (ok && !exiting) {
     warm_made = true;
     warm_state = WARM_READY;
     WakeAllConditionVariable(&warm_cv);
@@ -4277,14 +4310,15 @@ static int warm_run_body(void) {
   ReleaseSRWLockExclusive(&warm_lock);
   if (ok) warm_discard_unpublished();
   AcquireSRWLockExclusive(&warm_lock);
+  exiting = InterlockedCompareExchange(&warm_exiting, 0, 0) != 0;
   warm_made = false;
-  warm_state = WARM_CONSUMED;
+  warm_state = exiting ? WARM_SHUTDOWN : WARM_FAILED;
   WakeAllConditionVariable(&warm_cv);
   ReleaseSRWLockExclusive(&warm_lock);
   return 0;
 }
 static DWORD WINAPI warm_make(LPVOID) {
-  (void)warm_run_body();
+  (void)warm_run_body(/*join_kinds=*/false);
   return 0;
 }
 void mb_render_warm_start(void) {
@@ -4316,19 +4350,68 @@ int mb_render_warm_embed_sync(void) {
   }
   warm_state = WARM_RUNNING;
   ReleaseSRWLockExclusive(&warm_lock);
-  return warm_run_body();
+  return warm_run_body(/*join_kinds=*/true);
+}
+int mb_render_warm_embed_status(void) {
+  AcquireSRWLockShared(&warm_lock);
+  int st = warm_state;
+  ReleaseSRWLockShared(&warm_lock);
+  return st == WARM_DISCARDING ? WARM_SHUTDOWN : st;
+}
+int mb_render_warm_embed_wait(void) {
+  AcquireSRWLockExclusive(&warm_lock);
+  while (warm_state == WARM_RUNNING || warm_state == WARM_DISCARDING) {
+    SleepConditionVariableSRW(&warm_cv, &warm_lock, INFINITE, 0);
+  }
+  int st = warm_state;
+  ReleaseSRWLockExclusive(&warm_lock);
+  return st;
+}
+void mb_render_warm_embed_discard(void) {
+  AcquireSRWLockExclusive(&warm_lock);
+  if (warm_state == WARM_CONSUMED) {
+    ReleaseSRWLockExclusive(&warm_lock);
+    return;
+  }
+  InterlockedExchange(&warm_exiting, 1);
+  InterlockedExchange(&kinds_stop, 1);
+  while (warm_state == WARM_RUNNING || warm_state == WARM_DISCARDING) {
+    SleepConditionVariableSRW(&warm_cv, &warm_lock, INFINITE, 0);
+  }
+  if (warm_state == WARM_CONSUMED || (warm_state == WARM_SHUTDOWN && !warm_thread && !warm_made)) {
+    ReleaseSRWLockExclusive(&warm_lock);
+    return;
+  }
+  HANDLE th = warm_thread;
+  warm_thread = NULL;
+  bool made = warm_made;
+  warm_made = false;
+  warm_state = WARM_DISCARDING;
+  ReleaseSRWLockExclusive(&warm_lock);
+  if (th) {
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+  }
+  if (made) {
+    warm_discard_unpublished();
+  }
+  AcquireSRWLockExclusive(&warm_lock);
+  warm_state = WARM_SHUTDOWN;
+  WakeAllConditionVariable(&warm_cv);
+  ReleaseSRWLockExclusive(&warm_lock);
 }
 static void warm_shutdown(void) {
   InterlockedExchange(&warm_exiting, 1);
+  InterlockedExchange(&kinds_stop, 1);
   AcquireSRWLockExclusive(&warm_lock);
-  while (warm_state == WARM_RUNNING) {
+  while (warm_state == WARM_RUNNING || warm_state == WARM_DISCARDING) {
     SleepConditionVariableSRW(&warm_cv, &warm_lock, INFINITE, 0);
   }
   HANDLE th = warm_thread;
   warm_thread = NULL;
   bool made = warm_made;
   warm_made = false;
-  warm_state = WARM_IDLE;
+  warm_state = WARM_DISCARDING;
   ReleaseSRWLockExclusive(&warm_lock);
   if (th) {
     WaitForSingleObject(th, INFINITE);
@@ -4343,7 +4426,23 @@ static void warm_shutdown(void) {
   if (made) {
     warm_discard_unpublished();
   }
+  AcquireSRWLockExclusive(&warm_lock);
+  warm_state = WARM_SHUTDOWN;
+  WakeAllConditionVariable(&warm_cv);
+  ReleaseSRWLockExclusive(&warm_lock);
 }
+#ifdef MB_NO_MOONBIT_H
+static void warm_test_reset(void) {
+  warm_shutdown();
+  AcquireSRWLockExclusive(&warm_lock);
+  warm_state = WARM_IDLE;
+  warm_made = false;
+  warm_thread = NULL;
+  InterlockedExchange(&kinds_stop, 0);
+  InterlockedExchange(&warm_exiting, 0);
+  ReleaseSRWLockExclusive(&warm_lock);
+}
+#endif
 static struct WarmExitGuard {
   ~WarmExitGuard() {
     // Never wait on worker threads under DllMain's loader lock when loaded as an embedded DLL.
@@ -4359,14 +4458,15 @@ static struct WarmExitGuard {
 // What the start's thread made, once it is done (false: nothing, made here then).
 static bool warm_taken(void) {
   AcquireSRWLockExclusive(&warm_lock);
-  while (warm_state == WARM_RUNNING) {
+  while (warm_state == WARM_RUNNING || warm_state == WARM_DISCARDING) {
     SleepConditionVariableSRW(&warm_cv, &warm_lock, INFINITE, 0);
   }
   HANDLE th = warm_thread;
   warm_thread = NULL;
-  bool got = (warm_state == WARM_READY && warm_made);
+  bool exiting = (warm_state == WARM_SHUTDOWN || InterlockedCompareExchange(&warm_exiting, 0, 0) != 0);
+  bool got = (!exiting && warm_state == WARM_READY && warm_made);
   warm_made = false;
-  warm_state = WARM_CONSUMED;
+  if (!exiting) warm_state = WARM_CONSUMED;
   ReleaseSRWLockExclusive(&warm_lock);
   if (th) {
     WaitForSingleObject(th, INFINITE);
@@ -4466,10 +4566,12 @@ static void win_gpu_reset_on_device_ready(void) {
 }
 
 int mb_render_init(void *hwnd) {
+  if (InterlockedCompareExchange(&warm_exiting, 0, 0)) return 0;
   is_offscreen_mode = 0;
   using_warp_fallback = 0;
   warp_hw_probe_at_ms = 0;
   bool warm = warm_taken();
+  if (InterlockedCompareExchange(&warm_exiting, 0, 0)) return 0;
   init_render_knobs();
   uint32_t pref_low = 0;
   int32_t pref_high = 0;
@@ -11448,6 +11550,7 @@ void mb_render_pace_resize(void) {
 static ID3D11Texture2D *off_target;
 
 extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
+  if (InterlockedCompareExchange(&warm_exiting, 0, 0)) return 0;
   is_offscreen_mode = 1;
   init_render_knobs();
   CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -11468,6 +11571,7 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
     if (old_ctx) old_ctx->Release();
     if (old_dev) old_dev->Release();
   }
+  if (InterlockedCompareExchange(&warm_exiting, 0, 0)) return 0;
   win_gpu_reset_mark_lost();
   if (FAILED(make_device(D3D_DRIVER_TYPE_WARP, 0))) {
     fprintf(stderr, "no Direct3D 11 WARP device\n");
@@ -13749,7 +13853,7 @@ static int win_gpu3d_lookup_tex(void *u, int32_t tid, mb_gpu3d_host_texture *out
 }
 
 static int win_gpu3d_ensure_ready(void) {
-  if (warm_is_unclaimed() || !win_gpu3d_api || !dev || !ctx) return 0;
+  if (!warm_is_claimed() || !win_gpu3d_api || !dev || !ctx) return 0;
   LONGLONG cur_gen = InterlockedCompareExchange64(&g_device_gen, 0, 0);
   if (win_gpu3d_exec.dev > 0 && win_gpu3d_dev_gen == cur_gen) return 1;
   if (win_gpu3d_adopt_failed_gen == cur_gen) return 0;
