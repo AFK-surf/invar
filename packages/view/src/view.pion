@@ -8007,7 +8007,9 @@ pub fn View::ring_inset(self : View, into inset : Live[Bool], loc~ : String = ""
 /// till it is decoded at the size it is drawn ("" none), the most pixels it is asked at; None: none), all of it filled,
 /// its corners its ground's: drawn by what hosts the tree as the frame composes it where it is drawn and as big, each
 /// frame, its decode the one for that size, asked for and followed as an old view's is (ui's draw_image: a decode said
-/// done draws the frame again), which of the two decided then: paint's.
+/// done draws the frame again), which of the two decided then: paint's. The most pixels (its third): more than 0, at
+/// most that many on its long side; 0 or less, no limit of its own (decoded for the physical pixels it is drawn at, up
+/// to 8192), never a small blurred decode.
 
 pub fn View::image(self : View, into image : Live[Option[(String, String, Int)]], loc~ : String = "") -> View {
   self.bind(loc=loc, Prop::Image, image, .Paint, fn(tree, at, i) { tree.nodes[at].image_mut(tree, at).image = i })

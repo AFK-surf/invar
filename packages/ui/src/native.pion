@@ -3454,8 +3454,9 @@ fn digits(s : String) -> Option[Int] {
 ///|
 /// The image from `src` drawn stretched to (x, y, w, h) from the top left of a node filling its parent (or `w_` ×
 /// `h_`), which may be bigger than the node (zoomed in): only what is inside the clip it is painted in shows. Loaded at
-/// the size it is drawn, at most `max_px` on its longer side. `bg` stands in until decoded; with `matte` it is also
-/// composited under the picture, within the node, before its edge is cut, as for image.
+/// the size it is drawn, at most `max_px` on its longer side (0 or less: uncapped, as View::image's). `bg` stands in
+/// until decoded; with `matte` it is also composited under the picture, within the node, before its edge is cut, as
+/// for image.
 pub fn Ctx::picture(self : Ctx, src : String, x~ : Double, y~ : Double, w~ : Double, h~ : Double, w_? : Size, h_? : Size, max_px? : Int, bg? : Int64, matte? : Bool) -> Int {
   let w_ = match w_ { Some(v) => v, None => Size::Fill(1.0) }
   let h_ = match h_ { Some(v) => v, None => Size::Fill(1.0) }
