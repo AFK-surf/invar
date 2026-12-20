@@ -245,6 +245,33 @@ int main(void) {
       assert(((CAKeyframeAnimation *)aOp).values.count == 3);
       assert(((CAKeyframeAnimation *)aDim).values.count == 3);
       assert(fabs(aMesh.duration - 0.5) < 1e-4);
+      assert([aMesh.fillMode isEqualToString:kCAFillModeBoth]);
+      assert([aBlur.fillMode isEqualToString:kCAFillModeBoth]);
+      assert([aOp.fillMode isEqualToString:kCAFillModeBoth]);
+      assert([aDim.fillMode isEqualToString:kCAFillModeBoth]);
+      assert(aMesh.beginTime > 0.0);
+      assert(fabs(aMesh.beginTime - aBlur.beginTime) < 1e-6);
+      assert(fabs(aMesh.beginTime - aOp.beginTime) < 1e-6);
+      assert(fabs(aMesh.beginTime - aDim.beginTime) < 1e-3);
+
+      // Re-entering play mid-flight atomically replaces animations with aligned beginTime and kCAFillModeBoth
+      // without exposing an un-animated gap or flashing the final model frame.
+      uint64_t genBeforeReentry = slot->hideGen;
+      CFTimeInterval beginBeforeReentry = aMesh.beginTime;
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      assert(mb_backdrop_warp_play(h, 4, 3, 3, kf_uvs, bdo, 300.0) == 1);
+      assert(slot->hideGen == genBeforeReentry + 1);
+      assert(slot.backdrop.hidden == NO && slot.dimLayer.hidden == NO);
+      CAAnimation *aMesh2 = [slot.backdrop animationForKey:@"mb.warp.mesh"];
+      CAAnimation *aBlur2 = [slot.backdrop animationForKey:@"mb.warp.blur"];
+      CAAnimation *aOp2 = [slot.backdrop animationForKey:@"mb.warp.opacity"];
+      CAAnimation *aDim2 = [slot.dimLayer animationForKey:@"mb.warp.dim"];
+      assert(aMesh2 != nil && aBlur2 != nil && aOp2 != nil && aDim2 != nil);
+      assert(fabs(aMesh2.duration - 0.3) < 1e-4);
+      assert([aMesh2.fillMode isEqualToString:kCAFillModeBoth]);
+      assert(aMesh2.beginTime >= beginBeforeReentry);
+      assert(fabs(aMesh2.beginTime - aBlur2.beginTime) < 1e-6);
+      assert(fabs(aMesh2.beginTime - aOp2.beginTime) < 1e-6);
 
       mb_backdrop_warp_stop(h);
       assert([slot.backdrop animationForKey:@"mb.warp.mesh"] == nil);
