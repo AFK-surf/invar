@@ -3798,17 +3798,18 @@ static int ahead_rearm;
 
 #define MB_AHEAD_JOIN_WAIT_NS 5000000000ull // fall back to a foreground link if the worker stalls
 
-#define MB_AHEAD_ESSENTIAL_MASK ((1u << MB_PROG_UI) | (1u << MB_SLOT_GLYPH) | (1u << MB_PROG_UI_AD) | \
-                                 (1u << MB_SLOT_RECT) | (1u << MB_SLOT_FLAT) | (1u << MB_PROG_UI_HEAVY) | \
-                                 (1u << MB_PROG_LIQUID_PLAIN) | (1u << MB_SLOT_POST) | (1u << MB_PROG_LIQUID_SINGLE) | \
-                                 (1u << MB_PROG_FROSTED))
+#define MB_AHEAD_ESSENTIAL_MASK ((1u << MB_PROG_UI) | (1u << MB_SLOT_GLYPH) | (1u << MB_SLOT_RECT) | \
+                                 (1u << MB_SLOT_FLAT) | (1u << MB_PROG_UI_HEAVY) | (1u << MB_SLOT_POST) | \
+                                 (1u << MB_PROG_FROSTED) | (1u << MB_PROG_UI_AD) | (1u << MB_PROG_LIQUID_PLAIN) | \
+                                 (1u << MB_PROG_LIQUID_SINGLE))
 
-// Compilation order for background pre-linking: first-screen & page-transition shaders first (already-compiled slots
-// are marked in ahead_claimed and skipped in O(1)), including MB_PROG_FROSTED for progressive-blur scroll edges on
-// first-screen mobile top bars.
+// Compilation order for background pre-linking: universal first-screen & progressive-blur shaders (slots 0..6: UI,
+// GLYPH, RECT, FLAT, UI_HEAVY, POST, FROSTED) link before heavier Liquid Glass / adaptive-ink shaders (slots 7..9)
+// so non-glass first screens never stall on unused glass links; already-compiled slots are marked in ahead_claimed
+// and skipped in O(1).
 static const int gl_progs_ahead_order[MB_SLOTS] = {
-    MB_PROG_UI,       MB_SLOT_GLYPH,        MB_PROG_UI_AD,        MB_SLOT_RECT,          MB_SLOT_FLAT,
-    MB_PROG_UI_HEAVY, MB_PROG_LIQUID_PLAIN, MB_SLOT_POST,         MB_PROG_LIQUID_SINGLE, MB_PROG_FROSTED,
+    MB_PROG_UI,       MB_SLOT_GLYPH,        MB_SLOT_RECT,         MB_SLOT_FLAT,          MB_PROG_UI_HEAVY,
+    MB_SLOT_POST,     MB_PROG_FROSTED,      MB_PROG_UI_AD,        MB_PROG_LIQUID_PLAIN,  MB_PROG_LIQUID_SINGLE,
     MB_SLOT_VEIL,     MB_SLOT_ADAPTIVE,     MB_SLOT_AD_PEAK,      MB_PROG_LENS,          MB_PROG_LIQUID_MERGED,
 };
 _Static_assert(sizeof gl_progs_ahead_order / sizeof gl_progs_ahead_order[0] == MB_SLOTS,
