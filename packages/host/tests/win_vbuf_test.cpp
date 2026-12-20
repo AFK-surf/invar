@@ -1780,13 +1780,15 @@ static void test_preferred_adapter_luid(void) {
   warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
   CHECK(warm_thread != NULL);
   CHECK(warm_thread && WaitForSingleObject(warm_thread, 5000) == WAIT_OBJECT_0);
+  ID3D11Device *dev_warm_keep = dev;
   uint64_t gen_warm_keep = mb_render_device_gen();
   mb_render_set_preferred_adapter_luid(0xdeadbeefu, 0x12345678);
   cap.begin();
   int ok4b = mb_render_init(NULL);
   cap.end(err_buf, sizeof err_buf);
   CHECK(ok4b == 1);
-  CHECK(mb_render_device_gen() == gen_warm_keep);
+  CHECK(dev_warm_keep != NULL && dev == dev_warm_keep);
+  CHECK(mb_render_device_gen() == gen_warm_keep + 1);
   CHECK(strstr(err_buf, "keeping warmed default adapter") != NULL);
 
   // 4c. WarmStart mismatch with existing target LUID tears down, rebuilds onto target LUID, and fires
@@ -1797,6 +1799,8 @@ static void test_preferred_adapter_luid(void) {
   warm_thread = CreateThread(NULL, 0, warm_make, NULL, 0, NULL);
   CHECK(warm_thread != NULL);
   CHECK(warm_thread && WaitForSingleObject(warm_thread, 5000) == WAIT_OBJECT_0);
+  ID3D11Device *dev_warm_rebuild_old = dev;
+  if (dev_warm_rebuild_old) dev_warm_rebuild_old->AddRef();
   uint64_t gen_warm_rebuild = mb_render_device_gen();
   int img_restored_before = test_image_restored_calls;
   int st_restored_before = test_stream_restored_calls;
@@ -1805,7 +1809,9 @@ static void test_preferred_adapter_luid(void) {
   if (!have_luid1) test_force_warm_luid_mismatch = 1;
   CHECK(mb_render_init(NULL) == 1);
   test_force_warm_luid_mismatch = 0;
-  CHECK(mb_render_device_gen() > gen_warm_rebuild);
+  CHECK(dev_warm_rebuild_old != NULL && dev != dev_warm_rebuild_old);
+  if (dev_warm_rebuild_old) dev_warm_rebuild_old->Release();
+  CHECK(mb_render_device_gen() >= gen_warm_rebuild + 2);
   CHECK(acquire_active_luid(&got) && got.LowPart == target_luid.LowPart && got.HighPart == target_luid.HighPart);
   CHECK(test_image_restored_calls == img_restored_before + 1);
   CHECK(test_stream_restored_calls == st_restored_before + 1);
@@ -4190,10 +4196,12 @@ static int run_warm_embed_child(void) {
     CHECK(ctx != NULL);
     CHECK(mb_render_warm_embed_status() == WARM_READY);
     CHECK(!warm_is_claimed());
-    // Unpublished warm-up device must never leak to worker device-acquire callers before init publishes it.
+    // Unpublished warm-up device must never leak to borrowed or worker device getters before init publishes it.
     {
       uint64_t g_pre = 0;
       void *c_pre = (void *)1;
+      CHECK(mb_render_device() == NULL);
+      CHECK(mb_render_context() == NULL);
       CHECK(mb_render_device_acquire(&g_pre) == NULL);
       CHECK(mb_render_device_and_context_acquire(&c_pre, &g_pre) == NULL && c_pre == NULL);
     }
@@ -4270,10 +4278,14 @@ static int run_warm_embed_child(void) {
     ID3D11Device *warmed_dev = dev;
     CHECK(warmed_dev != NULL);
     uint64_t g_before_pub = 0;
+    CHECK(mb_render_device() == NULL);
+    CHECK(mb_render_context() == NULL);
     CHECK(mb_render_device_acquire(&g_before_pub) == NULL);
     int img_rest0 = test_image_restored_calls;
     CHECK(mb_render_init(NULL) == 1);
     CHECK(dev == warmed_dev);
+    CHECK(mb_render_device() == warmed_dev);
+    CHECK(mb_render_context() == ctx);
     CHECK(mb_render_warm_embed_status() == WARM_CONSUMED);
     CHECK(warm_is_claimed());
     CHECK(test_image_restored_calls == img_rest0 + 1);

@@ -256,7 +256,7 @@ int mb_render_warm_embed_sync(void);
 // Non-blocking thread-safe status of the warm-up state machine:
 //   0 = idle, 1 = running, 2 = ready (unconsumed), 3 = consumed by init, 4 = discarded/shutdown, 5 = failed.
 // Note: status 4 is also reported while discard is still tearing down; never unload the DLL on
-// status == 4 alone—wait for mb_render_warm_embed_discard() and any in-flight sync call to return.
+// status == 4 alone—wait for mb_render_warm_embed_discard() and any in-flight sync/wait calls to return.
 int mb_render_warm_embed_status(void);
 // Blocks the calling thread while warm-up is running (status == 1) or while a concurrent discard is
 // still tearing down, and returns the settled status without consuming the warmed device. Safe for

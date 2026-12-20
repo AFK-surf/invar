@@ -5924,7 +5924,13 @@ static bool make_pipeline(void) {
   return true;
 }
 
-void *mb_render_device(void) { return dev; }
+void *mb_render_device(void) {
+  AcquireSRWLockShared(&dev_lock);
+  ID3D11Device *d =
+      (InterlockedCompareExchange(&dev_published, 0, 0) && !InterlockedCompareExchange(&dev_dying, 0, 0)) ? dev : NULL;
+  ReleaseSRWLockShared(&dev_lock);
+  return d;
+}
 void *mb_render_device_acquire(uint64_t *gen_out) {
   AcquireSRWLockShared(&dev_lock);
   ID3D11Device *d =
@@ -5953,7 +5959,13 @@ void *mb_render_device_and_context_acquire(void **ctx_out, uint64_t *gen_out) {
 uint64_t mb_render_device_gen(void) {
   return (uint64_t)InterlockedCompareExchange64(&g_device_gen, 0, 0);
 }
-void *mb_render_context(void) { return ctx; }
+void *mb_render_context(void) {
+  AcquireSRWLockShared(&dev_lock);
+  ID3D11DeviceContext *c =
+      (InterlockedCompareExchange(&dev_published, 0, 0) && !InterlockedCompareExchange(&dev_dying, 0, 0)) ? ctx : NULL;
+  ReleaseSRWLockShared(&dev_lock);
+  return c;
+}
 
 void *mb_render_dcomp(void) { return dcomp; }
 void *mb_render_views_visual(void) { return dunder; }
