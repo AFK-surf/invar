@@ -535,3 +535,149 @@ test "mono_cell: the clamped flag and the scratches: set with marks, none left b
   mct_check(mono_lig_scratch.is_empty() && mono_clamp_scratch.is_empty(), "scratches emptied on the early way out")
   t.dispose()
 }
+
+///|
+/// A code face's cell, as SF Mono sets it at 13 pt: 8229/1024 pt (633/1024 of an em, exact in binary).
+let mct_sf_ratio : Double = 633.0 / 1024.0
+
+///|
+/// From now the host shapes every cluster `mct_sf_ratio` of its size wide ("i", "W", "0", a space, ● and "|" one cell
+/// each), save each of `ratios` (code point, advance as a share of the size: a symbol set in a fallback only a little
+/// narrower or wider than the cell); each glyph's picture 0.4 of the cell of ink at `size`, centred where its own
+/// advance puts it, a pixel (at `sc`) of room round it.
+fn mct_sf_host(sc : Double, size : Double, ratios : Array[(Int, Double)]) -> Unit {
+  let h = hostapi::host()
+  let shape0 = h.shape
+  h.shape = fn(s, sz, weight, style, out) {
+    let n = shape0(s, sz, weight, style, out)
+    for k in 0..<n {
+      let at = out[k * 4].to_int()
+      if out[k * 4 + 1].to_int() >= 1 && at < utf16::len(s) {
+        let cp = utf16::code_unit_at(s, at).to_int()
+        let mut r = mct_sf_ratio
+        for e in ratios {
+          if e.0 == cp {
+            r = e.1
+          }
+        }
+        out[k * 4 + 2] = sz * r
+      }
+    }
+    n
+  }
+  let glyph0 = h.glyph
+  h.glyph = fn(key : Int, out : FixedArray[Double]) {
+    glyph0(key, out)
+    let cp = key & 0x01FFFFFF
+    let pad = 1.0 / sc
+    let mut own = size * mct_sf_ratio
+    for e in ratios {
+      if e.0 == cp {
+        own = size * e.1
+      }
+    }
+    let w = size * mct_sf_ratio * 0.4
+    out[2] = w + 2.0 * pad
+    out[3] = mct_raw_h
+    out[4] = own * 0.5 - w * 0.5 - pad
+  }
+  reset_glyph_atlas()
+}
+
+///|
+/// `n` of `u` then "|".
+fn mct_row(u : Int, n : Int) -> String {
+  let mut s = ""
+  for _ in 0..<n {
+    s = s + u.unsafe_to_char().to_string()
+  }
+  s + "|"
+}
+
+///|
+/// One code run of `s` in a paragraph at 13 pt, its code at 13 pt too.
+fn mct_rich13(s : String) -> Rich {
+  let r = rft_rich([text::code(s)])
+  Rich::{ runs: r.runs, size: 13.0, weight: r.weight, color: r.color, line: r.line, trim: r.trim, wrap: false, link_color: r.link_color, pressed_bg: r.pressed_bg, code_color: r.code_color, code_bg: r.code_bg, code_scale: 1.0, spacing: r.spacing, base: r.base, select: r.select, max_lines: r.max_lines, faces: r.faces, shaped_in: r.shaped_in, cjk_override: r.cjk_override, code_cjk_override: r.code_cjk_override, rtl: r.rtl }
+}
+
+///|
+/// 32 of `u` and "|" beside 32 ● and "|", in a 13 pt code face whose cell is SF Mono's (`ratios` as mct_sf_host's):
+/// shaped, laid out (one line and in pieces), carets and presses all on the ● row's grid; `clamped` whether each of `u`
+/// is clamped (more than 2% off its cell) or only its advance set (marks never made).
+fn mct_sf_rows(u : Int, ratios : Array[(Int, Double)], clamped : Bool, what : String) -> Unit {
+  let n = 32
+  let cell = 13.0 * mct_sf_ratio
+  let t = Tester::new(fn(_) { () }, w=600.0, h=80.0, scale=1.0)
+  mct_sf_host(1.0, 13.0, ratios)
+  let dots = mct_row(0x25CF, n)
+  let row = mct_row(u, n)
+  let ds = shape(dots, 13.0, 400, style=hostapi::style_mono)
+  mct_check(!ds.has_mono_clamped(), "\{what}: ● a cell wide, nothing clamped")
+  let s = shape(row, 13.0, 400, style=hostapi::style_mono)
+  mct_check(s.count() == n + 1, "\{what}: \{n + 1} clusters")
+  for c in 0..<n {
+    mct_check(s.adv[c] == cell, "\{what}: cluster \{c} advance \{s.adv[c]}, want the cell \{cell}")
+    mct_check(s.is_mono_clamped(c) == clamped, "\{what}: cluster \{c} marked \{s.is_mono_clamped(c)}")
+  }
+  if clamped {
+    mct_check(s.has_mono_clamped(), "\{what}: flagged")
+  } else {
+    mct_check(!s.has_mono_clamped() && physical_equal(s.extra.mono_clamped, empty_shape_ints), "\{what}: no marks made")
+  }
+  // (one line: every column on the ● row's, after 32 of them as at the first)
+  let dl = layout_text(dots, 13.0, 400, 600.0, false, style=hostapi::style_mono)
+  let tl = layout_text(row, 13.0, 400, 600.0, false, style=hostapi::style_mono)
+  for c in [1, 16, n, n + 1] {
+    mct_check((tl.x_at(c) - dl.x_at(c)).abs() < 1.0e-9, "\{what}: x_at(\{c}) \{tl.x_at(c)}, ● row \{dl.x_at(c)}")
+  }
+  let (cx, _) = tl.caret(n)
+  let (dx, _) = dl.caret(n)
+  mct_check((cx - dx).abs() < 1.0e-9 && (cx - n.to_double() * cell).abs() < 1.0e-9, "\{what}: caret(\{n}) \{cx}, ● row \{dx}")
+  for c in [0, 15, n - 1] {
+    mct_check(tl.offset_at((c.to_double() + 0.6) * cell, 5.0) == c + 1, "\{what}: press past symbol \{c}'s middle")
+    mct_check(tl.offset_at((c.to_double() + 0.4) * cell, 5.0) == c, "\{what}: press before symbol \{c}'s middle")
+  }
+  // (in pieces: "|" where the ● row's is)
+  let dr = layout_rich(mct_rich13(dots), 600.0)
+  let rr = layout_rich(mct_rich13(row), 600.0)
+  mct_check((rr.xs[n] - dr.xs[n]).abs() < 1.0e-9 && (rr.xs[n] - n.to_double() * cell).abs() < 1.0e-9, "\{what}: rich | at \{rr.xs[n]}, ● row \{dr.xs[n]}")
+  mct_check(rich_prep(mct_rich13(row)).is_mono_clamped(n - 1) == clamped, "\{what}: rich marks")
+  t.dispose()
+}
+
+test "mono_cell: a fallback symbol under a quarter point off SF Mono's 13 pt cell keeps a long row on the grid" {
+  // (△ 7.8 pt in a cell of 8.0361328125: 0.236 pt short, 2.94%; 32 of them were 7.556 pt off by the "|")
+  let tri = [(0x25B3, 7.8 / 13.0)]
+  mct_sf_rows(0x25B3, tri, true, "△")
+  // (drawn: each △ centred in its cell, the "|" where the ● row's is)
+  let sc = 3.0
+  let size = 13.0 * 0.9
+  let cell = size * mct_sf_ratio
+  let draw = fn(s : String) {
+    let t = Tester::new(fn(_) { () }, w=600.0, h=200.0, scale=sc)
+    mct_sf_host(sc, size, tri)
+    set_view_app(fn(root : view::View) {
+      let _ = root.words_runs([text::code(s)], ink=0x222222FFL, look=view::WordsLook::of(13.0, line=20.0))
+    })
+    t.draw()
+    let gs = mct_glyphs()
+    t.dispose()
+    gs
+  }
+  let dg = draw(mct_row(0x25CF, 32))
+  let tg = draw(mct_row(0x25B3, 32))
+  mct_check(dg.length() == 33 && tg.length() == 33, "33 glyphs each: \{dg.length()}, \{tg.length()}")
+  for i in [0, 1, 16, 31] {
+    let want = mct_mid(dg, 0) + i.to_double() * cell
+    mct_check((mct_mid(tg, i) - want).abs() <= 1.0 / sc + 1.0e-3, "△ \{i} at \{mct_mid(tg, i)}, want its cell's \{want}")
+  }
+  mct_check((tg[32].0 - dg[32].0).abs() < 1.0e-6, "drawn |: \{tg[32].0}, ● row \{dg[32].0}")
+}
+
+test "mono_cell: fallback symbols within 2% of the cell, narrower or wider, keep a long row on the grid unmarked" {
+  // (◇ 7.96 pt, 0.95% short; ◆ 8.11 pt, 0.92% long: each under a quarter point and 2%)
+  let ratios = [(0x25C7, 7.96 / 13.0), (0x25C6, 8.11 / 13.0)]
+  mct_sf_rows(0x25C7, ratios, false, "◇")
+  mct_sf_rows(0x25C6, ratios, false, "◆")
+}

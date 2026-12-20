@@ -125,11 +125,14 @@ fn mono_cell_width(size : Double, weight : Int, style : Int) -> Double {
 
 ///|
 /// A code face's symbols kept to its grid (shape_made, before letter spacing): each cluster mono_cell_symbol takes whose
-/// advance is not its face's cell (to 2%, or a quarter point) set to the cell, as a terminal sets a symbol its font
-/// lacks drawn in a fallback a whole em wide. The cell probed only once one such symbol is met (mono_cell_width); a face
+/// advance is not exactly its face's cell set to the cell, however small the difference (a fraction of a point repeated
+/// along a line would carry every later column off the grid), as a terminal sets a symbol its font lacks drawn in a
+/// fallback a whole em wide. Only those more than 2% off their cell are clamped (put in mono_clamp_scratch, in order:
+/// Shaped::attach_mono_clamped_from_scratch), so drawn centred in it and scaled to fit (mono_fit_shaped); one within 2%
+/// is drawn as made, its advance alone set. The cell probed only once one such symbol is met (mono_cell_width); a face
 /// whose letters are not one width keeps every advance. The clusters a ligature is drawn in (mono_lig_scratch, in
-/// order, as shape_made met them) never are, and that scratch is emptied whatever is answered; which clusters were
-/// clamped put in mono_clamp_scratch, in order (Shaped::attach_mono_clamped_from_scratch): whether any was.
+/// order, as shape_made met them) never are, and that scratch is emptied whatever is answered: whether any cluster was
+/// clamped.
 fn mono_cells_clamp_into(text : String, adv : Array[Double], keys : Array[Int], starts : Array[Int], lens : Array[Int], cu : Array[Int], simple : Bool, size : Double, weight : Int, style : Int) -> Bool {
   mono_clamp_scratch.clear()
   mono_cells_clamp_scan(text, adv, keys, starts, lens, cu, simple, size, weight, style)
@@ -168,9 +171,11 @@ fn mono_cells_clamp_scan(text : String, adv : Array[Double], keys : Array[Int], 
       return
     }
     let a = adv[c]
-    if a > 0.0 && (a - cell).abs() > dmax(cell * 0.02, 0.25) {
+    if a > 0.0 && a != cell {
       adv[c] = cell
-      mono_clamp_scratch.push(c)
+      if (a - cell).abs() > cell * 0.02 {
+        mono_clamp_scratch.push(c)
+      }
     }
   }
 }
