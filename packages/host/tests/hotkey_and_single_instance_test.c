@@ -527,7 +527,13 @@ int main(void) {
       CHECK(mb_win_corner_reported(26100, frameless, 1, 0, 12.25, 1) == 0.0);
       CHECK(mb_win_corner_reported(26100, frameless, 0, 1, 12.25, 1) == 0.0);
     }
-    // Clipped HostBackdropBrush rectangle validation & embedded/standalone eligibility (win_backdrop.h).
+    // Clipped HostBackdropBrush rectangle validation, action state machine, and eligibility (win_backdrop.h).
+    CHECK(mb_win_backdrop_rect_kind(8.0, 8.0, 200.0, 140.0) == 1);
+    CHECK(mb_win_backdrop_rect_kind(0.0, 0.0, 0.0, 140.0) == 0);
+    CHECK(mb_win_backdrop_rect_kind(0.0, 0.0, 200.0, -1.0) == 0);
+    CHECK(mb_win_backdrop_rect_kind(nan_v, 0.0, 200.0, 140.0) == -1);
+    CHECK(mb_win_backdrop_rect_kind(0.0, 0.0, inf_v, 140.0) == -1);
+    CHECK(mb_win_backdrop_rect_kind(nan_v, 0.0, 0.0, 0.0) == -1);
     CHECK(mb_win_backdrop_rect_valid(8.0, 8.0, 200.0, 140.0) == 1);
     CHECK(mb_win_backdrop_rect_valid(0.0, 0.0, 0.0, 140.0) == 0);
     CHECK(mb_win_backdrop_rect_valid(0.0, 0.0, 200.0, -1.0) == 0);
@@ -541,6 +547,15 @@ int main(void) {
     CHECK(mb_win_backdrop_rect_allowed(1, 0, 1, 1, 0, 1, 1) == 0);  // transparency off / software GPU / RDP
     CHECK(mb_win_backdrop_rect_allowed(1, 0, 1, 1, 1, 0, 1) == 0);  // root rejected DWMWA_USE_HOSTBACKDROPBRUSH
     CHECK(mb_win_backdrop_rect_allowed(0, 0, 1, 1, 1, 1, 0) == 1);  // standalone clear window opted into host brush
+    // Effective visibility, minimize, suspend, and empty-client gating keep the request while releasing the target.
+    CHECK(mb_win_backdrop_rect_action(1, 1, 1, 0, 0, 240, 180) == 1);   // visible and ready: attach/update
+    CHECK(mb_win_backdrop_rect_action(1, 1, 0, 0, 0, 240, 180) == 0);   // hidden or ancestor-hidden: release, keep req
+    CHECK(mb_win_backdrop_rect_action(1, 1, 1, 1, 0, 240, 180) == 0);   // root minimized: release, keep req
+    CHECK(mb_win_backdrop_rect_action(1, 1, 1, 0, 1, 240, 180) == 0);   // display off / session locked: release, keep
+    CHECK(mb_win_backdrop_rect_action(1, 1, 1, 0, 0, 0, 180) == 0);     // zero client width: release, keep req
+    CHECK(mb_win_backdrop_rect_action(1, 1, 1, 0, 0, 240, 0) == 0);     // zero client height: release, keep req
+    CHECK(mb_win_backdrop_rect_action(1, 0, 1, 0, 0, 240, 180) == -1);  // unsupported/disallowed: release and fail
+    CHECK(mb_win_backdrop_rect_action(0, 1, 1, 0, 0, 240, 180) == -1);  // request cleared: release
   }
 
   // 4c. The outside of rounded corners passes clicks through (hit_rects.h mb_hit_region_takes).

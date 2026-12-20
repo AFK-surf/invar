@@ -824,6 +824,22 @@ int main(int argc, char **argv) {
   CHECK(attach_backdrop(panel.h, pw, ph, radius_px), "reopen the lower target on the same HWND");
   mb_win_panel_backdrop_release(panel.h);
   CHECK(mb_win_panel_backdrop_status(panel.h) == -1, "reopened lower target released");
+  {
+    double rect_start = now_ms();
+    int attached_rect = supported
+                            ? mb_win_panel_backdrop_set_rect(panel.h, pw, ph, 12.0f, 12.0f, (float)(pw - 24),
+                                                             (float)(ph - 24), radius_px, 1)
+                            : mb_win_panel_backdrop_set_rect_unchecked(panel.h, pw, ph, 12.0f, 12.0f, (float)(pw - 24),
+                                                                       (float)(ph - 24), radius_px);
+    CHECK(attached_rect != 0, "clipped inset lower target attached");
+    while (mb_win_panel_backdrop_status(panel.h) == 0 && now_ms() - rect_start < 3000.0) pump_for(10);
+    CHECK(mb_win_panel_backdrop_status(panel.h) == 1, "clipped inset lower target ready");
+    mb_win_panel_backdrop_resize_rect(panel.h, pw, ph, 8.0f, 8.0f, (float)(pw - 16), (float)(ph - 16),
+                                      radius_px * 0.5f);
+    CHECK(mb_win_panel_backdrop_status(panel.h) >= 0, "clipped inset lower target survives resize_rect");
+    mb_win_panel_backdrop_release(panel.h);
+    CHECK(mb_win_panel_backdrop_status(panel.h) == -1, "clipped inset lower target released");
+  }
   printf("win_round_panel: release and reopen checks complete after %.0f ms\n", now_ms() - t0);
   CHECK(SUCCEEDED(mb_win_panel_clip(g.dcomp, g.visual, &g.clip, pw, ph, 0.0f)) && !g.clip, "upper clip released");
   gpu_free(&g);
