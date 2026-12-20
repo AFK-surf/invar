@@ -1,6 +1,7 @@
 // ios_wake.h against a display of its own: a display link ticking on the display's frames at the rate it was told,
-// the wake's one timer, the app's frames, and ios_app.m's tick, drawFor, requestFrame, link_stop and timer handler
-// doing what ios_wake.h says, line for line. Counted: ticks, frames, timer fires, and timers armed for a time
+// the wake's one timer, the app's frames, the presenting queue (busy or not: mb_render_present_busy_of), the host's
+// own frames of a slide (self_drive), and ios_app.m's tick, drawFor, requestFrame, link_rate, link_stop and timer
+// handler doing what ios_wake.h says, line for line. Counted: ticks, frames, timer fires, and timers armed for a time
 // already come (each a wakeup at once: the 20 Hz paced storm the lead of two link periods made).
 //   cc -std=c11 -Wall -Wextra -Werror -O2 -Ipackages/host/native packages/host/tests/ios_wake_test.c -lm
 //     -o target/ios_wake_test && target/ios_wake_test
@@ -8,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "frame_late.h"
 #include "ios_wake.h"
 
 static int failed;
@@ -21,7 +23,7 @@ static int failed;
     }                                                         \
   } while (0)
 
-enum { APP_IDLE, APP_PACED, APP_WAKE, APP_MIXED_WAKE_FIRST, APP_MIXED_PACE_FIRST };
+enum { APP_IDLE, APP_PACED, APP_WAKE, APP_MIXED_WAKE_FIRST, APP_MIXED_PACE_FIRST, APP_CONTINUOUS };
 #define MOST_FRAMES 4096
 
 typedef struct Sim {
@@ -40,6 +42,21 @@ typedef struct Sim {
   // the wake's timer as the host set it (wake_timer_set): when it fires, or -1
   double timer;
   uint64_t timer_seq;
+  // Low Power Mode, and the range the link was last told (link_rate)
+  int low_power;
+  MBIosRateRange last_range;
+  int ranges_told;
+  // the presenting queue busy (mb_render_present_busy_of(0)): always, or till `busy_until`
+  int present_busy;
+  double busy_until;
+  // the host's frames of a slide (self_drive) on, till `drive_until`; a scripted run
+  int drive_on;
+  double drive_until;
+  int script;
+  // ios_app.m's last_target and frame_late
+  double last_target;
+  double frame_late;
+  int last_motion_paced;
   // the app: what each frame asks
   int app;
   double app_hz, app_wake_ms;
@@ -47,7 +64,9 @@ typedef struct Sim {
   int then;
   // counted
   int ticks, frames, fires, fire_wakes, instant_arms, waits;
+  int deferred, drive_presents;
   double frame_at[MOST_FRAMES];
+  int frame_paced[MOST_FRAMES];
 } Sim;
 
 static void sim_init(Sim *s, double top) {
@@ -61,7 +80,11 @@ static void sim_init(Sim *s, double top) {
   s->last_k = -1;
   s->last_settle = -1;
   s->timer = -1;
+  s->busy_until = -1;
+  s->last_target = -1;
 }
+
+static int present_busy(const Sim *s) { return s->present_busy || s->now < s->busy_until; }
 
 // wake_timer_sync / wake_timer_set: the one timer set again where the arming changed
 static void timer_sync(Sim *s) {
@@ -71,9 +94,9 @@ static void timer_sync(Sim *s) {
   s->timer = s->w.timer_at < 0 ? -1 : fmax(s->w.timer_at, s->now);
 }
 
-// link_rate: told where it changed
+// link_rate: told where the pace, the screen's top rate or Low Power Mode changed
 static void link_rate(Sim *s) {
-  if (s->w.link_hz != s->w.paced_hz) s->w.link_hz = s->w.paced_hz;
+  if (mb_ios_wake_link_rate(&s->w, (int)s->top, s->low_power, &s->last_range)) s->ranges_told++;
 }
 static void link_stop(Sim *s) {
   s->paused = 1;
@@ -117,7 +140,9 @@ static void app_frame(Sim *s) {
       s->app = s->then;  // (this frame what comes after the cycle asks)
     }
   }
-  if (s->app == APP_WAKE) {
+  if (s->app == APP_CONTINUOUS) {
+    request_frame(s);
+  } else if (s->app == APP_WAKE) {
     wake_after(s, s->app_wake_ms);
   } else if (s->app == APP_MIXED_WAKE_FIRST || s->app == APP_MIXED_PACE_FIRST) {
     // (once: a wake of its own `app_wake_ms` on and the pace, in this order; the frames after it ask nothing)
@@ -143,15 +168,46 @@ static void draw_for(Sim *s, double target) {
 static void tick(Sim *s, double target, double period) {
   s->ticks++;
   if (s->background) {
+    if (s->drive_on) {
+      s->drive_on = 0;
+      s->want = 1;
+    }
     link_stop(s);
+    s->last_target = -1;
     s->last_settle = -1;
     return;
   }
+  double stamp = target - period;  // (the link's timestamp: its tick's display frame)
   mb_ios_wake_display(&s->w, s->top, target - s->now);
   link_rate(s);
-  int t = mb_ios_wake_tick(&s->w, target, period, s->want);
+  int busy = !s->script && (s->want || s->w.wake_for >= 0 || s->drive_on) && present_busy(s);
+  int t = mb_ios_wake_tick_for(&s->w, target, period, s->want, busy);
+  if (s->drive_on && (s->want || t == MB_IOS_TICK_DRAW || t == MB_IOS_TICK_BUSY)) s->drive_on = 0;
+  if (s->drive_on && !s->want && t != MB_IOS_TICK_DRAW && t != MB_IOS_TICK_BUSY) {
+    if (busy) {
+      s->deferred++;
+      return;
+    }
+    s->frame_late = mb_frame_late_from_target(s->last_target, stamp);
+    if (target < s->drive_until - 1.0e-6) {  // (mb_render_drive_present: groups.h's mb_drive_due)
+      s->drive_presents++;
+      s->last_target = target;
+      s->last_settle = -1;
+      return;
+    }
+    s->drive_on = 0;
+    s->want = 1;
+    t = MB_IOS_TICK_DRAW;
+  }
+  if (t == MB_IOS_TICK_BUSY) {
+    s->deferred++;
+    timer_sync(s);
+    link_rate(s);
+    return;
+  }
   if (t == MB_IOS_TICK_WAIT) {
     s->waits++;
+    s->last_target = -1;
     return;
   }
   if (t == MB_IOS_TICK_DRAW && !s->want) {
@@ -159,6 +215,7 @@ static void tick(Sim *s, double target, double period) {
     s->want = 1;
   }
   if (!s->want) {
+    s->last_target = -1;
     if (s->last_settle >= 0 && target - s->last_settle < 15.0) {
       if (s->settle_left > 0) return;
       link_stop(s);
@@ -174,9 +231,17 @@ static void tick(Sim *s, double target, double period) {
     s->last_settle = -1;
     return;
   }
+  s->frame_late = mb_frame_late_from_target(s->last_target, stamp);
+  s->last_motion_paced = s->w.paced_hz > 0;  // (mb_render_frame_motion's paced)
+  if (s->frames < MOST_FRAMES) s->frame_paced[s->frames] = s->last_motion_paced;
   draw_for(s, target);
+  s->last_target = mb_frame_late_next(s->want, target);
   s->last_settle = -1;
   if (mb_ios_wake_keeps_paced(&s->w, s->want, s->background)) {
+    link_rate(s);
+    return;
+  }
+  if (s->drive_on && !s->want) {
     link_rate(s);
     return;
   }
@@ -594,7 +659,280 @@ static void test_paced_twice(void) {
   printf("ios_wake_test: paced_twice ok\n");
 }
 
+static int range_is(MBIosRateRange r, int def, float lo, float hi, float pref) {
+  return r.is_default == def && r.min_hz == lo && r.max_hz == hi && r.pref_hz == pref;
+}
+
+// 11. The range the link is told, by the pace, the screen's own top rate (0: not in a window yet) and Low Power Mode:
+// a ProMotion screen its top rate, 30 to 60 Hz in Low Power Mode; a 60 Hz screen the system's default either way; a
+// screen not known yet as a 120 Hz one; a paced rate exactly, whatever the rest.
+static void test_rate_range(void) {
+  CHECK(range_is(mb_ios_desired_frame_rate_range(0, 120, 0), 0, 60, 120, 120), "120 Hz");
+  CHECK(range_is(mb_ios_desired_frame_rate_range(0, 120, 1), 0, 30, 60, 60), "120 Hz, Low Power Mode");
+  CHECK(range_is(mb_ios_desired_frame_rate_range(0, 80, 0), 0, 60, 80, 80), "80 Hz");
+  CHECK(range_is(mb_ios_desired_frame_rate_range(0, 60, 0), 1, 0, 0, 0), "60 Hz");
+  CHECK(range_is(mb_ios_desired_frame_rate_range(0, 60, 1), 1, 0, 0, 0), "60 Hz, Low Power Mode");
+  CHECK(range_is(mb_ios_desired_frame_rate_range(0, 0, 0), 0, 60, 120, 120), "no screen yet");
+  CHECK(range_is(mb_ios_desired_frame_rate_range(0, 0, 1), 0, 30, 60, 60), "no screen yet, Low Power Mode");
+  CHECK(range_is(mb_ios_desired_frame_rate_range(0, -1, 0), 0, 60, 120, 120), "a screen read as -1");
+  double paced[] = {20, 30};
+  int screens[] = {0, 60, 120};
+  for (int i = 0; i < 2; i++)
+    for (int j = 0; j < 3; j++)
+      for (int lp = 0; lp < 2; lp++) {
+        float f = (float)paced[i];
+        CHECK(range_is(mb_ios_desired_frame_rate_range(paced[i], screens[j], lp), 0, f, f, f),
+              "paced %.0f on %d Hz, Low Power Mode %d", paced[i], screens[j], lp);
+      }
+
+  // told only where something changed
+  MBIosWake w = MB_IOS_WAKE_INIT;
+  MBIosRateRange r;
+  CHECK(mb_ios_wake_link_rate(&w, 120, 0, &r) == 1 && range_is(r, 0, 60, 120, 120), "first");
+  CHECK(mb_ios_wake_link_rate(&w, 120, 0, &r) == 0, "the same again");
+  CHECK(mb_ios_wake_link_rate(&w, 120, 1, &r) == 1 && range_is(r, 0, 30, 60, 60), "Low Power Mode on");
+  CHECK(mb_ios_wake_link_rate(&w, 120, 1, &r) == 0, "Low Power Mode on again");
+  CHECK(mb_ios_wake_link_rate(&w, 120, 7, &r) == 0, "Low Power Mode said as another true");
+  CHECK(mb_ios_wake_link_rate(&w, 120, 0, &r) == 1 && range_is(r, 0, 60, 120, 120), "Low Power Mode off");
+  CHECK(mb_ios_wake_link_rate(&w, 60, 0, &r) == 1 && range_is(r, 1, 0, 0, 0), "moved to a 60 Hz screen");
+  CHECK(mb_ios_wake_link_rate(&w, 120, 0, &r) == 1 && range_is(r, 0, 60, 120, 120), "back on the 120 Hz screen");
+  w.paced_hz = 20;
+  CHECK(mb_ios_wake_link_rate(&w, 120, 0, &r) == 1 && range_is(r, 0, 20, 20, 20), "paced 20");
+  CHECK(mb_ios_wake_link_rate(&w, 120, 1, &r) == 1 && range_is(r, 0, 20, 20, 20), "paced 20, Low Power Mode");
+  w.paced_hz = 30;
+  CHECK(mb_ios_wake_link_rate(&w, 120, 1, &r) == 1 && range_is(r, 0, 30, 30, 30), "paced 30, Low Power Mode");
+  w.paced_hz = 0;
+  CHECK(mb_ios_wake_link_rate(&w, 120, 1, NULL) == 1 && w.link_hz == 0 && w.link_low_power == 1, "no out");
+
+  // not in a window yet, then put in one: the range told again for its screen
+  MBIosWake v = MB_IOS_WAKE_INIT;
+  CHECK(mb_ios_wake_link_rate(&v, 0, 0, &r) == 1 && range_is(r, 0, 60, 120, 120), "no window");
+  CHECK(mb_ios_wake_link_rate(&v, -5, 0, &r) == 0, "no window again (read as less than 0)");
+  CHECK(mb_ios_wake_link_rate(&v, 60, 0, &r) == 1 && range_is(r, 1, 0, 0, 0), "in a window on a 60 Hz screen");
+  MBIosWake u = MB_IOS_WAKE_INIT;
+  CHECK(mb_ios_wake_link_rate(&u, 0, 1, &r) == 1 && range_is(r, 0, 30, 60, 60), "no window, Low Power Mode");
+  CHECK(mb_ios_wake_link_rate(&u, 120, 1, &r) == 1 && range_is(r, 0, 30, 60, 60),
+        "in a window on a 120 Hz screen, Low Power Mode");
+
+  // on the display: the Sim's link told 30 to 60 Hz as Low Power Mode comes on, and back
+  Sim s;
+  sim_init(&s, 120);
+  request_frame(&s);
+  CHECK(range_is(s.last_range, 0, 60, 120, 120), "Sim: 120 Hz");
+  s.low_power = 1;
+  link_rate(&s);
+  CHECK(range_is(s.last_range, 0, 30, 60, 60), "Sim: Low Power Mode");
+  int told = s.ranges_told;
+  link_rate(&s);
+  CHECK(s.ranges_told == told, "Sim: told again with nothing changed");
+  printf("ios_wake_test: rate_range ok\n");
+}
+
+// The display's next tick after now (its time), for a link at the display's rate.
+static double next_vsync(const Sim *s) { return (floor(s->now / s->vsync) + 1) * s->vsync; }
+
+// 12. Closed-loop presenting, frames asked one after another at 120 Hz: a tick whose presenting queue is busy builds
+// no frame (the frame asked for kept, the link left running, last_target kept); the first tick after it draws, its
+// lateness the refreshes it was held back.
+static void test_busy_continuous(void) {
+  Sim s;
+  sim_init(&s, 120);
+  s.app = APP_CONTINUOUS;
+  request_frame(&s);
+  run_until(&s, 1200.0);
+  int f0 = s.frames;
+  double lt0 = s.last_target, t1 = next_vsync(&s);
+  CHECK(lt0 > 0 && s.want && !s.paused, "running: last_target %.2f want %d paused %d", lt0, s.want, s.paused);
+  s.busy_until = t1 + s.vsync + 0.5;  // (two ticks)
+  run_until(&s, t1 + s.vsync + 0.4);
+  CHECK(s.frames == f0 && s.deferred == 2, "busy: %d frames, %d deferred", s.frames - f0, s.deferred);
+  CHECK(s.want && !s.paused && s.last_target == lt0, "busy: want %d paused %d last_target %.2f (was %.2f)", s.want,
+        s.paused, s.last_target, lt0);
+  run_until(&s, t1 + 2 * s.vsync + 0.4);
+  CHECK(s.frames == f0 + 1, "free: %d frames", s.frames - f0);
+  CHECK(fabs(s.frame_late - 2 * s.vsync) < 0.01, "free: late %.2f ms, held back %.2f", s.frame_late, 2 * s.vsync);
+  run_until(&s, t1 + 3 * s.vsync + 0.4);
+  CHECK(s.frames == f0 + 2 && s.frame_late == 0, "after: %d frames, late %.2f", s.frames - f0, s.frame_late);
+  // a script: never held back
+  Sim c;
+  sim_init(&c, 120);
+  c.app = APP_CONTINUOUS;
+  c.script = 1;
+  c.present_busy = 1;
+  request_frame(&c);
+  run_until(&c, 1100.0);
+  CHECK(c.deferred == 0 && c.frames >= 11, "scripted: %d deferred, %d frames", c.deferred, c.frames);
+  printf("ios_wake_test: busy_continuous ok (held back 2 ticks, the next frame %.2f ms late)\n", 2 * s.vsync);
+}
+
+// 13. The host's frames of a slide (self_drive) with the presenting queue busy: none presented, none replaced, the
+// slide kept on (link running, last_target kept); presented again once free, and one free past its end stops it, the
+// app drawing its own frame.
+static void test_busy_drive(void) {
+  Sim s;
+  sim_init(&s, 120);
+  request_frame(&s);
+  run_until(&s, 1020.0);
+  CHECK(s.frames == 1 && s.paused, "%d frames, paused %d", s.frames, s.paused);
+  // (the frame handed the slide over: the link kept running for it)
+  s.drive_on = 1;
+  s.drive_until = s.now + 100.0;
+  s.paused = 0;
+  run_until(&s, s.now + 30.0);
+  int p0 = s.drive_presents;
+  double lt0 = s.last_target, t1 = next_vsync(&s);
+  CHECK(p0 >= 3 && lt0 > 0, "%d presented, last_target %.2f", p0, lt0);
+  s.busy_until = t1 + s.vsync + 0.5;
+  run_until(&s, t1 + s.vsync + 0.4);
+  CHECK(s.drive_presents == p0 && s.deferred == 2, "busy: %d presented, %d deferred", s.drive_presents - p0,
+        s.deferred);
+  CHECK(s.drive_on && !s.paused && s.last_target == lt0 && s.frames == 1, "busy: drive %d paused %d last_target %.2f",
+        s.drive_on, s.paused, s.last_target);
+  run_until(&s, t1 + 2 * s.vsync + 0.4);
+  CHECK(s.drive_presents == p0 + 1 && fabs(s.frame_late - 2 * s.vsync) < 0.01, "free: %d presented, late %.2f",
+        s.drive_presents - p0, s.frame_late);
+  // busy from before the end till past it: freed, the slide stopped, the app's frame drawn
+  double end = s.drive_until;
+  s.busy_until = end + 3 * s.vsync;
+  run_until(&s, end + 2 * s.vsync);
+  CHECK(s.drive_on && s.frames == 1, "busy past the end: drive %d, %d frames", s.drive_on, s.frames);
+  run_until(&s, end + 6 * s.vsync);
+  CHECK(!s.drive_on && s.frames == 2 && !s.want && s.paused, "after: drive %d, %d frames, want %d, paused %d",
+        s.drive_on, s.frames, s.want, s.paused);
+  CHECK(s.frame_at[1] > end, "the app's frame for %.2f, the end %.2f", s.frame_at[1], end);
+  printf("ios_wake_test: busy_drive ok\n");
+}
+
+// 14. A wake (wake_after, a paced frame's) come due with the presenting queue busy: never lost, its frame drawn on the
+// first tick free.
+static void test_busy_wake(void) {
+  Sim s;
+  sim_init(&s, 120);
+  s.app = APP_WAKE;
+  s.app_wake_ms = 100;
+  request_frame(&s);
+  run_until(&s, 1010.0);
+  s.app = APP_IDLE;
+  double wake = s.w.wake_for;
+  int f0 = s.frames;
+  CHECK(f0 == 1 && wake > 1090, "%d frames, wake %.2f", f0, wake);
+  s.busy_until = wake + 2 * s.vsync;
+  run_until(&s, wake + 2 * s.vsync - 0.1);
+  CHECK(s.frames == f0 && s.deferred >= 1 && s.w.wake_for == wake && !s.paused,
+        "busy: %d frames, %d deferred, wake %.2f (was %.2f), paused %d", s.frames - f0, s.deferred, s.w.wake_for, wake,
+        s.paused);
+  run_until(&s, wake + 4 * s.vsync);
+  CHECK(s.frames == f0 + 1 && s.frame_at[f0] >= wake + 2 * s.vsync - 0.01 && s.frame_at[f0] <= wake + 4 * s.vsync,
+        "free: %d frames, the wake's frame for %.2f", s.frames - f0, s.frame_at[f0]);
+  CHECK(s.paused && !s.want && s.w.wake_for < 0, "after: paused %d want %d", s.paused, s.want);
+  CHECK(s.instant_arms == 0, "%d timers armed for a time come already", s.instant_arms);
+
+  // A 20 Hz paced cycle whose link (at 20 Hz) ticks at the last frame's time `F` for the next paced frame, F + 50 (its
+  // wake F + 45.83), the presenting queue busy then. Three ways on: busy a moment (1 ms: the frame just handed over),
+  // busy past the paced frame's time, a frame asked for (a touch) before it.
+  double held = -1;
+  for (int way = 0; way < 3; way++) {
+    Sim p;
+    sim_init(&p, 120);
+    p.app = APP_PACED;
+    p.app_hz = 20;
+    p.paced_left = 1000000;
+    request_frame(&p);
+    run_until(&p, 1500.0);
+    int g0 = p.frames;
+    double F = p.frame_at[g0 - 1], W = p.w.wake_for;
+    CHECK(p.w.link_hz == 20 && fabs(W - (F + 5.5 * p.vsync)) < 0.01 && F > 1500 && F <= 1550,
+          "way %d: link %.1f, the frame at %.2f, its wake %.2f", way, p.w.link_hz, F, W);
+    p.busy_until = way == 1 ? F + 55.0 : F + 1.0;
+    if (way == 2) {
+      run_until(&p, F + 10.0);
+      CHECK(p.frames == g0 && p.w.wake_for == W && p.w.paced_hz == 20 && p.w.retry_unpaced,
+            "way 2 held: %d frames, wake %.2f, paced %.1f, retry %d", p.frames - g0, p.w.wake_for, p.w.paced_hz,
+            p.w.retry_unpaced);
+      p.app = APP_IDLE;
+      request_frame(&p);
+      run_until(&p, F + 30.0);
+      CHECK(p.frames == g0 + 1 && fabs(p.frame_at[g0] - (F + 3 * p.vsync)) < 0.01 && p.frame_paced[g0] == 0,
+            "way 2: %d frames, the frame asked for at %.2f (F + %.2f), paced %d", p.frames - g0, p.frame_at[g0],
+            p.frame_at[g0] - F, p.frame_paced[g0]);
+      CHECK(p.instant_arms == 0, "way 2: %d timers armed for a time come already", p.instant_arms);
+      continue;
+    }
+    // (a tick's frame is for the display frame after it: the tick for F + 50 comes at F + 41.67)
+    double want_at = way == 0 ? F + 50.0 : F + 8 * p.vsync;
+    run_until(&p, want_at - p.vsync - 0.1);
+    CHECK(p.frames == g0 && p.w.wake_for == W && p.w.paced_hz == 20,
+          "way %d: %d frames before its time, wake %.2f, paced %.1f", way, p.frames - g0, p.w.wake_for, p.w.paced_hz);
+    run_until(&p, want_at - p.vsync + 1.0);
+    CHECK(p.frames == g0 + 1 && fabs(p.frame_at[g0] - want_at) < 0.01 && p.frame_at[g0] >= W,
+          "way %d: %d frames, the paced frame at %.2f (F + %.2f), not %.2f", way, p.frames - g0, p.frame_at[g0],
+          p.frame_at[g0] - F, want_at);
+    CHECK(p.frame_paced[g0] == 1, "way %d: the held frame drawn as not paced", way);
+    if (way == 1) held = p.frame_at[g0] - (F + 50.0);
+    int g1 = g0 + 1, in_second = 0;
+    run_until(&p, F + 1200.0);
+    // (the frame after it the first of the paced link's ticks at or past its own wake: off the link's step a frame held
+    // past its time puts the next a little later, never sooner)
+    double gap = p.frame_at[g1] - p.frame_at[g0];
+    CHECK(gap >= 5.5 * p.vsync - 0.01 && gap <= 100.0 + 0.01, "way %d: the frame after it %.2f ms on", way, gap);
+    for (int i = g1; i < p.frames && i < MOST_FRAMES; i++)
+      if (p.frame_at[i] < p.frame_at[g1] + 1000.0 - 0.01) in_second++;
+    CHECK(in_second == 20 && p.w.paced_hz == 20 && p.w.link_hz == 20,
+          "way %d after: %d frames in the second after it, paced %.1f, link %.1f", way, in_second, p.w.paced_hz,
+          p.w.link_hz);
+    for (int i = g1 + 1; i < p.frames && i < MOST_FRAMES; i++)
+      CHECK(fabs(p.frame_at[i] - p.frame_at[i - 1] - 50.0) < 0.01 && p.frame_paced[i] == 1,
+            "way %d: frame %d %.2f ms after the one before, paced %d", way, i, p.frame_at[i] - p.frame_at[i - 1],
+            p.frame_paced[i]);
+    CHECK(p.instant_arms == 0, "way %d: %d timers armed for a time come already", way, p.instant_arms);
+  }
+  printf("ios_wake_test: busy_wake ok (a paced frame never drawn before its time; held past it, drawn %.2f ms after)\n",
+         held);
+}
+
+// 15. Held back, then the app gone to the background: the link stopped as ever, the frame asked for kept, drawn as the
+// app comes back. And adaptive settling (no frame asked for) never held back.
+static void test_busy_background_and_settle(void) {
+  Sim s;
+  sim_init(&s, 120);
+  s.app = APP_CONTINUOUS;
+  request_frame(&s);
+  run_until(&s, 1100.0);
+  s.present_busy = 1;
+  run_until(&s, 1130.0);
+  int f0 = s.frames;
+  CHECK(s.deferred >= 3 && s.want && !s.paused, "busy: %d deferred", s.deferred);
+  s.background = 1;
+  run_until(&s, 1200.0);
+  CHECK(s.paused && s.want && s.frames == f0 && s.last_target < 0, "background: paused %d want %d", s.paused, s.want);
+  s.background = 0;
+  s.present_busy = 0;
+  s.app = APP_IDLE;
+  request_frame(&s);
+  run_until(&s, 1250.0);
+  CHECK(s.frames == f0 + 1 && s.paused && !s.want, "back: %d frames, paused %d", s.frames - f0, s.paused);
+
+  Sim g;
+  sim_init(&g, 120);
+  request_frame(&g);
+  g.settle_left = 4;
+  run_until(&g, 1001.0);
+  CHECK(g.frames == 1 && !g.want && g.settle_left == 4, "%d frames, want %d, %d to settle", g.frames, g.want,
+        g.settle_left);
+  g.present_busy = 1;
+  int d0 = g.deferred;
+  run_until(&g, 1200.0);
+  CHECK(g.settle_left == 0 && g.paused && g.deferred == d0, "settling: %d left, paused %d, %d deferred",
+        g.settle_left, g.paused, g.deferred - d0);
+  printf("ios_wake_test: busy_background_and_settle ok\n");
+}
+
 int main(void) {
+  test_rate_range();
+  test_busy_continuous();
+  test_busy_drive();
+  test_busy_wake();
+  test_busy_background_and_settle();
   test_mixed_frame(0);
   test_mixed_frame(1);
   test_paced_twice();
