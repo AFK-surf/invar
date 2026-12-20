@@ -258,6 +258,7 @@ typedef struct WinSlot {
   // app's handling of the press is over (WM_MB_DRAG: Windows' move is a loop of its own, which draws frames as it goes)
   DWORD drag_time;
   POINT drag_at;
+  int drag_pending;
   // per-window back navigation enabled state
   int back_on;
   // when this window's previous continuous app frame began (-1: none)
@@ -2806,6 +2807,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     case WM_CAPTURECHANGED:
       if ((HWND)lp != h) {
+        ws->drag_pending = 0;
         mb_views_capture_lost();
         win_reconcile_right_down(win_logical_rbutton_down());
         if (ws->snap_held) {
@@ -2854,13 +2856,15 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MB_TOLD: told_between((int)wp, (int)lp); return 0;
     case WM_MB_CALL: ((void (*)(void *))wp)((void *)lp); return 0;  // mb_app_call
     case WM_MB_DRAG:
+      ws->drag_pending = 0;
       if (GetKeyState(VK_LBUTTON) < 0) {
         int k = win_of(h);
         POINT at = k >= 0 ? win_slots[k].drag_at : ws->drag_at;
         ReleaseCapture();
         HWND target = embed_mode ? GetAncestor(h, GA_ROOT) : h;
         if (!target) target = h;
-        SendMessageW(target, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(at.x, at.y));
+        MbWinDragMsg dm = mb_win_drag_handoff(embed_mode, target == h);
+        SendMessageW(target, dm.msg, dm.wp, MAKELPARAM(at.x, at.y));
       }
       return 0;
     // Pace DWM between SetWindowPos calls rather than inside WM_SIZE while SetWindowPos is still on the stack,
@@ -3160,6 +3164,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (touch(h, msg, wp)) return 0;
       break;
     case WM_LBUTTONDOWN:
+      ws->drag_pending = 0;
       if (mb_win_route_should_clear_snap_on_client_mouse(ws->snap_state, ws->snap_held)) snap_set(0);
       ws->canvas_hovered = 1;
       ws->mouse_captured_mask |= 1;
@@ -3168,6 +3173,23 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       pointer(0, lp);
       return 0;
     case WM_MOUSEMOVE:
+      if (ws->drag_pending) {
+        if (!(wp & MK_LBUTTON)) {
+          ws->drag_pending = 0;
+        } else {
+          POINT cur;
+          if (!GetCursorPos(&cur)) {
+            cur.x = GET_X_LPARAM(lp);
+            cur.y = GET_Y_LPARAM(lp);
+            ClientToScreen(h, &cur);
+          }
+          if (mb_win_embed_drag_moved(ws->drag_pending, 1, ws->drag_at.x, ws->drag_at.y, cur.x, cur.y)) {
+            ws->drag_pending = 0;
+            PostMessageW(h, WM_MB_DRAG, 0, 0);
+            return 0;
+          }
+        }
+      }
       if (mb_win_route_should_clear_snap_on_client_mouse(ws->snap_state, ws->snap_held)) snap_set(0);
       ws->canvas_hovered = 1;
       if (!ws->tracking_leave) {
@@ -3252,6 +3274,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
     case WM_LBUTTONUP: {
+      ws->drag_pending = 0;
       // (a click-through surface's canvas: only the up of a down it holds, none without its down; one of a press
       // click-through cancelled never reaches here, wndproc_here's entry swallows it)
       int held = (ws->mouse_captured_mask & 1) != 0;
@@ -7570,6 +7593,7 @@ void mb_host_window_drag(void) {
       abs(at.x - ws->drag_at.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
       abs(at.y - ws->drag_at.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2) {
     ws->drag_time = 0;
+    ws->drag_pending = 0;
     ReleaseCapture();
     HWND target = (embed_mode && ws->h) ? GetAncestor(ws->h, GA_ROOT) : ws->h;
     if (target) win_act(target, mb_win_act_syscommand(2, IsZoomed(target) != 0));
@@ -7577,6 +7601,7 @@ void mb_host_window_drag(void) {
   }
   ws->drag_time = now;
   ws->drag_at = at;
+  ws->drag_pending = 0;
   if (event_by == 1) {
     // (a maximized window stays: its title bar's drag would make it as it was first)
     HWND target = (embed_mode && ws->h) ? GetAncestor(ws->h, GA_ROOT) : ws->h;
@@ -7586,6 +7611,14 @@ void mb_host_window_drag(void) {
       GetWindowRect(target, &ws->touch_move_rect);
     }
     return;
+  }
+  {
+    HWND target = (embed_mode && ws->h) ? GetAncestor(ws->h, GA_ROOT) : ws->h;
+    if (!target) target = ws->h;
+    if (mb_win_embed_drag_should_defer(embed_mode, target == ws->h)) {
+      ws->drag_pending = 1;
+      return;
+    }
   }
   PostMessageW(ws->h, WM_MB_DRAG, 0, 0);
 }

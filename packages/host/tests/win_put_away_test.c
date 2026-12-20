@@ -80,6 +80,31 @@ int main(void) {
   expect("show: minimize", mb_win_act_show_cmd(SC_MINIMIZE), SW_MINIMIZE);
   expect("show: maximize", mb_win_act_show_cmd(SC_MAXIMIZE), SW_MAXIMIZE);
   expect("show: restore", mb_win_act_show_cmd(SC_RESTORE), SW_RESTORE);
+  // (WM_MB_DRAG handoff: standalone keeps WM_NCLBUTTONDOWN/HTCAPTION; embedded child -> external host root defers until 1px move and uses WM_SYSCOMMAND/SC_MOVE|HTCAPTION)
+  {
+    MbWinDragMsg d = mb_win_drag_handoff(0, 1);
+    expect("drag standalone same: msg", (int)d.msg, WM_NCLBUTTONDOWN);
+    expect("drag standalone same: wp", (int)d.wp, HTCAPTION);
+    expect("drag standalone same: no defer", mb_win_embed_drag_should_defer(0, 1), 0);
+    d = mb_win_drag_handoff(0, 0);
+    expect("drag standalone diff: msg", (int)d.msg, WM_NCLBUTTONDOWN);
+    expect("drag standalone diff: wp", (int)d.wp, HTCAPTION);
+    expect("drag standalone diff: no defer", mb_win_embed_drag_should_defer(0, 0), 0);
+    d = mb_win_drag_handoff(1, 1);
+    expect("drag embed same: msg", (int)d.msg, WM_NCLBUTTONDOWN);
+    expect("drag embed same: wp", (int)d.wp, HTCAPTION);
+    expect("drag embed same: no defer", mb_win_embed_drag_should_defer(1, 1), 0);
+    d = mb_win_drag_handoff(1, 0);
+    expect("drag embed host root: msg", (int)d.msg, WM_SYSCOMMAND);
+    expect("drag embed host root: wp", (int)d.wp, (int)(SC_MOVE | HTCAPTION));
+    expect("drag embed host root: defer", mb_win_embed_drag_should_defer(1, 0), 1);
+    expect("embed drag moved: not pending", mb_win_embed_drag_moved(0, 1, 100, 50, 101, 50), 0);
+    expect("embed drag moved: button up", mb_win_embed_drag_moved(1, 0, 100, 50, 101, 50), 0);
+    expect("embed drag moved: same point", mb_win_embed_drag_moved(1, 1, 100, 50, 100, 50), 0);
+    expect("embed drag moved: dx=1", mb_win_embed_drag_moved(1, 1, 100, 50, 101, 50), 1);
+    expect("embed drag moved: dy=-1", mb_win_embed_drag_moved(1, 1, 100, 50, 100, 49), 1);
+    expect("embed drag moved: negative monitor coords", mb_win_embed_drag_moved(1, 1, -200, -50, -201, -50), 1);
+  }
   // (a discrete change of size drawn in its WM_SIZE)
   MbWinSizeSync s = sized();
   expect("restored to a new size: drawn", mb_win_size_sync_draws(&s), 1);
