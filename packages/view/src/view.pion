@@ -25039,9 +25039,9 @@ pub fn Tree::glide_end_of(self : Tree, at : Int) -> Option[Double] {
 /// hand): where every column moving is moved so, the host draws their frames alone till `till` (@hostapi.self_drive).
 /// `alpha`: how opaque all it holds is drawn at the moment drawn, as one, by its group's header where the host moves
 /// headers by paths alone (@hostapi.ways_here; none else: say it where that holds), `alpha_path` that as a path (as
-/// `path` is `by`'s). `woke`, followed with `sliding` while it holds: each change of it asks a frame of the looks alone
-/// (View::look_woke: a finger that moves it, which `by` reads unfollowed), in the same watch. A page of a stack sliding
-/// in and out, and what slides and fades with it (packages/nav).
+/// `path` is `by`'s). `woke` follows input that `by` reads untracked, only while sliding. Each change tells
+/// `Tree::on_offset` and calls `View::look_woke` in the same watch. Grouped and baked pages move by their looks
+/// alone. The host repaints pages recorded in `offsets_flat` to move their contents and clips together.
 pub fn View::slides(
   self : View,
   by : (Double) -> Double,
@@ -25066,6 +25066,10 @@ pub fn View::slides(
     }
     self.tree.place_marked_at(self.at)
   }
+  let wake = fn() {
+    self.tree.offset_told(self.at)
+    self.look_woke()
+  }
   match (sliding, woke) {
     (Some(f), Some(w)) => {
       let was : signals::Ref[Option[Bool]] = signals::ref_new(None)
@@ -25074,7 +25078,7 @@ pub fn View::slides(
         (on, if on { w() } else { 0.0 })
       }, fn(now) {
         if was.v == Some(now.0) {
-          self.look_woke()
+          if now.0 { wake() }
         } else {
           was.v = Some(now.0)
           put(now.0)
@@ -25084,7 +25088,7 @@ pub fn View::slides(
     (Some(f), _) => self.reacts(f, put, at_start=true)
     (Option::None, Some(w)) => {
       put(true)
-      self.reacts(w, fn(_) { self.look_woke() }, at_start=false)
+      self.reacts(w, fn(_) { wake() }, at_start=false)
     }
     _ => put(true)
   }

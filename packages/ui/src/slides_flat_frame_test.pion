@@ -295,3 +295,65 @@ test "slides flat fallback: raise_ranges overlapping a gliding View::slides requ
   looks_ref_pass.v = saved_ref
   t.dispose()
 }
+
+///| The bottom page's adaptive glass cannot be frozen in a layer. The top can still move by its header.
+fn sff_drag(flat : Bool) -> Unit {
+  set_reduced_motion(Some(false))
+  let nav = Nav::new("root", from_left=fn(_, _) { false })
+  let glass = npl_glass_page(0)
+  let t = npl_tree(nav, signals::signal("bar"), fn(p, m) {
+    if flat && p == "root" { glass(p, m) }
+  })
+  t.check_looks(false)
+  t.frames(5, ms=16.0)
+  nav.push("detail")
+  npl_run(t, nav, fn(_) { }) |> ignore
+  t.frames(2, ms=16.0)
+  let host = npl_host()
+  t.back_raw(0, 0.0, t.time())
+  sff_check(sff_host_step(t, 16.0) && nav.mode == 3, "begin gesture")
+  let walked = paint_nodes_walked.v
+  let looks = t.looks_alone()
+  for x in [90.0, 165.0, 240.0] {
+    t.back_raw(1, x, t.time())
+    sff_check(sff_host_step(t, 16.0), "finger move")
+    let pages = npl_frame(t, 794.0f).pages
+    sff_check(pages.length() == 2 && pages[1].x.to_double() == x, "top follows finger at \{x}, pages=\{pages.length()}")
+    if flat {
+      sff_check(nav_clips_now.length() == 1 && offsets_flat.contains(nav_clips_now[0].0.at) && npl_counts(t).1 == 1, "flat bottom and baked top")
+      let under = pages[0].x.to_double()
+      let edge = pages[0].clip.2.to_double()
+      sff_check((under - (x - 390.0) * 0.28).abs() < 0.01 && edge == x, "finger=\{x}, bottom=\{under}, clip=\{edge}, gap=\{x - edge}")
+    } else {
+      sff_check(offsets_flat.is_empty() && npl_counts(t).1 == 2, "both pages baked")
+    }
+  }
+  if !flat {
+    sff_check(t.looks_alone() == looks + 3 && paint_nodes_walked.v == walked && host.renders.length() == 2, "three looks without repainting either page")
+  }
+  t.back_raw(2, 240.0, t.time())
+  let mut advanced = 0
+  let mut previous = -42.0f
+  for i in 0..<80 {
+    if sff_host_step(t, 16.0) && flat && nav.mode == 2 {
+      let pages = npl_frame(t, 794.0f).pages
+      if pages.length() == 2 && pages[0].x > previous && pages[0].x < 0.0f && t.fake.clock_frame_wanted {
+        previous = pages[0].x
+        advanced += 1
+      }
+    }
+  }
+  sff_check(!flat || advanced > 1, "flat page keeps requesting frames after release")
+  sff_check(nav.mode == 0 && nav.root_shows() && t.at_rest(), "pop settles without another input")
+  npl_paired(host, "back gesture")
+  t.dispose()
+  set_reduced_motion(None)
+}
+
+test "slides input moves a flat page and its clip with a baked page" {
+  sff_drag(true)
+}
+
+test "slides input moves two baked pages without repainting" {
+  sff_drag(false)
+}

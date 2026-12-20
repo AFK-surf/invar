@@ -12,3 +12,37 @@ test "slides wakes looks on input without a sliding predicate" {
   debug_assert(wakes.v == 1, "the input asks for one look frame")
   tree.dispose()
 }
+
+test "slides tells the host which offset moved as well as waking looks" {
+  for gated in [true, false] {
+    let active = signals::signal(false)
+    let input = signals::signal(0.0)
+    let moved : Array[NodeId] = []
+    let looks = signals::ref_new(0)
+    let tree = Tree::new(fn(root) {
+      let by = fn(_ : Double) { input.untracked() }
+      let woke = fn() { input.get() }
+      if gated {
+        root.slides(by, fn() { -1.0 }, sliding=fn() { active.get() }, woke~)
+      } else {
+        root.slides(by, fn() { -1.0 }, woke~)
+      }
+      |> ignore
+    })
+    tree.on_offset(fn(id) { moved.push(id) })
+    tree.on_look_set(Some(fn() { looks.v += 1 }))
+    if gated {
+      input.set(12.0)
+      tree.pull()
+      debug_assert(moved.is_empty() && looks.v == 0, "inactive slide ignores input")
+      active.set(true)
+      tree.pull()
+    }
+    let before = looks.v
+    input.set(24.0)
+    tree.pull()
+    debug_assert(looks.v == before + 1, "one look wake")
+    debug_assert(moved.length() == 1 && moved[0] == tree.root().id(), "gated=\{gated}: \{moved.length()} offset notifications")
+    tree.dispose()
+  }
+}
