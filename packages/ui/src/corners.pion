@@ -278,16 +278,25 @@ fn apply_ground_drawn_to_nodes(
 /// where it is on and holds this tree's; else worked out now, and kept where it is on. `fresh`: worked out now, nothing
 /// kept touched.
 fn tree_drawn_held_scaled(tree : view::Tree, fresh : Bool) -> (Array[(view::Drawn, Int, Bool)], Array[Double]) {
+  let (h, scales, _) = tree_drawn_held_all(tree, fresh)
+  (h, scales)
+}
+
+///|
+/// That snapshot (tree_drawn_held_scaled) with how opaque the walk draws each before its own visual-only look too
+/// (Tree::drawn_held's `walk_alphas`), kept with it.
+fn tree_drawn_held_all(tree : view::Tree, fresh : Bool) -> (Array[(view::Drawn, Int, Bool)], Array[Double], Array[Double]) {
   let cache = tree_drawn_held_cache.v
   if !fresh && cache.0 && cache.1 == tree.phys_id {
-    return (cache.2, cache.3)
+    return (cache.2, cache.3, cache.4)
   }
   let scales : Array[Double] = []
-  let h = tree.drawn_held(scales~)
+  let walk_alphas : Array[Double] = []
+  let h = tree.drawn_held(scales~, walk_alphas~)
   if !fresh && cache.0 {
-    tree_drawn_held_cache.v = (true, tree.phys_id, h, scales)
+    tree_drawn_held_cache.v = (true, tree.phys_id, h, scales, walk_alphas)
   }
-  (h, scales)
+  (h, scales, walk_alphas)
 }
 
 ///|
@@ -298,6 +307,19 @@ fn cached_tree_drawn_held(tree : view::Tree) -> Array[(view::Drawn, Int, Bool)] 
     return tree.drawn_held()
   }
   tree_drawn_held_scaled(tree, false).0
+}
+
+///|
+/// That (cached_tree_drawn_held) with how opaque the walk draws each before its own visual-only look, in the same order
+/// (Tree::drawn_held's `walk_alphas`).
+fn cached_tree_drawn_held_walk(tree : view::Tree) -> (Array[(view::Drawn, Int, Bool)], Array[Double]) {
+  if !tree_drawn_held_cache.v.0 {
+    let walk_alphas : Array[Double] = []
+    let h = tree.drawn_held(walk_alphas~)
+    return (h, walk_alphas)
+  }
+  let (h, _, walk_alphas) = tree_drawn_held_all(tree, false)
+  (h, walk_alphas)
 }
 
 ///|

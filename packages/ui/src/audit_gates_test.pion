@@ -1,6 +1,7 @@
 // Adversarial unit tests for all 6 UI quality audit gates (`audit_gates.pion`),
 // combined `ui_craft_audit`, and deterministic `InputTape` record/serialize/replay (`inputrec.pion`).
 
+import "paint"
 import "signals"
 import "view"
 
@@ -754,4 +755,305 @@ test "gate 9: shadow_halo matches GPU 3*blur+2 quad spread and shadow_clip_fault
   let flush_faults = t_flush.shadow_clip_faults()
   debug_assert(flush_faults.length() == 2, "expected left and top shadow_clip faults at (0,0)")
   t_flush.dispose()
+}
+
+// Two text layers stacked at nearly the same spot (a cross-fade's two sides): "Layer A" plain, "Layer B" in a child of
+// `layer`, which `fade` dresses (its opacity) and `words` is dressed by `own` (a look of its own).
+fn ae_stack(fade : (view::View) -> Unit, own~ : (view::View) -> Unit = fn(_) { () }) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(stage : view::View) {
+        stage.width(300.0).height(100.0)
+        stage.box(fn(a : view::View) {
+          a.over(true, edges=(Some(10.0), Some(10.0), None, None))
+          a.words("Layer A", look=view::words_plain) |> ignore
+        })
+        stage.box(fn(layer : view::View) {
+          layer.over(true, edges=(Some(14.0), Some(12.0), None, None))
+          fade(layer)
+          layer.box(fn(words : view::View) {
+            words.words("Layer B", look=view::words_plain)
+            own(words)
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=320.0,
+    h=120.0,
+  )
+}
+
+// (a check kept under `--release`, which strips debug_assert)
+fn ae_check(ok : Bool, msg : String) -> Unit {
+  if !ok {
+    panic("audit_gates_test: " + msg)
+  }
+}
+
+fn ae_join(faults : Array[String]) -> String {
+  let mut s = ""
+  for f in faults {
+    s = s + "\n  " + f
+  }
+  s
+}
+
+fn ae_words_over(faults : Array[String]) -> Bool {
+  faults.length() > 0 && faults[0].starts_with("words_over:")
+}
+
+test "effective alpha: words_over_faults skips text under a group_alpha(0) layer and catches it once the layer shows" {
+  let t_gone = ae_stack(fn(l) { l.group_alpha(0.0) |> ignore })
+  let gone = t_gone.words_over_faults()
+  ae_check(gone.is_empty(), "text inside group_alpha(0.0) overlaps nothing, got \{gone.length()}: \{ae_join(gone)}")
+  t_gone.assert_ui_craft(label="group-alpha-0-stack")
+  t_gone.dispose()
+  for ga in [1.0, 0.5] {
+    let t = ae_stack(fn(l) { l.group_alpha(ga) |> ignore })
+    ae_check(ae_words_over(t.words_over_faults()), "text inside group_alpha(\{ga}) must report words_over:")
+    t.dispose()
+  }
+}
+
+test "effective alpha: cross-fade midpoint below words_over_seen_least reports no overlap, 0.5 still does" {
+  let t_mid = ae_stack(fn(l) { l.group_alpha(0.05) |> ignore })
+  let mid = t_mid.words_over_faults()
+  ae_check(mid.is_empty(), "group_alpha(0.05) side of a cross-fade overlaps nothing, got \{ae_join(mid)}")
+  t_mid.dispose()
+  let t_half = ae_stack(fn(l) { l.group_alpha(0.5) |> ignore })
+  ae_check(ae_words_over(t_half.words_over_faults()), "group_alpha(0.5) must report words_over:")
+  t_half.dispose()
+  let t_look_mid = ae_stack(fn(_) { () }, own=fn(w) {
+    w.visual_look(alpha_only=true, fn(_) { (0.05, 0.0, 0.0, -1.0) }) |> ignore
+  })
+  let look_mid = t_look_mid.words_over_faults()
+  ae_check(look_mid.is_empty(), "words drawn at visual_look 0.05 overlap nothing, got \{ae_join(look_mid)}")
+  t_look_mid.dispose()
+  let t_look_half = ae_stack(fn(_) { () }, own=fn(w) {
+    w.visual_look(alpha_only=true, fn(_) { (0.5, 0.0, 0.0, -1.0) }) |> ignore
+  })
+  ae_check(ae_words_over(t_look_half.words_over_faults()), "words drawn at visual_look 0.5 must report words_over:")
+  t_look_half.dispose()
+}
+
+test "effective alpha: a visual_look fades its own node alone, read at the frame's clock" {
+  // A look on what holds the words fades that node's own instances, never the words it holds: still an overlap.
+  let t_anc = ae_stack(fn(l) { l.visual_look(alpha_only=true, fn(_) { (0.0, 0.0, 0.0, -1.0) }) |> ignore })
+  ae_check(ae_words_over(t_anc.words_over_faults()), "words under an ancestor visual_look(0.0) are still drawn")
+  t_anc.dispose()
+  // The words' own look at 0 from the start: nothing drawn, nothing overlapped.
+  let t_zero = ae_stack(fn(_) { () }, own=fn(w) {
+    w.visual_look(alpha_only=true, fn(_) { (0.0, 0.0, 0.0, -1.0) }) |> ignore
+  })
+  let zero = t_zero.words_over_faults()
+  ae_check(zero.is_empty(), "words at visual_look 0.0 overlap nothing, got \{ae_join(zero)}")
+  t_zero.assert_ui_craft(label="visual-look-0-stack")
+  t_zero.dispose()
+  // Fading out on frames of the looks alone (no tree, layout or signal change): 1 till 100 ms, 0 from 300 ms.
+  let fade = fn(out : Bool) -> (Double) -> (Double, Double, Double, Double) {
+    fn(now : Double) {
+      let k = dclamp((now - 100.0) / 200.0, 0.0, 1.0)
+      (if out { 1.0 - k } else { k }, 0.0, 0.0, if k < 1.0 { now + 16.0 } else { -1.0 })
+    }
+  }
+  let t_out = ae_stack(fn(_) { () }, own=fn(w) { w.visual_look(alpha_only=true, fade(true)) |> ignore })
+  t_out.frame_at(16.0)
+  ae_check(ae_words_over(t_out.words_over_faults()), "fade-out at t=16 (alpha 1) must report words_over:")
+  let out_looks0 = t_out.looks_alone()
+  view_paint_work_reset()
+  let mut ms = 32.0
+  while ms <= 400.0 {
+    t_out.frame_at(ms)
+    ms = ms + 16.0
+  }
+  let out_work = view_paint_work_now()
+  ae_check(t_out.looks_alone() > out_looks0 && out_work.made == 0 && out_work.copied == 0, "fade-out must run on frames of the looks alone (looks \{t_out.looks_alone() - out_looks0}, made \{out_work.made}, copied \{out_work.copied})")
+  let out_faults = t_out.words_over_faults()
+  ae_check(out_faults.is_empty(), "fade-out finished (alpha 0) overlaps nothing, got \{ae_join(out_faults)}")
+  t_out.dispose()
+  let t_in = ae_stack(fn(_) { () }, own=fn(w) { w.visual_look(alpha_only=true, fade(false)) |> ignore })
+  t_in.frame_at(16.0)
+  let in0 = t_in.words_over_faults()
+  ae_check(in0.is_empty(), "fade-in at t=16 (alpha 0) overlaps nothing, got \{ae_join(in0)}")
+  let in_looks0 = t_in.looks_alone()
+  view_paint_work_reset()
+  let mut ms2 = 32.0
+  while ms2 <= 400.0 {
+    t_in.frame_at(ms2)
+    ms2 = ms2 + 16.0
+  }
+  let in_work = view_paint_work_now()
+  ae_check(t_in.looks_alone() > in_looks0 && in_work.made == 0 && in_work.copied == 0, "fade-in must run on frames of the looks alone (looks \{t_in.looks_alone() - in_looks0}, made \{in_work.made}, copied \{in_work.copied})")
+  ae_check(ae_words_over(t_in.words_over_faults()), "fade-in finished (alpha 1) must report words_over:")
+  t_in.dispose()
+}
+
+// The cramped R=24pt popover of gate 1b (its title 1.2pt off the corner arc) inside `wrap`, the title dressed by `own`.
+fn ae_cramped(wrap : (view::View) -> Unit, own~ : (view::View) -> Unit = fn(_) { () }) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(host : view::View) {
+      wrap(host)
+      host.box(fn(pop : view::View) {
+        pop.width(240.0).pad(6.0).gap(8.0).radius(24.0).clips(true).ground(rgba(250, 250, 252, 255))
+        pop.box(fn(hdr : view::View) {
+          hdr.padding((4.0, 0.0, 4.0, 0.0)).words("Group by", look=view::WordsLook::of(13.0)).ink(rgba(30, 30, 36, 255))
+          own(hdr)
+        })
+        pop.box(fn(row : view::View) { row.height(32.0).radius(16.0).ground(rgba(235, 235, 240, 255)) |> ignore }) |> ignore
+      }) |> ignore
+    }) |> ignore
+  })
+}
+
+// The flush (0, 0) shadowed pill of gate 9 (left and top halos cut by the viewport) inside `wrap`, dressed by `own`.
+fn ae_flush_pill(wrap : (view::View) -> Unit, own~ : (view::View) -> Unit = fn(_) { () }) -> Tester {
+  Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(host : view::View) {
+        wrap(host)
+        host.box(fn(pill : view::View) {
+          pill.width(120.0).height(32.0).ground(rgba(30, 32, 38, 255)).shadow((8.0, 2.0, rgba(0, 0, 0, 102)))
+          .says(view::said(view::Role::Group, label="FlushPill"))
+          own(pill)
+        }) |> ignore
+      }) |> ignore
+    },
+    w=260.0,
+    h=120.0,
+  )
+}
+
+// The scroller over a large live liquid-glass drawer of perf_cliff_audit_test inside `wrap`, the scroller dressed by
+// `own`.
+fn ae_glass_scroller(wrap : (view::View) -> Unit, own~ : (view::View) -> Unit = fn(_) { () }) -> Tester {
+  let sc = view::Scroll::list()
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.fill().ground(rgba(245, 247, 250, 255)).box(fn(host : view::View) {
+        wrap(host)
+        host.box(fn(drawer : view::View) {
+          drawer.width(320.0).height(420.0).glass(paint::Glass::liquid(tint=rgba(255, 255, 255, 40))) |> ignore
+          drawer.box(fn(panel : view::View) {
+            panel.fill().clips(true).says(view::said(view::Role::Group, label="GlassScroller"))
+            own(panel)
+            panel.scrolls(sc, fn(held : view::View) {
+              held.as_col().gap(8.0).pad(12.0) |> ignore
+              for i in 0..<24 {
+                held.box(fn(row : view::View) {
+                  row.width(296.0).height(44.0).shrink(0.0).ground(if i % 2 == 0 { rgba(232, 238, 245, 255) } else { rgba(220, 230, 242, 255) }) |> ignore
+                }) |> ignore
+              }
+            }) |> ignore
+          }) |> ignore
+        }) |> ignore
+      }) |> ignore
+    },
+    w=400.0,
+    h=600.0,
+  )
+  t.frame()
+  t
+}
+
+fn ae_look0(v : view::View) -> Unit {
+  v.visual_look(alpha_only=true, fn(_) { (0.0, 0.0, 0.0, -1.0) }) |> ignore
+}
+
+fn ae_group(a : Double) -> (view::View) -> Unit {
+  fn(v : view::View) { v.group_alpha(a) |> ignore }
+}
+
+test "effective alpha: corner_clearance, shadow_clip and scroll_glass skip what a group_alpha(0) or own visual_look(0) hides" {
+  set_glass_solid(None)
+  let none = fn(_v : view::View) { () }
+  // corner_clearance
+  let cc_shown = ae_cramped(ae_group(1.0))
+  ae_check(cc_shown.corner_clearance_faults().length() > 0, "cramped popover under group_alpha(1.0) must report corner_clearance")
+  cc_shown.dispose()
+  let cc_gone = ae_cramped(ae_group(0.0))
+  let cc_gone_f = cc_gone.corner_clearance_faults()
+  ae_check(cc_gone_f.is_empty(), "cramped popover under group_alpha(0.0) is not drawn, got \{ae_join(cc_gone_f)}")
+  cc_gone.dispose()
+  let cc_title0 = ae_cramped(none, own=ae_look0)
+  let cc_title0_f = cc_title0.corner_clearance_faults()
+  ae_check(cc_title0_f.is_empty(), "title at visual_look(0.0) crowds no arc, got \{ae_join(cc_title0_f)}")
+  cc_title0.dispose()
+  let cc_anc = ae_cramped(ae_look0)
+  ae_check(cc_anc.corner_clearance_faults().length() > 0, "an ancestor's visual_look(0.0) still draws the popover it holds")
+  cc_anc.dispose()
+  // shadow_clip
+  let sh_shown = ae_flush_pill(ae_group(1.0))
+  ae_check(sh_shown.shadow_clip_faults().length() == 2, "flush pill under group_alpha(1.0) must report left and top shadow_clip")
+  sh_shown.dispose()
+  let sh_gone = ae_flush_pill(ae_group(0.0))
+  let sh_gone_f = sh_gone.shadow_clip_faults()
+  ae_check(sh_gone_f.is_empty(), "flush pill under group_alpha(0.0) casts no seen shadow, got \{ae_join(sh_gone_f)}")
+  sh_gone.dispose()
+  let sh_own0 = ae_flush_pill(none, own=ae_look0)
+  let sh_own0_f = sh_own0.shadow_clip_faults()
+  ae_check(sh_own0_f.is_empty(), "pill at visual_look(0.0) casts no seen shadow, got \{ae_join(sh_own0_f)}")
+  sh_own0.dispose()
+  // scroll_glass
+  let sg_shown = ae_glass_scroller(ae_group(1.0))
+  ae_check(sg_shown.scroll_glass_faults().length() == 1, "glass scroller under group_alpha(1.0) must report scroll_glass")
+  sg_shown.dispose()
+  let sg_gone = ae_glass_scroller(ae_group(0.0))
+  let sg_gone_f = sg_gone.scroll_glass_faults()
+  ae_check(sg_gone_f.is_empty(), "glass scroller under group_alpha(0.0) is not drawn, got \{ae_join(sg_gone_f)}")
+  sg_gone.dispose()
+  // (a scroller's own look fades its own instances, not the rows it scrolls over the glass)
+  let sg_own0 = ae_glass_scroller(none, own=ae_look0)
+  ae_check(sg_own0.scroll_glass_faults().length() == 1, "a scroller's own visual_look(0.0) still scrolls its rows over the glass")
+  sg_own0.dispose()
+}
+
+test "effective alpha: a node its reveal still hides stays unseen under a visual_look of 1" {
+  let t_shadow = ae_flush_pill(fn(_v : view::View) { () }, own=fn(p) {
+    p.spatial_reveal(1.0e12).visual_look(alpha_only=true, fn(_) { (1.0, 0.0, 0.0, -1.0) }) |> ignore
+  })
+  let sf = t_shadow.shadow_clip_faults()
+  ae_check(sf.is_empty(), "a pill waiting on its reveal casts no seen shadow, got \{ae_join(sf)}")
+  t_shadow.dispose()
+  let t_words = ae_stack(fn(_) { () }, own=fn(w) {
+    w.spatial_reveal(1.0e12).visual_look(alpha_only=true, fn(_) { (1.0, 0.0, 0.0, -1.0) }) |> ignore
+  })
+  let wf = t_words.words_over_faults()
+  ae_check(wf.is_empty(), "words waiting on their reveal overlap nothing, got \{ae_join(wf)}")
+  t_words.dispose()
+}
+
+// A R=24pt popover with 6pt padding (its title crowding the corner arc), clipping or not, its own look at 0.
+fn ae_pop_look0(clips : Bool) -> Tester {
+  Tester::tree(fn(root : view::View) {
+    root.box(fn(pop : view::View) {
+      pop.width(240.0).pad(6.0).gap(8.0).radius(24.0).clips(clips).ground(rgba(250, 250, 252, 255))
+      ae_look0(pop)
+      pop.box(fn(hdr : view::View) {
+        hdr.padding((4.0, 0.0, 4.0, 0.0)).words("Group by", look=view::WordsLook::of(13.0)).ink(rgba(30, 30, 36, 255)) |> ignore
+      })
+      pop.box(fn(row : view::View) { row.height(32.0).radius(16.0).ground(rgba(235, 235, 240, 255)) |> ignore }) |> ignore
+    }) |> ignore
+  })
+}
+
+test "effective alpha: a clipping popover's own visual_look(0) still cuts its seen title at the corner arc" {
+  let t_clip = ae_pop_look0(true)
+  let cf = t_clip.corner_clearance_faults()
+  t_clip.dispose()
+  ae_check(cf.length() > 0 && cf[0].starts_with("corner_clearance:"), "the clip of a popover faded by its own look still cuts its title")
+  let t_paint = ae_pop_look0(false)
+  let pf = t_paint.corner_clearance_faults()
+  t_paint.dispose()
+  ae_check(pf.is_empty(), "a popover that only paints, faded to 0 by its own look, crowds nothing, got \{ae_join(pf)}")
+}
+
+test "effective alpha: group_alpha(NaN) is drawn whole, as the paint draws it" {
+  let nan = 0.0 / 0.0
+  let t = ae_stack(fn(l) { l.group_alpha(nan) |> ignore })
+  ae_check(ae_words_over(t.words_over_faults()), "text in a group_alpha(NaN) layer is seen and must report words_over:")
+  t.dispose()
+  let t_pill = ae_flush_pill(ae_group(nan))
+  let pf = t_pill.shadow_clip_faults()
+  t_pill.dispose()
+  ae_check(pf.length() == 2, "a pill in a group_alpha(NaN) layer is seen and must report its cut shadows, got \{ae_join(pf)}")
 }
