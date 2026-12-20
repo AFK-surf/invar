@@ -11,34 +11,140 @@ import vm from 'node:vm';
 
 const source = readFileSync(new URL('../web/host.js', import.meta.url), 'utf8');
 
+// One bracket level inside a dimension (`float[N[0]](x)`); float2/float4 are the hosts' `#define`d vec aliases.
+const ARRAY_CTOR = /\b(?:float|int|uint|bool|float[234]|[biu]?vec[234]|mat[234](?:x[234])?)\s*\[(?:[^[\]]|\[[^[\]]*\])*\]\s*\(/g;
+
+// src is GLSL as compiled (escapes already decoded): comments are blanked to the same length, newlines kept, so
+// offsets and lines hold.
 function arrayConstructors(src) {
-  // Keep offsets into the host file, even for an escaped newline inside a C or Java literal.
-  const code = src.replace(/\\n/g, ' \n').replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, s => ' '.repeat(s.length));
-  return code.matchAll(/\b(?:float|int|uint|bool|[biu]?vec[234]|mat[234](?:x[234])?)\s*\[[^\]]*\]\s*\(/g);
+  const code = src.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, s => s.replace(/[^\n]/g, ' '));
+  return code.matchAll(ARRAY_CTOR);
+}
+
+const ESCAPES = { n: '\n', r: '\r', t: '\t', v: '\v', f: '\f', 0: '\0' };
+
+// The string literals of a C (kind 'c') or Java ('java') host, adjacent ones (whitespace, `+`, comments and, in C,
+// macro `\` continuations between them) joined into one fragment as the compiler sees it, escapes decoded. Only C
+// splices `\<newline>`: inside a literal it is dropped and a line comment runs on past it; a Java line comment ends
+// at its newline. map[i] is the host offset fragment.text[i] came from.
+function cStringFragments(host, kind) {
+  const fragments = [];
+  const n = host.length;
+  const splices = kind === 'c';
+  const newlineAt = i => (host[i] === '\n' ? 1 : host[i] === '\r' && host[i + 1] === '\n' ? 2 : 0);
+  const splice = i => (splices && host[i] === '\\' && newlineAt(i + 1) ? 1 + newlineAt(i + 1) : 0);
+  const skipLineComment = i => {
+    while (i < n && host[i] !== '\n') i += splice(i) || 1;
+    return i;
+  };
+  // Skip whitespace, `+`, continuations and comments after a literal; return the next index.
+  const gap = i => {
+    for (;;) {
+      if (/[\s+]/.test(host[i] ?? '')) i++;
+      else if (splice(i)) i += splice(i);
+      else if (host.startsWith('//', i)) i = skipLineComment(i);
+      else if (host.startsWith('/*', i)) { const end = host.indexOf('*/', i + 2); i = end < 0 ? n : end + 2; }
+      else return i;
+    }
+  };
+  let i = 0;
+  let text = '';
+  let map = [];
+  while (i < n) {
+    const c = host[i];
+    if (c === '/' && host[i + 1] === '/') {
+      i = skipLineComment(i);
+    } else if (c === '/' && host[i + 1] === '*') {
+      const end = host.indexOf('*/', i + 2);
+      i = end < 0 ? n : end + 2;
+    } else if (c === "'") {
+      for (i++; i < n && host[i] !== "'" && host[i] !== '\n'; i++) if (host[i] === '\\') i++;
+      i++;
+    } else if (c === '"') {
+      for (i++; i < n && host[i] !== '"' && host[i] !== '\n'; i++) {
+        if (host[i] !== '\\') { text += host[i]; map.push(i); continue; }
+        if (splice(i)) { i += splice(i) - 1; continue; }
+        if (newlineAt(i + 1)) break;
+        const e = host[++i];
+        text += ESCAPES[e] ?? e;
+        map.push(i - 1);
+      }
+      i++;
+      const next = gap(i);
+      if (host[next] === '"') { i = next; continue; }
+      if (text) fragments.push({ text, map });
+      text = '';
+      map = [];
+    } else {
+      i++;
+    }
+  }
+  if (text) fragments.push({ text, map });
+  return fragments;
+}
+
+const lineAt = (host, offset) => host.slice(0, offset).split('\n').length;
+
+// Every GLSL array constructor in host's shader text, as `line: match` with line the host's own physical line.
+// A Web host's GLSL is its raw template literals, helpers and interpolations included (a written `\n` escape becomes
+// a newline in place); a C or Java host's, its decoded strings.
+function scanHostSource(host, kind) {
+  const hits = [];
+  if (kind === 'web') {
+    for (const fragment of host.matchAll(/`[^`]*`/g)) {
+      for (const hit of arrayConstructors(fragment[0].replace(/\\n/g, ' \n'))) hits.push(`${lineAt(host, fragment.index + hit.index)}: ${hit[0]}`);
+    }
+  } else {
+    for (const { text, map } of cStringFragments(host, kind)) {
+      for (const hit of arrayConstructors(text)) hits.push(`${lineAt(host, map[hit.index])}: ${hit[0]}`);
+    }
+  }
+  return hits;
 }
 
 test('GLSL ES array constructor scanner distinguishes comments, declarations and expressions', () => {
   const count = src => [...arrayConstructors(src)].length;
-  assert.equal(count('// note\\nfloat a[1] = float[1](1.0);'), 1);
+  assert.equal(count('// note\nfloat a[1] = float[1](1.0);'), 1);
+  // Decoded GLSL: a backslash and `n` are not a newline, so the comment runs on.
+  assert.equal(count('// note \\nfloat a[1] = float[1](1.0);'), 0);
+  assert.deepEqual(scanHostSource('`// note\\nfloat a[1] = float[1](1.0);`', 'web'), ['1: float[1](']);
   assert.equal(count('mat2x3[1](m); bvec2[1](v); uint[N + 1](x); vec3[](v);'), 4);
-  assert.equal(count('/* float[1](1.0) */ float a[1]; // int[](1)\nmyvec2[1](v);'), 0);
+  assert.equal(count('float[N[0]](1.0); float2[2](a, b); float4[1](v); int[M[i] + 1](k);'), 4);
+  assert.equal(count('/* float[1](1.0) */ float a[1]; // int[](1)\nmyvec2[1](v); myfloat2[1](v); a[N[0]](x);'), 0);
+  const lines = src => [...arrayConstructors(src)].map(hit => src.slice(0, hit.index).split('\n').length);
+  assert.deepEqual(lines('/* one\ntwo\nthree */\nfloat[1](1.0);'), [4]);
+});
+
+test('C and Java host sources: string literals are joined and scanned on their physical lines', () => {
+  const scan = host => scanHostSource(host, 'c');
+  // A physical continuation inside a literal, LF and CRLF.
+  assert.deepEqual(scan('x;\n#define ROW "float a[1] = \\\nfloat[1](1.0);\\n"\n'), ['3: float[1](']);
+  assert.deepEqual(scan('x;\r\n#define ROW "float a[1] = flo\\\r\nat[1](1.0);\\n"\r\n'), ['2: float[1](']);
+  // Adjacent literals split mid-token, around block and line comments, macro continuations and Java `+`.
+  assert.deepEqual(scan('"float a[1] = float" /* split */ "[1](1.0);\\n"'), ['1: float[1](']);
+  assert.deepEqual(scan('const char *s =\n  "float a[1] = fl" // note\n  "oat[1](1.0);\\n";'), ['2: float[1](']);
+  assert.deepEqual(scan('#define S \\\n  "vec4 c = " \\\n  "vec4[2](a, b)[0];\\n"'), ['3: vec4[2](']);
+  assert.deepEqual(scanHostSource('String s = "x;\\n"\n  + "float4[1](v);\\n"\n  + "float2[2](a, b);\\n";', 'java'), ['2: float4[1](', '3: float2[2](']);
+  assert.deepEqual(scan('"float[N[0]](1.0);"'), ['1: float[N[0]](']);
+  // Comments and code outside literals, GLSL comments inside them, and literals broken by code are not shader text.
+  assert.deepEqual(scan('"/* float[1](1.0) */ float a[1]; // int[](1)\\nmyvec2[1](v);"'), []);
+  assert.deepEqual(scan('f(float[1](x)); /* "float[1](1.0)" */ // "int[](1)"\nchar q = \'"\'; g(int[2](a));'), []);
+  assert.deepEqual(scan('"float a[1] = float" + n + "[1](1.0);"'), []);
+  assert.deepEqual(scan('"// note \\\nfloat[1](1.0);\\n"'), []);
+  assert.deepEqual(scan('"// docs \\\\nfloat[1](x)"'), []);
+  // A C line comment runs on past `\<newline>`; a Java one ends at its newline.
+  assert.deepEqual(scan('const char *s = "fl" // note \\\nignored\n"oat[1](x)";'), ['1: float[1](']);
+  assert.deepEqual(scanHostSource('// note \\\nString s = "float[1](x);";', 'java'), ['2: float[1](']);
+  assert.deepEqual(scanHostSource('String s = "fl" // note \\\n+ "oat[1](x);";', 'java'), ['1: float[1](']);
 });
 
 test('GLSL ES shaders avoid array constructors rejected by Mali (S0032)', () => {
   const failures = [];
   for (const file of ['web/host.js', 'packages/host/native/gles_render.h', 'packages/host/native/linux_render.c',
     'packages/host/native/corner_sl.h', 'android/app/src/main/java/dev/invar/Streams.java']) {
-    const web = file === 'web/host.js';
-    const host = web ? source : readFileSync(new URL('../' + file, import.meta.url), 'utf8');
-    // Include interpolated helpers and macro bodies even when they lack a #version header.
-    const fragments = web ? /`[^`]*`/g : /"(?:\\.|[^"\\\n])*"(?:[\s+\\]*"(?:\\.|[^"\\\n])*")*/g;
-    for (const fragment of host.matchAll(fragments)) {
-      const src = web ? fragment[0] : fragment[0].replace(/"[\s+\\]*"/g, s => ' '.repeat(s.length));
-      for (const hit of arrayConstructors(src)) {
-        const line = host.slice(0, fragment.index + hit.index).split('\n').length;
-        failures.push(`${file}:${line}: ${hit[0]}`);
-      }
-    }
+    const kind = file.endsWith('.js') ? 'web' : file.endsWith('.java') ? 'java' : 'c';
+    const host = kind === 'web' ? source : readFileSync(new URL('../' + file, import.meta.url), 'utf8');
+    for (const hit of scanHostSource(host, kind)) failures.push(`${file}:${hit}`);
   }
   assert.equal(failures.length, 0, failures.join('\n'));
 });
