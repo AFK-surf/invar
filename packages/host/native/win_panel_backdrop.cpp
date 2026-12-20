@@ -76,18 +76,19 @@ struct Panel {
     return state == comp::CompositionEffectFactoryLoadStatus_Success ? 1 : -1;
   }
 
-  HRESULT resize(int w, int h, float radius) {
+  HRESULT resize_rect(int sw, int sh, float x, float y, float w, float h, float radius) {
     using foundation::Numerics::Vector2;
-    float limit = 0.5f * (float)(w < h ? w : h);
-    float r = radius < limit ? radius : limit;
-    if (r < 0.0f) r = 0.0f;
-    PANEL_TRY(visual->put_Size(Vector2{(float)w, (float)h}));
-    PANEL_TRY(geometry->put_Offset(Vector2{0.0f, 0.0f}));
-    PANEL_TRY(geometry->put_Size(Vector2{(float)w, (float)h}));
+    if (sw <= 0 || sh <= 0 || !(w > 0.0f) || !(h > 0.0f)) return E_INVALIDARG;
+    if (x - x != 0.0f || y - y != 0.0f || w - w != 0.0f || h - h != 0.0f) return E_INVALIDARG;
+    float limit = 0.5f * (w < h ? w : h);
+    float r = (radius > 0.0f && radius - radius == 0.0f) ? (radius < limit ? radius : limit) : 0.0f;
+    PANEL_TRY(visual->put_Size(Vector2{(float)sw, (float)sh}));
+    PANEL_TRY(geometry->put_Offset(Vector2{x, y}));
+    PANEL_TRY(geometry->put_Size(Vector2{w, h}));
     return geometry->put_CornerRadius(Vector2{r, r});
   }
 
-  HRESULT attach(comp::ICompositor *owner, int w, int h, float radius) {
+  HRESULT attach(comp::ICompositor *owner, int sw, int sh, float x, float y, float w, float h, float radius) {
     ComPtr<comp::Desktop::ICompositorDesktopInterop> desktop;
     PANEL_TRY(owner->QueryInterface(IID_PPV_ARGS(&desktop)));
     ComPtr<comp::Desktop::IDesktopWindowTarget> lower;
@@ -102,7 +103,7 @@ struct Panel {
     PANEL_TRY(owner->QueryInterface(IID_PPV_ARGS(&shapes)));
     PANEL_TRY(owner->QueryInterface(IID_PPV_ARGS(&clips)));
     PANEL_TRY(shapes->CreateRoundedRectangleGeometry(&geometry));
-    PANEL_TRY(resize(w, h, radius));
+    PANEL_TRY(resize_rect(sw, sh, x, y, w, h, radius));
     ComPtr<comp::ICompositionGeometry> shape;
     ComPtr<comp::ICompositionGeometricClip> rounded;
     ComPtr<comp::ICompositionClip> clip;
@@ -249,21 +250,26 @@ extern "C" int mb_win_panel_backdrop_status(HWND hwnd) {
   return p ? p->status() : -1;
 }
 
-extern "C" void mb_win_panel_backdrop_resize(HWND hwnd, int w, int h, float radius_px) {
+extern "C" void mb_win_panel_backdrop_resize_rect(HWND hwnd, int sw, int sh, float x, float y, float w, float h,
+                                                  float radius_px) {
   Panel *p = hwnd ? current.find(hwnd) : nullptr;
-  if (p && w > 0 && h > 0) p->resize(w, h, radius_px);
+  if (p && sw > 0 && sh > 0 && w > 0.0f && h > 0.0f) p->resize_rect(sw, sh, x, y, w, h, radius_px);
 }
 
-static int attach_panel(HWND hwnd, int w, int h, float radius_px) {
-  if (!hwnd || w <= 0 || h <= 0) return 0;
+extern "C" void mb_win_panel_backdrop_resize(HWND hwnd, int w, int h, float radius_px) {
+  mb_win_panel_backdrop_resize_rect(hwnd, w, h, 0.0f, 0.0f, (float)w, (float)h, radius_px);
+}
+
+static int attach_panel_rect(HWND hwnd, int sw, int sh, float x, float y, float w, float h, float radius_px) {
+  if (!hwnd || sw <= 0 || sh <= 0 || !(w > 0.0f) || !(h > 0.0f)) return 0;
   Panel *p = current.find(hwnd);
-  if (p && p->status() >= 0 && SUCCEEDED(p->resize(w, h, radius_px))) return 1;
+  if (p && p->status() >= 0 && SUCCEEDED(p->resize_rect(sw, sh, x, y, w, h, radius_px))) return 1;
   if (p) mb_win_panel_backdrop_release(hwnd);
   p = current.find(nullptr);
   if (!p) return 0;
   p->hwnd = hwnd;
   HRESULT hr = current.start();
-  if (SUCCEEDED(hr)) hr = p->attach(current.compositor.Get(), w, h, radius_px);
+  if (SUCCEEDED(hr)) hr = p->attach(current.compositor.Get(), sw, sh, x, y, w, h, radius_px);
   if (FAILED(hr)) {
     fprintf(stderr, "panel backdrop: activation failed (0x%08lx)\n", (unsigned long)hr);
     mb_win_panel_backdrop_release(hwnd);
@@ -272,17 +278,27 @@ static int attach_panel(HWND hwnd, int w, int h, float radius_px) {
   return 1;
 }
 
-extern "C" int mb_win_panel_backdrop_set(HWND hwnd, int w, int h, float radius_px, int active) {
+extern "C" int mb_win_panel_backdrop_set_rect(HWND hwnd, int sw, int sh, float x, float y, float w, float h,
+                                              float radius_px, int active) {
   if (!active || !mb_win_panel_backdrop_supported()) {
     mb_win_panel_backdrop_release(hwnd);
     return !active;
   }
-  return attach_panel(hwnd, w, h, radius_px);
+  return attach_panel_rect(hwnd, sw, sh, x, y, w, h, radius_px);
+}
+
+extern "C" int mb_win_panel_backdrop_set(HWND hwnd, int w, int h, float radius_px, int active) {
+  return mb_win_panel_backdrop_set_rect(hwnd, w, h, 0.0f, 0.0f, (float)w, (float)h, radius_px, active);
 }
 
 #ifdef MB_WIN_PANEL_TEST
 // Exercise the real composition tree on software CI after proving the public entry refuses it.
+extern "C" int mb_win_panel_backdrop_set_rect_unchecked(HWND hwnd, int sw, int sh, float x, float y, float w, float h,
+                                                        float radius_px) {
+  return attach_panel_rect(hwnd, sw, sh, x, y, w, h, radius_px);
+}
+
 extern "C" int mb_win_panel_backdrop_set_unchecked(HWND hwnd, int w, int h, float radius_px) {
-  return attach_panel(hwnd, w, h, radius_px);
+  return attach_panel_rect(hwnd, w, h, 0.0f, 0.0f, (float)w, (float)h, radius_px);
 }
 #endif

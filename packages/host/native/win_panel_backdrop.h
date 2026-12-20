@@ -11,9 +11,15 @@ int mb_win_panel_backdrop_supported(void);  // cached per thread
 void mb_win_panel_backdrop_invalidate_support(void);
 #ifdef MB_WIN_PANEL_TEST
 int mb_win_panel_backdrop_set_unchecked(HWND hwnd, int w, int h, float radius_px);
+int mb_win_panel_backdrop_set_rect_unchecked(HWND hwnd, int sw, int sh, float x, float y, float w, float h,
+                                             float radius_px);
 #endif
 int mb_win_panel_backdrop_set(HWND hwnd, int w, int h, float radius_px, int active);
+int mb_win_panel_backdrop_set_rect(HWND hwnd, int sw, int sh, float x, float y, float w, float h, float radius_px,
+                                   int active);
 void mb_win_panel_backdrop_resize(HWND hwnd, int w, int h, float radius_px);
+void mb_win_panel_backdrop_resize_rect(HWND hwnd, int sw, int sh, float x, float y, float w, float h,
+                                       float radius_px);
 int mb_win_panel_backdrop_status(HWND hwnd);  // 1 ready, 0 pending, -1 absent or failed
 void mb_win_panel_backdrop_release(HWND hwnd);
 
