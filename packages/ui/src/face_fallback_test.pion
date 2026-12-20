@@ -1,0 +1,183 @@
+// What a face falls back to (face_set_fallback): set, said to the host, set again or to itself or out of range changing
+// nothing, given up with the face (face_clear); and what falls back to a face changes with it, a face tried out alone,
+// any other every word.
+
+import "hostapi"
+
+///|
+fn fft_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+///|
+test "face_set_fallback: set, said to the host, cleared; set again, to itself or out of range changes nothing" {
+  let t = fbt_tester()
+  let code = hostapi::face_code
+  let fb = hostapi::face_try + 2
+  fft_check(face_fallback(code) == 0, "none at first")
+  let n0 = words_forgotten_count()
+  face_set_fallback(code, fb)
+  fft_check(face_fallback(code) == fb && t.fake.face_fallback[code] == fb, "set and said: \{face_fallback(code)} \{t.fake.face_fallback[code]}")
+  fft_check(words_forgotten_count() == n0 + 1, "the code face's fallback set: every word forgotten once (\{words_forgotten_count() - n0})")
+  // (the same again: nothing)
+  face_set_fallback(code, fb)
+  fft_check(words_forgotten_count() == n0 + 1, "the same fallback set again forgot")
+  // (out of range: nothing set)
+  face_set_fallback(0, fb)
+  face_set_fallback(hostapi::faces_most, fb)
+  fft_check(face_fallback(0) == 0 && face_fallback(hostapi::faces_most) == 0, "slots out of range fall back to nothing")
+  fft_check(words_forgotten_count() == n0 + 1, "a slot out of range forgot")
+  // (to itself, or to one out of range: none)
+  face_set_fallback(code, code)
+  fft_check(face_fallback(code) == 0 && t.fake.face_fallback[code] == 0, "falling back to itself: none")
+  face_set_fallback(code, fb)
+  face_set_fallback(code, hostapi::faces_most)
+  fft_check(face_fallback(code) == 0, "to one out of range: none")
+  face_set_fallback(code, -3)
+  fft_check(face_fallback(code) == 0, "below the slots: none")
+  // (face_clear: falls back to nothing, forgotten though the face was never given)
+  face_set_fallback(code, fb)
+  fft_check(!face_given(code), "the code face is not given")
+  let n1 = words_forgotten_count()
+  face_clear(code)
+  fft_check(face_fallback(code) == 0 && t.fake.face_fallback[code] == 0, "cleared: falls back to nothing")
+  fft_check(words_forgotten_count() == n1 + 1, "a face falling back cleared, never given: forgotten (\{words_forgotten_count() - n1})")
+  face_clear(code)
+  fft_check(words_forgotten_count() == n1 + 1, "cleared again: nothing")
+  // (a face given: given up with it)
+  fft_check(face_add(code, "/fonts/code.ttf"), "code face")
+  face_set_fallback(code, fb)
+  face_clear(code)
+  fft_check(face_fallback(code) == 0 && !face_given(code), "given up with the face")
+  // (as a run begins: none)
+  face_set_fallback(code, fb)
+  faces_reset()
+  fft_check(face_fallback(code) == 0, "faces_reset: none")
+  t.dispose()
+  faces_reset()
+}
+
+///|
+test "face_set_fallback: what falls back to a face tried out changes with it alone" {
+  let t = fbt_tester()
+  let target = hostapi::face_try + 4
+  let dep = hostapi::face_try
+  let other = hostapi::face_try + 1
+  face_set_fallback(dep, target)
+  let n0 = words_forgotten_count()
+  let r_dep = fbt_redone(dep)
+  let r_other = fbt_redone(other)
+  faces_batch(fn() { fft_check(face_add(target, "/fonts/symbols.ttf"), "target") })
+  fft_check(words_forgotten_count() == n0, "faces tried out alone: no word forgotten whole (\{words_forgotten_count() - n0})")
+  fft_check(fbt_redone(dep) == r_dep + 1, "the face falling back to it drawn again: \{fbt_redone(dep) - r_dep}")
+  fft_check(fbt_redone(other) == r_other, "a face falling back to nothing kept")
+  // (not batched: its words forgotten, still none whole)
+  face_set_ligatures(target, false)
+  face_clear(target)
+  fft_check(words_forgotten_count() == n0, "outside a batch: no word forgotten whole (\{words_forgotten_count() - n0})")
+  t.frame(ms=16.0)
+  fft_check(t.find("tried words") is Some(_), "the words falling back drawn again")
+  t.dispose()
+  faces_reset()
+}
+
+///|
+test "face_set_fallback: what falls back to a face, not tried out, changes every word with it" {
+  let t = fbt_tester()
+  let target = hostapi::face_try + 2
+  face_set_fallback(hostapi::face_code, target)
+  let n0 = words_forgotten_count()
+  fft_check(face_add(target, "/fonts/symbols.ttf"), "target given")
+  fft_check(words_forgotten_count() == n0 + 1, "the code face falls back to it: every word forgotten (\{words_forgotten_count() - n0})")
+  face_set_ligatures(target, false)
+  fft_check(words_forgotten_count() == n0 + 2, "its ligatures: every word again")
+  // (in a batch: once, as it ends; the faces tried out falling back to it drawn again too)
+  face_set_fallback(hostapi::face_try, target)
+  let r = fbt_redone(hostapi::face_try)
+  let n1 = words_forgotten_count()
+  faces_batch(fn() {
+    face_clear(target)
+    fft_check(face_add(target, "/fonts/symbols-2.ttf"), "given again")
+    fft_check(words_forgotten_count() == n1, "nothing forgotten inside the batch")
+  })
+  fft_check(words_forgotten_count() == n1 + 1, "once as the batch ends: \{words_forgotten_count() - n1}")
+  fft_check(fbt_redone(hostapi::face_try) == r + 1, "the face tried out falling back drawn again: \{fbt_redone(hostapi::face_try) - r}")
+  // (no longer falling back: a change to it leaves every word)
+  face_set_fallback(hostapi::face_code, 0)
+  let n2 = words_forgotten_count()
+  face_set_ligatures(target, true)
+  fft_check(words_forgotten_count() == n2, "nothing falls back to it but faces tried out: no word forgotten whole")
+  t.dispose()
+  faces_reset()
+}
+
+///|
+test "face_set_fallback: the code face and a face tried out both falling back to one tried out: each drawn again with it" {
+  let t = fbt_tester()
+  let target = hostapi::face_try + 1
+  let dep = hostapi::face_try
+  let other = hostapi::face_try + 2
+  face_set_fallback(hostapi::face_code, target)
+  face_set_fallback(dep, target)
+  // (outside a batch: every word forgotten, and the faces tried out among them, its own and what falls back to it,
+  // drawn again)
+  let r_target = fbt_redone(target)
+  let r_dep = fbt_redone(dep)
+  let r_other = fbt_redone(other)
+  let n0 = words_forgotten_count()
+  fft_check(face_add(target, "/fonts/symbols.ttf"), "target given")
+  fft_check(words_forgotten_count() == n0 + 1, "every word forgotten once: \{words_forgotten_count() - n0}")
+  fft_check(fbt_redone(target) == r_target + 1, "outside a batch: the target drawn again \{fbt_redone(target) - r_target}")
+  fft_check(fbt_redone(dep) == r_dep + 1, "outside a batch: the face falling back drawn again \{fbt_redone(dep) - r_dep}")
+  fft_check(fbt_redone(other) == r_other, "outside a batch: an unrelated face kept")
+  // (in a batch: the same once it ends)
+  let r_target = fbt_redone(target)
+  let r_dep = fbt_redone(dep)
+  let r_other = fbt_redone(other)
+  faces_batch(fn() { face_set_ligatures(target, false) })
+  fft_check(fbt_redone(target) == r_target + 1, "in a batch: the target drawn again \{fbt_redone(target) - r_target}")
+  fft_check(fbt_redone(dep) == r_dep + 1, "in a batch: the face falling back drawn again \{fbt_redone(dep) - r_dep}")
+  fft_check(fbt_redone(other) == r_other, "in a batch: an unrelated face kept")
+  t.dispose()
+  faces_reset()
+}
+
+///|
+test "face_set_fallback: CJK runs routed to a companion slot are shaped there and take its fallback, not the face's" {
+  let t = fbt_tester()
+  let code = hostapi::face_code
+  let cjk = hostapi::face_code_cjk
+  let fb = hostapi::face_try + 2
+  fft_check(face_add(code, "/fonts/code.ttf"), "code face")
+  fft_check(face_add(cjk, "/fonts/code-cjk.ttf"), "its CJK companion")
+  fft_check(face_add(fb, "/fonts/symbols.ttf"), "the fallback")
+  face_set_cjk(code, cjk)
+  face_set_fallback(code, fb)
+  fft_check(face_fallback(code) == fb && t.fake.face_fallback[code] == fb, "the code face falls back to \{fb}")
+  fft_check(face_fallback(cjk) == 0 && t.fake.face_fallback[cjk] == 0, "its companion falls back to nothing of its own")
+  t.fake.shape_log.clear()
+  let s = shape("ab中文", 20.0, 400, style=hostapi::style_face(code))
+  fft_check(s.count() == 4, "four clusters")
+  let mut latin = false
+  let mut han = false
+  for e in t.fake.shape_log {
+    let (text, style) = e
+    let face = hostapi::face_of_style(style)
+    if text.contains("ab") {
+      latin = true
+      fft_check(face == code, "the Latin run shaped in the code face (\{face}), whose fallback is \{fb}")
+    }
+    if text.contains("中") {
+      han = true
+      fft_check(face == cjk, "the CJK run shaped in the companion slot (\{face}), not the code face")
+    }
+  }
+  fft_check(latin && han, "both runs shaped: \{latin} \{han}")
+  // (the companion's own fallback, set apart, is what its runs take)
+  face_set_fallback(cjk, fb)
+  fft_check(face_fallback(cjk) == fb && face_fallback(code) == fb, "each slot its own fallback")
+  t.dispose()
+  faces_reset()
+}

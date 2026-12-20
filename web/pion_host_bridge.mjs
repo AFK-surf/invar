@@ -1839,6 +1839,10 @@ export function attachHostBridge(rt, perfHooks = {}) {
       const H = host();
       if (H && H.faceSetLigatures) H.faceSetLigatures(face | 0, (on | 0) !== 0);
     },
+    mb_web_face_set_fallback(face, fallback) {
+      const H = host();
+      H?.faceSetFallback?.(face | 0, fallback | 0);
+    },
 
     // Zero-copy direct Float32Array view over Pion FixedArray[Float] linear memory buffer!
     mb_web_present(bufPtr, count, r, g, b) {

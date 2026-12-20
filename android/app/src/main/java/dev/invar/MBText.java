@@ -397,6 +397,11 @@ final class MBText {
      * and drawn in it alone forgotten (clusters, draw, the threads ahead); the app's thread's.
      */
     static final int[] faceGen = new int[FACES];
+    /**
+     * The face each face falls back to for a character it has none of, ahead of the system's (faceSetFallback: a code
+     * face missing a symbol drawn in another code face given), 0 none.
+     */
+    static final int[] faceFallback = new int[FACES];
     private static final TextFaces.Given GIVEN = MBText::given;
 
     /** The face a style is set in (TextFaces.faceId): the one it names; else code's; the serif's the system's; what people wrote's; the app's words'; 0 none. */
@@ -424,8 +429,8 @@ final class MBText {
             .build();
     }
 
-    /** Face `f` at a weight: its file for the nearest weight; what it lacks (Han, emoji) in the system's (null: unreadable). */
-    static Typeface faceTypeface(int f, int weight, boolean italic) {
+    /** Face `f` at a weight as a family of one font: its file for the nearest weight (a variable one at the weight itself). */
+    static android.graphics.fonts.FontFamily faceFamily(int f, int weight, boolean italic) throws java.io.IOException {
         int best = 0, bestd = Integer.MAX_VALUE;
         for (int i = 0; i < faceWeights[f].size(); i++) {
             int w = faceWeights[f].get(i);
@@ -435,10 +440,26 @@ final class MBText {
                 best = i;
             }
         }
+        android.graphics.fonts.Font font = font(faceFiles[f].get(best), weight, faceWeights[f].get(best), italic);
+        return new android.graphics.fonts.FontFamily.Builder(font).build();
+    }
+
+    /**
+     * Face `f` at a weight: its file for the nearest weight; what it lacks in the face it falls back to where that is
+     * given (faceSetFallback), then (Han, emoji) in the system's (null: unreadable). Its lines measured by its own.
+     */
+    static Typeface faceTypeface(int f, int weight, boolean italic) {
         try {
-            android.graphics.fonts.Font font = font(faceFiles[f].get(best), weight, faceWeights[f].get(best), italic);
-            android.graphics.fonts.FontFamily fam = new android.graphics.fonts.FontFamily.Builder(font).build();
-            return new Typeface.CustomFallbackBuilder(fam)
+            Typeface.CustomFallbackBuilder b = new Typeface.CustomFallbackBuilder(faceFamily(f, weight, italic));
+            int fb = faceFallback[f];
+            if (TextFaces.isSlot(fb) && fb != f && given(fb)) {
+                try {
+                    b.addCustomFallback(faceFamily(fb, weight, italic));
+                } catch (Exception e) {
+                    // (its file unreadable now: the system's after the face's own, as without one)
+                }
+            }
+            return b
                 .setStyle(new android.graphics.fonts.FontStyle(weight, italic ? android.graphics.fonts.FontStyle.FONT_SLANT_ITALIC : android.graphics.fonts.FontStyle.FONT_SLANT_UPRIGHT))
                 .setSystemFallback((f == 3) ? "monospace" : "sans-serif")
                 .build();
@@ -521,10 +542,28 @@ final class MBText {
     static synchronized void faceClear(int f) {
         if (!TextFaces.isSlot(f)) return;
         faceNoLig[f] = false;
-        if (!given(f)) return;
+        boolean hadFallback = faceFallback[f] != 0;
+        faceFallback[f] = 0;
+        boolean had = given(f);
+        if (!had && !hadFallback) return;
         facesChanging();
-        faceFiles[f].clear();
-        faceWeights[f].clear();
+        if (had) {
+            faceFiles[f].clear();
+            faceWeights[f].clear();
+        }
+        faceChanged(f);
+    }
+
+    /**
+     * What face `f` falls back to for a character it has none of (@hostapi.face_set_fallback): `fallback`, another face,
+     * 0 none; what was measured and drawn in it (and in what falls back to it) forgotten.
+     */
+    static synchronized void faceSetFallback(int f, int fallback) {
+        if (!TextFaces.isSlot(f)) return;
+        int next = TextFaces.normalizeFallback(f, fallback);
+        if (faceFallback[f] == next) return;
+        facesChanging();
+        faceFallback[f] = next;
         faceChanged(f);
     }
 
@@ -550,12 +589,18 @@ final class MBText {
      */
     static void faceChanged(int f) {
         facesChanging();
+        // (what falls back to it changes with it: a face tried out alone, any other as a change of every face)
+        long deps = TextFaces.fallbackDependents(f, faceFallback);
+        if ((deps & 1L) != 0) f = 0;
         TextFaces.forget(f, paints, typefaces);
         if (TextFaces.isTry(f)) {
             // (only its own paints, typefaces and clusters: those of every other face kept)
-            if (lastPaint != null && TextFaces.fontKeySlot(lastPaintKey) == f) lastPaint = null;
-            if (lastClusters != null && TextFaces.fontKeySlot(lastClustersKey) == f) lastClusters = null;
-            faceGen[f]++;
+            forgetTry(f);
+            for (int s = TextFaces.FACE_TRY; s < FACES; s++) {
+                if ((deps & (1L << s)) == 0) continue;
+                TextFaces.forget(s, paints, typefaces);
+                forgetTry(s);
+            }
             facesChanged_();
             return;
         }
@@ -570,6 +615,13 @@ final class MBText {
 
     static void facesChanged() {
         faceChanged(0);
+    }
+
+    /** (faceChanged's) face tried out `f`'s last paint and clusters let go, its slot's generation moved on. */
+    private static void forgetTry(int f) {
+        if (lastPaint != null && TextFaces.fontKeySlot(lastPaintKey) == f) lastPaint = null;
+        if (lastClusters != null && TextFaces.fontKeySlot(lastClustersKey) == f) lastClusters = null;
+        faceGen[f]++;
     }
 
     /**

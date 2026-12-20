@@ -60,6 +60,30 @@ final class TextFaces {
         if ((style & 16) != 0 && g.given(2)) return 2;
         return g.given(1) ? 1 : 0;
     }
+
+    /**
+     * What face {@code face} falls back to as it is asked to fall back to {@code fallback} (hostapi face_set_fallback):
+     * another slot, or 0 for none (the face itself, or one out of range).
+     */
+    static int normalizeFallback(int face, int fallback) {
+        return isSlot(fallback) && fallback != face ? fallback : 0;
+    }
+
+    /**
+     * The faces falling back to face {@code f} ({@code fallback[s] == f}), which change with it: bit 0 set where one
+     * is not a face tried out (everything forgotten, as for a change of every face), bit {@code s} for each face tried
+     * out {@code s}; 0 where none does.
+     */
+    static long fallbackDependents(int f, int[] fallback) {
+        if (!isSlot(f)) return 0L;
+        long deps = 0L;
+        for (int s = 1; s < FACES; s++) {
+            if (s == f || fallback[s] != f) continue;
+            deps |= isTry(s) ? 1L << s : 1L;
+        }
+        return deps;
+    }
+
     /** A font's key (a paint's): its size's bits, its weight and its style. */
     static long fontKey(float size, int weight, int style) {
         return ((long) Float.floatToIntBits(size) << 32) | ((long) (weight & 0xFFFF) << 16) | (style & 0xFFFF);

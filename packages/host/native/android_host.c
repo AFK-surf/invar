@@ -105,7 +105,8 @@ static int g_tilt_dirty = 0;
 static void mb_tilt_tell_android(void);
 void mb_host_request_frame(void);
 void mb_host_wake_now(void);
-static jmethodID m_face_add, m_face_add_bytes, m_face_clear, m_face_set_ligatures, m_ahead, m_flush, m_atlas_pages;
+static jmethodID m_face_add, m_face_add_bytes, m_face_clear, m_face_set_ligatures, m_face_set_fallback, m_ahead, m_flush,
+    m_atlas_pages;
 static jmethodID m_cs_known, m_cs_decode;
 static jmethodID m_v_text, m_v_still, m_v_lost;
 static jmethodID m_ga_access, m_ga_ask, m_ga_answers, m_ga_read, m_ga_state, m_ga_rows, m_ga_end, m_pk_photo;
@@ -212,6 +213,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *v, void *reserved) {
   m_face_add_bytes = (*env)->GetStaticMethodID(env, text_cls, "faceAddBytes", "(I[BI)Z");
   m_face_clear = (*env)->GetStaticMethodID(env, text_cls, "faceClear", "(I)V");
   m_face_set_ligatures = (*env)->GetStaticMethodID(env, text_cls, "faceSetLigatures", "(IZ)V");
+  m_face_set_fallback = (*env)->GetStaticMethodID(env, text_cls, "faceSetFallback", "(II)V");
   m_ahead = (*env)->GetStaticMethodID(env, text_cls, "ahead", "([II)V");
   m_flush = (*env)->GetStaticMethodID(env, text_cls, "flush", "()V");
   m_atlas_pages = (*env)->GetStaticMethodID(env, text_cls, "atlasPages", "(ZIZ)V");
@@ -2132,6 +2134,12 @@ void mb_host_face_clear(int32_t face) {
 void mb_host_face_set_ligatures(int32_t face, int32_t on) {
   JNIEnv *env = env_();
   (*env)->CallStaticVoidMethod(env, text_cls, m_face_set_ligatures, face, on ? JNI_TRUE : JNI_FALSE);
+}
+
+// What face `face` falls back to for a character it has none of (MBText.faceSetFallback): `fallback`, 0 none.
+void mb_host_face_set_fallback(int32_t face, int32_t fallback) {
+  JNIEnv *env = env_();
+  (*env)->CallStaticVoidMethod(env, text_cls, m_face_set_fallback, face, fallback);
 }
 
 void mb_host_glyph(int32_t key, double *out) {

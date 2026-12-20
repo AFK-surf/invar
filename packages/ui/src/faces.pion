@@ -52,21 +52,55 @@ pub enum CjkSlotState {
 // moved to 00_init_order.pion: local_font_info_asked
 
 ///|
+/// What falls back to face `face` (face_set_fallback) and so changes with it: bit 0 set where a face not tried out does
+/// (every word forgotten), bit `s` for each face tried out `s` that does; 0 where none.
+fn face_fallback_dependents(face : Int) -> Int64 {
+  if face <= 0 || face >= hostapi::faces_most {
+    return 0L
+  }
+  let mut deps = 0L
+  for s in 1..<hostapi::faces_most {
+    if s != face && faces_fallback[s] == face {
+      deps = if s < hostapi::face_try { deps | 1L } else { deps | (1L << s) }
+    }
+  }
+  deps
+}
+
+///|
 /// A face changed (`face`: a slot, or 0 for what changes every face, a CJK companion or auto-spacing): what was
-/// shaped and measured in it forgotten at once, or, inside faces_batch, once as the outermost batch ends.
+/// shaped and measured in it forgotten at once, or, inside faces_batch, once as the outermost batch ends. What falls
+/// back to it (face_set_fallback) changes with it: a face tried out alone, any other every word.
 fn face_changed_notify(face : Int) -> Unit {
+  let deps = face_fallback_dependents(face)
+  let whole = face < hostapi::face_try || (deps & 1L) != 0L
+  let tries = (if face >= hostapi::face_try { 1L << face } else { 0L }) | (deps & -2L)
   if faces_batch_depth.v > 0 {
-    if face >= hostapi::face_try {
-      faces_batch_try_mask.v = faces_batch_try_mask.v | (1L << face)
-    } else {
+    if whole {
       faces_batch_dirty.v = true
     }
+    faces_batch_try_mask.v = faces_batch_try_mask.v | tries
     return
   }
-  if face >= hostapi::face_try {
+  if !whole {
     forget_words_for_face(face)
+    if deps != 0L {
+      for s in hostapi::face_try..<hostapi::faces_most {
+        if (deps & (1L << s)) != 0L {
+          forget_words_for_face(s)
+        }
+      }
+    }
   } else {
     words_forgotten()
+    // (each face tried out among them, its own and what falls back to it, drawn again as faces_batch draws them)
+    if tries != 0L {
+      for s in hostapi::face_try..<hostapi::faces_most {
+        if (tries & (1L << s)) != 0L {
+          view_words_rescaled_for_face(s)
+        }
+      }
+    }
   }
 }
 
@@ -318,16 +352,51 @@ pub fn win_text_tuning() -> Bool {
 }
 
 ///|
-/// Face `face` given up: its words in the system's face again.
+/// Face `face` given up: its words in the system's face again, falling back to nothing of its own (face_set_fallback).
 pub fn face_clear(face : Int) -> Unit {
   if face <= 0 || face >= hostapi::faces_most {
     return
   }
   h_face_clear(face)
   faces_no_lig[face] = false
-  if faces_given[face] {
+  let had_fallback = faces_fallback[face] != 0
+  faces_fallback[face] = 0
+  if faces_given[face] || had_fallback {
     faces_given[face] = false
     face_changed_notify(face)
+  }
+}
+
+///|
+/// Face `fallback` made what slot `face` falls back to for a character shaped in `face` that `face` has no glyph for:
+/// asked after `face` and before the system's own fallback (its CJK and symbol faces included); a code face missing a
+/// symbol (○, ★) drawn in another code face given (Menlo, a font file the app carries). CJK runs routed to a companion
+/// slot (face_set_cjk(face, companion)) are shaped in `companion` and take `companion`'s own fallback
+/// (face_set_fallback(companion, ...)), not `face`'s (on the Web, where a CJK companion is a unicode-range face within
+/// `face`'s own family, `fallback` follows that family, ahead of the system's). Only while `fallback` is given; lines
+/// keep `face`'s own ascent, descent and height. 0 (or `face` itself, or a slot out of range) sets none. What was
+/// shaped in `face` is shaped again; setting what is set already changes nothing. A face falls back one step only:
+/// what `fallback` falls back to is not asked.
+pub fn face_set_fallback(face : Int, fallback : Int) -> Unit {
+  if face <= 0 || face >= hostapi::faces_most {
+    return
+  }
+  let fb = if fallback > 0 && fallback < hostapi::faces_most && fallback != face { fallback } else { 0 }
+  if faces_fallback[face] == fb {
+    return
+  }
+  faces_fallback[face] = fb
+  h_face_set_fallback(face, fb)
+  face_changed_notify(face)
+}
+
+///|
+/// What face `face` falls back to (face_set_fallback), 0 for none.
+pub fn face_fallback(face : Int) -> Int {
+  if face > 0 && face < hostapi::faces_most {
+    faces_fallback[face]
+  } else {
+    0
   }
 }
 
@@ -480,6 +549,7 @@ fn faces_reset() -> Unit {
   for i in 0..<faces_given.length() {
     faces_given[i] = false
     faces_no_lig[i] = false
+    faces_fallback[i] = 0
     face_cjk[i] = if i == hostapi::face_text { CjkSlotState::Inherit(Option::None, Option::None) } else { CjkSlotState::ExplicitNone }
   }
 }

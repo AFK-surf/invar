@@ -870,6 +870,9 @@ let face_cjk : FixedArray[CjkSlotState] = collections::fixed_array_makei(hostapi
 let faces_no_lig : FixedArray[Bool] = FixedArray::make(hostapi::faces_most, false)
 
 // invar-process-global: process-wide shared runtime state
+let faces_fallback : FixedArray[Int] = FixedArray::make(hostapi::faces_most, 0)
+
+// invar-process-global: process-wide shared runtime state
 let cjk_autospace_on : signals::Ref[Bool] = signals::ref_new(true)
 
 // invar-process-global: process-wide shared runtime state

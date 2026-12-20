@@ -201,6 +201,44 @@ public final class TextFacesTest {
         check(tryAt >= 0 && lastPaintAt > tryAt, "the last paint and clusters dropped outright only past a face tried out");
     }
 
+    /**
+     * 8. What a face falls back to (hostapi face_set_fallback): another slot or none; and which faces change with the
+     * one they fall back to, a face tried out alone, any other as every face.
+     */
+    static void fallback() {
+        check(TextFaces.normalizeFallback(3, 9) == 9, "3 -> 9 kept");
+        check(TextFaces.normalizeFallback(3, 3) == 0, "a face falling back to itself falls back to none");
+        check(TextFaces.normalizeFallback(3, 0) == 0 && TextFaces.normalizeFallback(3, -1) == 0, "0 and below: none");
+        check(TextFaces.normalizeFallback(3, 32) == 0, "past the slots: none");
+        check(TextFaces.normalizeFallback(3, 31) == 31, "the last slot taken");
+        int[] fb = new int[TextFaces.FACES];
+        check(TextFaces.fallbackDependents(9, fb) == 0L, "none falls back: nothing changes with it");
+        fb[12] = 9;
+        fb[20] = 9;
+        long deps = TextFaces.fallbackDependents(9, fb);
+        check(deps == ((1L << 12) | (1L << 20)), "faces tried out falling back: each its own bit: 0x" + Long.toHexString(deps));
+        fb[3] = 9;
+        deps = TextFaces.fallbackDependents(9, fb);
+        check((deps & 1L) != 0, "the code face falling back to a face tried out: every face changes");
+        check(TextFaces.fallbackDependents(3, fb) == 0L, "what 3 falls back to does not change with 3");
+        fb[9] = 9;
+        check((TextFaces.fallbackDependents(9, fb) & (1L << 9)) == 0, "a face is not its own dependent");
+        check(TextFaces.fallbackDependents(0, fb) == 0L && TextFaces.fallbackDependents(32, fb) == 0L, "out of range: none");
+        // (MBText's typeface: the face falling back first, then the system's)
+        try {
+            String src = read("android/app/src/main/java/dev/invar/MBText.java");
+            int at = src.indexOf("static Typeface faceTypeface(int f, int weight, boolean italic) {");
+            check(at >= 0, "MBText.faceTypeface found");
+            if (at < 0) return;
+            String body = src.substring(at, src.indexOf("\n    }\n", at));
+            int custom = body.indexOf("addCustomFallback(faceFamily(fb, weight, italic))");
+            int sys = body.indexOf("setSystemFallback(");
+            check(custom >= 0 && sys > custom, "faceTypeface adds the face's fallback before the system's");
+        } catch (IOException e) {
+            check(false, "MBText.java read: " + e);
+        }
+    }
+
     private static String read(String path) throws IOException {
         Path p = Paths.get(path);
         check(Files.isRegularFile(p), path + " found (run from the repository root)");
@@ -249,6 +287,7 @@ public final class TextFacesTest {
         keySlots();
         forget();
         faceChangedForgetsThroughTextFaces();
+        fallback();
         parityWithHostapiAndHosts();
         if (failed > 0) {
             System.err.println("TextFacesTest: " + failed + " failed");

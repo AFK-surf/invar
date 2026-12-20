@@ -1275,6 +1275,9 @@ fn FakeHost::face_add_bytes(self : FakeHost, face : Int, data : Bytes, weight : 
 
 ///|
 fn FakeHost::face_clear(self : FakeHost, face : Int) -> Unit {
+  if face > 0 && face < hostapi::faces_most {
+    self.face_fallback[face] = 0
+  }
   if self.live is Some(l) {
     (l.host.face_clear)(face)
   }
@@ -1307,6 +1310,21 @@ fn FakeHost::face_set_ligatures(self : FakeHost, face : Int, on : Bool) -> Unit 
   self.face_ligatures.set(face, on)
   if self.live is Some(l) {
     (l.host.face_set_ligatures)(face, on)
+  }
+}
+
+///|
+/// What face `face` falls back to (face_set_fallback), as the host was told it; given on to a live host.
+fn FakeHost::face_set_fallback(self : FakeHost, face : Int, fallback : Int) -> Unit {
+  if face > 0 && face < hostapi::faces_most {
+    self.face_fallback[face] = if fallback > 0 && fallback < hostapi::faces_most && fallback != face {
+      fallback
+    } else {
+      0
+    }
+  }
+  if self.live is Some(l) {
+    (l.host.face_set_fallback)(face, fallback)
   }
 }
 
@@ -5204,6 +5222,7 @@ fn FakeHost::as_host(self : FakeHost) -> hostapi::Host {
   h.has_local_fonts = fn() { self.has_local_fonts() }
   h.local_font_families = fn() { self.local_font_families() }
   h.face_set_ligatures = fn(a0, a1) { self.face_set_ligatures(a0, a1) }
+  h.face_set_fallback = fn(a0, a1) { self.face_set_fallback(a0, a1) }
   h.set_host_autospace = fn(a0) { self.set_host_autospace(a0) }
   h.set_win_text_tuning = fn(a0) { self.set_win_text_tuning(a0) }
   h.local_font_info = fn() { self.local_font_info() }

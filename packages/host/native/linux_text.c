@@ -219,10 +219,12 @@ static void utf8_free(utf8_text *t) {
 // ---- faces given (mb_host_face_add, style.pion): fontconfig's application fonts, by the family their files make ----
 
 #define MB_FACES 32
+// (`fallback`: the face it falls back to for a character it has none of, mb_host_face_set_fallback; 0 none)
 static struct {
   char family[128];
   int has;
   int no_lig;
+  int fallback;
 } faces[MB_FACES];
 
 static int face_id(int style) {
@@ -241,12 +243,23 @@ static int keys_stale;  // the keys made before forgotten as the next frame star
 // makes a key (face_epoch) and makes none in the faces it began with (a face tried, f >= MB_FACE_TRY: its keys made
 // anew with its face_gen; any other: the generation moved on, every key let go as the next frame starts). Then
 // (face_changed_after, the lock let go) the frames' thread's Pango font map made anew.
+// What falls back to `f` (mb_host_face_set_fallback) changes with it: a face tried out, its keys made anew; any
+// other, as a change of every face.
 static void face_changed_locked(int f) {
   atomic_fetch_add_explicit(&face_epoch, 1, memory_order_release);
-  if (f >= MB_FACE_TRY && f < MB_FACES) {
+  int whole = !(f >= MB_FACE_TRY && f < MB_FACES);
+  if (f > 0 && f < MB_FACES) {
+    for (int s = 1; s < MB_FACES; s++) {
+      if (s == f || faces[s].fallback != f) continue;
+      if (s < MB_FACE_TRY) whole = 1;
+      else face_gen[s]++;
+    }
+  }
+  if (!whole) {
     face_gen[f]++;
     return;
   }
+  if (f >= MB_FACE_TRY && f < MB_FACES) face_gen[f]++;
   keys_stale = 1;
   gen_moved();
 }
@@ -348,8 +361,9 @@ void mb_host_face_clear(int32_t f) {
   if (f <= 0 || f >= MB_FACES) return;
   pthread_mutex_lock(&key_lock);
   faces[f].no_lig = 0;
-  int had = faces[f].has;
+  int had = faces[f].has || faces[f].fallback;
   faces[f].has = 0;
+  faces[f].fallback = 0;
   if (had) face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
   if (had) face_changed_after();
@@ -361,6 +375,19 @@ void mb_host_face_set_ligatures(int32_t f, int32_t on) {
   if (faces[f].no_lig == no_lig) return;
   pthread_mutex_lock(&key_lock);
   faces[f].no_lig = no_lig;
+  face_changed_locked(f);
+  pthread_mutex_unlock(&key_lock);
+  face_changed_after();
+}
+
+// Face `fb` what face `f` falls back to for a character it has none of, ahead of fontconfig's own (0, `f` itself or one
+// out of range: none): its family listed after `f`'s as a layout asks for it (pick_face), only while `fb` is given.
+void mb_host_face_set_fallback(int32_t f, int32_t fb) {
+  if (f <= 0 || f >= MB_FACES) return;
+  int next = fb > 0 && fb < MB_FACES && fb != f ? fb : 0;
+  if (faces[f].fallback == next) return;
+  pthread_mutex_lock(&key_lock);
+  faces[f].fallback = next;
   face_changed_locked(f);
   pthread_mutex_unlock(&key_lock);
   face_changed_after();
@@ -567,16 +594,24 @@ moonbit_string_t mb_host_local_font_info(void) {
 
 // The face `style` is set in, as the faces are now (read on the frames' thread, else under key_lock): its family (""
 // where it is the words' or the code's Latin face, not asked of fontconfig yet: `latin_of` the name to ask it by),
-// whether its ligatures are off, and its generation (face_gen: a try face's keys apart).
+// whether its ligatures are off, and its generation (face_gen: a try face's keys apart). `family` is what a layout is
+// set in: the face's own, then the face it falls back to where one is given (mb_host_face_set_fallback); `own_family`
+// the face's own alone, what its lines are measured by (desc_for).
 typedef struct {
-  char family[128];
+  char family[260];
+  char own_family[128];
   char latin_of[128];
   int no_lig, fg;
 } face_pick;
 static void pick_face(int style, face_pick *p) {
   int face = face_id(style);
   const char *family = face ? faces[face].family : (style & 2) ? face_mono : (style & 4) ? SERIF : face_ui;
-  snprintf(p->family, sizeof p->family, "%s", family);
+  snprintf(p->own_family, sizeof p->own_family, "%s", family);
+  int fb = face > 0 ? faces[face].fallback : 0;
+  if (fb > 0 && fb < MB_FACES && fb != face && faces[fb].has && strcmp(family, faces[fb].family) != 0)
+    snprintf(p->family, sizeof p->family, "%s, %s", family, faces[fb].family);
+  else
+    snprintf(p->family, sizeof p->family, "%s", family);
   p->latin_of[0] = 0;
   if (!p->family[0] && !face) snprintf(p->latin_of, sizeof p->latin_of, "%s", (style & 2) ? MONO : family_ui);
   p->no_lig = face > 0 && faces[face].no_lig;
@@ -596,7 +631,7 @@ static PangoFontDescription *desc_with(const char *family, double size, int weig
 static PangoFontDescription *desc_for(double size, int weight, int style) {
   face_pick p;
   pick_face(style, &p);
-  return desc_with(p.family, size, weight, style);
+  return desc_with(p.own_family, size, weight, style);
 }
 
 // style & 8: no ligatures (words with letter spacing, each cluster spaced on its own); style & 32: digits all one
