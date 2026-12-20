@@ -62,16 +62,10 @@ fn looks_away(a : FixedArray[Float], b : Int, c : Int) -> Bool {
   ix1 <= ix0 || iy1 <= iy0
 }
 
-fn looks_off_window(a : FixedArray[Float], b : Int, w : Double, h : Double) -> Bool {
-  if w <= 0.0 || h <= 0.0 {
-    return false
-  }
-  looks_off_window_f(a, b, w.to_float(), h.to_float())
-}
-
 fn looks_off_window_f(a : FixedArray[Float], b : Int, wf : Float, hf : Float) -> Bool {
   let kind = a[b + 5]
-  if kind == 12.0f || kind == 6.0f || kind == 7.0f {
+  // (glass and adaptive words: by the capture they are drawn of alone, looks_glass_off_groups)
+  if kind == 12.0f || kind == 5.0f || kind == 6.0f || kind == 7.0f {
     return false
   }
   let ax = a[b]
@@ -109,6 +103,83 @@ fn looks_off_window_f(a : FixedArray[Float], b : Int, wf : Float, hf : Float) ->
     return x1d <= 0.0 || x0d >= wf.to_double() || y1d <= 0.0 || y0d >= hf.to_double()
   }
   x1 <= 0.0f || x0 >= wf || y1 <= 0.0f || y0 >= hf
+}
+
+///|
+/// What looks_glass_off_groups works in, kept from look to look so that none is made anew each frame: emptied as each
+/// look begins (the Tester's alone, no look within another). `looks_glass_groups[i]`: the capture of instance `start +
+/// i` (view_glass_groups'); `looks_glass_off[g]`: whether all of capture `g` lies wholly off the window.
+// invar-process-global: FakeHost / Tester harness state, emptied before each use
+let looks_glass_tags : Array[Float] = []
+
+// invar-process-global: FakeHost / Tester harness state, emptied before each use
+let looks_glass_groups : Array[Int] = []
+
+// invar-process-global: FakeHost / Tester harness state, emptied before each use
+let looks_glass_off : Array[Bool] = []
+
+///|
+/// The glass captures of `a` from `start` up to `n` (view_glass_groups) all of which lies wholly off the window (`w` by
+/// `h`): every glass taking it, its rim, tail and merge with it (view_glass_inst_off_window), and all it inks after it
+/// (view_inst_off_window), as view_drop_off_window_insts finds them. Such a capture draws nothing in the window, left
+/// out by the paint or not (the paint leaves it out only where nothing else in the frame names its instances by their
+/// place: a frame painted alone passing over what a cover hides may, the same frame built whole may not), so seen in
+/// neither. Whether any capture so lies (looks_glass_groups and looks_glass_off then say which instances are of it):
+/// none where no glass is drawn, nor where a lens or blur scopes what is drawn (view_glass_groups: none is left out by
+/// the paint either).
+fn looks_glass_off_groups(a : FixedArray[Float], start : Int, n : Int, w : Double, h : Double) -> Bool {
+  let mut glassy = false
+  for q in start..<n {
+    let kind = a[q * inst_size + 5]
+    if kind == 5.0f || kind == 6.0f {
+      glassy = true
+      break
+    }
+  }
+  if !glassy {
+    return false
+  }
+  let tags = looks_glass_tags
+  let groups = looks_glass_groups
+  let off = looks_glass_off
+  tags.clear()
+  groups.clear()
+  off.clear()
+  if !view_glass_groups(a, start, n, tags, groups) {
+    return false
+  }
+  for _ in 0..<tags.length() {
+    off.push(true)
+  }
+  for i in 0..<groups.length() {
+    let g = groups[i]
+    if g < 0 || !off[g] {
+      continue
+    }
+    let b = (start + i) * inst_size
+    let kind = a[b + 5]
+    let o = if kind == 5.0f || kind == 6.0f {
+      view_glass_inst_off_window(a, b, w, h)
+    } else {
+      view_inst_off_window(a, b, w, h)
+    }
+    if !o {
+      off[g] = false
+    }
+  }
+  for o in off {
+    if o {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether instance `start + i` is of a capture looks_glass_off_groups found lying wholly off the window.
+fn looks_glass_off_at(i : Int) -> Bool {
+  let g = looks_glass_groups[i]
+  g >= 0 && looks_glass_off[g]
 }
 
 // invar-process-global: FakeHost / Tester harness state
@@ -235,6 +306,8 @@ fn looks_seen_into(
   let has_win = w > 0.0 && h > 0.0
   let wf = w.to_float()
   let hf = h.to_float()
+  // (a glass capture lying wholly off the window, all it inks with it: seen in neither, looks_glass_off_groups)
+  let glass_off = has_win && looks_glass_off_groups(a, start, n, w, h)
   let mut out = buf.v
   let mut out_ready = false
   let mut k = 0
@@ -243,7 +316,10 @@ fn looks_seen_into(
   // zz_invar_overlay_occlude.pion)
   for q in start..<n {
     let b = q * inst_size
-    let culled = looks_away(a, b, 16) || looks_away(a, b, 40) || (has_win && looks_off_window_f(a, b, wf, hf))
+    let culled = looks_away(a, b, 16) ||
+    looks_away(a, b, 40) ||
+    (has_win && looks_off_window_f(a, b, wf, hf)) ||
+    (glass_off && looks_glass_off_at(q - start))
     if culled {
       if run_start >= 0 {
         if !out_ready {
@@ -298,20 +374,6 @@ fn looks_seen_from(a : FixedArray[Float], n : Int, w : Double, h : Double, trim_
   } else {
     0
   }
-}
-
-///|
-/// How many of the first `upto` instances of `a` draw something inside the window (`w` by `h`), as looks_seen keeps
-/// them: where what is kept of all of them begins, kept from instance `upto` on.
-fn looks_seen_before(a : FixedArray[Float], upto : Int, w : Double, h : Double) -> Int {
-  let mut k = 0
-  for q in 0..<upto {
-    let b = q * inst_size
-    if !(looks_away(a, b, 16) || looks_away(a, b, 40) || looks_off_window(a, b, w, h)) {
-      k = k + 1
-    }
-  }
-  k
 }
 
 ///|
