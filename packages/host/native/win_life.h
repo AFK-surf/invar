@@ -680,7 +680,7 @@ static void win_on_suspend_edge(int edge) {
     // IDXGIDevice3::Trim(), and so its h_request_frame() is cleanly absorbed into deferred_frame below.
     tell_state();
     for (int k = 0; k < MB_WINS; k++) {
-      if (!win_slots[k].h) continue;
+      if (!win_slot_live(&win_slots[k])) continue;
       mb_win_defer_frame_on_away(&win_slots[k].want_frame, &win_slots[k].paced_at, &win_slots[k].paced_margin,
                                  &win_slots[k].deferred_frame, mb_render_adaptive_settling(k));
     }
@@ -689,9 +689,14 @@ static void win_on_suspend_edge(int edge) {
     }
   } else if (edge == MB_WIN_SUSPEND_EXITED) {
     for (int k = 0; k < MB_WINS; k++) {
-      if (!win_slots[k].h) continue;
-      if (IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h) && !win_slots[k].occluded)
+      if (!win_slot_live(&win_slots[k])) continue;
+      if (win_slots[k].is_embedded_texture) {
+        if (win_slots[k].ext_visible && win_slots[k].ext_pw > 0 && win_slots[k].ext_ph > 0)
+          mb_win_restore_frame_on_show(&win_slots[k].want_frame, &win_slots[k].deferred_frame, 1);
+      } else if (win_slots[k].h && IsWindowVisible(win_slots[k].h) && !IsIconic(win_slots[k].h) &&
+                 !win_slots[k].occluded) {
         mb_win_restore_frame_on_show(&win_slots[k].want_frame, &win_slots[k].deferred_frame, 1);
+      }
     }
     if (embed_mode) embed_schedule_wake();
     win_occlusion_schedule_check();

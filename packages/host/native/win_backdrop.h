@@ -112,6 +112,19 @@ static inline int mb_win_backdrop_rect_valid(double x, double y, double w, doubl
   return mb_win_backdrop_rect_kind(x, y, w, h) > 0;
 }
 
+// Whether scaled single-precision pixel geometry stays finite and non-empty (prevents double->float overflow).
+static inline int mb_win_backdrop_rect_scaled_valid(double x, double y, double w, double h, double radius,
+                                                    double scale) {
+  if (!(scale > 0.0) || scale - scale != 0.0) return 0;
+  float sx = (float)(x * scale);
+  float sy = (float)(y * scale);
+  float sw = (float)(w * scale);
+  float sh = (float)(h * scale);
+  float sr = (float)(mb_win_corner_radius_norm(radius) * scale);
+  if (sx - sx != 0.0f || sy - sy != 0.0f || sw - sw != 0.0f || sh - sh != 0.0f || sr - sr != 0.0f) return 0;
+  return sw > 0.0f && sh > 0.0f;
+}
+
 // Whether a clear composed surface (an embedded child HWND with a top-level host root opted into
 // DWMWA_USE_HOSTBACKDROPBRUSH, or a standalone clear window opted into DWMWA_USE_HOSTBACKDROPBRUSH)
 // may attach a clipped lower-target HostBackdropBrush rectangle.

@@ -837,6 +837,9 @@ int main(int argc, char **argv) {
     mb_win_panel_backdrop_resize_rect(panel.h, pw, ph, 8.0f, 8.0f, (float)(pw - 16), (float)(ph - 16),
                                       radius_px * 0.5f);
     CHECK(mb_win_panel_backdrop_status(panel.h) >= 0, "clipped inset lower target survives resize_rect");
+    CHECK(mb_win_panel_backdrop_set_rect_unchecked(panel.h, pw, ph, INFINITY, 0.0f, 100.0f, 100.0f, 8.0f) == 0,
+          "non-finite rect geometry rejected");
+    CHECK(mb_win_panel_backdrop_status(panel.h) == 1, "rejected non-finite rect preserves existing lower target");
     mb_win_panel_backdrop_release(panel.h);
     CHECK(mb_win_panel_backdrop_status(panel.h) == -1, "clipped inset lower target released");
   }

@@ -559,6 +559,13 @@ int main(void) {
     // Opaque rounded standalone panel supports mode-2 window backdrop while rejecting clipped backdrop_rect.
     CHECK(mb_win_backdrop_mode(0, 1, 12.0, 1, 1) == 2);
     CHECK(mb_win_backdrop_rect_allowed(0, 0, 0, 1, 1, 1, 0) == 0);
+    // Scaled single-precision range guard rejects double->float overflow before touching DComp.
+    CHECK(mb_win_backdrop_rect_scaled_valid(8.0, 8.0, 200.0, 140.0, 12.0, 1.5) == 1);
+    CHECK(mb_win_backdrop_rect_scaled_valid(1e100, 0.0, 100.0, 100.0, 8.0, 1.0) == 0);
+    CHECK(mb_win_backdrop_rect_scaled_valid(0.0, 0.0, 1e38, 100.0, 8.0, 10.0) == 0);
+    CHECK(mb_win_backdrop_rect_scaled_valid(8.0, 8.0, 200.0, 140.0, 1e100, 1.0) == 0);
+    CHECK(mb_win_backdrop_rect_scaled_valid(8.0, 8.0, 200.0, 140.0, 12.0, 0.0) == 0);
+    CHECK(mb_win_backdrop_rect_scaled_valid(8.0, 8.0, 200.0, 140.0, 12.0, nan_v) == 0);
   }
 
   // 4c. The outside of rounded corners passes clicks through (hit_rects.h mb_hit_region_takes).
