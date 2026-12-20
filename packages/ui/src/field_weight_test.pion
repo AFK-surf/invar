@@ -1,0 +1,67 @@
+import "signals"
+import "view"
+
+test "ui::field weight and weight_by propagate to layout, FieldBox, FieldRoom, and FieldPaintCache" {
+  let fld_reg = Field::new(text="google.com")
+  let laid_reg = fld_reg.laid(font_size=17.0)
+  let laid_semi = fld_reg.laid(font_size=17.0, weight=600)
+  debug_assert(laid_reg.weight == weight_regular, "default Field::laid weight is 400")
+  debug_assert(laid_semi.weight == 600, "explicit Field::laid weight is 600")
+
+  let dyn_wt = signals::signal(400)
+  let fld_semi = Field::new(text="google.com")
+  let fld_dyn = Field::new(text="google.com")
+  let fld_ph = Field::new(text="")
+  let ids : Array[view::NodeId] = []
+  let t = Tester::tree(fn(root : view::View) {
+    ids.push(field(root, fld_semi, font_size=17.0, weight=600, max_lines=1, label="Semi").id())
+    ids.push(field(root, fld_dyn, font_size=17.0, weight_by=fn() { dyn_wt.get() }, max_lines=1, label="Dyn").id())
+    ids.push(field(root, fld_ph, placeholder="Search or Enter URL...", font_size=17.0, weight=600, max_lines=1, label="Ph").id())
+  })
+  t.draw()
+  let (w_reg, _) = fld_reg.size_at(Option::None, font_size=17.0)
+  let (w_semi, _) = fld_reg.size_at(Option::None, font_size=17.0, weight=600)
+  debug_assert(w_reg > 0.0 && w_semi > 0.0, "measured widths are positive")
+
+  let cache_weight = fn(id : view::NodeId) -> Int {
+    match tree_fields.get(id) {
+      Some(tf) =>
+      match tf.paint_cache {
+        Some(c) => c.weight
+        None => -1
+      }
+      None => -2
+    }
+  }
+  let room_weight = fn(fld : Field) -> Int {
+    let mut found = -1
+    for r in field_rooms.v {
+      if physical_equal(r.st, fld.st) {
+        found = r.weight
+      }
+    }
+    found
+  }
+
+  debug_assert(cache_weight(ids[0]) == 600, "static weight=600 cached as 600, got \{cache_weight(ids[0])}")
+  debug_assert(room_weight(fld_semi) == 600, "static weight=600 recorded in FieldRoom, got \{room_weight(fld_semi)}")
+  debug_assert(cache_weight(ids[1]) == 400, "weight_by=400 cached as 400, got \{cache_weight(ids[1])}")
+  debug_assert(room_weight(fld_dyn) == 400, "weight_by=400 recorded in FieldRoom, got \{room_weight(fld_dyn)}")
+  debug_assert(cache_weight(ids[2]) == 600, "placeholder field weight=600 cached as 600, got \{cache_weight(ids[2])}")
+
+  // Verify tree_field_box also carries the configured weight.
+  match tree_fields.get(ids[0]) {
+    Some(tf) => {
+      let fb = g().tree_field_box(ids[0], tf, 0.0, 0.0, 200.0, 32.0)
+      debug_assert(fb.weight == 600, "tree_field_box carries weight=600")
+    }
+    None => debug_assert(false, "expected TreeField for Semi")
+  }
+
+  // Dynamic weight_by change must invalidate FieldPaintCache and update FieldRoom.
+  dyn_wt.set(600)
+  t.draw()
+  debug_assert(cache_weight(ids[1]) == 600, "weight_by=600 invalidates cache and caches 600, got \{cache_weight(ids[1])}")
+  debug_assert(room_weight(fld_dyn) == 600, "weight_by=600 updates FieldRoom, got \{room_weight(fld_dyn)}")
+  t.dispose()
+}
