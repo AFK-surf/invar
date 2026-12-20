@@ -258,8 +258,9 @@ int mb_render_warm_embed_sync(void);
 // Note: status 4 is also reported while discard is still tearing down; never unload the DLL on
 // status == 4 alone—wait for mb_render_warm_embed_discard() and any in-flight sync call to return.
 int mb_render_warm_embed_status(void);
-// Blocks the calling thread while warm-up is running (status == 1) and returns the settled status
-// without consuming the warmed device. Safe for host worker threads scheduling deferred UI init.
+// Blocks the calling thread while warm-up is running (status == 1) or while a concurrent discard is
+// still tearing down, and returns the settled status without consuming the warmed device. Safe for
+// host worker threads scheduling deferred UI init.
 int mb_render_warm_embed_wait(void);
 // Cancels/waits for any in-flight embed warm-up and releases any unconsumed warmed device/pipeline
 // outside the OS loader lock so an embedded DLL can be unloaded safely when init will not run.
