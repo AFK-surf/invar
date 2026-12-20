@@ -2865,11 +2865,18 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                                                (ws->mouse_captured_mask & 1) != 0);
       if (should) {
         ws->drag_state = MB_WIN_DRAG_IDLE;
+        HWND orig_target = embed_mode ? GetAncestor(h, GA_ROOT) : h;
+        if (!orig_target) orig_target = h;
         ReleaseCapture();
-        HWND target = embed_mode ? GetAncestor(h, GA_ROOT) : h;
-        if (!target) target = h;
-        MbWinDragMsg dm = mb_win_drag_handoff(embed_mode, target == h);
-        SendMessageW(target, dm.msg, dm.wp, lp);
+        int child_ok = IsWindow(h) != 0;
+        int slot_ok = child_ok && win_of(h) >= 0;
+        int target_ok = orig_target && IsWindow(orig_target) != 0;
+        HWND cur_target = child_ok ? (embed_mode ? GetAncestor(h, GA_ROOT) : h) : NULL;
+        if (!cur_target && child_ok) cur_target = h;
+        if (mb_win_drag_target_still_valid(child_ok, slot_ok, target_ok, cur_target == orig_target)) {
+          MbWinDragMsg dm = mb_win_drag_handoff(embed_mode, orig_target == h);
+          SendMessageW(orig_target, dm.msg, dm.wp, lp);
+        }
       } else if (ws->drag_state == MB_WIN_DRAG_QUEUED && ws->drag_gen == (unsigned int)wp) {
         ws->drag_state = MB_WIN_DRAG_IDLE;
       }
@@ -3174,9 +3181,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: {
       ws->drag_state = MB_WIN_DRAG_IDLE;
       POINT down_pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-      ClientToScreen(h, &down_pt);
-      ws->drag_down_at = down_pt;
-      ws->has_drag_down_at = 1;
+      if (ClientToScreen(h, &down_pt)) {
+        ws->drag_down_at = down_pt;
+        ws->has_drag_down_at = 1;
+      } else {
+        ws->has_drag_down_at = 0;
+      }
       if (mb_win_route_should_clear_snap_on_client_mouse(ws->snap_state, ws->snap_held)) snap_set(0);
       ws->canvas_hovered = 1;
       ws->mouse_captured_mask |= 1;
@@ -3192,12 +3202,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           ws->drag_state = MB_WIN_DRAG_IDLE;
         } else {
           POINT cur = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-          ClientToScreen(h, &cur);
-          if (mb_win_embed_drag_moved(ws->drag_state, 1, ws->drag_at.x, ws->drag_at.y, cur.x, cur.y)) {
+          if (ClientToScreen(h, &cur) &&
+              mb_win_embed_drag_moved(ws->drag_state, 1, ws->drag_at.x, ws->drag_at.y, cur.x, cur.y)) {
             ws->drag_state = MB_WIN_DRAG_QUEUED;
             ws->drag_gen++;
-            PostMessageW(h, WM_MB_DRAG, (WPARAM)ws->drag_gen, MAKELPARAM(cur.x, cur.y));
-            return 0;
+            if (PostMessageW(h, WM_MB_DRAG, (WPARAM)ws->drag_gen, MAKELPARAM(cur.x, cur.y))) return 0;
+            ws->drag_state = MB_WIN_DRAG_PENDING;
           }
         }
       }
@@ -7597,20 +7607,36 @@ int32_t mb_host_start_file_drag(const uint8_t *paths_nul, int32_t paths_len, int
 // (acts on `win_active` during a pointer press; framework overlays are click-through WS_EX_TRANSPARENT and never receive pointer presses)
 void mb_host_window_drag(void) {
   DWORD now = GetTickCount();
-  POINT at;
+  POINT at = {0, 0};
   // (a finger's: where it is, not the cursor, which it does not move; a mouse press's: the down message's own
   // screen point captured before focus/UI callbacks so fast press+move is still compared against press origin A)
-  if (event_by == 1) at = ws->touch_screen;
-  else if (ws->has_drag_down_at) at = ws->drag_down_at;
-  else GetCursorPos(&at);
+  if (event_by == 1) {
+    at = ws->touch_screen;
+  } else if (ws->has_drag_down_at) {
+    at = ws->drag_down_at;
+  } else if (!GetCursorPos(&at)) {
+    ws->drag_state = MB_WIN_DRAG_IDLE;
+    return;
+  }
   if (ws->drag_time && now - ws->drag_time <= GetDoubleClickTime() &&
       abs(at.x - ws->drag_at.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
       abs(at.y - ws->drag_at.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2) {
+    HWND child = ws->h;
+    HWND orig_target = (embed_mode && child) ? GetAncestor(child, GA_ROOT) : child;
+    if (!orig_target) orig_target = child;
     ws->drag_time = 0;
     ws->drag_state = MB_WIN_DRAG_IDLE;
     ReleaseCapture();
-    HWND target = (embed_mode && ws->h) ? GetAncestor(ws->h, GA_ROOT) : ws->h;
-    if (target) win_act(target, mb_win_act_syscommand(2, IsZoomed(target) != 0));
+    if (child) {
+      int child_ok = IsWindow(child) != 0;
+      int slot_ok = child_ok && win_of(child) >= 0;
+      int target_ok = orig_target && IsWindow(orig_target) != 0;
+      HWND cur_target = child_ok ? (embed_mode ? GetAncestor(child, GA_ROOT) : child) : NULL;
+      if (!cur_target && child_ok) cur_target = child;
+      if (mb_win_drag_target_still_valid(child_ok, slot_ok, target_ok, cur_target == orig_target)) {
+        win_act(orig_target, mb_win_act_syscommand(2, IsZoomed(orig_target) != 0));
+      }
+    }
     return;
   }
   ws->drag_time = now;
@@ -7626,8 +7652,9 @@ void mb_host_window_drag(void) {
     }
     return;
   }
+  if (!ws->h) return;
   {
-    HWND target = (embed_mode && ws->h) ? GetAncestor(ws->h, GA_ROOT) : ws->h;
+    HWND target = embed_mode ? GetAncestor(ws->h, GA_ROOT) : ws->h;
     if (!target) target = ws->h;
     if (mb_win_embed_drag_should_defer(embed_mode, target == ws->h)) {
       ws->drag_state = MB_WIN_DRAG_PENDING;
@@ -7636,7 +7663,9 @@ void mb_host_window_drag(void) {
   }
   ws->drag_state = MB_WIN_DRAG_QUEUED;
   ws->drag_gen++;
-  PostMessageW(ws->h, WM_MB_DRAG, (WPARAM)ws->drag_gen, MAKELPARAM(at.x, at.y));
+  if (!PostMessageW(ws->h, WM_MB_DRAG, (WPARAM)ws->drag_gen, MAKELPARAM(at.x, at.y))) {
+    ws->drag_state = MB_WIN_DRAG_IDLE;
+  }
 }
 
 // The window's own buttons, the app's in an inset window (@hostapi.window_act): minimized, maximized or back as it was,
