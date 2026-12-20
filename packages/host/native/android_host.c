@@ -2956,11 +2956,13 @@ double mb_host_system_idle_seconds(void) { return -1.0; }
 
 double mb_host_mem_bytes(void) {
   FILE *f = fopen("/proc/self/statm", "r");
-  if (!f) return 0;
+  if (!f) return 0.0;
   long pages = 0, rss = 0;
-  if (fscanf(f, "%ld %ld", &pages, &rss) != 2) rss = 0;
+  if (fscanf(f, "%ld %ld", &pages, &rss) != 2 || rss <= 0) rss = 0;
   fclose(f);
-  return (double)rss * 4096.0;
+  long ps = sysconf(_SC_PAGESIZE);
+  if (ps <= 0) ps = 4096;
+  return (double)rss * (double)ps;
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_invar_Native_snapshot(JNIEnv *env, jclass c, jstring path) {
