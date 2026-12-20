@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "mini_json.h"
+#include "win_auto_launch.h"
 
 typedef uint16_t *moonbit_string_t;
 typedef void (*mb_outside_fn)(int32_t kind, int32_t id, int32_t value);
@@ -294,6 +295,139 @@ static int run_mock_exe_installer(int argc, wchar_t **argv) {
   return 0;
 }
 
+static void test_auto_launch_repair(void) {
+  const WCHAR *quoted = L" \t\"C:\\Old App\\App.exe\" \t--arg \"x y\"";
+  const WCHAR *resolved = L"D:\\Install\\App.exe";
+  WCHAR exe[MAX_PATH], cmd[MAX_PATH];
+  const WCHAR *args;
+  assert(mb_win_auto_launch_parse_cmd_w(quoted, exe, _countof(exe), &args));
+  assert(!wcscmp(exe, L"C:\\Old App\\App.exe"));
+  assert(mb_win_auto_launch_build_cmd_w(resolved, args, cmd, _countof(cmd)));
+  assert(!wcscmp(cmd, L"\"D:\\Install\\App.exe\" \t--arg \"x y\""));
+  assert(mb_win_auto_launch_build_cmd_w(resolved, L" \t", cmd, _countof(cmd)));
+  assert(!wcscmp(cmd, L"\"D:\\Install\\App.exe\""));
+  assert(!mb_win_auto_launch_build_cmd_w(resolved, NULL, cmd, 4));
+  assert(mb_win_auto_launch_parse_cmd_w(L"C:\\App.exe", exe, _countof(exe), &args));
+  assert(!wcscmp(exe, L"C:\\App.exe") && !*args);
+  assert(!mb_win_auto_launch_parse_cmd_w(quoted, exe, 4, &args) && !exe[0] && !args);
+  const WCHAR *invalid[] = {L"", L"\"\"", L"\"unterminated", L"\"a.exe\"foo", L"C:\\a\"b.exe",
+                            L"C:\\Old App\\launcher --flag", L"C:\\Program Files\\My App\\App.ExE --flag",
+                            L"C:\\dir.exe.old\\My App.exe", L"C:\\Tools\\runner inputs\\App.exe --quiet",
+                            L"C:\\Tools\\runner C:\\Inputs\\App.exe --quiet"};
+  for (size_t i = 0; i < _countof(invalid); i++) {
+    assert(!mb_win_auto_launch_parse_cmd_w(invalid[i], exe, _countof(exe), &args) && !exe[0] && !args);
+  }
+  assert(contains_releases_segment_w(L"C:\\App\\Releases/42\\App.exe"));
+  assert(!contains_releases_segment_w(L"C:\\App\\releases-old\\App.exe"));
+  assert(mb_win_auto_launch_should_heal_w(L"\"D:/Install/releases/42/App.exe\" --quiet", resolved, 0));
+  assert(mb_win_auto_launch_should_heal_w(L"d:\\INSTALL\\Releases/42\\app.exe", resolved, 0));
+  const WCHAR *archive = L"\"C:\\Archive\\releases\\App.exe\" --keep";
+  assert(!mb_win_auto_launch_should_heal_w(archive, resolved, 0));
+  assert(mb_win_auto_launch_should_heal_w(archive, resolved, 1));
+  const WCHAR *other[] = {L"D:\\Install\\releases\\App.exe", L"D:\\Install\\releases\\42\\sub\\App.exe",
+                          L"D:\\Other\\releases\\42\\App.exe", L"D:\\Install\\releases\\..\\App.exe",
+                          L"D:\\Install\\releases\\.\\App.exe", L"D:\\Install\\releases\\\\App.exe"};
+  for (size_t i = 0; i < _countof(other); i++) {
+    assert(!mb_win_auto_launch_should_heal_w(other[i], resolved, 0));
+  }
+  assert(mb_win_auto_launch_should_heal_w(quoted, resolved, 1));
+  assert(!mb_win_auto_launch_should_heal_w(quoted, resolved, 0));
+  assert(!mb_win_auto_launch_should_heal_w(L"\"C:\\App.exe\" --dir C:\\releases\\logs", resolved, 0));
+  assert(!mb_win_auto_launch_should_heal_w(L"d:/install/app.exe", resolved, 1));
+  assert(!mb_win_auto_launch_should_heal_w(L"App.exe", resolved, 1));
+  assert(!mb_win_auto_launch_should_heal_w(L".\\App.exe", resolved, 1));
+  assert(!mb_win_auto_launch_should_heal_w(L"\\\\server\\share\\App.exe", resolved, 1));
+  assert(!mb_win_auto_launch_should_heal_w(L"C:\\releases\\42\\Other.exe", resolved, 1));
+  assert(!mb_win_auto_launch_should_heal_w(quoted, L"App.exe", 1));
+}
+
+// Compare the raw type and command, including unexpanded environment variables for untouched values.
+static int check_run_repair(HKEY run, const WCHAR *resolved, DWORD type, const WCHAR *value, const WCHAR *new_args) {
+  if (RegSetValueExW(run, L"App", 0, type, (const BYTE *)value,
+                     (DWORD)((wcslen(value) + 1) * sizeof(WCHAR))) != ERROR_SUCCESS) return 0;
+  if (mb_win_auto_launch_heal_key(run, L"App", resolved) != (new_args != NULL)) return 0;
+  WCHAR actual[2048], expected[2048];
+  DWORD actual_type, size = sizeof actual;
+  if (RegQueryValueExW(run, L"App", NULL, &actual_type, (BYTE *)actual, &size) != ERROR_SUCCESS) return 0;
+  if (new_args) {
+    swprintf(expected, _countof(expected), L"\"%ls\"%ls", resolved, new_args);
+    value = expected;
+    type = REG_SZ;
+  }
+  return actual_type == type && size == (wcslen(value) + 1) * sizeof(WCHAR) && !memcmp(value, actual, size);
+}
+
+static void test_auto_launch_heal_registry(void) {
+  WCHAR path[128], temp[MAX_PATH], dir[MAX_PATH * 2], live[MAX_PATH * 2], resolved[MAX_PATH * 2], val[2048];
+  DWORD pid = GetCurrentProcessId(), disposition = 0;
+  HKEY parent = NULL, run = NULL, approval = NULL;
+  BYTE disabled[12] = {3}, actual[12];
+  DWORD size = sizeof actual, type = 0;
+  int failed = 0;
+  size_t made_dirs = 0, made_files = 0;
+  const WCHAR *suffixes[] = {L"", L"\\new", L"\\releases", L"\\new\\releases", L"\\new\\releases\\42"};
+  WCHAR dirs[_countof(suffixes)][MAX_PATH * 2], slot[MAX_PATH * 2], archive[MAX_PATH * 2];
+  const WCHAR *files[] = {live, resolved, slot, archive};
+  WCHAR root[4] = {0, L':', L'\\', 0};
+  swprintf(path, _countof(path), L"Software\\InvarTest\\AutoLaunch_%lu", (unsigned long)pid);
+#define RUN_CHECK(expr) do { if (!(expr)) { failed = __LINE__; goto cleanup; } } while (0)
+  DWORD len = GetEnvironmentVariableW(L"TEMP", temp, _countof(temp));
+  RUN_CHECK(len && len < _countof(temp) && mb_win_is_drive_abs_path_w(temp));
+  root[0] = temp[0];
+  RUN_CHECK(GetDriveTypeW(root) == DRIVE_FIXED);
+  swprintf(dir, _countof(dir), L"%ls\\InvarLogin_%lu", temp, (unsigned long)pid);
+  for (; made_dirs < _countof(dirs); made_dirs++) {
+    swprintf(dirs[made_dirs], _countof(dirs[0]), L"%ls%ls", dir, suffixes[made_dirs]);
+    RUN_CHECK(CreateDirectoryW(dirs[made_dirs], NULL));
+  }
+  swprintf(live, _countof(live), L"%ls\\App.exe", dir);
+  swprintf(resolved, _countof(resolved), L"%ls\\new\\App.exe", dir);
+  swprintf(slot, _countof(slot), L"%ls\\new\\releases\\42\\App.exe", dir);
+  swprintf(archive, _countof(archive), L"%ls\\releases\\App.exe", dir);
+  for (; made_files < _countof(files); made_files++) {
+    HANDLE file = CreateFileW(files[made_files], GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    RUN_CHECK(file != INVALID_HANDLE_VALUE);
+    CloseHandle(file);
+  }
+  RUN_CHECK(RegCreateKeyExW(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &parent, &disposition) == ERROR_SUCCESS);
+  RUN_CHECK(disposition == REG_CREATED_NEW_KEY);
+  RUN_CHECK(RegCreateKeyExW(parent, L"Run", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &run, NULL) == ERROR_SUCCESS);
+  RUN_CHECK(RegCreateKeyExW(parent, L"StartupApproved", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &approval, NULL) == ERROR_SUCCESS);
+  RUN_CHECK(RegSetValueExW(approval, L"App", 0, REG_BINARY, disabled, sizeof disabled) == ERROR_SUCCESS);
+
+  swprintf(val, _countof(val), L"\"%ls\" --dir C:\\releases\\logs", live);
+  RUN_CHECK(check_run_repair(run, resolved, REG_SZ, val, NULL));
+  swprintf(val, _countof(val), L"\"%ls\" --quiet", slot);
+  RUN_CHECK(check_run_repair(run, resolved, REG_SZ, val, L" --quiet"));
+  swprintf(val, _countof(val), L"\"%ls\" --keep", archive);
+  RUN_CHECK(check_run_repair(run, resolved, REG_SZ, val, NULL));
+  RUN_CHECK(check_run_repair(run, resolved, REG_SZ, L"C:\\Tools\\runner inputs\\App.exe --quiet", NULL));
+  RUN_CHECK(check_run_repair(run, resolved, REG_SZ, L"C:\\Tools\\runner C:\\Inputs\\App.exe --quiet", NULL));
+  swprintf(val, _countof(val), L"\"%ls\\old\\App.exe\" --minimized", dir);
+  RUN_CHECK(check_run_repair(run, resolved, REG_SZ, val, L" --minimized"));
+  swprintf(val, _countof(val), L"\"%%TEMP%%\\InvarLogin_%lu\\old\\App.exe\" --bg", (unsigned long)pid);
+  RUN_CHECK(check_run_repair(run, resolved, REG_EXPAND_SZ, val, L" --bg"));
+  swprintf(val, _countof(val), L"\"%%TEMP%%\\InvarLogin_%lu\\App.exe\" --bg", (unsigned long)pid);
+  RUN_CHECK(check_run_repair(run, resolved, REG_EXPAND_SZ, val, NULL));
+  swprintf(val, _countof(val), L"\"%ls\\Other.exe\"", dir);
+  RUN_CHECK(check_run_repair(run, resolved, REG_SZ, val, NULL));
+  RUN_CHECK(check_run_repair(run, resolved, REG_SZ, L".\\App.exe", NULL));
+  RUN_CHECK(check_run_repair(run, resolved, REG_SZ, L"\\\\server\\share\\App.exe", NULL));
+  RUN_CHECK(check_run_repair(run, resolved, REG_SZ, L"C:\\Old App\\launcher --flag", NULL));
+  RUN_CHECK(RegQueryValueExW(approval, L"App", NULL, &type, actual, &size) == ERROR_SUCCESS);
+  RUN_CHECK(type == REG_BINARY && size == sizeof disabled && !memcmp(disabled, actual, size));
+#undef RUN_CHECK
+cleanup:
+  if (approval) RegCloseKey(approval);
+  if (run) RegCloseKey(run);
+  if (parent) RegCloseKey(parent);
+  if (disposition == REG_CREATED_NEW_KEY && RegDeleteTreeW(HKEY_CURRENT_USER, path) != ERROR_SUCCESS) failed = __LINE__;
+  while (made_files) if (!DeleteFileW(files[--made_files])) failed = __LINE__;
+  while (made_dirs) if (!RemoveDirectoryW(dirs[--made_dirs])) failed = __LINE__;
+  if (failed) fprintf(stderr, "auto_launch registry test failed at line %d\n", failed);
+  assert(!failed);
+}
+
 int wmain(int argc, wchar_t **argv) {
   if (argc >= 2 && (wcscmp(argv[1], L"commit-health") == 0 || wcscmp(argv[1], L"apply-win") == 0 ||
                     wcscmp(argv[1], L"recover") == 0)) {
@@ -302,6 +436,8 @@ int wmain(int argc, wchar_t **argv) {
   if (argc >= 2 && wcscmp(argv[1], L"--updated") == 0) {
     return run_mock_exe_installer(argc, argv);
   }
+  test_auto_launch_repair();
+  test_auto_launch_heal_registry();
   HRESULT co_hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
 
   _snwprintf(test_app_id, 128, L"dev.invar.win_updater_test_%lu", (unsigned long)GetCurrentProcessId());
