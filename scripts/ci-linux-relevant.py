@@ -141,6 +141,11 @@ STATIC_WIRE = (
 
 # WebGL2 shader check (scripts/check-web-shaders.mjs) and all Node JS bridge tests in linux-static-js-java.
 STATIC_WEB_JS = (
+    # test-host-shader-prewarm.mjs checks embedded GLSL in the native and Android sources.
+    "packages/host/native/gles_render.h",
+    "packages/host/native/linux_render.c",
+    "packages/host/native/corner_sl.h",
+    "android/app/src/main/java/dev/invar/Streams.java",
     "web/**",
     "packages/host_web/**",
     "packages/lg_web/**",
@@ -619,6 +624,7 @@ SELF_TEST = {
     "packages/host/wire/iv_wire.c": (False, False, True, False, False, True, False),
     "packages/host/wire/iv_wire_test.c": (False, False, True, False, False, True, False),
     "packages/host/wire/README.md": (False, False, False, False, False, False, False),
+    "android/app/src/main/java/dev/invar/Streams.java": (False, False, False, True, True, False, False),
     "android/app/src/main/java/dev/invar/FramePacer.java": (False, False, False, False, True, False, False),
     "android/README.md": (False, False, False, False, False, False, False),
     "packages/film/native/film_bridge.c": (False, False, False, False, True, True, False),
@@ -648,12 +654,12 @@ SELF_TEST = {
     "packages/host/tests/android_corners_test.c": (True, False, False, False, True, False, False),
     "packages/hostapi/native/wake_bridge.c": (True, False, False, False, True, True, False),
     "packages/host/pion.toml": (True, False, False, False, False, True, True),
-    "packages/host/native/gles_render.h": (True, True, False, False, True, True, False),
+    "packages/host/native/gles_render.h": (True, True, False, True, True, True, False),
     "packages/host/native/groups.h": (True, True, True, False, True, True, False),
     "packages/host/native/head_way.h": (True, True, True, False, True, True, False),
-    "packages/host/native/corner_sl.h": (True, True, False, False, True, True, False),
+    "packages/host/native/corner_sl.h": (True, True, False, True, True, True, False),
     "packages/host/native/corner.sl": (True, True, False, True, True, True, True),
-    "packages/host/native/linux_render.c": (True, True, False, False, False, True, False),
+    "packages/host/native/linux_render.c": (True, True, False, True, False, True, False),
     "packages/host/native/linux.h": (True, True, False, False, False, True, False),
     "packages/host/tests/gles_render_test.c": (True, True, False, False, False, True, False),
     "packages/host/compat/moonbit.h": (True, True, False, False, True, True, True),
@@ -756,7 +762,7 @@ PR_FILES_SELF_TEST = {
     ),
     "gles_render.h": (
         json.dumps([_rec("packages/host/native/gles_render.h")]),
-        True, True, False, False, True, True, False, True, False,
+        True, True, False, True, True, True, False, True, False,
     ),
     "groups.h": (
         json.dumps([_rec("packages/host/native/groups.h")]),
@@ -764,7 +770,7 @@ PR_FILES_SELF_TEST = {
     ),
     "corner_sl.h": (
         json.dumps([_rec("packages/host/native/corner_sl.h")]),
-        True, True, False, False, True, True, False, True, False,
+        True, True, False, True, True, True, False, True, False,
     ),
     "corner.sl": (
         json.dumps([_rec("packages/host/native/corner.sl")]),
