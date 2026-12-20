@@ -878,7 +878,12 @@ pub fn Host::set_window_backdrop_rect(
 ) -> Bool {
   match self.set_window_backdrop_rect {
     Some(f) => f(x, y, w, h, radius)
-    Option::None => !(w > 0.0 && h > 0.0)
+    Option::None =>
+      if x - x != 0.0 || y - y != 0.0 || w - w != 0.0 || h - h != 0.0 {
+        false
+      } else {
+        !(w > 0.0 && h > 0.0)
+      }
   }
 }
 

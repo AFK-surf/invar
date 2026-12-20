@@ -43,8 +43,12 @@ test "custom Host hooks forward set_window_backdrop and window_backdrop_supporte
 
 test "Host::noop and custom hooks handle set_window_backdrop_rect" {
   let h = Host::noop()
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
   debug_assert(h.set_window_backdrop_rect(0.0, 0.0, 0.0, 0.0, 0.0), "noop accepts empty rect clear")
   debug_assert(!h.set_window_backdrop_rect(8.0, 8.0, 200.0, 120.0, 12.0), "noop rejects non-empty backdrop rect")
+  debug_assert(!h.set_window_backdrop_rect(nan, 0.0, 0.0, 0.0, 0.0), "noop rejects NaN coordinates")
+  debug_assert(!h.set_window_backdrop_rect(0.0, 0.0, inf, 120.0, 12.0), "noop rejects Inf dimensions")
 
   let got = [0.0, 0.0, 0.0, 0.0, 0.0]
   h.set_window_backdrop_rect = Some(fn(x : Double, y : Double, w : Double, h2 : Double, r : Double) {
