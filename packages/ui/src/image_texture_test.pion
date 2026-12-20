@@ -1,0 +1,515 @@
+// image_texture: the host's handle of a decoded picture for a run that draws a texture of its own (`drawing_image`):
+// followed as its bytes come, its decode is ready, other bytes replace it or it is let go of; kept by the budget while a
+// field's inlines or a cached block of `View::runs` draw it; told again where the budget let it go while nothing drew it.
+
+import "halt"
+import "hostapi"
+import "signals"
+import "text"
+import "view"
+
+///|
+fn itx_check(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    halt::saying("image_texture_test: " + msg, loc="image_texture_test.pion")
+  }
+}
+
+///|
+/// Raster bytes the fake host decodes as they are (8 x 8 opaque white), `seed` telling one picture's apart.
+fn itx_bytes(seed : Int) -> Bytes {
+  let px = FixedArray::make(8 * 8 * 4, 0xFF.to_byte())
+  px[0] = (seed & 0xFF).to_byte()
+  match raw_premul_of(8, 8, px) {
+    Some(b) => b
+    Option::None => abort("raw bytes")
+  }
+}
+
+///|
+/// The handles drawn as textures (kind 4) in the last frame.
+fn itx_k4(t : Tester) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in t.drawn_instances() {
+    if i[5] == 4.0 {
+      out.push(i[20].to_int())
+    }
+  }
+  out
+}
+
+///|
+/// The alpha each texture (kind 4) was drawn with in the last frame, by handle.
+fn itx_k4_alpha(t : Tester, tid : Int) -> Double {
+  for i in t.drawn_instances() {
+    if i[5] == 4.0 && i[20].to_int() == tid {
+      return i[11]
+    }
+  }
+  -1.0
+}
+
+///|
+fn itx_str(a : Array[Int]) -> String {
+  let parts : Array[String] = []
+  for v in a { parts.push(v.to_string()) }
+  "[" + parts.join(", ") + "]"
+}
+
+///|
+fn itx_opt(o : Option[Int]) -> String {
+  match o {
+    Some(v) => "Some(\{v})"
+    Option::None => "None"
+  }
+}
+
+///|
+fn itx_drawing() -> text::InlineDrawing {
+  text::InlineDrawing::{ width: 1.0, height: 1.0, baseline: 0.8, paths: [], words: [] }
+}
+
+///|
+/// Runs drawing `src`'s texture (when it has one) after a word.
+fn itx_runs(src : String, px : Double) -> Array[text::Run] {
+  [text::span("A "), text::span("", drawing=Some(itx_drawing()), drawing_image=image_texture(src, px~))]
+}
+
+///|
+fn itx_settle(t : Tester) -> Unit {
+  t.frame(ms=16.0)
+  t.finish_all()
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+}
+
+///|
+fn itx_has(a : Array[Int], x : Int) -> Bool {
+  for v in a {
+    if v == x {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "image_texture 01: View::runs and field.inlines draw the handle as kind 4, slot 20" {
+  add_image("mem:itx-01", itx_bytes(1))
+  let fld = Field::new(text="@x")
+  fld.inlines(fn(_s) {
+    [WordsInline::{ from: 0, to: 1, runs: [text::span("", drawing=Some(itx_drawing()), drawing_image=image_texture("mem:itx-01", px=32.0))], hold_after: false }]
+  })
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.pad_all(4.0).words_runs(fn() { itx_runs("mem:itx-01", 32.0) }, look=view::WordsLook::of(20.0))
+    })
+    field(root, fld, font_size=20.0, max_lines=1, label="Msg") |> ignore
+  })
+  itx_settle(t)
+  // (the field's inlines asked before its decode was ready: laid out again once it is)
+  fld.inlines(fn(_s) {
+    [WordsInline::{ from: 0, to: 1, runs: [text::span("", drawing=Some(itx_drawing()), drawing_image=image_texture("mem:itx-01", px=32.0))], hold_after: false }]
+  })
+  itx_settle(t)
+  let tid = image_texture("mem:itx-01", px=32.0)
+  itx_check(tid is Some(id) && id > 0, "a handle once decoded, got \{itx_opt(tid)}")
+  let id = tid.unwrap_or(0)
+  let k4 = itx_k4(t)
+  let mut n = 0
+  for v in k4 {
+    if v == id { n += 1 }
+  }
+  itx_check(n == 2, "drawn twice (runs and field), got \{itx_str(k4)}")
+  t.dispose()
+  forget_image("mem:itx-01")
+}
+
+///|
+test "image_texture 02: a mem: key's bytes coming later wake what reads it" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.words_runs(fn() { itx_runs("mem:itx-02", 32.0) }, look=view::WordsLook::of(20.0))
+    })
+  })
+  t.frame(ms=16.0)
+  itx_check(image_texture("mem:itx-02", px=32.0) is Option::None, "no handle before its bytes")
+  itx_check(itx_k4(t).is_empty(), "nothing drawn before its bytes")
+  add_image("mem:itx-02", itx_bytes(2))
+  itx_settle(t)
+  let tid = image_texture("mem:itx-02", px=32.0).unwrap_or(0)
+  itx_check(tid > 0, "a handle once its bytes came")
+  itx_check(itx_k4(t) == [tid], "drawn once its bytes came, got \{itx_str(itx_k4(t))}")
+  t.dispose()
+  forget_image("mem:itx-02")
+}
+
+///|
+test "image_texture 03: a decode that takes a while, read inside a computed, writes nothing mid-read" {
+  let data = itx_bytes(3)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.words_runs(fn() { itx_runs("mem:itx-03", 32.0) }, look=view::WordsLook::of(20.0))
+    })
+  })
+  t.decode_bytes_after(data, 200.0)
+  add_image("mem:itx-03", data)
+  let c = signals::computed(fn(_prev) { image_texture("mem:itx-03", px=32.0) })
+  itx_check(c.get() is Option::None, "none while it decodes")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  itx_check(itx_k4(t).is_empty(), "nothing drawn while it decodes")
+  t.frame(ms=250.0)
+  t.frame(ms=16.0)
+  let tid = c.get().unwrap_or(0)
+  itx_check(tid > 0, "the computed reads the handle once decoded")
+  itx_check(itx_k4(t) == [tid], "drawn once decoded, got \{itx_str(itx_k4(t))}")
+  t.dispose()
+  forget_image("mem:itx-03")
+}
+
+///|
+test "image_texture 04: other bytes switch the handle; forget_image takes it away" {
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.words_runs(fn() { itx_runs("mem:itx-04", 32.0) }, look=view::WordsLook::of(20.0))
+    })
+  })
+  add_image("mem:itx-04", itx_bytes(4))
+  itx_settle(t)
+  let first = image_texture("mem:itx-04", px=32.0).unwrap_or(0)
+  itx_check(first > 0 && itx_k4(t) == [first], "first handle drawn, got \{itx_str(itx_k4(t))}")
+  add_image("mem:itx-04", itx_bytes(44))
+  itx_settle(t)
+  let second = image_texture("mem:itx-04", px=32.0).unwrap_or(0)
+  itx_check(second > 0 && second != first, "other bytes: another handle, \{first} -> \{second}")
+  itx_check(itx_k4(t) == [second], "the new handle drawn, got \{itx_str(itx_k4(t))}")
+  forget_image("mem:itx-04")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  itx_check(image_texture("mem:itx-04", px=32.0) is Option::None, "none once let go of")
+  itx_check(itx_k4(t).is_empty(), "nothing drawn once let go of, got \{itx_str(itx_k4(t))}")
+  t.dispose()
+}
+
+///|
+test "image_texture 05: the budget keeps what is drawn; one trimmed while hidden comes back with a live handle" {
+  add_image("mem:itx-05a", itx_bytes(5))
+  add_image("mem:itx-05b", itx_bytes(55))
+  add_image("mem:itx-05c", itx_bytes(56))
+  let shown = signals::signal(true)
+  let fld = Field::new(text="@x")
+  fld.inlines(fn(_s) {
+    [WordsInline::{ from: 0, to: 1, runs: [text::span("", drawing=Some(itx_drawing()), drawing_image=image_texture("mem:itx-05b", px=32.0))], hold_after: false }]
+  })
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.words_runs(fn() { itx_runs("mem:itx-05a", 32.0) }, look=view::WordsLook::of(20.0))
+    })
+    field(root, fld, font_size=20.0, max_lines=1, label="Msg") |> ignore
+    root.show(fn() { shown.get() }, fn(slot : view::View) {
+      slot.box(fn(b : view::View) {
+        b.words_runs(fn() { itx_runs("mem:itx-05c", 32.0) }, look=view::WordsLook::of(20.0))
+      })
+      |> ignore
+    })
+  })
+  itx_settle(t)
+  fld.inlines(fn(_s) {
+    [WordsInline::{ from: 0, to: 1, runs: [text::span("", drawing=Some(itx_drawing()), drawing_image=image_texture("mem:itx-05b", px=32.0))], hold_after: false }]
+  })
+  itx_settle(t)
+  let a = image_texture("mem:itx-05a", px=32.0).unwrap_or(0)
+  let b = image_texture("mem:itx-05b", px=32.0).unwrap_or(0)
+  let c = image_texture("mem:itx-05c", px=32.0).unwrap_or(0)
+  itx_check(a > 0 && b > 0 && c > 0, "three handles \{a} \{b} \{c}")
+  // (a frame painted alone, nothing built: the runs' blocks composed from their cache, the field drawn; the budget is
+  // held after a frame that paints, as the app holds it)
+  t.frame(ms=16.0)
+  paint_watch_of().touch()
+  t.frame(ms=16.0)
+  let k4 = itx_k4(t)
+  itx_check(itx_has(k4, a) && itx_has(k4, b) && itx_has(k4, c), "all three drawn, got \{itx_str(k4)}")
+  let mut dbg = ""
+  for id in [a, b, c] {
+    match image_by_id.get(id) {
+      Some((_, e)) => dbg = dbg + " id=\{id} used=\{e.used}"
+      Option::None => dbg = dbg + " id=\{id} gone"
+    }
+  }
+  dbg = dbg + " frame_no=\{g().frame_no}"
+  g().trim_images_to(0.0)
+  t.frame(ms=16.0)
+  itx_check(image_by_id.contains(a), "the cached block's texture kept by the budget" + dbg)
+  itx_check(image_by_id.contains(b), "the field's texture kept by the budget")
+  itx_check(image_by_id.contains(c), "the shown block's texture kept by the budget")
+  let k4 = itx_k4(t)
+  itx_check(itx_has(k4, a) && itx_has(k4, b) && itx_has(k4, c), "all three still drawn after the trim, got \{itx_str(k4)}")
+  // hidden, trimmed, shown again: a live handle, never the one let go of
+  shown.set(false)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  g().trim_images_to(0.0)
+  itx_check(!image_by_id.contains(c), "the hidden one's texture let go of")
+  shown.set(true)
+  itx_settle(t)
+  let c2 = image_texture("mem:itx-05c", px=32.0).unwrap_or(0)
+  itx_check(c2 > 0 && c2 != c && image_by_id.contains(c2), "a live handle again, \{c} -> \{c2}")
+  let k4 = itx_k4(t)
+  itx_check(itx_has(k4, c2) && !itx_has(k4, c), "the live handle drawn, never the one let go of, got \{itx_str(k4)}")
+  t.dispose()
+  forget_image("mem:itx-05a")
+  forget_image("mem:itx-05b")
+  forget_image("mem:itx-05c")
+}
+
+///|
+test "image_texture 06: a handle trimmed while built but not drawn is never drawn; what read it reads again" {
+  add_image("mem:itx-06", itx_bytes(6))
+  let out = signals::signal(false)
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.words_runs(fn() { itx_runs("mem:itx-06", 32.0) }, look=view::WordsLook::of(20.0))
+    }).alpha(fn() { if out.get() { 0.0 } else { 1.0 } })
+    |> ignore
+  })
+  itx_settle(t)
+  let first = image_texture("mem:itx-06", px=32.0).unwrap_or(0)
+  itx_check(first > 0 && itx_k4(t) == [first], "drawn, got \{itx_str(itx_k4(t))}")
+  // (built still, drawn by nothing: the budget lets it go, and nothing asks for it again while it is not drawn)
+  out.set(true)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  let loads = t.image_loads().length()
+  g().trim_images_to(0.0)
+  itx_check(!image_by_id.contains(first), "let go of while not drawn")
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  itx_check(t.image_loads().length() == loads, "no decode asked again while not drawn")
+  out.set(false)
+  itx_settle(t)
+  let second = image_texture("mem:itx-06", px=32.0).unwrap_or(0)
+  itx_check(second > 0 && second != first, "a live handle again, \{first} -> \{second}")
+  let k4 = itx_k4(t)
+  itx_check(k4 == [second], "only the live handle drawn, got \{itx_str(k4)}")
+  t.dispose()
+  forget_image("mem:itx-06")
+}
+
+///|
+test "image_texture 07: vector at exact px, snapshot source, empty source, failed decode not asked again" {
+  let t = Tester::tree(fn(root : view::View) { root.box(fn(_b : view::View) { () }) |> ignore })
+  itx_check(image_texture("") is Option::None, "empty source: none")
+  // a vector picture of its own renderer: drawn at 32 px exactly
+  let asked : Array[Int] = []
+  add_vector_image("mem:itx-07v", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\"/>".to_bytes(), fn(_d, px) {
+    asked.push(px)
+    Some((px, px, FixedArray::make(px * px * 4, 0xFF.to_byte())))
+  })
+  image_texture("mem:itx-07v", px=32.0) |> ignore
+  itx_settle(t)
+  let v = image_texture("mem:itx-07v", px=32.0)
+  itx_check(v is Some(id) && id > 0, "vector handle, got \{itx_opt(v)}")
+  itx_check(asked.length() >= 1 && asked[asked.length() - 1] == 32, "vector drawn at 32 px, got \{itx_str(asked)}")
+  match image_cache.get("mem:itx-07v") {
+    Some(list) => itx_check(list.length() == 1 && list[0].px == 32, "one decode at 32")
+    Option::None => itx_check(false, "decoded")
+  }
+  // a snapshot source not taken: none
+  itx_check(image_texture(snapshot_src_prefix + "itx-none") is Option::None, "snapshot not taken: none")
+  // a failed decode: none, and not asked again
+  add_image("mem:itx-07f", "<svg not-a-picture".to_bytes())
+  image_texture("mem:itx-07f", px=32.0) |> ignore
+  itx_settle(t)
+  let loads = t.image_loads().length()
+  for _ in 0..<4 {
+    itx_check(image_texture("mem:itx-07f", px=32.0) is Option::None, "failed: none")
+    t.frame(ms=16.0)
+  }
+  itx_check(t.image_loads().length() == loads, "a failed decode never asked again: \{loads} -> \{t.image_loads().length()}")
+  t.dispose()
+  forget_image("mem:itx-07v")
+  forget_image("mem:itx-07f")
+}
+
+///|
+test "image_texture 08: a page mixing images, blocks, runs, inlines and a list: nothing else changes, then quiet" {
+  add_image("mem:itx-08", itx_bytes(8))
+  let fld = Field::new(text="@x")
+  fld.inlines(fn(_s) {
+    [WordsInline::{ from: 0, to: 1, runs: [text::span("", drawing=Some(itx_drawing()), drawing_image=image_texture("mem:itx-08", px=32.0))], hold_after: false }]
+  })
+  let build = fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.box(fn(p : view::View) { p.image(Some(("itx-08-photo.png", "", 0))) |> ignore }).width(40.0).height(40.0) |> ignore
+      b.box(fn(w : view::View) { w.words("Plain words") |> ignore }) |> ignore
+      b.box(fn(r : view::View) {
+        r.words_runs(fn() { itx_runs("mem:itx-08", 32.0) }, look=view::WordsLook::of(20.0)) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    field(root, fld, font_size=20.0, max_lines=1, label="Msg") |> ignore
+    scroll_box(root, fn(list : view::View) {
+      for i in 0..<20 {
+        list.box(fn(row : view::View) { row.words("Row \{i}") |> ignore }) |> ignore
+      }
+    }).height(120.0)
+    |> ignore
+  }
+  let t = Tester::tree(fn(root : view::View) { build(root) }, images=[("itx-08-photo.png", 80, 80)])
+  itx_settle(t)
+  fld.inlines(fn(_s) {
+    [WordsInline::{ from: 0, to: 1, runs: [text::span("", drawing=Some(itx_drawing()), drawing_image=image_texture("mem:itx-08", px=32.0))], hold_after: false }]
+  })
+  itx_settle(t)
+  let tid = image_texture("mem:itx-08", px=32.0).unwrap_or(0)
+  let k4 = itx_k4(t)
+  let mut n = 0
+  for v in k4 {
+    if v == tid { n += 1 }
+  }
+  itx_check(tid > 0 && n == 2, "runs and inlines drawn, got \{itx_str(k4)}")
+  itx_check(t.drawn_images().length() >= 1, "the photo drawn")
+  itx_check(itx_k4_alpha(t, tid) > 0.99, "the texture drawn opaque")
+  // quiet: nothing more asked once all is in
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  t.assert_idle()
+  t.assert_ui_craft()
+  t.dispose()
+  forget_image("mem:itx-08")
+}
+
+///|
+test "image_texture 09: one source at two sizes: reading the small one never forgets the big one let go of" {
+  let out = signals::signal(false)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.words_runs(fn() { itx_runs("itx-09-probe.png", 32.0) }, look=view::WordsLook::of(20.0))
+      })
+      |> ignore
+      root.box(fn(b : view::View) {
+        b.words_runs(fn() { itx_runs("itx-09-probe.png", 128.0) }, look=view::WordsLook::of(20.0))
+      }).alpha(fn() { if out.get() { 0.0 } else { 1.0 } })
+      |> ignore
+    },
+    images=[("itx-09-probe.png", 400, 300)],
+  )
+  itx_settle(t)
+  let small = image_texture("itx-09-probe.png", px=32.0).unwrap_or(0)
+  let big = image_texture("itx-09-probe.png", px=128.0).unwrap_or(0)
+  itx_check(small > 0 && big > 0 && small != big, "two decodes, \{small} and \{big}")
+  out.set(true)
+  t.frame(ms=16.0)
+  t.frame(ms=16.0)
+  g().trim_images_to(0.0)
+  itx_check(image_by_id.contains(small) && !image_by_id.contains(big), "the big one let go of, the small one kept")
+  // (the small size read again: the big one's handle let go of still looked for)
+  itx_check(image_texture("itx-09-probe.png", px=32.0) == Some(small), "the small one read again")
+  out.set(false)
+  t.frame(ms=16.0)
+  itx_check(itx_k4_alpha(t, big) <= 0.0, "the freed big handle never drawn visibly, alpha \{itx_k4_alpha(t, big)}")
+  itx_settle(t)
+  let big2 = image_texture("itx-09-probe.png", px=128.0).unwrap_or(0)
+  itx_check(big2 > 0 && big2 != big && image_by_id.contains(big2), "a live big handle again, \{big} -> \{big2}")
+  let k4 = itx_k4(t)
+  itx_check(itx_has(k4, small) && itx_has(k4, big2) && !itx_has(k4, big), "both live handles drawn, got \{itx_str(k4)}")
+  t.dispose()
+}
+
+///|
+test "image_texture 10: images_reset under a live tree: the same key handed over again draws a live handle" {
+  add_image("mem:itx-10", itx_bytes(10))
+  let t = Tester::tree(fn(root : view::View) {
+    root.box(fn(b : view::View) {
+      b.words_runs(fn() { itx_runs("mem:itx-10", 32.0) }, look=view::WordsLook::of(20.0))
+    })
+    |> ignore
+  })
+  itx_settle(t)
+  let first = image_texture("mem:itx-10", px=32.0).unwrap_or(0)
+  itx_check(first > 0 && itx_k4(t) == [first], "drawn, got \{itx_str(itx_k4(t))}")
+  images_reset()
+  t.frame(ms=16.0)
+  itx_check(!itx_has(itx_k4(t), first), "the reset handle no longer drawn, got \{itx_str(itx_k4(t))}")
+  add_image("mem:itx-10", itx_bytes(110))
+  itx_settle(t)
+  let second = image_texture("mem:itx-10", px=32.0).unwrap_or(0)
+  itx_check(second > 0 && second != first && image_by_id.contains(second), "a live handle again, \{first} -> \{second}")
+  itx_check(itx_k4(t) == [second], "the live handle drawn, got \{itx_str(itx_k4(t))}")
+  t.dispose()
+  forget_image("mem:itx-10")
+}
+
+///|
+test "image_texture 11: a frame snapshot's handle while it lives, none once released (the default fake host)" {
+  let t = Tester::tree(fn(root : view::View) { root.fill().ground(view::Live::Is(0x3366CCFFL)) |> ignore }, w=120.0, h=80.0, scale=1.0)
+  t.frame(ms=16.0)
+  let snap = match capture_frame_snapshot() {
+    Some(s) => s
+    Option::None => abort("a snapshot of the frame presented")
+  }
+  let src = snap.src()
+  let c = signals::computed(fn(_prev) { image_texture(src) })
+  let id = c.get()
+  itx_check(id == Some(snap.texture_id()), "the snapshot's texture, got \{itx_opt(id)} vs \{snap.texture_id()}")
+  snap.release()
+  itx_check(c.get() is Option::None, "none once released, got \{itx_opt(c.get())}")
+  itx_check(image_texture(src) is Option::None, "its source reads none, released")
+  t.dispose()
+}
+
+///|
+test "image_texture 12: a hidden node reading anew each round keeps one handle let go of at most, none once forgotten" {
+  let tick = signals::signal(0)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.box(fn(b : view::View) {
+        b.words_runs(fn() {
+          let n = tick.get()
+          [text::span("R\{n} "), text::span("", drawing=Some(itx_drawing()), drawing_image=image_texture("itx-12-repeat.png", px=128.0))]
+        }, look=view::WordsLook::of(20.0))
+      }).alpha_is(0.0)
+      |> ignore
+    },
+    images=[("itx-12-repeat.png", 400, 300)],
+  )
+  itx_settle(t)
+  for i in 1..<101 {
+    tick.set(i)
+    itx_settle(t)
+    t.frame(ms=16.0)
+    g().trim_images_to(0.0)
+    itx_check(images_texture_evicted.length() <= 1, "round \{i}: \{images_texture_evicted.length()} handles let go of kept")
+  }
+  forget_image("itx-12-repeat.png")
+  t.frame(ms=16.0)
+  itx_check(images_texture_evicted.length() == 0, "none kept once forgotten: \{images_texture_evicted.length()}")
+  t.dispose()
+}
+
+///|
+test "image_texture 13: a hidden node taken away: the handle let go of is no longer kept" {
+  let shown = signals::signal(true)
+  let t = Tester::tree(
+    fn(root : view::View) {
+      root.show(fn() { shown.get() }, fn(slot : view::View) {
+        slot.box(fn(b : view::View) {
+          b.words_runs(fn() { itx_runs("itx-13-gone.png", 128.0) }, look=view::WordsLook::of(20.0))
+        }).alpha_is(0.0)
+        |> ignore
+      })
+    },
+    images=[("itx-13-gone.png", 400, 300)],
+  )
+  itx_settle(t)
+  g().trim_images_to(0.0)
+  itx_check(images_texture_evicted.length() == 1, "the hidden one's handle kept, let go of: \{images_texture_evicted.length()}")
+  shown.set(false)
+  itx_settle(t)
+  g().trim_images_to(0.0)
+  itx_check(images_texture_evicted.length() == 0, "none kept once nothing reads it: \{images_texture_evicted.length()}")
+  t.dispose()
+}

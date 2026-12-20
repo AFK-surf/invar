@@ -68,6 +68,10 @@ fn ImageEntry::as_moving(self : ImageEntry) -> Moving {
 /// it comes to be, ImageEntry::poll).
 fn image_added(src : String, e : ImageEntry) -> Unit {
   image_by_id.set(e.id, (src, e))
+  // (a number the host gave again: no handle let go of by that number any more)
+  if !images_texture_evicted.is_empty() {
+    images_texture_evicted.remove(e.id)
+  }
   if e.state == 1 {
     image_bytes.v = image_bytes.v + e.w * e.h * 4.0
   }
@@ -79,6 +83,9 @@ fn image_dropped(e : ImageEntry) -> Unit {
   match image_by_id.get(e.id) {
     Some((_, x)) if physical_equal(x, e) => image_by_id.remove(e.id)
     _ => ()
+  }
+  if !images_texture_handed.is_empty() {
+    images_texture_handed.remove(e.id)
   }
   image_bytes.v = image_bytes.v - e.w * e.h * 4.0
 }
@@ -1095,6 +1102,7 @@ fn Ctx::image_px(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit) 
 /// what is kept fits `budget`.
 fn Ctx::trim_images_to(self : Ctx, budget : Double) -> Unit {
   images_said_trim()
+  images_texture_evicted_trim()
   // (the frames of GIFs that move made past their first, by their own budget: gif.pion)
   trim_gif_frames(self.frame_no, budget=if budget == 0.0 { 0 } else { gif_frames_budget.v })
   let mut total = image_bytes.v
@@ -1121,6 +1129,13 @@ fn Ctx::trim_images_to(self : Ctx, budget : Double) -> Unit {
     }
     let (src, e) = item
     total = total - e.w * e.h * 4.0
+    // (a handle image_texture gave, let go of while nothing drew it: what reads it told as it is drawn again, not now,
+    // so what is built but not shown does not ask for its decode again each frame the budget is short)
+    if !images_texture_handed.is_empty() && images_texture_handed.get(e.id) is Some(hs) {
+      if images_said.get(hs) is Some(said) && said.watched() {
+        images_texture_evicted.set(e.id, (hs, said.decodes.untracked(), -1))
+      }
+    }
     h_image_free(e.id)
     image_dropped(e)
     match image_cache.get(src) {
@@ -1998,6 +2013,7 @@ pub fn forget_image(key : String) -> Unit {
   image_vector_drawers.remove(key)
   match image_cache.get(key) {
     Some(list) => {
+      image_texture_forgot(list)
       for e in list {
         h_image_free(e.id)
         image_dropped(e)
@@ -2006,7 +2022,18 @@ pub fn forget_image(key : String) -> Unit {
     }
     Option::None => ()
   }
-  image_forget(key)
+  // (what reads it told it is gone, its handles with it, once what reads it now is over: before what is said of it
+  // goes, so nothing keeps drawing a handle let go of)
+  if images_said.contains(key) {
+    signals::after_computing(fn() {
+      image_texture_told(key)
+      images_texture_evicted_drop(key)
+      image_forget(key)
+    })
+  } else {
+    images_texture_evicted_drop(key)
+    image_forget(key)
+  }
 }
 
 ///|
@@ -2063,4 +2090,262 @@ pub fn image_decoding(src : String) -> Bool {
     }
     Option::None => false
   }
+}
+
+///|
+/// The host's texture handle of the picture at `src` decoded for `px` physical pixels on its long side (64 when 0): to
+/// draw it where a run carries a texture of its own (`text::Run`'s `drawing_image`, in `View::runs` and a field's
+/// `inlines`). None while its bytes (a `mem:` key) or its decode are on their way, where it failed, or for `""`; then
+/// the handle, followed: read inside a reactive closure (`Live::By`, `computed`, `View::runs`, `Field::inlines`) it is
+/// read again as its bytes come (`add_image`), its decode is ready or fails, other bytes replace it, it is let go of
+/// (`forget_image`), or a handle it gave, trimmed while nothing drew it, is drawn again. A decode it needs is asked
+/// for once what reads it now is over (`signals::after_computing`), never in the middle of a computed; outside one it
+/// is asked at once, and where the host decodes at once its handle comes back from this call. What draws the handle
+/// (`Ctx::emit_inline_image`, a cached block's blit) marks its decode used each frame, so the budget never trims it
+/// while it is shown.
+pub fn image_texture(src : String, px~ : Double = 0.0) -> Option[Int] {
+  if src == "" {
+    return Option::None
+  }
+  let said = image_said(src)
+  said.decodes.get() |> ignore
+  if src.starts_with("mem:") {
+    said.bytes.get() |> ignore
+  }
+  if is_snapshot_src(src) {
+    return match snapshot_entry(src) {
+      Some(e) if e.state == 1 && e.id > 0 => Some(e.id)
+      _ => Option::None
+    }
+  }
+  if src.starts_with("mem:") && !image_data.contains(src) {
+    return Option::None
+  }
+  let req_px = if px > 0.0 { px } else { 64.0 }
+  let want = image_want_px(src, req_px)
+  let (found, asks) = image_texture_pick(src, want)
+  let found = if asks {
+    // (asked once per size while what reads it is worked out; outside one, asked here and now)
+    let key = "\{want} \{src}"
+    if !images_texture_asked.contains(key) {
+      images_texture_asked.set(key, true)
+      signals::after_computing(fn() {
+        images_texture_asked.remove(key)
+        image_entry_for_opts(src, req_px, g().frame_no, g().clock, track=false) |> ignore
+      })
+    }
+    if images_texture_asked.contains(key) { found } else { image_texture_pick(src, want).0 }
+  } else {
+    found
+  }
+  match found {
+    Some(e) => {
+      e.used = g().frame_no
+      built_used(fn() { e.used = g().frame_no })
+      images_texture_handed.set(e.id, src)
+      Some(e.id)
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// The ready decode of `src` image_texture hands out at `want` (image_want_px's), as image_entry_for_opts picks it (that
+/// size's, one decoded whole that serves it, the smallest bigger, the biggest smaller), and whether a decode of that
+/// size is still to be asked for (none ready, none coming at least as big, none failed at least as big). Reads the cache
+/// only: no decode asked, no signal written.
+fn image_texture_pick(src : String, want : Int) -> (Option[ImageEntry], Bool) {
+  guard image_cache.get(src) is Some(list) else { return (Option::None, true) }
+  let mut good : Option[ImageEntry] = Option::None
+  let mut whole : Option[ImageEntry] = Option::None
+  let mut bigger : Option[ImageEntry] = Option::None
+  let mut smaller : Option[ImageEntry] = Option::None
+  let mut pending = false
+  let mut failed = false
+  for e in list {
+    if e.state < 0 {
+      if e.px >= want { failed = true }
+      continue
+    }
+    if e.state == 0 {
+      if e.px >= want { pending = true }
+      continue
+    }
+    if e.id <= 0 {
+      continue
+    }
+    if e.px == want {
+      good = Some(e)
+    } else {
+      if whole is Option::None && image_entry_serves(src, e, want) {
+        whole = Some(e)
+      }
+      if e.px > want {
+        if bigger is Option::None { bigger = Some(e) }
+      } else {
+        smaller = Some(e)
+      }
+    }
+  }
+  let asks = good is Option::None && whole is Option::None && !pending && !failed
+  let r = if good is Some(_) {
+    good
+  } else if whole is Some(_) {
+    whole
+  } else if bigger is Some(_) {
+    bigger
+  } else {
+    smaller
+  }
+  (r, asks)
+}
+
+///|
+/// The texture `tid` drawn as of frame `frame_no` (Ctx::emit_inline_image, a cached block's blit): its decode marked used
+/// so the budget keeps it while it is shown. False where it is a handle image_texture gave that the budget has let go
+/// of since: not to be drawn, and what read it told to read it again (its picture's decodes), once. A handle the cache
+/// never had (one the app made, say) is drawn as it is.
+fn image_touch_id(tid : Int, frame_no : Int) -> Bool {
+  match image_by_id.get(tid) {
+    Some((_, e)) => {
+      e.used = frame_no
+      true
+    }
+    Option::None => {
+      if images_texture_evicted.is_empty() {
+        return true
+      }
+      match images_texture_evicted.get(tid) {
+        Some((src, gen, told)) => {
+          // (told as the frame ends, once a frame, so the frame drawing it draws it the same however it is drawn; it
+          // stays undrawn, and looked for, until what reads it is told: let go of then. A frame that never ends (its
+          // window gone) tells nothing and holds nothing: the next frame drawing it tells it again)
+          if told != frame_no {
+            images_texture_evicted.set(tid, (src, gen, frame_no))
+            after_frame(fn() {
+              image_texture_told(src)
+              images_texture_evicted.remove(tid)
+            })
+          }
+          false
+        }
+        Option::None => true
+      }
+    }
+  }
+}
+
+///|
+/// What reads the textures of `src` (image_texture) told to read them again: its decodes' state as its cache has it now.
+fn image_texture_told(src : String) -> Unit {
+  match images_said.get(src) {
+    Some(s) => {
+      signals::start_batch()
+      s.bytes.set(!src.starts_with("mem:") || image_data.contains(src))
+      s.decodes.set(s.decodes.untracked() + 1)
+      sizes_told(src, s)
+      signals::end_batch()
+    }
+    Option::None => ()
+  }
+}
+
+///|
+/// The handles image_texture gave of `src`'s decodes let go of with them (forget_image): none of them drawn again as
+/// trimmed, what reads them told now.
+fn image_texture_forgot(list : Array[ImageEntry]) -> Unit {
+  if images_texture_handed.is_empty() && images_texture_evicted.is_empty() {
+    return
+  }
+  for e in list {
+    images_texture_handed.remove(e.id)
+    images_texture_evicted.remove(e.id)
+  }
+}
+
+///|
+/// The handles of `src` the budget let go of, no longer looked for: it is let go of whole (forget_image), what reads it
+/// told so.
+fn images_texture_evicted_drop(src : String) -> Unit {
+  if images_texture_evicted.is_empty() {
+    return
+  }
+  let mut gone : Option[Array[Int]] = Option::None
+  for i in 0..<images_texture_evicted.slot_len() {
+    if !images_texture_evicted.slot_live(i) { continue }
+    if images_texture_evicted.slot_val(i).0 == src {
+      match gone {
+        Some(ids) => ids.push(images_texture_evicted.slot_key(i))
+        Option::None => gone = Some([images_texture_evicted.slot_key(i)])
+      }
+    }
+  }
+  if gone is Some(ids) {
+    for id in ids { images_texture_evicted.remove(id) }
+  }
+}
+
+///|
+/// Handles image_texture gave that the budget let go of (trim_images_to) by what reads them, kept only while something
+/// reads their picture still and its decodes were told nothing since (once told, everything reading it read it again:
+/// none can hold a handle let go of before): drawn again, what reads it is told then (image_touch_id).
+fn images_texture_evicted_trim() -> Unit {
+  if images_texture_evicted.is_empty() {
+    return
+  }
+  let mut gone : Option[Array[Int]] = Option::None
+  for i in 0..<images_texture_evicted.slot_len() {
+    if !images_texture_evicted.slot_live(i) { continue }
+    let (src, gen, _) = images_texture_evicted.slot_val(i)
+    // (its picture's decodes told since it was let go of: everything reading it read it again then, none holds it)
+    let live = match images_said.get(src) {
+      Some(s) => s.watched() && s.decodes.untracked() == gen
+      Option::None => false
+    }
+    if !live {
+      match gone {
+        Some(ids) => ids.push(images_texture_evicted.slot_key(i))
+        Option::None => gone = Some([images_texture_evicted.slot_key(i)])
+      }
+    }
+  }
+  if gone is Some(ids) {
+    for id in ids { images_texture_evicted.remove(id) }
+  }
+}
+
+///|
+/// What is said of every picture told anew as their decodes and bytes are all let go of at once (images_reset): what
+/// still reads one (a handle, its size, whether it is ready) reads it again, none of what it held before now there; what
+/// nothing reads let go of.
+fn images_said_reset() -> Unit {
+  if images_said.is_empty() {
+    return
+  }
+  let watched : Array[String] = []
+  for i in 0..<images_said.slot_len() {
+    if !images_said.slot_live(i) { continue }
+    if images_said.slot_val(i).watched() {
+      watched.push(images_said.slot_key(i))
+    }
+  }
+  images_said_trim()
+  if watched.is_empty() {
+    return
+  }
+  signals::after_computing(fn() {
+    signals::start_batch()
+    for src in watched {
+      match images_said.get(src) {
+        Some(s) => {
+          s.size.set(Option::None)
+          s.bytes.set(!src.starts_with("mem:") || image_data.contains(src))
+          s.decodes.set(s.decodes.untracked() + 1)
+          sizes_told(src, s)
+        }
+        Option::None => ()
+      }
+    }
+    signals::end_batch()
+  })
 }
