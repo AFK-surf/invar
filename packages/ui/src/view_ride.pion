@@ -1886,6 +1886,9 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
   } else {
     bits = bits | rk_counts_extra
   }
+  // (what its list left out of it off its cut across; else, where it holds what that cut leaves off it and nothing
+  // left it out (a ring round its words), the cut it was walked whole in: list_cull_row_whole_cut)
+  let cut_across = if r.cut.is_empty() { list_cull_row_whole_cut(inst, n) } else { r.cut }
   // (its count out its own instances': n, inst's)
   let extra = if (bits & rk_counts_extra) != 0L ||
   a.to_bits() != rk_one_bits ||
@@ -1893,7 +1896,7 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
   !spots.is_empty() ||
   !band_ats.is_empty() ||
   !glass_ats.is_empty() ||
-  !r.cut.is_empty() ||
+  !cut_across.is_empty() ||
   !owners_o.is_empty() ||
   !owners_x0.is_empty() ||
   !owners_x1.is_empty() ||
@@ -1921,7 +1924,7 @@ fn Ctx::ride_end(self : Ctx, win_w~ : Double = 0.0, win_h~ : Double = 0.0) -> Un
       scrims,
       moves_union,
       cull_out: empty_ride_doubles,
-      cut_across: r.cut,
+      cut_across,
     }
   } else {
     no_ride_kept_extra
