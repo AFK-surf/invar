@@ -41,6 +41,40 @@ static inline int mb_win_act_show_cmd(WPARAM sc) {
   }
 }
 
+// How WM_MB_DRAG hands a pointer-initiated window drag to `target`:
+// - standalone (not embedded, or target == source): WM_NCLBUTTONDOWN / HTCAPTION on our own WndProc.
+// - embedded child handing off to an external top-level host HWND (target != source): WM_SYSCOMMAND /
+//   (SC_MOVE | HTCAPTION) (0xF012 / SC_DRAGMOVE), so host windows that defer WM_NCLBUTTONDOWN(HTCAPTION)
+//   until their own HWND receives WM_NCMOUSEMOVE/WM_MOUSEMOVE (e.g. Chromium HWNDMessageHandler) enter
+//   DefWindowProc's native drag loop immediately instead of stalling while the cursor moves over the child HWND.
+// The embedded handoff itself waits on the captured child until the pointer moves by at least 1 px
+// (`mb_win_embed_drag_should_defer` / `mb_win_embed_drag_moved`), so click-and-hold, single-click focus,
+// and double-click maximize never enter Windows' modal drag loop or briefly pause host page rendering.
+typedef struct MbWinDragMsg {
+  UINT msg;
+  WPARAM wp;
+} MbWinDragMsg;
+
+static inline MbWinDragMsg mb_win_drag_handoff(int embed_mode, int same_window) {
+  if (embed_mode && !same_window) {
+    MbWinDragMsg r = {WM_SYSCOMMAND, (WPARAM)(SC_MOVE | HTCAPTION)};
+    return r;
+  }
+  {
+    MbWinDragMsg r = {WM_NCLBUTTONDOWN, (WPARAM)HTCAPTION};
+    return r;
+  }
+}
+
+static inline int mb_win_embed_drag_should_defer(int embed_mode, int same_window) {
+  return embed_mode && !same_window;
+}
+
+static inline int mb_win_embed_drag_moved(int pending, int lbutton_down, int start_x, int start_y, int cur_x,
+                                          int cur_y) {
+  return pending && lbutton_down && (cur_x != start_x || cur_y != start_y);
+}
+
 // What a top-level window's WM_SIZE is drawn at once on (mb_win_size_sync_draws).
 typedef struct MbWinSizeSync {
   int size_kind;      // WM_SIZE's wParam
