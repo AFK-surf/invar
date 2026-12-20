@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #include <assert.h>
 #include <mach/mach.h>
+#include <objc/runtime.h>
 #include "iv_mac.h"
 
 static int64_t graphics(void) {
@@ -22,8 +23,19 @@ static void text(void *ctx, int kind, const char *p, size_t n, int start, int co
 static void *children(void *ctx) { return ctx; }
 
 static int moves, exits, drags, ups, enters;
+// Per-view tallies for the dual hit-rect views, told apart by their input context.
+static void *ctxA, *ctxB;
+static int movesA, movesB, exitsA, exitsB;
+static void view_counts_reset(void) { movesA = movesB = exitsA = exitsB = 0; }
 static int pointer_event(void *ctx, void *native, double x, double y) {
   NSEvent *e = (__bridge NSEvent *)native;
+  if (ctx && ctx == ctxA) {
+    movesA += e.type == NSEventTypeMouseMoved;
+    exitsA += e.type == NSEventTypeMouseExited;
+  } else if (ctx && ctx == ctxB) {
+    movesB += e.type == NSEventTypeMouseMoved;
+    exitsB += e.type == NSEventTypeMouseExited;
+  }
   moves += e.type == NSEventTypeMouseMoved;
   enters += e.type == NSEventTypeMouseEntered;
   exits += e.type == NSEventTypeMouseExited;
@@ -35,6 +47,59 @@ static int pointer_event(void *ctx, void *native, double x, double y) {
 static NSEvent *mouse_event(NSEventType type, int x) {
   return [NSEvent mouseEventWithType:type location:NSMakePoint(x, 25) modifierFlags:0 timestamp:0
                        windowNumber:0 context:nil eventNumber:0 clickCount:0 pressure:0];
+}
+
+// Swizzled NSEvent monitor class methods: capture the local monitor handler iv_mac.m registers (still passing
+// through to AppKit) and count its removal.
+static Method add_local_method, remove_method;
+static IMP add_local_original, remove_original;
+static NSEvent *(^spy_local_handler)(NSEvent *);
+static id spy_local_token;
+static NSEventMask spy_local_mask;
+static int local_adds, local_removes;
+static id spy_add_local(id self, SEL cmd, NSEventMask mask, NSEvent *(^handler)(NSEvent *)) {
+  id token = ((id (*)(id, SEL, NSEventMask, NSEvent *(^)(NSEvent *)))add_local_original)(self, cmd, mask, handler);
+  ++local_adds;
+  spy_local_mask = mask;
+  spy_local_handler = handler;
+  spy_local_token = token;
+  return token;
+}
+static void spy_remove(id self, SEL cmd, id monitor) {
+  if (monitor && monitor == spy_local_token) ++local_removes;
+  ((void (*)(id, SEL, id))remove_original)(self, cmd, monitor);
+}
+static void hit_spy_install(void) {
+  local_adds = local_removes = 0;
+  spy_local_mask = 0;
+  add_local_method = class_getClassMethod([NSEvent class], @selector(addLocalMonitorForEventsMatchingMask:handler:));
+  remove_method = class_getClassMethod([NSEvent class], @selector(removeMonitor:));
+  assert(add_local_method && remove_method);
+  add_local_original = method_setImplementation(add_local_method, (IMP)spy_add_local);
+  remove_original = method_setImplementation(remove_method, (IMP)spy_remove);
+}
+static void hit_spy_restore_add(void) { method_setImplementation(add_local_method, add_local_original); }
+static void hit_spy_restore_remove(void) {
+  method_setImplementation(remove_method, remove_original);
+  spy_local_handler = nil;
+  spy_local_token = nil;
+}
+// A window whose occlusion the test sets, so passive forwarding runs the same on locked and headless machines.
+@interface IVTestWindow : NSWindow
+@property BOOL fakeOcclusion, testVisible;
+@end
+@implementation IVTestWindow
+- (NSWindowOcclusionState)occlusionState {
+  return !self.fakeOcclusion ? [super occlusionState] : self.testVisible ? NSWindowOcclusionStateVisible : 0;
+}
+@end
+// Runs the captured local monitor on a pointer event at window point (x, 40).
+static NSEvent *monitor(NSEventType type, double x, NSTimeInterval ts, NSInteger win) {
+  NSEvent *e = [NSEvent mouseEventWithType:type location:NSMakePoint(x, 40) modifierFlags:0 timestamp:ts
+      windowNumber:win context:nil eventNumber:0 clickCount:0 pressure:0];
+  assert((spy_local_mask & NSEventMaskFromType(type)) != 0);
+  assert(spy_local_handler && spy_local_handler(e) == e);
+  return e;
 }
 
 static void test_hover(NSView *v) {
@@ -122,7 +187,7 @@ static void test_input(void) {
   assert(!v.superview);
 
   // 1) Detach & hide/unhide while pointer is outside hit rects must restore host window ignoresMouseEvents.
-  NSWindow *hostWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 80)
+  IVTestWindow *hostWin = [[IVTestWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 80)
                                                   styleMask:NSWindowStyleMaskBorderless
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
@@ -162,41 +227,112 @@ static void test_input(void) {
   iv_mac_detach(wview2);
   assert(hostWin.ignoresMouseEvents == YES);
 
-  // 3) Dual hit-rect views on one visible window: view A (x in [36, 100]) and view B (x in [0, 36)).
-  // At x=35 (inside B, outside A), B wins hitTest:, A rejects hitTest:, and both receive exactly one
-  // move callback for the same timestamp without double-firing.
+  // 3) Dual hit-rect views on one window: view A (x in [36, 100)) and view B (x in [0, 36)), driven through the
+  // NSEvent local monitor iv_mac.m really registers (captured by swizzling the NSEvent class methods).
   hostWin.ignoresMouseEvents = NO;
   [hostWin orderFront:nil];
-  iv_mac_input inputA = input;
-  inputA.context = (__bridge void *)tree;
+  hostWin.fakeOcclusion = YES;
+  hostWin.testVisible = NO;
+  NSArray *treeA = @[parent], *treeB = @[parent];
+  iv_mac_input inputA = input, inputB = input;
+  inputA.context = (__bridge void *)treeA;
+  inputB.context = (__bridge void *)treeB;
+  ctxA = inputA.context;
+  ctxB = inputB.context;
   void *viewA = NULL, *viewB = NULL;
   assert(iv_mac_attach((__bridge void *)winContent, &inputA, 0, &viewA) == IV_OK);
-  assert(iv_mac_attach((__bridge void *)winContent, &inputA, 0, &viewB) == IV_OK);
+  assert(iv_mac_attach((__bridge void *)winContent, &inputB, 0, &viewB) == IV_OK);
   NSView *vA = (__bridge NSView *)viewA;
   NSView *vB = (__bridge NSView *)viewB;
   double rectA[4] = {36.0, 0.0, 64.0, 80.0};
   double rectB[4] = {0.0, 0.0, 36.0, 80.0};
+  hit_spy_install();
   iv_mac_set_hit_rects(viewA, rectA, 1);
+  assert(local_adds == 1 && spy_local_handler && spy_local_token);
   iv_mac_set_hit_rects(viewB, rectB, 1);
+  assert(local_adds == 1 && !local_removes);
+  hit_spy_restore_add();
+  NSEventMask wanted = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp;
+  assert((spy_local_mask & wanted) == wanted);
   assert([winContent hitTest:NSMakePoint(35, 40)] == vB);
+  assert([winContent hitTest:NSMakePoint(36, 40)] == vA);
   assert([winContent hitTest:NSMakePoint(40, 40)] == vA);
-  if (hostWin.occlusionState & NSWindowOcclusionStateVisible) {
-    NSEvent *ev35 = [NSEvent mouseEventWithType:NSEventTypeMouseMoved location:NSMakePoint(35, 40)
-        modifierFlags:0 timestamp:99.25 windowNumber:hostWin.windowNumber context:nil eventNumber:0 clickCount:0 pressure:0];
-    int mBefore = moves;
-    [vB mouseMoved:ev35];
-    [vB mouseMoved:ev35];
-    int movesB = moves - mBefore;
-    assert(movesB == 1);
-    int mBeforeA = moves;
-    [vA mouseMoved:ev35];
-    [vA mouseMoved:ev35];
-    int movesA = moves - mBeforeA;
-    assert(movesA == 1);
-  }
-  iv_mac_detach(viewA);
-  iv_mac_detach(viewB);
+  NSInteger win = hostWin.windowNumber;
+  // Window-level click-through follows the pointer across the 1 pt A/B seam and past both views. Occluded, the
+  // monitor still updates it but forwards no passive moves; the rest runs visible.
+  view_counts_reset();
+  assert(monitor(NSEventTypeMouseMoved, 150, 99.5, win).window == hostWin);
+  assert(hostWin.ignoresMouseEvents == YES && !movesA && !movesB && !exitsA && !exitsB);
+  monitor(NSEventTypeMouseMoved, 35, 100.0, win);
+  assert(hostWin.ignoresMouseEvents == NO && !movesA && !movesB && !exitsA && !exitsB);
+  hostWin.testVisible = YES;
+  monitor(NSEventTypeMouseMoved, 36, 100.5, win);
   assert(hostWin.ignoresMouseEvents == NO);
+  monitor(NSEventTypeMouseMoved, 40, 100.75, win);
+  assert(hostWin.ignoresMouseEvents == NO);
+  monitor(NSEventTypeMouseMoved, 150, 100.875, win);
+  assert(hostWin.ignoresMouseEvents == YES);
+  monitor(NSEventTypeMouseMoved, 35, 100.9375, win);
+  assert(hostWin.ignoresMouseEvents == NO);
+  // Park the pointer outside both views so A and B start with no passive hover.
+  monitor(NSEventTypeMouseMoved, 150, 101.0, win);
+  monitor(NSEventTypeMouseMoved, 150, 101.5, win);
+  assert(hostWin.ignoresMouseEvents == YES);
+  for (int responder = 0; responder < 2; ++responder) {
+    if (responder) assert([hostWin makeFirstResponder:vA] && hostWin.firstResponder == vA);
+    else assert([hostWin makeFirstResponder:vB] && hostWin.firstResponder == vB && hostWin.firstResponder != vA);
+    NSTimeInterval t = 200.0 + responder * 10.0;
+    // x=35 (inside B, outside A): the monitor forwards one passive move to A; AppKit's own same-timestamp
+    // deliveries to B (the hit view) and A (behind it) add nothing more.
+    view_counts_reset();
+    NSEvent *e35 = monitor(NSEventTypeMouseMoved, 35, t, win);
+    assert(hostWin.ignoresMouseEvents == NO);
+    assert(movesA == 1 && movesB == 0);
+    [vB mouseMoved:e35];
+    [vB mouseMoved:e35];
+    [vA mouseMoved:e35];
+    assert(movesA == 1 && movesB == 1 && !exitsA && !exitsB);
+    // x=36 (inside A, outside B): the monitor forwards one passive move to B. A leaves passive hover for its hit
+    // rect: without focus AppKit will not deliver the move, so the monitor sends it; with A focused AppKit delivers
+    // it, so the monitor holds back and A's own mouseMoved: is the single move.
+    view_counts_reset();
+    NSEvent *e36 = monitor(NSEventTypeMouseMoved, 36, t + 1.0, win);
+    assert(hostWin.ignoresMouseEvents == NO);
+    assert(movesB == 1 && movesA == (responder ? 0 : 1));
+    [vA mouseMoved:e36];
+    [vA mouseMoved:e36];
+    assert(movesA == 1 && movesB == 1 && !exitsA && !exitsB);
+    // x=150 (outside both views): B, still passively hovered, gets exactly one MouseExited; a second move outside
+    // sends none.
+    view_counts_reset();
+    monitor(NSEventTypeMouseMoved, 150, t + 2.0, win);
+    assert(hostWin.ignoresMouseEvents == YES);
+    assert(exitsB == 1 && !movesA && !movesB && !exitsA);
+    monitor(NSEventTypeMouseMoved, 150, t + 3.0, win);
+    assert(hostWin.ignoresMouseEvents == YES);
+    assert(exitsB == 1 && !movesA && !movesB && !exitsA);
+  }
+  // A press on A's hit rect starts a drag: the window stays clickable and A takes hits outside its rect until a
+  // LeftMouseUp reaching the monitor ends it.
+  assert([vA hitTest:NSMakePoint(10, 40)] == nil);
+  [vA mouseDown:[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(40, 40) modifierFlags:0
+      timestamp:300.0 windowNumber:win context:nil eventNumber:0 clickCount:1 pressure:1]];
+  assert([vA hitTest:NSMakePoint(10, 40)] == vA);
+  monitor(NSEventTypeLeftMouseDragged, 150, 300.5, win);
+  assert(hostWin.ignoresMouseEvents == NO && [vA hitTest:NSMakePoint(10, 40)] == vA);
+  monitor(NSEventTypeLeftMouseUp, 150, 301.0, win);
+  assert(hostWin.ignoresMouseEvents == YES && [vA hitTest:NSMakePoint(10, 40)] == nil);
+  // Detaching every hit-rect view removes the local monitor and restores the window's own click handling.
+  iv_mac_detach(viewA);
+  assert(!local_removes);
+  monitor(NSEventTypeMouseMoved, 150, 302.0, win);
+  assert(hostWin.ignoresMouseEvents == YES && !local_removes);
+  iv_mac_detach(viewB);
+  assert(local_removes == 1 && local_adds == 1);
+  assert(hostWin.ignoresMouseEvents == NO);
+  hit_spy_restore_remove();
+  hostWin.fakeOcclusion = NO;
+  ctxA = ctxB = NULL;
   [hostWin close];
 
   puts("headless view: input, focus, hit policy, accessibility, IME ok");
