@@ -153,12 +153,17 @@ pub fn WarpGrid::is_valid(self : WarpGrid) -> Bool {
 
 /// A single mesh warp state: sampling grid, Gaussian blur radius (under `BackdropWarp` on macOS,
 /// `CAFilter` `inputRadius` yields measured effective sigma ~0.9-1.0x `blur` in logical points at both
-/// `sample_scale = 1.0` and `0.5`), dim scrim (`0..1`), and overall visibility opacity (`0..1`).
+/// `sample_scale = 1.0` and `0.5`), dim scrim (`0..1`), overall visibility opacity (`0..1`), and optional
+/// per-channel RGB offsets (`red_offset`, `green_offset`, `blue_offset`) in logical points (top-left
+/// origin: +x right, +y down) for chromatic aberration on supported hosts.
 pub struct WarpFrame {
   grid : WarpGrid
   blur : Double
   dim : Double
   opacity : Double
+  red_offset : (Double, Double)
+  green_offset : (Double, Double)
+  blue_offset : (Double, Double)
 }
 
 pub fn WarpFrame::new(
@@ -166,8 +171,38 @@ pub fn WarpFrame::new(
   blur~ : Double = 0.0,
   dim~ : Double = 0.0,
   opacity~ : Double = 1.0,
+  red_offset~ : (Double, Double) = (0.0, 0.0),
+  green_offset~ : (Double, Double) = (0.0, 0.0),
+  blue_offset~ : (Double, Double) = (0.0, 0.0),
 ) -> WarpFrame {
-  WarpFrame::{ grid: grid, blur: blur, dim: dim, opacity: opacity }
+  WarpFrame::{
+    grid: grid,
+    blur: blur,
+    dim: dim,
+    opacity: opacity,
+    red_offset: red_offset,
+    green_offset: green_offset,
+    blue_offset: blue_offset,
+  }
+}
+
+fn sanitize_offset(x : Double) -> Double {
+  if !(x == x) || x == 1.0 / 0.0 || x == -1.0 / 0.0 {
+    0.0
+  } else {
+    x
+  }
+}
+
+fn sanitize_offset_pair(p : (Double, Double)) -> (Double, Double) {
+  (sanitize_offset(p.0), sanitize_offset(p.1))
+}
+
+fn warp_frame_has_rgb_offset(f : WarpFrame) -> Bool {
+  let (rx, ry) = sanitize_offset_pair(f.red_offset)
+  let (gx, gy) = sanitize_offset_pair(f.green_offset)
+  let (bx, by) = sanitize_offset_pair(f.blue_offset)
+  rx != 0.0 || ry != 0.0 || gx != 0.0 || gy != 0.0 || bx != 0.0 || by != 0.0
 }
 
 fn clamp_unit(x : Double) -> Double {
@@ -239,6 +274,9 @@ fn bw_remap_frame_for_rect(
     blur: sanitize_blur(frame.blur),
     dim: clamp_unit(frame.dim),
     opacity: clamp_unit(frame.opacity),
+    red_offset: sanitize_offset_pair(frame.red_offset),
+    green_offset: sanitize_offset_pair(frame.green_offset),
+    blue_offset: sanitize_offset_pair(frame.blue_offset),
   }
 }
 
@@ -251,6 +289,9 @@ fn bw_composed_effective_frame(c : BackdropWarpComposed, frame : WarpFrame) -> W
       blur: sanitize_blur(frame.blur),
       dim: clamp_unit(frame.dim),
       opacity: clamp_unit(frame.opacity),
+      red_offset: sanitize_offset_pair(frame.red_offset),
+      green_offset: sanitize_offset_pair(frame.green_offset),
+      blue_offset: sanitize_offset_pair(frame.blue_offset),
     }
   }
 }
@@ -392,6 +433,7 @@ pub struct BackdropWarp {
   below_wid : Int
   close : (Int) -> Unit
   priv composed : Option[BackdropWarpComposed]
+  priv rgb_buf : FixedArray[Double]
   mut released : Bool
 }
 
@@ -444,6 +486,7 @@ pub fn BackdropWarp::fullscreen(
       below_wid: below_wid,
       close: close_fn,
       composed: Option::None,
+      rgb_buf: FixedArray::make(6, 0.0),
       released: false,
     })
   }
@@ -640,6 +683,7 @@ pub fn BackdropWarp::fullscreen(
     below_wid: below_wid,
     close: fn(_) { () },
     composed: Some(c),
+    rgb_buf: FixedArray::make(6, 0.0),
     released: false,
   })
 }
@@ -756,15 +800,38 @@ pub fn BackdropWarp::set(self : BackdropWarp, frame : WarpFrame) -> Bool {
       }
     }
     Option::None =>
-    hostapi::backdrop_warp_set_frame(
-      self.id,
-      self.cols,
-      self.rows,
-      frame.grid.src,
-      sanitize_blur(frame.blur),
-      clamp_unit(frame.dim),
-      clamp_unit(frame.opacity),
-    )
+    if warp_frame_has_rgb_offset(frame) {
+      let (rx, ry) = sanitize_offset_pair(frame.red_offset)
+      let (gx, gy) = sanitize_offset_pair(frame.green_offset)
+      let (bx, by) = sanitize_offset_pair(frame.blue_offset)
+      let rgb = self.rgb_buf
+      rgb[0] = rx
+      rgb[1] = ry
+      rgb[2] = gx
+      rgb[3] = gy
+      rgb[4] = bx
+      rgb[5] = by
+      hostapi::backdrop_warp_set_frame_rgb(
+        self.id,
+        self.cols,
+        self.rows,
+        frame.grid.src,
+        sanitize_blur(frame.blur),
+        clamp_unit(frame.dim),
+        clamp_unit(frame.opacity),
+        rgb,
+      )
+    } else {
+      hostapi::backdrop_warp_set_frame(
+        self.id,
+        self.cols,
+        self.rows,
+        frame.grid.src,
+        sanitize_blur(frame.blur),
+        clamp_unit(frame.dim),
+        clamp_unit(frame.opacity),
+      )
+    }
   }
 }
 
@@ -818,6 +885,7 @@ pub fn BackdropWarp::play(self : BackdropWarp, frames : Array[WarpFrame], durati
     Option::None => {
       let packed_src = FixedArray::make(n * vert_floats, 0.0.to_float())
       let packed_bdo = FixedArray::make(n * 3, 0.0)
+      let mut any_rgb = false
       for i in 0..<n {
         let f = frames[i]
         let base = i * vert_floats
@@ -828,8 +896,38 @@ pub fn BackdropWarp::play(self : BackdropWarp, frames : Array[WarpFrame], durati
         packed_bdo[b] = sanitize_blur(f.blur)
         packed_bdo[b + 1] = clamp_unit(f.dim)
         packed_bdo[b + 2] = clamp_unit(f.opacity)
+        if warp_frame_has_rgb_offset(f) {
+          any_rgb = true
+        }
       }
-      hostapi::backdrop_warp_play(self.id, self.cols, self.rows, n, packed_src, packed_bdo, duration_ms)
+      if any_rgb {
+        let packed_rgb = FixedArray::make(n * 6, 0.0)
+        for i in 0..<n {
+          let f = frames[i]
+          let (rx, ry) = sanitize_offset_pair(f.red_offset)
+          let (gx, gy) = sanitize_offset_pair(f.green_offset)
+          let (bx, by) = sanitize_offset_pair(f.blue_offset)
+          let o = i * 6
+          packed_rgb[o] = rx
+          packed_rgb[o + 1] = ry
+          packed_rgb[o + 2] = gx
+          packed_rgb[o + 3] = gy
+          packed_rgb[o + 4] = bx
+          packed_rgb[o + 5] = by
+        }
+        hostapi::backdrop_warp_play_rgb(
+          self.id,
+          self.cols,
+          self.rows,
+          n,
+          packed_src,
+          packed_bdo,
+          packed_rgb,
+          duration_ms,
+        )
+      } else {
+        hostapi::backdrop_warp_play(self.id, self.cols, self.rows, n, packed_src, packed_bdo, duration_ms)
+      }
     }
   }
 }

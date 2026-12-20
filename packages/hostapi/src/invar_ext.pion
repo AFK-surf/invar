@@ -354,7 +354,9 @@ struct BackdropWarpHooks {
   mut open_fullscreen : (Int, Int, Int, Int, Double) -> Int
   mut set_rect : (Int, Double, Double, Double, Double) -> Unit
   mut set_frame : (Int, Int, Int, FixedArray[Float], Double, Double, Double) -> Bool
+  mut set_frame_rgb : Option[(Int, Int, Int, FixedArray[Float], Double, Double, Double, FixedArray[Double]) -> Bool]
   mut play : (Int, Int, Int, Int, FixedArray[Float], FixedArray[Double], Double) -> Bool
+  mut play_rgb : Option[(Int, Int, Int, Int, FixedArray[Float], FixedArray[Double], FixedArray[Double], Double) -> Bool]
   mut stop : (Int) -> Unit
   mut close : (Int) -> Unit
 }
@@ -3893,7 +3895,9 @@ fn backdrop_warp_hooks_noop() -> BackdropWarpHooks {
     open_fullscreen: noop_backdrop_warp_open_fullscreen,
     set_rect: noop_backdrop_warp_set_rect,
     set_frame: noop_backdrop_warp_set_frame,
+    set_frame_rgb: None,
     play: noop_backdrop_warp_play,
+    play_rgb: None,
     stop: noop_unit_int,
     close: noop_unit_int,
   }
@@ -3911,13 +3915,17 @@ pub fn set_backdrop_warp_hooks(
   stop : (Int) -> Unit,
   close : (Int) -> Unit,
   texture_supported~ : () -> Bool = noop_false,
+  set_frame_rgb? : (Int, Int, Int, FixedArray[Float], Double, Double, Double, FixedArray[Double]) -> Bool,
+  play_rgb? : (Int, Int, Int, Int, FixedArray[Float], FixedArray[Double], FixedArray[Double], Double) -> Bool,
 ) -> Unit {
   backdrop_warp_hooks.supported = supported
   backdrop_warp_hooks.texture_supported = texture_supported
   backdrop_warp_hooks.open_fullscreen = open_fullscreen
   backdrop_warp_hooks.set_rect = set_rect
   backdrop_warp_hooks.set_frame = set_frame
+  backdrop_warp_hooks.set_frame_rgb = set_frame_rgb
   backdrop_warp_hooks.play = play
+  backdrop_warp_hooks.play_rgb = play_rgb
   backdrop_warp_hooks.stop = stop
   backdrop_warp_hooks.close = close
 }
@@ -3929,7 +3937,9 @@ pub fn reset_backdrop_warp_hooks() -> Unit {
   backdrop_warp_hooks.open_fullscreen = noop_backdrop_warp_open_fullscreen
   backdrop_warp_hooks.set_rect = noop_backdrop_warp_set_rect
   backdrop_warp_hooks.set_frame = noop_backdrop_warp_set_frame
+  backdrop_warp_hooks.set_frame_rgb = None
   backdrop_warp_hooks.play = noop_backdrop_warp_play
+  backdrop_warp_hooks.play_rgb = None
   backdrop_warp_hooks.stop = noop_unit_int
   backdrop_warp_hooks.close = noop_unit_int
 }
@@ -3942,7 +3952,9 @@ pub fn save_backdrop_warp_hooks() -> Unit {
     open_fullscreen: backdrop_warp_hooks.open_fullscreen,
     set_rect: backdrop_warp_hooks.set_rect,
     set_frame: backdrop_warp_hooks.set_frame,
+    set_frame_rgb: backdrop_warp_hooks.set_frame_rgb,
     play: backdrop_warp_hooks.play,
+    play_rgb: backdrop_warp_hooks.play_rgb,
     stop: backdrop_warp_hooks.stop,
     close: backdrop_warp_hooks.close,
   })
@@ -3957,7 +3969,9 @@ pub fn restore_backdrop_warp_hooks() -> Unit {
   backdrop_warp_hooks.open_fullscreen = saved.open_fullscreen
   backdrop_warp_hooks.set_rect = saved.set_rect
   backdrop_warp_hooks.set_frame = saved.set_frame
+  backdrop_warp_hooks.set_frame_rgb = saved.set_frame_rgb
   backdrop_warp_hooks.play = saved.play
+  backdrop_warp_hooks.play_rgb = saved.play_rgb
   backdrop_warp_hooks.stop = saved.stop
   backdrop_warp_hooks.close = saved.close
 }
@@ -4027,6 +4041,29 @@ pub fn backdrop_warp_set_frame(
   (backdrop_warp_hooks.set_frame)(id, cols, rows, src, blur, dim, opacity)
 }
 
+/// Applies a single backdrop warp frame with per-channel RGB offsets (`rgb_offsets` length 6:
+/// `[rx, ry, gx, gy, bx, by]` in logical points, top-left origin) to handle `id`.
+/// Falls back to `set_frame` when the active host does not install a `set_frame_rgb` hook.
+pub fn backdrop_warp_set_frame_rgb(
+  id : Int,
+  cols : Int,
+  rows : Int,
+  src : FixedArray[Float],
+  blur : Double,
+  dim : Double,
+  opacity : Double,
+  rgb_offsets : FixedArray[Double],
+) -> Bool {
+  let need = (cols + 1) * (rows + 1) * 2
+  if id <= 0 || cols <= 0 || cols > 256 || rows <= 0 || rows > 256 || src.length() != need || rgb_offsets.length() != 6 {
+    return false
+  }
+  match backdrop_warp_hooks.set_frame_rgb {
+    Some(f) => f(id, cols, rows, src, blur, dim, opacity, rgb_offsets)
+    None => (backdrop_warp_hooks.set_frame)(id, cols, rows, src, blur, dim, opacity)
+  }
+}
+
 /// Plays a sequence of evenly spaced keyframes on the compositor for `duration_ms` milliseconds.
 pub fn backdrop_warp_play(
   id : Int,
@@ -4049,6 +4086,36 @@ pub fn backdrop_warp_play(
     return false
   }
   (backdrop_warp_hooks.play)(id, cols, rows, frame_count, src, bdo, duration_ms)
+}
+
+/// Plays a sequence of evenly spaced keyframes with per-channel RGB offsets (`rgb_offsets` length
+/// `frame_count * 6`: `[rx, ry, gx, gy, bx, by]` per frame in logical points, top-left origin).
+/// Falls back to `play` when the active host does not install a `play_rgb` hook.
+pub fn backdrop_warp_play_rgb(
+  id : Int,
+  cols : Int,
+  rows : Int,
+  frame_count : Int,
+  src : FixedArray[Float],
+  bdo : FixedArray[Double],
+  rgb_offsets : FixedArray[Double],
+  duration_ms : Double,
+) -> Bool {
+  if id <= 0 || cols <= 0 || cols > 256 || rows <= 0 || rows > 256 || frame_count <= 0 || frame_count > 1024 || !(duration_ms > 0.0) {
+    return false
+  }
+  let verts_per_frame = (cols + 1).to_int64() * (rows + 1).to_int64()
+  if frame_count.to_int64() * verts_per_frame > 1000000L {
+    return false
+  }
+  let vert_floats = (cols + 1) * (rows + 1) * 2
+  if src.length() != frame_count * vert_floats || bdo.length() != frame_count * 3 || rgb_offsets.length() != frame_count * 6 {
+    return false
+  }
+  match backdrop_warp_hooks.play_rgb {
+    Some(f) => f(id, cols, rows, frame_count, src, bdo, rgb_offsets, duration_ms)
+    None => (backdrop_warp_hooks.play)(id, cols, rows, frame_count, src, bdo, duration_ms)
+  }
 }
 
 /// Stops any active keyframe animation on handle `id`, holding its current interpolated values.

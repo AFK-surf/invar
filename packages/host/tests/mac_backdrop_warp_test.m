@@ -279,6 +279,70 @@ int main(void) {
       assert([slot.backdrop animationForKey:@"mb.warp.opacity"] == nil);
       assert([slot.dimLayer animationForKey:@"mb.warp.dim"] == nil);
 
+      // 8b. per-channel RGB offsets (chromaticAberration): lazy attach, sanitize, set_frame_rgb, play_rgb, detach
+      BOOL osHasChroma = (mb_bw_make_chroma_filter() != nil);
+      assert(!mb_bw_has_chroma_filter(slot.backdrop));
+      // All-zero and all-NaN/Inf rgb_offsets must NOT attach the filter or chroma animations.
+      double zeroRgb[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+      assert(mb_backdrop_warp_set_frame_rgb(h, 4, 3, uvs, 1.0, 0.0, 1.0, zeroRgb) == 1);
+      assert(!mb_bw_has_chroma_filter(slot.backdrop));
+      double nanRgb[6] = { NAN, INFINITY, -INFINITY, NAN, 0.0, -0.0 };
+      assert(mb_backdrop_warp_set_frame_rgb(h, 4, 3, uvs, 1.0, 0.0, 1.0, nanRgb) == 1);
+      assert(!mb_bw_has_chroma_filter(slot.backdrop));
+      double kf_zero_rgb[18] = { 0 };
+      kf_zero_rgb[0] = NAN;
+      kf_zero_rgb[6] = INFINITY;
+      assert(mb_backdrop_warp_play_rgb(h, 4, 3, 3, kf_uvs, bdo, kf_zero_rgb, 200.0) == 1);
+      assert(!mb_bw_has_chroma_filter(slot.backdrop));
+      assert([slot.backdrop animationForKey:@"mb.warp.chroma.r"] == nil);
+      assert([slot.backdrop animationForKey:@"mb.warp.chroma.g"] == nil);
+      assert([slot.backdrop animationForKey:@"mb.warp.chroma.b"] == nil);
+      mb_backdrop_warp_stop(h);
+
+      double rgb[6] = { 6.0, 2.0, 0.0, -1.0, -6.0, 3.0 };
+      assert(mb_backdrop_warp_set_frame_rgb(h, 4, 3, uvs, 2.0, 0.1, 1.0, rgb) == 1);
+      assert(mb_bw_has_chroma_filter(slot.backdrop) == osHasChroma);
+      if (osHasChroma) {
+        NSPoint rPt = [[slot.backdrop valueForKeyPath:@"filters.chromaticAberration.inputRedOffset"] pointValue];
+        NSPoint gPt = [[slot.backdrop valueForKeyPath:@"filters.chromaticAberration.inputGreenOffset"] pointValue];
+        NSPoint bPt = [[slot.backdrop valueForKeyPath:@"filters.chromaticAberration.inputBlueOffset"] pointValue];
+        assert(fabs(rPt.x - 6.0) < 1e-4 && fabs(rPt.y - (-2.0)) < 1e-4);
+        assert(fabs(gPt.x - 0.0) < 1e-4 && fabs(gPt.y - 1.0) < 1e-4);
+        assert(fabs(bPt.x - (-6.0)) < 1e-4 && fabs(bPt.y - (-3.0)) < 1e-4);
+
+        double kf_rgb[18] = {
+          0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+          8.0, 0.0, 0.0, 0.0, -8.0, 0.0,
+          2.0, 1.0, 0.0, 0.0, -2.0, -1.0,
+        };
+        assert(mb_backdrop_warp_play_rgb(h, 4, 3, 3, kf_uvs, bdo, kf_rgb, 400.0) == 1);
+        CAAnimation *aR = [slot.backdrop animationForKey:@"mb.warp.chroma.r"];
+        CAAnimation *aG = [slot.backdrop animationForKey:@"mb.warp.chroma.g"];
+        CAAnimation *aB = [slot.backdrop animationForKey:@"mb.warp.chroma.b"];
+        assert([aR isKindOfClass:[CAKeyframeAnimation class]] && ((CAKeyframeAnimation *)aR).values.count == 3);
+        assert([aG isKindOfClass:[CAKeyframeAnimation class]] && ((CAKeyframeAnimation *)aG).values.count == 3);
+        assert([aB isKindOfClass:[CAKeyframeAnimation class]] && ((CAKeyframeAnimation *)aB).values.count == 3);
+
+        // Plain play after play_rgb detaches chromaticAberration and clears chroma animation keys.
+        assert(mb_backdrop_warp_play(h, 4, 3, 3, kf_uvs, bdo, 200.0) == 1);
+        assert(!mb_bw_has_chroma_filter(slot.backdrop));
+        assert([slot.backdrop animationForKey:@"mb.warp.chroma.r"] == nil);
+        assert([slot.backdrop animationForKey:@"mb.warp.chroma.g"] == nil);
+        assert([slot.backdrop animationForKey:@"mb.warp.chroma.b"] == nil);
+        mb_backdrop_warp_stop(h);
+
+        // Re-attach via set_frame_rgb, then verify plain set_frame and all-zero set_frame_rgb detach it.
+        assert(mb_backdrop_warp_set_frame_rgb(h, 4, 3, uvs, 2.0, 0.1, 1.0, rgb) == 1);
+        assert(mb_bw_has_chroma_filter(slot.backdrop));
+        assert(mb_backdrop_warp_set_frame(h, 4, 3, uvs, 0.0, 0.0, 1.0) == 1);
+        assert(!mb_bw_has_chroma_filter(slot.backdrop));
+
+        assert(mb_backdrop_warp_set_frame_rgb(h, 4, 3, uvs, 2.0, 0.1, 1.0, rgb) == 1);
+        assert(mb_bw_has_chroma_filter(slot.backdrop));
+        assert(mb_backdrop_warp_set_frame_rgb(h, 4, 3, uvs, 0.0, 0.0, 1.0, zeroRgb) == 1);
+        assert(!mb_bw_has_chroma_filter(slot.backdrop));
+      }
+
       // play ending at opacity=0 hides backdrop via CAAnimationDelegate (2s cap, exits early once hidden)
       double bdoFadeOut[9] = { 0.0, 0.0, 1.0, 4.0, 0.2, 0.5, 0.0, 0.0, 0.0 };
       assert(mb_backdrop_warp_play(h, 4, 3, 3, kf_uvs, bdoFadeOut, 40.0) == 1);

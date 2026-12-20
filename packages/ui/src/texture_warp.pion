@@ -419,7 +419,16 @@ pub fn WarpFrame::lerp(a : WarpFrame, b : WarpFrame, t : Double) -> Option[WarpF
   let blur = sanitize_blur(sanitize_blur(a.blur) * s + sanitize_blur(b.blur) * t)
   let dim = clamp_unit(clamp_unit(a.dim) * s + clamp_unit(b.dim) * t)
   let opacity = clamp_unit(clamp_unit(a.opacity) * s + clamp_unit(b.opacity) * t)
-  Some(WarpFrame::{ grid, blur, dim, opacity })
+  let (arx, ary) = sanitize_offset_pair(a.red_offset)
+  let (brx, bry) = sanitize_offset_pair(b.red_offset)
+  let (agx, agy) = sanitize_offset_pair(a.green_offset)
+  let (bgx, bgy) = sanitize_offset_pair(b.green_offset)
+  let (abx, aby) = sanitize_offset_pair(a.blue_offset)
+  let (bbx, bby) = sanitize_offset_pair(b.blue_offset)
+  let red_offset = (arx * s + brx * t, ary * s + bry * t)
+  let green_offset = (agx * s + bgx * t, agy * s + bgy * t)
+  let blue_offset = (abx * s + bbx * t, aby * s + bby * t)
+  Some(WarpFrame::{ grid, blur, dim, opacity, red_offset, green_offset, blue_offset })
 }
 
 /// Whether the active host supports `TextureWarp` (offscreen layers + custom shaders + mesh batches).
@@ -1252,6 +1261,9 @@ fn TextureWarp::rebuild_last_frame(self : TextureWarp) -> WarpFrame {
     blur: self.last_blur,
     dim: self.last_dim,
     opacity: self.last_opacity,
+    red_offset: (0.0, 0.0),
+    green_offset: (0.0, 0.0),
+    blue_offset: (0.0, 0.0),
   }
 }
 

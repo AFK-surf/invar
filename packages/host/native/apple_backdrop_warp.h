@@ -76,6 +76,7 @@ typedef struct {
   int32_t rows;
   double sampleScale;
   uint64_t hideGen;
+  BOOL hasChroma;
 }
 @property(nonatomic, strong) MB_BW_PANEL_CLS *panel;
 @property(nonatomic, strong) MB_BW_VIEW_CLS *hostView;
@@ -131,6 +132,9 @@ static NSDictionary<NSString *, id<CAAction>> *mb_bw_no_actions(void) {
       @"meshTransform": n,
       @"filters": n,
       @"filters.gaussianBlur.inputRadius": n,
+      @"filters.chromaticAberration.inputRedOffset": n,
+      @"filters.chromaticAberration.inputGreenOffset": n,
+      @"filters.chromaticAberration.inputBlueOffset": n,
       @"sublayers": n,
       @"hidden": n,
       @"backgroundColor": n,
@@ -285,6 +289,26 @@ static id mb_bw_make_blur_filter(double radius) {
   return f;
 }
 
+static id mb_bw_make_chroma_filter(void) {
+  SEL filtSel = NSSelectorFromString(@"filterWithType:");
+  id f = ((id (*)(id, SEL, id))objc_msgSend)(mb_bw_filter_cls, filtSel, @"chromaticAberration");
+  if (f) {
+    NSValue *zero = [NSValue valueWithPoint:NSZeroPoint];
+    [f setValue:zero forKey:@"inputRedOffset"];
+    [f setValue:zero forKey:@"inputGreenOffset"];
+    [f setValue:zero forKey:@"inputBlueOffset"];
+    [f setValue:@YES forKey:@"inputExtendEdges"];
+  }
+  return f;
+}
+
+static NSValue *mb_bw_chroma_point(double dx, double dy) {
+  double x = isfinite(dx) ? dx : 0.0;
+  // Convert top-left logical points (+y down) to Core Animation y-up (+y up).
+  double y = isfinite(dy) ? -dy : 0.0;
+  return [NSValue valueWithPoint:NSMakePoint((CGFloat)x, (CGFloat)y)];
+}
+
 static BOOL mb_bw_setup_layers(MB_BW_SLOT_CLS *slot, CGRect bounds) {
   NSDictionary<NSString *, id<CAAction>> *noActs = mb_bw_no_actions();
   CATransformLayer *container = [CATransformLayer layer];
@@ -333,7 +357,28 @@ static void mb_bw_remove_anims(MB_BW_SLOT_CLS *slot) {
   [slot.backdrop removeAnimationForKey:@"mb.warp.mesh"];
   [slot.backdrop removeAnimationForKey:@"mb.warp.blur"];
   [slot.backdrop removeAnimationForKey:@"mb.warp.opacity"];
+  if (slot->hasChroma) {
+    [slot.backdrop removeAnimationForKey:@"mb.warp.chroma.r"];
+    [slot.backdrop removeAnimationForKey:@"mb.warp.chroma.g"];
+    [slot.backdrop removeAnimationForKey:@"mb.warp.chroma.b"];
+  }
   [slot.dimLayer removeAnimationForKey:@"mb.warp.dim"];
+}
+
+#ifdef MB_BACKDROP_WARP_TESTING
+static BOOL mb_bw_has_chroma_filter(CALayer *backdrop) {
+  return backdrop && [backdrop valueForKeyPath:@"filters.chromaticAberration"] != nil;
+}
+#endif
+
+static BOOL mb_bw_rgb_has_nonzero(const double *rgb, int32_t frame_count) {
+  if (!rgb || frame_count < 1) return NO;
+  size_t n = (size_t)frame_count * 6;
+  for (size_t i = 0; i < n; i++) {
+    double v = rgb[i];
+    if (isfinite(v) && v != 0.0) return YES;
+  }
+  return NO;
 }
 
 int32_t mb_backdrop_warp_supported(void) {
@@ -379,6 +424,7 @@ int32_t mb_backdrop_warp_open_fullscreen(
   slot->rows = rows;
   slot->sampleScale = mb_bw_clamp_scale(sample_scale);
   slot->hideGen = 0;
+  slot->hasChroma = NO;
   slot.panel = panel;
   slot.hostView = hostView;
 
@@ -411,14 +457,46 @@ void mb_backdrop_warp_set_rect(int32_t handle, double x, double y, double w, dou
   slot.dimLayer.frame = sub;
 }
 
-int32_t mb_backdrop_warp_set_frame(
+static BOOL mb_bw_ensure_chroma_filter(MB_BW_SLOT_CLS *slot) {
+  if (!slot || !slot.backdrop) return NO;
+  if (slot->hasChroma) return YES;
+  id chroma = mb_bw_make_chroma_filter();
+  if (!chroma) return NO;
+  NSMutableArray *filters = slot.backdrop.filters ? [slot.backdrop.filters mutableCopy] : [NSMutableArray arrayWithCapacity:1];
+  [filters addObject:chroma];
+  slot.backdrop.filters = filters;
+  slot->hasChroma = YES;
+  return YES;
+}
+
+static void mb_bw_remove_chroma_filter(MB_BW_SLOT_CLS *slot) {
+  if (!slot || !slot->hasChroma || !slot.backdrop) return;
+  [slot.backdrop removeAnimationForKey:@"mb.warp.chroma.r"];
+  [slot.backdrop removeAnimationForKey:@"mb.warp.chroma.g"];
+  [slot.backdrop removeAnimationForKey:@"mb.warp.chroma.b"];
+  NSArray *cur = slot.backdrop.filters;
+  if (cur.count > 0) {
+    NSMutableArray *kept = [NSMutableArray arrayWithCapacity:cur.count];
+    for (id f in cur) {
+      NSString *name = [f respondsToSelector:@selector(name)] ? [f name] : nil;
+      if (![name isEqualToString:@"chromaticAberration"]) {
+        [kept addObject:f];
+      }
+    }
+    slot.backdrop.filters = kept;
+  }
+  slot->hasChroma = NO;
+}
+
+int32_t mb_backdrop_warp_set_frame_rgb(
     int32_t handle,
     int32_t cols,
     int32_t rows,
     const float *src_uvs,
     double blur,
     double dim,
-    double opacity) {
+    double opacity,
+    const double *rgb_offsets) {
   if (![NSThread isMainThread]) return 0;
   MB_BW_SLOT_CLS *slot = mb_bw_slots ? mb_bw_slots[@(handle)] : nil;
   if (!slot || !slot.backdrop || !src_uvs || cols != slot->cols || rows != slot->rows) return 0;
@@ -428,9 +506,22 @@ int32_t mb_backdrop_warp_set_frame(
   double d = mb_bw_clamp01(dim);
   double o = mb_bw_clamp01(opacity);
   double dimOp = d * o;
+  BOOL wantChroma = mb_bw_rgb_has_nonzero(rgb_offsets, 1);
   mb_bw_remove_anims(slot);
   [slot.backdrop setValue:mesh forKey:@"meshTransform"];
   [slot.backdrop setValue:@(b) forKeyPath:@"filters.gaussianBlur.inputRadius"];
+  if (wantChroma) {
+    if (mb_bw_ensure_chroma_filter(slot)) {
+      NSValue *rOff = mb_bw_chroma_point(rgb_offsets[0], rgb_offsets[1]);
+      NSValue *gOff = mb_bw_chroma_point(rgb_offsets[2], rgb_offsets[3]);
+      NSValue *bOff = mb_bw_chroma_point(rgb_offsets[4], rgb_offsets[5]);
+      [slot.backdrop setValue:rOff forKeyPath:@"filters.chromaticAberration.inputRedOffset"];
+      [slot.backdrop setValue:gOff forKeyPath:@"filters.chromaticAberration.inputGreenOffset"];
+      [slot.backdrop setValue:bOff forKeyPath:@"filters.chromaticAberration.inputBlueOffset"];
+    }
+  } else {
+    mb_bw_remove_chroma_filter(slot);
+  }
   slot.backdrop.opacity = (float)o;
   slot.dimLayer.opacity = (float)dimOp;
   BOOL hideAll = (o < MB_BW_HIDE_EPS);
@@ -440,13 +531,25 @@ int32_t mb_backdrop_warp_set_frame(
   return 1;
 }
 
-int32_t mb_backdrop_warp_play(
+int32_t mb_backdrop_warp_set_frame(
+    int32_t handle,
+    int32_t cols,
+    int32_t rows,
+    const float *src_uvs,
+    double blur,
+    double dim,
+    double opacity) {
+  return mb_backdrop_warp_set_frame_rgb(handle, cols, rows, src_uvs, blur, dim, opacity, NULL);
+}
+
+int32_t mb_backdrop_warp_play_rgb(
     int32_t handle,
     int32_t cols,
     int32_t rows,
     int32_t frame_count,
     const float *src_uvs,
     const double *bdo,
+    const double *rgb_offsets,
     double duration_ms) {
   if (![NSThread isMainThread]) return 0;
   MB_BW_SLOT_CLS *slot = mb_bw_slots ? mb_bw_slots[@(handle)] : nil;
@@ -459,7 +562,7 @@ int32_t mb_backdrop_warp_play(
   uint64_t total_verts = (uint64_t)frame_count * ((uint64_t)cols + 1) * ((uint64_t)rows + 1);
   if (total_verts > MB_BW_MAX_TOTAL_VERTS) return 0;
   if (frame_count == 1) {
-    return mb_backdrop_warp_set_frame(handle, cols, rows, src_uvs, bdo[0], bdo[1], bdo[2]);
+    return mb_backdrop_warp_set_frame_rgb(handle, cols, rows, src_uvs, bdo[0], bdo[1], bdo[2], rgb_offsets);
   }
   size_t vert_floats = ((size_t)cols + 1) * ((size_t)rows + 1) * 2;
   NSMutableArray *meshes = [NSMutableArray arrayWithCapacity:(NSUInteger)frame_count];
@@ -467,6 +570,10 @@ int32_t mb_backdrop_warp_play(
   NSMutableArray<NSNumber *> *opacities = [NSMutableArray arrayWithCapacity:(NSUInteger)frame_count];
   NSMutableArray<NSNumber *> *dims = [NSMutableArray arrayWithCapacity:(NSUInteger)frame_count];
   NSMutableArray<NSNumber *> *keyTimes = [NSMutableArray arrayWithCapacity:(NSUInteger)frame_count];
+  BOOL wantChroma = mb_bw_rgb_has_nonzero(rgb_offsets, frame_count);
+  NSMutableArray<NSValue *> *rOffs = wantChroma ? [NSMutableArray arrayWithCapacity:(NSUInteger)frame_count] : nil;
+  NSMutableArray<NSValue *> *gOffs = wantChroma ? [NSMutableArray arrayWithCapacity:(NSUInteger)frame_count] : nil;
+  NSMutableArray<NSValue *> *bOffs = wantChroma ? [NSMutableArray arrayWithCapacity:(NSUInteger)frame_count] : nil;
   double denom = (double)(frame_count - 1);
   for (int32_t i = 0; i < frame_count; i++) {
     id mesh = mb_bw_make_mesh(cols, rows, src_uvs + (size_t)i * vert_floats,
@@ -480,8 +587,14 @@ int32_t mb_backdrop_warp_play(
     [opacities addObject:@(o)];
     [dims addObject:@(d * o)];
     [keyTimes addObject:@((double)i / denom)];
+    if (rOffs) {
+      const double *ro = rgb_offsets + (size_t)i * 6;
+      [rOffs addObject:mb_bw_chroma_point(ro[0], ro[1])];
+      [gOffs addObject:mb_bw_chroma_point(ro[2], ro[3])];
+      [bOffs addObject:mb_bw_chroma_point(ro[4], ro[5])];
+    }
   }
-  // Atomically replace any in-flight animations before flushing the implicit transaction.
+  // All meshes built successfully; now mutate layers atomically before flushing the implicit transaction.
   // Using kCAFillModeBoth + aligned beginTime prevents a 1-frame flash of the model layer (last frame)
   // before the new keyframes start sampling, and addAnimation:forKey: replaces existing keys without
   // an intermediate un-animated remove gap. All layers install mb_bw_no_actions() so implicit actions
@@ -495,6 +608,17 @@ int32_t mb_backdrop_warp_play(
   double lastDim = dims.lastObject.doubleValue;
   [slot.backdrop setValue:meshes.lastObject forKey:@"meshTransform"];
   [slot.backdrop setValue:blurs.lastObject forKeyPath:@"filters.gaussianBlur.inputRadius"];
+  BOOL attachChromaAnims = NO;
+  if (wantChroma) {
+    if (mb_bw_ensure_chroma_filter(slot)) {
+      [slot.backdrop setValue:rOffs.lastObject forKeyPath:@"filters.chromaticAberration.inputRedOffset"];
+      [slot.backdrop setValue:gOffs.lastObject forKeyPath:@"filters.chromaticAberration.inputGreenOffset"];
+      [slot.backdrop setValue:bOffs.lastObject forKeyPath:@"filters.chromaticAberration.inputBlueOffset"];
+      attachChromaAnims = YES;
+    }
+  } else {
+    mb_bw_remove_chroma_filter(slot);
+  }
   slot.backdrop.opacity = (float)lastOp;
   slot.dimLayer.opacity = (float)lastDim;
 
@@ -553,9 +677,52 @@ int32_t mb_backdrop_warp_play(
   [slot.backdrop addAnimation:meshAnim forKey:@"mb.warp.mesh"];
   [slot.backdrop addAnimation:blurAnim forKey:@"mb.warp.blur"];
   [slot.backdrop addAnimation:opAnim forKey:@"mb.warp.opacity"];
+  if (attachChromaAnims) {
+    CAKeyframeAnimation *rAnim = [CAKeyframeAnimation animationWithKeyPath:@"filters.chromaticAberration.inputRedOffset"];
+    rAnim.values = rOffs;
+    rAnim.keyTimes = keyTimes;
+    rAnim.calculationMode = kCAAnimationLinear;
+    rAnim.beginTime = bdBegin;
+    rAnim.duration = dur;
+    rAnim.removedOnCompletion = NO;
+    rAnim.fillMode = kCAFillModeBoth;
+
+    CAKeyframeAnimation *gAnim = [CAKeyframeAnimation animationWithKeyPath:@"filters.chromaticAberration.inputGreenOffset"];
+    gAnim.values = gOffs;
+    gAnim.keyTimes = keyTimes;
+    gAnim.calculationMode = kCAAnimationLinear;
+    gAnim.beginTime = bdBegin;
+    gAnim.duration = dur;
+    gAnim.removedOnCompletion = NO;
+    gAnim.fillMode = kCAFillModeBoth;
+
+    CAKeyframeAnimation *bAnim = [CAKeyframeAnimation animationWithKeyPath:@"filters.chromaticAberration.inputBlueOffset"];
+    bAnim.values = bOffs;
+    bAnim.keyTimes = keyTimes;
+    bAnim.calculationMode = kCAAnimationLinear;
+    bAnim.beginTime = bdBegin;
+    bAnim.duration = dur;
+    bAnim.removedOnCompletion = NO;
+    bAnim.fillMode = kCAFillModeBoth;
+
+    [slot.backdrop addAnimation:rAnim forKey:@"mb.warp.chroma.r"];
+    [slot.backdrop addAnimation:gAnim forKey:@"mb.warp.chroma.g"];
+    [slot.backdrop addAnimation:bAnim forKey:@"mb.warp.chroma.b"];
+  }
   [slot.dimLayer addAnimation:dimAnim forKey:@"mb.warp.dim"];
   [CATransaction flush];
   return 1;
+}
+
+int32_t mb_backdrop_warp_play(
+    int32_t handle,
+    int32_t cols,
+    int32_t rows,
+    int32_t frame_count,
+    const float *src_uvs,
+    const double *bdo,
+    double duration_ms) {
+  return mb_backdrop_warp_play_rgb(handle, cols, rows, frame_count, src_uvs, bdo, NULL, duration_ms);
 }
 
 void mb_backdrop_warp_stop(int32_t handle) {
@@ -568,6 +735,14 @@ void mb_backdrop_warp_stop(int32_t handle) {
     if (curMesh) [slot.backdrop setValue:curMesh forKey:@"meshTransform"];
     id curBlur = [bp valueForKeyPath:@"filters.gaussianBlur.inputRadius"];
     if (curBlur) [slot.backdrop setValue:curBlur forKeyPath:@"filters.gaussianBlur.inputRadius"];
+    if (slot->hasChroma) {
+      id curR = [bp valueForKeyPath:@"filters.chromaticAberration.inputRedOffset"];
+      id curG = [bp valueForKeyPath:@"filters.chromaticAberration.inputGreenOffset"];
+      id curB = [bp valueForKeyPath:@"filters.chromaticAberration.inputBlueOffset"];
+      if (curR) [slot.backdrop setValue:curR forKeyPath:@"filters.chromaticAberration.inputRedOffset"];
+      if (curG) [slot.backdrop setValue:curG forKeyPath:@"filters.chromaticAberration.inputGreenOffset"];
+      if (curB) [slot.backdrop setValue:curB forKeyPath:@"filters.chromaticAberration.inputBlueOffset"];
+    }
     slot.backdrop.opacity = bp.opacity;
   }
   CALayer *dp = slot.dimLayer.presentationLayer;

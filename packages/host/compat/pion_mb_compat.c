@@ -2075,10 +2075,22 @@ int32_t mb_backdrop_warp_set_frame(
   (void)handle; (void)cols; (void)rows; (void)src_uvs; (void)blur; (void)dim; (void)opacity;
   return 0;
 }
+int32_t mb_backdrop_warp_set_frame_rgb(
+    int32_t handle, int32_t cols, int32_t rows, const float *src_uvs, double blur, double dim, double opacity,
+    const double *rgb_offsets) {
+  (void)handle; (void)cols; (void)rows; (void)src_uvs; (void)blur; (void)dim; (void)opacity; (void)rgb_offsets;
+  return 0;
+}
 int32_t mb_backdrop_warp_play(
     int32_t handle, int32_t cols, int32_t rows, int32_t frame_count,
     const float *src_uvs, const double *bdo, double duration_ms) {
   (void)handle; (void)cols; (void)rows; (void)frame_count; (void)src_uvs; (void)bdo; (void)duration_ms;
+  return 0;
+}
+int32_t mb_backdrop_warp_play_rgb(
+    int32_t handle, int32_t cols, int32_t rows, int32_t frame_count,
+    const float *src_uvs, const double *bdo, const double *rgb_offsets, double duration_ms) {
+  (void)handle; (void)cols; (void)rows; (void)frame_count; (void)src_uvs; (void)bdo; (void)rgb_offsets; (void)duration_ms;
   return 0;
 }
 void mb_backdrop_warp_stop(int32_t handle) { (void)handle; }
