@@ -1125,6 +1125,140 @@ static moonbit_string_t mb_str(NSString *s, uint32_t **base) {
   return (moonbit_string_t)(mem + 2);
 }
 
+// The family the glyph for `cp` (the second character of "a" + cp) is drawn in, in the font of `style` at 15pt: what
+// Core Text's line laid it out in (its run's font)
+static NSString *drawn_family(int style, unichar cp) {
+  unichar buf[2] = {'a', cp};
+  CFStringRef str = CFStringCreateWithCharacters(NULL, buf, 2);
+  NSDictionary *attrs = @{(__bridge id)kCTFontAttributeName : (__bridge id)font_for(15.0, 400, style)};
+  CFAttributedStringRef as = CFAttributedStringCreate(NULL, str, (__bridge CFDictionaryRef)attrs);
+  CTLineRef line = CTLineCreateWithAttributedString(as);
+  NSString *fam = nil;
+  CFArrayRef runs = CTLineGetGlyphRuns(line);
+  for (CFIndex i = 0; i < CFArrayGetCount(runs) && !fam; i++) {
+    CTRunRef run = CFArrayGetValueAtIndex(runs, i);
+    CFRange r = CTRunGetStringRange(run);
+    if (r.location <= 1 && r.location + r.length > 1) {
+      CTFontRef f = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+      fam = (__bridge_transfer NSString *)CTFontCopyFamilyName(f);
+    }
+  }
+  CFRelease(line);
+  CFRelease(as);
+  CFRelease(str);
+  return fam ? fam : @"";
+}
+
+// What a face falls back to (mb_host_face_set_fallback): the code face in Monaco, which has no white circle (U+25CB)
+// nor black square (U+25A0), falling back to face 9 in Andale Mono, which has both: they are drawn in Andale Mono
+// (the system's cascade, without it, draws them in another), the face's own glyphs (its arrow) still its own, its
+// lines measured by Monaco alone; shaped off the frames' thread alike; setting it again, to itself or out of range
+// changes nothing; what falls back to a face changes with it (the code face, not tried out: every face's generation;
+// a face tried out falling back to one: its own); clearing it, or the face fallen back to, draws in the system's again.
+static void face_fallback_chain(void) {
+  int f0 = failed;
+  int ok3 = face_family(3, @"Monaco"), ok9 = face_family(9, @"Andale Mono");
+  if (!ok3 || !ok9) {
+    printf("face_fallback_chain: skipped (no Monaco or Andale Mono)\n");
+    if (ok3) mb_host_face_clear(3);
+    if (ok9) mb_host_face_clear(9);
+    return;
+  }
+  const int code = 2;  // (the code face's style: face 3 given)
+  CHECK(face_id(code) == 3, "code style in face %d", face_id(code));
+  NSString *before = drawn_family(code, 0x25CB);
+  CHECK(![before isEqualToString:@"Andale Mono"], "without a fallback the circle already in %s", before.UTF8String);
+  double m_before[6], m_after[6];
+  mb_host_font_metrics_base(15.0, 400, code, m_before);
+
+  int gen = generation;
+  mb_host_face_set_fallback(3, 9);
+  CHECK(face_fallback[3] == 9, "face 3 falls back to %d", face_fallback[3]);
+  CHECK(generation != gen, "the code face's fallback set kept every face's generation");
+  NSString *circle = drawn_family(code, 0x25CB), *square = drawn_family(code, 0x25A0);
+  NSString *arrow = drawn_family(code, 0x2192);
+  CHECK([circle isEqualToString:@"Andale Mono"], "circle drawn in %s", circle.UTF8String);
+  CHECK([square isEqualToString:@"Andale Mono"], "square drawn in %s", square.UTF8String);
+  CHECK([arrow isEqualToString:@"Monaco"], "the face's own arrow drawn in %s", arrow.UTF8String);
+  mb_host_font_metrics_base(15.0, 400, code, m_after);
+  for (int i = 0; i < 3; i++) {
+    CHECK(m_after[i] == m_before[i], "line metric %d moved with the fallback: %.4f -> %.4f", i, m_before[i], m_after[i]);
+  }
+  // (an advance of Andale Mono's: its circle as wide as its other glyphs, 0.6 em)
+  uint32_t *base = NULL;
+  moonbit_string_t s = mb_str(@"a\u25CB\u25A0", &base);
+  double main_out[4 * 8], off_out[4 * 8];
+  int32_t k_main = shape_line(s, 3, 15.0, 400, code, main_out, 8);
+  int32_t k_off = mb_host_shape_detached(s, 15.0, 400, code, off_out, 4 * 8, mb_host_atlas_generation());
+  CHECK(k_main == 3, "shaped into %d clusters", k_main);
+  CHECK(k_off == k_main, "off the frames' thread %d clusters, on it %d", k_off, k_main);
+  for (int32_t c = 0; c < k_main && c < k_off; c++) {
+    CHECK(fabs(main_out[c * 4 + 2] - off_out[c * 4 + 2]) < 1e-6, "advance %d off the thread %.4f, on it %.4f", c,
+          off_out[c * 4 + 2], main_out[c * 4 + 2]);
+  }
+  CTFontRef andale = CTFontCreateWithName(CFSTR("AndaleMono"), 15.0, NULL);
+  CGGlyph g = 0;
+  unichar ch = 0x25CB;
+  CTFontGetGlyphsForCharacters(andale, &ch, &g, 1);
+  double want = CTFontGetAdvancesForGlyphs(andale, kCTFontOrientationHorizontal, &g, NULL, 1);
+  CFRelease(andale);
+  CHECK(k_main == 3 && fabs(main_out[6] - want) < 0.01, "circle %.4f wide, Andale Mono's %.4f", main_out[6], want);
+
+  // (set again, to itself, out of range: nothing changes)
+  gen = generation;
+  int epoch = atomic_load(&face_epoch);
+  mb_host_face_set_fallback(3, 9);
+  mb_host_face_set_fallback(0, 9);
+  mb_host_face_set_fallback(32, 9);
+  CHECK(generation == gen && atomic_load(&face_epoch) == epoch, "the same fallback set again changed the faces");
+  mb_host_face_set_fallback(3, 3);
+  CHECK(face_fallback[3] == 0, "a face falling back to itself kept %d", face_fallback[3]);
+  mb_host_face_set_fallback(3, 40);
+  CHECK(face_fallback[3] == 0, "a fallback out of range kept %d", face_fallback[3]);
+  mb_host_face_set_fallback(3, 9);
+
+  // what falls back to face 9 changes with it: face 12 (tried out) its own generation, face 3 every face's
+  int ok12 = face_family(12, @"Courier");
+  CHECK(ok12, "face 12 not taken");
+  mb_host_face_set_fallback(12, 9);
+  int fg12 = face_gen[12];
+  gen = generation;
+  mb_host_face_set_ligatures(9, 0);
+  CHECK(face_gen[12] == fg12 + 1, "face 12 falls back to 9 but its generation %d, want %d", face_gen[12], fg12 + 1);
+  CHECK(generation != gen, "face 3 falls back to face 9 but every face's generation kept");
+  mb_host_face_set_fallback(3, 0);
+  fg12 = face_gen[12];
+  int fg13 = face_gen[13];
+  gen = generation;
+  mb_host_face_set_ligatures(9, 1);
+  CHECK(face_gen[12] == fg12 + 1, "face 12 not made anew with face 9 (%d, want %d)", face_gen[12], fg12 + 1);
+  CHECK(face_gen[13] == fg13, "face 13 falls back to nothing but made anew");
+  CHECK(generation == gen, "only faces tried out fall back to face 9, yet every face's generation moved on");
+  NSString *c12 = drawn_family(12 << 8, 0x25CB);
+  CHECK([c12 isEqualToString:@"Andale Mono"], "face 12's circle drawn in %s", c12.UTF8String);
+
+  // the face fallen back to given up: the system's cascade again
+  mb_host_face_set_fallback(3, 9);
+  mb_host_face_clear(9);
+  NSString *gone = drawn_family(code, 0x25CB);
+  CHECK(![gone isEqualToString:@"Andale Mono"], "face 9 cleared, circle still in %s", gone.UTF8String);
+  // a face given up falls back to nothing: given again, its own and the system's
+  gen = generation;
+  mb_host_face_clear(12);
+  CHECK(face_fallback[12] == 0, "face 12 cleared, falls back to %d", face_fallback[12]);
+  mb_host_face_clear(3);
+  CHECK(face_fallback[3] == 0, "face 3 cleared, falls back to %d", face_fallback[3]);
+  CHECK(generation != gen, "face 3 cleared kept the generation");
+  // (one never given but falling back: cleared, it changes)
+  mb_host_face_set_fallback(14, 9);
+  int fg14 = face_gen[14];
+  mb_host_face_clear(14);
+  CHECK(face_fallback[14] == 0 && face_gen[14] == fg14 + 1, "a face falling back, never given, cleared: %d, %d",
+        face_fallback[14], face_gen[14] - fg14);
+  free(base);
+  if (failed == f0) printf("face_fallback_chain: ok\n");
+}
+
 // The words, sizes and styles held to the same shapes on and off the frames' thread: Latin kerned by what is on both
 // sides ("fail hover"), Han, CJK marks set closer by their neighbours, Han beside Latin (autospacing), emoji, right to
 // left and both ways, the code face (its O(len) path once probed), tabular digits (theirs), a face given (face 1), a
@@ -2695,10 +2829,11 @@ static void han_cache(void) {
   shape_ctx sc = {.last_font_idx = -1, .last_bmp = -1};
 #define HAN_MAKE(ctx, size, weight, style)                                                                   \
   ({                                                                                                       \
-    NSArray *descs_ = nil;                                                                                 \
-    NSArray<NSNumber *> *ws_ = nil;                                                                        \
-    font_snap fs_ = font_snap_of((style), &descs_, &ws_, false);                                           \
-    make_font_of((ctx), (size), (weight), (style), fs_.face, descs_, ws_, fs_.no_lig);                      \
+    NSArray *descs_ = nil, *fb_descs_ = nil;                                                               \
+    NSArray<NSNumber *> *ws_ = nil, *fb_ws_ = nil;                                                         \
+    font_snap fs_ = font_snap_of((style), &descs_, &ws_, &fb_descs_, &fb_ws_, false);                      \
+    make_font_of((ctx), (size), (weight), (style), fs_.face, descs_, ws_, fs_.no_lig, fb_descs_, fb_ws_,    \
+                 fs_.fb_no_lig);                                                                           \
   })
   // one descriptor for 13pt's styles and 14pt
   int made = han_descs_made;
@@ -2934,6 +3069,7 @@ int main(void) {
     unit_fastpath();
     named_face_fastpath();
     face_slots();
+    face_fallback_chain();
     fractions();
     tabular_fastpath();
     ascii_nominal();

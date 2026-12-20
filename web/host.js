@@ -14315,13 +14315,22 @@ void main() {
   // style_proportional): the face loaded again with pwid (a canvas has no font-feature-settings), once asked for;
   // 32 digits all one width (style_tabular): the face loaded again with tnum (with pwid too where both are asked,
   // tabCopy), ahead of the rest, once asked for (what it has not, the CJK companions' marks, from the ones after it)
+  // what each face falls back to for a character it has none of (H.faceSetFallback): that face's family right after
+  // its own, before the page's own; only while it is loaded. The canvas measures a line by the first family's box, so
+  // lines keep the face's own metrics.
+  const faceFallback = new Map();
+  const fallbackOf = (f) => {
+    const fb = faceFallback.get(f) || 0;
+    return fb > 0 && fb !== f && faces.has(fb) ? `"mbface${fb}", ` : '';
+  };
   const font = (size, weight, style) => {
     const own = style & 2 ? MONO : style & 4 ? SERIF : FAMILY;
     const f = faceOf(style);
     const tab = f && style & 32 ? tabCopy(style) : null;
     const tnum = tab && tabFace(f, tab) ? `"mbface${f}${tab.suffix}", ` : '';
     const narrow = f && style & 64 && narrowFace(f) ? `"mbface${f}n", ` : '';
-    return `${style & 1 ? 'italic ' : ''}${weight} ${size}px ${f ? `${tnum}${narrow}"mbface${f}", ${own}` : own}`;
+    const fb = f ? fallbackOf(f) : '';
+    return `${style & 1 ? 'italic ' : ''}${weight} ${size}px ${f ? `${tnum}${narrow}"mbface${f}", ${fb}${own}` : own}`;
   };
   // each face's registered entries ({ src, weight, reg, narrow, tnum, tnumN: each a FontFace and its ligature
   // generation, *LigGen }) in registration order, and which faces are loaded with pwid (true) or being
@@ -14496,7 +14505,29 @@ void main() {
     generationRead = false;
     keysStale = true;
   };
+  // the faces falling back to `face` (H.faceSetFallback), which change with it: `whole` where one is not a face tried
+  // out (every face's text changed), `tries` those tried out
+  const fallbackDependents = (face) => {
+    let whole = false;
+    const tries = [];
+    for (const [s, fb] of faceFallback) {
+      if (fb !== face || s === face) continue;
+      if (s < FACE_TRY) whole = true;
+      else tries.push(s);
+    }
+    return { whole, tries };
+  };
   const textChangedFor = (face) => {
+    const deps = face > 0 && face < 32 ? fallbackDependents(face) : { whole: false, tries: [] };
+    // (each face tried out falling back to it: its keys made anew, its colour glyphs asked again)
+    for (const s of deps.tries) {
+      nextFaceKeyGen(s);
+      faceColorState.delete(s);
+    }
+    if (deps.whole) {
+      textChanged();
+      return;
+    }
     if (face >= FACE_TRY && face < 32) {
       clearGlyphAhead();
       mctxFont = rctxFont = '';
@@ -14764,6 +14795,18 @@ void main() {
       H.requestFrame();
     });
   };
+  // What face `face` falls back to for a character it has none of (@hostapi.face_set_fallback): `fallback` another
+  // face (1..31), or 0 for none; what was shaped in `face` (and what falls back to it) shaped again.
+  H.faceSetFallback = (face, fallback) => {
+    if (!(face > 0 && face < 32)) return;
+    const fb = fallback > 0 && fallback < 32 && fallback !== face ? fallback | 0 : 0;
+    if ((faceFallback.get(face) || 0) === fb) return;
+    if (fb) faceFallback.set(face, fb);
+    else faceFallback.delete(face);
+    nextFaceKeyGen(face);
+    textChangedFor(face);
+    H.requestFrame();
+  };
   H.setHostAutospace = () => {};
   H.localFontInfo = () => '';
   // A face's CJK companion (@webpage.set_cjk_face): the system's CJK faces drawn, within the face's family, for the
@@ -14853,7 +14896,11 @@ void main() {
     cjkForget(face);
     narrowFaces.delete(face);
     for (const tab of TAB_COPIES) tab.faces.delete(face);
-    if (!faces.delete(face)) return;
+    const hadFallback = faceFallback.delete(face);
+    if (!faces.delete(face)) {
+      if (hadFallback) textChangedFor(face);
+      return;
+    }
     const families = [`mbface${face}`, `mbface${face}n`, ...TAB_COPIES.map((tab) => `mbface${face}${tab.suffix}`)];
     for (const ff of [...document.fonts]) {
       if (families.includes(ff.family.replace(/"/g, ''))) document.fonts.delete(ff);

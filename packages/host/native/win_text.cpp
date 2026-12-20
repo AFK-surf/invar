@@ -300,6 +300,27 @@ static bool system_family(const WCHAR *name) { return dw_made() && family_in(dw,
 #define MB_TEXT_CREATE_DWRITE(type, iid, out) DWriteCreateFactory((type), (iid), (out))
 #endif
 
+// What every layout falls back to after a face's own (dw_init's `fallback`, and after the face a face falls back to:
+// build_face_fallback), added to builder `b` of factory `f`: Han to Microsoft YaHei UI, the Latin of the words' family
+// `family` to it where it is not Segoe UI, then the system's own. False where DirectWrite took none of it.
+static bool add_base_mappings(IDWriteFactory2 *f, IDWriteFontFallbackBuilder *b, const WCHAR *family) {
+  DWRITE_UNICODE_RANGE cjk[] = {
+      {0x2E80, 0x2FDF}, {0x3000, 0x31FF}, {0x3200, 0x4DBF},   {0x4E00, 0x9FFF},
+      {0xF900, 0xFAFF}, {0xFE30, 0xFE4F}, {0xFF00, 0xFFEF}, {0x20000, 0x3FFFF},
+  };
+  const WCHAR *cjk_fonts[] = {L"Microsoft YaHei UI", L"Microsoft YaHei", L"SimSun"};
+  bool ok = SUCCEEDED(b->AddMapping(cjk, sizeof cjk / sizeof cjk[0], cjk_fonts, 3, NULL, NULL, NULL, 1.0f));
+  if (ok && wcscmp(family, L"Segoe UI") != 0) {
+    DWRITE_UNICODE_RANGE latin[] = {{0x0020, 0x024F}, {0x1E00, 0x1EFF}, {0x2000, 0x206F}};
+    const WCHAR *latin_fonts[] = {family, L"Segoe UI"};
+    ok = SUCCEEDED(b->AddMapping(latin, sizeof latin / sizeof latin[0], latin_fonts, 2, NULL, NULL, NULL, 1.0f));
+  }
+  IDWriteFontFallback *sys = NULL;
+  ok = ok && SUCCEEDED(f->GetSystemFontFallback(&sys)) && sys && SUCCEEDED(b->AddMappings(sys));
+  if (sys) sys->Release();
+  return ok;
+}
+
 // DirectWrite's factory, its fallback (Han to Microsoft YaHei UI, Segoe UI Variable's Latin) and rendering parameters,
 // made once by whichever thread first asks (init_once: a new process's first text may be shaped off the frames'
 // thread, mb_host_shape_detached), never changed after. Each made in a local first and all published together once
@@ -308,7 +329,7 @@ static bool system_family(const WCHAR *name) { return dw_made() && family_in(dw,
 static BOOL CALLBACK dw_init(PINIT_ONCE, PVOID, PVOID *) {
   IDWriteFactory2 *f = NULL;
   IDWriteFontFallbackBuilder *b = NULL;
-  IDWriteFontFallback *sys = NULL, *fb = NULL;
+  IDWriteFontFallback *fb = NULL;
   IDWriteRenderingParams2 *p2 = NULL, *g2 = NULL, *s2 = NULL;
   const WCHAR *family = L"Segoe UI";
   bool var_small = false, var_display = false;
@@ -323,19 +344,7 @@ static BOOL CALLBACK dw_init(PINIT_ONCE, PVOID, PVOID *) {
       var_display = family_in(f, L"Segoe UI Variable Display");
     }
   }
-  DWRITE_UNICODE_RANGE cjk[] = {
-      {0x2E80, 0x2FDF}, {0x3000, 0x31FF}, {0x3200, 0x4DBF},   {0x4E00, 0x9FFF},
-      {0xF900, 0xFAFF}, {0xFE30, 0xFE4F}, {0xFF00, 0xFFEF}, {0x20000, 0x3FFFF},
-  };
-  const WCHAR *cjk_fonts[] = {L"Microsoft YaHei UI", L"Microsoft YaHei", L"SimSun"};
-  ok = ok && SUCCEEDED(f->CreateFontFallbackBuilder(&b)) && b &&
-       SUCCEEDED(b->AddMapping(cjk, sizeof cjk / sizeof cjk[0], cjk_fonts, 3, NULL, NULL, NULL, 1.0f));
-  if (ok && wcscmp(family, L"Segoe UI") != 0) {
-    DWRITE_UNICODE_RANGE latin[] = {{0x0020, 0x024F}, {0x1E00, 0x1EFF}, {0x2000, 0x206F}};
-    const WCHAR *latin_fonts[] = {family, L"Segoe UI"};
-    ok = SUCCEEDED(b->AddMapping(latin, sizeof latin / sizeof latin[0], latin_fonts, 2, NULL, NULL, NULL, 1.0f));
-  }
-  ok = ok && SUCCEEDED(f->GetSystemFontFallback(&sys)) && sys && SUCCEEDED(b->AddMappings(sys)) &&
+  ok = ok && SUCCEEDED(f->CreateFontFallbackBuilder(&b)) && b && add_base_mappings(f, b, family) &&
        SUCCEEDED(b->CreateFontFallback(&fb)) && fb;
   // the font's own features, ligatures with them, as DirectWrite draws any app's text: a ligature is one
   // cluster of its letters (GetClusterMetrics), drawn whole
@@ -357,7 +366,6 @@ static BOOL CALLBACK dw_init(PINIT_ONCE, PVOID, PVOID *) {
                                                       DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
                                                       DWRITE_GRID_FIT_MODE_DEFAULT, &s2)) && s2;
   bool emoji = ok && family_in(f, L"Segoe UI Emoji");
-  if (sys) sys->Release();
   if (b) b->Release();
   if (!ok) {
     if (s2) s2->Release();
@@ -412,6 +420,11 @@ static struct {
   WCHAR family[128];
   bool system;  // a family installed here (mb_host_face_add_family): the system's collection, no files of its own
   bool no_lig;  // programming/contextual ligatures disabled on this slot
+  // the face it falls back to for a character it has none of (mb_host_face_set_fallback), 0 none
+  int fallback;
+  // (its own: made where a face falls back to this one, build_face_fallback) the fallback a face falling back to this
+  // one lays out with: this face first, then dw_init's; let go of as this face is given up or made again
+  IDWriteFontFallback *as_fallback;
 } faces[MB_FACES];
 // fonts given as bytes: DirectWrite's in-memory loader (it keeps a copy of each)
 static IDWriteInMemoryFontFileLoader *mem_loader;
@@ -433,6 +446,45 @@ static int face_id(int style) {
 static int face_gen[MB_FACES];
 static void face_changed_locked(int f);
 static void face_changed_after(void);
+
+// A fallback with family `family` (in collection `fc`, NULL: the system's) first for every character, then what every
+// layout falls back to (add_base_mappings): what a face falling back to that family lays its text out with
+// (fallback_for_locked). NULL where DirectWrite makes none. (Made outside key_lock: DirectWrite asked.)
+static IDWriteFontFallback *build_face_fallback(const WCHAR *family, IDWriteFontCollection *fc) {
+  if (!dw_made()) return NULL;
+  IDWriteFontFallbackBuilder *b = NULL;
+  IDWriteFontFallback *out = NULL;
+  DWRITE_UNICODE_RANGE all[] = {{0x0000, 0x10FFFF}};
+  const WCHAR *fams[] = {family};
+  bool ok = SUCCEEDED(dw->CreateFontFallbackBuilder(&b)) && b &&
+            SUCCEEDED(b->AddMapping(all, 1, fams, 1, fc, NULL, NULL, 1.0f)) && add_base_mappings(dw, b, FAMILY) &&
+            SUCCEEDED(b->CreateFontFallback(&out)) && out;
+  if (b) b->Release();
+  if (!ok && out) {
+    out->Release();
+    out = NULL;
+  }
+  return out;
+}
+
+// (the frames' thread's: only it changes the faces) whether a face falls back to face `f`
+static bool fallen_back_to(int f) {
+  for (int s = 1; s < MB_FACES; s++) {
+    if (s != f && faces[s].fallback == f) return true;
+  }
+  return false;
+}
+
+// (under key_lock, or the frames' thread's) the fallback a layout of `style` takes, held (AddRef'd: Release it): the
+// face its face falls back to first where that one is given (mb_host_face_set_fallback), else dw_init's
+static IDWriteFontFallback *fallback_for_locked(int style) {
+  int face = face_id(style);
+  int fb = face > 0 ? faces[face].fallback : 0;
+  IDWriteFontFallback *out =
+      fb > 0 && fb < MB_FACES && fb != face && face_has(fb) && faces[fb].as_fallback ? faces[fb].as_fallback : fallback;
+  if (out) out->AddRef();
+  return out;
+}
 
 // Face `f`'s files as a collection, its family's name from it (false: not fonts DirectWrite reads); taken as face `f`
 // under key_lock (another thread shaping reads the faces there), the one it replaces let go of after.
@@ -460,16 +512,22 @@ static bool face_build(int f) {
   ok = ok && SUCCEEDED(b->CreateFontSet(&set)) && SUCCEEDED(dw5->CreateFontCollectionFromFontSet(set, &fc)) &&
        fc->GetFontFamilyCount() > 0 && SUCCEEDED(fc->GetFontFamily(0, &fam)) && SUCCEEDED(fam->GetFamilyNames(&names)) &&
        SUCCEEDED(names->GetString(0, family, 128));
+  // (what falls back to it, made with it where any face does, so no layout under its new epoch takes the face before)
+  IDWriteFontFallback *as_fb = ok && fallen_back_to(f) ? build_face_fallback(family, fc) : NULL;
   if (ok) {
     AcquireSRWLockExclusive(&key_lock);
     IDWriteFontCollection1 *old = faces[f].fc;
+    IDWriteFontFallback *old_fb = faces[f].as_fallback;
     faces[f].fc = fc;
     memcpy(faces[f].family, family, sizeof family);
     faces[f].system = false;
+    faces[f].as_fallback = as_fb;
     face_changed_locked(f);
     ReleaseSRWLockExclusive(&key_lock);
     fc = old;  // (let go of below)
+    as_fb = old_fb;
   }
+  if (as_fb) as_fb->Release();
   if (names) names->Release();
   if (fam) fam->Release();
   if (fc) fc->Release();
@@ -535,15 +593,20 @@ extern "C" void mb_host_face_clear(int32_t f) {
   if (f <= 0 || f >= MB_FACES) return;
   AcquireSRWLockExclusive(&key_lock);
   faces[f].no_lig = false;
-  bool had = face_has(f);
+  bool loaded = face_has(f);
+  bool had = loaded || faces[f].fallback != 0;
   IDWriteFontCollection1 *old = NULL;
-  if (had) {
+  IDWriteFontFallback *old_fb = faces[f].as_fallback;
+  faces[f].as_fallback = NULL;
+  faces[f].fallback = 0;
+  if (loaded) {
     old = faces[f].fc;
     faces[f].fc = NULL;
     faces[f].system = false;
-    face_changed_locked(f);
   }
+  if (had) face_changed_locked(f);
   ReleaseSRWLockExclusive(&key_lock);
+  if (old_fb) old_fb->Release();
   if (!had) return;
   face_files_free(f);
   if (old) old->Release();
@@ -558,6 +621,29 @@ extern "C" void mb_host_face_set_ligatures(int32_t f, int32_t on) {
   faces[f].no_lig = no_lig;
   face_changed_locked(f);
   ReleaseSRWLockExclusive(&key_lock);
+  face_changed_after();
+}
+
+// Face `fb` what face `f` falls back to for a character it has none of, ahead of every other fallback (0, `f` itself or
+// one out of range: none): its layouts set with `fb`'s fallback (build_face_fallback, made once for `fb` as a face first
+// falls back to it), only while `fb` is given; its lines measured in its own face alone (own_metrics).
+extern "C" void mb_host_face_set_fallback(int32_t f, int32_t fb) {
+  if (f <= 0 || f >= MB_FACES) return;
+  int next = fb > 0 && fb < MB_FACES && fb != f ? fb : 0;
+  if (faces[f].fallback == next) return;
+  init();
+  IDWriteFontFallback *made = NULL;
+  if (next && face_has(next) && !faces[next].as_fallback)
+    made = build_face_fallback(faces[next].family, faces[next].system ? NULL : faces[next].fc);
+  AcquireSRWLockExclusive(&key_lock);
+  faces[f].fallback = next;
+  if (made && !faces[next].as_fallback) {
+    faces[next].as_fallback = made;
+    made = NULL;
+  }
+  face_changed_locked(f);
+  ReleaseSRWLockExclusive(&key_lock);
+  if (made) made->Release();
   face_changed_after();
 }
 
@@ -579,14 +665,18 @@ extern "C" int32_t mb_host_face_add_family(int32_t f, moonbit_string_t family) {
     }
   }
   face_files_free(f);
+  IDWriteFontFallback *as_fb = fallen_back_to(f) ? build_face_fallback(name, NULL) : NULL;
   AcquireSRWLockExclusive(&key_lock);
   IDWriteFontCollection1 *old = faces[f].fc;
+  IDWriteFontFallback *old_fb = faces[f].as_fallback;
   faces[f].fc = NULL;
   memcpy(faces[f].family, name, sizeof(name));
   faces[f].system = true;
+  faces[f].as_fallback = as_fb;
   face_changed_locked(f);
   ReleaseSRWLockExclusive(&key_lock);
   if (old) old->Release();
+  if (old_fb) old_fb->Release();
   face_changed_after();
   return 1;
 }
@@ -1004,7 +1094,9 @@ static IDWriteTextLayout *make_layout(const WCHAR *s, int len, double size, int 
   if (!f || FAILED(dw->CreateTextLayout(s, (UINT32)len, f, 1e6f, 1e6f, &l)) || !l) return NULL;
   IDWriteTextLayout2 *l2 = NULL;
   if (SUCCEEDED(l->QueryInterface(__uuidof(IDWriteTextLayout2), (void **)&l2))) {
-    l2->SetFontFallback(fallback);
+    IDWriteFontFallback *fb = fallback_for_locked(style);
+    l2->SetFontFallback(fb);
+    if (fb) fb->Release();
     l2->Release();
   }
   set_style_features(l, len, style);
@@ -1248,6 +1340,7 @@ struct CtxFormat {
   int weight, style;
   IDWriteTextFormat *f;  // (its own: let go of with the thread's)
   IDWriteTypography *typo;
+  IDWriteFontFallback *fb;  // (held, let go of with it: fallback_for_locked's under the faces of its epoch)
   int fg;
 };
 #define CTX_FORMATS 16
@@ -2410,12 +2503,20 @@ extern "C" void mb_atlas_lost(void) { reset_atlas(); }
 // anew with its face_gen; any other: every glyph's ink and bounds worked out again, the generation moved on, every key
 // let go as the next frame starts). Then (face_changed_after, the lock let go) what the frames' thread measured and
 // drew with the faces before: its formats made again, its glyphs drawn again.
+// What falls back to `f` (mb_host_face_set_fallback) changes with it: a face tried out, its keys made anew; any other,
+// as a change of every face.
 static void face_changed_locked(int f) {
   face_epoch.fetch_add(1, std::memory_order_release);
-  if (f >= MB_FACE_TRY && f < MB_FACES) {
-    face_gen[f]++;
-    return;
+  bool whole = !(f >= MB_FACE_TRY && f < MB_FACES);
+  if (f > 0 && f < MB_FACES) {
+    for (int s = 1; s < MB_FACES; s++) {
+      if (s == f || faces[s].fallback != f) continue;
+      if (s < MB_FACE_TRY) whole = true;
+      else face_gen[s]++;
+    }
   }
+  if (f >= MB_FACE_TRY && f < MB_FACES) face_gen[f]++;
+  if (!whole) return;
   int n = entries_n();
   for (int i = 0; i < n; i++) {
     glyph_entry *e = entry_at(i);
@@ -3387,6 +3488,7 @@ struct Ahead {
   int len;
   IDWriteTextFormat *format;
   IDWriteTypography *typography;
+  IDWriteFontFallback *font_fallback;  // (held: fallback_for_locked's as it was asked)
   double scale;
   double size;
   int weight;
@@ -3489,6 +3591,7 @@ static void fg_pending_push(int key) {
 static void ahead_free(Ahead *a) {
   if (a->format) a->format->Release();
   if (a->typography) a->typography->Release();
+  if (a->font_fallback) a->font_fallback->Release();
   free(a->text);
   for (int s = 0; s < SUB_COUNT; s++) free(a->drawn[s].px);
   free(a);
@@ -3545,13 +3648,15 @@ static bool ahead_unref(Ahead *a) {
   return --a->refs == 0;
 }
 
-static IDWriteTextLayout *layout_with(const WCHAR *s, int len, IDWriteTextFormat *f, IDWriteTypography *typo) {
+// (`fb`: the fallback it takes, fallback_for_locked's as it was asked; NULL: dw_init's)
+static IDWriteTextLayout *layout_with(const WCHAR *s, int len, IDWriteTextFormat *f, IDWriteTypography *typo,
+                                      IDWriteFontFallback *fb = NULL) {
   MB_TEXT_STAGE(layout);
   IDWriteTextLayout *l = NULL;
   if (FAILED(dw->CreateTextLayout(s, (UINT32)len, f, 1e6f, 1e6f, &l))) return NULL;
   IDWriteTextLayout2 *l2 = NULL;
   if (SUCCEEDED(l->QueryInterface(__uuidof(IDWriteTextLayout2), (void **)&l2))) {
-    l2->SetFontFallback(fallback);
+    l2->SetFontFallback(fb ? fb : fallback);
     l2->Release();
   }
   if (typo) l->SetTypography(typo, {0, (UINT32)len});
@@ -3679,7 +3784,7 @@ static void ahead_draw_claimed(Ahead *a, uint8_t claim, Target *t) {
   // could not be measured, nothing drawn or kept: the frames' thread draws it as it asks)
   bool measured = true;
   if (can && !solo.face) {
-    l = layout_with(a->text, a->len, a->format, a->typography);
+    l = layout_with(a->text, a->len, a->format, a->typography, a->font_fallback);
     if (l) {
       measured = measure_bounds(l, a->weight, &cb, kept ? NULL : &solo);
       if (measured && !kept) memo_put(a->key, a->memo_epoch, &cb, &solo);
@@ -3699,7 +3804,7 @@ static void ahead_draw_claimed(Ahead *a, uint8_t claim, Target *t) {
     bool built = measured && (l != NULL || solo.face != NULL);
     if (built && !draw_cluster(l, &cb, a->scale, sub_dx(s) / a->scale, a->size, a->weight, t, &d, &solo)) {
       // (drawn alone it could not be: from its layout after all)
-      if (!l) l = layout_with(a->text, a->len, a->format, a->typography);
+      if (!l) l = layout_with(a->text, a->len, a->format, a->typography, a->font_fallback);
       measured = l != NULL && measure_bounds(l, a->weight, &cb);
       solo_release(&solo);
       built = measured && draw_cluster(l, &cb, a->scale, sub_dx(s) / a->scale, a->size, a->weight, t, &d);
@@ -3963,6 +4068,7 @@ static bool ahead_enqueue_one(int k, uint8_t mask, uint8_t first, bool paint_pri
   a->format->AddRef();
   a->typography = typography_for(e->style);
   if (a->typography) a->typography->AddRef();
+  a->font_fallback = fallback_for_locked(e->style);
   a->scale = text_scale;
   a->size = e->size;
   a->weight = e->weight;
@@ -4319,7 +4425,9 @@ extern "C" void mb_host_ref_text(moonbit_string_t text, double size, int32_t wei
   if (!f || FAILED(dw->CreateTextLayout((const WCHAR *)text, (UINT32)len, f, 1e6f, 1e6f, &l)) || !l) return;
   IDWriteTextLayout2 *l2 = NULL;
   if (SUCCEEDED(l->QueryInterface(__uuidof(IDWriteTextLayout2), (void **)&l2))) {
-    l2->SetFontFallback(fallback);
+    IDWriteFontFallback *fb = fallback_for_locked(style);
+    l2->SetFontFallback(fb);
+    if (fb) fb->Release();
     l2->Release();
   }
   set_style_features(l, len, style);
@@ -4382,7 +4490,10 @@ extern "C" int32_t mb_host_ref_frame(moonbit_string_t name) {
 
 // A thread's own formats let go of (it then has none)
 static void ctx_formats_free(ShapeCtx *c) {
-  for (int i = 0; i < c->n_fmts; i++) c->fmts[i].f->Release();
+  for (int i = 0; i < c->n_fmts; i++) {
+    c->fmts[i].f->Release();
+    if (c->fmts[i].fb) c->fmts[i].fb->Release();
+  }
   c->n_fmts = 0;
   c->next_fmt = 0;
 }
@@ -4411,10 +4522,14 @@ static const CtxFormat *ctx_format(ShapeCtx *c, const shape_guard *g, double siz
   int kind = typography_kind(style, face, faces[face].no_lig);
   IDWriteTypography *typo = kind ? typography_locked(kind) : NULL;
   int fg = face_gen[face];
+  IDWriteFontFallback *fb = fallback_for_locked(style);
   ReleaseSRWLockExclusive(&key_lock);
   IDWriteTextFormat *f = (!kind || typo) ? format_make(size, weight, style, face, family, system, fc) : NULL;
   if (fc) fc->Release();
-  if (!f) return NULL;
+  if (!f) {
+    if (fb) fb->Release();
+    return NULL;
+  }
   CtxFormat *slot;
   if (c->n_fmts < CTX_FORMATS) {
     slot = &c->fmts[c->n_fmts++];
@@ -4422,12 +4537,14 @@ static const CtxFormat *ctx_format(ShapeCtx *c, const shape_guard *g, double siz
     slot = &c->fmts[c->next_fmt];
     c->next_fmt = (c->next_fmt + 1) % CTX_FORMATS;
     slot->f->Release();
+    if (slot->fb) slot->fb->Release();
   }
   slot->size = size;
   slot->weight = weight;
   slot->style = style;
   slot->f = f;
   slot->typo = typo;
+  slot->fb = fb;
   slot->fg = fg;
   return slot;
 }
@@ -4455,6 +4572,7 @@ struct DetachedInk {
   const shape_guard *g;
   IDWriteTextFormat *f;
   IDWriteTypography *typo;
+  IDWriteFontFallback *fb;
 };
 
 // (ink_of_fn, off the frames' thread) glyph `key`'s ink across: its entry's where it is known (read under key_lock),
@@ -4474,7 +4592,7 @@ static int detached_ink(void *arg, int key, WCHAR ch, double *ink_l, double *ink
   ReleaseSRWLockShared(&key_lock);
   if (!holds) return -1;
   if (known) return 1;
-  IDWriteTextLayout *l = layout_with(&ch, 1, d->f, d->typo);
+  IDWriteTextLayout *l = layout_with(&ch, 1, d->f, d->typo, d->fb);
   double il = 0, ir = 0;
   bool measured = layout_ink(l, &il, &ir);
   if (l) l->Release();
@@ -4501,7 +4619,7 @@ static int detached_ink(void *arg, int key, WCHAR ch, double *ink_l, double *ink
 // or a mark's ink asked under the guard found it no longer held (c->aborted), there was no room for a key or no memory.
 static int32_t shape_detached_ctx(ShapeCtx *c, const CtxFormat *cf, const WCHAR *s, int32_t len, double size,
                                   int weight, int style, double *out, int32_t cap) {
-  IDWriteTextLayout *l = layout_with(s, len, cf->f, cf->typo);
+  IDWriteTextLayout *l = layout_with(s, len, cf->f, cf->typo, cf->fb);
   if (!l) return -1;
   UINT32 n = 0;
   bool measured = ctx_cluster_metrics(c, l, &n);
@@ -4535,7 +4653,7 @@ static int32_t shape_detached_ctx(ShapeCtx *c, const CtxFormat *cf, const WCHAR 
     pos += clen;
   }
   if (punct_n >= 2) {
-    DetachedInk d = {c->guard, cf->f, cf->typo};
+    DetachedInk d = {c->guard, cf->f, cf->typo, cf->fb};
     if (!punct_solid_by(s, size, out, k, detached_ink, &d)) {
       c->aborted = 1;
       return -1;
@@ -4702,7 +4820,7 @@ extern "C" int32_t mb_host_glyph_ink_bbox_detached(moonbit_string_t text, double
   if (!ctx) return -1;
   const CtxFormat *cf = ctx_format(ctx, &g, size, weight, style);
   if (!cf) return -1;
-  IDWriteTextLayout *layout = layout_with((const WCHAR *)text, len, cf->f, cf->typo);
+  IDWriteTextLayout *layout = layout_with((const WCHAR *)text, len, cf->f, cf->typo, cf->fb);
   if (!layout) return -1;
   for (int i = n - 1; i >= 0; --i) {
     memmove(out + 7*i, out + 4*i, 3*sizeof(double));

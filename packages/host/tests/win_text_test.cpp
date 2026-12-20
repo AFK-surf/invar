@@ -1268,6 +1268,168 @@ static void test_face_slots_32_and_ligatures(void) {
   free((uint32_t *)sfam - 2);
 }
 
+// (the system's family `name` has code point `cp`)
+static bool family_has(const WCHAR *name, UINT32 cp) {
+  IDWriteFontCollection *fc = NULL;
+  IDWriteFontFamily *fam = NULL;
+  IDWriteFont *font = NULL;
+  UINT32 at = 0;
+  BOOL there = FALSE, has = FALSE;
+  if (SUCCEEDED(dw->GetSystemFontCollection(&fc, FALSE)) && fc && SUCCEEDED(fc->FindFamilyName(name, &at, &there)) &&
+      there && SUCCEEDED(fc->GetFontFamily(at, &fam)) &&
+      SUCCEEDED(fam->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                          &font)))
+    font->HasCharacter(cp, &has);
+  if (font) font->Release();
+  if (fam) fam->Release();
+  if (fc) fc->Release();
+  return has != FALSE;
+}
+
+// The family the one character `cp` is drawn in, laid out in `style` (make_layout: its fallback), "" where it is not
+// drawn alone from one font face
+static void drawn_family(UINT32 cp, int style, WCHAR *out, UINT32 cap) {
+  out[0] = 0;
+  WCHAR s[2] = {(WCHAR)cp, 0};
+  IDWriteTextLayout *l = make_layout(s, 1, 15.0, 400, style);
+  if (!l) return;
+  ClusterBounds cb = {};
+  SoloRun solo = {};
+  if (measure_bounds(l, 400, &cb, &solo) && solo.face) {
+    IDWriteFontCollection *fc = NULL;
+    IDWriteFont *font = NULL;
+    IDWriteFontFamily *fam = NULL;
+    IDWriteLocalizedStrings *names = NULL;
+    if (SUCCEEDED(dw->GetSystemFontCollection(&fc, FALSE)) && fc && SUCCEEDED(fc->GetFontFromFontFace(solo.face, &font)) &&
+        SUCCEEDED(font->GetFontFamily(&fam)) && SUCCEEDED(fam->GetFamilyNames(&names)))
+      names->GetString(0, out, cap);
+    if (names) names->Release();
+    if (fam) fam->Release();
+    if (font) font->Release();
+    if (fc) fc->Release();
+  }
+  solo_release(&solo);
+  l->Release();
+}
+
+static moonbit_string_t wide_str(const wchar_t *w) {
+  int32_t n = (int32_t)wcslen(w);
+  moonbit_string_t s = moonbit_make_string_raw(n);
+  memcpy(s, w, sizeof(wchar_t) * (size_t)n);
+  return s;
+}
+
+// What a face falls back to (mb_host_face_set_fallback): the code face in Consolas falling back to face 9 (a system
+// family that has a symbol Consolas lacks, and the system's own fallback draws in another): the symbol drawn in face 9,
+// Consolas' own letters in Consolas, its lines measured in Consolas alone; set again, to itself or out of range,
+// nothing changes; what falls back to a face changes with it; cleared, the system's fallback again. Fallbacks held
+// and let go of in balance (fallback_for_locked AddRef'd, the face's own let go of as it is cleared).
+static void test_face_fallback_chain(void) {
+  init();
+  if (!dw || !system_family(L"Consolas")) return;
+  static const UINT32 cps[] = {0x25CB, 0x25A0, 0x2605, 0x2606, 0x25CF};
+  static const WCHAR *fbs[] = {L"Courier New", L"Lucida Console", L"Segoe UI Symbol", L"Cambria Math", L"Arial"};
+  moonbit_string_t consolas = wide_str(L"Consolas");
+  CHECK(mb_host_face_add_family(3, consolas) == 1);
+  UINT32 cp = 0;
+  const WCHAR *fb_name = NULL;
+  WCHAR sys_drawn[128];
+  for (size_t i = 0; i < sizeof cps / sizeof cps[0] && !fb_name; i++) {
+    if (family_has(L"Consolas", cps[i])) continue;
+    drawn_family(cps[i], 2, sys_drawn, 128);
+    for (size_t j = 0; j < sizeof fbs / sizeof fbs[0]; j++) {
+      if (system_family(fbs[j]) && family_has(fbs[j], cps[i]) && wcscmp(sys_drawn, fbs[j]) != 0) {
+        cp = cps[i];
+        fb_name = fbs[j];
+        break;
+      }
+    }
+  }
+  if (!fb_name) {
+    printf("face_fallback_chain: skipped (no symbol Consolas lacks that another family has)\n");
+    mb_host_face_clear(3);
+    return;
+  }
+  moonbit_string_t fbfam = wide_str(fb_name);
+  CHECK(mb_host_face_add_family(9, fbfam) == 1);
+  double m0[6], m1[6];
+  mb_host_font_metrics_base(15.0, 400, 2, m0);
+  int32_t gen = generation;
+  mb_host_face_set_fallback(3, 9);
+  CHECK(faces[3].fallback == 9);
+  CHECK(faces[9].as_fallback != NULL);
+  CHECK(generation != gen);
+  IDWriteFontFallback *got = fallback_for_locked(2);
+  CHECK(got == faces[9].as_fallback);
+  if (got) got->Release();
+  got = fallback_for_locked(0);
+  CHECK(got == fallback);
+  if (got) got->Release();
+  WCHAR drawn[128];
+  drawn_family(cp, 2, drawn, 128);
+  CHECK(wcscmp(drawn, fb_name) == 0);
+  drawn_family('a', 2, drawn, 128);
+  CHECK(wcscmp(drawn, L"Consolas") == 0);
+  mb_host_font_metrics_base(15.0, 400, 2, m1);
+  for (int i = 0; i < 3; i++) CHECK(m0[i] == m1[i]);
+
+  // (set again, to itself, out of range: nothing changes)
+  gen = generation;
+  int epoch = face_epoch.load();
+  mb_host_face_set_fallback(3, 9);
+  mb_host_face_set_fallback(0, 9);
+  mb_host_face_set_fallback(32, 9);
+  CHECK(generation == gen && face_epoch.load() == epoch);
+  mb_host_face_set_fallback(3, 3);
+  CHECK(faces[3].fallback == 0);
+  mb_host_face_set_fallback(3, 9);
+
+  // what falls back to face 9 changes with it: face 12 (tried out) alone where only it does
+  CHECK(mb_host_face_add_family(12, consolas) == 1);
+  mb_host_face_set_fallback(12, 9);
+  int fg12 = face_gen[12];
+  gen = generation;
+  mb_host_face_set_ligatures(9, 0);
+  CHECK(face_gen[12] == fg12 + 1);
+  CHECK(generation != gen);
+  mb_host_face_set_fallback(3, 0);
+  fg12 = face_gen[12];
+  int fg13 = face_gen[13];
+  gen = generation;
+  mb_host_face_set_ligatures(9, 1);
+  CHECK(face_gen[12] == fg12 + 1 && face_gen[13] == fg13);
+  CHECK(generation == gen);
+  drawn_family(cp, 12 << 8, drawn, 128);
+  CHECK(wcscmp(drawn, fb_name) == 0);
+
+  // the face fallen back to given up: its fallback let go of, the system's again
+  mb_host_face_set_fallback(3, 9);
+  mb_host_face_clear(9);
+  CHECK(faces[9].as_fallback == NULL);
+  got = fallback_for_locked(2);
+  CHECK(got == fallback);
+  if (got) got->Release();
+  drawn_family(cp, 2, drawn, 128);
+  CHECK(wcscmp(drawn, fb_name) != 0);
+  // given again: its fallback made anew as it is given, what falls back to it set in it again
+  CHECK(mb_host_face_add_family(9, fbfam) == 1);
+  CHECK(faces[9].as_fallback != NULL);
+  drawn_family(cp, 2, drawn, 128);
+  CHECK(wcscmp(drawn, fb_name) == 0);
+  mb_host_face_clear(12);
+  CHECK(faces[12].fallback == 0);
+  mb_host_face_set_fallback(14, 9);
+  int fg14 = face_gen[14];
+  mb_host_face_clear(14);
+  CHECK(faces[14].fallback == 0 && face_gen[14] == fg14 + 1);
+  mb_host_face_clear(3);
+  mb_host_face_clear(9);
+  CHECK(faces[3].fallback == 0 && faces[9].as_fallback == NULL);
+  free((uint32_t *)consolas - 2);
+  free((uint32_t *)fbfam - 2);
+  printf("face_fallback_chain: ok\n");
+}
+
 static void test_ahead_lookahead_pop_and_fg_flush(void) {
   ahead_forget();
   drain_ahead_queues_test();
@@ -5043,6 +5205,7 @@ int main(void) {
   test_cap_height();
   test_metrics_base();
   test_face_slots_32_and_ligatures();
+  test_face_fallback_chain();
   test_shape_cache_parity();
   test_perf70_ab_bench();
   test_memo_and_wait();

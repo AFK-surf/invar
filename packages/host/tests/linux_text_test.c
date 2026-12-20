@@ -177,6 +177,110 @@ static void face_slots(void) {
   printf("face_slots: %s\n", failures == before ? "ok" : "FAILED");
 }
 
+// The installed family fontconfig lists last by name other than `not` (another stable choice), or NULL.
+static char *other_family(const char *not) {
+  FcPattern *pat = FcPatternCreate();
+  FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, NULL);
+  FcFontSet *fs = FcFontList(NULL, pat, os);
+  char *best = NULL;
+  for (int i = 0; fs && i < fs->nfont; i++) {
+    FcChar8 *fam = NULL;
+    if (FcPatternGetString(fs->fonts[i], FC_FAMILY, 0, &fam) != FcResultMatch || !fam || !*fam) continue;
+    if (strcmp((const char *)fam, not) == 0 || strchr((const char *)fam, ',')) continue;
+    if (!best || strcmp((const char *)fam, best) > 0) {
+      g_free(best);
+      best = g_strdup((const char *)fam);
+    }
+  }
+  if (fs) FcFontSetDestroy(fs);
+  FcObjectSetDestroy(os);
+  FcPatternDestroy(pat);
+  return best;
+}
+
+// What a face falls back to (mb_host_face_set_fallback): the code face's layouts set in its family then the one it
+// falls back to, its lines measured in its own alone (desc_for: own_family), only while the face fallen back to is
+// given; set again, to itself or out of range, nothing changes; what falls back to a face changes with it (the code
+// face: the words' generation; a face tried out: its own); cleared, it falls back to nothing.
+static void face_fallback_chain(void) {
+  int before = failures;
+  char *a = some_family();
+  char *b = a ? other_family(a) : NULL;
+  check(a && b, "two installed families to name faces with: %s, %s", a ? a : "-", b ? b : "-");
+  if (!a || !b) {
+    g_free(a);
+    return;
+  }
+  check(mb_host_face_add_family(3, mstr(a)) && mb_host_face_add_family(9, mstr(b)), "faces 3 and 9 taken");
+  face_pick p;
+  pick_face(2, &p);
+  check(strcmp(p.family, a) == 0 && strcmp(p.own_family, a) == 0, "no fallback: set in %s (own %s)", p.family,
+        p.own_family);
+  double m0[6], m1[6];
+  mb_host_font_metrics_base(15.0, 400, 2, m0);
+  int gen = generation;
+  mb_host_face_set_fallback(3, 9);
+  check(faces[3].fallback == 9, "face 3 falls back to %d", faces[3].fallback);
+  check(generation != gen, "the code face's fallback set kept the words' generation");
+  pick_face(2, &p);
+  char want[300];
+  snprintf(want, sizeof want, "%s, %s", a, b);
+  check(strcmp(p.family, want) == 0, "falling back: set in '%s', want '%s'", p.family, want);
+  check(strcmp(p.own_family, a) == 0, "falling back: measured in '%s', want '%s'", p.own_family, a);
+  mb_host_font_metrics_base(15.0, 400, 2, m1);
+  for (int i = 0; i < 3; i++) check(m0[i] == m1[i], "line metric %d moved: %.4f -> %.4f", i, m0[i], m1[i]);
+  // (a layout made in it: shaped and measured)
+  double *out = test_alloc(4 * 8, sizeof(double));
+  uint16_t txt[] = {'a', 0x25CB, 0x25A0};
+  moonbit_string_t w = moonbit_make_string_raw(3);
+  memcpy(w, txt, sizeof txt);
+  check(mb_host_shape(w, 15.0, 400, 2, out) == 3, "shaped into three clusters");
+
+  gen = generation;
+  int fg = face_gen[3];
+  mb_host_face_set_fallback(3, 9);
+  mb_host_face_set_fallback(0, 9);
+  mb_host_face_set_fallback(32, 9);
+  check(generation == gen && face_gen[3] == fg, "the same fallback set again changed the faces");
+  mb_host_face_set_fallback(3, 3);
+  check(faces[3].fallback == 0, "falling back to itself kept %d", faces[3].fallback);
+  mb_host_face_set_fallback(3, 9);
+
+  // what falls back to face 9 changes with it
+  check(mb_host_face_add_family(12, mstr(a)), "face 12 taken");
+  mb_host_face_set_fallback(12, 9);
+  int fg12 = face_gen[12];
+  gen = generation;
+  mb_host_face_set_ligatures(9, 0);
+  check(face_gen[12] == fg12 + 1, "face 12 falls back to 9, its generation %d want %d", face_gen[12], fg12 + 1);
+  check(generation != gen, "face 3 falls back to 9 but the words' generation kept");
+  mb_host_face_set_fallback(3, 0);
+  fg12 = face_gen[12];
+  int fg13 = face_gen[13];
+  gen = generation;
+  mb_host_face_set_ligatures(9, 1);
+  check(face_gen[12] == fg12 + 1 && face_gen[13] == fg13, "only face 12 made anew (%d, %d)", face_gen[12] - fg12,
+        face_gen[13] - fg13);
+  check(generation == gen, "only faces tried out fall back to face 9, yet the words' generation moved on");
+  pick_face(12 << 8, &p);
+  check(strcmp(p.family, want) == 0, "face 12 set in '%s'", p.family);
+
+  // the face fallen back to given up: the face's own alone again
+  mb_host_face_clear(9);
+  pick_face(12 << 8, &p);
+  check(strcmp(p.family, a) == 0, "face 9 cleared, face 12 still set in '%s'", p.family);
+  mb_host_face_clear(12);
+  check(faces[12].fallback == 0, "face 12 cleared, falls back to %d", faces[12].fallback);
+  mb_host_face_set_fallback(14, 9);
+  int fg14 = face_gen[14];
+  mb_host_face_clear(14);
+  check(faces[14].fallback == 0 && face_gen[14] == fg14 + 1, "a face never given but falling back, cleared");
+  mb_host_face_clear(3);
+  g_free(a);
+  g_free(b);
+  printf("face_fallback_chain: %s\n", failures == before ? "ok" : "FAILED");
+}
+
 static void atlas_lost(void) {
   int before = failures;
   int gen = mb_host_atlas_generation();
@@ -1452,6 +1556,7 @@ int main(void) {
   detached_first();
   ligatures_before_init();
   face_slots();
+  face_fallback_chain();
   atlas_lost();
   atlas_put_and_picture();
   local_fonts();

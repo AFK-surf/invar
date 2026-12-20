@@ -615,6 +615,7 @@ fn tester_make(around : Option[(Ctx) -> Unit], tree : (view::View) -> Unit, them
     local_fonts: "",
     local_fonts_info: "",
     face_ligatures: collections::ordered_map_new(),
+    face_fallback: FixedArray::make(hostapi::faces_most, 0),
     host_autospace: true,
     win_text_tuning: false,
     families_given: collections::ordered_map_new(),

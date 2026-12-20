@@ -42,6 +42,7 @@ fn es_patch_native_host(cur : hostapi::Host) -> Unit {
   cur.face_clear = native.face_clear
   cur.face_add_family = native.face_add_family
   cur.face_set_ligatures = native.face_set_ligatures
+  cur.face_set_fallback = native.face_set_fallback
   cur.set_host_autospace = native.set_host_autospace
   cur.word_at = native.word_at
   cur.image_load = native.image_load

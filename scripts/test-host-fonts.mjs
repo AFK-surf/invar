@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The Web host's faces (web/host.js H.faceAdd / faceAddAsync / faceSetLigatures / faceClear) against a fake
+// The Web host's faces (web/host.js H.faceAdd / faceAddAsync / faceSetLigatures / faceSetFallback / faceClear) against a fake
 // FontFace and document.fonts: faces 1 to 31 taken (hostapi's style_face_bits), a face's ligatures turned off and on
 // by registering its files again with calt/liga/clig 0 in their place (in the order they were given, none left
 // twice), a face let go of taking its files with it, and a face's own glyph keys moving on as its files change.
@@ -531,4 +531,120 @@ test('a digit\'s picture centred in the widest digit\'s room by hand (tabShift) 
   H.glyph(H.textKey('1', 13, 600, 32), out);
   assert.equal(fills.at(-1).x, 2, 'the copy drawn with: no tabShift');
   assert.ok(fills.at(-1).font.includes('"mbface1t", "mbface1", '), fills.at(-1).font);
+});
+
+test('faceSetFallback: the face fallen back to listed right after the face, only while loaded; lines its own', async () => {
+  const fontLog = [];
+  let measures = 0;
+  const { H } = makeHost(() => {
+    measures++;
+    return { fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4, width: 10 };
+  }, fontLog);
+  await H.faceAddAsync(3, new ArrayBuffer(8), 400);
+  await H.faceAddAsync(9, new ArrayBuffer(8), 400);
+  const out = new Float64Array(6);
+  const last = () => fontLog[fontLog.length - 1];
+  H.fontMetrics(13, 400, 2, out);
+  assert.match(last(), /"mbface3", ui-monospace/, `no fallback: ${last()}`);
+  H.faceSetFallback(3, 9);
+  H.fontMetrics(13, 400, 2, out);
+  assert.match(last(), /"mbface3", "mbface9", ui-monospace/, `the face fallen back to right after the face: ${last()}`);
+  // (the canvas's box is its first family's: the face's own line)
+  assert.deepEqual([...out.slice(0, 3)], [12, 4, Math.round(13 * 1.42)]);
+  // set again: nothing measured again
+  const n = measures;
+  H.faceSetFallback(3, 9);
+  H.fontMetrics(13, 400, 2, out);
+  assert.equal(measures, n, 'the same fallback set again forgot nothing');
+  // to itself, out of range: none
+  H.faceSetFallback(3, 3);
+  H.fontMetrics(13, 400, 2, out);
+  assert.doesNotMatch(last(), /mbface9/, `falling back to itself: none (${last()})`);
+  H.faceSetFallback(3, 40);
+  H.fontMetrics(13, 400, 2, out);
+  assert.doesNotMatch(last(), /mbface40|mbface9/, `out of range: none (${last()})`);
+  // a face not loaded: not listed (till it loads)
+  H.faceSetFallback(3, 10);
+  H.fontMetrics(13, 400, 2, out);
+  assert.doesNotMatch(last(), /mbface10/, `a face not loaded is not listed (${last()})`);
+  await H.faceAddAsync(10, new ArrayBuffer(8), 400);
+  H.fontMetrics(13, 400, 2, out);
+  assert.match(last(), /"mbface3", "mbface10", /, `listed once loaded: ${last()}`);
+  // the face given up: falls back to nothing
+  H.faceClear(3);
+  await H.faceAddAsync(3, new ArrayBuffer(8), 400);
+  H.fontMetrics(13, 400, 2, out);
+  assert.doesNotMatch(last(), /mbface10/, `a face cleared falls back to nothing after (${last()})`);
+});
+
+test('faceSetFallback: what falls back to a face changes with it (a face tried out alone, any other every face)', async () => {
+  const { H } = makeHost(() => ({ fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4, width: 10 }));
+  await H.faceAddAsync(9, new ArrayBuffer(8), 400);
+  await H.faceAddAsync(12, new ArrayBuffer(8), 400);
+  await H.faceAddAsync(13, new ArrayBuffer(8), 400);
+  H.faceSetFallback(12, 9);
+  const k12 = H.textKey('○', 13, 400, 12 << 8);
+  const k13 = H.textKey('○', 13, 400, 13 << 8);
+  const gen = H.atlasGeneration();
+  // (only a face tried out falls back to 9: its keys made anew, every other face's and the generation kept)
+  H.faceClear(9);
+  assert.equal(H.atlasGeneration(), gen, 'only faces tried out fall back to 9: the generation kept');
+  assert.notEqual(H.textKey('○', 13, 400, 12 << 8), k12, 'face 12 falls back to 9: its keys made anew');
+  assert.equal(H.textKey('○', 13, 400, 13 << 8), k13, 'face 13 falls back to nothing: its keys kept');
+  // the code face falling back to a face tried out: every face changes with it
+  await H.faceAddAsync(9, new ArrayBuffer(8), 400);
+  await H.faceAddAsync(3, new ArrayBuffer(8), 400);
+  H.faceSetFallback(3, 9);
+  const gen2 = H.atlasGeneration();
+  H.faceClear(9);
+  assert.ok(H.atlasGeneration() > gen2, 'the code face falls back to 9: every face\'s generation moved on');
+  // a face never loaded but falling back: cleared, it falls back to nothing
+  const fontLog = [];
+  const { H: H2 } = makeHost(() => ({ fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4, width: 10 }), fontLog);
+  await H2.faceAddAsync(9, new ArrayBuffer(8), 400);
+  H2.faceSetFallback(20, 9);
+  H2.faceClear(20);
+  await H2.faceAddAsync(20, new ArrayBuffer(8), 400);
+  H2.fontMetrics(13, 400, 20 << 8, new Float64Array(6));
+  assert.doesNotMatch(fontLog[fontLog.length - 1], /mbface9/, 'cleared before it loaded: falls back to nothing');
+});
+
+test('faceSetFallback: the code face and a face tried out both falling back: every face changes, and the tried one\'s keys too', async () => {
+  const { H } = makeHost(() => ({ fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4, width: 10 }));
+  for (const f of [3, 9, 12, 13]) await H.faceAddAsync(f, new ArrayBuffer(8), 400);
+  H.faceSetFallback(3, 9);
+  H.faceSetFallback(12, 9);
+  const k12 = H.textKey('○', 13, 400, 12 << 8);
+  const k13 = H.textKey('○', 13, 400, 13 << 8);
+  const gen = H.atlasGeneration();
+  H.faceClear(9);
+  assert.ok(H.atlasGeneration() > gen, 'the code face falls back to 9: every face\'s generation moved on');
+  // (before the keys are swept: face 12's made anew with its own generation, face 13's kept)
+  assert.notEqual(H.textKey('○', 13, 400, 12 << 8), k12, 'face 12 falls back to 9 too: its keys made anew');
+  assert.equal(H.textKey('○', 13, 400, 13 << 8), k13, 'face 13 falls back to nothing: its keys kept till the sweep');
+});
+
+test('faceSetFallback after an explicit CJK companion: the face (its companion within it), then the fallback, then the system\'s', async () => {
+  const fontLog = [];
+  const { H, fonts } = makeHost(() => ({ fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4, width: 10 }), fontLog);
+  await H.faceAddAsync(3, new ArrayBuffer(8), 400);
+  await H.faceAddAsync(9, new ArrayBuffer(8), 400);
+  assert.equal(H.setCjkFace(3, 100, ['Noto Sans CJK SC']), true);
+  await settle();
+  H.faceSetFallback(3, 9);
+  const cjk3 = () => fonts.filter((f) => f.family === 'mbface3' && f.desc.unicodeRange);
+  assert.ok(cjk3().length > 0, 'face 3\'s CJK companion in its own family');
+  const last = () => fontLog[fontLog.length - 1];
+  H.fontMetrics(13, 400, 2, new Float64Array(6));
+  const f = last();
+  const i3 = f.indexOf('"mbface3"');
+  const i9 = f.indexOf('"mbface9"');
+  const iMono = f.indexOf('ui-monospace');
+  assert.ok(i3 >= 0 && i9 > i3 && iMono > i9, `face 3 (with its companion), then 9, then the system's: ${f}`);
+  const companions = cjk3().length;
+  H.faceClear(9);
+  H.fontMetrics(13, 400, 2, new Float64Array(6));
+  assert.doesNotMatch(last(), /mbface9/, `face 9 cleared: not listed (${last()})`);
+  assert.match(last(), /"mbface3", ui-monospace/, `face 3 then the system's: ${last()}`);
+  assert.equal(cjk3().length, companions, 'face 3\'s CJK companion kept');
 });

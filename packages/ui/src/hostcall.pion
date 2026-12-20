@@ -141,6 +141,7 @@ pub struct FakeHost {
   priv mut local_fonts : String
   priv mut local_fonts_info : String
   priv face_ligatures : collections::OrderedMap[Int, Bool]
+  priv face_fallback : FixedArray[Int]
   priv mut host_autospace : Bool
   priv mut win_text_tuning : Bool
   priv families_given : collections::OrderedMap[Int, String]
@@ -754,6 +755,12 @@ fn h_face_clear(face : Int) -> Unit {
 ///|
 fn h_face_set_ligatures(face : Int, on : Bool) -> Unit {
   hostapi::face_set_ligatures(face, on)
+}
+
+///|
+/// What a face falls back to, told to the host (faces.pion face_set_fallback).
+fn h_face_set_fallback(face : Int, fallback : Int) -> Unit {
+  hostapi::face_set_fallback(face, fallback)
 }
 
 ///|

@@ -164,6 +164,7 @@ extern "C" fn face_bytes(id : Int, data : Ptr, n : Int64, weight : Int) -> Int =
 extern "C" fn face_family(id : Int, p : Ptr, n : Int64) -> Int = "pion_host_face_add_family"
 extern "C" fn face_clear(id : Int) -> Unit = "mb_host_face_clear"
 extern "C" fn ligatures(id : Int, on : Int) -> Unit = "pion_host_face_set_ligatures"
+extern "C" fn fallback(id : Int, fb : Int) -> Unit = "pion_host_face_set_fallback"
 extern "C" fn autospace(on : Int) -> Unit = "mb_host_set_host_autospace"
 
 fn bit(value : Bool) -> Int { if value { 1 } else { 0 } }
@@ -308,6 +309,7 @@ pub fn install() -> Unit {
   h.face_add_family = fn(id, v) { face_family(id, str_data_ptr(v), v.length().to_int64()) != 0 }
   h.face_clear = face_clear
   h.face_set_ligatures = fn(id, on) { ligatures(id, bit(on)) }
+  h.face_set_fallback = fallback
   h.set_host_autospace = fn(on) { autospace(bit(on)) }
   ext.atlas_pages_now = fn(c) { pages(bit(c)) }
   ext.atlas_pages_most = ext.atlas_pages_now

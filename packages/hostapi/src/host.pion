@@ -363,6 +363,7 @@ pub struct Host {
   pub mut glyphs_ahead_able : () -> Bool
   pub mut has_local_fonts : () -> Bool
   pub mut face_set_ligatures : (Int, Bool) -> Unit
+  pub mut face_set_fallback : (Int, Int) -> Unit
   pub mut set_host_autospace : (Bool) -> Unit
   pub mut set_win_text_tuning : (Bool) -> Unit
   pub mut local_font_info : () -> String
@@ -787,6 +788,7 @@ pub fn Host::noop() -> Host {
     glyphs_ahead_able: local_false,
     has_local_fonts: local_false,
     face_set_ligatures: fn(_, _) { () },
+    face_set_fallback: fn(_, _) { () },
     set_host_autospace: local_unit_bool,
     set_win_text_tuning: local_unit_bool,
     local_font_info: local_empty,
@@ -2085,6 +2087,17 @@ pub fn face_clear(face : Int) -> Unit {
 /// Whether programming / contextual ligatures (calt, liga, clig) are enabled for face `face`.
 pub fn face_set_ligatures(face : Int, on : Bool) -> Unit {
   (current.v.face_set_ligatures)(face, on)
+}
+
+///|
+/// Face `fallback` made what slot `face` falls back to for a character shaped in `face` that `face` has no glyph for:
+/// asked after `face` and before the system's own fallback (its CJK and symbol faces included); a code face missing a
+/// symbol drawn in another code face given. CJK runs ui routes to a companion slot of their own (face_set_cjk) are
+/// shaped in that slot and take its fallback, not `face`'s (on the Web, where a CJK companion is a unicode-range face
+/// within `face`'s own family, `fallback` follows that family, ahead of the system's). `fallback` 0 (or `face` itself,
+/// or one out of range) sets none. Lines keep `face`'s own ascent, descent and height.
+pub fn face_set_fallback(face : Int, fallback : Int) -> Unit {
+  (current.v.face_set_fallback)(face, fallback)
 }
 
 ///|
