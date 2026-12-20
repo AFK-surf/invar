@@ -89,6 +89,11 @@ static inline int mb_win_drag_should_dispatch(int drag_state, unsigned int cur_g
   return drag_state == MB_WIN_DRAG_QUEUED && cur_gen == msg_gen && lbutton_down && owns_capture && primary_held;
 }
 
+static inline int mb_win_drag_target_still_valid(int child_window_valid, int slot_live, int target_window_valid,
+                                                 int same_root) {
+  return child_window_valid && slot_live && target_window_valid && same_root;
+}
+
 // What a top-level window's WM_SIZE is drawn at once on (mb_win_size_sync_draws).
 typedef struct MbWinSizeSync {
   int size_kind;      // WM_SIZE's wParam

@@ -114,6 +114,12 @@ int main(void) {
     expect("drag dispatch: button released before dispatch", mb_win_drag_should_dispatch(MB_WIN_DRAG_QUEUED, 7, 7, 0, 1, 1), 0);
     expect("drag dispatch: capture transferred to sibling before dispatch", mb_win_drag_should_dispatch(MB_WIN_DRAG_QUEUED, 7, 7, 1, 0, 1), 0);
     expect("drag dispatch: primary capture mask cleared", mb_win_drag_should_dispatch(MB_WIN_DRAG_QUEUED, 7, 7, 1, 1, 0), 0);
+    // (post-ReleaseCapture revalidation: child destroyed, detached, target gone, or reparented must abort)
+    expect("drag post-release: all valid", mb_win_drag_target_still_valid(1, 1, 1, 1), 1);
+    expect("drag post-release: child destroyed", mb_win_drag_target_still_valid(0, 1, 1, 1), 0);
+    expect("drag post-release: slot detached", mb_win_drag_target_still_valid(1, 0, 1, 1), 0);
+    expect("drag post-release: target destroyed", mb_win_drag_target_still_valid(1, 1, 0, 1), 0);
+    expect("drag post-release: child reparented to new root", mb_win_drag_target_still_valid(1, 1, 1, 0), 0);
   }
   // (a discrete change of size drawn in its WM_SIZE)
   MbWinSizeSync s = sized();
