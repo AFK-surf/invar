@@ -1881,12 +1881,17 @@ jobs:
       - name: Record job start
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
-      - name: Checkout main reuse gate
+      - name: Checkout invar
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci-main-reuse.py
-          sparse-checkout-cone-mode: false
+
+      - name: Run full-checkout self-tests before Linux job reuse
+        run: |
+          python3 scripts/ci-linux-relevant.py --self-test
+          python3 scripts/ci-linux-pkgs.py --self-test
+          python3 scripts/ci-macos-relevant.py --self-test
+          python3 scripts/ci-main-reuse.py --self-test
 
       - name: Decide which Linux jobs to run on main
         id: decide
@@ -1896,7 +1901,6 @@ jobs:
           BEFORE: ${{ github.event.before }}
           HEAD: ${{ github.sha }}
         run: |
-          python3 scripts/ci-main-reuse.py --self-test
           linux_x86_64=true
           linux_native=true
           linux_web_android=true
@@ -4099,14 +4103,6 @@ jobs:
           progress() { printf '[+%3ds] %s\n' "$(( $(date +%s) - STEP_START ))" "$1" >&3 || true; }
           mkdir -p "${{ runner.temp }}/ci-logs" target
           progress "start parallel checks (linux-static-js-java: web_js=$STATIC_WEB_JS android_java=$STATIC_ANDROID_JAVA)"
-          # Full-checkout self-tests (on PRs linux-gate already ran them).
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            python3 scripts/ci-linux-relevant.py --self-test
-            python3 scripts/ci-linux-pkgs.py --self-test
-            python3 scripts/ci-macos-relevant.py --self-test
-            python3 scripts/ci-main-reuse.py --self-test
-          fi
-
           PID_WEB_JS=""
           PID_ANDROID_JAVA=""
           PID_ANDROID_STATIC=""

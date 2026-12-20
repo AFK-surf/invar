@@ -36,6 +36,8 @@ STAGE1_WARMUP = 'test --filter __invar_cas_warm__ --jobs 2 "${STAGE1_ARGS[@]}"'
 COMMANDS = {
     "main-reuse": re.compile(r"^\s*python3 scripts/ci-main-reuse\.py --self-test\b"),
     "macos-relevant": re.compile(r"^\s*python3 scripts/ci-macos-relevant\.py --self-test\b"),
+    "linux-relevant": re.compile(r"^\s*python3 scripts/ci-linux-relevant\.py --self-test\b"),
+    "linux-pkgs": re.compile(r"^\s*python3 scripts/ci-linux-pkgs\.py --self-test\b"),
     "bake_win_shaders": re.compile(r"\bbake_win_shaders\.exe\b", re.I),
     "win-run-host": re.compile(r"scripts/ci-win-run\.ps1\s+-Suite\s+host\b", re.I),
     "win-build-host": re.compile(r"scripts/ci-win-build\.ps1\s+-Suite\s+host\b", re.I),
@@ -67,10 +69,11 @@ COMMANDS = {
     "ws-test-macos-verify": re.compile(r"scripts/ci-macos-pkgs\.py --verify-json\b"),
 }
 EXPECTED_JOB: dict[str, str | tuple[str, ...]] = {
-    # Sparse gates cannot exercise the full repository checks on PRs and main.
-    "main-reuse": ("ci.yml:macos-gate", "ci.yml:main-gate", "win-shaders.yml:win-gate",
-                   "ci.yml:linux-gate", "ci.yml:linux-static-js-java"),
-    "macos-relevant": ("ci.yml:macos-gate", "ci.yml:linux-gate", "ci.yml:linux-static-js-java"),
+    # linux-gate (PR) and main-gate (push) run the full-checkout self-tests before job selection.
+    "main-reuse": ("ci.yml:macos-gate", "ci.yml:main-gate", "win-shaders.yml:win-gate", "ci.yml:linux-gate"),
+    "macos-relevant": ("ci.yml:macos-gate", "ci.yml:linux-gate", "ci.yml:main-gate"),
+    "linux-relevant": ("ci.yml:linux-gate", "ci.yml:main-gate", "ci.yml:linux-native"),
+    "linux-pkgs": ("ci.yml:linux-gate", "ci.yml:main-gate"),
     "win-build-shaders": "win-shaders.yml:win-shaders",
     "win-run-shaders": "win-shaders.yml:win-shaders",
     "win-build-host": "win-shaders.yml:win-host-tests",
@@ -602,6 +605,10 @@ def linux_pkgs_self_test_errors(root: Path) -> list[str]:
 def check(workflows: dict[str, str], script: str, root: Path) -> tuple[list[str], dict[str, list[str]]]:
     where = placements(workflows, root)
     errors: list[str] = []
+    ci_jobs = jobs_of(workflows.get("ci.yml", ""))
+    for gate in ("linux-gate", "main-gate"):
+        if any(line.strip().startswith("sparse-checkout:") for line in ci_jobs.get(gate, [])):
+            errors.append(f"ci.yml:{gate} needs a full checkout for repository self-tests")
     for check_name, at in where.items():
         want = EXPECTED_JOB.get(check_name)
         if isinstance(want, tuple):
@@ -666,6 +673,12 @@ def self_test(workflows: dict[str, str], script: str, root: Path) -> list[str]:
                 broken = workflows[wf].replace(line + "\n", "", 1).replace(marker, marker + line + "\n", 1)
                 cases.append((f"{moved} misplaced in {other}", {**workflows, wf: broken}))
     ci_text = workflows.get("ci.yml", "")
+    for gate in ("linux-gate", "main-gate"):
+        marker = f"  {gate}:\n"
+        before, sep, after = ci_text.partition(marker)
+        broken = after.replace("          persist-credentials: false\n",
+                               "          persist-credentials: false\n          sparse-checkout: scripts\n", 1)
+        cases.append((f"{gate} sparse checkout", {**workflows, "ci.yml": before + sep + broken}))
     # Mutate each job independently even when the two shell blocks are identical.
     for job_name in ("macos-arm64", "macos-cas-seed"):
         start = ci_text.find(f"  {job_name}:\n")
