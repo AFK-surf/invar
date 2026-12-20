@@ -144,6 +144,7 @@ static volatile LONG dev_published = 0;
 static void win_device_publish(void) {
   AcquireSRWLockExclusive(&dev_lock);
   if (dev && ctx && !InterlockedCompareExchange(&dev_dying, 0, 0)) {
+    InterlockedIncrement64(&g_device_gen);
     InterlockedExchange(&dev_published, 1);
   }
   ReleaseSRWLockExclusive(&dev_lock);
@@ -4746,13 +4747,15 @@ int mb_render_init(void *hwnd) {
     warp_hw_probe_at_ms = win_preferred_now_ms() + 60000ULL;
   }
 
-  if (ok) win_device_publish();
-  if (ok && did_teardown) {
-    mb_views_device_restored();
-    mb_stream_device_restored();
+  if (ok) {
+    win_device_publish();
+    if (did_teardown) {
+      mb_views_device_restored();
+      mb_stream_device_restored();
+    }
     mb_image_device_restored();
+    win_gpu_reset_on_device_ready();
   }
-  if (ok) win_gpu_reset_on_device_ready();
   return ok;
 }
 
@@ -11689,6 +11692,7 @@ extern "C" int mb_render_init_offscreen(double w, double h, double scale) {
   mb_text_set_scale(scale);
   if (rw) ad_forget(rw);
   win_device_publish();
+  mb_image_device_restored();
   win_gpu_reset_on_device_ready();
   return 1;
 }

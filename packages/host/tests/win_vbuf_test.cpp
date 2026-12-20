@@ -4269,15 +4269,19 @@ static int run_warm_embed_child(void) {
     CHECK(kinds_thread == NULL);
     ID3D11Device *warmed_dev = dev;
     CHECK(warmed_dev != NULL);
+    uint64_t g_before_pub = 0;
+    CHECK(mb_render_device_acquire(&g_before_pub) == NULL);
+    int img_rest0 = test_image_restored_calls;
     CHECK(mb_render_init(NULL) == 1);
     CHECK(dev == warmed_dev);
     CHECK(mb_render_warm_embed_status() == WARM_CONSUMED);
     CHECK(warm_is_claimed());
+    CHECK(test_image_restored_calls == img_rest0 + 1);
     {
       uint64_t g_post = 0;
       void *c_post = NULL;
       ID3D11Device *d_post = (ID3D11Device *)mb_render_device_acquire(&g_post);
-      CHECK(d_post == warmed_dev && g_post > 0);
+      CHECK(d_post == warmed_dev && g_post > g_before_pub);
       if (d_post) d_post->Release();
       ID3D11Device *dc_post = (ID3D11Device *)mb_render_device_and_context_acquire(&c_post, &g_post);
       CHECK(dc_post == warmed_dev && c_post == (void *)ctx);
@@ -4347,13 +4351,16 @@ static int run_warm_embed_child(void) {
     warm_test_reset();
   }
 
-  // 3f. Offscreen init after warm-up discards the warmed device and builds a fresh WARP device.
+  // 3f. Offscreen init after warm-up discards the warmed device, builds a fresh WARP device,
+  // bumps generation on publish, and notifies image cache restore.
   {
     CHECK(mb_render_warm_embed_sync() == 1);
     uint64_t gen0 = mb_render_device_gen();
+    int img_rest0 = test_image_restored_calls;
     CHECK(dev != NULL);
     CHECK(mb_render_init_offscreen(64.0, 64.0, 1.0) == 1);
     CHECK(dev != NULL && mb_render_device_gen() > gen0);
+    CHECK(test_image_restored_calls == img_rest0 + 1);
     CHECK(mb_render_warm_embed_status() == WARM_CONSUMED);
     win_device_teardown();
     warm_test_reset();
