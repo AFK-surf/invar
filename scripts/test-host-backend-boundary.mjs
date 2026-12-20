@@ -834,3 +834,20 @@ test('hb.enter() blocks WASM re-entry inside invar:fatal listener and after asyn
     globalThis.__mbhost = saved.__mbhost;
   }
 });
+
+test('AGENTS.md 1.5 and MERGING.md renderer gates name all 5 renderers, WebGPU and WebGL2', () => {
+  const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+  const agents = read('AGENTS.md');
+  const start = agents.indexOf('### 1.5 ');
+  assert.ok(start >= 0, 'AGENTS.md must keep its renderer lockstep rule (### 1.5)');
+  const next = agents.indexOf('\n### ', start + 1);
+  const lockstep = agents.slice(start, next < 0 ? undefined : next);
+  const evidence = read('MERGING.md').split('\n').find((line) => line.trimStart().startsWith('- A renderer ('));
+  assert.ok(evidence, 'MERGING.md must keep its renderer evidence rule (- A renderer (...))');
+  const renderers = ['apple_render.m', 'gles_render.h', 'win_render.cpp', 'web/host_webgpu.js', 'web/host.js'];
+  for (const [name, text] of [['AGENTS.md 1.5', lockstep], ['MERGING.md renderer evidence', evidence]]) {
+    for (const r of renderers) assert.ok(text.includes(`\`${r}\``) || text.includes(`/${r}\``), `${name} must name ${r}`);
+    for (const b of ['WebGPU', 'WebGL2']) assert.ok(text.includes(b), `${name} must name ${b}`);
+  }
+  assert.match(lockstep, /all 5 /, 'AGENTS.md 1.5 must keep all 5 renderers in lockstep');
+});

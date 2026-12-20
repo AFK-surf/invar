@@ -896,6 +896,9 @@ PY
   # 3h. INVAR_E025: the retired framework's name only where scripts/retired-name-allowlist.json says why
   python3 -B "$ROOT/scripts/test_retired_name_audit.py"
   echo "OK: retired-name guard E025 + its allowlist"
+  # 3i. INVAR_E002: all 5 GPU renderers (WebGPU included) in lockstep, a missing or drifted one caught
+  python3 -B "$ROOT/scripts/test_renderer_lockstep_audit.py"
+  echo "OK: renderer lockstep guard E002 over 5 renderers"
 ) > "$TMP/log_s1_3.txt" 2>&1 &
 PID_S1_3=$!
 

@@ -48,10 +48,10 @@ https://github.com/whynotmake-it/flutter_liquid_glass
 Licensed under the Apache License, Version 2.0 (see LICENSES/Apache-2.0.txt).
 
 Modifications: liquid glass optical refraction, dispersion, and specular
-rendering algorithms adapted into Invar's four GPU backends
+rendering algorithms adapted into Invar's five GPU backends
 (packages/host/native/apple_render.m, packages/host/native/gles_render.h,
 packages/host/native/win_render.cpp, packages/host/native/win_shaders_baked.h,
-and web/host.js).
+web/host_webgpu.js and web/host.js).
 
 ===============================================================================
 MoonBit core math (packages/dmath)

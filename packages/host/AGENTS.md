@@ -1,6 +1,6 @@
 # Working in `packages/host` (for agents)
 
-Rules for the hosts' renderers beside the root `AGENTS.md` (§1.5: the four renderers in lockstep). Rules only.
+Rules for the hosts' renderers beside the root `AGENTS.md` (§1.5: the five renderers in lockstep). Rules only.
 
 ## Adaptive glass settling
 

@@ -42,7 +42,7 @@ scope(world, fn(s : Scope) -> Unit {
 | **iOS** | Apple Metal | CoreText / UIKit | `packages/host/native/apple_*.m`, `ios_app.m`, `ios_share.m` | `bash scripts/check-ios-host.sh` |
 | **Android** | EGL / GLES3 | NDK / JNI / FramePacer / Android Text | `packages/host/native/gles_render.h`, `android_host.c`, `android/` | `bash scripts/check-android-host.sh` |
 | **Linux** | EGL / GLES3 | GTK4 / Pango / Cairo (`libsoup-3.0` / WebKit via `dlopen`) | `packages/host/native/gles_render.h`, `linux_*.c` | `bash scripts/check-linux-host.sh` |
-| **Windows** | Direct3D 11 | DirectWrite / Win32 | `packages/host/native/win_render.cpp`, `win_*.c*` | 四端着色器同步门禁 |
+| **Windows** | Direct3D 11 | DirectWrite / Win32 | `packages/host/native/win_render.cpp`, `win_*.c*` | 五端着色器同步门禁 |
 | **Web** | WebGPU（桌面默认主后端）/ WebGL2（移动端、Safari/WebKit 与异常回退；`?INVAR_WEB_BACKEND=webgpu\|webgl2`） | `wasm32` + JS Host Bridge（支持 `wasm-opt -Oz`、`H.renderPixelsAsync()`） | `packages/host_web`, `web/host_webgpu.js`, `web/host.js`, `web/pion_host_bridge.mjs` | `invar web build && invar web check` |
 
 iPad 指针输入遵循应用的 [`UIApplicationSupportsIndirectInputEvents`](https://developer.apple.com/documentation/bundleresources/information-property-list/uiapplicationsupportsindirectinputevents) 配置。设为 `YES` 时，UIKit 将鼠标或触控板的按键事件标为 `UITouchTypeIndirectPointer`，宿主按鼠标处理。设为 `NO` 时，UIKit 按直接触摸兼容派发，宿主无法据此区分指针和手指。应用未声明该键时，iOS 17 及以后默认开启，此前默认关闭。
