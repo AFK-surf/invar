@@ -11,15 +11,16 @@
 //   6. a browser without WebAssembly says so (its error shown, a Reload), not a stuck bar.
 // The steps can be split into independent processes that share nothing but the dist:
 //   - 2-way: `a` (desktop/language + phone) and `b` (shader wait + players/failures + reduced motion);
+//   - 3-way: desktop (language + reduced motion), lifecycle (shader wait + players/failures), phone;
 //   - 4-way: `p1` (desktop/language), `p2` (shader wait + phone), `p3` (players + load failures), and `p4` (reduced motion);
 //   - `all` (default): one browser runs every step in sequence.
-//   node website/e2e/check_site.mjs <dist dir> [a|b|p1|p2|p3|p4|all]
+//   node website/e2e/check_site.mjs <dist dir> [a|b|desktop|lifecycle|phone|p1|p2|p3|p4|all]
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { openBrowser, sleep } from './cdp.mjs';
 
-const VALID_PARTS = ['a', 'b', 'p1', 'p2', 'p3', 'p4', 'all'];
+const VALID_PARTS = ['a', 'b', 'desktop', 'lifecycle', 'phone', 'p1', 'p2', 'p3', 'p4', 'all'];
 const dist = process.argv[2] ? path.resolve(process.argv[2]) : '';
 if (!dist || !fs.existsSync(path.join(dist, 'index.html'))) {
   console.error(`usage: node website/e2e/check_site.mjs <site dist> [${VALID_PARTS.join('|')}]`);
@@ -33,7 +34,7 @@ if (!VALID_PARTS.includes(part)) {
 // (each step's time since the start, in the log: what a slow run spent where)
 const T0 = Date.now();
 const mark = (what) => console.log(`[site${part === 'all' ? '' : `-${part}`} +${((Date.now() - T0) / 1000).toFixed(1)}s] ${what}`);
-const defaultTimeoutMs = (part === 'a' || part === 'b' || part === 'all') ? 110000 : 75000;
+const defaultTimeoutMs = ['a', 'b', 'desktop', 'lifecycle', 'all'].includes(part) ? 110000 : 75000;
 const { origin, send, next, on, evaluate, fail, pass, waitAppSettled, progress } = await openBrowser({
   dist, name: part === 'all' ? 'site' : `site-${part}`, timeoutMs: Number(process.env.CHECK_SITE_TIMEOUT_MS || defaultTimeoutMs),
   chromeArgs: ['--use-gl=angle', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
@@ -170,11 +171,14 @@ const click = async (x, y) => {
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
 };
 const wheel = async (n, dy = 400) => {
-  for (let i = 0; i < n; i++) {
+  // Keep the input cadence independent of software rendering. Wait for all
+  // acknowledgements before inspecting the page or starting the next gesture.
+  await Promise.all(Array.from({ length: n }, async (_, i) => {
+    if (i) await sleep(i * 80);
     await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 720, y: 600, deltaX: 0, deltaY: dy });
     progress.wheelY += dy;
-    await sleep(80);
-  }
+  }));
+  await sleep(80);
 };
 const until = async (cond, ms = 12000) => { for (let t = 0; t < ms; t += 150) { if (await cond()) return true; await sleep(150); } return false; };
 
@@ -404,9 +408,9 @@ async function openingAfterShaderWait() {
 }
 
 const said = [];
-if (part === 'all' || part === 'b' || part === 'p2') await openingAfterShaderWait();
-if (part === 'all' || part === 'a' || part === 'p1') said.push(await desktopAndLanguage());
-if (part === 'all' || part === 'b' || part === 'p3') said.push(await playersAndLoadFailures());
-if (part === 'all' || part === 'b' || part === 'p4') said.push(await reducedMotionCheck());
-if (part === 'all' || part === 'a' || part === 'p2') said.push(await phoneScreen());
+if (part === 'all' || part === 'lifecycle' || part === 'b' || part === 'p2') await openingAfterShaderWait();
+if (part === 'all' || part === 'desktop' || part === 'a' || part === 'p1') said.push(await desktopAndLanguage());
+if (part === 'all' || part === 'lifecycle' || part === 'b' || part === 'p3') said.push(await playersAndLoadFailures());
+if (part === 'all' || part === 'desktop' || part === 'b' || part === 'p4') said.push(await reducedMotionCheck());
+if (part === 'all' || part === 'phone' || part === 'a' || part === 'p2') said.push(await phoneScreen());
 pass(`site in a browser${part === 'all' ? '' : ` (part ${part})`}: ${said.join('; ')}`);
