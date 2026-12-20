@@ -542,8 +542,9 @@ static void stream_reject_config(int32_t id) {
 
 // Validate an ISO/IEC 14496-15 HEVCDecoderConfigurationRecord (hvcC): header, lengthSizeMinusOne,
 // reserved bit (bit 6 == 0; array_completeness bit 7 may be 0 or 1, matching FFmpeg/GStreamer and
-// other native hosts), NALU header/type/length bounds with no truncation or trailing bytes, and
-// presence of VPS (32), SPS (33), and PPS (34).
+// other native hosts), NALU header/type/length bounds (each NALU at least its 2-byte header plus one
+// RBSP byte, forbidden_zero_bit == 0, nuh_temporal_id_plus1 != 0 per ITU-T H.265 7.4.2.2) with no
+// truncation or trailing bytes, and presence of VPS (32), SPS (33), and PPS (34).
 static int hvcc_valid(const uint8_t *b, int32_t n) {
   if (!b || n < 23 || b[0] != 1) return 0;
   int length_size = (b[21] & 3) + 1;
@@ -561,8 +562,9 @@ static int hvcc_valid(const uint8_t *b, int32_t n) {
       if (at + 2 > total) return 0;
       size_t len = ((size_t)b[at] << 8) | b[at + 1];
       at += 2;
-      if (len < 2 || at + len > total) return 0;
+      if (len < 3 || at + len > total) return 0;
       if ((b[at] & 0x80) != 0) return 0;
+      if ((b[at + 1] & 7) == 0) return 0;
       int nalu_type = (b[at] >> 1) & 0x3f;
       if (nalu_type != type) return 0;
       if (type == 32) have_vps = 1;
