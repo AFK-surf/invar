@@ -1,6 +1,61 @@
 #!/usr/bin/env bash
-# linux-native and linux-x86_64 (main) both save the cache they restore when it grew, under one key family.
-set -eu
+# The two Linux jobs compile different variants. Independent saves to one prefix
+# could leave the next restore with only the last writer's shaders.
+set -euo pipefail
+
+# A bounded cache evicts entries as it writes. Hash the payload even if its
+# length shrinks. Mesa's database updates the index on reads, too.
+payload() (
+  cd "$MESA_SHADER_CACHE_DIR"
+  find . -type f ! -name index ! -name '*.idx' ! -name '*.tmp' -print0 |
+    LC_ALL=C sort -z | xargs -0 -r sha256sum -- | sha256sum | cut -d' ' -f1
+)
+
+save_cache() {
+  local after
+  after=$(payload)
+  if [[ "$after" == "$(sha256sum </dev/null | cut -d' ' -f1)" ]]; then
+    echo save=false
+  elif [[ "$MATCHED_KEY" != "$BASE_KEY"-* || "$after" != "$BEFORE" ]]; then
+    echo save=true
+  else
+    echo save=false
+  fi
+}
+
+case "${1:-}" in
+  before)
+    before=$(payload)
+    echo "digest=$before" >> "$GITHUB_OUTPUT"
+    exit 0 ;;
+  after)
+    find "$MESA_SHADER_CACHE_DIR" -name '*.tmp' -type f -delete
+    save_cache | tee -a "$GITHUB_OUTPUT"
+    exit 0 ;;
+  --self-test)
+    MESA_SHADER_CACHE_DIR=$(mktemp -d)
+    trap 'rm -rf "$MESA_SHADER_CACHE_DIR"' EXIT
+    BASE_KEY=base
+    MATCHED_KEY=old-1
+    BEFORE=$(payload)
+    [[ $(save_cache) == save=false ]]
+    p="$MESA_SHADER_CACHE_DIR/mesa_cache.db"
+    echo abc > "$p"
+    BEFORE=$(payload)
+    [[ $(save_cache) == save=true ]]
+    MATCHED_KEY=base-1
+    echo read > "$MESA_SHADER_CACHE_DIR/mesa_cache.idx"
+    [[ $(save_cache) == save=false ]]
+    echo xyz > "$p"
+    [[ $(save_cache) == save=true ]]
+    echo x > "$p"
+    [[ $(save_cache) == save=true ]]
+    echo 'OK: Mesa cache refresh'
+    exit 0 ;;
+  '') ;;
+  *) exit 2 ;;
+esac
+
 mkdir -p "$RUNNER_TEMP/mesa-shader-cache"
 echo "MESA_SHADER_CACHE_DIR=$RUNNER_TEMP/mesa-shader-cache" >> "$GITHUB_ENV"
 echo "MESA_SHADER_CACHE_MAX_SIZE=64M" >> "$GITHUB_ENV"
@@ -21,7 +76,10 @@ if [ -n "$CPU_INFO_NORM" ]; then
 else
   CPU_FP="unknown"
 fi
-MESA_PREFIX="mesa-shader-v3-${ImageOS:-ubuntu}-${CPU_FP}"
+platform="${ImageOS:-ubuntu}-${CPU_FP}"
+MESA_PREFIX="mesa-shader-v4-${GITHUB_JOB}-$platform"
+# Reuse a pre-split snapshot only on the first restore for this job and CPU.
+echo "mesa_shader_legacy=mesa-shader-v3-$platform" >> "$GITHUB_OUTPUT"
 echo "Mesa llvmpipe CPU fingerprint: ${CPU_FP}"
 echo "mesa_shader_prefix=${MESA_PREFIX}" >> "$GITHUB_OUTPUT"
 echo "mesa_shader_base=${MESA_PREFIX}-${MESA_SHADER_HASH}" >> "$GITHUB_OUTPUT"
