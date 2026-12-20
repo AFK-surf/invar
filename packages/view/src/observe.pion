@@ -37,12 +37,26 @@ struct SightWatch {
 }
 
 ///|
-/// What follows where the tree's nodes are laid out and whether they are seen (the tree's `observe`).
+/// One following the pointer anywhere in the window (View::on_window_pointer), unaffected by modal layers:
+/// what is told (its local coordinates as View::pointer_here has them, or None when the pointer leaves the window).
+struct PointerWatch {
+  id : NodeId
+  key : Int
+  told : (Option[(Double, Double)]) -> Unit
+  mut on : Bool
+}
+
+///|
+/// What follows where the tree's nodes are laid out, whether they are seen, and where the pointer moves (the tree's `observe`).
 struct ObserveBook {
   layouts : Array[LayoutWatch]
   sights : Array[SightWatch]
+  pointers : Array[PointerWatch]
   mut next : Int
   mut telling : Bool
+  mut pointer_telling : Bool
+  mut pointer_again : Bool
+  mut pointer_gen : Int
 }
 
 ///|
@@ -55,7 +69,16 @@ fn Tree::observe_book(self : Tree) -> ObserveBook {
   match self.observe {
     Some(b) => b
     Option::None => {
-      let b = ObserveBook::{ layouts: [], sights: [], next: 0, telling: false }
+      let b = ObserveBook::{
+        layouts: [],
+        sights: [],
+        pointers: [],
+        next: 0,
+        telling: false,
+        pointer_telling: false,
+        pointer_again: false,
+        pointer_gen: 0,
+      }
       self.observe = Some(b)
       b
     }
@@ -164,6 +187,69 @@ pub fn View::on_visibility(self : View, cb : (Bool, Option[(Double, Double, Doub
     unown()
     stop()
   }
+}
+
+///|
+/// `cb` told whenever the pointer moves anywhere in the window or leaves it, unaffected by modal layers or occlusion:
+/// passes `self.pointer_here()` (pointer position in `self`'s local coordinates, or `None` when the pointer leaves the
+/// window). Told untracked, in one batch. Returns a disposer to stop listening; also stops automatically when `self`
+/// is unmounted.
+pub fn View::on_window_pointer(self : View, cb : (Option[(Double, Double)]) -> Unit) -> () -> Unit {
+  guard self.live() is Some(_) else { return fn() { } }
+  let book = self.tree.observe_book()
+  let key = book.next
+  book.next = book.next + 1
+  let w = PointerWatch::{ id: self.id(), key: key, told: cb, on: true }
+  book.pointers.push(w)
+  let tree = self.tree
+  let stop = fn() {
+    guard w.on else { return }
+    w.on = false
+    match tree.observe {
+      Some(b) =>
+      match collections::arr_search_by(b.pointers, fn(x) { x.key == key }) {
+        Some(i) => collections::arr_remove(b.pointers, i) |> ignore
+        Option::None => ()
+      }
+      Option::None => ()
+    }
+  }
+  let unown = self.owns_while(stop)
+  fn() {
+    unown()
+    stop()
+  }
+}
+
+///|
+/// Notifies all `View::on_window_pointer` watchers of the current pointer position (or `None` on leave).
+fn Tree::pointer_watchers_tell(self : Tree) -> Unit {
+  guard self.observe is Some(book) && book.pointers.length() > 0 && !self.gone else {
+    return
+  }
+  if book.pointer_telling {
+    book.pointer_again = true
+    return
+  }
+  book.pointer_telling = true
+  let mut passes = 0
+  while true {
+    book.pointer_again = false
+    signals::untracked(fn() {
+      signals::batch(fn() {
+        for w in book.pointers.copy() {
+          guard !self.gone && w.on && self.alive_id(w.id) else { continue }
+          (w.told)(self.pointer_in(w.id.at))
+        }
+      })
+    })
+    passes = passes + 1
+    if !book.pointer_again || passes >= laid_passes_most || self.gone || book.pointers.length() == 0 {
+      break
+    }
+  }
+  book.pointer_again = false
+  book.pointer_telling = false
 }
 
 ///|

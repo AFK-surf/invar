@@ -25887,7 +25887,7 @@ pub fn Tree::point_at(self : Tree, x : Double, y : Double) -> Unit {
 fn Tree::point_at_once(self : Tree, x : Double, y : Double) -> Unit {
   // (none: nothing followed, nothing pointed at from now)
   if x < 0.0 || y < 0.0 {
-    self.pointer_now(x, y)
+    guard self.pointer_now(x, y) else { return }
     self.point_stopped()
     // clear points_hover on mouse-leave
     self.points_hover = Option::None
@@ -25974,9 +25974,7 @@ fn Tree::follow_point_once(self : Tree, x : Double, y : Double, then : (Target) 
   // follows it (Tree::point_at, what hosts the tree); what comes under it after as the layout or the order changes, or
   // the same point followed again, not)
   let moved = x >= 0.0 && y >= 0.0 && (self.pointer_x != x || self.pointer_y != y || self.moves_are_held())
-  self.pointer_now(x, y)
-  // (let go of by what was told the pointer moved: nothing told, nothing followed after)
-  guard !self.gone else { return }
+  guard self.pointer_now(x, y) && !self.gone else { return }
   // (the point followed now followed again, the pointer not moved, nothing a point hits changed since it was found
   // (`hits`), what it was over as it was found, its finding asked no View::takes (what one says may change with what
   // it reads) and nothing it read changed since (its watch neither marked nor queued nor stale), and none told it
@@ -26114,13 +26112,21 @@ fn Tree::follow_point_once(self : Tree, x : Double, y : Double, then : (Target) 
 /// The pointer at (x, y) in the window as it is said (none: below 0), what is followed there (Tree::follow_point, the
 /// host's way and Tree::point_at's): where it is kept, and only where it moved, what goes beside its point placed again
 /// (View::beside's `at_pointer`: its place alone, nothing laid out again).
-// guard re-entrant pointer_now via withins_passing / pointer_again and snapshot besides_at
-fn Tree::pointer_now(self : Tree, x : Double, y : Double) -> Unit {
+// guard re-entrant pointer_now via withins_passing / pointer_again and snapshot besides_at.
+// Returns `false` if the tree was disposed or a newer re-entrant `pointer_now` superseded this event.
+fn Tree::pointer_now(self : Tree, x : Double, y : Double) -> Bool {
   let none = x < 0.0 || y < 0.0
   let px = if none { -1.0 } else { x }
   let py = if none { -1.0 } else { y }
   if self.pointer_x == px && self.pointer_y == py {
-    return
+    return true
+  }
+  let gen_before = match self.observe {
+    Some(b) => {
+      b.pointer_gen = b.pointer_gen + 1
+      b.pointer_gen
+    }
+    Option::None => 0
   }
   self.pointer_still = Option::None
   self.pointer_x = px
@@ -26132,6 +26138,15 @@ fn Tree::pointer_now(self : Tree, x : Double, y : Double) -> Unit {
   }
   if px < 0.0 {
     self.withins_owed = false
+  }
+  self.pointer_watchers_tell()
+  guard !self.gone else { return false }
+  let superseded = match self.observe {
+    Some(b) => b.pointer_gen != gen_before || self.pointer_x != px || self.pointer_y != py
+    Option::None => self.pointer_x != px || self.pointer_y != py
+  }
+  if superseded {
+    return false
   }
   // (none beside a point: nothing copied)
   if !self.besides_at.is_empty() {
@@ -26145,6 +26160,7 @@ fn Tree::pointer_now(self : Tree, x : Double, y : Double) -> Unit {
       }
     }
   }
+  true
 }
 
 ///|
@@ -26610,7 +26626,7 @@ fn Tree::bars_near_any_told(self : Tree, at : Option[Int]) -> Bool {
 /// pointer by where it is told so (View::pointer_within), whatever is over it then that takes it (an old view's layer
 /// over all of it: what it points at the old view's), as only the pointer's going or a finger's coming says none.
 pub fn Tree::pointer_is(self : Tree, x : Double, y : Double) -> Unit {
-  self.pointer_now(x, y)
+  let _ = self.pointer_now(x, y)
 }
 
 ///|
