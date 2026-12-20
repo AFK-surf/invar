@@ -60,8 +60,17 @@ else
   echo 'linux_role_size_test: SKIP composited area sizes (no xcompmgr)'
 fi
 if command -v openbox >/dev/null; then
-  openbox --sm-disable >/dev/null 2>&1 &
+  # A maximize request sent before Openbox owns the display can be lost.
+  openbox --sm-disable --startup "touch \"$root/wm-ready\"" >/dev/null 2>&1 &
   wm=$!
+  deadline=$((SECONDS + 8))
+  while [[ ! -e $root/wm-ready ]]; do
+    if ! kill -0 "$wm" 2>/dev/null || (( SECONDS >= deadline )); then
+      echo 'linux_role_size_test: Openbox did not start' >&2
+      exit 1
+    fi
+    sleep 0.02
+  done
 fi
 file="$XDG_STATE_HOME/$INVAR_APP_ID/window-sizes"
 shopt -s nullglob
