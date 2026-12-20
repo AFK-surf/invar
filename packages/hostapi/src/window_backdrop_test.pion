@@ -40,3 +40,21 @@ test "custom Host hooks forward set_window_backdrop and window_backdrop_supporte
   debug_assert(h.set_window_backdrop(WindowBackdrop::None), "None accepted")
   debug_assert(last[0] == 0, "None passes code 0")
 }
+
+test "Host::noop and custom hooks handle set_window_backdrop_rect" {
+  let h = Host::noop()
+  debug_assert(h.set_window_backdrop_rect(0.0, 0.0, 0.0, 0.0, 0.0), "noop accepts empty rect clear")
+  debug_assert(!h.set_window_backdrop_rect(8.0, 8.0, 200.0, 120.0, 12.0), "noop rejects non-empty backdrop rect")
+
+  let got = [0.0, 0.0, 0.0, 0.0, 0.0]
+  h.set_window_backdrop_rect = Some(fn(x : Double, y : Double, w : Double, h2 : Double, r : Double) {
+    got[0] = x
+    got[1] = y
+    got[2] = w
+    got[3] = h2
+    got[4] = r
+    true
+  })
+  debug_assert(h.set_window_backdrop_rect(8.0, 10.0, 220.0, 160.0, 12.0), "custom hook accepts rect")
+  debug_assert(got[0] == 8.0 && got[1] == 10.0 && got[2] == 220.0 && got[3] == 160.0 && got[4] == 12.0, "forwards args")
+}

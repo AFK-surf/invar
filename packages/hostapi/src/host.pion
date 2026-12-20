@@ -29,6 +29,7 @@ pub struct Host {
   pub mut window_corner_at : Option[(Int) -> Double]
   pub mut display_corner_at : Option[(Int) -> Double]
   pub mut set_window_backdrop : Option[(Int) -> Bool]
+  pub mut set_window_backdrop_rect : Option[(Double, Double, Double, Double, Double) -> Bool]
   pub mut window_backdrop_supported : Option[() -> Bool]
   pub mut window_drag : () -> Unit
   pub mut start_file_drag : (Array[String], Option[Bytes]) -> Bool
@@ -454,6 +455,7 @@ pub fn Host::noop() -> Host {
     window_corner_at: Option::None,
     display_corner_at: Option::None,
     set_window_backdrop: Option::None,
+    set_window_backdrop_rect: Option::None,
     window_backdrop_supported: Option::None,
     window_state_id: Option::None,
     window_drag: local_unit,
@@ -866,6 +868,21 @@ pub fn Host::set_window_backdrop(self : Host, material : WindowBackdrop) -> Bool
 }
 
 ///|
+pub fn Host::set_window_backdrop_rect(
+  self : Host,
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  radius : Double,
+) -> Bool {
+  match self.set_window_backdrop_rect {
+    Some(f) => f(x, y, w, h, radius)
+    Option::None => !(w > 0.0 && h > 0.0)
+  }
+}
+
+///|
 pub fn Host::window_backdrop_supported(self : Host) -> Bool {
   match self.window_backdrop_supported {
     Some(f) => f()
@@ -1213,6 +1230,16 @@ pub fn window_backdrop_active(wid : Int) -> Bool {
 /// Window `wid` gone: its backdrop forgotten.
 pub fn window_backdrop_forget(wid : Int) -> Unit {
   if host_caches.window_backdrop_by_id is Some(m) { m.remove(wid) }
+}
+
+///|
+/// Clip the active window's native host backdrop material (e.g. Windows 11 DirectComposition
+/// HostBackdropBrush Acrylic) to a rounded rectangle `(x, y, w, h, radius)` in logical points.
+/// Passing non-positive `w` or `h` clears the custom clipped backdrop region and returns `true`.
+/// On unsupported platforms or when transparency/hardware composition is unavailable, setting a
+/// non-empty rect returns `false` so callers can fall back to an opaque surface.
+pub fn set_window_backdrop_rect(x : Double, y : Double, w : Double, h : Double, radius : Double) -> Bool {
+  current.v.set_window_backdrop_rect(x, y, w, h, radius)
 }
 
 ///|

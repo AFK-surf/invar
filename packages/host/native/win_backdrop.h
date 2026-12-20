@@ -98,6 +98,22 @@ static inline int mb_win_backdrop_mode(int clear, int frameless, double corner_r
   return clear ? 0 : 1;
 }
 
+// Whether a clipped HostBackdropBrush rectangle (x, y, w, h) in logical points is finite and non-empty.
+static inline int mb_win_backdrop_rect_valid(double x, double y, double w, double h) {
+  if (x - x != 0.0 || y - y != 0.0 || w - w != 0.0 || h - h != 0.0) return 0;
+  return w > 0.0 && h > 0.0;
+}
+
+// Whether a clear composed surface (an embedded child HWND with a top-level host root opted into
+// DWMWA_USE_HOSTBACKDROPBRUSH, or a standalone clear window opted into DWMWA_USE_HOSTBACKDROPBRUSH)
+// may attach a clipped lower-target HostBackdropBrush rectangle.
+static inline int mb_win_backdrop_rect_allowed(int is_embedded_child, int is_embedded_texture, int clear, int composed,
+                                               int panel_supported, int host_brush_enabled, int has_root) {
+  if (is_embedded_texture || !clear || !composed || !panel_supported || !host_brush_enabled) return 0;
+  if (is_embedded_child && !has_root) return 0;
+  return 1;
+}
+
 // What a window's material does once its surface's composition, the system's settings or the device changed.
 // want: the kind the app last set and the host took (0: none); active: the kind on the window now; available: whether
 // it can show one now. -1 takes it off and keeps want, 1 puts want back, 0 leaves it as it is.

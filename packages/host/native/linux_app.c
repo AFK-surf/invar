@@ -5033,6 +5033,10 @@ double mb_host_window_corner_at(int k) { (void)k; return 0; }
 double mb_host_display_corner_at(int k) { return mb_host_window_corner_at(k); }
 int32_t mb_host_window_backdrop_supported(void) { return 0; }
 int32_t mb_host_set_window_backdrop(int32_t kind) { return kind <= 0 ? 1 : 0; }
+int32_t mb_host_set_window_backdrop_rect(double x, double y, double w, double h, double radius) {
+  (void)x; (void)y; (void)radius;
+  return !(w > 0.0 && h > 0.0) ? 1 : 0;
+}
 
 void mb_host_window_act(int32_t what);
 
