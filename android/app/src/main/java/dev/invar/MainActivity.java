@@ -239,8 +239,8 @@ public class MainActivity extends Activity {
             }
         });
         // Android 12+ system splash handoff: keep the system splash visible until MBView has swapped its first app
-        // frame (capped at 500 ms) and remove the splash overlay immediately on exit (0 ms, no default fade-out over
-        // an empty root or mid-flight launch intro).
+        // frame (capped at 1500 ms for cold-install shader compilation) and remove the splash overlay immediately on
+        // exit (0 ms, no default fade-out over an empty root or mid-flight launch intro).
         if (!over() && !MBView.ONE && Build.VERSION.SDK_INT >= 31) {
             getSplashScreen().setOnExitAnimationListener(splashView -> splashView.remove());
             final long splashHoldStartNs = System.nanoTime();
@@ -261,21 +261,16 @@ public class MainActivity extends Activity {
             preDraw[0] = () -> splashReady[0];
             root.getViewTreeObserver().addOnPreDrawListener(preDraw[0]);
             view.onFirstFrame(() -> release.accept("first_frame"));
-            root.postDelayed(timeoutRef[0], 500L);
+            root.postDelayed(timeoutRef[0], 1500L);
+        }
+        // edge to edge on every version, as Android 15 and later make it (an app targeting them): configure before
+        // setContentView so the initial window attachment already spans cutouts and keeps system bars transparent.
+        android.view.Window win = getWindow();
+        win.setDecorFitsSystemWindows(false);
+        if (edge || over()) {
+            configureEdgeWindow(win);
         }
         setContentView(root);
-        // edge to edge on every version, as Android 15 and later make it (an app targeting them): the view takes the
-        // insets itself, the bars' and the keyboard's (above). Before it (Android 14, API 34) the decor fitted the
-        // system's windows and, the soft input adjusting nothing, kept the keyboard's from the view: its height never
-        // told, the composer under it (scripts/android-keyboard.sh on CI's API 34 emulator, run 39528189692)
-        getWindow().setDecorFitsSystemWindows(false);
-        // the window into a cutout at a side as well (a phone turned sideways), as Android 15 and later have it for an app
-        // targeting them: before it the system kept that edge black, whatever the app had beside it
-        if (edge) {
-            android.view.WindowManager.LayoutParams a = getWindow().getAttributes();
-            a.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            getWindow().setAttributes(a);
-        }
         // the bars' icons as dark as the ground under them is light, the chosen theme's (the root's above) until the app says
         // its own (Host.setDark): dark icons on a dark ground till then, they showed a moment late as the app opened
         WindowInsetsController c = getWindow().getInsetsController();
@@ -797,6 +792,22 @@ public class MainActivity extends Activity {
             return;
         }
         super.onRequestPermissionsResult(request, permissions, results);
+    }
+
+    /**
+     * Spans the window across all display cutouts (including long-edge cutouts on foldables/landscape) and keeps
+     * system bars transparent without system-enforced contrast scrims.
+     */
+    @SuppressWarnings("deprecation")
+    private static void configureEdgeWindow(android.view.Window win) {
+        android.view.WindowManager.LayoutParams a = win.getAttributes();
+        a.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        win.setAttributes(a);
+        win.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        win.setStatusBarColor(Color.TRANSPARENT);
+        win.setNavigationBarColor(Color.TRANSPARENT);
+        win.setStatusBarContrastEnforced(false);
+        win.setNavigationBarContrastEnforced(false);
     }
 
     /** Whether a configuration is in night mode (the system's dark theme). */
