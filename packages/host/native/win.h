@@ -239,13 +239,28 @@ void mb_render_set_preferred_adapter_luid(uint32_t low_part, int32_t high_part);
 // mb_host_run after single-instance handover, never from a pre-main .CRT$XCU constructor).
 void mb_render_warm_start(void);
 // Synchronous embedder-driven D3D11 device + pipeline warm-up for embedded DLL hosts: runs on the
-// caller's worker thread so Invar never spawns threads or waits under DllMain's loader lock.
-// Embedder obligations: call from a background thread (never under the OS loader lock), keep this
-// DLL loaded until the call returns, and finish any in-flight call before unloading the DLL.
+// caller's worker thread and joins the specialized-shader thread before returning so no Invar worker
+// thread outlives the call and nothing waits under DllMain's loader lock.
+// Embedder obligations:
+// - Configure startup knobs (mb_render_set_atlas_size / mb_render_set_video_support) before calling.
+// - Call from a background thread (never under the OS loader lock) and keep the DLL loaded until it returns.
+// - If the DLL will be explicitly unloaded (FreeLibrary) without calling mb_render_init() or
+//   mb_render_init_offscreen(), call mb_render_warm_embed_discard() outside the loader lock before
+//   unloading so unconsumed COM references and pipeline resources are released cleanly.
 // Safe to race with mb_render_init() / mb_render_init_offscreen() on the UI thread (they wait for
 // completion and claim the warmed device/pipeline). Returns 1 if a warmed device + pipeline was
-// prepared, 0 if skipped (INVAR_NO_WARM=1, already warming/initialized, exiting, or creation failed).
+// prepared, 0 if skipped (INVAR_NO_WARM=1, already warming/initialized, discarded/exiting, or failed).
 int mb_render_warm_embed_sync(void);
+// Non-blocking thread-safe status of the warm-up state machine:
+//   0 = idle, 1 = running, 2 = ready (unconsumed), 3 = consumed by init, 4 = discarded/shutdown, 5 = failed.
+int mb_render_warm_embed_status(void);
+// Blocks the calling thread while warm-up is running (status == 1) and returns the settled status
+// without consuming the warmed device. Safe for host worker threads scheduling deferred UI init.
+int mb_render_warm_embed_wait(void);
+// Cancels/waits for any in-flight embed warm-up and releases any unconsumed warmed device/pipeline
+// outside the OS loader lock so an embedded DLL can be unloaded safely when init will not run.
+// Safe no-op once mb_render_init() or mb_render_init_offscreen() has claimed the renderer (status == 3).
+void mb_render_warm_embed_discard(void);
 // Scoped frame request for a single window slot (win_app.c).
 void mb_host_request_frame_win(int wid);
 // Window `wid` alone asked to draw `ms` from now (its own pace, as frames_paced's): a strict surface's next try for its
