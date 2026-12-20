@@ -2996,37 +2996,48 @@ static int fast_rect_enabled(void) {
   return enabled;
 }
 
+// Whether the box (x0, y0)-(x1, y1) keeps clear of the corners of the rounded clip `c` (radii `r`, squircle `s`) by
+// `pad`, as the vertex shader's rc / orc zeroing finds it: each comparison put the way a NaN fails it, and a rounded
+// clip with any edge, radius or squircle not finite not clear (the general program then drawing it as the shaders do).
 static int mb_rect_avoids_clip_corners(float x0, float y0, float x1, float y1,
                                        const float *c, const float *r, const float *s, float pad) {
-  float r0 = r[0], r1 = r[1], r2 = r[2], r3 = r[3];
-  if (r0 <= 0.0f && r1 <= 0.0f && r2 <= 0.0f && r3 <= 0.0f) return 1;
-  if (x0 < c[0] + pad || y0 < c[1] + pad || x1 > c[2] - pad || y1 > c[3] - pad) return 0;
-  if (r0 > 0.0f) {
-    float l = r0 * (s[0] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
-    if (x0 < c[0] + l && y0 < c[1] + l) return 0;
-  }
-  if (r1 > 0.0f) {
-    float l = r1 * (s[1] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
-    if (x1 > c[2] - l && y0 < c[1] + l) return 0;
-  }
-  if (r2 > 0.0f) {
-    float l = r2 * (s[2] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
-    if (x1 > c[2] - l && y1 > c[3] - l) return 0;
-  }
-  if (r3 > 0.0f) {
-    float l = r3 * (s[3] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
-    if (x0 < c[0] + l && y1 > c[3] - l) return 0;
+  if (!(isfinite(pad) && pad >= 0.0f)) return 0;
+  if (r[0] <= 0.0f && r[1] <= 0.0f && r[2] <= 0.0f && r[3] <= 0.0f) return 1;
+  if (!(x0 >= c[0] + pad && y0 >= c[1] + pad && x1 <= c[2] - pad && y1 <= c[3] - pad)) return 0;
+  for (int k = 0; k < 4; k++)
+    if (!(isfinite(c[k]) && isfinite(r[k]) && isfinite(s[k]))) return 0;
+  for (int k = 0; k < 4; k++) {
+    if (r[k] <= 0.0f) continue;
+    float l = r[k] * (s[k] >= 1.0f ? 1.25f : 1.75f) + 1.0f;
+    // (the corner's two sides: left (0, 3) or right (1, 2), top (0, 1) or bottom (2, 3))
+    int clear_x = (k == 0 || k == 3) ? x0 >= c[0] + l : x1 <= c[2] - l;
+    int clear_y = (k == 0 || k == 1) ? y0 >= c[1] + l : y1 <= c[3] - l;
+    if (!(clear_x || clear_y)) return 0;
   }
   return 1;
 }
 
+// Whether slot 5 (the kind) of an instance is `kind` (not below 0) as (int)(b[5] + 0.5f) == kind finds it, the vertex
+// shader's int(a_p.y + 0.5) too: the same single precision sum (0x1.fffffep-2f + 0.5f is 1.0f, a glyph), truncated
+// toward 0 (-1.0f + 0.5f is a rect's), without that cast's undefined behaviour on a NaN, an infinity or one past int's
+// range (none of those any kind).
+static int mb_kind_is(float k5, int kind) {
+  float v = k5 + 0.5f;
+  return kind == 0 ? (v > -1.0f && v < 1.0f) : (v >= (float)kind && v < (float)(kind + 1));
+}
+
+// (a box with every edge a finite number: a NaN or an infinity not drawn by the plain programs)
+static int mb_box_finite(const float *b) {
+  return isfinite(b[0]) && isfinite(b[1]) && isfinite(b[2]) && isfinite(b[3]);
+}
+
 static int is_simple_rect(const float *f, int32_t i) {
   const float *b = f + (size_t)i * MB_INST;
-  if (!((int)(b[5] + 0.5f) == 0 && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
+  if (!(mb_kind_is(b[5], 0) && mb_box_finite(b) && b[2] >= 0.0f && b[3] >= 0.0f && b[6] <= 0.0f &&
         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f &&
         b[32] == 0.0f && b[4] == 0.0f && b[36] == 0.0f && b[37] == 0.0f && b[38] == 0.0f && b[39] == 0.0f &&
         b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f)) return 0;
-  if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
+  if (!(b[44] >= 0.0f && b[45] >= 0.0f && b[46] >= 0.0f && b[47] >= 0.0f)) return 0;
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
   float pad = 4.5f;
   if (!mb_rect_avoids_clip_corners(qx0, qy0, qx1, qy1, b + 60, b + 24, b + 28, pad)) return 0;
@@ -3054,13 +3065,15 @@ static double cur_scale;
 // `ep` at any scale: v_rc, v_orc 0, FS's cover 1), the outer one no rounded rect cut out of it (44-47 not below 0).
 static int is_simple_glyph(const float *f, int32_t i) {
   const float *b = f + (size_t)i * MB_INST;
-  if (!((int)(b[5] + 0.5f) == 1 && b[2] > 0.0f && b[3] > 0.0f && b[4] <= 0.5f && b[12] < 16384.0f &&
+  if (!(mb_kind_is(b[5], 1) && mb_box_finite(b) && b[2] > 0.0f && b[3] > 0.0f && b[4] <= 0.5f && b[12] < 16384.0f &&
         b[20] == 0.0f && b[21] == 0.0f && b[22] == 0.0f && b[23] == 0.0f && b[32] == 0.0f &&
         b[53] == 0.0f && b[55] == 0.0f && b[57] == 0.0f && b[59] == 0.0f))
     return 0;
-  if (b[44] < 0.0f || b[45] < 0.0f || b[46] < 0.0f || b[47] < 0.0f) return 0;
-  // (the vertex shader's ep, max(1.5, 0.5 s + 1) / s, a point more)
+  if (!(b[44] >= 0.0f && b[45] >= 0.0f && b[46] >= 0.0f && b[47] >= 0.0f)) return 0;
+  // (the vertex shader's ep, max(1.5, 0.5 s + 1) / s, a point more; a scale not finite, none to know it by)
+  if (!isfinite(cur_scale)) return 0;
   float s = cur_scale > 1.0e-6 ? (float)cur_scale : 1.0e-6f;
+  if (!isfinite(s)) return 0;
   float ep = fmaxf(1.5f, 0.5f * s + 1.0f) / s;
   float pad = fmaxf(4.5f, ep + 1.0f);
   float qx0 = b[0] - 1.0f, qy0 = b[1] - 1.0f, qx1 = b[0] + b[2] + 1.0f, qy1 = b[1] + b[3] + 1.0f;
@@ -9381,9 +9394,11 @@ static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, i
       e++;
     }
     if (e > to) return -1;
-    int any = 0, inked = 0;
+    int any = 0, inked = 0, plain_glyph = 0;
     for (int32_t i = j; i < e; i++) {
       const float *bi = f + (size_t)i * MB_INST;
+      // (a plain glyph anywhere in the run: prog_glyph made by the time the frame draws would split it there)
+      if (!plain_glyph && tid == 0 && is_simple_glyph(f, i)) plain_glyph = 1;
       if (region_untouched_in_range(f, i, i + 1, count, box)) continue;
       int ki = (int)(bi[5] + 0.5f);
       if (ki == 9) return -1;
@@ -9399,8 +9414,13 @@ static int chain_plan(const float *f, int32_t from, int32_t to, int32_t count, i
       if (run_donor < 0 || tid > MB_STREAM_TEX || (tid > 0 && !image_tex(tid))) return -1;
       // (the adaptive mask it is drawn with: its glass's states, each the one within 2 pt of its centre)
       if (inked && chain_own_reach_later(f, count, src, state, later, later_n)) return -1;
-      // (a tiny frame's rect, glyph and strip programs only where made already: the frame's choice the same then)
-      if (tid == 0 && !allow && (!prog_rect || !prog_flat || !prog_glyph)) return -1;
+      // (a tiny frame's rect, glyph and strip programs only where made already: the frame's choice the same then; the
+      // glyph program's asked for only where the run has a plain glyph it could split off, i.e. it is enabled and has
+      // not failed: a run of rects alone, or glyphs no program of their own will ever draw, drawn the same either way)
+      if (tid == 0 && !allow &&
+          (!prog_rect || !prog_flat ||
+           (!prog_glyph && plain_glyph && fast_glyph_enabled() && !prog_failed[MB_SLOT_GLYPH])))
+        return -1;
       if (inked) {
         if (shown >= 0 && !chain_push(c, MB_CHAIN_SHOWN, 0, 0, src[shown].start, src[shown].end, src, shown)) return -1;
         shown = -1;

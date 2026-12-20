@@ -4875,6 +4875,221 @@ static int gs_drawn_by(GLuint p, int *draws, int *layered) {
   return inst;
 }
 
+// (the pixels of frames p and q, at scale sc, within the box x, y, w, h (points) grown by `grow`, that differ by more
+// than 8 in any channel)
+static int gs_differ_in(const unsigned char *p, const unsigned char *q, double sc, double x, double y, double w,
+                        double h, double grow) {
+  int px0 = (int)floor((x - grow) * sc), px1 = (int)ceil((x + w + grow) * sc);
+  int py0 = (int)floor((y - grow) * sc), py1 = (int)ceil((y + h + grow) * sc);
+  if (px0 < 0) px0 = 0;
+  if (py0 < 0) py0 = 0;
+  if (px1 > fb_w) px1 = fb_w;
+  if (py1 > fb_h) py1 = fb_h;
+  int n = 0;
+  for (int py = py0; py < py1; py++)
+    for (int px = px0; px < px1; px++) {
+      size_t o = ((size_t)(fb_h - 1 - py) * fb_w + px) * 4;
+      for (int c = 0; c < 4; c++)
+        if (abs((int)p[o + c] - (int)q[o + c]) > 8) {
+          n++;
+          break;
+        }
+    }
+  return n;
+}
+
+// (glyph_split's non-finite inputs: is_simple_glyph / is_simple_rect say 0 of an instance with a NaN, an infinity or a
+// kind past int's range anywhere they read, never relying on a comparison a NaN passes or on (int) of such a float)
+static void gs_non_finite(void) {
+  double ks = cur_scale;
+  cur_scale = 2.0;
+  const float bad[3] = {NAN, INFINITY, -INFINITY};
+  static float g[MB_INST], r[MB_INST], q[MB_INST];
+  // a glyph and a rect inside a rounded clip (60..63, radii 24..27, squircle 28..31) and a second (40..43, 44..47,
+  // 48..51), clear of both's corners: plain
+  gs_glyph(g, 80, 62, 10, 10, 16, GS_CELL_Y, 16, 16, 0.1, 0.1, 0.1, 1, 200, 300);
+  rect_at(r, 80, 62, 10, 10, 0, 0.1, 0.1, 0.1, 0, 200, 300);
+  float *both[2] = {g, r};
+  for (int w = 0; w < 2; w++) {
+    float *d = both[w];
+    d[16] = 49.0f; d[17] = 39.0f; d[18] = 131.0f; d[19] = 101.0f;
+    d[60] = 60.0f; d[61] = 50.0f; d[62] = 120.0f; d[63] = 90.0f;
+    d[24] = d[25] = d[26] = d[27] = 10.0f;
+    d[28] = d[29] = d[30] = d[31] = 0.6f;
+    d[40] = 50.0f; d[41] = 40.0f; d[42] = 130.0f; d[43] = 100.0f;
+    d[44] = d[45] = d[46] = d[47] = 6.0f;
+    d[48] = d[49] = d[50] = d[51] = 0.6f;
+  }
+  CHECK(is_simple_glyph(g, 0) == 1 && is_simple_rect(r, 0) == 1);
+  // (each slot read: the box, the kind, both clips' rects, radii and squircles)
+  const int slots[] = {0, 1, 2, 3, 5, 24, 25, 26, 27, 28, 29, 30, 31, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+                       60, 61, 62, 63};
+  int cases = 0, wrong = 0;
+  for (int w = 0; w < 2; w++) {
+    for (size_t si = 0; si < sizeof slots / sizeof slots[0]; si++) {
+      for (int bi = 0; bi < 3; bi++) {
+        memcpy(q, both[w], sizeof q);
+        q[slots[si]] = bad[bi];
+        int got = w ? is_simple_rect(q, 0) : is_simple_glyph(q, 0);
+        // (a radius of +infinity: the corner's reach past everything, not clear either)
+        cases++;
+        if (got != 0) {
+          wrong++;
+          printf("gles_render: glyph_split non-finite: %s slot %d = %g said plain\n", w ? "rect" : "glyph", slots[si],
+                 (double)bad[bi]);
+        }
+      }
+    }
+    // (a radius NaN, the others 0: past the all-square shortcut, still not clear)
+    for (int k = 0; k < 4; k++) {
+      memcpy(q, both[w], sizeof q);
+      q[24] = q[25] = q[26] = q[27] = 0.0f;
+      q[24 + k] = NAN;
+      cases++;
+      wrong += (w ? is_simple_rect(q, 0) : is_simple_glyph(q, 0)) != 0;
+    }
+    // (the kind past int's range, either way)
+    const float big[4] = {1e20f, -1e20f, 3.0e9f, -3.0e9f};
+    for (int k = 0; k < 4; k++) {
+      memcpy(q, both[w], sizeof q);
+      q[5] = big[k];
+      cases++;
+      wrong += (w ? is_simple_rect(q, 0) : is_simple_glyph(q, 0)) != 0;
+    }
+    // (no rounded clip at all: a NaN box still not plain)
+    for (int k = 0; k < 4; k++) {
+      memcpy(q, both[w], sizeof q);
+      for (int j = 24; j < 32; j++) q[j] = 0.0f;
+      for (int j = 40; j < 52; j++) q[j] = 0.0f;
+      for (int j = 60; j < 64; j++) q[j] = 0.0f;
+      CHECK((w ? is_simple_rect(q, 0) : is_simple_glyph(q, 0)) == 1);
+      q[k] = NAN;
+      cases++;
+      wrong += (w ? is_simple_rect(q, 0) : is_simple_glyph(q, 0)) != 0;
+    }
+  }
+  // (the kind's rounding kept where it is finite: 0.49 a rect's, 0.5 and 1.49 a glyph's, 1.5 neither)
+  memcpy(q, r, sizeof q);
+  q[5] = 0.49f;
+  CHECK(is_simple_rect(q, 0) == 1);
+  q[5] = 0.5f;
+  CHECK(is_simple_rect(q, 0) == 0);
+  memcpy(q, g, sizeof q);
+  q[5] = 0.5f;
+  CHECK(is_simple_glyph(q, 0) == 1);
+  q[5] = 1.49f;
+  CHECK(is_simple_glyph(q, 0) == 1);
+  q[5] = 1.5f;
+  CHECK(is_simple_glyph(q, 0) == 0);
+  // (and where the single precision sum rounds as (int)(b[5] + 0.5f) and the vertex shader find it: the float before
+  // 0.5f a glyph (its sum rounds to 1.0f), the float before 1.5f a glyph still (its sum 0x1.fffffep+0f exact, below
+  // 2), -1.0f a rect (-0.5f truncated to 0), -1.5f neither (-1.0f))
+  const float edge[4] = {0x1.fffffep-2f, 0x1.7ffffep+0f, -1.0f, -1.5f};
+  const int edge_rect[4] = {0, 0, 1, 0}, edge_glyph[4] = {1, 1, 0, 0};
+  for (int k = 0; k < 4; k++) {
+    memcpy(q, r, sizeof q);
+    q[5] = edge[k];
+    int as_rect = is_simple_rect(q, 0);
+    memcpy(q, g, sizeof q);
+    q[5] = edge[k];
+    int as_glyph = is_simple_glyph(q, 0);
+    if (as_rect != edge_rect[k] || as_glyph != edge_glyph[k])
+      printf("gles_render: glyph_split kind %a: rect %d glyph %d\n", (double)edge[k], as_rect, as_glyph);
+    CHECK(as_rect == edge_rect[k] && as_glyph == edge_glyph[k]);
+    CHECK(((int)(edge[k] + 0.5f) == 0) == edge_rect[k] && ((int)(edge[k] + 0.5f) == 1) == edge_glyph[k]);
+    cases += 2;
+  }
+  // (mb_kind_is the same as (int)(k + 0.5f) == kind for every float within 64 ulps of each half (-1.5 .. 19.5) and of
+  // each whole kind, kinds 0 .. 20 asked)
+  {
+    int sweep = 0, differ = 0;
+    for (int h = -3; h <= 40; h++) {
+      float at = (float)h * 0.5f;
+      uint32_t u;
+      memcpy(&u, &at, sizeof u);
+      for (int d = -64; d <= 64; d++) {
+        uint32_t v = (uint32_t)((int64_t)u + d);
+        float k5;
+        memcpy(&k5, &v, sizeof k5);
+        if (!isfinite(k5)) continue;
+        for (int kind = 0; kind <= 20; kind++) {
+          sweep++;
+          if (mb_kind_is(k5, kind) != ((int)(k5 + 0.5f) == kind)) differ++;
+        }
+      }
+    }
+    CHECK(sweep > 50000 && differ == 0);
+    printf("gles_render: glyph_split kind rounding: %d (value, kind) pairs by the half and whole floats, %d differ\n",
+           sweep, differ);
+  }
+  // (a scale not finite: no glyph plain)
+  const double bad_scale[3] = {NAN, INFINITY, -INFINITY};
+  for (int k = 0; k < 3; k++) {
+    cur_scale = bad_scale[k];
+    CHECK(is_simple_glyph(g, 0) == 0);
+    cases++;
+  }
+  cur_scale = 2.0;
+  CHECK(is_simple_glyph(g, 0) == 1);
+  CHECK(wrong == 0);
+  printf("gles_render: glyph_split non-finite: %d cases, %d said plain\n", cases, wrong);
+  cur_scale = ks;
+}
+
+// (glyph_split's tiny frame lookahead chain: chain_plan on a frame of at most MB_TINY_FRAME_PIECES pieces with the
+// rect and strip programs made and the glyph program not: a run of rects, or of glyphs no program of their own would
+// draw, planned; a run with a plain glyph not (prog_glyph made by the time the frame draws would split it) unless that
+// program has failed or is turned off)
+static void gs_tiny_chain(void) {
+  CHECK(prog_rect_ready(1) && prog_rect != 0);
+  ensure_prog_flat();
+  CHECK(prog_flat != 0 && prog_glyph == 0 && !prog_failed[MB_SLOT_GLYPH] && !gl_fast_glyph_off);
+  double ks = cur_scale;
+  cur_scale = 2.0;
+  const double W = 200.0, H = 300.0;
+  static float t[8 * MB_INST];
+  const float box[4] = {0.0f, 0.0f, (float)W, (float)H};
+  static gl_chain_draw c;
+  // (0) rects alone: planned
+  int n = 0;
+  rect_at(t + n++ * MB_INST, 0, 0, W, H, 0, 0.97, 0.96, 0.95, 0, W, H);
+  rect_at(t + n++ * MB_INST, 10, 10, 40, 20, 0, 0.2, 0.3, 0.9, 0, W, H);
+  CHECK(n <= MB_TINY_FRAME_PIECES && is_simple_rect(t, 0) && is_simple_rect(t, 1));
+  int rects = chain_plan(t, 0, n, n, n, box, NULL, 0, NULL, NULL, 0, &c);
+  CHECK(rects > 0 && prog_glyph == 0);
+  // (1) rects and a glyph that is not plain (a gradient): planned
+  float *gg = gs_glyph(t + n++ * MB_INST, 20, 40, 12, 12, 0, GS_CELL_Y, 16, 16, 0, 0, 0, 1, W, H);
+  gg[4] = 1.0f;
+  CHECK(!is_simple_glyph(t, n - 1));
+  int not_plain = chain_plan(t, 0, n, n, n, box, NULL, 0, NULL, NULL, 0, &c);
+  CHECK(not_plain > 0 && prog_glyph == 0);
+  // (2) and plain glyphs: not planned
+  for (int k = 0; k < 2; k++) gs_glyph(t + n++ * MB_INST, 40 + k * 10, 60, 8, 8, k * 16, GS_CELL_Y, 16, 16, 0, 0, 0, 1, W, H);
+  CHECK(is_simple_glyph(t, n - 1) && n <= MB_TINY_FRAME_PIECES);
+  int plain = chain_plan(t, 0, n, n, n, box, NULL, 0, NULL, NULL, 0, &c);
+  CHECK(plain == -1 && prog_glyph == 0);
+  // (3) the glyph program failed: planned; (4) turned off: planned
+  prog_failed[MB_SLOT_GLYPH] = 1;
+  int failed_glyph = chain_plan(t, 0, n, n, n, box, NULL, 0, NULL, NULL, 0, &c);
+  prog_failed[MB_SLOT_GLYPH] = 0;
+  CHECK(failed_glyph > 0 && prog_glyph == 0);
+  gl_fast_glyph_off = 1;
+  int off_glyph = chain_plan(t, 0, n, n, n, box, NULL, 0, NULL, NULL, 0, &c);
+  gl_fast_glyph_off = 0;
+  CHECK(off_glyph > 0 && prog_glyph == 0);
+  // (5) the rect program not made: never planned, plain glyphs or not
+  GLuint kept_rect = prog_rect;
+  prog_rect = 0;
+  prog_failed[MB_SLOT_RECT] = 1;  // (not taken from ahead or compiled here)
+  int no_rect = chain_plan(t, 0, 2, 2, 2, box, NULL, 0, NULL, NULL, 0, &c);
+  prog_failed[MB_SLOT_RECT] = 0;
+  prog_rect = kept_rect;
+  CHECK(no_rect == -1);
+  printf("gles_render: glyph_split tiny chain: rects %d, a glyph not plain %d, plain glyphs %d, glyph program failed %d, "
+         "off %d, no rect program %d\n", rects, not_plain, plain, failed_glyph, off_glyph, no_rect);
+  cur_scale = ks;
+}
+
 static void glyph_split_test(GLuint fb) {
   int f0 = failed;
   size_t nb = (size_t)fb_w * (size_t)fb_h * 4;
@@ -4903,6 +5118,8 @@ static void glyph_split_test(GLuint fb) {
         prog_group_of(11, -3.0f, 1.0f) == MB_PROG_UI_AD && prog_group_of(18, 3.0f, 1.0f) == MB_PROG_UI_AD &&
         prog_group_of(2, 2.0f, 1.0f) == MB_PROG_UI_HEAVY && prog_group_of(1, -3.0f, 1.0f) == MB_PROG_UI &&
         prog_group_of(4, -1.0f, 1.0f) == MB_PROG_UI_HEAVY);
+
+  gs_non_finite();
 
   // (b) a context set up anew makes neither; the scene at whole and fractional scales, prog_glyph vs MB_PROG_UI
   gl_set_prog_cache_dir(NULL);
@@ -4939,6 +5156,28 @@ static void glyph_split_test(GLuint fb) {
     CHECK(on_heavy >= heavy && hd >= 1);
     int md = max_pixel_diff(off, on, nb);
     CHECK(md == 0 && memcmp(off, on, nb) == 0);
+    // (each heavy kind drawn where it stands, by itself: its frame with it made clear differs there, so any heavy branch
+    // of MB_PROG_UI_HEAVY drawing nothing fails here, not only where off and on would both lose it)
+    if (si == 0) {
+      for (int i = 0; i < n; i++) {
+        if (want[i] != 2) continue;
+        float *hb = s + (size_t)i * MB_INST;
+        // (a gradient's both ends made clear: 11 its first colour's alpha, 15 its second's)
+        int two_ends = (int)(hb[5] + 0.5f) == 16;
+        float ka = hb[11], kb = hb[15];
+        hb[11] = 0.0f;
+        if (two_ends) hb[15] = 0.0f;
+        unsigned char *without = gs_frame(fb, s, n, 0);
+        hb[11] = ka;
+        hb[15] = kb;
+        int there = gs_differ_in(on, without, cur_scale, hb[0], hb[1], hb[2], hb[3], 32.0);
+        int all = gs_differ_in(on, without, cur_scale, 0, 0, cur_w, cur_h, 0.0);
+        printf("gles_render: glyph_split heavy kind %d at %.0f,%.0f: %d pixels drawn there, %d elsewhere\n",
+               (int)(hb[5] + 0.5f), hb[0], hb[1], there, all - there);
+        CHECK(there >= 20 && all == there);
+        free(without);
+      }
+    }
     // (the frame not blank: the words and shapes drawn)
     int inked = 0;
     for (size_t b = 0; b < nb; b += 4) inked += abs((int)on[b] - 247) > 8;
@@ -5030,6 +5269,13 @@ static void glyph_split_test(GLuint fb) {
     // (the glyph's: the words' atlas and the instances alone; the UI's: the words' and colour glyphs' atlases and the
     // instances, no picture (images are the heavy program's))
     CHECK(samplers[2] == 2 && samplers[0] == 3 && samplers[1] == 4);
+  }
+
+  // (d') a tiny frame's lookahead chain with the glyph program not made (a context set up anew: (e) sets one up again)
+  {
+    gl_set_prog_cache_dir(NULL);
+    gl_setup();
+    gs_tiny_chain();
   }
 
   // (e) a tiny frame (at most MB_TINY_FRAME_PIECES pieces) in a context set up anew compiles no prog_glyph, its glyphs
