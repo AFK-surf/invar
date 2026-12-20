@@ -2011,12 +2011,12 @@ fn EditorSizing::least_h(self : EditorSizing, min_lines : Int, max_lines : Int) 
 }
 
 ///|
-/// An editor of words `font_size` big on lines `line` apart (0: `text_line` of its size, the theme's it is built in),
+/// An editor of words `font_size` big (at `weight`, regular unless said) on lines `line` apart (0: `text_line` of its size, the theme's it is built in),
 /// `max_lines` at most, `plain` (no frame of its own: what holds it draws one) or framed, as Ctx::editor lays it out.
-fn Ctx::editor_sizing(self : Ctx, font_size : Double, line : Double, max_lines : Int, plain : Bool, text_line : Double) -> EditorSizing {
+fn Ctx::editor_sizing(self : Ctx, font_size : Double, line : Double, max_lines : Int, plain : Bool, text_line : Double, weight~ : Int = weight_regular) -> EditorSizing {
   let font_size = self.sp(font_size)
   let line = if line > 0.0 { self.sp(line) } else { text_line * font_size }
-  let (_, _, own_lh) = font_metrics(font_size, weight_regular)
+  let (_, _, own_lh) = font_metrics(font_size, weight)
   let lh = if line > 0.0 { line } else { own_lh }
   let (pad_x, pad_y) = if plain { (0.0, 0.0) } else { (12.0, 9.0) }
   EditorSizing::{
@@ -2082,6 +2082,7 @@ pub fn Field::composing(self : Field) -> Bool {
 pub struct FieldLaid {
   pub words : String
   pub font_size : Double
+  pub weight : Int
   pub line : Double
   pub text_line : Double
   pub min_lines : Int
@@ -2092,8 +2093,9 @@ pub struct FieldLaid {
 ///|
 /// What `field` shows, followed (Field::composed_said), as a plain Ctx::editor of it set so lays it out: for a node of
 /// the window's tree holding the old view it is built in, measured by it (View::measured, FieldLaid::size).
-pub fn Field::laid(self : Field, font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool) -> FieldLaid {
+pub fn Field::laid(self : Field, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool) -> FieldLaid {
   let font_size = font_size.unwrap_or(15.0)
+  let weight = weight.unwrap_or(weight_regular)
   let line = line.unwrap_or(0.0)
   let min_lines = min_lines.unwrap_or(1)
   let max_lines = max_lines.unwrap_or(5)
@@ -2101,7 +2103,7 @@ pub fn Field::laid(self : Field, font_size? : Double, line? : Double, min_lines?
 
   // (its line, where none is said, the theme's of the tree that holds it, followed: as its editor's is, built in it)
   let text_line = if line > 0.0 { 0.0 } else { tree_theme().text_line }
-  FieldLaid::{ words: self.composed_said(), font_size: font_size, line: line, text_line: text_line, min_lines: min_lines, max_lines: max_lines, trim: trim }
+  FieldLaid::{ words: self.composed_said(), font_size: font_size, weight: weight, line: line, text_line: text_line, min_lines: min_lines, max_lines: max_lines, trim: trim }
 }
 
 ///|
@@ -2118,8 +2120,8 @@ pub fn FieldLaid::size(self : FieldLaid, w : Option[Double]) -> (Double, Double)
 /// shows them now) and optional face `style` (`faces_style`).
 fn FieldLaid::size_set(self : FieldLaid, w : Option[Double], set : Array[WordsSet], style? : Int, inl~ : Array[WordsInline] = empty_words_inlines) -> (Double, Double) {
   let style = style.unwrap_or(0)
-  let z = g().editor_sizing(self.font_size, self.line, self.max_lines, true, self.text_line)
-  let (tw, th) = editor_words_laid(self.words, z.font_size, weight_regular, match w {
+  let z = g().editor_sizing(self.font_size, self.line, self.max_lines, true, self.text_line, weight=self.weight)
+  let (tw, th) = editor_words_laid(self.words, z.font_size, self.weight, match w {
     Some(w) => w
     Option::None => 1.0e9
   }, z.wrap, z.line, self.trim, style=style, set=set, inl=inl)
@@ -2146,7 +2148,7 @@ fn EditorState::face_style(self : EditorState) -> Int {
 ///|
 /// How wide and tall this field lays out at width `w` right now, with its own `look`, `sets`, secret masking,
 /// composed text, and `mono` / `words` face style applied (the exact measure `ui::field` lays out by).
-pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool) -> (Double, Double) {
+pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, trim? : Bool) -> (Double, Double) {
   let st = self.st
   match st.sets_sig {
     Some(s) => {
@@ -2154,7 +2156,7 @@ pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, lin
     }
     Option::None => ()
   }
-  let laid = self.laid(font_size?=font_size, line?=line, min_lines?=min_lines, max_lines?=max_lines, trim?=trim)
+  let laid = self.laid(font_size?=font_size, weight?=weight, line?=line, min_lines?=min_lines, max_lines?=max_lines, trim?=trim)
   let _ = self.text()
   st.looked = Option::None
   let shown = if st.secret { st.shown() } else { st.look_shown().0 }
@@ -2164,6 +2166,7 @@ pub fn Field::size_at(self : Field, w : Option[Double], font_size? : Double, lin
   FieldLaid::{
     words: shown,
     font_size: laid.font_size,
+    weight: laid.weight,
     line: laid.line,
     text_line: laid.text_line,
     min_lines: laid.min_lines,
@@ -2458,7 +2461,7 @@ fn FieldBox::hint_style(self : FieldBox) -> Int {
 /// the system's size of words makes it), so that it stands where they would, not on the line as it was asked for.
 fn FieldBox::hint_lay(self : FieldBox) -> (String) -> TextLayout {
   let style = self.hint_style()
-  fn(s) { layout_text(s, self.font_size, weight_regular, 1.0e9, false, line=self.line_h, trim=self.trim, style=style, rtl=self.rtl) }
+  fn(s) { layout_text(s, self.font_size, self.weight, 1.0e9, false, line=self.line_h, trim=self.trim, style=style, rtl=self.rtl) }
 }
 
 ///|

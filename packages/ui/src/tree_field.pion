@@ -35,6 +35,7 @@ struct FieldPaintCache {
   pad_x : Double
   pad_y : Double
   font_size : Double
+  weight : Int
   line_h : Double
   wrap : Bool
   trim : Bool
@@ -63,6 +64,7 @@ struct FieldPaintCache {
 struct TreeField {
   st : EditorState
   font_size : () -> Double
+  weight : () -> Int
   line : () -> Double
   max_lines : () -> Int
   hint : () -> String
@@ -208,9 +210,10 @@ fn view_content_dh(tree : view::Tree, c : view::Content, s : Double) -> Double {
 /// `placeholder_by`: its placeholder as it is now, followed (in place of `placeholder`). `label`: what a screen reader
 /// calls it (none: its placeholder). `label_by`: what a screen reader calls it as it is now, followed (a language
 /// said otherwise: read anew, its words kept; where it says nothing, `label`, else its placeholder). The node made.
-pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, size_by? : () -> Double, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String) -> view::View {
+pub fn field(parent : view::View, field : Field, placeholder? : String, font_size? : Double, weight? : Int, line? : Double, min_lines? : Int, max_lines? : Int, color? : Int64, placeholder_color? : Int64, caret_color? : Int64, enter_sends? : Bool, command_sends? : Bool, shorter? : Array[String], trim? : Bool, leaves? : Array[Int], ime_action? : Int, paste_limit? : Int, max_length? : Int, secret? : Bool, words? : Bool, mono? : Bool, centered? : Bool, look? : (String) -> (String, Array[(Int, Int, Int64)]), submitted? : (String) -> Unit, pasted? : (String) -> Unit, edited? : (String) -> Unit, edit? : (FieldEdit) -> Unit, on_copy? : (String, Array[AtomicSpan]) -> String, max_lines_by? : () -> Int, paste_limit_by? : () -> Int, max_length_by? : () -> Int, files? : (Array[(String, Bytes)]) -> Unit, size_by? : () -> Double, weight_by? : () -> Int, line_by? : () -> Double, colors_by? : () -> (Int64, Int64, Int64), placeholder_by? : () -> String, label? : String, label_by? : () -> String) -> view::View {
   let placeholder = match placeholder { Some(v) => v, None => "" }
   let font_size = font_size.unwrap_or(15.0)
+  let weight = weight.unwrap_or(weight_regular)
   let line = line.unwrap_or(0.0)
   let min_lines = min_lines.unwrap_or(1)
   let max_lines = max_lines.unwrap_or(5)
@@ -235,6 +238,10 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
   let size = match size_by {
     Some(f) => f
     Option::None => fn() { font_size }
+  }
+  let weight_fn = match weight_by {
+    Some(f) => f
+    Option::None => fn() { weight }
   }
   let line_fn = match line_by {
     Some(f) => f
@@ -346,6 +353,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
     let entry = TreeField::{
       st: st,
       font_size: size,
+      weight: weight_fn,
       line: line_fn,
       max_lines: most,
       hint: hint,
@@ -429,7 +437,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           }
         }
         entry.measured_rev = entry.measured_rev + 1
-        let laid = field.laid(font_size=size(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim)
+        let laid = field.laid(font_size=size(), weight=weight_fn(), line=line_fn(), min_lines=min_lines, max_lines=most(), trim=trim)
         // (its words as written followed as well as with what is composed: what is composed put in as written shows
         // the same, its look's not, EditorState::look_shown)
         field.text()
@@ -440,6 +448,7 @@ pub fn field(parent : view::View, field : Field, placeholder? : String, font_siz
           FieldLaid::{
             words: if secret { st.shown() } else { shown },
             font_size: laid.font_size,
+            weight: laid.weight,
             line: laid.line,
             text_line: laid.text_line,
             min_lines: laid.min_lines,
@@ -1809,7 +1818,8 @@ fn tree_field_told(tf : TreeField) -> Unit {
 /// Field node `id` (`tf`) as it is placed at (`x`, `y`), laid out `w` by `h`: what it is laid out and drawn by, as an
 /// old view's field is by its node (Node::field_box), and what the squeeze holds its placeholder to (FieldBox::hint_kept).
 fn Ctx::tree_field_box(self : Ctx, id : view::NodeId, tf : TreeField, x : Double, y : Double, w : Double, h : Double) -> FieldBox {
-  let z = self.editor_sizing((tf.font_size)(), (tf.line)(), (tf.max_lines)(), true, tree_theme().text_line)
+  let weight = (tf.weight)()
+  let z = self.editor_sizing((tf.font_size)(), (tf.line)(), (tf.max_lines)(), true, tree_theme().text_line, weight=weight)
   FieldBox::{
     id: tree_said_id(id),
     x: x,
@@ -1821,7 +1831,7 @@ fn Ctx::tree_field_box(self : Ctx, id : view::NodeId, tf : TreeField, x : Double
     pad_r: z.pad_x,
     pad_b: z.pad_y,
     font_size: z.font_size,
-    weight: weight_regular,
+    weight: weight,
     line_h: z.line,
     wrap: z.wrap,
     trim: tf.trim,
@@ -1957,6 +1967,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
   st.inlines_fn is Option::None &&
   tf.measured_rev > 0
   let font_size = self.sp((tf.font_size)())
+  let weight = (tf.weight)()
   let raw_line = (tf.line)()
   let line_h = if raw_line > 0.0 { self.sp(raw_line) } else { tree_theme().text_line * font_size }
   let wrap = max_lines > 1
@@ -1976,6 +1987,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
       c.w == w &&
       c.h == h &&
       c.font_size == font_size &&
+      c.weight == weight &&
       c.line_h == line_h &&
       c.wrap == wrap &&
       c.trim == tf.trim &&
@@ -2084,7 +2096,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
     pad_r: 0.0,
     pad_b: 0.0,
     font_size: font_size,
-    weight: weight_regular,
+    weight: weight,
     line_h: line_h,
     wrap: wrap,
     trim: tf.trim,
@@ -2185,6 +2197,7 @@ fn Ctx::paint_tree_field_held(self : Ctx, id : view::NodeId, tf : TreeField, x :
       pad_x: fb.pad_l,
       pad_y: fb.pad_t,
       font_size: fb.font_size,
+      weight: fb.weight,
       line_h: fb.line_h,
       wrap: fb.wrap,
       trim: fb.trim,
