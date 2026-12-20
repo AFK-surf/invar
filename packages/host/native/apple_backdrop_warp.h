@@ -130,6 +130,7 @@ static NSDictionary<NSString *, id<CAAction>> *mb_bw_no_actions(void) {
       @"opacity": n,
       @"meshTransform": n,
       @"filters": n,
+      @"filters.gaussianBlur.inputRadius": n,
       @"sublayers": n,
       @"hidden": n,
       @"backgroundColor": n,
@@ -480,7 +481,12 @@ int32_t mb_backdrop_warp_play(
     [dims addObject:@(d * o)];
     [keyTimes addObject:@((double)i / denom)];
   }
-  mb_bw_remove_anims(slot);
+  // Atomically replace any in-flight animations before flushing the implicit transaction.
+  // Using kCAFillModeBoth + aligned beginTime prevents a 1-frame flash of the model layer (last frame)
+  // before the new keyframes start sampling, and addAnimation:forKey: replaces existing keys without
+  // an intermediate un-animated remove gap. All layers install mb_bw_no_actions() so implicit actions
+  // are already suppressed without calling [CATransaction commit] (forbidden by host_remote audit).
+  slot->hideGen++;
   slot.backdrop.hidden = NO;
   slot.dimLayer.hidden = NO;
 
@@ -492,38 +498,46 @@ int32_t mb_backdrop_warp_play(
   slot.backdrop.opacity = (float)lastOp;
   slot.dimLayer.opacity = (float)lastDim;
 
+  CFTimeInterval mediaNow = CACurrentMediaTime();
+  CFTimeInterval bdBegin = [slot.backdrop convertTime:mediaNow fromLayer:nil];
+  CFTimeInterval dimBegin = [slot.dimLayer convertTime:mediaNow fromLayer:nil];
   CFTimeInterval dur = duration_ms / 1000.0;
+
   CAKeyframeAnimation *meshAnim = [CAKeyframeAnimation animationWithKeyPath:@"meshTransform"];
   meshAnim.values = meshes;
   meshAnim.keyTimes = keyTimes;
   meshAnim.calculationMode = kCAAnimationLinear;
+  meshAnim.beginTime = bdBegin;
   meshAnim.duration = dur;
   meshAnim.removedOnCompletion = NO;
-  meshAnim.fillMode = kCAFillModeForwards;
+  meshAnim.fillMode = kCAFillModeBoth;
 
   CAKeyframeAnimation *blurAnim = [CAKeyframeAnimation animationWithKeyPath:@"filters.gaussianBlur.inputRadius"];
   blurAnim.values = blurs;
   blurAnim.keyTimes = keyTimes;
   blurAnim.calculationMode = kCAAnimationLinear;
+  blurAnim.beginTime = bdBegin;
   blurAnim.duration = dur;
   blurAnim.removedOnCompletion = NO;
-  blurAnim.fillMode = kCAFillModeForwards;
+  blurAnim.fillMode = kCAFillModeBoth;
 
   CAKeyframeAnimation *opAnim = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
   opAnim.values = opacities;
   opAnim.keyTimes = keyTimes;
   opAnim.calculationMode = kCAAnimationLinear;
+  opAnim.beginTime = bdBegin;
   opAnim.duration = dur;
   opAnim.removedOnCompletion = NO;
-  opAnim.fillMode = kCAFillModeForwards;
+  opAnim.fillMode = kCAFillModeBoth;
 
   CAKeyframeAnimation *dimAnim = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
   dimAnim.values = dims;
   dimAnim.keyTimes = keyTimes;
   dimAnim.calculationMode = kCAAnimationLinear;
+  dimAnim.beginTime = dimBegin;
   dimAnim.duration = dur;
   dimAnim.removedOnCompletion = NO;
-  dimAnim.fillMode = kCAFillModeForwards;
+  dimAnim.fillMode = kCAFillModeBoth;
 
   // If the final frame settles at near-zero opacity, hide layers via CAAnimationDelegate on completion
   // (only when finished == YES and hideGen still matches) so backdrop stops sampling without timer races.
