@@ -8388,6 +8388,9 @@ int mb_host_thread_rusage(double *out) {
   return 0;
 }
 
+// (the thread's runqueue wait, @hostapi.thread_run_delay_ms: Linux and Android's schedstat alone say it)
+double mb_host_thread_run_delay_ms(void) { return -1.0; }
+
 // The display's refresh rate in Hz (@hostapi.display_hz; 0: unknown).
 double mb_host_display_hz(void) {
   double period = display_period();

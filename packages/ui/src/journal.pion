@@ -361,6 +361,8 @@ struct SummaryExtra {
   worst_why : Option[WorstFrameWhy]
   worst_glyphs : Option[WorstFrameGlyphs]
   worst_stages : Option[WorstFrameStages]
+  // (the worst frame's runqueue wait in ms over its own work, -1 where the host does not say it)
+  worst_run_delay_ms : Double
   // (times the atlas started over, every glyph forgotten (glyphs_forget), and the window's scale changed, in the window)
   atlas_resets : Int
   scale_changes : Int
@@ -712,6 +714,7 @@ fn journal_reset() -> Unit {
   journal_worst_why.v = Option::None
   journal_worst_glyphs.v = Option::None
   journal_worst_stages.v = Option::None
+  journal_worst_run_delay_ms.v = -1.0
   paint_glyph_drawn.v = 0
   journal_blocks_made.v = view_paint_work.made
   journal_atlas_resets.v = 0
@@ -1044,15 +1047,31 @@ fn journal_event(what : String, start : Double, c0? : Double) -> Unit {
 }
 
 ///|
+/// Whether a foreground frame whose own work took `frame_total_ms` would be kept as its window's worst so far
+/// (journal_frame): what app.pion asks before it reads the thread's runqueue wait as the frame's work ends.
+fn journal_might_be_worst(frame_total_ms : Double) -> Bool {
+  if frame_total_ms < 0.0 || frame_total_ms > 60000.0 {
+    return false
+  }
+  match journal_worst_frame.v {
+    Some(cur) => frame_total_ms > cur.total_ms
+    Option::None => true
+  }
+}
+
+///|
 /// A frame's work from `tw` (its tree brought) and its own from `t0`, presented from `t3` to `t4`: kept, and the
 /// interval closed by it.
-fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw? : Double, c3? : Double, c4? : Double, frame_notes? : Option[Array[(String, Double)]], rusage? : Bool) -> Unit {
+fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw? : Double, c3? : Double, c4? : Double, frame_notes? : Option[Array[(String, Double)]], rusage? : Bool, rd0? : Double, rd1? : Double) -> Unit {
   let cw = cw.unwrap_or(-1.0)
   let c3 = c3.unwrap_or(-1.0)
   let c4 = c4.unwrap_or(-1.0)
   let frame_notes = match frame_notes { Some(v) => v, None => Option::None }
   // (the thread's counts as the frame began and as its own work ended, frame_rusage_began/_ended: both said)
   let rusage = rusage.unwrap_or(false)
+  // (the thread's runqueue wait as the frame began and as its own work ended, hostapi::thread_run_delay_ms: -1 unsaid)
+  let rd0 = rd0.unwrap_or(-1.0)
+  let rd1 = rd1.unwrap_or(-1.0)
 
   let why = if t3 - tw < probe_slow_ms {
     ""
@@ -1184,34 +1203,29 @@ fn journal_frame(c : Ctx, tw : Double, t0 : Double, t3 : Double, t4 : Double, cw
     }
     shown_counts[shown_slot.v * 4] += 1
     let frame_total_ms = t3 - tw
-    if frame_total_ms >= 0.0 && frame_total_ms <= 60000.0 {
-      let better = match journal_worst_frame.v {
-        Some(cur) => frame_total_ms > cur.total_ms
-        Option::None => true
-      }
-      if better {
-        journal_worst_frame.v = Some(WorstFrame::{
-          total_ms: frame_total_ms,
-          tree_ms: tree_ms,
-          msgs_ms: msgs,
-          paint_ms: c.t_paint,
-        })
-        journal_worst_why.v = Some(WorstFrameWhy::{
-          cpu_ms: journal_cpu_delta(cw, c3),
-          note: why_note,
-          note_ms: why_note_ms,
-          glyph_ms: why_glyph_ms,
-          vol_switches: if rusage { journal_count_delta(frame_rusage_began[0], frame_rusage_ended[0]) } else { -1 },
-          invol_switches: if rusage { journal_count_delta(frame_rusage_began[1], frame_rusage_ended[1]) } else { -1 },
-          major_faults: if rusage { journal_count_delta(frame_rusage_began[2], frame_rusage_ended[2]) } else { -1 },
-        })
-        journal_worst_glyphs.v = Some(WorstFrameGlyphs::{ blocks_made, glyphs_drawn })
-        journal_worst_stages.v = Some(WorstFrameStages::{
-          build_ms: build_ms,
-          layout_ms: dmax(0.0, c.t_layout),
-          fx_ms: dmax(0.0, probe_fx_ms.v),
-        })
-      }
+    if journal_might_be_worst(frame_total_ms) {
+      journal_worst_frame.v = Some(WorstFrame::{
+        total_ms: frame_total_ms,
+        tree_ms: tree_ms,
+        msgs_ms: msgs,
+        paint_ms: c.t_paint,
+      })
+      journal_worst_why.v = Some(WorstFrameWhy::{
+        cpu_ms: journal_cpu_delta(cw, c3),
+        note: why_note,
+        note_ms: why_note_ms,
+        glyph_ms: why_glyph_ms,
+        vol_switches: if rusage { journal_count_delta(frame_rusage_began[0], frame_rusage_ended[0]) } else { -1 },
+        invol_switches: if rusage { journal_count_delta(frame_rusage_began[1], frame_rusage_ended[1]) } else { -1 },
+        major_faults: if rusage { journal_count_delta(frame_rusage_began[2], frame_rusage_ended[2]) } else { -1 },
+      })
+      journal_worst_glyphs.v = Some(WorstFrameGlyphs::{ blocks_made, glyphs_drawn })
+      journal_worst_stages.v = Some(WorstFrameStages::{
+        build_ms: build_ms,
+        layout_ms: dmax(0.0, c.t_layout),
+        fx_ms: dmax(0.0, probe_fx_ms.v),
+      })
+      journal_worst_run_delay_ms.v = journal_cpu_delta(rd0, rd1)
     }
     // (the frame's parts, for its seal to tell which was most where it is a slow moved_laid one: journal_mlo8_count)
     journal_mlo8_took[0] = frame_total_ms
@@ -1507,6 +1521,7 @@ fn journal_said_shown(at : Double) -> Unit {
     worst_why: journal_worst_why.v,
     worst_glyphs: journal_worst_glyphs.v,
     worst_stages: journal_worst_stages.v,
+    worst_run_delay_ms: journal_worst_run_delay_ms.v,
     atlas_resets: journal_atlas_resets.v,
     scale_changes: journal_scale_changes.v,
     atlas_resets_face: journal_atlas_resets_face.v,
@@ -1566,6 +1581,7 @@ fn journal_said_shown(at : Double) -> Unit {
   journal_worst_why.v = Option::None
   journal_worst_glyphs.v = Option::None
   journal_worst_stages.v = Option::None
+  journal_worst_run_delay_ms.v = -1.0
   journal_atlas_resets.v = 0
   journal_atlas_resets_reasons_clear()
   journal_scale_changes.v = 0
@@ -1842,6 +1858,16 @@ pub fn HangSummary::worst_frame_stages(self : HangSummary) -> Option[WorstFrameS
 }
 
 ///|
+/// The time the heaviest foreground presented frame of this summary window waited on a runqueue over its own work, in
+/// ms (hostapi::thread_run_delay_ms): -1 where the host does not say it, or no frame was kept.
+pub fn HangSummary::worst_frame_run_delay_ms(self : HangSummary) -> Double {
+  match summary_extra_of(self) {
+    Some(e) => e.worst_run_delay_ms
+    Option::None => -1.0
+  }
+}
+
+///|
 /// The times in this summary window the glyph atlas started over (every glyph forgotten, drawn again as next asked
 /// for) and the window's scale changed between kept frames: (0, 0) where none, or the summary is not one of the recent
 /// kept.
@@ -1999,6 +2025,7 @@ pub fn HangSummary::json(self : HangSummary) -> codec::Json {
           o.set("worst_vol_switches", codec::Json::number(w.vol_switches.to_double()))
           o.set("worst_invol_switches", codec::Json::number(w.invol_switches.to_double()))
           o.set("worst_major_faults", codec::Json::number(w.major_faults.to_double()))
+          o.set("worst_run_delay_ms", codec::Json::number(if e.worst_run_delay_ms < 0.0 { -1.0 } else { journal_ms(e.worst_run_delay_ms) }))
         }
         Option::None => ()
       }

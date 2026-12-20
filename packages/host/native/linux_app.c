@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <locale.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -5167,6 +5168,66 @@ int mb_host_thread_rusage(double *out) {
   out[1] = (double)u.ru_nivcsw;
   out[2] = (double)u.ru_majflt;
   return 1;
+}
+
+// The second field of /proc/<tid>/schedstat (Documentation/scheduler/sched-stats.rst: "<run_ns> <wait_ns>
+// <timeslices>"), the time the thread has waited on a runqueue, into *out_ms; 0 where buf[0..n) is not that.
+static int parse_schedstat_wait_ms(const char *buf, size_t n, double *out_ms) {
+  size_t i = 0;
+  while (i < n && (buf[i] == ' ' || buf[i] == '\t')) i++;
+  size_t run_from = i;
+  while (i < n && buf[i] >= '0' && buf[i] <= '9') i++;
+  if (i == run_from) return 0;
+  size_t gap_from = i;
+  while (i < n && (buf[i] == ' ' || buf[i] == '\t')) i++;
+  if (i == gap_from) return 0;
+  size_t wait_from = i;
+  uint64_t ns = 0;
+  while (i < n && buf[i] >= '0' && buf[i] <= '9') {
+    uint64_t d = (uint64_t)(buf[i] - '0');
+    if (ns > (UINT64_MAX - d) / 10) return 0;
+    ns = ns * 10 + d;
+    i++;
+  }
+  if (i == wait_from) return 0;
+  // (a separator must follow: a field cut by the buffer's end is not read short)
+  if (i >= n || (buf[i] != ' ' && buf[i] != '\t' && buf[i] != '\n' && buf[i] != '\r')) return 0;
+  *out_ms = (double)ns / 1e6;
+  return 1;
+}
+
+// The calling thread's time waiting on a runqueue so far (@hostapi.thread_run_delay_ms), in ms (-1: unsupported). A
+// kernel without schedstats or a sandbox refusing the file is not asked again.
+double mb_host_thread_run_delay_ms(void) {
+  static int schedstat_disabled = 0;
+  if (__atomic_load_n(&schedstat_disabled, __ATOMIC_RELAXED)) return -1.0;
+  int fd = -1;
+  for (int tries = 0; tries < 4; tries++) {
+    fd = open("/proc/thread-self/schedstat", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0 || errno != EINTR) break;
+  }
+  if (fd < 0) {
+    if (errno == ENOENT || errno == EACCES || errno == EPERM) __atomic_store_n(&schedstat_disabled, 1, __ATOMIC_RELAXED);
+    return -1.0;
+  }
+  // (at most 4 reads, EINTR's counted; procfs gives the whole line at once, so one read where it ends in '\n')
+  char buf[128];
+  size_t got = 0;
+  for (int reads = 0; reads < 4 && got < sizeof(buf) - 1; reads++) {
+    ssize_t r = read(fd, buf + got, sizeof(buf) - 1 - got);
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      return -1.0;
+    }
+    if (r == 0) break;
+    got += (size_t)r;
+    if (memchr(buf, '\n', got) != NULL) break;
+  }
+  close(fd);
+  buf[got] = '\0';
+  double ms = -1.0;
+  return parse_schedstat_wait_ms(buf, got, &ms) ? ms : -1.0;
 }
 
 // The display's refresh rate in Hz (display_hz; 0: unknown).

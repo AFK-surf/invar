@@ -1695,6 +1695,10 @@ let journal_worst_glyphs : signals::Ref[Option[WorstFrameGlyphs]] = signals::ref
 // fx_frame_start ms (journal_frame), put back with journal_worst_glyphs
 let journal_worst_stages : signals::Ref[Option[WorstFrameStages]] = signals::ref_new(Option::None)
 
+// invar-process-global: process-wide performance/telemetry/journal state: the worst frame's runqueue wait in ms
+// (hostapi::thread_run_delay_ms's rise over its own work; -1: not said), put back with journal_worst_stages
+let journal_worst_run_delay_ms : signals::Ref[Double] = signals::ref_new(-1.0)
+
 // a window's (window_kept.pion, beside journal_tree_work): blocks made (its view_paint_work.made) as its last frame
 // was kept
 let journal_blocks_made : signals::Ref[Int] = signals::ref_new(0)

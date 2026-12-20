@@ -343,6 +343,7 @@ elif [ "$CI_FAST" -eq 0 ]; then
     mb_host_app_scheme
     mb_host_display_hz
     mb_host_thread_rusage
+    mb_host_thread_run_delay_ms
     mb_host_present_sample
     mb_host_present_stages
     mb_host_present_classes
