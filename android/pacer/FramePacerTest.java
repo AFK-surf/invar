@@ -487,8 +487,9 @@ public final class FramePacerTest {
     /**
      * The field focused and the keyboard up over a page with a spinner paced at 30 Hz: typed into only while keys are
      * struck (a burst, FramePacer.TYPING_BURST_NS). Read, the spinner is paced at its own rate; a key struck says the
-     * display's highest at once and leaves paced; the keys stopped, it goes back to paced though the field keeps the
-     * focus; struck again, the highest again.
+     * display's highest at once and leaves paced; the keys stopped, the highest is kept its second (as after any motion,
+     * no 120 <-> 30 Hz bounce on the spinner's next step), then it goes back to paced though the field keeps the focus;
+     * struck again, the highest again.
      */
     static void typingBurstPacedCase() {
         Phone ph = new Phone(120, 3, true, 200_000);
@@ -510,14 +511,17 @@ public final class FramePacerTest {
         ph.runUntil(Math.round(750e6));
         float typing = ph.rate;
         boolean typingPaced = ph.pacer.isPacedActive();
-        // the last key at 700 ms: the burst over at 1200 ms, the spinner paced again from its next frame
+        // the last key at 700 ms: the burst over at 1200 ms, the highest kept its second, the spinner paced again after
         ph.runUntil(Math.round(1150e6));
         float burstTail = ph.rate;
         ph.runUntil(Math.round(1500e6));
+        float lapsedHeld = ph.rate;
+        boolean lapsedHeldPaced = ph.pacer.isPacedActive();
+        ph.runUntil(Math.round(2400e6));
         float stopped = ph.rate;
         boolean stoppedPaced = ph.pacer.isPacedActive();
-        ph.type(Math.round(1600e6));
-        ph.runUntil(Math.round(1610e6));
+        ph.type(Math.round(2500e6));
+        ph.runUntil(Math.round(2510e6));
         float again = ph.rate;
         boolean againPaced = ph.pacer.isPacedActive();
         check("typing burst: the field focused, a page read paced at its own rate", reading == 30f && readingPaced,
@@ -525,6 +529,8 @@ public final class FramePacerTest {
         check("typing burst: a key struck says the highest rate and leaves paced", typing == 120f && !typingPaced,
                 "rate " + typing + ", paced " + typingPaced);
         check("typing burst: the highest rate kept within the burst", burstTail == 120f, "rate " + burstTail);
+        check("typing burst: the burst lapsed, the highest kept its second (no bounce to paced on the next step)",
+                lapsedHeld == 120f && !lapsedHeldPaced, "rate " + lapsedHeld + ", paced " + lapsedHeldPaced);
         check("typing burst: the keys stopped, paced again with the field still focused",
                 stopped == 30f && stoppedPaced, "rate " + stopped + ", paced " + stoppedPaced);
         check("typing burst: struck again, the highest rate at once", again == 120f && !againPaced,
@@ -978,21 +984,39 @@ public final class FramePacerTest {
             staggered.main(burstStart, staggered.pacer::wantFrame);
             staggered.runUntil(burstStart + 120_000_000L);
             long interval = externalVsyncs.size() == 2 ? externalVsyncs.get(1) - externalVsyncs.get(0) : 0;
+            // (at 120 Hz fixed the first request lands while the paced frame of that vsync is drawn: that frame says the
+            // highest for it already, and the external frame after keeps it, no 120 -> 20 -> 120 bounce)
+            boolean liftedBefore = false, bounced = false;
+            for (double[] r : staggered.rates) {
+                if (r[1] == 120f && r[0] >= burstStart && externalVsyncs.size() > 0 && r[0] < externalVsyncs.get(0)) {
+                    liftedBefore = true;
+                }
+            }
+            boolean seenHigh = false;
+            for (double[] r : staggered.rates) {
+                if (r[1] == 120f) seenHigh = true;
+                else if (seenHigh) bounced = true;
+            }
             check("unqueued external requests lift on the second adjacent frame (LTPO=" + ltpo + ")",
-                    interval == (ltpo ? 50_000_000L : staggered.period)
-                            && externalRates.get(0) == 20f && externalRates.get(1) == 120f,
-                    "rates=" + externalRates + ", intervalNs=" + interval);
+                    interval == (ltpo ? 50_000_000L : staggered.period) && !bounced
+                            && (externalRates.get(0) == 20f || (!ltpo && liftedBefore)) && externalRates.get(1) == 120f,
+                    "rates=" + externalRates + ", intervalNs=" + interval + ", liftedBefore=" + liftedBefore
+                            + ", bounced=" + bounced);
         }
     }
 
-    /** 4. glSettling() lifts 20 Hz immediately before next paced frame, holds >1.5s without app frames, restores after. */
+    /**
+     * 4. glSettling() lifts 20 Hz immediately before the next paced frame; the highest rate is then kept its full second
+     * after the settle ends (no 120 <-> 20 Hz bounce on the spinner's next step), paced 20 Hz again after it; a settle
+     * of >1.5 s without app frames holds it, released after the end.
+     */
     static void pacedNonPacedActiveLiftsCase() {
         Phone ph = new Phone(120, 3, true, 200_000);
         ph.app = new App() {
             @Override public double work(int f, double now) { return 1.0; }
             @Override public double gpu(int f, double now) { return 1.0; }
             @Override public boolean more(int f, double now) { return false; }
-            @Override public float paced(int f, double now) { return now < 650 ? 20f : 0f; }
+            @Override public float paced(int f, double now) { return now < 2700 ? 20f : 0f; }
         };
         ph.main(Math.round(100e6), ph.pacer::wantPacedFrame);
         ph.runUntil(Math.round(305e6));
@@ -1009,25 +1033,199 @@ public final class FramePacerTest {
         for (double[] r : ph.rates) {
             if (r[0] >= 315e6 && r[0] <= 580e6 && r[1] == 20f) stayedHighDuringSettle = false;
         }
-        // End GL settle at 585ms: next paced frame (~600ms) restores 20 Hz
+        // End GL settle at 585ms: the spinner's next steps (~600, ~650ms) keep 120 Hz (the settle's second running).
         ph.at(Math.round(585e6), () -> ph.glSettling = false);
-        ph.runUntil(Math.round(630e6));
+        ph.runUntil(Math.round(660e6));
+        boolean heldAfterSettle = ph.rate == 120f && !ph.pacer.isPacedActive();
+        // A second after the settle ended: released, the spinner's next step paced 20 Hz again (not held at 120 for good).
+        ph.runUntil(Math.round(1700e6));
         boolean resumedPaced = ph.rate == 20f && ph.pacer.isPacedActive();
-        // Sustained glSettling (>1.5s with NO app frames at all): stillFor must NOT drop rate early
-        ph.at(Math.round(640e6), () -> {
+        long early = 0;
+        for (double[] r : ph.rates) {
+            if (r[0] > 585e6 && r[0] < 1500e6) early++;
+        }
+        boolean noEarlyBounce = early == 0;
+        // Sustained glSettling (>1.5s with NO app frames once the spinner stops at 2.7 s): stillFor must NOT drop early
+        ph.at(Math.round(1710e6), () -> {
             ph.glSettling = true;
             ph.postDrawing(ph.pacer::recheckRate);
         });
-        ph.runUntil(Math.round(2200e6));
+        ph.runUntil(Math.round(4300e6));
         boolean heldOver1500ms = ph.rate == 120f;
-        ph.at(Math.round(2210e6), () -> ph.glSettling = false);
-        ph.runUntil(Math.round(3600e6));
+        ph.at(Math.round(4310e6), () -> ph.glSettling = false);
+        ph.runUntil(Math.round(5600e6));
         boolean releasedAfterEnd = ph.rate == 0f;
-        check("glSettling lifts immediately, holds >1.5s without app frames, restores 20 Hz, releases after end",
-                pacedBefore && liftedImmediately && stayedHighDuringSettle && resumedPaced
-                        && heldOver1500ms && releasedAfterEnd,
+        check("glSettling lifts immediately, keeps 120 Hz its second after the settle, restores 20 Hz, holds >1.5s, releases",
+                pacedBefore && liftedImmediately && stayedHighDuringSettle && heldAfterSettle && noEarlyBounce
+                        && resumedPaced && heldOver1500ms && releasedAfterEnd,
                 "before=" + pacedBefore + ", immediate=" + liftedImmediately + ", highDuring=" + stayedHighDuringSettle
+                        + ", heldAfter=" + heldAfterSettle + ", noEarlyBounce=" + noEarlyBounce + " (" + early + ")"
                         + ", resumed=" + resumedPaced + ", held1.5s=" + heldOver1500ms + ", released=" + releasedAfterEnd);
+    }
+
+    /**
+     * 4c. A stream's page (real phone, 2026-12: 1,211 setFrameRate in 78 s, 28 display mode changes): a 20 Hz spinner
+     * runs on while the page settles (glSettling) or moves a little (an update coming in) every 200 ms for 30 ms. The
+     * highest rate is kept for the whole stream, not bounced 120 <-> 20 Hz on every burst; a second after the last burst
+     * the spinner is paced 20 Hz again.
+     */
+    static void streamingBurstsKeepHighRateCase() {
+        for (int kind = 0; kind < 2; kind++) {
+            for (boolean ltpo : new boolean[] {false, true}) {
+                final boolean settle = kind == 0;
+                Phone ph = new Phone(120, 3, true, 200_000);
+                ph.ltpo = ltpo;
+                final double first = 300, last = 2800;
+                ph.app = new App() {
+                    @Override public double work(int f, double now) { return 1.0; }
+                    @Override public double gpu(int f, double now) { return 1.0; }
+                    @Override public boolean more(int f, double now) {
+                        return !settle && now >= first && now < last && (now - first) % 200 < 30;
+                    }
+                    @Override public float paced(int f, double now) { return 20f; }
+                };
+                ph.main(Math.round(100e6), ph.pacer::wantPacedFrame);
+                double lastBurst = first;
+                for (double t = first; t < last; t += 200) {
+                    lastBurst = t;
+                    long at = Math.round(t * 1e6);
+                    if (settle) {
+                        ph.at(at, () -> {
+                            ph.glSettling = true;
+                            ph.postDrawing(ph.pacer::recheckRate);
+                        });
+                        ph.at(at + 30_000_000L, () -> ph.glSettling = false);
+                    } else {
+                        ph.main(at, ph.pacer::wantFrame);
+                    }
+                }
+                ph.runUntil(Math.round(first * 1e6) - 1);
+                boolean pacedBefore = ph.rate == 20f && ph.pacer.isPacedActive();
+                ph.runUntil(Math.round(last * 1e6));
+                double lifted = -1;
+                int drops = 0, calls = ph.rates.size();
+                for (double[] r : ph.rates) {
+                    if (r[1] == 120f && lifted < 0) lifted = r[0];
+                    if (lifted >= 0 && r[1] != 120f) drops++;
+                }
+                boolean heldThrough = ph.rate == 120f && lifted >= 0 && lifted < (first + 60) * 1e6 && drops == 0
+                        && calls <= 2;
+                // the bursts stop (the last at 2.7 s, over at 2.73 s): 120 Hz kept its second, nothing said before it ran
+                // out (no early 0), then the spinner paced 20 Hz again (straight, or through 0 for the step's 50 ms)
+                long lastBurstEnd = Math.round((lastBurst + 30) * 1e6);
+                ph.runUntil(lastBurstEnd + 1_200_000_000L);
+                StringBuilder tail = new StringBuilder();
+                double back = -1, firstTail = -1;
+                int beforeTail = 0;
+                for (double[] r : ph.rates) {
+                    if (r[0] <= lastBurstEnd) {
+                        beforeTail++;
+                        continue;
+                    }
+                    if (firstTail < 0) firstTail = r[0];
+                    if (r[1] == 20f && back < 0) back = r[0];
+                    tail.append(r[1]).append(' ');
+                }
+                String t = tail.toString().trim();
+                boolean pacedAfter = ph.rate == 20f && ph.pacer.isPacedActive() && beforeTail == calls
+                        && firstTail >= lastBurstEnd + 950e6 && (t.equals("20.0") || t.equals("0.0 20.0"))
+                        && back - firstTail <= 60e6;
+                check("streaming " + (settle ? "glSettling" : "motion") + " bursts every 200 ms over a 20 Hz spinner keep 120 Hz"
+                                + " (no 120<->20 bounce), paced 20 Hz a second after (LTPO=" + ltpo + ")",
+                        pacedBefore && heldThrough && pacedAfter,
+                        "before=" + pacedBefore + ", setRate calls=" + calls + ", drops=" + drops + ", liftedMs="
+                                + (lifted / 1e6) + ", tail=[" + t + "] from " + ((firstTail - lastBurstEnd) / 1e6)
+                                + " ms after the last burst, 20 Hz at " + ((back - lastBurstEnd) / 1e6) + " ms"
+                                + ", rate=" + ph.rate);
+            }
+        }
+    }
+
+    /**
+     * 4d. Paced steps asked for on every vsync the display gives (a 60 Hz paced motion on a 60 Hz display whose highest
+     * is 120, a 20 Hz spinner on a 20 Hz one): a frame is asked for whenever the countdown runs out, and that frame moves
+     * nothing. The countdown runs out all the same, straight to the paced rate (no 0 between); a frame that moves on
+     * that very vsync keeps the highest instead (never let go to 0 under a motion).
+     */
+    static void pacedEveryVsyncCountdownRunsOutCase() {
+        for (int hz : new int[] {60, 20}) {
+            long switchAt = -1;
+            for (int variant = 0; variant < 3; variant++) {
+                final boolean moveAtBoundary = variant == 1, failAtBoundary = variant == 2;
+                Phone ph = new Phone(hz, 3, true, 200_000);
+                ph.pacer.topRate = 120f;
+                final float pacedRate = hz;
+                // (the one frame that went to the paced rate before, now moving: the frame the run-out second waits for)
+                final double moveFrom = (switchAt - 0.8 * ph.period) / 1e6, moveTo = switchAt / 1e6 + 0.1;
+                final boolean move = moveAtBoundary;
+                final int[] moving = {0};
+                // (variant 2: that frame's paced rate fails to be said once, and no app frame comes after it)
+                final boolean[] failing = {false}, stopped = {false};
+                ph.app = new App() {
+                    @Override public double work(int f, double now) { return 1.0; }
+                    @Override public double gpu(int f, double now) { return 1.0; }
+                    @Override public boolean more(int f, double now) {
+                        boolean m = move && now >= moveFrom && now < moveTo;
+                        if (m) moving[0]++;
+                        return m;
+                    }
+                    @Override public float paced(int f, double now) {
+                        if (failAtBoundary && !failing[0] && now >= moveFrom && now < moveTo) {
+                            failing[0] = true;
+                            ph.failNextSetRate = 1;
+                        }
+                        return stopped[0] ? 0f : pacedRate;
+                    }
+                };
+                ph.onFrameEnded = (ext, rate) -> {
+                    if (failing[0] && !stopped[0]) {
+                        stopped[0] = true;
+                        ph.pacer.clearWake();
+                    }
+                };
+                ph.main(Math.round(100e6), ph.pacer::wantPacedFrame);
+                ph.at(Math.round(400e6), () -> {
+                    ph.glSettling = true;
+                    ph.postDrawing(ph.pacer::recheckRate);
+                });
+                ph.at(Math.round(500e6), () -> ph.glSettling = false);
+                ph.runUntil(Math.round(15_000e6));
+                StringBuilder seq = new StringBuilder();
+                long down = -1, lift = -1;
+                boolean zero = false;
+                for (double[] r : ph.rates) {
+                    if (r[1] == 0f) zero = true;
+                    seq.append(r[1]).append(' ');
+                    if (r[1] == 120f && lift < 0) lift = Math.round(r[0]);
+                    if (lift >= 0 && r[1] != 120f && down < 0) down = Math.round(r[0]);
+                }
+                String s = seq.toString().trim();
+                // the countdown: the highest rate's worth of vsyncs (120) at the display's own, from the settle's end
+                long due = 500_000_000L + 120L * ph.period;
+                if (variant == 0) {
+                    switchAt = down;
+                    check("paced steps asked for on every vsync (" + hz + " Hz display, highest 120): the second runs out"
+                                    + " straight to " + hz + " Hz",
+                            s.equals(pacedRate + " 120.0 " + pacedRate) && ph.rate == pacedRate && ph.pacer.isPacedActive()
+                                    && down >= due - 2 * ph.period && down <= due + 3 * ph.period,
+                            "rates=[" + s + "], down at " + (down / 1e6) + " ms (due " + (due / 1e6) + "), frames "
+                                    + ph.drawn.size());
+                } else if (failAtBoundary) {
+                    check("paced steps asked for on every vsync (" + hz + " Hz display): the paced rate failing to be said as"
+                                    + " the second runs out, no frame after, lets go to 0 at the next vsyncs",
+                            failing[0] && ph.failNextSetRate == 0 && s.equals(pacedRate + " 120.0 0.0") && ph.rate == 0f
+                                    && down >= switchAt && down <= switchAt + 3 * ph.period,
+                            "rates=[" + s + "], failed at " + (switchAt / 1e6) + " ms, down at " + (down / 1e6) + " ms");
+                } else {
+                    check("paced steps asked for on every vsync (" + hz + " Hz display): a motion on the vsync the second"
+                                    + " runs out keeps the highest, then paced " + hz + " Hz a second after it",
+                            moving[0] == 1 && !zero && down >= switchAt + 119L * ph.period
+                                    && s.equals(pacedRate + " 120.0 " + pacedRate) && ph.rate == pacedRate,
+                            "rates=[" + s + "], moving frames " + moving[0] + " at " + (switchAt / 1e6) + " ms, down at "
+                                    + (down / 1e6) + " ms");
+                }
+            }
+        }
     }
 
     /** 4b. Opus B1 regression: normal swipe rate releases to 0 after 1s even while a native WebView/video has pictureActive=true. */
@@ -1706,9 +1904,10 @@ public final class FramePacerTest {
         ph.pacer.ended(false, false, b2.following, 20f, b2.externalDemand);
         float rateT1 = ph.rate;
 
+        // (T+1's paced step keeps the highest T said for its second rather than bouncing back to 20 Hz)
         boolean ok = !tk1.external && !b1.externalDemand && rateT == 120f
-                && tk2.external && b2.externalDemand && rateT1 == 20f;
-        check("wantFrame() between takeRender() and begin() is not stolen by T (T+1 keeps external and returns to 20 Hz)",
+                && tk2.external && b2.externalDemand && rateT1 == 120f && !ph.pacer.isPacedActive();
+        check("wantFrame() between takeRender() and begin() is not stolen by T (T+1 keeps external and T's 120 Hz)",
                 ok, "tk1.ext=" + tk1.external + ", rateT=" + rateT + ", tk2.ext=" + tk2.external + ", rateT1=" + rateT1);
     }
 
@@ -2871,7 +3070,10 @@ public final class FramePacerTest {
                 && ph.pacer.consumePacedExit()
                 && !ph.pacer.consumePacedExit();
 
-        // Re-enter paced mode, then exit via typingChanged(): consumePacedExit() is true once.
+        // Re-enter paced mode (the highest said let go first: a paced step keeps it its second), then exit via
+        // typingChanged(): consumePacedExit() is true once.
+        boolean heldOnPacedStep = !ph.pacer.applyRate(false, false, false, 20f, false) && ph.rate == 120f;
+        ph.pacer.sayRate(false);
         ph.pacer.applyRate(false, false, false, 20f, false);
         ph.typing = true;
         ph.pacer.typed();
@@ -2882,6 +3084,7 @@ public final class FramePacerTest {
         ph.typing = false;
 
         // Re-enter paced mode, then exit via recheckRate() on settling: consumePacedExit() is true once.
+        ph.pacer.sayRate(false);
         ph.pacer.applyRate(false, false, false, 20f, false);
         ph.glSettling = true;
         ph.pacer.recheckRate();
@@ -2911,8 +3114,9 @@ public final class FramePacerTest {
                 && FramePacer.isPacedTiming(false, 50_000_000L, 60f);
 
         check("paced exit and stale LTPO period preserve paced GL timing without masking interactive 60/120Hz swaps",
-                enteredPaced && touchExit && typingExit && recheckExit && nonPacedNoFlag && resetClears && timingMatrix,
-                "entered=" + enteredPaced + ", touch=" + touchExit + ", typing=" + typingExit
+                enteredPaced && touchExit && heldOnPacedStep && typingExit && recheckExit && nonPacedNoFlag && resetClears
+                        && timingMatrix,
+                "entered=" + enteredPaced + ", touch=" + touchExit + ", held=" + heldOnPacedStep + ", typing=" + typingExit
                         + ", recheck=" + recheckExit + ", nonPaced=" + nonPacedNoFlag
                         + ", reset=" + resetClears + ", matrix=" + timingMatrix);
     }
@@ -3167,6 +3371,8 @@ public final class FramePacerTest {
         isolatedPacedUpdatesCase(true);
         pacedExternalBurstLiftsCase();
         pacedNonPacedActiveLiftsCase();
+        streamingBurstsKeepHighRateCase();
+        pacedEveryVsyncCountdownRunsOutCase();
         motionRateReleasesWithNativeViewAnimatingCase();
         pacedStopExitsLowRateCase();
         surfaceResetInvalidatesStillForCase();

@@ -65,6 +65,11 @@ final class RateVoter {
     private int moved;
     /** The motion whose end is being counted down to saying no rate (drawing thread; -1 none). */
     private int stillFrom = -1;
+    /**
+     * Whether that countdown ran out with a frame asked for (drawing thread): the frame says it, let go unless it moves
+     * something (a paced step goes straight to its rate), the next vsync's callback letting go if it never comes.
+     */
+    private boolean stillDue;
 
     RateVoter(FramePacer.Platform p, Probe probe) {
         this.p = p;
@@ -98,15 +103,32 @@ final class RateVoter {
         drawn++;
         if (paced > 0 && !more && !later && !touching && !probe.typing() && !extBurst
                 && !probe.hasAppWanted() && !nonPacedActive()) {
-            moved = drawn;
-            if (sayRate(paced)) {
-                pacedSaid = true;
-                pacedExitPending = false;
-                pacedActive = true;
-                // Dekker barrier recheck: if GL thread set nonPacedActive just as pacedActive became true, lift now.
-                if (nonPacedActive()) recheckRate();
+            if (!pacedSaid && rateSaid != 0 && !stillDue) {
+                // The display's highest said for a motion, a finger or a settle is kept its full second (stillAfter)
+                // rather than dropped to the paced rate on the next spinner step: a stream's spinner between bursts
+                // otherwise went 120 <-> 20 Hz on every burst (15.5 setFrameRate/s, 28 display mode changes in 78 s).
+                // A paced step moves nothing, so it does not keep the countdown going.
+                stillAfter(moved);
+            } else {
+                // (a second run out: straight from the highest to the paced rate, no rate between; if that fails, the
+                // run-out second's own callback lets go at the next vsync, `moved` and its countdown left as they were)
+                boolean due = stillDue;
+                stillDue = false;
+                if (!due) moved = drawn;
+                if (sayRate(paced)) {
+                    if (due) {
+                        stillFrom = -1;
+                        moved = drawn;
+                    }
+                    pacedSaid = true;
+                    pacedExitPending = false;
+                    pacedActive = true;
+                    // Dekker barrier recheck: if GL thread set nonPacedActive just as pacedActive became true, lift now.
+                    if (nonPacedActive()) recheckRate();
+                }
             }
         } else {
+            int movedBefore = moved;
             boolean wasPaced = pacedSaid;
             if (wasPaced && paced == 0 && !more && !later && !touching && !probe.typing()
                     && !extBurst && !nonPacedActive() && !probe.hasAppWanted()) {
@@ -135,6 +157,15 @@ final class RateVoter {
                 }
             } else if (rateSaid != 0) {
                 stillAfter(moved);
+            }
+            if (stillDue) {
+                // The frame the run-out second waited for: one that moved keeps the highest (its own countdown begun);
+                // one that moved nothing lets it go now. Settling, a finger or typing leave it to the countdown.
+                stillDue = false;
+                if (moved == movedBefore && rateSaid != 0 && !pacedSaid && !touching && !probe.typing()
+                        && !p.glSettling() && sayRate(false)) {
+                    stillFrom = -1;
+                }
             }
         }
         return pacedActive;
@@ -229,31 +260,38 @@ final class RateVoter {
         pacedExitPending = false;
         pacedActive = false;
         stillFrom = -1;
+        stillDue = false;
         typingWatched = false;
     }
 
     /**
      * The motion that ended with frame {@code at} (drawing thread): no rate said once the display's highest rate's worth of
-     * vsyncs (a second) passed with nothing moved since, none asked and no finger down. A frame drawn meanwhile that moves
-     * nothing (a spinner's step, a page's words coming in) does not keep it. Said at once after the motion, the display
-     * went down to the rate the system picks from how often frames came (a spinner stepping: 12-60 Hz on an OPPO Find
-     * N6), and the next flick's first frames stepped up through it at 83, 17, 17, 17 ms before 8.3 (2026-11-04: 5-8
-     * frames at the start of every swipe, the app's own work 2-5 ms each): a list is flicked again well within a second.
+     * vsyncs (a second) passed with nothing moved since and no finger down, a frame asked for by then awaited first. A
+     * frame drawn meanwhile that moves nothing (a spinner's step, a page's words coming in) does not keep it. Said at once
+     * after the motion, the display went down to the rate the system picks from how often frames came (a spinner
+     * stepping: 12-60 Hz on an OPPO Find N6), and the next flick's first frames stepped up through it at 83, 17, 17, 17
+     * ms before 8.3 (2026-11-04: 5-8 frames at the start of every swipe, the app's own work 2-5 ms each): a list is
+     * flicked again well within a second.
      */
     private void stillAfter(int at) {
         if (stillFrom == at) return;
         stillFrom = at;
+        stillDue = false;
         stillFor(at, surfaceGen, Math.max(1, Math.round(probe.topRate())), 0);
     }
 
     private void stillFor(int at, int gen, int left, int failRetries) {
         p.atNextVsyncOnDrawing(() -> {
             if (gen != surfaceGen) return;
-            if (moved != at || probe.hasAppWanted() || probe.isTouching() || probe.typing() || rateSaid == 0) {
-                if (stillFrom == at) stillFrom = -1;
+            if (moved != at || probe.isTouching() || probe.typing() || rateSaid == 0) {
+                if (stillFrom == at) {
+                    stillFrom = -1;
+                    stillDue = false;
+                }
                 return;
             }
             if (p.glSettling()) {
+                stillDue = false;
                 stillFor(at, gen, Math.max(1, Math.round(probe.topRate())), 0);
                 return;
             }
@@ -261,6 +299,16 @@ final class RateVoter {
                 stillFor(at, gen, left - 1, 0);
                 return;
             }
+            if (left == 1 && probe.hasAppWanted()) {
+                // A frame on its way says whether anything moves (applyRate, stillDue): a motion's keeps the highest, a
+                // step's (a spinner's, woken on every vsync or every 50 ms) lets it go or goes to its paced rate. Not
+                // waited for again, nor let reset the second: a frame asked for on every vsync kept it from ever
+                // running out. Let go at the next vsync if the frame never comes.
+                stillDue = true;
+                stillFor(at, gen, 0, failRetries);
+                return;
+            }
+            stillDue = false;
             if (sayRate(false)) {
                 stillFrom = -1;
             } else if (failRetries < 3) {
