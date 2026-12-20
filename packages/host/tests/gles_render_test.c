@@ -93,11 +93,18 @@ static void feedback_seen(void) {
 }
 
 // (the frame's instances written into inst_tex (gles_render.h): frames written, each from its first texel, and the
-// bytes; a blur layer's composite, bl_comp_tex, not among them)
+// bytes; a blur layer's composite, one of bl_comp_ring, not among them. The last RGBA float upload's texture and size:
+// inst_ring)
 static GLuint inst_tex;
 static int sim_inst_storage_fail;
 static int inst_uploads;
 static size_t inst_upload_bytes;
+static GLuint last_f32_sub_tex;
+// (inst_ring: the stage being timed, gs.cur, at each upload of a frame's instances, while inst_up_stage_on)
+static int test_gs_cur(void);
+static int inst_up_stage_on, inst_up_stage_n, inst_up_stage_main;
+static GLsizei last_f32_sub_w, last_f32_sub_h;
+static int rgba32f_made;
 
 // How each render pass (a draw framebuffer bound in place of another) begins, by what kind of framebuffer it is: a
 // tiler (TBDR) loads what the attachment held into its tiles unless the pass begins with a discard
@@ -141,11 +148,22 @@ static void checked_buffer_data(GLenum target, GLsizeiptr size, const void *data
 
 static void checked_tex_sub_image_2d(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format,
                                      GLenum type, const void *data) {
+  if (target == GL_TEXTURE_2D && format == GL_RGBA && type == GL_FLOAT) {
+    GLint b = 0;
+    epoxy_glGetIntegerv(GL_TEXTURE_BINDING_2D, &b);
+    last_f32_sub_tex = (GLuint)b;
+    last_f32_sub_w = w;
+    last_f32_sub_h = h;
+  }
   if (inst_tex && target == GL_TEXTURE_2D && format == GL_RGBA && type == GL_FLOAT) {
     GLint bound = 0;
     epoxy_glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
     if ((GLuint)bound == inst_tex) {
       if (x == 0 && y == 0) inst_uploads++;
+      if (x == 0 && y == 0 && inst_up_stage_on) {
+        inst_up_stage_n++;
+        if (test_gs_cur() == 0) inst_up_stage_main++;
+      }
       inst_upload_bytes += (size_t)w * (size_t)h * 16;
     }
   }
@@ -385,6 +403,7 @@ static void checked_tex_storage_2d(GLenum target, GLsizei levels, GLenum interna
     // (the instances' textures: not among the storage the failure simulations count; sim_inst_storage_fail: none made,
     // as a driver out of memory leaves it)
     if (sim_inst_storage_fail) return;
+    rgba32f_made++;
     epoxy_glTexStorage2D(target, levels, internalformat, width, height);
     tex_poison_2d(target, levels, internalformat, width, height);
     return;
@@ -980,6 +999,7 @@ static double now_ms(void) {
   X(scroll_density_3_1, 92) \
   X(scroll_density_3_6_1, 134) \
   X(vertex_attrib_budget, 48) \
+  X(inst_ring, 20) \
   X(program_recovery, 1975) \
   X(frame_mail_quiet, 0) \
   X(progs_ahead_gate, 168)
@@ -4856,6 +4876,245 @@ static void vertex_attrib_budget_test(GLuint fb) {
     cur_scale = was_sc;
   }
   if (failed == f0) printf("gles_render: vertex_attrib_budget ok\n");
+}
+
+// texel (x, y) of an RGBA32F texture read back (its own framebuffer); 0 where it cannot be read
+static int inst_texel(GLuint tex, int x, int y, float out[4]) {
+  GLuint rfb = 0;
+  GLint was = 0;
+  epoxy_glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
+  glGenFramebuffers(1, &rfb);
+  glBindFramebuffer(GL_FRAMEBUFFER, rfb);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+  int ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  if (ok) glReadPixels(x, y, 1, 1, GL_RGBA, GL_FLOAT, out);
+  glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)was);
+  glDeleteFramebuffers(1, &rfb);
+  (void)epoxy_glGetError();
+  return ok;
+}
+
+static int test_gs_cur(void) { return gs.cur; }
+
+static int inst_rings_empty(void) {
+  int e = inst_tex == 0 && inst_tex_rows == 0 && inst_tex_slot == 0 && bl_comp_slot == 0;
+  for (int i = 0; i < MB_INST_RING; i++) e = e && !inst_tex_ring[i] && !inst_tex_rows_ring[i];
+  for (int i = 0; i < MB_BL_COMP_RING; i++) e = e && !bl_comp_ring[i];
+  return e;
+}
+
+// The instances' textures a ring (gles_render.h inst_tex_ring, bl_comp_ring): each frame writes the next of
+// MB_INST_RING, the fifth the first again with no texture made; a native view's c2 patched into the frame's alone;
+// each blur layer composite the next of MB_BL_COMP_RING, the ninth the first again, unit 7 the frame's after it; a
+// ring grown, trimmed (mb_render_trim, gl_finish_oom_trim) and forgotten with a context, then made again; the
+// pixels the same throughout.
+static void inst_ring_test(GLuint fb) {
+  int f0 = failed;
+  GLuint was_fb = target_fb;
+  int was_w = fb_w, was_h = fb_h;
+  double was_cw = cur_w, was_ch = cur_h, was_sc = cur_scale;
+  target_fb = fb;
+  fb_w = 300;
+  fb_h = 600;
+  cur_w = 150.0;
+  cur_h = 300.0;
+  cur_scale = 2.0;
+  float sc[2 * MB_INST];
+  rect_at(sc, 0, 0, 150, 300, 0, 0.1, 0.2, 0.3, 0, 150.0, 300.0);
+  rect_at(sc + MB_INST, 20, 30, 64, 48, 0, 0.9, 0.5, 0.1, 0, 150.0, 300.0);
+  mb_render_trim();
+  CHECK(inst_rings_empty());
+  gl_present(sc, 2, 0.0, 0.0, 0.0);
+  (void)mb_render_take_gpu_error();
+  unsigned char *ref = NULL;
+  // five frames: four textures, the fifth frame the first's again
+  GLuint seen[5] = {0};
+  int made0 = rgba32f_made;
+  int made4 = 0;
+  for (int k = 0; k < 5; k++) {
+    int up0 = inst_uploads;
+    if (k == 4) made4 = rgba32f_made;
+    draw_kept();
+    seen[k] = inst_tex;
+    CHECK(inst_tex != 0 && inst_tex == inst_tex_ring[inst_tex_slot] && inst_tex_rows == inst_tex_rows_ring[inst_tex_slot]);
+    CHECK(inst_uploads == up0 + 1);
+    unsigned char *px = pixels_of_fb(fb);
+    if (!ref) ref = px;
+    else {
+      CHECK(memcmp(px, ref, (size_t)fb_w * fb_h * 4) == 0);
+      free(px);
+    }
+  }
+  for (int a = 0; a < 4; a++)
+    for (int b = a + 1; b < 4; b++) CHECK(seen[a] != seen[b]);
+  CHECK(seen[4] == seen[0]);
+  CHECK(rgba32f_made == made4);
+  CHECK(rgba32f_made - made0 <= MB_INST_RING);
+  for (int i = 0; i < MB_INST_RING; i++) {
+    int hit = 0;
+    for (int k = 0; k < 4; k++) hit += inst_tex_ring[i] == seen[k];
+    CHECK(hit == 1);
+  }
+  printf("gles_render: inst_ring frames %u %u %u %u %u made=%d\n", seen[0], seen[1], seen[2], seen[3], seen[4],
+         rgba32f_made - made0);
+  // a native view's c2: the frame's texture alone (instance 1's texel 3 in row 0)
+  {
+    const float in[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+    inst_patch_c2(1, in);
+    CHECK(last_f32_sub_tex == inst_tex && last_f32_sub_w == 1 && last_f32_sub_h == 1);
+    int read = 0;
+    for (int i = 0; i < MB_INST_RING; i++) {
+      float t[4] = {-1, -1, -1, -1};
+      if (!inst_texel(inst_tex_ring[i], 16 + 3, 0, t)) continue;
+      read++;
+      if (inst_tex_ring[i] == inst_tex) CHECK(t[0] == 0.25f && t[1] == 0.5f && t[2] == 0.75f && t[3] == 1.0f);
+      else CHECK(t[0] == sc[MB_INST + 12] && t[1] == sc[MB_INST + 13] && t[2] == sc[MB_INST + 14] && t[3] == sc[MB_INST + 15]);
+    }
+    printf("gles_render: inst_ring patch c2 read back from %d of %d\n", read, MB_INST_RING);
+    // (RGBA32F readable as a framebuffer here or not at all: never some slots read and the rest let pass)
+    CHECK(read == 0 || read == MB_INST_RING);
+    int f32_rb = 0;
+    {
+      const char *ext = (const char *)glGetString(GL_EXTENSIONS);
+      f32_rb = ext && strstr(ext, "GL_EXT_color_buffer_float") != NULL;
+    }
+    if (f32_rb) CHECK(read == MB_INST_RING);
+  }
+  // nine composites: eight textures, the ninth the first's; unit 7 the frame's after each; nothing drawn (an empty rect)
+  {
+    draw_kept();
+    float comp[MB_INST];
+    memset(comp, 0, sizeof comp);
+    GLuint cs[9] = {0};
+    int made1 = rgba32f_made;
+    for (int k = 0; k < 9; k++) {
+      draw_comp(comp, 0);
+      cs[k] = bl_comp_ring[bl_comp_slot];
+      CHECK(cs[k] != 0);
+      CHECK(last_f32_sub_tex == cs[k] && last_f32_sub_w == 16 && last_f32_sub_h == 1);
+      GLint unit = 0, bound = 0;
+      epoxy_glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+      epoxy_glActiveTexture(GL_TEXTURE7);
+      epoxy_glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+      epoxy_glActiveTexture((GLenum)unit);
+      CHECK((GLuint)bound == inst_tex);
+    }
+    for (int a = 0; a < 8; a++)
+      for (int b = a + 1; b < 8; b++) CHECK(cs[a] != cs[b]);
+    CHECK(cs[8] == cs[0]);
+    CHECK(rgba32f_made - made1 <= MB_BL_COMP_RING);
+    glActiveTexture(GL_TEXTURE0);
+    unsigned char *px = pixels_of_fb(fb);
+    CHECK(memcmp(px, ref, (size_t)fb_w * fb_h * 4) == 0);
+    free(px);
+  }
+  // grown: the slot written holds them, the others as they were
+  {
+    int32_t n = 64 * 16 + 70;
+    float *many = calloc((size_t)n, MB_INST * sizeof(float));
+    int rows_before[MB_INST_RING];
+    for (int i = 0; i < MB_INST_RING; i++) rows_before[i] = inst_tex_rows_ring[i];
+    int s_next = (inst_tex_slot + 1) & (MB_INST_RING - 1);
+    CHECK(inst_upload(many, n, NULL));
+    CHECK(inst_tex_slot == s_next && inst_tex == inst_tex_ring[s_next] && inst_tex_rows >= 18 &&
+          inst_tex_rows_ring[s_next] == inst_tex_rows);
+    for (int i = 0; i < MB_INST_RING; i++)
+      if (i != s_next) CHECK(inst_tex_rows_ring[i] == rows_before[i]);
+    glActiveTexture(GL_TEXTURE0);
+    free(many);
+    CHECK(epoxy_glGetError() == GL_NO_ERROR);
+  }
+  // trimmed (mb_render_trim, gl_finish_oom_trim) and forgotten (a context made anew): none left, made again the same
+  for (int way = 0; way < 3; way++) {
+    GLuint names[MB_INST_RING + MB_BL_COMP_RING];
+    int nn = 0;
+    for (int k = 0; k < 2; k++) draw_kept();
+    draw_comp((float[MB_INST]){0}, 0);
+    glActiveTexture(GL_TEXTURE0);
+    for (int i = 0; i < MB_INST_RING; i++) if (inst_tex_ring[i]) names[nn++] = inst_tex_ring[i];
+    for (int i = 0; i < MB_BL_COMP_RING; i++) if (bl_comp_ring[i]) names[nn++] = bl_comp_ring[i];
+    CHECK(nn >= 2);
+    if (way == 0) mb_render_trim();
+    else if (way == 1) {
+      gl_oom_trim_pending = 1;
+      gl_finish_oom_trim();
+    } else {
+      inst_tex_forget();
+    }
+    CHECK(inst_rings_empty());
+    int alive = 0;
+    for (int i = 0; i < nn; i++) alive += glIsTexture(names[i]) ? 1 : 0;
+    if (way < 2) CHECK(alive == 0);
+    else {
+      // (forgotten, never deleted: a context made anew takes its textures with it)
+      CHECK(alive == nn);
+      glDeleteTextures(nn, names);
+    }
+    draw_kept();
+    CHECK(inst_tex != 0 && inst_tex == inst_tex_ring[inst_tex_slot]);
+    unsigned char *px = pixels_of_fb(fb);
+    CHECK(memcmp(px, ref, (size_t)fb_w * fb_h * 4) == 0);
+    free(px);
+  }
+  // timed by stage: the instances uploaded in no stage, main's closed first where the target's validation (a target
+  // neither the canvas nor the surface checked: bound before the upload) opened it; main opened again as the target is
+  // bound, the frame drawn the same
+  {
+    gl_gpu_stages_enable(1, test_gs_proc);
+    if (gs_ready()) {
+      glFinish();
+      gs_poll();
+      memset(gs.pending, 0, sizeof gs.pending);
+      for (int k = 0; k < 2; k++) {
+        inst_up_stage_n = inst_up_stage_main = 0;
+        inst_up_stage_on = 1;
+        int r;
+        if (k == 0) {
+          // (a frame as a host draws it)
+          gl_present(sc, 2, 0.0, 0.0, 0.0);
+          r = -1;
+        } else {
+          // (main open as the frame's instances are uploaded: the target bound first)
+          memset(gs.pending, 0, sizeof gs.pending);
+          gs_frame_begin();
+          CHECK(gs.timing);
+          gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+          CHECK(gs.cur == MB_GS_MAIN);
+          r = gs.slot;
+          draw_into(target_fb, 0);
+          CHECK(gs.timing && gs.cur == MB_GS_MAIN);
+          int mains = 0;
+          for (int i = 0; i < gs.n[r]; i++) mains += gs.stage[r][i] == MB_GS_MAIN;
+          // (main's query before the upload, ended, and main's again after it)
+          CHECK(mains >= 2);
+          gs_frame_end();
+        }
+        inst_up_stage_on = 0;
+        printf("gles_render: inst_ring timed %s uploads=%d in_main=%d\n", k ? "main_open" : "frame", inst_up_stage_n,
+               inst_up_stage_main);
+        CHECK(inst_up_stage_n >= 1 && inst_up_stage_main == 0);
+        unsigned char *px = pixels_of_fb(fb);
+        CHECK(memcmp(px, ref, (size_t)fb_w * fb_h * 4) == 0);
+        free(px);
+        glFinish();
+        gs_poll();
+        memset(gs.pending, 0, sizeof gs.pending);
+      }
+    } else {
+      printf("gles_render: inst_ring timed: no timer queries here\n");
+    }
+    gl_gpu_stages_enable(0, NULL);
+  }
+  CHECK(mb_render_take_gpu_error() == 0);
+  CHECK(epoxy_glGetError() == GL_NO_ERROR);
+  free(ref);
+  target_fb = was_fb;
+  fb_w = was_w;
+  fb_h = was_h;
+  cur_w = was_cw;
+  cur_h = was_ch;
+  cur_scale = was_sc;
+  if (failed == f0) printf("gles_render: inst_ring ok\n");
 }
 
 static int usage(void) {
@@ -9881,7 +10140,7 @@ int main(int argc, char **argv) {
     mb_render_trim();
     CHECK(canvas_fb == 0 && canvas_tex == 0 && canvas_ok == 0);
     CHECK(lv[0].t == 0 && read_fb == 0);
-    CHECK(inst_tex == 0 && inst_tex_rows == 0 && bl_comp_tex == 0);
+    CHECK(inst_tex == 0 && inst_tex_rows == 0 && inst_rings_empty());
     CHECK(epoxy_glGetError() == GL_NO_ERROR);
     offscreen = saved_off;
     // Verify subsequent frame rebuilds the instances' texture & renders cleanly after trim.
@@ -13705,6 +13964,7 @@ int main(int argc, char **argv) {
   SEG(scroll_density_3_1) scroll_density_test(3, 1);
   SEG(scroll_density_3_6_1) scroll_density_test(3.6, 1);
   SEG(vertex_attrib_budget) vertex_attrib_budget_test(test_fb);
+  SEG(inst_ring) inst_ring_test(test_fb);
   glass_free();
   glDeleteFramebuffers(1, &test_fb);
   glDeleteTextures(1, &test_tex);

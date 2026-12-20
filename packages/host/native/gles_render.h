@@ -2875,11 +2875,22 @@ static const char *VEIL_FS =
 
 // The main programs' one attribute, the quad's six vertices (corner x, y and the vertex's number: quad_vbo); their
 // instances 16 RGBA32F texels each, 64 to a row of inst_tex (MB_INST_TEX_W wide, inst_tex_rows tall, on unit 7); a
-// blur layer's composite drawn from bl_comp_tex (one instance) so inst_tex is written once a frame.
+// blur layer's composite drawn from one of bl_comp_ring (one instance) so inst_tex is written once a frame.
+// Each frame writes the next of MB_INST_RING textures (inst_tex_ring, inst_tex the frame's), each composite the next of
+// MB_BL_COMP_RING: a texture written again only that many frames (composites) later, so the frames still in flight on
+// the GPU are, as a rule, done reading it by then and a driver neither waits for them nor copies the texture (a write
+// after a read of an immutable texture in place). No fence: the ring defers reuse, it does not forbid it.
 #define MB_INST_TEX_W 1024
+#define MB_INST_RING 4
+#define MB_BL_COMP_RING 8
 _Static_assert(MB_INST == 64, "an instance is 16 texels of inst_tex");
-static GLuint quad_vbo, inst_tex, bl_comp_tex;
+_Static_assert((MB_INST_RING & (MB_INST_RING - 1)) == 0, "MB_INST_RING a power of two");
+_Static_assert((MB_BL_COMP_RING & (MB_BL_COMP_RING - 1)) == 0, "MB_BL_COMP_RING a power of two");
+static GLuint quad_vbo, inst_tex;
 static int inst_tex_rows;
+static GLuint inst_tex_ring[MB_INST_RING], bl_comp_ring[MB_BL_COMP_RING];
+static int inst_tex_rows_ring[MB_INST_RING];
+static int inst_tex_slot, bl_comp_slot;
 static GLint gl_max_2d = 2048;
 static GLuint vao, atlas, catlas, post, ad_prog, ad_peak_prog, veil_prog;
 // (the bare words' state, ping-pong: veil_cur the one now)
@@ -3082,11 +3093,22 @@ static void gl_inst_unit(GLuint p) {
   if (was != p) gl_use(was);
 }
 
-static void inst_tex_free(void) {
-  if (inst_tex) glDeleteTextures(1, &inst_tex);
-  if (bl_comp_tex) glDeleteTextures(1, &bl_comp_tex);
-  inst_tex = bl_comp_tex = 0;
+// (the rings forgotten, their textures gone with a context: inst_tex_free deletes them first)
+static void inst_tex_forget(void) {
+  memset(inst_tex_ring, 0, sizeof inst_tex_ring);
+  memset(inst_tex_rows_ring, 0, sizeof inst_tex_rows_ring);
+  memset(bl_comp_ring, 0, sizeof bl_comp_ring);
+  inst_tex = 0;
   inst_tex_rows = 0;
+  inst_tex_slot = bl_comp_slot = 0;
+}
+
+static void inst_tex_free(void) {
+  for (int i = 0; i < MB_INST_RING; i++)
+    if (inst_tex_ring[i]) glDeleteTextures(1, &inst_tex_ring[i]);
+  for (int i = 0; i < MB_BL_COMP_RING; i++)
+    if (bl_comp_ring[i]) glDeleteTextures(1, &bl_comp_ring[i]);
+  inst_tex_forget();
 }
 
 static void gl_record_oom(void);
@@ -3120,36 +3142,45 @@ static GLuint inst_tex_make(int w, int h) {
   return t;
 }
 
-// inst_tex made able to hold `need` instances (rows of 64, twice as many as it had when it has to grow); 0 where it
-// cannot be (taller than GL_MAX_TEXTURE_SIZE, or out of memory: recorded), inst_tex then none.
+// The ring's slot now (inst_tex_slot) made able to hold `need` instances (rows of 64, twice as many as it had when it
+// has to grow), inst_tex then it; 0 where it cannot be (taller than GL_MAX_TEXTURE_SIZE, or out of memory: recorded),
+// the slot and inst_tex then none.
 static int inst_tex_ensure(int32_t need) {
+  int s = inst_tex_slot;
   int rows = (int)((need + 63) / 64);
   if (rows < 1) rows = 1;
-  if (inst_tex && rows <= inst_tex_rows) return 1;
+  inst_tex = 0;
+  inst_tex_rows = 0;
+  if (inst_tex_ring[s] && rows <= inst_tex_rows_ring[s]) {
+    inst_tex = inst_tex_ring[s];
+    inst_tex_rows = inst_tex_rows_ring[s];
+    return 1;
+  }
   if (rows > gl_max_2d) {
     // (none left holding a frame it cannot hold all of)
-    if (inst_tex) glDeleteTextures(1, &inst_tex);
-    inst_tex = 0;
-    inst_tex_rows = 0;
+    if (inst_tex_ring[s]) glDeleteTextures(1, &inst_tex_ring[s]);
+    inst_tex_ring[s] = 0;
+    inst_tex_rows_ring[s] = 0;
     gl_record_oom();
     return 0;
   }
-  int want = inst_tex_rows > 0 ? inst_tex_rows : 16;
+  int want = inst_tex_rows_ring[s] > 0 ? inst_tex_rows_ring[s] : 16;
   while (want < rows) want *= 2;
   if (want > gl_max_2d) want = rows;
-  if (inst_tex) glDeleteTextures(1, &inst_tex);
-  inst_tex = 0;
-  inst_tex_rows = 0;
+  if (inst_tex_ring[s]) glDeleteTextures(1, &inst_tex_ring[s]);
+  inst_tex_ring[s] = 0;
+  inst_tex_rows_ring[s] = 0;
   GLuint t = inst_tex_make(MB_INST_TEX_W, want);
   if (!t) return 0;
-  inst_tex = t;
-  inst_tex_rows = want;
+  inst_tex_ring[s] = inst_tex = t;
+  inst_tex_rows_ring[s] = inst_tex_rows = want;
   return 1;
 }
 
-// The frame's instances 0 to `pieces` written into inst_tex (with the ground of a frame drawn in part, `gr`, after
-// them): its whole rows of 64 at once, then the rest of a row. 0 where inst_tex cannot hold them.
+// The frame's instances 0 to `pieces` written into the ring's next texture, inst_tex then (with the ground of a frame
+// drawn in part, `gr`, after them): its whole rows of 64 at once, then the rest of a row. 0 where it cannot hold them.
 static int inst_upload(const float *f, int32_t pieces, const float *gr) {
+  inst_tex_slot = (inst_tex_slot + 1) & (MB_INST_RING - 1);
   if (!inst_tex_ensure(pieces + (gr ? 1 : 0))) return 0;
   glActiveTexture(GL_TEXTURE7);
   glBindTexture(GL_TEXTURE_2D, inst_tex);
@@ -4415,8 +4446,7 @@ static void gl_setup(void) {
   glass_lost();
   canvas_lost();
   // (a context made anew: its textures gone with the old one, made again as a frame needs them)
-  inst_tex = bl_comp_tex = 0;
-  inst_tex_rows = 0;
+  inst_tex_forget();
   uf_base_inst = ur_base_inst = -1;
   gl_bound = base_loc_of_prog = 0;
   base_known = 0;
@@ -11063,6 +11093,15 @@ static void gl_bind_fb(GLenum target, GLuint fb) {
   gs.cur = st;
 }
 
+// (a frame being timed) the stage open ended, none then: what follows till the next framebuffer bound timed in none,
+// that bind opening its stage anew (main's too). Nothing where none is open or nothing is timed.
+static void gs_stage_close(void) {
+  if (!gs.timing || gs.cur < 0) return;
+  gs.end(GL_TIME_ELAPSED_EXT);
+  gs.calls++;
+  gs.cur = -1;
+}
+
 // The results of the frames timed before taken where the GPU has them (never waited for), oldest first.
 static void gs_poll(void) {
   if (!gs.on || gs.ok <= 0) return;
@@ -12221,12 +12260,16 @@ static void draw_run(int32_t first, int32_t n) {
   glDrawArraysInstanced(GL_TRIANGLES, 0, 6, n);
 }
 
-// A blur layer's composite, one instance `comp`, drawn from bl_comp_tex on unit 7 (inst_tex, the frame's, put back
-// after): inst_tex never written while the frame draws from it. (gs_first: the instance its pixels are counted as)
+// A blur layer's composite, one instance `comp`, drawn from the next of bl_comp_ring on unit 7 (inst_tex, the frame's,
+// put back after): inst_tex never written while the frame draws from it, a composite's texture written again only
+// MB_BL_COMP_RING composites later (reuse deferred past the draws likely in flight). (gs_first: the instance its pixels
+// are counted as)
 static void draw_comp(const float *comp, int32_t gs_first) {
-  if (!bl_comp_tex) {
-    bl_comp_tex = inst_tex_make(16, 1);
-    if (!bl_comp_tex) {
+  bl_comp_slot = (bl_comp_slot + 1) & (MB_BL_COMP_RING - 1);
+  GLuint *ct = &bl_comp_ring[bl_comp_slot];
+  if (!*ct) {
+    *ct = inst_tex_make(16, 1);
+    if (!*ct) {
       // (the layer not drawn back: the frame not kept as whole)
       encode_missing = 1;
       glActiveTexture(GL_TEXTURE7);
@@ -12235,7 +12278,11 @@ static void draw_comp(const float *comp, int32_t gs_first) {
     }
   }
   glActiveTexture(GL_TEXTURE7);
-  glBindTexture(GL_TEXTURE_2D, bl_comp_tex);
+  glBindTexture(GL_TEXTURE_2D, *ct);
+  // (one row read as it lies: nothing of a host's own uploads left set)
+  glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+  glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+  glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
   glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 16, 1, GL_RGBA, GL_FLOAT, comp);
   gs_cover(gs_first, 1, 0);
   set_base_inst(0);
@@ -12558,6 +12605,38 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     floor_dep_of_px(0, vy0, fb_w, vy0 + vhp, dep);
     floor_bury(fbuf, floor_i, count, dep, 1, donor_of);
   }
+  // the frame's instances into the ring's next texture once (the ground of a frame drawn in part after them, instance
+  // `pieces`), before the target's pass begins: no upload inside it, into the texture written MB_INST_RING frames ago
+  // (reuse deferred past the frames likely in flight); the upload timed in no stage (a stage the validation of the
+  // target or a scroll's copy opened ended first: gl_bind_fb then opens main anew)
+  if (pieces > 0 || is_partial) {
+    gs_stage_close();
+    float gr[MB_INST];
+    if (is_partial) {
+      memset(gr, 0, sizeof gr);
+      gr[0] = -16.0f; gr[1] = -16.0f; gr[2] = (float)cur_w + 32.0f; gr[3] = (float)cur_h + 32.0f;
+      if (!over_other) {
+        gr[8] = (float)r; gr[9] = (float)g; gr[10] = (float)b; gr[11] = 1.0f;
+      }
+      gr[16] = -1e9f; gr[17] = -1e9f; gr[18] = 1e9f; gr[19] = 1e9f;
+    }
+    if (!inst_upload(fbuf, pieces, is_partial ? gr : NULL)) {
+      // (no room for them: nothing drawn from a texture not written, the frame drawn again once memory is given back;
+      // cleared to the ground, as when nothing is folded into the clear)
+      gl_bind_fb(GL_FRAMEBUFFER, target_fb);
+      glViewport(0, 0, fb_w, fb_h);
+      if (!is_partial) {
+        glDisable(GL_SCISSOR_TEST);
+        if (over_other && !floor_fold) glClearColor(0, 0, 0, 0);
+        else glClearColor((float)r, (float)g, (float)b, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+      }
+      glViewport(0, vy0, fb_w, vhp);
+      encode_missing = 1;
+      target_fb = was;
+      return;
+    }
+  }
   gl_bind_fb(GL_FRAMEBUFFER, target_fb);
   glViewport(0, 0, fb_w, fb_h);
   if (!is_partial) {
@@ -12578,29 +12657,6 @@ static void draw_into_rects(GLuint fb, const int (*rects)[4], int n_rects) {
     return;
   }
   glBindVertexArray(vao);
-  {
-    // the frame's instances into inst_tex once (the ground of a frame drawn in part after them, instance `pieces`)
-    float gr[MB_INST];
-    if (is_partial) {
-      memset(gr, 0, sizeof gr);
-      gr[0] = -16.0f; gr[1] = -16.0f; gr[2] = (float)cur_w + 32.0f; gr[3] = (float)cur_h + 32.0f;
-      if (!over_other) {
-        gr[8] = (float)r; gr[9] = (float)g; gr[10] = (float)b; gr[11] = 1.0f;
-      }
-      gr[16] = -1e9f; gr[17] = -1e9f; gr[18] = 1e9f; gr[19] = 1e9f;
-    }
-    if ((pieces > 0 || is_partial) && !inst_upload(fbuf, pieces, is_partial ? gr : NULL)) {
-      // (no room for them: nothing drawn from a texture not written, the frame drawn again once memory is given back;
-      // cleared to the ground, as when nothing is folded into the clear)
-      if (floor_fold && !is_partial) {
-        glClearColor((float)r, (float)g, (float)b, 1);
-        glClear(GL_COLOR_BUFFER_BIT);
-      }
-      encode_missing = 1;
-      target_fb = was;
-      return;
-    }
-  }
   unsigned frame_clock = slots_clock;
   int top = vy0 + vhp;
   float sx = cur_w > 0.0 ? (float)fb_w / (float)cur_w : (float)cur_scale;
