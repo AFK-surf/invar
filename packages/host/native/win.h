@@ -238,6 +238,14 @@ void mb_render_set_preferred_adapter_luid(uint32_t low_part, int32_t high_part);
 // Start background D3D11 device + pipeline warm-up once the process commits to a GUI run (called from
 // mb_host_run after single-instance handover, never from a pre-main .CRT$XCU constructor).
 void mb_render_warm_start(void);
+// Synchronous embedder-driven D3D11 device + pipeline warm-up for embedded DLL hosts: runs on the
+// caller's worker thread so Invar never spawns threads or waits under DllMain's loader lock.
+// Embedder obligations: call from a background thread (never under the OS loader lock), keep this
+// DLL loaded until the call returns, and finish any in-flight call before unloading the DLL.
+// Safe to race with mb_render_init() / mb_render_init_offscreen() on the UI thread (they wait for
+// completion and claim the warmed device/pipeline). Returns 1 if a warmed device + pipeline was
+// prepared, 0 if skipped (INVAR_NO_WARM=1, already warming/initialized, exiting, or creation failed).
+int mb_render_warm_embed_sync(void);
 // Scoped frame request for a single window slot (win_app.c).
 void mb_host_request_frame_win(int wid);
 // Window `wid` alone asked to draw `ms` from now (its own pace, as frames_paced's): a strict surface's next try for its
