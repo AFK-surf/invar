@@ -50,15 +50,25 @@ step "fmt"
 #     on `lg_web`: `app_build` (reuses view+ui+lg wasm32 CAS entries populated by lg_web, avoiding duplicate 4-core builds)
 #                  and `slider_hand` (lg::Slider touch/mouse E2E in Studio, in parallel with `app_build`)
 #     on `app_build,site_bundler,lg_web`: `bundle_page` (dist bundle + check_page.mjs)
-#     on `bundle_page`: `site_a`, `site_b` (each reuses its browser for several checks)
+#     on `bundle_page`: desktop, lifecycle and phone checks (a and b on smaller pools)
 # - Off-critical-path unit tests & static audits (nice -n 5, two at a time on a four-core runner):
 #     `test_site`, `test_app`, `test_phone`, `audit_web` (single consolidated reactive audit for website/app + website/phone_demo)
 # (pionc's CAS takes writers at once: CI's jobs share one already; the whole repository's audit runs in linux-x86_64.)
-# Four cores can run both page checks with on-demand SwiftShader pipelines.
-# Serialize the browsers on smaller Linux runners.
+# Start the two longer checks alongside the slider on four-core Linux.
+# The independent phone check can take the first slot that opens up.
 browser_slots=2
-if [ "$(uname -s)" = Linux ] && command -v nproc >/dev/null && [ "$(nproc)" -lt 4 ]; then
-  browser_slots=1
+if [ "$(uname -s)" = Linux ] && command -v nproc >/dev/null; then
+  if [ "$(nproc)" -ge 4 ]; then browser_slots=3; else browser_slots=1; fi
+fi
+if [ "$browser_slots" -eq 3 ]; then
+  set -- \
+    browser/desktop@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" desktop :: \
+    browser/lifecycle@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" lifecycle :: \
+    browser/phone@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" phone
+else
+  set -- \
+    browser/site_a@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" a :: \
+    browser/site_b@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" b
 fi
 together --pool browser="$browser_slots" --pool background=2 \
   app_build@lg_web sh -c 'PIONC="$1" python3 scripts/invar web build --pkg website/app --out "$2/app" --json > "$2/app_build.json" || { [ ! -s "$2/app_build.json" ] || { echo "== app_build.json" >&2; cat "$2/app_build.json" >&2; }; exit 1; }' sh "$PIONC" "$TMPD" :: \
@@ -111,8 +121,7 @@ together --pool browser="$browser_slots" --pool background=2 \
     (cd "$TMPD" && "$TMPD/invar_site" "$TMPD/dist" --app-dir "$TMPD/app" --studio-dir "$TMPD/lg_web" --pion-url https://pion.run --src "$ROOT_DIR/website") >/dev/null
     node website/check_page.mjs "$TMPD/dist" website
   ' sh "$TMPD" "$ROOT_DIR" :: \
-  browser/site_a@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" a :: \
-  browser/site_b@bundle_page node website/e2e/check_site.mjs "$TMPD/dist" b :: \
+  "$@" :: \
   background/test_site nice -n 5 "$PIONC" test website :: \
   background/test_app nice -n 5 "$PIONC" test website/app :: \
   background/test_phone nice -n 5 "$PIONC" test website/phone_demo :: \

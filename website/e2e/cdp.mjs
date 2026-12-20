@@ -58,6 +58,7 @@ export async function openBrowser({ dist, name, chromeArgs = [], timeoutMs = 600
 
   const chrome = findChrome();
   const userDir = fs.mkdtempSync(path.join(os.tmpdir(), `invar-${name}-`));
+  const ownGroup = process.platform !== 'win32';
   const child = spawn(chrome, [
     ...(path.basename(chrome).includes('headless') ? [] : ['--headless=new']),
     // Avoid speculative Vulkan pipeline builds at link time. SwiftShader still
@@ -66,7 +67,7 @@ export async function openBrowser({ dist, name, chromeArgs = [], timeoutMs = 600
       ? ['--disable-angle-features=warmUpPipelineCacheAtLink'] : []),
     ...chromeArgs, '--no-first-run', '--no-default-browser-check',
     '--remote-debugging-port=0', `--user-data-dir=${userDir}`, 'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  ], { detached: ownGroup, stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', (d) => { stderr += d; });
   let ws = null, timer = null, closed = false;
@@ -75,7 +76,11 @@ export async function openBrowser({ dist, name, chromeArgs = [], timeoutMs = 600
     closed = true;
     clearTimeout(timer);
     try { if (ws) ws.close(); } catch {}
-    try { child.kill('SIGKILL'); } catch {}
+    // Include renderers and GPU workers, even when the browser exited first.
+    try {
+      if (ownGroup && Number.isInteger(child.pid) && child.pid > 1) process.kill(-child.pid, 'SIGKILL');
+      else child.kill('SIGKILL');
+    } catch { try { child.kill('SIGKILL'); } catch {} }
     server.close();
     try { fs.rmSync(userDir, { recursive: true, force: true }); } catch {}
   };
