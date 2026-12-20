@@ -126,9 +126,10 @@ static sim_stats_t sim_legacy(const double *arrivals, int nframes, double vsync_
   return st;
 }
 
-// Simulate the new VSync-aligned adaptive jitter buffer (stream_pace.h).
-static sim_stats_t sim_adaptive(const double *ts_us, const double *arrivals, int nframes, double vsync_ms,
-                                int skip_warmup) {
+// Simulate the new VSync-aligned adaptive jitter buffer (stream_pace.h) on an explicit VSync tick schedule.
+static sim_stats_t sim_adaptive_ticks(const double *ts_us, const double *arrivals, int nframes,
+                                      const double *ticks, int nticks, int skip_warmup,
+                                      double *hold_at_frame) {
   sim_stats_t st;
   memset(&st, 0, sizeof(st));
 
@@ -139,23 +140,24 @@ static sim_stats_t sim_adaptive(const double *ts_us, const double *arrivals, int
   int qlen = 0;
   int drawn_this_tick = 0;
 
-  double end_ms = arrivals[nframes - 1] + 200.0;
   int next_frame = 0;
   int last_vsync_slot = -1;
   double last_scan_ms = -1.0;
   int shown_total = 0;
 
-  for (int slot = 0;; slot++) {
-    double tick_ms = slot * vsync_ms;
-    if (tick_ms > end_ms && next_frame >= nframes && qlen == 0) break;
+  for (int slot = 0; slot < nticks; slot++) {
+    double tick_ms = ticks[slot];
+    if (next_frame >= nframes && qlen == 0) break;
 
     // Deliver all frames that arrived before or at this VSync tick.
     while (next_frame < nframes && arrivals[next_frame] <= tick_ms) {
-      double t = arrivals[next_frame];
-      double ts = ts_us[next_frame];
+      int fidx = next_frame;
+      double t = arrivals[fidx];
+      double ts = ts_us[fidx];
       next_frame++;
 
       mb_pace_arrival_t obs = mb_pace_observe(&pace, ts, t);
+      if (hold_at_frame) hold_at_frame[fidx] = pace.hold_ms;
       if (pace.hold_ms > st.max_hold_ms) st.max_hold_ms = pace.hold_ms;
 
       if (qlen >= MB_PACE_QUEUE_CAP) {
@@ -195,11 +197,11 @@ static sim_stats_t sim_adaptive(const double *ts_us, const double *arrivals, int
           } else {
             if (last_vsync_slot >= 0) {
               if (slot > last_vsync_slot + 1) st.repeated_vsyncs += (slot - last_vsync_slot - 1);
-              double scan_ms = slot * vsync_ms;
+              double scan_ms = ticks[slot];
               if (st.n_intervals < 2000) st.intervals[st.n_intervals++] = scan_ms - last_scan_ms;
               last_scan_ms = scan_ms;
             } else {
-              last_scan_ms = slot * vsync_ms;
+              last_scan_ms = ticks[slot];
             }
             last_vsync_slot = slot;
             st.shown++;
@@ -232,13 +234,13 @@ static sim_stats_t sim_adaptive(const double *ts_us, const double *arrivals, int
         if (scan_slot == last_vsync_slot) {
           st.dropped_collide++;
         } else {
+          double scan_ms = (scan_slot < nticks) ? ticks[scan_slot] : ticks[slot];
           if (last_vsync_slot >= 0) {
             if (scan_slot > last_vsync_slot + 1) st.repeated_vsyncs += (scan_slot - last_vsync_slot - 1);
-            double scan_ms = scan_slot * vsync_ms;
             if (st.n_intervals < 2000) st.intervals[st.n_intervals++] = scan_ms - last_scan_ms;
             last_scan_ms = scan_ms;
           } else {
-            last_scan_ms = scan_slot * vsync_ms;
+            last_scan_ms = scan_ms;
           }
           last_vsync_slot = scan_slot;
           st.shown++;
@@ -247,6 +249,18 @@ static sim_stats_t sim_adaptive(const double *ts_us, const double *arrivals, int
     }
   }
   st.final_hold_ms = pace.hold_ms;
+  return st;
+}
+
+static sim_stats_t sim_adaptive(const double *ts_us, const double *arrivals, int nframes, double vsync_ms,
+                                int skip_warmup) {
+  double end_ms = arrivals[nframes - 1] + 200.0;
+  int nticks = (int)ceil(end_ms / vsync_ms) + 2;
+  double *ticks = (double *)malloc((size_t)nticks * sizeof(double));
+  assert(ticks != NULL);
+  for (int i = 0; i < nticks; i++) ticks[i] = i * vsync_ms;
+  sim_stats_t st = sim_adaptive_ticks(ts_us, arrivals, nframes, ticks, nticks, skip_warmup, NULL);
+  free(ticks);
   return st;
 }
 
@@ -419,12 +433,171 @@ static void test_clock_jump_and_reset(void) {
          p.hold_ms, p.sample_count);
 }
 
+static void test_lan_zero_hold_floor(void) {
+  mb_pace_t p;
+  mb_pace_init(&p);
+
+  // Clean LAN with 1.5ms OS wakeup jitter: must snap to 0.0ms hold and be immediately due on arrival.
+  const double step_ms = 1000.0 / 60.0;
+  for (int i = 0; i < 60; i++) {
+    double ts_ms = i * step_ms;
+    double jitter = (i % 2 == 0) ? 0.0 : 1.5;
+    double arrived_ms = ts_ms + 2.0 + jitter;
+    mb_pace_arrival_t obs = mb_pace_observe(&p, ts_ms * 1000.0, arrived_ms);
+    assert(p.hold_ms == 0.0);
+    if (jitter == 0.0) {
+      assert(mb_pace_is_due(&p, ts_ms * 1000.0, obs.base_ms, obs.immediate, arrived_ms) == 1);
+      assert(mb_pace_wait_us(obs.arrived_ms, arrived_ms) == 0u);
+    }
+  }
+
+  // WAN jitter (>= 8ms) must still build full P95 jitter hold.
+  mb_pace_t wan;
+  mb_pace_init(&wan);
+  for (int i = 0; i < 60; i++) {
+    double ts_ms = i * step_ms;
+    double jitter = (i % 4 == 0) ? 10.0 : 0.0;
+    mb_pace_observe(&wan, ts_ms * 1000.0, ts_ms + 10.0 + jitter);
+  }
+  assert(wan.hold_ms >= 8.0);
+
+  // Once WAN calms back to LAN (< MB_PACE_LAN_FLOOR_MS) for > jitter window + decay time, hold snaps to 0.0ms.
+  for (int i = 60; i < 240; i++) {
+    double ts_ms = i * step_ms;
+    double jitter = (i % 2 == 0) ? 0.0 : 1.5;
+    mb_pace_observe(&wan, ts_ms * 1000.0, ts_ms + 10.0 + jitter);
+  }
+  assert(wan.hold_ms == 0.0);
+
+  printf("[6. LAN zero-hold floor] lan_hold=%.2fms wan_calm_hold=%.2fms OK\n", p.hold_ms, wan.hold_ms);
+}
+
+static void test_lan_boundary_jitter_trace(void) {
+  const int N = 600;  // 60 warmup + 540 steady frames @ 60fps
+  const double vsync_ms = 1000.0 / 60.0;
+  double ts_us[600], arrivals[600];
+  for (int i = 0; i < N; i++) {
+    double ideal = i * vsync_ms;
+    ts_us[i] = ideal * 1000.0;
+    // Boundary trace around MB_PACE_LAN_FLOOR_MS (2.5ms): 0 / 2.49ms with a 2.51ms spike every 19 frames.
+    double jitter = (i % 19 == 0) ? 2.51 : ((i % 2 == 0) ? 0.0 : 2.49);
+    arrivals[i] = ideal + 2.0 + jitter;
+  }
+
+  sim_stats_t adap = sim_adaptive(ts_us, arrivals, N, vsync_ms, 60);
+  double sd, p95, p99;
+  stats_summary(&adap, &sd, &p95, &p99, vsync_ms);
+  double mean_wait_ms = adap.total_wait_ms / (double)N;
+
+  printf("[7. LAN 2.49/2.51ms boundary trace] shown=%d collide=%d pace_drop=%d repeat=%d mean_wait=%.3fms hold_final=%.2fms OK\n",
+         adap.shown, adap.dropped_collide, adap.dropped_pace, adap.repeated_vsyncs, mean_wait_ms, adap.final_hold_ms);
+
+  // Adaptive pacing must present all 540 steady frames with zero drops, minimal VSync repeats,
+  // and lower mean wait than holding every frame to the next VSync (~13.4ms baseline).
+  assert(adap.shown == 540);
+  assert(adap.dropped_collide == 0);
+  assert(adap.dropped_pace == 0);
+  assert(adap.repeated_vsyncs <= 2);
+  assert(mean_wait_ms < 12.5);
+}
+
+static void test_lan_vsync_phase_and_refresh_switch(void) {
+  // 1. Clean LAN (0..1.5ms jitter) straddling VSync boundary (arrivals near k*vsync_ms +/- 0.8ms):
+  // hold_ms must remain 0.0ms across all frames with zero collision/pace drops.
+  const int N = 300;
+  const double vsync60 = 1000.0 / 60.0;
+  double ts_us[300], arrivals[300];
+  for (int i = 0; i < N; i++) {
+    double ideal = i * vsync60;
+    ts_us[i] = ideal * 1000.0;
+    double jitter = (i % 3 == 0) ? 0.0 : ((i % 3 == 1) ? 0.8 : 1.5);
+    arrivals[i] = ideal + (vsync60 - 0.8) + jitter;
+  }
+  sim_stats_t straddle = sim_adaptive(ts_us, arrivals, N, vsync60, 15);
+  assert(straddle.final_hold_ms == 0.0);
+  assert(straddle.max_hold_ms == 0.0);
+  assert(straddle.dropped_collide == 0);
+  assert(straddle.dropped_pace == 0);
+
+  // 2. Refresh-rate switch (60Hz -> 120Hz -> 60Hz) driven through the full VSync tick schedule
+  // and adaptive presentation queue (mb_pace_observe + mb_pace_is_due + mb_pace_trim + mb_pace_wait_us):
+  //   Phase 1:  60 frames @ 60Hz, clean LAN (0..1.8ms jitter) -> hold_ms == 0.0
+  //   Phase 2: 120 frames @ 120Hz, clean LAN (0..2.2ms jitter) -> hold_ms == 0.0
+  //   Phase 3:  64 frames @ 120Hz, 4.0ms jitter burst every 4 frames -> hold_ms >= 3.5
+  //   Phase 4: 240 frames @ 60Hz, clean LAN (0..1.5ms jitter) -> hold_ms returns to 0.0
+  enum { P1 = 60, P2 = 120, P3 = 64, P4 = 240, TOTAL = P1 + P2 + P3 + P4, TAIL_TICKS = 16 };
+  const double vsync120 = 1000.0 / 120.0;
+  double sw_ts_us[TOTAL], sw_arrivals[TOTAL], sw_hold[TOTAL];
+  double sw_ticks[TOTAL + TAIL_TICKS + 1];
+  int fi = 0, ti = 0;
+  double t_ms = 0.0;
+  sw_ticks[ti++] = 0.0;
+
+  for (int i = 0; i < P1; i++) {
+    double jitter = (i % 2 == 0) ? 0.0 : 1.8;
+    sw_ts_us[fi] = t_ms * 1000.0;
+    sw_arrivals[fi] = t_ms + 3.0 + jitter;
+    fi++;
+    t_ms += vsync60;
+    sw_ticks[ti++] = t_ms;
+  }
+  for (int i = 0; i < P2; i++) {
+    double jitter = (i % 2 == 0) ? 0.0 : 2.2;
+    sw_ts_us[fi] = t_ms * 1000.0;
+    sw_arrivals[fi] = t_ms + 3.0 + jitter;
+    fi++;
+    t_ms += vsync120;
+    sw_ticks[ti++] = t_ms;
+  }
+  for (int i = 0; i < P3; i++) {
+    double jitter = (i % 4 == 0) ? 4.0 : 0.0;
+    sw_ts_us[fi] = t_ms * 1000.0;
+    sw_arrivals[fi] = t_ms + 3.0 + jitter;
+    fi++;
+    t_ms += vsync120;
+    sw_ticks[ti++] = t_ms;
+  }
+  for (int i = 0; i < P4; i++) {
+    double jitter = (i % 2 == 0) ? 0.0 : 1.5;
+    sw_ts_us[fi] = t_ms * 1000.0;
+    sw_arrivals[fi] = t_ms + 3.0 + jitter;
+    fi++;
+    t_ms += vsync60;
+    sw_ticks[ti++] = t_ms;
+  }
+  for (int i = 0; i < TAIL_TICKS; i++) {
+    t_ms += vsync60;
+    sw_ticks[ti++] = t_ms;
+  }
+  assert(fi == TOTAL);
+  assert(ti == TOTAL + TAIL_TICKS + 1);
+
+  sim_stats_t sw = sim_adaptive_ticks(sw_ts_us, sw_arrivals, TOTAL, sw_ticks, ti, 0, sw_hold);
+  for (int i = 0; i < P1 + P2; i++) assert(sw_hold[i] == 0.0);
+  assert(sw.shown == TOTAL);
+  assert(sw.dropped_collide == 0);
+  assert(sw.dropped_pace == 0);
+  double p3_max_hold = 0.0;
+  for (int i = P1 + P2; i < P1 + P2 + P3; i++) {
+    if (sw_hold[i] > p3_max_hold) p3_max_hold = sw_hold[i];
+  }
+  assert(p3_max_hold >= 3.5);
+  assert(sw.max_hold_ms >= 3.5);
+  assert(sw.final_hold_ms == 0.0);
+
+  printf("[8. LAN VSync straddle & 60Hz<->120Hz switch] straddle_hold=%.2fms sw_shown=%d/%d sw_max_hold=%.2fms sw_final_hold=%.2fms collide=%d pace_drop=%d OK\n",
+         straddle.final_hold_ms, sw.shown, TOTAL, sw.max_hold_ms, sw.final_hold_ms, sw.dropped_collide, sw.dropped_pace);
+}
+
 int main(void) {
   test_lan_low_jitter();
   test_wan_jitter_comparison();
   test_silence_first_frame_zero_wait();
   test_burst_catchup_and_overrun();
   test_clock_jump_and_reset();
+  test_lan_zero_hold_floor();
+  test_lan_boundary_jitter_trace();
+  test_lan_vsync_phase_and_refresh_switch();
   printf("ALL stream_pace TESTS PASSED\n");
   return 0;
 }

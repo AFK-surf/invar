@@ -17,6 +17,7 @@ extern "C" {
 #define MB_PACE_JITTER_WINDOW_MS 2000.0
 #define MB_PACE_JITTER_QUANTILE 0.95
 #define MB_PACE_MAX_HOLD_MS 60.0
+#define MB_PACE_LAN_FLOOR_MS 2.5
 #define MB_PACE_HOLD_DECAY 0.04
 #define MB_PACE_CLOCK_JUMP_MS 500.0
 #define MB_PACE_SILENCE_MS 200.0
@@ -214,7 +215,7 @@ static inline mb_pace_arrival_t mb_pace_observe(mb_pace_t *p, double ts_us, doub
     if (qidx >= nrecent) qidx = nrecent - 1;
     target = recent[qidx];
     if (target > MB_PACE_MAX_HOLD_MS) target = MB_PACE_MAX_HOLD_MS;
-    if (target < 0.0) target = 0.0;
+    if (target < MB_PACE_LAN_FLOOR_MS) target = 0.0;
   }
 
   // Fast attack on jitter spikes, gentle linear decay when network calms.
@@ -226,6 +227,7 @@ static inline mb_pace_arrival_t mb_pace_observe(mb_pace_t *p, double ts_us, doub
     double decayed = p->hold_ms - dt * MB_PACE_HOLD_DECAY;
     p->hold_ms = target > decayed ? target : decayed;
   }
+  if (target == 0.0 && p->hold_ms < MB_PACE_LAN_FLOOR_MS) p->hold_ms = 0.0;
   if (p->hold_ms < 0.0) p->hold_ms = 0.0;
   if (p->hold_ms > MB_PACE_MAX_HOLD_MS) p->hold_ms = MB_PACE_MAX_HOLD_MS;
 

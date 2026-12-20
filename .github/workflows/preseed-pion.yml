@@ -576,7 +576,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/apt-debs
-          key: linux-apt-debs-v4-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache
+          key: linux-apt-debs-v5-${{ steps.job-meta.outputs.os_fp }}-gtk4-soup3-epoxy-mesa-ffmpeg-lld-ccache-gst
 
       - name: Build workspace test binaries until the 120s cutoff
         if: steps.full-lookup.outputs.cache-matched-key == ''

@@ -71,6 +71,7 @@ typedef struct {
   X(void *, gst_sample_get_segment, (void *))                                                                        \
   X(guint64, gst_segment_to_stream_time, (void *, int, guint64))                                                    \
   X(void *, gst_caps_from_string, (const char *))                                                                    \
+  X(void *, gst_element_factory_find, (const char *))                                                                \
   X(GList *, gst_element_factory_list_get_elements, (guint64, int))                                                  \
   X(GList *, gst_element_factory_list_filter, (GList *, void *, int, gboolean))                                      \
   X(void, gst_plugin_feature_list_free, (GList *))

@@ -42,6 +42,7 @@ typedef struct {
   int decoded_since_start;
   int fail_streak;
   int config_bad;
+  int config_rejected;
   guint64 next;
   GQueue fed;
 } Decoder;
@@ -215,24 +216,50 @@ int32_t mb_host_stream_open(void) {
   return s->id;
 }
 
-// ---- H.264 (GStreamer's) ----
+// ---- H.264 / H.265 (GStreamer's) ----
 
-// whether GStreamer is here with a decoder of H.264 (0 not looked for, 1 here, -1 not)
+// whether GStreamer is here with a decoder of H.264 / H.265 (0 not looked for, 1 here, -1 not)
 static int h264_state;
+static int h265_state;
 
-static int h264_decodes(void) {
-  if (h264_state) return h264_state > 0;
-  h264_state = -1;
-  if (!gs_here()) return 0;
+static int pipeline_elements_here(void) {
+  static const char *const req[] = {"appsrc", "decodebin", "videoconvert", "appsink"};
+  for (size_t i = 0; i < sizeof(req) / sizeof(req[0]); i++) {
+    void *f = gs.gst_element_factory_find(req[i]);
+    if (!f) {
+      vlog("streams: GStreamer is missing required element \"%s\"", req[i]);
+      return 0;
+    }
+    gs.gst_object_unref(f);
+  }
+  return 1;
+}
+
+static int codec_decodes(const char *mime, int *state, const char *missing_msg) {
+  if (*state) return *state > 0;
+  *state = -1;
+  if (!gs_here() || !pipeline_elements_here()) return 0;
   GList *all = gs.gst_element_factory_list_get_elements(GFACTORY_DECODER | GFACTORY_VIDEO, GRANK_MARGINAL);
-  void *caps = gs.gst_caps_from_string("video/x-h264");
+  void *caps = gs.gst_caps_from_string(mime);
   GList *ok = caps ? gs.gst_element_factory_list_filter(all, caps, GPAD_SINK, FALSE) : NULL;
-  if (ok) h264_state = 1;
-  else vlog("streams: GStreamer has no decoder of H.264 (gst-libav's, VA-API's): JPEG only");
+  if (ok) *state = 1;
+  else vlog("%s", missing_msg);
   gs.gst_plugin_feature_list_free(ok);
   gs.gst_plugin_feature_list_free(all);
   if (caps) gs.gst_mini_object_unref(caps);
-  return h264_state > 0;
+  return *state > 0;
+}
+
+static int h264_decodes(void) {
+  return codec_decodes("video/x-h264", &h264_state,
+                       "streams: GStreamer has no decoder of H.264 (gst-libav's, VA-API's): JPEG only");
+}
+
+static int h265_decodes(void) {
+  const char *env = getenv("INVAR_H265");
+  if (env && strcmp(env, "0") == 0) return 0;
+  return codec_decodes("video/x-h265", &h265_state,
+                       "streams: GStreamer has no decoder of H.265 (gst-libav's, VA-API's)");
 }
 
 // (under lock) the frames fed it up to `n` (all: -1) let go, said as one "d" of the last one's time
@@ -455,14 +482,14 @@ static void on_decoder_error(void *bus, void *msg, gpointer data) {
     emit_broken = 1;
   }
   g_mutex_unlock(&lock);
-  if (tripped) vlog("stream %d: pausing H.264 decoder after repeated failures until config changes", s->id);
+  if (tripped) vlog("stream %d: pausing video decoder after repeated failures until config changes", s->id);
   if (emit_broken) mb_app_wake();
 }
 
 static void decoder_start(Stream *s) {
   Decoder *d = s->dec;
   d->need_key = 1;
-  if (!d->caps || d->config_bad) return;
+  if (!d->caps || d->config_bad || d->config_rejected) return;
   GError *e = NULL;
   void *pipe = gs.gst_parse_launch(
       "appsrc name=in is-live=true format=time ! decodebin ! videoconvert ! " GS_YUV_CAPS " ! "
@@ -470,7 +497,7 @@ static void decoder_start(Stream *s) {
       &e);
   void *src = pipe ? gs.gst_bin_get_by_name(pipe, "in") : NULL, *sink = pipe ? gs.gst_bin_get_by_name(pipe, "out") : NULL;
   void *caps = gs.gst_caps_from_string(d->caps);
-  if (!src || !sink || !caps) {
+  if (e || !src || !sink || !caps) {
     vlog("stream %d: no decoder (%s)", s->id, e ? e->message : "its config's caps");
     g_clear_error(&e);
     if (src) gs.gst_object_unref(src);
@@ -485,7 +512,7 @@ static void decoder_start(Stream *s) {
       d->config_bad = 1;
     }
     g_mutex_unlock(&lock);
-    if (tripped) vlog("stream %d: pausing H.264 decoder after repeated failures until config changes", s->id);
+    if (tripped) vlog("stream %d: pausing video decoder after repeated failures until config changes", s->id);
     return;
   }
   g_clear_error(&e);
@@ -503,18 +530,69 @@ static void decoder_start(Stream *s) {
   gs.gst_element_set_state(pipe, GSTATE_PLAYING);
 }
 
-void mb_host_stream_h264(int32_t id, moonbit_bytes_t avcc, int32_t w, int32_t h) {
+static void stream_reject_config(int32_t id) {
   Stream *s = stream_of(id);
-  if (!s || s->closed || !h264_decodes()) return;
+  if (!s || s->closed || !s->dec) return;
+  decoder_stop(s);
+  g_mutex_lock(&lock);
+  s->dec->config_rejected = 1;
+  s->dec->decoded_since_start = 0;
+  g_mutex_unlock(&lock);
+}
+
+// Validate an ISO/IEC 14496-15 HEVCDecoderConfigurationRecord (hvcC): header, lengthSizeMinusOne,
+// reserved bit (bit 6 == 0; array_completeness bit 7 may be 0 or 1, matching FFmpeg/GStreamer and
+// other native hosts), NALU header/type/length bounds with no truncation or trailing bytes, and
+// presence of VPS (32), SPS (33), and PPS (34).
+static int hvcc_valid(const uint8_t *b, int32_t n) {
+  if (!b || n < 23 || b[0] != 1) return 0;
+  int length_size = (b[21] & 3) + 1;
+  if (length_size == 3) return 0;
+  int arrays = b[22];
+  size_t at = 23, total = (size_t)n;
+  int have_vps = 0, have_sps = 0, have_pps = 0;
+  for (int a = 0; a < arrays; a++) {
+    if (at + 3 > total) return 0;
+    if ((b[at] & 0x40) != 0) return 0;
+    int type = b[at] & 0x3f;
+    int units = (b[at + 1] << 8) | b[at + 2];
+    at += 3;
+    for (int i = 0; i < units; i++) {
+      if (at + 2 > total) return 0;
+      size_t len = ((size_t)b[at] << 8) | b[at + 1];
+      at += 2;
+      if (len < 2 || at + len > total) return 0;
+      if ((b[at] & 0x80) != 0) return 0;
+      int nalu_type = (b[at] >> 1) & 0x3f;
+      if (nalu_type != type) return 0;
+      if (type == 32) have_vps = 1;
+      else if (type == 33) have_sps = 1;
+      else if (type == 34) have_pps = 1;
+      at += len;
+    }
+  }
+  return at == total && have_vps && have_sps && have_pps;
+}
+
+static void stream_configure_codec(int32_t id, const char *mime, const char *stream_format,
+                                   moonbit_bytes_t cfg, int32_t w, int32_t h) {
+  Stream *s = stream_of(id);
+  if (!s || s->closed) return;
+  int32_t n = cfg ? Moonbit_array_length(cfg) : 0;
+  if (n <= 0 || w <= 0 || h <= 0) {
+    vlog("stream %d: ignoring invalid %s config (len=%d, %dx%d)", id, mime, (int)n, (int)w, (int)h);
+    stream_reject_config(id);
+    return;
+  }
   if (!s->dec) {
     s->dec = g_new0(Decoder, 1);
     g_queue_init(&s->dec->fed);
   }
   decoder_stop(s);
-  // (its avcC as the caps' codec_data, a buffer written as hex)
-  int32_t n = Moonbit_array_length(avcc);
-  GString *c = g_string_new("video/x-h264,stream-format=avc,alignment=au,codec_data=(buffer)");
-  for (int32_t i = 0; i < n; i++) g_string_append_printf(c, "%02x", avcc[i]);
+  // (its codec config as the caps' codec_data, a buffer written as hex)
+  GString *c = g_string_new(NULL);
+  g_string_printf(c, "%s,stream-format=%s,alignment=au,codec_data=(buffer)", mime, stream_format);
+  for (int32_t i = 0; i < n; i++) g_string_append_printf(c, "%02x", cfg[i]);
   g_string_append_printf(c, ",width=%d,height=%d", w, h);
   char *next_caps = g_string_free(c, FALSE);
   int changed = !s->dec->caps || strcmp(s->dec->caps, next_caps) != 0;
@@ -523,6 +601,7 @@ void mb_host_stream_h264(int32_t id, moonbit_bytes_t avcc, int32_t w, int32_t h)
   // Only reset the consecutive-failure breaker when the config actually changes; senders such as
   // X11/Android resend an identical config on every keyframe request, which must not bypass the cap.
   g_mutex_lock(&lock);
+  s->dec->config_rejected = 0;
   s->dec->decoded_since_start = 0;
   if (changed) {
     s->dec->fail_streak = 0;
@@ -531,6 +610,14 @@ void mb_host_stream_h264(int32_t id, moonbit_bytes_t avcc, int32_t w, int32_t h)
   int bad = s->dec->config_bad;
   g_mutex_unlock(&lock);
   if (!bad) decoder_start(s);
+}
+
+void mb_host_stream_h264(int32_t id, moonbit_bytes_t avcc, int32_t w, int32_t h) {
+  if (!h264_decodes()) {
+    stream_reject_config(id);
+    return;
+  }
+  stream_configure_codec(id, "video/x-h264", "avc", avcc, w, h);
 }
 
 void mb_host_stream_frame(int32_t id, moonbit_bytes_t data, int32_t key, double ts) {
@@ -542,7 +629,7 @@ void mb_host_stream_frame(int32_t id, moonbit_bytes_t data, int32_t key, double 
     return;
   }
   if (!d->pipe) {
-    if (!key || !d->caps || d->config_bad) {
+    if (!key || !d->caps || d->config_bad || d->config_rejected) {
       say_dropped(s, ts);
       return;
     }
@@ -744,9 +831,21 @@ void mb_host_stream_pointer_at(int32_t id, double x, double y, int32_t shown) { 
 // (no engine routes a stream's frames past the app here: @hostapi.stream_direct)
 void mb_host_stream_direct(int32_t id, double route, double after, int32_t what) { (void)id; (void)route; (void)after; (void)what; }
 
-// H.265 not decoded here (a remote screen asks H.264): apple_stream.m's is the one that does.
-int32_t mb_host_h265_here(void) { return 0; }
-void mb_host_stream_hevc(int32_t id, moonbit_bytes_t hvcc, int32_t w, int32_t h) { (void)id; (void)hvcc; (void)w; (void)h; }
+// H.265 / HEVC via GStreamer (when a video/x-h265 decoder is available and INVAR_H265 != "0").
+int32_t mb_host_h265_here(void) { return h265_decodes(); }
+void mb_host_stream_hevc(int32_t id, moonbit_bytes_t hvcc, int32_t w, int32_t h) {
+  if (!h265_decodes()) {
+    stream_reject_config(id);
+    return;
+  }
+  int32_t n = hvcc ? Moonbit_array_length(hvcc) : 0;
+  if (!hvcc_valid(hvcc, n) || w <= 0 || h <= 0) {
+    vlog("stream %d: ignoring invalid HEVC hvcC config (len=%d, %dx%d)", id, (int)n, (int)w, (int)h);
+    stream_reject_config(id);
+    return;
+  }
+  stream_configure_codec(id, "video/x-h265", "hvc1", hvcc, w, h);
+}
 
 // Nor AV1 (Windows' decodes it: win_stream.cpp).
 int32_t mb_host_av1_here(void) { return 0; }
